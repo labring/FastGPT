@@ -2,7 +2,9 @@ import React, { useMemo, useRef, useState } from 'react';
 import { postChangeOwner, resumeInheritPer } from '@/web/core/dataset/api';
 import ReferencedAppsPopover from '@/pageComponents/dashboard/ReferencedAppsPopover';
 import { Box, Flex, Grid, HStack, Checkbox } from '@chakra-ui/react';
-import { DatasetTypeEnum, DatasetTypeMap } from '@fastgpt/global/core/dataset/constants';
+import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
+import { getDatasetTypeMeta } from '@fastgpt/global/core/dataset/utils';
+import { canBatchOperateDataset, isDatasetItemOperable } from './utils';
 import MyMenu from '@fastgpt/web/components/common/MyMenu';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import { useRouter } from 'next/router';
@@ -80,10 +82,11 @@ function List() {
   const formatDatasets = useMemo(
     () =>
       myDatasets.map((item) => {
+        const typeMeta = getDatasetTypeMeta(item.type);
         return {
           ...item,
-          label: DatasetTypeMap[item.type]?.label,
-          icon: DatasetTypeMap[item.type]?.icon
+          label: typeMeta.label,
+          icon: typeMeta.icon
         };
       }),
     [myDatasets]
@@ -124,6 +127,17 @@ function List() {
       borderColor: 'primary.600'
     },
     onDrop: (dragId: string, targetId: string) => {
+      const dragDataset = myDatasets.find((item) => item._id === dragId);
+      const targetDataset = myDatasets.find((item) => item._id === targetId);
+      if (
+        !dragDataset ||
+        !isDatasetItemOperable(dragDataset) ||
+        !targetDataset ||
+        !isDatasetItemOperable(targetDataset) ||
+        targetDataset.type !== DatasetTypeEnum.folder
+      ) {
+        return;
+      }
       openMoveConfirm({
         onConfirm: () =>
           updateDataset({
@@ -161,17 +175,6 @@ function List() {
     }
   );
 
-  const DeleteTipsMap = useRef<Record<DatasetTypeEnum, string>>({
-    [DatasetTypeEnum.folder]: t('common:dataset.deleteFolderTips'),
-    [DatasetTypeEnum.dataset]: t('common:core.dataset.Delete Confirm'),
-    [DatasetTypeEnum.websiteDataset]: t('common:core.dataset.Delete Confirm'),
-    [DatasetTypeEnum.externalFile]: t('common:core.dataset.Delete Confirm'),
-    [DatasetTypeEnum.apiDataset]: t('common:core.dataset.Delete Confirm'),
-    [DatasetTypeEnum.feishu]: t('common:core.dataset.Delete Confirm'),
-    [DatasetTypeEnum.yuque]: t('common:core.dataset.Delete Confirm'),
-    [DatasetTypeEnum.dingtalk]: t('common:core.dataset.Delete Confirm')
-  });
-
   const { openConfirm, ConfirmModal } = useConfirm({
     type: 'delete'
   });
@@ -184,9 +187,8 @@ function List() {
     });
     const isSelected = selectedDatasetIds.includes(dataset._id);
     const isNavigableItem = dataset.folderAccessMode === 'navigate';
-    const canBatchOperate = Boolean(
-      dataset.permission?.hasManagePer || dataset.permission?.isOwner
-    );
+    const isOperable = isDatasetItemOperable(dataset);
+    const canBatchOperate = canBatchOperateDataset(dataset);
 
     return (
       <ResourceListCard
@@ -201,19 +203,23 @@ function List() {
         boxShadow={'2'}
         borderRadius={'lg'}
         minH={'150px'}
+        cursor={!isBatchMode && !isOperable ? 'default' : undefined}
         isBatchMode={isBatchMode}
         isSelected={isSelected}
         canSelect={canBatchOperate}
         dragProps={getBoxProps({
           dataId: dataset._id,
           isFolder: dataset.type === DatasetTypeEnum.folder,
-          isDisabled: isNavigableItem
+          isDisabled: isNavigableItem || !isOperable
         })}
         onClick={() => {
           if (isBatchMode) {
             if (canBatchOperate) {
               onToggleSelectDataset(dataset._id);
             }
+            return;
+          }
+          if (!isOperable) {
             return;
           }
           if (dataset.type === DatasetTypeEnum.folder) {
@@ -341,6 +347,7 @@ function List() {
               </HStack>
             )}
             {!isBatchMode &&
+              isOperable &&
               (dataset.type === DatasetTypeEnum.folder
                 ? dataset.permission.hasManagePer
                 : dataset.permission.hasWritePer) && (
@@ -438,7 +445,10 @@ function List() {
                                           refetchPaths();
                                           loadMyDatasets();
                                         }),
-                                      customContent: DeleteTipsMap.current[dataset.type],
+                                      customContent:
+                                        dataset.type === DatasetTypeEnum.folder
+                                          ? t('common:dataset.deleteFolderTips')
+                                          : t('common:core.dataset.Delete Confirm'),
                                       inputConfirmText: dataset.name
                                     })()
                                 }

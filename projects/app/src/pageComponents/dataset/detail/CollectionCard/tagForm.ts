@@ -3,7 +3,28 @@ import {
   DatasetCollectionTagTypeEnum,
   type DatasetTagType
 } from '@fastgpt/global/core/dataset/type';
+import { isKnownDatasetCollectionTagType } from '@fastgpt/global/core/dataset/utils';
 import { resolveDisplayedCollectionTag, type CollectionTagDisplayItem } from './TagCommon';
+
+/** 判断标签定义是否为当前版本受支持的已知类型，未知标签只读展示、禁止编辑和删除。 */
+export const canManageDatasetTag = (tag: Pick<DatasetTagType, 'tagType'>) =>
+  isKnownDatasetCollectionTagType(tag.tagType ?? DatasetCollectionTagTypeEnum.string);
+
+/** 判断标签表格行是否绑定了未知高版本类型标签（只读展示，禁止换名、改值或删除）。 */
+export const isUnknownCollectionTagRow = (
+  row: Pick<CollectionTagRow, 'tagId'>,
+  tags: DatasetTagType[]
+) => {
+  if (!row.tagId) return false;
+  const tagDoc = tags.find((tag) => String(tag._id) === row.tagId);
+  return Boolean(tagDoc && !canManageDatasetTag(tagDoc));
+};
+
+/** 判断标签表格中是否存在未知高版本类型标签行（全量覆盖保存时需整组禁用以防丢失绑定）。 */
+export const hasUnknownCollectionTagRow = (
+  rows: Array<Pick<CollectionTagRow, 'tagId'>>,
+  tags: DatasetTagType[]
+) => rows.some((row) => isUnknownCollectionTagRow(row, tags));
 
 export const SET_TAG_TABLE_COLUMNS = '200px minmax(0, 1fr) 100px';
 
@@ -81,7 +102,7 @@ export const unusedTagSelectOptions = ({
   );
 
   return tags
-    .filter((tag) => !otherSelectedTagIds.has(String(tag._id)))
+    .filter((tag) => canManageDatasetTag(tag) && !otherSelectedTagIds.has(String(tag._id)))
     .map((tag) => ({
       label: tag.tag,
       value: String(tag._id)

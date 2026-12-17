@@ -9,8 +9,11 @@ import {
   settleDatasetTrainingRoundAfterWrite,
   touchDatasetTrainingRound
 } from '@fastgpt/service/core/dataset/training/runtime';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import type {
   UpdateDatasetDataPropsType,
+  DatasetDataIndexItemType,
+  DatasetDataIndexTypeRead,
   DatasetDataItemType,
   CreateDatasetDataPropsType
 } from '@fastgpt/global/core/dataset/type';
@@ -48,6 +51,10 @@ type DeleteDatasetDataProps = Pick<
   DatasetDataItemType,
   'id' | 'teamId' | 'datasetId' | 'collectionId' | 'indexes' | 'imageId'
 >;
+
+/** 检查持久化快照中的索引或草稿索引是否包含当前版本无法识别的高版本未知类型。 */
+const hasUnknownIndexType = (indexes?: ReadonlyArray<{ type?: DatasetDataIndexTypeRead }>) =>
+  Boolean(indexes?.some((index) => index.type === UNKNOWN_ENUM_VALUE));
 
 /** 提交边界由上层注入；数据写入回调无需接收租约对象。 */
 type CommitDatasetData = (write: (tx: DbSession) => Promise<void>) => Promise<void>;
@@ -343,6 +350,10 @@ export class DatasetDataOperation {
 
     const isDocumentTraining = isDatasetDataDocumentWorkStatus(mongoData.indexStatus);
     const isFailed = isDatasetDataFailed(mongoData);
+    // 整组更新会全量替换 indexes 并清除 draftIndexes；任一集合含高版本未知索引时中止，避免改写或丢弃。
+    if (hasUnknownIndexType(mongoData.indexes) || hasUnknownIndexType(mongoData.draftIndexes)) {
+      return Promise.reject('Unsupported dataset data index type cannot be updated');
+    }
     // 获取新的索引组合
     const nextQ = q ?? mongoData.q ?? '';
     const nextA = a ?? mongoData.a ?? '';
@@ -486,6 +497,13 @@ export class DatasetDataOperation {
     const datasetDataRepo = injectRepo(DatasetDataRepoToken);
     const mongoData = await datasetDataRepo.findRebuildSnapshotById({ id: String(dataId) });
     if (!mongoData) return Promise.reject('Data not found');
+    // 包含高版本未知只读索引时中止整组重建，避免将其改写或静默丢弃。
+    if (hasUnknownIndexType(mongoData.indexes)) {
+      return Promise.reject('Unsupported dataset data index type cannot be rebuilt');
+    }
+    const knownIndexes = mongoData.indexes.filter(
+      (index): index is DatasetDataIndexItemType => index.type !== UNKNOWN_ENUM_VALUE
+    );
     const teamId = String(mongoData.teamId);
     const datasetId = String(mongoData.datasetId);
     const collectionId = String(mongoData.collectionId);
@@ -529,12 +547,12 @@ export class DatasetDataOperation {
     const patchResult = (() => {
       // 功能关闭或普通索引重建时，直接全量更新，不进入逐项 diff。
       if (!diffSynonym || !synonymContext) {
-        return mongoData.indexes.map((index) => ({ type: 'update' as const, index: { ...index } }));
+        return knownIndexes.map((index) => ({ type: 'update' as const, index: { ...index } }));
       }
 
       return this.indexOperation.buildPatch({
-        currentIndexes: mongoData.indexes,
-        nextIndexes: mongoData.indexes,
+        currentIndexes: knownIndexes,
+        nextIndexes: knownIndexes,
         isSameIndex: (current, next) => {
           // 同义词不会影响图片输入；其余索引比较实际送入 embedding 的文本。
           if (current.type === DatasetDataIndexTypeEnum.imageEmbedding) return true;
@@ -641,6 +659,13 @@ export class DatasetDataOperation {
 
     const isDocumentTraining = isDatasetDataDocumentWorkStatus(mongoData.indexStatus);
     const isFailed = isDatasetDataFailed(mongoData);
+    // 失败态手工保存会全量替换 indexes，且写入仓储总会清除 draftIndexes；任一将被覆盖或清除的集合含未知索引时中止。
+    if (
+      (isFailed && hasUnknownIndexType(mongoData.indexes)) ||
+      hasUnknownIndexType(mongoData.draftIndexes)
+    ) {
+      return Promise.reject('Unsupported dataset data index type cannot be updated');
+    }
     const embModel = model;
     const nextQ = q ?? mongoData.q ?? '';
     const nextA = a ?? mongoData.a ?? '';
@@ -667,12 +692,15 @@ export class DatasetDataOperation {
       if (isDatasetDataDocumentTrainingStatus(mongoData.indexStatus)) {
         return this.indexOperation.formatIndexes({
           ...indexInput,
-          indexes: getDatasetDataExternalIndexes(mongoData.draftIndexes)
+          indexes: getDatasetDataExternalIndexes(mongoData.draftIndexes).map(({ type, text }) => ({
+            type: type ?? DatasetDataIndexTypeEnum.custom,
+            text
+          }))
         });
       }
       const externalIndexes = isFailed
         ? getDatasetDataExternalIndexes(mongoData.indexes).map(({ type, text, dataId }) => ({
-            type,
+            type: type ?? DatasetDataIndexTypeEnum.custom,
             text,
             dataId
           }))

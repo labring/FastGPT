@@ -39,20 +39,32 @@ import { useRouter } from 'next/router';
 import MyMenu from '@fastgpt/web/components/common/MyMenu';
 import { useEditTitle } from '@/web/common/hooks/useEditTitle';
 import {
-  ApiDatasetTypeMap,
   DatasetCollectionTypeEnum,
   DatasetTypeEnum,
   DatasetStatusEnum,
-  DatasetCollectionSyncResultMap,
   DatasetCollectionDataProcessModeMap
 } from '@fastgpt/global/core/dataset/constants';
-import { getCollectionIcon } from '@fastgpt/global/core/dataset/utils';
+import {
+  getCollectionIcon,
+  getDatasetCollectionSyncResultLabel,
+  isApiDatasetType,
+  isKnownDatasetType
+} from '@fastgpt/global/core/dataset/utils';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
+import {
+  canOpenCollectionItem,
+  canTagCollectionItem,
+  getDeletableBatchCollections,
+  getDownloadableBatchCollectionIds,
+  getSelectableCollections,
+  getWritableBatchCollections,
+  isCollectionItemOperable
+} from './collectionListUtils';
 import { TabEnum } from '../../../../pages/dataset/detail/index';
 import dynamic from 'next/dynamic';
 import SelectCollections from '@/web/core/dataset/components/SelectCollections';
 import { useToast } from '@fastgpt/web/hooks/useToast';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
-import type { DatasetCollectionSyncResultEnum } from '@fastgpt/global/core/dataset/constants';
 import MyBox from '@fastgpt/web/components/common/MyBox';
 import { useContextSelector } from 'use-context-selector';
 import { CollectionPageContext } from './Context';
@@ -73,7 +85,10 @@ import {
   getCollectionTrainingStatusText
 } from '@/web/core/dataset/trainingStatus';
 import TrainingErrorModal from './TrainingErrorModal';
-import type { DatasetCollectionsListItemType } from '@fastgpt/global/openapi/core/dataset/collection/api';
+import type {
+  DatasetCollectionsListItemType,
+  SyncCollectionResponseType
+} from '@fastgpt/global/openapi/core/dataset/collection/api';
 import type { DatasetCollectionItemType } from '@fastgpt/global/core/dataset/type';
 import { postEnableCollectionPermission } from '@/web/core/dataset/api';
 import { ReadRoleVal } from '@fastgpt/global/support/permission/constant';
@@ -147,6 +162,8 @@ const CollectionCard = () => {
           ...collection,
           // 导航目录仅用于通往可读后代，没有真实权限，行内只展示名称
           isNavigableFolder: collection.folderAccessMode === 'navigate',
+          isOperable: isCollectionItemOperable(collection),
+          canOpen: canOpenCollectionItem(collection),
           icon,
           canOpenTrainingStates: canOpenCollectionTrainingStates(collection),
           statusText,
@@ -157,7 +174,7 @@ const CollectionCard = () => {
   );
 
   const selectableCollections = useMemo(
-    () => formatCollections.filter((collection) => !collection.isNavigableFolder),
+    () => getSelectableCollections(formatCollections),
     [formatCollections]
   );
 
@@ -202,7 +219,7 @@ const CollectionCard = () => {
     return trainingErrorRequest.deactivate;
   }, [trainingErrorRequest]);
 
-  const isApiDataset = Boolean(datasetDetail.type && ApiDatasetTypeMap[datasetDetail.type]);
+  const isApiDataset = isApiDatasetType(datasetDetail.type);
 
   const { runAsync: onUpdateCollection, loading: isUpdating } = useRequest(
     putDatasetCollectionById,
@@ -241,11 +258,11 @@ const CollectionCard = () => {
     content: t('dataset:collection_sync_confirm_tip')
   });
   const { runAsync: onclickStartSync, loading: isSyncing } = useRequest(postLinkCollectionSync, {
-    onSuccess(res: DatasetCollectionSyncResultEnum) {
+    onSuccess(res: SyncCollectionResponseType) {
       refreshCollections();
       toast({
         status: 'success',
-        title: t(DatasetCollectionSyncResultMap[res]?.label)
+        title: t(getDatasetCollectionSyncResultLabel(res))
       });
     },
     errorToast: t('common:core.dataset.error.Start Sync Failed')
@@ -314,23 +331,25 @@ const CollectionCard = () => {
     [formatCollections]
   );
 
-  // 批量标签操作看所选 Collection 自身的写权限，不依赖当前 Dataset 或父目录权限。
+  // 批量标签操作看所选 Collection 自身的写权限及可操作资格，不依赖当前 Dataset 或父目录权限。
   const writableSelectedCollections = useMemo(
-    () => selectedItems.filter((item) => item.permission.hasWritePer),
+    () => getWritableBatchCollections(selectedItems),
     [selectedItems]
   );
   const hasFilteredUnWritableItems = writableSelectedCollections.length < selectedItems.length;
 
-  // 删除是 owner 专属操作：批量删除仅作用于选中项中的 owner 项，其余项被过滤并提示。
+  // 删除是 owner 专属操作：批量删除仅作用于选中项中的可操作 owner 项，其余项被过滤并提示。
   const ownedSelectedItems = useMemo(
-    () => selectedItems.filter((item) => item.permission.isOwner),
+    () => getDeletableBatchCollections(selectedItems),
     [selectedItems]
   );
   const hasFilteredUnDeletableItems = ownedSelectedItems.length < selectedItems.length;
 
   useDatasetStatusPolling(
     async () => {
-      const isDatasetProcessing = datasetDetail.status !== DatasetStatusEnum.active;
+      const isDatasetProcessing =
+        datasetDetail.status !== DatasetStatusEnum.active &&
+        datasetDetail.status !== UNKNOWN_ENUM_VALUE;
       // 列表独立轮询，不依赖知识库任务状态或旧列表；其它页面启动的训练也能被发现。
       // 所有子请求都结束后，才能开始下一轮的等待；单个失败不能提前结束本轮。
       await Promise.allSettled([
@@ -347,6 +366,17 @@ const CollectionCard = () => {
       bg: 'primary.100'
     },
     onDrop: async (dragId: string, targetId: string) => {
+      const dragCollection = formatCollections.find((item) => item._id === dragId);
+      const targetCollection = formatCollections.find((item) => item._id === targetId);
+      if (
+        !dragCollection ||
+        !dragCollection.isOperable ||
+        !targetCollection ||
+        !targetCollection.isOperable ||
+        targetCollection.type !== DatasetCollectionTypeEnum.folder
+      ) {
+        return;
+      }
       try {
         await putDatasetCollectionById({
           id: dragId,
@@ -362,9 +392,11 @@ const CollectionCard = () => {
   const isLoading = isUpdating || isSyncing || isDropping || isEnablingCollectionPer;
 
   const onBatchDownload = () => {
+    const downloadableIds = getDownloadableBatchCollectionIds(selectedItems);
+    if (downloadableIds.length === 0) return;
     batchDownloadSubmitterRef.current.submit({
       datasetId: datasetDetail._id,
-      collectionIds: selectedItems.map((item) => item._id),
+      collectionIds: downloadableIds,
       onSubmittingChange: setIsBatchDownloading,
       onError: (error) => {
         toast({
@@ -424,6 +456,7 @@ const CollectionCard = () => {
                       </Button>
                     )}
                     {writableSelectedCollections.length > 0 &&
+                      isKnownDatasetType(datasetDetail.type) &&
                       datasetDetail.type !== DatasetTypeEnum.websiteDataset &&
                       feConfigs?.isPlus && (
                         <Button variant={'whiteBase'} onClick={() => setIsBatchTagModalOpen(true)}>
@@ -465,7 +498,11 @@ const CollectionCard = () => {
               <Tr>
                 <Th py={4} aria-sort={sortBy === 'name' ? ariaSort : undefined}>
                   <HStack>
-                    <Checkbox isChecked={isSelecteAll} onChange={selectAllTrigger} />
+                    <Checkbox
+                      isChecked={isSelecteAll}
+                      isDisabled={selectableCollections.length === 0}
+                      onChange={selectAllTrigger}
+                    />
                     <CollectionListHeaderMenu
                       column="name"
                       title={t('common:Name')}
@@ -518,13 +555,15 @@ const CollectionCard = () => {
                   {...getBoxProps({
                     dataId: collection._id,
                     isFolder: collection.type === DatasetCollectionTypeEnum.folder,
-                    isDisabled: collection.isNavigableFolder
+                    isDisabled: !collection.isOperable
                   })}
                   draggable={false}
                   {...getRowSelectionProps(collection, {
-                    // 导航目录不能被多选切换，点击始终进入目录
+                    // 未知集合禁止点击下钻与切换选中；导航目录不能被多选切换，点击始终进入目录
+                    isDisabled: !collection.canOpen,
                     forceClick: collection.isNavigableFolder,
                     onClick: () => {
+                      if (!collection.canOpen) return;
                       if (collection.type === DatasetCollectionTypeEnum.folder) {
                         router.push({
                           query: {
@@ -547,12 +586,12 @@ const CollectionCard = () => {
                   <Td
                     minW={'150px'}
                     maxW={['200px', '300px']}
-                    draggable={!collection.isNavigableFolder}
+                    draggable={collection.isOperable}
                     py={2}
                   >
                     <HStack minW={0}>
                       <HStack onClick={(e) => e.stopPropagation()}>
-                        {collection.isNavigableFolder ? (
+                        {!collection.isOperable ? (
                           <MyTooltip label={t('common:no_operation_permission')}>
                             <Box display="inline-flex" cursor="not-allowed">
                               <Checkbox isChecked={false} isDisabled />
@@ -645,18 +684,19 @@ const CollectionCard = () => {
                     <Switch
                       visibility={collection.isNavigableFolder ? 'hidden' : 'visible'}
                       isChecked={!collection.forbid}
-                      isDisabled={!collection.permission.hasWritePer}
+                      isDisabled={!collection.permission.hasWritePer || !collection.isOperable}
                       size={'sm'}
-                      onChange={(e) =>
+                      onChange={(e) => {
+                        if (!collection.isOperable) return;
                         onUpdateCollection({
                           id: collection._id,
                           forbid: !e.target.checked
-                        })
-                      }
+                        });
+                      }}
                     />
                   </Td>
                   <Td py={2} onClick={(e) => e.stopPropagation()}>
-                    {collection.permission.hasWritePer && !collection.isNavigableFolder && (
+                    {collection.permission.hasWritePer && collection.isOperable && (
                       <MyMenu
                         strategy="fixed"
                         placement="bottom-end"
@@ -731,7 +771,10 @@ const CollectionCard = () => {
                                   ]
                                 : []),
                               ...(feConfigs?.isPlus &&
-                              datasetDetail.type !== DatasetTypeEnum.websiteDataset
+                              canTagCollectionItem({
+                                datasetType: datasetDetail.type,
+                                collection
+                              })
                                 ? [
                                     {
                                       icon: 'core/dataset/tag',

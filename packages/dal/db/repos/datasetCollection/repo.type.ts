@@ -9,12 +9,14 @@ import {
   DatasetCollectionDataProcessModeEnum,
   DatasetCollectionTypeEnum,
   ParagraphChunkAIModeEnum,
-  TrainingModeEnum
+  type TrainingModeEnum
 } from '@fastgpt/global/core/dataset/constants';
 import {
   DatasetCollectionParseStatusSchema,
   DatasetCollectionTrainingPausedStatusSchema,
   DatasetCollectionTrainingStatusSchema,
+  DatasetCollectionTypeWriteSchema,
+  TrainingModeWriteSchema,
   type CollectionTagFilterItem,
   type CollectionTagValueType,
   type DatasetCollectionParsePayload,
@@ -22,11 +24,6 @@ import {
 } from '@fastgpt/global/core/dataset/type';
 import { nullishToDefault, PersistedDateSchema } from '../../parse';
 import type { DbReadOptions, DbWriteOptions } from '../../types';
-
-/** 集合类型写契约枚举（决定目录树结构、删除清理、同步和训练分发路径，不可静默降级）。 */
-const DatasetCollectionTypeWriteSchema = strictEnum(DatasetCollectionTypeEnum, {
-  reason: '集合类型决定目录树结构、删除清理、同步和训练分发路径，不可静默降级'
-});
 
 /** 文档训练轮次状态写契约枚举（驱动 Worker 领取、暂停与恢复状态机，不可静默降级）。 */
 const DatasetCollectionTrainingStatusWriteSchema = strictEnum(
@@ -61,11 +58,6 @@ const DatasetCollectionTrainingStatusReadFallbackSchema = optionalFallbackEnum(
 const DatasetCollectionParseStatusReadFallbackSchema = optionalFallbackEnum(
   DatasetCollectionParseStatusSchema.enum
 );
-
-/** 文档训练运行阶段写契约枚举。 */
-const DatasetCollectionTrainingModeWriteSchema = strictEnum(TrainingModeEnum, {
-  reason: '文档训练运行阶段用于进度统计与 Worker 标记，不可静默降级'
-});
 
 /** 集合持久化标签值读模型（兼容历史 ObjectId/字符串形态的 tagId 与混合标量/数组值）。 */
 const DatasetCollectionStoredTagValueSchema = z.object({
@@ -124,9 +116,7 @@ export const DatasetCollectionTrainingReadSchema = z.object({
   ),
   usageId: EntityIdSchema,
   runId: optionalNullToUndefined(z.string()),
-  runningItems: optionalNullToUndefined(
-    z.record(z.string(), DatasetCollectionTrainingModeWriteSchema)
-  ),
+  runningItems: optionalNullToUndefined(z.record(z.string(), TrainingModeWriteSchema)),
   revision: z.number().int().nonnegative()
 });
 export type DatasetCollectionTrainingDTO = z.infer<typeof DatasetCollectionTrainingReadSchema>;
@@ -150,7 +140,7 @@ export const DatasetCollectionTrainingWriteSchema = z.object({
     .optional(),
   usageId: EntityIdStringSchema,
   runId: z.string().optional(),
-  runningItems: z.record(z.string(), DatasetCollectionTrainingModeWriteSchema).optional(),
+  runningItems: z.record(z.string(), TrainingModeWriteSchema).optional(),
   revision: z.number().int().nonnegative()
 });
 
@@ -612,9 +602,7 @@ export const DatasetCollectionTrainingStatusReadSchema = z.object({
         })
       ),
       runId: optionalNullToUndefined(z.string()),
-      runningItems: optionalNullToUndefined(
-        z.record(z.string(), DatasetCollectionTrainingModeWriteSchema)
-      )
+      runningItems: optionalNullToUndefined(z.record(z.string(), TrainingModeWriteSchema))
     })
   )
 });

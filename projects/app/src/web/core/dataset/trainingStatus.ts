@@ -2,17 +2,29 @@ import {
   CollectionTrainingStatusEnum,
   TrainingModeEnum
 } from '@fastgpt/global/core/dataset/constants';
-import type { DatasetCollectionTrainingPausedStatus } from '@fastgpt/global/core/dataset/type';
+import type {
+  CollectionTrainingStatusRead,
+  DatasetCollectionTrainingPausedStatus,
+  TrainingModeRead
+} from '@fastgpt/global/core/dataset/type';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import type { TFunction } from 'next-i18next';
 import type { ColorSchemaType } from '@fastgpt/web/components/common/Tag';
 
 /**
  * 根据训练模式获取对应的阶段文本描述
- * @param mode - 训练模式枚举，若未提供则返回“等待中”
+ * @param mode - 训练模式枚举，若未提供则返回“等待中”，未知模式返回“未知”
  * @returns 国际化后的阶段文本字符串
  */
-export const getTrainingStageText = (mode?: TrainingModeEnum) => {
+export const getTrainingStageText = (mode?: TrainingModeRead) => {
+  if (!mode) {
+    return i18nT('dataset:process.Waiting');
+  }
+  if (mode === UNKNOWN_ENUM_VALUE) {
+    return i18nT('common:UnKnow');
+  }
+
   const textMap = {
     // 旧任务在迁移前仍需展示；该映射不代表存在 chunk 消费者。
     [TrainingModeEnum.chunk]: i18nT('dataset:process.Vectorizing'),
@@ -26,7 +38,7 @@ export const getTrainingStageText = (mode?: TrainingModeEnum) => {
     [TrainingModeEnum.index]: i18nT('dataset:process.Vectorizing')
   } as const;
 
-  return mode ? textMap[mode] : i18nT('dataset:process.Waiting');
+  return textMap[mode] ?? i18nT('common:UnKnow');
 };
 
 const pausedStatusTextMap: Record<DatasetCollectionTrainingPausedStatus, string> = {
@@ -39,17 +51,21 @@ const pausedStatusTextMap: Record<DatasetCollectionTrainingPausedStatus, string>
  * @param params.slowestTrainingMode - 最慢任务的训练模式
  * @param params.slowestTrainingStatus - 最慢任务的训练状态
  * @param params.pausedStatus - 团队额度不足暂停原因
- * @returns 国际化后的状态文本（暂停原因/错误/进行中具体阶段/等待中/已就绪）
+ * @returns 国际化后的状态文本（暂停原因/错误/进行中具体阶段/等待中/已就绪/未知）
  */
 export const getCollectionTrainingStatusText = ({
   slowestTrainingMode,
   slowestTrainingStatus,
   pausedStatus
 }: {
-  slowestTrainingMode?: TrainingModeEnum;
-  slowestTrainingStatus?: CollectionTrainingStatusEnum;
+  slowestTrainingMode?: TrainingModeRead;
+  slowestTrainingStatus?: CollectionTrainingStatusRead;
   pausedStatus?: DatasetCollectionTrainingPausedStatus;
 }) => {
+  if (slowestTrainingStatus === UNKNOWN_ENUM_VALUE) {
+    return i18nT('common:UnKnow');
+  }
+
   if (slowestTrainingStatus === CollectionTrainingStatusEnum.error) {
     return pausedStatus
       ? pausedStatusTextMap[pausedStatus]
@@ -73,7 +89,7 @@ export const getCollectionTrainingStatusText = ({
  * @param t - i18next 翻译函数实例
  * @returns 国际化后的阶段文本字符串
  */
-export const formatTrainingStageText = (mode: TrainingModeEnum | undefined, t: TFunction) => {
+export const formatTrainingStageText = (mode: TrainingModeRead | undefined, t: TFunction) => {
   return t(getTrainingStageText(mode));
 };
 
@@ -89,10 +105,14 @@ export const getCollectionTrainingStatusColorSchema = ({
   slowestTrainingStatus,
   pausedStatus
 }: {
-  slowestTrainingMode?: TrainingModeEnum;
-  slowestTrainingStatus?: CollectionTrainingStatusEnum;
+  slowestTrainingMode?: TrainingModeRead;
+  slowestTrainingStatus?: CollectionTrainingStatusRead;
   pausedStatus?: DatasetCollectionTrainingPausedStatus;
 }): ColorSchemaType => {
+  if (slowestTrainingStatus === UNKNOWN_ENUM_VALUE) {
+    return 'lightGray';
+  }
+
   if (slowestTrainingStatus === CollectionTrainingStatusEnum.error) {
     return pausedStatus ? 'yellow' : 'lightRed';
   }
@@ -119,11 +139,11 @@ export const getCollectionTrainingStatusColorSchema = ({
   }
 };
 
-/** 仅处理中或异常的集合允许打开进度弹窗；已就绪及尚未加载状态时不提供入口。 */
+/** 仅处理中或异常的集合允许打开进度弹窗；已就绪、未知及尚未加载状态时不提供入口。 */
 export const canOpenCollectionTrainingStates = ({
   slowestTrainingStatus
 }: {
-  slowestTrainingStatus?: CollectionTrainingStatusEnum;
+  slowestTrainingStatus?: CollectionTrainingStatusRead;
 }) =>
   slowestTrainingStatus === CollectionTrainingStatusEnum.running ||
   slowestTrainingStatus === CollectionTrainingStatusEnum.error;

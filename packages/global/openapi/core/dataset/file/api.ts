@@ -4,6 +4,7 @@ import { DatasetSourceReadTypeEnum } from '../../../../core/dataset/constants';
 import { ChunkSettingsSchema } from '../../../../core/dataset/type';
 import { CreatePostPresignedUrlResponseSchema } from '../../../../common/file/s3/type';
 import { IntSchema, NumSchema } from '../../../../common/zod';
+import { strictEnum } from '../../../../common/zod/enum';
 import { minChunkSize } from '../../../../core/dataset/training/utils';
 
 const PreviewChunkSplitterSchema = z
@@ -58,7 +59,9 @@ export const GetPreviewChunksBodySchema = PreviewChunkSettingsSchema.extend({
     example: '68ad85a7463006c963799a05',
     description: '知识库 ID'
   }),
-  type: z.enum(DatasetSourceReadTypeEnum).meta({
+  type: strictEnum(DatasetSourceReadTypeEnum, {
+    reason: '预览分块的数据源读取类型决定文件读取通道与权限校验，非法值须返回 400'
+  }).meta({
     example: DatasetSourceReadTypeEnum.fileLocal,
     description: '数据源读取类型'
   }),

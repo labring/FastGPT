@@ -10,6 +10,7 @@ import { ParentIdSchema } from '../../../../common/parentFolder/type';
 import { ObjectIdSchema } from '../../../../common/type/mongo';
 import { APIFileItemSchema } from '../../../../core/dataset/apiDataset/type';
 import { BoolSchema } from '../../../../common/zod';
+import { strictEnum } from '../../../../common/zod/enum';
 import { EntityIdStringSchema } from '../../../../common/string/entityId';
 
 /* ============================================================================
@@ -79,9 +80,9 @@ export const CreateCollectionBodySchema = z.object({
   datasetId: z.string().meta({ description: '数据集 ID' }),
   parentId: ParentIdSchema.optional().meta({ description: '父级目录 ID' }),
   name: z.string().meta({ description: '集合名称' }),
-  type: z
-    .enum([DatasetCollectionTypeEnum.folder, DatasetCollectionTypeEnum.virtual])
-    .meta({ description: '集合类型（folder: 文件夹，virtual: 手动集合）' }),
+  type: strictEnum([DatasetCollectionTypeEnum.folder, DatasetCollectionTypeEnum.virtual] as const, {
+    reason: '通用集合创建接口仅允许创建文件夹或手动集合，非法类型须返回 400'
+  }).meta({ description: '集合类型（folder: 文件夹，virtual: 手动集合）' }),
   tags: CollectionTagsInputSchema,
   inheritPermission: CreateCollectionInheritPermissionSchema
 });

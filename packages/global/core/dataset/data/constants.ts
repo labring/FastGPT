@@ -1,4 +1,5 @@
 import { i18nT } from '../../../common/i18n/utils';
+import { UNKNOWN_ENUM_VALUE, type UnknownEnumValue } from '../../../common/zod/enum';
 
 export enum DatasetDataIndexTypeEnum {
   default = 'default', // 默认文本索引
@@ -38,6 +39,16 @@ export enum DatasetDataIndexStatusEnum {
 
 /** 已完成索引和迁移前的历史记录保留旧值。 */
 export type DatasetDataStoredIndexStatus = DatasetDataIndexStageEnum | DatasetDataIndexStatusEnum;
+/** 读取持久化索引状态时保留显式未知高版本阶段（`unknown`），与历史缺省（`undefined`）区分。 */
+export type DatasetDataStoredIndexStatusRead = DatasetDataStoredIndexStatus | UnknownEnumValue;
+
+/** 持久化索引状态全集（工作阶段 + 历史兼容状态），供 global 与 DAL 读写契约共用单一来源。 */
+export const DATASET_DATA_STORED_INDEX_STATUS_VALUES = Array.from(
+  new Set<DatasetDataStoredIndexStatus>([
+    ...Object.values(DatasetDataIndexStageEnum),
+    ...Object.values(DatasetDataIndexStatusEnum)
+  ])
+) as [DatasetDataStoredIndexStatus, ...DatasetDataStoredIndexStatus[]];
 
 export const DatasetDataIndexMap: Record<
   `${DatasetDataIndexTypeEnum}`,
@@ -72,8 +83,18 @@ export const DatasetDataIndexMap: Record<
   }
 };
 export const defaultDatasetIndexData = DatasetDataIndexMap[DatasetDataIndexTypeEnum.custom];
-export const getDatasetIndexMapData = (type: `${DatasetDataIndexTypeEnum}`) => {
-  return DatasetDataIndexMap[type] || defaultDatasetIndexData;
+
+const UNKNOWN_DATASET_INDEX_DATA = {
+  label: i18nT('common:UnKnow'),
+  color: 'gray'
+};
+
+/** 获取数据索引类型的展示标签和颜色；显式未知高版本索引返回中性“未知”，不伪装为自定义索引。 */
+export const getDatasetIndexMapData = (type: `${DatasetDataIndexTypeEnum}` | UnknownEnumValue) => {
+  if (type === UNKNOWN_ENUM_VALUE) {
+    return UNKNOWN_DATASET_INDEX_DATA;
+  }
+  return DatasetDataIndexMap[type] ?? UNKNOWN_DATASET_INDEX_DATA;
 };
 
 /** 数据索引状态的展示信息。字段缺失的历史数据按 indexed 展示。 */
@@ -131,6 +152,29 @@ export const DatasetDataIndexStatusMap: Record<
   }
 };
 
-export const getDatasetDataIndexStatusMapData = (status?: DatasetDataIndexStatusEnum) =>
-  DatasetDataIndexStatusMap[status ?? DatasetDataIndexStatusEnum.indexed] ??
-  DatasetDataIndexStatusMap[DatasetDataIndexStatusEnum.indexed];
+const UNKNOWN_DATASET_DATA_INDEX_STATUS_DATA = {
+  label: i18nT('common:UnKnow'),
+  colorSchema: 'gray' as const
+};
+
+/**
+ * 获取数据索引状态的展示标签和颜色：
+ * - `undefined` 表示未写入该字段的历史已索引记录，仍展示绿色 indexed；
+ * - 显式未知状态返回中性灰色 unknown，避免误判为已索引完成。
+ */
+export const getDatasetDataIndexStatusMapData = (
+  status?: DatasetDataIndexStatusEnum | UnknownEnumValue
+): {
+  label:
+    | (typeof DatasetDataIndexStatusMap)[`${DatasetDataIndexStatusEnum}`]['label']
+    | 'common:UnKnow';
+  colorSchema: 'red' | 'blue' | 'green' | 'gray';
+} => {
+  if (status === undefined) {
+    return DatasetDataIndexStatusMap[DatasetDataIndexStatusEnum.indexed];
+  }
+  if (status === UNKNOWN_ENUM_VALUE) {
+    return UNKNOWN_DATASET_DATA_INDEX_STATUS_DATA;
+  }
+  return DatasetDataIndexStatusMap[status] ?? UNKNOWN_DATASET_DATA_INDEX_STATUS_DATA;
+};

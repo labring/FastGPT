@@ -6,7 +6,12 @@ import EmptyTip from '@fastgpt/web/components/common/EmptyTip';
 import { type DatasetTagType } from '@fastgpt/global/core/dataset/type';
 import { TagActionButton, TagTableContainer, TagTableHeader } from './TagCommon';
 import { TagNameSelect, TagValueField } from './TagValueInputs';
-import { SET_TAG_TABLE_COLUMNS, unusedTagSelectOptions, type CollectionTagRow } from './tagForm';
+import {
+  canManageDatasetTag,
+  SET_TAG_TABLE_COLUMNS,
+  unusedTagSelectOptions,
+  type CollectionTagRow
+} from './tagForm';
 
 type CollectionTagTableProps<T extends CollectionTagRow> = {
   rows: T[];
@@ -65,6 +70,7 @@ export const CollectionTagTable = <T extends CollectionTagRow>({
         ) : (
           rows.map((row) => {
             const selectedTag = tags.find((tag) => String(tag._id) === row.tagId);
+            const isUnknownRow = Boolean(selectedTag && !canManageDatasetTag(selectedTag));
 
             return (
               <Box
@@ -81,6 +87,8 @@ export const CollectionTagTable = <T extends CollectionTagRow>({
                 <Box px={6} minW={0}>
                   <TagNameSelect
                     value={row.tagId}
+                    selectedLabel={selectedTag?.tag}
+                    isDisabled={isUnknownRow}
                     options={unusedTagSelectOptions({ tags, rows, currentRowId: row.id })}
                     onChange={(newTagId) => onTagChange(row.id, newTagId)}
                     onManage={onManage}
@@ -118,12 +126,14 @@ export const CollectionTagTable = <T extends CollectionTagRow>({
                   alignItems={'center'}
                   {...(hasExtraSlot ? { alignSelf: 'flex-start' } : {})}
                 >
-                  <TagActionButton
-                    label={t('common:Delete')}
-                    icon={<MyIcon name={'delete'} w={'16px'} h={'16px'} />}
-                    hoverColor={'red.600'}
-                    onClick={() => onDeleteRow(row.id)}
-                  />
+                  {!isUnknownRow && (
+                    <TagActionButton
+                      label={t('common:Delete')}
+                      icon={<MyIcon name={'delete'} w={'16px'} h={'16px'} />}
+                      hoverColor={'red.600'}
+                      onClick={() => onDeleteRow(row.id)}
+                    />
+                  )}
                 </Flex>
               </Box>
             );

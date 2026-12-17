@@ -2,13 +2,17 @@ import z from 'zod';
 import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
-import { fallbackEnum, optionalFallbackEnum, strictEnum } from '@fastgpt/global/common/zod/enum';
+import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import { TrainingModeEnum } from '@fastgpt/global/core/dataset/constants';
 import {
-  DatasetDataIndexStageEnum,
-  DatasetDataIndexStatusEnum,
+  DATASET_DATA_STORED_INDEX_STATUS_VALUES,
+  type DatasetDataIndexStageEnum,
   DatasetDataIndexTypeEnum
 } from '@fastgpt/global/core/dataset/data/constants';
+import {
+  DatasetDataIndexTypeDefaultReadSchema,
+  DatasetDataStoredIndexStatusReadSchema
+} from '@fastgpt/global/core/dataset/type';
 import { nullishToDefault, omitUndefinedFields, PersistedDateSchema } from '../../parse';
 import type { DbReadOptions, DbSession, DbWriteOptions } from '../../types';
 
@@ -26,30 +30,9 @@ export const documentIndexTrainingModes = [
   TrainingModeEnum.index
 ] as const;
 
-export const DATASET_DATA_STORED_INDEX_STATUS_VALUES = [
-  DatasetDataIndexStageEnum.imageParse,
-  DatasetDataIndexStageEnum.image,
-  DatasetDataIndexStageEnum.auto,
-  DatasetDataIndexStageEnum.index,
-  DatasetDataIndexStageEnum.rebuildIndexPending,
-  DatasetDataIndexStageEnum.rebuildIndexRunning,
-  DatasetDataIndexStageEnum.rebuildSynonymPending,
-  DatasetDataIndexStageEnum.rebuildSynonymRunning,
-  DatasetDataIndexStatusEnum.indexing,
-  DatasetDataIndexStatusEnum.indexed,
-  DatasetDataIndexStatusEnum.error,
-  DatasetDataIndexStatusEnum.rebuildIndexFailed,
-  DatasetDataIndexStatusEnum.rebuildSynonymFailed
-] as const;
-
 export const DatasetDataIndexTypeWriteSchema = strictEnum(DatasetDataIndexTypeEnum, {
   reason: '数据索引类型决定系统索引自动重建与自定义索引保留策略，写路径禁止静默降级'
 });
-
-export const DatasetDataIndexTypeReadSchema = fallbackEnum(
-  DatasetDataIndexTypeEnum,
-  DatasetDataIndexTypeEnum.custom
-);
 
 export const DatasetDataStoredIndexStatusWriteSchema = strictEnum(
   DATASET_DATA_STORED_INDEX_STATUS_VALUES,
@@ -58,12 +41,8 @@ export const DatasetDataStoredIndexStatusWriteSchema = strictEnum(
   }
 );
 
-export const DatasetDataStoredIndexStatusReadSchema = optionalFallbackEnum(
-  DATASET_DATA_STORED_INDEX_STATUS_VALUES
-);
-
 export const DatasetDataIndexItemReadSchema = z.object({
-  type: DatasetDataIndexTypeReadSchema,
+  type: DatasetDataIndexTypeDefaultReadSchema,
   dataId: z.string(),
   text: z.string()
 });
@@ -135,7 +114,7 @@ export const TolerantMetadataReadSchema = z
   .catch(undefined);
 
 export const DatasetDataDraftIndexReadSchema = z.object({
-  type: DatasetDataIndexTypeReadSchema,
+  type: DatasetDataIndexTypeDefaultReadSchema,
   text: z.string()
 });
 export type DatasetDataDraftIndexDTO = z.infer<typeof DatasetDataDraftIndexReadSchema>;
@@ -507,7 +486,7 @@ export type DatasetDataCollectionExportRowDTO = z.infer<
 >;
 
 const ExportBackupIndexElementReadSchema = z.object({
-  type: DatasetDataIndexTypeReadSchema,
+  type: DatasetDataIndexTypeDefaultReadSchema,
   text: nullishToDefault(z.string(), ''),
   dataId: optionalNullToUndefined(z.string())
 });

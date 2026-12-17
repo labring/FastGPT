@@ -56,7 +56,9 @@ const ResourceListCard = ({
       {...(!hasCustomPadding && { py: 4, px: 5 })}
       {...boxProps}
       data-virtual-item=""
-      cursor={isBatchMode ? (canSelect ? 'pointer' : 'not-allowed') : 'pointer'}
+      cursor={
+        isBatchMode ? (canSelect ? 'pointer' : 'not-allowed') : (boxProps.cursor ?? 'pointer')
+      }
       bg={showSelected ? 'primary.50' : (boxProps.bg ?? 'white')}
       {...(borderColor !== undefined ? { borderColor } : {})}
       _hover={

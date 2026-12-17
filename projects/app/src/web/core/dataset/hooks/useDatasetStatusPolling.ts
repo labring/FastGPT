@@ -47,11 +47,16 @@ export const useDatasetStatusPolling = <TData>(
   options: Omit<
     NonNullable<Parameters<typeof useRequest<TData, []>>[1]>,
     'pollingInterval' | 'pollingWhenHidden'
-  > = {}
-) =>
-  useRequest(request, {
+  > & {
+    /** 为 false 时保留首轮及手动/依赖触发查询，但立即停止后续定时轮询。 */
+    pollingEnabled?: boolean;
+  } = {}
+) => {
+  const { pollingEnabled = true, ...rest } = options;
+  return useRequest(request, {
     manual: false,
-    ...options,
-    pollingInterval: DATASET_STATUS_POLLING_INTERVAL,
+    ...rest,
+    pollingInterval: pollingEnabled ? DATASET_STATUS_POLLING_INTERVAL : 0,
     pollingWhenHidden: false
   });
+};

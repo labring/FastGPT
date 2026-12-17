@@ -7,17 +7,17 @@ import {
   ParentTreePathItemSchema
 } from '../../../../common/parentFolder/type';
 import { ObjectIdSchema } from '../../../../common/type/mongo';
-import {
-  DatasetCollectionSyncResultEnum,
-  DatasetCollectionDataProcessModeEnum,
-  TrainingModeEnum
-} from '../../../../core/dataset/constants';
+import { UNKNOWN_ENUM_VALUE, strictEnum } from '../../../../common/zod/enum';
+import { TrainingModeEnum } from '../../../../core/dataset/constants';
 import {
   CollectionTagFilterItemSchema,
   CollectionTagLabelSchema,
   CollectionTrainingStatusSchema,
+  DatasetCollectionDataProcessModeOptionalReadSchema,
   DatasetCollectionItemSchema,
-  DatasetCollectionSchema
+  DatasetCollectionSchema,
+  DatasetCollectionSyncResultReadSchema,
+  DatasetCollectionTypeReadSchema
 } from '../../../../core/dataset/type';
 import { PermissionSchema } from '../../../../support/permission/controller';
 import {
@@ -216,7 +216,16 @@ export type GetCollectionDetailResponseType = z.infer<typeof GetCollectionDetail
 
 // ============= List Collections V2 =============
 /** 集合列表支持的排序字段。 */
-export const CollectionListSortByEnum = z.enum(['name', 'createTime', 'updateTime']);
+export const CollectionListSortByWriteSchema = strictEnum(
+  ['name', 'createTime', 'updateTime'] as const,
+  {
+    reason: '集合列表排序字段入参映射到底层索引列，非法排序字段须返回 400'
+  }
+);
+
+const CollectionListSortOrderWriteSchema = strictEnum(['asc', 'desc'] as const, {
+  reason: '集合列表排序方向入参直接映射数据库排序方向，非法值须返回 400'
+});
 
 export const ListCollectionV2BodySchema = createPaginationSchema({
   datasetId: z.string().meta({ description: '数据集 ID' }),
@@ -226,13 +235,11 @@ export const ListCollectionV2BodySchema = createPaginationSchema({
   tagFilters: z.array(CollectionTagFilterItemSchema).optional().default([]).meta({
     description: '按标签值过滤。同一标签多值为 OR，不同标签为 AND'
   }),
-  sortBy: CollectionListSortByEnum.optional().default('updateTime').meta({
+  sortBy: CollectionListSortByWriteSchema.optional().default('updateTime').meta({
     description: '排序字段，支持名称、创建时间和更新时间',
     example: 'name'
   }),
-  sortOrder: z
-    .enum(['asc', 'desc'])
-    .optional()
+  sortOrder: CollectionListSortOrderWriteSchema.optional()
     .default('desc')
     .meta({ description: '排序方向', example: 'asc' }),
   simple: z.boolean().optional().default(false).meta({ description: '简单模式（不统计数量）' })
@@ -246,7 +253,7 @@ export const DatasetCollectionsListItemSchema = z
     parentId: DatasetCollectionSchema.shape.parentId,
     tmbId: DatasetCollectionSchema.shape.tmbId,
     name: DatasetCollectionSchema.shape.name,
-    type: DatasetCollectionSchema.shape.type,
+    type: DatasetCollectionTypeReadSchema.meta({ description: '集合类型' }),
     createTime: DatasetCollectionSchema.shape.createTime,
     updateTime: DatasetCollectionSchema.shape.updateTime,
     forbid: DatasetCollectionSchema.shape.forbid,
@@ -309,15 +316,79 @@ export type GetCollectionTrainingDetailQueryType = z.infer<
   typeof GetCollectionTrainingDetailQuerySchema
 >;
 
-const TrainingCountsSchema = z
-  .record(z.enum(TrainingModeEnum), z.number())
-  .meta({ description: '各训练模式数量' });
+const KNOWN_TRAINING_MODES = Object.values(TrainingModeEnum);
+const KNOWN_TRAINING_MODE_SET = new Set<string>(KNOWN_TRAINING_MODES);
+
+const foldUnknownTrainingCounts = (input: unknown): unknown => {
+  if (typeof input !== 'object' || input === null || Array.isArray(input)) {
+    return input;
+  }
+
+  const normalized: Record<string, unknown> = Object.fromEntries(
+    KNOWN_TRAINING_MODES.map((mode) => [mode, 0])
+  );
+  let unknownTotal = 0;
+  let hasUnknown = false;
+
+  for (const [key, value] of Object.entries(input)) {
+    if (KNOWN_TRAINING_MODE_SET.has(key)) {
+      normalized[key] = value;
+      continue;
+    }
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+      // 保留非法值交由下游 Zod 报错，避免掩盖结构损坏。
+      normalized[UNKNOWN_ENUM_VALUE] = value;
+      hasUnknown = true;
+      continue;
+    }
+    unknownTotal += value;
+    hasUnknown = true;
+  }
+
+  if (hasUnknown && normalized[UNKNOWN_ENUM_VALUE] === undefined) {
+    normalized[UNKNOWN_ENUM_VALUE] = unknownTotal;
+  }
+
+  return normalized;
+};
+
+const knownTrainingCountFields: Record<TrainingModeEnum, z.ZodNumber> = {
+  [TrainingModeEnum.chunk]: z.number(),
+  [TrainingModeEnum.parse]: z.number(),
+  [TrainingModeEnum.rebuildIndex]: z.number(),
+  [TrainingModeEnum.rebuildSynonym]: z.number(),
+  [TrainingModeEnum.index]: z.number(),
+  [TrainingModeEnum.qa]: z.number(),
+  [TrainingModeEnum.auto]: z.number(),
+  [TrainingModeEnum.image]: z.number(),
+  [TrainingModeEnum.imageParse]: z.number()
+};
+
+/**
+ * 各训练模式数量读契约：
+ * - 已知训练模式缺失时补 0；
+ * - 未来新增的未知训练模式键统一累加折叠到 `unknown` 桶，避免旧客户端崩溃或漏计错误总数。
+ */
+export const TrainingCountsSchema = z
+  .preprocess(
+    foldUnknownTrainingCounts,
+    z.object({
+      ...knownTrainingCountFields,
+      [UNKNOWN_ENUM_VALUE]: z.number().optional()
+    })
+  )
+  .meta({
+    description: '各训练模式数量',
+    override: ({ jsonSchema }) => {
+      jsonSchema.type = 'object';
+      jsonSchema.additionalProperties = { type: 'number' };
+    }
+  } satisfies ZodOpenApiMetadata);
 
 export const GetCollectionTrainingDetailResponseSchema = z.object({
-  trainingType: z
-    .enum(DatasetCollectionDataProcessModeEnum)
-    .optional()
-    .meta({ description: '训练类型' }),
+  trainingType: DatasetCollectionDataProcessModeOptionalReadSchema.meta({
+    description: '训练类型'
+  }),
   advancedTraining: z
     .object({
       customPdfParse: z.boolean().meta({ description: '自定义 PDF 解析' }),
@@ -346,7 +417,7 @@ export const SyncCollectionBodySchema = z.object({
 });
 export type SyncCollectionBodyType = z.infer<typeof SyncCollectionBodySchema>;
 
-export const SyncCollectionResponseSchema = z.enum(DatasetCollectionSyncResultEnum).meta({
+export const SyncCollectionResponseSchema = DatasetCollectionSyncResultReadSchema.meta({
   description: '同步结果'
 });
 export type SyncCollectionResponseType = z.infer<typeof SyncCollectionResponseSchema>;

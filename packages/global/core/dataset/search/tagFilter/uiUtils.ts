@@ -5,6 +5,7 @@ import {
   createTimeOperators,
   collectionIdOperators
 } from '../../constants';
+import { UNKNOWN_ENUM_VALUE } from '../../../../common/zod/enum';
 import type { DatasetCollectionTagType, DatasetTagType } from '../../type';
 import {
   type DatasetTagFilterField,
@@ -64,6 +65,7 @@ export const intersectWorkflowTagOptions = (
     const map = new Map<string, WorkflowTagFilterOption>();
     for (const item of list) {
       if (
+        item.tagType === UNKNOWN_ENUM_VALUE ||
         !isWorkflowTagFilterTagType(item.tagType) ||
         isInterfaceOnlyTagFilterTagType(item.tagType)
       ) {

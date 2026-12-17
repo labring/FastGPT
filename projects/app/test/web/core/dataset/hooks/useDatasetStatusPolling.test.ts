@@ -163,4 +163,21 @@ describe('useDatasetStatusPolling', () => {
     await tick(1);
     expect(request).toHaveBeenCalledTimes(2);
   });
+
+  it('stops polling immediately when pollingEnabled turns false in onSuccess (e.g. unknown-only tasks)', async () => {
+    const StoppableHarness = () => {
+      const [pollingEnabled, setPollingEnabled] = React.useState(true);
+      useDatasetStatusPolling(() => request(), {
+        pollingEnabled,
+        errorToast: '',
+        onSuccess: () => setPollingEnabled(false)
+      });
+      return null;
+    };
+
+    await act(async () => root.render(React.createElement(StoppableHarness)));
+    expect(request).toHaveBeenCalledTimes(1);
+    await tick(DATASET_STATUS_POLLING_INTERVAL * 3);
+    expect(request).toHaveBeenCalledTimes(1);
+  });
 });

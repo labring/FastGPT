@@ -20,6 +20,7 @@ import {
   type CollectionTagValueType,
   type DatasetTagType
 } from '@fastgpt/global/core/dataset/type';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import EmptyTip from '@fastgpt/web/components/common/EmptyTip';
 import { resolveDisplayedCollectionTag, TagTableContainer } from './TagCommon';
 import TagManageModal from './TagManageModal';
@@ -66,6 +67,7 @@ const buildRemoveTagGroups = (
 
       const tagId = String(resolved.tagDoc._id);
       const tagType = resolved.tagDoc.tagType ?? DatasetCollectionTagTypeEnum.string;
+      if (tagType === UNKNOWN_ENUM_VALUE) continue;
       const group = groups.get(tagId) ?? {
         tagId,
         tagName: resolved.tagDoc.tag,

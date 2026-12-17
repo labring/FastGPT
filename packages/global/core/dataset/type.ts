@@ -3,7 +3,9 @@ import type { DatasetModelIssue } from '../ai/model/issue';
 import {
   DataChunkSplitModeEnum,
   DatasetCollectionDataProcessModeEnum,
+  DatasetCollectionSyncResultEnum,
   DatasetCollectionTypeEnum,
+  DatasetSearchModeEnum,
   DatasetStatusEnum,
   DatasetTypeEnum,
   SearchScoreTypeEnum,
@@ -24,22 +26,41 @@ import {
 } from './apiDataset/type';
 import { SourceMemberSchema } from '../../support/user/type';
 import {
-  DatasetDataIndexStageEnum,
+  DATASET_DATA_STORED_INDEX_STATUS_VALUES,
   DatasetDataIndexStatusEnum,
   DatasetDataIndexTypeEnum
 } from './data/constants';
 import { FolderAccessModeSchema, ParentIdSchema } from '../../common/parentFolder/type';
 import z from 'zod';
+import type { ZodOpenApiMetadata } from 'zod-openapi';
 import { ObjectIdSchema } from '../../common/type/mongo';
 import { PermissionSchema } from '../../support/permission/controller';
 import { IntSchema, NumSchema } from '../../common/zod';
-import { strictEnum } from '../../common/zod/enum';
+import { fallbackEnum, optionalFallbackEnum, strictEnum } from '../../common/zod/enum';
 import { LOGO_ICON } from '../../common/system/constants';
 
 /* ===== Tag Type ===== */
 /** 标签类型枚举 */
 export { DatasetCollectionTagTypeEnum, DatasetCollectionTagTypeMap };
 export type DatasetCollectionTagType = `${DatasetCollectionTagTypeEnum}`;
+
+export const DatasetCollectionTagTypeReadSchema = fallbackEnum(DatasetCollectionTagTypeEnum);
+export type DatasetCollectionTagTypeRead = z.infer<typeof DatasetCollectionTagTypeReadSchema>;
+
+const DatasetCollectionTagTypeDefaultReadSchema = z
+  .preprocess(
+    (value) =>
+      value === undefined || value === null ? DatasetCollectionTagTypeEnum.string : value,
+    DatasetCollectionTagTypeReadSchema
+  )
+  .meta({
+    description: '标签类型：string(默认)/number/datetime/array',
+    override: ({ jsonSchema }) => {
+      jsonSchema.type = 'string';
+      jsonSchema.enum = Object.values(DatasetCollectionTagTypeReadSchema.unwrap().enum);
+      jsonSchema.default = DatasetCollectionTagTypeEnum.string;
+    }
+  } satisfies ZodOpenApiMetadata);
 
 /** 选项类标签的预设选项，空选项由前端草稿过滤后再提交。 */
 export const DatasetCollectionTagOptionsSchema = z
@@ -87,16 +108,37 @@ export const CollectionTagFilterItemSchema = z.object({
 export type CollectionTagFilterItem = z.infer<typeof CollectionTagFilterItemSchema>;
 
 /* ===== Chunk ===== */
-export const ChunkSettingsSchema = z.object({
-  trainingType: z
-    .enum(DatasetCollectionDataProcessModeEnum)
-    .optional()
-    .meta({ description: '训练类型' }),
+export const DatasetCollectionDataProcessModeWriteSchema = strictEnum(
+  DatasetCollectionDataProcessModeEnum,
+  {
+    reason: '集合分块与训练模式写入入参决定解析与建索引管线，非法值须拒绝'
+  }
+);
+export const DatasetCollectionDataProcessModeOptionalReadSchema = optionalFallbackEnum(
+  DatasetCollectionDataProcessModeEnum
+);
 
-  chunkTriggerType: z
-    .enum(ChunkTriggerConfigTypeEnum)
-    .optional()
-    .meta({ description: '分块触发时机' }),
+const ChunkTriggerConfigTypeWriteSchema = strictEnum(ChunkTriggerConfigTypeEnum, {
+  reason: '分块触发条件写入入参决定分块阈值计算，非法值须拒绝'
+});
+const ChunkSettingModeWriteSchema = strictEnum(ChunkSettingModeEnum, {
+  reason: '分块参数模式写入入参决定系统默认、自定义或智能分块路由，非法值须拒绝'
+});
+const DataChunkSplitModeWriteSchema = strictEnum(DataChunkSplitModeEnum, {
+  reason: '分块拆分模式写入入参决定切分算法，非法值须拒绝'
+});
+const ParagraphChunkAIModeWriteSchema = strictEnum(ParagraphChunkAIModeEnum, {
+  reason: '段落分块 AI 模式写入入参决定模型预处理策略，非法值须拒绝'
+});
+
+export const ChunkSettingsSchema = z.object({
+  trainingType: DatasetCollectionDataProcessModeWriteSchema.optional().meta({
+    description: '训练类型'
+  }),
+
+  chunkTriggerType: ChunkTriggerConfigTypeWriteSchema.optional().meta({
+    description: '分块触发时机'
+  }),
   chunkTriggerMinSize: NumSchema.optional().meta({ description: '分块触发最小大小' }),
 
   dataEnhanceCollectionName: z.boolean().optional().meta({ description: '增加集合名到分块里' }),
@@ -104,15 +146,13 @@ export const ChunkSettingsSchema = z.object({
   autoIndexes: z.boolean().optional().meta({ description: '自动生成索引' }),
   indexPrefixTitle: z.boolean().optional().meta({ description: '索引前缀标题' }),
 
-  chunkSettingMode: z
-    .enum(ChunkSettingModeEnum)
-    .optional()
-    .meta({ description: '系统参数/自定义参数' }),
-  chunkSplitMode: z.enum(DataChunkSplitModeEnum).optional().meta({ description: '分块拆分模式' }),
-  paragraphChunkAIMode: z
-    .enum(ParagraphChunkAIModeEnum)
-    .optional()
-    .meta({ description: '段落分块 AI 模式' }),
+  chunkSettingMode: ChunkSettingModeWriteSchema.optional().meta({
+    description: '系统参数/自定义参数'
+  }),
+  chunkSplitMode: DataChunkSplitModeWriteSchema.optional().meta({ description: '分块拆分模式' }),
+  paragraphChunkAIMode: ParagraphChunkAIModeWriteSchema.optional().meta({
+    description: '段落分块 AI 模式'
+  }),
   paragraphChunkDeep: NumSchema.optional().meta({ description: '段落分块深度' }),
   paragraphChunkMinSize: NumSchema.optional().meta({ description: '段落分块最小大小' }),
   chunkSize: NumSchema.optional().meta({ description: '分块大小' }),
@@ -121,6 +161,25 @@ export const ChunkSettingsSchema = z.object({
   qaPrompt: z.string().optional().meta({ description: 'QA 拆分提示词' })
 });
 export type ChunkSettingsType = z.infer<typeof ChunkSettingsSchema>;
+
+/** 分块配置读契约：历史或高版本未知可选枚举降级为 undefined，不中断知识库与集合读取。 */
+export const ChunkSettingsReadSchema = ChunkSettingsSchema.extend({
+  trainingType: DatasetCollectionDataProcessModeOptionalReadSchema.meta({
+    description: '训练类型'
+  }),
+  chunkTriggerType: optionalFallbackEnum(ChunkTriggerConfigTypeEnum).meta({
+    description: '分块触发时机'
+  }),
+  chunkSettingMode: optionalFallbackEnum(ChunkSettingModeEnum).meta({
+    description: '系统参数/自定义参数'
+  }),
+  chunkSplitMode: optionalFallbackEnum(DataChunkSplitModeEnum).meta({
+    description: '分块拆分模式'
+  }),
+  paragraphChunkAIMode: optionalFallbackEnum(ParagraphChunkAIModeEnum).meta({
+    description: '段落分块 AI 模式'
+  })
+});
 
 /* ===== Iultmzh file parse config ===== */
 // 外部文档解析服务开关,整体校验、整体存取;仅当 collection 的 customPdfParse=true
@@ -144,6 +203,14 @@ export const sangforFileParseConfigSchema = z
 export type IultmzhFileParseConfigType = z.infer<typeof sangforFileParseConfigSchema>;
 
 /* ===== Dataset ===== */
+export const DatasetTypeWriteSchema = strictEnum(DatasetTypeEnum, {
+  reason: '知识库创建、持久化实体与类型筛选入参必须指定受支持的知识库类型'
+});
+export const DatasetTypeReadSchema = fallbackEnum(DatasetTypeEnum);
+export type DatasetTypeRead = z.infer<typeof DatasetTypeReadSchema>;
+
+export const DatasetStatusReadSchema = fallbackEnum(DatasetStatusEnum);
+
 export const DatasetSchema = z
   .object({
     _id: ObjectIdSchema.meta({ description: '数据集 ID' }),
@@ -167,7 +234,7 @@ export const DatasetSchema = z
       .meta({ description: '头像' }),
     name: z.string().meta({ description: '名称' }),
     intro: z.string().meta({ description: '简介' }),
-    type: z.enum(DatasetTypeEnum).meta({ description: '数据集类型' }),
+    type: DatasetTypeWriteSchema.meta({ description: '数据集类型' }),
 
     vectorModelId: z.string().optional().meta({ description: '向量模型 ID' }),
     agentModelId: z.string().optional().meta({ description: 'AI 模型 ID' }),
@@ -183,7 +250,7 @@ export const DatasetSchema = z
       })
       .optional()
       .meta({ description: '网站配置' }),
-    chunkSettings: ChunkSettingsSchema.optional().meta({ description: '分块配置' }),
+    chunkSettings: ChunkSettingsReadSchema.optional().meta({ description: '分块配置' }),
 
     sangforFileParseConfig: sangforFileParseConfigSchema
       .optional()
@@ -232,24 +299,63 @@ export type DatasetEntityType = Omit<DatasetSchemaType, 'avatar' | 'createTime'>
 };
 
 /* ===== Collection ===== */
-export const DatasetCollectionTrainingPausedStatusSchema = z.enum([
-  'paused_unpaid',
-  'paused_capacity'
-]);
+export const DatasetCollectionTrainingPausedStatusSchema = strictEnum(
+  ['paused_unpaid', 'paused_capacity'] as const,
+  {
+    reason: '集合额度暂停状态参与训练暂停与恢复状态机及持久层约束，不可静默降级'
+  }
+);
 export type DatasetCollectionTrainingPausedStatus = z.infer<
   typeof DatasetCollectionTrainingPausedStatusSchema
 >;
 export const datasetTrainingPausedStatuses = DatasetCollectionTrainingPausedStatusSchema.options;
-export const DatasetCollectionTrainingStatusSchema = z.enum([
-  'active',
-  ...datasetTrainingPausedStatuses
-]);
+export const DatasetCollectionTrainingPausedStatusOptionalReadSchema = optionalFallbackEnum(
+  DatasetCollectionTrainingPausedStatusSchema.enum
+);
+export const DatasetCollectionTrainingStatusSchema = strictEnum(
+  ['active', ...datasetTrainingPausedStatuses] as const,
+  {
+    reason: '集合本轮训练持久化状态决定调度与对账状态机，不可静默降级'
+  }
+);
 export type DatasetCollectionTrainingStatus = z.infer<typeof DatasetCollectionTrainingStatusSchema>;
 
 export const DatasetCollectionParseStatusSchema = strictEnum(['active', 'error'], {
   reason: '文档解析状态决定解析队列执行与失败重试状态机，不可静默降级'
 });
 export type DatasetCollectionParseStatus = z.infer<typeof DatasetCollectionParseStatusSchema>;
+
+export const TrainingModeWriteSchema = strictEnum(TrainingModeEnum, {
+  reason: '训练队列运行态与持久层写入必须匹配受支持的训练模式'
+});
+export const TrainingModeReadSchema = fallbackEnum(TrainingModeEnum);
+export type TrainingModeRead = z.infer<typeof TrainingModeReadSchema>;
+
+export const CollectionTrainingStatusReadSchema = fallbackEnum(CollectionTrainingStatusEnum);
+export type CollectionTrainingStatusRead = z.infer<typeof CollectionTrainingStatusReadSchema>;
+
+const CollectionTrainingStatusDefaultReadSchema = z
+  .preprocess(
+    (value) => (value === undefined ? CollectionTrainingStatusEnum.ready : value),
+    CollectionTrainingStatusReadSchema
+  )
+  .meta({
+    description: '最慢训练阶段状态',
+    override: ({ jsonSchema }) => {
+      jsonSchema.type = 'string';
+      jsonSchema.enum = Object.values(CollectionTrainingStatusReadSchema.unwrap().enum);
+      jsonSchema.default = CollectionTrainingStatusEnum.ready;
+    }
+  } satisfies ZodOpenApiMetadata);
+
+export const DatasetCollectionTypeWriteSchema = strictEnum(DatasetCollectionTypeEnum, {
+  reason: '集合持久化实体与服务端核心分支依赖受支持的集合类型，不可在实体模型静默降级'
+});
+export const DatasetCollectionTypeReadSchema = fallbackEnum(DatasetCollectionTypeEnum);
+export type DatasetCollectionTypeRead = z.infer<typeof DatasetCollectionTypeReadSchema>;
+
+export const DatasetCollectionSyncResultReadSchema = fallbackEnum(DatasetCollectionSyncResultEnum);
+export type DatasetCollectionSyncResultRead = z.infer<typeof DatasetCollectionSyncResultReadSchema>;
 
 /** 文档本轮训练的持久状态，仅供训练写入、消费与对账读取。 */
 export const DatasetCollectionTrainingSchema = z.object({
@@ -270,7 +376,7 @@ export const DatasetCollectionTrainingSchema = z.object({
     .optional(),
   usageId: ObjectIdSchema,
   runId: z.string().optional(),
-  runningItems: z.record(ObjectIdSchema, z.enum(TrainingModeEnum)).optional(),
+  runningItems: z.record(ObjectIdSchema, TrainingModeWriteSchema).optional(),
   revision: z.int().nonnegative()
 });
 
@@ -280,7 +386,7 @@ export type DatasetCollectionParsePayload = Pick<
   'rawTextS3Key' | 'pendingName' | 'clearBeforePromote'
 >;
 
-export const DatasetCollectionSchema = ChunkSettingsSchema.omit({
+export const DatasetCollectionSchema = ChunkSettingsReadSchema.omit({
   trainingType: true
 }).extend({
   _id: ObjectIdSchema.meta({ description: '集合 ID' }),
@@ -289,7 +395,7 @@ export const DatasetCollectionSchema = ChunkSettingsSchema.omit({
   datasetId: ObjectIdSchema.meta({ description: '数据集 ID' }),
   parentId: ParentIdSchema.meta({ description: '父级 ID' }),
   name: z.string().meta({ description: '名称' }),
-  type: z.enum(DatasetCollectionTypeEnum).meta({ description: '集合类型' }),
+  type: DatasetCollectionTypeWriteSchema.meta({ description: '集合类型' }),
   tags: z
     .array(z.union([z.string(), CollectionTagValueSchema]))
     .optional()
@@ -329,10 +435,9 @@ export const DatasetCollectionSchema = ChunkSettingsSchema.omit({
   metadata: z.record(z.string(), z.any()).optional().meta({ description: '其他元数据' }),
 
   customPdfParse: z.boolean().optional().meta({ description: '自定义 PDF 解析' }),
-  trainingType: z
-    .enum(DatasetCollectionDataProcessModeEnum)
-    .optional()
-    .meta({ description: '训练类型' })
+  trainingType: DatasetCollectionDataProcessModeOptionalReadSchema.meta({
+    description: '训练类型'
+  })
 });
 export type DatasetCollectionSchemaType = z.infer<typeof DatasetCollectionSchema> & {
   training?: z.infer<typeof DatasetCollectionTrainingSchema>;
@@ -343,9 +448,7 @@ export const DatasetCollectionTagsSchema = z.object({
   teamId: ObjectIdSchema.meta({ description: '团队 ID' }),
   datasetId: ObjectIdSchema.meta({ description: '数据集 ID' }),
   tag: z.string().meta({ description: '标签' }),
-  tagType: z.enum(DatasetCollectionTagTypeEnum).default(DatasetCollectionTagTypeEnum.string).meta({
-    description: '标签类型：string(默认)/number/datetime/array'
-  }),
+  tagType: DatasetCollectionTagTypeDefaultReadSchema,
   options: DatasetCollectionTagOptionsSchema.optional(),
   fromMigration: z.boolean().optional().meta({
     description: '标识该记录是旧标签迁移/旧格式输入创建的 default_tag 承载记录'
@@ -354,10 +457,29 @@ export const DatasetCollectionTagsSchema = z.object({
 export type DatasetCollectionTagsSchemaType = z.infer<typeof DatasetCollectionTagsSchema>;
 
 /* ===== Data ===== */
+export const DatasetDataIndexTypeWriteSchema = strictEnum(DatasetDataIndexTypeEnum, {
+  reason: '向量索引写入与存储对账迁移必须校验受支持的索引类型，避免未知类型被当作文本重算'
+});
+export const DatasetDataIndexTypeReadSchema = fallbackEnum(DatasetDataIndexTypeEnum);
+export type DatasetDataIndexTypeRead = z.infer<typeof DatasetDataIndexTypeReadSchema>;
+
+export const DatasetDataIndexTypeDefaultReadSchema = z
+  .preprocess(
+    (value) => (value === undefined || value === null ? DatasetDataIndexTypeEnum.custom : value),
+    DatasetDataIndexTypeReadSchema
+  )
+  .meta({
+    description: '索引类型, 外部接口不需要传，都 custom，其他 type 是系统自动生成的',
+    override: ({ jsonSchema }) => {
+      jsonSchema.type = 'string';
+      jsonSchema.enum = Object.values(DatasetDataIndexTypeReadSchema.unwrap().enum);
+      jsonSchema.default = DatasetDataIndexTypeEnum.custom;
+    }
+  } satisfies ZodOpenApiMetadata);
+
+/** 向量索引项严格写与实体契约：缺省 type 默认 custom，显式传入非受支持类型直接校验失败。 */
 export const DatasetDataIndexItemSchema = z.object({
-  type: z
-    .enum(DatasetDataIndexTypeEnum)
-    .optional()
+  type: DatasetDataIndexTypeWriteSchema.optional()
     .default(DatasetDataIndexTypeEnum.custom)
     .meta({ description: '索引类型, 外部接口不需要传，都 custom，其他 type 是系统自动生成的' }),
   dataId: z
@@ -368,16 +490,38 @@ export const DatasetDataIndexItemSchema = z.object({
 imageEmbedding - 图片的 objectKey/url`
   })
 });
-const DatasetDataDraftIndexSchema = DatasetDataIndexItemSchema.omit({
+const DatasetDataDraftIndexWriteSchema = DatasetDataIndexItemSchema.omit({
   dataId: true
 });
-const DatasetDataIndexOptionalSchema = DatasetDataDraftIndexSchema.extend({
+const DatasetDataIndexOptionalWriteSchema = DatasetDataDraftIndexWriteSchema.extend({
   dataId: z.string().optional().meta({
     example: '68ad85a7463006c963799a05',
     description: '向量库里数据 ID（可选），可用于相同索引不重复创建，节省一次向量更新'
   })
 });
 export type DatasetDataIndexItemType = z.infer<typeof DatasetDataIndexItemSchema>;
+
+/** 向量索引项读契约：仅缺省或 null 沿用历史 custom 默认值，显式未知类型降级为 unknown 供界面只读展示。 */
+export const DatasetDataIndexItemReadSchema = DatasetDataIndexItemSchema.extend({
+  type: DatasetDataIndexTypeDefaultReadSchema
+});
+export type DatasetDataIndexItemReadType = z.infer<typeof DatasetDataIndexItemReadSchema>;
+
+export const DatasetDataIndexStatusReadSchema = fallbackEnum(DatasetDataIndexStatusEnum);
+
+/** 持久化索引状态读契约：缺省或 null 沿用历史已完成索引（undefined），显式未知高版本阶段降级为 unknown 触发写保护。 */
+export const DatasetDataStoredIndexStatusReadSchema = z
+  .preprocess(
+    (value) => (value === null ? undefined : value),
+    fallbackEnum(DATASET_DATA_STORED_INDEX_STATUS_VALUES).optional()
+  )
+  .meta({
+    description: '索引阶段或历史索引状态，字段缺失表示已完成索引',
+    override: ({ jsonSchema }) => {
+      jsonSchema.type = 'string';
+      jsonSchema.enum = [...DATASET_DATA_STORED_INDEX_STATUS_VALUES];
+    }
+  } satisfies ZodOpenApiMetadata);
 
 export const DatasetDataFieldSchema = z.object({
   q: z.string().meta({ description: '问题/主文本' }),
@@ -408,11 +552,8 @@ export const DatasetDataSchema = DatasetDataFieldSchema.extend({
   forbid: z.boolean().optional().meta({ description: '是否禁用' }),
   fullTextToken: z.string().meta({ description: '全文 token' }),
   indexes: z.array(DatasetDataIndexItemSchema).meta({ description: '向量索引' }),
-  draftIndexes: z.array(DatasetDataDraftIndexSchema).optional(),
-  indexStatus: z
-    .union([z.enum(DatasetDataIndexStageEnum), z.enum(DatasetDataIndexStatusEnum)])
-    .optional()
-    .meta({ description: '索引阶段或历史索引状态，字段缺失表示已完成索引' }),
+  draftIndexes: z.array(DatasetDataDraftIndexWriteSchema).optional(),
+  indexStatus: DatasetDataStoredIndexStatusReadSchema,
   indexError: z.boolean().optional(),
   indexErrorMsg: z.string().optional().meta({ description: '索引错误信息' }),
   trainingIndexSize: z.number().optional().meta({ description: '训练阶段索引大小' }),
@@ -441,7 +582,7 @@ export const DatasetTrainingSchema = z.object({
   billId: z.string().meta({ description: '账单 ID' }),
   expireAt: z.coerce.date().meta({ description: '过期时间' }),
   lockTime: z.coerce.date().meta({ description: '锁定时间' }),
-  mode: z.enum(TrainingModeEnum).meta({ description: '训练模式' }),
+  mode: TrainingModeReadSchema.meta({ description: '训练模式' }),
   dataId: ObjectIdSchema.optional().meta({ description: '数据 ID' }),
   q: z.string().meta({ description: '问题/主文本' }),
   a: z.string().meta({ description: '回答/补充文本' }),
@@ -452,7 +593,7 @@ export const DatasetTrainingSchema = z.object({
   indexSize: z.number().optional().meta({ description: '索引大小' }),
   weight: z.number().meta({ description: '权重' }),
   indexes: z
-    .array(DatasetDataIndexItemSchema.omit({ dataId: true }))
+    .array(DatasetDataIndexItemReadSchema.omit({ dataId: true }))
     .meta({ description: '向量索引' }),
   retryCount: z.number().meta({ description: '重试次数' }),
   errorMsg: z.string().optional().meta({ description: '错误信息' }),
@@ -481,15 +622,11 @@ export const CollectionTrainingStatusSchema = z.object({
     .meta({ description: '仍会继续处理的训练数量' }),
   finalErrorAmount: z.number().optional().default(0).meta({ description: '最终/阻塞异常训练数量' }),
   hasError: z.boolean().optional().default(false).meta({ description: '是否存在最终/阻塞异常' }),
-  slowestTrainingMode: z.enum(TrainingModeEnum).optional().meta({ description: '最慢训练阶段' }),
-  slowestTrainingStatus: z
-    .enum(CollectionTrainingStatusEnum)
-    .optional()
-    .default(CollectionTrainingStatusEnum.ready)
-    .meta({ description: '最慢训练阶段状态' }),
-  pausedStatus: DatasetCollectionTrainingPausedStatusSchema.optional()
-    .catch(undefined)
-    .meta({ description: '集合因团队额度不足暂停的原因（积分不足或知识库容量不足）' })
+  slowestTrainingMode: TrainingModeReadSchema.optional().meta({ description: '最慢训练阶段' }),
+  slowestTrainingStatus: CollectionTrainingStatusDefaultReadSchema,
+  pausedStatus: DatasetCollectionTrainingPausedStatusOptionalReadSchema.meta({
+    description: '集合因团队额度不足暂停的原因（积分不足或知识库容量不足）'
+  })
 });
 export type CollectionTrainingStatusType = z.infer<typeof CollectionTrainingStatusSchema>;
 
@@ -511,7 +648,7 @@ export const DatasetListItemSchema = z.object({
   updateTime: z.coerce.date().meta({ description: '更新时间' }),
   name: z.string().meta({ description: '名称' }),
   intro: z.string().meta({ description: '简介' }),
-  type: z.enum(DatasetTypeEnum).meta({ description: '数据集类型' }),
+  type: DatasetTypeReadSchema.meta({ description: '数据集类型' }),
   permission: PermissionSchema,
   appCount: IntSchema.optional().meta({
     description: '被正式应用引用的数量，开启引用统计时仅非文件夹资源的 Owner 返回',
@@ -544,16 +681,16 @@ export const DatasetItemSchema = DatasetSchema.omit({
   agentModel: true,
   vlmModel: true
 }).extend({
-  status: z.enum(DatasetStatusEnum).meta({ description: '状态' }),
+  type: DatasetTypeReadSchema.meta({ description: '数据集类型' }),
+  status: DatasetStatusReadSchema.meta({ description: '状态' }),
   hasTrainingTask: z.boolean().meta({
     description: '是否存在普通训练任务或待处理、处理中、失败的索引/同义词重建数据',
     example: false
   }),
   errorMsg: z.string().optional().meta({ description: '错误信息' }),
-  permissionSyncStatus: z
-    .enum(DatasetStatusEnum)
-    .optional()
-    .meta({ description: '外部文件权限同步状态；仅在 permissionSync 开启时返回' }),
+  permissionSyncStatus: DatasetStatusReadSchema.optional().meta({
+    description: '外部文件权限同步状态；仅在 permissionSync 开启时返回'
+  }),
   permissionSyncErrorMsg: z.string().optional().meta({ description: '外部文件权限同步失败信息' }),
   vectorModel: EmbeddingModelDataSchema.optional().meta({
     description: '向量模型；模型已删除时为空，已停用模型仍返回展示数据'
@@ -570,9 +707,7 @@ export type DatasetItemType = z.infer<typeof DatasetItemSchema>;
 export const DatasetTagSchema = z.object({
   _id: ObjectIdSchema.meta({ description: '标签 ID' }),
   tag: z.string().meta({ description: '标签' }),
-  tagType: z.enum(DatasetCollectionTagTypeEnum).default(DatasetCollectionTagTypeEnum.string).meta({
-    description: '标签类型：string(默认)/number/datetime/array'
-  }),
+  tagType: DatasetCollectionTagTypeDefaultReadSchema,
   options: DatasetCollectionTagOptionsSchema.optional(),
   fromMigration: z.boolean().optional().meta({
     description: '是否为旧标签数据的系统承载定义'
@@ -588,6 +723,10 @@ export type TagUsageType = z.infer<typeof TagUsageSchema>;
 
 /* ================= collection ===================== */
 export const DatasetCollectionItemSchema = CollectionWithDatasetSchema.extend({
+  type: DatasetCollectionTypeReadSchema.meta({ description: '集合类型' }),
+  dataset: DatasetSchema.extend({
+    type: DatasetTypeReadSchema.meta({ description: '数据集类型' })
+  }),
   // 详情接口的 tags 由 collectionTagsToTagLabel 解析为标签名格式（string | { tag, value }），区别于存储格式（string | { tagId, value }）
   tags: z
     .array(CollectionTagLabelSchema)
@@ -619,11 +758,10 @@ export const DatasetDataItemSchema = DatasetDataFieldSchema.extend({
   sourceName: z.string().meta({ description: '来源名称' }),
   sourceId: z.string().optional().meta({ description: '来源 ID' }),
   chunkIndex: z.number().meta({ description: '块索引' }),
-  indexes: z.array(DatasetDataIndexItemSchema).meta({ description: '向量索引' }),
-  indexStatus: z
-    .enum(DatasetDataIndexStatusEnum)
-    .optional()
-    .meta({ description: '索引状态，字段缺失表示已索引的历史数据' }),
+  indexes: z.array(DatasetDataIndexItemReadSchema).meta({ description: '向量索引' }),
+  indexStatus: DatasetDataIndexStatusReadSchema.optional().meta({
+    description: '索引状态，字段缺失表示已索引的历史数据'
+  }),
   indexErrorMsg: z.string().optional().meta({ description: '索引错误信息' }),
   imageDescMap: z.record(z.string(), z.string()).optional().meta({ description: '图片描述映射' }),
   isOwner: z.boolean().meta({ description: '是否为 owner' }),
@@ -645,7 +783,7 @@ export const UpdateDatasetDataPropsSchema = z.object({
     example: 'FastGPT 是一个 AI Agent 构建平台',
     description: '回答/补充文本'
   }),
-  indexes: z.array(DatasetDataIndexOptionalSchema).optional().meta({
+  indexes: z.array(DatasetDataIndexOptionalWriteSchema).optional().meta({
     description: '向量索引列表'
   }),
   imageId: z.string().optional().meta({
@@ -668,10 +806,9 @@ export const CreateDatasetDataPropsSchema = z.object({
   q: z.string().meta({ description: '问题/主文本' }),
   a: z.string().optional().meta({ description: '回答/补充文本' }),
   imageId: z.string().optional().meta({ description: '图片 ID' }),
-  indexes: z
-    .array(DatasetDataIndexItemSchema.omit({ dataId: true }))
-    .optional()
-    .meta({ description: '向量索引列表' }),
+  indexes: z.array(DatasetDataDraftIndexWriteSchema).optional().meta({
+    description: '向量索引列表'
+  }),
   indexPrefix: z.string().optional().meta({ description: '索引前缀标题' }),
   metadata: z.record(z.string(), z.any()).optional().meta({ description: '自定义元数据' })
 });
@@ -697,8 +834,16 @@ export const DatasetFileSchema = z.object({
 export type DatasetFileSchemaType = z.infer<typeof DatasetFileSchema>;
 
 /* ============= search =============== */
+export const DatasetSearchModeWriteSchema = strictEnum(DatasetSearchModeEnum, {
+  reason: '知识库检索模式入参决定召回链路与多库向量模型一致性校验，非法值须返回 400'
+});
+export const DatasetSearchModeReadSchema = fallbackEnum(DatasetSearchModeEnum);
+
+export const SearchScoreTypeReadSchema = fallbackEnum(SearchScoreTypeEnum);
+export type SearchScoreTypeRead = z.infer<typeof SearchScoreTypeReadSchema>;
+
 const SearchScoreItemSchema = z.object({
-  type: z.enum(SearchScoreTypeEnum).meta({ description: '评分类型' }),
+  type: SearchScoreTypeReadSchema.meta({ description: '评分类型' }),
   value: z.number().meta({ description: '评分值' }),
   index: z.number().meta({ description: '索引' })
 });

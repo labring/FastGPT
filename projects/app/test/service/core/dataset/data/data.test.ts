@@ -2689,4 +2689,130 @@ describe('Dataset data service', () => {
       expect(await findPendingPrivateTtlKeys(data.imageId)).toEqual([]);
     });
   });
+
+  describe('unknown persisted indexes and draftIndexes protection', () => {
+    it('rejects full index replacement (empty or overwrite by dataId) when chunk has unknown index while keeping content-only edit safe', async () => {
+      const { data } = await createMongoData({
+        q: 'original q',
+        indexes: [
+          { type: DatasetDataIndexTypeEnum.default, dataId: 'default-1', text: 'original q' }
+        ]
+      });
+      await connectionMongo.connection.collection('dataset_datas').updateOne(
+        { _id: data._id },
+        {
+          $set: {
+            indexes: [
+              { type: 'futureIndex', dataId: 'future-1', text: 'future-text' },
+              { type: DatasetDataIndexTypeEnum.default, dataId: 'default-1', text: 'original q' }
+            ]
+          }
+        }
+      );
+
+      // 1. 显式传空 indexes 数组（旧版整组替换）必须拒绝，原未知索引不被删除
+      await expect(
+        updateDatasetDataByIndexes({
+          dataId: String(data._id),
+          q: 'attempt empty',
+          indexes: [],
+          model: embeddingModel
+        })
+      ).rejects.toBe('Unsupported dataset data index type cannot be updated');
+
+      // 2. 按原 dataId 提交 type: custom 企图覆盖未知索引必须拒绝
+      await expect(
+        updateDatasetDataByIndexes({
+          dataId: String(data._id),
+          q: 'attempt overwrite',
+          indexes: [
+            {
+              dataId: 'future-1',
+              type: DatasetDataIndexTypeEnum.custom,
+              text: 'overwrite-as-custom'
+            }
+          ],
+          model: embeddingModel
+        })
+      ).rejects.toBe('Unsupported dataset data index type cannot be updated');
+
+      expect(mockVectorInsert).not.toHaveBeenCalled();
+      expect(mockVectorDelete).not.toHaveBeenCalled();
+      const rawAfterReject = await connectionMongo.connection
+        .collection('dataset_datas')
+        .findOne({ _id: data._id });
+      expect(rawAfterReject?.indexes).toEqual([
+        { type: 'futureIndex', dataId: 'future-1', text: 'future-text' },
+        { type: DatasetDataIndexTypeEnum.default, dataId: 'default-1', text: 'original q' }
+      ]);
+
+      // 3. 省略 indexes 仅改正文：安全路径只更新系统索引，原未知索引必须原样保留在库中
+      await updateDatasetDataSystemIndexes({
+        dataId: String(data._id),
+        q: 'updated q only',
+        model: embeddingModel
+      });
+      const rawAfterContentEdit = await connectionMongo.connection
+        .collection('dataset_datas')
+        .findOne({ _id: data._id });
+      expect(rawAfterContentEdit?.q).toBe('updated q only');
+      expect(rawAfterContentEdit?.indexes).toEqual(
+        expect.arrayContaining([
+          { type: 'futureIndex', dataId: 'future-1', text: 'future-text' },
+          expect.objectContaining({
+            type: DatasetDataIndexTypeEnum.default,
+            text: 'updated q only'
+          })
+        ])
+      );
+    });
+
+    it('rejects both content-only and explicit-indexes recovery when failed initial training chunk has unknown draftIndexes', async () => {
+      const { data } = await createMongoData({
+        q: 'failed draft chunk',
+        indexes: []
+      });
+      await connectionMongo.connection.collection('dataset_datas').updateOne(
+        { _id: data._id },
+        {
+          $set: {
+            indexStatus: DatasetDataIndexStageEnum.index,
+            indexError: true,
+            indexErrorMsg: 'embedding failed',
+            draftIndexes: [{ type: 'futureDraft', text: 'future-draft-text' }]
+          }
+        }
+      );
+
+      // 1. 省略 indexes 仅改正文恢复失败分块：禁止清除未知草稿和失败状态
+      await expect(
+        updateDatasetDataSystemIndexes({
+          dataId: String(data._id),
+          q: 'edited q',
+          model: embeddingModel
+        })
+      ).rejects.toBe('Unsupported dataset data index type cannot be updated');
+
+      // 2. 显式传空 indexes 数组恢复失败分块：同样禁止清除未知草稿和失败状态
+      await expect(
+        updateDatasetDataByIndexes({
+          dataId: String(data._id),
+          q: 'edited q',
+          indexes: [],
+          model: embeddingModel
+        })
+      ).rejects.toBe('Unsupported dataset data index type cannot be updated');
+
+      expect(mockVectorInsert).not.toHaveBeenCalled();
+      expect(mockVectorDelete).not.toHaveBeenCalled();
+      const rawAfterReject = await connectionMongo.connection
+        .collection('dataset_datas')
+        .findOne({ _id: data._id });
+      expect(rawAfterReject?.draftIndexes).toEqual([
+        { type: 'futureDraft', text: 'future-draft-text' }
+      ]);
+      expect(rawAfterReject?.indexStatus).toBe(DatasetDataIndexStageEnum.index);
+      expect(rawAfterReject?.indexError).toBe(true);
+    });
+  });
 });

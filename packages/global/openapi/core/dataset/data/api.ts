@@ -3,12 +3,13 @@ import z from 'zod';
 import { ObjectIdSchema } from '../../../../common/type/mongo';
 import {
   DatasetCollectionSchema,
+  DatasetDataIndexItemReadSchema,
   DatasetDataIndexItemSchema,
+  DatasetDataIndexStatusReadSchema,
   DatasetDataItemSchema,
   UpdateDatasetDataPropsSchema
 } from '../../../../core/dataset/type';
 import { DatasetCollectionDataProcessModeEnum } from '../../../../core/dataset/constants';
-import { DatasetDataIndexStatusEnum } from '../../../../core/dataset/data/constants';
 import { createPaginationSchema, PaginationResponseSchema } from '../../../api';
 import {
   createOptionalOutLinkChatTargetInputSchema,
@@ -102,7 +103,7 @@ export const CreateDatasetDataIndexBodySchema = DatasetDataIndexContentSchema.ex
 });
 export type CreateDatasetDataIndexBody = z.infer<typeof CreateDatasetDataIndexBodySchema>;
 export const DatasetDataIndexResponseSchema = z.object({
-  index: DatasetDataIndexItemSchema
+  index: DatasetDataIndexItemReadSchema
 });
 export type DatasetDataIndexResponse = z.infer<typeof DatasetDataIndexResponseSchema>;
 
@@ -321,10 +322,9 @@ export const GetDataListItemSchema = z.object({
   imageSize: z.number().optional().meta({ description: '图片大小（字节）' }),
   imagePreviewUrl: z.string().optional().meta({ description: '图片预览 URL' }),
   chunkIndex: z.number().optional().meta({ description: '块索引' }),
-  indexStatus: z
-    .enum(DatasetDataIndexStatusEnum)
-    .optional()
-    .meta({ description: '索引状态，字段缺失表示已索引的历史数据' }),
+  indexStatus: DatasetDataIndexStatusReadSchema.optional().meta({
+    description: '索引状态，字段缺失表示已索引的历史数据'
+  }),
   indexErrorMsg: z.string().optional().meta({ description: '索引错误信息' }),
   updated: z.boolean().optional().meta({ description: '是否已更新' })
 });

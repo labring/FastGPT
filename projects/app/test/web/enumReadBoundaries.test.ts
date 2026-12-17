@@ -42,11 +42,41 @@ import { getAppFolderPath, getReferencedApps } from '@/web/core/app/api/app';
 import { getChannelPageList } from '@/web/core/ai/model/channel';
 import { getAppChartData, searchAppChatLogs } from '@/web/core/app/api/log';
 import { getAppVersionList } from '@/web/core/app/api/version';
-import { getDatasetPaths, getDatasets, getDatasetsV2 } from '@/web/core/dataset/api';
 import {
+  getDatasetById,
+  getDatasetPaths,
+  getDatasets,
+  getDatasetsV2,
+  postDatasetSearch
+} from '@/web/core/dataset/api';
+import {
+  getAllTags,
+  getDatasetCollectionById,
   getDatasetCollectionPathById,
-  getDatasetCollections
+  getDatasetCollections,
+  getDatasetCollectionTrainingDetail,
+  postLinkCollectionSync
 } from '@/web/core/dataset/api/collection';
+import {
+  getApiDatasetCatalog,
+  getApiDatasetFileList,
+  getApiDatasetSyncState
+} from '@/web/core/dataset/api/apiDataset';
+import {
+  createDatasetDataIndex,
+  getDatasetDataItemById,
+  getDatasetDataList,
+  updateDatasetDataIndex
+} from '@/web/core/dataset/api/data';
+import {
+  getDatasetTrainingError,
+  getTrainingDataDetail,
+  getTrainingError
+} from '@/web/core/dataset/api/training';
+import { DatasetDataIndexTypeEnum } from '@fastgpt/global/core/dataset/data/constants';
+import { isDatasetDataEditableStatus } from '@fastgpt/global/core/dataset/data/utils';
+import { isKnownTrainingMode } from '@fastgpt/global/core/dataset/utils';
+import { canEditTrainingErrorItem } from '@/pageComponents/dataset/detail/CollectionCard/trainingErrorUtils';
 import { getSkillFolderPath, getSkillListV2, getSkillVersionList } from '@/web/core/skill/api';
 import { getModelStatus, postModelStatusProbe } from '@/web/core/ai/model/statusApi';
 import { getSystemMigrationList } from '@/web/common/system/migrations/api';
@@ -982,5 +1012,218 @@ describe('frontend HTTP read boundary enum normalization', () => {
     });
     mocks.adminPost.mockResolvedValueOnce(null);
     await expect(getPays({ pageNum: 1, pageSize: 20 })).rejects.toThrow(TypeError);
+  });
+
+  it('normalizes dataset, collection, training, tag, apiDataset, data detail, and search read boundaries', async () => {
+    mocks.get.mockResolvedValueOnce({
+      _id: 'ds1',
+      type: 'futureDatasetType',
+      status: 'futureStatus',
+      permissionSyncStatus: 'futureSyncStatus',
+      chunkSettings: { trainingType: 'futureProcessMode', chunkSplitMode: 'futureSplit' }
+    });
+    const datasetDetail = await getDatasetById('ds1');
+    expect(datasetDetail.type).toBe(UNKNOWN_ENUM_VALUE);
+    expect(datasetDetail.status).toBe(UNKNOWN_ENUM_VALUE);
+    expect(datasetDetail.permissionSyncStatus).toBe(UNKNOWN_ENUM_VALUE);
+    expect(datasetDetail.chunkSettings?.trainingType).toBeUndefined();
+    expect(datasetDetail.chunkSettings?.chunkSplitMode).toBeUndefined();
+
+    mocks.post.mockResolvedValueOnce({
+      total: 1,
+      list: [
+        {
+          _id: 'c1',
+          type: 'futureColType',
+          trainingType: 'futureProcessMode',
+          slowestTrainingMode: 'futureStage',
+          slowestTrainingStatus: 'futureStatus',
+          pausedStatus: 'futurePause'
+        }
+      ]
+    });
+    const colList = await getDatasetCollections({ datasetId: 'ds1', offset: 0, pageSize: 20 });
+    expect(colList.list[0]).toMatchObject({
+      type: UNKNOWN_ENUM_VALUE,
+      trainingType: undefined,
+      slowestTrainingMode: UNKNOWN_ENUM_VALUE,
+      slowestTrainingStatus: UNKNOWN_ENUM_VALUE,
+      pausedStatus: undefined
+    });
+
+    mocks.get.mockResolvedValueOnce({
+      _id: 'c1',
+      type: 'futureColType',
+      chunkSplitMode: 'futureSplit',
+      slowestTrainingStatus: 'futureStatus',
+      dataset: { _id: 'ds1', type: 'futureDatasetType' }
+    });
+    const colDetail = await getDatasetCollectionById('c1');
+    expect(colDetail.type).toBe(UNKNOWN_ENUM_VALUE);
+    expect(colDetail.chunkSplitMode).toBeUndefined();
+    expect(colDetail.slowestTrainingStatus).toBe(UNKNOWN_ENUM_VALUE);
+    expect(colDetail.dataset.type).toBe(UNKNOWN_ENUM_VALUE);
+
+    mocks.get.mockResolvedValueOnce({
+      trainingType: 'futureProcessMode',
+      advancedTraining: { customPdfParse: false, imageIndex: false, autoIndexes: false },
+      queuedCounts: { futureMode: 2 },
+      trainingCounts: {},
+      errorCounts: { futureA: 1, futureB: 3 },
+      trainedCount: 10
+    });
+    const trainingDetail = await getDatasetCollectionTrainingDetail('c1');
+    expect(trainingDetail.trainingType).toBeUndefined();
+    expect(trainingDetail.queuedCounts[UNKNOWN_ENUM_VALUE]).toBe(2);
+    expect(trainingDetail.errorCounts[UNKNOWN_ENUM_VALUE]).toBe(4);
+
+    mocks.post.mockResolvedValueOnce('futureSyncResult');
+    expect(await postLinkCollectionSync('c1')).toBe(UNKNOWN_ENUM_VALUE);
+    mocks.post.mockResolvedValueOnce(null);
+    await expect(postLinkCollectionSync('c1')).rejects.toThrow(TypeError);
+
+    mocks.get.mockResolvedValueOnce({
+      list: [
+        { _id: 't1', tag: 'legacy' },
+        { _id: 't2', tag: 'future', tagType: 'futureTagType' }
+      ]
+    });
+    const tags = await getAllTags('ds1');
+    expect(tags.list.map((item) => item.tagType)).toEqual(['string', UNKNOWN_ENUM_VALUE]);
+
+    mocks.post.mockResolvedValueOnce([{ id: 'f1', type: 'futureNodeType', name: 'Node' }]);
+    expect((await getApiDatasetFileList({ datasetId: 'ds1' }))[0]?.type).toBe(UNKNOWN_ENUM_VALUE);
+    mocks.post.mockResolvedValueOnce([{ id: 'd1', type: 'futureNodeType', name: 'Dir' }]);
+    expect((await getApiDatasetCatalog({}))[0]?.type).toBe(UNKNOWN_ENUM_VALUE);
+    mocks.get.mockResolvedValueOnce({
+      syncAll: false,
+      collections: [{ collectionId: 'c1', sourceId: 's1', type: 'futureColType' }]
+    });
+    expect((await getApiDatasetSyncState({ datasetId: 'ds1' })).collections[0]?.type).toBe(
+      UNKNOWN_ENUM_VALUE
+    );
+
+    mocks.get.mockResolvedValueOnce({
+      id: 'data1',
+      indexes: [
+        { dataId: 'v1', type: 'futureIndexType', text: 'abc' },
+        { dataId: 'v2', text: 'legacy-missing-type' },
+        { dataId: 'v3', type: null, text: 'legacy-null-type' }
+      ],
+      indexStatus: 'futureChunkStatus'
+    });
+    const dataDetail = await getDatasetDataItemById('data1');
+    expect(dataDetail.indexes.map((idx) => idx.type)).toEqual([
+      UNKNOWN_ENUM_VALUE,
+      'custom',
+      'custom'
+    ]);
+    expect(dataDetail.indexStatus).toBe(UNKNOWN_ENUM_VALUE);
+
+    mocks.post.mockResolvedValueOnce({
+      total: 2,
+      list: [{ _id: 'd1', indexStatus: 'futureStatus' }, { _id: 'd2' }]
+    });
+    const dataList = await getDatasetDataList({ collectionId: 'c1', offset: 0, pageSize: 20 });
+    expect(dataList.list.map((item) => item.indexStatus)).toEqual([UNKNOWN_ENUM_VALUE, undefined]);
+    expect(isDatasetDataEditableStatus(dataList.list[0]?.indexStatus)).toBe(false);
+    expect(isDatasetDataEditableStatus(dataList.list[1]?.indexStatus)).toBe(true);
+
+    mocks.post.mockResolvedValueOnce({
+      index: { dataId: 'v9', type: 'futureIndexType', text: 'created' }
+    });
+    expect(
+      (
+        await createDatasetDataIndex({
+          dataId: 'd1',
+          type: DatasetDataIndexTypeEnum.custom,
+          text: 'created'
+        })
+      ).index.type
+    ).toBe(UNKNOWN_ENUM_VALUE);
+
+    mocks.post.mockResolvedValueOnce({
+      index: { dataId: 'v9', type: 'futureIndexType', text: 'updated' }
+    });
+    expect(
+      (
+        await updateDatasetDataIndex({
+          dataId: 'd1',
+          indexDataId: 'v9',
+          type: DatasetDataIndexTypeEnum.custom,
+          text: 'updated'
+        })
+      ).index.type
+    ).toBe(UNKNOWN_ENUM_VALUE);
+
+    mocks.post.mockResolvedValueOnce({
+      total: 1,
+      list: [
+        {
+          _id: 'err1',
+          mode: 'future_mode',
+          indexes: [{ type: 'futureIndex', text: 'x' }, { text: 'legacy' }]
+        }
+      ]
+    });
+    const trainingErrors = await getTrainingError({ collectionId: 'c1', offset: 0, pageSize: 20 });
+    expect(trainingErrors.list[0]?.mode).toBe(UNKNOWN_ENUM_VALUE);
+    expect(trainingErrors.list[0]?.indexes.map((idx) => idx.type)).toEqual([
+      UNKNOWN_ENUM_VALUE,
+      'custom'
+    ]);
+    expect(isKnownTrainingMode(trainingErrors.list[0]!.mode)).toBe(false);
+    expect(canEditTrainingErrorItem(trainingErrors.list[0]!.mode)).toBe(false);
+
+    mocks.post.mockResolvedValueOnce({
+      total: 1,
+      list: [
+        {
+          collection: { _id: 'c1', collectionId: 'c1', name: 'Future', type: 'futureColType' },
+          items: [
+            {
+              _id: 'err2',
+              mode: 'future_mode',
+              indexes: [{ type: 'futureIndex', text: 'y' }]
+            }
+          ],
+          errorCount: 1,
+          hasMoreItems: false
+        }
+      ]
+    });
+    const datasetTrainingErrors = await getDatasetTrainingError({
+      datasetId: 'ds1',
+      offset: 0,
+      pageSize: 20
+    });
+    expect(datasetTrainingErrors.list[0]?.collection.type).toBe(UNKNOWN_ENUM_VALUE);
+    expect(datasetTrainingErrors.list[0]?.items[0]?.mode).toBe(UNKNOWN_ENUM_VALUE);
+    expect(datasetTrainingErrors.list[0]?.items[0]?.indexes[0]?.type).toBe(UNKNOWN_ENUM_VALUE);
+    expect(isKnownTrainingMode(datasetTrainingErrors.list[0]!.items[0]!.mode)).toBe(false);
+
+    mocks.post.mockResolvedValueOnce({ _id: 'td1', mode: 'future_mode' });
+    expect((await getTrainingDataDetail({ collectionId: 'c1', dataId: 'td1' }))?.mode).toBe(
+      UNKNOWN_ENUM_VALUE
+    );
+    mocks.post.mockResolvedValueOnce(null);
+    expect(await getTrainingDataDetail({ collectionId: 'c1', dataId: 'missing' })).toBeNull();
+
+    mocks.post.mockResolvedValueOnce({
+      list: [
+        {
+          id: 'data1',
+          score: [{ type: 'futureScoreType', value: 0.8, index: 0 }],
+          indexStatus: 'futureChunkStatus'
+        }
+      ],
+      meta: { durationMs: 10, usingReRank: false }
+    });
+    const searchRes = await postDatasetSearch({
+      scope: { datasetIds: ['ds1'] },
+      query: { text: 'hello' }
+    });
+    expect(searchRes.list[0]?.score[0]?.type).toBe(UNKNOWN_ENUM_VALUE);
+    expect(searchRes.list[0]?.indexStatus).toBe(UNKNOWN_ENUM_VALUE);
   });
 });

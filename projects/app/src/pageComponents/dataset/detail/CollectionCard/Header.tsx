@@ -12,11 +12,11 @@ import { useEditTitle } from '@/web/common/hooks/useEditTitle';
 import {
   DatasetCollectionTypeEnum,
   DatasetTypeEnum,
-  DatasetTypeMap,
   DatasetStatusEnum,
-  ApiDatasetTypeMap,
   ImportDataSourceEnum
 } from '@fastgpt/global/core/dataset/constants';
+import { getDatasetTypeMeta, isApiDatasetType } from '@fastgpt/global/core/dataset/utils';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import EditFolderModal, { useEditFolder } from '../../EditFolderModal';
 import { TabEnum } from '../../../../pages/dataset/detail/index';
 import FolderPath from '@/components/common/folder/Path';
@@ -176,7 +176,7 @@ const Header = ({
               >
                 <Flex align={'center'}>
                   {!isWebSite && <MyIcon name="common/list" mr={2} w={'20px'} color={'black'} />}
-                  {t(DatasetTypeMap[datasetDetail?.type]?.collectionLabel)}({total})
+                  {t(getDatasetTypeMeta(datasetDetail.type).collectionLabel)}({total})
                 </Flex>
                 {/* Website sync */}
                 {datasetDetail?.websiteConfig?.url && (
@@ -232,9 +232,9 @@ const Header = ({
         )}
 
         {/* Tag */}
-        {datasetDetail.type !== DatasetTypeEnum.websiteDataset && feConfigs?.isPlus && (
-          <DatasetTagFilter />
-        )}
+        {datasetDetail.type !== DatasetTypeEnum.websiteDataset &&
+          datasetDetail.type !== UNKNOWN_ENUM_VALUE &&
+          feConfigs?.isPlus && <DatasetTagFilter />}
       </HStack>
 
       {hasTrainingError && (
@@ -254,6 +254,7 @@ const Header = ({
         </Button>
       )}
       {datasetDetail.type !== DatasetTypeEnum.websiteDataset &&
+        datasetDetail.type !== UNKNOWN_ENUM_VALUE &&
         canWriteCurrentFolder &&
         feConfigs?.isPlus && (
           <Button
@@ -480,7 +481,7 @@ const Header = ({
             />
           )}
           {/* apiDataset */}
-          {datasetDetail?.type && ApiDatasetTypeMap[datasetDetail.type] && (
+          {isApiDatasetType(datasetDetail.type) && (
             <>
               {datasetDetail.status === DatasetStatusEnum.active && (
                 <HStack gap={2}>
