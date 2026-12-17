@@ -968,7 +968,7 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
     }
     await expect(
       repo.markForDeletion({ ...scope, datasetId: 'invalid', collectionIds: 'all' })
-    ).rejects.toThrow();
+    ).rejects.toMatchObject({ name: 'BSONError' });
     expect(await repo.markForDeletion({ ...scope, collectionIds: ['invalid'] })).toBe(0);
     expect(await repo.markForDeletion({ ...scope, collectionIds: 'all' })).toBe(1);
     expect(await repo.markForDeletion({ ...scope, collectionIds: 'all' })).toBe(0);

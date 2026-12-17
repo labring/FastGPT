@@ -171,7 +171,9 @@ describe.each(backends)('DatasetRepository contract ($name)', (backend) => {
       row: { _id, ...website, websiteRebuildPending: true }
     });
     const claim = { ...scope, datasetId: _id.toHexString() };
-    await expect(repo.consumeWebsiteRebuild({ ...claim, datasetId: 'invalid' })).rejects.toThrow();
+    await expect(
+      repo.consumeWebsiteRebuild({ ...claim, datasetId: 'invalid' })
+    ).rejects.toMatchObject({ name: 'BSONError' });
     expect(await repo.consumeWebsiteRebuild({ ...claim, teamId: createEntityId() })).toBe(false);
     expect(await repo.consumeWebsiteRebuild({ ...claim, updateTime: new Date(0) })).toBe(false);
     expect(await repo.consumeWebsiteRebuild(claim)).toBe(true);
