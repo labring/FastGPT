@@ -205,6 +205,8 @@ describe('affected test planner', () => {
     expect(formatActionOutputs(randomFull)).toMatchObject({
       run_inline: 'false',
       mongo_dal: 'true',
+      shard_count_service: '3',
+      shards_service: '[1,2,3]',
       mongo_service: 'true',
       mongo_app: 'true'
     });
@@ -242,11 +244,15 @@ describe('affected test planner', () => {
       should_report_coverage: 'true'
     });
     const large = { ...narrow.scopes.service, selectedTests: Array(100).fill('a.test.ts') };
-    expect(formatActionOutputs({ ...narrow, scopes: { ...narrow.scopes, service: large } })).toMatchObject({
+    const largeOutputs = formatActionOutputs({
+      ...narrow,
+      scopes: { ...narrow.scopes, service: large }
+    });
+    expect(largeOutputs).toMatchObject({
       run_inline: 'false',
       mode_service: 'incremental',
-      shard_count_service: '2',
-      shards_service: '[1,2]'
+      shard_count_service: '1',
+      shards_service: '[1]'
     });
 
     // 2b. Worker 源码与单测不能被误剪枝，且产物目录 projects/app/worker 仍被排除
@@ -377,10 +383,8 @@ describe('affected test planner', () => {
     );
     const i18nIncrementalOutputs = formatActionOutputs(i18nChange);
     expect(i18nIncrementalOutputs.run_inline).toBe('false');
-    expect(Number(i18nIncrementalOutputs.shard_count_app)).toBeGreaterThan(1);
-    expect(JSON.parse(i18nIncrementalOutputs.shards_app)).toHaveLength(
-      Number(i18nIncrementalOutputs.shard_count_app)
-    );
+    expect(i18nIncrementalOutputs.shard_count_app).toBe('1');
+    expect(i18nIncrementalOutputs.shards_app).toBe('[1]');
 
     const i18nChangeUpgrade = computeAffectedTestPlan({
       repoRoot: REPO_ROOT,
@@ -391,8 +395,8 @@ describe('affected test planner', () => {
     expect(i18nChangeUpgrade.scopes.app.mode).toBe('full');
     expect(i18nChangeUpgrade.scopes.app.reason).toContain('fanout-threshold');
     const i18nFullOutputs = formatActionOutputs(i18nChangeUpgrade);
-    expect(i18nFullOutputs.shard_count_app).toBe('6');
-    expect(i18nFullOutputs.shards_app).toBe('[1,2,3,4,5,6]');
+    expect(i18nFullOutputs.shard_count_app).toBe('3');
+    expect(i18nFullOutputs.shards_app).toBe('[1,2,3]');
 
     // 7. 仅命中 L0 零数据库单测时增量计划设置 needsMongo=false，跳过 MongoMemoryReplSet 冷启动
     expect(

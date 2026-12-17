@@ -46,9 +46,8 @@ export const DEFAULT_MAX_INCREMENTAL_FILES = 450;
 export const DEFAULT_MAX_INCREMENTAL_RATIO = 0.5;
 export const DEFAULT_MIN_TESTS_FOR_RATIO_UPGRADE = 10;
 
-// 限制并行 runner 数量。增量只按选中的测试文件数分片，小批次不额外启动 runner。
-const CI_SHARD_LIMITS = { service: 5, app: 6 };
-const INCREMENTAL_FILES_PER_SHARD = 60;
+// 每个分片都要单独安装依赖和准备测试环境，仅对全量 App 和 Service 分片。
+const FULL_CI_SHARD_COUNTS = { service: 3, app: 3 };
 const MAX_INLINE_SCOPES = 3;
 const MAX_INLINE_TEST_FILES = 16;
 
@@ -1931,10 +1930,8 @@ export const formatActionOutputs = (plan) => {
     outputs[`total_${key}`] = String(scopePlan.totalTests);
     outputs[`reason_${key}`] = scopePlan.reason;
 
-    if (scopeName in CI_SHARD_LIMITS) {
-      const limit = CI_SHARD_LIMITS[scopeName];
-      const batches = Math.ceil(scopePlan.selectedTests.length / INCREMENTAL_FILES_PER_SHARD);
-      const shardCount = scopePlan.mode === 'full' ? limit : Math.min(limit, Math.max(1, batches));
+    if (scopeName in FULL_CI_SHARD_COUNTS) {
+      const shardCount = scopePlan.mode === 'full' ? FULL_CI_SHARD_COUNTS[scopeName] : 1;
       outputs[`shard_count_${key}`] = String(shardCount);
       outputs[`shards_${key}`] = JSON.stringify(
         Array.from({ length: shardCount }, (_, idx) => idx + 1)

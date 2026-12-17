@@ -184,22 +184,13 @@ describe('resolveTestPlan', () => {
         }
       ]);
 
-      const incrementalShard = resolveTestPlan({
+      // 2. DB 包增量且无本包源码变更 → 包 withMongo + 关闭 coverage
+      const servicePlan = resolveTestPlan({
         scopeValue: 'service',
         planFileValue: planPath,
         shardValue: '1/2'
       });
-      expect(incrementalShard[0]?.args).toEqual(
-        expect.arrayContaining([
-          './scripts/test/withMongo.mjs',
-          '--shard=1/2',
-          '--coverage.enabled=false',
-          'test/common/middle/reqFrequencyLimit.test.ts'
-        ])
-      );
-
-      // 2. DB 包增量且无本包源码变更 → 包 withMongo + 关闭 coverage
-      const servicePlan = resolveTestPlan({ scopeValue: 'service', planFileValue: planPath });
+      expect(servicePlan[0]?.args).not.toContain('--shard=1/2');
       expect(servicePlan[0]?.command).toBe('node');
       expect(servicePlan[0]?.args).toEqual(
         expect.arrayContaining([
