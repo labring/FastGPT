@@ -13,6 +13,8 @@ import { getReferenceVariableValue } from '@fastgpt/global/common/workflow/runti
 import { type TUpdateListItem } from '@fastgpt/global/core/workflow/template/system/variableUpdate/type';
 import { ReferenceValueTypeSchema } from '@fastgpt/global/core/workflow/type/io';
 import type { DispatchNodeResultType, ModuleDispatchProps } from '../../types/runtime';
+import { mergeWorkflowSystemVariables } from '@fastgpt/global/common/workflow/editor/variables';
+import { isOptionalVariableUpdateText } from '@fastgpt/global/common/workflow/variableUpdate';
 import { isValidReferenceValue } from '@fastgpt/global/common/workflow/reference';
 
 import { getLogger, LogCategories } from '../../../../common/logger';
@@ -40,7 +42,7 @@ const arrayElementType = (valueType?: WorkflowIOValueTypeEnum): WorkflowIOValueT
 
 const applyNumberOp = (
   oldValue: unknown,
-  operator: Exclude<NonNullable<TUpdateListItem['numberOperator']>, '='>,
+  operator: Exclude<NonNullable<TUpdateListItem['numberOperator']>, '=' | 'clear'>,
   input: unknown
 ) => {
   const a = Number(oldValue) || 0;
@@ -72,6 +74,7 @@ export const dispatchUpdateVariable = async (props: Props): Promise<Response> =>
 
   const { updateList } = params;
   const nodeIds = Array.from(runtimeNodesMap.keys());
+  const variables = mergeWorkflowSystemVariables(props.chatConfig?.variables ?? []);
 
   // 顺序执行：同一节点多条 update 依次写入，后一条读到前一条的新值
   const result: unknown[] = [];
@@ -94,7 +97,6 @@ export const dispatchUpdateVariable = async (props: Props): Promise<Response> =>
 
     const isInput = item.renderType === FlowNodeInputTypeEnum.input;
     const isArrayVar = isArrayValueType(item.valueType);
-    const isArrayClear = isArrayVar && item.arrayMode === 'clear';
     const isArrayAppend = isArrayVar && item.arrayMode === 'append';
     const runtimeVariables = variableState.toRuntimeRecord();
 
@@ -106,9 +108,12 @@ export const dispatchUpdateVariable = async (props: Props): Promise<Response> =>
 
     // 计算原始输入值（clear 分支无输入）
     const rawValue = (() => {
-      if (isArrayClear) return undefined;
-
       if (isInput) {
+        if (isArrayVar && item.arrayMode === 'clear') return [];
+        if (item.valueType === WorkflowIOValueTypeEnum.number && item.numberOperator === 'clear') {
+          return null;
+        }
+
         const val =
           typeof item.value?.[1] === 'string'
             ? replaceEditorVariable({
@@ -117,6 +122,15 @@ export const dispatchUpdateVariable = async (props: Props): Promise<Response> =>
                 variables: runtimeVariables
               })
             : item.value?.[1];
+
+        if (val === undefined || val === null) {
+          const target =
+            varNodeId === VARIABLE_NODE_ID
+              ? variables.find(({ key }) => key === varKey)
+              : runtimeNodesMap.get(varNodeId)?.outputs.find(({ id }) => id === varKey);
+          if (isOptionalVariableUpdateText(item, target ?? { valueType: item.valueType }))
+            return '';
+        }
 
         // append 分支：用元素类型格式化单个输入值，避免被当成整个数组
         const formatType = isArrayAppend ? arrayElementType(item.valueType) : item.valueType;
@@ -140,7 +154,8 @@ export const dispatchUpdateVariable = async (props: Props): Promise<Response> =>
       isInput &&
       item.valueType === WorkflowIOValueTypeEnum.number &&
       item.numberOperator &&
-      item.numberOperator !== '='
+      item.numberOperator !== '=' &&
+      item.numberOperator !== 'clear'
     ) {
       value = applyNumberOp(oldValue, item.numberOperator, rawValue);
     }
@@ -152,14 +167,9 @@ export const dispatchUpdateVariable = async (props: Props): Promise<Response> =>
     }
 
     // arrayMode 仅在 input 模式下生效：reference 模式下 rawValue 已是 referenced 整数组，直接替换
-    if (isInput && isArrayVar) {
+    if (isInput && isArrayAppend) {
       const oldArr = Array.isArray(oldValue) ? oldValue : [];
-      if (item.arrayMode === 'clear') {
-        value = [];
-      } else if (item.arrayMode === 'append') {
-        value = [...oldArr, rawValue];
-      }
-      // equal / undefined: rawValue 已是整数组，直接替换
+      value = [...oldArr, rawValue];
     }
 
     // 写回

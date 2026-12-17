@@ -503,6 +503,60 @@ describe('validateWorkflow', () => {
   });
 
   it.each([
+    { type: WorkflowIOValueTypeEnum.string, row: { value: ['', ''] }, missing: false },
+    { type: WorkflowIOValueTypeEnum.string, row: {}, missing: false },
+    { type: WorkflowIOValueTypeEnum.string, row: { value: ['', null] }, missing: false },
+    { type: WorkflowIOValueTypeEnum.string, row: { renderType: 'reference' }, missing: true },
+    { type: WorkflowIOValueTypeEnum.number, row: { numberOperator: 'clear' }, missing: false },
+    {
+      type: WorkflowIOValueTypeEnum.number,
+      row: { numberOperator: '=', value: ['', ''] },
+      missing: true
+    },
+    { type: WorkflowIOValueTypeEnum.number, row: { arrayMode: 'clear' }, missing: true },
+    {
+      type: WorkflowIOValueTypeEnum.string,
+      row: { valueType: 'number', numberOperator: 'clear' },
+      missing: true
+    },
+    { type: WorkflowIOValueTypeEnum.arrayString, row: { arrayMode: 'clear' }, missing: false },
+    {
+      type: WorkflowIOValueTypeEnum.number,
+      row: { renderType: 'reference', numberOperator: 'clear', value: ['', ''] },
+      missing: true
+    },
+    {
+      type: WorkflowIOValueTypeEnum.any,
+      row: { valueType: 'string', value: ['', ''] },
+      missing: false
+    },
+    { type: WorkflowIOValueTypeEnum.any, row: { value: ['', ''] }, missing: true }
+  ])('校验清空操作和目标类型 %j', ({ type, row, missing }) => {
+    const document = makeDocument({
+      flowNodeType: FlowNodeTypeEnum.variableUpdate,
+      inputs: [
+        {
+          key: NodeInputKeyEnum.updateList,
+          label: '',
+          renderTypeList: [FlowNodeInputTypeEnum.hidden],
+          value: [{ variable: ['start', 'text'], renderType: 'input', valueType: type, ...row }]
+        }
+      ]
+    });
+    document.nodes[0].outputs.push({
+      key: 'text',
+      id: 'legacy-text',
+      label: '',
+      type: FlowNodeOutputTypeEnum.static,
+      valueType: type
+    });
+    const diagnostics = validateWorkflow(document, { invalidReferencePolicy: 'error' });
+    expect(diagnostics.map((item) => item.code)).toEqual(
+      missing ? [WorkflowDiagnosticCodeEnum.variableUpdateValueMissing] : []
+    );
+  });
+
+  it.each([
     {
       variable: ['deleted', 'text'],
       value: ['string', 'value'],
@@ -528,6 +582,7 @@ describe('validateWorkflow', () => {
       variable: ['start', 'text'],
       renderType: FlowNodeInputTypeEnum.input,
       arrayMode: 'clear',
+      valueType: WorkflowIOValueTypeEnum.arrayString,
       expected: []
     },
     {
@@ -552,6 +607,8 @@ describe('validateWorkflow', () => {
       key: 'text',
       id: 'legacy-text',
       label: '',
+      valueType:
+        'arrayMode' in row ? WorkflowIOValueTypeEnum.arrayString : WorkflowIOValueTypeEnum.string,
       type: FlowNodeOutputTypeEnum.static
     });
     expect(

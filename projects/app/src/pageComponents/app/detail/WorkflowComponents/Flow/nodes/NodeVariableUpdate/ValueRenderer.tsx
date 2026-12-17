@@ -74,7 +74,7 @@ const ValueRenderer: React.FC<ValueRendererProps> = (props) => {
         value={value}
         variables={variables}
         variableLabels={variableLabels}
-        onChange={onChange}
+        onChange={(patch) => onChange({ valueType, ...patch })}
       />
     );
   }
@@ -87,12 +87,7 @@ const ValueRenderer: React.FC<ValueRendererProps> = (props) => {
         value={value?.[1]}
         variables={variables}
         variableLabels={variableLabels}
-        onChange={(patch) => {
-          const next: Partial<TUpdateListItem> = {};
-          if ('operator' in patch) next.numberOperator = patch.operator;
-          if ('value' in patch) next.value = ['', patch.value];
-          onChange(next);
-        }}
+        onChange={(patch) => onChange({ valueType, ...patch })}
       />
     );
   }

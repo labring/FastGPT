@@ -325,6 +325,7 @@
   "welcome_question_placeholder": "أدخل سؤالًا جاهزًا",
   "var_update_array_append": "إلحاق",
   "var_update_array_clear": "مسح",
+  "var_update_number_clear_hint": "سيتم تعيين القيمة إلى 'null'",
   "var_update_array_equal": "يساوي",
   "var_update_boolean_negate": "عكس القيمة",
   "variable_description": "وصف المتغير",

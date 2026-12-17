@@ -1,12 +1,7 @@
 import { WorkflowDiagnosticCodeEnum } from '@fastgpt/global/core/workflow/diagnostic/constants';
-import {
-  NodeInputKeyEnum,
-  NodeOutputKeyEnum,
-  VARIABLE_NODE_ID
-} from '@fastgpt/global/core/workflow/constants';
+import { NodeInputKeyEnum, VARIABLE_NODE_ID } from '@fastgpt/global/core/workflow/constants';
 import {
   FlowNodeInputTypeEnum,
-  FlowNodeOutputTypeEnum,
   FlowNodeTypeEnum,
   isNestedChildSystemNodeType,
   isNestedParentNodeType,
@@ -31,7 +26,12 @@ import {
 import { hasConfiguredValue } from '../template/defaultValue';
 import { validateNodeIO } from './io';
 import { checkWorkflowModels } from './model';
-import { nodeInputIsReference } from '@fastgpt/global/common/workflow/reference';
+import { isVariableUpdateInputMissing } from '@fastgpt/global/common/workflow/variableUpdate';
+import { getWorkflowGlobalVariables } from '@fastgpt/global/common/workflow/editor/variables';
+import {
+  isWorkflowReferenceItem,
+  nodeInputIsReference
+} from '@fastgpt/global/common/workflow/reference';
 import { isReferenceOptionFormItem } from '@fastgpt/global/core/workflow/template/system/interactive/constants';
 import type { FormInputConfigItemType } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 
@@ -168,41 +168,14 @@ const validateSpecialNode = ({
   }
 
   if (node.flowNodeType === FlowNodeTypeEnum.variableUpdate) {
-    /** Web 校验引用是否仍存活；Core 文档同时兼容输出的稳定 key 和旧 id。 */
-    const isLiveReference = (value: unknown) => {
-      if (
-        !Array.isArray(value) ||
-        value.length !== 2 ||
-        typeof value[0] !== 'string' ||
-        !value[0] ||
-        typeof value[1] !== 'string' ||
-        !value[1]
-      )
-        return false;
+    const variables = getWorkflowGlobalVariables({ chatConfig: document.chatConfig });
+    /** Core 文档同时兼容输出的稳定 key 和旧 id。 */
+    const resolveTarget = (value: unknown) => {
+      if (!isWorkflowReferenceItem(value)) return;
       const [nodeId, outputKey] = value;
-      if (nodeId === VARIABLE_NODE_ID) return true;
+      if (nodeId === VARIABLE_NODE_ID) return variables.find(({ key }) => key === outputKey);
       const source = document.nodes.find((item) => item.nodeId === nodeId);
-      return !!source && !!resolveWorkflowDocumentOutput(source.outputs, outputKey).output;
-    };
-
-    /** 引用数组逐项校验；清空数组和固定布尔值无需预填 value。 */
-    const isVariableUpdateValueMissing = (item: {
-      value?: unknown;
-      renderType?: unknown;
-      arrayMode?: unknown;
-      booleanMode?: unknown;
-    }) => {
-      if (item.renderType === FlowNodeInputTypeEnum.reference) {
-        const references = getWorkflowReferenceValues(item.value);
-        return !references?.length || references.some((reference) => !isLiveReference(reference));
-      }
-      if (item.arrayMode === 'clear' || item.booleanMode) return false;
-      return (
-        !Array.isArray(item.value) ||
-        item.value[1] === undefined ||
-        item.value[1] === null ||
-        item.value[1] === ''
-      );
+      return source && resolveWorkflowDocumentOutput(source.outputs, outputKey).output;
     };
 
     const updateList = getInputValue(NodeInputKeyEnum.updateList);
@@ -236,14 +209,8 @@ const validateSpecialNode = ({
           return;
         }
 
-        const update = item as {
-          variable?: unknown;
-          value?: unknown;
-          renderType?: unknown;
-          arrayMode?: unknown;
-          booleanMode?: unknown;
-        };
-        if (!isLiveReference(update.variable)) {
+        const target = resolveTarget(item.variable);
+        if (!target) {
           diagnostics.push({
             code: WorkflowDiagnosticCodeEnum.variableUpdateTargetMissing,
             severity: 'error',
@@ -252,7 +219,14 @@ const validateSpecialNode = ({
             params: { index, field: 'variable' }
           });
         }
-        if (isVariableUpdateValueMissing(update)) {
+        const missing = (() => {
+          if (item.renderType === FlowNodeInputTypeEnum.reference) {
+            const references = getWorkflowReferenceValues(item.value);
+            return !references?.length || references.some((reference) => !resolveTarget(reference));
+          }
+          return isVariableUpdateInputMissing(item, target);
+        })();
+        if (missing) {
           diagnostics.push({
             code: WorkflowDiagnosticCodeEnum.variableUpdateValueMissing,
             severity: 'error',
