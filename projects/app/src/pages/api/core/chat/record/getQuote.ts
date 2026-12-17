@@ -10,6 +10,7 @@ import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { getFormatDatasetCiteList } from '@fastgpt/service/core/dataset/data/controller';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
 import {
   GetQuoteBodySchema,
@@ -102,9 +103,16 @@ async function handler(req: ApiRequestProps): Promise<GetQuoteResponseType> {
     return chatItem.time;
   })();
 
+  // 会话授权仍校验完整请求。集合标记删除后，后台尚未清理的分块也不可读。
+  const collectionIds = await injectRepo(DatasetCollectionRepoToken).findExistingIds({
+    teamId: authRes.teamId,
+    ids: normalizedCollectionIds,
+    useReadReplica: false
+  });
+  if (!collectionIds.length) return GetQuoteResponseSchema.parse([]);
   const list = await injectRepo(DatasetDataRepoToken).findQuoteItemsByIds({
     ids: normalizedDatasetDataIds,
-    collectionIds: normalizedCollectionIds
+    collectionIds
   });
 
   const formatPreviewUrlList = await getFormatDatasetCiteList(list, {

@@ -192,6 +192,15 @@ export const extractMongoProjectedNow = (doc: unknown): Date => {
   throw new Error('MongoDB projection did not return a valid Date for server $$NOW');
 };
 
+/**
+ * 基于单次查询投影的 `__dbNow` 判定文档是否已到达或超过服务端过期时间；
+ * 缺省或 `undefined` 过期时间视为永不过期。
+ */
+export const isMongoDocExpiredByProjectedNow = (
+  rawDoc: unknown,
+  expiredAt: Date | undefined
+): boolean => expiredAt !== undefined && expiredAt <= extractMongoProjectedNow(rawDoc);
+
 /** 将 MongoDB `.lean()` 返回的 BSON `Binary` 实例转为标准 Node.js `Buffer`（仅在 Mongo 仓储内部消解驱动类型）。 */
 export const extractMongoBsonBinary = (value: unknown): unknown => {
   if (

@@ -1,6 +1,8 @@
 import type { RecordVectorUsage } from '@/service/support/wallet/usage/push';
 import { isDeepStrictEqual } from 'node:util';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
 import {
   settleDatasetTrainingRoundAfterWrite,
@@ -230,6 +232,14 @@ export class DatasetDataOperation {
       tx,
       commit,
       fn: async (activeTx) => {
+        // 向量生成期间可能已删除文档。与分块一起写集合时间，阻止旧请求在清理后重新发布。
+        const active = await injectRepo(DatasetCollectionRepoToken).touchForDataInsert({
+          teamId,
+          datasetId,
+          collectionId,
+          tx: activeTx
+        });
+        if (!active) throw DatasetErrEnum.unExistCollection;
         const [created] = await datasetDataRepo.createMany({
           items: [
             {
@@ -274,12 +284,6 @@ export class DatasetDataOperation {
         });
         await recordUsage?.(tokens, activeTx);
       }
-    });
-
-    notifyDatasetCollectionUpdate({
-      collectionId,
-      datasetId,
-      teamId
     });
 
     return {

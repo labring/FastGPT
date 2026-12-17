@@ -19,7 +19,7 @@ const createModel = ({
   schema,
   prefix = 'MongoIndexManager'
 }: {
-  schema: InstanceType<typeof Schema>;
+  schema: Schema;
   prefix?: string;
 }) => {
   const suffix = randomUUID().replaceAll('-', '');
@@ -264,7 +264,7 @@ describe('MongoIndexManager.syncModelIndexes', () => {
 });
 
 describe('dataset collection index consolidation', () => {
-  it('consolidates obsolete indexes and adds a partial index for document training', async () => {
+  it('preserves existing indexes and adds partial indexes for training and deletion', async () => {
     const datasetColCollection = coreMongoCollections.find(
       (item) => item.name === 'dataset_collections'
     );
@@ -287,7 +287,14 @@ describe('dataset collection index consolidation', () => {
     await MongoIndexManager.syncModelIndexes({ model, logger });
     const indexes = await model.collection.indexes();
     const names = new Set(indexes.map(({ name }) => name));
-    expect(names.size).toBe(14); // 10 条内置索引 + 3 条未自动删的旧索引 + 1 条客户索引。
+    expect(names.size).toBe(15); // 11 条内置索引 + 3 条未自动删的旧索引 + 1 条客户索引。
+    expect(indexes).toContainEqual(
+      expect.objectContaining({
+        name: 'fg_dataset_col_pending_delete',
+        key: { teamId: 1, datasetId: 1, deleteTime: 1 },
+        partialFilterExpression: { deleteTime: { $type: 'date' } }
+      })
+    );
     expect(indexes).toContainEqual(
       expect.objectContaining({
         name: 'fg_dataset_collection_training_pause',

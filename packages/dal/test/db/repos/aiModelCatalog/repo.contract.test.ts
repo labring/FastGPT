@@ -295,6 +295,48 @@ describe('AIModelCatalogRepository live contract (Phase 1A MongoDB)', () => {
         expect(await repo.readRevision({ scope: { scope: ModelScopeEnum.system } })).toBe(1);
       });
 
+      it('normalizes legacy BSON null slots in defaultModelIds on read while keeping upsert validation strict', async () => {
+        const llmId = createEntityId();
+        await ctx.insertRawRow({
+          table: AI_MODEL_CATALOG_COLLECTION_NAME,
+          row: {
+            _id: new Types.ObjectId(),
+            scope: ModelScopeEnum.system,
+            defaultModelIds: {
+              llm: llmId,
+              embedding: null,
+              tts: null,
+              stt: null,
+              rerank: null,
+              datasetTextLLM: null,
+              datasetImageLLM: null,
+              chatTitleLLM: null
+            },
+            catalogRevision: 4
+          }
+        });
+
+        const loaded = await repo.findByScope({ scope: { scope: ModelScopeEnum.system } });
+        expect(loaded?.defaultModelIds).toEqual({ llm: llmId });
+        expect(
+          Object.prototype.hasOwnProperty.call(loaded?.defaultModelIds ?? {}, 'embedding')
+        ).toBe(false);
+        const defaultIds = await repo.findSystemDefaultModelIds();
+        expect(defaultIds).toEqual({ llm: llmId });
+        expect(Object.prototype.hasOwnProperty.call(defaultIds, 'embedding')).toBe(false);
+
+        await expect(
+          Reflect.apply(repo.upsertSystemDefaultModelIds, repo, [
+            { defaultModelIds: { embedding: null } }
+          ])
+        ).rejects.toMatchObject({
+          name: 'ZodError',
+          issues: expect.arrayContaining([
+            expect.objectContaining({ code: 'invalid_type', path: ['embedding'] })
+          ])
+        });
+      });
+
       it('isolates narrow projection reads from unrelated corrupted fields while failing fast on corrupted projected fields', async () => {
         const teamCorruptDefaults = createEntityId();
         await ctx.insertRawRow({

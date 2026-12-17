@@ -120,6 +120,7 @@ export type DatasetQaTrainingRepository = {
     datasetId?: string;
     collectionId?: string;
     collectionIds?: readonly string[];
+    excludedCollectionIds?: readonly string[];
     status?: DatasetQaTrainingStatus;
     tx?: DbSession;
   }) => Promise<boolean>;
@@ -166,5 +167,7 @@ export type DatasetQaTrainingRepository = {
     status?: DatasetQaTrainingStatus;
     tx?: DbSession;
   }) => Promise<number>;
-  deleteMany: (params: DatasetQaTrainingDeleteScope & { tx?: DbSession }) => Promise<number>;
+  deleteMany: (
+    params: DatasetQaTrainingDeleteScope & { tx?: DbSession; batchSize?: number }
+  ) => Promise<number>;
 };

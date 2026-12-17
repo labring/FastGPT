@@ -77,6 +77,7 @@ it('registers one recovery loop and keeps vector cleanup independent', async () 
       modelIssueScan: expect.any(Function),
       wechatPolling: expect.any(Function),
       teamDelete: expect.any(Function),
+      collectionDelete: expect.any(Function),
       datasetDelete: expect.any(Function),
       appDelete: expect.any(Function),
       skillCreate: expect.any(Function),

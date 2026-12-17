@@ -94,6 +94,39 @@ export async function publishVectorChange({
     });
 }
 
+/** 同一事务先登记本页实际引用的向量，按集合分组限制物理删除范围。 */
+export async function scheduleBatchVectorDeletion({
+  teamId,
+  rows,
+  tx,
+  wake = true
+}: {
+  teamId: string;
+  rows: { datasetId: string; collectionId: string; vectorIds: string[] }[];
+  tx: DbSession;
+  wake?: boolean;
+}) {
+  const groups = new Map<string, { scope: VectorScope; vectorIds: string[] }>();
+  for (const row of rows) {
+    if (!row.vectorIds.length) continue;
+    const key = row.datasetId + ':' + row.collectionId;
+    const group = groups.get(key) ?? { scope: scoped({ ...row, teamId }), vectorIds: [] };
+    group.vectorIds.push(...row.vectorIds);
+    groups.set(key, group);
+  }
+  if (!groups.size) return;
+  const id = await injectRepo(VectorTaskRepoToken).registerDeletions({
+    groups: [...groups.values()],
+    tx
+  });
+  // 每个事务只冲刷首个任务，其余任务沿用定时回收。
+  if (wake && id)
+    tx.afterCommit(async () => {
+      await processVectorTask(id);
+    });
+  return id;
+}
+
 /** 在移除分块前分页提取 ID；网站重建仍使用原知识库，禁止延后按整个库删除。 */
 export async function scheduleScopeVectorDeletion({
   teamId,
@@ -108,27 +141,14 @@ export async function scheduleScopeVectorDeletion({
 }) {
   const data = injectRepo(DatasetDataRepoToken);
   let afterId: string | undefined;
-  let firstId: string | undefined;
+  let wake = true;
   while (true) {
     const rows = await data.listVectorTargets({ teamId, datasetIds, collectionIds, afterId, tx });
     if (!rows.length) break;
-    const groups = new Map<string, { scope: VectorScope; ids: string[] }>();
-    for (const row of rows) {
-      const key = row.datasetId + ':' + row.collectionId;
-      const group = groups.get(key) ?? { scope: scoped({ ...row, teamId }), ids: [] };
-      group.ids.push(...row.vectorIds);
-      groups.set(key, group);
-    }
-    for (const { scope, ids } of groups.values()) {
-      const tasks = await injectRepo(VectorTaskRepoToken).publish({ scope, vectorIds: ids, tx });
-      firstId ??= tasks[0];
-    }
+    const taskId = await scheduleBatchVectorDeletion({ teamId, rows, tx, wake });
+    if (taskId) wake = false;
     afterId = rows[rows.length - 1]._id;
   }
-  if (firstId)
-    tx.afterCommit(async () => {
-      await processVectorTask(firstId);
-    });
 }
 
 /** 超时登记自身已被认领，不能再发布。先取物理页，再检查其它在途登记，最后回查主库。 */

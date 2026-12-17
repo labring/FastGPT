@@ -52,6 +52,7 @@ const BLOCKED_LOCK_TIME = new Date('2050-01-01');
 const PAUSED_TRAINING_STATUSES = [...datasetTrainingPausedStatuses];
 
 type PausedCollectionGroups = {
+  deletingIds: Types.ObjectId[];
   unpaidIds: Types.ObjectId[];
   capacityIds: Types.ObjectId[];
 };
@@ -143,7 +144,8 @@ export class MongoDatasetTrainingErrorRepository
   }): Promise<PausedCollections> {
     const pausedCollections = await this.model.aggregate<{
       _id: Types.ObjectId;
-      status: DatasetCollectionTrainingPausedStatus;
+      status?: DatasetCollectionTrainingPausedStatus;
+      deleteTime?: Date;
     }>(
       [
         {
@@ -151,22 +153,28 @@ export class MongoDatasetTrainingErrorRepository
             teamId: teamOid,
             datasetId: datasetOid,
             ...(collectionMatch !== undefined ? { _id: collectionMatch } : {}),
-            'training.status': { $in: PAUSED_TRAINING_STATUSES }
+            $or: [
+              { 'training.status': { $in: PAUSED_TRAINING_STATUSES } },
+              { deleteTime: { $type: 'date' } }
+            ]
           }
         },
-        { $project: { _id: 1, status: '$training.status' } }
+        { $project: { _id: 1, deleteTime: 1, status: '$training.status' } }
       ],
       readOpts
     );
     const unpaidIds: Types.ObjectId[] = [];
     const capacityIds: Types.ObjectId[] = [];
     const statusById = new Map<string, DatasetCollectionTrainingPausedStatus>();
-    for (const { _id, status } of pausedCollections) {
+    const deletingIds: Types.ObjectId[] = [];
+    for (const { _id, status, deleteTime } of pausedCollections) {
+      if (deleteTime) deletingIds.push(_id);
+      if (!status || deleteTime) continue;
       statusById.set(_id.toHexString(), status);
       if (status === 'paused_unpaid') unpaidIds.push(_id);
       else if (status === 'paused_capacity') capacityIds.push(_id);
     }
-    return { unpaidIds, capacityIds, statusById };
+    return { unpaidIds, capacityIds, statusById, deletingIds };
   }
 
   /** 检查授权范围内是否有最终失败或额度暂停阻塞的工作项。 */
@@ -321,6 +329,7 @@ export class MongoDatasetTrainingErrorRepository
         stats.map(({ _id: colOid }) => {
           const status = paused.statusById.get(colOid.toHexString());
           const colPaused: PausedCollectionGroups = {
+            deletingIds: [],
             unpaidIds: status === 'paused_unpaid' ? [colOid] : [],
             capacityIds: status === 'paused_capacity' ? [colOid] : []
           };
@@ -409,9 +418,14 @@ export class MongoDatasetTrainingErrorRepository
     const scope = {
       ...datasetScope,
       ...(collectionMatch !== undefined ? { collectionId: collectionMatch } : {}),
+      // 标记后 QA 和分块可能尚未清空，错误列表也必须按文档可见性过滤。
+      ...(paused.deletingIds.length
+        ? { $and: [{ collectionId: { $nin: paused.deletingIds } }] }
+        : {}),
       ...(itemIds !== undefined ? { _id: { $in: itemIds } } : {})
     };
     const collectionScope = {
+      deleteTime: null,
       ...datasetScope,
       ...(collectionMatch !== undefined ? { _id: collectionMatch } : {})
     };

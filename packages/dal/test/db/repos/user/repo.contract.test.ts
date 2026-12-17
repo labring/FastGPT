@@ -630,9 +630,9 @@ describe('UserRepository MongoDB explain, index upgrade & Phase 1A topology', ()
         ]
       });
 
-      // 校验 anonymizeById 精确 $unset 原有 8 个字段（含未通过 UserDTO 暴露的 inviterId / avatar / phonePrefix / meta）
+      // 校验 anonymizeById 精确 $unset 原有 8 个字段（通过原生 collection 写入未在 Schema 声明的 inviterId，防止 strict: true 写入或更新时静默剥离）
       const rawAnonId = createEntityId();
-      await model.create({
+      await model.collection.insertOne({
         _id: new Types.ObjectId(rawAnonId),
         username: 'raw-anon@example.com',
         password: hashStr('raw-anon-psw'),
@@ -647,6 +647,8 @@ describe('UserRepository MongoDB explain, index upgrade & Phase 1A topology', ()
         openaiAccount: { key: 'sk-test', baseUrl: 'https://example.invalid' },
         meta: { isActivatedWecomLicense: true }
       });
+      const rawBeforeAnon = await model.collection.findOne({ _id: new Types.ObjectId(rawAnonId) });
+      expect(Object.hasOwn(rawBeforeAnon ?? {}, 'inviterId')).toBe(true);
       expect(
         await repo.anonymizeById({
           id: rawAnonId,
@@ -654,9 +656,9 @@ describe('UserRepository MongoDB explain, index upgrade & Phase 1A topology', ()
           password: 'random-generated-password-32-chars'
         })
       ).toBe(true);
-      const rawAfterAnon = await model
-        .findOne({ _id: new Types.ObjectId(rawAnonId) })
-        .lean<Record<string, unknown>>();
+      const rawAfterAnon = await model.collection.findOne({
+        _id: new Types.ObjectId(rawAnonId)
+      });
       expect(rawAfterAnon).toMatchObject({
         username: 'raw-anon@example.com-abcd1234-delete',
         status: UserStatusEnum.forbidden,

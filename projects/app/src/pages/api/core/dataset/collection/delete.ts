@@ -128,13 +128,8 @@ async function handler(req: ApiRequestProps) {
       });
     })
   ).then((res) => {
-    const flattened = res.flat();
-    // Remove duplicates based on _id
-    const uniqueCollections = flattened.filter(
-      (collection, index, arr) =>
-        arr.findIndex((item) => item._id.toString() === collection._id.toString()) === index
-    );
-    return uniqueCollections;
+    // 大目录中不同入口可能覆盖同一个后代，按规范 ID 线性去重。
+    return [...new Map(res.flat().map((item) => [String(item._id), item])).values()];
   });
 
   // 针对本次主动删除的边界 API 节点收口同步范围：

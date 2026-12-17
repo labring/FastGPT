@@ -1,6 +1,7 @@
 import { initModelIssueScanWorker } from '@fastgpt/service/core/ai/model/issueScan';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { initS3MQWorker } from '@fastgpt/service/common/s3';
+import { initCollectionDeleteWorker } from '@fastgpt/service/core/dataset/collection/delete';
 import { initDatasetDeleteWorker } from '@fastgpt/service/core/dataset/delete';
 import { initAppDeleteWorker } from '@fastgpt/service/core/app/delete';
 import { initTeamDeleteWorker } from '@fastgpt/service/support/user/team/delete';
@@ -22,6 +23,7 @@ export const initBullMQWorkers = () => {
   logger.info('BullMQ workers initialization started');
   return Promise.all([
     initS3MQWorker(),
+    initCollectionDeleteWorker(),
     initDatasetDeleteWorker(),
     initAppDeleteWorker(),
     initTeamDeleteWorker(),

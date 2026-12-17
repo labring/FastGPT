@@ -1,4 +1,5 @@
 import type { ChatItemRepository } from '@fastgpt/dal/db/repos/chatItem/repo.type';
+import type { DatasetCollectionRepository } from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
 import type { DatasetDataRepository } from '@fastgpt/dal/db/repos/datasetData/repo.type';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
@@ -9,6 +10,7 @@ import { createNextHttpContext } from '@test/utils/httpFixture';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const chatItemRepoOverrides = vi.hoisted((): Partial<ChatItemRepository> => ({}));
+const collectionRepoOverrides = vi.hoisted((): Partial<DatasetCollectionRepository> => ({}));
 const datasetDataRepoOverrides = vi.hoisted((): Partial<DatasetDataRepository> => ({}));
 
 const mocks = vi.hoisted(() => ({
@@ -30,8 +32,13 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
     tokenName: 'ChatItemRepository',
     overrides: chatItemRepoOverrides
   });
-  return createDalRepoContainerMock({
+  const withCollectionMock = createDalRepoContainerMock({
     actual: withChatItemMock,
+    tokenName: 'DatasetCollectionRepository',
+    overrides: collectionRepoOverrides
+  });
+  return createDalRepoContainerMock({
+    actual: withCollectionMock,
     tokenName: 'DatasetDataRepository',
     overrides: datasetDataRepoOverrides
   });
@@ -86,6 +93,7 @@ describe('getQuote handler', () => {
     mocks.authChatTargetCrud.mockResolvedValue({
       sourceType: 'app',
       sourceId: appId,
+      teamId,
       chat: { _id: chatId },
       showCite: true,
       showFullText: true
@@ -94,12 +102,16 @@ describe('getQuote handler', () => {
     mocks.findChatItem.mockResolvedValue({ time: chatTime });
     chatItemRepoOverrides.findTimeByDataId = mocks.findChatItem;
     chatItemRepoOverrides.findByDataId = mocks.findChatItemByDataId;
+    collectionRepoOverrides.findExistingIds = vi.fn(async ({ ids }: { ids: readonly string[] }) =>
+      ids.filter((id) => id !== deletedCollectionId)
+    );
     mocks.findQuoteItemsByIds.mockResolvedValue([]);
     datasetDataRepoOverrides.findQuoteItemsByIds = mocks.findQuoteItemsByIds;
   });
 
   afterEach(() => {
     resetDalRepoOverrides(chatItemRepoOverrides);
+    resetDalRepoOverrides(collectionRepoOverrides);
     resetDalRepoOverrides(datasetDataRepoOverrides);
   });
 
@@ -131,7 +143,7 @@ describe('getQuote handler', () => {
     expect(mocks.findQuoteItemsByIds).not.toHaveBeenCalled();
   });
 
-  it('queries repo and returns empty array for valid 24-hex deleted ids', async () => {
+  it('returns an empty array without reading chunks when all cited collections were deleted', async () => {
     const result = GetQuoteResponseSchema.parse(
       await invokeGetQuote({
         appId,
@@ -143,13 +155,10 @@ describe('getQuote handler', () => {
     );
 
     expect(result).toEqual([]);
-    expect(mocks.findQuoteItemsByIds).toHaveBeenCalledWith({
-      ids: [deletedDataId],
-      collectionIds: [deletedCollectionId]
-    });
+    expect(mocks.findQuoteItemsByIds).not.toHaveBeenCalled();
   });
 
-  it('returns formatted quote items when valid ids match existing rows', async () => {
+  it('authorizes all cited collections but reads only live ones before physical cleanup', async () => {
     mocks.findQuoteItemsByIds.mockResolvedValue([
       {
         _id: validDataId,
@@ -167,11 +176,21 @@ describe('getQuote handler', () => {
         appId,
         chatId,
         chatItemDataId,
-        collectionIdList: [collectionId],
-        datasetDataIdList: [validDataId]
+        collectionIdList: [collectionId, deletedCollectionId],
+        datasetDataIdList: [validDataId, deletedDataId]
       })
     );
 
+    expect(mocks.authCollectionInChat).toHaveBeenCalledWith(
+      expect.objectContaining({ collectionIds: [collectionId, deletedCollectionId] })
+    );
+    expect(collectionRepoOverrides.findExistingIds).toHaveBeenCalledWith(
+      expect.objectContaining({ teamId, ids: [collectionId, deletedCollectionId] })
+    );
+    expect(mocks.findQuoteItemsByIds).toHaveBeenCalledWith({
+      ids: [validDataId, deletedDataId],
+      collectionIds: [collectionId]
+    });
     expect(result).toHaveLength(1);
     expect(result[0]).toMatchObject({
       _id: validDataId,
@@ -186,6 +205,7 @@ describe('getQuote handler', () => {
     mocks.authChatTargetCrud.mockResolvedValue({
       sourceType: 'app',
       sourceId: appId,
+      teamId,
       chat: { _id: chatId },
       showCite: true,
       showFullText: false
@@ -240,6 +260,7 @@ describe('getQuote handler', () => {
     mocks.authChatTargetCrud.mockResolvedValue({
       sourceType: 'app',
       sourceId: appId,
+      teamId,
       chat: { _id: chatId },
       showCite: true,
       showFullText: false
@@ -315,6 +336,7 @@ describe('getQuote handler', () => {
     mocks.authChatTargetCrud.mockResolvedValue({
       sourceType: 'share',
       sourceId: appId,
+      teamId,
       chat: { _id: chatId },
       showCite: false,
       showFullText: false
@@ -338,6 +360,7 @@ describe('getQuote handler', () => {
     mocks.authChatTargetCrud.mockResolvedValue({
       sourceType: 'share',
       sourceId: appId,
+      teamId,
       chat: { _id: chatId },
       showCite: true,
       showFullText: false

@@ -14,6 +14,7 @@ import {
   collectMongoWinningPlanStages,
   createContractBackends,
   createMongoTestHarness,
+  getCurrentMongoServerTime,
   getMongoServerTime,
   isMongoIndexScanStage,
   runPhase1AHybridVerification,
@@ -354,6 +355,74 @@ describe('LLMRequestRecordRepository live contract (Phase 1A MongoDB shared mode
           'legacy_before_8530',
           'legacy_null_dates'
         ]);
+      });
+
+      it('filters expired records inline via DB server $$NOW while preserving legacy missing-expiredTime rows and corrupted error semantics', async () => {
+        const teamId = createEntityId();
+        const serverNow = await getCurrentMongoServerTime(llmRequestRecordMongoCollection);
+
+        await ctx.insertRawRow({
+          table: LLMRequestRecordCollectionName,
+          row: {
+            _id: new Types.ObjectId(),
+            teamId: new Types.ObjectId(teamId),
+            requestId: 'req_expired',
+            body: { prompt: 'expired' },
+            response: { answerText: 'expired' },
+            expiredTime: new Date(serverNow.getTime() - 1_500)
+          }
+        });
+        await ctx.insertRawRow({
+          table: LLMRequestRecordCollectionName,
+          row: {
+            _id: new Types.ObjectId(),
+            teamId: new Types.ObjectId(teamId),
+            requestId: 'req_legacy_no_expiry',
+            body: { prompt: 'legacy' },
+            response: { answerText: 'legacy' },
+            createdAt: new Date(serverNow.getTime() - 10_000)
+          }
+        });
+        await ctx.insertRawRow({
+          table: LLMRequestRecordCollectionName,
+          row: {
+            _id: new Types.ObjectId(),
+            teamId: new Types.ObjectId(teamId),
+            requestId: 'req_active',
+            body: { prompt: 'active' },
+            response: { answerText: 'active' },
+            expiredTime: new Date(serverNow.getTime() + 60 * 60 * 1000)
+          }
+        });
+        await ctx.insertRawRow({
+          table: LLMRequestRecordCollectionName,
+          row: {
+            _id: new Types.ObjectId(),
+            teamId: new Types.ObjectId(teamId),
+            requestId: 'req_corrupted_expiry',
+            body: { prompt: 'bad' },
+            response: { answerText: 'bad' },
+            expiredTime: '2026-01-01T00:00:00.000Z'
+          }
+        });
+
+        expect(await repo.findByTeamAndRequestId({ teamId, requestId: 'req_expired' })).toBeNull();
+        expect(
+          (await repo.findByTeamAndRequestId({ teamId, requestId: 'req_legacy_no_expiry' }))
+            ?.requestId
+        ).toBe('req_legacy_no_expiry');
+        expect(
+          (await repo.findByTeamAndRequestId({ teamId, requestId: 'req_active' }))?.requestId
+        ).toBe('req_active');
+        await expect(
+          repo.findByTeamAndRequestId({ teamId, requestId: 'req_corrupted_expiry' })
+        ).rejects.toBeInstanceOf(DbRecordCorruptedError);
+
+        const batch = await repo.findByTeamAndRequestIds({
+          teamId,
+          requestIds: ['req_expired', 'req_legacy_no_expiry', 'req_active', 'req_corrupted_expiry']
+        });
+        expect(batch.map((item) => item.requestId)).toEqual(['req_active', 'req_legacy_no_expiry']);
       });
 
       it('commits and rolls back log transactions, passes ordinary ClientSession, and rejects main DbSession', async () => {
@@ -743,7 +812,8 @@ describe('LLMRequestRecordRepository separate log database, legacy index upgrade
         body: 1,
         response: 1,
         createdAt: 1,
-        expiredTime: 1
+        expiredTime: 1,
+        __dbNow: '$$NOW'
       });
 
       const findOneExplain = MongoExplainStatsSchema.parse(
@@ -784,7 +854,8 @@ describe('LLMRequestRecordRepository separate log database, legacy index upgrade
         body: 1,
         response: 1,
         createdAt: 1,
-        expiredTime: 1
+        expiredTime: 1,
+        __dbNow: '$$NOW'
       });
 
       const findExplain = MongoExplainStatsSchema.parse(

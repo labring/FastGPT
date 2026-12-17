@@ -1,7 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { DbConfigurationError } from '@fastgpt/dal/db/errors';
+import { DatasetCollectionTagRepoToken } from '@fastgpt/dal/db/repos/datasetCollectionTag/repo';
 import { DatasetCollectionTagV2RepoToken } from '@fastgpt/dal/db/repos/datasetCollectionTagV2/repo';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
+import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
+import { configureDalRuntime } from '@fastgpt/service/common/db/dalRuntime';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { ensureDatasetTagMigrationCarrier } from '@fastgpt/service/core/dataset/collection/utils';
 import { datasetCollectionTagService } from '@fastgpt/service/core/dataset/tag/service';
@@ -167,5 +171,57 @@ describe('DatasetCollectionTagService & ensureDatasetTagMigrationCarrier (MongoD
     expect(carrier.options).toEqual(['raced-legacy']);
     expect(carrier.fromMigration).toBe(true);
     expect((await tagV2Repo.findMigrationCarrier({ teamId, datasetId }))?._id).toBe(carrier._id);
+  });
+
+  it('returns empty results in pure OceanBase runtime without touching unimplemented Mongo repo or throwing on OB tx', async () => {
+    const teamId = new Types.ObjectId().toHexString();
+    const datasetId = new Types.ObjectId().toHexString();
+    const mongoUri = process.env.MONGODB_URI;
+    if (!mongoUri) {
+      throw new Error('MONGODB_URI must be set by test setup');
+    }
+    const oceanBaseTx = createManagedDbSession({
+      dialect: 'oceanbase',
+      datasource: 'main',
+      nativeTx: {}
+    }).session;
+
+    await closeDbRuntime();
+    try {
+      configureDbRuntime({
+        dialect: 'oceanbase',
+        mainWriteUrl: 'mysql://127.0.0.1:2881/fastgpt'
+      });
+
+      expect(() =>
+        injectRepo(DatasetCollectionTagRepoToken).listByDataset({
+          teamId,
+          datasetId
+        })
+      ).toThrow(DbConfigurationError);
+
+      await expect(
+        datasetCollectionTagService.listLegacyTagNames({
+          teamId,
+          datasetId,
+          tx: oceanBaseTx,
+          useReadReplica: true
+        })
+      ).resolves.toEqual([]);
+      await expect(
+        datasetCollectionTagService.deleteByDatasets({
+          teamId,
+          datasetIds: [datasetId],
+          tx: oceanBaseTx
+        })
+      ).resolves.toBe(0);
+    } finally {
+      await closeDbRuntime();
+      configureDalRuntime({
+        dialect: 'mongo',
+        mainWriteUrl: mongoUri,
+        logWriteUrl: process.env.MONGODB_LOG_URI
+      });
+    }
   });
 });
