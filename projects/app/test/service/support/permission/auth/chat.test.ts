@@ -13,11 +13,12 @@ import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 
 const chatItemRepoOverrides = vi.hoisted((): Partial<ChatItemRepository> => ({}));
 const mocks = vi.hoisted(() => ({
-  getChatItemResponseData: vi.fn()
+  getChatItemResponseRows: vi.fn()
 }));
 
-vi.mock('@fastgpt/service/core/chat/nodeResponseStorage', () => ({
-  getChatItemResponseData: mocks.getChatItemResponseData
+vi.mock('@fastgpt/service/core/chat/nodeResponseStorage', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@fastgpt/service/core/chat/nodeResponseStorage')>()),
+  getChatItemResponseRows: mocks.getChatItemResponseRows
 }));
 
 vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
@@ -142,7 +143,7 @@ describe('getCitedQuoteKeysInChatItem & assertCitedQuotesInChatItem', () => {
     chatItemRepoOverrides.findByDataId = findByDataIdMock;
     chatItemRepoOverrides.findAiInlineResponseByDataId = findAiInlineResponseByDataIdMock;
     findAiInlineResponseByDataIdMock.mockResolvedValue(null);
-    mocks.getChatItemResponseData.mockResolvedValue([]);
+    mocks.getChatItemResponseRows.mockResolvedValue([]);
   });
 
   afterEach(() => {
@@ -161,35 +162,37 @@ describe('getCitedQuoteKeysInChatItem & assertCitedQuotesInChatItem', () => {
         }
       ]
     });
-    mocks.getChatItemResponseData.mockResolvedValue([
+    mocks.getChatItemResponseRows.mockResolvedValue([
       {
-        id: 'root',
-        nodeId: 'n1',
-        moduleName: 'search',
-        moduleType: FlowNodeTypeEnum.datasetSearchNode,
-        quoteList: [
-          { id: citedChunkId, collectionId: colId },
-          { id: uncitedQuoteChunkId, collectionId: colId }
-        ],
-        retrievalResults: [{ id: uncitedRetrievedChunkId, collectionId: colId }],
-        childrenResponses: [
-          {
-            id: 'child',
-            nodeId: 'n2',
-            moduleName: 'child',
-            moduleType: FlowNodeTypeEnum.tool,
-            quoteList: [{ id: nonSearchNodeChunkId, collectionId: colId }],
-            pluginDetail: [
-              {
-                id: 'grandchild',
-                nodeId: 'n3',
-                moduleName: 'grandchild',
-                moduleType: FlowNodeTypeEnum.datasetSearchNode,
-                quoteList: [{ id: nestedCitedChunkId, collectionId: colId }]
-              }
-            ]
-          }
-        ]
+        data: {
+          id: 'root',
+          nodeId: 'n1',
+          moduleName: 'search',
+          moduleType: FlowNodeTypeEnum.datasetSearchNode,
+          quoteList: [
+            { id: citedChunkId, collectionId: colId },
+            { id: uncitedQuoteChunkId, collectionId: colId }
+          ],
+          retrievalResults: [{ id: uncitedRetrievedChunkId, collectionId: colId }],
+          childrenResponses: [
+            {
+              id: 'child',
+              nodeId: 'n2',
+              moduleName: 'child',
+              moduleType: FlowNodeTypeEnum.tool,
+              quoteList: [{ id: nonSearchNodeChunkId, collectionId: colId }],
+              pluginDetail: [
+                {
+                  id: 'grandchild',
+                  nodeId: 'n3',
+                  moduleName: 'grandchild',
+                  moduleType: FlowNodeTypeEnum.datasetSearchNode,
+                  quoteList: [{ id: nestedCitedChunkId, collectionId: colId }]
+                }
+              ]
+            }
+          ]
+        }
       }
     ]);
 
@@ -209,7 +212,7 @@ describe('getCitedQuoteKeysInChatItem & assertCitedQuotesInChatItem', () => {
       includeDeleted: true,
       fields: ['obj', 'value']
     });
-    expect(mocks.getChatItemResponseData).toHaveBeenCalledWith({
+    expect(mocks.getChatItemResponseRows).toHaveBeenCalledWith({
       sourceType: ChatSourceTypeEnum.app,
       sourceId: appId,
       chatId: 'chat1',
@@ -268,16 +271,18 @@ describe('getCitedQuoteKeysInChatItem & assertCitedQuotesInChatItem', () => {
         }
       ]
     });
-    mocks.getChatItemResponseData.mockResolvedValue([
+    mocks.getChatItemResponseRows.mockResolvedValue([
       {
-        id: 'root',
-        nodeId: 'n1',
-        moduleName: 'search',
-        moduleType: FlowNodeTypeEnum.datasetSearchNode,
-        quoteList: [
-          { id: citedChunkId.toUpperCase(), collectionId: colId.toUpperCase() },
-          { id: otherColCitedChunkId, collectionId: otherColId }
-        ]
+        data: {
+          id: 'root',
+          nodeId: 'n1',
+          moduleName: 'search',
+          moduleType: FlowNodeTypeEnum.datasetSearchNode,
+          quoteList: [
+            { id: citedChunkId.toUpperCase(), collectionId: colId.toUpperCase() },
+            { id: otherColCitedChunkId, collectionId: otherColId }
+          ]
+        }
       }
     ]);
 
@@ -335,7 +340,7 @@ describe('getCitedQuoteKeysInChatItem & assertCitedQuotesInChatItem', () => {
         }
       ]
     });
-    mocks.getChatItemResponseData.mockResolvedValue([]);
+    mocks.getChatItemResponseRows.mockResolvedValue([]);
     findAiInlineResponseByDataIdMock.mockResolvedValue({
       _id: '507f1f77bcf86cd799439099',
       dataId: 'ai-legacy-mixed',
@@ -397,6 +402,48 @@ describe('getCitedQuoteKeysInChatItem & assertCitedQuotesInChatItem', () => {
     expect(allowedKeys.has(`${colId}:${uncitedRetrievedChunkId}`)).toBe(false);
   });
 
+  it('does not fall back to legacy inline responseData when chat_item_responses has rows that compose to empty', async () => {
+    findByDataIdMock.mockResolvedValue({
+      _id: '507f1f77bcf86cd799439099',
+      obj: ChatRoleEnum.AI,
+      value: [{ text: { content: `stale [${citedChunkId}](CITE)` } }]
+    });
+    // 独立表存在 1 行但缺 data.id（compose 后为空数组），按既有契约不得回退读取旧内联 responseData。
+    mocks.getChatItemResponseRows.mockResolvedValue([
+      {
+        _id: '507f1f77bcf86cd7994390aa',
+        chatItemDataId: 'ai-row-without-id',
+        data: {
+          moduleType: FlowNodeTypeEnum.datasetSearchNode,
+          quoteList: [{ id: citedChunkId, collectionId: colId }]
+        }
+      }
+    ]);
+    findAiInlineResponseByDataIdMock.mockResolvedValue({
+      _id: '507f1f77bcf86cd799439099',
+      dataId: 'ai-row-without-id',
+      obj: ChatRoleEnum.AI,
+      responseData: [
+        {
+          id: 'legacy-inline',
+          moduleType: FlowNodeTypeEnum.datasetSearchNode,
+          quoteList: [{ id: citedChunkId, collectionId: colId }]
+        }
+      ]
+    });
+
+    const { allowedKeys, allowedDataIds } = await getCitedQuoteKeysInChatItem({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: appId,
+      chatId: 'chat1',
+      chatItemDataId: 'ai-row-without-id'
+    });
+
+    expect(findAiInlineResponseByDataIdMock).not.toHaveBeenCalled();
+    expect(allowedKeys.size).toBe(0);
+    expect(allowedDataIds.size).toBe(0);
+  });
+
   it('rejects non-AI messages and AI messages with no citation markers without loading legacy inline fallback', async () => {
     findByDataIdMock.mockResolvedValueOnce({ obj: ChatRoleEnum.Human });
     await expect(
@@ -416,7 +463,7 @@ describe('getCitedQuoteKeysInChatItem & assertCitedQuotesInChatItem', () => {
       obj: ChatRoleEnum.AI,
       value: [{ text: { content: 'plain answer without any citation markers' } }]
     });
-    mocks.getChatItemResponseData.mockResolvedValueOnce([]);
+    mocks.getChatItemResponseRows.mockResolvedValueOnce([]);
 
     await expect(
       assertCitedQuotesInChatItem({

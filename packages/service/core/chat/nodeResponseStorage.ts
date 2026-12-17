@@ -430,22 +430,19 @@ export const getChatItemResponseData = async ({
   sourceId,
   chatId,
   chatItemDataId,
-  fallbackResponseData,
-  mode = 'full'
+  fallbackResponseData
 }: {
   sourceType: ChatSourceParams['sourceType'];
   sourceId: string;
   chatId: string;
   chatItemDataId: string;
   fallbackResponseData?: ChatHistoryItemResType[];
-  mode?: 'full' | 'quoteAuth';
 }) => {
   const rows = await getChatItemResponseRows({
     sourceType,
     sourceId,
     chatId,
-    chatItemDataId,
-    mode
+    chatItemDataId
   });
 
   /**

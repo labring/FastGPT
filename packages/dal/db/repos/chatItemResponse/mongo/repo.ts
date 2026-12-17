@@ -62,7 +62,8 @@ const CHAT_ITEM_RESPONSE_PREVIEW_PROJECTION: ProjectionType<ChatItemResponseMong
 
 /**
  * 引文鉴权只需要拼树所需节点身份、节点类型、`quoteList(id/collectionId)` 及嵌套子节点列表：
- * 不拉取 `historyPreview`、`toolRes`、`retrievalResults`、`error` 等大字段，避免重型 Agent 节点树拖垮鉴权读路径。
+ * 对平铺节点行在数据库侧剔除 `historyPreview`、`toolRes`、`retrievalResults`、`error` 等大字段；
+ * 兼容嵌套子响应数组在投影层整体保留以支持任意递归深度，并在读取边界由 `ChatItemResponseQuoteAuthDataSchema` 裁剪。
  */
 const CHAT_ITEM_RESPONSE_QUOTE_AUTH_PROJECTION: ProjectionType<ChatItemResponseMongoDoc> = {
   _id: 1,

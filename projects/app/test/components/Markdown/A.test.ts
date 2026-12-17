@@ -134,21 +134,21 @@ describe('Markdown A component', () => {
     const uncitedId = '507f1f77bcf86cd799439099';
 
     // 直接渲染 A 与经 CachedMarkdown 渲染，覆盖大写/混合大小写 ID 与未引用 ID 过滤。
-    const directUpperHtml = renderToStaticMarkup(
-      React.createElement(
-        A,
-        { href: 'CITE', allowedCitationIds: new Set([lowerId]) } as any,
-        upperId
-      )
-    );
+    const directUpperProps: Parameters<typeof A>[0] = {
+      href: 'CITE',
+      allowedCitationIds: new Set([lowerId]),
+      showAnimation: false,
+      children: upperId
+    };
+    const directUpperHtml = renderToStaticMarkup(React.createElement(A, directUpperProps));
     expect(directUpperHtml).toContain('aria-label="common:chat.quote_detail_title"');
-    const directUncitedHtml = renderToStaticMarkup(
-      React.createElement(
-        A,
-        { href: 'CITE', allowedCitationIds: new Set([lowerId]) } as any,
-        uncitedId
-      )
-    );
+    const directUncitedProps: Parameters<typeof A>[0] = {
+      href: 'CITE',
+      allowedCitationIds: new Set([lowerId]),
+      showAnimation: false,
+      children: uncitedId
+    };
+    const directUncitedHtml = renderToStaticMarkup(React.createElement(A, directUncitedProps));
     expect(directUncitedHtml).toBe('');
 
     const dom = new JSDOM('<!doctype html><body></body>', { url: 'https://fastgpt.test/chat' });

@@ -98,8 +98,9 @@ const QuoteReader = ({
     const sourceMap = new Map<string, (typeof filterRawSearch)[number]>();
 
     filterRawSearch.forEach((item) => {
-      if (!sourceMap.has(item.collectionId)) {
-        sourceMap.set(item.collectionId, item);
+      const normalizedCollectionId = normalizeEntityId(item.collectionId);
+      if (!sourceMap.has(normalizedCollectionId)) {
+        sourceMap.set(normalizedCollectionId, item);
       }
     });
 

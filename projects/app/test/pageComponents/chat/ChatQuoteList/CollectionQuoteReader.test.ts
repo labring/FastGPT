@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   getCollectionQuote: vi.fn(),
   handleRead: vi.fn(),
   getCollectionSourceAndOpen: vi.fn(),
+  useLinkedScroll: vi.fn(),
   userInfo: { _id: 'user-1' } as { _id: string } | null,
   dataList: [
     {
@@ -86,15 +87,18 @@ vi.mock('@fastgpt/web/hooks/useRequest', () => ({
 }));
 
 vi.mock('@fastgpt/web/hooks/useLinkedScroll', () => ({
-  useLinkedScroll: () => ({
-    dataList: mocks.dataList,
-    isLoading: false,
-    isInitialLoading: false,
-    ScrollData: ({ children }: { children?: React.ReactNode }) =>
-      React.createElement('div', {}, children),
-    itemRefs: { current: new Map() },
-    loadInitData: vi.fn()
-  })
+  useLinkedScroll: (_fn: unknown, options: unknown) => {
+    mocks.useLinkedScroll(options);
+    return {
+      dataList: mocks.dataList,
+      isLoading: false,
+      isInitialLoading: false,
+      ScrollData: ({ children }: { children?: React.ReactNode }) =>
+        React.createElement('div', {}, children),
+      itemRefs: { current: new Map() },
+      loadInitData: vi.fn()
+    };
+  }
 }));
 
 vi.mock('@fastgpt/web/components/common/Icon', () => ({ default: () => null }));
@@ -429,7 +433,7 @@ describe('CollectionQuoteReader source action menu', () => {
       },
       rawSearch: [
         {
-          id: quoteLower1,
+          id: quoteLower1.toUpperCase(),
           collectionId: colLower,
           datasetId: 'ds-1',
           sourceName: '操作手册',
@@ -437,7 +441,7 @@ describe('CollectionQuoteReader source action menu', () => {
           score: []
         },
         {
-          id: quoteLower2,
+          id: quoteLower2.toUpperCase(),
           collectionId: colLower,
           datasetId: 'ds-1',
           sourceName: '操作手册',
@@ -447,6 +451,14 @@ describe('CollectionQuoteReader source action menu', () => {
       ]
     });
 
+    expect(mocks.useLinkedScroll).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        currentData: expect.objectContaining({
+          id: quoteLower2,
+          anchor: 1
+        })
+      })
+    );
     expect(container.textContent).toContain('common:core.chat.Quote 2/2');
     expect(container.textContent).not.toContain('chat:chat.quote.deleted');
     const items = Array.from(container.querySelectorAll('[data-testid="quote-item"]'));

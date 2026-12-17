@@ -116,7 +116,7 @@ const authDatasetDataMock = vi.fn();
 const findByIdDatasetDataMock = vi.fn();
 const findByIdCollectionMock = vi.fn();
 const findChatItemByDataIdMock = vi.fn();
-const getChatItemResponseDataMock = vi.fn();
+const getChatItemResponseRowsMock = vi.fn();
 const formatDatasetDataValueMock = vi.fn();
 
 vi.mock('@fastgpt/service/core/chat/auth', async (importOriginal) => ({
@@ -124,8 +124,9 @@ vi.mock('@fastgpt/service/core/chat/auth', async (importOriginal) => ({
   authChatTargetCrud: (props: any) => authChatTargetCrudMock(props)
 }));
 
-vi.mock('@fastgpt/service/core/chat/nodeResponseStorage', () => ({
-  getChatItemResponseData: (...args: any[]) => getChatItemResponseDataMock(...args)
+vi.mock('@fastgpt/service/core/chat/nodeResponseStorage', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@fastgpt/service/core/chat/nodeResponseStorage')>()),
+  getChatItemResponseRows: (...args: any[]) => getChatItemResponseRowsMock(...args)
 }));
 
 vi.mock('@/service/support/permission/auth/chat', async (importOriginal) => ({
@@ -286,16 +287,18 @@ describe('getQuoteData handler', () => {
       obj: ChatRoleEnum.AI,
       value: [{ text: { content: `answer cites [${VALID_ID}](CITE)` } }]
     });
-    getChatItemResponseDataMock.mockResolvedValue([
+    getChatItemResponseRowsMock.mockResolvedValue([
       {
-        id: 'search-1',
-        nodeId: 'n1',
-        moduleName: 'search',
-        moduleType: FlowNodeTypeEnum.datasetSearchNode,
-        quoteList: [
-          { id: VALID_ID, collectionId: VALID_COLLECTION_ID },
-          { id: UNCITED_SIBLING_ID, collectionId: VALID_COLLECTION_ID }
-        ]
+        data: {
+          id: 'search-1',
+          nodeId: 'n1',
+          moduleName: 'search',
+          moduleType: FlowNodeTypeEnum.datasetSearchNode,
+          quoteList: [
+            { id: VALID_ID, collectionId: VALID_COLLECTION_ID },
+            { id: UNCITED_SIBLING_ID, collectionId: VALID_COLLECTION_ID }
+          ]
+        }
       }
     ]);
 
@@ -324,16 +327,18 @@ describe('getQuoteData handler', () => {
       obj: ChatRoleEnum.AI,
       value: [{ text: { content: `answer cites [${VALID_ID}](CITE)` } }]
     });
-    getChatItemResponseDataMock.mockResolvedValue([
+    getChatItemResponseRowsMock.mockResolvedValue([
       {
-        id: 'search-1',
-        nodeId: 'n1',
-        moduleName: 'search',
-        moduleType: FlowNodeTypeEnum.datasetSearchNode,
-        quoteList: [
-          { id: VALID_ID, collectionId: VALID_COLLECTION_ID },
-          { id: UNCITED_SIBLING_ID, collectionId: VALID_COLLECTION_ID }
-        ]
+        data: {
+          id: 'search-1',
+          nodeId: 'n1',
+          moduleName: 'search',
+          moduleType: FlowNodeTypeEnum.datasetSearchNode,
+          quoteList: [
+            { id: VALID_ID, collectionId: VALID_COLLECTION_ID },
+            { id: UNCITED_SIBLING_ID, collectionId: VALID_COLLECTION_ID }
+          ]
+        }
       }
     ]);
     findByIdDatasetDataMock.mockResolvedValue({
@@ -371,13 +376,15 @@ describe('getQuoteData handler', () => {
       obj: ChatRoleEnum.AI,
       value: [{ text: { content: `answer cites [${VALID_ID}](CITE)` } }]
     });
-    getChatItemResponseDataMock.mockResolvedValue([
+    getChatItemResponseRowsMock.mockResolvedValue([
       {
-        id: 'search-1',
-        nodeId: 'n1',
-        moduleName: 'search',
-        moduleType: FlowNodeTypeEnum.datasetSearchNode,
-        quoteList: [{ id: VALID_ID, collectionId: VALID_COLLECTION_ID }]
+        data: {
+          id: 'search-1',
+          nodeId: 'n1',
+          moduleName: 'search',
+          moduleType: FlowNodeTypeEnum.datasetSearchNode,
+          quoteList: [{ id: VALID_ID, collectionId: VALID_COLLECTION_ID }]
+        }
       }
     ]);
     findByIdDatasetDataMock.mockResolvedValue({
@@ -415,14 +422,16 @@ describe('getQuoteData handler', () => {
       obj: ChatRoleEnum.AI,
       value: [{ text: { content: `fake [${UNCITED_SIBLING_ID}](CITE)` } }]
     });
-    getChatItemResponseDataMock.mockResolvedValueOnce([
+    getChatItemResponseRowsMock.mockResolvedValueOnce([
       {
-        id: 'search-1',
-        nodeId: 'n1',
-        moduleName: 'search',
-        moduleType: FlowNodeTypeEnum.datasetSearchNode,
-        quoteList: [{ id: VALID_ID, collectionId: VALID_COLLECTION_ID }],
-        retrievalResults: [{ id: UNCITED_SIBLING_ID, collectionId: VALID_COLLECTION_ID }]
+        data: {
+          id: 'search-1',
+          nodeId: 'n1',
+          moduleName: 'search',
+          moduleType: FlowNodeTypeEnum.datasetSearchNode,
+          quoteList: [{ id: VALID_ID, collectionId: VALID_COLLECTION_ID }],
+          retrievalResults: [{ id: UNCITED_SIBLING_ID, collectionId: VALID_COLLECTION_ID }]
+        }
       }
     ]);
 

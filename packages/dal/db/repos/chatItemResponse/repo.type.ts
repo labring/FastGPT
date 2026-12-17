@@ -1,9 +1,5 @@
 import z from 'zod';
-import {
-  EntityIdSchema,
-  EntityIdStringSchema,
-  isValidEntityId
-} from '@fastgpt/global/common/string/entityId';
+import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
@@ -42,9 +38,19 @@ const omitUndefinedEntries = <T extends Record<string, unknown>>(obj: T): T => {
   return result;
 };
 
+/**
+ * 引用条目 `id` / `collectionId` 统一读规则（`preview` / `full` / `quoteAuth` 三模式共用）：
+ * 优先经 `EntityIdSchema` 将合法 24 位 hex 字符串与历史 BSON `ObjectId` 归一化为小写字符串，
+ * 同时保留非 24 位 hex 的历史/测试字符串兼容，其余非法对象/脏值静默降级为缺失。
+ */
+const ChatItemResponseQuoteEntityIdSchema = z
+  .union([EntityIdSchema, z.string()])
+  .optional()
+  .catch(undefined);
+
 const chatItemResponsePreviewQuoteShape = {
-  id: z.string().optional().catch(undefined),
-  collectionId: z.string().optional().catch(undefined),
+  id: ChatItemResponseQuoteEntityIdSchema,
+  collectionId: ChatItemResponseQuoteEntityIdSchema,
   datasetId: z.string().optional().catch(undefined),
   sourceId: z.string().optional().catch(undefined),
   sourceName: z.string().optional().catch(undefined),
@@ -256,24 +262,12 @@ export const ChatItemResponseItemReadSchema = ChatItemResponseBaseReadSchema.pic
 }));
 export type ChatItemResponseItemDTO = z.infer<typeof ChatItemResponseItemReadSchema>;
 
-const ChatItemResponseQuoteAuthIdSchema = z
-  .preprocess((value) => {
-    if (typeof value === 'string') return value;
-    if (value !== null && value !== undefined && typeof value === 'object') {
-      const str = String(value);
-      return isValidEntityId(str) ? str : undefined;
-    }
-    return value;
-  }, z.string())
-  .optional()
-  .catch(undefined);
-
 const ChatItemResponseQuoteAuthQuoteItemSchema = z
   .custom<Record<string, unknown>>(isPlainObject)
   .pipe(
     z.object({
-      id: ChatItemResponseQuoteAuthIdSchema,
-      collectionId: ChatItemResponseQuoteAuthIdSchema
+      id: ChatItemResponseQuoteEntityIdSchema,
+      collectionId: ChatItemResponseQuoteEntityIdSchema
     })
   )
   .transform(omitUndefinedEntries);

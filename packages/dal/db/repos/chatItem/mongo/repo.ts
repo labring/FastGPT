@@ -80,7 +80,8 @@ const VALID_CHAT_ITEM_ROLES = Object.values(ChatRoleEnum);
 
 /**
  * 历史内联 `chatitems.responseData` 的引文鉴权窄投影：
- * 剔除顶层节点的 `historyPreview`、`toolRes`、`retrievalResults` 等大字段，保留拼树与引文校验所需字段及兼容子响应列表。
+ * 在数据库侧剔除顶层节点的 `historyPreview`、`toolRes`、`retrievalResults` 等大字段；
+ * 兼容子响应数组在投影层整体保留以支持任意嵌套深度，并在读取边界由 `parseInlineResponseNodes` 递归收窄。
  */
 const CHAT_ITEM_INLINE_QUOTE_AUTH_PROJECTION: ProjectionType<ChatItemMongoDoc> = {
   _id: 1,

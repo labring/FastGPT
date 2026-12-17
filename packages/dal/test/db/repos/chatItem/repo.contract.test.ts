@@ -1,6 +1,7 @@
 import { Mongoose, Schema, Types, type Model, type PipelineStage } from 'mongoose';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { ChatRoleEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbUniqueConflictError } from '@fastgpt/dal/db/errors';
@@ -2166,18 +2167,17 @@ describe('ChatItemRepository behavioral contract suite', () => {
           ...chatScope,
           dataId: 'ai-inline-1'
         });
-        expect(
-          (fullDoc?.responseData?.[2] as Record<string, unknown>)?.historyPreview
-        ).toBeDefined();
+        const fullChatNode = fullDoc?.responseData?.[2];
+        expect(isPlainRecord(fullChatNode) ? fullChatNode.historyPreview : undefined).toBeDefined();
 
         const quoteAuthDoc = await repo.findAiInlineResponseByDataId({
           ...chatScope,
           dataId: 'ai-inline-1',
           mode: 'quoteAuth'
         });
-        const nodes = (quoteAuthDoc?.responseData ?? []) as Array<Record<string, unknown>>;
-        const chatNode = nodes.find((node) => node?.id === 'chat-1');
-        const searchNode = nodes.find((node) => node?.id === 'search-1');
+        const recordNodes = (quoteAuthDoc?.responseData ?? []).filter(isPlainRecord);
+        const chatNode = recordNodes.find((node) => node.id === 'chat-1');
+        const searchNode = recordNodes.find((node) => node.id === 'search-1');
         expect(chatNode).toBeDefined();
         expect(chatNode).not.toHaveProperty('historyPreview');
         expect(searchNode).toEqual({

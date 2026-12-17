@@ -16,7 +16,10 @@ import {
 import { childrenResponseFields } from '@fastgpt/global/core/chat/utils/mergeNode';
 import type { SearchDataResponseQuoteListItemType } from '@fastgpt/global/core/dataset/type';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
-import { getChatItemResponseData } from '@fastgpt/service/core/chat/nodeResponseStorage';
+import {
+  composeChatItemResponseData,
+  getChatItemResponseRows
+} from '@fastgpt/service/core/chat/nodeResponseStorage';
 import { getCitedQuotesFromResponses, hasCitationMarkersInValue } from '@/global/core/chat/utils';
 
 /**
@@ -147,7 +150,7 @@ export const getCitedQuoteKeysInChatItem = async ({
 }> => {
   const normalizedSourceId = normalizeEntityId(String(sourceId));
   const chatItemRepo = injectRepo(ChatItemRepoToken);
-  const [chatData, tableResponses] = await Promise.all([
+  const [chatData, responseRows] = await Promise.all([
     chatItemRepo.findByDataId({
       sourceType,
       sourceId: normalizedSourceId,
@@ -157,7 +160,7 @@ export const getCitedQuoteKeysInChatItem = async ({
       includeDeleted: true,
       fields: includeTime ? ['obj', 'time', 'value'] : ['obj', 'value']
     }),
-    getChatItemResponseData({
+    getChatItemResponseRows({
       sourceType,
       sourceId: normalizedSourceId,
       chatId,
@@ -172,17 +175,18 @@ export const getCitedQuoteKeysInChatItem = async ({
     return { allowedKeys, allowedDataIds, foundAiItem: false };
   }
 
-  let flowResponses = tableResponses ?? [];
-  if (flowResponses.length === 0 && hasCitationMarkersInValue(chatData.value)) {
-    const inlineDoc = Object.hasOwn(chatData, 'responseData')
-      ? chatData
-      : await chatItemRepo.findAiInlineResponseByDataId({
-          sourceType,
-          sourceId: normalizedSourceId,
-          chatId,
-          dataId: chatItemDataId,
-          mode: 'quoteAuth'
-        });
+  let flowResponses: ChatHistoryItemResType[] = [];
+  // 严格与 getChatItemResponseData 契约一致：只要独立表存在任意行（即使缺 data.id 拼树为空），均不回退读取历史内联 responseData。
+  if (responseRows.length > 0) {
+    flowResponses = composeChatItemResponseData({ rows: responseRows });
+  } else if (hasCitationMarkersInValue(chatData.value)) {
+    const inlineDoc = await chatItemRepo.findAiInlineResponseByDataId({
+      sourceType,
+      sourceId: normalizedSourceId,
+      chatId,
+      dataId: chatItemDataId,
+      mode: 'quoteAuth'
+    });
     if (inlineDoc && Object.hasOwn(inlineDoc, 'responseData')) {
       flowResponses = parseInlineResponseNodes(inlineDoc.responseData);
     }

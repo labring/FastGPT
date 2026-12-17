@@ -1,13 +1,18 @@
-import React from 'react';
+import React, { act } from 'react';
+import { createRoot } from 'react-dom/client';
 import { parseWorkflowBuilderPreviewArguments } from '@fastgpt/global/core/workflow/builder/utils';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { JSDOM } from 'jsdom';
 import { ChakraProvider } from '@chakra-ui/react';
+import { useContextSelector } from 'use-context-selector';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { ChatRoleEnum, ChatStatusEnum } from '@fastgpt/global/core/chat/constants';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import type { ChatSiteItemType } from '@/components/core/chat/ChatContainer/ChatBox/type';
-import { ChatItemContext } from '@/web/core/chat/context/chatItemContext';
+import ChatItemContextProvider, {
+  ChatItemContext,
+  type QuoteDataType
+} from '@/web/core/chat/context/chatItemContext';
 import type AIChatBubble from '@/components/core/chat/ChatContainer/ChatBox/components/AIChatBubble';
 import ChatItem from '@/components/core/chat/ChatContainer/ChatBox/components/ChatItem';
 import type { WorkflowBuilderPreviewInteractive } from '@fastgpt/global/core/workflow/builder/type';
@@ -351,12 +356,11 @@ describe('ChatItem interactive replies', () => {
     caughtErrorDom.window.close();
   });
 
-  it('normalizes citation IDs when building allowedCitationIds and opening single-quote modal with uppercase IDs', () => {
+  it('normalizes citation IDs when building allowedCitationIds and opening single-quote modal with uppercase IDs', async () => {
     const lowerQuoteId = '6b23712932c96383a778abc6';
     const upperQuoteId = lowerQuoteId.toUpperCase();
     const collectionId = '6b23712832c96383a778abbc';
     const datasetId = '6b237128e09dd5cc72890a4f';
-    const setCiteModalData = vi.fn();
 
     const quote = {
       id: upperQuoteId,
@@ -376,56 +380,96 @@ describe('ChatItem interactive replies', () => {
       totalQuoteList: [quote]
     };
 
-    const renderWithFullText = (isShowFullText: boolean) => {
-      const providerProps: React.ComponentProps<typeof ChatItemContext.Provider> = {
-        value: {
-          isShowFullText,
-          showRunningStatus: false,
-          showSkillReferences: false,
-          setCiteModalData
-        } as any,
-        children: React.createElement(ChatItem, { chat, isLastChild: true })
-      };
-
-      return renderToStaticMarkup(
-        React.createElement(
-          ChakraProvider,
-          null,
-          React.createElement(ChatItemContext.Provider, providerProps)
-        )
-      );
+    let latestCiteModalData: QuoteDataType | undefined;
+    const CiteStateProbe = () => {
+      latestCiteModalData = useContextSelector(ChatItemContext, (v) => v.datasetCiteData);
+      return null;
     };
 
-    renderWithFullText(true);
-    expect(Array.from(aiBubbleState.latestProps?.allowedCitationIds ?? [])).toEqual([lowerQuoteId]);
+    const dom = new JSDOM('<!doctype html><body></body>', { url: 'https://fastgpt.example' });
+    vi.stubGlobal('window', dom.window);
+    vi.stubGlobal('document', dom.window.document);
+    vi.stubGlobal('navigator', dom.window.navigator);
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) =>
+      dom.window.setTimeout(() => cb(Date.now()), 0)
+    );
+    vi.stubGlobal('cancelAnimationFrame', (id: number) => dom.window.clearTimeout(id));
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
 
-    aiBubbleState.latestProps?.onOpenCiteModal({
-      quoteId: upperQuoteId,
-      singleQuote: true
-    });
-    expect(setCiteModalData).toHaveBeenLastCalledWith({
-      rawSearch: [quote],
-      singleQuote: true,
-      metadata: expect.objectContaining({
-        collectionId,
-        collectionIdList: [collectionId],
-        quoteId: lowerQuoteId
-      })
-    });
+    const container = dom.window.document.createElement('div');
+    dom.window.document.body.appendChild(container);
+    const root = createRoot(container);
 
-    // 关闭全文模式下单条点击仍应匹配成功，但不回传 collectionId / quoteId 全文阅读入口。
-    renderWithFullText(false);
-    aiBubbleState.latestProps?.onOpenCiteModal({
-      quoteId: upperQuoteId,
-      singleQuote: true
-    });
-    expect(setCiteModalData).toHaveBeenLastCalledWith({
-      rawSearch: [quote],
-      singleQuote: true,
-      metadata: expect.not.objectContaining({
-        collectionId: expect.anything(),
-        quoteId: expect.anything()
-      })
-    });
+    const renderWithFullText = async (isShowFullText: boolean) => {
+      latestCiteModalData = undefined;
+      const providerProps: Parameters<typeof ChatItemContextProvider>[0] = {
+        showRouteToDatasetDetail: false,
+        canDownloadSource: false,
+        isShowCite: true,
+        isShowFullText,
+        showRunningStatus: false,
+        showSkillReferences: false,
+        showWholeResponse: false,
+        children: React.createElement(
+          React.Fragment,
+          null,
+          React.createElement(ChatItem, { chat, isLastChild: true }),
+          React.createElement(CiteStateProbe)
+        )
+      };
+      await act(async () => {
+        root.render(
+          React.createElement(
+            ChakraProvider,
+            null,
+            React.createElement(ChatItemContextProvider, providerProps)
+          )
+        );
+      });
+    };
+
+    try {
+      await renderWithFullText(true);
+      expect(Array.from(aiBubbleState.latestProps?.allowedCitationIds ?? [])).toEqual([
+        lowerQuoteId
+      ]);
+
+      await act(async () => {
+        aiBubbleState.latestProps?.onOpenCiteModal({
+          quoteId: upperQuoteId,
+          singleQuote: true
+        });
+      });
+      expect(latestCiteModalData).toEqual({
+        rawSearch: [quote],
+        singleQuote: true,
+        metadata: expect.objectContaining({
+          collectionId,
+          collectionIdList: [collectionId],
+          quoteId: lowerQuoteId
+        })
+      });
+
+      // 关闭全文模式下单条点击仍应匹配成功，但不回传 collectionId / quoteId 全文阅读入口。
+      await renderWithFullText(false);
+      await act(async () => {
+        aiBubbleState.latestProps?.onOpenCiteModal({
+          quoteId: upperQuoteId,
+          singleQuote: true
+        });
+      });
+      expect(latestCiteModalData).toEqual({
+        rawSearch: [quote],
+        singleQuote: true,
+        metadata: expect.objectContaining({
+          collectionIdList: [collectionId]
+        })
+      });
+      expect(latestCiteModalData?.metadata).not.toHaveProperty('collectionId');
+      expect(latestCiteModalData?.metadata).not.toHaveProperty('quoteId');
+    } finally {
+      await act(async () => root.unmount());
+      dom.window.close();
+    }
   });
 });

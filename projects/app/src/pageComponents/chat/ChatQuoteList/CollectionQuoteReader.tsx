@@ -90,7 +90,7 @@ const CollectionReader = ({
     const item = filterResults[quoteIndex];
     if (item) {
       return {
-        id: item.id,
+        id: normalizeEntityId(item.id),
         anchor: item.chunkIndex,
         score: item.score
       };
@@ -124,26 +124,23 @@ const CollectionReader = ({
     }
   );
 
-  const normalizedCurrentQuoteId = currentQuoteItem?.id
-    ? normalizeEntityId(currentQuoteItem.id)
-    : undefined;
+  const currentQuoteId = currentQuoteItem?.id;
 
   const isDeleted = useMemo(
     () =>
-      !isLoading &&
-      !datasetDataList.find((item) => normalizeEntityId(item._id) === normalizedCurrentQuoteId),
-    [datasetDataList, normalizedCurrentQuoteId, isLoading]
+      !isLoading && !datasetDataList.find((item) => normalizeEntityId(item._id) === currentQuoteId),
+    [datasetDataList, currentQuoteId, isLoading]
   );
 
   const formatedDataList = useMemo(() => {
     // 分块接口会同时返回锚点前后的数据，单条模式只保留当前引用对应的分块。
     const visibleDataList = singleQuote
-      ? datasetDataList.filter((item) => normalizeEntityId(item._id) === normalizedCurrentQuoteId)
+      ? datasetDataList.filter((item) => normalizeEntityId(item._id) === currentQuoteId)
       : datasetDataList;
 
     return visibleDataList.map((item) => {
       const normalizedItemId = normalizeEntityId(item._id);
-      const isCurrentSelected = normalizedCurrentQuoteId === normalizedItemId;
+      const isCurrentSelected = currentQuoteId === normalizedItemId;
       const quoteIndex = filterResults.findIndex(
         (res) => normalizeEntityId(res.id) === normalizedItemId
       );
@@ -154,7 +151,7 @@ const CollectionReader = ({
         quoteIndex
       };
     });
-  }, [normalizedCurrentQuoteId, datasetDataList, filterResults, singleQuote]);
+  }, [currentQuoteId, datasetDataList, filterResults, singleQuote]);
 
   // 仅当集合存在关联源文件/链接时展示“打开原文”，空白数据集与图片集无对应原始文件。
   const hasRawSource = useMemo(
