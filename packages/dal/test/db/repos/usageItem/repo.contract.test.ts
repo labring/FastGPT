@@ -1,4 +1,4 @@
-import { Mongoose, Schema, Types, type Model } from 'mongoose';
+import { mongo, Mongoose, Schema, Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
@@ -466,6 +466,68 @@ describe('UsageItemRepository contract suite', () => {
           {
             itemType: UsageItemTypeEnum.training_qa,
             modelId: '507f1f77bcf86cd799439033'
+          }
+        ]);
+      });
+
+      it('normalizes legacy BSON Decimal128 and Long numeric fields in listByUsageIds and listTrainingKeysByUsageId', async () => {
+        const repo = injectRepo(UsageItemRepoToken);
+        const { Decimal128, Long } = mongo.BSON;
+        const teamId = createEntityId();
+        const usageId = createEntityId();
+        const docId = new Types.ObjectId();
+
+        await ctx.insertRawRow({
+          table: UsageItemCollectionName,
+          row: {
+            _id: docId,
+            teamId: new Types.ObjectId(teamId),
+            usageId: new Types.ObjectId(usageId),
+            name: 'Legacy BSON Numeric Row',
+            amount: Decimal128.fromString('12.345'),
+            itemType: Long.fromNumber(UsageItemTypeEnum.training_qa),
+            time: new Date('2026-12-01T00:00:00.000Z'),
+            inputTokens: Long.fromNumber(1024),
+            outputTokens: Decimal128.fromString('256'),
+            totalTokens: Long.fromNumber(1280),
+            cacheReadTokens: Decimal128.fromString('64'),
+            cacheCreationTokens: Long.fromNumber(32),
+            charsLength: Long.fromNumber(4096),
+            duration: Decimal128.fromString('3.75'),
+            pages: Long.fromNumber(8),
+            count: Decimal128.fromString('2'),
+            modelId: '507F1F77BCF86CD799439066'
+          }
+        });
+
+        const rows = await repo.listByUsageIds({ teamId, usageIds: [usageId] });
+        expect(rows).toEqual([
+          {
+            _id: docId.toHexString(),
+            teamId,
+            usageId,
+            name: 'Legacy BSON Numeric Row',
+            amount: 12.345,
+            itemType: UsageItemTypeEnum.training_qa,
+            time: new Date('2026-12-01T00:00:00.000Z'),
+            inputTokens: 1024,
+            outputTokens: 256,
+            totalTokens: 1280,
+            cacheReadTokens: 64,
+            cacheCreationTokens: 32,
+            charsLength: 4096,
+            duration: 3.75,
+            pages: 8,
+            count: 2,
+            modelId: '507f1f77bcf86cd799439066'
+          }
+        ]);
+
+        const trainingKeys = await repo.listTrainingKeysByUsageId({ teamId, usageId });
+        expect(trainingKeys).toEqual([
+          {
+            itemType: UsageItemTypeEnum.training_qa,
+            modelId: '507f1f77bcf86cd799439066'
           }
         ]);
       });
