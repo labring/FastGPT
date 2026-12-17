@@ -1686,11 +1686,11 @@ describe('publish secret ciphertext binding', () => {
   const createInlineHttpSchemaNode = ({
     apiSchemaUrl,
     headerSecret,
-    secretOrigin
+    baseUrl
   }: {
     apiSchemaUrl: string;
     headerSecret: StoreSecretValueType;
-    secretOrigin?: string;
+    baseUrl?: string;
   }): NonNullable<PublishAppBodyType['nodes']>[number] => ({
     nodeId: 'inline-http-schema',
     name: 'Inline HTTP Schema ToolSet',
@@ -1700,7 +1700,7 @@ describe('publish secret ciphertext binding', () => {
     toolConfig: {
       httpToolSet: {
         apiSchemaUrl,
-        ...(secretOrigin ? { secretOrigin } : {}),
+        ...(baseUrl ? { baseUrl } : {}),
         headerSecret,
         toolList: [{ name: 'search', description: 'Search' }]
       }
@@ -1751,10 +1751,10 @@ describe('publish secret ciphertext binding', () => {
     ]
   });
 
-  it('pins actual service origin for apiSchemaUrl-only inline HTTP toolsets and rejects serverPath drift or legacy unpinned records', async () => {
+  it('pins baseUrl from OpenAPI serverPath for apiSchemaUrl-only inline HTTP toolsets and rejects serverPath drift or legacy unpinned records', async () => {
     const fetchSchemaSpy = vi
       .spyOn(httpToolSchema, 'fetchOpenAPISchemaByUrl')
-      .mockResolvedValue(createOpenApiDoc('https://staging.example.com'));
+      .mockResolvedValue(createOpenApiDoc('https://staging.example.com/api'));
     try {
       const user = await getUser('publish-inline-http-schema-secret');
       const app = await insertAppDoc({
@@ -1784,7 +1784,7 @@ describe('publish secret ciphertext binding', () => {
       const storedCipher = storedSecret?.Authorization?.secret;
       expect(typeof storedCipher === 'string' && storedCipher.length > 0).toBe(true);
       expect(savedV1.nodes[0]?.toolConfig?.httpToolSet).toMatchObject({
-        secretOrigin: 'https://staging.example.com'
+        baseUrl: 'https://staging.example.com/api'
       });
 
       // 1. Re-save draft with stored cipher succeeds while serverPath stays on staging origin
@@ -1805,11 +1805,11 @@ describe('publish secret ciphertext binding', () => {
 
       const savedV2 = await getAppDraftWorkflow(String(app._id));
       expect(savedV2.nodes[0]?.toolConfig?.httpToolSet).toMatchObject({
-        secretOrigin: 'https://staging.example.com',
+        baseUrl: 'https://staging.example.com/api',
         headerSecret: { Authorization: { secret: storedCipher } }
       });
 
-      // 2. Publish with mask '********' preserves pinned secretOrigin and stored cipher
+      // 2. Publish with mask '********' and pinned baseUrl preserves stored cipher
       const publishWithMask = await Call<PublishAppBodyType>(handler, {
         auth: user,
         query: { appId: String(app._id) },
@@ -1818,6 +1818,7 @@ describe('publish secret ciphertext binding', () => {
           nodes: [
             createInlineHttpSchemaNode({
               apiSchemaUrl: 'https://schema.example.com/openapi.json',
+              baseUrl: 'https://staging.example.com/api',
               headerSecret: { Authorization: { secret: '********' } }
             })
           ]
@@ -1827,13 +1828,13 @@ describe('publish secret ciphertext binding', () => {
 
       const savedV3 = await getAppLatestVersion(String(app._id));
       expect(savedV3.nodes[0]?.toolConfig?.httpToolSet).toMatchObject({
-        secretOrigin: 'https://staging.example.com',
+        baseUrl: 'https://staging.example.com/api',
         headerSecret: { Authorization: { secret: storedCipher } }
       });
 
-      // 3. Same docs host (apiSchemaUrl unchanged) but OpenAPI servers[0].url switches staging -> prod
+      // 3. Same docs host (apiSchemaUrl unchanged) with cleared baseUrl while OpenAPI servers[0].url switches staging -> prod
       const countBeforeDrift = await countAppVersionDocs({ appId: app._id });
-      fetchSchemaSpy.mockResolvedValue(createOpenApiDoc('https://prod.example.com'));
+      fetchSchemaSpy.mockResolvedValue(createOpenApiDoc('https://prod.example.com/api'));
       const driftResult = await Call<PublishAppBodyType>(handler, {
         auth: user,
         query: { appId: String(app._id) },
@@ -1842,7 +1843,6 @@ describe('publish secret ciphertext binding', () => {
           nodes: [
             createInlineHttpSchemaNode({
               apiSchemaUrl: 'https://schema.example.com/openapi.json',
-              secretOrigin: 'https://prod.example.com',
               headerSecret: { Authorization: { secret: storedCipher! } }
             })
           ]
@@ -1855,11 +1855,11 @@ describe('publish secret ciphertext binding', () => {
       expect(latestAfterDrift.versionId).toBe(savedV3.versionId);
       expect(latestAfterDrift.nodes[0]?.toolConfig?.httpToolSet).toMatchObject({
         apiSchemaUrl: 'https://schema.example.com/openapi.json',
-        secretOrigin: 'https://staging.example.com',
+        baseUrl: 'https://staging.example.com/api',
         headerSecret: { Authorization: { secret: storedCipher } }
       });
 
-      // 4. Legacy apiSchemaUrl-only record without secretOrigin must reject and stay intact until reconfigured
+      // 4. Legacy apiSchemaUrl-only record without baseUrl must reject and stay intact until reconfigured
       const legacyApp = await insertAppDoc({
         name: 'Legacy unpinned schema toolset app',
         type: AppTypeEnum.workflow,
@@ -1880,7 +1880,7 @@ describe('publish secret ciphertext binding', () => {
         edges: []
       });
       const legacyCountBefore = await countAppVersionDocs({ appId: legacyApp._id });
-      fetchSchemaSpy.mockResolvedValue(createOpenApiDoc('https://staging.example.com'));
+      fetchSchemaSpy.mockResolvedValue(createOpenApiDoc('https://staging.example.com/api'));
 
       const legacyReject = await Call<PublishAppBodyType>(handler, {
         auth: user,
@@ -1898,7 +1898,7 @@ describe('publish secret ciphertext binding', () => {
       expect(legacyReject.error).toBeInstanceOf(UserConfigError);
       expect(await countAppVersionDocs({ appId: legacyApp._id })).toBe(legacyCountBefore);
 
-      // Re-configuring with explicit plaintext pins secretOrigin and succeeds
+      // Re-configuring with explicit plaintext pins baseUrl and succeeds
       const legacyReconfigured = await Call<PublishAppBodyType>(handler, {
         auth: user,
         query: { appId: String(legacyApp._id) },
@@ -1915,7 +1915,7 @@ describe('publish secret ciphertext binding', () => {
       expect(legacyReconfigured.code, JSON.stringify(legacyReconfigured)).toBe(200);
       const reconfiguredLatest = await getAppLatestVersion(String(legacyApp._id));
       expect(reconfiguredLatest.nodes[0]?.toolConfig?.httpToolSet).toMatchObject({
-        secretOrigin: 'https://staging.example.com'
+        baseUrl: 'https://staging.example.com/api'
       });
     } finally {
       fetchSchemaSpy.mockRestore();
@@ -1980,7 +1980,7 @@ describe('publish secret ciphertext binding', () => {
       expect(latestAfter.versionId).toBe(latestBefore.versionId);
       expect(latestAfter.nodes[0]?.toolConfig?.httpToolSet).toMatchObject({
         apiSchemaUrl: 'https://schema.example.com/openapi.json',
-        secretOrigin: 'https://staging.example.com',
+        baseUrl: 'https://staging.example.com',
         headerSecret: { Authorization: { secret: storedCipher } }
       });
     } finally {

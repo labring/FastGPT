@@ -700,9 +700,7 @@ export const rewriteRuntimeWorkFlow = async ({
               httpToolSet.headerSecret &&
                 Object.values(httpToolSet.headerSecret).some(isSecretValueConfigured)
             );
-            const pinnedOrigin = httpToolSet.baseUrl?.trim()
-              ? extractStaticUrlOrigin(httpToolSet.baseUrl)
-              : extractStaticUrlOrigin(httpToolSet.secretOrigin);
+            const pinnedOrigin = extractStaticUrlOrigin(httpToolSet.baseUrl);
 
             if (hasCommonSecret && (!pinnedOrigin || !baseOrigin || baseOrigin !== pinnedOrigin)) {
               throw new UserConfigError(

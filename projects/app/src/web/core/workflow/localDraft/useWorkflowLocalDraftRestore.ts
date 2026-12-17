@@ -40,7 +40,8 @@ const saveWorkflowDraftWithRetry = async ({
       await saveDraft(draft.appId, {
         ...draft.data,
         isPublish: false,
-        autoSave: true
+        autoSave: true,
+        ...(draft.sourceVersionId ? { sourceVersionId: draft.sourceVersionId } : {})
       });
       return true;
     } catch {

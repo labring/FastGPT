@@ -596,7 +596,7 @@ describe('workflow debug API chatId', () => {
       toolConfig: {
         httpToolSet: {
           apiSchemaUrl: 'https://schema.example.com/openapi.json',
-          secretOrigin: 'https://api.example.com',
+          baseUrl: 'https://api.example.com',
           headerSecret: { Authorization: { secret: 'real-schema-cipher' } },
           toolList: [{ name: 'search', description: 'Search' }]
         }
@@ -714,7 +714,7 @@ describe('workflow debug API chatId', () => {
     ).rejects.toThrow(UserConfigError);
     expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
 
-    // Legacy apiSchemaUrl-only draft node without pinned secretOrigin must fail closed
+    // Legacy apiSchemaUrl-only draft node without pinned baseUrl must fail closed
     mocks.getAppDraftWorkflow.mockResolvedValue({
       nodes: [
         {

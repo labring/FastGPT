@@ -31,6 +31,8 @@ type UseWorkflowDraftLifecycleProps = {
   writtenDraftRef: MutableRefObject<WorkflowLocalDraft | undefined>;
   /** 创建带当前 Runtime/session/app/revision 的自动保存请求。 */
   createSaveRequest: (appId: string) => WorkflowSaveRequest | undefined;
+  /** 读取当前激活版本链上的源版本 ID，写入本地草稿时同步保留。 */
+  getSourceVersionId?: () => string | undefined;
 };
 
 /**
@@ -47,7 +49,8 @@ export const useWorkflowDraftLifecycle = ({
   allowLoginRestore,
   leaveSaveSign,
   writtenDraftRef,
-  createSaveRequest
+  createSaveRequest,
+  getSourceVersionId
 }: UseWorkflowDraftLifecycleProps) => {
   const { t } = useTranslation();
   const onSaveApp = useContextSelector(AppContext, (v) => v.onSaveApp);
@@ -66,9 +69,15 @@ export const useWorkflowDraftLifecycle = ({
     [isSaved, runtime]
   );
   const writeLocalDraft = useCallback(
-    (data: StoreWorkflow | undefined, restoreAfterLogin = false) => {
+    (data: StoreWorkflow | undefined, restoreAfterLogin = false, sourceVersionId?: string) => {
       if (!data || !loginTmbId) return;
-      const draft = saveWorkflowLocalDraft({ appId, tmbId: loginTmbId, data, restoreAfterLogin });
+      const draft = saveWorkflowLocalDraft({
+        appId,
+        tmbId: loginTmbId,
+        data,
+        restoreAfterLogin,
+        ...(sourceVersionId ? { sourceVersionId } : {})
+      });
       if (draft) writtenDraftRef.current = draft;
       return draft;
     },
@@ -82,8 +91,18 @@ export const useWorkflowDraftLifecycle = ({
     writtenDraftRef.current = undefined;
   }, [appId, loginTmbId, writtenDraftRef]);
   const saveAuthExpiredDraft = useCallback(
-    () => canSaveDraft && isDirty() && !!writeLocalDraft(serializeWorkflow(), allowLoginRestore),
-    [allowLoginRestore, canSaveDraft, isDirty, serializeWorkflow, writeLocalDraft]
+    () =>
+      canSaveDraft &&
+      isDirty() &&
+      !!writeLocalDraft(serializeWorkflow(), allowLoginRestore, getSourceVersionId?.()),
+    [
+      allowLoginRestore,
+      canSaveDraft,
+      getSourceVersionId,
+      isDirty,
+      serializeWorkflow,
+      writeLocalDraft
+    ]
   );
 
   const {
@@ -102,7 +121,11 @@ export const useWorkflowDraftLifecycle = ({
       if (!isDirty() || !leaveSaveSign.current || !canSaveDraft) return;
 
       const request = createSaveRequest(appId);
-      const localDraft = writeLocalDraft(request?.data ?? serializeWorkflow());
+      const localDraft = writeLocalDraft(
+        request?.data ?? serializeWorkflow(),
+        false,
+        request?.sourceVersionId ?? getSourceVersionId?.()
+      );
       if (!request || request.data.nodes.length === 0) return;
 
       if (fromBeforeUnload) {
@@ -135,6 +158,7 @@ export const useWorkflowDraftLifecycle = ({
       appId,
       canSaveDraft,
       createSaveRequest,
+      getSourceVersionId,
       isDirty,
       leaveSaveSign,
       onSaveApp,

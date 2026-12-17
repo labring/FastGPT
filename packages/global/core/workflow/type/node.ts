@@ -80,9 +80,6 @@ export const HttpToolSetNodeConfigSchema = z
     }),
     headerSecret: StoreSecretValueTypeSchema.nullish().meta({
       description: 'HTTP 工具集请求头密钥配置'
-    }),
-    secretOrigin: z.string().optional().meta({
-      description: '服务端为仅配置 apiSchemaUrl 的 HTTP 工具集凭据绑定的目标服务 origin'
     })
   })
   .strict();

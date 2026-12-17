@@ -218,45 +218,36 @@ const hasConfiguredHeaderSecret = (store: unknown): boolean =>
 const getPinnedHttpToolSetOrigin = (httpToolSet?: Record<string, unknown>): string | undefined => {
   if (!httpToolSet) return undefined;
   const baseUrl = typeof httpToolSet.baseUrl === 'string' ? httpToolSet.baseUrl.trim() : '';
-  if (baseUrl) {
-    return extractStaticUrlOrigin(baseUrl);
-  }
-  const secretOrigin =
-    typeof httpToolSet.secretOrigin === 'string' ? httpToolSet.secretOrigin.trim() : '';
-  return extractStaticUrlOrigin(secretOrigin);
+  return extractStaticUrlOrigin(baseUrl);
 };
 
-const resolveOpenApiServiceOrigin = async ({
+const resolveOpenApiServiceTarget = async ({
   apiSchemaUrl,
   resolveOpenApiSchema
 }: {
   apiSchemaUrl: string;
   resolveOpenApiSchema: (apiSchemaUrl: string) => Promise<ResolvedOpenApiSchemaTarget>;
-}): Promise<string | undefined> => {
+}): Promise<{ serverPath: string; origin: string } | undefined> => {
   const schema = await resolveOpenApiSchema(apiSchemaUrl);
-  const serverOrigin = extractStaticUrlOrigin(schema.serverPath);
+  const serverPath = typeof schema.serverPath === 'string' ? schema.serverPath.trim() : '';
+  const serverOrigin = extractStaticUrlOrigin(serverPath);
   if (!serverOrigin) return undefined;
 
   const allToolsMatchOrigin = schema.toolList.every(
     (tool) =>
       resolveHttpToolTargetOrigin({
-        baseUrl: schema.serverPath,
+        baseUrl: serverPath,
         toolPath: tool.path
       }) === serverOrigin
   );
-  return allToolsMatchOrigin ? serverOrigin : undefined;
+  return allToolsMatchOrigin ? { serverPath, origin: serverOrigin } : undefined;
 };
 
 const isInlineHttpToolSetConfig = (
   incoming: Record<string, unknown>,
   prev?: Record<string, unknown>
 ): boolean => {
-  if (
-    typeof incoming.apiSchemaUrl === 'string' ||
-    typeof prev?.apiSchemaUrl === 'string' ||
-    typeof incoming.secretOrigin === 'string' ||
-    typeof prev?.secretOrigin === 'string'
-  ) {
+  if (typeof incoming.apiSchemaUrl === 'string' || typeof prev?.apiSchemaUrl === 'string') {
     return true;
   }
   const hasStandaloneMarkers =
@@ -486,12 +477,10 @@ const hydrateInlineHttpToolSet = async ({
         onUnmatchedCipher
       });
     }
-    delete httpToolSet.secretOrigin;
     return;
   }
 
   if (!hasCipher && !hasConfiguredHeaderSecret(httpToolSet.headerSecret)) {
-    delete httpToolSet.secretOrigin;
     return;
   }
 
@@ -504,19 +493,16 @@ const hydrateInlineHttpToolSet = async ({
         onUnmatchedCipher
       });
       if (!hasConfiguredHeaderSecret(httpToolSet.headerSecret)) {
-        delete httpToolSet.secretOrigin;
         return;
       }
     } else {
-      const currentServiceOrigin = incomingSchemaUrl
-        ? await resolveOpenApiServiceOrigin({
+      const currentTarget = incomingSchemaUrl
+        ? await resolveOpenApiServiceTarget({
             apiSchemaUrl: incomingSchemaUrl,
             resolveOpenApiSchema
           })
         : undefined;
-      const targetMatched = Boolean(
-        currentServiceOrigin && currentServiceOrigin === storedPinnedOrigin
-      );
+      const targetMatched = Boolean(currentTarget && currentTarget.origin === storedPinnedOrigin);
       httpToolSet.headerSecret = mergeBoundHeaderSecret({
         incoming: httpToolSet.headerSecret,
         stored: prevHttp?.headerSecret,
@@ -524,35 +510,33 @@ const hydrateInlineHttpToolSet = async ({
         onUnmatchedCipher
       });
       if (!hasConfiguredHeaderSecret(httpToolSet.headerSecret)) {
-        delete httpToolSet.secretOrigin;
         return;
       }
-      const nextOrigin = targetMatched ? storedPinnedOrigin : currentServiceOrigin;
-      if (!nextOrigin) {
+      if (!currentTarget) {
         throw createSecretBindingError({
           message: UNMATCHED_CIPHER_ERROR,
           displayKey: i18nT('app:secret_binding_error_reconfigure_required')
         });
       }
-      httpToolSet.secretOrigin = nextOrigin;
+      httpToolSet.baseUrl = currentTarget.serverPath;
       return;
     }
   }
 
-  // 仅配置 apiSchemaUrl 且存在新配置的明文/引用凭据时，在服务端固定 OpenAPI 实际服务 origin。
-  const currentServiceOrigin = incomingSchemaUrl
-    ? await resolveOpenApiServiceOrigin({
+  // 仅配置 apiSchemaUrl 且存在新配置的明文/引用凭据时，在服务端将 OpenAPI 实际服务地址固定写入 baseUrl。
+  const currentTarget = incomingSchemaUrl
+    ? await resolveOpenApiServiceTarget({
         apiSchemaUrl: incomingSchemaUrl,
         resolveOpenApiSchema
       })
     : undefined;
-  if (!currentServiceOrigin) {
+  if (!currentTarget) {
     throw createSecretBindingError({
       message: UNMATCHED_CIPHER_ERROR,
       displayKey: i18nT('app:secret_binding_error_reconfigure_required')
     });
   }
-  httpToolSet.secretOrigin = currentServiceOrigin;
+  httpToolSet.baseUrl = currentTarget.serverPath;
 };
 
 const toolConfigHasInlineHttpToolSet = (toolConfig: unknown): boolean =>
@@ -591,18 +575,14 @@ const toolConfigHasClientCipher = (toolConfig: unknown): boolean => {
   return false;
 };
 
-const resolveExpandedHttpToolSource = async ({
+const resolveExpandedHttpToolSource = ({
   httpTool,
-  prevHttpSet,
-  resolveOpenApiSchema
+  prevHttpSet
 }: {
   httpTool: Record<string, unknown>;
   prevHttpSet: Record<string, unknown>;
-  resolveOpenApiSchema: (apiSchemaUrl: string) => Promise<ResolvedOpenApiSchemaTarget>;
-}): Promise<{ stored?: unknown; targetMatched: boolean }> => {
+}): { stored?: unknown; targetMatched: boolean } => {
   const prevBaseUrl = typeof prevHttpSet.baseUrl === 'string' ? prevHttpSet.baseUrl.trim() : '';
-  const prevSchemaUrl =
-    typeof prevHttpSet.apiSchemaUrl === 'string' ? prevHttpSet.apiSchemaUrl.trim() : '';
   const currBaseUrl = typeof httpTool.baseUrl === 'string' ? httpTool.baseUrl : undefined;
   const currToolPath = typeof httpTool.path === 'string' ? httpTool.path : undefined;
   const prevToolList = Array.isArray(prevHttpSet.toolList) ? prevHttpSet.toolList : undefined;
@@ -632,46 +612,6 @@ const resolveExpandedHttpToolSource = async ({
       targetMatched: isTargetOriginUnchanged(
         { kind: 'http', baseUrl: prevBaseUrl, toolPath: matchedPrevPath },
         { kind: 'http', baseUrl: currBaseUrl, toolPath: currToolPath }
-      )
-    };
-  }
-
-  if (prevSchemaUrl) {
-    const pinnedOrigin = getPinnedHttpToolSetOrigin(prevHttpSet);
-    if (!pinnedOrigin) {
-      return {
-        stored: prevHttpSet.headerSecret,
-        targetMatched: false
-      };
-    }
-
-    const schema = await resolveOpenApiSchema(prevSchemaUrl);
-    const currMethod = typeof httpTool.method === 'string' ? httpTool.method.toUpperCase() : '';
-    const schemaTool = schema.toolList.find(
-      (item) =>
-        typeof httpTool.name === 'string' &&
-        item.name === httpTool.name &&
-        item.path === currToolPath &&
-        (!currMethod || item.method.toUpperCase() === currMethod)
-    );
-    const schemaOrigin = extractStaticUrlOrigin(schema.serverPath);
-    const schemaToolOrigin = schemaTool
-      ? resolveHttpToolTargetOrigin({
-          baseUrl: schema.serverPath,
-          toolPath: schemaTool.path
-        })
-      : undefined;
-    const currTargetOrigin = resolveHttpToolTargetOrigin({
-      baseUrl: currBaseUrl,
-      toolPath: currToolPath
-    });
-    return {
-      stored: prevHttpSet.headerSecret,
-      targetMatched: Boolean(
-        schemaTool &&
-        schemaOrigin === pinnedOrigin &&
-        schemaToolOrigin === pinnedOrigin &&
-        currTargetOrigin === pinnedOrigin
       )
     };
   }
@@ -802,10 +742,9 @@ const hydrateToolConfigSecrets = async ({
       isPlainRecord(prevRecord?.httpToolSet) &&
       !('toolId' in prevRecord.httpToolSet)
     ) {
-      const { stored, targetMatched } = await resolveExpandedHttpToolSource({
+      const { stored, targetMatched } = resolveExpandedHttpToolSource({
         httpTool,
-        prevHttpSet: prevRecord.httpToolSet,
-        resolveOpenApiSchema
+        prevHttpSet: prevRecord.httpToolSet
       });
       httpTool.headerSecret = mergeBoundHeaderSecret({
         incoming: httpTool.headerSecret,
@@ -1119,7 +1058,7 @@ const hydrateNodeInputsSecrets = async ({
 
 /**
  * 将工作流节点中的客户端 `{ secret }` 占位/密文回填为服务端同 `(nodeId, slot, key)` 真实密文，
- * 并为仅配置 `apiSchemaUrl` 的内联 HTTP 工具集在服务端固定实际服务 `secretOrigin`。
+ * 并为仅配置 `apiSchemaUrl` 的内联 HTTP 工具集在服务端将实际服务地址固定写入 `baseUrl`。
  * - 仅在节点确实存在 `{ secret }` 时才懒加载已保存节点（草稿或显式指定的历史源版本）；
  * - `allowExpandedToolSetFallback` 供工作流单步调试将展开后的子工具映射回草稿父工具集。
  */

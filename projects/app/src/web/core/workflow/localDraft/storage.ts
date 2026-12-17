@@ -14,6 +14,8 @@ export type WorkflowLocalDraft = {
   tmbId: string;
   savedAt: number;
   restoreAfterLogin?: boolean;
+  /** 恢复云端历史版本后尚未落库时携带的源版本 ID，供恢复草稿首次保存回填密文。 */
+  sourceVersionId?: string;
   data: {
     nodes: StoreNodeItemType[];
     edges: StoreEdgeItemType[];
@@ -52,6 +54,7 @@ const isWorkflowLocalDraft = (value: unknown): value is WorkflowLocalDraft => {
     typeof draft.appId === 'string' &&
     typeof draft.tmbId === 'string' &&
     typeof draft.savedAt === 'number' &&
+    (draft.sourceVersionId === undefined || typeof draft.sourceVersionId === 'string') &&
     Array.isArray(draft.data?.nodes) &&
     Array.isArray(draft.data?.edges) &&
     !!draft.data?.chatConfig
@@ -129,12 +132,14 @@ export const saveWorkflowLocalDraft = ({
   appId,
   tmbId,
   data,
-  restoreAfterLogin = true
+  restoreAfterLogin = true,
+  sourceVersionId
 }: {
   appId: string;
   tmbId: string;
   data: WorkflowLocalDraft['data'];
   restoreAfterLogin?: boolean;
+  sourceVersionId?: string;
 }) => {
   if (typeof window === 'undefined' || !appId || !tmbId) return;
 
@@ -145,6 +150,7 @@ export const saveWorkflowLocalDraft = ({
       tmbId,
       savedAt: Date.now(),
       restoreAfterLogin,
+      ...(sourceVersionId ? { sourceVersionId } : {}),
       data
     };
 

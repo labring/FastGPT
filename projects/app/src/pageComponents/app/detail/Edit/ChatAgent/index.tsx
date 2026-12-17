@@ -19,8 +19,10 @@ const PublishChannel = dynamic(() => import('../../Publish'));
 const AgentEdit = () => {
   const { t } = useTranslation();
 
-  const { currentTab, appDetail } = useContextSelector(AppContext, (v) => v);
-  const { forbiddenSaveSnapshot, past, saveSnapshot } = useSimpleAppSnapshots(appDetail._id);
+  const { currentTab, appDetail, openPublishedVersion } = useContextSelector(AppContext, (v) => v);
+  const { forbiddenSaveSnapshot, past, saveSnapshot, clearSourceVersionId } = useSimpleAppSnapshots(
+    appDetail._id
+  );
 
   const [appForm, setAppForm] = useState<AppFormEditFormType>(() => {
     if (past.length === 0) {
@@ -45,7 +47,10 @@ const AgentEdit = () => {
       saveSnapshot({
         appForm,
         title: t('app:initial_form'),
-        isSaved: true
+        isSaved: true,
+        ...(openPublishedVersion && appDetail.publishedVersionId
+          ? { sourceVersionId: appDetail.publishedVersionId }
+          : {})
       });
     }
   });
@@ -77,6 +82,7 @@ const AgentEdit = () => {
         setAppForm={setAppForm}
         past={past}
         saveSnapshot={saveSnapshot}
+        clearSourceVersionId={clearSourceVersionId}
         form2WorkflowFn={agentForm2AppWorkflow}
         form2AppWorkflowFn={appWorkflow2AgentForm}
       />

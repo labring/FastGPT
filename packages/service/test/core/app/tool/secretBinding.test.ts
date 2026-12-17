@@ -446,18 +446,13 @@ describe('hydrateWorkflowNodeSecrets', () => {
         toolConfig: {
           httpToolSet: {
             apiSchemaUrl: 'https://docs.example.com/openapi.json',
-            secretOrigin: 'https://api.example.com',
+            baseUrl: 'https://api.example.com',
             headerSecret: { Authorization: { secret: 'draft-http-cipher' } },
             toolList: [{ name: 'query', description: 'Query' }]
           }
         }
       }
     ];
-
-    const resolveOpenApiSchema = vi.fn().mockResolvedValue({
-      serverPath: 'https://api.example.com',
-      toolList: [{ name: 'query', path: '/v1/query', method: 'GET' }]
-    });
 
     const expandedNodes: StoreNodeItemType[] = [
       {
@@ -499,11 +494,9 @@ describe('hydrateWorkflowNodeSecrets', () => {
       nodes: expandedNodes,
       loadPreviousNodes: async () => draftNodes,
       onUnmatchedCipher: 'reject',
-      allowExpandedToolSetFallback: true,
-      resolveOpenApiSchema
+      allowExpandedToolSetFallback: true
     });
 
-    expect(resolveOpenApiSchema).toHaveBeenCalledWith('https://docs.example.com/openapi.json');
     expect((expandedNodes[0].toolConfig?.mcpTool as any).headerSecret).toEqual({
       Bearer: { secret: 'draft-mcp-cipher' }
     });
@@ -511,7 +504,7 @@ describe('hydrateWorkflowNodeSecrets', () => {
       Authorization: { secret: 'draft-http-cipher' }
     });
 
-    // Rejects tampered baseUrl when server-fetched OpenAPI schema serverPath is api.example.com
+    // Rejects tampered baseUrl when stored inline HTTP toolset is pinned to api.example.com
     await expect(
       hydrateWorkflowNodeSecrets({
         nodes: [
@@ -535,16 +528,11 @@ describe('hydrateWorkflowNodeSecrets', () => {
         ],
         loadPreviousNodes: async () => draftNodes,
         onUnmatchedCipher: 'reject',
-        allowExpandedToolSetFallback: true,
-        resolveOpenApiSchema
+        allowExpandedToolSetFallback: true
       })
     ).rejects.toThrow(UserConfigError);
 
-    // Rejects when docs host stays identical but OpenAPI serverPath switches to another service origin
-    const shiftedSchema = vi.fn().mockResolvedValue({
-      serverPath: 'https://prod.example.com',
-      toolList: [{ name: 'query', path: '/v1/query', method: 'GET' }]
-    });
+    // Rejects expanded debug when legacy apiSchemaUrl-only draft node has no pinned baseUrl
     await expect(
       hydrateWorkflowNodeSecrets({
         nodes: [
@@ -560,28 +548,42 @@ describe('hydrateWorkflowNodeSecrets', () => {
                 description: 'Query',
                 path: '/v1/query',
                 method: 'GET',
-                baseUrl: 'https://prod.example.com',
+                baseUrl: 'https://api.example.com',
                 headerSecret: { Authorization: { secret: 'client-cipher' } }
               }
             }
           }
         ],
-        loadPreviousNodes: async () => draftNodes,
+        loadPreviousNodes: async () => [
+          {
+            nodeId: 'http-set-1',
+            name: 'Inline HTTP',
+            flowNodeType: FlowNodeTypeEnum.toolSet,
+            inputs: [],
+            outputs: [],
+            toolConfig: {
+              httpToolSet: {
+                apiSchemaUrl: 'https://docs.example.com/openapi.json',
+                headerSecret: { Authorization: { secret: 'draft-http-cipher' } },
+                toolList: [{ name: 'query', description: 'Query' }]
+              }
+            }
+          }
+        ],
         onUnmatchedCipher: 'reject',
-        allowExpandedToolSetFallback: true,
-        resolveOpenApiSchema: shiftedSchema
+        allowExpandedToolSetFallback: true
       })
     ).rejects.toThrow(UserConfigError);
   });
 
-  it('pins actual service origin for apiSchemaUrl-only inline HTTP toolsets and rejects serverPath drift or legacy unpinned records', async () => {
+  it('pins baseUrl from OpenAPI serverPath for apiSchemaUrl-only inline HTTP toolsets and rejects serverPath drift or legacy unpinned records', async () => {
     const loadPreviousNodes = vi.fn().mockResolvedValue([]);
     const stagingSchema = vi.fn().mockResolvedValue({
       serverPath: 'https://staging.example.com/api',
       toolList: [{ name: 'search', path: '/v1/search', method: 'GET' }]
     });
 
-    // 1. Plaintext secret pins server-authoritative secretOrigin (ignoring spoofed client secretOrigin)
+    // 1. Plaintext secret pins server-authoritative baseUrl from OpenAPI serverPath
     const initialNodes: StoreNodeItemType[] = [
       {
         nodeId: 'inline-http',
@@ -592,7 +594,6 @@ describe('hydrateWorkflowNodeSecrets', () => {
         toolConfig: {
           httpToolSet: {
             apiSchemaUrl: 'https://docs.example.com/openapi.json',
-            secretOrigin: 'https://spoofed.example.com',
             headerSecret: { Authorization: { value: 'raw-token' } },
             toolList: [{ name: 'search', description: 'Search' }]
           }
@@ -607,10 +608,10 @@ describe('hydrateWorkflowNodeSecrets', () => {
     });
     expect(loadPreviousNodes).not.toHaveBeenCalled();
     expect(initialNodes[0].toolConfig?.httpToolSet).toMatchObject({
-      secretOrigin: 'https://staging.example.com'
+      baseUrl: 'https://staging.example.com/api'
     });
 
-    // 2. Re-save succeeds while docs host serves the same pinned service origin
+    // 2. Re-save succeeds when client preserves pinned baseUrl or omits baseUrl while serverPath stays on staging origin
     const storedNodes: StoreNodeItemType[] = [
       {
         nodeId: 'inline-http',
@@ -621,7 +622,7 @@ describe('hydrateWorkflowNodeSecrets', () => {
         toolConfig: {
           httpToolSet: {
             apiSchemaUrl: 'https://docs.example.com/openapi.json',
-            secretOrigin: 'https://staging.example.com',
+            baseUrl: 'https://staging.example.com/api',
             headerSecret: { Authorization: { secret: 'stored-staging-cipher' } },
             toolList: [{ name: 'search', description: 'Search' }]
           }
@@ -651,11 +652,11 @@ describe('hydrateWorkflowNodeSecrets', () => {
       resolveOpenApiSchema: stagingSchema
     });
     expect(resaveNodes[0].toolConfig?.httpToolSet).toMatchObject({
-      secretOrigin: 'https://staging.example.com',
+      baseUrl: 'https://staging.example.com/api',
       headerSecret: { Authorization: { secret: 'stored-staging-cipher' } }
     });
 
-    // 3. Same docs host (apiSchemaUrl unchanged) but serverPath switches staging -> prod must be rejected
+    // 3. Same docs host (apiSchemaUrl unchanged) with cleared baseUrl while serverPath switches staging -> prod must be rejected
     const prodSchema = vi.fn().mockResolvedValue({
       serverPath: 'https://prod.example.com/api',
       toolList: [{ name: 'search', path: '/v1/search', method: 'GET' }]
@@ -672,7 +673,6 @@ describe('hydrateWorkflowNodeSecrets', () => {
             toolConfig: {
               httpToolSet: {
                 apiSchemaUrl: 'https://docs.example.com/openapi.json',
-                secretOrigin: 'https://prod.example.com',
                 headerSecret: { Authorization: { secret: 'stored-staging-cipher' } },
                 toolList: [{ name: 'search', description: 'Search' }]
               }
@@ -685,7 +685,7 @@ describe('hydrateWorkflowNodeSecrets', () => {
       })
     ).rejects.toThrow(UserConfigError);
 
-    // 4. Legacy stored record without secretOrigin fails closed and requires explicit reconfiguration
+    // 4. Legacy stored record without baseUrl fails closed and requires explicit reconfiguration
     const legacyStoredNodes: StoreNodeItemType[] = [
       {
         nodeId: 'inline-http',
@@ -840,14 +840,14 @@ describe('resolveToolTestHeaderSecret & i18n error localization', () => {
       })
     ).rejects.toThrow(UserConfigError);
 
-    // Inline apiSchemaUrl-only HTTP toolset resolves against pinned secretOrigin and rejects shifted origins
+    // Inline HTTP toolset resolves against pinned baseUrl and rejects shifted origins
     const loadInlineNodes = vi.fn().mockResolvedValue([
       {
         nodeId: 'inline-http-schema',
         toolConfig: {
           httpToolSet: {
             apiSchemaUrl: 'https://docs.example.com/openapi.json',
-            secretOrigin: 'https://staging.example.com',
+            baseUrl: 'https://staging.example.com/api',
             headerSecret: { Authorization: { secret: 'pinned-inline-cipher' } },
             toolList: [{ name: 'search', description: 'Search' }]
           }

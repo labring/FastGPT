@@ -1,5 +1,6 @@
 import z from 'zod';
 import { VersionListItemSchema } from '../../../../core/app/version/type';
+import { EntityIdStringSchema } from '../../../../common/string/entityId';
 import { ObjectIdSchema } from '../../../../common/type/mongo';
 import { createPaginationSchema } from '../../../api';
 import {
@@ -70,7 +71,7 @@ const PublishAppBodyCommonShape = {
     example: true,
     description: '是否返回本次保存后的工作流快照，用于建立同步基线；默认不返回'
   }),
-  sourceVersionId: ObjectIdSchema.optional().meta({
+  sourceVersionId: EntityIdStringSchema.optional().meta({
     example: '68ad85a7463006c963799a06',
     description: '从历史云端版本恢复保存时的源版本 ID；服务端仅据此回填已保存凭据'
   })

@@ -27,7 +27,6 @@ const stripToolConfigStaticCiphers = (toolConfig: unknown) => {
     if (!isPlainRecord(config)) continue;
     stripHeaderSecretCiphers(config.headerSecret);
     if (key === 'httpToolSet') {
-      delete config.secretOrigin;
       if (Array.isArray(config.toolList)) {
         config.toolList.forEach((tool) => {
           if (isPlainRecord(tool)) stripHeaderSecretCiphers(tool.headerSecret);

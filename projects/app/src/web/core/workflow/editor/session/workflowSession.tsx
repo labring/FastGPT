@@ -866,9 +866,22 @@ export const WorkflowSessionProvider = ({
       if (openPublishedVersion || !hasWritePermission || !loginTmbId) return;
       const draft = readWorkflowLocalDraft({ appId, tmbId: loginTmbId });
       if (!draft) return;
+      const applyDraftSourceVersionId = (sourceVersionId?: string) => {
+        if (!sourceVersionId) return;
+        setVersions(
+          versionsRef.current.map((entry) => (entry.live ? { ...entry, sourceVersionId } : entry))
+        );
+      };
       try {
         if (matchesLocalDraft(serializeWorkflow(), draft)) {
-          removeWorkflowLocalDraft(draft);
+          if (!draft.sourceVersionId) {
+            removeWorkflowLocalDraft(draft);
+            return;
+          }
+          // 历史版本与当前草稿可能仅服务端凭据不同，恢复时需保留源版本 ID 等待显式保存。
+          applyDraftSourceVersionId(draft.sourceVersionId);
+          recoveredLocalDraftRef.current = draft;
+          setRecoveryNeedsSave(true);
           return;
         }
         const content = materializeWorkflow({
@@ -882,12 +895,19 @@ export const WorkflowSessionProvider = ({
         if (!result.ok) return;
         // 旧草稿可能缺省字段，迁移后与云端相同，此时 Runtime 不会产生替换记录。
         if (hadRuntime && !result.change) {
-          removeWorkflowLocalDraft(draft);
+          if (!draft.sourceVersionId) {
+            removeWorkflowLocalDraft(draft);
+            return;
+          }
+          applyDraftSourceVersionId(draft.sourceVersionId);
+          recoveredLocalDraftRef.current = draft;
+          setRecoveryNeedsSave(true);
           return;
         }
         if (!hadRuntime) {
           onChatConfigChangeRef.current?.(AppChatConfigTypeSchema.parse(content.chatConfig));
         }
+        applyDraftSourceVersionId(draft.sourceVersionId);
         recoveredLocalDraftRef.current = draft;
         setRecoveryNeedsSave(true);
       } catch {
@@ -1072,12 +1092,17 @@ export const WorkflowSessionProvider = ({
     };
   }, [appId, loginTmbId, runtime, refreshIssues, showSandbox, enableSandbox]);
 
+  const getSourceVersionId = useMemoizedFn(
+    () => versionsRef.current.find((entry) => entry.live)?.sourceVersionId
+  );
+
   // 本地草稿、beforeunload 与卸载自动保存、鉴权过期草稿。
   const { authExpiredModal, discardWrittenDraft } = useWorkflowDraftLifecycle({
     appId,
     runtime,
     isSaved,
     serializeWorkflow,
+    getSourceVersionId,
     allowLoginRestore: !recoveryNeedsSave,
     leaveSaveSign,
     writtenDraftRef: writtenLocalDraftRef,

@@ -10,6 +10,7 @@ import {
   WORKFLOW_LOCAL_DRAFT_STORAGE_KEY,
   type WorkflowLocalDraft
 } from '../../../../src/web/core/workflow/localDraft/storage';
+import { restoreWorkflowLocalDraftAfterLogin } from '../../../../src/web/core/workflow/localDraft/useWorkflowLocalDraftRestore';
 
 const scope = { appId: 'app-1', tmbId: 'tmb-a' };
 const draftData: WorkflowLocalDraft['data'] = {
@@ -161,6 +162,36 @@ describe('workflow local draft', () => {
     expect(readWorkflowLocalDraft(scope)).toEqual(current);
 
     removeWorkflowLocalDraft(current);
+    expect(readWorkflowLocalDraft(scope)).toBeNull();
+  });
+
+  it('persists sourceVersionId on local drafts and forwards it on post-login restore', async () => {
+    const saved = saveWorkflowLocalDraft({
+      ...scope,
+      data: draftData,
+      sourceVersionId: '68ad85a7463006c963799a06'
+    });
+    expect(saved?.sourceVersionId).toBe('68ad85a7463006c963799a06');
+    expect(readWorkflowLocalDraft(scope)?.sourceVersionId).toBe('68ad85a7463006c963799a06');
+
+    const saveDraft = vi.fn().mockResolvedValue(undefined);
+    const result = await restoreWorkflowLocalDraftAfterLogin({
+      user: { team: { tmbId: scope.tmbId } } as Parameters<
+        typeof restoreWorkflowLocalDraftAfterLogin
+      >[0]['user'],
+      saveDraft
+    });
+
+    expect(result).toEqual({
+      status: 'restored',
+      route: '/app/detail?appId=app-1'
+    });
+    expect(saveDraft).toHaveBeenCalledWith(scope.appId, {
+      ...draftData,
+      isPublish: false,
+      autoSave: true,
+      sourceVersionId: '68ad85a7463006c963799a06'
+    });
     expect(readWorkflowLocalDraft(scope)).toBeNull();
   });
 });

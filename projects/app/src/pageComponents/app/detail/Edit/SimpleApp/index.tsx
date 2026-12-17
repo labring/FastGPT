@@ -15,10 +15,9 @@ import Edit from './Edit';
 const SimpleEdit = () => {
   const { t } = useTranslation();
 
-  const { currentTab, appDetail } = useContextSelector(AppContext, (v) => v);
-  const { forbiddenSaveSnapshot, past, setPast, saveSnapshot } = useSimpleAppSnapshots(
-    appDetail._id
-  );
+  const { currentTab, appDetail, openPublishedVersion } = useContextSelector(AppContext, (v) => v);
+  const { forbiddenSaveSnapshot, past, setPast, saveSnapshot, clearSourceVersionId } =
+    useSimpleAppSnapshots(appDetail._id);
 
   const [appForm, setAppForm] = useState(() => {
     if (past.length === 0) {
@@ -43,7 +42,10 @@ const SimpleEdit = () => {
       saveSnapshot({
         appForm,
         title: t('app:initial_form'),
-        isSaved: true
+        isSaved: true,
+        ...(openPublishedVersion && appDetail.publishedVersionId
+          ? { sourceVersionId: appDetail.publishedVersionId }
+          : {})
       });
       setAppForm(appForm);
     }
@@ -75,6 +77,7 @@ const SimpleEdit = () => {
         setAppForm={setAppForm}
         past={past}
         saveSnapshot={saveSnapshot}
+        clearSourceVersionId={clearSourceVersionId}
         form2WorkflowFn={form2AppWorkflow}
         form2AppWorkflowFn={appWorkflow2Form}
       />

@@ -38,6 +38,7 @@ const Header = ({
   setAppForm,
   past,
   saveSnapshot,
+  clearSourceVersionId,
   form2WorkflowFn,
   form2AppWorkflowFn
 }: {
@@ -46,6 +47,7 @@ const Header = ({
   setAppForm: (form: AppFormEditFormType) => void;
   past: SimpleAppSnapshotType[];
   saveSnapshot: onSaveSnapshotFnType;
+  clearSourceVersionId?: (sourceVersionId?: string) => void;
   form2AppWorkflowFn: AppForm2WorkflowFnType;
   form2WorkflowFn: Form2WorkflowFnType;
 }) => {
@@ -123,6 +125,7 @@ const Header = ({
       if (saved) {
         setLastSavedForm(submittedForm);
         setRestoredSourceVersionId(null);
+        clearSourceVersionId?.(activeSourceVersionId);
       }
       return saved;
     }
@@ -144,7 +147,7 @@ const Header = ({
       return saveSnapshot({
         appForm: data.appForm,
         title,
-        sourceVersionId: data.sourceVersionId
+        sourceVersionId: data.sourceVersionId ?? null
       });
     },
     [saveSnapshot, setAppForm, t]

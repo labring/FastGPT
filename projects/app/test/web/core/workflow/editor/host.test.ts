@@ -1012,13 +1012,17 @@ describe('WorkflowSessionProvider version history', () => {
     );
 
     // Subsequent edits on top of the restored cloud version keep sourceVersionId until saved.
+    const revisionBeforeEdit = readHost().runtime!.getSavepoint().contentRevision;
     act(() => {
-      readHost().runtime!.dispatch({
-        type: 'updateNodeFields',
+      const dispatchRes = readHost().runtime!.dispatch({
+        type: 'updateNode',
         nodeId: 'reasoning',
         patch: { name: 'Edited after restore' }
       });
+      expect(dispatchRes.ok).toBe(true);
     });
+    expect(readHost().runtime!.getNode('reasoning')?.name).toBe('Edited after restore');
+    expect(readHost().runtime!.getSavepoint().contentRevision).toBeGreaterThan(revisionBeforeEdit);
     const saveReq = readHost().createSaveRequest('app-a', { explicit: true })!;
     expect(saveReq.sourceVersionId).toBe(cloudVersion._id);
 
@@ -1028,6 +1032,84 @@ describe('WorkflowSessionProvider version history', () => {
     expect(readHost().createSaveRequest('app-a', { explicit: true })?.sourceVersionId).toBeUndefined();
 
     act(() => root.unmount());
+  });
+
+  it('preserves cloud sourceVersionId across unload local-draft backup and recovery until explicit save', async () => {
+    const lifecycle = vi.mocked(useWorkflowDraftLifecycle);
+    const mock = lifecycle.getMockImplementation()!;
+    const actual = await vi.importActual<{
+      useWorkflowDraftLifecycle: typeof useWorkflowDraftLifecycle;
+    }>('@/web/core/workflow/localDraft/useWorkflowDraftLifecycle');
+    const scope = { appId: 'app-a', tmbId: 'member-a' };
+    const initial = answerDocument();
+    const cloudVersion = createCloudVersion({
+      nodes: [
+        {
+          ...initial.nodes[0]!,
+          name: 'Cloud V1 Answer'
+        }
+      ],
+      edges: [],
+      chatConfig: { welcomeText: 'cloud v1' },
+      versionName: 'v1'
+    });
+    const onSaveApp = vi.fn(async () => false);
+    lifecycle.mockImplementation(actual.useWorkflowDraftLifecycle);
+    try {
+      const firstHost = await renderHost({
+        initialRuntime: hydrateWorkflowEditor(initial),
+        onSaveApp
+      });
+      try {
+        await act(async () => {
+          expect(firstHost.readHost().switchCloudVersion(cloudVersion)).toBe(true);
+        });
+        await act(async () => {
+          const dispatchRes = firstHost.readHost().runtime!.dispatch({
+            type: 'updateNode',
+            nodeId: 'answer',
+            patch: { name: 'Edited V1 before unload' }
+          });
+          expect(dispatchRes.ok).toBe(true);
+        });
+        await act(async () => {
+          window.dispatchEvent(new window.Event('beforeunload', { cancelable: true }));
+        });
+        const storedDraft = readWorkflowLocalDraft(scope);
+        expect(storedDraft?.data.nodes[0]?.name).toBe('Edited V1 before unload');
+        expect(storedDraft?.sourceVersionId).toBe(cloudVersion._id);
+      } finally {
+        await act(async () => firstHost.root.unmount());
+      }
+
+      const recoveredHost = await renderHost({
+        chatConfig: initial.chatConfig,
+        initialRuntime: undefined,
+        additionalChildren: React.createElement(LoadInitialWorkflow, { input: initial })
+      });
+      try {
+        expect(recoveredHost.readHost().runtime?.getNode('answer')?.name).toBe(
+          'Edited V1 before unload'
+        );
+        const explicitReq = recoveredHost
+          .readHost()
+          .createSaveRequest(scope.appId, { explicit: true })!;
+        expect(explicitReq.sourceVersionId).toBe(cloudVersion._id);
+
+        await act(async () => {
+          expect(recoveredHost.readHost().markSaved(explicitReq)).toBe(true);
+        });
+        expect(readWorkflowLocalDraft(scope)).toBeNull();
+        expect(
+          recoveredHost.readHost().createSaveRequest(scope.appId, { explicit: true })
+            ?.sourceVersionId
+        ).toBeUndefined();
+      } finally {
+        await act(async () => recoveredHost.root.unmount());
+      }
+    } finally {
+      lifecycle.mockImplementation(mock);
+    }
   });
 
   it('recomputes runtime-owned output validity when importing a workflow', async () => {

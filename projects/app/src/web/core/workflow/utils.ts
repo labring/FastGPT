@@ -517,9 +517,6 @@ export const filterSensitiveNodesData = (nodes: StoreNodeItemType[]) => {
       const toolSet = toolConfig[key];
       if (!isRecord(toolSet)) return;
       clearHeaderSecretField(toolSet);
-      if (key === 'httpToolSet') {
-        delete toolSet.secretOrigin;
-      }
       if (Array.isArray(toolSet.toolList)) {
         toolSet.toolList = toolSet.toolList.map((tool) =>
           isRecord(tool) && 'headerSecret' in tool ? clearHeaderSecretField(tool) : tool

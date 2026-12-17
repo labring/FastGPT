@@ -18,7 +18,7 @@ export type onSaveSnapshotFnType = (props: {
   appForm: AppFormEditFormType; // Current edited app form data
   title?: string;
   isSaved?: boolean;
-  sourceVersionId?: string;
+  sourceVersionId?: string | null;
 }) => Promise<boolean>;
 
 export const compareSimpleAppSnapshot = (
@@ -70,36 +70,64 @@ export const useSimpleAppSnapshots = (appId: string) => {
       }
 
       if (past.length === 0) {
+        const initialSourceVersionId = sourceVersionId || undefined;
         setPast([
           {
             title: title || formatTime2YMDHMS(new Date()),
             isSaved,
             appForm,
-            ...(sourceVersionId ? { sourceVersionId } : {})
+            ...(initialSourceVersionId ? { sourceVersionId: initialSourceVersionId } : {})
           }
         ]);
         return true;
       }
 
       const pastState = past[0];
+      const resolvedSourceVersionId =
+        sourceVersionId === undefined ? pastState?.sourceVersionId : sourceVersionId || undefined;
       const isPastEqual = compareSimpleAppSnapshot(pastState?.appForm, appForm);
-      if (isPastEqual) return false;
+      if (isPastEqual) {
+        if (
+          sourceVersionId !== undefined &&
+          pastState?.sourceVersionId !== resolvedSourceVersionId
+        ) {
+          setPast((prev) =>
+            prev.map((entry, index) =>
+              index === 0 ? { ...entry, sourceVersionId: resolvedSourceVersionId } : entry
+            )
+          );
+        }
+        return false;
+      }
 
-      setPast((past) => [
+      setPast((prev) => [
         {
           appForm,
           title: title || formatTime2YMDHMS(new Date()),
           isSaved,
-          ...(sourceVersionId ? { sourceVersionId } : {})
+          ...(resolvedSourceVersionId ? { sourceVersionId: resolvedSourceVersionId } : {})
         },
-        ...past.slice(0, 99)
+        ...prev.slice(0, 99)
       ]);
 
       return true;
     }
   );
 
-  return { forbiddenSaveSnapshot, past, setPast, saveSnapshot };
+  const clearSourceVersionId = useMemoizedFn((targetSourceVersionId?: string) => {
+    if (!targetSourceVersionId) return;
+    setPast((prev) => {
+      let changed = false;
+      const next = prev.map((entry) => {
+        if (entry.sourceVersionId !== targetSourceVersionId) return entry;
+        changed = true;
+        return { ...entry, sourceVersionId: undefined };
+      });
+      return changed ? next : prev;
+    });
+  });
+
+  return { forbiddenSaveSnapshot, past, setPast, saveSnapshot, clearSourceVersionId };
 };
 
 export default function Snapshots() {
