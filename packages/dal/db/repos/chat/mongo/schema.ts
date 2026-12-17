@@ -48,6 +48,10 @@ export type ChatMongoDoc = {
   searchKey?: string;
   deleteTime?: Date | null;
   hasBeenRead?: boolean;
+  /** 当前活跃工作流运行 ID（多代次 CAS 防双写；未落盘或已收口时省略，零存量回填）。 */
+  genRunId?: string;
+  /** 当前活跃工作流运行代次（单调递增正整数；与 genRunId 配套使用）。 */
+  genEpoch?: number;
   /** @deprecated */
   userId?: Types.ObjectId;
 };
@@ -171,6 +175,8 @@ const ChatMongoSchema = new Schema<ChatMongoDoc>(
       type: Boolean,
       default: false
     },
+    genRunId: String,
+    genEpoch: Number,
     /** @deprecated */
     userId: Schema.Types.ObjectId
   },

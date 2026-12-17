@@ -336,6 +336,19 @@ const createRedisStorage = () => {
         return [1, isExpired(keys[1]) ? null : (storage.get(keys[1]) ?? null)];
       }
 
+      if (_script.includes('string.sub(val, 1, #ARGV[1]) == ARGV[1]')) {
+        if (isExpired(key)) {
+          return 0;
+        }
+        const current = storage.get(key);
+        if (typeof current === 'string' && current.startsWith(String(expectedValue))) {
+          storage.delete(key);
+          expiryMap.delete(key);
+          return 1;
+        }
+        return 0;
+      }
+
       if (isExpired(key) || storage.get(key) !== expectedValue) {
         return 0;
       }

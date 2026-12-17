@@ -1,5 +1,6 @@
 import type * as DalContainerModule from '@fastgpt/dal/db/container';
 import type { AppRepository } from '@fastgpt/dal/db/repos/app/repo.type';
+import type { ChatRepository } from '@fastgpt/dal/db/repos/chat/repo.type';
 import {
   workflowRunPayloadStore,
   type WorkflowAppChatRunInput,
@@ -44,6 +45,8 @@ type AppFindByIdResult = NonNullable<Awaited<ReturnType<AppRepository['findById'
 const mocks = vi.hoisted(() => ({
   findAppById: vi.fn<AppRepository['findById']>(),
   appOverrides: {} as Partial<AppRepository>,
+  claimGenerationEpoch: vi.fn<ChatRepository['claimGenerationEpoch']>(),
+  chatOverrides: {} as Partial<ChatRepository>,
   getAppVersionById: vi.fn(),
   getRunningUserInfoByTmbId: vi.fn(),
   getChatItems: vi.fn(),
@@ -63,10 +66,15 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
     import('@fastgpt/service/test/utils/dalRepoMock'),
     importOriginal<typeof DalContainerModule>()
   ]);
-  return createDalRepoContainerMock({
+  const withAppMock = createDalRepoContainerMock({
     actual,
     tokenName: 'AppRepository',
     overrides: mocks.appOverrides
+  });
+  return createDalRepoContainerMock({
+    actual: withAppMock,
+    tokenName: 'ChatRepository',
+    overrides: mocks.chatOverrides
   });
 });
 vi.mock('@fastgpt/service/core/app/version/controller', () => ({
@@ -184,6 +192,8 @@ describe('realtimeWorker executeAppChatRealtimeRun', () => {
     vi.clearAllMocks();
     resetWorkflowShutdownStop();
     mocks.appOverrides.findById = mocks.findAppById;
+    mocks.chatOverrides.claimGenerationEpoch = mocks.claimGenerationEpoch;
+    mocks.claimGenerationEpoch.mockResolvedValue(true);
     const mockApp: Pick<AppFindByIdResult, '_id' | 'name' | 'type' | 'teamId' | 'tmbId'> = {
       _id: 'app-1',
       name: 'Test App',
@@ -672,5 +682,43 @@ describe('realtimeWorker executeAppChatRealtimeRun', () => {
         })
       })
     );
+  });
+
+  it('aborts zombie epoch cleanly when claimGenerationEpoch or commit CAS rejects without deleting wf:input or billing', async () => {
+    // 1. 启动前 claimGenerationEpoch 被更新代次拒绝 -> 不执行工作流、不写终态帧、不删 wf:input
+    mocks.claimGenerationEpoch.mockResolvedValueOnce(false);
+    const rClaimRejected = await runAppChat({
+      runId: 'run-epoch-rejected',
+      epoch: 1,
+      shouldGenerateTitle: false
+    });
+    expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
+    expect(mocks.finalizeChatRound).not.toHaveBeenCalled();
+    expect(workflowRunPayloadStore.deleteInput).not.toHaveBeenCalledWith('run-epoch-rejected');
+    expect(rClaimRejected.frames).toEqual([]);
+
+    // 2. 提交阶段 finalizeChatRound 命中 CAS 失配 -> 抑制 recordUsage/apiKey 计费/终态帧/deleteInput
+    mocks.dispatchWorkFlow.mockResolvedValueOnce({
+      flowUsages: [{ totalPoints: 42 }],
+      assistantResponses: [{ type: 'text', text: { content: 'stale' } }],
+      newVariables: {},
+      durationSeconds: 0.3,
+      flatNodeResponses: [],
+      stopped: false
+    });
+    mocks.finalizeChatRound.mockImplementationOnce(
+      async (params: { onGenerationConflict?: () => void }) => {
+        params.onGenerationConflict?.();
+      }
+    );
+    const rCommitConflict = await runAppChat({
+      runId: 'run-commit-conflict',
+      epoch: 1,
+      shouldGenerateTitle: false
+    });
+    expect(mocks.recordUsage).not.toHaveBeenCalled();
+    expect(mocks.updateApiKeyUsageById).not.toHaveBeenCalled();
+    expect(workflowRunPayloadStore.deleteInput).not.toHaveBeenCalledWith('run-commit-conflict');
+    expect(rCommitConflict.frames.some((f) => f.kind === 'terminal')).toBe(false);
   });
 });

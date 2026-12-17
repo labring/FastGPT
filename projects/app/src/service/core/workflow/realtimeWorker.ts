@@ -195,7 +195,7 @@ export const executeAppChatRealtimeRun = async ({
     isLocalExecution,
     onCleanupBeforeError: () => titleSender?.close(),
     listenRunScopedStopSignal: input.apiVersion === 'v1',
-    execute: async ({ externalStopSignal, isLeaseLost, markFinalized }) => {
+    execute: async ({ externalStopSignal, isLeaseLost, markFinalized, generationGuard }) => {
       const app = await injectRepo(AppRepoToken).findById({ id: input.appId });
       if (!app) throw new Error(`App not found: ${input.appId}`);
 
@@ -309,6 +309,7 @@ export const executeAppChatRealtimeRun = async ({
         },
         entryModerationChecked: input.entryModerationChecked,
         authorizedFileManifest: input.authorizedFiles,
+        runId: input.runId,
         externalStopSignal
       });
 
@@ -356,16 +357,24 @@ export const executeAppChatRealtimeRun = async ({
         workflowRuntimeSummary: shutdownFields.workflowRuntimeSummary,
         workflowSuspendResult: dispatchRes.workflowSuspendResult,
         usageId: dispatchRes.usageId,
-        stopped: dispatchRes.stopped
+        stopped: dispatchRes.stopped,
+        ...(generationGuard ? { generationGuard } : {})
       };
 
-      await commitWorkerChatRound({
+      const committed = await commitWorkerChatRound({
         saveParams,
         activeCheckpoint: prepared.activeCheckpoint,
         answeringInterrupt: prepared.answeringInterrupt,
         shouldFinalizePreparedRound: input.shouldFinalizePreparedRound,
         markFinalized
       });
+      if (!committed) {
+        titleSender.close();
+        return {
+          suppressedByGenerationConflict: true,
+          terminalPayload: { status: 'stopped', responseChatItemId: input.responseChatItemId }
+        };
+      }
 
       if (!input.shareId && input.source === ChatSourceEnum.online) {
         await appRecordService.recordUsage({
@@ -472,7 +481,7 @@ export const executeAppTestRealtimeRun = async ({
     leaseLostSignal,
     releaseLocalLease,
     isLocalExecution,
-    execute: async ({ externalStopSignal, isLeaseLost, markFinalized }) => {
+    execute: async ({ externalStopSignal, isLeaseLost, markFinalized, generationGuard }) => {
       const app = await injectRepo(AppRepoToken).findById({ id: input.appId });
       if (!app) throw new Error(`App not found: ${input.appId}`);
 
@@ -549,6 +558,7 @@ export const executeAppTestRealtimeRun = async ({
         }),
         entryModerationChecked: input.entryModerationChecked,
         authorizedFileManifest: input.authorizedFiles,
+        runId: input.runId,
         externalStopSignal
       });
 
@@ -591,16 +601,23 @@ export const executeAppTestRealtimeRun = async ({
         workflowRuntimeSummary: shutdownFields.workflowRuntimeSummary,
         workflowSuspendResult: dispatchRes.workflowSuspendResult,
         usageId: dispatchRes.usageId,
-        stopped: dispatchRes.stopped
+        stopped: dispatchRes.stopped,
+        ...(generationGuard ? { generationGuard } : {})
       };
 
-      await commitWorkerChatRound({
+      const committed = await commitWorkerChatRound({
         saveParams,
         activeCheckpoint: prepared.activeCheckpoint,
         answeringInterrupt: prepared.answeringInterrupt,
         shouldFinalizePreparedRound: input.shouldFinalizePreparedRound,
         markFinalized
       });
+      if (!committed) {
+        return {
+          suppressedByGenerationConflict: true,
+          terminalPayload: { status: 'stopped', responseChatItemId: input.responseChatItemId }
+        };
+      }
 
       return {
         writeBeforeTerminal: () => prepared.controlResponseWrite(workflowSseEvent.answerStop()),

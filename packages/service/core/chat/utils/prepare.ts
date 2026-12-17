@@ -535,12 +535,14 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
   const shouldResolveCheckpoint = params.resolveInteractiveCheckpoint ?? true;
 
   const runEntryModerationWithStop = async (
-    moderationResponseChatItemId: string
+    moderationResponseChatItemId: string,
+    runId?: string
   ): Promise<{ stopped: boolean }> => {
     const entryStopController = await createChatStopController({
       sourceType: params.sourceType,
       sourceId: params.sourceId,
-      chatId
+      chatId,
+      ...(runId ? { runId } : {})
     });
     let stopped = false;
     try {
@@ -597,7 +599,7 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
       sourceId: params.sourceId,
       chatId
     });
-    const { stopped } = await runEntryModerationWithStop(responseChatItemId);
+    const { stopped } = await runEntryModerationWithStop(responseChatItemId, runId);
     return {
       chatId,
       responseChatItemId,
@@ -699,7 +701,8 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
       await lease.updateRecovery({ reusePreviousAi: true });
 
       const { stopped: stoppedDuringEntryModeration } = await runEntryModerationWithStop(
-        previousAiItem.dataId
+        previousAiItem.dataId,
+        runId
       );
       if (stoppedDuringEntryModeration) {
         await closeStoppedCheckpointInTx();
@@ -741,8 +744,10 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
       };
     }
 
-    const { stopped: stoppedDuringEntryModeration } =
-      await runEntryModerationWithStop(responseChatItemId);
+    const { stopped: stoppedDuringEntryModeration } = await runEntryModerationWithStop(
+      responseChatItemId,
+      runId
+    );
     if (stoppedDuringEntryModeration) {
       await closeStoppedCheckpointInTx();
       await lease.release();

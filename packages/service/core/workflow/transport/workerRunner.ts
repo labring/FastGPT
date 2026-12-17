@@ -1,3 +1,6 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
+import type { ChatGenerationEpochGuard } from '@fastgpt/dal/db/repos/chat/repo.type';
 import {
   workflowRunPayloadStore,
   type WorkflowRunInputPayload,
@@ -10,6 +13,7 @@ import type {
 import { isUserConfigError, UserError } from '@fastgpt/global/common/error/utils';
 import {
   ChatGenerateStatusEnum,
+  isSkipSaveChatId,
   NO_RECORD_CHAT_ID,
   type ChatSourceTypeEnum
 } from '@fastgpt/global/core/chat/constants';
@@ -65,7 +69,10 @@ export const serializeWorkflowTransportError = (error: unknown): WorkflowTranspo
   };
 };
 
-/** 统一提交工作流交互续跑或普通预创建轮次并标记 `finalized`（被 `appChat` / `appTest` / `skillDebug` 复用）。 */
+/**
+ * 统一提交工作流交互续跑或普通预创建轮次并标记 `finalized`（被 `appChat` / `appTest` / `skillDebug` 复用）。
+ * 返回 `true` 表示已成功提交（或无需持久化）；返回 `false` 表示命中 `generationGuard` 代次 CAS 失配，调用方须抑制后续副作用。
+ */
 export const commitWorkerChatRound = async ({
   saveParams,
   activeCheckpoint,
@@ -78,18 +85,33 @@ export const commitWorkerChatRound = async ({
   answeringInterrupt?: PendingInterruptEntry;
   shouldFinalizePreparedRound: boolean;
   markFinalized: () => void;
-}): Promise<void> => {
+}): Promise<boolean> => {
+  let conflicted = false;
+  const guardedSaveParams: SaveChatProps = saveParams.generationGuard
+    ? {
+        ...saveParams,
+        onGenerationConflict: () => {
+          conflicted = true;
+          saveParams.onGenerationConflict?.();
+        }
+      }
+    : saveParams;
+
   if (activeCheckpoint && answeringInterrupt) {
     await updateInteractiveChat({
       activeCheckpoint,
       answeringInterrupt,
       shouldFinalizePreparedRound,
-      ...saveParams
+      ...guardedSaveParams
     });
   } else if (shouldFinalizePreparedRound) {
-    await finalizeChatRound(saveParams);
+    await finalizeChatRound(guardedSaveParams);
+  }
+  if (conflicted) {
+    return false;
   }
   markFinalized();
+  return true;
 };
 
 /** 构造停机中断时的统一落库 metadata 与 runtimeSummary，保证所有实时 Worker 口径一致。 */
@@ -188,6 +210,8 @@ export type RealtimeWorkerLifecycleResult = {
   writeBeforeTerminal?: () => void;
   /** 可选：终止帧落盘后执行的非关键后置回调（如计费累加、外链回调推送）。 */
   afterFinish?: () => Promise<void> | void;
+  /** 为 true 时表示落库阶段命中代次 CAS 失配（被更新代次/轮次接管），须静默收口不发终态帧也不删共享载荷。 */
+  suppressedByGenerationConflict?: boolean;
 };
 
 /**
@@ -224,6 +248,7 @@ export const runRealtimeWorkerLifecycle = async ({
     externalStopSignal: AbortSignal;
     isLeaseLost: () => boolean;
     markFinalized: () => void;
+    generationGuard?: ChatGenerationEpochGuard;
   }) => Promise<RealtimeWorkerLifecycleResult>;
   onCleanupBeforeError?: () => void;
   /** 为 `v1` 开启按 `runId` 隔离的断连停止信号监听，与会话级 `chatId` 主动停止解耦，防跨轮误杀。 */
@@ -245,6 +270,12 @@ export const runRealtimeWorkerLifecycle = async ({
     let runStopController: Awaited<ReturnType<typeof createChatStopController>> | undefined;
     let finalized = false;
     let leaseReleased = false;
+    let epochClaimed = false;
+    let generationConflict = false;
+    const activeGenerationGuard: ChatGenerationEpochGuard | undefined =
+      input.shouldPersistChatRound && input.chatId && !isSkipSaveChatId(input.chatId)
+        ? { genRunId: input.runId, genEpoch: input.epoch }
+        : undefined;
 
     const releaseOwnedLease = async () => {
       if (leaseReleased) return;
@@ -333,7 +364,8 @@ export const runRealtimeWorkerLifecycle = async ({
         runStopController = await createChatStopController({
           sourceType,
           sourceId,
-          chatId: buildWorkflowRunStopSignalChatId(input.runId)
+          chatId: buildWorkflowRunStopSignalChatId(input.runId),
+          runId: input.runId
         });
       }
       const stopSignals: AbortSignal[] = [leaseLostController.signal];
@@ -355,6 +387,33 @@ export const runRealtimeWorkerLifecycle = async ({
         return;
       }
 
+      // 原子推进 chats.{genRunId, genEpoch}，作为数据库层多代次防双写的第一道守卫。
+      if (activeGenerationGuard) {
+        epochClaimed = await injectRepo(ChatRepoToken).claimGenerationEpoch({
+          data: {
+            sourceType,
+            sourceId,
+            chatId: input.chatId,
+            genRunId: activeGenerationGuard.genRunId,
+            genEpoch: activeGenerationGuard.genEpoch,
+            replaceDifferentRun: activeGenerationGuard.genEpoch === 1
+          }
+        });
+        if (!epochClaimed) {
+          generationConflict = true;
+          logger.warn(
+            'Workflow generation epoch claim rejected (superseded or chat deleted); aborting without execution',
+            {
+              runId: input.runId,
+              epoch: input.epoch,
+              chatId: input.chatId
+            }
+          );
+          writer.dispose();
+          return;
+        }
+      }
+
       await writer.emitStarted();
 
       const outcome = await execute({
@@ -362,8 +421,23 @@ export const runRealtimeWorkerLifecycle = async ({
         isLeaseLost,
         markFinalized: () => {
           finalized = true;
-        }
+        },
+        generationGuard: epochClaimed ? activeGenerationGuard : undefined
       });
+
+      if (outcome.suppressedByGenerationConflict) {
+        generationConflict = true;
+        logger.warn(
+          'Workflow commit suppressed by generation epoch CAS conflict; skipping stream terminal and side effects',
+          {
+            runId: input.runId,
+            epoch: input.epoch,
+            chatId: input.chatId
+          }
+        );
+        writer.dispose();
+        return;
+      }
 
       // 失租分支：绝不触发计费/外链回调或伪造正常完成帧，直接向本轮专属流收尾错误帧防观察者干等。
       if (isLeaseLost()) {
@@ -388,6 +462,7 @@ export const runRealtimeWorkerLifecycle = async ({
       if (
         !finalized &&
         !isLeaseLost() &&
+        !generationConflict &&
         input.shouldPersistChatRound &&
         input.shouldFinalizePreparedRound
       ) {
@@ -397,11 +472,24 @@ export const runRealtimeWorkerLifecycle = async ({
             sourceId,
             chatId: input.chatId,
             responseChatItemId: input.responseChatItemId,
-            error
+            error,
+            ...(epochClaimed && activeGenerationGuard
+              ? {
+                  generationGuard: activeGenerationGuard,
+                  onGenerationConflict: () => {
+                    generationConflict = true;
+                  }
+                }
+              : {})
           });
         } catch (persistenceError) {
           effectiveError = persistenceError;
         }
+      }
+
+      if (generationConflict) {
+        writer.dispose();
+        return;
       }
 
       const serializedError = serializeWorkflowTransportError(effectiveError);
@@ -424,9 +512,14 @@ export const runRealtimeWorkerLifecycle = async ({
         hasResultPayload: !input.stream
       });
     } finally {
-      await runStopController?.cleanup().catch(() => undefined);
+      if (isLeaseLost() || generationConflict) {
+        // 失租或代次冲突时仅停止本地监听，严禁删除同 runId/chatId 仍可能被继任代次依赖的停止信号与输入载荷。
+        runStopController?.dispose();
+      } else {
+        await runStopController?.cleanup().catch(() => undefined);
+      }
       await releaseOwnedLease();
-      if (!isLocalExecution) {
+      if (!isLocalExecution && !isLeaseLost() && !generationConflict) {
         await workflowRunPayloadStore.deleteInput(input.runId).catch(() => undefined);
       }
     }

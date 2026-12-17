@@ -109,6 +109,8 @@ type Props = Pick<
   requestId?: string;
   /** 可选：跨进程文件授权清单，供 Worker 校验并懒签发临时 URL。 */
   authorizedFileManifest?: readonly AuthorizedFileManifestItem[];
+  /** 可选：跨进程工作流运行 ID（供停止信号按 runId 隔离与节点备忘使用）。 */
+  runId?: string;
   /** 可选：外部停止信号（如 Worker CAS 失租中止信号或 v1 run 级断连信号），与内部 stopSignal 合并传播。 */
   externalStopSignal?: AbortSignal;
 };
@@ -160,6 +162,7 @@ export async function dispatchWorkFlow({
   entryModerationChecked,
   requestId,
   authorizedFileManifest,
+  runId,
   externalStopSignal,
   ...data
 }: Props & WorkflowUsageProps): Promise<DispatchFlowResponse> {
@@ -178,7 +181,7 @@ export async function dispatchWorkFlow({
   const stopController =
     clientAbortTracker !== undefined
       ? undefined
-      : await createChatStopController({ ...chatSource, chatId });
+      : await createChatStopController({ ...chatSource, chatId, ...(runId ? { runId } : {}) });
   const baseStopSignal = clientAbortTracker?.stopSignal ?? stopController?.stopSignal;
   const stopSignal = (() => {
     if (baseStopSignal && externalStopSignal) {

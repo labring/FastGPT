@@ -475,6 +475,28 @@ export type CompareAndSetPublishSourceWriteInput = z.input<
   typeof CompareAndSetPublishSourceWriteSchema
 >;
 
+export const ChatGenerationEpochGuardSchema = z.object({
+  genRunId: z.string().min(1),
+  genEpoch: z.number().int().positive()
+});
+export type ChatGenerationEpochGuard = z.infer<typeof ChatGenerationEpochGuardSchema>;
+
+export const ClaimChatGenerationEpochWriteSchema = z.object({
+  sourceType: ChatSourceTypeSchema,
+  sourceId: EntityIdStringSchema,
+  chatId: ChatIdSchema.min(1),
+  genRunId: z.string().min(1),
+  genEpoch: z.number().int().positive(),
+  /**
+   * 仅限新轮次 `epoch = 1` 在持锁后调用，用于取代上一轮硬崩未收口遗留的不同 `genRunId`；
+   * 续跑代次（`epoch > 1`）绝不可开启，避免旧轮代次篡夺新轮所有权。
+   */
+  replaceDifferentRun: z.boolean().optional()
+});
+export type ClaimChatGenerationEpochWriteInput = z.input<
+  typeof ClaimChatGenerationEpochWriteSchema
+>;
+
 export const FinalizeChatRoundWriteSchema = z.object({
   sourceType: ChatSourceTypeSchema,
   sourceId: EntityIdStringSchema,
@@ -491,7 +513,8 @@ export const FinalizeChatRoundWriteSchema = z.object({
   updateTime: PersistedDateSchema,
   llmInputTokensDelta: z.number(),
   llmOutputTokensDelta: z.number(),
-  errorCountDelta: z.number().int().nonnegative()
+  errorCountDelta: z.number().int().nonnegative(),
+  generationGuard: ChatGenerationEpochGuardSchema.optional()
 });
 export type FinalizeChatRoundWriteInput = z.input<typeof FinalizeChatRoundWriteSchema>;
 
@@ -504,7 +527,8 @@ export const UpdateInteractiveChatRoundWriteSchema = z.object({
   appSandboxEnabled: z.boolean().optional(),
   llmInputTokensDelta: z.number(),
   llmOutputTokensDelta: z.number(),
-  errorCountDelta: z.number().int().nonnegative()
+  errorCountDelta: z.number().int().nonnegative(),
+  generationGuard: ChatGenerationEpochGuardSchema.optional()
 });
 export type UpdateInteractiveChatRoundWriteInput = z.input<
   typeof UpdateInteractiveChatRoundWriteSchema
@@ -632,6 +656,12 @@ export type ChatRepository = {
     } & DbWriteOptions
   ) => Promise<boolean>;
 
+  claimGenerationEpoch: (
+    params: {
+      data: ClaimChatGenerationEpochWriteInput;
+    } & DbWriteOptions
+  ) => Promise<boolean>;
+
   finalizeRound: (
     params: {
       data: FinalizeChatRoundWriteInput;
@@ -647,6 +677,9 @@ export type ChatRepository = {
   markRoundFailed: (
     params: ChatRecordScope & {
       updateTime?: Date;
+      generationGuard?: ChatGenerationEpochGuard;
+      /** 可选：合并写入 `metadata.<key>`（如崩溃/停机红线落盘 `terminationStatus` / `terminationReason`）。 */
+      metadataPatch?: Record<string, unknown>;
     } & DbWriteOptions
   ) => Promise<boolean>;
 

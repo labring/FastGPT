@@ -81,7 +81,7 @@ export const executeSkillDebugRealtimeRun = async ({
     leaseLostSignal,
     releaseLocalLease,
     isLocalExecution,
-    execute: async ({ externalStopSignal, isLeaseLost, markFinalized }) => {
+    execute: async ({ externalStopSignal, isLeaseLost, markFinalized, generationGuard }) => {
       const [runningUserInfo, modelHandle, newHistories] = await Promise.all([
         getRunningUserInfoByTmbId(input.tmbId, {
           verifyActiveAndCancellation: true,
@@ -195,6 +195,7 @@ export const executeSkillDebugRealtimeRun = async ({
               ]
             }
           : {}),
+        runId: input.runId,
         externalStopSignal
       });
 
@@ -271,16 +272,26 @@ export const executeSkillDebugRealtimeRun = async ({
         ...(shutdownFields.metadata ? { metadata: shutdownFields.metadata } : {}),
         workflowSuspendResult,
         usageId: workflowUsageId,
-        stopped
+        stopped,
+        ...(generationGuard ? { generationGuard } : {})
       };
 
-      await commitWorkerChatRound({
+      const committed = await commitWorkerChatRound({
         saveParams,
         activeCheckpoint,
         answeringInterrupt,
         shouldFinalizePreparedRound: input.shouldFinalizePreparedRound,
         markFinalized
       });
+      if (!committed) {
+        return {
+          suppressedByGenerationConflict: true,
+          terminalPayload: {
+            status: 'stopped',
+            responseChatItemId: input.responseChatItemId
+          }
+        };
+      }
 
       return {
         writeBeforeTerminal: () => {

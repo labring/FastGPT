@@ -3,6 +3,7 @@ import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import {
   WorkflowStopSignalCache,
   getWorkflowStopSignalKey,
+  parseWorkflowStopSignalRunId,
   WORKFLOW_STOP_SIGNAL_TTL_SECONDS
 } from '@fastgpt/dal/redis/caches/workflowStopSignal';
 
@@ -109,10 +110,41 @@ describe('WorkflowStopSignalCache', () => {
   it.each([
     { ...params, sourceId: '' },
     { ...params, chatId: '' },
-    { ...params, sourceType: '' }
+    { ...params, sourceType: '' },
+    { ...params, runId: '' }
   ])('rejects empty stop signal segments %#', (invalidParams) => {
     expect(() => getWorkflowStopSignalKey(invalidParams as any)).toThrow(
       'sourceType, sourceId and chatId must be non-empty strings'
     );
+  });
+
+  it('isolates stop signals by runId while preserving backward compatibility for legacy values', async () => {
+    const cache = new WorkflowStopSignalCache({ redis, logger });
+
+    await cache.set({ ...params, runId: 'run:a/1' });
+    const storedValue = redis.set.mock.calls[0][0].value as string;
+    expect(parseWorkflowStopSignalRunId(storedValue)).toBe('run:a/1');
+
+    // 同 runId 命中，不同 runId 隔离；读取侧或写入侧缺省 runId 时兼容放行
+    redis.get.mockResolvedValueOnce(storedValue);
+    await expect(cache.isStopping({ ...params, runId: 'run:a/1' })).resolves.toBe(true);
+
+    redis.get.mockResolvedValueOnce(storedValue);
+    await expect(cache.isStopping({ ...params, runId: 'run-b' })).resolves.toBe(false);
+
+    redis.get.mockResolvedValueOnce(storedValue);
+    await expect(cache.isStopping(params)).resolves.toBe(true);
+
+    redis.get.mockResolvedValueOnce('legacy-uuid-without-run-prefix');
+    await expect(cache.isStopping({ ...params, runId: 'run-b' })).resolves.toBe(true);
+
+    // clear 携带 runId 时走前缀 CAS Lua，严禁直接 delete 误删新轮停止信号
+    await cache.clear({ ...params, runId: 'run:a/1' });
+    expect(redis.delete).not.toHaveBeenCalled();
+    expect(redis.evalScript).toHaveBeenCalledWith({
+      script: expect.stringContaining('string.sub'),
+      keys: ['agent_runtime_stopping:app:app-1:chat-1'],
+      args: ['run:run%3Aa%2F1:']
+    });
   });
 });

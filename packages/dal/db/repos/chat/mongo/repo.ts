@@ -31,6 +31,7 @@ import {
   ChatAppLogRowReadSchema,
   ChatAuthCheckReadSchema,
   ChatExpiredCleanupItemReadSchema,
+  ChatGenerationEpochGuardSchema,
   ChatHistoryListItemReadSchema,
   ChatHistoryStatusItemReadSchema,
   ChatInitDetailReadSchema,
@@ -40,6 +41,7 @@ import {
   ChatTitleStateReadSchema,
   ChatVariablesReadSchema,
   ChatWorkflowBuilderTaskSlotReadSchema,
+  ClaimChatGenerationEpochWriteSchema,
   CompareAndSetPublishSourceWriteSchema,
   CreatePublishSourceChatWriteSchema,
   DEFAULT_APP_LOG_EXPORT_BATCH_SIZE,
@@ -61,6 +63,7 @@ import {
   type ChatAppLogSort,
   type ChatAuthCheckDTO,
   type ChatExpiredCleanupItemDTO,
+  type ChatGenerationEpochGuard,
   type ChatHistoryListItemDTO,
   type ChatHistoryScope,
   type ChatHistoryStatusItemDTO,
@@ -75,6 +78,7 @@ import {
   type ChatTitleStateDTO,
   type ChatVariablesDTO,
   type ChatWorkflowBuilderTaskSlotDTO,
+  type ClaimChatGenerationEpochWriteInput,
   type CompareAndSetPublishSourceWriteInput,
   type CreatePublishSourceChatWriteInput,
   type FinalizeChatRoundWriteInput,
@@ -1044,6 +1048,48 @@ export class MongoChatRepository
     return (res.matchedCount ?? 0) > 0;
   }
 
+  async claimGenerationEpoch({
+    data,
+    tx
+  }: { data: ClaimChatGenerationEpochWriteInput } & DbWriteOptions): Promise<boolean> {
+    const txOpts = this.txOpts(tx);
+    const parsed = ClaimChatGenerationEpochWriteSchema.parse(data);
+    const sourceFilter = this.buildSourceFilter({
+      sourceType: parsed.sourceType,
+      sourceId: parsed.sourceId
+    });
+    if (sourceFilter === null) {
+      return false;
+    }
+
+    const baseFilter: FilterQuery<ChatMongoDoc> = {
+      ...sourceFilter,
+      chatId: parsed.chatId
+    };
+    // 原子推进代次：仅当无活跃代次、同 runId 且旧 epoch 严格小于新 epoch，
+    // 或新轮持锁后显式允许覆盖历史硬崩残留的不同 runId 时放行，阻断同轮旧代次复活。
+    const epochBranches: FilterQuery<ChatMongoDoc>[] = [
+      { genRunId: null },
+      { genRunId: parsed.genRunId, genEpoch: { $lt: parsed.genEpoch } },
+      { genRunId: parsed.genRunId, genEpoch: null }
+    ];
+    if (parsed.replaceDifferentRun) {
+      epochBranches.push({ genRunId: { $ne: parsed.genRunId } });
+    }
+
+    const res = await this.model.updateOne(
+      this.mergeFilterWithOr(baseFilter, epochBranches),
+      {
+        $set: {
+          genRunId: parsed.genRunId,
+          genEpoch: parsed.genEpoch
+        }
+      },
+      txOpts
+    );
+    return (res.modifiedCount ?? 0) === 1;
+  }
+
   async finalizeRound({
     data,
     tx
@@ -1075,10 +1121,12 @@ export class MongoChatRepository
       hasBeenRead: false
     });
 
+    const guard = parsed.generationGuard;
     const res = await this.model.updateOne(
       {
         ...sourceFilter,
-        chatId: parsed.chatId
+        chatId: parsed.chatId,
+        ...(guard !== undefined ? { genRunId: guard.genRunId, genEpoch: guard.genEpoch } : {})
       },
       {
         $set: setFields,
@@ -1086,11 +1134,12 @@ export class MongoChatRepository
           'summary.llmInputTokens': parsed.llmInputTokensDelta,
           'summary.llmOutputTokens': parsed.llmOutputTokensDelta,
           ...(parsed.errorCountDelta > 0 ? { errorCount: parsed.errorCountDelta } : {})
-        }
+        },
+        ...(guard !== undefined ? { $unset: { genRunId: '', genEpoch: '' } } : {})
       },
       { ...txOpts, ignoreUndefined: true }
     );
-    return (res.matchedCount ?? 0) > 0;
+    return guard !== undefined ? (res.modifiedCount ?? 0) === 1 : (res.matchedCount ?? 0) > 0;
   }
 
   async updateInteractiveRound({
@@ -1115,10 +1164,12 @@ export class MongoChatRepository
         : {})
     });
 
+    const guard = parsed.generationGuard;
     const res = await this.model.updateOne(
       {
         ...sourceFilter,
-        chatId: parsed.chatId
+        chatId: parsed.chatId,
+        ...(guard !== undefined ? { genRunId: guard.genRunId, genEpoch: guard.genEpoch } : {})
       },
       {
         $set: setFields,
@@ -1126,11 +1177,12 @@ export class MongoChatRepository
           'summary.llmInputTokens': parsed.llmInputTokensDelta,
           'summary.llmOutputTokens': parsed.llmOutputTokensDelta,
           ...(parsed.errorCountDelta > 0 ? { errorCount: parsed.errorCountDelta } : {})
-        }
+        },
+        ...(guard !== undefined ? { $unset: { genRunId: '', genEpoch: '' } } : {})
       },
       { ...txOpts, ignoreUndefined: true }
     );
-    return (res.matchedCount ?? 0) > 0;
+    return guard !== undefined ? (res.modifiedCount ?? 0) === 1 : (res.matchedCount ?? 0) > 0;
   }
 
   async markRoundFailed({
@@ -1138,8 +1190,14 @@ export class MongoChatRepository
     sourceId,
     chatId,
     updateTime,
+    generationGuard,
+    metadataPatch,
     tx
-  }: ChatRecordScope & { updateTime?: Date } & DbWriteOptions): Promise<boolean> {
+  }: ChatRecordScope & {
+    updateTime?: Date;
+    generationGuard?: ChatGenerationEpochGuard;
+    metadataPatch?: Record<string, unknown>;
+  } & DbWriteOptions): Promise<boolean> {
     const txOpts = this.txOpts(tx);
     const sourceFilter = this.buildSourceFilter({ sourceType, sourceId });
     if (sourceFilter === null || chatId.length === 0) {
@@ -1147,21 +1205,39 @@ export class MongoChatRepository
     }
     const resolvedTime =
       updateTime !== undefined ? PersistedDateSchema.parse(updateTime) : new Date();
+    const guard =
+      generationGuard !== undefined
+        ? ChatGenerationEpochGuardSchema.parse(generationGuard)
+        : undefined;
+
+    const metadataSetFields: Record<string, unknown> = {};
+    if (metadataPatch !== undefined) {
+      for (const [key, value] of Object.entries(metadataPatch)) {
+        if (value === undefined) continue;
+        if (!TASK_HASH_KEY_RE.test(key)) {
+          throw new RangeError(`Invalid chat metadataPatch key: ${key}`);
+        }
+        metadataSetFields[`metadata.${key}`] = value;
+      }
+    }
 
     const res = await this.model.updateOne(
       {
         ...sourceFilter,
-        chatId
+        chatId,
+        ...(guard !== undefined ? { genRunId: guard.genRunId, genEpoch: guard.genEpoch } : {})
       },
       {
         $set: {
           updateTime: resolvedTime,
-          hasBeenRead: false
-        }
+          hasBeenRead: false,
+          ...metadataSetFields
+        },
+        ...(guard !== undefined ? { $unset: { genRunId: '', genEpoch: '' } } : {})
       },
       txOpts
     );
-    return (res.matchedCount ?? 0) > 0;
+    return guard !== undefined ? (res.modifiedCount ?? 0) === 1 : (res.matchedCount ?? 0) > 0;
   }
 
   async markAsRead({

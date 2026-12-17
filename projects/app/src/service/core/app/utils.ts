@@ -22,6 +22,8 @@ import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants'
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
+import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
+import type { ChatGenerationEpochGuard } from '@fastgpt/dal/db/repos/chat/repo.type';
 import { workflowAsyncMQService } from '@fastgpt/dal/redis/bullmq/services/workflowAsync';
 import { getAppLatestVersion } from '@fastgpt/service/core/app/version/controller';
 import {
@@ -255,6 +257,23 @@ export const runScheduledTriggerApp = async ({
     resolveInteractiveCheckpoint: false
   });
 
+  const generationGuard: ChatGenerationEpochGuard | undefined =
+    preparedRound.shouldPersistChatRound && preparedRound.runId && preparedRound.epoch
+      ? { genRunId: preparedRound.runId, genEpoch: preparedRound.epoch }
+      : undefined;
+  let epochClaimed = false;
+  if (generationGuard && !preparedRound.stopped) {
+    epochClaimed = await injectRepo(ChatRepoToken).claimGenerationEpoch({
+      data: {
+        ...chatSource,
+        chatId: preparedRound.chatId,
+        genRunId: generationGuard.genRunId,
+        genEpoch: generationGuard.genEpoch,
+        replaceDifferentRun: generationGuard.genEpoch === 1
+      }
+    });
+  }
+
   const saveChatRound = async ({
     error,
     durationSeconds = 0,
@@ -300,7 +319,8 @@ export const runScheduledTriggerApp = async ({
       errorMsg: getErrText(error),
       workflowRuntimeSummary,
       ...(metadata ? { metadata } : {}),
-      ...(stopped ? { stopped: true } : {})
+      ...(stopped ? { stopped: true } : {}),
+      ...(epochClaimed && generationGuard ? { generationGuard } : {})
     };
 
     await finalizeChatRound(saveParams);
@@ -349,7 +369,8 @@ export const runScheduledTriggerApp = async ({
       nodeResponseWriteConfig: {
         persistToDb: true,
         retainInMemory: false
-      }
+      },
+      ...(preparedRound.runId ? { runId: preparedRound.runId } : {})
     });
 
     // 服务端停机触发的中止：保留部分输出的同时落库显式中断错误与会话元数据，避免与正常完成混淆。
@@ -402,7 +423,8 @@ export const runScheduledTriggerApp = async ({
           ...chatSource,
           chatId: preparedRound.chatId,
           responseChatItemId: preparedRound.responseChatItemId,
-          error
+          error,
+          ...(epochClaimed && generationGuard ? { generationGuard } : {})
         });
       } catch (failError) {
         logger.error('Schedule trigger failChatRound failed', {
