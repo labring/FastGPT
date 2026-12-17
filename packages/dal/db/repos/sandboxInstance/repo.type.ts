@@ -1,15 +1,17 @@
 import z from 'zod';
 import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
+import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import { SANDBOX_PROVIDER } from '@fastgpt/global/core/ai/sandbox/constants';
 import { resolveSandboxImage } from '@fastgpt/global/core/ai/sandbox/image';
 import {
-  SandboxInstanceStatusSchema,
+  SandboxInstanceStatusReadSchema,
   SandboxLimitSchema,
-  SandboxOperationTypeSchema,
+  SandboxOperationTypeReadSchema,
   SandboxProviderSchema,
-  SandboxSourceTypeSchema,
-  SandboxStableStatusSchema,
+  SandboxSourceTypeReadSchema,
+  SandboxSourceTypeWriteSchema,
+  SandboxStableStatusReadSchema,
   SandboxVolumeSchema,
   type SandboxImageStoredForm,
   type SandboxInstanceStatusType,
@@ -217,9 +219,9 @@ export type SandboxStoragePatch = z.input<typeof SandboxStoragePatchSchema>;
 /** 沙盒生命周期过渡态操作读契约。 */
 export const SandboxOperationReadSchema = z.object({
   id: z.string().min(1),
-  type: SandboxOperationTypeSchema,
+  type: SandboxOperationTypeReadSchema,
   phase: z.string().min(1),
-  previousStatus: optionalNullToUndefined(SandboxStableStatusSchema),
+  previousStatus: optionalNullToUndefined(SandboxStableStatusReadSchema),
   startedAt: PersistedDateSchema,
   heartbeatAt: PersistedDateSchema,
   failedAt: optionalNullToUndefined(PersistedDateSchema),
@@ -244,10 +246,10 @@ export const SandboxInstanceReadSchema = z.object({
   provider: nullishToDefault(SandboxProviderSchema, SANDBOX_PROVIDER),
   instanceId: optionalNullToUndefined(z.string()),
   sandboxId: z.string().min(1),
-  sourceType: SandboxSourceTypeSchema,
+  sourceType: SandboxSourceTypeReadSchema,
   sourceId: z.string(),
   userId: z.string(),
-  status: SandboxInstanceStatusSchema,
+  status: SandboxInstanceStatusReadSchema,
   lastActiveAt: PersistedDateSchema,
   createdAt: optionalNullToUndefined(PersistedDateSchema),
   limit: z.preprocess(
@@ -303,7 +305,7 @@ export type SandboxCheckpointPatch = z.input<typeof SandboxCheckpointPatchSchema
 /** 首次创建 `provisioning` 占位实例的写契约。 */
 export const CreateSandboxProvisioningWriteSchema = z.object({
   sandboxId: z.string().min(1),
-  sourceType: SandboxSourceTypeSchema,
+  sourceType: SandboxSourceTypeWriteSchema,
   sourceId: z.string().min(1),
   userId: z.string().min(1),
   teamId: z.string().min(1),
@@ -317,13 +319,17 @@ export type CreateSandboxProvisioningWriteInput = z.input<
   typeof CreateSandboxProvisioningWriteSchema
 >;
 
-export type SandboxArchiveCandidateStatus = 'stopped' | 'running';
+const SandboxArchiveCandidateStatusSchema = strictEnum(['stopped', 'running'], {
+  reason:
+    '归档候选窄读查询已限定 status ∈ {stopped, running} 且直接驱动破坏性冷归档迁移；未知状态须 fail-closed（由 findKeysetPage Warn & Skip 跳过并基于原始尾文档推进游标），严禁伪造为 stopped/running'
+});
+export type SandboxArchiveCandidateStatus = z.infer<typeof SandboxArchiveCandidateStatusSchema>;
 
 /** 归档候选窄投影读模型（供 keyset 分批扫盘，避免拉取大字段）。 */
 export const SandboxArchiveCandidateReadSchema = z.object({
   _id: EntityIdSchema,
   sandboxId: z.string().min(1),
-  status: z.enum(['stopped', 'running']),
+  status: SandboxArchiveCandidateStatusSchema,
   lastActiveAt: PersistedDateSchema
 });
 export type SandboxArchiveCandidateDTO = z.infer<typeof SandboxArchiveCandidateReadSchema>;

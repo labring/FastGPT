@@ -5,6 +5,7 @@ import { isSandboxSourceType } from '@fastgpt/global/common/chat/source';
 import { MAX_OPS_EVENT_KEYWORD_LENGTH } from '@fastgpt/global/common/opsEvent/constants';
 import { EntityIdSchema } from '@fastgpt/global/common/string/entityId';
 import { replaceRegChars } from '@fastgpt/global/common/string/tools';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import {
   expectedOperationByStatus,
   SANDBOX_PROVIDER,
@@ -62,7 +63,9 @@ import {
 } from '../repo.type';
 import { sandboxInstanceMongoCollection, type SandboxInstanceMongoDoc } from './schema';
 
-const stableStatuses = new Set<SandboxInstanceStatusType>(sandboxStableStatusList);
+const stableStatuses = new Set<string>(sandboxStableStatusList);
+const isSandboxStableStatus = (status: unknown): status is SandboxStableStatusType =>
+  typeof status === 'string' && stableStatuses.has(status);
 
 const DEFAULT_ARCHIVE_CANDIDATE_LIMIT = 50;
 const MAX_ARCHIVE_CANDIDATE_LIMIT = 500;
@@ -542,14 +545,23 @@ export class MongoSandboxInstanceRepository
     assertOperationMatchesStatus(status, type);
     const recordFilter = this.buildRecordFilter(resource);
     if (recordFilter === null) return null;
+    // 跨版本未知状态或未知前态禁止进入状态机抢占，防止脏状态覆写或误判为首次建盒回滚
+    if (
+      resource.status === UNKNOWN_ENUM_VALUE ||
+      resource.operation?.previousStatus === UNKNOWN_ENUM_VALUE
+    ) {
+      return null;
+    }
 
     const now = new Date();
     const operationId = randomUUID();
     const derivedPreviousStatus: SandboxStableStatusType | undefined =
       previousStatus ??
-      (resource.status && stableStatuses.has(resource.status)
-        ? (resource.status as SandboxStableStatusType)
-        : resource.operation?.previousStatus);
+      (isSandboxStableStatus(resource.status)
+        ? resource.status
+        : isSandboxStableStatus(resource.operation?.previousStatus)
+          ? resource.operation.previousStatus
+          : undefined);
     const nextPhase =
       phase ??
       (resource.status === status && resource.operation?.type === type

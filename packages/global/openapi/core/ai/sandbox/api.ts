@@ -1,4 +1,4 @@
-import { ChatIdSchema } from '../../../../core/chat/schema';
+import { ChatIdSchema, ChatSourceTypeSchema } from '../../../../core/chat/schema';
 import { OutLinkChatAuthSchema } from '../../../../support/permission/chat';
 import z from 'zod';
 import {
@@ -6,9 +6,10 @@ import {
   createOutLinkChatTargetQuerySchema,
   transformChatAuthTargetInput
 } from '../../chat/api';
-import { SandboxUnavailableReasonSchema } from '../../../../core/ai/sandbox/type';
+import { SandboxUnavailableReasonReadSchema } from '../../../../core/ai/sandbox/type';
 import { ChatSourceTypeEnum } from '../../../../core/chat/constants';
 import { IntSchema } from '../../../../common/zod';
+import { strictEnum } from '../../../../common/zod/enum';
 
 /* ============================================================================
  * 共享：agent-sandbox-proxy 内部反向调用鉴权请求头
@@ -30,7 +31,7 @@ export const SandboxProxyHeaderSchema = z.object({
  * ============================================================================ */
 
 export const SandboxKeepaliveBodySchema = z.object({
-  sourceType: z.enum(ChatSourceTypeEnum).meta({
+  sourceType: ChatSourceTypeSchema.meta({
     example: ChatSourceTypeEnum.app,
     description: '沙盒所属的对话来源类型'
   }),
@@ -66,10 +67,15 @@ export const SandboxVerifyTicketQuerySchema = z.object({
     example: 'eyJhbGciOiJIUzI1NiJ9...',
     description: '沙盒 WebSocket 临时访问凭证；未传 Preview Session 请求头时必填'
   }),
-  forceRefresh: z.enum(['true', 'false']).optional().meta({
-    example: 'true',
-    description: '是否强制刷新上游 IDE Agent 认证密钥缓存'
+  forceRefresh: strictEnum(['true', 'false'], {
+    reason:
+      '内部代理 verifyTicket 协议布尔标志强校验，拒绝非法值并返回 400，避免拼写错误静默跳过密码缓存刷新'
   })
+    .optional()
+    .meta({
+      example: 'true',
+      description: '是否强制刷新上游 IDE Agent 认证密钥缓存'
+    })
 });
 export type SandboxVerifyTicketQuery = z.infer<typeof SandboxVerifyTicketQuerySchema>;
 
@@ -171,7 +177,7 @@ export const SandboxCheckExistBodySchema = SandboxCheckExistBodyRawSchema.transf
 );
 export const SandboxCheckExistResponseSchema = z.object({
   exists: z.boolean().describe('沙盒是否存在'),
-  unavailableReason: SandboxUnavailableReasonSchema.optional().describe(
+  unavailableReason: SandboxUnavailableReasonReadSchema.optional().describe(
     '普通 App Chat 中沙盒不可用的产品态原因'
   )
 });
@@ -186,8 +192,13 @@ export type SandboxCheckExistResponse = z.infer<typeof SandboxCheckExistResponse
  * Description: 鉴权并返回包含短期 ticket 的 WebSocket 地址、文件大小限制和当前 Chat 会话工作目录
  * Tags: ['Sandbox', 'Read']
  * ============================================================================ */
-export const SandboxChannelSchema = z.enum(['fs', 'terminal']).describe('沙盒 WebSocket 通道');
-export const SandboxTicketPermissionSchema = z.enum(['read', 'write']).describe('沙盒 Ticket 权限');
+export const SandboxChannelSchema = strictEnum(['fs', 'terminal'], {
+  reason:
+    '沙盒 WebSocket 通道决定权限校验（terminal 仅限 skillEdit 写权限）、JWT 载荷与代理路由路径，不可静默降级'
+}).describe('沙盒 WebSocket 通道');
+export const SandboxTicketPermissionSchema = strictEnum(['read', 'write'], {
+  reason: '沙盒 Ticket 权限枚举直接决定读/写鉴权与 JWT 权限声明，不可静默降级'
+}).describe('沙盒 Ticket 权限');
 
 export const SandboxGetTicketBodyRawSchema = createOutLinkChatTargetInputSchema({
   ...SandboxBaseShape,

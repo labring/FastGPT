@@ -5,9 +5,16 @@ import {
   formatBytes,
   formatDurationMs,
   formatShortDateTime,
+  getOpenSandboxRuntimeLabel,
+  getRemoteStateColor,
+  getRemoteStateLabel,
   getSandboxErrorCategoryLabelKey,
   getSandboxEventLevelLabelKey,
   getSandboxEventOperationLabelKey,
+  getSandboxOperationTypeLabel,
+  getSandboxSourceLabelKey,
+  getSandboxStatusColor,
+  getSandboxStatusLabelKey,
   isNotFoundError,
   isOperationErrorCoveredByEvent,
   orderSandboxErrorCategoriesByCount,
@@ -303,5 +310,19 @@ describe('agent-sandbox ops utils', () => {
     ]
   ] as const)('buildArchiveRunTerminalToast(%s, %j)', (scope, run, expected) => {
     expect(buildArchiveRunTerminalToast({ scope, run, t: mockT })).toEqual(expected);
+  });
+
+  it('safely maps unknown cross-version status, source, operation, remoteState, and runtime display helpers', () => {
+    expect(getSandboxStatusLabelKey(UNKNOWN_ENUM_VALUE)).toBe('common:UnKnow');
+    expect(getSandboxStatusColor(UNKNOWN_ENUM_VALUE)).toBe('gray');
+    expect(getSandboxSourceLabelKey(UNKNOWN_ENUM_VALUE)).toBe('common:UnKnow');
+    expect(getSandboxOperationTypeLabel(UNKNOWN_ENUM_VALUE, mockT)).toBe('common:UnKnow');
+    expect(getSandboxOperationTypeLabel('archive', mockT)).toBe('archive');
+    expect(getRemoteStateColor(UNKNOWN_ENUM_VALUE)).toBe('gray');
+    expect(getRemoteStateLabel(UNKNOWN_ENUM_VALUE, mockT)).toBe('common:UnKnow');
+    expect(getRemoteStateLabel('Running', mockT)).toBe('Running');
+    expect(getOpenSandboxRuntimeLabel('kubernetes', mockT)).toBe('Kubernetes');
+    expect(getOpenSandboxRuntimeLabel('docker', mockT)).toBe('Docker');
+    expect(getOpenSandboxRuntimeLabel(UNKNOWN_ENUM_VALUE, mockT)).toBe('common:UnKnow');
   });
 });

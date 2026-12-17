@@ -23,6 +23,7 @@ import {
   type RedisLeaseContext
 } from '@fastgpt/dal/redis/caches';
 import { sandboxArchiveRunCache } from '@fastgpt/dal/redis/caches/sandboxArchiveRun';
+import { isSandboxSourceType } from '@fastgpt/global/common/chat/source';
 import {
   GIB_BYTES,
   MIB_BYTES,
@@ -124,15 +125,21 @@ async function connectSandboxForArchive({
   if (!claimName) {
     throw new Error(`OpenSandbox ${resource.sandboxId} has no persisted workspace claimName`);
   }
+  if (!isSandboxSourceType(resource.sourceType)) {
+    throw new Error(
+      `OpenSandbox ${resource.sandboxId} has unsupported sourceType: ${resource.sourceType}`
+    );
+  }
+  const sourceType = resource.sourceType;
   const vmConfig = await observeStage('ensure_volume', () =>
     getSessionVolumeConfig(claimName, {
-      storageSize: getInitialSandboxVolumeStorageSize(resource.sourceType)
+      storageSize: getInitialSandboxVolumeStorageSize(sourceType)
     })
   );
   const sandbox = createRuntimeOpenSandboxClient({
     sandboxId: resource.sandboxId,
     remoteSandboxId: resource.instanceId,
-    sourceType: resource.sourceType,
+    sourceType,
     volumes: vmConfig.volumes,
     createConfig: { metadata: { archive: 'true' } }
   });
@@ -947,12 +954,18 @@ export async function restoreArchivedSandboxWithinLease(params: {
                   `OpenSandbox ${claimed.sandboxId} has no assigned workspace claimName`
                 );
               }
+              if (!isSandboxSourceType(claimed.sourceType)) {
+                throw new Error(
+                  `OpenSandbox ${claimed.sandboxId} has unsupported sourceType: ${claimed.sourceType}`
+                );
+              }
+              const sourceType = claimed.sourceType;
 
               const storageSize = (() => {
                 if (!isAgentSandboxDynamicPvcResizeEnabled()) {
-                  return getInitialSandboxVolumeStorageSize(claimed.sourceType);
+                  return getInitialSandboxVolumeStorageSize(sourceType);
                 }
-                const maxGi = getAgentSandboxStorageSizeGi(claimed.sourceType);
+                const maxGi = getAgentSandboxStorageSizeGi(sourceType);
                 if (archive.sizeBytes <= 0) return `${SANDBOX_PVC_RESIZE_INITIAL_GI}Gi`;
                 // 按常见 `.tar.zst` 4× 解压比 + 8% 文件系统开销 + 200MiB 余量预估初卷；极端高压缩比由解压 ENOSPC 重试兜底。
                 const neededBytes = archive.sizeBytes * 4 * 1.08 + 200 * MIB_BYTES;
@@ -968,7 +981,7 @@ export async function restoreArchivedSandboxWithinLease(params: {
               assertValid();
               sandbox = createRuntimeOpenSandboxClient({
                 sandboxId: claimed.sandboxId,
-                sourceType: claimed.sourceType,
+                sourceType,
                 volumes: vmConfig.volumes,
                 createConfig: params.createConfig
               });

@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@/web/common/api/request', () => ({
   GET: mocks.get,
   POST: mocks.post,
+  POSTRawFile: vi.fn(),
   PUT: vi.fn(),
   DELETE: vi.fn()
 }));
@@ -57,6 +58,7 @@ import {
 } from '@/web/admin/system/inform/api';
 import { getInforms, getUnreadCount } from '@/web/support/user/inform/api';
 import { getAccountCancellationStatus } from '@/web/support/user/account/cancellation/api';
+import { checkSandboxExist } from '@/pageComponents/chat/SandboxEditor/api';
 import { getTeamList } from '@/web/support/user/team/api';
 import { useSystemStore } from '@/web/common/system/useSystemStore';
 
@@ -772,5 +774,25 @@ describe('frontend HTTP read boundary enum normalization', () => {
 
     mocks.get.mockResolvedValueOnce(null);
     await expect(getAppFolderPath({ sourceId: 'p2' })).rejects.toThrow(TypeError);
+  });
+
+  it('normalizes unknown sandbox unavailableReason to truthy unknown (fail-closed) while preserving undefined', async () => {
+    mocks.post.mockResolvedValueOnce({
+      exists: false,
+      unavailableReason: 'futureQuotaFreeze'
+    });
+    const unavailable = await checkSandboxExist({
+      appId: '68ad85a7463006c963799a05',
+      chatId: 'chat-1'
+    });
+    expect(unavailable).toEqual({ exists: false, unavailableReason: UNKNOWN_ENUM_VALUE });
+
+    mocks.post.mockResolvedValueOnce({ exists: true });
+    const available = await checkSandboxExist({
+      appId: '68ad85a7463006c963799a05',
+      chatId: 'chat-1'
+    });
+    expect(available).toEqual({ exists: true });
+    expect('unavailableReason' in available).toBe(false);
   });
 });

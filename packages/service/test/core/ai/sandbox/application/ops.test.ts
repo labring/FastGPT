@@ -10,6 +10,7 @@ import type {
   SandboxInstanceDTO,
   SandboxInstanceRepository
 } from '@fastgpt/dal/db/repos/sandboxInstance/repo.type';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { SandboxInstanceStatusEnum } from '@fastgpt/global/core/ai/sandbox/constants';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import {
@@ -735,6 +736,17 @@ describe('sandbox ops application service', () => {
     await expect(getAgentSandboxOpsArchiveRun('missing')).rejects.toMatchObject({
       statusCode: 404
     });
+
+    // 跨版本未知状态必须 fail-closed 拦截 stop / delete 管控动作，避免误删新态实例
+    for (const action of ['stop', 'delete'] as const) {
+      mocks.findSandboxInstanceBySandboxId.mockResolvedValueOnce(
+        makeDoc({ status: UNKNOWN_ENUM_VALUE })
+      );
+      await expect(
+        executeAgentSandboxOpsAction({ sandboxId: 'app-0123456789abcdef', action })
+      ).rejects.toMatchObject({ statusCode: 409 });
+    }
+    expect(mocks.deleteSandboxResource).toHaveBeenCalledTimes(1);
   });
 
   it('bounds disk probe auth steps (getEndpoint & readFiles) by deadline, preserves metrics, releases handle, and skips fetch after timeout', async () => {

@@ -6,24 +6,26 @@ import {
   OpsEventTimeRangeSchema
 } from '../../../common/opsEvent/type';
 import { BoolSchema } from '../../../common/zod';
+import { fallbackEnum, strictEnum } from '../../../common/zod/enum';
 import { createPaginationSchema, PaginationResponseSchema } from '../../api';
 import { sandboxInstanceStatusList } from '../../../core/ai/sandbox/constants';
 import {
-  OpenSandboxRuntimeSchema,
+  OpenSandboxRuntimeReadSchema,
   SandboxArchiveRunSchema,
   SandboxDiskUsageSnapshotSchema,
   SandboxErrorCategoryReadSchema,
   SandboxErrorCategoryWriteSchema,
   SandboxEventOperationReadSchema,
   SandboxEventOperationWriteSchema,
-  SandboxInstanceStatusSchema,
+  SandboxInstanceStatusReadSchema,
   SandboxLimitSchema,
   SandboxMetricsSchema,
-  SandboxOperationTypeSchema,
-  SandboxRemoteStateSchema,
+  SandboxOperationTypeReadSchema,
+  SandboxRemoteStateReadSchema,
   SandboxSourceTypeOptionalReadSchema,
-  SandboxSourceTypeSchema,
-  SandboxStableStatusSchema
+  SandboxSourceTypeReadSchema,
+  SandboxSourceTypeWriteSchema,
+  SandboxStableStatusReadSchema
 } from '../../../core/ai/sandbox/type';
 
 const nonNegInt = (description: string, example: number) =>
@@ -67,7 +69,7 @@ export const GetAgentSandboxOpsOverviewResponseSchema = z.object({
   config: z
     .object({
       enabled: z.boolean().meta({ description: 'Agent 沙盒全局开关', example: true }),
-      runtime: OpenSandboxRuntimeSchema,
+      runtime: OpenSandboxRuntimeReadSchema,
       currentImage: z.string().meta({
         description: '当前默认容器镜像',
         example: 'registry.cn-hangzhou.aliyuncs.com/fastgpt/fastgpt-agent-sandbox:v0.5.0'
@@ -124,9 +126,10 @@ export const AgentSandboxOpsStatusFilterValues = [
   'transitional'
 ] as const;
 
-export const AgentSandboxOpsStatusFilterSchema = z
-  .enum(AgentSandboxOpsStatusFilterValues)
-  .meta({ description: '状态筛选（8 态或 transitional）', example: 'running' });
+export const AgentSandboxOpsStatusFilterSchema = strictEnum(AgentSandboxOpsStatusFilterValues, {
+  reason:
+    '沙盒实例列表查询状态筛选入参强校验，拒绝非法状态值并由 parseApiInput 返回 400，避免静默放宽筛选范围'
+}).meta({ description: '状态筛选（8 态或 transitional）', example: 'running' });
 export type AgentSandboxOpsStatusFilter = z.infer<typeof AgentSandboxOpsStatusFilterSchema>;
 
 export const GetAgentSandboxOpsListQuerySchema = createPaginationSchema({
@@ -134,7 +137,7 @@ export const GetAgentSandboxOpsListQuerySchema = createPaginationSchema({
     description: '生命周期状态筛选',
     example: 'running'
   }),
-  sourceType: SandboxSourceTypeSchema.optional().meta({
+  sourceType: SandboxSourceTypeWriteSchema.optional().meta({
     description: '来源类型筛选',
     example: 'app'
   }),
@@ -153,9 +156,9 @@ export type GetAgentSandboxOpsListQueryInput = z.input<typeof GetAgentSandboxOps
 export type GetAgentSandboxOpsListQuery = z.infer<typeof GetAgentSandboxOpsListQuerySchema>;
 
 export const AgentSandboxOpsOperationSchema = z.object({
-  type: SandboxOperationTypeSchema.meta({ description: '过渡态操作类型', example: 'archive' }),
+  type: SandboxOperationTypeReadSchema.meta({ description: '过渡态操作类型', example: 'archive' }),
   phase: z.string().meta({ description: '当前推进阶段', example: 'claimed' }),
-  previousStatus: SandboxStableStatusSchema.optional().meta({
+  previousStatus: SandboxStableStatusReadSchema.optional().meta({
     description: '进入过渡态前的稳定状态',
     example: 'stopped'
   }),
@@ -195,7 +198,7 @@ export const AgentSandboxOpsInstanceItemSchema = z.object({
     .string()
     .optional()
     .meta({ description: '远端物理容器 ID', example: 'sbx-9f8e7d6c' }),
-  sourceType: SandboxSourceTypeSchema.meta({ description: '业务来源类型', example: 'app' }),
+  sourceType: SandboxSourceTypeReadSchema.meta({ description: '业务来源类型', example: 'app' }),
   sourceId: z.string().meta({ description: '应用或技能 ID', example: '68ad85a7463006c963799a05' }),
   sourceName: z
     .string()
@@ -209,7 +212,7 @@ export const AgentSandboxOpsInstanceItemSchema = z.object({
   teamName: z.string().nullable().meta({ description: '团队名称', example: '核心研发团队' }),
   userId: z.string().meta({ description: '逻辑用户标识', example: '68ad85a7463006c963799a02' }),
   userName: z.string().nullable().meta({ description: '系统用户名', example: 'alice' }),
-  status: SandboxInstanceStatusSchema.meta({ description: '生命周期状态', example: 'running' }),
+  status: SandboxInstanceStatusReadSchema.meta({ description: '生命周期状态', example: 'running' }),
   image: z.string().optional().meta({
     description: '实例容器镜像',
     example: 'registry.cn-hangzhou.aliyuncs.com/fastgpt/fastgpt-agent-sandbox:v0.5.0'
@@ -388,15 +391,18 @@ export type GetAgentSandboxOpsEventsResponse = z.infer<
 export const GetAgentSandboxOpsDetailQuerySchema = z.object({ sandboxId: SandboxIdInputSchema });
 export type GetAgentSandboxOpsDetailQuery = z.infer<typeof GetAgentSandboxOpsDetailQuerySchema>;
 
-export const AgentSandboxProbeStatusSchema = z
-  .enum(['ok', 'skipped', 'error'])
-  .meta({ description: '单路探针结果状态', example: 'ok' });
-export type AgentSandboxProbeStatus = z.infer<typeof AgentSandboxProbeStatusSchema>;
+const AgentSandboxProbeStatusValues = ['ok', 'skipped', 'error'] as const;
+/** 单路探针结果状态读契约（跨版本未知状态安全回退为 `'unknown'`）。 */
+export const AgentSandboxProbeStatusReadSchema = fallbackEnum(AgentSandboxProbeStatusValues).meta({
+  description: '单路探针结果状态',
+  example: 'ok'
+});
+export type AgentSandboxProbeStatus = (typeof AgentSandboxProbeStatusValues)[number];
 
 const createProbeResultSchema = <T extends z.ZodTypeAny>(dataSchema: T, description: string) =>
   z
     .object({
-      status: AgentSandboxProbeStatusSchema,
+      status: AgentSandboxProbeStatusReadSchema,
       data: dataSchema.optional(),
       error: z.string().optional().meta({ description: '脱敏错误说明', example: 'Probe timed out' })
     })
@@ -405,7 +411,7 @@ const createProbeResultSchema = <T extends z.ZodTypeAny>(dataSchema: T, descript
 export const AgentSandboxRemoteInfoProbeDataSchema = z.object({
   exists: z.boolean().meta({ description: '远端容器是否存在', example: true }),
   id: z.string().optional().meta({ description: '远端物理容器 ID', example: 'sbx-9f8e7d6c' }),
-  state: SandboxRemoteStateSchema.meta({ description: '远端规范化状态', example: 'Running' }),
+  state: SandboxRemoteStateReadSchema.meta({ description: '远端规范化状态', example: 'Running' }),
   reason: z.string().optional().meta({ description: '状态原因码', example: 'Ready' }),
   message: z.string().optional().meta({ description: '状态附加说明', example: 'Running' }),
   image: z.string().optional().meta({
@@ -458,10 +464,16 @@ export type GetAgentSandboxOpsDetailResponse = z.infer<
  * Tags: ['Admin', 'Ops', 'AgentSandbox', 'Write']
  * ============================================================================ */
 
-export const AgentSandboxOpsActionTypeSchema = z
-  .enum(['stop', 'delete'])
-  .meta({ description: '同步管控动作（暂停或删除）', example: 'stop' });
+export const AgentSandboxOpsActionTypeSchema = strictEnum(['stop', 'delete'], {
+  reason: '运维单实例同步管控动作（stop/delete）为高危写操作，必须拒绝非法动作并返回 400'
+}).meta({ description: '同步管控动作（暂停或删除）', example: 'stop' });
 export type AgentSandboxOpsActionType = z.infer<typeof AgentSandboxOpsActionTypeSchema>;
+
+/** 运维管控动作执行结果读契约（跨版本未知 outcome 安全回退为 `'unknown'`，避免前端误判为已完成并关闭抽屉）。 */
+export const AgentSandboxOpsActionOutcomeReadSchema = fallbackEnum(['completed', 'skipped']).meta({
+  description: '执行结果（completed/skipped，跨版本未知结果降级为 unknown）',
+  example: 'completed'
+});
 
 export const AgentSandboxOpsActionBodySchema = z.object({
   sandboxId: SandboxIdInputSchema,
@@ -472,10 +484,8 @@ export type AgentSandboxOpsActionBody = z.infer<typeof AgentSandboxOpsActionBody
 export const AgentSandboxOpsActionResponseSchema = z.object({
   sandboxId: z.string().meta({ description: '目标逻辑沙盒 ID', example: 'app-0123456789abcdef' }),
   action: AgentSandboxOpsActionTypeSchema,
-  outcome: z
-    .enum(['completed', 'skipped'])
-    .meta({ description: '执行结果（completed/skipped）', example: 'completed' }),
-  status: SandboxInstanceStatusSchema.optional().meta({
+  outcome: AgentSandboxOpsActionOutcomeReadSchema,
+  status: SandboxInstanceStatusReadSchema.optional().meta({
     description: '操作后权威状态（删除成功时省略）',
     example: 'stopped'
   }),

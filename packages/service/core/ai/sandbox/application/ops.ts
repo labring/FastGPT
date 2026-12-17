@@ -15,6 +15,7 @@ import type {
 import { sandboxArchiveRunCache } from '@fastgpt/dal/redis/caches/sandboxArchiveRun';
 import { OPS_EVENT_TIME_RANGE_MS_MAP } from '@fastgpt/global/common/opsEvent/constants';
 import type { OpsEventLevel, OpsEventTimeRange } from '@fastgpt/global/common/opsEvent/type';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { SandboxInstanceStatusEnum } from '@fastgpt/global/core/ai/sandbox/constants';
 import {
   getSandboxImageStoredForms,
@@ -26,7 +27,7 @@ import type {
   SandboxDiskUsageSnapshot,
   SandboxErrorCategory,
   SandboxEventOperation,
-  SandboxInstanceStatusType,
+  SandboxInstanceStatusRead,
   SandboxMetrics,
   SandboxSourceType
 } from '@fastgpt/global/core/ai/sandbox/type';
@@ -407,7 +408,7 @@ type ProbeResult<T> = {
 
 /** 判定 Mongo 持久化状态与 OpenSandbox 远端容器状态之间是否存在漂移。 */
 function isRemoteStateDrifted(params: {
-  docStatus: SandboxInstanceStatusType;
+  docStatus: SandboxInstanceStatusRead;
   docInstanceId?: string;
   remoteState: AgentSandboxRemoteInfoProbeData['state'];
   remoteId?: string;
@@ -703,6 +704,9 @@ export async function executeAgentSandboxOpsAction(params: {
   const current = await sandboxRepo.findBySandboxId({ sandboxId });
   if (!current) {
     throw new ApiHttpError(404, `Sandbox instance not found: ${sandboxId}`);
+  }
+  if (current.status === UNKNOWN_ENUM_VALUE) {
+    throw new ApiHttpError(409, `Cannot perform ${action} on sandbox in unknown status`);
   }
 
   logger.info('Executing admin ops sandbox action', {

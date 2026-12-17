@@ -1,5 +1,7 @@
 import type { SandboxInstanceRepository } from '@fastgpt/dal/db/repos/sandboxInstance/repo.type';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { SandboxLifecycleStateError } from '@fastgpt/service/core/ai/sandbox/application/lifecycle/error';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -859,5 +861,18 @@ describe('sandbox resource lifecycle', () => {
     await reconcileOrphanSandboxVolumes({ now });
 
     expect(mocks.deleteSessionVolume).toHaveBeenCalledExactlyOnceWith(oldClaim);
+  });
+
+  it('fails closed when deleting a sandbox whose persisted status degraded to unknown', async () => {
+    const unknownResource = createResource({ status: UNKNOWN_ENUM_VALUE });
+    await expect(
+      deleteSandboxResourceWithinLease({
+        current: unknownResource,
+        lease: { signal: new AbortController().signal, assertValid: vi.fn() } as any
+      })
+    ).rejects.toBeInstanceOf(SandboxLifecycleStateError);
+
+    expect(mocks.claimSandboxOperation).not.toHaveBeenCalled();
+    expect(mocks.createOpenSandboxResourceClient).not.toHaveBeenCalled();
   });
 });

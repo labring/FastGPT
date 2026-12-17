@@ -13,13 +13,19 @@ import { formatTime2YMDHMS } from '@fastgpt/global/common/string/time';
 import { shadowLight } from '@fastgpt/web/styles/theme';
 import type { ColorSchemaType } from '@fastgpt/web/components/common/Tag';
 import type {
+  OpenSandboxRuntimeRead,
   SandboxArchiveRun,
   SandboxErrorCategory,
   SandboxEventOperation,
   SandboxEventOperationRead,
+  SandboxInstanceStatusRead,
   SandboxInstanceStatusType,
+  SandboxOperationTypeRead,
   SandboxRemoteState,
-  SandboxSourceType
+  SandboxRemoteStateRead,
+  SandboxSourceType,
+  SandboxSourceTypeRead,
+  SandboxStableStatusRead
 } from '@fastgpt/global/core/ai/sandbox/type';
 import type {
   AgentSandboxOpsActionType,
@@ -112,6 +118,42 @@ export const SANDBOX_EVENT_RANGE_LABEL_KEY_MAP = {
   '24h': i18nT('admin:ops_sandbox_event_range_24h'),
   '7d': i18nT('admin:ops_sandbox_event_range_7d')
 } as const satisfies Record<OpsEventTimeRange, string>;
+
+/** 单处收敛实例生命周期状态文案键，跨版本未知状态安全兜底为「未知」。 */
+export const getSandboxStatusLabelKey = (
+  status: SandboxInstanceStatusRead | SandboxStableStatusRead
+): string =>
+  status === UNKNOWN_ENUM_VALUE
+    ? i18nT('common:UnKnow')
+    : (SANDBOX_STATUS_LABEL_KEY_MAP[status] ?? i18nT('common:UnKnow'));
+
+/** 单处收敛沙盒业务来源类型文案键，跨版本未知来源安全兜底为「未知」。 */
+export const getSandboxSourceLabelKey = (sourceType: SandboxSourceTypeRead): string =>
+  sourceType === UNKNOWN_ENUM_VALUE
+    ? i18nT('common:UnKnow')
+    : (SANDBOX_SOURCE_LABEL_KEY_MAP[sourceType] ?? i18nT('common:UnKnow'));
+
+/** 单处收敛过渡态操作类型展示文本，跨版本未知操作类型回退为「未知」。 */
+export const getSandboxOperationTypeLabel = (
+  type: SandboxOperationTypeRead,
+  t: (key: string) => string
+): string => (type === UNKNOWN_ENUM_VALUE ? t(i18nT('common:UnKnow')) : type);
+
+/** 单处收敛远端容器状态展示文本，跨版本未知远端状态回退为「未知」。 */
+export const getRemoteStateLabel = (
+  state: SandboxRemoteStateRead,
+  t: (key: string) => string
+): string => (state === UNKNOWN_ENUM_VALUE ? t(i18nT('common:UnKnow')) : state);
+
+/** 单处收敛 OpenSandbox 底层容器运行时展示文本，避免跨版本未知运行时误标为 Docker。 */
+export const getOpenSandboxRuntimeLabel = (
+  runtime: OpenSandboxRuntimeRead,
+  t: (key: string) => string
+): string => {
+  if (runtime === 'kubernetes') return 'Kubernetes';
+  if (runtime === 'docker') return 'Docker';
+  return t(i18nT('common:UnKnow'));
+};
 
 /** 单处收敛异常事件级别文案键，跨版本未知级别安全兜底为「未知」。 */
 export const getSandboxEventLevelLabelKey = (level: OpsEventLevelRead): string =>
@@ -266,11 +308,11 @@ export function formatDurationMs(durationMs?: number | null): string {
 export const getUsageColorScheme = (ratio: number): 'red' | 'orange' | 'blue' =>
   ratio >= 1 ? 'red' : ratio >= 0.8 ? 'orange' : 'blue';
 
-export const getSandboxStatusColor = (status: SandboxInstanceStatusType): ColorSchemaType =>
-  SANDBOX_STATUS_COLOR_MAP[status];
+export const getSandboxStatusColor = (status: SandboxInstanceStatusRead): ColorSchemaType =>
+  status === UNKNOWN_ENUM_VALUE ? 'gray' : (SANDBOX_STATUS_COLOR_MAP[status] ?? 'gray');
 
-export const getRemoteStateColor = (state: SandboxRemoteState): ColorSchemaType =>
-  REMOTE_STATE_COLOR_MAP[state];
+export const getRemoteStateColor = (state: SandboxRemoteStateRead): ColorSchemaType =>
+  state === UNKNOWN_ENUM_VALUE ? 'gray' : (REMOTE_STATE_COLOR_MAP[state] ?? 'gray');
 
 /** 仅在必要时放宽事件时间范围以覆盖目标事件时间，不收窄用户当前选择。 */
 export function resolveEventsRangeForTimestamp({

@@ -82,6 +82,11 @@ function buildRuntimeConnection({
   if (!claimName) {
     throw new Error(`OpenSandbox ${resource.sandboxId} has no persisted workspace claimName`);
   }
+  if (!isSandboxSourceType(resource.sourceType)) {
+    throw new Error(
+      `OpenSandbox ${resource.sandboxId} has unsupported sourceType: ${resource.sourceType}`
+    );
+  }
   return createRuntimeOpenSandboxClient({
     sandboxId: resource.sandboxId,
     remoteSandboxId: resource.instanceId || undefined,
@@ -411,9 +416,15 @@ async function prepareSandboxRuntime(params: {
                     run: async ({ resource, operationId, assertValid, observeStage }) => {
                       const claimName = getSessionVolumeClaimName(resource.storage);
                       if (claimName) {
+                        if (!isSandboxSourceType(resource.sourceType)) {
+                          throw new Error(
+                            `OpenSandbox ${resource.sandboxId} has unsupported sourceType: ${resource.sourceType}`
+                          );
+                        }
+                        const sourceType = resource.sourceType;
                         await observeStage('ensure_volume', () =>
                           ensureSessionVolume(claimName, {
-                            storageSize: getInitialSandboxVolumeStorageSize(resource.sourceType)
+                            storageSize: getInitialSandboxVolumeStorageSize(sourceType)
                           })
                         );
                       }

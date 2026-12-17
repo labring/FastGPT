@@ -26,6 +26,7 @@ import ConnectivityTestGroup from '@/pageComponents/admin/settings/ConnectivityT
 import type { SettingTOCItem } from '@/pageComponents/admin/settings/AdminSettingTOC';
 import SandboxPvcResizeTestBar from './SandboxPvcResizeTestBar';
 import { isValidHttpUrl, isValidServiceBaseUrl } from '@fastgpt/global/common/string/url';
+import { isKnownOpenSandboxRuntime } from '@fastgpt/global/core/ai/sandbox/type';
 import {
   AgentSandboxProxyConfigSchema,
   AgentSandboxVolumeNamePrefixSchema,
@@ -369,6 +370,9 @@ url = "http://proxy.corp.local:3128"
                 <Controller
                   name="agentSandbox.opensandbox.runtime"
                   control={control}
+                  rules={{
+                    validate: (value) => isKnownOpenSandboxRuntime(value) || t('common:UnKnow')
+                  }}
                   render={({ field }) => (
                     <MySelect<'docker' | 'kubernetes'>
                       isInvalid={Boolean(form.getFieldState(field.name, form.formState).error)}
@@ -377,6 +381,11 @@ url = "http://proxy.corp.local:3128"
                         { label: 'Kubernetes (K8s)', value: 'kubernetes' }
                       ]}
                       value={field.value}
+                      valueLabel={
+                        field.value !== undefined && !isKnownOpenSandboxRuntime(field.value)
+                          ? t('common:UnKnow')
+                          : undefined
+                      }
                       onChange={field.onChange}
                     />
                   )}

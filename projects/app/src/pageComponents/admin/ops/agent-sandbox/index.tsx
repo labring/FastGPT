@@ -24,6 +24,7 @@ import { useDebounce } from 'ahooks';
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import { MAX_OPS_EVENT_KEYWORD_LENGTH } from '@fastgpt/global/common/opsEvent/constants';
 import type { OpsEventTimeRange } from '@fastgpt/global/common/opsEvent/type';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import type {
   AgentSandboxOpsActionType,
@@ -86,7 +87,10 @@ import {
   formatRelativeTime,
   formatShortImageTag,
   getElapsedMinutes,
+  getOpenSandboxRuntimeLabel,
+  getSandboxSourceLabelKey,
   getSandboxStatusColor,
+  getSandboxStatusLabelKey,
   isNotFoundError,
   resolveEventsRangeForTimestamp,
   SANDBOX_SOURCE_LABEL_KEY_MAP,
@@ -465,7 +469,7 @@ export default function AgentSandboxOpsPage(): JSX.Element {
             status: 'warning',
             title: t('admin:ops_sandbox_action_skipped', { reason: res.reason || '-' })
           });
-        } else {
+        } else if (res.outcome === 'completed') {
           toast({
             status: 'success',
             title:
@@ -477,6 +481,12 @@ export default function AgentSandboxOpsPage(): JSX.Element {
             deleted = true;
             if (detailTargetRef.current?.sandboxId === sandboxId) setDetailTarget(undefined);
           }
+        } else {
+          // 跨版本未知 outcome 不误判为已完成或关闭详情抽屉，保留抽屉并刷新最新状态
+          toast({
+            status: 'warning',
+            title: t('common:UnKnow')
+          });
         }
       } catch (error) {
         toast({ status: 'error', title: getErrText(error) });
@@ -655,9 +665,7 @@ export default function AgentSandboxOpsPage(): JSX.Element {
   );
 
   const runtimeLabel = overview
-    ? overview.config.runtime === 'kubernetes'
-      ? 'Kubernetes'
-      : 'Docker'
+    ? getOpenSandboxRuntimeLabel(overview.config.runtime, t)
     : undefined;
   const currentImageFull = overview?.config.currentImage ?? '';
   const currentImageShort = currentImageFull ? formatShortImageTag(currentImageFull) : '';
@@ -1103,12 +1111,16 @@ export default function AgentSandboxOpsPage(): JSX.Element {
                                 }
                               ]
                             : []),
-                          {
-                            action: 'delete',
-                            label: t('common:Delete'),
-                            icon: 'common/trash',
-                            danger: true
-                          }
+                          ...(item.status !== UNKNOWN_ENUM_VALUE
+                            ? [
+                                {
+                                  action: 'delete' as const,
+                                  label: t('common:Delete'),
+                                  icon: 'common/trash' as const,
+                                  danger: true
+                                }
+                              ]
+                            : [])
                         ];
                         const openDetail = () =>
                           setDetailTarget({ sandboxId: item.sandboxId, item });
@@ -1166,7 +1178,7 @@ export default function AgentSandboxOpsPage(): JSX.Element {
                                   flexShrink={0}
                                   whiteSpace={'nowrap'}
                                 >
-                                  {t(SANDBOX_SOURCE_LABEL_KEY_MAP[item.sourceType])}
+                                  {t(getSandboxSourceLabelKey(item.sourceType))}
                                 </Text>
                                 <Text fontSize={'12px'} color={'myGray.300'} flexShrink={0}>
                                   ·
@@ -1219,7 +1231,7 @@ export default function AgentSandboxOpsPage(): JSX.Element {
                                   fontSize={'12px'}
                                   flexShrink={0}
                                 >
-                                  {t(SANDBOX_STATUS_LABEL_KEY_MAP[item.status])}
+                                  {t(getSandboxStatusLabelKey(item.status))}
                                 </MyTag>
                                 {hasOpError ? (
                                   <Text

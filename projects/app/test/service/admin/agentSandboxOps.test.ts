@@ -1,4 +1,5 @@
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { connectionLogMongo, connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
@@ -148,6 +149,13 @@ describe('admin agentSandboxOps enrichment service', () => {
         sourceId: 'shareChat-12',
         teamId: 'teamId123456',
         userId: 'outlinkUid12'
+      }),
+      makeItem({
+        sandboxId: 'sb-unknown-source',
+        sourceType: UNKNOWN_ENUM_VALUE,
+        sourceId: new Types.ObjectId().toString(),
+        teamId: team._id.toString(),
+        userId: member._id.toString()
       })
     ]);
 
@@ -174,6 +182,12 @@ describe('admin agentSandboxOps enrichment service', () => {
       sourceName: null,
       sourceDeleted: true,
       userName: null
+    });
+    expect(enriched[4]).toMatchObject({
+      teamName: 'Ops Platform Team',
+      sourceName: null,
+      sourceDeleted: false,
+      userName: 'Alice Member'
     });
 
     // enrichSandboxOpsEvents: 空数组、完整归属与缺失归属（全局/孤儿事件）安全判空

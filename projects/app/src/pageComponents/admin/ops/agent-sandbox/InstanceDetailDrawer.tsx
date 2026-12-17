@@ -15,6 +15,7 @@ import {
   VStack
 } from '@chakra-ui/react';
 import { getErrText } from '@fastgpt/global/common/error/utils';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { MIB_BYTES } from '@fastgpt/global/core/ai/sandbox/constants';
 import type {
   AgentSandboxOpsActionType,
@@ -44,12 +45,14 @@ import {
   formatRelativeTime,
   getElapsedMinutes,
   getRemoteStateColor,
+  getRemoteStateLabel,
   getSandboxErrorCategoryLabelKey,
   getSandboxEventOperationLabelKey,
+  getSandboxOperationTypeLabel,
+  getSandboxSourceLabelKey,
   getSandboxStatusColor,
+  getSandboxStatusLabelKey,
   isOperationErrorCoveredByEvent,
-  SANDBOX_SOURCE_LABEL_KEY_MAP,
-  SANDBOX_STATUS_LABEL_KEY_MAP,
   type SandboxOpsRowActionType,
   shouldShowEventUpstream,
   TABULAR_NUMS_SX
@@ -221,6 +224,17 @@ const ProbeErrorRow = ({ label, error }: { label: string; error: string }) => (
       {label}
     </Text>
     <EllipsisText fontSize={'xs'} color={'red.600'} text={error} />
+  </Flex>
+);
+
+const ProbeUnknownRow = ({ label, unknownText }: { label: string; unknownText: string }) => (
+  <Flex alignItems={'center'} justifyContent={'space-between'} gap={2}>
+    <Text fontSize={'xs'} color={'myGray.500'} flexShrink={0}>
+      {label}
+    </Text>
+    <MyTag {...STATUS_TAG_PROPS} colorSchema={'gray'}>
+      {unknownText}
+    </MyTag>
   </Flex>
 );
 
@@ -685,7 +699,7 @@ export default function InstanceDetailDrawer({
           .join(' · ')
       : instance
         ? [
-            t(SANDBOX_SOURCE_LABEL_KEY_MAP[instance.sourceType]),
+            t(getSandboxSourceLabelKey(instance.sourceType)),
             `${instance.sourceName || instance.sourceId}${instance.sourceDeleted ? ` (${t('admin:ops_sandbox_source_deleted_short')})` : ''}`,
             instance.teamName || instance.teamId
           ]
@@ -694,7 +708,7 @@ export default function InstanceDetailDrawer({
         : fallbackEventForSubtitle
           ? [
               fallbackEventForSubtitle.sourceType
-                ? t(SANDBOX_SOURCE_LABEL_KEY_MAP[fallbackEventForSubtitle.sourceType])
+                ? t(getSandboxSourceLabelKey(fallbackEventForSubtitle.sourceType))
                 : '',
               fallbackEventForSubtitle.sourceId
                 ? `${fallbackEventForSubtitle.sourceName || fallbackEventForSubtitle.sourceId}${fallbackEventForSubtitle.sourceDeleted ? ` (${t('admin:ops_sandbox_source_deleted_short')})` : ''}`
@@ -783,7 +797,7 @@ export default function InstanceDetailDrawer({
                     fontSize={'mini'}
                     flexShrink={0}
                   >
-                    {t(SANDBOX_STATUS_LABEL_KEY_MAP[instance.status])}
+                    {t(getSandboxStatusLabelKey(instance.status))}
                   </MyTag>
                 ) : isRecycledInstance ? (
                   <MyTag
@@ -951,9 +965,9 @@ export default function InstanceDetailDrawer({
                     {op && (op.isStale || showUncoveredOpError) && (
                       <Text fontSize={'11px'} color={'myGray.600'} sx={TABULAR_NUMS_SX}>
                         {[
-                          `${t('admin:ops_sandbox_operation_phase')}: ${op.type}/${op.phase}`,
+                          `${t('admin:ops_sandbox_operation_phase')}: ${getSandboxOperationTypeLabel(op.type, t)}/${op.phase}`,
                           op.previousStatus &&
-                            `${t('admin:ops_sandbox_operation_prev_status')}: ${t(SANDBOX_STATUS_LABEL_KEY_MAP[op.previousStatus])}`,
+                            `${t('admin:ops_sandbox_operation_prev_status')}: ${t(getSandboxStatusLabelKey(op.previousStatus))}`,
                           `${t('admin:ops_sandbox_operation_heartbeat_at')}: ${formatDateTime(op.heartbeatAt)}`,
                           op.retryAfter &&
                             `${t('admin:ops_sandbox_operation_retry_after')}: ${formatDateTime(op.retryAfter)}`
@@ -1001,6 +1015,11 @@ export default function InstanceDetailDrawer({
                             label={t('admin:ops_sandbox_probe_remote')}
                             error={probes.remote.error || probeFallbackError}
                           />
+                        ) : probes.remote.status === UNKNOWN_ENUM_VALUE ? (
+                          <ProbeUnknownRow
+                            label={t('admin:ops_sandbox_probe_remote')}
+                            unknownText={t('common:UnKnow')}
+                          />
                         ) : (
                           <Flex alignItems={'center'} justifyContent={'space-between'} gap={2}>
                             <Text fontSize={'xs'} color={'myGray.500'} flexShrink={0}>
@@ -1012,7 +1031,7 @@ export default function InstanceDetailDrawer({
                                   {...STATUS_TAG_PROPS}
                                   colorSchema={getRemoteStateColor(probes.remote.data.state)}
                                 >
-                                  {probes.remote.data.state}
+                                  {getRemoteStateLabel(probes.remote.data.state, t)}
                                 </MyTag>
                                 {probes.remote.data.drifted && (
                                   <MyTooltip label={t('admin:ops_sandbox_remote_drifted_tip')}>
@@ -1083,6 +1102,11 @@ export default function InstanceDetailDrawer({
                             label={t('admin:ops_sandbox_probe_volume')}
                             error={probes.volume.error || probeFallbackError}
                           />
+                        ) : probes.volume.status === UNKNOWN_ENUM_VALUE ? (
+                          <ProbeUnknownRow
+                            label={t('admin:ops_sandbox_probe_volume')}
+                            unknownText={t('common:UnKnow')}
+                          />
                         ) : (
                           <Flex alignItems={'center'} justifyContent={'space-between'} gap={2}>
                             <Text fontSize={'xs'} color={'myGray.500'} flexShrink={0}>
@@ -1110,6 +1134,11 @@ export default function InstanceDetailDrawer({
                             <ProbeErrorRow
                               label={t('admin:ops_sandbox_probe_metrics')}
                               error={probes.metrics.error || probeFallbackError}
+                            />
+                          ) : probes.metrics.status === UNKNOWN_ENUM_VALUE ? (
+                            <ProbeUnknownRow
+                              label={t('admin:ops_sandbox_probe_metrics')}
+                              unknownText={t('common:UnKnow')}
                             />
                           ) : probes.metrics.data ? (
                             <>
@@ -1153,6 +1182,11 @@ export default function InstanceDetailDrawer({
                               label={t('admin:ops_sandbox_probe_disk')}
                               error={probes.diskUsage.error || probeFallbackError}
                             />
+                          ) : probes.diskUsage.status === UNKNOWN_ENUM_VALUE ? (
+                            <ProbeUnknownRow
+                              label={t('admin:ops_sandbox_probe_disk')}
+                              unknownText={t('common:UnKnow')}
+                            />
                           ) : probes.diskUsage.data ? (
                             (() => {
                               const disk = probes.diskUsage.data;
@@ -1188,13 +1222,13 @@ export default function InstanceDetailDrawer({
               <MetaSectionCard title={t('admin:ops_sandbox_section_operation')} py={1}>
                 <MetaRow
                   label={t('admin:ops_sandbox_operation_phase')}
-                  value={`${op.type} / ${op.phase}`}
+                  value={`${getSandboxOperationTypeLabel(op.type, t)} / ${op.phase}`}
                   mono
                 />
                 {op.previousStatus && (
                   <MetaRow
                     label={t('admin:ops_sandbox_operation_prev_status')}
-                    value={t(SANDBOX_STATUS_LABEL_KEY_MAP[op.previousStatus])}
+                    value={t(getSandboxStatusLabelKey(op.previousStatus))}
                   />
                 )}
                 <MetaRow label={t('admin:start_time')} value={formatDateTime(op.startedAt)} />
@@ -1360,7 +1394,7 @@ export default function InstanceDetailDrawer({
           </VStack>
         </DrawerBody>
 
-        {instance && sandboxId && (
+        {instance && sandboxId && instance.status !== UNKNOWN_ENUM_VALUE && (
           <Flex
             flexShrink={0}
             px={6}

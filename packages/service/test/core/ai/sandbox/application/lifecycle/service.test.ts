@@ -1,4 +1,5 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { SandboxInstanceRepoToken } from '@fastgpt/dal/db/repos/sandboxInstance/repo';
@@ -15,6 +16,7 @@ import {
 } from '@test/utils/sandboxInstanceFixture';
 import { checkSandboxQuota } from '@fastgpt/service/core/ai/sandbox/application/quota';
 import { buildVolumeConfig } from '@fastgpt/service/core/ai/sandbox/infrastructure/volume/service';
+import { SandboxLifecycleStateError } from '@fastgpt/service/core/ai/sandbox/application/lifecycle/error';
 import {
   recoverArchivingSandboxWithinLease,
   recoverSandboxActivation,
@@ -790,5 +792,28 @@ describe('recoverSandboxActivation / retryStaleSandboxActivations', () => {
     expect(mocks.delete).toHaveBeenCalledOnce();
     expect(recovered?.status).toBe('stopped');
     expect(recovered?.operation).toBeUndefined();
+  });
+
+  it('fails closed when provisioning recovery encounters unknown previousStatus without deleting PVC or record', async () => {
+    const doc = await createResource({ status: 'provisioning', previousStatus: 'stopped' });
+    const unknownPrevDoc: SandboxInstanceDTO = {
+      ...doc,
+      operation: {
+        ...doc.operation!,
+        previousStatus: UNKNOWN_ENUM_VALUE
+      }
+    };
+
+    await expect(
+      recoverSandboxActivationWithinLease({
+        resource: unknownPrevDoc,
+        lease,
+        now
+      })
+    ).rejects.toBeInstanceOf(SandboxLifecycleStateError);
+
+    expect(mocks.deleteSessionVolume).not.toHaveBeenCalled();
+    expect(mocks.delete).not.toHaveBeenCalled();
+    expect(await read()).not.toBeNull();
   });
 });

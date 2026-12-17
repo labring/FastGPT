@@ -12,7 +12,9 @@ import type {
   SandboxUploadResponse
 } from '@fastgpt/global/openapi/core/ai/sandbox/api';
 import { POST, POSTRawFile } from '@/web/common/api/request';
+import { assertResponseObject } from '@/web/common/api/readBoundary';
 import { downloadFetch, fetchApiResponse } from '@/web/common/system/utils';
+import { SandboxUnavailableReasonReadSchema } from '@fastgpt/global/core/ai/sandbox/type';
 import type { OutLinkChatAuthProps } from '@fastgpt/global/support/permission/chat';
 
 type SandboxRawTargetRequest = {
@@ -68,13 +70,26 @@ export const readSandboxFile = async (data: SandboxDownloadClientBody) => {
 };
 
 /**
- * 检查沙盒是否存在
+ * 检查沙盒是否存在（读边界归一化跨版本不可用原因，未知原因降级为真值 `'unknown'` 保持 fail-closed）。
  */
-export const checkSandboxExist = async (data: SandboxCheckExistClientBody) =>
-  POST<SandboxCheckExistResponse>({
-    url: '/core/ai/sandbox/checkExist',
-    data: normalizeSandboxRequest(data)
-  });
+export const checkSandboxExist = async (
+  data: SandboxCheckExistClientBody
+): Promise<SandboxCheckExistResponse> => {
+  const response = assertResponseObject(
+    await POST<SandboxCheckExistResponse>({
+      url: '/core/ai/sandbox/checkExist',
+      data: normalizeSandboxRequest(data)
+    }),
+    'sandbox checkExist'
+  );
+  const { unavailableReason: rawReason, ...rest } = response;
+  return {
+    ...rest,
+    ...(rawReason !== undefined
+      ? { unavailableReason: SandboxUnavailableReasonReadSchema.parse(rawReason) }
+      : {})
+  };
+};
 
 /**
  * 获取 HTML 预览链接（agent-proxy 直连 sandbox workspace）

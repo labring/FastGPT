@@ -15,6 +15,7 @@ import {
   SandboxInstanceStatusEnum,
   SandboxOperationTypeEnum
 } from '@fastgpt/global/core/ai/sandbox/constants';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { getSandboxImageStoredForms } from '@fastgpt/global/core/ai/sandbox/image';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { PaginationPageSizeLimit } from '@fastgpt/global/openapi/api';
@@ -30,11 +31,12 @@ import {
   type SandboxInstanceMongoDoc
 } from '../../../../db/repos/sandboxInstance/mongo/schema';
 import { SandboxInstanceRepoToken } from '../../../../db/repos/sandboxInstance/repo';
-import type {
-  SandboxArchiveCandidateCursor,
-  SandboxInstanceDTO,
-  SandboxInstanceRepository,
-  SandboxOpsStaleErrorPolicy
+import {
+  SandboxArchiveCandidateReadSchema,
+  type SandboxArchiveCandidateCursor,
+  type SandboxInstanceDTO,
+  type SandboxInstanceRepository,
+  type SandboxOpsStaleErrorPolicy
 } from '../../../../db/repos/sandboxInstance/repo.type';
 
 const STALE_TIMEOUT_MS = 60_000;
@@ -1501,6 +1503,67 @@ describe.each(backends)('SandboxInstanceRepository contract ($name)', (backend) 
     );
     expect(teamAggExplain.hasCollscan).toBe(false);
     expect(teamAggExplain.usesIndex('teamId_1_status_1')).toBe(true);
+  });
+
+  it('degrades unknown persisted enums on read, preserves truthy previousStatus, and fails closed on claimOperation and archive candidate scan', async () => {
+    const identity = nextIdentity('future-enum');
+    const now = new Date('2026-06-01T00:00:00.000Z');
+    await ctx.insertRawRow({
+      table: SandboxInstanceCollectionName,
+      row: {
+        provider: SANDBOX_PROVIDER,
+        ...identity,
+        sourceType: 'future_source_type',
+        teamId: 'team-future',
+        status: 'future_status',
+        lastActiveAt: now,
+        createdAt: now,
+        operation: {
+          id: 'op-future-1',
+          type: 'future_op',
+          phase: 'claimed',
+          previousStatus: 'future_stable_status',
+          startedAt: now,
+          heartbeatAt: now
+        }
+      }
+    });
+
+    const found = await repo.findBySandboxId({ sandboxId: identity.sandboxId });
+    expect(found).not.toBeNull();
+    expect(found?.sourceType).toBe(UNKNOWN_ENUM_VALUE);
+    expect(found?.status).toBe(UNKNOWN_ENUM_VALUE);
+    expect(found?.operation?.type).toBe(UNKNOWN_ENUM_VALUE);
+    expect(found?.operation?.previousStatus).toBe(UNKNOWN_ENUM_VALUE);
+
+    // 跨版本未知状态与未知 previousStatus 禁止抢占状态机
+    expect(
+      await repo.claimOperation({
+        resource: found!,
+        status: SandboxInstanceStatusEnum.deleting,
+        type: SandboxOperationTypeEnum.delete
+      })
+    ).toBeNull();
+    expect(
+      await repo.claimOperation({
+        resource: {
+          ...found!,
+          status: SandboxInstanceStatusEnum.provisioning
+        },
+        status: SandboxInstanceStatusEnum.provisioning,
+        type: SandboxOperationTypeEnum.provision
+      })
+    ).toBeNull();
+
+    // 归档候选窄读对未知状态 fail-closed，绝不伪造为 stopped/running
+    expect(() =>
+      SandboxArchiveCandidateReadSchema.parse({
+        _id: found!._id,
+        sandboxId: identity.sandboxId,
+        status: 'future_status',
+        lastActiveAt: now
+      })
+    ).toThrow();
   });
 });
 

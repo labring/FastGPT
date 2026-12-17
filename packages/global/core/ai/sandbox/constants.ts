@@ -101,8 +101,8 @@ export const expectedOperationByStatus = {
   (typeof sandboxOperationTypeList)[number] | undefined
 >;
 
-/** 判断实例是否处于计入 Quota 的活跃状态。 */
-export const isSandboxActiveStatus = (status: (typeof sandboxInstanceStatusList)[number]) =>
+/** 判断实例是否处于计入 Quota 的活跃状态（跨版本未知状态保守返回 false）。 */
+export const isSandboxActiveStatus = (status: string) =>
   sandboxActiveStatusList.some((activeStatus) => activeStatus === status);
 
 export const sandboxSourceTypeList = [
@@ -119,6 +119,8 @@ export const sandboxRemoteStateList = [
   'Deleting',
   'Error'
 ] as const;
+
+export const openSandboxRuntimeList = ['docker', 'kubernetes'] as const;
 
 /** 普通 App Chat 中 Sandbox 不可用的产品态原因。 */
 export enum SandboxUnavailableReasonEnum {
