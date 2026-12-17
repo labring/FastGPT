@@ -1,5 +1,6 @@
 import { ChatCompletionRequestMessageRoleEnum } from '@fastgpt/global/core/ai/constants';
 import type { ChatCompletionMessageParam } from '@fastgpt/global/core/ai/llm/type';
+import { countGptMessagesTokensBatch } from '@fastgpt/service/common/string/tiktoken/index';
 import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('@fastgpt/service/common/string/tiktoken/index', () => {
@@ -237,10 +238,16 @@ describe('Context Compression Pipeline (P1 & P2 modules)', () => {
       }
     ];
 
+    vi.mocked(countGptMessagesTokensBatch).mockClear();
     const { prefixToCompact, retainedTail } = await splitPrefixAndRetainedTail({
       otherMessages: messages,
       retainTailTokens: 400
     });
+    // 整段历史只派发一次计数，工具调用与响应必须作为同一个原子组保留。
+    expect(countGptMessagesTokensBatch).toHaveBeenCalledExactlyOnceWith(
+      [[messages[0]], [messages[1], messages[2]], [messages[3]], [messages[4]], [messages[5]]],
+      'agent_compression'
+    );
     expect(prefixToCompact.length).toBeGreaterThan(0);
     expect(retainedTail.length).toBeGreaterThan(0);
     expect(retainedTail[0].role).toBe(ChatCompletionRequestMessageRoleEnum.User);

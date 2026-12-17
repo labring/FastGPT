@@ -96,7 +96,9 @@ const splitIndexTextByTokenLimit = async ({
   const trimmedText = text.trim();
   if (!trimmedText) return [];
 
-  const prefixTokens = indexPrefix ? await countPromptTokens(`${indexPrefix}\n`) : 0;
+  const prefixTokens = indexPrefix
+    ? await countPromptTokens(`${indexPrefix}\n`, { source: 'dataset_index' })
+    : 0;
   const maxContentTokens = maxToken - prefixTokens;
 
   if (maxContentTokens <= 0) {
@@ -145,7 +147,7 @@ const buildEmbeddingSafeIndexTexts = async ({
   if (!trimmedText) return [];
 
   const formattedText = formatIndexTextWithPrefix(text, indexPrefix);
-  if ((await countPromptTokens(formattedText)) <= maxToken) {
+  if ((await countPromptTokens(formattedText, { source: 'dataset_index' })) <= maxToken) {
     return [formattedText];
   }
 
@@ -708,7 +710,7 @@ export class DatasetDataIndexOperation {
       return Promise.reject('System indexes cannot be saved separately');
     }
 
-    const textTokens = await countPromptTokens(trimText);
+    const textTokens = await countPromptTokens(trimText, { source: 'dataset_index' });
     if (textTokens > this.maxToken) {
       return Promise.reject('Dataset data index text is too long');
     }

@@ -25,7 +25,10 @@ export const filterSearchResultsByMaxChars = async (
 ) => {
   const results: SearchDataResponseItemType[] = [];
   let totalTokens = 0;
-  const itemTokens = await countPromptTokensBatch(list.map((item) => item.q + item.a));
+  const itemTokens = await countPromptTokensBatch(
+    list.map((item) => item.q + item.a),
+    'dataset_recall'
+  );
 
   for (let i = 0; i < list.length; i++) {
     const item = list[i];
