@@ -1,4 +1,8 @@
 import { DatasetDataIndexStageEnum } from '@fastgpt/global/core/dataset/data/constants';
+import {
+  ApiRequestInputParseError,
+  getZodParseErrorInputSource
+} from '@fastgpt/service/common/zod/requestParseError';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const {
@@ -189,8 +193,10 @@ describe('POST /api/core/dataset/data/insertImages', () => {
     mockAppendDatasetIndexTraining.mockResolvedValue({ insertLen: 1 });
   });
 
+  const invokeHandler = async (): Promise<unknown> => Reflect.apply(handler, undefined, [{}]);
+
   it('should upload images with index mode when only native image embedding is available', async () => {
-    const result = await handler({} as any);
+    const result = await invokeHandler();
 
     expect(result).toBeUndefined();
     expect(mockAppendDatasetIndexTraining).toHaveBeenCalledWith({
@@ -234,7 +240,7 @@ describe('POST /api/core/dataset/data/insertImages', () => {
       supportImageIndex: false
     });
 
-    await expect(handler({} as any)).rejects.toBeTruthy();
+    await expect(invokeHandler()).rejects.toBeTruthy();
 
     expect(mockUploadImage2S3Bucket).not.toHaveBeenCalled();
     expect(mockAppendDatasetIndexTraining).not.toHaveBeenCalled();
@@ -252,7 +258,7 @@ describe('POST /api/core/dataset/data/insertImages', () => {
       supportImageIndex: true
     });
 
-    await expect(handler({} as any)).resolves.toBeUndefined();
+    await expect(invokeHandler()).resolves.toBeUndefined();
     expect(mockAppendDatasetIndexTraining).toHaveBeenCalledWith(
       expect.objectContaining({
         indexStatus: DatasetDataIndexStageEnum.imageParse,
@@ -269,7 +275,7 @@ describe('POST /api/core/dataset/data/insertImages', () => {
   it('rejects empty image files', async () => {
     mockReadFile.mockResolvedValueOnce(Buffer.alloc(0));
 
-    await expect(handler({} as any)).rejects.toThrow('EmptyUploadFile');
+    await expect(invokeHandler()).rejects.toThrow('EmptyUploadFile');
     expect(mockUploadImage2S3Bucket).not.toHaveBeenCalled();
     expect(mockClearDiskTempFiles).toHaveBeenCalledWith(['/tmp/cat.png']);
   });
@@ -277,7 +283,27 @@ describe('POST /api/core/dataset/data/insertImages', () => {
   it('rejects non-image content even when the filename is png', async () => {
     mockReadFile.mockResolvedValueOnce(Buffer.from('not an image'));
 
-    await expect(handler({} as any)).rejects.toThrow('UploadFileTypeMismatch');
+    await expect(invokeHandler()).rejects.toThrow('UploadFileTypeMismatch');
     expect(mockUploadImage2S3Bucket).not.toHaveBeenCalled();
+  });
+
+  it('rejects missing collectionId with ApiRequestInputParseError before auth and cleans up temp files', async () => {
+    mockResolveMultipleFormData.mockResolvedValueOnce({
+      data: {},
+      fileMetadata: [
+        {
+          path: '/tmp/cat.png',
+          filename: 'cat.png',
+          mimetype: 'image/png'
+        }
+      ]
+    });
+
+    const caught: unknown = await invokeHandler().catch((err) => err);
+
+    expect(caught).toBeInstanceOf(ApiRequestInputParseError);
+    expect(getZodParseErrorInputSource(caught)).toEqual({ inputSource: 'body' });
+    expect(mockAuthDatasetCollection).not.toHaveBeenCalled();
+    expect(mockClearDiskTempFiles).toHaveBeenCalledWith(['/tmp/cat.png']);
   });
 });

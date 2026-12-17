@@ -20,7 +20,10 @@ import { checkDatasetIndexLimit } from '@fastgpt/service/support/permission/team
 import { parseDatasetImportFile } from '@fastgpt/service/core/dataset/importFile';
 import { addAuditLog } from '@fastgpt/service/support/user/audit/util';
 import { buildCollectionCreateAuditLog } from '@fastgpt/service/core/dataset/audit/collection';
-import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
+import {
+  getZodParseErrorInputSource,
+  parseApiInput
+} from '@fastgpt/service/common/zod/requestParseError';
 const logger = getLogger(LogCategories.MODULE.DATASET.COLLECTION);
 
 async function handler(req: ApiRequestProps): Promise<CreateCollectionWithResultResponseType> {
@@ -121,7 +124,9 @@ async function handler(req: ApiRequestProps): Promise<CreateCollectionWithResult
 
     return collectionResult;
   } catch (error) {
-    logger.error(`Template dataset collection create error: ${error}`);
+    if (!getZodParseErrorInputSource(error)) {
+      logger.error(`Template dataset collection create error: ${error}`);
+    }
     return Promise.reject(error);
   } finally {
     multer.clearDiskTempFiles(filepaths);

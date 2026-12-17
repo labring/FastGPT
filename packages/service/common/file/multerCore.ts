@@ -1,4 +1,5 @@
 import { getNanoid } from '@fastgpt/global/common/string/tools';
+import { toPlainRecord } from '@fastgpt/global/common/system/utils';
 import { S3ErrEnum } from '@fastgpt/global/common/error/code/s3';
 import m from 'multer';
 import type { NodeHttpRequest } from '../../types/http';
@@ -34,6 +35,29 @@ const buildFileFilter = (allowedExtensions: string[]) => {
     }
   };
   return fileFilter;
+};
+
+const parseMultipartFormData = (body: unknown): Record<string, unknown> => {
+  const bodyFields = toPlainRecord(body);
+  const plainFields = Object.fromEntries(
+    Object.entries(bodyFields).filter(([key]) => key !== 'data')
+  );
+  const parsedData = (() => {
+    const rawData = bodyFields.data;
+    if (typeof rawData !== 'string') return {};
+    try {
+      const parsed: unknown = JSON.parse(rawData);
+      return toPlainRecord(parsed);
+    } catch {
+      return {};
+    }
+  })();
+
+  // 支持 data JSON 包装和普通 multipart 字段；data 中的值优先级更高，保持旧兼容语义。
+  return {
+    ...plainFields,
+    ...parsedData
+  };
 };
 
 type MulterRequestHandler = (req: unknown, res: unknown, next: (error?: unknown) => void) => void;
@@ -140,28 +164,7 @@ export const createMulter = ({ getMaxFileAmount }: CreateMulterOptions = {}) => 
           return reject(new Error('File not found'));
         }
 
-        const bodyFields =
-          request.body && typeof request.body === 'object'
-            ? (request.body as Record<string, unknown>)
-            : {};
-        const plainFields = Object.fromEntries(
-          Object.entries(bodyFields).filter(([key]) => key !== 'data')
-        );
-        const parsedData = (() => {
-          const rawData = bodyFields.data;
-          if (typeof rawData !== 'string') return {};
-          try {
-            const parsed = JSON.parse(rawData);
-            return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
-          } catch {
-            return {};
-          }
-        })();
-        // 支持 data JSON 包装和普通 multipart 字段；data 中的值优先级更高，保持旧兼容语义。
-        const data = {
-          ...plainFields,
-          ...parsedData
-        } as T;
+        const data = parseMultipartFormData(request.body) as T;
 
         resolve({
           data,
@@ -173,7 +176,7 @@ export const createMulter = ({ getMaxFileAmount }: CreateMulterOptions = {}) => 
     });
   },
 
-  resolveMultipleFormData<T extends Record<string, any>>({
+  resolveMultipleFormData({
     request,
     maxFileSize,
     allowedExtensions
@@ -183,7 +186,7 @@ export const createMulter = ({ getMaxFileAmount }: CreateMulterOptions = {}) => 
     allowedExtensions?: string[];
   }) {
     return new Promise<{
-      data: T;
+      data: Record<string, unknown>;
       fileMetadata: Array<Express.Multer.File>;
     }>((resolve, reject) => {
       const handler = this.multipleStore(maxFileSize, { allowedExtensions });
@@ -199,15 +202,7 @@ export const createMulter = ({ getMaxFileAmount }: CreateMulterOptions = {}) => 
           return reject(new Error('File not found'));
         }
 
-        const data = (() => {
-          const rawData = request.body?.data;
-          if (typeof rawData !== 'string') return {};
-          try {
-            return JSON.parse(rawData);
-          } catch {
-            return {};
-          }
-        })();
+        const data = parseMultipartFormData(request.body);
 
         resolve({
           data,

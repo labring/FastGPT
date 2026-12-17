@@ -1,5 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { getZodParseErrorInputSource } from '@fastgpt/service/common/zod/requestParseError';
+import {
+  ApiRequestInputParseError,
+  getZodParseErrorInputSource
+} from '@fastgpt/service/common/zod/requestParseError';
 
 const {
   mockResolveFormData,
@@ -12,6 +15,7 @@ const {
   mockParseDatasetImportFile,
   mockCreateCollectionAndInsertData,
   mockGetDatasetModelAuthContext,
+  mockLoggerError,
   modelAuthContext
 } = vi.hoisted(() => ({
   mockResolveFormData: vi.fn(),
@@ -24,6 +28,7 @@ const {
   mockParseDatasetImportFile: vi.fn(),
   mockCreateCollectionAndInsertData: vi.fn(),
   mockGetDatasetModelAuthContext: vi.fn(),
+  mockLoggerError: vi.fn(),
   modelAuthContext: { modelHandle: {}, authorizedIds: new Set<string>() }
 }));
 
@@ -78,7 +83,7 @@ vi.mock('@fastgpt/service/common/logger', () => ({
   },
   getLogger: () => ({
     warn: vi.fn(),
-    error: vi.fn()
+    error: mockLoggerError
   })
 }));
 
@@ -245,6 +250,7 @@ describe('dataset multipart file source lifecycle', () => {
 
     await expect(invokeHandler(templateHandler)).rejects.toBe(createError);
     expect(mockRemoveObject).not.toHaveBeenCalled();
+    expect(mockLoggerError).toHaveBeenCalledTimes(1);
   });
 
   it('keeps a successfully promoted local-file upload', async () => {
@@ -280,7 +286,11 @@ describe('dataset multipart file source lifecycle', () => {
     });
 
     const error = await invokeHandler(handler).catch((err) => err);
+    expect(error).toBeInstanceOf(ApiRequestInputParseError);
     expect(getZodParseErrorInputSource(error)).toEqual({ inputSource: 'body' });
+    expect(mockAuthDatasetCollectionCreate).not.toHaveBeenCalled();
+    expect(mockUpload).not.toHaveBeenCalled();
     expect(mockClearDiskTempFiles).toHaveBeenCalledWith(['/tmp/source.csv']);
+    expect(mockLoggerError).not.toHaveBeenCalled();
   });
 });
