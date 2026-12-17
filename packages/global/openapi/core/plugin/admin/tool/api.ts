@@ -96,8 +96,8 @@ export type ResetToolRuntimeConfigBodyType = z.infer<typeof ResetToolRuntimeConf
 export const UpdateToolOrderBodySchema = z.object({
   plugins: z.array(
     z.object({
-      pluginId: z.string(),
-      pluginOrder: z.number()
+      pluginId: z.string().min(1),
+      pluginOrder: z.number().finite()
     })
   )
 });

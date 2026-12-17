@@ -18,6 +18,11 @@ export const UpdatePluginToolTagBodySchema = z.object({
 export type UpdatePluginToolTagBody = z.infer<typeof UpdatePluginToolTagBodySchema>;
 
 export const UpdatePluginToolTagOrderBodySchema = z.object({
-  tags: z.array(PluginToolTagSchema)
+  tags: z.array(
+    PluginToolTagSchema.extend({
+      tagId: z.string().min(1),
+      tagOrder: z.number().finite()
+    })
+  )
 });
 export type UpdatePluginToolTagOrderBody = z.infer<typeof UpdatePluginToolTagOrderBodySchema>;

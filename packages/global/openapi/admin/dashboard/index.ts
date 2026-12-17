@@ -1,6 +1,7 @@
 import z from 'zod';
 import type { OpenAPIPath } from '../../type';
 import {
+  DashboardStartTimeSchema,
   GetDataChartsQuerySchema,
   GetChatFormDataResponseSchema,
   GetCostFormDataResponseSchema,
@@ -72,9 +73,7 @@ export const DashboardPath: OpenAPIPath = {
       tags: [DevApiTagsMap.adminDashboard],
       requestParams: {
         query: z.object({
-          startTime: z.string().meta({
-            description: '查询起始时间（ISO 8601 格式）'
-          })
+          startTime: DashboardStartTimeSchema
         })
       },
       responses: {
@@ -96,9 +95,7 @@ export const DashboardPath: OpenAPIPath = {
       tags: [DevApiTagsMap.adminDashboard],
       requestParams: {
         query: z.object({
-          startTime: z.string().meta({
-            description: '查询起始时间（ISO 8601 格式）'
-          })
+          startTime: DashboardStartTimeSchema
         })
       },
       responses: {
@@ -144,9 +141,7 @@ export const DashboardPath: OpenAPIPath = {
       tags: [DevApiTagsMap.adminDashboard],
       requestParams: {
         query: z.object({
-          startTime: z.string().meta({
-            description: '查询起始时间（ISO 8601 格式）'
-          })
+          startTime: DashboardStartTimeSchema
         })
       },
       responses: {
@@ -168,9 +163,7 @@ export const DashboardPath: OpenAPIPath = {
       tags: [DevApiTagsMap.adminDashboard],
       requestParams: {
         query: z.object({
-          startTime: z.string().meta({
-            description: '查询起始时间（ISO 8601 格式）'
-          })
+          startTime: DashboardStartTimeSchema
         })
       },
       responses: {

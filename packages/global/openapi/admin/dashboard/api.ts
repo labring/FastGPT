@@ -3,8 +3,19 @@ import { strictEnum } from '../../../common/zod/enum';
 import { UsageSourceWriteSchema } from '../../../support/wallet/usage/type';
 
 // Common query schema
+/** 管理端趋势看板查询起始时间（非空可解析 ISO 8601 日期字符串）。 */
+export const DashboardStartTimeSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .refine((val) => !Number.isNaN(Date.parse(val)), { message: 'Invalid startTime' })
+  .meta({
+    description: '查询起始时间（ISO 8601 格式）',
+    example: '2026-08-01T00:00:00+08:00'
+  });
+
 export const GetDataChartsQuerySchema = z.object({
-  startTime: z.string().meta({ description: '查询起始时间（ISO 8601 格式）' }),
+  startTime: DashboardStartTimeSchema,
   granularity: strictEnum(['day', 'month', 'quarter'], {
     reason:
       '管理端趋势看板统计聚合粒度查询入参强校验，与下游仓储聚合口径一致，拒绝非法周期并由 parseApiInput 返回 400'
