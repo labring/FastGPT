@@ -50,6 +50,7 @@ import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { createChunkImageKey } from '@fastgpt/service/core/dataset/data/inlineImages/utils';
 import * as datasetRead from '@fastgpt/service/core/dataset/read';
 import { cleanupOrphanDatasetParseChunks } from '@fastgpt/service/core/dataset/training/mongo/progress';
+import { assertDatasetCollectionWritableDuringSync } from '@fastgpt/service/core/dataset/training/orchestration';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
 import { enqueueDatasetTrainingBatch } from '@fastgpt/service/core/dataset/training/runtime';
 import { serviceEnv } from '@fastgpt/service/env';
@@ -60,7 +61,7 @@ import * as fastgptProApi from '@fastgpt/service/thirdProvider/fastgptPro/api';
 import { countPromptTokensInWorker } from '@fastgpt/service/worker/countGptMessagesTokens/count';
 import { getRootUser } from '@test/datas/users';
 import { createMockVectorsResponse, mockGetVectors } from '@test/mocks/core/ai/embedding';
-import { mockVectorDelete } from '@test/mocks/common/vector';
+import { mockGetVectorCount, mockVectorDelete } from '@test/mocks/common/vector';
 import { getModelTestDefaults } from '@test/modelCache';
 import {
   countDatasetDataDocs,
@@ -660,7 +661,8 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
         id: created.collectionId,
         teamId: String(root.teamId)
       });
-      expect(initialCol?.hashRawText).toBe(hashStr(crawledText));
+      // hashRawText 仅在 Worker 暂存提交后落盘，避免异步容量/模型失败后被误判为已同步
+      expect(initialCol?.hashRawText).toBeUndefined();
       const rawTextS3Key = initialCol?.training?.parse?.rawTextS3Key;
       expect(rawTextS3Key).toMatch(new RegExp(`^dataset/${datasetId}/`));
       expect(initialCol?.training?.parse).toEqual({
@@ -687,8 +689,13 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
         { timeout: 20_000 }
       );
 
-      // 全程不重新抓取远端 URL，分块全部转正至正式表且暂存清空
+      // 全程不重新抓取远端 URL，分块全部转正至正式表、暂存清空且 hashRawText 正式落盘
       expect(readSpy).not.toHaveBeenCalled();
+      const landedCol = await colRepo.findById({
+        id: created.collectionId,
+        teamId: String(root.teamId)
+      });
+      expect(landedCol?.hashRawText).toBe(hashStr(crawledText));
       expect(await countDatasetDataDocs({ collectionId: created.collectionId })).toBeGreaterThan(0);
       expect(
         await stagingRepo.deleteBatchByScope({
@@ -2166,6 +2173,393 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
       await redis.close();
     }
   }, 35_000);
+
+  it('blocks pushData/insertData/insertImages across the entire clearBeforePromote window (queued, failed-awaiting-retry) and unlocks on cancel while allowing writes on normal new parses', async () => {
+    const redis = await openTrainingQueue(redisUrl);
+    const colRepo = injectRepo(DatasetCollectionRepoToken);
+
+    try {
+      const { root, dataset, datasetId } = await createStagingTestContext({
+        trainingType: DatasetCollectionDataProcessModeEnum.chunk
+      });
+
+      // 1) 普通新建异步解析（无 clearBeforePromote）：排队期间仍允许并发 pushData / insertData
+      const normalNew = await createCollectionAndInsertData({
+        dataset: DatasetSchema.parse(dataset),
+        rawText: 'Fresh page pending normal parse',
+        asyncStaging: true,
+        createCollectionParams: {
+          datasetId,
+          teamId: String(root.teamId),
+          tmbId: String(root.tmbId),
+          type: DatasetCollectionTypeEnum.link,
+          name: 'normal-new-parse-doc',
+          rawLink: 'https://site.example.com/normal-new'
+        }
+      });
+      const pushOnNormal = await Call(pushHandler, {
+        auth: root,
+        body: {
+          collectionId: normalNew.collectionId,
+          trainingType: DatasetCollectionDataProcessModeEnum.chunk,
+          data: [{ q: 'Concurrent append on normal new parse' }]
+        }
+      });
+      expect(pushOnNormal.code).toBe(200);
+      const insertOnNormal = await Call(insertDataHandler, {
+        auth: root,
+        body: {
+          collectionId: normalNew.collectionId,
+          q: 'Direct insert on normal new parse'
+        }
+      });
+      expect(insertOnNormal.code).toBe(200);
+      expect(await countDatasetDataDocs({ collectionId: normalNew.collectionId })).toBe(2);
+      // 收尾普通新建解析，避免其后续在团队配额失败时触发全队暂停干扰下方同步失败验证
+      await cancelDocumentTrainingTask({
+        scope: { teamId: String(root.teamId), datasetId, collectionId: normalNew.collectionId },
+        taskId: normalNew.collectionId
+      });
+
+      // 2) 原地同步返回 success 后、Worker 尚未领取（无 parseRunId）：必须立即以 409 拒绝写入，防止新分块被随后清旧吞掉
+      const syncTarget = await createCollectionAndInsertData({
+        dataset: DatasetSchema.parse(dataset),
+        rawText: 'Sync target initial V1 chunk',
+        createCollectionParams: {
+          datasetId,
+          teamId: String(root.teamId),
+          tmbId: String(root.tmbId),
+          type: DatasetCollectionTypeEnum.link,
+          name: 'sync-window-doc',
+          rawLink: 'https://site.example.com/sync-window',
+          trainingType: DatasetCollectionDataProcessModeEnum.chunk
+        }
+      });
+      expect(await countDatasetDataDocs({ collectionId: syncTarget.collectionId })).toBe(1);
+      const v1Col = await colRepo.findById({
+        id: syncTarget.collectionId,
+        teamId: String(root.teamId)
+      });
+      expect(
+        await syncCollection(
+          { ...v1Col!, dataset: DatasetSchema.parse(dataset) },
+          {
+            prefetchedSource: {
+              rawText: 'Sync target V2 replacement body',
+              title: 'sync-window-v2'
+            }
+          }
+        )
+      ).toBe(DatasetCollectionSyncResultEnum.success);
+
+      const assertAllChunkWritesBlockedWith409 = async () => {
+        mockGetVectors.mockClear();
+        const pushRes = await Call(pushHandler, {
+          auth: root,
+          body: {
+            collectionId: syncTarget.collectionId,
+            trainingType: DatasetCollectionDataProcessModeEnum.chunk,
+            data: [{ q: 'Should be rejected during pending sync' }]
+          }
+        });
+        expect(isApiHttpError(pushRes.error)).toBe(true);
+        expect(pushRes.error).toMatchObject({ statusCode: 409 });
+
+        const insertRes = await Call(insertDataHandler, {
+          auth: root,
+          body: {
+            collectionId: syncTarget.collectionId,
+            q: 'Should also be rejected during pending sync'
+          }
+        });
+        expect(isApiHttpError(insertRes.error)).toBe(true);
+        expect(insertRes.error).toMatchObject({ statusCode: 409 });
+        expect(mockGetVectors).not.toHaveBeenCalledWith(
+          expect.objectContaining({
+            inputs: expect.arrayContaining([
+              expect.objectContaining({
+                input: expect.stringContaining('Should also be rejected during pending sync')
+              })
+            ])
+          })
+        );
+
+        await expect(
+          assertDatasetCollectionWritableDuringSync({
+            teamId: String(root.teamId),
+            datasetId,
+            collectionId: syncTarget.collectionId
+          })
+        ).rejects.toMatchObject({ statusCode: 409 });
+      };
+
+      // 排队期（clearBeforePromote=true，尚无 parseRunId）：全部写入口返回 409
+      await assertAllChunkWritesBlockedWith409();
+      expect(await countDatasetDataDocs({ collectionId: syncTarget.collectionId })).toBe(1);
+
+      // 3) Worker 容量校验失败进入 parse.status='error'（仍保留 clearBeforePromote）：写入口仍返回 409，重试后完成替换
+      const limitFailSpy = vi
+        .spyOn(teamLimit, 'checkDatasetIndexLimit')
+        .mockRejectedValue(TeamErrEnum.datasetSizeNotEnough);
+      const worker = await initDatasetTrainingWorker();
+      try {
+        await vi.waitFor(
+          async () => {
+            const col = await colRepo.findById({
+              id: syncTarget.collectionId,
+              teamId: String(root.teamId)
+            });
+            expect(col?.training?.parse?.status).toBe('error');
+          },
+          { timeout: 15_000 }
+        );
+        await assertAllChunkWritesBlockedWith409();
+
+        // 恢复额度并重试：正常完成暂存 -> 清旧 -> 转正，随后自动解锁写入
+        limitFailSpy.mockRestore();
+        await retryDocumentTrainingWork({
+          scope: {
+            teamId: String(root.teamId),
+            datasetId,
+            collectionId: syncTarget.collectionId
+          },
+          taskId: syncTarget.collectionId
+        });
+        await vi.waitFor(
+          async () => {
+            const col = await colRepo.findById({
+              id: syncTarget.collectionId,
+              teamId: String(root.teamId)
+            });
+            expect(col?.training?.parse).toBeUndefined();
+          },
+          { timeout: 20_000 }
+        );
+      } finally {
+        limitFailSpy.mockRestore();
+        await worker.close();
+      }
+      const afterRetryDocs = await findDatasetDataDocs({ collectionId: syncTarget.collectionId });
+      expect(afterRetryDocs).toHaveLength(1);
+      expect(afterRetryDocs[0].q).toContain('Sync target V2 replacement body');
+
+      // 4) 再次同步挂起后主动取消：立刻解锁 pushData 与 insertData，且不丢失原有分块
+      const v2Col = await colRepo.findById({
+        id: syncTarget.collectionId,
+        teamId: String(root.teamId)
+      });
+      expect(
+        await syncCollection(
+          { ...v2Col!, dataset: DatasetSchema.parse(dataset) },
+          {
+            prefetchedSource: { rawText: 'Sync target V3 to be cancelled', title: 'sync-window-v3' }
+          }
+        )
+      ).toBe(DatasetCollectionSyncResultEnum.success);
+      await assertAllChunkWritesBlockedWith409();
+
+      expect(
+        await cancelDocumentTrainingTask({
+          scope: {
+            teamId: String(root.teamId),
+            datasetId,
+            collectionId: syncTarget.collectionId
+          },
+          taskId: syncTarget.collectionId
+        })
+      ).toBe(true);
+
+      const pushAfterCancel = await Call(pushHandler, {
+        auth: root,
+        body: {
+          collectionId: syncTarget.collectionId,
+          trainingType: DatasetCollectionDataProcessModeEnum.chunk,
+          data: [{ q: 'Unlocked append after sync cancel' }]
+        }
+      });
+      expect(pushAfterCancel.code).toBe(200);
+      const insertAfterCancel = await Call(insertDataHandler, {
+        auth: root,
+        body: {
+          collectionId: syncTarget.collectionId,
+          q: 'Unlocked direct insert after sync cancel'
+        }
+      });
+      expect(insertAfterCancel.code).toBe(200);
+      expect(await countDatasetDataDocs({ collectionId: syncTarget.collectionId })).toBe(3);
+    } finally {
+      await redis.close();
+    }
+  }, 45_000);
+
+  it('preserves existing website page chunks when async quota fails and recovers both updated and failed-new pages on subsequent re-crawl without re-fetching', async () => {
+    const redis = await openTrainingQueue(redisUrl);
+    const colRepo = injectRepo(DatasetCollectionRepoToken);
+    const readSpy = vi.spyOn(datasetRead, 'readDatasetSourceRawText');
+
+    try {
+      const { root, dataset, datasetId } = await createStagingTestContext({
+        trainingType: DatasetCollectionDataProcessModeEnum.chunk
+      });
+
+      // 初始站点已有 1 页（1 条旧分块），后续爬取变更成需要 ~17 条分块的新正文；同时新发现 1 页新 URL
+      const v1Body = 'Existing website page V1 single chunk';
+      const v2Body = Array.from(
+        { length: 17 },
+        (_, i) => `Website updated section ${i}: ${'long paragraph content '.repeat(30)}`
+      ).join('\n\n');
+
+      const existingPage = await createCollectionAndInsertData({
+        dataset: DatasetSchema.parse(dataset),
+        rawText: v1Body,
+        createCollectionParams: {
+          datasetId,
+          teamId: String(root.teamId),
+          tmbId: String(root.tmbId),
+          type: DatasetCollectionTypeEnum.link,
+          name: 'Website Page 1 V1',
+          rawLink: 'https://crawl.example.com/page-1',
+          trainingType: DatasetCollectionDataProcessModeEnum.chunk,
+          chunkSize: 512
+        }
+      });
+      expect(await countDatasetDataDocs({ collectionId: existingPage.collectionId })).toBe(1);
+
+      // 模拟额度允许 +1（放行 asyncStaging 1 条入口预检），但拒绝 >= 4 条（Worker 预估 ~12 条必然失败）
+      mockGetVectorCount.mockResolvedValue(1);
+      let quotaCap = 4;
+      const limitSpy = vi
+        .spyOn(teamLimit, 'checkDatasetIndexLimit')
+        .mockImplementation(async ({ insertLen = 0 }) => {
+          if (insertLen >= quotaCap) {
+            return Promise.reject(TeamErrEnum.datasetSizeNotEnough);
+          }
+          return { totalPoints: 1000, usedPoints: 0 };
+        });
+
+      const worker = await initDatasetTrainingWorker();
+      try {
+        // 第 1 轮爬取：已有 URL 复用原地 syncCollection(prefetchedSource)，新 URL 走 asyncStaging（不提前写 hashRawText）
+        const existingDoc = await colRepo.findById({
+          id: existingPage.collectionId,
+          teamId: String(root.teamId)
+        });
+        expect(
+          await syncCollection(
+            { ...existingDoc!, dataset: DatasetSchema.parse(dataset) },
+            { prefetchedSource: { rawText: v2Body, title: 'Website Page 1 V2' } }
+          )
+        ).toBe(DatasetCollectionSyncResultEnum.success);
+
+        const newPage = await createCollectionAndInsertData({
+          dataset: DatasetSchema.parse(dataset),
+          rawText: v2Body,
+          asyncStaging: true,
+          createCollectionParams: {
+            datasetId,
+            teamId: String(root.teamId),
+            tmbId: String(root.tmbId),
+            type: DatasetCollectionTypeEnum.link,
+            name: 'Website New Page',
+            rawLink: 'https://crawl.example.com/page-new',
+            trainingType: DatasetCollectionDataProcessModeEnum.chunk,
+            chunkSize: 512
+          }
+        });
+
+        // Worker 均命中容量超限进入 parse error：旧页 1 条分块与旧 hashRawText 完好保留，新页 hashRawText 保持 undefined
+        await vi.waitFor(
+          async () => {
+            const p1 = await colRepo.findById({
+              id: existingPage.collectionId,
+              teamId: String(root.teamId)
+            });
+            const p2 = await colRepo.findById({
+              id: newPage.collectionId,
+              teamId: String(root.teamId)
+            });
+            expect(p1?.training?.parse?.status).toBe('error');
+            expect(p2?.training?.parse?.status).toBe('error');
+          },
+          { timeout: 20_000 }
+        );
+
+        const p1AfterFail = await colRepo.findById({
+          id: existingPage.collectionId,
+          teamId: String(root.teamId)
+        });
+        const p2AfterFail = await colRepo.findById({
+          id: newPage.collectionId,
+          teamId: String(root.teamId)
+        });
+        expect(p1AfterFail?.hashRawText).toBe(hashStr(v1Body));
+        expect(await countDatasetDataDocs({ collectionId: existingPage.collectionId })).toBe(1);
+        expect(p2AfterFail?.hashRawText).toBeUndefined();
+        expect(await countDatasetDataDocs({ collectionId: newPage.collectionId })).toBe(0);
+
+        // 扩容后第 2 轮爬取相同正文：两页的 hashRawText 均与 v2Body 不一致，再次原地同步均成功恢复且无重复集合
+        quotaCap = 1000;
+        expect(
+          await syncCollection(
+            { ...p1AfterFail!, dataset: DatasetSchema.parse(dataset) },
+            { prefetchedSource: { rawText: v2Body, title: 'Website Page 1 V2' } }
+          )
+        ).toBe(DatasetCollectionSyncResultEnum.success);
+        expect(
+          await syncCollection(
+            { ...p2AfterFail!, dataset: DatasetSchema.parse(dataset) },
+            { prefetchedSource: { rawText: v2Body, title: 'Website New Page' } }
+          )
+        ).toBe(DatasetCollectionSyncResultEnum.success);
+
+        await vi.waitFor(
+          async () => {
+            const p1 = await colRepo.findById({
+              id: existingPage.collectionId,
+              teamId: String(root.teamId)
+            });
+            const p2 = await colRepo.findById({
+              id: newPage.collectionId,
+              teamId: String(root.teamId)
+            });
+            expect(p1?.training?.parse).toBeUndefined();
+            expect(p2?.training?.parse).toBeUndefined();
+          },
+          { timeout: 25_000 }
+        );
+
+        const p1Recovered = await colRepo.findById({
+          id: existingPage.collectionId,
+          teamId: String(root.teamId)
+        });
+        const p2Recovered = await colRepo.findById({
+          id: newPage.collectionId,
+          teamId: String(root.teamId)
+        });
+        expect(p1Recovered?.hashRawText).toBe(hashStr(v2Body));
+        expect(p1Recovered?.name).toBe('Website Page 1 V2');
+        expect(
+          await countDatasetDataDocs({ collectionId: existingPage.collectionId })
+        ).toBeGreaterThan(5);
+        expect(p2Recovered?.hashRawText).toBe(hashStr(v2Body));
+        expect(await countDatasetDataDocs({ collectionId: newPage.collectionId })).toBeGreaterThan(
+          5
+        );
+        expect(readSpy).not.toHaveBeenCalled();
+        const allCols = await colRepo.listByDataset({
+          teamId: String(root.teamId),
+          datasetId
+        });
+        expect(allCols).toHaveLength(2);
+      } finally {
+        mockGetVectorCount.mockResolvedValue(50);
+        limitSpy.mockRestore();
+        await worker.close();
+      }
+    } finally {
+      await redis.close();
+    }
+  }, 45_000);
 
   it('rolls back formal inserts and staging deletes when advanceTrainingParsePromotion or completeTrainingParse returns false', async () => {
     const redis = await openTrainingQueue(redisUrl);

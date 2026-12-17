@@ -19,6 +19,7 @@ import {
   isDatasetTrainingPausedStatus
 } from '@fastgpt/global/core/dataset/training/utils';
 import type {
+  DatasetCollectionParsePayload,
   DatasetSchemaType,
   DatasetTrainingAppendResultType
 } from '@fastgpt/global/core/dataset/type';
@@ -221,8 +222,8 @@ type DocumentTrainingAdmission = {
 };
 
 /**
- * 写入接口前置快速校验：若集合正处于同步原地更新的 `clearing` 阶段（已提交 `parseRunId` 且 `clearBeforePromote === true`），
- * 在图片上传或向量推理前以 HTTP 409 拒绝；并发互斥仍由写入事务内的集合写锁兜底。
+ * 写入接口前置快速校验：只要集合处于同步原地替换的待清空窗口（`clearBeforePromote === true`，含排队、暂存、失败待重试与清旧），
+ * 就在图片上传或向量推理前以 HTTP 409 拒绝，直到同步取消或清旧完成；并发互斥仍由写入事务内的集合写锁兜底。
  */
 export const assertDatasetCollectionWritableDuringSync = async ({
   teamId,
@@ -238,21 +239,17 @@ export const assertDatasetCollectionWritableDuringSync = async ({
     teamId: String(teamId),
     datasetId: String(datasetId)
   });
-  if (row?.training?.parse?.clearBeforePromote && row.training.parse.parseRunId) {
+  if (row?.training?.parse?.clearBeforePromote) {
     throw new ApiHttpError(409, 'Collection is currently syncing, please retry later');
   }
 };
 
-/** 在写入工作项的事务内绑定账单并更新集合版本，和 Worker 关账及同步清旧阶段互斥。 */
+/** 在写入工作项的事务内绑定账单并更新集合版本，和 Worker 关账及同步待清空窗口互斥。 */
 export const ensureDatasetCollectionTraining = async (
   input: DocumentTrainingAdmission & {
     hasWork?: boolean;
     parse?: boolean;
-    parsePayload?: {
-      rawTextS3Key?: string;
-      pendingName?: string;
-      clearBeforePromote?: boolean;
-    };
+    parsePayload?: DatasetCollectionParsePayload;
     forceResume?: boolean;
   },
   tx?: DbSession
@@ -301,11 +298,7 @@ export const ensureDatasetCollectionTraining = async (
   }
   const syncingConflict = () =>
     new ApiHttpError(409, 'Collection is currently syncing, please retry later');
-  if (
-    !parse &&
-    collection.training?.parse?.clearBeforePromote &&
-    collection.training.parse.parseRunId
-  ) {
+  if (!parse && collection.training?.parse?.clearBeforePromote) {
     throw syncingConflict();
   }
   if (parse && collection.training?.parse?.parseRunId) {

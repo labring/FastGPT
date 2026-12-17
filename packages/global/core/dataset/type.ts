@@ -273,6 +273,12 @@ export const DatasetCollectionTrainingSchema = z.object({
   revision: z.int().nonnegative()
 });
 
+/** 集合解析任务激活载荷（临时 S3 原文键、待提交标题、原地替换清旧标记），跨 DAL/Service/Worker 共享单一来源。 */
+export type DatasetCollectionParsePayload = Pick<
+  NonNullable<z.infer<typeof DatasetCollectionTrainingSchema>['parse']>,
+  'rawTextS3Key' | 'pendingName' | 'clearBeforePromote'
+>;
+
 export const DatasetCollectionSchema = ChunkSettingsSchema.omit({
   trainingType: true
 }).extend({

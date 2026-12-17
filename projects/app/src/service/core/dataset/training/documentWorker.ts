@@ -36,6 +36,7 @@ import {
 import { getMaxIndexSize } from '@fastgpt/global/core/dataset/training/utils';
 import { predictDataLimitLength } from '@fastgpt/global/core/dataset/utils';
 import type {
+  DatasetCollectionParsePayload,
   DatasetCollectionSchemaType,
   DatasetEntityType
 } from '@fastgpt/global/core/dataset/type';
@@ -120,8 +121,7 @@ type CommittedParseState = {
   parseRunId: string;
   stagedCount?: number;
   nextPromoteSeq?: number;
-  clearBeforePromote?: boolean;
-};
+} & Pick<DatasetCollectionParsePayload, 'clearBeforePromote'>;
 
 const getWorkScope = (
   collection: Pick<DatasetCollectionSchemaType, '_id' | 'teamId' | 'datasetId'>

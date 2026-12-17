@@ -415,7 +415,16 @@ export const collectionTagsToTagLabel = async ({
     .filter((item): item is CollectionTagLabelType => item !== null);
 };
 
-export const syncCollection = async (collection: CollectionWithDatasetEntityType) => {
+export const syncCollection = async (
+  collection: CollectionWithDatasetEntityType,
+  options?: {
+    /** 调用方（如 Pro 整站爬虫）已抓取的正文与标题；提供时直接复用，不重复请求远端源站。 */
+    prefetchedSource?: {
+      rawText: string;
+      title?: string;
+    };
+  }
+) => {
   const dataset = collection.dataset;
 
   if (!collectionCanSync(collection.type)) {
@@ -423,41 +432,48 @@ export const syncCollection = async (collection: CollectionWithDatasetEntityType
   }
 
   // Get new text
-  const sourceReadType = await (async () => {
-    if (collection.type === DatasetCollectionTypeEnum.link) {
-      if (!collection.rawLink) return Promise.reject('rawLink is missing');
-      return {
-        type: DatasetSourceReadTypeEnum.link,
-        sourceId: collection.rawLink,
-        selector: collection.metadata?.webPageSelector
-      };
-    }
+  const { title, rawText } = options?.prefetchedSource
+    ? {
+        title: options.prefetchedSource.title ?? '',
+        rawText: options.prefetchedSource.rawText
+      }
+    : await (async () => {
+        const sourceReadType = (() => {
+          if (collection.type === DatasetCollectionTypeEnum.link) {
+            if (!collection.rawLink) return Promise.reject('rawLink is missing');
+            return {
+              type: DatasetSourceReadTypeEnum.link,
+              sourceId: collection.rawLink,
+              selector: collection.metadata?.webPageSelector
+            };
+          }
 
-    const sourceId = collection.apiFileId;
+          const sourceId = collection.apiFileId;
 
-    if (!sourceId) return Promise.reject('apiFileId is missing');
+          if (!sourceId) return Promise.reject('apiFileId is missing');
 
-    return {
-      type: DatasetSourceReadTypeEnum.apiFile,
-      sourceId,
-      apiDatasetServer: dataset.apiDatasetServer
-    };
-  })();
+          return {
+            type: DatasetSourceReadTypeEnum.apiFile,
+            sourceId,
+            apiDatasetServer: dataset.apiDatasetServer
+          };
+        })();
 
-  const { title, rawText } = await readDatasetSourceRawText({
-    teamId: collection.teamId,
-    tmbId: collection.tmbId,
-    datasetId: collection.datasetId,
-    ...sourceReadType
-  });
+        return readDatasetSourceRawText({
+          teamId: collection.teamId,
+          tmbId: collection.tmbId,
+          datasetId: collection.datasetId,
+          ...(await sourceReadType)
+        });
+      })();
 
   if (!rawText) {
     return DatasetCollectionSyncResultEnum.failed;
   }
 
-  // Check if the original text is the same: skip if same
+  // Check if the original text is the same: skip if same（含首次异步解析未落盘导致 hashRawText 缺失、或上次同步失败时触发原地恢复）
   const hashRawText = hashStr(rawText);
-  if (collection.hashRawText && hashRawText !== collection.hashRawText) {
+  if (hashRawText !== collection.hashRawText || collection.training?.parse?.status === 'error') {
     // 原地替换：先校验模型并把已抓取正文落临时 S3，再在原集合上单短事务激活 `training.parse`（`clearBeforePromote: true`）。
     // Worker 依次执行「暂存新分块（失败不碰旧数据）→ 分批 500 条清旧向量与旧分块 → 逐页转正新分块」，
     // 既保持原 collectionId/权限/标签稳定，也彻底消除大文档单事务删旧与先写分块后建集合路径。

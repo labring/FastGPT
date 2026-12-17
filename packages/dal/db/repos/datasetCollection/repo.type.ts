@@ -17,6 +17,7 @@ import {
   DatasetCollectionTrainingStatusSchema,
   type CollectionTagFilterItem,
   type CollectionTagValueType,
+  type DatasetCollectionParsePayload,
   type DatasetCollectionTrainingPausedStatus
 } from '@fastgpt/global/core/dataset/type';
 import { nullishToDefault, PersistedDateSchema } from '../../parse';
@@ -1254,15 +1255,15 @@ export type DatasetCollectionRepository = {
   ) => Promise<DatasetCollectionReconcileLockDTO | null>;
   findActiveTrainingParseState: (
     params: { collectionId: string; runId: string } & DbReadOptions
-  ) => Promise<{
-    active: boolean;
-    parseRunId?: string;
-    stagedCount?: number;
-    nextPromoteSeq?: number;
-    rawTextS3Key?: string;
-    pendingName?: string;
-    clearBeforePromote?: boolean;
-  } | null>;
+  ) => Promise<
+    | ({
+        active: boolean;
+        parseRunId?: string;
+        stagedCount?: number;
+        nextPromoteSeq?: number;
+      } & DatasetCollectionParsePayload)
+    | null
+  >;
   claimTrainingRun: (
     params: { collectionId: string; runId: string } & DbWriteOptions
   ) => Promise<DatasetCollectionDTO | null>;
@@ -1385,27 +1386,19 @@ export type DatasetCollectionRepository = {
             kind: 'bump';
             resume?: boolean;
             activateParse?: boolean;
-            parsePayload?: {
-              rawTextS3Key?: string;
-              pendingName?: string;
-              clearBeforePromote?: boolean;
-            };
+            parsePayload?: DatasetCollectionParsePayload;
           }
         | {
             kind: 'initialize';
             usageId: string;
             activateParse?: boolean;
-            parsePayload?: {
-              rawTextS3Key?: string;
-              pendingName?: string;
-              clearBeforePromote?: boolean;
-            };
+            parsePayload?: DatasetCollectionParsePayload;
           };
     } & DbWriteOptions
   ) => Promise<boolean>;
   /**
    * 写分块事务内互斥守卫（供手工单条插入 `createDatasetData` 使用）：
-   * 存在活跃训练轮次时自增 `training.revision` 与 `clearing` 阶段串行化，若集合已进入同步清旧阶段返回 `false`。
+   * 在集合文档上原子获取写锁并拒绝处于同步原地替换待清空窗口（`clearBeforePromote: true`）的集合，返回 `false`。
    */
   lockForChunkWrite: (
     params: { teamId: string; datasetId: string; collectionId: string } & DbWriteOptions

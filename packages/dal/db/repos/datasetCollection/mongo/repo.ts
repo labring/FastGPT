@@ -11,7 +11,10 @@ import {
   DatasetCollectionTypeEnum,
   type TrainingModeEnum
 } from '@fastgpt/global/core/dataset/constants';
-import type { DatasetCollectionTrainingPausedStatus } from '@fastgpt/global/core/dataset/type';
+import type {
+  DatasetCollectionParsePayload,
+  DatasetCollectionTrainingPausedStatus
+} from '@fastgpt/global/core/dataset/type';
 import { DbRecordCorruptedError } from '../../../errors';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import {
@@ -3597,18 +3600,9 @@ export class MongoDatasetCollectionRepository
     collectionId,
     runId,
     tx
-  }: {
-    collectionId: string;
-    runId: string;
-  } & DbReadOptions): Promise<{
-    active: boolean;
-    parseRunId?: string;
-    stagedCount?: number;
-    nextPromoteSeq?: number;
-    rawTextS3Key?: string;
-    pendingName?: string;
-    clearBeforePromote?: boolean;
-  } | null> {
+  }: Parameters<DatasetCollectionRepository['findActiveTrainingParseState']>[0]): ReturnType<
+    DatasetCollectionRepository['findActiveTrainingParseState']
+  > {
     const readOpts = this.readOpts({ tx, forcePrimary: true });
     const colOid = this.tryOid(collectionId);
     if (colOid === null || !runId) {
@@ -4297,32 +4291,7 @@ export class MongoDatasetCollectionRepository
     collectionId,
     mode,
     tx
-  }: {
-    teamId: string;
-    datasetId: string;
-    collectionId: string;
-    mode:
-      | {
-          kind: 'bump';
-          resume?: boolean;
-          activateParse?: boolean;
-          parsePayload?: {
-            rawTextS3Key?: string;
-            pendingName?: string;
-            clearBeforePromote?: boolean;
-          };
-        }
-      | {
-          kind: 'initialize';
-          usageId: string;
-          activateParse?: boolean;
-          parsePayload?: {
-            rawTextS3Key?: string;
-            pendingName?: string;
-            clearBeforePromote?: boolean;
-          };
-        };
-  } & DbWriteOptions): Promise<boolean> {
+  }: Parameters<DatasetCollectionRepository['bumpOrInitializeTraining']>[0]): Promise<boolean> {
     const txOpts = this.txOpts(tx);
     const teamOid = this.tryOid(teamId);
     const datasetOid = this.tryOid(datasetId);
@@ -4332,11 +4301,7 @@ export class MongoDatasetCollectionRepository
     }
 
     const baseFilter = { deleteTime: null, _id: colOid, teamId: teamOid, datasetId: datasetOid };
-    const buildActiveParseState = (parsePayload?: {
-      rawTextS3Key?: string;
-      pendingName?: string;
-      clearBeforePromote?: boolean;
-    }) => ({
+    const buildActiveParseState = (parsePayload?: DatasetCollectionParsePayload) => ({
       status: 'active' as const,
       ...(parsePayload?.rawTextS3Key ? { rawTextS3Key: parsePayload.rawTextS3Key } : {}),
       ...(parsePayload?.pendingName !== undefined ? { pendingName: parsePayload.pendingName } : {}),
@@ -4352,7 +4317,8 @@ export class MongoDatasetCollectionRepository
           : {})
       };
       // 重新激活解析（如 syncCollection）禁止覆盖已提交 parseRunId 的清旧/转正批次，并撤销旧在途执行权；
-      // 普通追加（pushData/insertImages）在集合处于同步 clearing 期间必须被原子拦截，防止新分块被误删。
+      // 普通追加（pushData/insertImages）在集合处于同步原地替换整个待清空窗口（clearBeforePromote=true，含排队、暂存、失败待重试与清旧）
+      // 均须被原子拦截，直到同步取消或清旧完成，防止已确认的新增分块随后被清旧吞掉。
       const unsetPayload: Record<string, string> = {
         ...(resumeUpdate?.$unset ?? {}),
         ...(mode.activateParse ? { 'training.runId': '', 'training.runningItems': '' } : {})
@@ -4361,14 +4327,7 @@ export class MongoDatasetCollectionRepository
         ...baseFilter,
         ...(mode.activateParse
           ? { 'training.parse.parseRunId': { $exists: false } }
-          : {
-              $nor: [
-                {
-                  'training.parse.clearBeforePromote': true,
-                  'training.parse.parseRunId': { $exists: true }
-                }
-              ]
-            })
+          : { 'training.parse.clearBeforePromote': { $ne: true } })
       };
       const res = await this.model.updateOne(
         filter,
@@ -4406,12 +4365,7 @@ export class MongoDatasetCollectionRepository
     datasetId,
     collectionId,
     tx
-  }: {
-    teamId: string;
-    datasetId: string;
-    collectionId: string;
-  } & DbWriteOptions): Promise<boolean> {
-    const readOpts = this.readOpts({ tx, forcePrimary: true });
+  }: Parameters<DatasetCollectionRepository['lockForChunkWrite']>[0]): Promise<boolean> {
     const txOpts = this.txOpts(tx);
     const teamOid = this.tryOid(teamId);
     const datasetOid = this.tryOid(datasetId);
@@ -4420,34 +4374,26 @@ export class MongoDatasetCollectionRepository
       return false;
     }
 
-    const row = await this.model
-      .findOne(
-        { _id: colOid, teamId: teamOid, datasetId: datasetOid },
-        TRAINING_ADMISSION_PROJECTION,
-        readOpts
-      )
-      .lean();
-    if (!row?.training) {
-      return true;
-    }
-    if (row.training.parse?.clearBeforePromote && row.training.parse.parseRunId) {
-      return false;
-    }
-
+    // 无论集合是否已有 training 子文档，都在集合文档上原子获取写锁并拦截整个待清空同步窗口（clearBeforePromote=true）；
+    // 至少推进 1ms updateTime 确保 WiredTiger 持有真实文档写锁，与并发 syncCollection 严格串行。
+    const now = new Date();
+    const bumpedNow = new Date(now.getTime() + 1);
     const res = await this.model.updateOne(
       {
         _id: colOid,
         teamId: teamOid,
         datasetId: datasetOid,
-        training: { $exists: true },
-        $nor: [
-          {
-            'training.parse.clearBeforePromote': true,
-            'training.parse.parseRunId': { $exists: true }
-          }
-        ]
+        'training.parse.clearBeforePromote': { $ne: true }
       },
-      { $inc: { 'training.revision': 1 } },
+      [
+        {
+          $set: {
+            updateTime: {
+              $cond: [{ $eq: ['$updateTime', now] }, bumpedNow, now]
+            }
+          }
+        }
+      ],
       txOpts
     );
     return res.matchedCount > 0;

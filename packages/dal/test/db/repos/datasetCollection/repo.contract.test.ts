@@ -1192,8 +1192,7 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
       })
     ).toBe(false);
 
-    // bumpOrInitializeTraining 支持 parsePayload（rawTextS3Key / pendingName / clearBeforePromote），
-    // failTrainingParse 保留上述字段供重试与回收，finishTrainingParseClearing 守卫推进/完成，lockForChunkWrite 在 clearing 阶段拦截并发写入
+    // 普通无 training 集合与普通新建解析（无 clearBeforePromote）允许并发写分块
     const [syncDoc] = await repo.createMany({
       items: [
         {
@@ -1206,6 +1205,9 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
         }
       ]
     });
+    expect(await repo.lockForChunkWrite({ teamId, datasetId, collectionId: syncDoc._id })).toBe(
+      true
+    );
     expect(
       await repo.bumpOrInitializeTraining({
         teamId,
@@ -1214,6 +1216,32 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
         mode: {
           kind: 'initialize',
           usageId,
+          activateParse: true,
+          parsePayload: { rawTextS3Key: `dataset/${datasetId}/initial-raw.txt` }
+        }
+      })
+    ).toBe(true);
+    expect(await repo.lockForChunkWrite({ teamId, datasetId, collectionId: syncDoc._id })).toBe(
+      true
+    );
+    expect(
+      await repo.bumpOrInitializeTraining({
+        teamId,
+        datasetId,
+        collectionId: syncDoc._id,
+        mode: { kind: 'bump' }
+      })
+    ).toBe(true);
+
+    // bumpOrInitializeTraining 支持 parsePayload（rawTextS3Key / pendingName / clearBeforePromote），
+    // 一旦设置 clearBeforePromote=true，整个待清空窗口（排队/暂存/失败待重试/清旧）都拒绝非解析写分块，直到取消或清旧完成
+    expect(
+      await repo.bumpOrInitializeTraining({
+        teamId,
+        datasetId,
+        collectionId: syncDoc._id,
+        mode: {
+          kind: 'bump',
           activateParse: true,
           parsePayload: {
             rawTextS3Key: `dataset/${datasetId}/sync-raw.txt`,
@@ -1234,6 +1262,35 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
         }
       }
     ]);
+    // 排队/未提交 parseRunId 时已拦截普通追加与 lockForChunkWrite，但允许新同步覆盖未提交解析
+    expect(await repo.lockForChunkWrite({ teamId, datasetId, collectionId: syncDoc._id })).toBe(
+      false
+    );
+    expect(
+      await repo.bumpOrInitializeTraining({
+        teamId,
+        datasetId,
+        collectionId: syncDoc._id,
+        mode: { kind: 'bump' }
+      })
+    ).toBe(false);
+    expect(
+      await repo.bumpOrInitializeTraining({
+        teamId,
+        datasetId,
+        collectionId: syncDoc._id,
+        mode: {
+          kind: 'bump',
+          activateParse: true,
+          parsePayload: {
+            rawTextS3Key: `dataset/${datasetId}/sync-raw.txt`,
+            pendingName: 'Renamed Sync Page',
+            clearBeforePromote: true
+          }
+        }
+      })
+    ).toBe(true);
+
     expect(
       await repo.claimTrainingRun({ collectionId: syncDoc._id, runId: 'run-sync-1' })
     ).not.toBeNull();
@@ -1245,12 +1302,8 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
       pendingName: 'Renamed Sync Page',
       clearBeforePromote: true
     });
-    // 未提交 parseRunId 之前允许并发写分块（不处于 clearing）
-    expect(await repo.lockForChunkWrite({ teamId, datasetId, collectionId: syncDoc._id })).toBe(
-      true
-    );
 
-    // failTrainingParse 必须保留 rawTextS3Key / pendingName / clearBeforePromote 供重试与清理
+    // failTrainingParse 必须保留 rawTextS3Key / pendingName / clearBeforePromote 供重试与清理，且继续拦截并发写分块
     expect(
       await repo.failTrainingParse({
         collectionId: syncDoc._id,
@@ -1266,6 +1319,64 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
       pendingName: 'Renamed Sync Page',
       clearBeforePromote: true
     });
+    expect(await repo.lockForChunkWrite({ teamId, datasetId, collectionId: syncDoc._id })).toBe(
+      false
+    );
+    expect(
+      await repo.bumpOrInitializeTraining({
+        teamId,
+        datasetId,
+        collectionId: syncDoc._id,
+        mode: { kind: 'bump' }
+      })
+    ).toBe(false);
+
+    // 取消未提交的待清空解析后立即解锁写入，随后再次挂载可进入正常重试与清旧
+    expect(
+      await repo.cancelTrainingTask({
+        teamId,
+        datasetId,
+        collectionId: syncDoc._id,
+        cancelParse: true
+      })
+    ).toBe(true);
+    expect(await repo.lockForChunkWrite({ teamId, datasetId, collectionId: syncDoc._id })).toBe(
+      true
+    );
+    expect(
+      await repo.bumpOrInitializeTraining({
+        teamId,
+        datasetId,
+        collectionId: syncDoc._id,
+        mode: { kind: 'bump' }
+      })
+    ).toBe(true);
+    expect(
+      await repo.bumpOrInitializeTraining({
+        teamId,
+        datasetId,
+        collectionId: syncDoc._id,
+        mode: {
+          kind: 'bump',
+          activateParse: true,
+          parsePayload: {
+            rawTextS3Key: `dataset/${datasetId}/sync-raw.txt`,
+            pendingName: 'Renamed Sync Page',
+            clearBeforePromote: true
+          }
+        }
+      })
+    ).toBe(true);
+    expect(
+      await repo.claimTrainingRun({ collectionId: syncDoc._id, runId: 'run-sync-1' })
+    ).not.toBeNull();
+    expect(
+      await repo.failTrainingParse({
+        collectionId: syncDoc._id,
+        runId: 'run-sync-1',
+        errorMsg: 'temp quota error'
+      })
+    ).toBe(true);
 
     // 重试恢复并提交 parseRunId 进入 clearing：unset rawTextS3Key/pendingName，拦截并发追加与推进
     await repo.retryTrainingParse({ teamId, datasetId, collectionId: syncDoc._id });

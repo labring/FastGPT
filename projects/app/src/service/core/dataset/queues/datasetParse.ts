@@ -18,6 +18,7 @@ import {
 import { DatasetDataIndexTypeEnum } from '@fastgpt/global/core/dataset/data/constants';
 import { getLLMMaxChunkSize } from '@fastgpt/global/core/dataset/training/utils';
 import type {
+  DatasetCollectionParsePayload,
   DatasetCollectionSchemaType,
   DatasetEntityType
 } from '@fastgpt/global/core/dataset/type';
@@ -127,11 +128,7 @@ export const prepareDatasetCollectionParse = async ({
   teamId: string;
   tmbId: string;
   usageId: string;
-  parseState?: {
-    rawTextS3Key?: string;
-    pendingName?: string;
-    clearBeforePromote?: boolean;
-  };
+  parseState?: DatasetCollectionParsePayload;
 }) => {
   // 解析阶段只严格校验向量模型；辅助模型仅取分块元数据，不校验启用或可调用状态。
   const modelHandle = await getTeamModelHandle({ teamId });

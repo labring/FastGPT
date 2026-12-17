@@ -17,6 +17,7 @@ import { getLLMMaxChunkSize } from '@fastgpt/global/core/dataset/training/utils'
 import { estimateDatasetChunkPayloadBytes } from '@fastgpt/global/core/dataset/utils';
 import type { PushDataChunkType } from '@fastgpt/global/openapi/core/dataset/data/api';
 import type {
+  DatasetCollectionParsePayload,
   DatasetCollectionSchemaType,
   DatasetCollectionTrainingPausedStatus,
   DatasetDataSchemaType
@@ -44,10 +45,7 @@ export type ActiveDatasetTrainingParseState = {
   parseRunId?: string;
   stagedCount?: number;
   nextPromoteSeq?: number;
-  rawTextS3Key?: string;
-  pendingName?: string;
-  clearBeforePromote?: boolean;
-};
+} & DatasetCollectionParsePayload;
 
 /** 按条数上限与字节预算切分暂存页（单条超大时仍至少切出 1 条避免死循环）。 */
 export function* iterateDatasetParsePages<
