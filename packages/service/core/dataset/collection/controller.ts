@@ -115,7 +115,8 @@ export type BulkInsertCollectionDoc = {
  * 只适用于 folder：folder 无关联账单/队列，可容忍批级部分失败；file 走 createApiFileCollectionsBatch（全事务）。
  * 每批（insertMany + ACL 初始化）在**同一事务**内：ACL 行与 collection 必须同时落库，
  * 否则启用态下会出现「有目录但没有任何权限行」的不可见节点。
- * 批失败时按 _id 回查实际落库情况：事务失败即整批未落库，回查主要作为兜底与观测。
+ * - 未传外部 `tx` 时：本函数按批开启独立事务；若单批失败，仅作为兜底按 `_id` 回查实际落库情况并返回成功/失败清单。
+ * - 传入外部 `tx` 时：失败直接原样抛出交由外层 `runInTransaction` 回滚与重试，绝不吞异常或做事务外回查。
  */
 export const bulkInsertFolderCollections = async ({
   teamId,
@@ -160,6 +161,10 @@ export const bulkInsertFolderCollections = async ({
       }
       successApiFileIds.push(...batch.map((doc) => doc.apiFileId));
     } catch (error) {
+      // 外层事务调用方由外层 runInTransaction 统一处理回滚与重试，不得在此吞掉异常或做事务外回查。
+      if (externalTx) {
+        throw error;
+      }
       try {
         const landedIds = new Set(
           await injectRepo(DatasetCollectionRepoToken).findExistingIds({
