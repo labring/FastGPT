@@ -32,6 +32,7 @@ import { rawText2Chunks, type DatasetImportTable } from '../read';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
+import { DatasetParseChunkRepoToken } from '@fastgpt/dal/db/repos/datasetParseChunk/repo';
 import type {
   DatasetCollectionBasicMetaDTO,
   DatasetCollectionDeleteDetailDTO,
@@ -73,6 +74,7 @@ import {
 } from '../training/orchestration';
 import {
   cleanupDatasetParseChunksByRun,
+  DATASET_PARSE_PRESTAGE_MAX_AGE_MS,
   iterateDatasetParsePages,
   prepareDatasetParseStageBatch,
   scheduleDatasetParseChunksCleanup,
@@ -679,7 +681,7 @@ export const preparePreStagedCollection = async ({
   const stagedCount = stagedItems.length;
 
   const parseRunId = randomUUID();
-  const stagedAt = new Date();
+  const stagedAt = new Date(Date.now());
   let writtenStagingCount = 0;
 
   const cleanupStaging = async () => {
@@ -736,6 +738,28 @@ export const preparePreStagedCollection = async ({
     activeTx: DbSession,
     overrides?: { chunkImagePrefixId?: string }
   ): Promise<void> => {
+    if (stagedCount > 0) {
+      // 预暂存阶段集合尚未入库、无 trainingRunId 保护：提交前须同时满足「未超过 12h 安全窗口（严格早于 24h 孤儿阈值）」
+      // 且「同一事务快照内暂存行数仍完整等于 stagedCount」，否则立刻抛错回滚整笔事务（含 syncCollection 的删旧集合），绝不丢数据。
+      if (Date.now() - stagedAt.getTime() >= DATASET_PARSE_PRESTAGE_MAX_AGE_MS) {
+        throw new Error(
+          `Pre-staged parse batch exceeded safe commit window (collectionId=${collectionId}, parseRunId=${parseRunId})`
+        );
+      }
+      const actualStagedCount = await injectRepo(DatasetParseChunkRepoToken).countByParseRun({
+        teamId: String(teamId),
+        datasetId,
+        collectionId,
+        parseRunId,
+        tx: activeTx
+      });
+      if (actualStagedCount !== stagedCount) {
+        throw new Error(
+          `Pre-staged parse chunks incomplete before collection commit (collectionId=${collectionId}, parseRunId=${parseRunId}, expected=${stagedCount}, actual=${actualStagedCount})`
+        );
+      }
+    }
+
     await createCollections({
       collections: [
         {

@@ -547,6 +547,97 @@ export const parseDatasetBackupRows = ({
 };
 
 /**
+ * 判定 PapaParse 解析结果是否包含真实 CSV 语法错误（如引号未闭合），
+ * 仅忽略单行/纯表头导出场景下常见的非致命 `UndetectableDelimiter` 提示。
+ */
+export const hasFatalCsvParseErrors = (errors: readonly Papa.ParseError[] | undefined): boolean =>
+  Boolean(errors?.some((err) => err.code !== 'UndetectableDelimiter'));
+
+/**
+ * 统一有界分片流式 CSV 行读取器（由 V2 上传预检与 Worker 分批暂存共用）：
+ * 复用相同的分隔符探测、空行跳过及语法错误校验（拒绝引号未闭合等损坏 CSV），
+ * 并支持 `onRow` 通过 `pause/resume` 对下游异步批量写入实施背压控制。
+ */
+export const streamDatasetCsvRows = async ({
+  rawText,
+  onRow,
+  onComplete
+}: {
+  rawText: string;
+  onRow: (
+    row: string[],
+    controls: { pause: () => void; resume: () => void; fail: (err: unknown) => void }
+  ) => void;
+  onComplete?: () => Promise<void> | void;
+}): Promise<void> => {
+  if (!rawText) return;
+
+  const delimiter = detectDatasetCsvDelimiter(rawText);
+  const stream = Readable.from(
+    (function* () {
+      for (let offset = 0; offset < rawText.length; offset += CSV_STREAM_PARSE_CHUNK_CHARS) {
+        yield rawText.slice(offset, offset + CSV_STREAM_PARSE_CHUNK_CHARS);
+      }
+    })()
+  );
+
+  let aborted = false;
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const failStream = (err: unknown, parser?: Papa.Parser) => {
+        if (aborted) return;
+        aborted = true;
+        parser?.abort();
+        stream.destroy();
+        reject(err);
+      };
+
+      Papa.parse<string[]>(stream, {
+        skipEmptyLines: 'greedy',
+        ...(delimiter ? { delimiter } : {}),
+        step: (result, parser) => {
+          if (aborted) {
+            parser.abort();
+            return;
+          }
+          if (hasFatalCsvParseErrors(result.errors)) {
+            failStream(new UserError('Invalid dataset import content'), parser);
+            return;
+          }
+          try {
+            onRow(result.data, {
+              pause: () => parser.pause(),
+              resume: () => {
+                if (!aborted) parser.resume();
+              },
+              fail: (err) => failStream(err, parser)
+            });
+          } catch (err) {
+            failStream(err, parser);
+          }
+        },
+        complete: (result) => {
+          if (aborted) return;
+          if (hasFatalCsvParseErrors(result?.errors)) {
+            failStream(new UserError('Invalid dataset import content'));
+            return;
+          }
+          Promise.resolve(onComplete?.()).then(
+            () => {
+              if (!aborted) resolve();
+            },
+            (err) => failStream(err)
+          );
+        },
+        error: (err) => failStream(err)
+      });
+    });
+  } finally {
+    stream.destroy();
+  }
+};
+
+/**
  * 以有界分片流逐行解析结构化 CSV 并按「条数 + 字节预算」受控分批回调，
  * 避免 Worker 一次性展开百万行二维数组与全量 chunk 对象导致数百 MiB 堆内存峰值。
  */
@@ -572,129 +663,95 @@ export const streamDatasetBackupCsvBatches = async ({
     maxBatchBytes !== undefined && Number.isFinite(maxBatchBytes) && maxBatchBytes > 0
       ? maxBatchBytes
       : undefined;
-  const delimiter = detectDatasetCsvDelimiter(rawText);
-  const stream = Readable.from(
-    (function* () {
-      for (let offset = 0; offset < rawText.length; offset += CSV_STREAM_PARSE_CHUNK_CHARS) {
-        yield rawText.slice(offset, offset + CSV_STREAM_PARSE_CHUNK_CHARS);
-      }
-    })()
-  );
 
   let layout: DatasetBackupHeaderLayout | undefined;
   let currentBatch: DatasetBackupChunk[] = [];
   let currentBatchBytes = 0;
   let totalChunks = 0;
-  let aborted = false;
+  let flushFailed = false;
   let inFlightFlush: Promise<void> = Promise.resolve();
 
-  try {
-    await new Promise<void>((resolve, reject) => {
-      const failStream = (err: unknown, parser?: Papa.Parser) => {
-        if (aborted) return;
-        aborted = true;
-        parser?.abort();
-        stream.destroy();
-        reject(err);
-      };
-
-      const scheduleFlush = (batch: DatasetBackupChunk[], parser: Papa.Parser) => {
-        parser.pause();
-        inFlightFlush = inFlightFlush
-          .then(async () => {
-            if (aborted) return;
-            await onBatch(batch);
-          })
-          .then(
-            () => {
-              if (!aborted) {
-                parser.resume();
-              }
-            },
-            (err) => failStream(err, parser)
-          );
-      };
-
-      Papa.parse<string[]>(stream, {
-        skipEmptyLines: 'greedy',
-        ...(delimiter ? { delimiter } : {}),
-        step: (result, parser) => {
-          if (aborted) {
-            parser.abort();
-            return;
-          }
-          const row = result.data;
-          if (!layout) {
-            layout = resolveDatasetBackupHeaderLayout(row);
-            return;
-          }
-
-          let chunk: DatasetBackupChunk | null;
-          try {
-            chunk = parseDatasetBackupRow({ row, layout, imageIdList });
-          } catch (err) {
-            failStream(err, parser);
-            return;
-          }
-          if (!chunk) return;
-
-          const chunkBytes =
-            safeMaxBatchBytes !== undefined ? estimateDatasetChunkPayloadBytes(chunk) : 0;
-          if (
-            safeMaxBatchBytes !== undefined &&
-            currentBatch.length > 0 &&
-            currentBatchBytes + chunkBytes > safeMaxBatchBytes
-          ) {
-            const toFlush = currentBatch;
-            currentBatch = [chunk];
-            currentBatchBytes = chunkBytes;
-            totalChunks += 1;
-            scheduleFlush(toFlush, parser);
-            if (currentBatch.length >= safeBatchSize) {
-              const singleBatch = currentBatch;
-              currentBatch = [];
-              currentBatchBytes = 0;
-              scheduleFlush(singleBatch, parser);
-            }
-            return;
-          }
-
-          currentBatch.push(chunk);
-          currentBatchBytes += chunkBytes;
-          totalChunks += 1;
-
-          if (
-            currentBatch.length >= safeBatchSize ||
-            (safeMaxBatchBytes !== undefined && currentBatchBytes >= safeMaxBatchBytes)
-          ) {
-            const toFlush = currentBatch;
-            currentBatch = [];
-            currentBatchBytes = 0;
-            scheduleFlush(toFlush, parser);
+  const scheduleFlush = (
+    batch: DatasetBackupChunk[],
+    controls: { pause: () => void; resume: () => void; fail: (err: unknown) => void }
+  ) => {
+    controls.pause();
+    inFlightFlush = inFlightFlush
+      .then(async () => {
+        if (flushFailed) return;
+        await onBatch(batch);
+      })
+      .then(
+        () => {
+          if (!flushFailed) {
+            controls.resume();
           }
         },
-        complete: () => {
-          void inFlightFlush
-            .then(async () => {
-              if (aborted) return;
-              if (currentBatch.length > 0) {
-                const tail = currentBatch;
-                currentBatch = [];
-                currentBatchBytes = 0;
-                await onBatch(tail);
-              }
-              if (!aborted) {
-                resolve();
-              }
-            })
-            .catch((err) => failStream(err));
-        },
-        error: (err) => failStream(err)
-      });
-    });
-  } finally {
-    stream.destroy();
-  }
+        (err) => {
+          flushFailed = true;
+          controls.fail(err);
+        }
+      );
+  };
+
+  await streamDatasetCsvRows({
+    rawText,
+    onRow: (row, controls) => {
+      if (flushFailed) return;
+      if (!layout) {
+        layout = resolveDatasetBackupHeaderLayout(row);
+        return;
+      }
+
+      const chunk = parseDatasetBackupRow({ row, layout, imageIdList });
+      if (!chunk) return;
+
+      const chunkBytes =
+        safeMaxBatchBytes !== undefined ? estimateDatasetChunkPayloadBytes(chunk) : 0;
+      if (
+        safeMaxBatchBytes !== undefined &&
+        currentBatch.length > 0 &&
+        currentBatchBytes + chunkBytes > safeMaxBatchBytes
+      ) {
+        const toFlush = currentBatch;
+        currentBatch = [chunk];
+        currentBatchBytes = chunkBytes;
+        totalChunks += 1;
+        scheduleFlush(toFlush, controls);
+        if (currentBatch.length >= safeBatchSize) {
+          const singleBatch = currentBatch;
+          currentBatch = [];
+          currentBatchBytes = 0;
+          scheduleFlush(singleBatch, controls);
+        }
+        return;
+      }
+
+      currentBatch.push(chunk);
+      currentBatchBytes += chunkBytes;
+      totalChunks += 1;
+
+      if (
+        currentBatch.length >= safeBatchSize ||
+        (safeMaxBatchBytes !== undefined && currentBatchBytes >= safeMaxBatchBytes)
+      ) {
+        const toFlush = currentBatch;
+        currentBatch = [];
+        currentBatchBytes = 0;
+        scheduleFlush(toFlush, controls);
+      }
+    },
+    onComplete: async () => {
+      await inFlightFlush;
+      if (flushFailed) return;
+      if (currentBatch.length > 0) {
+        const tail = currentBatch;
+        currentBatch = [];
+        currentBatchBytes = 0;
+        await onBatch(tail);
+      }
+    }
+  });
 
   return { totalChunks };
 };
@@ -731,11 +788,15 @@ export const rawText2Chunks = async ({
   }[]
 > => {
   if (backupParse) {
+    if (!rawText) return [];
     const delimiter = detectDatasetCsvDelimiter(rawText);
-    const { data } = Papa.parse<string[]>(rawText, {
+    const { data, errors } = Papa.parse<string[]>(rawText, {
       skipEmptyLines: 'greedy',
       ...(delimiter ? { delimiter } : {})
     });
+    if (hasFatalCsvParseErrors(errors)) {
+      throw new UserError('Invalid dataset import content');
+    }
     return parseDatasetBackupRows({ rows: data, imageIdList });
   }
 

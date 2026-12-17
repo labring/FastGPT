@@ -1,18 +1,19 @@
-import { Readable } from 'node:stream';
 import path from 'path';
 import Papa from 'papaparse';
+import { UserError } from '@fastgpt/global/common/error/utils';
 import { readFileContentBySource } from '../../common/file/read/utils';
 import {
   countDatasetXlsxImportRows,
   detectDatasetCsvDelimiter,
+  hasFatalCsvParseErrors,
   parseDatasetCsvHeaders,
   readDatasetXlsxTable,
+  streamDatasetCsvRows,
   type DatasetImportTable
 } from './read';
 import type { FileSource } from '../../common/file/read/source';
 
 const supportedDatasetImportExtensions = new Set(['.csv', '.xlsx']);
-const CSV_STREAM_VALIDATION_CHUNK_CHARS = 16 * 1024;
 
 /** 已弃用同步导入接口（template / backup）的单次事务最大分块数上限。 */
 export const LEGACY_SYNC_IMPORT_MAX_CHUNKS = 50_000;
@@ -36,6 +37,10 @@ const parseAndValidateCsvRows = async ({
     forceSystemParse: true
   });
 
+  if (!rawText) {
+    throw new UserError('Invalid dataset import content');
+  }
+
   const delimiter = detectDatasetCsvDelimiter(rawText);
   const { data: rows, errors } = Papa.parse<string[]>(rawText, {
     // 导出方（exportAll.ts / collection/export.ts）在空数据集或单条数据时会生成
@@ -45,94 +50,54 @@ const parseAndValidateCsvRows = async ({
     skipEmptyLines: 'greedy',
     ...(delimiter ? { delimiter } : {})
   });
-  if (errors.length > 0) {
-    throw new Error('Invalid dataset import content');
+  if (hasFatalCsvParseErrors(errors)) {
+    throw new UserError('Invalid dataset import content');
   }
   const [headers = []] = rows;
   const parsedHeaders = parseDatasetCsvHeaders(headers);
   if (!parsedHeaders.validTypedHeader) {
-    throw new Error('Invalid dataset import headers');
+    throw new UserError('Invalid dataset import headers');
   }
 
   return { rows, normalizedHeaders: parsedHeaders.normalized };
 };
 
 /**
- * 以有界分片流消费 CSV 文本并逐行校验表头与计数，不保留全量行数组，避免百万行在 HTTP 预检阶段占用上百 MiB 堆内存。
+ * 以有界分片流消费 CSV 文本并逐行校验表头与计数，与 Worker 复用同一套 `streamDatasetCsvRows` 解析与错误口径，
+ * 不保留全量行数组，避免百万行在 HTTP 预检阶段占用上百 MiB 堆内存。
  */
 const validateAndCountCsvStream = async (rawText: string): Promise<number> => {
   if (!rawText) {
-    throw new Error('Invalid dataset import content');
+    throw new UserError('Invalid dataset import content');
   }
 
   let headerSeen = false;
   let qIdx = -1;
   let aIdx = -1;
   let chunkCount = 0;
-  let validationError: Error | undefined;
 
-  const delimiter = detectDatasetCsvDelimiter(rawText);
-  const stream = Readable.from(
-    (function* () {
-      for (let offset = 0; offset < rawText.length; offset += CSV_STREAM_VALIDATION_CHUNK_CHARS) {
-        yield rawText.slice(offset, offset + CSV_STREAM_VALIDATION_CHUNK_CHARS);
+  await streamDatasetCsvRows({
+    rawText,
+    onRow: (row) => {
+      if (!headerSeen) {
+        headerSeen = true;
+        const parsedHeaders = parseDatasetCsvHeaders(row);
+        if (!parsedHeaders.validTypedHeader) {
+          throw new UserError('Invalid dataset import headers');
+        }
+        qIdx = parsedHeaders.normalized.indexOf('q');
+        aIdx = parsedHeaders.normalized.indexOf('a');
+        return;
       }
-    })()
-  );
 
-  try {
-    await new Promise<void>((resolve, reject) => {
-      Papa.parse<string[]>(stream, {
-        skipEmptyLines: 'greedy',
-        ...(delimiter ? { delimiter } : {}),
-        step: (result, parser) => {
-          const fatalErrors = result.errors.filter((err) => err.code !== 'UndetectableDelimiter');
-          if (fatalErrors.length > 0) {
-            validationError = new Error('Invalid dataset import content');
-            parser.abort();
-            return;
-          }
+      if ((qIdx >= 0 && row[qIdx]) || (aIdx >= 0 && row[aIdx])) {
+        chunkCount += 1;
+      }
+    }
+  });
 
-          const row = result.data;
-          if (!headerSeen) {
-            headerSeen = true;
-            const parsedHeaders = parseDatasetCsvHeaders(row);
-            if (!parsedHeaders.validTypedHeader) {
-              validationError = new Error('Invalid dataset import headers');
-              parser.abort();
-              return;
-            }
-            qIdx = parsedHeaders.normalized.indexOf('q');
-            aIdx = parsedHeaders.normalized.indexOf('a');
-            return;
-          }
-
-          if ((qIdx >= 0 && row[qIdx]) || (aIdx >= 0 && row[aIdx])) {
-            chunkCount += 1;
-          }
-        },
-        complete: (result) => {
-          if (
-            !validationError &&
-            Array.isArray(result?.errors) &&
-            result.errors.some((err) => err.code !== 'UndetectableDelimiter')
-          ) {
-            validationError = new Error('Invalid dataset import content');
-          }
-          resolve();
-        },
-        error: reject
-      });
-    });
-  } finally {
-    stream.destroy();
-  }
-
-  if (validationError) {
-    throw validationError;
-  }
   if (!headerSeen) {
-    throw new Error('Invalid dataset import content');
+    throw new UserError('Invalid dataset import content');
   }
   return chunkCount;
 };

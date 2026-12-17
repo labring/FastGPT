@@ -33,6 +33,13 @@ describe('DatasetParseChunkRepository Phase 1A OceanBase fail-closed guardrail',
       invocations: [
         () => repo.createMany({ items: [] }),
         () =>
+          repo.countByParseRun({
+            teamId: id,
+            datasetId: id,
+            collectionId: id,
+            parseRunId: 'run-1'
+          }),
+        () =>
           repo.listBatchForPromotion({
             teamId: id,
             datasetId: id,
@@ -224,6 +231,19 @@ describe.each(backends)('DatasetParseChunkRepository contract ($name)', (backend
       ]
     });
     expect(count).toBe(4);
+    expect(
+      await runInTransaction(
+        (tx) =>
+          repo.countByParseRun({
+            teamId,
+            datasetId,
+            collectionId,
+            parseRunId: 'run-a',
+            tx
+          }),
+        { dialect: 'mongo' }
+      )
+    ).toBe(3);
 
     // 同一预生成 _id 重复写入必须经 DAL 统一转换为 DbUniqueConflictError
     await expect(

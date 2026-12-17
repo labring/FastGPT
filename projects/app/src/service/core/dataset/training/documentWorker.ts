@@ -498,7 +498,12 @@ async function promoteStagedParseChunks(
               nextSeq: nextSeqAfterPage,
               tx
             });
-            if (!advanced) return false;
+            if (!advanced) {
+              // 必须抛错触发 MongoDB 事务回滚，避免本页已写入的正式数据与已删暂存行被提交而进度停滞导致后续 seq 错位死锁。
+              throw new Error(
+                `Failed to advance staged parse promotion progress for collection ${scope.collectionId} (parseRunId=${parseRunId}, expectedNextSeq=${expectedNextSeq})`
+              );
+            }
           } else {
             const completed = await datasetCollectionRepo.completeTrainingParse({
               collectionId: String(ownership.collectionId),
@@ -506,7 +511,12 @@ async function promoteStagedParseChunks(
               expectedParseRunId: parseRunId,
               tx
             });
-            if (!completed) return false;
+            if (!completed) {
+              // 同上：必须抛错回滚本页正式写入与暂存删除，保证集合完成状态与数据严格原子一致。
+              throw new Error(
+                `Failed to complete staged parse promotion for collection ${scope.collectionId} (parseRunId=${parseRunId})`
+              );
+            }
           }
           return true;
         });

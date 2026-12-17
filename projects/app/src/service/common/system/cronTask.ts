@@ -7,11 +7,10 @@ import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
 import {
   cleanupDatasetParseChunksByScope,
-  cleanupOrphanDatasetParseChunks
+  cleanupOrphanDatasetParseChunks,
+  DATASET_PARSE_ORPHAN_RETENTION_MS
 } from '@fastgpt/service/core/dataset/training/mongo/progress';
 const logger = getLogger(LogCategories.MODULE.DATASET.QUEUES);
-/** 未提交孤儿暂存批次的保留窗口（24 小时），仅清理未绑定已提交指针的残留批次。 */
-const DATASET_PARSE_ORPHAN_RETENTION_MS = 24 * 60 * 60 * 1000;
 
 /*
   检测无效的 Mongo 数据

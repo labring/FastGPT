@@ -30,6 +30,13 @@ const logger = getLogger(LogCategories.MODULE.DATASET.TRAINING);
 export const DATASET_PARSE_LANDING_PAGE_SIZE = 500;
 /** 解析结果分页暂存与搬运转正的单页 UTF-8 字节预算（4 MiB），防止 QA 等大文本分块单页撑爆 MongoDB 16 MB 事务上限。 */
 export const DATASET_PARSE_LANDING_MAX_BYTES = 4 * 1024 * 1024;
+/** 未提交孤儿暂存批次的保留窗口（24 小时），仅清理未绑定已提交指针且已失权的残留批次。 */
+export const DATASET_PARSE_ORPHAN_RETENTION_MS = 24 * 60 * 60 * 1000;
+/**
+ * 预暂存路径（`syncCollection` / `websiteProcessor`）允许从开始暂存到提交建集合的最大安全窗口（12 小时）：
+ * 严格小于 24 小时孤儿巡检阈值，从时间窗口上与孤儿扫描互斥，避免未建集合的在途预暂存行被巡检误删。
+ */
+export const DATASET_PARSE_PRESTAGE_MAX_AGE_MS = DATASET_PARSE_ORPHAN_RETENTION_MS / 2;
 const PARSE_CHUNK_CLEANUP_BATCH_SIZE = 1000;
 const PARSE_CHUNK_SYNC_CLEANUP_BATCH_LIMIT = 10;
 let orphanParseChunkScanCursor: DatasetParseChunkScanCursor | undefined;

@@ -72,6 +72,14 @@ type RepoHooks = {
     orig: DatasetCollectionRepository['findActiveTrainingParseState'],
     params: Parameters<DatasetCollectionRepository['findActiveTrainingParseState']>[0]
   ) => ReturnType<DatasetCollectionRepository['findActiveTrainingParseState']>;
+  onAdvanceTrainingParsePromotion?: (
+    orig: DatasetCollectionRepository['advanceTrainingParsePromotion'],
+    params: Parameters<DatasetCollectionRepository['advanceTrainingParsePromotion']>[0]
+  ) => ReturnType<DatasetCollectionRepository['advanceTrainingParsePromotion']>;
+  onCompleteTrainingParse?: (
+    orig: DatasetCollectionRepository['completeTrainingParse'],
+    params: Parameters<DatasetCollectionRepository['completeTrainingParse']>[0]
+  ) => ReturnType<DatasetCollectionRepository['completeTrainingParse']>;
   onUsageTaskRegister?: (
     orig: UsageTaskRepository['register'],
     ...args: Parameters<UsageTaskRepository['register']>
@@ -172,6 +180,28 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
                     )
                   : target.findActiveTrainingParseState(params);
             }
+            if (prop === 'advanceTrainingParsePromotion') {
+              return (
+                params: Parameters<DatasetCollectionRepository['advanceTrainingParsePromotion']>[0]
+              ) =>
+                repoHooks.onAdvanceTrainingParsePromotion
+                  ? repoHooks.onAdvanceTrainingParsePromotion(
+                      target.advanceTrainingParsePromotion.bind(target),
+                      params
+                    )
+                  : target.advanceTrainingParsePromotion(params);
+            }
+            if (prop === 'completeTrainingParse') {
+              return (
+                params: Parameters<DatasetCollectionRepository['completeTrainingParse']>[0]
+              ) =>
+                repoHooks.onCompleteTrainingParse
+                  ? repoHooks.onCompleteTrainingParse(
+                      target.completeTrainingParse.bind(target),
+                      params
+                    )
+                  : target.completeTrainingParse(params);
+            }
             return Reflect.get(target, prop, receiver);
           }
         });
@@ -265,6 +295,8 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
     repoHooks.onStagingDeleteByIds = undefined;
     repoHooks.onCommitTrainingParseStaging = undefined;
     repoHooks.onFindActiveTrainingParseState = undefined;
+    repoHooks.onAdvanceTrainingParsePromotion = undefined;
+    repoHooks.onCompleteTrainingParse = undefined;
     repoHooks.onUsageTaskRegister = undefined;
     repoHooks.onAfterRunInTransactionCommit = undefined;
     Object.assign(serviceEnv, {
@@ -284,6 +316,8 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
     repoHooks.onStagingDeleteByIds = undefined;
     repoHooks.onCommitTrainingParseStaging = undefined;
     repoHooks.onFindActiveTrainingParseState = undefined;
+    repoHooks.onAdvanceTrainingParsePromotion = undefined;
+    repoHooks.onCompleteTrainingParse = undefined;
     repoHooks.onUsageTaskRegister = undefined;
     repoHooks.onAfterRunInTransactionCommit = undefined;
     Object.assign(serviceEnv, {
@@ -960,32 +994,7 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
         stagedCount: 1200
       });
 
-      const failedErrors: Error[] = [];
-      const gapFailed = Promise.withResolvers<Error>();
-      const worker = await initDatasetTrainingWorker();
-      worker.on('failed', (_job, err) => {
-        failedErrors.push(err);
-        gapFailed.resolve(err);
-      });
-
-      await enqueueDatasetTrainingBatch({
-        teamId: String(root.teamId),
-        collectionIds: [gapColId]
-      });
-
-      const gapErr = await Promise.race([
-        gapFailed.promise,
-        new Promise<Error>((_, reject) =>
-          setTimeout(() => reject(new Error('Timed out waiting for sequence-gap failure')), 15_000)
-        )
-      ]);
-      expect(gapErr.message).toMatch(/sequence gap/);
-      expect(await countDatasetDataDocs({ collectionId: gapColId })).toBe(0);
-      expect(
-        (await colRepo.findById({ id: gapColId, teamId: String(root.teamId) }))?.training?.parse
-      ).toMatchObject({ status: 'active', parseRunId: gapRunId, stagedCount: 1200 });
-
-      // 场景 B（尾页少行）：stagedCount=10，实际仅 seq 0..7（共 8 条）
+      // 先同时种好场景 A（前序页缺失）与场景 B（尾页少行）的暂存数据和提交指针，再启动 Worker 避免 createCollection 抢跑
       const { collectionId: shortTailColId } = await createCollection('short-tail.csv');
       const shortRunId = 'short-tail-run';
       await stagingRepo.createMany({
@@ -1011,23 +1020,28 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
         stagedCount: 10
       });
 
+      const gapFailed = Promise.withResolvers<Error>();
       const tailFailed = Promise.withResolvers<Error>();
+      const worker = await initDatasetTrainingWorker();
       worker.on('failed', (job, err) => {
+        if (job?.data.collectionId === gapColId) gapFailed.resolve(err);
         if (job?.data.collectionId === shortTailColId) tailFailed.resolve(err);
       });
-      await enqueueDatasetTrainingBatch({
-        teamId: String(root.teamId),
-        collectionIds: [shortTailColId]
-      });
-      const tailErr = await Promise.race([
-        tailFailed.promise,
-        new Promise<Error>((_, reject) =>
+
+      const [gapErr, tailErr] = await Promise.race([
+        Promise.all([gapFailed.promise, tailFailed.promise]),
+        new Promise<[Error, Error]>((_, reject) =>
           setTimeout(
-            () => reject(new Error('Timed out waiting for count-mismatch failure')),
+            () => reject(new Error('Timed out waiting for sequence-gap/count-mismatch failure')),
             15_000
           )
         )
       ]);
+      expect(gapErr.message).toMatch(/sequence gap/);
+      expect(await countDatasetDataDocs({ collectionId: gapColId })).toBe(0);
+      expect(
+        (await colRepo.findById({ id: gapColId, teamId: String(root.teamId) }))?.training?.parse
+      ).toMatchObject({ status: 'active', parseRunId: gapRunId, stagedCount: 1200 });
       expect(tailErr.message).toMatch(/count mismatch/);
       expect(await countDatasetDataDocs({ collectionId: shortTailColId })).toBe(0);
     } finally {
@@ -1650,6 +1664,260 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
       await redis.close();
     }
   }, 30_000);
+
+  it('syncCollection aborts replacement and preserves old collection data if pre-staged chunks are removed before commit', async () => {
+    const colRepo = injectRepo(DatasetCollectionRepoToken);
+    const { root, dataset, datasetId } = await createStagingTestContext({
+      trainingType: DatasetCollectionDataProcessModeEnum.chunk
+    });
+
+    const v1Text = 'Protected v1 body before sync';
+    const initial = await createCollectionAndInsertData({
+      dataset: DatasetSchema.parse(dataset),
+      rawText: v1Text,
+      createCollectionParams: {
+        datasetId,
+        teamId: String(root.teamId),
+        tmbId: String(root.tmbId),
+        type: DatasetCollectionTypeEnum.link,
+        name: 'sync-orphan-race',
+        rawLink: 'https://sync.example.com/orphan-race',
+        trainingType: DatasetCollectionDataProcessModeEnum.chunk
+      }
+    });
+    const oldCollection = await colRepo.findById({
+      id: initial.collectionId,
+      teamId: String(root.teamId)
+    });
+    expect(await countDatasetDataDocs({ collectionId: initial.collectionId })).toBe(1);
+
+    vi.spyOn(datasetRead, 'readDatasetSourceRawText').mockResolvedValue({
+      title: 'sync-orphan-race',
+      rawText: 'Updated v2 body wiped by orphan cleanup before commit'
+    });
+
+    // 模拟预暂存完成后、删旧建新事务提交前触发 >24h 孤儿巡检删空未绑定暂存行
+    let wiped = false;
+    repoHooks.onStagingCreateMany = async (orig, params) => {
+      const inserted = await orig(params);
+      if (!wiped) {
+        wiped = true;
+        const cleanup = await cleanupOrphanDatasetParseChunks({
+          before: new Date(Date.now() + 60_000)
+        });
+        expect(cleanup.deletedCount).toBeGreaterThanOrEqual(1);
+      }
+      return inserted;
+    };
+
+    await expect(
+      syncCollection({ ...oldCollection!, dataset: DatasetSchema.parse(dataset) })
+    ).rejects.toThrow(/Pre-staged parse/);
+
+    // 事务必须回滚：旧集合与原有正式分块完整保留，且未产生空新集合
+    const collections = await colRepo.listByDataset({
+      teamId: String(root.teamId),
+      datasetId
+    });
+    expect(collections.map((item) => String(item._id))).toEqual([initial.collectionId]);
+    expect(await countDatasetDataDocs({ collectionId: initial.collectionId })).toBe(1);
+
+    // 同步验证：即使暂存行未被删除，一旦预暂存超过 12h 安全窗口（逼近 24h 孤儿巡检阈值），commitInTx 也必须拒绝并保旧数据。
+    // 将 stagedAt 设在 13h 之前并在首次暂存写入后立即恢复真实时钟，避免篡改驱动心跳计时器。
+    const realNow = Date.now.bind(Date);
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(realNow() - 13 * 60 * 60 * 1000);
+    repoHooks.onStagingCreateMany = async (orig, params) => {
+      const inserted = await orig(params);
+      nowSpy.mockRestore();
+      return inserted;
+    };
+    try {
+      await expect(
+        syncCollection({ ...oldCollection!, dataset: DatasetSchema.parse(dataset) })
+      ).rejects.toThrow(/exceeded safe commit window/);
+      expect(await countDatasetDataDocs({ collectionId: initial.collectionId })).toBe(1);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  }, 20_000);
+
+  it('rolls back formal inserts and staging deletes when advanceTrainingParsePromotion or completeTrainingParse returns false', async () => {
+    const redis = await openTrainingQueue(redisUrl);
+    const colRepo = injectRepo(DatasetCollectionRepoToken);
+    const stagingRepo = injectRepo(DatasetParseChunkRepoToken);
+    // 转正完成后立即在索引阶段暂停，避免 501 条逐条跑向量写入拖慢 redis.close()
+    const limitSpy = vi
+      .spyOn(teamLimit, 'checkTeamAIPoints')
+      .mockRejectedValue(TeamErrEnum.aiPointsNotEnough);
+
+    try {
+      const { root, datasetId, createCollection } = await createStagingTestContext();
+
+      // Case A: 501 条分块首页 advanceTrainingParsePromotion 返回 false -> 整页事务必须回滚（正式 0、暂存 501、进度 0）
+      // Case B: 5 条分块末页 completeTrainingParse 返回 false -> 整页事务必须回滚（正式 0、暂存 5、parse 仍 active）
+      // 先全部种好暂存与提交指针，再启动 Worker，杜绝并发抢跑
+      const { collectionId: colA } = await createCollection('rollback-advance.csv');
+      const runA = 'rollback-advance-run';
+      const chunksA = buildStructuredChunks(501);
+      for (let offset = 0; offset < chunksA.length; offset += 500) {
+        await stagingRepo.createMany({
+          items: chunksA.slice(offset, offset + 500).map((chunk, i) => ({
+            teamId: String(root.teamId),
+            tmbId: String(root.tmbId),
+            datasetId,
+            collectionId: colA,
+            parseRunId: runA,
+            seq: offset + i,
+            q: chunk.q,
+            a: chunk.a,
+            chunkIndex: offset + i,
+            indexStatus: DatasetDataIndexStageEnum.index,
+            createdAt: new Date()
+          }))
+        });
+      }
+      await colRepo.claimTrainingRun({ collectionId: colA, runId: 'seed-advance' });
+      await colRepo.commitTrainingParseStaging({
+        collectionId: colA,
+        runId: 'seed-advance',
+        parseRunId: runA,
+        stagedCount: 501
+      });
+
+      const { collectionId: colB } = await createCollection('rollback-complete.csv');
+      const runB = 'rollback-complete-run';
+      await stagingRepo.createMany({
+        items: buildStructuredChunks(5).map((chunk, seq) => ({
+          teamId: String(root.teamId),
+          tmbId: String(root.tmbId),
+          datasetId,
+          collectionId: colB,
+          parseRunId: runB,
+          seq,
+          q: chunk.q,
+          a: chunk.a,
+          chunkIndex: seq,
+          indexStatus: DatasetDataIndexStageEnum.index,
+          createdAt: new Date()
+        }))
+      });
+      await colRepo.claimTrainingRun({ collectionId: colB, runId: 'seed-complete' });
+      await colRepo.commitTrainingParseStaging({
+        collectionId: colB,
+        runId: 'seed-complete',
+        parseRunId: runB,
+        stagedCount: 5
+      });
+
+      let advanceAttempt = 0;
+      const allowRetryA = Promise.withResolvers<void>();
+      repoHooks.onAdvanceTrainingParsePromotion = async (orig, params) => {
+        if (params.collectionId === colA) {
+          advanceAttempt += 1;
+          if (advanceAttempt === 1) {
+            return false;
+          }
+          await allowRetryA.promise;
+        }
+        return orig(params);
+      };
+      repoHooks.onCompleteTrainingParse = async (orig, params) => {
+        if (params.collectionId === colB) {
+          return false;
+        }
+        return orig(params);
+      };
+
+      const failedA = Promise.withResolvers<Error>();
+      const failedB = Promise.withResolvers<Error>();
+      const worker = await initDatasetTrainingWorker();
+      worker.on('failed', (job, err) => {
+        if (job?.data?.collectionId === colA && err) failedA.resolve(err);
+        if (job?.data?.collectionId === colB && err) failedB.resolve(err);
+      });
+
+      const [errA, errB] = await Promise.race([
+        Promise.all([failedA.promise, failedB.promise]),
+        new Promise<[Error, Error]>((_, reject) =>
+          setTimeout(() => reject(new Error('Timed out waiting for rollback failures')), 20_000)
+        )
+      ]);
+      expect(errA.message).toMatch(/Failed to advance staged parse promotion progress/);
+      expect(errB.message).toMatch(/Failed to complete staged parse promotion/);
+
+      // 首页推进被拒时必须彻底回滚：无条件断言正式 0、暂存 501、nextPromoteSeq=0
+      const colStateA = await colRepo.findById({ id: colA, teamId: String(root.teamId) });
+      expect(colStateA?.training?.parse?.nextPromoteSeq).toBe(0);
+      expect(await countDatasetDataDocs({ collectionId: colA })).toBe(0);
+      expect(
+        await stagingRepo.countByParseRun({
+          teamId: String(root.teamId),
+          datasetId,
+          collectionId: colA,
+          parseRunId: runA
+        })
+      ).toBe(501);
+
+      // 末页完成被拒时必须彻底回滚：正式 0、暂存仍保留全部 5 条、parse 保持 active
+      expect(await countDatasetDataDocs({ collectionId: colB })).toBe(0);
+      expect(
+        await stagingRepo.countByParseRun({
+          teamId: String(root.teamId),
+          datasetId,
+          collectionId: colB,
+          parseRunId: runB
+        })
+      ).toBe(5);
+      const colStateB = await colRepo.findById({ id: colB, teamId: String(root.teamId) });
+      expect(colStateB?.training?.parse).toMatchObject({ status: 'active', parseRunId: runB });
+
+      // 放行 Case A 重试后，全部 501 条无损转正
+      allowRetryA.resolve();
+      await vi.waitFor(
+        async () => {
+          const col = await colRepo.findById({ id: colA, teamId: String(root.teamId) });
+          expect(col?.training?.parse).toBeUndefined();
+        },
+        { timeout: 25_000 }
+      );
+      expect(await countDatasetDataDocs({ collectionId: colA })).toBe(501);
+    } finally {
+      await redis.close();
+      limitSpy.mockRestore();
+    }
+  }, 45_000);
+
+  it('fileId + backup Worker rejects malformed CSV with unclosed quotes via failTrainingParse with zero formal rows', async () => {
+    const redis = await openTrainingQueue(redisUrl);
+    const colRepo = injectRepo(DatasetCollectionRepoToken);
+
+    vi.spyOn(datasetRead, 'readDatasetSourceRawText').mockResolvedValue({
+      title: 'malformed-backup.csv',
+      rawText: 'q,a\n"unclosed,answer1\nrow2,answer2'
+    });
+
+    try {
+      const { root, createCollection } = await createStagingTestContext({
+        trainingType: DatasetCollectionDataProcessModeEnum.backup
+      });
+      const { collectionId } = await createCollection('malformed-backup.csv');
+
+      await initDatasetTrainingWorker();
+      await vi.waitFor(
+        async () => {
+          const col = await colRepo.findById({ id: collectionId, teamId: String(root.teamId) });
+          expect(col?.training?.parse?.status).toBe('error');
+        },
+        { timeout: 15_000 }
+      );
+
+      const failedCol = await colRepo.findById({ id: collectionId, teamId: String(root.teamId) });
+      expect(failedCol?.training?.parse?.errorMsg).toContain('Invalid dataset import content');
+      expect(await countDatasetDataDocs({ collectionId })).toBe(0);
+    } finally {
+      await redis.close();
+    }
+  }, 25_000);
 });
 
 describe('Plan A staged chunk deletion & orphan cleanup (Mongo-only)', () => {

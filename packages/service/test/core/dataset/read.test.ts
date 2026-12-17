@@ -282,4 +282,20 @@ describe('detectDatasetCsvDelimiter & rawText2Chunks backupParse', () => {
     ).rejects.toThrow('Abort on batch 2');
     expect(seenBatches).toBe(2);
   });
+
+  it('rejects malformed CSV with unclosed quotes to stay consistent with V2 upload pre-check', async () => {
+    const malformedCsv = 'q,a\n"unclosed,answer1\nrow2,answer2';
+    const batches: unknown[] = [];
+
+    await expect(
+      streamDatasetBackupCsvBatches({
+        rawText: malformedCsv,
+        batchSize: 10,
+        onBatch: async (batch) => {
+          batches.push(...batch);
+        }
+      })
+    ).rejects.toThrow('Invalid dataset import content');
+    expect(batches).toHaveLength(0);
+  });
 });
