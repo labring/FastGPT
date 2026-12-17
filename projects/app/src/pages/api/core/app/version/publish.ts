@@ -1,6 +1,7 @@
 import { NextAPI } from '@/service/middleware/entry';
 import { computeCurrentAppModelIssues } from '@/service/core/ai/model/references/issueWrites';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
+import { UserConfigError } from '@fastgpt/global/common/error/utils';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { getNextTimeByCronStringAndTimezone } from '@fastgpt/global/common/string/time';
 import { assertWorkflowDocumentStructure } from '@fastgpt/global/common/workflow/connection';
@@ -84,7 +85,8 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
       isPublish,
       versionName,
       autoSave,
-      returnWorkflow
+      returnWorkflow,
+      sourceVersionId
     }
   } = parseApiInput({
     req,
@@ -119,28 +121,25 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
   });
   await hydrateWorkflowNodeSecrets({
     nodes: normalizedWorkflow.nodes,
-    loadPreviousNodes: async () => (await getAppDraftWorkflow(app._id, app)).nodes,
-    loadFallbackNodeSets: async () => {
-      const appVersionRepo = injectRepo(AppVersionRepoToken);
-      const { list } = await appVersionRepo.findPageByAppId({
-        appId: String(app._id),
-        offset: 0,
-        limit: 50
+    loadPreviousNodes: async () => {
+      if (!sourceVersionId) {
+        return (await getAppDraftWorkflow(app._id, app)).nodes;
+      }
+      const sourceVersion = await injectRepo(AppVersionRepoToken).findByIdAndAppId({
+        id: sourceVersionId,
+        appId: String(app._id)
       });
-      if (list.length === 0) return [];
-      const rows = await appVersionRepo.findNodesByIds({
-        ids: list.map((item) => item._id)
-      });
-      const nodesById = new Map(rows.map((row) => [String(row._id), row.nodes]));
-      return list.flatMap((item) => {
-        const versionNodes = nodesById.get(String(item._id));
-        if (!versionNodes) return [];
-        const { nodes: normalizedNodes } =
-          app.type === AppTypeEnum.mcpToolSet || app.type === AppTypeEnum.httpToolSet
-            ? normalizeAppWorkflow({ nodes: versionNodes, edges: [] }, app.type)
-            : migrateWorkflowToCurrent({ nodes: versionNodes, edges: [] });
-        return [normalizedNodes];
-      });
+      if (!sourceVersion) {
+        throw new UserConfigError(
+          'Source version not found for this app',
+          i18nT('app:secret_binding_error_reconfigure_required')
+        );
+      }
+      const { nodes: sourceNodes } =
+        app.type === AppTypeEnum.mcpToolSet || app.type === AppTypeEnum.httpToolSet
+          ? normalizeAppWorkflow({ nodes: sourceVersion.nodes, edges: [] }, app.type)
+          : migrateWorkflowToCurrent({ nodes: sourceVersion.nodes, edges: [] });
+      return sourceNodes;
     },
     onUnmatchedCipher: 'reject'
   });

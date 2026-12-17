@@ -1006,6 +1006,26 @@ describe('WorkflowSessionProvider version history', () => {
       expect.any(Number)
     );
     expect(readHost().versions.find((item) => item.live)?.content).toBeDefined();
+    expect(readHost().versions.find((item) => item.live)?.sourceVersionId).toBe(cloudVersion._id);
+    expect(readHost().createSaveRequest('app-a', { explicit: true })?.sourceVersionId).toBe(
+      cloudVersion._id
+    );
+
+    // Subsequent edits on top of the restored cloud version keep sourceVersionId until saved.
+    act(() => {
+      readHost().runtime!.dispatch({
+        type: 'updateNodeFields',
+        nodeId: 'reasoning',
+        patch: { name: 'Edited after restore' }
+      });
+    });
+    const saveReq = readHost().createSaveRequest('app-a', { explicit: true })!;
+    expect(saveReq.sourceVersionId).toBe(cloudVersion._id);
+
+    act(() => {
+      expect(readHost().markSaved(saveReq)).toBe(true);
+    });
+    expect(readHost().createSaveRequest('app-a', { explicit: true })?.sourceVersionId).toBeUndefined();
 
     act(() => root.unmount());
   });

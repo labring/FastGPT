@@ -26,10 +26,13 @@ const stripToolConfigStaticCiphers = (toolConfig: unknown) => {
     const config = toolConfig[key];
     if (!isPlainRecord(config)) continue;
     stripHeaderSecretCiphers(config.headerSecret);
-    if (key === 'httpToolSet' && Array.isArray(config.toolList)) {
-      config.toolList.forEach((tool) => {
-        if (isPlainRecord(tool)) stripHeaderSecretCiphers(tool.headerSecret);
-      });
+    if (key === 'httpToolSet') {
+      delete config.secretOrigin;
+      if (Array.isArray(config.toolList)) {
+        config.toolList.forEach((tool) => {
+          if (isPlainRecord(tool)) stripHeaderSecretCiphers(tool.headerSecret);
+        });
+      }
     }
   }
 };

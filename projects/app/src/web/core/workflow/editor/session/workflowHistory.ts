@@ -7,11 +7,13 @@ export type WorkflowVersionEntry = {
   content?: CanonicalWorkflowData;
   contentRevision?: number;
   live?: boolean;
+  /** 恢复云端历史版本时记录其源版本 ID，供首次保存按指定版本回填密文。 */
+  sourceVersionId?: string;
 };
 
 const MAX_VERSION_ENTRIES = 101;
 
-/** 新提交清空 redo 分支；云端副本复用同一规则并保留版本标题。 */
+/** 新提交清空 redo 分支；云端副本复用同一规则并保留版本标题与源版本标识。 */
 export const recordWorkflowVersion = ({
   current,
   versions,
@@ -19,15 +21,19 @@ export const recordWorkflowVersion = ({
 }: {
   current: WorkflowRuntimePort;
   versions: readonly WorkflowVersionEntry[];
-  entry?: Pick<WorkflowVersionEntry, 'title' | 'content'>;
+  entry?: Pick<WorkflowVersionEntry, 'title' | 'content' | 'sourceVersionId'>;
 }): WorkflowVersionEntry[] => {
   const liveIndex = versions.findIndex((entry) => entry.live);
+  const liveEntry = liveIndex >= 0 ? versions[liveIndex] : undefined;
+  const sourceVersionId =
+    'sourceVersionId' in entry ? entry.sourceVersionId : liveEntry?.sourceVersionId;
   const initial = versions.at(-1);
   // 撤销到侧边栏上限之外时，所有还显示的版本都属于被截断的 redo 分支。
   const currentBranch = liveIndex >= 0 ? versions.slice(liveIndex, -1) : [];
   const recent = [
     {
       ...entry,
+      ...(sourceVersionId ? { sourceVersionId } : {}),
       contentRevision: current.getSavepoint().contentRevision,
       live: true
     },

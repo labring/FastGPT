@@ -28,6 +28,7 @@ export type WorkflowSaveRequest = {
   requestToken: number;
   data: StoreWorkflow;
   localDraft?: WorkflowLocalDraft;
+  sourceVersionId?: string;
 };
 
 type WorkflowSaveRequestInput = Omit<WorkflowSaveRequest, 'requestToken'>;

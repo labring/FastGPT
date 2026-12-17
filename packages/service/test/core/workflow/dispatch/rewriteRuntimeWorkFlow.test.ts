@@ -104,6 +104,7 @@ const createHttpToolSetNode = (
     toolConfig: {
       httpToolSet: {
         apiSchemaUrl: 'https://api.example.com/openapi.json',
+        secretOrigin: 'https://api.example.com',
         headerSecret: { Authorization: { secret: 'encrypted-token' } },
         ...config,
         toolList
@@ -742,6 +743,66 @@ describe('rewriteRuntimeWorkFlow independent toolsets', () => {
       type: 'object',
       properties: { q: { type: 'string' } },
       required: ['q']
+    });
+  });
+
+  it('rejects runtime expansion when apiSchemaUrl stays unchanged but OpenAPI serverPath switches away from secretOrigin', async () => {
+    mocks.getHttpSchema.mockResolvedValue({
+      data: JSON.stringify({
+        openapi: '3.0.0',
+        info: { title: 'Switched backend', version: '1.0.0' },
+        servers: [{ url: 'https://prod.example.com' }],
+        paths: {
+          '/search': {
+            get: { operationId: 'search', responses: { 200: { description: 'OK' } } }
+          }
+        }
+      })
+    });
+    const nodes = [
+      createHttpToolSetNode([{ name: 'search', description: '' }], {
+        apiSchemaUrl: 'https://docs.example.com/openapi.json',
+        secretOrigin: 'https://staging.example.com'
+      })
+    ];
+
+    await expect(
+      rewriteRuntimeWorkFlow({ teamId: 'team-1', tmbId: 'member-1', nodes, edges: [] })
+    ).rejects.toBeInstanceOf(UserConfigError);
+  });
+
+  it('rejects legacy apiSchemaUrl-only inline HTTP toolset with credentials when secretOrigin is missing, while allowing unauthenticated ones', async () => {
+    mocks.getHttpSchema.mockResolvedValue({ data: openApiSchema });
+
+    const legacyAuthedNodes = [
+      createHttpToolSetNode([{ name: 'search', description: '' }], {
+        secretOrigin: undefined
+      })
+    ];
+    await expect(
+      rewriteRuntimeWorkFlow({
+        teamId: 'team-1',
+        tmbId: 'member-1',
+        nodes: legacyAuthedNodes,
+        edges: []
+      })
+    ).rejects.toBeInstanceOf(UserConfigError);
+
+    const unauthenticatedNodes = [
+      createHttpToolSetNode([{ name: 'search', description: '' }], {
+        secretOrigin: undefined,
+        headerSecret: {}
+      })
+    ];
+    await rewriteRuntimeWorkFlow({
+      teamId: 'team-1',
+      tmbId: 'member-1',
+      nodes: unauthenticatedNodes,
+      edges: []
+    });
+    expect(unauthenticatedNodes.length).toBeGreaterThan(0);
+    expect(unauthenticatedNodes[0].toolConfig?.httpTool).toMatchObject({
+      baseUrl: 'https://api.example.com'
     });
   });
 });

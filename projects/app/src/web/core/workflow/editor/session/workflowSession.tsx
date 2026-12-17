@@ -384,6 +384,10 @@ export const WorkflowSessionProvider = ({
     AppContext,
     (value) => value.openPublishedVersion
   );
+  const publishedVersionId = useContextSelector(
+    AppContext,
+    (value) => value.appDetail.publishedVersionId
+  );
   const showSandbox = feConfigs?.show_agent_sandbox;
   const enableSandbox = !teamPlanStatus?.standard || !!teamPlanStatus?.standard?.enableSandbox;
 
@@ -474,7 +478,10 @@ export const WorkflowSessionProvider = ({
   });
 
   const recordVersionHistory = useMemoizedFn(
-    (current: WorkflowRuntimePort, entry?: Pick<WorkflowVersionEntry, 'title' | 'content'>) => {
+    (
+      current: WorkflowRuntimePort,
+      entry?: Pick<WorkflowVersionEntry, 'title' | 'content' | 'sourceVersionId'>
+    ) => {
       setVersions(recordWorkflowVersion({ current, versions: versionsRef.current, entry }));
     }
   );
@@ -633,13 +640,16 @@ export const WorkflowSessionProvider = ({
         if (draft && matchesLocalDraft(data, draft)) return draft;
       })();
 
+      const sourceVersionId = versionsRef.current.find((entry) => entry.live)?.sourceVersionId;
+
       return saveCoordinator.begin({
         runtime: current,
         sessionId: editorSessionId,
         appId: requestAppId,
         contentRevision,
         data,
-        localDraft
+        localDraft,
+        ...(sourceVersionId ? { sourceVersionId } : {})
       });
     }
   );
@@ -693,6 +703,20 @@ export const WorkflowSessionProvider = ({
         writtenLocalDraftRef.current = undefined;
       }
     }
+    if (request.sourceVersionId) {
+      const savedIndex = versionsRef.current.findIndex(
+        (entry) => entry.contentRevision === request.contentRevision
+      );
+      if (savedIndex >= 0) {
+        setVersions(
+          versionsRef.current.map((entry, index) =>
+            index <= savedIndex && entry.sourceVersionId === request.sourceVersionId
+              ? { ...entry, sourceVersionId: undefined }
+              : entry
+          )
+        );
+      }
+    }
     recoveredLocalDraftRef.current = undefined;
     setRecoveryNeedsSave(false);
     if (pendingSaveRevision.current === request.contentRevision) {
@@ -703,7 +727,11 @@ export const WorkflowSessionProvider = ({
   });
 
   const initRuntime = useMemoizedFn(
-    (content: CanonicalWorkflowData, initialTitle = t('app:app.version_initial')) => {
+    (
+      content: CanonicalWorkflowData,
+      initialTitle = t('app:app.version_initial'),
+      initialSourceVersionId?: string
+    ) => {
       // Issue View 由 Runtime 按文档规则与环境事实算出；Workflow 与 Plugin host 共用这一份接线。
       let nextRuntime: WorkflowRuntimePort;
       try {
@@ -731,13 +759,16 @@ export const WorkflowSessionProvider = ({
           AppChatConfigTypeSchema.parse(nextRuntime.getWorkflow().chatConfig)
         );
       }
+      const resolvedSourceVersionId =
+        initialSourceVersionId ?? (openPublishedVersion ? publishedVersionId : undefined);
       attachRuntime(nextRuntime);
       resetSessionState([
         {
           title: initialTitle,
           content: nextRuntime.getWorkflowData(),
           contentRevision: nextRuntime.getSavepoint().contentRevision,
-          live: true
+          live: true,
+          ...(resolvedSourceVersionId ? { sourceVersionId: resolvedSourceVersionId } : {})
         }
       ]);
       focusInitialIssue(nextRuntime);
@@ -768,6 +799,17 @@ export const WorkflowSessionProvider = ({
       const previousVersions = versionsRef.current;
       const res = current.dispatch({ type: 'replaceDocument', document: content, rollbackable });
       if (!res.ok) return res;
+      if (res.change) {
+        // 整文档导入替换不应沿用先前恢复云端版本的 sourceVersionId。
+        const liveEntry = versionsRef.current.find((entry) => entry.live);
+        if (liveEntry?.sourceVersionId) {
+          setVersions(
+            versionsRef.current.map((entry) =>
+              entry.live ? { ...entry, sourceVersionId: undefined } : entry
+            )
+          );
+        }
+      }
       if (rollbackable && res.change) {
         pendingReplacementRef.current = {
           runtime: current,
@@ -874,10 +916,28 @@ export const WorkflowSessionProvider = ({
         }
         if (!res.ok) return false;
         if (res.change) {
-          recordVersionHistory(current, { title: customTitle, content: entry.content });
+          recordVersionHistory(current, {
+            title: customTitle,
+            content: entry.content,
+            sourceVersionId: entry.sourceVersionId
+          });
         }
       }
-      if (!res.change) return true;
+      if (!res.change) {
+        if (
+          entry.sourceVersionId !== undefined &&
+          versionsRef.current.some(
+            (item) => item.live && item.sourceVersionId !== entry.sourceVersionId
+          )
+        ) {
+          setVersions(
+            versionsRef.current.map((item) =>
+              item.live ? { ...item, sourceVersionId: entry.sourceVersionId } : item
+            )
+          );
+        }
+        return true;
+      }
 
       clearOverlays();
       focusIssueNode(undefined);
@@ -903,10 +963,10 @@ export const WorkflowSessionProvider = ({
       });
       const title = `${t('app:version_copy')}-${appVersion.versionName}`;
       if (!runtimeRef.current || runtimeRef.current.isDisposed()) {
-        initRuntime(content, title);
+        initRuntime(content, title, appVersion._id);
         return true;
       }
-      if (switchVersion({ title, content }, title)) return true;
+      if (switchVersion({ title, content, sourceVersionId: appVersion._id }, title)) return true;
     } catch {
       // 未能打开的历史版本不替换当前内容。
     }

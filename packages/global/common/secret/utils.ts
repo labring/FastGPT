@@ -4,8 +4,7 @@ import {
   SecretValueParseSchema,
   type ReferenceValue,
   type SecretValueType,
-  SecretValueTypeSchema,
-  type StoreSecretValueType
+  SecretValueTypeSchema
 } from './type';
 
 export type SecretValueReferenceResolver = (ref: ReferenceValue) => unknown;

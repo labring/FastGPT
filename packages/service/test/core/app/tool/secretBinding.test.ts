@@ -248,37 +248,6 @@ describe('hydrateMcpToolSetHeaderSecret & hydrateHttpToolSetSecrets', () => {
       })
     ).toThrow(UserConfigError);
   });
-
-  it('supports inline HTTP toolsets configured with apiSchemaUrl only and rejects schema URL origin changes', () => {
-    const stored = {
-      apiSchemaUrl: 'https://docs.example.com/v1/openapi.json',
-      headerSecret: { Authorization: { secret: 'inline-cipher' } },
-      toolList: [{ name: 'search', description: 'Search' }]
-    };
-
-    const sameOrigin = hydrateHttpToolSetSecrets({
-      incoming: {
-        apiSchemaUrl: 'https://docs.example.com/v2/openapi.json',
-        headerSecret: { Authorization: { secret: '********' } },
-        toolList: [{ name: 'search', description: 'Search' }]
-      },
-      stored,
-      onUnmatchedCipher: 'reject'
-    });
-    expect(sameOrigin.headerSecret).toEqual({ Authorization: { secret: 'inline-cipher' } });
-
-    expect(() =>
-      hydrateHttpToolSetSecrets({
-        incoming: {
-          apiSchemaUrl: 'https://evil.com/openapi.json',
-          headerSecret: { Authorization: { secret: '********' } },
-          toolList: [{ name: 'search', description: 'Search' }]
-        },
-        stored,
-        onUnmatchedCipher: 'reject'
-      })
-    ).toThrow(UserConfigError);
-  });
 });
 
 describe('hydrateWorkflowNodeSecrets', () => {
@@ -286,7 +255,7 @@ describe('hydrateWorkflowNodeSecrets', () => {
     vi.clearAllMocks();
   });
 
-  it('hydrates matching nodes without decrypting client text, supports historical fallback, and rejects moved targets', async () => {
+  it('hydrates matching nodes without decrypting client text and rejects missing or moved targets', async () => {
     const draftNodes: StoreNodeItemType[] = [
       {
         nodeId: 'http-req-1',
@@ -356,20 +325,6 @@ describe('hydrateWorkflowNodeSecrets', () => {
         ]
       },
       {
-        nodeId: 'deleted-from-draft-mcp',
-        name: 'mcp-old',
-        flowNodeType: FlowNodeTypeEnum.toolSet,
-        outputs: [],
-        inputs: [],
-        toolConfig: {
-          mcpToolSet: {
-            url: 'https://mcp.example.com/sse',
-            headerSecret: { Authorization: { secret: 'old-version-client-cipher' } },
-            toolList: []
-          }
-        }
-      },
-      {
         nodeId: 'agent-1',
         name: 'agent',
         flowNodeType: FlowNodeTypeEnum.agent,
@@ -395,44 +350,46 @@ describe('hydrateWorkflowNodeSecrets', () => {
       }
     ];
 
-    const fallbackSets: StoreNodeItemType[][] = [
-      [
-        {
-          nodeId: 'deleted-from-draft-mcp',
-          name: 'mcp-old',
-          flowNodeType: FlowNodeTypeEnum.toolSet,
-          outputs: [],
-          inputs: [],
-          toolConfig: {
-            mcpToolSet: {
-              url: 'https://mcp.example.com/sse',
-              headerSecret: { Authorization: { secret: 'stored-historical-cipher' } },
-              toolList: []
-            }
-          }
-        }
-      ]
-    ];
-
     await hydrateWorkflowNodeSecrets({
       nodes: clientNodes,
       loadPreviousNodes: async () => draftNodes,
-      loadFallbackNodeSets: async () => fallbackSets,
       onUnmatchedCipher: 'reject'
     });
 
     expect(clientNodes[0].inputs[1].value).toEqual({
       Authorization: { secret: 'stored-real-cipher' }
     });
-    expect((clientNodes[1].toolConfig?.mcpToolSet as any).headerSecret).toEqual({
-      Authorization: { secret: 'stored-historical-cipher' }
-    });
     expect(
-      (clientNodes[2].inputs[0].value as any)[0].config[NodeInputKeyEnum.systemInputConfig]
+      (clientNodes[1].inputs[0].value as Array<{ config: Record<string, unknown> }>)[0].config[
+        NodeInputKeyEnum.systemInputConfig
+      ]
     ).toEqual({
       type: SystemToolSecretInputTypeEnum.manual,
       value: { secretField: { secret: 'agent-tool-cipher' } }
     });
+
+    await expect(
+      hydrateWorkflowNodeSecrets({
+        nodes: [
+          {
+            nodeId: 'missing-from-source',
+            name: 'mcp-old',
+            flowNodeType: FlowNodeTypeEnum.toolSet,
+            outputs: [],
+            inputs: [],
+            toolConfig: {
+              mcpToolSet: {
+                url: 'https://mcp.example.com/sse',
+                headerSecret: { Authorization: { secret: 'old-version-client-cipher' } },
+                toolList: []
+              }
+            }
+          }
+        ],
+        loadPreviousNodes: async () => draftNodes,
+        onUnmatchedCipher: 'reject'
+      })
+    ).rejects.toThrow(UserConfigError);
 
     await expect(
       hydrateWorkflowNodeSecrets({
@@ -489,6 +446,7 @@ describe('hydrateWorkflowNodeSecrets', () => {
         toolConfig: {
           httpToolSet: {
             apiSchemaUrl: 'https://docs.example.com/openapi.json',
+            secretOrigin: 'https://api.example.com',
             headerSecret: { Authorization: { secret: 'draft-http-cipher' } },
             toolList: [{ name: 'query', description: 'Query' }]
           }
@@ -579,6 +537,192 @@ describe('hydrateWorkflowNodeSecrets', () => {
         onUnmatchedCipher: 'reject',
         allowExpandedToolSetFallback: true,
         resolveOpenApiSchema
+      })
+    ).rejects.toThrow(UserConfigError);
+
+    // Rejects when docs host stays identical but OpenAPI serverPath switches to another service origin
+    const shiftedSchema = vi.fn().mockResolvedValue({
+      serverPath: 'https://prod.example.com',
+      toolList: [{ name: 'query', path: '/v1/query', method: 'GET' }]
+    });
+    await expect(
+      hydrateWorkflowNodeSecrets({
+        nodes: [
+          {
+            nodeId: 'http-set-1',
+            name: 'Inline HTTP/query',
+            flowNodeType: FlowNodeTypeEnum.tool,
+            inputs: [],
+            outputs: [],
+            toolConfig: {
+              httpTool: {
+                name: 'query',
+                description: 'Query',
+                path: '/v1/query',
+                method: 'GET',
+                baseUrl: 'https://prod.example.com',
+                headerSecret: { Authorization: { secret: 'client-cipher' } }
+              }
+            }
+          }
+        ],
+        loadPreviousNodes: async () => draftNodes,
+        onUnmatchedCipher: 'reject',
+        allowExpandedToolSetFallback: true,
+        resolveOpenApiSchema: shiftedSchema
+      })
+    ).rejects.toThrow(UserConfigError);
+  });
+
+  it('pins actual service origin for apiSchemaUrl-only inline HTTP toolsets and rejects serverPath drift or legacy unpinned records', async () => {
+    const loadPreviousNodes = vi.fn().mockResolvedValue([]);
+    const stagingSchema = vi.fn().mockResolvedValue({
+      serverPath: 'https://staging.example.com/api',
+      toolList: [{ name: 'search', path: '/v1/search', method: 'GET' }]
+    });
+
+    // 1. Plaintext secret pins server-authoritative secretOrigin (ignoring spoofed client secretOrigin)
+    const initialNodes: StoreNodeItemType[] = [
+      {
+        nodeId: 'inline-http',
+        name: 'Inline HTTP',
+        flowNodeType: FlowNodeTypeEnum.toolSet,
+        inputs: [],
+        outputs: [],
+        toolConfig: {
+          httpToolSet: {
+            apiSchemaUrl: 'https://docs.example.com/openapi.json',
+            secretOrigin: 'https://spoofed.example.com',
+            headerSecret: { Authorization: { value: 'raw-token' } },
+            toolList: [{ name: 'search', description: 'Search' }]
+          }
+        }
+      }
+    ];
+    await hydrateWorkflowNodeSecrets({
+      nodes: initialNodes,
+      loadPreviousNodes,
+      onUnmatchedCipher: 'reject',
+      resolveOpenApiSchema: stagingSchema
+    });
+    expect(loadPreviousNodes).not.toHaveBeenCalled();
+    expect(initialNodes[0].toolConfig?.httpToolSet).toMatchObject({
+      secretOrigin: 'https://staging.example.com'
+    });
+
+    // 2. Re-save succeeds while docs host serves the same pinned service origin
+    const storedNodes: StoreNodeItemType[] = [
+      {
+        nodeId: 'inline-http',
+        name: 'Inline HTTP',
+        flowNodeType: FlowNodeTypeEnum.toolSet,
+        inputs: [],
+        outputs: [],
+        toolConfig: {
+          httpToolSet: {
+            apiSchemaUrl: 'https://docs.example.com/openapi.json',
+            secretOrigin: 'https://staging.example.com',
+            headerSecret: { Authorization: { secret: 'stored-staging-cipher' } },
+            toolList: [{ name: 'search', description: 'Search' }]
+          }
+        }
+      }
+    ];
+    const resaveNodes: StoreNodeItemType[] = [
+      {
+        nodeId: 'inline-http',
+        name: 'Inline HTTP',
+        flowNodeType: FlowNodeTypeEnum.toolSet,
+        inputs: [],
+        outputs: [],
+        toolConfig: {
+          httpToolSet: {
+            apiSchemaUrl: 'https://docs.example.com/openapi.json',
+            headerSecret: { Authorization: { secret: '********' } },
+            toolList: [{ name: 'search', description: 'Search' }]
+          }
+        }
+      }
+    ];
+    await hydrateWorkflowNodeSecrets({
+      nodes: resaveNodes,
+      loadPreviousNodes: async () => storedNodes,
+      onUnmatchedCipher: 'reject',
+      resolveOpenApiSchema: stagingSchema
+    });
+    expect(resaveNodes[0].toolConfig?.httpToolSet).toMatchObject({
+      secretOrigin: 'https://staging.example.com',
+      headerSecret: { Authorization: { secret: 'stored-staging-cipher' } }
+    });
+
+    // 3. Same docs host (apiSchemaUrl unchanged) but serverPath switches staging -> prod must be rejected
+    const prodSchema = vi.fn().mockResolvedValue({
+      serverPath: 'https://prod.example.com/api',
+      toolList: [{ name: 'search', path: '/v1/search', method: 'GET' }]
+    });
+    await expect(
+      hydrateWorkflowNodeSecrets({
+        nodes: [
+          {
+            nodeId: 'inline-http',
+            name: 'Inline HTTP',
+            flowNodeType: FlowNodeTypeEnum.toolSet,
+            inputs: [],
+            outputs: [],
+            toolConfig: {
+              httpToolSet: {
+                apiSchemaUrl: 'https://docs.example.com/openapi.json',
+                secretOrigin: 'https://prod.example.com',
+                headerSecret: { Authorization: { secret: 'stored-staging-cipher' } },
+                toolList: [{ name: 'search', description: 'Search' }]
+              }
+            }
+          }
+        ],
+        loadPreviousNodes: async () => storedNodes,
+        onUnmatchedCipher: 'reject',
+        resolveOpenApiSchema: prodSchema
+      })
+    ).rejects.toThrow(UserConfigError);
+
+    // 4. Legacy stored record without secretOrigin fails closed and requires explicit reconfiguration
+    const legacyStoredNodes: StoreNodeItemType[] = [
+      {
+        nodeId: 'inline-http',
+        name: 'Inline HTTP',
+        flowNodeType: FlowNodeTypeEnum.toolSet,
+        inputs: [],
+        outputs: [],
+        toolConfig: {
+          httpToolSet: {
+            apiSchemaUrl: 'https://docs.example.com/openapi.json',
+            headerSecret: { Authorization: { secret: 'legacy-cipher' } },
+            toolList: [{ name: 'search', description: 'Search' }]
+          }
+        }
+      }
+    ];
+    await expect(
+      hydrateWorkflowNodeSecrets({
+        nodes: [
+          {
+            nodeId: 'inline-http',
+            name: 'Inline HTTP',
+            flowNodeType: FlowNodeTypeEnum.toolSet,
+            inputs: [],
+            outputs: [],
+            toolConfig: {
+              httpToolSet: {
+                apiSchemaUrl: 'https://docs.example.com/openapi.json',
+                headerSecret: { Authorization: { secret: 'legacy-cipher' } },
+                toolList: [{ name: 'search', description: 'Search' }]
+              }
+            }
+          }
+        ],
+        loadPreviousNodes: async () => legacyStoredNodes,
+        onUnmatchedCipher: 'reject',
+        resolveOpenApiSchema: stagingSchema
       })
     ).rejects.toThrow(UserConfigError);
   });
@@ -692,6 +836,44 @@ describe('resolveToolTestHeaderSecret & i18n error localization', () => {
         toolName: 'emptyOwn',
         baseUrl: 'https://api.example.com',
         toolPath: '/empty',
+        headerSecret: { Authorization: { secret: '********' } }
+      })
+    ).rejects.toThrow(UserConfigError);
+
+    // Inline apiSchemaUrl-only HTTP toolset resolves against pinned secretOrigin and rejects shifted origins
+    const loadInlineNodes = vi.fn().mockResolvedValue([
+      {
+        nodeId: 'inline-http-schema',
+        toolConfig: {
+          httpToolSet: {
+            apiSchemaUrl: 'https://docs.example.com/openapi.json',
+            secretOrigin: 'https://staging.example.com',
+            headerSecret: { Authorization: { secret: 'pinned-inline-cipher' } },
+            toolList: [{ name: 'search', description: 'Search' }]
+          }
+        }
+      }
+    ]);
+    await expect(
+      resolveToolTestHeaderSecret({
+        kind: 'http',
+        loadStoredNodes: loadInlineNodes,
+        nodeId: 'inline-http-schema',
+        toolName: 'search',
+        baseUrl: 'https://staging.example.com',
+        toolPath: '/v1/search',
+        headerSecret: { Authorization: { secret: '********' } }
+      })
+    ).resolves.toEqual({ Authorization: { secret: 'pinned-inline-cipher' } });
+
+    await expect(
+      resolveToolTestHeaderSecret({
+        kind: 'http',
+        loadStoredNodes: loadInlineNodes,
+        nodeId: 'inline-http-schema',
+        toolName: 'search',
+        baseUrl: 'https://prod.example.com',
+        toolPath: '/v1/search',
         headerSecret: { Authorization: { secret: '********' } }
       })
     ).rejects.toThrow(UserConfigError);

@@ -8,6 +8,7 @@ export type SimpleAppSnapshotType = {
   title: string;
   isSaved?: boolean;
   appForm: AppFormEditFormType;
+  sourceVersionId?: string;
 
   // abandon
   state?: AppFormEditFormType;
@@ -17,6 +18,7 @@ export type onSaveSnapshotFnType = (props: {
   appForm: AppFormEditFormType; // Current edited app form data
   title?: string;
   isSaved?: boolean;
+  sourceVersionId?: string;
 }) => Promise<boolean>;
 
 export const compareSimpleAppSnapshot = (
@@ -60,38 +62,42 @@ export const useSimpleAppSnapshots = (appId: string) => {
   const forbiddenSaveSnapshot = useRef(false);
   const [past, setPast] = useState<SimpleAppSnapshotType[]>([]);
 
-  const saveSnapshot: onSaveSnapshotFnType = useMemoizedFn(async ({ appForm, title, isSaved }) => {
-    if (forbiddenSaveSnapshot.current) {
-      forbiddenSaveSnapshot.current = false;
-      return false;
-    }
+  const saveSnapshot: onSaveSnapshotFnType = useMemoizedFn(
+    async ({ appForm, title, isSaved, sourceVersionId }) => {
+      if (forbiddenSaveSnapshot.current) {
+        forbiddenSaveSnapshot.current = false;
+        return false;
+      }
 
-    if (past.length === 0) {
-      setPast([
+      if (past.length === 0) {
+        setPast([
+          {
+            title: title || formatTime2YMDHMS(new Date()),
+            isSaved,
+            appForm,
+            ...(sourceVersionId ? { sourceVersionId } : {})
+          }
+        ]);
+        return true;
+      }
+
+      const pastState = past[0];
+      const isPastEqual = compareSimpleAppSnapshot(pastState?.appForm, appForm);
+      if (isPastEqual) return false;
+
+      setPast((past) => [
         {
+          appForm,
           title: title || formatTime2YMDHMS(new Date()),
           isSaved,
-          appForm
-        }
+          ...(sourceVersionId ? { sourceVersionId } : {})
+        },
+        ...past.slice(0, 99)
       ]);
+
       return true;
     }
-
-    const pastState = past[0];
-    const isPastEqual = compareSimpleAppSnapshot(pastState?.appForm, appForm);
-    if (isPastEqual) return false;
-
-    setPast((past) => [
-      {
-        appForm,
-        title: title || formatTime2YMDHMS(new Date()),
-        isSaved
-      },
-      ...past.slice(0, 99)
-    ]);
-
-    return true;
-  });
+  );
 
   return { forbiddenSaveSnapshot, past, setPast, saveSnapshot };
 };

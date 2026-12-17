@@ -58,6 +58,11 @@ const Header = ({
   const appName = useContextSelector(AppContext, (v) => v.appDetail?.name);
   const onSaveApp = useContextSelector(AppContext, (v) => v.onSaveApp);
   const currentTab = useContextSelector(AppContext, (v) => v.currentTab);
+  const openPublishedVersion = useContextSelector(AppContext, (v) => v.openPublishedVersion);
+  const publishedVersionId = useContextSelector(
+    AppContext,
+    (v) => v.appDetail?.publishedVersionId
+  );
 
   const { lastAppListRouteType, feConfigs } = useSystemStore();
   const { teamPlanStatus } = useUserStore();
@@ -85,6 +90,14 @@ const Header = ({
   );
 
   const [lastSavedForm, setLastSavedForm] = useState<AppFormEditFormType>();
+  // undefined 表示沿用初始状态（如 openPublishedVersion），null 表示已显式清空。
+  const [restoredSourceVersionId, setRestoredSourceVersionId] = useState<string | null>();
+  const activeSourceVersionId =
+    restoredSourceVersionId === undefined
+      ? openPublishedVersion && !lastSavedForm
+        ? publishedVersionId
+        : undefined
+      : (restoredSourceVersionId ?? undefined);
   const { runAsync: onClickSave, loading } = useRequest(
     async ({
       isPublish,
@@ -103,10 +116,14 @@ const Header = ({
         chatConfig: submittedForm.chatConfig,
         isPublish,
         versionName,
-        autoSave
+        autoSave,
+        ...(activeSourceVersionId ? { sourceVersionId: activeSourceVersionId } : {})
       });
       // 表单历史在保存期间还会变化，回执只确认本次提交的内容。
-      if (saved) setLastSavedForm(submittedForm);
+      if (saved) {
+        setLastSavedForm(submittedForm);
+        setRestoredSourceVersionId(null);
+      }
       return saved;
     }
   );
@@ -123,9 +140,11 @@ const Header = ({
       const regex = new RegExp(`(${copyText}-)\\1+`, 'g');
       const title = customTitle.replace(regex, `$1`);
 
+      setRestoredSourceVersionId(data.sourceVersionId ?? null);
       return saveSnapshot({
         appForm: data.appForm,
-        title
+        title,
+        sourceVersionId: data.sourceVersionId
       });
     },
     [saveSnapshot, setAppForm, t]
@@ -139,8 +158,10 @@ const Header = ({
 
       const res = saveSnapshot({
         appForm,
-        title: `${t('app:version_copy')}-${appVersion.versionName}`
+        title: `${t('app:version_copy')}-${appVersion.versionName}`,
+        sourceVersionId: appVersion._id
       });
+      setRestoredSourceVersionId(appVersion._id);
       forbiddenSaveSnapshotRef.current = true;
 
       setAppForm(appForm);

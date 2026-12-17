@@ -8,6 +8,7 @@ import {
   FlowNodeInputTypeEnum,
   FlowNodeTypeEnum
 } from '@fastgpt/global/core/workflow/node/constant';
+import type { RuntimeNodeItemType } from '@fastgpt/global/core/workflow/runtime/type';
 
 const mocks = vi.hoisted(() => ({
   authApp: vi.fn(),
@@ -427,7 +428,7 @@ describe('workflow debug API chatId', () => {
 
   it('hydrates and host-binds expanded inline MCP & HTTP toolset single-step debug nodes', async () => {
     // 1. Inline MCP toolset single-step debug
-    const storedMcpToolSetNode = {
+    const storedMcpToolSetNode: RuntimeNodeItemType = {
       nodeId: 'mcp-set-1',
       name: 'MCP ToolSet',
       flowNodeType: FlowNodeTypeEnum.toolSet,
@@ -454,11 +455,12 @@ describe('workflow debug API chatId', () => {
         ...storedMcpToolSetNode,
         toolConfig: {
           mcpToolSet: {
-            ...storedMcpToolSetNode.toolConfig.mcpToolSet,
-            headerSecret: { Authorization: { secret: '********' } }
+            url: 'https://mcp.example.com/sse',
+            headerSecret: { Authorization: { secret: '********' } },
+            toolList: [{ name: 'search', description: 'Search' }]
           }
         }
-      } as any,
+      },
       toolIndex: 0,
       debugData: {
         type: 'mcp',
@@ -504,7 +506,7 @@ describe('workflow debug API chatId', () => {
     expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
 
     // 2. Inline HTTP toolset (with baseUrl) single-step debug
-    const storedHttpBaseNode = {
+    const storedHttpBaseNode: RuntimeNodeItemType = {
       nodeId: 'http-set-1',
       name: 'HTTP ToolSet',
       flowNodeType: FlowNodeTypeEnum.toolSet,
@@ -531,11 +533,12 @@ describe('workflow debug API chatId', () => {
         ...storedHttpBaseNode,
         toolConfig: {
           httpToolSet: {
-            ...storedHttpBaseNode.toolConfig.httpToolSet,
-            headerSecret: { Authorization: { secret: '********' } }
+            baseUrl: 'https://api.example.com',
+            headerSecret: { Authorization: { secret: '********' } },
+            toolList: [{ name: 'search', description: 'Search' }]
           }
         }
-      } as any,
+      },
       toolIndex: 0,
       debugData: {
         type: 'http',
@@ -583,7 +586,7 @@ describe('workflow debug API chatId', () => {
     expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
 
     // 3. Inline HTTP toolset (apiSchemaUrl only, no baseUrl) single-step debug
-    const storedHttpSchemaNode = {
+    const storedHttpSchemaNode: RuntimeNodeItemType = {
       nodeId: 'http-schema-1',
       name: 'Schema HTTP ToolSet',
       flowNodeType: FlowNodeTypeEnum.toolSet,
@@ -593,6 +596,7 @@ describe('workflow debug API chatId', () => {
       toolConfig: {
         httpToolSet: {
           apiSchemaUrl: 'https://schema.example.com/openapi.json',
+          secretOrigin: 'https://api.example.com',
           headerSecret: { Authorization: { secret: 'real-schema-cipher' } },
           toolList: [{ name: 'search', description: 'Search' }]
         }
@@ -624,11 +628,12 @@ describe('workflow debug API chatId', () => {
         ...storedHttpSchemaNode,
         toolConfig: {
           httpToolSet: {
-            ...storedHttpSchemaNode.toolConfig.httpToolSet,
-            headerSecret: { Authorization: { secret: '********' } }
+            apiSchemaUrl: 'https://schema.example.com/openapi.json',
+            headerSecret: { Authorization: { secret: '********' } },
+            toolList: [{ name: 'search', description: 'Search' }]
           }
         }
-      } as any,
+      },
       toolIndex: 0,
       debugData: {
         type: 'http',
@@ -672,6 +677,77 @@ describe('workflow debug API chatId', () => {
         ],
         edges: []
       })
+    ).rejects.toThrow(UserConfigError);
+    expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
+
+    // Same docs host (apiSchemaUrl unchanged) but OpenAPI servers[0].url switched to prod origin
+    mocks.fetchOpenAPISchemaByUrl.mockResolvedValue({
+      openapi: '3.0.0',
+      info: { title: 'Test', version: '1.0.0' },
+      servers: [{ url: 'https://prod.example.com' }],
+      paths: {
+        '/search': {
+          get: {
+            operationId: 'search',
+            summary: 'Search',
+            responses: { '200': { description: 'ok' } }
+          }
+        }
+      }
+    });
+    await expect(
+      callDebug({
+        appId,
+        nodes: [
+          {
+            ...expandedHttpSchemaNode!,
+            toolConfig: {
+              httpTool: {
+                ...expandedHttpSchemaNode!.toolConfig!.httpTool!,
+                baseUrl: 'https://prod.example.com'
+              }
+            }
+          }
+        ],
+        edges: []
+      })
+    ).rejects.toThrow(UserConfigError);
+    expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
+
+    // Legacy apiSchemaUrl-only draft node without pinned secretOrigin must fail closed
+    mocks.getAppDraftWorkflow.mockResolvedValue({
+      nodes: [
+        {
+          ...storedHttpSchemaNode,
+          toolConfig: {
+            httpToolSet: {
+              apiSchemaUrl: 'https://schema.example.com/openapi.json',
+              headerSecret: { Authorization: { secret: 'real-schema-cipher' } },
+              toolList: [{ name: 'search', description: 'Search' }]
+            }
+          }
+        }
+      ],
+      edges: [],
+      chatConfig: savedChatConfig,
+      resources: []
+    });
+    mocks.fetchOpenAPISchemaByUrl.mockResolvedValue({
+      openapi: '3.0.0',
+      info: { title: 'Test', version: '1.0.0' },
+      servers: [{ url: 'https://api.example.com' }],
+      paths: {
+        '/search': {
+          get: {
+            operationId: 'search',
+            summary: 'Search',
+            responses: { '200': { description: 'ok' } }
+          }
+        }
+      }
+    });
+    await expect(
+      callDebug({ appId, nodes: [expandedHttpSchemaNode], edges: [] })
     ).rejects.toThrow(UserConfigError);
     expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
   });

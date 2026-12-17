@@ -256,7 +256,11 @@ const AppContextProvider = ({
       }
 
       try {
-        await postPublishApp(scope.appId, data);
+        const publishBody =
+          data.sourceVersionId === undefined && request?.sourceVersionId
+            ? { ...data, sourceVersionId: request.sourceVersionId }
+            : data;
+        await postPublishApp(scope.appId, publishBody);
       } catch (error) {
         if (
           typeof error === 'object' &&

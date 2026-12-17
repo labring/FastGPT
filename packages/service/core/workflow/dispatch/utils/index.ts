@@ -1,5 +1,6 @@
 import { getErrText, UserConfigError } from '@fastgpt/global/common/error/utils';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
+import { isSecretValueConfigured } from '@fastgpt/global/common/secret/utils';
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
 import type { ChatItemMiniType } from '@fastgpt/global/core/chat/type';
 import { hasContextCheckpoint } from '@fastgpt/global/core/chat/utils';
@@ -696,16 +697,27 @@ export const rewriteRuntimeWorkFlow = async ({
             const effectiveBaseUrl = httpToolSet.baseUrl?.trim() || apiSchema.serverPath;
             const baseOrigin = extractStaticUrlOrigin(effectiveBaseUrl);
             const hasCommonSecret = Boolean(
-              httpToolSet.headerSecret && Object.keys(httpToolSet.headerSecret).length > 0
+              httpToolSet.headerSecret &&
+                Object.values(httpToolSet.headerSecret).some(isSecretValueConfigured)
             );
+            const pinnedOrigin = httpToolSet.baseUrl?.trim()
+              ? extractStaticUrlOrigin(httpToolSet.baseUrl)
+              : extractStaticUrlOrigin(httpToolSet.secretOrigin);
+
+            if (hasCommonSecret && (!pinnedOrigin || !baseOrigin || baseOrigin !== pinnedOrigin)) {
+              throw new UserConfigError(
+                'HTTP tool target origin mismatch for common credentials',
+                i18nT('app:secret_binding_error_reconfigure_required')
+              );
+            }
 
             toolList.forEach((tool, index) => {
-              if (hasCommonSecret && effectiveBaseUrl?.trim()) {
+              if (hasCommonSecret) {
                 const targetOrigin = resolveHttpToolTargetOrigin({
                   baseUrl: effectiveBaseUrl,
                   toolPath: tool.path
                 });
-                if (!baseOrigin || !targetOrigin || targetOrigin !== baseOrigin) {
+                if (!pinnedOrigin || !targetOrigin || targetOrigin !== pinnedOrigin) {
                   throw new UserConfigError(
                     'HTTP tool target origin mismatch for common credentials',
                     i18nT('app:secret_binding_error_reconfigure_required')
