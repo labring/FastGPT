@@ -19,6 +19,7 @@ import {
   OpsPerfEventSchema
 } from '@fastgpt/global/common/opsPerf/type';
 import { GetDataChartsQuerySchema } from '@fastgpt/global/openapi/admin/dashboard/api';
+import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import {
   DatasetSearchPerfEventItemSchema,
   GetDatasetSearchPerfEventsQuerySchema,
@@ -192,7 +193,17 @@ describe('opsPerf histogram and scale utilities', () => {
     expect(evt.domain).toBe('dataset.rerank');
     expect(evt.errorCode).toBe('RERANK_FALLBACK');
     expect('errorMessage' in evt).toBe(false);
-    expect(() => OpsPerfErrorCodeWriteSchema.parse('RAW_UNTRUSTED_CODE')).toThrow();
+    expect(OpsPerfErrorCodeWriteSchema.safeParse('RERANK_FALLBACK')).toEqual({
+      success: true,
+      data: 'RERANK_FALLBACK'
+    });
+    const invalidErrCode = OpsPerfErrorCodeWriteSchema.safeParse('RAW_UNTRUSTED_CODE');
+    expect(invalidErrCode.success).toBe(false);
+    if (!invalidErrCode.success) {
+      expect(invalidErrCode.error.issues).toEqual(
+        expect.arrayContaining([expect.objectContaining({ code: 'invalid_value', path: [] })])
+      );
+    }
 
     const unknownBucket = OpsPerfBucketSchema.parse({
       ...bucket,
@@ -212,21 +223,71 @@ describe('opsPerf histogram and scale utilities', () => {
   });
 
   it('enforces strict query filters and degrades unknown admin performance response enums', () => {
-    expect(() =>
-      GetDatasetSearchPerfQuerySchema.parse({ rangeHours: 24, searchMode: 'futureMode' })
-    ).toThrow();
-    expect(() =>
-      GetDatasetSearchPerfQuerySchema.parse({ rangeHours: 24, indexScale: 'futureScale' })
-    ).toThrow();
-    expect(() =>
-      GetDatasetSearchPerfEventsQuerySchema.parse({ rangeHours: 24, reason: 'futureReason' })
-    ).toThrow();
-    expect(() =>
-      GetDataChartsQuerySchema.parse({ startTime: '2026-01-01', granularity: 'year' })
-    ).toThrow();
-    expect(() =>
-      GetDataChartsQuerySchema.parse({ startTime: '2026-01-01', sources: ['unknown_source'] })
-    ).toThrow();
+    const assertInvalidEnum = (
+      result: {
+        success: boolean;
+        error?: { issues: Array<{ code: string; path: PropertyKey[] }> };
+      },
+      expectedPath: PropertyKey[]
+    ) => {
+      expect(result.success).toBe(false);
+      if (!result.success && result.error) {
+        expect(result.error.issues).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ code: 'invalid_value', path: expectedPath })
+          ])
+        );
+      }
+    };
+
+    // 合法基线
+    expect(
+      GetDatasetSearchPerfQuerySchema.safeParse({
+        rangeHours: 24,
+        searchMode: 'embedding',
+        indexScale: 's_10k'
+      }).success
+    ).toBe(true);
+    expect(
+      GetDatasetSearchPerfEventsQuerySchema.safeParse({
+        rangeHours: 24,
+        reason: 'error',
+        searchMode: 'mixedRecall',
+        indexScale: 'm_100k'
+      }).success
+    ).toBe(true);
+    expect(
+      GetDataChartsQuerySchema.safeParse({
+        startTime: '2026-01-01',
+        granularity: 'month',
+        sources: [UsageSourceEnum.fastgpt]
+      }).success
+    ).toBe(true);
+
+    // 非法枚举精确拒绝原因与字段路径断言
+    assertInvalidEnum(
+      GetDatasetSearchPerfQuerySchema.safeParse({ rangeHours: 24, searchMode: 'futureMode' }),
+      ['searchMode']
+    );
+    assertInvalidEnum(
+      GetDatasetSearchPerfQuerySchema.safeParse({ rangeHours: 24, indexScale: 'futureScale' }),
+      ['indexScale']
+    );
+    assertInvalidEnum(
+      GetDatasetSearchPerfEventsQuerySchema.safeParse({ rangeHours: 24, reason: 'futureReason' }),
+      ['reason']
+    );
+    assertInvalidEnum(
+      GetDataChartsQuerySchema.safeParse({ startTime: '2026-01-01', granularity: 'year' }),
+      ['granularity']
+    );
+    assertInvalidEnum(
+      GetDataChartsQuerySchema.safeParse({
+        startTime: '2026-01-01',
+        sources: ['unknown_source']
+      }),
+      ['sources', 0]
+    );
 
     const degradedOverview = GetDatasetSearchPerfResponseSchema.parse({
       meta: {

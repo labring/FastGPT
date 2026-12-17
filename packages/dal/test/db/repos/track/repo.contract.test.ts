@@ -181,12 +181,25 @@ describe('TrackRepository Phase 1A topology & schema guards', () => {
     expect(parsed.uid).toBe('u1');
     expect(parsed.data).toEqual({ foo: 1 });
 
-    expect(() =>
-      CreateTrackWriteSchema.parse({
-        event: 'legacyRemovedOrFutureTrackEvent',
+    expect(
+      CreateTrackWriteSchema.safeParse({
+        event: TrackEnum.dailyUserActive,
         uid: 'u1'
-      })
-    ).toThrow();
+      }).success
+    ).toBe(true);
+
+    const invalidWrite = CreateTrackWriteSchema.safeParse({
+      event: 'legacyRemovedOrFutureTrackEvent',
+      uid: 'u1'
+    });
+    expect(invalidWrite.success).toBe(false);
+    if (!invalidWrite.success) {
+      expect(invalidWrite.error.issues).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ code: 'invalid_value', path: ['event'] })
+        ])
+      );
+    }
   });
 
   it('upgrades a legacy 2-arg tracks model and all 5 frozen indexes in place with zero drift', async () => {

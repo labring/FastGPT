@@ -108,7 +108,7 @@ export default function DatasetSearchPerf(): JSX.Element {
       embedding: t('common:core.dataset.search.mode.embedding'),
       fullTextRecall: t('common:core.dataset.search.mode.fullTextRecall'),
       mixedRecall: t('common:core.dataset.search.mode.mixedRecall'),
-      unknown: t('admin:ops_perf_scale_unknown')
+      unknown: t('common:UnKnow')
     }),
     [t]
   );
@@ -254,7 +254,7 @@ export default function DatasetSearchPerf(): JSX.Element {
   );
 
   const maxScaleP95 = useMemo(
-    () => Math.max(...(overview?.indexScaleStats?.map((s) => s.p95Ms) ?? [1]), 1),
+    () => Math.max(...(overview?.indexScaleStats?.map((s) => s.p95Ms ?? 0) ?? [1]), 1),
     [overview]
   );
 
@@ -583,9 +583,18 @@ export default function DatasetSearchPerf(): JSX.Element {
 
               <Box>
                 {(overview?.indexScaleStats ?? []).map((row) => {
-                  const isSelected = indexScale === row.scale;
-                  const p50Width = Math.min(100, (row.p50Ms / maxScaleP95) * 100);
-                  const p95Width = Math.min(100, (row.p95Ms / maxScaleP95) * 100);
+                  const isFilterable = row.filterable !== false;
+                  const isSelected = isFilterable && indexScale === row.scale;
+                  const percentiles =
+                    row.p50Ms !== null && row.p95Ms !== null
+                      ? { p50Ms: row.p50Ms, p95Ms: row.p95Ms }
+                      : null;
+                  const p50Width = percentiles
+                    ? Math.min(100, (percentiles.p50Ms / maxScaleP95) * 100)
+                    : 0;
+                  const p95Width = percentiles
+                    ? Math.min(100, (percentiles.p95Ms / maxScaleP95) * 100)
+                    : 0;
                   return (
                     <Box
                       key={row.scale}
@@ -593,20 +602,24 @@ export default function DatasetSearchPerf(): JSX.Element {
                       px={2.5}
                       mb={1.5}
                       borderRadius={'md'}
-                      cursor={'pointer'}
+                      cursor={isFilterable ? 'pointer' : 'default'}
                       bg={isSelected ? 'primary.50' : 'transparent'}
                       borderWidth={'1px'}
                       borderColor={isSelected ? 'primary.300' : 'transparent'}
-                      _hover={{ bg: isSelected ? 'primary.50' : 'myGray.50' }}
-                      onClick={() =>
-                        setIndexScale((prev) => (prev === row.scale ? 'all' : row.scale))
+                      _hover={
+                        isFilterable ? { bg: isSelected ? 'primary.50' : 'myGray.50' } : undefined
+                      }
+                      onClick={
+                        isFilterable
+                          ? () => setIndexScale((prev) => (prev === row.scale ? 'all' : row.scale))
+                          : undefined
                       }
                     >
                       <Flex
                         justify={'space-between'}
                         align={'center'}
                         fontSize={'xs'}
-                        mb={1}
+                        mb={percentiles ? 1 : 0}
                         gap={2}
                       >
                         <HStack spacing={1.5} minW={0} flexWrap={'nowrap'}>
@@ -634,35 +647,50 @@ export default function DatasetSearchPerf(): JSX.Element {
                           whiteSpace={'nowrap'}
                           flexShrink={0}
                         >
-                          <Text as={'span'} color={'blue.600'} fontWeight={'semibold'}>
-                            {Math.round(row.p50Ms)}
-                          </Text>
-                          {' / '}
-                          <Text as={'span'} color={'orange.600'} fontWeight={'semibold'}>
-                            {Math.round(row.p95Ms)} ms
-                          </Text>
+                          {percentiles ? (
+                            <>
+                              <Text as={'span'} color={'blue.600'} fontWeight={'semibold'}>
+                                {Math.round(percentiles.p50Ms)}
+                              </Text>
+                              {' / '}
+                              <Text as={'span'} color={'orange.600'} fontWeight={'semibold'}>
+                                {Math.round(percentiles.p95Ms)} ms
+                              </Text>
+                            </>
+                          ) : (
+                            <Text as={'span'} color={'myGray.400'}>
+                              -
+                            </Text>
+                          )}
                         </Text>
                       </Flex>
-                      <Box h={'8px'} bg={'myGray.100'} borderRadius={'full'} position={'relative'}>
+                      {percentiles && (
                         <Box
-                          position={'absolute'}
-                          left={0}
-                          top={0}
-                          bottom={0}
-                          w={`${p95Width.toFixed(1)}%`}
-                          bg={'orange.300'}
+                          h={'8px'}
+                          bg={'myGray.100'}
                           borderRadius={'full'}
-                        />
-                        <Box
-                          position={'absolute'}
-                          left={0}
-                          top={0}
-                          bottom={0}
-                          w={`${p50Width.toFixed(1)}%`}
-                          bg={'blue.500'}
-                          borderRadius={'full'}
-                        />
-                      </Box>
+                          position={'relative'}
+                        >
+                          <Box
+                            position={'absolute'}
+                            left={0}
+                            top={0}
+                            bottom={0}
+                            w={`${p95Width.toFixed(1)}%`}
+                            bg={'orange.300'}
+                            borderRadius={'full'}
+                          />
+                          <Box
+                            position={'absolute'}
+                            left={0}
+                            top={0}
+                            bottom={0}
+                            w={`${p50Width.toFixed(1)}%`}
+                            bg={'blue.500'}
+                            borderRadius={'full'}
+                          />
+                        </Box>
+                      )}
                     </Box>
                   );
                 })}

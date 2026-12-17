@@ -770,40 +770,61 @@ describe('OpsPerfEventRepository live contract (Phase 1A MongoDB shared mode)', 
           status: 'unknown',
           errorCode: undefined
         });
-        expect(() =>
-          CreateOpsPerfEventWriteSchema.parse({
-            domain: 'dataset.search',
-            createTime: baseTime,
-            expireAt: createFutureExpireAt(baseTime),
-            reason: 'future_reason',
-            status: 'ok',
-            totalMs: 10,
-            dims: {
-              searchMode: 'embedding',
-              indexScale: 's_10k',
-              usingReRank: false,
-              usingExtension: false,
-              searchEngine: 'pg'
-            }
-          })
-        ).toThrow();
-        expect(() =>
-          CreateOpsPerfEventWriteSchema.parse({
-            domain: 'dataset.search',
-            createTime: baseTime,
-            expireAt: createFutureExpireAt(baseTime),
-            reason: 'sample',
-            status: 'future_status',
-            totalMs: 10,
-            dims: {
-              searchMode: 'embedding',
-              indexScale: 's_10k',
-              usingReRank: false,
-              usingExtension: false,
-              searchEngine: 'pg'
-            }
-          })
-        ).toThrow();
+        const baseEventWrite = {
+          domain: 'dataset.search' as const,
+          createTime: baseTime,
+          expireAt: createFutureExpireAt(baseTime),
+          reason: 'sample' as const,
+          status: 'ok' as const,
+          totalMs: 10,
+          dims: {
+            searchMode: 'embedding' as const,
+            indexScale: 's_10k' as const,
+            usingReRank: false,
+            usingExtension: false,
+            searchEngine: 'pg' as const
+          }
+        };
+        expect(CreateOpsPerfEventWriteSchema.safeParse(baseEventWrite).success).toBe(true);
+
+        const invalidReason = CreateOpsPerfEventWriteSchema.safeParse({
+          ...baseEventWrite,
+          reason: 'future_reason'
+        });
+        expect(invalidReason.success).toBe(false);
+        if (!invalidReason.success) {
+          expect(invalidReason.error.issues).toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({ code: 'invalid_value', path: ['reason'] })
+            ])
+          );
+        }
+
+        const invalidStatus = CreateOpsPerfEventWriteSchema.safeParse({
+          ...baseEventWrite,
+          status: 'future_status'
+        });
+        expect(invalidStatus.success).toBe(false);
+        if (!invalidStatus.success) {
+          expect(invalidStatus.error.issues).toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({ code: 'invalid_value', path: ['status'] })
+            ])
+          );
+        }
+
+        const invalidErrorCode = CreateOpsPerfEventWriteSchema.safeParse({
+          ...baseEventWrite,
+          errorCode: 'FUTURE_CODE'
+        });
+        expect(invalidErrorCode.success).toBe(false);
+        if (!invalidErrorCode.success) {
+          expect(invalidErrorCode.error.issues).toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({ code: 'invalid_value', path: ['errorCode'] })
+            ])
+          );
+        }
       });
 
       it('commits and rolls back log transactions, handles active tx ordered writes/reads, and rejects main DbSession', async () => {

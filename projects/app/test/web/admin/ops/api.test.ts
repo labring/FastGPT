@@ -37,7 +37,8 @@ describe('admin ops performance api boundary', () => {
     expect(res).toEqual(validPayload);
   });
 
-  it('normalizes unknown overview enums and folds duplicate unknown index scales', async () => {
+  it('normalizes unknown overview enums, disables filtering on fallback scales, and nulls non-derivable merged metrics', async () => {
+    // 1. 多个未来未知规模折叠：仅合并可推导字段，分位数与 HNSW 命中率置 null 且禁用点击联动
     mocks.GET.mockResolvedValueOnce({
       meta: { searchEngine: 'future_engine', bucketGranularity: 'week' },
       summary: { totalCount: 10 },
@@ -99,17 +100,126 @@ describe('admin ops performance api boundary', () => {
     expect(res?.stageStats[0]?.group).toBe('serial');
     expect(res?.indexScaleStats).toHaveLength(2);
     expect(res?.indexScaleStats[0]?.scale).toBe('s_10k');
+    expect(res?.indexScaleStats[0]?.filterable).toBeUndefined();
     expect(res?.indexScaleStats[1]).toEqual({
       scale: 'unknown',
       count: 6,
       ratio: expect.closeTo(0.6, 5),
       avgMs: 200,
-      p50Ms: 200,
-      p95Ms: 400,
-      p99Ms: 500,
+      p50Ms: null,
+      p95Ms: null,
+      p99Ms: null,
       errorRate: expect.closeTo(1 / 3, 5),
-      pgHnswRate: expect.closeTo(5 / 6, 5)
+      pgHnswRate: null,
+      filterable: false
     });
+
+    // 2. 单个未来未知规模：保留精确单组分位数与 HNSW 命中率，但禁用点击联动避免误发 indexScale=unknown
+    mocks.GET.mockResolvedValueOnce({
+      meta: { searchEngine: 'pg', bucketGranularity: 'hour' },
+      summary: { totalCount: 3 },
+      trend: [],
+      stageStats: [],
+      indexScaleStats: [
+        {
+          scale: 'xxxl_future',
+          count: 3,
+          ratio: 1,
+          avgMs: 120,
+          p50Ms: 110,
+          p95Ms: 220,
+          p99Ms: 260,
+          errorRate: 0,
+          pgHnswRate: 0.8
+        }
+      ]
+    });
+    const singleFuture = await getDatasetSearchPerfOverview({ rangeHours: 24 });
+    expect(singleFuture?.indexScaleStats).toEqual([
+      {
+        scale: 'unknown',
+        count: 3,
+        ratio: 1,
+        avgMs: 120,
+        p50Ms: 110,
+        p95Ms: 220,
+        p99Ms: 260,
+        errorRate: 0,
+        pgHnswRate: 0.8,
+        filterable: false
+      }
+    ]);
+
+    // 3. 原生 unknown 与未来规模混合折叠：禁用联动并置空不可推导分位数/命中率；原生 unknown 单独存在时保留筛选能力
+    mocks.GET.mockResolvedValueOnce({
+      meta: { searchEngine: 'pg', bucketGranularity: 'hour' },
+      summary: { totalCount: 10 },
+      trend: [],
+      stageStats: [],
+      indexScaleStats: [
+        {
+          scale: 'unknown',
+          count: 7,
+          ratio: 0.7,
+          avgMs: 40,
+          p50Ms: 30,
+          p95Ms: 60,
+          p99Ms: 80,
+          errorRate: 0,
+          pgHnswRate: 1
+        },
+        {
+          scale: 'xxxl_future',
+          count: 3,
+          ratio: 0.3,
+          avgMs: 140,
+          p50Ms: 100,
+          p95Ms: 200,
+          p99Ms: 250,
+          errorRate: 0.1,
+          pgHnswRate: 0
+        }
+      ]
+    });
+    const mixed = await getDatasetSearchPerfOverview({ rangeHours: 24 });
+    expect(mixed?.indexScaleStats).toEqual([
+      {
+        scale: 'unknown',
+        count: 10,
+        ratio: 1,
+        avgMs: 70,
+        p50Ms: null,
+        p95Ms: null,
+        p99Ms: null,
+        errorRate: expect.closeTo(0.03, 5),
+        pgHnswRate: null,
+        filterable: false
+      }
+    ]);
+
+    mocks.GET.mockResolvedValueOnce({
+      meta: { searchEngine: 'pg', bucketGranularity: 'hour' },
+      summary: { totalCount: 5 },
+      trend: [],
+      stageStats: [],
+      indexScaleStats: [
+        {
+          scale: 'unknown',
+          count: 5,
+          ratio: 1,
+          avgMs: 35,
+          p50Ms: 30,
+          p95Ms: 50,
+          p99Ms: 60,
+          errorRate: 0,
+          pgHnswRate: 0.95
+        }
+      ]
+    });
+    const nativeOnly = await getDatasetSearchPerfOverview({ rangeHours: 24 });
+    expect(nativeOnly?.indexScaleStats[0]?.filterable).toBeUndefined();
+    expect(nativeOnly?.indexScaleStats[0]?.p50Ms).toBe(30);
+    expect(nativeOnly?.indexScaleStats[0]?.pgHnswRate).toBe(0.95);
   });
 
   it('normalizes malformed events payload to empty pagination shape', async () => {

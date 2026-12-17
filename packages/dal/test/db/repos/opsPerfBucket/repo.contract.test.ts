@@ -826,17 +826,34 @@ describe('OpsPerfBucketRepository live contract (Phase 1A MongoDB shared mode)',
             metrics: null
           }).granularity
         ).toBe('unknown');
-        expect(() =>
-          MergeOpsPerfBucketItemWriteSchema.parse({
-            domain: 'dataset.embedding',
-            granularity: '1d',
-            bucketTime: hour1,
-            expireAt: createFutureExpireAt(hour1),
-            dimKey: 'invalid_granularity',
-            dims: { model: 'bge' },
-            total: { count: 1, errorCount: 0, sumMs: 10, maxMs: 10, hist: {} }
-          })
-        ).toThrow();
+        const validWriteBucket = MergeOpsPerfBucketItemWriteSchema.safeParse({
+          domain: 'dataset.embedding',
+          granularity: '1h',
+          bucketTime: hour1,
+          expireAt: createFutureExpireAt(hour1),
+          dimKey: 'valid_granularity',
+          dims: { model: 'bge' },
+          total: { count: 1, errorCount: 0, sumMs: 10, maxMs: 10, hist: {} }
+        });
+        expect(validWriteBucket.success).toBe(true);
+
+        const invalidWriteBucket = MergeOpsPerfBucketItemWriteSchema.safeParse({
+          domain: 'dataset.embedding',
+          granularity: '1d',
+          bucketTime: hour1,
+          expireAt: createFutureExpireAt(hour1),
+          dimKey: 'invalid_granularity',
+          dims: { model: 'bge' },
+          total: { count: 1, errorCount: 0, sumMs: 10, maxMs: 10, hist: {} }
+        });
+        expect(invalidWriteBucket.success).toBe(false);
+        if (!invalidWriteBucket.success) {
+          expect(invalidWriteBucket.error.issues).toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({ code: 'invalid_value', path: ['granularity'] })
+            ])
+          );
+        }
 
         await ctx.insertRawRow({
           table: OpsPerfBucketCollectionName,
