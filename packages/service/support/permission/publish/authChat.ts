@@ -35,7 +35,7 @@ const authOutLinkAppAccess = async ({
       per: ReadPermissionVal,
       isRoot
     });
-    return { tmbId };
+    return { tmbId, isRoot: true };
   }
 
   const memberTmbId = await injectRepo(TeamMemberRepoToken).findActiveIdByTeamAndUser({
@@ -51,7 +51,7 @@ const authOutLinkAppAccess = async ({
     isRoot
   });
 
-  return { tmbId: memberTmbId };
+  return { tmbId: memberTmbId, isRoot: false };
 };
 
 /** 校验外链及应用访问资格，再通过发布配置中的身份钩子解析可信会话 UID。 */
@@ -108,6 +108,7 @@ export async function authOutLinkChatStart({
     teamId: outLinkConfig.teamId,
     tmbId: appAccess?.tmbId ?? outLinkConfig.tmbId,
     hasVerifiedMember: Boolean(appAccess?.tmbId),
+    isRoot: Boolean(appAccess?.isRoot),
     authType: AuthUserTypeEnum.token,
     showCite: outLinkConfig.showCite,
     showRunningStatus: outLinkConfig.showRunningStatus,

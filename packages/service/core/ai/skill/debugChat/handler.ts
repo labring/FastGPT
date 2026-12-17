@@ -1,60 +1,63 @@
+import { randomUUID } from 'node:crypto';
+import type { WorkflowSkillDebugRunInput } from '@fastgpt/dal/redis/workflow/runPayload';
 import type { NodeApiRequest, NodeApiResponse, NodeHttpRequest } from '../../../../types/http';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import type { SkillDebugChatBody } from '@fastgpt/global/core/ai/skill/api';
 import { GPTMessages2Chats } from '@fastgpt/global/core/chat/adapt';
-import {
-  ChatRoleEnum,
-  ChatSourceEnum,
-  ChatSourceTypeEnum
-} from '@fastgpt/global/core/chat/constants';
-import type { AIChatItemType, UserChatItemType } from '@fastgpt/global/core/chat/type';
-import { concatHistories, removeEmptyUserInput } from '@fastgpt/global/core/chat/utils';
-import {
-  DispatchNodeResponseKeyEnum,
-  SseResponseEventEnum
-} from '@fastgpt/global/core/workflow/runtime/constants';
+import { ChatSourceEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import type { UserChatItemType } from '@fastgpt/global/core/chat/type';
+import { concatHistories } from '@fastgpt/global/core/chat/utils';
+import { SseResponseEventEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import { workflowSseEvent } from '@fastgpt/global/core/workflow/runtime/sse';
-import { createWorkflowCheckpointContext } from '../../../workflow/checkpoint/context';
 import {
   ChatWorkflowSseResponseSchema,
   type ChatWorkflowSseResponseType
 } from '@fastgpt/global/openapi/core/chat/completion/api';
 import { WritePermissionVal } from '@fastgpt/global/support/permission/constant';
-import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { teamFrequencyLimit, LimitTypeEnum } from '../../../../common/api/frequencyLimit';
 import { getIpFromRequest } from '../../../../common/geo';
 import { getLogger, LogCategories } from '../../../../common/logger';
 import { getLocale } from '../../../../common/middle/i18n';
-import { sseErrRes } from '../../../../common/response';
+import { jsonRes, sseErrRes } from '../../../../common/response';
+import { extractCurrentTraceCarrier } from '../../../../common/tracing/client';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { assertAuthModels } from '../../../../support/permission/model/auth';
 import { authSkill } from '../../../../support/permission/skill/auth';
-import { getRunningUserInfoByTmbId } from '../../../../support/user/team/utils';
-import { formatModelChars2Points } from '../../../../support/wallet/usage/utils';
-
+import { resolveWorkflowRunAuthPolicy } from '../../../../support/user/team/utils';
 import { skillDebugFileSelectConfig } from '@fastgpt/global/core/ai/skill/constants';
 import { getChatItems } from '../../../chat/controller';
-import {
-  failChatRound,
-  finalizeChatRound,
-  type Props as SaveChatProps,
-  updateInteractiveChat
-} from '../../../chat/saveChat';
 import { preChatRound, type PreChatRoundResult } from '../../../chat/utils/prepare';
 import { finalizeChatStreamResponse } from '../../../chat/generationLease';
-import { dispatchWorkFlow } from '../../../workflow/dispatch';
-import type { AgentSandboxPrepareAction } from '../../../workflow/dispatch/ai/agent/sub/sandbox';
+import {
+  preRunSkillEditSandboxPrepareActions,
+  type AgentSandboxPrepareAction
+} from '../../../workflow/dispatch/ai/agent/sub/sandbox/prepare';
+import { exportAuthorizedManifest } from '../../../workflow/dispatch/context/file';
 import { prepareWorkflowFileQuery } from '../../../workflow/utils/fileLimits';
-import { createWorkflowResourceContext } from '../../../workflow/dispatch/context/resource';
 import {
   createWorkflowStreamResponseContext,
   type WorkflowStreamResponseContext
 } from '../../../workflow/dispatch/context/streamResponse';
+import { getWorkflowRunTransport } from '../../../workflow/transport';
+import {
+  createErrorFromWorkflowTransportPayload,
+  isWorkflowServiceUnavailableError,
+  WorkflowServiceUnavailableError
+} from '../../../workflow/transport/errors';
+import {
+  assertWorkflowInputWithinTransportLimit,
+  createTransportLeaseCallbacks,
+  resolveZombieTimeoutRound,
+  runWorkflowViaTransport,
+  settleUnstartedPreparedRound,
+  writeZombieTimeoutStreamError
+} from '../../../workflow/transport/httpRunner';
 import { getRunningSkillEditSandbox } from '../../sandbox/application/skillEdit/runtime';
-import { buildDebugRuntimeNodes } from './runtime';
+import { ensureSkillDebugLoopbackRegistered } from './worker';
 
 const logger = getLogger(LogCategories.MODULE.AGENT_SKILLS);
+const SKILL_DEBUG_HISTORY_LIMIT = 20;
 
 export type SkillDebugChatStreamContextFactoryParams = {
   teamId: string;
@@ -74,10 +77,10 @@ export type RunSkillDebugChatOptions = {
 };
 
 /**
- * 执行与 HTTP 框架无关的 Skill 调试对话主流程。
+ * 执行与 HTTP 框架无关的 Skill 调试对话主流程（统一接入 `WorkflowRunTransport` 调度与流复用）。
  *
- * 权限、聊天轮次、Workflow、usage 和失败收尾只在这里维护。调用方注入限流与
- * SSE 上下文，使 Next API 和其他 HTTP 适配层能够共享同一业务流程。
+ * 权限、限流、护栏 ② 内存水位本机降级、轮次准备与流式消费编排在此收口，实际工作流执行由
+ * BullMQ 实时 Worker（或内存高压本机降级 / Vitest Loopback）完成。
  */
 export async function runSkillDebugChat({
   req,
@@ -88,8 +91,11 @@ export async function runSkillDebugChat({
   body: SkillDebugChatBody;
   options: RunSkillDebugChatOptions;
 }): Promise<void> {
+  ensureSkillDebugLoopbackRegistered();
+  const transport = getWorkflowRunTransport();
   let skillId = '';
   let streamResponseContext: WorkflowStreamResponseContext | undefined;
+  let leaseHandedOff = false;
   const roundState = {
     preparedRound: undefined as PreChatRoundResult | undefined,
     sourceType: undefined as ChatSourceTypeEnum | undefined,
@@ -121,7 +127,7 @@ export async function runSkillDebugChat({
 
     const originIp = getIpFromRequest(req);
 
-    const { teamId, tmbId, isRoot, skill } = await authSkill({
+    const { teamId, tmbId, isRoot, authType, apiKeyType, skill } = await authSkill({
       req,
       authToken: true,
       authApiKey: true,
@@ -130,7 +136,6 @@ export async function runSkillDebugChat({
     });
     // Skill 编辑权限不包含任意模型的使用权限，创建对话和调用沙盒前单独校验。
     const {
-      handle: modelHandle,
       models: [modelData]
     } = await assertAuthModels({
       actor: { teamId, tmbId, isRoot },
@@ -160,7 +165,7 @@ export async function runSkillDebugChat({
       ...chatSource,
       chatId,
       offset: 0,
-      limit: 20,
+      limit: SKILL_DEBUG_HISTORY_LIMIT,
       field: 'obj value memories'
     });
 
@@ -181,6 +186,14 @@ export async function runSkillDebugChat({
       ...userQuestion,
       value: workflowQuery
     };
+    assertWorkflowInputWithinTransportLimit(
+      {
+        userContent: workflowUserQuestion,
+        extraMessages: chatMessages,
+        systemPrompt
+      },
+      'skillDebugChat.preCheck'
+    );
     const preparedRound = await preChatRound({
       ...chatSource,
       chatId,
@@ -189,7 +202,8 @@ export async function runSkillDebugChat({
       source: ChatSourceEnum.test,
       userContent: workflowUserQuestion,
       responseChatItemId: responseChatItemIdFromBody,
-      interruptId
+      interruptId,
+      stream: true
     });
     const runningChatId = preparedRound.chatId;
     const finalResponseChatItemId = preparedRound.responseChatItemId;
@@ -211,195 +225,228 @@ export async function runSkillDebugChat({
       return;
     }
 
-    const { runtimeNodes, runtimeEdges } = buildDebugRuntimeNodes({
-      skillId,
-      modelId: modelData.modelId,
-      systemPrompt
-    });
-
-    streamResponseContext = await options.createStreamResponseContext({
-      teamId,
-      skillId,
-      chatId: runningChatId,
-      generationToken: preparedRound.generationToken
-    });
-
-    logger.debug('Dispatching skill debug workflow', {
-      skillId,
-      chatId,
-      modelId: modelData.modelId
-    });
-
-    const checkpointContext = createWorkflowCheckpointContext(
-      preparedRound.activeCheckpoint
-        ? {
-            checkpoint: preparedRound.activeCheckpoint,
-            answeringInterrupt: preparedRound.answeringInterrupt
-          }
-        : undefined
-    );
-
-    const {
-      flatNodeResponses,
-      assistantResponses,
-      system_memories,
-      durationSeconds,
-      customFeedbacks,
-      workflowRuntimeSummary,
-      workflowSuspendResult,
-      usageId: workflowUsageId,
-      stopped
-    } = await dispatchWorkFlow({
-      apiVersion: 'v2',
-      res: options.workflowResponse,
-      lang: getLocale(req),
-      requestOrigin: req.headers.origin,
-      mode: 'test',
-      usageSource: UsageSourceEnum.fastgpt,
-      usageId: preparedRound.activeCheckpoint?.usageId,
-      uid: tmbId,
-      runningAppInfo: {
+    const runId = preparedRound.runId || randomUUID();
+    const epoch = preparedRound.epoch ?? 1;
+    const leaseValue = preparedRound.getGenerationLeaseValue?.();
+    const leaseRecovery = preparedRound.getGenerationLeaseRecovery?.();
+    const authorizedFiles = exportAuthorizedManifest({
+      query: workflowQuery,
+      histories: newHistories,
+      checkpoint: preparedRound.activeCheckpoint,
+      scope: {
         sourceType: ChatSourceTypeEnum.skillEdit,
         sourceId: skillId,
-        name: skill.name,
-        teamId,
-        tmbId
-      },
-      runningUserInfo: {
-        ...(await getRunningUserInfoByTmbId(tmbId)),
-        hasVerifiedMember: true
-      },
-      chatId: runningChatId,
-      responseChatItemId: finalResponseChatItemId,
-      runtimeNodes,
-      runtimeEdges,
-      variables: {},
-      query: removeEmptyUserInput(workflowQuery),
-      maxFileAmount,
-      maxBytesPerFile,
-      checkpointContext,
-      chatConfig,
-      histories: newHistories,
-      stream: true,
-      workflowStreamResponse: streamResponseContext.responseWrite,
-      responseDetail: true,
-      nodeResponseWriteConfig: {
-        persistToDb: true,
-        retainInMemory: true
-      },
-      // 入口已鉴权的资源即本次调试的完整快照：固定节点只在内存核对，不再重复鉴权；
-      // 快照外的静态资源一律视为未声明，动态引用仍按运行人鉴权。
-      resourceContext: createWorkflowResourceContext({
-        resources: [{ type: 'model', id: modelData.modelId }],
-        teamId,
-        isRoot
-      }),
-      agentSandboxPrepareActions: options.agentSandboxPrepareActions
-    });
-
-    const computedFlowResponses = (flatNodeResponses || []).map((item) => {
-      if (item.totalPoints && item.totalPoints > 0) return item;
-
-      if (item.model && (item.inputTokens !== undefined || item.outputTokens !== undefined)) {
-        try {
-          const usageModel = modelHandle.findModelData({ model: item.model });
-          if (!usageModel) return item;
-          const { totalPoints } = formatModelChars2Points({
-            model: usageModel,
-            inputTokens: item.inputTokens ?? 0,
-            outputTokens: item.outputTokens ?? 0,
-            cacheReadTokens: item.cacheReadTokens,
-            cacheCreationTokens: item.cacheCreationTokens
-          });
-          if (totalPoints > 0) {
-            return {
-              ...item,
-              totalPoints
-            };
-          }
-        } catch (e) {
-          logger.error('recompute debug points error', { error: e });
-        }
+        uid: tmbId,
+        chatId: runningChatId
       }
-      return item;
     });
 
-    logger.debug('Skill debug workflow completed', { skillId, chatId, durationSeconds });
+    // 若调用方注入了本地 prepareActions（如 pro/admin 同步内置 Skill 到远端编辑沙箱），
+    // 在 HTTP 侧（持有本地内置文件）前置执行并提取可序列化的 skillScanDirectories 透传给 Worker。
+    const skillScanDirectories =
+      options.agentSandboxPrepareActions && options.agentSandboxPrepareActions.length > 0
+        ? await preRunSkillEditSandboxPrepareActions({
+            skillId,
+            chatId: runningChatId,
+            prepareActions: options.agentSandboxPrepareActions
+          })
+        : undefined;
 
-    computedFlowResponses.forEach((nodeResponse) => {
-      streamResponseContext?.responseWrite(workflowSseEvent.flowNodeResponse(nodeResponse));
-    });
-    // 本轮耗时由 dispatch 在 root runtime 统一下发（本流的 writer 已交给它），此处重复下发会让客户端累加翻倍。
-    const aiResponse: AIChatItemType & { dataId?: string } = {
-      dataId: finalResponseChatItemId,
-      obj: ChatRoleEnum.AI,
-      value: assistantResponses,
-      memories: system_memories,
-      [DispatchNodeResponseKeyEnum.nodeResponse]: computedFlowResponses,
-      customFeedbacks
-    };
-
-    const saveParams: SaveChatProps = {
-      ...chatSource,
-      chatId: runningChatId,
+    const traceCarrier = extractCurrentTraceCarrier();
+    const runInput: WorkflowSkillDebugRunInput = {
+      kind: 'skillDebug',
+      runId,
+      epoch,
       teamId,
       tmbId,
-      nodes: [],
-      appChatConfig: {},
-      variables: {},
-      source: ChatSourceEnum.test,
+      uid: tmbId,
+      chatId: runningChatId,
+      responseChatItemId: finalResponseChatItemId,
+      stream: true,
+      enqueuedAt: Date.now(),
+      shouldPersistChatRound: preparedRound.shouldPersistChatRound,
+      shouldFinalizePreparedRound: preparedRound.shouldFinalizePreparedRound,
+      shouldGenerateTitle: false,
+      hasVerifiedMember: true,
+      authPolicy: resolveWorkflowRunAuthPolicy({
+        isRoot,
+        authType,
+        apiKeyType
+      }),
+      ...(preparedRound.activeCheckpoint
+        ? { activeCheckpoint: preparedRound.activeCheckpoint }
+        : {}),
+      ...(preparedRound.answeringInterrupt
+        ? { answeringInterrupt: preparedRound.answeringInterrupt }
+        : {}),
+      requestContext: {
+        ...traceCarrier,
+        lang: getLocale(req),
+        ...(typeof req.headers.origin === 'string' ? { requestOrigin: req.headers.origin } : {}),
+        ...(originIp ? { originIp } : {}),
+        ...(typeof req.headers['x-request-id'] === 'string'
+          ? { requestId: req.headers['x-request-id'] }
+          : {})
+      },
+      ...(leaseValue && leaseRecovery
+        ? {
+            lease: {
+              sourceType: ChatSourceTypeEnum.skillEdit,
+              sourceId: skillId,
+              chatId: runningChatId,
+              expectedValue: leaseValue,
+              recovery: leaseRecovery
+            }
+          }
+        : {}),
+      entryModerationChecked: preparedRound.entryModerationChecked ?? {
+        queryChecked: true,
+        variablesChecked: false
+      },
+      authorizedFiles,
+      maxFileAmount,
+      maxBytesPerFile,
       userContent: workflowUserQuestion,
-      aiContent: aiResponse,
-      durationSeconds,
-      workflowRuntimeSummary,
-      systemMetadata: { originIp },
-      workflowSuspendResult,
-      usageId: workflowUsageId,
-      stopped
+      ...(chatMessages.length > 0 ? { extraMessages: chatMessages } : {}),
+      historyLimit: SKILL_DEBUG_HISTORY_LIMIT,
+      skillId,
+      skillName: skill.name,
+      modelId: modelData.modelId,
+      systemPrompt,
+      isRoot,
+      ...(skillScanDirectories && skillScanDirectories.length > 0 ? { skillScanDirectories } : {})
     };
 
-    if (preparedRound.activeCheckpoint && preparedRound.answeringInterrupt) {
-      await updateInteractiveChat({
-        activeCheckpoint: preparedRound.activeCheckpoint,
-        answeringInterrupt: preparedRound.answeringInterrupt,
-        shouldFinalizePreparedRound: preparedRound.shouldFinalizePreparedRound,
-        ...saveParams
+    const ensureStreamContext = async () => {
+      if (streamResponseContext) return streamResponseContext;
+      streamResponseContext = await options.createStreamResponseContext({
+        teamId,
+        skillId,
+        chatId: runningChatId,
+        enableStreamResume: false,
+        ...(preparedRound.generationToken !== undefined
+          ? { generationToken: preparedRound.generationToken }
+          : {})
       });
-    } else if (preparedRound.shouldFinalizePreparedRound) {
-      await finalizeChatRound(saveParams);
-    }
-    roundState.finalized = true;
+      return streamResponseContext;
+    };
 
-    streamResponseContext.responseWrite(workflowSseEvent.answerStop());
-    streamResponseContext.responseWrite(workflowSseEvent.done(SseResponseEventEnum.answer));
+    const targetRes = options.workflowResponse ?? {
+      closed: false,
+      writableEnded: false,
+      destroyed: false,
+      on: () => undefined,
+      once: () => undefined,
+      off: () => undefined
+    };
+
+    await runWorkflowViaTransport({
+      input: runInput,
+      transport,
+      stream: true,
+      req,
+      res: targetRes,
+      canReadModerationRecords: true,
+      leaseTarget:
+        preparedRound.shouldPersistChatRound && leaseValue
+          ? {
+              sourceType: ChatSourceTypeEnum.skillEdit,
+              sourceId: skillId,
+              chatId: runningChatId,
+              roundToken: preparedRound.generationToken
+            }
+          : undefined,
+      ...createTransportLeaseCallbacks({
+        preparedRound,
+        leaseValue,
+        setLeaseHandedOff: (handedOff) => {
+          leaseHandedOff = handedOff;
+        }
+      }),
+      onCancelUnstartedRound: async (cancelError) => {
+        roundState.finalized = true;
+        await settleUnstartedPreparedRound({
+          sourceType: ChatSourceTypeEnum.skillEdit,
+          sourceId: skillId,
+          chatId: runningChatId,
+          responseChatItemId: finalResponseChatItemId,
+          preparedRound,
+          error: cancelError
+        });
+      },
+      onStarted: async () => {
+        await ensureStreamContext();
+      },
+      writeSseItem: (item) =>
+        streamResponseContext?.responseWrite({
+          event: item.event as SseResponseEventEnum | undefined,
+          data: item.data
+        }),
+      onTerminal: async ({ terminal }) => {
+        roundState.finalized = true;
+        const ctx = await ensureStreamContext();
+        if (terminal.status === 'error') {
+          ctx.writeStreamError(createErrorFromWorkflowTransportPayload(terminal.error));
+          return;
+        }
+        if (terminal.truncated) {
+          ctx.writeStreamError(
+            new WorkflowServiceUnavailableError({
+              reason: 'stream_truncated',
+              message: 'Workflow stream output was truncated'
+            })
+          );
+          return;
+        }
+        ctx.responseWrite(
+          workflowSseEvent.done(
+            (terminal.doneEvent as SseResponseEventEnum | undefined) ?? SseResponseEventEnum.answer
+          )
+        );
+      },
+      onZombieTimeout: async () => {
+        roundState.finalized = true;
+        const recovery = await resolveZombieTimeoutRound({
+          sourceType: ChatSourceTypeEnum.skillEdit,
+          sourceId: skillId,
+          chatId: runningChatId,
+          responseChatItemId: finalResponseChatItemId,
+          shouldPersistChatRound: preparedRound.shouldPersistChatRound,
+          shouldFinalizePreparedRound: preparedRound.shouldFinalizePreparedRound
+        });
+        const ctx = await ensureStreamContext();
+        writeZombieTimeoutStreamError({ ctx, recovery });
+      }
+    });
   } catch (err: any) {
     const { preparedRound } = roundState;
     if (
       !roundState.finalized &&
+      !leaseHandedOff &&
       preparedRound?.shouldPersistChatRound &&
       roundState.sourceType &&
       roundState.sourceId &&
       roundState.chatId
     ) {
-      if (preparedRound.shouldFinalizePreparedRound) {
-        await failChatRound({
-          sourceType: roundState.sourceType,
-          sourceId: roundState.sourceId,
-          chatId: roundState.chatId,
-          responseChatItemId: roundState.responseChatItemId,
-          error: err
-        });
-      }
+      await settleUnstartedPreparedRound({
+        sourceType: roundState.sourceType,
+        sourceId: roundState.sourceId,
+        chatId: roundState.chatId,
+        responseChatItemId: roundState.responseChatItemId,
+        preparedRound,
+        error: err
+      });
     }
 
     if (!streamResponseContext) throw err;
 
     streamResponseContext.writeStreamError(err);
   } finally {
-    // runner 统一等待缓存收尾并释放租约，HTTP 响应仍由调用方关闭。
+    // runner 统一等待流清理并按需释放未移交的 HTTP 租约，HTTP 响应仍由调用方关闭。
     await finalizeChatStreamResponse({
       flushResume: () => streamResponseContext?.flushResume(),
-      releaseGenerationLease: () => roundState.preparedRound?.releaseGenerationLease?.()
+      releaseGenerationLease: () =>
+        leaseHandedOff ? undefined : roundState.preparedRound?.releaseGenerationLease?.()
     });
   }
 }
@@ -456,7 +503,11 @@ export async function handleSkillDebugChat({
       }
     });
   } catch (error) {
-    sseErrRes(res, error);
+    if (isWorkflowServiceUnavailableError(error) && !res.headersSent) {
+      jsonRes(res, { code: 503, error });
+    } else {
+      sseErrRes(res, error);
+    }
   }
 
   // 限流适配器可能已写入并结束 429 响应，避免重复结束同一个响应。

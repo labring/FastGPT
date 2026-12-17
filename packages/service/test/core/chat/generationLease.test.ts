@@ -10,6 +10,7 @@ import {
   CHAT_GENERATION_LEASE_TTL_MS,
   createGenerationLeaseReleaser,
   getChatGenerationLeaseState,
+  takeoverChatGenerationLease,
   tryStartChatGenerationLease,
   getChatGenerationStatuses
 } from '@fastgpt/service/core/chat/generationLease';
@@ -101,7 +102,9 @@ describe('chat generation lease', () => {
     const updatedValue = await redis.get(key);
     expect(JSON.parse(updatedValue)).toEqual({
       token: 'token-cas-1',
-      recovery: { reusePreviousAi: true }
+      recovery: { reusePreviousAi: true },
+      runId: expect.any(String),
+      epoch: 1
     });
 
     // 并发冲突返回更新后的 reusePreviousAi；心跳续租使用新 currentToken
@@ -140,6 +143,7 @@ describe('chat generation lease', () => {
     const renew = vi.spyOn(ChatGenerationLeaseCache.prototype, 'renew');
     await lease?.release();
     await lease?.release();
+    expect(lease?.leaseLostSignal.aborted).toBe(false);
     await vi.advanceTimersByTimeAsync(CHAT_GENERATION_LEASE_TTL_MS * 2);
     expect(renew).not.toHaveBeenCalled();
     expect(await (getRedisRuntime().getCommandConnection() as any).get(key)).toBeNull();
@@ -149,8 +153,10 @@ describe('chat generation lease', () => {
   it('does not release a replacement lease after the original expires', async () => {
     const lease = await startLease();
     const redis = getRedisRuntime().getCommandConnection() as any;
+    expect(lease?.leaseLostSignal.aborted).toBe(false);
     await redis.set(key, 'replacement', 'PX', CHAT_GENERATION_LEASE_TTL_MS);
     await vi.advanceTimersByTimeAsync(CHAT_GENERATION_LEASE_RENEW_INTERVAL_MS);
+    expect(lease?.leaseLostSignal.aborted).toBe(true);
     await lease?.release();
     expect(await redis.get(key)).toBe('replacement');
     expect(await startLease()).toBeUndefined();
@@ -159,12 +165,13 @@ describe('chat generation lease', () => {
   });
 
   it('retries a transient renewal failure on the next heartbeat', async () => {
-    await startLease();
+    const lease = await startLease();
     const renew = vi
       .spyOn(ChatGenerationLeaseCache.prototype, 'renew')
       .mockRejectedValueOnce(new Error('temporary Redis outage'));
     await vi.advanceTimersByTimeAsync(CHAT_GENERATION_LEASE_RENEW_INTERVAL_MS * 2);
     expect(renew).toHaveBeenCalledTimes(2);
+    expect(lease?.leaseLostSignal.aborted).toBe(false);
   });
 
   it('does not override a completed request when release fails', async () => {
@@ -417,7 +424,9 @@ describe('chat generation lease', () => {
     });
     expect(await getChatGenerationLeaseState(params)).toEqual({
       status: ChatGenerateStatusEnum.generating,
-      token: 'round-token-1'
+      token: 'round-token-1',
+      runId: expect.any(String),
+      epoch: 1
     });
 
     await lease?.release();
@@ -432,6 +441,109 @@ describe('chat generation lease', () => {
       status: ChatGenerateStatusEnum.generating,
       token: 'legacy-plain-token'
     });
+  });
+
+  it('stores optional runId/epoch, supports HTTP handoff and Worker CAS takeover with transient error resilience', async () => {
+    const httpLease = await startLease({
+      ...params,
+      responseChatItemId: 'resp-cas-1',
+      leaseToken: 'http-token-1',
+      runId: 'run-cas-1',
+      epoch: 1
+    });
+    expect(httpLease).toBeDefined();
+
+    const expectedValue = httpLease!.getLeaseValue();
+    expect(await getChatGenerationLeaseState(params)).toEqual({
+      status: ChatGenerateStatusEnum.generating,
+      token: 'http-token-1',
+      runId: 'run-cas-1',
+      epoch: 1
+    });
+
+    // HTTP handoff stops HTTP renew timer without deleting the key in Redis or triggering leaseLostSignal
+    const renewSpy = vi.spyOn(ChatGenerationLeaseCache.prototype, 'renew');
+    httpLease!.handoff();
+    await vi.advanceTimersByTimeAsync(CHAT_GENERATION_LEASE_RENEW_INTERVAL_MS * 2);
+    expect(renewSpy).not.toHaveBeenCalled();
+    expect(httpLease!.leaseLostSignal.aborted).toBe(false);
+
+    // CAS takeover with wrong expectedValue fails cleanly
+    const failedTakeover = await takeoverChatGenerationLease({
+      ...params,
+      expectedValue: 'stale-value',
+      recovery: { responseChatItemId: 'resp-cas-1' },
+      runId: 'run-cas-1',
+      epoch: 1
+    });
+    expect(failedTakeover.acquired).toBe(false);
+
+    // CAS takeover with matching expectedValue rotates token while preserving runId/epoch
+    const onLeaseLost = vi.fn();
+    const workerLease = await takeoverChatGenerationLease({
+      ...params,
+      expectedValue,
+      recovery: { responseChatItemId: 'resp-cas-1' },
+      runId: 'run-cas-1',
+      epoch: 1,
+      onLeaseLost
+    });
+    releases.push(workerLease.release);
+    expect(workerLease.acquired).toBe(true);
+    expect(workerLease.leaseValue).toBeDefined();
+    expect(workerLease.leaseValue).not.toBe(expectedValue);
+
+    const stateAfterTakeover = await getChatGenerationLeaseState(params);
+    expect(stateAfterTakeover.status).toBe(ChatGenerateStatusEnum.generating);
+    expect(stateAfterTakeover.runId).toBe('run-cas-1');
+    expect(stateAfterTakeover.epoch).toBe(1);
+    // 轮次 token 保持不变以兼容滚动升级旧 Pod，通过 ownerId 实现完整字符串 CAS 隔离
+    expect(stateAfterTakeover.token).toBe('http-token-1');
+    expect(JSON.parse(workerLease.leaseValue!).ownerId).toEqual(expect.any(String));
+
+    // HTTP releasing its stale token cannot delete Worker's rotated lease and reports false via releaseIfOwned
+    await expect(httpLease!.releaseIfOwned()).resolves.toBe(false);
+    await httpLease!.release();
+    expect((await getChatGenerationLeaseState(params)).status).toBe(
+      ChatGenerateStatusEnum.generating
+    );
+
+    // Transient Redis error during Worker renew MUST NOT trigger onLeaseLost
+    renewSpy.mockRejectedValueOnce(new Error('ETIMEDOUT transient redis blip'));
+    await vi.advanceTimersByTimeAsync(CHAT_GENERATION_LEASE_RENEW_INTERVAL_MS);
+    expect(onLeaseLost).not.toHaveBeenCalled();
+
+    // Next tick succeeds normally after Redis recovers
+    await vi.advanceTimersByTimeAsync(CHAT_GENERATION_LEASE_RENEW_INTERVAL_MS);
+    expect(onLeaseLost).not.toHaveBeenCalled();
+
+    // Explicit CAS mismatch (e.g. lease overwritten/expired) triggers onLeaseLost
+    await getRedisRuntime().getCommandConnection().set(key, 'someone-else-token');
+    await vi.advanceTimersByTimeAsync(CHAT_GENERATION_LEASE_RENEW_INTERVAL_MS);
+    expect(onLeaseLost).toHaveBeenCalledTimes(1);
+  });
+
+  it('omits runId and marks streamResumeEnabled=false for non-streaming requests, and reports releaseIfOwned=true when owned', async () => {
+    const nonStreamLease = await startLease({
+      ...params,
+      responseChatItemId: 'resp-nonstream-1',
+      leaseToken: 'nonstream-token-1',
+      runId: 'run-should-not-expose',
+      streamResumeEnabled: false
+    });
+    expect(nonStreamLease).toBeDefined();
+
+    const state = await getChatGenerationLeaseState(params);
+    expect(state).toEqual({
+      status: ChatGenerateStatusEnum.generating,
+      token: 'nonstream-token-1',
+      streamResumeEnabled: false
+    });
+
+    await expect(nonStreamLease!.releaseIfOwned()).resolves.toBe(true);
+    // 幂等复用首次释放结果，且已释放后租约进入 done
+    await expect(nonStreamLease!.releaseIfOwned()).resolves.toBe(true);
+    expect((await getChatGenerationLeaseState(params)).status).toBe(ChatGenerateStatusEnum.done);
   });
 });
 

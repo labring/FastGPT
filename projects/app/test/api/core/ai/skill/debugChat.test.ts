@@ -65,7 +65,8 @@ vi.mock('@fastgpt/service/core/chat/saveChat', () => ({
   updateInteractiveChat: debugChatMocks.updateInteractiveChat
 }));
 
-vi.mock('@fastgpt/service/support/user/team/utils', () => ({
+vi.mock('@fastgpt/service/support/user/team/utils', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@fastgpt/service/support/user/team/utils')>()),
   getRunningUserInfoByTmbId: debugChatMocks.getRunningUserInfoByTmbId
 }));
 
@@ -368,7 +369,7 @@ describe('debugChat handler — parameter validation', () => {
   beforeEach(async () => {
     global.systemInstanceConfig = createDefaultInstanceConfig();
     const sandbox = global.systemInstanceConfig.subservice.agentSandbox;
-    sandbox.provider = 'opensandbox';
+    sandbox.enabled = true;
     Object.assign(sandbox.opensandbox, {
       baseUrl: 'http://mock-opensandbox.local',
       apiKey: 'mock-opensandbox-api-key',
@@ -384,7 +385,7 @@ describe('debugChat handler — parameter validation', () => {
       model: 'gpt-4o',
       name: 'GPT-4o',
       type: ModelTypeEnum.llm,
-      scope: 'system' as const,
+      scope: ModelScopeEnum.system,
       isActive: true,
       config: {
         maxContext: 32000,
@@ -665,10 +666,12 @@ describe('debugChat handler — parameter validation', () => {
             canSelectImg: true,
             maxFiles: 10
           })
-        },
-        agentSandboxPrepareActions: undefined
+        }
       })
     );
+    expect(
+      debugChatMocks.dispatchWorkFlow.mock.calls[0]?.[0]?.agentSandboxPrepareActions
+    ).toBeUndefined();
     expect(debugChatMocks.finalizeChatRound).toHaveBeenCalledWith(
       expect.objectContaining({
         chatId: 'prepared-debug-chat-id',

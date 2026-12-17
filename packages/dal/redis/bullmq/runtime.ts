@@ -9,6 +9,8 @@ import { BullMQQueueManager } from './queue-manager';
 import type {
   BullMQRuntimeState,
   BullMQWorkerLifecycleOptions,
+  DrainWorkflowWorkersOptions,
+  DrainWorkflowWorkersResult,
   RedisBullMQRuntimeOptions
 } from './types';
 import { BullMQWorkerManager } from './worker-manager';
@@ -81,6 +83,26 @@ export class RedisBullMQRuntime {
   ): Worker<DataType, ReturnType> {
     this.assertRunning();
     return this.workerManager.getWorker<DataType, ReturnType>(name, processor, opts);
+  }
+
+  /** 停止拉取新的工作流任务，并禁止工作流 Worker 自动恢复或重建。 */
+  async pauseWorkflowWorkers(): Promise<number> {
+    if (this.state === 'closed') {
+      return 0;
+    }
+    return this.workerManager.pauseWorkflowWorkers();
+  }
+
+  /**
+   * 优雅排空活跃工作流 Worker（不触碰非工作流 Worker），应在关闭 DB/Mongo/Redis 前调用。
+   */
+  async drainWorkflowWorkers(
+    options: DrainWorkflowWorkersOptions
+  ): Promise<DrainWorkflowWorkersResult> {
+    if (this.state === 'closed') {
+      return { drainedCount: 0, timedOut: false };
+    }
+    return this.workerManager.drainWorkflowWorkers(options);
   }
 
   close() {

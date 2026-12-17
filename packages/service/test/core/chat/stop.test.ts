@@ -1,6 +1,13 @@
+import { getEventListeners } from 'node:events';
 import { describe, test, expect, beforeEach, afterEach, it, vi } from 'vitest';
 import { WorkflowStopSignalCache } from '@fastgpt/dal/redis/caches/workflowStopSignal';
 import { getErrText } from '@fastgpt/global/common/error/utils';
+import {
+  WORKFLOW_SHUTDOWN_STOP_REASON,
+  getWorkflowShutdownSignal,
+  resetWorkflowShutdownStop,
+  triggerWorkflowShutdownStop
+} from '@fastgpt/service/common/system/abort';
 import {
   createChatStopController,
   setAgentRuntimeStop,
@@ -15,12 +22,14 @@ describe('createChatStopController', () => {
   const controllers: Awaited<ReturnType<typeof createChatStopController>>[] = [];
 
   beforeEach(() => {
+    resetWorkflowShutdownStop();
     vi.useFakeTimers();
     vi.spyOn(WorkflowStopSignalCache.prototype, 'isStopping').mockResolvedValue(false);
     vi.spyOn(WorkflowStopSignalCache.prototype, 'clear').mockResolvedValue(undefined);
   });
   afterEach(async () => {
     for (const controller of controllers.splice(0)) await controller.cleanup();
+    resetWorkflowShutdownStop();
     vi.restoreAllMocks();
     vi.useRealTimers();
   });
@@ -99,6 +108,85 @@ describe('createChatStopController', () => {
     expect(controller.checkIsStopping()).toBe(true);
     expect(controller.stopSignal.aborted).toBe(true);
     expect(abortListener).toHaveBeenCalledTimes(1);
+  });
+
+  it('aborts stopSignal immediately with shutdown reason without writing Redis stop mark', async () => {
+    const setSpy = vi.spyOn(WorkflowStopSignalCache.prototype, 'set').mockResolvedValue(undefined);
+    const controller = await createChatStopController(params);
+    controllers.push(controller);
+
+    const abortListener = vi.fn();
+    controller.stopSignal.addEventListener('abort', abortListener);
+
+    triggerWorkflowShutdownStop();
+
+    expect(controller.checkIsStopping()).toBe(true);
+    expect(controller.stopSignal.aborted).toBe(true);
+    expect(controller.stopSignal.reason).toBe(WORKFLOW_SHUTDOWN_STOP_REASON);
+    expect(abortListener).toHaveBeenCalledTimes(1);
+    expect(setSpy).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(getEventListeners(getWorkflowShutdownSignal(), 'abort')).toHaveLength(0);
+  });
+
+  it('immediately aborts with shutdown reason when shutdown signal is already aborted before or during init', async () => {
+    const setSpy = vi.spyOn(WorkflowStopSignalCache.prototype, 'set').mockResolvedValue(undefined);
+
+    // 初始化前已触发 shutdown 信号
+    triggerWorkflowShutdownStop();
+    const alreadyShuttingDown = await createChatStopController(params);
+    controllers.push(alreadyShuttingDown);
+    expect(alreadyShuttingDown.checkIsStopping()).toBe(true);
+    expect(alreadyShuttingDown.stopSignal.aborted).toBe(true);
+    expect(alreadyShuttingDown.stopSignal.reason).toBe('shutdown');
+    expect(vi.getTimerCount()).toBe(0);
+    expect(setSpy).not.toHaveBeenCalled();
+
+    // 初始化异步查询期间触发 shutdown 信号
+    resetWorkflowShutdownStop();
+    const pendingRead = Promise.withResolvers<boolean>();
+    vi.mocked(WorkflowStopSignalCache.prototype.isStopping).mockImplementationOnce(
+      () => pendingRead.promise
+    );
+    const initPromise = createChatStopController({
+      ...params,
+      chatId: 'chat-init-race'
+    });
+    triggerWorkflowShutdownStop();
+    pendingRead.resolve(false);
+
+    const racedController = await initPromise;
+    controllers.push(racedController);
+    expect(racedController.checkIsStopping()).toBe(true);
+    expect(racedController.stopSignal.aborted).toBe(true);
+    expect(racedController.stopSignal.reason).toBe('shutdown');
+    expect(vi.getTimerCount()).toBe(0);
+    expect(setSpy).not.toHaveBeenCalled();
+  });
+
+  it('removes shutdown signal listeners on dispose and cleanup without leaking', async () => {
+    const shutdownSignal = getWorkflowShutdownSignal();
+    expect(getEventListeners(shutdownSignal, 'abort')).toHaveLength(0);
+
+    const disposedController = await createChatStopController({
+      ...params,
+      chatId: 'chat-dispose'
+    });
+    const cleanedController = await createChatStopController({ ...params, chatId: 'chat-cleanup' });
+    expect(getEventListeners(shutdownSignal, 'abort')).toHaveLength(2);
+
+    disposedController.dispose();
+    expect(getEventListeners(shutdownSignal, 'abort')).toHaveLength(1);
+
+    await cleanedController.cleanup();
+    expect(getEventListeners(shutdownSignal, 'abort')).toHaveLength(0);
+
+    // 释放后再触发本地停机信号，不应再改写已释放 controller 的状态。
+    triggerWorkflowShutdownStop();
+    expect(disposedController.checkIsStopping()).toBe(false);
+    expect(disposedController.stopSignal.aborted).toBe(false);
+    expect(cleanedController.checkIsStopping()).toBe(false);
+    expect(cleanedController.stopSignal.aborted).toBe(false);
   });
 });
 

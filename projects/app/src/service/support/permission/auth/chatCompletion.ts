@@ -40,13 +40,20 @@ export const authChatCompletionHeaderRequest = async ({
   authProxy?: ChatAuthProxy;
   customUid?: string;
   showSkillReferences?: boolean;
-}): Promise<Omit<AuthResponseType, 'app'> & { app: AppEntityType }> => {
+}): Promise<
+  Omit<AuthResponseType, 'app'> & {
+    app: AppEntityType;
+    isRoot?: boolean;
+    apiKeyType?: ApiKeyTypeEnum;
+  }
+> => {
   const {
     legacyAppId,
     parsedAppId,
     apiKeyAuthProxy,
     teamId,
     tmbId,
+    isRoot,
     authType,
     sourceName,
     apikey,
@@ -152,6 +159,8 @@ export const authChatCompletionHeaderRequest = async ({
     responseAllData: true,
     showCite: true,
     showSkillReferences,
-    hasVerifiedMember: apiKeyType !== ApiKeyTypeEnum.app
+    hasVerifiedMember: apiKeyType !== ApiKeyTypeEnum.app,
+    isRoot,
+    apiKeyType
   };
 };

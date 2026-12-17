@@ -1,3 +1,5 @@
+import type * as DalContainerModule from '@fastgpt/dal/db/container';
+import { AppReadSchema, type AppRepository } from '@fastgpt/dal/db/repos/app/repo.type';
 import { IncomingMessage, ServerResponse } from 'node:http';
 import { Socket } from 'node:net';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
@@ -43,15 +45,37 @@ vi.mock('@fastgpt/service/common/api/frequencyLimit', () => ({
   teamFrequencyLimit: vi.fn(async () => true)
 }));
 
-vi.mock('@fastgpt/service/core/app/version/controller', () => ({
-  getAppLatestVersion: vi.fn(async () => ({
+const appRepoMocks = vi.hoisted(() => ({
+  appOverrides: {
+    findById: vi.fn<AppRepository['findById']>()
+  } satisfies Partial<AppRepository>
+}));
+
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof DalContainerModule>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'AppRepository',
+    overrides: appRepoMocks.appOverrides
+  });
+});
+
+vi.mock('@fastgpt/service/core/app/version/controller', () => {
+  const version = {
     versionId: 'version-1',
     nodes: [],
     edges: [],
     chatConfig: {},
     resources: []
-  }))
-}));
+  };
+  return {
+    getAppLatestVersion: vi.fn(async () => version),
+    getAppVersionById: vi.fn(async () => version)
+  };
+});
 
 vi.mock('@fastgpt/service/core/workflow/utils/fileLimits', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@fastgpt/service/core/workflow/utils/fileLimits')>()),
@@ -123,15 +147,19 @@ const getProfilePayloads = () =>
 describe('v1 chat completions profile status', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    const app = AppReadSchema.parse({
+      _id: '68ad85a7463006c963799a05',
+      name: 'Chat',
+      type: AppTypeEnum.workflow,
+      teamId: '67f4c91c79a4d61b1f116b2b',
+      tmbId: '67f4c91c79a4d61b1f116b2c'
+    });
+    appRepoMocks.appOverrides.findById.mockResolvedValue(app);
     authMocks.authChatCompletionHeaderRequest.mockResolvedValue({
       teamId: '67f4c91c79a4d61b1f116b2b',
       tmbId: '67f4c91c79a4d61b1f116b2c',
       authType: 'apikey',
-      app: {
-        _id: '68ad85a7463006c963799a05',
-        name: 'Chat',
-        type: AppTypeEnum.workflow
-      }
+      app
     });
   });
 

@@ -33,8 +33,9 @@ import {
   buildSandboxInputFileScopeKey,
   getSandboxInputFileNameAllocation
 } from '../../../../../../ai/sandbox/utils';
+import { disconnectSandbox } from '../../../../../../ai/sandbox/infrastructure/opensandbox/opensandbox';
 import { getRunningSandboxId } from '../../../../../../ai/sandbox/utils/id';
-import type { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { getWorkflowContext } from '../../../../context';
 
 export type AgentSandboxPrepareContext = SandboxPrepareContext & {
@@ -210,6 +211,77 @@ export const createBuiltinSkillPrepareAction =
       ]
     };
   };
+
+/**
+ * 在入队前于 HTTP 侧（如持有本地内置 Skill 文件的 `pro/admin` 容器）执行 `skillEdit` 沙箱前置准备动作，
+ * 将内置 Skill 文件同步至远端 OpenSandbox 并返回可跨进程序列化的 `skillScanDirectories`。
+ */
+export async function preRunSkillEditSandboxPrepareActions({
+  skillId,
+  chatId,
+  prepareActions
+}: {
+  skillId: string;
+  chatId: string;
+  prepareActions: AgentSandboxPrepareAction[];
+}): Promise<string[]> {
+  if (prepareActions.length === 0) {
+    return [];
+  }
+
+  const sandboxId = getRunningSandboxId({
+    sourceType: ChatSourceTypeEnum.skillEdit,
+    sourceId: skillId,
+    userId: ChatSourceTypeEnum.skillEdit
+  });
+
+  return withAgentSandboxLease({
+    sandboxId,
+    label: `skill-edit:prepare-actions:${sandboxId}`,
+    fn: async (lease) => {
+      const sandboxContext = await prepareAgentSandboxRuntime({
+        sourceType: ChatSourceTypeEnum.skillEdit,
+        sourceId: skillId,
+        userId: ChatSourceTypeEnum.skillEdit,
+        chatId
+      });
+      try {
+        lease?.assertValid();
+        const prepared = await prepareSandbox(
+          {
+            ...sandboxContext,
+            sandbox: sandboxContext.sandboxClient.opensandbox,
+            lease,
+            deployedSkillVersions: [],
+            skillInfos: [],
+            skillScanDirectories: []
+          },
+          ...prepareActions
+        );
+        return Array.from(new Set(prepared.skillScanDirectories.filter(Boolean)));
+      } finally {
+        await disconnectSandbox(sandboxContext.sandboxClient.opensandbox);
+      }
+    }
+  });
+}
+
+/**
+ * 构造仅向 Worker 侧沙箱扫描上下文追加 `skillScanDirectories` 的轻量 prepare action
+ * （配合 `preRunSkillEditSandboxPrepareActions` 完成跨进程无缝衔接）。
+ */
+export const createRegisterSkillScanDirectoriesAction = (
+  directories: readonly string[]
+): AgentSandboxPrepareAction => {
+  const uniqueDirs = Array.from(new Set(directories.filter(Boolean)));
+  return async (context) => {
+    if (uniqueDirs.length === 0) return context;
+    return {
+      ...context,
+      skillScanDirectories: Array.from(new Set([...context.skillScanDirectories, ...uniqueDirs]))
+    };
+  };
+};
 
 const scanEditDebugSkillInfos: AgentSandboxPrepareAction = async (context) => ({
   ...context,

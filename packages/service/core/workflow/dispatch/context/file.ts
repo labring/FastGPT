@@ -1,6 +1,7 @@
+import type { AuthorizedFileManifestItem } from '@fastgpt/dal/redis/workflow/runPayload';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import {
-  type ChatFileTypeEnum,
+  ChatFileTypeEnum,
   ChatRoleEnum,
   type ChatSourceTypeEnum
 } from '@fastgpt/global/core/chat/constants';
@@ -31,7 +32,10 @@ import {
   createChatFilePreviewUrlGetter,
   type S3ChatFilePreviewUrlGetter
 } from '../../../../common/s3/sources/chat';
-import { isAuthorizedChatFileS3Key } from '../../../../common/s3/sources/chat/key';
+import {
+  isAuthorizedChatFileS3Key,
+  parseChatFileS3Key
+} from '../../../../common/s3/sources/chat/key';
 import { isSignedDownloadAliasFilename } from '../../../../common/s3/accessLink/url';
 import { validateFileUrlDomain } from '../../../../common/security/fileUrlValidator';
 import type { RawChatFileValue } from '../../../chat/fileStoreValue';
@@ -133,6 +137,8 @@ type PrepareWorkflowFileContextParams = {
   maxFileAmount: number;
   maxBytesPerFile?: number;
   getPreviewUrl?: S3ChatFilePreviewUrlGetter;
+  /** 可选：HTTP 入口导出的跨进程授权文件清单，供 Worker 侧二次校验并复用外链元数据。 */
+  authorizedManifest?: readonly AuthorizedFileManifestItem[];
 };
 
 export type PreparedWorkflowFileContext = {
@@ -241,7 +247,13 @@ const createWorkflowFileRegistry = () => {
     getByIdentity: (identity: string) => byIdentity.get(identity),
     hasRef: (ref: WorkflowFileRef) => refIdentity.has(ref),
     getFileCount: () => byIdentity.size,
-    context: { resolve, resolveInputFile, resolveChatFile, getIdentity, registerExternalFile }
+    context: {
+      resolve,
+      resolveInputFile,
+      resolveChatFile,
+      getIdentity,
+      registerExternalFile
+    }
   };
 };
 
@@ -433,24 +445,52 @@ const createDerivedWorkflowFileContext = async ({
 };
 
 /**
- * 在 Workflow 请求入口校验并登记 query/history 文件。
+ * 在 Worker 或本机入口基于跨进程授权清单构建 `WorkflowFileContext`（单一事实源）。
  *
- * 私有 Ref 只能由归属根 Workflow 的 chat object key 创建；外链只接受绝对 HTTP(S)。
- * 返回新的运行态 query/histories，不修改调用方数据；签名函数按 key 缓存，供其它历史文件引用复用。
+ * - S3 `chatObject` 清单项在构造阶段仅做 `scope` 校验与元数据预登记，**绝不提前调用 S3 签发预签名 URL**；
+ * - 仅在真正需要 `modelUrl`（调用 `register` / `getPreviewUrl`）时按 key 懒签发并请求级缓存；
+ * - 外链若清单已带探测后的 `fileType`，在 `register` 时直接复用，跳过重复外部 HEAD 探测；
+ * - `getSource` 对已授权 `chatObject` 直接走私有 S3 内部流读取。
  */
-export const prepareWorkflowFileContext = async ({
-  query,
-  histories,
+export const fromAuthorizedManifest = ({
+  manifest = [],
   scope,
-  maxFileAmount,
-  maxBytesPerFile = getFileMaxSize(),
+  limits,
   getPreviewUrl: getPreviewUrlInput = createChatFilePreviewUrlGetter({
     expiredHours: WORKFLOW_FILE_URL_EXPIRED_HOURS
   })
-}: PrepareWorkflowFileContextParams): Promise<PreparedWorkflowFileContext> => {
+}: {
+  manifest?: readonly AuthorizedFileManifestItem[];
+  scope: WorkflowFileEntryScope;
+  limits: WorkflowFileLimits;
+  getPreviewUrl?: S3ChatFilePreviewUrlGetter;
+}): {
+  fileContext: WorkflowFileContext;
+  getPreviewUrl: (key: string) => Promise<string>;
+} => {
   const registry = createWorkflowFileRegistry();
   const { resolve } = registry.context;
   const previewUrlCache = new Map<string, Promise<string>>();
+  const manifestExternalByIdentity = new Map<
+    string,
+    Extract<AuthorizedFileManifestItem, { sourceType: 'externalHttp' }>
+  >();
+
+  for (const item of manifest) {
+    if (item.sourceType === 'chatObject') {
+      if (!isAuthorizedChatFileS3Key({ key: item.objectKey, ...scope })) {
+        throw new UserError('Workflow file manifest contains unauthorized object key');
+      }
+      continue;
+    }
+    if (!isAbsoluteHttpUrl(item.url) || !validateFileUrlDomain(item.url)) {
+      continue;
+    }
+    const identity = getFileUrlIdentity(item.url);
+    if (!manifestExternalByIdentity.has(identity)) {
+      manifestExternalByIdentity.set(identity, item);
+    }
+  }
 
   const assertAuthorizedKey = (key: string) => {
     if (!isAuthorizedChatFileS3Key({ key, ...scope })) {
@@ -527,6 +567,20 @@ export const prepareWorkflowFileContext = async ({
     if (existingRef) return registry.register({ ref: existingRef, identity, aliases });
 
     if (fileSource.type === 'externalHttp') {
+      const manifestItem = manifestExternalByIdentity.get(identity);
+      if (manifestItem?.fileType) {
+        return registry.register({
+          ref: {
+            name: manifestItem.name || file.name || getFileNameFromUrl(modelUrl) || 'file',
+            ...(manifestItem.filename ? { filename: manifestItem.filename } : {}),
+            type: manifestItem.fileType,
+            modelUrl,
+            source: fileSource
+          },
+          identity,
+          aliases
+        });
+      }
       const [parsed] = await prepareChatFiles({
         files: [{ url: modelUrl, name: file.name, type: file.type }],
         maxFiles: 1,
@@ -560,25 +614,6 @@ export const prepareWorkflowFileContext = async ({
       identity,
       aliases
     });
-  };
-
-  const prepareFile = async (
-    file: HistoricalUserChatItemFileType,
-    source: 'query' | 'history'
-  ): Promise<UserChatItemFileItemType | undefined> => {
-    const ref = await registerInputFile({ file, source });
-    if (ref)
-      return {
-        ...file,
-        name: ref.name,
-        type: ref.type,
-        url: ref.modelUrl
-      };
-  };
-
-  const limits: WorkflowFileLimits = {
-    maxFileAmount,
-    maxBytesPerFile
   };
 
   const getSource = async (target: string | WorkflowFileRef): Promise<WorkflowFileSourceResult> => {
@@ -634,12 +669,57 @@ export const prepareWorkflowFileContext = async ({
     };
   };
 
-  const fileContext: PreparedWorkflowFileContext['fileContext'] = {
+  const fileContext: WorkflowFileContext = {
     limits,
     register: registerInputFile,
     ...registry.context,
     ...fileOperations,
     getSource
+  };
+
+  return {
+    fileContext,
+    getPreviewUrl
+  };
+};
+
+/**
+ * 在 Workflow 请求入口校验并登记 query/history 文件。
+ *
+ * 底层直接复用 `fromAuthorizedManifest` 构建唯一文件上下文与懒签发缓存，
+ * 返回新的运行态 query/histories，不修改调用方数据。
+ */
+export const prepareWorkflowFileContext = async ({
+  query,
+  histories,
+  scope,
+  maxFileAmount,
+  maxBytesPerFile = getFileMaxSize(),
+  getPreviewUrl: getPreviewUrlInput,
+  authorizedManifest
+}: PrepareWorkflowFileContextParams): Promise<PreparedWorkflowFileContext> => {
+  const { fileContext, getPreviewUrl } = fromAuthorizedManifest({
+    manifest: authorizedManifest,
+    scope,
+    limits: {
+      maxFileAmount,
+      maxBytesPerFile
+    },
+    getPreviewUrl: getPreviewUrlInput
+  });
+
+  const prepareFile = async (
+    file: HistoricalUserChatItemFileType,
+    source: 'query' | 'history'
+  ): Promise<UserChatItemFileItemType | undefined> => {
+    const ref = await fileContext.register({ file, source });
+    if (ref)
+      return {
+        ...file,
+        name: ref.name,
+        type: ref.type,
+        url: ref.modelUrl
+      };
   };
 
   const narrowHistoricalTool = (
@@ -897,4 +977,232 @@ export const prepareDerivedWorkflowFileContext = async ({
     histories: preparedHistories,
     filterFiles
   };
+};
+
+const isPlainObjectRecord = (val: unknown): val is Record<string, unknown> =>
+  typeof val === 'object' && val !== null && !Array.isArray(val);
+
+const VALID_CHAT_FILE_TYPES = new Set<string>(Object.values(ChatFileTypeEnum));
+
+const normalizeManifestFileType = (value: unknown): ChatFileTypeEnum | undefined =>
+  typeof value === 'string' && VALID_CHAT_FILE_TYPES.has(value)
+    ? (value as ChatFileTypeEnum)
+    : undefined;
+
+const MAX_MANIFEST_WALK_DEPTH = 16;
+
+/**
+ * 在 HTTP 入队前导出跨进程文件授权清单，统一覆盖 `query` / `histories` / `variables` / `checkpoint`。
+ *
+ * 仅序列化已校验归属的 S3 `objectKey` 与外链元数据，绝不提前签发或落盘临时预签名 URL，
+ * 由 Worker 消费时按需懒签发。
+ */
+export const exportAuthorizedManifest = ({
+  query = [],
+  histories = [],
+  variables,
+  checkpoint,
+  scope
+}: {
+  query?: readonly UserChatItemValueItemType[];
+  histories?: readonly HistoricalChatItemType[];
+  variables?: Record<string, unknown>;
+  checkpoint?: unknown;
+  scope: WorkflowFileEntryScope;
+}): AuthorizedFileManifestItem[] => {
+  const byIdentity = new Map<string, AuthorizedFileManifestItem>();
+
+  const recordCandidate = ({
+    key,
+    url,
+    name,
+    filename,
+    type,
+    strict
+  }: {
+    key?: string;
+    url?: string;
+    name?: string;
+    filename?: string;
+    type?: unknown;
+    strict: boolean;
+  }) => {
+    const fileType = normalizeManifestFileType(type);
+    if (key) {
+      if (!isAuthorizedChatFileS3Key({ key, ...scope })) {
+        if (strict) {
+          throw new UserError('Workflow file key does not belong to the current workflow');
+        }
+        logger.warn('Skip unauthorized workflow manifest file key', { key });
+        return;
+      }
+      const identity = `chat:${key}`;
+      if (!byIdentity.has(identity)) {
+        byIdentity.set(identity, {
+          sourceType: 'chatObject',
+          objectKey: key,
+          ...(name ? { name } : {}),
+          ...(filename ? { filename } : {}),
+          ...(fileType ? { fileType } : {})
+        });
+      }
+      return;
+    }
+
+    if (url && isAbsoluteHttpUrl(url)) {
+      if (!validateFileUrlDomain(url)) {
+        if (strict) {
+          throw new UserError('Invalid workflow file URL');
+        }
+        return;
+      }
+      const identity = getFileUrlIdentity(url);
+      if (!byIdentity.has(identity)) {
+        byIdentity.set(identity, {
+          sourceType: 'externalHttp',
+          url,
+          ...(name ? { name } : {}),
+          ...(filename ? { filename } : {}),
+          ...(fileType ? { fileType } : {})
+        });
+      }
+    }
+  };
+
+  // 1. 扫描本轮 query 文件（严格校验）
+  for (const item of query) {
+    if (!item?.file) continue;
+    recordCandidate({
+      key: typeof item.file.key === 'string' && item.file.key ? item.file.key : undefined,
+      url: typeof item.file.url === 'string' ? item.file.url : undefined,
+      name: typeof item.file.name === 'string' ? item.file.name : undefined,
+      type: item.file.type,
+      strict: true
+    });
+  }
+
+  // 2. 扫描历史对话文件（历史含不可用文件时沿用跳过策略）
+  for (const history of histories) {
+    if (!history || history.obj !== ChatRoleEnum.Human || !Array.isArray(history.value)) continue;
+    for (const item of history.value) {
+      if (!item?.file) continue;
+      recordCandidate({
+        key: typeof item.file.key === 'string' && item.file.key ? item.file.key : undefined,
+        url: typeof item.file.url === 'string' ? item.file.url : undefined,
+        name: typeof item.file.name === 'string' ? item.file.name : undefined,
+        type: item.file.type,
+        strict: false
+      });
+    }
+  }
+
+  // 3. 递归扫描 variables 与 checkpoint 中的聊天文件引用（仅识别真实 chat S3 key 或文件对象，不误判普通业务字段）
+  const walkUnknown = (node: unknown, strict: boolean, depth: number, visited: WeakSet<object>) => {
+    if (depth > MAX_MANIFEST_WALK_DEPTH || node === null || typeof node !== 'object') return;
+    if (visited.has(node)) return;
+    visited.add(node);
+
+    if (Array.isArray(node)) {
+      for (const item of node) {
+        walkUnknown(item, strict, depth + 1, visited);
+      }
+      return;
+    }
+
+    if (!isPlainObjectRecord(node)) return;
+
+    const rawKey = typeof node.key === 'string' && node.key ? node.key : undefined;
+    const rawUrl = typeof node.url === 'string' && node.url ? node.url : undefined;
+    const rawName = typeof node.name === 'string' && node.name ? node.name : undefined;
+    const rawFilename =
+      typeof node.filename === 'string' && node.filename ? node.filename : undefined;
+    const rawType = normalizeManifestFileType(node.type);
+
+    const looksLikeChatFileKey =
+      rawKey !== undefined && (parseChatFileS3Key(rawKey) !== null || rawType !== undefined);
+    const looksLikeExternalFile =
+      rawKey === undefined &&
+      rawUrl !== undefined &&
+      isAbsoluteHttpUrl(rawUrl) &&
+      (rawType !== undefined || rawName !== undefined);
+
+    if (looksLikeChatFileKey) {
+      recordCandidate({
+        key: rawKey,
+        name: rawName,
+        filename: rawFilename,
+        type: rawType,
+        strict
+      });
+    } else if (looksLikeExternalFile) {
+      recordCandidate({
+        url: rawUrl,
+        name: rawName,
+        filename: rawFilename,
+        type: rawType,
+        strict: false
+      });
+    }
+
+    for (const val of Object.values(node)) {
+      walkUnknown(val, strict, depth + 1, visited);
+    }
+  };
+
+  if (variables) {
+    walkUnknown(variables, true, 0, new WeakSet());
+  }
+  if (checkpoint) {
+    walkUnknown(checkpoint, false, 0, new WeakSet());
+  }
+
+  return Array.from(byIdentity.values());
+};
+
+/**
+ * 递归剥离跨进程输入载荷中携带私有 S3 `key` 文件对象的临时预签名 `url`（返回非破坏性克隆）。
+ *
+ * 严格按真实聊天 S3 对象键（`parseChatFileS3Key`）或已授权私有对象键白名单识别，
+ * 避免误伤含 `{ key, url }` 字段的普通业务变量对象。
+ */
+export const stripPrivateFileUrlsForTransport = <T>(
+  value: T,
+  authorizedObjectKeys?: ReadonlySet<string>
+): T => {
+  const walk = (node: unknown, depth: number, visited: WeakSet<object>): unknown => {
+    if (depth > MAX_MANIFEST_WALK_DEPTH || node === null || typeof node !== 'object') {
+      return node;
+    }
+    if (node instanceof Date || Buffer.isBuffer(node)) {
+      return node;
+    }
+    if (visited.has(node)) {
+      return node;
+    }
+    visited.add(node);
+
+    if (Array.isArray(node)) {
+      return node.map((item) => walk(item, depth + 1, visited));
+    }
+
+    const record = node as Record<string, unknown>;
+    const key = typeof record.key === 'string' ? record.key.trim() : '';
+    const hasPrivateFileUrl =
+      key.length > 0 &&
+      typeof record.url === 'string' &&
+      record.url.length > 0 &&
+      (parseChatFileS3Key(key) !== null || Boolean(authorizedObjectKeys?.has(key)));
+
+    const cloned: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(record)) {
+      if (hasPrivateFileUrl && k === 'url') {
+        cloned[k] = '';
+      } else {
+        cloned[k] = walk(v, depth + 1, visited);
+      }
+    }
+    return cloned;
+  };
+
+  return walk(value, 0, new WeakSet()) as T;
 };

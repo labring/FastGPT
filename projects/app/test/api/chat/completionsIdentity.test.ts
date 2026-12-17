@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
@@ -21,8 +22,23 @@ import { Types } from '@fastgpt/service/common/mongo';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { Call } from '@test/utils/request';
 import { dispatchWorkFlow } from '@fastgpt/service/core/workflow/dispatch';
-import { jsonRes, sseErrRes } from '@fastgpt/service/common/response';
+import { SseResponseEventEnum } from '@fastgpt/global/core/workflow/runtime/constants';
+import { jsonRes, responseWrite, sseErrRes } from '@fastgpt/service/common/response';
 import { ApiRequestInputParseError } from '@fastgpt/service/common/zod/requestParseError';
+import { FASTGPT_REDIS_PREFIX, getRedisRuntime } from '@fastgpt/dal/redis/runtime';
+import { getChatGenerationLeaseKey } from '@fastgpt/dal/redis/lease/chat/chatGenerationLease';
+import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { CHAT_GENERATION_LEASE_RENEW_INTERVAL_MS } from '@fastgpt/service/core/chat/generationLease';
+import {
+  BullMQWorkflowRunTransport,
+  setWorkflowRunTransportForTest
+} from '@fastgpt/service/core/workflow/transport';
+import { WORKFLOW_INTERRUPTED_I18N_MESSAGE } from '@fastgpt/service/core/workflow/transport/errors';
+import { createApiI18n, translateApiMessage } from '@fastgpt/service/common/i18n/request';
+import type { NodeHttpResponse } from '@fastgpt/service/types/http';
+import { generatedLoaders } from '@fastgpt/web/i18n/resourceLoaders.generated';
+
+const withApiI18n = createApiI18n(generatedLoaders);
 
 vi.mock('@fastgpt/service/core/workflow/dispatch', () => ({ dispatchWorkFlow: vi.fn() }));
 vi.mock('@fastgpt/service/common/api/frequencyLimit', () => ({
@@ -242,4 +258,243 @@ describe.each([
       }
     }
   );
+
+  it('defaults showRunningStatus to true for header auth while honoring explicit false on OutLink', async () => {
+    vi.mocked(dispatchWorkFlow).mockImplementation(async (params: any) => {
+      params.workflowStreamResponse?.({
+        event: SseResponseEventEnum.flowNodeStatus,
+        data: { status: 'running', name: 'Node A' }
+      });
+      return {
+        flowUsages: [],
+        debugResponse: { memoryEdges: [], memoryNodes: [], entryNodeIds: [], nodeResponses: {} },
+        toolResponse: undefined,
+        assistantResponses: [{ text: { content: 'ok' } }],
+        runTimes: 1,
+        newVariables: {},
+        durationSeconds: 1,
+        flatNodeResponses: [],
+        workflowRuntimeSummary: {
+          responseIds: [],
+          finishedNodeIds: [],
+          errorCount: 0,
+          hasLoopRunBreak: false,
+          hasToolStop: false,
+          hasNestedEnd: false,
+          citeCollectionIds: [],
+          llmInputTokens: 0,
+          llmOutputTokens: 0
+        }
+      };
+    });
+
+    await Call(handler, {
+      auth,
+      headers: {},
+      body: {
+        appId,
+        chatId: 'status-header-chat',
+        stream: true,
+        detail: true,
+        messages: [{ role: 'user', content: 'hi' }]
+      }
+    });
+    expect(responseWrite).toHaveBeenCalledWith(
+      expect.objectContaining({ event: SseResponseEventEnum.flowNodeStatus })
+    );
+
+    vi.mocked(responseWrite).mockClear();
+    await injectRepo(OutLinkRepoToken).create({
+      data: {
+        shareId: 'share-no-status',
+        teamId: auth.teamId,
+        tmbId: auth.tmbId,
+        appId,
+        type: PublishChannelEnum.share,
+        name: 'No Status Link',
+        showRunningStatus: false
+      }
+    });
+    await Call(handler, {
+      headers: {},
+      body: {
+        chatId: 'status-outlink-chat',
+        stream: true,
+        detail: true,
+        outLinkAuthData: { shareId: 'share-no-status', outLinkUid: 'u-status' },
+        messages: [{ role: 'user', content: 'hi' }]
+      }
+    });
+    expect(responseWrite).not.toHaveBeenCalledWith(
+      expect.objectContaining({ event: SseResponseEventEnum.flowNodeStatus })
+    );
+  });
+
+  it.each([false, true])(
+    'aborts local-fallback Round A on Redis lease loss (stream=%s) with localized zh-CN error and preserves Round B variables',
+    async (stream) => {
+      const chatId = `fallback-lease-loss-chat-${stream ? 'sse' : 'json'}`;
+      const leaseKey = `${FASTGPT_REDIS_PREFIX}${getChatGenerationLeaseKey({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: appId,
+        chatId
+      })}`;
+      const renewCallbacks: (() => void)[] = [];
+      const origSetInterval = globalThis.setInterval;
+      const intervalSpy = vi.spyOn(globalThis, 'setInterval').mockImplementation(((
+        fn: (...args: any[]) => void,
+        ms?: number,
+        ...args: any[]
+      ) => {
+        if (ms === CHAT_GENERATION_LEASE_RENEW_INTERVAL_MS) {
+          renewCallbacks.push(() => fn(...args));
+        }
+        return origSetInterval(fn, ms, ...args);
+      }) as typeof setInterval);
+
+      setWorkflowRunTransportForTest(
+        new BullMQWorkflowRunTransport({
+          checkMemoryPressure: async () => ({ blocked: true })
+        })
+      );
+      try {
+        const makeDispatchResult = (
+          content: string,
+          winner: string
+        ): Awaited<ReturnType<typeof dispatchWorkFlow>> => ({
+          flowUsages: [],
+          debugResponse: { memoryEdges: [], memoryNodes: [], entryNodeIds: [], nodeResponses: {} },
+          toolResponse: undefined,
+          assistantResponses: [{ text: { content } }],
+          runTimes: 1,
+          newVariables: { winner },
+          durationSeconds: 1,
+          flatNodeResponses: [],
+          workflowRuntimeSummary: {
+            responseIds: [],
+            finishedNodeIds: [],
+            errorCount: 0,
+            hasLoopRunBreak: false,
+            hasToolStop: false,
+            hasNestedEnd: false,
+            citeCollectionIds: [],
+            llmInputTokens: 0,
+            llmOutputTokens: 0
+          }
+        });
+
+        const roundAEntered = Promise.withResolvers<void>();
+        let roundAAborted = false;
+        vi.mocked(dispatchWorkFlow)
+          .mockImplementationOnce(async (params) => {
+            roundAEntered.resolve();
+            await new Promise<void>((resolve) => {
+              const sig = params.externalStopSignal;
+              if (!sig || sig.aborted) {
+                roundAAborted = Boolean(sig?.aborted);
+                resolve();
+              } else {
+                sig.addEventListener(
+                  'abort',
+                  () => {
+                    roundAAborted = true;
+                    resolve();
+                  },
+                  { once: true }
+                );
+              }
+            });
+            return makeDispatchResult('stale-A', 'A');
+          })
+          .mockResolvedValueOnce(makeDispatchResult('fresh-B', 'B'));
+
+        const i18nRes = {} as NodeHttpResponse;
+        await withApiI18n(
+          { req: { headers: { 'x-fastgpt-language': 'zh-CN' } }, res: i18nRes },
+          async () => {
+            const roundAPromise = Call(handler, {
+              auth,
+              headers: { 'x-fastgpt-language': 'zh-CN' },
+              body: { appId, chatId, stream, messages: [{ role: 'user', content: 'round A' }] }
+            });
+            await roundAEntered.promise;
+
+            // Simulate lease expiry + Round B acquiring lease and committing winner='B'
+            await getRedisRuntime().getCommandConnection().del(leaseKey);
+            const roundBResult = await Call(handler, {
+              auth,
+              headers: { 'x-fastgpt-language': 'zh-CN' },
+              body: {
+                appId,
+                chatId,
+                stream: false,
+                messages: [{ role: 'user', content: 'round B' }]
+              }
+            });
+            expect(roundBResult.code, String(roundBResult.error)).toBe(200);
+
+            // Trigger Round A's renew heartbeat -> CAS returns false -> leaseLostSignal aborts Round A & blocks DB overwrite
+            expect(renewCallbacks.length).toBeGreaterThanOrEqual(1);
+            renewCallbacks[0]();
+            await roundAPromise;
+
+            expect(roundAAborted).toBe(true);
+            const chat = await findOneChatDoc({ appId, chatId });
+            expect(chat?.variables).toEqual({ winner: 'B' });
+
+            if (stream) {
+              const errCalls = vi
+                .mocked(responseWrite)
+                .mock.calls.filter(([arg]) => arg?.event === SseResponseEventEnum.error);
+              expect(errCalls.length).toBeGreaterThanOrEqual(1);
+              const payload = JSON.parse(String(errCalls.at(-1)?.[0]?.data ?? '{}'));
+              expect(payload.message).toBe('执行意外中断，请刷新查看状态或重试');
+            } else {
+              const jsonCalls = vi.mocked(jsonRes).mock.calls;
+              expect(jsonCalls.length).toBeGreaterThanOrEqual(1);
+              const [, propsArg] = jsonCalls.at(-1)!;
+              expect(propsArg?.error).toMatchObject({ message: WORKFLOW_INTERRUPTED_I18N_MESSAGE });
+              expect(translateApiMessage(String(propsArg?.error?.message ?? ''), i18nRes)).toBe(
+                '执行意外中断，请刷新查看状态或重试'
+              );
+            }
+          }
+        );
+      } finally {
+        setWorkflowRunTransportForTest(undefined);
+        intervalSpy.mockRestore();
+      }
+    }
+  );
+});
+
+describe('v1 completions socket listener cleanup on 400 parse errors', () => {
+  it('does not leak req.socket error listeners across repeated 400 parseApiInput failures on a Keep-Alive socket', async () => {
+    const sharedSocket = new EventEmitter();
+    for (let i = 0; i < 12; i++) {
+      const req = Object.assign(new EventEmitter(), {
+        method: 'POST',
+        headers: {},
+        socket: sharedSocket,
+        body: {
+          // Invalid: messages must be array → fails parseApiInput before try block
+          messages: 'not-an-array'
+        }
+      });
+      const res = Object.assign(new EventEmitter(), {
+        statusCode: 200,
+        status: vi.fn(function (this: { statusCode: number }, code: number) {
+          this.statusCode = code;
+          return this;
+        }),
+        json: vi.fn(),
+        setHeader: vi.fn(),
+        end: vi.fn()
+      });
+
+      await Reflect.apply(v1, undefined, [req, res]);
+    }
+
+    expect(sharedSocket.listenerCount('error')).toBe(0);
+  });
 });
