@@ -23,10 +23,8 @@ import {
 } from '@/web/core/dataset/api/collection';
 import { ReadRoleVal } from '@fastgpt/global/support/permission/constant';
 import { CollectionRoleList } from '@fastgpt/global/support/permission/collection/constant';
-import {
-  ApiDatasetTypeMap,
-  DatasetCollectionTypeEnum
-} from '@fastgpt/global/core/dataset/constants';
+import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
+import { isApiDatasetType } from '@fastgpt/global/core/dataset/utils';
 import { isCollectionSyncChildrenEnabled } from '@fastgpt/global/core/dataset/collection/utils';
 
 /**
@@ -93,7 +91,7 @@ const CollectionFolderCard = ({
   const datasetDetail = useContextSelector(DatasetPageContext, (v) => v.datasetDetail);
   const loadDatasetDetail = useContextSelector(DatasetPageContext, (v) => v.loadDatasetDetail);
   const patchDatasetDetail = useContextSelector(DatasetPageContext, (v) => v.patchDatasetDetail);
-  const isApiDataset = Boolean(datasetDetail.type && ApiDatasetTypeMap[datasetDetail.type]);
+  const isApiDataset = isApiDatasetType(datasetDetail.type);
 
   const [isMoving, setIsMoving] = useState(false);
   const activeCollectionIdRef = useRef(collectionId);

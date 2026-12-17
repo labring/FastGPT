@@ -1,7 +1,5 @@
 import { FixedTableContainer } from '@fastgpt/web/components/common/FixedTable';
 import { Box, Button, Flex, Table, Tbody, Td, Th, Thead, Tr } from '@chakra-ui/react';
-import type { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
-import { TrainingModeEnum } from '@fastgpt/global/core/dataset/constants';
 import type {
   GetDatasetTrainingErrorBody,
   GetTrainingDataDetailResponse,
@@ -32,7 +30,13 @@ import {
   updateTrainingData
 } from '@/web/core/dataset/api/training';
 import { formatTrainingStageText } from '@/web/core/dataset/trainingStatus';
+import { isKnownTrainingMode } from '@fastgpt/global/core/dataset/utils';
 import TrainingErrorEditView from './TrainingErrorEditView';
+import {
+  canEditTrainingErrorItem,
+  canRetryAllTrainingErrors,
+  isRebuildTrainingMode
+} from './trainingErrorUtils';
 
 export type TrainingErrorScope =
   | { type: 'collection'; collectionId: string }
@@ -103,48 +107,53 @@ const ActionButtons = ({
   onDelete: (item: TrainingErrorItemType) => void;
 }) => {
   const { t } = useSafeTranslation();
+  const canOperate = isKnownTrainingMode(item.mode);
 
   return (
     <Flex alignItems={'center'} justifyContent={'center'} w={'100px'} gap={1}>
-      <MyIconButton
-        as="button"
-        aria-label={t('dataset:dataset.ReTrain')}
-        tip={t('dataset:dataset.ReTrain')}
-        icon={'common/confirm/restoreTip'}
-        w={7}
-        h={7}
-        hoverBg="primary.50"
-        isLoading={isRetryLoading}
-        aria-disabled={isRetryLoading}
-        onClick={() => onRetry(item)}
-      />
-      {![TrainingModeEnum.rebuildIndex, TrainingModeEnum.rebuildSynonym].includes(item.mode) && (
-        <MyIconButton
-          as="button"
-          aria-label={t('dataset:dataset.Edit_Chunk')}
-          tip={t('dataset:dataset.Edit_Chunk')}
-          icon={'edit'}
-          w={7}
-          h={7}
-          hoverBg="primary.50"
-          isLoading={isEditLoading}
-          aria-disabled={isEditLoading}
-          onClick={() => onEdit(item)}
-        />
+      {canOperate && (
+        <>
+          <MyIconButton
+            as="button"
+            aria-label={t('dataset:dataset.ReTrain')}
+            tip={t('dataset:dataset.ReTrain')}
+            icon={'common/confirm/restoreTip'}
+            w={7}
+            h={7}
+            hoverBg="primary.50"
+            isLoading={isRetryLoading}
+            aria-disabled={isRetryLoading}
+            onClick={() => onRetry(item)}
+          />
+          {canEditTrainingErrorItem(item.mode) && (
+            <MyIconButton
+              as="button"
+              aria-label={t('dataset:dataset.Edit_Chunk')}
+              tip={t('dataset:dataset.Edit_Chunk')}
+              icon={'edit'}
+              w={7}
+              h={7}
+              hoverBg="primary.50"
+              isLoading={isEditLoading}
+              aria-disabled={isEditLoading}
+              onClick={() => onEdit(item)}
+            />
+          )}
+          <MyIconButton
+            as="button"
+            aria-label={t('dataset:dataset.Delete_Chunk')}
+            tip={t('dataset:dataset.Delete_Chunk')}
+            icon={'delete'}
+            w={7}
+            h={7}
+            hoverBg="red.50"
+            hoverColor="red.600"
+            isLoading={isDeleteLoading}
+            aria-disabled={isDeleteLoading}
+            onClick={() => onDelete(item)}
+          />
+        </>
       )}
-      <MyIconButton
-        as="button"
-        aria-label={t('dataset:dataset.Delete_Chunk')}
-        tip={t('dataset:dataset.Delete_Chunk')}
-        icon={'delete'}
-        w={7}
-        h={7}
-        hoverBg="red.50"
-        hoverColor="red.600"
-        isLoading={isDeleteLoading}
-        aria-disabled={isDeleteLoading}
-        onClick={() => onDelete(item)}
-      />
     </Flex>
   );
 };
@@ -154,13 +163,16 @@ const TrainingErrorList = ({
   permission,
   onRefresh,
   onClose,
-  showFooter = false
+  showFooter = false,
+  unknownErrorCount
 }: {
   scope: TrainingErrorScope;
   permission: Permission;
   onRefresh?: () => void;
   onClose?: () => void;
   showFooter?: boolean;
+  /** 父级（如集合训练进度弹窗）汇总的未知阶段异常计数，用于分页未拉全时提前拦截“全部重试”。 */
+  unknownErrorCount?: number;
 }) => {
   const { t } = useSafeTranslation();
   const { toast } = useToast();
@@ -177,10 +189,17 @@ const TrainingErrorList = ({
   const datasetAutoFillOffsetRef = useRef<number>();
   const pendingDatasetScrollTopRef = useRef<number>();
   const trainingErrorDataRef = useRef<TrainingErrorListItem[]>([]);
+  const latestFetchTotalRef = useRef(0);
 
-  const getErrorData = (data: TrainingErrorListParams): Promise<TrainingErrorListResponse> => {
-    if (scope.type === 'collection') return getTrainingError(data as GetTrainingErrorBody);
-    return getDatasetTrainingError(data as GetDatasetTrainingErrorBody);
+  const getErrorData = async (
+    data: TrainingErrorListParams
+  ): Promise<TrainingErrorListResponse> => {
+    const res =
+      scope.type === 'collection'
+        ? await getTrainingError(data as GetTrainingErrorBody)
+        : await getDatasetTrainingError(data as GetDatasetTrainingErrorBody);
+    latestFetchTotalRef.current = res.total;
+    return res;
   };
   const requestParams = useMemo(() => {
     if (scope.type === 'collection') return { collectionId: scope.collectionId };
@@ -275,21 +294,6 @@ const TrainingErrorList = ({
       }
     }
   );
-  const resetErrorListState = useMemoizedFn(() => {
-    collectionAutoFillOffsetRef.current = undefined;
-    datasetAutoFillOffsetRef.current = undefined;
-    pendingDatasetScrollTopRef.current = undefined;
-
-    const scrollContainer =
-      scope.type === 'collection' ? collectionScrollRef.current : datasetScrollRef.current;
-    if (scrollContainer) {
-      scrollContainer.scrollTop = 0;
-    }
-
-    trainingErrorDataRef.current = [];
-    setData([]);
-    setTotal(0);
-  });
 
   const { runAsync: getData, loading: getDataLoading } = useRequest(
     (data: { collectionId: string; dataId: string }) => {
@@ -403,6 +407,7 @@ const TrainingErrorList = ({
     return false;
   };
   const handleRetryItem = (item: TrainingErrorItemType) => {
+    if (!isKnownTrainingMode(item.mode)) return;
     if (!checkPermission(permission.hasWritePer)) return;
 
     return updateData({
@@ -411,60 +416,23 @@ const TrainingErrorList = ({
     });
   };
   const handleEditItem = (item: TrainingErrorItemType) => {
-    if ([TrainingModeEnum.rebuildIndex, TrainingModeEnum.rebuildSynonym].includes(item.mode))
-      return;
+    if (!canEditTrainingErrorItem(item.mode)) return;
     if (!checkPermission(permission.hasWritePer)) return;
 
     const collectionId = getItemCollectionId(item);
     return getData({ collectionId, dataId: String(item._id) });
   };
   const handleDeleteItem = (item: TrainingErrorItemType) => {
+    if (!isKnownTrainingMode(item.mode)) return;
     if (!checkPermission(permission.hasManagePer)) return;
 
     const collectionId = getItemCollectionId(item);
     const onDelete = () => deleteData({ collectionId, dataId: String(item._id) });
-    if ([TrainingModeEnum.rebuildIndex, TrainingModeEnum.rebuildSynonym].includes(item.mode)) {
+    if (isRebuildTrainingMode(item.mode)) {
       return openRebuildDeleteConfirm({ onConfirm: onDelete })();
     }
     return onDelete();
   };
-  const handleRetryAll = async () => {
-    if (!checkPermission(permission.hasWritePer)) return;
-
-    if (scope.type === 'collection') {
-      await updateData({
-        collectionId: scope.collectionId
-      });
-      // 批量重试已把当前最终异常重新放回训练队列；本地先清空，避免立刻读 secondary 时回填旧异常。
-      resetErrorListState();
-      onRefresh?.();
-      return;
-    }
-
-    await updateData({
-      datasetId: scope.datasetId
-    });
-    onRefresh?.();
-    onClose?.();
-  };
-  const captureDatasetScrollTop = () => {
-    if (scope.type !== 'dataset') return;
-
-    pendingDatasetScrollTopRef.current = datasetScrollRef.current?.scrollTop;
-  };
-  const handleLoadMoreMouseDown = (e: MouseEvent<HTMLButtonElement>) => {
-    /*
-      Chakra Button 在 isLoading 时会 disabled，若按钮先获得焦点，Modal 的 FocusLock
-      会在失焦后把焦点恢复到弹窗内其它按钮并带动内部滚动。鼠标点击加载更多不需要抢焦点。
-    */
-    e.preventDefault();
-    captureDatasetScrollTop();
-  };
-  const handleLoadMoreGroupItems = (group: TrainingErrorGroupType) => {
-    captureDatasetScrollTop();
-    loadMoreGroupItems(group);
-  };
-
   const datasetGroups = useMemo(() => {
     if (scope.type !== 'dataset') return [] as TrainingErrorGroupType[];
 
@@ -487,6 +455,66 @@ const TrainingErrorList = ({
   }, [data, scope.type]);
 
   const collectionItems = data as TrainingErrorItemType[];
+  const canRetryAll = useMemo(
+    () =>
+      scope.type === 'collection'
+        ? canRetryAllTrainingErrors({
+            scopeType: 'collection',
+            items: collectionItems,
+            total,
+            unknownErrorCount
+          })
+        : canRetryAllTrainingErrors({
+            scopeType: 'dataset',
+            groups: datasetGroups,
+            total
+          }),
+    [scope.type, collectionItems, datasetGroups, total, unknownErrorCount]
+  );
+
+  const handleRetryAll = async () => {
+    if (!canRetryAll) return;
+    if (!checkPermission(permission.hasWritePer)) return;
+
+    if (scope.type === 'collection') {
+      await updateData({
+        collectionId: scope.collectionId
+      });
+      collectionAutoFillOffsetRef.current = undefined;
+      // 按服务端实际剩余异常刷新列表，不盲清空（避免额度受限或高版本未知异常仍滞留时展示为空）。
+      await fetchData({ init: true });
+      onRefresh?.();
+      return;
+    }
+
+    await updateData({
+      datasetId: scope.datasetId
+    });
+    datasetAutoFillOffsetRef.current = undefined;
+    pendingDatasetScrollTopRef.current = undefined;
+    await fetchData({ init: true });
+    onRefresh?.();
+    if (latestFetchTotalRef.current === 0) {
+      onClose?.();
+    }
+  };
+  const captureDatasetScrollTop = () => {
+    if (scope.type !== 'dataset') return;
+
+    pendingDatasetScrollTopRef.current = datasetScrollRef.current?.scrollTop;
+  };
+  const handleLoadMoreMouseDown = (e: MouseEvent<HTMLButtonElement>) => {
+    /*
+      Chakra Button 在 isLoading 时会 disabled，若按钮先获得焦点，Modal 的 FocusLock
+      会在失焦后把焦点恢复到弹窗内其它按钮并带动内部滚动。鼠标点击加载更多不需要抢焦点。
+    */
+    e.preventDefault();
+    captureDatasetScrollTop();
+  };
+  const handleLoadMoreGroupItems = (group: TrainingErrorGroupType) => {
+    captureDatasetScrollTop();
+    loadMoreGroupItems(group);
+  };
   const listLoading = isLoading;
   // 操作按钮保持独立 loading，不遮罩列表；但操作进行中锁住滚动分页，避免 offset 和后端变更并发错位。
   const listRequestLocked = isLoading || updateLoading || getDataLoading || deleteLoading;
@@ -659,7 +687,7 @@ const TrainingErrorList = ({
                     </Box>
                     <RawSourceBox
                       collectionId={group.collection.collectionId}
-                      collectionType={group.collection.type as DatasetCollectionTypeEnum}
+                      collectionType={group.collection.type}
                       rawSourceName={group.collection.sourceName || group.collection.name}
                       rawSourceId={group.collection.sourceId}
                       canView={false}
@@ -742,6 +770,7 @@ const TrainingErrorList = ({
               variant={'primary'}
               color={'white'}
               isLoading={updateLoading}
+              isDisabled={!canRetryAll}
               onClick={handleRetryAll}
             >
               {t('dataset:retry_all')}

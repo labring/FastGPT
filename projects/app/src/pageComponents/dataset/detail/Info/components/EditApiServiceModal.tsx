@@ -11,7 +11,7 @@ import { DatasetPageContext } from '@/web/core/dataset/context/datasetPageContex
 import { getDocPath } from '@/web/common/system/doc';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import type { ApiDatasetServerType } from '@fastgpt/global/core/dataset/apiDataset/type';
-import { DatasetTypeMap } from '@fastgpt/global/core/dataset/constants';
+import { getDatasetTypeMeta } from '@fastgpt/global/core/dataset/utils';
 
 export type EditAPIDatasetInfoFormType = {
   id: string;
@@ -45,6 +45,7 @@ const EditAPIDatasetInfoModal = ({
 
   const datasetDetail = useContextSelector(DatasetPageContext, (v) => v.datasetDetail);
   const type = datasetDetail.type;
+  const typeCourseUrl = getDatasetTypeMeta(type).courseUrl;
 
   const form = useForm<EditAPIDatasetInfoFormType>({
     defaultValues: {
@@ -73,7 +74,7 @@ const EditAPIDatasetInfoModal = ({
   return (
     <MyModal isOpen onClose={onClose} w={'450px'} iconSrc="modal/edit" title={title}>
       <ModalBody>
-        {DatasetTypeMap[type]?.courseUrl && (
+        {typeCourseUrl && (
           <Flex alignItems={'center'} justifyContent={'space-between'}>
             <Box color={'myGray.900'} fontSize={'sm'} fontWeight={500}>
               {t('dataset:apidataset_configuration')}
@@ -84,7 +85,7 @@ const EditAPIDatasetInfoModal = ({
               color={'primary.600'}
               fontSize={'sm'}
               cursor={'pointer'}
-              onClick={() => window.open(getDocPath(DatasetTypeMap[type].courseUrl!), '_blank')}
+              onClick={() => window.open(getDocPath(typeCourseUrl), '_blank')}
             >
               <MyIcon name={'book'} w={4} mr={0.5} />
               {t('common:Instructions')}

@@ -44,7 +44,10 @@ import { UserError } from '@fastgpt/global/common/error/utils';
 import { lockDatasetCollectionPermissionState } from '../../../support/permission/collection/datasetSwitch';
 import { getLogger, LogCategories } from '../../../common/logger';
 import type { DatasetEntityType } from '@fastgpt/global/core/dataset/type';
-import { isPermissionSyncDataset } from '@fastgpt/global/core/dataset/apiDataset/utils';
+import {
+  isKnownApiFileItem,
+  isPermissionSyncDataset
+} from '@fastgpt/global/core/dataset/apiDataset/utils';
 import { enqueueDatasetPermissionSync } from '../datasetPermissionSync';
 import type { DatasetPermission } from '@fastgpt/global/support/permission/dataset/controller';
 
@@ -222,7 +225,7 @@ export const createApiDatasetCollection = async ({
     };
   }): Promise<CreateApiCollectionV2ResponseType> => {
   const effectiveSyncAll = Boolean(syncAll);
-  const sanitizedApiFiles = apiFiles;
+  const sanitizedApiFiles = apiFiles.filter(isKnownApiFileItem);
 
   if (!effectiveSyncAll && sanitizedApiFiles.length === 0) {
     return { successCount: 0, failedCount: 0 };
@@ -273,7 +276,7 @@ export const createApiDatasetCollection = async ({
     explicitSeeds: Array<Pick<APIFileItemType, 'id' | 'type'>>;
   }> => {
     if (effectiveSyncAll) {
-      const rootItems = await cachedListFiles(startId);
+      const rootItems = (await cachedListFiles(startId)).filter(isKnownApiFileItem);
       const rootSeeds: ApiFileTreeSeed[] = rootItems.map((item) => ({
         ...item,
         serverParentId: null,
@@ -302,7 +305,11 @@ export const createApiDatasetCollection = async ({
         const detail = await details.get(item.id)!;
         if (!detail.success)
           throw new UserError('Legacy API file source verification failed', detail.message);
-        if (detail.data.id !== item.id || (item.type === 'file' && detail.data.type !== 'file')) {
+        if (
+          !isKnownApiFileItem(detail.data) ||
+          detail.data.id !== item.id ||
+          (item.type === 'file' && detail.data.type !== 'file')
+        ) {
           throw new UserError(
             'Legacy API file source type has changed',
             '文件类型与远端不一致，请刷新后重试'
@@ -336,7 +343,9 @@ export const createApiDatasetCollection = async ({
       for (const ancestorId of path) {
         const listParentId = currentParentId === null ? startId : currentParentId;
         const levelItems = await cachedListFiles(listParentId);
-        const matchedAncestor = levelItems.find((candidate) => candidate.id === ancestorId);
+        const matchedAncestor = levelItems.find(
+          (candidate) => candidate.id === ancestorId && isKnownApiFileItem(candidate)
+        );
         if (!matchedAncestor) {
           throw new UserError(
             `Remote ancestor directory not found: ${ancestorId}`,
@@ -359,7 +368,9 @@ export const createApiDatasetCollection = async ({
       }
 
       const leafLevelItems = await cachedListFiles(currentParentId);
-      const matchedItem = leafLevelItems.find((candidate) => candidate.id === item.id);
+      const matchedItem = leafLevelItems.find(
+        (candidate) => candidate.id === item.id && isKnownApiFileItem(candidate)
+      );
       if (!matchedItem) {
         throw new UserError(
           `Remote file not found under ancestor path: ${item.id}`,
@@ -383,10 +394,11 @@ export const createApiDatasetCollection = async ({
 
   const { treeSeeds, explicitSeeds } = await buildImportSeeds();
 
-  // 2a. 拉 server 树（父先子后）。拉取失败直接抛出，本轮不写任何数据
+  // 2a. 拉 server 树（父先子后）。拉取失败直接抛出，本轮不写任何数据；导入场景跳过未知高版本节点分支。
   const nodes = await buildApiFileTree({
     request: cachedRequest,
-    seeds: treeSeeds
+    seeds: treeSeeds,
+    onUnknownNode: 'skip'
   });
 
   // 2b. 摊平成待落库记录：folder 只出目录记录；带子文档的 file 出「同名目录 + 正文」两条，

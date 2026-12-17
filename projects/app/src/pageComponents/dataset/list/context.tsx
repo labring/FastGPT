@@ -39,6 +39,7 @@ import {
   type DatasetListFilterType
 } from '@/pageComponents/dashboard/agent/filters/utils';
 import { useResponsiveGridPageSize } from '@fastgpt/web/hooks/useResponsiveGridPageSize';
+import { filterBatchOperableDatasets } from './utils';
 
 const MoveModal = dynamic(() => import('@/components/common/folder/MoveModal'));
 
@@ -333,34 +334,32 @@ function DatasetContextProvider({ children }: { children: React.ReactNode }) {
     });
   }, []);
 
-  // 可批量操作的资源（必须具有管理权限或为 Owner）
-  const selectableDatasets = useMemo(
-    () =>
-      myDatasets.filter((dataset) =>
-        Boolean(dataset.permission?.hasManagePer || dataset.permission?.isOwner)
-      ),
-    [myDatasets]
-  );
+  // 可批量操作的资源（必须为已知知识库类型且具有管理权限或为 Owner）
+  const selectableDatasets = useMemo(() => filterBatchOperableDatasets(myDatasets), [myDatasets]);
   const selectableDatasetIds = useMemo(
     () => selectableDatasets.map((d) => d._id),
     [selectableDatasets]
   );
 
   const selectedDatasets = useMemo(
-    () => myDatasets.filter((dataset) => selectedDatasetIds.includes(dataset._id)),
+    () => filterBatchOperableDatasets(myDatasets, selectedDatasetIds),
     [myDatasets, selectedDatasetIds]
+  );
+  const operableSelectedDatasetIds = useMemo(
+    () => selectedDatasets.map((dataset) => dataset._id),
+    [selectedDatasets]
   );
 
   const isAllSelected = useMemo(
     () =>
       selectableDatasetIds.length > 0 &&
-      selectableDatasetIds.every((id) => selectedDatasetIds.includes(id)),
-    [selectableDatasetIds, selectedDatasetIds]
+      selectableDatasetIds.every((id) => operableSelectedDatasetIds.includes(id)),
+    [selectableDatasetIds, operableSelectedDatasetIds]
   );
 
   const isIndeterminate = useMemo(
-    () => selectedDatasetIds.length > 0 && !isAllSelected,
-    [selectedDatasetIds, isAllSelected]
+    () => operableSelectedDatasetIds.length > 0 && !isAllSelected,
+    [operableSelectedDatasetIds, isAllSelected]
   );
 
   const onToggleSelectDataset = useCallback(
@@ -386,10 +385,10 @@ function DatasetContextProvider({ children }: { children: React.ReactNode }) {
 
   const onBatchMoveDatasets = useCallback(
     async (targetParentId: ParentIdType) => {
-      if (selectedDatasetIds.length === 0) return;
+      if (operableSelectedDatasetIds.length === 0) return;
       const finalParentId = targetParentId === 'root' ? null : (targetParentId as string);
       const result = await batchMoveDatasets({
-        ids: selectedDatasetIds,
+        ids: operableSelectedDatasetIds,
         parentId: finalParentId
       });
       await loadMyDatasets();
@@ -397,7 +396,7 @@ function DatasetContextProvider({ children }: { children: React.ReactNode }) {
       if (result.failedIds.length === 0) setIsBatchMode(false);
       return result;
     },
-    [selectedDatasetIds, loadMyDatasets]
+    [operableSelectedDatasetIds, loadMyDatasets]
   );
 
   const contextValue = {
@@ -445,7 +444,7 @@ function DatasetContextProvider({ children }: { children: React.ReactNode }) {
         <BatchActionBar
           isAllSelected={isAllSelected}
           isIndeterminate={isIndeterminate}
-          selectedCount={selectedDatasetIds.length}
+          selectedCount={operableSelectedDatasetIds.length}
           onSelectAll={onSelectAllDatasets}
           onBatchMove={() => setIsBatchMoving(true)}
           onBatchDelete={() => setIsBatchDeleting(true)}
@@ -463,7 +462,7 @@ function DatasetContextProvider({ children }: { children: React.ReactNode }) {
       )}
       {isBatchMoving && (
         <MoveModal
-          moveResourceIds={selectedDatasetIds}
+          moveResourceIds={operableSelectedDatasetIds}
           server={getDatasetFolderList}
           title={t('common:Move')}
           onClose={() => setIsBatchMoving(false)}

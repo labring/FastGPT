@@ -735,6 +735,38 @@ describe('createApiDatasetCollection', () => {
     }
   );
 
+  it('syncAll=true 整库导入忽略远端未知类型节点且不请求其子级，同时保留带子项的合法 file', async () => {
+    const unknownRoot = {
+      ...apiFile('future-parent', 'folder', true),
+      type: 'future'
+    };
+    setServerTree({
+      undefined: [unknownRoot, apiFile('doc-parent', 'file', true)],
+      'future-parent': [apiFile('leaked-file', 'file')],
+      'doc-parent': [apiFile('valid-child', 'file')]
+    });
+
+    const result = await call({
+      syncAll: true,
+      dataset: createDataset({
+        apiServer: {
+          baseUrl: 'https://api.example.com',
+          basePath: ''
+        }
+      })
+    });
+
+    expect(mockListFiles).not.toHaveBeenCalledWith({ parentId: 'future-parent' });
+    expect(folderDocs().map((doc: { apiFileId: string }) => doc.apiFileId)).toEqual([
+      'doc-parent#dir'
+    ]);
+    expect(createdFileParams().map((params: { apiFileId: string }) => params.apiFileId)).toEqual([
+      'doc-parent',
+      'valid-child'
+    ]);
+    expect(result).toEqual({ successCount: 3, failedCount: 0 });
+  });
+
   it('混合 provider 配置下整库导入不透传失效 provider 的目录起点', async () => {
     setServerTree({
       null: [apiFile('root-file', 'file')]

@@ -14,6 +14,7 @@ import {
 import { VectorTaskRepoToken } from '@fastgpt/dal/db/repos/vectorTask/repo';
 import { pushCollectionUpdateJob } from '@fastgpt/service/core/dataset/collection/mq';
 import type {
+  DatasetDataIndexItemReadType,
   DatasetDataIndexItemType,
   DatasetDataItemType
 } from '@fastgpt/global/core/dataset/type';
@@ -30,7 +31,10 @@ import {
   normalizeDatasetIndexImageToModelInput
 } from '@fastgpt/service/core/dataset/search/utils';
 import { uniqueDatasetDataMarkdownImageUrls } from '@fastgpt/service/core/dataset/data/utils';
-import { isDatasetDataSystemIndexType } from '@fastgpt/global/core/dataset/data/utils';
+import {
+  isDatasetDataEditableIndexType,
+  isDatasetDataSystemIndexType
+} from '@fastgpt/global/core/dataset/data/utils';
 import { minChunkSize } from '@fastgpt/global/core/dataset/training/utils';
 import { getDatasetSynonymTransformContext } from '@fastgpt/service/core/dataset/synonym/service';
 import { serviceEnv } from '@fastgpt/service/env';
@@ -58,7 +62,7 @@ export type DatasetDataIndexPatch =
     }
   | {
       type: 'delete';
-      index: DatasetDataIndexItemType;
+      index: DatasetDataIndexItemReadType;
     }
   | {
       type: 'unChange';
@@ -403,11 +407,16 @@ export class DatasetDataIndexOperation {
     currentIndexes,
     nextSystemIndexes
   }: {
-    currentIndexes: DatasetDataIndexDraft[];
+    currentIndexes: Array<
+      Pick<DatasetDataIndexItemReadType, 'type' | 'text'> & { dataId?: string }
+    >;
     nextSystemIndexes: DatasetDataIndexDraft[];
   }) {
-    const getIndexKey = (index: Pick<DatasetDataIndexDraft, 'type' | 'text'>) =>
-      `${index.type || DatasetDataIndexTypeEnum.custom}:${index.text}`;
+    const getIndexKey = (
+      index:
+        | Pick<DatasetDataIndexItemReadType, 'type' | 'text'>
+        | Pick<DatasetDataIndexDraft, 'type' | 'text'>
+    ) => `${index.type || DatasetDataIndexTypeEnum.custom}:${index.text}`;
     const existingSystemIndexMap = new Map(
       currentIndexes
         .filter((index) => isDatasetDataSystemIndexType(index.type))
@@ -437,10 +446,10 @@ export class DatasetDataIndexOperation {
     currentIndexFilter,
     isSameIndex
   }: {
-    currentIndexes: DatasetDataIndexItemType[];
+    currentIndexes: DatasetDataIndexItemReadType[];
     nextIndexes: DatasetDataIndexDraft[];
-    currentIndexFilter?: (index: DatasetDataIndexItemType) => boolean;
-    isSameIndex?: (current: DatasetDataIndexItemType, next: DatasetDataIndexDraft) => boolean;
+    currentIndexFilter?: (index: DatasetDataIndexItemReadType) => boolean;
+    isSameIndex?: (current: DatasetDataIndexItemReadType, next: DatasetDataIndexDraft) => boolean;
   }) {
     const patchResult: DatasetDataIndexPatch[] = [];
     const filteredCurrentIndexes = currentIndexFilter
@@ -707,7 +716,7 @@ export class DatasetDataIndexOperation {
       return Promise.reject('Dataset data index text is required');
     }
 
-    if (isDatasetDataSystemIndexType(type)) {
+    if (!isDatasetDataEditableIndexType(type)) {
       return Promise.reject('System indexes cannot be saved separately');
     }
 
@@ -743,6 +752,11 @@ export class DatasetDataIndexOperation {
     // 有 indexDataId 但是找不到对应的 index，认为是错误的数据
     if (indexDataId && !targetIndex) {
       return Promise.reject('Dataset data index not found');
+    }
+
+    // 校验数据库中目标索引的原类型：系统索引与高版本未知只读索引均不允许改写。
+    if (targetIndex && !isDatasetDataEditableIndexType(targetIndex.type)) {
+      return Promise.reject('System indexes cannot be saved separately');
     }
 
     // 内容和类型都没变时直接复用旧索引，避免重复消耗 embedding tokens。
@@ -868,7 +882,7 @@ export class DatasetDataIndexOperation {
     if (!targetIndex) {
       return Promise.reject('Dataset data index not found');
     }
-    if (isDatasetDataSystemIndexType(targetIndex.type)) {
+    if (!isDatasetDataEditableIndexType(targetIndex.type)) {
       return Promise.reject('System indexes cannot be deleted separately');
     }
 

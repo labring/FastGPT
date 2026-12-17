@@ -1,16 +1,116 @@
-import { TrainingModeEnum, DatasetCollectionTypeEnum } from './constants';
+import {
+  ApiDatasetTypeMap,
+  DatasetCollectionSyncResultMap,
+  DatasetCollectionTagTypeEnum,
+  DatasetCollectionTagTypeMap,
+  DatasetCollectionTypeEnum,
+  DatasetCollectionTypeMap,
+  DatasetTypeEnum,
+  DatasetTypeMap,
+  TrainingModeEnum
+} from './constants';
 import { getFileIcon } from '../../common/file/icon';
+import { i18nT } from '../../common/i18n/utils';
 import { strIsLink } from '../../common/string/tools';
+import { UNKNOWN_ENUM_VALUE } from '../../common/zod/enum';
+import type {
+  DatasetCollectionSyncResultRead,
+  DatasetCollectionTagTypeRead,
+  DatasetCollectionTypeRead,
+  DatasetTypeRead
+} from './type';
+
+const KNOWN_DATASET_TYPE_SET = new Set<string>(Object.values(DatasetTypeEnum));
+const KNOWN_DATASET_COLLECTION_TYPE_SET = new Set<string>(Object.values(DatasetCollectionTypeEnum));
+const KNOWN_DATASET_COLLECTION_TAG_TYPE_SET = new Set<string>(
+  Object.values(DatasetCollectionTagTypeEnum)
+);
+const KNOWN_TRAINING_MODE_SET = new Set<string>(Object.values(TrainingModeEnum));
+
+/** 判断是否为当前版本受支持的已知知识库类型（白名单判定，fail-closed）。 */
+export function isKnownDatasetType(type: unknown): type is DatasetTypeEnum {
+  return typeof type === 'string' && KNOWN_DATASET_TYPE_SET.has(type);
+}
+
+/** 判断是否为当前版本受支持的已知集合类型（白名单判定，fail-closed）。 */
+export function isKnownDatasetCollectionType(type: unknown): type is DatasetCollectionTypeEnum {
+  return typeof type === 'string' && KNOWN_DATASET_COLLECTION_TYPE_SET.has(type);
+}
+
+/** 判断是否为当前版本受支持的已知集合标签类型（白名单判定，fail-closed）。 */
+export function isKnownDatasetCollectionTagType(
+  type: unknown
+): type is DatasetCollectionTagTypeEnum {
+  return typeof type === 'string' && KNOWN_DATASET_COLLECTION_TAG_TYPE_SET.has(type);
+}
+
+/** 判断是否为当前版本受支持的已知训练阶段模式（白名单判定，fail-closed）。 */
+export function isKnownTrainingMode(mode: unknown): mode is TrainingModeEnum {
+  return typeof mode === 'string' && KNOWN_TRAINING_MODE_SET.has(mode);
+}
+
+const UNKNOWN_DATASET_TYPE_META = {
+  icon: 'common/info',
+  avatar: 'common/info',
+  label: i18nT('common:UnKnow'),
+  collectionLabel: i18nT('common:UnKnow')
+};
+
+/** 获取知识库类型展示元数据：未知高版本类型返回中性兜底，不误报为通用知识库。 */
+export function getDatasetTypeMeta(type: DatasetTypeRead): {
+  icon: string;
+  avatar: string;
+  label: any;
+  collectionLabel: string;
+  courseUrl?: string;
+} {
+  if (type === UNKNOWN_ENUM_VALUE) {
+    return UNKNOWN_DATASET_TYPE_META;
+  }
+  return DatasetTypeMap[type] ?? UNKNOWN_DATASET_TYPE_META;
+}
+
+/** 判断是否为已知第三方 API 知识库类型；未知类型默认按否处理（fail-closed）。 */
+export function isApiDatasetType(type: DatasetTypeRead): boolean {
+  return type !== UNKNOWN_ENUM_VALUE && type in ApiDatasetTypeMap;
+}
+
+/** 获取集合类型展示名称；未知集合类型返回中性未知文案。 */
+export function getDatasetCollectionTypeName(type: DatasetCollectionTypeRead) {
+  if (type === UNKNOWN_ENUM_VALUE) {
+    return i18nT('common:UnKnow');
+  }
+  return DatasetCollectionTypeMap[type]?.name ?? i18nT('common:UnKnow');
+}
+
+/** 获取集合同步结果展示文案；未知同步结果返回中性未知文案。 */
+export function getDatasetCollectionSyncResultLabel(result: DatasetCollectionSyncResultRead) {
+  if (result === UNKNOWN_ENUM_VALUE) {
+    return i18nT('common:UnKnow');
+  }
+  return DatasetCollectionSyncResultMap[result]?.label ?? i18nT('common:UnKnow');
+}
+
+/** 获取集合标签类型展示文案；未知标签类型返回中性未知文案。 */
+export function getDatasetCollectionTagTypeLabel(tagType: DatasetCollectionTagTypeRead) {
+  if (tagType === UNKNOWN_ENUM_VALUE) {
+    return i18nT('common:UnKnow');
+  }
+  return DatasetCollectionTagTypeMap[tagType]?.label ?? i18nT('common:UnKnow');
+}
 
 export function getCollectionIcon({
   type = DatasetCollectionTypeEnum.file,
   name = '',
   sourceId
 }: {
-  type?: DatasetCollectionTypeEnum;
+  type?: DatasetCollectionTypeRead;
   name?: string;
   sourceId?: string;
 }) {
+  if (type === UNKNOWN_ENUM_VALUE) {
+    return 'file/fill/file';
+  }
   if (type === DatasetCollectionTypeEnum.folder) {
     return 'common/folderFill';
   }

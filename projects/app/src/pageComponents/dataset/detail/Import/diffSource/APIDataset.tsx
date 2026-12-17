@@ -13,7 +13,12 @@ import { type ParentTreePathItemType } from '@fastgpt/global/common/parentFolder
 import FolderPath from '@/components/common/folder/Path';
 import { getSourceNameIcon } from '@fastgpt/global/core/dataset/utils';
 import MyBox from '@fastgpt/web/components/common/MyBox';
-import { type APIFileItemType } from '@fastgpt/global/core/dataset/apiDataset/type';
+import {
+  type APIFileItemReadType,
+  type APIFileItemType
+} from '@fastgpt/global/core/dataset/apiDataset/type';
+import { isKnownApiFileItem } from '@fastgpt/global/core/dataset/apiDataset/utils';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import SearchInput from '@fastgpt/web/components/common/Input/SearchInput';
 import { useMount } from 'ahooks';
 import {
@@ -103,7 +108,7 @@ const CustomAPIFileInput = () => {
 
   /** 解析指定条目的可校验祖先路径；若递归搜索返回未知深层目录，返回 null 禁止盲挂根目录。 */
   const resolveItemAncestorPath = useCallback(
-    (item: APIFileItemType): ParentTreePathItemType[] | null =>
+    (item: APIFileItemReadType): ParentTreePathItemType[] | null =>
       resolveApiFileAncestorPath({
         item,
         currentParentId: parent?.parentId || '',
@@ -261,7 +266,14 @@ const CustomAPIFileInput = () => {
                 });
 
               const toggleSelect = () => {
-                if (isExists || !canSelectItem || !resolvedAncestorIds) return;
+                if (
+                  !isKnownApiFileItem(item) ||
+                  isExists ||
+                  !canSelectItem ||
+                  !resolvedAncestorIds
+                ) {
+                  return;
+                }
                 if (isSelectAll) {
                   setIsSelectAll(false);
                   setSelectFiles(
@@ -288,9 +300,12 @@ const CustomAPIFileInput = () => {
                   py={3}
                   _hover={{ bg: 'primary.50' }}
                   pl={7}
-                  cursor={'pointer'}
+                  cursor={canEnter || (!isExists && canSelectItem) ? 'pointer' : 'default'}
                   onClick={(e) => {
                     if ((e.target as HTMLElement).closest('.checkbox')) {
+                      return;
+                    }
+                    if (!isKnownApiFileItem(item)) {
                       return;
                     }
                     if (item.hasChild) {
@@ -328,7 +343,9 @@ const CustomAPIFileInput = () => {
                     name={
                       item.type === 'folder'
                         ? 'common/folderFill'
-                        : (getSourceNameIcon({ sourceName: item.name }) as any)
+                        : item.type === UNKNOWN_ENUM_VALUE
+                          ? 'common/info'
+                          : (getSourceNameIcon({ sourceName: item.name }) as any)
                     }
                     w={'18px'}
                     mr={1.5}

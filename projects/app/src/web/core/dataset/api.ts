@@ -1,9 +1,11 @@
 import { GET, POST, PUT, DELETE } from '@/web/common/api/request';
 import { normalizeArrayResponse, normalizeListResponse } from '@/web/common/api/readBoundary';
+import { normalizeFolderAccessModeItem } from '@/web/common/folder/readBoundary';
 import {
-  normalizeFolderAccessModeItem,
-  normalizeFolderListItem
-} from '@/web/common/folder/readBoundary';
+  normalizeDatasetDetail,
+  normalizeDatasetListItem,
+  normalizeSearchDatasetResponse
+} from '@/web/core/dataset/readBoundary';
 import type {
   GetPathProps,
   ParentTreePathItemType
@@ -47,7 +49,7 @@ export const getDatasets = async (data: GetDatasetListBody): Promise<GetDatasetL
       data,
       config: { maxQuantity: 1 }
     }),
-    (item) => normalizeFolderListItem(item, 'dataset')
+    normalizeDatasetListItem
   );
 
 export const getDatasetsV2 = async (
@@ -63,7 +65,7 @@ export const getDatasetsV2 = async (
         cancelToken
       }
     }),
-    (item) => normalizeFolderListItem(item, 'dataset')
+    normalizeDatasetListItem
   );
 
 /**
@@ -80,8 +82,8 @@ export const getDatasetPaths = async (data: GetPathProps): Promise<ParentTreePat
   );
 };
 
-export const getDatasetById = (id: string) =>
-  GET<DatasetItemType>({ url: `/core/dataset/detail?id=${id}` });
+export const getDatasetById = async (id: string): Promise<DatasetItemType> =>
+  normalizeDatasetDetail(await GET<DatasetItemType>({ url: `/core/dataset/detail?id=${id}` }));
 
 export const postCreateDataset = (data: CreateDatasetBody) =>
   POST<string>({ url: `/core/dataset/create`, data });
@@ -149,5 +151,7 @@ export const postDisableCollectionPermission = (data: DisableCollectionPermissio
   });
 
 /** 知识库页面使用统一搜索协议，旧搜索测试路由仅用于兼容已有调用。 */
-export const postDatasetSearch = (data: SearchDatasetBody) =>
-  POST<SearchDatasetResponse>({ url: '/core/dataset/search', data });
+export const postDatasetSearch = async (data: SearchDatasetBody): Promise<SearchDatasetResponse> =>
+  normalizeSearchDatasetResponse(
+    await POST<SearchDatasetResponse>({ url: '/core/dataset/search', data })
+  );

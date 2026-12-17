@@ -1,9 +1,7 @@
-import {
-  DatasetCollectionDataProcessModeEnum,
-  DatasetCollectionTypeEnum
-} from '@fastgpt/global/core/dataset/constants';
+import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
+import { DatasetCollectionDataProcessModeWriteSchema } from '@fastgpt/global/core/dataset/type';
 import { strictEnum } from '@fastgpt/global/common/zod/enum';
-import { CollectionListSortByEnum } from '@fastgpt/global/openapi/core/dataset/collection/api';
+import { CollectionListSortByWriteSchema } from '@fastgpt/global/openapi/core/dataset/collection/api';
 import { CliArgumentError } from '../../../shared/errors';
 import {
   parseIdListOption,
@@ -23,9 +21,6 @@ const CreateCollectionTypeSchema = strictEnum(
   [DatasetCollectionTypeEnum.folder, DatasetCollectionTypeEnum.virtual],
   { reason: 'CLI 写操作 --type 参数严格校验，仅允许创建 folder 或 virtual 集合' }
 );
-const CollectionTrainingTypeSchema = strictEnum(DatasetCollectionDataProcessModeEnum, {
-  reason: 'CLI 写操作 --training-type 参数严格校验，拒绝非法训练模式'
-});
 
 /**
  * 知识库集合命令组（System OpenAPI）：list / get / create / create-text / create-link / create-file / update / delete。
@@ -111,7 +106,7 @@ export function createDatasetCollectionCommandSpecs(): CliCommandSpec[] {
 
         const sortBy =
           typeof options.sortBy === 'string'
-            ? CollectionListSortByEnum.parse(options.sortBy)
+            ? CollectionListSortByWriteSchema.parse(options.sortBy)
             : undefined;
         const sortOrder =
           typeof options.sortOrder === 'string'
@@ -365,7 +360,7 @@ export function createDatasetCollectionCommandSpecs(): CliCommandSpec[] {
 
         const trainingType =
           typeof options.trainingType === 'string'
-            ? CollectionTrainingTypeSchema.parse(options.trainingType)
+            ? DatasetCollectionDataProcessModeWriteSchema.parse(options.trainingType)
             : undefined;
 
         return container.datasetCollectionService.createText({
@@ -458,7 +453,7 @@ export function createDatasetCollectionCommandSpecs(): CliCommandSpec[] {
 
         const trainingType =
           typeof options.trainingType === 'string'
-            ? CollectionTrainingTypeSchema.parse(options.trainingType)
+            ? DatasetCollectionDataProcessModeWriteSchema.parse(options.trainingType)
             : undefined;
 
         return container.datasetCollectionService.createLink({
@@ -550,7 +545,7 @@ export function createDatasetCollectionCommandSpecs(): CliCommandSpec[] {
         const file = await container.fileIo.readBinaryFile(filePath);
         const trainingType =
           typeof options.trainingType === 'string'
-            ? CollectionTrainingTypeSchema.parse(options.trainingType)
+            ? DatasetCollectionDataProcessModeWriteSchema.parse(options.trainingType)
             : undefined;
 
         const input = {

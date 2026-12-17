@@ -24,6 +24,7 @@ import type {
 import { useToast } from '@fastgpt/web/hooks/useToast';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { useTranslation } from 'next-i18next';
 import MyModal from '@fastgpt/web/components/common/MyModal';
 import SearchInput from '@fastgpt/web/components/common/Input/SearchInput';
@@ -40,7 +41,9 @@ type SelectableDatasetListItem = DatasetListItemType & {
 };
 
 const isSelectableDataset = (item: DatasetListItemType): item is SelectableDatasetListItem =>
-  item.type !== DatasetTypeEnum.folder && item.vectorModel?.isActive === true;
+  item.type !== DatasetTypeEnum.folder &&
+  item.type !== UNKNOWN_ENUM_VALUE &&
+  item.vectorModel?.isActive === true;
 
 // Dataset selection modal component
 export const DatasetSelectModal = ({
@@ -139,6 +142,9 @@ export const DatasetSelectModal = ({
   }, [availableSelectedDatasets, compatibleDatasetsByModel]);
 
   const onSelect = (item: DatasetListItemType, checked: boolean) => {
+    if (item.type === UNKNOWN_ENUM_VALUE) {
+      return;
+    }
     if (checked) {
       if (!isSelectableDataset(item)) {
         return toast({
@@ -320,7 +326,7 @@ export const DatasetSelectModal = ({
                                 setSearchKey('');
                               }
                               setParentId(item._id);
-                            } else {
+                            } else if (item.type !== UNKNOWN_ENUM_VALUE) {
                               onSelect(item, !isDatasetSelected(item._id));
                             }
                           }}
@@ -369,7 +375,9 @@ export const DatasetSelectModal = ({
                             <Box
                               fontSize="xs"
                               color={
-                                item.type !== DatasetTypeEnum.folder && !isSelectableDataset(item)
+                                item.type !== DatasetTypeEnum.folder &&
+                                item.type !== UNKNOWN_ENUM_VALUE &&
+                                !isSelectableDataset(item)
                                   ? 'red.500'
                                   : 'myGray.500'
                               }
@@ -377,6 +385,8 @@ export const DatasetSelectModal = ({
                             >
                               {item.type === DatasetTypeEnum.folder ? (
                                 <>{t('common:Folder')}</>
+                              ) : item.type === UNKNOWN_ENUM_VALUE ? (
+                                <>{t('common:UnKnow')}</>
                               ) : (
                                 <>
                                   {t('app:Index')}:{' '}

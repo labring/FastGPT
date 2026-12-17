@@ -12,11 +12,8 @@ import { postDisableCollectionPermission } from '@/web/core/dataset/api';
 import { DatasetPageContext } from '@/web/core/dataset/context/datasetPageContext';
 import { Box, Flex, Input, Switch, Skeleton, SkeletonText } from '@chakra-ui/react';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
-import {
-  ApiDatasetTypeMap,
-  DatasetTypeEnum,
-  DatasetTypeMap
-} from '@fastgpt/global/core/dataset/constants';
+import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
+import { isApiDatasetType } from '@fastgpt/global/core/dataset/utils';
 import type { DatasetItemType } from '@fastgpt/global/core/dataset/type';
 import type { MyEmbeddingModelItemType } from '@fastgpt/global/openapi/core/ai/model/api';
 import { ReadRoleVal } from '@fastgpt/global/support/permission/constant';
@@ -52,7 +49,7 @@ const Info = ({ datasetId }: { datasetId: string }) => {
     refreshCollectionList
   } = useContextSelector(DatasetPageContext, (v) => v);
   const { feConfigs } = useSystemStore();
-  const isApiDataset = Boolean(datasetDetail.type && ApiDatasetTypeMap[datasetDetail.type]);
+  const isApiDataset = isApiDatasetType(datasetDetail.type);
 
   const [editedDataset, setEditedDataset] = useState<EditResourceInfoFormType>();
   const [editedAPIDataset, setEditedAPIDataset] = useState<EditAPIDatasetInfoFormType>();
@@ -231,7 +228,7 @@ const Info = ({ datasetId }: { datasetId: string }) => {
             }
           />
         </Flex>
-        {DatasetTypeMap[datasetDetail.type] && (
+        {datasetDetail.type && (
           <Flex alignItems={'center'} justifyContent={'space-between'}>
             <DatasetTypeTag type={datasetDetail.type} />
           </Flex>

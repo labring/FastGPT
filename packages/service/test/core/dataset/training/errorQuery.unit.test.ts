@@ -6,11 +6,11 @@ import {
 } from '@fastgpt/dal/db/repos/datasetTrainingError/repo.type';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import {
   DatasetCollectionTypeEnum,
   TrainingModeEnum
 } from '@fastgpt/global/core/dataset/constants';
-import { DatasetDataIndexTypeEnum } from '@fastgpt/global/core/dataset/data/constants';
 import {
   GetDatasetTrainingErrorResponseSchema,
   GetTrainingErrorResponseSchema
@@ -215,9 +215,7 @@ it('maps collection sources, paused i18n messages, and reports when more errors 
   });
   expect(tolerantItem.imageDescMap).toEqual({ img1: 'valid' });
   expect(tolerantItem.dataMetadata).toBeUndefined();
-  expect(tolerantItem.indexes).toEqual([
-    { type: DatasetDataIndexTypeEnum.custom, text: 'kept index' }
-  ]);
+  expect(tolerantItem.indexes).toEqual([{ type: UNKNOWN_ENUM_VALUE, text: 'kept index' }]);
 
   const mixedItems = [normalMetaItem, dateMetaItem, oidMetaItem, tolerantItem];
   repo.getItemPage.mockResolvedValueOnce({ items: mixedItems, total: mixedItems.length });
