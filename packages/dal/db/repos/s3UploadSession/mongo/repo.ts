@@ -1,5 +1,6 @@
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { MongoRepositoryBase } from '../../../mongo/base';
+import { isMongoDocExpiredByProjectedNow } from '../../../mongo/query';
 import type { MongoTxOpts } from '../../../mongo/session';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
@@ -39,6 +40,11 @@ const S3_UPLOAD_SESSION_PROJECTION = {
   usedAt: 1,
   revokedAt: 1,
   multipart: 1
+} as const;
+
+const S3_UPLOAD_SESSION_PROJECTION_WITH_NOW = {
+  ...S3_UPLOAD_SESSION_PROJECTION,
+  __dbNow: '$$NOW'
 } as const;
 
 /** S3UploadSession 仓储的 MongoDB 策略实现（Phase 1A Mongo 先行收口）。 */
@@ -147,11 +153,16 @@ export class MongoS3UploadSessionRepository
       return null;
     }
 
+    // 按唯一键读取后先做 ReadSchema 校验再按同次查询投影的 $$NOW 判活，避免损坏日期被条件过滤掩盖且消除宿主机时钟漂移窗口。
     const doc = await this.model
-      .findOne({ tokenHash }, S3_UPLOAD_SESSION_PROJECTION, readOpts)
+      .findOne({ tokenHash }, S3_UPLOAD_SESSION_PROJECTION_WITH_NOW, readOpts)
       .lean();
 
-    return this.parseNullable(doc);
+    const parsed = this.parseNullable(doc);
+    if (parsed !== null && isMongoDocExpiredByProjectedNow(doc, parsed.expiresAt)) {
+      return null;
+    }
+    return parsed;
   }
 
   async markUsed({
