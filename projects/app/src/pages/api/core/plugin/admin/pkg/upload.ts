@@ -51,7 +51,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
 
     await authSystemAdmin({ req });
 
-    const result = await multer.resolveMultipleFormData<Record<string, never>>({
+    const result = await multer.resolveMultipleFormData({
       request: req,
       maxFileSize: getSystemInstanceConfig().resource.uploadFileMaxSize,
       allowedExtensions: ['.pkg', '.zip']

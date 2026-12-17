@@ -10,6 +10,7 @@ import { ParentIdSchema } from '../../../../common/parentFolder/type';
 import { ObjectIdSchema } from '../../../../common/type/mongo';
 import { APIFileItemSchema } from '../../../../core/dataset/apiDataset/type';
 import { BoolSchema } from '../../../../common/zod';
+import { EntityIdStringSchema } from '../../../../common/string/entityId';
 
 /* ============================================================================
  * 公共基础 Schema
@@ -205,13 +206,14 @@ export type CreateApiCollectionV2ResponseType = z.infer<typeof CreateApiCollecti
  * Content-Type: multipart/form-data
  * ============================================================================ */
 export const CreateImageCollectionBodySchema = ApiCreateCollectionRequestBaseSchema.extend({
+  datasetId: EntityIdStringSchema.meta({ description: '数据集 ID' }),
   collectionName: z.string().trim().min(1).meta({ description: '集合名称' })
 });
 export type ImageCreateDatasetCollectionParams = z.infer<typeof CreateImageCollectionBodySchema>;
 
 // OpenAPI 文档专用：实际 data 字段的内容结构
 export const CreateImageCollectionDataSchema = z.object({
-  datasetId: z.string().meta({ description: '数据集 ID' }),
+  datasetId: EntityIdStringSchema.meta({ description: '数据集 ID' }),
   parentId: ParentIdSchema.optional().meta({ description: '父级目录 ID' }),
   collectionName: z.string().trim().min(1).meta({ description: '集合名称' }),
   tags: CollectionTagsInputSchema

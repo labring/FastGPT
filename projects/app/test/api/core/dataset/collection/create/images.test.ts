@@ -306,4 +306,41 @@ describe('POST /api/core/dataset/collection/create/images', () => {
     );
     expect(mockClearDiskTempFiles).toHaveBeenCalledWith(['/tmp/cat.png']);
   });
+
+  it.each([
+    ['empty', ''],
+    ['malformed', 'bad-id']
+  ])(
+    'rejects %s datasetId with ApiRequestInputParseError before auth or creation',
+    async (_label, invalidDatasetId) => {
+      mockResolveMultipleFormData.mockResolvedValueOnce({
+        data: {
+          parentId,
+          datasetId: invalidDatasetId,
+          collectionName: 'Valid image collection',
+          tags: [{ tag: 'score', value: 10 }]
+        },
+        fileMetadata: [
+          {
+            path: '/tmp/cat.png',
+            filename: 'cat.png',
+            mimetype: 'image/png'
+          }
+        ]
+      });
+
+      const caught: unknown = await invokeHandler().catch((err) => err);
+
+      expect(caught).toBeInstanceOf(ApiRequestInputParseError);
+      if (!(caught instanceof ApiRequestInputParseError)) {
+        throw new Error('Expected ApiRequestInputParseError');
+      }
+      expect(getZodParseErrorInputSource(caught)).toEqual({ inputSource: 'body' });
+      expect(caught.cause).toBeInstanceOf(ZodError);
+      expect(caught.cause.issues[0]?.path).toEqual(['datasetId']);
+      expect(mockAuthDatasetCollectionCreate).not.toHaveBeenCalled();
+      expect(mockCreateCollectionAndInsertData).not.toHaveBeenCalled();
+      expect(mockClearDiskTempFiles).toHaveBeenCalledWith(['/tmp/cat.png']);
+    }
+  );
 });
