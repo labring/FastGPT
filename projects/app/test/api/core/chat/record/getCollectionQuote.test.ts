@@ -2,9 +2,8 @@ import type { ChatItemRepository } from '@fastgpt/dal/db/repos/chatItem/repo.typ
 import type { DatasetDataRepository } from '@fastgpt/dal/db/repos/datasetData/repo.type';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { GetCollectionQuoteResSchema } from '@fastgpt/global/openapi/core/chat/record/api';
+import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { createNextHttpContext } from '@test/utils/httpFixture';
-import type { ApiRequestProps } from '@fastgpt/next/type';
-import { Types } from 'mongoose';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const chatItemRepoOverrides = vi.hoisted((): Partial<ChatItemRepository> => ({}));
@@ -64,8 +63,10 @@ const datasetId = '68ad85a7463006c963799a08';
 const initialId = '68ad85a7463006c963799a09';
 const chatTime = new Date('2026-06-06T10:14:40.000Z');
 
-const callHandler = () =>
-  handler({
+const callHandler = () => {
+  const { req, res } = createNextHttpContext({
+    method: 'POST',
+    url: '/api/core/chat/record/getCollectionQuote',
     body: {
       appId,
       chatId,
@@ -75,7 +76,9 @@ const callHandler = () =>
       anchor: 0,
       pageSize: 5
     }
-  } as ApiRequestProps);
+  });
+  return handler(req, res);
+};
 
 const createDatasetData = ({
   id,
@@ -92,7 +95,7 @@ const createDatasetData = ({
   dataCollectionId?: string;
   chunkIndex?: number;
 }) => ({
-  _id: new Types.ObjectId(id),
+  _id: id,
   teamId: dataTeamId,
   datasetId: dataDatasetId,
   collectionId: dataCollectionId,
@@ -179,7 +182,7 @@ describe('getCollectionQuote handler', () => {
     });
     mocks.listInitialQuotes.mockResolvedValue([authorizedFallback]);
 
-    const result = await callHandler();
+    const result = GetCollectionQuoteResSchema.parse(await callHandler());
 
     expect(result.list.map((item) => item.q)).toEqual(['tenant B authorized quote']);
     expect(result.list.map((item) => item.q)).not.toContain('tenant A secret quote');
@@ -331,5 +334,20 @@ describe('getCollectionQuote handler', () => {
         limit: 5
       })
     );
+  });
+
+  it('rejects requests with unAuthChat when showFullText is disabled', async () => {
+    mocks.authChatTargetCrud.mockResolvedValue({
+      sourceType: 'share',
+      sourceId: appId,
+      chat: { _id: chatId },
+      showCite: true,
+      showFullText: false
+    });
+
+    await expect(callHandler()).rejects.toBe(ChatErrEnum.unAuthChat);
+    expect(mocks.findQuoteCenterById).not.toHaveBeenCalled();
+    expect(mocks.listInitialQuotes).not.toHaveBeenCalled();
+    expect(mocks.listAdjacentQuotes).not.toHaveBeenCalled();
   });
 });

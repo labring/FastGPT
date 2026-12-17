@@ -1,7 +1,7 @@
 import { mongo, Mongoose, Schema, Types, type PipelineStage } from 'mongoose';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
-import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { ChatRoleEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import {
   ChatHistoryItemResSchema,
   type ChatHistoryItemResType
@@ -1281,7 +1281,35 @@ describe('ChatItemResponseRepository contract suite', () => {
                 toolRes: {
                   citeLinks: [{ name: 'Ref', url: 'https://example.com' }],
                   result: 'heavy tool output'
-                }
+                },
+                retrievalResults: [
+                  {
+                    id: 'ret-1',
+                    datasetId: 'ds-1',
+                    collectionId: 'col-1',
+                    sourceName: 'secret.md',
+                    chunkIndex: 1,
+                    score: [],
+                    q: 'heavy unretrieved text'
+                  }
+                ],
+                childrenResponses: [
+                  makeNodeResponse({
+                    id: 'nested-search',
+                    moduleType: FlowNodeTypeEnum.datasetSearchNode,
+                    quoteList: [
+                      {
+                        id: 'nested-quote-1',
+                        datasetId: 'ds-1',
+                        collectionId: 'col-1',
+                        sourceName: 'nested.md',
+                        chunkIndex: 2,
+                        score: []
+                      }
+                    ],
+                    historyPreview: [{ obj: ChatRoleEnum.Human, value: 'nested heavy history' }]
+                  })
+                ]
               })
             },
             {
@@ -1368,6 +1396,90 @@ describe('ChatItemResponseRepository contract suite', () => {
           citeLinks: [{ name: 'Ref', url: 'https://example.com' }]
         });
         expect(previewAppRows[0].data?.quoteList?.[0]).not.toHaveProperty('q');
+
+        const quoteAuthAppRows = await repo.listByChatItemDataIds({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: sharedSourceId,
+          chatId: 'chat-1',
+          chatItemDataIds: ['ai-1'],
+          mode: 'quoteAuth'
+        });
+        expect(quoteAuthAppRows.map((row) => row.data?.id)).toEqual([
+          'resp-1',
+          'legacy-missing-source'
+        ]);
+        expect(quoteAuthAppRows[0].data).not.toHaveProperty('historyPreview');
+        expect(quoteAuthAppRows[0].data).not.toHaveProperty('toolRes');
+        expect(quoteAuthAppRows[0].data).not.toHaveProperty('retrievalResults');
+        expect(quoteAuthAppRows[0].data).not.toHaveProperty('error');
+        expect(quoteAuthAppRows[0].data?.quoteList).toEqual([{ id: 'q1', collectionId: 'col-1' }]);
+        expect(quoteAuthAppRows[0].data?.childrenResponses?.[0]).toEqual({
+          id: 'nested-search',
+          moduleType: FlowNodeTypeEnum.datasetSearchNode,
+          quoteList: [{ id: 'nested-quote-1', collectionId: 'col-1' }]
+        });
+
+        // 历史 BSON ObjectId 引用在 full / preview / quoteAuth 三种读模式下必须保持一致归一化输出。
+        const bsonQuoteId = createEntityId();
+        const bsonColId = createEntityId();
+        await ctx.insertRawRow({
+          table: ChatItemResponseCollectionName,
+          row: {
+            _id: new Types.ObjectId(createEntityId()),
+            teamId: new Types.ObjectId(teamId),
+            sourceType: ChatSourceTypeEnum.app,
+            appId: new Types.ObjectId(sharedSourceId),
+            chatId: 'chat-1',
+            chatItemDataId: 'ai-bson',
+            data: {
+              id: 'bson-search',
+              nodeId: 'node-bson',
+              moduleName: 'BsonSearch',
+              moduleType: FlowNodeTypeEnum.datasetSearchNode,
+              quoteList: [
+                {
+                  id: new Types.ObjectId(bsonQuoteId),
+                  collectionId: new Types.ObjectId(bsonColId),
+                  datasetId: 'ds-1',
+                  sourceName: 'bson.md',
+                  chunkIndex: 0,
+                  score: []
+                }
+              ]
+            },
+            time: new Date()
+          }
+        });
+        const [bsonFull, bsonPreview, bsonQuoteAuth] = await Promise.all([
+          repo.listByChatItemDataIds({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: sharedSourceId,
+            chatId: 'chat-1',
+            chatItemDataIds: ['ai-bson'],
+            mode: 'full'
+          }),
+          repo.listByChatItemDataIds({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: sharedSourceId,
+            chatId: 'chat-1',
+            chatItemDataIds: ['ai-bson'],
+            mode: 'preview'
+          }),
+          repo.listByChatItemDataIds({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: sharedSourceId,
+            chatId: 'chat-1',
+            chatItemDataIds: ['ai-bson'],
+            mode: 'quoteAuth'
+          })
+        ]);
+        for (const rows of [bsonFull, bsonPreview, bsonQuoteAuth]) {
+          expect(rows).toHaveLength(1);
+          expect(rows[0].data?.quoteList?.[0]).toMatchObject({
+            id: bsonQuoteId,
+            collectionId: bsonColId
+          });
+        }
 
         const skillRows = await repo.listByChatItemDataIds({
           sourceType: ChatSourceTypeEnum.skillEdit,

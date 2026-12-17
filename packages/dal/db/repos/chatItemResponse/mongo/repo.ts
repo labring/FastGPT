@@ -1,6 +1,7 @@
 import type { FilterQuery, ProjectionType } from 'mongoose';
 import type z from 'zod';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { childrenResponseFields } from '@fastgpt/global/core/chat/utils/mergeNode';
 import { DbUniqueConflictError } from '../../../errors';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import { buildChatSourceTypeFilter } from '../../../mongo/chatSource';
@@ -14,11 +15,13 @@ import {
   ChatItemResponseItemReadSchema,
   ChatItemResponsePointsAggregateRowSchema,
   ChatItemResponsePreviewItemReadSchema,
+  ChatItemResponseQuoteAuthItemReadSchema,
   ChatItemResponseReadModeSchema,
   ChatItemResponseReadSchema,
   CreateChatItemResponseWriteSchema,
   type ChatItemResponseItemDTO,
   type ChatItemResponsePreviewItemDTO,
+  type ChatItemResponseQuoteAuthItemDTO,
   type ChatItemResponseReadMode,
   type ChatItemResponseRepository,
   type ChatItemResponseSourceScope,
@@ -55,6 +58,22 @@ const CHAT_ITEM_RESPONSE_PREVIEW_PROJECTION: ProjectionType<ChatItemResponseMong
   'data.errorText': 1,
   'data.errorCaptured': 1,
   'data.isToolCall': 1
+};
+
+/**
+ * 引文鉴权只需要拼树所需节点身份、节点类型、`quoteList(id/collectionId)` 及嵌套子节点列表：
+ * 对平铺节点行在数据库侧剔除 `historyPreview`、`toolRes`、`retrievalResults`、`error` 等大字段；
+ * 兼容嵌套子响应数组在投影层整体保留以支持任意递归深度，并在读取边界由 `ChatItemResponseQuoteAuthDataSchema` 裁剪。
+ */
+const CHAT_ITEM_RESPONSE_QUOTE_AUTH_PROJECTION: ProjectionType<ChatItemResponseMongoDoc> = {
+  _id: 1,
+  chatItemDataId: 1,
+  'data.id': 1,
+  'data.parentId': 1,
+  'data.moduleType': 1,
+  'data.quoteList.id': 1,
+  'data.quoteList.collectionId': 1,
+  ...Object.fromEntries(childrenResponseFields.map((field) => [`data.${field}`, 1] as const))
 };
 
 const extractBulkInsertedCount = (error: unknown): number => {
@@ -203,6 +222,13 @@ export class MongoChatItemResponseRepository
     params: ChatItemResponseSourceScope & {
       chatId: string;
       chatItemDataIds: readonly string[];
+      mode: 'quoteAuth';
+    } & DbReadOptions
+  ): Promise<ChatItemResponseQuoteAuthItemDTO[]>;
+  async listByChatItemDataIds(
+    params: ChatItemResponseSourceScope & {
+      chatId: string;
+      chatItemDataIds: readonly string[];
       mode?: 'full';
     } & DbReadOptions
   ): Promise<ChatItemResponseItemDTO[]>;
@@ -212,7 +238,11 @@ export class MongoChatItemResponseRepository
       chatItemDataIds: readonly string[];
       mode?: ChatItemResponseReadMode;
     } & DbReadOptions
-  ): Promise<ChatItemResponseItemDTO[] | ChatItemResponsePreviewItemDTO[]>;
+  ): Promise<
+    | ChatItemResponseItemDTO[]
+    | ChatItemResponsePreviewItemDTO[]
+    | ChatItemResponseQuoteAuthItemDTO[]
+  >;
   async listByChatItemDataIds({
     sourceType,
     sourceId,
@@ -225,7 +255,11 @@ export class MongoChatItemResponseRepository
     chatId: string;
     chatItemDataIds: readonly string[];
     mode?: ChatItemResponseReadMode;
-  } & DbReadOptions): Promise<ChatItemResponseItemDTO[] | ChatItemResponsePreviewItemDTO[]> {
+  } & DbReadOptions): Promise<
+    | ChatItemResponseItemDTO[]
+    | ChatItemResponsePreviewItemDTO[]
+    | ChatItemResponseQuoteAuthItemDTO[]
+  > {
     const readOpts = this.readOpts({ tx, useReadReplica });
     const resolvedMode = ChatItemResponseReadModeSchema.parse(mode);
     const sourceFilter = this.buildSourceFilter({ sourceType, sourceId });
@@ -279,9 +313,19 @@ export class MongoChatItemResponseRepository
       return rows;
     };
 
-    return resolvedMode === 'preview'
-      ? fetchByMode(CHAT_ITEM_RESPONSE_PREVIEW_PROJECTION, ChatItemResponsePreviewItemReadSchema)
-      : fetchByMode(CHAT_ITEM_RESPONSE_FULL_ITEM_PROJECTION, ChatItemResponseItemReadSchema);
+    if (resolvedMode === 'preview') {
+      return fetchByMode(
+        CHAT_ITEM_RESPONSE_PREVIEW_PROJECTION,
+        ChatItemResponsePreviewItemReadSchema
+      );
+    }
+    if (resolvedMode === 'quoteAuth') {
+      return fetchByMode(
+        CHAT_ITEM_RESPONSE_QUOTE_AUTH_PROJECTION,
+        ChatItemResponseQuoteAuthItemReadSchema
+      );
+    }
+    return fetchByMode(CHAT_ITEM_RESPONSE_FULL_ITEM_PROJECTION, ChatItemResponseItemReadSchema);
   }
 
   async sumPointsByChatIds({

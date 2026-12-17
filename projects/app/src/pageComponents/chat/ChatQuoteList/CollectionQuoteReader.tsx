@@ -21,6 +21,7 @@ import { ChatItemContext } from '@/web/core/chat/context/chatItemContext';
 import { getChatAuthTargetInput } from '@/web/core/chat/utils';
 import type { LinkedPaginationProps } from '@fastgpt/global/openapi/api';
 import type { GetCollectionQuoteBodyType } from '@fastgpt/global/openapi/core/chat/record/api';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 
 const CollectionReader = ({
   rawSearch,
@@ -51,24 +52,26 @@ const CollectionReader = ({
     refreshDeps: [datasetId, userInfo]
   });
 
+  const normalizedCollectionId = normalizeEntityId(collectionId);
   const filterResults = useMemo(() => {
     return rawSearch
-      .filter((item) => item.collectionId === collectionId)
+      .filter((item) => normalizeEntityId(item.collectionId) === normalizedCollectionId)
       .sort((a, b) => {
         const chunkDiff = (a.chunkIndex || 0) - (b.chunkIndex || 0);
         if (chunkDiff !== 0) return chunkDiff;
 
         return a.id.localeCompare(b.id);
       });
-  }, [collectionId, rawSearch]);
+  }, [normalizedCollectionId, rawSearch]);
 
   const quoteIndex = useMemo(() => {
     const selectedQuoteId =
       selectedQuote && selectedQuote.sourceQuoteId === quoteId ? selectedQuote.id : quoteId;
     if (!selectedQuoteId) return 0;
 
+    const normalizedSelectedId = normalizeEntityId(selectedQuoteId);
     return Math.max(
-      filterResults.findIndex((item) => item.id === selectedQuoteId),
+      filterResults.findIndex((item) => normalizeEntityId(item.id) === normalizedSelectedId),
       0
     );
   }, [filterResults, quoteId, selectedQuote]);
@@ -87,7 +90,7 @@ const CollectionReader = ({
     const item = filterResults[quoteIndex];
     if (item) {
       return {
-        id: item.id,
+        id: normalizeEntityId(item.id),
         anchor: item.chunkIndex,
         score: item.score
       };
@@ -121,20 +124,26 @@ const CollectionReader = ({
     }
   );
 
+  const currentQuoteId = currentQuoteItem?.id;
+
   const isDeleted = useMemo(
-    () => !isLoading && !datasetDataList.find((item) => item._id === currentQuoteItem?.id),
-    [datasetDataList, currentQuoteItem?.id, isLoading]
+    () =>
+      !isLoading && !datasetDataList.find((item) => normalizeEntityId(item._id) === currentQuoteId),
+    [datasetDataList, currentQuoteId, isLoading]
   );
 
   const formatedDataList = useMemo(() => {
     // 分块接口会同时返回锚点前后的数据，单条模式只保留当前引用对应的分块。
     const visibleDataList = singleQuote
-      ? datasetDataList.filter((item) => item._id === currentQuoteItem?.id)
+      ? datasetDataList.filter((item) => normalizeEntityId(item._id) === currentQuoteId)
       : datasetDataList;
 
     return visibleDataList.map((item) => {
-      const isCurrentSelected = currentQuoteItem?.id === item._id;
-      const quoteIndex = filterResults.findIndex((res) => res.id === item._id);
+      const normalizedItemId = normalizeEntityId(item._id);
+      const isCurrentSelected = currentQuoteId === normalizedItemId;
+      const quoteIndex = filterResults.findIndex(
+        (res) => normalizeEntityId(res.id) === normalizedItemId
+      );
 
       return {
         ...item,
@@ -142,7 +151,7 @@ const CollectionReader = ({
         quoteIndex
       };
     });
-  }, [currentQuoteItem?.id, datasetDataList, filterResults, singleQuote]);
+  }, [currentQuoteId, datasetDataList, filterResults, singleQuote]);
 
   // 仅当集合存在关联源文件/链接时展示“打开原文”，空白数据集与图片集无对应原始文件。
   const hasRawSource = useMemo(

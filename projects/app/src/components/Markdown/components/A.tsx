@@ -22,6 +22,7 @@ import { getCollectionSourceData } from '@fastgpt/global/core/dataset/collection
 import Markdown from '..';
 import { getSourceNameIcon } from '@fastgpt/global/core/dataset/utils';
 import { isObjectId } from '@fastgpt/global/common/string/utils';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { isSafeHref } from '@fastgpt/global/common/string/url';
 import type { ResolvedChatAuthTargetInput } from '@/web/core/chat/type';
 
@@ -250,13 +251,18 @@ const A = ({
     (props.href?.startsWith('CITE') || props.href?.startsWith('QUOTE')) &&
     typeof content === 'string'
   ) {
-    if (allowedCitationIds && !allowedCitationIds.has(content)) {
+    const normalizedId = normalizeEntityId(content);
+    if (
+      allowedCitationIds &&
+      !allowedCitationIds.has(content) &&
+      !allowedCitationIds.has(normalizedId)
+    ) {
       return null;
     }
 
     return (
       <CiteLink
-        id={content}
+        id={normalizedId}
         chatAuthData={chatAuthData}
         onOpenCiteModal={onOpenCiteModal}
         showAnimation={showAnimation}

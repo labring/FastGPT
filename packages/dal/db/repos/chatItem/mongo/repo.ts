@@ -4,6 +4,7 @@ import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { getNanoid, replaceRegChars } from '@fastgpt/global/common/string/tools';
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
 import { AdminFbkSchema, type AdminFbkType } from '@fastgpt/global/core/chat/type';
+import { childrenResponseFields } from '@fastgpt/global/core/chat/utils/mergeNode';
 import {
   WorkflowBuilderVersionSchema,
   type WorkflowBuilderVersion
@@ -24,6 +25,7 @@ import {
   ChatItemFeedbackFilterTypeSchema,
   ChatItemFeedbackStatsReadSchema,
   ChatItemIdReadSchema,
+  ChatItemInlineResponseReadModeSchema,
   ChatItemInlineResponseReadSchema,
   ChatItemInteractiveEntryPatchSchema,
   ChatItemInteractiveTailReadSchema,
@@ -50,6 +52,7 @@ import {
   type ChatItemFeedbackStatsDTO,
   type ChatItemIdRange,
   type ChatItemInlineResponseDTO,
+  type ChatItemInlineResponseReadMode,
   type ChatItemInteractiveEntryPatch,
   type ChatItemInteractiveTailDTO,
   type ChatItemInteractiveUpdateDTO,
@@ -74,6 +77,25 @@ const DEFAULT_CITED_COLLECTION_WINDOW_LIMIT = 50;
 
 const NonNegativeIntSchema = z.number().int().nonnegative();
 const VALID_CHAT_ITEM_ROLES = Object.values(ChatRoleEnum);
+
+/**
+ * 历史内联 `chatitems.responseData` 的引文鉴权窄投影：
+ * 在数据库侧剔除顶层节点的 `historyPreview`、`toolRes`、`retrievalResults` 等大字段；
+ * 兼容子响应数组在投影层整体保留以支持任意嵌套深度，并在读取边界由 `parseInlineResponseNodes` 递归收窄。
+ */
+const CHAT_ITEM_INLINE_QUOTE_AUTH_PROJECTION: ProjectionType<ChatItemMongoDoc> = {
+  _id: 1,
+  dataId: 1,
+  obj: 1,
+  'responseData.id': 1,
+  'responseData.parentId': 1,
+  'responseData.moduleType': 1,
+  'responseData.quoteList.id': 1,
+  'responseData.quoteList.collectionId': 1,
+  ...Object.fromEntries(
+    childrenResponseFields.map((field) => [`responseData.${field}`, 1] as const)
+  )
+};
 
 /**
  * 历史消息可读性过滤条件（与 `ChatItemProjectedReadSchema` 对 `obj` / `value` 的读契约及完整消息外壳校验 1:1 对齐）：
@@ -554,16 +576,24 @@ export class MongoChatItemRepository
     sourceId,
     chatId,
     dataId,
+    mode = 'full',
     tx,
     useReadReplica
   }: ChatItemChatScope & {
     dataId: string;
+    mode?: ChatItemInlineResponseReadMode;
   } & DbReadOptions): Promise<ChatItemInlineResponseDTO | null> {
     const readOpts = this.readOpts({ tx, useReadReplica });
+    const resolvedMode = ChatItemInlineResponseReadModeSchema.parse(mode);
     const sourceFilter = this.buildSourceFilter({ sourceType, sourceId });
     if (sourceFilter === null || chatId.length === 0 || dataId.length === 0) {
       return null;
     }
+
+    const projection =
+      resolvedMode === 'quoteAuth'
+        ? CHAT_ITEM_INLINE_QUOTE_AUTH_PROJECTION
+        : { _id: 1, dataId: 1, obj: 1, responseData: 1 };
 
     const doc = await this.model
       .findOne(
@@ -573,7 +603,7 @@ export class MongoChatItemRepository
           dataId,
           obj: ChatRoleEnum.AI
         },
-        { _id: 1, dataId: 1, obj: 1, responseData: 1 },
+        projection,
         readOpts
       )
       .lean();

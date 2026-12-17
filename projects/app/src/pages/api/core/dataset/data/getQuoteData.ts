@@ -3,7 +3,10 @@ import {
   authChatTargetCrud,
   resolveOptionalAppApiKeyChatTarget
 } from '@fastgpt/service/core/chat/auth';
-import { authCollectionInChat } from '@/service/support/permission/auth/chat';
+import {
+  authCollectionInChat,
+  getCitedQuoteKeysInChatItem
+} from '@/service/support/permission/auth/chat';
 import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
 import { authDatasetData } from '@fastgpt/service/support/permission/dataset/auth';
 import { injectRepo } from '@fastgpt/dal/db/container';
@@ -15,6 +18,7 @@ import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { formatDatasetDataValue } from '@fastgpt/service/core/dataset/data/controller';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
+import { isValidEntityId, normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import {
   GetQuoteDataBodySchema,
   GetQuoteDataResponseSchema,
@@ -31,7 +35,7 @@ async function handler(req: ApiRequestProps): Promise<GetQuoteDataResponse> {
       sourceId: input.sourceId
     }))
   };
-  const { id: dataId } = body;
+  const dataId = normalizeEntityId(body.id);
 
   if (
     (body.customUid !== undefined || body.authProxy !== undefined) &&
@@ -56,29 +60,53 @@ async function handler(req: ApiRequestProps): Promise<GetQuoteDataResponse> {
       });
       const resolvedSourceId = authRes.sourceId;
 
+      if (!authRes.showCite) {
+        return Promise.reject(new UserError(ChatErrEnum.unAuthChat));
+      }
+
+      const citedScope = !authRes.showFullText
+        ? await getCitedQuoteKeysInChatItem({
+            sourceType,
+            sourceId: resolvedSourceId,
+            chatId,
+            chatItemDataId: body.chatItemDataId
+          })
+        : undefined;
+      if (citedScope && !citedScope.allowedDataIds.has(dataId)) {
+        return Promise.reject(new UserError(ChatErrEnum.unAuthChat));
+      }
+
       const datasetData = await injectRepo(DatasetDataRepoToken).findQuoteDetailById({
-        id: String(dataId)
+        id: dataId
       });
       if (!datasetData) {
         return Promise.reject(new UserError(i18nT('common:data_not_found')));
       }
+      const normalizedCollectionId = isValidEntityId(datasetData.collectionId)
+        ? normalizeEntityId(datasetData.collectionId)
+        : undefined;
+      if (
+        citedScope &&
+        (!normalizedCollectionId ||
+          !citedScope.allowedKeys.has(`${normalizedCollectionId}:${dataId}`))
+      ) {
+        return Promise.reject(new UserError(ChatErrEnum.unAuthChat));
+      }
 
+      const resolvedCollectionId = normalizedCollectionId ?? String(datasetData.collectionId);
       const [collection] = await Promise.all([
         injectRepo(DatasetCollectionRepoToken).findById({
-          id: String(datasetData.collectionId)
+          id: resolvedCollectionId
         }),
         authCollectionInChat({
           sourceType,
           sourceId: resolvedSourceId,
           chatId,
-          collectionIds: [datasetData.collectionId]
+          collectionIds: [resolvedCollectionId]
         })
       ]);
       if (!collection) {
         return Promise.reject(new UserError('Can not find the collection'));
-      }
-      if (!authRes.showCite) {
-        return Promise.reject(new UserError(ChatErrEnum.unAuthChat));
       }
 
       return {

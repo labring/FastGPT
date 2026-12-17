@@ -17,6 +17,7 @@ import { useSystem } from '@fastgpt/web/hooks/useSystem';
 import FillRowTabs from '@fastgpt/web/components/common/Tabs/FillRowTabs';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import { getChatAuthTargetInput } from '@/web/core/chat/utils';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 
 type MobileQuoteTab = 'detail' | 'source';
 
@@ -37,9 +38,15 @@ const QuoteReader = ({
   const { isPc } = useSystem();
   const [mobileTab, setMobileTab] = useState<MobileQuoteTab>('detail');
 
+  const normalizedCollectionIds = useMemo(
+    () => new Set(metadata.collectionIdList.map(normalizeEntityId)),
+    [metadata.collectionIdList]
+  );
   const filterRawSearch = useMemo(() => {
-    return rawSearch.filter((item) => metadata.collectionIdList.includes(item.collectionId));
-  }, [rawSearch, metadata.collectionIdList]);
+    return rawSearch.filter((item) =>
+      normalizedCollectionIds.has(normalizeEntityId(item.collectionId))
+    );
+  }, [rawSearch, normalizedCollectionIds]);
 
   const { data: quoteList, loading } = useRequest(
     async () =>
@@ -59,7 +66,10 @@ const QuoteReader = ({
   const formatedDataList = useMemo(() => {
     return filterRawSearch
       .map((searchItem) => {
-        const dataItem = quoteList?.find((item) => item._id === searchItem.id);
+        const normalizedSearchId = normalizeEntityId(searchItem.id);
+        const dataItem = quoteList?.find(
+          (item) => normalizeEntityId(item._id) === normalizedSearchId
+        );
 
         return {
           id: searchItem.id,
@@ -88,8 +98,9 @@ const QuoteReader = ({
     const sourceMap = new Map<string, (typeof filterRawSearch)[number]>();
 
     filterRawSearch.forEach((item) => {
-      if (!sourceMap.has(item.collectionId)) {
-        sourceMap.set(item.collectionId, item);
+      const normalizedCollectionId = normalizeEntityId(item.collectionId);
+      if (!sourceMap.has(normalizedCollectionId)) {
+        sourceMap.set(normalizedCollectionId, item);
       }
     });
 

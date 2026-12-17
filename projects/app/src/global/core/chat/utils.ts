@@ -14,6 +14,8 @@ import {
   getFlatAppResponses
 } from '@fastgpt/global/core/chat/utils';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
+import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { sandboxToolMap } from '@fastgpt/global/core/ai/sandbox/tools';
 import { getErrText } from '@fastgpt/global/common/error/utils';
 
@@ -163,25 +165,109 @@ export function transformPreviewHistories<T extends HistoricalChatItemWithRespon
   });
 }
 
+const extractAiResponseTextFromValue = (value?: readonly unknown[]): string => {
+  if (!Array.isArray(value)) return '';
+
+  return value
+    .map((item) => {
+      if (!isPlainRecord(item)) return '';
+      const text = item.text;
+      if (!isPlainRecord(text)) return '';
+      return typeof text.content === 'string' ? text.content : '';
+    })
+    .join('');
+};
+
 const extractCitationIdsFromText = (text: string): string[] => {
   if (!text) return [];
 
   // Match [24-bit hexadecimal ID](CITE|QUOTE) format. Markdown rendering supports both.
-  const citeRegex = /\[([a-f0-9]{24})\]\((?:CITE|QUOTE)\)/gi;
-  const matches = text.match(citeRegex);
+  const citeRegex = /\[([0-9a-fA-F]{24})\]\((?:CITE|QUOTE)\)/gi;
+  const ids = new Set<string>();
+  for (const match of text.matchAll(citeRegex)) {
+    const id = match[1];
+    if (id) {
+      ids.add(normalizeEntityId(id));
+    }
+  }
 
-  if (!matches) return [];
+  return Array.from(ids);
+};
 
-  // Extract ID part (24-bit hexadecimal in brackets)
-  const ids = matches
-    .map((match) => {
-      const idMatch = match.match(/\[([a-f0-9]{24})\]/);
-      return idMatch ? idMatch[1] : null;
-    })
-    .filter((id): id is string => id !== null);
+/** 判断 AI 消息正文中是否包含合法的 `[24位hex](CITE|QUOTE)` 引文标记。 */
+export const hasCitationMarkersInValue = (value?: readonly unknown[]): boolean =>
+  extractCitationIdsFromText(extractAiResponseTextFromValue(value)).length > 0;
 
-  // Deduplicate
-  return Array.from(new Set(ids));
+const filterCitedQuotesFromFlatResponses = ({
+  value,
+  flatResData,
+  existingQuoteList = []
+}: {
+  value?: readonly unknown[];
+  flatResData: ChatHistoryItemResType[];
+  existingQuoteList?: SearchDataResponseQuoteListItemType[];
+}): SearchDataResponseQuoteListItemType[] => {
+  const quoteDedupe = new Set<string>();
+  const filteredQuoteList: SearchDataResponseQuoteListItemType[] = [];
+
+  existingQuoteList.forEach((quote) => {
+    if (!quote) return;
+    if (quote.id) {
+      const normalizedId = normalizeEntityId(quote.id);
+      if (quoteDedupe.has(normalizedId)) return;
+      quoteDedupe.add(normalizedId);
+    }
+    filteredQuoteList.push(quote);
+  });
+
+  if (flatResData.length === 0) {
+    return filteredQuoteList;
+  }
+
+  const responseText = extractAiResponseTextFromValue(value);
+  const citedIds = new Set(extractCitationIdsFromText(responseText));
+  if (citedIds.size === 0) {
+    return filteredQuoteList;
+  }
+
+  for (const item of flatResData) {
+    if (item.moduleType !== FlowNodeTypeEnum.datasetSearchNode || !Array.isArray(item.quoteList)) {
+      continue;
+    }
+
+    for (const quote of item.quoteList) {
+      if (!quote || !quote.id) continue;
+      const normalizedId = normalizeEntityId(quote.id);
+      if (!citedIds.has(normalizedId) || quoteDedupe.has(normalizedId)) continue;
+
+      quoteDedupe.add(normalizedId);
+      filteredQuoteList.push(quote);
+    }
+  }
+
+  return filteredQuoteList;
+};
+
+/**
+ * 依据服务端保存的 AI 回答正文（CITE/QUOTE 标记）与节点响应树共同推导对用户可见的引用分片列表。
+ *
+ * 展示侧（`addStatisticalDataToHistoryItem`）与权限侧（`getCitedQuoteKeysInChatItem`）共用同一规则：
+ * 仅从 `getFlatAppResponses` 展开后的 `datasetSearchNode.quoteList` 中筛出正文实际引用的分片，
+ * 刻意忽略 `retrievalResults` 与未被引用的搜索结果，并保留原分片的 `collectionId` 绑定关系。
+ */
+export const getCitedQuotesFromResponses = ({
+  value,
+  responseData
+}: {
+  value?: readonly unknown[];
+  responseData?: ChatHistoryItemResType[];
+}): SearchDataResponseQuoteListItemType[] => {
+  if (!responseData?.length) return [];
+
+  return filterCitedQuotesFromFlatResponses({
+    value,
+    flatResData: getFlatAppResponses(responseData)
+  });
 };
 
 export function addStatisticalDataToHistoryItem<T extends HistoricalChatItemWithResponsesType>(
@@ -206,69 +292,50 @@ export function addStatisticalDataToHistoryItem<T extends HistoricalChatItemWith
   // Flat children
   const flatResData = getFlatAppResponses(historyItem.responseData);
 
-  // get llm module account and history preview length and total quote list and external link list and error text
-  const { llmModuleAccount, historyPreviewLength, totalQuoteList, toolCiteLinks } =
-    flatResData.reduce(
-      (acc, item) => {
-        // LLM
-        if (isLLMNode(item)) {
-          acc.llmModuleAccount = acc.llmModuleAccount + 1;
-          if (acc.historyPreviewLength === undefined) {
-            acc.historyPreviewLength = item.historyPreview?.length;
-          }
+  // get llm module account and history preview length and external link list and error text
+  const { llmModuleAccount, historyPreviewLength, toolCiteLinks } = flatResData.reduce(
+    (acc, item) => {
+      // LLM
+      if (isLLMNode(item)) {
+        acc.llmModuleAccount = acc.llmModuleAccount + 1;
+        if (acc.historyPreviewLength === undefined) {
+          acc.historyPreviewLength = item.historyPreview?.length;
         }
-
-        // Dataset search result
-        if (item.moduleType === FlowNodeTypeEnum.datasetSearchNode && item.quoteList) {
-          acc.totalQuoteList.push(...item.quoteList.filter(Boolean));
-        }
-
-        // Tool call
-        if (item.moduleType === FlowNodeTypeEnum.tool) {
-          const citeLinks = item?.toolRes?.citeLinks;
-          if (citeLinks && Array.isArray(citeLinks)) {
-            citeLinks.forEach(({ name = '', url = '' }: ToolCiteLinksType) => {
-              if (url) {
-                const key = `${name}::${url}`;
-                if (!acc.linkDedupe.has(key)) {
-                  acc.linkDedupe.add(key);
-                  acc.toolCiteLinks.push({ name, url });
-                }
-              }
-            });
-          }
-        }
-
-        return acc;
-      },
-      {
-        totalQuoteList: [] as SearchDataResponseQuoteListItemType[],
-        toolCiteLinks: [...existingToolCiteLinks] as ToolCiteLinksType[],
-        linkDedupe: initialLinkDedupe,
-        llmModuleAccount: 0,
-        historyPreviewLength: undefined as number | undefined
       }
-    );
+
+      // Tool call
+      if (item.moduleType === FlowNodeTypeEnum.tool) {
+        const citeLinks = item?.toolRes?.citeLinks;
+        if (citeLinks && Array.isArray(citeLinks)) {
+          citeLinks.forEach(({ name = '', url = '' }: ToolCiteLinksType) => {
+            if (url) {
+              const key = `${name}::${url}`;
+              if (!acc.linkDedupe.has(key)) {
+                acc.linkDedupe.add(key);
+                acc.toolCiteLinks.push({ name, url });
+              }
+            }
+          });
+        }
+      }
+
+      return acc;
+    },
+    {
+      toolCiteLinks: [...existingToolCiteLinks] as ToolCiteLinksType[],
+      linkDedupe: initialLinkDedupe,
+      llmModuleAccount: 0,
+      historyPreviewLength: undefined as number | undefined
+    }
+  );
   const errorText = getChatItemErrorText(historyItem.responseData) ?? historyItem.errorText;
 
   // Filter new quote list to only include citations actually referenced in the response text,
   // while preserving previously resolved quotes (e.g. from pre-pause history previews).
-  const responseText = historyItem.value.map((v) => v.text?.content || '').join('');
-  const citedIds = new Set(extractCitationIdsFromText(responseText));
-  const quoteDedupe = new Set<string>();
-  const filteredQuoteList: SearchDataResponseQuoteListItemType[] = [];
-  existingQuoteList.forEach((quote) => {
-    if (quote.id) {
-      if (quoteDedupe.has(quote.id)) return;
-      quoteDedupe.add(quote.id);
-    }
-    filteredQuoteList.push(quote);
-  });
-  totalQuoteList.forEach((quote) => {
-    if (!quote.id || !citedIds.has(quote.id) || quoteDedupe.has(quote.id)) return;
-
-    quoteDedupe.add(quote.id);
-    filteredQuoteList.push(quote);
+  const filteredQuoteList = filterCitedQuotesFromFlatResponses({
+    value: historyItem.value,
+    flatResData,
+    existingQuoteList
   });
 
   return {
