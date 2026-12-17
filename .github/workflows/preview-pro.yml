@@ -2,7 +2,7 @@ name: Preview Pro Images
 
 on:
   pull_request_target:
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, closed]
     branches: ['*']
     paths:
       - 'pro'
@@ -20,7 +20,11 @@ on:
       - '.github/workflows/preview-pro.yml'
 
 concurrency:
-  group: 'preview-pro-${{ github.event.pull_request.number || github.run_id }}'
+  group: >-
+    preview-pro-${{
+      github.event.action == 'closed' && !github.event.pull_request.merged && format('closed-{0}', github.run_id) ||
+      github.event.pull_request.number || github.run_id
+    }}
   cancel-in-progress: true
 
 permissions:
@@ -28,7 +32,9 @@ permissions:
 
 jobs:
   detect_changes:
-    if: ${{ contains(fromJSON('["MEMBER", "COLLABORATOR", "OWNER"]'), github.event.pull_request.author_association) }}
+    if: >-
+      github.event.action != 'closed' &&
+      contains(fromJSON('["MEMBER", "COLLABORATOR", "OWNER"]'), github.event.pull_request.author_association)
     runs-on: ubuntu-24.04
     permissions:
       contents: read

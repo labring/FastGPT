@@ -2,7 +2,15 @@ name: Check test-case pointer
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, edited]
+    types: [opened, synchronize, reopened, edited, closed]
+
+concurrency:
+  group: >-
+    test-case-pointer-${{
+      github.event.action == 'closed' && !github.event.pull_request.merged && format('closed-{0}', github.run_id) ||
+      github.event.pull_request.number
+    }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -10,6 +18,7 @@ permissions:
 
 jobs:
   check:
+    if: github.event.action != 'closed' && !github.event.pull_request.merged
     name: Check test-case pointer
     runs-on: ubuntu-latest
     timeout-minutes: 5

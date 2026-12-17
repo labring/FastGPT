@@ -1,16 +1,26 @@
 name: 'Test Code-sandbox'
 on:
   pull_request:
+    types: [opened, synchronize, reopened, closed]
     paths:
       - 'projects/code-sandbox/**'
       - '.forgejo/workflows/test-sandbox.yaml'
   workflow_dispatch:
+
+concurrency:
+  group: >-
+    test-sandbox-${{ github.event_name }}-${{
+      github.event.action == 'closed' && !github.event.pull_request.merged && format('closed-{0}', github.run_id) ||
+      github.event.pull_request.number || github.run_id
+    }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
   test:
+    if: github.event.action != 'closed'
     runs-on: ubuntu-latest
 
     steps:
