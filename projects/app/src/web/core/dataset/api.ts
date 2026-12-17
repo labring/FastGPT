@@ -1,7 +1,9 @@
 import { GET, POST, PUT, DELETE } from '@/web/common/api/request';
 import { normalizeArrayResponse, normalizeListResponse } from '@/web/common/api/readBoundary';
-import { normalizeFolderAccessModeItem } from '@/web/common/folder/readBoundary';
-import { normalizeSourceMember } from '@/web/support/user/team/readBoundary';
+import {
+  normalizeFolderAccessModeItem,
+  normalizeFolderListItem
+} from '@/web/common/folder/readBoundary';
 import type {
   GetPathProps,
   ParentTreePathItemType
@@ -45,20 +47,7 @@ export const getDatasets = async (data: GetDatasetListBody): Promise<GetDatasetL
       data,
       config: { maxQuantity: 1 }
     }),
-    (item) => {
-      const normalizedItem = normalizeFolderAccessModeItem(item, 'dataset list item');
-      return {
-        ...normalizedItem,
-        ...(normalizedItem.sourceMember !== undefined
-          ? {
-              sourceMember: normalizeSourceMember(
-                normalizedItem.sourceMember,
-                'dataset sourceMember'
-              )
-            }
-          : {})
-      };
-    }
+    (item) => normalizeFolderListItem(item, 'dataset')
   );
 
 export const getDatasetsV2 = async (
@@ -74,20 +63,7 @@ export const getDatasetsV2 = async (
         cancelToken
       }
     }),
-    (item) => {
-      const normalizedItem = normalizeFolderAccessModeItem(item, 'dataset list item');
-      return {
-        ...normalizedItem,
-        ...(normalizedItem.sourceMember !== undefined
-          ? {
-              sourceMember: normalizeSourceMember(
-                normalizedItem.sourceMember,
-                'dataset sourceMember'
-              )
-            }
-          : {})
-      };
-    }
+    (item) => normalizeFolderListItem(item, 'dataset')
   );
 
 /**

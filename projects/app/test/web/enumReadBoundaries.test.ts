@@ -662,22 +662,34 @@ describe('frontend HTTP read boundary enum normalization', () => {
   it('normalizes unknown folderAccessMode to navigate while preserving omitted values across folder list and path APIs', async () => {
     mocks.post.mockResolvedValueOnce([
       { _id: 'a1', folderAccessMode: 'read' },
-      { _id: 'a2', folderAccessMode: 'future_mode' },
+      {
+        _id: 'a2',
+        folderAccessMode: 'future_mode',
+        sourceMember: { name: 'Alice', avatar: '', status: 'future_status' }
+      },
       { _id: 'a3' }
     ]);
     const apps = await getMyApps();
     expect(apps.map((item) => item.folderAccessMode)).toEqual(['read', 'navigate', undefined]);
+    expect(apps[1]?.sourceMember?.status).toBe(UNKNOWN_ENUM_VALUE);
     expect(Object.hasOwn(apps[2]!, 'folderAccessMode')).toBe(false);
+    expect(Object.hasOwn(apps[2]!, 'sourceMember')).toBe(false);
 
     mocks.post.mockResolvedValueOnce({
       total: 2,
       list: [
         { _id: 'a1', folderAccessMode: 'navigate' },
-        { _id: 'a2', folderAccessMode: null }
+        {
+          _id: 'a2',
+          folderAccessMode: null,
+          sourceMember: { name: 'Bob', avatar: '', status: 'future_status' }
+        }
       ]
     });
     const appsV2 = await getMyAppsV2();
     expect(appsV2.list.map((item) => item.folderAccessMode)).toEqual(['navigate', 'navigate']);
+    expect(appsV2.list[1]?.sourceMember?.status).toBe(UNKNOWN_ENUM_VALUE);
+    expect(Object.hasOwn(appsV2.list[0]!, 'sourceMember')).toBe(false);
 
     mocks.get.mockResolvedValueOnce([
       { parentId: 'p1', parentName: 'Root', folderAccessMode: 'future_mode' },
@@ -686,15 +698,35 @@ describe('frontend HTTP read boundary enum normalization', () => {
     const appPath = await getAppFolderPath({ sourceId: 'p2' });
     expect(appPath.map((item) => item.folderAccessMode)).toEqual(['navigate', undefined]);
 
+    mocks.post.mockResolvedValueOnce([
+      {
+        _id: 'd0',
+        folderAccessMode: 'future_mode',
+        sourceMember: { name: 'Carol', avatar: '', status: 'future_status' }
+      },
+      { _id: 'd_bare' }
+    ]);
+    const datasets = await getDatasets({});
+    expect(datasets[0]?.folderAccessMode).toBe('navigate');
+    expect(datasets[0]?.sourceMember?.status).toBe(UNKNOWN_ENUM_VALUE);
+    expect(Object.hasOwn(datasets[1]!, 'folderAccessMode')).toBe(false);
+    expect(Object.hasOwn(datasets[1]!, 'sourceMember')).toBe(false);
+
     mocks.post.mockResolvedValueOnce({
       total: 2,
       list: [
-        { _id: 'd1', folderAccessMode: 'future_mode' },
+        {
+          _id: 'd1',
+          folderAccessMode: 'future_mode',
+          sourceMember: { name: 'Dan', avatar: '', status: 'future_status' }
+        },
         { _id: 'd2', folderAccessMode: 'read' }
       ]
     });
     const datasetsV2 = await getDatasetsV2({});
     expect(datasetsV2.list.map((item) => item.folderAccessMode)).toEqual(['navigate', 'read']);
+    expect(datasetsV2.list[0]?.sourceMember?.status).toBe(UNKNOWN_ENUM_VALUE);
+    expect(Object.hasOwn(datasetsV2.list[1]!, 'sourceMember')).toBe(false);
 
     mocks.get.mockResolvedValueOnce([
       { parentId: 'dp1', parentName: 'Folder', folderAccessMode: 'future_mode' }
@@ -716,11 +748,21 @@ describe('frontend HTTP read boundary enum normalization', () => {
     expect(colPaths[0]?.folderAccessMode).toBe('navigate');
 
     mocks.post.mockResolvedValueOnce({
-      total: 1,
-      list: [{ _id: 's1', folderAccessMode: 'future_mode' }]
+      total: 2,
+      list: [
+        {
+          _id: 's1',
+          folderAccessMode: 'future_mode',
+          sourceMember: { name: 'Eve', avatar: '', status: 'future_status' }
+        },
+        { _id: 's2' }
+      ]
     });
     const skills = await getSkillListV2({});
     expect(skills.list[0]?.folderAccessMode).toBe('navigate');
+    expect(skills.list[0]?.sourceMember?.status).toBe(UNKNOWN_ENUM_VALUE);
+    expect(Object.hasOwn(skills.list[1]!, 'folderAccessMode')).toBe(false);
+    expect(Object.hasOwn(skills.list[1]!, 'sourceMember')).toBe(false);
 
     mocks.get.mockResolvedValueOnce([
       { parentId: 'sp1', parentName: 'SkillFolder', folderAccessMode: 'future_mode' }

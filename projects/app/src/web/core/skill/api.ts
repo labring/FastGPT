@@ -1,6 +1,9 @@
 import { GET, DELETE, POST, POSTRawFile } from '@/web/common/api/request';
 import { normalizeArrayResponse, normalizeListResponse } from '@/web/common/api/readBoundary';
-import { normalizeFolderAccessModeItem } from '@/web/common/folder/readBoundary';
+import {
+  normalizeFolderAccessModeItem,
+  normalizeFolderListItem
+} from '@/web/common/folder/readBoundary';
 import { normalizeSourceMember } from '@/web/support/user/team/readBoundary';
 import { fetchWithSession } from '@fastgpt/web/common/auth/session';
 import { streamFetch, type StreamResponseType } from '@/web/common/api/fetch';
@@ -49,17 +52,7 @@ export const getSkillListV2 = async (
 ): Promise<ListSkillsResponse> =>
   normalizeListResponse(
     await POST<ListSkillsResponse>({ url: '/core/ai/skill/listV2', data, config: { cancelToken } }),
-    (item) => {
-      const normalizedItem = normalizeFolderAccessModeItem(item, 'skill list item');
-      return {
-        ...normalizedItem,
-        ...(normalizedItem.sourceMember !== undefined
-          ? {
-              sourceMember: normalizeSourceMember(normalizedItem.sourceMember, 'skill sourceMember')
-            }
-          : {})
-      };
-    }
+    (item) => normalizeFolderListItem(item, 'skill')
   );
 
 /** 获取 Skill 详情 */
