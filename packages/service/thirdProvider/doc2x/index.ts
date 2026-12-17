@@ -232,7 +232,7 @@ export const useDoc2xServer = ({ apiKey, timeoutMs }: { apiKey: string; timeoutM
           const elapsed = Date.now() - uploadedAt;
           while (earlyPolls.length && earlyPolls[0] <= elapsed) earlyPolls.shift();
           const next = earlyPolls.shift();
-          waitMs = next === undefined ? DOC2X_POLL_INTERVAL_MS : Math.max(1000, next - elapsed);
+          waitMs = next === undefined ? DOC2X_POLL_INTERVAL_MS : next - elapsed;
           continue;
         }
 

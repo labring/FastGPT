@@ -88,6 +88,36 @@ describe('useDoc2xServer', () => {
     }
   );
 
+  it('第 3 秒查询耗时 1.8 秒时仍在第 5 秒查询，在总超时前取回结果', async () => {
+    const start = Date.now();
+    const uploadMs = 54500;
+    const polls: number[] = [];
+    axiosPutMock.mockImplementationOnce(async () => {
+      await new Promise((resolve) => setTimeout(resolve, uploadMs));
+      return { status: 200 };
+    });
+    mockPreupload().mockImplementation(async () => {
+      const elapsed = Date.now() - start - uploadMs;
+      polls.push(elapsed);
+      if (elapsed < 5000) {
+        if (polls.length === 2) await new Promise((resolve) => setTimeout(resolve, 1800));
+        return { data: { code: 'ok', data: { status: 'processing' } } };
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      return { data: { code: 'ok', data: { status: 'success', result: { pages: [] } } } };
+    });
+
+    const pending = useDoc2xServer({ apiKey: 'api-key', timeoutMs: 60000 }).parsePDF(
+      Buffer.from('pdf')
+    );
+    await Promise.all([
+      expect(pending).resolves.toEqual({ pages: 0, text: '' }),
+      vi.runAllTimersAsync()
+    ]);
+    expect(polls).toEqual([1000, 3000, 5000]);
+    expect(Date.now() - start).toBe(59550);
+  });
+
   it('429 遵守 Retry-After，连续临时错误指数退避，只重查原任务', async () => {
     const polls: number[] = [];
     const start = Date.now();
@@ -314,53 +344,28 @@ describe('useDoc2xServer', () => {
 
   it('轮询总时长跟随后端有效 timeout，不受固定 120 次限制', async () => {
     setFileTimeoutSeconds(1200);
-    requestMock.mockReset();
+    const start = Date.now();
     let statusCalls = 0;
-    requestMock.mockImplementation(({ url }: { url: string }) => {
-      if (url === '/v2/parse/preupload') {
-        return Promise.resolve({
-          data: {
-            code: 'ok',
-            data: {
-              uid: 'uid-long-running',
-              url: 'https://upload.example.com/file'
-            }
-          }
-        });
-      }
-
+    mockPreupload().mockImplementation(async () => {
       statusCalls += 1;
-      return Promise.resolve({
+      return {
         data: {
           code: 'ok',
           data:
-            statusCalls === 121
-              ? {
-                  status: 'success',
-                  result: {
-                    pages: [{ md: 'long-running result' }]
-                  }
-                }
-              : {
-                  status: 'processing',
-                  progress: statusCalls,
-                  result: {
-                    pages: []
-                  }
-                }
+            statusCalls === 123
+              ? { status: 'success', result: { pages: [{ md: 'long-running result' }] } }
+              : { status: 'processing' }
         }
-      });
+      };
     });
 
-    const resultPromise = useDoc2xServer({ apiKey: 'api-key' }).parsePDF(Buffer.from('pdf'));
-    await vi.runAllTimersAsync();
-    const result = await resultPromise;
-
-    expect(statusCalls).toBe(121);
-    expect(result).toEqual({
-      pages: 1,
-      text: 'long-running result'
-    });
+    const pending = useDoc2xServer({ apiKey: 'api-key' }).parsePDF(Buffer.from('pdf'));
+    await Promise.all([
+      expect(pending).resolves.toEqual({ pages: 1, text: 'long-running result' }),
+      vi.runAllTimersAsync()
+    ]);
+    expect(statusCalls).toBe(123);
+    expect(Date.now() - start).toBe(605000);
   });
 
   it('达到整体 deadline 后停止状态轮询', async () => {
