@@ -158,7 +158,11 @@ export const evalWorkflowRunGateScriptInMemory = ({
     const targetEpoch = Number(args[1]);
     const maxEpochs = Number(args[2]);
     const nowMs = Number(args[4] ?? '0');
-    if (sealed === '1' || curEpoch !== expectedFromEpoch || targetEpoch <= curEpoch) {
+    if (
+      curEpoch !== expectedFromEpoch ||
+      targetEpoch <= curEpoch ||
+      (sealed === '1' && handoffReason === 'zombie_timeout')
+    ) {
       return {
         handled: true,
         result: [
@@ -179,7 +183,10 @@ export const evalWorkflowRunGateScriptInMemory = ({
     }
     let decision = 'resume';
     let reason = 'ok';
-    if (visible === '1') {
+    if (sealed === '1') {
+      decision = 'redline_interrupted';
+      reason = 'terminal_sealed';
+    } else if (visible === '1') {
       decision = 'redline_interrupted';
       reason = 'visible_stream';
     } else if (inFlight > 0) {

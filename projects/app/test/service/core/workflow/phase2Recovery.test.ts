@@ -24,6 +24,7 @@ import {
   resetWorkflowShutdownStop,
   triggerWorkflowShutdownStop
 } from '@fastgpt/service/common/system/abort';
+import * as generationLeaseMod from '@fastgpt/service/core/chat/generationLease';
 import {
   getChatGenerationLeaseState,
   tryStartChatGenerationLease
@@ -783,39 +784,50 @@ describe('Workflow BullMQ Phase 2 unified handoff & hard-crash stall recovery (S
     });
     expect(await workflowRunPayloadStore.getResult(zombieRunId, 1)).toBeUndefined();
 
-    // 9b. 停机交接入队回执丢失（hasJob 确认下一代已存在）：旧代次静默让位，保留 handoffRequested 与闸门
-    const ackLossRunId = `run-ack-loss-${createEntityId()}`;
-    await prepareRealtimeFixture(ackLossRunId);
-    const enqueueErrSpy = vi
-      .spyOn(workflowRealtimeMQService, 'enqueueRun')
-      .mockRejectedValueOnce(new Error('ETIMEDOUT'));
-    const hasJobSpy = vi.spyOn(workflowRealtimeMQService, 'hasJob').mockResolvedValueOnce(true);
-    try {
-      mocks.dispatchWorkFlow.mockImplementationOnce(async () => {
-        triggerWorkflowShutdownStop();
-        return {
-          flowUsages: [],
-          assistantResponses: [],
-          newVariables: {},
-          durationSeconds: 0.1,
-          stopped: true,
-          stoppedByUser: false
-        };
-      });
-      await processWorkflowRealtimeJob({
-        id: 'job-ack-loss-e1',
-        data: { runId: ackLossRunId, epoch: 1, kind: 'appChat' }
-      });
-      const gateAfterAckLoss = await workflowRunGateStore.getGate(ackLossRunId);
-      expect([gateAfterAckLoss?.epoch, gateAfterAckLoss?.handoffRequested]).toEqual([1, true]);
-      expect(await workflowRunPayloadStore.getInput(ackLossRunId)).toBeDefined();
-    } finally {
-      enqueueErrSpy.mockRestore();
-      hasJobSpy.mockRestore();
-      resetWorkflowShutdownStop();
+    // 9b. 停机交接入队回执丢失：hasJob 确认下一代存在时静默让位；核验亦抛错（结果未知）则保留 handoffRequested/闸门/输入并上抛
+    for (const verifyRejects of [false, true]) {
+      const ackRunId = `run-ack-${verifyRejects ? 'unknown' : 'confirmed'}-${createEntityId()}`;
+      await prepareRealtimeFixture(ackRunId);
+      const enqueueErrSpy = vi
+        .spyOn(workflowRealtimeMQService, 'enqueueRun')
+        .mockRejectedValueOnce(new Error('ETIMEDOUT'));
+      const hasJobSpy = verifyRejects
+        ? vi
+            .spyOn(workflowRealtimeMQService, 'hasJob')
+            .mockRejectedValueOnce(new Error('verify timeout'))
+        : vi.spyOn(workflowRealtimeMQService, 'hasJob').mockResolvedValueOnce(true);
+      try {
+        mocks.dispatchWorkFlow.mockImplementationOnce(async () => {
+          triggerWorkflowShutdownStop();
+          return {
+            flowUsages: [],
+            assistantResponses: [],
+            newVariables: {},
+            durationSeconds: 0.1,
+            stopped: true,
+            stoppedByUser: false
+          };
+        });
+        const exec = processWorkflowRealtimeJob({
+          id: `job-ack-${verifyRejects ? 'unknown' : 'confirmed'}`,
+          data: { runId: ackRunId, epoch: 1, kind: 'appChat' }
+        });
+        if (verifyRejects) {
+          await expect(exec).rejects.toThrow('ETIMEDOUT');
+        } else {
+          await exec;
+        }
+        const gateAfterAck = await workflowRunGateStore.getGate(ackRunId);
+        expect([gateAfterAck?.epoch, gateAfterAck?.handoffRequested]).toEqual([1, true]);
+        expect(await workflowRunPayloadStore.getInput(ackRunId)).toBeDefined();
+      } finally {
+        enqueueErrSpy.mockRestore();
+        hasJobSpy.mockRestore();
+        resetWorkflowShutdownStop();
+      }
     }
 
-    // 9c. 定时任务在 patchMetadata 拒绝（已被接管）时中止执行且不删新代次闸门
+    // 9c. 定时任务 patchMetadata 被拒（确认被接管）静默中止；patchMetadata / claimTerminalIfEpochMatches Redis 超时（结果未知）保留闸门并上抛
     const schedSlot = Date.now() + 180_000;
     const schedRunId = buildScheduledTriggerRunId({ appId, slotTime: schedSlot });
     const patchSpy = vi.spyOn(workflowRunGateStore, 'patchMetadata').mockResolvedValueOnce(false);
@@ -833,5 +845,159 @@ describe('Workflow BullMQ Phase 2 unified handoff & hard-crash stall recovery (S
     } finally {
       patchSpy.mockRestore();
     }
+
+    for (const [offset, method, errMsg] of [
+      [60_000, 'patchMetadata', 'redis patch timeout'],
+      [120_000, 'claimTerminalIfEpochMatches', 'redis claim timeout']
+    ] as const) {
+      const slot = schedSlot + offset;
+      const runId = buildScheduledTriggerRunId({ appId, slotTime: slot });
+      const spy = vi.spyOn(workflowRunGateStore, method).mockRejectedValue(new Error(errMsg));
+      if (method === 'claimTerminalIfEpochMatches') {
+        mocks.dispatchWorkFlow.mockResolvedValueOnce({
+          assistantResponses: [{ text: { content: 'must-not-vanish' } }],
+          durationSeconds: 0.2,
+          stopped: false
+        });
+      }
+      try {
+        await expect(
+          runScheduledTriggerApp({
+            appId,
+            slotTime: slot,
+            publishedVersionId: versionId,
+            epoch: 1,
+            enableRecovery: true
+          })
+        ).rejects.toThrow(errMsg);
+        expect(await workflowRunGateStore.getGate(runId)).toBeDefined();
+      } finally {
+        spy.mockRestore();
+      }
+    }
+
+    // 9d. 封口后、DB 提交前硬崩：stall 重投走 terminal_sealed 红线，不重跑 dispatchWorkFlow，仅按 DB CAS 补记中断
+    const sealCrashSlot = schedSlot + 180_000;
+    const sealCrashRunId = buildScheduledTriggerRunId({ appId, slotTime: sealCrashSlot });
+    const sealCrashChatId = `sched-seal-crash-${createEntityId()}`;
+    const sealCrashRespId = `resp-seal-crash-${createEntityId()}`;
+    await preChatRound({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: appId,
+      chatId: sealCrashChatId,
+      teamId,
+      tmbId,
+      source: ChatSourceEnum.cronJob,
+      userContent: { obj: ChatRoleEnum.Human, value: [{ text: { content: 'daily job' } }] },
+      responseChatItemId: sealCrashRespId,
+      resolveInteractiveCheckpoint: false,
+      runId: sealCrashRunId
+    }).then((r) => r.releaseGenerationLease?.());
+    await injectRepo(ChatRepoToken).claimGenerationEpoch({
+      data: {
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: appId,
+        chatId: sealCrashChatId,
+        genRunId: sealCrashRunId,
+        genEpoch: 1
+      }
+    });
+    await workflowRunGateStore.initGate({
+      runId: sealCrashRunId,
+      epoch: 1,
+      usageId: 'usage-seal-crash',
+      chatId: sealCrashChatId,
+      responseChatItemId: sealCrashRespId
+    });
+    await workflowRunGateStore.claimTerminalIfEpochMatches({
+      runId: sealCrashRunId,
+      expectedEpoch: 1
+    });
+    mocks.dispatchWorkFlow.mockClear();
+    await processWorkflowAsyncJob({
+      id: `workflow-schedule-${appId}-${sealCrashSlot}`,
+      attemptsStarted: 2,
+      data: {
+        kind: 'scheduleTrigger',
+        appId,
+        slotTime: sealCrashSlot,
+        publishedVersionId: versionId
+      }
+    });
+    expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
+    expect(
+      (await connectionMongo.connection.collection('chats').findOne({ chatId: sealCrashChatId }))
+        ?.metadata
+    ).toMatchObject({ terminationStatus: 'interrupted', terminationReason: 'stall' });
+
+    // 9e. 首代 initGate 后、接租前暂停，第二代接管提交释租后首代恢复：绝不覆盖成功答复；真排队超时仍清理占位
+    const preLeasePauseRunId = `run-prelease-pause-${createEntityId()}`;
+    const { chatId: pausedChatId, responseChatItemId: pausedRespId } =
+      await prepareRealtimeFixture(preLeasePauseRunId);
+    const e1Paused = Promise.withResolvers<void>();
+    const releaseE1Takeover = Promise.withResolvers<void>();
+    const origTakeover = generationLeaseMod.takeoverChatGenerationLease;
+    const takeoverSpy = vi
+      .spyOn(generationLeaseMod, 'takeoverChatGenerationLease')
+      .mockImplementationOnce(async (p) => {
+        e1Paused.resolve();
+        await releaseE1Takeover.promise;
+        return origTakeover(p);
+      });
+    const e1PreLeasePromise = processWorkflowRealtimeJob({
+      id: 'job-prelease-e1',
+      data: { runId: preLeasePauseRunId, epoch: 1, kind: 'appChat' }
+    });
+    await e1Paused.promise;
+    mocks.dispatchWorkFlow.mockResolvedValueOnce({
+      flowUsages: [],
+      assistantResponses: [{ text: { content: 'epoch-2-committed-answer' } }],
+      newVariables: {},
+      durationSeconds: 0.2,
+      stopped: false
+    });
+    await processWorkflowRealtimeJob({
+      id: 'job-prelease-e2',
+      attemptsStarted: 2,
+      data: { runId: preLeasePauseRunId, epoch: 1, kind: 'appChat' }
+    });
+    releaseE1Takeover.resolve();
+    await e1PreLeasePromise;
+    takeoverSpy.mockRestore();
+    const committedAi = await connectionMongo.connection
+      .collection('chatitems')
+      .findOne({ chatId: pausedChatId, dataId: pausedRespId, obj: ChatRoleEnum.AI });
+    expect([committedAi?.value, committedAi?.errorMsg ?? '']).toEqual([
+      [{ text: { content: 'epoch-2-committed-answer' } }],
+      ''
+    ]);
+
+    const realTimeoutRunId = `run-real-qtimeout-${createEntityId()}`;
+    const { chatId: timeoutChatId, responseChatItemId: timeoutRespId } =
+      await prepareRealtimeFixture(realTimeoutRunId);
+    const expiredTakeoverSpy = vi
+      .spyOn(generationLeaseMod, 'takeoverChatGenerationLease')
+      .mockResolvedValueOnce({
+        acquired: false,
+        release: vi.fn(),
+        handoff: vi.fn(),
+        leaseValue: ''
+      });
+    const leaseStateSpy = vi
+      .spyOn(generationLeaseMod, 'getChatGenerationLeaseState')
+      .mockResolvedValueOnce({ status: ChatGenerateStatusEnum.done });
+    try {
+      await processWorkflowRealtimeJob({
+        id: 'job-real-qtimeout',
+        data: { runId: realTimeoutRunId, epoch: 1, kind: 'appChat' }
+      });
+    } finally {
+      expiredTakeoverSpy.mockRestore();
+      leaseStateSpy.mockRestore();
+    }
+    const timedOutAi = await connectionMongo.connection
+      .collection('chatitems')
+      .findOne({ chatId: timeoutChatId, dataId: timeoutRespId, obj: ChatRoleEnum.AI });
+    expect(timedOutAi?.errorMsg).toBe('common:api_error.workflow_queue_timeout');
   });
 });

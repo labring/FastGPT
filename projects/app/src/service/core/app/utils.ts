@@ -39,6 +39,7 @@ import {
 import { preChatRound } from '@fastgpt/service/core/chat/utils/prepare';
 import { dispatchWorkFlow } from '@fastgpt/service/core/workflow/dispatch';
 import { WorkflowStepMemoContext } from '@fastgpt/service/core/workflow/memo/context';
+import { createWorkflowEpochAuthority } from '@fastgpt/service/core/workflow/transport/epochAuthority';
 import { WORKFLOW_INTERRUPTED_I18N_MESSAGE } from '@fastgpt/service/core/workflow/transport/errors';
 import { prepareWorkflowFileQuery } from '@fastgpt/service/core/workflow/utils/fileLimits';
 import { getRunningUserInfoByTmbId } from '@fastgpt/service/support/user/team/utils';
@@ -232,7 +233,6 @@ export const runScheduledTriggerApp = async ({
   let reusedHumanDataId: string | undefined;
   let reusedUsageId: string | undefined;
   let ownsRunGate = false;
-  let handedOffToNextEpoch = false;
 
   if (enableRecovery) {
     const normalizedAttempts = Math.max(1, attemptsStarted);
@@ -321,15 +321,6 @@ export const runScheduledTriggerApp = async ({
     }
   }
 
-  let gateHeartbeatTimer: ReturnType<typeof setInterval> | undefined;
-  if (ownsRunGate) {
-    gateHeartbeatTimer = setInterval(() => {
-      if (handedOffToNextEpoch) return;
-      void workflowRunGateStore.touchGate(runId).catch(() => undefined);
-    }, CHAT_GENERATION_LEASE_RENEW_INTERVAL_MS);
-    gateHeartbeatTimer.unref?.();
-  }
-
   const chatId = reusedChatId ?? getNanoid();
   const responseChatItemId = reusedResponseChatItemId ?? getNanoid(24);
   let chatRoundFinalized = false;
@@ -337,25 +328,24 @@ export const runScheduledTriggerApp = async ({
   let usageId: string | undefined = reusedUsageId;
   let epochClaimed = false;
   let generationGuard: ChatGenerationEpochGuard | undefined;
-  let terminalAuthorityClaimed = !ownsRunGate;
-  const claimScheduledTerminalAuthority = async (): Promise<boolean> => {
-    if (terminalAuthorityClaimed) return true;
-    if (!ownsRunGate) {
-      terminalAuthorityClaimed = true;
-      return true;
-    }
-    const claimed = await workflowRunGateStore
-      .claimTerminalIfEpochMatches({
-        runId,
-        expectedEpoch: effectiveEpoch
-      })
-      .catch(() => false);
-    if (claimed) {
-      terminalAuthorityClaimed = true;
-      return true;
-    }
-    return false;
-  };
+  const authority = createWorkflowEpochAuthority({
+    runId,
+    epoch: effectiveEpoch,
+    ownsRunGate,
+    getChatScope: () =>
+      preparedRound?.shouldPersistChatRound
+        ? { ...chatSource, chatId: preparedRound.chatId }
+        : undefined
+  });
+
+  let gateHeartbeatTimer: ReturnType<typeof setInterval> | undefined;
+  if (ownsRunGate) {
+    gateHeartbeatTimer = setInterval(() => {
+      if (authority.shouldPreserveSharedResources()) return;
+      void workflowRunGateStore.touchGate(runId).catch(() => undefined);
+    }, CHAT_GENERATION_LEASE_RENEW_INTERVAL_MS);
+    gateHeartbeatTimer.unref?.();
+  }
 
   try {
     // 2. 加载最新已发布版本、整理输入文件配额、创建/复用用量记录并预置本轮对话状态。
@@ -427,17 +417,13 @@ export const runScheduledTriggerApp = async ({
     }
 
     if (ownsRunGate) {
-      const patched = await workflowRunGateStore
-        .patchMetadata({
-          runId,
-          epoch: effectiveEpoch,
-          usageId,
-          chatId: preparedRound.chatId,
-          responseChatItemId: preparedRound.responseChatItemId,
-          ...(userContent.dataId ? { humanDataId: userContent.dataId } : {})
-        })
-        .catch(() => false);
-      if (!patched) {
+      const patchOutcome = await authority.patchMetadata({
+        usageId,
+        chatId: preparedRound.chatId,
+        responseChatItemId: preparedRound.responseChatItemId,
+        ...(userContent.dataId ? { humanDataId: userContent.dataId } : {})
+      });
+      if (patchOutcome === 'superseded') {
         logger.info('Schedule trigger aborted because gate metadata patch rejected (superseded)', {
           appId: app._id,
           slotTime,
@@ -465,6 +451,7 @@ export const runScheduledTriggerApp = async ({
         allowUnarmedEpoch1: generationGuard.genEpoch === 1 && !preparedRound.chatEpochArmed
       });
       if (!epochClaimed) {
+        authority.markSuperseded();
         logger.info('Schedule trigger aborted due to generation epoch CAS conflict', {
           appId: app._id,
           slotTime,
@@ -497,7 +484,7 @@ export const runScheduledTriggerApp = async ({
       if (!preparedRound?.shouldFinalizePreparedRound) {
         return;
       }
-      if (!(await claimScheduledTerminalAuthority())) {
+      if ((await authority.claimTerminal()) === 'superseded') {
         logger.info('Schedule trigger commit suppressed by run gate terminal claim conflict', {
           appId: app._id,
           slotTime,
@@ -622,7 +609,7 @@ export const runScheduledTriggerApp = async ({
             publishedVersionId: app.publishedVersionId,
             epoch: effectiveEpoch + 1
           });
-          handedOffToNextEpoch = true;
+          authority.markHandedOff();
           return;
         } catch (enqueueError) {
           logger.error('Schedule trigger shutdown handoff enqueue failed', {
@@ -632,28 +619,17 @@ export const runScheduledTriggerApp = async ({
             runId,
             epoch: effectiveEpoch
           });
-          // 入队回执丢失时可能已被 Redis 受理或被继任者接管：仅明确确认未入队且闸门未变才回退当前代次落盘。
-          let confirmedNotEnqueued = false;
-          try {
-            const [gateAfterError, nextJobExists] = await Promise.all([
-              workflowRunGateStore.getGate(runId),
+          // 入队回执丢失时经统一权威状态机核验：确认未入队才回退；确认已交接静默让位；核验异常结果未知则保留保护并上抛。
+          const verification = await authority.verifyHandoffEnqueueError({
+            enqueueError,
+            hasNextJob: () =>
               workflowAsyncMQService.hasScheduleJob({
                 appId: String(app._id),
                 slotTime,
                 epoch: effectiveEpoch + 1
               })
-            ]);
-            confirmedNotEnqueued = Boolean(
-              gateAfterError &&
-              gateAfterError.epoch === effectiveEpoch &&
-              !gateAfterError.terminalSealed &&
-              !nextJobExists
-            );
-          } catch {
-            confirmedNotEnqueued = false;
-          }
-          if (!confirmedNotEnqueued) {
-            handedOffToNextEpoch = true;
+          });
+          if (verification === 'confirmed_handed_off') {
             return;
           }
           await workflowRunGateStore
@@ -705,7 +681,14 @@ export const runScheduledTriggerApp = async ({
       logger.error('Schedule trigger workflow run failed', logPayload);
     }
 
-    const canSettleFailure = await claimScheduledTerminalAuthority();
+    let canSettleFailure = false;
+    if (!authority.shouldPreserveSharedResources()) {
+      try {
+        canSettleFailure = (await authority.claimTerminal('error')) === 'claimed';
+      } catch {
+        canSettleFailure = false;
+      }
+    }
     if (
       canSettleFailure &&
       !chatRoundFinalized &&
@@ -738,13 +721,15 @@ export const runScheduledTriggerApp = async ({
       clearInterval(gateHeartbeatTimer);
       gateHeartbeatTimer = undefined;
     }
-    if (ownsRunGate && !handedOffToNextEpoch && terminalAuthorityClaimed) {
+    if (ownsRunGate && authority.shouldCleanupOwnedResources()) {
       await workflowRunGateStore
         .deleteGateIfEpochMatches({ runId, expectedEpoch: effectiveEpoch })
         .catch(() => undefined);
     }
-    // 时间槽推进已在入队前由扫描侧 CAS 完成，此处只释放本轮生成租约且不覆盖主结果/主异常。
-    if (preparedRound?.releaseGenerationLease) {
+    // 代次被接管、交接成功或权威状态未知时保留生成租约保护（仅停本地续租），其余终态释放本轮租约且不覆盖主结果/主异常。
+    if (authority.shouldPreserveSharedResources()) {
+      preparedRound?.handoffGenerationLease?.();
+    } else if (preparedRound?.releaseGenerationLease) {
       try {
         await preparedRound.releaseGenerationLease();
       } catch (releaseError) {

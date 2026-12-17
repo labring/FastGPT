@@ -59,6 +59,7 @@ export type WorkflowRunTakeoverReason =
   | 'in_flight_write'
   | 'max_epochs'
   | 'memo_expired'
+  | 'terminal_sealed'
   | 'stale_epoch'
   | 'missing';
 
@@ -224,12 +225,19 @@ local expectedFromEpoch = tonumber(ARGV[1])
 local targetEpoch = tonumber(ARGV[2])
 local maxEpochs = tonumber(ARGV[3])
 local nowMs = tonumber(ARGV[5] or "0")
-if sealed == "1" or curEpoch ~= expectedFromEpoch or targetEpoch <= curEpoch then
+if curEpoch ~= expectedFromEpoch or targetEpoch <= curEpoch then
+  return {"stale_epoch", "stale_epoch", tostring(curEpoch), visible, tostring(inFlight), handoffReq, handoffReason, leaseVal, usageId, chatId, responseChatItemId, humanDataId}
+end
+if sealed == "1" and handoffReason == "zombie_timeout" then
   return {"stale_epoch", "stale_epoch", tostring(curEpoch), visible, tostring(inFlight), handoffReq, handoffReason, leaseVal, usageId, chatId, responseChatItemId, humanDataId}
 end
 local decision = "resume"
 local reason = "ok"
-if visible == "1" then
+if sealed == "1" then
+  -- 上代 Worker 在终态封口后、DB 提交前硬崩：推进代次并走红线收敛，由 DB 代次 CAS 决定是否补记中断（已提交则自动跳过，绝不重放）。
+  decision = "redline_interrupted"
+  reason = "terminal_sealed"
+elseif visible == "1" then
   decision = "redline_interrupted"
   reason = "visible_stream"
 elseif inFlight > 0 then
@@ -549,9 +557,9 @@ export class WorkflowRunGateStore {
 
   /**
    * 停机交接与 Worker 硬崩 stall 共用的统一原子接管入口：
-   * 严格校验源代次 `curEpoch == expectedFromEpoch` 且未封口（`terminalSealed ~= 1`），
-   * 原子推进 `epoch = targetEpoch` 并按双闸门裁决放行续跑（`resume`）或触发红线收敛（`redline_interrupted`）。
-   * 源代次不匹配或已封口一律返回 `stale_epoch` 且不改写 hash，防止迟到旧 job 误杀正在运行的健康续跑。
+   * 严格校验源代次 `curEpoch == expectedFromEpoch` 且未被观察者超时封口（`zombie_timeout`），
+   * 原子推进 `epoch = targetEpoch` 并按双闸门裁决放行续跑（`resume`）或触发红线收敛（`redline_interrupted`）；
+   * 若上代已执行 `claimTerminalIfEpochMatches` 但尚未提交 DB 即硬崩，返回 `terminal_sealed` 交由 DB 代次 CAS 安全收尾。
    */
   async claimTakeoverEpoch({
     runId,

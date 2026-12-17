@@ -1258,7 +1258,7 @@ export class WorkflowQueue {
         ...(nodeStepMemoContext ? { stepMemoContext: nodeStepMemoContext } : {})
       });
       const nodeUsage = { inputTokens: 0, outputTokens: 0 };
-      const nodeCapturedUsages: ChatNodeUsageType[] = [];
+      const nodeCapturedUsages: (ChatNodeUsageType & { dedupeKey: string })[] = [];
       let usageItemIdx = 0;
       const usageDedupeEpoch = stepMemoContext?.epoch ?? 1;
       // 正向选择节点业务输入，禁止入口配置、Queue 闭包和旧依赖随对象展开进入 callback。
@@ -1279,33 +1279,39 @@ export class WorkflowQueue {
         usageId: this.data.usageId,
         agentSandboxPrepareActions: this.data.agentSandboxPrepareActions,
         usagePush: (usages) => {
-          const taggedUsages =
-            stepMemoContext && memoKey
-              ? usages.map((item) => {
-                  const currentItemIdx = usageItemIdx++;
-                  return item.dedupeKey
-                    ? item
-                    : {
-                        ...item,
-                        dedupeKey: buildUsageItemDedupeKey({
-                          runId: stepMemoContext.runId,
-                          epoch: usageDedupeEpoch,
-                          scopePath: stepMemoContext.scopePath,
-                          nodeId: node.nodeId,
-                          activationIdx,
-                          itemIdx: currentItemIdx
-                        })
-                      };
-                })
-              : usages;
-          taggedUsages.forEach((item) => {
-            nodeUsage.inputTokens += item.inputTokens ?? 0;
-            nodeUsage.outputTokens += item.outputTokens ?? 0;
-          });
-          if (nodeMemoEligible) {
-            nodeCapturedUsages.push(...taggedUsages);
+          const accumulateTokens = (items: ChatNodeUsageType[]) => {
+            items.forEach((item) => {
+              nodeUsage.inputTokens += item.inputTokens ?? 0;
+              nodeUsage.outputTokens += item.outputTokens ?? 0;
+            });
+          };
+          if (stepMemoContext && memoKey) {
+            const taggedUsages = usages.map((item) => {
+              const currentItemIdx = usageItemIdx++;
+              const trimmedKey = item.dedupeKey?.trim();
+              return {
+                ...item,
+                dedupeKey:
+                  trimmedKey ||
+                  buildUsageItemDedupeKey({
+                    runId: stepMemoContext.runId,
+                    epoch: usageDedupeEpoch,
+                    scopePath: stepMemoContext.scopePath,
+                    nodeId: node.nodeId,
+                    activationIdx,
+                    itemIdx: currentItemIdx
+                  })
+              };
+            });
+            accumulateTokens(taggedUsages);
+            if (nodeMemoEligible) {
+              nodeCapturedUsages.push(...taggedUsages);
+            }
+            this.usagePush(taggedUsages);
+            return;
           }
-          this.usagePush(taggedUsages);
+          accumulateTokens(usages);
+          this.usagePush(usages);
         },
         nodeSummary,
         histories: this.data.histories,

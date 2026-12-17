@@ -31,7 +31,9 @@ import {
   ChatAppLogRowReadSchema,
   ChatAuthCheckReadSchema,
   ChatExpiredCleanupItemReadSchema,
-  ChatGenerationEpochGuardSchema,
+  ChatFailRoundGenerationGuardSchema,
+  ChatGenerationStateReadSchema,
+  type ChatGenerationStateDTO,
   ChatHistoryListItemReadSchema,
   ChatHistoryStatusItemReadSchema,
   ChatInitDetailReadSchema,
@@ -525,6 +527,33 @@ export class MongoChatRepository
       .lean();
 
     return doc !== null ? this.parseRow(doc, ChatPublishSourceGuardReadSchema) : null;
+  }
+
+  async findGenerationStateBySourceChatId({
+    sourceType,
+    sourceId,
+    chatId,
+    tx,
+    useReadReplica
+  }: ChatRecordScope & DbReadOptions): Promise<ChatGenerationStateDTO | null> {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const sourceFilter = this.buildSourceFilter({ sourceType, sourceId });
+    if (sourceFilter === null || chatId.length === 0) {
+      return null;
+    }
+
+    const doc = await this.model
+      .findOne(
+        {
+          ...sourceFilter,
+          chatId
+        },
+        { _id: 0, genRunId: 1, genEpoch: 1, genFinalized: 1 },
+        readOpts
+      )
+      .lean();
+
+    return doc !== null ? this.parseRow(doc, ChatGenerationStateReadSchema) : null;
   }
 
   async findVariablesBySourceChatId({
@@ -1230,7 +1259,7 @@ export class MongoChatRepository
       updateTime !== undefined ? PersistedDateSchema.parse(updateTime) : new Date();
     const guard =
       generationGuard !== undefined
-        ? ChatGenerationEpochGuardSchema.parse(generationGuard)
+        ? ChatFailRoundGenerationGuardSchema.parse(generationGuard)
         : undefined;
 
     const metadataSetFields: Record<string, unknown> = {};

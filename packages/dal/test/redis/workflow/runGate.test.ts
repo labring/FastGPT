@@ -186,7 +186,7 @@ describe('WorkflowRunGateStore', () => {
     expect(inFlightClaim.decision).toBe('redline_interrupted');
     expect(inFlightClaim.reason).toBe('in_flight_write');
 
-    // sealTerminal 封口后彻底拒绝后续接管与写入
+    // sealTerminal(zombie_timeout) 封口后彻底拒绝后续接管；claimTerminalIfEpochMatches(terminal) 后崩溃重投则走 terminal_sealed 红线收敛
     await store.initGate({ runId: 'run-gate-sealed', epoch: 1 });
     await expect(
       store.sealTerminal({ runId: 'run-gate-sealed', reason: 'zombie_timeout' })
@@ -197,6 +197,19 @@ describe('WorkflowRunGateStore', () => {
       targetEpoch: 2
     });
     expect(sealedClaim.decision).toBe('stale_epoch');
+
+    await store.initGate({ runId: 'run-gate-commit-crash', epoch: 1 });
+    await expect(
+      store.claimTerminalIfEpochMatches({ runId: 'run-gate-commit-crash', expectedEpoch: 1 })
+    ).resolves.toBe(true);
+    const commitCrashClaim = await store.claimTakeoverEpoch({
+      runId: 'run-gate-commit-crash',
+      expectedFromEpoch: 1,
+      targetEpoch: 2
+    });
+    expect(commitCrashClaim.decision).toBe('redline_interrupted');
+    expect(commitCrashClaim.reason).toBe('terminal_sealed');
+    expect(commitCrashClaim.epoch).toBe(2);
 
     // 超出 24h 备忘窗口后，交接与接管均须 fail-closed 拒绝（memo_expired）
     const expiredAt = 1_700_000_000_000;

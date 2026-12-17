@@ -1551,8 +1551,33 @@ describe('ChatRepository live contract (Phase 1A MongoDB)', () => {
             updateTime: now
           })
         ).resolves.toBe(true);
-        const afterUnguardedFail = await model.collection.findOne({ chatId });
-        expect(afterUnguardedFail?.genFinalized).toBe(true);
+        await expect(
+          repo.findGenerationStateBySourceChatId({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId,
+            chatId
+          })
+        ).resolves.toEqual({ genRunId: 'run-old-api-next', genEpoch: 1, genFinalized: true });
+        await expect(
+          repo.findGenerationStateBySourceChatId({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: 'invalid-id',
+            chatId
+          })
+        ).resolves.toBeNull();
+        await model.collection.updateOne(
+          { chatId },
+          { $set: { genRunId: 'run-unclaimed-qtimeout', genEpoch: 0, genFinalized: false } }
+        );
+        await expect(
+          repo.markRoundFailed({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId,
+            chatId,
+            updateTime: now,
+            generationGuard: { genRunId: 'run-unclaimed-qtimeout', genEpoch: 0 }
+          })
+        ).resolves.toBe(true);
       });
     });
   }
@@ -1609,6 +1634,14 @@ describe('ChatRepository Phase 1A hybrid OceanBase fallback verification', () =>
         );
         await assertRejectsOceanBaseTx((obTx) =>
           repo.findInitDetailBySourceChatId({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId,
+            chatId: 'hybrid-chat',
+            tx: obTx
+          })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.findGenerationStateBySourceChatId({
             sourceType: ChatSourceTypeEnum.app,
             sourceId,
             chatId: 'hybrid-chat',

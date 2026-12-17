@@ -485,6 +485,21 @@ export const ChatGenerationEpochGuardSchema = z.object({
 });
 export type ChatGenerationEpochGuard = z.infer<typeof ChatGenerationEpochGuardSchema>;
 
+/** 允许 `genEpoch: 0`（`preChatRound` 预锚定但尚未被任何 Worker 认领的占位）用于排队超时失败清理 CAS。 */
+export const ChatFailRoundGenerationGuardSchema = z.object({
+  genRunId: z.string().min(1),
+  genEpoch: z.number().int().nonnegative()
+});
+
+export const ChatGenerationStateReadSchema = z
+  .object({
+    genRunId: optionalNullToUndefined(z.string()),
+    genEpoch: optionalNullToUndefined(z.number()),
+    genFinalized: optionalNullToUndefined(z.boolean())
+  })
+  .transform(omitUndefinedFields);
+export type ChatGenerationStateDTO = z.infer<typeof ChatGenerationStateReadSchema>;
+
 export const ClaimChatGenerationEpochWriteSchema = z.object({
   sourceType: ChatSourceTypeSchema,
   sourceId: EntityIdStringSchema,
@@ -570,6 +585,11 @@ export type ChatRepository = {
   findPublishSourceGuardBySourceChatId: (
     params: ChatRecordScope & DbReadOptions
   ) => Promise<ChatPublishSourceGuardDTO | null>;
+
+  /** 按 `(sourceType, sourceId, chatId)` 窄投影读取当前生成代次状态；非法 sourceId、空 chatId 或记录不存在时返回 `null`。 */
+  findGenerationStateBySourceChatId: (
+    params: ChatRecordScope & DbReadOptions
+  ) => Promise<ChatGenerationStateDTO | null>;
 
   findVariablesBySourceChatId: (
     params: ChatSourceScope & { chatId?: string } & DbReadOptions

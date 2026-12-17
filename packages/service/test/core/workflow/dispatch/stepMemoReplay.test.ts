@@ -1055,7 +1055,7 @@ describe('WorkflowQueue Phase 2 step memo replay, drift safety, and deterministi
       (await workflowRunGateStore.getGate(httpErrRunId))?.inFlightWriteCount
     ]).toEqual([0, 1, 0]);
 
-    // 3. 损坏的备忘载荷（usages 缺必填字段）被 StepMemoPayloadSchema 拦截为 drift_abort；损坏文档行 preload 直接抛错
+    // 3. 损坏的备忘载荷（缺必填字段 / 缺 dedupeKey / 空串 dedupeKey）均被 StepMemoPayloadSchema 拦截，绝不回放无键用量；损坏文档行 preload 直接抛错
     const corruptRunId = `run-corrupt-payload-${createEntityId()}`;
     const corruptRowRunId = `run-corrupt-row-${createEntityId()}`;
     runIdsToClean.push(corruptRunId, corruptRowRunId);
@@ -1064,30 +1064,41 @@ describe('WorkflowQueue Phase 2 step memo replay, drift safety, and deterministi
       nodeId: 'n-http-corrupt',
       activationIdx: 0
     });
-    await injectRepo(ChatStepMemoRepoToken).upsertByRunAndKey({
-      data: {
-        teamId,
-        sourceType: ChatSourceTypeEnum.app,
-        sourceId,
-        chatId,
-        runId: corruptRunId,
-        epoch: 1,
-        memoKey,
-        inputDigest: 'fixed-digest',
-        outputPayload: { usages: [{}] }
-      }
-    });
-    const corruptCtx = makeCtx(corruptRunId, 2, false);
-    await corruptCtx.preload();
-    expect(
-      (
-        await corruptCtx.lookupMemo({
+    const memoRepo = injectRepo(ChatStepMemoRepoToken);
+    for (const badUsages of [
+      [{}],
+      [{ totalPoints: 5, moduleName: 'tool' }],
+      [{ totalPoints: 5, moduleName: 'tool', dedupeKey: '' }]
+    ]) {
+      await memoRepo.upsertByRunAndKey({
+        data: {
+          teamId,
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId,
+          chatId,
+          runId: corruptRunId,
+          epoch: 1,
+          memoKey,
+          inputDigest: 'fixed-digest',
+          outputPayload: { usages: badUsages }
+        }
+      });
+      const corruptCtx = makeCtx(corruptRunId, 2, false);
+      await corruptCtx.preload();
+      const [httpLookup, b1Lookup] = await Promise.all([
+        corruptCtx.lookupMemo({
           memoKey,
           inputDigest: 'fixed-digest',
           flowNodeType: FlowNodeTypeEnum.httpRequest468
+        }),
+        corruptCtx.lookupMemo({
+          memoKey,
+          inputDigest: 'fixed-digest',
+          flowNodeType: FlowNodeTypeEnum.classifyQuestion
         })
-      ).status
-    ).toBe('drift_abort');
+      ]);
+      expect([httpLookup.status, b1Lookup.status]).toEqual(['drift_abort', 'miss']);
+    }
 
     await connectionMongo.connection.collection('chat_step_memos').insertOne({
       _id: new Types.ObjectId(),

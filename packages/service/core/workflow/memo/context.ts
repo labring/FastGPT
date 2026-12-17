@@ -29,7 +29,8 @@ const StepMemoUsageItemSchema = z.object({
   cacheCreationTokens: z.number().optional(),
   modelId: z.string().optional(),
   pages: z.number().optional(),
-  dedupeKey: z.string().optional()
+  // 备忘内记录的用量必须携带非空确定性 dedupeKey，禁止损坏载荷以无键明细回放绕过唯一索引去重。
+  dedupeKey: z.string().trim().min(1)
 });
 
 /** 节点备忘输出载荷结构（存入 `chat_step_memos.outputPayload` 或超 64KB 溢出至 S3）。 */

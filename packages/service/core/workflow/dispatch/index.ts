@@ -354,13 +354,7 @@ export async function dispatchWorkFlow({
     );
 
     if (!usageId && newUsageId && onUsageIdCreated) {
-      await Promise.resolve(onUsageIdCreated(newUsageId)).catch((error) => {
-        logger.warn('Failed to record created usageId in workflow run gate', {
-          runId,
-          usageId: newUsageId,
-          error
-        });
-      });
+      await onUsageIdCreated(newUsageId);
     }
 
     const variableState = await profileStage({ event: 'wf.variable.state' }, () =>

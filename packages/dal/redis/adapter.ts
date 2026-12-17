@@ -972,15 +972,14 @@ export class RedisCacheAdapter {
     this.expireKey({ key, ttlSeconds, operation: 'key.expire' });
 
   /** 刷新 Stream key 的秒级 TTL，0/1 以外的返回值视为协议错误。 */
-  expireStream = async ({
+  expireStream = ({
     key,
     ttlSeconds
   }: {
     key: RedisLogicalKey;
     ttlSeconds: number;
-  }): Promise<void> => {
-    await this.expireKey({ key, ttlSeconds, operation: 'stream.expire' });
-  };
+  }): Promise<void> =>
+    this.expireKey({ key, ttlSeconds, operation: 'stream.expire' }).then(() => undefined);
 
   /** 分页读取 Stream history，并将 Redis 的交替 field 数组解析为 typed entry。 */
   rangeStream = ({
