@@ -372,20 +372,26 @@ export const createOrGetCollectionTags = async ({
  */
 export const collectionTagsToTagLabel = async ({
   datasetId,
-  tags
+  tags,
+  tx,
+  useReadReplica
 }: {
   datasetId: string;
   tags?: (string | CollectionTagValueType)[];
+  tx?: DbSession;
+  useReadReplica?: boolean;
 }): Promise<CollectionTagLabelType[] | undefined> => {
   if (!tags) return undefined;
   if (tags.length === 0) return [];
 
   const tagIds = tags.map((tag) => (typeof tag === 'string' ? tag : tag.tagId));
   const datasetCollectionTagV2Repo = injectRepo(DatasetCollectionTagV2RepoToken);
+  // 事务内写前解析强制禁用从库读，避免主从复制延迟窗口漏读刚创建的标签。
   const collectionTags = await datasetCollectionTagV2Repo.findNamesByDatasetAndIds({
     datasetId,
     ids: tagIds,
-    useReadReplica: true
+    ...(tx ? { tx } : {}),
+    useReadReplica: tx ? false : (useReadReplica ?? true)
   });
   const tagsMap = new Map<string, string>();
   collectionTags.forEach((tag) => {
@@ -482,7 +488,8 @@ export const syncCollection = async (collection: CollectionWithDatasetEntityType
             updateTime: new Date(),
             tags: await collectionTagsToTagLabel({
               datasetId: collection.datasetId,
-              tags: collection.tags
+              tags: collection.tags,
+              tx
             })
           }
         });

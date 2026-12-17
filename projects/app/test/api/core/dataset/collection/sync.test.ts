@@ -17,10 +17,12 @@ import * as datasetPermissionSync from '@fastgpt/service/core/dataset/datasetPer
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { DatasetCollectionTagV2RepoToken } from '@fastgpt/dal/db/repos/datasetCollectionTagV2/repo';
 import type { CreateDatasetWriteInput } from '@fastgpt/dal/db/repos/dataset/repo.type';
 import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import { Types } from '@fastgpt/service/common/mongo';
 import * as trainingRuntime from '@fastgpt/service/core/dataset/training/runtime';
+import { withDatasetCollectionTagV2RepoOverride } from '@test/utils/datasetCollectionTagV2Fixture';
 import { insertResourcePermissionDocs } from '@test/utils/resourcePermissionFixture';
 import { countTeamAuditDocs, findTeamAuditDocs } from '@test/utils/teamAuditFixture';
 import { getFakeUsers, getRootUser } from '@test/datas/users';
@@ -29,6 +31,13 @@ import { Call } from '@test/utils/request';
 
 vi.unmock('@fastgpt/service/support/user/audit/util');
 vi.unmock('@fastgpt/service/common/mongo/sessionRun');
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDatasetCollectionTagV2ContainerMock }, actual] = await Promise.all([
+    import('@test/utils/datasetCollectionTagV2Fixture'),
+    importOriginal<typeof import('@fastgpt/dal/db/container')>()
+  ]);
+  return createDatasetCollectionTagV2ContainerMock(actual);
+});
 
 const rawText = 'Original collection content';
 const collectionName = 'Original collection';
@@ -150,9 +159,20 @@ describe('sync collection audit', () => {
     { content: 'Updated body', hasChunks: true },
     { content: ' \n ', hasChunks: false }
   ])(
-    'preserves the audit snapshot and enqueues only when changed content yields chunks ($hasChunks)',
+    'preserves the audit snapshot, forwards rebuild tx for tags, and enqueues only when changed content yields chunks ($hasChunks)',
     async ({ content, hasChunks }) => {
       const context = await fixture();
+      const createdTag = await injectRepo(DatasetCollectionTagV2RepoToken).create({
+        teamId: String(context.owner.teamId),
+        datasetId: String(context.dataset._id),
+        tag: 'sync-tag'
+      });
+      await injectRepo(DatasetCollectionRepoToken).setTagsById({
+        id: String(context.collection._id),
+        teamId: String(context.owner.teamId),
+        tags: [String(createdTag._id)]
+      });
+
       vi.mocked(webFetch.urlsFetch).mockResolvedValue([
         { url: rawLink, title: 'Updated collection', content, selector: 'main' }
       ]);
@@ -160,13 +180,36 @@ describe('sync collection audit', () => {
         .spyOn(trainingRuntime, 'enqueueDatasetTrainingBatch')
         .mockResolvedValue(undefined);
 
-      const response = await Call(handler, {
-        auth: context.owner,
-        body: { collectionId: String(context.collection._id) }
+      const tagReadCalls: Array<{
+        datasetId: string;
+        ids: readonly string[];
+        tx?: unknown;
+        useReadReplica?: boolean;
+      }> = [];
+      const response = await withDatasetCollectionTagV2RepoOverride({
+        method: 'findNamesByDatasetAndIds',
+        override: (params, original) => {
+          tagReadCalls.push(params);
+          return original(params);
+        },
+        run: () =>
+          Call(handler, {
+            auth: context.owner,
+            body: { collectionId: String(context.collection._id) }
+          })
       });
 
       expect(response.code).toBe(200);
       expect(response.data).toBe(DatasetCollectionSyncResultEnum.success);
+      expect(tagReadCalls.length).toBeGreaterThanOrEqual(1);
+      for (const call of tagReadCalls) {
+        expect(call).toEqual({
+          datasetId: String(context.dataset._id),
+          ids: [String(createdTag._id)],
+          tx: expect.objectContaining({ dialect: 'mongo' }),
+          useReadReplica: false
+        });
+      }
       expect(
         await injectRepo(DatasetCollectionRepoToken).findById({ id: context.collection._id })
       ).toBeNull();
@@ -178,7 +221,8 @@ describe('sync collection audit', () => {
       const replacement = replacements[0];
       expect(replacement).toMatchObject({
         name: 'Updated collection',
-        hashRawText: hashStr(content)
+        hashRawText: hashStr(content),
+        tags: [expect.objectContaining({ value: ['sync-tag'] })]
       });
       expect(Boolean(replacement.training)).toBe(hasChunks);
       expect(enqueue.mock.calls).toEqual(
