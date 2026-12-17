@@ -1482,32 +1482,6 @@ export class MongoResourcePermissionRepository
     });
   }
 
-  async deleteByResourceName({
-    teamId,
-    resourceType,
-    resourceName,
-    tx
-  }: {
-    teamId: string;
-    resourceType: PerResourceTypeEnum;
-    resourceName: string;
-  } & DbWriteOptions): Promise<number> {
-    const txOpts = this.txOpts(tx);
-    const teamOid = this.tryOid(teamId);
-    if (teamOid === null || resourceName.length === 0) {
-      return 0;
-    }
-
-    return this.deleteManyCount(
-      {
-        teamId: teamOid,
-        resourceType,
-        resourceName
-      },
-      txOpts
-    );
-  }
-
   async deleteByTeam({ teamId, tx }: { teamId: string } & DbWriteOptions): Promise<number> {
     const txOpts = this.txOpts(tx);
     const teamOid = this.tryOid(teamId);

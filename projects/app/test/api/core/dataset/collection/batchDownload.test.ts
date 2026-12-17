@@ -168,22 +168,6 @@ describe('GET /core/dataset/collection/batchDownload', () => {
     expect(Buffer.byteLength(filename, 'utf8')).toBeLessThanOrEqual(255);
   });
 
-  it('uses a dated fallback filename for a legacy ticket without a dataset name', async () => {
-    mocks.consumeDatasetArchiveTicket.mockResolvedValueOnce({
-      tmbId: 'member-1',
-      teamId: 'team-1',
-      datasetId: 'dataset-1',
-      manifest
-    });
-    const res = new FakeResponse();
-
-    await handler(createRequest() as any, res as any);
-
-    expect(parseContentDispositionFilename(res.headers.get('Content-Disposition'))).toBe(
-      'collections_20260929_1405.zip'
-    );
-  });
-
   it('acquires the lease before consuming the ticket', async () => {
     const events: string[] = [];
     mocks.withDatasetArchiveResources.mockImplementation(async ({ fn }) => {
@@ -192,7 +176,13 @@ describe('GET /core/dataset/collection/batchDownload', () => {
     });
     mocks.consumeDatasetArchiveTicket.mockImplementation(async () => {
       events.push('ticket');
-      return { tmbId: 'member-1', teamId: 'team-1', datasetId: 'dataset-1', manifest };
+      return {
+        tmbId: 'member-1',
+        teamId: 'team-1',
+        datasetId: 'dataset-1',
+        datasetName: 'Knowledge Base',
+        manifest
+      };
     });
 
     await handler(createRequest() as any, new FakeResponse() as any);
@@ -228,6 +218,7 @@ describe('GET /core/dataset/collection/batchDownload', () => {
       tmbId: 'member-1',
       teamId: 'team-2',
       datasetId: 'dataset-1',
+      datasetName: 'Knowledge Base',
       manifest
     });
 

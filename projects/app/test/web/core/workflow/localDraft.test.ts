@@ -75,6 +75,33 @@ describe('workflow local draft', () => {
     expect(window.localStorage.getItem(WORKFLOW_LOCAL_DRAFT_STORAGE_KEY)).toBeNull();
   });
 
+  it('recovers a valid legacy un-suffixed draft and cleans it on scoped save or snapshot removal', () => {
+    const legacyDraft: WorkflowLocalDraft = {
+      version: 1,
+      ...scope,
+      savedAt: Date.now(),
+      restoreAfterLogin: true,
+      data: draftData
+    };
+    window.localStorage.setItem(WORKFLOW_LOCAL_DRAFT_STORAGE_KEY, JSON.stringify(legacyDraft));
+
+    expect(checkWorkflowLocalDraft(scope.tmbId)).toEqual({
+      status: 'matched',
+      draft: legacyDraft,
+      route: '/app/detail?appId=app-1'
+    });
+    expect(readWorkflowLocalDraft(scope)).toEqual(legacyDraft);
+
+    const updated = saveWorkflowLocalDraft({ ...scope, data: { ...draftData, nodes: [] } });
+    expect(window.localStorage.getItem(WORKFLOW_LOCAL_DRAFT_STORAGE_KEY)).toBeNull();
+    expect(readWorkflowLocalDraft(scope)).toEqual(updated);
+
+    window.localStorage.clear();
+    window.localStorage.setItem(WORKFLOW_LOCAL_DRAFT_STORAGE_KEY, JSON.stringify(legacyDraft));
+    removeWorkflowLocalDraft(legacyDraft);
+    expect(window.localStorage.getItem(WORKFLOW_LOCAL_DRAFT_STORAGE_KEY)).toBeNull();
+  });
+
   it('replaces the previous same-app draft when an edit removes every node', () => {
     saveWorkflowLocalDraft({ ...scope, data: draftData });
     const empty = saveWorkflowLocalDraft({ ...scope, data: { ...draftData, nodes: [] } });
