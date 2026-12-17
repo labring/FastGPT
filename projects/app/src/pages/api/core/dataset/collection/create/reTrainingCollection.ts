@@ -17,11 +17,14 @@ import { collectionTagsToTagLabel } from '@fastgpt/service/core/dataset/collecti
 import { getCollectionCollaborators } from '@fastgpt/service/support/permission/collection/collaborator';
 import { carryOverCollectionPermission } from '@fastgpt/service/support/permission/collection/controller';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
+import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import {
   ReTrainingCollectionBodySchema,
   ReTrainingCollectionResponseSchema,
   type ReTrainingCollectionResponseType
 } from '@fastgpt/global/openapi/core/dataset/collection/createApi';
+
+const logger = getLogger(LogCategories.MODULE.DATASET);
 
 async function handler(req: ApiRequestProps): Promise<ReTrainingCollectionResponseType> {
   const { collectionId: inputCollectionId, ...data } = parseApiInput({
@@ -117,6 +120,12 @@ async function handler(req: ApiRequestProps): Promise<ReTrainingCollectionRespon
       datasetName: collection.dataset?.name || '',
       datasetType: getI18nDatasetType(collection.dataset?.type || '')
     }
+  }).catch((error) => {
+    logger.warn('Failed to write retrain collection audit log', {
+      teamId,
+      collectionId: result.collectionId,
+      error
+    });
   });
 
   await enqueueDatasetTrainingBatch({ teamId, collectionIds: [result.collectionId] });
