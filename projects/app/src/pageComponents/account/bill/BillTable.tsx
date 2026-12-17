@@ -7,7 +7,11 @@ import { formatStorePrice2Read } from '@fastgpt/global/support/wallet/usage/tool
 import { useToast } from '@fastgpt/web/hooks/useToast';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
-import { getBillStatusLabel, getBillTypeLabel } from '@fastgpt/global/support/wallet/bill/tools';
+import {
+  canUpdateBillPayment,
+  getBillStatusLabel,
+  getBillTypeLabel
+} from '@fastgpt/global/support/wallet/bill/tools';
 import MyBox from '@fastgpt/web/components/common/MyBox';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { usePagination } from '@fastgpt/web/hooks/usePagination';
@@ -134,6 +138,7 @@ const BillTable = ({ billType }: { billType?: GetBillListQueryType['type'] }) =>
                       {item.status === 'NOTPAY' && (
                         <>
                           <Button
+                            isDisabled={!canUpdateBillPayment(item)}
                             isLoading={isRefreshing}
                             mr={2}
                             onClick={() => handleRefreshPayOrder(item)}

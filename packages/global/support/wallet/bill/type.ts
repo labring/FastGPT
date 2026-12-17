@@ -36,8 +36,8 @@ export const BillSchema = z.object({
   tmbId: ObjectIdSchema.meta({ description: '团队成员 ID' }),
   createTime: z.coerce.date().meta({ description: '创建时间' }),
   orderId: z.string().meta({ description: '订单 ID' }),
-  status: BillStatusWriteSchema.meta({ description: '订单状态' }),
-  type: BillTypeWriteSchema.meta({ description: '订单类型' }),
+  status: BillStatusReadSchema.meta({ description: '订单状态' }),
+  type: BillTypeReadSchema.meta({ description: '订单类型' }),
   price: z.number().meta({ description: '价格' }),
   couponId: ObjectIdSchema.optional().meta({
     description: '优惠券 ID'

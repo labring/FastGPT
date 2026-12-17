@@ -3,6 +3,7 @@ import type {
   CreateBillResponseType
 } from '@fastgpt/global/openapi/support/wallet/bill/api';
 import { BillPayWayEnum, BillStatusEnum } from '@fastgpt/global/support/wallet/bill/constants';
+import { canUpdateBillPayment } from '@fastgpt/global/support/wallet/bill/tools';
 import { BillPayWayWriteSchema } from '@fastgpt/global/support/wallet/bill/type';
 import { formatStorePrice2Read } from '@fastgpt/global/support/wallet/usage/tools';
 import { checkBalancePayResult, putUpdatePayment } from './api';
@@ -78,6 +79,14 @@ export const refreshBillPayOrder = async ({
   onOpenQrPay: (qrPayData: QRPayBillData) => void;
   onRefreshList: () => void;
 }) => {
+  if (!canUpdateBillPayment(bill)) {
+    toast({
+      title: t('common:not_support'),
+      status: 'warning'
+    });
+    return;
+  }
+
   const { status, description } = await checkBalancePayResult(bill._id);
 
   if (status === BillStatusEnum.SUCCESS) {

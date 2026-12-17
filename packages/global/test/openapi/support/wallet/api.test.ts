@@ -488,7 +488,7 @@ describe('wallet OpenAPI contracts', () => {
       price: 9900
     };
 
-    // 1. BillSchema 保持 status/type 严格（对齐 Pro 损坏记录校验），metadata 枚举按可选回退降级为 undefined
+    // 1. BillSchema 与管理端 GetPaysResponseSchema 在读路径将未知 status/type 降级为 'unknown'（对齐 Pro 账单读契约），metadata 枚举按可选回退降级为 undefined
     expect(
       BillSchema.parse({
         ...baseBill,
@@ -507,11 +507,11 @@ describe('wallet OpenAPI contracts', () => {
       BillSchema.parse({ ...baseBill, metadata: { month: 1 } }).metadata.payWay
     ).toBeUndefined();
     expect(
-      BillSchema.safeParse({ ...baseBill, status: 'INVALID_STATUS', metadata: {} }).success
-    ).toBe(false);
-    expect(BillSchema.safeParse({ ...baseBill, type: 'INVALID_TYPE', metadata: {} }).success).toBe(
-      false
-    );
+      BillSchema.parse({ ...baseBill, status: 'INVALID_STATUS', type: 'INVALID_TYPE', metadata: {} })
+    ).toMatchObject({
+      status: UNKNOWN_ENUM_VALUE,
+      type: UNKNOWN_ENUM_VALUE
+    });
 
     // 2. 客户端读契约兼容缺失 payWay（修复历史退场渠道 500 回归），并将跨版本未知字符串降级为 'unknown'
     const omittedPayWayItem = BillItemSchema.parse({
@@ -582,6 +582,8 @@ describe('wallet OpenAPI contracts', () => {
       list: [
         {
           ...baseBill,
+          status: 'FUTURE_STATUS',
+          type: 'futureBillType',
           username: 'owner',
           metadata: {
             payWay: 'retired_channel',
@@ -591,6 +593,10 @@ describe('wallet OpenAPI contracts', () => {
           }
         }
       ]
+    });
+    expect(adminPays.list[0]).toMatchObject({
+      status: UNKNOWN_ENUM_VALUE,
+      type: UNKNOWN_ENUM_VALUE
     });
     expect(adminPays.list[0]?.metadata).toMatchObject({
       payWay: undefined,
