@@ -71,13 +71,17 @@ const McpKeyMongoSchema = new Schema(
   }
 );
 
-/** McpKey MongoDB 纯声明式集合定义（零导入副作用，原样冻结存量 `{ key: 1 }` 唯一索引）。 */
+/** McpKey MongoDB 纯声明式集合定义（零导入副作用，原样冻结存量 `{ key: 1 }` 唯一索引并补齐团队/成员查询索引）。 */
 export const mcpKeyMongoCollection = defineMongoCollection<McpKeyMongoDoc>({
   name: McpKeyCollectionName,
   datasource: 'main',
   schema: McpKeyMongoSchema,
   indexes: [
     // 原样保留存量唯一索引与索引名 `key_1`，零漂移兼容既有 Mongo 集群
-    { key: { key: 1 }, options: { unique: true } }
+    { key: { key: 1 }, options: { unique: true } },
+    // 成员列表页（{ teamId, tmbId } 按 _id 倒序）与成员计数/清理，避免全表扫描与内存排序
+    { key: { teamId: 1, tmbId: 1, _id: -1 }, options: { name: 'fg_mcp_keys_team_tmb_id' } },
+    // 团队列表页（{ teamId } 按 _id 倒序）、删应用/删团队级联，避免全表扫描与内存排序
+    { key: { teamId: 1, _id: -1 }, options: { name: 'fg_mcp_keys_team_id' } }
   ]
 });
