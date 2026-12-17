@@ -1511,6 +1511,48 @@ describe('ChatRepository live contract (Phase 1A MongoDB)', () => {
           terminationStatus: 'interrupted',
           terminationReason: 'stall'
         });
+
+        // 6. 滚动混跑兼容：即使前一轮由旧版 Worker（未置 genFinalized=true）结束，
+        //    持活跃 Redis 租约的 Old API -> New Worker（allowUnarmedEpoch1=true）仍可合法接管新轮次，
+        //    同时对同 runId 复活仍保持严格拒绝；无 guard 收口亦无条件置 genFinalized=true
+        await model.collection.updateOne(
+          { chatId },
+          { $set: { genRunId: 'run-old-worker', genEpoch: 0, genFinalized: false } }
+        );
+        await expect(
+          repo.claimGenerationEpoch({
+            data: {
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId,
+              chatId,
+              genRunId: 'run-old-api-next',
+              genEpoch: 1,
+              allowUnarmedEpoch1: true
+            }
+          })
+        ).resolves.toBe(true);
+        await expect(
+          repo.claimGenerationEpoch({
+            data: {
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId,
+              chatId,
+              genRunId: 'run-old-api-next',
+              genEpoch: 1,
+              allowUnarmedEpoch1: true
+            }
+          })
+        ).resolves.toBe(false);
+        await expect(
+          repo.markRoundFailed({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId,
+            chatId,
+            updateTime: now
+          })
+        ).resolves.toBe(true);
+        const afterUnguardedFail = await model.collection.findOne({ chatId });
+        expect(afterUnguardedFail?.genFinalized).toBe(true);
       });
     });
   }

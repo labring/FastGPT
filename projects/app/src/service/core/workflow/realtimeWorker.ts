@@ -362,6 +362,7 @@ export const executeAppChatRealtimeRun = async ({
 
       const shutdownFields = buildShutdownInterruptedFields({
         stopped: dispatchRes.stopped,
+        stoppedByUser: dispatchRes.stoppedByUser,
         metadata: input.metadata,
         workflowRuntimeSummary: dispatchRes.workflowRuntimeSummary
       });
@@ -637,6 +638,7 @@ export const executeAppTestRealtimeRun = async ({
 
       const shutdownFields = buildShutdownInterruptedFields({
         stopped: dispatchRes.stopped,
+        stoppedByUser: dispatchRes.stoppedByUser,
         workflowRuntimeSummary: dispatchRes.workflowRuntimeSummary
       });
       const saveParams: SaveChatProps = {

@@ -399,12 +399,14 @@ export const rollbackUnstartedQueryInteractiveRound = async ({
   chatId,
   responseChatItemId,
   activeCheckpoint,
-  answeringInterrupt
+  answeringInterrupt,
+  fenceRunId
 }: ChatSourceParams & {
   chatId: string;
   responseChatItemId: string;
   activeCheckpoint: ChatCheckpointDomainDTO;
   answeringInterrupt: PendingInterruptEntry;
+  fenceRunId?: string;
 }): Promise<boolean> => {
   if (isSkipSaveChatId(chatId)) return false;
 
@@ -513,6 +515,13 @@ export const rollbackUnstartedQueryInteractiveRound = async ({
         usageId: activeCheckpoint.usageId,
         scopes: activeCheckpoint.scopes,
         pendingInterrupts: activeCheckpoint.pendingInterrupts,
+        tx
+      });
+
+      await injectRepo(ChatRepoToken).markRoundFailed({
+        ...chatSource,
+        chatId,
+        ...(fenceRunId ? { fenceRunId } : {}),
         tx
       });
 

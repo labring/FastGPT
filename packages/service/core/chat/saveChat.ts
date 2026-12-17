@@ -433,7 +433,7 @@ type FailChatRoundParams = ChatSourceParams & {
 /**
  * 原子认领会话多代次运行所有权（将 `chats.genEpoch` 单调推进至 `genEpoch`）：
  * - 常规阶段二路径要求 `chats.genRunId === genRunId && genFinalized !== true && genEpoch < target`；
- * - 仅在滚动升级兼容旧 API Pod（`allowUnarmedEpoch1: true`）且 `genEpoch === 1` 时允许认领无 `genRunId` 或上一轮已终态的会话。
+ * - 仅在滚动升级兼容旧 API Pod（`allowUnarmedEpoch1: true`，且调用方已通过 Redis 租约 CAS 证实持锁）且 `genEpoch === 1` 时允许覆盖历史无 `genRunId` 或旧 Worker 未写 `genFinalized` 的其他 `runId`。
  */
 export const claimChatGenerationEpoch = async ({
   sourceType,

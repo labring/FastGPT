@@ -31,9 +31,14 @@ import {
 } from '@fastgpt/service/core/workflow/memo/policy';
 import { resolveSubAgentSessionForRun } from '@fastgpt/service/core/workflow/dispatch/ai/agent/sub/app/session';
 import * as teamLimit from '@fastgpt/service/support/permission/teamLimit';
+import { buildUsageItemDedupeKey } from '@fastgpt/service/support/wallet/usage/controller';
+import { pushSubWorkflowUsage } from '@fastgpt/service/core/workflow/dispatch/utils';
+import { createWorkflowRuntimeSummary } from '@fastgpt/service/core/workflow/dispatch/utils/summary';
 import {
   createTestVariableContext,
-  createTestWorkflowDispatch
+  createTestWorkflowDispatch,
+  createTestWorkflowFileContext,
+  runWithTestWorkflowContext
 } from '@fastgpt/service/test/core/workflow/dispatch/context/fixtures';
 import { createEdge, createNode } from '../utils';
 
@@ -755,5 +760,129 @@ describe('WorkflowQueue Phase 2 step memo replay, drift safety, and deterministi
     } finally {
       enterSpy.mockRestore();
     }
+  });
+
+  it('preserves leaf dedupeKeys across parallelRun retries and mid-container shutdown handoff without under-charging or double-charging', async () => {
+    const teamId = createEntityId();
+    const sourceId = createEntityId();
+    const chatId = `chat-container-usage-${createEntityId()}`;
+    const responseChatItemId = `resp-${createEntityId()}`;
+    const runId = `run-container-usage-${createEntityId()}`;
+    const usageId = createEntityId();
+    const usageItemRepo = injectRepo(UsageItemRepoToken);
+
+    const pushAndInsert = async ({
+      epoch,
+      iteration,
+      attempt,
+      flowUsages
+    }: {
+      epoch: number;
+      iteration: number;
+      attempt?: number;
+      flowUsages: Array<{ moduleName: string; totalPoints: number; dedupeKey?: string }>;
+    }) => {
+      const ctx = new WorkflowStepMemoContext({
+        runId,
+        epoch,
+        teamId,
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId,
+        chatId,
+        responseChatItemId,
+        canPersistMemos: false,
+        trackRedisGate: false
+      }).forkScope('parallelNode');
+      const fileContext = await createTestWorkflowFileContext();
+      const pushed: Array<{ moduleName: string; totalPoints?: number; dedupeKey?: string }> = [];
+      runWithTestWorkflowContext(
+        {
+          fileContext,
+          checkIsStopping: () => false,
+          mcpClientMemory: {},
+          stepMemoContext: ctx
+        },
+        () => {
+          pushSubWorkflowUsage({
+            usagePush: (items) => pushed.push(...items),
+            response: {
+              flowUsages,
+              assistantResponses: [],
+              newVariables: {},
+              durationSeconds: 0.1,
+              flatNodeResponses: [],
+              debugResponse: {
+                memoryEdges: [],
+                memoryNodes: [],
+                entryNodeIds: [],
+                nodeResponses: {}
+              },
+              [DispatchNodeResponseKeyEnum.toolResponse]: undefined,
+              [DispatchNodeResponseKeyEnum.runTimes]: 1,
+              workflowRuntimeSummary: createWorkflowRuntimeSummary()
+            },
+            name: 'Parallel',
+            iteration,
+            attempt
+          });
+        }
+      );
+      if (pushed.length === 0) return [];
+      return usageItemRepo.createMany({
+        items: pushed.map((u) => ({
+          teamId,
+          usageId,
+          name: u.moduleName,
+          amount: u.totalPoints ?? 0,
+          dedupeKey: u.dedupeKey
+        }))
+      });
+    };
+
+    // 1. 单代 parallelRun 重试：attempt=0 报错前消耗 0 积分（空流不占键）与 attempt=1 重试消耗 100 积分绝不碰撞
+    const att0Empty = await pushAndInsert({ epoch: 1, iteration: 0, attempt: 0, flowUsages: [] });
+    expect(att0Empty).toHaveLength(0);
+    const att1Charged = await pushAndInsert({
+      epoch: 1,
+      iteration: 0,
+      attempt: 1,
+      flowUsages: [{ moduleName: 'Retry LLM', totalPoints: 100 }]
+    });
+    expect(att1Charged).toHaveLength(1);
+    expect(att1Charged[0]?.amount).toBe(100);
+
+    // 2. 容器半途优雅停机交接：epoch=1 完成 leaf1(10 pts) 后停机，epoch=2 备忘回放 leaf1(原 key 去重) + 新跑 leaf2(30 pts) 精确入账 30 pts
+    const leaf1Key = buildUsageItemDedupeKey({
+      runId,
+      epoch: 1,
+      scopePath: 'root/parallelNode/task:1',
+      nodeId: 'n-leaf-1',
+      activationIdx: 0,
+      itemIdx: 0
+    });
+    const leaf2Key = buildUsageItemDedupeKey({
+      runId,
+      epoch: 2,
+      scopePath: 'root/parallelNode/task:1',
+      nodeId: 'n-leaf-2',
+      activationIdx: 0,
+      itemIdx: 0
+    });
+    const e1Inserted = await pushAndInsert({
+      epoch: 1,
+      iteration: 1,
+      flowUsages: [{ moduleName: 'Leaf 1', totalPoints: 10, dedupeKey: leaf1Key }]
+    });
+    expect(e1Inserted.map((i) => i.amount)).toEqual([10]);
+
+    const e2Inserted = await pushAndInsert({
+      epoch: 2,
+      iteration: 1,
+      flowUsages: [
+        { moduleName: 'Leaf 1', totalPoints: 10, dedupeKey: leaf1Key },
+        { moduleName: 'Leaf 2', totalPoints: 30, dedupeKey: leaf2Key }
+      ]
+    });
+    expect(e2Inserted.map((i) => i.amount)).toEqual([30]);
   });
 });

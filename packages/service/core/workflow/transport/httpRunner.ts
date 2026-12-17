@@ -129,6 +129,7 @@ export const settleUnstartedPreparedRound = async ({
 }): Promise<void> => {
   if (!preparedRound?.shouldPersistChatRound || !preparedRound.shouldFinalizePreparedRound) return;
 
+  const fenceRunId = preparedRound.chatEpochArmed ? preparedRound.runId : undefined;
   if (preparedRound.activeCheckpoint && preparedRound.answeringInterrupt) {
     try {
       await rollbackUnstartedQueryInteractiveRound({
@@ -137,7 +138,8 @@ export const settleUnstartedPreparedRound = async ({
         chatId,
         responseChatItemId,
         activeCheckpoint: preparedRound.activeCheckpoint,
-        answeringInterrupt: preparedRound.answeringInterrupt
+        answeringInterrupt: preparedRound.answeringInterrupt,
+        ...(fenceRunId ? { fenceRunId } : {})
       });
       return;
     } catch (rollbackError) {
@@ -154,7 +156,14 @@ export const settleUnstartedPreparedRound = async ({
     }
   }
 
-  await failChatRound({ sourceType, sourceId, chatId, responseChatItemId, error });
+  await failChatRound({
+    sourceType,
+    sourceId,
+    chatId,
+    responseChatItemId,
+    error,
+    ...(fenceRunId ? { fenceRunId } : {})
+  });
 };
 
 /** 原 SSE 连接观察者超时（护栏 ③）收尾：未收终止帧绝不伪发 `[DONE]`，明确输出流截断或落库错误。 */

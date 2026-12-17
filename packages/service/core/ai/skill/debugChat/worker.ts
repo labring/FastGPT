@@ -279,6 +279,7 @@ export const executeSkillDebugRealtimeRun = async ({
 
       const shutdownFields = buildShutdownInterruptedFields({
         stopped,
+        stoppedByUser,
         workflowRuntimeSummary
       });
       const aiResponse: AIChatItemType & { dataId?: string } = {

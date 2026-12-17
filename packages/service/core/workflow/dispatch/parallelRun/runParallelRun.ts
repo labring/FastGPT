@@ -154,7 +154,8 @@ export const dispatchParallelRun = async (props: Props): Promise<Response> => {
             usagePush: props.usagePush,
             response,
             name,
-            iteration: index
+            iteration: index,
+            attempt
           });
           accumulatedPoints += attemptPoints;
           props.nodeSummary.mergeNodeSummary({

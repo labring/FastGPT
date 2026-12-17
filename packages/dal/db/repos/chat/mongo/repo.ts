@@ -1074,8 +1074,8 @@ export class MongoChatRepository
     };
     // 原子推进代次：
     // 1. 常规路径：严格匹配由 preChatRound 预锚定的本轮 genRunId 且未终态收口（genFinalized != true）且 genEpoch 严格递增；
-    // 2. 滚动升级兼容（仅 allowUnarmedEpoch1 && genEpoch === 1）：兼容未预写 genRunId 的旧版 API Pod（仅当 genRunId 缺失或上一不同轮次已终态收口）。
-    // 绝不再使用无序 `{ genRunId: { $ne } }` 盲覆写正在运行的其他轮次，且终态不再 `$unset` 高水位。
+    // 2. 滚动升级兼容（仅 allowUnarmedEpoch1 && genEpoch === 1）：调用方已通过 Redis 租约 CAS 证实持有本轮活跃锁，
+    //    允许覆盖无 genRunId 的存量会话或已由旧版 Worker（不写 genFinalized）收口的其他 runId，同时仍拦截同 runId 复活。
     const epochBranches: FilterQuery<ChatMongoDoc>[] = [
       {
         genRunId: parsed.genRunId,
@@ -1090,7 +1090,7 @@ export class MongoChatRepository
     ];
     if (parsed.allowUnarmedEpoch1 && parsed.genEpoch === 1) {
       epochBranches.push({ genRunId: null });
-      epochBranches.push({ genRunId: { $ne: parsed.genRunId }, genFinalized: true });
+      epochBranches.push({ genRunId: { $ne: parsed.genRunId } });
     }
 
     const res = await this.model.updateOne(
@@ -1137,7 +1137,7 @@ export class MongoChatRepository
       metadata: parsed.metadata,
       updateTime: parsed.updateTime,
       hasBeenRead: false,
-      ...(guard !== undefined ? { genFinalized: true } : {})
+      genFinalized: true
     });
 
     const res = await this.model.updateOne(
@@ -1182,7 +1182,7 @@ export class MongoChatRepository
       ...(parsed.appSandboxEnabled !== undefined
         ? { [`metadata.${APP_SANDBOX_ENABLED_CHAT_METADATA_KEY}`]: parsed.appSandboxEnabled }
         : {}),
-      ...(guard !== undefined ? { genFinalized: true } : {})
+      genFinalized: true
     });
 
     const res = await this.model.updateOne(
@@ -1270,7 +1270,7 @@ export class MongoChatRepository
         $set: {
           updateTime: resolvedTime,
           hasBeenRead: false,
-          ...(strictCas ? { genFinalized: true } : {}),
+          genFinalized: true,
           ...(guard === undefined && fenceRunId !== undefined ? { genRunId: fenceRunId } : {}),
           ...metadataSetFields
         }

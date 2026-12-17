@@ -29,7 +29,13 @@ import { parseI18nString } from '@fastgpt/global/common/i18n/utils';
 import { getWorkflowFileInputsFromValue } from '../context/variables';
 import { SystemToolRepo } from '../../../app/tool/systemTool/systemTool.repo';
 import { executeChildWorkflow } from '../child/runApp';
-import { getWorkflowContext, isInsideToolCall, pushWorkflowCallFrame } from '../context';
+import {
+  getWorkflowContext,
+  isInsideToolCall,
+  isWorkflowStopping,
+  pushWorkflowCallFrame
+} from '../context';
+import { buildUsageItemDedupeKey } from '../../../../support/wallet/usage/controller';
 import { createSystemToolResourceContext } from '../context/resource';
 import { loadChildWorkflowWithResource } from '../../resource/service';
 import type {
@@ -514,12 +520,46 @@ export const dispatchRunPlugin = async (props: RunPluginProps): Promise<RunPlugi
         : {})
     });
     // Child run not push usage
-    props.usagePush([
-      {
-        moduleName: workflowTool.name,
-        totalPoints: usagePoints
+    const workflowContext = getWorkflowContext();
+    const stepMemoContext = workflowContext.stepMemoContext;
+    if (stepMemoContext) {
+      const isStopping = isWorkflowStopping(workflowContext);
+      const usagesToPush: ChatNodeUsageType[] = [];
+      if (source === AppToolSourceEnum.commercial) {
+        // 商业插件固定调用费仅在非停止且无计费错误完成态下按跨代次稳定键（epoch=0）记账一次，
+        // 避免优雅停机半途写 0 积分占位锁死 epoch=2 真实扣费，亦避免完成后跨代重入重复扣固定费。
+        if (ownUsagePoints > 0 && !isStopping) {
+          usagesToPush.push({
+            moduleName: workflowTool.name,
+            totalPoints: ownUsagePoints,
+            dedupeKey: buildUsageItemDedupeKey({
+              runId: stepMemoContext.runId,
+              epoch: 0,
+              scopePath: stepMemoContext.scopePath,
+              nodeId: props.node.nodeId,
+              activationIdx: 0,
+              itemIdx: 0
+            })
+          });
+        }
+        // 开启 hasTokenFee 且计费口径包含子节点积分时，透传子流程叶子级 dedupeKey 明细确保半途交接不漏扣不双扣。
+        if (childUsagePoints > 0 && flowUsages.length > 0) {
+          usagesToPush.push(...flowUsages);
+        }
+      } else if (flowUsages.length > 0) {
+        usagesToPush.push(...flowUsages);
       }
-    ]);
+      if (usagesToPush.length > 0) {
+        props.usagePush(usagesToPush);
+      }
+    } else {
+      props.usagePush([
+        {
+          moduleName: workflowTool.name,
+          totalPoints: usagePoints
+        }
+      ]);
+    }
     const toolResponse = isToolModerationBlocked
       ? MODERATION_BLOCKED_REPLACE_TEXT
       : filteredPluginOutput;

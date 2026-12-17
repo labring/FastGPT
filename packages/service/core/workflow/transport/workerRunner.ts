@@ -137,10 +137,12 @@ export const commitWorkerChatRound = async ({
 /** 构造停机中断时的统一落库 metadata 与 runtimeSummary，保证所有实时 Worker 口径一致。 */
 export const buildShutdownInterruptedFields = ({
   stopped,
+  stoppedByUser,
   metadata,
   workflowRuntimeSummary
 }: {
   stopped?: boolean;
+  stoppedByUser?: boolean;
   metadata?: Record<string, unknown>;
   workflowRuntimeSummary?: WorkflowRuntimeSummaryType;
 }): {
@@ -148,7 +150,9 @@ export const buildShutdownInterruptedFields = ({
   metadata: Record<string, unknown> | undefined;
   workflowRuntimeSummary: WorkflowRuntimeSummaryType | undefined;
 } => {
-  const interruptedByShutdown = Boolean(stopped && getWorkflowShutdownSignal().aborted);
+  const interruptedByShutdown = Boolean(
+    stopped && !stoppedByUser && getWorkflowShutdownSignal().aborted
+  );
   if (!interruptedByShutdown) {
     return {
       interruptedByShutdown: false,
@@ -502,9 +506,10 @@ export const runRealtimeWorkerLifecycle = async ({
     let epochClaimed = false;
     let generationConflict = false;
     let handedOffToNextEpoch = false;
-    // 仅在跨进程队列模式启用 DB 多代次 CAS（本机直跑/Vitest Loopback 单代次进程内执行，由 leaseLostSignal 护栏兜底）。
+    // 跨进程队列模式与经真实 preChatRound 预锚定的本机高水位降级直跑均启用 DB 多代次 CAS，
+    // 仅跳过未预锚定的单测 mock 直跑（chatEpochArmed 未置位且 isLocalExecution=true）。
     const activeGenerationGuard: ChatGenerationEpochGuard | undefined =
-      !isLocalExecution &&
+      (!isLocalExecution || Boolean(input.chatEpochArmed)) &&
       input.shouldPersistChatRound &&
       input.chatId &&
       !isSkipSaveChatId(input.chatId)
@@ -753,8 +758,9 @@ export const runRealtimeWorkerLifecycle = async ({
           chatId: input.chatId,
           genRunId: activeGenerationGuard.genRunId,
           genEpoch: activeGenerationGuard.genEpoch,
-          // 兼容滚动升级期未在 preChatRound 预写 genRunId 的旧版 API Pod。
-          allowUnarmedEpoch1: input.epoch === 1 && !input.chatEpochArmed
+          // 仅在滚动升级兼容旧版 API Pod（未预写 genRunId）且刚通过 Redis 租约 CAS 证实持锁时放行。
+          allowUnarmedEpoch1:
+            input.epoch === 1 && !input.chatEpochArmed && Boolean(workerLease?.acquired)
         });
         if (!epochClaimed) {
           // 区分「同 runId 已被更高代次接管」与「首次认领时会话已删或被新轮覆盖」：

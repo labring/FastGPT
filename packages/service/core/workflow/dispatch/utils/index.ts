@@ -954,34 +954,53 @@ export const pushSubWorkflowUsage = ({
   usagePush,
   response,
   name,
-  iteration
+  iteration,
+  attempt
 }: {
   usagePush: (usages: ChatNodeUsageType[]) => void;
   response: DispatchFlowResponse;
   name: string;
   iteration: number;
+  attempt?: number;
 }): number => {
   const itemUsagePoint = response.flowUsages.reduce(
     (acc, usage) => acc + safePoints(usage.totalPoints),
     0
   );
   const stepMemoContext = WorkflowContext.getStore()?.stepMemoContext;
-  const dedupeKey = stepMemoContext
-    ? buildUsageItemDedupeKey({
-        runId: stepMemoContext.runId,
-        // 迭代汇总使用跨代次稳定键（epoch=0）并按确定性 iteration 编号，避免并发 parallelRun 顺序波动或跨代重算双扣。
-        epoch: 0,
-        scopePath: stepMemoContext.scopePath,
-        nodeId: 'iter',
-        activationIdx: iteration,
-        itemIdx: 0
-      })
-    : undefined;
+  if (stepMemoContext) {
+    // 阶段二开启 stepMemoContext 时直接透传子流程叶子级带确定性 dedupeKey 的明细，
+    // 彻底避免合成聚合行在 parallelRun 重试碰撞或优雅停机半途交接时锁死后续重试与 epoch=2 新节点的扣费。
+    if (response.flowUsages.length > 0) {
+      const iterScope =
+        attempt !== undefined
+          ? `${stepMemoContext.scopePath}/iter:${iteration}/att:${attempt}`
+          : `${stepMemoContext.scopePath}/iter:${iteration}`;
+      usagePush(
+        response.flowUsages.map((usage, idx) =>
+          usage.dedupeKey
+            ? usage
+            : {
+                ...usage,
+                dedupeKey: buildUsageItemDedupeKey({
+                  runId: stepMemoContext.runId,
+                  epoch: stepMemoContext.epoch,
+                  scopePath: iterScope,
+                  nodeId: 'sub',
+                  activationIdx: 0,
+                  itemIdx: idx
+                })
+              }
+        )
+      );
+    }
+    return itemUsagePoint;
+  }
+
   usagePush([
     {
       totalPoints: itemUsagePoint,
-      moduleName: `${name}-${iteration}`,
-      ...(dedupeKey ? { dedupeKey } : {})
+      moduleName: `${name}-${iteration}`
     }
   ]);
   return itemUsagePoint;

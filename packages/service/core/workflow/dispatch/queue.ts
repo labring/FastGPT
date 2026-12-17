@@ -1253,9 +1253,7 @@ export class WorkflowQueue {
       const nodeUsage = { inputTokens: 0, outputTokens: 0 };
       const nodeCapturedUsages: ChatNodeUsageType[] = [];
       let usageItemIdx = 0;
-      // 编排容器（S 类，如商业 pluginModule/appModule/loopRun/parallelRun）的汇总/固定调用费绑定跨代次稳定键（epoch=0），
-      // 防止已完成容器在跨代续跑重进容器时以新 epoch 二次扣费；叶子节点仍保留真实执行代次供漂移重算区分。
-      const usageDedupeEpoch = nodeMemoEligible ? (stepMemoContext?.epoch ?? 1) : 0;
+      const usageDedupeEpoch = stepMemoContext?.epoch ?? 1;
       // 正向选择节点业务输入，禁止入口配置、Queue 闭包和旧依赖随对象展开进入 callback。
       // 图引用仍遵循现有运行协议；Agent 准备动作是实际业务输入，必须显式保留。
       const dispatchData: ModuleDispatchProps<Record<string, any>> = {

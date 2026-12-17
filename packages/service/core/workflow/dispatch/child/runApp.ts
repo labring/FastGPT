@@ -421,7 +421,15 @@ export const runChildAppWorkflow = async ({
     (sum, item) => sum + safePoints(item.totalPoints),
     0
   );
-  workflowProps.usagePush?.([{ moduleName: appData.name, totalPoints }]);
+  if (parentContext.stepMemoContext) {
+    // 阶段二开启 stepMemoContext 时直接透传子流程叶子级带确定性 dedupeKey 的明细，
+    // 防止优雅停机半途交接时由合成聚合行写死部分/0 积分锁死 epoch=2 新增子节点费用。
+    if (workflowResult.flowUsages.length > 0) {
+      workflowProps.usagePush?.(workflowResult.flowUsages);
+    }
+  } else {
+    workflowProps.usagePush?.([{ moduleName: appData.name, totalPoints }]);
+  }
   workflowProps.nodeSummary?.mergeNodeSummary({
     llmInputTokens: runtimeSummary.llmInputTokens,
     llmOutputTokens: runtimeSummary.llmOutputTokens,
