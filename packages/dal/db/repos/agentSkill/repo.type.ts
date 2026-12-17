@@ -449,6 +449,7 @@ export type AgentSkillRepository = {
     params: {
       id: string;
       teamId?: string;
+      fromTmbId?: string;
       tmbId: string;
       inheritPermission: boolean;
     } & DbWriteOptions

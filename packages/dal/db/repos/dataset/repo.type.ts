@@ -1118,10 +1118,12 @@ export type DatasetRepository = {
     params: { teamId: string; tmbId: string } & DbReadOptions
   ) => Promise<DatasetTransferItemDTO[]>;
 
-  /** 转移单个知识库所有权，并按需同步更新 `inheritPermission`。 */
+  /** 转移单个知识库所有权，并按需同步更新 `inheritPermission`；传入 `teamId`/`fromTmbId` 时执行原子 CAS 校验。 */
   transferOwnerById: (
     params: {
       id: string;
+      teamId?: string;
+      fromTmbId?: string;
       newOwnerTmbId: string;
       inheritPermission?: boolean;
     } & DbWriteOptions

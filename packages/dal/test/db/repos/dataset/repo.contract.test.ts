@@ -1041,6 +1041,25 @@ describe.each(backends)('DatasetRepository contract ($name)', (backend) => {
     ).rejects.toThrow('force rollback');
     expect((await repo.findById({ id: ds1._id, teamId }))?.tmbId).toBe(oldOwner);
 
+    // 换主原子 CAS：团队或旧负责人不匹配时拒绝写入并返回 false
+    expect(
+      await repo.transferOwnerById({
+        id: ds1._id,
+        teamId: createEntityId(),
+        fromTmbId: oldOwner,
+        newOwnerTmbId: newOwner
+      })
+    ).toBe(false);
+    expect(
+      await repo.transferOwnerById({
+        id: ds1._id,
+        teamId,
+        fromTmbId: createEntityId(),
+        newOwnerTmbId: newOwner
+      })
+    ).toBe(false);
+    expect((await repo.findById({ id: ds1._id, teamId }))?.tmbId).toBe(oldOwner);
+
     // 正常交接 + 软删 + 校验 + 硬删
     const transferItems = await repo.listTransferItemsByOwner({ teamId, tmbId: oldOwner });
     expect(transferItems).toHaveLength(2);

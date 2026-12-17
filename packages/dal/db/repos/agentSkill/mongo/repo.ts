@@ -1335,12 +1335,14 @@ export class MongoAgentSkillRepository
   async updateOwnerAndInheritPermission({
     id,
     teamId,
+    fromTmbId,
     tmbId,
     inheritPermission,
     tx
   }: {
     id: string;
     teamId?: string;
+    fromTmbId?: string;
     tmbId: string;
     inheritPermission: boolean;
   } & DbWriteOptions): Promise<boolean> {
@@ -1350,7 +1352,8 @@ export class MongoAgentSkillRepository
       return false;
     }
     const teamOid = teamId !== undefined ? this.tryOid(teamId) : undefined;
-    if (teamOid === null) {
+    const fromOid = fromTmbId !== undefined ? this.tryOid(fromTmbId) : undefined;
+    if (teamOid === null || fromOid === null) {
       return false;
     }
     const tmbOid = this.oid(EntityIdStringSchema.parse(tmbId));
@@ -1358,7 +1361,8 @@ export class MongoAgentSkillRepository
     const res = await this.model.updateOne(
       {
         _id: idOid,
-        ...(teamOid !== undefined ? { teamId: teamOid } : {})
+        ...(teamOid !== undefined ? { teamId: teamOid } : {}),
+        ...(fromOid !== undefined ? { tmbId: fromOid } : {})
       },
       {
         $set: {

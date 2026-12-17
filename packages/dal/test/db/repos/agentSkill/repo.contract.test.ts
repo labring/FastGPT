@@ -676,6 +676,16 @@ describe('AgentSkillRepository live contract (Phase 1A MongoDB)', () => {
           await repo.updateOwnerAndInheritPermission({
             id: nestedSkill._id,
             teamId: teamId1,
+            fromTmbId: createEntityId(),
+            tmbId: tmbId2,
+            inheritPermission: false
+          })
+        ).toBe(false);
+        expect(
+          await repo.updateOwnerAndInheritPermission({
+            id: nestedSkill._id,
+            teamId: teamId1,
+            fromTmbId: tmbId1,
             tmbId: tmbId2,
             inheritPermission: false
           })

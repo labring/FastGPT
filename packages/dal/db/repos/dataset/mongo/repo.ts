@@ -2900,23 +2900,33 @@ export class MongoDatasetRepository
 
   async transferOwnerById({
     id,
+    teamId,
+    fromTmbId,
     newOwnerTmbId,
     inheritPermission,
     tx
   }: {
     id: string;
+    teamId?: string;
+    fromTmbId?: string;
     newOwnerTmbId: string;
     inheritPermission?: boolean;
   } & DbWriteOptions): Promise<boolean> {
     const txOpts = this.txOpts(tx);
     const datasetOid = this.tryOid(id);
-    if (datasetOid === null) {
+    const teamOid = teamId !== undefined ? this.tryOid(teamId) : undefined;
+    const fromOid = fromTmbId !== undefined ? this.tryOid(fromTmbId) : undefined;
+    if (datasetOid === null || teamOid === null || fromOid === null) {
       return false;
     }
     const nextOwnerOid = this.oid(EntityIdStringSchema.parse(newOwnerTmbId));
 
     const res = await this.model.updateOne(
-      { _id: datasetOid },
+      {
+        _id: datasetOid,
+        ...(teamOid !== undefined ? { teamId: teamOid } : {}),
+        ...(fromOid !== undefined ? { tmbId: fromOid } : {})
+      },
       {
         $set: {
           tmbId: nextOwnerOid,
@@ -2925,7 +2935,7 @@ export class MongoDatasetRepository
       },
       txOpts
     );
-    return (res.matchedCount ?? 0) > 0;
+    return (res.matchedCount ?? 0) === 1;
   }
 
   async transferOwnerByIds({

@@ -1489,17 +1489,35 @@ export class MongoDatasetCollectionRepository
 
   async transferOwnerById({
     id,
+    teamId,
+    fromTmbId,
     toTmbId,
     tx
-  }: { id: string; toTmbId: string } & DbWriteOptions): Promise<void> {
+  }: {
+    id: string;
+    teamId?: string;
+    fromTmbId?: string;
+    toTmbId: string;
+  } & DbWriteOptions): Promise<boolean> {
     const txOpts = this.txOpts(tx);
     const idOid = this.tryOid(id);
+    const teamOid = teamId !== undefined ? this.tryOid(teamId) : undefined;
+    const fromOid = fromTmbId !== undefined ? this.tryOid(fromTmbId) : undefined;
     const toTmbOid = this.tryOid(toTmbId);
-    if (idOid === null || toTmbOid === null) {
-      return;
+    if (idOid === null || teamOid === null || fromOid === null || toTmbOid === null) {
+      return false;
     }
 
-    await this.model.updateOne({ _id: idOid }, { $set: { tmbId: toTmbOid } }, txOpts);
+    const res = await this.model.updateOne(
+      {
+        _id: idOid,
+        ...(teamOid !== undefined ? { teamId: teamOid } : {}),
+        ...(fromOid !== undefined ? { tmbId: fromOid } : {})
+      },
+      { $set: { tmbId: toTmbOid } },
+      txOpts
+    );
+    return (res.matchedCount ?? 0) === 1;
   }
 
   async transferOwnerByIds({
