@@ -1,6 +1,7 @@
 import type { mongo, ProjectionType } from 'mongoose';
 import { createEntityId, isValidEntityId } from '@fastgpt/global/common/string/entityId';
 import { getUsedCacheTokens } from '@fastgpt/global/support/wallet/usage/tools';
+import { DbTransactionConflictError } from '../../../errors';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import { DEFAULT_MONGO_INSERT_CHUNK_SIZE, normalizeMongoNumericFields } from '../../../mongo/query';
 import type { DbRuntime } from '../../../runtime';
@@ -13,6 +14,7 @@ import {
   type CreateUsageItemWriteInput,
   type IncrementUsageItemWriteInput,
   type UsageItemDomainDTO,
+  type UsageItemInsertedDTO,
   type UsageItemRepository,
   type UsageItemTrainingKeyDTO
 } from '../repo.type';
@@ -36,7 +38,8 @@ const USAGE_ITEM_FULL_PROJECTION: ProjectionType<UsageItemMongoDoc> = {
   pages: 1,
   count: 1,
   modelId: 1,
-  model: 1
+  model: 1,
+  dedupeKey: 1
 };
 
 const USAGE_ITEM_TRAINING_KEY_PROJECTION: ProjectionType<UsageItemMongoDoc> = {
@@ -163,25 +166,45 @@ export class UsageItemMongoRepository
   async createMany({
     items,
     tx
-  }: { items: readonly CreateUsageItemWriteInput[] } & DbWriteOptions): Promise<number> {
+  }: { items: readonly CreateUsageItemWriteInput[] } & DbWriteOptions): Promise<
+    UsageItemInsertedDTO[]
+  > {
     const txOpts = this.txOpts(tx);
     if (items.length === 0) {
-      return 0;
+      return [];
     }
 
     const now = new Date();
-    const docsToInsert = items.map((item) => {
+    type PreparedUsageItem = {
+      doc: UsageItemMongoDoc;
+      inserted: UsageItemInsertedDTO;
+    };
+    const plainItems: PreparedUsageItem[] = [];
+    const dedupeItems: PreparedUsageItem[] = [];
+    const seenDedupeKeys = new Set<string>();
+
+    items.forEach((item, inputIndex) => {
       const parsed = CreateUsageItemWriteSchema.parse(item);
+      // 同批次内相同 dedupeKey 先去重（首条胜出），避免单批内重复结算或触发额外冲突。
+      if (parsed.dedupeKey !== undefined) {
+        if (seenDedupeKeys.has(parsed.dedupeKey)) {
+          return;
+        }
+        seenDedupeKeys.add(parsed.dedupeKey);
+      }
+
+      const id = parsed._id ?? createEntityId();
+      const time = parsed.time ?? now;
       const cacheReadTokens = getUsedCacheTokens(parsed.cacheReadTokens);
       const cacheCreationTokens = getUsedCacheTokens(parsed.cacheCreationTokens);
 
-      return {
-        _id: this.oid(parsed._id ?? createEntityId()),
+      const doc: UsageItemMongoDoc = {
+        _id: this.oid(id),
         teamId: this.oid(parsed.teamId),
         usageId: this.oid(parsed.usageId),
         name: parsed.name,
         amount: parsed.amount,
-        time: parsed.time ?? now,
+        time,
         ...(parsed.itemType !== undefined ? { itemType: parsed.itemType } : {}),
         ...(parsed.inputTokens !== undefined ? { inputTokens: parsed.inputTokens } : {}),
         ...(parsed.outputTokens !== undefined ? { outputTokens: parsed.outputTokens } : {}),
@@ -193,14 +216,103 @@ export class UsageItemMongoRepository
         ...(parsed.pages !== undefined ? { pages: parsed.pages } : {}),
         ...(parsed.count !== undefined ? { count: parsed.count } : {}),
         ...(parsed.modelId !== undefined ? { modelId: parsed.modelId } : {}),
-        ...(parsed.model !== undefined ? { model: parsed.model } : {})
+        ...(parsed.model !== undefined ? { model: parsed.model } : {}),
+        ...(parsed.dedupeKey !== undefined ? { dedupeKey: parsed.dedupeKey } : {})
       };
+
+      const prepared: PreparedUsageItem = {
+        doc,
+        inserted: {
+          _id: id,
+          teamId: parsed.teamId,
+          usageId: parsed.usageId,
+          amount: parsed.amount,
+          time,
+          ...(parsed.dedupeKey !== undefined ? { dedupeKey: parsed.dedupeKey } : {}),
+          inputIndex
+        }
+      };
+
+      if (parsed.dedupeKey !== undefined) {
+        dedupeItems.push(prepared);
+      } else {
+        plainItems.push(prepared);
+      }
     });
 
-    return this.insertChunkedCount({
-      docs: docsToInsert,
-      txOpts
-    });
+    const insertedRows: UsageItemInsertedDTO[] = [];
+
+    if (plainItems.length > 0) {
+      await this.insertChunkedCount({
+        docs: plainItems.map((entry) => entry.doc),
+        txOpts
+      });
+      for (const entry of plainItems) {
+        insertedRows.push(entry.inserted);
+      }
+    }
+
+    if (dedupeItems.length > 0) {
+      const activeTx = this.isInActiveTransaction(txOpts);
+      const collectUpsertedEntries = (
+        chunk: readonly PreparedUsageItem[],
+        upsertedIds: unknown
+      ) => {
+        if (!upsertedIds || typeof upsertedIds !== 'object') {
+          return;
+        }
+        for (const indexKey of Object.keys(upsertedIds)) {
+          const idx = Number(indexKey);
+          if (!Number.isInteger(idx) || idx < 0 || idx >= chunk.length) {
+            continue;
+          }
+          const entry = chunk[idx];
+          if (entry !== undefined) {
+            insertedRows.push(entry.inserted);
+          }
+        }
+      };
+
+      // 对携带 dedupeKey 的明细使用 `$setOnInsert` 幂等 upsert：
+      // 1) 已存在的 dedupeKey 命中 filter 返回 matchedCount=1/upsertedCount=0，不抛 E11000 也不中止 MongoDB 多文档事务；
+      // 2) 精确通过 `upsertedIds` 识别本次实际新插子集，防止上游对已落盘重复项二次累加账单或双扣余额；
+      // 3) 仅在两个并发事务同时插入全新相同 dedupeKey 触发 E11000 时映射为 DbTransactionConflictError 由事务重试安全收敛。
+      for (const chunk of this.chunkBatch(dedupeItems, DEFAULT_MONGO_INSERT_CHUNK_SIZE)) {
+        const operations: mongo.AnyBulkWriteOperation<mongo.Document>[] = chunk.map((entry) => ({
+          updateOne: {
+            filter: { dedupeKey: entry.doc.dedupeKey },
+            update: { $setOnInsert: entry.doc },
+            upsert: true
+          }
+        }));
+        try {
+          const result = await this.model.collection.bulkWrite(operations, {
+            ...txOpts,
+            ordered: activeTx
+          });
+          collectUpsertedEntries(chunk, result.upsertedIds);
+        } catch (error) {
+          if (this.isPureBulkUniqueConflictOnFields({ error, fields: ['dedupeKey'] })) {
+            if (activeTx) {
+              throw new DbTransactionConflictError(
+                error,
+                'Concurrent usage_items dedupeKey conflict inside transaction'
+              );
+            }
+            const bulkResult =
+              typeof error === 'object' && error !== null && 'result' in error
+                ? (error as { result?: { upsertedIds?: unknown } }).result
+                : undefined;
+            collectUpsertedEntries(chunk, bulkResult?.upsertedIds);
+            continue;
+          }
+          await this.withUniqueConflict(() => Promise.reject(error));
+        }
+      }
+    }
+
+    insertedRows.sort((a, b) => a.inputIndex - b.inputIndex);
+    return insertedRows;
   }
 
   async listByUsageIds({

@@ -22,7 +22,8 @@ const detail = z.object({
   modelId: modelId.optional(),
   model: z.string().optional(),
   totalTokens: value.optional(),
-  itemType: strictEnum(Item, { reason: '消费写入只接受已知计费项' }).optional()
+  itemType: strictEnum(Item, { reason: '消费写入只接受已知计费项' }).optional(),
+  dedupeKey: z.string().min(1).optional()
 });
 export const TrainingUsageTypeSchema = z.literal([
   Item.training_vector,

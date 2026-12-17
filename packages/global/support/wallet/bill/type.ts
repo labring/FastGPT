@@ -88,6 +88,8 @@ export type ChatNodeUsageType = {
   moduleName: string;
   modelId?: string;
   pages?: number;
+  /** 可选：工作流节点级计费幂等去重键（`${runId}:${epoch}:${scopePath}:${nodeId}:${activationIdx}:${itemIdx}`）。 */
+  dedupeKey?: string;
 };
 
 export type InvoiceType = {

@@ -151,6 +151,27 @@ export const createChatUsageRecord = async ({
   });
   return created._id;
 };
+/**
+ * 构造工作流节点级计费明细幂等去重键：`${runId}:${epoch}:${scopePath}:${nodeId}:${activationIdx}:${itemIdx}`。
+ * - 包含 `itemIdx` 防止单节点内多条明细（如知识库检索的查询扩展 + Embedding + ReRank）互相碰撞；
+ * - 包含 `epoch` 防止跨代次真实重算被误吞，同时由 `chat_step_memos` 保证备忘命中节点绝不重投计费。
+ */
+export const buildUsageItemDedupeKey = ({
+  runId,
+  epoch,
+  scopePath,
+  nodeId,
+  activationIdx,
+  itemIdx
+}: {
+  runId: string;
+  epoch: number;
+  scopePath: string;
+  nodeId: string;
+  activationIdx: number;
+  itemIdx: number;
+}): string => `${runId}:${epoch}:${scopePath}:${nodeId}:${activationIdx}:${itemIdx}`;
+
 export const pushChatItemUsage = async ({
   teamId,
   usageId,
@@ -168,7 +189,8 @@ export const pushChatItemUsage = async ({
     outputTokens: item.outputTokens,
     cacheReadTokens: item.cacheReadTokens,
     cacheCreationTokens: item.cacheCreationTokens,
-    pages: item.pages
+    pages: item.pages,
+    ...(item.dedupeKey ? { dedupeKey: item.dedupeKey } : {})
   }));
   const [first, ...rest] = items;
   if (first)

@@ -76,7 +76,8 @@ const UsageItemDomainBaseReadSchema = z.object({
   pages: optionalNullToUndefined(z.number().finite()),
   count: optionalNullToUndefined(z.number().finite()),
   modelId: OptionalUsageModelIdReadSchema,
-  model: optionalNullToUndefined(z.string())
+  model: optionalNullToUndefined(z.string()),
+  dedupeKey: optionalNullToUndefined(z.string().min(1))
 });
 
 export const UsageItemDomainReadSchema = UsageItemDomainBaseReadSchema.transform((doc) => ({
@@ -98,7 +99,8 @@ export const UsageItemDomainReadSchema = UsageItemDomainBaseReadSchema.transform
     pages: doc.pages,
     count: doc.count,
     modelId: doc.modelId,
-    model: doc.model
+    model: doc.model,
+    dedupeKey: doc.dedupeKey
   })
 }));
 export type UsageItemDomainDTO = z.infer<typeof UsageItemDomainReadSchema>;
@@ -140,9 +142,22 @@ export const CreateUsageItemWriteSchema = z.object({
   pages: z.number().finite().optional(),
   count: z.number().finite().optional(),
   modelId: UsageModelIdWriteSchema.optional(),
-  model: z.string().optional()
+  model: z.string().optional(),
+  dedupeKey: z.string().min(1).optional()
 });
 export type CreateUsageItemWriteInput = z.input<typeof CreateUsageItemWriteSchema>;
+
+/** `createMany` 实际新插入成功的明细摘要（命中 `dedupeKey` 冲突而跳过的重复项不在此列表中）。 */
+export type UsageItemInsertedDTO = {
+  _id: string;
+  teamId: string;
+  usageId: string;
+  amount: number;
+  time: Date;
+  dedupeKey?: string;
+  /** 对应 `createMany` 入参 `items` 的下标，便于调用方精确关联原始批次元素。 */
+  inputIndex: number;
+};
 
 export const IncrementUsageItemWriteSchema = z.object({
   teamId: EntityIdStringSchema,
@@ -165,9 +180,13 @@ export const IncrementUsageItemWriteSchema = z.object({
 export type IncrementUsageItemWriteInput = z.input<typeof IncrementUsageItemWriteSchema>;
 
 export type UsageItemRepository = {
+  /**
+   * 批量写入用量明细；对携带 `dedupeKey` 的条目自动忽略重复键冲突且不整批回滚，
+   * 精确返回本次实际新插入成功的明细子集（按原始 `inputIndex` 升序排列）。
+   */
   createMany: (
     params: { items: readonly CreateUsageItemWriteInput[] } & DbWriteOptions
-  ) => Promise<number>;
+  ) => Promise<UsageItemInsertedDTO[]>;
   listByUsageIds: (
     params: { teamId: string; usageIds: readonly string[] } & DbReadOptions
   ) => Promise<UsageItemDomainDTO[]>;
