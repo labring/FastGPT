@@ -2,7 +2,7 @@ import type { mongo, ProjectionType } from 'mongoose';
 import { createEntityId, isValidEntityId } from '@fastgpt/global/common/string/entityId';
 import { getUsedCacheTokens } from '@fastgpt/global/support/wallet/usage/tools';
 import { MongoRepositoryBase } from '../../../mongo/base';
-import { DEFAULT_MONGO_INSERT_CHUNK_SIZE } from '../../../mongo/query';
+import { DEFAULT_MONGO_INSERT_CHUNK_SIZE, normalizeMongoNumericFields } from '../../../mongo/query';
 import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbWriteOptions } from '../../../types';
 import {
@@ -44,6 +44,20 @@ const USAGE_ITEM_TRAINING_KEY_PROJECTION: ProjectionType<UsageItemMongoDoc> = {
   itemType: 1,
   modelId: 1
 };
+
+const USAGE_ITEM_NUMERIC_FIELDS = [
+  'amount',
+  'itemType',
+  'inputTokens',
+  'outputTokens',
+  'totalTokens',
+  'cacheReadTokens',
+  'cacheCreationTokens',
+  'charsLength',
+  'duration',
+  'pages',
+  'count'
+] as const;
 
 type UsageItemIncrementOperation = {
   filter: mongo.Filter<mongo.Document>;
@@ -214,6 +228,7 @@ export class UsageItemMongoRepository
         usageId: usageIdFilter
       }),
       projection: USAGE_ITEM_FULL_PROJECTION,
+      transformRaw: (doc) => normalizeMongoNumericFields(doc, USAGE_ITEM_NUMERIC_FIELDS),
       readOpts
     });
 
@@ -239,7 +254,10 @@ export class UsageItemMongoRepository
       .find({ teamId: teamOid, usageId: usageOid }, USAGE_ITEM_TRAINING_KEY_PROJECTION, readOpts)
       .lean();
 
-    return this.parseList(docs, UsageItemTrainingKeyReadSchema);
+    return this.parseList(
+      docs.map((doc) => normalizeMongoNumericFields(doc, ['itemType'])),
+      UsageItemTrainingKeyReadSchema
+    );
   }
 
   async incrementOne({
