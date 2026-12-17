@@ -4,6 +4,7 @@ import { configureRedisRuntime as configureTestRedisRuntime } from '@fastgpt/dal
 // In-memory storage for mock Redis
 const createRedisStorage = () => {
   const storage = new Map<string, any>();
+  const hashes = new Map<string, Map<string, string>>();
   const expiryMap = new Map<string, number>();
   const zsets = new Map<string, Map<string, number>>();
   const streams = new Map<string, [string, string[]][]>();
@@ -14,6 +15,7 @@ const createRedisStorage = () => {
     const expiry = expiryMap.get(key);
     if (expiry && expiry < Date.now()) {
       storage.delete(key);
+      hashes.delete(key);
       expiryMap.delete(key);
       zsets.delete(key);
       streams.delete(key);
@@ -22,7 +24,22 @@ const createRedisStorage = () => {
     return false;
   };
 
-  const hasKey = (key: string) => storage.has(key) || streams.has(key);
+  const hasKey = (key: string) => storage.has(key) || hashes.has(key) || streams.has(key);
+
+  const getHash = (key: string) => {
+    if (isExpired(key)) return undefined;
+    return hashes.get(key);
+  };
+
+  const getOrCreateHash = (key: string) => {
+    if (isExpired(key)) hashes.delete(key);
+    let hash = hashes.get(key);
+    if (!hash) {
+      hash = new Map<string, string>();
+      hashes.set(key, hash);
+    }
+    return hash;
+  };
 
   const getZSet = (key: string) => {
     let zset = zsets.get(key);
@@ -82,6 +99,7 @@ const createRedisStorage = () => {
       keys.forEach((key) => {
         if (hasKey(key)) {
           storage.delete(key);
+          hashes.delete(key);
           streams.delete(key);
           expiryMap.delete(key);
           deletedCount++;
@@ -174,8 +192,50 @@ const createRedisStorage = () => {
       streams.set(key, entries);
       return streamId;
     },
+    hget: (key: string, field: string) => {
+      const hash = getHash(key);
+      return hash?.get(field) ?? null;
+    },
+    hset: (key: string, ...args: any[]) => {
+      const hash = getOrCreateHash(key);
+      let added = 0;
+      if (args.length === 1 && typeof args[0] === 'object' && args[0] !== null) {
+        for (const [k, v] of Object.entries(args[0])) {
+          if (!hash.has(k)) added += 1;
+          hash.set(k, String(v));
+        }
+        return added;
+      }
+      for (let i = 0; i + 1 < args.length; i += 2) {
+        const k = String(args[i]);
+        const v = String(args[i + 1]);
+        if (!hash.has(k)) added += 1;
+        hash.set(k, v);
+      }
+      return added;
+    },
+    hdel: (key: string, ...fields: string[]) => {
+      const hash = getHash(key);
+      if (!hash) return 0;
+      let removed = 0;
+      for (const field of fields) {
+        if (hash.delete(field)) removed += 1;
+      }
+      if (hash.size === 0) hashes.delete(key);
+      return removed;
+    },
+    hgetall: (key: string) => {
+      const hash = getHash(key);
+      if (!hash) return {};
+      const record: Record<string, string> = {};
+      for (const [k, v] of hash.entries()) {
+        record[k] = v;
+      }
+      return record;
+    },
     clear: () => {
       storage.clear();
+      hashes.clear();
       expiryMap.clear();
       zsets.clear();
       streams.clear();
@@ -191,6 +251,141 @@ const createRedisStorage = () => {
         const active = isExpired(activeKey) ? null : storage.get(activeKey);
         return typeof active === 'string' && active.includes(String(marker));
       };
+
+      if (_script.includes('-- wf:gate:init')) {
+        if (!isExpired(key) && hasKey(key)) return 0;
+        const hash = getOrCreateHash(key);
+        hash.set('epoch', String(argv[0]));
+        hash.set('hasEmittedVisibleStream', '0');
+        hash.set('inFlightWriteCount', '0');
+        hash.set('handoffRequested', '0');
+        hash.set('handoffReason', '');
+        hash.set('leaseExpectedValue', String(argv[2] ?? ''));
+        hash.set('usageId', String(argv[3] ?? ''));
+        hash.set('chatId', String(argv[4] ?? ''));
+        hash.set('responseChatItemId', String(argv[5] ?? ''));
+        hash.set('humanDataId', String(argv[6] ?? ''));
+        expiryMap.set(key, Date.now() + Number(argv[1]) * 1000);
+        return 1;
+      }
+
+      if (_script.includes('-- wf:gate:visible')) {
+        const hash = getHash(key);
+        if (!hash || Number(hash.get('epoch') ?? '0') !== Number(argv[0])) return 0;
+        hash.set('hasEmittedVisibleStream', '1');
+        expiryMap.set(key, Date.now() + Number(argv[1]) * 1000);
+        return 1;
+      }
+
+      if (_script.includes('-- wf:gate:enter_write')) {
+        const hash = getHash(key);
+        if (!hash || Number(hash.get('epoch') ?? '0') !== Number(argv[0])) return -1;
+        const nextCount = Number(hash.get('inFlightWriteCount') ?? '0') + 1;
+        hash.set('inFlightWriteCount', String(nextCount));
+        expiryMap.set(key, Date.now() + Number(argv[1]) * 1000);
+        return nextCount;
+      }
+
+      if (_script.includes('-- wf:gate:leave_write')) {
+        const hash = getHash(key);
+        if (!hash || Number(hash.get('epoch') ?? '0') !== Number(argv[0])) return -1;
+        const nextCount = Math.max(0, Number(hash.get('inFlightWriteCount') ?? '0') - 1);
+        hash.set('inFlightWriteCount', String(nextCount));
+        expiryMap.set(key, Date.now() + Number(argv[1]) * 1000);
+        return nextCount;
+      }
+
+      if (_script.includes('-- wf:gate:patch')) {
+        const hash = getHash(key);
+        if (!hash || Number(hash.get('epoch') ?? '0') !== Number(argv[0])) return 0;
+        for (let i = 2; i + 1 < argv.length; i += 2) {
+          hash.set(String(argv[i]), String(argv[i + 1]));
+        }
+        expiryMap.set(key, Date.now() + Number(argv[1]) * 1000);
+        return 1;
+      }
+
+      if (_script.includes('-- wf:gate:handoff')) {
+        const hash = getHash(key);
+        if (!hash) return ['rejected', 'missing'];
+        const curEpoch = Number(hash.get('epoch') ?? '0');
+        if (curEpoch !== Number(argv[0])) return ['rejected', 'stale_epoch'];
+        if (hash.get('hasEmittedVisibleStream') === '1') return ['rejected', 'visible_stream'];
+        if (Number(hash.get('inFlightWriteCount') ?? '0') > 0)
+          return ['rejected', 'in_flight_write'];
+        if (curEpoch >= Number(argv[1])) return ['rejected', 'max_epochs'];
+        hash.set('handoffRequested', '1');
+        hash.set('handoffReason', String(argv[2] ?? ''));
+        if (String(argv[3] ?? '') !== '') {
+          hash.set('leaseExpectedValue', String(argv[3]));
+        }
+        expiryMap.set(key, Date.now() + Number(argv[4]) * 1000);
+        return ['allowed', 'ok'];
+      }
+
+      if (_script.includes('-- wf:gate:claim_takeover')) {
+        const hash = getHash(key);
+        if (!hash) {
+          return ['missing', 'missing', String(argv[0]), '0', '0', '0', '', '', '', '', '', ''];
+        }
+        const curEpoch = Number(hash.get('epoch') ?? '0');
+        const visible = hash.get('hasEmittedVisibleStream') ?? '0';
+        const inFlight = Number(hash.get('inFlightWriteCount') ?? '0');
+        const handoffReq = hash.get('handoffRequested') ?? '0';
+        const handoffReason = hash.get('handoffReason') ?? '';
+        const leaseVal = hash.get('leaseExpectedValue') ?? '';
+        const usageId = hash.get('usageId') ?? '';
+        const chatId = hash.get('chatId') ?? '';
+        const responseChatItemId = hash.get('responseChatItemId') ?? '';
+        const humanDataId = hash.get('humanDataId') ?? '';
+        const targetEpoch = Number(argv[0]);
+        const maxEpochs = Number(argv[1]);
+        if (targetEpoch <= curEpoch) {
+          return [
+            'stale_epoch',
+            'stale_epoch',
+            String(curEpoch),
+            visible,
+            String(inFlight),
+            handoffReq,
+            handoffReason,
+            leaseVal,
+            usageId,
+            chatId,
+            responseChatItemId,
+            humanDataId
+          ];
+        }
+        hash.set('epoch', String(targetEpoch));
+        hash.set('handoffRequested', '0');
+        expiryMap.set(key, Date.now() + Number(argv[2]) * 1000);
+        let decision = 'resume';
+        let reason = 'ok';
+        if (visible === '1') {
+          decision = 'redline_interrupted';
+          reason = 'visible_stream';
+        } else if (inFlight > 0) {
+          decision = 'redline_interrupted';
+          reason = 'in_flight_write';
+        } else if (targetEpoch > maxEpochs) {
+          decision = 'redline_interrupted';
+          reason = 'max_epochs';
+        }
+        return [
+          decision,
+          reason,
+          String(targetEpoch),
+          visible,
+          String(inFlight),
+          handoffReq,
+          handoffReason,
+          leaseVal,
+          usageId,
+          chatId,
+          responseChatItemId,
+          humanDataId
+        ];
+      }
 
       if (
         _script.includes("redis.call('EXISTS', KEYS[1]) == 1") &&
@@ -471,11 +666,28 @@ const createSharedMockRedisClient = () => {
     scan: vi.fn().mockResolvedValue(['0', []]),
 
     // Hash operations
-    hget: vi.fn().mockResolvedValue(null),
-    hset: vi.fn().mockResolvedValue(1),
-    hdel: vi.fn().mockResolvedValue(1),
-    hgetall: vi.fn().mockResolvedValue({}),
-    hmset: vi.fn().mockResolvedValue('OK'),
+    hget: vi
+      .fn()
+      .mockImplementation((key: string, field: string) =>
+        Promise.resolve(globalRedisStorage.hget(key, field))
+      ),
+    hset: vi
+      .fn()
+      .mockImplementation((key: string, ...args: any[]) =>
+        Promise.resolve(globalRedisStorage.hset(key, ...args))
+      ),
+    hdel: vi
+      .fn()
+      .mockImplementation((key: string, ...fields: string[]) =>
+        Promise.resolve(globalRedisStorage.hdel(key, ...fields))
+      ),
+    hgetall: vi
+      .fn()
+      .mockImplementation((key: string) => Promise.resolve(globalRedisStorage.hgetall(key))),
+    hmset: vi.fn().mockImplementation((key: string, fields: Record<string, string>) => {
+      globalRedisStorage.hset(key, fields);
+      return Promise.resolve('OK');
+    }),
 
     // Expiry operations
     expire: vi
@@ -584,8 +796,11 @@ const createSharedMockRedisClient = () => {
           commands.push(() => [null, globalRedisStorage.get(key)]);
           return pipeline;
         }),
-        hmset: vi.fn((_key: string, _fields: Record<string, string>) => {
-          commands.push(() => [null, globalRedisStorage.set(_key, _fields)]);
+        hmset: vi.fn((key: string, fields: Record<string, string>) => {
+          commands.push(() => {
+            globalRedisStorage.hset(key, fields);
+            return [null, 'OK'];
+          });
           return pipeline;
         }),
         set: vi.fn((key: string, value: any, ...args: any[]) => {

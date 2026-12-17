@@ -4,6 +4,7 @@ import {
   workflowRealtimeMQService,
   type WorkflowRealtimeMQService
 } from '@fastgpt/dal/redis/bullmq/services/workflowRealtime';
+import { workflowRunGateStore } from '@fastgpt/dal/redis/workflow/runGate';
 import {
   assertWorkflowRunInputSizeWithinLimit,
   workflowRunPayloadStore,
@@ -194,8 +195,16 @@ export class BullMQWorkflowRunTransport implements WorkflowRunTransport {
     return this.mqService.removePendingJob(params);
   }
 
-  isRunAlive(params: { runId: string; epoch: number }): Promise<boolean> {
-    return this.mqService.isJobAlive(params);
+  async isRunAlive(params: { runId: string; epoch: number }): Promise<boolean> {
+    if (await this.mqService.isJobAlive(params)) return true;
+    const gate = await workflowRunGateStore.getGate(params.runId).catch(() => undefined);
+    if (gate && gate.epoch > params.epoch) {
+      return this.mqService.isJobAlive({ runId: params.runId, epoch: gate.epoch });
+    }
+    if (gate?.handoffRequested) {
+      return this.mqService.isJobAlive({ runId: params.runId, epoch: gate.epoch + 1 });
+    }
+    return false;
   }
 
   subscribeStream(options: WorkflowStreamSubscribeOptions): Promise<WorkflowStreamSubscription> {

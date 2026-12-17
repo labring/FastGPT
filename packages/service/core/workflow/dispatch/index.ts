@@ -59,6 +59,7 @@ import { createWorkflowRuntimeSummary } from './utils/summary';
 import { checkEntryModeration, consumeEntryModerationChecked } from '../../plugin/moderation/entry';
 import { createWorkflowCheckpointContext } from '../checkpoint/context';
 import type { WorkflowCheckpointContext } from '../checkpoint/type';
+import type { WorkflowStepMemoContext } from '../memo/context';
 
 const logger = getLogger(LogCategories.MODULE.WORKFLOW.DISPATCH);
 
@@ -113,6 +114,10 @@ type Props = Pick<
   runId?: string;
   /** 可选：外部停止信号（如 Worker CAS 失租中止信号或 v1 run 级断连信号），与内部 stopSignal 合并传播。 */
   externalStopSignal?: AbortSignal;
+  /** 可选：阶段二节点级备忘上下文（提供 runId/epoch 级备忘短路、确定性 ID 与双闸门管理）。 */
+  stepMemoContext?: WorkflowStepMemoContext;
+  /** 可选：首次创建 `usageId` 后触发回调，供 Worker 将 `usageId` 记入 `wf:gate:{runId}` 供跨代复用。 */
+  onUsageIdCreated?: (usageId: string) => Promise<void> | void;
 };
 
 // Run workflow：支持传入 usageSource 配合可选复用 usageId（交互续跑场景），或单独传入 usageId / concatUsage。
@@ -164,6 +169,8 @@ export async function dispatchWorkFlow({
   authorizedFileManifest,
   runId,
   externalStopSignal,
+  stepMemoContext,
+  onUsageIdCreated,
   ...data
 }: Props & WorkflowUsageProps): Promise<DispatchFlowResponse> {
   const { stream, runningUserInfo, runningAppInfo, histories, query, chatId } = data;
@@ -322,6 +329,16 @@ export async function dispatchWorkFlow({
         ])
     );
 
+    if (!usageId && newUsageId && onUsageIdCreated) {
+      await Promise.resolve(onUsageIdCreated(newUsageId)).catch((error) => {
+        logger.warn('Failed to record created usageId in workflow run gate', {
+          runId,
+          usageId: newUsageId,
+          error
+        });
+      });
+    }
+
     const variableState = await profileStage({ event: 'wf.variable.state' }, () =>
       WorkflowVariableState.create({
         timezone,
@@ -366,6 +383,7 @@ export async function dispatchWorkFlow({
         chatId,
         chatItemDataId: responseChatItemId,
         nodeResponseWriteConfig,
+        skipPersistResponseIds: stepMemoContext?.alreadyPersistedResponseIds,
         apiVersion: apiVersion,
         responseAllData: responseAllData,
         responseDetail: responseDetail
@@ -397,6 +415,7 @@ export async function dispatchWorkFlow({
         }),
         nodeResponseSink,
         checkpointContext: activeCheckpointContext,
+        ...(stepMemoContext ? { stepMemoContext } : {}),
         mcpClientMemory: {},
         fileContext,
         resourceContext,

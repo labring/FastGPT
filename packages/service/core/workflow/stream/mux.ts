@@ -123,6 +123,7 @@ type ActiveSubscriber = {
   catchupInFlight: boolean;
   needExtraCatchupPass: boolean;
   pendingCatchupComplete: boolean;
+  catchupCompleteFired: boolean;
   catchupBoundarySeq: number;
   paused: boolean;
   pausedSince: number;
@@ -175,6 +176,7 @@ export class WorkflowStreamMux {
   private readonly maxQueuedBytes: number;
 
   private readonly streams = new Map<string, ActiveStreamBucket>();
+  private readonly subscribersByRunId = new Map<string, Set<ActiveSubscriber>>();
   private readonly runRefCounts = new Map<string, number>();
   private readonly dirtyStreams = new Set<string>();
   private notifySubscriber: NotifySubscriberHandle | undefined;
@@ -250,7 +252,61 @@ export class WorkflowStreamMux {
     return this.notifySubscriber;
   }
 
+  /**
+   * 阶段二代次无缝切换：当门铃宣告同 `runId` 已推进至更高 `epoch`（如停机交接或硬崩红线收敛），
+   * 自动把仍在等待中的本地订阅者迁移至新代次 Stream 桶并从头追平，无需前端感知或变更 SSE 协议。
+   */
+  private promoteSubscriberEpoch(sub: ActiveSubscriber, nextEpoch: number) {
+    if (sub.closed || sub.reachedTerminal || nextEpoch <= sub.epoch) return;
+    const oldBucket = this.streams.get(sub.streamRef);
+    if (oldBucket) {
+      oldBucket.subscribers.delete(sub);
+      if (oldBucket.subscribers.size === 0) {
+        this.streams.delete(sub.streamRef);
+        this.dirtyStreams.delete(sub.streamRef);
+      }
+    }
+
+    const nextStreamRef = `${sub.runId}:${nextEpoch}`;
+    sub.epoch = nextEpoch;
+    sub.streamRef = nextStreamRef;
+    sub.lastDeliveredSeq = -1;
+    sub.lastStreamId = '';
+    sub.lastActivityAt = Date.now();
+    sub.catchingUp = true;
+    sub.needExtraCatchupPass = true;
+    sub.queuedFrames.length = 0;
+    sub.queuedBytes = 0;
+
+    let nextBucket = this.streams.get(nextStreamRef);
+    if (!nextBucket) {
+      nextBucket = {
+        runId: sub.runId,
+        epoch: nextEpoch,
+        streamRef: nextStreamRef,
+        cursor: '0-0',
+        lastPulledSeq: -1,
+        lastReadAt: Date.now(),
+        subscribers: new Set()
+      };
+      this.streams.set(nextStreamRef, nextBucket);
+    }
+    nextBucket.subscribers.add(sub);
+
+    if (!sub.catchupInFlight && !sub.paused) {
+      void this.runCatchupStep(sub, false);
+    }
+  }
+
   private handleDoorbell(doorbell: WorkflowNotifyDoorbell) {
+    const runSubscribers = this.subscribersByRunId.get(doorbell.runId);
+    if (runSubscribers) {
+      for (const sub of Array.from(runSubscribers)) {
+        if (!sub.closed && !sub.reachedTerminal && doorbell.epoch > sub.epoch) {
+          this.promoteSubscriberEpoch(sub, doorbell.epoch);
+        }
+      }
+    }
     const streamRef = `${doorbell.runId}:${doorbell.epoch}`;
     const bucket = this.streams.get(streamRef);
     if (!bucket || (doorbell.seq <= bucket.lastPulledSeq && !doorbell.isTerminal)) return;
@@ -428,6 +484,9 @@ export class WorkflowStreamMux {
   private fireCatchupComplete(sub: ActiveSubscriber) {
     if (sub.closed || !sub.pendingCatchupComplete) return;
     sub.pendingCatchupComplete = false;
+    // 跨代次切换后不重复发射 `onCatchupComplete`，避免 `/resume` 等调用方重复下发 `live` 相位事件。
+    if (sub.catchupCompleteFired) return;
+    sub.catchupCompleteFired = true;
     try {
       if (sub.onCatchupComplete?.({ reachedTerminal: sub.reachedTerminal }) === false) {
         this.pauseSubscriber(sub);
@@ -542,15 +601,23 @@ export class WorkflowStreamMux {
   }
 
   private async catchUpSubscriberRange(sub: ActiveSubscriber): Promise<boolean> {
-    const bucket = this.streams.get(sub.streamRef);
-    while (!sub.closed && !sub.reachedTerminal && !sub.paused) {
+    const targetStreamRef = sub.streamRef;
+    const targetEpoch = sub.epoch;
+    const bucket = this.streams.get(targetStreamRef);
+    while (
+      !sub.closed &&
+      !sub.reachedTerminal &&
+      !sub.paused &&
+      sub.streamRef === targetStreamRef
+    ) {
       const entries = await this.store.rangeEntries({
         runId: sub.runId,
-        epoch: sub.epoch,
+        epoch: targetEpoch,
         start: sub.lastStreamId ? `(${sub.lastStreamId}` : '-',
         end: '+',
         count: this.readCount
       });
+      if (sub.streamRef !== targetStreamRef) return false;
       if (sub.closed || sub.reachedTerminal) return true;
       if (entries.length === 0) {
         if (sub.needExtraCatchupPass) {
@@ -561,6 +628,7 @@ export class WorkflowStreamMux {
       }
 
       for (const entry of entries) {
+        if (sub.streamRef !== targetStreamRef) return false;
         if (sub.closed || sub.reachedTerminal) return true;
         if (sub.paused) return false;
         if (bucket) {
@@ -576,6 +644,7 @@ export class WorkflowStreamMux {
         this.deliverFrameToSubscriber(sub, entry);
       }
 
+      if (sub.streamRef !== targetStreamRef) return false;
       if (sub.closed || sub.reachedTerminal) return true;
       if (sub.paused) return false;
       if (entries.length < this.readCount) {
@@ -626,6 +695,14 @@ export class WorkflowStreamMux {
 
   private async removeSubscriber(sub: ActiveSubscriber): Promise<void> {
     this.clearSubscriberState(sub);
+    const runSubscribers = this.subscribersByRunId.get(sub.runId);
+    if (runSubscribers) {
+      runSubscribers.delete(sub);
+      if (runSubscribers.size === 0) {
+        this.subscribersByRunId.delete(sub.runId);
+      }
+    }
+
     const bucket = this.streams.get(sub.streamRef);
     if (!bucket || !bucket.subscribers.delete(sub)) return;
 
@@ -678,6 +755,7 @@ export class WorkflowStreamMux {
       catchupInFlight: false,
       needExtraCatchupPass: false,
       pendingCatchupComplete: false,
+      catchupCompleteFired: false,
       catchupBoundarySeq: -1,
       paused: false,
       pausedSince: 0,
@@ -707,6 +785,12 @@ export class WorkflowStreamMux {
       this.streams.set(streamRef, bucket);
     }
     bucket.subscribers.add(sub);
+    let runSubscribers = this.subscribersByRunId.get(options.runId);
+    if (!runSubscribers) {
+      runSubscribers = new Set();
+      this.subscribersByRunId.set(options.runId, runSubscribers);
+    }
+    runSubscribers.add(sub);
     this.runRefCounts.set(options.runId, (this.runRefCounts.get(options.runId) ?? 0) + 1);
     options.onSubscription?.(handle);
 
@@ -736,6 +820,7 @@ export class WorkflowStreamMux {
       bucket.subscribers.clear();
     }
     this.streams.clear();
+    this.subscribersByRunId.clear();
     this.runRefCounts.clear();
 
     const notify = this.notifySubscriber;

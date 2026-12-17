@@ -113,6 +113,8 @@ export const createWorkflowEntryNodeResponseSink = (
           chatId: string;
           chatItemDataId: string;
           nodeResponseWriteConfig: WorkflowNodeResponseWriteConfig;
+          /** 跨代次续跑时跳过已由前一代落盘的确定性节点详情 ID，防 `chat_item_responses` 重复树。 */
+          skipPersistResponseIds?: ReadonlySet<string>;
         }
       | { writer?: undefined; output?: undefined }
     ) = {}
@@ -132,7 +134,8 @@ export const createWorkflowEntryNodeResponseSink = (
           chatId: props.chatId,
           chatItemDataId: props.chatItemDataId,
           persistToDb: props.nodeResponseWriteConfig.persistToDb,
-          retainInMemory: props.nodeResponseWriteConfig.retainInMemory
+          retainInMemory: props.nodeResponseWriteConfig.retainInMemory,
+          skipPersistResponseIds: props.skipPersistResponseIds
         });
       }
     })();

@@ -1,0 +1,664 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
+import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
+import { workflowRealtimeMQService } from '@fastgpt/dal/redis/bullmq/services/workflowRealtime';
+import { workflowRunGateStore } from '@fastgpt/dal/redis/workflow/runGate';
+import {
+  workflowRunPayloadStore,
+  type WorkflowAppChatRunInput
+} from '@fastgpt/dal/redis/workflow/runPayload';
+import { workflowStreamStore } from '@fastgpt/dal/redis/workflow/stream';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import {
+  ChatGenerateStatusEnum,
+  ChatRoleEnum,
+  ChatSourceEnum,
+  ChatSourceTypeEnum
+} from '@fastgpt/global/core/chat/constants';
+import { SseResponseEventEnum } from '@fastgpt/global/core/workflow/runtime/constants';
+import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
+import {
+  resetWorkflowShutdownStop,
+  triggerWorkflowShutdownStop
+} from '@fastgpt/service/common/system/abort';
+import {
+  getChatGenerationLeaseState,
+  tryStartChatGenerationLease
+} from '@fastgpt/service/core/chat/generationLease';
+import { preChatRound } from '@fastgpt/service/core/chat/utils/prepare';
+import { WorkflowStreamWriter } from '@fastgpt/service/core/workflow/stream/writer';
+import { APP_COLLECTION_NAME, deleteAppDocs } from '@test/utils/appFixture';
+
+const mocks = vi.hoisted(() => ({
+  getAppVersionById: vi.fn(),
+  getAppLatestVersion: vi.fn(),
+  getRunningUserInfoByTmbId: vi.fn(),
+  dispatchWorkFlow: vi.fn(),
+  syncGeneratedChatTitleFromUserContent: vi.fn(),
+  recordUsage: vi.fn(),
+  createChatUsageRecord: vi.fn()
+}));
+
+vi.mock('@fastgpt/service/core/app/version/controller', () => ({
+  getAppVersionById: mocks.getAppVersionById,
+  getAppLatestVersion: mocks.getAppLatestVersion
+}));
+vi.mock('@fastgpt/service/support/user/team/utils', () => ({
+  getRunningUserInfoByTmbId: mocks.getRunningUserInfoByTmbId
+}));
+vi.mock('@fastgpt/service/core/workflow/dispatch', () => ({
+  dispatchWorkFlow: mocks.dispatchWorkFlow
+}));
+vi.mock('@fastgpt/service/core/chat/title', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/service/core/chat/title')>();
+  return {
+    ...actual,
+    syncGeneratedChatTitleFromUserContent: mocks.syncGeneratedChatTitleFromUserContent
+  };
+});
+vi.mock('@fastgpt/service/core/app/record/service', () => ({
+  appRecordService: { recordUsage: mocks.recordUsage }
+}));
+vi.mock('@fastgpt/service/support/wallet/usage/controller', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@fastgpt/service/support/wallet/usage/controller')>()),
+  createChatUsageRecord: mocks.createChatUsageRecord
+}));
+
+import { processWorkflowRealtimeJob } from '@/service/core/workflow/realtimeWorker';
+import { processWorkflowAsyncJob } from '@/service/core/workflow/asyncWorker';
+import { buildScheduledTriggerRunId } from '@/service/core/app/utils';
+
+describe('Workflow BullMQ Phase 2 unified handoff & hard-crash stall recovery (Scenarios 5 & 6)', () => {
+  let teamId: string;
+  let tmbId: string;
+  let appId: string;
+  let versionId: string;
+
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    resetWorkflowShutdownStop();
+    teamId = createEntityId();
+    tmbId = createEntityId();
+    appId = createEntityId();
+    versionId = createEntityId();
+
+    await Promise.all([
+      deleteAppDocs({}),
+      connectionMongo.connection.collection('chats').deleteMany({}),
+      connectionMongo.connection.collection('chatitems').deleteMany({})
+    ]);
+
+    await connectionMongo.connection.collection(APP_COLLECTION_NAME).insertOne({
+      _id: new Types.ObjectId(appId),
+      teamId: new Types.ObjectId(teamId),
+      tmbId: new Types.ObjectId(tmbId),
+      name: 'Phase2 App',
+      type: AppTypeEnum.workflow,
+      version: 'v2',
+      publishedVersionId: new Types.ObjectId(versionId),
+      scheduledTriggerConfig: {
+        cronString: '0 * * * *',
+        timezone: 'Asia/Shanghai',
+        defaultPrompt: 'daily job'
+      }
+    });
+
+    const versionPayload = {
+      versionId,
+      nodes: [],
+      edges: [],
+      chatConfig: {},
+      resources: []
+    };
+    mocks.getAppVersionById.mockResolvedValue(versionPayload);
+    mocks.getAppLatestVersion.mockResolvedValue(versionPayload);
+    mocks.getRunningUserInfoByTmbId.mockResolvedValue({
+      tmbId,
+      teamId,
+      username: 'phase2',
+      memberName: 'Phase2 User'
+    });
+    mocks.syncGeneratedChatTitleFromUserContent.mockResolvedValue('Title');
+    mocks.recordUsage.mockResolvedValue(undefined);
+    mocks.createChatUsageRecord.mockResolvedValue('usage-sched-1');
+  });
+
+  afterEach(() => {
+    resetWorkflowShutdownStop();
+    vi.restoreAllMocks();
+  });
+
+  const prepareRealtimeFixture = async (runId: string) => {
+    const chatId = `chat-${createEntityId()}`;
+    const responseChatItemId = `resp-${createEntityId()}`;
+    const userContent = {
+      obj: ChatRoleEnum.Human as const,
+      value: [{ text: { content: 'run phase2' } }]
+    };
+
+    const prepared = await preChatRound({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: appId,
+      chatId,
+      teamId,
+      tmbId,
+      source: ChatSourceEnum.online,
+      userContent,
+      responseChatItemId,
+      resolveInteractiveCheckpoint: false
+    });
+    prepared.handoffGenerationLease?.();
+
+    const input: WorkflowAppChatRunInput = {
+      kind: 'appChat',
+      runId,
+      epoch: 1,
+      teamId,
+      tmbId,
+      uid: tmbId,
+      chatId,
+      responseChatItemId,
+      stream: true,
+      enqueuedAt: Date.now(),
+      shouldPersistChatRound: true,
+      shouldFinalizePreparedRound: true,
+      shouldGenerateTitle: false,
+      requestContext: { lang: 'zh-CN' },
+      lease: {
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: appId,
+        chatId,
+        expectedValue: prepared.getGenerationLeaseValue!(),
+        recovery: { responseChatItemId }
+      },
+      entryModerationChecked: { queryChecked: true, variablesChecked: true },
+      authorizedFiles: [],
+      maxFileAmount: 5,
+      maxBytesPerFile: 1024 * 1024,
+      userContent,
+      query: userContent.value,
+      historyLimit: 6,
+      apiVersion: 'v2',
+      appId,
+      appVersionId: versionId,
+      detail: true,
+      showCite: true,
+      showRunningStatus: false,
+      responseAllData: false,
+      workflowRetainDatasetCite: false,
+      jsonRetainDatasetCite: false,
+      authType: AuthUserTypeEnum.token,
+      source: ChatSourceEnum.online,
+      sourceName: 'web',
+      variables: {}
+    };
+    await workflowRunPayloadStore.setInput(input);
+    return { input, chatId, responseChatItemId, prepared };
+  };
+
+  it('Scenario 5a: hands off cleanly on shutdown drain timeout before visible stream and completes seamlessly in epoch 2 reusing usageId', async () => {
+    const runId = `run-handoff-${createEntityId()}`;
+    const { chatId, responseChatItemId } = await prepareRealtimeFixture(runId);
+
+    const enqueueSpy = vi
+      .spyOn(workflowRealtimeMQService, 'enqueueRun')
+      .mockResolvedValue({ id: 'job-e2' } as any);
+
+    const observedUsageIds: Array<string | undefined> = [];
+    const observedEpochs: number[] = [];
+
+    // Epoch 1: 记录 usageId 后收到优雅停机信号（未吐可见流且无在途外部写）→ 触发主动交接而非落 interrupted
+    mocks.dispatchWorkFlow.mockImplementationOnce(async (params: any) => {
+      observedEpochs.push(params.stepMemoContext.epoch);
+      observedUsageIds.push(params.usageId);
+      await params.onUsageIdCreated?.('usage-shared-1');
+      triggerWorkflowShutdownStop();
+      return {
+        flowUsages: [],
+        assistantResponses: [],
+        newVariables: {},
+        durationSeconds: 0.2,
+        stopped: true,
+        usageId: 'usage-shared-1'
+      };
+    });
+
+    await processWorkflowRealtimeJob({
+      id: 'job-e1',
+      data: { runId, epoch: 1, kind: 'appChat' }
+    });
+
+    // 校验已交接给 epoch 2：入队 epoch=2、租约未释放、DB 未被落 interrupted、wf:input 与 wf:gate 保留
+    expect(enqueueSpy).toHaveBeenCalledWith({ runId, epoch: 2, kind: 'appChat' });
+    const leaseMidHandoff = await getChatGenerationLeaseState({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: appId,
+      chatId
+    });
+    expect(leaseMidHandoff.status).toBe(ChatGenerateStatusEnum.generating);
+    const gateMid = await workflowRunGateStore.getGate(runId);
+    expect(gateMid?.handoffRequested).toBe(true);
+    expect(gateMid?.usageId).toBe('usage-shared-1');
+    expect(await workflowRunPayloadStore.getInput(runId)).toBeDefined();
+
+    // 重置本机停机信号模拟健康 Pod B 接力消费 epoch=2
+    resetWorkflowShutdownStop();
+    mocks.dispatchWorkFlow.mockImplementationOnce(async (params: any) => {
+      observedEpochs.push(params.stepMemoContext.epoch);
+      observedUsageIds.push(params.usageId);
+      return {
+        flowUsages: [],
+        assistantResponses: [{ text: { content: 'epoch 2 seamless final answer' } }],
+        newVariables: {},
+        durationSeconds: 0.3,
+        stopped: false,
+        usageId: params.usageId
+      };
+    });
+
+    await processWorkflowRealtimeJob({
+      id: 'job-e2',
+      data: { runId, epoch: 2, kind: 'appChat' }
+    });
+
+    expect(observedEpochs).toEqual([1, 2]);
+    expect(observedUsageIds).toEqual([undefined, 'usage-shared-1']);
+
+    // 终态落盘成功、租约释放、Redis 载荷与闸门清理完毕
+    const aiItem = await injectRepo(ChatItemRepoToken).findByDataId({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: appId,
+      chatId,
+      dataId: responseChatItemId,
+      obj: ChatRoleEnum.AI,
+      fields: ['value', 'errorMsg']
+    });
+    expect(aiItem?.value).toEqual([{ text: { content: 'epoch 2 seamless final answer' } }]);
+    expect(aiItem?.errorMsg ?? '').toBe('');
+
+    const leaseAfter = await getChatGenerationLeaseState({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: appId,
+      chatId
+    });
+    expect(leaseAfter.status).toBe(ChatGenerateStatusEnum.done);
+    expect(await workflowRunGateStore.getGate(runId)).toBeUndefined();
+    expect(await workflowRunPayloadStore.getInput(runId)).toBeUndefined();
+  });
+
+  it('Scenario 5b: auto-resumes on hard-crash stall redelivery (maxStalledCount=1) even after lease expiry when both gates are clean', async () => {
+    const runId = `run-stall-resume-${createEntityId()}`;
+    const { input, chatId, responseChatItemId, prepared } = await prepareRealtimeFixture(runId);
+
+    // 模拟 Pod A 硬崩：已初始化 wf:gate（epoch=1，双闸门干净，已记 usageId），并已推进 chats.genEpoch=1，
+    // 随后 Pod A 进程死亡导致租约 TTL 过期（此处显式释放模拟过期）。
+    await workflowRunGateStore.initGate({
+      runId,
+      epoch: 1,
+      leaseExpectedValue: input.lease!.expectedValue,
+      usageId: 'usage-stall-1'
+    });
+    await injectRepo(ChatRepoToken).claimGenerationEpoch({
+      data: {
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: appId,
+        chatId,
+        genRunId: runId,
+        genEpoch: 1,
+        replaceDifferentRun: true
+      }
+    });
+    await prepared.releaseGenerationLease?.();
+
+    const received: { epoch?: number; usageId?: string } = {};
+    mocks.dispatchWorkFlow.mockImplementationOnce(async (params: any) => {
+      received.epoch = params.stepMemoContext.epoch;
+      received.usageId = params.usageId;
+      return {
+        flowUsages: [],
+        assistantResponses: [{ text: { content: 'recovered after hard crash' } }],
+        newVariables: {},
+        durationSeconds: 0.4,
+        stopped: false,
+        usageId: params.usageId
+      };
+    });
+
+    // BullMQ 判 stall 后以原 job.data (epoch=1) + attemptsStarted=2 重投给健康 Pod B
+    await processWorkflowRealtimeJob({
+      id: 'job-stall-1',
+      attemptsStarted: 2,
+      data: { runId, epoch: 1, kind: 'appChat' }
+    });
+
+    expect(received).toEqual({ epoch: 2, usageId: 'usage-stall-1' });
+    const aiItem = await injectRepo(ChatItemRepoToken).findByDataId({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: appId,
+      chatId,
+      dataId: responseChatItemId,
+      obj: ChatRoleEnum.AI,
+      fields: ['value', 'errorMsg']
+    });
+    expect(aiItem?.value).toEqual([{ text: { content: 'recovered after hard crash' } }]);
+    expect(aiItem?.errorMsg ?? '').toBe('');
+  });
+
+  it('Scenario 6a: intercepts hard-crash stall after visible stream emission, preserves approved partial text, commits interrupted CAS, releases lease, and emits terminal unlock frame', async () => {
+    const runId = `run-redline-stream-${createEntityId()}`;
+    const { input, chatId, responseChatItemId } = await prepareRealtimeFixture(runId);
+
+    // 模拟 Pod A 在 epoch=1 已写出 50 字可见回答流帧（先置位 hasEmittedVisibleStream=1）随后硬崩
+    await workflowRunGateStore.initGate({
+      runId,
+      epoch: 1,
+      leaseExpectedValue: input.lease!.expectedValue
+    });
+    await injectRepo(ChatRepoToken).claimGenerationEpoch({
+      data: {
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: appId,
+        chatId,
+        genRunId: runId,
+        genEpoch: 1,
+        replaceDifferentRun: true
+      }
+    });
+    const podAWriter = new WorkflowStreamWriter({
+      runId,
+      epoch: 1,
+      batchIntervalMs: 0,
+      onBeforeFirstVisibleStreamWrite: async () => {
+        await workflowRunGateStore.markVisibleStreamEmitted({ runId, epoch: 1 });
+      }
+    });
+    await podAWriter.emitStarted();
+    podAWriter.writeSse({
+      event: SseResponseEventEnum.answer,
+      data: JSON.stringify({
+        choices: [{ delta: { content: '已过审前50字内容保留在流中' }, finish_reason: null }]
+      })
+    });
+    await podAWriter.fence();
+    podAWriter.dispose(); // 模拟 SIGKILL 未写终止帧
+
+    // Pod B 收到 stall 重投
+    await processWorkflowRealtimeJob({
+      id: 'job-redline-stream',
+      attemptsStarted: 2,
+      data: { runId, epoch: 1, kind: 'appChat' }
+    });
+
+    // 严禁重跑工作流拼字
+    expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
+
+    // 校验 DB 落盘 interrupted 且保留了已过审半截文本
+    const chatDoc = await connectionMongo.connection.collection('chats').findOne({ chatId });
+    expect(chatDoc?.metadata).toMatchObject({
+      terminationStatus: 'interrupted',
+      terminationReason: 'stall'
+    });
+    expect(chatDoc?.genRunId).toBeUndefined();
+    expect(chatDoc?.genEpoch).toBeUndefined();
+
+    const aiItem = await injectRepo(ChatItemRepoToken).findByDataId({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: appId,
+      chatId,
+      dataId: responseChatItemId,
+      obj: ChatRoleEnum.AI,
+      fields: ['value', 'errorMsg']
+    });
+    expect(aiItem?.value).toEqual([{ text: { content: '已过审前50字内容保留在流中' } }]);
+    expect(aiItem?.errorMsg).toBeTruthy();
+
+    // 校验租约已释放，且 wf:stream:{runId}:2 写入终止 error 帧立刻解锁前端
+    const leaseState = await getChatGenerationLeaseState({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: appId,
+      chatId
+    });
+    expect(leaseState.status).toBe(ChatGenerateStatusEnum.done);
+
+    const epoch2Frames = await workflowStreamStore.rangeEntries({
+      runId,
+      epoch: 2,
+      start: '-',
+      end: '+',
+      count: 20
+    });
+    expect(epoch2Frames.some((f) => f.kind === 'terminal' && f.payload.status === 'error')).toBe(
+      true
+    );
+  });
+
+  it('Scenario 6b: intercepts hard-crash stall during in-flight non-idempotent write / stateful sandbox loop without replaying', async () => {
+    const runId = `run-redline-write-${createEntityId()}`;
+    const { input, chatId } = await prepareRealtimeFixture(runId);
+
+    // 模拟 Pod A 进入 httpRequest468 / agent 沙箱循环前置位 inFlightWriteCount=1 后硬崩
+    await workflowRunGateStore.initGate({
+      runId,
+      epoch: 1,
+      leaseExpectedValue: input.lease!.expectedValue
+    });
+    await workflowRunGateStore.enterNonIdempotentWrite({ runId, epoch: 1 });
+    await injectRepo(ChatRepoToken).claimGenerationEpoch({
+      data: {
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: appId,
+        chatId,
+        genRunId: runId,
+        genEpoch: 1,
+        replaceDifferentRun: true
+      }
+    });
+
+    await processWorkflowRealtimeJob({
+      id: 'job-redline-write',
+      attemptsStarted: 2,
+      data: { runId, epoch: 1, kind: 'appChat' }
+    });
+
+    expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
+
+    const chatDoc = await connectionMongo.connection.collection('chats').findOne({ chatId });
+    expect(chatDoc?.metadata).toMatchObject({
+      terminationStatus: 'interrupted',
+      terminationReason: 'stall'
+    });
+
+    const leaseState = await getChatGenerationLeaseState({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: appId,
+      chatId
+    });
+    expect(leaseState.status).toBe(ChatGenerateStatusEnum.done);
+
+    const epoch2Frames = await workflowStreamStore.rangeEntries({
+      runId,
+      epoch: 2,
+      start: '-',
+      end: '+',
+      count: 20
+    });
+    expect(epoch2Frames.some((f) => f.kind === 'terminal' && f.payload.status === 'error')).toBe(
+      true
+    );
+  });
+
+  it('refuses to hijack another run lease when redline takeover arrives after user started a brand new turn', async () => {
+    const runId = `run-hijack-guard-${createEntityId()}`;
+    const { chatId, prepared } = await prepareRealtimeFixture(runId);
+    await workflowRunGateStore.initGate({
+      runId,
+      epoch: 1,
+      leaseExpectedValue: prepared.getGenerationLeaseValue!()
+    });
+    await workflowRunGateStore.enterNonIdempotentWrite({ runId, epoch: 1 });
+
+    // 原租约过期，用户已启动全新的 runId='run-new-turn'
+    await prepared.releaseGenerationLease?.();
+    const newTurnLease = await tryStartChatGenerationLease({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: appId,
+      chatId,
+      responseChatItemId: 'resp-new',
+      runId: 'run-new-turn',
+      epoch: 1
+    });
+
+    try {
+      await processWorkflowRealtimeJob({
+        id: 'job-stale-redline',
+        attemptsStarted: 2,
+        data: { runId, epoch: 1, kind: 'appChat' }
+      });
+
+      const currentLease = await getChatGenerationLeaseState({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: appId,
+        chatId
+      });
+      expect(currentLease.status).toBe(ChatGenerateStatusEnum.generating);
+      expect(currentLease.runId).toBe('run-new-turn');
+    } finally {
+      await newTurnLease?.release();
+    }
+  });
+
+  it('recovers workflowAsync scheduleTrigger on stall reusing (chatId, responseChatItemId, usageId) and blocks in-flight write redline', async () => {
+    const slotTime = Date.now();
+    const runId = buildScheduledTriggerRunId({ appId, slotTime });
+    const chatId = `sched-chat-${createEntityId()}`;
+    const responseChatItemId = `sched-resp-${createEntityId()}`;
+
+    const userContent: {
+      obj: ChatRoleEnum.Human;
+      value: Array<{ text: { content: string } }>;
+      dataId?: string;
+    } = {
+      obj: ChatRoleEnum.Human,
+      value: [{ text: { content: 'daily job' } }]
+    };
+    await preChatRound({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: appId,
+      chatId,
+      teamId,
+      tmbId,
+      source: ChatSourceEnum.cronJob,
+      userContent,
+      responseChatItemId,
+      resolveInteractiveCheckpoint: false
+    }).then((r) => r.releaseGenerationLease?.());
+
+    await injectRepo(ChatRepoToken).claimGenerationEpoch({
+      data: {
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: appId,
+        chatId,
+        genRunId: runId,
+        genEpoch: 1,
+        replaceDifferentRun: true
+      }
+    });
+    await workflowRunGateStore.initGate({
+      runId,
+      epoch: 1,
+      usageId: 'usage-sched-reused',
+      chatId,
+      responseChatItemId,
+      humanDataId: userContent.dataId!
+    });
+
+    const observed: { usageId?: string; chatId?: string; epoch?: number } = {};
+    mocks.dispatchWorkFlow.mockImplementationOnce(async (params: any) => {
+      observed.usageId = params.usageId;
+      observed.chatId = params.chatId;
+      observed.epoch = params.stepMemoContext?.epoch;
+      return {
+        assistantResponses: [{ text: { content: 'sched recovered' } }],
+        durationSeconds: 0.5,
+        stopped: false
+      };
+    });
+
+    await processWorkflowAsyncJob({
+      id: `workflow-schedule-${appId}-${slotTime}`,
+      attemptsStarted: 2,
+      data: {
+        kind: 'scheduleTrigger',
+        appId,
+        slotTime,
+        publishedVersionId: versionId
+      }
+    });
+
+    expect(observed).toEqual({
+      usageId: 'usage-sched-reused',
+      chatId,
+      epoch: 2
+    });
+    expect(mocks.createChatUsageRecord).not.toHaveBeenCalled();
+
+    // 测试定时任务命中在途外部写红线：绝不重跑，CAS 落盘 interrupted
+    const slotTimeRedline = slotTime + 60_000;
+    const redlineRunId = buildScheduledTriggerRunId({ appId, slotTime: slotTimeRedline });
+    const redlineChatId = `sched-redline-${createEntityId()}`;
+    const redlineRespId = `sched-redline-resp-${createEntityId()}`;
+    await preChatRound({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: appId,
+      chatId: redlineChatId,
+      teamId,
+      tmbId,
+      source: ChatSourceEnum.cronJob,
+      userContent: { obj: ChatRoleEnum.Human, value: [{ text: { content: 'daily job' } }] },
+      responseChatItemId: redlineRespId,
+      resolveInteractiveCheckpoint: false
+    }).then((r) => r.releaseGenerationLease?.());
+    await injectRepo(ChatRepoToken).claimGenerationEpoch({
+      data: {
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: appId,
+        chatId: redlineChatId,
+        genRunId: redlineRunId,
+        genEpoch: 1,
+        replaceDifferentRun: true
+      }
+    });
+    await workflowRunGateStore.initGate({
+      runId: redlineRunId,
+      epoch: 1,
+      usageId: 'usage-sched-2',
+      chatId: redlineChatId,
+      responseChatItemId: redlineRespId
+    });
+    await workflowRunGateStore.enterNonIdempotentWrite({ runId: redlineRunId, epoch: 1 });
+
+    mocks.dispatchWorkFlow.mockClear();
+    await processWorkflowAsyncJob({
+      id: `workflow-schedule-${appId}-${slotTimeRedline}`,
+      attemptsStarted: 2,
+      data: {
+        kind: 'scheduleTrigger',
+        appId,
+        slotTime: slotTimeRedline,
+        publishedVersionId: versionId
+      }
+    });
+
+    expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
+    const redlineChat = await connectionMongo.connection
+      .collection('chats')
+      .findOne({ chatId: redlineChatId });
+    expect(redlineChat?.metadata).toMatchObject({
+      terminationStatus: 'interrupted',
+      terminationReason: 'stall'
+    });
+  });
+});

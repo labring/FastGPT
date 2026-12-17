@@ -116,7 +116,7 @@ export class WorkflowRealtimeMQService {
   }
 
   /**
-   * 创建在线实时工作流 Worker（默认并发 50、`maxStalledCount: 0`、`lockDuration: 120_000`）。
+   * 创建在线实时工作流 Worker（默认并发 50、`maxStalledCount: 1`、`lockDuration: 120_000`）。
    */
   getWorker(
     processor: Processor<WorkflowRealtimeJobData>,

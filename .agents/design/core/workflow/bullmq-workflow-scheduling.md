@@ -558,18 +558,18 @@ export const ChatStepMemoDomainReadSchema = z.object({
 
 ### 阶段二（单分支 4 Commit + `pro/` 最小配套 PR）：多代次防重闭环 + 节点级备忘续跑 + 受控崩溃重试
 
-- [ ] **Commit 1 — 多代次 `epoch` 防双写与停止隔离**：
-  - [ ] `chats` 新增可选 `genRunId` / `genEpoch`，Worker 领取新代次原子推进；`finalizeChatRound`、`updateInteractiveChat`、`failChatRound` 及事务外 `app_chat_logs` `$inc` 统计统一接入 `epoch` CAS。
-  - [ ] `WorkflowStopSignalCache` 携带/校验 `runId`，防止跨代清理误删新一轮停止信号。
-- [ ] **Commit 2 — 计费严格幂等（主仓 + `pro/` 最小配套 PR）**：
-  - [ ] `usage_items` 新增可选 `dedupeKey` 与托管局部唯一索引 `fg_usage_item_dedupe_u`（`partialFilterExpression: { dedupeKey: { $type: 'string' } }`）。
-  - [ ] `UsageItemRepository` 批量插入忽略重复键冲突并返回实际新插子集；同步提 `pro/` 最小 PR 改造 `pushUsageItemsTimer` 仅汇总新插明细累加 `totalPoints` 与扣减套餐余额。
-- [ ] **Commit 3 — 新增 `chat_step_memos` 域仓储**（`packages/dal/db/repos/chatStepMemo/`）：
-  - [ ] 定义 Read/Write Zod Schema、Mongo 集合与托管索引（`fg_chat_memo_run_key_u`、`fg_chat_memo_expire_ttl`、`fg_chat_memo_chat_idx`），注册 `packages/dal/package.json` `exports` 与 `registry.ts`。
-  - [ ] 超 64KB 输出复用 `S3ToolOutputSpillSource`，并接入会话/应用删除级联清理。
-- [ ] **Commit 4 — `WorkflowQueue` 备忘读写、双闸门与停机/崩溃统一接管**：
-  - [ ] 引入 `(scopePath, nodeId)` 局部 `activationIdx`、入参 SHA-256 `inputDigest` 与 Redis 双闸门（`hasEmittedVisibleStream` / `inFlightNonIdempotentWrite`，随运行心跳续期 `wf:input:{runId}` 与闸门键 TTL）。
-  - [ ] 实现昂贵幂等节点、只读 `readFiles`、未吐流节点与已完成外部写节点的备忘追加，以及 `epoch + 1` 短路重放（跳过上游、不重发 SSE、不重扣费、`inputDigest` 漂移安全失效）；`chat_item_responses` / `chat_subagent_items` `response.id` 按 `(runId, memoKey)` 确定性派生。
-  - [ ] 工作流队列放开 `maxStalledCount: 1`（`attempts` 维持 `1`），打通停机超预算主动 `handoff` 与硬崩 stall 重投的统一接管入口（检双闸门：安全续跑，命中红线 CAS 落 `interrupted` + 释租 + 推终止帧解锁前端）。
-- [ ] **6 项必测验收**：
-  - [ ] 覆盖 `chatStepMemo` 契约/S3 溢出/级联清理、备忘短路命中与 `inputDigest` 漂移失效、停机交接与硬崩 stall (`maxStalledCount: 1`) 自动续跑、已吐字与在途外部写/沙箱红线拦截、`epoch` 僵尸写者 CAS 与 `usage_items` + `pro/` 防双扣，以及主仓/`pro/` `typecheck`、`pnpm typecheck:test`、`eslint` 全绿。
+- [x] **Commit 1 — 多代次 `epoch` 防双写与停止隔离**：
+  - [x] `chats` 新增可选 `genRunId` / `genEpoch`，Worker 领取新代次原子推进；`finalizeChatRound`、`updateInteractiveChat`、`failChatRound` 及事务外 `app_chat_logs` `$inc` 统计统一接入 `epoch` CAS。
+  - [x] `WorkflowStopSignalCache` 携带/校验 `runId`，防止跨代清理误删新一轮停止信号。
+- [x] **Commit 2 — 计费严格幂等（主仓 + `pro/` 最小配套 PR）**：
+  - [x] `usage_items` 新增可选 `dedupeKey` 与托管局部唯一索引 `fg_usage_item_dedupe_u`（`partialFilterExpression: { dedupeKey: { $type: 'string' } }`）。
+  - [x] `UsageItemRepository` 批量插入忽略重复键冲突并返回实际新插子集；同步提 `pro/` 最小 PR 改造 `pushUsageItemsTimer` 仅汇总新插明细累加 `totalPoints` 与扣减套餐余额。
+- [x] **Commit 3 — 新增 `chat_step_memos` 域仓储**（`packages/dal/db/repos/chatStepMemo/`）：
+  - [x] 定义 Read/Write Zod Schema、Mongo 集合与托管索引（`fg_chat_memo_run_key_u`、`fg_chat_memo_expire_ttl`、`fg_chat_memo_chat_idx`），注册 `packages/dal/package.json` `exports` 与 `registry.ts`。
+  - [x] 超 64KB 输出复用 `S3ToolOutputSpillSource`，并接入会话/应用删除级联清理。
+- [x] **Commit 4 — `WorkflowQueue` 备忘读写、双闸门与停机/崩溃统一接管**：
+  - [x] 引入 `(scopePath, nodeId)` 局部 `activationIdx`、入参 SHA-256 `inputDigest` 与 Redis 双闸门（`hasEmittedVisibleStream` / `inFlightNonIdempotentWrite`，随运行心跳续期 `wf:input:{runId}` 与闸门键 TTL）。
+  - [x] 实现昂贵幂等节点、只读 `readFiles`、未吐流节点与已完成外部写节点的备忘追加，以及 `epoch + 1` 短路重放（跳过上游、不重发 SSE、不重扣费、`inputDigest` 漂移安全失效）；`chat_item_responses` / `chat_subagent_items` `response.id` 按 `(runId, memoKey)` 确定性派生。
+  - [x] 工作流队列放开 `maxStalledCount: 1`（`attempts` 维持 `1`），打通停机超预算主动 `handoff` 与硬崩 stall 重投的统一接管入口（检双闸门：安全续跑，命中红线 CAS 落 `interrupted` + 释租 + 推终止帧解锁前端）。
+- [x] **6 项必测验收**：
+  - [x] 覆盖 `chatStepMemo` 契约/S3 溢出/级联清理、备忘短路命中与 `inputDigest` 漂移失效、停机交接与硬崩 stall (`maxStalledCount: 1`) 自动续跑、已吐字与在途外部写/沙箱红线拦截、`epoch` 僵尸写者 CAS 与 `usage_items` + `pro/` 防双扣，以及主仓/`pro/` `typecheck`、`pnpm typecheck:test`、`eslint` 全绿。

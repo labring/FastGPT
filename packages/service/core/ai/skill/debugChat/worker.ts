@@ -22,6 +22,7 @@ import {
 import { workflowSseEvent } from '@fastgpt/global/core/workflow/runtime/sse';
 import type { localeType } from '@fastgpt/global/common/i18n/type';
 import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
+import { getWorkflowShutdownSignal } from '../../../../common/system/abort';
 import { getLogger, LogCategories } from '../../../../common/logger';
 import { assertAuthModels } from '../../../../support/permission/model/auth';
 import { getRunningUserInfoByTmbId } from '../../../../support/user/team/utils';
@@ -57,7 +58,9 @@ export const executeSkillDebugRealtimeRun = async ({
   abortSignal,
   leaseLostSignal,
   releaseLocalLease,
-  isLocalExecution
+  isLocalExecution,
+  isRecovery,
+  reusedUsageId
 }: {
   input: WorkflowSkillDebugRunInput;
   writer: WorkflowStreamWriter;
@@ -66,6 +69,8 @@ export const executeSkillDebugRealtimeRun = async ({
   leaseLostSignal?: AbortSignal;
   releaseLocalLease?: () => Promise<void> | void;
   isLocalExecution?: boolean;
+  isRecovery?: boolean;
+  reusedUsageId?: string;
 }): Promise<void> => {
   const chatSource = {
     sourceType: ChatSourceTypeEnum.skillEdit,
@@ -81,7 +86,18 @@ export const executeSkillDebugRealtimeRun = async ({
     leaseLostSignal,
     releaseLocalLease,
     isLocalExecution,
-    execute: async ({ externalStopSignal, isLeaseLost, markFinalized, generationGuard }) => {
+    isRecovery,
+    reusedUsageId,
+    execute: async ({
+      externalStopSignal,
+      isLeaseLost,
+      markFinalized,
+      generationGuard,
+      stepMemoContext,
+      reusedUsageId: activeReusedUsageId,
+      onUsageIdCreated,
+      tryShutdownHandoff
+    }) => {
       const [runningUserInfo, modelHandle, newHistories] = await Promise.all([
         getRunningUserInfoByTmbId(input.tmbId, {
           verifyActiveAndCancellation: true,
@@ -148,7 +164,7 @@ export const executeSkillDebugRealtimeRun = async ({
         requestId: input.requestContext.requestId,
         mode: 'test',
         usageSource: UsageSourceEnum.fastgpt,
-        usageId: activeCheckpoint?.usageId,
+        usageId: activeReusedUsageId ?? activeCheckpoint?.usageId,
         uid: input.uid,
         runningAppInfo: {
           sourceType: ChatSourceTypeEnum.skillEdit,
@@ -196,7 +212,9 @@ export const executeSkillDebugRealtimeRun = async ({
             }
           : {}),
         runId: input.runId,
-        externalStopSignal
+        externalStopSignal,
+        stepMemoContext,
+        onUsageIdCreated
       });
 
       const computedFlowResponses = (flatNodeResponses || []).map((item) => {
@@ -235,6 +253,16 @@ export const executeSkillDebugRealtimeRun = async ({
       // 明确失租后跳过所有持久化回写，避免脑裂旧 Worker 覆写已接管的新轮次。
       if (isLeaseLost()) {
         return {
+          terminalPayload: {
+            status: 'stopped',
+            responseChatItemId: input.responseChatItemId
+          }
+        };
+      }
+
+      if (stopped && getWorkflowShutdownSignal().aborted && (await tryShutdownHandoff())) {
+        return {
+          handedOff: true,
           terminalPayload: {
             status: 'stopped',
             responseChatItemId: input.responseChatItemId

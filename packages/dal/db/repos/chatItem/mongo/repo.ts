@@ -1330,10 +1330,12 @@ export class MongoChatItemRepository
     chatId,
     dataId,
     errorMsg,
+    partialValue,
     tx
   }: ChatItemChatScope & {
     dataId: string;
     errorMsg: string;
+    partialValue?: FinalizeChatItemWriteInput['value'];
   } & DbWriteOptions): Promise<boolean> {
     const txOpts = this.txOpts(tx);
     const validErrorMsg = z.string().parse(errorMsg);
@@ -1342,13 +1344,35 @@ export class MongoChatItemRepository
       return false;
     }
 
+    const baseFilter = {
+      ...sourceFilter,
+      chatId,
+      dataId,
+      obj: ChatRoleEnum.AI
+    };
+
+    if (partialValue && partialValue.length > 0) {
+      // 仅当当前 AI 占位尚未写入有效内容（value 为空数组或缺失）时补填已过审半截，防止覆盖已定稿内容。
+      const filledRes = await this.model.updateOne(
+        {
+          ...baseFilter,
+          $or: [{ value: { $exists: false } }, { value: { $size: 0 } }]
+        },
+        {
+          $set: {
+            errorMsg: validErrorMsg,
+            value: partialValue
+          }
+        },
+        txOpts
+      );
+      if ((filledRes.matchedCount ?? 0) > 0) {
+        return true;
+      }
+    }
+
     const res = await this.model.updateOne(
-      {
-        ...sourceFilter,
-        chatId,
-        dataId,
-        obj: ChatRoleEnum.AI
-      },
+      baseFilter,
       {
         $set: { errorMsg: validErrorMsg }
       },

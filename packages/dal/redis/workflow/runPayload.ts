@@ -245,7 +245,8 @@ export const getWorkflowRunInputKey = (runId: string) =>
 export const getWorkflowRunResultKey = (runId: string) =>
   createRedisLogicalKey({ namespace: WORKFLOW_RUN_RESULT_PREFIX, segments: [runId] });
 
-export type WorkflowRunPayloadRedisClient = Pick<RedisCacheAdapter, 'set' | 'get' | 'delete'>;
+export type WorkflowRunPayloadRedisClient = Pick<RedisCacheAdapter, 'set' | 'get' | 'delete'> &
+  Partial<Pick<RedisCacheAdapter, 'expire'>>;
 
 export type WorkflowRunPayloadStoreOptions = {
   redis?: WorkflowRunPayloadRedisClient;
@@ -341,6 +342,15 @@ export class WorkflowRunPayloadStore {
       });
     }
     return parsed.data;
+  }
+
+  /** 续期 `wf:input:{runId}` TTL（运行心跳期间与闸门键同步续期，防止长任务 >10min 后交接/接管读不到入参）。 */
+  async touchInput(runId: string): Promise<boolean> {
+    if (!this.redis.expire) return false;
+    return this.redis.expire({
+      key: getWorkflowRunInputKey(runId),
+      ttlSeconds: Math.max(1, Math.ceil(this.inputTtlMs / 1000))
+    });
   }
 
   /** 删除 `wf:input:{runId}`（用于排队超时取消或 Worker 读取完毕后尽早释放内存）。 */

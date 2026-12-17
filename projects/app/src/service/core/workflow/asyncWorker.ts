@@ -33,13 +33,16 @@ const onWorkflowAsyncJobFailed = (
  * 后台异步工作流队列任务处理器（按 `kind` 分发定时触发等纯异步工作流任务）。
  */
 export const processWorkflowAsyncJob = async (
-  job: Pick<Job<WorkflowAsyncJobData>, 'id' | 'data'>
+  job: Pick<Job<WorkflowAsyncJobData>, 'id' | 'data'> & { attemptsStarted?: number }
 ): Promise<void> => {
   if (job.data.kind === 'scheduleTrigger') {
     await runScheduledTriggerApp({
       appId: job.data.appId,
       slotTime: job.data.slotTime,
-      publishedVersionId: job.data.publishedVersionId
+      publishedVersionId: job.data.publishedVersionId,
+      epoch: job.data.epoch ?? 1,
+      attemptsStarted: job.attemptsStarted ?? 1,
+      enableRecovery: true
     });
   }
 };

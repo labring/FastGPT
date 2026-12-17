@@ -422,6 +422,8 @@ type FailChatRoundParams = ChatSourceParams & {
   generationGuard?: ChatGenerationEpochGuard;
   /** 可选：仅更新指定 `metadata.<key>`（如崩溃/停机中断落盘 `terminationStatus` / `terminationReason`）。 */
   metadataPatch?: Record<string, unknown>;
+  /** 可选：硬崩红线中断时从已过审流中回收的部分回答内容（仅在占位为空时回填，不覆盖已有内容）。 */
+  partialAiValue?: AIChatItemValueItemType[];
   /** 可选：generationGuard CAS 失配时的回调通知。 */
   onGenerationConflict?: () => void;
 };
@@ -678,6 +680,7 @@ export const failChatRound = async (params: FailChatRoundParams) => {
             chatId,
             dataId: responseChatItemId,
             errorMsg,
+            ...(params.partialAiValue?.length ? { partialValue: params.partialAiValue } : {}),
             tx
           });
         }

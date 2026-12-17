@@ -13,6 +13,8 @@ export type WorkflowAsyncScheduleTriggerJobData = {
   slotTime: number;
   /** 扫描抢槽时参与 CAS 的发布版本指针（历史无发布指针的应用为 undefined）。 */
   publishedVersionId?: string;
+  /** 可选执行代次（初始投递省略视为 1；优雅停机交接时显式递增为 2）。 */
+  epoch?: number;
 };
 
 export type WorkflowAsyncJobData = WorkflowAsyncScheduleTriggerJobData;
@@ -25,11 +27,16 @@ export const WORKFLOW_ASYNC_DEFAULT_CONCURRENCY = 10;
  */
 export const buildWorkflowScheduleJobId = ({
   appId,
-  slotTime
+  slotTime,
+  epoch
 }: {
   appId: string;
   slotTime: number;
-}): string => `workflow-schedule-${appId}-${slotTime}`;
+  epoch?: number;
+}): string =>
+  epoch !== undefined && epoch > 1
+    ? `workflow-schedule-${appId}-${slotTime}-e${epoch}`
+    : `workflow-schedule-${appId}-${slotTime}`;
 
 /**
  * 后台异步工作流队列服务（定时触发等非实时工作流，与在线实时对话队列物理隔离）。
@@ -46,7 +53,7 @@ export class WorkflowAsyncMQService {
   }
 
   /**
-   * 创建后台异步工作流 Worker（默认并发 10、`maxStalledCount: 0`、`lockDuration: 120_000`）。
+   * 创建后台异步工作流 Worker（默认并发 10、`maxStalledCount: 1`、`lockDuration: 120_000`）。
    */
   getWorker(
     processor: Processor<WorkflowAsyncJobData>,
@@ -68,22 +75,26 @@ export class WorkflowAsyncMQService {
   enqueueScheduleTrigger({
     appId,
     slotTime,
-    publishedVersionId
+    publishedVersionId,
+    epoch
   }: {
     appId: string;
     slotTime: number;
     publishedVersionId?: string;
+    epoch?: number;
   }): Promise<Job<WorkflowAsyncJobData>> {
     const normalizedAppId = String(appId);
     const jobId = buildWorkflowScheduleJobId({
       appId: normalizedAppId,
-      slotTime
+      slotTime,
+      epoch
     });
     const payload: WorkflowAsyncScheduleTriggerJobData = {
       kind: 'scheduleTrigger',
       appId: normalizedAppId,
       slotTime,
-      ...(publishedVersionId !== undefined ? { publishedVersionId } : {})
+      ...(publishedVersionId !== undefined ? { publishedVersionId } : {}),
+      ...(epoch !== undefined && epoch > 1 ? { epoch } : {})
     };
 
     return this.getQueue().add(WORKFLOW_ASYNC_SCHEDULE_TRIGGER_JOB_NAME, payload, {

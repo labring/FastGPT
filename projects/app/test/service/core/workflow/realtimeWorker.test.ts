@@ -85,7 +85,9 @@ vi.mock('@fastgpt/service/support/user/team/utils', () => ({
 }));
 vi.mock('@fastgpt/service/core/chat/controller', () => ({ getChatItems: mocks.getChatItems }));
 vi.mock('@fastgpt/service/core/chat/generationLease', () => ({
+  CHAT_GENERATION_LEASE_RENEW_INTERVAL_MS: 10_000,
   takeoverChatGenerationLease: mocks.takeoverChatGenerationLease,
+  acquireOrTakeoverChatGenerationLeaseForRecovery: mocks.takeoverChatGenerationLease,
   getChatGenerationLeaseState: mocks.getChatGenerationLeaseState
 }));
 vi.mock('@fastgpt/service/core/workflow/dispatch', () => ({
@@ -219,7 +221,8 @@ describe('realtimeWorker executeAppChatRealtimeRun', () => {
     mocks.takeoverChatGenerationLease.mockResolvedValue({
       acquired: true,
       leaseValue: 'wl',
-      release: vi.fn(async () => {})
+      release: vi.fn(async () => {}),
+      handoff: vi.fn()
     });
     mocks.syncGeneratedChatTitleFromUserContent.mockResolvedValue('Generated Title');
     mocks.finalizeChatRound.mockResolvedValue(undefined);

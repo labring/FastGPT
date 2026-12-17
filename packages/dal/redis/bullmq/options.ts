@@ -106,12 +106,13 @@ export const workflowQueueOptions: Omit<QueueOptions, 'connection'> = {
 
 /**
  * 工作流 Worker 选项：
- * - `maxStalledCount: 0`：禁止 BullMQ 在锁过期后把 stalled job 暗中重新入队，直接进入 failed 终态
+ * - `maxStalledCount: 1`：阶段二放开受控 stall 接管（最多自动重投 1 次），由统一接管入口校验双闸门决定安全续跑或落盘 `interrupted`；
+ *   配合 `attempts: 1`，普通业务报错仍绝不重试
  * - `lockDuration: 120_000`：延长锁时长避免长节点误判 stall
  * - 成功完成短期保留 5 分钟防断线重发、失败保留 10000 条
  */
 export const workflowWorkerOptions: Omit<WorkerOptions, 'connection'> = {
-  maxStalledCount: 0,
+  maxStalledCount: 1,
   lockDuration: WORKFLOW_LOCK_DURATION_MS,
   removeOnComplete: workflowRemoveOnComplete,
   removeOnFail: defaultRemoveOnFail

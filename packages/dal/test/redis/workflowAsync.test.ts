@@ -85,7 +85,7 @@ describe('Workflow dual-lane BullMQ config and WorkflowAsyncMQService', () => {
       defaultJobOptions: workflowJobOptions
     });
     expect(workflowWorkerOptions).toEqual({
-      maxStalledCount: 0,
+      maxStalledCount: 1,
       lockDuration: 120_000,
       removeOnComplete: workflowRemoveOnComplete,
       removeOnFail: defaultRemoveOnFail
@@ -144,7 +144,7 @@ describe('Workflow dual-lane BullMQ config and WorkflowAsyncMQService', () => {
       processor,
       expect.objectContaining({
         concurrency: 10,
-        maxStalledCount: 0,
+        maxStalledCount: 1,
         lockDuration: 120_000,
         removeOnComplete: workflowRemoveOnComplete,
         removeOnFail: defaultRemoveOnFail
@@ -158,7 +158,7 @@ describe('Workflow dual-lane BullMQ config and WorkflowAsyncMQService', () => {
       processor,
       expect.objectContaining({
         concurrency: 4,
-        maxStalledCount: 0,
+        maxStalledCount: 1,
         lockDuration: 180_000,
         removeOnComplete: workflowRemoveOnComplete,
         removeOnFail: defaultRemoveOnFail

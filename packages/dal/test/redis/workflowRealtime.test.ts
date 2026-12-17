@@ -166,7 +166,7 @@ describe('WorkflowRealtimeMQService', () => {
       processor,
       expect.objectContaining({
         concurrency: 50,
-        maxStalledCount: 0,
+        maxStalledCount: 1,
         lockDuration: 120_000,
         removeOnComplete: workflowRemoveOnComplete,
         removeOnFail: defaultRemoveOnFail
@@ -295,14 +295,12 @@ describe('WorkflowStreamStore and RedisCacheAdapter stream/pubsub extensions', (
     const mockAdapter: WorkflowStreamRedisClient = {
       evalScript,
       expireStream: vi.fn(async () => undefined),
-      rangeStream: vi
-        .fn()
-        .mockResolvedValue([
-          {
-            id: '1700000000000-0',
-            fields: { seq: '1', kind: 'sse', payload: '{"items":[{"event":"answer","data":"hi"}]}' }
-          }
-        ]),
+      rangeStream: vi.fn().mockResolvedValue([
+        {
+          id: '1700000000000-0',
+          fields: { seq: '1', kind: 'sse', payload: '{"items":[{"event":"answer","data":"hi"}]}' }
+        }
+      ]),
       readStreamsNonBlocking: vi.fn(
         async () =>
           new Map([

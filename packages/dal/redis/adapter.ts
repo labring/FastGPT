@@ -934,6 +934,33 @@ export class RedisCacheAdapter {
     });
   };
 
+  /** 刷新指定 logical key 的秒级 TTL，key 存在返回 true，不存在返回 false。 */
+  expire = ({ key, ttlSeconds }: { key: RedisLogicalKey; ttlSeconds: number }) => {
+    const operation = 'key.expire';
+    const parsedTtlSeconds = parsePositiveInteger({
+      value: ttlSeconds,
+      operation,
+      field: 'ttlSeconds'
+    });
+
+    return this.operationExecutor.uncertainWrite({
+      operation,
+      execute: async () => {
+        const result = await this.getCommandClient().expire(
+          toPhysicalRedisKey(key),
+          parsedTtlSeconds
+        );
+        if (result !== 0 && result !== 1) {
+          throw new RedisInvalidResponseError({
+            operation,
+            message: 'Redis EXPIRE returned an unsupported response'
+          });
+        }
+        return result === 1;
+      }
+    });
+  };
+
   /** 刷新 Stream key 的秒级 TTL，0/1 以外的返回值视为协议错误。 */
   expireStream = ({ key, ttlSeconds }: { key: RedisLogicalKey; ttlSeconds: number }) => {
     const operation = 'stream.expire';

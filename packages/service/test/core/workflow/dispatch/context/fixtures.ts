@@ -20,6 +20,7 @@ import { createWorkflowRuntimeSummary } from '@fastgpt/service/core/workflow/dis
 import type { WorkflowResponseType } from '@fastgpt/global/core/workflow/runtime/sse';
 import { WorkflowMemoryContext } from '@fastgpt/service/core/workflow/dispatch/context/memory';
 import type { WorkflowCheckpointContext } from '@fastgpt/service/core/workflow/checkpoint/type';
+import type { WorkflowStepMemoContext } from '@fastgpt/service/core/workflow/memo/context';
 
 type TestRuntimeControlInput = Partial<WorkflowRuntimeControl> & {
   maxRunTimes?: number;
@@ -33,6 +34,7 @@ type TestWorkflowContextProps = TestRuntimeControlInput & {
   workflowStreamResponse?: WorkflowResponseType;
   memoryContext?: WorkflowMemoryContext;
   checkpointContext?: WorkflowCheckpointContext;
+  stepMemoContext?: WorkflowStepMemoContext;
   runtimeControl?: TestRuntimeControlInput;
   variableContext?: WorkflowVariableStateLike;
   nodeResponseSink?: WorkflowNodeResponseContext | WorkflowNodeResponseOutputLike;
@@ -186,6 +188,7 @@ export const runTestWorkflowDispatch = async <Props extends object, Result>(
     variableContext,
     memoryContext,
     checkpointContext,
+    stepMemoContext,
     workflowStreamResponse,
     nodeResponseSink,
     runtimeControl,
@@ -235,6 +238,7 @@ export const runTestWorkflowDispatch = async <Props extends object, Result>(
       ...(variableContext ? { variableContext } : {}),
       ...(initialMemoryContext ? { memoryContext: initialMemoryContext } : {}),
       ...('checkpointContext' in props ? { checkpointContext } : {}),
+      ...('stepMemoContext' in props ? { stepMemoContext } : {}),
       nodeResponseSink: newWorkflow
         ? responseContext.getChildContext({
             workflowRuntimeSummary: createWorkflowRuntimeSummary(),

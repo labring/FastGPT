@@ -704,11 +704,12 @@ export type ChatItemRepository = {
     } & DbWriteOptions
   ) => Promise<string | null>;
 
-  /** 标记指定 AI 消息的错误信息。 */
+  /** 标记指定 AI 消息的错误信息；可选在空占位上回填已过审的部分流式内容（已有非空 value 时绝不覆盖）。 */
   setAiErrorMsg: (
     params: ChatItemChatScope & {
       dataId: string;
       errorMsg: string;
+      partialValue?: FinalizeChatItemWriteInput['value'];
     } & DbWriteOptions
   ) => Promise<boolean>;
 

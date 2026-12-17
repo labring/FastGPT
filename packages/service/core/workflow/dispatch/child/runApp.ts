@@ -263,6 +263,7 @@ export const executeChildWorkflow = async ({
         workflowStreamResponse,
         memoryContext: childMemoryContext,
         checkpointContext: childCheckpointContext,
+        stepMemoContext: derivedParentContext.stepMemoContext?.forkScope('child'),
         ...(runtimeControlOverrides ? { runtimeControl: runtimeControlOverrides } : {}),
         variableContext: childrenVariableState,
         nodeResponseSink: derivedParentContext.nodeResponseSink.getChildContext({

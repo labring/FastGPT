@@ -254,6 +254,7 @@ export const dispatchLoopRun = async (props: Props): Promise<Response> => {
       memoryContext: iterationMemoryContext,
       variableContext: iterationVariableState,
       checkpointContext: bodyCheckpointContext,
+      stepMemoContext: currentWorkflowContext.stepMemoContext?.forkScope(`iter:${iteration}`),
       runtimeControl: {
         callStack: pushWorkflowCallFrame(currentWorkflowContext.runtimeControl, {
           kind: 'container'

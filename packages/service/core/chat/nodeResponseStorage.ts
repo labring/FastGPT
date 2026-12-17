@@ -504,6 +504,7 @@ export class WorkflowNodeResponseWriter {
   private readonly tx?: DbSession;
   private readonly persistToDb: boolean;
   private readonly retainInMemory: boolean;
+  private readonly skipPersistResponseIds?: ReadonlySet<string>;
   // 子 workflow 可能共享同一个 writer，并发 record 必须串行化，才能保证写入顺序稳定。
   private writeQueue = Promise.resolve();
   private failedFlushCount = 0;
@@ -514,6 +515,7 @@ export class WorkflowNodeResponseWriter {
     tx,
     persistToDb = true,
     retainInMemory = false,
+    skipPersistResponseIds,
     ...base
   }: CreateRowsParams & {
     repo?: ChatItemResponseWriterRepo;
@@ -521,6 +523,7 @@ export class WorkflowNodeResponseWriter {
     tx?: DbSession;
     persistToDb?: boolean;
     retainInMemory?: boolean;
+    skipPersistResponseIds?: ReadonlySet<string>;
   }) {
     this.repo = repo;
     this.batchSize = batchSize;
@@ -528,6 +531,7 @@ export class WorkflowNodeResponseWriter {
     this.tx = tx;
     this.persistToDb = persistToDb;
     this.retainInMemory = retainInMemory;
+    this.skipPersistResponseIds = skipPersistResponseIds;
   }
 
   /**
@@ -575,13 +579,18 @@ export class WorkflowNodeResponseWriter {
     });
     await this.enqueue(async () => {
       if (this.closed) return;
-      this.buffer.push(...rows);
       this.retainFlatRows(rows);
       if (!this.persistToDb) {
         // 只保留内存详情的 writer 不保留待写 buffer，避免触达 Mongo 事务。
         this.buffer = [];
         return;
       }
+      // 跨代次续跑跳过前一代已成功落盘的确定性 response.id，防重复节点详情树，同时保留内存详情与未刷盘节点。
+      const rowsToPersist = this.skipPersistResponseIds?.size
+        ? rows.filter((row) => !row.data.id || !this.skipPersistResponseIds!.has(row.data.id))
+        : rows;
+      if (rowsToPersist.length === 0) return;
+      this.buffer.push(...rowsToPersist);
       if (this.buffer.length >= this.batchSize) {
         await this.flushBufferedRows();
       }
@@ -806,18 +815,21 @@ export const createWorkflowNodeResponseWriter = ({
   repo,
   persistToDb = true,
   retainInMemory = false,
+  skipPersistResponseIds,
   ...params
 }: CreateRowsParams & {
   tx?: DbSession;
   repo?: ChatItemResponseWriterRepo;
   persistToDb?: boolean;
   retainInMemory?: boolean;
+  skipPersistResponseIds?: ReadonlySet<string>;
 }) => {
   return new WorkflowNodeResponseWriter({
     ...params,
     repo,
     tx,
     persistToDb,
-    retainInMemory
+    retainInMemory,
+    skipPersistResponseIds
   });
 };
