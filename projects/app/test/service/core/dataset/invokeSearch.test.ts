@@ -670,45 +670,35 @@ describe('searchDatasetForInvoke', () => {
 
   it('skips embedding model resolution for externalDataset with queryExtension and injects externalRecall', async () => {
     const extId = '507f1f77bcf86cd799439099';
-    const handle = {
-      getModelData: vi.fn((ref: { modelId?: string }, options?: { type?: string }) => {
-        if (options?.type === 'embedding') {
-          throw new Error('modelUnConfigured');
-        }
-        return {
-          modelId: ref.modelId || 'llm-ext-1',
-          provider: 'openai',
-          model: 'gpt-4o-mini',
-          name: 'GPT-4o-mini',
-          type: 'llm',
-          scope: 'system',
-          config: {}
-        };
-      })
-    };
+    // 仅包含扩展 LLM、不含任何 embedding 模型：若误对外部知识库解析向量模型会直接抛出 modelUnConfigured。
+    const handle = createModelHandle({
+      models: [extensionLLMModel],
+      configuredDefaultModelIds: { llm: LLM_MODEL_ID },
+      revision: 1,
+      version: 'v1'
+    });
     const runtime = createInvokeDatasetSearchRuntime({
       authorizedDatasetIds: [extId],
-      authorizedModelIds: ['llm-ext-1'],
-      allowMemberAclFallback: false,
-      modelHandle: handle as any
+      authorizedModelIds: [LLM_MODEL_ID],
+      modelHandle: handle
     });
 
     const models = await runtime.resolveModels({
-      actor: { teamId: 'team-1', tmbId: 'member-1', isRoot: false },
+      actor,
       datasets: [
         {
           _id: extId,
           teamId: 'team-1',
           name: 'External KB',
-          type: 'externalDataset' as any
+          type: DatasetTypeEnum.externalDataset
         }
       ],
       rerank: { enabled: false },
-      queryExtension: { enabled: true, modelId: 'llm-ext-1' }
+      queryExtension: { enabled: true, modelId: LLM_MODEL_ID, background: '' }
     });
 
     expect(models.embeddings).toEqual([]);
-    expect(models.queryExtension?.modelId).toBe('llm-ext-1');
+    expect(models.queryExtension?.modelId).toBe(LLM_MODEL_ID);
     expect(typeof runtime.externalRecall).toBe('function');
   });
 });

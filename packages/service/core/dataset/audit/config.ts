@@ -49,7 +49,8 @@ const isEncryptedSecretObject = (value: unknown): value is { secret: string } =>
 
 /**
  * 构造外部知识库配置的审计投影：
- * - 非密文目标配置保留可读值供逐字段对比；
+ * - 平台顶层目标字段（pluginId / source / remoteDatasetId / remoteDatasetName）保留在顶层；
+ * - 插件自定义的非密文字段统一收拢至独立子对象 `pluginSettings`，避免与顶层平台字段同名相互遮蔽；
  * - 所有密钥字段归并至敏感叶子 `credentials`，经 `buildDatasetConfigAuditChanges` 识别为敏感项，
  *   仅记录「凭据已变更」且绝不落库任何明文或密文。
  */
@@ -62,7 +63,7 @@ const buildExternalDatasetAuditSnapshot = ({
 }): Record<string, unknown> | undefined => {
   if (!config) return undefined;
 
-  const nonSecretFields: Record<string, unknown> = {};
+  const pluginSettings: Record<string, unknown> = {};
   const credentialValues: Record<string, unknown> = {};
 
   if (config.secrets && typeof config.secrets === 'object') {
@@ -74,7 +75,7 @@ const buildExternalDatasetAuditSnapshot = ({
       ) {
         credentialValues[key] = value;
       } else {
-        nonSecretFields[key] = value;
+        pluginSettings[key] = value;
       }
     }
   }
@@ -86,7 +87,7 @@ const buildExternalDatasetAuditSnapshot = ({
     ...(config.remoteDatasetName !== undefined
       ? { remoteDatasetName: config.remoteDatasetName }
       : {}),
-    ...nonSecretFields,
+    ...(Object.keys(pluginSettings).length > 0 ? { pluginSettings } : {}),
     ...(Object.keys(credentialValues).length > 0 ? { credentials: credentialValues } : {})
   };
 };

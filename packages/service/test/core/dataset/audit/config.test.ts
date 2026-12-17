@@ -13,6 +13,7 @@ import {
   buildDatasetUpdateAuditLogs,
   resolveDatasetAuditModel
 } from '@fastgpt/service/core/dataset/audit/config';
+import { createModelHandle } from '@fastgpt/service/core/ai/model/catalog/handle';
 
 describe('dataset level audit events', () => {
   it('keeps every dataset event registered in the team audit event list', () => {
@@ -417,12 +418,17 @@ describe('resolveDatasetAuditModel', () => {
     ).toBe('知识库 Agent 模型：未知 → GPT-4o');
   });
 
-  it('audits externalDatasetConfig target changes and credential rotation without leaking secrets', () => {
-    const modelHandle = {
-      findModelData: () => undefined
-    } as Parameters<typeof buildDatasetUpdateAuditLogs>[0]['modelHandle'];
+  it('audits externalDatasetConfig target changes and credential rotation without leaking secrets or shadowing top-level fields', () => {
+    const modelHandle = createModelHandle({
+      models: [],
+      configuredDefaultModelIds: {},
+      revision: 1,
+      version: 'v1'
+    });
     const secretKeys = new Set(['apiKey', 'customAuthToken']);
 
+    // 即使插件自定义非密文字段与顶层平台字段同名（如 remoteDatasetId / pluginId），
+    // 顶层目标变更也不会被遮蔽，且插件非密文字段独立归档于 pluginSettings 下。
     const unchangedMaskedLogs = buildDatasetUpdateAuditLogs({
       dataset: {} as Parameters<typeof buildDatasetUpdateAuditLogs>[0]['dataset'],
       modelHandle,
@@ -437,13 +443,21 @@ describe('resolveDatasetAuditModel', () => {
             pluginId: 'dify',
             source: 'system',
             remoteDatasetId: 'kb-1',
-            secrets: { baseUrl: 'https://dify.example.com', apiKey: { secret: 'v1:cipher-old' } }
+            secrets: {
+              baseUrl: 'https://dify-old.example.com',
+              remoteDatasetId: 'plugin-side-same-value',
+              apiKey: { secret: 'v1:cipher-old' }
+            }
           },
           newValue: {
             pluginId: 'dify',
             source: 'system',
             remoteDatasetId: 'kb-2',
-            secrets: { baseUrl: 'https://dify.example.com', apiKey: { secret: 'v1:cipher-old' } }
+            secrets: {
+              baseUrl: 'https://dify-new.example.com',
+              remoteDatasetId: 'plugin-side-same-value',
+              apiKey: { secret: 'v1:cipher-old' }
+            }
           }
         }
       }
@@ -453,6 +467,12 @@ describe('resolveDatasetAuditModel', () => {
         changeItem: 'account_team:dataset_config_item_externalDatasetConfig · remoteDatasetId',
         oldValue: 'kb-1',
         newValue: 'kb-2'
+      },
+      {
+        changeItem:
+          'account_team:dataset_config_item_externalDatasetConfig · pluginSettings.baseUrl',
+        oldValue: 'https://dify-old.example.com',
+        newValue: 'https://dify-new.example.com'
       }
     ]);
 
