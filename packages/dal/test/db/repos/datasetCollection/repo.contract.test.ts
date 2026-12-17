@@ -1192,6 +1192,119 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
       })
     ).toBe(false);
 
+    // 已提交批次的确定性完整性失败终态契约：
+    // 仅显式传入匹配 expectedParseRunId 才允许落到 error 并保留 parseRunId；落错后不再受孤儿保护、禁止 retry 重解析、允许 cancel 与重新激活同步
+    const [failedCommittedDoc] = await repo.createMany({
+      items: [
+        {
+          teamId,
+          tmbId,
+          datasetId,
+          type: DatasetCollectionTypeEnum.link,
+          name: 'Committed Integrity Failure Doc',
+          nameSortKey: 'committed integrity failure doc',
+          rawLink: 'https://example.com/corrupt',
+          training: {
+            status: 'active',
+            usageId,
+            revision: 1,
+            parse: { status: 'active', clearBeforePromote: true }
+          }
+        }
+      ]
+    });
+    const corruptRunId = 'run-corrupt-1';
+    const corruptParseRunId = 'parse-run-corrupt-1';
+    expect(
+      await repo.claimTrainingRun({ collectionId: failedCommittedDoc._id, runId: corruptRunId })
+    ).toBeTruthy();
+    expect(
+      await repo.commitTrainingParseStaging({
+        collectionId: failedCommittedDoc._id,
+        runId: corruptRunId,
+        parseRunId: corruptParseRunId,
+        stagedCount: 5
+      })
+    ).toBe(true);
+    expect(
+      await repo.failTrainingParse({
+        collectionId: failedCommittedDoc._id,
+        runId: corruptRunId,
+        expectedParseRunId: 'wrong-parse-run',
+        errorMsg: 'wrong run'
+      })
+    ).toBe(false);
+    expect(
+      await repo.failTrainingParse({
+        collectionId: failedCommittedDoc._id,
+        runId: corruptRunId,
+        expectedParseRunId: corruptParseRunId,
+        errorMsg: 'Staged parse chunk sequence gap'
+      })
+    ).toBe(true);
+    expect(
+      await repo.isTrainingParseRunProtected({
+        collectionId: failedCommittedDoc._id,
+        parseRunId: corruptParseRunId,
+        trainingRunId: corruptRunId
+      })
+    ).toBe(false);
+    // retryTrainingParse 不得激活带 parseRunId 的失败态
+    await repo.retryTrainingParse({ teamId, datasetId, collectionId: failedCommittedDoc._id });
+    expect(
+      (await repo.findById({ id: failedCommittedDoc._id, teamId }))?.training?.parse
+    ).toMatchObject({
+      status: 'error',
+      parseRunId: corruptParseRunId,
+      errorMsg: 'Staged parse chunk sequence gap'
+    });
+    // 允许 bumpOrInitializeTraining(activateParse=true) 覆盖失败态重新同步
+    expect(
+      await repo.bumpOrInitializeTraining({
+        teamId,
+        datasetId,
+        collectionId: failedCommittedDoc._id,
+        mode: {
+          kind: 'bump',
+          resume: true,
+          activateParse: true,
+          parsePayload: { clearBeforePromote: true }
+        }
+      })
+    ).toBe(true);
+    // 再次模拟落错后，cancelTrainingTask(cancelParse=true) 允许清除失败态
+    const corruptRunId2 = 'run-corrupt-2';
+    expect(
+      await repo.claimTrainingRun({ collectionId: failedCommittedDoc._id, runId: corruptRunId2 })
+    ).toBeTruthy();
+    expect(
+      await repo.commitTrainingParseStaging({
+        collectionId: failedCommittedDoc._id,
+        runId: corruptRunId2,
+        parseRunId: 'parse-run-corrupt-2',
+        stagedCount: 2
+      })
+    ).toBe(true);
+    expect(
+      await repo.failTrainingParse({
+        collectionId: failedCommittedDoc._id,
+        runId: corruptRunId2,
+        expectedParseRunId: 'parse-run-corrupt-2',
+        errorMsg: 'Committed staged parse chunks missing'
+      })
+    ).toBe(true);
+    expect(
+      await repo.cancelTrainingTask({
+        teamId,
+        datasetId,
+        collectionId: failedCommittedDoc._id,
+        cancelParse: true
+      })
+    ).toBe(true);
+    expect(
+      (await repo.findById({ id: failedCommittedDoc._id, teamId }))?.training?.parse
+    ).toBeUndefined();
+
     // 普通无 training 集合与普通新建解析（无 clearBeforePromote）允许并发写分块
     const [syncDoc] = await repo.createMany({
       items: [

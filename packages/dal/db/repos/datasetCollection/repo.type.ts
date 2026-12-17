@@ -623,6 +623,7 @@ export type DatasetCollectionTrainingStatusDTO = z.infer<
 export const DatasetCollectionTrainingAdmissionReadSchema = DatasetCollectionReadSchema.pick({
   _id: true,
   name: true,
+  fileId: true,
   training: true
 });
 export type DatasetCollectionTrainingAdmissionDTO = z.infer<
@@ -1297,7 +1298,13 @@ export type DatasetCollectionRepository = {
     params: { collectionId: string; runId: string; itemId?: string } & DbWriteOptions
   ) => Promise<void>;
   failTrainingParse: (
-    params: { collectionId: string; runId: string; errorMsg: string } & DbWriteOptions
+    params: {
+      collectionId: string;
+      runId: string;
+      errorMsg: string;
+      /** 仅在已提交批次（清旧/转正）发生确定性完整性失败时显式传入，匹配同一 parseRunId 落到 error 终态并保留 parseRunId 标记。 */
+      expectedParseRunId?: string;
+    } & DbWriteOptions
   ) => Promise<boolean>;
   commitTrainingParseStaging: (
     params: {

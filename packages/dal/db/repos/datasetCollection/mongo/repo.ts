@@ -316,7 +316,7 @@ const TRAINING_STATUS_RUNNING_PROJECTION = {
   'training.runId': 1,
   'training.runningItems': 1
 } as const;
-const TRAINING_ADMISSION_PROJECTION = { _id: 1, name: 1, training: 1 } as const;
+const TRAINING_ADMISSION_PROJECTION = { _id: 1, name: 1, fileId: 1, training: 1 } as const;
 const TRAINING_RECONCILE_PROJECTION = { _id: 1, teamId: 1, datasetId: 1, training: 1 } as const;
 const TRAINING_RECONCILE_LOCK_PROJECTION = { _id: 1, training: 1 } as const;
 const TRAINING_RETRY_LOCK_PROJECTION = { _id: 1, training: 1, autoIndexes: 1 } as const;
@@ -3625,21 +3625,33 @@ export class MongoDatasetCollectionRepository
         ? row.training.parse.parseRunId
         : undefined;
     const rawStagedCount = row.training?.parse?.stagedCount;
-    const stagedCount =
-      parseRunId !== undefined &&
-      typeof rawStagedCount === 'number' &&
-      Number.isInteger(rawStagedCount) &&
-      rawStagedCount >= 0
-        ? rawStagedCount
-        : undefined;
+    let stagedCount: number | undefined;
+    if (parseRunId !== undefined && rawStagedCount !== undefined && rawStagedCount !== null) {
+      if (
+        typeof rawStagedCount !== 'number' ||
+        !Number.isInteger(rawStagedCount) ||
+        rawStagedCount < 0
+      ) {
+        throw new Error(
+          `Corrupted training.parse.stagedCount on collection ${collectionId}: ${String(rawStagedCount)}`
+        );
+      }
+      stagedCount = rawStagedCount;
+    }
     const rawNextPromoteSeq = row.training?.parse?.nextPromoteSeq;
-    const nextPromoteSeq =
-      parseRunId !== undefined &&
-      typeof rawNextPromoteSeq === 'number' &&
-      Number.isInteger(rawNextPromoteSeq) &&
-      rawNextPromoteSeq >= 0
-        ? rawNextPromoteSeq
-        : undefined;
+    let nextPromoteSeq: number | undefined;
+    if (parseRunId !== undefined && rawNextPromoteSeq !== undefined && rawNextPromoteSeq !== null) {
+      if (
+        typeof rawNextPromoteSeq !== 'number' ||
+        !Number.isInteger(rawNextPromoteSeq) ||
+        rawNextPromoteSeq < 0
+      ) {
+        throw new Error(
+          `Corrupted training.parse.nextPromoteSeq on collection ${collectionId}: ${String(rawNextPromoteSeq)}`
+        );
+      }
+      nextPromoteSeq = rawNextPromoteSeq;
+    }
     const rawTextS3Key =
       active &&
       typeof row.training?.parse?.rawTextS3Key === 'string' &&
@@ -3824,11 +3836,13 @@ export class MongoDatasetCollectionRepository
     collectionId,
     runId,
     errorMsg,
+    expectedParseRunId,
     tx
   }: {
     collectionId: string;
     runId: string;
     errorMsg: string;
+    expectedParseRunId?: string;
   } & DbWriteOptions): Promise<boolean> {
     const txOpts = this.txOpts(tx);
     const colOid = this.tryOid(collectionId);
@@ -3836,14 +3850,16 @@ export class MongoDatasetCollectionRepository
       return false;
     }
 
-    // 已经提交 parseRunId 进入清旧/搬运转正阶段后不可回退成解析失败；仅更新子字段以保留 rawTextS3Key / clearBeforePromote 供重试与回收。
+    // 未传入 expectedParseRunId 时仅允许未提交批次（无 parseRunId）标错，防止提交前异常误改已提交批次；
+    // 传入 expectedParseRunId 时按精确 parseRunId 落到 error 终态并保留 parseRunId，用于终止确定性完整性失败的无限重投。
     const res = await this.model.updateOne(
       {
         _id: colOid,
         'training.status': 'active',
         'training.runId': runId,
         'training.parse.status': 'active',
-        'training.parse.parseRunId': { $exists: false }
+        'training.parse.parseRunId':
+          expectedParseRunId !== undefined ? expectedParseRunId : { $exists: false }
       },
       {
         $set: {
@@ -4055,9 +4071,10 @@ export class MongoDatasetCollectionRepository
       return false;
     }
 
-    // 两类暂存批次受保护：1) 已原子提交的 parseRunId；2) 仍被当前活跃执行权持有的在途写入（防超长任务被孤儿巡检误删）。
+    // 两类暂存批次受保护：1) 活跃态（active）的已提交 parseRunId；2) 仍被当前活跃执行权持有的在途写入（防超长任务被孤儿巡检误删）。
+    // 已落入 error 终态的已提交批次不再受保护，便于异步与孤儿巡检回收残留暂存行。
     const orConditions: FilterQuery<DatasetCollectionMongoDoc>[] = [
-      { 'training.parse.parseRunId': parseRunId }
+      { 'training.parse.status': 'active', 'training.parse.parseRunId': parseRunId }
     ];
     if (trainingRunId) {
       orConditions.push({
@@ -4326,7 +4343,12 @@ export class MongoDatasetCollectionRepository
       const filter: FilterQuery<DatasetCollectionMongoDoc> = {
         ...baseFilter,
         ...(mode.activateParse
-          ? { 'training.parse.parseRunId': { $exists: false } }
+          ? {
+              $or: [
+                { 'training.parse.parseRunId': { $exists: false } },
+                { 'training.parse.status': 'error' }
+              ]
+            }
           : { 'training.parse.clearBeforePromote': { $ne: true } })
       };
       const res = await this.model.updateOne(
@@ -4952,11 +4974,18 @@ export class MongoDatasetCollectionRepository
       return;
     }
 
+    // 带 parseRunId 的失败态代表已提交批次完整性损坏，严禁原地重试重新解析以免与已转正数据重复写入。
     await this.model.updateOne(
-      { _id: colOid, teamId: teamOid, datasetId: datasetOid },
+      {
+        _id: colOid,
+        teamId: teamOid,
+        datasetId: datasetOid,
+        'training.parse.status': 'error',
+        'training.parse.parseRunId': { $exists: false }
+      },
       {
         $set: { 'training.parse.status': 'active' },
-        $unset: { 'training.parse.errorMsg': '', 'training.parse.parseRunId': '' }
+        $unset: { 'training.parse.errorMsg': '' }
       },
       txOpts
     );
@@ -4982,7 +5011,8 @@ export class MongoDatasetCollectionRepository
       return false;
     }
 
-    // 已经提交暂存批次（存在 parseRunId）进入搬运转正后不再接受取消，保证本批完整落库。
+    // 活跃态（active）的已提交暂存批次不可中途取消以保证整批原子落库；
+    // 未提交批次或已落入 error 终态的已提交批次允许取消清除失败态（保留已转正数据）。
     const res = await this.model.updateOne(
       {
         _id: colOid,
@@ -4992,7 +5022,10 @@ export class MongoDatasetCollectionRepository
         ...(cancelParse
           ? {
               'training.parse': { $exists: true },
-              'training.parse.parseRunId': { $exists: false }
+              $or: [
+                { 'training.parse.parseRunId': { $exists: false } },
+                { 'training.parse.status': 'error' }
+              ]
             }
           : {})
       },

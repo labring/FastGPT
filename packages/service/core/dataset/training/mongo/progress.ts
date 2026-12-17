@@ -23,7 +23,10 @@ import type {
   DatasetDataSchemaType
 } from '@fastgpt/global/core/dataset/type';
 import { getLogger, LogCategories } from '../../../../common/logger';
+import { isAuthorizedDatasetFileS3Key } from '../../../../common/s3/sources/dataset/key';
+import { scheduleS3Deletion } from '../../../../common/s3/utils';
 import { serviceEnv } from '../../../../env';
+import { parseChunkImageKey } from '../../data/inlineImages/utils';
 import { filterTrainingDataList, prepareDatasetIndexTrainingChunks } from '../utils';
 
 const logger = getLogger(LogCategories.MODULE.DATASET.TRAINING);
@@ -38,6 +41,53 @@ export const DATASET_PARSE_ORPHAN_RETENTION_MS = 24 * 60 * 60 * 1000;
 const PARSE_CHUNK_CLEANUP_BATCH_SIZE = 1000;
 const PARSE_CHUNK_SYNC_CLEANUP_BATCH_LIMIT = 10;
 let orphanParseChunkScanCursor: DatasetParseChunkScanCursor | undefined;
+
+/**
+ * 统一校验临时解析原文 S3 key 是否可安全删除：必须非空、非集合原始 fileId、非指定保留 key、非受管内联图且归属当前 dataset。
+ */
+export const getDeletableParseRawTextS3Key = ({
+  key,
+  fileId,
+  excludeKey,
+  datasetId
+}: {
+  key?: string;
+  fileId?: string;
+  excludeKey?: string;
+  datasetId: string;
+}): string | undefined => {
+  if (!key) return undefined;
+  if (fileId && key === fileId) return undefined;
+  if (excludeKey && key === excludeKey) return undefined;
+  if (parseChunkImageKey(key)) return undefined;
+  if (!isAuthorizedDatasetFileS3Key({ key, datasetId: String(datasetId) })) return undefined;
+  return key;
+};
+
+/** 统一预约删除临时解析原文 S3 对象，避免多处手写守卫条件漂移或漏判 fileId。 */
+export const scheduleParseRawTextDeletion = async ({
+  key,
+  fileId,
+  excludeKey,
+  datasetId,
+  tx
+}: {
+  key?: string;
+  fileId?: string;
+  excludeKey?: string;
+  datasetId: string;
+  tx?: DbSession;
+}): Promise<boolean> => {
+  const deletableKey = getDeletableParseRawTextS3Key({ key, fileId, excludeKey, datasetId });
+  if (!deletableKey) return false;
+  await scheduleS3Deletion({
+    bucketName: 'private',
+    key: deletableKey,
+    delayMs: 0,
+    tx
+  });
+  return true;
+};
 
 export type DatasetTrainingRun = { collectionId: string; runId: string };
 export type ActiveDatasetTrainingParseState = {

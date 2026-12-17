@@ -1161,30 +1161,84 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
         stagedCount: 10
       });
 
-      const gapFailed = Promise.withResolvers<Error>();
-      const tailFailed = Promise.withResolvers<Error>();
       const worker = await initDatasetTrainingWorker();
-      worker.on('failed', (job, err) => {
-        if (job?.data.collectionId === gapColId) gapFailed.resolve(err);
-        if (job?.data.collectionId === shortTailColId) tailFailed.resolve(err);
-      });
+      try {
+        await vi.waitFor(
+          async () => {
+            const gapCol = await colRepo.findById({ id: gapColId, teamId: String(root.teamId) });
+            const tailCol = await colRepo.findById({
+              id: shortTailColId,
+              teamId: String(root.teamId)
+            });
+            expect(gapCol?.training?.parse?.status).toBe('error');
+            expect(tailCol?.training?.parse?.status).toBe('error');
+          },
+          { timeout: 15_000 }
+        );
+      } finally {
+        await worker.close();
+      }
 
-      const [gapErr, tailErr] = await Promise.race([
-        Promise.all([gapFailed.promise, tailFailed.promise]),
-        new Promise<[Error, Error]>((_, reject) =>
-          setTimeout(
-            () => reject(new Error('Timed out waiting for sequence-gap/count-mismatch failure')),
-            15_000
-          )
-        )
-      ]);
-      expect(gapErr.message).toMatch(/sequence gap/);
+      const gapColAfter = await colRepo.findById({ id: gapColId, teamId: String(root.teamId) });
+      expect(gapColAfter?.training?.parse).toMatchObject({
+        status: 'error',
+        parseRunId: gapRunId,
+        stagedCount: 1200
+      });
+      expect(gapColAfter?.training?.parse?.errorMsg).toMatch(/sequence gap/);
       expect(await countDatasetDataDocs({ collectionId: gapColId })).toBe(0);
+
+      const tailColAfter = await colRepo.findById({
+        id: shortTailColId,
+        teamId: String(root.teamId)
+      });
+      expect(tailColAfter?.training?.parse).toMatchObject({
+        status: 'error',
+        parseRunId: shortRunId,
+        stagedCount: 10
+      });
+      expect(tailColAfter?.training?.parse?.errorMsg).toMatch(/count mismatch/);
+      expect(await countDatasetDataDocs({ collectionId: shortTailColId })).toBe(0);
+
+      // 剩余暂存行应由 afterCommit 自动回收，且 retry 拒绝重解析、cancel 允许清除失败态
+      await vi.waitFor(
+        async () => {
+          expect(
+            await stagingRepo.countByParseRun({
+              teamId: String(root.teamId),
+              datasetId,
+              collectionId: gapColId,
+              parseRunId: gapRunId
+            })
+          ).toBe(0);
+          expect(
+            await stagingRepo.countByParseRun({
+              teamId: String(root.teamId),
+              datasetId,
+              collectionId: shortTailColId,
+              parseRunId: shortRunId
+            })
+          ).toBe(0);
+        },
+        { timeout: 10_000 }
+      );
+      await retryDocumentTrainingWork({
+        scope: { teamId: String(root.teamId), datasetId, collectionId: gapColId },
+        taskId: gapColId
+      });
       expect(
         (await colRepo.findById({ id: gapColId, teamId: String(root.teamId) }))?.training?.parse
-      ).toMatchObject({ status: 'active', parseRunId: gapRunId, stagedCount: 1200 });
-      expect(tailErr.message).toMatch(/count mismatch/);
-      expect(await countDatasetDataDocs({ collectionId: shortTailColId })).toBe(0);
+          ?.status
+      ).toBe('error');
+      expect(
+        await cancelDocumentTrainingTask({
+          scope: { teamId: String(root.teamId), datasetId, collectionId: gapColId },
+          taskId: gapColId
+        })
+      ).toBe(true);
+      expect(
+        (await colRepo.findById({ id: gapColId, teamId: String(root.teamId) }))?.training?.parse
+      ).toBeUndefined();
     } finally {
       await redis.close();
     }
@@ -1488,31 +1542,30 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
         stagedCount: 10
       });
 
-      const failedPromise = Promise.withResolvers<Error>();
       const worker = await initDatasetTrainingWorker();
-      worker.on('failed', (_job, err) => failedPromise.resolve(err));
+      try {
+        await enqueueDatasetTrainingBatch({
+          teamId: String(root.teamId),
+          collectionIds: [collectionId]
+        });
 
-      await enqueueDatasetTrainingBatch({
-        teamId: String(root.teamId),
-        collectionIds: [collectionId]
-      });
-
-      const err = await Promise.race([
-        failedPromise.promise,
-        new Promise<Error>((_, reject) =>
-          setTimeout(
-            () => reject(new Error('Timed out waiting for missing-staging failure')),
-            15_000
-          )
-        )
-      ]);
-      expect(err.message).toMatch(/Committed staged parse chunks missing/);
+        await vi.waitFor(
+          async () => {
+            const col = await colRepo.findById({ id: collectionId, teamId: String(root.teamId) });
+            expect(col?.training?.parse?.status).toBe('error');
+          },
+          { timeout: 15_000 }
+        );
+      } finally {
+        await worker.close();
+      }
 
       const col = await colRepo.findById({ id: collectionId, teamId: String(root.teamId) });
       expect(col?.training?.parse).toMatchObject({
-        status: 'active',
+        status: 'error',
         parseRunId
       });
+      expect(col?.training?.parse?.errorMsg).toMatch(/Committed staged parse chunks missing/);
       expect(await countDatasetDataDocs({ collectionId })).toBe(0);
     } finally {
       await redis.close();
@@ -2800,6 +2853,41 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
         expect.objectContaining({ bucketName: 'private', key: firstTempKey, delayMs: 0 })
       );
 
+      // 1b) 首次导入一旦已被 Worker 领取（存在 training.runId 且未提交）：周期同步不得抢断执行权或重传原文，按 sameRaw 处理（仅改名）
+      const activeInitialRunId = 'claimed-initial-parse-run';
+      expect(
+        await colRepo.claimTrainingRun({
+          collectionId: freshPage.collectionId,
+          runId: activeInitialRunId
+        })
+      ).toBeTruthy();
+      const claimedFresh = await colRepo.findById({
+        id: freshPage.collectionId,
+        teamId: String(root.teamId)
+      });
+      const keyBeforeClaimedSync = claimedFresh!.training!.parse!.rawTextS3Key!;
+      scheduleDelSpy.mockClear();
+      expect(
+        await syncCollection(
+          { ...claimedFresh!, dataset: DatasetSchema.parse(dataset) },
+          { prefetchedSource: { rawText: pageBody, title: 'Fresh Crawl Page' } }
+        )
+      ).toBe(DatasetCollectionSyncResultEnum.sameRaw);
+      const afterClaimedSync = await colRepo.findById({
+        id: freshPage.collectionId,
+        teamId: String(root.teamId)
+      });
+      expect(afterClaimedSync?.training?.runId).toBe(activeInitialRunId);
+      expect(afterClaimedSync?.training?.parse?.rawTextS3Key).toBe(keyBeforeClaimedSync);
+      expect(scheduleDelSpy).not.toHaveBeenCalled();
+      // 释放种子 runId，交由下方真实 Worker 正常领取完成首次落地
+      await connectionMongo.connection.db
+        ?.collection('dataset_collections')
+        .updateOne(
+          { _id: new Types.ObjectId(freshPage.collectionId) },
+          { $unset: { 'training.runId': '' } }
+        );
+
       let worker = await initDatasetTrainingWorker();
       try {
         await vi.waitFor(
@@ -2978,7 +3066,9 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
       });
       expect(pushUnlockedAfterRevert.code).toBe(200);
 
-      // 4) 已提交 parseRunId 的替换批次仍受 409 互斥保护，回退同步不得打断清旧/转正
+      // 4) 已提交 parseRunId 的替换批次（同时写入新 hashRawText）：
+      //    - 相同正文 B 再次同步：正在转正的就是这份正文，返回 sameRaw（不误伤 Pro 整站过期清理）；
+      //    - 不同正文 A 再次同步：仍受 409 互斥保护，不得打断 B 的清旧/转正。
       await colRepo.bumpOrInitializeTraining({
         teamId: String(root.teamId),
         datasetId,
@@ -2996,13 +3086,20 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
           collectionId: colA.collectionId,
           runId: 'committed-b-run',
           parseRunId: 'committed-b-parse-run',
-          stagedCount: 1
+          stagedCount: 1,
+          update: { hashRawText: hashStr(bodyB) }
         })
       ).toBe(true);
       const committedCol = await colRepo.findById({
         id: colA.collectionId,
         teamId: String(root.teamId)
       });
+      expect(
+        await syncCollection(
+          { ...committedCol!, dataset: DatasetSchema.parse(dataset) },
+          { prefetchedSource: { rawText: bodyB, title: 'Revert Page' } }
+        )
+      ).toBe(DatasetCollectionSyncResultEnum.sameRaw);
       await expect(
         syncCollection(
           { ...committedCol!, dataset: DatasetSchema.parse(dataset) },
@@ -3302,13 +3399,13 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
     35_000
   );
 
-  it('aborts clearing before deleting any old formal chunks when committed staged batch is missing, incomplete, or has a sequence gap', async () => {
+  it('aborts clearing before deleting any old formal chunks, transitions to error state, and recovers cleanly on subsequent syncCollection', async () => {
     const redis = await openTrainingQueue(redisUrl);
     const colRepo = injectRepo(DatasetCollectionRepoToken);
     const stagingRepo = injectRepo(DatasetParseChunkRepoToken);
 
     try {
-      const { root, datasetId, createCollection } = await createStagingTestContext({
+      const { root, dataset, datasetId, createCollection } = await createStagingTestContext({
         trainingType: DatasetCollectionDataProcessModeEnum.chunk
       });
 
@@ -3373,15 +3470,15 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
           });
         }
 
-        // 模拟已提交 clearBeforePromote=true、stagedCount=3 的同步批次（暂存表异常缺行/断号）
-        const usageId = String(new Types.ObjectId());
+        const recoveryBody = `Recovered V2 body for ${scenario.name}`;
+        // 复用 createCollection 已建立的真实 training.usageId，仅切为 clearBeforePromote=true 并提交损坏的暂存批次（同时写入新 hashRawText）
         await colRepo.bumpOrInitializeTraining({
           teamId: String(root.teamId),
           datasetId,
           collectionId,
           mode: {
-            kind: 'initialize',
-            usageId,
+            kind: 'bump',
+            resume: true,
             activateParse: true,
             parsePayload: { clearBeforePromote: true }
           }
@@ -3393,7 +3490,8 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
             collectionId,
             runId: seedRunId,
             parseRunId,
-            stagedCount: 3
+            stagedCount: 3,
+            update: { hashRawText: hashStr(recoveryBody) }
           })
         ).toBe(true);
         // 释放种子 runId，交由真实 Worker 领取并触发清旧前置校验
@@ -3405,41 +3503,77 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
           );
 
         const worker = await initDatasetTrainingWorker();
-        const failedPromise = new Promise<Error>((resolve) => {
-          const onFailed = (job: { data?: { collectionId?: string } } | undefined, err: Error) => {
-            if (job?.data?.collectionId === collectionId) {
-              worker.off('failed', onFailed);
-              resolve(err);
-            }
-          };
-          worker.on('failed', onFailed);
-        });
         try {
           await enqueueDatasetTrainingBatch({
             teamId: String(root.teamId),
             collectionIds: [collectionId]
           });
-          const workerErr = await Promise.race([
-            failedPromise,
-            new Promise<never>((_, reject) =>
-              setTimeout(
-                () => reject(new Error(`Timeout waiting failure for ${scenario.name}`)),
-                15_000
-              )
-            )
+          await vi.waitFor(
+            async () => {
+              const col = await colRepo.findById({ id: collectionId, teamId: String(root.teamId) });
+              expect(col?.training?.parse?.status).toBe('error');
+            },
+            { timeout: 15_000 }
+          );
+          const failedCol = await colRepo.findById({
+            id: collectionId,
+            teamId: String(root.teamId)
+          });
+          expect(failedCol?.training?.parse).toMatchObject({
+            status: 'error',
+            parseRunId
+          });
+          expect(failedCol?.training?.parse?.errorMsg).toMatch(scenario.expectedError);
+
+          // 核心不变量 1：清旧前置校验拦截后，原有 2 条正式分块必须 100% 完好无损
+          const remainingDocs = await findDatasetDataDocs({ collectionId });
+          expect(remainingDocs).toHaveLength(2);
+          expect(remainingDocs.map((d) => d.q).sort()).toEqual([
+            `Original formal chunk A (${scenario.name})`,
+            `Original formal chunk B (${scenario.name})`
           ]);
-          expect(workerErr.message).toMatch(scenario.expectedError);
+
+          // 核心不变量 2：即使 hashRawText 已是 recoveryBody，再次同步仍按 clearBeforePromote=true 重建恢复，不误判 sameRaw
+          if (scenario.name === 'missing-all-staged-rows') {
+            await connectionMongo.connection.db
+              ?.collection('dataset_collections')
+              .updateOne(
+                { _id: new Types.ObjectId(collectionId) },
+                {
+                  $set: {
+                    type: DatasetCollectionTypeEnum.link,
+                    rawLink: 'https://recover.example.com/doc'
+                  }
+                }
+              );
+            const linkCol = await colRepo.findById({
+              id: collectionId,
+              teamId: String(root.teamId)
+            });
+            expect(
+              await syncCollection(
+                { ...linkCol!, dataset: DatasetSchema.parse(dataset) },
+                { prefetchedSource: { rawText: recoveryBody, title: 'Recovered Link Doc' } }
+              )
+            ).toBe(DatasetCollectionSyncResultEnum.success);
+
+            await vi.waitFor(
+              async () => {
+                const recovered = await colRepo.findById({
+                  id: collectionId,
+                  teamId: String(root.teamId)
+                });
+                expect(recovered?.training?.parse).toBeUndefined();
+              },
+              { timeout: 15_000 }
+            );
+            const recoveredDocs = await findDatasetDataDocs({ collectionId });
+            expect(recoveredDocs).toHaveLength(1);
+            expect(recoveredDocs[0].q).toContain(recoveryBody);
+          }
         } finally {
           await worker.close();
         }
-
-        // 核心不变量：清旧前置校验拦截后，原有 2 条正式分块必须 100% 完好无损
-        const remainingDocs = await findDatasetDataDocs({ collectionId });
-        expect(remainingDocs).toHaveLength(2);
-        expect(remainingDocs.map((d) => d.q).sort()).toEqual([
-          `Original formal chunk A (${scenario.name})`,
-          `Original formal chunk B (${scenario.name})`
-        ]);
       }
     } finally {
       await redis.close();

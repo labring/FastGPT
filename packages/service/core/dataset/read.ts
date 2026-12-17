@@ -142,14 +142,6 @@ export const detectDatasetCsvDelimiter = (rawText: string): string | undefined =
   return undefined;
 };
 
-/**
- * 从 CSV 原文读取第一行表头，统一复用 PapaParse，避免 API 层用字符串 split 误判带引号的表头。
- */
-export const getDatasetCsvHeaders = (rawText: string) => {
-  const [headers = []] = Papa.parse(rawText).data as string[][];
-  return headers;
-};
-
 export type DatasetImportTable = {
   chunks: ReturnType<typeof parseDatasetBackupRows>;
   rawTextLength: number;
@@ -746,12 +738,6 @@ export const streamDatasetBackupCsvBatches = async ({
         currentBatchBytes = chunkBytes;
         totalChunks += 1;
         scheduleFlush(toFlush, controls);
-        if (currentBatch.length >= safeBatchSize) {
-          const singleBatch = currentBatch;
-          currentBatch = [];
-          currentBatchBytes = 0;
-          scheduleFlush(singleBatch, controls);
-        }
         return;
       }
 

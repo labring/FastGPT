@@ -16,10 +16,11 @@ import {
   isDatasetDataSynonymRebuild
 } from '@fastgpt/global/core/dataset/data/utils';
 import { isDatasetTrainingPausedStatus } from '@fastgpt/global/core/dataset/training/utils';
-import { isAuthorizedDatasetFileS3Key } from '@fastgpt/service/common/s3/sources/dataset/key';
-import { scheduleS3Deletion } from '@fastgpt/service/common/s3/utils';
 import { persistChunkImageReferences } from '@fastgpt/service/core/dataset/data/inlineImages/entity';
-import { parseChunkImageKey } from '@fastgpt/service/core/dataset/data/inlineImages/utils';
+import {
+  scheduleDatasetParseChunksCleanup,
+  scheduleParseRawTextDeletion
+} from '@fastgpt/service/core/dataset/training/mongo/progress';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
 import {
   enqueueDatasetTrainingBatch,
@@ -132,9 +133,11 @@ const retryDocumentTrainingItems = async ({
       });
       if (!collection?.training) return false;
 
+      // 带 parseRunId 的失败态代表已提交批次发生完整性损坏，严禁原地重试以免重复写入已转正数据。
       const retryParse =
         (!taskId || taskId.toLowerCase() === collectionId.toLowerCase()) &&
-        collection.training.parse?.status === 'error';
+        collection.training.parse?.status === 'error' &&
+        !collection.training.parse.parseRunId;
       if (retryParse) {
         await datasetCollectionRepo.retryTrainingParse({
           teamId: String(teamId),
@@ -344,15 +347,22 @@ export const cancelDocumentTrainingTask = async (
   });
   if (!updated) return false;
 
-  const cancelRawTextS3Key = cancelParse
-    ? parseAdmission?.training?.parse?.rawTextS3Key
-    : undefined;
-  if (
-    cancelRawTextS3Key &&
-    !parseChunkImageKey(cancelRawTextS3Key) &&
-    isAuthorizedDatasetFileS3Key({ key: cancelRawTextS3Key, datasetId: String(datasetId) })
-  ) {
-    await scheduleS3Deletion({ bucketName: 'private', key: cancelRawTextS3Key, delayMs: 0, tx });
+  if (cancelParse) {
+    await scheduleParseRawTextDeletion({
+      key: parseAdmission?.training?.parse?.rawTextS3Key,
+      fileId: parseAdmission?.fileId,
+      datasetId: String(datasetId),
+      tx
+    });
+    if (parseAdmission?.training?.parse?.parseRunId) {
+      tx.afterCommit(() =>
+        scheduleDatasetParseChunksCleanup({
+          teamId: String(teamId),
+          datasetId: String(datasetId),
+          collectionId: String(collectionId)
+        })
+      );
+    }
   }
 
   if (cancelIndex) {

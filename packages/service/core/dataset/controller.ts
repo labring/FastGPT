@@ -13,7 +13,10 @@ import type { DbSession } from '@fastgpt/dal/db/types';
 import { delCollectionRelatedSource } from './collection/controller';
 import { deleteCollectionPermissions } from '../../support/permission/collection/controller';
 import { datasetQaTrainingService } from './training/qaService';
-import { scheduleDatasetParseChunksCleanup } from './training/mongo/progress';
+import {
+  getDeletableParseRawTextS3Key,
+  scheduleDatasetParseChunksCleanup
+} from './training/mongo/progress';
 import { scheduleScopeVectorDeletion } from './vectorTask/service';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { UserError } from '@fastgpt/global/common/error/utils';
@@ -206,13 +209,14 @@ export async function delDatasetRelevantData(
       ...new Set(
         [
           ...collections.map(({ datasetId, fileId }) => ({ datasetId, key: fileId })),
-          ...collections.map(({ datasetId, fileId, training }) => ({
-            datasetId,
-            key:
-              training?.parse?.rawTextS3Key && training.parse.rawTextS3Key !== fileId
-                ? training.parse.rawTextS3Key
-                : undefined
-          })),
+          ...collections.flatMap(({ datasetId, fileId, training }) => {
+            const key = getDeletableParseRawTextS3Key({
+              key: training?.parse?.rawTextS3Key,
+              fileId,
+              datasetId: String(datasetId)
+            });
+            return key ? [{ datasetId, key }] : [];
+          }),
           ...images.map(({ datasetId, imageId }) => ({ datasetId, key: imageId }))
         ].flatMap(({ datasetId, key }) =>
           key &&

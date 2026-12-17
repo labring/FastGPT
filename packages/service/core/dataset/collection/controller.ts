@@ -68,7 +68,10 @@ import {
   appendDatasetQaTraining,
   ensureDatasetCollectionTraining
 } from '../training/orchestration';
-import { scheduleDatasetParseChunksCleanup } from '../training/mongo/progress';
+import {
+  getDeletableParseRawTextS3Key,
+  scheduleDatasetParseChunksCleanup
+} from '../training/mongo/progress';
 import { enqueueDatasetTrainingBatch } from '../training/runtime';
 import { getDatasetImageIndexCapability } from '../utils';
 
@@ -1259,13 +1262,14 @@ export async function delCollection({
     collectionIds,
     tx
   });
-  const parseRawTextKeys = ownedFileKeys(
-    parseRawTextRows
-      .filter(
-        (row) => !!row.training?.parse?.rawTextS3Key && row.training.parse.rawTextS3Key !== row.fileId
-      )
-      .map((row) => ({ datasetId: row.datasetId, imageId: row.training!.parse!.rawTextS3Key }))
-  );
+  const parseRawTextKeys = parseRawTextRows.flatMap((row) => {
+    const key = getDeletableParseRawTextS3Key({
+      key: row.training?.parse?.rawTextS3Key,
+      fileId: row.fileId,
+      datasetId: row.datasetId
+    });
+    return key ? [key] : [];
+  });
 
   if (delImg && delFile) {
     const idsByDataset = new Map<string, string[]>();

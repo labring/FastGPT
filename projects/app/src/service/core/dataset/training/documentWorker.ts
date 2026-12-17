@@ -4,8 +4,9 @@ import {
 } from '@fastgpt/service/support/wallet/usage/submit';
 import { VectorInsertOutcomeUnknownError } from '@fastgpt/service/common/vectorDB/type';
 import { randomUUID } from 'node:crypto';
+import { ZodError } from 'zod';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
+import { DbRecordCorruptedError, isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
@@ -51,11 +52,8 @@ import {
 } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
 import { isProVersion } from '@fastgpt/service/common/system/constants';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
-import { isAuthorizedDatasetFileS3Key } from '@fastgpt/service/common/s3/sources/dataset/key';
-import { scheduleS3Deletion } from '@fastgpt/service/common/s3/utils';
 import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import { persistChunkImageReferences } from '@fastgpt/service/core/dataset/data/inlineImages/entity';
-import { parseChunkImageKey } from '@fastgpt/service/core/dataset/data/inlineImages/utils';
 import { streamDatasetBackupCsvBatches } from '@fastgpt/service/core/dataset/read';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
 import { getDatasetModelReference } from '@fastgpt/service/core/dataset/model';
@@ -79,6 +77,7 @@ import {
   markDatasetTrainingItemRunning,
   markDatasetTrainingRebuildBatchRunning,
   prepareDatasetParseStageBatch,
+  scheduleParseRawTextDeletion,
   stageDatasetParseChunkBatch,
   type ActiveDatasetTrainingParseState,
   type DatasetTrainingRun
@@ -116,6 +115,19 @@ const STREAM_CSV_CAPACITY_CHECK_INTERVAL = 10_000;
 class DocumentTrainingRunLostError extends Error {}
 class DocumentTrainingCommitError extends Error {}
 class ParseStagingAbortedError extends Error {}
+
+/** 已提交暂存批次在清旧/转正期间遇到不可通过重试自愈的确定性完整性损坏（缺行、断号、总数不符、目标混杂或写库 Schema 校验失败）。 */
+export class StagedParseIntegrityError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'StagedParseIntegrityError';
+  }
+}
+
+const isDeterministicStagedParseIntegrityError = (error: unknown): boolean =>
+  error instanceof StagedParseIntegrityError ||
+  error instanceof DbRecordCorruptedError ||
+  error instanceof ZodError;
 
 type CommittedParseState = {
   parseRunId: string;
@@ -398,7 +410,7 @@ async function clearExistingCollectionDataForPromotion(
         actualRemaining === 0 ||
         (expectedRemaining !== undefined && actualRemaining !== expectedRemaining)
       ) {
-        throw new Error(
+        throw new StagedParseIntegrityError(
           `Committed staged parse chunks missing or incomplete before clearing collection ${scope.collectionId} (parseRunId=${parseRunId}, expectedRemaining=${expectedRemaining ?? '>0'}, actualRemaining=${actualRemaining})`
         );
       }
@@ -410,7 +422,7 @@ async function clearExistingCollectionDataForPromotion(
         limit: 1
       });
       if (headItems.length === 0 || headItems[0].seq !== expectedNextSeq) {
-        throw new Error(
+        throw new StagedParseIntegrityError(
           `Staged parse chunk sequence gap before clearing collection ${scope.collectionId} (parseRunId=${parseRunId}, expectedSeq=${expectedNextSeq}, actualSeq=${headItems[0]?.seq ?? 'none'})`
         );
       }
@@ -521,20 +533,61 @@ async function clearExistingCollectionDataForPromotion(
   return tracked.executed ? tracked.value : 'stopped';
 }
 
-/** 串行执行已提交暂存批次的「可选清旧（clearing）→ 逐页转正（promoting）」。 */
+/** 串行执行已提交暂存批次的「可选清旧（clearing）→ 逐页转正（promoting）」；确定性完整性失败时原子落到 error 终态并回收剩余暂存行，避免对账无限重投。 */
 async function executeCommittedParseLanding(
   context: DocumentTrainingContext,
   committedParse: CommittedParseState
 ): Promise<boolean> {
-  if (committedParse.clearBeforePromote) {
-    const clearResult = await clearExistingCollectionDataForPromotion(context, committedParse);
-    if (clearResult === 'stopped') return false;
-    if (clearResult === 'completed_parse') return true;
+  try {
+    if (committedParse.clearBeforePromote) {
+      const clearResult = await clearExistingCollectionDataForPromotion(context, committedParse);
+      if (clearResult === 'stopped') return false;
+      if (clearResult === 'completed_parse') return true;
+    }
+    return await promoteStagedParseChunks(context, {
+      ...committedParse,
+      clearBeforePromote: undefined
+    });
+  } catch (error) {
+    if (!isDeterministicStagedParseIntegrityError(error)) {
+      throw error;
+    }
+    const { scope, ownership } = context;
+    const errorMsg = getErrText(error, 'Staged parse integrity check failed');
+    logger.error('Committed staged parse failed deterministic integrity check; marking error', {
+      collectionId: ownership.collectionId,
+      parseRunId: committedParse.parseRunId,
+      errorMsg,
+      error
+    });
+    const datasetCollectionRepo = injectRepo(DatasetCollectionRepoToken);
+    await writeWhileOwned(ownership, async (tx) => {
+      const failed = await datasetCollectionRepo.failTrainingParse({
+        collectionId: String(ownership.collectionId),
+        runId: ownership.runId,
+        expectedParseRunId: committedParse.parseRunId,
+        errorMsg,
+        tx
+      });
+      if (!failed) return false;
+      tx.afterCommit(() => {
+        void cleanupDatasetParseChunksByRun({
+          teamId: String(scope.teamId),
+          datasetId: String(scope.datasetId),
+          collectionId: String(scope.collectionId),
+          parseRunId: committedParse.parseRunId
+        }).catch((cleanupError) => {
+          logger.warn('Failed to cleanup remaining staged chunks after parse integrity failure', {
+            collectionId: ownership.collectionId,
+            parseRunId: committedParse.parseRunId,
+            error: cleanupError
+          });
+        });
+      });
+      return true;
+    });
+    return false;
   }
-  return promoteStagedParseChunks(context, {
-    ...committedParse,
-    clearBeforePromote: undefined
-  });
 }
 
 /**
@@ -571,7 +624,7 @@ async function promoteStagedParseChunks(
 
       if (items.length === 0) {
         // 非空批次的末页删除与清除 parseRunId 在同一事务原子提交；仍持有提交指针却查不到任何暂存行说明数据异常，严禁误标完成。
-        throw new Error(
+        throw new StagedParseIntegrityError(
           `Committed staged parse chunks missing for collection ${scope.collectionId} (parseRunId=${parseRunId}, expectedNextSeq=${expectedNextSeq}, stagedCount=${expectedStagedCount ?? 'unknown'})`
         );
       }
@@ -580,7 +633,7 @@ async function promoteStagedParseChunks(
       for (let i = 0; i < items.length; i += 1) {
         const expectedSeq = expectedNextSeq + i;
         if (items[i].seq !== expectedSeq) {
-          throw new Error(
+          throw new StagedParseIntegrityError(
             `Staged parse chunk sequence gap for collection ${scope.collectionId} (parseRunId=${parseRunId}, expectedSeq=${expectedSeq}, actualSeq=${items[i].seq})`
           );
         }
@@ -591,7 +644,7 @@ async function promoteStagedParseChunks(
         expectedStagedCount !== undefined &&
         nextSeqAfterPage !== expectedStagedCount
       ) {
-        throw new Error(
+        throw new StagedParseIntegrityError(
           `Staged parse chunk count mismatch for collection ${scope.collectionId} (parseRunId=${parseRunId}, expectedStagedCount=${expectedStagedCount}, actualFinalSeq=${nextSeqAfterPage})`
         );
       }
@@ -606,7 +659,7 @@ async function promoteStagedParseChunks(
         const pageIds = items.map((item) => String(item._id));
         const pageTarget = items[0].target;
         if (items.some((item) => item.target !== pageTarget)) {
-          throw new Error(
+          throw new StagedParseIntegrityError(
             `Mixed staged parse chunk targets for collection ${scope.collectionId} (parseRunId=${parseRunId})`
           );
         }
@@ -627,7 +680,7 @@ async function promoteStagedParseChunks(
           } else {
             const fallbackIndexStatus = items[0].indexStatus;
             if (!fallbackIndexStatus) {
-              throw new Error(
+              throw new StagedParseIntegrityError(
                 `Staged parse chunk missing indexStatus for collection ${scope.collectionId} (parseRunId=${parseRunId})`
               );
             }
@@ -782,14 +835,12 @@ async function processParse(
 
   const parseCollectionUpdate = buildParseCollectionUpdate(prepared?.collectionUpdate);
   const scheduleTempRawTextDeletionInTx = async (tx: DbSession) => {
-    if (
-      rawTextS3Key &&
-      rawTextS3Key !== collection.fileId &&
-      !parseChunkImageKey(rawTextS3Key) &&
-      isAuthorizedDatasetFileS3Key({ key: rawTextS3Key, datasetId: String(scope.datasetId) })
-    ) {
-      await scheduleS3Deletion({ bucketName: 'private', key: rawTextS3Key, delayMs: 0, tx });
-    }
+    await scheduleParseRawTextDeletion({
+      key: rawTextS3Key,
+      fileId: collection.fileId,
+      datasetId: String(scope.datasetId),
+      tx
+    });
   };
 
   // 无需解析来源（如 virtual 集合）直接结束解析阶段。

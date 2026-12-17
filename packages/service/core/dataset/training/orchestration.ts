@@ -25,9 +25,7 @@ import type {
 } from '@fastgpt/global/core/dataset/type';
 import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { ApiHttpError } from '../../../common/http/apiError';
-import { isAuthorizedDatasetFileS3Key } from '../../../common/s3/sources/dataset/key';
-import { isS3ObjectKey, removeS3TTL, scheduleS3Deletion } from '../../../common/s3/utils';
-import { parseChunkImageKey } from '../data/inlineImages/utils';
+import { isS3ObjectKey, removeS3TTL } from '../../../common/s3/utils';
 import { hasTeamAIPoints, type TeamAIPointBalance } from '../../../support/permission/teamLimit';
 import { teamPoint } from '../../../support/wallet/sub/utils';
 import {
@@ -40,6 +38,7 @@ import { persistChunkImageReferences } from '../data/inlineImages/entity';
 import { getDatasetModelReference } from '../model';
 import { getDatasetSynonymTransformContext } from '../synonym/service';
 import { datasetQaTrainingService } from './qaService';
+import { scheduleParseRawTextDeletion } from './mongo/progress';
 import { enqueueDatasetTrainingBatch } from './runtime';
 import { filterTrainingDataList, prepareDatasetIndexTrainingChunks } from './utils';
 
@@ -327,7 +326,11 @@ export const ensureDatasetCollectionTraining = async (
   if (!parse && collection.training?.parse?.clearBeforePromote) {
     throw syncingConflict();
   }
-  if (parse && collection.training?.parse?.parseRunId) {
+  if (
+    parse &&
+    collection.training?.parse?.parseRunId &&
+    collection.training.parse.status !== 'error'
+  ) {
     throw syncingConflict();
   }
   if (!hasWork) return;
@@ -360,15 +363,13 @@ export const ensureDatasetCollectionTraining = async (
     }
     if (parse && parsePayload?.rawTextS3Key) {
       await removeS3TTL({ key: parsePayload.rawTextS3Key, bucketName: 'private', tx });
-      const oldRawTextS3Key = collection.training.parse?.rawTextS3Key;
-      if (
-        oldRawTextS3Key &&
-        oldRawTextS3Key !== parsePayload.rawTextS3Key &&
-        !parseChunkImageKey(oldRawTextS3Key) &&
-        isAuthorizedDatasetFileS3Key({ key: oldRawTextS3Key, datasetId: normalizedDatasetId })
-      ) {
-        await scheduleS3Deletion({ bucketName: 'private', key: oldRawTextS3Key, delayMs: 0, tx });
-      }
+      await scheduleParseRawTextDeletion({
+        key: collection.training.parse?.rawTextS3Key,
+        fileId: collection.fileId,
+        excludeKey: parsePayload.rawTextS3Key,
+        datasetId: normalizedDatasetId,
+        tx
+      });
     }
     await ensureTrainingUsageItems({ ...usageItems, usageId: collection.training.usageId }, tx);
     // Worker 投递前失效旧余额，重新领取时会读取最新余额。
