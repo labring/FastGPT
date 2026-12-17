@@ -445,11 +445,17 @@ export type AgentSkillRepository = {
     params: { id: string; teamId?: string; updateTime?: Date } & DbWriteOptions
   ) => Promise<AgentSkillScopeDTO | null>;
 
+  /**
+   * 更新技能负责人与权限继承标记。
+   * - `fromTmbId === undefined`：兼容旧调用，不校验旧负责人；
+   * - `fromTmbId === null`：显式要求当前无负责人（缺失或 `null`）；
+   * - `typeof fromTmbId === 'string'`：要求当前负责人严格匹配该 ID。
+   */
   updateOwnerAndInheritPermission: (
     params: {
       id: string;
       teamId?: string;
-      fromTmbId?: string;
+      fromTmbId?: string | null;
       tmbId: string;
       inheritPermission: boolean;
     } & DbWriteOptions

@@ -690,6 +690,34 @@ describe('AgentSkillRepository live contract (Phase 1A MongoDB)', () => {
             inheritPermission: false
           })
         ).toBe(true);
+        // 历史缺失 tmbId 的技能可通过 fromTmbId: null 原子首次指定负责人，已有负责人后过期空值必须被拒
+        const unownedSkill = await repo.create({
+          data: {
+            source: AgentSkillSourceEnum.personal,
+            type: AgentSkillTypeEnum.skill,
+            name: 'Unowned Legacy Skill',
+            teamId: teamId1
+          }
+        });
+        expect(
+          await repo.updateOwnerAndInheritPermission({
+            id: unownedSkill._id,
+            teamId: teamId1,
+            fromTmbId: null,
+            tmbId: tmbId1,
+            inheritPermission: false
+          })
+        ).toBe(true);
+        expect(
+          await repo.updateOwnerAndInheritPermission({
+            id: unownedSkill._id,
+            teamId: teamId1,
+            fromTmbId: null,
+            tmbId: tmbId2,
+            inheritPermission: false
+          })
+        ).toBe(false);
+        expect((await repo.findNodeById({ id: unownedSkill._id }))?.tmbId).toBe(tmbId1);
         expect(
           await repo.reassignOwnerByIds({
             teamId: teamId1,
