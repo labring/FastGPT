@@ -8,6 +8,7 @@ import {
   type VectorScope
 } from '@fastgpt/dal/db/repos/vectorTask/repo.type';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import {
   DatasetDataIndexStatusEnum,
   DatasetDataIndexTypeEnum
@@ -55,6 +56,7 @@ type Chunk = {
   datasetId: Types.ObjectId;
   collectionId: Types.ObjectId;
   indexes?: { dataId?: string | null }[];
+  indexesInvalidObject?: boolean;
 };
 
 const scopeOf = (row: Chunk | VectorRow, storeKey: string) =>
@@ -246,8 +248,29 @@ export async function scanChunks(context: SystemMigrationContext, state: Dataset
           teamId: 1,
           datasetId: 1,
           collectionId: 1,
-          // 点路径投影会丢掉历史 null 或标量。逐项保留占位，补建时才能按原下标更新。
-          indexes: { $map: { input: '$indexes', as: 'item', in: { dataId: '$$item.dataId' } } }
+          // 点路径投影会丢掉历史 null 或标量。逐项保留占位，补建时才能按原下标更新；
+          // 历史损坏块若 indexes 为非数组标量或元素非对象，先兜底为 [] / {}，避免 $map 触发 Mongo 28651；
+          // 若 indexes 为单个非数组 BSON object（可能持有有效引用），单独标记并在后续校验中显式报错。
+          indexesInvalidObject: { $eq: [{ $type: '$indexes' }, 'object'] },
+          indexes: {
+            $cond: {
+              if: { $isArray: '$indexes' },
+              then: {
+                $map: {
+                  input: '$indexes',
+                  as: 'item',
+                  in: {
+                    $cond: {
+                      if: { $eq: [{ $type: '$$item' }, 'object'] },
+                      then: { dataId: '$$item.dataId' },
+                      else: {}
+                    }
+                  }
+                }
+              },
+              else: []
+            }
+          }
         }
       }
     )
@@ -259,6 +282,9 @@ export async function scanChunks(context: SystemMigrationContext, state: Dataset
   const ids = new Set<string>();
   for (const row of rows) {
     try {
+      if (row.indexesInvalidObject) {
+        throw new Error('Invalid non-array object indexes');
+      }
       // 历史索引可能没有 ID。保留同分块的有效引用，非空非法值仍须拦截。
       for (const { dataId } of row.indexes ?? []) {
         if (dataId !== undefined && dataId !== null && dataId !== '')
@@ -280,7 +306,11 @@ export async function scanChunks(context: SystemMigrationContext, state: Dataset
           {
             stageKey: 'chunks',
             data: { chunkId: String(row._id) },
-            reason: { message: 'Invalid vector ID or scope' }
+            reason: {
+              message: row.indexesInvalidObject
+                ? 'Invalid non-array object indexes'
+                : 'Invalid vector ID or scope'
+            }
           }
         ]
       });
@@ -413,7 +443,13 @@ export async function scanVectors(
     { ...primary, projection: { _id: 0, 'indexes.dataId': 1 } }
   );
   for await (const row of liveRows) {
-    for (const index of row.indexes ?? []) livePage.add(index.dataId);
+    const rawIndexes: unknown = row.indexes;
+    const items: unknown[] = Array.isArray(rawIndexes) ? rawIndexes : [rawIndexes];
+    for (const item of items) {
+      if (isPlainRecord(item) && 'dataId' in item && typeof item.dataId === 'string') {
+        livePage.add(item.dataId);
+      }
+    }
   }
 
   const tasks = injectRepo(VectorTaskRepoToken);

@@ -44,6 +44,7 @@ import {
 } from '../../../../plugin/run';
 import type { RunWorkflowProps } from '../../../../type';
 import { runtimeSummaryToNodeSummary } from '../../../../utils/summary';
+import { getOptionalToolInput } from '../../../../utils/toolInput';
 import type { DispatchSubAppResponse, SubAppDispatchBaseProps } from '../../type';
 import {
   extractSubAgentFinalAnswer,
@@ -167,7 +168,7 @@ export const dispatchPlugin = async (
       moduleName: app.name,
       moduleLogo: app.avatar,
       totalPoints: ownUsagePoints,
-      toolInput: workflowToolVariables,
+      ...getOptionalToolInput(workflowToolVariables),
       toolRes: hasModerationBlock ? MODERATION_BLOCKED_REPLACE_TEXT : pluginOutput || {},
       childResponseCount: runtimeSummary.childResponseCount,
       ...(errorMessage ? { errorText: errorMessage } : {})
@@ -292,7 +293,7 @@ export const dispatchSubAgentTool = async (
     moduleName: app.name,
     moduleLogo: app.avatar,
     totalPoints: 0,
-    toolInput,
+    ...getOptionalToolInput(toolInput),
     toolRes,
     ...(childResponseCount !== undefined ? { childResponseCount } : {})
   });

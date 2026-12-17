@@ -188,7 +188,7 @@ describe('dispatchTool runtime toolset auth', () => {
         toolConfig: {
           systemToolSet: {
             toolId: parentId,
-            toolList: [{ toolId: childId, name: 'Catalog Search' }]
+            toolList: [{ toolId: childId, name: 'Catalog Search', description: '' }]
           }
         }
       }
@@ -1017,7 +1017,7 @@ describe('dispatchTool runtime toolset auth', () => {
 
     const fileContext = await createTestWorkflowFileContext();
     await runWithTestWorkflowContext(
-      { checkIsStopping: () => false, fileContext, resourceContext },
+      { checkIsStopping: () => false, mcpClientMemory: {}, fileContext, resourceContext },
       async () => {
         await dispatchToolWithoutContext(propsA);
         await dispatchToolWithoutContext(propsB);
@@ -1133,7 +1133,7 @@ describe('dispatchTool runtime toolset auth', () => {
 
     const fileContext = await createTestWorkflowFileContext();
     await runWithTestWorkflowContext(
-      { checkIsStopping: () => false, fileContext, resourceContext },
+      { checkIsStopping: () => false, mcpClientMemory: {}, fileContext, resourceContext },
       async () => {
         await dispatchToolWithoutContext(props);
       }
@@ -1185,5 +1185,26 @@ describe('dispatchTool runtime toolset auth', () => {
       version: undefined
     });
     expect(runToolStreamMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('omits empty toolInput from nodeResponse while preserving empty toolRes object', async () => {
+    getSystemToolRuntimeMock.mockResolvedValueOnce({
+      id: 'search',
+      version: '1.0.0',
+      currentCost: 0,
+      systemKeyCost: 0,
+      secretsVal: {}
+    });
+    getSystemToolDetailMock.mockResolvedValueOnce({ outputSchema: undefined });
+    runToolStreamMock.mockResolvedValueOnce({ output: {} });
+
+    const result = await dispatchTool(
+      createDispatchToolProps({ systemTool: { toolId: 'systemTool-search' } }, {})
+    );
+
+    expect(result.errorMessage).toBeUndefined();
+    expect(result.nodeResponse).toBeDefined();
+    expect('toolInput' in (result.nodeResponse ?? {})).toBe(false);
+    expect(result.nodeResponse?.toolRes).toEqual({});
   });
 });

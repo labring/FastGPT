@@ -144,6 +144,7 @@ parentPort?.on('message', async (props: IncomingMessage) => {
   } = props;
 
   await runWithWorkerLogger({ taskId: id, parentPort }, async () => {
+    let processingStartedAt: number | undefined;
     try {
       const loadedFile =
         transferredBuffer || sharedBuffer ? undefined : await requestMaterializedFile({ id });
@@ -162,6 +163,8 @@ parentPort?.on('message', async (props: IncomingMessage) => {
       });
 
       try {
+        // 解析墙钟时间包含解析器等待图片上传的时间，不含文件加载和 worker 启动。
+        processingStartedAt = performance.now();
         const data = await read(
           { extension: finalExtension, encoding: finalEncoding, buffer },
           { uploadFile: uploadFileHandler.uploadFile, sparseXlsxRows }
@@ -170,13 +173,20 @@ parentPort?.on('message', async (props: IncomingMessage) => {
         parentPort?.postMessage({
           id,
           type: 'success',
+          processingDurationMs: performance.now() - processingStartedAt,
           data: loadedFile?.metadata ? { ...data, sourceMetadata: loadedFile.metadata } : data
         });
       } finally {
         uploadFileHandler.cleanup();
       }
     } catch (error) {
-      parentPort?.postMessage({ id, type: 'error', data: error });
+      parentPort?.postMessage({
+        id,
+        type: 'error',
+        data: error,
+        processingDurationMs:
+          processingStartedAt === undefined ? undefined : performance.now() - processingStartedAt
+      });
     }
   });
 });

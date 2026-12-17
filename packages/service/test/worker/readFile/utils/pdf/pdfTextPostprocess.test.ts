@@ -45,6 +45,20 @@ describe('pdfTextPostprocess', () => {
     );
   });
 
+  it('跨页合并只看相邻有效行，保留连字符、标点、标题和结尾换行', () => {
+    const pages = [
+      ['Fast', 'GPT cross-', '1'],
+      ['page', ', text!', '前言', 'new', 'section']
+    ].map((lines) => ({
+      height: 1000,
+      textItems: lines.map((text, index) => textItem({ text, y: 100 + index * 20 }))
+    }));
+    expect(postprocessPdfPages(pages)).toBe('Fast GPT cross-page, text!\n\n前言\n\nnew section\n');
+    expect(postprocessPdfPages(pages, { mergeVisualLines: false })).toBe(
+      'Fast\n\nGPT cross-\n\npage\n\n, text!\n\n前言\n\nnew\n\nsection\n'
+    );
+  });
+
   it('保留标题、列表和目录行的段落边界', () => {
     const text = postprocessPdfPages([
       {
@@ -220,9 +234,8 @@ describe('pdfTextPostprocess 大规模输入溢出回归', () => {
     };
 
     // 触发 extractPositionedPageLines 内 Math.min/max(...sortedItems.map()) 的溢出路径。
-    // 该路径含 O(n) 字符串拼接，12 万项约数秒，放宽超时到 60s。
     const lines = extractPageLines(page);
-    expect(lines.length).toBeGreaterThan(0);
+    expect(lines).toEqual([page.textItems.map((item) => item.text).join(' ')]);
   }, 60_000);
 
   it('跨页重复页眉页数超过函数参数上限时不抛', () => {

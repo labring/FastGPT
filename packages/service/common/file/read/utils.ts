@@ -1,4 +1,5 @@
 import path from 'node:path';
+import type { ReadFileCaller } from '../../metrics/readFileWorker';
 import type { ReadFileResponse } from '../../../worker/readFile/type';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { throwIfAborted } from '@fastgpt/global/common/system/utils';
@@ -83,6 +84,7 @@ export const readFileContentBySource = async ({
   teamId,
   tmbId,
   source,
+  caller,
   customPdfParse = false,
   sangforFileParseConfig,
   usageId,
@@ -95,6 +97,7 @@ export const readFileContentBySource = async ({
   teamId: string;
   tmbId: string;
   source: FileSource;
+  caller?: ReadFileCaller;
   customPdfParse?: boolean;
   sangforFileParseConfig?: IultmzhFileParseConfigType;
   usageId?: string;
@@ -113,6 +116,7 @@ export const readFileContentBySource = async ({
     tmbId,
     extension: resolveFileSourceDeclaredExtension(source.metadata),
     source,
+    caller,
     encoding: source.metadata.encoding ?? '',
     customPdfParse,
     sangforFileParseConfig,
@@ -130,6 +134,7 @@ const readFileContent = async ({
   extension: rawExtension,
   buffer: initialBuffer,
   source,
+  caller,
   encoding: initialEncoding,
   customPdfParse,
   sangforFileParseConfig,
@@ -145,6 +150,7 @@ const readFileContent = async ({
   extension: string;
   buffer?: Buffer;
   source?: FileSource;
+  caller?: ReadFileCaller;
   encoding: string;
   customPdfParse: boolean;
   sangforFileParseConfig?: IultmzhFileParseConfigType;
@@ -221,7 +227,7 @@ const readFileContent = async ({
 
   const systemParse = () =>
     source
-      ? readRawContentFromSource({ source, imageKeyOptions, signal })
+      ? readRawContentFromSource({ source, caller, imageKeyOptions, signal })
       : readRawContentFromBuffer({
           extension,
           encoding: initialEncoding,

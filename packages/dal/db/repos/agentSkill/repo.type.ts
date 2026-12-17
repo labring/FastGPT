@@ -248,8 +248,11 @@ export type ListActiveAgentSkillsQuery = {
 
 /** AgentSkill 公开领域仓储契约（DB 无关，供业务服务与权限适配器消费）。 */
 export type AgentSkillRepository = {
-  /** 只返回已标记的删除根节点，包含父节点已不存在的孤立记录。 */
-  iterateDeletionRoots: () => AsyncGenerator<{ _id: string; teamId: string }>;
+  /** 按游标返回已标记的删除根节点（可选限定 `teamId` 并在严格模式下校验结构字段），包含父节点已不存在的孤立记录。 */
+  iterateDeletionRoots: (params?: { teamId?: string }) => AsyncGenerator<{
+    _id: string;
+    teamId: string;
+  }>;
   create: (params: { data: CreateAgentSkillWriteInput } & DbWriteOptions) => Promise<AgentSkillDTO>;
 
   /**
@@ -382,6 +385,9 @@ export type AgentSkillRepository = {
     params: { teamId: string; includeDeleted?: boolean } & DbReadOptions
   ) => Promise<string[]>;
 
+  /** 统计指定团队下全部技能与目录数量（含已软删记录，供团队级联删除等待清理收尾）。 */
+  countByTeam: (params: { teamId: string } & DbReadOptions) => Promise<number>;
+
   iteratePendingCreationSkills: (params?: DbReadOptions) => AsyncGenerator<AgentSkillScopeDTO>;
 
   existsActivePersonalSkillInFolders: (
@@ -475,6 +481,15 @@ export type AgentSkillRepository = {
       ids: readonly string[];
       teamId?: string;
       deleteTime?: Date;
+    } & DbWriteOptions
+  ) => Promise<number>;
+
+  /** 按团队分批将未删除的 Skill 与目录标记为待删除，限制单批读写占用。 */
+  markDeletedByTeam: (
+    params: {
+      teamId: string;
+      deleteTime?: Date;
+      batchSize?: number;
     } & DbWriteOptions
   ) => Promise<number>;
 

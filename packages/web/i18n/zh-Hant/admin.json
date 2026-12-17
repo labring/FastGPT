@@ -1626,5 +1626,8 @@
   "order_detail": "訂單詳情",
   "yuan": "{{amount}}元",
   "password_unavailable_wecom_tip": "該帳號為企業微信帳號，不支援設定或修改平台密碼。",
-  "password_unavailable_sso_tip": "目前已開啟「禁止 SSO 使用者使用密碼」，該帳號屬於 SSO 帳號，無法設定或修改平台密碼。如需恢復，請在「使用者設定 - 自訂使用者系統設定」中關閉此開關。"
+  "password_unavailable_sso_tip": "目前已開啟「禁止 SSO 使用者使用密碼」，該帳號屬於 SSO 帳號，無法設定或修改平台密碼。如需恢復，請在「使用者設定 - 自訂使用者系統設定」中關閉此開關。",
+  "invoice_post_notify_email_failed": "發票已儲存，但郵件通知發送失敗，請勿重複提交並核對郵件發送紀錄",
+  "invoice_post_notify_wecom_failed": "發票已儲存，但企微開票狀態同步失敗（訂單：{{orderIds}}），請勿重複提交並核對企微通道",
+  "invoice_post_notify_both_failed": "發票已儲存，但企微開票狀態同步失敗（訂單：{{orderIds}}）且郵件通知發送失敗，請勿重複提交並核對上述通道"
 }

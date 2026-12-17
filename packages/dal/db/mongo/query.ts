@@ -7,7 +7,8 @@ export const markedDeletionRoots = (
   collection: string,
   scope: Record<string, unknown> = {}
 ): PipelineStage[] => [
-  { $match: { ...scope, deleteTime: { $type: 'date' }, teamId: { $ne: null } } },
+  // 默认过滤 teamId 非空；放在 ...scope 之前以允许按单一 teamId 收敛匹配并命中团队前缀索引。
+  { $match: { teamId: { $ne: null }, ...scope, deleteTime: { $type: 'date' } } },
   { $project: { teamId: 1, parentId: 1 } },
   {
     $lookup: {
@@ -29,7 +30,7 @@ export const markedDeletionRoots = (
     }
   },
   { $match: { 'markedParent.0': { $exists: false } } },
-  { $project: { teamId: 1 } }
+  { $project: { teamId: 1, parentId: 1 } }
 ];
 
 export const DEFAULT_MONGO_INSERT_CHUNK_SIZE = 500;

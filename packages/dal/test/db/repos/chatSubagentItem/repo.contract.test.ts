@@ -142,9 +142,24 @@ describe('ChatSubagentItemRepository Phase 1A topology & index guards', () => {
       const legacyDoc = { _id: scope.teamId, ...legacyRun };
       const parsedLegacy = ChatSubagentRunReadSchema.parse(legacyDoc);
       expect([parsedLegacy.status, parsedLegacy.createdAt]).toEqual([undefined, undefined]);
+      const parsedExplicitNulls = ChatSubagentRunReadSchema.parse({
+        ...legacyDoc,
+        parentRunSeq: null,
+        status: null
+      });
+      expect([parsedExplicitNulls.parentRunSeq, parsedExplicitNulls.status]).toEqual([
+        undefined,
+        undefined
+      ]);
       expect(
         ChatSubagentRunReadSchema.parse({ ...legacyDoc, status: 'future_status' }).status
       ).toBe('unknown');
+      for (const badParentRunSeq of [0, -1, 1.5, 'bad']) {
+        expect(
+          ChatSubagentRunReadSchema.safeParse({ ...legacyDoc, parentRunSeq: badParentRunSeq })
+            .success
+        ).toBe(false);
+      }
       expect(
         CreateChatSubagentRunWriteSchema.safeParse({
           ...makeRun({ ...scope, runSeq: 1 }),
@@ -155,6 +170,18 @@ describe('ChatSubagentItemRepository Phase 1A topology & index guards', () => {
         CreateChatSubagentRunWriteSchema.safeParse({
           ...makeRun({ ...scope, runSeq: 1 }),
           status: 'future_status'
+        }).success
+      ).toBe(false);
+      expect(
+        CreateChatSubagentRunWriteSchema.safeParse({
+          ...makeRun({ ...scope, runSeq: 1 }),
+          parentRunSeq: null
+        }).success
+      ).toBe(false);
+      expect(
+        CreateChatSubagentRunWriteSchema.safeParse({
+          ...makeRun({ ...scope, runSeq: 1 }),
+          status: null
         }).success
       ).toBe(false);
       expect(CreateChatSubagentRunWriteSchema.safeParse(legacyDoc).success).toBe(false);
@@ -275,17 +302,61 @@ describe('ChatSubagentItemRepository contract', () => {
             rootSourceType: scope.rootSourceType,
             rootSourceId: new Types.ObjectId(scope.rootSourceId),
             rootChatId: scope.rootChatId,
+            rootChatItemDataId: 'null-optional-fields-round',
+            runSeq: 3,
+            parentRunSeq: null,
+            status: null,
+            input: [],
+            steps: []
+          }
+        });
+        await ctx.insertRawRow({
+          table: ChatSubagentItemCollectionName,
+          row: {
+            _id: new Types.ObjectId(),
+            teamId: new Types.ObjectId(scope.teamId),
+            subSessionId: new Types.ObjectId(scope.subSessionId),
+            targetAppId: new Types.ObjectId(scope.targetAppId),
+            rootSourceType: scope.rootSourceType,
+            rootSourceId: new Types.ObjectId(scope.rootSourceId),
+            rootChatId: scope.rootChatId,
             rootChatItemDataId: 'bad-round',
             runSeq: 2,
             input: [],
             steps: 'corrupted-not-an-array'
           }
         });
+        await ctx.insertRawRow({
+          table: ChatSubagentItemCollectionName,
+          row: {
+            _id: new Types.ObjectId(),
+            teamId: new Types.ObjectId(scope.teamId),
+            subSessionId: new Types.ObjectId(scope.subSessionId),
+            targetAppId: new Types.ObjectId(scope.targetAppId),
+            rootSourceType: scope.rootSourceType,
+            rootSourceId: new Types.ObjectId(scope.rootSourceId),
+            rootChatId: scope.rootChatId,
+            rootChatItemDataId: 'bad-parent-run-seq',
+            runSeq: 4,
+            parentRunSeq: 0,
+            status: 'completed',
+            input: [],
+            steps: []
+          }
+        });
+
+        const nullOptionalRuns = await repo.findRunsBySubSession({ ...scope, runSeq: 3 });
+        expect(nullOptionalRuns).toHaveLength(1);
+        expect(nullOptionalRuns[0]?.parentRunSeq).toBeUndefined();
+        expect(nullOptionalRuns[0]?.status).toBeUndefined();
 
         await expect(repo.findRunsBySubSession({ ...scope, runSeq: 2 })).rejects.toBeInstanceOf(
           DbRecordCorruptedError
         );
-        expect((await repo.findRunsBySubSession(scope)).map((r) => r.runSeq)).toEqual([1]);
+        await expect(repo.findRunsBySubSession({ ...scope, runSeq: 4 })).rejects.toBeInstanceOf(
+          DbRecordCorruptedError
+        );
+        expect((await repo.findRunsBySubSession(scope)).map((r) => r.runSeq)).toEqual([1, 3]);
       });
 
       it('rebinds chatId and deletes by source (empty no-op, chunked chatIds, full source)', async () => {

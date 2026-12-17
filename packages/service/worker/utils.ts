@@ -143,6 +143,7 @@ type WorkerTaskLogContext = {
   enqueuedAt: number;
   startedAt?: number;
   firstTask?: boolean;
+  handlers?: WorkerRunHandlers;
 };
 
 /** 只报告任务类型和数值，不向指标观察者传递 raw payload 或请求标识。 */
@@ -155,12 +156,12 @@ export type WorkerPoolEvent =
       firstTask: boolean;
       queueDurationMs: number;
       executionDurationMs: number;
+      processingDurationMs?: number;
     };
 
 type WorkerRunTaskType<T> = WorkerTaskLogContext & {
   data: T;
   transferList?: TransferListItem[];
-  handlers?: WorkerRunHandlers;
   queueTimeoutId?: NodeJS.Timeout;
   abortController?: AbortController;
   lastLoggedResourceBytes: number;
@@ -200,6 +201,8 @@ export type WorkerTaskResourceController = {
  * 回调只服务当前任务，处理中间事件期间仍占用任务槽位。
  */
 export type WorkerRunHandlers = {
+  /** 仅主线程调用，包含准入拒绝、超时和取消等未收到 worker 回包的终态。 */
+  onFinished?: (event: Extract<WorkerPoolEvent, { type: 'finished' }>) => void;
   signal?: AbortSignal;
   uploadFile?: (data: WorkerUploadFileRequest) => Promise<WorkerUploadFileResult>;
   loadFile?: (
@@ -224,6 +227,7 @@ type WorkerResponse<T = any> = {
   id: string;
   type: string;
   requestId?: string;
+  processingDurationMs?: number;
   data: T;
 };
 
@@ -533,9 +537,9 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
   }
 
   /** 观测失败不能阻断任务的 resolve/reject 或影响线程调度。 */
-  private notifyObserver(event: WorkerPoolEvent) {
+  private notifyObserver<T extends WorkerPoolEvent>(event: T, observer?: (event: T) => void) {
     try {
-      this.observe?.(event);
+      observer?.(event);
     } catch (error) {
       this.logger.warn('Worker observation failed', { workerName: this.name, error });
     }
@@ -548,6 +552,7 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
     workerId,
     queueDurationMs = (task.startedAt ?? task.enqueuedAt) - task.enqueuedAt,
     executionDurationMs,
+    processingDurationMs,
     resourceSnapshot
   }: {
     task: WorkerTaskLogContext;
@@ -555,17 +560,27 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
     workerId?: string;
     queueDurationMs?: number;
     executionDurationMs: number;
+    processingDurationMs?: number;
     resourceSnapshot?: WorkerPoolResourceSnapshot;
   }) {
-    if (this.observe) {
-      this.notifyObserver({
+    if (this.observe || task.handlers?.onFinished) {
+      const event: Extract<WorkerPoolEvent, { type: 'finished' }> = {
         type: 'finished',
         taskType: task.taskType,
         outcome,
         firstTask: task.firstTask ?? false,
         queueDurationMs,
         executionDurationMs
-      });
+      };
+      if (
+        processingDurationMs !== undefined &&
+        Number.isFinite(processingDurationMs) &&
+        processingDurationMs >= 0
+      ) {
+        event.processingDurationMs = processingDurationMs;
+      }
+      this.notifyObserver(event, this.observe);
+      this.notifyObserver(event, task.handlers?.onFinished);
     }
     this.logger.debug('Worker task finished', {
       eventName: 'worker.task.finished',
@@ -838,7 +853,13 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
       const maximumResourceBytes =
         resourceSnapshot?.maximumTaskResourceBytes ?? Number.MAX_SAFE_INTEGER;
       const logger = this.logger;
-      const taskLogContext: WorkerTaskLogContext = { taskId, taskType, resourceBytes, enqueuedAt };
+      const taskLogContext: WorkerTaskLogContext = {
+        taskId,
+        taskType,
+        resourceBytes,
+        enqueuedAt,
+        handlers
+      };
 
       logger.debug('Worker task submitted', {
         eventName: 'worker.task.submitted',
@@ -877,7 +898,6 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
         ...taskLogContext,
         data,
         transferList,
-        handlers,
         lastLoggedResourceBytes: resourceBytes,
         resolve,
         reject
@@ -979,7 +999,7 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
       // 池内历史最大并发数以内重新填充空缺属于重建；首次扩容单列。
       const replacement = this.workerQueue.length <= this.peakWorkerCount;
       this.peakWorkerCount = Math.max(this.peakWorkerCount, this.workerQueue.length);
-      this.notifyObserver({ type: 'created', replacement });
+      this.notifyObserver({ type: 'created', replacement }, this.observe);
     }
     logger.debug('Worker thread created', {
       eventName: 'worker.instance.created',
@@ -1016,7 +1036,8 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
     };
 
     // watch response
-    worker.on('message', ({ id, type, requestId, data }: WorkerResponse<Response>) => {
+    worker.on('message', (message: WorkerResponse<Response>) => {
+      const { id, type, requestId, data, processingDurationMs } = message;
       if (id !== item.id) {
         const error = new Error(`Worker response id mismatch: expected ${item.id}, received ${id}`);
         handleWorkerFailure({
@@ -1043,10 +1064,8 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
         return;
       }
 
-      if (type === 'success') {
-        this.completeTask(item, { type: 'success', data });
-      } else if (type === 'error') {
-        this.completeTask(item, { type: 'error', data });
+      if (type === 'success' || type === 'error') {
+        this.completeTask(item, { type, data, processingDurationMs });
       } else {
         const error = new Error(`Unknown worker response type: ${type}`);
         handleWorkerFailure({
@@ -1095,7 +1114,7 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
 
   private completeTask(
     item: WorkerQueueItem<Props>,
-    result: { type: 'success' | 'error'; data: unknown }
+    result: { type: 'success' | 'error'; data: unknown; processingDurationMs?: number }
   ) {
     const task = item.currentTask as WorkerRunTaskType<Props> | undefined;
     if (!task) return;
@@ -1134,6 +1153,7 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
     this.logTaskFinished({
       task,
       outcome: result.type,
+      processingDurationMs: result.processingDurationMs,
       workerId: item.id,
       executionDurationMs: durationMs,
       resourceSnapshot
