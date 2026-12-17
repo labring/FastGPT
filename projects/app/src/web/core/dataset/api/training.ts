@@ -1,4 +1,10 @@
 import { GET, POST, PUT } from '@/web/common/api/request';
+import { normalizeListResponse } from '@/web/common/api/readBoundary';
+import {
+  normalizeTrainingDataDetail,
+  normalizeTrainingErrorGroup,
+  normalizeTrainingErrorItem
+} from '@/web/core/dataset/readBoundary';
 import type {
   RebuildEmbeddingBody,
   GetDatasetTrainingQueueResponse,
@@ -30,20 +36,34 @@ export const deleteTrainingData = (data: DeleteTrainingDataBody) =>
 export const updateTrainingData = (data: UpdateTrainingDataBody) =>
   PUT({ url: `/core/dataset/training/updateTrainingData`, data });
 
-export const getTrainingDataDetail = (data: GetTrainingDataDetailBody) =>
-  POST<GetTrainingDataDetailResponse>({
-    url: `/core/dataset/training/getTrainingDataDetail`,
-    data
-  });
+export const getTrainingDataDetail = async (
+  data: GetTrainingDataDetailBody
+): Promise<GetTrainingDataDetailResponse> =>
+  normalizeTrainingDataDetail(
+    await POST<GetTrainingDataDetailResponse>({
+      url: `/core/dataset/training/getTrainingDataDetail`,
+      data
+    })
+  );
 
-export const getTrainingError = (data: GetTrainingErrorBody) =>
-  POST<GetTrainingErrorResponse>({ url: `/core/dataset/training/getTrainingError`, data });
+export const getTrainingError = async (
+  data: GetTrainingErrorBody
+): Promise<GetTrainingErrorResponse> =>
+  normalizeListResponse(
+    await POST<GetTrainingErrorResponse>({ url: `/core/dataset/training/getTrainingError`, data }),
+    normalizeTrainingErrorItem
+  );
 
-export const getDatasetTrainingError = (data: GetDatasetTrainingErrorBody) =>
-  POST<GetDatasetTrainingErrorResponse>({
-    url: `/core/dataset/training/getDatasetTrainingError`,
-    data
-  });
+export const getDatasetTrainingError = async (
+  data: GetDatasetTrainingErrorBody
+): Promise<GetDatasetTrainingErrorResponse> =>
+  normalizeListResponse(
+    await POST<GetDatasetTrainingErrorResponse>({
+      url: `/core/dataset/training/getDatasetTrainingError`,
+      data
+    }),
+    normalizeTrainingErrorGroup
+  );
 
 export const hasDatasetTrainingError = (datasetId: string) =>
   GET<HasDatasetTrainingErrorResponse>({

@@ -2,6 +2,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 
 const mocks = vi.hoisted(() => ({
   datasets: [] as Array<{
@@ -121,6 +122,34 @@ describe('DatasetSelectModal', () => {
       status: 'error',
       title: 'app:dataset.Missing_index_model_select_tip'
     });
+    mocks.confirm?.();
+    expect(mocks.onChange).toHaveBeenCalledWith([]);
+  });
+
+  it('disables selecting an unknown dataset type without showing missing-index-model error', () => {
+    mocks.datasets = [
+      {
+        _id: 'dataset-unknown-type',
+        type: UNKNOWN_ENUM_VALUE,
+        name: 'Future Dataset',
+        avatar: '',
+        vectorModel: { isActive: true, modelId: 'm1', name: 'Embed' }
+      }
+    ];
+    const markup = renderToStaticMarkup(
+      React.createElement(DatasetSelectModal, {
+        defaultSelectedDatasets: [],
+        onChange: mocks.onChange,
+        onClose: vi.fn()
+      })
+    );
+
+    expect(markup).toContain('common:UnKnow');
+    expect(markup).not.toContain('app:dataset.Missing_index_model');
+    expect(mocks.disabledCheckboxes).toEqual([true]);
+
+    mocks.datasetRowClicks[0]?.();
+    expect(mocks.toast).not.toHaveBeenCalled();
     mocks.confirm?.();
     expect(mocks.onChange).toHaveBeenCalledWith([]);
   });

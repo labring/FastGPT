@@ -7,11 +7,11 @@ import { getCollectionSourceAndOpen } from '@/web/core/dataset/hooks/readCollect
 import { getCollectionIcon } from '@fastgpt/global/core/dataset/utils';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import type { ReadCollectionSourceBodyType } from '@fastgpt/global/openapi/core/dataset/collection/api';
-import type { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
+import type { DatasetCollectionTypeRead } from '@fastgpt/global/core/dataset/type';
 
 type Props = BoxProps &
   Omit<ReadCollectionSourceBodyType, 'customUid' | 'authProxy'> & {
-    collectionType?: DatasetCollectionTypeEnum;
+    collectionType?: DatasetCollectionTypeRead;
     rawSourceName?: string;
     rawSourceId?: string;
     canView?: boolean;

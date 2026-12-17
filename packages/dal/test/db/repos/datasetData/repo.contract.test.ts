@@ -1,6 +1,7 @@
 import { Types, type Model } from 'mongoose';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import {
   DatasetDataIndexStageEnum,
   DatasetDataIndexTypeEnum
@@ -203,11 +204,38 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
       { q: 'kept-h', updateTime: new Date('2025-02-02T00:00:00.000Z') }
     ]);
     expect(dirtyFull?.indexes).toHaveLength(1);
-    expect(dirtyFull?.indexes[0]?.type).toBe(DatasetDataIndexTypeEnum.custom);
-    expect(dirtyFull?.draftIndexes).toEqual([
-      { type: DatasetDataIndexTypeEnum.custom, text: 'kept-draft' }
+    expect(dirtyFull?.indexes[0]?.type).toBe(UNKNOWN_ENUM_VALUE);
+    expect(dirtyFull?.draftIndexes).toEqual([{ type: UNKNOWN_ENUM_VALUE, text: 'kept-draft' }]);
+    expect(dirtyFull?.indexStatus).toBe(UNKNOWN_ENUM_VALUE);
+
+    // 区分历史缺省/null（分别回退 custom 与 undefined）与显式未知高版本枚举（回退 unknown）
+    const legacyMissingId = new Types.ObjectId();
+    await ctx.insertRawRow({
+      table: datasetDataMongoCollection.name,
+      row: {
+        _id: legacyMissingId,
+        teamId: new Types.ObjectId(teamId),
+        tmbId: new Types.ObjectId(tmbId),
+        datasetId: new Types.ObjectId(datasetId),
+        collectionId: new Types.ObjectId(collectionId),
+        q: 'legacy-missing',
+        indexes: [
+          { text: 'missing-type', dataId: 'vec-missing-type' },
+          { type: null, text: 'null-type', dataId: 'vec-null-type' }
+        ],
+        draftIndexes: [{ text: 'missing-draft-type' }],
+        indexStatus: null
+      }
+    });
+    const legacyMissingFull = await repo.findById({ id: legacyMissingId.toHexString() });
+    expect(legacyMissingFull?.indexes.map((item) => item.type)).toEqual([
+      DatasetDataIndexTypeEnum.custom,
+      DatasetDataIndexTypeEnum.custom
     ]);
-    expect(dirtyFull?.indexStatus).toBeUndefined();
+    expect(legacyMissingFull?.draftIndexes).toEqual([
+      { type: DatasetDataIndexTypeEnum.custom, text: 'missing-draft-type' }
+    ]);
+    expect(legacyMissingFull?.indexStatus).toBeUndefined();
 
     // 窄读批查询（recall/quote/synonym）面对嵌套脏字段不整行崩溃丢弃，archive 游标不因脏 chunkIndex 丢行
     const dirtyRecall = await repo.findRecallItemsByVectorIds({

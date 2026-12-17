@@ -1,5 +1,15 @@
-import type { ApiDatasetErrorCode, ApiDatasetResult, ApiDatasetServerType } from './type';
+import type {
+  APIFileItemType,
+  ApiDatasetErrorCode,
+  ApiDatasetResult,
+  ApiDatasetServerType
+} from './type';
 import { getErrorMessage } from '../../../common/error/utils';
+
+/** 判断远端 API 节点对象是否具有受支持的已知类型（保留合法的带子项 file 与 folder），未知类型一律按不可导入/不可展开处理。 */
+export const isKnownApiFileItem = <T extends { type?: unknown }>(
+  item: T
+): item is T & { type: APIFileItemType['type'] } => item.type === 'file' || item.type === 'folder';
 
 /** 构造成功结果，保留 success 判别类型，便于调用方直接读取 data。 */
 export const toApiDatasetSuccess = <T>(

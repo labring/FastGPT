@@ -1,12 +1,23 @@
 import { GET, POST, PUT, DELETE } from '@/web/common/api/request';
 import { normalizeArrayResponse, normalizeListResponse } from '@/web/common/api/readBoundary';
 import { normalizeFolderAccessModeItem } from '@/web/common/folder/readBoundary';
+import {
+  normalizeCollectionSyncResult,
+  normalizeCollectionTrainingDetail,
+  normalizeDatasetCollectionDetail,
+  normalizeDatasetCollectionListItem,
+  normalizeDatasetTagItem
+} from '@/web/core/dataset/readBoundary';
 import { getWebReqUrl } from '@fastgpt/web/common/system/utils';
 import type {
   ParentTreePathItemType,
   ParentIdType
 } from '@fastgpt/global/common/parentFolder/type';
-import type { DatasetCollectionItemType, DatasetTagType } from '@fastgpt/global/core/dataset/type';
+import type {
+  DatasetCollectionItemType,
+  DatasetTagType,
+  DatasetTypeRead
+} from '@fastgpt/global/core/dataset/type';
 import type { GetDatasetCollectionsProps } from '@/global/core/api/datasetReq';
 import type {
   CreateApiCollectionV2BodyType,
@@ -25,7 +36,6 @@ import type {
   SetCollectionTagsParams,
   UpdateDatasetCollectionTagParams
 } from '@fastgpt/global/openapi/core/dataset/collection/tagApi';
-import type { DatasetCollectionSyncResultEnum } from '@fastgpt/global/core/dataset/constants';
 import type {
   DatasetCollectionsListItemType,
   ChangeCollectionOwnerBody,
@@ -34,6 +44,7 @@ import type {
   GetCollectionCollaboratorListResponse,
   ReadCollectionSourceBodyType,
   ReadCollectionSourceResponseType,
+  SyncCollectionResponseType,
   UpdateCollectionCollaboratorBody,
   UpdateDatasetCollectionBodyType,
   GetCollectionTrainingDetailResponseType
@@ -61,7 +72,7 @@ const isRetryableArchiveLeaseError = (error: unknown) => {
   );
 };
 
-export const canBatchDownloadDatasetCollections = (datasetType: DatasetTypeEnum) =>
+export const canBatchDownloadDatasetCollections = (datasetType: DatasetTypeRead) =>
   datasetType === DatasetTypeEnum.dataset;
 
 export const postGetDatasetCollectionsDownloadTicket = (
@@ -310,7 +321,7 @@ export const getDatasetCollections = async (
       url: `/core/dataset/collection/listV2`,
       data
     }),
-    (item) => normalizeFolderAccessModeItem(item, 'dataset collection item')
+    normalizeDatasetCollectionListItem
   );
 export const getDatasetCollectionPathById = async (
   sourceId: ParentIdType
@@ -322,27 +333,40 @@ export const getDatasetCollectionPathById = async (
     }),
     (item) => normalizeFolderAccessModeItem(item, 'dataset collection path item')
   );
-export const getDatasetCollectionById = (id: string) =>
-  GET<DatasetCollectionItemType>({ url: `/core/dataset/collection/detail`, params: { id } });
+export const getDatasetCollectionById = async (id: string): Promise<DatasetCollectionItemType> =>
+  normalizeDatasetCollectionDetail(
+    await GET<DatasetCollectionItemType>({
+      url: `/core/dataset/collection/detail`,
+      params: { id }
+    })
+  );
 export const putDatasetCollectionById = (data: UpdateDatasetCollectionBodyType) =>
   POST({ url: `/core/dataset/collection/update`, data });
 export const delDatasetCollectionById = (params: DeleteCollectionBodyType) =>
   POST({ url: `/core/dataset/collection/delete`, data: params });
-export const postLinkCollectionSync = (collectionId: string) =>
-  POST<DatasetCollectionSyncResultEnum>({
-    url: `/core/dataset/collection/sync`,
-    data: {
-      collectionId
-    }
-  });
+export const postLinkCollectionSync = async (
+  collectionId: string
+): Promise<SyncCollectionResponseType> =>
+  normalizeCollectionSyncResult(
+    await POST<SyncCollectionResponseType>({
+      url: `/core/dataset/collection/sync`,
+      data: {
+        collectionId
+      }
+    })
+  );
 
-export const getDatasetCollectionTrainingDetail = (collectionId: string) =>
-  GET<GetCollectionTrainingDetailResponseType>({
-    url: `/core/dataset/collection/trainingDetail`,
-    params: {
-      collectionId
-    }
-  });
+export const getDatasetCollectionTrainingDetail = async (
+  collectionId: string
+): Promise<GetCollectionTrainingDetailResponseType> =>
+  normalizeCollectionTrainingDetail(
+    await GET<GetCollectionTrainingDetailResponseType>({
+      url: `/core/dataset/collection/trainingDetail`,
+      params: {
+        collectionId
+      }
+    })
+  );
 
 /* ========================== collection create ========================== */
 export const postDatasetCollection = (data: CreateCollectionBodyType) =>
@@ -449,10 +473,13 @@ export const delDatasetCollectionTag = (data: { id: string; datasetId: string })
   DELETE({ url: `/proApi/core/dataset/tag/delete`, data });
 export const updateDatasetCollectionTag = (data: UpdateDatasetCollectionTagParams) =>
   POST({ url: `/proApi/core/dataset/tag/update`, data });
-export const getAllTags = (datasetId: string) =>
-  GET<{ list: DatasetTagType[] }>({
-    url: `/proApi/core/dataset/tag/getAllTags?datasetId=${datasetId}`
-  });
+export const getAllTags = async (datasetId: string): Promise<{ list: DatasetTagType[] }> =>
+  normalizeListResponse(
+    await GET<{ list: DatasetTagType[] }>({
+      url: `/proApi/core/dataset/tag/getAllTags?datasetId=${datasetId}`
+    }),
+    normalizeDatasetTagItem
+  );
 export const getDatasetTagFilterOptions = (datasetId: string) =>
   GET<GetTagFilterOptionsResponseType>({
     url: `/core/dataset/collection/tagFilterOptions?datasetId=${datasetId}`

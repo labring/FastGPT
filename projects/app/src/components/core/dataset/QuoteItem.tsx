@@ -2,7 +2,10 @@ import { getChatAuthTargetInput } from '@/web/core/chat/utils';
 import React, { useMemo, useState } from 'react';
 import { Box, Flex, Link, Progress } from '@chakra-ui/react';
 import RawSourceBox from '@/components/core/dataset/RawSourceBox';
-import type { SearchDataResponseQuoteItemType } from '@fastgpt/global/core/dataset/type';
+import type {
+  SearchDataResponseQuoteItemType,
+  SearchDataResponseQuoteScoreType
+} from '@fastgpt/global/core/dataset/type';
 import NextLink from 'next/link';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
@@ -51,7 +54,7 @@ export const scoreTheme: Record<
   }
 };
 
-export const formatScore = (score?: ScoreItemType[] | number) => {
+export const formatScore = (score?: SearchDataResponseQuoteScoreType) => {
   if (!Array.isArray(score)) {
     return {
       primaryScore: undefined,
@@ -65,7 +68,7 @@ export const formatScore = (score?: ScoreItemType[] | number) => {
     SearchScoreTypeEnum.embedding,
     SearchScoreTypeEnum.fullText
   ]
-    .map((type) => score.find((item) => item.type === type))
+    .map((type) => score.find((item): item is ScoreItemType => item.type === type))
     .filter((item): item is ScoreItemType => !!item);
 
   const primaryScore = scoreList[0];

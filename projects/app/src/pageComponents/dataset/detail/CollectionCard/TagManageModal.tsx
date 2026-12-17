@@ -15,11 +15,13 @@ import {
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { DatasetCollectionTagTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { type DatasetTagType } from '@fastgpt/global/core/dataset/type';
+import { getDatasetCollectionTagTypeLabel } from '@fastgpt/global/core/dataset/utils';
 import EmptyTip from '@fastgpt/web/components/common/EmptyTip';
 import { useConfirm } from '@fastgpt/web/hooks/useConfirm';
 import MyPopover from '@fastgpt/web/components/common/MyPopover';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { SaveActionIcon, TagActionButton, TagTableContainer, TagTableHeader } from './TagCommon';
+import { canManageDatasetTag } from './tagForm';
 
 const TAG_TABLE_COLUMNS = 'minmax(0, 1fr) 180px 100px';
 const OPTION_ROW_HEIGHT = 32;
@@ -371,16 +373,6 @@ const TagManageModal = ({ onClose }: { onClose: () => void }) => {
     }
   );
 
-  const tagTypeMap = useMemo<Record<DatasetCollectionTagTypeEnum, string>>(
-    () => ({
-      [DatasetCollectionTagTypeEnum.string]: t('dataset:core.dataset.tags.string'),
-      [DatasetCollectionTagTypeEnum.number]: t('dataset:core.dataset.tags.number'),
-      [DatasetCollectionTagTypeEnum.datetime]: t('dataset:core.dataset.tags.date'),
-      [DatasetCollectionTagTypeEnum.array]: t('dataset:core.dataset.tags.array')
-    }),
-    [t]
-  );
-
   const tagTypeOptions = useMemo(
     () =>
       [
@@ -388,10 +380,10 @@ const TagManageModal = ({ onClose }: { onClose: () => void }) => {
         DatasetCollectionTagTypeEnum.number,
         DatasetCollectionTagTypeEnum.datetime
       ].map((tagType) => ({
-        label: tagTypeMap[tagType],
+        label: t(getDatasetCollectionTagTypeLabel(tagType)),
         value: tagType
       })),
-    [tagTypeMap]
+    [t]
   );
 
   const submitNewTag = async () => {
@@ -404,6 +396,11 @@ const TagManageModal = ({ onClose }: { onClose: () => void }) => {
   };
 
   const submitUpdatedTag = async (tag: DatasetTagType) => {
+    if (!canManageDatasetTag(tag)) {
+      setCurrentEditTag(undefined);
+      setCurrentEditTagContent(undefined);
+      return;
+    }
     const content = currentEditTagContent?.trim();
     if (
       content &&
@@ -510,6 +507,7 @@ const TagManageModal = ({ onClose }: { onClose: () => void }) => {
             allDatasetTags.map((tag) => {
               const isEditing = currentEditTag?._id === tag._id;
               const tagType = tag.tagType ?? DatasetCollectionTagTypeEnum.string;
+              const isManageableTag = canManageDatasetTag(tag);
               const editedTagContent = currentEditTagContent?.trim();
               const isEditedTagNameDuplicate = Boolean(
                 editedTagContent &&
@@ -560,7 +558,7 @@ const TagManageModal = ({ onClose }: { onClose: () => void }) => {
                     )}
                   </Box>
                   <Flex px={6} alignItems={'center'} gap={1}>
-                    <Box>{tagTypeMap[tagType]}</Box>
+                    <Box>{t(getDatasetCollectionTagTypeLabel(tagType))}</Box>
                     {tagType === DatasetCollectionTagTypeEnum.array && (
                       <TagOptionManagePopover
                         options={tag.options ?? []}
@@ -592,7 +590,7 @@ const TagManageModal = ({ onClose }: { onClose: () => void }) => {
                           }}
                         />
                       </>
-                    ) : (
+                    ) : isManageableTag ? (
                       <>
                         <TagActionButton
                           label={t('common:Edit')}
@@ -608,13 +606,14 @@ const TagManageModal = ({ onClose }: { onClose: () => void }) => {
                           icon={<MyIcon name={'delete'} w={'16px'} h={'16px'} />}
                           hoverColor={'red.600'}
                           onClick={() => {
+                            if (!canManageDatasetTag(tag)) return;
                             openDeleteConfirm({
                               onConfirm: () => onDeleteCollectionTag(tag._id)
                             })();
                           }}
                         />
                       </>
-                    )}
+                    ) : null}
                   </Flex>
                 </Box>
               );

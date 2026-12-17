@@ -1,8 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { TrainingModeEnum } from '@fastgpt/global/core/dataset/constants';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { createTrainingDetail } from './fixtures';
 import {
+  getTrainingFlows,
   getTrainingStepStatus,
+  getUnknownTrainingCounts,
+  getUnknownTrainingStatus,
+  hasTrackableKnownTrainingTasks,
+  isTrainingDetailReady,
   isTrainingStepHighlighted,
   TrainingStatus
 } from '@/pageComponents/dataset/detail/CollectionCard/trainingStatesUtils';
@@ -69,6 +75,72 @@ describe('getTrainingStepStatus', () => {
         modeOrder: [TrainingModeEnum.rebuildIndex]
       })
     ).toBe(TrainingStatus.Ready);
+  });
+
+  it.each([
+    { bucket: 'queuedCounts' as const, expectedUnknownStatus: TrainingStatus.Queued },
+    { bucket: 'trainingCounts' as const, expectedUnknownStatus: TrainingStatus.Running },
+    { bucket: 'errorCounts' as const, expectedUnknownStatus: TrainingStatus.Error }
+  ])(
+    'does not falsely report [parse, index] as Ready when only unknown $bucket tasks exist',
+    ({ bucket, expectedUnknownStatus }) => {
+      const trainingDetail = createTrainingDetail();
+      trainingDetail[bucket][UNKNOWN_ENUM_VALUE] = 3;
+      const modeOrder = [TrainingModeEnum.parse, TrainingModeEnum.index];
+
+      expect(isTrainingDetailReady(trainingDetail, modeOrder)).toBe(false);
+      expect(
+        getTrainingStepStatus({ trainingDetail, mode: TrainingModeEnum.parse, modeOrder })
+      ).toBe(TrainingStatus.NotStart);
+      expect(
+        getTrainingStepStatus({ trainingDetail, mode: TrainingModeEnum.index, modeOrder })
+      ).toBe(TrainingStatus.NotStart);
+      expect(getUnknownTrainingCounts(trainingDetail).total).toBe(3);
+      expect(getUnknownTrainingStatus(trainingDetail)).toBe(expectedUnknownStatus);
+      expect(getTrainingFlows(trainingDetail)).toEqual({
+        import: false,
+        rebuildIndex: false,
+        rebuildSynonym: false,
+        unknown: true
+      });
+      // 重建流程保持独立判断，不被未知阶段阻塞
+      expect(isTrainingDetailReady(trainingDetail, [TrainingModeEnum.rebuildIndex])).toBe(true);
+      expect(
+        getTrainingStepStatus({
+          trainingDetail,
+          mode: TrainingModeEnum.rebuildIndex,
+          modeOrder: [TrainingModeEnum.rebuildIndex]
+        })
+      ).toBe(TrainingStatus.Ready);
+    }
+  );
+});
+
+describe('hasTrackableKnownTrainingTasks', () => {
+  it('stops polling when only unknown tasks or terminal errors exist, and continues for known queued/running tasks', () => {
+    const unknownQueued = createTrainingDetail();
+    unknownQueued.queuedCounts[UNKNOWN_ENUM_VALUE] = 3;
+    expect(hasTrackableKnownTrainingTasks(unknownQueued)).toBe(false);
+
+    const unknownRunning = createTrainingDetail();
+    unknownRunning.trainingCounts[UNKNOWN_ENUM_VALUE] = 3;
+    expect(hasTrackableKnownTrainingTasks(unknownRunning)).toBe(false);
+
+    const unknownError = createTrainingDetail();
+    unknownError.errorCounts[UNKNOWN_ENUM_VALUE] = 3;
+    expect(hasTrackableKnownTrainingTasks(unknownError)).toBe(false);
+
+    const knownErrorOnly = createTrainingDetail();
+    knownErrorOnly.errorCounts.index = 2;
+    expect(hasTrackableKnownTrainingTasks(knownErrorOnly)).toBe(false);
+
+    const knownQueued = createTrainingDetail();
+    knownQueued.queuedCounts.parse = 1;
+    expect(hasTrackableKnownTrainingTasks(knownQueued)).toBe(true);
+
+    const knownRunning = createTrainingDetail();
+    knownRunning.trainingCounts.rebuildIndex = 1;
+    expect(hasTrackableKnownTrainingTasks(knownRunning)).toBe(true);
   });
 });
 

@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
-import type { APIFileItemType } from '@fastgpt/global/core/dataset/apiDataset/type';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
+import type {
+  APIFileItemReadType,
+  APIFileItemType
+} from '@fastgpt/global/core/dataset/apiDataset/type';
 import type { GetApiDatasetSyncStateResponse } from '@fastgpt/global/openapi/core/dataset/apiDataset/api';
 import {
   buildApiDatasetSyncIndex,
@@ -79,16 +83,25 @@ const createSyncState = (): GetApiDatasetSyncStateResponse => ({
   ]
 });
 
+const createApiFile = (
+  item: Pick<APIFileItemType, 'id' | 'parentId' | 'name' | 'type' | 'hasChild'>
+): APIFileItemType => ({
+  rawId: item.id,
+  createTime: new Date('2026-01-01T00:00:00.000Z'),
+  updateTime: new Date('2026-01-01T00:00:00.000Z'),
+  ...item
+});
+
 describe('apiDatasetUtils', () => {
   it('allows entering an already-synced parent folder so users can reach paused descendants', () => {
     const syncIndex = buildApiDatasetSyncIndex(createSyncState());
-    const dirA: APIFileItemType = {
+    const dirA = createApiFile({
       id: 'dir-a',
       parentId: '',
       name: '目录A',
       type: 'folder',
       hasChild: true
-    };
+    });
 
     const state = getApiDatasetItemState({
       item: dirA,
@@ -106,13 +119,13 @@ describe('apiDatasetUtils', () => {
 
   it('keeps paused derived directory selectable even when its body file exists locally', () => {
     const syncIndex = buildApiDatasetSyncIndex(createSyncState());
-    const docWithChildren: APIFileItemType = {
+    const docWithChildren = createApiFile({
       id: 'doc-1',
       parentId: '',
       name: '带子文档的文档',
       type: 'file',
       hasChild: true
-    };
+    });
 
     const idleState = getApiDatasetItemState({
       item: docWithChildren,
@@ -140,13 +153,13 @@ describe('apiDatasetUtils', () => {
     expect(selectedState.isIndeterminate).toBe(false);
     expect(selectedState.canEnter).toBe(false);
 
-    const syncedDerivedDoc: APIFileItemType = {
+    const syncedDerivedDoc = createApiFile({
       id: 'doc-2',
       parentId: '',
       name: '同步中派生文档',
       type: 'file',
       hasChild: true
-    };
+    });
     const syncedState = getApiDatasetItemState({
       item: syncedDerivedDoc,
       syncIndex,
@@ -164,11 +177,29 @@ describe('apiDatasetUtils', () => {
   it('includes paused derived directories when deselecting from select-all', () => {
     const syncIndex = buildApiDatasetSyncIndex(createSyncState());
     const fileList: APIFileItemType[] = [
-      { id: 'dir-a', parentId: '', name: '目录A', type: 'folder', hasChild: true },
-      { id: 'doc-1', parentId: '', name: '带子文档的文档', type: 'file', hasChild: true },
-      { id: 'doc-2', parentId: '', name: '同步中派生文档', type: 'file', hasChild: true },
-      { id: 'plain-file', parentId: '', name: '普通已导入文件', type: 'file', hasChild: false },
-      { id: 'new-file', parentId: '', name: '新文件', type: 'file', hasChild: false }
+      createApiFile({ id: 'dir-a', parentId: '', name: '目录A', type: 'folder', hasChild: true }),
+      createApiFile({
+        id: 'doc-1',
+        parentId: '',
+        name: '带子文档的文档',
+        type: 'file',
+        hasChild: true
+      }),
+      createApiFile({
+        id: 'doc-2',
+        parentId: '',
+        name: '同步中派生文档',
+        type: 'file',
+        hasChild: true
+      }),
+      createApiFile({
+        id: 'plain-file',
+        parentId: '',
+        name: '普通已导入文件',
+        type: 'file',
+        hasChild: false
+      }),
+      createApiFile({ id: 'new-file', parentId: '', name: '新文件', type: 'file', hasChild: false })
     ];
 
     const selected = buildSelectionAfterDeselectAll({
@@ -183,13 +214,13 @@ describe('apiDatasetUtils', () => {
 
   it('rebuilds the full resolved ancestor breadcrumb when entering a nested folder from search', () => {
     const syncIndex = buildApiDatasetSyncIndex(createSyncState());
-    const nestedDirC: APIFileItemType = {
+    const nestedDirC = createApiFile({
       id: 'dir-c',
       parentId: 'dir-b',
       name: '子目录C',
       type: 'folder',
       hasChild: true
-    };
+    });
 
     const resolvedAncestorPath = resolveApiFileAncestorPath({
       item: nestedDirC,
@@ -216,13 +247,13 @@ describe('apiDatasetUtils', () => {
     ]);
 
     // 未知深层父级禁止选择或进入
-    const unknownDeepItem: APIFileItemType = {
+    const unknownDeepItem = createApiFile({
       id: 'dir-x',
       parentId: 'unknown-parent',
       name: '未知目录',
       type: 'folder',
       hasChild: true
-    };
+    });
     const unknownAncestor = resolveApiFileAncestorPath({
       item: unknownDeepItem,
       currentParentId: '',
@@ -247,13 +278,13 @@ describe('apiDatasetUtils', () => {
 
   it('disables entering when serverSyncAll, isSelectAll, or the folder itself is newly selected', () => {
     const syncIndex = buildApiDatasetSyncIndex(createSyncState());
-    const newFolder: APIFileItemType = {
+    const newFolder = createApiFile({
       id: 'new-dir',
       parentId: '',
       name: '新目录',
       type: 'folder',
       hasChild: true
-    };
+    });
 
     expect(
       getApiDatasetItemState({
@@ -284,5 +315,60 @@ describe('apiDatasetUtils', () => {
         resolvedAncestorPath: []
       }).canEnter
     ).toBe(false);
+  });
+
+  it('fails closed for unknown collection types in syncState and unknown API file item types', () => {
+    const syncIndex = buildApiDatasetSyncIndex({
+      syncAll: false,
+      collections: [
+        {
+          collectionId: '68ad85a7463006c963799a99',
+          apiFileId: 'future-col',
+          sourceId: 'future-col',
+          name: '未来集合',
+          type: UNKNOWN_ENUM_VALUE,
+          syncChildren: true,
+          parentId: null
+        }
+      ]
+    });
+    expect(syncIndex.existingFileIds.has('future-col')).toBe(false);
+    expect(syncIndex.syncingFolderIds.has('future-col')).toBe(false);
+
+    const unknownItem: APIFileItemReadType = {
+      id: 'unknown-node',
+      rawId: 'unknown-node',
+      parentId: '',
+      name: '未知节点',
+      type: UNKNOWN_ENUM_VALUE,
+      createTime: new Date(),
+      updateTime: new Date(),
+      hasChild: true
+    };
+    expect(
+      getApiDatasetItemState({
+        item: unknownItem,
+        syncIndex,
+        isSelectAll: false,
+        isSelected: false,
+        resolvedAncestorPath: []
+      })
+    ).toEqual({
+      isPausedFolder: false,
+      isExists: false,
+      canSelectItem: false,
+      isChecked: false,
+      isIndeterminate: false,
+      canEnter: false
+    });
+
+    expect(
+      buildSelectionAfterDeselectAll({
+        fileList: [unknownItem],
+        excludeItemId: 'other',
+        syncIndex,
+        resolveAncestorPath: () => []
+      })
+    ).toEqual([]);
   });
 });

@@ -16,22 +16,63 @@ import type { GetCollectionTrainingDetailResponseType } from '@fastgpt/global/op
 import type { Permission } from '@fastgpt/global/support/permission/controller';
 import TrainingErrorList from './TrainingErrorList';
 import {
+  getTrainingFlows,
   getTrainingStepStatus,
+  getUnknownTrainingCounts,
+  getUnknownTrainingStatus,
+  hasTrackableKnownTrainingTasks,
   isTrainingDetailReady,
   isTrainingStepHighlighted,
   TrainingStatus
 } from './trainingStatesUtils';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 
-/** 按导入或某一种重建模式展示独立链路，避免把重建误画成导入的后续阶段。 */
+/** 按导入、某一种重建模式或未知高版本阶段展示独立链路，避免误报就绪或串流。 */
 const ProgressView = ({
   trainingDetail,
-  rebuildMode
+  rebuildMode,
+  unknownFlow = false
 }: {
   trainingDetail: GetCollectionTrainingDetailResponseType;
   rebuildMode?: TrainingModeEnum.rebuildIndex | TrainingModeEnum.rebuildSynonym;
+  unknownFlow?: boolean;
 }) => {
   const { t } = useSafeTranslation();
   const statesArray = useMemo(() => {
+    if (unknownFlow) {
+      const unknownCounts = getUnknownTrainingCounts(trainingDetail);
+      const isReady = unknownCounts.total === 0;
+      const status = getUnknownTrainingStatus(trainingDetail);
+      const statusText = (() => {
+        if (isReady) return;
+        const parts: string[] = [];
+        if (unknownCounts.queued > 0) {
+          parts.push(t('dataset:dataset.Training_Waiting', { count: unknownCounts.queued }));
+        }
+        if (unknownCounts.training > 0) {
+          parts.push(t('dataset:dataset.Training_Count', { count: unknownCounts.training }));
+        }
+        return parts.length > 0 ? parts.join(' / ') : undefined;
+      })();
+
+      return [
+        {
+          label: t('common:UnKnow'),
+          statusText,
+          status,
+          errorCount: unknownCounts.error
+        },
+        {
+          errorCount: 0,
+          label: t('dataset:process.Is_Ready'),
+          status: isReady ? TrainingStatus.Ready : TrainingStatus.NotStart,
+          statusText: isReady
+            ? undefined
+            : t('dataset:training_ready', { count: trainingDetail.trainedCount })
+        }
+      ];
+    }
+
     const steps = (() => {
       if (rebuildMode) {
         return [
@@ -101,7 +142,7 @@ const ProgressView = ({
         : t('dataset:training_ready', { count: trainingDetail.trainedCount })
     });
     return states;
-  }, [trainingDetail, rebuildMode, t]);
+  }, [trainingDetail, rebuildMode, unknownFlow, t]);
 
   return (
     <Flex flexDirection={'column'} gap={6}>
@@ -212,45 +253,45 @@ const TrainingStates = ({
 }) => {
   const { t } = useSafeTranslation();
   const [tab, setTab] = useState<typeof defaultTab>(defaultTab);
+  const [refreshTick, setRefreshTick] = useState(0);
+  const currentPollingKey = `${collectionId}:${refreshTick}`;
+  const [stoppedPollingKey, setStoppedPollingKey] = useState<string>();
+  const pollingEnabled = stoppedPollingKey !== currentPollingKey;
   const [seenFlows, setSeenFlows] = useState({
     import: false,
     rebuildIndex: false,
-    rebuildSynonym: false
+    rebuildSynonym: false,
+    [UNKNOWN_ENUM_VALUE]: false
   });
 
-  /** 按实际任务及失败记录判定链路，不使用集合最初导入的配置推断重建模式。 */
-  const getFlows = (detail: GetCollectionTrainingDetailResponseType) => {
-    const hasMode = (mode: TrainingModeEnum) =>
-      detail.queuedCounts[mode] + detail.trainingCounts[mode] + detail.errorCounts[mode] > 0;
-    return {
-      import: Object.values(TrainingModeEnum).some(
-        (mode) =>
-          ![TrainingModeEnum.rebuildIndex, TrainingModeEnum.rebuildSynonym].includes(mode) &&
-          hasMode(mode)
-      ),
-      rebuildIndex: hasMode(TrainingModeEnum.rebuildIndex),
-      rebuildSynonym: hasMode(TrainingModeEnum.rebuildSynonym)
-    };
+  const { data: trainingDetail, loading } = useDatasetStatusPolling(
+    () => getDatasetCollectionTrainingDetail(collectionId),
+    {
+      pollingEnabled,
+      refreshDeps: [collectionId, refreshTick],
+      onSuccess: (data) => {
+        // 弹窗已打开时保留观察到的链路，完成后仍能看到各阶段打勾。
+        const flows = getTrainingFlows(data);
+        setSeenFlows((previous) => ({
+          import: previous.import || flows.import,
+          rebuildIndex: previous.rebuildIndex || flows.rebuildIndex,
+          rebuildSynonym: previous.rebuildSynonym || flows.rebuildSynonym,
+          [UNKNOWN_ENUM_VALUE]: previous[UNKNOWN_ENUM_VALUE] || flows.unknown
+        }));
+        // 无已知待处理/处理中任务时停止轮询，避免仅有未知阶段任务时持续空轮询。
+        if (!hasTrackableKnownTrainingTasks(data)) {
+          setStoppedPollingKey(currentPollingKey);
+        }
+      }
+    }
+  );
+
+  const handleRefreshTrainingDetail = () => {
+    setRefreshTick((count) => count + 1);
   };
 
-  const {
-    data: trainingDetail,
-    loading,
-    run: refreshTrainingDetail
-  } = useDatasetStatusPolling(() => getDatasetCollectionTrainingDetail(collectionId), {
-    onSuccess: (data) => {
-      // 弹窗已打开时保留观察到的链路，完成后仍能看到各阶段打勾。
-      const flows = getFlows(data);
-      setSeenFlows((previous) => ({
-        import: previous.import || flows.import,
-        rebuildIndex: previous.rebuildIndex || flows.rebuildIndex,
-        rebuildSynonym: previous.rebuildSynonym || flows.rebuildSynonym
-      }));
-    }
-  });
-
-  const errorCounts = Object.values(trainingDetail?.errorCounts || {}).reduce(
-    (acc, count) => acc + count,
+  const errorCounts = Object.values(trainingDetail?.errorCounts || {}).reduce<number>(
+    (acc, count) => acc + (count ?? 0),
     0
   );
 
@@ -282,10 +323,12 @@ const TrainingStates = ({
       {tab === 'states' &&
         trainingDetail &&
         (() => {
-          const flows = getFlows(trainingDetail);
+          const flows = getTrainingFlows(trainingDetail);
           const showIndex = flows.rebuildIndex || seenFlows.rebuildIndex;
           const showSynonym = flows.rebuildSynonym || seenFlows.rebuildSynonym;
-          const showImport = flows.import || seenFlows.import || (!showIndex && !showSynonym);
+          const showUnknown = flows.unknown || seenFlows[UNKNOWN_ENUM_VALUE];
+          const showImport =
+            flows.import || seenFlows.import || (!showIndex && !showSynonym && !showUnknown);
           return (
             <Flex flexDirection="column" gap={8} minH={0} overflowY="auto">
               {showImport && <ProgressView trainingDetail={trainingDetail} />}
@@ -301,6 +344,7 @@ const TrainingStates = ({
                   rebuildMode={TrainingModeEnum.rebuildSynonym}
                 />
               )}
+              {showUnknown && <ProgressView trainingDetail={trainingDetail} unknownFlow />}
             </Flex>
           );
         })()}
@@ -308,9 +352,12 @@ const TrainingStates = ({
         <TrainingErrorList
           scope={{ type: 'collection', collectionId }}
           permission={permission}
-          onRefresh={refreshTrainingDetail}
+          onRefresh={handleRefreshTrainingDetail}
           onClose={onClose}
           showFooter={errorCounts > 0}
+          unknownErrorCount={
+            trainingDetail ? getUnknownTrainingCounts(trainingDetail).error : undefined
+          }
         />
       )}
     </MyModal>

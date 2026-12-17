@@ -21,6 +21,7 @@ import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { isNonRetryableModelError } from '@fastgpt/global/common/error/model';
 import { getErrText, isExpectedBusinessError } from '@fastgpt/global/common/error/utils';
 import { delay } from '@fastgpt/global/common/system/utils';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { isImageEmbeddingModel } from '@fastgpt/global/core/ai/model/utils';
 import { TrainingModeEnum } from '@fastgpt/global/core/dataset/constants';
@@ -1493,11 +1494,17 @@ async function processIndexes(context: DocumentTrainingContext) {
             commit
           });
         }
+        if (item.draftIndexes?.some((idx) => idx.type === UNKNOWN_ENUM_VALUE)) {
+          throw new Error('Unsupported dataset draft index type');
+        }
+        const knownDraftIndexes = item.draftIndexes?.flatMap((idx) =>
+          idx.type === UNKNOWN_ENUM_VALUE ? [] : [{ type: idx.type, text: idx.text }]
+        );
         const indexes = await getIndexTrainingBaseIndexes({
           teamId,
           dataset,
           collection,
-          indexes: item.draftIndexes
+          indexes: knownDraftIndexes
         });
         return updateDatasetDataByIndexes({
           recordUsage,

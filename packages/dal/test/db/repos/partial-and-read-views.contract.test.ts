@@ -1,14 +1,14 @@
 import { Types } from 'mongoose';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import {
   DatasetCollectionTypeEnum,
   TrainingModeEnum
 } from '@fastgpt/global/core/dataset/constants';
 import {
   DatasetDataIndexStageEnum,
-  DatasetDataIndexStatusEnum,
-  DatasetDataIndexTypeEnum
+  DatasetDataIndexStatusEnum
 } from '@fastgpt/global/core/dataset/data/constants';
 import {
   GetDatasetTrainingErrorResponseSchema,
@@ -560,7 +560,7 @@ describe('CQRS DatasetTrainingErrorRepository live Mongo contract', () => {
       (item) => item._id === unknownIndexChunkId.toHexString()
     );
     expect(unknownIndexItem?.indexes).toEqual([
-      { type: DatasetDataIndexTypeEnum.custom, text: 'future vector text' }
+      { type: UNKNOWN_ENUM_VALUE, text: 'future vector text' }
     ]);
     expect(unknownIndexItem?.dataMetadata).toEqual({ source: 'pdf', createdAt: nestedDate });
 

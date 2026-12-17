@@ -35,6 +35,7 @@ import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 };
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { Types } from '@fastgpt/service/common/mongo';
 import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import {
@@ -1765,6 +1766,67 @@ describe('DatasetDataIndexOperation', () => {
       } finally {
         Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: previousSynonymEnabled });
       }
+    });
+
+    it('preserves persisted explicit unknown index type as unknown and blocks update/delete while keeping legacy missing type editable', async () => {
+      const { root, data } = await createData();
+      await updateOneDatasetDataDoc(
+        { _id: data._id },
+        {
+          $set: {
+            indexes: [
+              { type: 'futureIndex', dataId: 'vec_future', text: 'future-text' },
+              { dataId: 'vec_legacy_missing', text: 'legacy-missing-type' }
+            ]
+          }
+        }
+      );
+
+      const { datasetData } = await authDatasetData({
+        req: Object.assign(
+          createNextHttpContext({ url: '/api/core/dataset/data/index/update' }).req,
+          { auth: root }
+        ),
+        authToken: true,
+        dataId: String(data._id),
+        per: WritePermissionVal,
+        assertWritable: true
+      });
+
+      expect(datasetData.indexes).toEqual([
+        { type: UNKNOWN_ENUM_VALUE, dataId: 'vec_future', text: 'future-text' },
+        {
+          type: DatasetDataIndexTypeEnum.custom,
+          dataId: 'vec_legacy_missing',
+          text: 'legacy-missing-type'
+        }
+      ]);
+
+      // 显式未知索引：更新和删除都必须被拒绝，Mongo 原记录保持不变
+      await expect(
+        updateDatasetDataIndex({
+          data: datasetData,
+          indexDataId: 'vec_future',
+          type: DatasetDataIndexTypeEnum.custom,
+          text: 'overwrite attempt',
+          model: embeddingModel
+        })
+      ).rejects.toBe('System indexes cannot be saved separately');
+
+      await expect(
+        deleteDatasetDataIndex({
+          data: datasetData,
+          indexDataId: 'vec_future'
+        })
+      ).rejects.toBe('System indexes cannot be deleted separately');
+
+      // 历史缺省类型索引（回退为 custom）：正常允许删除，同时未知索引仍保留在库中
+      await deleteDatasetDataIndex({
+        data: datasetData,
+        indexDataId: 'vec_legacy_missing'
+      });
+      const afterDoc = await findDatasetDataDocById(data._id);
+      expect(afterDoc?.indexes.map((item) => item.dataId)).toEqual(['vec_future']);
     });
   });
 
