@@ -762,7 +762,9 @@ describe('DatasetDataIndexOperation', () => {
         indexes: []
       });
 
-      expect(mockCountPromptTokens).toHaveBeenCalledWith('# LongTitle\n');
+      expect(mockCountPromptTokens).toHaveBeenCalledWith('# LongTitle\n', {
+        source: 'dataset_index'
+      });
       expect(result.length).toBeGreaterThan(1);
       expect(result.every((index) => index.text.startsWith('# LongTitle\n'))).toBe(true);
       expectIndexesWithinTokenLimit(result, 70);

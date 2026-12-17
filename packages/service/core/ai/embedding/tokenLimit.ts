@@ -24,7 +24,8 @@ export const truncateTextByFormattedTokenLimit = async ({
   const trimmedText = text.trim();
   if (!Number.isFinite(maxToken) || maxToken <= 0) return trimmedText;
 
-  const formattedTokens = currentTokens ?? (await countPromptTokens(formatText(trimmedText)));
+  const formattedTokens =
+    currentTokens ?? (await countPromptTokens(formatText(trimmedText), { source: 'embedding' }));
   if (!trimmedText || formattedTokens <= maxToken) {
     return trimmedText;
   }
@@ -42,7 +43,7 @@ export const truncateTextByFormattedTokenLimit = async ({
       continue;
     }
 
-    if ((await countPromptTokens(formatText(candidate))) <= maxToken) {
+    if ((await countPromptTokens(formatText(candidate), { source: 'embedding' })) <= maxToken) {
       bestEnd = mid;
       left = mid + 1;
     } else {

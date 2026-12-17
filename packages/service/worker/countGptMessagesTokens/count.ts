@@ -1,151 +1,26 @@
-import {
-  type ChatCompletionContentPart,
-  type ChatCompletionCreateParams,
-  type ChatCompletionMessageParam,
-  type ChatCompletionTool
-} from '@fastgpt/global/core/ai/llm/type';
-import { ChatCompletionRequestMessageRoleEnum } from '@fastgpt/global/core/ai/constants';
 import o200kTokenizer from 'gpt-tokenizer/encoding/o200k_base';
+import { getWorkerLogger } from '../utils/logger';
+import { createTokenCounter } from './format';
 
-export type CountGptMessagesTokensParams = {
-  messages: ChatCompletionMessageParam[];
-  tools?: ChatCompletionTool[];
-  functionCall?: ChatCompletionCreateParams.Function[];
-};
-
-type TokenizerApi = {
-  countTokens: (
-    input: string,
-    options?: {
-      disallowedSpecial?: Set<string> | 'all';
-      allowedSpecial?: Set<string> | 'all';
-    }
-  ) => number;
-};
-
-const tokenizer: TokenizerApi = o200kTokenizer;
 const noDisallowedSpecial = { disallowedSpecial: new Set<string>() };
+let reportedFailure = false;
 
-/**
- * FastGPT 的 worker token 计数统一使用 GPT 现代模型的 o200k_base 编码。
- * 该路径只做上下文预算和缺 usage 时的近似兜底；供应商返回 usage 时仍以 usage 为准。
- */
-export const GPT_TOKENIZER_ENCODING = 'o200k_base';
-
-type CountableContentPart = ChatCompletionContentPart | { type: 'refusal'; refusal: string };
-
-/**
- * 将多模态 content part 转成可计数文本。
- *
- * 媒体字段只保留固定占位符，不把 base64、媒体 URL 或文件二进制交给 tokenizer：
- * 这些内容不是普通 prompt 文本，直接做 BPE 编码会造成 worker 超时，也会让估算结果
- * 受签名 URL 和二进制长度影响。真实媒体 token 和计费仍以供应商返回的 usage 为准。
- */
-const contentPartToText = (part: CountableContentPart) => {
-  if (part.type === 'text') return part.text;
-  if (part.type === 'image_url') {
-    return `[image${part.image_url.detail ? `:${part.image_url.detail}` : ''}]`;
-  }
-  if (part.type === 'input_audio')
-    return part.input_audio.format ? `[audio:${part.input_audio.format}]` : '[audio]';
-  if (part.type === 'video_url') return '[video]';
-  if (part.type === 'file')
-    return [part.file.filename, part.file.file_id, part.file.file_data ? '[file]' : '']
-      .filter(Boolean)
-      .join(' ');
-  if (part.type === 'file_url') return [part.name, '[file_url]'].filter(Boolean).join(' ');
-  if (part.type === 'refusal') return part.refusal;
-  return '';
-};
-
-/**
- * 统一把 OpenAI chat content 规整为字符串。
- *
- * 字符串 content 直接计数；数组 content 按 part 拼接，保持和旧方案一致的“近似预算”
- * 语义，避免在不同消息类型间引入额外分隔符导致历史 token 预算明显漂移。
- */
-const contentToText = (content: ChatCompletionMessageParam['content'] = '') => {
-  if (!content) return '';
-  if (typeof content === 'string') return content;
-  return (content as CountableContentPart[]).map(contentPartToText).join('');
-};
-
-const countTextTokens = (text: string) => {
+/** 仅在 text2Chunks 和计数 worker 降级时加载 JS 词表，特殊标识仍当作普通文本。 */
+export const countJsTextTokens = (text: string) => {
   try {
-    return tokenizer.countTokens(text, noDisallowedSpecial);
+    return o200kTokenizer.countTokens(text, noDisallowedSpecial);
   } catch {
-    // tokenizer 对极少数非法 special token 组合可能抛错，退回字符数保证计费链路不断。
+    // 沿用旧兜底，避免计量和切分中断。每个 worker 仅告警一次，后续文本仍先尝试 JS 分词。
+    if (!reportedFailure) {
+      reportedFailure = true;
+      getWorkerLogger().warn('JS tokenizer failed, using text length', {
+        eventName: 'worker.token.js_fallback'
+      });
+    }
     return text.length;
   }
 };
 
-/**
- * 统计普通 prompt 文本 token 数。
- *
- * 该函数只在 token worker 内执行，用于知识库裁剪、embedding/rerank 兜底计费等
- * 近似场景，统一按 o200k_base 估算。
- */
-export const countPromptTokensInWorker = (
-  prompt: string | ChatCompletionContentPart[] | null | undefined = '',
-  role: '' | `${ChatCompletionRequestMessageRoleEnum}` = ''
-) => {
-  const promptText =
-    typeof prompt === 'string' || !prompt ? prompt || '' : prompt.map(contentPartToText).join('');
-  const text = `${role}\n${promptText}`.trim();
-  // 兼容旧实现：只有传入 role 时才补 chat message 的固定结构开销。
-  const supplementaryToken = role ? 4 : 0;
-
-  return countTextTokens(text) + supplementaryToken;
-};
-
-const countToolsTokens = (tools?: ChatCompletionTool[] | ChatCompletionCreateParams.Function[]) => {
-  if (!tools || tools.length === 0) return 0;
-
-  // 旧方案也是把工具 schema 规整成紧凑文本后估算，避免格式化 JSON 的空白影响预算。
-  const toolText = JSON.stringify(tools)
-    .replace(/"/g, '')
-    .replace(/\n/g, '')
-    .replace(/( ){2,}/g, ' ');
-  return countTextTokens(toolText);
-};
-
-const getAssistantCallText = (message: ChatCompletionMessageParam) => {
-  if (message.role !== ChatCompletionRequestMessageRoleEnum.Assistant) return '';
-
-  // assistant 的 tool/function call 参数会进入模型上下文，需要和普通 content 一起计入。
-  const toolCallsText =
-    message.tool_calls
-      ?.map((item) => `${item?.function?.name} ${item?.function?.arguments}`.trim())
-      ?.join('') || '';
-  const functionCall = message.function_call;
-  const functionCallText = `${functionCall?.name || ''} ${functionCall?.arguments || ''}`.trim();
-
-  return `${toolCallsText}${functionCallText}`;
-};
-
-/**
- * 在 token worker 内同步统计 Chat messages token 数。
- *
- * 按传入消息逐条计入正文、reasoning 和工具调用，避免恢复历史时漏算旧思考，
- * 并保证整段统计与追加消息的增量统计一致；供应商实际用量仍以 usage 为准。
- * 主线程只通过 worker 调用该函数，避免主进程加载 tokenizer rank 常驻内存。
- */
-export const countGptMessagesTokensInWorker = ({
-  messages,
-  tools,
-  functionCall
-}: CountGptMessagesTokensParams) => {
-  return (
-    messages.reduce((sum, item) => {
-      const reasoningText = item.reasoning_content ?? '';
-      const contentPrompt = contentToText(item.content);
-      const callPrompt = getAssistantCallText(item);
-
-      const text = `${item.role}\n${reasoningText}${contentPrompt}${callPrompt}`.trim();
-      // 每条带 role 的 chat message 保留旧实现的固定结构开销，降低切换 tokenizer 的行为差异。
-      return sum + countTextTokens(text) + (item.role ? 4 : 0);
-    }, 0) +
-    countToolsTokens(tools) +
-    countToolsTokens(functionCall)
-  );
-};
+/** 文档切分保持历史 JS 计数和异常处理，避免改变既有索引的切分边界。 */
+export const { countGptMessagesTokensInWorker, countPromptTokensInWorker } =
+  createTokenCounter(countJsTextTokens);

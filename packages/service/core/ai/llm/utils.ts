@@ -192,6 +192,7 @@ export const filterGPTMessageByMaxContext = async ({
 
   // reduce token of systemPrompt
   maxContext -= await countGptMessagesTokens({
+    source: 'chat_context',
     messages: [...systemPrompts, ...leadingContextCheckpoints]
   });
 
@@ -228,7 +229,9 @@ export const filterGPTMessageByMaxContext = async ({
   }
 
   const reversedMessageGroups = [...messageGroups].reverse();
-  const groupTokens = (await countGptMessagesTokensBatch(reversedMessageGroups)).reverse();
+  const groupTokens = (
+    await countGptMessagesTokensBatch(reversedMessageGroups, 'chat_context')
+  ).reverse();
   const chats: ChatCompletionMessageParam[] = [];
 
   for (let i = messageGroups.length - 1; i >= 0; i--) {
