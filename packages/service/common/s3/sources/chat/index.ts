@@ -16,7 +16,6 @@ import { S3Buckets } from '../../config/constants';
 import { scheduleS3Deletion } from '../../utils';
 import path from 'path';
 import { createOpaqueS3FileKey, getS3ParsedPrefix, isOpaqueS3FileKey } from '../../opaqueKey';
-import type { ChatS3SourceType } from './type';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { createUploadConstraints } from '../../utils/uploadConstraints';
 import { encodeS3ObjectKeySegment } from '../../keySanitizer';
@@ -32,7 +31,7 @@ const getChatFileScope = ({
   chatId,
   uId
 }: {
-  sourceType: ChatS3SourceType;
+  sourceType: ChatSourceTypeEnum;
   sourceId: string;
   chatId?: string;
   uId?: string;
@@ -51,7 +50,7 @@ const getChatFileS3Key = ({
   uId,
   filename
 }: {
-  sourceType: ChatS3SourceType;
+  sourceType: ChatSourceTypeEnum;
   sourceId: string;
   chatId: string;
   uId: string;
@@ -323,7 +322,7 @@ export class S3ChatSource extends S3PrivateBucket {
   }
 
   getToolFilePrefix(params: {
-    sourceType: ChatS3SourceType;
+    sourceType: ChatSourceTypeEnum;
     sourceId: string;
     chatId: string;
     uId: string;

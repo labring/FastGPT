@@ -7,8 +7,15 @@ import type {
 } from '@fastgpt/dal/db/repos/s3UploadSession/repo.type';
 import {
   CreateS3UploadAccessUrlParamsSchema,
+  ParsedS3SignedDownloadAliasSchema,
   S3ProxyUploadPayloadSchema
 } from '@fastgpt/service/common/s3/accessLink/type';
+import { ChatFileUploadSchema } from '@fastgpt/service/common/s3/sources/chat/type';
+import {
+  ResolvedUploadFileSchema,
+  UploadFileEvidenceSchema,
+  UploadRejectReasonSchema
+} from '@fastgpt/service/common/s3/uploadPolicy/type';
 import { createS3UploadSessionStore } from '@fastgpt/service/common/s3/accessLink/uploadSession/store';
 
 const createSampleDTO = (
@@ -333,5 +340,66 @@ describe('createS3UploadSessionStore & S3 upload schemas (DI unit tests)', () =>
         }
       }).success
     ).toBe(false);
+  });
+
+  it('degrades unknown upload source enums on proxy read while failing closed on security/protocol boundaries', () => {
+    const parsedProxy = S3ProxyUploadPayloadSchema.parse({
+      bucketName: 'fastgpt-private',
+      objectKey: 'dataset/team-1/future.txt',
+      maxSize: 1024,
+      uploadPolicy: {
+        defaultContentType: 'text/plain',
+        extensionRules: [{ extension: '.txt', source: 'future-plugin', verification: 'text' }]
+      },
+      fileHint: {
+        filename: 'future.txt',
+        source: 'future-origin'
+      }
+    });
+    expect(parsedProxy.uploadPolicy.extensionRules?.[0]?.source).toBe('builtin');
+    expect(parsedProxy.fileHint?.source).toBeUndefined();
+
+    // 校验模式（verification）、下载签名协议版本、聊天文件 sourceType 与安全裁决契约均 fail-closed
+    expect(
+      S3ProxyUploadPayloadSchema.safeParse({
+        bucketName: 'fastgpt-private',
+        objectKey: 'dataset/team-1/bad.txt',
+        maxSize: 1024,
+        uploadPolicy: {
+          defaultContentType: 'text/plain',
+          extensionRules: [{ extension: '.txt', verification: 'future-scan' }]
+        }
+      }).success
+    ).toBe(false);
+    expect(
+      ParsedS3SignedDownloadAliasSchema.safeParse({
+        version: 'v3',
+        aliasId: 'alias12345678',
+        expMinute36: '12345',
+        sig: 'signature12345678'
+      }).success
+    ).toBe(false);
+    expect(
+      ChatFileUploadSchema.safeParse({
+        sourceType: 'future_source',
+        sourceId: createEntityId(),
+        chatId: 'chat-1',
+        uId: 'u-1',
+        filename: 'a.txt'
+      }).success
+    ).toBe(false);
+    expect(UploadFileEvidenceSchema.safeParse({ isTextLike: true, source: 'future' }).success).toBe(
+      false
+    );
+    expect(
+      ResolvedUploadFileSchema.safeParse({
+        filename: 'a.txt',
+        contentType: 'text/plain',
+        extension: '.txt',
+        detectionSource: 'future',
+        correctedFilename: false
+      }).success
+    ).toBe(false);
+    expect(UploadRejectReasonSchema.safeParse('future-reason').success).toBe(false);
   });
 });

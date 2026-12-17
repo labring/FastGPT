@@ -591,6 +591,53 @@ describe('S3UploadSessionRepository live contract (Phase 1A MongoDB)', () => {
             repo.findByTokenHash({ tokenHash: fixture.tokenHash })
           ).rejects.toBeInstanceOf(DbRecordCorruptedError);
         }
+
+        // 跨版本未知规则来源与文件提示来源在读路径安全归约为 undefined，未知安全校验模式仍 fail-closed 抛错。
+        const futureSourceToken = makeTokenHash('futuresource');
+        await ctx.insertRawRow({
+          table: S3UploadSessionCollectionName,
+          row: {
+            _id: new Types.ObjectId(),
+            tokenHash: futureSourceToken,
+            bucketName: 'fastgpt-private',
+            objectKey: 'chat/future-source.txt',
+            maxSize: 1024,
+            uploadPolicy: {
+              defaultContentType: 'text/plain',
+              extensionRules: [{ extension: '.txt', source: 'future-plugin', verification: 'text' }]
+            },
+            fileHint: {
+              filename: 'future-source.txt',
+              source: 'future-origin'
+            },
+            createTime: now,
+            expiresAt
+          }
+        });
+        const futureSourceDoc = await repo.findByTokenHash({ tokenHash: futureSourceToken });
+        expect(futureSourceDoc?.uploadPolicy.extensionRules?.[0]?.source).toBeUndefined();
+        expect(futureSourceDoc?.fileHint?.source).toBeUndefined();
+
+        const badVerificationToken = makeTokenHash('badverification');
+        await ctx.insertRawRow({
+          table: S3UploadSessionCollectionName,
+          row: {
+            _id: new Types.ObjectId(),
+            tokenHash: badVerificationToken,
+            bucketName: 'fastgpt-private',
+            objectKey: 'chat/bad-verify.txt',
+            maxSize: 1024,
+            uploadPolicy: {
+              defaultContentType: 'text/plain',
+              extensionRules: [{ extension: '.txt', verification: 'future-scan' }]
+            },
+            createTime: now,
+            expiresAt
+          }
+        });
+        await expect(
+          repo.findByTokenHash({ tokenHash: badVerificationToken })
+        ).rejects.toBeInstanceOf(DbRecordCorruptedError);
       });
 
       it('maps duplicate tokenHash and _id conflicts (non-tx and active-tx) to DbUniqueConflictError without reusing aborted tx', async () => {
@@ -1078,11 +1125,12 @@ describe('S3UploadSessionRepository live contract (Phase 1A MongoDB)', () => {
             session: rawSession
           });
           expect(findOneSpy).toHaveBeenCalledTimes(2);
-          expect(findOneSpy.mock.calls[0]?.[2]).toMatchObject({
+          const findOneCalls: readonly unknown[][] = findOneSpy.mock.calls;
+          expect(findOneCalls[0]?.[2]).toMatchObject({
             session: rawSession
           });
-          expect(findOneSpy.mock.calls[0]?.[2]).not.toHaveProperty('readPreference');
-          expect(findOneSpy.mock.calls[1]?.[2]).toMatchObject({
+          expect(findOneCalls[0]?.[2]).not.toHaveProperty('readPreference');
+          expect(findOneCalls[1]?.[2]).toMatchObject({
             readPreference: 'secondaryPreferred'
           });
         } finally {

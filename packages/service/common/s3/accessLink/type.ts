@@ -5,8 +5,9 @@ import {
   UploadFileHintReadSchema,
   UploadFileHintSchema
 } from '@fastgpt/global/common/file/s3/type';
+import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import { StorageObjectKeySchema } from '../contracts/type';
-import { UploadPolicySchema } from '../uploadPolicy/type';
+import { UploadPolicyReadSchema, UploadPolicySchema } from '../uploadPolicy/type';
 import {
   S3_DOWNLOAD_URL_BATCH_MAX_SIZE,
   parseSignedS3DownloadAlias
@@ -57,7 +58,9 @@ export const CreateS3DownloadAccessUrlsParamsSchema = z
   .max(S3_DOWNLOAD_URL_BATCH_MAX_SIZE);
 
 export const ParsedS3SignedDownloadAliasSchema = z.object({
-  version: z.enum(['v1', 'v2']),
+  version: strictEnum(['v1', 'v2'], {
+    reason: '下载短链签名协议版本决定 HMAC 验签格式，未知版本必须拒绝并抛出 invalidSignedAlias'
+  }),
   aliasId: S3DownloadAliasIdSchema,
   expMinute36: S3DownloadExpiresMinuteSchema,
   sig: S3DownloadSignatureSchema,
@@ -139,12 +142,12 @@ export const CreateS3UploadAccessUrlParamsSchema = z
   });
 export type CreateS3UploadAccessUrlParams = z.infer<typeof CreateS3UploadAccessUrlParamsSchema>;
 
-/** 读路径代理载荷 Schema：容忍历史持久化记录中的浮点 maxSize 与 fileHint.size（与 DAL ReadSchema & SDK 对齐）。 */
+/** 读路径代理载荷 Schema：容忍历史持久化记录中的浮点 maxSize、fileHint.size 与未知规则/提示来源（与 DAL ReadSchema & SDK 对齐）。 */
 export const S3ProxyUploadPayloadSchema = z.object({
   bucketName: S3AccessBucketNameSchema,
   objectKey: S3AccessObjectKeySchema,
   maxSize: z.number().finite().positive(),
-  uploadPolicy: UploadPolicySchema,
+  uploadPolicy: UploadPolicyReadSchema,
   fileHint: UploadFileHintReadSchema.optional(),
   metadata: z.record(z.string(), z.string()).optional(),
   multipart: S3MultipartUploadSessionSchema.optional()
