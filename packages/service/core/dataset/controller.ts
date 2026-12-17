@@ -142,35 +142,32 @@ export async function getCollectionWithDataset(collectionId: string) {
 }
 
 /** 同步准入后一次性接管旧页面。校验期间配置已更新或已被其他任务接管时，当前任务退出。 */
-export async function beginWebsiteRebuild({
-  teamId,
-  datasetId,
-  updateTime
-}: {
+export async function beginWebsiteRebuild(input: {
   teamId: string;
   datasetId: string;
   updateTime: Date;
+  tx?: DbSession;
 }): Promise<boolean> {
-  return runInTransaction(
-    async (tx) => {
-      const scope = { teamId, datasetId, tx };
-      const claimed = await injectRepo(DatasetRepoToken).consumeWebsiteRebuild({
-        ...scope,
-        updateTime
-      });
-      if (!claimed) return false;
+  if (!input.tx) {
+    return runInTransaction((tx) => beginWebsiteRebuild({ ...input, tx }), {
+      dialect: 'mongo',
+      timeoutScope: 'commit'
+    });
+  }
 
-      // 旧集合立即退出查重和召回，后续新页面不在本次删除范围内。
-      await markCollectionsForDeletion({ ...scope, collectionIds: 'all' });
-      const config = await datasetSynonymService.getConfig(scope);
-      if (config) {
-        await datasetSynonymService.deleteMappingsBelowVersion({
-          ...scope,
-          beforeVersion: config.version
-        });
-      }
-      return true;
-    },
-    { dialect: 'mongo', timeoutScope: 'commit' }
-  );
+  const claimed = await injectRepo(DatasetRepoToken).consumeWebsiteRebuild(input);
+  if (!claimed) return false;
+
+  // 旧集合立即退出查重和召回，后续新页面不在本次删除范围内。
+  const { teamId, datasetId, tx } = input;
+  const scope = { teamId, datasetId, tx };
+  await markCollectionsForDeletion({ ...scope, collectionIds: 'all' });
+  const config = await datasetSynonymService.getConfig(scope);
+  if (config) {
+    await datasetSynonymService.deleteMappingsBelowVersion({
+      ...scope,
+      beforeVersion: config.version
+    });
+  }
+  return true;
 }

@@ -1239,23 +1239,21 @@ async function deleteImages(
 }
 
 /** 单个知识库内按范围标记，事务提交后唤醒同一删除队列。 */
-export async function markCollectionsForDeletion({
-  teamId,
-  datasetId,
-  collectionIds,
-  tx
-}: {
+export async function markCollectionsForDeletion(input: {
   teamId: string;
   datasetId: string;
   collectionIds: readonly string[] | 'all';
-  tx: DbSession;
-}) {
-  const count = await injectRepo(DatasetCollectionRepoToken).markForDeletion({
-    teamId,
-    datasetId,
-    collectionIds,
-    tx
-  });
+  tx?: DbSession;
+}): Promise<void> {
+  const { teamId, datasetId, tx } = input;
+  if (!tx) {
+    return runInTransaction((tx) => markCollectionsForDeletion({ ...input, tx }), {
+      dialect: 'mongo',
+      timeoutScope: 'commit'
+    });
+  }
+
+  const count = await injectRepo(DatasetCollectionRepoToken).markForDeletion(input);
   if (count) {
     tx.afterCommit(async () => {
       await collectionDeleteMQService.addJob({ teamId, datasetId });

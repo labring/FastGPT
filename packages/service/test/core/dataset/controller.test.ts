@@ -29,7 +29,7 @@ import {
 } from '@fastgpt/service/core/dataset/synonym/service';
 import { normalizeSynonymTerm } from '@fastgpt/service/core/dataset/synonym/utils';
 import { serviceEnv } from '@fastgpt/service/env';
-import { s3FileDeleteMQService } from '@fastgpt/dal/redis/bullmq';
+import { collectionDeleteMQService, s3FileDeleteMQService } from '@fastgpt/dal/redis/bullmq';
 import { S3PrivateBucket } from '@fastgpt/service/common/s3/buckets/private';
 import {
   findDatasetDataDocById,
@@ -280,27 +280,31 @@ describe('dataset synonym retention', () => {
 });
 
 describe('beginWebsiteRebuild', () => {
-  it('ignores stale configuration and rolls back both the claim and the deletion mark on failure', async () => {
+  it('keeps pending pages and suppresses cleanup on a stale claim or outer rollback', async () => {
     const { teamId, datasetId, collectionId, updateTime } = await createPendingWebsite();
     const scope = { teamId, datasetId, updateTime };
-    expect(await beginWebsiteRebuild({ ...scope, updateTime: new Date(0) })).toBe(false);
-    const getConfig = vi
-      .spyOn(datasetSynonymService, 'getConfig')
-      .mockRejectedValueOnce(new Error('interrupted'));
+    const enqueue = vi.spyOn(collectionDeleteMQService, 'addJob');
     try {
-      await expect(beginWebsiteRebuild(scope)).rejects.toThrow('interrupted');
-    } finally {
-      getConfig.mockRestore();
-    }
+      expect(await beginWebsiteRebuild({ ...scope, updateTime: new Date(0) })).toBe(false);
+      await expect(
+        runInTransaction(async (tx) => {
+          expect(await beginWebsiteRebuild({ ...scope, tx })).toBe(true);
+          throw new Error('outer rollback');
+        })
+      ).rejects.toThrow('outer rollback');
 
-    expect(await injectRepo(DatasetRepoToken).findById({ id: datasetId })).toMatchObject({
-      websiteRebuildPending: true
-    });
-    expect(
-      await injectRepo(DatasetCollectionRepoToken).findById({ id: collectionId })
-    ).toBeTruthy();
-    expect(await beginWebsiteRebuild(scope)).toBe(true);
-    expect(await injectRepo(DatasetCollectionRepoToken).findById({ id: collectionId })).toBeNull();
+      expect(enqueue).not.toHaveBeenCalled();
+      expect(await injectRepo(DatasetRepoToken).findById({ id: datasetId })).toMatchObject({
+        websiteRebuildPending: true
+      });
+      const collections = injectRepo(DatasetCollectionRepoToken);
+      expect(await collections.findById({ id: collectionId })).toBeTruthy();
+      expect(await beginWebsiteRebuild(scope)).toBe(true);
+      expect(await collections.findById({ id: collectionId })).toBeNull();
+      expect(enqueue).toHaveBeenCalledExactlyOnceWith({ teamId, datasetId });
+    } finally {
+      enqueue.mockRestore();
+    }
   });
 
   it('retries clearing old resources without deleting new resources in the retained dataset', async () => {
