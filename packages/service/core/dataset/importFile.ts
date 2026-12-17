@@ -33,6 +33,7 @@ export const parseDatasetImportFile = async ({
   }
 
   const { rawText } = await readFileContentBySource({
+    caller: 'dataset_import',
     teamId,
     tmbId,
     source,

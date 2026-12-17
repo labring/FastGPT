@@ -113,8 +113,8 @@ const {
 }));
 
 vi.mock('@fastgpt/service/worker/function', () => ({
-  readRawContentFromBuffer: (...args: any[]) => mockReadRawContentFromBuffer(...args),
-  readRawContentFromSource: (...args: any[]) => mockReadRawContentFromSource(...args)
+  readRawContentFromBuffer: mockReadRawContentFromBuffer,
+  readRawContentFromSource: mockReadRawContentFromSource
 }));
 
 vi.mock('@fastgpt/service/common/api/axios', () => ({
@@ -331,8 +331,7 @@ describe('readFileContentByBuffer', () => {
 
     mockReadRawContentFromBuffer.mockResolvedValueOnce({
       rawText: 'raw-text-with-|',
-      formatText: '| escaped\\|cell |',
-      imageList: []
+      formatText: '| escaped\\|cell |'
     });
 
     const result = await readFileContentByBuffer({
@@ -1165,8 +1164,9 @@ describe('readFileContentBySource', () => {
         metadata: { filename },
         materialize: vi.fn()
       };
-      await readFileContentBySource({ teamId, tmbId, source });
+      await readFileContentBySource({ teamId, tmbId, source, caller: 'chat' });
       expect(mockReadRawContentFromSource).toHaveBeenCalledWith({
+        caller: 'chat',
         source,
         imageKeyOptions: undefined
       });
