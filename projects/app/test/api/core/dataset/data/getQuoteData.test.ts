@@ -18,10 +18,13 @@ describe('GetQuoteDataBodySchema', () => {
     it('should parse with only id', () => {
       const result = GetQuoteDataBodySchema.parse({ id: VALID_ID });
       expect(result.id).toBe(VALID_ID);
-      expect(result.appId).toBeUndefined();
+      expect(result.sourceType).toBeUndefined();
+      expect(result.sourceId).toBeUndefined();
       expect(result.chatId).toBeUndefined();
       expect(result.chatItemDataId).toBeUndefined();
-      expect(result.shareId).toBeUndefined();
+      expect(result.outLinkAuthData).toBeUndefined();
+      expect('appId' in result).toBe(false);
+      expect('shareId' in result).toBe(false);
     });
 
     it('should reject invalid ObjectId', () => {

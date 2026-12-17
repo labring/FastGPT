@@ -7,9 +7,14 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { ChatRoleEnum, ChatStatusEnum } from '@fastgpt/global/core/chat/constants';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import type { ChatSiteItemType } from '@/components/core/chat/ChatContainer/ChatBox/type';
+import { ChatItemContext } from '@/web/core/chat/context/chatItemContext';
 import type AIChatBubble from '@/components/core/chat/ChatContainer/ChatBox/components/AIChatBubble';
 import ChatItem from '@/components/core/chat/ChatContainer/ChatBox/components/ChatItem';
 import type { WorkflowBuilderPreviewInteractive } from '@fastgpt/global/core/workflow/builder/type';
+
+const aiBubbleState = vi.hoisted(() => ({
+  latestProps: undefined as React.ComponentProps<typeof AIChatBubble> | undefined
+}));
 
 vi.mock('next-i18next', () => ({
   useTranslation: () => ({
@@ -27,8 +32,10 @@ vi.mock('@fastgpt/web/components/common/Icon', () => ({
 }));
 // 只隔离 AI 叶子展示和操作区，保留 ChatItem 分组和用户气泡的真实渲染。
 vi.mock('@/components/core/chat/ChatContainer/ChatBox/components/AIChatBubble', () => ({
-  default: ({ chatValue, hasError, children }: React.ComponentProps<typeof AIChatBubble>) =>
-    React.createElement(
+  default: (props: React.ComponentProps<typeof AIChatBubble>) => {
+    aiBubbleState.latestProps = props;
+    const { chatValue, hasError, children } = props;
+    return React.createElement(
       'section',
       { 'data-ai-message': '', 'data-has-error': String(hasError) },
       chatValue
@@ -44,7 +51,8 @@ vi.mock('@/components/core/chat/ChatContainer/ChatBox/components/AIChatBubble', 
         })
         .join(''),
       children
-    )
+    );
+  }
 }));
 
 const answeredAsk: Extract<ChatSiteItemType, { obj: ChatRoleEnum.AI }> = {
@@ -341,5 +349,83 @@ describe('ChatItem interactive replies', () => {
         ?.getAttribute('data-has-error')
     ).toBe('false');
     caughtErrorDom.window.close();
+  });
+
+  it('normalizes citation IDs when building allowedCitationIds and opening single-quote modal with uppercase IDs', () => {
+    const lowerQuoteId = '6b23712932c96383a778abc6';
+    const upperQuoteId = lowerQuoteId.toUpperCase();
+    const collectionId = '6b23712832c96383a778abbc';
+    const datasetId = '6b237128e09dd5cc72890a4f';
+    const setCiteModalData = vi.fn();
+
+    const quote = {
+      id: upperQuoteId,
+      collectionId,
+      datasetId,
+      sourceName: '客服手册',
+      sourceId: 'manual.pdf',
+      chunkIndex: 0,
+      score: []
+    };
+    const chat: ChatSiteItemType = {
+      id: 'ai-cite-case',
+      dataId: 'ai-cite-case',
+      obj: ChatRoleEnum.AI,
+      status: ChatStatusEnum.finish,
+      value: [{ text: { content: `参见 [${upperQuoteId}](CITE)` } }],
+      totalQuoteList: [quote]
+    };
+
+    const renderWithFullText = (isShowFullText: boolean) => {
+      const providerProps: React.ComponentProps<typeof ChatItemContext.Provider> = {
+        value: {
+          isShowFullText,
+          showRunningStatus: false,
+          showSkillReferences: false,
+          setCiteModalData
+        } as any,
+        children: React.createElement(ChatItem, { chat, isLastChild: true })
+      };
+
+      return renderToStaticMarkup(
+        React.createElement(
+          ChakraProvider,
+          null,
+          React.createElement(ChatItemContext.Provider, providerProps)
+        )
+      );
+    };
+
+    renderWithFullText(true);
+    expect(Array.from(aiBubbleState.latestProps?.allowedCitationIds ?? [])).toEqual([lowerQuoteId]);
+
+    aiBubbleState.latestProps?.onOpenCiteModal({
+      quoteId: upperQuoteId,
+      singleQuote: true
+    });
+    expect(setCiteModalData).toHaveBeenLastCalledWith({
+      rawSearch: [quote],
+      singleQuote: true,
+      metadata: expect.objectContaining({
+        collectionId,
+        collectionIdList: [collectionId],
+        quoteId: lowerQuoteId
+      })
+    });
+
+    // 关闭全文模式下单条点击仍应匹配成功，但不回传 collectionId / quoteId 全文阅读入口。
+    renderWithFullText(false);
+    aiBubbleState.latestProps?.onOpenCiteModal({
+      quoteId: upperQuoteId,
+      singleQuote: true
+    });
+    expect(setCiteModalData).toHaveBeenLastCalledWith({
+      rawSearch: [quote],
+      singleQuote: true,
+      metadata: expect.not.objectContaining({
+        collectionId: expect.anything(),
+        quoteId: expect.anything()
+      })
+    });
   });
 });

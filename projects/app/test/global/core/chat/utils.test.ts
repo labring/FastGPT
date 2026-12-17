@@ -41,9 +41,12 @@ describe('addStatisticalDataToHistoryItem', () => {
       expect(
         getChatItemErrorText(filterNodeResponseTreeData({ nodeResponses: responseData }))
       ).toEqual(expected);
-      expect(
-        addStatisticalDataToHistoryItem({ obj: ChatRoleEnum.AI, value: [], responseData }).errorText
-      ).toEqual(expected);
+      const historyItem: ChatItemMiniType = {
+        obj: ChatRoleEnum.AI,
+        value: [],
+        responseData
+      };
+      expect(addStatisticalDataToHistoryItem(historyItem).errorText).toEqual(expected);
     }
   );
 
@@ -144,11 +147,12 @@ describe('addStatisticalDataToHistoryItem', () => {
       expected: false
     }
   ])('resolves useAgentSandbox=$expected for $name', ({ value, responseData, expected }) => {
-    const result = addStatisticalDataToHistoryItem({
+    const historyItem: ChatItemMiniType = {
       obj: ChatRoleEnum.AI,
       value: value ?? [{ text: { content: 'done' } }],
       ...(responseData ? { responseData } : {})
-    });
+    };
+    const result = addStatisticalDataToHistoryItem(historyItem);
     expect(result.useAgentSandbox === true).toBe(expected);
   });
 
@@ -691,6 +695,7 @@ describe('addStatisticalDataToHistoryItem', () => {
       collectionId: 'col-1',
       datasetId: 'ds-1',
       sourceName: `${id}.md`,
+      chunkIndex: 0,
       q: 'q',
       a: 'a',
       score: [{ type: SearchScoreTypeEnum.embedding, value: 0.9, index: 0 }]
@@ -698,7 +703,7 @@ describe('addStatisticalDataToHistoryItem', () => {
     const preQuote = makeQuote(preId);
     const newQuote = makeQuote(newId);
 
-    const resumed = addStatisticalDataToHistoryItem({
+    const resumed = addStatisticalDataToHistoryItem<ChatItemMiniType>({
       obj: ChatRoleEnum.AI,
       value: [{ text: { content: `[${preId}](CITE) [${newId}](CITE)` } }],
       totalQuoteList: [preQuote],
@@ -729,7 +734,7 @@ describe('addStatisticalDataToHistoryItem', () => {
     expect(addStatisticalDataToHistoryItem(resumed)).toEqual(resumed);
 
     // 仅含失败续跑节点时保留暂停前引用；空 responseData 时保留预提取 errorText。
-    const failedOnly = addStatisticalDataToHistoryItem({
+    const failedOnly = addStatisticalDataToHistoryItem<ChatItemMiniType>({
       obj: ChatRoleEnum.AI,
       value: [{ text: { content: `[${preId}](CITE)` } }],
       totalQuoteList: [preQuote],

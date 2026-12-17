@@ -9,6 +9,7 @@ import { ChatItemContext } from '@/web/core/chat/context/chatItemContext';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { getQuoteDataList } from '@/web/core/chat/record/api';
 import { toChatAuthApiTarget } from '@/web/core/chat/utils';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 
 const QuoteList = React.memo(function QuoteList({
   chatItemDataId = '',
@@ -63,7 +64,10 @@ const QuoteList = React.memo(function QuoteList({
 
     const processedData = rawSearch.map((item) => {
       if (chatItemDataId && quoteList) {
-        const currentFilterItem = quoteList.find((res) => res._id === item.id);
+        const normalizedItemId = normalizeEntityId(item.id);
+        const currentFilterItem = quoteList.find(
+          (res) => normalizeEntityId(res._id) === normalizedItemId
+        );
         return {
           ...item,
           q: currentFilterItem?.q || '',
