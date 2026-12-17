@@ -475,7 +475,7 @@ export const runAppChatCompletionsViaTransport = async (
             return;
           }
         }
-        throw resultFetchError ?? new Error('Workflow result payload expired or unavailable');
+        throw resultFetchError ?? new Error(WORKFLOW_INTERRUPTED_I18N_MESSAGE);
       }
 
       await writeJsonCompletion({

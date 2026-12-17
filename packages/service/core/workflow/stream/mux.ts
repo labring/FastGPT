@@ -594,8 +594,18 @@ export class WorkflowStreamMux {
     sub.catchupInFlight = true;
     let failed = false;
     try {
-      const finishedCatchup = await this.catchUpSubscriberRange(sub);
-      if (!finishedCatchup || sub.closed) return;
+      while (!sub.closed && !sub.reachedTerminal && !sub.paused) {
+        const finishedCatchup = await this.catchUpSubscriberRange(sub);
+        if (!finishedCatchup || sub.closed) return;
+        // 同步复查：内层 catchUpSubscriberRange 返回后、此处恢复前的微任务窗口内，
+        // 兄弟订阅者或批量 XREAD 可能推进共享游标并置位 needExtraCatchupPass；仍落后则保持追平继续从自身 lastStreamId 补读。
+        if (sub.needExtraCatchupPass && !sub.reachedTerminal && !sub.paused) {
+          sub.needExtraCatchupPass = false;
+          continue;
+        }
+        break;
+      }
+      if (sub.closed || (sub.paused && !sub.reachedTerminal)) return;
       sub.catchingUp = false;
       sub.pendingCatchupComplete = true;
       sub.catchupBoundarySeq = sub.lastDeliveredSeq;

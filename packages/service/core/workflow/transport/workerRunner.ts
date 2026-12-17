@@ -41,7 +41,7 @@ import { createChatStopController } from '../../chat/stop';
 import type { WorkflowRuntimeSummaryType } from '../dispatch/type';
 import { createWorkflowRuntimeSummary } from '../dispatch/utils/summary';
 import type { WorkflowStreamWriter } from '../stream/writer';
-import { WorkflowServiceUnavailableError } from './errors';
+import { WORKFLOW_INTERRUPTED_I18N_MESSAGE, WorkflowServiceUnavailableError } from './errors';
 
 const logger = getLogger(LogCategories.MODULE.WORKFLOW.STATUS);
 
@@ -256,8 +256,14 @@ export const runRealtimeWorkerLifecycle = async ({
     };
 
     const finishLeaseLost = async () => {
+      logger.warn('Workflow generation lease lost; aborting without DB persistence', {
+        runId: input.runId,
+        epoch: input.epoch,
+        chatId: input.chatId,
+        isLocalExecution: Boolean(isLocalExecution)
+      });
       const leaseLostError = serializeWorkflowTransportError(
-        new Error('Workflow generation lease lost')
+        new Error(WORKFLOW_INTERRUPTED_I18N_MESSAGE)
       );
       if (!input.stream) {
         await setResult({

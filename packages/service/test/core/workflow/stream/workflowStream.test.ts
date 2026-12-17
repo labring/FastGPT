@@ -377,6 +377,56 @@ describe('WorkflowStreamMux', () => {
     expect(s2Frames).toEqual([0, 1, 2]);
     await s1.unsubscribe();
     await s2.unsubscribe();
+
+    // Concurrent dual-subscriber race: A gets [0] & B gets [0,1] in the same microtask batch -> A MUST re-check needExtraCatchupPass before leaving catchingUp
+    const w3 = new WorkflowStreamWriter({ runId: 'run-race-batch', epoch: 1, store });
+    await w3.emitStarted();
+    w3.writeSse({ event: SseResponseEventEnum.answer, data: '{"delta":1}' });
+    await w3.flush();
+    const fullList = store.streams.get('run-race-batch:1')!;
+    const origRange = store.rangeEntries.getMockImplementation()!;
+    const defA = Promise.withResolvers<ParsedWorkflowStreamEntry[]>();
+    const defB = Promise.withResolvers<ParsedWorkflowStreamEntry[]>();
+    let raceCalls = 0;
+    store.rangeEntries.mockImplementation((args) => {
+      if (args.runId === 'run-race-batch' && args.start === '-') {
+        raceCalls++;
+        if (raceCalls === 1) return defA.promise;
+        if (raceCalls === 2) return defB.promise;
+      }
+      return origRange(args);
+    });
+    const [aSeqs, bSeqs, onGapA, onGapB] = [[] as number[], [] as number[], vi.fn(), vi.fn()];
+    const pA = mux.subscribe({
+      runId: 'run-race-batch',
+      epoch: 1,
+      onFrame: (f) => {
+        aSeqs.push(f.seq);
+      },
+      onGap: onGapA
+    });
+    const pB = mux.subscribe({
+      runId: 'run-race-batch',
+      epoch: 1,
+      onFrame: (f) => {
+        bSeqs.push(f.seq);
+      },
+      onGap: onGapB
+    });
+    await Promise.resolve();
+    defA.resolve([fullList[0]]);
+    defB.resolve([fullList[0], fullList[1]]);
+    const [subA, subB] = await Promise.all([pA, pB]);
+
+    await w3.finish({ status: 'completed', doneEvent: '[DONE]' });
+    await vi.advanceTimersByTimeAsync(WORKFLOW_STREAM_COALESCE_READ_MS * 2);
+    expect(onGapA).not.toHaveBeenCalled();
+    expect(onGapB).not.toHaveBeenCalled();
+    expect(aSeqs).toEqual([0, 1, 2]);
+    expect(bSeqs).toEqual([0, 1, 2]);
+    await subA.unsubscribe();
+    await subB.unsubscribe();
+
     await mux.close();
   });
 
