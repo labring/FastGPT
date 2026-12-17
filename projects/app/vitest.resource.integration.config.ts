@@ -32,6 +32,7 @@ export default defineConfig({
   },
   test: {
     ...base.test,
+    projects: undefined,
     env: {
       ...localEnv,
       NODE_ENV: 'test',

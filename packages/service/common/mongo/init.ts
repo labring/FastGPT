@@ -4,7 +4,6 @@ import {
   type MongoIndexSyncReport
 } from '@fastgpt/dal/db/mongo/indexSync';
 import { withMongoDdlConnection } from '@fastgpt/dal/db/mongo/runtime';
-import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
 import { getConfiguredDbRuntime } from '@fastgpt/dal/db/runtime';
 import type { DbDatasource } from '@fastgpt/dal/db/types';
 import { delay } from '@fastgpt/global/common/system/utils';
@@ -82,7 +81,7 @@ export const syncDalMongoIndexesWithDdl = async ({
   url,
   dbName,
   datasources,
-  collections = coreMongoCollections,
+  collections,
   allowCollModTtl = false,
   force = false,
   withLock
@@ -92,10 +91,14 @@ export const syncDalMongoIndexesWithDdl = async ({
     return undefined;
   }
 
+  // 延迟加载全量 DAL 集合注册表，避免在测试与轻量进程导入 connectMongo 时静态拉入 70+ Schema 模块。
+  const resolvedCollections =
+    collections ?? (await import('@fastgpt/dal/db/repos/registry')).coreMongoCollections;
+
   const targetCollections =
     datasources === undefined
-      ? collections
-      : collections.filter((col) => datasources.includes(col.datasource));
+      ? resolvedCollections
+      : resolvedCollections.filter((col) => datasources.includes(col.datasource));
   if (targetCollections.length === 0) {
     return undefined;
   }

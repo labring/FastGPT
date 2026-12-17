@@ -24,9 +24,9 @@ vi.mock('@/service/common/system', () => ({ initSystemConfig: mocks.init }));
 vi.mock('@/service/common/system/syncSiteAvatarLifecycle', () => ({
   syncSiteAvatarLifecycle: vi.fn()
 }));
-vi.mock('@fastgpt/service/common/logger', () => ({
-  getLogger: () => ({ error: vi.fn() }),
-  LogCategories: { SYSTEM: 'system' }
+vi.mock('@fastgpt/service/common/logger', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@fastgpt/service/common/logger')>()),
+  getLogger: () => ({ error: vi.fn() })
 }));
 vi.mock('@fastgpt/service/support/user/audit/util', () => ({
   addAuditLog: vi.fn().mockResolvedValue(undefined)

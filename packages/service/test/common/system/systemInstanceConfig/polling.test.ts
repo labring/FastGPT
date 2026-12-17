@@ -17,8 +17,11 @@ const pollingMocks = vi.hoisted(() => ({
 }));
 
 vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@fastgpt/dal/db/container')>();
-  return createSystemInstanceConfigContainerMock(actual, {
+  const [actual, { createSystemInstanceConfigContainerMock: createMock }] = await Promise.all([
+    importOriginal<typeof import('@fastgpt/dal/db/container')>(),
+    import('@test/utils/systemInstanceConfigFixture')
+  ]);
+  return createMock(actual, {
     mockHandlers: {
       findScopeVersions: (...args) =>
         pollingMocks.findScopeVersions
@@ -56,7 +59,9 @@ describe('readSystemConfigScopeVersions', () => {
         (call) => typeof call[0] === 'object' && call[0] !== null && 'domain' in call[0]
       );
       expect(instanceConfigCalls.length).toBeGreaterThan(0);
-      const options = instanceConfigCalls[0][1];
+      const options = instanceConfigCalls[0][1] as
+        | { projection?: unknown; readPreference?: string | { mode?: string } }
+        | undefined;
       expect(options?.projection).toEqual({ _id: 1, domain: 1, revision: 1 });
       const preference = options?.readPreference;
       expect(typeof preference === 'string' ? preference : preference?.mode).toBe('primary');
@@ -185,7 +190,7 @@ describe('startSystemConfigPolling', () => {
   });
 
   it('does not publish a query that completes after stopping', async () => {
-    let finish: (value: unknown[]) => void = () => {};
+    let finish: (value: SystemInstanceConfigScopeVersionDTO[]) => void = () => {};
     read.mockImplementationOnce(
       () =>
         new Promise((resolve) => {

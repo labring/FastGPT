@@ -66,10 +66,13 @@ const mocks = vi.hoisted(() => ({
   getOpenSandboxRuntimeConfig: vi.fn()
 }));
 
-vi.mock('@fastgpt/service/common/logger', () => ({
-  getLogger: () => mocks.logger,
-  LogCategories: { MODULE: { AI: { SANDBOX: 'sandbox' } } }
-}));
+vi.mock('@fastgpt/service/common/logger', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/service/common/logger')>();
+  return {
+    ...actual,
+    getLogger: () => mocks.logger
+  };
+});
 
 vi.mock('@fastgpt/dal/redis/caches', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@fastgpt/dal/redis/caches')>();

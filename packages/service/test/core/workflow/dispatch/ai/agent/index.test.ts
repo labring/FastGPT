@@ -156,9 +156,16 @@ vi.mock('@fastgpt/service/core/ai/model/catalog/service', async (importOriginal)
   })
 }));
 
-vi.mock('@fastgpt/service/env', () => ({
-  serviceEnv: serviceEnvMock
-}));
+vi.mock('@fastgpt/service/env', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/service/env')>();
+  return {
+    ...actual,
+    serviceEnv: new Proxy(serviceEnvMock, {
+      get: (target, prop, receiver) =>
+        prop in target ? Reflect.get(target, prop, receiver) : Reflect.get(actual.serviceEnv, prop)
+    })
+  };
+});
 
 vi.mock('@fastgpt/service/core/ai/llm/agentLoop/interface', async (importOriginal) => {
   const original =
@@ -1163,7 +1170,7 @@ describe('dispatchRunAgent user context', () => {
       });
       const parsedQuery = GPTMessages2Chats({ messages: wireMessages })[0].value;
       const prepared = await prepareWorkflowFileContext({
-        query: parsedQuery,
+        query: parsedQuery as Parameters<typeof prepareWorkflowFileContext>[0]['query'],
         histories: [],
         scope: {
           sourceType: ChatSourceTypeEnum.skillEdit,

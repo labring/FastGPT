@@ -13,6 +13,7 @@ on:
       - 'cli/**'
       - 'projects/app/src/**'
       - 'projects/app/vitest.config.ts'
+      - 'projects/app/vitestProjectRules.mjs'
       - 'sdk/otel/**'
       - 'sdk/storage/**'
       - 'test/**'
@@ -97,7 +98,7 @@ jobs:
           rm -rf "${PLANNER_DIR}"
           mkdir -p "${PLANNER_DIR}"
           git -C "${PLANNER_DIR}" init -q
-          git -C "${PLANNER_DIR}" sparse-checkout set scripts/test
+          git -C "${PLANNER_DIR}" sparse-checkout set --no-cone /scripts/test/ /packages/service/vitestProjectRules.mjs /projects/app/vitestProjectRules.mjs
           git -C "${PLANNER_DIR}" fetch --no-tags --depth=1 --filter=blob:none \
             "https://github.com/${BASE_REPO}.git" "${TRUSTED_WORKFLOW_SHA}"
           git -C "${PLANNER_DIR}" checkout -q FETCH_HEAD
@@ -224,7 +225,7 @@ jobs:
           rm -rf "${PLANNER_DIR}"
           mkdir -p "${PLANNER_DIR}"
           git -C "${PLANNER_DIR}" init -q
-          git -C "${PLANNER_DIR}" sparse-checkout set scripts/test
+          git -C "${PLANNER_DIR}" sparse-checkout set --no-cone /scripts/test/ /packages/service/vitestProjectRules.mjs /projects/app/vitestProjectRules.mjs
           git -C "${PLANNER_DIR}" fetch --no-tags --depth=1 --filter=blob:none \
             "https://github.com/${BASE_REPO}.git" "${TRUSTED_WORKFLOW_SHA}"
           git -C "${PLANNER_DIR}" checkout -q FETCH_HEAD
