@@ -1,4 +1,5 @@
 import z from 'zod';
+import { strictEnum } from '../../../../common/zod/enum';
 import type { OpenAPIPath } from '../../../type';
 import { DevApiTagsMap } from '../../../tag';
 
@@ -10,12 +11,15 @@ import { DevApiTagsMap } from '../../../tag';
  * Tags: ['Admin', 'InstanceConfig', 'DocumentParse']
  * ============================================================================ */
 
-export const TestDocumentParseProviderSchema = z
-  .enum(['somark', 'doc2x', 'textin', 'textln', 'customPdf', 'custom', 'sangfor'])
-  .meta({
-    description: '待测试的文档增强解析服务提供方',
-    example: 'somark'
-  });
+export const TestDocumentParseProviderSchema = strictEnum(
+  ['somark', 'doc2x', 'textin', 'textln', 'customPdf', 'custom', 'sangfor'],
+  {
+    reason: '超管文档解析连通性测试入参决定目标端点与已存凭据读取分支，非法提供方必须返回 400'
+  }
+).meta({
+  description: '待测试的文档增强解析服务提供方',
+  example: 'somark'
+});
 export type TestDocumentParseProvider = z.infer<typeof TestDocumentParseProviderSchema>;
 
 export const TestDocumentParseBodySchema = z.object({

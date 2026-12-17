@@ -23,6 +23,7 @@ import {
   OCEANBASE_MIGRATIONS_LEDGER_DDL,
   OCEANBASE_MIGRATIONS_TABLE_NAME,
   OceanBaseMigrationError,
+  OceanBaseMigrationScopeSchema,
   validateOceanBaseDdlMigrations,
   type OceanBaseDdlMigration,
   type OceanBaseMigrationLedgerRow
@@ -2106,5 +2107,12 @@ describe('@fastgpt/dal OceanBase versioned DDL migrator (live OceanBase/SeekDB S
     } finally {
       await harness.close();
     }
+  });
+
+  it('strictly validates OceanBaseMigrationScopeSchema against core and pro', () => {
+    expect(OceanBaseMigrationScopeSchema.parse('core')).toBe('core');
+    expect(OceanBaseMigrationScopeSchema.parse('pro')).toBe('pro');
+    expect(OceanBaseMigrationScopeSchema.safeParse('unknown').success).toBe(false);
+    expect(OceanBaseMigrationScopeSchema.safeParse('admin').success).toBe(false);
   });
 });

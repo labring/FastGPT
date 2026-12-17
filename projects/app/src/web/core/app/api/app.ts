@@ -1,6 +1,7 @@
 import type { ReferencedAppsResponse } from '@fastgpt/global/core/app/type';
 import { GET, POST } from '@/web/common/api/request';
 import { assertResponseObject, normalizeArrayResponse } from '@/web/common/api/readBoundary';
+import { normalizeFolderAccessModeItem } from '@/web/common/folder/readBoundary';
 import { normalizeSourceMember } from '@/web/support/user/team/readBoundary';
 import type {
   CopyAppBodyType,
@@ -19,10 +20,15 @@ import type {
 export const postCreateAppFolder = (data: CreateAppFolderBodyType) =>
   POST<void>({ url: '/core/app/folder/create', data });
 
-export const getAppFolderPath = (data: GetAppFolderPathQueryType) => {
-  if (!data.sourceId) return Promise.resolve<GetAppFolderPathResponseType>([]);
+export const getAppFolderPath = async (
+  data: GetAppFolderPathQueryType
+): Promise<GetAppFolderPathResponseType> => {
+  if (!data.sourceId) return [];
 
-  return GET<GetAppFolderPathResponseType>({ url: `/core/app/folder/path`, params: data });
+  return normalizeArrayResponse(
+    await GET<GetAppFolderPathResponseType>({ url: `/core/app/folder/path`, params: data }),
+    (item) => normalizeFolderAccessModeItem(item, 'app folder path item')
+  );
 };
 
 /* detail */

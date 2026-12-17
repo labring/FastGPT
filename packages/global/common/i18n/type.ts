@@ -1,4 +1,5 @@
 import z from 'zod';
+import { requiredFallbackEnum } from '../zod/enum';
 
 export const I18nStringSchema = z.object({
   en: z.string(),
@@ -21,16 +22,12 @@ export enum LangEnum {
 
 export type localeType = `${LangEnum}`;
 export const LocaleList = ['en', 'zh-CN', 'zh-Hant', 'ko-KR', 'tr-TR', 'ar'] as const;
-const localeSet: ReadonlySet<string> = new Set(LocaleList);
 
-// 保留必填与非空字符串校验，仅将当前版本不识别的非空语言标识回退为英文。
+// 保留必填与非空白字符串校验，仅将当前版本不识别的非空白语言标识回退为英文。
 export const LanguageSchema = z
   .preprocess(
-    (value) =>
-      typeof value === 'string' && value.trim().length > 0 && !localeSet.has(value)
-        ? LangEnum.en
-        : value,
-    z.enum(LocaleList)
+    (value) => (typeof value === 'string' && value.trim().length === 0 ? '' : value),
+    requiredFallbackEnum(LocaleList, LangEnum.en)
   )
   .meta({ description: '用户语言偏好' });
 

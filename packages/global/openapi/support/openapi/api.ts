@@ -4,6 +4,7 @@ import { ObjectIdSchema } from '../../../common/type/mongo';
 import { getErrorResponse } from '../../type';
 import { OpenApiTagSchema, OpenApiTagsInputSchema } from './tag';
 import { BoolSchema, queryArrayParam } from '../../../common/zod';
+import { strictEnum } from '../../../common/zod/enum';
 import { ApiKeyTypeSchema } from '../../../support/openapi/schema';
 import { ApiKeyTypeEnum } from '../../../support/openapi/constants';
 import { SourceMemberSchema } from '../../../support/user/type';
@@ -25,7 +26,12 @@ export const ApiKeyLimitSchema = z
   .optional()
   .meta({ description: 'API Key 使用限制' });
 
-export const ApiKeyListSortBySchema = z.enum(['createTime', 'lastUsedTime', 'remainingPoints']);
+export const ApiKeyListSortBySchema = strictEnum(
+  ['createTime', 'lastUsedTime', 'remainingPoints'],
+  {
+    reason: 'API Key 列表查询排序字段入参强校验，拒绝未知排序维度并返回 400'
+  }
+);
 export type ApiKeyListSortByType = z.infer<typeof ApiKeyListSortBySchema>;
 
 export const OpenApiKeySchema = z.object({

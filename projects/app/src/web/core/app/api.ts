@@ -1,5 +1,6 @@
 import { GET, POST, DELETE, PUT } from '@/web/common/api/request';
 import { normalizeArrayResponse, normalizeListResponse } from '@/web/common/api/readBoundary';
+import { normalizeFolderAccessModeItem } from '@/web/common/folder/readBoundary';
 import { normalizeSourceMember } from '@/web/support/user/team/readBoundary';
 import type { AppPermissionCheckType } from '@fastgpt/global/support/permission/app/controller.schema';
 import type {
@@ -46,12 +47,17 @@ export const getMyApps = async (data?: ListAppBodyType): Promise<ListAppResponse
         maxQuantity: 1
       }
     }),
-    (item) => ({
-      ...item,
-      ...(item.sourceMember !== undefined
-        ? { sourceMember: normalizeSourceMember(item.sourceMember, 'app sourceMember') }
-        : {})
-    })
+    (item) => {
+      const normalizedItem = normalizeFolderAccessModeItem(item, 'app list item');
+      return {
+        ...normalizedItem,
+        ...(normalizedItem.sourceMember !== undefined
+          ? {
+              sourceMember: normalizeSourceMember(normalizedItem.sourceMember, 'app sourceMember')
+            }
+          : {})
+      };
+    }
   );
 
 export const getMyAppsV2 = async (
@@ -67,12 +73,17 @@ export const getMyAppsV2 = async (
         cancelToken
       }
     }),
-    (item) => ({
-      ...item,
-      ...(item.sourceMember !== undefined
-        ? { sourceMember: normalizeSourceMember(item.sourceMember, 'app sourceMember') }
-        : {})
-    })
+    (item) => {
+      const normalizedItem = normalizeFolderAccessModeItem(item, 'app list item');
+      return {
+        ...normalizedItem,
+        ...(normalizedItem.sourceMember !== undefined
+          ? {
+              sourceMember: normalizeSourceMember(normalizedItem.sourceMember, 'app sourceMember')
+            }
+          : {})
+      };
+    }
   );
 
 /**
