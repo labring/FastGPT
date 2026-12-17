@@ -1,0 +1,31 @@
+---
+title: V4.18.4
+description: FastGPT V4.18.4 release notes adding value clearing in the Variable Update node, improving chat publish source backfill throughput, and fixing Dataset indexing migration timeouts, concurrent legacy loop isolation, legacy V2 Workflow migration, and Agent version prompt overwrites.
+upgradeTags:
+  - In dev
+---
+
+## Important notes
+
+### Compatibility
+
+- **Numeric Clear in the Variable Update node**: Upgrade all Workflow execution instances before publishing Workflows that use the numeric Clear operator (`numberOperator: "clear"`). Before rolling back to an older executor, restore compatible Workflow versions first.
+
+## Upgrade guide
+
+### Image updates
+
+## 🚀 New features
+
+1. **[Workflows & Agents]** The Variable Update node now supports clearing values: blank manual text writes `""`, the new numeric Clear operator writes `null`, and array Clear writes `[]`, with later rows in the same node immediately reading the updated value. Importing legacy Workflow JSON with a top-level `sourceVersion` (`4.14.6` or `4.15.0`) converts historical empty assignments based on the target variable declaration.
+
+## ⚙️ Improvements
+
+1. **[System & operations]** Improved throughput for the chat and log publish source backfill migration (`20261104_backfill_chat_publish_source`) and deduplicated unchanged failed-record snapshot writes in the migration runner: switched to single-pass range reads, async prefetch pipelining, a bounded outlink cache, and sharded concurrent writes while keeping seamless checkpoint resumption from V4.18.3.
+
+## 🐛 Bug fixes
+
+1. **[System & operations]** Fixed full-collection scans and 60-second timeouts during the snapshot sealing phase of the Dataset document indexing migration (`20261125_migrate_dataset_document_training`) on large production databases: removed the legacy `rebuilding` index from the V4.18.0 automatic cleanup list, provisioned a temporary partial index on demand without socket timeout before migration, and dropped it automatically after sealing completes.
+2. **[Workflows & Agents]** Fixed lost entry points and cross-talk when multiple legacy loop nodes run concurrently on a shared runtime graph: each legacy loop now runs on an isolated copy of nodes and edges, refreshes external node outputs before each iteration, commits variable and memory deltas per iteration, and prevents failed or stopped iterations from polluting subsequent runs.
+3. **[Workflows & Agents]** Fixed dropped node settings when loading or migrating legacy V2 Workflows: accurately restores Variable Update input modes, integer settings on parallel nodes, blank max-length limits on form inputs, and default Agent-generated parameters while preserving branch outlets and error-edge order.
+4. **[Workflows & Agents]** Fixed stale skill-tag updates overwriting the new version's system prompt when switching Agent versions, and ensured the editor clears properly when the system prompt changes from non-empty to empty.
