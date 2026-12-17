@@ -10,6 +10,7 @@ import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import {
   addStatisticalDataToHistoryItem,
   getChatItemErrorText,
+  getCitedQuotesFromResponses,
   getPublicChatItemErrorText,
   sanitizeOutLinkChatHistoryItem
 } from '@/global/core/chat/utils';
@@ -41,9 +42,12 @@ describe('addStatisticalDataToHistoryItem', () => {
       expect(
         getChatItemErrorText(filterNodeResponseTreeData({ nodeResponses: responseData }))
       ).toEqual(expected);
-      expect(
-        addStatisticalDataToHistoryItem({ obj: ChatRoleEnum.AI, value: [], responseData }).errorText
-      ).toEqual(expected);
+      const historyItem: ChatItemMiniType = {
+        obj: ChatRoleEnum.AI,
+        value: [],
+        responseData
+      };
+      expect(addStatisticalDataToHistoryItem(historyItem).errorText).toEqual(expected);
     }
   );
 
@@ -267,6 +271,87 @@ describe('addStatisticalDataToHistoryItem', () => {
     };
 
     expect(addStatisticalDataToHistoryItem(historyItem).useAgentSandbox).toBe(false);
+  });
+
+  it('keeps only response-text cited quotes from a datasetSearchNode and matches hex case-insensitively', () => {
+    const citedId = '507f1f77bcf86cd799439011';
+    const uncitedId = '507f1f77bcf86cd799439012';
+    const retrievedOnlyId = '507f1f77bcf86cd799439013';
+    const nonSearchId = '507f1f77bcf86cd799439014';
+    const collectionId = '507f1f77bcf86cd799439099';
+    const responseData: ChatHistoryItemResType[] = [
+      {
+        id: 'dataset-response-1',
+        nodeId: 'dataset-node-1',
+        moduleName: 'Dataset Search',
+        moduleType: FlowNodeTypeEnum.datasetSearchNode,
+        quoteList: [
+          {
+            id: citedId,
+            chunkIndex: 0,
+            datasetId: '507f1f77bcf86cd799439088',
+            collectionId,
+            sourceName: 'doc.pdf',
+            score: [{ type: SearchScoreTypeEnum.embedding, value: 0.9, index: 0 }]
+          },
+          {
+            id: uncitedId,
+            chunkIndex: 1,
+            datasetId: '507f1f77bcf86cd799439088',
+            collectionId,
+            sourceName: 'doc.pdf',
+            score: [{ type: SearchScoreTypeEnum.embedding, value: 0.85, index: 1 }]
+          }
+        ],
+        retrievalResults: [
+          {
+            id: retrievedOnlyId,
+            chunkIndex: 2,
+            datasetId: '507f1f77bcf86cd799439088',
+            collectionId,
+            sourceName: 'doc.pdf',
+            score: [{ type: SearchScoreTypeEnum.embedding, value: 0.8, index: 2 }]
+          }
+        ]
+      },
+      {
+        id: 'tool-response-1',
+        nodeId: 'tool-node-1',
+        moduleName: 'Tool',
+        moduleType: FlowNodeTypeEnum.tool,
+        quoteList: [
+          {
+            id: nonSearchId,
+            chunkIndex: 3,
+            datasetId: '507f1f77bcf86cd799439088',
+            collectionId,
+            sourceName: 'doc.pdf',
+            score: [{ type: SearchScoreTypeEnum.embedding, value: 0.7, index: 3 }]
+          }
+        ]
+      }
+    ];
+    const value = [
+      {
+        text: {
+          content: `answer with uppercase cite [${citedId.toUpperCase()}](CITE) [${retrievedOnlyId}](CITE) [${nonSearchId}](QUOTE)`
+        }
+      }
+    ];
+
+    const citedQuotes = getCitedQuotesFromResponses({ value, responseData });
+    expect(
+      citedQuotes.map((quote) => ({ id: quote.id, collectionId: quote.collectionId }))
+    ).toEqual([{ id: citedId, collectionId }]);
+
+    const historyItem: ChatItemMiniType = {
+      obj: ChatRoleEnum.AI,
+      value,
+      responseData
+    };
+    expect(
+      addStatisticalDataToHistoryItem(historyItem).totalQuoteList?.map((quote) => quote.id)
+    ).toEqual([citedId]);
   });
 
   it('uses node error as chat bubble error text when errorText is absent', () => {
@@ -714,6 +799,7 @@ describe('addStatisticalDataToHistoryItem', () => {
       collectionId: 'col-1',
       datasetId: 'ds-1',
       sourceName: `${id}.md`,
+      chunkIndex: 0,
       q: 'q',
       a: 'a',
       score: [{ type: SearchScoreTypeEnum.embedding, value: 0.9, index: 0 }]

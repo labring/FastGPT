@@ -14,6 +14,7 @@ import {
   type OnOpenCiteModalProps
 } from '@/web/core/chat/context/chatItemContext';
 import { addStatisticalDataToHistoryItem } from '@/global/core/chat/utils';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { useMemoizedFn } from 'ahooks';
 import { useMemoEnhance } from '@fastgpt/web/hooks/useMemoEnhance';
 import { useSystem } from '@fastgpt/web/hooks/useSystem';
@@ -102,7 +103,9 @@ const ChatItem = (props: Props) => {
     const sourceQuoteList = statisticalChatItem.totalQuoteList;
     if (!sourceQuoteList) return;
 
-    return new Set(sourceQuoteList.map((item) => item.id).filter((id): id is string => !!id));
+    return new Set(
+      sourceQuoteList.map((item) => (item.id ? normalizeEntityId(item.id) : '')).filter(Boolean)
+    );
   }, [statisticalChatItem.totalQuoteList]);
   const { errorText } = statisticalChatItem;
   const inlineErrorInfo = useMemo(() => {
@@ -157,8 +160,9 @@ const ChatItem = (props: Props) => {
 
   const setCiteModalData = useContextSelector(ChatItemContext, (v) => v.setCiteModalData);
   const onOpenCiteModal = useMemoizedFn((item?: OnOpenCiteModalProps) => {
-    const selectedQuote = item?.quoteId
-      ? quoteList.find((quote) => quote.id === item.quoteId)
+    const normalizedQuoteId = item?.quoteId ? normalizeEntityId(item.quoteId) : undefined;
+    const selectedQuote = normalizedQuoteId
+      ? quoteList.find((quote) => normalizeEntityId(quote.id) === normalizedQuoteId)
       : undefined;
     const isSingleQuote = item?.singleQuote === true && !!selectedQuote;
 
@@ -185,7 +189,7 @@ const ChatItem = (props: Props) => {
               sourceId: item?.sourceId ?? selectedQuote?.sourceId ?? '',
               sourceName: item?.sourceName ?? selectedQuote?.sourceName ?? '',
               datasetId: item?.datasetId ?? selectedQuote?.datasetId ?? '',
-              quoteId: item?.quoteId
+              quoteId: normalizedQuoteId
             }
           : {
               ...chatAuthTarget,

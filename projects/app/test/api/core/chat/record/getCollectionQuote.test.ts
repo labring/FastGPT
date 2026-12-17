@@ -1,3 +1,4 @@
+import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { Types } from 'mongoose';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -195,5 +196,18 @@ describe('getCollectionQuote handler', () => {
       }),
       expect.any(String)
     );
+  });
+  it('rejects requests with unAuthChat when showFullText is disabled', async () => {
+    mocks.authChatTargetCrud.mockResolvedValue({
+      sourceType: 'share',
+      sourceId: appId,
+      chat: { _id: chatId },
+      showCite: true,
+      showFullText: false
+    });
+
+    await expect(callHandler()).rejects.toBe(ChatErrEnum.unAuthChat);
+    expect(mocks.findDatasetDataByInitialId).not.toHaveBeenCalled();
+    expect(mocks.findDatasetDataList).not.toHaveBeenCalled();
   });
 });

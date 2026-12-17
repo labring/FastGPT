@@ -7,6 +7,7 @@ import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import type { SearchDataResponseQuoteListItemType } from '@fastgpt/global/core/dataset/type';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import {
+  childrenResponseFields,
   getChildrenResponses,
   mergeNodeResponseDataByIdAndParent,
   stripNodeResponseChildTotalPoints
@@ -372,16 +373,28 @@ export const getChatItemResponseData = async ({
   return rows.length > 0 ? composeChatItemResponseData({ rows }) : fallbackResponseData || [];
 };
 
+/** 引用鉴权只读取拼树字段和分块标识。历史嵌套子节点保留完整数组，读取时再逐层收窄。 */
+export const getQuoteAuthProjection = (root: 'data' | 'responseData') => ({
+  [`${root}.id`]: 1,
+  [`${root}.parentId`]: 1,
+  [`${root}.moduleType`]: 1,
+  [`${root}.quoteList.id`]: 1,
+  [`${root}.quoteList.collectionId`]: 1,
+  ...Object.fromEntries(childrenResponseFields.map((field) => [`${root}.${field}`, 1]))
+});
+
 export const getChatItemResponseRows = async ({
   sourceType,
   sourceId,
   chatId,
-  chatItemDataId
+  chatItemDataId,
+  mode = 'full'
 }: {
   sourceType: ChatSourceParams['sourceType'];
   sourceId: string;
   chatId: string;
   chatItemDataId: string;
+  mode?: 'full' | 'quoteAuth';
 }) => {
   const chatSource = { sourceType, sourceId };
 
@@ -389,9 +402,7 @@ export const getChatItemResponseRows = async ({
     // _id 顺序就是 writer create 顺序；详情拼树后，同级 children 也按运行时写入顺序展示。
     MongoChatItemResponse.find(
       { ...buildChatSourceQuery(chatSource), chatId, chatItemDataId },
-      {
-        data: 1
-      }
+      mode === 'quoteAuth' ? getQuoteAuthProjection('data') : { data: 1 }
     )
       .sort({ _id: 1 })
       .lean()
