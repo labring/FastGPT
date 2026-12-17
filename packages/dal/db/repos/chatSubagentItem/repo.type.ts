@@ -22,9 +22,9 @@ export const ChatSubagentRunReadSchema = z.object({
   rootChatId: ChatIdSchema.min(1),
   rootChatItemDataId: z.string().min(1),
   runSeq: z.number().int().min(1),
-  parentRunSeq: z.number().int().min(1).optional(),
-  // 历史存量记录可能尚未写入 status / createdAt，读边界保持可选以平滑兼容。
-  status: fallbackEnum(SUB_AGENT_RUN_STATUS_VALUES).optional(),
+  parentRunSeq: optionalNullToUndefined(z.number().int().min(1)),
+  // 历史存量记录可能尚未写入 status / createdAt，或落库为显式 null；读边界归一为 undefined，非空未知状态降级为 'unknown'。
+  status: optionalNullToUndefined(fallbackEnum(SUB_AGENT_RUN_STATUS_VALUES)),
   createdAt: optionalNullToUndefined(PersistedDateSchema),
   input: z.array(UserChatItemValueItemSchema),
   steps: z.array(AIChatItemValueSchema)

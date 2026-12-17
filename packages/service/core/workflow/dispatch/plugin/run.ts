@@ -18,6 +18,7 @@ import {
   getAppToolOutputError
 } from '../../../app/tool/runtime/utils';
 import { getNodeErrResponse, safePoints } from '../utils';
+import { getOptionalToolInput } from '../utils/toolInput';
 import { serverGetWorkflowToolRunUserQuery } from '../../../app/tool/workflowTool/utils';
 import { type NodeInputKeyEnum, NodeOutputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import type { RunWorkflowProps, WorkflowRuntimeSummaryType } from '../type';
@@ -544,7 +545,7 @@ export const dispatchRunPlugin = async (props: RunPluginProps): Promise<RunPlugi
       [DispatchNodeResponseKeyEnum.nodeResponse]: {
         moduleLogo: workflowTool.avatar,
         totalPoints: ownUsagePoints,
-        toolInput: workflowToolVariables,
+        ...getOptionalToolInput(workflowToolVariables),
         ...(isToolModerationBlocked
           ? { toolRes: MODERATION_BLOCKED_REPLACE_TEXT }
           : { pluginOutput }),

@@ -539,6 +539,7 @@ export const getFileContentByUrl = async ({
   });
 
   const { rawText, sourceMetadata } = await readFileContentBySource({
+    caller: 'chat',
     source,
     teamId,
     tmbId,

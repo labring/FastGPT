@@ -4,6 +4,7 @@ import type { RequestProfilePayload } from '@fastgpt/service/common/profiling';
 type ProfilingModule = typeof import('@fastgpt/service/common/profiling');
 let loggerMocks: { info: ReturnType<typeof vi.fn>; warn: ReturnType<typeof vi.fn> };
 let recordMetric: ReturnType<typeof vi.fn>;
+let getMeterSpy: ReturnType<typeof vi.fn>;
 let profiling: ProfilingModule;
 
 const getLastPayload = (): RequestProfilePayload => {
@@ -25,6 +26,7 @@ beforeEach(async () => {
   vi.resetModules();
   loggerMocks = { info: vi.fn(), warn: vi.fn() };
   recordMetric = vi.fn();
+  getMeterSpy = vi.fn(() => ({ createHistogram: () => ({ record: recordMetric }) }));
 
   vi.doMock('@fastgpt/service/common/logger', () => ({
     getLogger: () => ({
@@ -38,7 +40,7 @@ beforeEach(async () => {
     }
   }));
   vi.doMock('@fastgpt/service/common/metrics', () => ({
-    getMeter: () => ({ createHistogram: () => ({ record: recordMetric }) })
+    getMeter: getMeterSpy
   }));
 
   profiling = await import('@fastgpt/service/common/profiling');
@@ -47,6 +49,7 @@ beforeEach(async () => {
 afterEach(() => {
   vi.doUnmock('@fastgpt/service/common/logger');
   vi.doUnmock('@fastgpt/service/common/metrics');
+  Reflect.deleteProperty(globalThis, Symbol.for('@fastgpt/service/common/profiling/state'));
   vi.resetModules();
 });
 
@@ -355,5 +358,70 @@ describe('profileStage', () => {
       sync: { n: 1 },
       async: { n: 1, params: [{}] }
     });
+  });
+
+  it('跨 vi.resetModules() 重载共享 AsyncLocalStorage 上下文、inflightCount 与指标仪表缓存', async () => {
+    // 在 outer withRequestProfile 之外预先重载第二个模块副本，避免并发请求继承外层 AsyncLocalStorage 上下文。
+    vi.resetModules();
+    const freshProfiling = await import('@fastgpt/service/common/profiling');
+
+    let releaseOuter!: () => void;
+    const outerPending = new Promise<void>((resolve) => {
+      releaseOuter = resolve;
+    });
+    let markOuterEntered!: () => void;
+    const outerEntered = new Promise<void>((resolve) => {
+      markOuterEntered = resolve;
+    });
+
+    const outerRequest = profiling.withRequestProfile({ kind: 'chunk-a' }, async () => {
+      await profiling.profileStage({ event: 'stage.a' }, () => undefined);
+
+      expect(freshProfiling.isProfiling()).toBe(true);
+      await freshProfiling.profileStage({ event: 'stage.b' }, () => undefined);
+      freshProfiling.recordDbOperation({ dialect: 'oceanbase', table: 'apps', durationMs: 4 });
+      freshProfiling.setProfileMeta({ chunkReloaded: true });
+      await freshProfiling.withRequestProfile({ kind: 'nested-ignored' }, async () => {
+        expect(freshProfiling.isProfiling()).toBe(true);
+      });
+
+      markOuterEntered();
+      await outerPending;
+    });
+
+    await outerEntered;
+    await freshProfiling.withRequestProfile({ kind: 'chunk-b' }, async () => undefined);
+    expect(getLastPayload()).toMatchObject({
+      kind: 'chunk-b',
+      inflight: 2
+    });
+
+    releaseOuter();
+    await outerRequest;
+    expect(getLastPayload()).toMatchObject({
+      kind: 'chunk-a',
+      inflight: 1,
+      meta: { chunkReloaded: true },
+      stages: {
+        'stage.a': { n: 1 },
+        'stage.b': { n: 1 }
+      },
+      db: {
+        ops: 1,
+        dialects: { oceanbase: { ops: 1 } }
+      }
+    });
+
+    // 所有并发请求退出并再次重载模块后，inflight 归 1 且共享 instrumentsPromise 不重复调用 getMeter。
+    vi.resetModules();
+    const thirdProfiling = await import('@fastgpt/service/common/profiling');
+    const recordCountBefore = recordMetric.mock.calls.length;
+    await thirdProfiling.withRequestProfile({ kind: 'chunk-c' }, async () => undefined);
+    expect(getLastPayload()).toMatchObject({
+      kind: 'chunk-c',
+      inflight: 1
+    });
+    expect(recordMetric.mock.calls.length).toBeGreaterThan(recordCountBefore);
+    expect(getMeterSpy).toHaveBeenCalledTimes(1);
   });
 });

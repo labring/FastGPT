@@ -17,7 +17,7 @@ import { getSkillPackagePrefix } from '../../../../common/s3/sources/skill';
 import { scheduleS3Deletion } from '../../../../common/s3/utils';
 import { deleteChatResourcesBySource } from '../../../chat/delete';
 import { deleteSkillEditSandboxes } from '../../sandbox/interface/resource/sourceCleanup';
-import type { AgentSkillDeleteJobData } from './index';
+import { addAgentSkillDeleteJob, type AgentSkillDeleteJobData } from './index';
 
 const logger = getLogger(LogCategories.MODULE.AGENT_SKILLS.CREATION);
 
@@ -41,6 +41,44 @@ const deleteSkillExternalData = async ({ skills }: { skills: DeleteTargetSkill[]
       batchSize: 3
     });
   }
+};
+
+/**
+ * 按批软删除团队下全部 Skill，并在事务提交后按游标扫描删除根投递清理队列。
+ * 事务提交后复用数据库 `markedDeletionRoots` 判断同团队父级，兼顾内存有界与跨批父子/孤儿/已软删根收敛。
+ */
+export const deleteTeamAllSkills = async (teamId: string): Promise<void> => {
+  const skillRepo = injectRepo(AgentSkillRepoToken);
+  const normalizedTeamId = String(teamId);
+
+  await runInTransaction(
+    async (tx) => {
+      await skillRepo.markDeletedByTeam({
+        teamId: normalizedTeamId,
+        deleteTime: new Date(),
+        tx
+      });
+
+      tx.afterCommit(async () => {
+        for await (const skill of skillRepo.iterateDeletionRoots({ teamId: normalizedTeamId })) {
+          try {
+            await addAgentSkillDeleteJob({ teamId: normalizedTeamId, skillId: skill._id });
+          } catch (error) {
+            // 隔离单个删除根的投递失败，确保同轮其余删除根继续投递并在团队删停滞后重试失败项。
+            logger.error('Failed to enqueue agent skill delete job for team deletion', {
+              teamId: normalizedTeamId,
+              skillId: skill._id,
+              error
+            });
+          }
+        }
+      });
+    },
+    {
+      repos: [AgentSkillRepoToken],
+      timeoutScope: 'commit'
+    }
+  );
 };
 
 /**

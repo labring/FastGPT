@@ -89,14 +89,46 @@ type ProfileState = {
   error?: string;
 };
 
+type ProfileInstruments = {
+  duration: Histogram;
+  stageDuration: Histogram;
+  mongoOps: Histogram;
+  mongoDuration: Histogram;
+  dbOps: Histogram;
+  dbDuration: Histogram;
+};
+
+type ProfilingRuntimeState = {
+  storage: AsyncLocalStorage<ProfileState>;
+  inflightCount: number;
+  instrumentsPromise?: Promise<ProfileInstruments>;
+};
+
+const PROFILING_STATE_SYMBOL = Symbol.for('@fastgpt/service/common/profiling/state');
+
+const getProfilingState = (): ProfilingRuntimeState => {
+  const existing = Reflect.get(globalThis, PROFILING_STATE_SYMBOL) as
+    | Partial<ProfilingRuntimeState>
+    | undefined;
+  if (existing !== undefined) {
+    existing.storage ??= new AsyncLocalStorage<ProfileState>();
+    existing.inflightCount ??= 0;
+    return existing as ProfilingRuntimeState;
+  }
+
+  const state: ProfilingRuntimeState = {
+    storage: new AsyncLocalStorage<ProfileState>(),
+    inflightCount: 0,
+    instrumentsPromise: undefined
+  };
+  Reflect.set(globalThis, PROFILING_STATE_SYMBOL, state);
+  return state;
+};
+
 const MAX_ERROR_LENGTH = 200;
 const MAX_MONGO_COLLECTIONS = 5;
 
-const storage = new AsyncLocalStorage<ProfileState>();
 const logger = getLogger(LogCategories.REQUEST.PROFILE);
-
-/** 进程内在途的 profile 数量，用于判断调用发生时的并发水位。 */
-let inflightCount = 0;
 
 const round = (value: number) => Math.round(value * 100) / 100;
 
@@ -113,7 +145,7 @@ const markStateError = (state: ProfileState, error?: unknown) => {
 };
 
 /** 供其它模块低成本判断是否处于采集上下文，避免无谓的属性读取与字符串拼接。 */
-export const isProfiling = () => storage.getStore() !== undefined;
+export const isProfiling = () => getProfilingState().storage.getStore() !== undefined;
 
 /**
  * 标记当前 profile 为失败，用于业务代码已经把异常转换成响应、不再继续抛出错误的场景。
@@ -121,7 +153,7 @@ export const isProfiling = () => storage.getStore() !== undefined;
  * 多次调用时保留第一个错误信息，避免响应收尾阶段的次要错误覆盖真正的业务失败原因。
  */
 export const markProfileError = (error?: unknown) => {
-  const state = storage.getStore();
+  const state = getProfilingState().storage.getStore();
   if (state) markStateError(state, error);
 };
 
@@ -135,7 +167,7 @@ export const profileStage = async <T>(
   { event, params }: ProfileStageOptions,
   fn: () => PromiseLike<T> | T
 ): Promise<T> => {
-  const state = storage.getStore();
+  const state = getProfilingState().storage.getStore();
   if (!state) return fn();
 
   let stat = state.stages.get(event);
@@ -172,7 +204,7 @@ export const recordDbOperation = ({
   table?: string;
   durationMs: number;
 }) => {
-  const state = storage.getStore();
+  const state = getProfilingState().storage.getStore();
   if (!state) return;
 
   const safeDurationMs = Number.isFinite(durationMs) && durationMs > 0 ? durationMs : 0;
@@ -219,22 +251,11 @@ export const recordMongoOperation = ({
 
 /** 补挂只能在运行过程中才能确定的上下文（如 appId、节点数）。 */
 export const setProfileMeta = (patch: Record<string, unknown>) => {
-  const state = storage.getStore();
+  const state = getProfilingState().storage.getStore();
   if (!state) return;
 
   Object.assign(state.meta, patch);
 };
-
-type ProfileInstruments = {
-  duration: Histogram;
-  stageDuration: Histogram;
-  mongoOps: Histogram;
-  mongoDuration: Histogram;
-  dbOps: Histogram;
-  dbDuration: Histogram;
-};
-
-let instrumentsPromise: Promise<ProfileInstruments> | undefined;
 
 /**
  * 惰性创建指标仪表。
@@ -243,7 +264,8 @@ let instrumentsPromise: Promise<ProfileInstruments> | undefined;
  * 之后再注册 provider 也不会回填已创建的 instrument，因此不能在模块顶层获取。
  */
 const getInstruments = (): Promise<ProfileInstruments> => {
-  instrumentsPromise ??= (async () => {
+  const profilingState = getProfilingState();
+  profilingState.instrumentsPromise ??= (async () => {
     // 动态引入 metrics：`common/metrics` 会在模块加载时引入 `node:os`，
     // 而本模块被 `common/mongo` 静态引用。静态引入会让 os 在测试 setup 阶段就被实例化，
     // 破坏依赖 `vi.mock('node:os')` 的用例，也会让所有请求提前加载指标 SDK。
@@ -276,7 +298,7 @@ const getInstruments = (): Promise<ProfileInstruments> => {
     };
   })();
 
-  return instrumentsPromise;
+  return profilingState.instrumentsPromise;
 };
 
 const getTopCollections = (byCollection: Map<string, number>) =>
@@ -380,7 +402,8 @@ export const withRequestProfile = async <T>(
     return fn();
   }
 
-  inflightCount += 1;
+  const profilingState = getProfilingState();
+  profilingState.inflightCount += 1;
 
   const state: ProfileState = {
     kind: options.kind,
@@ -395,19 +418,19 @@ export const withRequestProfile = async <T>(
     dbByTable: new Map(),
     dbByDialect: new Map(),
     meta: {},
-    inflight: inflightCount,
+    inflight: profilingState.inflightCount,
     cpu: process.cpuUsage(),
     elu: performance.eventLoopUtilization(),
     ok: true
   };
 
   try {
-    return await storage.run(state, fn);
+    return await profilingState.storage.run(state, fn);
   } catch (error) {
     markStateError(state, error);
     throw error;
   } finally {
-    inflightCount -= 1;
+    profilingState.inflightCount -= 1;
 
     // 最后一层兜底：任何埋点异常都不能影响业务结果。
     try {

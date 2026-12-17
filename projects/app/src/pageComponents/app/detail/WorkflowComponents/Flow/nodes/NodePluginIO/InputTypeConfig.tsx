@@ -3,6 +3,7 @@ import {
   getWorkflowReferenceItems
 } from '@fastgpt/global/common/workflow/reference';
 import React, { useCallback, useMemo } from 'react';
+import ResizeTextarea from 'react-textarea-autosize';
 import MyTextarea from '@/components/common/Textarea/MyTextarea';
 import TimeInput from '@/components/core/app/formRender/TimeInput';
 import {
@@ -38,7 +39,13 @@ import MultipleSelect from '@fastgpt/web/components/common/MySelect/MultipleSele
 import QuestionTip from '@fastgpt/web/components/common/MyTooltip/QuestionTip';
 import JsonEditor from '@fastgpt/web/components/common/Textarea/JsonEditor';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
-import { useFieldArray, type UseFormReturn } from 'react-hook-form';
+import {
+  useFieldArray,
+  useWatch,
+  type Control,
+  type UseFormRegisterReturn,
+  type UseFormReturn
+} from 'react-hook-form';
 import { DatasetSelectModal } from '@/components/core/app/DatasetSelectModal';
 import AIModelSelector from '@/components/Select/AIModelSelector';
 import { useFileUploadLimits } from '@/web/common/file/hooks/useFileUploadLimits';
@@ -64,6 +71,35 @@ import { AppContext } from '@/pageComponents/app/detail/context';
 import { ReferSelector, useReference } from '../render/RenderInput/templates/Reference';
 
 const inputFormGridTemplateColumns = 'minmax(64px, max-content) minmax(0, 1fr)';
+
+/** 仅描述框单独订阅 description 字段，避免输入或表单重置触发整个配置表单重渲染。 */
+const DescriptionTextarea = ({
+  control,
+  placeholder,
+  registerProps
+}: {
+  control: Control<any>;
+  placeholder: string;
+  registerProps: UseFormRegisterReturn<'description'>;
+}) => {
+  const descriptionValue = useWatch({ control, name: 'description' });
+  const hasDescription = Boolean(descriptionValue);
+
+  return (
+    <Textarea
+      as={ResizeTextarea}
+      alignSelf={'flex-start'}
+      minW={0}
+      bg={'myGray.50'}
+      placeholder={placeholder}
+      minRows={3}
+      maxRows={hasDescription ? 3 : undefined}
+      minH={'76px'}
+      resize={'none'}
+      {...registerProps}
+    />
+  );
+};
 
 /** 仅在表单选项引用模式挂载，避免普通变量和工具参数编辑访问工作流上下文。 */
 const DynamicOptionReferenceSelector = ({
@@ -427,6 +463,7 @@ const InputTypeConfig = ({
   return (
     <Stack
       flex={1}
+      minW={0}
       minH={0}
       overflow={'hidden'}
       borderLeft={'1px solid #F0F1F6'}
@@ -463,15 +500,10 @@ const InputTypeConfig = ({
           <FormLabel alignSelf={'flex-start'} whiteSpace={'nowrap'} fontWeight={'medium'}>
             {typeLabels.description[type] || typeLabels.description.plugin}
           </FormLabel>
-          <Textarea
-            alignSelf={'flex-start'}
-            minW={0}
-            h={'auto'}
-            bg={'myGray.50'}
+          <DescriptionTextarea
+            control={control}
             placeholder={t('workflow:field_description_placeholder')}
-            rows={3}
-            minH={'76px'}
-            {...register('description', {
+            registerProps={register('description', {
               required: showDefaultToolParam && defaultToAgentGenerated
             })}
           />
@@ -1297,8 +1329,8 @@ const InputTypeConfig = ({
         )}
       </Grid>
 
-      <Flex justify={'flex-end'} mt={4} gap={3} pb={6} pr={8}>
-        <Button variant={'whiteBase'} fontWeight={'medium'} onClick={onClose} w={20}>
+      <Flex justify={'flex-end'} mt={4} gap={3} pb={6} px={8}>
+        <Button variant={'whiteBase'} fontWeight={'medium'} onClick={onClose} minW={20}>
           {t('common:Close')}
         </Button>
         <Button
@@ -1308,7 +1340,7 @@ const InputTypeConfig = ({
             (data) => onSubmitSuccess(filterValidField(data), 'confirm'),
             onSubmitError
           )}
-          w={20}
+          minW={20}
         >
           {t('common:Confirm')}
         </Button>
@@ -1319,7 +1351,7 @@ const InputTypeConfig = ({
               (data) => onSubmitSuccess(filterValidField(data), 'continue'),
               onSubmitError
             )}
-            w={20}
+            minW={20}
           >
             {t('common:Continue_Adding')}
           </Button>
