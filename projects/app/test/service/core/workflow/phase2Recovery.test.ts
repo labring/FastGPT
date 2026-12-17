@@ -148,7 +148,8 @@ describe('Workflow BullMQ Phase 2 unified handoff & hard-crash stall recovery (S
       source: ChatSourceEnum.online,
       userContent,
       responseChatItemId,
-      resolveInteractiveCheckpoint: false
+      resolveInteractiveCheckpoint: false,
+      runId
     });
     prepared.handoffGenerationLease?.();
 
@@ -165,6 +166,7 @@ describe('Workflow BullMQ Phase 2 unified handoff & hard-crash stall recovery (S
       enqueuedAt: Date.now(),
       shouldPersistChatRound: true,
       shouldFinalizePreparedRound: true,
+      chatEpochArmed: true,
       shouldGenerateTitle: false,
       requestContext: { lang: 'zh-CN' },
       lease: {
@@ -205,7 +207,9 @@ describe('Workflow BullMQ Phase 2 unified handoff & hard-crash stall recovery (S
 
     const enqueueSpy = vi
       .spyOn(workflowRealtimeMQService, 'enqueueRun')
-      .mockResolvedValue({ id: 'job-e2' } as any);
+      .mockResolvedValue({ id: 'job-e2' } as Awaited<
+        ReturnType<typeof workflowRealtimeMQService.enqueueRun>
+      >);
 
     const observedUsageIds: Array<string | undefined> = [];
     const observedEpochs: number[] = [];
@@ -307,8 +311,7 @@ describe('Workflow BullMQ Phase 2 unified handoff & hard-crash stall recovery (S
         sourceId: appId,
         chatId,
         genRunId: runId,
-        genEpoch: 1,
-        replaceDifferentRun: true
+        genEpoch: 1
       }
     });
     await prepared.releaseGenerationLease?.();
@@ -363,8 +366,7 @@ describe('Workflow BullMQ Phase 2 unified handoff & hard-crash stall recovery (S
         sourceId: appId,
         chatId,
         genRunId: runId,
-        genEpoch: 1,
-        replaceDifferentRun: true
+        genEpoch: 1
       }
     });
     const podAWriter = new WorkflowStreamWriter({
@@ -395,14 +397,15 @@ describe('Workflow BullMQ Phase 2 unified handoff & hard-crash stall recovery (S
     // 严禁重跑工作流拼字
     expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
 
-    // 校验 DB 落盘 interrupted 且保留了已过审半截文本
+    // 校验 DB 落盘 interrupted 且保留了已过审半截文本与 genFinalized=true 高水位（防止同轮旧代次复活）
     const chatDoc = await connectionMongo.connection.collection('chats').findOne({ chatId });
     expect(chatDoc?.metadata).toMatchObject({
       terminationStatus: 'interrupted',
       terminationReason: 'stall'
     });
-    expect(chatDoc?.genRunId).toBeUndefined();
-    expect(chatDoc?.genEpoch).toBeUndefined();
+    expect(chatDoc?.genRunId).toBe(runId);
+    expect(chatDoc?.genEpoch).toBe(2);
+    expect(chatDoc?.genFinalized).toBe(true);
 
     const aiItem = await injectRepo(ChatItemRepoToken).findByDataId({
       sourceType: ChatSourceTypeEnum.app,
@@ -452,8 +455,7 @@ describe('Workflow BullMQ Phase 2 unified handoff & hard-crash stall recovery (S
         sourceId: appId,
         chatId,
         genRunId: runId,
-        genEpoch: 1,
-        replaceDifferentRun: true
+        genEpoch: 1
       }
     });
 
@@ -553,7 +555,8 @@ describe('Workflow BullMQ Phase 2 unified handoff & hard-crash stall recovery (S
       source: ChatSourceEnum.cronJob,
       userContent,
       responseChatItemId,
-      resolveInteractiveCheckpoint: false
+      resolveInteractiveCheckpoint: false,
+      runId
     }).then((r) => r.releaseGenerationLease?.());
 
     await injectRepo(ChatRepoToken).claimGenerationEpoch({
@@ -562,8 +565,7 @@ describe('Workflow BullMQ Phase 2 unified handoff & hard-crash stall recovery (S
         sourceId: appId,
         chatId,
         genRunId: runId,
-        genEpoch: 1,
-        replaceDifferentRun: true
+        genEpoch: 1
       }
     });
     await workflowRunGateStore.initGate({
@@ -619,7 +621,8 @@ describe('Workflow BullMQ Phase 2 unified handoff & hard-crash stall recovery (S
       source: ChatSourceEnum.cronJob,
       userContent: { obj: ChatRoleEnum.Human, value: [{ text: { content: 'daily job' } }] },
       responseChatItemId: redlineRespId,
-      resolveInteractiveCheckpoint: false
+      resolveInteractiveCheckpoint: false,
+      runId: redlineRunId
     }).then((r) => r.releaseGenerationLease?.());
     await injectRepo(ChatRepoToken).claimGenerationEpoch({
       data: {
@@ -627,8 +630,7 @@ describe('Workflow BullMQ Phase 2 unified handoff & hard-crash stall recovery (S
         sourceId: appId,
         chatId: redlineChatId,
         genRunId: redlineRunId,
-        genEpoch: 1,
-        replaceDifferentRun: true
+        genEpoch: 1
       }
     });
     await workflowRunGateStore.initGate({
@@ -660,5 +662,74 @@ describe('Workflow BullMQ Phase 2 unified handoff & hard-crash stall recovery (S
       terminationStatus: 'interrupted',
       terminationReason: 'stall'
     });
+  });
+
+  it('Scenario 8: rejects late stalled epoch=1 after epoch=2 takeover (stale_epoch) and never hands off user-initiated stop during shutdown', async () => {
+    // 8a. epoch=2 已成功接管后，迟到的 job(epoch=1, attemptsStarted=2) 必须命中 stale_epoch 静默退出，绝不抢租约或中断 epoch=2
+    const staleRunId = `run-late-stall-${createEntityId()}`;
+    const { input: staleInput, chatId: staleChatId } = await prepareRealtimeFixture(staleRunId);
+    await workflowRunGateStore.initGate({
+      runId: staleRunId,
+      epoch: 1,
+      leaseExpectedValue: staleInput.lease!.expectedValue
+    });
+    const epoch2Takeover = await workflowRunGateStore.claimTakeoverEpoch({
+      runId: staleRunId,
+      expectedFromEpoch: 1,
+      targetEpoch: 2
+    });
+    expect(epoch2Takeover.decision).toBe('resume');
+
+    mocks.dispatchWorkFlow.mockClear();
+    await processWorkflowRealtimeJob({
+      id: 'job-stale-e1',
+      attemptsStarted: 2,
+      data: { runId: staleRunId, epoch: 1, kind: 'appChat' }
+    });
+    expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
+    const gateAfterStale = await workflowRunGateStore.getGate(staleRunId);
+    expect(gateAfterStale?.epoch).toBe(2);
+    expect(gateAfterStale?.terminalSealed).not.toBe(true);
+    const leaseAfterStale = await getChatGenerationLeaseState({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: appId,
+      chatId: staleChatId
+    });
+    expect(leaseAfterStale.status).toBe(ChatGenerateStatusEnum.generating);
+
+    // 8b. 优雅停机期间用户主动点击 Stop（stoppedByUser=true）→ 绝不交接 epoch=2，直接收敛落盘并释放租约
+    const userStopRunId = `run-user-stop-shutdown-${createEntityId()}`;
+    const { chatId: stopChatId } = await prepareRealtimeFixture(userStopRunId);
+    const enqueueSpy = vi
+      .spyOn(workflowRealtimeMQService, 'enqueueRun')
+      .mockResolvedValue({ id: 'should-not-enqueue' } as Awaited<
+        ReturnType<typeof workflowRealtimeMQService.enqueueRun>
+      >);
+
+    mocks.dispatchWorkFlow.mockImplementationOnce(async () => {
+      triggerWorkflowShutdownStop();
+      return {
+        flowUsages: [],
+        assistantResponses: [],
+        newVariables: {},
+        durationSeconds: 0.1,
+        stopped: true,
+        stoppedByUser: true
+      };
+    });
+
+    await processWorkflowRealtimeJob({
+      id: 'job-user-stop',
+      data: { runId: userStopRunId, epoch: 1, kind: 'appChat' }
+    });
+
+    expect(enqueueSpy).not.toHaveBeenCalled();
+    const stopLease = await getChatGenerationLeaseState({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: appId,
+      chatId: stopChatId
+    });
+    expect(stopLease.status).toBe(ChatGenerateStatusEnum.done);
+    expect(await workflowRunGateStore.getGate(userStopRunId)).toBeUndefined();
   });
 });

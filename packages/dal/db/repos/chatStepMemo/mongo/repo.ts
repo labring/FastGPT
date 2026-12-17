@@ -168,14 +168,6 @@ export class MongoChatStepMemoRepository
     );
   }
 
-  async deleteByRunId({ runId, tx }: { runId: string } & DbWriteOptions): Promise<number> {
-    const txOpts = this.txOpts(tx);
-    if (!runId) {
-      return 0;
-    }
-    return this.deleteManyCount({ runId }, txOpts);
-  }
-
   async deleteByChat({
     sourceType,
     sourceId,

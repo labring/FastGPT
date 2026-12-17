@@ -78,5 +78,7 @@ export type DispatchFlowResponse = {
   flatNodeResponses?: ChatHistoryItemResType[];
   /** 本轮工作流是否因主动停止或客户端中断而提前终止。 */
   stopped?: boolean;
+  /** 本轮工作流是否因用户主动点击 Stop（Redis/本地停止信号）终止，严格区分于进程级停机信号。 */
+  stoppedByUser?: boolean;
   durationSeconds: number;
 };

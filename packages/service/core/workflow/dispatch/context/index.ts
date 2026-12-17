@@ -210,7 +210,6 @@ export const getWorkflowContext = (): ContextType => {
 export const getWorkflowFileContext = () => WorkflowContext.getStore()?.fileContext;
 export const getWorkflowResourceContext = () => WorkflowContext.getStore()?.resourceContext;
 export const getWorkflowCheckpointContext = () => WorkflowContext.getStore()?.checkpointContext;
-export const getWorkflowStepMemoContext = () => WorkflowContext.getStore()?.stepMemoContext;
 
 /** 统一判断当前（或指定）工作流作用域是否已触发主动停止。 */
 export const isWorkflowStopping = (context = WorkflowContext.getStore()): boolean =>

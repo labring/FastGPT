@@ -65,8 +65,13 @@ export const defaultWorkerOptions: Omit<WorkerOptions, 'connection'> = {
   removeOnFail: defaultRemoveOnFail
 };
 
-/** 工作流 Worker 锁时长（120s），避免长耗时节点或短暂事件循环抖动在默认 30s 窗口内被误判 stall。 */
-export const WORKFLOW_LOCK_DURATION_MS = 120_000;
+/**
+ * 工作流 Worker 锁时长（30s，BullMQ 每 15s 自动续期）与停滞扫描周期（10s）：
+ * - 硬崩后最坏 stall 重投耗时 `<= lockDuration + stalledInterval = 40s`，
+ *   严格小于 60s 生成租约 TTL 与 65s 观察者防假死超时，留出 ≥20s 余量确保前端不提前报 zombie 错误。
+ */
+export const WORKFLOW_LOCK_DURATION_MS = 30_000;
+export const WORKFLOW_STALLED_INTERVAL_MS = 10_000;
 
 /** 工作流优雅停机触发本地 shutdown 信号后的默认收尾落库宽限时间（5s，与服务层共享单一事实源）。 */
 export const DEFAULT_WORKFLOW_SHUTDOWN_GRACE_MS = 5_000;
@@ -108,12 +113,13 @@ export const workflowQueueOptions: Omit<QueueOptions, 'connection'> = {
  * 工作流 Worker 选项：
  * - `maxStalledCount: 1`：阶段二放开受控 stall 接管（最多自动重投 1 次），由统一接管入口校验双闸门决定安全续跑或落盘 `interrupted`；
  *   配合 `attempts: 1`，普通业务报错仍绝不重试
- * - `lockDuration: 120_000`：延长锁时长避免长节点误判 stall
+ * - `lockDuration: 30_000` + `stalledInterval: 10_000`：保证硬崩重投上限 ≤40s，严格小于 60s 生成租约与 65s 观察者超时
  * - 成功完成短期保留 5 分钟防断线重发、失败保留 10000 条
  */
 export const workflowWorkerOptions: Omit<WorkerOptions, 'connection'> = {
   maxStalledCount: 1,
   lockDuration: WORKFLOW_LOCK_DURATION_MS,
+  stalledInterval: WORKFLOW_STALLED_INTERVAL_MS,
   removeOnComplete: workflowRemoveOnComplete,
   removeOnFail: defaultRemoveOnFail
 };

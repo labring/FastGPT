@@ -138,13 +138,13 @@ describe('WorkflowStopSignalCache', () => {
     redis.get.mockResolvedValueOnce('legacy-uuid-without-run-prefix');
     await expect(cache.isStopping({ ...params, runId: 'run-b' })).resolves.toBe(true);
 
-    // clear 携带 runId 时走前缀 CAS Lua，严禁直接 delete 误删新轮停止信号
+    // clear 携带 runId 时走前缀 CAS Lua（同 runId 或无 run: 前缀兼容信号均放行，严禁误删其他 runId 停止信号）
     await cache.clear({ ...params, runId: 'run:a/1' });
     expect(redis.delete).not.toHaveBeenCalled();
     expect(redis.evalScript).toHaveBeenCalledWith({
       script: expect.stringContaining('string.sub'),
       keys: ['agent_runtime_stopping:app:app-1:chat-1'],
-      args: ['run:run%3Aa%2F1:']
+      args: ['run:run%3Aa%2F1:', 'run:']
     });
   });
 });

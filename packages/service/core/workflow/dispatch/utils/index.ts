@@ -28,6 +28,8 @@ import {
 } from '@fastgpt/global/core/app/tool/httpTool/utils';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { getMCPChildren, MCPClient } from '../../../app/mcp';
+import { buildUsageItemDedupeKey } from '../../../../support/wallet/usage/controller';
+import { WorkflowContext, getWorkflowResourceContext } from '../context';
 import { getSystemToolRunTimeNodeFromSystemToolset } from '../../utils';
 import type { localeType } from '@fastgpt/global/common/i18n/type';
 import type { HttpToolConfigType } from '@fastgpt/global/core/app/tool/httpTool/type';
@@ -42,7 +44,6 @@ import { getLogger, LogCategories } from '../../../../common/logger';
 
 import { getHTTPToolList } from '../../../app/http';
 import { fetchOpenAPISchemaByUrl } from '../../../app/httpTool/schema';
-import { getWorkflowResourceContext } from '../context';
 import { filterWorkflowToolList } from '../context/resource';
 import { loadWorkflowAppResource } from '../../resource/service';
 import { getSecretValue } from '../../../../common/secret/utils';
@@ -964,7 +965,25 @@ export const pushSubWorkflowUsage = ({
     (acc, usage) => acc + safePoints(usage.totalPoints),
     0
   );
-  usagePush([{ totalPoints: itemUsagePoint, moduleName: `${name}-${iteration}` }]);
+  const stepMemoContext = WorkflowContext.getStore()?.stepMemoContext;
+  const dedupeKey = stepMemoContext
+    ? buildUsageItemDedupeKey({
+        runId: stepMemoContext.runId,
+        // 迭代汇总使用跨代次稳定键（epoch=0）并按确定性 iteration 编号，避免并发 parallelRun 顺序波动或跨代重算双扣。
+        epoch: 0,
+        scopePath: stepMemoContext.scopePath,
+        nodeId: 'iter',
+        activationIdx: iteration,
+        itemIdx: 0
+      })
+    : undefined;
+  usagePush([
+    {
+      totalPoints: itemUsagePoint,
+      moduleName: `${name}-${iteration}`,
+      ...(dedupeKey ? { dedupeKey } : {})
+    }
+  ]);
   return itemUsagePoint;
 };
 

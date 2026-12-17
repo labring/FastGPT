@@ -293,6 +293,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       enqueuedAt: Date.now(),
       shouldPersistChatRound: preparedRound.shouldPersistChatRound,
       shouldFinalizePreparedRound: preparedRound.shouldFinalizePreparedRound,
+      ...(preparedRound.chatEpochArmed ? { chatEpochArmed: true } : {}),
       shouldGenerateTitle: false,
       hasVerifiedMember: true,
       authPolicy: resolveWorkflowRunAuthPolicy({
@@ -438,7 +439,9 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
           chatId: runningChatId,
           responseChatItemId,
           shouldPersistChatRound: preparedRound.shouldPersistChatRound,
-          shouldFinalizePreparedRound: preparedRound.shouldFinalizePreparedRound
+          shouldFinalizePreparedRound: preparedRound.shouldFinalizePreparedRound,
+          runId,
+          epoch
         });
         const ctx = await ensureStreamContext();
         writeZombieTimeoutStreamError({ ctx, recovery });

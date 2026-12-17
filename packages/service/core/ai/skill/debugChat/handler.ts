@@ -266,6 +266,7 @@ export async function runSkillDebugChat({
       enqueuedAt: Date.now(),
       shouldPersistChatRound: preparedRound.shouldPersistChatRound,
       shouldFinalizePreparedRound: preparedRound.shouldFinalizePreparedRound,
+      ...(preparedRound.chatEpochArmed ? { chatEpochArmed: true } : {}),
       shouldGenerateTitle: false,
       hasVerifiedMember: true,
       authPolicy: resolveWorkflowRunAuthPolicy({
@@ -412,7 +413,9 @@ export async function runSkillDebugChat({
           chatId: runningChatId,
           responseChatItemId: finalResponseChatItemId,
           shouldPersistChatRound: preparedRound.shouldPersistChatRound,
-          shouldFinalizePreparedRound: preparedRound.shouldFinalizePreparedRound
+          shouldFinalizePreparedRound: preparedRound.shouldFinalizePreparedRound,
+          runId,
+          epoch
         });
         const ctx = await ensureStreamContext();
         writeZombieTimeoutStreamError({ ctx, recovery });

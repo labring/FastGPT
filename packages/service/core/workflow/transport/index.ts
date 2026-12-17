@@ -554,6 +554,7 @@ export const startLocalFallbackWorkflowRun = ({
     }
   };
 
+  let terminalReceived = false;
   const writer = new WorkflowStreamWriter({
     runId: localInput.runId,
     epoch: localInput.epoch,
@@ -562,6 +563,9 @@ export const startLocalFallbackWorkflowRun = ({
     throttleTier2IntervalMs: 0,
     hardCapBytes: Number.POSITIVE_INFINITY,
     onLocalFrame: ({ seq, kind, payload }) => {
+      if (kind === 'terminal') {
+        terminalReceived = true;
+      }
       if (httpDetached || (!stream && kind === 'sse')) return;
       if (kind === 'terminal') {
         terminalResult = localResult;
@@ -615,6 +619,15 @@ export const startLocalFallbackWorkflowRun = ({
             error: { message: error instanceof Error ? error.message : String(error) }
           });
         } finally {
+          // 防止 executor 提前 return 且未写 terminal 帧时导致 httpDeferred 永久悬空死锁。
+          if (!terminalReceived && !httpDetached) {
+            await writer
+              .finish({
+                status: 'error',
+                error: { message: 'Workflow local executor exited without emitting terminal frame' }
+              })
+              .catch(() => undefined);
+          }
           writer.dispose();
           await Promise.resolve(releaseLocalLease?.()).catch(() => undefined);
           localResult = undefined;
@@ -766,12 +779,25 @@ export class LoopbackWorkflowRunTransport implements WorkflowRunTransport {
             const parsed = WorkflowRunResultPayloadSchema.parse(JSON.parse(JSON.stringify(result)));
             this.results.set(parsed.runId, parsed);
           }
-        }).catch((error) => {
-          void writer.finish({
-            status: 'error',
-            error: { message: error instanceof Error ? error.message : String(error) }
-          });
-        });
+        })
+          .then(
+            () => {
+              if (!state.finished) {
+                return writer.finish({
+                  status: 'error',
+                  error: {
+                    message: 'Workflow loopback executor exited without emitting terminal frame'
+                  }
+                });
+              }
+            },
+            (error) =>
+              writer.finish({
+                status: 'error',
+                error: { message: error instanceof Error ? error.message : String(error) }
+              })
+          )
+          .catch(() => undefined);
       })
     );
   }

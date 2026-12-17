@@ -119,7 +119,6 @@ describe('ChatStepMemoRepository Phase 1A topology, schema & index guards', () =
             },
             now: T1
           }),
-        () => repo.deleteByRunId({ runId: 'run-1' }),
         () =>
           repo.deleteByChat({
             sourceType: ChatSourceTypeEnum.app,
@@ -348,7 +347,7 @@ describe('ChatStepMemoRepository live contract (Phase 1A MongoDB)', () => {
         expect(concA._id).toBe(concB._id);
         expect(await repo.findByRunId({ runId: 'run-conc' })).toHaveLength(1);
 
-        // 6. deleteByChat / deleteByChats / deleteBySource / deleteByRunId 均精准隔离
+        // 6. deleteByChat / deleteByChats / deleteBySource 均精准隔离
         expect(
           await repo.deleteByChat({
             sourceType: ChatSourceTypeEnum.app,
@@ -369,7 +368,13 @@ describe('ChatStepMemoRepository live contract (Phase 1A MongoDB)', () => {
         expect(await repo.findByRunId({ runId: 'run-conc' })).toEqual([]);
         // 应用 B 的备忘毫发无损
         expect(await repo.findByRunId({ runId: 'run-b1' })).toHaveLength(1);
-        expect(await repo.deleteByRunId({ runId: 'run-b1' })).toBe(1);
+        expect(
+          await repo.deleteByChats({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: appB,
+            chatIds: ['chat-b1']
+          })
+        ).toBe(1);
         expect(await repo.findByRunId({ runId: 'run-b1' })).toEqual([]);
       });
     });

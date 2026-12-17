@@ -19,7 +19,7 @@ local val = redis.call("get", KEYS[1])
 if not val then
   return 0
 end
-if string.sub(val, 1, #ARGV[1]) == ARGV[1] then
+if string.sub(val, 1, #ARGV[1]) == ARGV[1] or string.sub(val, 1, #ARGV[2]) ~= ARGV[2] then
   return redis.call("del", KEYS[1])
 end
 return 0
@@ -157,7 +157,7 @@ export class WorkflowStopSignalCache {
         await this.redis.evalScript({
           script: CLEAR_STOP_SIGNAL_IF_PREFIX_MATCHES_SCRIPT,
           keys: [key],
-          args: [buildRunScopedStopPrefix(params.runId)]
+          args: [buildRunScopedStopPrefix(params.runId), RUN_SCOPED_STOP_VALUE_PREFIX]
         });
       } else {
         await this.redis.delete(key);

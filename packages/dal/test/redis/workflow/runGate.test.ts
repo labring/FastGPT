@@ -6,6 +6,7 @@ import {
   WorkflowRunGateStore,
   type WorkflowRunGateRedisClient
 } from '@fastgpt/dal/redis/workflow/runGate';
+import { evalWorkflowRunGateScriptInMemory } from './runGateMockHelper';
 
 const createInMemoryRunGateRedis = (): WorkflowRunGateRedisClient => {
   const hashes = new Map<string, Map<string, string>>();
@@ -22,127 +23,22 @@ const createInMemoryRunGateRedis = (): WorkflowRunGateRedisClient => {
     expire: vi.fn(async ({ key }) => hashes.has(key)),
     evalScript: vi.fn(async ({ script, keys, args = [] }) => {
       const key = keys[0];
-      const argv = args.map(String);
-
-      if (script.includes('-- wf:gate:init')) {
-        if (hashes.has(key)) return 0;
-        hashes.set(
-          key,
-          new Map([
-            ['epoch', argv[0]],
-            ['hasEmittedVisibleStream', '0'],
-            ['inFlightWriteCount', '0'],
-            ['handoffRequested', '0'],
-            ['handoffReason', ''],
-            ['leaseExpectedValue', argv[2] ?? ''],
-            ['usageId', argv[3] ?? ''],
-            ['chatId', argv[4] ?? ''],
-            ['responseChatItemId', argv[5] ?? ''],
-            ['humanDataId', argv[6] ?? '']
-          ])
-        );
-        return 1;
-      }
-
-      const hash = hashes.get(key);
-      if (script.includes('-- wf:gate:visible')) {
-        if (!hash || Number(hash.get('epoch') ?? '0') !== Number(argv[0])) return 0;
-        hash.set('hasEmittedVisibleStream', '1');
-        return 1;
-      }
-      if (script.includes('-- wf:gate:enter_write')) {
-        if (!hash || Number(hash.get('epoch') ?? '0') !== Number(argv[0])) return -1;
-        const next = Number(hash.get('inFlightWriteCount') ?? '0') + 1;
-        hash.set('inFlightWriteCount', String(next));
-        return next;
-      }
-      if (script.includes('-- wf:gate:leave_write')) {
-        if (!hash || Number(hash.get('epoch') ?? '0') !== Number(argv[0])) return -1;
-        const next = Math.max(0, Number(hash.get('inFlightWriteCount') ?? '0') - 1);
-        hash.set('inFlightWriteCount', String(next));
-        return next;
-      }
-      if (script.includes('-- wf:gate:patch')) {
-        if (!hash || Number(hash.get('epoch') ?? '0') !== Number(argv[0])) return 0;
-        for (let i = 2; i + 1 < argv.length; i += 2) {
-          hash.set(argv[i], argv[i + 1]);
+      const evaluated = evalWorkflowRunGateScriptInMemory({
+        script,
+        key,
+        argv: args,
+        hasKey: (targetKey) => hashes.has(targetKey),
+        getHash: (targetKey) => hashes.get(targetKey),
+        getOrCreateHash: (targetKey) => {
+          let existing = hashes.get(targetKey);
+          if (!existing) {
+            existing = new Map();
+            hashes.set(targetKey, existing);
+          }
+          return existing;
         }
-        return 1;
-      }
-      if (script.includes('-- wf:gate:handoff')) {
-        if (!hash) return ['rejected', 'missing'];
-        const curEpoch = Number(hash.get('epoch') ?? '0');
-        if (curEpoch !== Number(argv[0])) return ['rejected', 'stale_epoch'];
-        if (hash.get('hasEmittedVisibleStream') === '1') return ['rejected', 'visible_stream'];
-        if (Number(hash.get('inFlightWriteCount') ?? '0') > 0)
-          return ['rejected', 'in_flight_write'];
-        if (curEpoch >= Number(argv[1])) return ['rejected', 'max_epochs'];
-        hash.set('handoffRequested', '1');
-        hash.set('handoffReason', argv[2] ?? '');
-        if (argv[3]) hash.set('leaseExpectedValue', argv[3]);
-        return ['allowed', 'ok'];
-      }
-      if (script.includes('-- wf:gate:claim_takeover')) {
-        if (!hash) {
-          return ['missing', 'missing', argv[0], '0', '0', '0', '', '', '', '', '', ''];
-        }
-        const curEpoch = Number(hash.get('epoch') ?? '0');
-        const visible = hash.get('hasEmittedVisibleStream') ?? '0';
-        const inFlight = Number(hash.get('inFlightWriteCount') ?? '0');
-        const handoffReq = hash.get('handoffRequested') ?? '0';
-        const handoffReason = hash.get('handoffReason') ?? '';
-        const leaseVal = hash.get('leaseExpectedValue') ?? '';
-        const usageId = hash.get('usageId') ?? '';
-        const chatId = hash.get('chatId') ?? '';
-        const responseChatItemId = hash.get('responseChatItemId') ?? '';
-        const humanDataId = hash.get('humanDataId') ?? '';
-        const targetEpoch = Number(argv[0]);
-        const maxEpochs = Number(argv[1]);
-        if (targetEpoch <= curEpoch) {
-          return [
-            'stale_epoch',
-            'stale_epoch',
-            String(curEpoch),
-            visible,
-            String(inFlight),
-            handoffReq,
-            handoffReason,
-            leaseVal,
-            usageId,
-            chatId,
-            responseChatItemId,
-            humanDataId
-          ];
-        }
-        hash.set('epoch', String(targetEpoch));
-        hash.set('handoffRequested', '0');
-        let decision = 'resume';
-        let reason = 'ok';
-        if (visible === '1') {
-          decision = 'redline_interrupted';
-          reason = 'visible_stream';
-        } else if (inFlight > 0) {
-          decision = 'redline_interrupted';
-          reason = 'in_flight_write';
-        } else if (targetEpoch > maxEpochs) {
-          decision = 'redline_interrupted';
-          reason = 'max_epochs';
-        }
-        return [
-          decision,
-          reason,
-          String(targetEpoch),
-          visible,
-          String(inFlight),
-          handoffReq,
-          handoffReason,
-          leaseVal,
-          usageId,
-          chatId,
-          responseChatItemId,
-          humanDataId
-        ];
-      }
+      });
+      if (evaluated.handled) return evaluated.result;
       throw new Error(`Unexpected script: ${script}`);
     })
   };
@@ -226,7 +122,11 @@ describe('WorkflowRunGateStore', () => {
       })
     ).resolves.toEqual({ allowed: true, reason: 'ok' });
 
-    const firstClaim = await store.claimTakeoverEpoch({ runId: 'run-gate-2', targetEpoch: 2 });
+    const firstClaim = await store.claimTakeoverEpoch({
+      runId: 'run-gate-2',
+      expectedFromEpoch: 1,
+      targetEpoch: 2
+    });
     expect(firstClaim.decision).toBe('resume');
     expect(firstClaim.reason).toBe('ok');
     expect(firstClaim.epoch).toBe(2);
@@ -234,13 +134,23 @@ describe('WorkflowRunGateStore', () => {
     expect(firstClaim.gate?.usageId).toBe('usage-2');
     expect(firstClaim.gate?.handoffReason).toBe('shutdown');
 
-    const duplicateClaim = await store.claimTakeoverEpoch({ runId: 'run-gate-2', targetEpoch: 2 });
+    // 迟到旧 job（expectedFromEpoch=1）严禁覆盖已推进至 epoch=2 的活跃代次
+    const duplicateClaim = await store.claimTakeoverEpoch({
+      runId: 'run-gate-2',
+      expectedFromEpoch: 1,
+      targetEpoch: 2
+    });
     expect(duplicateClaim.decision).toBe('stale_epoch');
+    expect(duplicateClaim.epoch).toBe(2);
 
     await expect(
       store.requestHandoffIfSafe({ runId: 'run-gate-2', expectedEpoch: 2 })
     ).resolves.toEqual({ allowed: false, reason: 'max_epochs' });
-    const thirdClaim = await store.claimTakeoverEpoch({ runId: 'run-gate-2', targetEpoch: 3 });
+    const thirdClaim = await store.claimTakeoverEpoch({
+      runId: 'run-gate-2',
+      expectedFromEpoch: 2,
+      targetEpoch: 3
+    });
     expect(thirdClaim.decision).toBe('redline_interrupted');
     expect(thirdClaim.reason).toBe('max_epochs');
 
@@ -249,12 +159,29 @@ describe('WorkflowRunGateStore', () => {
     await expect(
       store.requestHandoffIfSafe({ runId: 'run-gate-3', expectedEpoch: 1 })
     ).resolves.toEqual({ allowed: false, reason: 'in_flight_write' });
-    const inFlightClaim = await store.claimTakeoverEpoch({ runId: 'run-gate-3', targetEpoch: 2 });
+    const inFlightClaim = await store.claimTakeoverEpoch({
+      runId: 'run-gate-3',
+      expectedFromEpoch: 1,
+      targetEpoch: 2
+    });
     expect(inFlightClaim.decision).toBe('redline_interrupted');
     expect(inFlightClaim.reason).toBe('in_flight_write');
 
+    // sealTerminal 封口后彻底拒绝后续接管与写入
+    await store.initGate({ runId: 'run-gate-sealed', epoch: 1 });
+    await expect(
+      store.sealTerminal({ runId: 'run-gate-sealed', reason: 'zombie_timeout' })
+    ).resolves.toBe(true);
+    const sealedClaim = await store.claimTakeoverEpoch({
+      runId: 'run-gate-sealed',
+      expectedFromEpoch: 1,
+      targetEpoch: 2
+    });
+    expect(sealedClaim.decision).toBe('stale_epoch');
+
     const missingClaim = await store.claimTakeoverEpoch({
       runId: 'run-gate-missing',
+      expectedFromEpoch: 1,
       targetEpoch: 2
     });
     expect(missingClaim.decision).toBe('missing');

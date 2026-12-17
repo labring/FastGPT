@@ -1,5 +1,6 @@
 import { vi } from 'vitest';
 import { configureRedisRuntime as configureTestRedisRuntime } from '@fastgpt/dal/redis/runtime';
+import { evalWorkflowRunGateScriptInMemory } from '@fastgpt/dal/test/redis/workflow/runGateMockHelper';
 
 // In-memory storage for mock Redis
 const createRedisStorage = () => {
@@ -252,139 +253,19 @@ const createRedisStorage = () => {
         return typeof active === 'string' && active.includes(String(marker));
       };
 
-      if (_script.includes('-- wf:gate:init')) {
-        if (!isExpired(key) && hasKey(key)) return 0;
-        const hash = getOrCreateHash(key);
-        hash.set('epoch', String(argv[0]));
-        hash.set('hasEmittedVisibleStream', '0');
-        hash.set('inFlightWriteCount', '0');
-        hash.set('handoffRequested', '0');
-        hash.set('handoffReason', '');
-        hash.set('leaseExpectedValue', String(argv[2] ?? ''));
-        hash.set('usageId', String(argv[3] ?? ''));
-        hash.set('chatId', String(argv[4] ?? ''));
-        hash.set('responseChatItemId', String(argv[5] ?? ''));
-        hash.set('humanDataId', String(argv[6] ?? ''));
-        expiryMap.set(key, Date.now() + Number(argv[1]) * 1000);
-        return 1;
-      }
-
-      if (_script.includes('-- wf:gate:visible')) {
-        const hash = getHash(key);
-        if (!hash || Number(hash.get('epoch') ?? '0') !== Number(argv[0])) return 0;
-        hash.set('hasEmittedVisibleStream', '1');
-        expiryMap.set(key, Date.now() + Number(argv[1]) * 1000);
-        return 1;
-      }
-
-      if (_script.includes('-- wf:gate:enter_write')) {
-        const hash = getHash(key);
-        if (!hash || Number(hash.get('epoch') ?? '0') !== Number(argv[0])) return -1;
-        const nextCount = Number(hash.get('inFlightWriteCount') ?? '0') + 1;
-        hash.set('inFlightWriteCount', String(nextCount));
-        expiryMap.set(key, Date.now() + Number(argv[1]) * 1000);
-        return nextCount;
-      }
-
-      if (_script.includes('-- wf:gate:leave_write')) {
-        const hash = getHash(key);
-        if (!hash || Number(hash.get('epoch') ?? '0') !== Number(argv[0])) return -1;
-        const nextCount = Math.max(0, Number(hash.get('inFlightWriteCount') ?? '0') - 1);
-        hash.set('inFlightWriteCount', String(nextCount));
-        expiryMap.set(key, Date.now() + Number(argv[1]) * 1000);
-        return nextCount;
-      }
-
-      if (_script.includes('-- wf:gate:patch')) {
-        const hash = getHash(key);
-        if (!hash || Number(hash.get('epoch') ?? '0') !== Number(argv[0])) return 0;
-        for (let i = 2; i + 1 < argv.length; i += 2) {
-          hash.set(String(argv[i]), String(argv[i + 1]));
+      const gateEval = evalWorkflowRunGateScriptInMemory({
+        script: _script,
+        key,
+        argv,
+        hasKey: (targetKey) => !isExpired(targetKey) && hasKey(targetKey),
+        getHash,
+        getOrCreateHash,
+        setExpiryMs: (targetKey, ttlMs) => {
+          expiryMap.set(targetKey, Date.now() + ttlMs);
         }
-        expiryMap.set(key, Date.now() + Number(argv[1]) * 1000);
-        return 1;
-      }
-
-      if (_script.includes('-- wf:gate:handoff')) {
-        const hash = getHash(key);
-        if (!hash) return ['rejected', 'missing'];
-        const curEpoch = Number(hash.get('epoch') ?? '0');
-        if (curEpoch !== Number(argv[0])) return ['rejected', 'stale_epoch'];
-        if (hash.get('hasEmittedVisibleStream') === '1') return ['rejected', 'visible_stream'];
-        if (Number(hash.get('inFlightWriteCount') ?? '0') > 0)
-          return ['rejected', 'in_flight_write'];
-        if (curEpoch >= Number(argv[1])) return ['rejected', 'max_epochs'];
-        hash.set('handoffRequested', '1');
-        hash.set('handoffReason', String(argv[2] ?? ''));
-        if (String(argv[3] ?? '') !== '') {
-          hash.set('leaseExpectedValue', String(argv[3]));
-        }
-        expiryMap.set(key, Date.now() + Number(argv[4]) * 1000);
-        return ['allowed', 'ok'];
-      }
-
-      if (_script.includes('-- wf:gate:claim_takeover')) {
-        const hash = getHash(key);
-        if (!hash) {
-          return ['missing', 'missing', String(argv[0]), '0', '0', '0', '', '', '', '', '', ''];
-        }
-        const curEpoch = Number(hash.get('epoch') ?? '0');
-        const visible = hash.get('hasEmittedVisibleStream') ?? '0';
-        const inFlight = Number(hash.get('inFlightWriteCount') ?? '0');
-        const handoffReq = hash.get('handoffRequested') ?? '0';
-        const handoffReason = hash.get('handoffReason') ?? '';
-        const leaseVal = hash.get('leaseExpectedValue') ?? '';
-        const usageId = hash.get('usageId') ?? '';
-        const chatId = hash.get('chatId') ?? '';
-        const responseChatItemId = hash.get('responseChatItemId') ?? '';
-        const humanDataId = hash.get('humanDataId') ?? '';
-        const targetEpoch = Number(argv[0]);
-        const maxEpochs = Number(argv[1]);
-        if (targetEpoch <= curEpoch) {
-          return [
-            'stale_epoch',
-            'stale_epoch',
-            String(curEpoch),
-            visible,
-            String(inFlight),
-            handoffReq,
-            handoffReason,
-            leaseVal,
-            usageId,
-            chatId,
-            responseChatItemId,
-            humanDataId
-          ];
-        }
-        hash.set('epoch', String(targetEpoch));
-        hash.set('handoffRequested', '0');
-        expiryMap.set(key, Date.now() + Number(argv[2]) * 1000);
-        let decision = 'resume';
-        let reason = 'ok';
-        if (visible === '1') {
-          decision = 'redline_interrupted';
-          reason = 'visible_stream';
-        } else if (inFlight > 0) {
-          decision = 'redline_interrupted';
-          reason = 'in_flight_write';
-        } else if (targetEpoch > maxEpochs) {
-          decision = 'redline_interrupted';
-          reason = 'max_epochs';
-        }
-        return [
-          decision,
-          reason,
-          String(targetEpoch),
-          visible,
-          String(inFlight),
-          handoffReq,
-          handoffReason,
-          leaseVal,
-          usageId,
-          chatId,
-          responseChatItemId,
-          humanDataId
-        ];
+      });
+      if (gateEval.handled) {
+        return gateEval.result;
       }
 
       if (
@@ -536,7 +417,12 @@ const createRedisStorage = () => {
           return 0;
         }
         const current = storage.get(key);
-        if (typeof current === 'string' && current.startsWith(String(expectedValue))) {
+        const runPrefix = argv[1] !== undefined ? String(argv[1]) : undefined;
+        if (
+          typeof current === 'string' &&
+          (current.startsWith(String(expectedValue)) ||
+            (runPrefix !== undefined && !current.startsWith(runPrefix)))
+        ) {
           storage.delete(key);
           expiryMap.delete(key);
           return 1;

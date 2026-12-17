@@ -167,7 +167,8 @@ describe('WorkflowRealtimeMQService', () => {
       expect.objectContaining({
         concurrency: 50,
         maxStalledCount: 1,
-        lockDuration: 120_000,
+        lockDuration: 30_000,
+        stalledInterval: 10_000,
         removeOnComplete: workflowRemoveOnComplete,
         removeOnFail: defaultRemoveOnFail
       })
@@ -218,7 +219,8 @@ describe('WorkflowRunPayloadStore', () => {
       kv.set(key, { value, ttlMs });
     }),
     get: vi.fn(async (key: string) => kv.get(key)?.value ?? null),
-    delete: vi.fn(async (key: string) => kv.delete(key))
+    delete: vi.fn(async (key: string) => kv.delete(key)),
+    expire: vi.fn(async ({ key }) => kv.has(key))
   };
   const store = new WorkflowRunPayloadStore({ redis: mockRedis, maxInputBytes: 8 * 1024 });
 

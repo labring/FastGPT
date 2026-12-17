@@ -156,7 +156,8 @@ export const executeSkillDebugRealtimeRun = async ({
         workflowRuntimeSummary,
         workflowSuspendResult,
         usageId: workflowUsageId,
-        stopped
+        stopped,
+        stoppedByUser
       } = await dispatchWorkFlow({
         apiVersion: 'v2',
         lang: input.requestContext.lang as localeType | undefined,
@@ -214,7 +215,8 @@ export const executeSkillDebugRealtimeRun = async ({
         runId: input.runId,
         externalStopSignal,
         stepMemoContext,
-        onUsageIdCreated
+        onUsageIdCreated,
+        runAnchorTime: input.enqueuedAt
       });
 
       const computedFlowResponses = (flatNodeResponses || []).map((item) => {
@@ -260,7 +262,12 @@ export const executeSkillDebugRealtimeRun = async ({
         };
       }
 
-      if (stopped && getWorkflowShutdownSignal().aborted && (await tryShutdownHandoff())) {
+      if (
+        stopped &&
+        !stoppedByUser &&
+        getWorkflowShutdownSignal().aborted &&
+        (await tryShutdownHandoff())
+      ) {
         return {
           handedOff: true,
           terminalPayload: {

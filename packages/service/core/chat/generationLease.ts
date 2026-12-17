@@ -179,22 +179,20 @@ export const tryStartChatGenerationLease = async (
     streamResumeEnabled?: boolean;
   }
 ): Promise<ChatGenerationLeaseHandle | undefined> => {
-  // 默认开启流式续传且缺省 runId 时自动生成默认 runId/epoch，确保未升级传参的 pro 辅助生成与 /resume 仍能对齐同一流通道；
-  // 显式 streamResumeEnabled === false（如非流式 stream=false 请求）不向租约暴露可续传流 runId，令 /resume 直接等释租回读 DB。
+  // 始终写入权威 runId/epoch（供 /api/v2/chat/stop 全场景绑定同轮停止信号隔离）；
+  // 断流续传开关仅由 `streamResumeEnabled: false` 控制（`/resume` 优先判 `streamResumeEnabled === false` 等待释租回读 DB）。
   const streamResumeEnabled = params.streamResumeEnabled ?? true;
-  const resolvedRunId = streamResumeEnabled ? params.runId || randomUUID() : undefined;
-  const resolvedEpoch = resolvedRunId ? (params.epoch ?? 1) : undefined;
+  const resolvedRunId = params.runId || randomUUID();
+  const resolvedEpoch = params.epoch ?? 1;
 
   const buildTokenValue = (recovery?: ChatGenerationLeaseRecovery) =>
-    recovery || resolvedRunId || !streamResumeEnabled
-      ? JSON.stringify({
-          token: leaseToken,
-          ...(recovery ? { recovery } : {}),
-          ...(resolvedRunId ? { runId: resolvedRunId } : {}),
-          ...(resolvedEpoch !== undefined ? { epoch: resolvedEpoch } : {}),
-          ...(!streamResumeEnabled ? { streamResumeEnabled: false } : {})
-        })
-      : leaseToken;
+    JSON.stringify({
+      token: leaseToken,
+      ...(recovery ? { recovery } : {}),
+      runId: resolvedRunId,
+      epoch: resolvedEpoch,
+      ...(!streamResumeEnabled ? { streamResumeEnabled: false } : {})
+    });
 
   // 普通新轮使用已有消息 ID；交互续跑的最终 ID 需在持锁后查询，恢复时应刷新并复用最新 AI。
   const initialRecovery = params.reusePreviousAi
@@ -482,9 +480,9 @@ export const takeoverChatGenerationLease = async ({
     token: roundToken,
     ownerId: randomUUID(),
     recovery,
-    ...(parsedExpected.streamResumeEnabled === false
-      ? { streamResumeEnabled: false }
-      : { runId, epoch })
+    runId,
+    epoch,
+    ...(parsedExpected.streamResumeEnabled === false ? { streamResumeEnabled: false } : {})
   });
 
   const updated = await generationLeaseCache.updateToken({
@@ -579,9 +577,9 @@ export const acquireOrTakeoverChatGenerationLeaseForRecovery = async ({
       token: roundToken,
       ownerId: randomUUID(),
       recovery,
-      ...(parsedExpected.streamResumeEnabled === false
-        ? { streamResumeEnabled: false }
-        : { runId, epoch })
+      runId,
+      epoch,
+      ...(parsedExpected.streamResumeEnabled === false ? { streamResumeEnabled: false } : {})
     });
     const acquisition = await generationLeaseCache.tryAcquire({
       params,
@@ -615,6 +613,16 @@ export const acquireOrTakeoverChatGenerationLeaseForRecovery = async ({
       runId,
       epoch,
       currentRunId: currentParsed.runId
+    });
+    return { acquired: false, release: async () => {}, handoff: () => {} };
+  }
+  // 严格校验代次单调递增：绝不允许旧/同代次（或迟到旧 job）强夺正在运行的高代次活跃租约。
+  if ((currentParsed.epoch ?? 0) >= epoch) {
+    logger.warn('Recovery worker refused non-monotonic lease takeover against active epoch', {
+      ...params,
+      runId,
+      epoch,
+      currentEpoch: currentParsed.epoch
     });
     return { acquired: false, release: async () => {}, handoff: () => {} };
   }

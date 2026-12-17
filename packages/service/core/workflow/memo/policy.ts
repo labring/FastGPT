@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import { AppToolSourceEnum } from '@fastgpt/global/core/app/tool/constants';
+import { splitCombineToolId } from '@fastgpt/global/core/app/tool/utils';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { SseResponseEventEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import type { WorkflowResponseItemType } from '@fastgpt/global/core/workflow/runtime/sse';
@@ -74,12 +76,34 @@ export const NODE_MEMO_CATEGORY_MAP: Record<FlowNodeTypeEnum, NodeMemoCategory> 
   [FlowNodeTypeEnum.formInput]: 'C'
 };
 
-export const getNodeMemoCategory = (flowNodeType: FlowNodeTypeEnum): NodeMemoCategory =>
-  NODE_MEMO_CATEGORY_MAP[flowNodeType];
+export type NodeMemoPolicyTarget =
+  | FlowNodeTypeEnum
+  | {
+      flowNodeType: FlowNodeTypeEnum;
+      pluginId?: string;
+    };
+
+/**
+ * 解析节点实例的备忘与安全闸门分类：
+ * - `<=4.10` 存量 `systemTool-*` 型 `pluginModule` 直调 `dispatchRunTool`（无子 WorkflowQueue），
+ *   必须归入 `B2_external_write` 纳入双闸门与备忘，避免跨代二次执行外部工具并重复扣费。
+ */
+const resolveNodeMemoCategory = (target: NodeMemoPolicyTarget): NodeMemoCategory => {
+  if (typeof target !== 'string') {
+    if (target.flowNodeType === FlowNodeTypeEnum.pluginModule && target.pluginId) {
+      const { source } = splitCombineToolId(target.pluginId);
+      if (source === AppToolSourceEnum.systemTool) {
+        return 'B2_external_write';
+      }
+    }
+    return NODE_MEMO_CATEGORY_MAP[target.flowNodeType];
+  }
+  return NODE_MEMO_CATEGORY_MAP[target];
+};
 
 /** 该节点完成后是否应写入 `chat_step_memos` 并支持 `epoch + 1` 短路重放。 */
-export const shouldMemoizeNode = (flowNodeType: FlowNodeTypeEnum): boolean => {
-  const category = NODE_MEMO_CATEGORY_MAP[flowNodeType];
+export const shouldMemoizeNode = (target: NodeMemoPolicyTarget): boolean => {
+  const category = resolveNodeMemoCategory(target);
   return (
     category === 'B1' ||
     category === 'B2_readonly' ||
@@ -90,14 +114,14 @@ export const shouldMemoizeNode = (flowNodeType: FlowNodeTypeEnum): boolean => {
 };
 
 /** 该节点进入执行前是否必须递增 `inFlightNonIdempotentWrite` 红线闸门。 */
-export const shouldTrackInFlightNonIdempotentWrite = (flowNodeType: FlowNodeTypeEnum): boolean => {
-  const category = NODE_MEMO_CATEGORY_MAP[flowNodeType];
+export const shouldTrackInFlightNonIdempotentWrite = (target: NodeMemoPolicyTarget): boolean => {
+  const category = resolveNodeMemoCategory(target);
   return category === 'B2_external_write' || category === 'B2_stateful_loop';
 };
 
 /** `inputDigest` 发生漂移时是否允许安全丢弃旧备忘并重新计算（外部写/有状态循环必须 fail-closed）。 */
-export const canRecomputeOnInputDigestDrift = (flowNodeType: FlowNodeTypeEnum): boolean => {
-  const category = NODE_MEMO_CATEGORY_MAP[flowNodeType];
+export const canRecomputeOnInputDigestDrift = (target: NodeMemoPolicyTarget): boolean => {
+  const category = resolveNodeMemoCategory(target);
   return category === 'B1' || category === 'B2_readonly' || category === 'B2_streamable';
 };
 
@@ -136,6 +160,10 @@ export const buildStepMemoKey = ({
   activationIdx: number;
 }): string => `${scopePath}::${nodeId}::${activationIdx}`;
 
+/** 构造当前 `runId` 专属的确定性节点详情 ID 前缀，与上一交互暂停轮次的 `priorPaused.nodeResponseId` 严格隔离。 */
+export const buildRunNodeResponseIdPrefix = (runId: string): string =>
+  `nr_${createHash('sha256').update(runId).digest('hex').slice(0, 8)}_`;
+
 /** 按 `(runId, memoKey)` 确定性派生节点详情 ID，防跨代续跑在 `chat_item_responses` 中产生重复树。 */
 export const buildDeterministicNodeResponseId = ({
   runId,
@@ -143,7 +171,8 @@ export const buildDeterministicNodeResponseId = ({
 }: {
   runId: string;
   memoKey: string;
-}): string => `nr_${createHash('sha256').update(`${runId}:${memoKey}`).digest('hex').slice(0, 24)}`;
+}): string =>
+  `${buildRunNodeResponseIdPrefix(runId)}${createHash('sha256').update(`${runId}:${memoKey}`).digest('hex').slice(0, 16)}`;
 
 /** 按 `(runId, memoKey, callId)` 确定性派生 24-hex 子 Agent 会话 ID，防跨代重跑重复写入 `chat_subagent_items`。 */
 export const buildDeterministicSubagentSessionId = ({
@@ -163,12 +192,19 @@ const isPlainObjectRecord = (value: unknown): value is Record<string, unknown> =
 /**
  * 递归规范化节点入参：
  * 1. 对象键按字典序稳定排序，过滤 `undefined` 与函数；
- * 2. 对携带 `key` / `objectKey` 的私有文件引用剥离会随时间轮换的临时预签名 `url`，避免跨代误判入参漂移；
- * 3. 处理 `Date` / `Buffer` / `Uint8Array` / `Map` / `Set` 及循环引用防御。
+ * 2. 对携带 `key` / `objectKey` 的私有文件引用剥离会随时间轮换的临时预签名 `url`；
+ * 3. 通过可选 `normalizeString`（如 `fileContext.getIdentity`）将裸预签名 URL 字符串还原为稳定 `chat:<objectKey>` 身份，
+ *    避免跨代重签 S3 URL 误判入参漂移；
+ * 4. 处理 `Date` / `Buffer` / `Uint8Array` / `Map` / `Set` 及循环引用防御。
  */
-const canonicalizeValue = (value: unknown, seen: WeakSet<object>): unknown => {
+const canonicalizeValue = (
+  value: unknown,
+  seen: WeakSet<object>,
+  normalizeString?: (raw: string) => string
+): unknown => {
   if (value === null || value === undefined) return null;
-  if (typeof value === 'string' || typeof value === 'boolean') return value;
+  if (typeof value === 'string') return normalizeString ? normalizeString(value) : value;
+  if (typeof value === 'boolean') return value;
   if (typeof value === 'number') return Number.isFinite(value) ? value : String(value);
   if (typeof value === 'bigint') return value.toString();
   if (typeof value === 'function' || typeof value === 'symbol') return undefined;
@@ -182,14 +218,14 @@ const canonicalizeValue = (value: unknown, seen: WeakSet<object>): unknown => {
     seen.add(value);
     try {
       if (Array.isArray(value)) {
-        return value.map((item) => canonicalizeValue(item, seen));
+        return value.map((item) => canonicalizeValue(item, seen, normalizeString));
       }
       if (value instanceof Set) {
-        return Array.from(value, (item) => canonicalizeValue(item, seen));
+        return Array.from(value, (item) => canonicalizeValue(item, seen, normalizeString));
       }
       if (value instanceof Map) {
         return Array.from(value.entries())
-          .map(([k, v]) => [String(k), canonicalizeValue(v, seen)] as const)
+          .map(([k, v]) => [String(k), canonicalizeValue(v, seen, normalizeString)] as const)
           .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
       }
       if (isPlainObjectRecord(value)) {
@@ -208,7 +244,7 @@ const canonicalizeValue = (value: unknown, seen: WeakSet<object>): unknown => {
           ) {
             continue;
           }
-          result[key] = canonicalizeValue(rawField, seen);
+          result[key] = canonicalizeValue(rawField, seen, normalizeString);
         }
         return result;
       }
@@ -224,13 +260,20 @@ const canonicalizeValue = (value: unknown, seen: WeakSet<object>): unknown => {
 export const computeNodeInputDigest = ({
   flowNodeType,
   nodeId,
-  params
+  params,
+  normalizeString
 }: {
   flowNodeType: FlowNodeTypeEnum;
   nodeId: string;
   params: Record<string, unknown>;
+  /** 可选字符串归一化器（如传入 `url => fileContext.getIdentity(url) ?? url` 将裸预签名文件 URL 还原为稳定身份）。 */
+  normalizeString?: (raw: string) => string;
 }): string => {
-  const canonical = canonicalizeValue({ flowNodeType, nodeId, params }, new WeakSet());
+  const canonical = canonicalizeValue(
+    { flowNodeType, nodeId, params },
+    new WeakSet(),
+    normalizeString
+  );
   return createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
 };
 

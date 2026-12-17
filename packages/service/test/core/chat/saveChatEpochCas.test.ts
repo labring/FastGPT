@@ -129,7 +129,8 @@ describe('saveChat multi-epoch CAS and app_chat_logs anti-double-count', () => {
 
     const prepared = await preChatRound({
       ...baseProps,
-      responseChatItemId: dataId
+      responseChatItemId: dataId,
+      runId: 'run-epoch-test'
     });
     await prepared.releaseGenerationLease?.();
 
@@ -141,8 +142,7 @@ describe('saveChat multi-epoch CAS and app_chat_logs anti-double-count', () => {
           sourceId: testAppId,
           chatId: prepared.chatId,
           genRunId: 'run-epoch-test',
-          genEpoch: 1,
-          replaceDifferentRun: true
+          genEpoch: 1
         }
       })
     ).resolves.toBe(true);
@@ -271,8 +271,17 @@ describe('saveChat multi-epoch CAS and app_chat_logs anti-double-count', () => {
         sourceId: testAppId,
         chatId,
         genRunId: 'run-interactive',
-        genEpoch: 2,
-        replaceDifferentRun: true
+        genEpoch: 1,
+        allowUnarmedEpoch1: true
+      }
+    });
+    await chatRepo.claimGenerationEpoch({
+      data: {
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: testAppId,
+        chatId,
+        genRunId: 'run-interactive',
+        genEpoch: 2
       }
     });
 

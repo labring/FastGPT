@@ -52,13 +52,15 @@ export const shouldWorkflowStop = (params: WorkflowStatusParams): Promise<boolea
 export const createChatStopController = async (params: WorkflowStatusParams) => {
   const statusKey = getRuntimeStatusKey(params);
   const shutdownSignal = getWorkflowShutdownSignal();
-  let stopping = shutdownSignal.aborted;
-  let initialAbortReason: unknown = shutdownSignal.aborted ? shutdownSignal.reason : undefined;
+  let stoppedByUser = false;
+  let stopping = false;
+  let initialAbortReason: unknown;
 
   const matchesLocalStopRun = (emittedRunId?: string) =>
     params.runId === undefined || emittedRunId === undefined || emittedRunId === params.runId;
 
-  if (!stopping) {
+  // 即使进程已进入优雅停机，也先检查一次用户主动停止标记，确保用户 Stop 优先级严格高于停机交接。
+  {
     let emittedDuringInit = false;
     const onInitStop = (emittedRunId?: string) => {
       if (matchesLocalStopRun(emittedRunId)) {
@@ -70,6 +72,7 @@ export const createChatStopController = async (params: WorkflowStatusParams) => 
     try {
       const redisStopping = await shouldWorkflowStop(params);
       if (redisStopping || emittedDuringInit) {
+        stoppedByUser = true;
         stopping = true;
       } else if (shutdownSignal.aborted) {
         stopping = true;
@@ -104,7 +107,16 @@ export const createChatStopController = async (params: WorkflowStatusParams) => 
     shutdownSignal.removeEventListener('abort', onShutdownAbort);
   };
 
-  const markStopping = (reason?: unknown) => {
+  const markStopping = ({
+    reason,
+    byUser = false
+  }: {
+    reason?: unknown;
+    byUser?: boolean;
+  } = {}) => {
+    if (byUser) {
+      stoppedByUser = true;
+    }
     if (disposed || stopping) return;
     stopping = true;
     stopPolling();
@@ -113,11 +125,11 @@ export const createChatStopController = async (params: WorkflowStatusParams) => 
 
   const onLocalStop = (emittedRunId?: string) => {
     if (!matchesLocalStopRun(emittedRunId)) return;
-    markStopping();
+    markStopping({ byUser: true });
   };
 
   const onShutdownAbort = () => {
-    markStopping(shutdownSignal.reason);
+    markStopping({ reason: shutdownSignal.reason, byUser: false });
   };
 
   if (stopping) {
@@ -128,7 +140,7 @@ export const createChatStopController = async (params: WorkflowStatusParams) => 
       checking = true;
       try {
         if ((await shouldWorkflowStop(params)) && !disposed) {
-          markStopping();
+          markStopping({ byUser: true });
         }
       } finally {
         checking = false;
@@ -148,8 +160,19 @@ export const createChatStopController = async (params: WorkflowStatusParams) => 
 
   return {
     checkIsStopping: () => stopping,
+    /** 是否因用户主动点击 Stop（Redis/本地停止信号）中止，严格区分于进程级 `shutdownSignal`。 */
+    isStoppedByUser: () => stoppedByUser,
+    /** 停机交接前复核一次 Redis 停止信号，防止在 shutdown 收尾空窗内用户触发 `/stop` 后被误交接续跑。 */
+    checkStoppedByUser: async (): Promise<boolean> => {
+      if (stoppedByUser) return true;
+      if (await shouldWorkflowStop(params)) {
+        stoppedByUser = true;
+        return true;
+      }
+      return false;
+    },
     stopSignal: abortController.signal,
-    /** 仅停止当前监听器，不清理 Redis 停止标记，供准备阶段向执行阶段交接停止意图。 */
+    /** 仅停止当前监听器，不清理 Redis 停止标记，供准备阶段向执行阶段或跨代次交接停止意图。 */
     dispose,
     cleanup: () => {
       dispose();

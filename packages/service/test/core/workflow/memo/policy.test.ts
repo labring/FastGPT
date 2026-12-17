@@ -6,6 +6,7 @@ import { workflowSseEvent } from '@fastgpt/global/core/workflow/runtime/sse';
 import {
   buildDeterministicNodeResponseId,
   buildDeterministicSubagentSessionId,
+  buildRunNodeResponseIdPrefix,
   buildStepMemoKey,
   canRecomputeOnInputDigestDrift,
   computeNodeInputDigest,
@@ -63,6 +64,22 @@ describe('workflow step memo policy & canonical inputDigest', () => {
     expect(canRecomputeOnInputDigestDrift(FlowNodeTypeEnum.httpRequest468)).toBe(false);
     expect(canRecomputeOnInputDigestDrift(FlowNodeTypeEnum.tool)).toBe(false);
     expect(canRecomputeOnInputDigestDrift(FlowNodeTypeEnum.agent)).toBe(false);
+
+    // <=4.10 存量 systemTool-* 型 pluginModule 直调 dispatchRunTool，按 B2_external_write 纳入双闸门与备忘
+    const legacySystemToolNode = {
+      flowNodeType: FlowNodeTypeEnum.pluginModule,
+      pluginId: 'systemTool-dalle3'
+    };
+    expect(shouldMemoizeNode(legacySystemToolNode)).toBe(true);
+    expect(shouldTrackInFlightNonIdempotentWrite(legacySystemToolNode)).toBe(true);
+    expect(canRecomputeOnInputDigestDrift(legacySystemToolNode)).toBe(false);
+    // 正常商业/个人工作流插件仍按 S 类编排容器处理
+    expect(
+      shouldMemoizeNode({
+        flowNodeType: FlowNodeTypeEnum.pluginModule,
+        pluginId: 'commercial-workflow-1'
+      })
+    ).toBe(false);
   });
 
   it('computes canonical SHA-256 inputDigest invariant to key order and rotated signed S3 URLs', () => {
@@ -110,6 +127,25 @@ describe('workflow step memo policy & canonical inputDigest', () => {
     expect(digestA).toHaveLength(64);
     expect(digestA).toBe(digestB);
     expect(digestDrifted).not.toBe(digestA);
+
+    // 裸预签名文件 URL 字符串（如 workflowStart userFiles / fileUrlList）经 normalizeString 还原稳定身份后跨代摘要一致
+    const urlMap = new Map<string, string>([
+      ['https://s3.example/doc.pdf?X-Amz-Signature=sig-epoch-1', 'chat:chat/app1/u1/doc.pdf'],
+      ['https://s3.example/doc.pdf?X-Amz-Signature=sig-epoch-2', 'chat:chat/app1/u1/doc.pdf']
+    ]);
+    const rawUrlDigest1 = computeNodeInputDigest({
+      flowNodeType: FlowNodeTypeEnum.readFiles,
+      nodeId: 'node-read',
+      params: { fileUrlList: ['https://s3.example/doc.pdf?X-Amz-Signature=sig-epoch-1'] },
+      normalizeString: (raw) => urlMap.get(raw) ?? raw
+    });
+    const rawUrlDigest2 = computeNodeInputDigest({
+      flowNodeType: FlowNodeTypeEnum.readFiles,
+      nodeId: 'node-read',
+      params: { fileUrlList: ['https://s3.example/doc.pdf?X-Amz-Signature=sig-epoch-2'] },
+      normalizeString: (raw) => urlMap.get(raw) ?? raw
+    });
+    expect(rawUrlDigest1).toBe(rawUrlDigest2);
   });
 
   it('builds deterministic memo keys, nodeResponseIds, and valid 24-hex subagent session IDs', () => {
@@ -124,7 +160,9 @@ describe('workflow step memo policy & canonical inputDigest', () => {
     const nr2 = buildDeterministicNodeResponseId({ runId: 'run-1', memoKey });
     const nrOther = buildDeterministicNodeResponseId({ runId: 'run-2', memoKey });
     expect(nr1).toBe(nr2);
-    expect(nr1).toMatch(/^nr_[0-9a-f]{24}$/);
+    expect(nr1).toMatch(/^nr_[0-9a-f]{8}_[0-9a-f]{16}$/);
+    expect(nr1.startsWith(buildRunNodeResponseIdPrefix('run-1'))).toBe(true);
+    expect(nrOther.startsWith(buildRunNodeResponseIdPrefix('run-1'))).toBe(false);
     expect(nrOther).not.toBe(nr1);
 
     const subId1 = buildDeterministicSubagentSessionId({

@@ -3,6 +3,7 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { ChatItemResponseRepoToken } from '@fastgpt/dal/db/repos/chatItemResponse/repo';
 import { ChatStepMemoRepoToken } from '@fastgpt/dal/db/repos/chatStepMemo/repo';
 import { ChatSubagentItemRepoToken } from '@fastgpt/dal/db/repos/chatSubagentItem/repo';
+import { UsageItemRepoToken } from '@fastgpt/dal/db/repos/usageItem/repo';
 import { workflowRunGateStore } from '@fastgpt/dal/redis/workflow/runGate';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
@@ -18,6 +19,7 @@ import {
 } from '@fastgpt/global/core/workflow/node/constant';
 import { DispatchNodeResponseKeyEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import type { RuntimeNodeItemType } from '@fastgpt/global/core/workflow/runtime/type';
+import type { WorkflowDispatchProps } from '@fastgpt/service/core/workflow/types/runtime';
 import { runWorkflow as runWorkflowWithoutContext } from '@fastgpt/service/core/workflow/dispatch';
 import { callbackMap } from '@fastgpt/service/core/workflow/dispatch/constants';
 import { createWorkflowEntryNodeResponseSink } from '@fastgpt/service/core/workflow/dispatch/context/nodeResponse';
@@ -29,10 +31,28 @@ import {
 } from '@fastgpt/service/core/workflow/memo/policy';
 import { resolveSubAgentSessionForRun } from '@fastgpt/service/core/workflow/dispatch/ai/agent/sub/app/session';
 import * as teamLimit from '@fastgpt/service/support/permission/teamLimit';
-import { createTestWorkflowDispatch } from '@fastgpt/service/test/core/workflow/dispatch/context/fixtures';
+import {
+  createTestVariableContext,
+  createTestWorkflowDispatch
+} from '@fastgpt/service/test/core/workflow/dispatch/context/fixtures';
 import { createEdge, createNode } from '../utils';
 
 const runWorkflow = createTestWorkflowDispatch(runWorkflowWithoutContext, { newWorkflow: true });
+
+const makeRunningUserInfo = ({
+  tmbId,
+  teamId
+}: {
+  tmbId: string;
+  teamId: string;
+}): WorkflowDispatchProps['runningUserInfo'] => ({
+  tmbId,
+  teamId,
+  teamName: 'Memo Team',
+  username: 'memo-tester',
+  memberName: 'Memo Tester',
+  contact: ''
+});
 
 const makeTextNode = (nodeId: string, text: string): RuntimeNodeItemType => ({
   ...createNode(nodeId, FlowNodeTypeEnum.textEditor),
@@ -200,7 +220,7 @@ describe('WorkflowQueue Phase 2 step memo replay, drift safety, and deterministi
         teamId,
         tmbId
       },
-      runningUserInfo: { tmbId, teamId } as any
+      runningUserInfo: makeRunningUserInfo({ tmbId, teamId })
     };
 
     // ==================== Epoch 1：正常跑完并写备忘 ====================
@@ -273,8 +293,25 @@ describe('WorkflowQueue Phase 2 step memo replay, drift safety, and deterministi
     expect(rowsAfterEpoch1.map((r) => r.data?.id)).toContain(expectedHttpRespId);
     const countAfterEpoch1 = rowsAfterEpoch1.length;
 
-    // ==================== Epoch 2：备忘预加载短路，0 次上游重调、0 重复 SSE、0 重扣费、0 重复详情行 ====================
-    await workflowRunGateStore.claimTakeoverEpoch({ runId, targetEpoch: 2 });
+    // ==================== Epoch 2：备忘预加载短路，0 次上游重调、0 重复 SSE、0 重复落账、0 重复详情行 ====================
+    const usageId = createEntityId();
+    const usageItemRepo = injectRepo(UsageItemRepoToken);
+    const epoch1Inserted = await usageItemRepo.createMany({
+      items: res1.flowUsages.map((u) => ({
+        teamId,
+        usageId,
+        name: u.moduleName,
+        amount: u.totalPoints ?? 0,
+        dedupeKey: u.dedupeKey
+      }))
+    });
+    expect(epoch1Inserted).toHaveLength(2);
+
+    await workflowRunGateStore.claimTakeoverEpoch({
+      runId,
+      expectedFromEpoch: 1,
+      targetEpoch: 2
+    });
     const epoch2MemoCtx = new WorkflowStepMemoContext({
       runId,
       epoch: 2,
@@ -313,8 +350,22 @@ describe('WorkflowQueue Phase 2 step memo replay, drift safety, and deterministi
     // 上游 B1 与 HTTP POST 均 0 次重复调用
     expect(classifyCalls).toBe(1);
     expect(httpCalls).toBe(1);
-    // 备忘命中不产生新计费明细
-    expect(res2.flowUsages).toHaveLength(0);
+    // 备忘命中回放原始 epoch=1 确定性 dedupeKey 计费明细（供容器子队列补漏与外链额度归集），经 usage_items 唯一索引保 0 重复扣费
+    expect(res2.flowUsages).toHaveLength(2);
+    expect(res2.flowUsages.map((u) => u.dedupeKey)).toEqual([
+      `${runId}:1:root:n-classify:0:0`,
+      `${runId}:1:root:n-http:0:0`
+    ]);
+    const epoch2Inserted = await usageItemRepo.createMany({
+      items: res2.flowUsages.map((u) => ({
+        teamId,
+        usageId,
+        name: u.moduleName,
+        amount: u.totalPoints ?? 0,
+        dedupeKey: u.dedupeKey
+      }))
+    });
+    expect(epoch2Inserted).toHaveLength(0);
     // 输出结果完全恢复到节点 outputs
     expect(graph2.runtimeNodes[1]?.outputs[0]?.value).toBe('classified:buy-item');
     expect(graph2.runtimeNodes[2]?.outputs[0]?.value).toBe('posted:order-payload');
@@ -366,7 +417,7 @@ describe('WorkflowQueue Phase 2 step memo replay, drift safety, and deterministi
         teamId,
         tmbId
       },
-      runningUserInfo: { tmbId, teamId } as any
+      runningUserInfo: makeRunningUserInfo({ tmbId, teamId })
     };
 
     await workflowRunGateStore.initGate({ runId, epoch: 1 });
@@ -423,7 +474,11 @@ describe('WorkflowQueue Phase 2 step memo replay, drift safety, and deterministi
     // Epoch 2：两者入参均发生漂移
     // - classifyQuestion（B1）自动失效重算（classifyCalls -> 2）
     // - httpRequest468（B2_external_write）fail-closed 拦截（httpCalls 保持 1，绝不盲目重放）
-    await workflowRunGateStore.claimTakeoverEpoch({ runId, targetEpoch: 2 });
+    await workflowRunGateStore.claimTakeoverEpoch({
+      runId,
+      expectedFromEpoch: 1,
+      targetEpoch: 2
+    });
     const ctx2 = new WorkflowStepMemoContext({
       runId,
       epoch: 2,
@@ -545,5 +600,160 @@ describe('WorkflowQueue Phase 2 step memo replay, drift safety, and deterministi
       subSessionId: deterministicId1
     });
     expect(persisted).toHaveLength(1);
+  });
+
+  it('detects httpRequest468 template variable drift in system_httpJsonBody and fails closed when enterNonIdempotentWrite Redis gate errors', async () => {
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    const sourceId = createEntityId();
+    const chatId = `chat-http-tpl-${createEntityId()}`;
+    const responseChatItemId = `resp-${createEntityId()}`;
+    const runId = `run-http-tpl-${createEntityId()}`;
+    runIdsToClean.push(runId);
+
+    const makeHttpTemplateNode = (): RuntimeNodeItemType => ({
+      ...createNode('n-http-tpl', FlowNodeTypeEnum.httpRequest468),
+      isEntry: true,
+      inputs: [
+        {
+          key: NodeInputKeyEnum.httpMethod,
+          label: 'Method',
+          renderTypeList: [FlowNodeInputTypeEnum.input],
+          valueType: WorkflowIOValueTypeEnum.string,
+          value: 'POST'
+        },
+        {
+          key: NodeInputKeyEnum.httpReqUrl,
+          label: 'URL',
+          renderTypeList: [FlowNodeInputTypeEnum.input],
+          valueType: WorkflowIOValueTypeEnum.string,
+          value: 'https://api.example.com/orders'
+        },
+        {
+          key: NodeInputKeyEnum.httpJsonBody,
+          label: 'Body',
+          renderTypeList: [FlowNodeInputTypeEnum.textarea],
+          valueType: WorkflowIOValueTypeEnum.string,
+          value: '{"orderId":"{{orderId}}"}'
+        }
+      ],
+      outputs: [
+        {
+          id: 'out-text',
+          key: NodeOutputKeyEnum.text,
+          label: 'Out',
+          type: FlowNodeOutputTypeEnum.static,
+          valueType: WorkflowIOValueTypeEnum.string
+        }
+      ]
+    });
+
+    const baseProps = {
+      chatId,
+      responseChatItemId,
+      uid: tmbId,
+      timezone: 'Asia/Shanghai',
+      externalProvider: { openaiAccount: undefined, externalWorkflowVariables: {} },
+      histories: [],
+      query: [],
+      stream: false,
+      runningAppInfo: {
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId,
+        name: 'HTTP Template Drift App',
+        teamId,
+        tmbId
+      },
+      runningUserInfo: makeRunningUserInfo({ tmbId, teamId })
+    };
+
+    let httpCalls = 0;
+    mockCallback(FlowNodeTypeEnum.httpRequest468, async () => {
+      httpCalls += 1;
+      return {
+        data: { [NodeOutputKeyEnum.text]: `posted-${httpCalls}` },
+        [DispatchNodeResponseKeyEnum.nodeResponse]: { httpRawResponse: 'ok' }
+      };
+    });
+
+    await workflowRunGateStore.initGate({ runId, epoch: 1 });
+    const ctx1 = new WorkflowStepMemoContext({
+      runId,
+      epoch: 1,
+      teamId,
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId,
+      chatId,
+      responseChatItemId,
+      canPersistMemos: true,
+      trackRedisGate: true
+    });
+    await runWorkflow({
+      ...baseProps,
+      variableContext: createTestVariableContext({ orderId: 'ORD-100' }),
+      runtimeNodes: [makeHttpTemplateNode()],
+      runtimeEdges: [],
+      stepMemoContext: ctx1
+    });
+    expect(httpCalls).toBe(1);
+
+    // Epoch 2: 节点静态字段完全相同，但模板引用的全局变量 orderId 漂移 → 必须触发 drift_abort 且不重放外部请求
+    await workflowRunGateStore.claimTakeoverEpoch({
+      runId,
+      expectedFromEpoch: 1,
+      targetEpoch: 2
+    });
+    const ctx2 = new WorkflowStepMemoContext({
+      runId,
+      epoch: 2,
+      teamId,
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId,
+      chatId,
+      responseChatItemId,
+      canPersistMemos: true,
+      trackRedisGate: true
+    });
+    await ctx2.preload();
+    const driftRes = await runWorkflow({
+      ...baseProps,
+      variableContext: createTestVariableContext({ orderId: 'ORD-200' }),
+      runtimeNodes: [makeHttpTemplateNode()],
+      runtimeEdges: [],
+      stepMemoContext: ctx2
+    });
+    expect(httpCalls).toBe(1);
+    expect(driftRes.workflowRuntimeSummary.errorText).toContain('input digest drifted');
+
+    // 主 Redis 在 enterNonIdempotentWrite 时失败 → 必须 fail-closed 中止，绝不调用 httpRequest468 回调
+    const gateFailRunId = `run-http-gate-fail-${createEntityId()}`;
+    runIdsToClean.push(gateFailRunId);
+    const enterSpy = vi
+      .spyOn(workflowRunGateStore, 'enterNonIdempotentWrite')
+      .mockRejectedValueOnce(new Error('redis down'));
+    try {
+      const ctxFail = new WorkflowStepMemoContext({
+        runId: gateFailRunId,
+        epoch: 1,
+        teamId,
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId,
+        chatId,
+        responseChatItemId,
+        canPersistMemos: true,
+        trackRedisGate: true
+      });
+      const failRes = await runWorkflow({
+        ...baseProps,
+        variableContext: createTestVariableContext({ orderId: 'ORD-300' }),
+        runtimeNodes: [makeHttpTemplateNode()],
+        runtimeEdges: [],
+        stepMemoContext: ctxFail
+      });
+      expect(httpCalls).toBe(1);
+      expect(failRes.workflowRuntimeSummary.errorCount).toBeGreaterThanOrEqual(1);
+    } finally {
+      enterSpy.mockRestore();
+    }
   });
 });

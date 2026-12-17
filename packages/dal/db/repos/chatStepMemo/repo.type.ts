@@ -98,9 +98,6 @@ export type ChatStepMemoRepository = {
     } & DbWriteOptions
   ) => Promise<ChatStepMemoDomainDTO>;
 
-  /** 按 runId 清理整轮备忘（可选提前回收）。 */
-  deleteByRunId: (params: { runId: string } & DbWriteOptions) => Promise<number>;
-
   /** 按单会话清理全部备忘。 */
   deleteByChat: (params: ChatStepMemoScope & DbWriteOptions) => Promise<number>;
 

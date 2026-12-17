@@ -208,10 +208,6 @@ export class ChatStepMemoService {
     return this.getRepo().findByRunId({ runId, tx });
   }
 
-  deleteByRunId({ runId, tx }: { runId: string; tx?: DbSession }): Promise<number> {
-    return this.getRepo().deleteByRunId({ runId, tx });
-  }
-
   deleteByChat({
     sourceType,
     sourceId,

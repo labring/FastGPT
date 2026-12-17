@@ -155,14 +155,39 @@ describe('WorkflowStreamWriter visible-stream gate ordering & WorkflowStreamMux 
     expect(writer2.hasEmittedVisibleStream()).toBe(true);
     expect(order[0]).toBe('markVisibleGate');
     expect(order[1]).toBe('appendFrameAndNotify');
+
+    // 主 Redis 置位失败必须严格 fail-closed：阻断当前与后续所有可见流帧下发，绝不放行未置位流
+    const failStore = {
+      appendFrameAndNotify: vi.fn(async () => '1-0'),
+      expireStream: vi.fn(async () => undefined)
+    };
+    const failWriter = new WorkflowStreamWriter({
+      runId: 'run-vis-fail',
+      epoch: 1,
+      store: failStore,
+      batchIntervalMs: 0,
+      onBeforeFirstVisibleStreamWrite: vi.fn(async () => {
+        throw new Error('primary redis timeout');
+      })
+    });
+    failWriter.writeSse({
+      event: SseResponseEventEnum.answer,
+      data: JSON.stringify({ choices: [{ delta: { content: 'first' }, finish_reason: null }] })
+    });
+    failWriter.writeSse({
+      event: SseResponseEventEnum.answer,
+      data: JSON.stringify({ choices: [{ delta: { content: 'second' }, finish_reason: null }] })
+    });
+    await failWriter.fence();
+    expect(failStore.appendFrameAndNotify).not.toHaveBeenCalled();
   });
 
-  it('promotes active WorkflowStreamMux subscriber seamlessly from epoch 1 to epoch 2 without duplicate catchupComplete', async () => {
+  it('promotes active WorkflowStreamMux subscriber seamlessly from epoch 1 to epoch 2 (with lossless drain and doorbell-less fallback)', async () => {
     const store = createInMemoryStore();
     const mux = new WorkflowStreamMux({
       store,
       coalesceReadMs: 1,
-      fallbackPollIntervalMs: 60_000
+      fallbackPollIntervalMs: 20
     });
 
     const frames: ParsedWorkflowStreamEntry[] = [];
@@ -179,10 +204,20 @@ describe('WorkflowStreamWriter visible-stream gate ordering & WorkflowStreamMux 
       batchIntervalMs: 0
     });
     await writerEpoch1.emitStarted();
+    writerEpoch1.writeSse({
+      event: SseResponseEventEnum.chatTitle,
+      data: JSON.stringify({ title: 'Epoch 1 Title' })
+    });
+    await writerEpoch1.fence();
 
+    let subHandle: Awaited<ReturnType<WorkflowStreamMux['subscribe']>> | undefined;
+    let pausedOnce = false;
     const sub = await mux.subscribe({
       runId: 'run-promote-1',
       epoch: 1,
+      onSubscription: (h) => {
+        subHandle = h;
+      },
       onCatchupComplete: () => {
         catchupCompleteCount += 1;
       },
@@ -191,13 +226,15 @@ describe('WorkflowStreamWriter visible-stream gate ordering & WorkflowStreamMux 
         if (frame.kind === 'terminal') {
           resolveTerminal();
         }
+        // 模拟 httpRunner 异步背压暂停：确认升代前绝不清空 epoch=1 未排空的 chatTitle 帧
+        if (frame.kind === 'started' && !pausedOnce) {
+          pausedOnce = true;
+          return false;
+        }
       }
     });
 
-    expect(catchupCompleteCount).toBe(1);
-    expect(frames.map((f) => f.kind)).toEqual(['started']);
-
-    // epoch 1 交接后不再写终止帧，epoch 2 接力写出 started + answer + terminal
+    // epoch 1 交接后不再写终止帧，epoch 2 接力写出 started + answer + terminal（此时订阅者正处于背压暂停态）
     const writerEpoch2 = new WorkflowStreamWriter({
       runId: 'run-promote-1',
       epoch: 2,
@@ -212,17 +249,42 @@ describe('WorkflowStreamWriter visible-stream gate ordering & WorkflowStreamMux 
       })
     });
     await writerEpoch2.finish({ status: 'completed' });
+
+    // 恢复消费：必须先完整交付 epoch 1 的 chatTitle，再无丢帧切换至 epoch 2 交付回答与终止帧
+    subHandle?.resume();
     await terminalPromise;
+    // terminalPromise 在 onFrame 内同步 resolve，等待当前追平微任务收尾触发 onCatchupComplete
+    await Promise.resolve();
+    await Promise.resolve();
 
     expect(catchupCompleteCount).toBe(1);
-    expect(frames.map((f) => f.kind)).toEqual(['started', 'started', 'sse', 'terminal']);
-    const sseFrame = frames[2];
-    expect(sseFrame.kind).toBe('sse');
-    if (sseFrame.kind === 'sse') {
-      expect(sseFrame.payload.items[0]?.data).toContain('来自 epoch 2 的完整回答');
-    }
+    const ssePayloads = frames
+      .filter((f): f is Extract<ParsedWorkflowStreamEntry, { kind: 'sse' }> => f.kind === 'sse')
+      .flatMap((f) => f.payload.items.map((i) => i.data));
+    expect(ssePayloads).toContain(JSON.stringify({ title: 'Epoch 1 Title' }));
+    expect(ssePayloads.some((d) => d.includes('来自 epoch 2 的完整回答'))).toBe(true);
+    expect(frames.at(-1)?.kind).toBe('terminal');
 
     await sub.unsubscribe();
+
+    // 验证无门铃（/resume 竞态）场景：订阅者进入 epoch=1 时 epoch=2 已写完单条终止帧，初始追平直接探测升代
+    const writerSilentE2 = new WorkflowStreamWriter({
+      runId: 'run-silent-promote',
+      epoch: 2,
+      store,
+      batchIntervalMs: 0
+    });
+    await writerSilentE2.finish({ status: 'error', error: { message: 'interrupted' } });
+    const silentFrames: ParsedWorkflowStreamEntry[] = [];
+    const subSilent = await mux.subscribe({
+      runId: 'run-silent-promote',
+      epoch: 1,
+      onFrame: (f) => {
+        silentFrames.push(f);
+      }
+    });
+    expect(silentFrames.map((f) => f.kind)).toEqual(['terminal']);
+    await subSilent.unsubscribe();
     await mux.close();
   });
 

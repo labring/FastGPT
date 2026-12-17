@@ -151,6 +151,7 @@ export class WorkflowStreamWriter {
   private truncated = false;
   private visibleStreamEmitted = false;
   private visibleStreamHookMarked = false;
+  private visibleStreamGateFailed = false;
   private lastTtlTouchAt = 0;
   private flushTimer: ReturnType<typeof setTimeout> | undefined;
   private keepAliveTimer: ReturnType<typeof setInterval> | undefined;
@@ -262,6 +263,22 @@ export class WorkflowStreamWriter {
     return 0;
   }
 
+  private async ensureVisibleStreamGateArmed(): Promise<void> {
+    if (this.visibleStreamHookMarked) return;
+    if (this.visibleStreamGateFailed) {
+      throw new Error(
+        `Visible stream gate previously failed (runId=${this.runId}, epoch=${this.epoch}); blocking visible output`
+      );
+    }
+    try {
+      await this.onBeforeFirstVisibleStreamWrite?.();
+      this.visibleStreamHookMarked = true;
+    } catch (error) {
+      this.visibleStreamGateFailed = true;
+      throw error;
+    }
+  }
+
   private dispatchFrame(
     kind: 'started' | 'sse' | 'terminal',
     payload: unknown,
@@ -274,18 +291,17 @@ export class WorkflowStreamWriter {
     }
     if (this.onLocalFrame) {
       return this.enqueueWrite(async () => {
-        if (containsVisibleStream && !this.visibleStreamHookMarked) {
-          this.visibleStreamHookMarked = true;
-          await this.onBeforeFirstVisibleStreamWrite?.();
+        if (containsVisibleStream) {
+          await this.ensureVisibleStreamGateArmed();
         }
         this.onLocalFrame?.({ seq, kind, payload });
       });
     }
     return this.enqueueWrite(async () => {
-      // 严守 happens-before：在第一帧可见内容写入 Redis Stream 前先原子置位 `hasEmittedVisibleStream`。
-      if (containsVisibleStream && !this.visibleStreamHookMarked) {
-        this.visibleStreamHookMarked = true;
-        await this.onBeforeFirstVisibleStreamWrite?.();
+      // 严守 happens-before 与 fail-closed：仅在主 Redis 确认置位 `hasEmittedVisibleStream = 1` 后才下发可见流帧；
+      // 置位失败必须阻断当前与后续所有可见流帧下发，绝不放行未置位流导致硬崩重跑拼字。
+      if (containsVisibleStream) {
+        await this.ensureVisibleStreamGateArmed();
       }
       await this.store.appendFrameAndNotify({
         runId: this.runId,

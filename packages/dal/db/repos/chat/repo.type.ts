@@ -443,6 +443,8 @@ export const CreatePublishSourceChatWriteSchema = z.object({
   sourceName: z.string().optional(),
   outLinkUid: z.string().optional(),
   appSandboxEnabled: z.boolean().optional(),
+  /** 可选：preChatRound 持租预锚定本轮权威运行 ID（写入 `{ genRunId, genEpoch: 0, genFinalized: false }`）。 */
+  genRunId: z.string().min(1).optional(),
   now: PersistedDateSchema
 });
 export type CreatePublishSourceChatWriteInput = z.input<typeof CreatePublishSourceChatWriteSchema>;
@@ -469,6 +471,8 @@ export const CompareAndSetPublishSourceWriteSchema = z.object({
   sourceName: z.string().optional(),
   outLinkUid: z.string().optional(),
   appSandboxEnabled: z.boolean().optional(),
+  /** 可选：preChatRound 持租预锚定本轮权威运行 ID（覆盖上一轮水位并重置 `{ genEpoch: 0, genFinalized: false }`）。 */
+  genRunId: z.string().min(1).optional(),
   now: PersistedDateSchema
 });
 export type CompareAndSetPublishSourceWriteInput = z.input<
@@ -488,10 +492,11 @@ export const ClaimChatGenerationEpochWriteSchema = z.object({
   genRunId: z.string().min(1),
   genEpoch: z.number().int().positive(),
   /**
-   * 仅限新轮次 `epoch = 1` 在持锁后调用，用于取代上一轮硬崩未收口遗留的不同 `genRunId`；
-   * 续跑代次（`epoch > 1`）绝不可开启，避免旧轮代次篡夺新轮所有权。
+   * 仅限滚动升级兼容旧版 API Pod（未在 preChatRound 预写 `genRunId`）：
+   * 允许 `genEpoch === 1` 在 `genRunId` 缺失或上一不同 runId 已终态收口时首次认领；
+   * 正常阶段二路径必须由 preChatRound 预锚定本轮 `genRunId`，严禁按无序 `$ne` 覆写运行中的其他轮次。
    */
-  replaceDifferentRun: z.boolean().optional()
+  allowUnarmedEpoch1: z.boolean().optional()
 });
 export type ClaimChatGenerationEpochWriteInput = z.input<
   typeof ClaimChatGenerationEpochWriteSchema
@@ -678,6 +683,8 @@ export type ChatRepository = {
     params: ChatRecordScope & {
       updateTime?: Date;
       generationGuard?: ChatGenerationEpochGuard;
+      /** 可选：观察者防假死超时封口指定 runId（不限代次，要求未终态收口并原子置 `genFinalized: true`）。 */
+      fenceRunId?: string;
       /** 可选：合并写入 `metadata.<key>`（如崩溃/停机红线落盘 `terminationStatus` / `terminationReason`）。 */
       metadataPatch?: Record<string, unknown>;
     } & DbWriteOptions

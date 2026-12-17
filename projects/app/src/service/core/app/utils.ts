@@ -22,7 +22,6 @@ import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants'
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
-import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
 import type { ChatGenerationEpochGuard } from '@fastgpt/dal/db/repos/chat/repo.type';
 import { workflowAsyncMQService } from '@fastgpt/dal/redis/bullmq/services/workflowAsync';
 import {
@@ -32,6 +31,7 @@ import {
 import { getAppLatestVersion } from '@fastgpt/service/core/app/version/controller';
 import { CHAT_GENERATION_LEASE_RENEW_INTERVAL_MS } from '@fastgpt/service/core/chat/generationLease';
 import {
+  claimChatGenerationEpoch,
   failChatRound,
   finalizeChatRound,
   type Props as SaveChatProps
@@ -235,25 +235,28 @@ export const runScheduledTriggerApp = async ({
   let handedOffToNextEpoch = false;
 
   if (enableRecovery) {
-    let existingGate = await workflowRunGateStore.getGate(runId).catch(() => undefined);
-    let isTakeover = epoch > 1 || existingGate !== undefined || attemptsStarted > 1;
+    const normalizedAttempts = Math.max(1, attemptsStarted);
+    const isTakeover = epoch > 1 || normalizedAttempts > 1;
 
     if (!isTakeover) {
-      const initialized = await workflowRunGateStore
-        .initGate({ runId, epoch: 1 })
-        .catch(() => true);
-      if (initialized) {
-        ownsRunGate = true;
-      } else {
-        existingGate = await workflowRunGateStore.getGate(runId).catch(() => undefined);
-        isTakeover = true;
+      // 严守 fail-closed：主 Redis 异常不静默放行；并发重复投递命中已初始化闸门直接按 stale_epoch 退出。
+      const initialized = await workflowRunGateStore.initGate({ runId, epoch: 1 });
+      if (!initialized) {
+        logger.info('Schedule trigger epoch=1 skipped due to duplicate concurrent delivery', {
+          appId: app._id,
+          slotTime,
+          runId
+        });
+        return;
       }
-    }
-
-    if (isTakeover) {
-      const targetEpoch = Math.max(epoch, existingGate ? existingGate.epoch + 1 : epoch + 1);
+      ownsRunGate = true;
+    } else {
+      const expectedFromEpoch =
+        normalizedAttempts > 1 ? epoch + (normalizedAttempts - 2) : epoch - 1;
+      const targetEpoch = expectedFromEpoch + 1;
       const claim = await workflowRunGateStore.claimTakeoverEpoch({
         runId,
+        expectedFromEpoch,
         targetEpoch,
         maxEpochs: MAX_WORKFLOW_RECOVERY_EPOCHS
       });
@@ -262,6 +265,8 @@ export const runScheduledTriggerApp = async ({
           appId: app._id,
           slotTime,
           runId,
+          expectedFromEpoch,
+          targetEpoch,
           activeEpoch: claim.epoch
         });
         return;
@@ -276,14 +281,11 @@ export const runScheduledTriggerApp = async ({
             : 'stall';
         if (targetChatId) {
           const guard: ChatGenerationEpochGuard = { genRunId: runId, genEpoch: claim.epoch };
-          const claimed = await injectRepo(ChatRepoToken).claimGenerationEpoch({
-            data: {
-              ...chatSource,
-              chatId: targetChatId,
-              genRunId: guard.genRunId,
-              genEpoch: guard.genEpoch,
-              replaceDifferentRun: false
-            }
+          const claimed = await claimChatGenerationEpoch({
+            ...chatSource,
+            chatId: targetChatId,
+            genRunId: guard.genRunId,
+            genEpoch: guard.genEpoch
           });
           if (claimed) {
             await failChatRound({
@@ -398,7 +400,8 @@ export const runScheduledTriggerApp = async ({
         source: ChatSourceEnum.cronJob,
         userContent,
         responseChatItemId,
-        resolveInteractiveCheckpoint: false
+        resolveInteractiveCheckpoint: false,
+        ...(ownsRunGate ? { runId } : {})
       });
     }
 
@@ -424,14 +427,12 @@ export const runScheduledTriggerApp = async ({
           }
         : undefined;
     if (generationGuard && !preparedRound.stopped) {
-      epochClaimed = await injectRepo(ChatRepoToken).claimGenerationEpoch({
-        data: {
-          ...chatSource,
-          chatId: preparedRound.chatId,
-          genRunId: generationGuard.genRunId,
-          genEpoch: generationGuard.genEpoch,
-          replaceDifferentRun: generationGuard.genEpoch === 1
-        }
+      epochClaimed = await claimChatGenerationEpoch({
+        ...chatSource,
+        chatId: preparedRound.chatId,
+        genRunId: generationGuard.genRunId,
+        genEpoch: generationGuard.genEpoch,
+        allowUnarmedEpoch1: generationGuard.genEpoch === 1 && !preparedRound.chatEpochArmed
       });
       if (isRecovery && !epochClaimed) {
         logger.info('Schedule trigger recovery skipped due to generation epoch CAS conflict', {
@@ -523,7 +524,8 @@ export const runScheduledTriggerApp = async ({
       system_memories,
       customFeedbacks,
       workflowRuntimeSummary,
-      stopped
+      stopped,
+      stoppedByUser
     } = await dispatchWorkFlow({
       chatId: preparedRound.chatId,
       responseChatItemId: preparedRound.responseChatItemId,
@@ -556,11 +558,14 @@ export const runScheduledTriggerApp = async ({
         retainInMemory: false
       },
       ...(effectiveRunId ? { runId: effectiveRunId } : {}),
-      ...(stepMemoContext ? { stepMemoContext } : {})
+      ...(stepMemoContext ? { stepMemoContext } : {}),
+      runAnchorTime: slotTime
     });
 
-    // 服务端停机触发的中止：若启用阶段二恢复且无在途非幂等写且未达代次上限，优先交接给 epoch + 1 接力续跑。
-    const interruptedByShutdown = Boolean(stopped && getWorkflowShutdownSignal().aborted);
+    // 服务端停机触发的中止：若启用阶段二恢复且非用户主动停止、无在途非幂等写且未达代次上限，优先交接给 epoch + 1 接力续跑。
+    const interruptedByShutdown = Boolean(
+      stopped && !stoppedByUser && getWorkflowShutdownSignal().aborted
+    );
     if (interruptedByShutdown && ownsRunGate && effectiveEpoch < MAX_WORKFLOW_RECOVERY_EPOCHS) {
       const handoffDecision = await workflowRunGateStore
         .requestHandoffIfSafe({

@@ -71,6 +71,7 @@ import {
   shouldTrackInFlightNonIdempotentWrite,
   StepMemoInputDriftError
 } from '../memo/policy';
+import { resolveHttp468DigestParams } from './tools/http468';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { classifyEdgesByDFS, findSCCs, isNodeInCycle, getEdgeType } from '../utils/tarjan';
@@ -1060,17 +1061,34 @@ export class WorkflowQueue {
             runtimeNodesMap: this.runtimeNodesMap
           }))
       });
+      const memoPolicyTarget = {
+        flowNodeType: node.flowNodeType,
+        ...(node.pluginId ? { pluginId: node.pluginId } : {})
+      };
       const nodeMemoEligible = Boolean(
         stepMemoContext &&
         memoKey &&
         !options.allowResumeScope &&
-        shouldMemoizeNode(node.flowNodeType)
+        shouldMemoizeNode(memoPolicyTarget)
       );
+      const digestParams =
+        nodeMemoEligible && node.flowNodeType === FlowNodeTypeEnum.httpRequest468
+          ? resolveHttp468DigestParams({
+              runningAppInfo: this.data.runningAppInfo,
+              chatId: this.data.chatId,
+              responseChatItemId: this.data.responseChatItemId,
+              histories: this.data.histories,
+              runtimeNodesMap: this.runtimeNodesMap,
+              variableState: workflowContext.variableContext,
+              params
+            })
+          : params;
       const inputDigest = nodeMemoEligible
         ? computeNodeInputDigest({
             flowNodeType: node.flowNodeType,
             nodeId: node.nodeId,
-            params
+            params: digestParams,
+            normalizeString: (raw) => workflowContext.fileContext.getIdentity(raw) ?? raw
           })
         : undefined;
       const memoLookup =
@@ -1078,13 +1096,20 @@ export class WorkflowQueue {
           ? await stepMemoContext.lookupMemo({
               memoKey,
               inputDigest,
-              flowNodeType: node.flowNodeType
+              flowNodeType: node.flowNodeType,
+              ...(node.pluginId ? { pluginId: node.pluginId } : {})
             })
           : { status: 'miss' as const };
+      if (memoLookup.status === 'drift_recompute' && stepMemoContext) {
+        stepMemoContext.unmarkPersistedResponseId(nodeResponseId);
+      }
 
-      // 阶段二备忘命中短路：跳过上游调用、不发 SSE、不重扣费，复用原结果并按已落盘集合去重节点详情。
+      // 阶段二备忘命中短路：跳过上游调用、不发 SSE，复用原结果与原带确定性 dedupeKey 的计费明细（DB 唯一索引保零重扣并补齐容器子队列账单）。
       if (memoLookup.status === 'hit') {
         const restoredPayload = memoLookup.payload;
+        if (restoredPayload.usages && restoredPayload.usages.length > 0) {
+          this.usagePush(cloneDeep(restoredPayload.usages) as ChatNodeUsageType[]);
+        }
         const restoredNodeSummary = createNodeSummary();
         if (restoredPayload.nodeSummary) {
           restoredNodeSummary.mergeNodeSummary(restoredPayload.nodeSummary);
@@ -1226,7 +1251,11 @@ export class WorkflowQueue {
         ...(nodeStepMemoContext ? { stepMemoContext: nodeStepMemoContext } : {})
       });
       const nodeUsage = { inputTokens: 0, outputTokens: 0 };
+      const nodeCapturedUsages: ChatNodeUsageType[] = [];
       let usageItemIdx = 0;
+      // 编排容器（S 类，如商业 pluginModule/appModule/loopRun/parallelRun）的汇总/固定调用费绑定跨代次稳定键（epoch=0），
+      // 防止已完成容器在跨代续跑重进容器时以新 epoch 二次扣费；叶子节点仍保留真实执行代次供漂移重算区分。
+      const usageDedupeEpoch = nodeMemoEligible ? (stepMemoContext?.epoch ?? 1) : 0;
       // 正向选择节点业务输入，禁止入口配置、Queue 闭包和旧依赖随对象展开进入 callback。
       // 图引用仍遵循现有运行协议；Agent 准备动作是实际业务输入，必须显式保留。
       const dispatchData: ModuleDispatchProps<Record<string, any>> = {
@@ -1255,7 +1284,7 @@ export class WorkflowQueue {
                         ...item,
                         dedupeKey: buildUsageItemDedupeKey({
                           runId: stepMemoContext.runId,
-                          epoch: stepMemoContext.epoch,
+                          epoch: usageDedupeEpoch,
                           scopePath: stepMemoContext.scopePath,
                           nodeId: node.nodeId,
                           activationIdx,
@@ -1268,6 +1297,9 @@ export class WorkflowQueue {
             nodeUsage.inputTokens += item.inputTokens ?? 0;
             nodeUsage.outputTokens += item.outputTokens ?? 0;
           });
+          if (nodeMemoEligible) {
+            nodeCapturedUsages.push(...taggedUsages);
+          }
           this.usagePush(taggedUsages);
         },
         nodeSummary,
@@ -1288,7 +1320,7 @@ export class WorkflowQueue {
       const tracksNonIdempotentWrite = Boolean(
         stepMemoContext &&
         memoLookup.status !== 'drift_abort' &&
-        shouldTrackInFlightNonIdempotentWrite(node.flowNodeType)
+        shouldTrackInFlightNonIdempotentWrite(memoPolicyTarget)
       );
       const dispatchRes: NodeResponseType = await (async (): Promise<NodeResponseType> => {
         if (callbackMap[node.flowNodeType]) {
@@ -1321,11 +1353,10 @@ export class WorkflowQueue {
             };
           }
 
-          if (tracksNonIdempotentWrite) {
-            await stepMemoContext!.enterNonIdempotentWrite();
-          }
-
           try {
+            if (tracksNonIdempotentWrite) {
+              await stepMemoContext!.enterNonIdempotentWrite();
+            }
             const raceResult = await raceWithLeafStopGrace({
               task: async () => {
                 if (node.flowNodeType === FlowNodeTypeEnum.toolCall) {
@@ -1763,7 +1794,10 @@ export class WorkflowQueue {
                 : {}),
               ...(nodeSummary.hasModerationBlock ? { hasModerationBlock: true } : {}),
               ...(nodeSummary.hasToolResultModerated ? { hasToolResultModerated: true } : {})
-            }
+            },
+            ...(nodeCapturedUsages.length > 0
+              ? { usages: nodeCapturedUsages as Record<string, unknown>[] }
+              : {})
           }
         });
         if (tracksNonIdempotentWrite && memoSaved) {

@@ -96,39 +96,35 @@ type HttpResponse = DispatchNodeResultType<
 
 const UNDEFINED_SIGN = 'UNDEFINED_SIGN';
 
-/**
- * 执行用户配置的 HTTP 请求，配置校验和请求失败使用 UserConfigError 降低系统观测噪声。
- * 错误分支保留原有 HTTP 摘要和响应体；成功响应的内部处理异常仍按系统故障上报。
- */
-export const dispatchHttp468Request = async (props: HttpRequestProps): Promise<HttpResponse> => {
+const resolveHttp468Variables = ({
+  runningAppInfo,
+  chatId,
+  responseChatItemId,
+  histories,
+  runtimeNodesMap,
+  variableState,
+  params
+}: {
+  runningAppInfo: HttpRequestProps['runningAppInfo'];
+  chatId: string;
+  responseChatItemId?: string;
+  histories: HttpRequestProps['histories'];
+  runtimeNodesMap: Map<string, RuntimeNodeItemType>;
+  variableState: { toRuntimeRecord: () => Record<string, unknown> };
+  params: Record<string, any>;
+}) => {
   const {
-    runningAppInfo,
-    chatId,
-    responseChatItemId,
-    node,
-    runtimeNodesMap,
-    histories,
-    params: {
-      system_httpReqUrl: httpReqUrl,
-      system_httpHeader: httpHeader = [],
-      system_httpParams: httpParams = [],
-      system_httpJsonBody: httpJsonBody = '',
-      system_httpFormBody: httpFormBody = [],
-      ...body
-    }
-  } = props;
-  const workflowContext = getWorkflowContext();
-  const { variableContext: variableState } = workflowContext;
+    system_httpReqUrl: httpReqUrl = '',
+    system_httpHeader: httpHeader = [],
+    system_httpParams: httpParams = [],
+    system_httpJsonBody: httpJsonBody = '',
+    system_httpFormBody: httpFormBody = [],
+    ...body
+  } = params;
   const appId = getWorkflowAppId(runningAppInfo);
-  const httpMethod = props.params.system_httpMethod || 'POST';
-  const httpContentType = props.params.system_httpContentType || ContentTypes.json;
-  const httpTimeout = props.params.system_httpTimeout || 60;
-  const headerSecret = props.params.system_header_secret;
-  let requestUrl = httpReqUrl;
-
-  if (!requestUrl) {
-    return Promise.reject(new UserConfigError('Http url is empty'));
-  }
+  const httpMethod = params.system_httpMethod || 'POST';
+  const httpContentType = params.system_httpContentType || ContentTypes.json;
+  const headerSecret = params.system_header_secret;
 
   const systemVariables = {
     ...(appId ? { appId } : {}),
@@ -146,21 +142,17 @@ export const dispatchHttp468Request = async (props: HttpRequestProps): Promise<H
     [NodeInputKeyEnum.addInputParam]: concatVariables
   };
 
-  // General data for variable substitution（Exclude: json body)
-  const replaceStringVariables = (text: string) => {
-    return replaceEditorVariable({
+  const replaceStringVariables = (text: string) =>
+    replaceEditorVariable({
       text,
       nodesMap: runtimeNodesMap,
       variables: allVariables
     });
-  };
 
   const formatHttpProps = (items: PropsArrType[]) =>
     items.reduce<PropsArrType[]>((acc, item) => {
       const key = replaceStringVariables(item.key);
-      // only preserve valid key.
       if (!key) return acc;
-
       acc.push({
         key,
         type: item.type,
@@ -169,7 +161,144 @@ export const dispatchHttp468Request = async (props: HttpRequestProps): Promise<H
       return acc;
     }, []);
 
-  requestUrl = replaceStringVariables(requestUrl);
+  const resolvedUrl = typeof httpReqUrl === 'string' ? replaceStringVariables(httpReqUrl) : '';
+  const resolvedHeaders = Array.isArray(httpHeader) ? formatHttpProps(httpHeader) : [];
+  const resolvedParams = Array.isArray(httpParams) ? formatHttpProps(httpParams) : [];
+  const resolvedFormBody = Array.isArray(httpFormBody) ? formatHttpProps(httpFormBody) : [];
+  const resolvedSecretHeaders = getSecretValue({
+    storeSecret: headerSecret,
+    resolveReference: (value) =>
+      getReferenceVariableValue({
+        value,
+        nodesMap: runtimeNodesMap,
+        variables: allVariables,
+        isReferenceVal: true
+      })
+  });
+  const resolvedRawBody = (() => {
+    if (
+      httpContentType === ContentTypes.none ||
+      !httpJsonBody ||
+      typeof httpJsonBody !== 'string'
+    ) {
+      return '';
+    }
+    if (httpContentType === ContentTypes.json) {
+      return replaceJsonBodyString(
+        { text: httpJsonBody },
+        {
+          allVariables,
+          runtimeNodesMap
+        }
+      );
+    }
+    return replaceStringVariables(httpJsonBody).replaceAll(UNDEFINED_SIGN, 'null');
+  })();
+
+  return {
+    httpMethod,
+    httpContentType,
+    httpHeader,
+    httpParams,
+    httpJsonBody,
+    httpFormBody,
+    headerSecret,
+    allVariables,
+    replaceStringVariables,
+    formatHttpProps,
+    resolvedUrl,
+    resolvedHeaders,
+    resolvedParams,
+    resolvedFormBody,
+    resolvedSecretHeaders,
+    resolvedRawBody
+  };
+};
+
+/**
+ * 与 `dispatchHttp468Request` 100% 同源的变量引用展开：
+ * 供阶段二 `WorkflowQueue` 计算 `httpRequest468` 的 `inputDigest` 前展开模板变量
+ * （JSON Body / Params / Headers / Form / Secret 引用），确保上游输出漂移能被准确检出。
+ */
+export const resolveHttp468DigestParams = (input: {
+  runningAppInfo: HttpRequestProps['runningAppInfo'];
+  chatId: string;
+  responseChatItemId?: string;
+  histories: HttpRequestProps['histories'];
+  runtimeNodesMap: Map<string, RuntimeNodeItemType>;
+  variableState: { toRuntimeRecord: () => Record<string, unknown> };
+  params: Record<string, any>;
+}): Record<string, unknown> => {
+  const resolved = resolveHttp468Variables(input);
+  let parsedBody: unknown = resolved.resolvedRawBody;
+  if (resolved.httpContentType === ContentTypes.json && resolved.resolvedRawBody) {
+    try {
+      parsedBody = json5.parse(resolved.resolvedRawBody);
+    } catch {
+      parsedBody = resolved.resolvedRawBody;
+    }
+  }
+  return {
+    ...input.params,
+    [NodeInputKeyEnum.httpMethod]: resolved.httpMethod,
+    [NodeInputKeyEnum.httpContentType]: resolved.httpContentType,
+    [NodeInputKeyEnum.httpReqUrl]: resolved.resolvedUrl,
+    [NodeInputKeyEnum.httpHeaders]: resolved.resolvedHeaders,
+    [NodeInputKeyEnum.httpParams]: resolved.resolvedParams,
+    [NodeInputKeyEnum.httpFormBody]: resolved.resolvedFormBody,
+    [NodeInputKeyEnum.httpJsonBody]: parsedBody,
+    [NodeInputKeyEnum.headerSecret]: resolved.resolvedSecretHeaders
+  };
+};
+
+/**
+ * 执行用户配置的 HTTP 请求，配置校验和请求失败使用 UserConfigError 降低系统观测噪声。
+ * 错误分支保留原有 HTTP 摘要和响应体；成功响应的内部处理异常仍按系统故障上报。
+ */
+export const dispatchHttp468Request = async (props: HttpRequestProps): Promise<HttpResponse> => {
+  const {
+    runningAppInfo,
+    chatId,
+    responseChatItemId,
+    node,
+    runtimeNodesMap,
+    histories,
+    params: {
+      system_httpReqUrl: httpReqUrl,
+      system_httpHeader: httpHeader = [],
+      system_httpParams: httpParams = [],
+      system_httpJsonBody: httpJsonBody = '',
+      system_httpFormBody: httpFormBody = []
+    }
+  } = props;
+  const workflowContext = getWorkflowContext();
+  const { variableContext: variableState } = workflowContext;
+  const httpMethod = props.params.system_httpMethod || 'POST';
+  const httpContentType = props.params.system_httpContentType || ContentTypes.json;
+  const httpTimeout = props.params.system_httpTimeout || 60;
+  let requestUrl = httpReqUrl;
+
+  if (!requestUrl) {
+    return Promise.reject(new UserConfigError('Http url is empty'));
+  }
+
+  const {
+    allVariables,
+    replaceStringVariables,
+    formatHttpProps,
+    resolvedUrl,
+    resolvedSecretHeaders: sensitiveHeaders
+  } = resolveHttp468Variables({
+    runningAppInfo,
+    chatId,
+    responseChatItemId,
+    histories,
+    runtimeNodesMap,
+    variableState,
+    params: props.params
+  });
+
+  requestUrl = resolvedUrl;
 
   const publicHeaders = await (async () => {
     try {
@@ -189,16 +318,6 @@ export const dispatchHttp468Request = async (props: HttpRequestProps): Promise<H
       );
     }
   })();
-  const sensitiveHeaders = getSecretValue({
-    storeSecret: headerSecret,
-    resolveReference: (value) =>
-      getReferenceVariableValue({
-        value,
-        nodesMap: runtimeNodesMap,
-        variables: allVariables,
-        isReferenceVal: true
-      })
-  });
 
   const params = formatHttpProps(httpParams).reduce((acc: Record<string, string>, item) => {
     const { key, value } = item;

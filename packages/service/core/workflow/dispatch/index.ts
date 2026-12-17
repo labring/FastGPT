@@ -3,7 +3,11 @@ import type {
   WorkflowRunEntryModerationState
 } from '@fastgpt/dal/redis/workflow/runPayload';
 import { createChatStopController } from '../../chat/stop';
-import { createPollingAbortSignal, isStopRequested } from '../../../common/system/abort';
+import {
+  createPollingAbortSignal,
+  getWorkflowShutdownSignal,
+  isStopRequested
+} from '../../../common/system/abort';
 import { markProfileError, profileStage } from '../../../common/profiling';
 
 import { SpanStatusCode } from '@opentelemetry/api';
@@ -118,6 +122,8 @@ type Props = Pick<
   stepMemoContext?: WorkflowStepMemoContext;
   /** 可选：首次创建 `usageId` 后触发回调，供 Worker 将 `usageId` 记入 `wf:gate:{runId}` 供跨代复用。 */
   onUsageIdCreated?: (usageId: string) => Promise<void> | void;
+  /** 可选：本轮首代锚定时间戳（毫秒，如 enqueuedAt / slotTime），用于生成跨代稳定 `cTime`。 */
+  runAnchorTime?: number;
 };
 
 // Run workflow：支持传入 usageSource 配合可选复用 usageId（交互续跑场景），或单独传入 usageId / concatUsage。
@@ -171,6 +177,7 @@ export async function dispatchWorkFlow({
   externalStopSignal,
   stepMemoContext,
   onUsageIdCreated,
+  runAnchorTime,
   ...data
 }: Props & WorkflowUsageProps): Promise<DispatchFlowResponse> {
   const { stream, runningUserInfo, runningAppInfo, histories, query, chatId } = data;
@@ -199,6 +206,21 @@ export async function dispatchWorkFlow({
   const checkIsStopping = () =>
     Boolean(stopSignal?.aborted) ||
     (clientAbortTracker?.isClientAborted() ?? stopController?.checkIsStopping() ?? false);
+  const shutdownSignal = getWorkflowShutdownSignal();
+  let resolvedStoppedByUser = false;
+  const resolveStoppedByUser = async (): Promise<boolean> => {
+    if (resolvedStoppedByUser) return true;
+    if (!stopController) return false;
+    if (stopController.isStoppedByUser()) {
+      resolvedStoppedByUser = true;
+      return true;
+    }
+    if (shutdownSignal.aborted) {
+      resolvedStoppedByUser = await stopController.checkStoppedByUser();
+      return resolvedStoppedByUser;
+    }
+    return false;
+  };
 
   try {
     // 锚点 1：信息接入平台（Entry Guard）- 校验用户输入与全局变量/表单输入，违规直接阻断且不写入节点响应
@@ -230,6 +252,7 @@ export async function dispatchWorkFlow({
       });
     }
     if (checkIsStopping()) {
+      const stoppedByUser = await resolveStoppedByUser();
       return {
         flowUsages: [],
         debugResponse: {
@@ -249,7 +272,8 @@ export async function dispatchWorkFlow({
         }),
         workflowRuntimeSummary: createWorkflowRuntimeSummary(),
         durationSeconds: 0,
-        stopped: true
+        stopped: true,
+        ...(stoppedByUser ? { stoppedByUser: true } : {})
       };
     }
 
@@ -355,6 +379,7 @@ export async function dispatchWorkFlow({
           inputVariables: variables
         }),
         maxFileAmount: maxFileAmount,
+        ...(runAnchorTime !== undefined ? { runAnchorTime } : {}),
         resolveInputFile: async (file) => {
           const ref = await fileContext.register({
             file,
@@ -453,10 +478,13 @@ export async function dispatchWorkFlow({
           const { errorText, errorCount } = result.workflowRuntimeSummary;
           if (errorText || errorCount) markProfileError(errorText || 'Workflow run failed');
 
+          const stopped = checkIsStopping();
+          const stoppedByUser = stopped ? await resolveStoppedByUser() : false;
           return {
             ...result,
             ...(newUsageId ? { usageId: newUsageId } : {}),
-            ...(checkIsStopping() ? { stopped: true } : {}),
+            ...(stopped ? { stopped: true } : {}),
+            ...(stoppedByUser ? { stoppedByUser: true } : {}),
             // 子工作流只消费 summary；完整详情由共享 writer 持久化。
             ...(nodeResponseWriteConfig.retainInMemory
               ? { flatNodeResponses: nodeResponseSink.getFlatNodeResponses() }
@@ -473,9 +501,16 @@ export async function dispatchWorkFlow({
       }
     );
   } finally {
-    // 初始化失败同样停止监听；先完成清理再返回，避免下一轮启动后被旧执行清掉信号。
+    // 失租/代次冲突（externalStopSignal）或非用户停止触发的优雅停机交接窗口严禁删除 Redis 共享 runId 停止键，
+    // 仅停止本地监听；仅在确属终态收尾（正常结束、报错或用户主动 Stop）时才清理 Redis 停止键。
     clientAbortTracker?.cleanup();
-    await stopController?.cleanup();
+    const shouldPreserveSharedStopSignal =
+      Boolean(externalStopSignal?.aborted) || (shutdownSignal.aborted && !resolvedStoppedByUser);
+    if (shouldPreserveSharedStopSignal) {
+      stopController?.dispose();
+    } else {
+      await stopController?.cleanup();
+    }
   }
 }
 

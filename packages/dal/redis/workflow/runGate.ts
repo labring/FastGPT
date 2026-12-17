@@ -22,6 +22,7 @@ export type WorkflowRunGateState = {
   hasEmittedVisibleStream: boolean;
   inFlightWriteCount: number;
   handoffRequested: boolean;
+  terminalSealed?: boolean;
   handoffReason?: string;
   leaseExpectedValue?: string;
   usageId?: string;
@@ -74,6 +75,7 @@ redis.call(
   "hasEmittedVisibleStream", "0",
   "inFlightWriteCount", "0",
   "handoffRequested", "0",
+  "terminalSealed", "0",
   "handoffReason", "",
   "leaseExpectedValue", ARGV[3],
   "usageId", ARGV[4],
@@ -90,6 +92,9 @@ const MARK_VISIBLE_STREAM_EMITTED_SCRIPT = `
 if redis.call("EXISTS", KEYS[1]) == 0 then
   return 0
 end
+if redis.call("HGET", KEYS[1], "terminalSealed") == "1" then
+  return 0
+end
 local curEpoch = tonumber(redis.call("HGET", KEYS[1], "epoch") or "0")
 if curEpoch ~= tonumber(ARGV[1]) then
   return 0
@@ -104,6 +109,9 @@ const ENTER_NON_IDEMPOTENT_WRITE_SCRIPT = `
 if redis.call("EXISTS", KEYS[1]) == 0 then
   return -1
 end
+if redis.call("HGET", KEYS[1], "terminalSealed") == "1" then
+  return -1
+end
 local curEpoch = tonumber(redis.call("HGET", KEYS[1], "epoch") or "0")
 if curEpoch ~= tonumber(ARGV[1]) then
   return -1
@@ -116,6 +124,9 @@ return nextCount
 const LEAVE_NON_IDEMPOTENT_WRITE_SCRIPT = `
 -- wf:gate:leave_write
 if redis.call("EXISTS", KEYS[1]) == 0 then
+  return -1
+end
+if redis.call("HGET", KEYS[1], "terminalSealed") == "1" then
   return -1
 end
 local curEpoch = tonumber(redis.call("HGET", KEYS[1], "epoch") or "0")
@@ -137,6 +148,9 @@ const PATCH_WORKFLOW_RUN_GATE_SCRIPT = `
 if redis.call("EXISTS", KEYS[1]) == 0 then
   return 0
 end
+if redis.call("HGET", KEYS[1], "terminalSealed") == "1" then
+  return 0
+end
 local curEpoch = tonumber(redis.call("HGET", KEYS[1], "epoch") or "0")
 if curEpoch ~= tonumber(ARGV[1]) then
   return 0
@@ -152,6 +166,9 @@ const REQUEST_HANDOFF_IF_SAFE_SCRIPT = `
 -- wf:gate:handoff
 if redis.call("EXISTS", KEYS[1]) == 0 then
   return {"rejected", "missing"}
+end
+if redis.call("HGET", KEYS[1], "terminalSealed") == "1" then
+  return {"rejected", "stale_epoch"}
 end
 local curEpoch = tonumber(redis.call("HGET", KEYS[1], "epoch") or "0")
 if curEpoch ~= tonumber(ARGV[1]) then
@@ -177,9 +194,10 @@ return {"allowed", "ok"}
 const CLAIM_TAKEOVER_EPOCH_SCRIPT = `
 -- wf:gate:claim_takeover
 if redis.call("EXISTS", KEYS[1]) == 0 then
-  return {"missing", "missing", ARGV[1], "0", "0", "0", "", "", "", "", "", ""}
+  return {"missing", "missing", ARGV[2], "0", "0", "0", "", "", "", "", "", ""}
 end
 local curEpoch = tonumber(redis.call("HGET", KEYS[1], "epoch") or "0")
+local sealed = redis.call("HGET", KEYS[1], "terminalSealed") or "0"
 local visible = redis.call("HGET", KEYS[1], "hasEmittedVisibleStream") or "0"
 local inFlight = tonumber(redis.call("HGET", KEYS[1], "inFlightWriteCount") or "0")
 local handoffReq = redis.call("HGET", KEYS[1], "handoffRequested") or "0"
@@ -189,13 +207,12 @@ local usageId = redis.call("HGET", KEYS[1], "usageId") or ""
 local chatId = redis.call("HGET", KEYS[1], "chatId") or ""
 local responseChatItemId = redis.call("HGET", KEYS[1], "responseChatItemId") or ""
 local humanDataId = redis.call("HGET", KEYS[1], "humanDataId") or ""
-local targetEpoch = tonumber(ARGV[1])
-local maxEpochs = tonumber(ARGV[2])
-if targetEpoch <= curEpoch then
+local expectedFromEpoch = tonumber(ARGV[1])
+local targetEpoch = tonumber(ARGV[2])
+local maxEpochs = tonumber(ARGV[3])
+if sealed == "1" or curEpoch ~= expectedFromEpoch or targetEpoch <= curEpoch then
   return {"stale_epoch", "stale_epoch", tostring(curEpoch), visible, tostring(inFlight), handoffReq, handoffReason, leaseVal, usageId, chatId, responseChatItemId, humanDataId}
 end
-redis.call("HSET", KEYS[1], "epoch", tostring(targetEpoch), "handoffRequested", "0")
-redis.call("EXPIRE", KEYS[1], tonumber(ARGV[3]))
 local decision = "resume"
 local reason = "ok"
 if visible == "1" then
@@ -208,7 +225,36 @@ elseif targetEpoch > maxEpochs then
   decision = "redline_interrupted"
   reason = "max_epochs"
 end
+if decision == "redline_interrupted" then
+  redis.call("HSET", KEYS[1], "epoch", tostring(targetEpoch), "handoffRequested", "0", "terminalSealed", "1")
+else
+  redis.call("HSET", KEYS[1], "epoch", tostring(targetEpoch), "handoffRequested", "0")
+end
+redis.call("EXPIRE", KEYS[1], tonumber(ARGV[4]))
 return {decision, reason, tostring(targetEpoch), visible, tostring(inFlight), handoffReq, handoffReason, leaseVal, usageId, chatId, responseChatItemId, humanDataId}
+`;
+
+const SEAL_WORKFLOW_RUN_GATE_SCRIPT = `
+-- wf:gate:seal
+if redis.call("EXISTS", KEYS[1]) == 0 then
+  redis.call(
+    "HSET",
+    KEYS[1],
+    "epoch", "1",
+    "hasEmittedVisibleStream", "0",
+    "inFlightWriteCount", "0",
+    "handoffRequested", "0",
+    "terminalSealed", "1",
+    "handoffReason", ARGV[1]
+  )
+else
+  redis.call("HSET", KEYS[1], "terminalSealed", "1", "handoffRequested", "0")
+  if ARGV[1] ~= "" then
+    redis.call("HSET", KEYS[1], "handoffReason", ARGV[1])
+  end
+end
+redis.call("EXPIRE", KEYS[1], tonumber(ARGV[2]))
+return 1
 `;
 
 export type WorkflowRunGateRedisClient = Pick<
@@ -244,6 +290,7 @@ const parseHashToGateState = (fields: Record<string, string>): WorkflowRunGateSt
     hasEmittedVisibleStream: fields.hasEmittedVisibleStream === '1',
     inFlightWriteCount,
     handoffRequested: fields.handoffRequested === '1',
+    ...(fields.terminalSealed === '1' ? { terminalSealed: true } : {}),
     ...(parseOptionalNonEmpty(fields.handoffReason) ? { handoffReason: fields.handoffReason } : {}),
     ...(parseOptionalNonEmpty(fields.leaseExpectedValue)
       ? { leaseExpectedValue: fields.leaseExpectedValue }
@@ -446,22 +493,25 @@ export class WorkflowRunGateStore {
 
   /**
    * 停机交接与 Worker 硬崩 stall 共用的统一原子接管入口：
+   * 严格校验源代次 `curEpoch == expectedFromEpoch` 且未封口（`terminalSealed ~= 1`），
    * 原子推进 `epoch = targetEpoch` 并按双闸门裁决放行续跑（`resume`）或触发红线收敛（`redline_interrupted`）。
-   * 若并发已被更高/相同代次接管则返回 `stale_epoch`，若键缺失（如滚动窗口旧 Pod）返回 `missing`。
+   * 源代次不匹配或已封口一律返回 `stale_epoch` 且不改写 hash，防止迟到旧 job 误杀正在运行的健康续跑。
    */
   async claimTakeoverEpoch({
     runId,
+    expectedFromEpoch,
     targetEpoch,
     maxEpochs = MAX_WORKFLOW_RECOVERY_EPOCHS
   }: {
     runId: string;
+    expectedFromEpoch: number;
     targetEpoch: number;
     maxEpochs?: number;
   }): Promise<WorkflowRunTakeoverClaimResult> {
     const result = await this.redis.evalScript({
       script: CLAIM_TAKEOVER_EPOCH_SCRIPT,
       keys: [getWorkflowRunGateKey(runId)],
-      args: [targetEpoch, maxEpochs, this.ttlSeconds]
+      args: [expectedFromEpoch, targetEpoch, maxEpochs, this.ttlSeconds]
     });
     if (!Array.isArray(result) || result.length < 12) {
       throw new RedisInvalidResponseError({
@@ -511,6 +561,24 @@ export class WorkflowRunGateStore {
       key: getWorkflowRunGateKey(runId),
       ttlSeconds: this.ttlSeconds
     });
+  }
+
+  /** 原子封口运行闸门（供观察者防假死超时或终态收尾阻断迟到 Stall Worker 续跑）。 */
+  async sealTerminal({
+    runId,
+    reason = 'terminal',
+    ttlSeconds = 180
+  }: {
+    runId: string;
+    reason?: string;
+    ttlSeconds?: number;
+  }): Promise<boolean> {
+    const result = await this.redis.evalScript({
+      script: SEAL_WORKFLOW_RUN_GATE_SCRIPT,
+      keys: [getWorkflowRunGateKey(runId)],
+      args: [reason, ttlSeconds]
+    });
+    return result === 1;
   }
 
   /** 终态收敛后主动删除闸门键。 */

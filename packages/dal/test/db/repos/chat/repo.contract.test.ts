@@ -1276,6 +1276,7 @@ describe('ChatRepository live contract (Phase 1A MongoDB)', () => {
             tmbId,
             publishSource: { type: ChatSourceEnum.online },
             source: ChatSourceEnum.online,
+            genRunId: 'run-1',
             now
           }
         });
@@ -1284,7 +1285,7 @@ describe('ChatRepository live contract (Phase 1A MongoDB)', () => {
           chatMongoCollection
         );
 
-        // 1. 无活跃代次时原子认领 run-1 epoch 1；重复认领同一代次必须拒绝
+        // 1. preChatRound 预锚定 run-1（genEpoch=0, genFinalized=false）后原子认领 epoch 1；重复认领同代次必须拒绝
         await expect(
           repo.claimGenerationEpoch({
             data: {
@@ -1420,20 +1421,47 @@ describe('ChatRepository live contract (Phase 1A MongoDB)', () => {
         ).resolves.toBe(false);
 
         const afterCommit = await model.collection.findOne({ chatId });
-        expect(afterCommit?.genRunId).toBeUndefined();
-        expect(afterCommit?.genEpoch).toBeUndefined();
+        // 终态保留 { genRunId, genEpoch } 高水位并置 genFinalized=true，严禁 $unset 导致同轮僵尸 epoch 1 复活
+        expect(afterCommit?.genRunId).toBe('run-1');
+        expect(afterCommit?.genEpoch).toBe(2);
+        expect(afterCommit?.genFinalized).toBe(true);
         expect(afterCommit?.variables).toEqual({ winner: 'epoch-2' });
         expect(afterCommit?.summary).toEqual({ llmInputTokens: 20, llmOutputTokens: 30 });
 
-        // 4. 模拟上一轮硬崩未收口残留 run-crashed：未开 replaceDifferentRun 时跨轮不可抢占；新轮开 replaceDifferentRun 可自愈接管
         await expect(
           repo.claimGenerationEpoch({
             data: {
               sourceType: ChatSourceTypeEnum.app,
               sourceId,
               chatId,
-              genRunId: 'run-crashed',
+              genRunId: 'run-1',
               genEpoch: 1
+            }
+          })
+        ).resolves.toBe(false);
+
+        // 4. 跨轮隔离：仅由 preChatRound（compareAndSetPublishSource 写入新 genRunId）合法交接下一轮；
+        //    迟到的旧轮次无法通过无序 $ne 劫持正在运行的 run-next
+        const guardSnap = await repo.findPublishSourceGuardBySourceChatId({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId,
+          chatId
+        });
+        expect(guardSnap?._id).toBeTruthy();
+        await expect(
+          repo.compareAndSetPublishSource({
+            data: {
+              id: guardSnap!._id,
+              teamId,
+              guardMode: 'none',
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId,
+              chatId,
+              tmbId,
+              publishSource: { type: ChatSourceEnum.online },
+              source: ChatSourceEnum.online,
+              genRunId: 'run-next',
+              now
             }
           })
         ).resolves.toBe(true);
@@ -1443,8 +1471,8 @@ describe('ChatRepository live contract (Phase 1A MongoDB)', () => {
               sourceType: ChatSourceTypeEnum.app,
               sourceId,
               chatId,
-              genRunId: 'run-next',
-              genEpoch: 2
+              genRunId: 'run-stale-old',
+              genEpoch: 1
             }
           })
         ).resolves.toBe(false);
@@ -1455,13 +1483,12 @@ describe('ChatRepository live contract (Phase 1A MongoDB)', () => {
               sourceId,
               chatId,
               genRunId: 'run-next',
-              genEpoch: 1,
-              replaceDifferentRun: true
+              genEpoch: 1
             }
           })
         ).resolves.toBe(true);
 
-        // 5. markRoundFailed 支持 metadataPatch 并保留既有 metadata 字段
+        // 5. markRoundFailed 支持 metadataPatch 并保留高水位置 genFinalized=true；fenceRunId 可阻断后续复活
         await expect(
           repo.markRoundFailed({
             sourceType: ChatSourceTypeEnum.app,
@@ -1476,8 +1503,9 @@ describe('ChatRepository live contract (Phase 1A MongoDB)', () => {
           })
         ).resolves.toBe(true);
         const afterFail = await model.collection.findOne({ chatId });
-        expect(afterFail?.genRunId).toBeUndefined();
-        expect(afterFail?.genEpoch).toBeUndefined();
+        expect(afterFail?.genRunId).toBe('run-next');
+        expect(afterFail?.genEpoch).toBe(1);
+        expect(afterFail?.genFinalized).toBe(true);
         expect(afterFail?.metadata).toMatchObject({
           originIp: '2.2.2.2',
           terminationStatus: 'interrupted',

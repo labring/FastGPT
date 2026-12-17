@@ -1,5 +1,3 @@
-import { injectRepo } from '@fastgpt/dal/db/container';
-import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
 import type { ChatGenerationEpochGuard } from '@fastgpt/dal/db/repos/chat/repo.type';
 import {
   workflowRealtimeMQService,
@@ -51,14 +49,15 @@ import {
   type WorkerChatGenerationLeaseHandle
 } from '../../chat/generationLease';
 import {
+  claimChatGenerationEpoch,
   finalizeChatRound,
   failChatRound,
   updateInteractiveChat,
   type Props as SaveChatProps
 } from '../../chat/saveChat';
+import { shouldWorkflowStop, createChatStopController } from '../../chat/stop';
 import type { ChatCheckpointDomainDTO } from '@fastgpt/dal/db/repos/chatCheckpoint/repo.type';
 import type { PendingInterruptEntry } from '@fastgpt/global/core/workflow/checkpoint/type';
-import { createChatStopController } from '../../chat/stop';
 import type { WorkflowRuntimeSummaryType } from '../dispatch/type';
 import { createWorkflowRuntimeSummary } from '../dispatch/utils/summary';
 import { WorkflowStepMemoContext } from '../memo/context';
@@ -362,15 +361,12 @@ export const settleRedlineInterruptedRealtimeRun = async ({
         genRunId: input.runId,
         genEpoch: effectiveEpoch
       };
-      const epochClaimed = await injectRepo(ChatRepoToken).claimGenerationEpoch({
-        data: {
-          sourceType,
-          sourceId,
-          chatId: input.chatId,
-          genRunId: generationGuard.genRunId,
-          genEpoch: generationGuard.genEpoch,
-          replaceDifferentRun: false
-        }
+      const epochClaimed = await claimChatGenerationEpoch({
+        sourceType,
+        sourceId,
+        chatId: input.chatId,
+        genRunId: generationGuard.genRunId,
+        genEpoch: generationGuard.genEpoch
       });
       if (!epochClaimed) {
         generationConflict = true;
@@ -506,8 +502,12 @@ export const runRealtimeWorkerLifecycle = async ({
     let epochClaimed = false;
     let generationConflict = false;
     let handedOffToNextEpoch = false;
+    // 仅在跨进程队列模式启用 DB 多代次 CAS（本机直跑/Vitest Loopback 单代次进程内执行，由 leaseLostSignal 护栏兜底）。
     const activeGenerationGuard: ChatGenerationEpochGuard | undefined =
-      input.shouldPersistChatRound && input.chatId && !isSkipSaveChatId(input.chatId)
+      !isLocalExecution &&
+      input.shouldPersistChatRound &&
+      input.chatId &&
+      !isSkipSaveChatId(input.chatId)
         ? { genRunId: input.runId, genEpoch: input.epoch }
         : undefined;
 
@@ -535,6 +535,19 @@ export const runRealtimeWorkerLifecycle = async ({
         generationConflict ||
         writer.hasEmittedVisibleStream() ||
         input.epoch >= MAX_WORKFLOW_RECOVERY_EPOCHS
+      ) {
+        return false;
+      }
+      // 交接前再次核验用户是否已发起主动 Stop，绝不把已停止的对话交接给 epoch+1 续跑。
+      if (
+        input.chatId &&
+        !isSkipSaveChatId(input.chatId) &&
+        (await shouldWorkflowStop({
+          sourceType,
+          sourceId,
+          chatId: input.chatId,
+          runId: input.runId
+        }).catch(() => false))
       ) {
         return false;
       }
@@ -734,27 +747,65 @@ export const runRealtimeWorkerLifecycle = async ({
 
       // 原子推进 chats.{genRunId, genEpoch}，作为数据库层多代次防双写的第一道守卫。
       if (activeGenerationGuard) {
-        epochClaimed = await injectRepo(ChatRepoToken).claimGenerationEpoch({
-          data: {
-            sourceType,
-            sourceId,
-            chatId: input.chatId,
-            genRunId: activeGenerationGuard.genRunId,
-            genEpoch: activeGenerationGuard.genEpoch,
-            replaceDifferentRun: activeGenerationGuard.genEpoch === 1
-          }
+        epochClaimed = await claimChatGenerationEpoch({
+          sourceType,
+          sourceId,
+          chatId: input.chatId,
+          genRunId: activeGenerationGuard.genRunId,
+          genEpoch: activeGenerationGuard.genEpoch,
+          // 兼容滚动升级期未在 preChatRound 预写 genRunId 的旧版 API Pod。
+          allowUnarmedEpoch1: input.epoch === 1 && !input.chatEpochArmed
         });
         if (!epochClaimed) {
-          generationConflict = true;
+          // 区分「同 runId 已被更高代次接管」与「首次认领时会话已删或被新轮覆盖」：
+          // 同 runId 已被高代次接管时静默让位，绝不清理继任者依赖的 wf:input/wf:gate；
+          // 否则本 runId 已永久失效，立即写终态错误帧并清理本 runId 的 Redis 热键解锁等待中的观察者。
+          const currentGate = await workflowRunGateStore
+            .getGate(input.runId)
+            .catch(() => undefined);
+          const supersededByHigherEpoch = Boolean(currentGate && currentGate.epoch > input.epoch);
+          if (supersededByHigherEpoch || input.epoch > 1) {
+            generationConflict = true;
+            logger.warn(
+              'Workflow generation epoch claim rejected (superseded by higher epoch); aborting without execution',
+              {
+                runId: input.runId,
+                epoch: input.epoch,
+                chatId: input.chatId
+              }
+            );
+            writer.dispose();
+            return;
+          }
+
           logger.warn(
-            'Workflow generation epoch claim rejected (superseded or chat deleted); aborting without execution',
+            'Workflow generation epoch=1 claim rejected (chat deleted or replaced by newer round); emitting terminal error',
             {
               runId: input.runId,
               epoch: input.epoch,
               chatId: input.chatId
             }
           );
-          writer.dispose();
+          const claimErr = serializeWorkflowTransportError(
+            new Error(WORKFLOW_INTERRUPTED_I18N_MESSAGE)
+          );
+          if (!input.stream) {
+            await setResult({
+              runId: input.runId,
+              epoch: input.epoch,
+              status: 'error',
+              error: claimErr,
+              errorMessage: claimErr.message,
+              errorCode: claimErr.code,
+              errorData: claimErr.data
+            }).catch(() => undefined);
+          }
+          await releaseOwnedLease();
+          await writer.finish({
+            status: 'error',
+            error: claimErr,
+            hasResultPayload: !input.stream
+          });
           return;
         }
       }

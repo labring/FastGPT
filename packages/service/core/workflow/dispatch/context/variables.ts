@@ -109,6 +109,8 @@ export type WorkflowVariableStateCreateProps = {
   maxFileAmount?: number;
   // 只在入口初始化全局文件变量时登记可信文件，节点运行时 set 不得扩展文件 Context。
   resolveInputFile?: (file: ChatFileStoreValue) => Promise<string | undefined>;
+  /** 可选：本轮首代锚定时间戳（毫秒，如 enqueuedAt/slotTime），用于生成跨代稳定的 `cTime` 防止误判入参漂移。 */
+  runAnchorTime?: number;
 };
 
 /** 交互恢复优先读取 canonical store 值；其余场景兼容 API label 入参与前端 key 入参。 */
@@ -278,7 +280,8 @@ export class WorkflowVariableState implements WorkflowVariableStateLike {
     sourceVariableState,
     maxFileAmount = getWorkflowFileContext()?.limits.maxFileAmount ??
       DEFAULT_VARIABLE_FILE_INPUT_MAX_FILES,
-    resolveInputFile
+    resolveInputFile,
+    runAnchorTime
   }: WorkflowVariableStateCreateProps) {
     const state = new WorkflowVariableState(new Map(), new Map(), sourceVariableState);
 
@@ -311,13 +314,19 @@ export class WorkflowVariableState implements WorkflowVariableStateLike {
     );
     const appId = runningAppInfo.sourceType === 'app' ? String(runningAppInfo.sourceId) : undefined;
 
+    const inheritedCTime = sourceVariableState?.get?.('cTime');
+    const resolvedCTime =
+      typeof inheritedCTime === 'string' && inheritedCTime.length > 0
+        ? inheritedCTime
+        : getSystemTime(timezone, runAnchorTime);
+
     state.setRuntimeOnlyVariables({
       userId: uid,
       ...(appId ? { appId } : {}),
       chatId,
       responseChatItemId,
       histories,
-      cTime: getSystemTime(timezone)
+      cTime: resolvedCTime
     });
     state.setRuntimeOnlyVariables(runtimeOnlyVariables);
 

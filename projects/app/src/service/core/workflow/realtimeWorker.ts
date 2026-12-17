@@ -333,7 +333,8 @@ export const executeAppChatRealtimeRun = async ({
         runId: input.runId,
         externalStopSignal,
         stepMemoContext,
-        onUsageIdCreated
+        onUsageIdCreated,
+        runAnchorTime: input.enqueuedAt
       });
 
       await writer.fence();
@@ -348,6 +349,7 @@ export const executeAppChatRealtimeRun = async ({
 
       if (
         dispatchRes.stopped &&
+        !dispatchRes.stoppedByUser &&
         getWorkflowShutdownSignal().aborted &&
         (await tryShutdownHandoff())
       ) {
@@ -609,7 +611,8 @@ export const executeAppTestRealtimeRun = async ({
         runId: input.runId,
         externalStopSignal,
         stepMemoContext,
-        onUsageIdCreated
+        onUsageIdCreated,
+        runAnchorTime: input.enqueuedAt
       });
 
       await writer.fence();
@@ -622,6 +625,7 @@ export const executeAppTestRealtimeRun = async ({
 
       if (
         dispatchRes.stopped &&
+        !dispatchRes.stoppedByUser &&
         getWorkflowShutdownSignal().aborted &&
         (await tryShutdownHandoff())
       ) {
@@ -728,7 +732,13 @@ const createGateAwareStreamWriter = ({ runId, epoch }: { runId: string; epoch: n
     runId,
     epoch,
     onBeforeFirstVisibleStreamWrite: async () => {
-      await workflowRunGateStore.markVisibleStreamEmitted({ runId, epoch });
+      // 严守 fail-closed：主 Redis 未确认置位 `hasEmittedVisibleStream = 1` 时必须抛错阻断可见流帧下发。
+      const marked = await workflowRunGateStore.markVisibleStreamEmitted({ runId, epoch });
+      if (!marked) {
+        throw new Error(
+          `Failed to mark visible stream gate in primary Redis (runId=${runId}, epoch=${epoch})`
+        );
+      }
     }
   });
 
@@ -807,34 +817,42 @@ export const processWorkflowRealtimeJob = async (job: {
     }
   };
 
-  let existingGate = await workflowRunGateStore.getGate(runId).catch(() => undefined);
-  let isTakeover = epoch > 1 || existingGate !== undefined || (job.attemptsStarted ?? 1) > 1;
+  const attemptsStarted = Math.max(1, job.attemptsStarted ?? 1);
+  const isTakeover = epoch > 1 || attemptsStarted > 1;
 
   if (!isTakeover) {
-    const initialized = await workflowRunGateStore
-      .initGate({
+    // 严守 fail-closed：主 Redis 初始化异常向上抛出，不伪造初始化成功；
+    // 返回 false 表示并发/重复投递命中已初始化的 epoch=1，直接按 stale_epoch 退出绝不抢占健康执行。
+    const initialized = await workflowRunGateStore.initGate({
+      runId,
+      epoch: 1,
+      leaseExpectedValue: input.lease?.expectedValue ?? '',
+      usageId: (input.activeCheckpoint as ChatCheckpointDomainDTO | undefined)?.usageId ?? ''
+    });
+    if (!initialized) {
+      logger.info('Workflow realtime epoch=1 skipped due to duplicate concurrent delivery', {
+        jobId: job.id,
         runId,
-        epoch: 1,
-        leaseExpectedValue: input.lease?.expectedValue ?? '',
-        usageId: (input.activeCheckpoint as ChatCheckpointDomainDTO | undefined)?.usageId ?? ''
-      })
-      .catch(() => true);
-    if (initialized) {
-      await dispatchRealtimeInput({
-        effectiveInput: { ...input, epoch: 1 },
-        isRecovery: false
+        epoch
       });
       return;
     }
-    // 并发初始化冲突：其他 Worker 已先初始化闸门，转入统一接管裁决。
-    existingGate = await workflowRunGateStore.getGate(runId).catch(() => undefined);
-    isTakeover = true;
+    await dispatchRealtimeInput({
+      effectiveInput: { ...input, epoch: 1 },
+      isRecovery: false
+    });
+    return;
   }
 
-  const previousEpoch = existingGate?.epoch ?? Math.max(1, epoch - 1);
-  const targetEpoch = Math.max(epoch, existingGate ? existingGate.epoch + 1 : epoch + 1);
+  // 严格按当前任务自身授权代次推导源代次与目标代次，绝不按 `existingGate.epoch + 1` 盲推进：
+  // - 优雅停机交接 job(epoch=2, attemptsStarted=1)：expectedFromEpoch=1, targetEpoch=2；
+  // - BullMQ stall 重投 job(epoch=1, attemptsStarted=2)：expectedFromEpoch=1, targetEpoch=2；
+  //   若此前交接 job_2 已推进至 epoch=2，则迟到 stall 的 job_1 在 Lua 校验 `curEpoch(2) == 1` 失败返回 stale_epoch 零误杀。
+  const expectedFromEpoch = attemptsStarted > 1 ? epoch + (attemptsStarted - 2) : epoch - 1;
+  const targetEpoch = expectedFromEpoch + 1;
   const claim = await workflowRunGateStore.claimTakeoverEpoch({
     runId,
+    expectedFromEpoch,
     targetEpoch,
     maxEpochs: MAX_WORKFLOW_RECOVERY_EPOCHS
   });
@@ -844,6 +862,7 @@ export const processWorkflowRealtimeJob = async (job: {
       jobId: job.id,
       runId,
       jobEpoch: epoch,
+      expectedFromEpoch,
       targetEpoch,
       activeEpoch: claim.epoch
     });
@@ -878,7 +897,7 @@ export const processWorkflowRealtimeJob = async (job: {
     sourceType,
     sourceId,
     effectiveEpoch: claim.epoch,
-    previousEpoch,
+    previousEpoch: expectedFromEpoch,
     reason: claim.reason,
     gate: claim.gate,
     setResult

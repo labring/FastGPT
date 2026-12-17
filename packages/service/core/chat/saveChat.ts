@@ -420,12 +420,45 @@ type FailChatRoundParams = ChatSourceParams & {
   error: unknown;
   /** 可选：多代次运行 CAS 守卫；失配时不覆写已由新代次接管的聊天记录。 */
   generationGuard?: ChatGenerationEpochGuard;
+  /** 可选：观察者防假死超时按 runId 封口本轮（置 `genFinalized: true` 阻断迟到 Stall Worker 续跑）。 */
+  fenceRunId?: string;
   /** 可选：仅更新指定 `metadata.<key>`（如崩溃/停机中断落盘 `terminationStatus` / `terminationReason`）。 */
   metadataPatch?: Record<string, unknown>;
   /** 可选：硬崩红线中断时从已过审流中回收的部分回答内容（仅在占位为空时回填，不覆盖已有内容）。 */
   partialAiValue?: AIChatItemValueItemType[];
-  /** 可选：generationGuard CAS 失配时的回调通知。 */
+  /** 可选：generationGuard/fenceRunId CAS 失配时的回调通知。 */
   onGenerationConflict?: () => void;
+};
+
+/**
+ * 原子认领会话多代次运行所有权（将 `chats.genEpoch` 单调推进至 `genEpoch`）：
+ * - 常规阶段二路径要求 `chats.genRunId === genRunId && genFinalized !== true && genEpoch < target`；
+ * - 仅在滚动升级兼容旧 API Pod（`allowUnarmedEpoch1: true`）且 `genEpoch === 1` 时允许认领无 `genRunId` 或上一轮已终态的会话。
+ */
+export const claimChatGenerationEpoch = async ({
+  sourceType,
+  sourceId,
+  chatId,
+  genRunId,
+  genEpoch,
+  allowUnarmedEpoch1
+}: ChatSourceParams & {
+  chatId: string;
+  genRunId: string;
+  genEpoch: number;
+  allowUnarmedEpoch1?: boolean;
+}): Promise<boolean> => {
+  if (!chatId || isSkipSaveChatId(chatId)) return false;
+  return injectRepo(ChatRepoToken).claimGenerationEpoch({
+    data: {
+      sourceType,
+      sourceId: String(sourceId),
+      chatId,
+      genRunId,
+      genEpoch,
+      ...(allowUnarmedEpoch1 ? { allowUnarmedEpoch1: true } : {})
+    }
+  });
 };
 
 /**
@@ -659,6 +692,7 @@ export const failChatRound = async (params: FailChatRoundParams) => {
     const chatItemRepo = injectRepo(ChatItemRepoToken);
 
     let casCommitted = false;
+    const hasStrictGuard = Boolean(params.generationGuard || params.fenceRunId);
     await runInTransaction(
       async (tx) => {
         casCommitted = false;
@@ -667,10 +701,11 @@ export const failChatRound = async (params: FailChatRoundParams) => {
           chatId,
           updateTime: now,
           ...(params.generationGuard ? { generationGuard: params.generationGuard } : {}),
+          ...(params.fenceRunId ? { fenceRunId: params.fenceRunId } : {}),
           ...(params.metadataPatch ? { metadataPatch: params.metadataPatch } : {}),
           tx
         });
-        if (params.generationGuard && !roundMatched) {
+        if (hasStrictGuard && !roundMatched) {
           return;
         }
 
@@ -689,11 +724,12 @@ export const failChatRound = async (params: FailChatRoundParams) => {
       { repos: [ChatRepoToken, ChatItemRepoToken] }
     );
 
-    if (params.generationGuard && !casCommitted) {
+    if (hasStrictGuard && !casCommitted) {
       logger.warn('Skipped failChatRound due to stale generation epoch CAS mismatch', {
         ...chatSource,
         chatId,
-        generationGuard: params.generationGuard
+        generationGuard: params.generationGuard,
+        fenceRunId: params.fenceRunId
       });
       params.onGenerationConflict?.();
     }

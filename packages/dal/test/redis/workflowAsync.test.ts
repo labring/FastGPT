@@ -10,6 +10,7 @@ import {
   WORKFLOW_COMPLETED_JOB_RETENTION_AGE_SECONDS,
   WORKFLOW_ENQUEUE_DEDUPLICATION_TTL_MS,
   WORKFLOW_LOCK_DURATION_MS,
+  WORKFLOW_STALLED_INTERVAL_MS,
   workflowJobOptions,
   workflowQueueOptions,
   workflowRemoveOnComplete,
@@ -66,8 +67,9 @@ describe('Workflow dual-lane BullMQ config and WorkflowAsyncMQService', () => {
     expect(isWorkflowQueueName('unknownQueue')).toBe(false);
   });
 
-  it('enforces At-Most-Once workflow job and worker options without silent retries or stall requeue', () => {
-    expect(WORKFLOW_LOCK_DURATION_MS).toBe(120_000);
+  it('enforces At-Most-Once workflow job and bounded stall detection budget strictly below lease/observer timeouts', () => {
+    expect(WORKFLOW_LOCK_DURATION_MS).toBe(30_000);
+    expect(WORKFLOW_STALLED_INTERVAL_MS).toBe(10_000);
     expect(DEFAULT_WORKFLOW_SHUTDOWN_GRACE_MS).toBe(5_000);
     expect(WORKFLOW_COMPLETED_JOB_RETENTION_AGE_SECONDS).toBe(300);
     expect(WORKFLOW_ENQUEUE_DEDUPLICATION_TTL_MS).toBe(10 * 60_000);
@@ -86,7 +88,8 @@ describe('Workflow dual-lane BullMQ config and WorkflowAsyncMQService', () => {
     });
     expect(workflowWorkerOptions).toEqual({
       maxStalledCount: 1,
-      lockDuration: 120_000,
+      lockDuration: 30_000,
+      stalledInterval: 10_000,
       removeOnComplete: workflowRemoveOnComplete,
       removeOnFail: defaultRemoveOnFail
     });
@@ -145,7 +148,8 @@ describe('Workflow dual-lane BullMQ config and WorkflowAsyncMQService', () => {
       expect.objectContaining({
         concurrency: 10,
         maxStalledCount: 1,
-        lockDuration: 120_000,
+        lockDuration: 30_000,
+        stalledInterval: 10_000,
         removeOnComplete: workflowRemoveOnComplete,
         removeOnFail: defaultRemoveOnFail
       })
@@ -160,6 +164,7 @@ describe('Workflow dual-lane BullMQ config and WorkflowAsyncMQService', () => {
         concurrency: 4,
         maxStalledCount: 1,
         lockDuration: 180_000,
+        stalledInterval: 10_000,
         removeOnComplete: workflowRemoveOnComplete,
         removeOnFail: defaultRemoveOnFail
       })

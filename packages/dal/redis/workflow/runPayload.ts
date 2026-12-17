@@ -117,6 +117,8 @@ const workflowRunInputCommonFields = {
   enqueuedAt: z.number().int().nonnegative(),
   shouldPersistChatRound: z.boolean(),
   shouldFinalizePreparedRound: z.boolean(),
+  /** 标记 API 侧 `preChatRound` 已在 `chats` 预写 `{ genRunId, genEpoch: 0, genFinalized: false }`（滚动升级旧 Pod 缺省）。 */
+  chatEpochArmed: z.boolean().optional(),
   shouldGenerateTitle: z.boolean().default(false),
   fixedTitle: z.string().optional(),
   hasVerifiedMember: z.boolean().optional(),
@@ -245,8 +247,10 @@ export const getWorkflowRunInputKey = (runId: string) =>
 export const getWorkflowRunResultKey = (runId: string) =>
   createRedisLogicalKey({ namespace: WORKFLOW_RUN_RESULT_PREFIX, segments: [runId] });
 
-export type WorkflowRunPayloadRedisClient = Pick<RedisCacheAdapter, 'set' | 'get' | 'delete'> &
-  Partial<Pick<RedisCacheAdapter, 'expire'>>;
+export type WorkflowRunPayloadRedisClient = Pick<
+  RedisCacheAdapter,
+  'set' | 'get' | 'delete' | 'expire'
+>;
 
 export type WorkflowRunPayloadStoreOptions = {
   redis?: WorkflowRunPayloadRedisClient;
@@ -346,7 +350,6 @@ export class WorkflowRunPayloadStore {
 
   /** 续期 `wf:input:{runId}` TTL（运行心跳期间与闸门键同步续期，防止长任务 >10min 后交接/接管读不到入参）。 */
   async touchInput(runId: string): Promise<boolean> {
-    if (!this.redis.expire) return false;
     return this.redis.expire({
       key: getWorkflowRunInputKey(runId),
       ttlSeconds: Math.max(1, Math.ceil(this.inputTtlMs / 1000))
