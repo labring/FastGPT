@@ -3,8 +3,17 @@ import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { AppLogTimespanEnum } from '@fastgpt/global/core/app/logs/constants';
 import { ChatSourceEnum } from '@fastgpt/global/core/chat/constants';
 import { EvaluationStatusEnum } from '@fastgpt/global/core/app/evaluation/constants';
-import { BillTypeEnum } from '@fastgpt/global/support/wallet/bill/constants';
+import {
+  BillPayWayEnum,
+  BillStatusEnum,
+  BillTypeEnum
+} from '@fastgpt/global/support/wallet/bill/constants';
 import { InvoiceStatusEnum } from '@fastgpt/global/support/wallet/bill/invoice/constants';
+import {
+  StandardSubLevelEnum,
+  SubModeEnum,
+  SubTypeEnum
+} from '@fastgpt/global/support/wallet/sub/constants';
 
 const mocks = vi.hoisted(() => ({
   get: vi.fn(),
@@ -44,7 +53,14 @@ import { getSystemMigrationList } from '@/web/common/system/migrations/api';
 import { getMarketplaceToolDetail, getMarketplaceTools } from '@/web/core/plugin/marketplace/api';
 import { getOperationLogs as getAdminOperationLogs } from '@/web/admin/system/audit/api';
 import { getInvoiceList } from '@/web/admin/wallet/bill/invoice/api';
+import { getPays } from '@/web/admin/wallet/pay/api';
 import { getOpenApiKeys } from '@/web/support/openapi/api';
+import {
+  checkBalancePayResult,
+  getBillDetail,
+  getBills,
+  postCreatePayBill
+} from '@/web/support/wallet/bill/api';
 import { getInvoiceBillsList, getInvoiceRecords } from '@/web/support/wallet/bill/invoice/api';
 import {
   getDashboardData,
@@ -794,5 +810,175 @@ describe('frontend HTTP read boundary enum normalization', () => {
     });
     expect(available).toEqual({ exists: true });
     expect('unavailableReason' in available).toBe(false);
+  });
+
+  it('normalizes wallet bill and admin pay read boundaries while preserving null detail and omitted metadata', async () => {
+    mocks.post.mockResolvedValueOnce({
+      total: 2,
+      list: [
+        {
+          _id: 'b1',
+          teamId: 't1',
+          tmbId: 'm1',
+          createTime: '2026-01-01T00:00:00Z',
+          orderId: 'o1',
+          status: BillStatusEnum.SUCCESS,
+          type: BillTypeEnum.standSubPlan,
+          price: 9900,
+          metadata: { month: 1 }
+        },
+        {
+          _id: 'b2',
+          teamId: 't1',
+          tmbId: 'm1',
+          createTime: '2026-01-01T00:00:00Z',
+          orderId: 'o2',
+          status: 'PROCESSING_V2',
+          type: 'future_bill_type',
+          price: 9900,
+          metadata: {
+            payWay: 'apple_pay',
+            subMode: 'quarter',
+            standSubLevel: 'platinum',
+            extraField: 'kept'
+          }
+        }
+      ]
+    });
+    const bills = await getBills({ pageNum: 1, pageSize: 20 });
+    expect(bills.list[0]?.status).toBe(BillStatusEnum.SUCCESS);
+    expect(bills.list[0]?.type).toBe(BillTypeEnum.standSubPlan);
+    expect(Object.hasOwn(bills.list[0]!.metadata, 'payWay')).toBe(false);
+    expect(bills.list[1]).toMatchObject({
+      status: UNKNOWN_ENUM_VALUE,
+      type: UNKNOWN_ENUM_VALUE,
+      metadata: {
+        payWay: UNKNOWN_ENUM_VALUE,
+        subMode: UNKNOWN_ENUM_VALUE,
+        standSubLevel: UNKNOWN_ENUM_VALUE,
+        extraField: 'kept'
+      }
+    });
+    mocks.post.mockResolvedValueOnce(null);
+    await expect(getBills({ pageNum: 1, pageSize: 20 })).rejects.toThrow(TypeError);
+
+    mocks.get.mockResolvedValueOnce(null);
+    await expect(getBillDetail('b-missing')).resolves.toBeNull();
+
+    mocks.get.mockResolvedValueOnce({
+      _id: 'b2',
+      teamId: 't1',
+      tmbId: 'm1',
+      createTime: '2026-01-01T00:00:00Z',
+      orderId: 'o2',
+      status: 'PROCESSING_V2',
+      type: 'future_bill_type',
+      price: 0,
+      metadata: { payWay: 'apple_pay', extraField: 'kept' },
+      couponDetail: {
+        key: 'coupon-1',
+        type: 'partner_v2',
+        subscriptions: [
+          { type: 'future_sub_type', durationDay: 30, level: 'platinum' },
+          { type: SubTypeEnum.extraPoints, durationDay: 30 }
+        ]
+      }
+    });
+    const detail = await getBillDetail('b2');
+    expect(detail).toMatchObject({
+      status: UNKNOWN_ENUM_VALUE,
+      type: UNKNOWN_ENUM_VALUE,
+      metadata: { payWay: UNKNOWN_ENUM_VALUE, extraField: 'kept' },
+      couponDetail: {
+        key: 'coupon-1',
+        type: UNKNOWN_ENUM_VALUE,
+        subscriptions: [
+          { type: UNKNOWN_ENUM_VALUE, durationDay: 30, level: UNKNOWN_ENUM_VALUE },
+          { type: SubTypeEnum.extraPoints, durationDay: 30 }
+        ]
+      }
+    });
+    expect(Object.hasOwn(detail!.couponDetail!.subscriptions[1]!, 'level')).toBe(false);
+    mocks.get.mockResolvedValueOnce('malformed');
+    await expect(getBillDetail('b-bad')).rejects.toThrow(TypeError);
+
+    mocks.post.mockResolvedValueOnce({
+      billId: 'b3',
+      readPrice: 99,
+      payment: 'apple_pay',
+      payUrl: 'https://pay.example.com/3'
+    });
+    const created = await postCreatePayBill({
+      type: BillTypeEnum.standSubPlan,
+      level: StandardSubLevelEnum.basic,
+      subMode: SubModeEnum.month
+    });
+    expect(created.payment).toBe(UNKNOWN_ENUM_VALUE);
+    mocks.post.mockResolvedValueOnce(null);
+    await expect(
+      postCreatePayBill({
+        type: BillTypeEnum.standSubPlan,
+        level: StandardSubLevelEnum.basic,
+        subMode: SubModeEnum.month
+      })
+    ).rejects.toThrow(TypeError);
+
+    mocks.get.mockResolvedValueOnce({ status: 'PROCESSING_V2' });
+    await expect(checkBalancePayResult('b3')).resolves.toEqual({ status: UNKNOWN_ENUM_VALUE });
+    mocks.get.mockResolvedValueOnce(null);
+    await expect(checkBalancePayResult('b3')).rejects.toThrow(TypeError);
+
+    mocks.adminPost.mockResolvedValueOnce({
+      total: 2,
+      list: [
+        {
+          _id: 'p1',
+          teamId: 't1',
+          tmbId: 'm1',
+          username: 'alice',
+          createTime: '2026-01-01T00:00:00Z',
+          orderId: 'o1',
+          status: BillStatusEnum.SUCCESS,
+          type: BillTypeEnum.standSubPlan,
+          price: 9900,
+          metadata: {
+            payWay: BillPayWayEnum.wx,
+            subMode: SubModeEnum.month,
+            standSubLevel: StandardSubLevelEnum.basic
+          }
+        },
+        {
+          _id: 'p2',
+          teamId: 't1',
+          tmbId: 'm1',
+          username: 'bob',
+          createTime: '2026-01-01T00:00:00Z',
+          orderId: 'o2',
+          status: BillStatusEnum.SUCCESS,
+          type: BillTypeEnum.standSubPlan,
+          price: 9900,
+          metadata: {
+            payWay: 'retired_channel',
+            subMode: 'quarter',
+            standSubLevel: 'platinum',
+            wecomLicense: { buyStatus: 'failed' }
+          }
+        }
+      ]
+    });
+    const pays = await getPays({ pageNum: 1, pageSize: 20 });
+    expect(pays.list[0]?.metadata).toEqual({
+      payWay: BillPayWayEnum.wx,
+      subMode: SubModeEnum.month,
+      standSubLevel: StandardSubLevelEnum.basic
+    });
+    expect(pays.list[1]?.metadata).toEqual({
+      payWay: undefined,
+      subMode: undefined,
+      standSubLevel: undefined,
+      wecomLicense: { buyStatus: 'failed' }
+    });
+    mocks.adminPost.mockResolvedValueOnce(null);
+    await expect(getPays({ pageNum: 1, pageSize: 20 })).rejects.toThrow(TypeError);
   });
 });
