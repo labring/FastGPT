@@ -1,5 +1,6 @@
 import {
   ChatCompletionRequestMessageRoleEnum,
+  ModelScopeEnum,
   ModelTypeEnum
 } from '@fastgpt/global/core/ai/constants';
 import type {
@@ -67,21 +68,15 @@ import { extractExactAnchors } from '@fastgpt/service/core/ai/llm/compress/promp
 import { countGptMessagesTokensInWorker } from '@fastgpt/service/worker/countGptMessagesTokens/count';
 
 const testTeamId = 'team_1';
-const compressLargeContent: typeof rawCompressLargeContent = ((args: any) =>
-  rawCompressLargeContent({
-    teamId: testTeamId,
-    ...args
-  })) as typeof rawCompressLargeContent;
-const compressRequestMessages: typeof rawCompressRequestMessages = ((args: any) =>
-  rawCompressRequestMessages({
-    teamId: testTeamId,
-    ...args
-  })) as typeof rawCompressRequestMessages;
-const compressToolResponse: typeof rawCompressToolResponse = ((args: any) =>
-  rawCompressToolResponse({
-    teamId: testTeamId,
-    ...args
-  })) as typeof rawCompressToolResponse;
+// 测试夹具统一注入团队，保持其余参数与正式入口同步。
+type TestInput<T> = Omit<T, 'teamId'> & { teamId?: string };
+const compressLargeContent = (args: TestInput<Parameters<typeof rawCompressLargeContent>[0]>) =>
+  rawCompressLargeContent({ teamId: testTeamId, ...args });
+const compressRequestMessages = (
+  args: TestInput<Parameters<typeof rawCompressRequestMessages>[0]>
+) => rawCompressRequestMessages({ teamId: testTeamId, ...args });
+const compressToolResponse = (args: TestInput<Parameters<typeof rawCompressToolResponse>[0]>) =>
+  rawCompressToolResponse({ teamId: testTeamId, ...args });
 
 const model: LLMModelDataType = {
   modelId: '507f1f77bcf86cd799439016',
@@ -89,7 +84,7 @@ const model: LLMModelDataType = {
   provider: 'openai',
   model: 'gpt-4',
   name: 'GPT-4',
-  scope: 'system' as const,
+  scope: ModelScopeEnum.system,
   isActive: true,
   config: {
     maxContext: 4000,
@@ -659,6 +654,7 @@ describe('compressRequestMessages', () => {
 
     expect(result).toEqual({ messages, messageTokens: 100 });
     expect(countGptMessagesTokensMock).toHaveBeenCalledWith({
+      source: 'agent_compression',
       messages,
       tools: [searchTool]
     });
@@ -1012,10 +1008,12 @@ describe('compressRequestMessages', () => {
     expect(result.contextCheckpoint).toContain('tool schema counted summary');
     expect(createLLMResponseMock.mock.calls[0][0].body.tools).toBeUndefined();
     expect(countGptMessagesTokensMock).toHaveBeenNthCalledWith(1, {
+      source: 'agent_compression',
       messages,
       tools: [searchTool]
     });
     expect(countGptMessagesTokensMock).toHaveBeenNthCalledWith(2, {
+      source: 'agent_compression',
       messages: [messages[0], expect.objectContaining({ hideInUI: true })],
       tools: [searchTool]
     });
@@ -1122,6 +1120,7 @@ describe('compressRequestMessages', () => {
 
     expect(createLLMResponseMock).toHaveBeenCalledTimes(1);
     expect(countGptMessagesTokensMock).toHaveBeenCalledWith({
+      source: 'agent_compression',
       messages
     });
     expect(result.messages).toEqual([

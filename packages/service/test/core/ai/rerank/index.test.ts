@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
+import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import type {
   RerankModelConfigType,
   RerankModelDataType
@@ -7,14 +7,16 @@ import type {
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 
 // hoisted：让 mock 实例可在 beforeEach 中重设
-const { mockCountPromptTokens, mockAxiosPost } = vi.hoisted(() => ({
+const { mockCountPromptTokens, mockCountPromptTokensBatch, mockAxiosPost } = vi.hoisted(() => ({
   mockCountPromptTokens: vi.fn(),
+  mockCountPromptTokensBatch: vi.fn<(texts: string[]) => Promise<number[]>>(),
   // mockAxiosPost 接收原始 payload(即 axios response 的 .data),包装成 { data }
   mockAxiosPost: vi.fn()
 }));
 
 vi.mock('@fastgpt/service/common/string/tiktoken', () => ({
-  countPromptTokens: mockCountPromptTokens
+  countPromptTokens: mockCountPromptTokens,
+  countPromptTokensBatch: mockCountPromptTokensBatch
 }));
 
 // 自定义端点与 AI Proxy 的客户端选择由 config.test 覆盖；这里直接固定返回 mock 客户端。
@@ -57,7 +59,7 @@ const buildModel = (
     model: 'rerank-test',
     name: 'Test Rerank',
     type: ModelTypeEnum.rerank,
-    scope: 'system' as const,
+    scope: ModelScopeEnum.system,
     isActive: true,
     ...commonOverrides,
     config: { maxToken, defaultConfig }
@@ -70,6 +72,9 @@ describe('reRankRecall', () => {
   beforeEach(() => {
     mockAxiosPost.mockReset();
     mockCountPromptTokens.mockReset();
+    mockCountPromptTokensBatch
+      .mockReset()
+      .mockImplementation(async (texts) => texts.map((s) => s.length));
     mockCountPromptTokens.mockImplementation(async (text: string) => text.length);
   });
 
@@ -95,6 +100,10 @@ describe('reRankRecall', () => {
     });
 
     expect(result.inputTokens).toBe(20);
+    expect(mockCountPromptTokens).toHaveBeenCalledExactlyOnceWith('query', {
+      source: 'rerank_query'
+    });
+    expect(mockCountPromptTokensBatch).not.toHaveBeenCalled();
     expect(result.results).toHaveLength(2);
     expect(result.results.find((r) => r.id === 'doc2')?.score).toBe(0.9);
     expect(result.results.find((r) => r.id === 'doc1')?.score).toBe(0.5);
@@ -141,6 +150,84 @@ describe('reRankRecall', () => {
     });
 
     expect(result).toEqual({ results: [], inputTokens: 0 });
+    expect(mockAxiosPost).not.toHaveBeenCalled();
+  });
+
+  it('UTF-8 字节上界等于预算时跳过，超出时精算，混合空文档与分块仍按原下标映射', async () => {
+    const fits = '中'.repeat(200);
+    const needsCount = fits + '好';
+    const long = 'x'.repeat(1100);
+    mockAxiosPost.mockResolvedValueOnce({
+      results: [
+        { index: 3, relevance_score: 0.9 },
+        { index: 5, relevance_score: 0.7 },
+        { index: 1, relevance_score: 0.6 }
+      ],
+      meta: { tokens: { input_tokens: 123 } }
+    });
+    const result = await reRankRecall({
+      model: buildModel({ maxToken: 601 }),
+      query: 'q',
+      documents: [fits, '   ', needsCount, long, ' end '].map((text, i) => ({
+        text,
+        id: String(i)
+      }))
+    });
+
+    expect(mockCountPromptTokensBatch).toHaveBeenCalledExactlyOnceWith(
+      [needsCount, long],
+      'rerank_document'
+    );
+    expect(mockAxiosPost.mock.calls[0][1].documents).toEqual([
+      fits,
+      needsCount,
+      long.slice(0, 540),
+      long.slice(540, 1080),
+      long.slice(1080),
+      'end'
+    ]);
+    expect(result.results.map(({ id }) => id)).toEqual(['3', '4', '2']);
+    expect(result.inputTokens).toBe(123);
+  });
+
+  it('按篇数和字节数限流，取消后不再派发后续批次或请求模型', async () => {
+    const abort = new AbortController();
+    const texts = [...Array<string>(11).fill('a'.repeat(601)), 'b'.repeat(65536), 'c'.repeat(601)];
+    mockCountPromptTokensBatch.mockImplementationOnce(async (batch) => {
+      await Promise.resolve();
+      abort.abort(new Error('cancel rerank'));
+      return batch.map(() => 30);
+    });
+    await expect(
+      reRankRecall({
+        model: buildModel({ maxToken: 601 }),
+        query: 'q',
+        documents: texts.map((text, i) => ({ text, id: String(i) })),
+        signal: abort.signal
+      })
+    ).rejects.toThrow('cancel rerank');
+    expect(mockCountPromptTokensBatch.mock.calls.map(([batch]) => batch.length)).toEqual([10, 1]);
+    expect(mockAxiosPost).not.toHaveBeenCalled();
+  });
+
+  it('单篇超过批次上限时独立精算，计数失败不再派发后续批次或请求模型', async () => {
+    const large = '大'.repeat(22000);
+    const normal = '文'.repeat(201);
+    mockCountPromptTokensBatch.mockRejectedValueOnce(new Error('worker unavailable'));
+    const onRequestStart = vi.fn();
+    await expect(
+      reRankRecall({
+        model: buildModel({ maxToken: 601 }),
+        query: 'q',
+        documents: [large, normal, large].map((text, i) => ({ id: String(i), text })),
+        onRequestStart
+      })
+    ).rejects.toThrow('worker unavailable');
+    expect(mockCountPromptTokensBatch.mock.calls.map(([batch]) => batch)).toEqual([
+      [large],
+      [normal]
+    ]);
+    expect(onRequestStart).not.toHaveBeenCalled();
     expect(mockAxiosPost).not.toHaveBeenCalled();
   });
 
@@ -223,6 +310,9 @@ describe('reRankRecall', () => {
 
     // documentsTextArray.join('\n') = 'hello'（单元素无分隔符）+ 'test' = 'hellotest'(9)
     expect(result.inputTokens).toBe(9);
+    expect(mockCountPromptTokens).toHaveBeenLastCalledWith('hellotest', {
+      source: 'rerank_usage_fallback'
+    });
   });
 
   it('API 返回 meta tokens 时直接使用', async () => {

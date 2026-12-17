@@ -6,7 +6,7 @@ import os from 'os';
 import path from 'path';
 import { Worker } from 'node:worker_threads';
 import { UserConfigError, UserError } from '@fastgpt/global/common/error/utils';
-import type { WorkerPool as WorkerPoolType } from '@fastgpt/service/worker/utils';
+import type { WorkerPool as WorkerPoolType, WorkerPoolEvent } from '@fastgpt/service/worker/utils';
 
 const { mockEnv } = vi.hoisted(() => ({
   mockEnv: {
@@ -500,6 +500,7 @@ describe('worker/utils WorkerPool', () => {
 
   it('资源持续不足时保底运行 1 个在途任务，后续排队任务按配置触发排队超时', async () => {
     const logger = createLogger();
+    const observe = vi.fn();
     const pool = createPool<
       { loadFile?: true; simple?: true; payload?: string; resourceBytes: number },
       { bufferSize?: number; firstByte?: number; payload?: string }
@@ -507,6 +508,7 @@ describe('worker/utils WorkerPool', () => {
       name: WorkerNameEnum.readFile,
       maxReservedThreads: 2,
       logger,
+      observe,
       getTaskType: () => 'doc',
       resourcePolicy: {
         getTaskResourceBytes: (data) => data.resourceBytes,
@@ -547,6 +549,16 @@ describe('worker/utils WorkerPool', () => {
 
     blocker.release();
     await expect(blocker.promise).resolves.toEqual({ bufferSize: 1, firstByte: 1 });
+    expect(observe).toHaveBeenCalledTimes(3);
+    expect(observe).toHaveBeenNthCalledWith(2, {
+      type: 'finished',
+      taskType: 'doc',
+      outcome: 'queue_timeout',
+      queueDurationMs: expect.any(Number),
+      executionDurationMs: 0,
+      firstTask: false
+    });
+    expect(observe.mock.calls[1][0].queueDurationMs).toBeGreaterThan(0);
   });
 
   it('无在途任务时兜底放行 1 个任务，仅在已有在途任务且额外内存准入不满足时排队等待余量恢复', async () => {
@@ -761,6 +773,45 @@ describe('worker/utils WorkerPool', () => {
       outcome: 'success',
       reservedResourceBytes: 0
     });
+  });
+
+  it('按来源分别观测排队与执行，重建后首个任务可识别，观测异常不阻断调度', async () => {
+    const events: WorkerPoolEvent[] = [];
+    const logger = createLogger();
+    const pool = createPool<
+      { loadFile?: true; simple?: true; payload?: string; fail?: boolean },
+      { payload?: string }
+    >({
+      name: WorkerNameEnum.readFile,
+      maxReservedThreads: 1,
+      maxTasksPerWorker: 2,
+      logger,
+      getTaskType: (task) => (task.loadFile ? 'load' : 'count'),
+      observe: (event) => {
+        events.push(event);
+        if (event.type === 'created') throw new Error('metrics failed');
+      }
+    });
+    const blocker = await startBlockingTask(pool);
+    const queued = pool.run({ simple: true, payload: 'private input', fail: true });
+    blocker.release();
+    await blocker.promise;
+    await expect(queued).rejects.toBe('simple failure');
+    await expect(pool.run({ simple: true, payload: 'ok' })).resolves.toEqual({ payload: 'ok' });
+
+    const times = { queueDurationMs: expect.any(Number), executionDurationMs: expect.any(Number) };
+    expect(events).toEqual([
+      { type: 'created', replacement: false },
+      { type: 'finished', taskType: 'load', firstTask: true, outcome: 'success', ...times },
+      { type: 'finished', taskType: 'count', firstTask: false, outcome: 'error', ...times },
+      { type: 'created', replacement: true },
+      { type: 'finished', taskType: 'count', firstTask: true, outcome: 'success', ...times }
+    ]);
+    const failed = events[2];
+    if (failed.type !== 'finished') throw new Error('Missing task event');
+    expect(failed.queueDurationMs).toBeGreaterThan(0);
+    expect(failed.executionDurationMs).toBeGreaterThan(0);
+    expect(logger.warn).toHaveBeenCalledWith('Worker observation failed', expect.any(Object));
   });
 
   it('队列压力只在跨越阈值时 warn，并在排空时输出恢复 info', async () => {

@@ -693,6 +693,9 @@ importers:
       '@fastgpt/global':
         specifier: workspace:*
         version: link:../global
+      '@goliapkg/tiktoken-wasm':
+        specifier: 5.9.2
+        version: 5.9.2
       '@langfuse/otel':
         specifier: 5.11.1
         version: 5.11.1(@opentelemetry/api@1.9.0)(@opentelemetry/core@2.12.1(@opentelemetry/api@1.9.0))(@opentelemetry/exporter-trace-otlp-http@0.203.0(@opentelemetry/api@1.9.0))(@opentelemetry/sdk-trace-base@2.6.0(@opentelemetry/api@1.9.0))
@@ -3901,6 +3904,9 @@ packages:
   '@fortaine/fetch-event-source@3.0.6':
     resolution: {integrity: sha512-621GAuLMvKtyZQ3IA6nlDWhV1V/7PGOTNIGLUifxt0KzM+dZIweJ6F3XvQF3QnqeNfS1N7WQ0Kil1Di/lhChEw==}
     engines: {node: '>=16.15'}
+
+  '@goliapkg/tiktoken-wasm@5.9.2':
+    resolution: {integrity: sha512-wOzyZoJVzoIfV/yUopO0Yb0CVVWTUnD+KdzUXcpjRyFqkvlw3R7yjduHIeEjUIhTzw1JX05VOQ2TEg8H06/dPg==}
 
   '@grpc/grpc-js@1.14.7':
     resolution: {integrity: sha512-W4W/fcBMGRVtG6dW2c7cw2mnpS3hvbBd+oQXjh2iYFTZDk1JJmcNqkM5KSaPubQpamlUUurrlb7G1s9NJeERmQ==}
@@ -17035,6 +17041,8 @@ snapshots:
       tslib: 2.8.1
 
   '@fortaine/fetch-event-source@3.0.6': {}
+
+  '@goliapkg/tiktoken-wasm@5.9.2': {}
 
   '@grpc/grpc-js@1.14.7':
     dependencies:

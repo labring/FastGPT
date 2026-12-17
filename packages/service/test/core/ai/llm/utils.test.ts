@@ -49,7 +49,10 @@ vi.mock('@fastgpt/service/common/s3/download', () => ({
   openS3DownloadAliasByUrl: vi.fn()
 }));
 
-import { countGptMessagesTokens } from '@fastgpt/service/common/string/tiktoken/index';
+import {
+  countGptMessagesTokens,
+  countGptMessagesTokensBatch
+} from '@fastgpt/service/common/string/tiktoken/index';
 import { getImageBase64 } from '@fastgpt/service/common/file/image/utils';
 import { axios } from '@fastgpt/service/common/api/axios';
 import { openS3DownloadAliasByUrl } from '@fastgpt/service/common/s3/download';
@@ -299,6 +302,7 @@ describe('filterGPTMessageByMaxContext function tests', () => {
         { role: ChatCompletionRequestMessageRoleEnum.User, content: 'current user request' }
       ]);
       expect(mockCountGptMessagesTokens).toHaveBeenNthCalledWith(1, {
+        source: 'chat_context',
         messages: [{ role: ChatCompletionRequestMessageRoleEnum.System, content: 'System' }]
       });
     });
@@ -368,6 +372,10 @@ describe('filterGPTMessageByMaxContext function tests', () => {
         maxContext: 1000
       });
 
+      expect(countGptMessagesTokensBatch).toHaveBeenCalledExactlyOnceWith(
+        [messages.slice(4), messages.slice(1, 4)],
+        'chat_context'
+      );
       expect(result).toHaveLength(8);
       expect(result[0].role).toBe(ChatCompletionRequestMessageRoleEnum.System);
     });

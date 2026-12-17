@@ -23,6 +23,7 @@
     "@fastgpt-sdk/storage": "workspace:*",
     "@fastgpt/dal": "workspace:*",
     "@fastgpt/global": "workspace:*",
+    "@goliapkg/tiktoken-wasm": "5.9.2",
     "@langfuse/otel": "5.11.1",
     "@llamaindex/liteparse-wasm": "catalog:",
     "@maxmind/geoip2-node": "^6.3.4",

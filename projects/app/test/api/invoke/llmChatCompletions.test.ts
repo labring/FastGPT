@@ -1213,6 +1213,7 @@ describe('POST /api/invoke/llm/chat/completions', () => {
 
       expect(mocks.countGptMessagesTokens).toHaveBeenCalledTimes(2);
       expect(mocks.countGptMessagesTokens).toHaveBeenNthCalledWith(2, {
+        source: 'invoke_usage_fallback',
         messages: [
           {
             role: 'assistant',
@@ -1325,6 +1326,7 @@ describe('POST /api/invoke/llm/chat/completions', () => {
 
       expect(mocks.countGptMessagesTokens).toHaveBeenCalledTimes(2);
       expect(mocks.countGptMessagesTokens).toHaveBeenNthCalledWith(2, {
+        source: 'invoke_usage_fallback',
         messages: [
           {
             role: 'assistant',

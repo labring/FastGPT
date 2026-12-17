@@ -183,6 +183,7 @@ export const settleInvokeModelUsage = async (
         return context.usage.prompt_tokens;
       }
       return countGptMessagesTokens({
+        source: 'invoke_usage_fallback',
         messages: context.requestBody.messages as ChatCompletionMessageParam[],
         tools: context.requestBody.tools as ChatCompletionTool[] | undefined
       });
@@ -221,6 +222,7 @@ export const settleInvokeModelUsage = async (
       };
 
       return countGptMessagesTokens({
+        source: 'invoke_usage_fallback',
         messages: [assistantMessage]
       });
     })();

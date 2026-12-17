@@ -165,20 +165,20 @@ const shrinkContentToTokenBudget = async ({
   tokenLimit: number;
 }) => {
   let candidate = content.trim();
-  let currentTokens = await countPromptTokens(candidate);
+  let currentTokens = await countPromptTokens(candidate, { source: 'agent_compression' });
   if (currentTokens <= tokenLimit) return candidate;
 
   let budget = tokenLimit;
   for (let round = 0; round < 8 && currentTokens > tokenLimit; round++) {
     candidate = truncateContentByHeadTail(candidate, budget, currentTokens);
-    currentTokens = await countPromptTokens(candidate);
+    currentTokens = await countPromptTokens(candidate, { source: 'agent_compression' });
     budget = Math.max(1, Math.floor(budget * 0.82));
   }
 
   let charBudget = Math.floor(getApproxCharBudget(tokenLimit) * 0.75);
   while (currentTokens > tokenLimit && charBudget > 0) {
     candidate = truncateByChars(candidate, charBudget).trim();
-    currentTokens = await countPromptTokens(candidate);
+    currentTokens = await countPromptTokens(candidate, { source: 'agent_compression' });
     charBudget = Math.floor(charBudget * 0.72);
   }
 
@@ -203,7 +203,7 @@ const appendSourceExcerptForUnderfilledCompression = async ({
   tokenLimit: number;
 }) => {
   const targetLimit = Math.max(1, Math.floor(tokenLimit * 0.75));
-  const compressedTokens = await countPromptTokens(compressed);
+  const compressedTokens = await countPromptTokens(compressed, { source: 'agent_compression' });
   if (compressedTokens >= Math.floor(targetLimit * 0.45)) return compressed;
 
   const remainingTokens = targetLimit - compressedTokens;
@@ -246,7 +246,7 @@ const appendSourceAnchorsWithinBudget = async ({
   const targetLimit = Math.max(1, Math.floor(tokenLimit * 0.96));
   const appendStartLimit = Math.max(1, Math.floor(tokenLimit * SOURCE_ANCHOR_APPEND_SKIP_RATIO));
   const current = compressed.trim();
-  const currentTokens = await countPromptTokens(current);
+  const currentTokens = await countPromptTokens(current, { source: 'agent_compression' });
   if (currentTokens >= appendStartLimit) return current;
 
   const anchors = extractExactAnchors(source, SOURCE_ANCHOR_APPEND_MAX_COUNT).filter(
@@ -262,7 +262,7 @@ const appendSourceAnchorsWithinBudget = async ({
       'Source labels / exact anchors:',
       candidateAnchors.map((item) => `- ${item}`).join('\n')
     ].join('\n\n');
-    const candidateTokens = await countPromptTokens(candidate);
+    const candidateTokens = await countPromptTokens(candidate, { source: 'agent_compression' });
     if (candidateTokens > targetLimit) break;
 
     selectedAnchors.push(anchor);
@@ -421,14 +421,16 @@ const lightProcessToolResponse = async ({
     const parsed = JSON.parse(response);
     if (parsed) {
       const compressed = JSON.stringify(parsed);
-      const compressedTokens = await countPromptTokens(compressed);
+      const compressedTokens = await countPromptTokens(compressed, { source: 'agent_compression' });
       if (compressedTokens <= targetTokenLimit) return compressed;
 
       const structuralSummary = summarizeJsonStructure({
         compressedTokenLimit: targetTokenLimit,
         value: parsed
       });
-      const structuralSummaryTokens = await countPromptTokens(structuralSummary);
+      const structuralSummaryTokens = await countPromptTokens(structuralSummary, {
+        source: 'agent_compression'
+      });
       if (
         structuralSummaryTokens <= targetTokenLimit &&
         structuralSummaryTokens < compressedTokens
@@ -472,6 +474,7 @@ const countRequestMessagesTokens = ({
   tools?: ChatCompletionTool[];
 }) =>
   countGptMessagesTokens({
+    source: 'agent_compression',
     messages,
     ...(tools?.length ? { tools } : {})
   });
@@ -1015,9 +1018,9 @@ export const compressLargeContent = async ({
     let merged = compressedChunks.join('\n\n');
 
     // LLM 输出长度不可控，合并后仍需做一次真实 token 校验。
-    let finalTokens = await countPromptTokens(merged);
+    let finalTokens = await countPromptTokens(merged, { source: 'agent_compression' });
 
-    const sourceTokens = await countPromptTokens(content);
+    const sourceTokens = await countPromptTokens(content, { source: 'agent_compression' });
 
     logger.info('LLM chunk compression Completed', {
       originalTokens: sourceTokens,
@@ -1065,7 +1068,7 @@ export const compressLargeContent = async ({
         }
 
         merged = result.compressed;
-        finalTokens = await countPromptTokens(merged);
+        finalTokens = await countPromptTokens(merged, { source: 'agent_compression' });
 
         if (finalTokens <= compressedTokenLimit) break;
 
@@ -1113,7 +1116,7 @@ export const compressLargeContent = async ({
   };
 
   // 使用准确的 token 统计；已在结果预算内时，不需要压缩。
-  let currentTokens = await countPromptTokens(content);
+  let currentTokens = await countPromptTokens(content, { source: 'agent_compression' });
 
   if (currentTokens <= effectiveCompressedTokenLimit || isStopped()) {
     return {
@@ -1128,7 +1131,7 @@ export const compressLargeContent = async ({
   // 2. 移除 Base64 编码内容（通常是很长的字母数字字符串）
   content = content.replace(/\b[a-zA-Z0-9+\/]{100,}={0,2}\b/g, '[BASE64_DATA]');
 
-  currentTokens = await countPromptTokens(content);
+  currentTokens = await countPromptTokens(content, { source: 'agent_compression' });
   if (currentTokens <= effectiveCompressedTokenLimit || isStopped()) {
     return {
       compressed: content.trim()
@@ -1161,7 +1164,7 @@ export const compressLargeContent = async ({
   content = content.replace(/[ \t]+/g, ' ');
   content = content.replace(/\n{3,}/g, '\n\n');
 
-  currentTokens = await countPromptTokens(content);
+  currentTokens = await countPromptTokens(content, { source: 'agent_compression' });
   if (currentTokens <= effectiveCompressedTokenLimit || isStopped()) {
     return {
       compressed: content.trim()
@@ -1244,7 +1247,7 @@ export const compressToolResponse = async ({
     };
   }
 
-  const responseTokens = await countPromptTokens(response);
+  const responseTokens = await countPromptTokens(response, { source: 'agent_compression' });
   const { directReturnTokenLimit, lightProcessTokenLimit, llmCompressedTokenLimit } =
     getToolResponseCompressionLimits({
       maxContext: model.config.maxContext
@@ -1261,7 +1264,9 @@ export const compressToolResponse = async ({
     response,
     targetTokenLimit: directReturnTokenLimit
   });
-  const lightProcessedTokens = await countPromptTokens(lightProcessedResponse);
+  const lightProcessedTokens = await countPromptTokens(lightProcessedResponse, {
+    source: 'agent_compression'
+  });
 
   // 大于 20% context 的工具结果先做本地精简；精简后不超过 50% context 则不进入 LLM 压缩。
   if (lightProcessedTokens <= lightProcessTokenLimit || isStopped()) {
@@ -1287,7 +1292,9 @@ export const compressToolResponse = async ({
     return result;
   }
 
-  const compressedTokens = await countPromptTokens(result.compressed);
+  const compressedTokens = await countPromptTokens(result.compressed, {
+    source: 'agent_compression'
+  });
   if (compressedTokens > llmCompressedTokenLimit) {
     logger.warn('Tool response compression result still exceeds target', {
       reason: 'compressed_tool_response_over_target',

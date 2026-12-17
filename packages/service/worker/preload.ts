@@ -1,6 +1,5 @@
-import { getWorkerController, WorkerNameEnum } from './utils';
 import { getLogger, LogCategories } from '../common/logger';
-import { getTokenWorkerCount, getTokenWorkerResourceLimits } from './tokenWorkerConfig';
+import { getTokenCountWorkerController } from './tokenWorkerConfig';
 
 const logger = getLogger(LogCategories.SYSTEM);
 
@@ -12,19 +11,16 @@ const logger = getLogger(LogCategories.SYSTEM);
  */
 export const preLoadWorker = async () => {
   const start = Date.now();
-  const max = getTokenWorkerCount();
-  const workerController = getWorkerController({
-    name: WorkerNameEnum.countGptMessagesTokens,
-    maxReservedThreads: max,
-    resourceLimits: getTokenWorkerResourceLimits
-  });
+  const workerController = getTokenCountWorkerController();
+  const max = workerController.maxReservedThreads;
 
   await Promise.all(
-    Array.from({ length: max }, async () => {
+    Array.from({ length: max - workerController.workerQueue.length }, async () => {
       const worker = workerController.createWorker();
       // 用最小消息触发 worker 内 tokenizer 的首次加载，后续请求可复用已初始化 worker。
       await workerController.run({
         workerId: worker.id,
+        source: 'preload',
         messages: [
           {
             role: 'user',

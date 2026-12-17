@@ -479,6 +479,7 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
     const inputTokens =
       usage?.prompt_tokens ||
       (await countGptMessagesTokens({
+        source: 'llm_usage_fallback',
         messages: requestBody.messages as ChatCompletionMessageParam[],
         tools: requestBody.tools as ChatCompletionTool[] | undefined
       }));
@@ -486,6 +487,7 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
     const outputTokens =
       usage?.completion_tokens ||
       (await countGptMessagesTokens({
+        source: 'llm_usage_fallback',
         messages: [rawAssistantMessage]
       }));
 
