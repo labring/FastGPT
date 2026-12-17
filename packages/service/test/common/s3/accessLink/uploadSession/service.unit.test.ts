@@ -342,7 +342,7 @@ describe('createS3UploadSessionStore & S3 upload schemas (DI unit tests)', () =>
     ).toBe(false);
   });
 
-  it('degrades unknown upload source enums on proxy read while failing closed on security/protocol boundaries', () => {
+  it('degrades unknown upload source enums on proxy read while failing closed on create write and security/protocol boundaries', () => {
     const parsedProxy = S3ProxyUploadPayloadSchema.parse({
       bucketName: 'fastgpt-private',
       objectKey: 'dataset/team-1/future.txt',
@@ -356,8 +356,60 @@ describe('createS3UploadSessionStore & S3 upload schemas (DI unit tests)', () =>
         source: 'future-origin'
       }
     });
-    expect(parsedProxy.uploadPolicy.extensionRules?.[0]?.source).toBe('builtin');
+    expect(parsedProxy.uploadPolicy.extensionRules).toEqual([
+      { extension: '.txt', source: 'builtin', verification: 'text' }
+    ]);
+    expect(parsedProxy.fileHint).toEqual({ filename: 'future.txt' });
     expect(parsedProxy.fileHint?.source).toBeUndefined();
+
+    // 写路径创建契约对同一批未知来源必须逐字段拒绝，防止误接读契约静默降级
+    const validCreateParams = {
+      bucketName: 'fastgpt-private',
+      objectKey: 'dataset/team-1/future.txt',
+      expiredTime: new Date('2026-12-01T13:00:00.000Z'),
+      maxSize: 1024,
+      uploadPolicy: {
+        defaultContentType: 'text/plain',
+        extensionRules: [
+          { extension: '.txt', source: 'builtin' as const, verification: 'text' as const }
+        ]
+      },
+      fileHint: {
+        filename: 'future.txt',
+        source: 'local-file' as const
+      }
+    };
+    expect(CreateS3UploadAccessUrlParamsSchema.safeParse(validCreateParams).success).toBe(true);
+
+    const badRuleSource = CreateS3UploadAccessUrlParamsSchema.safeParse({
+      ...validCreateParams,
+      uploadPolicy: {
+        ...validCreateParams.uploadPolicy,
+        extensionRules: [{ extension: '.txt', source: 'future-plugin', verification: 'text' }]
+      }
+    });
+    expect(badRuleSource.success).toBe(false);
+    if (!badRuleSource.success) {
+      expect(badRuleSource.error.issues[0]).toMatchObject({
+        code: 'invalid_value',
+        path: ['uploadPolicy', 'extensionRules', 0, 'source']
+      });
+    }
+
+    const badHintSource = CreateS3UploadAccessUrlParamsSchema.safeParse({
+      ...validCreateParams,
+      fileHint: {
+        ...validCreateParams.fileHint,
+        source: 'future-origin'
+      }
+    });
+    expect(badHintSource.success).toBe(false);
+    if (!badHintSource.success) {
+      expect(badHintSource.error.issues[0]).toMatchObject({
+        code: 'invalid_value',
+        path: ['fileHint', 'source']
+      });
+    }
 
     // 校验模式（verification）、下载签名协议版本、聊天文件 sourceType 与安全裁决契约均 fail-closed
     expect(

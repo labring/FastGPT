@@ -615,8 +615,80 @@ describe('S3UploadSessionRepository live contract (Phase 1A MongoDB)', () => {
           }
         });
         const futureSourceDoc = await repo.findByTokenHash({ tokenHash: futureSourceToken });
-        expect(futureSourceDoc?.uploadPolicy.extensionRules?.[0]?.source).toBeUndefined();
-        expect(futureSourceDoc?.fileHint?.source).toBeUndefined();
+        expect(futureSourceDoc).not.toBeNull();
+        expect(futureSourceDoc!.uploadPolicy.extensionRules).toEqual([
+          { extension: '.txt', verification: 'text' }
+        ]);
+        expect(futureSourceDoc!.uploadPolicy.extensionRules?.[0]?.source).toBeUndefined();
+        expect(futureSourceDoc!.fileHint).toEqual({ filename: 'future-source.txt' });
+        expect(futureSourceDoc!.fileHint?.source).toBeUndefined();
+
+        // 写路径创建契约必须拒绝同样的未知来源，分别单字段替换并确认零写入
+        const validCreateInput = {
+          tokenHash: makeTokenHash('validsrcwrite'),
+          bucketName: 'fastgpt-private',
+          objectKey: 'chat/valid-source.txt',
+          maxSize: 1024,
+          uploadPolicy: {
+            defaultContentType: 'text/plain',
+            extensionRules: [
+              { extension: '.txt', source: 'builtin' as const, verification: 'text' as const }
+            ]
+          },
+          fileHint: {
+            filename: 'valid-source.txt',
+            source: 'local-file' as const
+          },
+          createTime: now,
+          expiresAt
+        };
+        expect(CreateS3UploadSessionWriteSchema.safeParse(validCreateInput).success).toBe(true);
+
+        const badRuleSourceToken = makeTokenHash('badrulesource');
+        const badRuleSourceInput = {
+          ...validCreateInput,
+          tokenHash: badRuleSourceToken,
+          uploadPolicy: {
+            ...validCreateInput.uploadPolicy,
+            extensionRules: [
+              { extension: '.txt', source: 'future-plugin', verification: 'text' as const }
+            ]
+          }
+        };
+        const badRuleSourceParsed = CreateS3UploadSessionWriteSchema.safeParse(badRuleSourceInput);
+        expect(badRuleSourceParsed.success).toBe(false);
+        if (!badRuleSourceParsed.success) {
+          expect(badRuleSourceParsed.error.issues[0]).toMatchObject({
+            code: 'invalid_value',
+            path: ['uploadPolicy', 'extensionRules', 0, 'source']
+          });
+        }
+        await expect(
+          Reflect.apply(repo.create, repo, [{ data: badRuleSourceInput }])
+        ).rejects.toThrow();
+        expect(await repo.findByTokenHash({ tokenHash: badRuleSourceToken })).toBeNull();
+
+        const badHintSourceToken = makeTokenHash('badhintsource');
+        const badHintSourceInput = {
+          ...validCreateInput,
+          tokenHash: badHintSourceToken,
+          fileHint: {
+            ...validCreateInput.fileHint,
+            source: 'future-origin'
+          }
+        };
+        const badHintSourceParsed = CreateS3UploadSessionWriteSchema.safeParse(badHintSourceInput);
+        expect(badHintSourceParsed.success).toBe(false);
+        if (!badHintSourceParsed.success) {
+          expect(badHintSourceParsed.error.issues[0]).toMatchObject({
+            code: 'invalid_value',
+            path: ['fileHint', 'source']
+          });
+        }
+        await expect(
+          Reflect.apply(repo.create, repo, [{ data: badHintSourceInput }])
+        ).rejects.toThrow();
+        expect(await repo.findByTokenHash({ tokenHash: badHintSourceToken })).toBeNull();
 
         const badVerificationToken = makeTokenHash('badverification');
         await ctx.insertRawRow({
