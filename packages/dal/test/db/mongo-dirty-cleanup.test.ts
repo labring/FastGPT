@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { Mongoose } from 'mongoose';
+import { Mongoose, Types } from 'mongoose';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   clearTestMongoDirtyCollections,
@@ -150,6 +150,41 @@ describe('clearTestMongoDirtyCollections cached handle tracking', () => {
     expect(await targetCol.countDocuments({})).toBe(1);
     await clearTestMongoDirtyCollections([harness.client]);
     expect(await targetCol.countDocuments({})).toBe(0);
+  });
+
+  it('cleans collections written via admin-dispatched MongoClient.bulkWrite without re-dirtying', async () => {
+    const db = harness.client.connection.db;
+    if (!db) {
+      throw new Error('Expected connected Mongo db instance');
+    }
+
+    const bulkTarget = harness.client.connection.collection('client_bulk_write_target');
+    await clearTestMongoDirtyCollections([harness.client]);
+
+    const sharedId = new Types.ObjectId();
+    await harness.client.connection.getClient().bulkWrite([
+      {
+        name: 'insertOne',
+        namespace: `${db.databaseName}.client_bulk_write_target`,
+        document: { _id: sharedId }
+      }
+    ]);
+    expect(await bulkTarget.countDocuments({})).toBe(1);
+
+    await clearTestMongoDirtyCollections([harness.client]);
+    expect(await bulkTarget.countDocuments({})).toBe(0);
+
+    // 连续复用同一 _id 验证无 E11000 残留冲突。
+    await harness.client.connection.getClient().bulkWrite([
+      {
+        name: 'insertOne',
+        namespace: `${db.databaseName}.client_bulk_write_target`,
+        document: { _id: sharedId }
+      }
+    ]);
+    expect(await bulkTarget.countDocuments({})).toBe(1);
+    await clearTestMongoDirtyCollections([harness.client]);
+    expect(await bulkTarget.countDocuments({})).toBe(0);
   });
 
   it('falls back to full database cleanup when a client was connected without monitorCommands', async () => {

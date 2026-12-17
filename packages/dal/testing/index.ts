@@ -1481,6 +1481,31 @@ const attachCommandStartedDirtyTracker = ({
       return;
     }
 
+    // MongoClient.bulkWrite / Connection.bulkWrite 通过 admin 库下发，目标集合位于 `nsInfo[].ns`。
+    if (lowerName === 'bulkwrite') {
+      const nsInfo = command?.nsInfo;
+      if (targetDbName !== undefined && Array.isArray(nsInfo)) {
+        const prefix = `${targetDbName}.`;
+        let hasUnresolvedNamespace = false;
+        for (const entry of nsInfo) {
+          const ns = isPlainRecord(entry) && typeof entry.ns === 'string' ? entry.ns : undefined;
+          if (ns === undefined) {
+            hasUnresolvedNamespace = true;
+            break;
+          }
+          if (ns.startsWith(prefix)) {
+            markCollectionDirty(state, ns.slice(prefix.length));
+          }
+        }
+        if (!hasUnresolvedNamespace) {
+          return;
+        }
+      }
+      state.needsFullDatabaseCleanup = true;
+      state.hasEverDirtied = true;
+      return;
+    }
+
     if (targetDbName !== undefined && eventDbName !== undefined && eventDbName !== targetDbName) {
       return;
     }
@@ -1732,6 +1757,25 @@ export const enableTestMongoIndexReadiness = async (
   await ensureTestMongoIndexes(uniqueClients);
 };
 
+const clearCollectionDocuments = async ({
+  collection,
+  onCleared
+}: {
+  collection: { deleteMany: (filter: Record<string, never>) => Promise<unknown> };
+  onCleared?: () => void;
+}): Promise<void> => {
+  try {
+    await collection.deleteMany({});
+    onCleared?.();
+  } catch (error: unknown) {
+    if (isNamespaceNotFoundError(error)) {
+      onCleared?.();
+      return;
+    }
+    throw error;
+  }
+};
+
 /**
  * 仅清理本用例实际发生写入的脏集合文档，避免每个用例结束调用 `listCollections()` 与全库空删。
  * 若客户端未启用 `monitorCommands` 或执行了跨集合/聚合写入，则安全降级为当前隔离库全量清理；
@@ -1748,43 +1792,24 @@ export const clearTestMongoDirtyCollections = async (
       if (!database || client.connection.readyState !== 1) return;
 
       const state = testReadinessStates.get(client);
-      if (state === undefined || state.commandMonitor === undefined) {
+      const runFullDatabaseCleanup = async (): Promise<void> => {
         const collections = await database.collections();
         await Promise.all(
           collections
             .filter((collection) => !collection.collectionName.startsWith('system.'))
-            .map((collection) =>
-              collection.deleteMany({}).catch((error: unknown) => {
-                if (isNamespaceNotFoundError(error)) {
-                  return undefined;
-                }
-                throw error;
-              })
-            )
+            .map((collection) => clearCollectionDocuments({ collection }))
         );
+      };
+
+      if (state === undefined || state.commandMonitor === undefined) {
+        await runFullDatabaseCleanup();
         return;
       }
 
       state.cleaningDepth += 1;
       try {
         if (state.needsFullDatabaseCleanup) {
-          const collections = await database.collections();
-          const names = collections
-            .map((collection) => collection.collectionName)
-            .filter((name) => !name.startsWith('system.'));
-          await Promise.all(
-            names.map((name) =>
-              database
-                .collection(name)
-                .deleteMany({})
-                .catch((error: unknown) => {
-                  if (isNamespaceNotFoundError(error)) {
-                    return undefined;
-                  }
-                  throw error;
-                })
-            )
-          );
+          await runFullDatabaseCleanup();
           state.needsFullDatabaseCleanup = false;
           state.dirtyCollectionNames.clear();
           return;
@@ -1797,22 +1822,13 @@ export const clearTestMongoDirtyCollections = async (
         const dirtyNames = Array.from(state.dirtyCollectionNames);
         await Promise.all(
           dirtyNames.map((name) =>
-            database
-              .collection(name)
-              .deleteMany({})
-              .then(
-                () => {
-                  // 仅在清理成功后移出脏集合，避免异常后残留数据被静默跳过。
-                  state.dirtyCollectionNames.delete(name);
-                },
-                (error: unknown) => {
-                  if (isNamespaceNotFoundError(error)) {
-                    state.dirtyCollectionNames.delete(name);
-                    return undefined;
-                  }
-                  throw error;
-                }
-              )
+            clearCollectionDocuments({
+              collection: database.collection(name),
+              // 仅在清理成功后移出脏集合，避免异常后残留数据被静默跳过。
+              onCleared: () => {
+                state.dirtyCollectionNames.delete(name);
+              }
+            })
           )
         );
       } finally {
