@@ -1,10 +1,10 @@
 import { isS3ObjectKey } from '../../utils';
 import { encodeS3ObjectKey } from '../../keySanitizer';
-import { ChatS3SourceTypeSchema, type ChatS3SourceType } from './type';
+import { ChatSourceTypeSchema } from '@fastgpt/global/core/chat/schema';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 
 export type ParsedChatFileS3Key = {
-  sourceType: ChatS3SourceType;
+  sourceType: ChatSourceTypeEnum;
   sourceId: string;
   uid: string;
   chatId: string;
@@ -33,7 +33,7 @@ export function parseChatFileS3Key(key: string): ParsedChatFileS3Key | null {
 
   const [, firstSegment, secondSegment, thirdSegment, fourthSegment, ...filenameParts] =
     key.split('/');
-  const sourceTypeResult = ChatS3SourceTypeSchema.safeParse(firstSegment);
+  const sourceTypeResult = ChatSourceTypeSchema.safeParse(firstSegment);
   const isSourceAwareKey = sourceTypeResult.success;
 
   const sourceType = isSourceAwareKey ? sourceTypeResult.data : ChatSourceTypeEnum.app;
@@ -67,7 +67,7 @@ export function isAuthorizedChatFileS3Key({
   chatId
 }: {
   key: string;
-  sourceType: ChatS3SourceType;
+  sourceType: ChatSourceTypeEnum;
   sourceId: string;
   uid: string;
   chatId?: string;
@@ -99,7 +99,7 @@ export function isChatFileS3KeyForChat({
   chatId
 }: {
   key: string;
-  sourceType: ChatS3SourceType;
+  sourceType: ChatSourceTypeEnum;
   sourceId: string;
   chatId?: string;
 }) {

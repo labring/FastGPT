@@ -1,7 +1,9 @@
 import { POST } from '@/web/common/api/request';
-import type {
-  InferUrlFileTypeBody,
-  InferUrlFileTypeResponse
+import { assertResponseObject } from '@/web/common/api/readBoundary';
+import {
+  InferUrlFileTypeReadSchema,
+  type InferUrlFileTypeBody,
+  type InferUrlFileTypeResponse
 } from '@fastgpt/global/openapi/common/file/api';
 import type {
   PresignChatFileGetUrlParams,
@@ -61,13 +63,20 @@ export const getUploadTempFilePresignedUrl = (
   });
 };
 
-export const inferUrlFileType = (
+export const inferUrlFileType = async (
   params: InferUrlFileTypeBody,
   config?: Parameters<typeof POST>[0]['config']
-) => {
-  return POST<InferUrlFileTypeResponse>({
-    url: '/common/file/inferUrlFileType',
-    data: params,
-    config
-  });
+): Promise<InferUrlFileTypeResponse> => {
+  const response = assertResponseObject(
+    await POST<InferUrlFileTypeResponse>({
+      url: '/common/file/inferUrlFileType',
+      data: params,
+      config
+    }),
+    'inferUrlFileType'
+  );
+  return {
+    ...response,
+    type: InferUrlFileTypeReadSchema.parse(response.type)
+  };
 };

@@ -3,9 +3,9 @@ import { MAX_MULTIPART_PART_COUNT } from '@fastgpt/global/common/file/constants'
 import {
   S3MultipartUploadStatusSchema,
   S3UploadExtensionRuleBaseSchema,
-  S3UploadExtensionRuleSourceSchema,
+  S3UploadExtensionRuleSourceReadSchema,
   S3UploadExtensionRuleVerificationSchema,
-  S3UploadFileHintSourceSchema,
+  S3UploadFileHintSourceReadSchema,
   S3UploadPolicyBaseSchema,
   UploadFileHintSchema
 } from '@fastgpt/global/common/file/s3/type';
@@ -19,7 +19,7 @@ const PositiveSafeIntegerSchema = z.number().int().positive();
 const NonNegativeSafeIntegerSchema = z.number().int().nonnegative();
 
 export const S3UploadExtensionRuleReadSchema = S3UploadExtensionRuleBaseSchema.extend({
-  source: optionalNullToUndefined(S3UploadExtensionRuleSourceSchema),
+  source: S3UploadExtensionRuleSourceReadSchema,
   verification: optionalNullToUndefined(S3UploadExtensionRuleVerificationSchema)
 });
 export type S3UploadExtensionRuleDTO = z.infer<typeof S3UploadExtensionRuleReadSchema>;
@@ -39,7 +39,7 @@ export const S3UploadFileHintReadSchema = UploadFileHintSchema.extend({
   contentType: optionalNullToUndefined(z.string().min(1)),
   declaredExtension: optionalNullToUndefined(z.string().min(1)),
   declaredFilename: optionalNullToUndefined(z.string().min(1)),
-  source: optionalNullToUndefined(S3UploadFileHintSourceSchema),
+  source: S3UploadFileHintSourceReadSchema,
   size: optionalNullToUndefined(z.number().finite().nonnegative())
 });
 export type S3UploadFileHintDTO = z.infer<typeof S3UploadFileHintReadSchema>;

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { BoolSchema } from '../../../common/zod';
+import { fallbackEnum } from '../../../common/zod/enum';
 import {
   CreatePostPresignedUrlResponseSchema,
   PresignFileUploadParamsSchema
@@ -131,19 +132,23 @@ export const InferUrlFileTypeBodySchema = z.object({
 });
 export type InferUrlFileTypeBody = z.infer<typeof InferUrlFileTypeBodySchema>;
 
+/** 外链文件类型探测响应读契约（排除已废弃 `file` 成员，跨版本未知类型回退为 `unknown`）。 */
+export const InferUrlFileTypeReadSchema = fallbackEnum(
+  [
+    ChatFileTypeEnum.image,
+    ChatFileTypeEnum.audio,
+    ChatFileTypeEnum.video,
+    ChatFileTypeEnum.document,
+    ChatFileTypeEnum.unknown
+  ] as const,
+  ChatFileTypeEnum.unknown
+);
+
 export const InferUrlFileTypeResponseSchema = z.object({
-  type: z
-    .enum([
-      ChatFileTypeEnum.image,
-      ChatFileTypeEnum.audio,
-      ChatFileTypeEnum.video,
-      ChatFileTypeEnum.document,
-      ChatFileTypeEnum.unknown
-    ])
-    .meta({
-      example: ChatFileTypeEnum.document,
-      description: '探测并归一化后的聊天文件类型'
-    }),
+  type: InferUrlFileTypeReadSchema.meta({
+    example: ChatFileTypeEnum.document,
+    description: '探测并归一化后的聊天文件类型'
+  }),
   filename: z.string().min(1).optional().meta({
     example: 'report.pdf',
     description: '探测到的带扩展名文件名；未识别出明确扩展名时省略'

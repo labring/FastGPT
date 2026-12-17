@@ -41,6 +41,7 @@ import {
 import { getUserUsages } from '@/web/support/wallet/usage/api';
 import { createOpenApiTag, getOpenApiKeys, getOpenApiTags } from '@/web/support/openapi/api';
 import { getAppChartData, searchAppChatLogs } from '@/web/core/app/api/log';
+import { inferUrlFileType } from '@/web/common/file/api';
 import { normalizeChatRecordFileTypes } from '@/web/core/chat/utils';
 import {
   ChatFileTypeEnum,
@@ -331,5 +332,23 @@ describe('frontend HTTP read boundary helpers', () => {
       value: [{ file: { type: 'future_attachment', name: 'x.bin', url: 'https://x' } }]
     });
     expect(normalizedRecord.value[0].file.type).toBe(ChatFileTypeEnum.unknown);
+
+    mocks.POST.mockResolvedValueOnce({ type: ChatFileTypeEnum.document, filename: 'a.pdf' });
+    await expect(inferUrlFileType({ url: 'https://example.com/a.pdf' })).resolves.toEqual({
+      type: ChatFileTypeEnum.document,
+      filename: 'a.pdf'
+    });
+    mocks.POST.mockResolvedValueOnce({ type: 'archive', filename: 'a.zip' });
+    await expect(inferUrlFileType({ url: 'https://example.com/a.zip' })).resolves.toEqual({
+      type: ChatFileTypeEnum.unknown,
+      filename: 'a.zip'
+    });
+    mocks.POST.mockResolvedValueOnce({ type: ChatFileTypeEnum.file, filename: 'legacy.bin' });
+    await expect(inferUrlFileType({ url: 'https://example.com/legacy.bin' })).resolves.toEqual({
+      type: ChatFileTypeEnum.unknown,
+      filename: 'legacy.bin'
+    });
+    mocks.POST.mockResolvedValueOnce(null);
+    await expect(inferUrlFileType({ url: 'https://example.com/bad' })).rejects.toThrow(TypeError);
   });
 });

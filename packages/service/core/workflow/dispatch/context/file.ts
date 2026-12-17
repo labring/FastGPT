@@ -1,5 +1,9 @@
 import { UserError } from '@fastgpt/global/common/error/utils';
-import { type ChatFileTypeEnum, ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
+import {
+  type ChatFileTypeEnum,
+  ChatRoleEnum,
+  type ChatSourceTypeEnum
+} from '@fastgpt/global/core/chat/constants';
 import {
   ChatHistoryItemResSchema,
   type AIChatItemValueItemType,
@@ -28,7 +32,6 @@ import {
   type S3ChatFilePreviewUrlGetter
 } from '../../../../common/s3/sources/chat';
 import { isAuthorizedChatFileS3Key } from '../../../../common/s3/sources/chat/key';
-import type { ChatS3SourceType } from '../../../../common/s3/sources/chat/type';
 import { isSignedDownloadAliasFilename } from '../../../../common/s3/accessLink/url';
 import { validateFileUrlDomain } from '../../../../common/security/fileUrlValidator';
 import type { RawChatFileValue } from '../../../chat/fileStoreValue';
@@ -105,7 +108,7 @@ export type WorkflowFileContext = {
 export type WorkflowFileInput = string | RawChatFileValue;
 
 export type WorkflowFileEntryScope = {
-  sourceType: ChatS3SourceType;
+  sourceType: ChatSourceTypeEnum;
   sourceId: string;
   uid: string;
   chatId: string;
