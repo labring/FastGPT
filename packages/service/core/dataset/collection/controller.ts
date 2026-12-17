@@ -1,7 +1,8 @@
 import { checkCreateResourceParent } from '../../../common/parentFolder/depth';
 import { defaultSubtreeMaxDepth } from '@fastgpt/global/common/parentFolder/subtree';
 import { assertParentPlanAcyclic } from '../../../common/parentFolder/parentPlan';
-import { UserError } from '@fastgpt/global/common/error/utils';
+import { UserConfigError, UserError } from '@fastgpt/global/common/error/utils';
+import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import {
   DatasetCollectionDataProcessModeEnum,
   DatasetCollectionTypeEnum,
@@ -18,7 +19,7 @@ import { createEntityId, type EntityId } from '@fastgpt/global/common/string/ent
 import { delImgByRelatedId } from '../../../common/file/image/controller';
 import { getLogger, LogCategories } from '../../../common/logger';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
-import { DbConfigurationError } from '@fastgpt/dal/db/errors';
+import { DbConfigurationError, isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { scheduleBatchVectorDeletion, scheduleScopeVectorDeletion } from '../vectorTask/service';
 import { checkDatasetIndexLimit } from '../../../support/permission/teamLimit';
@@ -30,6 +31,7 @@ import { rawText2Chunks, type DatasetImportTable } from '../read';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
+import { DatasetParseChunkRepoToken } from '@fastgpt/dal/db/repos/datasetParseChunk/repo';
 import type {
   DatasetCollectionBasicMetaDTO,
   DatasetCollectionDeleteDetailDTO,
@@ -52,6 +54,7 @@ import type {
   ApiCreateDatasetCollectionParams,
   CreateCollectionWithResultResponseType
 } from '@fastgpt/global/openapi/core/dataset/collection/createApi';
+import { getS3DatasetSource } from '../../../common/s3/sources/dataset';
 import { isAuthorizedDatasetFileS3Key } from '../../../common/s3/sources/dataset/key';
 import { isS3ObjectKey, removeS3TTL, scheduleS3Deletion } from '../../../common/s3/utils';
 import { getChunkImageCleanupPrefixes, parseChunkImageKey } from '../data/inlineImages/utils';
@@ -66,6 +69,10 @@ import {
   appendDatasetQaTraining,
   ensureDatasetCollectionTraining
 } from '../training/orchestration';
+import {
+  getDeletableParseRawTextS3Key,
+  scheduleDatasetParseChunksCleanup
+} from '../training/mongo/progress';
 import { enqueueDatasetTrainingBatch } from '../training/runtime';
 import { getDatasetImageIndexCapability } from '../utils';
 
@@ -485,14 +492,18 @@ export const formatCollectionParamsByDataset = async ({
   };
 };
 
-export const createCollectionAndInsertData = async ({
+/**
+ * 统一解析模型与分块配置、切分输入分块、校验 V1 条数上限与团队容量，并构造 `formattedData`。
+ */
+const prepareCollectionInsertInput = async ({
   dataset,
   rawText,
   importedTable,
   imageIds,
   createCollectionParams,
   backupParse = false,
-  tx,
+  maxChunks,
+  estimatedChunkCount,
   modelAuthContext
 }: {
   dataset: DatasetEntityType;
@@ -501,11 +512,10 @@ export const createCollectionAndInsertData = async ({
   imageIds?: string[];
   createCollectionParams: CreateOneCollectionParams;
   modelAuthContext?: DatasetModelAuthContext;
-
   backupParse?: boolean;
-
-  tx?: DbSession;
-}): Promise<CreateCollectionWithResultResponseType> => {
+  maxChunks?: number;
+  estimatedChunkCount?: number;
+}) => {
   const {
     agentModelData,
     embeddingModelData,
@@ -518,7 +528,6 @@ export const createCollectionAndInsertData = async ({
   const teamId = formatCreateCollectionParams.teamId;
   const tmbId = formatCreateCollectionParams.tmbId;
 
-  // 1. split chunks or create image chunks
   const {
     chunks,
     chunkSize,
@@ -526,9 +535,10 @@ export const createCollectionAndInsertData = async ({
   }: {
     chunks: Array<{
       q?: string;
-      a?: string; // answer or custom content
+      a?: string;
       imageId?: string;
       indexes?: string[];
+      metadata?: Record<string, unknown>;
     }>;
     chunkSize?: number;
     indexSize?: number;
@@ -536,8 +546,7 @@ export const createCollectionAndInsertData = async ({
     const { chunkSize, indexSize } = formatCreateCollectionParams;
     if (importedTable) return { chunks: importedTable.chunks, chunkSize, indexSize };
     if (rawText) {
-      // Process text chunks
-      const chunks = await rawText2Chunks({
+      const parsedChunks = await rawText2Chunks({
         rawText,
         chunkTriggerType: formatCreateCollectionParams.chunkTriggerType,
         chunkTriggerMinSize: formatCreateCollectionParams.chunkTriggerMinSize,
@@ -553,33 +562,212 @@ export const createCollectionAndInsertData = async ({
         trainingType,
         backupParse
       });
-      return { chunks, chunkSize, indexSize };
+      return { chunks: parsedChunks, chunkSize, indexSize };
     }
-
     if (imageIds) {
-      // Process image chunks
-      const chunks = imageIds.map((imageId: string) => ({
-        imageId,
-        indexes: []
-      }));
-      return { chunks };
+      return {
+        chunks: imageIds.map((imageId: string) => ({
+          imageId,
+          indexes: []
+        }))
+      };
     }
-
     return { chunks: [], chunkSize, indexSize };
   })();
 
-  // 2. auth limit
+  if (maxChunks !== undefined && chunks.length > maxChunks) {
+    throw new UserConfigError(
+      `Sync dataset import chunk count ${chunks.length} exceeds limit ${maxChunks}`,
+      i18nT('dataset:legacy_import_chunk_limit_exceeded')
+    );
+  }
+
+  // V2 模板/备份传入精确有效行数，按 100% 与 V1 保持同一准入口径
+  const insertLen =
+    estimatedChunkCount !== undefined
+      ? predictDataLimitLength(trainingMode, { length: estimatedChunkCount })
+      : predictDataLimitLength(trainingMode, chunks);
   await checkDatasetIndexLimit({
     teamId,
-    insertLen: predictDataLimitLength(trainingMode, chunks)
+    insertLen
   });
 
-  const needsParse = !rawText && !importedTable && !imageIds;
   const formattedData = chunks.map((item, chunkIndex) => ({
     ...item,
     indexes: item.indexes?.map((text) => ({ type: DatasetDataIndexTypeEnum.custom, text })),
     chunkIndex
   }));
+
+  return {
+    agentModelData,
+    embeddingModelData,
+    vlmModelData,
+    formatCreateCollectionParams,
+    trainingType,
+    trainingMode,
+    teamId,
+    tmbId,
+    chunkSize,
+    indexSize,
+    formattedData
+  };
+};
+
+export const createCollectionAndInsertData = async ({
+  dataset,
+  rawText,
+  importedTable,
+  imageIds,
+  createCollectionParams,
+  backupParse = false,
+  maxChunks,
+  estimatedChunkCount,
+  asyncStaging = false,
+  tx,
+  modelAuthContext
+}: {
+  dataset: DatasetEntityType;
+  rawText?: string;
+  importedTable?: DatasetImportTable;
+  imageIds?: string[];
+  createCollectionParams: CreateOneCollectionParams;
+  modelAuthContext?: DatasetModelAuthContext;
+
+  backupParse?: boolean;
+  /** 同步写入上限（用于已弃用的 V1 模板/备份接口兜底，超出后拒绝并提示迁移至异步 V2 接口）。 */
+  maxChunks?: number;
+  /** 异步结构化导入（V2 模板/备份）已精确计数的有效分块数，按 100% 与 V1 口径对齐校验容量。 */
+  estimatedChunkCount?: number;
+  /**
+   * 对已有正文（如站点整站爬虫 `websiteProcessor`）启用「先建集合、Worker 异步暂存转正」：
+   * 先将正文上传至临时 S3 对象，校验模型与配额（保留爬虫早停语义）后单事务建集合并绑定 `training.parse.rawTextS3Key`，
+   * 交由文档 Worker 统一走独立暂存表分页落库与搬运转正，既避免 Worker 二次爬源站，也消除先写分块后建集合路径。
+   */
+  asyncStaging?: boolean;
+
+  tx?: DbSession;
+}): Promise<CreateCollectionWithResultResponseType> => {
+  const needsParse = !rawText && !importedTable && !imageIds;
+  if (asyncStaging && !needsParse) {
+    if (tx) {
+      throw new DbConfigurationError(
+        'createCollectionAndInsertData asyncStaging cannot be combined with an external transaction'
+      );
+    }
+    if (!rawText) {
+      throw new DbConfigurationError(
+        'createCollectionAndInsertData asyncStaging requires rawText input'
+      );
+    }
+
+    const {
+      agentModelData,
+      embeddingModelData,
+      vlmModelData,
+      formatCreateCollectionParams,
+      trainingType
+    } = await formatCollectionParamsByDataset({
+      dataset,
+      createCollectionParams,
+      modelAuthContext
+    });
+    const teamId = formatCreateCollectionParams.teamId;
+    const tmbId = formatCreateCollectionParams.tmbId;
+    const datasetId = String(dataset._id);
+
+    // 保留爬虫早停语义：额度不足或模型不可用时立即中止，不建空集合。
+    await checkDatasetIndexLimit({ teamId, insertLen: 1 });
+
+    const rawTextS3Key = await getS3DatasetSource().upload({
+      datasetId,
+      buffer: Buffer.from(rawText, 'utf-8'),
+      filename: 'parse-source.txt',
+      contentType: 'text/plain; charset=UTF-8'
+    });
+
+    let collectionId = '';
+    try {
+      collectionId = await runInTransaction(
+        async (activeTx) => {
+          const collection = await createOneCollection({
+            ...formatCreateCollectionParams,
+            name: createCollectionParams.name,
+            trainingType,
+            chunkSize: formatCreateCollectionParams.chunkSize,
+            indexSize: formatCreateCollectionParams.indexSize,
+            // 不提前落盘 hashRawText/rawTextLength，待 Worker 完整转正后再原子发布 hashRawText；
+            // 若异步容量/模型校验失败，下次整站爬取可识别未落地并原地重试恢复。
+            tx: activeTx
+          });
+          const createdId = String(collection._id);
+          await ensureDatasetCollectionTraining(
+            {
+              teamId,
+              tmbId,
+              datasetId,
+              collectionId: createdId,
+              vectorModelId: embeddingModelData.modelId!,
+              agentModelId: agentModelData.modelId,
+              vlmModelId: vlmModelData?.modelId,
+              parse: true,
+              parsePayload: { rawTextS3Key }
+            },
+            activeTx
+          );
+          return createdId;
+        },
+        { dialect: 'mongo', timeoutScope: 'commit' }
+      );
+    } catch (error) {
+      if (!isDbTransactionOutcomeUnknownError(error)) {
+        await scheduleS3Deletion({
+          bucketName: 'private',
+          key: rawTextS3Key,
+          delayMs: 0
+        }).catch((cleanupError) => {
+          logger.warn(
+            'Failed to cleanup temp parse rawText S3 object after collection create error',
+            {
+              datasetId,
+              rawTextS3Key,
+              error: cleanupError
+            }
+          );
+        });
+      }
+      throw error;
+    }
+
+    await enqueueDatasetTrainingBatch({ teamId, collectionIds: [collectionId] });
+    return {
+      collectionId,
+      results: { insertLen: 0 }
+    };
+  }
+
+  const {
+    agentModelData,
+    embeddingModelData,
+    vlmModelData,
+    formatCreateCollectionParams,
+    trainingType,
+    trainingMode,
+    teamId,
+    tmbId,
+    chunkSize,
+    indexSize,
+    formattedData
+  } = await prepareCollectionInsertInput({
+    dataset,
+    rawText,
+    importedTable,
+    imageIds,
+    createCollectionParams,
+    backupParse,
+    maxChunks,
+    estimatedChunkCount,
+    modelAuthContext
+  });
 
   const create = async (activeTx: DbSession) => {
     const collection = await createOneCollection({
@@ -1073,6 +1261,22 @@ export async function delCollection({
   if (!teamId) return Promise.reject('teamId is not exist');
 
   const repo = injectRepo(DatasetCollectionRepoToken);
+  const collectionIds = collections.map((item) => String(item._id));
+  // 读取临时解析原文 S3 key 必须在 markForDeletion / deleteByIds 清空 training 之前完成。
+  const parseRawTextRows = await repo.listParseRawTextKeysByIds({
+    teamId: String(teamId),
+    collectionIds,
+    tx
+  });
+  const parseRawTextKeys = parseRawTextRows.flatMap((row) => {
+    const key = getDeletableParseRawTextS3Key({
+      key: row.training?.parse?.rawTextS3Key,
+      fileId: row.fileId,
+      datasetId: row.datasetId
+    });
+    return key ? [key] : [];
+  });
+
   if (delImg && delFile) {
     const idsByDataset = new Map<string, string[]>();
     for (const item of collections) {
@@ -1081,8 +1285,9 @@ export async function delCollection({
       ids.push(String(item._id));
       idsByDataset.set(datasetId, ids);
     }
-    for (const [datasetId, collectionIds] of idsByDataset) {
-      const count = await repo.markForDeletion({ teamId, datasetId, collectionIds, tx });
+    await deleteFiles(parseRawTextKeys, tx);
+    for (const [datasetId, ids] of idsByDataset) {
+      const count = await repo.markForDeletion({ teamId, datasetId, collectionIds: ids, tx });
       if (count)
         tx.afterCommit(async () => {
           await collectionDeleteMQService.addJob({ teamId, datasetId });
@@ -1092,9 +1297,8 @@ export async function delCollection({
   }
 
   const datasetIds = [...new Set(collections.map((item) => String(item.datasetId)))];
-  const collectionIds = collections.map((item) => String(item._id));
   const data = injectRepo(DatasetDataRepoToken);
-  const keys: string[] = [];
+  const keys: string[] = [...parseRawTextKeys];
   if (delImg) {
     const scopes = await repo.listChunkImageScopesByIds({ teamId, collectionIds, tx });
     const images = await data.listImageRefsByCollections({
@@ -1123,6 +1327,13 @@ export async function delCollection({
   await data.deleteByScope({ scope: { teamId, datasetIds, collectionIds }, tx });
   await deleteCollectionPermissions({ teamId, collectionIds, tx });
   await deleteFiles(keys, tx);
+  tx.afterCommit(() =>
+    scheduleDatasetParseChunksCleanup({
+      teamId: String(teamId),
+      datasetIds,
+      collectionIds
+    })
+  );
 }
 
 /** 每轮从主库重新取标记。每批独立提交，崩溃后从剩余分块继续，不需要额外的进度记录。 */
@@ -1177,6 +1388,18 @@ export async function cleanupDeletedCollections({ teamId, datasetId }: DatasetDe
           return false;
         }
         if (await qa.deleteMany({ ...scope, batchSize: 500 })) return false;
+        if (
+          await injectRepo(DatasetParseChunkRepoToken).deleteBatchByScope({
+            scope: {
+              teamId,
+              datasetIds: [datasetId],
+              collectionIds
+            },
+            limit: 500,
+            tx
+          })
+        )
+          return false;
 
         // 最后一批才移除删除凭据。ACL、旧图及源文件清理登记失败时整轮回滚。
         await deleteImages(collections, collections, tx);

@@ -92,7 +92,8 @@ vi.mock('@fastgpt/service/common/s3/utils', () => ({
 }));
 
 vi.mock('@fastgpt/service/core/dataset/training/orchestration', () => ({
-  appendDatasetIndexTraining: mockAppendDatasetIndexTraining
+  appendDatasetIndexTraining: mockAppendDatasetIndexTraining,
+  assertDatasetCollectionWritableDuringSync: vi.fn().mockResolvedValue(undefined)
 }));
 
 vi.mock('@fastgpt/service/core/dataset/training/runtime', () => ({

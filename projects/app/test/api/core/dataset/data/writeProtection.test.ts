@@ -1,9 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import {
   DatasetDataIndexStageEnum,
   DatasetDataIndexStatusEnum,
   type DatasetDataStoredIndexStatus
 } from '@fastgpt/global/core/dataset/data/constants';
+import { isApiHttpError } from '@fastgpt/service/common/http/apiError';
 import { insertDatasetDataDoc } from '@test/utils/datasetDataFixture';
 import type { getRootUser } from '@test/datas/users';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
@@ -128,6 +132,38 @@ describe('pending index data write protection', () => {
 
     expect(result.datasetData.q).toBe('chunk');
     expect(result.datasetData.indexStatus).toBe(DatasetDataIndexStatusEnum.indexing);
+  });
+
+  /** 同步原地替换窗口（clearBeforePromote=true）拦截数据级写接口返回 409，同时保持读接口可用。 */
+  it('rejects data-level writes with 409 during sync clearBeforePromote window while keeping reads allowed', async () => {
+    const { root, dataset, collection, data } = await createData(
+      DatasetDataIndexStatusEnum.indexed
+    );
+    await injectRepo(DatasetCollectionRepoToken).bumpOrInitializeTraining({
+      teamId: String(root.teamId),
+      datasetId: String(dataset._id),
+      collectionId: String(collection._id),
+      mode: {
+        kind: 'initialize',
+        usageId: createEntityId(),
+        activateParse: true,
+        parsePayload: { clearBeforePromote: true }
+      }
+    });
+
+    await expect(
+      authDatasetData({
+        ...(buildAuthReq(root) as any),
+        dataId: String(data._id),
+        assertWritable: true
+      })
+    ).rejects.toSatisfy((error: unknown) => isApiHttpError(error) && error.statusCode === 409);
+
+    const readResult = await authDatasetData({
+      ...(buildAuthReq(root) as any),
+      dataId: String(data._id)
+    });
+    expect(readResult.datasetData.q).toBe('chunk');
   });
 });
 

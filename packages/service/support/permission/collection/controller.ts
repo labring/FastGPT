@@ -99,7 +99,7 @@ export async function createCollectionPermission({
 }
 
 /**
- * 重训 / 同步等「删除原集合并以新 _id 重建」场景的权限迁移。
+ * 重训等「删除原集合并以新 _id 重建」场景的权限迁移。
  *
  * 重建会生成新的 collection `_id`，而创建流程只会写入默认快照（继承态 = 父级 + owner，
  * 独立态 = 仅 owner），因此不迁移就会丢掉原集合的权限配置：独立态集合失去全部自定义协作者，

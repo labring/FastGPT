@@ -116,7 +116,7 @@ const TolerantIndexesReadSchema = z
   .optional()
   .transform((val) => parseTolerantRecordArray(val, DatasetDataIndexItemReadSchema) ?? []);
 
-const TolerantImageDescMapReadSchema = z
+export const TolerantImageDescMapReadSchema = z
   .unknown()
   .optional()
   .transform((val) => {
@@ -127,10 +127,12 @@ const TolerantImageDescMapReadSchema = z
     return Object.fromEntries(entries);
   });
 
-const TolerantMetadataReadSchema = z
-  .unknown()
+// 使用 z.record().optional().catch(undefined) 而非 isPlainRecord，确保顶层 BSON Date / ObjectId
+// 这类非普通对象也与上层 OpenAPI z.record 响应契约一致地归一化为 undefined，同时保留普通对象内嵌日期。
+export const TolerantMetadataReadSchema = z
+  .record(z.string(), z.unknown())
   .optional()
-  .transform((val) => (isPlainRecord(val) ? val : undefined));
+  .catch(undefined);
 
 export const DatasetDataDraftIndexReadSchema = z.object({
   type: DatasetDataIndexTypeReadSchema,
@@ -138,7 +140,7 @@ export const DatasetDataDraftIndexReadSchema = z.object({
 });
 export type DatasetDataDraftIndexDTO = z.infer<typeof DatasetDataDraftIndexReadSchema>;
 
-const TolerantDraftIndexesReadSchema = z
+export const TolerantDraftIndexesReadSchema = z
   .unknown()
   .optional()
   .transform((val) => parseTolerantRecordArray(val, DatasetDataDraftIndexReadSchema));
@@ -869,6 +871,14 @@ export type DatasetDataRepository = {
     afterId?: string;
     tx: DbSession;
   }) => Promise<{ _id: string; datasetId: string; collectionId: string; vectorIds: string[] }[]>;
+  /** 按单集合有界分页读取待清空分块及其已写入向量 ID（含尚无向量的待索引分块），供同步原地更新 `clearing` 子阶段逐批清理。 */
+  listBatchForClearing: (params: {
+    teamId: string;
+    datasetId: string;
+    collectionId: string;
+    limit: number;
+    tx: DbSession;
+  }) => Promise<{ _id: string; vectorIds: string[] }[]>;
 
   existsBySynonymVersionNotEqual: (
     params: {
@@ -1175,6 +1185,16 @@ export type DatasetDataRepository = {
   ) => Promise<number>;
 
   deleteById: (params: { id: string } & DbWriteOptions) => Promise<number>;
+
+  /** 在单集合作用域内按 ID 批量精确删除分块，供同步原地更新 `clearing` 子阶段按页提交。 */
+  deleteByIds: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      collectionId: string;
+      ids: readonly string[];
+    } & DbWriteOptions
+  ) => Promise<number>;
 
   deleteByScope: (
     params: { scope: DatasetDataDeleteScope; maxTimeMs?: number } & DbWriteOptions

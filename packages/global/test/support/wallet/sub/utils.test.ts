@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { StandardSubLevelEnum } from '../../../../support/wallet/sub/constants';
+import { i18nT } from '../../../../common/i18n/utils';
+import { UNKNOWN_ENUM_VALUE } from '../../../../common/zod/enum';
+import {
+  StandardSubLevelEnum,
+  SubModeEnum,
+  subModeMap
+} from '../../../../support/wallet/sub/constants';
 import type { SubPlanType } from '../../../../support/wallet/sub/type';
-import { getRuntimeSubPlansConfig } from '../../../../support/wallet/sub/utils';
+import { getRuntimeSubPlansConfig, getSubModeLabel } from '../../../../support/wallet/sub/utils';
 
 describe('getRuntimeSubPlansConfig', () => {
   it.each([undefined, false, true])(
@@ -118,5 +124,13 @@ describe('getRuntimeSubPlansConfig', () => {
       priceDescription: 'Advanced price',
       customFormUrl: 'https://example.com/contact'
     });
+  });
+});
+
+describe('getSubModeLabel', () => {
+  it('returns mapped label for known billing modes and falls back to common:UnKnow', () => {
+    expect(getSubModeLabel(SubModeEnum.month)).toBe(subModeMap[SubModeEnum.month].label);
+    expect(getSubModeLabel(SubModeEnum.year)).toBe(subModeMap[SubModeEnum.year].label);
+    expect(getSubModeLabel(UNKNOWN_ENUM_VALUE)).toBe(i18nT('common:UnKnow'));
   });
 });

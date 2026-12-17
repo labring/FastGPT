@@ -11,6 +11,7 @@ import type { GetDatasetCollectionsProps } from '@/global/core/api/datasetReq';
 import type {
   CreateApiCollectionV2BodyType,
   CreateApiCollectionV2ResponseType,
+  CreateAsyncCollectionResponseType,
   ExternalFileCreateDatasetCollectionParams,
   CreateCollectionByFileIdBodyType,
   ReTrainingCollectionBodyType,
@@ -399,8 +400,8 @@ export const postBackupDatasetCollection = ({
   formData.append('file', file, file.name);
   formData.append('data', JSON.stringify({ datasetId }));
 
-  return POST({
-    url: `/core/dataset/collection/create/backup`,
+  return POST<CreateAsyncCollectionResponseType>({
+    url: `/core/dataset/collection/create/backupV2`,
     data: formData,
     config: {
       timeout: 600000,
@@ -426,8 +427,8 @@ export const postTemplateDatasetCollection = ({
   formData.append('file', file, file.name);
   formData.append('data', JSON.stringify({ datasetId }));
 
-  return POST({
-    url: `/core/dataset/collection/create/template`,
+  return POST<CreateAsyncCollectionResponseType>({
+    url: `/core/dataset/collection/create/templateV2`,
     data: formData,
     config: {
       timeout: 600000,

@@ -92,7 +92,8 @@ describe('create collection parent checks', () => {
       title: 'synced-file',
       rawText: 'updated external body'
     });
-    expect(await syncCollection({ ...file!, hashRawText: 'old-hash', dataset })).toBe(
+    // 首次导入尚未落地（库中无 hashRawText），直接传仓储记录刷新解析时保留目录与图片前缀且不挂 clearBeforePromote
+    expect(await syncCollection({ ...file!, dataset })).toBe(
       DatasetCollectionSyncResultEnum.success
     );
     const synced = (
@@ -100,10 +101,38 @@ describe('create collection parent checks', () => {
         teamId: String(scope.teamId),
         datasetId: scope.datasetId
       })
-    ).find((item) => item.apiFileId === 'file-20' && item.name === 'synced-file');
+    ).find((item) => item.apiFileId === 'file-20');
     expect(String(synced?.parentId)).toBe(String(parentId));
-    expect(String(synced?._id)).not.toBe(String(file!._id));
+    expect(String(synced?._id)).toBe(String(file!._id));
     expect(synced?.chunkImagePrefixId).toBe(String(file!._id));
+    const syncedWithTraining = await injectRepo(DatasetCollectionRepoToken).findById({
+      id: String(synced!._id)
+    });
+    expect(syncedWithTraining?.training?.parse).toEqual({
+      status: 'active',
+      rawTextS3Key: expect.stringMatching(new RegExp(`^dataset/${scope.datasetId}/`)),
+      pendingName: 'synced-file'
+    });
+
+    // 真实在库中完成落地（持久化 hashRawText）后再同步新正文，才按权威库状态挂上 clearBeforePromote
+    const colRepo = injectRepo(DatasetCollectionRepoToken);
+    await colRepo.claimTrainingRun({ collectionId: String(file!._id), runId: 'initial-land-run' });
+    await colRepo.completeTrainingParse({
+      collectionId: String(file!._id),
+      runId: 'initial-land-run',
+      update: { hashRawText: 'persisted-old-hash', rawTextLength: 10 }
+    });
+    const landedFile = await colRepo.findById({ id: String(file!._id) });
+    expect(await syncCollection({ ...landedFile!, dataset })).toBe(
+      DatasetCollectionSyncResultEnum.success
+    );
+    const replacedWithTraining = await colRepo.findById({ id: String(file!._id) });
+    expect(replacedWithTraining?.training?.parse).toEqual({
+      status: 'active',
+      rawTextS3Key: expect.stringMatching(new RegExp(`^dataset/${scope.datasetId}/`)),
+      pendingName: 'synced-file',
+      clearBeforePromote: true
+    });
 
     // 同父级混合批次也不能复用外部资源的深度校验结果，绕过普通创建限制。
     await expect(

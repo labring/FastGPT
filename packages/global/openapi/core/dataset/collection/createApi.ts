@@ -65,6 +65,12 @@ export type CreateCollectionWithResultResponseType = z.infer<
   typeof CreateCollectionWithResultResponseSchema
 >;
 
+// 异步创建集合 Response Schema（仅返回集合 ID，不返回同步写入长度）
+export const CreateAsyncCollectionResponseSchema = z.object({
+  collectionId: ObjectIdSchema.meta({ description: '新创建的集合 ID' })
+});
+export type CreateAsyncCollectionResponseType = z.infer<typeof CreateAsyncCollectionResponseSchema>;
+
 /* ============================================================================
  * API: 创建集合（通用）
  * Route: POST /core/dataset/collection/create
@@ -234,8 +240,9 @@ export const CreateImageCollectionMultipartSchema = z.object({
 });
 
 /* ============================================================================
- * API: 导入备份 CSV 或 Excel 文件创建集合
+ * API: 导入备份 CSV 或 Excel 文件创建集合（V1 同步，已弃用；V2 异步）
  * Route: POST /core/dataset/collection/create/backup
+ * Route: POST /core/dataset/collection/create/backupV2
  * Content-Type: multipart/form-data
  * ============================================================================ */
 // handler 内 parse 用
@@ -257,8 +264,9 @@ export const CreateBackupCollectionMultipartSchema = z.object({
 });
 
 /* ============================================================================
- * API: 导入模板 CSV 或 Excel 文件创建集合
+ * API: 导入模板 CSV 或 Excel 文件创建集合（V1 同步，已弃用；V2 异步）
  * Route: POST /core/dataset/collection/create/template
+ * Route: POST /core/dataset/collection/create/templateV2
  * Content-Type: multipart/form-data
  * ============================================================================ */
 // handler 内 parse 用

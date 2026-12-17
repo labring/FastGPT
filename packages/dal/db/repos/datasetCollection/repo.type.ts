@@ -17,6 +17,7 @@ import {
   DatasetCollectionTrainingStatusSchema,
   type CollectionTagFilterItem,
   type CollectionTagValueType,
+  type DatasetCollectionParsePayload,
   type DatasetCollectionTrainingPausedStatus
 } from '@fastgpt/global/core/dataset/type';
 import { nullishToDefault, PersistedDateSchema } from '../../parse';
@@ -111,7 +112,14 @@ export const DatasetCollectionTrainingReadSchema = z.object({
   parse: optionalNullToUndefined(
     z.object({
       status: DatasetCollectionParseStatusWriteSchema,
-      errorMsg: optionalNullToUndefined(z.string())
+      errorMsg: optionalNullToUndefined(z.string()),
+      rawTextS3Key: optionalNullToUndefined(z.string().min(1)),
+      pendingName: optionalNullToUndefined(z.string()),
+      clearBeforePromote: optionalNullToUndefined(z.boolean()),
+      parseRunId: optionalNullToUndefined(z.string().min(1)),
+      stagedCount: optionalNullToUndefined(z.number().int().nonnegative()),
+      nextPromoteSeq: optionalNullToUndefined(z.number().int().nonnegative()),
+      pendingHashRawText: optionalNullToUndefined(z.string())
     })
   ),
   usageId: EntityIdSchema,
@@ -130,7 +138,14 @@ export const DatasetCollectionTrainingWriteSchema = z.object({
   parse: z
     .object({
       status: DatasetCollectionParseStatusWriteSchema,
-      errorMsg: z.string().optional()
+      errorMsg: z.string().optional(),
+      rawTextS3Key: z.string().min(1).optional(),
+      pendingName: z.string().optional(),
+      clearBeforePromote: z.boolean().optional(),
+      parseRunId: z.string().min(1).optional(),
+      stagedCount: z.number().int().nonnegative().optional(),
+      nextPromoteSeq: z.number().int().nonnegative().optional(),
+      pendingHashRawText: z.string().optional()
     })
     .optional(),
   usageId: EntityIdStringSchema,
@@ -174,6 +189,7 @@ export const DatasetCollectionReadSchema = z.object({
 
   rawTextLength: optionalNullToUndefined(z.number()),
   hashRawText: optionalNullToUndefined(z.string()),
+  parseIncomplete: optionalNullToUndefined(z.boolean()),
 
   metadata: optionalNullToUndefined(z.record(z.string(), z.unknown())),
   forbid: optionalNullToUndefined(z.boolean()),
@@ -358,6 +374,25 @@ export type DatasetCollectionChunkImageScopeDTO = z.infer<
   typeof DatasetCollectionChunkImageScopeReadSchema
 >;
 
+/** 删除集合前回收临时解析原文 S3 对象的窄 Read Schema。 */
+export const DatasetCollectionParseRawTextKeyReadSchema = z.object({
+  _id: EntityIdSchema,
+  datasetId: EntityIdSchema,
+  fileId: optionalNullToUndefined(z.string()),
+  training: optionalNullToUndefined(
+    z.object({
+      parse: optionalNullToUndefined(
+        z.object({
+          rawTextS3Key: optionalNullToUndefined(z.string().min(1))
+        })
+      )
+    })
+  )
+});
+export type DatasetCollectionParseRawTextKeyDTO = z.infer<
+  typeof DatasetCollectionParseRawTextKeyReadSchema
+>;
+
 /** 删库/清空知识库资源回收窄 Read Schema。 */
 export const DatasetCollectionCleanupTargetReadSchema = DatasetCollectionReadSchema.pick({
   _id: true,
@@ -366,6 +401,16 @@ export const DatasetCollectionCleanupTargetReadSchema = DatasetCollectionReadSch
   fileId: true,
   metadata: true,
   chunkImagePrefixId: true
+}).extend({
+  training: optionalNullToUndefined(
+    z.object({
+      parse: optionalNullToUndefined(
+        z.object({
+          rawTextS3Key: optionalNullToUndefined(z.string().min(1))
+        })
+      )
+    })
+  )
 });
 export type DatasetCollectionCleanupTargetDTO = z.infer<
   typeof DatasetCollectionCleanupTargetReadSchema
@@ -581,6 +626,7 @@ export type DatasetCollectionTrainingStatusDTO = z.infer<
 export const DatasetCollectionTrainingAdmissionReadSchema = DatasetCollectionReadSchema.pick({
   _id: true,
   name: true,
+  fileId: true,
   training: true
 });
 export type DatasetCollectionTrainingAdmissionDTO = z.infer<
@@ -659,6 +705,7 @@ export const CreateDatasetCollectionWriteSchema = z.object({
   externalFileUrl: z.string().optional(),
   rawTextLength: z.number().optional(),
   hashRawText: z.string().optional(),
+  parseIncomplete: z.boolean().optional(),
   metadata: z.record(z.string(), z.unknown()).optional(),
   forbid: z.boolean().optional(),
   inheritPermission: z.boolean().optional(),
@@ -1020,6 +1067,9 @@ export type DatasetCollectionRepository = {
   listChunkImageScopesByIds: (
     params: { teamId: string; collectionIds: readonly string[] } & DbReadOptions
   ) => Promise<DatasetCollectionChunkImageScopeDTO[]>;
+  listParseRawTextKeysByIds: (
+    params: { teamId: string; collectionIds: readonly string[] } & DbReadOptions
+  ) => Promise<DatasetCollectionParseRawTextKeyDTO[]>;
   listDatasetCleanupTargets: (
     params: { teamId: string; datasetIds: readonly string[] } & DbReadOptions
   ) => Promise<DatasetCollectionCleanupTargetDTO[]>;
@@ -1208,9 +1258,18 @@ export type DatasetCollectionRepository = {
   lockActiveTrainingForReconcile: (
     params: { collectionId: string } & DbWriteOptions
   ) => Promise<DatasetCollectionReconcileLockDTO | null>;
-  hasActiveTrainingParse: (
+  findActiveTrainingParseState: (
     params: { collectionId: string; runId: string } & DbReadOptions
-  ) => Promise<boolean | null>;
+  ) => Promise<
+    | ({
+        active: boolean;
+        parseRunId?: string;
+        stagedCount?: number;
+        nextPromoteSeq?: number;
+        pendingHashRawText?: string;
+      } & DatasetCollectionParsePayload)
+    | null
+  >;
   claimTrainingRun: (
     params: { collectionId: string; runId: string } & DbWriteOptions
   ) => Promise<DatasetCollectionDTO | null>;
@@ -1244,18 +1303,78 @@ export type DatasetCollectionRepository = {
     params: { collectionId: string; runId: string; itemId?: string } & DbWriteOptions
   ) => Promise<void>;
   failTrainingParse: (
-    params: { collectionId: string; runId: string; errorMsg: string } & DbWriteOptions
-  ) => Promise<boolean>;
-  completeTrainingParse: (
     params: {
       collectionId: string;
       runId: string;
+      errorMsg: string;
+      /** 仅在已提交批次（清旧/转正）发生确定性完整性失败时显式传入，匹配同一 parseRunId 落到 error 终态并保留 parseRunId 标记。 */
+      expectedParseRunId?: string;
+    } & DbWriteOptions
+  ) => Promise<boolean>;
+  commitTrainingParseStaging: (
+    params: {
+      collectionId: string;
+      runId: string;
+      parseRunId: string;
+      stagedCount: number;
       update?: (
         | { name?: undefined; nameSortKey?: undefined }
         | { name: string; nameSortKey: string }
       ) & {
         rawTextLength?: number;
         hashRawText?: string;
+        updateTime?: Date;
+      };
+    } & DbWriteOptions
+  ) => Promise<boolean>;
+  /** 在清旧阶段首次改动正式表时清除旧版已落地哈希并标记残缺态，避免后续取消或重同步将残缺集合误判为完整版本。 */
+  markTrainingParseFormalMutated: (
+    params: {
+      collectionId: string;
+      runId: string;
+      parseRunId: string;
+    } & DbWriteOptions
+  ) => Promise<boolean>;
+  /** 在同步原地更新清空旧分块与旧向量后关闭 `clearBeforePromote` 标记（0 分块时一并关闭 `training.parse` 并发布已落地哈希）。 */
+  finishTrainingParseClearing: (
+    params: {
+      collectionId: string;
+      runId: string;
+      parseRunId: string;
+      completeParse?: boolean;
+      hashRawText?: string;
+    } & DbWriteOptions
+  ) => Promise<boolean>;
+  /** 在每页转正事务内原子推进已连续搬运序号，防止缺页或并发乱序推进。 */
+  advanceTrainingParsePromotion: (
+    params: {
+      collectionId: string;
+      runId: string;
+      parseRunId: string;
+      expectedNextSeq: number;
+      nextSeq: number;
+    } & DbWriteOptions
+  ) => Promise<boolean>;
+  /** 检查指定解析批次是否已提交或仍被活跃执行权持有，供孤儿暂存回收保护已提交与在途写入数据。 */
+  isTrainingParseRunProtected: (
+    params: {
+      collectionId: string;
+      parseRunId: string;
+      trainingRunId?: string;
+    } & DbReadOptions
+  ) => Promise<boolean>;
+  completeTrainingParse: (
+    params: {
+      collectionId: string;
+      runId: string;
+      expectedParseRunId?: string;
+      update?: (
+        | { name?: undefined; nameSortKey?: undefined }
+        | { name: string; nameSortKey: string }
+      ) & {
+        rawTextLength?: number;
+        hashRawText?: string;
+        updateTime?: Date;
       };
     } & DbWriteOptions
   ) => Promise<boolean>;
@@ -1284,10 +1403,27 @@ export type DatasetCollectionRepository = {
       datasetId: string;
       collectionId: string;
       mode:
-        | { kind: 'bump'; resume?: boolean; activateParse?: boolean }
-        | { kind: 'initialize'; usageId: string; activateParse?: boolean };
+        | {
+            kind: 'bump';
+            resume?: boolean;
+            activateParse?: boolean;
+            parsePayload?: DatasetCollectionParsePayload;
+          }
+        | {
+            kind: 'initialize';
+            usageId: string;
+            activateParse?: boolean;
+            parsePayload?: DatasetCollectionParsePayload;
+          };
     } & DbWriteOptions
-  ) => Promise<void>;
+  ) => Promise<boolean>;
+  /**
+   * 写分块事务内互斥守卫（供手工分块新增/编辑/删除与自定义索引增改删共用）：
+   * 在集合文档上原子获取写锁并拒绝处于同步原地替换待清空窗口（`clearBeforePromote: true`）的集合，返回 `false`。
+   */
+  lockForChunkWrite: (
+    params: { teamId: string; datasetId: string; collectionId: string } & DbWriteOptions
+  ) => Promise<boolean>;
   bulkUpdateTrainingForRebuild: (
     params: {
       teamId: string;

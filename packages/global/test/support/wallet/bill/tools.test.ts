@@ -1,5 +1,21 @@
 import { describe, it, expect } from 'vitest';
-import { getMinPointsByMonth, calculatePrice } from '@fastgpt/global/support/wallet/bill/tools';
+import { i18nT } from '@fastgpt/global/common/i18n/utils';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
+import {
+  BillPayWayEnum,
+  BillStatusEnum,
+  BillTypeEnum,
+  billPayWayMap,
+  billStatusMap,
+  billTypeMap
+} from '@fastgpt/global/support/wallet/bill/constants';
+import {
+  getMinPointsByMonth,
+  calculatePrice,
+  getBillPayWayLabel,
+  getBillStatusLabel,
+  getBillTypeLabel
+} from '@fastgpt/global/support/wallet/bill/tools';
 import type { PriceOption } from '@fastgpt/global/support/wallet/bill/type';
 
 describe('wallet/bill/tools', () => {
@@ -139,6 +155,23 @@ describe('wallet/bill/tools', () => {
         const option = {} as PriceOption;
         expect(() => calculatePrice(10, option)).toThrow('Invalid price option type');
       });
+    });
+  });
+
+  describe('bill enum label helpers', () => {
+    it('returns mapped i18n keys for known enums and falls back to common:UnKnow for unknown', () => {
+      expect(getBillTypeLabel(BillTypeEnum.standSubPlan)).toBe(
+        billTypeMap[BillTypeEnum.standSubPlan].label
+      );
+      expect(getBillTypeLabel(UNKNOWN_ENUM_VALUE)).toBe(i18nT('common:UnKnow'));
+
+      expect(getBillStatusLabel(BillStatusEnum.SUCCESS)).toBe(
+        billStatusMap[BillStatusEnum.SUCCESS].label
+      );
+      expect(getBillStatusLabel(UNKNOWN_ENUM_VALUE)).toBe(i18nT('common:UnKnow'));
+
+      expect(getBillPayWayLabel(BillPayWayEnum.wx)).toBe(billPayWayMap[BillPayWayEnum.wx].label);
+      expect(getBillPayWayLabel(UNKNOWN_ENUM_VALUE)).toBe(i18nT('common:UnKnow'));
     });
   });
 });

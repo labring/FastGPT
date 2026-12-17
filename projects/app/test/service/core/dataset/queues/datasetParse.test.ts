@@ -1,4 +1,5 @@
 import { setTestLicenseActive } from '@test/utils/instanceConfigSnapshot';
+import { hashStr } from '@fastgpt/global/common/string/tools';
 import {
   DatasetCollectionDataProcessModeEnum,
   DatasetCollectionTypeEnum,
@@ -8,6 +9,7 @@ import {
 import { Types } from '@fastgpt/service/common/mongo';
 import { DatasetDataIndexTypeEnum } from '@fastgpt/global/core/dataset/data/constants';
 import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
+import { streamDatasetBackupCsvBatches } from '@fastgpt/service/core/dataset/read';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
@@ -167,6 +169,9 @@ describe('prepareDatasetCollectionParse model validation', () => {
       totalOutputTokens: 1
     });
     expect(await parse()).toMatchObject({
+      collectionUpdate: {
+        hashRawText: hashStr('Original source text.')
+      },
       trainingData: [{ q: 'AI paragraph text.' }],
       paragraphUsage: { inputTokens: 2, outputTokens: 1 }
     });
@@ -205,7 +210,35 @@ describe('prepareDatasetCollectionParse CSV structured collections', () => {
     DatasetCollectionDataProcessModeEnum.backup
   ])('keeps every CSV row when reparsing a %s collection', async (trainingType) => {
     const parse = await createParse({ trainingType });
-    const data = (await parse())?.trainingData ?? [];
+    const prepared = await parse();
+
+    // 结构化 CSV 改为向 Worker 返回 streamCsvRawText 流式分批落暂存，避免全量构造 trainingData 数组。
+    expect(prepared?.trainingData).toBeUndefined();
+    expect(prepared?.streamCsvRawText).toBe(templateCsv);
+
+    const data: Array<{
+      q: string;
+      a?: string;
+      indexes?: Array<{ type: DatasetDataIndexTypeEnum; text: string }>;
+      metadata?: Record<string, unknown>;
+    }> = [];
+    await streamDatasetBackupCsvBatches({
+      rawText: prepared!.streamCsvRawText!,
+      batchSize: 2,
+      onBatch: async (batch) => {
+        data.push(
+          ...batch.map((item) => ({
+            q: item.q,
+            a: item.a,
+            metadata: item.metadata,
+            indexes: item.indexes?.map((text) => ({
+              type: DatasetDataIndexTypeEnum.custom,
+              text
+            }))
+          }))
+        );
+      }
+    });
 
     expect(data).toHaveLength(3);
     expect(data.map((item) => item.q)).toEqual(['问题一', '问题二', '问题三']);

@@ -6,6 +6,7 @@ import MyIcon from '@fastgpt/web/components/common/Icon';
 import { useForm } from 'react-hook-form';
 import { useToast } from '@fastgpt/web/hooks/useToast';
 import { postCreatePayBill } from '@/web/support/wallet/bill/api';
+import { handleCreatedPayBillResult } from '@/web/support/wallet/bill/utils';
 import { BillTypeEnum } from '@fastgpt/global/support/wallet/bill/constants';
 import QRCodePayModal, { type QRPayProps } from '@/components/support/wallet/QRCodePayModal';
 import MyNumberInput from '@fastgpt/web/components/common/Input/NumberInput';
@@ -79,10 +80,16 @@ const ExtraPlan = ({
         month,
         extraDatasetSize: datasetSize
       });
-      setQRPayData({
-        tip: t('price:button.extra_dataset_size_tip'),
-        billId: res.billId!,
-        ...res
+      handleCreatedPayBillResult({
+        res,
+        t,
+        toast,
+        onOpenQrPay: (qrPayData) => {
+          setQRPayData({
+            tip: t('price:button.extra_dataset_size_tip'),
+            ...qrPayData
+          });
+        }
       });
     },
     {
@@ -117,10 +124,16 @@ const ExtraPlan = ({
         month: month
       });
 
-      setQRPayData({
-        tip: t('price:button.extra_points_tip'),
-        billId: res.billId!,
-        ...res
+      handleCreatedPayBillResult({
+        res,
+        t,
+        toast,
+        onOpenQrPay: (qrPayData) => {
+          setQRPayData({
+            tip: t('price:button.extra_points_tip'),
+            ...qrPayData
+          });
+        }
       });
     },
     {

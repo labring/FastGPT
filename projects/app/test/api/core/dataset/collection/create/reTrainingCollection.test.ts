@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createManagedDbSession } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
+import { createNextHttpContext } from '@test/utils/httpFixture';
 
 const {
   mockReadChunkImagePrefixId,
@@ -119,6 +120,7 @@ describe('reTrainingCollection', () => {
     );
     mockReadChunkImagePrefixId.mockResolvedValue(sourceCollectionId);
     mockCollectionTagsToTagLabel.mockResolvedValue(['tag-label']);
+    mockAddAuditLog.mockResolvedValue(undefined);
     mockGetCollectionCollaborators.mockResolvedValue([]);
     mockCarryOverCollectionPermission.mockResolvedValue(undefined);
     mockCreateCollectionAndInsertData.mockResolvedValue({
@@ -154,6 +156,11 @@ describe('reTrainingCollection', () => {
     expect(mockReadChunkImagePrefixId).toHaveBeenCalledWith(
       expect.objectContaining({ tx: activeTx })
     );
+    expect(mockCollectionTagsToTagLabel).toHaveBeenCalledWith({
+      datasetId: sourceDatasetId,
+      tags: sourceCollection.tags,
+      tx: activeTx
+    });
     expect(mockGetCollectionCollaborators).toHaveBeenCalledWith(
       expect.objectContaining({ tx: activeTx })
     );
@@ -250,15 +257,68 @@ describe('reTrainingCollection', () => {
   it('denies unauthorized embedding before opening the retrain transaction', async () => {
     const error = new Error('embedding model is not authorized');
     mockGetDatasetModelAuthContext.mockRejectedValueOnce(error);
+    const { req, res } = createNextHttpContext({
+      body: { collectionId: sourceCollectionId }
+    });
 
-    await expect(
-      handler(
-        { body: { collectionId: sourceCollectionId } } as any,
-        {} as Parameters<typeof handler>[1]
-      )
-    ).rejects.toBe(error);
+    await expect(handler(req, res)).rejects.toBe(error);
 
     expect(mockRunInTransaction).not.toHaveBeenCalled();
     expect(mockDelCollection).not.toHaveBeenCalled();
+  });
+
+  it('writes RETRAIN_COLLECTION audit log only after transaction commits and skips audit on rollback', async () => {
+    let auditCalledInsideOrBeforeCommit = false;
+    mockRunInTransaction.mockImplementationOnce(async (fn: (tx: DbSession) => Promise<unknown>) => {
+      const txResult = await fn(activeTx);
+      // 检查整个事务回调（包含权限继承末尾）执行完毕时，审计日志仍未被写入
+      auditCalledInsideOrBeforeCommit = mockAddAuditLog.mock.calls.length > 0;
+      return txResult;
+    });
+
+    const successCtx = createNextHttpContext({
+      body: { collectionId: sourceCollectionId }
+    });
+    const successRes = await handler(successCtx.req, successCtx.res);
+
+    expect(successRes).toEqual({ collectionId: newCollectionId });
+    expect(auditCalledInsideOrBeforeCommit).toBe(false);
+    expect(mockAddAuditLog).toHaveBeenCalledTimes(1);
+    expect(mockAddAuditLog).toHaveBeenCalledWith(
+      expect.objectContaining({
+        resources: [
+          expect.objectContaining({
+            id: newCollectionId
+          })
+        ]
+      })
+    );
+
+    mockAddAuditLog.mockClear();
+    const rollbackErr = new Error('retrain transaction rolled back during commit');
+    let auditCalledBeforeCommitFailure = false;
+    mockRunInTransaction.mockImplementationOnce(async (fn: (tx: DbSession) => Promise<unknown>) => {
+      await fn(activeTx);
+      auditCalledBeforeCommitFailure = mockAddAuditLog.mock.calls.length > 0;
+      throw rollbackErr;
+    });
+
+    const failCtx = createNextHttpContext({
+      body: { collectionId: sourceCollectionId }
+    });
+    await expect(handler(failCtx.req, failCtx.res)).rejects.toBe(rollbackErr);
+
+    expect(auditCalledBeforeCommitFailure).toBe(false);
+    expect(mockAddAuditLog).not.toHaveBeenCalled();
+
+    // 异步审计失败仅记日志降级，不得影响重训成功响应
+    mockAddAuditLog.mockClear();
+    mockAddAuditLog.mockRejectedValueOnce(new Error('audit write failed'));
+    const auditFailCtx = createNextHttpContext({
+      body: { collectionId: sourceCollectionId }
+    });
+    await expect(handler(auditFailCtx.req, auditFailCtx.res)).resolves.toEqual({
+      collectionId: newCollectionId
+    });
   });
 });

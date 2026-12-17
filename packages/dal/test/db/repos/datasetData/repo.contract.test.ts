@@ -1161,6 +1161,121 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
     ).toBe(0);
   });
 
+  it('supports bounded listBatchForClearing (including rows without vectors) and scoped deleteByIds', async () => {
+    const repo = injectRepo(DatasetDataRepoToken);
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    const datasetId = createEntityId();
+    const colA = createEntityId();
+    const colB = createEntityId();
+
+    const created = await repo.createMany({
+      items: [
+        {
+          teamId,
+          tmbId,
+          datasetId,
+          collectionId: colA,
+          q: 'indexed-1',
+          indexes: [
+            { type: DatasetDataIndexTypeEnum.default, dataId: 'vec-1', text: 'indexed-1' },
+            { type: DatasetDataIndexTypeEnum.custom, dataId: 'vec-2', text: 'custom-1' }
+          ]
+        },
+        {
+          teamId,
+          tmbId,
+          datasetId,
+          collectionId: colA,
+          q: 'pending-without-vectors',
+          indexStatus: DatasetDataIndexStageEnum.index
+        },
+        {
+          teamId,
+          tmbId,
+          datasetId,
+          collectionId: colA,
+          q: 'indexed-3',
+          indexes: [{ type: DatasetDataIndexTypeEnum.default, dataId: 'vec-3', text: 'indexed-3' }]
+        },
+        {
+          teamId,
+          tmbId,
+          datasetId,
+          collectionId: colB,
+          q: 'other-collection',
+          indexes: [{ type: DatasetDataIndexTypeEnum.default, dataId: 'vec-b', text: 'other' }]
+        }
+      ]
+    });
+    expect(created).toHaveLength(4);
+
+    const clearedIds: string[] = [];
+    const clearedVectors: string[] = [];
+    await runInTransaction(
+      async (tx) => {
+        const batch1 = await repo.listBatchForClearing({
+          teamId,
+          datasetId,
+          collectionId: colA,
+          limit: 2,
+          tx
+        });
+        expect(batch1).toHaveLength(2);
+        clearedIds.push(...batch1.map((item) => item._id));
+        clearedVectors.push(...batch1.flatMap((item) => item.vectorIds));
+        expect(
+          await repo.deleteByIds({
+            teamId,
+            datasetId,
+            collectionId: colA,
+            ids: batch1.map((item) => item._id),
+            tx
+          })
+        ).toBe(2);
+
+        const batch2 = await repo.listBatchForClearing({
+          teamId,
+          datasetId,
+          collectionId: colA,
+          limit: 2,
+          tx
+        });
+        expect(batch2).toHaveLength(1);
+        clearedIds.push(...batch2.map((item) => item._id));
+        clearedVectors.push(...batch2.flatMap((item) => item.vectorIds));
+        expect(
+          await repo.deleteByIds({
+            teamId,
+            datasetId,
+            collectionId: colA,
+            ids: [...batch2.map((item) => item._id), created[3]._id],
+            tx
+          })
+        ).toBe(1);
+
+        expect(
+          await repo.listBatchForClearing({ teamId, datasetId, collectionId: colA, limit: 10, tx })
+        ).toEqual([]);
+      },
+      { repos: [DatasetDataRepoToken] }
+    );
+
+    expect(clearedIds.sort()).toEqual(
+      created
+        .slice(0, 3)
+        .map((item) => item._id)
+        .sort()
+    );
+    expect(clearedVectors.sort()).toEqual(['vec-1', 'vec-2', 'vec-3']);
+    const remainingCounts = await repo.countByCollections({
+      teamId,
+      datasetId,
+      collectionIds: [colA, colB]
+    });
+    expect(remainingCounts).toEqual([{ collectionId: colB, count: 1 }]);
+  });
+
   it('verifies hot query indexes, readPreference/readConcern, and legacy in-place index upgrades', async () => {
     const teamId = createEntityId();
     const tmbId = createEntityId();

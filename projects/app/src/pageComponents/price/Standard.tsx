@@ -11,10 +11,12 @@ import {
 } from '@fastgpt/global/support/wallet/sub/constants';
 import { useSystemStore } from '@/web/common/system/useSystemStore';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
+import { useToast } from '@fastgpt/web/hooks/useToast';
 import type { TeamPlanStandardType } from '@fastgpt/global/support/wallet/sub/type';
 
 import QRCodePayModal, { type QRPayProps } from '@/components/support/wallet/QRCodePayModal';
 import { postCreatePayBill } from '@/web/support/wallet/bill/api';
+import { handleCreatedPayBillResult } from '@/web/support/wallet/bill/utils';
 import { getDiscountCouponList } from '@/web/support/wallet/sub/discountCoupon/api';
 import { BillTypeEnum } from '@fastgpt/global/support/wallet/bill/constants';
 import StandardPlanContentList from '@/components/support/wallet/StandardPlanContentList';
@@ -164,6 +166,7 @@ const Standard = ({
   responsiveCardLayout?: boolean;
 }) => {
   const { t, i18n } = useSafeTranslation();
+  const { toast } = useToast();
   const { userInfo } = useUserStore();
   const isChinese = i18n.language.startsWith('zh');
 
@@ -368,15 +371,11 @@ const Standard = ({
   /* Get pay code */
   const { runAsync: onPay, loading: isLoading } = useRequest(postCreatePayBill, {
     onSuccess(res) {
-      // For WeChat Work payment, open payment URL in new tab
-      if (res.payUrl) {
-        window.open(res.payUrl, '_blank');
-        return;
-      }
-      // For other payment methods, show QR code modal
-      setQRPayData({
-        ...res,
-        billId: res.billId!
+      handleCreatedPayBillResult({
+        res,
+        t,
+        toast,
+        onOpenQrPay: setQRPayData
       });
     }
   });

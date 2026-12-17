@@ -1,10 +1,11 @@
 import { i18nT } from '../../../common/i18n/utils';
 import { UNKNOWN_ENUM_VALUE, type UnknownEnumValue } from '../../../common/zod/enum';
-import { StandardSubLevelEnum, standardSubLevelMap } from './constants';
+import { StandardSubLevelEnum, standardSubLevelMap, subModeMap } from './constants';
 import type {
   PlanLevelFormat,
   StandardSubLevelReadType,
   StandSubPlanLevelMapType,
+  SubModeRead,
   SubPlanType,
   TeamStandardSubPlanItemType
 } from './type';
@@ -27,6 +28,10 @@ export const getStandardPlanLabel = (
   level === UNKNOWN_ENUM_VALUE
     ? i18nT('common:support.wallet.subscription.standardSubLevel.unknown')
     : plans?.[level]?.name || standardSubLevelMap[level].label;
+
+/** 获取订阅周期展示文案键；跨版本未知周期回退为通用未知文案。 */
+export const getSubModeLabel = (mode: SubModeRead) =>
+  mode === UNKNOWN_ENUM_VALUE ? i18nT('common:UnKnow') : subModeMap[mode].label;
 
 /**
  * 获取套餐运行时生效配置。定制套餐缺失权益继承高级版，水印控制权益始终独立。

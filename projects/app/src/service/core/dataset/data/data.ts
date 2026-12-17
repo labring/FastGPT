@@ -4,6 +4,7 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
+import { lockDatasetCollectionForChunkWrite } from '@fastgpt/service/core/dataset/training/orchestration';
 import {
   settleDatasetTrainingRoundAfterWrite,
   touchDatasetTrainingRound
@@ -240,6 +241,12 @@ export class DatasetDataOperation {
           tx: activeTx
         });
         if (!active) throw DatasetErrEnum.unExistCollection;
+        await lockDatasetCollectionForChunkWrite({
+          teamId: String(teamId),
+          datasetId: String(datasetId),
+          collectionId: String(collectionId),
+          tx: activeTx
+        });
         const [created] = await datasetDataRepo.createMany({
           items: [
             {
@@ -383,6 +390,14 @@ export class DatasetDataOperation {
     await this.commitDataWrite({
       commit,
       fn: async (tx) => {
+        if (!commit) {
+          await lockDatasetCollectionForChunkWrite({
+            teamId,
+            datasetId,
+            collectionId,
+            tx
+          });
+        }
         if (synonymContext?.isCurrent && !(await synonymContext.isCurrent())) {
           throw new Error('同义词配置已变化，请重试索引更新');
         }
@@ -693,6 +708,12 @@ export class DatasetDataOperation {
     const nextIndexes = this.indexOperation.getWritablePatchIndexes(patchResult);
     await runInTransaction(
       async (tx) => {
+        await lockDatasetCollectionForChunkWrite({
+          teamId,
+          datasetId,
+          collectionId,
+          tx
+        });
         if (synonymContext?.isCurrent && !(await synonymContext.isCurrent())) {
           throw new Error('同义词配置已变化，请重试索引更新');
         }
@@ -814,6 +835,14 @@ export class DatasetDataOperation {
     await this.commitDataWrite({
       tx,
       fn: async (activeTx) => {
+        if (!tx) {
+          await lockDatasetCollectionForChunkWrite({
+            teamId: String(data.teamId),
+            datasetId: String(data.datasetId),
+            collectionId: String(data.collectionId),
+            tx: activeTx
+          });
+        }
         const current = await injectRepo(DatasetDataRepoToken).findRebuildSnapshotById({
           id: String(data.id),
           tx: activeTx

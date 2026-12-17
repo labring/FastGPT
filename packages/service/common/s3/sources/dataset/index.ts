@@ -202,6 +202,27 @@ export class S3DatasetSource extends S3PrivateBucket {
     });
   }
 
+  /**
+   * 读取由同步/爬虫路径暂存到私有桶的预拉取原文（UTF-8）。
+   * 强校验 key 归属目标 datasetId，防止跨库越权读取。
+   */
+  async getDatasetRawTextObject({
+    key,
+    datasetId
+  }: {
+    key: string;
+    datasetId: string;
+  }): Promise<string> {
+    if (!isAuthorizedDatasetFileS3Key({ key, datasetId })) {
+      throw new Error('Invalid dataset file key');
+    }
+    const stream = await this.getFileStream(key);
+    if (!stream) {
+      throw new Error('Dataset parse raw text object is empty');
+    }
+    return streamConsumer.text(stream);
+  }
+
   // 根据文件 Buffer 上传文件
   async upload(params: UploadParams): Promise<string> {
     const { datasetId, filename, contentType, ...file } = UploadParamsSchema.parse(params);

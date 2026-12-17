@@ -23,6 +23,7 @@ import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 import { type ApiRequestProps } from '@fastgpt/next/type';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { getCollectionWithDataset } from '@fastgpt/service/core/dataset/controller';
+import { assertDatasetCollectionWritableDuringSync } from '@fastgpt/service/core/dataset/training/orchestration';
 import { getAuthorizedModelIds } from '@fastgpt/service/support/permission/model/auth';
 import { authDatasetCollection } from '@fastgpt/service/support/permission/dataset/auth';
 import { checkDatasetIndexLimit } from '@fastgpt/service/support/permission/teamLimit';
@@ -43,6 +44,11 @@ async function handler(req: ApiRequestProps): Promise<InsertDataResponse> {
     authApiKey: true,
     collectionId,
     per: WritePermissionVal
+  });
+  await assertDatasetCollectionWritableDuringSync({
+    teamId,
+    datasetId: String(collection.datasetId),
+    collectionId
   });
 
   await checkDatasetIndexLimit({

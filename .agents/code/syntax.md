@@ -2,7 +2,7 @@
 
 本文档约束新增或修改的业务代码；存量代码在修改相关模块时渐进对齐，不借无关 PR 批量重构。已由 [eslint.config.mjs](../../eslint.config.mjs)（`pnpm lint:diff`）强制校验的语法与导入边界红线不再在此重复；方案取舍见[工程设计原则与质量把控](./design-principles.md)。
 
-按改动查阅：[模块分层](#模块边界与目录分层) · [契约与兼容](#契约类型与兼容) · [异步、权限与资源清理](#状态闭环与安全边界) · [数据库](#数据库与持久化访问) · [前端](#前端组件规范) · [翻译](#i18n-与翻译规范) · [包导出与类型检查](#typescript-编译性能与-composite-规范)。
+按改动查阅：[模块分层](#模块边界与目录分层) · [契约与兼容](#契约类型与兼容) · [异步、权限与资源清理](#状态闭环与安全边界) · [数据库](#数据库与持久化访问) · [DAL 仓储设计](./dal.md) · [前端](#前端组件规范) · [翻译](#i18n-与翻译规范) · [包导出与类型检查](#typescript-编译性能与-composite-规范)。
 
 ## 模块边界与目录分层
 
@@ -360,6 +360,8 @@ await cleanupReplacedVectors(oldVectorIds);
 
 ## 数据库与持久化访问
 
+本节保留跨层通用约束；DAL 仓储的契约、Mongo 实现、软删除与历史数据兼容、事务并发与测试要求见 [DAL 设计规范](./dal.md)。
+
 ### 数据写操作支持可选 `tx?: DbSession` 显式事务参数
 
 涉及数据库写操作的 Repository 与 Service 方法统一支持可选的 `tx?: DbSession` 参数（从 `@fastgpt/dal/db/types` 导入，严禁使用 `AsyncLocalStorage` 隐式传播或直接暴露 Mongoose `ClientSession`）。事务统一通过 `@fastgpt/dal/db/transaction` 的 `runInTransaction` 发起，内部自动处理开启、提交、回滚、写冲突重试以及 `tx.afterCommit` 提交后副作用触发。
@@ -454,29 +456,18 @@ await runInTransaction(async (tx) => {
 
 跨集合补充展示字段，且外键高度重复、被关联文档较大无覆盖索引，或展示列可选时，优先在应用层按需批量回表：
 
-- 入库已由 Mongoose `Schema.Types.ObjectId` 强约束的字段，业务读取与构建/查询 `Map` 直接使用 `String(id)`，不做多余的二次类型校验。
-- 全局 `find` post hook（`convertObjectIds`）会将顶层 `ObjectId` 转为 `string`：传给后续 `find({ _id: { $in } })` 时由 Mongoose 自动转型，传给 `aggregate` `$match` 时需显式 `new Types.ObjectId(id)`（`aggregate` 不做自动转型）。
-- 多批次弱一致性从库读取（如日志流式导出）可统一走 `readFromSecondary`；跨批次缓存应**仅持久化实际命中的结果**，不得将从库查空永久固化为整次导出内已确认的缺失。对未命中 ID 可采用**批次指数退避 + TTL 过期重查**（如 `createAppVersionNameLoader`），兼顾跨多批复制延迟自动追平与防止已删除历史外键在数百批次中线性空查。
+- 业务层去重收集 `EntityId` 后调用目标域仓储的批量窄投影方法（仓储内部用 `findManyByInChunks` 分片），用返回的字符串 ID 建 `Map`；不在业务层引用裸 `MongoXxx` Model 或自行转换 `ObjectId`。
+- 多批次弱一致性从库读取（如日志流式导出）传 `useReadReplica: true`；跨批次缓存应**仅持久化实际命中的结果**，不得将从库查空永久固化为整次导出内已确认的缺失。对未命中 ID 可采用**批次指数退避 + TTL 过期重查**（如 `createAppVersionNameLoader`），兼顾跨多批复制延迟自动追平与防止已删除历史外键在数百批次中线性空查。
 - 同一业务域（如列表与导出）的底层批量查询与统计口径应沉淀在仓储/数据访问层共用，避免在 API 路由层双写导致口径漂移。
 
 ```typescript
-import { readFromSecondary } from '@fastgpt/service/common/mongo/utils';
-
-// ✅ 好的实践：Schema 已强约束为 ObjectId，显式投影批量回表并用 String(id) 建 Map
-const versionIds = Array.from(
-  new Set(rows.map((row) => row.appVersionId).filter(Boolean).map(String))
-);
+// ✅ 好的实践：去重后经仓储窄投影批量回表，用字符串 ID 建 Map
+const versionIds = Array.from(new Set(rows.map((row) => row.appVersionId).filter(Boolean)));
 const versions =
   versionIds.length > 0
-    ? await MongoAppVersion.find(
-        { _id: { $in: versionIds } },
-        { _id: 1, versionName: 1 },
-        readFromSecondary
-      ).lean()
+    ? await appVersionRepo.listNamesByIds({ teamId, ids: versionIds, useReadReplica: true })
     : [];
-const versionNameMap = new Map(
-  versions.map((version) => [String(version._id), version.versionName ?? null])
-);
+const versionNameMap = new Map(versions.map((version) => [version._id, version.versionName ?? null]));
 ```
 
 ## 前端组件规范

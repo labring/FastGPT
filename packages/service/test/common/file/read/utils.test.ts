@@ -1253,6 +1253,23 @@ describe('readFileContentBySource', () => {
     });
   });
 
+  it('显式关闭 getFormatText 时将其透传给 worker，避免 CSV 额外生成 Markdown 表格', async () => {
+    const source = {
+      kind: 's3' as const,
+      sizeBytes: 12,
+      metadata: { filename: 'data.csv', extension: 'csv' },
+      materialize: vi.fn()
+    };
+
+    await readFileContentBySource({ teamId, tmbId, source, getFormatText: false });
+
+    expect(mockReadRawContentFromSource).toHaveBeenCalledWith({
+      source,
+      imageKeyOptions: undefined,
+      getFormatText: false
+    });
+  });
+
   it('启用自定义 PDF Provider 时只在调用 Provider 前物化 source', async () => {
     setDocumentParseProvider('somark');
     Object.assign(getTestInstanceConfig().providers.documentParse.customPdf, {

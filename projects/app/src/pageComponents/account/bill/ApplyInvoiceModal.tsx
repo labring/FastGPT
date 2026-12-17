@@ -17,8 +17,7 @@ import {
   Tr,
   useDisclosure
 } from '@chakra-ui/react';
-import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
-import { billTypeMap } from '@fastgpt/global/support/wallet/bill/constants';
+import { getBillTypeLabel } from '@fastgpt/global/support/wallet/bill/tools';
 import { formatStorePrice2Read } from '@fastgpt/global/support/wallet/usage/tools';
 import MyModal from '@fastgpt/web/components/v2/common/MyModal';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
@@ -247,11 +246,7 @@ const ApplyInvoiceModal = ({
                         isChecked={chosenBillDataList.some((i) => i._id === item._id)}
                       />
                     </Td>
-                    <Td>
-                      {item.type === UNKNOWN_ENUM_VALUE
-                        ? t('common:UnKnow')
-                        : t(billTypeMap[item.type]?.label)}
-                    </Td>
+                    <Td>{t(getBillTypeLabel(item.type))}</Td>
                     <Td>
                       {item.createTime ? dayjs(item.createTime).format('YYYY/MM/DD HH:mm:ss') : '-'}
                     </Td>

@@ -18,7 +18,7 @@ import {
 } from '@fastgpt/global/core/dataset/data/utils';
 import { DbConfigurationError, DbRecordCorruptedError } from '../../../errors';
 import { MongoRepositoryBase } from '../../../mongo/base';
-import { buildEqOrInFilter } from '../../../mongo/query';
+import { buildEqOrInFilter, MAX_MONGO_INSERT_CHUNK_SIZE } from '../../../mongo/query';
 import { withLocalReplicaReadOpts, type MongoReadOpts } from '../../../mongo/session';
 import {
   clampQueryLimit,
@@ -1417,6 +1417,42 @@ export class MongoDatasetDataRepository
       _id: String(row._id),
       datasetId: String(row.datasetId),
       collectionId: String(row.collectionId),
+      vectorIds: readVectorIds(row.indexes)
+    }));
+  }
+
+  async listBatchForClearing({
+    teamId,
+    datasetId,
+    collectionId,
+    limit,
+    tx
+  }: Parameters<DatasetDataRepository['listBatchForClearing']>[0]) {
+    const readOpts = this.readOpts({ tx });
+    const teamOid = this.tryOid(teamId);
+    const datasetOid = this.tryOid(datasetId);
+    const colOid = this.tryOid(collectionId);
+    if (teamOid === null || datasetOid === null || colOid === null) {
+      return [];
+    }
+    const safeLimit = clampQueryLimit(limit, {
+      defaultLimit: 500,
+      maxLimit: 2000
+    });
+    const docs = await this.model
+      .find(
+        {
+          teamId: teamOid,
+          datasetId: datasetOid,
+          collectionId: colOid
+        },
+        { _id: 1, 'indexes.dataId': 1 },
+        readOpts
+      )
+      .limit(safeLimit)
+      .lean();
+    return docs.map((row) => ({
+      _id: String(row._id),
       vectorIds: readVectorIds(row.indexes)
     }));
   }
@@ -2885,6 +2921,43 @@ export class MongoDatasetDataRepository
 
     const res = await this.model.deleteOne({ _id: idOid }, txOpts);
     return res.deletedCount ?? 0;
+  }
+
+  async deleteByIds({
+    teamId,
+    datasetId,
+    collectionId,
+    ids,
+    tx
+  }: {
+    teamId: string;
+    datasetId: string;
+    collectionId: string;
+    ids: readonly string[];
+  } & DbWriteOptions): Promise<number> {
+    const txOpts = this.txOpts(tx);
+    const teamOid = this.tryOid(teamId);
+    const datasetOid = this.tryOid(datasetId);
+    const colOid = this.tryOid(collectionId);
+    const idOids = this.validUniqueOids(ids);
+    if (teamOid === null || datasetOid === null || colOid === null || idOids.length === 0) {
+      return 0;
+    }
+
+    let deletedTotal = 0;
+    for (const chunk of this.chunkBatch(idOids, MAX_MONGO_INSERT_CHUNK_SIZE)) {
+      const res = await this.model.deleteMany(
+        {
+          teamId: teamOid,
+          datasetId: datasetOid,
+          collectionId: colOid,
+          _id: buildEqOrInFilter(chunk)
+        },
+        txOpts
+      );
+      deletedTotal += res.deletedCount ?? 0;
+    }
+    return deletedTotal;
   }
 
   async deleteByScope({
