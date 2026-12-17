@@ -47,6 +47,7 @@ beforeEach(async () => {
 afterEach(() => {
   vi.doUnmock('@fastgpt/service/common/logger');
   vi.doUnmock('@fastgpt/service/common/metrics');
+  Reflect.deleteProperty(globalThis, Symbol.for('@fastgpt/service/common/profiling/state'));
   vi.resetModules();
 });
 
@@ -355,5 +356,58 @@ describe('profileStage', () => {
       sync: { n: 1 },
       async: { n: 1, params: [{}] }
     });
+  });
+
+  it('跨 vi.resetModules() 重载共享 AsyncLocalStorage 上下文、inflightCount 与指标仪表缓存', async () => {
+    const outerLoggerInfo = loggerMocks.info;
+    const outerRecordMetric = recordMetric;
+
+    await profiling.withRequestProfile({ kind: 'chunk-a' }, async () => {
+      await profiling.profileStage({ event: 'stage.a' }, () => undefined);
+
+      // 模拟 Next.js 多服务端 chunk 重新加载 profiling 模块，但共享同一 globalThis Symbol 状态。
+      vi.resetModules();
+      const freshProfiling = await import('@fastgpt/service/common/profiling');
+
+      expect(freshProfiling.isProfiling()).toBe(true);
+      await freshProfiling.profileStage({ event: 'stage.b' }, () => undefined);
+      freshProfiling.recordDbOperation({ dialect: 'oceanbase', table: 'apps', durationMs: 4 });
+      freshProfiling.setProfileMeta({ chunkReloaded: true });
+      await freshProfiling.withRequestProfile({ kind: 'nested-ignored' }, async () => {
+        expect(freshProfiling.isProfiling()).toBe(true);
+      });
+    });
+
+    const parsed = profiling.RequestProfilePayloadSchema.parse(
+      JSON.parse(
+        String(outerLoggerInfo.mock.calls.at(-1)?.[0])
+          .replace(/^Request profile /, '')
+          .replaceAll('{{', '{')
+          .replaceAll('}}', '}')
+      )
+    );
+    expect(parsed.kind).toBe('chunk-a');
+    expect(parsed.inflight).toBe(1);
+    expect(parsed.meta).toEqual({ chunkReloaded: true });
+    expect(parsed.stages['stage.a']?.n).toBe(1);
+    expect(parsed.stages['stage.b']?.n).toBe(1);
+    expect(parsed.db.ops).toBe(1);
+    expect(parsed.db.dialects.oceanbase?.ops).toBe(1);
+    expect(outerRecordMetric).toHaveBeenCalled();
+
+    // 使用新模块实例再次独立执行，确认 inflightCount 正确归零回到 1 且复用了同一 instrumentsPromise。
+    const freshProfilingAfter = await import('@fastgpt/service/common/profiling');
+    const secondRecordCountBefore = outerRecordMetric.mock.calls.length;
+    await freshProfilingAfter.withRequestProfile({ kind: 'chunk-b' }, async () => undefined);
+    const secondParsed = profiling.RequestProfilePayloadSchema.parse(
+      JSON.parse(
+        String(outerLoggerInfo.mock.calls.at(-1)?.[0])
+          .replace(/^Request profile /, '')
+          .replaceAll('{{', '{')
+          .replaceAll('}}', '}')
+      )
+    );
+    expect(secondParsed.inflight).toBe(1);
+    expect(outerRecordMetric.mock.calls.length).toBeGreaterThan(secondRecordCountBefore);
   });
 });
