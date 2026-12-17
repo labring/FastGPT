@@ -1045,7 +1045,7 @@ describe('dispatchRunTool runtime toolset auth', () => {
 
     const fileContext = await createTestWorkflowFileContext();
     await runWithTestWorkflowContext(
-      { checkIsStopping: () => false, fileContext, resourceContext },
+      { checkIsStopping: () => false, mcpClientMemory: {}, fileContext, resourceContext },
       async () => {
         await dispatchRunToolWithoutContext(propsA);
         await dispatchRunToolWithoutContext(propsB);
@@ -1127,7 +1127,7 @@ describe('dispatchRunTool runtime toolset auth', () => {
 
     const fileContext = await createTestWorkflowFileContext();
     await runWithTestWorkflowContext(
-      { checkIsStopping: () => false, fileContext, resourceContext },
+      { checkIsStopping: () => false, mcpClientMemory: {}, fileContext, resourceContext },
       async () => {
         await dispatchRunToolWithoutContext(props);
       }
@@ -1559,5 +1559,27 @@ describe('parseToolId', () => {
       version: undefined
     });
     expect(runToolStreamMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('omits empty toolInput from nodeResponse while preserving empty toolRes object', async () => {
+    getSystemToolRuntimeMock.mockResolvedValueOnce({
+      id: 'search',
+      version: '1.0.0',
+      currentCost: 0,
+      systemKeyCost: 0,
+      secretsVal: {}
+    });
+    getSystemToolDetailMock.mockResolvedValueOnce({ outputSchema: undefined });
+    runToolStreamMock.mockResolvedValueOnce({ output: {} });
+
+    const res = await dispatchRunTool(
+      createRunToolProps({ systemTool: { toolId: 'systemTool-search' } }, {})
+    );
+
+    expect(res.error).toBeUndefined();
+    const nodeResponse = res[DispatchNodeResponseKeyEnum.nodeResponse];
+    expect(nodeResponse).toBeDefined();
+    expect('toolInput' in (nodeResponse ?? {})).toBe(false);
+    expect(nodeResponse?.toolRes).toEqual({});
   });
 });

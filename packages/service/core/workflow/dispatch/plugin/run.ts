@@ -544,7 +544,9 @@ export const dispatchRunPlugin = async (props: RunPluginProps): Promise<RunPlugi
       [DispatchNodeResponseKeyEnum.nodeResponse]: {
         moduleLogo: workflowTool.avatar,
         totalPoints: ownUsagePoints,
-        toolInput: workflowToolVariables,
+        ...(Object.keys(workflowToolVariables).length > 0
+          ? { toolInput: workflowToolVariables }
+          : {}),
         ...(isToolModerationBlocked
           ? { toolRes: MODERATION_BLOCKED_REPLACE_TEXT }
           : { pluginOutput }),

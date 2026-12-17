@@ -111,7 +111,7 @@ export const dispatchTool = async ({
       moduleType: FlowNodeTypeEnum.tool,
       moduleName: name,
       moduleLogo: avatar,
-      toolInput: params,
+      ...(Object.keys(params).length > 0 ? { toolInput: params } : {}),
       toolRes: result || response
     };
   };

@@ -97,7 +97,9 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
   const appId = getWorkflowAppId(runningAppInfo);
 
   const systemToolId = toolConfig?.systemTool?.toolId;
-  let toolInput: Record<string, any> = {};
+  let toolInput: Record<string, any> | undefined;
+  const getOptionalToolInput = () =>
+    toolInput && Object.keys(toolInput).length > 0 ? { toolInput } : {};
   /** MCP 执行失败通过 isError 返回，保留原结果供详情和模型读取，不构造重复的 rawError。 */
   const isStopping = () => isWorkflowStopping(workflowContext);
   const getMcpResponse = (result: any): RunToolResponse => {
@@ -109,7 +111,7 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
       data: { [NodeOutputKeyEnum.rawResponse]: result },
       ...(errorText !== undefined ? { error: { [NodeOutputKeyEnum.errorText]: errorText } } : {}),
       [DispatchNodeResponseKeyEnum.nodeResponse]: {
-        toolInput,
+        ...getOptionalToolInput(),
         toolRes: result,
         moduleLogo: avatar,
         ...(errorText !== undefined ? { errorText } : {})
@@ -203,7 +205,7 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
       return getNodeErrResponse({
         error: errorMsg,
         [DispatchNodeResponseKeyEnum.nodeResponse]: {
-          toolInput,
+          ...getOptionalToolInput(),
           toolRes: errorMsg,
           moduleLogo: avatar
         }
@@ -213,7 +215,7 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
     return {
       data: { [NodeOutputKeyEnum.rawResponse]: data, ...(typeof data === 'object' ? data : {}) },
       [DispatchNodeResponseKeyEnum.nodeResponse]: {
-        toolInput,
+        ...getOptionalToolInput(),
         toolRes: data,
         moduleLogo: avatar
       },
@@ -386,7 +388,7 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
           return {
             [DispatchNodeResponseKeyEnum.answerText]: answerText,
             [DispatchNodeResponseKeyEnum.nodeResponse]: {
-              toolInput,
+              ...getOptionalToolInput(),
               moduleLogo: avatar,
               finishReason: 'close'
             }
@@ -404,7 +406,7 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
           return {
             data: res.error,
             [DispatchNodeResponseKeyEnum.nodeResponse]: {
-              toolInput,
+              ...getOptionalToolInput(),
               toolRes: res.error,
               moduleLogo: avatar
             },
@@ -422,7 +424,7 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
         return getNodeErrResponse({
           error: res.error,
           [DispatchNodeResponseKeyEnum.nodeResponse]: {
-            toolInput,
+            ...getOptionalToolInput(),
             error: res.error,
             moduleLogo: avatar
           }
@@ -459,7 +461,7 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
         data: projected.workflowResult as Record<string, any>,
         [DispatchNodeResponseKeyEnum.answerText]: answerText,
         [DispatchNodeResponseKeyEnum.nodeResponse]: {
-          toolInput,
+          ...getOptionalToolInput(),
           toolRes: projected.workflowResult,
           moduleLogo: avatar,
           totalPoints: usagePoints
@@ -591,7 +593,7 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
     return getNodeErrResponse({
       error,
       [DispatchNodeResponseKeyEnum.nodeResponse]: {
-        toolInput,
+        ...getOptionalToolInput(),
         moduleLogo: avatar
       }
     });

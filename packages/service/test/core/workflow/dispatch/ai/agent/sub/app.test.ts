@@ -74,7 +74,7 @@ const createVariableState = () =>
   WorkflowVariableState.create({
     timezone: 'Asia/Shanghai',
     runningAppInfo: {
-      sourceType: 'app',
+      sourceType: ChatSourceTypeEnum.app,
       sourceId: 'parent-app',
       teamId: 'team',
       tmbId: 'member',
@@ -382,7 +382,7 @@ describe('agent sub app dispatchPlugin', () => {
           id: 'failedResponse',
           nodeId: 'failedNode',
           moduleName: 'Failed node',
-          moduleType: FlowNodeTypeEnum.systemConfig,
+          moduleType: FlowNodeTypeEnum.chatNode,
           errorText: 'child failed'
         }
       ])
@@ -677,10 +677,54 @@ describe('agent sub app dispatchPlugin', () => {
       response: 'waiting for plugin input',
       interactive: [nextInterrupt]
     });
-    expect(result.assistantMessages).toBeUndefined();
+    expect('assistantMessages' in result).toBe(false);
     expect(checkpointContext.snapshotScopes().root?.nodeState).toMatchObject({
       childVariables: { counter: 42 }
     });
+  });
+
+  it('omits empty toolInput in dispatchPlugin nodeResponse while preserving empty toolRes object', async () => {
+    mocks.getSystemToolWorkflowRuntime.mockResolvedValueOnce({
+      id: 'child-plugin',
+      name: 'Child Plugin',
+      avatar: 'logo.svg',
+      nodes: [],
+      edges: [],
+      chatConfig: {},
+      currentCost: 0
+    });
+    mocks.runWorkflow.mockResolvedValueOnce({
+      assistantResponses: [],
+      flowUsages: [],
+      workflowRuntimeSummary: undefined,
+      nodeResponses: [{ moduleType: FlowNodeTypeEnum.pluginOutput, pluginOutput: {} }]
+    });
+
+    const result = await dispatchPlugin({
+      app: { id: 'child-plugin', name: 'Child Plugin', avatar: 'logo.svg' },
+      runningAppInfo: {
+        sourceType: 'app',
+        sourceId: 'parent-app',
+        teamId: 'team',
+        tmbId: 'member',
+        name: 'parent'
+      },
+      runningUserInfo: { teamId: 'team', tmbId: 'member' },
+      customAppVariables: {},
+      userChatInput: '',
+      timezone: 'Asia/Shanghai',
+      uid: 'user',
+      chatId: 'chat',
+      responseChatItemId: 'response',
+      variableContext: await createVariableState(),
+      maxRunTimes: 20,
+      workflowDispatchDeep: 0,
+      query: []
+    } as any);
+
+    expect(result.nodeResponse).toBeDefined();
+    expect('toolInput' in (result.nodeResponse ?? {})).toBe(false);
+    expect(result.nodeResponse?.toolRes).toEqual({});
   });
 });
 
@@ -833,7 +877,7 @@ describe('agent sub app dispatchApp', () => {
       moduleType: FlowNodeTypeEnum.appModule,
       toolRes: ''
     });
-    expect(result.assistantMessages).toBeUndefined();
+    expect('assistantMessages' in result).toBe(false);
     expect(result.interactive).toEqual([nextInterrupt]);
   });
 
