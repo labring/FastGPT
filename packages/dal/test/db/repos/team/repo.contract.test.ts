@@ -638,6 +638,62 @@ describe.each(backends)('TeamRepository contract ($name)', (backend) => {
       meta: { wecom: { permanentCode: 'perm-1', licenseCapacity: 3 } }
     });
 
+    // 原子领取正余额：命中返回清零前余额，非正余额/无效 ID 返回 null，事务回滚恢复余额
+    expect(await repo.claimPositiveBalanceToZero({ id: team._id })).toBe(380);
+    expect((await repo.findById({ id: team._id }))?.balance).toBe(0);
+    expect(await repo.claimPositiveBalanceToZero({ id: team._id })).toBeNull();
+    expect(await repo.setBalanceById({ id: team._id, balance: -10 })).toBe(true);
+    expect(await repo.claimPositiveBalanceToZero({ id: team._id })).toBeNull();
+    expect(await repo.claimPositiveBalanceToZero({ id: 'invalid-id' })).toBeNull();
+    expect(await repo.setBalanceById({ id: team._id, balance: 200 })).toBe(true);
+    await expect(
+      runInTransaction(
+        async (tx) => {
+          expect(await repo.claimPositiveBalanceToZero({ id: team._id, tx })).toBe(200);
+          throw new Error('rollback balance claim');
+        },
+        { repos: [TeamRepoToken] }
+      )
+    ).rejects.toThrow('rollback balance claim');
+    expect((await repo.findById({ id: team._id }))?.balance).toBe(200);
+
+    // 存量 BSON Decimal128 正余额可正常归一化领取，非有限 Decimal128 命中时抛 DbRecordCorruptedError 并回滚清零
+    const decimalTeamId = createEntityId();
+    await ctx.insertRawRow({
+      table: TeamCollectionName,
+      row: {
+        _id: new Types.ObjectId(decimalTeamId),
+        name: 'Decimal Balance Team',
+        ownerId: new Types.ObjectId(ownerId),
+        balance: Types.Decimal128.fromString('1500000')
+      }
+    });
+    expect(await repo.claimPositiveBalanceToZero({ id: decimalTeamId })).toBe(1500000);
+    expect((await repo.findById({ id: decimalTeamId }))?.balance).toBe(0);
+
+    const infiniteTeamId = createEntityId();
+    await ctx.insertRawRow({
+      table: TeamCollectionName,
+      row: {
+        _id: new Types.ObjectId(infiniteTeamId),
+        name: 'Infinite Balance Team',
+        ownerId: new Types.ObjectId(ownerId),
+        balance: Types.Decimal128.fromString('Infinity')
+      }
+    });
+    await expect(
+      runInTransaction(
+        async (tx) => {
+          await repo.claimPositiveBalanceToZero({ id: infiniteTeamId, tx });
+        },
+        { repos: [TeamRepoToken] }
+      )
+    ).rejects.toThrow(DbRecordCorruptedError);
+    // 事务回滚后原非有限正值仍在（未被误清零），再次领取仍命中并抛出 DbRecordCorruptedError
+    await expect(repo.claimPositiveBalanceToZero({ id: infiniteTeamId })).rejects.toThrow(
+      DbRecordCorruptedError
+    );
+
     // TTL 频控（相对当前时间的窗口判定）
     const now = new Date();
     const pastCutoff = new Date(now.getTime() - 60_000);
@@ -979,7 +1035,8 @@ describe('TeamRepository explain, legacy index upgrade & Phase 1A topology', () 
       invocations: [
         () => injectRepo(TeamRepoToken).findById({ id: createEntityId() }),
         () => injectRepo(TeamRepoToken).create({ data: { name: 'OB Fail' } }),
-        () => injectRepo(TeamRepoToken).countActive({})
+        () => injectRepo(TeamRepoToken).countActive({}),
+        () => injectRepo(TeamRepoToken).claimPositiveBalanceToZero({ id: createEntityId() })
       ],
       expectedMessagePattern: /OceanBase TeamRepository is not yet implemented/
     });
@@ -1002,6 +1059,9 @@ describe('TeamRepository explain, legacy index upgrade & Phase 1A topology', () 
           repo.updateProfileById({ id: created._id, data: { name: 'Nope' }, tx: obTx })
         );
         await assertRejectsOceanBaseTx((obTx) => repo.deleteById({ id: created._id, tx: obTx }));
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.claimPositiveBalanceToZero({ id: 'invalid-id', tx: obTx })
+        );
       }
     });
   }, 60_000);
