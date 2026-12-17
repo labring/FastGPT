@@ -260,6 +260,10 @@ const createRedisStorage = () => {
         hasKey: (targetKey) => !isExpired(targetKey) && hasKey(targetKey),
         getHash,
         getOrCreateHash,
+        deleteKey: (targetKey) => {
+          expiryMap.delete(targetKey);
+          return hashes.delete(targetKey) || storage.delete(targetKey);
+        },
         setExpiryMs: (targetKey, ttlMs) => {
           expiryMap.set(targetKey, Date.now() + ttlMs);
         }

@@ -123,3 +123,11 @@ export const workflowWorkerOptions: Omit<WorkerOptions, 'connection'> = {
   removeOnComplete: workflowRemoveOnComplete,
   removeOnFail: defaultRemoveOnFail
 };
+
+/** 滚动升级期消费旧版 v1 队列（`workflowRealtime` / `workflowAsync`）的只排空 Worker 选项（严格 `maxStalledCount: 0`）。 */
+export const workflowLegacyWorkerOptions: Omit<WorkerOptions, 'connection'> = {
+  maxStalledCount: 0,
+  lockDuration: 120_000,
+  removeOnComplete: workflowRemoveOnComplete,
+  removeOnFail: defaultRemoveOnFail
+};

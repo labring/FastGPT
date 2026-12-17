@@ -29,9 +29,13 @@ describe('workflow step memo policy & canonical inputDigest', () => {
       return acc;
     }, {});
 
-    // A=18, B1=4, B2=8 (2 readonly + 2 streamable + 2 external_write + 2 stateful_loop), S=6, C=2
+    // A=18, B1=4, B2=8 (1 readonly + 2 streamable + 3 external_write + 2 stateful_loop), S=6, C=2
     expect(counts.A).toBe(18);
     expect(counts.B1).toBe(4);
+    expect(counts.B2_readonly).toBe(1);
+    expect(counts.B2_streamable).toBe(2);
+    expect(counts.B2_external_write).toBe(3);
+    expect(counts.B2_stateful_loop).toBe(2);
     expect(
       (counts.B2_readonly ?? 0) +
         (counts.B2_streamable ?? 0) +
@@ -50,9 +54,11 @@ describe('workflow step memo policy & canonical inputDigest', () => {
     expect(shouldMemoizeNode(FlowNodeTypeEnum.datasetSearchNode)).toBe(true);
     expect(shouldMemoizeNode(FlowNodeTypeEnum.classifyQuestion)).toBe(true);
     expect(shouldMemoizeNode(FlowNodeTypeEnum.readFiles)).toBe(true);
+    expect(shouldMemoizeNode(FlowNodeTypeEnum.code)).toBe(true);
     expect(shouldMemoizeNode(FlowNodeTypeEnum.httpRequest468)).toBe(true);
 
     expect(shouldTrackInFlightNonIdempotentWrite(FlowNodeTypeEnum.httpRequest468)).toBe(true);
+    expect(shouldTrackInFlightNonIdempotentWrite(FlowNodeTypeEnum.code)).toBe(true);
     expect(shouldTrackInFlightNonIdempotentWrite(FlowNodeTypeEnum.tool)).toBe(true);
     expect(shouldTrackInFlightNonIdempotentWrite(FlowNodeTypeEnum.agent)).toBe(true);
     expect(shouldTrackInFlightNonIdempotentWrite(FlowNodeTypeEnum.toolCall)).toBe(true);
@@ -62,6 +68,7 @@ describe('workflow step memo policy & canonical inputDigest', () => {
     expect(canRecomputeOnInputDigestDrift(FlowNodeTypeEnum.datasetSearchNode)).toBe(true);
     expect(canRecomputeOnInputDigestDrift(FlowNodeTypeEnum.readFiles)).toBe(true);
     expect(canRecomputeOnInputDigestDrift(FlowNodeTypeEnum.httpRequest468)).toBe(false);
+    expect(canRecomputeOnInputDigestDrift(FlowNodeTypeEnum.code)).toBe(false);
     expect(canRecomputeOnInputDigestDrift(FlowNodeTypeEnum.tool)).toBe(false);
     expect(canRecomputeOnInputDigestDrift(FlowNodeTypeEnum.agent)).toBe(false);
 
@@ -82,7 +89,13 @@ describe('workflow step memo policy & canonical inputDigest', () => {
     ).toBe(false);
   });
 
-  it('computes canonical SHA-256 inputDigest invariant to key order and rotated signed S3 URLs', () => {
+  it('computes canonical SHA-256 inputDigest invariant to key order and registered S3 URLs while preserving business url fields', () => {
+    const urlMap = new Map<string, string>([
+      ['https://s3.example/doc.pdf?X-Amz-Signature=sig-epoch-1', 'chat:chat/app1/u1/doc.pdf'],
+      ['https://s3.example/doc.pdf?X-Amz-Signature=sig-epoch-2', 'chat:chat/app1/u1/doc.pdf']
+    ]);
+    const normalizeString = (raw: string) => urlMap.get(raw) ?? raw;
+
     const digestA = computeNodeInputDigest({
       flowNodeType: FlowNodeTypeEnum.readFiles,
       nodeId: 'node-read',
@@ -96,7 +109,8 @@ describe('workflow step memo policy & canonical inputDigest', () => {
             url: 'https://s3.example/doc.pdf?X-Amz-Signature=sig-epoch-1'
           }
         ]
-      }
+      },
+      normalizeString
     });
     const digestB = computeNodeInputDigest({
       flowNodeType: FlowNodeTypeEnum.readFiles,
@@ -112,7 +126,8 @@ describe('workflow step memo policy & canonical inputDigest', () => {
         ],
         b: 2,
         ignored: undefined
-      }
+      },
+      normalizeString
     });
     const digestDrifted = computeNodeInputDigest({
       flowNodeType: FlowNodeTypeEnum.readFiles,
@@ -121,7 +136,8 @@ describe('workflow step memo policy & canonical inputDigest', () => {
         a: 999,
         b: 2,
         files: [{ key: 'chat/app1/u1/doc.pdf', name: 'doc.pdf' }]
-      }
+      },
+      normalizeString
     });
 
     expect(digestA).toHaveLength(64);
@@ -129,23 +145,34 @@ describe('workflow step memo policy & canonical inputDigest', () => {
     expect(digestDrifted).not.toBe(digestA);
 
     // 裸预签名文件 URL 字符串（如 workflowStart userFiles / fileUrlList）经 normalizeString 还原稳定身份后跨代摘要一致
-    const urlMap = new Map<string, string>([
-      ['https://s3.example/doc.pdf?X-Amz-Signature=sig-epoch-1', 'chat:chat/app1/u1/doc.pdf'],
-      ['https://s3.example/doc.pdf?X-Amz-Signature=sig-epoch-2', 'chat:chat/app1/u1/doc.pdf']
-    ]);
     const rawUrlDigest1 = computeNodeInputDigest({
       flowNodeType: FlowNodeTypeEnum.readFiles,
       nodeId: 'node-read',
       params: { fileUrlList: ['https://s3.example/doc.pdf?X-Amz-Signature=sig-epoch-1'] },
-      normalizeString: (raw) => urlMap.get(raw) ?? raw
+      normalizeString
     });
     const rawUrlDigest2 = computeNodeInputDigest({
       flowNodeType: FlowNodeTypeEnum.readFiles,
       nodeId: 'node-read',
       params: { fileUrlList: ['https://s3.example/doc.pdf?X-Amz-Signature=sig-epoch-2'] },
-      normalizeString: (raw) => urlMap.get(raw) ?? raw
+      normalizeString
     });
     expect(rawUrlDigest1).toBe(rawUrlDigest2);
+
+    // 普通业务对象同时含 key 与 url 时绝不丢弃 url，目标 URL 变更必须产生不同摘要
+    const bizUrlA = computeNodeInputDigest({
+      flowNodeType: FlowNodeTypeEnum.httpRequest468,
+      nodeId: 'node-http',
+      params: { payload: { key: 'product', url: 'https://api.example/v1/orders' } },
+      normalizeString
+    });
+    const bizUrlB = computeNodeInputDigest({
+      flowNodeType: FlowNodeTypeEnum.httpRequest468,
+      nodeId: 'node-http',
+      params: { payload: { key: 'product', url: 'https://api.example/v2/orders' } },
+      normalizeString
+    });
+    expect(bizUrlA).not.toBe(bizUrlB);
   });
 
   it('builds deterministic memo keys, nodeResponseIds, and valid 24-hex subagent session IDs', () => {

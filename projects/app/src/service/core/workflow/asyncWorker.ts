@@ -48,9 +48,30 @@ export const processWorkflowAsyncJob = async (
 };
 
 /**
- * 注册并启动后台异步工作流 Worker（`QueueNames.workflowAsync`，首版使用固定并发常量，幂等挂载失败监听）。
+ * 滚动升级兼容：消费旧版 `workflowAsync` 队列任务的只排空处理器（严格关闭交接与 stall 重投，防旧消费者重复触发 POST）。
+ */
+export const processLegacyWorkflowAsyncJob = async (
+  job: Pick<Job<WorkflowAsyncJobData>, 'id' | 'data'>
+): Promise<void> => {
+  if (job.data.kind === 'scheduleTrigger') {
+    await runScheduledTriggerApp({
+      appId: job.data.appId,
+      slotTime: job.data.slotTime,
+      publishedVersionId: job.data.publishedVersionId,
+      enableRecovery: false
+    });
+  }
+};
+
+/**
+ * 注册并启动阶段二 `workflowAsyncV2` 与旧版 `workflowAsync` 只排空 Worker（均纳入两阶段优雅停机排空）。
  */
 export const initWorkflowAsyncWorker = (): Worker<WorkflowAsyncJobData> => {
+  const legacyWorker = workflowAsyncMQService.getLegacyDrainWorker(processLegacyWorkflowAsyncJob, {
+    concurrency: WORKFLOW_ASYNC_DEFAULT_CONCURRENCY
+  });
+  legacyWorker.off('failed', onWorkflowAsyncJobFailed).on('failed', onWorkflowAsyncJobFailed);
+
   const worker = workflowAsyncMQService.getWorker(processWorkflowAsyncJob, {
     concurrency: WORKFLOW_ASYNC_DEFAULT_CONCURRENCY
   });

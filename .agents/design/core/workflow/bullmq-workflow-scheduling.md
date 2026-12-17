@@ -87,7 +87,7 @@ flowchart TD
 | :--- | :--- | :--- | :--- |
 | **A 类：纯内存轻逻辑**（18 个） | `workflowStart`, `ifElseNode`, `variableUpdate`, `textEditor`, `datasetConcatNode`, `customFeedback`, `pluginInput`, `pluginOutput`, `loopRunStart`, `loopRunBreak`, `nestedStart`, `nestedEnd`, `stopTool`, `toolParams`, `emptyNode`, `globalVariable`, `comment`, `toolSet` | Worker 内 `WorkflowQueue` 原地执行 | **不写备忘**：重放时毫秒级原地重算（`variableUpdate` 对全局变量及跨节点 `outputs` 的修改随之确定性重建）。 |
 | **B1 类：昂贵且幂等的纯计算/只读节点**（4 个） | `datasetSearchNode`, `classifyQuestion`, `contentExtract`, `queryExtension`*(`@deprecated`)* | Worker 内 `WorkflowQueue` 直连执行 | **默认写入备忘**：续跑命中 `(memoKey, inputDigest)` 直接短路返回输出、跳过计费。 |
-| **B2 类：流式输出 / 有状态 Agent / 外部写副作用叶子**（8 个） | `chatNode`, `answerNode`, `agent`, `toolCall`, `httpRequest468`, `tool`, `code`, `readFiles` | Worker 内直连执行（`code`/`plugin` 走远程服务，`readFiles` 走 `worker_threads`） | **严守双闸门红线**：① `readFiles`（只读文档解析）及未吐流节点可写备忘；② **已成功回包完成**的外部写节点（`httpRequest468`/`tool`/MCP）完成后写入备忘并清 `inFlightNonIdempotentWrite`，以便后续节点触发续跑时直接短路跳过绝不重发；③ **已吐可见帧**（`hasEmittedVisibleStream === true`）的 `chatNode`/`answerNode`/`agent` 中途崩溃永不重跑；④ **在途未回包**的外部写节点及执行中的 `agent`/`toolCall` 有状态沙箱循环（`inFlightNonIdempotentWrite === true`）中途崩溃严格不自动重放。 |
+| **B2 类：流式输出 / 有状态 Agent / 外部写副作用叶子**（8 个） | `chatNode`, `answerNode`, `agent`, `toolCall`, `httpRequest468`, `tool`, `code`, `readFiles` | Worker 内直连执行（`code`/`plugin` 走远程服务，`readFiles` 走 `worker_threads`） | **严守双闸门红线**：① `readFiles`（只读文档解析）及未吐流节点可写备忘；② **已成功回包完成**的外部写节点（`httpRequest468`/`tool`/MCP/`code`；`code-sandbox` 内支持任意 `httpRequest` POST 写入）完成后写入备忘并清 `inFlightNonIdempotentWrite`，以便后续节点触发续跑时直接短路跳过绝不重发；③ **已吐可见帧**（`hasEmittedVisibleStream === true`）的 `chatNode`/`answerNode`/`agent` 中途崩溃永不重跑；④ **在途未回包**的外部写节点（含 `code`）及执行中的 `agent`/`toolCall` 有状态沙箱循环（`inFlightNonIdempotentWrite === true`）中途崩溃严格不自动重放，且入参摘要漂移时 fail-closed 绝不盲目重放。 |
 | **S 类：编排容器**（6 个） | `appModule`, `pluginModule`, `loopRun`, `parallelRun`, `runApp`*(`@deprecated`)*, `loop`*(`@deprecated`)* | Worker 内 `WorkflowQueue` 递归展开执行 | 容器自身不整颗黑盒缓存，由其内部子作用域 `scopePath`（含循环下标）逐叶子自然享受备忘短路。 |
 | **C 类：人工交互门控**（2 个 + 运行时中断） | `userSelect`, `formInput`（及运行时合成中断 `paymentPause`, `agentAsk`, `workflowBuilderPreview`） | 队列静止收敛后写 `chat_checkpoints` 结束 Run Job | 沿用现有 `chat_checkpoints` 机制，与 `chat_step_memos` 物理隔离。 |
 
@@ -459,13 +459,13 @@ export const ChatStepMemoDomainReadSchema = z.object({
    - Worker 运行期心跳同步续期 `wf:input:{runId}` 与 `wf:gate:{runId}` TTL，保证长任务发生停机交接或硬崩 stall 时仍可读取原始入参与最新闸门。
 2. **备忘写入与 `epoch + 1` 短路重放**：
    - A 类纯内存节点（18 个）：不写备忘，重放时毫秒级原地重算；
-   - B1 类昂贵幂等节点（`datasetSearchNode`/`classifyQuestion`/`contentExtract`/`queryExtension`）、只读 `readFiles`、未吐流节点以及**已成功返回的外部写节点**（`httpRequest468`/`tool`/MCP）：完成后写入 `chat_step_memos`（超 64KB 复用 `packages/service/common/s3/sources/toolOutputSpill/index.ts` 的 `S3ToolOutputSpillSource`，严禁落 `chat/` 前缀）；
+   - B1 类昂贵幂等节点（`datasetSearchNode`/`classifyQuestion`/`contentExtract`/`queryExtension`）、只读 `readFiles`、未吐流节点以及**已成功返回的外部写节点**（`httpRequest468`/`tool`/MCP/`code`）：完成后写入 `chat_step_memos`（超 64KB 复用 `packages/service/common/s3/sources/toolOutputSpill/index.ts` 的 `S3ToolOutputSpillSource`，严禁落 `chat/` 前缀）；
    - `epoch + 1` 启动时按 `runId` 一次预加载全量备忘：命中 `(memoKey, inputDigest)` 直接**短路恢复输出、跳过上游调用、不重发 SSE、不重扣费**；若 `inputDigest` 漂移则自动失效（只读/幂等节点重新计算，外部写节点绝不盲目重放）。
 3. **节点详情防重**：
    - `chat_item_responses` 与 `chat_subagent_items` 的 `response.id` 按 `(runId, memoKey)` 确定性派生，配合既有幂等写入避免跨代次续跑留下重复节点详情树。
 4. **队列与接管闭环**：
-   - 工作流队列放开受控 stall 接管 `maxStalledCount: 1`（`attempts` 维持 `1`，普通业务报错不重投）；
-   - 优雅停机排空超时触发主动 `handoff` 重投 `epoch + 1`，与 Worker 硬崩 stall 重投走**同一接管入口**：先检双闸门——若 `!hasEmittedVisibleStream && !inFlightNonIdempotentWrite` 则推进 `epoch + 1` 自动续跑；否则命中红线，由接管侧通过 `epoch` CAS 落盘 `interrupted`（保留已过审部分）→ 释放租约 → 写终止帧解锁前端。
+   - 阶段二主队列切换为独立队列 `workflowRealtimeV2` / `workflowAsyncV2`（放开受控 stall 接管 `maxStalledCount: 1`，`attempts` 维持 `1`，普通业务报错不重投），同时保留只排空旧队列 `workflowRealtime` / `workflowAsync` 的兼容 Worker（`maxStalledCount: 0`，关闭接管），物理杜绝滚动升级期间旧版消费者误领带 `epoch`/stall 任务；
+   - 优雅停机排空超时触发主动 `handoff` 重投 `epoch + 1`，与 Worker 硬崩 stall 重投走**同一接管入口**：先检双闸门（含 24h `memoExpiresAtMs` 窗口）——若 `!hasEmittedVisibleStream && !inFlightNonIdempotentWrite` 且未超备忘窗口则推进 `epoch + 1` 自动续跑；否则命中红线，由接管侧通过 `epoch` CAS 落盘 `interrupted`（保留已过审部分）→ 释放租约 → 写终止帧解锁前端；终态发布与 `wf:gate` 清理均经 `claimTerminalIfEpochMatches` / `deleteGateIfEpochMatches` 与按 `epoch` 隔离的 `wf:result` 键强约束，阻断旧僵尸代次覆盖继任者。
 
 ---
 
@@ -488,7 +488,7 @@ export const ChatStepMemoDomainReadSchema = z.object({
 | **`performance.ts` 并发配置（如需动态热更新）** | 若需向共享 `system_instance_configs` 增加工作流队列并发度字段，**必须分两步**：先在 N 版将 `z.strictObject` 放宽为 `z.object` 同步发布主仓与 `pro/`，再在 N+1 版写入新字段，避免旧 Pod 抛 `ZodError`。阶段一先用模块常量可完全规避此风险。 | 阶段一零兼容风险。 |
 | **`chats.genRunId` / `genEpoch` & `usage_items.dedupeKey`（阶段二）** | 均为可选新增字段，存量文档无需回填；`usage_items` 使用 `partialFilterExpression` 局部唯一索引，存量缺失文档完全兼容；需同步发版 `pro/` 配套 PR 以对齐 `UsageItemRepository` 新插子集返回值。 | 遵循 Expand-Contract；阶段二主仓与 `pro/` 联动发布。 |
 | **`chat_step_memos`（阶段二）** | 全新独立集合/表，所有索引均带 `fg_chat_memo_*` 前缀，启动期异步只增补建。 | 零破坏性，可安全回滚。 |
-| **`maxStalledCount: 1` 与 `wf:gate:{runId}`（阶段二）** | 新增受控 stall 重投（最多 1 次）与纯新增 Redis 闸门键；滚动窗口内旧 Pod 不写闸门键，新版接管若未读到闸门则保守回落 `interrupted` 不盲目重放。 | 零破坏性，滚动升级与回滚均安全。 |
+| **`workflowRealtimeV2` / `workflowAsyncV2` 队列隔离、`maxStalledCount: 1` 与 `wf:gate:{runId}`（阶段二）** | 阶段二主入队与主消费切至 `workflowRealtimeV2` / `workflowAsyncV2`（`maxStalledCount: 1`），并并发挂载旧队列 `workflowRealtime` / `workflowAsync` 只排空 Worker（`maxStalledCount: 0`，关闭接管），物理隔离阶段一旧版 Pod，杜绝旧消费者忽略 `epoch`/`attemptsStarted` 误重跑交接或 stall 任务。 | **滚动升级**：无需改部署 YAML，新 Pod 同时排空旧队列并承接 V2 新任务，平滑切流零中断。**回滚至阶段一**：① 停止新版入队或先缩容流量，**保留新版消费者在线消费**直至 `workflowRealtimeV2` 与 `workflowAsyncV2` 的 `waiting` 和 `active` 均归零；② 向新版 Pod 发 `SIGTERM` 优雅退出并复核 V2 队列为空；③ 再启动旧版 Pod（旧版仅消费 v1 队列）。 |
 
 ---
 

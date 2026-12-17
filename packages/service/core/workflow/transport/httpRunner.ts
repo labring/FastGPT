@@ -649,14 +649,15 @@ export const runWorkflowViaTransport = async ({
           hasStarted = true;
           let result: WorkflowRunResultPayload | undefined;
           let resultFetchError: unknown;
+          const terminalEpoch = subscription?.getEpoch?.() ?? epoch;
           if (frame.payload.hasResultPayload) {
             try {
-              result = await transport.getResult(runId);
+              result = await transport.getResult(runId, terminalEpoch);
             } catch (error) {
               resultFetchError = error;
               logger.warn('Failed to load workflow result payload from Redis', {
                 runId,
-                epoch,
+                epoch: terminalEpoch,
                 error
               });
             }

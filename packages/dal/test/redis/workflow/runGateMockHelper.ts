@@ -10,6 +10,7 @@ export const evalWorkflowRunGateScriptInMemory = ({
   hasKey,
   getHash,
   getOrCreateHash,
+  deleteKey,
   setExpiryMs
 }: {
   script: string;
@@ -18,6 +19,7 @@ export const evalWorkflowRunGateScriptInMemory = ({
   hasKey: (key: string) => boolean;
   getHash: (key: string) => Map<string, string> | undefined;
   getOrCreateHash: (key: string) => Map<string, string>;
+  deleteKey?: (key: string) => boolean;
   setExpiryMs?: (key: string, ttlMs: number) => void;
 }): { handled: true; result: unknown } | { handled: false } => {
   const args = argv.map(String);
@@ -36,6 +38,7 @@ export const evalWorkflowRunGateScriptInMemory = ({
     hash.set('chatId', args[4] ?? '');
     hash.set('responseChatItemId', args[5] ?? '');
     hash.set('humanDataId', args[6] ?? '');
+    hash.set('memoExpiresAtMs', args[7] ?? '0');
     setExpiryMs?.(key, Number(args[1]) * 1000);
     return { handled: true, result: 1 };
   }
@@ -110,6 +113,11 @@ export const evalWorkflowRunGateScriptInMemory = ({
     if (curEpoch !== Number(args[0])) {
       return { handled: true, result: ['rejected', 'stale_epoch'] };
     }
+    const memoExpiresAtMs = Number(hash.get('memoExpiresAtMs') ?? '0');
+    const nowMs = Number(args[5] ?? '0');
+    if (memoExpiresAtMs > 0 && nowMs >= memoExpiresAtMs) {
+      return { handled: true, result: ['rejected', 'memo_expired'] };
+    }
     if (hash.get('hasEmittedVisibleStream') === '1') {
       return { handled: true, result: ['rejected', 'visible_stream'] };
     }
@@ -145,9 +153,11 @@ export const evalWorkflowRunGateScriptInMemory = ({
     const chatId = hash.get('chatId') ?? '';
     const responseChatItemId = hash.get('responseChatItemId') ?? '';
     const humanDataId = hash.get('humanDataId') ?? '';
+    const memoExpiresAtMs = Number(hash.get('memoExpiresAtMs') ?? '0');
     const expectedFromEpoch = Number(args[0]);
     const targetEpoch = Number(args[1]);
     const maxEpochs = Number(args[2]);
+    const nowMs = Number(args[4] ?? '0');
     if (sealed === '1' || curEpoch !== expectedFromEpoch || targetEpoch <= curEpoch) {
       return {
         handled: true,
@@ -175,6 +185,9 @@ export const evalWorkflowRunGateScriptInMemory = ({
     } else if (inFlight > 0) {
       decision = 'redline_interrupted';
       reason = 'in_flight_write';
+    } else if (memoExpiresAtMs > 0 && nowMs >= memoExpiresAtMs) {
+      decision = 'redline_interrupted';
+      reason = 'memo_expired';
     } else if (targetEpoch > maxEpochs) {
       decision = 'redline_interrupted';
       reason = 'max_epochs';
@@ -202,6 +215,32 @@ export const evalWorkflowRunGateScriptInMemory = ({
         humanDataId
       ]
     };
+  }
+
+  if (script.includes('-- wf:gate:claim_terminal')) {
+    const hash = getHash(key);
+    if (
+      !hash ||
+      hash.get('terminalSealed') === '1' ||
+      Number(hash.get('epoch') ?? '0') !== Number(args[0])
+    ) {
+      return { handled: true, result: 0 };
+    }
+    hash.set('terminalSealed', '1');
+    hash.set('handoffRequested', '0');
+    if (args[1]) {
+      hash.set('handoffReason', args[1]);
+    }
+    setExpiryMs?.(key, Number(args[2]) * 1000);
+    return { handled: true, result: 1 };
+  }
+
+  if (script.includes('-- wf:gate:delete_if_epoch')) {
+    const hash = getHash(key);
+    if (!hash || Number(hash.get('epoch') ?? '0') !== Number(args[0])) {
+      return { handled: true, result: 0 };
+    }
+    return { handled: true, result: deleteKey?.(key) ? 1 : 0 };
   }
 
   if (script.includes('-- wf:gate:seal')) {

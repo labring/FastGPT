@@ -130,9 +130,14 @@ describe('ChatStepMemoService inline, >64KB S3 spill, and chat/app cascade delet
     // 经 loadPayload 完整还原大对象
     expect(await service.loadPayload({ memo: spilledMemo })).toEqual(largePayload);
 
-    // 模拟 S3 过期缺失时安全降级为 null（按未命中重算，不抛出崩溃）
+    // 模拟 S3 过期缺失与本地 expiresAt 到期时均安全拒绝（返回 null）
     spillStorage.clear();
     expect(await service.loadPayload({ memo: spilledMemo })).toBeNull();
+    expect(
+      await service.loadPayload({
+        memo: { ...inlineMemo, expiresAt: new Date(Date.now() - 1000) }
+      })
+    ).toBeNull();
   });
 
   it('cascades chat_step_memos deletion on single chat delete and whole-app delete', async () => {

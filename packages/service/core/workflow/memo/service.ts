@@ -164,6 +164,9 @@ export class ChatStepMemoService {
     memo: ChatStepMemoDomainDTO;
     signal?: AbortSignal;
   }): Promise<Record<string, unknown> | null> {
+    if (memo.expiresAt.getTime() <= Date.now()) {
+      return null;
+    }
     if (memo.outputPayload !== undefined) {
       return memo.outputPayload;
     }

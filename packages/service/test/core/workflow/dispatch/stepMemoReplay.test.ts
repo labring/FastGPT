@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { ChatItemResponseRepoToken } from '@fastgpt/dal/db/repos/chatItemResponse/repo';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { ChatStepMemoRepoToken } from '@fastgpt/dal/db/repos/chatStepMemo/repo';
+import { ChatStepMemoCorruptedError } from '@fastgpt/dal/db/repos/chatStepMemo/repo.type';
 import { ChatSubagentItemRepoToken } from '@fastgpt/dal/db/repos/chatSubagentItem/repo';
 import { UsageItemRepoToken } from '@fastgpt/dal/db/repos/usageItem/repo';
 import { workflowRunGateStore } from '@fastgpt/dal/redis/workflow/runGate';
@@ -17,6 +19,7 @@ import {
   FlowNodeOutputTypeEnum,
   FlowNodeTypeEnum
 } from '@fastgpt/global/core/workflow/node/constant';
+import { getHandleId } from '@fastgpt/global/common/workflow/reference';
 import { DispatchNodeResponseKeyEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import type { RuntimeNodeItemType } from '@fastgpt/global/core/workflow/runtime/type';
 import type { WorkflowDispatchProps } from '@fastgpt/service/core/workflow/types/runtime';
@@ -139,7 +142,12 @@ describe('WorkflowQueue Phase 2 step memo replay, drift safety, and deterministi
     }
     originalCallbacks.clear();
     for (const runId of runIdsToClean.splice(0)) {
-      await workflowRunGateStore.deleteGate(runId).catch(() => undefined);
+      await workflowRunGateStore
+        .deleteGateIfEpochMatches({ runId, expectedEpoch: 1 })
+        .catch(() => undefined);
+      await workflowRunGateStore
+        .deleteGateIfEpochMatches({ runId, expectedEpoch: 2 })
+        .catch(() => undefined);
     }
     vi.restoreAllMocks();
   });
@@ -884,5 +892,221 @@ describe('WorkflowQueue Phase 2 step memo replay, drift safety, and deterministi
       ]
     });
     expect(e2Inserted.map((i) => i.amount)).toEqual([30]);
+  });
+
+  it('guards code node as external write, routes httpRequest468 pre-resolve errors into catchError once, and fails closed on corrupted memo rows/payloads', async () => {
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    const sourceId = createEntityId();
+    const chatId = `chat-r1-guards-${createEntityId()}`;
+    const responseChatItemId = `resp-${createEntityId()}`;
+    const baseProps = {
+      chatId,
+      responseChatItemId,
+      uid: tmbId,
+      timezone: 'Asia/Shanghai',
+      externalProvider: { openaiAccount: undefined, externalWorkflowVariables: {} },
+      histories: [],
+      query: [],
+      stream: false,
+      runningAppInfo: {
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId,
+        name: 'R1 Guards',
+        teamId,
+        tmbId
+      },
+      runningUserInfo: makeRunningUserInfo({ tmbId, teamId })
+    };
+    const makeCtx = (runId: string, epoch: number, trackRedisGate = true) =>
+      new WorkflowStepMemoContext({
+        runId,
+        epoch,
+        teamId,
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId,
+        chatId,
+        responseChatItemId,
+        canPersistMemos: true,
+        trackRedisGate
+      });
+
+    // 1. code 节点：按 B2_external_write 维护在途写闸门，同入参跨代短路，入参漂移 fail-closed 不重放
+    const codeRunId = `run-code-write-${createEntityId()}`;
+    runIdsToClean.push(codeRunId);
+    await workflowRunGateStore.initGate({ runId: codeRunId, epoch: 1 });
+    let codeCalls = 0;
+    let inFlightObservedDuringCode = 0;
+    mockCallback(FlowNodeTypeEnum.code, async () => {
+      codeCalls += 1;
+      inFlightObservedDuringCode =
+        (await workflowRunGateStore.getGate(codeRunId))?.inFlightWriteCount ?? 0;
+      return {
+        data: { [NodeOutputKeyEnum.text]: `code-${codeCalls}` },
+        [DispatchNodeResponseKeyEnum.nodeResponse]: { codeLog: 'posted' }
+      };
+    });
+    const codeNode = makeMemoizableLeafNode({
+      nodeId: 'n-code',
+      type: FlowNodeTypeEnum.code,
+      inputVal: 'payload-v1',
+      isEntry: true
+    });
+    await runWorkflow({
+      ...baseProps,
+      runtimeNodes: [codeNode],
+      runtimeEdges: [],
+      stepMemoContext: makeCtx(codeRunId, 1)
+    });
+    expect([
+      codeCalls,
+      inFlightObservedDuringCode,
+      (await workflowRunGateStore.getGate(codeRunId))?.inFlightWriteCount
+    ]).toEqual([1, 1, 0]);
+
+    await workflowRunGateStore.claimTakeoverEpoch({
+      runId: codeRunId,
+      expectedFromEpoch: 1,
+      targetEpoch: 2
+    });
+    const codeCtx2 = makeCtx(codeRunId, 2);
+    await codeCtx2.preload();
+    const codeDriftRes = await runWorkflow({
+      ...baseProps,
+      runtimeNodes: [
+        makeMemoizableLeafNode({
+          nodeId: 'n-code',
+          type: FlowNodeTypeEnum.code,
+          inputVal: 'payload-v2-drifted',
+          isEntry: true
+        })
+      ],
+      runtimeEdges: [],
+      stepMemoContext: codeCtx2
+    });
+    expect(codeCalls).toBe(1);
+    expect(codeDriftRes.workflowRuntimeSummary.errorText).toContain('input digest drifted');
+
+    // 2. httpRequest468 预解析抛错（缺失密钥引用）进入节点统一 catchError 分支一次，零外发且不污染在途写闸门
+    const httpErrRunId = `run-http-preresolve-${createEntityId()}`;
+    runIdsToClean.push(httpErrRunId);
+    await workflowRunGateStore.initGate({ runId: httpErrRunId, epoch: 1 });
+    let httpCalls = 0;
+    let catchBranchCalls = 0;
+    mockCallback(FlowNodeTypeEnum.httpRequest468, async () => {
+      httpCalls += 1;
+      return { data: { [NodeOutputKeyEnum.text]: 'unexpected' } };
+    });
+    mockCallback(FlowNodeTypeEnum.textEditor, async () => {
+      catchBranchCalls += 1;
+      return { data: { [NodeOutputKeyEnum.text]: 'caught-once' } };
+    });
+    const badHttpNode: RuntimeNodeItemType = {
+      ...createNode('n-http-bad-secret', FlowNodeTypeEnum.httpRequest468),
+      isEntry: true,
+      catchError: true,
+      inputs: [
+        {
+          key: NodeInputKeyEnum.httpMethod,
+          label: 'Method',
+          renderTypeList: [FlowNodeInputTypeEnum.input],
+          valueType: WorkflowIOValueTypeEnum.string,
+          value: 'POST'
+        },
+        {
+          key: NodeInputKeyEnum.httpReqUrl,
+          label: 'URL',
+          renderTypeList: [FlowNodeInputTypeEnum.input],
+          valueType: WorkflowIOValueTypeEnum.string,
+          value: 'https://api.example.com/secret'
+        },
+        {
+          key: NodeInputKeyEnum.headerSecret,
+          label: 'Secret',
+          renderTypeList: [FlowNodeInputTypeEnum.hidden],
+          valueType: WorkflowIOValueTypeEnum.any,
+          value: { Authorization: { ref: ['VARIABLE_NODE_ID', 'missingSecretVar'] } }
+        }
+      ],
+      outputs: [
+        {
+          id: 'out-err',
+          key: NodeOutputKeyEnum.errorText,
+          label: 'Err',
+          type: FlowNodeOutputTypeEnum.error,
+          valueType: WorkflowIOValueTypeEnum.string
+        }
+      ]
+    };
+    const catchEdge = createEdge({
+      source: 'n-http-bad-secret',
+      target: 'n-catch',
+      sourceHandle: getHandleId({ nodeId: 'n-http-bad-secret', type: 'source_catch', key: 'right' })
+    });
+    await runWorkflow({
+      ...baseProps,
+      runtimeNodes: [badHttpNode, { ...makeTextNode('n-catch', 'fallback'), isEntry: false }],
+      runtimeEdges: [catchEdge],
+      stepMemoContext: makeCtx(httpErrRunId, 1)
+    });
+    expect([
+      httpCalls,
+      catchBranchCalls,
+      (await workflowRunGateStore.getGate(httpErrRunId))?.inFlightWriteCount
+    ]).toEqual([0, 1, 0]);
+
+    // 3. 损坏的备忘载荷（usages 缺必填字段）被 StepMemoPayloadSchema 拦截为 drift_abort；损坏文档行 preload 直接抛错
+    const corruptRunId = `run-corrupt-payload-${createEntityId()}`;
+    const corruptRowRunId = `run-corrupt-row-${createEntityId()}`;
+    runIdsToClean.push(corruptRunId, corruptRowRunId);
+    const memoKey = buildStepMemoKey({
+      scopePath: 'root',
+      nodeId: 'n-http-corrupt',
+      activationIdx: 0
+    });
+    await injectRepo(ChatStepMemoRepoToken).upsertByRunAndKey({
+      data: {
+        teamId,
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId,
+        chatId,
+        runId: corruptRunId,
+        epoch: 1,
+        memoKey,
+        inputDigest: 'fixed-digest',
+        outputPayload: { usages: [{}] }
+      }
+    });
+    const corruptCtx = makeCtx(corruptRunId, 2, false);
+    await corruptCtx.preload();
+    expect(
+      (
+        await corruptCtx.lookupMemo({
+          memoKey,
+          inputDigest: 'fixed-digest',
+          flowNodeType: FlowNodeTypeEnum.httpRequest468
+        })
+      ).status
+    ).toBe('drift_abort');
+
+    await connectionMongo.connection.collection('chat_step_memos').insertOne({
+      _id: new Types.ObjectId(),
+      teamId: new Types.ObjectId(teamId),
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: new Types.ObjectId(sourceId),
+      chatId,
+      runId: corruptRowRunId,
+      epoch: 0,
+      memoKey,
+      inputDigest: '',
+      createdAt: new Date(),
+      expiresAt: new Date(Date.now() + 60_000)
+    });
+    await expect(makeCtx(corruptRowRunId, 2, false).preload()).rejects.toBeInstanceOf(
+      ChatStepMemoCorruptedError
+    );
+    await connectionMongo.connection
+      .collection('chat_step_memos')
+      .deleteMany({ runId: corruptRowRunId });
   });
 });

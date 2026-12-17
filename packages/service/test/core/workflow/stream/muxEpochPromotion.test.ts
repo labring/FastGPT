@@ -263,18 +263,26 @@ describe('WorkflowStreamWriter visible-stream gate ordering & WorkflowStreamMux 
       .flatMap((f) => f.payload.items.map((i) => i.data));
     expect(ssePayloads).toContain(JSON.stringify({ title: 'Epoch 1 Title' }));
     expect(ssePayloads.some((d) => d.includes('来自 epoch 2 的完整回答'))).toBe(true);
+    expect(sub.getEpoch?.()).toBe(2);
     expect(frames.at(-1)?.kind).toBe('terminal');
 
     await sub.unsubscribe();
 
-    // 验证无门铃（/resume 竞态）场景：订阅者进入 epoch=1 时 epoch=2 已写完单条终止帧，初始追平直接探测升代
+    // 验证无门铃（/resume 竞态）与旧代次迟到错误终态抑制：即使 epoch=1 写了 error 终态，只要 epoch=2 流已存在就升代至 epoch=2
+    const writerStaleE1 = new WorkflowStreamWriter({
+      runId: 'run-silent-promote',
+      epoch: 1,
+      store,
+      batchIntervalMs: 0
+    });
+    await writerStaleE1.finish({ status: 'error', error: { message: 'stale-epoch-1-error' } });
     const writerSilentE2 = new WorkflowStreamWriter({
       runId: 'run-silent-promote',
       epoch: 2,
       store,
       batchIntervalMs: 0
     });
-    await writerSilentE2.finish({ status: 'error', error: { message: 'interrupted' } });
+    await writerSilentE2.finish({ status: 'completed', hasResultPayload: true });
     const silentFrames: ParsedWorkflowStreamEntry[] = [];
     const subSilent = await mux.subscribe({
       runId: 'run-silent-promote',
@@ -283,7 +291,11 @@ describe('WorkflowStreamWriter visible-stream gate ordering & WorkflowStreamMux 
         silentFrames.push(f);
       }
     });
-    expect(silentFrames.map((f) => f.kind)).toEqual(['terminal']);
+    expect(subSilent.getEpoch?.()).toBe(2);
+    expect(silentFrames).toHaveLength(1);
+    expect(silentFrames[0]?.kind === 'terminal' ? silentFrames[0].payload.status : undefined).toBe(
+      'completed'
+    );
     await subSilent.unsubscribe();
     await mux.close();
   });

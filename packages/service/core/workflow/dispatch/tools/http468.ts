@@ -162,7 +162,16 @@ const resolveHttp468Variables = ({
     }, []);
 
   const resolvedUrl = typeof httpReqUrl === 'string' ? replaceStringVariables(httpReqUrl) : '';
-  const resolvedHeaders = Array.isArray(httpHeader) ? formatHttpProps(httpHeader) : [];
+  const resolvedHeaders = (() => {
+    try {
+      if (!Array.isArray(httpHeader)) {
+        throw new TypeError('httpHeader must be an array');
+      }
+      return formatHttpProps(httpHeader);
+    } catch (error) {
+      throw new UserConfigError('Header 为非法 JSON 格式', undefined, { cause: error });
+    }
+  })();
   const resolvedParams = Array.isArray(httpParams) ? formatHttpProps(httpParams) : [];
   const resolvedFormBody = Array.isArray(httpFormBody) ? formatHttpProps(httpFormBody) : [];
   const resolvedSecretHeaders = getSecretValue({
@@ -215,10 +224,15 @@ const resolveHttp468Variables = ({
   };
 };
 
+const preResolvedHttp468Variables = new WeakMap<
+  Record<string, any>,
+  ReturnType<typeof resolveHttp468Variables>
+>();
+
 /**
  * 与 `dispatchHttp468Request` 100% 同源的变量引用展开：
  * 供阶段二 `WorkflowQueue` 计算 `httpRequest468` 的 `inputDigest` 前展开模板变量
- * （JSON Body / Params / Headers / Form / Secret 引用），确保上游输出漂移能被准确检出。
+ * （JSON Body / Params / Headers / Form / Secret 引用），并缓存本次解析结果供紧随其后的实际发送直接复用。
  */
 export const resolveHttp468DigestParams = (input: {
   runningAppInfo: HttpRequestProps['runningAppInfo'];
@@ -230,6 +244,7 @@ export const resolveHttp468DigestParams = (input: {
   params: Record<string, any>;
 }): Record<string, unknown> => {
   const resolved = resolveHttp468Variables(input);
+  preResolvedHttp468Variables.set(input.params, resolved);
   let parsedBody: unknown = resolved.resolvedRawBody;
   if (resolved.httpContentType === ContentTypes.json && resolved.resolvedRawBody) {
     try {
@@ -265,8 +280,6 @@ export const dispatchHttp468Request = async (props: HttpRequestProps): Promise<H
     histories,
     params: {
       system_httpReqUrl: httpReqUrl,
-      system_httpHeader: httpHeader = [],
-      system_httpParams: httpParams = [],
       system_httpJsonBody: httpJsonBody = '',
       system_httpFormBody: httpFormBody = []
     }
@@ -282,13 +295,19 @@ export const dispatchHttp468Request = async (props: HttpRequestProps): Promise<H
     return Promise.reject(new UserConfigError('Http url is empty'));
   }
 
+  const cachedResolved = preResolvedHttp468Variables.get(props.params);
+  if (cachedResolved) {
+    preResolvedHttp468Variables.delete(props.params);
+  }
   const {
-    allVariables,
-    replaceStringVariables,
-    formatHttpProps,
     resolvedUrl,
-    resolvedSecretHeaders: sensitiveHeaders
-  } = resolveHttp468Variables({
+    resolvedHeaders,
+    resolvedParams,
+    resolvedFormBody,
+    resolvedSecretHeaders: sensitiveHeaders,
+    resolvedRawBody
+  } = cachedResolved ??
+  resolveHttp468Variables({
     runningAppInfo,
     chatId,
     responseChatItemId,
@@ -304,10 +323,10 @@ export const dispatchHttp468Request = async (props: HttpRequestProps): Promise<H
     try {
       const contentType = contentTypeMap[httpContentType];
       const requestHeaders = contentType
-        ? [{ key: 'Content-Type', value: contentType, type: 'string' }, ...httpHeader]
-        : httpHeader;
+        ? [{ key: 'Content-Type', value: contentType, type: 'string' }, ...resolvedHeaders]
+        : resolvedHeaders;
 
-      return formatHttpProps(requestHeaders).reduce((acc: Record<string, string>, item) => {
+      return requestHeaders.reduce((acc: Record<string, string>, item) => {
         const { key, value } = item;
         acc[key] = valueTypeFormat({ value, valueType: WorkflowIOValueTypeEnum.string });
         return acc;
@@ -319,7 +338,7 @@ export const dispatchHttp468Request = async (props: HttpRequestProps): Promise<H
     }
   })();
 
-  const params = formatHttpProps(httpParams).reduce((acc: Record<string, string>, item) => {
+  const params = resolvedParams.reduce((acc: Record<string, string>, item) => {
     const { key, value } = item;
     acc[key] = valueTypeFormat({ value, valueType: WorkflowIOValueTypeEnum.string });
     return acc;
@@ -330,37 +349,27 @@ export const dispatchHttp468Request = async (props: HttpRequestProps): Promise<H
     try {
       if (httpContentType === ContentTypes.formData) {
         if (!Array.isArray(httpFormBody)) return {};
-        const formBody = formatHttpProps(httpFormBody);
         const formData = new FormData();
-        for (const { key, value } of formBody) {
+        for (const { key, value } of resolvedFormBody) {
           formData.append(key, value);
         }
         return formData;
       }
       if (httpContentType === ContentTypes.xWwwFormUrlencoded) {
         if (!Array.isArray(httpFormBody)) return {};
-        const formBody = formatHttpProps(httpFormBody);
         const urlSearchParams = new URLSearchParams();
-        for (const { key, value } of formBody) {
+        for (const { key, value } of resolvedFormBody) {
           urlSearchParams.append(key, value);
         }
         return urlSearchParams;
       }
       if (!httpJsonBody) return {};
       if (httpContentType === ContentTypes.json) {
-        const jsonBody = replaceJsonBodyString(
-          { text: httpJsonBody },
-          {
-            allVariables,
-            runtimeNodesMap
-          }
-        );
-        return json5.parse(jsonBody);
+        return json5.parse(resolvedRawBody);
       }
 
       // Raw text, xml
-      const rawBody = replaceStringVariables(httpJsonBody);
-      return rawBody.replaceAll(UNDEFINED_SIGN, 'null');
+      return resolvedRawBody;
     } catch (error) {
       return Promise.reject(
         new UserConfigError(`Invalid JSON body: ${httpJsonBody}`, undefined, { cause: error })

@@ -19,7 +19,6 @@ const createInMemoryRunGateRedis = (): WorkflowRunGateRedisClient => {
       for (const [k, v] of hash.entries()) out[k] = v;
       return out;
     }),
-    delete: vi.fn(async (key) => hashes.delete(key)),
     expire: vi.fn(async ({ key }) => hashes.has(key)),
     evalScript: vi.fn(async ({ script, keys, args = [] }) => {
       const key = keys[0];
@@ -36,7 +35,8 @@ const createInMemoryRunGateRedis = (): WorkflowRunGateRedisClient => {
             hashes.set(targetKey, existing);
           }
           return existing;
-        }
+        },
+        deleteKey: (targetKey) => hashes.delete(targetKey)
       });
       if (evaluated.handled) return evaluated.result;
       throw new Error(`Unexpected script: ${script}`);
@@ -56,6 +56,7 @@ describe('WorkflowRunGateStore', () => {
     expect(WORKFLOW_RUN_GATE_TTL_SECONDS).toBe(600);
     expect(MAX_WORKFLOW_RECOVERY_EPOCHS).toBe(2);
 
+    const memoExpiresAtMs = Date.now() + 60_000;
     await expect(
       store.initGate({
         runId: 'run-gate-1',
@@ -64,7 +65,8 @@ describe('WorkflowRunGateStore', () => {
         usageId: 'usage-1',
         chatId: 'chat-1',
         responseChatItemId: 'resp-1',
-        humanDataId: 'human-1'
+        humanDataId: 'human-1',
+        memoExpiresAtMs
       })
     ).resolves.toBe(true);
     await expect(store.initGate({ runId: 'run-gate-1', epoch: 1 })).resolves.toBe(false);
@@ -74,6 +76,7 @@ describe('WorkflowRunGateStore', () => {
       hasEmittedVisibleStream: false,
       inFlightWriteCount: 0,
       handoffRequested: false,
+      memoExpiresAtMs,
       leaseExpectedValue: 'lease-v1',
       usageId: 'usage-1',
       chatId: 'chat-1',
@@ -102,7 +105,23 @@ describe('WorkflowRunGateStore', () => {
     expect(state?.inFlightWriteCount).toBe(0);
 
     await expect(store.touchGate('run-gate-1')).resolves.toBe(true);
-    await expect(store.deleteGate('run-gate-1')).resolves.toBe(true);
+    // 按代次原子终态认领与条件删除：旧代次绝不可抢占或删除当前代次闸门
+    await expect(
+      store.claimTerminalIfEpochMatches({ runId: 'run-gate-1', expectedEpoch: 2 })
+    ).resolves.toBe(false);
+    await expect(
+      store.claimTerminalIfEpochMatches({ runId: 'run-gate-1', expectedEpoch: 1 })
+    ).resolves.toBe(true);
+    await expect(
+      store.claimTerminalIfEpochMatches({ runId: 'run-gate-1', expectedEpoch: 1 })
+    ).resolves.toBe(false);
+    await expect(
+      store.deleteGateIfEpochMatches({ runId: 'run-gate-1', expectedEpoch: 2 })
+    ).resolves.toBe(false);
+    await expect(store.getGate('run-gate-1')).resolves.toBeDefined();
+    await expect(
+      store.deleteGateIfEpochMatches({ runId: 'run-gate-1', expectedEpoch: 1 })
+    ).resolves.toBe(true);
     await expect(store.getGate('run-gate-1')).resolves.toBeUndefined();
   });
 
@@ -178,6 +197,25 @@ describe('WorkflowRunGateStore', () => {
       targetEpoch: 2
     });
     expect(sealedClaim.decision).toBe('stale_epoch');
+
+    // 超出 24h 备忘窗口后，交接与接管均须 fail-closed 拒绝（memo_expired）
+    const expiredAt = 1_700_000_000_000;
+    await store.initGate({ runId: 'run-gate-expired', epoch: 1, memoExpiresAtMs: expiredAt });
+    await expect(
+      store.requestHandoffIfSafe({
+        runId: 'run-gate-expired',
+        expectedEpoch: 1,
+        nowMs: expiredAt
+      })
+    ).resolves.toEqual({ allowed: false, reason: 'memo_expired' });
+    const expiredClaim = await store.claimTakeoverEpoch({
+      runId: 'run-gate-expired',
+      expectedFromEpoch: 1,
+      targetEpoch: 2,
+      nowMs: expiredAt
+    });
+    expect(expiredClaim.decision).toBe('redline_interrupted');
+    expect(expiredClaim.reason).toBe('memo_expired');
 
     const missingClaim = await store.claimTakeoverEpoch({
       runId: 'run-gate-missing',

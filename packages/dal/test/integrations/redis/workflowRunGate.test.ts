@@ -12,9 +12,13 @@ const describeWithRedis = redisUrl ? describe : describe.skip;
 
 describeWithRedis('WorkflowRunGateStore Lua Redis integration', () => {
   const ns = `wf-gate-int-${process.pid}-${Date.now()}`;
-  const runIds = ['safe-handoff', 'visible-redline', 'inflight-redline', 'zombie-seal'].map(
-    (name) => `${ns}:${name}`
-  );
+  const runIds = [
+    'safe-handoff',
+    'visible-redline',
+    'inflight-redline',
+    'zombie-seal',
+    'memo-expired'
+  ].map((name) => `${ns}:${name}`);
   let client: Redis;
   let store: WorkflowRunGateStore;
 
@@ -27,12 +31,14 @@ describeWithRedis('WorkflowRunGateStore Lua Redis integration', () => {
 
   afterAll(async () => {
     if (!client) return;
-    await Promise.all(runIds.map((runId) => store.deleteGate(runId).catch(() => undefined)));
+    await client
+      .del(...runIds.map((runId) => `fastgpt:${getWorkflowRunGateKey(runId)}`))
+      .catch(() => undefined);
     await client.quit();
   });
 
-  it('executes all 8 WorkflowRunGateStore Lua scripts atomically on real Redis', async () => {
-    const [safeRunId, visibleRunId, inFlightRunId, sealRunId] = runIds;
+  it('executes all 10 WorkflowRunGateStore Lua scripts atomically on real Redis', async () => {
+    const [safeRunId, visibleRunId, inFlightRunId, sealRunId, expiredRunId] = runIds;
 
     // 1. init / patch / handoff / claimTakeoverEpoch（含源代次 CAS 防迟到旧 job 误杀）
     await expect(
@@ -149,5 +155,34 @@ describeWithRedis('WorkflowRunGateStore Lua Redis integration', () => {
     });
     expect(sealedClaim.decision).toBe('stale_epoch');
     expect(await client.ttl(`fastgpt:${getWorkflowRunGateKey(sealRunId)}`)).toBeGreaterThan(0);
+
+    // 5. claimTerminalIfEpochMatches & deleteGateIfEpochMatches 按代次条件认领/清理，及 memo_expired 拦截
+    await expect(
+      store.claimTerminalIfEpochMatches({ runId: safeRunId, expectedEpoch: 1 })
+    ).resolves.toBe(false);
+    await expect(
+      store.claimTerminalIfEpochMatches({ runId: safeRunId, expectedEpoch: 2 })
+    ).resolves.toBe(true);
+    await expect(
+      store.deleteGateIfEpochMatches({ runId: safeRunId, expectedEpoch: 1 })
+    ).resolves.toBe(false);
+    await expect(
+      store.deleteGateIfEpochMatches({ runId: safeRunId, expectedEpoch: 2 })
+    ).resolves.toBe(true);
+    await expect(store.getGate(safeRunId)).resolves.toBeUndefined();
+
+    const expiredAt = 1_700_000_000_000;
+    await store.initGate({ runId: expiredRunId, epoch: 1, memoExpiresAtMs: expiredAt });
+    await expect(
+      store.requestHandoffIfSafe({ runId: expiredRunId, expectedEpoch: 1, nowMs: expiredAt })
+    ).resolves.toEqual({ allowed: false, reason: 'memo_expired' });
+    const expiredClaim = await store.claimTakeoverEpoch({
+      runId: expiredRunId,
+      expectedFromEpoch: 1,
+      targetEpoch: 2,
+      nowMs: expiredAt
+    });
+    expect(expiredClaim.decision).toBe('redline_interrupted');
+    expect(expiredClaim.reason).toBe('memo_expired');
   });
 });

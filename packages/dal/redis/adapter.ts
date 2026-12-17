@@ -934,9 +934,15 @@ export class RedisCacheAdapter {
     });
   };
 
-  /** 刷新指定 logical key 的秒级 TTL，key 存在返回 true，不存在返回 false。 */
-  expire = ({ key, ttlSeconds }: { key: RedisLogicalKey; ttlSeconds: number }) => {
-    const operation = 'key.expire';
+  private expireKey = ({
+    key,
+    ttlSeconds,
+    operation
+  }: {
+    key: RedisLogicalKey;
+    ttlSeconds: number;
+    operation: 'key.expire' | 'stream.expire';
+  }): Promise<boolean> => {
     const parsedTtlSeconds = parsePositiveInteger({
       value: ttlSeconds,
       operation,
@@ -961,30 +967,19 @@ export class RedisCacheAdapter {
     });
   };
 
-  /** 刷新 Stream key 的秒级 TTL，0/1 以外的返回值视为协议错误。 */
-  expireStream = ({ key, ttlSeconds }: { key: RedisLogicalKey; ttlSeconds: number }) => {
-    const operation = 'stream.expire';
-    const parsedTtlSeconds = parsePositiveInteger({
-      value: ttlSeconds,
-      operation,
-      field: 'ttlSeconds'
-    });
+  /** 刷新指定 logical key 的秒级 TTL，key 存在返回 true，不存在返回 false。 */
+  expire = ({ key, ttlSeconds }: { key: RedisLogicalKey; ttlSeconds: number }) =>
+    this.expireKey({ key, ttlSeconds, operation: 'key.expire' });
 
-    return this.operationExecutor.uncertainWrite({
-      operation,
-      execute: async () => {
-        const result = await this.getCommandClient().expire(
-          toPhysicalRedisKey(key),
-          parsedTtlSeconds
-        );
-        if (result !== 0 && result !== 1) {
-          throw new RedisInvalidResponseError({
-            operation,
-            message: 'Redis EXPIRE returned an unsupported response'
-          });
-        }
-      }
-    });
+  /** 刷新 Stream key 的秒级 TTL，0/1 以外的返回值视为协议错误。 */
+  expireStream = async ({
+    key,
+    ttlSeconds
+  }: {
+    key: RedisLogicalKey;
+    ttlSeconds: number;
+  }): Promise<void> => {
+    await this.expireKey({ key, ttlSeconds, operation: 'stream.expire' });
   };
 
   /** 分页读取 Stream history，并将 Redis 的交替 field 数组解析为 typed entry。 */

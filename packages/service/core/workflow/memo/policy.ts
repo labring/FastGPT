@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { AppToolSourceEnum } from '@fastgpt/global/core/app/tool/constants';
 import { splitCombineToolId } from '@fastgpt/global/core/app/tool/utils';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
@@ -9,9 +10,9 @@ import type { WorkflowResponseItemType } from '@fastgpt/global/core/workflow/run
  * 阶段二全量 38 个 `FlowNodeTypeEnum` 节点备忘与安全闸门分类（严格对齐设计文档 §2.2）：
  * - `A`: 纯内存轻逻辑（18 个），不写备忘，重放时毫秒级原地重算；
  * - `B1`: 昂贵幂等纯计算/只读节点（4 个），默认写备忘，入参漂移时安全重算；
- * - `B2_readonly`: 只读/无状态外部叶子（`readFiles`、`code`），成功写备忘，入参漂移时安全重算；
+ * - `B2_readonly`: 只读外部叶子（`readFiles`），成功写备忘，入参漂移时安全重算；
  * - `B2_streamable`: 流式输出叶子（`chatNode`、`answerNode`），未吐可见流时可写备忘，已吐可见流由 `hasEmittedVisibleStream` 拦截重放；
- * - `B2_external_write`: 外部写副作用叶子（`httpRequest468`、`tool`/MCP），进入前递增 `inFlightNonIdempotentWrite`，成功后先落备忘再清计数，入参漂移绝不盲目重放；
+ * - `B2_external_write`: 外部写副作用叶子（`httpRequest468`、`code` 沙箱支持 `httpRequest POST`、`tool`/MCP），进入前递增 `inFlightNonIdempotentWrite`，成功后先落备忘再清计数，入参漂移绝不盲目重放；
  * - `B2_stateful_loop`: 有状态沙箱/多轮工具循环（`agent`、`toolCall`），进入前递增 `inFlightNonIdempotentWrite`，整体成功完成后才可跳过，中途绝不重放；
  * - `S`: 编排容器（6 个），自身不黑盒缓存，由派生 `scopePath` 内叶子自然享受备忘短路；
  * - `C`: 人工交互门控（2 个），沿用 `chat_checkpoints` 物理隔离，不写备忘。
@@ -55,7 +56,7 @@ export const NODE_MEMO_CATEGORY_MAP: Record<FlowNodeTypeEnum, NodeMemoCategory> 
 
   // B2 类：流式输出 / 有状态 Agent / 外部写副作用 / 只读外部叶子（8 个）
   [FlowNodeTypeEnum.readFiles]: 'B2_readonly',
-  [FlowNodeTypeEnum.code]: 'B2_readonly',
+  [FlowNodeTypeEnum.code]: 'B2_external_write',
   [FlowNodeTypeEnum.chatNode]: 'B2_streamable',
   [FlowNodeTypeEnum.answerNode]: 'B2_streamable',
   [FlowNodeTypeEnum.httpRequest468]: 'B2_external_write',
@@ -186,16 +187,12 @@ export const buildDeterministicSubagentSessionId = ({
 }): string =>
   createHash('sha256').update(`${runId}:${memoKey}:${callId}:subagent`).digest('hex').slice(0, 24);
 
-const isPlainObjectRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
-
 /**
  * 递归规范化节点入参：
  * 1. 对象键按字典序稳定排序，过滤 `undefined` 与函数；
- * 2. 对携带 `key` / `objectKey` 的私有文件引用剥离会随时间轮换的临时预签名 `url`；
- * 3. 通过可选 `normalizeString`（如 `fileContext.getIdentity`）将裸预签名 URL 字符串还原为稳定 `chat:<objectKey>` 身份，
- *    避免跨代重签 S3 URL 误判入参漂移；
- * 4. 处理 `Date` / `Buffer` / `Uint8Array` / `Map` / `Set` 及循环引用防御。
+ * 2. 仅通过可选 `normalizeString`（如 `fileContext.getIdentity`）将已登记的文件预签名 URL 还原为稳定 `chat:<objectKey>` 身份，
+ *    避免跨代重签 S3 URL 误判入参漂移，同时绝不丢弃普通业务对象中的 `url` 字段；
+ * 3. 处理 `Date` / `Buffer` / `Uint8Array` / `Map` / `Set` 及循环引用防御。
  */
 const canonicalizeValue = (
   value: unknown,
@@ -228,14 +225,10 @@ const canonicalizeValue = (
           .map(([k, v]) => [String(k), canonicalizeValue(v, seen, normalizeString)] as const)
           .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
       }
-      if (isPlainObjectRecord(value)) {
-        const hasStableObjectKey =
-          (typeof value.key === 'string' && value.key.length > 0) ||
-          (typeof value.objectKey === 'string' && value.objectKey.length > 0);
+      if (isPlainRecord(value)) {
         const sortedKeys = Object.keys(value).sort();
         const result: Record<string, unknown> = {};
         for (const key of sortedKeys) {
-          if (hasStableObjectKey && key === 'url') continue;
           const rawField = value[key];
           if (
             rawField === undefined ||
@@ -290,13 +283,13 @@ const NON_VISIBLE_SSE_EVENTS = new Set<string>([
 ]);
 
 const hasVisibleAnswerChunkData = (raw: unknown): boolean => {
-  if (!isPlainObjectRecord(raw)) return false;
+  if (!isPlainRecord(raw)) return false;
   const choices = raw.choices;
   if (!Array.isArray(choices) || choices.length === 0) return true;
   return choices.some((choice) => {
-    if (!isPlainObjectRecord(choice)) return false;
+    if (!isPlainRecord(choice)) return false;
     const delta = choice.delta;
-    if (!isPlainObjectRecord(delta)) return false;
+    if (!isPlainRecord(delta)) return false;
     const hasContent = typeof delta.content === 'string' && delta.content.length > 0;
     const hasReasoning =
       typeof delta.reasoning_content === 'string' && delta.reasoning_content.length > 0;

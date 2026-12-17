@@ -1071,26 +1071,33 @@ export class WorkflowQueue {
         !options.allowResumeScope &&
         shouldMemoizeNode(memoPolicyTarget)
       );
-      const digestParams =
-        nodeMemoEligible && node.flowNodeType === FlowNodeTypeEnum.httpRequest468
-          ? resolveHttp468DigestParams({
-              runningAppInfo: this.data.runningAppInfo,
-              chatId: this.data.chatId,
-              responseChatItemId: this.data.responseChatItemId,
-              histories: this.data.histories,
-              runtimeNodesMap: this.runtimeNodesMap,
-              variableState: workflowContext.variableContext,
-              params
+      let httpPreResolveError: unknown;
+      let digestParams: Record<string, unknown> = params;
+      if (nodeMemoEligible && node.flowNodeType === FlowNodeTypeEnum.httpRequest468) {
+        try {
+          digestParams = resolveHttp468DigestParams({
+            runningAppInfo: this.data.runningAppInfo,
+            chatId: this.data.chatId,
+            responseChatItemId: this.data.responseChatItemId,
+            histories: this.data.histories,
+            runtimeNodesMap: this.runtimeNodesMap,
+            variableState: workflowContext.variableContext,
+            params
+          });
+        } catch (err) {
+          // 模板或密钥解析错误延后到节点统一 try/catch 边界处理，确保 catchError 分支照常触发且不外发 HTTP 请求。
+          httpPreResolveError = err;
+        }
+      }
+      const inputDigest =
+        nodeMemoEligible && httpPreResolveError === undefined
+          ? computeNodeInputDigest({
+              flowNodeType: node.flowNodeType,
+              nodeId: node.nodeId,
+              params: digestParams,
+              normalizeString: (raw) => workflowContext.fileContext.getIdentity(raw) ?? raw
             })
-          : params;
-      const inputDigest = nodeMemoEligible
-        ? computeNodeInputDigest({
-            flowNodeType: node.flowNodeType,
-            nodeId: node.nodeId,
-            params: digestParams,
-            normalizeString: (raw) => workflowContext.fileContext.getIdentity(raw) ?? raw
-          })
-        : undefined;
+          : undefined;
       const memoLookup =
         nodeMemoEligible && stepMemoContext && memoKey && inputDigest
           ? await stepMemoContext.lookupMemo({
@@ -1108,7 +1115,7 @@ export class WorkflowQueue {
       if (memoLookup.status === 'hit') {
         const restoredPayload = memoLookup.payload;
         if (restoredPayload.usages && restoredPayload.usages.length > 0) {
-          this.usagePush(cloneDeep(restoredPayload.usages) as ChatNodeUsageType[]);
+          this.usagePush(cloneDeep(restoredPayload.usages));
         }
         const restoredNodeSummary = createNodeSummary();
         if (restoredPayload.nodeSummary) {
@@ -1117,7 +1124,7 @@ export class WorkflowQueue {
         const restoredNodeResponse: ChatHistoryItemResType | undefined =
           restoredPayload.nodeResponse
             ? {
-                ...(cloneDeep(restoredPayload.nodeResponse) as ChatHistoryItemResType),
+                ...cloneDeep(restoredPayload.nodeResponse),
                 id: nodeResponseId,
                 ...(this.data.nodeResponseParentId
                   ? { parentId: this.data.nodeResponseParentId }
@@ -1171,14 +1178,14 @@ export class WorkflowQueue {
               ? {
                   [DispatchNodeResponseKeyEnum.assistantResponses]: cloneDeep(
                     restoredPayload.assistantResponses
-                  ) as AIChatItemValueItemType[]
+                  )
                 }
               : {}),
             ...(restoredPayload.toolResponse !== undefined
               ? {
                   [DispatchNodeResponseKeyEnum.toolResponse]: cloneDeep(
                     restoredPayload.toolResponse
-                  ) as ToolRunResponseItemType
+                  )
                 }
               : {}),
             ...(restoredPayload.customFeedbacks
@@ -1352,6 +1359,9 @@ export class WorkflowQueue {
           }
 
           try {
+            if (httpPreResolveError !== undefined) {
+              throw httpPreResolveError;
+            }
             if (tracksNonIdempotentWrite) {
               await stepMemoContext!.enterNonIdempotentWrite();
             }
@@ -1778,9 +1788,7 @@ export class WorkflowQueue {
             ...(dispatchRes[DispatchNodeResponseKeyEnum.memories]
               ? { system_memories: dispatchRes[DispatchNodeResponseKeyEnum.memories] }
               : {}),
-            ...(formatCurrentNodeResponse
-              ? { nodeResponse: formatCurrentNodeResponse as Record<string, unknown> }
-              : {}),
+            ...(formatCurrentNodeResponse ? { nodeResponse: formatCurrentNodeResponse } : {}),
             nodeSummary: {
               ...(nodeSummary.llmInputTokens ? { llmInputTokens: nodeSummary.llmInputTokens } : {}),
               ...(nodeSummary.llmOutputTokens
@@ -1793,9 +1801,7 @@ export class WorkflowQueue {
               ...(nodeSummary.hasModerationBlock ? { hasModerationBlock: true } : {}),
               ...(nodeSummary.hasToolResultModerated ? { hasToolResultModerated: true } : {})
             },
-            ...(nodeCapturedUsages.length > 0
-              ? { usages: nodeCapturedUsages as Record<string, unknown>[] }
-              : {})
+            ...(nodeCapturedUsages.length > 0 ? { usages: nodeCapturedUsages } : {})
           }
         });
         if (tracksNonIdempotentWrite && memoSaved) {

@@ -14,6 +14,9 @@ export const WORKFLOW_RUN_GATE_TTL_SECONDS = 600;
 /** 受控自动接管最高代次（epoch 1 首次执行 + 最多 1 次停机交接/硬崩 stall 自动接管 = epoch 2）。 */
 export const MAX_WORKFLOW_RECOVERY_EPOCHS = 2;
 
+/** 节点备忘默认有效窗口（24 小时），与 `chat_step_memos.expiresAt` 对齐；超过窗口严禁自动接管。 */
+export const WORKFLOW_RUN_MEMO_TTL_MS = 24 * 60 * 60 * 1000;
+
 export const getWorkflowRunGateKey = (runId: string): RedisLogicalKey =>
   createRedisLogicalKey({ namespace: WORKFLOW_RUN_GATE_PREFIX, segments: [runId] });
 
@@ -23,6 +26,7 @@ export type WorkflowRunGateState = {
   inFlightWriteCount: number;
   handoffRequested: boolean;
   terminalSealed?: boolean;
+  memoExpiresAtMs?: number;
   handoffReason?: string;
   leaseExpectedValue?: string;
   usageId?: string;
@@ -36,7 +40,8 @@ export type WorkflowRunHandoffRejectionReason =
   | 'stale_epoch'
   | 'visible_stream'
   | 'in_flight_write'
-  | 'max_epochs';
+  | 'max_epochs'
+  | 'memo_expired';
 
 export type WorkflowRunHandoffDecision =
   | { allowed: true; reason: 'ok' }
@@ -53,6 +58,7 @@ export type WorkflowRunTakeoverReason =
   | 'visible_stream'
   | 'in_flight_write'
   | 'max_epochs'
+  | 'memo_expired'
   | 'stale_epoch'
   | 'missing';
 
@@ -81,7 +87,8 @@ redis.call(
   "usageId", ARGV[4],
   "chatId", ARGV[5],
   "responseChatItemId", ARGV[6],
-  "humanDataId", ARGV[7]
+  "humanDataId", ARGV[7],
+  "memoExpiresAtMs", ARGV[8]
 )
 redis.call("EXPIRE", KEYS[1], tonumber(ARGV[2]))
 return 1
@@ -174,6 +181,11 @@ local curEpoch = tonumber(redis.call("HGET", KEYS[1], "epoch") or "0")
 if curEpoch ~= tonumber(ARGV[1]) then
   return {"rejected", "stale_epoch"}
 end
+local memoExpiresAtMs = tonumber(redis.call("HGET", KEYS[1], "memoExpiresAtMs") or "0")
+local nowMs = tonumber(ARGV[6] or "0")
+if memoExpiresAtMs > 0 and nowMs >= memoExpiresAtMs then
+  return {"rejected", "memo_expired"}
+end
 if redis.call("HGET", KEYS[1], "hasEmittedVisibleStream") == "1" then
   return {"rejected", "visible_stream"}
 end
@@ -207,9 +219,11 @@ local usageId = redis.call("HGET", KEYS[1], "usageId") or ""
 local chatId = redis.call("HGET", KEYS[1], "chatId") or ""
 local responseChatItemId = redis.call("HGET", KEYS[1], "responseChatItemId") or ""
 local humanDataId = redis.call("HGET", KEYS[1], "humanDataId") or ""
+local memoExpiresAtMs = tonumber(redis.call("HGET", KEYS[1], "memoExpiresAtMs") or "0")
 local expectedFromEpoch = tonumber(ARGV[1])
 local targetEpoch = tonumber(ARGV[2])
 local maxEpochs = tonumber(ARGV[3])
+local nowMs = tonumber(ARGV[5] or "0")
 if sealed == "1" or curEpoch ~= expectedFromEpoch or targetEpoch <= curEpoch then
   return {"stale_epoch", "stale_epoch", tostring(curEpoch), visible, tostring(inFlight), handoffReq, handoffReason, leaseVal, usageId, chatId, responseChatItemId, humanDataId}
 end
@@ -221,6 +235,9 @@ if visible == "1" then
 elseif inFlight > 0 then
   decision = "redline_interrupted"
   reason = "in_flight_write"
+elseif memoExpiresAtMs > 0 and nowMs >= memoExpiresAtMs then
+  decision = "redline_interrupted"
+  reason = "memo_expired"
 elseif targetEpoch > maxEpochs then
   decision = "redline_interrupted"
   reason = "max_epochs"
@@ -232,6 +249,38 @@ else
 end
 redis.call("EXPIRE", KEYS[1], tonumber(ARGV[4]))
 return {decision, reason, tostring(targetEpoch), visible, tostring(inFlight), handoffReq, handoffReason, leaseVal, usageId, chatId, responseChatItemId, humanDataId}
+`;
+
+const CLAIM_TERMINAL_IF_EPOCH_MATCHES_SCRIPT = `
+-- wf:gate:claim_terminal
+if redis.call("EXISTS", KEYS[1]) == 0 then
+  return 0
+end
+if redis.call("HGET", KEYS[1], "terminalSealed") == "1" then
+  return 0
+end
+local curEpoch = tonumber(redis.call("HGET", KEYS[1], "epoch") or "0")
+if curEpoch ~= tonumber(ARGV[1]) then
+  return 0
+end
+redis.call("HSET", KEYS[1], "terminalSealed", "1", "handoffRequested", "0")
+if ARGV[2] ~= "" then
+  redis.call("HSET", KEYS[1], "handoffReason", ARGV[2])
+end
+redis.call("EXPIRE", KEYS[1], tonumber(ARGV[3]))
+return 1
+`;
+
+const DELETE_GATE_IF_EPOCH_MATCHES_SCRIPT = `
+-- wf:gate:delete_if_epoch
+if redis.call("EXISTS", KEYS[1]) == 0 then
+  return 0
+end
+local curEpoch = tonumber(redis.call("HGET", KEYS[1], "epoch") or "0")
+if curEpoch ~= tonumber(ARGV[1]) then
+  return 0
+end
+return redis.call("DEL", KEYS[1])
 `;
 
 const SEAL_WORKFLOW_RUN_GATE_SCRIPT = `
@@ -259,7 +308,7 @@ return 1
 
 export type WorkflowRunGateRedisClient = Pick<
   RedisCacheAdapter,
-  'evalScript' | 'getHashAll' | 'delete' | 'expire'
+  'evalScript' | 'getHashAll' | 'expire'
 >;
 
 export type WorkflowRunGateStoreOptions = {
@@ -285,12 +334,14 @@ const parseHashToGateState = (fields: Record<string, string>): WorkflowRunGateSt
       message: 'Workflow run gate hash contains invalid numeric fields'
     });
   }
+  const memoExpiresAtMs = Number(fields.memoExpiresAtMs ?? '0');
   return {
     epoch,
     hasEmittedVisibleStream: fields.hasEmittedVisibleStream === '1',
     inFlightWriteCount,
     handoffRequested: fields.handoffRequested === '1',
     ...(fields.terminalSealed === '1' ? { terminalSealed: true } : {}),
+    ...(Number.isSafeInteger(memoExpiresAtMs) && memoExpiresAtMs > 0 ? { memoExpiresAtMs } : {}),
     ...(parseOptionalNonEmpty(fields.handoffReason) ? { handoffReason: fields.handoffReason } : {}),
     ...(parseOptionalNonEmpty(fields.leaseExpectedValue)
       ? { leaseExpectedValue: fields.leaseExpectedValue }
@@ -332,7 +383,8 @@ export class WorkflowRunGateStore {
     usageId = '',
     chatId = '',
     responseChatItemId = '',
-    humanDataId = ''
+    humanDataId = '',
+    memoExpiresAtMs = Date.now() + WORKFLOW_RUN_MEMO_TTL_MS
   }: {
     runId: string;
     epoch?: number;
@@ -341,6 +393,7 @@ export class WorkflowRunGateStore {
     chatId?: string;
     responseChatItemId?: string;
     humanDataId?: string;
+    memoExpiresAtMs?: number;
   }): Promise<boolean> {
     const result = await this.redis.evalScript({
       script: INIT_WORKFLOW_RUN_GATE_SCRIPT,
@@ -352,7 +405,8 @@ export class WorkflowRunGateStore {
         usageId,
         chatId,
         responseChatItemId,
-        humanDataId
+        humanDataId,
+        memoExpiresAtMs
       ]
     });
     return result === 1;
@@ -463,18 +517,20 @@ export class WorkflowRunGateStore {
     expectedEpoch,
     maxEpochs = MAX_WORKFLOW_RECOVERY_EPOCHS,
     reason = 'shutdown',
-    leaseExpectedValue = ''
+    leaseExpectedValue = '',
+    nowMs = Date.now()
   }: {
     runId: string;
     expectedEpoch: number;
     maxEpochs?: number;
     reason?: string;
     leaseExpectedValue?: string;
+    nowMs?: number;
   }): Promise<WorkflowRunHandoffDecision> {
     const result = await this.redis.evalScript({
       script: REQUEST_HANDOFF_IF_SAFE_SCRIPT,
       keys: [getWorkflowRunGateKey(runId)],
-      args: [expectedEpoch, maxEpochs, reason, leaseExpectedValue, this.ttlSeconds]
+      args: [expectedEpoch, maxEpochs, reason, leaseExpectedValue, this.ttlSeconds, nowMs]
     });
     if (!Array.isArray(result) || result.length < 2) {
       throw new RedisInvalidResponseError({
@@ -501,17 +557,19 @@ export class WorkflowRunGateStore {
     runId,
     expectedFromEpoch,
     targetEpoch,
-    maxEpochs = MAX_WORKFLOW_RECOVERY_EPOCHS
+    maxEpochs = MAX_WORKFLOW_RECOVERY_EPOCHS,
+    nowMs = Date.now()
   }: {
     runId: string;
     expectedFromEpoch: number;
     targetEpoch: number;
     maxEpochs?: number;
+    nowMs?: number;
   }): Promise<WorkflowRunTakeoverClaimResult> {
     const result = await this.redis.evalScript({
       script: CLAIM_TAKEOVER_EPOCH_SCRIPT,
       keys: [getWorkflowRunGateKey(runId)],
-      args: [expectedFromEpoch, targetEpoch, maxEpochs, this.ttlSeconds]
+      args: [expectedFromEpoch, targetEpoch, maxEpochs, this.ttlSeconds, nowMs]
     });
     if (!Array.isArray(result) || result.length < 12) {
       throw new RedisInvalidResponseError({
@@ -581,9 +639,43 @@ export class WorkflowRunGateStore {
     return result === 1;
   }
 
-  /** 终态收敛后主动删除闸门键。 */
-  async deleteGate(runId: string): Promise<boolean> {
-    return this.redis.delete(getWorkflowRunGateKey(runId));
+  /**
+   * 按预期代次原子认领终态发布与清理权（仅当键存在、未封口且 `epoch === expectedEpoch` 时置 `terminalSealed = 1`）：
+   * 只有认领成功的代次才允许写非流式结果、发终止流帧或清理 `wf:input`/`wf:gate`，阻断旧僵尸代次覆盖继任者。
+   */
+  async claimTerminalIfEpochMatches({
+    runId,
+    expectedEpoch,
+    reason = 'terminal',
+    ttlSeconds = 180
+  }: {
+    runId: string;
+    expectedEpoch: number;
+    reason?: string;
+    ttlSeconds?: number;
+  }): Promise<boolean> {
+    const result = await this.redis.evalScript({
+      script: CLAIM_TERMINAL_IF_EPOCH_MATCHES_SCRIPT,
+      keys: [getWorkflowRunGateKey(runId)],
+      args: [expectedEpoch, reason, ttlSeconds]
+    });
+    return result === 1;
+  }
+
+  /** 按预期代次条件删除闸门键：仅当 `epoch === expectedEpoch` 时删除，严禁旧僵尸代次 `finally` 误删新代次闸门。 */
+  async deleteGateIfEpochMatches({
+    runId,
+    expectedEpoch
+  }: {
+    runId: string;
+    expectedEpoch: number;
+  }): Promise<boolean> {
+    const result = await this.redis.evalScript({
+      script: DELETE_GATE_IF_EPOCH_MATCHES_SCRIPT,
+      keys: [getWorkflowRunGateKey(runId)],
+      args: [expectedEpoch]
+    });
+    return result === 1;
   }
 }
 

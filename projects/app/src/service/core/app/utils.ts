@@ -305,7 +305,9 @@ export const runScheduledTriggerApp = async ({
             });
           }
         }
-        await workflowRunGateStore.deleteGate(runId).catch(() => undefined);
+        await workflowRunGateStore
+          .deleteGateIfEpochMatches({ runId, expectedEpoch: claim.epoch })
+          .catch(() => undefined);
         return;
       }
 
@@ -335,6 +337,25 @@ export const runScheduledTriggerApp = async ({
   let usageId: string | undefined = reusedUsageId;
   let epochClaimed = false;
   let generationGuard: ChatGenerationEpochGuard | undefined;
+  let terminalAuthorityClaimed = !ownsRunGate;
+  const claimScheduledTerminalAuthority = async (): Promise<boolean> => {
+    if (terminalAuthorityClaimed) return true;
+    if (!ownsRunGate) {
+      terminalAuthorityClaimed = true;
+      return true;
+    }
+    const claimed = await workflowRunGateStore
+      .claimTerminalIfEpochMatches({
+        runId,
+        expectedEpoch: effectiveEpoch
+      })
+      .catch(() => false);
+    if (claimed) {
+      terminalAuthorityClaimed = true;
+      return true;
+    }
+    return false;
+  };
 
   try {
     // 2. 加载最新已发布版本、整理输入文件配额、创建/复用用量记录并预置本轮对话状态。
@@ -406,7 +427,7 @@ export const runScheduledTriggerApp = async ({
     }
 
     if (ownsRunGate) {
-      await workflowRunGateStore
+      const patched = await workflowRunGateStore
         .patchMetadata({
           runId,
           epoch: effectiveEpoch,
@@ -415,7 +436,16 @@ export const runScheduledTriggerApp = async ({
           responseChatItemId: preparedRound.responseChatItemId,
           ...(userContent.dataId ? { humanDataId: userContent.dataId } : {})
         })
-        .catch(() => undefined);
+        .catch(() => false);
+      if (!patched) {
+        logger.info('Schedule trigger aborted because gate metadata patch rejected (superseded)', {
+          appId: app._id,
+          slotTime,
+          runId,
+          epoch: effectiveEpoch
+        });
+        return;
+      }
     }
 
     const effectiveRunId = ownsRunGate ? runId : preparedRound.runId;
@@ -434,8 +464,8 @@ export const runScheduledTriggerApp = async ({
         genEpoch: generationGuard.genEpoch,
         allowUnarmedEpoch1: generationGuard.genEpoch === 1 && !preparedRound.chatEpochArmed
       });
-      if (isRecovery && !epochClaimed) {
-        logger.info('Schedule trigger recovery skipped due to generation epoch CAS conflict', {
+      if (!epochClaimed) {
+        logger.info('Schedule trigger aborted due to generation epoch CAS conflict', {
           appId: app._id,
           slotTime,
           runId,
@@ -465,6 +495,15 @@ export const runScheduledTriggerApp = async ({
       metadata?: Record<string, unknown>;
     }) => {
       if (!preparedRound?.shouldFinalizePreparedRound) {
+        return;
+      }
+      if (!(await claimScheduledTerminalAuthority())) {
+        logger.info('Schedule trigger commit suppressed by run gate terminal claim conflict', {
+          appId: app._id,
+          slotTime,
+          runId,
+          epoch: effectiveEpoch
+        });
         return;
       }
 
@@ -593,6 +632,38 @@ export const runScheduledTriggerApp = async ({
             runId,
             epoch: effectiveEpoch
           });
+          // 入队回执丢失时可能已被 Redis 受理或被继任者接管：仅明确确认未入队且闸门未变才回退当前代次落盘。
+          let confirmedNotEnqueued = false;
+          try {
+            const [gateAfterError, nextJobExists] = await Promise.all([
+              workflowRunGateStore.getGate(runId),
+              workflowAsyncMQService.hasScheduleJob({
+                appId: String(app._id),
+                slotTime,
+                epoch: effectiveEpoch + 1
+              })
+            ]);
+            confirmedNotEnqueued = Boolean(
+              gateAfterError &&
+              gateAfterError.epoch === effectiveEpoch &&
+              !gateAfterError.terminalSealed &&
+              !nextJobExists
+            );
+          } catch {
+            confirmedNotEnqueued = false;
+          }
+          if (!confirmedNotEnqueued) {
+            handedOffToNextEpoch = true;
+            return;
+          }
+          await workflowRunGateStore
+            .patchMetadata({
+              runId,
+              epoch: effectiveEpoch,
+              handoffRequested: false,
+              handoffReason: ''
+            })
+            .catch(() => undefined);
         }
       }
     }
@@ -634,7 +705,9 @@ export const runScheduledTriggerApp = async ({
       logger.error('Schedule trigger workflow run failed', logPayload);
     }
 
+    const canSettleFailure = await claimScheduledTerminalAuthority();
     if (
+      canSettleFailure &&
       !chatRoundFinalized &&
       preparedRound?.shouldPersistChatRound &&
       preparedRound.shouldFinalizePreparedRound
@@ -665,8 +738,10 @@ export const runScheduledTriggerApp = async ({
       clearInterval(gateHeartbeatTimer);
       gateHeartbeatTimer = undefined;
     }
-    if (ownsRunGate && !handedOffToNextEpoch) {
-      await workflowRunGateStore.deleteGate(runId).catch(() => undefined);
+    if (ownsRunGate && !handedOffToNextEpoch && terminalAuthorityClaimed) {
+      await workflowRunGateStore
+        .deleteGateIfEpochMatches({ runId, expectedEpoch: effectiveEpoch })
+        .catch(() => undefined);
     }
     // 时间槽推进已在入队前由扫描侧 CAS 完成，此处只释放本轮生成租约且不覆盖主结果/主异常。
     if (preparedRound?.releaseGenerationLease) {

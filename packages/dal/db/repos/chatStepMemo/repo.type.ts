@@ -85,6 +85,17 @@ export type ChatStepMemoScope = {
   chatId: string;
 };
 
+/** 权威恢复预加载 `chat_step_memos` 发现损坏文档时抛出的受控异常，防止静默降级为普通 miss 触发重复外部写。 */
+export class ChatStepMemoCorruptedError extends Error {
+  readonly runId: string;
+
+  constructor({ runId, message }: { runId: string; message: string }) {
+    super(message);
+    this.name = 'ChatStepMemoCorruptedError';
+    this.runId = runId;
+  }
+}
+
 /** 节点级结果备忘仓储公开契约（DB 无关）。 */
 export type ChatStepMemoRepository = {
   /** 按 runId 一次预加载本轮全部已落盘备忘（用于 epoch + 1 启动短路重放）。 */

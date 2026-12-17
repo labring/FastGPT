@@ -4,6 +4,7 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { ChatStepMemoRepoToken } from '@fastgpt/dal/db/repos/chatStepMemo/repo';
 import {
   CHAT_STEP_MEMO_TTL_SECONDS,
+  ChatStepMemoCorruptedError,
   UpsertChatStepMemoWriteSchema
 } from '@fastgpt/dal/db/repos/chatStepMemo/repo.type';
 import {
@@ -23,8 +24,8 @@ import {
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 
-const T1 = new Date('2026-06-01T10:00:00.000Z');
-const T2 = new Date('2026-06-01T11:00:00.000Z');
+const T1 = new Date();
+const T2 = new Date(T1.getTime() + 60 * 60 * 1000);
 
 describe('ChatStepMemoRepository Phase 1A topology, schema & index guards', () => {
   it('declares chat_step_memos with exact 3 managed fg_ indexes (all <= 23B) and enforces XOR payload/spillRef', () => {
@@ -312,6 +313,63 @@ describe('ChatStepMemoRepository live contract (Phase 1A MongoDB)', () => {
         });
         expect(runExplain.hasCollscan).toBe(false);
         expect(runExplain.usesIndex('fg_chat_memo_run_key_u')).toBe(true);
+
+        // 4b. 在线 TTL 兜底与损坏备忘 fail-closed：未及 TTL 后台扫除的过期文档不得命中；损坏文档必须抛 ChatStepMemoCorruptedError
+        const now = new Date();
+        await mongoModel.collection.insertMany([
+          {
+            _id: new Types.ObjectId(),
+            teamId: new Types.ObjectId(teamId),
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: new Types.ObjectId(appA),
+            chatId: 'chat-ttl',
+            runId: 'run-ttl-filter',
+            epoch: 1,
+            memoKey: 'root::expired::0',
+            inputDigest: 'd-exp',
+            outputPayload: { stale: true },
+            createdAt: new Date(now.getTime() - 10_000),
+            expiresAt: new Date(now.getTime() - 1_000)
+          },
+          {
+            _id: new Types.ObjectId(),
+            teamId: new Types.ObjectId(teamId),
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: new Types.ObjectId(appA),
+            chatId: 'chat-ttl',
+            runId: 'run-ttl-filter',
+            epoch: 1,
+            memoKey: 'root::live::0',
+            inputDigest: 'd-live',
+            outputPayload: { fresh: true },
+            createdAt: now,
+            expiresAt: new Date(now.getTime() + 60_000)
+          }
+        ]);
+        const filteredMemos = await repo.findByRunId({ runId: 'run-ttl-filter' });
+        expect(filteredMemos.map((m) => m.memoKey)).toEqual(['root::live::0']);
+
+        await mongoModel.collection.insertOne({
+          _id: new Types.ObjectId(),
+          teamId: new Types.ObjectId(teamId),
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: new Types.ObjectId(appA),
+          chatId: 'chat-corrupt',
+          runId: 'run-corrupt',
+          epoch: 0,
+          memoKey: 'root::broken::0',
+          inputDigest: '',
+          createdAt: now,
+          expiresAt: new Date(now.getTime() + 60_000)
+        });
+        await expect(repo.findByRunId({ runId: 'run-corrupt' })).rejects.toBeInstanceOf(
+          ChatStepMemoCorruptedError
+        );
+        await repo.deleteByChats({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: appA,
+          chatIds: ['chat-ttl', 'chat-corrupt']
+        });
 
         // 5. 并发首次 upsert 同 (runId, memoKey) 幂等收敛
         const [concA, concB] = await Promise.all([

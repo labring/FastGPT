@@ -101,6 +101,8 @@ export type WorkflowStreamSubscription = {
   pause: () => void;
   resume: () => void;
   unsubscribe: () => Promise<void>;
+  /** 返回当前订阅者所处代次（升代后反映最新 epoch，供非流式读取按代次隔离的 `wf:result`）。 */
+  getEpoch?: () => number;
 };
 
 type ActiveSubscriber = {
@@ -506,6 +508,18 @@ export class WorkflowStreamMux {
       frame: rawFrame,
       canReadModerationRecords: sub.canReadModerationRecords
     });
+    // 若已登记更高代次目标，跳过旧代次迟到的 error terminal 帧，防止旧僵尸代次打断已升代的新流观察。
+    if (
+      frame.kind === 'terminal' &&
+      frame.payload.status === 'error' &&
+      sub.pendingTargetEpoch !== undefined &&
+      sub.pendingTargetEpoch > sub.epoch
+    ) {
+      sub.lastDeliveredSeq = frame.seq;
+      sub.lastStreamId = frame.id;
+      sub.lastActivityAt = Date.now();
+      return;
+    }
     sub.lastDeliveredSeq = frame.seq;
     sub.lastStreamId = frame.id;
     sub.lastActivityAt = Date.now();
@@ -729,6 +743,21 @@ export class WorkflowStreamMux {
             }
           }
         }
+        // 追平期间在旧代次遇到 error terminal 时先探测是否存在已启动的高代次流，防止旧僵尸代次误终止观察者。
+        if (
+          entry.kind === 'terminal' &&
+          entry.payload.status === 'error' &&
+          sub.epoch < MAX_WORKFLOW_RECOVERY_EPOCHS
+        ) {
+          const higherEpoch = await this.detectHigherEpoch(sub);
+          if (higherEpoch !== undefined && higherEpoch > sub.epoch) {
+            sub.pendingTargetEpoch =
+              sub.pendingTargetEpoch === undefined
+                ? higherEpoch
+                : Math.max(sub.pendingTargetEpoch, higherEpoch);
+            return true;
+          }
+        }
         this.deliverFrameToSubscriber(sub, entry);
       }
 
@@ -872,7 +901,8 @@ export class WorkflowStreamMux {
     const handle: WorkflowStreamSubscription = {
       pause: () => this.pauseSubscriber(sub),
       resume: () => this.resumeSubscriber(sub),
-      unsubscribe: () => this.removeSubscriber(sub)
+      unsubscribe: () => this.removeSubscriber(sub),
+      getEpoch: () => sub.epoch
     };
 
     let bucket = this.streams.get(streamRef);

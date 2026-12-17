@@ -91,7 +91,10 @@ export type WorkflowRunTransport = {
   /** 探测无租约（如无持久化 v1）任务在底层调度器中是否仍存活；探测异常原样上抛供调用方下轮重试。 */
   isRunAlive: (params: { runId: string; epoch: number }) => Promise<boolean>;
   subscribeStream: (options: WorkflowStreamSubscribeOptions) => Promise<WorkflowStreamSubscription>;
-  getResult: (runId: string) => Promise<WorkflowRunResultPayload | undefined>;
+  getResult: (
+    runId: string,
+    expectedEpoch?: number
+  ) => Promise<WorkflowRunResultPayload | undefined>;
   deleteInput: (runId: string) => Promise<boolean>;
 };
 
@@ -211,8 +214,8 @@ export class BullMQWorkflowRunTransport implements WorkflowRunTransport {
     return this.getMux().subscribe(options);
   }
 
-  getResult(runId: string): Promise<WorkflowRunResultPayload | undefined> {
-    return this.payloadStore.getResult(runId);
+  getResult(runId: string, expectedEpoch?: number): Promise<WorkflowRunResultPayload | undefined> {
+    return this.payloadStore.getResult(runId, expectedEpoch);
   }
 
   deleteInput(runId: string): Promise<boolean> {
@@ -859,7 +862,8 @@ export class LoopbackWorkflowRunTransport implements WorkflowRunTransport {
           this.runs.delete(key);
           this.results.delete(state.runId);
         }
-      }
+      },
+      getEpoch: () => options.epoch
     };
     options.onSubscription?.(handle);
     if (state) {
@@ -872,8 +876,14 @@ export class LoopbackWorkflowRunTransport implements WorkflowRunTransport {
     return handle;
   }
 
-  async getResult(runId: string): Promise<WorkflowRunResultPayload | undefined> {
-    return this.results.get(runId);
+  async getResult(
+    runId: string,
+    expectedEpoch?: number
+  ): Promise<WorkflowRunResultPayload | undefined> {
+    const result = this.results.get(runId);
+    if (!result) return undefined;
+    if (expectedEpoch !== undefined && result.epoch !== expectedEpoch) return undefined;
+    return result;
   }
 
   async deleteInput(runId: string): Promise<boolean> {

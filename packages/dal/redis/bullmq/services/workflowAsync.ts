@@ -2,6 +2,7 @@ import { bullMQ, type BullMQBinding } from '../binding';
 import { QueueNames } from '../names';
 import {
   WORKFLOW_ENQUEUE_DEDUPLICATION_TTL_MS,
+  workflowLegacyWorkerOptions,
   workflowQueueOptions,
   workflowWorkerOptions
 } from '../options';
@@ -44,26 +45,56 @@ export const buildWorkflowScheduleJobId = ({
 export class WorkflowAsyncMQService {
   constructor(private readonly binding: BullMQBinding = bullMQ) {}
 
-  /** 获取后台异步工作流队列（`attempts: 1`，禁止静默重放非幂等工作流）。 */
+  /** 获取阶段二后台异步工作流队列（`workflowAsyncV2`，与旧版 `workflowAsync` 物理隔离防旧消费者误接交接/stall 任务）。 */
   getQueue(): Queue<WorkflowAsyncJobData> {
     return this.binding.getQueue<WorkflowAsyncJobData>(
-      QueueNames.workflowAsync,
+      QueueNames.workflowAsyncV2,
       workflowQueueOptions
     );
   }
 
   /**
-   * 创建后台异步工作流 Worker（默认并发 10、`maxStalledCount: 1`、`lockDuration: 120_000`）。
+   * 创建阶段二后台异步工作流 Worker（`workflowAsyncV2`，默认并发 10、`maxStalledCount: 1`、`lockDuration: 30_000`）。
    */
   getWorker(
     processor: Processor<WorkflowAsyncJobData>,
     opts?: Omit<WorkerOptions, 'connection'>
   ): Worker<WorkflowAsyncJobData> {
-    return this.binding.getWorker<WorkflowAsyncJobData>(QueueNames.workflowAsync, processor, {
+    return this.binding.getWorker<WorkflowAsyncJobData>(QueueNames.workflowAsyncV2, processor, {
       ...workflowWorkerOptions,
       ...opts,
       concurrency: opts?.concurrency ?? WORKFLOW_ASYNC_DEFAULT_CONCURRENCY
     });
+  }
+
+  /** 滚动升级期排空旧版 `workflowAsync` 队列的兼容 Worker（严格 `maxStalledCount: 0`，不触发交接或 stall 重投）。 */
+  getLegacyDrainWorker(
+    processor: Processor<WorkflowAsyncJobData>,
+    opts?: Omit<WorkerOptions, 'connection'>
+  ): Worker<WorkflowAsyncJobData> {
+    return this.binding.getWorker<WorkflowAsyncJobData>(QueueNames.workflowAsync, processor, {
+      ...workflowLegacyWorkerOptions,
+      ...opts,
+      concurrency: opts?.concurrency ?? WORKFLOW_ASYNC_DEFAULT_CONCURRENCY
+    });
+  }
+
+  /** 检查指定代次的定时触发任务是否已存在于 `workflowAsyncV2` 队列，供交接入队回执丢失后的归属核验。 */
+  async hasScheduleJob({
+    appId,
+    slotTime,
+    epoch
+  }: {
+    appId: string;
+    slotTime: number;
+    epoch?: number;
+  }): Promise<boolean> {
+    const jobId = buildWorkflowScheduleJobId({
+      appId: String(appId),
+      slotTime,
+      epoch
+    });
+    return Boolean(await this.getQueue().getJob(jobId));
   }
 
   /**

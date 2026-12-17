@@ -60,6 +60,7 @@ export const executeSkillDebugRealtimeRun = async ({
   releaseLocalLease,
   isLocalExecution,
   isRecovery,
+  ownsRunGate,
   reusedUsageId
 }: {
   input: WorkflowSkillDebugRunInput;
@@ -70,6 +71,7 @@ export const executeSkillDebugRealtimeRun = async ({
   releaseLocalLease?: () => Promise<void> | void;
   isLocalExecution?: boolean;
   isRecovery?: boolean;
+  ownsRunGate?: boolean;
   reusedUsageId?: string;
 }): Promise<void> => {
   const chatSource = {
@@ -87,11 +89,13 @@ export const executeSkillDebugRealtimeRun = async ({
     releaseLocalLease,
     isLocalExecution,
     isRecovery,
+    ownsRunGate,
     reusedUsageId,
     execute: async ({
       externalStopSignal,
       isLeaseLost,
       markFinalized,
+      claimTerminalAuthority,
       generationGuard,
       stepMemoContext,
       reusedUsageId: activeReusedUsageId,
@@ -311,6 +315,16 @@ export const executeSkillDebugRealtimeRun = async ({
         stopped,
         ...(generationGuard ? { generationGuard } : {})
       };
+
+      if (!(await claimTerminalAuthority())) {
+        return {
+          suppressedByGenerationConflict: true,
+          terminalPayload: {
+            status: 'stopped',
+            responseChatItemId: input.responseChatItemId
+          }
+        };
+      }
 
       const committed = await commitWorkerChatRound({
         saveParams,

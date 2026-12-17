@@ -7,6 +7,7 @@ import {
   type WorkflowRunGateStore
 } from '@fastgpt/dal/redis/workflow/runGate';
 import { isSkipSaveChatId, type ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { AIChatItemValueSchema, ChatHistoryItemResSchema } from '@fastgpt/global/core/chat/type';
 import { encodeScopeSegment } from '@fastgpt/global/core/workflow/checkpoint/utils';
 import type { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { getLogger, LogCategories } from '../../../common/logger';
@@ -19,6 +20,18 @@ import { chatStepMemoService, type ChatStepMemoService } from './service';
 
 const logger = getLogger(LogCategories.MODULE.WORKFLOW.DISPATCH);
 
+const StepMemoUsageItemSchema = z.object({
+  totalPoints: z.number(),
+  moduleName: z.string(),
+  inputTokens: z.number().optional(),
+  outputTokens: z.number().optional(),
+  cacheReadTokens: z.number().optional(),
+  cacheCreationTokens: z.number().optional(),
+  modelId: z.string().optional(),
+  pages: z.number().optional(),
+  dedupeKey: z.string().optional()
+});
+
 /** 节点备忘输出载荷结构（存入 `chat_step_memos.outputPayload` 或超 64KB 溢出至 S3）。 */
 export const StepMemoPayloadSchema = z.object({
   data: z.record(z.string(), z.unknown()).optional(),
@@ -26,11 +39,11 @@ export const StepMemoPayloadSchema = z.object({
   skipHandleId: z.array(z.string()).optional(),
   answerText: z.string().optional(),
   reasoningText: z.string().optional(),
-  assistantResponses: z.array(z.unknown()).optional(),
+  assistantResponses: z.array(AIChatItemValueSchema).optional(),
   toolResponse: z.unknown().optional(),
   customFeedbacks: z.array(z.string()).optional(),
   system_memories: z.record(z.string(), z.unknown()).optional(),
-  nodeResponse: z.record(z.string(), z.unknown()).optional(),
+  nodeResponse: ChatHistoryItemResSchema.optional(),
   nodeSummary: z
     .object({
       llmInputTokens: z.number().optional(),
@@ -46,7 +59,7 @@ export const StepMemoPayloadSchema = z.object({
    * 备忘命中时回放至 `chatNodeUsages` 与根 `usageSink`，由 `usage_items` 唯一索引确保已落账根项零重扣、
    * 容器子队列崩溃前未刷盘项准确补账，且 `dispatchRes.flowUsages` 保持完整供外链/API Key 额度统计。
    */
-  usages: z.array(z.record(z.string(), z.unknown())).optional()
+  usages: z.array(StepMemoUsageItemSchema).optional()
 });
 export type StepMemoPayload = z.infer<typeof StepMemoPayloadSchema>;
 

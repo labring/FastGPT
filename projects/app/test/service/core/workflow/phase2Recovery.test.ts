@@ -69,7 +69,7 @@ vi.mock('@fastgpt/service/support/wallet/usage/controller', async (importOrigina
 
 import { processWorkflowRealtimeJob } from '@/service/core/workflow/realtimeWorker';
 import { processWorkflowAsyncJob } from '@/service/core/workflow/asyncWorker';
-import { buildScheduledTriggerRunId } from '@/service/core/app/utils';
+import { buildScheduledTriggerRunId, runScheduledTriggerApp } from '@/service/core/app/utils';
 
 describe('Workflow BullMQ Phase 2 unified handoff & hard-crash stall recovery (Scenarios 5 & 6)', () => {
   let teamId: string;
@@ -131,7 +131,7 @@ describe('Workflow BullMQ Phase 2 unified handoff & hard-crash stall recovery (S
     vi.restoreAllMocks();
   });
 
-  const prepareRealtimeFixture = async (runId: string) => {
+  const prepareRealtimeFixture = async (runId: string, options?: { stream?: boolean }) => {
     const chatId = `chat-${createEntityId()}`;
     const responseChatItemId = `resp-${createEntityId()}`;
     const userContent = {
@@ -162,7 +162,7 @@ describe('Workflow BullMQ Phase 2 unified handoff & hard-crash stall recovery (S
       uid: tmbId,
       chatId,
       responseChatItemId,
-      stream: true,
+      stream: options?.stream ?? true,
       enqueuedAt: Date.now(),
       shouldPersistChatRound: true,
       shouldFinalizePreparedRound: true,
@@ -731,5 +731,107 @@ describe('Workflow BullMQ Phase 2 unified handoff & hard-crash stall recovery (S
     });
     expect(stopLease.status).toBe(ChatGenerateStatusEnum.done);
     expect(await workflowRunGateStore.getGate(userStopRunId)).toBeUndefined();
+  });
+
+  it('Scenario 9: blocks zombie epoch=1 from overwriting epoch=2 result/gate, yields on indeterminate handoff ACK, and aborts superseded scheduled run', async () => {
+    // 9a. 旧僵尸 epoch=1 在 epoch=2 接管后才返回：claimTerminalIfEpochMatches 拒绝，不覆写 epoch=2 结果也不删其闸门/输入
+    const zombieRunId = `run-zombie-e1-${createEntityId()}`;
+    await prepareRealtimeFixture(zombieRunId, { stream: false });
+    const epoch1Entered = Promise.withResolvers<void>();
+    const epoch1Blocked = Promise.withResolvers<void>();
+    mocks.dispatchWorkFlow.mockImplementationOnce(async () => {
+      epoch1Entered.resolve();
+      await epoch1Blocked.promise;
+      return {
+        flowUsages: [],
+        assistantResponses: [{ text: { content: 'stale-epoch-1-answer' } }],
+        newVariables: {},
+        durationSeconds: 0.2,
+        stopped: false
+      };
+    });
+
+    const epoch1Promise = processWorkflowRealtimeJob({
+      id: 'job-zombie-e1',
+      data: { runId: zombieRunId, epoch: 1, kind: 'appChat' }
+    });
+    await epoch1Entered.promise;
+    expect(
+      (
+        await workflowRunGateStore.claimTakeoverEpoch({
+          runId: zombieRunId,
+          expectedFromEpoch: 1,
+          targetEpoch: 2
+        })
+      ).decision
+    ).toBe('resume');
+    await workflowRunPayloadStore.setResult({
+      runId: zombieRunId,
+      epoch: 2,
+      status: 'completed',
+      assistantResponses: [{ text: { content: 'fresh-epoch-2-answer' } }]
+    });
+    epoch1Blocked.resolve();
+    await epoch1Promise;
+
+    const gateAfterZombie = await workflowRunGateStore.getGate(zombieRunId);
+    expect([gateAfterZombie?.epoch, gateAfterZombie?.terminalSealed]).toEqual([2, undefined]);
+    expect(await workflowRunPayloadStore.getInput(zombieRunId)).toBeDefined();
+    expect(await workflowRunPayloadStore.getResult(zombieRunId, 2)).toMatchObject({
+      epoch: 2,
+      assistantResponses: [{ text: { content: 'fresh-epoch-2-answer' } }]
+    });
+    expect(await workflowRunPayloadStore.getResult(zombieRunId, 1)).toBeUndefined();
+
+    // 9b. 停机交接入队回执丢失（hasJob 确认下一代已存在）：旧代次静默让位，保留 handoffRequested 与闸门
+    const ackLossRunId = `run-ack-loss-${createEntityId()}`;
+    await prepareRealtimeFixture(ackLossRunId);
+    const enqueueErrSpy = vi
+      .spyOn(workflowRealtimeMQService, 'enqueueRun')
+      .mockRejectedValueOnce(new Error('ETIMEDOUT'));
+    const hasJobSpy = vi.spyOn(workflowRealtimeMQService, 'hasJob').mockResolvedValueOnce(true);
+    try {
+      mocks.dispatchWorkFlow.mockImplementationOnce(async () => {
+        triggerWorkflowShutdownStop();
+        return {
+          flowUsages: [],
+          assistantResponses: [],
+          newVariables: {},
+          durationSeconds: 0.1,
+          stopped: true,
+          stoppedByUser: false
+        };
+      });
+      await processWorkflowRealtimeJob({
+        id: 'job-ack-loss-e1',
+        data: { runId: ackLossRunId, epoch: 1, kind: 'appChat' }
+      });
+      const gateAfterAckLoss = await workflowRunGateStore.getGate(ackLossRunId);
+      expect([gateAfterAckLoss?.epoch, gateAfterAckLoss?.handoffRequested]).toEqual([1, true]);
+      expect(await workflowRunPayloadStore.getInput(ackLossRunId)).toBeDefined();
+    } finally {
+      enqueueErrSpy.mockRestore();
+      hasJobSpy.mockRestore();
+      resetWorkflowShutdownStop();
+    }
+
+    // 9c. 定时任务在 patchMetadata 拒绝（已被接管）时中止执行且不删新代次闸门
+    const schedSlot = Date.now() + 180_000;
+    const schedRunId = buildScheduledTriggerRunId({ appId, slotTime: schedSlot });
+    const patchSpy = vi.spyOn(workflowRunGateStore, 'patchMetadata').mockResolvedValueOnce(false);
+    try {
+      mocks.dispatchWorkFlow.mockClear();
+      await runScheduledTriggerApp({
+        appId,
+        slotTime: schedSlot,
+        publishedVersionId: versionId,
+        epoch: 1,
+        enableRecovery: true
+      });
+      expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
+      expect(await workflowRunGateStore.getGate(schedRunId)).toBeDefined();
+    } finally {
+      patchSpy.mockRestore();
+    }
   });
 });

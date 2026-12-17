@@ -318,6 +318,7 @@ export const settleRedlineInterruptedRealtimeRun = async ({
 
   let workerLease: WorkerChatGenerationLeaseHandle | undefined;
   let leaseReleased = false;
+  let generationConflict = false;
   const releaseLease = async () => {
     if (leaseReleased) return;
     leaseReleased = true;
@@ -359,7 +360,6 @@ export const settleRedlineInterruptedRealtimeRun = async ({
           })
         : [];
 
-    let generationConflict = false;
     if (input.shouldPersistChatRound && input.chatId && !isSkipSaveChatId(input.chatId)) {
       const generationGuard: ChatGenerationEpochGuard = {
         genRunId: input.runId,
@@ -428,8 +428,12 @@ export const settleRedlineInterruptedRealtimeRun = async ({
     });
   } finally {
     await releaseLease();
-    await workflowRunPayloadStore.deleteInput(input.runId).catch(() => undefined);
-    await workflowRunGateStore.deleteGate(input.runId).catch(() => undefined);
+    if (!generationConflict) {
+      await workflowRunPayloadStore.deleteInput(input.runId).catch(() => undefined);
+    }
+    await workflowRunGateStore
+      .deleteGateIfEpochMatches({ runId: input.runId, expectedEpoch: effectiveEpoch })
+      .catch(() => undefined);
   }
 };
 
@@ -458,8 +462,10 @@ export const runRealtimeWorkerLifecycle = async ({
   releaseLocalLease,
   isLocalExecution = false,
   isRecovery = false,
+  ownsRunGate = false,
   reusedUsageId,
-  enqueueHandoffRun = (params) => workflowRealtimeMQService.enqueueRun(params)
+  enqueueHandoffRun = (params) => workflowRealtimeMQService.enqueueRun(params),
+  hasHandoffJob = (params) => workflowRealtimeMQService.hasJob(params)
 }: {
   input: WorkflowRunInputPayload;
   sourceType: ChatSourceTypeEnum;
@@ -470,6 +476,8 @@ export const runRealtimeWorkerLifecycle = async ({
     externalStopSignal: AbortSignal;
     isLeaseLost: () => boolean;
     markFinalized: () => void;
+    /** 落库/发终态前原子认领当前 epoch 终态发布权；返回 false 表示已被更高代次接管或封口，必须静默退出。 */
+    claimTerminalAuthority: () => Promise<boolean>;
     generationGuard?: ChatGenerationEpochGuard;
     stepMemoContext?: WorkflowStepMemoContext;
     reusedUsageId?: string;
@@ -489,10 +497,14 @@ export const runRealtimeWorkerLifecycle = async ({
   isLocalExecution?: boolean;
   /** 为 true 时表示阶段二 `epoch > 1` 接管续跑（停机交接或硬崩 stall 接管）。 */
   isRecovery?: boolean;
+  /** 为 true 时表示本轮已由阶段二队列在 Redis 建立并持有 `wf:gate:{runId}`，启用原子终态认领与按代次条件清理。 */
+  ownsRunGate?: boolean;
   /** 接管续跑时从 `wf:gate:{runId}` 继承的同一 `usageId`，避免跨代重复建账单头。 */
   reusedUsageId?: string;
   /** 可选覆盖优雅停机交接重投函数（单测可注入桩函数）。 */
   enqueueHandoffRun?: (params: WorkflowRealtimeJobData) => Promise<unknown>;
+  /** 可选覆盖交接入队回执丢失时的任务存在性探测（单测可注入桩函数）。 */
+  hasHandoffJob?: (params: { runId: string; epoch: number }) => Promise<boolean>;
 }): Promise<void> => {
   return runWithTraceCarrier(input.requestContext, async () => {
     const leaseLostController = new AbortController();
@@ -506,6 +518,27 @@ export const runRealtimeWorkerLifecycle = async ({
     let epochClaimed = false;
     let generationConflict = false;
     let handedOffToNextEpoch = false;
+    let terminalAuthorityClaimed = !ownsRunGate || isLocalExecution;
+
+    const claimTerminalAuthority = async (): Promise<boolean> => {
+      if (terminalAuthorityClaimed) return true;
+      if (isLocalExecution || !ownsRunGate) {
+        terminalAuthorityClaimed = true;
+        return true;
+      }
+      const claimed = await workflowRunGateStore
+        .claimTerminalIfEpochMatches({
+          runId: input.runId,
+          expectedEpoch: input.epoch
+        })
+        .catch(() => false);
+      if (claimed) {
+        terminalAuthorityClaimed = true;
+        return true;
+      }
+      generationConflict = true;
+      return false;
+    };
     // 跨进程队列模式与经真实 preChatRound 预锚定的本机高水位降级直跑均启用 DB 多代次 CAS，
     // 仅跳过未预锚定的单测 mock 直跑（chatEpochArmed 未置位且 isLocalExecution=true）。
     const activeGenerationGuard: ChatGenerationEpochGuard | undefined =
@@ -536,6 +569,7 @@ export const runRealtimeWorkerLifecycle = async ({
     const tryShutdownHandoff = async (): Promise<boolean> => {
       if (
         isLocalExecution ||
+        !ownsRunGate ||
         isLeaseLost() ||
         generationConflict ||
         writer.hasEmittedVisibleStream() ||
@@ -600,13 +634,36 @@ export const runRealtimeWorkerLifecycle = async ({
         return true;
       } catch (enqueueError) {
         logger.warn(
-          'Failed to enqueue workflow shutdown handoff run; falling back to interrupted settlement',
+          'Workflow shutdown handoff enqueue threw; verifying successor ownership before fallback',
           {
             runId: input.runId,
             epoch: input.epoch,
             error: enqueueError
           }
         );
+        // 入队回执丢失时任务可能已被 Redis 受理甚至已被继任者接管：
+        // 仅当明确核实闸门仍在当前 epoch、未封口且 BullMQ 不存在下一代 job 时才回退旧代次收尾；
+        // 否则（已接管/已入队/核验异常结果未知）一律视作已交接静默让位，绝不回滚或删继任者共享热键。
+        let confirmedNotEnqueued = false;
+        try {
+          const [gateAfterError, nextJobExists] = await Promise.all([
+            workflowRunGateStore.getGate(input.runId),
+            hasHandoffJob({ runId: input.runId, epoch: input.epoch + 1 })
+          ]);
+          confirmedNotEnqueued = Boolean(
+            gateAfterError &&
+            gateAfterError.epoch === input.epoch &&
+            !gateAfterError.terminalSealed &&
+            !nextJobExists
+          );
+        } catch {
+          confirmedNotEnqueued = false;
+        }
+        if (!confirmedNotEnqueued) {
+          handedOffToNextEpoch = true;
+          workerLease?.handoff();
+          return true;
+        }
         await workflowRunGateStore
           .patchMetadata({
             runId: input.runId,
@@ -619,17 +676,31 @@ export const runRealtimeWorkerLifecycle = async ({
       }
     };
 
-    const onUsageIdCreated = isLocalExecution
-      ? undefined
-      : async (usageId: string) => {
-          await workflowRunGateStore.patchMetadata({
-            runId: input.runId,
-            epoch: input.epoch,
-            usageId
-          });
-        };
+    const onUsageIdCreated =
+      isLocalExecution || !ownsRunGate
+        ? undefined
+        : async (usageId: string) => {
+            await workflowRunGateStore.patchMetadata({
+              runId: input.runId,
+              epoch: input.epoch,
+              usageId
+            });
+          };
 
     const finishLeaseLost = async () => {
+      // 若已被更高代次接管（如旧 Worker GC 卡顿丢锁后 epoch=2 已接手），静默退出绝不发旧终态帧或覆盖非流式结果。
+      if (!(await claimTerminalAuthority())) {
+        logger.warn(
+          'Workflow generation lease lost after successor epoch takeover; aborting silently',
+          {
+            runId: input.runId,
+            epoch: input.epoch,
+            chatId: input.chatId
+          }
+        );
+        writer.dispose();
+        return;
+      }
       logger.warn('Workflow generation lease lost; aborting without DB persistence', {
         runId: input.runId,
         epoch: input.epoch,
@@ -706,14 +777,19 @@ export const runRealtimeWorkerLifecycle = async ({
           return;
         }
 
-        if (!isLocalExecution && workerLease.leaseValue) {
-          await workflowRunGateStore
+        if (!isLocalExecution && ownsRunGate && workerLease.leaseValue) {
+          const patched = await workflowRunGateStore
             .patchMetadata({
               runId: input.runId,
               epoch: input.epoch,
               leaseExpectedValue: workerLease.leaseValue
             })
-            .catch(() => undefined);
+            .catch(() => false);
+          if (!patched) {
+            generationConflict = true;
+            writer.dispose();
+            return;
+          }
         }
       } else if (!isLocalExecution) {
         // 无会话租约的纯实时 Run（如无持久化 /v1）同样按 10s 周期续期 wf:input 与 wf:gate TTL。
@@ -770,7 +846,7 @@ export const runRealtimeWorkerLifecycle = async ({
             .getGate(input.runId)
             .catch(() => undefined);
           const supersededByHigherEpoch = Boolean(currentGate && currentGate.epoch > input.epoch);
-          if (supersededByHigherEpoch || input.epoch > 1) {
+          if (supersededByHigherEpoch || input.epoch > 1 || !(await claimTerminalAuthority())) {
             generationConflict = true;
             logger.warn(
               'Workflow generation epoch claim rejected (superseded by higher epoch); aborting without execution',
@@ -816,21 +892,22 @@ export const runRealtimeWorkerLifecycle = async ({
         }
       }
 
-      const stepMemoContext = isLocalExecution
-        ? undefined
-        : new WorkflowStepMemoContext({
-            runId: input.runId,
-            epoch: input.epoch,
-            teamId: input.teamId,
-            sourceType,
-            sourceId,
-            chatId: input.chatId,
-            responseChatItemId: input.responseChatItemId,
-            canPersistMemos: Boolean(
-              input.shouldPersistChatRound && input.chatId && !isSkipSaveChatId(input.chatId)
-            ),
-            trackRedisGate: true
-          });
+      const stepMemoContext =
+        isLocalExecution || !ownsRunGate
+          ? undefined
+          : new WorkflowStepMemoContext({
+              runId: input.runId,
+              epoch: input.epoch,
+              teamId: input.teamId,
+              sourceType,
+              sourceId,
+              chatId: input.chatId,
+              responseChatItemId: input.responseChatItemId,
+              canPersistMemos: Boolean(
+                input.shouldPersistChatRound && input.chatId && !isSkipSaveChatId(input.chatId)
+              ),
+              trackRedisGate: true
+            });
       if (stepMemoContext && input.epoch > 1) {
         await stepMemoContext.preload();
       }
@@ -843,6 +920,7 @@ export const runRealtimeWorkerLifecycle = async ({
         markFinalized: () => {
           finalized = true;
         },
+        claimTerminalAuthority,
         generationGuard: epochClaimed ? activeGenerationGuard : undefined,
         stepMemoContext,
         reusedUsageId,
@@ -870,9 +948,14 @@ export const runRealtimeWorkerLifecycle = async ({
         return;
       }
 
-      // 失租分支：绝不触发计费/外链回调或伪造正常完成帧，直接向本轮专属流收尾错误帧防观察者干等。
+      // 失租分支：绝不触发计费/外链回调或伪造正常完成帧，经终态认领后再向本轮流收尾错误帧防观察者干等。
       if (isLeaseLost()) {
         await finishLeaseLost();
+        return;
+      }
+
+      if (!(await claimTerminalAuthority())) {
+        writer.dispose();
         return;
       }
 
@@ -887,6 +970,12 @@ export const runRealtimeWorkerLifecycle = async ({
     } catch (error) {
       onCleanupBeforeError?.();
       await writer.fence();
+
+      // 异常路径同样先原子认领当前 epoch 终态权；若已被继任代次接管则静默退出，绝不落盘失败或覆盖继任者。
+      if (!(await claimTerminalAuthority())) {
+        writer.dispose();
+        return;
+      }
 
       let effectiveError: unknown = error;
       // 已明确失去生成租约时严禁再回写 DB，防止脑裂旧 Worker 覆写新接管轮次或历史消息状态。
@@ -954,9 +1043,19 @@ export const runRealtimeWorkerLifecycle = async ({
         await runStopController?.cleanup().catch(() => undefined);
       }
       await releaseOwnedLease();
-      if (!isLocalExecution && !isLeaseLost() && !generationConflict && !handedOffToNextEpoch) {
+      if (
+        !isLocalExecution &&
+        !isLeaseLost() &&
+        !generationConflict &&
+        !handedOffToNextEpoch &&
+        terminalAuthorityClaimed
+      ) {
         await workflowRunPayloadStore.deleteInput(input.runId).catch(() => undefined);
-        await workflowRunGateStore.deleteGate(input.runId).catch(() => undefined);
+        if (ownsRunGate) {
+          await workflowRunGateStore
+            .deleteGateIfEpochMatches({ runId: input.runId, expectedEpoch: input.epoch })
+            .catch(() => undefined);
+        }
       }
     }
   });

@@ -6,12 +6,16 @@ import {
   isDbUniqueConflictError
 } from '../../../errors';
 import { MongoRepositoryBase } from '../../../mongo/base';
-import { DEFAULT_MONGO_UPSERT_MAX_ATTEMPTS } from '../../../mongo/query';
+import {
+  DEFAULT_MONGO_UPSERT_MAX_ATTEMPTS,
+  isMongoDocExpiredByProjectedNow
+} from '../../../mongo/query';
 import { PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbWriteOptions } from '../../../types';
 import {
   CHAT_STEP_MEMO_TTL_SECONDS,
+  ChatStepMemoCorruptedError,
   ChatStepMemoDomainReadSchema,
   UpsertChatStepMemoWriteSchema,
   type ChatStepMemoDomainDTO,
@@ -36,6 +40,11 @@ const CHAT_STEP_MEMO_PROJECTION = {
   nodeResponseId: 1,
   createdAt: 1,
   expiresAt: 1
+} as const;
+
+const CHAT_STEP_MEMO_PROJECTION_WITH_NOW = {
+  ...CHAT_STEP_MEMO_PROJECTION,
+  __dbNow: '$$NOW'
 } as const;
 
 const RUN_KEY_UNIQUE_FIELDS = ['runId', 'memoKey'] as const;
@@ -63,8 +72,26 @@ export class MongoChatStepMemoRepository
       return [];
     }
 
-    const docs = await this.model.find({ runId }, CHAT_STEP_MEMO_PROJECTION, readOpts).lean();
-    return this.parseList(docs);
+    // 权威恢复读路径先严格校验每条文档结构（遇损坏行立即 fail-closed 抛错而非静默跳过成 miss），
+    // 再基于同次查询投影的服务端 $$NOW 内联过滤已过期（expiresAt <= $$NOW）文档，避免 TTL 后台扫描延迟导致误命中。
+    const docs = await this.model
+      .find({ runId }, CHAT_STEP_MEMO_PROJECTION_WITH_NOW, readOpts)
+      .lean();
+    const valid: ChatStepMemoDomainDTO[] = [];
+    for (const doc of docs) {
+      const parsed = this.readSchema.safeParse(doc);
+      if (!parsed.success) {
+        throw new ChatStepMemoCorruptedError({
+          runId,
+          message: `Corrupted chat_step_memos record for runId=${runId}: ${parsed.error.message}`
+        });
+      }
+      if (isMongoDocExpiredByProjectedNow(doc, parsed.data.expiresAt)) {
+        continue;
+      }
+      valid.push(parsed.data);
+    }
+    return valid;
   }
 
   async upsertByRunAndKey({
