@@ -109,7 +109,7 @@ async function handler(req: ApiRequestProps): Promise<GetQuoteResponseType> {
     ids: normalizedCollectionIds,
     useReadReplica: false
   });
-  if (!collectionIds.length) return [];
+  if (!collectionIds.length) return GetQuoteResponseSchema.parse([]);
   const list = await injectRepo(DatasetDataRepoToken).findQuoteItemsByIds({
     ids: normalizedDatasetDataIds,
     collectionIds
