@@ -325,6 +325,7 @@
   "welcome_question_placeholder": "Enter preset question",
   "var_update_array_append": "Append",
   "var_update_array_clear": "Clear",
+  "var_update_number_clear_hint": "The value will be set to 'null'",
   "var_update_array_equal": "Equal",
   "var_update_boolean_negate": "Negate",
   "variable_description": "Variable description",

@@ -12,6 +12,7 @@ import type { WorkflowReferenceSnapshot } from '@fastgpt/global/core/workflow/ty
 import type { AppChatConfigType, AppTemplateSchemaType } from '@fastgpt/global/core/app/type';
 import { form2AppWorkflow } from '@/pageComponents/app/detail/Edit/SimpleApp/utils';
 import { filterWorkflowEdgesWithExistingNodes } from '@fastgpt/global/common/workflow/connection';
+import { isLegacyVariableUpdateVersion } from '@fastgpt/global/core/workflow/migration/legacy/variableUpdate';
 import { migrateWorkflowToCurrent } from '@fastgpt/global/common/workflow/migration';
 import { formatModels } from '@fastgpt/global/common/workflow/model/format';
 import type { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
@@ -318,7 +319,13 @@ const parseWorkflowLikeImportConfig = async ({
       : {})
   };
 
-  return migrateWorkflow ? migrateWorkflowToCurrent(workflow) : workflow;
+  // 仅识别导入包显式提供的源端版本，节点 version 和应用 version 都不是产品版本。
+  const sourceVersion = isLegacyVariableUpdateVersion(config.sourceVersion)
+    ? config.sourceVersion
+    : undefined;
+  return migrateWorkflow || sourceVersion
+    ? migrateWorkflowToCurrent(workflow, { sourceVersion })
+    : workflow;
 };
 
 /**

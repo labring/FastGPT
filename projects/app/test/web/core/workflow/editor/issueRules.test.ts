@@ -18,6 +18,7 @@ import {
 import {
   NodeInputKeyEnum,
   NodeOutputKeyEnum,
+  VARIABLE_NODE_ID,
   WorkflowIOValueTypeEnum
 } from '@fastgpt/global/core/workflow/constants';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
@@ -981,6 +982,86 @@ describe('workflow issue rules', () => {
     expect(selectTarget('deleted-output')?.ok).toBe(true);
     expect(targetIssues()).toEqual([expect.objectContaining({ code: 'invalid_reference' })]);
     runtime.dispose();
+  });
+
+  it.each([
+    { value: ['', ''], missing: false },
+    { value: undefined, missing: false },
+    { value: null, missing: false },
+    { value: [], missing: false },
+    { value: [''], missing: false },
+    { value: ['', null], missing: false },
+    { value: ['start', ''], missing: true }
+  ])('手填字符串允许留空 $value', ({ value, missing }) => {
+    const store = uiWorkflow2StoreWorkflow(connectedNode(VariableUpdateNode, 'update'));
+    const canonical = migrateStoreWorkflow({ ...store, chatConfig: {} });
+    setValue({
+      canonical,
+      nodeId: 'update',
+      key: NodeInputKeyEnum.updateList,
+      value: [
+        {
+          variable: ['start', NodeOutputKeyEnum.userChatInput],
+          value,
+          valueType: WorkflowIOValueTypeEnum.string,
+          renderType: FlowNodeInputTypeEnum.input
+        }
+      ]
+    });
+    const runtime = createWorkflowEditor(canonical, { getEnvironment: () => defaultEnvironment });
+    const issues = runtime.getWorkflowIssues().issues.filter((issue) => issue.nodeId === 'update');
+    runtime.dispose();
+    expect(issues.map((issue) => issue.code)).toEqual(missing ? ['required_input_empty'] : []);
+  });
+
+  it.each([
+    { type: 'internal', valueType: 'number', row: { numberOperator: 'clear' }, missing: false },
+    { type: 'internal', valueType: 'arrayString', row: { arrayMode: 'clear' }, missing: false },
+    {
+      type: 'internal',
+      valueType: 'number',
+      row: { numberOperator: '=', value: ['', ''] },
+      missing: true
+    },
+    {
+      type: 'internal',
+      valueType: 'number',
+      row: { renderType: 'reference', numberOperator: 'clear' },
+      missing: true
+    },
+    { type: 'password', valueType: 'string', row: { value: ['', ''] }, missing: true },
+    { type: 'file', valueType: 'string', row: { value: ['', ''] }, missing: true },
+    {
+      type: 'internal',
+      valueType: 'any',
+      row: { valueType: 'string', value: ['', ''] },
+      missing: false
+    }
+  ])('只允许匹配目标的清空操作 %j', ({ type, valueType, row, missing }) => {
+    const store = uiWorkflow2StoreWorkflow(connectedNode(VariableUpdateNode, 'update'));
+    const canonical = migrateStoreWorkflow({
+      ...store,
+      chatConfig: {
+        variables: [{ key: 'target', label: 'Target', description: '', type, valueType }]
+      }
+    });
+    setValue({
+      canonical,
+      nodeId: 'update',
+      key: NodeInputKeyEnum.updateList,
+      value: [
+        {
+          variable: [VARIABLE_NODE_ID, 'target'],
+          valueType,
+          renderType: FlowNodeInputTypeEnum.input,
+          ...row
+        }
+      ]
+    });
+    const runtime = createWorkflowEditor(canonical, { getEnvironment: () => defaultEnvironment });
+    const issues = runtime.getWorkflowIssues().issues.filter((issue) => issue.nodeId === 'update');
+    runtime.dispose();
+    expect(issues.map((issue) => issue.code)).toEqual(missing ? ['required_input_empty'] : []);
   });
 
   it.each([0, 2])('reports both missing update fields with %i rows', (rowCount) => {

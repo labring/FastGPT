@@ -24,7 +24,7 @@ type WorkflowCheckNodeIssueMap = Record<string, WorkflowCheckIssue[]>;
 
 type WorkflowCheckInput = {
   nodes: Node<FlowNodeItemType, string | undefined>[];
-  edges: Pick<Edge, 'source' | 'target' | 'sourceHandle' | 'targetHandle'>[];
+  edges: Edge[] | Parameters<typeof createWorkflowCheckDocument>[0]['edges'];
   modelData?: WorkflowModelCheckData;
   sandbox?: WorkflowSandboxCheckData;
   resourceNodes?: Pick<FlowNodeItemType, 'nodeId' | 'inputs'>[];

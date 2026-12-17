@@ -299,6 +299,7 @@
   "welcome_question_placeholder": "사전 설정 질문을 입력하세요",
   "var_update_array_append": "추가",
   "var_update_array_clear": "지우기",
+  "var_update_number_clear_hint": "값이 'null'로 설정됩니다",
   "var_update_array_equal": "같음",
   "var_update_boolean_negate": "부정",
   "variable_description": "변수 설명",

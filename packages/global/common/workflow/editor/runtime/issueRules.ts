@@ -1,4 +1,5 @@
 import {
+  VARIABLE_NODE_ID,
   NodeInputKeyEnum,
   NodeOutputKeyEnum,
   WorkflowIOValueTypeEnum
@@ -60,6 +61,8 @@ import type {
 import type { FlowNodeInputItemType } from '../../../../core/workflow/type/io';
 import type { WorkflowCheckIssue } from '../../../../core/workflow/type/node';
 import type { IfElseListItemType } from '../../../../core/workflow/template/system/ifElse/type';
+import { mergeWorkflowSystemVariables } from '../variables';
+import { isVariableUpdateInputMissing } from '../../variableUpdate';
 import type { TUpdateListItem } from '../../../../core/workflow/template/system/variableUpdate/type';
 import type { DocumentReadApi, NodeRecord, ReferenceReadApi } from './types';
 import { getFormOptionReferenceGroups, isContainerChildListInput } from './kernel';
@@ -148,16 +151,6 @@ const isVariableUpdateReferenceEmpty = (value: unknown) =>
     value.length <= 2 &&
     typeof value[0] === 'string' &&
     (value[1] === undefined || value[1] === null || value[1] === ''));
-
-/** 变量更新条目的值是否为空：引用型看引用是否配置，clear/boolean 模式恒有值。 */
-const isVariableUpdateValueEmpty = (item: TUpdateListItem) => {
-  if (item.renderType === FlowNodeInputTypeEnum.reference) {
-    return isVariableUpdateReferenceEmpty(item.value);
-  }
-  if (item.arrayMode === 'clear' || item.booleanMode) return false;
-  const value = item.value?.[1];
-  return value === undefined || value === null || value === '';
-};
 
 /** 引用状态里会转成 Issue 的三种 code；empty 与 valid 不产出问题。 */
 type ReferenceIssueCode = 'invalid_reference' | 'unreachable_reference' | 'invalid_reference_type';
@@ -742,6 +735,7 @@ export const collectNodeIssues = (
         addUpdateIssue({ field: 'variable', code: 'required_input_empty' });
         addUpdateIssue({ field: 'value', code: 'required_input_empty' });
       } else {
+        const variables = mergeWorkflowSystemVariables(current.chatConfig.variables ?? []);
         updateList.forEach((item, index) => {
           const variableCode = pickReferenceIssueCode(
             reference.getValueStatuses({ value: item.variable, targetNodeId: nodeId })
@@ -768,7 +762,18 @@ export const collectNodeIssues = (
                   })
                 )
               : undefined;
-          if (isVariableUpdateValueEmpty(item)) {
+          const variable =
+            item.variable?.[0] === VARIABLE_NODE_ID
+              ? variables.find(({ key }) => key === item.variable?.[1])
+              : undefined;
+          const missing =
+            item.renderType === FlowNodeInputTypeEnum.reference
+              ? isVariableUpdateReferenceEmpty(item.value)
+              : isVariableUpdateInputMissing(item, {
+                  valueType: variableType,
+                  type: variable?.type
+                });
+          if (missing) {
             addUpdateIssue({ field: 'value', index, code: 'required_input_empty' });
           } else if (valueCode) {
             addUpdateIssue({ field: 'value', index, code: valueCode });

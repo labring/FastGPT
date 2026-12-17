@@ -325,6 +325,7 @@
   "welcome_question_placeholder": "輸入預設問題",
   "var_update_array_append": "追加",
   "var_update_array_clear": "清空",
+  "var_update_number_clear_hint": "該值會被設為 'null'",
   "var_update_array_equal": "等於",
   "var_update_boolean_negate": "取反",
   "variable_description": "變數描述",

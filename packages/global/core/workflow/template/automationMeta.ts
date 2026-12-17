@@ -353,7 +353,7 @@ const automationMetaMap: Record<string, NodeTemplateAutomationMeta> = {
         configurable: true,
         inputModes: ['literal'],
         agentHint:
-          'Variable updates. renderType determines whether value is literal or a node reference.',
+          'Variable updates. renderType determines whether value is literal or a node reference. In input mode, blank text writes an empty string. Use numberOperator clear for null or arrayMode clear for [].',
         valueSchema: {
           type: 'array',
           minItems: 1,
@@ -382,7 +382,7 @@ const automationMetaMap: Record<string, NodeTemplateAutomationMeta> = {
                 type: 'string',
                 enum: [FlowNodeInputTypeEnum.input, FlowNodeInputTypeEnum.reference]
               },
-              numberOperator: { type: 'string', enum: ['+', '-', '*', '/', '='] },
+              numberOperator: { type: 'string', enum: ['+', '-', '*', '/', '=', 'clear'] },
               booleanMode: { type: 'string', enum: ['true', 'false', 'negate'] },
               arrayMode: { type: 'string', enum: ['append', 'clear', 'equal'] }
             }

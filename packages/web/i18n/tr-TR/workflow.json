@@ -325,6 +325,7 @@
   "welcome_question_placeholder": "Hazır soruyu gir",
   "var_update_array_append": "Ekle",
   "var_update_array_clear": "Temizle",
+  "var_update_number_clear_hint": "Değer 'null' olarak ayarlanacak",
   "var_update_array_equal": "Eşittir",
   "var_update_boolean_negate": "Tersine çevir",
   "variable_description": "Değişken açıklaması",

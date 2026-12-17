@@ -8,6 +8,7 @@ import { SelectedToolItemTypeSchema } from '../../core/app/formEdit/type';
 import { isSystemOrCommercialToolId } from '../../core/app/tool/utils';
 import type { LegacyWorkflowDataInput } from '../../core/workflow/migration/legacy/schema';
 import { normalizeAgentToolInputs } from '../../core/workflow/migration/agentToolInput';
+import { migrateLegacyVariableUpdates } from '../../core/workflow/migration/legacy/variableUpdate';
 import { migrateLegacyWorkflowStructureToCurrent } from '../../core/workflow/migration/legacy/workflow';
 import { migrateLegacyWorkflowStructureData } from '../../core/workflow/migration/legacy/structure';
 import { migrateWorkflowSecretValues } from '../../core/workflow/migration/secret';
@@ -136,17 +137,25 @@ const EditorAgentToolListSchema = z.array(
   ])
 );
 
+/** 来源只由旧图导入调用方提供，不进入保存结构，重开草稿时不再使用。 */
+type WorkflowImportOptions = { sourceVersion?: string };
+
 /** 将外部工作流迁移为持久化结构，Agent 工具仅保留可保存的配置。 */
-export const migrateWorkflowToCurrent = (input: LegacyWorkflowDataInput): CanonicalWorkflowData =>
-  migrateWorkflow(input, StoredAgentToolListSchema);
+export const migrateWorkflowToCurrent = (
+  input: LegacyWorkflowDataInput,
+  options?: WorkflowImportOptions
+): CanonicalWorkflowData => migrateWorkflow(input, StoredAgentToolListSchema, options);
 
 /** 将工作流载入编辑器，保留接口回填的 Agent 工具详情供卡片与资源校验使用。 */
-export const migrateWorkflowForEditor = (input: LegacyWorkflowDataInput): CanonicalWorkflowData =>
-  migrateWorkflow(input, EditorAgentToolListSchema);
+export const migrateWorkflowForEditor = (
+  input: LegacyWorkflowDataInput,
+  options?: WorkflowImportOptions
+): CanonicalWorkflowData => migrateWorkflow(input, EditorAgentToolListSchema, options);
 
 const migrateWorkflow = (
   input: LegacyWorkflowDataInput,
-  agentToolListSchema: z.ZodType<unknown[]>
+  agentToolListSchema: z.ZodType<unknown[]>,
+  options?: WorkflowImportOptions
 ): CanonicalWorkflowData => {
   // V1 工作流已不再支持，普通入口只接受 V2/current 数据。
   if (isLegacyV1Workflow(input.nodes)) {
@@ -222,6 +231,7 @@ const migrateWorkflow = (
     nodes,
     referenceSnapshots: input.referenceSnapshots
   });
+  if (options?.sourceVersion) migrateLegacyVariableUpdates(canonical, options.sourceVersion);
   normalizeWorkflowSnapshotArrayReferences(canonical);
   return canonical;
 };

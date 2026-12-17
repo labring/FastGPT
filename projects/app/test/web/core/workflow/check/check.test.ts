@@ -25,7 +25,8 @@ import {
   WorkflowIOValueTypeEnum,
   NodeInputKeyEnum,
   NodeOutputKeyEnum,
-  VARIABLE_NODE_ID
+  VARIABLE_NODE_ID,
+  VariableInputEnum
 } from '@fastgpt/global/core/workflow/constants';
 import {
   checkWorkflowNodeIssues,
@@ -1943,14 +1944,8 @@ describe('workflow check helpers', () => {
 });
 
 describe('checkWorkflowBeforeRunOrPublish', () => {
-  const getErrorNodeIds = ({
-    nodes,
-    edges
-  }: {
-    nodes: Node<FlowNodeItemType, string | undefined>[];
-    edges: Edge[];
-  }) => {
-    const { errorNodeIds } = checkWorkflowBeforeRunOrPublish({ nodes, edges });
+  const getErrorNodeIds = (input: Parameters<typeof checkWorkflowBeforeRunOrPublish>[0]) => {
+    const { errorNodeIds } = checkWorkflowBeforeRunOrPublish(input);
     return errorNodeIds.length > 0 ? errorNodeIds : undefined;
   };
 
@@ -2160,7 +2155,21 @@ describe('checkWorkflowBeforeRunOrPublish', () => {
     const run = (updateList: any[]) =>
       getErrorNodeIds({
         nodes: [startNode, makeVarUpdateNode(updateList)],
-        edges: connectedEdges
+        edges: connectedEdges,
+        chatConfig: {
+          variables: [
+            WorkflowIOValueTypeEnum.string,
+            WorkflowIOValueTypeEnum.boolean,
+            WorkflowIOValueTypeEnum.arrayString,
+            WorkflowIOValueTypeEnum.number
+          ].map((valueType) => ({
+            key: valueType,
+            label: valueType,
+            type: VariableInputEnum.internal,
+            valueType,
+            description: ''
+          }))
+        }
       });
 
     it('flags empty updateList', () => {
@@ -2180,12 +2189,41 @@ describe('checkWorkflowBeforeRunOrPublish', () => {
       ).toEqual(['u1']);
     });
 
-    it('flags input row with empty value', () => {
+    it('allows blank text but still requires an operand for numeric assignment', () => {
+      const input = {
+        renderType: FlowNodeInputTypeEnum.input,
+        value: ['', '']
+      };
       expect(
         run([
           {
-            variable: [VARIABLE_NODE_ID, 'foo'],
-            value: ['', ''],
+            ...input,
+            variable: [VARIABLE_NODE_ID, 'string'],
+            valueType: WorkflowIOValueTypeEnum.string
+          }
+        ])
+      ).toBeUndefined();
+      expect(
+        run([
+          {
+            ...input,
+            variable: [VARIABLE_NODE_ID, 'number'],
+            valueType: WorkflowIOValueTypeEnum.number,
+            numberOperator: '='
+          }
+        ])
+      ).toEqual(['u1']);
+      expect(
+        run([{ variable: [VARIABLE_NODE_ID, 'userId'], renderType: FlowNodeInputTypeEnum.input }])
+      ).toBeUndefined();
+    });
+
+    it('flags undeclared global targets', () => {
+      expect(
+        run([
+          {
+            variable: [VARIABLE_NODE_ID, 'unknown'],
+            value: ['', 'hello'],
             valueType: WorkflowIOValueTypeEnum.string,
             renderType: FlowNodeInputTypeEnum.input
           }
@@ -2197,7 +2235,7 @@ describe('checkWorkflowBeforeRunOrPublish', () => {
       expect(
         run([
           {
-            variable: [VARIABLE_NODE_ID, 'foo'],
+            variable: [VARIABLE_NODE_ID, 'boolean'],
             value: undefined,
             valueType: WorkflowIOValueTypeEnum.boolean,
             booleanMode: 'true',
@@ -2211,7 +2249,7 @@ describe('checkWorkflowBeforeRunOrPublish', () => {
       expect(
         run([
           {
-            variable: [VARIABLE_NODE_ID, 'foo'],
+            variable: [VARIABLE_NODE_ID, 'arrayString'],
             value: undefined,
             valueType: WorkflowIOValueTypeEnum.arrayString,
             arrayMode: 'clear',
@@ -2225,7 +2263,7 @@ describe('checkWorkflowBeforeRunOrPublish', () => {
       expect(
         run([
           {
-            variable: [VARIABLE_NODE_ID, 'foo'],
+            variable: [VARIABLE_NODE_ID, 'string'],
             value: ['n2', ''],
             valueType: WorkflowIOValueTypeEnum.string,
             renderType: FlowNodeInputTypeEnum.reference
@@ -2238,7 +2276,7 @@ describe('checkWorkflowBeforeRunOrPublish', () => {
       expect(
         run([
           {
-            variable: [VARIABLE_NODE_ID, 'foo'],
+            variable: [VARIABLE_NODE_ID, 'arrayString'],
             value: [],
             valueType: WorkflowIOValueTypeEnum.arrayString,
             renderType: FlowNodeInputTypeEnum.reference
@@ -2247,13 +2285,13 @@ describe('checkWorkflowBeforeRunOrPublish', () => {
       ).toEqual(['u1']);
     });
 
-    // item.valueType 是写入快照，不与目标变量同步——校验只看 value 形态
+    // item.valueType 是写入快照，引用来源和目标按实际声明解析。
     it('passes reference array form regardless of stale valueType', () => {
       expect(
         run([
           {
-            variable: [VARIABLE_NODE_ID, 'foo'],
-            value: [[VARIABLE_NODE_ID, 'bar']],
+            variable: [VARIABLE_NODE_ID, 'arrayString'],
+            value: [[VARIABLE_NODE_ID, 'string']],
             valueType: WorkflowIOValueTypeEnum.string,
             renderType: FlowNodeInputTypeEnum.reference
           }
@@ -2266,8 +2304,8 @@ describe('checkWorkflowBeforeRunOrPublish', () => {
       expect(
         run([
           {
-            variable: [VARIABLE_NODE_ID, 'foo'],
-            value: [VARIABLE_NODE_ID, 'bar'],
+            variable: [VARIABLE_NODE_ID, 'arrayString'],
+            value: [VARIABLE_NODE_ID, 'arrayString'],
             valueType: WorkflowIOValueTypeEnum.arrayString,
             renderType: FlowNodeInputTypeEnum.reference
           }
@@ -2279,7 +2317,7 @@ describe('checkWorkflowBeforeRunOrPublish', () => {
       expect(
         run([
           {
-            variable: [VARIABLE_NODE_ID, 'foo'],
+            variable: [VARIABLE_NODE_ID, 'string'],
             value: ['', 'hello'],
             valueType: WorkflowIOValueTypeEnum.string,
             renderType: FlowNodeInputTypeEnum.input
