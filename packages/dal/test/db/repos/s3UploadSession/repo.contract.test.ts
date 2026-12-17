@@ -51,7 +51,8 @@ const S3_UPLOAD_SESSION_EXPLAIN_PROJECTION = {
   expiresAt: 1,
   usedAt: 1,
   revokedAt: 1,
-  multipart: 1
+  multipart: 1,
+  __dbNow: '$$NOW'
 } as const;
 
 describe('S3UploadSessionRepository Phase 1A dialect, hybrid mode & contract backend guards', () => {
@@ -710,6 +711,39 @@ describe('S3UploadSessionRepository live contract (Phase 1A MongoDB)', () => {
         await expect(
           repo.findByTokenHash({ tokenHash: badVerificationToken })
         ).rejects.toBeInstanceOf(DbRecordCorruptedError);
+
+        // 已过期会话（expiresAt <= $$NOW）即使尚未被后台 TTL 清扫也必须立即拦截返回 null，且未过期会话正常返回
+        const serverNow = await getCurrentMongoServerTime(s3UploadSessionMongoCollection);
+        const expiredHash = makeTokenHash('inlinettlexpired');
+        const activeHash = makeTokenHash('inlinettlactive');
+        await ctx.insertRawRow({
+          table: S3UploadSessionCollectionName,
+          row: {
+            _id: new Types.ObjectId(),
+            tokenHash: expiredHash,
+            bucketName: 'fastgpt-private',
+            objectKey: 'chat/expired.txt',
+            maxSize: 1024,
+            uploadPolicy: { defaultContentType: 'text/plain' },
+            createTime: new Date(serverNow.getTime() - 10_000),
+            expiresAt: new Date(serverNow.getTime() - 1_500)
+          }
+        });
+        await ctx.insertRawRow({
+          table: S3UploadSessionCollectionName,
+          row: {
+            _id: new Types.ObjectId(),
+            tokenHash: activeHash,
+            bucketName: 'fastgpt-private',
+            objectKey: 'chat/active.txt',
+            maxSize: 1024,
+            uploadPolicy: { defaultContentType: 'text/plain' },
+            createTime: new Date(serverNow.getTime() - 10_000),
+            expiresAt: new Date(serverNow.getTime() + 60 * 60 * 1000)
+          }
+        });
+        expect(await repo.findByTokenHash({ tokenHash: expiredHash })).toBeNull();
+        expect((await repo.findByTokenHash({ tokenHash: activeHash }))?.tokenHash).toBe(activeHash);
       });
 
       it('maps duplicate tokenHash and _id conflicts (non-tx and active-tx) to DbUniqueConflictError without reusing aborted tx', async () => {
@@ -1197,12 +1231,19 @@ describe('S3UploadSessionRepository live contract (Phase 1A MongoDB)', () => {
             session: rawSession
           });
           expect(findOneSpy).toHaveBeenCalledTimes(2);
-          const findOneCalls: readonly unknown[][] = findOneSpy.mock.calls;
-          expect(findOneCalls[0]?.[2]).toMatchObject({
+          const firstFindQuery =
+            findOneSpy.mock.results[0]?.type === 'return'
+              ? findOneSpy.mock.results[0].value
+              : undefined;
+          const secondFindQuery =
+            findOneSpy.mock.results[1]?.type === 'return'
+              ? findOneSpy.mock.results[1].value
+              : undefined;
+          expect(firstFindQuery?.getOptions()).toMatchObject({
             session: rawSession
           });
-          expect(findOneCalls[0]?.[2]).not.toHaveProperty('readPreference');
-          expect(findOneCalls[1]?.[2]).toMatchObject({
+          expect(firstFindQuery?.getOptions()).not.toHaveProperty('readPreference');
+          expect(secondFindQuery?.getOptions()).toMatchObject({
             readPreference: 'secondaryPreferred'
           });
         } finally {

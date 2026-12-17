@@ -1,6 +1,6 @@
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { MongoRepositoryBase } from '../../../mongo/base';
-import { normalizeMongoBinaryField } from '../../../mongo/query';
+import { isMongoDocExpiredByProjectedNow, normalizeMongoBinaryField } from '../../../mongo/query';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
@@ -20,6 +20,11 @@ const IMAGE_DOMAIN_PROJECTION = {
   createTime: 1,
   expiredTime: 1,
   metadata: 1
+} as const;
+
+const IMAGE_DOMAIN_PROJECTION_WITH_NOW = {
+  ...IMAGE_DOMAIN_PROJECTION,
+  __dbNow: '$$NOW'
 } as const;
 
 /** 剔除 Mixed `metadata` 顶层显式 `undefined` 键，防止 Mongoose 将其持久化为 `null`。 */
@@ -72,18 +77,23 @@ export class MongoImageRepository
       return null;
     }
 
+    // 先执行 ReadSchema 校验再按同次查询投影 $$NOW 过滤过期，确保损坏日期仍 fail-fast 且永久/无 expiredTime 图片不被过滤。
     const doc = await this.model
       .findOne(
         {
           _id: idOid,
           ...(teamOid !== undefined ? { teamId: teamOid } : {})
         },
-        IMAGE_DOMAIN_PROJECTION,
+        IMAGE_DOMAIN_PROJECTION_WITH_NOW,
         readOpts
       )
       .lean();
 
-    return this.parseNullable(normalizeMongoBinaryField(doc, 'binary'));
+    const parsed = this.parseNullable(normalizeMongoBinaryField(doc, 'binary'));
+    if (parsed !== null && isMongoDocExpiredByProjectedNow(doc, parsed.expiredTime)) {
+      return null;
+    }
+    return parsed;
   }
 
   async create({

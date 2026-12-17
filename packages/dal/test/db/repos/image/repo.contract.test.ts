@@ -14,6 +14,7 @@ import {
   collectMongoWinningPlanStages,
   createContractBackends,
   createMongoTestHarness,
+  getCurrentMongoServerTime,
   isMongoIndexScanStage,
   runPhase1AHybridVerification,
   type ContractBackendContext
@@ -303,6 +304,62 @@ describe('ImageRepository live contract (Phase 1A MongoDB)', () => {
         expect(await repo.findById({ id: imgB1._id })).not.toBeNull();
       });
 
+      it('filters expired images inline via DB server $$NOW while preserving permanent/legacy docs and failing fast on corrupted dates', async () => {
+        const teamId = createEntityId();
+        const serverNow = await getCurrentMongoServerTime(imageMongoCollection);
+        const expiredId = createEntityId();
+        const permanentId = createEntityId();
+        const activeId = createEntityId();
+        const corruptedId = createEntityId();
+
+        await ctx.insertRawRow({
+          table: ImageCollectionName,
+          row: {
+            _id: new Types.ObjectId(expiredId),
+            teamId: new Types.ObjectId(teamId),
+            binary: Buffer.from('expired-img'),
+            createTime: new Date(serverNow.getTime() - 10_000),
+            expiredTime: new Date(serverNow.getTime() - 1_500)
+          }
+        });
+        await ctx.insertRawRow({
+          table: ImageCollectionName,
+          row: {
+            _id: new Types.ObjectId(permanentId),
+            teamId: new Types.ObjectId(teamId),
+            binary: Buffer.from('permanent-img'),
+            createTime: new Date(serverNow.getTime() - 10_000)
+          }
+        });
+        await ctx.insertRawRow({
+          table: ImageCollectionName,
+          row: {
+            _id: new Types.ObjectId(activeId),
+            teamId: new Types.ObjectId(teamId),
+            binary: Buffer.from('active-img'),
+            createTime: new Date(serverNow.getTime() - 10_000),
+            expiredTime: new Date(serverNow.getTime() + 60 * 60 * 1000)
+          }
+        });
+        await ctx.insertRawRow({
+          table: ImageCollectionName,
+          row: {
+            _id: new Types.ObjectId(corruptedId),
+            teamId: new Types.ObjectId(teamId),
+            binary: Buffer.from('bad-date-img'),
+            createTime: serverNow,
+            expiredTime: '2026-01-01T00:00:00.000Z'
+          }
+        });
+
+        expect(await repo.findById({ id: expiredId, teamId })).toBeNull();
+        expect((await repo.findById({ id: permanentId, teamId }))?._id).toBe(permanentId);
+        expect((await repo.findById({ id: activeId, teamId }))?._id).toBe(activeId);
+        await expect(repo.findById({ id: corruptedId, teamId })).rejects.toBeInstanceOf(
+          DbRecordCorruptedError
+        );
+      });
+
       it('commits with ordered afterCommit hooks and rolls back cleanly on transaction error', async () => {
         const teamId = createEntityId();
         const events: string[] = [];
@@ -574,7 +631,8 @@ describe('ImageRepository legacy upgrade, index zero-drift, query explain & hybr
         binary: 1,
         createTime: 1,
         expiredTime: 1,
-        metadata: 1
+        metadata: 1,
+        __dbNow: '$$NOW'
       });
       expect(replicaQuery?.getOptions().readPreference).toBe('secondaryPreferred');
 
