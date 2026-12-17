@@ -19,6 +19,7 @@ import {
   captureAndExplainMongoQuery,
   createContractBackends,
   createMongoTestHarness,
+  inspectMongoExplainResult,
   runPhase1AHybridVerification,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
@@ -64,6 +65,8 @@ describe('AgentSkillRepository Phase 1A dialect, schema purity & contract guards
         () => repo.listActivePersonalFolders({ teamId: id }),
         () => repo.listTeamTransferItems({ teamId: id }),
         () => repo.listTeamIds({ teamId: id }),
+        () => repo.listIdParentsByTeam({ teamId: id }),
+        () => repo.countByTeam({ teamId: id }),
         () => Array.fromAsync(repo.iteratePendingCreationSkills()),
         () => Array.fromAsync(repo.iterateDeletionRoots()),
         () =>
@@ -1835,6 +1838,107 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat, exp
       });
       expect(categoryListPlan.explain.hasCollscan).toBe(false);
       expect(categoryListPlan.explain.usesIndex('category_1')).toBe(true);
+
+      // listIdParentsByTeam & countByTeam：含已软删记录与孤立子节点，隔离异团队，且损坏行 fail-fast 并命中索引
+      const delTeam = createEntityId();
+      const otherTeam = createEntityId();
+      const rootFolder = await repo.create({
+        data: {
+          source: AgentSkillSourceEnum.personal,
+          type: AgentSkillTypeEnum.folder,
+          name: 'Team Delete Root Folder',
+          teamId: delTeam,
+          tmbId
+        }
+      });
+      const childSkill = await repo.create({
+        data: {
+          source: AgentSkillSourceEnum.personal,
+          type: AgentSkillTypeEnum.skill,
+          parentId: rootFolder._id,
+          name: 'Team Delete Child Skill',
+          teamId: delTeam,
+          tmbId
+        }
+      });
+      const softDeletedSkill = await repo.create({
+        data: {
+          source: AgentSkillSourceEnum.personal,
+          type: AgentSkillTypeEnum.skill,
+          name: 'Already Soft Deleted',
+          teamId: delTeam,
+          tmbId
+        }
+      });
+      await repo.markDeletedByIds({ ids: [softDeletedSkill._id], teamId: delTeam });
+      const orphanChildId = createEntityId();
+      const missingParentId = createEntityId();
+      await db.collection(AgentSkillCollectionName).insertOne({
+        _id: new Types.ObjectId(orphanChildId),
+        parentId: new Types.ObjectId(missingParentId),
+        source: AgentSkillSourceEnum.personal,
+        name: 'Orphan Child',
+        teamId: new Types.ObjectId(delTeam),
+        tmbId: new Types.ObjectId(tmbId),
+        deleteTime: null
+      });
+      await repo.create({
+        data: {
+          source: AgentSkillSourceEnum.personal,
+          name: 'Foreign Team Skill',
+          teamId: otherTeam,
+          tmbId
+        }
+      });
+
+      expect(await repo.listIdParentsByTeam({ teamId: 'invalid-team' })).toEqual([]);
+      expect(await repo.countByTeam({ teamId: 'invalid-team' })).toBe(0);
+      expect(await repo.countByTeam({ teamId: delTeam })).toBe(4);
+      const idParents = await repo.listIdParentsByTeam({ teamId: delTeam });
+      expect(idParents).toHaveLength(4);
+      expect(new Map(idParents.map((item) => [item._id, item.parentId]))).toEqual(
+        new Map<string, string | null>([
+          [rootFolder._id, null],
+          [childSkill._id, rootFolder._id],
+          [softDeletedSkill._id, null],
+          [orphanChildId, missingParentId]
+        ])
+      );
+
+      const idParentsPlan = await captureAndExplainMongoQuery({
+        model,
+        method: 'find',
+        run: () => repo.listIdParentsByTeam({ teamId: delTeam })
+      });
+      expect(idParentsPlan.explain.hasCollscan).toBe(false);
+      expect(idParentsPlan.explain.usesIndex('teamId_1_parentId_1_deleteTime_1')).toBe(true);
+
+      const countTeamSpy = vi.spyOn(model, 'countDocuments');
+      try {
+        await repo.countByTeam({ teamId: delTeam });
+        const countFilter = countTeamSpy.mock.calls[0]?.[0];
+        const countPlan = inspectMongoExplainResult(
+          await model.find(countFilter ?? {}, { _id: 1 }).explain('executionStats')
+        );
+        expect(countPlan.hasCollscan).toBe(false);
+        expect(countPlan.usesIndex('teamId_1_parentId_1_deleteTime_1')).toBe(true);
+      } finally {
+        countTeamSpy.mockRestore();
+      }
+
+      // listIdParentsByTeam 对损坏 parentId 行必须 fail-fast 抛 DbRecordCorruptedError
+      await db.collection(AgentSkillCollectionName).insertOne({
+        _id: new Types.ObjectId(),
+        parentId: 'corrupted-parent-id',
+        source: AgentSkillSourceEnum.personal,
+        name: 'Corrupt Parent Skill',
+        teamId: new Types.ObjectId(delTeam),
+        tmbId: new Types.ObjectId(tmbId),
+        deleteTime: null
+      });
+      await expect(repo.listIdParentsByTeam({ teamId: delTeam })).rejects.toBeInstanceOf(
+        DbRecordCorruptedError
+      );
     } finally {
       await harness.close();
     }
@@ -1891,6 +1995,10 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat, exp
             tx: obTx
           })
         );
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.listIdParentsByTeam({ teamId: 'bad-id', tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) => repo.countByTeam({ teamId: 'bad-id', tx: obTx }));
       }
     });
   });

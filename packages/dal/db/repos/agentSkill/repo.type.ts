@@ -105,6 +105,13 @@ export const AgentSkillTreeLinkReadSchema = AgentSkillReadSchema.pick({
 });
 export type AgentSkillTreeLinkDTO = z.infer<typeof AgentSkillTreeLinkReadSchema>;
 
+/** 仅含主键与父级引用的窄 Read Schema（供团队删库找根节点使用，隔离无关脏字段）。 */
+export const AgentSkillIdParentReadSchema = AgentSkillReadSchema.pick({
+  _id: true,
+  parentId: true
+});
+export type AgentSkillIdParentDTO = z.infer<typeof AgentSkillIdParentReadSchema>;
+
 /** 个人目录树加载窄视图（仅 `_id`/`parentId`/`name`/`avatar`），隔离 `tmbId`/`inheritPermission`/`source` 等未消费历史字段。 */
 export const AgentSkillFolderListItemReadSchema = AgentSkillReadSchema.pick({
   _id: true,
@@ -381,6 +388,14 @@ export type AgentSkillRepository = {
   listTeamIds: (
     params: { teamId: string; includeDeleted?: boolean } & DbReadOptions
   ) => Promise<string[]>;
+
+  /** 按团队列举全部技能与目录的主键及父级引用（含已软删记录，仅投影 `_id`/`parentId`，供团队删库找根节点）。 */
+  listIdParentsByTeam: (
+    params: { teamId: string } & DbReadOptions
+  ) => Promise<AgentSkillIdParentDTO[]>;
+
+  /** 统计指定团队下全部技能与目录数量（含已软删记录，供团队级联删除等待清理收尾）。 */
+  countByTeam: (params: { teamId: string } & DbReadOptions) => Promise<number>;
 
   iteratePendingCreationSkills: (params?: DbReadOptions) => AsyncGenerator<AgentSkillScopeDTO>;
 

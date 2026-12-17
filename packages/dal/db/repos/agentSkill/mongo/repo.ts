@@ -23,6 +23,7 @@ import {
   AgentSkillAvatarSnapshotReadSchema,
   AgentSkillFolderListItemReadSchema,
   AgentSkillFolderPathNodeReadSchema,
+  AgentSkillIdParentReadSchema,
   AgentSkillListItemReadSchema,
   AgentSkillNameStatusReadSchema,
   AgentSkillNodeReadSchema,
@@ -39,6 +40,7 @@ import {
   type AgentSkillField,
   type AgentSkillFolderListItemDTO,
   type AgentSkillFolderPathNodeDTO,
+  type AgentSkillIdParentDTO,
   type AgentSkillListItemDTO,
   type AgentSkillNameStatusDTO,
   type AgentSkillNodeDTO,
@@ -815,6 +817,38 @@ export class MongoAgentSkillRepository
 
     const docs = await this.model.find(filter, AGENT_SKILL_ID_PROJECTION, readOpts).lean();
     return docs.map((doc) => this.parseRow(doc, AgentSkillIdReadSchema)._id);
+  }
+
+  async listIdParentsByTeam({
+    teamId,
+    tx,
+    useReadReplica
+  }: { teamId: string } & DbReadOptions): Promise<AgentSkillIdParentDTO[]> {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const teamOid = this.tryOid(teamId);
+    if (teamOid === null) {
+      return [];
+    }
+
+    const docs = await this.model
+      .find({ teamId: teamOid }, AGENT_SKILL_PARENT_SNAPSHOT_PROJECTION, readOpts)
+      .lean();
+    // 团队删库根节点枚举必须逐行 Fail-Fast，防止静默丢行遗漏整棵子树清理。
+    return docs.map((doc) => this.parseRow(doc, AgentSkillIdParentReadSchema));
+  }
+
+  async countByTeam({
+    teamId,
+    tx,
+    useReadReplica
+  }: { teamId: string } & DbReadOptions): Promise<number> {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const teamOid = this.tryOid(teamId);
+    if (teamOid === null) {
+      return 0;
+    }
+
+    return this.model.countDocuments({ teamId: teamOid }, readOpts);
   }
 
   async *iteratePendingCreationSkills(

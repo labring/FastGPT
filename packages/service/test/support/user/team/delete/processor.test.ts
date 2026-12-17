@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbRecordCorruptedError } from '@fastgpt/dal/db/errors';
+import type { AgentSkillRepository } from '@fastgpt/dal/db/repos/agentSkill/repo.type';
+import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
 import type { AppRepository } from '@fastgpt/dal/db/repos/app/repo.type';
 import type { ChatFavouriteAppRepository } from '@fastgpt/dal/db/repos/chatFavouriteApp/repo.type';
 import type { ChatSettingRepository } from '@fastgpt/dal/db/repos/chatSetting/repo.type';
@@ -18,7 +20,9 @@ import type { TeamAuditRepository } from '@fastgpt/dal/db/repos/teamAudit/repo.t
 import type { TeamDiscountCouponRepository } from '@fastgpt/dal/db/repos/teamDiscountCoupon/repo.type';
 import type { TeamSubscriptionRepository } from '@fastgpt/dal/db/repos/teamSubscription/repo.type';
 import { GroupMemberRole } from '@fastgpt/global/support/permission/memberGroup/constant';
+import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
 import { DefaultGroupName } from '@fastgpt/global/support/user/team/group/constant';
+import { skillDeleteMQService } from '@fastgpt/dal/redis/bullmq';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 
 const mocks = vi.hoisted(() => ({
@@ -28,6 +32,7 @@ const mocks = vi.hoisted(() => ({
   deleteTeamById: vi.fn<TeamRepository['deleteById']>(),
   deleteDatasets: vi.fn(),
   deleteApps: vi.fn(),
+  deleteSkills: vi.fn(),
   deleteEvaluations: vi.fn(),
   deleteTeamImages: vi.fn(),
   deleteMany: vi.fn(),
@@ -42,6 +47,7 @@ const mocks = vi.hoisted(() => ({
   deleteTeamSubscriptionByTeam: vi.fn<TeamSubscriptionRepository['deleteByTeam']>(),
   countApps: vi.fn<AppRepository['count']>(),
   countDatasets: vi.fn<DatasetRepository['count']>(),
+  countSkills: vi.fn<AgentSkillRepository['countByTeam']>(),
   loggerInfo: vi.fn(),
   loggerWarn: vi.fn(),
   loggerError: vi.fn()
@@ -53,6 +59,10 @@ vi.mock('@fastgpt/service/support/user/lock', () => ({
 
 vi.mock('@fastgpt/service/core/dataset/delete/processor', () => ({
   deleteTeamAllDatasets: mocks.deleteDatasets
+}));
+
+vi.mock('@fastgpt/service/core/ai/skill/delete/processor', () => ({
+  deleteTeamAllSkills: mocks.deleteSkills
 }));
 
 vi.mock('@fastgpt/service/support/user/team/delete/utils', () => ({
@@ -92,6 +102,15 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
       }
       if (token.name === 'DatasetRepository') {
         return { count: mocks.countDatasets };
+      }
+      if (token.name === 'AgentSkillRepository') {
+        const actualSkillRepo = actual.injectRepo(token);
+        return new Proxy(actualSkillRepo, {
+          get(target, prop, receiver) {
+            if (prop === 'countByTeam') return mocks.countSkills;
+            return Reflect.get(target, prop, receiver);
+          }
+        });
       }
       if (token.name === 'OpenApiRepository') {
         return { deleteByTeam: mocks.deleteOpenApiByTeam };
@@ -147,6 +166,7 @@ describe('teamDeleteProcessor failure logging', () => {
     mocks.deleteTeamById.mockResolvedValue(true);
     mocks.deleteDatasets.mockResolvedValue(undefined);
     mocks.deleteApps.mockResolvedValue(undefined);
+    mocks.deleteSkills.mockResolvedValue(undefined);
     mocks.deleteEvaluations.mockResolvedValue(undefined);
     mocks.deleteTeamImages.mockResolvedValue(0);
     mocks.deleteMany.mockResolvedValue(undefined);
@@ -161,6 +181,7 @@ describe('teamDeleteProcessor failure logging', () => {
     mocks.deleteTeamSubscriptionByTeam.mockResolvedValue(0);
     mocks.countApps.mockResolvedValue(1);
     mocks.countDatasets.mockResolvedValue(0);
+    mocks.countSkills.mockResolvedValue(0);
   });
 
   it('retains the subscription while team usage is pending', async () => {
@@ -222,7 +243,31 @@ describe('teamDeleteProcessor failure logging', () => {
       teamId: 'team-1',
       attempts: 10,
       remainingApps: 5,
-      remainingDatasets: 0
+      remainingDatasets: 0,
+      remainingSkills: 0
+    });
+  });
+
+  it('invokes deleteTeamAllSkills and defers team deletion while agent skills remain', async () => {
+    const job = createJob(9);
+
+    mocks.countApps.mockResolvedValueOnce(0);
+    mocks.countDatasets.mockResolvedValueOnce(0);
+    mocks.countSkills.mockResolvedValueOnce(2);
+
+    await expect(teamDeleteProcessor(job)).rejects.toThrow(
+      'Team resources are still being deleted'
+    );
+
+    expect(mocks.deleteSkills).toHaveBeenCalledWith('team-1');
+    expect(mocks.deleteTeamSubscriptionByTeam).not.toHaveBeenCalled();
+    expect(mocks.deleteTeamById).not.toHaveBeenCalled();
+    expect(mocks.loggerError).toHaveBeenCalledWith('Team delete failed after retries', {
+      teamId: 'team-1',
+      attempts: 10,
+      remainingApps: 0,
+      remainingDatasets: 0,
+      remainingSkills: 2
     });
   });
 
@@ -356,5 +401,84 @@ describe('teamDeleteProcessor failure logging', () => {
     expect(
       await connectionMongo.connection.collection('teams').findOne({ _id: teamObjectId })
     ).toBeNull();
+  });
+
+  it('deleteTeamAllSkills soft-deletes all team skills and enqueues roots and orphan skills after commit', async () => {
+    const teamId = new Types.ObjectId().toHexString();
+    const otherTeamId = new Types.ObjectId().toHexString();
+    const deletedParentId = new Types.ObjectId().toHexString();
+
+    const actualContainer = await vi.importActual<typeof import('@fastgpt/dal/db/container')>(
+      '@fastgpt/dal/db/container'
+    );
+    const actualSkillDeleteProcessor = await vi.importActual<
+      typeof import('@fastgpt/service/core/ai/skill/delete/processor')
+    >('@fastgpt/service/core/ai/skill/delete/processor');
+
+    const skillRepo = actualContainer.injectRepo(AgentSkillRepoToken);
+    type AddJobReturn = Awaited<ReturnType<typeof skillDeleteMQService.addJob>>;
+    const addJobSpy = vi
+      .spyOn(skillDeleteMQService, 'addJob')
+      .mockResolvedValue({} as AddJobReturn);
+
+    const rootFolder = await skillRepo.create({
+      data: {
+        teamId,
+        tmbId: new Types.ObjectId().toHexString(),
+        parentId: null,
+        type: AgentSkillTypeEnum.folder,
+        source: AgentSkillSourceEnum.personal,
+        name: 'Root Folder'
+      }
+    });
+    const childSkill = await skillRepo.create({
+      data: {
+        teamId,
+        tmbId: new Types.ObjectId().toHexString(),
+        parentId: rootFolder._id,
+        type: AgentSkillTypeEnum.skill,
+        source: AgentSkillSourceEnum.personal,
+        name: 'Child Skill'
+      }
+    });
+    const orphanSkill = await skillRepo.create({
+      data: {
+        teamId,
+        tmbId: new Types.ObjectId().toHexString(),
+        parentId: deletedParentId,
+        type: AgentSkillTypeEnum.skill,
+        source: AgentSkillSourceEnum.personal,
+        name: 'Orphan Skill'
+      }
+    });
+    const otherTeamSkill = await skillRepo.create({
+      data: {
+        teamId: otherTeamId,
+        tmbId: new Types.ObjectId().toHexString(),
+        parentId: null,
+        type: AgentSkillTypeEnum.skill,
+        source: AgentSkillSourceEnum.personal,
+        name: 'Other Team Skill'
+      }
+    });
+
+    await actualSkillDeleteProcessor.deleteTeamAllSkills(teamId);
+
+    const [deletedIds, otherTeamCount] = await Promise.all([
+      skillRepo.findDeletedIdsByIds({
+        ids: [rootFolder._id, childSkill._id, orphanSkill._id],
+        teamId
+      }),
+      skillRepo.countByTeam({ teamId: otherTeamId })
+    ]);
+    expect(deletedIds.sort()).toEqual([rootFolder._id, childSkill._id, orphanSkill._id].sort());
+    expect(otherTeamCount).toBe(1);
+    expect(
+      await skillRepo.findDeletedIdsByIds({ ids: [otherTeamSkill._id], teamId: otherTeamId })
+    ).toEqual([]);
+
+    expect(addJobSpy).toHaveBeenCalledTimes(2);
+    expect(addJobSpy).toHaveBeenCalledWith({ teamId, skillId: rootFolder._id });
+    expect(addJobSpy).toHaveBeenCalledWith({ teamId, skillId: orphanSkill._id });
   });
 });

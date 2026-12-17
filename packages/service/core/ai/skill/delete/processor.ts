@@ -17,7 +17,7 @@ import { getSkillPackagePrefix } from '../../../../common/s3/sources/skill';
 import { scheduleS3Deletion } from '../../../../common/s3/utils';
 import { deleteChatResourcesBySource } from '../../../chat/delete';
 import { deleteSkillEditSandboxes } from '../../sandbox/interface/resource/sourceCleanup';
-import type { AgentSkillDeleteJobData } from './index';
+import { addAgentSkillDeleteJob, type AgentSkillDeleteJobData } from './index';
 
 const logger = getLogger(LogCategories.MODULE.AGENT_SKILLS.CREATION);
 
@@ -41,6 +41,49 @@ const deleteSkillExternalData = async ({ skills }: { skills: DeleteTargetSkill[]
       batchSize: 3
     });
   }
+};
+
+/**
+ * 软删除团队下全部 Skill（含目录与孤立子节点），并在事务提交后按删除根投递清理队列。
+ * 事务内读取 id/parentId 快照与打标同步提交，避免与团队删除竞态漏清；孤立子节点失去父目录后必须各自作为根入队。
+ */
+export const deleteTeamAllSkills = async (teamId: string): Promise<void> => {
+  const skillRepo = injectRepo(AgentSkillRepoToken);
+  const normalizedTeamId = String(teamId);
+
+  await runInTransaction(
+    async (tx) => {
+      const skills = await skillRepo.listIdParentsByTeam({
+        teamId: normalizedTeamId,
+        tx
+      });
+      if (skills.length === 0) {
+        return;
+      }
+
+      const skillIdSet = new Set(skills.map((skill) => skill._id));
+      const deleteRootSkills = skills.filter(
+        (skill) => !skill.parentId || !skillIdSet.has(skill.parentId)
+      );
+
+      await skillRepo.markDeletedByIds({
+        ids: skills.map((skill) => skill._id),
+        teamId: normalizedTeamId,
+        deleteTime: new Date(),
+        tx
+      });
+
+      for (const skill of deleteRootSkills) {
+        tx.afterCommit(async () => {
+          await addAgentSkillDeleteJob({ teamId: normalizedTeamId, skillId: skill._id });
+        });
+      }
+    },
+    {
+      repos: [AgentSkillRepoToken],
+      timeoutScope: 'commit'
+    }
+  );
 };
 
 /**
