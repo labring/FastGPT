@@ -29,6 +29,7 @@ const parseAndValidateCsvRows = async ({
   source: FileSource;
 }) => {
   const { rawText } = await readFileContentBySource({
+    caller: 'dataset_import',
     teamId,
     tmbId,
     source,

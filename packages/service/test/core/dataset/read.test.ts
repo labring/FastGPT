@@ -117,6 +117,7 @@ describe('readDatasetSourceRawText', () => {
       datasetId: 'dataset-a'
     });
     expect(mocks.readFileContentBySource).toHaveBeenCalledWith({
+      caller: 'dataset_import',
       teamId: 'team-a',
       tmbId: 'tmb-a',
       source: csvSource,

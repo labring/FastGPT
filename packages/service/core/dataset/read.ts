@@ -149,7 +149,11 @@ export type DatasetImportTable = {
 
 /** 校验 XLSX 单表结构与稀疏列约束并仅统计有效分块数，避免 V2 预检构建全量 chunk 对象。 */
 export const countDatasetXlsxImportRows = async (source: FileSource): Promise<number> => {
-  const { xlsxRows } = await readRawContentFromSource({ source, sparseXlsxRows: true });
+  const { xlsxRows } = await readRawContentFromSource({
+    source,
+    caller: 'dataset_import',
+    sparseXlsxRows: true
+  });
   if (!xlsxRows) throw new Error('Missing structured XLSX import result');
   assertValidDatasetCsvHeaders(Array.from(xlsxRows[0]?.values() ?? []));
   if (xlsxRows.length < 2) return 0;
@@ -313,6 +317,7 @@ export const readDatasetSourceRawText = async ({
       }
       // 模板与备份 CSV 必须与 importFile 保持一致：绕过外部解析与 rawText 缓存，直接用内置解析读取原文。
       const { rawText } = await readFileContentBySource({
+        caller: 'dataset_import',
         teamId,
         tmbId,
         source,

@@ -273,6 +273,7 @@ describe('validateDatasetImportFile', () => {
 
     expect(result).toEqual({ chunkCount: 3 });
     expect(mockReadFileContentBySource).toHaveBeenCalledWith({
+      caller: 'dataset_import',
       teamId: defaultParams.teamId,
       tmbId: defaultParams.tmbId,
       source: defaultParams.source,
@@ -300,6 +301,11 @@ describe('validateDatasetImportFile', () => {
     await expect(
       validateDatasetImportFile({ ...defaultParams, filename: 'backup.xlsx' })
     ).resolves.toEqual({ chunkCount: 1 });
+    expect(mockReadRawContentFromSource).toHaveBeenCalledWith({
+      caller: 'dataset_import',
+      source: defaultParams.source,
+      sparseXlsxRows: true
+    });
   });
 
   it('rejects unsupported extension, malformed CSV, and invalid headers', async () => {
