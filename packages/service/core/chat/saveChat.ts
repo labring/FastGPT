@@ -41,7 +41,6 @@ import { normalizeChatFileStoreValues } from './fileStoreValue';
 import type { WorkflowRuntimeSummaryType } from '../workflow/dispatch/type';
 import {
   getPreparedRoundDataIds,
-  sealLegacyTailInteractiveInTx,
   stripUserContentFileUrls,
   updateChatItemInteractiveCardStatus
 } from './utils/prepare';
@@ -422,9 +421,6 @@ type FailChatRoundParams = ChatSourceParams & {
  * preChatRound 会先创建 chat 记录和本轮 Human/AI 两条占位 chat items。workflow 真正
  * 运行结束后，这里负责把占位 item 更新为最终消息内容、补齐 chat 的标题/变量/插件输入/统计信息。
  * 运行状态由请求持有的 Redis lease 提供，保存完成后仍由请求 finally 释放。
- *
- * 这个方法只处理“已经预创建”的新运行轮次；未接入 prepare 的旧兼容路径仍由
- * pushChatRecords 单独处理。
  */
 export const finalizeChatRound = async (props: Props) => {
   beforeProcess(props);
@@ -456,7 +452,7 @@ export const finalizeChatRound = async (props: Props) => {
   const chatRepo = injectRepo(ChatRepoToken);
   const chatItemRepo = injectRepo(ChatItemRepoToken);
 
-  if (isSkipSaveChatId(chatId)) return;
+  if (!chatId || isSkipSaveChatId(chatId)) return;
 
   const { welcomeText, variables: variableList } = getAppChatConfig({
     chatConfig: appChatConfig,
@@ -623,7 +619,7 @@ export const failChatRound = async (params: FailChatRoundParams) => {
     sourceId: String(params.sourceId)
   };
 
-  if (isSkipSaveChatId(chatId)) return;
+  if (!chatId || isSkipSaveChatId(chatId)) return;
 
   try {
     const now = new Date();
@@ -654,192 +650,6 @@ export const failChatRound = async (params: FailChatRoundParams) => {
     );
   } catch (saveError) {
     logger.error('Failed to mark chat round as error', { chatId, error: saveError });
-  }
-};
-
-export const pushChatRecords = async (props: Props) => {
-  beforeProcess(props);
-
-  const {
-    chatId,
-    versionId,
-    teamId,
-    tmbId,
-    nodes,
-    appChatConfig,
-    variables,
-    source,
-    sourceName,
-    outLinkUid,
-    userContent,
-    aiContent,
-    durationSeconds,
-    errorMsg,
-    workflowRuntimeSummary,
-    metadata = {},
-    systemMetadata
-  } = props;
-  const runtimeChatSummary = getRuntimeChatSummary(workflowRuntimeSummary);
-  const chatSource = {
-    sourceType: props.sourceType,
-    sourceId: String(props.sourceId)
-  };
-  const appSourceId = chatSource.sourceId;
-
-  if (!chatId || isSkipSaveChatId(chatId)) return;
-
-  try {
-    const chatRepo = injectRepo(ChatRepoToken);
-    const chat = await chatRepo.findMetadataBySourceChatId({
-      ...chatSource,
-      chatId
-    });
-
-    const metadataUpdate = mergeChatMetadata({
-      existingMetadata: chat?.metadata,
-      metadata,
-      systemMetadata,
-      source
-    });
-
-    const { welcomeText, variables: variableList } = getAppChatConfig({
-      chatConfig: appChatConfig,
-      isPublicFetch: false
-    });
-    const pluginInputs = nodes?.find(
-      (node) => node.flowNodeType === FlowNodeTypeEnum.pluginInput
-    )?.inputs;
-
-    // Format save chat content: Remove quote q/a
-    const { aiResponse, errorCount } = formatAiContent({
-      aiContent,
-      durationSeconds,
-      errorMsg,
-      workflowRuntimeSummary,
-      stopped: props.stopped
-    });
-    const processedContent = [userContent, aiResponse];
-
-    const chatItemRepo = injectRepo(ChatItemRepoToken);
-
-    await runInTransaction(
-      async (tx) => {
-        await sealLegacyTailInteractiveInTx({
-          ...chatSource,
-          chatId,
-          tx
-        });
-        const [{ _id: chatItemIdHuman }, { _id: chatItemIdAi }] = await chatItemRepo.createMany({
-          items: [
-            {
-              chatId,
-              teamId: String(teamId),
-              tmbId: String(tmbId),
-              sourceType: chatSource.sourceType,
-              sourceId: String(chatSource.sourceId),
-              dataId: userContent.dataId,
-              obj: userContent.obj,
-              value: userContent.value,
-              hideInUI: userContent.hideInUI
-            },
-            {
-              chatId,
-              teamId: String(teamId),
-              tmbId: String(tmbId),
-              sourceType: chatSource.sourceType,
-              sourceId: String(chatSource.sourceId),
-              dataId: aiResponse.dataId,
-              obj: aiResponse.obj,
-              value: aiResponse.value,
-              memories: aiResponse.memories,
-              userGoodFeedback: aiResponse.userGoodFeedback,
-              userBadFeedback: aiResponse.userBadFeedback,
-              customFeedbacks: aiResponse.customFeedbacks,
-              adminFeedback: aiResponse.adminFeedback,
-              isFeedbackRead: aiResponse.isFeedbackRead,
-              durationSeconds: aiResponse.durationSeconds,
-              errorMsg: aiResponse.errorMsg,
-              citeCollectionIds: aiResponse.citeCollectionIds
-            }
-          ],
-          tx
-        });
-
-        const now = new Date();
-        await chatRepo.upsertPushRound({
-          data: {
-            ...chatSource,
-            chatId,
-            teamId: String(teamId),
-            tmbId: String(tmbId),
-            ...(versionId !== undefined ? { appVersionId: String(versionId) } : {}),
-            ...(variableList !== undefined ? { variableList } : {}),
-            ...(welcomeText !== undefined ? { welcomeText } : {}),
-            variables: variables || {},
-            ...(pluginInputs !== undefined ? { pluginInputs } : {}),
-            ...(outLinkUid !== undefined ? { outLinkUid } : {}),
-            metadata: metadataUpdate,
-            now,
-            llmInputTokensDelta: runtimeChatSummary.llmInputTokens,
-            llmOutputTokensDelta: runtimeChatSummary.llmOutputTokens,
-            errorCountDelta: errorCount
-          },
-          tx
-        });
-
-        await persistChatFiles({
-          contents: processedContent,
-          variables,
-          variableList,
-          tx
-        });
-
-        await syncChatCheckpointInTx({
-          teamId: String(teamId),
-          sourceType: chatSource.sourceType,
-          sourceId: chatSource.sourceId,
-          chatId,
-          aiChatItemDataId: aiResponse.dataId || String(chatItemIdAi),
-          usageId: props.usageId,
-          activeCheckpoint: props.activeCheckpoint,
-          answeringInterrupt: props.answeringInterrupt,
-          workflowSuspendResult: props.workflowSuspendResult,
-          stopped: props.stopped,
-          tx
-        });
-
-        if (chatSource.sourceType === ChatSourceTypeEnum.app) {
-          pushChatLog({
-            chatId,
-            chatItemIdHuman: String(chatItemIdHuman),
-            chatItemIdAi: String(chatItemIdAi),
-            appId: appSourceId
-          });
-        }
-      },
-      { dialect: 'mongo' }
-    );
-
-    // Create app chat data log
-    if (chatSource.sourceType === ChatSourceTypeEnum.app) {
-      try {
-        await pushAppChatLogRound({
-          teamId: String(teamId),
-          appId: String(appSourceId),
-          chatId,
-          userId: String(outLinkUid || tmbId),
-          source,
-          publishSource: props.publishSource,
-          sourceName,
-          durationSeconds,
-          workflowRuntimeSummary
-        });
-      } catch (error) {
-        logger.error('Failed to push chat log', { chatId, error });
-      }
-    }
-  } catch (error) {
-    logger.error('Failed to update chat history', { chatId, error });
   }
 };
 

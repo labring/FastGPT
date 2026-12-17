@@ -379,22 +379,6 @@ describe('ChatRepository Phase 1A purity, schema & OceanBase guards', () => {
             }
           }),
         () =>
-          repo.upsertPushRound({
-            data: {
-              sourceType: ChatSourceTypeEnum.app,
-              sourceId: createEntityId(),
-              chatId: 'c1',
-              teamId: createEntityId(),
-              tmbId: createEntityId(),
-              variables: {},
-              metadata: {},
-              now,
-              llmInputTokensDelta: 0,
-              llmOutputTokensDelta: 0,
-              errorCountDelta: 0
-            }
-          }),
-        () =>
           repo.updateInteractiveRound({
             data: {
               sourceType: ChatSourceTypeEnum.app,
@@ -1113,7 +1097,20 @@ describe('ChatRepository live contract (Phase 1A MongoDB)', () => {
         const appId = createEntityId();
 
         for (let i = 0; i < 6; i++) {
-          await repo.upsertPushRound({
+          const recordTime = new Date(now.getTime() - i * HOUR_MS);
+          await repo.createPublishSourceChat({
+            data: {
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: appId,
+              chatId: `log-chat-${i}`,
+              teamId,
+              tmbId,
+              publishSource: { type: ChatSourceEnum.online },
+              source: ChatSourceEnum.online,
+              now: recordTime
+            }
+          });
+          await repo.finalizeRound({
             data: {
               sourceType: ChatSourceTypeEnum.app,
               sourceId: appId,
@@ -1122,7 +1119,7 @@ describe('ChatRepository live contract (Phase 1A MongoDB)', () => {
               tmbId,
               variables: { k: `v-${i}` },
               metadata: { originIp: '10.0.0.1' },
-              now: new Date(now.getTime() - i * HOUR_MS),
+              updateTime: recordTime,
               llmInputTokensDelta: 10,
               llmOutputTokensDelta: 20,
               errorCountDelta: i % 2 === 0 ? 1 : 0
