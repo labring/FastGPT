@@ -75,7 +75,7 @@ on:
 
 # Only one build per PR branch at a time
 concurrency:
-  group: 'test-fastgpt-${{ github.event.pull_request.number || github.ref }}'
+  group: 'test-fastgpt-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}'
   cancel-in-progress: true
 
 permissions:
@@ -114,8 +114,26 @@ jobs:
       - uses: ./.github/actions/typecheck-app
         if: matrix.profile == 'test'
 
+  # 手动增量的分支或标签只解析一次，避免两个并行任务排队期间基线移动。
+  # 无法解析时沿用全量回退。普通 PR 直接使用事件中已固定的 base SHA。
+  pin-dispatch-base:
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.mode == 'incremental'
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.base.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v4
+        id: base
+        continue-on-error: true
+        with:
+          ref: ${{ github.event.inputs.base_ref || 'main' }}
+          sparse-checkout: .github/workflows/test-fastgpt.yaml
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
   detect-changes:
-    if: github.event_name != 'push'
+    needs: pin-dispatch-base
+    if: ${{ !cancelled() && !failure() && github.event_name != 'push' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -161,6 +179,25 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
 
+      - &resolve-base
+        name: Resolve diff base
+        id: base
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || needs.pin-dispatch-base.outputs.sha }}
+        run: |
+          set -euo pipefail
+          if [ -z "$BASE_SHA" ]; then exit 0; fi
+
+          # 合并提交通常已包含第一父提交。手动增量及 head 检出需同时补齐两端历史。
+          if ! git merge-base "$BASE_SHA" HEAD >/dev/null 2>&1; then
+            git fetch --no-tags --deepen=50 origin -- "$GITHUB_SHA" "$BASE_SHA"
+          fi
+          if ! git merge-base "$BASE_SHA" HEAD >/dev/null && [ "$(git rev-parse --is-shallow-repository)" = true ]; then
+            git fetch --no-tags --unshallow origin -- "$GITHUB_SHA" "$BASE_SHA"
+          fi
+          MERGE_BASE="$(git merge-base "$BASE_SHA" HEAD)"
+          echo "base_sha=$MERGE_BASE" >> "$GITHUB_OUTPUT"
+
       # 规划器仅使用 Node 内置模块，测试前由 setup-test-workspace 统一准备 Node 24。
       - &compute-plan
         name: Compute affected test plan
@@ -169,44 +206,24 @@ jobs:
           FASTGPT_TEST_SAMPLE_SEED: ${{ github.run_id || github.sha }}
           EVENT_NAME: ${{ github.event_name }}
           DISPATCH_MODE: ${{ github.event.inputs.mode }}
-          DISPATCH_BASE_REF: ${{ github.event.inputs.base_ref }}
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          RESOLVED_BASE: ${{ steps.base.outputs.base_sha }}
           HAS_FULL_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'run-full-tests') }}
         run: |
           set -euo pipefail
           EXTRA_ARGS=()
-          if [ "$GITHUB_JOB" = "detect-changes" ]; then
+          if [ "${GITHUB_JOB:-detect-changes}" = "detect-changes" ]; then
             EXTRA_ARGS+=(--summary-file "$GITHUB_STEP_SUMMARY")
           fi
-
-          if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
-            if [ "${DISPATCH_MODE:-full}" = "incremental" ]; then
-              BASE_REF="${DISPATCH_BASE_REF:-main}"
-              RESOLVED_BASE=""
-              if [[ "$BASE_REF" =~ ^[a-f0-9]{40}$ ]] && git cat-file -e "$BASE_REF^{commit}" 2>/dev/null; then
-                RESOLVED_BASE="$BASE_REF"
-              elif git fetch --no-tags --depth=50 origin -- "$BASE_REF"; then
-                RESOLVED_BASE="$(git rev-parse --verify FETCH_HEAD)"
-              fi
-              if [ -n "${RESOLVED_BASE}" ]; then
-                echo "base_sha=$RESOLVED_BASE" >> "$GITHUB_OUTPUT"
-                EXTRA_ARGS+=(--base "${RESOLVED_BASE}" --full-probability 0)
-              else
-                EXTRA_ARGS+=(--force-full --force-full-reason "base-ref-fetch-failed:${BASE_REF}")
-              fi
-            else
-              EXTRA_ARGS+=(--force-full --force-full-reason "workflow-dispatch-full")
-            fi
-          elif [ "${EVENT_NAME}" != "pull_request" ]; then
-            EXTRA_ARGS+=(--force-full --force-full-reason "event:${EVENT_NAME}")
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "${DISPATCH_MODE:-full}" != "incremental" ]; then
+            EXTRA_ARGS+=(--force-full --force-full-reason "workflow-dispatch-full")
+          elif [ "$HAS_FULL_LABEL" = "true" ]; then
+            EXTRA_ARGS+=(--force-full --force-full-reason "pr-label:run-full-tests")
+          elif [ -z "$RESOLVED_BASE" ]; then
+            EXTRA_ARGS+=(--force-full --force-full-reason "base-ref-fetch-failed")
           else
-            if [ "${HAS_FULL_LABEL}" = "true" ]; then
-              EXTRA_ARGS+=(--force-full --force-full-reason "pr-label:run-full-tests")
-            elif [ -n "${PR_BASE_SHA}" ]; then
-              if ! git rev-parse --verify "${PR_BASE_SHA}^{commit}" >/dev/null 2>&1; then
-                git fetch --no-tags --depth=50 origin "${PR_BASE_SHA}" || true
-              fi
-              EXTRA_ARGS+=(--base "${PR_BASE_SHA}")
+            EXTRA_ARGS+=(--base "$RESOLVED_BASE")
+            if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+              EXTRA_ARGS+=(--full-probability 0)
             fi
           fi
 
@@ -253,7 +270,8 @@ jobs:
 
   # 检查与包测试并行；两边用同一提交、同一抽样种子和同一份规划步骤。
   lint-diff:
-    if: github.event_name != 'push'
+    needs: pin-dispatch-base
+    if: ${{ !cancelled() && !failure() && github.event_name != 'push' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -261,6 +279,7 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
 
+      - *resolve-base
       - *compute-plan
 
       - uses: ./.github/actions/setup-test-workspace
@@ -274,26 +293,21 @@ jobs:
         run: pnpm test:eslint
 
       - name: 'Run Diff ESLint'
-        if: ${{ steps.plan.outputs.run_lint_diff == 'true' && (github.event_name == 'pull_request' || steps.plan.outputs.base_sha != '') }}
+        if: steps.plan.outputs.run_lint_diff == 'true' && steps.base.outputs.base_sha != ''
         env:
-          BASE_SHA: ${{ steps.plan.outputs.base_sha }}
-        run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            pnpm lint:diff --base "$BASE_SHA"
-          elif git rev-parse --verify -q HEAD^2 >/dev/null; then
-            pnpm lint:diff --base HEAD^1
-          else
-            echo "::error::Expected pull_request merge commit (HEAD^2) for diff ESLint."
-            exit 1
-          fi
+          BASE_SHA: ${{ steps.base.outputs.base_sha }}
+        run: pnpm lint:diff --base "$BASE_SHA"
 
       - name: 'Test Incremental Planner & Guardrails'
         if: ${{ steps.plan.outputs.run_planner_guard == 'true' }}
         run: pnpm test:scripts
 
+  # PR 和手动全量都跳过基线解析任务。显式判断规划结果，避免默认 success() 连带跳过所有包。
   test-global:
     needs: detect-changes
-    if: ${{ needs.detect-changes.outputs.run_inline != 'true' && needs.detect-changes.outputs.run_global == 'true' }}
+    if: >-
+      ${{ !cancelled() && needs.detect-changes.result == 'success' &&
+      needs.detect-changes.outputs.run_inline != 'true' && needs.detect-changes.outputs.run_global == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -329,7 +343,9 @@ jobs:
 
   test-dal:
     needs: detect-changes
-    if: ${{ needs.detect-changes.outputs.run_inline != 'true' && needs.detect-changes.outputs.run_dal == 'true' }}
+    if: >-
+      ${{ !cancelled() && needs.detect-changes.result == 'success' &&
+      needs.detect-changes.outputs.run_inline != 'true' && needs.detect-changes.outputs.run_dal == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -378,7 +394,9 @@ jobs:
 
   test-service:
     needs: detect-changes
-    if: ${{ needs.detect-changes.outputs.run_inline != 'true' && needs.detect-changes.outputs.run_service == 'true' }}
+    if: >-
+      ${{ !cancelled() && needs.detect-changes.result == 'success' &&
+      needs.detect-changes.outputs.run_inline != 'true' && needs.detect-changes.outputs.run_service == 'true' }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -424,7 +442,9 @@ jobs:
 
   test-app:
     needs: detect-changes
-    if: ${{ needs.detect-changes.outputs.run_inline != 'true' && needs.detect-changes.outputs.run_app == 'true' }}
+    if: >-
+      ${{ !cancelled() && needs.detect-changes.result == 'success' &&
+      needs.detect-changes.outputs.run_inline != 'true' && needs.detect-changes.outputs.run_app == 'true' }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -470,7 +490,9 @@ jobs:
 
   test-web:
     needs: detect-changes
-    if: ${{ needs.detect-changes.outputs.run_inline != 'true' && needs.detect-changes.outputs.run_web == 'true' }}
+    if: >-
+      ${{ !cancelled() && needs.detect-changes.result == 'success' &&
+      needs.detect-changes.outputs.run_inline != 'true' && needs.detect-changes.outputs.run_web == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -508,7 +530,9 @@ jobs:
 
   test-workflow-core:
     needs: detect-changes
-    if: ${{ needs.detect-changes.outputs.run_inline != 'true' && needs.detect-changes.outputs.run_workflow_core == 'true' }}
+    if: >-
+      ${{ !cancelled() && needs.detect-changes.result == 'success' &&
+      needs.detect-changes.outputs.run_inline != 'true' && needs.detect-changes.outputs.run_workflow_core == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -548,7 +572,9 @@ jobs:
 
   test-cli:
     needs: detect-changes
-    if: ${{ needs.detect-changes.outputs.run_inline != 'true' && needs.detect-changes.outputs.run_cli == 'true' }}
+    if: >-
+      ${{ !cancelled() && needs.detect-changes.result == 'success' &&
+      needs.detect-changes.outputs.run_inline != 'true' && needs.detect-changes.outputs.run_cli == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -784,23 +810,20 @@ jobs:
             }
 
       - name: 'Check Test Results'
+        env:
+          JOBS: ${{ toJSON(needs) }}
         run: |
-          if [ "${{ needs.detect-changes.result }}" != "success" ] ||
-             { [ "${{ needs.lint-diff.result }}" != "success" ] &&
-               [ "${{ needs.lint-diff.result }}" != "skipped" ]; } ||
-             { [ "${{ needs.test-global.result }}" != "success" ] &&
-               [ "${{ needs.test-global.result }}" != "skipped" ]; } ||
-             { [ "${{ needs.test-dal.result }}" != "success" ] &&
-               [ "${{ needs.test-dal.result }}" != "skipped" ]; } ||
-             { [ "${{ needs.test-service.result }}" != "success" ] &&
-               [ "${{ needs.test-service.result }}" != "skipped" ]; } ||
-             { [ "${{ needs.test-web.result }}" != "success" ] &&
-               [ "${{ needs.test-web.result }}" != "skipped" ]; } ||
-             { [ "${{ needs.test-workflow-core.result }}" != "success" ] &&
-               [ "${{ needs.test-workflow-core.result }}" != "skipped" ]; } ||
-             { [ "${{ needs.test-cli.result }}" != "success" ] &&
-               [ "${{ needs.test-cli.result }}" != "skipped" ]; } ||
-             { [ "${{ needs.test-app.result }}" != "success" ] &&
-               [ "${{ needs.test-app.result }}" != "skipped" ]; }; then
-            exit 1
-          fi
+          node <<'NODE'
+          const jobs = JSON.parse(process.env.JOBS);
+          const plan = jobs['detect-changes'].outputs;
+          // 只有计划未选中的包和已在规划任务内执行的包允许跳过。
+          for (const [name, { result }] of Object.entries(jobs)) {
+            if (result === 'success') continue;
+            if (name.startsWith('test-') && result === 'skipped') {
+              const key = name.slice('test-'.length).replaceAll('-', '_');
+              if (plan.run_inline === 'true' || plan['run_' + key] === 'false') continue;
+            }
+            console.error(name + ' ended with ' + result);
+            process.exitCode = 1;
+          }
+          NODE

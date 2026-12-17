@@ -119,13 +119,21 @@ jobs:
       pull-requests: read
     steps:
       - *preview-matrix
-      - name: Checkout PR code
+      - name: Checkout workflow revision and PR parents
         if: &check-app steps.preview_matrix.outputs.should_typecheck_app == 'true'
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
-          repository: ${{ github.event.pull_request.head.repo.full_name }}
+          fetch-depth: 2
           persist-credentials: false
+      # 旧 PR 的 head 可能缺少本地 Action。业务源码与镜像同用 head，两个 Action 跟随合并版本。
+      - name: Use PR source with workflow actions
+        if: *check-app
+        env:
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          git switch --detach "$PR_HEAD_SHA"
+          git restore --source="$GITHUB_SHA" --staged --worktree -- \
+            .github/actions/setup-test-workspace .github/actions/typecheck-app
       - uses: ./.github/actions/setup-test-workspace
         if: *check-app
       - uses: ./.github/actions/typecheck-app
