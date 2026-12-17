@@ -30,8 +30,8 @@ export default defineConfig({
       FE_DOMAIN: process.env.FE_DOMAIN ?? 'https://fastgpt.example.com'
     },
     coverage: {
-      enabled: true,
-      reporter: ['html', 'json-summary', 'json'],
+      enabled: Boolean(process.env.CI || process.env.FASTGPT_TEST_COVERAGE),
+      reporter: process.env.CI ? ['json-summary', 'json'] : ['html', 'json-summary', 'json'],
       // reporter: ['text', 'text-summary', 'html', 'json-summary', 'json'],
       reportOnFailure: true,
       include: ['projects/app/**/*.ts', 'packages/**/*.ts'],

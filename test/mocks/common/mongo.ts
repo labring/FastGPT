@@ -19,7 +19,11 @@ const getDbName = (db: Mongoose) => {
   return dbName;
 };
 
-const connectTestMongo = async (props: { db: Mongoose; url: string; connectedCb?: () => void }) => {
+export const connectTestMongo = async (props: {
+  db: Mongoose;
+  url: string;
+  connectedCb?: () => void;
+}) => {
   const { db, url, connectedCb } = props;
 
   if (db.connection.readyState !== 0) {

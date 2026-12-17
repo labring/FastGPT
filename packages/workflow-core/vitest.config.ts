@@ -8,10 +8,11 @@ export default defineConfig({
     }
   },
   test: {
+    isolate: false,
     include: ['test/**/*.test.ts'],
     coverage: {
-      enabled: true,
-      reporter: ['text', 'text-summary', 'json-summary'],
+      enabled: Boolean(process.env.CI || process.env.FASTGPT_TEST_COVERAGE),
+      reporter: process.env.CI ? ['json-summary'] : ['text', 'text-summary', 'json-summary'],
       include: ['src/**/*.ts'],
       exclude: ['src/**/type.ts', 'src/**/schema.ts', 'src/index.ts']
     }

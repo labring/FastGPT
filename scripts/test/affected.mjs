@@ -5,9 +5,67 @@ import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 
 export const DEFAULT_FULL_PROBABILITY = 0.05;
-export const DEFAULT_MAX_INCREMENTAL_FILES = 200;
+// app 单测已超 790 文件，过低的绝对文件阈值（原 200）会使仅命中 26% 的普通 PR 被迫退化为全量回归；
+// 提高至 450 并保留 50% 比例上限，避免无效扇出退化。
+export const DEFAULT_MAX_INCREMENTAL_FILES = 450;
 export const DEFAULT_MAX_INCREMENTAL_RATIO = 0.5;
 export const DEFAULT_MIN_TESTS_FOR_RATIO_UPGRADE = 10;
+
+const FULL_CI_SHARD_COUNTS = {
+  service: 3,
+  app: 3
+};
+
+/**
+ * 判定单个测试文件（相对 workspace 目录 POSIX 路径）是否属于 L0 零数据库 `unit` project。
+ * 与 `projects/app/vitest.config.ts` / `packages/service/vitest.config.ts` 保持对齐。
+ */
+export const isZeroDbUnitTest = (scope, relativeTestPath) => {
+  if (relativeTestPath.endsWith('.unit.test.ts')) return true;
+
+  if (scope === 'app') {
+    const dbExceptions = new Set([
+      'test/pageComponents/admin/settings/subPlansPreservation.test.ts',
+      'test/web/common/system/useSystemStore.test.ts'
+    ]);
+    if (dbExceptions.has(relativeTestPath)) return false;
+    return (
+      relativeTestPath === 'test/env.test.ts' ||
+      /^(?:test\/(?:components|pageComponents|web|global|middleware|public|scripts)\/)/.test(
+        relativeTestPath
+      )
+    );
+  }
+
+  if (scope === 'service') {
+    const dbExceptionFiles = new Set([
+      'test/worker/function.test.ts',
+      'test/worker/function.production.test.ts',
+      'test/common/file/image/controller.test.ts',
+      'test/common/file/read/utils.test.ts',
+      'test/support/outLink/tools.test.ts',
+      'test/core/ai/llm/request/createLLMResponse.test.ts',
+      'test/core/ai/llm/request/createLLMResponse.contract.test.ts',
+      'test/core/workflow/resource/service.test.ts'
+    ]);
+    if (
+      dbExceptionFiles.has(relativeTestPath) ||
+      relativeTestPath.startsWith('test/core/ai/llm/agentLoop/') ||
+      relativeTestPath.startsWith('test/core/workflow/dispatch/')
+    ) {
+      return false;
+    }
+    return (
+      relativeTestPath === 'test/env.test.ts' ||
+      relativeTestPath === 'test/env.util.test.ts' ||
+      /^(?:test\/(?:worker|thirdProvider|support\/outLink|common\/(?:api|langfuse|parentFolder|response|security|string|file)|core\/ai\/llm|core\/workflow)\/)/.test(
+        relativeTestPath
+      )
+    );
+  }
+
+  return false;
+};
 
 const IGNORED_DIRS = new Set([
   'node_modules',
@@ -71,6 +129,7 @@ export const SCOPE_CONFIGS = {
     excludeTestPrefixes: ['packages/service/test/integrations/'],
     setupEntries: [
       'test/setup.ts',
+      'test/setup.unit.ts',
       'test/globalSetup.ts',
       'test/vitestWorkers.ts',
       'packages/dal/vitestBoundary.ts'
@@ -112,7 +171,12 @@ export const SCOPE_CONFIGS = {
     packageName: '@fastgpt/app',
     configFile: 'vitest.config.ts',
     testDir: 'projects/app/test',
-    setupEntries: ['test/setup.ts', 'test/globalSetup.ts', 'packages/dal/vitestBoundary.ts'],
+    setupEntries: [
+      'test/setup.ts',
+      'test/setup.unit.ts',
+      'test/globalSetup.ts',
+      'packages/dal/vitestBoundary.ts'
+    ],
     coverageDirs: ['projects/app/src'],
     needsMongo: true,
     downstream: []
@@ -1765,14 +1829,21 @@ export const computeAffectedTestPlan = ({
       .map((file) => toPosixPath(path.relative(config.dir, file)))
       .sort();
 
+    const selectedRelativeTests = selectedRepoPaths.map((file) =>
+      toPosixPath(path.relative(config.dir, file))
+    );
+    const incrementalNeedsMongo =
+      config.needsMongo &&
+      !selectedRelativeTests.every((testPath) => isZeroDbUnitTest(scope, testPath));
+
     scopePlans[scope] = {
       mode: 'incremental',
       reason: 'affected-graph',
       runChecks,
       totalTests,
-      selectedTests: selectedRepoPaths.map((file) => toPosixPath(path.relative(config.dir, file))),
+      selectedTests: selectedRelativeTests,
       changedCoverageFiles,
-      needsMongo: config.needsMongo
+      needsMongo: incrementalNeedsMongo
     };
   }
 
@@ -1823,6 +1894,14 @@ export const formatActionOutputs = (plan) => {
         : String(scopePlan.selectedTests.length);
     outputs[`total_${key}`] = String(scopePlan.totalTests);
     outputs[`reason_${key}`] = scopePlan.reason;
+
+    if (scopeName in FULL_CI_SHARD_COUNTS) {
+      const shardCount = scopePlan.mode === 'full' ? FULL_CI_SHARD_COUNTS[scopeName] : 1;
+      outputs[`shard_count_${key}`] = String(shardCount);
+      outputs[`shards_${key}`] = JSON.stringify(
+        Array.from({ length: shardCount }, (_, idx) => idx + 1)
+      );
+    }
   }
 
   outputs.should_report_coverage = shouldReportCoverage ? 'true' : 'false';

@@ -1,6 +1,6 @@
 import { availableParallelism } from 'node:os';
 import { resolve } from 'node:path';
-import { defineConfig } from 'vitest/config';
+import { configDefaults, defineConfig } from 'vitest/config';
 import { blockPrivateDalRepoImports } from '../../packages/dal/vitestBoundary';
 
 /**
@@ -18,6 +18,33 @@ const getTestMaxWorkers = () => {
   const cpuCount = availableParallelism();
   const isCI = Boolean(process.env.CI && !['0', 'false'].includes(process.env.CI.toLowerCase()));
   return Math.max(1, isCI ? cpuCount - 1 : Math.floor(cpuCount / 2));
+};
+
+const UNIT_TEST_INCLUDES = [
+  'test/**/*.unit.test.ts',
+  'test/components/**/*.test.ts',
+  'test/pageComponents/**/*.test.ts',
+  'test/web/**/*.test.ts',
+  'test/global/**/*.test.ts',
+  'test/middleware/**/*.test.ts',
+  'test/public/**/*.test.ts',
+  'test/scripts/**/*.test.ts',
+  'test/env.test.ts'
+];
+
+const UNIT_TEST_DB_EXCEPTIONS = [
+  'test/pageComponents/admin/settings/subPlansPreservation.test.ts',
+  'test/web/common/system/useSystemStore.test.ts'
+];
+
+const SHARED_TEST_ENV = {
+  AIPROXY_API_ENDPOINT: process.env.AIPROXY_API_ENDPOINT ?? 'http://127.0.0.1:3000',
+  AIPROXY_API_TOKEN: process.env.AIPROXY_API_TOKEN ?? 'test-aiproxy-token',
+  FILE_TOKEN_KEY:
+    process.env.FILE_TOKEN_KEY ??
+    'bfd697e7e798f75deaf2d31210bc93a2e41ad4eed9e7831071d77821b7b97cff',
+  AES256_SECRET_KEY: process.env.AES256_SECRET_KEY ?? 'fastgpt_test_aes256_secret_key',
+  INVOKE_TOKEN_SECRET: process.env.INVOKE_TOKEN_SECRET ?? 'fastgpt_test_invoke_token_secret_32'
 };
 
 export default defineConfig({
@@ -40,18 +67,12 @@ export default defineConfig({
     }
   },
   test: {
-    env: {
-      AIPROXY_API_ENDPOINT: process.env.AIPROXY_API_ENDPOINT ?? 'http://127.0.0.1:3000',
-      AIPROXY_API_TOKEN: process.env.AIPROXY_API_TOKEN ?? 'test-aiproxy-token',
-      FILE_TOKEN_KEY:
-        process.env.FILE_TOKEN_KEY ??
-        'bfd697e7e798f75deaf2d31210bc93a2e41ad4eed9e7831071d77821b7b97cff',
-      AES256_SECRET_KEY: process.env.AES256_SECRET_KEY ?? 'fastgpt_test_aes256_secret_key',
-      INVOKE_TOKEN_SECRET: process.env.INVOKE_TOKEN_SECRET ?? 'fastgpt_test_invoke_token_secret_32'
-    },
+    env: SHARED_TEST_ENV,
     coverage: {
-      enabled: true,
-      reporter: ['text', 'text-summary', 'html', 'json-summary', 'json'],
+      enabled: Boolean(process.env.CI || process.env.FASTGPT_TEST_COVERAGE),
+      reporter: process.env.CI
+        ? ['json-summary', 'json']
+        : ['text', 'text-summary', 'html', 'json-summary', 'json'],
       reportOnFailure: true,
       include: ['src/**/*.ts', 'src/**/*.tsx'],
       exclude: [
@@ -71,8 +92,6 @@ export default defineConfig({
       cleanOnRerun: false
     },
     outputFile: 'test-results.json',
-    setupFiles: '../../test/setup.ts',
-    globalSetup: '../../test/globalSetup.ts',
     fileParallelism: true,
     maxWorkers: getTestMaxWorkers(),
     maxConcurrency: 10,
@@ -80,6 +99,39 @@ export default defineConfig({
     testTimeout: 30000,
     hookTimeout: 30000,
     reporters: ['github-actions', 'default'],
-    include: ['test/**/*.test.ts']
+    projects: [
+      {
+        extends: true,
+        test: {
+          name: 'unit',
+          env: SHARED_TEST_ENV,
+          setupFiles: '../../test/setup.unit.ts',
+          include: UNIT_TEST_INCLUDES,
+          exclude: [...configDefaults.exclude, ...UNIT_TEST_DB_EXCEPTIONS]
+        }
+      },
+      {
+        extends: true,
+        test: {
+          name: 'db',
+          env: SHARED_TEST_ENV,
+          setupFiles: '../../test/setup.ts',
+          globalSetup: '../../test/globalSetup.ts',
+          include: ['test/**/*.test.ts'],
+          exclude: [...configDefaults.exclude, ...UNIT_TEST_INCLUDES]
+        }
+      },
+      {
+        extends: true,
+        test: {
+          name: 'db-ui',
+          env: SHARED_TEST_ENV,
+          setupFiles: '../../test/setup.ts',
+          globalSetup: '../../test/globalSetup.ts',
+          include: UNIT_TEST_DB_EXCEPTIONS,
+          exclude: [...configDefaults.exclude]
+        }
+      }
+    ]
   }
 });

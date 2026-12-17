@@ -51,6 +51,7 @@
     "./db/oceanbase/migrations/inspectCli": "./db/oceanbase/migrations/inspectCli.ts",
     "./db/testing": "./testing/index.ts",
     "./testing": "./testing/index.ts",
+    "./testing/mongoIndexReadiness": "./testing/mongoIndexReadiness.ts",
     "./testing/schemaGuard": "./testing/schemaGuard.ts",
     "./db/repos/registry": "./db/repos/registry.ts",
     "./db/repos/accountCancellation/repo": "./db/repos/accountCancellation/repo.ts",

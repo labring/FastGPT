@@ -1,11 +1,15 @@
-import { injectRepo } from '@fastgpt/dal/db/container';
-import { GroupMemberRepoToken } from '@fastgpt/dal/db/repos/groupMember/repo';
-import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
-import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import type { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
-import { TeamPermission } from '@fastgpt/global/support/permission/user/controller';
-import { getTmbInfoByTmbId } from '@fastgpt/service/support/user/team/controller';
 import { vi } from 'vitest';
+
+const loadGroupAuthDeps = () =>
+  Promise.all([
+    import('@fastgpt/dal/db/container'),
+    import('@fastgpt/dal/db/repos/groupMember/repo'),
+    import('@fastgpt/global/common/error/code/team'),
+    import('@fastgpt/global/common/zod/enum'),
+    import('@fastgpt/global/support/permission/user/controller'),
+    import('@fastgpt/service/support/user/team/controller')
+  ]);
 
 vi.mock('@fastgpt/service/common/http/entry', async (importOriginal) => {
   const mod = (await importOriginal()) as any;
@@ -127,6 +131,14 @@ vi.mock('@fastgpt/service/support/permission/memberGroup/controllers', async (im
     const teamId = String(result.teamId);
     const tmbId = String(result.tmbId);
     const { isRoot } = result;
+    const [
+      { injectRepo },
+      { GroupMemberRepoToken },
+      { TeamErrEnum },
+      { UNKNOWN_ENUM_VALUE },
+      { TeamPermission },
+      { getTmbInfoByTmbId }
+    ] = await loadGroupAuthDeps();
     if (isRoot) {
       return {
         ...result,

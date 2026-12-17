@@ -1,5 +1,12 @@
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { getConfigNames, groupTestsByConfig } from '../../scripts/test/light.mjs';
+import {
+  buildParallelArgs,
+  getConfigNames,
+  groupTestsByConfig
+} from '../../scripts/test/light.mjs';
+
+const REPO_ROOT = path.resolve(import.meta.dirname, '../..');
 
 describe('test:light', () => {
   it('同一 workspace 的单元测试和集成测试按各自配置分组', () => {
@@ -23,5 +30,37 @@ describe('test:light', () => {
     expect(getConfigNames('packages/service/test/support/demo/service.unit.test.ts')[0]).toBe(
       'vitest.unit.config.ts'
     );
+  });
+
+  it('单/双文件维持单 worker，目录或 >=3 文件自动启用文件级并行，并尊重显式 worker 参数', () => {
+    const appRoot = path.join(REPO_ROOT, 'projects/app');
+
+    expect(
+      buildParallelArgs({
+        workspaceRoot: appRoot,
+        testPaths: ['test/env.test.ts']
+      })
+    ).toEqual(['--maxWorkers=1', '--no-fileParallelism']);
+
+    const dirArgs = buildParallelArgs({
+      workspaceRoot: appRoot,
+      testPaths: ['test/pageComponents/app/detail/Edit']
+    });
+    expect(dirArgs[0]).toBe('--fileParallelism');
+    expect(dirArgs[1]).toMatch(/^--maxWorkers=\d+$/);
+
+    const multiArgs = buildParallelArgs({
+      workspaceRoot: appRoot,
+      testPaths: ['a.test.ts', 'b.test.ts', 'c.test.ts']
+    });
+    expect(multiArgs[0]).toBe('--fileParallelism');
+
+    expect(
+      buildParallelArgs({
+        workspaceRoot: appRoot,
+        testPaths: ['test/pageComponents/app/detail/Edit'],
+        vitestArgs: ['--maxWorkers=2']
+      })
+    ).toEqual([]);
   });
 });

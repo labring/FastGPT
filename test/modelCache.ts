@@ -3,6 +3,7 @@ import {
   getConfiguredRedisRuntime,
   toPhysicalRedisKey
 } from '@fastgpt/dal/redis/runtime';
+import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import type { AIModelDataType } from '@fastgpt/global/core/ai/model/schema';
 import { SystemCacheKeyEnum } from '@fastgpt/service/common/cache/type';
 import {
@@ -11,6 +12,65 @@ import {
 } from '@fastgpt/service/core/ai/model/catalog/cache';
 import { createModelHandle, type ModelHandle } from '@fastgpt/service/core/ai/model/catalog/handle';
 import type { SystemDefaultModelType } from '@fastgpt/service/core/ai/type';
+
+let hasExplicitModelHandleState = false;
+
+/** 构造默认测试态内存模型目录快照（无 DB/Redis 副作用），供 `setupModels` 与零库 L0 单测共用。 */
+export const createDefaultTestModelHandle = (): ModelHandle => {
+  const llmModel = {
+    modelId: '68ad85a7463006c963799a68',
+    type: ModelTypeEnum.llm as const,
+    model: 'gpt-5',
+    name: 'gpt-5',
+    avatar: 'gpt-5',
+    isActive: true,
+    isDefault: true,
+    scope: ModelScopeEnum.system,
+    requestUrl: undefined,
+    requestAuth: undefined,
+    provider: 'OpenAI',
+    config: {
+      defaultSystemChatPrompt: undefined,
+      fieldMap: undefined,
+      defaultConfig: undefined,
+      functionCall: false,
+      toolChoice: false,
+      maxContext: 4096,
+      maxResponse: 4096,
+      quoteMaxToken: 2048
+    }
+  };
+  const embeddingModel = {
+    modelId: '68ad85a7463006c963799a69',
+    type: ModelTypeEnum.embedding as const,
+    model: 'text-embedding-ada-002',
+    name: 'text-embedding-ada-002',
+    avatar: 'text-embedding-ada-002',
+    isActive: true,
+    isDefault: true,
+    scope: ModelScopeEnum.system,
+    requestUrl: undefined,
+    requestAuth: undefined,
+    provider: 'OpenAI',
+    config: {
+      defaultConfig: undefined,
+      defaultToken: 1,
+      maxToken: 100,
+      weight: 1
+    }
+  };
+
+  return createModelHandle({
+    models: [llmModel, embeddingModel],
+    revision: 0,
+    defaultModels: {
+      llm: llmModel,
+      embedding: embeddingModel
+    },
+    configuredDefaultModelIds: {},
+    version: 'test-catalog'
+  });
+};
 
 const SYSTEM_CATALOG_REDIS_KEY = toPhysicalRedisKey(
   asRedisLogicalKey(`VERSION_KEY:${SystemCacheKeyEnum.aiModelCatalog}`)
@@ -30,6 +90,7 @@ export const publishModelTestHandle = (
   handle: ModelHandle | undefined,
   options?: { syncRedis?: boolean }
 ) => {
+  hasExplicitModelHandleState = true;
   if (!handle) {
     publishSystemModelHandle(undefined);
     return;
@@ -57,9 +118,13 @@ export const syncModelTestHandleToRedis = async (
   await writeModelCatalogVersion(handle.version);
 };
 
-/** 测试显式注入目录，不再依赖 Node 全局变量。默认值按当前真实 handle 的槽位读取。 */
+/** 测试显式注入目录，不再依赖 Node 全局变量。默认值按当前真实 handle 的槽位读取；零库 L0 单测首次读取时按需初始化默认内存快照。 */
 export const getModelTestDefaults = (): SystemDefaultModelType => {
-  const handle = getCachedSystemModelHandle();
+  let handle = getCachedSystemModelHandle();
+  if (!handle && !hasExplicitModelHandleState) {
+    handle = createDefaultTestModelHandle();
+    publishModelTestHandle(handle, { syncRedis: false });
+  }
   const defaults: SystemDefaultModelType = {};
   if (!handle) return defaults;
   for (const slot of [

@@ -10,6 +10,7 @@ import {
   findUnregisteredFsTests,
   formatActionOutputs,
   formatUnregisteredFsGuardError,
+  isZeroDbUnitTest,
   parseGitNameStatus,
   resolveModuleSpecifier,
   shouldRunRandomFull
@@ -318,7 +319,8 @@ describe('affected test planner', () => {
     );
 
     // 6. 隐式依赖规则：修改 i18n JSON 命中 web i18n 测试、静态 loader 校验及 app issueView 测试；
-    //    并在命中数超过单包阈值时自动升级为 full 模式。
+    //    默认阈值（450 / 50%）下保持 incremental（避免普通 UI/i18n 改动退化为全量），
+    //    并在命中数超过单包阈值时自动升级为 full 模式并输出分片参数。
     const i18nChange = computeAffectedTestPlan({
       repoRoot: REPO_ROOT,
       repoIndex,
@@ -328,19 +330,47 @@ describe('affected test planner', () => {
     expect(
       i18nChange.scopes.web.selectedTests.some((f: string) => f.startsWith('test/i18n/'))
     ).toBe(true);
-    expect(i18nChange.scopes.app.mode).toBe('full');
-    expect(i18nChange.scopes.app.reason).toContain('fanout-threshold');
+    expect(i18nChange.scopes.app.mode).toBe('incremental');
+    expect(i18nChange.scopes.app.selectedTests).toContain(
+      'test/web/core/workflow/issueView.test.ts'
+    );
+    const i18nIncrementalOutputs = formatActionOutputs(i18nChange);
+    expect(i18nIncrementalOutputs.shard_count_app).toBe('1');
+    expect(i18nIncrementalOutputs.shards_app).toBe('[1]');
 
-    const i18nChangeNoUpgrade = computeAffectedTestPlan({
+    const i18nChangeUpgrade = computeAffectedTestPlan({
       repoRoot: REPO_ROOT,
       repoIndex,
       changedFiles: ['packages/web/i18n/zh-CN/app.json'],
-      maxIncrementalFiles: 1000,
-      maxIncrementalRatio: 1
+      maxIncrementalFiles: 100
     });
-    expect(i18nChangeNoUpgrade.scopes.app.selectedTests).toContain(
-      'test/web/core/workflow/issueView.test.ts'
+    expect(i18nChangeUpgrade.scopes.app.mode).toBe('full');
+    expect(i18nChangeUpgrade.scopes.app.reason).toContain('fanout-threshold');
+    const i18nFullOutputs = formatActionOutputs(i18nChangeUpgrade);
+    expect(i18nFullOutputs.shard_count_app).toBe('3');
+    expect(i18nFullOutputs.shards_app).toBe('[1,2,3]');
+
+    // 7. 仅命中 L0 零数据库单测时增量计划设置 needsMongo=false，跳过 MongoMemoryReplSet 冷启动
+    expect(
+      isZeroDbUnitTest('app', 'test/pageComponents/app/detail/Edit/hooks/useDebugFullscreen.test.ts')
+    ).toBe(true);
+    expect(
+      isZeroDbUnitTest('app', 'test/pageComponents/admin/settings/subPlansPreservation.test.ts')
+    ).toBe(false);
+    expect(isZeroDbUnitTest('service', 'test/worker/readFile/parseOffice.test.ts')).toBe(true);
+    expect(isZeroDbUnitTest('service', 'test/core/workflow/dispatch/checkpoint.test.ts')).toBe(
+      false
     );
+
+    const pureUiChange = computeAffectedTestPlan({
+      repoRoot: REPO_ROOT,
+      repoIndex,
+      changedFiles: [
+        'projects/app/test/pageComponents/app/detail/Edit/hooks/useDebugFullscreen.test.ts'
+      ]
+    });
+    expect(pureUiChange.scopes.app.mode).toBe('incremental');
+    expect(pureUiChange.scopes.app.needsMongo).toBe(false);
   });
 
   it('detects tests referencing deleted source files and skips deleted test files themselves', () => {

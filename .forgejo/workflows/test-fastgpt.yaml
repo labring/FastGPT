@@ -74,12 +74,16 @@ jobs:
       run_service: ${{ steps.plan.outputs.run_service }}
       mode_service: ${{ steps.plan.outputs.mode_service }}
       checks_service: ${{ steps.plan.outputs.checks_service }}
+      shards_service: ${{ steps.plan.outputs.shards_service }}
+      shard_count_service: ${{ steps.plan.outputs.shard_count_service }}
       run_web: ${{ steps.plan.outputs.run_web }}
       mode_web: ${{ steps.plan.outputs.mode_web }}
       checks_web: ${{ steps.plan.outputs.checks_web }}
       run_app: ${{ steps.plan.outputs.run_app }}
       mode_app: ${{ steps.plan.outputs.mode_app }}
       checks_app: ${{ steps.plan.outputs.checks_app }}
+      shards_app: ${{ steps.plan.outputs.shards_app }}
+      shard_count_app: ${{ steps.plan.outputs.shard_count_app }}
       run_workflow_core: ${{ steps.plan.outputs.run_workflow_core }}
       mode_workflow_core: ${{ steps.plan.outputs.mode_workflow_core }}
       checks_workflow_core: ${{ steps.plan.outputs.checks_workflow_core }}
@@ -369,6 +373,10 @@ jobs:
     needs: detect-changes
     if: ${{ needs.detect-changes.outputs.run_service == 'true' }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJson(needs.detect-changes.outputs.shards_service) }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -434,13 +442,14 @@ jobs:
         env:
           FASTGPT_TEST_SCOPE: service
           FASTGPT_TEST_PLAN_FILE: ${{ needs.detect-changes.outputs.mode_service == 'incremental' && format('{0}/ci-test-plan/test-plan.json', runner.temp) || '' }}
+          FASTGPT_TEST_SHARD: ${{ needs.detect-changes.outputs.shard_count_service != '1' && format('{0}/{1}', matrix.shard, needs.detect-changes.outputs.shard_count_service) || '' }}
         run: pnpm test
 
       - name: 'Upload Coverage (Service)'
         if: always() && hashFiles('packages/service/coverage/coverage-summary.json') != ''
         uses: forgejo/upload-artifact@v4
         with:
-          name: coverage-service
+          name: coverage-service-${{ matrix.shard }}
           path: |
             packages/service/coverage/coverage-final.json
             packages/service/coverage/coverage-summary.json
@@ -449,6 +458,10 @@ jobs:
     needs: detect-changes
     if: ${{ needs.detect-changes.outputs.run_app == 'true' }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJson(needs.detect-changes.outputs.shards_app) }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -514,13 +527,14 @@ jobs:
         env:
           FASTGPT_TEST_SCOPE: app
           FASTGPT_TEST_PLAN_FILE: ${{ needs.detect-changes.outputs.mode_app == 'incremental' && format('{0}/ci-test-plan/test-plan.json', runner.temp) || '' }}
+          FASTGPT_TEST_SHARD: ${{ needs.detect-changes.outputs.shard_count_app != '1' && format('{0}/{1}', matrix.shard, needs.detect-changes.outputs.shard_count_app) || '' }}
         run: pnpm test
 
       - name: 'Upload Coverage (App)'
         if: always() && hashFiles('projects/app/coverage/coverage-summary.json') != ''
         uses: forgejo/upload-artifact@v4
         with:
-          name: coverage-app
+          name: coverage-app-${{ matrix.shard }}
           path: |
             projects/app/coverage/coverage-final.json
             projects/app/coverage/coverage-summary.json
@@ -689,6 +703,14 @@ jobs:
     permissions:
       contents: read
     steps:
+      - name: 'Checkout Coverage Merger'
+        if: ${{ github.event_name == 'pull_request' && needs.detect-changes.outputs.should_report_coverage == 'true' }}
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts/test/mergeCoverage.mjs
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
       - name: 'Download Test Plan'
         if: ${{ needs.detect-changes.outputs.should_report_coverage == 'true' }}
         uses: forgejo/download-artifact@v4
@@ -713,12 +735,28 @@ jobs:
           path: coverage-artifacts/coverage-dal
         continue-on-error: true
 
-      - name: 'Download Coverage (Service)'
+      - name: 'Download Coverage (Service Shard 1)'
         if: ${{ needs.detect-changes.outputs.should_report_coverage == 'true' }}
         uses: forgejo/download-artifact@v4
         with:
-          name: coverage-service
-          path: coverage-artifacts/coverage-service
+          name: coverage-service-1
+          path: coverage-artifacts/coverage-service-1
+        continue-on-error: true
+
+      - name: 'Download Coverage (Service Shard 2)'
+        if: ${{ needs.detect-changes.outputs.should_report_coverage == 'true' }}
+        uses: forgejo/download-artifact@v4
+        with:
+          name: coverage-service-2
+          path: coverage-artifacts/coverage-service-2
+        continue-on-error: true
+
+      - name: 'Download Coverage (Service Shard 3)'
+        if: ${{ needs.detect-changes.outputs.should_report_coverage == 'true' }}
+        uses: forgejo/download-artifact@v4
+        with:
+          name: coverage-service-3
+          path: coverage-artifacts/coverage-service-3
         continue-on-error: true
 
       - name: 'Download Coverage (Web)'
@@ -729,12 +767,28 @@ jobs:
           path: coverage-artifacts/coverage-web
         continue-on-error: true
 
-      - name: 'Download Coverage (App)'
+      - name: 'Download Coverage (App Shard 1)'
         if: ${{ needs.detect-changes.outputs.should_report_coverage == 'true' }}
         uses: forgejo/download-artifact@v4
         with:
-          name: coverage-app
-          path: coverage-artifacts/coverage-app
+          name: coverage-app-1
+          path: coverage-artifacts/coverage-app-1
+        continue-on-error: true
+
+      - name: 'Download Coverage (App Shard 2)'
+        if: ${{ needs.detect-changes.outputs.should_report_coverage == 'true' }}
+        uses: forgejo/download-artifact@v4
+        with:
+          name: coverage-app-2
+          path: coverage-artifacts/coverage-app-2
+        continue-on-error: true
+
+      - name: 'Download Coverage (App Shard 3)'
+        if: ${{ needs.detect-changes.outputs.should_report_coverage == 'true' }}
+        uses: forgejo/download-artifact@v4
+        with:
+          name: coverage-app-3
+          path: coverage-artifacts/coverage-app-3
         continue-on-error: true
 
       - name: 'Download Coverage (Workflow Core)'
@@ -756,11 +810,13 @@ jobs:
       - name: 'Generate Coverage Summary'
         if: ${{ github.event_name == 'pull_request' && needs.detect-changes.outputs.should_report_coverage == 'true' }}
         run: |
-          node -e '
-          const fs = require("fs");
-          const path = require("path");
+          node --input-type=module -e '
+          import fs from "node:fs";
+          import path from "node:path";
+          import { findPackageCoverageDirs, summarizePackageCoverage } from "./scripts/test/mergeCoverage.mjs";
           const marker = "<!-- fastgpt-coverage-report -->";
-          const planPath = path.join(process.cwd(), "coverage-artifacts", "test-plan", "test-plan.json");
+          const coverageRoot = path.join(process.cwd(), "coverage-artifacts");
+          const planPath = path.join(coverageRoot, "test-plan", "test-plan.json");
           const plan = fs.existsSync(planPath) ? JSON.parse(fs.readFileSync(planPath, "utf8")) : null;
           const packages = [
             { name: "Global", scope: "global", dir: "coverage-global" },
@@ -774,8 +830,8 @@ jobs:
           const formatPct = (value) => (typeof value !== "number" ? "—" : value.toFixed(2) + "%");
           const rows = packages.map((pkg) => {
             const scopePlan = plan && plan.scopes ? plan.scopes[pkg.scope] : null;
-            const summaryPath = path.join(process.cwd(), "coverage-artifacts", pkg.dir, "coverage-summary.json");
-            const hasSummary = fs.existsSync(summaryPath);
+            const total = summarizePackageCoverage(findPackageCoverageDirs(coverageRoot, pkg.dir));
+            const hasSummary = total !== null;
             const modeLabel = !scopePlan
               ? (hasSummary ? "Full" : "Skipped")
               : scopePlan.mode === "full"
@@ -791,8 +847,6 @@ jobs:
             if (!hasSummary) {
               return "| " + pkg.name + " | " + modeLabel + " | " + testsLabel + " | — | — | — | — |";
             }
-            const summary = JSON.parse(fs.readFileSync(summaryPath, "utf8"));
-            const total = summary.total || {};
             return [
               "| " + pkg.name,
               modeLabel,

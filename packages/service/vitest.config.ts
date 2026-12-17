@@ -3,6 +3,47 @@ import { configDefaults, defineConfig } from 'vitest/config';
 import { blockPrivateDalRepoImports } from '../dal/vitestBoundary';
 import { getTestMaxWorkers } from '../../test/vitestWorkers';
 
+const UNIT_TEST_INCLUDES = [
+  'test/**/*.unit.test.ts',
+  'test/worker/**/*.test.ts',
+  'test/thirdProvider/**/*.test.ts',
+  'test/env.test.ts',
+  'test/env.util.test.ts',
+  'test/support/outLink/**/*.test.ts',
+  'test/common/api/**/*.test.ts',
+  'test/common/langfuse/**/*.test.ts',
+  'test/common/parentFolder/**/*.test.ts',
+  'test/common/response/**/*.test.ts',
+  'test/common/security/**/*.test.ts',
+  'test/common/string/**/*.test.ts',
+  'test/common/file/**/*.test.ts',
+  'test/core/ai/llm/**/*.test.ts',
+  'test/core/workflow/**/*.test.ts'
+];
+
+const UNIT_TEST_DB_EXCEPTIONS = [
+  'test/worker/function.test.ts',
+  'test/worker/function.production.test.ts',
+  'test/common/file/image/controller.test.ts',
+  'test/common/file/read/utils.test.ts',
+  'test/support/outLink/tools.test.ts',
+  'test/core/ai/llm/agentLoop/**/*.test.ts',
+  'test/core/ai/llm/request/createLLMResponse.test.ts',
+  'test/core/ai/llm/request/createLLMResponse.contract.test.ts',
+  'test/core/workflow/dispatch/**/*.test.ts',
+  'test/core/workflow/resource/service.test.ts'
+];
+
+const SHARED_TEST_ENV = {
+  AIPROXY_API_ENDPOINT: process.env.AIPROXY_API_ENDPOINT ?? 'http://127.0.0.1:3000',
+  AIPROXY_API_TOKEN: process.env.AIPROXY_API_TOKEN ?? 'test-aiproxy-token',
+  FILE_TOKEN_KEY:
+    process.env.FILE_TOKEN_KEY ??
+    'bfd697e7e798f75deaf2d31210bc93a2e41ad4eed9e7831071d77821b7b97cff',
+  AES256_SECRET_KEY: process.env.AES256_SECRET_KEY ?? 'fastgpt_test_aes256_secret_key',
+  INVOKE_TOKEN_SECRET: process.env.INVOKE_TOKEN_SECRET ?? 'fastgpt_test_invoke_token_secret_32'
+};
+
 export default defineConfig({
   plugins: [blockPrivateDalRepoImports()],
   resolve: {
@@ -19,18 +60,10 @@ export default defineConfig({
     }
   },
   test: {
-    env: {
-      AIPROXY_API_ENDPOINT: process.env.AIPROXY_API_ENDPOINT ?? 'http://127.0.0.1:3000',
-      AIPROXY_API_TOKEN: process.env.AIPROXY_API_TOKEN ?? 'test-aiproxy-token',
-      FILE_TOKEN_KEY:
-        process.env.FILE_TOKEN_KEY ??
-        'bfd697e7e798f75deaf2d31210bc93a2e41ad4eed9e7831071d77821b7b97cff',
-      AES256_SECRET_KEY: process.env.AES256_SECRET_KEY ?? 'fastgpt_test_aes256_secret_key',
-      INVOKE_TOKEN_SECRET: process.env.INVOKE_TOKEN_SECRET ?? 'fastgpt_test_invoke_token_secret_32'
-    },
+    env: SHARED_TEST_ENV,
     coverage: {
-      enabled: true,
-      reporter: ['html', 'json-summary', 'json'],
+      enabled: Boolean(process.env.CI || process.env.FASTGPT_TEST_COVERAGE),
+      reporter: process.env.CI ? ['json-summary', 'json'] : ['html', 'json-summary', 'json'],
       reportOnFailure: true,
       include: ['common/**/*.ts', 'core/**/*.ts', 'support/**/*.ts', 'worker/**/*.ts'],
       exclude: [
@@ -50,16 +83,54 @@ export default defineConfig({
       cleanOnRerun: false
     },
     outputFile: 'test-results.json',
-    setupFiles: '../../test/setup.ts',
-    globalSetup: '../../test/globalSetup.ts',
     fileParallelism: true,
     maxWorkers: getTestMaxWorkers(),
     maxConcurrency: 10,
     pool: 'threads',
     testTimeout: 20000,
     hookTimeout: 30000,
-    exclude: [...configDefaults.exclude, 'test/integrations/**/*.test.ts'],
     reporters: ['github-actions', 'default'],
-    include: ['test/**/*.test.ts']
+    projects: [
+      {
+        extends: true,
+        test: {
+          name: 'unit',
+          env: SHARED_TEST_ENV,
+          setupFiles: '../../test/setup.unit.ts',
+          include: UNIT_TEST_INCLUDES,
+          exclude: [
+            ...configDefaults.exclude,
+            'test/integrations/**/*.test.ts',
+            ...UNIT_TEST_DB_EXCEPTIONS
+          ]
+        }
+      },
+      {
+        extends: true,
+        test: {
+          name: 'db',
+          env: SHARED_TEST_ENV,
+          setupFiles: '../../test/setup.ts',
+          globalSetup: '../../test/globalSetup.ts',
+          include: ['test/**/*.test.ts'],
+          exclude: [
+            ...configDefaults.exclude,
+            'test/integrations/**/*.test.ts',
+            ...UNIT_TEST_INCLUDES
+          ]
+        }
+      },
+      {
+        extends: true,
+        test: {
+          name: 'db-overrides',
+          env: SHARED_TEST_ENV,
+          setupFiles: '../../test/setup.ts',
+          globalSetup: '../../test/globalSetup.ts',
+          include: UNIT_TEST_DB_EXCEPTIONS,
+          exclude: [...configDefaults.exclude, 'test/integrations/**/*.test.ts']
+        }
+      }
+    ]
   }
 });

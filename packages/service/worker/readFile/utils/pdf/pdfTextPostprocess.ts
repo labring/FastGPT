@@ -202,26 +202,45 @@ const joinLineItems = (
   medianHeight: number,
   opts: Required<PdfTextPostprocessOptions>
 ) => {
-  let line = '';
+  // 使用数组收集与末项相邻判断，避免在超长单行（十万级文本项）上反复拼接并执行尾部正则导致 O(N²) 退化。
+  const parts: string[] = [];
   let previous: NormalizedTextItem | undefined;
+  let lastText = '';
 
-  for (const item of items.sort((a, b) => a.x - b.x)) {
+  const orderedItems = (() => {
+    for (let i = 1; i < items.length; i += 1) {
+      if (items[i].x < items[i - 1].x) {
+        return [...items].sort((a, b) => a.x - b.x);
+      }
+    }
+    return items;
+  })();
+
+  for (const item of orderedItems) {
     if (!previous) {
-      line = item.text;
+      parts.push(item.text);
       previous = item;
+      lastText = item.text;
       continue;
     }
 
     const gap = item.x - (previous.x + previous.width);
     const shouldSpace =
       gap > medianHeight * opts.wideSpaceGapRatio ||
-      (gap > medianHeight * opts.minSpaceGapRatio && needsSpace(line, item.text));
+      (gap > medianHeight * opts.minSpaceGapRatio && needsSpace(lastText, item.text));
 
-    line = shouldSpace ? `${line} ${item.text}` : joinText(line, item.text);
+    if (shouldSpace || needsSpace(lastText, item.text)) {
+      parts.push(' ', item.text);
+    } else {
+      parts.push(item.text);
+    }
     previous = item;
+    if (item.text) {
+      lastText = item.text;
+    }
   }
 
-  return normalizeText(line, opts);
+  return normalizeText(parts.join(''), opts);
 };
 
 const hasWideColumnGap = (

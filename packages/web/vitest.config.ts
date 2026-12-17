@@ -11,8 +11,10 @@ export default defineConfig({
   },
   test: {
     coverage: {
-      enabled: true,
-      reporter: ['text', 'text-summary', 'html', 'json-summary', 'json'],
+      enabled: Boolean(process.env.CI || process.env.FASTGPT_TEST_COVERAGE),
+      reporter: process.env.CI
+        ? ['json-summary', 'json']
+        : ['text', 'text-summary', 'html', 'json-summary', 'json'],
       reportOnFailure: true,
       include: ['i18n/**/*.ts'],
       exclude: [

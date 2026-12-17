@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { crc32, deflateRawSync } from 'node:zlib';
 import JSZip from 'jszip';
+import { createFastZipBuffer } from '@test/utils/fastZip';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { UserError } from '@fastgpt/global/common/error/utils';
 
@@ -244,12 +245,15 @@ describe('readDocsFile', () => {
     // 约 70 MiB 重复 XML 压缩后仅约 200 KiB，大于默认 64 MiB XML 上限。
     const chunk = '<w:p><w:r><w:t>a</w:t></w:r></w:p>';
     const payload = chunk.repeat(2_200_000);
-    const bombBuffer = await createDocxBuffer([
-      {
-        path: 'word/document.xml',
-        content: `<?xml version="1.0"?><w:document><w:body>${payload}</w:body></w:document>`
-      }
-    ]);
+    const bombBuffer = createFastZipBuffer(
+      [
+        {
+          path: 'word/document.xml',
+          content: `<?xml version="1.0"?><w:document><w:body>${payload}</w:body></w:document>`
+        }
+      ],
+      { compression: 'DEFLATE', level: 1 }
+    );
 
     await expect(
       readDocsFile({

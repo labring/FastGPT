@@ -214,4 +214,60 @@ describe('resolveTestPlan', () => {
       rmSync(tempDir, { recursive: true, force: true });
     }
   });
+
+  it('skips MongoMemoryReplSet when incremental scope plan marks needsMongo=false', () => {
+    const tempDir = mkdtempSync(join(tmpdir(), 'fastgpt-test-runner-nodb-'));
+    try {
+      const planPath = join(tempDir, 'test-plan.json');
+      writeFileSync(
+        planPath,
+        JSON.stringify({
+          scopes: {
+            app: {
+              mode: 'incremental',
+              selectedTests: ['test/pageComponents/app/detail/Edit/useDebugFullscreen.test.ts'],
+              changedCoverageFiles: ['src/pageComponents/app/detail/Edit/useDebugFullscreen.ts'],
+              needsMongo: false
+            }
+          }
+        })
+      );
+
+      const appPlan = resolveTestPlan({ scopeValue: 'app', planFileValue: planPath });
+      expect(appPlan).toHaveLength(1);
+      expect(appPlan[0]?.command).toBe('pnpm');
+      expect(appPlan[0]?.args).not.toContain('./scripts/test/withMongo.mjs');
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('supports FASTGPT_TEST_SHARD for single-workspace sharded full runs and drops --concurrency=1 for Mongo-free workspaces', () => {
+    const shardedPlan = resolveTestPlan({ scopeValue: 'service', shardValue: '2/3' });
+    expect(shardedPlan).toEqual([
+      {
+        command: 'node',
+        args: [
+          './scripts/test/withMongo.mjs',
+          'pnpm',
+          '--dir',
+          'packages/service',
+          'exec',
+          'vitest',
+          'run',
+          '-c',
+          'vitest.config.ts',
+          '--shard=2/3'
+        ]
+      }
+    ]);
+
+    expect(() => resolveTestPlan({ scopeValue: 'global,service', shardValue: '1/2' })).toThrow(
+      'FASTGPT_TEST_SHARD requires a single unit workspace'
+    );
+
+    const mongoFreeMulti = resolveTestPlan({ scopeValue: 'global,web,cli' });
+    expect(mongoFreeMulti[0]?.command).toBe('pnpm');
+    expect(mongoFreeMulti[0]?.args).not.toContain('--concurrency=1');
+  });
 });
