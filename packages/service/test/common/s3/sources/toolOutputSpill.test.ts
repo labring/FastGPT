@@ -16,7 +16,8 @@ const {
   getFileStreamMock: vi.fn()
 }));
 
-vi.mock('@fastgpt/dal/db/container', () => ({
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@fastgpt/dal/db/container')>()),
   injectRepo: vi.fn(() => ({
     extendExpirationUpsert: extendExpirationUpsertMock,
     findKeysByPrefix: findKeysByPrefixMock

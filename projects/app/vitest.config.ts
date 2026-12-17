@@ -1,13 +1,17 @@
 import { availableParallelism } from 'node:os';
 import { resolve } from 'node:path';
-import { defineConfig } from 'vitest/config';
+import { configDefaults, defineConfig } from 'vitest/config';
 import { blockPrivateDalRepoImports } from '../../packages/dal/vitestBoundary';
+import { APP_UNIT_TEST_DB_EXCEPTIONS, APP_UNIT_TEST_INCLUDES } from './vitestProjectRules.mjs';
 
 /**
- * Keep this helper local to the app project because the app Docker build context
+ * Keep these env helpers local to the app project because the app Docker build context
  * does not include the repository root `test/` directory, but Next still
  * type-checks this config during image builds.
  */
+const isTruthyEnv = (value?: string) =>
+  Boolean(value && !['0', 'false'].includes(value.trim().toLowerCase()));
+
 const getTestMaxWorkers = () => {
   const raw = process.env.FASTGPT_TEST_MAX_WORKERS;
   if (raw?.endsWith('%')) return raw as `${number}%`;
@@ -16,8 +20,17 @@ const getTestMaxWorkers = () => {
   if (raw && Number.isFinite(parsed) && parsed > 0) return parsed;
 
   const cpuCount = availableParallelism();
-  const isCI = Boolean(process.env.CI && !['0', 'false'].includes(process.env.CI.toLowerCase()));
-  return Math.max(1, isCI ? cpuCount - 1 : Math.floor(cpuCount / 2));
+  return Math.max(1, isTruthyEnv(process.env.CI) ? cpuCount - 1 : Math.floor(cpuCount / 2));
+};
+
+const SHARED_TEST_ENV = {
+  AIPROXY_API_ENDPOINT: process.env.AIPROXY_API_ENDPOINT ?? 'http://127.0.0.1:3000',
+  AIPROXY_API_TOKEN: process.env.AIPROXY_API_TOKEN ?? 'test-aiproxy-token',
+  FILE_TOKEN_KEY:
+    process.env.FILE_TOKEN_KEY ??
+    'bfd697e7e798f75deaf2d31210bc93a2e41ad4eed9e7831071d77821b7b97cff',
+  AES256_SECRET_KEY: process.env.AES256_SECRET_KEY ?? 'fastgpt_test_aes256_secret_key',
+  INVOKE_TOKEN_SECRET: process.env.INVOKE_TOKEN_SECRET ?? 'fastgpt_test_invoke_token_secret_32'
 };
 
 export default defineConfig({
@@ -40,18 +53,12 @@ export default defineConfig({
     }
   },
   test: {
-    env: {
-      AIPROXY_API_ENDPOINT: process.env.AIPROXY_API_ENDPOINT ?? 'http://127.0.0.1:3000',
-      AIPROXY_API_TOKEN: process.env.AIPROXY_API_TOKEN ?? 'test-aiproxy-token',
-      FILE_TOKEN_KEY:
-        process.env.FILE_TOKEN_KEY ??
-        'bfd697e7e798f75deaf2d31210bc93a2e41ad4eed9e7831071d77821b7b97cff',
-      AES256_SECRET_KEY: process.env.AES256_SECRET_KEY ?? 'fastgpt_test_aes256_secret_key',
-      INVOKE_TOKEN_SECRET: process.env.INVOKE_TOKEN_SECRET ?? 'fastgpt_test_invoke_token_secret_32'
-    },
+    env: SHARED_TEST_ENV,
     coverage: {
-      enabled: true,
-      reporter: ['text', 'text-summary', 'html', 'json-summary', 'json'],
+      enabled: isTruthyEnv(process.env.CI) || isTruthyEnv(process.env.FASTGPT_TEST_COVERAGE),
+      reporter: isTruthyEnv(process.env.CI)
+        ? ['json-summary', 'json']
+        : ['text', 'text-summary', 'html', 'json-summary', 'json'],
       reportOnFailure: true,
       include: ['src/**/*.ts', 'src/**/*.tsx'],
       exclude: [
@@ -71,8 +78,6 @@ export default defineConfig({
       cleanOnRerun: false
     },
     outputFile: 'test-results.json',
-    setupFiles: '../../test/setup.ts',
-    globalSetup: '../../test/globalSetup.ts',
     fileParallelism: true,
     maxWorkers: getTestMaxWorkers(),
     maxConcurrency: 10,
@@ -80,6 +85,39 @@ export default defineConfig({
     testTimeout: 30000,
     hookTimeout: 30000,
     reporters: ['github-actions', 'default'],
-    include: ['test/**/*.test.ts']
+    projects: [
+      {
+        extends: true,
+        test: {
+          name: 'unit',
+          env: SHARED_TEST_ENV,
+          setupFiles: '../../test/setup.unit.ts',
+          include: APP_UNIT_TEST_INCLUDES,
+          exclude: [...configDefaults.exclude, ...APP_UNIT_TEST_DB_EXCEPTIONS]
+        }
+      },
+      {
+        extends: true,
+        test: {
+          name: 'db',
+          env: SHARED_TEST_ENV,
+          setupFiles: '../../test/setup.ts',
+          globalSetup: '../../test/globalSetup.ts',
+          include: ['test/**/*.test.ts'],
+          exclude: [...configDefaults.exclude, ...APP_UNIT_TEST_INCLUDES]
+        }
+      },
+      {
+        extends: true,
+        test: {
+          name: 'db-ui',
+          env: SHARED_TEST_ENV,
+          setupFiles: '../../test/setup.ts',
+          globalSetup: '../../test/globalSetup.ts',
+          include: APP_UNIT_TEST_DB_EXCEPTIONS,
+          exclude: [...configDefaults.exclude]
+        }
+      }
+    ]
   }
 });

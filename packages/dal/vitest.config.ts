@@ -1,6 +1,7 @@
 import { resolve } from 'node:path';
 import { defineConfig } from 'vitest/config';
 import { blockPrivateDalRepoImports } from './vitestBoundary';
+import { isTestCiEnv, isTestCoverageEnabled } from '../../test/vitestWorkers';
 
 export default defineConfig({
   plugins: [blockPrivateDalRepoImports()],
@@ -14,8 +15,10 @@ export default defineConfig({
     testTimeout: 30000,
     hookTimeout: 30000,
     coverage: {
-      enabled: true,
-      reporter: ['text', 'text-summary', 'html', 'json-summary', 'json'],
+      enabled: isTestCoverageEnabled(),
+      reporter: isTestCiEnv()
+        ? ['json-summary', 'json']
+        : ['text', 'text-summary', 'html', 'json-summary', 'json'],
       reportOnFailure: true,
       include: ['redis/**/*.ts', 'db/**/*.ts'],
       exclude: [

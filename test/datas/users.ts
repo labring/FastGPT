@@ -19,6 +19,7 @@ import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { buildTeamMemberNameSortKey } from '@fastgpt/service/support/user/team/sortKey';
 import { initTeamFreePlan } from '@fastgpt/service/support/wallet/sub/utils';
 import type { parseHeaderCertRet } from '@test/mocks/request';
+import { clearFakeUserCache, getFakeUserCache } from './userCache';
 
 /**
  * Create an authenticated system root user fixture.
@@ -151,9 +152,8 @@ export async function getUser(username: string, teamId?: string): Promise<parseH
   };
 }
 
-let fakeUsers: Record<string, parseHeaderCertRet> = {};
-
 async function getFakeUser(username: string) {
+  const fakeUsers = getFakeUserCache();
   if (username === 'Owner') {
     if (!fakeUsers[username]) {
       fakeUsers[username] = await getUser(username);
@@ -221,5 +221,5 @@ export async function getFakeOrgs() {
 }
 
 export async function clean() {
-  fakeUsers = {};
+  clearFakeUserCache();
 }

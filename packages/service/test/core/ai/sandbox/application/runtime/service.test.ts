@@ -97,10 +97,13 @@ vi.mock('@fastgpt/service/common/s3/sources/sandbox', () => ({
     uploadArchiveStream: vi.fn()
   })
 }));
-vi.mock('@fastgpt/service/common/logger', () => ({
-  getLogger: () => mocks.log,
-  LogCategories: { MODULE: { AI: { SANDBOX: 'sandbox' } } }
-}));
+vi.mock('@fastgpt/service/common/logger', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/service/common/logger')>();
+  return {
+    ...actual,
+    getLogger: () => mocks.log
+  };
+});
 
 const originalFetch = globalThis.fetch;
 

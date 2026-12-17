@@ -202,12 +202,13 @@ const joinLineItems = (
   medianHeight: number,
   opts: Required<PdfTextPostprocessOptions>
 ) => {
-  let line = '';
+  // 调用方已过滤空文本并按 x 排序；使用数组收集与前一项边界判断，避免超长单行上反复拼接与尾部正则导致 O(N²) 退化。
+  const parts: string[] = [];
   let previous: NormalizedTextItem | undefined;
 
-  for (const item of items.sort((a, b) => a.x - b.x)) {
+  for (const item of items) {
     if (!previous) {
-      line = item.text;
+      parts.push(item.text);
       previous = item;
       continue;
     }
@@ -215,13 +216,17 @@ const joinLineItems = (
     const gap = item.x - (previous.x + previous.width);
     const shouldSpace =
       gap > medianHeight * opts.wideSpaceGapRatio ||
-      (gap > medianHeight * opts.minSpaceGapRatio && needsSpace(line, item.text));
+      (gap > medianHeight * opts.minSpaceGapRatio && needsSpace(previous.text, item.text));
 
-    line = shouldSpace ? `${line} ${item.text}` : joinText(line, item.text);
+    if (shouldSpace || needsSpace(previous.text, item.text)) {
+      parts.push(' ', item.text);
+    } else {
+      parts.push(item.text);
+    }
     previous = item;
   }
 
-  return normalizeText(line, opts);
+  return normalizeText(parts.join(''), opts);
 };
 
 const hasWideColumnGap = (

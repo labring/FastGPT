@@ -1,29 +1,20 @@
 import { randomUUID } from 'node:crypto';
-import {
+import { createRequire } from 'node:module';
+import type {
+  CompiledQuery,
+  DatabaseConnection,
+  Driver,
   Kysely,
-  MysqlAdapter,
-  MysqlIntrospector,
-  MysqlQueryCompiler,
-  sql,
-  type CompiledQuery,
-  type DatabaseConnection,
-  type Driver,
-  type LogConfig,
-  type QueryResult
+  LogConfig,
+  QueryResult
 } from 'kysely';
 import { Mongoose, type ConnectOptions, type Model } from 'mongoose';
-import { createPool } from 'mysql2';
 import z from 'zod';
 import { DbConfigurationError } from '../db/errors';
 import type { MongoCollectionDefinition, MongoCollectionIndexDef } from '../db/mongo/collection';
-import {
-  syncMongoCollectionIndexes,
-  type LiveMongoIndexSpec,
-  type MongoIndexSyncReport
-} from '../db/mongo/indexSync';
+import type { LiveMongoIndexSpec, MongoIndexSyncReport } from '../db/mongo/indexSync';
 import { createMongoRuntimeDeps, DAL_MANAGED_MONGO_MODEL_SYMBOL } from '../db/mongo/runtime';
 import { readMongoServerTime } from '../db/mongo/session';
-import { createOceanBaseRuntimeDeps } from '../db/oceanbase/runtime';
 import {
   closeDbRuntime,
   configureDbRuntime,
@@ -39,6 +30,11 @@ import type {
   DbSession,
   DbTransactionRunner
 } from '../db/types';
+
+// 延迟加载 `kysely` 供同步桩构造器按需使用，避免纯 Mongo 测试导入 `@fastgpt/dal/testing` 时静态加载 MySQL/Kysely 模块图。
+const requireFromDalTesting = createRequire(import.meta.url);
+const loadKyselySync = (): typeof import('kysely') =>
+  requireFromDalTesting('kysely') as typeof import('kysely');
 
 export type MongoTestHarnessConnectOptions = {
   readPreference?: ConnectOptions['readPreference'];
@@ -186,13 +182,21 @@ const createMongoBackedTestHarness = async ({
     mainClient = new Mongoose();
     mainClient.set('strictQuery', 'throw');
     mainClient.set('autoIndex', false);
-    await mainClient.connect(baseUri, { ...connectOptions, dbName: mainDbName });
+    await mainClient.connect(baseUri, {
+      monitorCommands: true,
+      ...connectOptions,
+      dbName: mainDbName
+    });
 
     if (logDbName !== undefined) {
       logClient = new Mongoose();
       logClient.set('strictQuery', 'throw');
       logClient.set('autoIndex', false);
-      await logClient.connect(baseUri, { ...connectOptions, dbName: logDbName });
+      await logClient.connect(baseUri, {
+        monitorCommands: true,
+        ...connectOptions,
+        dbName: logDbName
+      });
     }
 
     const activeMainClient = mainClient;
@@ -369,6 +373,11 @@ export const createOceanBaseTestHarness = async ({
 }): Promise<OceanBaseTestHarness> => {
   await closeDbRuntime();
 
+  const [{ createPool }, { createOceanBaseRuntimeDeps }, { sql }] = await Promise.all([
+    import('mysql2'),
+    import('../db/oceanbase/runtime'),
+    import('kysely')
+  ]);
   const mainDbName = buildWorkerIsolatedDatabaseName('fg_ob_main');
   const logDbName =
     logMode === 'separate' ? buildWorkerIsolatedDatabaseName('fg_ob_log') : undefined;
@@ -492,6 +501,7 @@ export const createMockOceanBaseKysely = (
     destroy: async () => undefined
   };
 
+  const { Kysely, MysqlAdapter, MysqlIntrospector, MysqlQueryCompiler } = loadKyselySync();
   const db = new Kysely<any>({
     dialect: {
       createAdapter: () => new MysqlAdapter(),
@@ -881,6 +891,7 @@ export const assertLegacyMongoIndexUpgradeInPlace = async ({
     legacyNames.push(createdName);
   }
 
+  const { syncMongoCollectionIndexes } = await import('../db/mongo/indexSync');
   const report = await syncMongoCollectionIndexes({
     client,
     collections: [collection],
@@ -1072,20 +1083,41 @@ export const getCurrentMongoServerTime = async (
 };
 
 // ============================================================================
-// 共享测试态 MongoDB 索引就绪屏障（供根 test/setup.ts、Pro 与集成测试统一复用）
+// 共享测试态 MongoDB 索引就绪屏障与脏集合精准清理（主仓、Pro 与集成测试统一入口）
 // ============================================================================
 
-type SavedCollectionMethodDescriptor = {
+type SavedMethodDescriptor = {
   key: PropertyKey;
   hadOwn: boolean;
   descriptor?: PropertyDescriptor;
+};
+
+type CommandStartedEventLike = {
+  commandName?: unknown;
+  databaseName?: unknown;
+  command?: unknown;
+};
+
+type MonitorableMongoClientLike = {
+  monitorCommands: true;
+  on: (event: string, listener: (event: CommandStartedEventLike) => void) => unknown;
+  off?: (event: string, listener: (event: CommandStartedEventLike) => void) => unknown;
+  removeListener?: (event: string, listener: (event: CommandStartedEventLike) => void) => unknown;
 };
 
 type TestMongoIndexReadinessState = {
   readyModels: WeakSet<Model<any>>;
   inFlight: WeakMap<Model<any>, Promise<void>>;
   collectionModels: Map<object, Set<Model<any>>>;
-  wrappedCollections: Map<object, SavedCollectionMethodDescriptor[]>;
+  wrappedReadinessCollections: Map<object, SavedMethodDescriptor[]>;
+  dirtyCollectionNames: Set<string>;
+  needsFullDatabaseCleanup: boolean;
+  hasEverDirtied: boolean;
+  cleaningDepth: number;
+  commandMonitor?: {
+    mongoClient: MonitorableMongoClientLike;
+    listener: (event: CommandStartedEventLike) => void;
+  };
   originalModelFn: Mongoose['model'];
 };
 
@@ -1110,6 +1142,59 @@ const TEST_MONGO_COLLECTION_ASYNC_BARRIER_METHODS = [
 
 const TEST_MONGO_COLLECTION_CURSOR_BARRIER_METHODS = ['find', 'aggregate'] as const;
 
+const TEST_MONGO_READONLY_WIRE_COMMANDS = new Set<string>([
+  'ping',
+  'hello',
+  'ismaster',
+  'buildinfo',
+  'serverstatus',
+  'listcollections',
+  'listindexes',
+  'collstats',
+  'dbstats',
+  'replsetgetstatus',
+  'hostinfo',
+  'whatsmyuri',
+  'getparameter',
+  'find',
+  'count',
+  'distinct',
+  'explain',
+  'getmore',
+  'killcursors',
+  'endsessions',
+  'startsession',
+  'aborttransaction',
+  'committransaction',
+  'saslstart',
+  'saslcontinue',
+  'connectionstatus',
+  'validate',
+  'datasize',
+  'top'
+]);
+
+const TEST_MONGO_SINGLE_COLLECTION_WRITE_COMMANDS = new Set<string>([
+  'insert',
+  'update',
+  'delete',
+  'findandmodify'
+]);
+
+const hasAggregateWriteStage = (pipeline: unknown): boolean => {
+  if (!Array.isArray(pipeline)) {
+    return false;
+  }
+  for (const stage of pipeline) {
+    if (stage !== null && stage !== undefined && typeof stage === 'object') {
+      if ('$out' in stage || '$merge' in stage) {
+        return true;
+      }
+    }
+  }
+  return false;
+};
+
 const TEST_MONGO_CURSOR_CONSUME_METHODS: readonly PropertyKey[] = [
   'toArray',
   'next',
@@ -1122,6 +1207,31 @@ const TEST_MONGO_CURSOR_CONSUME_METHODS: readonly PropertyKey[] = [
 
 const dedupeMongoClients = (clients: readonly (Mongoose | undefined)[]): Mongoose[] =>
   Array.from(new Set(clients.filter((client): client is Mongoose => client !== undefined)));
+
+const markCollectionDirty = (state: TestMongoIndexReadinessState, name: unknown): void => {
+  if (typeof name === 'string' && name.length > 0 && !name.startsWith('system.')) {
+    state.dirtyCollectionNames.add(name);
+    state.hasEverDirtied = true;
+  }
+};
+
+const restoreSavedDescriptors = (
+  target: Record<PropertyKey, unknown>,
+  savedDescriptors: readonly SavedMethodDescriptor[]
+): void => {
+  for (const entry of savedDescriptors) {
+    if (entry.hadOwn && entry.descriptor !== undefined) {
+      Object.defineProperty(target, entry.key, entry.descriptor);
+    } else {
+      Reflect.deleteProperty(target, entry.key);
+    }
+  }
+};
+
+const isNamespaceNotFoundError = (error: unknown): boolean => {
+  if (!isPlainRecord(error)) return false;
+  return error.code === 26 || error.codeName === 'NamespaceNotFound';
+};
 
 const ensureModelIndexesReady = ({
   client,
@@ -1169,12 +1279,13 @@ const invokeMethodAfterReady = ({
 }): unknown => {
   const lastArg = args[args.length - 1];
   if (typeof lastArg === 'function') {
+    const callback = lastArg as (error: unknown) => void;
     void waitReady().then(
       () => {
         method.apply(receiver, args);
       },
       (error) => {
-        (lastArg as (err: unknown) => void)(error);
+        callback(error);
       }
     );
     return undefined;
@@ -1182,7 +1293,7 @@ const invokeMethodAfterReady = ({
   return waitReady().then(() => method.apply(receiver, args));
 };
 
-const createReadyAsyncIterator = async function* ({
+const createReadyAsyncIterator = ({
   receiver,
   method,
   args,
@@ -1192,11 +1303,37 @@ const createReadyAsyncIterator = async function* ({
   method: (...a: unknown[]) => AsyncIterableIterator<unknown>;
   args: unknown[];
   waitReady: () => Promise<void>;
-}) {
-  await waitReady();
-  for await (const doc of method.apply(receiver, args)) {
-    yield doc;
-  }
+}): AsyncIterableIterator<unknown> => {
+  let innerIteratorPromise: Promise<AsyncIterableIterator<unknown>> | undefined;
+  const getInnerIterator = () => {
+    innerIteratorPromise ??= waitReady().then(() => method.apply(receiver, args));
+    return innerIteratorPromise;
+  };
+  return {
+    async next() {
+      return (await getInnerIterator()).next();
+    },
+    async return(value?: unknown) {
+      if (innerIteratorPromise === undefined) {
+        return { done: true, value };
+      }
+      const inner = await innerIteratorPromise;
+      return inner.return ? inner.return(value) : { done: true, value };
+    },
+    async throw(error?: unknown) {
+      if (innerIteratorPromise === undefined) {
+        throw error;
+      }
+      const inner = await innerIteratorPromise;
+      if (inner.throw) {
+        return inner.throw(error);
+      }
+      throw error;
+    },
+    [Symbol.asyncIterator]() {
+      return this;
+    }
+  };
 };
 
 const wrapCursorForTestReadiness = ({
@@ -1247,6 +1384,166 @@ const isModelLike = (value: unknown): value is Model<any> =>
   value !== null &&
   (typeof value === 'function' || typeof value === 'object');
 
+/**
+ * 解析集合实例方法调用目标：
+ * - 包装前即为实例自有属性时，调用捕获的原始自有方法；
+ * - 包装前为原型继承方法时，执行期动态回溯原型链，确保测试后续通过 `vi.spyOn(proto, method)` 安装的监听与替身不被遮蔽。
+ */
+const resolveCollectionMethodTarget = ({
+  receiver,
+  collection,
+  methodName,
+  hadOwn,
+  original
+}: {
+  receiver: unknown;
+  collection: object;
+  methodName: string;
+  hadOwn: boolean;
+  original: (...args: unknown[]) => unknown;
+}): ((...args: unknown[]) => unknown) => {
+  if (hadOwn) {
+    return original;
+  }
+  const targetObj =
+    receiver !== null && receiver !== undefined && typeof receiver === 'object'
+      ? receiver
+      : collection;
+  const proto: unknown = Object.getPrototypeOf(targetObj);
+  if (proto !== null && proto !== undefined && typeof proto === 'object') {
+    const protoMethod: unknown = Reflect.get(proto, methodName, targetObj);
+    if (typeof protoMethod === 'function') {
+      return protoMethod as (...args: unknown[]) => unknown;
+    }
+  }
+  return original;
+};
+
+/**
+ * 通过 MongoDB 驱动原生 `commandStarted` 事件在协议层统一追踪写入集合：
+ * - 天然覆盖全部写入入口（Mongoose Model、缓存句柄、`aggregate` 的 `$out`/`$merge`/`.out()`/`.clone().out()`/`options.out`、`db.command`、`renameCollection` 等），无须枚举包装集合或游标方法；
+ * - 仅当底层 `MongoClient` 建连时已启用 `monitorCommands: true` 时挂载；未开启的外部连接会在清理阶段自动退化为全库清理保证安全。
+ */
+const isMonitorableMongoClient = (value: unknown): value is MonitorableMongoClientLike =>
+  value !== null &&
+  value !== undefined &&
+  typeof value === 'object' &&
+  Reflect.get(value, 'monitorCommands') === true &&
+  typeof Reflect.get(value, 'on') === 'function';
+
+const attachCommandStartedDirtyTracker = ({
+  client,
+  state
+}: {
+  client: Mongoose;
+  state: TestMongoIndexReadinessState;
+}): void => {
+  if (state.commandMonitor !== undefined) {
+    return;
+  }
+  const connectionObj: unknown = client.connection;
+  if (connectionObj === null || connectionObj === undefined || typeof connectionObj !== 'object') {
+    return;
+  }
+  const getClientFn: unknown = Reflect.get(connectionObj, 'getClient');
+  const rawMongoClient: unknown =
+    typeof getClientFn === 'function' ? Reflect.apply(getClientFn, connectionObj, []) : undefined;
+  if (!isMonitorableMongoClient(rawMongoClient)) {
+    return;
+  }
+  const mongoClient = rawMongoClient;
+
+  const listener = (event: CommandStartedEventLike): void => {
+    if (state.cleaningDepth > 0) {
+      return;
+    }
+    const commandName = typeof event.commandName === 'string' ? event.commandName : '';
+    if (!commandName) {
+      return;
+    }
+    const lowerName = commandName.toLowerCase();
+    const targetDbName = client.connection.db?.databaseName;
+    const eventDbName = typeof event.databaseName === 'string' ? event.databaseName : undefined;
+    const command = isPlainRecord(event.command) ? event.command : undefined;
+
+    // renameCollection 通过 admin 库下发，按 `<dbName>.<collection>` 精确识别源/目标集合。
+    if (lowerName === 'renamecollection' && targetDbName !== undefined) {
+      const prefix = `${targetDbName}.`;
+      const to = typeof command?.to === 'string' ? command.to : undefined;
+      const from =
+        typeof command?.renameCollection === 'string' ? command.renameCollection : undefined;
+      if (to?.startsWith(prefix)) {
+        markCollectionDirty(state, to.slice(prefix.length));
+      }
+      if (from?.startsWith(prefix)) {
+        markCollectionDirty(state, from.slice(prefix.length));
+      }
+      return;
+    }
+
+    // MongoClient.bulkWrite / Connection.bulkWrite 通过 admin 库下发，目标集合位于 `nsInfo[].ns`。
+    if (lowerName === 'bulkwrite') {
+      const nsInfo = command?.nsInfo;
+      if (targetDbName !== undefined && Array.isArray(nsInfo)) {
+        const prefix = `${targetDbName}.`;
+        let hasUnresolvedNamespace = false;
+        for (const entry of nsInfo) {
+          const ns = isPlainRecord(entry) && typeof entry.ns === 'string' ? entry.ns : undefined;
+          if (ns === undefined) {
+            hasUnresolvedNamespace = true;
+            break;
+          }
+          if (ns.startsWith(prefix)) {
+            markCollectionDirty(state, ns.slice(prefix.length));
+          }
+        }
+        if (!hasUnresolvedNamespace) {
+          return;
+        }
+      }
+      state.needsFullDatabaseCleanup = true;
+      state.hasEverDirtied = true;
+      return;
+    }
+
+    if (targetDbName !== undefined && eventDbName !== undefined && eventDbName !== targetDbName) {
+      return;
+    }
+
+    if (TEST_MONGO_READONLY_WIRE_COMMANDS.has(lowerName)) {
+      return;
+    }
+
+    if (lowerName === 'aggregate') {
+      if (hasAggregateWriteStage(command?.pipeline)) {
+        state.needsFullDatabaseCleanup = true;
+        state.hasEverDirtied = true;
+      }
+      return;
+    }
+
+    if (lowerName === 'createindexes' || lowerName === 'create') {
+      state.hasEverDirtied = true;
+      return;
+    }
+
+    if (TEST_MONGO_SINGLE_COLLECTION_WRITE_COMMANDS.has(lowerName)) {
+      const targetCollection = command?.[commandName];
+      if (typeof targetCollection === 'string' && targetCollection.length > 0) {
+        markCollectionDirty(state, targetCollection);
+        return;
+      }
+    }
+
+    // 其余未知或跨集合写命令保守降级为本例全库清理，避免跨用例数据残留。
+    state.needsFullDatabaseCleanup = true;
+    state.hasEverDirtied = true;
+  };
+
+  mongoClient.on('commandStarted', listener);
+  state.commandMonitor = { mongoClient, listener };
+};
+
 const wrapModelCollectionForTestReadiness = ({
   client,
   state,
@@ -1256,26 +1553,25 @@ const wrapModelCollectionForTestReadiness = ({
   state: TestMongoIndexReadinessState;
   model: Model<any>;
 }): void => {
-  if (model.schema.get('autoIndex') === false) {
-    return;
-  }
   const collection: unknown = model.collection;
   if (collection === undefined || collection === null || typeof collection !== 'object') {
     return;
   }
 
-  let boundModels = state.collectionModels.get(collection);
-  if (boundModels === undefined) {
-    boundModels = new Set<Model<any>>();
-    state.collectionModels.set(collection, boundModels);
+  if (model.schema.get('autoIndex') !== false) {
+    let boundModels = state.collectionModels.get(collection);
+    if (boundModels === undefined) {
+      boundModels = new Set<Model<any>>();
+      state.collectionModels.set(collection, boundModels);
+    }
+    boundModels.add(model);
   }
-  boundModels.add(model);
 
-  if (state.wrappedCollections.has(collection)) {
+  if (state.wrappedReadinessCollections.has(collection)) {
     return;
   }
 
-  const savedDescriptors: SavedCollectionMethodDescriptor[] = [];
+  const savedDescriptors: SavedMethodDescriptor[] = [];
   const getPendingModels = (): Model<any>[] => {
     const models = state.collectionModels.get(collection);
     if (models === undefined) {
@@ -1314,12 +1610,19 @@ const wrapModelCollectionForTestReadiness = ({
       descriptor: hadOwn ? Object.getOwnPropertyDescriptor(collection, methodName) : undefined
     });
     Reflect.set(collection, methodName, function (this: unknown, ...args: unknown[]) {
+      const target = resolveCollectionMethodTarget({
+        receiver: this,
+        collection,
+        methodName,
+        hadOwn,
+        original: original as (...a: unknown[]) => unknown
+      });
       if (isFastPathReady()) {
-        return (original as (...a: unknown[]) => unknown).apply(this, args);
+        return target.apply(this, args);
       }
       return invokeMethodAfterReady({
         receiver: this,
-        method: original as (...a: unknown[]) => unknown,
+        method: target,
         args,
         waitReady
       });
@@ -1338,18 +1641,25 @@ const wrapModelCollectionForTestReadiness = ({
       descriptor: hadOwn ? Object.getOwnPropertyDescriptor(collection, methodName) : undefined
     });
     Reflect.set(collection, methodName, function (this: unknown, ...args: unknown[]) {
+      const target = resolveCollectionMethodTarget({
+        receiver: this,
+        collection,
+        methodName,
+        hadOwn,
+        original: original as (...a: unknown[]) => unknown
+      });
       if (isFastPathReady()) {
-        return (original as (...a: unknown[]) => unknown).apply(this, args);
+        return target.apply(this, args);
       }
       if (typeof args[args.length - 1] === 'function') {
         return invokeMethodAfterReady({
           receiver: this,
-          method: original as (...a: unknown[]) => unknown,
+          method: target,
           args,
           waitReady
         });
       }
-      const result = (original as (...a: unknown[]) => unknown).apply(this, args);
+      const result = target.apply(this, args);
       if (
         result !== null &&
         typeof result === 'object' &&
@@ -1361,7 +1671,7 @@ const wrapModelCollectionForTestReadiness = ({
     });
   }
 
-  state.wrappedCollections.set(collection, savedDescriptors);
+  state.wrappedReadinessCollections.set(collection, savedDescriptors);
 };
 
 const wrapClientModelForTestReadiness = ({
@@ -1374,19 +1684,20 @@ const wrapClientModelForTestReadiness = ({
   const wrappedModelFn = new Proxy(state.originalModelFn, {
     apply(target, thisArg, argArray) {
       const model: unknown = Reflect.apply(target, thisArg, argArray);
-      if (isModelLike(model) && model.schema?.get('autoIndex') !== false) {
+      if (isModelLike(model)) {
         wrapModelCollectionForTestReadiness({ client, state, model });
-        if (client.connection.readyState === 1) {
+        if (model.schema?.get('autoIndex') !== false && client.connection.readyState === 1) {
           void ensureModelIndexesReady({ client, state, model }).catch(() => undefined);
         }
       }
       return model;
     }
   });
+
   (client as { model: Mongoose['model'] }).model = wrappedModelFn;
 };
 
-/** 为测试客户端显式确保当前已注册模型的索引全部就绪。 */
+/** 为测试客户端显式确保当前已注册模型的索引全部就绪；若已启用就绪屏障则自动跳过已完成模型。 */
 export const ensureTestMongoIndexes = async (
   clients: readonly (Mongoose | undefined)[]
 ): Promise<void> => {
@@ -1397,46 +1708,47 @@ export const ensureTestMongoIndexes = async (
     if (client.connection.readyState !== 1) {
       continue;
     }
-    const activeState = testReadinessStates.get(client);
+    const state = testReadinessStates.get(client);
     for (const model of Object.values(client.models)) {
       if (model.schema.get('autoIndex') === false) {
         continue;
       }
-      if (activeState !== undefined) {
-        wrapModelCollectionForTestReadiness({ client, state: activeState, model });
-        tasks.push(ensureModelIndexesReady({ client, state: activeState, model }));
+      if (state !== undefined) {
+        wrapModelCollectionForTestReadiness({ client, state, model });
+        tasks.push(ensureModelIndexesReady({ client, state, model }));
       } else {
         tasks.push(model.createIndexes().then(() => undefined));
       }
     }
   }
 
-  if (tasks.length > 0) {
-    await Promise.all(tasks);
-  }
+  await Promise.all(tasks);
 };
 
-/** 启用共享的测试态 Mongo 索引就绪契约（主仓、Pro 与集成测试装配层统一入口）。 */
+/** 启用共享的测试态 Mongo 索引就绪契约与脏集合追踪（主仓、Pro 与集成测试装配层统一入口）。 */
 export const enableTestMongoIndexReadiness = async (
   clients: readonly (Mongoose | undefined)[]
 ): Promise<void> => {
   const uniqueClients = dedupeMongoClients(clients);
 
   for (const client of uniqueClients) {
-    client.set('autoIndex', false);
-    if (testReadinessStates.has(client)) {
-      continue;
+    let state = testReadinessStates.get(client);
+    if (state === undefined) {
+      state = {
+        readyModels: new WeakSet<Model<any>>(),
+        inFlight: new WeakMap<Model<any>, Promise<void>>(),
+        collectionModels: new Map<object, Set<Model<any>>>(),
+        wrappedReadinessCollections: new Map<object, SavedMethodDescriptor[]>(),
+        dirtyCollectionNames: new Set<string>(),
+        needsFullDatabaseCleanup: false,
+        hasEverDirtied: false,
+        cleaningDepth: 0,
+        originalModelFn: client.model
+      };
+      testReadinessStates.set(client, state);
+      wrapClientModelForTestReadiness({ client, state });
     }
-    const state: TestMongoIndexReadinessState = {
-      readyModels: new WeakSet<Model<any>>(),
-      inFlight: new WeakMap<Model<any>, Promise<void>>(),
-      collectionModels: new Map(),
-      wrappedCollections: new Map(),
-      originalModelFn: client.model
-    };
-    testReadinessStates.set(client, state);
-    wrapClientModelForTestReadiness({ client, state });
-
+    attachCommandStartedDirtyTracker({ client, state });
     for (const model of Object.values(client.models)) {
       wrapModelCollectionForTestReadiness({ client, state, model });
     }
@@ -1445,7 +1757,99 @@ export const enableTestMongoIndexReadiness = async (
   await ensureTestMongoIndexes(uniqueClients);
 };
 
-/** 清理并恢复测试客户端上的 `client.model` 与 `model.collection` 拦截及状态缓存。 */
+const clearCollectionDocuments = async ({
+  collection,
+  onCleared
+}: {
+  collection: { deleteMany: (filter: Record<string, never>) => Promise<unknown> };
+  onCleared?: () => void;
+}): Promise<void> => {
+  try {
+    await collection.deleteMany({});
+    onCleared?.();
+  } catch (error: unknown) {
+    if (isNamespaceNotFoundError(error)) {
+      onCleared?.();
+      return;
+    }
+    throw error;
+  }
+};
+
+/**
+ * 仅清理本用例实际发生写入的脏集合文档，避免每个用例结束调用 `listCollections()` 与全库空删。
+ * 若客户端未启用 `monitorCommands` 或执行了跨集合/聚合写入，则安全降级为当前隔离库全量清理；
+ * 忽略 `NamespaceNotFound`（集合尚未落盘），其他清理错误直接抛出并保留脏态以便重试。
+ */
+export const clearTestMongoDirtyCollections = async (
+  clients: readonly (Mongoose | undefined)[]
+): Promise<void> => {
+  const uniqueClients = dedupeMongoClients(clients);
+
+  await Promise.all(
+    uniqueClients.map(async (client) => {
+      const database = client.connection.db;
+      if (!database || client.connection.readyState !== 1) return;
+
+      const state = testReadinessStates.get(client);
+      const runFullDatabaseCleanup = async (): Promise<void> => {
+        const collections = await database.collections();
+        await Promise.all(
+          collections
+            .filter((collection) => !collection.collectionName.startsWith('system.'))
+            .map((collection) => clearCollectionDocuments({ collection }))
+        );
+      };
+
+      if (state === undefined || state.commandMonitor === undefined) {
+        await runFullDatabaseCleanup();
+        return;
+      }
+
+      state.cleaningDepth += 1;
+      try {
+        if (state.needsFullDatabaseCleanup) {
+          await runFullDatabaseCleanup();
+          state.needsFullDatabaseCleanup = false;
+          state.dirtyCollectionNames.clear();
+          return;
+        }
+
+        if (state.dirtyCollectionNames.size === 0) {
+          return;
+        }
+
+        const dirtyNames = Array.from(state.dirtyCollectionNames);
+        await Promise.all(
+          dirtyNames.map((name) =>
+            clearCollectionDocuments({
+              collection: database.collection(name),
+              // 仅在清理成功后移出脏集合，避免异常后残留数据被静默跳过。
+              onCleared: () => {
+                state.dirtyCollectionNames.delete(name);
+              }
+            })
+          )
+        );
+      } finally {
+        state.cleaningDepth -= 1;
+      }
+    })
+  );
+};
+
+/** 返回指定客户端自启用追踪以来是否发生过写入或建表/建索引（未启用命令监听时保守返回 `true`），用于跳过无写入测试文件的 `dropDatabase()`。 */
+export const hasTestMongoEverDirtied = (clients: readonly (Mongoose | undefined)[]): boolean => {
+  for (const client of dedupeMongoClients(clients)) {
+    const state = testReadinessStates.get(client);
+    if (state === undefined || state.commandMonitor === undefined || state.hasEverDirtied) {
+      return true;
+    }
+  }
+  return false;
+};
+
+/** 清理并恢复测试客户端上的 `client.model`、集合索引就绪拦截与 `commandStarted` 监听。 */
 export const disableTestMongoIndexReadiness = (
   clients: readonly (Mongoose | undefined)[]
 ): void => {
@@ -1454,18 +1858,21 @@ export const disableTestMongoIndexReadiness = (
     if (state === undefined) {
       continue;
     }
-    for (const [collection, savedDescriptors] of state.wrappedCollections) {
-      const target = collection as Record<PropertyKey, unknown>;
-      for (const entry of savedDescriptors) {
-        if (entry.hadOwn && entry.descriptor !== undefined) {
-          Object.defineProperty(target, entry.key, entry.descriptor);
-        } else {
-          Reflect.deleteProperty(target, entry.key);
-        }
+    if (state.commandMonitor !== undefined) {
+      const { mongoClient, listener } = state.commandMonitor;
+      if (typeof mongoClient.off === 'function') {
+        mongoClient.off('commandStarted', listener);
+      } else if (typeof mongoClient.removeListener === 'function') {
+        mongoClient.removeListener('commandStarted', listener);
       }
+      state.commandMonitor = undefined;
     }
-    state.wrappedCollections.clear();
+    for (const [collection, savedDescriptors] of state.wrappedReadinessCollections) {
+      restoreSavedDescriptors(collection as Record<PropertyKey, unknown>, savedDescriptors);
+    }
+    state.wrappedReadinessCollections.clear();
     state.collectionModels.clear();
+    state.dirtyCollectionNames.clear();
     (client as { model: Mongoose['model'] }).model = state.originalModelFn;
     testReadinessStates.delete(client);
   }

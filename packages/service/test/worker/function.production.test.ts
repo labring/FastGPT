@@ -7,15 +7,21 @@ const { mockRun, mockGetWorkerController } = vi.hoisted(() => ({
   mockGetWorkerController: vi.fn()
 }));
 
-vi.mock('@fastgpt/global/common/system/constants', () => ({
+vi.mock('@fastgpt/global/common/system/constants', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@fastgpt/global/common/system/constants')>()),
   isTestEnv: false
 }));
 
-vi.mock('@fastgpt/service/env', () => ({
-  serviceEnv: {
-    PARSE_FILE_TIMEOUT_SECONDS: 300
-  }
-}));
+vi.mock('@fastgpt/service/env', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/service/env')>();
+  return {
+    ...actual,
+    serviceEnv: {
+      ...actual.serviceEnv,
+      PARSE_FILE_TIMEOUT_SECONDS: 300
+    }
+  };
+});
 
 vi.mock('@fastgpt/service/worker/utils', async (importOriginal) => {
   const mod = await importOriginal<typeof import('@fastgpt/service/worker/utils')>();

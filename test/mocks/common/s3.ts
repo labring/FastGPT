@@ -1,6 +1,4 @@
 import { vi } from 'vitest';
-import { injectRepo } from '@fastgpt/dal/db/container';
-import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { createVitestStorageMock } from '../../../sdk/storage/src/helper/mock';
 
 const mockStorageByBucket = new Map<string, ReturnType<typeof createVitestStorageMock>>();
@@ -32,6 +30,10 @@ const copyWithMockTtl = async ({
   bucketName: string;
 }) => {
   if (options?.temporary ?? true) {
+    const [{ injectRepo }, { S3TtlRepoToken }] = await Promise.all([
+      import('@fastgpt/dal/db/container'),
+      import('@fastgpt/dal/db/repos/s3Ttl/repo')
+    ]);
     await injectRepo(S3TtlRepoToken).create({
       minioKey: to,
       bucketName,

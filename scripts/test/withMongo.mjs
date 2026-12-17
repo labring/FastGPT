@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { MongoMemoryReplSet } from 'mongodb-memory-server';
+import { createTestMongoReplSet } from './mongoReplSet.mjs';
 
 const command = process.argv[2];
 const args = process.argv.slice(3);
@@ -8,25 +8,17 @@ if (!command) {
   console.error('Usage: node scripts/test/withMongo.mjs <command> [args...]');
   process.exitCode = 1;
 } else {
-  const replset = process.env.FASTGPT_TEST_MONGODB_URI
+  const managedReplSet = process.env.FASTGPT_TEST_MONGODB_URI
     ? undefined
-    : await MongoMemoryReplSet.create({
-        replSet: {
-          count: 1,
-          // MongoDB 7 can abort in the FTDC collector under highly concurrent test workloads.
-          args: ['--setParameter', 'diagnosticDataCollectionEnabled=false']
-        }
-      });
-  const mongoUri = process.env.FASTGPT_TEST_MONGODB_URI ?? replset?.getUri();
-  let stopPromise;
+    : await createTestMongoReplSet();
+  const mongoUri = process.env.FASTGPT_TEST_MONGODB_URI ?? managedReplSet?.uri;
 
-  const stopMongo = () => {
-    if (!replset) return Promise.resolve();
-    stopPromise ??= replset.stop().catch((error) => {
-      console.warn('Failed to stop the shared test MongoDB cleanly', error);
-    });
-    return stopPromise;
-  };
+  const stopMongo = () =>
+    managedReplSet
+      ? managedReplSet.stop().catch((error) => {
+          console.warn('Failed to stop the shared test MongoDB cleanly', error);
+        })
+      : Promise.resolve();
 
   const child = spawn(command, args, {
     cwd: process.cwd(),

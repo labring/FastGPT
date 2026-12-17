@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import JSZip from 'jszip';
+import { createFastZipBuffer, precompressZipPayload } from '@test/utils/fastZip';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import {
   readOfdFile,
@@ -134,29 +135,33 @@ describe('readOfdFile', () => {
   };
 
   const createPaddedPagesOfd = async (pageBytes: number, pageCount: number) => {
-    const zip = new JSZip();
-    zip.file(
-      'OFD.xml',
-      `<?xml version="1.0" encoding="UTF-8"?>
-<ofd:OFD xmlns:ofd="${OFD_NS}"><ofd:DocBody><ofd:DocRoot>Doc_0/Document.xml</ofd:DocRoot></ofd:DocBody></ofd:OFD>`
-    );
-    zip.file(
-      'Doc_0/Document.xml',
-      `<?xml version="1.0" encoding="UTF-8"?>
-<ofd:Document xmlns:ofd="${OFD_NS}"><ofd:Pages>${Array.from(
-        { length: pageCount },
-        (_, i) => `<ofd:Page BaseLoc="Pages/Page_${i}/Content.xml"/>`
-      ).join('')}</ofd:Pages></ofd:Document>`
-    );
-    for (let i = 0; i < pageCount; i++) {
-      zip.file(`Doc_0/Pages/Page_${i}/Content.xml`, padPageXml(pageBytes));
-    }
-    // 低压缩级别即可把填充注释压到很小，且远快于 level 9
-    return zip.generateAsync({
-      type: 'nodebuffer',
+    const precompressedPage = precompressZipPayload(padPageXml(pageBytes), {
       compression: 'DEFLATE',
-      compressionOptions: { level: 1 }
+      level: 1
     });
+    return createFastZipBuffer(
+      [
+        {
+          path: 'OFD.xml',
+          content: `<?xml version="1.0" encoding="UTF-8"?>
+<ofd:OFD xmlns:ofd="${OFD_NS}"><ofd:DocBody><ofd:DocRoot>Doc_0/Document.xml</ofd:DocRoot></ofd:DocBody></ofd:OFD>`
+        },
+        {
+          path: 'Doc_0/Document.xml',
+          content: `<?xml version="1.0" encoding="UTF-8"?>
+<ofd:Document xmlns:ofd="${OFD_NS}"><ofd:Pages>${Array.from(
+            { length: pageCount },
+            (_, i) => `<ofd:Page BaseLoc="Pages/Page_${i}/Content.xml"/>`
+          ).join('')}</ofd:Pages></ofd:Document>`
+        },
+        ...Array.from({ length: pageCount }, (_, i) => ({
+          path: `Doc_0/Pages/Page_${i}/Content.xml`,
+          content: '',
+          precompressed: precompressedPage
+        }))
+      ],
+      { compression: 'DEFLATE', level: 1 }
+    );
   };
 
   it('解析多页 OFD：页序、行序、标题、缩进分段与页码过滤', async () => {
@@ -377,28 +382,31 @@ describe('readOfdFile', () => {
   it(
     'ZIP entry 数量超过上限时拒绝',
     async () => {
-      const zip = new JSZip();
-      zip.file(
-        'OFD.xml',
-        `<?xml version="1.0" encoding="UTF-8"?>
+      const fillerPayload = precompressZipPayload('x', { compression: 'STORE' });
+      const buffer = createFastZipBuffer(
+        [
+          {
+            path: 'OFD.xml',
+            content: `<?xml version="1.0" encoding="UTF-8"?>
 <ofd:OFD xmlns:ofd="${OFD_NS}"><ofd:DocBody><ofd:DocRoot>Doc_0/Document.xml</ofd:DocRoot></ofd:DocBody></ofd:OFD>`
-      );
-      zip.file(
-        'Doc_0/Document.xml',
-        `<?xml version="1.0" encoding="UTF-8"?>
+          },
+          {
+            path: 'Doc_0/Document.xml',
+            content: `<?xml version="1.0" encoding="UTF-8"?>
 <ofd:Document xmlns:ofd="${OFD_NS}"><ofd:Pages><ofd:Page/></ofd:Pages></ofd:Document>`
+          },
+          {
+            path: 'Doc_0/Pages/Page_0/Content.xml',
+            content: `<ofd:Page xmlns:ofd="${OFD_NS}"><!--pad--></ofd:Page>`
+          },
+          ...Array.from({ length: 10000 }, (_, i) => ({
+            path: `filler/file_${i}.txt`,
+            content: '',
+            precompressed: fillerPayload
+          }))
+        ],
+        { compression: 'STORE' }
       );
-      zip.file(
-        'Doc_0/Pages/Page_0/Content.xml',
-        `<ofd:Page xmlns:ofd="${OFD_NS}"><!--pad--></ofd:Page>`
-      );
-      for (let i = 0; i < 10000; i++) {
-        zip.file(`filler/file_${i}.txt`, 'x');
-      }
-      const buffer = await zip.generateAsync({
-        type: 'nodebuffer',
-        compression: 'STORE'
-      });
 
       await expect(readOfdFile({ buffer, encoding: '', extension: 'ofd' })).rejects.toThrow(
         CommonErrEnum.officeConversionFailed
@@ -410,22 +418,25 @@ describe('readOfdFile', () => {
   it(
     '单个 XML 解压后超过 10MiB 时拒绝',
     async () => {
-      const zip = new JSZip();
-      zip.file(
-        'OFD.xml',
-        `<?xml version="1.0" encoding="UTF-8"?>
+      const buffer = createFastZipBuffer(
+        [
+          {
+            path: 'OFD.xml',
+            content: `<?xml version="1.0" encoding="UTF-8"?>
 <ofd:OFD xmlns:ofd="${OFD_NS}"><ofd:DocBody><ofd:DocRoot>Doc_0/Document.xml</ofd:DocRoot></ofd:DocBody></ofd:OFD>`
-      );
-      zip.file(
-        'Doc_0/Document.xml',
-        `<?xml version="1.0" encoding="UTF-8"?>
+          },
+          {
+            path: 'Doc_0/Document.xml',
+            content: `<?xml version="1.0" encoding="UTF-8"?>
 <ofd:Document xmlns:ofd="${OFD_NS}"><ofd:Pages><ofd:Page/></ofd:Pages></ofd:Document>`
+          },
+          {
+            path: 'Doc_0/Pages/Page_0/Content.xml',
+            content: 'x'.repeat(10 * MIB + 1)
+          }
+        ],
+        { compression: 'STORE' }
       );
-      zip.file('Doc_0/Pages/Page_0/Content.xml', 'x'.repeat(10 * MIB + 1));
-      const buffer = await zip.generateAsync({
-        type: 'nodebuffer',
-        compression: 'STORE'
-      });
 
       await expect(readOfdFile({ buffer, encoding: '', extension: 'ofd' })).rejects.toThrow(
         CommonErrEnum.officeConversionFailed

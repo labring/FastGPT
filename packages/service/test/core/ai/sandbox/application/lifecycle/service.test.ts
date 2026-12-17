@@ -88,10 +88,13 @@ vi.mock(
   })
 );
 vi.mock('@fastgpt/service/common/s3/sources/sandbox', () => ({ getS3SandboxSource: mocks.s3 }));
-vi.mock('@fastgpt/service/common/logger', () => ({
-  getLogger: () => ({ error: mocks.error, debug: vi.fn(), info: vi.fn(), warn: vi.fn() }),
-  LogCategories: { MODULE: { AI: { SANDBOX: 'sandbox' } } }
-}));
+vi.mock('@fastgpt/service/common/logger', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/service/common/logger')>();
+  return {
+    ...actual,
+    getLogger: () => ({ error: mocks.error, debug: vi.fn(), info: vi.fn(), warn: vi.fn() })
+  };
+});
 
 const sandboxId = 'activation-recovery-test';
 const teamId = 'activation-recovery-team';

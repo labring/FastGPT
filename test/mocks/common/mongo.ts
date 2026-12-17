@@ -19,7 +19,11 @@ const getDbName = (db: Mongoose) => {
   return dbName;
 };
 
-const connectTestMongo = async (props: { db: Mongoose; url: string; connectedCb?: () => void }) => {
+export const connectTestMongo = async (props: {
+  db: Mongoose;
+  url: string;
+  connectedCb?: () => void;
+}) => {
   const { db, url, connectedCb } = props;
 
   if (db.connection.readyState !== 0) {
@@ -35,7 +39,8 @@ const connectTestMongo = async (props: { db: Mongoose; url: string; connectedCb?
       maxPoolSize: 4,
       minPoolSize: 0,
       retryWrites: false,
-      serverSelectionTimeoutMS: 10000
+      serverSelectionTimeoutMS: 10000,
+      monitorCommands: true
     });
     // UUID 已保证首次连接的数据库独立；连接后删库会与 Mongoose 自动建表竞争。
     // 用例间文档清理和文件结束后的删库由 test/setup.ts 负责。

@@ -83,8 +83,44 @@ export const groupTestsByConfig = (testPaths) => {
   return [...configTests.values()];
 };
 
+/**
+ * 单文件或双文件场景维持单 worker，消除多余线程池冷启动开销；
+ * 传入目录或 3 个及以上测试文件时不再注入并行 CLI 标志，默认交由所属 Vitest 配置决定
+ * （避免覆盖集成 / Sandbox / Pro 显式声明的 `fileParallelism: false`）。
+ *
+ * @param {{ workspaceRoot: string; testPaths: string[]; vitestArgs?: string[] }} options
+ * @returns {string[]}
+ */
+export const buildParallelArgs = ({ workspaceRoot, testPaths, vitestArgs = [] }) => {
+  const hasExplicitWorkerArg = vitestArgs.some(
+    (arg) =>
+      arg === '--maxWorkers' ||
+      arg.startsWith('--maxWorkers=') ||
+      arg === '--fileParallelism' ||
+      arg.startsWith('--fileParallelism=') ||
+      arg === '--no-fileParallelism'
+  );
+  if (hasExplicitWorkerArg) {
+    return [];
+  }
+
+  const isMultiFileTarget =
+    testPaths.length >= 3 ||
+    testPaths.some((testPath) => {
+      const target = resolve(workspaceRoot, testPath);
+      return existsSync(target) && statSync(target).isDirectory();
+    });
+
+  if (isMultiFileTarget) {
+    return [];
+  }
+
+  return ['--maxWorkers=1', '--no-fileParallelism'];
+};
+
 const runWorkspaceTests = ({ workspaceRoot, configPath, testPaths, vitestArgs }) =>
   new Promise((resolvePromise, rejectPromise) => {
+    const parallelArgs = buildParallelArgs({ workspaceRoot, testPaths, vitestArgs });
     const child = spawn(
       'pnpm',
       [
@@ -94,8 +130,7 @@ const runWorkspaceTests = ({ workspaceRoot, configPath, testPaths, vitestArgs })
         '--config',
         basename(configPath),
         '--coverage.enabled=false',
-        '--maxWorkers=1',
-        '--no-fileParallelism',
+        ...parallelArgs,
         ...testPaths,
         ...vitestArgs
       ],

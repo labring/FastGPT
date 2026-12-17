@@ -117,14 +117,17 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
   };
 });
 
-vi.mock('@fastgpt/service/common/logger', () => ({
-  getLogger: () => ({
-    info: mocks.loggerInfo,
-    warn: mocks.loggerWarn,
-    error: mocks.loggerError
-  }),
-  LogCategories: { MODULE: { USER: { TEAM: 'team' } } }
-}));
+vi.mock('@fastgpt/service/common/logger', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/service/common/logger')>();
+  return {
+    ...actual,
+    getLogger: () => ({
+      info: mocks.loggerInfo,
+      warn: mocks.loggerWarn,
+      error: mocks.loggerError
+    })
+  };
+});
 
 import { teamDeleteProcessor } from '@fastgpt/service/support/user/team/delete/processor';
 
