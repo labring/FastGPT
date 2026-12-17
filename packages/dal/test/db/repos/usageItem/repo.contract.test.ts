@@ -485,7 +485,7 @@ describe('UsageItemRepository contract suite', () => {
             usageId: new Types.ObjectId(usageId),
             name: 'Legacy BSON Numeric Row',
             amount: Decimal128.fromString('12.345'),
-            itemType: Long.fromNumber(UsageItemTypeEnum.training_qa),
+            itemType: Decimal128.fromString(String(UsageItemTypeEnum.training_qa)),
             time: new Date('2026-12-01T00:00:00.000Z'),
             inputTokens: Long.fromNumber(1024),
             outputTokens: Decimal128.fromString('256'),
