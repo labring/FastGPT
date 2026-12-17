@@ -2,10 +2,92 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
+import {
+  EntityIdSchema,
+  isValidEntityId,
+  normalizeEntityId
+} from '@fastgpt/global/common/string/entityId';
+import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { ChatRoleEnum, type ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
-import type { ChatHistoryItemResType } from '@fastgpt/global/core/chat/type';
+import {
+  ChatHistoryItemResSchema,
+  type ChatHistoryItemResType
+} from '@fastgpt/global/core/chat/type';
 import { childrenResponseFields } from '@fastgpt/global/core/chat/utils/mergeNode';
+import type { SearchDataResponseQuoteListItemType } from '@fastgpt/global/core/dataset/type';
+import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { getChatItemResponseData } from '@fastgpt/service/core/chat/nodeResponseStorage';
+import { getCitedQuotesFromResponses } from '@/global/core/chat/utils';
+
+/**
+ * 在历史内联 `chat_items.responseData` 读取边界收窄单条引用快照：
+ * 仅保留具备合法实体 ID（兼容历史字符串与 BSON ObjectId，统一规范为小写 hex）的条目。
+ */
+const parseInlineQuoteItem = (raw: unknown): SearchDataResponseQuoteListItemType | null => {
+  if (!isPlainRecord(raw)) return null;
+
+  const parsedId = EntityIdSchema.safeParse(raw.id);
+  const parsedCollectionId = EntityIdSchema.safeParse(raw.collectionId);
+  if (!parsedId.success || !parsedCollectionId.success) {
+    return null;
+  }
+
+  return {
+    id: parsedId.data,
+    collectionId: parsedCollectionId.data,
+    datasetId: typeof raw.datasetId === 'string' ? raw.datasetId : '',
+    sourceName: typeof raw.sourceName === 'string' ? raw.sourceName : '',
+    chunkIndex:
+      typeof raw.chunkIndex === 'number' && Number.isFinite(raw.chunkIndex) ? raw.chunkIndex : 0,
+    score: []
+  };
+};
+
+/**
+ * 在历史内联 `chat_items.responseData` 读取边界递归校验节点、子响应列表与引用字段，
+ * 跳过 `null`/原始值等损坏条目，避免单条异常节点导致整条消息的合法引用无法鉴权。
+ * 刻意不复制 `retrievalResults`，确保仅有效 `quoteList` 与子响应树进入鉴权计算。
+ */
+const parseInlineResponseNodes = (raw: unknown): ChatHistoryItemResType[] => {
+  if (!Array.isArray(raw)) return [];
+
+  const nodes: ChatHistoryItemResType[] = [];
+  for (const entry of raw) {
+    if (!isPlainRecord(entry)) continue;
+
+    const parsedModuleType = ChatHistoryItemResSchema.shape.moduleType.safeParse(entry.moduleType);
+    const quoteList: SearchDataResponseQuoteListItemType[] = [];
+    if (Array.isArray(entry.quoteList)) {
+      for (const rawQuote of entry.quoteList) {
+        const parsedQuote = parseInlineQuoteItem(rawQuote);
+        if (parsedQuote) {
+          quoteList.push(parsedQuote);
+        }
+      }
+    }
+
+    const node: ChatHistoryItemResType = {
+      id: typeof entry.id === 'string' ? entry.id : '',
+      nodeId: typeof entry.nodeId === 'string' ? entry.nodeId : '',
+      moduleName: typeof entry.moduleName === 'string' ? entry.moduleName : '',
+      moduleType: parsedModuleType.success ? parsedModuleType.data : FlowNodeTypeEnum.emptyNode,
+      ...(quoteList.length > 0 ? { quoteList } : {})
+    };
+
+    for (const field of childrenResponseFields) {
+      const rawChildren = entry[field];
+      if (!Array.isArray(rawChildren)) continue;
+      const parsedChildren = parseInlineResponseNodes(rawChildren);
+      if (parsedChildren.length > 0) {
+        node[field] = parsedChildren;
+      }
+    }
+
+    nodes.push(node);
+  }
+
+  return nodes;
+};
 
 /**
  * 校验文档是否来自当前会话引用。
@@ -26,9 +108,9 @@ export const authCollectionInChat = async ({
 }) => {
   const isAuthorized = await injectRepo(ChatItemRepoToken).areCollectionsCitedInLatestAiItems({
     sourceType,
-    sourceId: String(sourceId),
+    sourceId: normalizeEntityId(String(sourceId)),
     chatId,
-    collectionIds: collectionIds.map(String)
+    collectionIds: collectionIds.map((id) => normalizeEntityId(String(id)))
   });
 
   if (isAuthorized) {
@@ -38,8 +120,10 @@ export const authCollectionInChat = async ({
 };
 
 /**
- * 收集单条 AI 消息节点响应树中实际向用户展示引用的 `(collectionId, id)` 集合。
- * 仅读取各节点 `quoteList` 并递归子响应；刻意排除 `retrievalResults`，防止关闭全文权限时泄露未引用分片。
+ * 收集单条 AI 消息实际向用户展示引用的 `(collectionId, id)` 白名单集合（均规范化为小写 24 位 hex）。
+ *
+ * 复用展示侧 `getCitedQuotesFromResponses` 规则：由服务端保存的回答正文（CITE/QUOTE 标记）与
+ * `datasetSearchNode.quoteList` 共同推导可见分片，刻意排除 `retrievalResults` 及正文未引用的搜索结果。
  */
 export const getCitedQuoteKeysInChatItem = async ({
   sourceType,
@@ -52,12 +136,15 @@ export const getCitedQuoteKeysInChatItem = async ({
   chatId: string;
   chatItemDataId: string;
 }): Promise<{ allowedKeys: Set<string>; allowedDataIds: Set<string> }> => {
-  const normalizedSourceId = String(sourceId);
-  const chatData = await injectRepo(ChatItemRepoToken).findAiInlineResponseByDataId({
+  const normalizedSourceId = normalizeEntityId(String(sourceId));
+  const chatData = await injectRepo(ChatItemRepoToken).findByDataId({
     sourceType,
     sourceId: normalizedSourceId,
     chatId,
-    dataId: chatItemDataId
+    dataId: chatItemDataId,
+    obj: ChatRoleEnum.AI,
+    includeDeleted: true,
+    fields: ['obj', 'value', 'responseData']
   });
 
   const allowedKeys = new Set<string>();
@@ -66,44 +153,36 @@ export const getCitedQuoteKeysInChatItem = async ({
     return { allowedKeys, allowedDataIds };
   }
 
-  const hasInlineResponseData = Object.prototype.hasOwnProperty.call(chatData, 'responseData');
+  const hasInlineResponseData = Object.hasOwn(chatData, 'responseData');
   const flowResponses = await getChatItemResponseData({
     sourceType,
     sourceId: normalizedSourceId,
     chatId,
     chatItemDataId,
     fallbackResponseData: hasInlineResponseData
-      ? (chatData.responseData as ChatHistoryItemResType[] | null | undefined) || []
+      ? parseInlineResponseNodes(chatData.responseData)
       : undefined
   });
 
-  const collectFromNodes = (nodes: ChatHistoryItemResType[]) => {
-    for (const node of nodes) {
-      if (Array.isArray(node.quoteList)) {
-        for (const quote of node.quoteList) {
-          if (quote?.id && quote?.collectionId) {
-            const colId = String(quote.collectionId);
-            const quoteId = String(quote.id);
-            allowedKeys.add(`${colId}:${quoteId}`);
-            allowedDataIds.add(quoteId);
-          }
-        }
-      }
-      for (const field of childrenResponseFields) {
-        const children = node[field];
-        if (Array.isArray(children) && children.length > 0) {
-          collectFromNodes(children);
-        }
-      }
-    }
-  };
+  const citedQuotes = getCitedQuotesFromResponses({
+    value: chatData.value,
+    responseData: flowResponses
+  });
 
-  collectFromNodes(flowResponses);
+  for (const quote of citedQuotes) {
+    const parsedColId = EntityIdSchema.safeParse(quote.collectionId);
+    const parsedQuoteId = EntityIdSchema.safeParse(quote.id);
+    if (parsedColId.success && parsedQuoteId.success) {
+      allowedKeys.add(`${parsedColId.data}:${parsedQuoteId.data}`);
+      allowedDataIds.add(parsedQuoteId.data);
+    }
+  }
+
   return { allowedKeys, allowedDataIds };
 };
 
 /**
- * 在未开启“显示全文（showFullText）”时，校验待读取的 `datasetDataIds` 是否全部属于该条 AI 消息实际引用的分片。
+ * 在未开启“显示全文（showFullText）”时，校验待读取的 `datasetDataIds` 是否全部属于该条 AI 消息实际展示的引用分片。
  */
 export const assertCitedQuotesInChatItem = async ({
   sourceType,
@@ -122,18 +201,26 @@ export const assertCitedQuotesInChatItem = async ({
 }) => {
   if (datasetDataIds.length === 0) return;
 
+  if (
+    datasetDataIds.some((id) => !isValidEntityId(id)) ||
+    collectionIds.some((id) => !isValidEntityId(id))
+  ) {
+    return Promise.reject(ChatErrEnum.unAuthChat);
+  }
+
+  const normalizedCollectionIds = collectionIds.map(normalizeEntityId);
+  const normalizedDatasetDataIds = datasetDataIds.map(normalizeEntityId);
+
   const { allowedKeys } = await getCitedQuoteKeysInChatItem({
     sourceType,
     sourceId,
     chatId,
     chatItemDataId
   });
-  const normalizedCollectionIds = collectionIds.map(String);
 
-  const isAllCited = datasetDataIds.every((dataId) => {
-    const normalizedDataId = String(dataId);
-    return normalizedCollectionIds.some((colId) => allowedKeys.has(`${colId}:${normalizedDataId}`));
-  });
+  const isAllCited = normalizedDatasetDataIds.every((dataId) =>
+    normalizedCollectionIds.some((colId) => allowedKeys.has(`${colId}:${dataId}`))
+  );
 
   if (!isAllCited) {
     return Promise.reject(ChatErrEnum.unAuthChat);

@@ -1,6 +1,8 @@
 import type { ChatItemRepository } from '@fastgpt/dal/db/repos/chatItem/repo.type';
 import type { DatasetDataRepository } from '@fastgpt/dal/db/repos/datasetData/repo.type';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
+import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
+import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { GetQuoteResponseSchema } from '@fastgpt/global/openapi/core/chat/record/api';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { createNextHttpContext } from '@test/utils/httpFixture';
@@ -12,9 +14,10 @@ const datasetDataRepoOverrides = vi.hoisted((): Partial<DatasetDataRepository> =
 const mocks = vi.hoisted(() => ({
   authChatTargetCrud: vi.fn(),
   authCollectionInChat: vi.fn(),
-  assertCitedQuotesInChatItem: vi.fn(),
   findChatItem: vi.fn(),
-  findQuoteItemsByIds: vi.fn()
+  findChatItemByDataId: vi.fn(),
+  findQuoteItemsByIds: vi.fn(),
+  getChatItemResponseData: vi.fn()
 }));
 
 vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
@@ -42,9 +45,13 @@ vi.mock('@fastgpt/service/core/chat/auth', () => ({
   authChatTargetCrud: mocks.authChatTargetCrud
 }));
 
-vi.mock('@/service/support/permission/auth/chat', () => ({
-  authCollectionInChat: mocks.authCollectionInChat,
-  assertCitedQuotesInChatItem: mocks.assertCitedQuotesInChatItem
+vi.mock('@fastgpt/service/core/chat/nodeResponseStorage', () => ({
+  getChatItemResponseData: mocks.getChatItemResponseData
+}));
+
+vi.mock('@/service/support/permission/auth/chat', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/service/support/permission/auth/chat')>()),
+  authCollectionInChat: mocks.authCollectionInChat
 }));
 
 import handler from '@/pages/api/core/chat/record/getQuote';
@@ -53,8 +60,10 @@ const appId = '68ad85a7463006c963799a05';
 const chatId = 'chat_quote_error_contract';
 const chatItemDataId = 'quote_ai_response';
 const collectionId = '68ad85a7463006c963799a06';
+const otherCollectionId = '68ad85a7463006c963799a26';
 const deletedCollectionId = '68ad85a7463006c963799a16';
 const validDataId = '68ad85a7463006c963799a09';
+const uncitedSiblingDataId = '68ad85a7463006c963799a29';
 const deletedDataId = '68ad85a7463006c963799a19';
 const teamId = '68ad85a7463006c963799a07';
 const datasetId = '68ad85a7463006c963799a08';
@@ -81,9 +90,9 @@ describe('getQuote handler', () => {
       showFullText: true
     });
     mocks.authCollectionInChat.mockResolvedValue(undefined);
-    mocks.assertCitedQuotesInChatItem.mockResolvedValue(undefined);
     mocks.findChatItem.mockResolvedValue({ time: chatTime });
     chatItemRepoOverrides.findTimeByDataId = mocks.findChatItem;
+    chatItemRepoOverrides.findByDataId = mocks.findChatItemByDataId;
     mocks.findQuoteItemsByIds.mockResolvedValue([]);
     datasetDataRepoOverrides.findQuoteItemsByIds = mocks.findQuoteItemsByIds;
   });
@@ -169,10 +178,10 @@ describe('getQuote handler', () => {
       a: 'matched answer',
       index: 1
     });
-    expect(mocks.assertCitedQuotesInChatItem).not.toHaveBeenCalled();
+    expect(mocks.findChatItemByDataId).not.toHaveBeenCalled();
   });
 
-  it('rejects uncited chunks when showFullText is false without querying DatasetData repo', async () => {
+  it('rejects uncited chunk from the same search node before querying DatasetData repo when showFullText is false', async () => {
     mocks.authChatTargetCrud.mockResolvedValue({
       sourceType: 'app',
       sourceId: appId,
@@ -180,7 +189,23 @@ describe('getQuote handler', () => {
       showCite: true,
       showFullText: false
     });
-    mocks.assertCitedQuotesInChatItem.mockRejectedValue(ChatErrEnum.unAuthChat);
+    mocks.findChatItemByDataId.mockResolvedValue({
+      _id: '68ad85a7463006c963799a99',
+      obj: ChatRoleEnum.AI,
+      value: [{ text: { content: `only cites [${validDataId}](CITE)` } }]
+    });
+    mocks.getChatItemResponseData.mockResolvedValue([
+      {
+        id: 'search-1',
+        nodeId: 'n1',
+        moduleName: 'search',
+        moduleType: FlowNodeTypeEnum.datasetSearchNode,
+        quoteList: [
+          { id: validDataId, collectionId },
+          { id: uncitedSiblingDataId, collectionId }
+        ]
+      }
+    ]);
 
     await expect(
       invokeGetQuote({
@@ -188,22 +213,27 @@ describe('getQuote handler', () => {
         chatId,
         chatItemDataId,
         collectionIdList: [collectionId],
+        datasetDataIdList: [uncitedSiblingDataId]
+      })
+    ).rejects.toBe(ChatErrEnum.unAuthChat);
+
+    expect(mocks.findQuoteItemsByIds).not.toHaveBeenCalled();
+
+    // Same cited chunk ID paired with a different collection ID must also be rejected before querying DB
+    await expect(
+      invokeGetQuote({
+        appId,
+        chatId,
+        chatItemDataId,
+        collectionIdList: [otherCollectionId],
         datasetDataIdList: [validDataId]
       })
     ).rejects.toBe(ChatErrEnum.unAuthChat);
 
-    expect(mocks.assertCitedQuotesInChatItem).toHaveBeenCalledWith({
-      sourceType: 'app',
-      sourceId: appId,
-      chatId,
-      chatItemDataId,
-      collectionIds: [collectionId],
-      datasetDataIds: [validDataId]
-    });
     expect(mocks.findQuoteItemsByIds).not.toHaveBeenCalled();
   });
 
-  it('returns cited chunks when showFullText is false and assertCitedQuotesInChatItem succeeds', async () => {
+  it('normalizes uppercase request IDs and returns cited chunks when showFullText is false', async () => {
     mocks.authChatTargetCrud.mockResolvedValue({
       sourceType: 'app',
       sourceId: appId,
@@ -211,6 +241,23 @@ describe('getQuote handler', () => {
       showCite: true,
       showFullText: false
     });
+    mocks.findChatItemByDataId.mockResolvedValue({
+      _id: '68ad85a7463006c963799a99',
+      obj: ChatRoleEnum.AI,
+      value: [{ text: { content: `cites [${validDataId}](CITE)` } }]
+    });
+    mocks.getChatItemResponseData.mockResolvedValue([
+      {
+        id: 'search-1',
+        nodeId: 'n1',
+        moduleName: 'search',
+        moduleType: FlowNodeTypeEnum.datasetSearchNode,
+        quoteList: [
+          { id: validDataId, collectionId },
+          { id: uncitedSiblingDataId, collectionId }
+        ]
+      }
+    ]);
     mocks.findQuoteItemsByIds.mockResolvedValue([
       {
         _id: validDataId,
@@ -228,12 +275,21 @@ describe('getQuote handler', () => {
         appId,
         chatId,
         chatItemDataId,
-        collectionIdList: [collectionId],
-        datasetDataIdList: [validDataId]
+        collectionIdList: [collectionId.toUpperCase()],
+        datasetDataIdList: [validDataId.toUpperCase()]
       })
     );
 
-    expect(mocks.assertCitedQuotesInChatItem).toHaveBeenCalledTimes(1);
+    expect(mocks.authCollectionInChat).toHaveBeenCalledWith({
+      sourceType: 'app',
+      sourceId: appId,
+      chatId,
+      collectionIds: [collectionId]
+    });
+    expect(mocks.findQuoteItemsByIds).toHaveBeenCalledWith({
+      ids: [validDataId],
+      collectionIds: [collectionId]
+    });
     expect(result).toHaveLength(1);
     expect(result[0]._id).toBe(validDataId);
   });

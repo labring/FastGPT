@@ -17,7 +17,7 @@ import {
   type GetQuoteResponseType
 } from '@fastgpt/global/openapi/core/chat/record/api';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
-import { isValidEntityId } from '@fastgpt/global/common/string/entityId';
+import { isValidEntityId, normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 
 async function handler(req: ApiRequestProps): Promise<GetQuoteResponseType> {
   const {
@@ -45,6 +45,20 @@ async function handler(req: ApiRequestProps): Promise<GetQuoteResponseType> {
   });
   const resolvedSourceId = authRes.sourceId;
 
+  if (!authRes.chat || !authRes.showCite) {
+    return Promise.reject(ChatErrEnum.unAuthChat);
+  }
+
+  if (
+    datasetDataIdList.some((id) => !isValidEntityId(id)) ||
+    collectionIdList.some((id) => !isValidEntityId(id))
+  ) {
+    throw new Error('Invalid datasetDataId or collectionId');
+  }
+
+  const normalizedDatasetDataIds = datasetDataIdList.map(normalizeEntityId);
+  const normalizedCollectionIds = collectionIdList.map(normalizeEntityId);
+
   const [chatItem] = await Promise.all([
     injectRepo(ChatItemRepoToken).findTimeByDataId({
       sourceType,
@@ -56,18 +70,11 @@ async function handler(req: ApiRequestProps): Promise<GetQuoteResponseType> {
       sourceType,
       sourceId: resolvedSourceId,
       chatId: chatId!,
-      collectionIds: collectionIdList
+      collectionIds: normalizedCollectionIds
     })
   ]);
-  if (!authRes.chat || !chatItem || !authRes.showCite) {
+  if (!chatItem) {
     return Promise.reject(ChatErrEnum.unAuthChat);
-  }
-
-  if (
-    datasetDataIdList.some((id) => !isValidEntityId(String(id))) ||
-    collectionIdList.some((id) => !isValidEntityId(String(id)))
-  ) {
-    throw new Error('Invalid datasetDataId or collectionId');
   }
 
   // 未授权查看全文时，只允许读取当前消息实际引用的分片，阻止遍历同文档其他分片 ID。
@@ -77,14 +84,14 @@ async function handler(req: ApiRequestProps): Promise<GetQuoteResponseType> {
       sourceId: resolvedSourceId,
       chatId: chatId!,
       chatItemDataId,
-      collectionIds: collectionIdList.map(String),
-      datasetDataIds: datasetDataIdList.map(String)
+      collectionIds: normalizedCollectionIds,
+      datasetDataIds: normalizedDatasetDataIds
     });
   }
 
   const list = await injectRepo(DatasetDataRepoToken).findQuoteItemsByIds({
-    ids: datasetDataIdList.map(String),
-    collectionIds: collectionIdList.map(String)
+    ids: normalizedDatasetDataIds,
+    collectionIds: normalizedCollectionIds
   });
 
   const formatPreviewUrlList = await getFormatDatasetCiteList(list, {
