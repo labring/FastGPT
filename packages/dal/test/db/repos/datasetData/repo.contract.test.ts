@@ -911,8 +911,7 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
     const imageRefs = await repo.listImageRefsByCollections({
       teamId,
       datasetIds: [datasetId],
-      collectionIds,
-      requireImageIdExists: true
+      collectionIds
     });
     expect(imageRefs).toHaveLength(total);
   }, 60_000);

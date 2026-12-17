@@ -79,7 +79,6 @@ import {
   type DatasetCollectionArchiveItemDTO,
   type DatasetCollectionAuditDisplayDTO,
   type DatasetCollectionChunkImageScopeDTO,
-  type DatasetCollectionCleanupTargetDTO,
   type DatasetCollectionDTO,
   type DatasetCollectionIdDatasetDTO,
   type DatasetCollectionIdParentDTO,
@@ -838,20 +837,23 @@ export class MongoDatasetCollectionRepository
     collectionIds,
     tx
   }: Parameters<DatasetCollectionRepository['markForDeletion']>[0]) {
-    const now = new Date();
+    const scope = { teamId: this.oid(teamId), datasetId: this.oid(datasetId), deleteTime: null };
+    const update = {
+      $set: { deleteTime: new Date(), forbid: true },
+      $unset: { training: 1, externalFileId: 1 }
+    };
+    // 站点重建直接按库标记，避免先把所有集合 ID 拉回内存。
+    if (collectionIds === 'all') {
+      return (await this.model.updateMany(scope, update, this.txOpts(tx))).modifiedCount;
+    }
     let count = 0;
     for (const ids of this.chunkBatch(
       this.validUniqueOids(collectionIds),
       MAX_MONGO_INSERT_CHUNK_SIZE
     )) {
       const result = await this.model.updateMany(
-        {
-          teamId: this.oid(teamId),
-          datasetId: this.oid(datasetId),
-          _id: { $in: ids },
-          deleteTime: null
-        },
-        { $set: { deleteTime: now, forbid: true }, $unset: { training: 1, externalFileId: 1 } },
+        { ...scope, _id: { $in: ids } },
+        update,
         this.txOpts(tx)
       );
       count += result.modifiedCount;
@@ -938,29 +940,6 @@ export class MongoDatasetCollectionRepository
         ...(teamOid !== undefined ? { teamId: teamOid } : {}),
         ...(markedOnly ? { deleteTime: { $type: 'date' as const } } : {}),
         _id: idFilter
-      })
-    });
-  }
-
-  async deleteByDatasets({
-    teamId,
-    datasetIds,
-    tx
-  }: { teamId: string; datasetIds: readonly string[] } & DbWriteOptions): Promise<number> {
-    const txOpts = this.txOpts(tx);
-    const teamOid = this.tryOid(teamId);
-    const datasetOids = this.validUniqueOids(datasetIds);
-    if (teamOid === null || datasetOids.length === 0) {
-      return 0;
-    }
-
-    return this.deleteManyByInChunks({
-      values: datasetOids,
-      chunkSize: MAX_MONGO_INSERT_CHUNK_SIZE,
-      txOpts,
-      buildFilter: (datasetFilter) => ({
-        teamId: teamOid,
-        datasetId: datasetFilter
       })
     });
   }
@@ -2182,34 +2161,6 @@ export class MongoDatasetCollectionRepository
       .limit(100)
       .lean();
     return rows.map((row) => this.parseRow(row, DatasetCollectionCleanupTargetReadSchema));
-  }
-
-  async listDatasetCleanupTargets({
-    teamId,
-    datasetIds,
-    tx,
-    useReadReplica
-  }: { teamId: string; datasetIds: readonly string[] } & DbReadOptions): Promise<
-    DatasetCollectionCleanupTargetDTO[]
-  > {
-    const readOpts = this.readOpts({ tx, useReadReplica });
-    const teamOid = this.tryOid(teamId);
-    const datasetOids = this.validUniqueOids(datasetIds);
-    if (teamOid === null || datasetOids.length === 0) {
-      return [];
-    }
-
-    return this.findManyByInChunks({
-      values: datasetOids,
-      chunkSize: MAX_MONGO_INSERT_CHUNK_SIZE,
-      projection: CLEANUP_TARGET_PROJECTION,
-      readSchema: DatasetCollectionCleanupTargetReadSchema,
-      readOpts,
-      buildFilter: (datasetFilter) => ({
-        teamId: teamOid,
-        datasetId: datasetFilter
-      })
-    });
   }
 
   /* ============ 4. API 知识库同步 ============ */

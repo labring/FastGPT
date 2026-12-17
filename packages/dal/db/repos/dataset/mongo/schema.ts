@@ -93,6 +93,7 @@ export type DatasetMongoDoc = {
     url: string;
     selector?: string;
   } | null;
+  websiteRebuildPending?: boolean;
   chunkSettings?: ChunkSettingsType | null;
   sangforFileParseConfig?: IultmzhFileParseConfigType | null;
   inheritPermission?: boolean | null;
@@ -199,6 +200,7 @@ const DatasetMongoSchema = new Schema<DatasetMongoDoc>(
         }
       }
     },
+    websiteRebuildPending: Boolean,
     chunkSettings: {
       type: DatasetChunkSettingsMongoSchema
     },

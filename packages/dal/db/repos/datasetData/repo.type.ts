@@ -757,8 +757,7 @@ export type DatasetDataRepository = {
     params: {
       teamId: string;
       datasetIds: readonly string[];
-      collectionIds?: readonly string[];
-      requireImageIdExists?: boolean;
+      collectionIds: readonly string[];
     } & DbReadOptions
   ) => Promise<DatasetDataImageRefDTO[]>;
 

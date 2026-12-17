@@ -899,52 +899,27 @@ export class MongoDatasetDataRepository
     teamId,
     datasetIds,
     collectionIds,
-    requireImageIdExists = false,
     tx,
     useReadReplica
-  }: {
-    teamId: string;
-    datasetIds: readonly string[];
-    collectionIds?: readonly string[];
-    requireImageIdExists?: boolean;
-  } & DbReadOptions): Promise<DatasetDataImageRefDTO[]> {
-    const readOpts = this.readOpts({ tx, useReadReplica });
+  }: Parameters<DatasetDataRepository['listImageRefsByCollections']>[0]): Promise<
+    DatasetDataImageRefDTO[]
+  > {
     const teamOid = this.tryOid(teamId);
     const datasetOids = this.validUniqueOids(datasetIds);
-    if (teamOid === null || datasetOids.length === 0) {
-      return [];
-    }
+    const collectionOids = this.validUniqueOids(collectionIds);
+    if (teamOid === null || !datasetOids.length || !collectionOids.length) return [];
 
     const datasetFilter = buildEqOrInFilter(datasetOids);
-
-    if (collectionIds !== undefined) {
-      const collectionOids = this.validUniqueOids(collectionIds);
-      if (collectionOids.length === 0) {
-        return [];
-      }
-      return this.findManyByInChunks({
-        values: collectionOids,
-        projection: DATASET_DATA_IMAGE_REF_PROJECTION,
-        readSchema: DatasetDataImageRefReadSchema,
-        readOpts,
-        buildFilter: (collectionFilter) => ({
-          teamId: teamOid,
-          datasetId: datasetFilter,
-          collectionId: collectionFilter,
-          ...(requireImageIdExists ? { imageId: { $exists: true } } : {})
-        })
-      });
-    }
-
     return this.findManyByInChunks({
-      values: datasetOids,
+      values: collectionOids,
       projection: DATASET_DATA_IMAGE_REF_PROJECTION,
       readSchema: DatasetDataImageRefReadSchema,
-      readOpts,
-      buildFilter: (dsFilter) => ({
+      readOpts: this.readOpts({ tx, useReadReplica }),
+      buildFilter: (collectionFilter) => ({
         teamId: teamOid,
-        datasetId: dsFilter,
-        ...(requireImageIdExists ? { imageId: { $exists: true } } : {})
+        datasetId: datasetFilter,
+        collectionId: collectionFilter,
+        imageId: { $exists: true }
       })
     });
   }

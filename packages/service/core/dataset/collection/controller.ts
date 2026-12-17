@@ -6,6 +6,7 @@ import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import {
   DatasetCollectionDataProcessModeEnum,
   DatasetCollectionTypeEnum,
+  DatasetTypeEnum,
   TrainingModeEnum
 } from '@fastgpt/global/core/dataset/constants';
 import type {
@@ -29,6 +30,7 @@ import type { ModelHandle } from '../../ai/model/catalog/handle';
 import { getDatasetModelReference } from '../model';
 import { rawText2Chunks, type DatasetImportTable } from '../read';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
 import { DatasetParseChunkRepoToken } from '@fastgpt/dal/db/repos/datasetParseChunk/repo';
@@ -1210,7 +1212,7 @@ export const delCollectionRelatedSource = async ({
   });
 };
 
-/** 图片集合的独立图片按实际 key 回收，分块内嵌图片由文档前缀统一回收。 */
+/** 独立图片和源文件按所属知识库的实际 key 回收，分块内嵌图片由文档前缀统一回收。 */
 const ownedFileKeys = (rows: { datasetId: string; imageId?: string | null }[]) =>
   rows.flatMap(({ datasetId, imageId }) =>
     imageId &&
@@ -1234,6 +1236,31 @@ async function deleteImages(
   const prefixes = getChunkImageCleanupPrefixes(scopes);
   if (prefixes.length)
     await scheduleS3Deletion({ bucketName: 'private', prefixes, delayMs: 0, tx });
+}
+
+/** 单个知识库内按范围标记，事务提交后唤醒同一删除队列。 */
+export async function markCollectionsForDeletion({
+  teamId,
+  datasetId,
+  collectionIds,
+  tx
+}: {
+  teamId: string;
+  datasetId: string;
+  collectionIds: readonly string[] | 'all';
+  tx: DbSession;
+}) {
+  const count = await injectRepo(DatasetCollectionRepoToken).markForDeletion({
+    teamId,
+    datasetId,
+    collectionIds,
+    tx
+  });
+  if (count) {
+    tx.afterCommit(async () => {
+      await collectionDeleteMQService.addJob({ teamId, datasetId });
+    });
+  }
 }
 
 /** 完整删除在原事务内标记。重训、替换需保留源文件并原子换代，仍同步清除旧版本。 */
@@ -1286,12 +1313,8 @@ export async function delCollection({
       idsByDataset.set(datasetId, ids);
     }
     await deleteFiles(parseRawTextKeys, tx);
-    for (const [datasetId, ids] of idsByDataset) {
-      const count = await repo.markForDeletion({ teamId, datasetId, collectionIds: ids, tx });
-      if (count)
-        tx.afterCommit(async () => {
-          await collectionDeleteMQService.addJob({ teamId, datasetId });
-        });
+    for (const [datasetId, collectionIds] of idsByDataset) {
+      await markCollectionsForDeletion({ teamId, datasetId, collectionIds, tx });
     }
     return;
   }
@@ -1341,6 +1364,8 @@ export async function cleanupDeletedCollections({ teamId, datasetId }: DatasetDe
   const repo = injectRepo(DatasetCollectionRepoToken);
   const data = injectRepo(DatasetDataRepoToken);
   const qa = injectRepo(DatasetQaTrainingRepoToken);
+  // 历史站点的独立图片也可能挂在链接等普通集合上，仍按旧分块的实际 key 清理。
+  const dataset = await injectRepo(DatasetRepoToken).findTypeAndApiServer({ teamId, datasetId });
   // 只在当前任务中隔离坏数据，保留删除标记，修复后由补建任务继续回收。
   const excluded = new Set<string>();
   const validBatch = <T extends object>(
@@ -1380,7 +1405,11 @@ export async function cleanupDeletedCollections({ teamId, datasetId }: DatasetDe
           await scheduleBatchVectorDeletion({ teamId, rows, tx });
           const images = new Set(
             collections
-              .filter((item) => item.type === DatasetCollectionTypeEnum.images)
+              .filter(
+                (item) =>
+                  dataset?.type === DatasetTypeEnum.websiteDataset ||
+                  item.type === DatasetCollectionTypeEnum.images
+              )
               .map((item) => item._id)
           );
           await deleteFiles(ownedFileKeys(rows.filter((row) => images.has(row.collectionId))), tx);

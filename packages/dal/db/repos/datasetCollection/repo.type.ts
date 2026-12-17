@@ -865,7 +865,7 @@ export type DatasetCollectionRepository = {
     params: {
       teamId: string;
       datasetId: string;
-      collectionIds: readonly string[];
+      collectionIds: readonly string[] | 'all';
     } & DbWriteOptions
   ) => Promise<number>;
   iterateDeletionDatasets: () => AsyncGenerator<{ _id: string; teamId: string }>;
@@ -893,9 +893,6 @@ export type DatasetCollectionRepository = {
         | { markedOnly?: boolean; includeDeleting?: never }
         | { markedOnly?: never; includeDeleting: true }
       )
-  ) => Promise<number>;
-  deleteByDatasets: (
-    params: { teamId: string; datasetIds: readonly string[] } & DbWriteOptions
   ) => Promise<number>;
 
   /* ---- 目录树、路径、权限与所有权 ---- */
@@ -1063,9 +1060,6 @@ export type DatasetCollectionRepository = {
   ) => Promise<DatasetCollectionParseRawTextKeyDTO[]>;
   listDatasetDeletionBatch: (
     params: { teamId: string; datasetId: string } & DbWriteOptions
-  ) => Promise<DatasetCollectionCleanupTargetDTO[]>;
-  listDatasetCleanupTargets: (
-    params: { teamId: string; datasetIds: readonly string[] } & DbReadOptions
   ) => Promise<DatasetCollectionCleanupTargetDTO[]>;
 
   /* ---- API 知识库同步与历史 SYSTEM_ROOT 清理 ---- */
