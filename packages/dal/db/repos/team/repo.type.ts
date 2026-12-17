@@ -266,6 +266,11 @@ export const UpdateTeamSettingsWriteSchema = z.object({
 });
 export type UpdateTeamSettingsWriteInput = z.input<typeof UpdateTeamSettingsWriteSchema>;
 
+/** 原子余额领取窄只读视图：命中文档必须可解析为有限正数，否则触发 `DbRecordCorruptedError` 回滚事务。 */
+export const TeamClaimedBalanceReadSchema = z.object({
+  balance: z.number().finite().positive()
+});
+
 /** `teams` 领域仓储接口（100% 数据库无关，Phase 1A 仅提供 MongoDB 实现）。 */
 export type TeamRepository = {
   iterateMarkedDeletionIds: () => AsyncGenerator<string>;

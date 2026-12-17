@@ -20,6 +20,7 @@ import {
   TeamAuditDisplayReadSchema,
   TeamAvatarReadSchema,
   TeamBasicDisplayReadSchema,
+  TeamClaimedBalanceReadSchema,
   TeamExternalProviderReadSchema,
   TeamIdReadSchema,
   TeamInformTargetReadSchema,
@@ -52,6 +53,7 @@ const TEAM_NAME_PROJECTION = { _id: 1, name: 1 } as const;
 const TEAM_AVATAR_PROJECTION = { _id: 1, avatar: 1 } as const;
 const TEAM_AUDIT_DISPLAY_PROJECTION = { _id: 1, name: 1, avatar: 1 } as const;
 const TEAM_BASIC_DISPLAY_PROJECTION = { _id: 1, name: 1, avatar: 1, ownerId: 1 } as const;
+const TEAM_BALANCE_PROJECTION = { _id: 0, balance: 1 } as const;
 const TEAM_OWNER_PROJECTION = { _id: 1, ownerId: 1 } as const;
 const TEAM_OWNER_NAME_PROJECTION = { _id: 1, name: 1, ownerId: 1 } as const;
 const TEAM_EXTERNAL_PROVIDER_PROJECTION = {
@@ -1109,15 +1111,16 @@ export class MongoTeamRepository
         { $set: { balance: 0 } },
         {
           ...txOpts,
-          projection: { balance: 1 },
+          projection: TEAM_BALANCE_PROJECTION,
           returnDocument: 'before'
         }
       )
       .lean();
-    if (!before || typeof before.balance !== 'number' || before.balance <= 0) {
+    if (!before) {
       return null;
     }
-    return before.balance;
+    // 复用 normalizeTeamDoc 归一化存量 Decimal128/Long/Int32；命中但无法解析为有限正数时抛错回滚事务，避免误清零。
+    return this.parseRow(normalizeTeamDoc(before), TeamClaimedBalanceReadSchema).balance;
   }
 
   async incrementBalanceById({

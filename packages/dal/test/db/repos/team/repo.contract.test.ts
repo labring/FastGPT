@@ -657,6 +657,43 @@ describe.each(backends)('TeamRepository contract ($name)', (backend) => {
     ).rejects.toThrow('rollback balance claim');
     expect((await repo.findById({ id: team._id }))?.balance).toBe(200);
 
+    // 存量 BSON Decimal128 正余额可正常归一化领取，非有限 Decimal128 命中时抛 DbRecordCorruptedError 并回滚清零
+    const decimalTeamId = createEntityId();
+    await ctx.insertRawRow({
+      table: TeamCollectionName,
+      row: {
+        _id: new Types.ObjectId(decimalTeamId),
+        name: 'Decimal Balance Team',
+        ownerId: new Types.ObjectId(ownerId),
+        balance: Types.Decimal128.fromString('1500000')
+      }
+    });
+    expect(await repo.claimPositiveBalanceToZero({ id: decimalTeamId })).toBe(1500000);
+    expect((await repo.findById({ id: decimalTeamId }))?.balance).toBe(0);
+
+    const infiniteTeamId = createEntityId();
+    await ctx.insertRawRow({
+      table: TeamCollectionName,
+      row: {
+        _id: new Types.ObjectId(infiniteTeamId),
+        name: 'Infinite Balance Team',
+        ownerId: new Types.ObjectId(ownerId),
+        balance: Types.Decimal128.fromString('Infinity')
+      }
+    });
+    await expect(
+      runInTransaction(
+        async (tx) => {
+          await repo.claimPositiveBalanceToZero({ id: infiniteTeamId, tx });
+        },
+        { repos: [TeamRepoToken] }
+      )
+    ).rejects.toThrow(DbRecordCorruptedError);
+    // 事务回滚后原非有限正值仍在（未被误清零），再次领取仍命中并抛出 DbRecordCorruptedError
+    await expect(repo.claimPositiveBalanceToZero({ id: infiniteTeamId })).rejects.toThrow(
+      DbRecordCorruptedError
+    );
+
     // TTL 频控（相对当前时间的窗口判定）
     const now = new Date();
     const pastCutoff = new Date(now.getTime() - 60_000);
