@@ -1505,65 +1505,194 @@ describe.each(backends)('SandboxInstanceRepository contract ($name)', (backend) 
     expect(teamAggExplain.usesIndex('teamId_1_status_1')).toBe(true);
   });
 
-  it('degrades unknown persisted enums on read, preserves truthy previousStatus, and fails closed on claimOperation and archive candidate scan', async () => {
-    const identity = nextIdentity('future-enum');
+  it('degrades unknown persisted enums on read, preserves truthy previousStatus, and fails closed on single-field mutations in claimOperation and archive candidate scan', async () => {
     const now = new Date('2026-06-01T00:00:00.000Z');
-    await ctx.insertRawRow({
-      table: SandboxInstanceCollectionName,
-      row: {
-        provider: SANDBOX_PROVIDER,
-        ...identity,
-        sourceType: 'future_source_type',
-        teamId: 'team-future',
-        status: 'future_status',
-        lastActiveAt: now,
-        createdAt: now,
-        operation: {
-          id: 'op-future-1',
-          type: 'future_op',
-          phase: 'claimed',
-          previousStatus: 'future_stable_status',
-          startedAt: now,
-          heartbeatAt: now
+    const baseOperation = {
+      id: 'op-known-1',
+      type: SandboxOperationTypeEnum.provision,
+      phase: 'claimed',
+      startedAt: now,
+      heartbeatAt: now
+    };
+
+    const insertSingleFieldMutation = async (
+      tag: string,
+      overrides: Record<string, unknown>
+    ): Promise<{ sandboxId: string; found: SandboxInstanceDTO }> => {
+      const identity = nextIdentity(tag);
+      await ctx.insertRawRow({
+        table: SandboxInstanceCollectionName,
+        row: {
+          provider: SANDBOX_PROVIDER,
+          ...identity,
+          sourceType: ChatSourceTypeEnum.app,
+          teamId: 'team-future',
+          status: SandboxInstanceStatusEnum.running,
+          lastActiveAt: now,
+          createdAt: now,
+          ...overrides
         }
-      }
+      });
+      const found = await repo.findBySandboxId({ sandboxId: identity.sandboxId });
+      expect(found).not.toBeNull();
+      return { sandboxId: identity.sandboxId, found: found! };
+    };
+
+    // 1. 仅 status 变异为未来值：读回退 unknown，claimOperation（含缺省 status 的最小引用）拒绝抢占且原记录不变
+    const unknownStatus = await insertSingleFieldMutation('future-status', {
+      status: 'future_status'
     });
-
-    const found = await repo.findBySandboxId({ sandboxId: identity.sandboxId });
-    expect(found).not.toBeNull();
-    expect(found?.sourceType).toBe(UNKNOWN_ENUM_VALUE);
-    expect(found?.status).toBe(UNKNOWN_ENUM_VALUE);
-    expect(found?.operation?.type).toBe(UNKNOWN_ENUM_VALUE);
-    expect(found?.operation?.previousStatus).toBe(UNKNOWN_ENUM_VALUE);
-
-    // 跨版本未知状态与未知 previousStatus 禁止抢占状态机
+    expect(unknownStatus.found.status).toBe(UNKNOWN_ENUM_VALUE);
+    expect(unknownStatus.found.sourceType).toBe(ChatSourceTypeEnum.app);
     expect(
       await repo.claimOperation({
-        resource: found!,
+        resource: unknownStatus.found,
         status: SandboxInstanceStatusEnum.deleting,
         type: SandboxOperationTypeEnum.delete
       })
     ).toBeNull();
     expect(
       await repo.claimOperation({
+        resource: { _id: unknownStatus.found._id, sandboxId: unknownStatus.sandboxId },
+        status: SandboxInstanceStatusEnum.deleting,
+        type: SandboxOperationTypeEnum.delete
+      })
+    ).toBeNull();
+    const rawStatusDoc = await getMongoModel()
+      .findOne({ sandboxId: unknownStatus.sandboxId })
+      .lean();
+    expect(rawStatusDoc?.status).toBe('future_status');
+    expect(rawStatusDoc?.operation).toBeUndefined();
+
+    // 2. 仅 sourceType 变异为未来值（running 无 operation）：读回退 unknown，claimOperation（含缺省 sourceType）拒绝且原记录仍为 running
+    const unknownSource = await insertSingleFieldMutation('future-source', {
+      sourceType: 'future_source_type'
+    });
+    expect(unknownSource.found.sourceType).toBe(UNKNOWN_ENUM_VALUE);
+    expect(unknownSource.found.status).toBe(SandboxInstanceStatusEnum.running);
+    expect(
+      await repo.claimOperation({
+        resource: unknownSource.found,
+        status: SandboxInstanceStatusEnum.archiving,
+        type: SandboxOperationTypeEnum.archive
+      })
+    ).toBeNull();
+    expect(
+      await repo.claimOperation({
         resource: {
-          ...found!,
-          status: SandboxInstanceStatusEnum.provisioning
+          _id: unknownSource.found._id,
+          sandboxId: unknownSource.sandboxId,
+          status: SandboxInstanceStatusEnum.running
+        },
+        status: SandboxInstanceStatusEnum.archiving,
+        type: SandboxOperationTypeEnum.archive
+      })
+    ).toBeNull();
+    const rawSourceDoc = await getMongoModel()
+      .findOne({ sandboxId: unknownSource.sandboxId })
+      .lean();
+    expect(rawSourceDoc?.status).toBe(SandboxInstanceStatusEnum.running);
+    expect(rawSourceDoc?.sourceType).toBe('future_source_type');
+    expect(rawSourceDoc?.operation).toBeUndefined();
+
+    // 3. 仅 operation.type 变异为未来值（有效 provisioning/claimed，无 previousStatus）：读回退 unknown，claimOperation 拒绝覆盖且保留原 operation.id
+    const unknownOpType = await insertSingleFieldMutation('future-op-type', {
+      status: SandboxInstanceStatusEnum.provisioning,
+      operation: {
+        ...baseOperation,
+        id: 'op-future-type',
+        type: 'future_op'
+      }
+    });
+    expect(unknownOpType.found.status).toBe(SandboxInstanceStatusEnum.provisioning);
+    expect(unknownOpType.found.sourceType).toBe(ChatSourceTypeEnum.app);
+    expect(unknownOpType.found.operation?.type).toBe(UNKNOWN_ENUM_VALUE);
+    expect(unknownOpType.found.operation?.previousStatus).toBeUndefined();
+    expect(
+      await repo.claimOperation({
+        resource: unknownOpType.found,
+        status: SandboxInstanceStatusEnum.provisioning,
+        type: SandboxOperationTypeEnum.provision
+      })
+    ).toBeNull();
+    expect(
+      await repo.claimOperation({
+        resource: {
+          ...unknownOpType.found,
+          operation: {
+            ...unknownOpType.found.operation!,
+            type: SandboxOperationTypeEnum.provision
+          }
         },
         status: SandboxInstanceStatusEnum.provisioning,
         type: SandboxOperationTypeEnum.provision
       })
     ).toBeNull();
+    const rawOpTypeDoc = await getMongoModel()
+      .findOne({ sandboxId: unknownOpType.sandboxId })
+      .lean();
+    expect(rawOpTypeDoc?.status).toBe(SandboxInstanceStatusEnum.provisioning);
+    expect(rawOpTypeDoc?.operation?.id).toBe('op-future-type');
+    expect(rawOpTypeDoc?.operation?.type).toBe('future_op');
 
-    // 归档候选窄读对未知状态 fail-closed，绝不伪造为 stopped/running
-    expect(() =>
-      SandboxArchiveCandidateReadSchema.parse({
-        _id: found!._id,
-        sandboxId: identity.sandboxId,
-        status: 'future_status',
-        lastActiveAt: now
+    // 4. 仅 operation.previousStatus 变异为未来值：读回退真值 unknown，claimOperation（含缺省前态）拒绝覆盖且保留原 operation.id
+    const unknownPrev = await insertSingleFieldMutation('future-prev', {
+      status: SandboxInstanceStatusEnum.provisioning,
+      operation: {
+        ...baseOperation,
+        id: 'op-future-prev',
+        previousStatus: 'future_stable_status'
+      }
+    });
+    expect(unknownPrev.found.operation?.type).toBe(SandboxOperationTypeEnum.provision);
+    expect(unknownPrev.found.operation?.previousStatus).toBe(UNKNOWN_ENUM_VALUE);
+    expect(
+      await repo.claimOperation({
+        resource: unknownPrev.found,
+        status: SandboxInstanceStatusEnum.provisioning,
+        type: SandboxOperationTypeEnum.provision
       })
-    ).toThrow();
+    ).toBeNull();
+    expect(
+      await repo.claimOperation({
+        resource: {
+          ...unknownPrev.found,
+          operation: {
+            ...unknownPrev.found.operation!,
+            previousStatus: undefined
+          }
+        },
+        status: SandboxInstanceStatusEnum.provisioning,
+        type: SandboxOperationTypeEnum.provision
+      })
+    ).toBeNull();
+    const rawPrevDoc = await getMongoModel().findOne({ sandboxId: unknownPrev.sandboxId }).lean();
+    expect(rawPrevDoc?.status).toBe(SandboxInstanceStatusEnum.provisioning);
+    expect(rawPrevDoc?.operation?.id).toBe('op-future-prev');
+    expect(rawPrevDoc?.operation?.previousStatus).toBe('future_stable_status');
+
+    // 归档候选窄读基线放行 stopped，对未知状态 fail-closed，绝不伪造为 stopped/running
+    const validCandidate = SandboxArchiveCandidateReadSchema.safeParse({
+      _id: unknownStatus.found._id,
+      sandboxId: unknownStatus.sandboxId,
+      status: SandboxInstanceStatusEnum.stopped,
+      lastActiveAt: now
+    });
+    expect(validCandidate.success).toBe(true);
+
+    const invalidCandidate = SandboxArchiveCandidateReadSchema.safeParse({
+      _id: unknownStatus.found._id,
+      sandboxId: unknownStatus.sandboxId,
+      status: 'future_status',
+      lastActiveAt: now
+    });
+    expect(invalidCandidate.success).toBe(false);
+    if (!invalidCandidate.success) {
+      expect(invalidCandidate.error.issues[0]).toMatchObject({
+        code: 'invalid_value',
+        path: ['status']
+      });
+    }
   });
 });
 

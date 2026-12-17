@@ -37,6 +37,7 @@ import {
   recoverSandboxActivationWithinLease
 } from '../lifecycle/service';
 import { runSandboxLifecycleOperation } from '../lifecycle/runner';
+import { assertKnownSandboxSourceType } from '../lifecycle/utils';
 import { SandboxLifecycleStateError, SandboxOperationConflictError } from '../lifecycle/error';
 import { restoreArchivedSandboxWithinLease } from '../archive';
 import { stopSandboxResourceWithinLease } from '../resource';
@@ -82,15 +83,11 @@ function buildRuntimeConnection({
   if (!claimName) {
     throw new Error(`OpenSandbox ${resource.sandboxId} has no persisted workspace claimName`);
   }
-  if (!isSandboxSourceType(resource.sourceType)) {
-    throw new Error(
-      `OpenSandbox ${resource.sandboxId} has unsupported sourceType: ${resource.sourceType}`
-    );
-  }
+  const sourceType = assertKnownSandboxSourceType(resource);
   return createRuntimeOpenSandboxClient({
     sandboxId: resource.sandboxId,
     remoteSandboxId: resource.instanceId || undefined,
-    sourceType: resource.sourceType,
+    sourceType,
     resourceLimits: options.resourceLimits,
     volumes: buildVolumeConfig(claimName).volumes,
     createConfig: options.createConfig,
@@ -416,12 +413,7 @@ async function prepareSandboxRuntime(params: {
                     run: async ({ resource, operationId, assertValid, observeStage }) => {
                       const claimName = getSessionVolumeClaimName(resource.storage);
                       if (claimName) {
-                        if (!isSandboxSourceType(resource.sourceType)) {
-                          throw new Error(
-                            `OpenSandbox ${resource.sandboxId} has unsupported sourceType: ${resource.sourceType}`
-                          );
-                        }
-                        const sourceType = resource.sourceType;
+                        const sourceType = assertKnownSandboxSourceType(resource);
                         await observeStage('ensure_volume', () =>
                           ensureSessionVolume(claimName, {
                             storageSize: getInitialSandboxVolumeStorageSize(sourceType)

@@ -26,7 +26,7 @@ import ConnectivityTestGroup from '@/pageComponents/admin/settings/ConnectivityT
 import type { SettingTOCItem } from '@/pageComponents/admin/settings/AdminSettingTOC';
 import SandboxPvcResizeTestBar from './SandboxPvcResizeTestBar';
 import { isValidHttpUrl, isValidServiceBaseUrl } from '@fastgpt/global/common/string/url';
-import { isKnownOpenSandboxRuntime } from '@fastgpt/global/core/ai/sandbox/type';
+import { OpenSandboxRuntimeWriteSchema } from '@fastgpt/global/core/ai/sandbox/type';
 import {
   AgentSandboxProxyConfigSchema,
   AgentSandboxVolumeNamePrefixSchema,
@@ -42,6 +42,8 @@ type SubserviceConfigForm = SystemInstanceConfigDomainMap['subservice'];
 
 const isValidOptionalUrl = (url?: string) => !url || isValidServiceBaseUrl(url);
 const isValidOptionalProxyUrl = (url?: string) => !url?.trim() || isValidHttpUrl(url);
+const isKnownOpenSandboxRuntime = (value: unknown) =>
+  OpenSandboxRuntimeWriteSchema.safeParse(value).success;
 const CodeLight = dynamic(() => import('@/components/Markdown/components/CodeLight'), {
   ssr: false
 });

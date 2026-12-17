@@ -23,7 +23,6 @@ import {
   type RedisLeaseContext
 } from '@fastgpt/dal/redis/caches';
 import { sandboxArchiveRunCache } from '@fastgpt/dal/redis/caches/sandboxArchiveRun';
-import { isSandboxSourceType } from '@fastgpt/global/common/chat/source';
 import {
   GIB_BYTES,
   MIB_BYTES,
@@ -86,7 +85,7 @@ import type { SandboxMetricStage } from '../observability/metrics';
 import { withSandboxLease } from './lease';
 import { SandboxOperationConflictError } from './lifecycle/error';
 import { runSandboxLifecycleOperation, type SandboxLifecycleDefinition } from './lifecycle/runner';
-import { canResumeSandboxOperation } from './lifecycle/utils';
+import { assertKnownSandboxSourceType, canResumeSandboxOperation } from './lifecycle/utils';
 import { deleteOpenSandboxContainer } from './resource';
 import type { OwnedSandboxResource } from './runtime/type';
 
@@ -125,12 +124,7 @@ async function connectSandboxForArchive({
   if (!claimName) {
     throw new Error(`OpenSandbox ${resource.sandboxId} has no persisted workspace claimName`);
   }
-  if (!isSandboxSourceType(resource.sourceType)) {
-    throw new Error(
-      `OpenSandbox ${resource.sandboxId} has unsupported sourceType: ${resource.sourceType}`
-    );
-  }
-  const sourceType = resource.sourceType;
+  const sourceType = assertKnownSandboxSourceType(resource);
   const vmConfig = await observeStage('ensure_volume', () =>
     getSessionVolumeConfig(claimName, {
       storageSize: getInitialSandboxVolumeStorageSize(sourceType)
@@ -954,12 +948,7 @@ export async function restoreArchivedSandboxWithinLease(params: {
                   `OpenSandbox ${claimed.sandboxId} has no assigned workspace claimName`
                 );
               }
-              if (!isSandboxSourceType(claimed.sourceType)) {
-                throw new Error(
-                  `OpenSandbox ${claimed.sandboxId} has unsupported sourceType: ${claimed.sourceType}`
-                );
-              }
-              const sourceType = claimed.sourceType;
+              const sourceType = assertKnownSandboxSourceType(claimed);
 
               const storageSize = (() => {
                 if (!isAgentSandboxDynamicPvcResizeEnabled()) {

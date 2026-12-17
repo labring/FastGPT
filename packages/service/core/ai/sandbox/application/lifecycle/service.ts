@@ -4,7 +4,6 @@ import { SandboxInstanceRepoToken } from '@fastgpt/dal/db/repos/sandboxInstance/
 import type { SandboxInstanceDTO } from '@fastgpt/dal/db/repos/sandboxInstance/repo.type';
 import { RedisLeaseUnavailableError, type RedisLeaseContext } from '@fastgpt/dal/redis/caches';
 import { batchRun } from '@fastgpt/global/common/system/utils';
-import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { SandboxInstanceStatusEnum } from '@fastgpt/global/core/ai/sandbox/constants';
 import { getLogger, LogCategories } from '../../../../../common/logger';
 import {
@@ -42,6 +41,7 @@ import {
 } from './runner';
 import {
   ARCHIVING_ROLLBACK_RESUME_PHASES,
+  assertSandboxLifecycleControllable,
   isArchivingOperationRecoverable,
   isSandboxActivationRecoverable,
   isSandboxActivationRollback
@@ -122,14 +122,8 @@ export async function recoverSandboxActivationWithinLease(params: {
   if (!isSandboxActivationRecoverable(resource, params.now)) {
     return resource;
   }
+  assertSandboxLifecycleControllable(resource);
   const previousStatus = resource.operation?.previousStatus;
-  // 跨版本未知非空前态必须 fail-closed，绝不归约为 undefined 而误判为首次建盒回滚删卷
-  if (previousStatus === UNKNOWN_ENUM_VALUE) {
-    throw new SandboxLifecycleStateError(
-      previousStatus,
-      `Cannot recover sandbox ${resource.sandboxId} with unknown previousStatus`
-    );
-  }
   const restoring = resource.status === SandboxInstanceStatusEnum.restoring;
   const phase = resource.operation?.phase;
   const rollingBack = isSandboxActivationRollback(resource);
@@ -282,6 +276,7 @@ export async function recoverArchivingSandboxWithinLease(params: {
   if (resource.status !== SandboxInstanceStatusEnum.archiving) {
     return resource;
   }
+  assertSandboxLifecycleControllable(resource);
   if (!isArchivingOperationRecoverable(resource, now)) {
     throw new SandboxLifecycleStateError(resource.status);
   }

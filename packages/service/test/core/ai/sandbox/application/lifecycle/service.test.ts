@@ -16,6 +16,7 @@ import {
 } from '@test/utils/sandboxInstanceFixture';
 import { checkSandboxQuota } from '@fastgpt/service/core/ai/sandbox/application/quota';
 import { buildVolumeConfig } from '@fastgpt/service/core/ai/sandbox/infrastructure/volume/service';
+import { archiveSandboxResourceWithinLease } from '@fastgpt/service/core/ai/sandbox/application/archive';
 import { SandboxLifecycleStateError } from '@fastgpt/service/core/ai/sandbox/application/lifecycle/error';
 import {
   recoverArchivingSandboxWithinLease,
@@ -40,6 +41,7 @@ const mocks = vi.hoisted(() => ({
   getInfo: vi.fn(),
   disconnectSandbox: vi.fn(),
   createOpenSandboxResourceClient: vi.fn(),
+  createRuntimeOpenSandboxClient: vi.fn(),
   deleteSessionVolume: vi.fn(),
   withSandboxLease: vi.fn(),
   isAgentSandboxOpenSandboxConfigured: vi.fn(),
@@ -70,6 +72,7 @@ vi.mock('@fastgpt/service/core/ai/sandbox/config', async (importOriginal) => ({
 }));
 vi.mock('@fastgpt/service/core/ai/sandbox/infrastructure/opensandbox/opensandbox', () => ({
   createOpenSandboxResourceClient: mocks.createOpenSandboxResourceClient,
+  createRuntimeOpenSandboxClient: mocks.createRuntimeOpenSandboxClient,
   disconnectSandbox: mocks.disconnectSandbox
 }));
 vi.mock('@fastgpt/service/core/ai/sandbox/infrastructure/volume/config', () => ({
@@ -794,26 +797,127 @@ describe('recoverSandboxActivation / retryStaleSandboxActivations', () => {
     expect(recovered?.operation).toBeUndefined();
   });
 
-  it('fails closed when provisioning recovery encounters unknown previousStatus without deleting PVC or record', async () => {
-    const doc = await createResource({ status: 'provisioning', previousStatus: 'stopped' });
-    const unknownPrevDoc: SandboxInstanceDTO = {
-      ...doc,
-      operation: {
-        ...doc.operation!,
-        previousStatus: UNKNOWN_ENUM_VALUE
+  it('fails closed on single-field unknown operation.type, sourceType, or previousStatus during provisioning recovery without deleting container, PVC, or Mongo doc', async () => {
+    for (const scenario of [
+      {
+        label: 'operation.type',
+        previousStatus: null as 'stopped' | null,
+        patch: { 'operation.type': 'future_op' },
+        assertRead: (doc: SandboxInstanceDTO) => {
+          expect(doc.operation?.type).toBe(UNKNOWN_ENUM_VALUE);
+          expect(doc.operation?.previousStatus).toBeUndefined();
+          expect(doc.sourceType).toBe(ChatSourceTypeEnum.app);
+        },
+        assertRaw: (raw: Record<string, any> | null) => {
+          expect(raw?.operation?.type).toBe('future_op');
+        }
+      },
+      {
+        label: 'sourceType',
+        previousStatus: null as 'stopped' | null,
+        patch: { sourceType: 'future_source' },
+        assertRead: (doc: SandboxInstanceDTO) => {
+          expect(doc.sourceType).toBe(UNKNOWN_ENUM_VALUE);
+          expect(doc.operation?.type).toBe('provision');
+          expect(doc.operation?.previousStatus).toBeUndefined();
+        },
+        assertRaw: (raw: Record<string, any> | null) => {
+          expect(raw?.sourceType).toBe('future_source');
+        }
+      },
+      {
+        label: 'operation.previousStatus',
+        previousStatus: 'stopped' as 'stopped' | null,
+        patch: { 'operation.previousStatus': 'future_stable' },
+        assertRead: (doc: SandboxInstanceDTO) => {
+          expect(doc.operation?.previousStatus).toBe(UNKNOWN_ENUM_VALUE);
+          expect(doc.operation?.type).toBe('provision');
+          expect(doc.sourceType).toBe(ChatSourceTypeEnum.app);
+        },
+        assertRaw: (raw: Record<string, any> | null) => {
+          expect(raw?.operation?.previousStatus).toBe('future_stable');
+        }
       }
-    };
+    ]) {
+      vi.clearAllMocks();
+      await getSandboxInstanceCollection().deleteMany({ sandboxId });
+      await createResource({
+        status: 'provisioning',
+        previousStatus: scenario.previousStatus,
+        storage
+      });
+      await getSandboxInstanceCollection().updateOne({ sandboxId }, { $set: scenario.patch });
+      const doc = (await read())!;
+      scenario.assertRead(doc);
 
-    await expect(
-      recoverSandboxActivationWithinLease({
-        resource: unknownPrevDoc,
-        lease,
-        now
-      })
-    ).rejects.toBeInstanceOf(SandboxLifecycleStateError);
+      await expect(
+        recoverSandboxActivationWithinLease({
+          resource: doc,
+          lease,
+          now
+        })
+      ).rejects.toBeInstanceOf(SandboxLifecycleStateError);
 
-    expect(mocks.deleteSessionVolume).not.toHaveBeenCalled();
+      expect(mocks.deleteSessionVolume, scenario.label).not.toHaveBeenCalled();
+      expect(mocks.delete, scenario.label).not.toHaveBeenCalled();
+      expect(mocks.createOpenSandboxResourceClient, scenario.label).not.toHaveBeenCalled();
+
+      const rawAfter = (await getSandboxInstanceCollection().findOne({ sandboxId })) as Record<
+        string,
+        any
+      > | null;
+      expect(rawAfter, scenario.label).not.toBeNull();
+      expect(rawAfter?.status, scenario.label).toBe('provisioning');
+      expect(rawAfter?.operation?.id, scenario.label).toBe('original-operation');
+      scenario.assertRaw(rawAfter);
+    }
+  });
+
+  it('fails closed BEFORE claiming when archiving a running instance whose sourceType mutated to an unknown future value', async () => {
+    await getSandboxInstanceCollection().deleteMany({ sandboxId });
+    await getSandboxInstanceCollection().insertOne({
+      sandboxId,
+      teamId,
+      sourceType: 'future_source',
+      sourceId: 'archive-future-app',
+      userId: 'user',
+      provider: 'opensandbox',
+      instanceId: 'remote-running-1',
+      status: 'running',
+      storage,
+      createdAt: new Date(0),
+      lastActiveAt: new Date(0)
+    });
+
+    const doc = (await read())!;
+    expect(doc.status).toBe('running');
+    expect(doc.sourceType).toBe(UNKNOWN_ENUM_VALUE);
+    expect(doc.operation).toBeUndefined();
+
+    const archiveResult = await archiveSandboxResourceWithinLease({
+      resource: doc,
+      lease
+    });
+    expect(archiveResult).toMatchObject({
+      status: 'failed',
+      cause: expect.any(SandboxLifecycleStateError)
+    });
+    expect(mocks.createRuntimeOpenSandboxClient).not.toHaveBeenCalled();
     expect(mocks.delete).not.toHaveBeenCalled();
-    expect(await read()).not.toBeNull();
+    expect(mocks.deleteSessionVolume).not.toHaveBeenCalled();
+
+    // 抢占前已拒绝，Mongo 记录保持 running 且未写入 archiving / operation
+    const rawAfterArchive = await getSandboxInstanceCollection().findOne({ sandboxId });
+    expect(rawAfterArchive?.status).toBe('running');
+    expect(rawAfterArchive?.sourceType).toBe('future_source');
+    expect(rawAfterArchive?.instanceId).toBe('remote-running-1');
+    expect(rawAfterArchive?.operation).toBeUndefined();
+
+    // 后续后台归档恢复扫描也不会误删容器或将其改为 stopped
+    await retryStaleArchivingSandboxes(new Date(Date.now() + 10 * 60 * 1000));
+    expect(mocks.delete).not.toHaveBeenCalled();
+    const rawAfterRetry = await getSandboxInstanceCollection().findOne({ sandboxId });
+    expect(rawAfterRetry?.status).toBe('running');
+    expect(rawAfterRetry?.operation).toBeUndefined();
   });
 });

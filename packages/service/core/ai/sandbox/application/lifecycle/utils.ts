@@ -1,11 +1,74 @@
 import type { SandboxInstanceDTO } from '@fastgpt/dal/db/repos/sandboxInstance/repo.type';
+import { isSandboxSourceType } from '@fastgpt/global/common/chat/source';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { SandboxInstanceStatusEnum } from '@fastgpt/global/core/ai/sandbox/constants';
+import type {
+  SandboxInstanceStatusType,
+  SandboxOperationType,
+  SandboxSourceType,
+  SandboxStableStatusType
+} from '@fastgpt/global/core/ai/sandbox/type';
 import {
   SANDBOX_ACTIVATION_ROLLBACK_PHASES,
   SANDBOX_CREATE_UNCERTAIN_TIMEOUT_MS,
   SANDBOX_IN_FLIGHT_CREATE_PHASES,
   SANDBOX_STALE_OPERATION_TIMEOUT_MS
 } from '../../constants';
+import { SandboxLifecycleStateError } from './error';
+
+export type ControllableSandboxInstanceDTO = Omit<
+  SandboxInstanceDTO,
+  'status' | 'sourceType' | 'operation'
+> & {
+  status: SandboxInstanceStatusType;
+  sourceType: SandboxSourceType;
+  operation?: Omit<NonNullable<SandboxInstanceDTO['operation']>, 'type' | 'previousStatus'> & {
+    type: SandboxOperationType;
+    previousStatus?: SandboxStableStatusType;
+  };
+};
+
+/** 校验持久化沙盒实例的来源类型属于已知沙盒来源；未知跨版本来源 fail-closed 抛出状态异常，供生命周期与无锁运行路径复用。 */
+export function assertKnownSandboxSourceType(
+  resource: Pick<SandboxInstanceDTO, 'sandboxId' | 'sourceType'>
+): SandboxSourceType {
+  if (!isSandboxSourceType(resource.sourceType)) {
+    throw new SandboxLifecycleStateError(
+      resource.sourceType,
+      `OpenSandbox ${resource.sandboxId} has unsupported sourceType: ${resource.sourceType}`
+    );
+  }
+  return resource.sourceType;
+}
+
+/**
+ * 生命周期写入/抢占/恢复前的统一 fail-closed 护栏：
+ * 凡状态、来源类型、当前操作类型或前态任一枚举落入跨版本未知回退值，一律在抢占与远端动作前拒绝接管，
+ * 仅保留只读运维展示与孤儿对账保护，防止旧节点覆盖新版本状态或误触发首次建盒回滚删卷。
+ */
+export function assertSandboxLifecycleControllable(
+  resource: SandboxInstanceDTO
+): asserts resource is ControllableSandboxInstanceDTO {
+  if (resource.status === UNKNOWN_ENUM_VALUE) {
+    throw new SandboxLifecycleStateError(
+      resource.status,
+      `Cannot control sandbox ${resource.sandboxId} in unknown status`
+    );
+  }
+  assertKnownSandboxSourceType(resource);
+  if (resource.operation?.type === UNKNOWN_ENUM_VALUE) {
+    throw new SandboxLifecycleStateError(
+      resource.operation.type,
+      `Cannot control sandbox ${resource.sandboxId} with unknown operation type`
+    );
+  }
+  if (resource.operation?.previousStatus === UNKNOWN_ENUM_VALUE) {
+    throw new SandboxLifecycleStateError(
+      resource.operation.previousStatus,
+      `Cannot control sandbox ${resource.sandboxId} with unknown previousStatus`
+    );
+  }
+}
 
 export const ARCHIVING_ROLLBACK_RESUME_PHASES = [
   'rollbackClaimed',

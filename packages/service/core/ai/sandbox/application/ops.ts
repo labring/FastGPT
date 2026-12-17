@@ -15,7 +15,6 @@ import type {
 import { sandboxArchiveRunCache } from '@fastgpt/dal/redis/caches/sandboxArchiveRun';
 import { OPS_EVENT_TIME_RANGE_MS_MAP } from '@fastgpt/global/common/opsEvent/constants';
 import type { OpsEventLevel, OpsEventTimeRange } from '@fastgpt/global/common/opsEvent/type';
-import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { SandboxInstanceStatusEnum } from '@fastgpt/global/core/ai/sandbox/constants';
 import {
   getSandboxImageStoredForms,
@@ -74,7 +73,7 @@ import { sanitizeSandboxError, withTimeoutSignal } from '../utils';
 import { dispatchSandboxArchive } from './archive';
 import { getSandboxDiskUsage, getSandboxFilesystemUsage } from './ideAgent';
 import { SandboxLifecycleStateError } from './lifecycle/error';
-import { canResumeSandboxOperation } from './lifecycle/utils';
+import { assertSandboxLifecycleControllable, canResumeSandboxOperation } from './lifecycle/utils';
 import { deleteSandboxResource, stopSandboxResource } from './resource';
 
 const logger = getLogger(LogCategories.MODULE.AI.SANDBOX);
@@ -705,17 +704,16 @@ export async function executeAgentSandboxOpsAction(params: {
   if (!current) {
     throw new ApiHttpError(404, `Sandbox instance not found: ${sandboxId}`);
   }
-  if (current.status === UNKNOWN_ENUM_VALUE) {
-    throw new ApiHttpError(409, `Cannot perform ${action} on sandbox in unknown status`);
-  }
-
-  logger.info('Executing admin ops sandbox action', {
-    sandboxId,
-    action,
-    currentStatus: current.status
-  });
 
   try {
+    assertSandboxLifecycleControllable(current);
+
+    logger.info('Executing admin ops sandbox action', {
+      sandboxId,
+      action,
+      currentStatus: current.status
+    });
+
     if (action === 'stop') {
       if (current.status === SandboxInstanceStatusEnum.stopped) {
         return {
@@ -792,6 +790,7 @@ export async function dispatchAgentSandboxOpsArchive(
       if (!current) {
         throw new ApiHttpError(404, `Sandbox instance not found: ${body.sandboxId}`);
       }
+      assertSandboxLifecycleControllable(current);
       if (
         current.status !== SandboxInstanceStatusEnum.running &&
         current.status !== SandboxInstanceStatusEnum.stopped

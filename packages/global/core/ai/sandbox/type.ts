@@ -120,9 +120,6 @@ export const OpenSandboxRuntimeReadSchema = fallbackEnum(openSandboxRuntimeList)
 });
 export type OpenSandboxRuntimeRead = z.infer<typeof OpenSandboxRuntimeReadSchema>;
 
-export const isKnownOpenSandboxRuntime = (value: unknown): value is OpenSandboxRuntime =>
-  typeof value === 'string' && openSandboxRuntimeList.some((runtime) => runtime === value);
-
 export type ExecuteResult = {
   stdout: string;
   stderr: string;

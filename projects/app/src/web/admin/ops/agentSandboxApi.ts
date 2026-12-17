@@ -29,6 +29,7 @@ import {
   type AgentSandboxOpsDetailProbes,
   type AgentSandboxOpsEventItem,
   type AgentSandboxOpsInstanceItem,
+  type AgentSandboxProbeStatusRead,
   type GetAgentSandboxOpsDetailResponse,
   type GetAgentSandboxOpsEventsQueryInput,
   type GetAgentSandboxOpsEventsResponse,
@@ -80,9 +81,7 @@ const normalizeSandboxOpsInstance = (
 const normalizeSandboxOpsProbes = (
   probes: AgentSandboxOpsDetailProbes
 ): AgentSandboxOpsDetailProbes => {
-  const normalizeProbe = <
-    TProbe extends { status: AgentSandboxOpsDetailProbes['remote']['status'] }
-  >(
+  const normalizeProbe = <TProbe extends { status: AgentSandboxProbeStatusRead }>(
     probe: TProbe,
     label: string
   ): TProbe => {

@@ -11,7 +11,10 @@ import {
   SANDBOX_PROVIDER,
   sandboxActiveStatusList,
   SandboxInstanceStatusEnum,
+  sandboxInstanceStatusList,
   SandboxOperationTypeEnum,
+  sandboxOperationTypeList,
+  sandboxSourceTypeList,
   sandboxStableStatusList,
   sandboxTransitionalStatusList
 } from '@fastgpt/global/core/ai/sandbox/constants';
@@ -212,10 +215,23 @@ const buildRunningInstanceIdentityFilter = (
   ...buildWorkspaceClaimFilter(getWorkspaceClaimName(resource.storage))
 });
 
-/** 与 `SandboxInstanceReadSchema` 空值归一保持对称：`operation: null` 同时命中缺失字段与显式 `null`。 */
+/** 与 `SandboxInstanceReadSchema` 空值归一保持对称：`operation: null` 同时命中缺失字段与显式 `null`；抢占已有操作时额外限定操作类型与前态均为已知枚举，避免未知跨版本操作被覆写。 */
 const buildCurrentOperationFilter = (resource: SandboxResourceRef): Record<string, unknown> => {
   const operationId = resource.operation?.id;
-  return operationId ? { 'operation.id': operationId } : { operation: null };
+  if (!operationId) {
+    return { operation: null };
+  }
+  return {
+    'operation.id': operationId,
+    'operation.type':
+      resource.operation?.type && resource.operation.type !== UNKNOWN_ENUM_VALUE
+        ? resource.operation.type
+        : { $in: [...sandboxOperationTypeList] },
+    'operation.previousStatus':
+      resource.operation?.previousStatus && resource.operation.previousStatus !== UNKNOWN_ENUM_VALUE
+        ? resource.operation.previousStatus
+        : { $in: [...sandboxStableStatusList, null] }
+  };
 };
 
 const buildSandboxResourceSourceQuery = ({
@@ -545,9 +561,11 @@ export class MongoSandboxInstanceRepository
     assertOperationMatchesStatus(status, type);
     const recordFilter = this.buildRecordFilter(resource);
     if (recordFilter === null) return null;
-    // 跨版本未知状态或未知前态禁止进入状态机抢占，防止脏状态覆写或误判为首次建盒回滚
+    // 跨版本未知状态、未知来源或未知操作元数据禁止进入状态机抢占，防止脏状态覆写或误判为首次建盒回滚
     if (
       resource.status === UNKNOWN_ENUM_VALUE ||
+      (resource.sourceType !== undefined && !isSandboxSourceType(resource.sourceType)) ||
+      resource.operation?.type === UNKNOWN_ENUM_VALUE ||
       resource.operation?.previousStatus === UNKNOWN_ENUM_VALUE
     ) {
       return null;
@@ -573,7 +591,8 @@ export class MongoSandboxInstanceRepository
       .findOneAndUpdate(
         {
           ...recordFilter,
-          ...(resource.status ? { status: resource.status } : {}),
+          status: resource.status ?? { $in: [...sandboxInstanceStatusList] },
+          sourceType: resource.sourceType ?? { $in: [...sandboxSourceTypeList] },
           ...buildCurrentOperationFilter(resource),
           ...(matchLastActiveAt && resource.lastActiveAt
             ? { lastActiveAt: resource.lastActiveAt }

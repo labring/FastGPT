@@ -398,6 +398,7 @@ export const AgentSandboxProbeStatusReadSchema = fallbackEnum(AgentSandboxProbeS
   example: 'ok'
 });
 export type AgentSandboxProbeStatus = (typeof AgentSandboxProbeStatusValues)[number];
+export type AgentSandboxProbeStatusRead = z.infer<typeof AgentSandboxProbeStatusReadSchema>;
 
 const createProbeResultSchema = <T extends z.ZodTypeAny>(dataSchema: T, description: string) =>
   z
@@ -474,6 +475,9 @@ export const AgentSandboxOpsActionOutcomeReadSchema = fallbackEnum(['completed',
   description: '执行结果（completed/skipped，跨版本未知结果降级为 unknown）',
   example: 'completed'
 });
+export type AgentSandboxOpsActionOutcomeRead = z.infer<
+  typeof AgentSandboxOpsActionOutcomeReadSchema
+>;
 
 export const AgentSandboxOpsActionBodySchema = z.object({
   sandboxId: SandboxIdInputSchema,

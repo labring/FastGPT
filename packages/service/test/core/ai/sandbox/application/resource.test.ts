@@ -863,14 +863,35 @@ describe('sandbox resource lifecycle', () => {
     expect(mocks.deleteSessionVolume).toHaveBeenCalledExactlyOnceWith(oldClaim);
   });
 
-  it('fails closed when deleting a sandbox whose persisted status degraded to unknown', async () => {
-    const unknownResource = createResource({ status: UNKNOWN_ENUM_VALUE });
-    await expect(
-      deleteSandboxResourceWithinLease({
-        current: unknownResource,
-        lease: { signal: new AbortController().signal, assertValid: vi.fn() } as any
+  it('fails closed when deleting a sandbox whose persisted status, sourceType, or operation metadata degraded to unknown', async () => {
+    const baseOperation = {
+      id: 'op-stale-1',
+      type: 'provision' as const,
+      phase: 'claimed',
+      startedAt: new Date(0),
+      heartbeatAt: new Date(0)
+    };
+    const unknownCases = [
+      createResource({ status: UNKNOWN_ENUM_VALUE }),
+      createResource({ sourceType: UNKNOWN_ENUM_VALUE }),
+      createResource({
+        status: 'provisioning',
+        operation: { ...baseOperation, type: UNKNOWN_ENUM_VALUE }
+      }),
+      createResource({
+        status: 'provisioning',
+        operation: { ...baseOperation, previousStatus: UNKNOWN_ENUM_VALUE }
       })
-    ).rejects.toBeInstanceOf(SandboxLifecycleStateError);
+    ];
+
+    for (const unknownResource of unknownCases) {
+      await expect(
+        deleteSandboxResourceWithinLease({
+          current: unknownResource,
+          lease: { signal: new AbortController().signal, assertValid: vi.fn() } as any
+        })
+      ).rejects.toBeInstanceOf(SandboxLifecycleStateError);
+    }
 
     expect(mocks.claimSandboxOperation).not.toHaveBeenCalled();
     expect(mocks.createOpenSandboxResourceClient).not.toHaveBeenCalled();
