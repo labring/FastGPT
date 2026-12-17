@@ -246,8 +246,27 @@ export async function scanChunks(context: SystemMigrationContext, state: Dataset
           teamId: 1,
           datasetId: 1,
           collectionId: 1,
-          // 点路径投影会丢掉历史 null 或标量。逐项保留占位，补建时才能按原下标更新。
-          indexes: { $map: { input: '$indexes', as: 'item', in: { dataId: '$$item.dataId' } } }
+          // 点路径投影会丢掉历史 null 或标量。逐项保留占位，补建时才能按原下标更新；
+          // 历史损坏块若 indexes 非数组或元素非对象，先兜底为 [] / {}，避免 $map 触发 Mongo 28651。
+          indexes: {
+            $cond: {
+              if: { $isArray: '$indexes' },
+              then: {
+                $map: {
+                  input: '$indexes',
+                  as: 'item',
+                  in: {
+                    $cond: {
+                      if: { $eq: [{ $type: '$$item' }, 'object'] },
+                      then: { dataId: '$$item.dataId' },
+                      else: {}
+                    }
+                  }
+                }
+              },
+              else: []
+            }
+          }
         }
       }
     )

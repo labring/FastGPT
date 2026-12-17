@@ -439,6 +439,11 @@ const readVectorIds = (indexes: DatasetDataMongoDoc['indexes'], systemOnly = fal
   });
 };
 
+/** 将历史缺失、null 或非数组标量 `indexes` 统一归一为空数组，防止 `$filter` 抛出 Mongo 28651。 */
+const SAFE_INDEXES_ARRAY_EXPR = {
+  $cond: [{ $isArray: '$indexes' }, '$indexes', []]
+} as const;
+
 /* 同一毫秒内也可能先后替换索引。按原顺序比较真实引用，阻止旧快照重新挂回已退出的 ID。 */
 const buildIndexSnapshotFilter = (expectedVectorIds?: readonly string[], systemOnly = false) => {
   if (!expectedVectorIds) return {};
@@ -451,7 +456,7 @@ const buildIndexSnapshotFilter = (expectedVectorIds?: readonly string[], systemO
   };
   const indexes = {
     $filter: {
-      input: { $ifNull: ['$indexes', []] },
+      input: SAFE_INDEXES_ARRAY_EXPR,
       as: 'index',
       cond: systemOnly
         ? { $and: [validId, { $in: ['$$index.type', [...datasetDataSystemIndexTypes]] }] }
@@ -1139,7 +1144,7 @@ export class MongoDatasetDataRepository
             indexCount: {
               $size: {
                 $filter: {
-                  input: { $ifNull: ['$indexes', []] },
+                  input: SAFE_INDEXES_ARRAY_EXPR,
                   cond: { $not: { $in: ['$$this.type', [...datasetDataSystemIndexTypes]] } }
                 }
               }
@@ -2663,7 +2668,7 @@ export class MongoDatasetDataRepository
             $concatArrays: [
               {
                 $filter: {
-                  input: { $ifNull: ['$indexes', []] },
+                  input: SAFE_INDEXES_ARRAY_EXPR,
                   as: 'index',
                   cond: {
                     $not: [{ $in: ['$$index.type', [...datasetDataSystemIndexTypes]] }]

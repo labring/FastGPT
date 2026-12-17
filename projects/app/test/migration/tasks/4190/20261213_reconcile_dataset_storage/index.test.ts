@@ -620,4 +620,28 @@ describe('dataset storage migration', () => {
     expect(await reconcileDatasetStorage(resume)).toMatchObject({ vectors: 2, retired: 1 });
     expect(await tasks().countDocuments({ type: 'deleting' })).toBe(0);
   });
+
+  it('safely skips non-array and non-object chunk indexes without throwing Mongo $map errors', async () => {
+    const { context, state } = createContext();
+    const scalarIndexesChunk = { _id: oid(), ...scope, indexes: 'legacy-corrupted' };
+    const nullIndexesChunk = { _id: oid(), ...scope, indexes: null };
+    const mixedItemsChunk = {
+      _id: oid(),
+      ...scope,
+      indexes: [null, 'scalar-item', 42, index('1')]
+    };
+    await chunks().insertMany([scalarIndexesChunk, nullIndexesChunk, mixedItemsChunk]);
+
+    const result = await reconcileDatasetStorage(context);
+
+    expect(result).toMatchObject({ chunks: 3, repaired: 0, skipped: 1, retired: 0 });
+    expect(state()).toMatchObject({ matched: 1 });
+    expect(await chunks().findOne({ _id: scalarIndexesChunk._id })).toMatchObject({
+      indexes: 'legacy-corrupted'
+    });
+    expect(await chunks().findOne({ _id: mixedItemsChunk._id })).toMatchObject({
+      indexes: mixedItemsChunk.indexes
+    });
+    expect(await tasks().countDocuments({ type: 'deleting' })).toBe(0);
+  });
 });

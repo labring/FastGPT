@@ -599,6 +599,51 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
       })
     ).toBe(0);
 
+    // 2b. 历史损坏标量 indexes（非数组）下 updateSystemIndexesAndContent 与 getBackupExportSchema 均不报 Mongo 28651
+    const scalarIndexesId = createEntityId();
+    const scalarCollectionId = createEntityId();
+    await ctx.insertRawRow({
+      table: datasetDataMongoCollection.name,
+      row: {
+        _id: new Types.ObjectId(scalarIndexesId),
+        teamId: new Types.ObjectId(teamId),
+        tmbId: new Types.ObjectId(tmbId),
+        datasetId: new Types.ObjectId(datasetId),
+        collectionId: new Types.ObjectId(scalarCollectionId),
+        q: 'legacy scalar indexes',
+        a: '',
+        indexes: 'bad_non_array',
+        updateTime: new Date('2025-02-01T00:00:00.000Z')
+      }
+    });
+    expect(
+      await repo.getBackupExportSchema({
+        teamId,
+        datasetId,
+        collectionIds: [scalarCollectionId]
+      })
+    ).toEqual({
+      maxIndexCount: 0,
+      hasMetadata: false
+    });
+    expect(
+      await repo.updateSystemIndexesAndContent({
+        id: scalarIndexesId,
+        q: 'repaired scalar q',
+        a: 'repaired scalar a',
+        replaceAllIndexes: false,
+        expectedVectorIds: [],
+        nextIndexes: [
+          { type: DatasetDataIndexTypeEnum.default, dataId: 'vec-scalar-fixed', text: 'fixed' }
+        ],
+        updateTime: new Date('2025-03-02T00:00:00.000Z')
+      })
+    ).toBe(1);
+    const repairedScalarDoc = await repo.findById({ id: scalarIndexesId });
+    expect(repairedScalarDoc?.indexes).toEqual([
+      { type: DatasetDataIndexTypeEnum.default, dataId: 'vec-scalar-fixed', text: 'fixed' }
+    ]);
+
     // 3. replaceCustomIndex: null CAS 成功，并发写成 BSON Date 后拒绝
     const replaceOkId = await insertDocWithUpdateTimeState({ suffix: 'replace-ok' });
     const replaceOkSnap = await repo.findById({ id: replaceOkId });
