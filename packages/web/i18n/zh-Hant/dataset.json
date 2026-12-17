@@ -313,6 +313,7 @@
   "data_indexing_cannot_modify": "資料索引中，暫不可更改",
   "training.delete_rebuild_data_title": "刪除重建資料？",
   "training.delete_rebuild_data_content": "刪除此重建任務會同時刪除原始資料及其全部索引，無法復原。確認刪除嗎？",
+  "training.unknown_status_not_editable": "不支援操作未知狀態的訓練任務",
   "process.Synonym_Rebuild": "同義詞重建",
   "data_index_status_synonym_pending": "同義詞待重建",
   "data_index_status_synonym_running": "同義詞重建中",

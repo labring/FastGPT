@@ -1,9 +1,11 @@
-import { Types } from 'mongoose';
+import { Types, type Model } from 'mongoose';
+import { ZodError } from 'zod';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbConfigurationError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
-import { closeDbRuntime } from '@fastgpt/dal/db/runtime';
+import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
   assertPhase1APureOceanBaseFailClosed,
   createContractBackends,
@@ -15,7 +17,8 @@ import { DatasetQaTrainingRepoToken } from '@fastgpt/dal/db/repos/datasetQaTrain
 import { DatasetQaTrainingDomainReadSchema } from '@fastgpt/dal/db/repos/datasetQaTraining/repo.type';
 import {
   DatasetQaTrainingCollectionName,
-  datasetQaTrainingMongoCollection
+  datasetQaTrainingMongoCollection,
+  type DatasetQaTrainingMongoDoc
 } from '../../../../db/repos/datasetQaTraining/mongo/schema';
 
 describe('DatasetQaTrainingRepository Phase 1A OceanBase fail-closed guardrail', () => {
@@ -117,6 +120,27 @@ describe('DatasetQaTrainingRepository Phase 1A OceanBase fail-closed guardrail',
 
         await assertRejectsOceanBaseTx((obTx) => repo.createMany({ items: [], tx: obTx }));
         await assertRejectsOceanBaseTx((obTx) => repo.findById({ id: 'invalid-id', tx: obTx }));
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.findOneEditable({
+            teamId,
+            datasetId,
+            collectionId,
+            taskId: 'invalid-id',
+            includeActive: true,
+            tx: obTx
+          })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.retryMany({
+            teamId,
+            datasetId,
+            collectionId,
+            taskId: 'invalid-id',
+            includeActive: true,
+            edit: { q: 'ignored' },
+            tx: obTx
+          })
+        );
         await assertRejectsOceanBaseTx((obTx) =>
           repo.countByCollections({ teamId, datasetId, collectionIds: [], tx: obTx })
         );
@@ -365,5 +389,206 @@ describe.each(backends)('DatasetQaTrainingRepository contract ($name)', (backend
     await expect(repo.createMany({ items: [], tx: logSession })).rejects.toThrow(
       /datasource mismatch/i
     );
+  });
+
+  it('normalizes missing/null status to active, degrades unknown persisted status to unknown, and rejects unknown status on write', async () => {
+    const repo = injectRepo(DatasetQaTrainingRepoToken);
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    const datasetId = createEntityId();
+    const collectionId = createEntityId();
+    const missingStatusId = createEntityId();
+    const nullStatusId = createEntityId();
+    const unknownStatusId = createEntityId();
+    const now = new Date();
+
+    await Promise.all([
+      ctx.insertRawRow({
+        table: DatasetQaTrainingCollectionName,
+        row: {
+          _id: new Types.ObjectId(missingStatusId),
+          teamId: new Types.ObjectId(teamId),
+          tmbId: new Types.ObjectId(tmbId),
+          datasetId: new Types.ObjectId(datasetId),
+          collectionId: new Types.ObjectId(collectionId),
+          q: 'missing-status',
+          chunkIndex: 0,
+          createTime: now,
+          updateTime: now
+        }
+      }),
+      ctx.insertRawRow({
+        table: DatasetQaTrainingCollectionName,
+        row: {
+          _id: new Types.ObjectId(nullStatusId),
+          teamId: new Types.ObjectId(teamId),
+          tmbId: new Types.ObjectId(tmbId),
+          datasetId: new Types.ObjectId(datasetId),
+          collectionId: new Types.ObjectId(collectionId),
+          q: 'null-status',
+          chunkIndex: 1,
+          status: null,
+          createTime: now,
+          updateTime: now
+        }
+      }),
+      ctx.insertRawRow({
+        table: DatasetQaTrainingCollectionName,
+        row: {
+          _id: new Types.ObjectId(unknownStatusId),
+          teamId: new Types.ObjectId(teamId),
+          tmbId: new Types.ObjectId(tmbId),
+          datasetId: new Types.ObjectId(datasetId),
+          collectionId: new Types.ObjectId(collectionId),
+          q: 'future-status',
+          chunkIndex: 2,
+          status: 'paused_v2',
+          createTime: now,
+          updateTime: now
+        }
+      })
+    ]);
+
+    expect((await repo.findById({ id: missingStatusId }))?.status).toBe('active');
+    expect((await repo.findById({ id: nullStatusId }))?.status).toBe('active');
+    expect((await repo.findById({ id: unknownStatusId }))?.status).toBe(UNKNOWN_ENUM_VALUE);
+
+    const allItems = await repo.list({ teamId, datasetId, collectionId });
+    expect(allItems.map((item) => [item._id, item.status])).toEqual([
+      [missingStatusId, 'active'],
+      [nullStatusId, 'active'],
+      [unknownStatusId, UNKNOWN_ENUM_VALUE]
+    ]);
+    // 未知状态不可被调度为 active，也不会被统计为 active/error
+    expect(await repo.list({ teamId, datasetId, collectionId, status: 'active' })).toEqual([]);
+    expect(
+      await repo.countByCollections({ teamId, datasetId, collectionIds: [collectionId] })
+    ).toEqual([{ _id: collectionId, activeCount: 0, finalErrorCount: 0 }]);
+
+    // 暂停编辑（includeActive=true）放行已知可编辑状态及历史缺省/null，严禁命中或改写未知状态
+    const [activeItem, errorItem] = await repo.createMany({
+      items: [
+        { teamId, tmbId, datasetId, collectionId, q: 'active-q', chunkIndex: 3, status: 'active' },
+        {
+          teamId,
+          tmbId,
+          datasetId,
+          collectionId,
+          q: 'error-q',
+          chunkIndex: 4,
+          status: 'error',
+          errorMsg: 'failed'
+        }
+      ]
+    });
+
+    expect(
+      await repo.findOneEditable({
+        teamId,
+        datasetId,
+        collectionId,
+        taskId: 'invalid-id',
+        includeActive: true
+      })
+    ).toBeNull();
+    expect(
+      await repo.retryMany({
+        teamId,
+        datasetId,
+        collectionId,
+        taskId: 'invalid-id',
+        includeActive: true,
+        edit: { q: 'ignored' }
+      })
+    ).toBe(0);
+
+    expect(
+      await repo.findOneEditable({
+        teamId,
+        datasetId,
+        collectionId,
+        taskId: unknownStatusId,
+        includeActive: true
+      })
+    ).toBeNull();
+    expect(
+      await repo.retryMany({
+        teamId,
+        datasetId,
+        collectionId,
+        taskId: unknownStatusId,
+        includeActive: true,
+        edit: { q: 'should-not-overwrite' }
+      })
+    ).toBe(0);
+    expect(await repo.findById({ id: unknownStatusId })).toMatchObject({
+      q: 'future-status',
+      status: UNKNOWN_ENUM_VALUE
+    });
+    if (ctx.dialect === 'mongo') {
+      const rawUnknown = await getDbRuntime()
+        .bindMongoModel<DatasetQaTrainingMongoDoc, Model<DatasetQaTrainingMongoDoc>>(
+          datasetQaTrainingMongoCollection
+        )
+        .collection.findOne({ _id: new Types.ObjectId(unknownStatusId) });
+      expect(rawUnknown).toMatchObject({
+        q: 'future-status',
+        status: 'paused_v2'
+      });
+    }
+
+    // 历史缺省/null、active 与 error 在暂停编辑下均保持可编辑语义
+    for (const [taskId, expectedStatus, nextQ] of [
+      [missingStatusId, 'active', 'edited-missing'],
+      [nullStatusId, 'active', 'edited-null'],
+      [activeItem._id, 'active', 'edited-active'],
+      [errorItem._id, 'error', 'edited-error']
+    ] as const) {
+      const editable = await repo.findOneEditable({
+        teamId,
+        datasetId,
+        collectionId,
+        taskId,
+        includeActive: true
+      });
+      expect(editable).toMatchObject({
+        _id: taskId,
+        status: expectedStatus
+      });
+      expect(
+        await repo.retryMany({
+          teamId,
+          datasetId,
+          collectionId,
+          taskId,
+          includeActive: true,
+          edit: { q: nextQ }
+        })
+      ).toBe(1);
+      expect(await repo.findById({ id: taskId })).toMatchObject({
+        q: nextQ,
+        status: 'active'
+      });
+    }
+
+    for (const invalidStatus of ['paused_v2', UNKNOWN_ENUM_VALUE]) {
+      const error: unknown = await Promise.resolve()
+        .then(() =>
+          Reflect.apply(repo.createMany, repo, [
+            {
+              items: [{ teamId, tmbId, datasetId, collectionId, q: 'bad', status: invalidStatus }]
+            }
+          ])
+        )
+        .catch((err: unknown) => err);
+      expect(error).toBeInstanceOf(ZodError);
+      if (error instanceof ZodError) {
+        expect(error.issues).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ code: 'invalid_value', path: ['status'] })
+          ])
+        );
+      }
+    }
   });
 });

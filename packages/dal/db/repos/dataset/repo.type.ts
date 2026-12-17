@@ -28,6 +28,7 @@ import {
   sangforFileParseConfigSchema
 } from '@fastgpt/global/core/dataset/type';
 import {
+  DatasetVectorIndexStateOptionalReadSchema,
   DatasetVectorIndexStateSchema,
   type DatasetVectorData
 } from '@fastgpt/global/core/dataset/vectorData/type';
@@ -157,9 +158,9 @@ const DatasetSangforFileParseConfigReadSchema = z.object({
 
 /** 向量局部索引生命周期元数据读模型（未知状态降级为 undefined）。 */
 export const DatasetVectorDataReadSchema = z.object({
-  pgIndex: optionalFallbackEnum(DatasetVectorIndexStateSchema.enum),
+  pgIndex: DatasetVectorIndexStateOptionalReadSchema,
   pgIndexCheckedAt: optionalNullToUndefined(PersistedDateSchema),
-  openGaussIndex: optionalFallbackEnum(DatasetVectorIndexStateSchema.enum),
+  openGaussIndex: DatasetVectorIndexStateOptionalReadSchema,
   openGaussIndexCheckedAt: optionalNullToUndefined(PersistedDateSchema)
 });
 export type DatasetVectorDataDTO = z.infer<typeof DatasetVectorDataReadSchema>;

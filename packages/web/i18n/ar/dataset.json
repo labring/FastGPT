@@ -333,6 +333,7 @@
   "data_indexing_cannot_modify": "البيانات قيد الفهرسة ولا يمكن تعديلها في الوقت الحالي",
   "training.delete_rebuild_data_title": "هل تريد حذف بيانات إعادة البناء؟",
   "training.delete_rebuild_data_content": "حذف مهمة إعادة البناء هذه يحذف أيضًا البيانات الأصلية وجميع فهارسها بشكل دائم. هل تريد المتابعة؟",
+  "training.unknown_status_not_editable": "لا يمكن تنفيذ عمليات على مهام التدريب ذات الحالة غير المعروفة",
   "process.Synonym_Rebuild": "إعادة بناء المرادفات",
   "data_index_status_synonym_pending": "إعادة بناء المرادفات بانتظار التنفيذ",
   "data_index_status_synonym_running": "جارٍ إعادة بناء المرادفات",

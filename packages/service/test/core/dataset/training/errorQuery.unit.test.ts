@@ -1,6 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import { Types } from '@fastgpt/service/common/mongo';
 import {
+  DatasetTrainingErrorCollectionReadSchema,
   DatasetTrainingErrorItemReadSchema,
   type DatasetTrainingErrorRepository
 } from '@fastgpt/dal/db/repos/datasetTrainingError/repo.type';
@@ -241,4 +242,67 @@ it('maps collection sources, paused i18n messages, and reports when more errors 
   });
   const colRes = await service.getCollectionPage(page);
   expect(GetDatasetTrainingErrorResponseSchema.parse(colRes).list[0].items).toHaveLength(4);
+});
+
+it('degrades unknown collection.type, item.mode, and pausedStatus cleanly through DatasetTrainingErrorService', async () => {
+  const repo = {
+    hasErrors: vi.fn<DatasetTrainingErrorRepository['hasErrors']>(),
+    getItemPage: vi.fn<DatasetTrainingErrorRepository['getItemPage']>(),
+    getCollectionPage: vi.fn<DatasetTrainingErrorRepository['getCollectionPage']>()
+  };
+  const service = new DatasetTrainingErrorService({ repo });
+  const collectionId = createEntityId();
+  const scope = {
+    teamId: createEntityId(),
+    datasetId: createEntityId(),
+    collectionIds: [collectionId]
+  };
+
+  const futureCollection = DatasetTrainingErrorCollectionReadSchema.parse({
+    _id: collectionId,
+    name: 'Future Source',
+    type: 'future_collection_type'
+  });
+  expect(futureCollection.type).toBe(UNKNOWN_ENUM_VALUE);
+
+  const futureItem = DatasetTrainingErrorItemReadSchema.parse({
+    _id: createEntityId(),
+    teamId: scope.teamId,
+    tmbId: createEntityId(),
+    datasetId: scope.datasetId,
+    collectionId,
+    mode: 'future_training_mode',
+    q: 'Future chunk',
+    a: '',
+    chunkIndex: 0,
+    expireAt: new Date(0),
+    lockTime: new Date('2050-01-01'),
+    retryCount: 0,
+    weight: 0,
+    indexes: [],
+    pausedStatus: 'paused_future_quota'
+  });
+  expect(futureItem.mode).toBe(UNKNOWN_ENUM_VALUE);
+  expect(futureItem.pausedStatus).toBeUndefined();
+
+  repo.getItemPage.mockResolvedValueOnce({ items: [futureItem], total: 1 });
+  const itemPage = await service.getItemPage({ scope, offset: 0, limit: 10 });
+  expect(itemPage.items[0].mode).toBe(UNKNOWN_ENUM_VALUE);
+  expect(itemPage.items[0].errorMsg).toBeUndefined();
+  expect(
+    GetTrainingErrorResponseSchema.parse({ total: itemPage.total, list: itemPage.items }).list[0]
+      .mode
+  ).toBe(UNKNOWN_ENUM_VALUE);
+
+  repo.getCollectionPage.mockResolvedValueOnce({
+    total: 1,
+    list: [{ collection: futureCollection, items: [futureItem], errorCount: 1 }]
+  });
+  const colPage = await service.getCollectionPage({ scope, offset: 0, limit: 10, itemLimit: 5 });
+  expect(colPage.list[0].collection.type).toBe(UNKNOWN_ENUM_VALUE);
+  expect(colPage.list[0].items[0].mode).toBe(UNKNOWN_ENUM_VALUE);
+  expect(colPage.list[0].items[0].errorMsg).toBeUndefined();
+  expect(GetDatasetTrainingErrorResponseSchema.parse(colPage).list[0].collection.type).toBe(
+    UNKNOWN_ENUM_VALUE
+  );
 });

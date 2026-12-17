@@ -2,6 +2,7 @@ import { ChatIdSchema } from '../../../../core/chat/schema';
 import z from 'zod';
 import { ObjectIdSchema } from '../../../../common/type/mongo';
 import {
+  DatasetCollectionDataProcessModeWriteSchema,
   DatasetCollectionSchema,
   DatasetDataIndexItemReadSchema,
   DatasetDataIndexItemSchema,
@@ -9,7 +10,6 @@ import {
   DatasetDataItemSchema,
   UpdateDatasetDataPropsSchema
 } from '../../../../core/dataset/type';
-import { DatasetCollectionDataProcessModeEnum } from '../../../../core/dataset/constants';
 import { createPaginationSchema, PaginationResponseSchema } from '../../../api';
 import {
   createOptionalOutLinkChatTargetInputSchema,
@@ -267,7 +267,7 @@ export const PushDataBodySchema = z.object({
   data: z.array(PushDataChunkSchema).max(200).meta({
     description: '数据列表，最多 200 条；q/a 中内嵌 Base64 图片会转存为私有对象，保留传入分块边界'
   }),
-  trainingType: z.enum(DatasetCollectionDataProcessModeEnum).optional().meta({
+  trainingType: DatasetCollectionDataProcessModeWriteSchema.optional().meta({
     description: '训练类型'
   }),
   indexSize: z.number().optional().meta({
@@ -287,7 +287,7 @@ export const PushDataBodySchema = z.object({
     description: '可选的训练账单 ID；不传时自动创建'
   }),
 
-  trainingMode: z.enum(DatasetCollectionDataProcessModeEnum).optional().meta({
+  trainingMode: DatasetCollectionDataProcessModeWriteSchema.optional().meta({
     description: '训练类型',
     deprecated: true
   })

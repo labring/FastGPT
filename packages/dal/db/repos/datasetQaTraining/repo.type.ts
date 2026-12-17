@@ -1,15 +1,22 @@
 import z from 'zod';
 import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
+import { fallbackEnum, strictEnum } from '@fastgpt/global/common/zod/enum';
 import { nullishToDefault, PersistedDateSchema } from '../../parse';
 import type { DbSession } from '../../types';
 
 export const MAX_DATASET_QA_TRAINING_LIST_LIMIT = 10_000;
 
-export const DatasetQaTrainingStatusSchema = z.enum(['active', 'error']);
+const DATASET_QA_TRAINING_STATUSES = ['active', 'error'] as const;
+
+export const DatasetQaTrainingStatusSchema = strictEnum(DATASET_QA_TRAINING_STATUSES, {
+  reason: 'QA 训练任务状态控制调度查询与写路径状态机，不可静默降级'
+});
 export type DatasetQaTrainingStatus = z.infer<typeof DatasetQaTrainingStatusSchema>;
 
-/** DatasetQaTraining 读路径归一化基准 Schema（严格使用 `PersistedDateSchema` 与 `nullishToDefault`）。 */
+export const DatasetQaTrainingStatusReadSchema = fallbackEnum(DATASET_QA_TRAINING_STATUSES);
+
+/** DatasetQaTraining 读路径归一化基准 Schema（严格使用 `PersistedDateSchema` 与 `nullishToDefault`；未知状态降级为 `unknown`）。 */
 export const DatasetQaTrainingDomainReadSchema = z.object({
   _id: EntityIdSchema,
   teamId: EntityIdSchema,
@@ -19,7 +26,7 @@ export const DatasetQaTrainingDomainReadSchema = z.object({
   q: nullishToDefault(z.string(), () => ''),
   chunkIndex: nullishToDefault(z.number(), () => 0),
   dataMetadata: optionalNullToUndefined(z.record(z.string(), z.any())),
-  status: nullishToDefault(DatasetQaTrainingStatusSchema, 'active'),
+  status: nullishToDefault(DatasetQaTrainingStatusReadSchema, 'active'),
   errorMsg: optionalNullToUndefined(z.string()),
   createTime: optionalNullToUndefined(PersistedDateSchema),
   updateTime: optionalNullToUndefined(PersistedDateSchema)
