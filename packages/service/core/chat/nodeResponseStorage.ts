@@ -6,6 +6,8 @@ import {
   ChatItemResponseReadQuoteListSchema,
   type ChatItemResponsePreviewData,
   type ChatItemResponsePreviewQuoteItem,
+  type ChatItemResponseQuoteAuthData,
+  type ChatItemResponseQuoteAuthQuoteItem,
   type ChatItemResponseReadData,
   type ChatItemResponseReadQuoteItem,
   type ChatItemResponseRepository,
@@ -41,7 +43,7 @@ type ChatItemResponseBase = {
 } & ChatSourceParams;
 
 type ChatItemResponseRowLike = {
-  data?: ChatItemResponseReadData | ChatHistoryItemResType;
+  data?: ChatItemResponseReadData | ChatItemResponseQuoteAuthData | ChatHistoryItemResType;
 };
 
 type CreateRowsParams = ChatItemResponseBase & {
@@ -336,16 +338,17 @@ const normalizeReadQuoteItem = (
   quote:
     | ChatItemResponseReadQuoteItem
     | ChatItemResponsePreviewQuoteItem
+    | ChatItemResponseQuoteAuthQuoteItem
     | SearchDataResponseQuoteListItemType
 ): SearchDataResponseQuoteListItemType => ({
   ...quote,
   id: quote.id ?? '',
-  datasetId: quote.datasetId ?? '',
+  datasetId: 'datasetId' in quote ? (quote.datasetId ?? '') : '',
   collectionId: quote.collectionId ?? '',
-  sourceName: quote.sourceName ?? '',
-  chunkIndex: quote.chunkIndex ?? 0,
+  sourceName: 'sourceName' in quote ? (quote.sourceName ?? '') : '',
+  chunkIndex: 'chunkIndex' in quote ? (quote.chunkIndex ?? 0) : 0,
   // 保留现行评分数组与历史数值评分（如 0.9），仅在缺失或已降级为 undefined 时兜底空数组。
-  score: quote.score ?? []
+  score: 'score' in quote ? (quote.score ?? []) : []
 });
 
 /**
@@ -427,19 +430,22 @@ export const getChatItemResponseData = async ({
   sourceId,
   chatId,
   chatItemDataId,
-  fallbackResponseData
+  fallbackResponseData,
+  mode = 'full'
 }: {
   sourceType: ChatSourceParams['sourceType'];
   sourceId: string;
   chatId: string;
   chatItemDataId: string;
   fallbackResponseData?: ChatHistoryItemResType[];
+  mode?: 'full' | 'quoteAuth';
 }) => {
   const rows = await getChatItemResponseRows({
     sourceType,
     sourceId,
     chatId,
-    chatItemDataId
+    chatItemDataId,
+    mode
   });
 
   /**
@@ -453,14 +459,25 @@ export const getChatItemResponseRows = async ({
   sourceType,
   sourceId,
   chatId,
-  chatItemDataId
+  chatItemDataId,
+  mode = 'full'
 }: {
   sourceType: ChatSourceParams['sourceType'];
   sourceId: string;
   chatId: string;
   chatItemDataId: string;
+  mode?: 'full' | 'quoteAuth';
 }) => {
   // _id 顺序就是 writer 写入顺序；详情拼树后，同级 children 也按运行时写入顺序展示。
+  if (mode === 'quoteAuth') {
+    return injectRepo(ChatItemResponseRepoToken).listByChatItemDataIds({
+      sourceType,
+      sourceId,
+      chatId,
+      chatItemDataIds: [chatItemDataId],
+      mode: 'quoteAuth'
+    });
+  }
   return injectRepo(ChatItemResponseRepoToken).listByChatItemDataIds({
     sourceType,
     sourceId,

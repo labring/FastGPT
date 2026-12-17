@@ -244,6 +244,7 @@ describe('getQuote handler', () => {
     mocks.findChatItemByDataId.mockResolvedValue({
       _id: '68ad85a7463006c963799a99',
       obj: ChatRoleEnum.AI,
+      time: chatTime,
       value: [{ text: { content: `cites [${validDataId}](CITE)` } }]
     });
     mocks.getChatItemResponseData.mockResolvedValue([
@@ -280,6 +281,17 @@ describe('getQuote handler', () => {
       })
     );
 
+    expect(mocks.findChatItem).not.toHaveBeenCalled();
+    expect(mocks.findChatItemByDataId).toHaveBeenCalledWith(
+      expect.objectContaining({
+        fields: ['obj', 'time', 'value']
+      })
+    );
+    expect(mocks.getChatItemResponseData).toHaveBeenCalledWith(
+      expect.objectContaining({
+        mode: 'quoteAuth'
+      })
+    );
     expect(mocks.authCollectionInChat).toHaveBeenCalledWith({
       sourceType: 'app',
       sourceId: appId,

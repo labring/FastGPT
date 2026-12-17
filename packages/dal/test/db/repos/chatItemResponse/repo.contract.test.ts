@@ -1281,7 +1281,35 @@ describe('ChatItemResponseRepository contract suite', () => {
                 toolRes: {
                   citeLinks: [{ name: 'Ref', url: 'https://example.com' }],
                   result: 'heavy tool output'
-                }
+                },
+                retrievalResults: [
+                  {
+                    id: 'ret-1',
+                    datasetId: 'ds-1',
+                    collectionId: 'col-1',
+                    sourceName: 'secret.md',
+                    chunkIndex: 1,
+                    score: [],
+                    q: 'heavy unretrieved text'
+                  }
+                ],
+                childrenResponses: [
+                  makeNodeResponse({
+                    id: 'nested-search',
+                    moduleType: FlowNodeTypeEnum.datasetSearchNode,
+                    quoteList: [
+                      {
+                        id: 'nested-quote-1',
+                        datasetId: 'ds-1',
+                        collectionId: 'col-1',
+                        sourceName: 'nested.md',
+                        chunkIndex: 2,
+                        score: []
+                      }
+                    ],
+                    historyPreview: [{ obj: 'Human' as any, value: 'nested heavy history' }]
+                  })
+                ]
               })
             },
             {
@@ -1368,6 +1396,28 @@ describe('ChatItemResponseRepository contract suite', () => {
           citeLinks: [{ name: 'Ref', url: 'https://example.com' }]
         });
         expect(previewAppRows[0].data?.quoteList?.[0]).not.toHaveProperty('q');
+
+        const quoteAuthAppRows = await repo.listByChatItemDataIds({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: sharedSourceId,
+          chatId: 'chat-1',
+          chatItemDataIds: ['ai-1'],
+          mode: 'quoteAuth'
+        });
+        expect(quoteAuthAppRows.map((row) => row.data?.id)).toEqual([
+          'resp-1',
+          'legacy-missing-source'
+        ]);
+        expect(quoteAuthAppRows[0].data).not.toHaveProperty('historyPreview');
+        expect(quoteAuthAppRows[0].data).not.toHaveProperty('toolRes');
+        expect(quoteAuthAppRows[0].data).not.toHaveProperty('retrievalResults');
+        expect(quoteAuthAppRows[0].data).not.toHaveProperty('error');
+        expect(quoteAuthAppRows[0].data?.quoteList).toEqual([{ id: 'q1', collectionId: 'col-1' }]);
+        expect(quoteAuthAppRows[0].data?.childrenResponses?.[0]).toEqual({
+          id: 'nested-search',
+          moduleType: FlowNodeTypeEnum.datasetSearchNode,
+          quoteList: [{ id: 'nested-quote-1', collectionId: 'col-1' }]
+        });
 
         const skillRows = await repo.listByChatItemDataIds({
           sourceType: ChatSourceTypeEnum.skillEdit,

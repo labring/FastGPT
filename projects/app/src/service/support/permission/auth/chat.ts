@@ -17,7 +17,7 @@ import { childrenResponseFields } from '@fastgpt/global/core/chat/utils/mergeNod
 import type { SearchDataResponseQuoteListItemType } from '@fastgpt/global/core/dataset/type';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { getChatItemResponseData } from '@fastgpt/service/core/chat/nodeResponseStorage';
-import { getCitedQuotesFromResponses } from '@/global/core/chat/utils';
+import { getCitedQuotesFromResponses, hasCitationMarkersInValue } from '@/global/core/chat/utils';
 
 /**
  * 在历史内联 `chat_items.responseData` 读取边界收窄单条引用快照：
@@ -124,45 +124,69 @@ export const authCollectionInChat = async ({
  *
  * 复用展示侧 `getCitedQuotesFromResponses` 规则：由服务端保存的回答正文（CITE/QUOTE 标记）与
  * `datasetSearchNode.quoteList` 共同推导可见分片，刻意排除 `retrievalResults` 及正文未引用的搜索结果。
+ * 读取路径并行拉取 AI 消息轻量字段与 `chat_item_responses` 的 `quoteAuth` 窄投影；
+ * 仅在独立表无行且正文确含引文标记时才按需窄投影回退读取历史内联 `responseData`。
  */
 export const getCitedQuoteKeysInChatItem = async ({
   sourceType,
   sourceId,
   chatId,
-  chatItemDataId
+  chatItemDataId,
+  includeTime = false
 }: {
   sourceType: ChatSourceTypeEnum;
   sourceId: string;
   chatId: string;
   chatItemDataId: string;
-}): Promise<{ allowedKeys: Set<string>; allowedDataIds: Set<string> }> => {
+  includeTime?: boolean;
+}): Promise<{
+  allowedKeys: Set<string>;
+  allowedDataIds: Set<string>;
+  chatItemTime?: Date;
+  foundAiItem: boolean;
+}> => {
   const normalizedSourceId = normalizeEntityId(String(sourceId));
-  const chatData = await injectRepo(ChatItemRepoToken).findByDataId({
-    sourceType,
-    sourceId: normalizedSourceId,
-    chatId,
-    dataId: chatItemDataId,
-    obj: ChatRoleEnum.AI,
-    includeDeleted: true,
-    fields: ['obj', 'value', 'responseData']
-  });
+  const chatItemRepo = injectRepo(ChatItemRepoToken);
+  const [chatData, tableResponses] = await Promise.all([
+    chatItemRepo.findByDataId({
+      sourceType,
+      sourceId: normalizedSourceId,
+      chatId,
+      dataId: chatItemDataId,
+      obj: ChatRoleEnum.AI,
+      includeDeleted: true,
+      fields: includeTime ? ['obj', 'time', 'value'] : ['obj', 'value']
+    }),
+    getChatItemResponseData({
+      sourceType,
+      sourceId: normalizedSourceId,
+      chatId,
+      chatItemDataId,
+      mode: 'quoteAuth'
+    })
+  ]);
 
   const allowedKeys = new Set<string>();
   const allowedDataIds = new Set<string>();
   if (chatData?.obj !== ChatRoleEnum.AI) {
-    return { allowedKeys, allowedDataIds };
+    return { allowedKeys, allowedDataIds, foundAiItem: false };
   }
 
-  const hasInlineResponseData = Object.hasOwn(chatData, 'responseData');
-  const flowResponses = await getChatItemResponseData({
-    sourceType,
-    sourceId: normalizedSourceId,
-    chatId,
-    chatItemDataId,
-    fallbackResponseData: hasInlineResponseData
-      ? parseInlineResponseNodes(chatData.responseData)
-      : undefined
-  });
+  let flowResponses = tableResponses ?? [];
+  if (flowResponses.length === 0 && hasCitationMarkersInValue(chatData.value)) {
+    const inlineDoc = Object.hasOwn(chatData, 'responseData')
+      ? chatData
+      : await chatItemRepo.findAiInlineResponseByDataId({
+          sourceType,
+          sourceId: normalizedSourceId,
+          chatId,
+          dataId: chatItemDataId,
+          mode: 'quoteAuth'
+        });
+    if (inlineDoc && Object.hasOwn(inlineDoc, 'responseData')) {
+      flowResponses = parseInlineResponseNodes(inlineDoc.responseData);
+    }
+  }
 
   const citedQuotes = getCitedQuotesFromResponses({
     value: chatData.value,
@@ -178,11 +202,17 @@ export const getCitedQuoteKeysInChatItem = async ({
     }
   }
 
-  return { allowedKeys, allowedDataIds };
+  return {
+    allowedKeys,
+    allowedDataIds,
+    ...(includeTime && chatData.time !== undefined ? { chatItemTime: chatData.time } : {}),
+    foundAiItem: true
+  };
 };
 
 /**
  * 在未开启“显示全文（showFullText）”时，校验待读取的 `datasetDataIds` 是否全部属于该条 AI 消息实际展示的引用分片。
+ * 当 `includeTime: true` 时顺带返回该条 AI 消息的 `time`，避免调用方二次查询 `chatitems`。
  */
 export const assertCitedQuotesInChatItem = async ({
   sourceType,
@@ -190,7 +220,8 @@ export const assertCitedQuotesInChatItem = async ({
   chatId,
   chatItemDataId,
   collectionIds,
-  datasetDataIds
+  datasetDataIds,
+  includeTime = false
 }: {
   sourceType: ChatSourceTypeEnum;
   sourceId: string;
@@ -198,8 +229,9 @@ export const assertCitedQuotesInChatItem = async ({
   chatItemDataId: string;
   collectionIds: string[];
   datasetDataIds: string[];
-}) => {
-  if (datasetDataIds.length === 0) return;
+  includeTime?: boolean;
+}): Promise<{ chatItemTime?: Date }> => {
+  if (datasetDataIds.length === 0) return {};
 
   if (
     datasetDataIds.some((id) => !isValidEntityId(id)) ||
@@ -211,18 +243,23 @@ export const assertCitedQuotesInChatItem = async ({
   const normalizedCollectionIds = collectionIds.map(normalizeEntityId);
   const normalizedDatasetDataIds = datasetDataIds.map(normalizeEntityId);
 
-  const { allowedKeys } = await getCitedQuoteKeysInChatItem({
+  const { allowedKeys, chatItemTime, foundAiItem } = await getCitedQuoteKeysInChatItem({
     sourceType,
     sourceId,
     chatId,
-    chatItemDataId
+    chatItemDataId,
+    includeTime
   });
 
-  const isAllCited = normalizedDatasetDataIds.every((dataId) =>
-    normalizedCollectionIds.some((colId) => allowedKeys.has(`${colId}:${dataId}`))
-  );
+  const isAllCited =
+    foundAiItem &&
+    normalizedDatasetDataIds.every((dataId) =>
+      normalizedCollectionIds.some((colId) => allowedKeys.has(`${colId}:${dataId}`))
+    );
 
   if (!isAllCited) {
     return Promise.reject(ChatErrEnum.unAuthChat);
   }
+
+  return includeTime && chatItemTime !== undefined ? { chatItemTime } : {};
 };

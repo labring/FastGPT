@@ -194,6 +194,10 @@ const extractCitationIdsFromText = (text: string): string[] => {
   return Array.from(ids);
 };
 
+/** 判断 AI 消息正文中是否包含合法的 `[24位hex](CITE|QUOTE)` 引文标记。 */
+export const hasCitationMarkersInValue = (value?: readonly unknown[]): boolean =>
+  extractCitationIdsFromText(extractAiResponseTextFromValue(value)).length > 0;
+
 const filterCitedQuotesFromFlatResponses = ({
   value,
   flatResData,

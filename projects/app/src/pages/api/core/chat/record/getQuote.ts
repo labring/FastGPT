@@ -59,35 +59,48 @@ async function handler(req: ApiRequestProps): Promise<GetQuoteResponseType> {
   const normalizedDatasetDataIds = datasetDataIdList.map(normalizeEntityId);
   const normalizedCollectionIds = collectionIdList.map(normalizeEntityId);
 
-  const [chatItem] = await Promise.all([
-    injectRepo(ChatItemRepoToken).findTimeByDataId({
-      sourceType,
-      sourceId: resolvedSourceId,
-      chatId: chatId ?? '',
-      dataId: chatItemDataId
-    }),
-    authCollectionInChat({
-      sourceType,
-      sourceId: resolvedSourceId,
-      chatId: chatId!,
-      collectionIds: normalizedCollectionIds
-    })
-  ]);
-  if (!chatItem) {
-    return Promise.reject(ChatErrEnum.unAuthChat);
-  }
+  // 未授权查看全文时，合并读取 AI 消息时间与引文范围，并与会话集合鉴权并行执行，避免重复查询 chatitems 与额外串行往返。
+  const chatItemTime = await (async () => {
+    if (!authRes.showFullText && normalizedDatasetDataIds.length > 0) {
+      const [{ chatItemTime }] = await Promise.all([
+        assertCitedQuotesInChatItem({
+          sourceType,
+          sourceId: resolvedSourceId,
+          chatId: chatId!,
+          chatItemDataId,
+          collectionIds: normalizedCollectionIds,
+          datasetDataIds: normalizedDatasetDataIds,
+          includeTime: true
+        }),
+        authCollectionInChat({
+          sourceType,
+          sourceId: resolvedSourceId,
+          chatId: chatId!,
+          collectionIds: normalizedCollectionIds
+        })
+      ]);
+      return chatItemTime;
+    }
 
-  // 未授权查看全文时，只允许读取当前消息实际引用的分片，阻止遍历同文档其他分片 ID。
-  if (!authRes.showFullText) {
-    await assertCitedQuotesInChatItem({
-      sourceType,
-      sourceId: resolvedSourceId,
-      chatId: chatId!,
-      chatItemDataId,
-      collectionIds: normalizedCollectionIds,
-      datasetDataIds: normalizedDatasetDataIds
-    });
-  }
+    const [chatItem] = await Promise.all([
+      injectRepo(ChatItemRepoToken).findTimeByDataId({
+        sourceType,
+        sourceId: resolvedSourceId,
+        chatId: chatId ?? '',
+        dataId: chatItemDataId
+      }),
+      authCollectionInChat({
+        sourceType,
+        sourceId: resolvedSourceId,
+        chatId: chatId!,
+        collectionIds: normalizedCollectionIds
+      })
+    ]);
+    if (!chatItem) {
+      return Promise.reject(ChatErrEnum.unAuthChat);
+    }
+    return chatItem.time;
+  })();
 
   const list = await injectRepo(DatasetDataRepoToken).findQuoteItemsByIds({
     ids: normalizedDatasetDataIds,
@@ -99,7 +112,7 @@ async function handler(req: ApiRequestProps): Promise<GetQuoteResponseType> {
   });
   const quoteList = processChatTimeFilter(
     formatPreviewUrlList,
-    chatItem.time ?? new Date(Number.NaN)
+    chatItemTime ?? new Date(Number.NaN)
   );
 
   return GetQuoteResponseSchema.parse(quoteList);

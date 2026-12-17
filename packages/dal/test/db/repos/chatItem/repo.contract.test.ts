@@ -2112,6 +2112,88 @@ describe('ChatItemRepository behavioral contract suite', () => {
         expect(refs.map((row) => row._id)).toEqual([reqItem._id, previewItem._id, receiptItem._id]);
       });
 
+      it('projects legacy inline responseData with quoteAuth mode while stripping heavy fields', async () => {
+        const repo = injectRepo(ChatItemRepoToken);
+        const teamId = createEntityId();
+        const tmbId = createEntityId();
+        const appId = createEntityId();
+        const chatScope = {
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: appId,
+          chatId: 'chat-inline-quote'
+        };
+
+        await ctx.insertRawRow({
+          table: ChatItemCollectionName,
+          row: {
+            _id: new Types.ObjectId(createEntityId()),
+            teamId: new Types.ObjectId(teamId),
+            tmbId: new Types.ObjectId(tmbId),
+            sourceType: ChatSourceTypeEnum.app,
+            appId: new Types.ObjectId(appId),
+            chatId: chatScope.chatId,
+            dataId: 'ai-inline-1',
+            obj: ChatRoleEnum.AI,
+            value: [],
+            responseData: [
+              null,
+              'corrupt-entry',
+              {
+                id: 'chat-1',
+                moduleType: 'chatNode',
+                historyPreview: [{ obj: 'Human', value: 'very heavy history' }]
+              },
+              {
+                id: 'search-1',
+                moduleType: 'datasetSearchNode',
+                toolRes: { raw: 'heavy tool output' },
+                quoteList: [{ id: 'q1', collectionId: 'col1', q: 'heavy quote text' }],
+                retrievalResults: [{ id: 'r1', collectionId: 'col1', q: 'heavy retrieval' }],
+                pluginDetail: [
+                  {
+                    id: 'nested-1',
+                    moduleType: 'datasetSearchNode',
+                    quoteList: [{ id: 'q2', collectionId: 'col1' }]
+                  }
+                ]
+              }
+            ],
+            time: new Date()
+          }
+        });
+
+        const fullDoc = await repo.findAiInlineResponseByDataId({
+          ...chatScope,
+          dataId: 'ai-inline-1'
+        });
+        expect(
+          (fullDoc?.responseData?.[2] as Record<string, unknown>)?.historyPreview
+        ).toBeDefined();
+
+        const quoteAuthDoc = await repo.findAiInlineResponseByDataId({
+          ...chatScope,
+          dataId: 'ai-inline-1',
+          mode: 'quoteAuth'
+        });
+        const nodes = (quoteAuthDoc?.responseData ?? []) as Array<Record<string, unknown>>;
+        const chatNode = nodes.find((node) => node?.id === 'chat-1');
+        const searchNode = nodes.find((node) => node?.id === 'search-1');
+        expect(chatNode).toBeDefined();
+        expect(chatNode).not.toHaveProperty('historyPreview');
+        expect(searchNode).toEqual({
+          id: 'search-1',
+          moduleType: 'datasetSearchNode',
+          quoteList: [{ id: 'q1', collectionId: 'col1' }],
+          pluginDetail: [
+            {
+              id: 'nested-1',
+              moduleType: 'datasetSearchNode',
+              quoteList: [{ id: 'q2', collectionId: 'col1' }]
+            }
+          ]
+        });
+      });
+
       it('supports active transaction commit and rollback', async () => {
         const repo = injectRepo(ChatItemRepoToken);
         const teamId = createEntityId();
