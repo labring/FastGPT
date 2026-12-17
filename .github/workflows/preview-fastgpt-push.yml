@@ -7,11 +7,6 @@ on:
   issue_comment:
     types: [created]
 
-# A newer automatic preview cancels an older publication; untrusted comments cannot cancel a running publish.
-concurrency:
-  group: 'preview-fastgpt-push-${{ github.event.issue.number || github.event.workflow_run.pull_requests[0].number || github.event.workflow_run.head_branch || github.run_id }}'
-  cancel-in-progress: ${{ github.event_name == 'workflow_run' }}
-
 permissions:
   contents: read
   actions: read
@@ -106,12 +101,15 @@ jobs:
                 repo: context.repo.repo,
                 workflow_id: 'preview-fastgpt-build.yml',
                 event: 'pull_request',
-                status: 'completed',
+                head_sha: sha,
+                status: 'success',
                 per_page: 100
               });
-              return workflowRuns.find((run) =>
-                run.head_sha === sha && run.conclusion === 'success'
-              );
+              for (const run of workflowRuns) {
+                if (run.head_sha !== sha || run.conclusion !== 'success') continue;
+                const images = await getArtifacts(run.id);
+                if (images.length) return { id: run.id, images };
+              }
             };
 
             const getArtifacts = async (runId) => {
@@ -121,7 +119,7 @@ jobs:
                 run_id: runId,
                 per_page: 100
               });
-              const artifactNames = new Set(artifacts.map((artifact) => artifact.name));
+              const artifactNames = new Set(artifacts.filter((artifact) => !artifact.expired).map((artifact) => artifact.name));
               return artifactConfigs.filter((config) => artifactNames.has(config.artifact_name));
             };
 
@@ -130,6 +128,7 @@ jobs:
             let prNumber;
             let sha;
             let runId;
+            let images;
             let manual = false;
 
             if (context.eventName === 'workflow_run') {
@@ -140,6 +139,11 @@ jobs:
               }
 
               runId = workflowRun.id;
+              images = await getArtifacts(runId);
+              if (!images.length) {
+                core.info('No preview images were built for this run.');
+                return;
+              }
               sha = workflowRun.head_sha;
               prNumber = workflowRun.pull_requests?.[0]?.number;
 
@@ -203,22 +207,18 @@ jobs:
                 repo: context.repo.repo,
                 pull_number: prNumber
               });
+              if (pullRequest.state !== 'open') return;
               sha = pullRequest.head.sha;
               const buildRun = await findBuildRun(sha);
 
               if (!buildRun) {
                 await upsertComment(prNumber, '<!-- fastgpt-preview-manual -->', `<!-- fastgpt-preview-manual -->
-            ⚠️ No successful preview build was found for the current PR commit \`${sha}\`. Please wait for the build workflow to finish, then comment \`/preview push\` again.`);
+            ⚠️ No successful preview build was found for the current PR commit \`${sha}\`. Some test-only changes have no preview. If a build is running, wait for it to finish and comment \`/preview push\` again.`);
                 return;
               }
               runId = buildRun.id;
+              images = buildRun.images;
             } else {
-              return;
-            }
-
-            const images = await getArtifacts(runId);
-            if (images.length === 0) {
-              core.warning(`No preview image artifacts were found for workflow run ${runId}.`);
               return;
             }
 
@@ -233,6 +233,10 @@ jobs:
   push:
     needs: prepare
     if: ${{ needs.prepare.outputs.should_publish == 'true' }}
+    # 仅已授权且有镜像的任务参与发布互斥，避免无关评论和纯类型检查取消正在发布的镜像。
+    concurrency:
+      group: 'preview-fastgpt-push-${{ needs.prepare.outputs.number }}-${{ matrix.image }}'
+      cancel-in-progress: ${{ github.event_name == 'workflow_run' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
