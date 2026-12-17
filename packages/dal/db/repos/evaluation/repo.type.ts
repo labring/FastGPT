@@ -142,7 +142,9 @@ export type EvaluationRepository = {
     } & DbWriteOptions
   ) => Promise<{ ids: EntityId[]; nextCursor?: EntityId }>;
   setErrorMessage: (params: SetEvaluationErrorWriteInput & DbWriteOptions) => Promise<boolean>;
-  clearErrorMessage: (params: { id: string } & DbWriteOptions) => Promise<boolean>;
+  clearErrorMessage: (
+    params: { id: string; expectedErrorMessage?: string } & DbWriteOptions
+  ) => Promise<boolean>;
   complete: (params: CompleteEvaluationWriteInput & DbWriteOptions) => Promise<boolean>;
   deleteById: (params: { id: string } & DbWriteOptions) => Promise<number>;
   deleteByTeamId: (params: { teamId: string } & DbWriteOptions) => Promise<number>;
