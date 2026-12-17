@@ -378,18 +378,32 @@ export async function ensureRootTeamMember({
  * 统计团队实际占用的有效成员席位数。
  * 当 root 用户并非该团队真实所有者时，排除其跨团队代管产生的 JIT 成员记录，避免占用租户席位。
  */
-export async function countEffectiveTeamMembers(teamId: string): Promise<number> {
-  const [team, rootUserId] = await Promise.all([
-    injectRepo(TeamRepoToken).findOwnerById({ id: teamId }),
-    injectRepo(UserRepoToken).findIdByUsername({ username: 'root' })
-  ]);
+export async function countEffectiveTeamMembers(
+  teamId: string,
+  options?: { tx?: DbSession }
+): Promise<number> {
+  const tx = options?.tx;
+  const [team, rootUserId] = await runTransactionalReadPair({
+    tx,
+    runFirst: () =>
+      injectRepo(TeamRepoToken).findOwnerById({
+        id: teamId,
+        tx
+      }),
+    runSecond: () =>
+      injectRepo(UserRepoToken).findIdByUsername({
+        username: 'root',
+        tx
+      })
+  });
 
   const shouldExcludeRoot = Boolean(rootUserId) && String(team?.ownerId) !== rootUserId;
 
   return injectRepo(TeamMemberRepoToken).countByTeam({
     teamId: String(teamId),
     statuses: [...effectiveTeamMemberStatuses],
-    ...(shouldExcludeRoot && rootUserId ? { excludeUserId: rootUserId } : {})
+    ...(shouldExcludeRoot && rootUserId ? { excludeUserId: rootUserId } : {}),
+    tx
   });
 }
 

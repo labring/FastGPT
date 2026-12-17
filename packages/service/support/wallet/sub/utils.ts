@@ -332,18 +332,21 @@ export const resolveTeamStandardPlan = <T extends TeamSubPlanRecord>({
 };
 
 /**
- * 获取团队标准套餐；普通展示场景默认读从库，额度和权限校验可显式传入 `readPreference`（如主库读）。
+ * 获取团队标准套餐；普通展示场景默认读从库，额度和权限校验可显式传入 `readPreference`（如主库读）或 `tx`。
  */
 export const getTeamStandPlan = async ({
   teamId,
-  readPreference
+  readPreference,
+  tx
 }: {
   teamId: string;
   readPreference?: TeamStandPlanReadPreference;
+  tx?: DbSession;
 }) => {
   const plans = await getTeamSubscriptionRepo().listByTeam({
     teamId: String(teamId),
     type: SubTypeEnum.standard,
+    tx,
     ...(readPreference !== undefined ? { readPreference } : { useReadReplica: true })
   });
   const { resolvedStandard } = resolveTeamStandardPlan({ plans });
