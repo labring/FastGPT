@@ -1,14 +1,11 @@
 import { resolve } from 'node:path';
 import { configDefaults, defineConfig } from 'vitest/config';
 import { blockPrivateDalRepoImports } from '../dal/vitestBoundary';
-import { getTestMaxWorkers } from '../../test/vitestWorkers';
+import { getTestMaxWorkers, isTestCiEnv, isTestCoverageEnabled } from '../../test/vitestWorkers';
 import {
   SERVICE_UNIT_TEST_DB_EXCEPTIONS,
   SERVICE_UNIT_TEST_INCLUDES
 } from './vitestProjectRules.mjs';
-
-const isTruthyEnv = (value?: string) =>
-  Boolean(value && !['0', 'false'].includes(value.trim().toLowerCase()));
 
 const SHARED_TEST_ENV = {
   AIPROXY_API_ENDPOINT: process.env.AIPROXY_API_ENDPOINT ?? 'http://127.0.0.1:3000',
@@ -38,10 +35,8 @@ export default defineConfig({
   test: {
     env: SHARED_TEST_ENV,
     coverage: {
-      enabled: isTruthyEnv(process.env.CI) || isTruthyEnv(process.env.FASTGPT_TEST_COVERAGE),
-      reporter: isTruthyEnv(process.env.CI)
-        ? ['json-summary', 'json']
-        : ['html', 'json-summary', 'json'],
+      enabled: isTestCoverageEnabled(),
+      reporter: isTestCiEnv() ? ['json-summary', 'json'] : ['html', 'json-summary', 'json'],
       reportOnFailure: true,
       include: ['common/**/*.ts', 'core/**/*.ts', 'support/**/*.ts', 'worker/**/*.ts'],
       exclude: [

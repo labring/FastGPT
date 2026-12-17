@@ -3,8 +3,14 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
-import { isServiceZeroDbUnitTest } from '../../packages/service/vitestProjectRules.mjs';
-import { isAppZeroDbUnitTest } from '../../projects/app/vitestProjectRules.mjs';
+import {
+  SERVICE_UNIT_TEST_DB_EXCEPTIONS,
+  SERVICE_UNIT_TEST_INCLUDES
+} from '../../packages/service/vitestProjectRules.mjs';
+import {
+  APP_UNIT_TEST_DB_EXCEPTIONS,
+  APP_UNIT_TEST_INCLUDES
+} from '../../projects/app/vitestProjectRules.mjs';
 
 export const DEFAULT_FULL_PROBABILITY = 0.05;
 // app 单测已超 790 文件，过低的绝对文件阈值（原 200）会使仅命中 26% 的普通 PR 被迫退化为全量回归；
@@ -18,14 +24,45 @@ const FULL_CI_SHARD_COUNTS = {
   app: 3
 };
 
+const globToRegExp = (pattern) => {
+  const escaped = pattern
+    .replace(/[.+^${}()|[\]\\]/g, '\\$&')
+    .replace(/\*\*\//g, '@@GLOBSTAR_DIR@@')
+    .replace(/\*\*/g, '@@GLOBSTAR@@')
+    .replace(/\*/g, '[^/]*')
+    .replace(/@@GLOBSTAR_DIR@@/g, '(?:.*/)?')
+    .replace(/@@GLOBSTAR@@/g, '.*');
+  return new RegExp(`^${escaped}$`);
+};
+
+const compileZeroDbRules = ({ includes, exceptions }) => ({
+  includeRegexes: includes.map(globToRegExp),
+  exceptionRegexes: exceptions.map(globToRegExp)
+});
+
+const ZERO_DB_PROJECT_RULES = {
+  app: compileZeroDbRules({
+    includes: APP_UNIT_TEST_INCLUDES,
+    exceptions: APP_UNIT_TEST_DB_EXCEPTIONS
+  }),
+  service: compileZeroDbRules({
+    includes: SERVICE_UNIT_TEST_INCLUDES,
+    exceptions: SERVICE_UNIT_TEST_DB_EXCEPTIONS
+  })
+};
+
 /**
  * 判定单个测试文件（相对 workspace 目录 POSIX 路径）是否属于 L0 零数据库 `unit` project。
- * 直接复用 `projects/app/vitestProjectRules.mjs` 与 `packages/service/vitestProjectRules.mjs` 单一事实源。
+ * 复用 `projects/app/vitestProjectRules.mjs` 与 `packages/service/vitestProjectRules.mjs` 的分组列表，
+ * 先排除 DB 例外（优先级高于 `*.unit.test.ts` 与目录匹配），再命中零库白名单。
  */
 export const isZeroDbUnitTest = (scope, relativeTestPath) => {
-  if (scope === 'app') return isAppZeroDbUnitTest(relativeTestPath);
-  if (scope === 'service') return isServiceZeroDbUnitTest(relativeTestPath);
-  return false;
+  const rules = ZERO_DB_PROJECT_RULES[scope];
+  if (!rules) return false;
+  if (rules.exceptionRegexes.some((regex) => regex.test(relativeTestPath))) {
+    return false;
+  }
+  return rules.includeRegexes.some((regex) => regex.test(relativeTestPath));
 };
 
 const IGNORED_DIRS = new Set([
@@ -76,7 +113,7 @@ export const SCOPE_CONFIGS = {
     packageName: '@fastgpt/dal',
     configFile: 'vitest.config.ts',
     testDir: 'packages/dal/test',
-    setupEntries: ['packages/dal/test/global-setup.ts', 'packages/dal/vitestBoundary.ts'],
+    setupEntries: ['packages/dal/test/global-setup.ts', 'packages/dal/vitestBoundary.ts', 'test/vitestWorkers.ts'],
     coverageDirs: ['packages/dal/redis', 'packages/dal/db'],
     needsMongo: true,
     downstream: ['service', 'app', 'admin']
@@ -122,7 +159,7 @@ export const SCOPE_CONFIGS = {
     packageName: '@fastgpt/workflow-core',
     configFile: 'vitest.config.ts',
     testDir: 'packages/workflow-core/test',
-    setupEntries: [],
+    setupEntries: ['test/vitestWorkers.ts'],
     coverageDirs: ['packages/workflow-core/src'],
     needsMongo: false,
     downstream: ['app', 'cli', 'admin']
@@ -150,7 +187,7 @@ export const SCOPE_CONFIGS = {
     packageName: '@fastgpt/cli',
     configFile: 'vitest.config.ts',
     testDir: 'cli/test',
-    setupEntries: [],
+    setupEntries: ['test/vitestWorkers.ts'],
     coverageDirs: ['cli/src'],
     needsMongo: false,
     downstream: ['app', 'admin']

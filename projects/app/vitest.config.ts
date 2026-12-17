@@ -4,14 +4,14 @@ import { configDefaults, defineConfig } from 'vitest/config';
 import { blockPrivateDalRepoImports } from '../../packages/dal/vitestBoundary';
 import { APP_UNIT_TEST_DB_EXCEPTIONS, APP_UNIT_TEST_INCLUDES } from './vitestProjectRules.mjs';
 
-const isTruthyEnv = (value?: string) =>
-  Boolean(value && !['0', 'false'].includes(value.trim().toLowerCase()));
-
 /**
- * Keep this helper local to the app project because the app Docker build context
+ * Keep these env helpers local to the app project because the app Docker build context
  * does not include the repository root `test/` directory, but Next still
  * type-checks this config during image builds.
  */
+const isTruthyEnv = (value?: string) =>
+  Boolean(value && !['0', 'false'].includes(value.trim().toLowerCase()));
+
 const getTestMaxWorkers = () => {
   const raw = process.env.FASTGPT_TEST_MAX_WORKERS;
   if (raw?.endsWith('%')) return raw as `${number}%`;
@@ -20,8 +20,7 @@ const getTestMaxWorkers = () => {
   if (raw && Number.isFinite(parsed) && parsed > 0) return parsed;
 
   const cpuCount = availableParallelism();
-  const isCI = Boolean(process.env.CI && !['0', 'false'].includes(process.env.CI.toLowerCase()));
-  return Math.max(1, isCI ? cpuCount - 1 : Math.floor(cpuCount / 2));
+  return Math.max(1, isTruthyEnv(process.env.CI) ? cpuCount - 1 : Math.floor(cpuCount / 2));
 };
 
 const SHARED_TEST_ENV = {

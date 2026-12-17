@@ -18,11 +18,14 @@ const mergeFileCoverage = (target, incoming) => {
 
 /**
  * 合并同一包多份分片产出的 Istanbul `coverage-final.json`，输出与 `coverage-summary.json` 同构的 `total` 汇总。
- * 当仅有单份 `coverage-summary.json` 时直接读取返回，避免不必要计算。
+ * 当仅有单份 `coverage-summary.json`（且预期分片数 <= 1）时直接读取返回，避免不必要计算。
+ * 若声明 `expectedShards > 1` 但实际 `coverage-final.json` 份数不足，直接返回 `null` 拒绝输出残缺百分比。
  *
  * @param {string[]} artifactDirs
+ * @param {{ expectedShards?: number }} [options]
  */
-export const summarizePackageCoverage = (artifactDirs) => {
+export const summarizePackageCoverage = (artifactDirs, { expectedShards = 1 } = {}) => {
+  const expectedCount = Number.isInteger(expectedShards) && expectedShards > 1 ? expectedShards : 1;
   const existingDirs = artifactDirs.filter((dir) => existsSync(dir));
   if (existingDirs.length === 0) return null;
 
@@ -30,8 +33,12 @@ export const summarizePackageCoverage = (artifactDirs) => {
     .map((dir) => path.join(dir, 'coverage-final.json'))
     .filter((filePath) => existsSync(filePath));
 
-  // 单目录或不含 coverage-final.json（如 workflow-core / cli 只上传 summary）时直接读 summary。
-  if (finalFiles.length <= 1) {
+  if (expectedCount > 1 && finalFiles.length < expectedCount) {
+    return null;
+  }
+
+  // 单分片目录或不含 coverage-final.json（如 workflow-core / cli 只上传 summary）时直接读 summary。
+  if (expectedCount === 1 && finalFiles.length <= 1) {
     for (const dir of existingDirs) {
       const summaryPath = path.join(dir, 'coverage-summary.json');
       if (existsSync(summaryPath)) {
@@ -114,4 +121,63 @@ export const findPackageCoverageDirs = (coverageRoot, baseName) => {
     .filter((entry) => entry.isDirectory() && (entry.name === baseName || entry.name.startsWith(prefix)))
     .map((entry) => path.join(coverageRoot, entry.name))
     .sort();
+};
+
+/**
+ * 结合计划的预期分片数评估并汇总单个包的覆盖率产物：
+ * - 多分片（`expectedShards > 1`）时逐一校验 `1..expectedShards` 的 `${baseName}-<n>/coverage-final.json` 是否齐备；
+ *   任一预期分片缺失时返回 `status: 'incomplete'` 且 `total: null`，避免发布误导性的整包百分比；
+ * - 单分片（`expectedShards <= 1`）时兼容直接读取单份 `coverage-summary.json` 或 `coverage-final.json`。
+ *
+ * @param {{ coverageRoot: string; baseName: string; expectedShards?: number }} options
+ */
+export const evaluatePackageCoverage = ({ coverageRoot, baseName, expectedShards = 1 }) => {
+  const expectedCount = Number.isInteger(expectedShards) && expectedShards > 1 ? expectedShards : 1;
+
+  if (expectedCount > 1) {
+    const presentShards = [];
+    const missingShards = [];
+    const expectedDirs = [];
+
+    for (let shard = 1; shard <= expectedCount; shard += 1) {
+      const shardDir = path.join(coverageRoot, `${baseName}-${shard}`);
+      const finalPath = path.join(shardDir, 'coverage-final.json');
+      if (existsSync(finalPath)) {
+        presentShards.push(shard);
+        expectedDirs.push(shardDir);
+      } else {
+        missingShards.push(shard);
+      }
+    }
+
+    if (missingShards.length > 0) {
+      const anyMatchingDir = findPackageCoverageDirs(coverageRoot, baseName).length > 0;
+      return {
+        status: anyMatchingDir || presentShards.length > 0 ? 'incomplete' : 'missing',
+        total: null,
+        expectedShards: expectedCount,
+        presentShards,
+        missingShards
+      };
+    }
+
+    const total = summarizePackageCoverage(expectedDirs, { expectedShards: expectedCount });
+    return {
+      status: total ? 'complete' : 'incomplete',
+      total,
+      expectedShards: expectedCount,
+      presentShards,
+      missingShards: []
+    };
+  }
+
+  const dirs = findPackageCoverageDirs(coverageRoot, baseName);
+  const total = summarizePackageCoverage(dirs, { expectedShards: 1 });
+  return {
+    status: total ? 'complete' : 'missing',
+    total,
+    expectedShards: 1,
+    presentShards: total ? [1] : [],
+    missingShards: []
+  };
 };

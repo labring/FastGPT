@@ -15,7 +15,7 @@ describe('mongoReplSet', () => {
       platform: 'linux',
       env: {},
       exists: () => true,
-      statfs: () => ({ bavail: 1024 * 1024, bsize: 4096 }) as any,
+      statfs: () => ({ bavail: 1024 * 1024, bsize: 4096 }),
       mkdtemp: () => '/dev/shm/fastgpt-mongoms-ok',
       rm: (target) => {
         removed.push(target);
@@ -44,7 +44,7 @@ describe('mongoReplSet', () => {
       platform: 'linux',
       env: {},
       exists: () => true,
-      statfs: () => ({ bavail: 1024 * 1024, bsize: 4096 }) as any,
+      statfs: () => ({ bavail: 1024 * 1024, bsize: 4096 }),
       mkdtemp: () => '/dev/shm/fastgpt-mongoms-fail',
       rm: (target) => {
         removed.push(target);
@@ -73,7 +73,7 @@ describe('mongoReplSet', () => {
     expect(
       hasEnoughTmpfsSpace({
         minFreeBytes: MIN_TMPFS_FREE_BYTES,
-        statfs: () => ({ bavail: 10, bsize: 4096 }) as any
+        statfs: () => ({ bavail: 10, bsize: 4096 })
       })
     ).toBe(false);
 
@@ -81,7 +81,7 @@ describe('mongoReplSet', () => {
       platform: 'linux',
       env: {},
       exists: () => true,
-      statfs: () => ({ bavail: 10, bsize: 4096 }) as any,
+      statfs: () => ({ bavail: 10, bsize: 4096 }),
       mkdtemp,
       createReplSet: async (opts) => {
         createdOpts.push(opts);

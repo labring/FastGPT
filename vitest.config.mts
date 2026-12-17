@@ -1,10 +1,7 @@
 import { resolve } from 'path';
 import { defineConfig } from 'vitest/config';
 import { blockPrivateDalRepoImports } from './packages/dal/vitestBoundary';
-import { getTestMaxWorkers } from './test/vitestWorkers';
-
-const isTruthyEnv = (value?: string) =>
-  Boolean(value && !['0', 'false'].includes(value.trim().toLowerCase()));
+import { getTestMaxWorkers, isTestCiEnv, isTestCoverageEnabled } from './test/vitestWorkers';
 
 export default defineConfig({
   plugins: [blockPrivateDalRepoImports()],
@@ -32,8 +29,8 @@ export default defineConfig({
       INVOKE_TOKEN_SECRET: process.env.INVOKE_TOKEN_SECRET ?? 'fastgpt_test_invoke_token_secret_32'
     },
     coverage: {
-      enabled: isTruthyEnv(process.env.CI) || isTruthyEnv(process.env.FASTGPT_TEST_COVERAGE),
-      reporter: isTruthyEnv(process.env.CI)
+      enabled: isTestCoverageEnabled(),
+      reporter: isTestCiEnv()
         ? ['json-summary', 'json']
         : ['html', 'json-summary', 'json'],
       // reporter: ['text', 'text-summary', 'html', 'json-summary', 'json'],

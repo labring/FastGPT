@@ -3,7 +3,18 @@ import { MongoMemoryReplSet } from 'mongodb-memory-server';
 
 export const MIN_TMPFS_FREE_BYTES = 512 * 1024 * 1024;
 
-/** 检查 `/dev/shm` 可用空间是否满足最小阈值，避免小配额容器下强行挂载导致 WiredTiger 写满崩溃。 */
+/** @typedef {{ bavail: number | bigint; bsize: number | bigint }} TmpfsSpaceStat */
+/** @typedef {(path: string) => TmpfsSpaceStat} TmpfsStatFsFn */
+
+/**
+ * 检查 `/dev/shm` 可用空间是否满足最小阈值，避免小配额容器下强行挂载导致 WiredTiger 写满崩溃。
+ *
+ * @param {{
+ *   dir?: string;
+ *   minFreeBytes?: number;
+ *   statfs?: TmpfsStatFsFn;
+ * }} [options]
+ */
 export const hasEnoughTmpfsSpace = ({
   dir = '/dev/shm',
   minFreeBytes = MIN_TMPFS_FREE_BYTES,
@@ -32,7 +43,7 @@ export const hasEnoughTmpfsSpace = ({
  *   exists?: (path: string) => boolean;
  *   mkdtemp?: (prefix: string) => string;
  *   rm?: (path: string, opts: { recursive: boolean; force: boolean }) => void;
- *   statfs?: typeof statfsSync;
+ *   statfs?: TmpfsStatFsFn;
  * }} [options]
  */
 export const createTestMongoReplSet = async ({

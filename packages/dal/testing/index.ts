@@ -1341,6 +1341,41 @@ const isModelLike = (value: unknown): value is Model<any> =>
   (typeof value === 'function' || typeof value === 'object');
 
 /**
+ * 解析集合实例方法调用目标：
+ * - 包装前即为实例自有属性时，调用捕获的原始自有方法；
+ * - 包装前为原型继承方法时，执行期动态回溯原型链，确保测试后续通过 `vi.spyOn(proto, method)` 安装的监听与替身不被遮蔽。
+ */
+const resolveCollectionMethodTarget = ({
+  receiver,
+  collection,
+  methodName,
+  hadOwn,
+  original
+}: {
+  receiver: unknown;
+  collection: object;
+  methodName: string;
+  hadOwn: boolean;
+  original: (...args: unknown[]) => unknown;
+}): ((...args: unknown[]) => unknown) => {
+  if (hadOwn) {
+    return original;
+  }
+  const targetObj =
+    receiver !== null && receiver !== undefined && typeof receiver === 'object'
+      ? receiver
+      : collection;
+  const proto: unknown = Object.getPrototypeOf(targetObj);
+  if (proto !== null && proto !== undefined && typeof proto === 'object') {
+    const protoMethod: unknown = Reflect.get(proto, methodName, targetObj);
+    if (typeof protoMethod === 'function') {
+      return protoMethod as (...args: unknown[]) => unknown;
+    }
+  }
+  return original;
+};
+
+/**
  * 为原生 `db.collection(name)` 或 Mongoose 缓存的 `connection.collection(name)` 句柄挂载写方法追踪，
  * 避免跨用例复用同一个集合句柄写入时漏标脏集合导致下一用例 E11000 污染。
  */
@@ -1385,7 +1420,14 @@ const wrapRawCollectionForDirtyTracking = ({
       if (methodName === 'rename' && typeof args[0] === 'string') {
         markCollectionDirty(state, args[0]);
       }
-      return (original as (...a: unknown[]) => unknown).apply(this, args);
+      const target = resolveCollectionMethodTarget({
+        receiver: this,
+        collection,
+        methodName,
+        hadOwn,
+        original: original as (...a: unknown[]) => unknown
+      });
+      return target.apply(this, args);
     });
   }
 
@@ -1603,12 +1645,19 @@ const wrapModelCollectionForTestReadiness = ({
           markCollectionDirty(state, args[0]);
         }
       }
+      const target = resolveCollectionMethodTarget({
+        receiver: this,
+        collection,
+        methodName,
+        hadOwn,
+        original: original as (...a: unknown[]) => unknown
+      });
       if (!isBarrierMethod || isFastPathReady()) {
-        return (original as (...a: unknown[]) => unknown).apply(this, args);
+        return target.apply(this, args);
       }
       return invokeMethodAfterReady({
         receiver: this,
-        method: original as (...a: unknown[]) => unknown,
+        method: target,
         args,
         waitReady
       });
@@ -1627,18 +1676,25 @@ const wrapModelCollectionForTestReadiness = ({
       descriptor: hadOwn ? Object.getOwnPropertyDescriptor(collection, methodName) : undefined
     });
     Reflect.set(collection, methodName, function (this: unknown, ...args: unknown[]) {
+      const target = resolveCollectionMethodTarget({
+        receiver: this,
+        collection,
+        methodName,
+        hadOwn,
+        original: original as (...a: unknown[]) => unknown
+      });
       if (isFastPathReady()) {
-        return (original as (...a: unknown[]) => unknown).apply(this, args);
+        return target.apply(this, args);
       }
       if (typeof args[args.length - 1] === 'function') {
         return invokeMethodAfterReady({
           receiver: this,
-          method: original as (...a: unknown[]) => unknown,
+          method: target,
           args,
           waitReady
         });
       }
-      const result = (original as (...a: unknown[]) => unknown).apply(this, args);
+      const result = target.apply(this, args);
       if (
         result !== null &&
         typeof result === 'object' &&
@@ -1761,7 +1817,6 @@ export const clearTestMongoDirtyCollections = async (
       }
 
       const dirtyNames = Array.from(state.dirtyCollectionNames);
-      state.dirtyCollectionNames.clear();
 
       // 绕过自身 `db.collection` 包装，防止清理过程把集合重新标脏。
       type RawCollectionFn = (
@@ -1777,12 +1832,19 @@ export const clearTestMongoDirtyCollections = async (
           rawCollectionFn
             .call(database, name)
             .deleteMany({})
-            .catch((error: unknown) => {
-              if (isNamespaceNotFoundError(error)) {
-                return undefined;
+            .then(
+              () => {
+                // 仅在清理成功后移出脏集合，避免异常后残留数据被静默跳过。
+                state.dirtyCollectionNames.delete(name);
+              },
+              (error: unknown) => {
+                if (isNamespaceNotFoundError(error)) {
+                  state.dirtyCollectionNames.delete(name);
+                  return undefined;
+                }
+                throw error;
               }
-              throw error;
-            })
+            )
         )
       );
     })

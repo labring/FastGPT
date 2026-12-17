@@ -106,12 +106,6 @@ beforeEach(() => {
 
   onTestFinished(async () => {
     clearFakeUserCache();
-
-    try {
-      await clearTestMongoDirtyCollections(getUniqueMongoClients());
-    } catch (error) {
-      // Ignore errors during cleanup
-      console.warn('Error during test cleanup:', error);
-    }
+    await clearTestMongoDirtyCollections(getUniqueMongoClients());
   });
 });

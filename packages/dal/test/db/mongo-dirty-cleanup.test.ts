@@ -44,15 +44,39 @@ describe('clearTestMongoDirtyCollections cached handle tracking', () => {
     }
   );
 
-  it('surfaces non-NamespaceNotFound cleanup errors instead of swallowing them', async () => {
+  it('preserves prototype spies installed after collection wrapping while still tracking dirty writes', async () => {
+    const col = harness.client.connection.collection(collectionName);
+    await col.insertOne({ key: 'proto-spy-seed', updated: false });
+
+    const proto = Object.getPrototypeOf(col) as {
+      updateMany: (...args: unknown[]) => Promise<unknown>;
+    };
+    const updateManySpy = vi.spyOn(proto, 'updateMany');
+    try {
+      await col.updateMany({ key: 'proto-spy-seed' }, { $set: { updated: true } });
+      expect(updateManySpy).toHaveBeenCalledTimes(1);
+    } finally {
+      updateManySpy.mockRestore();
+    }
+
+    await clearTestMongoDirtyCollections([harness.client]);
+    expect(await col.countDocuments({})).toBe(0);
+  });
+
+  it('surfaces non-NamespaceNotFound cleanup errors and retains dirty state for retry', async () => {
     const fakeClient = new Mongoose();
     const deleteManyError = Object.assign(new Error('simulated cleanup failure'), { code: 13 });
+    let shouldFail = true;
+    const deleteManySpy = vi.fn(async () => {
+      if (shouldFail) {
+        throw deleteManyError;
+      }
+      return { deletedCount: 1 };
+    });
     const fakeRawCollection = {
       collectionName: 'failing_cleanup_col',
       insertOne: vi.fn(async () => ({ acknowledged: true })),
-      deleteMany: vi.fn(async () => {
-        throw deleteManyError;
-      })
+      deleteMany: deleteManySpy
     };
     const fakeDb = {
       collection: vi.fn(() => fakeRawCollection)
@@ -70,6 +94,14 @@ describe('clearTestMongoDirtyCollections cached handle tracking', () => {
       await expect(clearTestMongoDirtyCollections([fakeClient])).rejects.toThrow(
         'simulated cleanup failure'
       );
+
+      shouldFail = false;
+      await clearTestMongoDirtyCollections([fakeClient]);
+      expect(deleteManySpy).toHaveBeenCalledTimes(2);
+
+      // 成功后已从脏集合移除，再次清理不会重复删除。
+      await clearTestMongoDirtyCollections([fakeClient]);
+      expect(deleteManySpy).toHaveBeenCalledTimes(2);
     } finally {
       disableTestMongoIndexReadiness([fakeClient]);
     }

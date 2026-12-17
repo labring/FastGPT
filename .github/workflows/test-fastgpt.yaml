@@ -608,13 +608,16 @@ jobs:
 
       - name: 'Report Coverage'
         if: ${{ github.event_name == 'pull_request' && needs.detect-changes.outputs.should_report_coverage == 'true' }}
+        env:
+          SHARD_COUNT_SERVICE: ${{ needs.detect-changes.outputs.shard_count_service }}
+          SHARD_COUNT_APP: ${{ needs.detect-changes.outputs.shard_count_app }}
         uses: actions/github-script@v7
         with:
           script: |
             const fs = require('fs');
             const path = require('path');
             const { pathToFileURL } = require('url');
-            const { findPackageCoverageDirs, summarizePackageCoverage } = await import(
+            const { evaluatePackageCoverage } = await import(
               pathToFileURL(path.join(process.cwd(), 'scripts', 'test', 'mergeCoverage.mjs')).href
             );
 
@@ -623,14 +626,29 @@ jobs:
             const planPath = path.join(coverageRoot, 'test-plan', 'test-plan.json');
             const plan = fs.existsSync(planPath) ? JSON.parse(fs.readFileSync(planPath, 'utf8')) : null;
 
+            const parseShardCount = (value) => {
+              const parsed = Number.parseInt(String(value ?? ''), 10);
+              return Number.isInteger(parsed) && parsed > 1 ? parsed : 1;
+            };
+
             const packages = [
-              { name: 'Global', scope: 'global', dir: 'coverage-global' },
-              { name: 'DAL', scope: 'dal', dir: 'coverage-dal' },
-              { name: 'Service', scope: 'service', dir: 'coverage-service' },
-              { name: 'Web', scope: 'web', dir: 'coverage-web' },
-              { name: 'App', scope: 'app', dir: 'coverage-app' },
-              { name: 'Workflow Core', scope: 'workflow-core', dir: 'coverage-workflow-core' },
-              { name: 'CLI', scope: 'cli', dir: 'coverage-cli' }
+              { name: 'Global', scope: 'global', dir: 'coverage-global', expectedShards: 1 },
+              { name: 'DAL', scope: 'dal', dir: 'coverage-dal', expectedShards: 1 },
+              {
+                name: 'Service',
+                scope: 'service',
+                dir: 'coverage-service',
+                expectedShards: parseShardCount(process.env.SHARD_COUNT_SERVICE)
+              },
+              { name: 'Web', scope: 'web', dir: 'coverage-web', expectedShards: 1 },
+              {
+                name: 'App',
+                scope: 'app',
+                dir: 'coverage-app',
+                expectedShards: parseShardCount(process.env.SHARD_COUNT_APP)
+              },
+              { name: 'Workflow Core', scope: 'workflow-core', dir: 'coverage-workflow-core', expectedShards: 1 },
+              { name: 'CLI', scope: 'cli', dir: 'coverage-cli', expectedShards: 1 }
             ];
 
             const formatPct = (value) => {
@@ -640,21 +658,30 @@ jobs:
 
             const rows = packages.map((pkg) => {
               const scopePlan = plan?.scopes?.[pkg.scope];
-              const artifactDirs = findPackageCoverageDirs(coverageRoot, pkg.dir);
-              const total = summarizePackageCoverage(artifactDirs);
-              const hasSummary = total !== null;
+              const coverage = evaluatePackageCoverage({
+                coverageRoot,
+                baseName: pkg.dir,
+                expectedShards: pkg.expectedShards
+              });
+              const total = coverage.total;
+              const hasSummary = coverage.status === 'complete' && total !== null;
+
+              const testsLabel = (() => {
+                if (!scopePlan) return '—';
+                if (scopePlan.mode === 'full') return `${scopePlan.totalTests}/${scopePlan.totalTests}`;
+                return `${scopePlan.selectedTests?.length ?? 0}/${scopePlan.totalTests}`;
+              })();
+
+              if (coverage.status === 'incomplete') {
+                const incompleteLabel = `Incomplete (${coverage.presentShards.length}/${coverage.expectedShards} shards, missing: ${coverage.missingShards.join(',')})`;
+                return `| ${pkg.name} | ${incompleteLabel} | ${testsLabel} | — | — | — | — |`;
+              }
 
               const modeLabel = (() => {
                 if (!scopePlan) return hasSummary ? 'Full' : 'Skipped';
                 if (scopePlan.mode === 'full') return 'Full';
                 if (scopePlan.mode === 'skip') return scopePlan.runChecks ? 'Checks only' : 'Skipped';
                 return hasSummary ? 'Incremental (Diff)' : 'Incremental (No pkg diff)';
-              })();
-
-              const testsLabel = (() => {
-                if (!scopePlan) return '—';
-                if (scopePlan.mode === 'full') return `${scopePlan.totalTests}/${scopePlan.totalTests}`;
-                return `${scopePlan.selectedTests?.length ?? 0}/${scopePlan.totalTests}`;
               })();
 
               if (!hasSummary) {

@@ -20,13 +20,13 @@
     },
     "test": {
       "env": [
+        "CI",
         "FASTGPT_TEST_COVERAGE",
         "FASTGPT_TEST_OCEANBASE_URI",
         "FASTGPT_TEST_REQUIRED_OCEANBASE",
         "FASTGPT_TEST_REQUIRE_PRO_SCHEMA_GUARD"
       ],
       "passThroughEnv": [
-        "CI",
         "FASTGPT_TEST_MONGODB_URI",
         "FASTGPT_TEST_MAX_WORKERS",
         "MONGOMS_SYSTEM_BINARY",
@@ -37,13 +37,13 @@
     "@fastgpt/dal#test": {
       "cache": false,
       "env": [
+        "CI",
         "FASTGPT_TEST_COVERAGE",
         "FASTGPT_TEST_OCEANBASE_URI",
         "FASTGPT_TEST_REQUIRED_OCEANBASE",
         "FASTGPT_TEST_REQUIRE_PRO_SCHEMA_GUARD"
       ],
       "passThroughEnv": [
-        "CI",
         "FASTGPT_TEST_MONGODB_URI",
         "FASTGPT_TEST_MAX_WORKERS",
         "MONGOMS_SYSTEM_BINARY",
