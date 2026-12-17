@@ -89,8 +89,10 @@ export const evalWorkflowRunGateScriptInMemory = ({
 
   if (script.includes('-- wf:gate:patch')) {
     const hash = getHash(key);
+    if (!hash) {
+      return { handled: true, result: -1 };
+    }
     if (
-      !hash ||
       hash.get('terminalSealed') === '1' ||
       Number(hash.get('epoch') ?? '0') !== Number(args[0])
     ) {
@@ -226,8 +228,10 @@ export const evalWorkflowRunGateScriptInMemory = ({
 
   if (script.includes('-- wf:gate:claim_terminal')) {
     const hash = getHash(key);
+    if (!hash) {
+      return { handled: true, result: -1 };
+    }
     if (
-      !hash ||
       hash.get('terminalSealed') === '1' ||
       Number(hash.get('epoch') ?? '0') !== Number(args[0])
     ) {

@@ -424,16 +424,53 @@ describe('ChatStepMemoRepository live contract (Phase 1A MongoDB)', () => {
         ).toBe(2);
         expect(await repo.findByRunId({ runId: 'run-a2' })).toEqual([]);
         expect(await repo.findByRunId({ runId: 'run-conc' })).toEqual([]);
-        // 应用 B 的备忘毫发无损
+        // 应用 B 的备忘毫发无损，并验证 deleteByChats 跨 500 分片边界（501 个不同 chatId）删净末片且不误删其他来源
         expect(await repo.findByRunId({ runId: 'run-b1' })).toHaveLength(1);
+        const tailChatId = 'chat-chunk-500';
+        await repo.upsertByRunAndKey({
+          data: {
+            teamId,
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: appB,
+            chatId: tailChatId,
+            runId: 'run-b-tail',
+            epoch: 1,
+            memoKey: 'root::tail::0',
+            inputDigest: 'd-tail',
+            outputPayload: { ok: true }
+          },
+          now
+        });
+        await repo.upsertByRunAndKey({
+          data: {
+            teamId,
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: appA,
+            chatId: tailChatId,
+            runId: 'run-a-tail-keep',
+            epoch: 1,
+            memoKey: 'root::tail-keep::0',
+            inputDigest: 'd-tail-keep',
+            outputPayload: { ok: true }
+          },
+          now
+        });
+        const chunkedChatIds = [
+          'chat-b1',
+          ...Array.from({ length: 499 }, (_, idx) => `chat-pad-${idx}`),
+          tailChatId
+        ];
+        expect(chunkedChatIds).toHaveLength(501);
         expect(
           await repo.deleteByChats({
             sourceType: ChatSourceTypeEnum.app,
             sourceId: appB,
-            chatIds: ['chat-b1']
+            chatIds: chunkedChatIds
           })
-        ).toBe(1);
+        ).toBe(2);
         expect(await repo.findByRunId({ runId: 'run-b1' })).toEqual([]);
+        expect(await repo.findByRunId({ runId: 'run-b-tail' })).toEqual([]);
+        expect(await repo.findByRunId({ runId: 'run-a-tail-keep' })).toHaveLength(1);
       });
     });
   }

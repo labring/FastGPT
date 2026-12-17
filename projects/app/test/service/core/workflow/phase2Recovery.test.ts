@@ -827,24 +827,64 @@ describe('Workflow BullMQ Phase 2 unified handoff & hard-crash stall recovery (S
       }
     }
 
-    // 9c. 定时任务 patchMetadata 被拒（确认被接管）静默中止；patchMetadata / claimTerminalIfEpochMatches Redis 超时（结果未知）保留闸门并上抛
+    // 9c. 定时任务：真实高代接管静默让位；闸门缺失（预建后/dispatch 后丢键）与 Redis 超时一律按 unknown 上抛，严禁跳过保存静默成功
     const schedSlot = Date.now() + 180_000;
-    const schedRunId = buildScheduledTriggerRunId({ appId, slotTime: schedSlot });
-    const patchSpy = vi.spyOn(workflowRunGateStore, 'patchMetadata').mockResolvedValueOnce(false);
-    try {
-      mocks.dispatchWorkFlow.mockClear();
-      await runScheduledTriggerApp({
+    const runSched = (slotTime: number) =>
+      runScheduledTriggerApp({
         appId,
-        slotTime: schedSlot,
+        slotTime,
         publishedVersionId: versionId,
         epoch: 1,
         enableRecovery: true
       });
+    const origPatch = workflowRunGateStore.patchMetadata.bind(workflowRunGateStore);
+    const schedSupersededRunId = buildScheduledTriggerRunId({ appId, slotTime: schedSlot });
+    const missingPreRunId = buildScheduledTriggerRunId({ appId, slotTime: schedSlot + 30_000 });
+    const missingPostRunId = buildScheduledTriggerRunId({ appId, slotTime: schedSlot + 45_000 });
+    const patchInterceptSpy = vi
+      .spyOn(workflowRunGateStore, 'patchMetadata')
+      .mockImplementationOnce(async (p) => {
+        await workflowRunGateStore.claimTakeoverEpoch({
+          runId: schedSupersededRunId,
+          expectedFromEpoch: 1,
+          targetEpoch: 2
+        });
+        return origPatch(p);
+      })
+      .mockImplementationOnce(async (p) => {
+        await workflowRunGateStore.deleteGateIfEpochMatches({
+          runId: missingPreRunId,
+          expectedEpoch: 1
+        });
+        return origPatch(p);
+      });
+    try {
+      mocks.dispatchWorkFlow.mockClear();
+      await runSched(schedSlot);
       expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
-      expect(await workflowRunGateStore.getGate(schedRunId)).toBeDefined();
+      expect((await workflowRunGateStore.getGate(schedSupersededRunId))?.epoch).toBe(2);
+      await expect(runSched(schedSlot + 30_000)).rejects.toThrow(
+        'Workflow run gate missing during patchMetadata'
+      );
+      expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
     } finally {
-      patchSpy.mockRestore();
+      patchInterceptSpy.mockRestore();
     }
+    mocks.dispatchWorkFlow.mockImplementationOnce(async () => {
+      await workflowRunGateStore.deleteGateIfEpochMatches({
+        runId: missingPostRunId,
+        expectedEpoch: 1
+      });
+      return {
+        assistantResponses: [{ text: { content: 'must-not-silently-drop' } }],
+        durationSeconds: 0.2,
+        stopped: false
+      };
+    });
+    await expect(runSched(schedSlot + 45_000)).rejects.toThrow(
+      'Workflow run gate missing during claimTerminal'
+    );
+    expect(mocks.dispatchWorkFlow).toHaveBeenCalledTimes(1);
 
     for (const [offset, method, errMsg] of [
       [60_000, 'patchMetadata', 'redis patch timeout'],
@@ -861,15 +901,7 @@ describe('Workflow BullMQ Phase 2 unified handoff & hard-crash stall recovery (S
         });
       }
       try {
-        await expect(
-          runScheduledTriggerApp({
-            appId,
-            slotTime: slot,
-            publishedVersionId: versionId,
-            epoch: 1,
-            enableRecovery: true
-          })
-        ).rejects.toThrow(errMsg);
+        await expect(runSched(slot)).rejects.toThrow(errMsg);
         expect(await workflowRunGateStore.getGate(runId)).toBeDefined();
       } finally {
         spy.mockRestore();

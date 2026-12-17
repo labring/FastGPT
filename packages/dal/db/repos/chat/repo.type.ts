@@ -586,7 +586,7 @@ export type ChatRepository = {
     params: ChatRecordScope & DbReadOptions
   ) => Promise<ChatPublishSourceGuardDTO | null>;
 
-  /** 按 `(sourceType, sourceId, chatId)` 窄投影读取当前生成代次状态；非法 sourceId、空 chatId 或记录不存在时返回 `null`。 */
+  /** 按 `(sourceType, sourceId, chatId)` 窄投影读取当前生成代次状态（包含已软删除记录，避免恢复期误判归属）；非法 sourceId、空 chatId 或记录不存在时返回 `null`。 */
   findGenerationStateBySourceChatId: (
     params: ChatRecordScope & DbReadOptions
   ) => Promise<ChatGenerationStateDTO | null>;

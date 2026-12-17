@@ -1250,6 +1250,20 @@ describe('ChatRepository live contract (Phase 1A MongoDB)', () => {
         expect(pointLookupPlan.explain.hasCollscan).toBe(false);
         expect(pointLookupPlan.explain.usesIndex('sourceType_1_appId_1_chatId_1')).toBe(true);
 
+        const genStatePlan = await captureAndExplainMongoQuery({
+          model,
+          method: 'findOne',
+          run: () =>
+            repo.findGenerationStateBySourceChatId({
+              sourceType: ChatSourceTypeEnum.workflowBuilder,
+              sourceId: appId,
+              chatId: 'missing'
+            })
+        });
+        expect(genStatePlan.explain.hasCollscan).toBe(false);
+        expect(genStatePlan.explain.hasSort).toBe(false);
+        expect(genStatePlan.explain.usesIndex('sourceType_1_appId_1_chatId_1')).toBe(true);
+
         const expiredPlan = await captureAndExplainMongoQuery({
           model,
           method: 'find',
@@ -1558,13 +1572,32 @@ describe('ChatRepository live contract (Phase 1A MongoDB)', () => {
             chatId
           })
         ).resolves.toEqual({ genRunId: 'run-old-api-next', genEpoch: 1, genFinalized: true });
-        await expect(
+        const readGenState = (override?: Partial<{ sourceId: string; chatId: string }>) =>
           repo.findGenerationStateBySourceChatId({
             sourceType: ChatSourceTypeEnum.app,
-            sourceId: 'invalid-id',
-            chatId
-          })
-        ).resolves.toBeNull();
+            sourceId: override?.sourceId ?? sourceId,
+            chatId: override?.chatId ?? chatId
+          });
+        await expect(readGenState({ sourceId: 'invalid-id' })).resolves.toBeNull();
+        await expect(readGenState({ chatId: '' })).resolves.toBeNull();
+        // 历史缺失/null 代次字段归一为 {}；软删记录仍可被恢复探测读取以防误判归属
+        await model.collection.updateOne(
+          { chatId },
+          { $set: { genRunId: null, genEpoch: null, genFinalized: null } }
+        );
+        await expect(readGenState()).resolves.toEqual({});
+        await model.collection.updateOne(
+          { chatId },
+          {
+            $set: { genRunId: 'run-soft-deleted', genEpoch: 2, genFinalized: true, deleteTime: now }
+          }
+        );
+        await expect(readGenState()).resolves.toEqual({
+          genRunId: 'run-soft-deleted',
+          genEpoch: 2,
+          genFinalized: true
+        });
+        await model.collection.updateOne({ chatId }, { $unset: { deleteTime: 1 } });
         await model.collection.updateOne(
           { chatId },
           { $set: { genRunId: 'run-unclaimed-qtimeout', genEpoch: 0, genFinalized: false } }

@@ -61,14 +61,14 @@ describeWithRedis('WorkflowRunGateStore Lua Redis integration', () => {
         leaseExpectedValue: 'lease-v2',
         usageId: 'usage-2'
       })
-    ).resolves.toBe(true);
+    ).resolves.toBe('ok');
     await expect(
       store.patchMetadata({
         runId: safeRunId,
         epoch: 2,
         usageId: 'stale-ignored'
       })
-    ).resolves.toBe(false);
+    ).resolves.toBe('conflict');
 
     await expect(
       store.requestHandoffIfSafe({
@@ -156,13 +156,13 @@ describeWithRedis('WorkflowRunGateStore Lua Redis integration', () => {
     expect(sealedClaim.decision).toBe('stale_epoch');
     expect(await client.ttl(`fastgpt:${getWorkflowRunGateKey(sealRunId)}`)).toBeGreaterThan(0);
 
-    // 5. claimTerminalIfEpochMatches & deleteGateIfEpochMatches 按代次条件认领/清理，及 memo_expired 拦截
+    // 5. claimTerminalIfEpochMatches & deleteGateIfEpochMatches 按代次条件认领/清理，显式区分 ok / conflict / missing，及 memo_expired 拦截
     await expect(
       store.claimTerminalIfEpochMatches({ runId: safeRunId, expectedEpoch: 1 })
-    ).resolves.toBe(false);
+    ).resolves.toBe('conflict');
     await expect(
       store.claimTerminalIfEpochMatches({ runId: safeRunId, expectedEpoch: 2 })
-    ).resolves.toBe(true);
+    ).resolves.toBe('ok');
     await expect(
       store.deleteGateIfEpochMatches({ runId: safeRunId, expectedEpoch: 1 })
     ).resolves.toBe(false);
@@ -170,6 +170,12 @@ describeWithRedis('WorkflowRunGateStore Lua Redis integration', () => {
       store.deleteGateIfEpochMatches({ runId: safeRunId, expectedEpoch: 2 })
     ).resolves.toBe(true);
     await expect(store.getGate(safeRunId)).resolves.toBeUndefined();
+    await expect(
+      store.patchMetadata({ runId: safeRunId, epoch: 2, usageId: 'after-delete' })
+    ).resolves.toBe('missing');
+    await expect(
+      store.claimTerminalIfEpochMatches({ runId: safeRunId, expectedEpoch: 2 })
+    ).resolves.toBe('missing');
 
     const expiredAt = 1_700_000_000_000;
     await store.initGate({ runId: expiredRunId, epoch: 1, memoExpiresAtMs: expiredAt });

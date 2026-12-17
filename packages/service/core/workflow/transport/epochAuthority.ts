@@ -91,35 +91,30 @@ export const createWorkflowEpochAuthority = ({
   };
 
   /**
-   * 按代次更新闸门元数据：
-   * - 返回 `'ok'` 表示已确认写入当前代次闸门；
-   * - 返回 `'superseded'` 表示权威状态确认已被更高代次接管或封口；
-   * - Redis 异常且回查无法确认时置位 `'unknown'` 并向上抛错。
+   * 统一执行按代次门控的闸门写操作，并按 Redis 三态与 DB 权威回查收敛结果：
+   * - `'ok'` → 确认生效；
+   * - `'conflict'` / 回查确认高代接管或已封口 → 置位 `'superseded'`；
+   * - `'missing'` 或 Redis 异常且回查无法确认 → 置位 `'unknown'` 并向上抛错（保留保护）。
    */
-  const patchMetadata = async (
-    patch: WorkflowEpochGateMetadataPatch
-  ): Promise<'ok' | 'superseded'> => {
-    if (!ownsRunGate) return 'ok';
-    if (state === 'superseded' || state === 'handed_off') return 'superseded';
-
+  const runGateMutation = async ({
+    operation,
+    mutate,
+    isConfirmedAppliedOnGate
+  }: {
+    operation: string;
+    mutate: () => Promise<'ok' | 'conflict' | 'missing'>;
+    isConfirmedAppliedOnGate: (gate: WorkflowRunGateState) => boolean;
+  }): Promise<'applied' | 'superseded'> => {
+    let status: 'ok' | 'conflict' | 'missing';
     try {
-      const patched = await workflowRunGateStore.patchMetadata({
-        runId,
-        epoch,
-        ...patch
-      });
-      if (patched) return 'ok';
-      state = 'superseded';
-      return 'superseded';
+      status = await mutate();
     } catch (error) {
       const gate = await workflowRunGateStore.getGate(runId).catch(() => undefined);
       if (gate) {
+        if (isConfirmedAppliedOnGate(gate)) return 'applied';
         if (gate.epoch > epoch || gate.terminalSealed) {
           state = 'superseded';
           return 'superseded';
-        }
-        if (gate.epoch === epoch && isPatchAppliedOnGate(gate, patch)) {
-          return 'ok';
         }
       } else if (await probeDbSuperseded()) {
         state = 'superseded';
@@ -128,14 +123,35 @@ export const createWorkflowEpochAuthority = ({
       state = 'unknown';
       throw error;
     }
+
+    if (status === 'ok') return 'applied';
+    if (status === 'conflict' || (await probeDbSuperseded())) {
+      state = 'superseded';
+      return 'superseded';
+    }
+    state = 'unknown';
+    throw new Error(
+      `Workflow run gate missing during ${operation} while epoch outcome is unconfirmed (runId=${runId}, epoch=${epoch})`
+    );
   };
 
-  /**
-   * 原子认领当前代次终态落库、结果发布与清理权：
-   * - 返回 `'claimed'` 表示已确认持有本代次唯一终态权；
-   * - 返回 `'superseded'` 表示权威状态确认已被更高代次接管或终态收口；
-   * - Redis 异常且回查 Redis + DB 均无法确认时置位 `'unknown'`（保留保护）并向上抛错。
-   */
+  /** 按代次更新闸门元数据：确认写入返回 `'ok'`，确认被接管返回 `'superseded'`，缺键/异常无法确认则置位 `'unknown'` 并抛错。 */
+  const patchMetadata = async (
+    patch: WorkflowEpochGateMetadataPatch
+  ): Promise<'ok' | 'superseded'> => {
+    if (!ownsRunGate) return 'ok';
+    if (state === 'superseded' || state === 'handed_off') return 'superseded';
+
+    const outcome = await runGateMutation({
+      operation: 'patchMetadata',
+      mutate: () => workflowRunGateStore.patchMetadata({ runId, epoch, ...patch }),
+      isConfirmedAppliedOnGate: (gate) =>
+        gate.epoch === epoch && !gate.terminalSealed && isPatchAppliedOnGate(gate, patch)
+    });
+    return outcome === 'applied' ? 'ok' : 'superseded';
+  };
+
+  /** 原子认领当前代次终态权：确认持有返回 `'claimed'`，确认被接管返回 `'superseded'`，缺键/异常无法确认则置位 `'unknown'` 并抛错。 */
   const claimTerminal = async (reason = 'terminal'): Promise<'claimed' | 'superseded'> => {
     if (state === 'claimed') return 'claimed';
     if (!ownsRunGate) {
@@ -144,37 +160,18 @@ export const createWorkflowEpochAuthority = ({
     }
     if (state === 'superseded' || state === 'handed_off') return 'superseded';
 
-    try {
-      const claimed = await workflowRunGateStore.claimTerminalIfEpochMatches({
-        runId,
-        expectedEpoch: epoch,
-        reason
-      });
-      if (claimed) {
-        state = 'claimed';
-        return 'claimed';
-      }
-      state = 'superseded';
-      return 'superseded';
-    } catch (error) {
-      const gate = await workflowRunGateStore.getGate(runId).catch(() => undefined);
-      if (gate) {
-        if (gate.epoch === epoch && gate.terminalSealed && gate.handoffReason === reason) {
-          state = 'claimed';
-          return 'claimed';
-        }
-        if (gate.epoch > epoch || gate.terminalSealed) {
-          state = 'superseded';
-          return 'superseded';
-        }
-      }
-      if (await probeDbSuperseded()) {
-        state = 'superseded';
-        return 'superseded';
-      }
-      state = 'unknown';
-      throw error;
+    const outcome = await runGateMutation({
+      operation: 'claimTerminal',
+      mutate: () =>
+        workflowRunGateStore.claimTerminalIfEpochMatches({ runId, expectedEpoch: epoch, reason }),
+      isConfirmedAppliedOnGate: (gate) =>
+        gate.epoch === epoch && Boolean(gate.terminalSealed) && gate.handoffReason === reason
+    });
+    if (outcome === 'applied') {
+      state = 'claimed';
+      return 'claimed';
     }
+    return 'superseded';
   };
 
   /**

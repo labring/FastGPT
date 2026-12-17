@@ -70,6 +70,9 @@ export type WorkflowRunTakeoverClaimResult = {
   gate?: WorkflowRunGateState;
 };
 
+/** 按代次更新或终态认领闸门的三态返回：显式区分「已生效」「确定冲突（代次变更或已封口）」「键缺失（状态未决）」。 */
+export type WorkflowRunGateMutationStatus = 'ok' | 'conflict' | 'missing';
+
 const INIT_WORKFLOW_RUN_GATE_SCRIPT = `
 -- wf:gate:init
 if redis.call("EXISTS", KEYS[1]) == 1 then
@@ -154,7 +157,7 @@ return nextCount
 const PATCH_WORKFLOW_RUN_GATE_SCRIPT = `
 -- wf:gate:patch
 if redis.call("EXISTS", KEYS[1]) == 0 then
-  return 0
+  return -1
 end
 if redis.call("HGET", KEYS[1], "terminalSealed") == "1" then
   return 0
@@ -262,7 +265,7 @@ return {decision, reason, tostring(targetEpoch), visible, tostring(inFlight), ha
 const CLAIM_TERMINAL_IF_EPOCH_MATCHES_SCRIPT = `
 -- wf:gate:claim_terminal
 if redis.call("EXISTS", KEYS[1]) == 0 then
-  return 0
+  return -1
 end
 if redis.call("HGET", KEYS[1], "terminalSealed") == "1" then
   return 0
@@ -326,6 +329,19 @@ export type WorkflowRunGateStoreOptions = {
 
 const parseOptionalNonEmpty = (raw: string | undefined): string | undefined =>
   raw && raw.length > 0 ? raw : undefined;
+
+const parseGateMutationStatus = (
+  result: unknown,
+  operation: string
+): WorkflowRunGateMutationStatus => {
+  if (result === 1) return 'ok';
+  if (result === 0) return 'conflict';
+  if (result === -1) return 'missing';
+  throw new RedisInvalidResponseError({
+    operation,
+    message: `Unexpected Lua mutation status for ${operation}: ${String(result)}`
+  });
+};
 
 const parseHashToGateState = (fields: Record<string, string>): WorkflowRunGateState | undefined => {
   if (Object.keys(fields).length === 0) return undefined;
@@ -474,7 +490,7 @@ export class WorkflowRunGateStore {
     return typeof result === 'number' ? result : Number(result);
   }
 
-  /** 在不覆盖双闸门的前提下按代次增量更新续跑元数据（最新租约 CAS 值、usageId、定时会话 ID 等）。 */
+  /** 在不覆盖双闸门的前提下按代次增量更新续跑元数据（显式区分 `ok` / `conflict` / `missing`）。 */
   async patchMetadata({
     runId,
     epoch,
@@ -495,7 +511,7 @@ export class WorkflowRunGateStore {
     humanDataId?: string;
     handoffRequested?: boolean;
     handoffReason?: string;
-  }): Promise<boolean> {
+  }): Promise<WorkflowRunGateMutationStatus> {
     const pairs: string[] = [];
     if (leaseExpectedValue !== undefined) pairs.push('leaseExpectedValue', leaseExpectedValue);
     if (usageId !== undefined) pairs.push('usageId', usageId);
@@ -505,14 +521,14 @@ export class WorkflowRunGateStore {
     if (handoffRequested !== undefined)
       pairs.push('handoffRequested', handoffRequested ? '1' : '0');
     if (handoffReason !== undefined) pairs.push('handoffReason', handoffReason);
-    if (pairs.length === 0) return true;
+    if (pairs.length === 0) return 'ok';
 
     const result = await this.redis.evalScript({
       script: PATCH_WORKFLOW_RUN_GATE_SCRIPT,
       keys: [getWorkflowRunGateKey(runId)],
       args: [epoch, this.ttlSeconds, ...pairs]
     });
-    return result === 1;
+    return parseGateMutationStatus(result, 'workflowRunGate.patchMetadata');
   }
 
   /**
@@ -648,8 +664,9 @@ export class WorkflowRunGateStore {
   }
 
   /**
-   * 按预期代次原子认领终态发布与清理权（仅当键存在、未封口且 `epoch === expectedEpoch` 时置 `terminalSealed = 1`）：
-   * 只有认领成功的代次才允许写非流式结果、发终止流帧或清理 `wf:input`/`wf:gate`，阻断旧僵尸代次覆盖继任者。
+   * 按预期代次原子认领终态发布与清理权（显式区分 `ok` / `conflict` / `missing`）：
+   * 仅当键存在、未封口且 `epoch === expectedEpoch` 时置 `terminalSealed = 1` 并返回 `ok`；
+   * 代次变更或已封口返回 `conflict`；键已过期或丢失返回 `missing` 交由上层核验 DB 权威状态。
    */
   async claimTerminalIfEpochMatches({
     runId,
@@ -661,13 +678,13 @@ export class WorkflowRunGateStore {
     expectedEpoch: number;
     reason?: string;
     ttlSeconds?: number;
-  }): Promise<boolean> {
+  }): Promise<WorkflowRunGateMutationStatus> {
     const result = await this.redis.evalScript({
       script: CLAIM_TERMINAL_IF_EPOCH_MATCHES_SCRIPT,
       keys: [getWorkflowRunGateKey(runId)],
       args: [expectedEpoch, reason, ttlSeconds]
     });
-    return result === 1;
+    return parseGateMutationStatus(result, 'workflowRunGate.claimTerminalIfEpochMatches');
   }
 
   /** 按预期代次条件删除闸门键：仅当 `epoch === expectedEpoch` 时删除，严禁旧僵尸代次 `finally` 误删新代次闸门。 */

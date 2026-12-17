@@ -1636,6 +1636,33 @@ describe('ChatItemRepository behavioral contract suite', () => {
             errorMsg: 'minor error'
           })
         ).toBe(true);
+        // setAiErrorMsg partialValue 条件写：空 AI 占位补写已过审半截，已有内容则保留原 value 仅更新 errorMsg
+        const partialScope = { ...chatScope, chatId: 'chat-partial' };
+        await repo.createMany({
+          items: [
+            { ...partialScope, teamId, tmbId, dataId: 'r-partial', obj: ChatRoleEnum.AI, value: [] }
+          ]
+        });
+        for (const [errorMsg, content] of [
+          ['interrupted', 'approved-half'],
+          ['later-err', 'must-not-overwrite']
+        ] as const) {
+          expect(
+            await repo.setAiErrorMsg({
+              ...partialScope,
+              dataId: 'r-partial',
+              errorMsg,
+              partialValue: [{ text: { content } }]
+            })
+          ).toBe(true);
+          expect(
+            await repo.findByDataId({
+              ...partialScope,
+              dataId: 'r-partial',
+              fields: ['value', 'errorMsg']
+            })
+          ).toMatchObject({ errorMsg, value: [{ text: { content: 'approved-half' } }] });
+        }
 
         // updateInteractiveCardStatus & patchValueInteractiveEntries & updateInteractiveAiItem
         expect(

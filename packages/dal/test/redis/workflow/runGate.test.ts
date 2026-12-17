@@ -105,16 +105,22 @@ describe('WorkflowRunGateStore', () => {
     expect(state?.inFlightWriteCount).toBe(0);
 
     await expect(store.touchGate('run-gate-1')).resolves.toBe(true);
-    // 按代次原子终态认领与条件删除：旧代次绝不可抢占或删除当前代次闸门
+    // 按代次原子终态认领与条件删除：显式区分 ok / conflict / missing，旧代次绝不可抢占或删除当前代次闸门
+    await expect(
+      store.patchMetadata({ runId: 'run-gate-1', epoch: 2, usageId: 'stale' })
+    ).resolves.toBe('conflict');
+    await expect(
+      store.patchMetadata({ runId: 'run-gate-1', epoch: 1, usageId: 'usage-updated' })
+    ).resolves.toBe('ok');
     await expect(
       store.claimTerminalIfEpochMatches({ runId: 'run-gate-1', expectedEpoch: 2 })
-    ).resolves.toBe(false);
+    ).resolves.toBe('conflict');
     await expect(
       store.claimTerminalIfEpochMatches({ runId: 'run-gate-1', expectedEpoch: 1 })
-    ).resolves.toBe(true);
+    ).resolves.toBe('ok');
     await expect(
       store.claimTerminalIfEpochMatches({ runId: 'run-gate-1', expectedEpoch: 1 })
-    ).resolves.toBe(false);
+    ).resolves.toBe('conflict');
     await expect(
       store.deleteGateIfEpochMatches({ runId: 'run-gate-1', expectedEpoch: 2 })
     ).resolves.toBe(false);
@@ -123,6 +129,12 @@ describe('WorkflowRunGateStore', () => {
       store.deleteGateIfEpochMatches({ runId: 'run-gate-1', expectedEpoch: 1 })
     ).resolves.toBe(true);
     await expect(store.getGate('run-gate-1')).resolves.toBeUndefined();
+    await expect(
+      store.patchMetadata({ runId: 'run-gate-1', epoch: 1, usageId: 'after-delete' })
+    ).resolves.toBe('missing');
+    await expect(
+      store.claimTerminalIfEpochMatches({ runId: 'run-gate-1', expectedEpoch: 1 })
+    ).resolves.toBe('missing');
   });
 
   it('enforces dual red-line gates on requestHandoffIfSafe and claimTakeoverEpoch', async () => {
@@ -201,7 +213,7 @@ describe('WorkflowRunGateStore', () => {
     await store.initGate({ runId: 'run-gate-commit-crash', epoch: 1 });
     await expect(
       store.claimTerminalIfEpochMatches({ runId: 'run-gate-commit-crash', expectedEpoch: 1 })
-    ).resolves.toBe(true);
+    ).resolves.toBe('ok');
     const commitCrashClaim = await store.claimTakeoverEpoch({
       runId: 'run-gate-commit-crash',
       expectedFromEpoch: 1,

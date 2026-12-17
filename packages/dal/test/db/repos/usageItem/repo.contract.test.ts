@@ -1028,6 +1028,43 @@ describe('UsageItemRepository contract suite', () => {
           { dedupeKey: undefined, amount: 3, inputIndex: 2 }
         ]);
 
+        // 2b. 跨 500 条分片边界（502 条，首片与末片均混入已存在重复键）：末片新增明细的 inputIndex 与金额准确无偏移
+        const chunkUsageId = createEntityId();
+        await repo.createMany({
+          items: [
+            {
+              teamId,
+              usageId: chunkUsageId,
+              name: 'PreChunk0',
+              amount: 1,
+              dedupeKey: 'r-chunk:1:0'
+            },
+            {
+              teamId,
+              usageId: chunkUsageId,
+              name: 'PreChunk500',
+              amount: 1,
+              dedupeKey: 'r-chunk:1:500'
+            }
+          ]
+        });
+        const crossChunkItems = Array.from({ length: 502 }, (_, idx) => ({
+          teamId,
+          usageId: chunkUsageId,
+          name: `ChunkItem-${idx}`,
+          amount: idx === 501 ? 13 : 2,
+          dedupeKey: `r-chunk:1:${idx}`
+        }));
+        const crossChunkInserted = await repo.createMany({ items: crossChunkItems });
+        expect(crossChunkInserted).toHaveLength(500);
+        expect(crossChunkInserted.at(-1)).toMatchObject({
+          dedupeKey: 'r-chunk:1:501',
+          inputIndex: 501,
+          amount: 13
+        });
+        expect(crossChunkInserted.reduce((sum, row) => sum + row.amount, 0)).toBe(499 * 2 + 13);
+        expect(await repo.listByUsageIds({ teamId, usageIds: [chunkUsageId] })).toHaveLength(502);
+
         // 3. 并发双事务同时写入相同全新 dedupeKey：冲突事务映射为 DbTransactionConflictError 重试收敛，总计仅插 1 条
         const raceKey = 'r-race:1:root:n-race:0:0';
         const [raceA, raceB] = await Promise.all([
