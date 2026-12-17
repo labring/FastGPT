@@ -25,6 +25,7 @@
     "./redis/caches/lease": "./redis/caches/lease.ts",
     "./redis/caches/sandboxArchiveRun": "./redis/caches/sandboxArchiveRun.ts",
     "./redis/caches/vectorCount": "./redis/caches/vectorCount.ts",
+    "./redis/workflow/interruptControl": "./redis/workflow/interruptControl.ts",
     "./redis/workflow/runPayload": "./redis/workflow/runPayload.ts",
     "./redis/workflow/stream": "./redis/workflow/stream.ts",
     "./redis/types": "./redis/types.ts",

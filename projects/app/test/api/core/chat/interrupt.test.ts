@@ -2,7 +2,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
-import { ChatSourceEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import {
+  ChatGenerateStatusEnum,
+  ChatSourceEnum,
+  ChatSourceTypeEnum
+} from '@fastgpt/global/core/chat/constants';
 import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
 
 const mocks = vi.hoisted(() => ({
@@ -17,7 +21,10 @@ const mocks = vi.hoisted(() => ({
   prepareWorkflowFileQuery: vi.fn(),
   preChatRound: vi.fn(),
   enqueue: vi.fn(),
-  shouldFallbackToLocal: vi.fn()
+  shouldFallbackToLocal: vi.fn(),
+  getChatGenerationLeaseState: vi.fn(),
+  checkEntryModeration: vi.fn(),
+  submitHotAnswers: vi.fn()
 }));
 
 vi.mock('@/service/middleware/entry', () => ({
@@ -58,6 +65,18 @@ vi.mock('@fastgpt/service/core/workflow/utils/fileLimits', () => ({
 }));
 vi.mock('@fastgpt/service/core/chat/utils/prepare', () => ({
   preChatRound: mocks.preChatRound
+}));
+vi.mock('@fastgpt/service/core/chat/generationLease', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@fastgpt/service/core/chat/generationLease')>()),
+  getChatGenerationLeaseState: mocks.getChatGenerationLeaseState
+}));
+vi.mock('@fastgpt/service/core/plugin/moderation/entry', () => ({
+  checkEntryModeration: mocks.checkEntryModeration
+}));
+vi.mock('@fastgpt/dal/redis/workflow/interruptControl', () => ({
+  workflowInterruptControlStore: {
+    submitHotAnswers: mocks.submitHotAnswers
+  }
 }));
 vi.mock('@fastgpt/service/core/workflow/transport', () => ({
   getWorkflowRunTransport: () => ({
@@ -113,6 +132,11 @@ describe('POST /api/core/chat/interrupt/cancel & submit', () => {
     }));
     mocks.shouldFallbackToLocal.mockResolvedValue(false);
     mocks.enqueue.mockResolvedValue(undefined);
+    mocks.getChatGenerationLeaseState.mockResolvedValue({
+      status: ChatGenerateStatusEnum.done
+    });
+    mocks.checkEntryModeration.mockResolvedValue(undefined);
+    mocks.submitHotAnswers.mockResolvedValue({ status: 'not_running' });
   });
 
   it('cancels active interrupts after authenticating chat target ownership', async () => {
@@ -290,5 +314,106 @@ describe('POST /api/core/chat/interrupt/cancel & submit', () => {
       )
     ).rejects.toThrow('Redis down');
     expect(releaseGenerationLeaseIfOwned).toHaveBeenCalledTimes(1);
+  });
+
+  it('routes directly to hot Worker channel with streamMode=existing when chat run is actively generating', async () => {
+    mocks.authChatCompletionHeaderRequest.mockResolvedValue({
+      teamId,
+      tmbId,
+      app: { _id: appId, type: AppTypeEnum.workflow },
+      showCite: true,
+      authType: AuthUserTypeEnum.token,
+      sourceName: 'Test App',
+      publishSource: { type: ChatSourceEnum.online },
+      responseAllData: true,
+      canReadModerationRecords: true,
+      hasVerifiedMember: true,
+      showRunningStatus: true
+    });
+    mocks.getChatGenerationLeaseState.mockResolvedValueOnce({
+      status: ChatGenerateStatusEnum.generating,
+      runId: 'run-hot-live',
+      epoch: 1
+    });
+    mocks.submitHotAnswers.mockResolvedValueOnce({
+      status: 'hot_accepted',
+      acceptedInterruptIds: ['int-hot-1']
+    });
+
+    const result = await submitHandler(
+      createReq({
+        appId,
+        chatId: 'chat-hot',
+        answers: [{ interruptId: 'int-hot-1', payload: { city: 'Shanghai' } }]
+      }),
+      createRes()
+    );
+
+    expect(result).toEqual({
+      runId: 'run-hot-live',
+      epoch: 1,
+      streamMode: 'existing',
+      acceptedInterruptIds: ['int-hot-1']
+    });
+    expect(mocks.checkEntryModeration).toHaveBeenCalledTimes(1);
+    expect(mocks.preChatRound).not.toHaveBeenCalled();
+    expect(mocks.enqueue).not.toHaveBeenCalled();
+  });
+
+  it('waits out CLOSING fence and falls back seamlessly to cold resume (streamMode=attach)', async () => {
+    const handoffGenerationLease = vi.fn();
+    mocks.authChatCompletionHeaderRequest.mockResolvedValue({
+      teamId,
+      tmbId,
+      app: { _id: appId, type: AppTypeEnum.workflow },
+      showCite: true,
+      authType: AuthUserTypeEnum.token,
+      sourceName: 'Test App',
+      publishSource: { type: ChatSourceEnum.online },
+      responseAllData: true,
+      canReadModerationRecords: true,
+      hasVerifiedMember: true,
+      showRunningStatus: true
+    });
+    mocks.getChatGenerationLeaseState
+      .mockResolvedValueOnce({
+        status: ChatGenerateStatusEnum.generating,
+        runId: 'run-closing-1',
+        epoch: 1
+      })
+      .mockResolvedValueOnce({
+        status: ChatGenerateStatusEnum.done
+      });
+    mocks.submitHotAnswers.mockResolvedValueOnce({ status: 'closing' });
+    mocks.preChatRound.mockResolvedValueOnce({
+      chatId: 'chat-closing',
+      responseChatItemId: 'ai-1',
+      runId: 'run-cold-2',
+      epoch: 1,
+      handoffGenerationLease,
+      getGenerationLeaseValue: () => 'lease-val',
+      getGenerationLeaseRecovery: () => ({ reusePreviousAi: true }),
+      shouldPersistChatRound: true,
+      shouldFinalizePreparedRound: false
+    });
+
+    const result = await submitHandler(
+      createReq({
+        appId,
+        chatId: 'chat-closing',
+        answers: [{ interruptId: 'int-closing-1', payload: 'Yes' }]
+      }),
+      createRes()
+    );
+
+    expect(result).toEqual({
+      runId: 'run-cold-2',
+      epoch: 1,
+      streamMode: 'attach',
+      acceptedInterruptIds: ['int-closing-1']
+    });
+    expect(mocks.preChatRound).toHaveBeenCalledTimes(1);
+    expect(mocks.enqueue).toHaveBeenCalledTimes(1);
+    expect(handoffGenerationLease).toHaveBeenCalledTimes(1);
   });
 });

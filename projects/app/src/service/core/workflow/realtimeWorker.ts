@@ -57,6 +57,11 @@ import {
   createWorkflowCheckpointContext,
   resolveAnsweringInterruptInputs
 } from '@fastgpt/service/core/workflow/checkpoint/context';
+import type { AnsweringInterruptInput } from '@fastgpt/service/core/workflow/checkpoint/type';
+import {
+  createWorkflowHotInterruptController,
+  type WorkflowHotInterruptController
+} from '@fastgpt/service/core/workflow/interrupt/hotChannel';
 import { dispatchWorkFlow } from '@fastgpt/service/core/workflow/dispatch';
 import { createWorkflowResourceContext } from '@fastgpt/service/core/workflow/dispatch/context/resource';
 import { getWorkflowResponseWrite } from '@fastgpt/service/core/workflow/dispatch/utils';
@@ -194,6 +199,7 @@ export const executeAppChatRealtimeRun = async ({
   const startTime = Date.now();
   const chatSource = { sourceType: ChatSourceTypeEnum.app, sourceId: input.appId };
   let titleSender: ReturnType<typeof createGeneratedChatTitleSender> | undefined;
+  let hotInterruptController: WorkflowHotInterruptController | undefined;
 
   await runRealtimeWorkerLifecycle({
     input,
@@ -204,7 +210,13 @@ export const executeAppChatRealtimeRun = async ({
     leaseLostSignal,
     releaseLocalLease,
     isLocalExecution,
-    onCleanupBeforeError: () => titleSender?.close(),
+    onCleanupBeforeError: () => {
+      titleSender?.close();
+      void hotInterruptController?.stopListening();
+    },
+    onAfterLeaseReleased: async () => {
+      await hotInterruptController?.cleanup();
+    },
     listenRunScopedStopSignal: input.apiVersion === 'v1',
     execute: async ({ externalStopSignal, isLeaseLost, markFinalized }) => {
       const app = await injectRepo(AppRepoToken).findById({ id: input.appId });
@@ -271,6 +283,11 @@ export const executeAppChatRealtimeRun = async ({
         shouldCollectFinalResponseData &&
         (!input.stream || !input.shouldPersistChatRound || Boolean(input.shareId));
 
+      hotInterruptController = await createWorkflowHotInterruptController({
+        runId: input.runId,
+        enabled: !isLocalExecution && input.shouldPersistChatRound && input.stream
+      });
+
       const dispatchRes = await dispatchWorkFlow({
         apiVersion: input.apiVersion,
         lang: input.requestContext.lang as localeType | undefined,
@@ -305,6 +322,7 @@ export const executeAppChatRealtimeRun = async ({
         maxFileAmount: input.maxFileAmount,
         maxBytesPerFile: input.maxBytesPerFile,
         checkpointContext: prepared.checkpointContext,
+        hotInterruptController,
         chatConfig,
         resourceContext: createWorkflowResourceContext({ resources, teamId: input.teamId }),
         histories: newHistories,
@@ -346,6 +364,14 @@ export const executeAppChatRealtimeRun = async ({
         customFeedbacks: dispatchRes.customFeedbacks
       };
 
+      const mergedAnsweringInterrupts: AnsweringInterruptInput[] | undefined = (() => {
+        const combined = [
+          ...(prepared.answeringInterrupts ?? []),
+          ...(dispatchRes.hotAnsweredInterrupts ?? [])
+        ];
+        return combined.length > 0 ? combined : undefined;
+      })();
+
       const saveParams: SaveChatProps = {
         ...chatSource,
         chatId: input.chatId,
@@ -365,6 +391,7 @@ export const executeAppChatRealtimeRun = async ({
         systemMetadata: { originIp: input.requestContext.originIp },
         durationSeconds: dispatchRes.durationSeconds,
         workflowRuntimeSummary: shutdownFields.workflowRuntimeSummary,
+        ...(mergedAnsweringInterrupts ? { answeringInterrupts: mergedAnsweringInterrupts } : {}),
         workflowSuspendResult: dispatchRes.workflowSuspendResult,
         usageId: dispatchRes.usageId,
         stopped: dispatchRes.stopped
@@ -374,7 +401,7 @@ export const executeAppChatRealtimeRun = async ({
         saveParams,
         activeCheckpoint: prepared.activeCheckpoint,
         answeringInterrupt: prepared.answeringInterrupt,
-        answeringInterrupts: prepared.answeringInterrupts,
+        answeringInterrupts: mergedAnsweringInterrupts,
         shouldFinalizePreparedRound: input.shouldFinalizePreparedRound,
         markFinalized
       });
@@ -474,6 +501,7 @@ export const executeAppTestRealtimeRun = async ({
   isLocalExecution
 }: RealtimeRunExecutionProps<WorkflowAppTestRunInput>): Promise<void> => {
   const chatSource = { sourceType: ChatSourceTypeEnum.app, sourceId: input.appId };
+  let hotInterruptController: WorkflowHotInterruptController | undefined;
 
   await runRealtimeWorkerLifecycle({
     input,
@@ -484,6 +512,12 @@ export const executeAppTestRealtimeRun = async ({
     leaseLostSignal,
     releaseLocalLease,
     isLocalExecution,
+    onCleanupBeforeError: () => {
+      void hotInterruptController?.stopListening();
+    },
+    onAfterLeaseReleased: async () => {
+      await hotInterruptController?.cleanup();
+    },
     execute: async ({ externalStopSignal, isLeaseLost, markFinalized }) => {
       const app = await injectRepo(AppRepoToken).findById({ id: input.appId });
       if (!app) throw new Error(`App not found: ${input.appId}`);
@@ -520,6 +554,11 @@ export const executeAppTestRealtimeRun = async ({
         showRunningStatus: true
       });
 
+      hotInterruptController = await createWorkflowHotInterruptController({
+        runId: input.runId,
+        enabled: !isLocalExecution && input.shouldPersistChatRound
+      });
+
       const dispatchRes = await dispatchWorkFlow({
         apiVersion: 'v2',
         lang: input.requestContext.lang as localeType | undefined,
@@ -545,6 +584,7 @@ export const executeAppTestRealtimeRun = async ({
         maxFileAmount: input.maxFileAmount,
         maxBytesPerFile: input.maxBytesPerFile,
         checkpointContext: prepared.checkpointContext,
+        hotInterruptController,
         chatConfig,
         histories: newHistories,
         stream: true,
@@ -576,6 +616,14 @@ export const executeAppTestRealtimeRun = async ({
         stopped: dispatchRes.stopped,
         workflowRuntimeSummary: dispatchRes.workflowRuntimeSummary
       });
+      const mergedAnsweringInterrupts: AnsweringInterruptInput[] | undefined = (() => {
+        const combined = [
+          ...(prepared.answeringInterrupts ?? []),
+          ...(dispatchRes.hotAnsweredInterrupts ?? [])
+        ];
+        return combined.length > 0 ? combined : undefined;
+      })();
+
       const saveParams: SaveChatProps = {
         ...chatSource,
         chatId: input.chatId,
@@ -601,6 +649,7 @@ export const executeAppTestRealtimeRun = async ({
         },
         ...(shutdownFields.metadata ? { metadata: shutdownFields.metadata } : {}),
         workflowRuntimeSummary: shutdownFields.workflowRuntimeSummary,
+        ...(mergedAnsweringInterrupts ? { answeringInterrupts: mergedAnsweringInterrupts } : {}),
         workflowSuspendResult: dispatchRes.workflowSuspendResult,
         usageId: dispatchRes.usageId,
         stopped: dispatchRes.stopped
@@ -610,7 +659,7 @@ export const executeAppTestRealtimeRun = async ({
         saveParams,
         activeCheckpoint: prepared.activeCheckpoint,
         answeringInterrupt: prepared.answeringInterrupt,
-        answeringInterrupts: prepared.answeringInterrupts,
+        answeringInterrupts: mergedAnsweringInterrupts,
         shouldFinalizePreparedRound: input.shouldFinalizePreparedRound,
         markFinalized
       });

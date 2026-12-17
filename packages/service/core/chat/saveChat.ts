@@ -15,10 +15,7 @@ import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node'
 import { getAppChatConfig } from '@fastgpt/global/common/app/chat';
 import type { AppChatConfigType } from '@fastgpt/global/core/app/type';
 import { pushChatLog } from './pushChatLog';
-import {
-  FlowNodeTypeEnum,
-  FlowNodeInputTypeEnum
-} from '@fastgpt/global/core/workflow/node/constant';
+import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
@@ -35,9 +32,8 @@ import {
   hasAIChatSemanticValue,
   mergeResumedAssistantValues
 } from '@fastgpt/global/core/chat/adapt';
-import { encryptSecretValue, anyValueDecrypt } from '../../common/secret/utils';
 import { getErrText } from '@fastgpt/global/common/error/utils';
-import { normalizeChatFileStoreValues } from './fileStoreValue';
+import { applyInteractiveAnswerToPersistedCard } from './interactiveCard';
 import type { WorkflowRuntimeSummaryType } from '../workflow/dispatch/type';
 import {
   getPreparedRoundDataIds,
@@ -805,85 +801,19 @@ export const updateInteractiveChat = async ({
 
     if (targetIndex === -1) continue;
     const existingCard = nextValue[targetIndex].interactive;
+    if (!existingCard) continue;
 
-    if (existingCard?.type === 'userSelect') {
-      const selectedVal =
-        typeof payload === 'string'
-          ? payload
-          : isPlainRecord(payload) && typeof payload.value === 'string'
-            ? payload.value
-            : userInteractiveVal;
+    if (existingCard.type === 'userSelect' || existingCard.type === 'userInput') {
       nextValue[targetIndex] = {
         ...nextValue[targetIndex],
-        interactive: {
-          ...existingCard,
-          status: 'submitted',
-          params: {
-            ...existingCard.params,
-            userSelectedVal: selectedVal
-          }
-        }
-      };
-    } else if (existingCard?.type === 'userInput') {
-      const formValues: Record<string, unknown> | undefined = (() => {
-        if (isPlainRecord(payload)) return payload;
-        if (typeof payload === 'string') {
-          try {
-            const parsed = JSON.parse(payload);
-            return isPlainRecord(parsed) ? parsed : undefined;
-          } catch {
-            return undefined;
-          }
-        }
-        return isPlainRecord(parsedUserInteractiveVal) ? parsedUserInteractiveVal : undefined;
-      })();
-
-      const nextInputForm = formValues
-        ? existingCard.params.inputForm.map((item) => {
-            const itemValue = formValues[item.key];
-            if (itemValue === undefined) return item;
-
-            // 如果是密码类型，加密后存储
-            if (item.type === FlowNodeInputTypeEnum.password) {
-              const decryptedVal = anyValueDecrypt(itemValue);
-              if (typeof decryptedVal === 'string') {
-                return {
-                  ...item,
-                  value: encryptSecretValue({ value: decryptedVal })
-                };
-              }
-              return {
-                ...item,
-                value: itemValue
-              };
-            }
-
-            if (item.type === FlowNodeInputTypeEnum.fileSelect) {
-              return {
-                ...item,
-                value: Array.isArray(itemValue)
-                  ? normalizeChatFileStoreValues(itemValue)
-                  : itemValue
-              };
-            }
-
-            return {
-              ...item,
-              value: itemValue
-            };
-          })
-        : existingCard.params.inputForm;
-
-      nextValue[targetIndex] = {
-        ...nextValue[targetIndex],
-        interactive: {
-          ...existingCard,
-          status: 'submitted',
-          params: {
-            ...existingCard.params,
-            inputForm: nextInputForm
-          }
-        }
+        interactive: applyInteractiveAnswerToPersistedCard({
+          card: existingCard,
+          payload,
+          fallbackText: userInteractiveVal,
+          fallbackRecord: isPlainRecord(parsedUserInteractiveVal)
+            ? parsedUserInteractiveVal
+            : undefined
+        })
       };
     }
   }

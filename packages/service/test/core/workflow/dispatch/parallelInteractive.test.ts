@@ -14,6 +14,12 @@ import type { RuntimeNodeItemType } from '@fastgpt/global/core/workflow/runtime/
 import type { RuntimeEdgeItemType } from '@fastgpt/global/core/workflow/type/edge';
 import { createWorkflowCheckpointContext } from '@fastgpt/service/core/workflow/checkpoint/context';
 import type { AnsweringInterruptInput } from '@fastgpt/service/core/workflow/checkpoint/type';
+import { callbackMap } from '@fastgpt/service/core/workflow/dispatch/constants';
+import {
+  createInMemoryHotInterruptController,
+  type WorkflowHotInterruptController
+} from '@fastgpt/service/core/workflow/interrupt/hotChannel';
+import { delay } from '@fastgpt/global/common/system/utils';
 import {
   graphEdge,
   graphNode,
@@ -271,5 +277,191 @@ describe('Parallel interactive workflow cold resume (Commit 1)', () => {
     expect(merged[1].interactive?.interruptId).toBe('int-2');
     expect(merged[1].interactive?.status).toBe('pending');
     expect(merged[2].text?.content).toBe('Done');
+  });
+});
+
+describe('Parallel interactive workflow hot/cold dual-mode engine (Commit 2)', () => {
+  it('early-pushes Branch A interactive card and hot-resumes it concurrently while Branch B is still running to Join node D', async () => {
+    const { nodes } = makeDiamondInteractiveGraph();
+    // Replace selectB with a slow async node (simulating a long-running LLM branch running in parallel with Form A)
+    const slowBranchNodes: RuntimeNodeItemType[] = [
+      nodes[0],
+      nodes[1],
+      graphNode({
+        id: 'slowB',
+        name: 'Slow LLM Branch',
+        type: FlowNodeTypeEnum.toolParams,
+        params: { summary: 'branch-b-done' },
+        outputs: ['summary']
+      }),
+      graphNode({
+        id: 'joinD',
+        name: 'Join Node',
+        type: FlowNodeTypeEnum.toolParams,
+        inputs: [
+          graphReference({ key: 'cityOut', from: ['formA', 'city'] }),
+          graphReference({ key: 'summaryOut', from: ['slowB', 'summary'] })
+        ],
+        outputs: ['cityOut', 'summaryOut']
+      })
+    ];
+    const slowBranchEdges: RuntimeEdgeItemType[] = [
+      graphEdge({ source: 'start', target: 'formA' }),
+      graphEdge({ source: 'start', target: 'slowB' }),
+      graphEdge({ source: 'formA', target: 'joinD' }),
+      graphEdge({ source: 'slowB', target: 'joinD' })
+    ];
+
+    const hot = createInMemoryHotInterruptController();
+    const slowBranchRelease = Promise.withResolvers<void>();
+    const slowBranchStarted = Promise.withResolvers<void>();
+    let formAResumedBeforeSlowFinished = false;
+    let slowFinished = false;
+
+    const origToolParams = callbackMap[FlowNodeTypeEnum.toolParams];
+    const toolParamsSpy = vi
+      .spyOn(callbackMap, FlowNodeTypeEnum.toolParams)
+      .mockImplementation(async (props) => {
+        if (props.node.nodeId === 'slowB') {
+          slowBranchStarted.resolve();
+          await slowBranchRelease.promise;
+          slowFinished = true;
+        }
+        return origToolParams(props);
+      });
+
+    const origFormInput = callbackMap[FlowNodeTypeEnum.formInput];
+    const formInputSpy = vi
+      .spyOn(callbackMap, FlowNodeTypeEnum.formInput)
+      .mockImplementation(async (props) => {
+        const res = await origFormInput(props);
+        const hasInteractive = Boolean(
+          res && typeof res === 'object' && 'interactive' in res && res.interactive
+        );
+        if (!hasInteractive && !slowFinished) {
+          formAResumedBeforeSlowFinished = true;
+        }
+        return res;
+      });
+
+    const sseEvents: Array<{ event: SseResponseEventEnum; data: any }> = [];
+    try {
+      const runPromise = runGraph({
+        nodes: slowBranchNodes,
+        edges: slowBranchEdges,
+        overrides: {
+          hotInterruptController: hot.controller,
+          workflowStreamResponse: vi.fn((payload) => {
+            sseEvents.push(payload);
+          })
+        }
+      });
+
+      await slowBranchStarted.promise;
+
+      // Wait briefly for Form A to early-push while Slow Branch B is STILL blocked!
+      for (let i = 0; i < 40 && hot.listActive().length === 0; i += 1) {
+        await delay(5);
+      }
+      const activeEntries = hot.listActive();
+      expect(activeEntries).toHaveLength(1);
+      expect(activeEntries[0].sourceNodeId).toBe('formA');
+      expect(slowFinished).toBe(false);
+
+      // Early SSE card already pushed before Slow Branch B completed!
+      const earlyInteractive = sseEvents.filter(
+        (evt) => evt.event === SseResponseEventEnum.interactive
+      );
+      expect(earlyInteractive).toHaveLength(1);
+      expect(earlyInteractive[0].data.interactive.status).toBe('pending');
+
+      // Submit Form A hot answer while Slow Branch B is STILL running
+      const submitRes = hot.submitAnswers([
+        { interruptId: activeEntries[0].interruptId, payload: { city: 'Shenzhen' } }
+      ]);
+      expect(submitRes).toEqual({
+        status: 'hot_accepted',
+        acceptedInterruptIds: [activeEntries[0].interruptId]
+      });
+
+      // Wait briefly for Form A to execute concurrently before releasing Slow Branch B
+      for (let i = 0; i < 40 && !formAResumedBeforeSlowFinished; i += 1) {
+        await delay(5);
+      }
+      expect(formAResumedBeforeSlowFinished).toBe(true);
+
+      // Now release Slow Branch B -> Join D executes in the SAME workflow run!
+      slowBranchRelease.resolve();
+      const runRes = await runPromise;
+
+      expect(runRes.result.workflowSuspendResult).toBeUndefined();
+      expect(runRes.result.hotAnsweredInterrupts).toHaveLength(1);
+      expect(graphValues(slowBranchNodes.find((n) => n.nodeId === 'joinD')!)).toEqual({
+        cityOut: 'Shenzhen',
+        summaryOut: 'branch-b-done'
+      });
+
+      // Submitted receipt card is preserved in assistantResponses AND emitted via SSE
+      const interactiveReceipts = runRes.result.assistantResponses
+        .map((item) => item.interactive)
+        .filter(Boolean);
+      expect(interactiveReceipts).toHaveLength(1);
+      expect(interactiveReceipts[0]?.status).toBe('submitted');
+
+      const submittedSse = sseEvents.filter(
+        (evt) =>
+          evt.event === SseResponseEventEnum.interactive &&
+          evt.data?.interactive?.status === 'submitted'
+      );
+      expect(submittedSse).toHaveLength(1);
+      expect(hot.getState()).toBe('CLOSING');
+    } finally {
+      toolParamsSpy.mockRestore();
+      formInputSpy.mockRestore();
+    }
+  });
+
+  it('catches a late hot answer arriving right at tryBeginClosing fence instead of dropping it into cold pause', async () => {
+    const { nodes, edges } = makeDiamondInteractiveGraph();
+    const hot = createInMemoryHotInterruptController();
+    let injectedLateAnswer = false;
+
+    const fencedController: WorkflowHotInterruptController = {
+      ...hot.controller,
+      get enabled() {
+        return hot.controller.enabled;
+      },
+      async tryBeginClosing() {
+        // Simulate an answer arriving right after last node finishes and BEFORE tryBeginClosing locks CLOSING
+        if (!injectedLateAnswer) {
+          injectedLateAnswer = true;
+          const formEntry = hot.listActive().find((e) => e.sourceNodeId === 'formA');
+          if (formEntry) {
+            hot.submitAnswers([
+              { interruptId: formEntry.interruptId, payload: { city: 'Hangzhou' } }
+            ]);
+          }
+        }
+        return hot.controller.tryBeginClosing();
+      }
+    };
+
+    const runNodes = structuredClone(nodes);
+    const runRes = await runGraph({
+      nodes: runNodes,
+      edges: structuredClone(edges),
+      overrides: {
+        hotInterruptController: fencedController
+      }
+    });
+
+    // Form A was caught by tryBeginClosing fence and completed in-run; only Select B remains suspended!
+    expect(runRes.result.hotAnsweredInterrupts?.map((a) => a.entry.sourceNodeId)).toEqual([
+      'formA'
+    ]);
+    expect(
+      runRes.result.workflowSuspendResult?.pendingInterrupts.map((e) => e.sourceNodeId)
+    ).toEqual(['selectB']);
+    expect(hot.getState()).toBe('CLOSING');
   });
 });

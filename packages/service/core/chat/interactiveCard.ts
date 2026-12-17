@@ -5,6 +5,9 @@ import type {
 } from '@fastgpt/dal/db/repos/chatItem/repo.type';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
+import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import { anyValueDecrypt, encryptSecretValue } from '../../common/secret/utils';
+import { normalizeChatFileStoreValues } from './fileStoreValue';
 import {
   HistoricalAIChatItemValueItemSchema,
   HistoricalChatItemSchema,
@@ -128,6 +131,100 @@ export const buildPersistedInteractiveCardFromInterrupt = ({
   ...(entry.nodeName ? { nodeName: entry.nodeName } : {}),
   ...(entry.parentToolCallId ? { parentToolCallId: entry.parentToolCallId } : {})
 });
+
+/**
+ * 将单条交互答卷载荷应用到对应持久化卡片（供 saveChat 冷恢复落库与 WorkflowQueue 热唤醒复用）：
+ * - `userSelect`：写入 `userSelectedVal` 并置 `status: 'submitted'`；
+ * - `userInput`：逐项回填 `inputForm`（密码加密存储、文件数组归一化）并置 `status: 'submitted'`；
+ * - 其余类型原样返回。
+ */
+export const applyInteractiveAnswerToPersistedCard = ({
+  card,
+  payload,
+  fallbackText,
+  fallbackRecord
+}: {
+  card: PersistedInteractiveCard;
+  payload?: unknown;
+  fallbackText?: string;
+  fallbackRecord?: Record<string, unknown>;
+}): PersistedInteractiveCard => {
+  if (card.type === 'userSelect') {
+    const selectedVal =
+      typeof payload === 'string'
+        ? payload
+        : isPlainRecord(payload) && typeof payload.value === 'string'
+          ? payload.value
+          : (fallbackText ?? '');
+    return {
+      ...card,
+      status: 'submitted',
+      params: {
+        ...card.params,
+        userSelectedVal: selectedVal
+      }
+    };
+  }
+
+  if (card.type === 'userInput') {
+    const formValues: Record<string, unknown> | undefined = (() => {
+      if (isPlainRecord(payload)) return payload;
+      if (typeof payload === 'string') {
+        try {
+          const parsed = JSON.parse(payload);
+          return isPlainRecord(parsed) ? parsed : undefined;
+        } catch {
+          return undefined;
+        }
+      }
+      return fallbackRecord;
+    })();
+
+    const nextInputForm = formValues
+      ? card.params.inputForm.map((item) => {
+          const itemValue = formValues[item.key];
+          if (itemValue === undefined) return item;
+
+          if (item.type === FlowNodeInputTypeEnum.password) {
+            const decryptedVal = anyValueDecrypt(itemValue);
+            if (typeof decryptedVal === 'string') {
+              return {
+                ...item,
+                value: encryptSecretValue({ value: decryptedVal })
+              };
+            }
+            return {
+              ...item,
+              value: itemValue
+            };
+          }
+
+          if (item.type === FlowNodeInputTypeEnum.fileSelect) {
+            return {
+              ...item,
+              value: Array.isArray(itemValue) ? normalizeChatFileStoreValues(itemValue) : itemValue
+            };
+          }
+
+          return {
+            ...item,
+            value: itemValue
+          };
+        })
+      : card.params.inputForm;
+
+    return {
+      ...card,
+      status: 'submitted',
+      params: {
+        ...card.params,
+        inputForm: nextInputForm
+      }
+    };
+  }
+
+  return card;
+};
 
 /** 面向客户端出站边界统一投影交互卡片：剥离服务端内部字段（如 parentToolCallId），并为非 pending 的 userInput 派生兼容字段 params.submitted: true。 */
 export const stripInternalInteractiveFields = <

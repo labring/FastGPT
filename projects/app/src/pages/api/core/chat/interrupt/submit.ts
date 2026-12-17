@@ -4,13 +4,21 @@ import type { NextApiRequest, NextApiResponse } from 'next';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
+import { workflowInterruptControlStore } from '@fastgpt/dal/redis/workflow/interruptControl';
 import type { WorkflowAppChatRunInput } from '@fastgpt/dal/redis/workflow/runPayload';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { UserError } from '@fastgpt/global/common/error/utils';
+import { delay } from '@fastgpt/global/common/system/utils';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import type { AppEntityType } from '@fastgpt/global/core/app/type';
-import { ChatSourceEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import {
+  ChatGenerateStatusEnum,
+  ChatSourceEnum,
+  ChatSourceTypeEnum
+} from '@fastgpt/global/core/chat/constants';
+import { ChatEntryModerationError } from '@fastgpt/global/core/chat/error';
 import type { UserChatItemType } from '@fastgpt/global/core/chat/type';
+import { isModerationBlockErrorMessage } from '@fastgpt/global/core/plugin/moderation/constants';
 import { StreamResumeUnavailableReasonEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import { getMaxHistoryLimitFromNodes } from '@fastgpt/global/core/workflow/runtime/utils';
 import { getInteractiveContinuationMode } from '@fastgpt/global/core/workflow/template/system/interactive/constants';
@@ -25,18 +33,27 @@ import type { AuthOutLinkChatProps } from '@fastgpt/global/support/outLink/api';
 import { LimitTypeEnum, teamFrequencyLimit } from '@fastgpt/service/common/api/frequencyLimit';
 import { getIpFromRequest } from '@fastgpt/service/common/geo';
 import { getLocale } from '@fastgpt/service/common/middle/i18n';
+import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { pushTrack } from '@fastgpt/service/common/middle/tracks/utils';
 import { jsonRes } from '@fastgpt/service/common/response';
 import { extractCurrentTraceCarrier } from '@fastgpt/service/common/tracing/client';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { getAppLatestVersion } from '@fastgpt/service/core/app/version/controller';
 import { getChatItems } from '@fastgpt/service/core/chat/controller';
-import { createGenerationLeaseReleaser } from '@fastgpt/service/core/chat/generationLease';
+import {
+  createGenerationLeaseReleaser,
+  getChatGenerationLeaseState
+} from '@fastgpt/service/core/chat/generationLease';
 import { formatInterruptAnswersAsUserContent } from '@fastgpt/service/core/chat/interrupt/service';
 import { assertChatPublishSource } from '@fastgpt/service/core/chat/publishSource/utils';
 import { setStreamResumeUnavailableState } from '@fastgpt/service/core/chat/resume';
 import { preChatRound, type PreChatRoundResult } from '@fastgpt/service/core/chat/utils/prepare';
-import { exportAuthorizedManifest } from '@fastgpt/service/core/workflow/dispatch/context/file';
+import { checkEntryModeration } from '@fastgpt/service/core/plugin/moderation/entry';
+import { WORKFLOW_INTERRUPT_EXPIRED_ERROR } from '@fastgpt/service/core/workflow/checkpoint/service';
+import {
+  exportAuthorizedManifest,
+  stripPrivateFileUrlsForTransport
+} from '@fastgpt/service/core/workflow/dispatch/context/file';
 import {
   getWorkflowRunTransport,
   startLocalFallbackWorkflowRun
@@ -57,11 +74,16 @@ import { getWorkflowDatasetCiteRetention } from '@/service/core/workflow/nodeRes
 import { ensureAppWorkflowLoopbackRegistered } from '@/service/core/workflow/realtimeWorker';
 import { authChatCompletionHeaderRequest } from '@/service/support/permission/auth/chatCompletion';
 
+const logger = getLogger(LogCategories.MODULE.WORKFLOW.STATUS);
+const CLOSING_WAIT_MAX_MS = 3_000;
+const CLOSING_WAIT_STEP_MS = 100;
+
 /**
- * 统一提交一个或多个交互卡片答案：
- * - Commit 1 负责冷恢复（持 lease 校验断点与版本漂移、经 Entry Guard 后入队实时 Worker，返回 `streamMode: 'attach'`
- *   由客户端挂载既有 `GET /api/core/chat/resume` 零丢失续流）；
- * - Commit 2 将在此入口前置原子 Lua 热路由（运行期零重新入队直达 `streamMode: 'existing'`）。
+ * 统一提交一个或多个交互卡片答案（热冷双模原子路由）：
+ * - 热路径：若当前会话正在运行，先经 Entry Guard 与文件归属校验后原子提交至 `wf:int:{runId}:cmds` 唤醒在途 Worker，
+ *   立即返回 `streamMode: 'existing'` 复用既有 SSE 连接；
+ * - 临界围栏：命中 `CLOSING` 时有界等待 Worker 落库并释租，再无缝转入冷恢复；
+ * - 冷路径：持 lease 校验断点与版本漂移后入队新 Worker，返回 `streamMode: 'attach'` 由客户端挂载 `GET /api/core/chat/resume`。
  */
 async function handler(
   req: NextApiRequest,
@@ -165,6 +187,99 @@ async function handler(
       sourceType: ChatSourceTypeEnum.app,
       sourceId: runningAppId
     };
+    const uid = String(outLinkUserId || tmbId);
+
+    // 1. 热冷双模原子路由：活跃运行态优先直达 Worker 热通道（含入口审核与文件归属校验）。
+    const activeLease = await getChatGenerationLeaseState({
+      ...chatSource,
+      chatId,
+      fallbackOnError: true
+    });
+    if (activeLease.status === ChatGenerateStatusEnum.generating && activeLease.runId) {
+      try {
+        await checkEntryModeration({
+          query: synthesizedUserContent.value,
+          variables,
+          context: {
+            teamId,
+            tmbId: String(tmbId),
+            appId: runningAppId,
+            chatId,
+            requestId:
+              typeof req.headers['x-request-id'] === 'string'
+                ? req.headers['x-request-id']
+                : undefined
+          }
+        });
+      } catch (error) {
+        if (error instanceof UserError && isModerationBlockErrorMessage(error.message)) {
+          throw new ChatEntryModerationError(error.message);
+        }
+        throw error;
+      }
+
+      const hotAuthorizedFiles = exportAuthorizedManifest({
+        interruptAnswers: answers,
+        scope: { ...chatSource, uid, chatId }
+      });
+      const hotAuthorizedObjectKeys = new Set(
+        hotAuthorizedFiles
+          .filter((item) => item.sourceType === 'chatObject')
+          .map((item) => item.objectKey)
+      );
+      const sanitizedHotAnswers = stripPrivateFileUrlsForTransport(
+        answers,
+        hotAuthorizedObjectKeys
+      );
+
+      let hotResult:
+        | Awaited<ReturnType<typeof workflowInterruptControlStore.submitHotAnswers>>
+        | undefined;
+      try {
+        hotResult = await workflowInterruptControlStore.submitHotAnswers({
+          runId: activeLease.runId,
+          answers: sanitizedHotAnswers
+        });
+      } catch (error) {
+        logger.warn('Hot interrupt submit failed; falling back to cold path', {
+          chatId,
+          runId: activeLease.runId,
+          error
+        });
+      }
+
+      if (hotResult?.status === 'hot_accepted') {
+        return SubmitChatInterruptResponseSchema.parse({
+          runId: activeLease.runId,
+          epoch: activeLease.epoch ?? 1,
+          streamMode: 'existing',
+          acceptedInterruptIds: hotResult.acceptedInterruptIds
+        });
+      }
+
+      if (hotResult?.status === 'already_submitted' || hotResult?.status === 'invalid_interrupt') {
+        throw new UserError(WORKFLOW_INTERRUPT_EXPIRED_ERROR);
+      }
+
+      if (hotResult?.status === 'closing') {
+        const deadline = Date.now() + CLOSING_WAIT_MAX_MS;
+        while (Date.now() < deadline) {
+          await delay(CLOSING_WAIT_STEP_MS);
+          const nextLease = await getChatGenerationLeaseState({
+            ...chatSource,
+            chatId,
+            fallbackOnError: true
+          });
+          if (
+            nextLease.status !== ChatGenerateStatusEnum.generating ||
+            nextLease.runId !== activeLease.runId
+          ) {
+            break;
+          }
+        }
+      }
+    }
+
     const isPlugin = app.type === AppTypeEnum.workflowTool;
     const effectiveDetail = isPlugin ? true : Boolean(detail);
     const { workflowRetainDatasetCite, jsonRetainDatasetCite } = getWorkflowDatasetCiteRetention({
@@ -281,7 +396,6 @@ async function handler(
     const epoch = preparedRound.epoch ?? 1;
     const leaseValue = preparedRound.getGenerationLeaseValue?.();
     const leaseRecovery = preparedRound.getGenerationLeaseRecovery?.();
-    const uid = String(outLinkUserId || tmbId);
     const interruptAnswersPayload =
       preparedRound.answeringInterrupts && preparedRound.answeringInterrupts.length > 0
         ? preparedRound.answeringInterrupts.map((item) => ({

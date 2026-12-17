@@ -59,6 +59,7 @@ import { createWorkflowRuntimeSummary } from './utils/summary';
 import { checkEntryModeration, consumeEntryModerationChecked } from '../../plugin/moderation/entry';
 import { createWorkflowCheckpointContext } from '../checkpoint/context';
 import type { WorkflowCheckpointContext } from '../checkpoint/type';
+import type { WorkflowHotInterruptController } from '../interrupt/hotChannel';
 
 const logger = getLogger(LogCategories.MODULE.WORKFLOW.DISPATCH);
 
@@ -96,6 +97,8 @@ type Props = Pick<
   defaultSkipNodeQueue?: WorkflowDebugResponse['skipNodeQueue'];
   /** 服务端断点运行期上下文；未传入时由内核自动创建全新上下文。 */
   checkpointContext?: WorkflowCheckpointContext;
+  /** 可选根运行热中断控制器（运行期即时推卡与原子围栏热唤醒）。 */
+  hotInterruptController?: WorkflowHotInterruptController;
   /** 画布单步调试模式下本轮待续跑的交互节点 ID 列表。 */
   debugResumeNodeIds?: string[];
   nodeResponseWriteConfig: WorkflowNodeResponseWriteConfig;
@@ -153,6 +156,7 @@ export async function dispatchWorkFlow({
   responseDetail,
   workflowStreamResponse,
   checkpointContext,
+  hotInterruptController,
   debugResumeNodeIds,
   usageSource,
   usageId,
@@ -394,6 +398,7 @@ export async function dispatchWorkFlow({
         }),
         nodeResponseSink,
         checkpointContext: activeCheckpointContext,
+        hotInterruptController,
         mcpClientMemory: {},
         fileContext,
         resourceContext,
@@ -424,6 +429,7 @@ export async function dispatchWorkFlow({
             usageId: newUsageId,
             concatUsage,
             checkpointContext: activeCheckpointContext,
+            hotInterruptController,
             debugResumeNodeIds
           });
           await closeWorkflowSinks();
@@ -577,7 +583,10 @@ export const runWorkflow = async (data: RunWorkflowProps): Promise<DispatchFlowR
                 stopSignal: bridgedSignal,
                 defaultSkipNodeQueue: data.defaultSkipNodeQueue,
                 checkpointContext: activeCheckpointContext,
-                priorDagCursor
+                priorDagCursor,
+                hotInterruptController: isRootRuntime
+                  ? (data.hotInterruptController ?? context.hotInterruptController)
+                  : undefined
               });
 
               const resumeNodeIds = workflowQueue.getResumeDispatchNodeIds();
@@ -638,6 +647,9 @@ export const runWorkflow = async (data: RunWorkflowProps): Promise<DispatchFlowR
               debugResponse: workflowQueue.getDebugResponse(),
               workflowInteractiveResponse: suspendResult?.clientCard,
               workflowSuspendResult: suspendResult,
+              ...(workflowQueue.hotAnsweredInterrupts.length > 0
+                ? { hotAnsweredInterrupts: workflowQueue.hotAnsweredInterrupts }
+                : {}),
               ...(data.usageId ? { usageId: data.usageId } : {}),
               [DispatchNodeResponseKeyEnum.runTimes]: workflowQueue.workflowRunTimes,
               [DispatchNodeResponseKeyEnum.assistantResponses]: normalizeAIChatValue(

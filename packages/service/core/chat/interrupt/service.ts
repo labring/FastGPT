@@ -1,4 +1,5 @@
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { workflowInterruptControlStore } from '@fastgpt/dal/redis/workflow/interruptControl';
 import { ChatGenerateStatusEnum, ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
 import type { UserChatItemType } from '@fastgpt/global/core/chat/type';
 import type {
@@ -65,7 +66,9 @@ export const projectPendingInterruptsToClientCards = (
 };
 
 /**
- * 查询会话当前所有活跃待处理交互卡片（供 `/api/core/chat/init` 与 `/api/core/chat/outLink/init` 注入 `activeInterrupts`）。
+ * 查询会话当前所有活跃待处理交互卡片（供 `/api/core/chat/init` 与 `/api/core/chat/outLink/init` 注入 `activeInterrupts`）：
+ * - 当会话正处于活跃运行态且持有 `runId` 时，优先读取 Redis 运行期热中断控制面中的即时推卡列表；
+ * - 否则（或 Redis 不可用/无热卡时）回读 MongoDB `chat_checkpoints` 持久化待处理中断。
  */
 export const getActiveChatInterruptCards = async ({
   sourceType,
@@ -77,9 +80,32 @@ export const getActiveChatInterruptCards = async ({
   teamId?: string;
 }): Promise<ClientInteractiveCard[]> => {
   if (!chatId) return [];
-  const checkpoint = await chatCheckpointService.findByChat({
+
+  const chatSource = {
     sourceType,
-    sourceId: String(sourceId),
+    sourceId: String(sourceId)
+  };
+  const leaseState = await getChatGenerationLeaseState({
+    ...chatSource,
+    chatId,
+    fallbackOnError: true
+  });
+
+  if (leaseState.status === ChatGenerateStatusEnum.generating && leaseState.runId) {
+    try {
+      const liveEntries = await workflowInterruptControlStore.listActiveInterrupts({
+        runId: leaseState.runId
+      });
+      if (liveEntries.length > 0) {
+        return projectPendingInterruptsToClientCards(liveEntries);
+      }
+    } catch {
+      // Redis 不可用时静默回退读取持久化断点
+    }
+  }
+
+  const checkpoint = await chatCheckpointService.findByChat({
+    ...chatSource,
     chatId,
     teamId
   });

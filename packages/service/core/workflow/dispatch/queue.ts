@@ -35,7 +35,8 @@ import type {
   DagCursor,
   PausedNodeCursor,
   PendingInterruptEntry,
-  SparseEdgeStateMap
+  SparseEdgeStateMap,
+  WorkflowInterruptAnswerItem
 } from '@fastgpt/global/core/workflow/checkpoint/type';
 import {
   encodeEdgeStateKey,
@@ -46,11 +47,18 @@ import type {
   ClientInteractiveCard,
   PersistedInteractiveCard
 } from '@fastgpt/global/core/workflow/template/system/interactive/type';
-import type { WorkflowCheckpointContext, WorkflowSuspendResult } from '../checkpoint/type';
+import type {
+  AnsweringInterruptInput,
+  WorkflowCheckpointContext,
+  WorkflowSuspendResult
+} from '../checkpoint/type';
 import { sortPendingInterrupts } from '../checkpoint/context';
+import type { WorkflowHotInterruptController } from '../interrupt/hotChannel';
 import {
+  applyInteractiveAnswerToPersistedCard,
   buildClientInteractiveCardFromInterrupt,
-  buildPersistedInteractiveCardFromInterrupt
+  buildPersistedInteractiveCardFromInterrupt,
+  toClientInteractiveCard
 } from '../../chat/interactiveCard';
 import type { RuntimeEdgeItemType } from '@fastgpt/global/core/workflow/type/edge';
 import type { ChatNodeUsageType } from '@fastgpt/global/support/wallet/bill/type';
@@ -199,6 +207,11 @@ export class WorkflowQueue {
   private suspendedInterrupts: PendingInterruptEntry[] = [];
   private preExecutePaymentNodeIds: string[] = [];
   private preExecutePaymentInterruptId?: string;
+  // 热冷双模运行期状态（仅根工作流启用）
+  private hotInterruptController?: WorkflowHotInterruptController;
+  private hotActiveInterruptIds = new Set<string>();
+  private earlyEmittedInterruptIds = new Set<string>();
+  hotAnsweredInterrupts: AnsweringInterruptInput[] = [];
   memoryContext: WorkflowMemoryContext;
   customFeedbackList: string[] = []; // Custom feedbacks collected from nodes
 
@@ -249,7 +262,8 @@ export class WorkflowQueue {
     workflowRuntimeSummary,
     stopSignal,
     checkpointContext,
-    priorDagCursor
+    priorDagCursor,
+    hotInterruptController
   }: {
     data: RunWorkflowProps;
     maxConcurrency?: number;
@@ -259,12 +273,17 @@ export class WorkflowQueue {
     stopSignal?: AbortSignal;
     checkpointContext: WorkflowCheckpointContext;
     priorDagCursor?: DagCursor;
+    hotInterruptController?: WorkflowHotInterruptController;
   }) {
     this.data = data;
     const workflowContext = getWorkflowContext();
     this.runtimeControl = workflowContext.runtimeControl;
     this.isRootRuntime = isRootWorkflow(this.runtimeControl);
     this.checkpointContext = checkpointContext;
+    this.hotInterruptController =
+      this.isRootRuntime && !isInsideToolCall(this.runtimeControl)
+        ? hotInterruptController
+        : undefined;
     this.maxConcurrency = maxConcurrency;
     this.leafStopGraceMs = this.runtimeControl.leafStopGraceMs ?? LEAF_STOP_GRACE_MS;
     this.stopSignal = stopSignal ?? workflowContext.stopSignal;
@@ -813,6 +832,115 @@ export class WorkflowQueue {
     }
   }
 
+  private canUseHotInterruptChannel(): boolean {
+    return Boolean(
+      this.isRootRuntime &&
+      !this.isDebugMode &&
+      !isInsideToolCall(this.runtimeControl) &&
+      this.hotInterruptController?.enabled
+    );
+  }
+
+  /** 将热通道到达的答卷路由到对应挂起/继承分支并立即重新入队执行（仅由主循环串行调用）。 */
+  private applyHotInterruptAnswers(answers: readonly WorkflowInterruptAnswerItem[]): boolean {
+    if (answers.length === 0) return false;
+
+    const matchedAnswers: AnsweringInterruptInput[] = [];
+    const matchedIds = new Set<string>();
+    const allPending = [...this.suspendedInterrupts, ...this.carryoverInterrupts];
+    const pendingById = new Map(allPending.map((entry) => [entry.interruptId, entry]));
+
+    for (const answer of answers) {
+      if (matchedIds.has(answer.interruptId)) continue;
+      const entry = pendingById.get(answer.interruptId);
+      if (!entry) continue;
+      matchedIds.add(answer.interruptId);
+      matchedAnswers.push({
+        entry,
+        ...(answer.payload !== undefined ? { payload: answer.payload } : {})
+      });
+    }
+
+    if (matchedAnswers.length === 0) return false;
+
+    this.checkpointContext.registerHotResumeAnswers(matchedAnswers);
+    this.hotAnsweredInterrupts.push(...matchedAnswers);
+
+    const streamResponse = getWorkflowContext().workflowStreamResponse;
+    const rootNodeIdsToWake = new Set<string>();
+
+    for (const { entry, payload } of matchedAnswers) {
+      this.hotActiveInterruptIds.delete(entry.interruptId);
+      rootNodeIdsToWake.add(entry.rootEntryNodeId);
+
+      // 将卡片更新为 submitted 回执并立即通知前端更新只读气泡状态，确保全程无冷挂起时仍落盘完整回执。
+      const basePersistedCard = buildPersistedInteractiveCardFromInterrupt({
+        entry,
+        status: 'pending'
+      });
+      const submittedPersistedCard = applyInteractiveAnswerToPersistedCard({
+        card: basePersistedCard,
+        payload
+      });
+      attachClientInteractiveCard(this.chatAssistantResponse, submittedPersistedCard);
+      const submittedClientCard = toClientInteractiveCard(submittedPersistedCard);
+      if (submittedClientCard && !isInsideToolCall(this.runtimeControl)) {
+        streamResponse?.(workflowSseEvent.interactive(submittedClientCard));
+      }
+    }
+
+    // 清理即将被唤醒的根入口节点上的全部旧中断记录（容器内未决子中断将由子作用域 DagCursor 自动续存回传，防止重复）。
+    this.suspendedInterrupts = this.suspendedInterrupts.filter(
+      (entry) => !matchedIds.has(entry.interruptId) && !rootNodeIdsToWake.has(entry.rootEntryNodeId)
+    );
+    this.carryoverInterrupts = this.carryoverInterrupts.filter(
+      (entry) => !matchedIds.has(entry.interruptId) && !rootNodeIdsToWake.has(entry.rootEntryNodeId)
+    );
+
+    let scheduledCount = 0;
+    for (const rootEntryNodeId of rootNodeIdsToWake) {
+      const cursor =
+        this.suspendedPausedNodes.get(rootEntryNodeId) ??
+        this.carryoverPausedNodes.get(rootEntryNodeId);
+      this.suspendedPausedNodes.delete(rootEntryNodeId);
+      this.carryoverPausedNodes.delete(rootEntryNodeId);
+      if (cursor) {
+        this.dispatchedPausedNodes.set(rootEntryNodeId, cursor);
+      }
+      this.resumedNodeIds.add(rootEntryNodeId);
+      this.addActiveNode(rootEntryNodeId);
+      scheduledCount += 1;
+    }
+
+    return scheduledCount > 0;
+  }
+
+  /** 对单个新挂起的可原地提交交互项执行热通道登记与即时推卡（不阻塞其他分支继续运行）。 */
+  private async maybeEarlyPushHotInterrupts(nodeInterrupts: readonly PendingInterruptEntry[]) {
+    if (!this.canUseHotInterruptChannel() || !this.hotInterruptController) return;
+    const streamResponse = getWorkflowContext().workflowStreamResponse;
+
+    for (const entry of nodeInterrupts) {
+      if (entry.priority !== 1 || getInteractiveContinuationMode(entry.prompt.type) !== 'submit') {
+        continue;
+      }
+      const registered = await this.hotInterruptController.registerActiveInterrupt(entry);
+      if (!registered || this.closed || this.isStopping()) continue;
+
+      this.hotActiveInterruptIds.add(entry.interruptId);
+      this.earlyEmittedInterruptIds.add(entry.interruptId);
+      attachClientInteractiveCard(
+        this.chatAssistantResponse,
+        buildPersistedInteractiveCardFromInterrupt({ entry, status: 'pending' })
+      );
+      streamResponse?.(
+        workflowSseEvent.interactive(
+          buildClientInteractiveCardFromInterrupt({ entry, status: 'pending' })
+        )
+      );
+    }
+  }
+
   // 迭代处理队列（替代递归的 processActiveNode）
   private async startProcessing() {
     // 防止重复启动
@@ -839,6 +967,37 @@ export class WorkflowQueue {
     try {
       const runningNodePromises = new Set<Promise<unknown>>();
 
+      // 冷恢复续跑开始时将上一轮遗留的 submit 型兄弟 carryover 中断一并注册进热通道，
+      // 允许用户在当前分支继续执行期间无缝提交其他未决兄弟分支。
+      if (this.canUseHotInterruptChannel() && this.hotInterruptController) {
+        for (const entry of this.carryoverInterrupts) {
+          if (
+            entry.priority === 1 &&
+            getInteractiveContinuationMode(entry.prompt.type) === 'submit'
+          ) {
+            const registered = await this.hotInterruptController.registerActiveInterrupt(entry);
+            if (registered) {
+              this.hotActiveInterruptIds.add(entry.interruptId);
+            }
+          }
+        }
+      }
+
+      let hotWakeSignalPromise: Promise<void> | undefined;
+      const ensureHotWakeSignal = () => {
+        if (
+          !hotWakeSignalPromise &&
+          this.canUseHotInterruptChannel() &&
+          this.hotInterruptController &&
+          this.hotActiveInterruptIds.size > 0
+        ) {
+          hotWakeSignalPromise = this.hotInterruptController.waitForWakeSignal().finally(() => {
+            hotWakeSignalPromise = undefined;
+          });
+        }
+        return hotWakeSignalPromise;
+      };
+
       // 迭代循环替代递归
       while (true) {
         // 1. 收到停止信号后立即清空待运行与待跳过队列，等待已启动节点自行收敛或由叶子 1s 兜底脱钩。
@@ -857,6 +1016,18 @@ export class WorkflowQueue {
           continue;
         }
 
+        // 1.5 主循环串行排空已到达的热答卷，避免与 tryBeginClosing 产生微任务竞态。
+        if (
+          this.canUseHotInterruptChannel() &&
+          this.hotInterruptController &&
+          this.hotActiveInterruptIds.size > 0
+        ) {
+          const drained = await this.hotInterruptController.drainPendingAnswers();
+          if (drained.length > 0) {
+            this.applyHotInterruptAnswers(drained);
+          }
+        }
+
         // 检查结束条件
         if (this.activeRunQueue.size === 0 && runningNodePromises.size === 0) {
           if (this.isDebugMode) {
@@ -869,29 +1040,45 @@ export class WorkflowQueue {
             }
           }
 
-          // 如果存在本轮新增暂停或尚未解决的兄弟 carryover 中断，冻结 skipNodeQueue 留待后续轮次合流处理。
+          // 如果存在本轮新增暂停或尚未解决的兄弟 carryover 中断，先通过原子 CLOSING 围栏做最终收口探测：
+          // 若此刻恰好有热答卷到达则原地拉起继续执行；否则锁定 CLOSING 交由冷路径落盘。
           const hasPendingSuspension =
             this.suspendedPausedNodes.size > 0 || this.carryoverPausedNodes.size > 0;
           if (this.skipNodeQueue.size > 0 && !hasPendingSuspension) {
             await this.processSkipNodes();
             continue;
-          } else {
-            break;
           }
+
+          if (this.canUseHotInterruptChannel() && this.hotInterruptController) {
+            const closeRes = await this.hotInterruptController.tryBeginClosing();
+            if (closeRes.status === 'has_pending_cmds' && closeRes.answers.length > 0) {
+              const applied = this.applyHotInterruptAnswers(closeRes.answers);
+              if (applied && this.activeRunQueue.size > 0) {
+                continue;
+              }
+            }
+          }
+
+          break;
         }
 
         // 检查并发限制
         if (this.activeRunQueue.size === 0 || runningNodePromises.size >= this.maxConcurrency) {
           if (runningNodePromises.size > 0) {
-            // 当上一个节点运行结束或收到停止信号时，立即进入下一轮检查。
-            await Promise.race([
+            const racers: Array<Promise<unknown>> = [
               Promise.race(runningNodePromises).catch((error) => {
                 if (error instanceof Error) {
                   logger.error('Workflow race error', { chatId: this.data.chatId, error });
                 }
               }),
               stopAbortPromise
-            ]);
+            ];
+            const wakeSignal = ensureHotWakeSignal();
+            if (wakeSignal) {
+              racers.push(wakeSignal);
+            }
+            // 当上一个节点运行结束、收到停止信号或收到热答卷唤醒门铃时，立即进入下一轮检查。
+            await Promise.race(racers);
           } else {
             // 理论上不应出现此情况，防御性退回到让出进程
             await surrenderProcess();
@@ -927,6 +1114,7 @@ export class WorkflowQueue {
       }
     } finally {
       cleanupStopListener?.();
+      await this.hotInterruptController?.stopListening().catch(() => undefined);
       this.closed = true;
       this.resolve(this);
       this.processingActive = false;
@@ -2066,6 +2254,8 @@ export class WorkflowQueue {
               entry: sortedNodeInterrupts[0]
             });
         }
+      } else {
+        await this.maybeEarlyPushHotInterrupts(nodeInterrupts);
       }
       return;
     }
@@ -2242,7 +2432,9 @@ export class WorkflowQueue {
       if (!isInsideToolCall(this.runtimeControl)) {
         const streamResponse = getWorkflowContext().workflowStreamResponse;
         for (const card of clientCards) {
-          streamResponse?.(workflowSseEvent.interactive(card));
+          if (!this.earlyEmittedInterruptIds.has(card.interruptId)) {
+            streamResponse?.(workflowSseEvent.interactive(card));
+          }
         }
       }
       for (const persistedCard of persistedCards) {

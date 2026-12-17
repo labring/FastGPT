@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   findByChat: vi.fn(),
   deleteByChat: vi.fn(),
   getChatGenerationLeaseState: vi.fn(),
+  listActiveInterrupts: vi.fn(),
   setAgentRuntimeStop: vi.fn(),
   updateChatItemInteractiveCardStatus: vi.fn(),
   sealLegacyTailInteractiveInTx: vi.fn(),
@@ -16,6 +17,11 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@fastgpt/dal/db/transaction', () => ({
   runInTransaction: mocks.runInTransaction
+}));
+vi.mock('@fastgpt/dal/redis/workflow/interruptControl', () => ({
+  workflowInterruptControlStore: {
+    listActiveInterrupts: mocks.listActiveInterrupts
+  }
 }));
 vi.mock('@fastgpt/service/core/workflow/checkpoint/service', () => ({
   chatCheckpointService: {
@@ -63,6 +69,7 @@ describe('chat interrupt service', () => {
     mocks.getChatGenerationLeaseState.mockResolvedValue({
       status: ChatGenerateStatusEnum.done
     });
+    mocks.listActiveInterrupts.mockResolvedValue([]);
   });
 
   it('formats single and multi-card interrupt answers for moderation', () => {
@@ -123,6 +130,28 @@ describe('chat interrupt service', () => {
       chatId: 'chat-1'
     });
     expect(payCards.map((c) => c.interruptId)).toEqual(['pay-1']);
+  });
+
+  it('returns live hot-run active interrupts from Redis when chat is actively generating', async () => {
+    const sourceId = createEntityId();
+    const liveEntry = makeInterrupt({ interruptId: 'hot-live-1', nodeName: 'Hot Branch' });
+    mocks.getChatGenerationLeaseState.mockResolvedValueOnce({
+      status: ChatGenerateStatusEnum.generating,
+      runId: 'run-live-1'
+    });
+    mocks.listActiveInterrupts.mockResolvedValueOnce([liveEntry]);
+
+    const cards = await getActiveChatInterruptCards({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId,
+      chatId: 'chat-live'
+    });
+
+    expect(mocks.listActiveInterrupts).toHaveBeenCalledWith({ runId: 'run-live-1' });
+    expect(mocks.findByChat).not.toHaveBeenCalled();
+    expect(cards.map((c) => ({ id: c.interruptId, nodeName: c.nodeName }))).toEqual([
+      { id: 'hot-live-1', nodeName: 'Hot Branch' }
+    ]);
   });
 
   it('cancels active interrupts in a transaction, triggers runtime stop when generating, and expires all pending cards', async () => {
