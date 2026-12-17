@@ -1206,7 +1206,8 @@ export class MongoUserRepository
               openaiAccount: 1
             }
           },
-          txOpts
+          // inviterId 已从 UserMongoSchema 移除；显式 strict: false 防止 Mongoose 静默丢弃历史字段的 $unset。
+          { ...txOpts, strict: false }
         )
       );
       return (res.matchedCount ?? 0) === 1;
