@@ -46,6 +46,9 @@ export type DatasetCollectionTagType = `${DatasetCollectionTagTypeEnum}`;
 
 export const DatasetCollectionTagTypeReadSchema = fallbackEnum(DatasetCollectionTagTypeEnum);
 export type DatasetCollectionTagTypeRead = z.infer<typeof DatasetCollectionTagTypeReadSchema>;
+export const DatasetCollectionTagTypeWriteSchema = strictEnum(DatasetCollectionTagTypeEnum, {
+  reason: '知识库集合标签类型决定值存储格式与校验规则，创建后不可变更，写路径必须拒绝未知类型'
+});
 
 const DatasetCollectionTagTypeDefaultReadSchema = z
   .preprocess(

@@ -3,6 +3,7 @@ import type {
   DatasetCollectionTagV2FilterRecord,
   DatasetCollectionTagV2Repository
 } from '@fastgpt/dal/db/repos/datasetCollectionTagV2/repo.type';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import {
   DatasetCollectionTagTypeEnum,
   DatasetCollectionTypeEnum
@@ -59,8 +60,10 @@ const toFilterRecord = (tag: MockTagInput): DatasetCollectionTagV2FilterRecord =
   datasetId: tag.datasetId,
   tag: tag.tag,
   tagType:
-    Object.values(DatasetCollectionTagTypeEnum).find((t) => t === tag.tagType) ??
-    DatasetCollectionTagTypeEnum.string,
+    tag.tagType === UNKNOWN_ENUM_VALUE
+      ? UNKNOWN_ENUM_VALUE
+      : (Object.values(DatasetCollectionTagTypeEnum).find((t) => t === tag.tagType) ??
+        DatasetCollectionTagTypeEnum.string),
   fromMigration: tag.fromMigration ?? false
 });
 
@@ -330,6 +333,24 @@ describe('filterCollectionByKeyValueTags', () => {
       })
     ).resolves.toEqual(['col-untagged']);
   });
+
+  it('fails closed on unknown tagType across positive, negative, empty, and absent entries', async () => {
+    mockTagsAndCollections({
+      tags: [
+        { _id: 'tag-unknown', datasetId: 'dataset-1', tag: 'future', tagType: UNKNOWN_ENUM_VALUE }
+      ],
+      collections: [
+        { _id: 'present-val', tags: [{ tagId: 'tag-unknown', value: 'x' }] },
+        { _id: 'present-empty', tags: [{ tagId: 'tag-unknown', value: '' }] },
+        { _id: 'absent', tags: [] }
+      ]
+    });
+
+    await expect(filterTags({ $and: [{ future: { $eq: 'x' } }] })).resolves.toEqual([]);
+    await expect(filterTags({ $and: [{ future: { $ne: 'other' } }] })).resolves.toEqual([]);
+    await expect(filterTags({ $and: [{ future: { $empty: true } }] })).resolves.toEqual([]);
+    await expect(filterTags({ $and: [{ future: { $notEmpty: true } }] })).resolves.toEqual([]);
+  });
 });
 
 describe('filterCollectionByMetadata', () => {
@@ -437,7 +458,12 @@ describe('checkValue', () => {
     ['$notContains', ['b', 'c'], ['a', 'b'], 'array', false],
     ['$notContains', [], ['a', 'b'], 'array', false],
     ['$empty', true, undefined, 'array', true],
-    ['$unsupported', 'x', 'x', 'string', false]
+    ['$unsupported', 'x', 'x', 'string', false],
+    ['$eq', 'x', 'x', UNKNOWN_ENUM_VALUE, false],
+    ['$ne', 'x', 'y', UNKNOWN_ENUM_VALUE, false],
+    ['$empty', true, undefined, UNKNOWN_ENUM_VALUE, false],
+    ['$empty', true, '', UNKNOWN_ENUM_VALUE, false],
+    ['$notEmpty', true, 'x', UNKNOWN_ENUM_VALUE, false]
   ])('compares %s for %s values', (op, target, stored, tagType, expected) => {
     expect(checkValue({ op: op as any, target, storedVal: stored as any, tagType })).toBe(expected);
   });

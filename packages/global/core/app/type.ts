@@ -1,7 +1,7 @@
 import { AppTypeEnum } from './constants';
 import { NodeInputKeyEnum } from '../workflow/constants';
 import { DatasetSearchModeEnum } from '../dataset/constants';
-import { DatasetTagFilterValueSchema } from '../dataset/search/tagFilter';
+import { DatasetTagFilterRawValueSchema } from '../dataset/search/tagFilter';
 import { rerankCandidateNumRange } from '../dataset/search/utils';
 import type { ReasoningEffort } from '../ai/llm/type';
 import type { AppPermission } from '../../support/permission/app/controller';
@@ -442,7 +442,7 @@ export const AppDatasetSearchParamsTypeSchema = z.object({
   datasetSearchExtensionBg: z.string().optional(),
   [NodeInputKeyEnum.authTmbId]: BoolSchema.optional(),
 
-  collectionFilterMatch: z.union([z.string(), DatasetTagFilterValueSchema]).optional()
+  collectionFilterMatch: z.union([z.string(), DatasetTagFilterRawValueSchema]).optional()
 });
 export type AppDatasetSearchParamsType = z.infer<typeof AppDatasetSearchParamsTypeSchema>;
 

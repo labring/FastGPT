@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import {
   DatasetCollectionTagTypeEnum,
   DatasetTagFilterFieldEnum,
@@ -7,14 +8,19 @@ import {
   DatasetTagFilterVersionEnum
 } from '@fastgpt/global/core/dataset/constants';
 import {
+  DatasetTagFilterConditionSchema,
+  DatasetTagFilterValueSchema,
+  DatasetTagFilterVersionSchema,
   createEmptyTagFilterValue,
   formatCollectionFilterMatchParam,
   getNextDatasetTagFilterValue,
   getTagFilterOpsByCondition,
   intersectWorkflowTagOptions,
   isDatasetTagFilterOpen,
-  isDatasetTagFilterValue,
+  isWorkflowTagFilterTagType,
   normalizeLegacyDatasetTagFilterValue,
+  parseDatasetTagFilterState,
+  parseDatasetTagFilterValue,
   pruneTagFilterConditions,
   resolveDatasetTagFilterVersion,
   serializeDatasetTagFilterValue
@@ -39,6 +45,94 @@ describe('dataset tag filter version', () => {
     );
     expect(normalizeLegacyDatasetTagFilterValue('{"tags":{}}')).toBe('{"tags":{}}');
     expect(normalizeLegacyDatasetTagFilterValue(createEmptyTagFilterValue())).toBe('');
+  });
+
+  it('falls back unknown version/condition enums while keeping logic and tagType guard strict', () => {
+    expect(DatasetTagFilterVersionSchema.parse(DatasetTagFilterVersionEnum.structured)).toBe(
+      DatasetTagFilterVersionEnum.structured
+    );
+    expect(DatasetTagFilterVersionSchema.parse('future-version')).toBe(
+      DatasetTagFilterVersionEnum.legacy
+    );
+    expect(DatasetTagFilterVersionSchema.parse(undefined)).toBe(DatasetTagFilterVersionEnum.legacy);
+
+    expect(
+      DatasetTagFilterConditionSchema.parse({
+        field: 'futureField',
+        tag: 'status',
+        tagType: 'boolean',
+        op: '$eq',
+        valueMode: 'futureMode',
+        value: 'open'
+      })
+    ).toEqual({
+      field: undefined,
+      tag: 'status',
+      tagType: undefined,
+      op: '$eq',
+      valueMode: undefined,
+      value: 'open'
+    });
+
+    expect(isWorkflowTagFilterTagType(DatasetCollectionTagTypeEnum.string)).toBe(true);
+    expect(isWorkflowTagFilterTagType(DatasetCollectionTagTypeEnum.array)).toBe(true);
+    expect(isWorkflowTagFilterTagType(UNKNOWN_ENUM_VALUE)).toBe(false);
+    expect(isWorkflowTagFilterTagType(undefined)).toBe(false);
+
+    const invalidLogic = DatasetTagFilterValueSchema.safeParse({
+      logic: 'invalid',
+      conditions: []
+    });
+    expect(invalidLogic.success).toBe(false);
+    if (!invalidLogic.success) {
+      expect(invalidLogic.error.issues[0]?.path).toEqual(['logic']);
+    }
+    expect(parseDatasetTagFilterValue({ logic: 'invalid', conditions: [] })).toBeUndefined();
+
+    // raw 含未知枚举值与扩展字段时，parseDatasetTagFilterState 同时产出归一化 parsed 与完整 raw：
+    // 1. parsed 将未知枚举归一化为 undefined 且剥离扩展字段，UI 操作符查询必返回数组（不会在 list.map 崩溃）；
+    // 2. raw 完整保留未知枚举与扩展字段供裁剪/局部回写；
+    // 3. formatCollectionFilterMatchParam 直接传入 raw 与传入 parsed 结果完全一致。
+    const rawWithUnknownEnums = {
+      logic: DatasetTagFilterLogicEnum.AND,
+      futureTopExt: true,
+      conditions: [
+        {
+          field: 'futureField',
+          tag: 'status',
+          tagType: 'boolean',
+          op: '$eq',
+          valueMode: 'futureMode',
+          value: 'open',
+          futureExt: 1
+        }
+      ]
+    };
+    const parsedState = parseDatasetTagFilterState(rawWithUnknownEnums);
+    expect(parsedState).toBeDefined();
+    expect(parsedState!.raw).toEqual(rawWithUnknownEnums);
+    const parsedWithUnknownEnums = parseDatasetTagFilterValue(rawWithUnknownEnums);
+    expect(parsedWithUnknownEnums).toEqual({
+      logic: DatasetTagFilterLogicEnum.AND,
+      conditions: [
+        {
+          field: undefined,
+          tag: 'status',
+          tagType: undefined,
+          op: '$eq',
+          valueMode: undefined,
+          value: 'open'
+        }
+      ]
+    });
+    expect(parsedState!.parsed).toEqual(parsedWithUnknownEnums);
+    expect(Array.isArray(getTagFilterOpsByCondition(parsedWithUnknownEnums!.conditions[0]))).toBe(
+      true
+    );
+    expect(getTagFilterOpsByCondition(parsedWithUnknownEnums!.conditions[0])).toEqual([]);
+    expect(formatCollectionFilterMatchParam({ value: rawWithUnknownEnums })).toBe(
+      formatCollectionFilterMatchParam({ value: parsedWithUnknownEnums })
+    );
   });
 });
 
@@ -272,7 +366,7 @@ describe('pruneTagFilterConditions', () => {
     expect(result.conditions).toEqual([
       { field: DatasetTagFilterFieldEnum.createTime, op: '$gte', value: 1 }
     ]);
-    expect(isDatasetTagFilterValue(result)).toBe(true);
+    expect(parseDatasetTagFilterValue(result)).toEqual(result);
   });
 
   it('keeps interface-only string rows the page cannot render', () => {
@@ -295,6 +389,89 @@ describe('pruneTagFilterConditions', () => {
     );
 
     expect(result.conditions).toEqual([stringCondition]);
+  });
+
+  it('preserves unknown tagType, unknown field, and extension fields without widening filter scope', () => {
+    const rawWithMixed = {
+      logic: DatasetTagFilterLogicEnum.AND,
+      futureTopExt: true,
+      conditions: [
+        {
+          tag: 'price',
+          tagType: DatasetCollectionTagTypeEnum.number,
+          op: '$eq',
+          valueMode: 'futureMode',
+          value: 10,
+          futureExt: 1
+        },
+        {
+          tag: 'status',
+          tagType: 'boolean',
+          op: '$eq',
+          value: 1,
+          futureStatusExt: 'keep'
+        }
+      ]
+    };
+    const options = intersectWorkflowTagOptions([
+      [
+        { tag: 'price', tagType: DatasetCollectionTagTypeEnum.number, options: [] },
+        { tag: 'status', tagType: UNKNOWN_ENUM_VALUE, options: [] }
+      ]
+    ]);
+    const mixedState = parseDatasetTagFilterState(rawWithMixed);
+    expect(mixedState).toBeDefined();
+
+    // 静态库仍存在 price:number，status 为高版本未知 tagType：无行被裁剪，原引用与扩展字段均完整保留
+    const kept = pruneTagFilterConditions(mixedState!.raw, options);
+    expect(kept).toBe(mixedState!.raw);
+    expect(kept).toEqual(rawWithMixed);
+
+    // 仅含一条未知 tagType 条件且 options=[] 时，保留该行，后续检索序列化仍输出该条件而非退化为 undefined
+    const unknownOnlyRaw = {
+      logic: DatasetTagFilterLogicEnum.AND,
+      conditions: [{ tag: 'status', tagType: 'boolean', op: '$eq', value: 1 }]
+    };
+    const unknownOnlyState = parseDatasetTagFilterState(unknownOnlyRaw);
+    expect(unknownOnlyState).toBeDefined();
+    const prunedUnknownOnly = pruneTagFilterConditions(unknownOnlyState!.raw, []);
+    expect(prunedUnknownOnly).toBe(unknownOnlyState!.raw);
+    expect(formatCollectionFilterMatchParam({ value: prunedUnknownOnly })).toBe(
+      JSON.stringify({ tags: { $and: [{ status: { $eq: 1 } }] } })
+    );
+
+    // 混合已失效已知标签 + 未知 tagType + 未知 field：仅裁剪已失效的 gone:number
+    const mixedObsoleteRaw = {
+      logic: DatasetTagFilterLogicEnum.AND,
+      futureTopExt: 'preserve',
+      conditions: [
+        { tag: 'gone', tagType: DatasetCollectionTagTypeEnum.number, op: '$eq', value: 1 },
+        { tag: 'status', tagType: 'boolean', op: '$eq', value: 1, futureStatusExt: 'keep' },
+        {
+          field: 'futureField',
+          tag: 'customFuture',
+          tagType: DatasetCollectionTagTypeEnum.number,
+          op: '$eq',
+          value: 2
+        }
+      ]
+    };
+    const mixedObsoleteState = parseDatasetTagFilterState(mixedObsoleteRaw);
+    expect(mixedObsoleteState).toBeDefined();
+    expect(pruneTagFilterConditions(mixedObsoleteState!.raw, [])).toEqual({
+      logic: DatasetTagFilterLogicEnum.AND,
+      futureTopExt: 'preserve',
+      conditions: [
+        { tag: 'status', tagType: 'boolean', op: '$eq', value: 1, futureStatusExt: 'keep' },
+        {
+          field: 'futureField',
+          tag: 'customFuture',
+          tagType: DatasetCollectionTagTypeEnum.number,
+          op: '$eq',
+          value: 2
+        }
+      ]
+    });
   });
 });
 
@@ -360,5 +537,37 @@ describe('isDatasetTagFilterOpen & getNextDatasetTagFilterValue', () => {
         open: false
       })
     ).toBeUndefined();
+
+    // 切换 open 开关时原样保留高版本未知枚举与扩展字段
+    const rawWithExtensions = {
+      logic: DatasetTagFilterLogicEnum.AND,
+      futureTopExt: true,
+      conditions: [
+        {
+          tag: 'price',
+          tagType: DatasetCollectionTagTypeEnum.number,
+          op: '$eq',
+          valueMode: 'futureMode',
+          value: 10,
+          futureExt: 1
+        },
+        {
+          tag: 'status',
+          tagType: 'boolean',
+          op: '$eq',
+          value: 1
+        }
+      ]
+    };
+    expect(
+      getNextDatasetTagFilterValue({
+        value: rawWithExtensions,
+        isReference: false,
+        open: false
+      })
+    ).toEqual({
+      ...rawWithExtensions,
+      open: false
+    });
   });
 });

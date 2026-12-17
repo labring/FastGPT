@@ -10,7 +10,7 @@ import { useContextSelector } from 'use-context-selector';
 import { NodeInputKeyEnum, WorkflowIOValueTypeEnum } from '@fastgpt/global/core/workflow/constants';
 import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { getSelectedInputRenderType } from '@fastgpt/global/common/workflow/reference';
-import type { DatasetTagFilterValue } from '@fastgpt/global/core/dataset/search/tagFilter';
+import type { DatasetTagFilterRawValue } from '@fastgpt/global/core/dataset/search/tagFilter';
 import { AppContext } from '@/pageComponents/app/detail/context';
 import type { DatasetParamsModalFormType } from '@/components/core/app/DatasetParamsModal';
 import DatasetCard from '@/components/core/app/DatasetCard';
@@ -170,7 +170,7 @@ export const SwitchAuthTmb = React.memo(function SwitchAuthTmb({
     [nodeActions]
   );
   const handlePruneTagFilter = useCallback(
-    (collectionFilterMatch: DatasetTagFilterValue) =>
+    (collectionFilterMatch: DatasetTagFilterRawValue) =>
       onChangeDatasetParams({ collectionFilterMatch }),
     [onChangeDatasetParams]
   );

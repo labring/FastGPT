@@ -27,6 +27,13 @@ import {
   type SearchDatasetBody
 } from '../../../openapi/core/dataset/search/api';
 import {
+  BatchCollectionTagModeEnum,
+  BatchSetCollectionTagsBodySchema,
+  BatchUpsertTagsBodySchema,
+  CreateDatasetCollectionTagBodySchema
+} from '../../../openapi/core/dataset/collection/tagApi';
+import { DatasetSearchResultSchema } from '../../../core/dataset/search/type';
+import {
   ChangeCollectionOwnerBodySchema,
   ChangeCollectionOwnerResponseSchema,
   DatasetCollectionsListItemSchema,
@@ -222,6 +229,118 @@ describe('structured dataset search OpenAPI', () => {
       ).toBe(false);
     }
   );
+
+  it('rejects unknown search/tag write enums, preserves defaults, and degrades searchMode on read', () => {
+    // Search body defaults, strips unknown forward-compat fields on touched objects, and strictly rejects invalid enums
+    const defaultedSearch = SearchDatasetBodySchema.parse({
+      scope: {
+        datasetIds: [objectId],
+        filter: {
+          tags: {
+            and: [{ tag: 'department', op: '$eq', value: 'support', futureMeta: 'ignored' }]
+          }
+        }
+      },
+      query: { text: 'question' },
+      retrieval: { futureOption: true },
+      futureTopLevel: 'ignored'
+    });
+    expect(defaultedSearch.retrieval).toEqual({ mode: 'embedding', embeddingWeight: 0.5 });
+    expect(defaultedSearch.usageScene).toBe('search');
+    expect(defaultedSearch).not.toHaveProperty('futureTopLevel');
+    expect(defaultedSearch.scope.filter?.tags?.and?.[0]).toEqual({
+      tag: 'department',
+      op: '$eq',
+      value: 'support'
+    });
+
+    const invalidMode = SearchDatasetBodySchema.safeParse({
+      scope: { datasetIds: [objectId] },
+      query: { text: 'question' },
+      retrieval: { mode: 'futureRecall' }
+    });
+    expect(invalidMode.success).toBe(false);
+    if (!invalidMode.success) {
+      expect(invalidMode.error.issues[0]?.path).toEqual(['retrieval', 'mode']);
+    }
+
+    const invalidScene = SearchDatasetBodySchema.safeParse({
+      scope: { datasetIds: [objectId] },
+      query: { text: 'question' },
+      usageScene: 'futureScene'
+    });
+    expect(invalidScene.success).toBe(false);
+    if (!invalidScene.success) {
+      expect(invalidScene.error.issues[0]?.path).toEqual(['usageScene']);
+    }
+
+    const invalidOp = SearchDatasetBodySchema.safeParse({
+      scope: {
+        datasetIds: [objectId],
+        filter: { tags: { and: [{ tag: 'department', op: '$futureOp', value: 'support' }] } }
+      },
+      query: { text: 'question' }
+    });
+    expect(invalidOp.success).toBe(false);
+    if (!invalidOp.success) {
+      expect(invalidOp.error.issues[0]?.path).toEqual(['scope', 'filter', 'tags', 'and', 0, 'op']);
+    }
+
+    // Tag write APIs reject unknown tagType and batch mode while keeping omitted defaults
+    const invalidCreateTag = CreateDatasetCollectionTagBodySchema.safeParse({
+      datasetId: objectId,
+      tag: 'priority',
+      tagType: 'boolean'
+    });
+    expect(invalidCreateTag.success).toBe(false);
+    if (!invalidCreateTag.success) {
+      expect(invalidCreateTag.error.issues[0]?.path).toEqual(['tagType']);
+    }
+    expect(
+      CreateDatasetCollectionTagBodySchema.parse({ datasetId: objectId, tag: 'priority' }).tagType
+    ).toBeUndefined();
+
+    const invalidBatchUpsert = BatchUpsertTagsBodySchema.safeParse({
+      datasetId: objectId,
+      tags: [{ tag: 'priority', tagType: 'boolean' }]
+    });
+    expect(invalidBatchUpsert.success).toBe(false);
+    if (!invalidBatchUpsert.success) {
+      expect(invalidBatchUpsert.error.issues[0]?.path).toEqual(['tags', 0, 'tagType']);
+    }
+
+    const invalidBatchMode = BatchSetCollectionTagsBodySchema.safeParse({
+      datasetId: objectId,
+      collectionIds: [objectId],
+      mode: 'replace',
+      tags: []
+    });
+    expect(invalidBatchMode.success).toBe(false);
+    if (!invalidBatchMode.success) {
+      expect(invalidBatchMode.error.issues[0]?.path).toEqual(['mode']);
+    }
+    expect(
+      BatchSetCollectionTagsBodySchema.parse({
+        datasetId: objectId,
+        collectionIds: [objectId],
+        tags: []
+      }).mode
+    ).toBe(BatchCollectionTagModeEnum.add);
+
+    // Search result degrades unknown searchMode to unknown
+    expect(
+      DatasetSearchResultSchema.parse({
+        list: [],
+        meta: {
+          durationMs: 12,
+          searchMode: 'futureSearchMode',
+          similarity: 0,
+          usingSimilarityFilter: true,
+          usingReRank: false
+        }
+      }).meta.searchMode
+    ).toBe(UNKNOWN_ENUM_VALUE);
+  });
 
   it.each([
     ['DevAPI', openAPIDocument],

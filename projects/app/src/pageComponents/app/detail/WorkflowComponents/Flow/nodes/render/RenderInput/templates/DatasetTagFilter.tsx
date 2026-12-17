@@ -9,7 +9,7 @@ import {
   getNextDatasetTagFilterValue,
   isDatasetTagFilterOpen,
   normalizeLegacyDatasetTagFilterValue,
-  type DatasetTagFilterValue
+  type DatasetTagFilterRawValue
 } from '@fastgpt/global/core/dataset/search/tagFilter';
 import { getSelectedInputRenderType } from '@fastgpt/global/common/workflow/reference';
 import { useReference } from './Reference';
@@ -82,7 +82,7 @@ const DatasetTagFilterRender = ({ item, nodeId }: RenderInputProps) => {
   );
 
   const onChange = useCallback(
-    (value: DatasetTagFilterValue | string) => {
+    (value: DatasetTagFilterRawValue | string) => {
       fieldActions.setValue(value);
     },
     [fieldActions]

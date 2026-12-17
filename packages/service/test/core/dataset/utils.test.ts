@@ -11,6 +11,7 @@ import {
 } from '@fastgpt/service/core/dataset/data/utils';
 import {
   createOrGetCollectionTags,
+  ensureDatasetTagMigrationCarrier,
   getTrainingModeByCollection,
   validateAndNormalizeTagValue,
   validateDatasetTagValue
@@ -20,13 +21,16 @@ import {
   DatasetCollectionTagTypeEnum,
   TrainingModeEnum
 } from '@fastgpt/global/core/dataset/constants';
-import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
+import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import type {
   EmbeddingModelDataType,
   LLMModelDataType
 } from '@fastgpt/global/core/ai/model/schema';
 import type { DatasetCollectionTagV2Repository } from '@fastgpt/dal/db/repos/datasetCollectionTagV2/repo.type';
+import { DbTransactionConflictError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
+import { createManagedDbSession } from '@fastgpt/dal/db/transaction';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 
 const mockFindTagByNames = vi.hoisted(() =>
   vi.fn<DatasetCollectionTagV2Repository['findByNames']>()
@@ -237,7 +241,7 @@ describe('getDatasetImageIndexCapability', () => {
     model: 'vision-embedding-model',
     name: 'vision-embedding-model',
     type: ModelTypeEnum.embedding,
-    scope: 'system' as const,
+    scope: ModelScopeEnum.system,
     isActive: true,
     config: {
       defaultToken: 512,
@@ -252,7 +256,7 @@ describe('getDatasetImageIndexCapability', () => {
     model: 'dataset-vlm-model',
     name: 'dataset-vlm-model',
     type: ModelTypeEnum.llm,
-    scope: 'system' as const,
+    scope: ModelScopeEnum.system,
     isActive: true,
     config: {
       maxContext: 32000,
@@ -295,7 +299,11 @@ describe('validateDatasetTagValue', () => {
     ['string', 1, 1, DatasetErrEnum.tagValueInvalid],
     ['array', ['a'.repeat(257)], ['a'.repeat(257)], DatasetErrEnum.arrayTagValueInvalid],
     ['number', 'abc', 'abc', DatasetErrEnum.tagValueInvalid],
-    ['datetime', Number.MAX_VALUE, Number.MAX_VALUE, DatasetErrEnum.tagValueDatetimeInvalid]
+    ['datetime', Number.MAX_VALUE, Number.MAX_VALUE, DatasetErrEnum.tagValueDatetimeInvalid],
+    [UNKNOWN_ENUM_VALUE, 123, 123, DatasetErrEnum.tagValueInvalid],
+    [UNKNOWN_ENUM_VALUE, '456', '456', DatasetErrEnum.tagValueInvalid],
+    [UNKNOWN_ENUM_VALUE, 'abc', 'abc', DatasetErrEnum.tagValueInvalid],
+    [UNKNOWN_ENUM_VALUE, ['a'], ['a'], DatasetErrEnum.tagValueInvalid]
   ])('validates and normalizes %s values', (tagType, value, normalized, error) => {
     expect(validateAndNormalizeTagValue({ tagType: tagType as any, value: value as any })).toEqual({
       value: normalized,
@@ -454,5 +462,132 @@ describe('createOrGetCollectionTags', () => {
         teamId: 'team-1'
       })
     ).rejects.toBe(DatasetErrEnum.tagValueInvalid);
+
+    mockFindTagByNames.mockResolvedValue([
+      {
+        _id: 'unknown-tag-id',
+        teamId: 'team-1',
+        datasetId: 'ds-1',
+        tag: 'futureTag',
+        tagType: UNKNOWN_ENUM_VALUE,
+        fromMigration: false
+      }
+    ]);
+    await expect(
+      createOrGetCollectionTags({
+        tags: [{ tag: 'futureTag', value: 123 }],
+        datasetId: 'ds-1',
+        teamId: 'team-1'
+      })
+    ).rejects.toBe(DatasetErrEnum.tagValueInvalid);
+
+    // 迁移承载标签为未知类型或非 array 时必须 fail-closed 且不得调用 addOptions
+    for (const invalidCarrierType of [UNKNOWN_ENUM_VALUE, DatasetCollectionTagTypeEnum.string]) {
+      mockAddTagOptions.mockClear();
+      mockFindTagMigrationCarrier.mockResolvedValue({
+        _id: 'bad-carrier-id',
+        teamId: 'team-1',
+        datasetId: 'ds-1',
+        tag: 'default_tag',
+        tagType: invalidCarrierType,
+        fromMigration: true
+      });
+      await expect(
+        createOrGetCollectionTags({
+          tags: ['legacy-tag'],
+          datasetId: 'ds-1',
+          teamId: 'team-1'
+        })
+      ).rejects.toBe(DatasetErrEnum.tagValueInvalid);
+      expect(mockAddTagOptions).not.toHaveBeenCalled();
+    }
+
+    // 并发唯一索引冲突后重读到未知 tagType 承载记录（非事务与事务分支均应拒绝且不调用 addOptions）
+    mockAddTagOptions.mockClear();
+    mockFindTagMigrationCarrier.mockResolvedValueOnce(null).mockResolvedValueOnce({
+      _id: 'raced-bad-carrier-id',
+      teamId: 'team-1',
+      datasetId: 'ds-1',
+      tag: 'default_tag',
+      tagType: UNKNOWN_ENUM_VALUE,
+      fromMigration: true
+    });
+    mockCreateTag.mockRejectedValueOnce(new DbUniqueConflictError({ message: 'E11000' }));
+    await expect(
+      createOrGetCollectionTags({
+        tags: ['legacy-tag'],
+        datasetId: 'ds-1',
+        teamId: 'team-1'
+      })
+    ).rejects.toBe(DatasetErrEnum.tagValueInvalid);
+    expect(mockAddTagOptions).not.toHaveBeenCalled();
+
+    // 事务内并发唯一冲突：二次回查不得复用已中止 tx；合法 array 承载记录抛 DbTransactionConflictError，
+    // 未知类型直接拒绝，未查到承载记录（撞上普通同名 default_tag）时保留原始 DbUniqueConflictError
+    const fakeTx = createManagedDbSession({
+      dialect: 'mongo',
+      datasource: 'main',
+      nativeTx: {}
+    }).session;
+
+    mockFindTagMigrationCarrier.mockClear();
+    mockFindTagMigrationCarrier.mockResolvedValueOnce(null).mockResolvedValueOnce({
+      _id: 'raced-valid-carrier-id',
+      teamId: 'team-1',
+      datasetId: 'ds-1',
+      tag: 'default_tag',
+      tagType: DatasetCollectionTagTypeEnum.array,
+      fromMigration: true
+    });
+    mockCreateTag.mockRejectedValueOnce(new DbUniqueConflictError({ message: 'E11000' }));
+    await expect(
+      ensureDatasetTagMigrationCarrier({
+        datasetId: 'ds-1',
+        teamId: 'team-1',
+        tx: fakeTx
+      })
+    ).rejects.toBeInstanceOf(DbTransactionConflictError);
+    expect(mockFindTagMigrationCarrier.mock.calls.map(([input]) => input.tx)).toEqual([
+      fakeTx,
+      undefined
+    ]);
+
+    mockFindTagMigrationCarrier.mockClear();
+    mockFindTagMigrationCarrier.mockResolvedValueOnce(null).mockResolvedValueOnce({
+      _id: 'raced-invalid-tx-carrier-id',
+      teamId: 'team-1',
+      datasetId: 'ds-1',
+      tag: 'default_tag',
+      tagType: UNKNOWN_ENUM_VALUE,
+      fromMigration: true
+    });
+    mockCreateTag.mockRejectedValueOnce(new DbUniqueConflictError({ message: 'E11000' }));
+    await expect(
+      ensureDatasetTagMigrationCarrier({
+        datasetId: 'ds-1',
+        teamId: 'team-1',
+        tx: fakeTx
+      })
+    ).rejects.toBe(DatasetErrEnum.tagValueInvalid);
+    expect(mockFindTagMigrationCarrier.mock.calls.map(([input]) => input.tx)).toEqual([
+      fakeTx,
+      undefined
+    ]);
+
+    const nameConflict = new DbUniqueConflictError({ message: 'E11000 ordinary default_tag' });
+    mockFindTagMigrationCarrier.mockClear();
+    mockFindTagMigrationCarrier.mockResolvedValueOnce(null).mockResolvedValueOnce(null);
+    mockCreateTag.mockRejectedValueOnce(nameConflict);
+    await expect(
+      ensureDatasetTagMigrationCarrier({
+        datasetId: 'ds-1',
+        teamId: 'team-1',
+        tx: fakeTx
+      })
+    ).rejects.toBe(nameConflict);
+    expect(mockFindTagMigrationCarrier.mock.calls.map(([input]) => input.tx)).toEqual([
+      fakeTx,
+      undefined
+    ]);
   });
 });

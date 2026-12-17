@@ -1,6 +1,7 @@
 import {
   DatasetCollectionTagTypeEnum,
   DatasetTagFilterFieldEnum,
+  UI_SUPPORTED_TAG_TYPES,
   tagFilterOperators,
   createTimeOperators,
   collectionIdOperators
@@ -10,7 +11,7 @@ import type { DatasetCollectionTagType, DatasetTagType } from '../../type';
 import {
   type DatasetTagFilterField,
   type DatasetTagFilterCondition,
-  type DatasetTagFilterValue,
+  type DatasetTagFilterRawValue,
   type WorkflowTagFilterOption,
   type WorkflowTagFilterTagType,
   createEmptyTagFilterCondition,
@@ -26,7 +27,7 @@ export const isTagFilterAttributeField = (field?: DatasetTagFilterField | string
   field === DatasetTagFilterFieldEnum.collectionId;
 
 export const getTagFilterOpsByType = (tagType?: WorkflowTagFilterTagType) => {
-  return tagType ? tagFilterOperators[tagType] : [];
+  return tagType ? (tagFilterOperators[tagType] ?? []) : [];
 };
 
 /** 文件属性只暴露检索载荷能准确表达的操作符，其余字段按标签类型选择。 */
@@ -101,20 +102,34 @@ export const intersectWorkflowTagOptions = (
   return result;
 };
 
+const uiSupportedTagTypeSet = new Set<string>(UI_SUPPORTED_TAG_TYPES);
+
 /**
- * 知识库变动时裁剪条件行：剔除不在新标签交集中的行。
- * 保留文件属性、未选择标签的空行以及接口下发的 string 条件行。
+ * 知识库变动时裁剪条件行：仅剔除能正面确认已失效的 UI 受管自定义标签行（number/datetime/array）。
+ * 文件属性、未知 field、未选择标签的空行、接口下发的 string 及未知/缺省 tagType 一律原样保留；
+ * 无行被裁剪时直接返回原对象引用，不剥离原始扩展字段与未知枚举值。
  */
 export const pruneTagFilterConditions = (
-  value: DatasetTagFilterValue,
+  value: DatasetTagFilterRawValue,
   options: WorkflowTagFilterOption[]
-): DatasetTagFilterValue => {
+): DatasetTagFilterRawValue => {
   const valid = new Set(options.map((item) => formatTagOptionKey(item.tag, item.tagType)));
   const conditions = value.conditions.filter((condition) => {
-    if (isTagFilterAttributeField(condition.field) || !condition.tag) return true;
-    if (isInterfaceOnlyTagFilterTagType(condition.tagType)) return true;
-    return !!condition.tagType && valid.has(formatTagOptionKey(condition.tag, condition.tagType));
+    const { field, tag, tagType } = condition;
+    if (
+      field !== undefined &&
+      field !== null &&
+      field !== '' &&
+      field !== DatasetTagFilterFieldEnum.tag
+    ) {
+      return true;
+    }
+    if (!tag || typeof tagType !== 'string' || !uiSupportedTagTypeSet.has(tagType)) return true;
+    return valid.has(formatTagOptionKey(tag, tagType));
   });
+  if (conditions.length === value.conditions.length && conditions.length > 0) {
+    return value;
+  }
   return {
     ...value,
     conditions: conditions.length > 0 ? conditions : [createEmptyTagFilterCondition()]

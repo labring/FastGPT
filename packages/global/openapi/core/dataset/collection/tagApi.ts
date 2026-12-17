@@ -1,20 +1,23 @@
 import z from 'zod';
 import { EntityIdStringSchema } from '../../../../common/string/entityId';
+import { strictEnum } from '../../../../common/zod/enum';
 import {
-  DatasetCollectionTagTypeEnum,
   CollectionTagValueSchema,
   CollectionTagValueFieldSchema,
-  DatasetCollectionTagOptionsSchema
+  DatasetCollectionTagOptionsSchema,
+  DatasetCollectionTagTypeWriteSchema
 } from '../../../../core/dataset/type';
 
 export const BatchCollectionTagModeEnum = {
   add: 'add',
   remove: 'remove'
 } as const;
-const BatchCollectionTagModeSchema = z.enum([
-  BatchCollectionTagModeEnum.add,
-  BatchCollectionTagModeEnum.remove
-]);
+const BatchCollectionTagModeSchema = strictEnum(
+  [BatchCollectionTagModeEnum.add, BatchCollectionTagModeEnum.remove] as const,
+  {
+    reason: '批量标签操作模式决定添加/覆盖或移除写入方向，不可静默降级'
+  }
+);
 
 /* ============================================================================
  * API: 创建集合标签
@@ -23,7 +26,7 @@ const BatchCollectionTagModeSchema = z.enum([
 export const CreateDatasetCollectionTagBodySchema = z.object({
   datasetId: EntityIdStringSchema.meta({ description: '数据集 ID' }),
   tag: z.string().trim().min(1).meta({ description: '标签名称' }),
-  tagType: z.enum(DatasetCollectionTagTypeEnum).optional().meta({
+  tagType: DatasetCollectionTagTypeWriteSchema.optional().meta({
     description: '标签类型：string(默认)/number/datetime/array'
   })
 });
@@ -95,7 +98,7 @@ export const GetAllDatasetTagsQuerySchema = z.object({
  * ============================================================================ */
 const BatchUpsertTagItemSchema = z.object({
   tag: z.string().trim().min(1).meta({ description: '标签名称' }),
-  tagType: z.enum(DatasetCollectionTagTypeEnum).optional().meta({ description: '标签类型' })
+  tagType: DatasetCollectionTagTypeWriteSchema.optional().meta({ description: '标签类型' })
 });
 export const BatchUpsertTagsBodySchema = z.object({
   datasetId: EntityIdStringSchema.meta({ description: '数据集 ID' }),

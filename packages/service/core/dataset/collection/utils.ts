@@ -21,7 +21,8 @@ import {
   type CollectionTagLabelType,
   type CollectionTagValueType,
   type CollectionWithDatasetEntityType,
-  type DatasetCollectionTagType
+  type DatasetCollectionTagType,
+  type DatasetCollectionTagTypeRead
 } from '@fastgpt/global/core/dataset/type';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import {
@@ -150,7 +151,7 @@ export const validateDatasetTagValue = ({
   tagType,
   value
 }: {
-  tagType?: DatasetCollectionTagType;
+  tagType?: DatasetCollectionTagType | DatasetCollectionTagTypeRead;
   value: string | number | string[];
 }): DatasetErrEnum | undefined => {
   return validateAndNormalizeTagValue({ tagType, value }).error;
@@ -160,13 +161,14 @@ export const validateDatasetTagValue = ({
  * 校验并规范化单个标签值，返回可直接持久化的 value。
  * - number/datetime：统一按 number 存储（字符串转 number、datetime 按 UTC 毫秒时间戳校验）
  * - string/array：仅校验，值原样返回
+ * - 未知或高版本标签类型 fail-closed 拒绝，避免误按数字解析并写入脏值
  * Collection 创建路径与 fastgpt-pro 标签值写路径共用，保证两条写链路存储格式一致
  */
 export const validateAndNormalizeTagValue = ({
   tagType,
   value
 }: {
-  tagType?: DatasetCollectionTagType;
+  tagType?: DatasetCollectionTagType | DatasetCollectionTagTypeRead;
   value: string | number | string[];
 }): { value: string | number | string[]; error?: DatasetErrEnum } => {
   const type = tagType ?? 'string';
@@ -181,6 +183,9 @@ export const validateAndNormalizeTagValue = ({
       value.length > 64 ||
       value.some((item) => typeof item !== 'string' || item.length > 256);
     return error ? { value, error: DatasetErrEnum.arrayTagValueInvalid } : { value };
+  }
+  if (type !== 'number' && type !== 'datetime') {
+    return { value, error: DatasetErrEnum.tagValueInvalid };
   }
 
   if (typeof value === 'string' && value.trim() === '') {
@@ -244,14 +249,19 @@ export async function ensureDatasetTagMigrationCarrier({
   tx?: DbSession;
 }) {
   const datasetCollectionTagV2Repo = injectRepo(DatasetCollectionTagV2RepoToken);
-  const findDefaultTag = () =>
-    datasetCollectionTagV2Repo.findMigrationCarrier({
+  const findDefaultTag = async (session?: DbSession) => {
+    const carrier = await datasetCollectionTagV2Repo.findMigrationCarrier({
       teamId,
       datasetId,
-      tx
+      tx: session
     });
+    if (carrier && carrier.tagType !== DatasetCollectionTagTypeEnum.array) {
+      throw DatasetErrEnum.tagValueInvalid;
+    }
+    return carrier;
+  };
 
-  const existing = await findDefaultTag();
+  const existing = await findDefaultTag(tx);
   if (existing) return existing;
 
   const initialOptions = await datasetCollectionTagService.listLegacyTagNames({
@@ -272,19 +282,14 @@ export async function ensureDatasetTagMigrationCarrier({
     });
   } catch (error) {
     if (!isDbUniqueConflictError(error)) throw error;
-    // 事务内发生唯一冲突后禁止复用已中止事务；若并发创建了承载记录则上抛可重试冲突。
-    if (tx !== undefined) {
-      const racedCarrier = await datasetCollectionTagV2Repo.findMigrationCarrier({
-        teamId,
-        datasetId
-      });
-      if (racedCarrier) {
+    // 事务内发生唯一冲突后禁止复用已中止事务，统一无事务回查承载记录。
+    const raced = await findDefaultTag();
+    if (raced) {
+      if (tx !== undefined) {
         throw new DbTransactionConflictError(error);
       }
-      throw error;
+      return raced;
     }
-    const raced = await findDefaultTag();
-    if (raced) return raced;
     throw error;
   }
 }
