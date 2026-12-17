@@ -4,19 +4,23 @@ import { buffer } from 'node:stream/consumers';
 import { DbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import type { OutLinkRepository } from '@fastgpt/dal/db/repos/outLink/repo.type';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { PRIVATE_URL_TEXT } from '@fastgpt/global/common/system/network';
 import { ChatFileTypeEnum } from '@fastgpt/global/core/chat/constants';
 import {
   addOutLinkUsage,
   citeOutLinkQuery,
   composeOutLinkQuery,
   createOutLinkFileLimitStream,
+  pushResult2Remote,
   uploadOutLinkFile
 } from '@fastgpt/service/support/outLink/tools';
 import { resetDalRepoOverrides } from '../../utils/dalRepoMock';
 
-const { uploadChatFile, outLinkRepoOverrides } = vi.hoisted(() => ({
+const { uploadChatFile, outLinkRepoOverrides, axiosMock, loggerError } = vi.hoisted(() => ({
   uploadChatFile: vi.fn(),
-  outLinkRepoOverrides: {} as Partial<OutLinkRepository>
+  outLinkRepoOverrides: {} as Partial<OutLinkRepository>,
+  axiosMock: vi.fn(),
+  loggerError: vi.fn()
 }));
 
 vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
@@ -33,6 +37,25 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
 
 vi.mock('@fastgpt/service/common/s3/sources/chat', () => ({
   getS3ChatSource: () => ({ uploadChatFile })
+}));
+
+vi.mock('@fastgpt/service/common/api/axios', () => ({
+  axios: axiosMock
+}));
+
+vi.mock('@fastgpt/service/common/system/constants', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@fastgpt/service/common/system/constants')>()),
+  FastGPTProUrl: 'https://pro.example.com/api'
+}));
+
+vi.mock('@fastgpt/service/common/logger', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@fastgpt/service/common/logger')>()),
+  getLogger: () => ({
+    debug: vi.fn(),
+    info: vi.fn(),
+    warn: vi.fn(),
+    error: loggerError
+  })
 }));
 
 describe('outLink query composition', () => {
@@ -172,5 +195,122 @@ describe('addOutLinkUsage', () => {
         await addOutLinkUsage({ shareId: 'share-1', totalPoints: 5, tx });
       })
     ).rejects.toBe(txError);
+  });
+});
+
+describe('pushResult2Remote', () => {
+  const findHookUrlByShareId = vi.fn<OutLinkRepository['findHookUrlByShareId']>();
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetDalRepoOverrides(outLinkRepoOverrides);
+    outLinkRepoOverrides.findHookUrlByShareId = findHookUrlByShareId;
+  });
+
+  const runWithoutUnhandledRejection = async (fn: () => Promise<void>) => {
+    const unhandledReasons: unknown[] = [];
+    const onUnhandledRejection = (reason: unknown) => {
+      unhandledReasons.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandledRejection);
+    try {
+      await fn();
+      await new Promise((resolve) => setImmediate(resolve));
+    } finally {
+      process.off('unhandledRejection', onUnhandledRejection);
+    }
+    return unhandledReasons;
+  };
+
+  it('catches and logs SSRF rejection from axios without emitting unhandledRejection', async () => {
+    const ssrfError = new Error(PRIVATE_URL_TEXT);
+    findHookUrlByShareId.mockResolvedValueOnce('http://[fe80::1]');
+    axiosMock.mockRejectedValueOnce(ssrfError);
+
+    const unhandledReasons = await runWithoutUnhandledRejection(async () => {
+      await expect(
+        pushResult2Remote({
+          shareId: 'share-ssrf',
+          chatId: 'chat-1',
+          outLinkUid: 'uid-1',
+          appName: 'DemoApp',
+          flowResponses: []
+        })
+      ).resolves.toBeUndefined();
+    });
+
+    expect(unhandledReasons).toEqual([]);
+    expect(axiosMock).toHaveBeenCalledTimes(1);
+    expect(loggerError).toHaveBeenCalledWith('Failed to push outlink result to remote hook', {
+      shareId: 'share-ssrf',
+      error: ssrfError
+    });
+  });
+
+  it('catches and logs network rejection from axios without emitting unhandledRejection', async () => {
+    const networkError = new Error('connect ECONNREFUSED');
+    findHookUrlByShareId.mockResolvedValueOnce('https://hook.example.com');
+    axiosMock.mockRejectedValueOnce(networkError);
+
+    const unhandledReasons = await runWithoutUnhandledRejection(async () => {
+      await expect(
+        pushResult2Remote({
+          shareId: 'share-net',
+          chatId: 'chat-2',
+          outLinkUid: 'uid-2',
+          appName: 'DemoApp'
+        })
+      ).resolves.toBeUndefined();
+    });
+
+    expect(unhandledReasons).toEqual([]);
+    expect(loggerError).toHaveBeenCalledWith('Failed to push outlink result to remote hook', {
+      shareId: 'share-net',
+      error: networkError
+    });
+  });
+
+  it('posts finish payload when hookUrl is configured', async () => {
+    findHookUrlByShareId.mockResolvedValueOnce('https://hook.example.com');
+    axiosMock.mockResolvedValueOnce({ status: 200 });
+
+    await expect(
+      pushResult2Remote({
+        shareId: 'share-ok',
+        chatId: 'chat-3',
+        outLinkUid: 'uid-3',
+        appName: 'DemoApp',
+        flowResponses: []
+      })
+    ).resolves.toBeUndefined();
+
+    expect(axiosMock).toHaveBeenCalledWith({
+      method: 'post',
+      baseURL: 'https://hook.example.com',
+      url: '/shareAuth/finish',
+      data: {
+        token: 'uid-3',
+        appName: 'DemoApp',
+        responseData: [],
+        chatId: 'chat-3'
+      }
+    });
+    expect(loggerError).not.toHaveBeenCalled();
+  });
+
+  it('skips posting when hookUrl is empty', async () => {
+    findHookUrlByShareId.mockResolvedValueOnce('');
+
+    await expect(
+      pushResult2Remote({
+        shareId: 'share-empty',
+        chatId: 'chat-4',
+        outLinkUid: 'uid-4',
+        appName: 'DemoApp'
+      })
+    ).resolves.toBeUndefined();
+
+    expect(axiosMock).not.toHaveBeenCalled();
+    expect(loggerError).not.toHaveBeenCalled();
   });
 });

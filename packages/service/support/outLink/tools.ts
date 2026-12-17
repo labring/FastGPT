@@ -223,7 +223,7 @@ export const pushResult2Remote = async ({
     });
     if (!hookUrl) return;
 
-    axios({
+    await axios({
       method: 'post',
       baseURL: hookUrl,
       url: '/shareAuth/finish',
