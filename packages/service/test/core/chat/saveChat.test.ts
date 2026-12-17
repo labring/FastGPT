@@ -3,7 +3,6 @@ import {
   type Props,
   failChatRound,
   finalizeChatRound,
-  pushChatRecords,
   updateInteractiveChat
 } from '@fastgpt/service/core/chat/saveChat';
 import { getChatItems } from '@fastgpt/service/core/chat/controller';
@@ -142,10 +141,33 @@ const createMockProps = (
   ...overrides
 });
 
-describe('pushChatRecords', () => {
+describe('saveChat', () => {
   let testAppId: string;
   let testTeamId: string;
   let testTmbId: string;
+  let preparedRoundSeq = 0;
+
+  const runPreparedRound = async (props: Props) => {
+    const dataId =
+      props.aiContent.dataId || props.userContent.dataId || `round-${++preparedRoundSeq}`;
+    const roundProps: Props = {
+      ...props,
+      userContent: { ...props.userContent, dataId },
+      aiContent: { ...props.aiContent, dataId }
+    };
+    const prepared = await preChatRound({
+      ...roundProps,
+      responseChatItemId: dataId
+    });
+    try {
+      await finalizeChatRound({
+        ...roundProps,
+        chatId: prepared.chatId
+      });
+    } finally {
+      await prepared.releaseGenerationLease?.();
+    }
+  };
 
   beforeEach(async () => {
     axiosPostMock.mockReset();
@@ -203,57 +225,53 @@ describe('pushChatRecords', () => {
   });
 
   describe('publishSource 保存边界', () => {
-    it.each(['finalize', 'fail', 'legacy'] as const)(
-      '%s 尾部保存不回写旧来源和兼容字段',
-      async (kind) => {
-        const dataId = 'source-tail-round';
-        const props = createMockProps(
-          {
-            source: 'api',
-            publishSource: { type: ChatSourceEnum.api, id: testTmbId },
-            sourceName: '旧渠道',
-            userContent: { dataId, obj: ChatRoleEnum.Human, value: [] },
-            aiContent: { dataId, obj: ChatRoleEnum.AI, value: [] }
-          },
-          { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
-        );
-        const latest = {
-          publishSource: { type: ChatSourceEnum.share, id: testAppId },
-          source: 'share',
-          sourceName: '新渠道'
-        };
-        await insertChatDoc({
+    it.each(['finalize', 'fail'] as const)('%s 尾部保存不回写旧来源和兼容字段', async (kind) => {
+      const dataId = 'source-tail-round';
+      const props = createMockProps(
+        {
+          source: 'api',
+          publishSource: { type: ChatSourceEnum.api, id: testTmbId },
+          sourceName: '旧渠道',
+          userContent: { dataId, obj: ChatRoleEnum.Human, value: [] },
+          aiContent: { dataId, obj: ChatRoleEnum.AI, value: [] }
+        },
+        { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
+      );
+      const latest = {
+        publishSource: { type: ChatSourceEnum.share, id: testAppId },
+        source: 'share',
+        sourceName: '新渠道'
+      };
+      await insertChatDoc({
+        appId: testAppId,
+        sourceType: ChatSourceTypeEnum.app,
+        teamId: testTeamId,
+        tmbId: testTmbId,
+        chatId: props.chatId,
+        ...latest
+      });
+      await insertChatItemDocs(
+        [ChatRoleEnum.Human, ChatRoleEnum.AI].map((obj) => ({
           appId: testAppId,
           sourceType: ChatSourceTypeEnum.app,
           teamId: testTeamId,
           tmbId: testTmbId,
           chatId: props.chatId,
-          ...latest
-        });
-        await insertChatItemDocs(
-          [ChatRoleEnum.Human, ChatRoleEnum.AI].map((obj) => ({
-            appId: testAppId,
-            sourceType: ChatSourceTypeEnum.app,
-            teamId: testTeamId,
-            tmbId: testTmbId,
-            chatId: props.chatId,
-            dataId,
-            obj,
-            value: []
-          }))
-        );
-        if (kind === 'finalize') await finalizeChatRound(props);
-        if (kind === 'fail')
-          await failChatRound({ ...props, responseChatItemId: dataId, error: new Error('failed') });
-        if (kind === 'legacy') await pushChatRecords(props);
-        const saved = await findOneChatDoc({ appId: testAppId, chatId: props.chatId });
-        expect(saved?.source).toBe(latest.source);
-        expect(saved?.sourceName).toBe(latest.sourceName);
-        expect(saved).not.toHaveProperty('shareId');
-        expect(saved?.publishSource?.type).toBe(latest.publishSource.type);
-        expect(String(saved?.publishSource?.id)).toBe(testAppId);
-      }
-    );
+          dataId,
+          obj,
+          value: []
+        }))
+      );
+      if (kind === 'finalize') await finalizeChatRound(props);
+      if (kind === 'fail')
+        await failChatRound({ ...props, responseChatItemId: dataId, error: new Error('failed') });
+      const saved = await findOneChatDoc({ appId: testAppId, chatId: props.chatId });
+      expect(saved?.source).toBe(latest.source);
+      expect(saved?.sourceName).toBe(latest.sourceName);
+      expect(saved).not.toHaveProperty('shareId');
+      expect(saved?.publishSource?.type).toBe(latest.publishSource.type);
+      expect(String(saved?.publishSource?.id)).toBe(testAppId);
+    });
 
     it('同一统计桶保留首条来源，新桶记录本次来源', async () => {
       const props = createMockProps(
@@ -264,8 +282,8 @@ describe('pushChatRecords', () => {
         },
         { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
       );
-      await pushChatRecords(props);
-      await pushChatRecords({
+      await runPreparedRound(props);
+      await runPreparedRound({
         ...props,
         publishSource: { type: ChatSourceEnum.api, id: testAppId },
         sourceName: '第二渠道'
@@ -279,7 +297,7 @@ describe('pushChatRecords', () => {
         { _id: buckets[0]._id },
         { $set: { updateTime: new Date(Date.now() - 16 * 60 * 1000) } }
       );
-      await pushChatRecords({
+      await runPreparedRound({
         ...props,
         publishSource: { type: ChatSourceEnum.api, id: testAppId },
         sourceName: '新桶渠道'
@@ -294,13 +312,13 @@ describe('pushChatRecords', () => {
       expect(buckets[1].chatItemCount).toBe(1);
     });
   });
-  describe('pushChatRecords function', () => {
+  describe('finalizeChatRound function', () => {
     it('should skip saving if chatId is empty', async () => {
       const props = createMockProps(
         { chatId: '' },
         { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
       );
-      await pushChatRecords(props);
+      await finalizeChatRound(props);
 
       const chatItems = await findChatItemDocs({ appId: testAppId });
       expect(chatItems).toHaveLength(0);
@@ -311,30 +329,33 @@ describe('pushChatRecords', () => {
         { chatId: 'NO_RECORD_HISTORIES' },
         { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
       );
-      await pushChatRecords(props);
+      await runPreparedRound(props);
 
       const chatItems = await findChatItemDocs({ appId: testAppId });
       expect(chatItems).toHaveLength(0);
     });
 
     it('should remove file URLs from user content before processing', async () => {
-      const props = createMockProps({
-        userContent: {
-          obj: ChatRoleEnum.Human,
-          value: [
-            {
-              file: {
-                type: ChatFileTypeEnum.image,
-                name: 'test.jpg',
-                url: 'https://example.com/test.jpg',
-                key: 'file-key-123'
+      const props = createMockProps(
+        {
+          userContent: {
+            obj: ChatRoleEnum.Human,
+            value: [
+              {
+                file: {
+                  type: ChatFileTypeEnum.image,
+                  name: 'test.jpg',
+                  url: 'https://example.com/test.jpg',
+                  key: 'file-key-123'
+                }
               }
-            }
-          ]
-        }
-      });
+            ]
+          }
+        },
+        { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
+      );
 
-      await pushChatRecords(props);
+      await runPreparedRound(props);
 
       // Verify that the URL was removed
       expect(props.userContent.value[0].file?.url).toBe('');
@@ -343,7 +364,7 @@ describe('pushChatRecords', () => {
     it('should create chat items and update chat record', async () => {
       const props = createMockProps({}, { appId: testAppId, teamId: testTeamId, tmbId: testTmbId });
 
-      await pushChatRecords(props);
+      await runPreparedRound(props);
 
       // Check chat items were created
       const chatItems = await findChatItemDocs({ appId: testAppId, chatId: props.chatId });
@@ -362,7 +383,7 @@ describe('pushChatRecords', () => {
       // Check chat record
       const chat = await findOneChatDoc({ appId: testAppId, chatId: props.chatId });
       expect(chat).toBeDefined();
-      expect(chat?.title).toBe('');
+      expect(chat?.title).toBe('Hello, how are you?');
       expect(String(chat?.teamId)).toBe(props.teamId);
     });
 
@@ -385,7 +406,7 @@ describe('pushChatRecords', () => {
         { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
       );
 
-      await pushChatRecords(props);
+      await runPreparedRound(props);
 
       const chat = await findOneChatDoc({ appId: testAppId, chatId: props.chatId });
       expect(chat?.variableList).toEqual([
@@ -404,8 +425,9 @@ describe('pushChatRecords', () => {
         { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
       );
 
-      await pushChatRecords(props);
-      expect(await findOneChatDoc({ appId: testAppId, chatId: props.chatId })).toBeNull();
+      await expect(runPreparedRound(props)).rejects.toThrow();
+      const chat = await findOneChatDoc({ appId: testAppId, chatId: props.chatId });
+      expect(chat?.variableList).toEqual([]);
     });
 
     it('should persist agent loop control values in AI chat item value', async () => {
@@ -457,7 +479,7 @@ describe('pushChatRecords', () => {
         { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
       );
 
-      await pushChatRecords(props);
+      await runPreparedRound(props);
 
       const aiItem = await findOneChatItemDoc({
         appId: testAppId,
@@ -495,7 +517,7 @@ describe('pushChatRecords', () => {
         { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
       );
 
-      await pushChatRecords(props);
+      await runPreparedRound(props);
       const { histories } = await getChatItems({
         sourceType: props.sourceType,
         sourceId: props.sourceId,
@@ -539,7 +561,7 @@ describe('pushChatRecords', () => {
         { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
       );
 
-      await pushChatRecords(props);
+      await runPreparedRound(props);
 
       const [aiItem, responseCount, log] = await Promise.all([
         findOneChatItemDoc({ appId: testAppId, chatId: props.chatId, obj: ChatRoleEnum.AI }),
@@ -574,7 +596,7 @@ describe('pushChatRecords', () => {
         { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
       );
 
-      await pushChatRecords(props);
+      await runPreparedRound(props);
 
       const logs = await findAppChatLogDocs({ appId: testAppId, chatId: props.chatId });
       expect(logs).toHaveLength(1);
@@ -599,7 +621,7 @@ describe('pushChatRecords', () => {
         { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
       );
 
-      await pushChatRecords(props);
+      await runPreparedRound(props);
 
       const logs = await findAppChatLogDocs({ appId: testAppId, chatId: props.chatId });
       expect(logs).toHaveLength(1);
@@ -624,7 +646,7 @@ describe('pushChatRecords', () => {
         { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
       );
 
-      await pushChatRecords(props);
+      await runPreparedRound(props);
 
       const [chat, aiItem, log, responseCount] = await Promise.all([
         findOneChatDoc({ appId: testAppId, chatId: props.chatId }),
@@ -656,9 +678,9 @@ describe('pushChatRecords', () => {
         },
         { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
       );
-      await pushChatRecords(firstProps);
+      await runPreparedRound(firstProps);
 
-      await pushChatRecords({
+      await runPreparedRound({
         ...firstProps,
         workflowRuntimeSummary: {
           ...firstProps.workflowRuntimeSummary,
@@ -698,7 +720,7 @@ describe('pushChatRecords', () => {
         { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
       );
 
-      // 预设 aiContent.dataId 并在 pushChatRecords 启动日志推送定时器之前先落库响应明细，消除 50ms 竞态。
+      // 预设 aiContent.dataId 并在 finalizeChatRound 启动日志推送定时器之前先落库响应明细，消除 50ms 竞态。
       await insertChatItemResponseDocs([
         {
           teamId: testTeamId,
@@ -716,7 +738,7 @@ describe('pushChatRecords', () => {
           }
         }
       ]);
-      await pushChatRecords(props);
+      await runPreparedRound(props);
 
       await vi.waitFor(() => expect(axiosPostMock).toHaveBeenCalledTimes(1));
 
@@ -736,7 +758,7 @@ describe('pushChatRecords', () => {
         { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
       );
 
-      await pushChatRecords(props1);
+      await runPreparedRound(props1);
 
       const props2 = createMockProps(
         {
@@ -746,7 +768,7 @@ describe('pushChatRecords', () => {
         { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
       );
 
-      await pushChatRecords(props2);
+      await runPreparedRound(props2);
 
       const chat = await findOneChatDoc({ appId: testAppId, chatId: props1.chatId });
       expect(chat?.metadata).toMatchObject({
@@ -761,6 +783,7 @@ describe('pushChatRecords', () => {
         {
           chatId: 'sandbox-security-chat',
           source: ChatSourceEnum.api,
+          publishSource: { type: ChatSourceEnum.api, id: testTmbId },
           metadata: {
             source: 'api',
             appSandboxEnabled: true
@@ -776,7 +799,7 @@ describe('pushChatRecords', () => {
         { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
       );
 
-      await pushChatRecords(props);
+      await runPreparedRound(props);
 
       const chat = await findOneChatDoc({ appId: testAppId, chatId: props.chatId });
       expect(chat?.metadata).toEqual({ source: 'api' });
@@ -791,6 +814,7 @@ describe('pushChatRecords', () => {
         {
           chatId: 'system-metadata-origin-ip',
           source: ChatSourceEnum.api,
+          publishSource: { type: ChatSourceEnum.api, id: testTmbId },
           metadata: {
             custom: 'keep',
             originIp: 12345
@@ -801,7 +825,7 @@ describe('pushChatRecords', () => {
         },
         { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
       );
-      await pushChatRecords(props1);
+      await runPreparedRound(props1);
 
       const chat1 = await findOneChatDoc({ appId: testAppId, chatId: props1.chatId });
       expect(chat1?.metadata).toEqual({
@@ -814,6 +838,7 @@ describe('pushChatRecords', () => {
         {
           chatId: props1.chatId,
           source: ChatSourceEnum.api,
+          publishSource: { type: ChatSourceEnum.api, id: testTmbId },
           metadata: {
             originIp: '8.8.8.8',
             extra: 'v2'
@@ -822,7 +847,7 @@ describe('pushChatRecords', () => {
         },
         { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
       );
-      await pushChatRecords(props2);
+      await runPreparedRound(props2);
 
       const chat2 = await findOneChatDoc({ appId: testAppId, chatId: props1.chatId });
       expect(chat2?.metadata).toEqual({
@@ -836,6 +861,7 @@ describe('pushChatRecords', () => {
         {
           chatId: props1.chatId,
           source: ChatSourceEnum.api,
+          publishSource: { type: ChatSourceEnum.api, id: testTmbId },
           metadata: {
             originIp: '1.2.3.4',
             extra: 'v3'
@@ -843,7 +869,7 @@ describe('pushChatRecords', () => {
         },
         { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
       );
-      await pushChatRecords(propsFollowUpWithoutSystemMetadata);
+      await runPreparedRound(propsFollowUpWithoutSystemMetadata);
 
       const chatFollowUp = await findOneChatDoc({ appId: testAppId, chatId: props1.chatId });
       expect(chatFollowUp?.metadata).toEqual({
@@ -864,7 +890,7 @@ describe('pushChatRecords', () => {
         },
         { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
       );
-      await pushChatRecords(props3);
+      await runPreparedRound(props3);
 
       const chat3 = await findOneChatDoc({ appId: testAppId, chatId: props3.chatId });
       expect(chat3?.metadata).toEqual({ custom: 'ok' });
@@ -873,6 +899,7 @@ describe('pushChatRecords', () => {
         {
           chatId: 'client-metadata-invalid-origin-ip',
           source: ChatSourceEnum.api,
+          publishSource: { type: ChatSourceEnum.api, id: testTmbId },
           metadata: {
             originIp: { spoof: true },
             custom: 'ok'
@@ -880,7 +907,7 @@ describe('pushChatRecords', () => {
         },
         { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
       );
-      await pushChatRecords(props4);
+      await runPreparedRound(props4);
 
       const chat4 = await findOneChatDoc({ appId: testAppId, chatId: props4.chatId });
       expect(chat4?.metadata).toEqual({ custom: 'ok' });
@@ -894,7 +921,7 @@ describe('pushChatRecords', () => {
         { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
       );
 
-      await pushChatRecords(props);
+      await runPreparedRound(props);
 
       const aiItem = await findOneChatItemDoc({
         appId: testAppId,
@@ -1321,7 +1348,7 @@ describe('pushChatRecords', () => {
         },
         { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
       );
-      await pushChatRecords(baseProps);
+      await runPreparedRound(baseProps);
 
       const { activeCheckpoint, answeringInterrupt, card } = await createCheckpointAndInterrupt({
         chatId,
@@ -2290,12 +2317,7 @@ describe('pushChatRecords', () => {
             ...r
           }))
         );
-      const appendRound = async (
-        chatId: string,
-        dataId: string,
-        text: string,
-        directPush = false
-      ) => {
+      const appendRound = async (chatId: string, dataId: string, text: string) => {
         const props = createMockProps(
           {
             chatId,
@@ -2304,7 +2326,6 @@ describe('pushChatRecords', () => {
           },
           { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
         );
-        if (directPush) return pushChatRecords(props);
         const prepared = await preChatRound({ ...props, responseChatItemId: dataId });
         try {
           await finalizeChatRound(props);
@@ -2329,7 +2350,7 @@ describe('pushChatRecords', () => {
         };
       };
 
-      // 1) 未回答旧尾卡（preChatRound 与 pushChatRecords）：窄投影读回且按下标更新保留兄弟元素与兄弟字段
+      // 1) 未回答旧尾卡（preChatRound）：窄投影读回且按下标更新保留兄弟元素与兄弟字段
       await seed('legacy-exp', [
         {
           dataId: 'old-ai',
@@ -2396,12 +2417,6 @@ describe('pushChatRecords', () => {
       expect(gptMsgs).toContainEqual(
         expect.objectContaining({ role: 'user', content: 'New normal question' })
       );
-
-      await seed('legacy-push', [
-        { dataId: 'old-ai', obj: ChatRoleEnum.AI, value: [{ interactive: legacyAsk }] }
-      ]);
-      await appendRound('legacy-push', 'r2', 'Hi', true);
-      expect((await load('legacy-push')).status).toBe('expired');
 
       // 2) 升级前已回答旧 Ask：追加新普通轮后仍保持 submitted
       await seed('legacy-ans', [
@@ -2499,8 +2514,8 @@ describe('pushChatRecords', () => {
         ['int-stop-stream', 'expired']
       ]);
 
-      // 2) 软删后迟到暂停：finalizeChatRound / pushChatRecords / updateInteractiveChat 均不得重建断点
-      for (const boundary of ['finalize', 'push', 'updateInteractive'] as const) {
+      // 2) 软删后迟到暂停：finalizeChatRound / updateInteractiveChat 均不得重建断点
+      for (const boundary of ['finalize', 'updateInteractive'] as const) {
         const chatId = `deleted-late-${boundary}`;
         const dataId = `ai-late-${boundary}`;
         const props = createMockProps(
@@ -2522,13 +2537,6 @@ describe('pushChatRecords', () => {
           } finally {
             await prepared.releaseGenerationLease?.();
           }
-        } else if (boundary === 'push') {
-          await createAiChatItem(chatId, `${dataId}-seed`, []);
-          await updateOneChatDoc(
-            { appId: testAppId, chatId },
-            { $set: { deleteTime: new Date() } }
-          );
-          await pushChatRecords(props);
         } else {
           const seeded = await createCheckpointAndInterrupt({
             chatId,
@@ -2550,8 +2558,8 @@ describe('pushChatRecords', () => {
         expect(await findActiveCkpt(chatId)).toBeNull();
       }
 
-      // 3) 正常未删除新会话 pushChatRecords upsert 仍正常写入活跃断点
-      await pushChatRecords(
+      // 3) 正常未删除新会话 finalizeChatRound 仍正常写入活跃断点
+      await runPreparedRound(
         createMockProps(
           {
             chatId: 'active-upsert-suspend-chat',
@@ -2681,7 +2689,7 @@ describe('pushChatRecords', () => {
     it('aborts transaction without overwriting committed continuation when interactive item snapshot is stale', async () => {
       const chatId = 'interactive-stale-snapshot-chat';
       const dataId = 'stale-ai-1';
-      await pushChatRecords(
+      await runPreparedRound(
         createMockProps(
           {
             chatId,

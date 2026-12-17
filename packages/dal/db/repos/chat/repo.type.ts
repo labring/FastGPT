@@ -495,26 +495,6 @@ export const FinalizeChatRoundWriteSchema = z.object({
 });
 export type FinalizeChatRoundWriteInput = z.input<typeof FinalizeChatRoundWriteSchema>;
 
-export const UpsertPushChatRoundWriteSchema = z.object({
-  sourceType: ChatSourceTypeSchema,
-  sourceId: EntityIdStringSchema,
-  chatId: ChatIdSchema.min(1),
-  teamId: EntityIdStringSchema,
-  tmbId: EntityIdStringSchema,
-  appVersionId: EntityIdStringSchema.optional(),
-  variableList: LooseVariableListSchema.optional(),
-  welcomeText: z.string().optional(),
-  variables: PlainRecordSchema,
-  pluginInputs: LoosePluginInputsSchema.optional(),
-  outLinkUid: z.string().optional(),
-  metadata: PlainRecordSchema,
-  now: PersistedDateSchema,
-  llmInputTokensDelta: z.number(),
-  llmOutputTokensDelta: z.number(),
-  errorCountDelta: z.number().int().nonnegative()
-});
-export type UpsertPushChatRoundWriteInput = z.input<typeof UpsertPushChatRoundWriteSchema>;
-
 export const UpdateInteractiveChatRoundWriteSchema = z.object({
   sourceType: ChatSourceTypeSchema,
   sourceId: EntityIdStringSchema,
@@ -657,12 +637,6 @@ export type ChatRepository = {
       data: FinalizeChatRoundWriteInput;
     } & DbWriteOptions
   ) => Promise<boolean>;
-
-  upsertPushRound: (
-    params: {
-      data: UpsertPushChatRoundWriteInput;
-    } & DbWriteOptions
-  ) => Promise<void>;
 
   updateInteractiveRound: (
     params: {

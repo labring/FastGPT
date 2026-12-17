@@ -54,7 +54,6 @@ import {
   SyncFeedbackFlagsWriteSchema,
   UpdateHistoryFieldsWriteSchema,
   UpdateInteractiveChatRoundWriteSchema,
-  UpsertPushChatRoundWriteSchema,
   type ChatAccessRecordDTO,
   type ChatAppLogExportStream,
   type ChatAppLogFilter,
@@ -81,8 +80,7 @@ import {
   type FinalizeChatRoundWriteInput,
   type SyncFeedbackFlagsWriteInput,
   type UpdateHistoryFieldsWriteInput,
-  type UpdateInteractiveChatRoundWriteInput,
-  type UpsertPushChatRoundWriteInput
+  type UpdateInteractiveChatRoundWriteInput
 } from '../repo.type';
 import { chatMongoCollection, type ChatMongoDoc } from './schema';
 
@@ -1093,69 +1091,6 @@ export class MongoChatRepository
       { ...txOpts, ignoreUndefined: true }
     );
     return (res.matchedCount ?? 0) > 0;
-  }
-
-  async upsertPushRound({
-    data,
-    tx
-  }: { data: UpsertPushChatRoundWriteInput } & DbWriteOptions): Promise<void> {
-    const txOpts = this.txOpts(tx);
-    const parsed = UpsertPushChatRoundWriteSchema.parse(data);
-    const sourceFilter = this.buildSourceFilter({
-      sourceType: parsed.sourceType,
-      sourceId: parsed.sourceId
-    });
-    if (sourceFilter === null) {
-      return;
-    }
-
-    const setFields = omitUndefinedFields({
-      teamId: this.oid(parsed.teamId),
-      tmbId: this.oid(parsed.tmbId),
-      sourceType: parsed.sourceType,
-      appId: this.oid(parsed.sourceId),
-      appVersionId: parsed.appVersionId !== undefined ? this.oid(parsed.appVersionId) : undefined,
-      chatId: parsed.chatId,
-      variableList: parsed.variableList,
-      welcomeText: parsed.welcomeText,
-      variables: parsed.variables,
-      pluginInputs: parsed.pluginInputs,
-      outLinkUid: parsed.outLinkUid,
-      metadata: parsed.metadata,
-      updateTime: parsed.now
-    });
-
-    const writeOpts = this.isInActiveTransaction(txOpts)
-      ? { ...txOpts, upsert: true, ignoreUndefined: true }
-      : {
-          ...txOpts,
-          upsert: true,
-          ignoreUndefined: true,
-          writeConcern: { w: 1 as const, journal: false }
-        };
-
-    await this.withUniqueConflict(
-      () =>
-        this.model.updateOne(
-          {
-            ...sourceFilter,
-            chatId: parsed.chatId
-          },
-          {
-            $set: setFields,
-            $setOnInsert: {
-              createTime: parsed.now
-            },
-            $inc: {
-              'summary.llmInputTokens': parsed.llmInputTokensDelta,
-              'summary.llmOutputTokens': parsed.llmOutputTokensDelta,
-              ...(parsed.errorCountDelta > 0 ? { errorCount: parsed.errorCountDelta } : {})
-            }
-          },
-          writeOpts
-        ),
-      { constraint: 'sourceType_appId_chatId' }
-    );
   }
 
   async updateInteractiveRound({
