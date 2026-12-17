@@ -1144,6 +1144,9 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
   it('registers appMongoCollection in coreMongoCollections, upgrades legacy 12 indexes in place without drift, and uses covered IXSCAN without COLLSCAN', async () => {
     expect(coreMongoCollections).toContain(appMongoCollection);
     expect(appMongoCollection.schema.path('chatConfig.entryPoints')?.instance).toBe('Array');
+    expect(appMongoCollection.indexes.some((index) => 'resourceRefs.skillIds' in index.key)).toBe(
+      false
+    );
 
     const harness = await createMongoTestHarness({ collections: [appMongoCollection] });
     try {

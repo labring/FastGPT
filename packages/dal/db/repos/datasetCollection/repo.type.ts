@@ -1079,7 +1079,6 @@ export type DatasetCollectionRepository = {
       requiredAllTagIds?: readonly string[];
       anyTagIds?: readonly string[];
       andValueFilters?: readonly DatasetCollectionTagPrefilterClause[];
-      useTagIndexHint?: boolean;
     } & DbReadOptions
   ) => Promise<DatasetCollectionTagCandidateDTO[]>;
   aggregateUsedTagValues: (

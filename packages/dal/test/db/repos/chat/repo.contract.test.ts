@@ -182,6 +182,10 @@ describe('ChatRepository Phase 1A purity, schema & OceanBase guards', () => {
     await expect(new LegacyProbeModel(payload).validate()).resolves.toBeUndefined();
     await expect(new DalProbeModel(payload).validate()).resolves.toBeUndefined();
 
+    const retiredLegacyIndexKeys = new Set([
+      JSON.stringify({ teamId: 1, updateTime: -1 }),
+      JSON.stringify({ shareId: 1, outLinkUid: 1, updateTime: -1 })
+    ]);
     expect(
       chatMongoCollection.indexes
         .filter((index) => index.options?.name !== 'fg_chats_retention_cursor')
@@ -191,11 +195,13 @@ describe('ChatRepository Phase 1A purity, schema & OceanBase guards', () => {
           partialFilterExpression: options?.partialFilterExpression
         }))
     ).toEqual(
-      LEGACY_CHAT_INDEXES.map(({ key, options }) => ({
-        key,
-        unique: options?.unique,
-        partialFilterExpression: options?.partialFilterExpression
-      }))
+      LEGACY_CHAT_INDEXES.filter(({ key }) => !retiredLegacyIndexKeys.has(JSON.stringify(key))).map(
+        ({ key, options }) => ({
+          key,
+          unique: options?.unique,
+          partialFilterExpression: options?.partialFilterExpression
+        })
+      )
     );
   });
 

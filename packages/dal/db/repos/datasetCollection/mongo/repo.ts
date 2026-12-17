@@ -2737,7 +2737,6 @@ export class MongoDatasetCollectionRepository
     requiredAllTagIds,
     anyTagIds,
     andValueFilters,
-    useTagIndexHint = false,
     tx,
     useReadReplica = true
   }: {
@@ -2746,7 +2745,6 @@ export class MongoDatasetCollectionRepository
     requiredAllTagIds?: readonly string[];
     anyTagIds?: readonly string[];
     andValueFilters?: readonly DatasetCollectionTagPrefilterClause[];
-    useTagIndexHint?: boolean;
   } & DbReadOptions): Promise<DatasetCollectionTagCandidateDTO[]> {
     const readOpts = this.readOpts({ tx, useReadReplica });
     const teamOid = this.tryOid(teamId);
@@ -2813,11 +2811,7 @@ export class MongoDatasetCollectionRepository
       filter.$and = valueMatches;
     }
 
-    const query = this.model.find(filter, TAG_CANDIDATE_PROJECTION, readOpts);
-    if (useTagIndexHint && valueMatches.length === 0) {
-      query.hint({ teamId: 1, datasetId: 1, 'tags.tagId': 1 });
-    }
-    const rows = await query.lean();
+    const rows = await this.model.find(filter, TAG_CANDIDATE_PROJECTION, readOpts).lean();
     return this.parseList(rows, DatasetCollectionTagCandidateReadSchema);
   }
 

@@ -10,8 +10,7 @@ import { getRootUser } from '@test/datas/users';
 
 const COLLECTION_COUNT = 5_000;
 const HIT_EVERY = 20;
-const TAG_INDEX_KEY = { teamId: 1, datasetId: 1, 'tags.tagId': 1 } as const;
-const TAG_INDEX_NAME = 'teamId_1_datasetId_1_tags.tagId_1';
+const TAG_INDEX_NAME = 'teamId_1_datasetId_1_tags.tagId_1_tags.value_1';
 
 const findIndexName = (stage: unknown): string | undefined => {
   if (!stage || typeof stage !== 'object') return;
@@ -66,7 +65,6 @@ describe('dataset collection tag index', () => {
         { teamId: new Types.ObjectId(root.teamId), datasetId, 'tags.tagId': targetTagId },
         { projection: { _id: 1 } }
       )
-      .hint(TAG_INDEX_KEY)
       .explain('executionStats');
     const explain = (Array.isArray(rawExplain) ? rawExplain[0] : rawExplain) as {
       queryPlanner?: { winningPlan?: unknown };

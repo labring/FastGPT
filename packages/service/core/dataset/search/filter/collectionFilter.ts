@@ -340,11 +340,9 @@ export async function filterCollectionByKeyValueTags({
 
     let requiredAllTagIds: string[] | undefined;
     let anyTagIds: string[] | undefined;
-    let useTagIndexHint = false;
 
     if (positiveAndTagIds.length > 0) {
       requiredAllTagIds = positiveAndTagIds;
-      useTagIndexHint = true;
     } else if ($and.length === 0 && $or.length > 0) {
       const allOrPositive = $or.every((cond) => {
         const tagName = Object.keys(cond)[0];
@@ -359,7 +357,6 @@ export async function filterCollectionByKeyValueTags({
           .filter((id): id is string => Boolean(id));
         if (positiveOrTagIds.length > 0) {
           anyTagIds = positiveOrTagIds;
-          useTagIndexHint = true;
         }
       }
     }
@@ -445,7 +442,6 @@ export async function filterCollectionByKeyValueTags({
       ...(requiredAllTagIds !== undefined ? { requiredAllTagIds } : {}),
       ...(anyTagIds !== undefined ? { anyTagIds } : {}),
       ...(andValueFilters.length > 0 ? { andValueFilters } : {}),
-      useTagIndexHint: useTagIndexHint && andValueFilters.length === 0,
       useReadReplica: true
     });
 
