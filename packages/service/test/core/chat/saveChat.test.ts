@@ -164,6 +164,7 @@ describe('saveChat', () => {
         ...roundProps,
         chatId: prepared.chatId
       });
+      await prepared.titleGeneration;
     } finally {
       await prepared.releaseGenerationLease?.();
     }
@@ -419,13 +420,21 @@ describe('saveChat', () => {
         {
           chatId: 'chat-variable-list-invalid',
           appChatConfig: {
-            variables: [{ key: 'broken', type: VariableInputEnum.input }]
+            variables: [{ key: 'broken', description: '', type: VariableInputEnum.input }]
           } as any
         },
         { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
       );
 
-      await expect(runPreparedRound(props)).rejects.toThrow();
+      await expect(runPreparedRound(props)).rejects.toMatchObject({
+        name: 'ZodError',
+        issues: expect.arrayContaining([
+          expect.objectContaining({
+            code: 'invalid_type',
+            path: [0, 'label']
+          })
+        ])
+      });
       const chat = await findOneChatDoc({ appId: testAppId, chatId: props.chatId });
       expect(chat?.variableList).toEqual([]);
     });
