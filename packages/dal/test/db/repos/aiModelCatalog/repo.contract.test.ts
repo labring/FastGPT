@@ -19,7 +19,8 @@ import {
 import { AIModelCatalogRepoToken } from '@fastgpt/dal/db/repos/aiModelCatalog/repo';
 import {
   AIModelCatalogDomainReadSchema,
-  AIModelCatalogScopeSchema
+  AIModelCatalogScopeSchema,
+  UpsertSystemDefaultModelIdsWriteSchema
 } from '@fastgpt/dal/db/repos/aiModelCatalog/repo.type';
 import {
   AI_MODEL_CATALOG_COLLECTION_NAME,
@@ -293,6 +294,44 @@ describe('AIModelCatalogRepository live contract (Phase 1A MongoDB)', () => {
         await repo.upsertSystemDefaultModelIds({ defaultModelIds: {} });
         expect(await repo.findSystemDefaultModelIds()).toEqual({});
         expect(await repo.readRevision({ scope: { scope: ModelScopeEnum.system } })).toBe(1);
+      });
+
+      it('normalizes legacy BSON null slots in defaultModelIds on read while keeping UpsertSystemDefaultModelIdsWriteSchema strict', async () => {
+        const llmId = createEntityId();
+        await ctx.insertRawRow({
+          table: AI_MODEL_CATALOG_COLLECTION_NAME,
+          row: {
+            _id: new Types.ObjectId(),
+            scope: ModelScopeEnum.system,
+            defaultModelIds: {
+              llm: llmId,
+              embedding: null,
+              tts: null,
+              stt: null,
+              rerank: null,
+              datasetTextLLM: null,
+              datasetImageLLM: null,
+              chatTitleLLM: null
+            },
+            catalogRevision: 4
+          }
+        });
+
+        const loaded = await repo.findByScope({ scope: { scope: ModelScopeEnum.system } });
+        expect(loaded?.defaultModelIds).toEqual({ llm: llmId });
+        expect(
+          Object.prototype.hasOwnProperty.call(loaded?.defaultModelIds ?? {}, 'embedding')
+        ).toBe(false);
+        const defaultIds = await repo.findSystemDefaultModelIds();
+        expect(defaultIds).toEqual({ llm: llmId });
+        expect(Object.prototype.hasOwnProperty.call(defaultIds, 'embedding')).toBe(false);
+
+        expect(() => UpsertSystemDefaultModelIdsWriteSchema.parse({ embedding: null })).toThrow();
+        await expect(
+          Reflect.apply(repo.upsertSystemDefaultModelIds, repo, [
+            { defaultModelIds: { embedding: null } }
+          ])
+        ).rejects.toThrow();
       });
 
       it('isolates narrow projection reads from unrelated corrupted fields while failing fast on corrupted projected fields', async () => {

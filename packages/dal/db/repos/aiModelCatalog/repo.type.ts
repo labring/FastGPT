@@ -3,7 +3,11 @@ import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/str
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import { ModelScopeEnum } from '@fastgpt/global/core/ai/constants';
-import { ModelDefaultIdsSchema, type ModelDefaultIds } from '@fastgpt/global/core/ai/model/default';
+import {
+  ModelDefaultIdsReadSchema,
+  ModelDefaultIdsSchema,
+  type ModelDefaultIds
+} from '@fastgpt/global/core/ai/model/default';
 import { modelIssueStatuses, teamModelImpactStatuses } from '@fastgpt/global/core/ai/model/issue';
 import { nullishToDefault } from '../../parse';
 import type { DbReadOptions, DbSession } from '../../types';
@@ -27,7 +31,7 @@ export const AIModelCatalogDomainReadSchema = z.object({
     reason: '模型目录按 system/team 作用域物理分桶与唯一索引隔离，非法作用域不可静默降级'
   }),
   teamId: optionalNullToUndefined(EntityIdSchema),
-  defaultModelIds: nullishToDefault(ModelDefaultIdsSchema, () => ({})),
+  defaultModelIds: nullishToDefault(ModelDefaultIdsReadSchema, () => ({})),
   catalogRevision: nullishToDefault(z.number().int().min(0), 0)
 });
 export type AIModelCatalogDomainDTO = z.infer<typeof AIModelCatalogDomainReadSchema>;
