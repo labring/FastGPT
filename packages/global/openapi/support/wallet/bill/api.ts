@@ -50,6 +50,7 @@ const BillMetadataSchema = z
     grantedPlanCount: IntSchema.optional().meta({ example: 1, description: '赠送套餐数' })
   })
   .catchall(z.unknown())
+  .transform(({ wecomLicense: _internalWecomLicense, ...rest }) => rest)
   .meta({
     example: { payWay: BillPayWayEnum.wx, month: 1 },
     description: '订单业务元数据'
