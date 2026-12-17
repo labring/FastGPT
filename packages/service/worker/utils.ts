@@ -201,6 +201,9 @@ export type WorkerTaskResourceController = {
  * 回调只服务当前任务，处理中间事件期间仍占用任务槽位。
  */
 export type WorkerRunHandlers = {
+  /** 仅收紧当前任务的排队和执行时限，不改变同池其他任务。 */
+  queueTimeoutMs?: number;
+  taskTimeoutMs?: number;
   /** 仅主线程调用，包含准入拒绝、超时和取消等未收到 worker 回包的终态。 */
   onFinished?: (event: Extract<WorkerPoolEvent, { type: 'finished' }>) => void;
   signal?: AbortSignal;
@@ -287,9 +290,11 @@ export class WorkerTaskResourceLimitError extends Error {
 
 export class WorkerTaskQueueTimeoutError extends Error {
   constructor(queueTimeoutMs: number) {
-    super(
-      `Worker resources remained busy for ${Math.ceil(queueTimeoutMs / 60_000)} minutes. Try again later.`
-    );
+    const duration =
+      queueTimeoutMs % 60_000 === 0
+        ? `${queueTimeoutMs / 60_000} minutes`
+        : `${Math.ceil(queueTimeoutMs / 1000)} seconds`;
+    super(`Worker resources remained busy for ${duration}. Try again later.`);
     this.name = 'WorkerTaskQueueTimeoutError';
   }
 }
@@ -800,8 +805,9 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
         ...this.getPoolSnapshot(resourceSnapshot)
       });
 
+      const taskTimeoutMs = Math.min(this.taskTimeoutMs, task.handlers?.taskTimeoutMs ?? Infinity);
       workerItem.timeoutId = setTimeout(() => {
-        const error = new WorkerTaskExecutionTimeoutError(this.taskTimeoutMs);
+        const error = new WorkerTaskExecutionTimeoutError(taskTimeoutMs);
         this.logger.error('Worker task execution timeout', {
           eventName: 'worker.task.execution_timeout',
           workerName: this.name,
@@ -814,7 +820,7 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
           ...this.getPoolSnapshot()
         });
         this.deleteWorker(workerItem.id, error, 'execution_timeout');
-      }, this.taskTimeoutMs);
+      }, taskTimeoutMs);
 
       try {
         workerItem.worker.postMessage(
@@ -911,8 +917,11 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
         return true;
       };
 
-      if (this.resourcePolicy) {
-        const queueTimeoutMs = this.resourcePolicy.queueTimeoutMs;
+      const queueTimeoutMs = Math.min(
+        this.resourcePolicy?.queueTimeoutMs ?? Infinity,
+        handlers?.queueTimeoutMs ?? Infinity
+      );
+      if (Number.isFinite(queueTimeoutMs)) {
         task.queueTimeoutId = setTimeout(() => {
           if (!removeQueuedTask()) return;
 

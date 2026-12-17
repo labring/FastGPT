@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
+import TurndownService from 'turndown';
 import { html2md } from '@fastgpt/service/worker/htmlStr2Md/utils';
 
 describe('html2md 性能和功能测试', () => {
@@ -147,6 +148,26 @@ describe('html2md 性能和功能测试', () => {
       expect(result.rawText).toBe('| Name | |\n| --- | --- |\n| Cable | 9 EUR |');
     });
 
+    it('表格保留单元格换行、竖线转义和跨列补齐', async () => {
+      const html =
+        '<table><thead><tr><td align="right">A|B<br>C</td><th>bbb</th></tr></thead>' +
+        '<tr><td colspan="3">x||y</td></tr></table>';
+      expect((await html2md(html)).rawText).toBe(
+        '| A\\|B <br>C | bbb | |\n| --- | --- | --- |\n| x\\|y | | |'
+      );
+    });
+
+    it('相邻的单格表和仅有标题的空表保留段落分隔', async () => {
+      const html = '<table><tr><td>foo</td></tr></table><table><caption>x</caption></table>';
+      expect((await html2md(html)).rawText).toBe('foo\n\nx');
+    });
+
+    it('单元格的 colspan 超出上限时最多扩展为 1000 列', async () => {
+      const html = '<table><tr><td>A</td></tr><tr><td colspan="1001">B</td></tr></table>';
+      const { rawText } = await html2md(html);
+      expect(rawText.split('\n')[1]).toBe(`|${' --- |'.repeat(1000)}`);
+    });
+
     it('should write a caption above the table instead of between its rows', async () => {
       // The caption's text used to sit in front of the first row, so no row
       // got a divider and nothing on the page was a table.
@@ -191,7 +212,132 @@ describe('html2md 性能和功能测试', () => {
     });
   });
 
+  describe('简单大表与通用路径兼容', () => {
+    const row = '<tr><td>甲</td><td><a href="/item/1">查看</a></td></tr>';
+    const table = `<table><tbody><tr><th>名称</th><th>详情</th></tr>${row.repeat(400)}</tbody></table>`;
+    const markdown = `| 名称 | 详情 |\n| --- | --- |${'\n| 甲 | [查看](/item/1) |'.repeat(400)}`;
+
+    it('整张表直接生成 Markdown，带标题和正文时只为外围构建 DOM', async () => {
+      const render = vi.spyOn(TurndownService.prototype, 'turndown');
+      try {
+        expect((await html2md(table)).rawText).toBe(markdown);
+        expect(render).not.toHaveBeenCalled();
+        const html = `<article><h2>清单</h2>${table}<p>附注</p></article>`;
+        expect((await html2md(html)).rawText).toBe(`## 清单\n\n${markdown}\n\n附注`);
+        expect(render).toHaveBeenCalledTimes(1);
+        expect(render.mock.calls[0][0]).not.toContain('<td>');
+      } finally {
+        render.mockRestore();
+      }
+    });
+
+    it('最后一个单元格出现实体、合并列或列数变化时，整表回到通用规则', async () => {
+      const last = (cells: string) => table.replace('</tbody>', `<tr>${cells}</tr></tbody>`);
+      expect((await html2md(last('<td>乙&amp;丙</td><td>1|2</td>'))).rawText).toBe(
+        `${markdown}\n| 乙&丙 | 1\\|2 |`
+      );
+      expect((await html2md(last('<td colspan="2">合计</td>'))).rawText).toBe(
+        `${markdown}\n| 合计 | |`
+      );
+      expect((await html2md(last('<td>合计</td>'))).rawText).toBe(`${markdown}\n| 合计 |`);
+    });
+
+    it('不能把脚本、注释或代码块里的表格当成独立表格', async () => {
+      const html = `<script>${table}</script><!--${table}--><p>正文</p>`;
+      expect((await html2md(html)).rawText).toBe('正文');
+      expect((await html2md(`<pre><code>${table}</code></pre>`)).rawText).toContain('甲查看');
+    });
+
+    it('两位数编号仍按四个空格缩进续行，含空格链接使用尖括号', async () => {
+      const list = '<ol start="10"><li>正文<br>换行<ul><li>说明</li></ul></li><li>末尾</li></ol>';
+      expect((await html2md(list)).rawText).toBe('10. 正文  \n    换行\n    - 说明\n11. 末尾');
+      expect((await html2md('<a href="/a b">文件</a>')).rawText).toBe('[文件](</a b>)');
+    });
+  });
+
+  describe('单张表格降级', () => {
+    const normal =
+      '<table><tr><th>名称</th><th>价格</th></tr><tr><td>苹果</td><td>5</td></tr></table>';
+    const markdown = '| 名称 | 价格 |\n| --- | --- |\n| 苹果 | 5 |';
+
+    it('零跨度沿用原有格式，非法行跨度只保留可见文字', async () => {
+      const zero = normal.replace('<td>', '<td colspan="0" rowspan="0">');
+      const invalid = normal.replace('<td>', '<td rowspan="-1">');
+      expect((await html2md(zero + invalid)).rawText).toBe(`${markdown}\n\n名称\t价格\n苹果\t5`);
+    });
+
+    it('非法跨列值只将当前表格转为分行文本，保留标题和可见内容', async () => {
+      const bad =
+        '<table><caption>说明</caption><tr><td colspan="bad"><strong>甲</strong></td>' +
+        '<td>乙<br>丙<script>hidden</script><style>hidden</style></td></tr>' +
+        '<tr><td><i>丁</i></td><td><img alt="戊" src="/photo"></td></tr></table>';
+      const { rawText } = await html2md(`<p>前文</p>${bad}${normal}<p>后文</p>`);
+      expect(rawText).toBe(`前文\n\n说明\n甲\t乙 丙\n丁\t戊\n\n${markdown}\n\n后文`);
+    });
+
+    it('极深嵌套的表格降级时清理子树也不能丢失整页', async () => {
+      const deep = '<span>'.repeat(20000) + '甲' + '</span>'.repeat(20000);
+      const bad = `<table><tr><td colspan="-1">${deep}</td><td>乙</td></tr></table>`;
+      expect((await html2md(bad + normal)).rawText).toBe(`甲\t乙\n\n${markdown}`);
+    });
+
+    it('跨列补位总量过大时保留全部行，不消耗后续表格的预算', async () => {
+      const rows = Array.from({ length: 500 }, (_, i) => `记录${i}`);
+      const bad = `<table>${rows.map((s) => `<tr><td colspan="1000">${s}</td></tr>`).join('')}</table>`;
+      const { rawText } = await html2md(bad + normal);
+      expect(rawText.length).toBeLessThan(bad.length);
+      expect(rawText).toBe(`${rows.join('\n')}\n\n${markdown}`);
+    });
+
+    it('同页多张表共享空列预算，先保留已转换的表格', async () => {
+      const row = '<tr><td colspan="1000">宽行</td></tr>';
+      const table = `<table>${row.repeat(90)}</table>`;
+      const { rawText } = await html2md(table + table + normal);
+      const [first, second, last] = rawText.split('\n\n');
+      expect(first.split('\n')[1]).toBe(`|${' --- |'.repeat(1000)}`);
+      expect(second).toBe(Array(90).fill('宽行').join('\n'));
+      expect(last).toBe(markdown);
+    });
+
+    it('子节点转换抛错时只降级出错的表，图片不重复上传，表外错误仍上抛', async () => {
+      const escape = TurndownService.prototype.escape;
+      const spy = vi.spyOn(TurndownService.prototype, 'escape').mockImplementation(function (
+        this: TurndownService,
+        text
+      ) {
+        if (text === '坏单元格') throw new Error('fixture conversion failed');
+        return escape.call(this, text);
+      });
+      try {
+        const bad = '<table><tr><td>坏单元格</td><td>仍保留</td></tr></table>';
+        const uploadFile = vi.fn(async () => ({ key: 'test/image.png' }));
+        const html = `<h1>前文</h1>${bad}${normal}${bad}<p>后文</p><img src="data:image/png;base64,iVBORw0KGgo="/>`;
+        const { rawText } = await html2md(html, { uploadFile });
+        expect(rawText).toBe(
+          `# 前文\n\n坏单元格\t仍保留\n\n${markdown}\n\n坏单元格\t仍保留\n\n后文\n\n![](test/image.png)`
+        );
+        expect(uploadFile).toHaveBeenCalledTimes(1);
+        await expect(html2md(`${normal}<p>坏单元格</p>`, { uploadFile })).rejects.toThrow(
+          'fixture conversion failed'
+        );
+      } finally {
+        spy.mockRestore();
+      }
+    });
+  });
+
   describe('性能测试', () => {
+    it('长表格在保留全部行的同时避免逐单元格扫描整表', async () => {
+      const row = `<tr>${'<td>value1</td>'.repeat(6)}</tr>`;
+      const html = `<table>${row.repeat(800)}</table>`;
+      const start = performance.now();
+      const { rawText } = await html2md(html);
+      const duration = performance.now() - start;
+      const line = `|${' value1 |'.repeat(6)}`;
+      expect(rawText).toBe(`${line}\n|${' --- |'.repeat(6)}${`\n${line}`.repeat(799)}`);
+      expect(duration).toBeLessThan(2000);
+    });
+
     it('小型 HTML 文档性能(~10KB)', async () => {
       const html = '<p>' + 'Hello World '.repeat(1000) + '</p>';
 
