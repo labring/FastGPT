@@ -1,6 +1,10 @@
 import { createDefaultInstanceConfig } from '@test/utils/instanceConfigSnapshot';
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { getWorkerResourceLimits, WorkerNameEnum } from '@fastgpt/service/worker/utils';
+import { assert, describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import {
+  type getWorkerController,
+  getWorkerResourceLimits,
+  WorkerNameEnum
+} from '@fastgpt/service/worker/utils';
 import { countPromptTokensInWorker } from '@fastgpt/service/worker/countGptMessagesTokens/count';
 import { availableParallelism } from 'node:os';
 
@@ -11,7 +15,9 @@ const { mockRun, mockGetWorkerController, mockUploadImage2S3Bucket, mockEnv } = 
   const mockRun = vi.fn();
   return {
     mockRun,
-    mockGetWorkerController: vi.fn(() => ({ run: mockRun })),
+    mockGetWorkerController: vi.fn((_options: Parameters<typeof getWorkerController>[0]) => ({
+      run: mockRun
+    })),
     mockUploadImage2S3Bucket: vi.fn(),
     mockEnv: {
       PARSE_FILE_TIMEOUT_SECONDS: 300
@@ -179,6 +185,7 @@ describe('worker/function', () => {
       expect(poolCfg.taskTimeoutMs).toBe(5 * 60 * 1000);
       expect(poolCfg.maxTasksPerWorker).toBe(100);
       expect(poolCfg.resourceLimits).toBeUndefined();
+      assert.isDefined(poolCfg.resourcePolicy);
       expect(poolCfg.resourcePolicy.queueTimeoutMs).toBe(30 * 60 * 1000);
       expect(poolCfg.idleWorkerTimeoutMs).toBe(60 * 1000);
       expect(poolCfg.minIdleWorkers).toBe(1);
@@ -193,6 +200,7 @@ describe('worker/function', () => {
       expect(runArg.sharedBuffer).toBeUndefined();
       expect(poolCfg.resourcePolicy.getTaskResourceBytes(runArg)).toBe(32 * 1024 * 1024 + 17);
       const resourceSnapshot = poolCfg.resourcePolicy.getResourceSnapshot();
+      assert.isDefined(resourceSnapshot.memoryDetails);
       expect(resourceSnapshot.availableResourceBytes).toBe(
         resourceSnapshot.memoryDetails.currentlySchedulableMemoryBytes
       );
@@ -643,6 +651,8 @@ describe('worker/function', () => {
       const poolCfg = mockGetWorkerController.mock.calls[0][0];
       expect(poolCfg.name).toBe(WorkerNameEnum.htmlStr2Md);
       expect(poolCfg.maxReservedThreads).toBe(Math.min(availableParallelism(), 8));
+      assert(typeof poolCfg.resourceLimits === 'function');
+      assert.isDefined(poolCfg.resourcePolicy);
       expect(poolCfg.resourceLimits()).toEqual(
         getWorkerResourceLimits({ maxOldGenerationSizeMbCap: 1024 })
       );
@@ -654,7 +664,19 @@ describe('worker/function', () => {
       expect(poolCfg.idleWorkerTimeoutMs).toBe(60 * 1000);
       expect(poolCfg.minIdleWorkers).toBe(1);
 
-      expect(mockRun).toHaveBeenCalledWith({ html: '<h1>Title</h1>' });
+      expect(mockRun).toHaveBeenCalledWith({ html: '<h1>Title</h1>' }, undefined, undefined);
+    });
+
+    it('仅向当前 HTML 任务传递调用方的取消信号和时限', async () => {
+      mockRun.mockResolvedValueOnce({ rawText: 'page' });
+      const options = {
+        signal: new AbortController().signal,
+        queueTimeoutMs: 30_000,
+        taskTimeoutMs: 200_000
+      };
+      await htmlToMarkdown('page', options);
+      expect(mockRun).toHaveBeenCalledWith({ html: 'page' }, undefined, options);
+      expect(mockGetWorkerController.mock.calls[0][0].taskTimeoutMs).toBe(300_000);
     });
 
     it('随 HTML 解析阈值更新 worker 环境版本，保留零值', async () => {
@@ -685,7 +707,7 @@ describe('worker/function', () => {
       const result = await htmlToMarkdown(null);
 
       expect(result).toBe('');
-      expect(mockRun).toHaveBeenCalledWith({ html: '' });
+      expect(mockRun).toHaveBeenCalledWith({ html: '' }, undefined, undefined);
     });
   });
 });
