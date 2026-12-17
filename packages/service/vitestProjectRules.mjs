@@ -26,5 +26,6 @@ export const SERVICE_UNIT_TEST_DB_EXCEPTIONS = [
   'test/core/ai/llm/request/createLLMResponse.test.ts',
   'test/core/ai/llm/request/createLLMResponse.contract.test.ts',
   'test/core/workflow/dispatch/**/*.test.ts',
+  'test/core/workflow/memo/service.test.ts',
   'test/core/workflow/resource/service.test.ts'
 ];
