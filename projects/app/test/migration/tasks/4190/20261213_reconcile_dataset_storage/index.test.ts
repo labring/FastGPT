@@ -659,7 +659,11 @@ describe('dataset storage migration', () => {
 
     await expect(reconcileDatasetStorage(context)).rejects.toThrow('Invalid chunk reference');
     expect(await context.getFailedRecords()).toMatchObject([
-      { stageKey: 'chunks', data: { chunkId: String(objectChunk._id) } }
+      {
+        stageKey: 'chunks',
+        data: { chunkId: String(objectChunk._id) },
+        reason: { message: 'Invalid non-array object indexes' }
+      }
     ]);
     expect(await chunks().findOne({ _id: objectChunk._id })).toMatchObject({
       indexes: objectIndexes

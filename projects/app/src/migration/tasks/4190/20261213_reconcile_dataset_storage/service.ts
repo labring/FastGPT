@@ -8,6 +8,7 @@ import {
   type VectorScope
 } from '@fastgpt/dal/db/repos/vectorTask/repo.type';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import {
   DatasetDataIndexStatusEnum,
   DatasetDataIndexTypeEnum
@@ -305,7 +306,11 @@ export async function scanChunks(context: SystemMigrationContext, state: Dataset
           {
             stageKey: 'chunks',
             data: { chunkId: String(row._id) },
-            reason: { message: 'Invalid vector ID or scope' }
+            reason: {
+              message: row.indexesInvalidObject
+                ? 'Invalid non-array object indexes'
+                : 'Invalid vector ID or scope'
+            }
           }
         ]
       });
@@ -439,13 +444,11 @@ export async function scanVectors(
   );
   for await (const row of liveRows) {
     const rawIndexes: unknown = row.indexes;
-    const rowIndexes: Array<{ dataId?: unknown }> = Array.isArray(rawIndexes)
-      ? rawIndexes
-      : rawIndexes && typeof rawIndexes === 'object'
-        ? [rawIndexes as { dataId?: unknown }]
-        : [];
-    for (const index of rowIndexes) {
-      if (typeof index?.dataId === 'string') livePage.add(index.dataId);
+    const items: unknown[] = Array.isArray(rawIndexes) ? rawIndexes : [rawIndexes];
+    for (const item of items) {
+      if (isPlainRecord(item) && 'dataId' in item && typeof item.dataId === 'string') {
+        livePage.add(item.dataId);
+      }
     }
   }
 
