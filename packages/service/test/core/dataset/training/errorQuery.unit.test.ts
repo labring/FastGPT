@@ -9,6 +9,11 @@ import {
   DatasetCollectionTypeEnum,
   TrainingModeEnum
 } from '@fastgpt/global/core/dataset/constants';
+import { DatasetDataIndexTypeEnum } from '@fastgpt/global/core/dataset/data/constants';
+import {
+  GetDatasetTrainingErrorResponseSchema,
+  GetTrainingErrorResponseSchema
+} from '@fastgpt/global/openapi/core/dataset/training/api';
 import { DatasetTrainingErrorService } from '@fastgpt/service/core/dataset/training/errorQuery';
 
 it('maps collection sources, paused i18n messages, and reports when more errors can be loaded', async () => {
@@ -125,4 +130,54 @@ it('maps collection sources, paused i18n messages, and reports when more errors 
     ]
   });
   expect(repo.getCollectionPage).toHaveBeenCalledExactlyOnceWith(page);
+
+  // 验证携带历史异常 indexes / dataMetadata / imageDescMap 的分块在仓储读边界归一后能无阻断通过 Service 与 OpenAPI 响应校验。
+  const tolerantItem = DatasetTrainingErrorItemReadSchema.parse({
+    _id: createEntityId(),
+    teamId: scope.teamId,
+    tmbId: createEntityId(),
+    datasetId: scope.datasetId,
+    collectionId,
+    mode: TrainingModeEnum.index,
+    q: 'Dirty chunk',
+    a: '',
+    chunkIndex: 1,
+    expireAt: new Date(0),
+    lockTime: new Date(0),
+    retryCount: 0,
+    weight: 0,
+    imageDescMap: { img1: 'valid', img2: 42 },
+    dataMetadata: 'legacy-non-object',
+    indexes: [{ type: 'future_index_type', text: 'kept index' }],
+    errorMsg: 'chunk error'
+  });
+  expect(tolerantItem.imageDescMap).toEqual({ img1: 'valid' });
+  expect(tolerantItem.dataMetadata).toBeUndefined();
+  expect(tolerantItem.indexes).toEqual([
+    { type: DatasetDataIndexTypeEnum.custom, text: 'kept index' }
+  ]);
+
+  repo.getItemPage.mockResolvedValueOnce({ items: [tolerantItem], total: 1 });
+  const itemRes = await service.getItemPage({ scope, offset: 0, limit: 10 });
+  expect(
+    GetTrainingErrorResponseSchema.parse({ total: itemRes.total, list: itemRes.items }).list
+  ).toHaveLength(1);
+
+  repo.getCollectionPage.mockResolvedValueOnce({
+    total: 1,
+    list: [
+      {
+        collection: {
+          _id: collectionId,
+          name: 'Source',
+          type: DatasetCollectionTypeEnum.link,
+          rawLink
+        },
+        items: [tolerantItem],
+        errorCount: 1
+      }
+    ]
+  });
+  const colRes = await service.getCollectionPage(page);
+  expect(GetDatasetTrainingErrorResponseSchema.parse(colRes).list[0].items).toHaveLength(1);
 });

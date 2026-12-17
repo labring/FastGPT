@@ -7,8 +7,13 @@ import {
 } from '@fastgpt/global/core/dataset/constants';
 import {
   DatasetDataIndexStageEnum,
-  DatasetDataIndexStatusEnum
+  DatasetDataIndexStatusEnum,
+  DatasetDataIndexTypeEnum
 } from '@fastgpt/global/core/dataset/data/constants';
+import {
+  GetDatasetTrainingErrorResponseSchema,
+  GetTrainingErrorResponseSchema
+} from '@fastgpt/global/openapi/core/dataset/training/api';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { createMongoTestHarness, type MongoTestHarness } from '@fastgpt/dal/testing';
 import { EvaluationStatusEnum } from '@fastgpt/global/core/app/evaluation/constants';
@@ -426,6 +431,145 @@ describe('CQRS DatasetTrainingErrorRepository live Mongo contract', () => {
     expect(colAEntry?.errorCount).toBe(3);
     expect(colAEntry?.items).toHaveLength(1);
     expect(colAEntry?.items[0]?._id).toBe(page1.items[0]?._id);
+  });
+
+  it('tolerates legacy unknown index types, non-object metadata, and non-string imageDescMap entries identically to DatasetData', async () => {
+    const repo = injectRepo(DatasetTrainingErrorRepoToken);
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    const datasetId = createEntityId();
+    const collectionId = createEntityId();
+    const unknownIndexChunkId = new Types.ObjectId();
+    const scalarMetadataChunkId = new Types.ObjectId();
+    const mixedImageDescChunkId = new Types.ObjectId();
+
+    await harness.insertRawRow({
+      collection: DAL_MONGO_COLLECTION_NAMES.datasetCollections,
+      doc: {
+        _id: new Types.ObjectId(collectionId),
+        teamId: new Types.ObjectId(teamId),
+        tmbId: new Types.ObjectId(tmbId),
+        datasetId: new Types.ObjectId(datasetId),
+        name: 'Legacy Dirty Chunks.txt',
+        type: DatasetCollectionTypeEnum.file
+      }
+    });
+
+    await Promise.all([
+      harness.insertRawRow({
+        collection: DAL_MONGO_COLLECTION_NAMES.datasetDatas,
+        doc: {
+          _id: unknownIndexChunkId,
+          teamId: new Types.ObjectId(teamId),
+          tmbId: new Types.ObjectId(tmbId),
+          datasetId: new Types.ObjectId(datasetId),
+          collectionId: new Types.ObjectId(collectionId),
+          indexStatus: DatasetDataIndexStageEnum.index,
+          indexError: true,
+          indexErrorMsg: 'unknown index type err',
+          q: 'chunk-unknown-index',
+          chunkIndex: 1,
+          indexes: [{ type: 'future_index_type', text: 'future vector text' }]
+        }
+      }),
+      harness.insertRawRow({
+        collection: DAL_MONGO_COLLECTION_NAMES.datasetDatas,
+        doc: {
+          _id: scalarMetadataChunkId,
+          teamId: new Types.ObjectId(teamId),
+          tmbId: new Types.ObjectId(tmbId),
+          datasetId: new Types.ObjectId(datasetId),
+          collectionId: new Types.ObjectId(collectionId),
+          indexStatus: DatasetDataIndexStageEnum.index,
+          indexError: true,
+          indexErrorMsg: 'scalar metadata err',
+          q: 'chunk-scalar-metadata',
+          chunkIndex: 2,
+          metadata: 'legacy-string',
+          indexes: []
+        }
+      }),
+      harness.insertRawRow({
+        collection: DAL_MONGO_COLLECTION_NAMES.datasetDatas,
+        doc: {
+          _id: mixedImageDescChunkId,
+          teamId: new Types.ObjectId(teamId),
+          tmbId: new Types.ObjectId(tmbId),
+          datasetId: new Types.ObjectId(datasetId),
+          collectionId: new Types.ObjectId(collectionId),
+          indexStatus: DatasetDataIndexStageEnum.index,
+          indexError: true,
+          indexErrorMsg: 'mixed imageDescMap err',
+          q: 'chunk-mixed-image-desc',
+          chunkIndex: 3,
+          imageDescMap: { img1: 'ok', img2: 123, img3: null },
+          indexes: 'legacy-scalar-indexes'
+        }
+      })
+    ]);
+
+    expect(await repo.hasErrors({ teamId, datasetId })).toBe(true);
+
+    const itemPage = await repo.getItemPage({
+      scope: { teamId, datasetId, collectionId },
+      offset: 0,
+      limit: 10
+    });
+    expect(itemPage.total).toBe(3);
+    expect(itemPage.items).toHaveLength(3);
+
+    const unknownIndexItem = itemPage.items.find(
+      (item) => item._id === unknownIndexChunkId.toHexString()
+    );
+    expect(unknownIndexItem?.indexes).toEqual([
+      { type: DatasetDataIndexTypeEnum.custom, text: 'future vector text' }
+    ]);
+
+    const scalarMetadataItem = itemPage.items.find(
+      (item) => item._id === scalarMetadataChunkId.toHexString()
+    );
+    expect(scalarMetadataItem?.dataMetadata).toBeUndefined();
+
+    const mixedImageDescItem = itemPage.items.find(
+      (item) => item._id === mixedImageDescChunkId.toHexString()
+    );
+    expect(mixedImageDescItem?.imageDescMap).toEqual({ img1: 'ok' });
+    expect(mixedImageDescItem?.indexes).toEqual([]);
+
+    const colPage = await repo.getCollectionPage({
+      scope: { teamId, datasetId },
+      offset: 0,
+      limit: 10,
+      itemLimit: 5
+    });
+    expect(colPage.total).toBe(1);
+    expect(colPage.list).toHaveLength(1);
+    expect(colPage.list[0].errorCount).toBe(3);
+    expect(colPage.list[0].items).toHaveLength(3);
+
+    // 验证 DAL 归一化结果直接通过对外 OpenAPI 响应契约校验
+    expect(
+      GetTrainingErrorResponseSchema.parse({
+        total: itemPage.total,
+        list: itemPage.items
+      }).list
+    ).toHaveLength(3);
+    expect(
+      GetDatasetTrainingErrorResponseSchema.parse({
+        total: colPage.total,
+        list: colPage.list.map(({ collection, items, errorCount }) => ({
+          collection: {
+            _id: collection._id,
+            collectionId: collection._id,
+            name: collection.name,
+            type: collection.type
+          },
+          items,
+          errorCount,
+          hasMoreItems: items.length < errorCount
+        }))
+      }).list[0].items
+    ).toHaveLength(3);
   });
 });
 

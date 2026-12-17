@@ -5,10 +5,12 @@ import {
   DatasetCollectionTypeEnum,
   TrainingModeEnum
 } from '@fastgpt/global/core/dataset/constants';
+import { DatasetCollectionTrainingPausedStatusSchema } from '@fastgpt/global/core/dataset/type';
 import {
-  DatasetCollectionTrainingPausedStatusSchema,
-  DatasetDataIndexItemSchema
-} from '@fastgpt/global/core/dataset/type';
+  TolerantDraftIndexesReadSchema,
+  TolerantImageDescMapReadSchema,
+  TolerantMetadataReadSchema
+} from '../datasetData/repo.type';
 import { nullishToDefault, PersistedDateSchema } from '../../parse';
 
 export const MAX_DATASET_TRAINING_ERROR_PAGE_LIMIT = 500;
@@ -45,12 +47,12 @@ export const DatasetTrainingErrorItemReadSchema = z.object({
   q: nullishToDefault(z.string(), () => ''),
   a: nullishToDefault(z.string(), () => ''),
   imageId: optionalNullToUndefined(z.string()),
-  imageDescMap: optionalNullToUndefined(z.record(z.string(), z.string())),
-  dataMetadata: optionalNullToUndefined(z.record(z.string(), z.any())),
+  imageDescMap: TolerantImageDescMapReadSchema,
+  dataMetadata: TolerantMetadataReadSchema,
   chunkIndex: nullishToDefault(z.number(), () => 0),
   indexSize: optionalNullToUndefined(z.number()),
   weight: nullishToDefault(z.number(), () => 0),
-  indexes: nullishToDefault(z.array(DatasetDataIndexItemSchema.omit({ dataId: true })), () => []),
+  indexes: TolerantDraftIndexesReadSchema.transform((val) => val ?? []),
   retryCount: nullishToDefault(z.number(), () => 0),
   errorMsg: optionalNullToUndefined(z.string()),
   billId: optionalNullToUndefined(z.string()),

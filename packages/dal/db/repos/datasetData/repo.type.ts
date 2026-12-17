@@ -116,7 +116,7 @@ const TolerantIndexesReadSchema = z
   .optional()
   .transform((val) => parseTolerantRecordArray(val, DatasetDataIndexItemReadSchema) ?? []);
 
-const TolerantImageDescMapReadSchema = z
+export const TolerantImageDescMapReadSchema = z
   .unknown()
   .optional()
   .transform((val) => {
@@ -127,7 +127,7 @@ const TolerantImageDescMapReadSchema = z
     return Object.fromEntries(entries);
   });
 
-const TolerantMetadataReadSchema = z
+export const TolerantMetadataReadSchema = z
   .unknown()
   .optional()
   .transform((val) => (isPlainRecord(val) ? val : undefined));
@@ -138,7 +138,7 @@ export const DatasetDataDraftIndexReadSchema = z.object({
 });
 export type DatasetDataDraftIndexDTO = z.infer<typeof DatasetDataDraftIndexReadSchema>;
 
-const TolerantDraftIndexesReadSchema = z
+export const TolerantDraftIndexesReadSchema = z
   .unknown()
   .optional()
   .transform((val) => parseTolerantRecordArray(val, DatasetDataDraftIndexReadSchema));
