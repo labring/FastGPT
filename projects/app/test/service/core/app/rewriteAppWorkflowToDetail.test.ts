@@ -2315,6 +2315,7 @@ describe('rewriteAppWorkflowToDetail - agent skills', () => {
         datasetId: String(dataset._id),
         name: 'Current Dataset Name',
         avatar: '/icon/current-dataset.svg',
+        type: DatasetTypeEnum.dataset,
         vectorModel: expect.objectContaining({
           modelId: embeddingModel.modelId,
           model: ''
@@ -2365,6 +2366,7 @@ describe('rewriteAppWorkflowToDetail - agent skills', () => {
         datasetId: String(dataset._id),
         name: 'Legacy Dataset Name',
         avatar: '/icon/legacy-dataset.svg',
+        type: DatasetTypeEnum.dataset,
         vectorModel: expect.objectContaining({
           modelId: embeddingModel.modelId,
           model: ''

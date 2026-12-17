@@ -25,6 +25,7 @@ import {
 } from '@fastgpt/global/core/dataset/constants';
 import {
   ChunkSettingsSchema,
+  ExternalDatasetConfigSchema,
   sangforFileParseConfigSchema
 } from '@fastgpt/global/core/dataset/type';
 import {
@@ -197,6 +198,7 @@ export const DatasetReadSchema = z.object({
   collectionPermissionEnabled: optionalNullToUndefined(z.boolean()),
   vectorData: optionalNullToUndefined(DatasetVectorDataReadSchema),
   apiDatasetServer: optionalNullToUndefined(DatasetApiDatasetServerReadSchema),
+  externalDatasetConfig: tolerantLegacyObjectField(ExternalDatasetConfigSchema),
   deleteTime: PersistedDateSchema.nullish(),
   autoSync: optionalNullToUndefined(z.boolean()),
   syncAll: optionalNullToUndefined(z.boolean()),
@@ -258,7 +260,8 @@ export const DatasetSearchTargetReadSchema = DatasetReadSchema.pick({
   vectorModelId: true,
   vectorModel: true,
   vlmModelId: true,
-  vlmModel: true
+  vlmModel: true,
+  externalDatasetConfig: true
 });
 /** 知识库检索目标窄 DTO。 */
 export type DatasetSearchTargetDTO = z.infer<typeof DatasetSearchTargetReadSchema>;
@@ -301,6 +304,7 @@ export const DatasetDetailRefReadSchema = DatasetReadSchema.pick({
   _id: true,
   avatar: true,
   name: true,
+  type: true,
   vectorModelId: true,
   vectorModel: true
 });
@@ -460,7 +464,7 @@ export const DatasetTypeApiServerReadSchema = DatasetReadSchema.pick({
 });
 export type DatasetTypeApiServerDTO = z.infer<typeof DatasetTypeApiServerReadSchema>;
 
-/** 配置更新事务锁后决策所需的窄 Read Schema（仅投影 `_id`/`type`/`collectionPermissionEnabled`/`apiDatasetServer`）。 */
+/** 配置更新事务锁后决策所需的窄 Read Schema（仅投影锁后合并与权限决策所需字段）。 */
 export const DatasetPermissionUpdateLockReadSchema = DatasetReadSchema.pick({
   _id: true,
   type: true,
@@ -468,7 +472,8 @@ export const DatasetPermissionUpdateLockReadSchema = DatasetReadSchema.pick({
   vlmModelId: true,
   vectorModelId: true,
   collectionPermissionEnabled: true,
-  apiDatasetServer: true
+  apiDatasetServer: true,
+  externalDatasetConfig: true
 });
 export type DatasetPermissionUpdateLockDTO = z.infer<typeof DatasetPermissionUpdateLockReadSchema>;
 
@@ -496,6 +501,7 @@ export type DatasetSyncScopeDTO = z.infer<typeof DatasetSyncScopeReadSchema>;
 /** 向量索引模型引用窄 Read Schema。 */
 export const DatasetIndexModelRefReadSchema = DatasetReadSchema.pick({
   _id: true,
+  type: true,
   vectorModelId: true,
   vectorModel: true
 });
@@ -643,6 +649,7 @@ export const CreateDatasetWriteSchema = z.object({
   chunkSettings: ChunkSettingsSchema.optional(),
   sangforFileParseConfig: sangforFileParseConfigSchema.optional(),
   apiDatasetServer: ApiDatasetServerPatchSchema.optional(),
+  externalDatasetConfig: ExternalDatasetConfigSchema.optional(),
   inheritPermission: z.boolean().optional(),
   collectionPermissionEnabled: z.boolean().optional(),
   autoSync: z.boolean().optional(),
@@ -675,6 +682,7 @@ export const UpdateDatasetConfigWriteSchema = z.object({
   syncAll: z.boolean().optional(),
   sangforFileParseConfig: sangforFileParseConfigSchema.optional(),
   apiDatasetServerPatch: ApiDatasetServerPatchSchema.optional(),
+  externalDatasetConfig: ExternalDatasetConfigSchema.optional(),
   updateTime: PersistedDateSchema.optional()
 });
 export type UpdateDatasetConfigWriteInput = z.input<typeof UpdateDatasetConfigWriteSchema>;
@@ -969,6 +977,9 @@ export type DatasetRepository = {
   listActiveIndexModelRefsByIds: (
     params: { teamId: string; datasetIds: readonly string[] } & DbReadOptions
   ) => Promise<DatasetIndexModelRefDTO[]>;
+
+  /** 统计未软删除且引用指定第三方知识库插件的知识库数量（用于停用/卸载前提示）。 */
+  countActiveByExternalPluginId: (params: { pluginId: string } & DbReadOptions) => Promise<number>;
 
   /** 批量查询指定团队内知识库的视觉模型引用（不附加软删除过滤，与历史语义一致）。 */
   listVlmModelRefsByIds: (

@@ -1,10 +1,14 @@
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import {
+  DATASET_CONFIG_SENSITIVE_KEY_PATTERN,
   DatasetConfigAuditItemEnum,
   type DatasetConfigAuditValueSource
 } from '@fastgpt/global/core/dataset/audit/constants/config';
 import type { ModelReferenceType } from '@fastgpt/global/core/ai/model/schema';
-import type { DatasetEntityType } from '@fastgpt/global/core/dataset/type';
+import type {
+  DatasetEntityType,
+  ExternalDatasetConfigType
+} from '@fastgpt/global/core/dataset/type';
 import type { ModelHandle } from '../../ai/model/catalog/handle';
 import { getDatasetModelReference } from '../model';
 import { buildDatasetConfigAuditChanges } from './utils';
@@ -31,6 +35,60 @@ export const resolveDatasetAuditModel = ({
     modelId: modelData?.modelId || reference.modelId || legacyModel || '',
     modelName: resolvedName || i18nT('common:UnKnow'),
     valueSource: resolvedName ? 'literal' : 'fallback'
+  };
+};
+
+const isEncryptedSecretObject = (value: unknown): value is { secret: string } =>
+  Boolean(
+    value &&
+    typeof value === 'object' &&
+    !Array.isArray(value) &&
+    typeof (value as { secret?: unknown }).secret === 'string' &&
+    Object.keys(value as Record<string, unknown>).length === 1
+  );
+
+/**
+ * 构造外部知识库配置的审计投影：
+ * - 平台顶层目标字段（pluginId / source / remoteDatasetId / remoteDatasetName）保留在顶层；
+ * - 插件自定义的非密文字段统一收拢至独立子对象 `pluginSettings`，避免与顶层平台字段同名相互遮蔽；
+ * - 所有密钥字段归并至敏感叶子 `credentials`，经 `buildDatasetConfigAuditChanges` 识别为敏感项，
+ *   仅记录「凭据已变更」且绝不落库任何明文或密文。
+ */
+const buildExternalDatasetAuditSnapshot = ({
+  config,
+  secretKeys
+}: {
+  config?: ExternalDatasetConfigType | null;
+  secretKeys?: ReadonlySet<string>;
+}): Record<string, unknown> | undefined => {
+  if (!config) return undefined;
+
+  const pluginSettings: Record<string, unknown> = {};
+  const credentialValues: Record<string, unknown> = {};
+
+  if (config.secrets && typeof config.secrets === 'object') {
+    for (const [key, value] of Object.entries(config.secrets)) {
+      if (
+        secretKeys?.has(key) ||
+        isEncryptedSecretObject(value) ||
+        DATASET_CONFIG_SENSITIVE_KEY_PATTERN.test(key)
+      ) {
+        credentialValues[key] = value;
+      } else {
+        pluginSettings[key] = value;
+      }
+    }
+  }
+
+  return {
+    pluginId: config.pluginId,
+    source: config.source,
+    ...(config.remoteDatasetId !== undefined ? { remoteDatasetId: config.remoteDatasetId } : {}),
+    ...(config.remoteDatasetName !== undefined
+      ? { remoteDatasetName: config.remoteDatasetName }
+      : {}),
+    ...(Object.keys(pluginSettings).length > 0 ? { pluginSettings } : {}),
+    ...(Object.keys(credentialValues).length > 0 ? { credentials: credentialValues } : {})
   };
 };
 
@@ -65,6 +123,12 @@ export const buildDatasetUpdateAuditLogs = ({
     chunkSettings?: unknown;
     chunkSettingsEnabled: boolean;
     fileParseConfig?: unknown;
+    externalDatasetConfig?: {
+      enabled: boolean;
+      oldValue?: ExternalDatasetConfigType | null;
+      newValue?: ExternalDatasetConfigType | null;
+      secretKeys?: ReadonlySet<string>;
+    };
   };
 }) => {
   const agentReference = getDatasetModelReference(dataset, 'agent');
@@ -186,6 +250,18 @@ export const buildDatasetUpdateAuditLogs = ({
       oldValue: dataset.sangforFileParseConfig,
       newValue: update.fileParseConfig,
       enabled: update.fileParseConfig !== undefined
+    }),
+    ...buildDatasetConfigAuditChanges({
+      item: DatasetConfigAuditItemEnum.EXTERNAL_DATASET_CONFIG,
+      oldValue: buildExternalDatasetAuditSnapshot({
+        config: update.externalDatasetConfig?.oldValue ?? dataset.externalDatasetConfig,
+        secretKeys: update.externalDatasetConfig?.secretKeys
+      }),
+      newValue: buildExternalDatasetAuditSnapshot({
+        config: update.externalDatasetConfig?.newValue,
+        secretKeys: update.externalDatasetConfig?.secretKeys
+      }),
+      enabled: Boolean(update.externalDatasetConfig?.enabled)
     })
   ];
 };

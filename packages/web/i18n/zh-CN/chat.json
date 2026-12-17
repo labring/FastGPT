@@ -328,5 +328,6 @@
   "view_citations": "查看引用",
   "sandbox_connection_closed": "沙箱连接已断开",
   "sandbox_invalid_file_name": "文件名不合法",
-  "processing_parallel_tools": "并行执行 {{count}} 个工具"
+  "processing_parallel_tools": "并行执行 {{count}} 个工具",
+  "external_dataset_no_full_text_tip": "外部知识库不支持查看原文"
 }

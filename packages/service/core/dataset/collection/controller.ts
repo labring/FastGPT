@@ -68,6 +68,7 @@ import {
 } from '../training/orchestration';
 import { enqueueDatasetTrainingBatch } from '../training/runtime';
 import { getDatasetImageIndexCapability } from '../utils';
+import { assertWritableDataset } from '../externalDataset/service';
 
 const logger = getLogger(LogCategories.MODULE.DATASET);
 
@@ -501,6 +502,8 @@ export const createCollectionAndInsertData = async ({
 
   tx?: DbSession;
 }): Promise<CreateCollectionWithResultResponseType> => {
+  assertWritableDataset(dataset);
+
   const {
     agentModelData,
     embeddingModelData,

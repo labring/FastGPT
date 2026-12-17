@@ -102,6 +102,7 @@
   "dataset_config_item_syncAll": "Tam eşitleme",
   "dataset_config_item_chunkSettings": "Parça parametreleri",
   "dataset_config_item_fileParseConfig": "Dosya ayrıştırma yapılandırması",
+  "dataset_config_item_externalDatasetConfig": "Harici bilgi tabanı yapılandırması",
   "dataset_config_field_websiteConfig_url": "Kök adres",
   "dataset_config_field_websiteConfig_selector": "Seçici",
   "dataset_config_field_chunkSettings_trainingType": "İşleme yöntemi",

@@ -2,6 +2,7 @@ import { NextAPI } from '@/service/middleware/entry';
 import { rebuildDatasetEmbedding } from '@/service/core/dataset/training/rebuildDatasetEmbedding';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { authDataset } from '@fastgpt/service/support/permission/dataset/auth';
+import { assertWritableDataset } from '@fastgpt/service/core/dataset/externalDataset/service';
 import { assertAuthModels } from '@fastgpt/service/support/permission/model/auth';
 
 import {
@@ -19,13 +20,14 @@ async function handler(req: ApiRequestProps): Promise<RebuildEmbeddingResponse> 
     bodySchema: RebuildEmbeddingBodySchema
   }).body;
 
-  const { teamId, tmbId, isRoot } = await authDataset({
+  const { teamId, tmbId, isRoot, dataset } = await authDataset({
     req,
     authToken: true,
     authApiKey: true,
     datasetId,
     per: OwnerPermissionVal
   });
+  assertWritableDataset(dataset);
   const {
     handle: modelHandle,
     models: [vectorModelData]

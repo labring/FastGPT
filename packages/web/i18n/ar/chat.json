@@ -328,5 +328,6 @@
   "view_citations": "عرض الاستشهادات",
   "sandbox_connection_closed": "أُغلق اتصال البيئة المعزولة",
   "sandbox_invalid_file_name": "اسم الملف غير صالح",
-  "processing_parallel_tools": "جارٍ تشغيل {{count}} أدوات بالتوازي"
+  "processing_parallel_tools": "جارٍ تشغيل {{count}} أدوات بالتوازي",
+  "external_dataset_no_full_text_tip": "لا تدعم قواعد المعرفة الخارجية عرض المستند الأصلي"
 }

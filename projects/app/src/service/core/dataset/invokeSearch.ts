@@ -11,6 +11,7 @@ import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { search } from '@fastgpt/service/core/dataset/search/service';
 import { createDatasetSearchRuntime } from '@fastgpt/service/core/dataset/search/runtime';
+import { filterNativeSearchDatasets } from '@fastgpt/service/core/dataset/search/externalDataset';
 import type { DatasetSearchRuntime } from '@fastgpt/service/core/dataset/search/type';
 import { findFirstDatasetSearchVlmModel } from '@fastgpt/service/core/dataset/search/vlm';
 import { getDatasetModelReference } from '@fastgpt/service/core/dataset/model';
@@ -167,7 +168,8 @@ export const createInvokeDatasetSearchRuntime = ({
           ? await getAuthorizedModelIds({ actor: modelActor, handle })
           : undefined;
 
-      const embeddings = datasets.map((dataset) => {
+      const nativeDatasets = filterNativeSearchDatasets(datasets);
+      const embeddings = nativeDatasets.map((dataset) => {
         const isSnapshotDataset = isAuthorizedDataset(String(dataset._id));
         return handle.getModelData(getDatasetModelReference(dataset, 'embedding'), {
           type: 'embedding',
@@ -226,11 +228,12 @@ export const createInvokeDatasetSearchRuntime = ({
         embeddings,
         rerank: rerankModel,
         queryExtension: extensionModel,
-        imageCaption: findFirstDatasetSearchVlmModel(datasets, handle)
+        imageCaption: findFirstDatasetSearchVlmModel(nativeDatasets, handle)
       };
     },
     images: baseRuntime.images,
-    recall: baseRuntime.recall
+    recall: baseRuntime.recall,
+    externalRecall: baseRuntime.externalRecall
   };
 };
 

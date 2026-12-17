@@ -7,7 +7,11 @@ import { useTranslation } from 'next-i18next';
 import React, { useMemo } from 'react';
 import { useContextSelector } from 'use-context-selector';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
-import type { FlowNodeInputItemType } from '@fastgpt/global/core/workflow/type/io';
+import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
+import type {
+  FlowNodeInputItemType,
+  SelectedDatasetType
+} from '@fastgpt/global/core/workflow/type/io';
 import { useNode, useNodeActions } from '@/web/core/workflow/editor/react/useNode';
 import { useWorkflowQuoteLimit } from '../../../../hooks/useWorkflowQuoteLimit';
 import type { RenderInputProps } from '../type';
@@ -45,7 +49,19 @@ const SelectDatasetParam = ({ nodeId }: RenderInputProps) => {
     );
   }, [currentInputs]);
 
+  const hasExternalDataset = useMemo(() => {
+    const selected = currentInputs.find(
+      (input) => input.key === NodeInputKeyEnum.datasetSelectList
+    )?.value;
+    return (
+      Array.isArray(selected) &&
+      (selected as SelectedDatasetType[]).some((d) => d?.type === DatasetTypeEnum.externalDataset)
+    );
+  }, [currentInputs]);
+
   const { isOpen, onOpen, onClose } = useDisclosure();
+
+  if (hasExternalDataset) return null;
 
   return (
     <>

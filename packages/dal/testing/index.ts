@@ -767,6 +767,7 @@ export const inspectMongoExplainResult = (rawExplain: unknown): InspectedMongoEx
 export type CapturableMongoModelMethod =
   | 'find'
   | 'findOne'
+  | 'countDocuments'
   | 'updateOne'
   | 'updateMany'
   | 'deleteOne'

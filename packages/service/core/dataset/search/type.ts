@@ -21,7 +21,15 @@ export type DatasetSearchCapabilities = { metadataFilter: boolean };
 
 export type DatasetSearchDataset = Pick<
   DatasetSchemaType,
-  '_id' | 'teamId' | 'name' | 'type' | 'vectorModelId' | 'vectorModel' | 'vlmModelId' | 'vlmModel'
+  | '_id'
+  | 'teamId'
+  | 'name'
+  | 'type'
+  | 'vectorModelId'
+  | 'vectorModel'
+  | 'vlmModelId'
+  | 'vlmModel'
+  | 'externalDatasetConfig'
 >;
 
 /** 搜索只使用解析后的模型，不依赖模型目录、缓存或权限实现。 */
@@ -56,6 +64,7 @@ export type DatasetSearchRuntime = {
     createQueryUrl: (props: { key: string }) => Promise<string>;
   };
   recall: (props: DefaultSearchDatasetDataProps) => Promise<SearchDatasetDataResponse>;
+  externalRecall: typeof import('./externalDataset').searchExternalDatasetCore;
 };
 
 export type DatasetSearchUsage = {

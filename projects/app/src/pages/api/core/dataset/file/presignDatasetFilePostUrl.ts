@@ -14,6 +14,7 @@ import {
   type PresignDatasetFilePostUrlResponse
 } from '@fastgpt/global/openapi/core/dataset/file/api';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
+import { assertWritableDataset } from '@fastgpt/service/core/dataset/externalDataset/service';
 
 async function handler(
   req: ApiRequestProps<PresignDatasetFilePostUrlBody>
@@ -23,13 +24,14 @@ async function handler(
     bodySchema: PresignDatasetFilePostUrlBodySchema
   }).body;
 
-  const { teamId, userId } = await authDataset({
+  const { teamId, userId, dataset } = await authDataset({
     datasetId,
     per: WritePermissionVal,
     req,
     authToken: true,
     authApiKey: true
   });
+  assertWritableDataset(dataset);
 
   const planStatus = await getTeamPlanStatus({ teamId });
   const uploadLimits = getFileUploadLimits({

@@ -328,5 +328,6 @@
   "view_citations": "Alıntıları gör",
   "sandbox_connection_closed": "Sandbox bağlantısı kesildi",
   "sandbox_invalid_file_name": "Dosya adı geçerli değil",
-  "processing_parallel_tools": "{{count}} araç paralel çalışıyor"
+  "processing_parallel_tools": "{{count}} araç paralel çalışıyor",
+  "external_dataset_no_full_text_tip": "Harici bilgi tabanları tam belge görüntülemeyi desteklemez"
 }

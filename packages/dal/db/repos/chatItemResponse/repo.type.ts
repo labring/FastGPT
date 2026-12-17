@@ -54,6 +54,10 @@ const chatItemResponsePreviewQuoteShape = {
   datasetId: z.string().optional().catch(undefined),
   sourceId: z.string().optional().catch(undefined),
   sourceName: z.string().optional().catch(undefined),
+  sourceUrl: z.string().optional().catch(undefined),
+  isExternalDataset: z.boolean().optional().catch(undefined),
+  q: z.string().optional().catch(undefined),
+  metadata: z.record(z.string(), z.unknown()).optional().catch(undefined),
   chunkIndex: z.number().optional().catch(undefined),
   score: SearchDataResponseQuoteScoreSchema.optional().catch(undefined)
 };
@@ -61,7 +65,15 @@ const chatItemResponsePreviewQuoteShape = {
 const ChatItemResponsePreviewQuoteItemSchema = z
   .custom<Record<string, unknown>>(isPlainObject)
   .pipe(z.object(chatItemResponsePreviewQuoteShape))
-  .transform(omitUndefinedEntries);
+  .transform((item) => {
+    const normalized = omitUndefinedEntries(item);
+    // 原生知识库引用在 preview 投影中必须剥离重字段 q/metadata，仅第三方只读知识库保留内联快照。
+    if (normalized.isExternalDataset !== true) {
+      delete normalized.q;
+      delete normalized.metadata;
+    }
+    return normalized;
+  });
 export type ChatItemResponsePreviewQuoteItem = z.infer<
   typeof ChatItemResponsePreviewQuoteItemSchema
 >;

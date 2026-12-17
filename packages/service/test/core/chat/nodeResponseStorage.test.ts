@@ -103,6 +103,42 @@ describe('createChatItemResponseRows', () => {
     expect(response.quoteList?.[0]).not.toHaveProperty('q');
   });
 
+  it('preserves read-only snippet fields for external dataset quotes', async () => {
+    const externalQuote = {
+      id: 'ext-chunk-1',
+      datasetId: 'ext-dataset-id',
+      collectionId: 'external:ext-dataset-id:Handbook',
+      sourceName: 'Handbook',
+      sourceUrl: 'https://docs.example.com/handbook',
+      chunkIndex: 0,
+      score: [],
+      q: 'External readonly quote content',
+      isExternalDataset: true,
+      metadata: { author: 'ops' }
+    };
+    const createMany = vi.fn().mockResolvedValue(1);
+    const writer = new WorkflowNodeResponseWriter({
+      ...base,
+      batchSize: 1,
+      repo: { createMany }
+    });
+    await writer.record([
+      makeResponse({
+        id: 'ext-search',
+        moduleType: FlowNodeTypeEnum.datasetSearchNode,
+        quoteList: [externalQuote]
+      })
+    ]);
+    const savedQuote = createMany.mock.calls[0][0].items[0].data.quoteList?.[0];
+    expect(savedQuote).toMatchObject({
+      id: 'ext-chunk-1',
+      isExternalDataset: true,
+      q: 'External readonly quote content',
+      sourceUrl: 'https://docs.example.com/handbook',
+      metadata: { author: 'ops' }
+    });
+  });
+
   it('creates one row per input response and keeps childrenResponses inline', () => {
     const rows = createChatItemResponseRows({
       ...base,

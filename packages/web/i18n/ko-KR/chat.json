@@ -328,5 +328,6 @@
   "view_citations": "인용 보기",
   "sandbox_connection_closed": "샌드박스 연결이 종료되었습니다",
   "sandbox_invalid_file_name": "파일 이름이 올바르지 않습니다",
-  "processing_parallel_tools": "도구 {{count}}개 병렬 실행 중"
+  "processing_parallel_tools": "도구 {{count}}개 병렬 실행 중",
+  "external_dataset_no_full_text_tip": "외부 지식 베이스는 원문 보기를 지원하지 않습니다"
 }

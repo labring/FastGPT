@@ -16,6 +16,12 @@ import {
   computeDatasetModelIssues,
   createReferenceModelLookup
 } from '@fastgpt/service/core/ai/model/issue';
+import {
+  buildExternalDatasetConfigForSave,
+  resolveExternalDatasetPluginDetailForSave
+} from '@fastgpt/service/core/dataset/externalDataset/service';
+import { getExternalDatasetSecretKeys } from '@fastgpt/service/core/dataset/externalDataset/config';
+import type { ExternalDatasetConfigType } from '@fastgpt/global/core/dataset/type';
 import { delDatasetRelevantData } from '@fastgpt/service/core/dataset/controller';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
@@ -67,6 +73,7 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
       websiteConfig,
       externalReadUrl,
       apiDatasetServer,
+      externalDatasetConfig: incomingExternalDatasetConfig,
       autoSync,
       syncAll,
       sangforFileParseConfig,
@@ -99,6 +106,7 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
     websiteConfig !== undefined ||
     externalReadUrl !== undefined ||
     apiDatasetServer !== undefined ||
+    incomingExternalDatasetConfig !== undefined ||
     autoSync !== undefined ||
     syncAll !== undefined ||
     sangforFileParseConfig !== undefined ||
@@ -118,9 +126,41 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
     per: ManagePermissionVal
   });
 
+  const isExternalDataset = dataset.type === DatasetTypeEnum.externalDataset;
+  if (
+    isExternalDataset &&
+    (agentModelId !== undefined ||
+      agentModel !== undefined ||
+      vlmModelId !== undefined ||
+      vlmModel !== undefined ||
+      websiteConfig !== undefined ||
+      externalReadUrl !== undefined ||
+      apiDatasetServer !== undefined ||
+      autoSync !== undefined ||
+      syncAll !== undefined ||
+      sangforFileParseConfig !== undefined ||
+      rawChunkSettings !== undefined)
+  ) {
+    return Promise.reject(CommonErrEnum.invalidParams);
+  }
   if (typeof syncAll === 'boolean' && !dataset.apiDatasetServer && !apiDatasetServer) {
     return Promise.reject(CommonErrEnum.invalidParams);
   }
+  if (incomingExternalDatasetConfig !== undefined && !isExternalDataset) {
+    return Promise.reject(CommonErrEnum.invalidParams);
+  }
+  // 插件元数据查询属于外部网络 I/O，留在事务外执行；密钥合并与目标地址绑定校验推迟到事务锁住最新记录后执行，
+  // 防止并发密钥轮换期间被旧快照掩码覆盖回滚。
+  const externalPluginDetail =
+    incomingExternalDatasetConfig !== undefined
+      ? await resolveExternalDatasetPluginDetailForSave({
+          pluginId: incomingExternalDatasetConfig.pluginId,
+          source:
+            incomingExternalDatasetConfig.source?.trim() ||
+            dataset.externalDatasetConfig?.source ||
+            'system'
+        })
+      : undefined;
 
   // Root 可以跨团队管理，模型目录和写入范围都以知识库归属为准。
   const datasetTeamId = String(dataset.teamId);
@@ -199,35 +239,10 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
       { inputSource: 'body' }
     );
   }
-  // 由事务内锁库后的最终状态决定，提交后再据此补全量同步。
+  // 由事务内锁库后的最终状态决定，提交后再据此补全量同步与写审计。
   let shouldEnqueueFullSync = false;
-  const configAuditLogs = buildDatasetUpdateAuditLogs({
-    dataset,
-    modelHandle,
-    update: {
-      name,
-      intro,
-      avatar,
-      agentModelId,
-      agentModel,
-      agentModelData,
-      vlmModelId,
-      vlmModel,
-      vlmModelData,
-      clearVlmModel,
-      websiteConfig,
-      externalReadUrl,
-      apiDatasetServer: {
-        enabled: apiDatasetServer !== undefined,
-        value: apiDatasetServerPatch?.effectiveValue
-      },
-      autoSync,
-      syncAll,
-      chunkSettings,
-      chunkSettingsEnabled: rawChunkSettings !== undefined,
-      fileParseConfig: sangforFileParseConfig
-    }
-  });
+  let lockedBeforeExternalDatasetConfig: ExternalDatasetConfigType | undefined;
+  let committedExternalDatasetConfig: ExternalDatasetConfigType | undefined;
 
   const datasetRepo = injectRepo(DatasetRepoToken);
   const onUpdate = async (tx: DbSession) => {
@@ -242,6 +257,18 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
       tx
     });
     if (!lockedDataset) throw DatasetErrEnum.unExist;
+
+    // 外部知识库配置在锁后最新记录上重新合并并做目标地址绑定校验，防止并发轮换密钥被锁前旧密文覆盖。
+    const nextExternalDatasetConfig =
+      incomingExternalDatasetConfig !== undefined && externalPluginDetail
+        ? buildExternalDatasetConfigForSave({
+            incoming: incomingExternalDatasetConfig,
+            existing: lockedDataset.externalDatasetConfig,
+            pluginDetail: externalPluginDetail
+          })
+        : undefined;
+    lockedBeforeExternalDatasetConfig = lockedDataset.externalDatasetConfig;
+    committedExternalDatasetConfig = nextExternalDatasetConfig;
 
     // 局部 patch 必须在锁后配置上重新合并：事务外快照可能已被并发启停改写，
     // 用它算出的有效值会重新开启刚被关闭的文件权限。空 patch 不产生写入，沿用锁后配置。
@@ -354,6 +381,9 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
         // 传空对象等价于恢复全部开关默认值(读取层补全),旧文件已固化的解析结果不受影响
         ...(sangforFileParseConfig !== undefined && { sangforFileParseConfig }),
         ...(hasApiDatasetServerUpdate ? { apiDatasetServerPatch: apiDatasetServer } : {}),
+        ...(nextExternalDatasetConfig !== undefined
+          ? { externalDatasetConfig: nextExternalDatasetConfig }
+          : {}),
         updateTime: new Date()
       },
       tx
@@ -391,6 +421,41 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
 
   // 事务提交成功后才写审计：失败回滚的更新不应该出现在操作日志里。
   // 每个实际变化的配置项写一条日志，保留单项追溯能力，而不是把多个字段拼成一行。
+  const configAuditLogs = buildDatasetUpdateAuditLogs({
+    dataset,
+    modelHandle,
+    update: {
+      name,
+      intro,
+      avatar,
+      agentModelId,
+      agentModel,
+      agentModelData,
+      vlmModelId,
+      vlmModel,
+      vlmModelData,
+      clearVlmModel,
+      websiteConfig,
+      externalReadUrl,
+      apiDatasetServer: {
+        enabled: apiDatasetServer !== undefined,
+        value: apiDatasetServerPatch?.effectiveValue
+      },
+      autoSync,
+      syncAll,
+      chunkSettings,
+      chunkSettingsEnabled: rawChunkSettings !== undefined,
+      fileParseConfig: sangforFileParseConfig,
+      externalDatasetConfig: {
+        enabled: incomingExternalDatasetConfig !== undefined,
+        oldValue: lockedBeforeExternalDatasetConfig,
+        newValue: committedExternalDatasetConfig,
+        secretKeys: externalPluginDetail
+          ? getExternalDatasetSecretKeys(externalPluginDetail.secretSchema)
+          : undefined
+      }
+    }
+  });
   if (configAuditLogs.length > 0) {
     void addAuditLogs(
       configAuditLogs.map(({ changeItem, oldValue, newValue, oldValueSource, newValueSource }) => ({

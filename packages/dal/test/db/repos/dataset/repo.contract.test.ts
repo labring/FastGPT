@@ -129,6 +129,7 @@ describe.each(backends)('DatasetRepository contract ($name)', (backend) => {
       _id: presetId,
       avatar: undefined,
       name: 'API Docs Updated',
+      type: DatasetTypeEnum.apiDataset,
       vectorModelId: 'vec-1',
       vectorModel: undefined
     });
@@ -1128,6 +1129,7 @@ describe.each(backends)('DatasetRepository contract ($name)', (backend) => {
     });
     expect(chunkedIndexRefs.find((row) => row._id === legacyChunkDocId)).toEqual({
       _id: legacyChunkDocId,
+      type: DatasetTypeEnum.dataset,
       vectorModelId: legacyChunkModelOid.toHexString()
     });
 
@@ -1226,6 +1228,51 @@ describe('DatasetRepository MongoDB index, explain, legacy upgrade & Phase 1A hy
       });
       expect(explainParent.explain.hasCollscan).toBe(false);
       expect(explainParent.explain.usesIndex('teamId_1_parentId_1')).toBe(true);
+
+      // 第三方只读知识库：验证 countActiveByExternalPluginId 语义与 fg_datasets_external_plugin_id 部分索引命中
+      const extActive = await repo.create({
+        data: {
+          teamId,
+          tmbId,
+          type: DatasetTypeEnum.externalDataset,
+          name: 'External Dify Active',
+          externalDatasetConfig: {
+            pluginId: 'dify',
+            source: 'system',
+            remoteDatasetId: 'remote-1',
+            remoteDatasetName: 'Dify Docs',
+            secrets: { baseUrl: 'https://api.dify.ai/v1', apiKey: { secret: 'enc-1' } }
+          }
+        }
+      });
+      const extDeleted = await repo.create({
+        data: {
+          teamId,
+          tmbId,
+          type: DatasetTypeEnum.externalDataset,
+          name: 'External Dify Deleted',
+          externalDatasetConfig: {
+            pluginId: 'dify',
+            source: 'system',
+            remoteDatasetId: 'remote-2'
+          }
+        }
+      });
+      await repo.markDeleted({ teamId, datasetIds: [extDeleted._id] });
+
+      expect(await repo.countActiveByExternalPluginId({ pluginId: 'dify' })).toBe(1);
+      expect(await repo.countActiveByExternalPluginId({ pluginId: '' })).toBe(0);
+      const foundExt = await repo.findById({ id: extActive._id, teamId });
+      expect(foundExt?.externalDatasetConfig?.pluginId).toBe('dify');
+      expect(foundExt?.externalDatasetConfig?.remoteDatasetId).toBe('remote-1');
+
+      const explainExternalPlugin = await captureAndExplainMongoQuery({
+        model,
+        method: 'countDocuments',
+        run: () => repo.countActiveByExternalPluginId({ pluginId: 'dify' })
+      });
+      expect(explainExternalPlugin.explain.hasCollscan).toBe(false);
+      expect(explainExternalPlugin.explain.usesIndex('fg_datasets_external_plugin_id')).toBe(true);
     } finally {
       await harness.close();
     }
@@ -1295,6 +1342,9 @@ describe('DatasetRepository MongoDB index, explain, legacy upgrade & Phase 1A hy
           })
         );
         await assertRejectsOceanBaseTx((obTx) => repo.count({ teamId: 'invalid', tx: obTx }));
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.countActiveByExternalPluginId({ pluginId: '', tx: obTx })
+        );
         await assertRejectsOceanBaseTx((obTx) =>
           repo.updateConfigById({ id: 'invalid', data: {}, tx: obTx })
         );

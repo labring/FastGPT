@@ -17,7 +17,8 @@ export enum DatasetConfigAuditItemEnum {
   AUTO_SYNC = 'autoSync',
   SYNC_ALL = 'syncAll',
   CHUNK_SETTINGS = 'chunkSettings',
-  FILE_PARSE_CONFIG = 'fileParseConfig'
+  FILE_PARSE_CONFIG = 'fileParseConfig',
+  EXTERNAL_DATASET_CONFIG = 'externalDatasetConfig'
 }
 
 export type DatasetConfigAuditItem = `${DatasetConfigAuditItemEnum}`;
@@ -60,5 +61,8 @@ export const datasetConfigAuditItemLabelMap: Record<DatasetConfigAuditItem, stri
   ),
   [DatasetConfigAuditItemEnum.FILE_PARSE_CONFIG]: i18nT(
     'account_team:dataset_config_item_fileParseConfig'
+  ),
+  [DatasetConfigAuditItemEnum.EXTERNAL_DATASET_CONFIG]: i18nT(
+    'account_team:dataset_config_item_externalDatasetConfig'
   )
 };

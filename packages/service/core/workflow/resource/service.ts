@@ -22,6 +22,7 @@ import { authSkillByTmbId } from '../../../support/permission/skill/auth';
 import { getTmbInfoByTmbId } from '../../../support/user/team/controller';
 import type { ModelHandle } from '../../ai/model/catalog/handle';
 import { getTeamModelHandle } from '../../ai/model/catalog/service';
+import { resolveSingleExternalDatasetTarget } from '../../dataset/search/externalDataset';
 import { getAppVersionById } from '../../app/version/controller';
 import { getWorkflowResourceContext } from '../dispatch/context';
 import { hasWorkflowResource, createWorkflowResourceContext } from '../dispatch/context/resource';
@@ -218,6 +219,12 @@ export const loadWorkflowDatasetResource = async ({
         });
   const snapshotDatasets = new Map(datasets.map((dataset) => [String(dataset._id), dataset]));
   if (snapshotIds.some((id) => !snapshotDatasets.has(id))) throw DatasetErrEnum.unExist;
+  const resolvedDatasets = allDatasetIds.map((id) => {
+    const idx = uncheckedDatasetIds.indexOf(id);
+    return idx !== -1 ? authorizedDatasets[idx] : snapshotDatasets.get(id)!;
+  });
+  // OD-1（方案 B）：工作流与 Agent 节点同样禁止将第三方知识库与其他知识库混选。
+  resolveSingleExternalDatasetTarget(resolvedDatasets);
   const firstIndex = uncheckedDatasetIds.indexOf(datasetId);
   return firstIndex !== -1 ? authorizedDatasets[firstIndex] : snapshotDatasets.get(datasetId)!;
 };

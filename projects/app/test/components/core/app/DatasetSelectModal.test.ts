@@ -12,7 +12,8 @@ const mocks = vi.hoisted(() => ({
     vectorModel?: { isActive?: boolean; modelId?: string; name?: string };
   }>,
   datasetRowClicks: [] as Array<() => void>,
-  disabledCheckboxes: [] as boolean[],
+  rowCheckboxes: [] as Array<{ isChecked?: boolean; isDisabled?: boolean }>,
+  selectAllCheckbox: undefined as { isChecked?: boolean; isDisabled?: boolean } | undefined,
   confirm: undefined as (() => void) | undefined,
   onChange: vi.fn(),
   toast: vi.fn()
@@ -43,8 +44,20 @@ vi.mock('@chakra-ui/react', async (importOriginal) => {
       if (children === 'common:Confirm') mocks.confirm = onClick;
       return React.createElement(React.Fragment, null, children);
     },
-    Checkbox: ({ children, isDisabled }: { children?: React.ReactNode; isDisabled?: boolean }) => {
-      if (isDisabled === true) mocks.disabledCheckboxes.push(isDisabled);
+    Checkbox: ({
+      children,
+      isChecked,
+      isDisabled
+    }: {
+      children?: React.ReactNode;
+      isChecked?: boolean;
+      isDisabled?: boolean;
+    }) => {
+      if (children !== undefined) {
+        mocks.selectAllCheckbox = { isChecked, isDisabled };
+      } else {
+        mocks.rowCheckboxes.push({ isChecked, isDisabled });
+      }
       return React.createElement(React.Fragment, null, children);
     },
     ModalBody: passthrough,
@@ -87,7 +100,8 @@ describe('DatasetSelectModal', () => {
   beforeEach(() => {
     mocks.datasets = [];
     mocks.datasetRowClicks = [];
-    mocks.disabledCheckboxes = [];
+    mocks.rowCheckboxes = [];
+    mocks.selectAllCheckbox = undefined;
     mocks.confirm = undefined;
     mocks.onChange.mockClear();
     mocks.toast.mockClear();
@@ -112,7 +126,8 @@ describe('DatasetSelectModal', () => {
 
     expect(markup).toContain('data-color="red.500"');
     expect(markup).toContain('app:dataset.Missing_index_model');
-    expect(mocks.disabledCheckboxes).toEqual([true]);
+    expect(mocks.rowCheckboxes).toEqual([{ isChecked: false, isDisabled: true }]);
+    expect(mocks.selectAllCheckbox).toEqual({ isChecked: false, isDisabled: true });
     expect(mocks.datasetRowClicks).toHaveLength(1);
 
     mocks.datasetRowClicks[0]();
@@ -123,6 +138,72 @@ describe('DatasetSelectModal', () => {
     });
     mocks.confirm?.();
     expect(mocks.onChange).toHaveBeenCalledWith([]);
+  });
+
+  it('disables other datasets and select-all when an external dataset is selected, and restores them when deselected', () => {
+    const extDataset = {
+      _id: 'ext-dataset-1',
+      type: DatasetTypeEnum.externalDataset,
+      name: 'External Dify',
+      avatar: ''
+    };
+    const otherExtDataset = {
+      _id: 'ext-dataset-2',
+      type: DatasetTypeEnum.externalDataset,
+      name: 'External RAGFlow',
+      avatar: ''
+    };
+    const nativeDataset = {
+      _id: 'native-dataset-1',
+      type: DatasetTypeEnum.dataset,
+      name: 'Native KB',
+      avatar: '',
+      vectorModel: { isActive: true, modelId: 'embed-1', name: 'Embed 1' }
+    };
+    mocks.datasets = [extDataset, otherExtDataset, nativeDataset];
+
+    // 1. 选中外部知识库：其他外部库、原生库及全选控件均被禁用，已选中的外部库保持可点击取消
+    renderToStaticMarkup(
+      React.createElement(DatasetSelectModal, {
+        defaultSelectedDatasets: [
+          {
+            datasetId: extDataset._id,
+            name: extDataset.name,
+            avatar: '',
+            type: DatasetTypeEnum.externalDataset
+          } as any
+        ],
+        onChange: mocks.onChange,
+        onClose: vi.fn()
+      })
+    );
+
+    expect(mocks.rowCheckboxes).toEqual([
+      { isChecked: true, isDisabled: false },
+      { isChecked: false, isDisabled: true },
+      { isChecked: false, isDisabled: true }
+    ]);
+    expect(mocks.selectAllCheckbox).toEqual({ isChecked: false, isDisabled: true });
+
+    // 2. 取消选中外部知识库后（无外部库选中）：所有可选库与全选控件恢复可用
+    mocks.rowCheckboxes = [];
+    mocks.selectAllCheckbox = undefined;
+    mocks.datasetRowClicks = [];
+
+    renderToStaticMarkup(
+      React.createElement(DatasetSelectModal, {
+        defaultSelectedDatasets: [],
+        onChange: mocks.onChange,
+        onClose: vi.fn()
+      })
+    );
+
+    expect(mocks.rowCheckboxes).toEqual([
+      { isChecked: false, isDisabled: false },
+      { isChecked: false, isDisabled: false },
+      { isChecked: false, isDisabled: false }
+    ]);
+    expect(mocks.selectAllCheckbox).toEqual({ isChecked: false, isDisabled: false });
   });
 });
 

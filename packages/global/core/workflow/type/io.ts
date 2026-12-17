@@ -1,8 +1,10 @@
+import { DatasetTypeEnum } from '../../dataset/constants';
 import { WorkflowIOValueTypeEnum, NodeInputKeyEnum, NodeOutputKeyEnum } from '../constants';
 import { FlowNodeInputTypeEnum, FlowNodeOutputTypeEnum } from '../node/constant';
 import { SecretValueTypeSchema } from '../../../common/secret/type';
 import z from 'zod';
 import { BoolSchema, IntSchema, NumSchema, optionalNullToUndefined } from '../../../common/zod';
+import { optionalFallbackEnum } from '../../../common/zod/enum';
 import { JsonValueOpenApiMeta } from '../../../common/zod/openapi';
 
 /* Dataset node */
@@ -15,6 +17,9 @@ export const SelectedDatasetSchema = z.object({
   }),
   name: z.string().meta({
     description: '可选知识库名称'
+  }),
+  type: optionalFallbackEnum(DatasetTypeEnum).meta({
+    description: '可选知识库类型快照'
   }),
   vectorModel: z.object({
     modelId: z.string().optional().meta({
@@ -38,6 +43,9 @@ export const StoredSelectedDatasetSchema = z.object({
   }),
   name: z.string().optional().meta({
     description: '知识库名称快照'
+  }),
+  type: optionalFallbackEnum(DatasetTypeEnum).meta({
+    description: '知识库类型快照'
   }),
   vectorModel: z
     .object({

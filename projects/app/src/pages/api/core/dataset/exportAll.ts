@@ -30,6 +30,7 @@ import { readRawContentFromSource } from '@fastgpt/service/worker/function';
 import { ExportDatasetQuerySchema } from '@fastgpt/global/openapi/core/dataset/api';
 import { isDisableSuperAdmin } from '@fastgpt/service/support/permission/dataset/disableSuperAdmin';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
+import { assertWritableDataset } from '@fastgpt/service/core/dataset/externalDataset/service';
 
 const logger = getLogger(LogCategories.MODULE.DATASET.DATA);
 
@@ -53,6 +54,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse): Promise<void>
   if (dataset.type === DatasetTypeEnum.folder) {
     return Promise.reject(DatasetErrEnum.exportFolderNotSupported);
   }
+  assertWritableDataset(dataset);
 
   await checkExportDatasetLimit({
     teamId: datasetTeamId,

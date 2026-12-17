@@ -34,6 +34,11 @@ import {
   SearchDatasetTestResponseSchema,
   ExportDatasetQuerySchema,
   GetDatasetPermissionQuerySchema,
+  GetExternalDatasetPluginListResponseSchema,
+  ValidateExternalDatasetBodySchema,
+  ValidateExternalDatasetResponseSchema,
+  ListRemoteExternalDatasetsBodySchema,
+  ListRemoteExternalDatasetsResponseSchema,
   ChangeDatasetOwnerBodySchema,
   ChangeDatasetOwnerResponseSchema,
   GetDatasetCollaboratorListQuerySchema,
@@ -461,6 +466,71 @@ export const DatasetPath: OpenAPIPath = {
       responses: {
         200: {
           description: '成功返回知识库名称和读写权限，无访问权限时返回空名称和 false'
+        }
+      }
+    }
+  },
+  '/core/dataset/external/pluginList': {
+    get: {
+      summary: '获取已激活的第三方知识库插件列表',
+      description: '返回当前团队建库可选的已安装第三方只读知识库插件及其配置与检索能力声明',
+      tags: [DevApiTagsMap.datasetCommon],
+      responses: {
+        200: {
+          description: '第三方知识库插件列表',
+          content: {
+            'application/json': {
+              schema: GetExternalDatasetPluginListResponseSchema
+            }
+          }
+        }
+      }
+    }
+  },
+  '/core/dataset/external/validate': {
+    post: {
+      summary: '校验第三方知识库连接与凭证',
+      description: '调用目标插件 validate 事件校验连接可达性与凭证有效性',
+      tags: [DevApiTagsMap.datasetCommon],
+      requestBody: {
+        content: {
+          'application/json': {
+            schema: ValidateExternalDatasetBodySchema
+          }
+        }
+      },
+      responses: {
+        200: {
+          description: '校验结果',
+          content: {
+            'application/json': {
+              schema: ValidateExternalDatasetResponseSchema
+            }
+          }
+        }
+      }
+    }
+  },
+  '/core/dataset/external/listRemoteDatasets': {
+    post: {
+      summary: '拉取第三方平台远端知识库列表',
+      description: '调用支持 listDatasets 能力的插件获取远端知识库选项列表',
+      tags: [DevApiTagsMap.datasetCommon],
+      requestBody: {
+        content: {
+          'application/json': {
+            schema: ListRemoteExternalDatasetsBodySchema
+          }
+        }
+      },
+      responses: {
+        200: {
+          description: '远端知识库列表',
+          content: {
+            'application/json': {
+              schema: ListRemoteExternalDatasetsResponseSchema
+            }
+          }
         }
       }
     }

@@ -10,6 +10,7 @@ import {
   type BoxProps
 } from '@chakra-ui/react';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
+import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import type { AppFormEditFormType } from '@fastgpt/global/core/app/formEdit/type';
 import { useTranslation } from 'next-i18next';
 import React, { useCallback, useMemo } from 'react';
@@ -407,16 +408,18 @@ const EditForm = ({
                 />
               </Flex>
             )}
-            <Button
-              variant={'transparentBase'}
-              leftIcon={<MyIcon name={'edit'} w={'14px'} />}
-              iconSpacing={1}
-              size={'sm'}
-              fontSize={'sm'}
-              onClick={onOpenDatasetParams}
-            >
-              {t('common:Params')}
-            </Button>
+            {!appForm.dataset.datasets.some((d) => d.type === DatasetTypeEnum.externalDataset) && (
+              <Button
+                variant={'transparentBase'}
+                leftIcon={<MyIcon name={'edit'} w={'14px'} />}
+                iconSpacing={1}
+                size={'sm'}
+                fontSize={'sm'}
+                onClick={onOpenDatasetParams}
+              >
+                {t('common:Params')}
+              </Button>
+            )}
             <Button
               mr={'-5px'}
               variant={'transparentBase'}
@@ -429,23 +432,24 @@ const EditForm = ({
               {t('common:Choose')}
             </Button>
           </Flex>
-          {appForm.dataset.datasets?.length > 0 && (
-            <Box my={3}>
-              <SearchParamsTip
-                searchMode={appForm.dataset.searchMode}
-                similarity={appForm.dataset.similarity}
-                limit={appForm.dataset.limit}
-                usingReRank={appForm.dataset.usingReRank}
-                usingExtensionQuery={appForm.dataset.datasetSearchUsingExtensionQuery}
-                queryExtensionModel={
-                  appForm.dataset.datasetSearchExtensionModelId ||
-                  appForm.dataset.datasetSearchExtensionModel
-                }
-                showTagFilter={!!feConfigs?.isPlus}
-                collectionFilterMatch={appForm.dataset.collectionFilterMatch}
-              />
-            </Box>
-          )}
+          {appForm.dataset.datasets?.length > 0 &&
+            !appForm.dataset.datasets.some((d) => d.type === DatasetTypeEnum.externalDataset) && (
+              <Box my={3}>
+                <SearchParamsTip
+                  searchMode={appForm.dataset.searchMode}
+                  similarity={appForm.dataset.similarity}
+                  limit={appForm.dataset.limit}
+                  usingReRank={appForm.dataset.usingReRank}
+                  usingExtensionQuery={appForm.dataset.datasetSearchUsingExtensionQuery}
+                  queryExtensionModel={
+                    appForm.dataset.datasetSearchExtensionModelId ||
+                    appForm.dataset.datasetSearchExtensionModel
+                  }
+                  showTagFilter={!!feConfigs?.isPlus}
+                  collectionFilterMatch={appForm.dataset.collectionFilterMatch}
+                />
+              </Box>
+            )}
           <Grid gridTemplateColumns={'repeat(2, minmax(0, 1fr))'} gridGap={[2, 4]}>
             {selectDatasets.map((dataset) => (
               <DatasetCard
@@ -608,26 +612,27 @@ const EditForm = ({
           }}
         />
       )}
-      {isOpenDatasetParams && (
-        <DatasetParamsModal
-          {...appForm.dataset}
-          appId={appId || undefined}
-          maxTokens={tokenLimit}
-          showTagFilter={!!feConfigs?.isPlus}
-          datasetIds={datasetIds}
-          tagFilterReferenceList={tagFilterReferenceList}
-          onClose={onCloseDatasetParams}
-          onSuccess={(e) => {
-            setAppForm((state) => ({
-              ...state,
-              dataset: {
-                ...state.dataset,
-                ...e
-              }
-            }));
-          }}
-        />
-      )}
+      {isOpenDatasetParams &&
+        !appForm.dataset.datasets.some((d) => d.type === DatasetTypeEnum.externalDataset) && (
+          <DatasetParamsModal
+            {...appForm.dataset}
+            appId={appId || undefined}
+            maxTokens={tokenLimit}
+            showTagFilter={!!feConfigs?.isPlus}
+            datasetIds={datasetIds}
+            tagFilterReferenceList={tagFilterReferenceList}
+            onClose={onCloseDatasetParams}
+            onSuccess={(e) => {
+              setAppForm((state) => ({
+                ...state,
+                dataset: {
+                  ...state.dataset,
+                  ...e
+                }
+              }));
+            }}
+          />
+        )}
       <ConfirmModal />
       {isOpenRecharge && <RechargeModal onClose={onCloseRecharge} onPaySuccess={onCloseRecharge} />}
       {skillManager.toolConfigModal}

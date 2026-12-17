@@ -25,7 +25,12 @@ import type {
   EnableCollectionPermissionBody,
   EnableCollectionPermissionResponse,
   DisableCollectionPermissionBody,
-  DisableCollectionPermissionResponse
+  DisableCollectionPermissionResponse,
+  GetExternalDatasetPluginListResponse,
+  ValidateExternalDatasetBody,
+  ValidateExternalDatasetResponse,
+  ListRemoteExternalDatasetsBody,
+  ListRemoteExternalDatasetsResponse
 } from '@fastgpt/global/openapi/core/dataset/api';
 import type {
   BatchResourceActionResponse,
@@ -111,6 +116,18 @@ export const postDatasetSync = (data: PostDatasetSyncParams) =>
 
 export const postCreateDatasetFolder = (data: CreateDatasetFolderBody) =>
   POST<void>({ url: `/core/dataset/folder/create`, data });
+
+export const getExternalDatasetPlugins = () =>
+  GET<GetExternalDatasetPluginListResponse>({ url: `/core/dataset/external/pluginList` });
+
+export const postValidateExternalDataset = (data: ValidateExternalDatasetBody) =>
+  POST<ValidateExternalDatasetResponse>({ url: `/core/dataset/external/validate`, data });
+
+export const postListRemoteExternalDatasets = (data: ListRemoteExternalDatasetsBody) =>
+  POST<ListRemoteExternalDatasetsResponse>({
+    url: `/core/dataset/external/listRemoteDatasets`,
+    data
+  });
 
 export const getDatasetPermission = (id?: string) =>
   GET<GetDatasetPermissionResponse>({ url: `/core/dataset/getPermission`, params: { id } });

@@ -12,9 +12,16 @@ import {
   DatasetItemSchema,
   DatasetSchema,
   DatasetListItemSchema,
+  ExternalDatasetConfigSchema,
   sangforFileParseConfigSchema,
   SearchDataResponseItemSchema
 } from '../../../core/dataset/type';
+import {
+  ExternalDatasetDetailSchema,
+  ExternalDatasetListDatasetsInputSchema,
+  ExternalDatasetListDatasetsResultSchema,
+  ExternalDatasetValidateResultSchema
+} from '../../../sdk/fastgpt-plugin';
 import {
   InheritPermissionInputSchema,
   type WithOptionalInheritPermission
@@ -98,6 +105,9 @@ const CreateDatasetBodyObjectSchema = z.object({
       apiServer: { baseUrl: 'https://example.com', authorization: 'Bearer token' },
       permissionSync: true
     }
+  }),
+  externalDatasetConfig: ExternalDatasetConfigSchema.optional().meta({
+    description: '基于 fastgpt-plugin 的第三方只读知识库配置（仅 type=externalDataset 时必填）'
   }),
   sangforFileParseConfig: sangforFileParseConfigSchema.optional().meta({
     description: '外部文档解析开关(页眉页脚/附录/图片识别/图转表),仅对 customPdfParse 解析路径生效'
@@ -527,6 +537,9 @@ export const UpdateDatasetBodySchema = z.object({
   apiDatasetServer: ApiDatasetServerPatchSchema.optional().meta({
     description: '第三方知识库服务器配置(API/飞书/语雀/钉钉)'
   }),
+  externalDatasetConfig: ExternalDatasetConfigSchema.optional().meta({
+    description: '基于 fastgpt-plugin 的第三方只读知识库配置（脱敏占位符自动保留既有密文）'
+  }),
   autoSync: z.boolean().optional().meta({
     description: '是否自动同步'
   }),
@@ -808,3 +821,69 @@ export const GetDatasetPermissionResponseSchema = z.object({
   })
 });
 export type GetDatasetPermissionResponse = z.infer<typeof GetDatasetPermissionResponseSchema>;
+
+/* ============================================================================
+ * API: 第三方只读知识库插件列表 / 连接校验 / 远端库列表
+ * Routes:
+ *   GET  /api/core/dataset/external/pluginList
+ *   POST /api/core/dataset/external/validate
+ *   POST /api/core/dataset/external/listRemoteDatasets
+ * ============================================================================ */
+export const GetExternalDatasetPluginListResponseSchema = z
+  .array(ExternalDatasetDetailSchema)
+  .meta({ description: '当前已激活的第三方只读知识库插件详情列表' });
+export type GetExternalDatasetPluginListResponse = z.infer<
+  typeof GetExternalDatasetPluginListResponseSchema
+>;
+
+export const ValidateExternalDatasetBodySchema = z.object({
+  datasetId: ObjectIdSchema.optional().meta({
+    example: '68ad85a7463006c963799a05',
+    description: '编辑已有第三方知识库时传入，用于自动合并已保存密文'
+  }),
+  pluginId: z.string().min(1).meta({ example: 'dify', description: '第三方知识库插件 ID' }),
+  source: z.string().optional().meta({ example: 'system', description: '插件来源，默认 system' }),
+  remoteDatasetId: z
+    .string()
+    .optional()
+    .meta({ example: 'kb-001', description: '可选远端知识库 ID' }),
+  secrets: z
+    .record(z.string(), z.any())
+    .optional()
+    .meta({
+      example: { baseUrl: 'https://api.dify.ai/v1', apiKey: '******' },
+      description: '待校验的连接与凭证配置项'
+    })
+});
+export type ValidateExternalDatasetBody = z.infer<typeof ValidateExternalDatasetBodySchema>;
+export const ValidateExternalDatasetResponseSchema = ExternalDatasetValidateResultSchema.meta({
+  description: '外部知识库连接与凭证校验结果'
+});
+export type ValidateExternalDatasetResponse = z.infer<typeof ValidateExternalDatasetResponseSchema>;
+
+export const ListRemoteExternalDatasetsBodySchema = z.object({
+  datasetId: ObjectIdSchema.optional().meta({
+    example: '68ad85a7463006c963799a05',
+    description: '编辑已有第三方知识库时传入，用于自动合并已保存密文'
+  }),
+  pluginId: z.string().min(1).meta({ example: 'dify', description: '第三方知识库插件 ID' }),
+  source: z.string().optional().meta({ example: 'system', description: '插件来源，默认 system' }),
+  secrets: z
+    .record(z.string(), z.any())
+    .optional()
+    .meta({
+      example: { baseUrl: 'https://api.dify.ai/v1', apiKey: '******' },
+      description: '连接凭证配置'
+    }),
+  input: ExternalDatasetListDatasetsInputSchema.optional().meta({
+    description: '分页与关键词过滤参数'
+  })
+});
+export type ListRemoteExternalDatasetsBody = z.infer<typeof ListRemoteExternalDatasetsBodySchema>;
+export const ListRemoteExternalDatasetsResponseSchema =
+  ExternalDatasetListDatasetsResultSchema.meta({
+    description: '远端第三方知识库列表结果'
+  });
+export type ListRemoteExternalDatasetsResponse = z.infer<
+  typeof ListRemoteExternalDatasetsResponseSchema
+>;

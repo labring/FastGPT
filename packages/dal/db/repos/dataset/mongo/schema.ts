@@ -21,6 +21,7 @@ import type {
 } from '@fastgpt/global/core/dataset/apiDataset/type';
 import type {
   ChunkSettingsType,
+  ExternalDatasetConfigType,
   IultmzhFileParseConfigType
 } from '@fastgpt/global/core/dataset/type';
 import {
@@ -101,6 +102,7 @@ export type DatasetMongoDoc = {
   syncScopeVersion?: number | null;
   vectorData?: DatasetVectorData | null;
   apiDatasetServer?: ApiDatasetServerType | null;
+  externalDatasetConfig?: ExternalDatasetConfigType | null;
   deleteTime?: Date | null;
   autoSync?: boolean | null;
   nextSyncAt?: Date | null;
@@ -250,6 +252,7 @@ const DatasetMongoSchema = new Schema<DatasetMongoDoc>(
       required: false
     },
     apiDatasetServer: Object,
+    externalDatasetConfig: Object,
     // 软删除标记字段：null 表示未删除，有值表示删除时间。
     deleteTime: {
       type: Date,
@@ -303,6 +306,13 @@ export const datasetMongoCollection = defineMongoCollection<DatasetMongoDoc>({
     },
     { key: { type: 1 } },
     { key: { deleteTime: 1 } },
-    { key: { tmbId: 1 } }
+    { key: { tmbId: 1 } },
+    {
+      key: { 'externalDatasetConfig.pluginId': 1, deleteTime: 1 },
+      options: {
+        name: 'fg_datasets_external_plugin_id',
+        partialFilterExpression: { type: DatasetTypeEnum.externalDataset }
+      }
+    }
   ]
 });
