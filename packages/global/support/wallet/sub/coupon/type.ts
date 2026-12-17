@@ -1,4 +1,9 @@
 import z from 'zod';
+import { fallbackEnum } from '../../../../common/zod/enum';
+import { CouponTypeEnum } from './constants';
+
+/** 兑换码类型读契约：合法值原样保留，跨版本未知类型回退为 `'unknown'`。 */
+export const CouponTypeReadSchema = fallbackEnum(CouponTypeEnum);
 
 export const CustomSubConfigSchema = z.object({
   requestsPerMinute: z.number(),

@@ -1,10 +1,12 @@
 import z from 'zod';
 import { PaginationResponseSchema, createPaginationSchema } from '../../../api';
-import { BillTypeEnum, BillStatusEnum } from '../../../../support/wallet/bill/constants';
-import { AdminPayBillItemSchema } from '../../../../support/wallet/bill/type';
+import {
+  AdminPayBillItemSchema,
+  BillStatusWriteSchema,
+  BillTypeWriteSchema
+} from '../../../../support/wallet/bill/type';
 import { ObjectIdSchema } from '../../../../common/type/mongo';
 import { optionalEmptyToUndefined } from '../../../../common/zod';
-import { strictEnum } from '../../../../common/zod/enum';
 
 /* ============================================================================
  * API: 获取支付记录
@@ -36,16 +38,8 @@ export const GetPaysBodySchema = createPaginationSchema({
     .meta({ description: '下单支付人用户名（模糊匹配）' }),
   teamName: z.string().trim().max(100).optional().meta({ description: '团队名称（模糊匹配）' }),
   teamId: optionalEmptyToUndefined(ObjectIdSchema).meta({ description: '团队ID（精确匹配）' }),
-  type: strictEnum(BillTypeEnum, {
-    reason: '管理端订单类型筛选必须使用受支持的订单类型，避免非法值静默放宽查询'
-  })
-    .optional()
-    .meta({ description: '订单类型筛选' }),
-  status: strictEnum(BillStatusEnum, {
-    reason: '管理端订单状态筛选必须使用受支持的订单状态，避免非法值静默放宽查询'
-  })
-    .optional()
-    .meta({ description: '订单状态筛选' })
+  type: BillTypeWriteSchema.optional().meta({ description: '订单类型筛选' }),
+  status: BillStatusWriteSchema.optional().meta({ description: '订单状态筛选' })
 });
 export type GetPaysBodyType = z.infer<typeof GetPaysBodySchema>;
 

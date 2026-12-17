@@ -181,28 +181,37 @@ export type SubPlanType = z.infer<typeof SubPlanSchema>;
 export const StandardSubLevelReadSchema = fallbackEnum(StandardSubLevelEnum);
 export type StandardSubLevelReadType = z.infer<typeof StandardSubLevelReadSchema>;
 
+export const StandardSubLevelWriteSchema = strictEnum(StandardSubLevelEnum, {
+  reason: '标准订阅套餐与账单写操作必须指定受支持的套餐等级'
+});
+
 // v4.18.1 的账号页和购买页直接索引已知套餐映射。支持 unknown 的新页面显式声明。
 export const PlanLevelFormatSchema = z.literal('extended').optional().meta({
   description: '传入 extended 支持显示未知等级，省略时仅在响应中以免费等级兼容旧页面'
 });
 export type PlanLevelFormat = z.infer<typeof PlanLevelFormatSchema>;
 
-export const SubscriptionTypeSchema = strictEnum(SubTypeEnum, {
+export const SubTypeWriteSchema = strictEnum(SubTypeEnum, {
   reason: '套餐类型决定标准套餐和额外资源的权益计算分支'
 });
-const SubscriptionModeSchema = strictEnum(SubModeEnum, {
-  reason: '计费周期决定续期时长和价格，不能推断未知周期'
+export const SubTypeReadSchema = fallbackEnum(SubTypeEnum);
+export type SubTypeRead = z.infer<typeof SubTypeReadSchema>;
+
+export const SubModeWriteSchema = strictEnum(SubModeEnum, {
+  reason: '计费周期决定续期时长和价格，写操作不可推断未知周期'
 });
+export const SubModeReadSchema = fallbackEnum(SubModeEnum);
+export type SubModeRead = z.infer<typeof SubModeReadSchema>;
 
 export const TeamSubSchema = z.object({
   _id: ObjectIdSchema,
   teamId: ObjectIdSchema,
-  type: SubscriptionTypeSchema,
+  type: SubTypeWriteSchema,
   startTime: z.date().nullish(),
   expiredTime: z.date().nullish(),
 
-  currentMode: SubscriptionModeSchema.optional(),
-  nextMode: SubscriptionModeSchema.optional(),
+  currentMode: SubModeWriteSchema.optional(),
+  nextMode: SubModeWriteSchema.optional(),
   currentSubLevel: StandardSubLevelReadSchema,
   nextSubLevel: StandardSubLevelReadSchema.optional(),
 
@@ -249,8 +258,8 @@ export const TeamPlanStandardSchema = z.object({
     pointPrice: true,
     price: true
   }).shape,
-  currentMode: SubscriptionModeSchema,
-  nextMode: SubscriptionModeSchema,
+  currentMode: SubModeWriteSchema,
+  nextMode: SubModeWriteSchema,
   nextSubLevel: StandardSubLevelReadSchema,
   totalPoints: z.number().nullable(),
   surplusPoints: z.number().nullable(),

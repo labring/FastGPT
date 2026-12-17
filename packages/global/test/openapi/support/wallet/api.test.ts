@@ -12,10 +12,14 @@ import { DevApiTagsMap } from '../../../../openapi/tag';
 import {
   BillDetailResponseSchema,
   BillItemSchema,
+  BillListQuerySchema,
   BillListResponseSchema,
-  CreateBillPropsSchema
+  CheckPayResultResponseSchema,
+  CreateBillPropsSchema,
+  CreateBillResponseSchema,
+  UpdatePaymentPropsSchema
 } from '../../../../openapi/support/wallet/bill/api';
-import { GetPaysResponseSchema } from '../../../../openapi/admin/wallet/pay/api';
+import { GetPaysBodySchema, GetPaysResponseSchema } from '../../../../openapi/admin/wallet/pay/api';
 import { CreateCouponBodySchema } from '../../../../openapi/admin/wallet/coupon/api';
 import {
   GetTeamHeaderResponseSchema,
@@ -31,7 +35,11 @@ import {
 } from '../../../../support/wallet/bill/constants';
 import { BillSchema } from '../../../../support/wallet/bill/type';
 import { InvoiceStatusEnum } from '../../../../support/wallet/bill/invoice/constants';
-import { SubTypeEnum } from '../../../../support/wallet/sub/constants';
+import {
+  StandardSubLevelEnum,
+  SubModeEnum,
+  SubTypeEnum
+} from '../../../../support/wallet/sub/constants';
 import { CouponTypeEnum } from '../../../../support/wallet/sub/coupon/constants';
 import { UsageSourceEnum } from '../../../../support/wallet/usage/constants';
 import { UsageSourceReadSchema } from '../../../../support/wallet/usage/type';
@@ -466,6 +474,179 @@ describe('wallet OpenAPI contracts', () => {
     expect(cancel?.responses?.[200]?.content).toBeUndefined();
     expect(submit?.responses?.[200]?.content).toBeUndefined();
     expect(updateHeader?.responses?.[200]?.content).toBeUndefined();
+  });
+
+  it('degrades unknown bill read enums, allows omitted payWay, and keeps write/filter enums strict', () => {
+    const baseBill = {
+      _id: '68ee0bd23d17260b7829b137',
+      teamId: '68ee0bd23d17260b7829b138',
+      tmbId: '68ee0bd23d17260b7829b139',
+      createTime: '2026-01-01T00:00:00.000Z',
+      orderId: 'bill-enum-order',
+      status: BillStatusEnum.SUCCESS,
+      type: BillTypeEnum.standSubPlan,
+      price: 9900
+    };
+
+    // 1. BillSchema 保持 status/type 严格（对齐 Pro 损坏记录校验），metadata 枚举按可选回退降级为 undefined
+    expect(
+      BillSchema.parse({
+        ...baseBill,
+        metadata: {
+          payWay: 'retired_channel',
+          subMode: 'quarter',
+          standSubLevel: 'platinum'
+        }
+      }).metadata
+    ).toEqual({
+      payWay: undefined,
+      subMode: undefined,
+      standSubLevel: undefined
+    });
+    expect(
+      BillSchema.parse({ ...baseBill, metadata: { month: 1 } }).metadata.payWay
+    ).toBeUndefined();
+    expect(
+      BillSchema.safeParse({ ...baseBill, status: 'INVALID_STATUS', metadata: {} }).success
+    ).toBe(false);
+    expect(BillSchema.safeParse({ ...baseBill, type: 'INVALID_TYPE', metadata: {} }).success).toBe(
+      false
+    );
+
+    // 2. 客户端读契约兼容缺失 payWay（修复历史退场渠道 500 回归），并将跨版本未知字符串降级为 'unknown'
+    const omittedPayWayItem = BillItemSchema.parse({
+      ...baseBill,
+      metadata: { month: 1 }
+    });
+    expect(omittedPayWayItem.metadata.payWay).toBeUndefined();
+    expect(omittedPayWayItem.metadata.subMode).toBeUndefined();
+    expect(omittedPayWayItem.metadata.standSubLevel).toBeUndefined();
+
+    const unknownDetail = BillDetailResponseSchema.parse({
+      ...baseBill,
+      status: 'PROCESSING_V2',
+      type: 'future_bill_type',
+      metadata: {
+        payWay: 'apple_pay',
+        subMode: 'quarter',
+        standSubLevel: 'platinum',
+        customExtra: 'kept'
+      },
+      couponDetail: {
+        key: 'coupon-future',
+        type: 'partner_v2',
+        subscriptions: [
+          {
+            type: 'future_sub_type',
+            durationDay: 30,
+            level: 'platinum'
+          },
+          {
+            type: SubTypeEnum.extraPoints,
+            durationDay: 30
+          }
+        ]
+      }
+    });
+    expect(unknownDetail.status).toBe(UNKNOWN_ENUM_VALUE);
+    expect(unknownDetail.type).toBe(UNKNOWN_ENUM_VALUE);
+    expect(unknownDetail.metadata).toMatchObject({
+      payWay: UNKNOWN_ENUM_VALUE,
+      subMode: UNKNOWN_ENUM_VALUE,
+      standSubLevel: UNKNOWN_ENUM_VALUE,
+      customExtra: 'kept'
+    });
+    expect(unknownDetail.couponDetail?.type).toBe(UNKNOWN_ENUM_VALUE);
+    expect(unknownDetail.couponDetail?.subscriptions[0]).toMatchObject({
+      type: UNKNOWN_ENUM_VALUE,
+      level: UNKNOWN_ENUM_VALUE
+    });
+    expect(unknownDetail.couponDetail?.subscriptions[1]?.type).toBe(SubTypeEnum.extraPoints);
+    expect(unknownDetail.couponDetail?.subscriptions[1]?.level).toBeUndefined();
+
+    expect(
+      CreateBillResponseSchema.parse({
+        payUrl: 'https://pay.example.com/1',
+        readPrice: 99,
+        payment: 'apple_pay'
+      }).payment
+    ).toBe(UNKNOWN_ENUM_VALUE);
+    expect(
+      CheckPayResultResponseSchema.parse({
+        status: 'PROCESSING_V2'
+      }).status
+    ).toBe(UNKNOWN_ENUM_VALUE);
+
+    const adminPays = GetPaysResponseSchema.parse({
+      total: 1,
+      list: [
+        {
+          ...baseBill,
+          username: 'owner',
+          metadata: {
+            payWay: 'retired_channel',
+            subMode: 'quarter',
+            standSubLevel: 'platinum',
+            wecomLicense: { buyStatus: 'failed' }
+          }
+        }
+      ]
+    });
+    expect(adminPays.list[0]?.metadata).toMatchObject({
+      payWay: undefined,
+      subMode: undefined,
+      standSubLevel: undefined,
+      wecomLicense: { buyStatus: 'failed' }
+    });
+
+    // 3. 写操作与查询筛选入参严格拒绝未知枚举
+    expect(BillListQuerySchema.parse({ type: 'other' }).type).toBe('other');
+    expect(BillListQuerySchema.parse({ type: BillTypeEnum.standSubPlan }).type).toBe(
+      BillTypeEnum.standSubPlan
+    );
+    expect(BillListQuerySchema.safeParse({ type: 'future_type' }).success).toBe(false);
+    expect(BillListQuerySchema.safeParse({ type: UNKNOWN_ENUM_VALUE }).success).toBe(false);
+
+    expect(
+      CreateBillPropsSchema.parse({
+        type: BillTypeEnum.standSubPlan,
+        level: StandardSubLevelEnum.basic,
+        subMode: SubModeEnum.month
+      })
+    ).toMatchObject({
+      level: StandardSubLevelEnum.basic,
+      subMode: SubModeEnum.month
+    });
+    expect(
+      CreateBillPropsSchema.safeParse({
+        type: BillTypeEnum.standSubPlan,
+        level: UNKNOWN_ENUM_VALUE,
+        subMode: SubModeEnum.month
+      }).success
+    ).toBe(false);
+    expect(
+      CreateBillPropsSchema.safeParse({
+        type: BillTypeEnum.standSubPlan,
+        level: StandardSubLevelEnum.basic,
+        subMode: 'quarter'
+      }).success
+    ).toBe(false);
+
+    expect(
+      UpdatePaymentPropsSchema.parse({
+        billId: baseBill._id,
+        payWay: BillPayWayEnum.wx
+      }).payWay
+    ).toBe(BillPayWayEnum.wx);
+    expect(
+      UpdatePaymentPropsSchema.safeParse({
+        billId: baseBill._id,
+        payWay: UNKNOWN_ENUM_VALUE
+      }).success
+    ).toBe(false);
+
+    expect(GetPaysBodySchema.safeParse({ type: 'future_type' }).success).toBe(false);
+    expect(GetPaysBodySchema.safeParse({ status: 'PROCESSING_V2' }).success).toBe(false);
   });
 
   it('groups wallet tags under auxiliary wallet', () => {
