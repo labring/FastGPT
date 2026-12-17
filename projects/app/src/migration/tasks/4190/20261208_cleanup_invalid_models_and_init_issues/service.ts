@@ -7,7 +7,7 @@ import {
   toUniqueEntityIds
 } from '@fastgpt/global/common/string/entityId';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
-import { ModelDefaultIdsSchema } from '@fastgpt/global/core/ai/model/default';
+import { ModelDefaultIdsReadSchema } from '@fastgpt/global/core/ai/model/default';
 import {
   datasetModelSlotValues,
   deletedEmbeddingModelId,
@@ -232,7 +232,7 @@ const readBatchCatalog = async (rows: readonly OwnedRow[], session: ClientSessio
       teamId: teamId?.toString()
     })
   );
-  const configuredDefaults = ModelDefaultIdsSchema.parse(
+  const configuredDefaults = ModelDefaultIdsReadSchema.parse(
     catalogs.find(({ scope }) => scope === ModelScopeEnum.system)?.defaultModelIds ?? {}
   );
   const systemRows = modelRows.filter(({ scope }) => scope === ModelScopeEnum.system);

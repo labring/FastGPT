@@ -19,8 +19,7 @@ import {
 import { AIModelCatalogRepoToken } from '@fastgpt/dal/db/repos/aiModelCatalog/repo';
 import {
   AIModelCatalogDomainReadSchema,
-  AIModelCatalogScopeSchema,
-  UpsertSystemDefaultModelIdsWriteSchema
+  AIModelCatalogScopeSchema
 } from '@fastgpt/dal/db/repos/aiModelCatalog/repo.type';
 import {
   AI_MODEL_CATALOG_COLLECTION_NAME,
@@ -296,7 +295,7 @@ describe('AIModelCatalogRepository live contract (Phase 1A MongoDB)', () => {
         expect(await repo.readRevision({ scope: { scope: ModelScopeEnum.system } })).toBe(1);
       });
 
-      it('normalizes legacy BSON null slots in defaultModelIds on read while keeping UpsertSystemDefaultModelIdsWriteSchema strict', async () => {
+      it('normalizes legacy BSON null slots in defaultModelIds on read while keeping upsert validation strict', async () => {
         const llmId = createEntityId();
         await ctx.insertRawRow({
           table: AI_MODEL_CATALOG_COLLECTION_NAME,
@@ -326,12 +325,16 @@ describe('AIModelCatalogRepository live contract (Phase 1A MongoDB)', () => {
         expect(defaultIds).toEqual({ llm: llmId });
         expect(Object.prototype.hasOwnProperty.call(defaultIds, 'embedding')).toBe(false);
 
-        expect(() => UpsertSystemDefaultModelIdsWriteSchema.parse({ embedding: null })).toThrow();
         await expect(
           Reflect.apply(repo.upsertSystemDefaultModelIds, repo, [
             { defaultModelIds: { embedding: null } }
           ])
-        ).rejects.toThrow();
+        ).rejects.toMatchObject({
+          name: 'ZodError',
+          issues: expect.arrayContaining([
+            expect.objectContaining({ code: 'invalid_type', path: ['embedding'] })
+          ])
+        });
       });
 
       it('isolates narrow projection reads from unrelated corrupted fields while failing fast on corrupted projected fields', async () => {

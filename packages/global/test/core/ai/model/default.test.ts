@@ -5,7 +5,7 @@ import {
 } from '@fastgpt/global/core/ai/model/default';
 
 describe('ModelDefaultIdsReadSchema', () => {
-  it('normalizes legacy null slots to undefined and strips undefined keys', () => {
+  it('normalizes legacy null slots to undefined', () => {
     const parsed = ModelDefaultIdsReadSchema.parse({
       llm: 'model-llm-1',
       embedding: null,
@@ -22,9 +22,11 @@ describe('ModelDefaultIdsReadSchema', () => {
       stt: 'model-stt-1',
       datasetImageLLM: 'model-vlm-1'
     });
-    expect(Object.keys(parsed).sort()).toEqual(['datasetImageLLM', 'llm', 'stt']);
-    expect('embedding' in parsed).toBe(false);
-    expect('tts' in parsed).toBe(false);
+    expect(parsed.embedding).toBeUndefined();
+    expect(parsed.tts).toBeUndefined();
+    expect(parsed.rerank).toBeUndefined();
+    expect(parsed.datasetTextLLM).toBeUndefined();
+    expect(parsed.chatTitleLLM).toBeUndefined();
   });
 
   it('rejects non-string non-null values while keeping write schema strict', () => {

@@ -9,7 +9,7 @@ import {
   type ModelDefaultIds
 } from '@fastgpt/global/core/ai/model/default';
 import { modelIssueStatuses, teamModelImpactStatuses } from '@fastgpt/global/core/ai/model/issue';
-import { nullishToDefault } from '../../parse';
+import { nullishToDefault, omitUndefinedFields } from '../../parse';
 import type { DbReadOptions, DbSession } from '../../types';
 
 /** 模型目录作用域：团队目录在类型与运行时均必须携带合法 `teamId`，不可缺省回落至系统目录。 */
@@ -31,7 +31,10 @@ export const AIModelCatalogDomainReadSchema = z.object({
     reason: '模型目录按 system/team 作用域物理分桶与唯一索引隔离，非法作用域不可静默降级'
   }),
   teamId: optionalNullToUndefined(EntityIdSchema),
-  defaultModelIds: nullishToDefault(ModelDefaultIdsReadSchema, () => ({})),
+  defaultModelIds: nullishToDefault(
+    ModelDefaultIdsReadSchema.transform((val): ModelDefaultIds => omitUndefinedFields(val)),
+    () => ({})
+  ),
   catalogRevision: nullishToDefault(z.number().int().min(0), 0)
 });
 export type AIModelCatalogDomainDTO = z.infer<typeof AIModelCatalogDomainReadSchema>;
