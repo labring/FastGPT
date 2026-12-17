@@ -108,9 +108,14 @@ const ORG_UPDATE_BEFORE_PROJECTION = {
 
 const MAX_OR_BRANCHES_PER_QUERY = 100;
 
-/** 构造区分大小写的锚定前缀正则，使 MongoDB 在 `{ teamId: 1, path: 1 }` 索引上走范围 IXSCAN。 */
-const buildPathPrefixRegex = (pathPrefix: string): RegExp =>
-  new RegExp(`^${replaceRegChars(pathPrefix)}`);
+/**
+ * 构造区分大小写的路径段前缀正则（匹配完全相等或后续紧跟 `/`），
+ * 使 MongoDB 在 `{ teamId: 1, path: 1 }` 索引上走范围 IXSCAN，同时避免误匹配如 `/root/abc` 与 `/root/abc_extra` 这类相似兄弟前缀。
+ */
+const buildPathPrefixRegex = (pathPrefix: string): RegExp => {
+  const escaped = replaceRegChars(pathPrefix);
+  return pathPrefix.endsWith('/') ? new RegExp(`^${escaped}`) : new RegExp(`^${escaped}(?:/|$)`);
+};
 
 /** `team_orgs` 的 MongoDB 领域仓储实现（Phase 1A Mongo 先行收口）。 */
 export class MongoOrgRepository
