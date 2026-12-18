@@ -7,8 +7,10 @@ import {
 } from '@fastgpt/global/common/string/entityId';
 import {
   AdminAuditEventEnum,
+  AuditEventEnum,
   TeamSystemAuditEventList
 } from '@fastgpt/global/support/user/audit/constants';
+import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import {
   DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
   OceanBaseRepositoryBase
@@ -54,6 +56,77 @@ const ADMIN_AUDIT_EVENT_VALUES: readonly AdminAuditEventEnum[] = Object.values(A
 const ADMIN_AUDIT_EVENT_SET = new Set<string>(ADMIN_AUDIT_EVENT_VALUES);
 const TEAM_SYSTEM_AUDIT_EVENT_SET = new Set<string>(TeamSystemAuditEventList);
 
+const STRICT_ISO_DATE_TIME_RE =
+  /^(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,9})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/;
+
+/**
+ * 声明了 `Date` 类型元数据的审计事件字段映射（与 `@fastgpt/global/support/user/audit/constants` 对齐）。
+ * OceanBase `JSON` 列会将 `Date` 序列化为 ISO-8601 字符串，读出及写后返回时仅对已声明字段恢复 `Date` 实例，
+ * 未声明字段中的同值 ISO 字符串保持原样不变。
+ */
+const AUDIT_METADATA_DATE_FIELDS_BY_EVENT: Readonly<Record<string, readonly string[]>> = {
+  [AuditEventEnum.ACCOUNT_CANCELLATION_SUBMIT]: ['requestedAt', 'scheduledCancelAt'],
+  [AuditEventEnum.ACCOUNT_CANCELLATION_CANCEL]: ['requestedAt', 'scheduledCancelAt'],
+  [AuditEventEnum.ACCOUNT_CANCELLATION_FINALIZE]: [
+    'requestedAt',
+    'scheduledCancelAt',
+    'finalizedAt'
+  ],
+  [AdminAuditEventEnum.ADMIN_DELETE_USER]: ['requestedAt', 'scheduledCancelAt']
+};
+
+const parseStrictIsoDateTime = (value: string): Date | undefined => {
+  const match = STRICT_ISO_DATE_TIME_RE.exec(value);
+  if (match === null) {
+    return undefined;
+  }
+  const timestampMs = Date.parse(value);
+  if (!Number.isFinite(timestampMs)) {
+    return undefined;
+  }
+  // 校验公历月日未发生 Date.parse 溢出顺延（如 2026-02-30）。
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const calendarCheck = new Date(Date.UTC(year, month - 1, day));
+  if (
+    calendarCheck.getUTCFullYear() !== year ||
+    calendarCheck.getUTCMonth() + 1 !== month ||
+    calendarCheck.getUTCDate() !== day
+  ) {
+    return undefined;
+  }
+  return new Date(timestampMs);
+};
+
+const hydrateAuditMetadataDates = (event: string, metadata: unknown): unknown => {
+  if (!Object.hasOwn(AUDIT_METADATA_DATE_FIELDS_BY_EVENT, event) || !isPlainRecord(metadata)) {
+    return metadata;
+  }
+  const dateFields = AUDIT_METADATA_DATE_FIELDS_BY_EVENT[event];
+  if (dateFields === undefined) {
+    return metadata;
+  }
+
+  let hydrated: Record<string, unknown> | undefined;
+  for (const field of dateFields) {
+    if (!Object.hasOwn(metadata, field)) {
+      continue;
+    }
+    const rawValue = metadata[field];
+    if (typeof rawValue !== 'string') {
+      continue;
+    }
+    const parsedDate = parseStrictIsoDateTime(rawValue);
+    if (parsedDate === undefined) {
+      continue;
+    }
+    hydrated ??= { ...metadata };
+    hydrated[field] = parsedDate;
+  }
+  return hydrated ?? metadata;
+};
+
 type SelectedTeamAuditRow = {
   _id: string;
   team_id: string;
@@ -77,7 +150,7 @@ const toReadCandidate = (row: SelectedTeamAuditRow) => ({
   timestamp: row.timestamp,
   event: row.event,
   resources: parseOceanBaseJsonColumn(row.resources),
-  metadata: parseOceanBaseJsonColumn(row.metadata)
+  metadata: hydrateAuditMetadataDates(row.event, parseOceanBaseJsonColumn(row.metadata))
 });
 
 const toArchiveReadCandidate = (row: SelectedTeamAuditArchiveRow) => {
@@ -96,7 +169,7 @@ const toArchiveReadCandidate = (row: SelectedTeamAuditArchiveRow) => {
     timestamp: row.timestamp,
     event: row.event,
     ...resourcesEntry,
-    metadata: parseOceanBaseJsonColumn(row.metadata)
+    metadata: hydrateAuditMetadataDates(row.event, parseOceanBaseJsonColumn(row.metadata))
   };
 };
 
@@ -352,7 +425,6 @@ export class OceanBaseTeamAuditRepository
       compare: (a, b) =>
         (sortByTimestamp ? b.timestamp!.getTime() - a.timestamp!.getTime() : 0) ||
         compareUtf8Bin(b._id, a._id),
-      getKey: (item) => item._id,
       fetchBatch: async ({ partition, lastItem, limit: batchLimit }) => {
         let query = buildBaseQuery(partition);
         if (sortByTimestamp) {
@@ -554,7 +626,9 @@ export class OceanBaseTeamAuditRepository
       resources:
         typeof row.resources === 'string' ? parseOceanBaseJsonColumn(row.resources) : undefined,
       metadata:
-        typeof row.metadata === 'string' ? parseOceanBaseJsonColumn(row.metadata) : undefined
+        typeof row.metadata === 'string'
+          ? hydrateAuditMetadataDates(parsed.event, parseOceanBaseJsonColumn(row.metadata))
+          : undefined
     });
   }
 

@@ -350,6 +350,108 @@ describe('OpsEventRepository schema metadata, contract schemas & Phase 1B dialec
 
     expect(backends.map((entry) => entry.name)).toEqual(['mongo', 'oceanbase']);
   });
+
+  it('includes expire_at > UTC_TIMESTAMP(3) in every multi-partition findPage query including detail re-fetch and excludes events expired before re-fetch', async () => {
+    const activeId = createEntityId();
+    const expiredBeforeRefetchId = createEntityId();
+    const now = new Date('2026-12-01T10:00:00.000Z');
+    const expireAt = new Date('2026-12-08T10:00:00.000Z');
+    const since = new Date('2026-12-01T00:00:00.000Z');
+
+    const { db, queries } = createMockOceanBaseKysely(async (compiled) => {
+      const isKeywordPartition = !compiled.sql.includes('NOT (');
+
+      if (/count\(\*\)\s+as\s+`total`/i.test(compiled.sql)) {
+        return { rows: [{ total: isKeywordPartition ? '2' : '0' }] };
+      }
+
+      if (/group\s+by\s+`category`/i.test(compiled.sql)) {
+        return {
+          rows: isKeywordPartition ? [{ category: 'pod_ready_timeout', count: '2' }] : []
+        };
+      }
+
+      if (/select\s+`_id`,\s*`created_at`/i.test(compiled.sql)) {
+        return {
+          rows: isKeywordPartition
+            ? [
+                { _id: activeId, created_at: new Date(now.getTime() + 1_000) },
+                { _id: expiredBeforeRefetchId, created_at: now }
+              ]
+            : []
+        };
+      }
+
+      if (/select\s+`_id`,\s*`schema_version`/i.test(compiled.sql)) {
+        const hasTtlFilter = /`expire_at`\s*>\s*UTC_TIMESTAMP\(3\)/i.test(compiled.sql);
+        const makeRow = (id: string, createdAt: Date, message: string) => ({
+          _id: id,
+          schema_version: 1,
+          domain: 'sandbox',
+          created_at: createdAt,
+          expire_at: expireAt,
+          level: 'error',
+          operation: 'provision',
+          category: 'pod_ready_timeout',
+          resource_type: 'sandbox',
+          resource_id: 'app-refetch',
+          source_type: null,
+          source_id: null,
+          team_id: 'team-1',
+          user_id: null,
+          message,
+          trace_id: null,
+          detail: JSON.stringify({})
+        });
+        // 仅当详情回查 SQL 包含 expire_at > UTC_TIMESTAMP(3) 时过滤掉回查前刚过期的行；撤回修复时该行会漏入 list。
+        const allRows = [
+          makeRow(activeId, new Date(now.getTime() + 1_000), 'active-row'),
+          makeRow(expiredBeforeRefetchId, now, 'expired-between-key-and-detail')
+        ];
+        return {
+          rows: hasTtlFilter ? allRows.slice(0, 1) : allRows
+        };
+      }
+
+      return { rows: [] };
+    });
+
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => db
+    });
+
+    const repo = injectRepo(OpsEventRepoToken);
+    const matchedUserIds = Array.from(
+      { length: 2500 },
+      (_, index) => `user-${String(index).padStart(4, '0')}`
+    );
+
+    const page = await repo.findPage({
+      domain: 'sandbox',
+      since,
+      keyword: 'timeout',
+      matchedUserIds,
+      offset: 0,
+      pageSize: 10
+    });
+
+    // 1 keyword + 5 userIds 分区 = 6 个分区：6 total + 6 category + 6 key fetch + 1 detail re-fetch = 19 条 SQL
+    expect(queries).toHaveLength(19);
+    for (const compiled of queries) {
+      expect(compiled.sql).toMatch(/`expire_at`\s*>\s*UTC_TIMESTAMP\(3\)/i);
+    }
+
+    const detailQuery = queries.at(-1)!;
+    expect(detailQuery.sql).toMatch(/select\s+`_id`,\s*`schema_version`/i);
+    expect(detailQuery.sql).toMatch(/`_id`\s+in\s*\(/i);
+    expect(detailQuery.parameters).toEqual([activeId, expiredBeforeRefetchId]);
+
+    expect(page.total).toBe(2);
+    expect(page.list.map((item) => item._id)).toEqual([activeId]);
+    expect(page.list[0]?.message).toBe('active-row');
+  });
 });
 
 describe('OpsEventRepository live contract (MongoDB + OceanBase)', () => {

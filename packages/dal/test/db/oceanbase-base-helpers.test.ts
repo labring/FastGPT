@@ -29,6 +29,7 @@ import {
   sqlBitmaskOr,
   sqlLikeWithEscape
 } from '@fastgpt/dal/db/oceanbase/base';
+import { compareUtf8Bin, mergeSortedPartitionWindow } from '../../db/oceanbase/helpers';
 import { closeDbRuntime, configureDbRuntime, DbRuntime } from '@fastgpt/dal/db/runtime';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
@@ -919,6 +920,114 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
     } finally {
       externalObTx.dispose('committed');
     }
+  });
+
+  it('merges mutually-exclusive partition streams across overlapping ranges, tie-breaks, multi-batch refills, and deep offsets', async () => {
+    type WindowItem = { ts: number; id: string; partition: string };
+    const partitions: Record<string, WindowItem[]> = {
+      A: [
+        { ts: 100, id: '670000000000000000000003', partition: 'A' },
+        { ts: 100, id: '670000000000000000000001', partition: 'A' },
+        { ts: 85, id: '670000000000000000000009', partition: 'A' },
+        { ts: 50, id: '670000000000000000000005', partition: 'A' },
+        { ts: 20, id: '670000000000000000000002', partition: 'A' }
+      ],
+      B: [
+        { ts: 100, id: '670000000000000000000002', partition: 'B' },
+        { ts: 90, id: '670000000000000000000006', partition: 'B' },
+        { ts: 60, id: '670000000000000000000008', partition: 'B' }
+      ],
+      C: [
+        { ts: 100, id: '670000000000000000000004', partition: 'C' },
+        { ts: 80, id: '670000000000000000000007', partition: 'C' },
+        { ts: 40, id: '670000000000000000000001', partition: 'C' }
+      ]
+    };
+
+    const compare = (a: WindowItem, b: WindowItem) => b.ts - a.ts || compareUtf8Bin(b.id, a.id);
+
+    const expectedAll = [...partitions.A, ...partitions.B, ...partitions.C].sort(compare);
+    const fetchCalls: Array<{
+      partition: string;
+      lastId: string | undefined;
+      fetchedCount: number;
+      limit: number;
+    }> = [];
+
+    const runWindow = (offset: number, limit: number, batchSize = 2) =>
+      mergeSortedPartitionWindow<string, WindowItem>({
+        partitions: ['A', 'B', 'C'],
+        offset,
+        limit,
+        batchSize,
+        compare,
+        fetchBatch: async ({ partition, lastItem, fetchedCount, limit: batchLimit }) => {
+          fetchCalls.push({
+            partition,
+            lastId: lastItem?.id,
+            fetchedCount,
+            limit: batchLimit
+          });
+          const source = partitions[partition]!;
+          return source.slice(fetchedCount, fetchedCount + batchLimit);
+        }
+      });
+
+    // 跨分片交错区间与同时间戳决胜分页（batchSize=2 触发多次 refill）
+    const p1 = await runWindow(0, 4);
+    const p2 = await runWindow(4, 4);
+    const p3 = await runWindow(8, 4);
+    expect([...p1, ...p2, ...p3]).toEqual(expectedAll);
+    expect(fetchCalls.some((call) => call.partition === 'A' && call.fetchedCount === 2)).toBe(true);
+    expect(fetchCalls.some((call) => call.partition === 'A' && call.lastId !== undefined)).toBe(
+      true
+    );
+
+    // 越界与空边界短路
+    expect(await runWindow(100, 5)).toEqual([]);
+    expect(await runWindow(0, 0)).toEqual([]);
+    expect(
+      await mergeSortedPartitionWindow<string, WindowItem>({
+        partitions: [],
+        offset: 0,
+        limit: 5,
+        batchSize: 2,
+        compare,
+        fetchBatch: async () => []
+      })
+    ).toEqual([]);
+
+    // 深分页（offset=1000）：不维护全程 Set 且只按 batchSize 增量拉取所需前缀
+    type DeepItem = { score: number; id: string };
+    const deepPartitionEven: DeepItem[] = Array.from({ length: 600 }, (_, i) => ({
+      score: 1200 - i * 2,
+      id: `even-${String(i).padStart(4, '0')}`
+    }));
+    const deepPartitionOdd: DeepItem[] = Array.from({ length: 600 }, (_, i) => ({
+      score: 1199 - i * 2,
+      id: `odd-${String(i).padStart(4, '0')}`
+    }));
+    const deepSources = { even: deepPartitionEven, odd: deepPartitionOdd };
+    const deepFetchedCounts: Record<'even' | 'odd', number> = { even: 0, odd: 0 };
+
+    const deepPage = await mergeSortedPartitionWindow<'even' | 'odd', DeepItem>({
+      partitions: ['even', 'odd'],
+      offset: 1000,
+      limit: 20,
+      batchSize: 50,
+      compare: (a, b) => b.score - a.score || compareUtf8Bin(b.id, a.id),
+      fetchBatch: async ({ partition, fetchedCount, limit: batchLimit }) => {
+        const rows = deepSources[partition].slice(fetchedCount, fetchedCount + batchLimit);
+        deepFetchedCounts[partition] = fetchedCount + rows.length;
+        return rows;
+      }
+    });
+
+    expect(deepPage).toHaveLength(20);
+    expect(deepPage[0]?.score).toBe(200);
+    expect(deepPage[19]?.score).toBe(181);
+    expect(deepFetchedCounts.even).toBe(550);
+    expect(deepFetchedCounts.odd).toBe(550);
   });
 });
 

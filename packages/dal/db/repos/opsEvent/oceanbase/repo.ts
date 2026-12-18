@@ -60,6 +60,9 @@ const KNOWN_SPECIFIC_SANDBOX_ERROR_CATEGORIES = SandboxErrorCategoryValues.filte
   (category) => category !== 'unknown'
 );
 
+const opsEventNotExpiredSql = (): RawBuilder<SqlBool> =>
+  sql<SqlBool>`\`expire_at\` > UTC_TIMESTAMP(3)`;
+
 const escapeSqlLikePattern = (keyword: string): string => keyword.replace(/[\\%_]/g, '\\$&');
 
 type SelectedOpsEventRow = {
@@ -215,7 +218,7 @@ export class OceanBaseOpsEventRepository
       .selectFrom(OpsEventTableName)
       .where('domain', '=', validDomain)
       .where('created_at', '>=', validSince)
-      .where(sql<SqlBool>`\`expire_at\` > UTC_TIMESTAMP(3)`);
+      .where(opsEventNotExpiredSql());
 
     if (validLevel !== undefined) {
       query = query.where('level', '=', validLevel);
@@ -342,7 +345,7 @@ export class OceanBaseOpsEventRepository
       .select(sql<string>`COUNT(*)`.as('total'))
       .where('domain', '=', validDomain)
       .where('created_at', '>=', validSince)
-      .where(sql<SqlBool>`\`expire_at\` > UTC_TIMESTAMP(3)`)
+      .where(opsEventNotExpiredSql())
       .executeTakeFirst();
 
     return Number(row?.total ?? 0);
@@ -536,7 +539,6 @@ export class OceanBaseOpsEventRepository
       ),
       compare: (a, b) =>
         b.created_at.getTime() - a.created_at.getTime() || compareUtf8Bin(b._id, a._id),
-      getKey: (item) => item._id,
       fetchBatch: ({ partition, lastItem, limit: batchLimit }) =>
         buildBase(true, partition, lastItem)
           .select(['_id', 'created_at'])
@@ -553,6 +555,7 @@ export class OceanBaseOpsEventRepository
         .selectFrom(OpsEventTableName)
         .select(rowColumns)
         .where('_id', 'in', [...idChunk])
+        .where(opsEventNotExpiredSql())
         .execute();
       for (const row of rows) {
         byId.set(row._id, row);
@@ -616,7 +619,7 @@ export class OceanBaseOpsEventRepository
       ])
       .where('domain', '=', validDomain)
       .where('resource_id', '=', trimmedResourceId)
-      .where(sql<SqlBool>`\`expire_at\` > UTC_TIMESTAMP(3)`)
+      .where(opsEventNotExpiredSql())
       .orderBy('created_at', 'desc')
       .orderBy('_id', 'desc')
       .limit(safeLimit)
