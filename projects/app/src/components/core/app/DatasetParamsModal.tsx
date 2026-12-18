@@ -105,7 +105,6 @@ const DatasetParamsModal = ({
   canSwitchTagFilterMode = false,
   datasetIds,
   hasMultiEmbeddingModels = false,
-  hasDefaultRerankModel,
   tagFilterReferenceList = [],
   maxTokens,
   appId,
@@ -116,7 +115,6 @@ const DatasetParamsModal = ({
   canSwitchTagFilterMode?: boolean;
   datasetIds?: string[];
   hasMultiEmbeddingModels?: boolean;
-  hasDefaultRerankModel?: boolean;
   tagFilterReferenceList?: TagFilterReferenceList;
   maxTokens?: number; // limit max tokens
   appId?: string;
@@ -177,8 +175,7 @@ const DatasetParamsModal = ({
     hasMultiEmbeddingModels,
     searchMode: searchModeWatch,
     usingReRank: usingReRankWatch,
-    enabled: showReRank,
-    hasDefaultRerankModel
+    enabled: showReRank
   });
 
   const showSimilarity = useMemo(() => {

@@ -549,7 +549,7 @@
   "core.dataset.search.Dataset Search Params": "Dataset Search Configuration",
   "core.dataset.search.Empty result response": "Empty Search Response",
   "core.dataset.search.Filter": "Search Filter",
-  "core.dataset.search.No support similarity": "Relevance filtering is supported only with Reranking or semantic search",
+  "core.dataset.search.No support similarity": "Minimum relevance can be set when reranking is explicitly enabled, or during semantic search with a single embedding model",
   "core.dataset.search.Nonsupport": "Not Supported",
   "core.dataset.search.Params Setting": "Search Parameter Settings",
   "core.dataset.search.Quote index": "Citation Index",

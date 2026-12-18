@@ -549,7 +549,7 @@
   "core.dataset.search.Dataset Search Params": "إعدادات البحث في مجموعة البيانات",
   "core.dataset.search.Empty result response": "رد البحث الفارغ",
   "core.dataset.search.Filter": "مرشح البحث",
-  "core.dataset.search.No support similarity": "تصفية الصلة متاحة فقط مع إعادة الترتيب أو البحث الدلالي",
+  "core.dataset.search.No support similarity": "يمكن ضبط الحد الأدنى للصلة عند تفعيل إعادة الترتيب صراحةً، أو عند إجراء البحث الدلالي باستخدام نموذج فهرسة واحد",
   "core.dataset.search.Nonsupport": "غير مدعوم",
   "core.dataset.search.Params Setting": "إعدادات معاملات البحث",
   "core.dataset.search.Quote index": "فهرس الاستشهاد",

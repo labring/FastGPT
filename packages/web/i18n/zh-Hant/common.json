@@ -549,7 +549,7 @@
   "core.dataset.search.Dataset Search Params": "知識庫搜尋設定",
   "core.dataset.search.Empty result response": "空搜尋回應",
   "core.dataset.search.Filter": "搜尋篩選",
-  "core.dataset.search.No support similarity": "僅使用結果重新排名或語意搜尋時，支援相關度篩選",
+  "core.dataset.search.No support similarity": "顯式開啟結果重新排名，或使用單一索引模型進行語意搜尋時，可設定最低相關度",
   "core.dataset.search.Nonsupport": "不支援",
   "core.dataset.search.Params Setting": "搜尋參數設定",
   "core.dataset.search.Quote index": "引用索引",

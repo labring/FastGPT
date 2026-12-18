@@ -2344,6 +2344,9 @@ public final class ModelsCatalogRes {
     @JsonProperty("defaultModelIds")
     private ModelsCatalogResDataDefaultModelIds defaultModelIds;
 
+    @JsonProperty("autoRerankAvailable")
+    private Boolean autoRerankAvailable;
+
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
     private ModelsCatalogResData() {}
@@ -2361,6 +2364,14 @@ public final class ModelsCatalogRes {
     @JsonProperty("defaultModelIds")
     public ModelsCatalogResDataDefaultModelIds defaultModelIds() {
       return defaultModelIds;
+    }
+
+    /**
+     * 当前身份在无应用发布快照时是否有权使用系统全局默认重排模型（与服务端自动重排口径一致，不回退到次选重排模型）
+     */
+    @JsonProperty("autoRerankAvailable")
+    public Boolean autoRerankAvailable() {
+      return autoRerankAvailable;
     }
 
     @JsonAnySetter

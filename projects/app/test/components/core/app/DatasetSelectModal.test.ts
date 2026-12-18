@@ -17,10 +17,7 @@ type MockDatasetItem = {
 
 const mocks = vi.hoisted(() => ({
   datasets: [] as MockDatasetItem[],
-  defaultRerankModel: { modelId: 'default-rerank', name: 'Default Rerank' } as
-    | { modelId: string; name?: string }
-    | undefined,
-  useModelDefaultCalls: [] as Array<{ enabled: boolean; modelType: ModelTypeEnum }>,
+  getUserModelCatalog: vi.fn(),
   statefulMode: false,
   hookStates: [] as unknown[],
   hookIndex: 0,
@@ -142,16 +139,24 @@ vi.mock('@/components/common/folder/Path', () => ({ default: () => null }));
 vi.mock('@/pageComponents/app/detail/components/QuickCreateDatasetModal', () => ({
   default: () => null
 }));
-vi.mock('@/web/support/user/useUserStore', () => ({ useUserStore: () => ({}) }));
+vi.mock('@/web/support/user/useUserStore', () => {
+  const userState = {
+    userInfo: {
+      team: { teamId: 'team-1', tmbId: 'member-1', permission: { hasDatasetCreatePer: false } }
+    }
+  };
+  return {
+    useUserStore: Object.assign(
+      (selector?: (state: typeof userState) => unknown) =>
+        selector ? selector(userState) : userState,
+      { getState: () => userState }
+    )
+  };
+});
 vi.mock('@/web/core/dataset/api', () => ({ getAllDatasets: vi.fn(), getDatasetPaths: vi.fn() }));
-vi.mock('@/web/core/ai/model/useModelDefault', () => ({
-  useModelDefault: (args: { enabled: boolean; modelType: ModelTypeEnum }) => {
-    mocks.useModelDefaultCalls.push(args);
-    return {
-      model: args.enabled ? mocks.defaultRerankModel : undefined,
-      loaded: args.enabled
-    };
-  }
+vi.mock('@/web/core/ai/model/catalogApi', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/web/core/ai/model/catalogApi')>()),
+  getUserModelCatalog: mocks.getUserModelCatalog
 }));
 vi.mock('@fastgpt/web/hooks/useToast', () => ({ useToast: () => ({ toast: mocks.toast }) }));
 vi.mock('@fastgpt/web/hooks/useRequest', () => ({
@@ -170,12 +175,61 @@ vi.mock('@fastgpt/web/hooks/useRequest', () => ({
 vi.mock('next-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 
 import { DatasetSelectModal } from '@/components/core/app/DatasetSelectModal';
+import { ensureModelCatalog } from '@/web/core/ai/model/modelData';
+import { useUserModelStore } from '@/web/core/ai/model/useUserModelStore';
+
+const makeRerankModel = (modelId: string) => ({
+  modelId,
+  model: modelId,
+  name: modelId,
+  provider: 'provider',
+  type: ModelTypeEnum.rerank,
+  scope: 'system' as const,
+  isActive: true,
+  config: {}
+});
+
+const loadRerankCatalog = async ({
+  version,
+  rerankModelIds,
+  defaultRerankId,
+  autoRerankAvailable
+}: {
+  version: string;
+  rerankModelIds: string[];
+  defaultRerankId?: string;
+  autoRerankAvailable: boolean;
+}) => {
+  mocks.getUserModelCatalog.mockResolvedValueOnce({
+    version,
+    data: {
+      models: rerankModelIds.map(makeRerankModel),
+      providers: [],
+      defaultModelIds: defaultRerankId ? { rerank: defaultRerankId } : {},
+      autoRerankAvailable
+    }
+  });
+  await ensureModelCatalog({ refresh: true });
+};
 
 describe('DatasetSelectModal', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
+    vi.stubGlobal('localStorage', {
+      length: 0,
+      setItem: vi.fn(),
+      getItem: () => null,
+      removeItem: vi.fn(),
+      key: () => null
+    });
     mocks.datasets = [];
-    mocks.defaultRerankModel = { modelId: 'default-rerank', name: 'Default Rerank' };
-    mocks.useModelDefaultCalls = [];
+    mocks.getUserModelCatalog.mockReset();
+    useUserModelStore.getState().clearAllPersistedCaches();
+    await loadRerankCatalog({
+      version: 'v-default-rerank',
+      rerankModelIds: ['default-rerank'],
+      defaultRerankId: 'default-rerank',
+      autoRerankAvailable: true
+    });
     mocks.statefulMode = false;
     mocks.hookStates = [];
     mocks.hookIndex = 0;
@@ -368,7 +422,7 @@ describe('DatasetSelectModal', () => {
     expect(mocks.selectAllCheckboxDisabled).toBe(false);
   });
 
-  it('backfills missing vectorModel from loaded datasets, renders model label in selected panel, preserves Confirm flexShrink, and respects fullTextRecall/no-default-rerank visibility', () => {
+  it('backfills missing vectorModel from loaded datasets, renders model label in selected panel, preserves Confirm flexShrink, and respects fullTextRecall/no-default-rerank visibility', async () => {
     mocks.datasets = [
       {
         _id: 'ds-a',
@@ -433,11 +487,15 @@ describe('DatasetSelectModal', () => {
       'common:core.dataset.search.multi_embedding_auto_rerank_tip'
     );
 
-    // 3. 明确无可用默认 Rerank 时隐藏自动重排提示
+    // 3. 目录明确返回 autoRerankAvailable=false（例如无可用全局默认重排）时隐藏自动重排提示
+    await loadRerankCatalog({
+      version: 'v-no-auto-rerank',
+      rerankModelIds: [],
+      autoRerankAvailable: false
+    });
     const noDefaultRerankMarkup = renderToStaticMarkup(
       React.createElement(DatasetSelectModal, {
         defaultSelectedDatasets: legacySelectedDatasets,
-        hasDefaultRerankModel: false,
         onChange: mocks.onChange,
         onClose: vi.fn()
       })
@@ -452,7 +510,7 @@ describe('DatasetSelectModal', () => {
     expect(() => mocks.selectAllCheckboxOnChange?.({ target: { checked: true } })).not.toThrow();
   });
 
-  it('checks real default rerank availability via useModelDefault when prop is omitted', () => {
+  it('hides the auto-rerank tip when member only has secondary rerank R2 and global default R1 is unauthorized', async () => {
     mocks.datasets = [
       {
         _id: 'ds-a',
@@ -489,8 +547,13 @@ describe('DatasetSelectModal', () => {
       }
     ];
 
-    // 1. 存在系统默认重排模型 -> 展示提示
-    mocks.defaultRerankModel = { modelId: 'default-rerank', name: 'Default Rerank' };
+    // 1. 成员有权使用全局默认重排 R1 -> 展示自动重排提示
+    await loadRerankCatalog({
+      version: 'v-r1-authorized',
+      rerankModelIds: ['rerank-r1', 'rerank-r2'],
+      defaultRerankId: 'rerank-r1',
+      autoRerankAvailable: true
+    });
     const withDefaultMarkup = renderToStaticMarkup(
       React.createElement(DatasetSelectModal, {
         defaultSelectedDatasets: selected,
@@ -498,24 +561,25 @@ describe('DatasetSelectModal', () => {
         onClose: vi.fn()
       })
     );
-    expect(mocks.useModelDefaultCalls.at(-1)).toEqual({
-      enabled: true,
-      modelType: ModelTypeEnum.rerank
-    });
     expect(withDefaultMarkup).toContain(
       'common:core.dataset.search.multi_embedding_auto_rerank_tip'
     );
 
-    // 2. 无系统默认重排模型 -> 隐藏提示
-    mocks.defaultRerankModel = undefined;
-    const withoutDefaultMarkup = renderToStaticMarkup(
+    // 2. 全局默认 R1 无权、成员仅有次选 R2 权限（defaultModelIds.rerank 回退为 R2，但 autoRerankAvailable=false）-> 隐藏自动重排提示
+    await loadRerankCatalog({
+      version: 'v-r2-only',
+      rerankModelIds: ['rerank-r2'],
+      defaultRerankId: 'rerank-r2',
+      autoRerankAvailable: false
+    });
+    const r2OnlyMarkup = renderToStaticMarkup(
       React.createElement(DatasetSelectModal, {
         defaultSelectedDatasets: selected,
         onChange: mocks.onChange,
         onClose: vi.fn()
       })
     );
-    expect(withoutDefaultMarkup).not.toContain(
+    expect(r2OnlyMarkup).not.toContain(
       'common:core.dataset.search.multi_embedding_auto_rerank_tip'
     );
   });

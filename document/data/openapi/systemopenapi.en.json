@@ -50731,7 +50731,6 @@
                         "required": [
                           "enabled"
                         ],
-                        "additionalProperties": false,
                         "description": ""
                       },
                       {
@@ -50800,7 +50799,6 @@
                         "required": [
                           "enabled"
                         ],
-                        "additionalProperties": false,
                         "description": ""
                       }
                     ],
@@ -53323,6 +53321,11 @@
                                 }
                               },
                               "additionalProperties": false
+                            },
+                            "autoRerankAvailable": {
+                              "example": true,
+                              "description": "Whether the current identity has permission to use the global default rerank model without a published app snapshot (consistent with server-side automatic rerank without falling back to a secondary rerank model)",
+                              "type": "boolean"
                             }
                           },
                           "required": [

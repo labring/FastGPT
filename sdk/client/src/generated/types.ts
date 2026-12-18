@@ -8688,6 +8688,8 @@ export type ModelsCatalogRes = {
       datasetImageLLM?: string;
       chatTitleLLM?: string;
     };
+    /** 当前身份在无应用发布快照时是否有权使用系统全局默认重排模型（与服务端自动重排口径一致，不回退到次选重排模型） */
+    autoRerankAvailable?: boolean;
   };
 };
 

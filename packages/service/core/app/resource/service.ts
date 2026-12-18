@@ -58,7 +58,8 @@ import {
   hasAppResource,
   mergeAppResources,
   splitExtractedAppResources,
-  resolveStoredAppResources
+  resolveStoredAppResources,
+  toExtractableInput
 } from './utils';
 
 type AppDraftResourceSource = {
@@ -723,7 +724,9 @@ const collectAutoRerankDatasetGroups = (nodes: readonly unknown[]): string[][] =
   for (const node of nodes) {
     if (!isPlainObjectRecord(node)) continue;
     const flowNodeType = node.flowNodeType;
-    const inputs = Array.isArray(node.inputs) ? node.inputs : [];
+    const extractableInputs = (Array.isArray(node.inputs) ? node.inputs : [])
+      .map(toExtractableInput)
+      .filter((input): input is FlowNodeInputItemType => Boolean(input));
 
     // 1. datasetSearchNode 与现代 Agent 节点（均通过 datasetSelectList + 兄弟输入项声明知识库与检索参数）
     if (
@@ -734,9 +737,8 @@ const collectAutoRerankDatasetGroups = (nodes: readonly unknown[]): string[][] =
       let searchMode: unknown;
       let usingReRank: unknown;
 
-      for (const input of inputs) {
-        if (!isPlainObjectRecord(input) || typeof input.key !== 'string') continue;
-        if (nodeInputIsReference(input as FlowNodeInputItemType)) continue;
+      for (const input of extractableInputs) {
+        if (nodeInputIsReference(input)) continue;
         if (input.key === NodeInputKeyEnum.datasetSelectList) {
           datasetIds = extractDatasetIdValues(input.value);
         } else if (input.key === NodeInputKeyEnum.datasetSearchMode) {
@@ -756,11 +758,10 @@ const collectAutoRerankDatasetGroups = (nodes: readonly unknown[]): string[][] =
     }
 
     // 2. 兼容历史 Agent `datasetParams` 聚合配置结构
-    for (const input of inputs) {
+    for (const input of extractableInputs) {
       if (
-        !isPlainObjectRecord(input) ||
         input.key !== NodeInputKeyEnum.datasetParams ||
-        nodeInputIsReference(input as FlowNodeInputItemType) ||
+        nodeInputIsReference(input) ||
         !isPlainObjectRecord(input.value)
       ) {
         continue;
@@ -885,7 +886,7 @@ export const inspectAppResourcesWithToolModels = async ({
   normalizeToolModelConfig = false,
   resourceKeyCache
 }: {
-  nodes?: Array<StoreNodeItemType | RuntimeNodeItemType>;
+  nodes?: readonly unknown[];
   chatConfig?: AppChatConfigType;
   teamId?: string;
   tmbId?: string;

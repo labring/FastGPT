@@ -207,14 +207,17 @@ export const DatasetSearchParamsSchema = z.object({
     .meta({ description: '召回配置', example: { mode: 'mixedRecall', embeddingWeight: 0.5 } }),
   rerank: z
     .discriminatedUnion('enabled', [
-      z.strictObject({
+      z.object({
         enabled: z.literal(false).meta({
           description:
             '显式关闭重排（跨多索引模型联合检索时也会关闭自动重排，仅走 RRF 融合且不扣重排费）',
           example: false
-        })
+        }),
+        modelId: z.never().optional(),
+        candidateNum: z.never().optional(),
+        weight: z.never().optional()
       }),
-      z.strictObject({
+      z.object({
         enabled: z.literal(true).meta({ description: '启用重排', example: true }),
         modelId: ModelIdSchema.optional(),
         candidateNum: z.number().int().min(10).max(100).optional().meta({

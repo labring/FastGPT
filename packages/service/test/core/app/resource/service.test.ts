@@ -1192,8 +1192,16 @@ describe('prepareAppWorkflowResources', () => {
       type: 'llm',
       config: { maxContext: 4096, maxResponse: 1024, quoteMaxToken: 1024 }
     });
+    const systemModel = AIModelDataSchema.parse({
+      scope: 'system',
+      isActive: true,
+      name: 'Resolved Model',
+      provider: 'OpenAI',
+      config: { maxContext: 4096, maxResponse: 1024, quoteMaxToken: 1024 },
+      ...model
+    });
     const restrictedHandle = createModelHandle({
-      models: [model as any, privateModel, anotherPrivateModel],
+      models: [systemModel, privateModel, anotherPrivateModel],
       defaultModels: {},
       configuredDefaultModelIds: {},
       revision: 1,
@@ -1894,28 +1902,51 @@ describe('prepareAppWorkflowResources', () => {
     });
     const defaultRerankId = '507f1f77bcf86cd7994390ff';
 
+    const baseEmbeddingModels = [
+      AIModelDataSchema.parse({
+        scope: 'system',
+        isActive: true,
+        modelId: '507f1f77bcf86cd7994390a1',
+        model: 'bge-m3',
+        name: 'BGE-M3',
+        provider: 'OpenAI',
+        type: 'embedding',
+        config: { defaultToken: 512, maxToken: 8192, weight: 1 }
+      }),
+      AIModelDataSchema.parse({
+        scope: 'system',
+        isActive: true,
+        modelId: '507f1f77bcf86cd7994390a2',
+        model: 'text-embedding-3',
+        name: 'Text Embedding 3',
+        provider: 'OpenAI',
+        type: 'embedding',
+        config: { defaultToken: 512, maxToken: 8192, weight: 1 }
+      })
+    ];
     const createHandle = (allowDefaultRerank: boolean) =>
-      ({
-        findModelData: (ref: { modelId?: string }) =>
-          ref.modelId ? { modelId: ref.modelId } : undefined,
-        getDefaultModelData: (
-          type: string,
-          opts?: { authorizedIds?: ReadonlySet<string>; optional?: boolean }
-        ) => {
-          if (type !== 'rerank') return undefined;
-          if (!allowDefaultRerank) return undefined;
-          if (opts?.authorizedIds && !opts.authorizedIds.has(defaultRerankId)) return undefined;
-          return {
-            modelId: defaultRerankId,
-            model: 'bge-reranker',
-            name: 'Default Rerank',
-            type: 'rerank',
-            scope: 'system',
-            isActive: true,
-            config: {}
-          };
-        }
-      }) as any;
+      createModelHandle({
+        models: [
+          ...baseEmbeddingModels,
+          ...(allowDefaultRerank
+            ? [
+                AIModelDataSchema.parse({
+                  scope: 'system',
+                  isActive: true,
+                  modelId: defaultRerankId,
+                  model: 'bge-reranker',
+                  name: 'Default Rerank',
+                  provider: 'OpenAI',
+                  type: 'rerank',
+                  config: {}
+                })
+              ]
+            : [])
+        ],
+        configuredDefaultModelIds: allowDefaultRerank ? { rerank: defaultRerankId } : {},
+        revision: 1,
+        version: allowDefaultRerank ? 'auto-rerank-v1' : 'no-rerank-v1'
+      });
 
     const buildDatasetSearchNode = ({
       datasets,
@@ -2123,5 +2154,63 @@ describe('prepareAppWorkflowResources', () => {
     expect(rootMultiRerank.resources).toEqual(
       expect.arrayContaining([{ type: 'model', id: systemDefaultRerankId }])
     );
+
+    // 6. 历史节点输入 selectedType 无效但 renderTypeList[0] 为 reference 时，复用 toExtractableInput 正确识别为引用并跳过。
+    const legacyInvalidSelectedTypeNodes = [
+      {
+        nodeId: 'dataset-search-ref',
+        name: 'Dataset Search Ref',
+        flowNodeType: FlowNodeTypeEnum.datasetSearchNode,
+        inputs: [
+          {
+            key: NodeInputKeyEnum.datasetSelectList,
+            label: 'Datasets',
+            renderTypeList: [FlowNodeInputTypeEnum.reference, FlowNodeInputTypeEnum.selectDataset],
+            selectedType: 'legacyInvalidType',
+            value: [{ datasetId: String(dsA._id) }, { datasetId: String(dsB._id) }]
+          },
+          {
+            key: NodeInputKeyEnum.datasetSearchMode,
+            label: 'Mode',
+            renderTypeList: [FlowNodeInputTypeEnum.hidden],
+            value: 'embedding'
+          },
+          {
+            key: NodeInputKeyEnum.datasetSearchUsingReRank,
+            label: 'Rerank',
+            renderTypeList: [FlowNodeInputTypeEnum.hidden],
+            value: false
+          }
+        ],
+        outputs: []
+      },
+      {
+        nodeId: 'agent-dataset-params-ref',
+        name: 'Agent Ref',
+        flowNodeType: FlowNodeTypeEnum.agent,
+        inputs: [
+          {
+            key: NodeInputKeyEnum.datasetParams,
+            label: 'Dataset Params',
+            renderTypeList: [FlowNodeInputTypeEnum.reference, FlowNodeInputTypeEnum.hidden],
+            selectedType: 'legacyInvalidType',
+            value: {
+              datasets: [{ datasetId: String(dsA._id) }, { datasetId: String(dsB._id) }],
+              searchMode: 'mixedRecall',
+              usingReRank: false
+            }
+          }
+        ],
+        outputs: []
+      }
+    ];
+    const invalidSelectedTypeResult = await inspectAppResourcesWithToolModels({
+      nodes: legacyInvalidSelectedTypeNodes,
+      teamId,
+      tmbId,
+      isRoot: true,
+      modelHandle: multiRerankHandle
+    });
+    expect(invalidSelectedTypeResult.resources.some((r) => r.type === 'model')).toBe(false);
   });
 });

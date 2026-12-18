@@ -549,7 +549,7 @@
   "core.dataset.search.Dataset Search Params": "知识库搜索配置",
   "core.dataset.search.Empty result response": "空搜索回复",
   "core.dataset.search.Filter": "搜索过滤",
-  "core.dataset.search.No support similarity": "仅使用结果重排或语义检索时，支持相关度过滤",
+  "core.dataset.search.No support similarity": "显式开启结果重排，或使用单一索引模型进行语义检索时，可设置最低相关度",
   "core.dataset.search.Nonsupport": "不支持",
   "core.dataset.search.Params Setting": "搜索参数设置",
   "core.dataset.search.Quote index": "第几个引用",

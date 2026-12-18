@@ -283,4 +283,48 @@ describe('dataset search recall groups', () => {
       })
     ).rejects.toBe(realError);
   });
+
+  it('aborts shared abortController and invokes onError immediately before hanging sibling settles', async () => {
+    const sharedController = new AbortController();
+    const onError = vi.fn();
+    const firstError = new Error('first group error');
+    let releaseSibling!: () => void;
+
+    const runPromise = runRecallGroups({
+      abortController: sharedController,
+      onError,
+      groups: [
+        {
+          id: 'failing',
+          isNative: true,
+          datasetIds: ['ds-1'],
+          execute: async () => {
+            throw firstError;
+          }
+        },
+        {
+          id: 'hanging',
+          isNative: true,
+          datasetIds: ['ds-2'],
+          execute: () =>
+            new Promise((resolve) => {
+              releaseSibling = () =>
+                resolve({
+                  textResults: [],
+                  imageCaptionResults: [],
+                  imageVectorResults: []
+                });
+            })
+        }
+      ]
+    });
+
+    await vi.waitFor(() => {
+      expect(sharedController.signal.aborted).toBe(true);
+      expect(onError).toHaveBeenCalledExactlyOnceWith(firstError);
+    });
+
+    releaseSibling();
+    await expect(runPromise).rejects.toBe(firstError);
+  });
 });

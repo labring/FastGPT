@@ -32,23 +32,82 @@ const {
   formatModelChars2PointsMock,
   getTeamModelHandleOverrideMock,
   usagePushMock,
-  mockLogger
-} = vi.hoisted(() => ({
-  defaultSearchDatasetDataMock: vi.fn(),
-  loadWorkflowDatasetResourcesMock: vi.fn(),
-  loadWorkflowAutoRerankModelResourceMock: vi.fn(),
-  listActiveDatasetsByIdsMock: vi.fn(),
-  findFirstDatasetSearchVlmModelMock: vi.fn(),
-  formatModelChars2PointsMock: vi.fn(),
-  getTeamModelHandleOverrideMock: vi.fn(),
-  usagePushMock: vi.fn(),
-  mockLogger: {
-    debug: vi.fn(),
-    info: vi.fn(),
-    warn: vi.fn(),
-    error: vi.fn()
-  }
-}));
+  mockLogger,
+  mockSystemModelHandle
+} = vi.hoisted(() => {
+  const getDefaultModelData = vi.fn();
+  const getEmbeddingModelData = vi.fn(() => ({
+    modelId: '68ad85a7463006c963799a01',
+    model: 'embedding-model',
+    name: 'Embedding Model',
+    type: 'embedding',
+    config: {}
+  }));
+  const getLLMModelData = vi.fn(() => ({
+    modelId: '68ad85a7463006c963799a02',
+    model: 'gpt-query',
+    name: 'gpt-query name',
+    type: 'llm',
+    config: {}
+  }));
+  const getRerankModelData = vi.fn<() => Partial<RerankModelDataType> | undefined>(() => undefined);
+  const getVlmModelData = vi.fn(() => ({
+    modelId: '68ad85a7463006c963799a03',
+    model: 'vision-model',
+    name: 'gpt-vision name',
+    type: 'llm',
+    config: { vision: true }
+  }));
+  const getModelData = vi.fn(
+    (
+      reference: { modelId?: string; model?: string },
+      options?: { type?: string; vision?: boolean }
+    ) => {
+      if (options?.vision) return getVlmModelData();
+      if (options?.type === 'rerank') return getRerankModelData();
+      if (options?.type === 'embedding') return getEmbeddingModelData();
+      return getLLMModelData();
+    }
+  );
+  const getOptionalVlmModelData = vi.fn(
+    ({ modelId, model }: { modelId?: string; model?: string }) =>
+      modelId || model
+        ? {
+            modelId: '68ad85a7463006c963799a03',
+            model: 'vision-model',
+            name: 'gpt-vision name',
+            type: 'llm',
+            config: { vision: true }
+          }
+        : undefined
+  );
+
+  return {
+    defaultSearchDatasetDataMock: vi.fn(),
+    loadWorkflowDatasetResourcesMock: vi.fn(),
+    loadWorkflowAutoRerankModelResourceMock: vi.fn(),
+    listActiveDatasetsByIdsMock: vi.fn(),
+    findFirstDatasetSearchVlmModelMock: vi.fn(),
+    formatModelChars2PointsMock: vi.fn(),
+    getTeamModelHandleOverrideMock: vi.fn(),
+    usagePushMock: vi.fn(),
+    mockLogger: {
+      debug: vi.fn(),
+      info: vi.fn(),
+      warn: vi.fn(),
+      error: vi.fn()
+    },
+    mockSystemModelHandle: {
+      getDefaultModelData,
+      getEmbeddingModelData,
+      getLLMModelData,
+      getRerankModelData,
+      getModelData,
+      getVlmModelData,
+      getOptionalVlmModelData
+    }
+  };
+});
 
 vi.mock('@fastgpt/service/common/logger', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@fastgpt/service/common/logger')>()),
@@ -87,60 +146,11 @@ vi.mock('@fastgpt/service/core/dataset/utils', () => ({
   filterDatasetsByTmbId: vi.fn()
 }));
 
-vi.mock('@fastgpt/service/core/ai/model/catalog/service', () => {
-  const handle = {
-    getDefaultModelData: vi.fn(),
-    getEmbeddingModelData: vi.fn(() => ({
-      modelId: '68ad85a7463006c963799a01',
-      model: 'embedding-model',
-      name: 'Embedding Model',
-      type: 'embedding',
-      config: {}
-    })),
-    getLLMModelData: vi.fn(() => ({
-      modelId: '68ad85a7463006c963799a02',
-      model: 'gpt-query',
-      name: 'gpt-query name',
-      type: 'llm',
-      config: {}
-    })),
-    getRerankModelData: vi.fn(() => undefined),
-    getModelData: vi.fn(
-      (
-        reference: { modelId?: string; model?: string },
-        options?: { type?: string; vision?: boolean }
-      ) => {
-        if (options?.vision) return (handle.getVlmModelData as any)(reference);
-        if (options?.type === 'rerank') return (handle.getRerankModelData as any)(reference);
-        if (options?.type === 'embedding') return (handle.getEmbeddingModelData as any)(reference);
-        return (handle.getLLMModelData as any)(reference);
-      }
-    ),
-    getVlmModelData: vi.fn(() => ({
-      modelId: '68ad85a7463006c963799a03',
-      model: 'vision-model',
-      name: 'gpt-vision name',
-      type: 'llm',
-      config: { vision: true }
-    })),
-    getOptionalVlmModelData: vi.fn(({ modelId, model }) =>
-      modelId || model
-        ? {
-            modelId: '68ad85a7463006c963799a03',
-            model: 'vision-model',
-            name: 'gpt-vision name',
-            type: 'llm',
-            config: { vision: true }
-          }
-        : undefined
-    )
-  };
-  return {
-    getSystemModelHandle: async () => handle,
-    getTeamModelHandle: async (params?: { teamId?: string }) =>
-      (await getTeamModelHandleOverrideMock(params)) ?? handle
-  };
-});
+vi.mock('@fastgpt/service/core/ai/model/catalog/service', () => ({
+  getSystemModelHandle: async () => mockSystemModelHandle,
+  getTeamModelHandle: async (params?: { teamId?: string }) =>
+    (await getTeamModelHandleOverrideMock(params)) ?? mockSystemModelHandle
+}));
 
 vi.mock('@fastgpt/service/support/wallet/usage/utils', () => ({
   formatModelChars2Points: formatModelChars2PointsMock
@@ -240,23 +250,19 @@ describe('dispatchDatasetSearch', () => {
   });
 
   it('executes and bills the fallback auxiliary models when configured models are unavailable', async () => {
-    const legacyHandle = (await modelGetters.getSystemModelHandle()) as any;
-    vi.mocked(legacyHandle.getLLMModelData).mockImplementationOnce(() => {
+    mockSystemModelHandle.getLLMModelData.mockImplementationOnce(() => {
       throw new UserError(ModelErrEnum.unExist);
     });
-    vi.mocked(legacyHandle.getRerankModelData).mockImplementationOnce(() => {
+    mockSystemModelHandle.getRerankModelData.mockImplementationOnce(() => {
       throw new UserError(ModelErrEnum.unConfigured);
     });
-    vi.mocked((await modelGetters.getSystemModelHandle()).getDefaultModelData).mockImplementation(
-      (slot) =>
-        ({
-          modelId: `fallback-${slot}`,
-          model: `fallback-${slot}`,
-          name: `Fallback ${slot}`,
-          type: slot,
-          config: {}
-        }) as any
-    );
+    mockSystemModelHandle.getDefaultModelData.mockImplementation((slot: string) => ({
+      modelId: `fallback-${slot}`,
+      model: `fallback-${slot}`,
+      name: `Fallback ${slot}`,
+      type: slot,
+      config: {}
+    }));
     defaultSearchDatasetDataMock.mockResolvedValue({
       searchRes: [],
       embeddingTokens: 0,
@@ -300,15 +306,13 @@ describe('dispatchDatasetSearch', () => {
   });
 
   it('still fails immediately when the embedding model is unavailable', async () => {
-    vi.mocked(
-      ((await modelGetters.getSystemModelHandle()) as any).getEmbeddingModelData
-    ).mockImplementationOnce(() => {
+    mockSystemModelHandle.getEmbeddingModelData.mockImplementationOnce(() => {
       throw new UserError(ModelErrEnum.unExist);
     });
     const result = await runSearch({ usingReRank: true, datasetSearchUsingExtensionQuery: true });
     expect(result.rawError).toBeDefined();
     expect(defaultSearchDatasetDataMock).not.toHaveBeenCalled();
-    expect((await modelGetters.getSystemModelHandle()).getDefaultModelData).not.toHaveBeenCalled();
+    expect(mockSystemModelHandle.getDefaultModelData).not.toHaveBeenCalled();
   });
   beforeEach(() => {
     vi.clearAllMocks();
@@ -723,16 +727,16 @@ describe('dispatchDatasetSearch', () => {
     const reranked = [{ id: 'recall_2', q: 'q2', a: 'a2', sourceName: 'doc2.md' }];
 
     // searchUsingReRank 为 true 时计费分支会读取 rerankModelData，必须配置。
-    const useRerankModel = async () => {
-      vi.mocked(
-        ((await modelGetters.getSystemModelHandle()) as any).getRerankModelData
-      ).mockReturnValue({
+    const useRerankModel = () => {
+      mockSystemModelHandle.getRerankModelData.mockReturnValue({
         modelId: 'rerank-model',
         model: 'rerank-model',
         name: 'Rerank Model',
-        type: 'rerank',
+        type: ModelTypeEnum.rerank,
+        scope: ModelScopeEnum.system,
+        isActive: true,
         config: {}
-      } as any);
+      });
     };
 
     it('keeps the pre-rerank candidates when rerank is on', async () => {

@@ -105,36 +105,49 @@ export const buildNativeRecallGroupSpecs = ({
  * 按有界并发执行多个召回分组，并维护共享取消与 Fail-Fast 闭环：
  * - 单组时直通执行，零额外 AbortController / 调度开销，并保持与多组一致的 `stopSignal` 取消语义；
  * - 外部 `stopSignal` 取消时联动取消所有在途分组，返回已完成分组的部分结果以便上层结算已消耗用量；
- * - 任一分组抛出非取消异常时立即取消其余在途分组，等待其 settle 避免未捕获 rejection 后抛出首个异常。
+ * - 任一分组抛出非取消异常时立即调用 `onError` 并中止共享/内部 `AbortController`（不等其余工作线程结束），
+ *   等待所有分组 settle 避免未捕获 rejection 后抛出首个异常。
  */
 export const runRecallGroups = async ({
   groups,
   concurrency = MAX_RECALL_GROUP_CONCURRENCY,
-  stopSignal
+  stopSignal,
+  abortController: sharedAbortController,
+  onError
 }: {
   groups: RecallGroup[];
   concurrency?: number;
+  /** 外部取消信号（如用户停止/请求断开）；触发时保留已完成分组结果供上层结算用量。 */
   stopSignal?: AbortSignal;
+  /** 可选共享取消控制器（如与全局全文召回共享同一层取消域）；未传时内部创建独立控制器。 */
+  abortController?: AbortController;
+  /** 任一分组出现非外部取消异常时立即触发，供外层同步记录首错并中止兄弟分支。 */
+  onError?: (error: unknown) => void;
 }): Promise<RecallGroupOutput[]> => {
-  if (groups.length === 0 || stopSignal?.aborted) {
+  if (groups.length === 0 || stopSignal?.aborted || sharedAbortController?.signal.aborted) {
     return [];
   }
   if (groups.length === 1) {
+    const singleSignal = sharedAbortController?.signal ?? stopSignal;
     try {
-      return [await groups[0].execute({ stopSignal })];
+      return [await groups[0].execute({ stopSignal: singleSignal })];
     } catch (error) {
-      if (stopSignal?.aborted) {
+      if (stopSignal?.aborted || sharedAbortController?.signal.aborted) {
         return [];
+      }
+      onError?.(error);
+      if (sharedAbortController && !sharedAbortController.signal.aborted) {
+        sharedAbortController.abort(error);
       }
       throw error;
     }
   }
 
-  const groupAbortController = new AbortController();
+  const groupAbortController = sharedAbortController ?? new AbortController();
   const onExternalAbort = () => {
     groupAbortController.abort(stopSignal?.reason);
   };
-  if (stopSignal) {
+  if (stopSignal && !sharedAbortController) {
     if (stopSignal.aborted) {
       groupAbortController.abort(stopSignal.reason);
       return [];
@@ -158,14 +171,17 @@ export const runRecallGroups = async ({
           stopSignal: groupAbortController.signal
         });
       } catch (error) {
-        // 外部主动取消引发的异常交由上层按 stopSignal.aborted 走取消结算路径。
-        if (stopSignal?.aborted) {
+        // 外部主动取消或共享控制器已因兄弟分支首错中止时，不覆写首错，由上层统一收尾。
+        if (stopSignal?.aborted || groupAbortController.signal.aborted) {
           return;
         }
         if (!hasFailed) {
           hasFailed = true;
           firstError = error;
-          groupAbortController.abort(error);
+          onError?.(error);
+          if (!groupAbortController.signal.aborted) {
+            groupAbortController.abort(error);
+          }
         }
         return;
       }
@@ -175,7 +191,9 @@ export const runRecallGroups = async ({
   try {
     await Promise.all(Array.from({ length: workerCount }, () => worker()));
   } finally {
-    stopSignal?.removeEventListener('abort', onExternalAbort);
+    if (!sharedAbortController) {
+      stopSignal?.removeEventListener('abort', onExternalAbort);
+    }
   }
 
   if (hasFailed) {

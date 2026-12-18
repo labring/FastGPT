@@ -21,7 +21,6 @@ const SearchParamsTip = ({
   responseEmptyText,
   usingReRank = false,
   hasMultiEmbeddingModels = false,
-  hasDefaultRerankModel,
   usingExtensionQuery,
   queryExtensionModel,
   showTagFilter = false,
@@ -33,7 +32,6 @@ const SearchParamsTip = ({
   responseEmptyText?: string;
   usingReRank?: boolean;
   hasMultiEmbeddingModels?: boolean;
-  hasDefaultRerankModel?: boolean;
   usingExtensionQuery?: boolean;
   queryExtensionModel?: string;
   showTagFilter?: boolean;
@@ -49,8 +47,7 @@ const SearchParamsTip = ({
   const { isAutoReRank } = useAutoRerankAvailability({
     hasMultiEmbeddingModels,
     searchMode,
-    usingReRank,
-    hasDefaultRerankModel
+    usingReRank
   });
   const hasSimilarityMode =
     usingReRank || (!hasMultiEmbeddingModels && searchMode === DatasetSearchModeEnum.embedding);

@@ -304,57 +304,71 @@ export async function searchDatasetData(
         }
       }));
 
-      // 联动取消：任意向量分组或全局全文召回抛错时立即中止其余在途任务，等待 settle 后抛出首个错误。
+      // 共享同一层取消域与首错记录：任意向量分组或全局全文出现首个非取消失败时，
+      // 立即同步记录 firstStage2Error 并中止全部其余向量分组与全局全文分支，等待全部 settle 后抛出首错。
       const stage2AbortController = new AbortController();
       const onStage2ExternalAbort = () => stage2AbortController.abort(stopSignal?.reason);
-      stopSignal?.addEventListener('abort', onStage2ExternalAbort, { once: true });
+      if (stopSignal?.aborted) {
+        stage2AbortController.abort(stopSignal.reason);
+      } else {
+        stopSignal?.addEventListener('abort', onStage2ExternalAbort, { once: true });
+      }
       let hasStage2Error = false;
       let firstStage2Error: unknown;
-      const runWithFailFast = async <T>(fn: () => Promise<T>, fallback: T): Promise<T> => {
-        try {
-          return await fn();
-        } catch (error) {
-          if (stopSignal?.aborted) {
-            return fallback;
-          }
-          if (!hasStage2Error) {
-            hasStage2Error = true;
-            firstStage2Error = error;
-            stage2AbortController.abort(error);
-          }
-          return fallback;
+      const recordStage2Error = (error: unknown) => {
+        if (stopSignal?.aborted) {
+          return;
+        }
+        if (!hasStage2Error) {
+          hasStage2Error = true;
+          firstStage2Error = error;
+          stage2AbortController.abort(error);
         }
       };
 
+      const runFullText =
+        fullTextLimit > 0
+          ? async () => {
+              try {
+                return await fullTextRecall({
+                  teamId,
+                  datasetIds: nativeDatasetIds,
+                  queryGroups: [
+                    { source: 'text', queries: textQueries },
+                    { source: 'imageCaption', queries: imageCaptionQueries.queries }
+                  ],
+                  limit: fullTextLimit,
+                  filterCollectionIdList,
+                  forbidCollectionIdList,
+                  stopSignal: stage2AbortController.signal
+                });
+              } catch (error) {
+                recordStage2Error(error);
+                return globalFullTextResult;
+              }
+            }
+          : async () => globalFullTextResult;
+
       try {
-        [groupOutputs, globalFullTextResult] = await Promise.all([
-          runWithFailFast(
-            () =>
-              runRecallGroups({
-                groups: recallGroups,
-                stopSignal: stage2AbortController.signal
-              }),
-            []
-          ),
-          fullTextLimit > 0
-            ? runWithFailFast(
-                () =>
-                  fullTextRecall({
-                    teamId,
-                    datasetIds: nativeDatasetIds,
-                    queryGroups: [
-                      { source: 'text', queries: textQueries },
-                      { source: 'imageCaption', queries: imageCaptionQueries.queries }
-                    ],
-                    limit: fullTextLimit,
-                    filterCollectionIdList,
-                    forbidCollectionIdList,
-                    stopSignal: stage2AbortController.signal
-                  }),
-                globalFullTextResult
-              )
-            : Promise.resolve(globalFullTextResult)
+        const [groupsResult, fullTextResult] = await Promise.allSettled([
+          runRecallGroups({
+            groups: recallGroups,
+            stopSignal,
+            abortController: stage2AbortController,
+            onError: recordStage2Error
+          }),
+          runFullText()
         ]);
+        if (groupsResult.status === 'fulfilled') {
+          groupOutputs = groupsResult.value;
+        } else {
+          recordStage2Error(groupsResult.reason);
+        }
+        if (fullTextResult.status === 'fulfilled') {
+          globalFullTextResult = fullTextResult.value;
+        } else {
+          recordStage2Error(fullTextResult.reason);
+        }
       } finally {
         stopSignal?.removeEventListener('abort', onStage2ExternalAbort);
       }

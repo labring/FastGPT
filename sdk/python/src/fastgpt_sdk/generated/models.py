@@ -3072,6 +3072,7 @@ class ModelsCatalogResData(FastGPTResponseModel):
     models: list[ModelsCatalogResDataModelsItem]
     providers: list[ModelsCatalogResDataProvidersItem]
     default_model_ids: ModelsCatalogResDataDefaultModelIds = Field(validation_alias=AliasChoices("default_model_ids", "defaultModelIds"), serialization_alias="defaultModelIds")
+    auto_rerank_available: bool | None = Field(default=None, validation_alias=AliasChoices("auto_rerank_available", "autoRerankAvailable"), serialization_alias="autoRerankAvailable", description="当前身份在无应用发布快照时是否有权使用系统全局默认重排模型（与服务端自动重排口径一致，不回退到次选重排模型）")
 
 
 class ModelsCatalogRes(FastGPTResponseModel):

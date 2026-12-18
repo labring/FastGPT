@@ -52,13 +52,11 @@ const isSelectableDataset = (item: DatasetListItemType): item is SelectableDatas
 export const DatasetSelectModal = ({
   defaultSelectedDatasets = [],
   searchMode,
-  hasDefaultRerankModel,
   onChange,
   onClose
 }: {
   defaultSelectedDatasets: SelectedDatasetType[];
   searchMode?: `${DatasetSearchModeEnum}`;
-  hasDefaultRerankModel?: boolean;
   onChange: (e: SelectedDatasetType[]) => void;
   onClose: () => void;
 }) => {
@@ -225,8 +223,7 @@ export const DatasetSelectModal = ({
   const { isAutoReRank: showAutoRerankTip } = useAutoRerankAvailability({
     hasMultiEmbeddingModels,
     searchMode,
-    enabled: !isRootEmpty,
-    hasDefaultRerankModel
+    enabled: !isRootEmpty
   });
 
   // Render component

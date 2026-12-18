@@ -541,7 +541,7 @@
   "core.dataset.search.Dataset Search Params": "데이터셋 검색 설정",
   "core.dataset.search.Empty result response": "빈 검색 응답",
   "core.dataset.search.Filter": "검색 필터",
-  "core.dataset.search.No support similarity": "리랭킹 또는 시맨틱 검색을 사용할 때만 관련도 필터링을 지원합니다",
+  "core.dataset.search.No support similarity": "결과 리랭킹을 명시적으로 켜거나 단일 임베딩 모델로 시맨틱 검색을 수행할 때 최소 관련도를 설정할 수 있습니다",
   "core.dataset.search.Nonsupport": "지원되지 않음",
   "core.dataset.search.Params Setting": "검색 파라미터 설정",
   "core.dataset.search.Quote index": "인용 인덱스",

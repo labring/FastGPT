@@ -649,18 +649,22 @@ describe('workflow resource context', () => {
   });
 
   it('A1: loadWorkflowAutoRerankModelResource prefers snapshot for anonymous/member callers, degrades on unAuthTeam/unAuthModel, and propagates DB errors', async () => {
-    const defaultRerank = {
+    const defaultRerank: RerankModelDataType = {
       modelId: '507f1f77bcf86cd7994390aa',
       model: 'bge-reranker',
       name: 'BGE Reranker',
-      type: 'rerank',
-      scope: 'system',
+      provider: 'BAAI',
+      type: ModelTypeEnum.rerank,
+      scope: ModelScopeEnum.system,
       isActive: true,
       config: {}
     };
-    const modelHandle = {
-      getDefaultModelData: vi.fn(() => defaultRerank)
-    } as any;
+    const modelHandle = createModelHandle({
+      models: [defaultRerank],
+      configuredDefaultModelIds: { rerank: defaultRerank.modelId },
+      revision: 1,
+      version: 'auto-rerank-a1-v1'
+    });
 
     // 1. 匿名外链（tmbId 为空）且默认 Rerank 命中快照 -> 直接放行，不查成员权限
     const snapshotContext = createWorkflowResourceContext({

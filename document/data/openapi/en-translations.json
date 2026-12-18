@@ -2657,6 +2657,10 @@
       "zh": "剩余训练数量",
       "en": "Remaining processing tasks"
     },
+    "67d6ccc6f331fa013db289505af92fb3214c013fb650f40f1a12e4eda205d587": {
+      "zh": "当前身份在无应用发布快照时是否有权使用系统全局默认重排模型（与服务端自动重排口径一致，不回退到次选重排模型）",
+      "en": "Whether the current identity has permission to use the global default rerank model without a published app snapshot (consistent with server-side automatic rerank without falling back to a secondary rerank model)"
+    },
     "67eedf0dfc44050b756c4b26adb9416d0d7b00235f40a95f5c68854f0833249e": {
       "zh": "标记会话已读",
       "en": "Mark Chat History Read"

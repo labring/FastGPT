@@ -194,7 +194,8 @@ const isFlowNodeType = (value: unknown): value is FlowNodeTypeEnum =>
 const isFlowNodeInputType = (value: unknown): value is FlowNodeInputTypeEnum =>
   typeof value === 'string' && flowNodeInputTypeSet.has(value);
 
-const toExtractableInput = (raw: unknown): FlowNodeInputItemType | undefined => {
+/** 将未校验的节点输入归一化为可用于资源提取与引用判定的 `FlowNodeInputItemType`。 */
+export const toExtractableInput = (raw: unknown): FlowNodeInputItemType | undefined => {
   if (!isRecord(raw) || typeof raw.key !== 'string') return undefined;
   const renderTypeList = Array.isArray(raw.renderTypeList)
     ? raw.renderTypeList.filter(isFlowNodeInputType)

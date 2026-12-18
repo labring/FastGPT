@@ -10,6 +10,7 @@ import { getDomainDefaultConfig } from '@fastgpt/global/common/system/config/sch
 import { DatasetSearchModeEnum, SearchScoreTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import type { EmbeddingModelDataType } from '@fastgpt/global/core/ai/model/schema';
+import type { SearchDataResponseItemType } from '@fastgpt/global/core/dataset/type';
 import { serviceEnv } from '@fastgpt/service/env';
 import { pushTrack } from '@fastgpt/service/common/middle/tracks/utils';
 
@@ -22,6 +23,7 @@ const mockListIdAndDatasetByIds = vi.hoisted(() => vi.fn());
 const mockFindRecallSourcesByIds = vi.hoisted(() => vi.fn());
 const mockFindRecallItemsByVectorIds = vi.hoisted(() => vi.fn());
 const mockSearchVectorFullTextDocs = vi.hoisted(() => vi.fn());
+const mockFullTextRecallObserver = vi.hoisted(() => vi.fn());
 const mockGetImageBase64 = vi.hoisted(() => vi.fn());
 const mockCountPromptTokens = vi.hoisted(() => vi.fn(async (prompt: string) => prompt.length));
 const mockCountPromptTokensBatch = vi.hoisted(() =>
@@ -130,6 +132,20 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
 vi.mock('@fastgpt/service/core/dataset/fullText/store', () => ({
   searchVectorFullTextDocs: mockSearchVectorFullTextDocs
 }));
+
+vi.mock('../../../../core/dataset/search/defaultRecall/fullTextRecall', async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import('../../../../core/dataset/search/defaultRecall/fullTextRecall')
+    >();
+  return {
+    ...actual,
+    fullTextRecall: (params: Parameters<typeof actual.fullTextRecall>[0]) => {
+      mockFullTextRecallObserver(params);
+      return actual.fullTextRecall(params);
+    }
+  };
+});
 
 import { searchDatasetData } from '../../../../core/dataset/search/defaultRecall';
 import { reRankSearchResults } from '../../../../core/dataset/search/defaultRecall/rerank';
@@ -1141,16 +1157,25 @@ describe('reRankSearchResults rerank candidate limit', () => {
   });
 
   it('filterSearchResultsByScore skips similarity for all auto-rerank modes and only filters explicit rerank or single-group embedding', () => {
-    const sampleData = [
-      {
-        id: 'high',
-        score: [{ type: SearchScoreTypeEnum.reRank, value: 0.8, index: 0 }]
-      },
-      {
-        id: 'low',
-        score: [{ type: SearchScoreTypeEnum.reRank, value: 0.2, index: 1 }]
-      }
-    ] as any;
+    const createSampleItem = (
+      id: string,
+      value: number,
+      index: number
+    ): SearchDataResponseItemType => ({
+      id,
+      updateTime: new Date('2026-01-01'),
+      q: id,
+      a: '',
+      chunkIndex: index,
+      datasetId: 'ds-1',
+      collectionId: 'col-1',
+      sourceName: 'doc.txt',
+      score: [{ type: SearchScoreTypeEnum.reRank, value, index }]
+    });
+    const sampleData: SearchDataResponseItemType[] = [
+      createSampleItem('high', 0.8, 0),
+      createSampleItem('low', 0.2, 1)
+    ];
 
     expect(
       filterSearchResultsByScore({
@@ -1390,5 +1415,92 @@ describe('reRankSearchResults rerank candidate limit', () => {
     expect(mockCreateLLMResponse).toHaveBeenCalledTimes(1);
     expect(mockGetVectors).toHaveBeenCalledTimes(2);
     expect(result.imageCaptionResult?.queries).toEqual(['blue ceramic mug']);
+  });
+
+  it('aborts fullTextRecall immediately on first vector-group failure before sibling vector settles and preserves the first error', async () => {
+    const embeddingModel2: EmbeddingModelDataType = {
+      ...embeddingModel,
+      modelId: '507f1f77bcf86cd799439099',
+      model: 'mock-embedding-model-2',
+      name: 'Mock Embedding Model 2'
+    };
+
+    const vectorAError = new Error('vector group A failed first');
+    const fullTextSecondError = new Error('fullText failed second');
+
+    let rejectVectorA!: (error: Error) => void;
+    let releaseVectorB!: () => void;
+    let rejectFullText!: (error: Error) => void;
+    let vectorBSignal: AbortSignal | undefined;
+    let fullTextSignal: AbortSignal | undefined;
+
+    mockFullTextRecallObserver.mockImplementationOnce((params: { stopSignal?: AbortSignal }) => {
+      fullTextSignal = params.stopSignal;
+    });
+
+    mockGetVectors.mockImplementation(
+      ({ model, signal }: { model: EmbeddingModelDataType; signal?: AbortSignal }) => {
+        if (model.modelId === embeddingModel.modelId) {
+          return new Promise((_, reject) => {
+            rejectVectorA = reject;
+          });
+        }
+        vectorBSignal = signal;
+        return new Promise((resolve) => {
+          releaseVectorB = () => resolve({ tokens: 0, vectors: [] });
+        });
+      }
+    );
+    mockSearchVectorFullTextDocs.mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          rejectFullText = reject;
+        })
+    );
+
+    const searchPromise = searchDatasetData({
+      metadataFilterEnabled: false,
+      histories: [],
+      teamId: '507f1f77bcf86cd799439011',
+      model: embeddingModel,
+      datasetIds: ['ds-a', 'ds-b'],
+      datasetModels: [
+        { datasetId: 'ds-a', model: embeddingModel },
+        { datasetId: 'ds-b', model: embeddingModel2 }
+      ],
+      reRankQuery: 'interleaved fail-fast',
+      textQueries: ['interleaved fail-fast'],
+      imageQueries: [],
+      limit: 5000,
+      searchMode: DatasetSearchModeEnum.mixedRecall,
+      embeddingWeight: 0.5,
+      usingReRank: false
+    });
+
+    // 等待向量 A、向量 B 与全局全文三个分支全部进入在途态
+    await vi.waitFor(() => {
+      expect(rejectVectorA).toBeTypeOf('function');
+      expect(releaseVectorB).toBeTypeOf('function');
+      expect(rejectFullText).toBeTypeOf('function');
+      expect(fullTextSignal).toBeDefined();
+      expect(vectorBSignal).toBeDefined();
+    });
+    expect(fullTextSignal?.aborted).toBe(false);
+    expect(vectorBSignal?.aborted).toBe(false);
+
+    // 1. 向量 A 先失败，向量 B 保持挂起未退出 -> fullTextRecall 与向量 B 的 stopSignal 均必须已立即 aborted
+    rejectVectorA(vectorAError);
+    await vi.waitFor(() => {
+      expect(fullTextSignal?.aborted).toBe(true);
+      expect(vectorBSignal?.aborted).toBe(true);
+    });
+
+    // 2. 在向量 B 仍挂起期间，让 fullTextRecall 抛出第二个错误
+    rejectFullText(fullTextSecondError);
+    await Promise.resolve();
+
+    // 3. 释放向量 B 后，调用方必须收到向量 A 的首个错误，而非全文的第二个错误
+    releaseVectorB();
+    await expect(searchPromise).rejects.toBe(vectorAError);
   });
 });

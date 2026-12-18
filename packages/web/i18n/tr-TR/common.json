@@ -549,7 +549,7 @@
   "core.dataset.search.Dataset Search Params": "Veri kümesi arama yapılandırması",
   "core.dataset.search.Empty result response": "Boş arama yanıtı",
   "core.dataset.search.Filter": "Arama filtresi",
-  "core.dataset.search.No support similarity": "İlgililik filtresi yalnızca yeniden sıralama veya anlamsal arama kullanılırken desteklenir",
+  "core.dataset.search.No support similarity": "Sonuç yeniden sıralama açıkça etkinleştirildiğinde veya tek bir indeksleme modeliyle anlamsal arama yapılırken minimum ilgililik ayarlanabilir",
   "core.dataset.search.Nonsupport": "Desteklenmiyor",
   "core.dataset.search.Params Setting": "Arama parametre ayarları",
   "core.dataset.search.Quote index": "Alıntı sırası",
