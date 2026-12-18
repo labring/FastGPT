@@ -21,7 +21,7 @@ async function handler(
     Partial<GetMarketplaceDownloadUrlsBodyType>,
     Partial<GetMarketplaceDownloadUrlQueryType>
   >,
-  res: ApiResponseType<any>
+  _res: ApiResponseType<any>
 ): Promise<GetMarketplaceDownloadUrlResponseType | GetMarketplaceDownloadUrlsResponseType> {
   const { query, body } =
     req.method === 'POST'
@@ -46,15 +46,13 @@ async function handler(
   const client = resolveMarketplaceClientCompatibility(req);
 
   if (toolId) {
-    const toolList = version
-      ? await getToolList({
-          ...(type ? { type } : {}),
-          toolId: toolId.split('/')[0],
-          version,
-          client,
-          includeIncompatibleInLegacy: true
-        })
-      : await getToolList({ ...(type ? { type } : {}), client });
+    const toolList = await getToolList({
+      ...(type ? { type } : {}),
+      toolId: toolId.split('/')[0],
+      ...(version ? { version } : {}),
+      client,
+      includeIncompatibleInLegacy: true
+    });
     const matched = toolList.find((item) => item.toolId === toolId);
 
     if (matched?.compatible === false) {

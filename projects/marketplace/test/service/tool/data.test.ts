@@ -366,7 +366,13 @@ describe('marketplace tool data service', () => {
       includeIncompatibleInLegacy: true
     });
     expect(exposed).toHaveLength(1);
-    expect(exposed[0]).toMatchObject({
+    const exposedWithoutVersion = await getToolList({
+      toolId: 'tool-a',
+      client: { mode: 'legacy', serverVersion: '1.3.2' },
+      includeIncompatibleInLegacy: true
+    });
+    expect(exposedWithoutVersion).toHaveLength(1);
+    expect(exposedWithoutVersion[0]).toMatchObject({
       toolId: 'tool-a',
       version: '2.0.0',
       compatible: false

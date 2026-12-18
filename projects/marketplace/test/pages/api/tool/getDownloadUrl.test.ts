@@ -180,7 +180,19 @@ describe('/api/tool/getDownloadUrl', () => {
       client: { mode: 'legacy', serverVersion: '1.3.2' },
       includeIncompatibleInLegacy: true
     });
-    expect(legacyCtx.res.statusCode).toBe(400);
+    const legacyNoVersionCtx = createNextHttpContext({
+      method: 'GET',
+      url: '/api/tool/getDownloadUrl',
+      query: { toolId: 'tool-a' },
+      body: {}
+    });
+    await handler(legacyNoVersionCtx.req, legacyNoVersionCtx.res);
+    expect(dataMocks.getToolList).toHaveBeenLastCalledWith({
+      toolId: 'tool-a',
+      client: { mode: 'legacy', serverVersion: '1.3.2' },
+      includeIncompatibleInLegacy: true
+    });
+    expect(legacyNoVersionCtx.res.statusCode).toBe(400);
     expect(downloadMocks.increaseDownloadCount).not.toHaveBeenCalled();
   });
 
