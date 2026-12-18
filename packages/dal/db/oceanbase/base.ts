@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   sql,
   type ExpressionBuilder,
@@ -33,6 +34,13 @@ export const OCEANBASE_LIKE_ESCAPE_CHAR = '!' as const;
 const MAX_ERROR_CAUSE_DEPTH = 5;
 const OCEANBASE_DUP_KEY_TRAILING_RE =
   /\bfor key\s+'(?:(?:[A-Za-z0-9_$]+\.)?([A-Za-z0-9_$]+)\.)?([A-Za-z0-9_$]+)'\s*$/i;
+
+/** 转义 SQL `LIKE` 模式中的通配与转义元字符（`\`、`%`、`_`）。 */
+export const escapeSqlLike = (value: string): string => value.replace(/[\\%_]/g, '\\$&');
+
+/** 计算 UTF-8 字符串的 lowercase 64 位 SHA-256 十六进制摘要（与 OceanBase `SHA2(col, 256)` 一致）。 */
+export const sha256Hex = (value: string): string =>
+  createHash('sha256').update(value, 'utf8').digest('hex');
 
 export const assertValidOceanBaseChunkSize = (chunkSize: number): void => {
   if (

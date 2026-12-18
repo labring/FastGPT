@@ -1,27 +1,34 @@
 import mongoose, { Schema, type ClientSession } from 'mongoose';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DbConfigurationError, isDbUniqueConflictError } from '@fastgpt/dal/db/errors';
+import { isMongoUniqueConflictOnFields } from '@fastgpt/dal/db/mongo/errors';
+import { DEFAULT_MONGO_INSERT_CHUNK_SIZE } from '@fastgpt/dal/db/mongo/query';
+import { isOceanBaseUniqueConflictOnKey } from '@fastgpt/dal/db/oceanbase/base';
 import { AccountCancellationRepoToken } from '@fastgpt/dal/db/repos/accountCancellation/repo';
 import {
   AccountCancellationReadSchema,
   type AccountCancellationDTO
 } from '@fastgpt/dal/db/repos/accountCancellation/repo.type';
-import { accountCancellationMongoCollection } from '../../../../db/repos/accountCancellation/mongo/schema';
-import { injectRepo } from '@fastgpt/dal/db/container';
-import { DbConfigurationError, isDbUniqueConflictError } from '@fastgpt/dal/db/errors';
-import { DEFAULT_MONGO_INSERT_CHUNK_SIZE } from '@fastgpt/dal/db/mongo/query';
-import { isMongoUniqueConflictOnFields } from '@fastgpt/dal/db/mongo/errors';
+import { coreOceanBaseDdls } from '@fastgpt/dal/db/repos/registry';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
-  assertPhase1APureOceanBaseFailClosed,
   captureAndExplainMongoQuery,
   createContractBackends,
   createMongoTestHarness,
-  runPhase1AHybridVerification,
   type ContractBackendContext,
   type MongoTestHarness
 } from '@fastgpt/dal/testing';
+import {
+  AccountCancellationCollectionName,
+  accountCancellationMongoCollection
+} from '../../../../db/repos/accountCancellation/mongo/schema';
+import {
+  ACCOUNT_CANCELLATION_OCEANBASE_DDL,
+  AccountCancellationTableName
+} from '../../../../db/repos/accountCancellation/oceanbase/table';
 
 const makeHexId = (seed: string): string => seed.repeat(24).slice(0, 24);
 const USER_A = makeHexId('a');
@@ -48,71 +55,31 @@ const makeInvalidDbSessions = (mongoSession: ClientSession) => ({
   }).session
 });
 
-describe('AccountCancellationRepository Phase 1A topology & purity guards', () => {
-  it('registers only the mongo backend in Phase 1A even if FASTGPT_TEST_REQUIRED_OCEANBASE=1', () => {
+describe('AccountCancellationRepository OceanBase DDL & dual-engine topology guards', () => {
+  it('declares native OceanBase utf8mb4_bin DDL with fg_ index naming and registers both backends', () => {
+    expect(ACCOUNT_CANCELLATION_OCEANBASE_DDL).toContain(
+      'CREATE TABLE IF NOT EXISTS `account_cancellation`'
+    );
+    expect(ACCOUNT_CANCELLATION_OCEANBASE_DDL).toContain('`requested_at` DATETIME(3) NOT NULL');
+    expect(ACCOUNT_CANCELLATION_OCEANBASE_DDL).toContain('UNIQUE KEY `fg_ac_user_id` (`user_id`)');
+    expect(ACCOUNT_CANCELLATION_OCEANBASE_DDL).toContain(
+      'KEY `fg_ac_status_req` (`status`, `requested_at`, `_id`)'
+    );
+    expect(ACCOUNT_CANCELLATION_OCEANBASE_DDL).toContain(
+      'DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;'
+    );
+
     const backends = createContractBackends({
       mongoCollections: [accountCancellationMongoCollection],
+      oceanBaseTables: [AccountCancellationTableName],
+      oceanBaseDdls: coreOceanBaseDdls,
       env: {
         FASTGPT_TEST_REQUIRED_OCEANBASE: '1',
         FASTGPT_TEST_OCEANBASE_URI: 'mysql://127.0.0.1:2881/fastgpt_test'
       }
     });
 
-    expect(backends.map((backend) => backend.dialect)).toEqual(['mongo']);
-  });
-
-  it('fails closed with DbConfigurationError in pure OceanBase mode without fallbackMongo', async () => {
-    await assertPhase1APureOceanBaseFailClosed({
-      invocations: [
-        () => injectRepo(AccountCancellationRepoToken).findByUserId({ userId: USER_A }),
-        () => injectRepo(AccountCancellationRepoToken).findActiveByUserId({ userId: USER_A }),
-        () =>
-          injectRepo(AccountCancellationRepoToken).findActiveByUserIds({
-            userIds: [USER_A]
-          }),
-        () =>
-          injectRepo(AccountCancellationRepoToken).create({
-            data: {
-              userId: USER_A,
-              status: 'pending',
-              requestedAt: new Date('2026-01-01T00:00:00.000Z')
-            }
-          }),
-        () =>
-          injectRepo(AccountCancellationRepoToken).deletePendingByIdAndUser({
-            id: makeHexId('1'),
-            userId: USER_A
-          }),
-        () =>
-          injectRepo(AccountCancellationRepoToken).claimPendingToFinalizing({
-            id: makeHexId('1'),
-            userId: USER_A
-          }),
-        () =>
-          injectRepo(AccountCancellationRepoToken).updateStatusIfMatches({
-            id: makeHexId('1'),
-            userId: USER_A,
-            fromStatus: 'finalizing',
-            toStatus: 'completed'
-          }),
-        () =>
-          injectRepo(AccountCancellationRepoToken).findPendingInRequestedAtWindow({
-            fromInclusive: new Date('2026-01-01T00:00:00.000Z'),
-            toExclusive: new Date('2026-01-02T00:00:00.000Z')
-          }),
-        () =>
-          injectRepo(AccountCancellationRepoToken).markPendingReminderBit({
-            id: makeHexId('1'),
-            bit: 4
-          }),
-        () =>
-          injectRepo(AccountCancellationRepoToken)
-            .iterateFinalizationCandidates({ status: 'finalizing' })
-            .next()
-      ]
-    });
-
-    expect(DbConfigurationError).toBeDefined();
+    expect(backends.map((backend) => backend.dialect)).toEqual(['mongo', 'oceanbase']);
   });
 });
 
@@ -234,7 +201,9 @@ describe('AccountCancellationMongoCollection legacy schema & index upgrade in pl
 
 describe('AccountCancellationRepository contract', () => {
   const backends = createContractBackends({
-    mongoCollections: [accountCancellationMongoCollection]
+    mongoCollections: [accountCancellationMongoCollection],
+    oceanBaseTables: [AccountCancellationTableName],
+    oceanBaseDdls: coreOceanBaseDdls
   });
 
   describe.each(backends)('$name backend', (backend) => {
@@ -242,7 +211,7 @@ describe('AccountCancellationRepository contract', () => {
 
     beforeAll(async () => {
       ctx = await backend.setup();
-    });
+    }, 60_000);
 
     afterAll(async () => {
       await backend.teardown();
@@ -284,7 +253,19 @@ describe('AccountCancellationRepository contract', () => {
       }
 
       expect(isDbUniqueConflictError(dupUserError)).toBe(true);
-      expect(isMongoUniqueConflictOnFields({ error: dupUserError, fields: ['userId'] })).toBe(true);
+      if (ctx.dialect === 'mongo') {
+        expect(isMongoUniqueConflictOnFields({ error: dupUserError, fields: ['userId'] })).toBe(
+          true
+        );
+      } else {
+        expect(
+          isOceanBaseUniqueConflictOnKey({
+            error: dupUserError,
+            table: AccountCancellationTableName,
+            keyNames: ['fg_ac_user_id']
+          })
+        ).toBe(true);
+      }
 
       let dupIdError: unknown;
       try {
@@ -301,7 +282,17 @@ describe('AccountCancellationRepository contract', () => {
       }
 
       expect(isDbUniqueConflictError(dupIdError)).toBe(true);
-      expect(isMongoUniqueConflictOnFields({ error: dupIdError, fields: ['_id'] })).toBe(true);
+      if (ctx.dialect === 'mongo') {
+        expect(isMongoUniqueConflictOnFields({ error: dupIdError, fields: ['_id'] })).toBe(true);
+      } else {
+        expect(
+          isOceanBaseUniqueConflictOnKey({
+            error: dupIdError,
+            table: AccountCancellationTableName,
+            keyNames: ['PRIMARY']
+          })
+        ).toBe(true);
+      }
 
       await expect(
         repo.create({
@@ -597,6 +588,153 @@ describe('AccountCancellationRepository contract', () => {
           })
           .next()
       ).rejects.toThrow();
+    });
+
+    it('streams >100 equal-timestamp pending records while claiming in-flight and skips dirty negative notificationStatus', async () => {
+      const repo = injectRepo(AccountCancellationRepoToken);
+      const requestedAt = new Date('2026-04-01T00:00:00.000Z');
+      const dirtyUserId = createEntityId();
+      const firstUserId = createEntityId();
+      const validUsers = [firstUserId, ...Array.from({ length: 105 }, () => createEntityId())];
+
+      // 注入 1 条损坏负 notificationStatus 的早到记录，验证游标推进与 Warn & Skip
+      await ctx.insertRawRow(
+        ctx.dialect === 'mongo'
+          ? {
+              table: AccountCancellationCollectionName,
+              row: {
+                _id: new mongoose.Types.ObjectId(),
+                userId: new mongoose.Types.ObjectId(dirtyUserId),
+                status: 'pending',
+                requestedAt: new Date(requestedAt.getTime() - 1),
+                notificationStatus: -1
+              }
+            }
+          : {
+              table: AccountCancellationTableName,
+              row: {
+                _id: createEntityId(),
+                user_id: dirtyUserId,
+                status: 'pending',
+                requested_at: new Date(requestedAt.getTime() - 1),
+                notification_status: -1
+              }
+            }
+      );
+
+      for (let start = 0; start < validUsers.length; start += 25) {
+        await Promise.all(
+          validUsers
+            .slice(start, start + 25)
+            .map((userId) => repo.create({ data: { userId, status: 'pending', requestedAt } }))
+        );
+      }
+
+      const claimed = new Set<string>();
+      for await (const row of repo.iterateFinalizationCandidates({
+        status: 'pending',
+        requestedBefore: new Date(requestedAt.getTime() + 1)
+      })) {
+        if (row.userId === firstUserId) {
+          continue;
+        }
+        const claimedRow = await repo.claimPendingToFinalizing({
+          id: row._id,
+          userId: row.userId
+        });
+        expect(claimedRow?.status).toBe('finalizing');
+        claimed.add(row._id);
+      }
+
+      expect(claimed.size).toBe(validUsers.length - 1);
+      const finalizingRows = await collectCandidates(
+        repo.iterateFinalizationCandidates({ status: 'finalizing' })
+      );
+      expect(new Set(finalizingRows.map((row) => row._id))).toEqual(claimed);
+    }, 60_000);
+
+    it('supports runInTransaction commit/rollback, afterCommit hooks, and rejects foreign dialect/datasource DbSession', async () => {
+      const repo = injectRepo(AccountCancellationRepoToken);
+      const requestedAt = new Date('2026-04-20T00:00:00.000Z');
+      const events: string[] = [];
+
+      const created = await runInTransaction(
+        async (tx) => {
+          expect(tx.dialect).toBe(ctx.dialect);
+          tx.afterCommit(() => {
+            events.push('committed');
+          });
+          return repo.create({
+            data: { userId: USER_A, status: 'pending', requestedAt },
+            tx
+          });
+        },
+        { repos: [AccountCancellationRepoToken] }
+      );
+      expect(events).toEqual(['committed']);
+      expect(await repo.findByUserId({ userId: USER_A })).toEqual(created);
+
+      await expect(
+        runInTransaction(
+          async (tx) => {
+            await repo.create({
+              data: { userId: USER_B, status: 'pending', requestedAt },
+              tx
+            });
+            tx.afterCommit(() => {
+              events.push('should-not-run');
+            });
+            throw new Error('rollback cancellation tx');
+          },
+          { repos: [AccountCancellationRepoToken] }
+        )
+      ).rejects.toThrow('rollback cancellation tx');
+      expect(events).toEqual(['committed']);
+      expect(await repo.findByUserId({ userId: USER_B })).toBeNull();
+
+      const foreignDialect = createManagedDbSession({
+        dialect: ctx.dialect === 'mongo' ? 'oceanbase' : 'mongo',
+        datasource: 'main',
+        nativeTx: {}
+      });
+      const wrongDatasource = createManagedDbSession({
+        dialect: ctx.dialect,
+        datasource: 'log',
+        nativeTx: {}
+      });
+      try {
+        for (const invalidTx of [foreignDialect.session, wrongDatasource.session]) {
+          await expect(repo.findByUserId({ userId: 'invalid', tx: invalidTx })).rejects.toThrow(
+            DbConfigurationError
+          );
+          await expect(repo.findActiveByUserIds({ userIds: [], tx: invalidTx })).rejects.toThrow(
+            DbConfigurationError
+          );
+          await expect(
+            repo.deletePendingByIdAndUser({ id: 'invalid', userId: 'invalid', tx: invalidTx })
+          ).rejects.toThrow(DbConfigurationError);
+          await expect(
+            repo.claimPendingToFinalizing({ id: 'invalid', userId: 'invalid', tx: invalidTx })
+          ).rejects.toThrow(DbConfigurationError);
+          await expect(
+            repo.updateStatusIfMatches({
+              id: 'invalid',
+              fromStatus: 'pending',
+              toStatus: 'finalizing',
+              tx: invalidTx
+            })
+          ).rejects.toThrow(DbConfigurationError);
+          await expect(
+            repo.markPendingReminderBit({ id: 'invalid', bit: 1, tx: invalidTx })
+          ).rejects.toThrow(DbConfigurationError);
+          await expect(
+            repo.iterateFinalizationCandidates({ status: 'finalizing', tx: invalidTx }).next()
+          ).rejects.toThrow(DbConfigurationError);
+        }
+      } finally {
+        foreignDialect.dispose('aborted');
+        wrongDatasource.dispose('aborted');
+      }
     });
   });
 });
@@ -916,33 +1054,5 @@ describe('AccountCancellationRepository Mongo index explain & transaction bounda
     } finally {
       await rawSession.endSession();
     }
-  });
-});
-
-describe('AccountCancellationRepository hybrid OceanBase + fallbackMongo mode', () => {
-  it('auto-derives mongo dialect from AccountCancellationRepoToken in runInTransaction and rejects OceanBase DbSession', async () => {
-    await runPhase1AHybridVerification({
-      collections: [accountCancellationMongoCollection],
-      verify: async ({ foreignOceanBaseSession }) => {
-        const repo = injectRepo(AccountCancellationRepoToken);
-        const requestedAt = new Date('2026-04-20T00:00:00.000Z');
-
-        const created = await runInTransaction(
-          async (tx) => {
-            expect(tx.dialect).toBe('mongo');
-            return repo.create({
-              data: { userId: USER_A, status: 'pending', requestedAt },
-              tx
-            });
-          },
-          { repos: [AccountCancellationRepoToken] }
-        );
-
-        expect(await repo.findByUserId({ userId: USER_A })).toEqual(created);
-        await expect(
-          repo.findByUserId({ userId: USER_A, tx: foreignOceanBaseSession })
-        ).rejects.toThrow();
-      }
-    });
   });
 });

@@ -111,12 +111,12 @@ export const OrgUpdateBeforeReadSchema = OrgReadSchema.pick({
 });
 export type OrgUpdateBeforeDTO = z.infer<typeof OrgUpdateBeforeReadSchema>;
 
-/** 新建组织严进写模型（允许 `path` 为空字符串表示团队根组织，省略 `pathId` 时由底层生成 nanoid）。 */
+/** 新建组织严进写模型（允许 `path` 为空字符串表示团队根组织，省略 `pathId` 时由底层生成 nanoid；`name` 与显式 `pathId` 均禁止空串）。 */
 export const CreateOrgWriteSchema = z.object({
   teamId: EntityIdStringSchema,
-  name: z.string(),
+  name: z.string().min(1),
   path: z.string(),
-  pathId: z.string().optional(),
+  pathId: z.string().min(1).optional(),
   avatar: z.string().optional(),
   description: z.string().optional()
 });

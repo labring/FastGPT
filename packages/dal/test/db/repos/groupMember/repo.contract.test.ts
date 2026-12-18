@@ -1,10 +1,10 @@
 import { Types } from 'mongoose';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { GroupMemberRole } from '@fastgpt/global/support/permission/memberGroup/constant';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DbConfigurationError, DbError } from '@fastgpt/dal/db/errors';
+import { DbConfigurationError, DbError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
 import { syncMongoCollectionIndexes } from '@fastgpt/dal/db/mongo/indexSync';
 import { DEFAULT_MONGO_INSERT_CHUNK_SIZE } from '@fastgpt/dal/db/mongo/query';
 import { GroupMemberRepoToken } from '@fastgpt/dal/db/repos/groupMember/repo';
@@ -13,24 +13,30 @@ import {
   ReplaceGroupMemberItemWriteSchema,
   type GroupMemberRepository
 } from '@fastgpt/dal/db/repos/groupMember/repo.type';
-import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
+import { coreMongoCollections, coreOceanBaseDdls } from '@fastgpt/dal/db/repos/registry';
+import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
-  assertPhase1APureOceanBaseFailClosed,
   captureAndExplainMongoQuery,
   createContractBackends,
+  createMockOceanBaseKysely,
   createMongoTestHarness,
-  runPhase1AHybridVerification,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import {
   GroupMemberCollectionName,
   groupMemberMongoCollection
 } from '../../../../db/repos/groupMember/mongo/schema';
+import {
+  GROUP_MEMBER_OCEANBASE_DDL,
+  GroupMemberTableName
+} from '../../../../db/repos/groupMember/oceanbase/table';
 
 const backends = createContractBackends({
-  mongoCollections: [groupMemberMongoCollection]
+  mongoCollections: [groupMemberMongoCollection],
+  oceanBaseTables: [GroupMemberTableName],
+  oceanBaseDdls: coreOceanBaseDdls
 });
 
 describe.each(backends)('GroupMemberRepository contract ($name)', (backend) => {
@@ -80,53 +86,86 @@ describe.each(backends)('GroupMemberRepository contract ($name)', (backend) => {
       data: { groupId: groupC, tmbId, role: GroupMemberRole.admin }
     });
 
-    // 历史缺失/null role 文档：读出归约为 member，显式 role 筛选仍按实际存储值匹配
-    await ctx.insertRawRow({
-      table: GroupMemberCollectionName,
-      row: {
-        _id: new Types.ObjectId(),
-        groupId: new Types.ObjectId(groupNullRole),
-        tmbId: new Types.ObjectId(tmbId),
-        role: null
-      }
-    });
-    await ctx.insertRawRow({
-      table: GroupMemberCollectionName,
-      row: {
-        _id: new Types.ObjectId(),
-        groupId: new Types.ObjectId(groupMissingRole),
-        tmbId: new Types.ObjectId(tmbId)
-      }
-    });
-    // 缺少 groupId 的历史脏行：listByTmb 过滤掉，不阻断正常记录
-    await ctx.insertRawRow({
-      table: GroupMemberCollectionName,
-      row: {
-        _id: new Types.ObjectId(),
-        tmbId: new Types.ObjectId(tmbId),
-        role: GroupMemberRole.member
-      }
-    });
+    // 缺失 groupId 的脏行：listByTmb 过滤掉，不阻断正常记录；
+    // 双端均对齐历史 null/missing role 语义：无筛选读取归一为 'member'，显式 role: ['member'] 过滤不匹配缺失/null。
+    if (ctx.dialect === 'mongo') {
+      await ctx.insertRawRow({
+        table: GroupMemberCollectionName,
+        row: {
+          _id: new Types.ObjectId(),
+          groupId: new Types.ObjectId(groupNullRole),
+          tmbId: new Types.ObjectId(tmbId),
+          role: null
+        }
+      });
+      await ctx.insertRawRow({
+        table: GroupMemberCollectionName,
+        row: {
+          _id: new Types.ObjectId(),
+          groupId: new Types.ObjectId(groupMissingRole),
+          tmbId: new Types.ObjectId(tmbId)
+        }
+      });
+      await ctx.insertRawRow({
+        table: GroupMemberCollectionName,
+        row: {
+          _id: new Types.ObjectId(),
+          tmbId: new Types.ObjectId(tmbId),
+          role: GroupMemberRole.member
+        }
+      });
+    } else {
+      await ctx.insertRawRow({
+        table: GroupMemberTableName,
+        row: {
+          _id: createEntityId(),
+          group_id: groupNullRole,
+          tmb_id: tmbId,
+          role: null
+        }
+      });
+      await ctx.insertRawRow({
+        table: GroupMemberTableName,
+        row: {
+          _id: createEntityId(),
+          group_id: groupMissingRole,
+          tmb_id: tmbId
+        }
+      });
+      await ctx.insertRawRow({
+        table: GroupMemberTableName,
+        row: {
+          _id: createEntityId(),
+          group_id: null,
+          tmb_id: tmbId,
+          role: GroupMemberRole.member
+        }
+      });
+    }
 
-    expect(await repo.findByGroupAndTmb({ groupId: groupA, tmbId })).toEqual(ownerRow);
+    expect(await repo.findByGroupAndTmb({ groupId: groupNullRole, tmbId })).toMatchObject({
+      groupId: groupNullRole,
+      tmbId,
+      role: GroupMemberRole.member
+    });
     expect(await repo.findByGroupAndTmb({ groupId: groupMissingRole, tmbId })).toMatchObject({
       groupId: groupMissingRole,
       tmbId,
       role: GroupMemberRole.member
     });
-    expect(await repo.findByGroupAndTmb({ groupId: 'invalid', tmbId })).toBeNull();
-    expect(await repo.findByGroupAndTmb({ groupId: groupA, tmbId: 'invalid' })).toBeNull();
-
     const allRows = await repo.listByTmb({ tmbId });
     expect(allRows.map((row) => row.groupId).sort()).toEqual(
       [groupA, groupB, groupC, groupNullRole, groupMissingRole].sort()
     );
+    const memberOnly = await repo.listByTmb({ tmbId, roles: [GroupMemberRole.member] });
+    expect(memberOnly.map((row) => row.groupId)).toEqual([groupB]);
+
+    expect(await repo.findByGroupAndTmb({ groupId: groupA, tmbId })).toEqual(ownerRow);
+    expect(await repo.findByGroupAndTmb({ groupId: 'invalid', tmbId })).toBeNull();
+    expect(await repo.findByGroupAndTmb({ groupId: groupA, tmbId: 'invalid' })).toBeNull();
 
     const ownerOnly = await repo.listByTmb({ tmbId, roles: [GroupMemberRole.owner] });
     expect(ownerOnly.map((row) => row.groupId)).toEqual([groupA]);
-
-    const memberOnly = await repo.listByTmb({ tmbId, roles: [GroupMemberRole.member] });
-    expect(memberOnly.map((row) => row.groupId)).toEqual([groupB]);
 
     expect(await repo.listByTmb({ tmbId, roles: [] })).toEqual([]);
     expect(await repo.listByTmb({ tmbId: 'invalid' })).toEqual([]);
@@ -146,7 +185,7 @@ describe.each(backends)('GroupMemberRepository contract ($name)', (backend) => {
 
     // replaceByGroup 强制要求活跃事务
     const inactiveManaged = createManagedDbSession({
-      dialect: 'mongo',
+      dialect: ctx.dialect,
       datasource: 'main',
       nativeTx: undefined
     });
@@ -207,15 +246,27 @@ describe.each(backends)('GroupMemberRepository contract ($name)', (backend) => {
     const otherTmbId = createEntityId();
 
     await repo.create({ data: { groupId, tmbId: ownerTmbId, role: GroupMemberRole.owner } });
-    await ctx.insertRawRow({
-      table: GroupMemberCollectionName,
-      row: {
-        _id: new Types.ObjectId(),
-        groupId: new Types.ObjectId(groupId),
-        tmbId: new Types.ObjectId(futureTmbId),
-        role: 'future_role'
-      }
-    });
+    await ctx.insertRawRow(
+      ctx.dialect === 'mongo'
+        ? {
+            table: GroupMemberCollectionName,
+            row: {
+              _id: new Types.ObjectId(),
+              groupId: new Types.ObjectId(groupId),
+              tmbId: new Types.ObjectId(futureTmbId),
+              role: 'future_role'
+            }
+          }
+        : {
+            table: GroupMemberTableName,
+            row: {
+              _id: createEntityId(),
+              group_id: groupId,
+              tmb_id: futureTmbId,
+              role: 'future_role'
+            }
+          }
+    );
 
     // 鉴权/写域读仍严格跳过未识别角色行；展示/编辑读保留该行并将角色标记为 'unknown'
     const strictRows = await repo.listByGroupIds({ groupIds: [groupId] });
@@ -294,19 +345,34 @@ describe.each(backends)('GroupMemberRepository contract ($name)', (backend) => {
     const chunkCount = DEFAULT_MONGO_INSERT_CHUNK_SIZE + 1;
     const leavingTmb = createEntityId();
     const receiverTmb = createEntityId();
-    const ownedGroupIds: string[] = [];
-    for (let i = 0; i < chunkCount; i += 1) {
-      const gid = createEntityId();
-      ownedGroupIds.push(gid);
-      await ctx.insertRawRow({
-        table: GroupMemberCollectionName,
-        row: {
-          _id: new Types.ObjectId(),
-          groupId: new Types.ObjectId(gid),
-          tmbId: new Types.ObjectId(leavingTmb),
-          role: GroupMemberRole.owner
-        }
-      });
+    const ownedGroupIds: string[] = Array.from({ length: chunkCount }, () => createEntityId());
+    for (let start = 0; start < ownedGroupIds.length; start += 50) {
+      const batch = ownedGroupIds.slice(start, start + 50);
+      await Promise.all(
+        batch.map((gid) =>
+          ctx.insertRawRow(
+            ctx.dialect === 'mongo'
+              ? {
+                  table: GroupMemberCollectionName,
+                  row: {
+                    _id: new Types.ObjectId(),
+                    groupId: new Types.ObjectId(gid),
+                    tmbId: new Types.ObjectId(leavingTmb),
+                    role: GroupMemberRole.owner
+                  }
+                }
+              : {
+                  table: GroupMemberTableName,
+                  row: {
+                    _id: createEntityId(),
+                    group_id: gid,
+                    tmb_id: leavingTmb,
+                    role: GroupMemberRole.owner
+                  }
+                }
+          )
+        )
+      );
     }
     // 其中一组接收人原本是普通 member，交接后升级为 owner 且不重复
     await repo.create({
@@ -352,6 +418,117 @@ describe.each(backends)('GroupMemberRepository contract ($name)', (backend) => {
     // 分片批量删除 501 组
     expect(await repo.deleteByGroupIds({ groupIds: ownedGroupIds })).toBe(chunkCount);
     expect(await repo.listByTmb({ tmbId: receiverTmb })).toEqual([]);
+
+    // 接收人同组存在两条 member 历史重复行时：transferOwner 与 reassignOwnerForGroups 均只提升其中一条，保持 [member, owner]
+    const dupTransferGroup = createEntityId();
+    const dupTransferOldOwner = createEntityId();
+    const dupTransferReceiver = createEntityId();
+    await repo.create({
+      data: { groupId: dupTransferGroup, tmbId: dupTransferOldOwner, role: GroupMemberRole.owner }
+    });
+    await repo.create({
+      data: { groupId: dupTransferGroup, tmbId: dupTransferReceiver, role: GroupMemberRole.member }
+    });
+    await repo.create({
+      data: { groupId: dupTransferGroup, tmbId: dupTransferReceiver, role: GroupMemberRole.member }
+    });
+
+    await runInTransaction(
+      (tx) =>
+        repo.transferOwner({ groupId: dupTransferGroup, newOwnerTmbId: dupTransferReceiver, tx }),
+      { repos: [GroupMemberRepoToken] }
+    );
+    const dupTransferReceiverRows = (
+      await repo.listByGroupIds({ groupIds: [dupTransferGroup], tmbIds: [dupTransferReceiver] })
+    )
+      .map((row) => row.role)
+      .sort();
+    expect(dupTransferReceiverRows).toEqual([GroupMemberRole.member, GroupMemberRole.owner]);
+
+    const dupReassignGroup = createEntityId();
+    const dupReassignFrom = createEntityId();
+    const dupReassignTo = createEntityId();
+    await repo.create({
+      data: { groupId: dupReassignGroup, tmbId: dupReassignFrom, role: GroupMemberRole.owner }
+    });
+    await repo.create({
+      data: { groupId: dupReassignGroup, tmbId: dupReassignTo, role: GroupMemberRole.member }
+    });
+    await repo.create({
+      data: { groupId: dupReassignGroup, tmbId: dupReassignTo, role: GroupMemberRole.member }
+    });
+    expect(
+      await runInTransaction(
+        (tx) =>
+          repo.reassignOwnerForGroups({
+            groupIds: [dupReassignGroup],
+            fromTmbId: dupReassignFrom,
+            toTmbId: dupReassignTo,
+            tx
+          }),
+        { repos: [GroupMemberRepoToken] }
+      )
+    ).toBe(1);
+    const dupReassignToRows = (
+      await repo.listByGroupIds({ groupIds: [dupReassignGroup], tmbIds: [dupReassignTo] })
+    )
+      .map((row) => row.role)
+      .sort();
+    expect(dupReassignToRows).toEqual([GroupMemberRole.member, GroupMemberRole.owner]);
+  }, 60_000);
+
+  it('rejects foreign dialect and wrong-datasource DbSession even on early-return inputs', async () => {
+    const groupId = createEntityId();
+    const foreignDialect = createManagedDbSession({
+      dialect: ctx.dialect === 'mongo' ? 'oceanbase' : 'mongo',
+      datasource: 'main',
+      nativeTx: {}
+    });
+    const wrongDatasource = createManagedDbSession({
+      dialect: ctx.dialect,
+      datasource: 'log',
+      nativeTx: {}
+    });
+
+    try {
+      for (const invalidTx of [foreignDialect.session, wrongDatasource.session]) {
+        await expect(
+          repo.findByGroupAndTmb({ groupId: 'invalid', tmbId: 'invalid', tx: invalidTx })
+        ).rejects.toThrow(DbConfigurationError);
+        await expect(repo.listByGroupIds({ groupIds: [], tx: invalidTx })).rejects.toThrow(
+          DbConfigurationError
+        );
+        await expect(
+          repo.listDisplayByGroupId({ groupId: 'invalid', tx: invalidTx })
+        ).rejects.toThrow(DbConfigurationError);
+        await expect(repo.listByTmb({ tmbId: 'invalid', tx: invalidTx })).rejects.toThrow(
+          DbConfigurationError
+        );
+        await expect(repo.deleteByGroupIds({ groupIds: [], tx: invalidTx })).rejects.toThrow(
+          DbConfigurationError
+        );
+        await expect(repo.deleteByTmb({ tmbId: 'invalid', tx: invalidTx })).rejects.toThrow(
+          DbConfigurationError
+        );
+        await expect(repo.replaceByGroup({ groupId, members: [], tx: invalidTx })).rejects.toThrow(
+          DbConfigurationError
+        );
+        await expect(
+          repo.transferOwner({ groupId, newOwnerTmbId: createEntityId(), tx: invalidTx })
+        ).rejects.toThrow(DbConfigurationError);
+        await expect(
+          repo.reassignOwnerForGroups({
+            groupIds: [],
+            fromTmbId: createEntityId(),
+            toTmbId: createEntityId(),
+            tx: invalidTx
+          })
+        ).rejects.toThrow(DbConfigurationError);
+      }
+    } finally {
+      foreignDialect.dispose('aborted');
+      wrongDatasource.dispose('aborted');
+    }
   });
 });
 
@@ -456,40 +633,58 @@ describe('GroupMemberRepository MongoDB-specific indexes, explain, active-tx gua
     }
   }, 60_000);
 
-  it('fails closed in pure OceanBase mode and routes hybrid fallbackMongo while rejecting foreign OceanBase tx', async () => {
-    const groupId = createEntityId();
-    const tmbId = createEntityId();
+  it('declares native OceanBase utf8mb4_bin DDL with fg_ index naming and registers both backends', () => {
+    expect(GROUP_MEMBER_OCEANBASE_DDL).toContain('CREATE TABLE IF NOT EXISTS `team_group_members`');
+    expect(GROUP_MEMBER_OCEANBASE_DDL).toContain('`role` VARCHAR(32) NULL');
+    expect(GROUP_MEMBER_OCEANBASE_DDL).toContain('KEY `fg_tgm_group_id` (`group_id`, `_id`)');
+    expect(GROUP_MEMBER_OCEANBASE_DDL).toContain('KEY `fg_tgm_group_tmb` (`group_id`, `tmb_id`)');
+    expect(GROUP_MEMBER_OCEANBASE_DDL).toContain('KEY `fg_tgm_tmb_id` (`tmb_id`, `_id`)');
+    expect(GROUP_MEMBER_OCEANBASE_DDL).toContain('DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;');
 
-    await assertPhase1APureOceanBaseFailClosed({
-      invocations: [
-        () => injectRepo(GroupMemberRepoToken).findByGroupAndTmb({ groupId, tmbId }),
-        () => injectRepo(GroupMemberRepoToken).listByTmb({ tmbId }),
-        () => injectRepo(GroupMemberRepoToken).deleteByTmb({ tmbId })
-      ],
-      expectedMessagePattern: /OceanBase GroupMemberRepository is not yet implemented/
-    });
-
-    await runPhase1AHybridVerification({
-      collections: [groupMemberMongoCollection],
-      verify: async ({ assertRejectsOceanBaseTx }) => {
-        const repo = injectRepo(GroupMemberRepoToken);
-        const created = await runInTransaction(
-          (tx) => repo.create({ data: { groupId, tmbId, role: GroupMemberRole.admin }, tx }),
-          { repos: [GroupMemberRepoToken] }
-        );
-        expect(created.role).toBe(GroupMemberRole.admin);
-
-        // 首行 readOpts/txOpts 即使在空数组/非法 ID 早退前也必须拒绝外方言 OceanBase tx
-        await assertRejectsOceanBaseTx((obTx) => repo.listByGroupIds({ groupIds: [], tx: obTx }));
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.listDisplayByGroupId({ groupId: 'invalid', tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) => repo.listByTmb({ tmbId: 'invalid', tx: obTx }));
-        await assertRejectsOceanBaseTx((obTx) => repo.deleteByGroupIds({ groupIds: [], tx: obTx }));
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.replaceByGroup({ groupId, members: [], tx: obTx })
-        );
+    const dualBackends = createContractBackends({
+      mongoCollections: [groupMemberMongoCollection],
+      oceanBaseTables: [GroupMemberTableName],
+      oceanBaseDdls: coreOceanBaseDdls,
+      env: {
+        FASTGPT_TEST_REQUIRED_OCEANBASE: '1',
+        FASTGPT_TEST_OCEANBASE_URI: 'mysql://127.0.0.1:2881/fastgpt_test'
       }
     });
-  }, 60_000);
+    expect(dualBackends.map((backend) => backend.dialect)).toEqual(['mongo', 'oceanbase']);
+  });
+
+  it('maps 1062 ER_DUP_ENTRY in OceanBase transferOwner insert path to DbUniqueConflictError', async () => {
+    const mock = createMockOceanBaseKysely((query) => {
+      if (query.sql.toLowerCase().startsWith('insert into')) {
+        throw Object.assign(
+          new Error(
+            "Duplicate entry '670000000000000000000001' for key 'team_group_members.PRIMARY'"
+          ),
+          { errno: 1062, code: 'ER_DUP_ENTRY' }
+        );
+      }
+      return { rows: [] };
+    });
+
+    await closeDbRuntime();
+    try {
+      configureDbRuntime({
+        dialect: 'oceanbase',
+        mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+        oceanBaseExecutorResolver: () => mock.db,
+        transactionRunner: vi.fn(async ({ execute }) => execute(mock.db))
+      });
+      const obRepo = injectRepo(GroupMemberRepoToken);
+      const groupId = createEntityId();
+      const newOwnerTmbId = createEntityId();
+
+      await expect(
+        runInTransaction((tx) => obRepo.transferOwner({ groupId, newOwnerTmbId, tx }), {
+          repos: [GroupMemberRepoToken]
+        })
+      ).rejects.toBeInstanceOf(DbUniqueConflictError);
+    } finally {
+      await closeDbRuntime();
+    }
+  });
 });

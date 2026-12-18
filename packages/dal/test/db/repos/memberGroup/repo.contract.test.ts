@@ -1,12 +1,22 @@
+import { CompiledQuery, sql, type Kysely } from 'kysely';
 import { Types } from 'mongoose';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { PaginationPageSizeLimit } from '@fastgpt/global/openapi/api';
+import { GroupMemberRole } from '@fastgpt/global/support/permission/memberGroup/constant';
 import { DefaultGroupName } from '@fastgpt/global/support/user/team/group/constant';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DbRecordCorruptedError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
+import {
+  DbConfigurationError,
+  DbRecordCorruptedError,
+  DbUniqueConflictError
+} from '@fastgpt/dal/db/errors';
 import { syncMongoCollectionIndexes } from '@fastgpt/dal/db/mongo/indexSync';
 import { DEFAULT_MONGO_INSERT_CHUNK_SIZE } from '@fastgpt/dal/db/mongo/query';
+import {
+  DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
+  isOceanBaseUniqueConflictOnKey
+} from '@fastgpt/dal/db/oceanbase/base';
 import { GroupMemberRepoToken } from '@fastgpt/dal/db/repos/groupMember/repo';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
 import {
@@ -14,26 +24,32 @@ import {
   UpdateMemberGroupWriteSchema,
   type MemberGroupRepository
 } from '@fastgpt/dal/db/repos/memberGroup/repo.type';
-import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
+import { coreMongoCollections, coreOceanBaseDdls } from '@fastgpt/dal/db/repos/registry';
+import { getDbRuntime } from '@fastgpt/dal/db/runtime';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
-import { GroupMemberRole } from '@fastgpt/global/support/permission/memberGroup/constant';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
-  assertPhase1APureOceanBaseFailClosed,
   captureAndExplainMongoQuery,
   createContractBackends,
   createMongoTestHarness,
-  runPhase1AHybridVerification,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import { groupMemberMongoCollection } from '../../../../db/repos/groupMember/mongo/schema';
+import { GroupMemberTableName } from '../../../../db/repos/groupMember/oceanbase/table';
 import {
   MemberGroupCollectionName,
   memberGroupMongoCollection
 } from '../../../../db/repos/memberGroup/mongo/schema';
+import {
+  MEMBER_GROUP_OCEANBASE_DDL,
+  MemberGroupTableName,
+  type MemberGroupDatabase
+} from '../../../../db/repos/memberGroup/oceanbase/table';
 
 const backends = createContractBackends({
-  mongoCollections: [memberGroupMongoCollection]
+  mongoCollections: [memberGroupMongoCollection, groupMemberMongoCollection],
+  oceanBaseTables: [MemberGroupTableName, GroupMemberTableName],
+  oceanBaseDdls: coreOceanBaseDdls
 });
 
 describe.each(backends)('MemberGroupRepository contract ($name)', (backend) => {
@@ -72,9 +88,22 @@ describe.each(backends)('MemberGroupRepository contract ($name)', (backend) => {
     expect(created.updateTime).toBeInstanceOf(Date);
 
     // 同团队同名违反唯一索引映射为 DbUniqueConflictError；不同团队同名允许创建
-    await expect(
-      repo.create({ data: { teamId: teamA, name: 'Engineering' } })
-    ).rejects.toBeInstanceOf(DbUniqueConflictError);
+    let duplicateError: unknown;
+    try {
+      await repo.create({ data: { teamId: teamA, name: 'Engineering' } });
+    } catch (error) {
+      duplicateError = error;
+    }
+    expect(duplicateError).toBeInstanceOf(DbUniqueConflictError);
+    if (ctx.dialect === 'oceanbase') {
+      expect(
+        isOceanBaseUniqueConflictOnKey({
+          error: duplicateError,
+          table: MemberGroupTableName,
+          keyNames: ['fg_tmg_team_name']
+        })
+      ).toBe(true);
+    }
     const createdTeamB = await repo.create({
       data: { teamId: teamB, name: 'Engineering' }
     });
@@ -123,6 +152,99 @@ describe.each(backends)('MemberGroupRepository contract ($name)', (backend) => {
     expect(await repo.deleteByTeam({ teamId: teamA })).toBe(2);
     expect(await repo.deleteByTeam({ teamId: 'invalid' })).toBe(0);
     expect(await repo.listByTeam({ teamId: teamB })).toEqual([createdTeamB]);
+
+    // 尾部空格身份与超长组名/头像（>255 / >1024）保持双库字节级 1:1 等价，且不把带尾空格的 DEFAULT_GROUP 误认作默认组
+    const spaceTeamId = createEntityId();
+    const qaGroup = await repo.create({ data: { teamId: spaceTeamId, name: 'QA' } });
+    const qaTrailingGroup = await repo.create({ data: { teamId: spaceTeamId, name: 'QA ' } });
+    expect(qaTrailingGroup._id).not.toBe(qaGroup._id);
+    expect(await repo.findIdByTeamAndName({ teamId: spaceTeamId, name: 'QA' })).toBe(qaGroup._id);
+    expect(await repo.findIdByTeamAndName({ teamId: spaceTeamId, name: 'QA ' })).toBe(
+      qaTrailingGroup._id
+    );
+    await expect(
+      repo.create({ data: { teamId: spaceTeamId, name: 'QA ' } })
+    ).rejects.toBeInstanceOf(DbUniqueConflictError);
+
+    const exactMatchPage = await repo.findDisplayPageByTeam({
+      teamId: spaceTeamId,
+      searchKey: 'nomatch-localized-search',
+      includeExactNames: ['QA'],
+      offset: 0,
+      limit: 10
+    });
+    expect(exactMatchPage.list.map((item) => item._id)).toEqual([qaGroup._id]);
+
+    const fakeDefaultTrailing = await repo.create({
+      data: { teamId: spaceTeamId, name: `${DefaultGroupName} `, avatar: '/fake-default.png' }
+    });
+    const realDefault = await repo.ensureDefaultGroup({ teamId: spaceTeamId });
+    expect(realDefault._id).not.toBe(fakeDefaultTrailing._id);
+    expect(
+      await repo.updateDefaultGroupAvatar({ teamId: spaceTeamId, avatar: '/real-default.png' })
+    ).toBe(true);
+    expect(
+      (await repo.findDisplayById({ id: fakeDefaultTrailing._id, teamId: spaceTeamId }))?.avatar
+    ).toBe('/fake-default.png');
+    expect(
+      await repo.updateNonDefaultById({
+        id: fakeDefaultTrailing._id,
+        teamId: spaceTeamId,
+        data: { name: `${DefaultGroupName}  ` }
+      })
+    ).toEqual({ _id: fakeDefaultTrailing._id, avatar: '/fake-default.png' });
+
+    const longName = 'G'.repeat(300);
+    const longAvatar = `https://example.com/${'a'.repeat(1200)}.png`;
+    const longGroup = await repo.create({
+      data: { teamId: spaceTeamId, name: longName, avatar: longAvatar }
+    });
+    expect(longGroup.name).toBe(longName);
+    expect(longGroup.avatar).toBe(longAvatar);
+    expect(await repo.findIdByTeamAndName({ teamId: spaceTeamId, name: longName })).toBe(
+      longGroup._id
+    );
+    await expect(
+      repo.create({ data: { teamId: spaceTeamId, name: longName } })
+    ).rejects.toBeInstanceOf(DbUniqueConflictError);
+
+    if (ctx.dialect === 'oceanbase') {
+      const obDb = getDbRuntime('oceanbase').getOceanBaseExecutorResolver()({
+        datasource: 'main'
+      }) as Kysely<MemberGroupDatabase>;
+      const noiseRows = Array.from({ length: DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE }, (_, idx) => ({
+        _id: createEntityId(),
+        team_id: createEntityId(),
+        name: `NoiseGroup-${idx}`,
+        avatar: null,
+        update_time: new Date()
+      }));
+      await obDb.insertInto(MemberGroupTableName).values(noiseRows).execute();
+      await sql.raw(`ANALYZE TABLE \`${MemberGroupTableName}\``).execute(obDb);
+
+      const executor = obDb.getExecutor();
+      const executeSpy = vi.spyOn(executor, 'executeQuery');
+      const captured: CompiledQuery[] = [];
+      try {
+        expect(await repo.findIdByTeamAndName({ teamId: spaceTeamId, name: 'QA ' })).toBe(
+          qaTrailingGroup._id
+        );
+        for (const call of executeSpy.mock.calls) {
+          if (call[0] !== undefined) {
+            captured.push(call[0]);
+          }
+        }
+      } finally {
+        executeSpy.mockRestore();
+      }
+      expect(captured).toHaveLength(1);
+      const explainRes = await obDb.executeQuery<Record<string, unknown>>(
+        CompiledQuery.raw(`EXPLAIN ${captured[0]!.sql}`, [...captured[0]!.parameters])
+      );
+      const planText = JSON.stringify(explainRes.rows);
+      expect(planText).toContain('team_member_groups(fg_tmg_team_name)');
+      expect(planText).not.toContain('TABLE FULL SCAN');
+    }
   });
 
   it('idempotently ensures default group under concurrent first-visit without mutating existing avatar or updateTime', async () => {
@@ -145,6 +267,9 @@ describe.each(backends)('MemberGroupRepository contract ($name)', (backend) => {
     expect(fullGroups[0]?.updateTime).toBeInstanceOf(Date);
 
     // 2. 更新默认组头像并再次 ensureDefaultGroup：快路径纯读不覆写既有 avatar 或 updateTime
+    expect(await repo.updateDefaultGroupAvatar({ teamId, avatar: '/imgs/team-avatar.png' })).toBe(
+      true
+    );
     expect(await repo.updateDefaultGroupAvatar({ teamId, avatar: '/imgs/team-avatar.png' })).toBe(
       true
     );
@@ -306,18 +431,37 @@ describe.each(backends)('MemberGroupRepository contract ($name)', (backend) => {
     // 构造跨分片样本（DEFAULT_MONGO_INSERT_CHUNK_SIZE + 1 = 501）验证分片回表与存在性校验
     const chunkCount = DEFAULT_MONGO_INSERT_CHUNK_SIZE + 1;
     const createdIds: string[] = [];
-    for (let i = 0; i < chunkCount; i += 1) {
-      const id = createEntityId();
-      createdIds.push(id);
-      await ctx.insertRawRow({
-        table: MemberGroupCollectionName,
-        row: {
-          _id: new Types.ObjectId(id),
-          teamId: new Types.ObjectId(teamA),
-          name: `Group-${String(i).padStart(4, '0')}`,
-          updateTime: new Date(Date.UTC(2026, 0, 1, 0, 0, i))
-        }
-      });
+    for (let start = 0; start < chunkCount; start += 50) {
+      const end = Math.min(start + 50, chunkCount);
+      await Promise.all(
+        Array.from({ length: end - start }, (_, offset) => {
+          const i = start + offset;
+          const id = createEntityId();
+          createdIds.push(id);
+          return ctx.insertRawRow(
+            ctx.dialect === 'mongo'
+              ? {
+                  table: MemberGroupCollectionName,
+                  row: {
+                    _id: new Types.ObjectId(id),
+                    teamId: new Types.ObjectId(teamA),
+                    name: `Group-${String(i).padStart(4, '0')}`,
+                    updateTime: new Date(Date.UTC(2026, 0, 1, 0, 0, i))
+                  }
+                }
+              : {
+                  table: MemberGroupTableName,
+                  row: {
+                    _id: id,
+                    team_id: teamA,
+                    name: `Group-${String(i).padStart(4, '0')}`,
+                    avatar: null,
+                    update_time: new Date(Date.UTC(2026, 0, 1, 0, 0, i))
+                  }
+                }
+          );
+        })
+      );
     }
     const foreignGroup = await repo.create({ data: { teamId: teamB, name: 'Foreign' } });
 
@@ -384,187 +528,218 @@ describe.each(backends)('MemberGroupRepository contract ($name)', (backend) => {
       ...secondPage.list.map((item) => item._id)
     ]);
     expect(combinedIds.size).toBe(chunkCount + 2);
-  });
+  }, 60_000);
 
-  it('normalizes legacy nullish avatar/updateTime, isolates display/summary/id reads from corrupted updateTime, preserves full date validation on listByTeam, and narrows write-after-update parsing', async () => {
+  it('normalizes legacy nullish avatar/updateTime, isolates display/summary/id reads from corrupted rows, preserves strict single-row reads, and narrows write-after-update parsing', async () => {
     const teamId = createEntityId();
-    const legacyId = createEntityId();
-    const corruptedDefaultId = createEntityId();
-    const corruptedNormalId = createEntityId();
-    const corruptedAvatarId = createEntityId();
 
-    await ctx.insertRawRow({
-      table: MemberGroupCollectionName,
-      row: {
-        _id: new Types.ObjectId(legacyId),
-        teamId: new Types.ObjectId(teamId),
-        name: 'Legacy Group',
-        avatar: null,
-        updateTime: null
-      }
-    });
-    await ctx.insertRawRow({
-      table: MemberGroupCollectionName,
-      row: {
-        _id: new Types.ObjectId(corruptedDefaultId),
-        teamId: new Types.ObjectId(teamId),
-        name: DefaultGroupName,
-        avatar: '/imgs/default.png',
-        updateTime: 'not-a-date'
-      }
-    });
-    await ctx.insertRawRow({
-      table: MemberGroupCollectionName,
-      row: {
-        _id: new Types.ObjectId(corruptedNormalId),
-        teamId: new Types.ObjectId(teamId),
-        name: 'Corrupted UpdateTime Group',
-        avatar: '/imgs/old.png',
-        updateTime: 'not-a-date'
-      }
-    });
-    await ctx.insertRawRow({
-      table: MemberGroupCollectionName,
-      row: {
-        _id: new Types.ObjectId(corruptedAvatarId),
-        teamId: new Types.ObjectId(teamId),
-        name: 'Corrupted Avatar Group',
-        avatar: 12345,
-        updateTime: new Date('2026-01-01T00:00:00.000Z')
-      }
-    });
+    if (ctx.dialect === 'mongo') {
+      const legacyId = createEntityId();
+      const corruptedDefaultId = createEntityId();
+      const corruptedNormalId = createEntityId();
+      const corruptedAvatarId = createEntityId();
 
-    // 完整 DTO 读边界（listByTeam 真实消费 updateTime）：历史 null updateTime 归约为纪元零点，损坏 updateTime/avatar 走 Warn & Skip
-    const listedFull = await repo.listByTeam({ teamId });
-    expect(listedFull).toEqual([
-      {
-        _id: legacyId,
-        teamId,
-        name: 'Legacy Group',
-        avatar: undefined,
-        updateTime: new Date(0)
-      }
-    ]);
-
-    // 展示窄投影（_id/name/avatar）：完全隔离损坏 updateTime（不抛错、不丢行、分页 total 与 list 一致），
-    // 对真正消费的 avatar 损坏仍走单行 Fail-Fast 抛 DbRecordCorruptedError
-    expect(await repo.findDisplayById({ id: legacyId, teamId })).toEqual({
-      _id: legacyId,
-      name: 'Legacy Group',
-      avatar: undefined
-    });
-    expect(await repo.findDisplayById({ id: corruptedDefaultId, teamId })).toEqual({
-      _id: corruptedDefaultId,
-      name: DefaultGroupName,
-      avatar: '/imgs/default.png'
-    });
-    expect(await repo.findDisplayById({ id: corruptedNormalId, teamId })).toEqual({
-      _id: corruptedNormalId,
-      name: 'Corrupted UpdateTime Group',
-      avatar: '/imgs/old.png'
-    });
-    await expect(repo.findDisplayById({ id: corruptedAvatarId, teamId })).rejects.toBeInstanceOf(
-      DbRecordCorruptedError
-    );
-
-    const displayByIds = await repo.listDisplaysByIds({
-      teamId,
-      groupIds: [legacyId, corruptedDefaultId, corruptedNormalId]
-    });
-    expect(displayByIds.map((item) => item._id).sort()).toEqual(
-      [legacyId, corruptedDefaultId, corruptedNormalId].sort()
-    );
-    expect(displayByIds.find((item) => item._id === corruptedNormalId)).toEqual({
-      _id: corruptedNormalId,
-      name: 'Corrupted UpdateTime Group',
-      avatar: '/imgs/old.png'
-    });
-
-    const displayPage = await repo.findDisplayPageByTeam({
-      teamId,
-      searchKey: 'Corrupted UpdateTime',
-      offset: 0,
-      limit: 10,
-      useReadReplica: false
-    });
-    expect(displayPage).toEqual({
-      total: 1,
-      list: [
-        {
-          _id: corruptedNormalId,
-          name: 'Corrupted UpdateTime Group',
-          avatar: '/imgs/old.png'
+      await ctx.insertRawRow({
+        table: MemberGroupCollectionName,
+        row: {
+          _id: new Types.ObjectId(legacyId),
+          teamId: new Types.ObjectId(teamId),
+          name: 'Legacy Group',
+          avatar: null,
+          updateTime: null
         }
-      ]
-    });
+      });
+      await ctx.insertRawRow({
+        table: MemberGroupCollectionName,
+        row: {
+          _id: new Types.ObjectId(corruptedDefaultId),
+          teamId: new Types.ObjectId(teamId),
+          name: DefaultGroupName,
+          avatar: '/imgs/default.png',
+          updateTime: 'not-a-date'
+        }
+      });
+      await ctx.insertRawRow({
+        table: MemberGroupCollectionName,
+        row: {
+          _id: new Types.ObjectId(corruptedNormalId),
+          teamId: new Types.ObjectId(teamId),
+          name: 'Corrupted UpdateTime Group',
+          avatar: '/imgs/old.png',
+          updateTime: 'not-a-date'
+        }
+      });
+      await ctx.insertRawRow({
+        table: MemberGroupCollectionName,
+        row: {
+          _id: new Types.ObjectId(corruptedAvatarId),
+          teamId: new Types.ObjectId(teamId),
+          name: 'Corrupted Avatar Group',
+          avatar: 12345,
+          updateTime: new Date('2026-01-01T00:00:00.000Z')
+        }
+      });
 
-    // 权威 ID / 身份摘要窄投影：对损坏 updateTime 及损坏 avatar 的组均保留有效 ID 与名称（鉴权/清理/交接零丢行）
-    expect(await repo.ensureDefaultGroup({ teamId })).toEqual({
-      _id: corruptedDefaultId,
-      teamId,
-      name: DefaultGroupName
-    });
-    expect(await repo.findIdByTeamAndName({ teamId, name: DefaultGroupName })).toBe(
-      corruptedDefaultId
-    );
-    expect(await repo.findIdByTeamAndName({ teamId, name: 'Corrupted UpdateTime Group' })).toBe(
-      corruptedNormalId
-    );
-    expect(await repo.findSummaryById({ id: corruptedDefaultId, teamId })).toEqual({
-      _id: corruptedDefaultId,
-      teamId,
-      name: DefaultGroupName
-    });
-    expect(await repo.findSummaryById({ id: corruptedNormalId, teamId })).toEqual({
-      _id: corruptedNormalId,
-      teamId,
-      name: 'Corrupted UpdateTime Group'
-    });
-    expect(await repo.findSummaryById({ id: corruptedAvatarId, teamId })).toEqual({
-      _id: corruptedAvatarId,
-      teamId,
-      name: 'Corrupted Avatar Group'
-    });
-    expect((await repo.listIdsByTeam({ teamId })).sort()).toEqual(
-      [legacyId, corruptedDefaultId, corruptedNormalId, corruptedAvatarId].sort()
-    );
-    expect((await repo.listSummariesByTeam({ teamId })).map((item) => item._id).sort()).toEqual(
-      [legacyId, corruptedDefaultId, corruptedNormalId, corruptedAvatarId].sort()
-    );
-    expect(
-      (
-        await repo.listSummariesByIds({
+      const listedFull = await repo.listByTeam({ teamId });
+      expect(listedFull).toEqual([
+        {
+          _id: legacyId,
           teamId,
-          groupIds: [legacyId, corruptedDefaultId, corruptedNormalId, corruptedAvatarId]
-        })
-      )
-        .map((item) => item._id)
-        .sort()
-    ).toEqual([legacyId, corruptedDefaultId, corruptedNormalId, corruptedAvatarId].sort());
-    const foundIdSet = await repo.findTeamMemberGroupIds({
-      teamId,
-      groupIds: [corruptedDefaultId, corruptedNormalId, corruptedAvatarId]
-    });
-    expect([...foundIdSet].sort()).toEqual(
-      [corruptedDefaultId, corruptedNormalId, corruptedAvatarId].sort()
-    );
+          name: 'Legacy Group',
+          avatar: undefined,
+          updateTime: new Date(0)
+        }
+      ]);
 
-    // 写后窄返回（MemberGroupUpdateBeforeReadSchema）：即使文档历史 updateTime 损坏，
-    // 局部更新仍返回旧 avatar 不阻断后续 S3 清理，并将 updateTime 修复为合法 Date
-    const narrowBefore = await repo.updateNonDefaultById({
-      id: corruptedNormalId,
-      teamId,
-      data: { avatar: '/imgs/new.png' }
-    });
-    expect(narrowBefore).toEqual({
-      _id: corruptedNormalId,
-      avatar: '/imgs/old.png'
-    });
-    const healed = (await repo.listByTeam({ teamId })).find(
-      (item) => item._id === corruptedNormalId
-    );
-    expect(healed?.avatar).toBe('/imgs/new.png');
-    expect(healed?.updateTime).toBeInstanceOf(Date);
+      expect(await repo.findDisplayById({ id: legacyId, teamId })).toEqual({
+        _id: legacyId,
+        name: 'Legacy Group',
+        avatar: undefined
+      });
+      expect(await repo.findDisplayById({ id: corruptedDefaultId, teamId })).toEqual({
+        _id: corruptedDefaultId,
+        name: DefaultGroupName,
+        avatar: '/imgs/default.png'
+      });
+      expect(await repo.findDisplayById({ id: corruptedNormalId, teamId })).toEqual({
+        _id: corruptedNormalId,
+        name: 'Corrupted UpdateTime Group',
+        avatar: '/imgs/old.png'
+      });
+      await expect(repo.findDisplayById({ id: corruptedAvatarId, teamId })).rejects.toBeInstanceOf(
+        DbRecordCorruptedError
+      );
+
+      const displayByIds = await repo.listDisplaysByIds({
+        teamId,
+        groupIds: [legacyId, corruptedDefaultId, corruptedNormalId]
+      });
+      expect(displayByIds.map((item) => item._id).sort()).toEqual(
+        [legacyId, corruptedDefaultId, corruptedNormalId].sort()
+      );
+      expect(displayByIds.find((item) => item._id === corruptedNormalId)).toEqual({
+        _id: corruptedNormalId,
+        name: 'Corrupted UpdateTime Group',
+        avatar: '/imgs/old.png'
+      });
+
+      const displayPage = await repo.findDisplayPageByTeam({
+        teamId,
+        searchKey: 'Corrupted UpdateTime',
+        offset: 0,
+        limit: 10,
+        useReadReplica: false
+      });
+      expect(displayPage).toEqual({
+        total: 1,
+        list: [
+          {
+            _id: corruptedNormalId,
+            name: 'Corrupted UpdateTime Group',
+            avatar: '/imgs/old.png'
+          }
+        ]
+      });
+
+      expect(await repo.ensureDefaultGroup({ teamId })).toEqual({
+        _id: corruptedDefaultId,
+        teamId,
+        name: DefaultGroupName
+      });
+      expect(await repo.findIdByTeamAndName({ teamId, name: DefaultGroupName })).toBe(
+        corruptedDefaultId
+      );
+      expect(await repo.findIdByTeamAndName({ teamId, name: 'Corrupted UpdateTime Group' })).toBe(
+        corruptedNormalId
+      );
+      expect(await repo.findSummaryById({ id: corruptedDefaultId, teamId })).toEqual({
+        _id: corruptedDefaultId,
+        teamId,
+        name: DefaultGroupName
+      });
+      expect(await repo.findSummaryById({ id: corruptedNormalId, teamId })).toEqual({
+        _id: corruptedNormalId,
+        teamId,
+        name: 'Corrupted UpdateTime Group'
+      });
+      expect(await repo.findSummaryById({ id: corruptedAvatarId, teamId })).toEqual({
+        _id: corruptedAvatarId,
+        teamId,
+        name: 'Corrupted Avatar Group'
+      });
+      expect((await repo.listIdsByTeam({ teamId })).sort()).toEqual(
+        [legacyId, corruptedDefaultId, corruptedNormalId, corruptedAvatarId].sort()
+      );
+      expect((await repo.listSummariesByTeam({ teamId })).map((item) => item._id).sort()).toEqual(
+        [legacyId, corruptedDefaultId, corruptedNormalId, corruptedAvatarId].sort()
+      );
+      expect(
+        (
+          await repo.listSummariesByIds({
+            teamId,
+            groupIds: [legacyId, corruptedDefaultId, corruptedNormalId, corruptedAvatarId]
+          })
+        )
+          .map((item) => item._id)
+          .sort()
+      ).toEqual([legacyId, corruptedDefaultId, corruptedNormalId, corruptedAvatarId].sort());
+      const foundIdSet = await repo.findTeamMemberGroupIds({
+        teamId,
+        groupIds: [corruptedDefaultId, corruptedNormalId, corruptedAvatarId]
+      });
+      expect([...foundIdSet].sort()).toEqual(
+        [corruptedDefaultId, corruptedNormalId, corruptedAvatarId].sort()
+      );
+
+      const narrowBefore = await repo.updateNonDefaultById({
+        id: corruptedNormalId,
+        teamId,
+        data: { avatar: '/imgs/new.png' }
+      });
+      expect(narrowBefore).toEqual({
+        _id: corruptedNormalId,
+        avatar: '/imgs/old.png'
+      });
+      const healed = (await repo.listByTeam({ teamId })).find(
+        (item) => item._id === corruptedNormalId
+      );
+      expect(healed?.avatar).toBe('/imgs/new.png');
+      expect(healed?.updateTime).toBeInstanceOf(Date);
+    } else {
+      const validNullAvatarId = createEntityId();
+      const corruptedTeamIdRowId = createEntityId();
+
+      await ctx.insertRawRow({
+        table: MemberGroupTableName,
+        row: {
+          _id: validNullAvatarId,
+          team_id: teamId,
+          name: 'Nullable Avatar Group',
+          avatar: null,
+          update_time: new Date('2026-01-01T00:00:00.000Z')
+        }
+      });
+      await ctx.insertRawRow({
+        table: MemberGroupTableName,
+        row: {
+          _id: corruptedTeamIdRowId,
+          team_id: 'not-an-object-id',
+          name: 'Corrupted TeamId Group',
+          avatar: null,
+          update_time: new Date('2026-01-01T00:00:00.000Z')
+        }
+      });
+
+      expect(await repo.findDisplayById({ id: validNullAvatarId, teamId })).toEqual({
+        _id: validNullAvatarId,
+        name: 'Nullable Avatar Group',
+        avatar: undefined
+      });
+      await expect(repo.findSummaryById({ id: corruptedTeamIdRowId })).rejects.toBeInstanceOf(
+        DbRecordCorruptedError
+      );
+      expect(await repo.listIdsByTeam({ teamId })).toEqual([validNullAvatarId]);
+    }
   });
 
   it('commits and rolls back inside runInTransaction and runs findDisplayPageByTeam serially inside active tx', async () => {
@@ -584,6 +759,133 @@ describe.each(backends)('MemberGroupRepository contract ($name)', (backend) => {
     ).rejects.toThrow('rollback me');
 
     expect(await repo.listByTeam({ teamId })).toEqual([]);
+  });
+
+  it('converges concurrent ensureDefaultGroup inside transactions and serializes concurrent empty-group member replacement', async () => {
+    const teamId = createEntityId();
+
+    // 双并发事务首次创建默认组（防 OceanBase 事务中毒 / Mongo 251）
+    const txResults = await Promise.all([
+      runInTransaction((tx) => repo.ensureDefaultGroup({ teamId, tx }), {
+        repos: [MemberGroupRepoToken]
+      }),
+      runInTransaction((tx) => repo.ensureDefaultGroup({ teamId, tx }), {
+        repos: [MemberGroupRepoToken]
+      })
+    ]);
+    expect(new Set(txResults.map((item) => item._id)).size).toBe(1);
+    expect(await repo.listIdsByTeam({ teamId })).toHaveLength(1);
+
+    // 快照滞后竞态：事务内先读为空 -> 事务外抢先写入 -> 事务内 ensureDefaultGroup 收敛同一默认组
+    const raceTeamId = createEntityId();
+    let seenEmptySnapshot = false;
+    const converged = await runInTransaction(
+      async (tx) => {
+        if (!seenEmptySnapshot) {
+          seenEmptySnapshot = true;
+          expect(
+            await repo.findIdByTeamAndName({ teamId: raceTeamId, name: DefaultGroupName, tx })
+          ).toBeNull();
+          await repo.create({
+            data: { teamId: raceTeamId, name: DefaultGroupName, avatar: '/winner.png' }
+          });
+        }
+        return repo.ensureDefaultGroup({ teamId: raceTeamId, tx });
+      },
+      { repos: [MemberGroupRepoToken] }
+    );
+    expect((await repo.findDisplayById({ id: converged._id, teamId: raceTeamId }))?.avatar).toBe(
+      '/winner.png'
+    );
+
+    // 空成员组并发替换串行化（仅传 data: {} 的 updateNonDefaultById 阻塞/串行化并发事务）
+    const groupMemberRepo = injectRepo(GroupMemberRepoToken);
+    const emptyGroup = await repo.create({ data: { teamId, name: 'DualConcurrentEmptyGroup' } });
+    const memberA = createEntityId();
+    const memberB = createEntityId();
+
+    await Promise.all([
+      runInTransaction(
+        async (tx) => {
+          await repo.updateNonDefaultById({ id: emptyGroup._id, teamId, data: {}, tx });
+          await groupMemberRepo.replaceByGroup({
+            groupId: emptyGroup._id,
+            members: [{ tmbId: memberA, role: GroupMemberRole.owner }],
+            tx
+          });
+        },
+        { repos: [MemberGroupRepoToken, GroupMemberRepoToken] }
+      ),
+      runInTransaction(
+        async (tx) => {
+          await repo.updateNonDefaultById({ id: emptyGroup._id, teamId, data: {}, tx });
+          await groupMemberRepo.replaceByGroup({
+            groupId: emptyGroup._id,
+            members: [{ tmbId: memberB, role: GroupMemberRole.owner }],
+            tx
+          });
+        },
+        { repos: [MemberGroupRepoToken, GroupMemberRepoToken] }
+      )
+    ]);
+
+    const finalMembers = await groupMemberRepo.listByGroupIds({ groupIds: [emptyGroup._id] });
+    expect(finalMembers).toHaveLength(1);
+    expect([memberA, memberB]).toContain(finalMembers[0]?.tmbId);
+  });
+
+  it('rejects foreign dialect and wrong-datasource DbSession even on early-return inputs', async () => {
+    const foreignDialect = createManagedDbSession({
+      dialect: ctx.dialect === 'mongo' ? 'oceanbase' : 'mongo',
+      datasource: 'main',
+      nativeTx: {}
+    });
+    const wrongDatasource = createManagedDbSession({
+      dialect: ctx.dialect,
+      datasource: 'log',
+      nativeTx: {}
+    });
+
+    try {
+      for (const invalidTx of [foreignDialect.session, wrongDatasource.session]) {
+        await expect(
+          repo.findDisplayById({ id: 'invalid', teamId: 'invalid', tx: invalidTx })
+        ).rejects.toThrow(DbConfigurationError);
+        await expect(
+          repo.findSummaryById({ id: 'invalid', teamId: 'invalid', tx: invalidTx })
+        ).rejects.toThrow(DbConfigurationError);
+        await expect(
+          repo.findIdByTeamAndName({ teamId: 'invalid', name: 'x', tx: invalidTx })
+        ).rejects.toThrow(DbConfigurationError);
+        await expect(repo.listIdsByTeam({ teamId: 'invalid', tx: invalidTx })).rejects.toThrow(
+          DbConfigurationError
+        );
+        await expect(
+          repo.listSummariesByIds({ teamId: 'invalid', groupIds: [], tx: invalidTx })
+        ).rejects.toThrow(DbConfigurationError);
+        await expect(
+          repo.listSummariesByTeam({ teamId: 'invalid', tx: invalidTx })
+        ).rejects.toThrow(DbConfigurationError);
+        await expect(
+          repo.listDisplaysByIds({ teamId: 'invalid', groupIds: [], tx: invalidTx })
+        ).rejects.toThrow(DbConfigurationError);
+        await expect(
+          repo.findDisplayPageByTeam({ teamId: 'invalid', tx: invalidTx })
+        ).rejects.toThrow(DbConfigurationError);
+        await expect(
+          repo.findTeamMemberGroupIds({ teamId: 'invalid', groupIds: [], tx: invalidTx })
+        ).rejects.toThrow(DbConfigurationError);
+        await expect(
+          repo.updateNonDefaultById({ id: 'invalid', teamId: 'invalid', data: {}, tx: invalidTx })
+        ).rejects.toThrow(DbConfigurationError);
+        await expect(repo.deleteByTeam({ teamId: 'invalid', tx: invalidTx })).rejects.toThrow(
+          DbConfigurationError
+        );
+      }
+    } finally {
+      foreignDialect.dispose('aborted');
+      wrongDatasource.dispose('aborted');
+    }
   });
 });
 
@@ -801,64 +1103,27 @@ describe('MemberGroupRepository MongoDB-specific indexes, explain, transaction c
     }
   }, 60_000);
 
-  it('fails closed in pure OceanBase mode and routes hybrid fallbackMongo while rejecting foreign OceanBase tx', async () => {
-    const teamId = createEntityId();
-    const groupId = createEntityId();
+  it('declares native OceanBase utf8mb4_bin DDL with fg_ index naming and registers both backends', () => {
+    expect(MEMBER_GROUP_OCEANBASE_DDL).toContain('CREATE TABLE IF NOT EXISTS `team_member_groups`');
+    expect(MEMBER_GROUP_OCEANBASE_DDL).toContain('`name` TEXT NOT NULL');
+    expect(MEMBER_GROUP_OCEANBASE_DDL).toContain(
+      '`name_sha256` CHAR(64) GENERATED ALWAYS AS (SHA2(`name`, 256)) STORED NOT NULL'
+    );
+    expect(MEMBER_GROUP_OCEANBASE_DDL).toContain('`update_time` DATETIME(3) NOT NULL');
+    expect(MEMBER_GROUP_OCEANBASE_DDL).toContain(
+      'UNIQUE KEY `fg_tmg_team_name` (`team_id`, `name_sha256`)'
+    );
+    expect(MEMBER_GROUP_OCEANBASE_DDL).toContain('DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;');
 
-    await assertPhase1APureOceanBaseFailClosed({
-      invocations: [
-        () => injectRepo(MemberGroupRepoToken).findDisplayById({ id: groupId, teamId }),
-        () => injectRepo(MemberGroupRepoToken).ensureDefaultGroup({ teamId }),
-        () => injectRepo(MemberGroupRepoToken).deleteByTeam({ teamId })
-      ],
-      expectedMessagePattern: /OceanBase MemberGroupRepository is not yet implemented/
-    });
-
-    await runPhase1AHybridVerification({
-      collections: [memberGroupMongoCollection],
-      verify: async ({ assertRejectsOceanBaseTx }) => {
-        const repo = injectRepo(MemberGroupRepoToken);
-        const created = await runInTransaction(
-          (tx) => repo.create({ data: { teamId, name: 'Hybrid Group' }, tx }),
-          { repos: [MemberGroupRepoToken] }
-        );
-        expect(created.name).toBe('Hybrid Group');
-
-        // 即使输入为空数组或非法 ID，首行 readOpts/txOpts 仍必须 fail-closed 拒绝外方言 OceanBase tx
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.findDisplayById({ id: 'invalid', teamId: 'invalid', tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.findSummaryById({ id: 'invalid', teamId: 'invalid', tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.findIdByTeamAndName({ teamId: 'invalid', name: 'x', tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.listIdsByTeam({ teamId: 'invalid', tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.listSummariesByIds({ teamId: 'invalid', groupIds: [], tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.listSummariesByTeam({ teamId: 'invalid', tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.listDisplaysByIds({ teamId: 'invalid', groupIds: [], tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.findDisplayPageByTeam({ teamId: 'invalid', tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.findTeamMemberGroupIds({ teamId: 'invalid', groupIds: [], tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.updateNonDefaultById({ id: 'invalid', teamId: 'invalid', data: {}, tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.deleteByTeam({ teamId: 'invalid', tx: obTx })
-        );
+    const dualBackends = createContractBackends({
+      mongoCollections: [memberGroupMongoCollection],
+      oceanBaseTables: [MemberGroupTableName],
+      oceanBaseDdls: coreOceanBaseDdls,
+      env: {
+        FASTGPT_TEST_REQUIRED_OCEANBASE: '1',
+        FASTGPT_TEST_OCEANBASE_URI: 'mysql://127.0.0.1:2881/fastgpt_test'
       }
     });
-  }, 60_000);
+    expect(dualBackends.map((backend) => backend.dialect)).toEqual(['mongo', 'oceanbase']);
+  });
 });
