@@ -105,6 +105,17 @@ export class MongoChatSubagentItemRepository
     const rootSourceOid = this.tryOid(params.sourceId);
     if (!rootSourceOid) return 0;
 
+    if (params.limit !== undefined) {
+      return this.deleteManyPage({
+        filter: {
+          rootSourceType: params.sourceType,
+          rootSourceId: rootSourceOid,
+          ...(params.chatIds ? { rootChatId: { $in: [...params.chatIds] } } : {})
+        },
+        limit: params.limit,
+        txOpts: deleteOpts
+      });
+    }
     if (params.chatIds === undefined) {
       return this.deleteManyCount(
         { rootSourceType: params.sourceType, rootSourceId: rootSourceOid },

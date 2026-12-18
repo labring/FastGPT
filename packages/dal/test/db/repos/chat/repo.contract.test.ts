@@ -188,7 +188,11 @@ describe('ChatRepository Phase 1A purity, schema & OceanBase guards', () => {
     ]);
     expect(
       chatMongoCollection.indexes
-        .filter((index) => index.options?.name !== 'fg_chats_retention_cursor')
+        .filter(
+          (index) =>
+            index.options?.name !== 'fg_chats_retention_cursor' &&
+            index.options?.name !== 'fg_chats_pending_cleanup'
+        )
         .map(({ key, options }) => ({
           key,
           unique: options?.unique,
@@ -462,8 +466,12 @@ describe('ChatRepository Phase 1A purity, schema & OceanBase guards', () => {
         collection: chatMongoCollection,
         legacyIndexes: LEGACY_CHAT_INDEXES
       });
-      expect(report.created).toHaveLength(1);
-      expect(liveIndexes).toHaveLength(18);
+      expect(report.created).toHaveLength(2);
+      expect(liveIndexes).toHaveLength(19);
+      expect(liveIndexes.find((index) => index.name === 'fg_chats_pending_cleanup')).toMatchObject({
+        key: { cleanupId: 1 },
+        partialFilterExpression: { cleanupId: { $exists: true } }
+      });
       expect(liveIndexes.find((index) => index.name === 'fg_chats_retention_cursor')?.key).toEqual({
         teamId: 1,
         updateTime: -1,
@@ -504,6 +512,64 @@ describe('ChatRepository live contract (Phase 1A MongoDB)', () => {
 
       afterAll(async () => {
         await backend.teardown();
+      });
+
+      it('resumes a bounded cleanup by batch identity, including legacy app rows only', async () => {
+        const sourceId = createEntityId();
+        const teamId = createEntityId();
+        const batch = { sourceType: ChatSourceTypeEnum.app, sourceId, cleanupId: createEntityId() };
+        const model = getDbRuntime().bindMongoModel<ChatMongoDoc, Model<ChatMongoDoc>>(
+          chatMongoCollection
+        );
+        const base = { appId: new Types.ObjectId(sourceId), teamId: new Types.ObjectId(teamId) };
+        for (const row of [
+          { ...base, chatId: 'legacy' },
+          { ...base, chatId: 'current', sourceType: batch.sourceType },
+          { ...base, chatId: 'invalid', sourceType: null },
+          { ...base, chatId: 'current', sourceType: ChatSourceTypeEnum.skillEdit }
+        ])
+          await ctx.insertRawRow({
+            table: ChatCollectionName,
+            row: { ...row, _id: new Types.ObjectId() }
+          });
+
+        await runInTransaction(
+          async (tx) => {
+            const input = {
+              ...batch,
+              scope: { teamId },
+              chatIds: ['legacy', 'current', 'invalid'],
+              tx
+            };
+            expect(await repo.markCleanupBatch({ ...input, sourceId: 'bad' })).toBe(0);
+            expect(await repo.markCleanupBatch(input)).toBe(2);
+            expect(await repo.markCleanupBatch({ ...input, cleanupId: createEntityId() })).toBe(0);
+            expect(
+              await repo.listCleanupBatch({ ...batch, cleanupId: createEntityId(), tx })
+            ).toEqual([]);
+            expect(
+              (await repo.listCleanupBatch({ ...batch, tx })).map((row) => row.chatId).sort()
+            ).toEqual(['current', 'legacy']);
+          },
+          { repos: [ChatRepoToken] }
+        );
+
+        const plan = await captureAndExplainMongoQuery({
+          model,
+          method: 'find',
+          run: async () => {
+            const rows = await Array.fromAsync(repo.iteratePendingCleanups(0));
+            expect(rows).toEqual([batch]);
+          }
+        });
+        expect(plan.explain.usesIndex('fg_chats_pending_cleanup')).toBe(true);
+        expect(plan.explain.hasSort).toBe(false);
+        const source = { sourceType: batch.sourceType, sourceId };
+        await expect(repo.deleteBySource({ ...source, limit: 0 })).rejects.toThrow(RangeError);
+        expect(await repo.deleteBySource({ ...source, limit: 1 })).toBe(1);
+        expect(await repo.deleteBySource({ ...source, limit: 1 })).toBe(1);
+        expect(await repo.deleteBySource({ ...source, limit: 1 })).toBe(0);
+        expect(await model.collection.countDocuments({})).toBe(2);
       });
 
       it('enforces source-aware isolation and unique constraint mapping to DbUniqueConflictError', async () => {
@@ -1310,6 +1376,15 @@ describe('ChatRepository Phase 1A hybrid OceanBase fallback verification', () =>
             tx: obTx
           })
         );
+        const invalid = {
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: 'bad',
+          cleanupId: createEntityId()
+        };
+        await assertRejectsOceanBaseTx((tx) =>
+          repo.markCleanupBatch({ ...invalid, chatIds: [], tx })
+        );
+        await assertRejectsOceanBaseTx((tx) => repo.listCleanupBatch({ ...invalid, tx }));
         await assertRejectsOceanBaseTx((obTx) =>
           repo.markAsRead({
             sourceType: ChatSourceTypeEnum.app,

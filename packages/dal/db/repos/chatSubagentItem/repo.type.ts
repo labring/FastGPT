@@ -74,6 +74,8 @@ export type ChatSubagentItemRepository = {
   /** 按根来源物理删除；省略 `chatIds` 整源清理，空数组严格 no-op 返回 `0`。 */
   deleteBySource: (
     params: {
+      /** 指定时只删一页实际记录，调用方负责继续清理。 */
+      limit?: number;
       sourceType: ChatSourceTypeEnum;
       sourceId: string;
       chatIds?: readonly string[];
