@@ -12,17 +12,24 @@ import type { AppResourcesType } from '@fastgpt/global/core/app/type';
 import { getHTTPToolSetRuntimeNode } from '@fastgpt/global/core/app/tool/httpTool/utils';
 import { getMCPToolSetRuntimeNode } from '@fastgpt/global/core/app/tool/mcpTool/utils';
 import { ContentTypes, NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
-import { CreateAppBodySchema } from '@fastgpt/global/openapi/core/app/common/api';
+import {
+  CreateAppBodySchema,
+  GetAppDetailResponseSchema
+} from '@fastgpt/global/openapi/core/app/common/api';
 import {
   GetAppVersionDetailResponseSchema,
   GetLatestAppVersionResponseSchema,
   PublishHttpToolSetAppBodySchema
 } from '@fastgpt/global/openapi/core/app/version/api';
+import { AppPermission } from '@fastgpt/global/support/permission/app/controller';
 import {
   FlowNodeInputTypeEnum,
   FlowNodeTypeEnum
 } from '@fastgpt/global/core/workflow/node/constant';
-import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
+import {
+  StoreNodeItemReadSchema,
+  type StoreNodeItemType
+} from '@fastgpt/global/core/workflow/type/node';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 
@@ -415,7 +422,16 @@ describe('normalizeAppWorkflow', () => {
     // 写路径严格保持拒绝：创建、发布与写归一化均拒绝未知 staticBody.type 及 unknown
     expect(() =>
       normalizeAppWorkflowForWrite({ nodes: [persistedRoot], edges: [] }, AppTypeEnum.httpToolSet)
-    ).toThrow();
+    ).toThrow(
+      expect.objectContaining({
+        issues: expect.arrayContaining([
+          expect.objectContaining({
+            code: 'custom',
+            path: ['nodes', 0, 'toolConfig', 'httpToolSet']
+          })
+        ])
+      })
+    );
     expect(
       CreateAppBodySchema.safeParse({
         name: 'HTTP toolset',
@@ -431,6 +447,86 @@ describe('normalizeAppWorkflow', () => {
     expect(
       PublishHttpToolSetAppBodySchema.safeParse({
         nodes: readResult.nodes
+      }).success
+    ).toBe(false);
+
+    // 读契约与版本归一化支持未来扩展字段（如 futureOption: true）自动剔除，并显式区分外部 toolId 引用
+    const rootWithFutureOption = {
+      ...persistedRoot,
+      toolConfig: {
+        ...persistedRoot.toolConfig,
+        httpToolSet: {
+          ...persistedRoot.toolConfig.httpToolSet,
+          futureOption: true
+        }
+      }
+    };
+    const futureNormalized = normalizeAppWorkflow(
+      { nodes: [rootWithFutureOption], edges: [] },
+      AppTypeEnum.httpToolSet
+    );
+    const futureHttpToolSet = futureNormalized.nodes[0].toolConfig?.httpToolSet;
+    expect(futureHttpToolSet).not.toHaveProperty('futureOption');
+    expect(
+      futureHttpToolSet && 'toolList' in futureHttpToolSet ? futureHttpToolSet.toolList : []
+    ).toEqual([
+      expect.objectContaining({
+        name: 'validJson',
+        staticBody: { type: ContentTypes.json, content: '{"ok":true}' }
+      }),
+      expect.objectContaining({
+        name: 'futureGraphql',
+        staticBody: { type: UNKNOWN_ENUM_VALUE, content: '{ viewer { id } }' }
+      })
+    ]);
+
+    const parsedDetailWithFutureField = GetAppDetailResponseSchema.safeParse({
+      _id: DEFAULT_APP_ID,
+      teamId: DEFAULT_TMB_ID,
+      tmbId: DEFAULT_TMB_ID,
+      name: 'HTTP toolset',
+      intro: '',
+      type: AppTypeEnum.httpToolSet,
+      updateTime: new Date('2026-01-01T00:00:00Z'),
+      modules: [],
+      nodes: [rootWithFutureOption],
+      edges: [],
+      chatConfig: {},
+      referenceSnapshots: [],
+      permission: new AppPermission({ isOwner: true })
+    });
+    expect(parsedDetailWithFutureField.success).toBe(true);
+    if (parsedDetailWithFutureField.success) {
+      expect(parsedDetailWithFutureField.data.nodes[0].toolConfig?.httpToolSet).not.toHaveProperty(
+        'futureOption'
+      );
+    }
+
+    // 外部引用（含 toolId）不会落入完整根配置分支，且保留 toolId、剔除未来字段
+    const externalRefNode = {
+      nodeId: 'ext-http-ref',
+      name: 'External HTTP ToolSet',
+      flowNodeType: FlowNodeTypeEnum.toolSet,
+      pluginId: 'http-toolset-ext',
+      inputs: [],
+      outputs: [],
+      toolConfig: {
+        httpToolSet: {
+          toolId: 'http-toolset-ext',
+          toolList: [{ name: 'search', description: 'Search tool' }],
+          futureOption: true
+        }
+      }
+    };
+    const parsedExternalRef = StoreNodeItemReadSchema.parse(externalRefNode);
+    expect(parsedExternalRef.toolConfig?.httpToolSet).toEqual({
+      toolId: 'http-toolset-ext',
+      toolList: [{ name: 'search', description: 'Search tool' }]
+    });
+    expect(
+      StoreNodeItemReadSchema.safeParse({
+        ...externalRefNode,
+        toolConfig: { httpToolSet: { toolId: '', toolList: [] } }
       }).success
     ).toBe(false);
   });

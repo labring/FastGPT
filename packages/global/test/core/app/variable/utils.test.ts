@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import { ZodError } from 'zod';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { VariableItemTypeSchema } from '@fastgpt/global/core/app/variable/type';
 import {
@@ -108,20 +107,16 @@ describe('normalizeAndParseVariableList', () => {
         );
       }
 
-      try {
-        normalizeAndParseVariableList([candidate]);
-        expect.unreachable('should reject invalid variable type');
-      } catch (error) {
-        expect(error).toBeInstanceOf(ZodError);
-        expect((error as ZodError).issues).toEqual(
-          expect.arrayContaining([
+      expect(() => normalizeAndParseVariableList([candidate])).toThrow(
+        expect.objectContaining({
+          issues: expect.arrayContaining([
             expect.objectContaining({
               code: 'invalid_value',
               path: [0, 'type']
             })
           ])
-        );
-      }
+        })
+      );
     }
   });
 });

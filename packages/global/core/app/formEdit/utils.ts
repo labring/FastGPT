@@ -864,7 +864,32 @@ export const resolvePersistedReasoningEffort = (
   if (aiSettings.aiChatReasoningEffort !== undefined) {
     return aiSettings.aiChatReasoningEffort;
   }
-  return aiSettings.rawAiChatReasoningEffort;
+  return typeof aiSettings.rawAiChatReasoningEffort === 'string' &&
+    aiSettings.rawAiChatReasoningEffort.trim().length > 0
+    ? aiSettings.rawAiChatReasoningEffort
+    : undefined;
+};
+
+/**
+ * 将简单应用编辑器表单序列化为公开导出/复制对象：
+ * 若存在未改动的保留原始思考等级（如 `'max'`），恢复到公开字段 `aiChatReasoningEffort` 并剥离内部键 `rawAiChatReasoningEffort`。
+ */
+export const serializeAppFormForExport = (appForm: AppFormEditFormType) => {
+  const { rawAiChatReasoningEffort, ...publicAiSettings } = appForm.aiSettings;
+  const exportedReasoningEffort = resolvePersistedReasoningEffort({
+    aiChatReasoningEffort: publicAiSettings.aiChatReasoningEffort,
+    rawAiChatReasoningEffort
+  });
+
+  return {
+    ...appForm,
+    aiSettings: {
+      ...publicAiSettings,
+      ...(exportedReasoningEffort !== undefined
+        ? { [NodeInputKeyEnum.aiChatReasoningEffort]: exportedReasoningEffort }
+        : {})
+    }
+  };
 };
 
 /** 合并模型参数配置面板提交的改动：仅当用户显式修改思考等级（合法等级或 `null`）时清除保留的原始未知等级。 */

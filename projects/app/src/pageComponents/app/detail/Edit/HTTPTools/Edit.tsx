@@ -1,17 +1,20 @@
 import { Box, Flex } from '@chakra-ui/react';
 import { useSystem } from '@fastgpt/web/hooks/useSystem';
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import styles from '../FormComponent/styles.module.scss';
 import { cardStyles } from '../../constants';
 import AppCard from './AppCard';
 import ChatTest from './ChatTest';
 import MyBox from '@fastgpt/web/components/common/MyBox';
 import EditForm from './EditForm';
-import { type HttpToolConfigType } from '@fastgpt/global/core/app/tool/httpTool/type';
+import {
+  HttpToolConfigTypeSchema,
+  type HttpToolConfigReadType
+} from '@fastgpt/global/core/app/tool/httpTool/type';
 import { useContextSelector } from 'use-context-selector';
 import { AppContext } from '../../context';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
-import { HttpToolSetRuntimeConfigSchema } from '@fastgpt/global/core/workflow/type/node';
+import { resolveHttpToolSetEditorState } from './utils';
 
 const Edit = () => {
   const { isPc } = useSystem();
@@ -23,20 +26,30 @@ const Edit = () => {
     return toolSetNode?.toolConfig?.httpToolSet;
   }, [appDetail.nodes]);
 
-  const runtimeToolSet =
-    toolSetData && !('toolId' in toolSetData)
-      ? HttpToolSetRuntimeConfigSchema.safeParse(toolSetData)
-      : undefined;
-  const editableToolSetData = runtimeToolSet?.success ? runtimeToolSet.data : undefined;
+  const editorState = useMemo(() => resolveHttpToolSetEditorState(toolSetData), [toolSetData]);
+  const isUnsupportedConfig = editorState.status === 'unsupported';
+  const displayToolSetData = editorState.toolSet;
 
-  const [currentTool, setCurrentTool] = useState<HttpToolConfigType | undefined>(
-    editableToolSetData?.toolList?.[0]
+  const [selectedToolName, setSelectedToolName] = useState<string | undefined>(
+    displayToolSetData?.toolList?.[0]?.name
   );
-  const baseUrl = editableToolSetData?.baseUrl ?? '';
-  const toolList = editableToolSetData?.toolList ?? [];
-  const apiSchemaStr = editableToolSetData?.apiSchemaStr;
-  const headerSecret = editableToolSetData?.headerSecret ?? {};
-  const customHeaders = editableToolSetData?.customHeaders;
+  const baseUrl = displayToolSetData?.baseUrl ?? '';
+  const toolList = useMemo(() => displayToolSetData?.toolList ?? [], [displayToolSetData]);
+  const currentTool = useMemo(
+    () => toolList.find((tool) => tool.name === selectedToolName) ?? toolList[0],
+    [selectedToolName, toolList]
+  );
+  const setCurrentTool = useCallback(
+    (tool: HttpToolConfigReadType) => setSelectedToolName(tool.name),
+    []
+  );
+  const apiSchemaStr = displayToolSetData?.apiSchemaStr;
+  const headerSecret = displayToolSetData?.headerSecret ?? {};
+  const customHeaders = displayToolSetData?.customHeaders;
+  const runnableCurrentTool = useMemo(() => {
+    const parsed = HttpToolConfigTypeSchema.safeParse(currentTool);
+    return parsed.success ? parsed.data : undefined;
+  }, [currentTool]);
   const parsedCustomHeaders = useMemo(() => {
     try {
       return JSON.parse(customHeaders || '{}') || {};
@@ -44,22 +57,6 @@ const Edit = () => {
       return {};
     }
   }, [customHeaders]);
-
-  useEffect(() => {
-    if (!currentTool || toolList.length === 0) {
-      // 组件加载或工具集更新后，将当前选择同步到可用工具列表。
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setCurrentTool(toolList[0]);
-      return;
-    }
-
-    const updatedTool = toolList.find((tool) => tool.name === currentTool.name);
-    if (updatedTool) {
-      setCurrentTool(updatedTool);
-    } else {
-      setCurrentTool(toolList[0]);
-    }
-  }, [toolSetData]);
 
   return (
     <MyBox
@@ -92,6 +89,7 @@ const Edit = () => {
             apiSchemaStr={apiSchemaStr}
             headerSecret={headerSecret}
             customHeaders={customHeaders}
+            isUnsupportedConfig={isUnsupportedConfig}
           />
         </Box>
       </Flex>
@@ -99,7 +97,7 @@ const Edit = () => {
         <Box flex={'2 0 0'} w={0} mb={3}>
           <ChatTest
             apiSchemaStr={apiSchemaStr}
-            currentTool={currentTool}
+            currentTool={runnableCurrentTool}
             baseUrl={baseUrl}
             headerSecret={headerSecret}
             customHeaders={parsedCustomHeaders}

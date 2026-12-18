@@ -1,6 +1,5 @@
 import { FolderImgUrl } from '@fastgpt/global/common/file/image/constants';
 import { describe, expect, it, vi } from 'vitest';
-import { ZodError } from 'zod';
 import { createHttpToolService } from '../../src/domain/tool/http-tool-service';
 import { createMcpToolService } from '../../src/domain/tool/mcp-tool-service';
 import { createToolFolderService } from '../../src/domain/tool/tool-folder-service';
@@ -536,45 +535,37 @@ describe('Tool Domain Services (folder / mcp / http)', () => {
     expect(futureBodyCalledPaths).toEqual(['/core/app/detail']);
 
     futureBodyCalledPaths.length = 0;
-    try {
-      await httpService.run({
+    await expect(
+      httpService.run({
         client: futureBodyClient,
         input: { appId: HTTP_ID, toolPath: 'future_graphql' }
-      });
-      expect.unreachable('run should reject unknown staticBody.type before invoking runTool API');
-    } catch (error) {
-      expect(error).toBeInstanceOf(ZodError);
-      expect((error as ZodError).issues).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({
-            code: 'invalid_value',
-            path: ['staticBody', 'type']
-          })
-        ])
-      );
-    }
+      })
+    ).rejects.toMatchObject({
+      issues: expect.arrayContaining([
+        expect.objectContaining({
+          code: 'invalid_value',
+          path: ['staticBody', 'type']
+        })
+      ])
+    });
     expect(futureBodyCalledPaths).toEqual(['/core/app/detail']);
 
     futureBodyCalledPaths.length = 0;
-    try {
-      await httpService.update({
+    await expect(
+      httpService.update({
         client: futureBodyClient,
         appId: HTTP_ID,
         metadata: {},
         config: { customHeaders: '{"X-Test":"1"}' }
-      });
-      expect.unreachable('update should reject unknown staticBody.type before invoking update API');
-    } catch (error) {
-      expect(error).toBeInstanceOf(ZodError);
-      expect((error as ZodError).issues).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({
-            code: 'invalid_value',
-            path: ['toolList', 0, 'staticBody', 'type']
-          })
-        ])
-      );
-    }
+      })
+    ).rejects.toMatchObject({
+      issues: expect.arrayContaining([
+        expect.objectContaining({
+          code: 'invalid_value',
+          path: ['toolList', 0, 'staticBody', 'type']
+        })
+      ])
+    });
     expect(futureBodyCalledPaths).toEqual(['/core/app/detail']);
 
     // 5. Partial failure recovery on HTTP create when follow-up configure fails (server reject vs network unknown)

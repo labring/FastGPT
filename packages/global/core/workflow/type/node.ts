@@ -79,7 +79,6 @@ export const HttpToolSetRuntimeConfigReadSchema = HttpToolSetRuntimeConfigSchema
     description: 'HTTP 工具集包含的工具列表'
   })
 });
-export type HttpToolSetRuntimeConfigReadType = z.infer<typeof HttpToolSetRuntimeConfigReadSchema>;
 
 export const HttpToolSetNodeConfigSchema = z
   .object({
@@ -245,13 +244,24 @@ export const NodeToolConfigTypeSchema = NodeToolConfigCommonSchema.extend({
 });
 export type NodeToolConfigType = z.infer<typeof NodeToolConfigTypeSchema>;
 
-/** 持久化读边界使用的节点工具配置契约：HTTP 工具集完整配置兼容未知 `staticBody.type` 降级为 `'unknown'`，不向写契约扩散。 */
+/** 读边界外部工具集引用契约：自动剔除未来扩展字段，确保含 `toolId` 的引用不误落入完整根配置分支。 */
+const ToolSetPreviewReferenceReadSchema = ToolSetReferenceSchema.extend({
+  toolList: z.array(ToolSetToolSummarySchema).optional().meta({
+    description: '工具集预览展示摘要，不包含执行 Schema'
+  })
+}).meta({
+  description: '工具集外部引用及可选展示摘要（读契约）'
+});
+
+/** 持久化读边界使用的节点工具配置契约：显式区分含 `toolId` 的外部引用与完整根配置，允许未知 `staticBody.type` 降级并自动剔除未来扩展字段。 */
 export const NodeToolConfigReadSchema = NodeToolConfigTypeSchema.extend({
   httpToolSet: z
     .union([
+      ToolSetPreviewReferenceReadSchema,
       HttpToolSetNodeConfigSchema,
-      HttpToolSetRuntimeConfigReadSchema.strict(),
-      ToolSetPreviewReferenceSchema
+      HttpToolSetRuntimeConfigReadSchema.extend({
+        toolId: z.never().optional()
+      })
     ])
     .optional()
     .meta({

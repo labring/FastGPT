@@ -189,6 +189,8 @@ export const normalizeSimpleImportForm = (config: Record<string, unknown>) => {
   const {
     aiChatQuoteRole: _ignoredQuoteRole,
     aiChatReasoningEffort: _ignoredReasoningEffort,
+    // 内部编辑器保留键仅允许由已持久化工作流派生，外部导入 JSON 一律剔除防止注入脏值。
+    rawAiChatReasoningEffort: _ignoredRawReasoningEffort,
     ...restAiSettings
   } = rawAiSettings;
   const form = {

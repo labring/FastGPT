@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import { ZodError } from 'zod';
 import {
   ToolParamJsonSchemaSchema,
   parseToolParamJsonSchema
@@ -43,43 +42,37 @@ describe('ToolParamJsonSchemaSchema strict primitive type boundary', () => {
         );
       }
 
-      try {
-        parseToolParamJsonSchema(
-          JSON.stringify({ type: invalidType, description: 'Invalid type' })
-        );
-        expect.unreachable('should reject invalid top-level type');
-      } catch (error) {
-        expect(error).toBeInstanceOf(ZodError);
-        expect((error as ZodError).issues).toEqual(
-          expect.arrayContaining([
+      expect(() =>
+        parseToolParamJsonSchema(JSON.stringify({ type: invalidType, description: 'Invalid type' }))
+      ).toThrow(
+        expect.objectContaining({
+          issues: expect.arrayContaining([
             expect.objectContaining({
               code: 'invalid_value',
               path: ['type']
             })
           ])
-        );
-      }
+        })
+      );
 
-      try {
+      expect(() =>
         parseToolParamJsonSchema(
           JSON.stringify({
             type: 'array',
             description: 'Invalid item type',
             items: { type: invalidType }
           })
-        );
-        expect.unreachable('should reject invalid array items type');
-      } catch (error) {
-        expect(error).toBeInstanceOf(ZodError);
-        expect((error as ZodError).issues).toEqual(
-          expect.arrayContaining([
+        )
+      ).toThrow(
+        expect.objectContaining({
+          issues: expect.arrayContaining([
             expect.objectContaining({
               code: 'invalid_value',
               path: ['items', 'type']
             })
           ])
-        );
-      }
+        })
+      );
     }
   });
 });

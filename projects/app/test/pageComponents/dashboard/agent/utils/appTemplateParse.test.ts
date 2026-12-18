@@ -145,6 +145,58 @@ describe('normalizeSimpleImportForm', () => {
       })
     );
     expect(unknown.aiSettings.aiChatReasoningEffort).toBeUndefined();
+    expect(unknown.aiSettings).not.toHaveProperty('rawAiChatReasoningEffort');
+
+    const forgedInternalField = normalizeSimpleImportForm(
+      createSimpleConfig({
+        aiSettings: {
+          model: 'gpt-4o',
+          isResponseAnswerText: true,
+          maxHistories: 6,
+          rawAiChatReasoningEffort: 123
+        }
+      })
+    );
+    expect(forgedInternalField.aiSettings.aiChatReasoningEffort).toBeUndefined();
+    expect(forgedInternalField.aiSettings).not.toHaveProperty('rawAiChatReasoningEffort');
+  });
+
+  it('strips forged rawAiChatReasoningEffort on external dashboard simple JSON import', async () => {
+    const imported = await parseDashboardImportConfig({
+      config: createSimpleConfig({
+        type: AppTypeEnum.simple,
+        aiSettings: {
+          model: 'gpt-4o',
+          isResponseAnswerText: true,
+          maxHistories: 6,
+          rawAiChatReasoningEffort: 123
+        }
+      }),
+      scene: 'agent',
+      t
+    });
+
+    expect(imported.workflow.nodes[0]).toMatchObject({
+      formData: {
+        aiSettings: {
+          model: 'gpt-4o'
+        }
+      }
+    });
+    expect(imported.workflow.nodes[0]).not.toMatchObject({
+      formData: {
+        aiSettings: {
+          aiChatReasoningEffort: expect.anything()
+        }
+      }
+    });
+    expect(imported.workflow.nodes[0]).not.toMatchObject({
+      formData: {
+        aiSettings: {
+          rawAiChatReasoningEffort: expect.anything()
+        }
+      }
+    });
   });
 
   it('allows simple template creation when template contains future unknown or explicit null reasoningEffort', () => {
