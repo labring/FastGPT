@@ -1,10 +1,6 @@
 import { GET, POST, DELETE, PUT } from '@/web/common/api/request';
-import {
-  assertResponseObject,
-  normalizeArrayResponse,
-  normalizeListResponse
-} from '@/web/common/api/readBoundary';
-import { normalizeHttpToolNodesReadBoundary } from './httpToolReadBoundary';
+import { normalizeArrayResponse, normalizeListResponse } from '@/web/common/api/readBoundary';
+import { normalizeAppNodesResponse } from './httpToolReadBoundary';
 import { normalizeFolderListItem } from '@/web/common/folder/readBoundary';
 import type { AppPermissionCheckType } from '@fastgpt/global/support/permission/app/controller.schema';
 import type {
@@ -94,19 +90,11 @@ export const delAppById = (id: DeleteAppQueryType['appId']) =>
 export const getAppDetailById = async (
   appId: GetAppDetailQueryType['appId'],
   version?: GetAppDetailQueryType['version']
-): Promise<GetAppDetailResponseType> => {
-  const detail = assertResponseObject(
+): Promise<GetAppDetailResponseType> =>
+  normalizeAppNodesResponse(
     await GET<GetAppDetailResponseType>({ url: '/core/app/detail', params: { appId, version } }),
     'app detail'
   );
-  if (!Array.isArray(detail.nodes)) {
-    return detail;
-  }
-  return {
-    ...detail,
-    nodes: normalizeHttpToolNodesReadBoundary(detail.nodes)
-  };
-};
 
 /**
  * 根据 ID 更新应用

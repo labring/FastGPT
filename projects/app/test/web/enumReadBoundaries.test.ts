@@ -1967,11 +1967,28 @@ describe('frontend HTTP read boundary enum normalization', () => {
     expect(publishWithWorkflowRes?.workflow).toBeDefined();
     assertNormalizedNodes(publishWithWorkflowRes?.workflow.nodes ?? []);
 
-    // returnWorkflow 为 false/未传时服务端可返回空值，客户端读边界必须原样保留 undefined
+    // returnWorkflow 为 false/未传时服务端可返回空值，客户端读边界必须原样保留 undefined；合法空 nodes 数组保留 []
     mocks.post.mockResolvedValueOnce(undefined);
     await expect(postPublishApp('68ad85a7463006c963799a05', {})).resolves.toBeUndefined();
+    mocks.get.mockResolvedValueOnce({
+      _id: '68ad85a7463006c963799a05',
+      name: 'Empty App',
+      nodes: [],
+      edges: []
+    });
+    await expect(getAppDetailById('68ad85a7463006c963799a05')).resolves.toMatchObject({
+      nodes: []
+    });
+    mocks.post.mockResolvedValueOnce({
+      workflow: { nodes: [], edges: [], chatConfig: {} }
+    });
+    await expect(
+      postPublishApp('68ad85a7463006c963799a05', { returnWorkflow: true })
+    ).resolves.toMatchObject({
+      workflow: { nodes: [] }
+    });
 
-    // 必需外层对象缺失时拒绝伪成功响应
+    // 必需外层对象缺失或合法外层仅将 nodes 替换为非数组（null / {}）时必须拒绝并抛 TypeError
     mocks.get.mockResolvedValueOnce(null);
     await expect(getAppDetailById('68ad85a7463006c963799a05')).rejects.toThrow(TypeError);
     mocks.get.mockResolvedValueOnce(null);
@@ -1982,5 +1999,47 @@ describe('frontend HTTP read boundary enum normalization', () => {
     await expect(
       getAppVersionDetail('68ad85a7463006c963799a06', '68ad85a7463006c963799a05')
     ).rejects.toThrow(TypeError);
+
+    for (const badNodes of [null, {}]) {
+      mocks.get.mockResolvedValueOnce({
+        _id: '68ad85a7463006c963799a05',
+        name: 'Bad Nodes App',
+        nodes: badNodes,
+        edges: []
+      });
+      await expect(getAppDetailById('68ad85a7463006c963799a05')).rejects.toThrow(TypeError);
+
+      mocks.get.mockResolvedValueOnce({
+        versionId: '68ad85a7463006c963799a06',
+        versionName: 'v1',
+        nodes: badNodes,
+        edges: []
+      });
+      await expect(getAppLatestVersion({ appId: '68ad85a7463006c963799a05' })).rejects.toThrow(
+        TypeError
+      );
+
+      mocks.get.mockResolvedValueOnce({
+        _id: '68ad85a7463006c963799a06',
+        appId: '68ad85a7463006c963799a05',
+        versionName: 'v1',
+        nodes: badNodes,
+        edges: []
+      });
+      await expect(
+        getAppVersionDetail('68ad85a7463006c963799a06', '68ad85a7463006c963799a05')
+      ).rejects.toThrow(TypeError);
+
+      mocks.post.mockResolvedValueOnce({
+        workflow: {
+          nodes: badNodes,
+          edges: [],
+          chatConfig: {}
+        }
+      });
+      await expect(
+        postPublishApp('68ad85a7463006c963799a05', { returnWorkflow: true })
+      ).rejects.toThrow(TypeError);
+    }
   });
 });

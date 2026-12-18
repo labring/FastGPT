@@ -1,8 +1,7 @@
 import { GET, POST, PUT } from '@/web/common/api/request';
 import { assertResponseObject, normalizeListResponse } from '@/web/common/api/readBoundary';
 import { normalizeSourceMember } from '@/web/support/user/team/readBoundary';
-import { isPlainRecord } from '@fastgpt/global/common/system/utils';
-import { normalizeHttpToolNodesReadBoundary } from '../httpToolReadBoundary';
+import { normalizeAppNodesResponse } from '../httpToolReadBoundary';
 import type {
   AppVersionListBodyType,
   AppVersionListResponseType,
@@ -19,19 +18,11 @@ import type {
 
 export const getAppLatestVersion = async (
   data: GetLatestAppVersionQueryType
-): Promise<GetLatestAppVersionResponseType> => {
-  const version = assertResponseObject(
+): Promise<GetLatestAppVersionResponseType> =>
+  normalizeAppNodesResponse(
     await GET<GetLatestAppVersionResponseType>({ url: '/core/app/version/latest', params: data }),
     'app latest version'
   );
-  if (!Array.isArray(version.nodes)) {
-    return version;
-  }
-  return {
-    ...version,
-    nodes: normalizeHttpToolNodesReadBoundary(version.nodes)
-  };
-};
 
 export const postPublishApp = async (
   appId: PublishAppQueryType['appId'],
@@ -41,15 +32,16 @@ export const postPublishApp = async (
     url: `/core/app/version/publish?appId=${appId}`,
     data
   });
-  if (!isPlainRecord(res) || !isPlainRecord(res.workflow) || !Array.isArray(res.workflow.nodes)) {
+  if (res === undefined || res === null) {
     return res;
   }
+  const validRes = assertResponseObject(res, 'publish app');
+  if (validRes.workflow === undefined) {
+    return validRes;
+  }
   return {
-    ...res,
-    workflow: {
-      ...res.workflow,
-      nodes: normalizeHttpToolNodesReadBoundary(res.workflow.nodes)
-    }
+    ...validRes,
+    workflow: normalizeAppNodesResponse(validRes.workflow, 'publish app workflow')
   };
 };
 
@@ -67,21 +59,13 @@ export const getAppVersionList = async (
 export const getAppVersionDetail = async (
   versionId: GetAppVersionDetailQueryType['versionId'],
   appId: GetAppVersionDetailQueryType['appId']
-): Promise<GetAppVersionDetailResponseType> => {
-  const detail = assertResponseObject(
+): Promise<GetAppVersionDetailResponseType> =>
+  normalizeAppNodesResponse(
     await GET<GetAppVersionDetailResponseType>({
       url: `/core/app/version/detail?versionId=${versionId}&appId=${appId}`
     }),
     'app version detail'
   );
-  if (!Array.isArray(detail.nodes)) {
-    return detail;
-  }
-  return {
-    ...detail,
-    nodes: normalizeHttpToolNodesReadBoundary(detail.nodes)
-  };
-};
 
 export const updateAppVersion = (data: UpdateAppVersionBodyType) =>
   PUT<UpdateAppVersionResponseType>({ url: `/core/app/version/update`, data });
