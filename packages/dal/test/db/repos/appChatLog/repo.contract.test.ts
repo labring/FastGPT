@@ -1598,11 +1598,19 @@ describe('AppChatLogRepository live contract (MongoDB + OceanBase shared mode)',
           'Z',
           ' Z ',
           'UTC',
+          'utc',
           'Etc/UTC',
+          'etc/utc',
           'Etc/GMT',
+          'etc/gmt',
           '+23:59',
           '-23:59',
-          'America/New_York'
+          'America/New_York',
+          'america/new_york',
+          'AMERICA/NEW_YORK',
+          '  america/new_york  ',
+          'asia/shanghai',
+          'asia/kolkata'
         ]) {
           expect(
             await repo.getDashboardChatFormStats({
@@ -1648,71 +1656,122 @@ describe('AppChatLogRepository live contract (MongoDB + OceanBase shared mode)',
           });
         }
 
-        expect(
-          await repo.getDashboardChatFormStats({
-            startTime: new Date('2026-03-08T00:00:00.000Z'),
-            timezone: 'America/New_York',
-            granularity: 'day'
-          })
-        ).toEqual([
+        const nyDayExpected = [
           { date: new Date('2026-03-07T00:00:00.000Z'), totalChatItemCount: 1, chatCount: 1 },
           { date: new Date('2026-03-08T00:00:00.000Z'), totalChatItemCount: 14, chatCount: 4 },
           { date: new Date('2026-03-09T00:00:00.000Z'), totalChatItemCount: 6, chatCount: 1 },
           { date: new Date('2026-10-31T00:00:00.000Z'), totalChatItemCount: 1, chatCount: 1 },
           { date: new Date('2026-11-01T00:00:00.000Z'), totalChatItemCount: 29, chatCount: 6 },
           { date: new Date('2026-11-02T00:00:00.000Z'), totalChatItemCount: 6, chatCount: 1 }
-        ]);
+        ];
+        for (const tz of ['America/New_York', 'america/new_york', 'AMERICA/NEW_YORK']) {
+          expect(
+            await repo.getDashboardChatFormStats({
+              startTime: new Date('2026-03-08T00:00:00.000Z'),
+              timezone: tz,
+              granularity: 'day'
+            })
+          ).toEqual(nyDayExpected);
+        }
+        const nyMonthExpected = [
+          { date: new Date('2026-03-01T00:00:00.000Z'), totalChatItemCount: 21, chatCount: 6 },
+          { date: new Date('2026-10-01T00:00:00.000Z'), totalChatItemCount: 1, chatCount: 1 },
+          { date: new Date('2026-11-01T00:00:00.000Z'), totalChatItemCount: 35, chatCount: 7 }
+        ];
+        for (const tz of ['America/New_York', 'america/new_york', 'AMERICA/NEW_YORK']) {
+          expect(
+            await repo.getDashboardChatFormStats({
+              startTime: new Date('2026-03-08T00:00:00.000Z'),
+              timezone: tz,
+              granularity: 'month'
+            })
+          ).toEqual(nyMonthExpected);
+        }
+        const nyQuarterExpected = [
+          { date: new Date('2026-01-01T00:00:00.000Z'), totalChatItemCount: 21, chatCount: 6 },
+          { date: new Date('2026-10-01T00:00:00.000Z'), totalChatItemCount: 36, chatCount: 8 }
+        ];
+        for (const tz of ['America/New_York', 'america/new_york', 'AMERICA/NEW_YORK']) {
+          expect(
+            await repo.getDashboardChatFormStats({
+              startTime: new Date('2026-03-08T00:00:00.000Z'),
+              timezone: tz,
+              granularity: 'quarter'
+            })
+          ).toEqual(nyQuarterExpected);
+        }
 
-        // 2026-11-01T18:30:00.000Z 在 UTC 与 +05:30 / Asia/Kolkata / Asia/Shanghai 的日历切分对比
-        expect(
-          await repo.getDashboardChatFormStats({
-            startTime: new Date('2026-11-01T00:00:00.000Z'),
-            timezone: 'UTC',
-            granularity: 'day'
-          })
-        ).toEqual([
+        // 2026-11-01T18:30:00.000Z 在 UTC 与 +05:30 / Asia/Kolkata / Asia/Shanghai 的日历切分及大小写归一对比
+        const utcDayExpected = [
           { date: new Date('2026-11-01T00:00:00.000Z'), totalChatItemCount: 25, chatCount: 6 },
           { date: new Date('2026-11-02T00:00:00.000Z'), totalChatItemCount: 11, chatCount: 2 }
-        ]);
-        expect(
-          await repo.getDashboardChatFormStats({
-            startTime: new Date('2026-11-01T00:00:00.000Z'),
-            timezone: 'Etc/UTC',
-            granularity: 'month'
-          })
-        ).toEqual([
+        ];
+        for (const tz of ['UTC', 'utc']) {
+          expect(
+            await repo.getDashboardChatFormStats({
+              startTime: new Date('2026-11-01T00:00:00.000Z'),
+              timezone: tz,
+              granularity: 'day'
+            })
+          ).toEqual(utcDayExpected);
+        }
+        const utcMonthExpected = [
           { date: new Date('2026-11-01T00:00:00.000Z'), totalChatItemCount: 36, chatCount: 8 }
-        ]);
-        expect(
-          await repo.getDashboardChatFormStats({
-            startTime: new Date('2026-11-01T00:00:00.000Z'),
-            timezone: 'Asia/Kolkata',
-            granularity: 'day'
-          })
-        ).toEqual([
+        ];
+        for (const tz of ['Etc/UTC', 'etc/utc']) {
+          expect(
+            await repo.getDashboardChatFormStats({
+              startTime: new Date('2026-11-01T00:00:00.000Z'),
+              timezone: tz,
+              granularity: 'month'
+            })
+          ).toEqual(utcMonthExpected);
+        }
+        const kolkataDayExpected = [
           { date: new Date('2026-11-01T00:00:00.000Z'), totalChatItemCount: 17, chatCount: 5 },
           { date: new Date('2026-11-02T00:00:00.000Z'), totalChatItemCount: 19, chatCount: 3 }
-        ]);
+        ];
+        for (const tz of ['Asia/Kolkata', 'asia/kolkata']) {
+          expect(
+            await repo.getDashboardChatFormStats({
+              startTime: new Date('2026-11-01T00:00:00.000Z'),
+              timezone: tz,
+              granularity: 'day'
+            })
+          ).toEqual(kolkataDayExpected);
+        }
         expect(
           await repo.getDashboardChatFormStats({
             startTime: new Date('2026-11-01T00:00:00.000Z'),
             timezone: '+05:30',
             granularity: 'day'
           })
-        ).toEqual([
-          { date: new Date('2026-11-01T00:00:00.000Z'), totalChatItemCount: 17, chatCount: 5 },
-          { date: new Date('2026-11-02T00:00:00.000Z'), totalChatItemCount: 19, chatCount: 3 }
-        ]);
-        expect(
-          await repo.getDashboardChatFormStats({
-            startTime: new Date('2026-11-01T00:00:00.000Z'),
-            timezone: 'Asia/Shanghai',
-            granularity: 'day'
-          })
-        ).toEqual([
+        ).toEqual(kolkataDayExpected);
+        const shanghaiDayExpected = [
           { date: new Date('2026-11-01T00:00:00.000Z'), totalChatItemCount: 10, chatCount: 4 },
           { date: new Date('2026-11-02T00:00:00.000Z'), totalChatItemCount: 26, chatCount: 4 }
-        ]);
+        ];
+        for (const tz of ['Asia/Shanghai', 'asia/shanghai']) {
+          expect(
+            await repo.getDashboardChatFormStats({
+              startTime: new Date('2026-11-01T00:00:00.000Z'),
+              timezone: tz,
+              granularity: 'day'
+            })
+          ).toEqual(shanghaiDayExpected);
+        }
+        const shanghaiQuarterExpected = [
+          { date: new Date('2026-10-01T00:00:00.000Z'), totalChatItemCount: 36, chatCount: 8 }
+        ];
+        for (const tz of ['Asia/Shanghai', 'asia/shanghai']) {
+          expect(
+            await repo.getDashboardChatFormStats({
+              startTime: new Date('2026-11-01T00:00:00.000Z'),
+              timezone: tz,
+              granularity: 'quarter'
+            })
+          ).toEqual(shanghaiQuarterExpected);
+        }
         expect(
           await repo.getDashboardChatFormStats({
             startTime: new Date('2026-11-01T00:00:00.000Z'),
