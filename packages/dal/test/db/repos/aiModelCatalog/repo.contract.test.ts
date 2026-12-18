@@ -3,17 +3,16 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { ModelScopeEnum } from '@fastgpt/global/core/ai/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DbRecordCorruptedError } from '@fastgpt/dal/db/errors';
+import { DbConfigurationError, DbRecordCorruptedError } from '@fastgpt/dal/db/errors';
 import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
-import { closeDbRuntime } from '@fastgpt/dal/db/runtime';
+import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
-  assertPhase1APureOceanBaseFailClosed,
   captureAndExplainMongoQuery,
   createContractBackends,
+  createMockOceanBaseKysely,
   createMongoTestHarness,
-  runPhase1AHybridVerification,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import { AIModelCatalogRepoToken } from '@fastgpt/dal/db/repos/aiModelCatalog/repo';
@@ -25,8 +24,12 @@ import {
   AI_MODEL_CATALOG_COLLECTION_NAME,
   aiModelCatalogMongoCollection
 } from '../../../../db/repos/aiModelCatalog/mongo/schema';
+import {
+  AIModelCatalogTableName,
+  AI_MODEL_CATALOG_OCEANBASE_DDL
+} from '../../../../db/repos/aiModelCatalog/oceanbase/table';
 
-describe('AIModelCatalogRepository Phase 1A purity, schema & OceanBase guards', () => {
+describe('AIModelCatalogRepository purity, schema & OceanBase L0 contracts', () => {
   afterEach(async () => {
     await closeDbRuntime();
   });
@@ -129,38 +132,76 @@ describe('AIModelCatalogRepository Phase 1A purity, schema & OceanBase guards', 
     expect(AIModelCatalogScopeSchema.safeParse({ scope: ModelScopeEnum.team }).success).toBe(false);
   });
 
-  it('fails closed in pure OceanBase mode without fallbackMongo across all repo operations', async () => {
-    const repo = injectRepo(AIModelCatalogRepoToken);
-    await assertPhase1APureOceanBaseFailClosed({
-      invocations: [
-        () => repo.incrementRevision({ scope: { scope: ModelScopeEnum.system } }),
-        () => repo.readRevision({ scope: { scope: ModelScopeEnum.system } }),
-        () => repo.findByScope({ scope: { scope: ModelScopeEnum.system } }),
-        () => repo.findSystemDefaultModelIds(),
-        () => repo.upsertSystemDefaultModelIds({ defaultModelIds: {} })
-      ],
-      expectedMessagePattern:
-        /OceanBase AIModelCatalogRepository is not yet implemented|does not support dialect "oceanbase"|requires MongoDB runtime/i
-    });
-  });
-
-  it('registers only mongo backend in Phase 1A even when FASTGPT_TEST_REQUIRED_OCEANBASE=1', () => {
-    const backends = createContractBackends({
-      mongoCollections: [aiModelCatalogMongoCollection],
-      env: {
-        FASTGPT_TEST_OCEANBASE_URI: 'mysql://root@127.0.0.1:2881/test',
-        FASTGPT_TEST_REQUIRED_OCEANBASE: '1'
+  it('short-circuits empty inputs, uses FOR UPDATE inside tx, and rejects foreign tx under oceanbase dialect', async () => {
+    const executedSql: string[] = [];
+    const { db } = createMockOceanBaseKysely((compiled) => {
+      executedSql.push(compiled.sql);
+      if (/for update/i.test(compiled.sql)) {
+        return { rows: [{ _id: createEntityId(), catalog_revision: 4 }] };
       }
+      return { rows: [] };
     });
 
-    expect(backends.map((entry) => entry.name)).toEqual(['mongo']);
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => db
+    });
+
+    const foreignMongoTx = createManagedDbSession({
+      dialect: 'mongo',
+      datasource: 'main',
+      nativeTx: {}
+    });
+    const activeObTx = createManagedDbSession({
+      dialect: 'oceanbase',
+      datasource: 'main',
+      nativeTx: {}
+    });
+    const logObTx = createManagedDbSession({
+      dialect: 'oceanbase',
+      datasource: 'log',
+      nativeTx: {}
+    });
+
+    try {
+      const repo = injectRepo(AIModelCatalogRepoToken);
+      const systemScope = { scope: ModelScopeEnum.system } as const;
+
+      await repo.acknowledgeIssueScans({ scope: systemScope, revisions: [] });
+      expect(executedSql).toHaveLength(0);
+
+      expect(await repo.incrementRevision({ scope: systemScope, tx: activeObTx.session })).toBe(5);
+      expect(executedSql.some((s) => /for update/i.test(s))).toBe(true);
+
+      await expect(
+        repo.incrementRevision({ scope: systemScope, tx: foreignMongoTx.session })
+      ).rejects.toThrow(DbConfigurationError);
+      await expect(repo.readRevision({ scope: systemScope, tx: logObTx.session })).rejects.toThrow(
+        DbConfigurationError
+      );
+      await expect(
+        repo.findByScope({ scope: systemScope, tx: foreignMongoTx.session })
+      ).rejects.toThrow(DbConfigurationError);
+      await expect(repo.findSystemDefaultModelIds({ tx: logObTx.session })).rejects.toThrow(
+        DbConfigurationError
+      );
+      await expect(
+        repo.upsertSystemDefaultModelIds({ defaultModelIds: {}, tx: foreignMongoTx.session })
+      ).rejects.toThrow(DbConfigurationError);
+    } finally {
+      foreignMongoTx.dispose();
+      activeObTx.dispose();
+      logObTx.dispose();
+    }
   });
 });
 
-describe('AIModelCatalogRepository live contract (Phase 1A MongoDB)', () => {
-  // Phase 1A 显式省略 oceanBaseTables / oceanBaseDdls，避免 CI 开启 SeekDB 强门禁时误报。
+describe('AIModelCatalogRepository live contract (dual-engine MongoDB & OceanBase)', () => {
   const backends = createContractBackends({
-    mongoCollections: [aiModelCatalogMongoCollection]
+    mongoCollections: [aiModelCatalogMongoCollection],
+    oceanBaseTables: [AIModelCatalogTableName],
+    oceanBaseDdls: [AI_MODEL_CATALOG_OCEANBASE_DDL]
   });
 
   for (const backend of backends) {
@@ -170,7 +211,7 @@ describe('AIModelCatalogRepository live contract (Phase 1A MongoDB)', () => {
 
       beforeAll(async () => {
         ctx = await backend.setup();
-      });
+      }, 90_000);
 
       beforeEach(async () => {
         await ctx.clearAll();
@@ -180,20 +221,36 @@ describe('AIModelCatalogRepository live contract (Phase 1A MongoDB)', () => {
         await backend.teardown();
       });
 
-      it('only acknowledges completed revisions and removes the last pending field', async () => {
+      it('appends, iterates, and acknowledges pendingIssueScans cleanly', async () => {
         const scope = { scope: ModelScopeEnum.system } as const;
-        await ctx.insertRawRow({
-          table: AI_MODEL_CATALOG_COLLECTION_NAME,
-          row: {
-            _id: new Types.ObjectId(),
-            ...scope,
-            pendingIssueScans: [
-              { revision: 1, changes: [] },
-              { revision: 3, dueAt: 100, changes: [] },
-              { revision: 4, dueAt: 200, changes: [] }
-            ]
-          }
-        });
+        const pendingScans = [
+          { revision: 1, changes: [] },
+          { revision: 3, dueAt: 100, changes: [] },
+          { revision: 4, dueAt: 200, changes: [] }
+        ];
+        await ctx.insertRawRow(
+          ctx.dialect === 'mongo'
+            ? {
+                table: AI_MODEL_CATALOG_COLLECTION_NAME,
+                row: {
+                  _id: new Types.ObjectId(),
+                  ...scope,
+                  pendingIssueScans: pendingScans
+                }
+              }
+            : {
+                table: AIModelCatalogTableName,
+                row: {
+                  _id: createEntityId(),
+                  ...scope,
+                  default_model_ids: JSON.stringify({}),
+                  catalog_revision: 0,
+                  pending_issue_scans: JSON.stringify(pendingScans)
+                }
+              }
+        );
+        expect(await Array.fromAsync(repo.iterateScopesWithPendingIssueScans())).toEqual([scope]);
+
         await repo.acknowledgeIssueScans({ scope, revisions: [3] });
         expect(await repo.listPendingIssueScans(scope)).toEqual([
           { revision: 1, changes: [] },
@@ -202,6 +259,26 @@ describe('AIModelCatalogRepository live contract (Phase 1A MongoDB)', () => {
         await repo.acknowledgeIssueScans({ scope, revisions: [1, 4] });
         expect(await repo.listPendingIssueScans(scope)).toEqual([]);
         expect(await Array.fromAsync(repo.iterateScopesWithPendingIssueScans())).toEqual([]);
+
+        const teamId = createEntityId();
+        const teamScope = { scope: ModelScopeEnum.team, teamId } as const;
+        await runInTransaction(
+          async (tx) => {
+            await repo.incrementRevision({ scope: teamScope, tx });
+            await repo.appendPendingIssueScan({
+              scope: teamScope,
+              batch: { revision: 1, dueAt: 500, changes: [] },
+              tx
+            });
+          },
+          { repos: [AIModelCatalogRepoToken] }
+        );
+        expect(await repo.listPendingIssueScans(teamScope)).toEqual([
+          { revision: 1, dueAt: 500, changes: [] }
+        ]);
+        expect(await Array.fromAsync(repo.iterateScopesWithPendingIssueScans())).toEqual([
+          teamScope
+        ]);
       });
 
       it('isolates system and team revisions, initializes defaults, and handles legacy missing fields', async () => {
@@ -216,15 +293,28 @@ describe('AIModelCatalogRepository live contract (Phase 1A MongoDB)', () => {
         expect(await repo.findSystemDefaultModelIds()).toEqual({});
 
         // 历史缺失 catalogRevision 的目录文档应安全按 0 读取并正常累加至 1
-        await ctx.insertRawRow({
-          table: AI_MODEL_CATALOG_COLLECTION_NAME,
-          row: {
-            _id: new Types.ObjectId(),
-            scope: ModelScopeEnum.team,
-            teamId: new Types.ObjectId(teamB),
-            defaultModelIds: {}
-          }
-        });
+        await ctx.insertRawRow(
+          ctx.dialect === 'mongo'
+            ? {
+                table: AI_MODEL_CATALOG_COLLECTION_NAME,
+                row: {
+                  _id: new Types.ObjectId(),
+                  scope: ModelScopeEnum.team,
+                  teamId: new Types.ObjectId(teamB),
+                  defaultModelIds: {}
+                }
+              }
+            : {
+                table: AIModelCatalogTableName,
+                row: {
+                  _id: createEntityId(),
+                  scope: ModelScopeEnum.team,
+                  team_id: teamB,
+                  default_model_ids: JSON.stringify({}),
+                  catalog_revision: null
+                }
+              }
+        );
         expect(
           await repo.readRevision({ scope: { scope: ModelScopeEnum.team, teamId: teamB } })
         ).toBe(0);
@@ -297,24 +387,37 @@ describe('AIModelCatalogRepository live contract (Phase 1A MongoDB)', () => {
 
       it('normalizes legacy BSON null slots in defaultModelIds on read while keeping upsert validation strict', async () => {
         const llmId = createEntityId();
-        await ctx.insertRawRow({
-          table: AI_MODEL_CATALOG_COLLECTION_NAME,
-          row: {
-            _id: new Types.ObjectId(),
-            scope: ModelScopeEnum.system,
-            defaultModelIds: {
-              llm: llmId,
-              embedding: null,
-              tts: null,
-              stt: null,
-              rerank: null,
-              datasetTextLLM: null,
-              datasetImageLLM: null,
-              chatTitleLLM: null
-            },
-            catalogRevision: 4
-          }
-        });
+        const rawDefaults = {
+          llm: llmId,
+          embedding: null,
+          tts: null,
+          stt: null,
+          rerank: null,
+          datasetTextLLM: null,
+          datasetImageLLM: null,
+          chatTitleLLM: null
+        };
+        await ctx.insertRawRow(
+          ctx.dialect === 'mongo'
+            ? {
+                table: AI_MODEL_CATALOG_COLLECTION_NAME,
+                row: {
+                  _id: new Types.ObjectId(),
+                  scope: ModelScopeEnum.system,
+                  defaultModelIds: rawDefaults,
+                  catalogRevision: 4
+                }
+              }
+            : {
+                table: AIModelCatalogTableName,
+                row: {
+                  _id: createEntityId(),
+                  scope: ModelScopeEnum.system,
+                  default_model_ids: JSON.stringify(rawDefaults),
+                  catalog_revision: 4
+                }
+              }
+        );
 
         const loaded = await repo.findByScope({ scope: { scope: ModelScopeEnum.system } });
         expect(loaded?.defaultModelIds).toEqual({ llm: llmId });
@@ -339,16 +442,29 @@ describe('AIModelCatalogRepository live contract (Phase 1A MongoDB)', () => {
 
       it('isolates narrow projection reads from unrelated corrupted fields while failing fast on corrupted projected fields', async () => {
         const teamCorruptDefaults = createEntityId();
-        await ctx.insertRawRow({
-          table: AI_MODEL_CATALOG_COLLECTION_NAME,
-          row: {
-            _id: new Types.ObjectId(),
-            scope: ModelScopeEnum.team,
-            teamId: new Types.ObjectId(teamCorruptDefaults),
-            defaultModelIds: { llm: 12345 },
-            catalogRevision: 7
-          }
-        });
+        await ctx.insertRawRow(
+          ctx.dialect === 'mongo'
+            ? {
+                table: AI_MODEL_CATALOG_COLLECTION_NAME,
+                row: {
+                  _id: new Types.ObjectId(),
+                  scope: ModelScopeEnum.team,
+                  teamId: new Types.ObjectId(teamCorruptDefaults),
+                  defaultModelIds: { llm: 12345 },
+                  catalogRevision: 7
+                }
+              }
+            : {
+                table: AIModelCatalogTableName,
+                row: {
+                  _id: createEntityId(),
+                  scope: ModelScopeEnum.team,
+                  team_id: teamCorruptDefaults,
+                  default_model_ids: JSON.stringify({ llm: 12345 }),
+                  catalog_revision: 7
+                }
+              }
+        );
 
         // 完整读 findByScope 必须 Fail-Fast 抛 DbRecordCorruptedError
         await expect(
@@ -365,25 +481,45 @@ describe('AIModelCatalogRepository live contract (Phase 1A MongoDB)', () => {
 
         // 系统文档 catalogRevision 损坏时：readRevision 抛 DbRecordCorruptedError，但 findSystemDefaultModelIds 窄投影不受阻断
         const validLlmId = createEntityId();
-        await ctx.insertRawRow({
-          table: AI_MODEL_CATALOG_COLLECTION_NAME,
-          row: {
-            _id: new Types.ObjectId(),
-            scope: ModelScopeEnum.system,
-            defaultModelIds: { llm: validLlmId },
-            catalogRevision: -3
-          }
-        });
+        await ctx.insertRawRow(
+          ctx.dialect === 'mongo'
+            ? {
+                table: AI_MODEL_CATALOG_COLLECTION_NAME,
+                row: {
+                  _id: new Types.ObjectId(),
+                  scope: ModelScopeEnum.system,
+                  defaultModelIds: { llm: validLlmId },
+                  catalogRevision: -3
+                }
+              }
+            : {
+                table: AIModelCatalogTableName,
+                row: {
+                  _id: createEntityId(),
+                  scope: ModelScopeEnum.system,
+                  default_model_ids: JSON.stringify({ llm: validLlmId }),
+                  catalog_revision: -3
+                }
+              }
+        );
         await expect(
           repo.readRevision({ scope: { scope: ModelScopeEnum.system } })
         ).rejects.toBeInstanceOf(DbRecordCorruptedError);
         expect(await repo.findSystemDefaultModelIds()).toEqual({ llm: validLlmId });
       });
 
-      it('commits, rolls back, and converges concurrent revision increments under snapshot/majority transactions', async () => {
+      it('commits, rolls back, and converges concurrent revision increments under transactions', async () => {
         const teamId = createEntityId();
         const llmId = createEntityId();
         const hooks: string[] = [];
+        const txOptions =
+          ctx.dialect === 'mongo'
+            ? {
+                repos: [AIModelCatalogRepoToken],
+                readConsistency: 'snapshot' as const,
+                writeDurability: 'majority' as const
+              }
+            : { repos: [AIModelCatalogRepoToken] };
 
         // 并发首次初始化系统目录修订号（无事务态内置冲突重试收敛）
         await Promise.all([
@@ -394,73 +530,43 @@ describe('AIModelCatalogRepository live contract (Phase 1A MongoDB)', () => {
 
         // 并发快照事务首次初始化团队目录修订号（冲突时由 runInTransaction 重试收敛）
         await Promise.all([
-          runInTransaction(
-            async (tx) => {
-              await repo.incrementRevision({
-                scope: { scope: ModelScopeEnum.team, teamId },
-                tx
-              });
-            },
-            {
-              repos: [AIModelCatalogRepoToken],
-              readConsistency: 'snapshot',
-              writeDurability: 'majority'
-            }
-          ),
-          runInTransaction(
-            async (tx) => {
-              await repo.incrementRevision({
-                scope: { scope: ModelScopeEnum.team, teamId },
-                tx
-              });
-            },
-            {
-              repos: [AIModelCatalogRepoToken],
-              readConsistency: 'snapshot',
-              writeDurability: 'majority'
-            }
-          )
+          runInTransaction(async (tx) => {
+            await repo.incrementRevision({
+              scope: { scope: ModelScopeEnum.team, teamId },
+              tx
+            });
+          }, txOptions),
+          runInTransaction(async (tx) => {
+            await repo.incrementRevision({
+              scope: { scope: ModelScopeEnum.team, teamId },
+              tx
+            });
+          }, txOptions)
         ]);
         expect(await repo.readRevision({ scope: { scope: ModelScopeEnum.team, teamId } })).toBe(2);
 
         // 事务内写后读与 afterCommit
-        await runInTransaction(
-          async (tx) => {
-            await repo.upsertSystemDefaultModelIds({ defaultModelIds: { llm: llmId }, tx });
-            await repo.incrementRevision({ scope: { scope: ModelScopeEnum.system }, tx });
-            expect(await repo.readRevision({ scope: { scope: ModelScopeEnum.system }, tx })).toBe(
-              3
-            );
-            expect(await repo.findSystemDefaultModelIds({ tx })).toEqual({ llm: llmId });
-            tx.afterCommit(() => {
-              hooks.push('committed');
-            });
-          },
-          {
-            repos: [AIModelCatalogRepoToken],
-            readConsistency: 'snapshot',
-            writeDurability: 'majority'
-          }
-        );
+        await runInTransaction(async (tx) => {
+          await repo.upsertSystemDefaultModelIds({ defaultModelIds: { llm: llmId }, tx });
+          await repo.incrementRevision({ scope: { scope: ModelScopeEnum.system }, tx });
+          expect(await repo.readRevision({ scope: { scope: ModelScopeEnum.system }, tx })).toBe(3);
+          expect(await repo.findSystemDefaultModelIds({ tx })).toEqual({ llm: llmId });
+          tx.afterCommit(() => {
+            hooks.push('committed');
+          });
+        }, txOptions);
         expect(hooks).toEqual(['committed']);
         expect(await repo.readRevision({ scope: { scope: ModelScopeEnum.system } })).toBe(3);
 
         // 事务异常中止应完整回滚默认槽位与修订号，且不触发 afterCommit
         const abortedHook = vi.fn();
         await expect(
-          runInTransaction(
-            async (tx) => {
-              await repo.upsertSystemDefaultModelIds({ defaultModelIds: {}, tx });
-              await repo.incrementRevision({ scope: { scope: ModelScopeEnum.system }, tx });
-              tx.afterCommit(abortedHook);
-              throw new Error('abort catalog tx');
-            },
-            {
-              repos: [AIModelCatalogRepoToken],
-              readConsistency: 'snapshot',
-              writeDurability: 'majority'
-            }
-          )
+          runInTransaction(async (tx) => {
+            await repo.upsertSystemDefaultModelIds({ defaultModelIds: {}, tx });
+            await repo.incrementRevision({ scope: { scope: ModelScopeEnum.system }, tx });
+            tx.afterCommit(abortedHook);
+            throw new Error('abort catalog tx');
+          }, txOptions)
         ).rejects.toThrow('abort catalog tx');
 
         expect(abortedHook).not.toHaveBeenCalled();
@@ -471,7 +577,7 @@ describe('AIModelCatalogRepository live contract (Phase 1A MongoDB)', () => {
   }
 });
 
-describe('AIModelCatalogRepository linearizable barrier, legacy index upgrade, explain plans, nativeTx & hybrid mode', () => {
+describe('AIModelCatalogRepository linearizable barrier, legacy index upgrade, explain plans & nativeTx (MongoDB)', () => {
   afterEach(async () => {
     await closeDbRuntime();
   });
@@ -622,78 +728,5 @@ describe('AIModelCatalogRepository linearizable barrier, legacy index upgrade, e
     } finally {
       await harness.close();
     }
-  });
-
-  it('routes to fallbackMongo in OceanBase hybrid mode and rejects OceanBase or log-datasource transactions', async () => {
-    await runPhase1AHybridVerification({
-      collections: [aiModelCatalogMongoCollection],
-      verify: async ({ getOceanBaseTxCalls, assertRejectsOceanBaseTx }) => {
-        const repo = injectRepo(AIModelCatalogRepoToken);
-        const systemScope = { scope: ModelScopeEnum.system } as const;
-        const llmId = createEntityId();
-
-        await runInTransaction(
-          async (mongoTx) => {
-            await repo.upsertSystemDefaultModelIds({
-              defaultModelIds: { llm: llmId },
-              tx: mongoTx
-            });
-            await repo.incrementRevision({ scope: systemScope, tx: mongoTx });
-          },
-          { dialect: 'mongo' }
-        );
-
-        expect(getOceanBaseTxCalls()).toBe(0);
-        expect(await repo.readRevision({ scope: systemScope })).toBe(1);
-        expect(await repo.findSystemDefaultModelIds()).toEqual({ llm: llmId });
-
-        // 混合模式下默认事务为 oceanbase 方言：全部 5 个方法必须 fail-closed 拒绝
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.incrementRevision({ scope: systemScope, tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.readRevision({ scope: systemScope, tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.findByScope({ scope: systemScope, tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) => repo.findSystemDefaultModelIds({ tx: obTx }));
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.upsertSystemDefaultModelIds({ defaultModelIds: {}, tx: obTx })
-        );
-
-        // log 数据源事务传入主库仓储同样必须 fail-closed 拒绝
-        const expectRejectsLogTx = async (
-          fn: (logTx: Parameters<Parameters<typeof runInTransaction>[0]>[0]) => Promise<unknown>
-        ) => {
-          await expect(
-            runInTransaction(fn, { dialect: 'mongo', datasource: 'log' })
-          ).rejects.toThrow(/datasource mismatch/i);
-        };
-        await expectRejectsLogTx((logTx) =>
-          repo.incrementRevision({ scope: systemScope, tx: logTx })
-        );
-        await expectRejectsLogTx((logTx) => repo.readRevision({ scope: systemScope, tx: logTx }));
-        await expectRejectsLogTx((logTx) => repo.findByScope({ scope: systemScope, tx: logTx }));
-        await expectRejectsLogTx((logTx) => repo.findSystemDefaultModelIds({ tx: logTx }));
-        await expectRejectsLogTx((logTx) =>
-          repo.upsertSystemDefaultModelIds({ defaultModelIds: {}, tx: logTx })
-        );
-
-        // 混合模式 { dialect: 'mongo' } 回滚生效且不触发 OceanBase runner
-        const obCallsBeforeRollback = getOceanBaseTxCalls();
-        await expect(
-          runInTransaction(
-            async (mongoTx) => {
-              await repo.incrementRevision({ scope: systemScope, tx: mongoTx });
-              throw new Error('abort hybrid catalog tx');
-            },
-            { dialect: 'mongo' }
-          )
-        ).rejects.toThrow('abort hybrid catalog tx');
-        expect(await repo.readRevision({ scope: systemScope })).toBe(1);
-        expect(getOceanBaseTxCalls()).toBe(obCallsBeforeRollback);
-      }
-    });
   });
 });

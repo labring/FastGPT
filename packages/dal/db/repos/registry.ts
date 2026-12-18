@@ -3,7 +3,9 @@ import { accountCancellationMongoCollection } from './accountCancellation/mongo/
 import { agentSkillMongoCollection } from './agentSkill/mongo/schema';
 import { agentSkillsVersionMongoCollection } from './agentSkillsVersion/mongo/schema';
 import { aiModelMongoCollection } from './aiModel/mongo/schema';
+import { AI_MODEL_OCEANBASE_DDL } from './aiModel/oceanbase/table';
 import { aiModelCatalogMongoCollection } from './aiModelCatalog/mongo/schema';
+import { AI_MODEL_CATALOG_OCEANBASE_DDL } from './aiModelCatalog/oceanbase/table';
 import { appMongoCollection } from './app/mongo/schema';
 import { appChatLogMongoCollection } from './appChatLog/mongo/schema';
 import { appLogKeysMongoCollection } from './appLogKeys/mongo/schema';
@@ -39,6 +41,7 @@ import { llmRequestRecordMongoCollection } from './llmRequestRecord/mongo/schema
 import { mcpKeyMongoCollection } from './mcpKey/mongo/schema';
 import { memberGroupMongoCollection } from './memberGroup/mongo/schema';
 import { modelStatusProbeRecordMongoCollection } from './modelStatusProbeRecord/mongo/schema';
+import { MODEL_STATUS_PROBE_RECORD_OCEANBASE_DDL } from './modelStatusProbeRecord/oceanbase/table';
 import { moderationRecordMongoCollection } from './moderationRecord/mongo/schema';
 import { openApiMongoCollection } from './openApi/mongo/schema';
 import { openApiTagMongoCollection } from './openApiTag/mongo/schema';
@@ -58,7 +61,9 @@ import { s3UploadSessionMongoCollection } from './s3UploadSession/mongo/schema';
 import { sandboxInstanceMongoCollection } from './sandboxInstance/mongo/schema';
 import { systemInstanceConfigMongoCollection } from './systemInstanceConfig/mongo/schema';
 import { systemMigrationFailedRecordMongoCollection } from './systemMigrationFailedRecord/mongo/schema';
+import { SYSTEM_MIGRATION_FAILED_RECORD_OCEANBASE_DDL } from './systemMigrationFailedRecord/oceanbase/table';
 import { systemMigrationStateMongoCollection } from './systemMigrationState/mongo/schema';
+import { SYSTEM_MIGRATION_STATE_OCEANBASE_DDL } from './systemMigrationState/oceanbase/table';
 import { systemModerationPluginMongoCollection } from './systemModerationPlugin/mongo/schema';
 import { systemPluginToolMongoCollection } from './systemPluginTool/mongo/schema';
 import { systemPluginToolTagMongoCollection } from './systemPluginToolTag/mongo/schema';
@@ -160,4 +165,11 @@ export const coreMongoCollections: readonly MongoCollectionDefinition<unknown>[]
 ];
 
 /** 开源主仓已迁入 `@fastgpt/dal` 的 OceanBase 原生建表 DDL 列表（供测试环境初始化使用）。 */
-export const coreOceanBaseDdls: readonly string[] = [APP_REGISTRATION_OCEANBASE_DDL];
+export const coreOceanBaseDdls: readonly string[] = [
+  APP_REGISTRATION_OCEANBASE_DDL,
+  SYSTEM_MIGRATION_STATE_OCEANBASE_DDL,
+  SYSTEM_MIGRATION_FAILED_RECORD_OCEANBASE_DDL,
+  MODEL_STATUS_PROBE_RECORD_OCEANBASE_DDL,
+  AI_MODEL_CATALOG_OCEANBASE_DDL,
+  AI_MODEL_OCEANBASE_DDL
+];
