@@ -406,60 +406,35 @@ export class S3ToolOutputSpillSource extends S3PrivateBucket {
   }
 
   /**
-   * 在当前事务内通过 `s3_ttls` 覆盖索引 `{ bucketName: 1, minioKey: 1 }` 游标分页查出目标会话当前已登记的确切快照 key，
-   * 按有界批次登记立即删除 Outbox：
-   * - 不加载 `MongoChatItem.value`，消除删会话路径上的大文档扫描与内存膨胀；
-   * - 仅登记删前已存在的确切 key（绝不使用可复用 `chatId` 前缀），保留微信等固定 `chatId` 重建会话隔离；
-   * - 同时清理中途取消或未落库 `MongoChatItem` 的孤儿快照。
+   * 每个事务只登记一页确切对象 key，返回下一页游标。禁止按可复用的 chatId 前缀延迟删除，
+   * 避免误删同名新会话。按 s3_ttls 取数也能覆盖尚未写入 chatitems 的孤儿快照。
    */
-  async scheduleDeletionForChats({
+  async scheduleDeletionPageForChats({
     sourceType,
     sourceId,
     chatIds,
+    afterKey,
     tx
   }: ToolOutputSpillSourcePrefixScope & {
     chatIds: readonly string[];
+    afterKey?: string;
     tx?: DbSession;
-  }): Promise<void> {
-    const uniqueChatIds = Array.from(
-      new Set(chatIds.filter((chatId) => typeof chatId === 'string' && chatId.length > 0))
-    );
-    if (uniqueChatIds.length === 0) return;
+  }): Promise<string | undefined> {
+    const prefixes = [...new Set(chatIds)]
+      .filter((chatId) => chatId.length > 0)
+      .map((chatId) => buildToolOutputSpillPrefix({ sourceType, sourceId, chatId }))
+      .filter((prefix) => S3TtlPrefixKeySchema.safeParse(prefix).success);
+    if (prefixes.length === 0) return;
 
-    const repo = injectRepo(S3TtlRepoToken);
-    const pendingKeys: string[] = [];
-    const flushPending = async () => {
-      while (pendingKeys.length >= S3_TTL_BATCH_KEYS_CHUNK_SIZE) {
-        const chunk = pendingKeys.splice(0, S3_TTL_BATCH_KEYS_CHUNK_SIZE);
-        await this.scheduleDeletionByKeys({ keys: chunk, tx });
-      }
-    };
-
-    for (const chatId of uniqueChatIds) {
-      const prefix = buildToolOutputSpillPrefix({ sourceType, sourceId, chatId });
-      if (!S3TtlPrefixKeySchema.safeParse(prefix).success) continue;
-
-      let afterKey: string | undefined;
-      while (true) {
-        const page = await repo.findKeysByPrefix({
-          bucketName: this.bucketName,
-          prefix,
-          ...(afterKey !== undefined ? { afterKey } : {}),
-          limit: S3_TTL_BATCH_KEYS_CHUNK_SIZE,
-          tx
-        });
-        if (page.keys.length > 0) {
-          pendingKeys.push(...page.keys);
-          await flushPending();
-        }
-        if (!page.nextAfterKey) break;
-        afterKey = page.nextAfterKey;
-      }
-    }
-
-    if (pendingKeys.length > 0) {
-      await this.scheduleDeletionByKeys({ keys: pendingKeys, tx });
-    }
+    const page = await injectRepo(S3TtlRepoToken).findKeysByPrefix({
+      bucketName: this.bucketName,
+      prefix: prefixes,
+      afterKey,
+      limit: S3_TTL_BATCH_KEYS_CHUNK_SIZE,
+      tx
+    });
+    if (page.keys.length) await this.scheduleDeletionByKeys({ keys: page.keys, tx });
+    return page.nextAfterKey;
   }
 }
 

@@ -199,7 +199,7 @@ describe('S3ToolOutputSpillSource & Scoped Dual-Track Store', () => {
       tx: undefined
     });
 
-    // scheduleDeletionForChats paginates s3_ttls by prefix and schedules exact keys in bounded chunks.
+    // 各页由事务调用方提交后推进游标，只登记当前页的准确 key。
     scheduleS3DeletionMock.mockClear();
     findKeysByPrefixMock
       .mockResolvedValueOnce({
@@ -210,33 +210,30 @@ describe('S3ToolOutputSpillSource & Scoped Dual-Track Store', () => {
         keys: [key2]
       });
 
-    await source.scheduleDeletionForChats({
+    const scope = {
       sourceType: ChatSourceTypeEnum.app,
       sourceId: 'app-1',
       chatIds: ['wechat-fixed-chat', 'wechat-fixed-chat']
-    });
+    };
+    const afterKey = await source.scheduleDeletionPageForChats(scope);
+    expect(afterKey).toBe(key1);
+    expect(await source.scheduleDeletionPageForChats({ ...scope, afterKey })).toBeUndefined();
 
     expect(findKeysByPrefixMock).toHaveBeenCalledTimes(2);
     expect(findKeysByPrefixMock).toHaveBeenNthCalledWith(1, {
       bucketName: 'private',
-      prefix: 'tool-spill/app/app-1/wechat-fixed-chat/',
+      prefix: ['tool-spill/app/app-1/wechat-fixed-chat/'],
       limit: 500,
       tx: undefined
     });
     expect(findKeysByPrefixMock).toHaveBeenNthCalledWith(2, {
       bucketName: 'private',
-      prefix: 'tool-spill/app/app-1/wechat-fixed-chat/',
+      prefix: ['tool-spill/app/app-1/wechat-fixed-chat/'],
       afterKey: key1,
       limit: 500,
       tx: undefined
     });
-    expect(scheduleS3DeletionMock).toHaveBeenCalledTimes(1);
-    expect(scheduleS3DeletionMock).toHaveBeenCalledWith({
-      bucketName: 'private',
-      keys: [key1, key2],
-      delayMs: 0,
-      tx: undefined
-    });
+    expect(scheduleS3DeletionMock.mock.calls.map(([call]) => call.keys)).toEqual([[key1], [key2]]);
   });
 
   it('switches cleanly between in-memory ephemeral store (no chatId) and S3 store (with chatId) and enforces quotas', async () => {

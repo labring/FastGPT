@@ -229,9 +229,11 @@ export class MongoChatCheckpointRepository
   async deleteBySource({
     sourceType,
     sourceId,
+    limit,
     tx
   }: DbWriteOptions & {
     sourceType: ChatSourceTypeEnum;
+    limit?: number;
     sourceId: string;
   }): Promise<number> {
     const txOpts = this.txOpts(tx);
@@ -239,6 +241,9 @@ export class MongoChatCheckpointRepository
     if (sourceOid === null) {
       return 0;
     }
-    return this.deleteManyCount({ sourceType, sourceId: sourceOid }, txOpts);
+    const filter = { sourceType, sourceId: sourceOid };
+    return limit === undefined
+      ? this.deleteManyCount(filter, txOpts)
+      : this.deleteManyPage({ filter, limit, txOpts });
   }
 }

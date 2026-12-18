@@ -1,4 +1,5 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
 import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
 import { ChatItemResponseRepoToken } from '@fastgpt/dal/db/repos/chatItemResponse/repo';
@@ -6,8 +7,12 @@ import { ChatSubagentItemRepoToken } from '@fastgpt/dal/db/repos/chatSubagentIte
 import { ChatCheckpointRepoToken } from '@fastgpt/dal/db/repos/chatCheckpoint/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
-import type { ChatExpiredCleanupItemDTO } from '@fastgpt/dal/db/repos/chat/repo.type';
-import type { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
+import type {
+  ChatCleanupBatch,
+  ChatExpiredCleanupItemDTO
+} from '@fastgpt/dal/db/repos/chat/repo.type';
 import { getLogger, LogCategories } from '../../common/logger';
 import { getS3ChatSource } from '../../common/s3/sources/chat';
 import { getS3ToolOutputSpillSource } from '../../common/s3/sources/toolOutputSpill';
@@ -133,43 +138,131 @@ const getChatResourceUid = (chat: Pick<ChatResourceRecord, 'outLinkUid' | 'tmbId
   return uid ? String(uid) : undefined;
 };
 
-/** 统一清理指定来源下的聊天子表记录（`chat_item_responses`、`chat_subagent_items`、`chatitems`）。 */
-async function deleteChatChildRecordsBySource({
-  sourceType,
-  sourceId,
-  chatIds,
-  tx
-}: ChatSourceParams & {
-  chatIds?: string[];
-  tx?: DbSession;
-}) {
-  if (chatIds?.length === 0) return;
+/** 消息、响应和子代理表共用单批预算；会话和断点按最多 100 个会话收尾。 */
+const DELETE_PAGE_SIZE = 2000;
+const cleanupRepos = [
+  ChatRepoToken,
+  ChatItemResponseRepoToken,
+  ChatSubagentItemRepoToken,
+  ChatItemRepoToken,
+  ChatCheckpointRepoToken,
+  S3TtlRepoToken
+];
+type ChildPage = { table: number; afterKey?: string };
 
-  const resolvedSourceId = String(sourceId);
-  await injectRepo(ChatItemResponseRepoToken).deleteBySource({
-    sourceType,
-    sourceId: resolvedSourceId,
+/** 只推进已清空的表，事务回滚时由调用方用原游标重试。重启可从第一张表幂等重扫。 */
+async function deleteChildPage(
+  source: ChatSourceParams,
+  {
     chatIds,
-    tx
-  });
-  await injectRepo(ChatSubagentItemRepoToken).deleteBySource({
-    sourceType,
-    sourceId: resolvedSourceId,
-    chatIds,
-    tx
-  });
-  await injectRepo(ChatItemRepoToken).deleteBySource({
-    sourceType,
-    sourceId: resolvedSourceId,
-    chatIds,
-    tx
-  });
+    tx,
+    page = { table: 0 }
+  }: { chatIds?: string[]; tx?: DbSession; page?: ChildPage } = {}
+): Promise<ChildPage | undefined> {
+  const repos = [
+    injectRepo(ChatItemResponseRepoToken),
+    injectRepo(ChatSubagentItemRepoToken),
+    injectRepo(ChatItemRepoToken)
+  ];
+  let remaining = DELETE_PAGE_SIZE;
+  for (let table = page.table; table < repos.length; table++) {
+    const deleted = await repos[table].deleteBySource({ ...source, chatIds, limit: remaining, tx });
+    remaining -= deleted;
+    if (!remaining || (!tx && deleted > 0)) {
+      return { table };
+    }
+  }
+  if (chatIds) {
+    const afterKey = await getS3ToolOutputSpillSource().scheduleDeletionPageForChats({
+      ...source,
+      chatIds,
+      afterKey: page.afterKey,
+      tx
+    });
+    if (afterKey) return { table: repos.length, afterKey };
+  }
 }
 
-/**
- * 按来源分批硬删除。过期扫描只提供候选，每次事务重试都重新确认身份、版本和归属。
- * 主表、子表、断点与附件 Outbox 共用一个提交结果，避免活跃会话在复核前丢失消息。
- */
+/** 只有最后一页才释放 chatId。普通会话的主子表、断点、文件登记仍一次提交。 */
+async function deleteChatPage(
+  source: ChatSourceParams,
+  {
+    chats,
+    tx,
+    scope,
+    page
+  }: {
+    chats: readonly DeleteChatBatchItem[];
+    tx: DbSession;
+    scope?: ChatAccessScope;
+    page?: ChildPage;
+  }
+) {
+  const chatIds = [...new Set(chats.map((chat) => chat.chatId))];
+  const next = await deleteChildPage(source, { chatIds, tx, page });
+  if (next) return next;
+
+  const deleted = await injectRepo(ChatRepoToken).deleteBySource({ ...source, chatIds, scope, tx });
+  if ((scope || page) && deleted !== chatIds.length) {
+    throw new Error('Chat deletion no longer matches the confirmed batch');
+  }
+  await chatCheckpointService.deleteByChats({ ...source, chatIds, tx });
+
+  // 历史空键只精确匹配 Mongo 记录，不能扩大到用户级文件前缀。
+  const seen = new Set<string>();
+  const items = chats.flatMap(({ chatId, uId }) => {
+    if (!uId || !chatId) return [];
+    const key = JSON.stringify([chatId, uId]);
+    if (seen.has(key)) return [];
+    seen.add(key);
+    return [{ ...source, chatId, uId }];
+  });
+  if (items.length) await getS3ChatSource().scheduleChatFilesDeletionByPrefixes({ items, tx });
+}
+
+/** 永远按首次提交的清理 ID 重读，已完成或已被整源删除的批次不得再按旧 chatId 继续。 */
+async function finishCleanupBatch(
+  batch: ChatCleanupBatch,
+  { page = { table: 0 }, assertValid }: { page?: ChildPage; assertValid?: () => void }
+) {
+  const source = { sourceType: batch.sourceType, sourceId: batch.sourceId };
+  let next: ChildPage | undefined = page;
+  while (next) {
+    assertValid?.();
+    const current: ChildPage = next;
+    next = await runInTransaction(
+      async (tx) => {
+        const rows = await injectRepo(ChatRepoToken).listCleanupBatch({ ...batch, tx });
+        if (!rows.length) return;
+        return deleteChatPage(source, { chats: rows.map(toDeleteItem), tx, page: current });
+      },
+      { repos: cleanupRepos }
+    );
+  }
+}
+
+function toDeleteItem(chat: ChatResourceRecord | ChatExpiredCleanupItemDTO) {
+  return { chatId: chat.chatId, uId: getChatResourceUid(chat) };
+}
+
+/** 仅兜底进程中断的跨事务清理。正常请求直接处理完，不依赖下一次过期扫描或套餐配置。 */
+export async function recoverChatCleanups(assertValid: () => void) {
+  const before = new Date(Date.now() - 10 * 60 * 1000);
+  for await (const batch of injectRepo(ChatRepoToken).iteratePendingCleanups(before)) {
+    assertValid();
+    try {
+      await finishCleanupBatch(batch, { assertValid });
+    } catch (error) {
+      assertValid();
+      getLogger(LogCategories.MODULE.CHAT.HISTORY).error('Chat cleanup recovery failed', {
+        ...batch,
+        error
+      });
+    }
+  }
+}
+
+/** 过期扫描只提供候选。首次事务每次重试都重新确认身份、版本和归属。 */
 export async function deleteChatBatchBySource(
   params: ChatSourceParams &
     (
@@ -183,22 +276,22 @@ export async function deleteChatBatchBySource(
 ) {
   if (!params.chats.length) return;
   const { sourceType, sourceId } = params;
-  const resolvedSourceId = String(sourceId);
+  const source = { sourceType, sourceId: String(sourceId) };
   const chatRepo = injectRepo(ChatRepoToken);
   for (let i = 0; i < params.chats.length; i += CHAT_DELETE_TX_BATCH_SIZE) {
     const batchSize = Math.min(CHAT_DELETE_TX_BATCH_SIZE, params.chats.length - i);
-    await runInTransaction(
+    const pending = await runInTransaction(
       async (tx) => {
         const batchChats: readonly DeleteChatBatchItem[] = params.retention
           ? (
               await chatRepo.confirmExpiredForCleanup({
                 sourceType,
-                sourceId: resolvedSourceId,
+                sourceId: source.sourceId,
                 ...params.retention,
                 candidates: params.chats.slice(i, i + CHAT_DELETE_TX_BATCH_SIZE),
                 tx
               })
-            ).map((chat) => ({ chatId: chat.chatId, uId: getChatResourceUid(chat) }))
+            ).map(toDeleteItem)
           : params.chats.slice(i, i + CHAT_DELETE_TX_BATCH_SIZE);
         if (params.retention && batchChats.length < batchSize) {
           getLogger(LogCategories.MODULE.CHAT.HISTORY).warn(
@@ -206,73 +299,26 @@ export async function deleteChatBatchBySource(
             {
               teamId: params.retention.teamId,
               sourceType,
-              sourceId: resolvedSourceId,
+              sourceId: source.sourceId,
               skipped: batchSize - batchChats.length
             }
           );
         }
         if (!batchChats.length) return;
-        const batchChatIds = [...new Set(batchChats.map((item) => item.chatId))];
-        const batchFileItems: Array<{
-          sourceType: ChatSourceTypeEnum;
-          sourceId: string;
-          chatId: string;
-          uId: string;
-        }> = [];
-        const seenFileKeys = new Set<string>();
-        for (const item of batchChats) {
-          // 旧空键只在 Mongo 中精确匹配，不能扩大到用户级文件前缀。
-          if (!item.uId || item.chatId === '') continue;
-          const key = JSON.stringify([item.chatId, item.uId]);
-          if (seenFileKeys.has(key)) continue;
-          seenFileKeys.add(key);
-          batchFileItems.push({
-            sourceType,
-            sourceId: resolvedSourceId,
-            chatId: item.chatId,
-            uId: item.uId
-          });
-        }
-        await deleteChatChildRecordsBySource({
-          sourceType,
-          sourceId: resolvedSourceId,
-          chatIds: batchChatIds,
-          tx
-        });
-        const deleted = await chatRepo.deleteBySource({
-          sourceType,
-          sourceId: resolvedSourceId,
-          chatIds: batchChatIds,
-          scope: params.retention ? { teamId: params.retention.teamId } : params.scope,
-          tx
-        });
-        if (params.retention && deleted !== batchChatIds.length)
-          throw new Error('Expired chat deletion no longer matches the confirmed batch');
-        await chatCheckpointService.deleteByChats({
-          sourceType,
-          sourceId: resolvedSourceId,
-          chatIds: batchChatIds,
-          tx
-        });
-        if (batchFileItems.length > 0) {
-          // 明确边界：单/批量会话附件直接按前缀批量登记 0s Outbox，不处理可复用 chatId 重建后的重放隔离，
-          // 避免引入事务外 S3 列举快照与高昂删除延迟；若旧任务重放可能清理同前缀下新建附件。
-          await getS3ChatSource().scheduleChatFilesDeletionByPrefixes({
-            items: batchFileItems,
-            tx
-          });
-        }
-        // 单会话快照清理通过 s3_ttls 覆盖索引分页按确切对象 key 登记 Outbox，
-        // 既不加载 chatitems.value，也避免复用 chatId（如微信入口）重建后被延迟前缀删除误伤。
-        await getS3ToolOutputSpillSource().scheduleDeletionForChats({
-          sourceType,
-          sourceId: resolvedSourceId,
-          chatIds: batchChatIds,
-          tx
-        });
+        const scope = params.retention ? { teamId: params.retention.teamId } : params.scope;
+        const next = await deleteChatPage(source, { chats: batchChats, tx, scope });
+        if (!next) return;
+
+        // 第一页和标记原子提交。并发续聊更新父行会触发事务重试，避免活跃会话被部分删除。
+        const batch = { ...source, cleanupId: createEntityId() };
+        const chatIds = [...new Set(batchChats.map((chat) => chat.chatId))];
+        const matched = await chatRepo.markCleanupBatch({ ...batch, chatIds, scope, tx });
+        if (matched !== chatIds.length) throw new Error('Chat cleanup ownership changed');
+        return { batch, next };
       },
-      { dialect: 'mongo' }
+      { repos: cleanupRepos }
     );
+    if (pending) await finishCleanupBatch(pending.batch, { page: pending.next });
   }
 }
 
@@ -291,6 +337,13 @@ export async function rebindChatId({
   const resolvedSourceId = String(sourceId);
   await runInTransaction(
     async (tx) => {
+      const chat = await injectRepo(ChatRepoToken).findPublishSourceGuardBySourceChatId({
+        sourceType,
+        sourceId: resolvedSourceId,
+        chatId: oldChatId,
+        tx
+      });
+      if (chat?.cleanupId) throw ChatErrEnum.chatIsGenerating;
       await injectRepo(ChatRepoToken).reassignChatId({
         sourceType,
         sourceId: resolvedSourceId,
@@ -338,6 +391,66 @@ export async function rebindChatId({
   );
 }
 
+/** 整源删除的父资源已标删。先在事务外逐页清消息，断点和会话分批提交，最后登记整源前缀。 */
+async function deleteWholeSource(source: ChatSourceParams) {
+  let page = await deleteChildPage(source);
+  while (page) page = await deleteChildPage(source, { page });
+
+  const params = { ...source, limit: DELETE_PAGE_SIZE };
+  let more: boolean;
+  do {
+    more = await runInTransaction(
+      async (tx) => {
+        const checkpoints = await chatCheckpointService.deleteBySource({ ...params, tx });
+        const remaining = DELETE_PAGE_SIZE - checkpoints;
+        if (!remaining) return true;
+        const deleted = await injectRepo(ChatRepoToken).deleteBySource({
+          ...source,
+          limit: remaining,
+          tx
+        });
+        if (deleted === remaining) return true;
+        await getS3ChatSource().scheduleChatFilesDeletionByPrefix({ ...source, tx });
+        await getS3ToolOutputSpillSource().scheduleDeletionByPrefix({ ...source, tx });
+        return false;
+      },
+      { repos: cleanupRepos }
+    );
+  } while (more);
+}
+
+/** 仅资源级授权可走孤儿兜底。每页复查有无新父会话，不能把孤儿删除扩大到新会话。 */
+async function deleteOrphans(source: ChatSourceParams, chatIds?: string[]) {
+  let page: ChildPage | undefined = { table: 0 };
+  while (page) {
+    const current = page;
+    page = await runInTransaction(
+      async (tx): Promise<ChildPage | undefined> => {
+        const parents = await injectRepo(ChatRepoToken).listAccessRecordsBySource({
+          ...source,
+          chatIds,
+          tx
+        });
+        if (parents.length) return;
+        const next = await deleteChildPage(source, { chatIds, tx, page: current });
+        if (next) return next;
+        if (chatIds) {
+          await chatCheckpointService.deleteByChats({ ...source, chatIds, tx });
+        } else {
+          const deleted = await chatCheckpointService.deleteBySource({
+            ...source,
+            limit: DELETE_PAGE_SIZE,
+            tx
+          });
+          if (deleted === DELETE_PAGE_SIZE) return current;
+          await getS3ToolOutputSpillSource().scheduleDeletionByPrefix({ ...source, tx });
+        }
+      },
+      { repos: cleanupRepos }
+    );
+  }
+}
+
 /**
  * 按统一 chat source 硬删除标准 chat 资源。
  *
@@ -358,33 +471,8 @@ export async function deleteChatResourcesBySource({
   const chatRepo = injectRepo(ChatRepoToken);
   const resolvedSourceId = String(sourceId);
 
-  if (!chatIds?.length && !scope) {
-    // 整源清理（如删 App / Skill）可能含海量历史子表记录：直接跳过主表查询，先删子表避免单事务超限，
-    // 再在删除主表会话的同一事务内登记整源 prefixKey（0s）并在提交后立即冲刷。
-    await deleteChatChildRecordsBySource({ sourceType, sourceId: resolvedSourceId });
-    await runInTransaction(
-      async (tx) => {
-        await chatRepo.deleteBySource({ sourceType, sourceId: resolvedSourceId, tx });
-        await chatCheckpointService.deleteBySource({
-          sourceType,
-          sourceId: resolvedSourceId,
-          tx
-        });
-        await getS3ChatSource().scheduleChatFilesDeletionByPrefix({
-          sourceType,
-          sourceId: resolvedSourceId,
-          tx
-        });
-        await getS3ToolOutputSpillSource().scheduleDeletionByPrefix({
-          sourceType,
-          sourceId: resolvedSourceId,
-          tx
-        });
-      },
-      { dialect: 'mongo' }
-    );
-    return;
-  }
+  const source = { sourceType, sourceId: resolvedSourceId };
+  if (!chatIds && !scope) return deleteWholeSource(source);
 
   const rawChatList: ChatResourceRecord[] = await chatRepo.listAccessRecordsBySource({
     sourceType,
@@ -399,46 +487,18 @@ export async function deleteChatResourcesBySource({
   const isMemberOrOutLinkScope = scope?.tmbId !== undefined || scope?.outLinkUid !== undefined;
   if (isMemberOrOutLinkScope && !rawChatList.length) return;
 
+  if (!chatIds && !rawChatList.length) return deleteOrphans(source);
+
   const chatById = new Map(rawChatList.map((chat) => [chat.chatId, chat]));
-  const targetChatIds =
-    !isMemberOrOutLinkScope && chatIds?.length
-      ? Array.from(new Set(chatIds))
-      : Array.from(chatById.keys());
-
-  if (targetChatIds.length === 0) {
-    // 资源级授权下未指定 chatIds 且未命中父会话，但可能存在孤立子表记录，保持单事务按整源兜底清理。
-    await runInTransaction(
-      async (tx) => {
-        await deleteChatChildRecordsBySource({ sourceType, sourceId: resolvedSourceId, tx });
-        await chatRepo.deleteBySource({
-          sourceType,
-          sourceId: resolvedSourceId,
-          scope,
-          tx
-        });
-        await chatCheckpointService.deleteBySource({
-          sourceType,
-          sourceId: resolvedSourceId,
-          tx
-        });
-        await getS3ToolOutputSpillSource().scheduleDeletionByPrefix({
-          sourceType,
-          sourceId: resolvedSourceId,
-          tx
-        });
-      },
-      { dialect: 'mongo' }
-    );
-    return;
+  if (!isMemberOrOutLinkScope && chatIds) {
+    const missing = [...new Set(chatIds)].filter((id) => !chatById.has(id));
+    for (let i = 0; i < missing.length; i += CHAT_DELETE_TX_BATCH_SIZE) {
+      await deleteOrphans(source, missing.slice(i, i + CHAT_DELETE_TX_BATCH_SIZE));
+    }
   }
-
   await deleteChatBatchBySource({
-    sourceType,
-    sourceId: resolvedSourceId,
-    chats: targetChatIds.map((chatId) => {
-      const chat = chatById.get(chatId);
-      return { chatId, uId: chat ? getChatResourceUid(chat) : undefined };
-    }),
+    ...source,
+    chats: [...chatById.values()].map(toDeleteItem),
     scope
   });
 }

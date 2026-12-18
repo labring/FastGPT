@@ -77,6 +77,8 @@ export const updateChatPublishSource = async (
       ) {
         throw ChatErrEnum.unAuthChat;
       }
+      // 长会话硬删期间保留旧逻辑键，避免新一轮消息写入正在清理的子表。
+      if (chat.cleanupId) throw ChatErrEnum.chatIsGenerating;
       const matched = await chatRepo.compareAndSetPublishSource({
         data: {
           ...baseWriteData,

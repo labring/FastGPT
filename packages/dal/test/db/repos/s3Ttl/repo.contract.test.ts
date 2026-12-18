@@ -1059,6 +1059,23 @@ describe.each(backends)('S3TtlRepository contract ($name)', (backend) => {
       keys: ['tool-spill/app/a1/chat1/sp_00000003.json.gz']
     });
 
+    // 多个会话共用一次范围查询。游标位于第一个前缀内时，第二个前缀不能丢失或重复。
+    const { result: combined, explained: plan } = await explainActualFindQuery(() =>
+      repo.findKeysByPrefix({
+        bucketName: 'fastgpt-private',
+        prefix: ['tool-spill/app/a1/chat10/', 'tool-spill/app/a1/chat1/'],
+        afterKey: prefixPage1.nextAfterKey,
+        limit: 2
+      })
+    );
+    expect(combined.keys).toEqual([
+      'tool-spill/app/a1/chat1/sp_00000003.json.gz',
+      'tool-spill/app/a1/chat10/sp_99999999.json.gz'
+    ]);
+    expect(plan.usesIndex('bucketName_1_minioKey_1')).toBe(true);
+    expect(plan.hasSort).toBe(false);
+    expect(plan.explain.executionStats.totalDocsExamined).toBe(0);
+
     // 验证 5,000 条同一毫秒到期记录全程保留且按默认 500 分页（共 10 页）时：
     // 1) 首/中/末页均按真实投影与 limit 走 fg_s3_ttls_expired_time_id IXSCAN、零内存 SORT，且 totalKeysExamined 与 totalDocsExamined 均有界（<= 501）；
     // 2) 游标大小固定为 { expiredTime, id } 且全量 5,000 条无重不漏。

@@ -93,6 +93,8 @@ export type ChatCheckpointRepository = {
   /** 按资源归属整源删除全部断点（删除 App / Skill）。 */
   deleteBySource: (
     params: DbWriteOptions & {
+      /** 指定时只删一页实际记录，调用方负责继续清理。 */
+      limit?: number;
       sourceType: ChatSourceTypeEnum;
       sourceId: string;
     }

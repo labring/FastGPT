@@ -339,23 +339,26 @@ export class MongoS3TtlRepository
     const readOpts = this.readOpts({ tx });
     const parsed = FindS3TtlKeysByPrefixInputSchema.parse(input);
     const limit = parsed.limit ?? S3_TTL_BATCH_KEYS_CHUNK_SIZE;
-    // S3TtlPrefixKeySchema 强制 prefix 以 '/'（0x2F）结尾，替换为下一码点 '0'（0x30）即可精确构造闭开前缀区间 [prefix, upperBound)。
-    const upperBound = `${parsed.prefix.slice(0, -1)}0`;
-    if (parsed.afterKey !== undefined && parsed.afterKey >= upperBound) {
-      return { keys: [] };
-    }
-
-    const minioKeyFilter =
-      parsed.afterKey !== undefined && parsed.afterKey >= parsed.prefix
-        ? { $gt: parsed.afterKey, $lt: upperBound }
-        : { $gte: parsed.prefix, $lt: upperBound };
-
-    // 复用复合索引 { bucketName: 1, minioKey: 1 } 与纯 minioKey 覆盖投影（_id: 0），实现零回表、零内存 SORT 的有界游标分页。
+    // prefix 以 '/' 结尾，替换为下一码点 '0' 形成精确区间。多个会话合并查询，
+    // 由 Mongo 按索引的字符串顺序统一翻页，避免每个会话单独往返。
+    const prefixes = Array.isArray(parsed.prefix) ? parsed.prefix : [parsed.prefix];
+    // 直接裁剪区间，避免单独的全局 $gt 与前缀范围竞争索引而引发回表。
+    const after = parsed.afterKey && Buffer.from(parsed.afterKey);
+    const ranges = prefixes.flatMap((prefix) => {
+      const upper = `${prefix.slice(0, -1)}0`;
+      if (after && after.compare(Buffer.from(upper)) >= 0) return [];
+      const lower =
+        after && after.compare(Buffer.from(prefix)) >= 0
+          ? { $gt: parsed.afterKey }
+          : { $gte: prefix };
+      return [{ minioKey: { ...lower, $lt: upper } }];
+    });
+    if (!ranges.length) return { keys: [] };
     const rawRows = await this.model
       .find(
         {
           bucketName: parsed.bucketName,
-          minioKey: minioKeyFilter
+          $or: ranges
         },
         { _id: 0, minioKey: 1 },
         readOpts

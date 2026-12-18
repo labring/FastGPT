@@ -147,7 +147,7 @@ export type FindPendingS3TtlKeysInput = z.input<typeof FindPendingS3TtlKeysInput
 
 export const FindS3TtlKeysByPrefixInputSchema = z.object({
   bucketName: S3TtlKeyInputSchema.shape.bucketName,
-  prefix: S3TtlPrefixKeySchema,
+  prefix: z.union([S3TtlPrefixKeySchema, z.array(S3TtlPrefixKeySchema).min(1).max(100)]),
   afterKey: z.string().min(1).optional(),
   limit: z.number().int().positive().max(S3_TTL_BATCH_KEYS_CHUNK_SIZE).optional()
 });
