@@ -187,6 +187,7 @@ export class OceanBaseTimerLockRepository
       .select(['_id', 'timer_id', 'expired_time', 'owner_token'])
       .where('_id', '=', id)
       .where('timer_id', '=', parsed.timerId)
+      .where('owner_token', '=', ownerToken)
       .executeTakeFirst();
 
     return this.parseNullable(
