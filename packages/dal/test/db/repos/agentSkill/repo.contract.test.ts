@@ -1,3 +1,4 @@
+import { sql } from 'kysely';
 import { Schema, Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -14,18 +15,24 @@ import {
 } from '@fastgpt/dal/db/repos/agentSkill/repo.type';
 import { AppListSortEnum } from '@fastgpt/global/core/app/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DbRecordCorruptedError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
+import {
+  DbConfigurationError,
+  DbRecordCorruptedError,
+  DbUniqueConflictError
+} from '@fastgpt/dal/db/errors';
 import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
-import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
+import { getOceanBaseExecutor } from '@fastgpt/dal/db/oceanbase/base';
+import { coreOceanBaseDdls } from '@fastgpt/dal/db/repos/registry';
+import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
-  assertPhase1APureOceanBaseFailClosed,
   captureAndExplainMongoQuery,
   createContractBackends,
+  createMockOceanBaseKysely,
   createMongoTestHarness,
+  createOceanBaseTestHarness,
   inspectMongoExplainResult,
-  runPhase1AHybridVerification,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
@@ -34,96 +41,239 @@ import {
   agentSkillMongoCollection,
   type AgentSkillMongoDoc
 } from '../../../../db/repos/agentSkill/mongo/schema';
+import {
+  AGENT_SKILL_CATEGORY_OCEANBASE_DDL,
+  AGENT_SKILL_OCEANBASE_DDL,
+  AgentSkillCategoryTableName,
+  AgentSkillTableName,
+  type AgentSkillDatabase
+} from '../../../../db/repos/agentSkill/oceanbase/table';
 
-describe('AgentSkillRepository Phase 1A dialect, schema purity & contract guards', () => {
+describe('AgentSkillRepository OceanBase DDL & L0 SQL behavior', () => {
   afterEach(async () => {
     await closeDbRuntime();
   });
 
-  it('fails closed with DbConfigurationError under pure oceanbase dialect without fallbackMongo across all methods', async () => {
-    const repo = injectRepo(AgentSkillRepoToken);
-    const id = createEntityId();
+  it('declares native OceanBase utf8mb4_bin DDLs (including ER category table) with fg_ index naming', () => {
+    expect(AGENT_SKILL_OCEANBASE_DDL).toContain('CREATE TABLE IF NOT EXISTS `agent_skills`');
+    expect(AGENT_SKILL_OCEANBASE_DDL).toContain('`create_time` DATETIME(3) NULL');
+    expect(AGENT_SKILL_OCEANBASE_DDL).toContain('`update_time` DATETIME(3) NULL');
+    expect(AGENT_SKILL_OCEANBASE_DDL).toContain('`delete_time` DATETIME(3) NULL');
+    expect(AGENT_SKILL_OCEANBASE_DDL).toContain('KEY `fg_as_team_parent_del`');
+    expect(AGENT_SKILL_OCEANBASE_DDL).toContain('KEY `fg_as_src_team_ctime`');
+    expect(AGENT_SKILL_OCEANBASE_DDL).toContain('KEY `fg_as_src_team_utime`');
+    expect(AGENT_SKILL_OCEANBASE_DDL).toContain('KEY `fg_as_del_time`');
+    expect(AGENT_SKILL_OCEANBASE_DDL).toContain('KEY `fg_as_pending_create`');
+    expect(AGENT_SKILL_OCEANBASE_DDL).toContain('DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;');
 
-    await assertPhase1APureOceanBaseFailClosed({
-      invocations: [
-        () =>
-          repo.create({
-            data: {
-              source: AgentSkillSourceEnum.personal,
-              name: 'fail-closed',
-              teamId: id,
-              tmbId: id
-            }
-          }),
-        () => repo.findActiveById({ id }),
-        () => repo.findActiveTeamScopeById({ id }),
-        () => repo.findNodeById({ id }),
-        () => repo.findFolderPathNodeById({ id, teamId: id }),
-        () => repo.findTreeLinkById({ id }),
-        () => repo.findSummariesByIds({ ids: [id] }),
-        () => repo.findNameStatusesByIds({ ids: [id] }),
-        () => repo.findActiveIdsByIds({ ids: [id] }),
-        () => repo.findDeletedIdsByIds({ ids: [id] }),
-        () => repo.findChildrenLinksByParentIds({ teamId: id, parentIds: [id] }),
-        () => repo.findSubtree({ teamId: id, skillId: id, fields: ['_id'] }),
-        () => repo.findSubtree({ teamId: id, skillId: id }),
-        () => repo.listActivePersonalFolders({ teamId: id }),
-        () => repo.listTeamTransferItems({ teamId: id }),
-        () => repo.listTeamIds({ teamId: id }),
-        () => repo.markDeletedByTeam({ teamId: id }),
-        () => repo.countByTeam({ teamId: id }),
-        () => Array.fromAsync(repo.iteratePendingCreationSkills()),
-        () => Array.fromAsync(repo.iterateDeletionRoots()),
-        () => Array.fromAsync(repo.iterateDeletionRoots({ teamId: id })),
-        () =>
-          repo.existsActivePersonalSkillInFolders({
-            teamId: id,
-            skillIds: [id],
-            parentIds: [id]
-          }),
-        () => repo.listActive({ teamId: id }),
-        () => repo.updateMetadataById({ id, data: { name: 'x' } }),
-        () =>
-          repo.bindCurrentVersion({
-            id,
-            data: { currentVersionId: id, runtimeSkills: [] }
-          }),
-        () => repo.markCreationFailed({ id, error: 'boom' }),
-        () => repo.moveById({ id, parentId: null }),
-        () => repo.setInheritPermission({ id, teamId: id, inheritPermission: true }),
-        () => repo.setInheritPermission({ id, inheritPermission: true }),
-        () => repo.touchUpdateTimeById({ id }),
-        () =>
-          repo.updateOwnerAndInheritPermission({
-            id,
-            teamId: id,
-            tmbId: id,
-            inheritPermission: false
-          }),
-        () => repo.reassignOwnerByIds({ teamId: id, ids: [id], fromTmbId: id, toTmbId: id }),
-        () => repo.markDeletedByIds({ ids: [id] }),
-        () => repo.deleteByIds({ ids: [id], teamId: id })
-      ],
-      expectedMessagePattern: /AgentSkillRepository/
-    });
-  });
+    expect(AGENT_SKILL_CATEGORY_OCEANBASE_DDL).toContain(
+      'CREATE TABLE IF NOT EXISTS `agent_skill_categories`'
+    );
+    expect(AGENT_SKILL_CATEGORY_OCEANBASE_DDL).toContain('PRIMARY KEY (`skill_id`, `category`)');
+    expect(AGENT_SKILL_CATEGORY_OCEANBASE_DDL).toContain(
+      'KEY `fg_asc_cat_skill` (`category`, `skill_id`)'
+    );
+    expect(AGENT_SKILL_CATEGORY_OCEANBASE_DDL).toContain(
+      'DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;'
+    );
 
-  it('registers only mongo backend in Phase 1A even when FASTGPT_TEST_REQUIRED_OCEANBASE=1', () => {
     const backends = createContractBackends({
       mongoCollections: [agentSkillMongoCollection],
+      oceanBaseTables: [AgentSkillTableName, AgentSkillCategoryTableName],
+      oceanBaseDdls: coreOceanBaseDdls,
       env: {
         FASTGPT_TEST_OCEANBASE_URI: 'mysql://root@127.0.0.1:2881/test',
         FASTGPT_TEST_REQUIRED_OCEANBASE: '1'
       }
     });
+    expect(backends.map((entry) => entry.name)).toEqual(['mongo', 'oceanbase']);
+  });
 
-    expect(backends.map((entry) => entry.name)).toEqual(['mongo']);
+  it('compiles Kysely SQL cleanly, enforces category batching & same-owner short-circuit, and rejects foreign tx on all methods', async () => {
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    const skillId = createEntityId();
+
+    const { db, queries } = createMockOceanBaseKysely((q) => {
+      if (q.sql.includes('count(*)')) {
+        return { rows: [{ count: '1' }] };
+      }
+      if (q.sql.startsWith('select `skill_id`, `category` from `agent_skill_categories`')) {
+        return {
+          rows: [
+            { skill_id: skillId, category: AgentSkillCategoryEnum.tool },
+            { skill_id: skillId, category: AgentSkillCategoryEnum.coding }
+          ]
+        };
+      }
+      if (q.sql.includes('from `agent_skills`')) {
+        return {
+          rows: [
+            {
+              _id: skillId,
+              parent_id: null,
+              type: AgentSkillTypeEnum.skill,
+              inherit_permission: 1,
+              source: AgentSkillSourceEnum.personal,
+              name: 'Mock Skill',
+              description: 'desc',
+              avatar: null,
+              team_id: teamId,
+              tmb_id: tmbId,
+              create_time: new Date('2026-06-01T00:00:00Z'),
+              update_time: new Date('2026-06-01T00:00:00Z'),
+              delete_time: null,
+              current_version_id: null,
+              current_runtime_skills_json: '[]',
+              creation_status: AgentSkillCreationStatusEnum.ready,
+              creation_error: null
+            }
+          ]
+        };
+      }
+      return { rows: [] };
+    });
+
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => db
+    });
+
+    const repo = injectRepo(AgentSkillRepoToken);
+
+    // 1. listActive: category EXISTS + ESCAPE '!' LIKE + offset without limit emits MAX BIGINT limit
+    const active = await repo.listActive({
+      teamId,
+      category: AgentSkillCategoryEnum.tool,
+      searchKey: '100%_a!',
+      paged: true,
+      offset: 2,
+      includeTotal: false
+    });
+    expect(active.list[0]?.category).toEqual([
+      AgentSkillCategoryEnum.tool,
+      AgentSkillCategoryEnum.coding
+    ]);
+    const listSql = queries.find((q) => q.sql.includes("ESCAPE '!'"))?.sql ?? '';
+    expect(listSql).toContain('exists (select `skill_id` from `agent_skill_categories`');
+    expect(listSql).toContain('limit 18446744073709551615 offset ?');
+    expect(queries.find((q) => q.sql.includes("ESCAPE '!'"))?.parameters).toContain('%100!%!_a!!%');
+
+    // 2. findSubtree 不含 category 字段时不查 agent_skill_categories
+    const queryCountBefore = queries.length;
+    await repo.findSubtree({ teamId, skillId, fields: ['_id', 'parentId'] });
+    expect(
+      queries.slice(queryCountBefore).some((q) => q.sql.includes('agent_skill_categories'))
+    ).toBe(false);
+
+    // 3. reassignOwnerByIds 同负责人短路径返回 0 且零 SQL
+    const beforeReassign = queries.length;
+    expect(
+      await repo.reassignOwnerByIds({
+        teamId,
+        ids: [skillId],
+        fromTmbId: tmbId,
+        toTmbId: tmbId
+      })
+    ).toBe(0);
+    expect(queries.length).toBe(beforeReassign);
+
+    // 4. 全部 31 个仓储方法（含早退分支）在收到外方言 / log DbSession 时 fail-closed
+    const foreignMongo = createManagedDbSession({
+      dialect: 'mongo',
+      datasource: 'main',
+      nativeTx: { engine: 'mongo-mock' }
+    });
+    const foreignLog = createManagedDbSession({
+      dialect: 'oceanbase',
+      datasource: 'log',
+      nativeTx: { engine: 'ob-log-mock' }
+    });
+    try {
+      for (const badTx of [foreignMongo.session, foreignLog.session]) {
+        const invocations: Array<() => Promise<unknown>> = [
+          () =>
+            repo.create({
+              data: {
+                source: AgentSkillSourceEnum.personal,
+                name: 'bad',
+                teamId,
+                tmbId
+              },
+              tx: badTx
+            }),
+          () => repo.findActiveById({ id: 'bad', tx: badTx }),
+          () => repo.findActiveTeamScopeById({ id: 'bad', tx: badTx }),
+          () => repo.findNodeById({ id: 'bad', tx: badTx }),
+          () => repo.findFolderPathNodeById({ id: 'bad', teamId, tx: badTx }),
+          () => repo.findTreeLinkById({ id: 'bad', tx: badTx }),
+          () => repo.findSummariesByIds({ ids: [], tx: badTx }),
+          () => repo.findNameStatusesByIds({ ids: [], tx: badTx }),
+          () => repo.findActiveIdsByIds({ ids: [], tx: badTx }),
+          () => repo.findDeletedIdsByIds({ ids: [], tx: badTx }),
+          () => repo.findChildrenLinksByParentIds({ teamId, parentIds: [], tx: badTx }),
+          () => repo.findSubtree({ teamId: 'bad', skillId, fields: ['_id'], tx: badTx }),
+          () => repo.findSubtree({ teamId: 'bad', skillId, tx: badTx }),
+          () => repo.listActivePersonalFolders({ teamId: 'bad', tx: badTx }),
+          () => repo.listTeamTransferItems({ teamId: 'bad', tx: badTx }),
+          () => repo.listTeamIds({ teamId: 'bad', tx: badTx }),
+          () => repo.countByTeam({ teamId: 'bad', tx: badTx }),
+          () => Array.fromAsync(repo.iteratePendingCreationSkills({ tx: badTx })),
+          () =>
+            repo.existsActivePersonalSkillInFolders({
+              teamId,
+              skillIds: [],
+              parentIds: [skillId],
+              tx: badTx
+            }),
+          () => repo.listActive({ teamId: 'bad', tx: badTx }),
+          () => repo.updateMetadataById({ id: 'bad', data: { name: 'x' }, tx: badTx }),
+          () =>
+            repo.bindCurrentVersion({
+              id: 'bad',
+              data: { currentVersionId: skillId, runtimeSkills: [] },
+              tx: badTx
+            }),
+          () => repo.markCreationFailed({ id: 'bad', error: 'x', tx: badTx }),
+          () => repo.moveById({ id: 'bad', parentId: null, tx: badTx }),
+          () => repo.setInheritPermission({ id: 'bad', inheritPermission: true, tx: badTx }),
+          () => repo.touchUpdateTimeById({ id: 'bad', tx: badTx }),
+          () =>
+            repo.updateOwnerAndInheritPermission({
+              id: 'bad',
+              tmbId,
+              inheritPermission: true,
+              tx: badTx
+            }),
+          () =>
+            repo.reassignOwnerByIds({
+              teamId,
+              ids: [],
+              fromTmbId: tmbId,
+              toTmbId: tmbId,
+              tx: badTx
+            }),
+          () => repo.markDeletedByIds({ ids: [], tx: badTx }),
+          () => repo.markDeletedByTeam({ teamId: 'bad', tx: badTx }),
+          () => repo.deleteByIds({ ids: [], teamId, tx: badTx })
+        ];
+        for (const run of invocations) {
+          await expect(run()).rejects.toThrow(DbConfigurationError);
+        }
+      }
+    } finally {
+      await foreignMongo.dispose();
+      await foreignLog.dispose();
+    }
   });
 });
 
-describe('AgentSkillRepository live contract (Phase 1A MongoDB)', () => {
+describe('AgentSkillRepository live contract (MongoDB & OceanBase)', () => {
   const backends = createContractBackends({
-    mongoCollections: [agentSkillMongoCollection]
+    mongoCollections: [agentSkillMongoCollection],
+    oceanBaseTables: [AgentSkillTableName, AgentSkillCategoryTableName],
+    oceanBaseDdls: coreOceanBaseDdls
   });
 
   for (const backend of backends) {
@@ -148,9 +298,6 @@ describe('AgentSkillRepository live contract (Phase 1A MongoDB)', () => {
         const teamId2 = createEntityId();
         const tmbId1 = createEntityId();
         const tmbId2 = createEntityId();
-        const model = getDbRuntime().bindMongoModel<AgentSkillMongoDoc, Model<AgentSkillMongoDoc>>(
-          agentSkillMongoCollection
-        );
 
         // 1. 非法 ID 与空数组早退守卫
         expect(await repo.findActiveById({ id: 'bad-id' })).toBeNull();
@@ -305,16 +452,46 @@ describe('AgentSkillRepository live contract (Phase 1A MongoDB)', () => {
           }
         });
 
-        const rawDoc = await model.collection.findOne({ _id: new Types.ObjectId(skillId) });
-        expect(rawDoc).not.toBeNull();
-        expect(rawDoc?._id).toBeInstanceOf(Types.ObjectId);
-        expect(rawDoc?.parentId).toBeInstanceOf(Types.ObjectId);
-        expect(rawDoc?.teamId).toBeInstanceOf(Types.ObjectId);
-        expect(rawDoc?.tmbId).toBeInstanceOf(Types.ObjectId);
-        expect(rawDoc?.createTime).toBeInstanceOf(Date);
-        expect(rawDoc?.updateTime).toBeInstanceOf(Date);
-        expect(rawDoc?.deleteTime).toBeNull();
-        expect(Object.hasOwn(rawDoc ?? {}, '__v')).toBe(false);
+        if (ctx.dialect === 'mongo') {
+          const model = getDbRuntime().bindMongoModel<
+            AgentSkillMongoDoc,
+            Model<AgentSkillMongoDoc>
+          >(agentSkillMongoCollection);
+          const rawDoc = await model.collection.findOne({ _id: new Types.ObjectId(skillId) });
+          expect(rawDoc).not.toBeNull();
+          expect(rawDoc?._id).toBeInstanceOf(Types.ObjectId);
+          expect(rawDoc?.parentId).toBeInstanceOf(Types.ObjectId);
+          expect(rawDoc?.teamId).toBeInstanceOf(Types.ObjectId);
+          expect(rawDoc?.tmbId).toBeInstanceOf(Types.ObjectId);
+          expect(rawDoc?.createTime).toBeInstanceOf(Date);
+          expect(rawDoc?.updateTime).toBeInstanceOf(Date);
+          expect(rawDoc?.deleteTime).toBeNull();
+          expect(Object.hasOwn(rawDoc ?? {}, '__v')).toBe(false);
+        } else {
+          const obExecutor = getOceanBaseExecutor<AgentSkillDatabase>({
+            datasource: 'main'
+          });
+          const rawRow = await obExecutor
+            .selectFrom(AgentSkillTableName)
+            .selectAll()
+            .where('_id', '=', skillId)
+            .executeTakeFirst();
+          expect(rawRow?._id).toBe(skillId);
+          expect(rawRow?.parent_id).toBe(folderId);
+          expect(rawRow?.team_id).toBe(teamId1);
+          expect(rawRow?.tmb_id).toBe(tmbId1);
+          expect(rawRow?.delete_time).toBeNull();
+          const catRows = await obExecutor
+            .selectFrom(AgentSkillCategoryTableName)
+            .select(['category', 'position'])
+            .where('skill_id', '=', skillId)
+            .orderBy('position', 'asc')
+            .execute();
+          expect(catRows).toEqual([
+            { category: AgentSkillCategoryEnum.coding, position: 0 },
+            { category: AgentSkillCategoryEnum.tool, position: 1 }
+          ]);
+        }
 
         const systemSkill = await repo.create({
           data: {
@@ -409,11 +586,26 @@ describe('AgentSkillRepository live contract (Phase 1A MongoDB)', () => {
         const pendingBefore = await Array.fromAsync(repo.iteratePendingCreationSkills());
         expect(pendingBefore.map((row) => row._id)).toEqual([skillId]);
 
-        // 先设历史 creationPayload 确认 bindCurrentVersion(markReady: true) 同步清理
-        await model.collection.updateOne(
-          { _id: new Types.ObjectId(skillId) },
-          { $set: { creationPayload: { legacy: true }, creationError: 'transient' } }
-        );
+        // 先设历史 creationPayload / creationError 确认 bindCurrentVersion(markReady: true) 同步清理
+        if (ctx.dialect === 'mongo') {
+          const model = getDbRuntime().bindMongoModel<
+            AgentSkillMongoDoc,
+            Model<AgentSkillMongoDoc>
+          >(agentSkillMongoCollection);
+          await model.collection.updateOne(
+            { _id: new Types.ObjectId(skillId) },
+            { $set: { creationPayload: { legacy: true }, creationError: 'transient' } }
+          );
+        } else {
+          const obExecutor = getOceanBaseExecutor<AgentSkillDatabase>({
+            datasource: 'main'
+          });
+          await obExecutor
+            .updateTable(AgentSkillTableName)
+            .set({ creation_error: 'transient' })
+            .where('_id', '=', skillId)
+            .executeTakeFirst();
+        }
         expect(
           await repo.bindCurrentVersion({
             id: skillId,
@@ -428,9 +620,28 @@ describe('AgentSkillRepository live contract (Phase 1A MongoDB)', () => {
           })
         ).toBe(true);
 
-        const rawAfterReady = await model.collection.findOne({ _id: new Types.ObjectId(skillId) });
-        expect(Object.hasOwn(rawAfterReady ?? {}, 'creationError')).toBe(false);
-        expect(Object.hasOwn(rawAfterReady?.currentRuntimeSkills?.[0] ?? {}, '_id')).toBe(false);
+        if (ctx.dialect === 'mongo') {
+          const model = getDbRuntime().bindMongoModel<
+            AgentSkillMongoDoc,
+            Model<AgentSkillMongoDoc>
+          >(agentSkillMongoCollection);
+          const rawAfterReady = await model.collection.findOne({
+            _id: new Types.ObjectId(skillId)
+          });
+          expect(Object.hasOwn(rawAfterReady ?? {}, 'creationError')).toBe(false);
+          expect(Object.hasOwn(rawAfterReady?.currentRuntimeSkills?.[0] ?? {}, '_id')).toBe(false);
+        } else {
+          const obExecutor = getOceanBaseExecutor<AgentSkillDatabase>({
+            datasource: 'main'
+          });
+          const rawAfterReady = await obExecutor
+            .selectFrom(AgentSkillTableName)
+            .select(['creation_error', 'creation_status'])
+            .where('_id', '=', skillId)
+            .executeTakeFirst();
+          expect(rawAfterReady?.creation_error).toBeNull();
+          expect(rawAfterReady?.creation_status).toBe(AgentSkillCreationStatusEnum.ready);
+        }
 
         // 已 ready 且绑定版本的记录，markCreationFailed 必须原子拒绝
         expect(
@@ -773,29 +984,108 @@ describe('AgentSkillRepository live contract (Phase 1A MongoDB)', () => {
         const count = 505;
         const now = new Date('2026-06-10T00:00:00.000Z');
 
-        const docs = Array.from({ length: count }, (_, idx) => ({
-          _id: new Types.ObjectId(),
-          parentId: new Types.ObjectId(parentId),
-          type: AgentSkillTypeEnum.skill,
-          inheritPermission: true,
-          source: AgentSkillSourceEnum.personal,
-          name: `chunk-skill-${idx}`,
-          description: '',
-          teamId: new Types.ObjectId(teamId),
-          tmbId: new Types.ObjectId(fromTmbId),
-          category: [],
-          createTime: now,
-          updateTime: now,
-          deleteTime: null,
-          currentRuntimeSkills: [],
-          creationStatus: AgentSkillCreationStatusEnum.ready
-        }));
+        if (ctx.dialect === 'mongo') {
+          const docs = Array.from({ length: count }, (_, idx) => ({
+            _id: new Types.ObjectId(),
+            parentId: new Types.ObjectId(parentId),
+            type: AgentSkillTypeEnum.skill,
+            inheritPermission: true,
+            source: AgentSkillSourceEnum.personal,
+            name: `chunk-skill-${idx}`,
+            description: '',
+            teamId: new Types.ObjectId(teamId),
+            tmbId: new Types.ObjectId(fromTmbId),
+            category: [],
+            createTime: now,
+            updateTime: now,
+            deleteTime: null,
+            currentRuntimeSkills: [],
+            creationStatus: AgentSkillCreationStatusEnum.ready
+          }));
 
-        const model = getDbRuntime().bindMongoModel<AgentSkillMongoDoc, Model<AgentSkillMongoDoc>>(
-          agentSkillMongoCollection
-        );
-        await model.collection.insertMany(docs);
-        const ids = docs.map((doc) => doc._id.toHexString());
+          const model = getDbRuntime().bindMongoModel<
+            AgentSkillMongoDoc,
+            Model<AgentSkillMongoDoc>
+          >(agentSkillMongoCollection);
+          await model.collection.insertMany(docs);
+          const ids = docs.map((doc) => doc._id.toHexString());
+
+          expect(await repo.findSummariesByIds({ ids, teamId })).toHaveLength(count);
+          expect(await repo.findNameStatusesByIds({ ids, includeDeleted: true })).toHaveLength(
+            count
+          );
+          expect(await repo.findActiveIdsByIds({ ids, teamId, allowSystem: true })).toHaveLength(
+            count
+          );
+          expect(
+            await repo.findChildrenLinksByParentIds({
+              teamId,
+              parentIds: [parentId, ...ids.slice(0, 504)]
+            })
+          ).toHaveLength(count);
+          expect(
+            await repo.existsActivePersonalSkillInFolders({
+              teamId,
+              skillIds: ids,
+              parentIds: [parentId]
+            })
+          ).toBe(true);
+          expect(
+            await repo.reassignOwnerByIds({
+              teamId,
+              ids,
+              fromTmbId,
+              toTmbId
+            })
+          ).toBe(count);
+          expect(await repo.markDeletedByIds({ ids, teamId })).toBe(count);
+          expect(await repo.findDeletedIdsByIds({ ids, teamId })).toHaveLength(count);
+          expect(await repo.deleteByIds({ ids, teamId })).toBe(count);
+          expect(await model.countDocuments({})).toBe(0);
+          return;
+        }
+
+        const ids = Array.from({ length: count }, () => createEntityId());
+        const obExecutor = getOceanBaseExecutor<AgentSkillDatabase>({
+          datasource: 'main'
+        });
+        for (let offset = 0; offset < ids.length; offset += 250) {
+          const slice = ids.slice(offset, offset + 250);
+          await obExecutor
+            .insertInto(AgentSkillTableName)
+            .values(
+              slice.map((skillId, idx) => ({
+                _id: skillId,
+                parent_id: parentId,
+                type: AgentSkillTypeEnum.skill,
+                inherit_permission: 1,
+                source: AgentSkillSourceEnum.personal,
+                name: `chunk-skill-${offset + idx}`,
+                description: '',
+                avatar: null,
+                team_id: teamId,
+                tmb_id: fromTmbId,
+                create_time: now,
+                update_time: now,
+                delete_time: null,
+                current_version_id: null,
+                current_runtime_skills_json: '[]',
+                creation_status: AgentSkillCreationStatusEnum.ready,
+                creation_error: null
+              }))
+            )
+            .execute();
+          await obExecutor
+            .insertInto(AgentSkillCategoryTableName)
+            .values(
+              slice.map((skillId) => ({
+                skill_id: skillId,
+                category: AgentSkillCategoryEnum.tool,
+                position: 0
+              }))
+            )
+            .execute();
+        }
 
         expect(await repo.findSummariesByIds({ ids, teamId })).toHaveLength(count);
         expect(await repo.findNameStatusesByIds({ ids, includeDeleted: true })).toHaveLength(count);
@@ -826,7 +1116,17 @@ describe('AgentSkillRepository live contract (Phase 1A MongoDB)', () => {
         expect(await repo.markDeletedByIds({ ids, teamId })).toBe(count);
         expect(await repo.findDeletedIdsByIds({ ids, teamId })).toHaveLength(count);
         expect(await repo.deleteByIds({ ids, teamId })).toBe(count);
-        expect(await model.countDocuments({})).toBe(0);
+
+        const remainingSkills = await obExecutor
+          .selectFrom(AgentSkillTableName)
+          .select((eb) => eb.fn.countAll<string>().as('count'))
+          .executeTakeFirstOrThrow();
+        const remainingCategories = await obExecutor
+          .selectFrom(AgentSkillCategoryTableName)
+          .select((eb) => eb.fn.countAll<string>().as('count'))
+          .executeTakeFirstOrThrow();
+        expect(Number(remainingSkills.count)).toBe(0);
+        expect(Number(remainingCategories.count)).toBe(0);
       });
 
       it('normalizes legacy nullish fields symmetrically with query predicates and isolates corrupted rows', async () => {
@@ -836,6 +1136,288 @@ describe('AgentSkillRepository live contract (Phase 1A MongoDB)', () => {
         const legacyNullsId = createEntityId();
         const corruptedNameId = createEntityId();
         const corruptedRuntimeId = createEntityId();
+
+        if (ctx.dialect !== 'mongo') {
+          await ctx.insertRawRow({
+            table: AgentSkillTableName,
+            row: {
+              _id: legacyMinimalId,
+              parent_id: null,
+              type: null,
+              inherit_permission: null,
+              source: AgentSkillSourceEnum.personal,
+              name: 'Legacy Minimal',
+              description: null,
+              avatar: null,
+              team_id: teamId,
+              tmb_id: tmbId,
+              create_time: null,
+              update_time: null,
+              delete_time: null,
+              current_version_id: null,
+              current_runtime_skills_json: null,
+              creation_status: null,
+              creation_error: null
+            }
+          });
+          await ctx.insertRawRow({
+            table: AgentSkillTableName,
+            row: {
+              _id: legacyNullsId,
+              parent_id: null,
+              type: null,
+              inherit_permission: null,
+              source: AgentSkillSourceEnum.personal,
+              name: 'Legacy Nulls',
+              description: null,
+              avatar: null,
+              team_id: teamId,
+              tmb_id: tmbId,
+              create_time: null,
+              update_time: null,
+              delete_time: null,
+              current_version_id: null,
+              current_runtime_skills_json: JSON.stringify([
+                { name: 'sub', description: null, path: 'SKILL.md' }
+              ]),
+              creation_status: null,
+              creation_error: null
+            }
+          });
+          await ctx.insertRawRow({
+            table: AgentSkillTableName,
+            row: {
+              _id: corruptedNameId,
+              parent_id: null,
+              type: AgentSkillTypeEnum.skill,
+              inherit_permission: 1,
+              source: AgentSkillSourceEnum.personal,
+              name: null,
+              description: '',
+              avatar: null,
+              team_id: teamId,
+              tmb_id: tmbId,
+              create_time: null,
+              update_time: null,
+              delete_time: null,
+              current_version_id: null,
+              current_runtime_skills_json: '[]',
+              creation_status: AgentSkillCreationStatusEnum.ready,
+              creation_error: null
+            }
+          });
+          await ctx.insertRawRow({
+            table: AgentSkillTableName,
+            row: {
+              _id: corruptedRuntimeId,
+              parent_id: null,
+              type: AgentSkillTypeEnum.skill,
+              inherit_permission: 1,
+              source: AgentSkillSourceEnum.personal,
+              name: 'Corrupted Runtime Array',
+              description: '',
+              avatar: '/img/keep.png',
+              team_id: teamId,
+              tmb_id: tmbId,
+              create_time: null,
+              update_time: null,
+              delete_time: null,
+              current_version_id: null,
+              current_runtime_skills_json: JSON.stringify([{ name: 999, path: null }]),
+              creation_status: AgentSkillCreationStatusEnum.ready,
+              creation_error: null
+            }
+          });
+
+          const minimal = await repo.findActiveById({ id: legacyMinimalId });
+          expect(minimal).toEqual({
+            _id: legacyMinimalId,
+            parentId: null,
+            type: AgentSkillTypeEnum.skill,
+            inheritPermission: true,
+            source: AgentSkillSourceEnum.personal,
+            name: 'Legacy Minimal',
+            description: '',
+            avatar: undefined,
+            teamId,
+            tmbId,
+            category: [],
+            createTime: new Date(0),
+            updateTime: new Date(0),
+            deleteTime: null,
+            currentVersionId: undefined,
+            currentRuntimeSkills: undefined,
+            creationStatus: AgentSkillCreationStatusEnum.ready,
+            creationError: undefined
+          });
+
+          const withNulls = await repo.findActiveById({
+            id: legacyNullsId,
+            includeRuntimeSkills: true
+          });
+          expect(withNulls?.type).toBe(AgentSkillTypeEnum.skill);
+          expect(withNulls?.creationStatus).toBe(AgentSkillCreationStatusEnum.ready);
+          expect(withNulls?.currentRuntimeSkills).toEqual([
+            { name: 'sub', description: '', path: 'SKILL.md' }
+          ]);
+
+          // 精确谓词等价：listActive({ type: 'skill', creationStatus: 'ready' }) 不命中 NULL
+          const exactMatchRes = await repo.listActive({
+            teamId,
+            type: AgentSkillTypeEnum.skill,
+            creationStatus: AgentSkillCreationStatusEnum.ready,
+            paged: true,
+            offset: 0,
+            limit: 20
+          });
+          expect(exactMatchRes.list.map((i) => i._id)).toEqual([corruptedRuntimeId]);
+
+          const allTeamRes = await repo.listActive({
+            teamId,
+            paged: true,
+            offset: 0,
+            limit: 20
+          });
+          expect(allTeamRes.list.map((item) => item._id)).toEqual(
+            expect.arrayContaining([legacyMinimalId, legacyNullsId, corruptedRuntimeId])
+          );
+          expect(allTeamRes.list.map((item) => item._id)).not.toContain(corruptedNameId);
+
+          await expect(repo.findActiveById({ id: corruptedNameId })).rejects.toBeInstanceOf(
+            DbRecordCorruptedError
+          );
+          expect(
+            (await repo.findActiveById({ id: corruptedRuntimeId }))?.currentRuntimeSkills
+          ).toBeUndefined();
+          await expect(
+            repo.findActiveById({ id: corruptedRuntimeId, includeRuntimeSkills: true })
+          ).rejects.toBeInstanceOf(DbRecordCorruptedError);
+
+          expect(
+            await repo.findActiveIdsByIds({
+              ids: [corruptedNameId, corruptedRuntimeId, legacyMinimalId],
+              teamId,
+              allowSystem: true
+            })
+          ).toEqual(expect.arrayContaining([corruptedNameId, corruptedRuntimeId, legacyMinimalId]));
+          expect(await repo.findActiveTeamScopeById({ id: corruptedNameId })).toEqual({
+            _id: corruptedNameId,
+            teamId,
+            tmbId: undefined,
+            parentId: null
+          });
+
+          // findSubtree 窄投影隔离脏字段；全投影 Fail-Fast；未知 type / 非法 inheritPermission / 环保护
+          const dirtyRootId = createEntityId();
+          const dirtyChildId = createEntityId();
+          const dirtyLeafId = createEntityId();
+          await ctx.insertRawRow({
+            table: AgentSkillTableName,
+            row: {
+              _id: dirtyRootId,
+              parent_id: null,
+              type: AgentSkillTypeEnum.folder,
+              inherit_permission: 1,
+              source: AgentSkillSourceEnum.personal,
+              name: 'OB Dirty Root',
+              team_id: teamId,
+              tmb_id: tmbId,
+              delete_time: null
+            }
+          });
+          await ctx.insertRawRow({
+            table: AgentSkillTableName,
+            row: {
+              _id: dirtyChildId,
+              parent_id: dirtyRootId,
+              type: 'corrupted_type',
+              inherit_permission: 2,
+              source: AgentSkillSourceEnum.personal,
+              name: null,
+              avatar: '/img/ok.png',
+              team_id: teamId,
+              tmb_id: 'legacy-bad-tmb-id',
+              current_runtime_skills_json: JSON.stringify([{ name: 123, path: null }]),
+              delete_time: null
+            }
+          });
+          await ctx.insertRawRow({
+            table: AgentSkillCategoryTableName,
+            row: { skill_id: dirtyChildId, category: 'corrupted_category', position: 0 }
+          });
+          await ctx.insertRawRow({
+            table: AgentSkillTableName,
+            row: {
+              _id: dirtyLeafId,
+              parent_id: dirtyChildId,
+              type: AgentSkillTypeEnum.skill,
+              inherit_permission: 1,
+              source: AgentSkillSourceEnum.personal,
+              name: 'OB Grandchild',
+              team_id: teamId,
+              tmb_id: tmbId,
+              delete_time: null
+            }
+          });
+
+          expect(
+            await repo.findSubtree({
+              teamId,
+              skillId: dirtyRootId,
+              fields: ['_id', 'type', 'avatar']
+            })
+          ).toEqual([
+            { _id: dirtyRootId, type: AgentSkillTypeEnum.folder, avatar: undefined },
+            { _id: dirtyChildId, type: UNKNOWN_ENUM_VALUE, avatar: '/img/ok.png' },
+            { _id: dirtyLeafId, type: AgentSkillTypeEnum.skill, avatar: undefined }
+          ]);
+          expect(
+            await repo.findSubtree({ teamId, skillId: dirtyRootId, fields: ['_id', 'category'] })
+          ).toEqual([
+            { _id: dirtyRootId, category: [] },
+            { _id: dirtyChildId, category: [UNKNOWN_ENUM_VALUE] },
+            { _id: dirtyLeafId, category: [] }
+          ]);
+          await expect(repo.findSubtree({ teamId, skillId: dirtyRootId })).rejects.toBeInstanceOf(
+            DbRecordCorruptedError
+          );
+          await expect(
+            repo.findChildrenLinksByParentIds({ teamId, parentIds: [dirtyRootId] })
+          ).rejects.toBeInstanceOf(DbRecordCorruptedError);
+
+          // 环保护
+          const cycleA = createEntityId();
+          const cycleB = createEntityId();
+          await ctx.insertRawRow({
+            table: AgentSkillTableName,
+            row: {
+              _id: cycleA,
+              parent_id: cycleB,
+              type: AgentSkillTypeEnum.folder,
+              source: AgentSkillSourceEnum.personal,
+              name: 'Cycle A',
+              team_id: teamId,
+              tmb_id: tmbId,
+              delete_time: null
+            }
+          });
+          await ctx.insertRawRow({
+            table: AgentSkillTableName,
+            row: {
+              _id: cycleB,
+              parent_id: cycleA,
+              type: AgentSkillTypeEnum.folder,
+              source: AgentSkillSourceEnum.personal,
+              name: 'Cycle B',
+              team_id: teamId,
+              tmb_id: tmbId,
+              delete_time: null
+            }
+          });
+          const cyclic = await repo.findSubtree({ teamId, skillId: cycleA });
+          expect(cyclic.map((i) => i._id)).toEqual([cycleA, cycleB]);
+          return;
+        }
 
         // 历史极简文档：缺 type / creationStatus / inheritPermission / description / category / deleteTime / createTime / updateTime / __v
         await ctx.insertRawRow({
@@ -1513,36 +2095,48 @@ describe('AgentSkillRepository live contract (Phase 1A MongoDB)', () => {
       it('commits with afterCommit, supports ordinary ClientSession, and rolls back active tx writes', async () => {
         const teamId = createEntityId();
         const tmbId = createEntityId();
-        const model = getDbRuntime().bindMongoModel<AgentSkillMongoDoc, Model<AgentSkillMongoDoc>>(
-          agentSkillMongoCollection
-        );
 
-        // 1. 普通非事务 ClientSession 透传
-        const plainSession = await model.db.startSession();
-        try {
-          const { session: nonTxSession } = createManagedDbSession({
-            dialect: 'mongo',
-            datasource: 'main',
-            nativeTx: plainSession
-          });
-          const created = await repo.create({
+        // 1. 普通非事务 ClientSession 透传（MongoDB）或基础记录准备（OceanBase）
+        if (ctx.dialect === 'mongo') {
+          const model = getDbRuntime().bindMongoModel<
+            AgentSkillMongoDoc,
+            Model<AgentSkillMongoDoc>
+          >(agentSkillMongoCollection);
+          const plainSession = await model.db.startSession();
+          try {
+            const { session: nonTxSession } = createManagedDbSession({
+              dialect: 'mongo',
+              datasource: 'main',
+              nativeTx: plainSession
+            });
+            const created = await repo.create({
+              data: {
+                source: AgentSkillSourceEnum.personal,
+                name: 'plain-session-skill',
+                teamId,
+                tmbId
+              },
+              tx: nonTxSession
+            });
+            expect(
+              await repo.findActiveById({
+                id: created._id,
+                includeRuntimeSkills: true,
+                tx: nonTxSession
+              })
+            ).toEqual(created);
+          } finally {
+            await plainSession.endSession();
+          }
+        } else {
+          await repo.create({
             data: {
               source: AgentSkillSourceEnum.personal,
-              name: 'plain-session-skill',
+              name: 'baseline-skill',
               teamId,
               tmbId
-            },
-            tx: nonTxSession
+            }
           });
-          expect(
-            await repo.findActiveById({
-              id: created._id,
-              includeRuntimeSkills: true,
-              tx: nonTxSession
-            })
-          ).toEqual(created);
-        } finally {
-          await plainSession.endSession();
         }
 
         // 2. 活跃事务提交与事务内 listActive(paged: true) 串行读（忽略 useReadReplica）
@@ -1605,11 +2199,199 @@ describe('AgentSkillRepository live contract (Phase 1A MongoDB)', () => {
         expect(afterRollback?.name).toBe('tx-committed');
         expect(afterRollback?.deleteTime).toBeNull();
       });
+
+      it('maintains dual-engine parity for ER categories, special-char searchKey, unbounded offset paging, and same-owner transfer', async () => {
+        const teamId = createEntityId();
+        const otherTeamId = createEntityId();
+        const tmbId = createEntityId();
+
+        // 1. 多分类有序落库、批次回填、局部更新保序/清空与去重
+        const skillA = await repo.create({
+          data: {
+            source: AgentSkillSourceEnum.personal,
+            name: '100% Exact Search (v1)',
+            description: 'foo_bar bang! back\\slash [bracket] 智能体技能 Alpha',
+            teamId,
+            tmbId,
+            category: [AgentSkillCategoryEnum.tool, AgentSkillCategoryEnum.coding],
+            createTime: new Date('2026-06-01T00:00:00Z'),
+            updateTime: new Date('2026-06-03T00:00:00Z')
+          }
+        });
+        const skillB = await repo.create({
+          data: {
+            source: AgentSkillSourceEnum.personal,
+            name: '1000 Wildcard Decoy',
+            description: 'fooXbar should not match literal underscore',
+            teamId,
+            tmbId,
+            category: [AgentSkillCategoryEnum.data],
+            createTime: new Date('2026-06-02T00:00:00Z'),
+            updateTime: new Date('2026-06-02T00:00:00Z')
+          }
+        });
+        const skillC = await repo.create({
+          data: {
+            source: AgentSkillSourceEnum.personal,
+            name: 'Third Page Item',
+            description: 'plain text',
+            teamId,
+            tmbId,
+            category: [AgentSkillCategoryEnum.search, AgentSkillCategoryEnum.tool],
+            createTime: new Date('2026-06-03T00:00:00Z'),
+            updateTime: new Date('2026-06-01T00:00:00Z')
+          }
+        });
+
+        expect((await repo.findActiveById({ id: skillA._id }))?.category).toEqual([
+          AgentSkillCategoryEnum.tool,
+          AgentSkillCategoryEnum.coding
+        ]);
+
+        // 部分更新未传 category 时保留既有分类顺序
+        await repo.updateMetadataById({
+          id: skillA._id,
+          teamId,
+          data: {
+            name: '100% Exact Search (v1) Updated',
+            updateTime: new Date('2026-06-03T00:00:00Z')
+          }
+        });
+        expect((await repo.findActiveById({ id: skillA._id }))?.category).toEqual([
+          AgentSkillCategoryEnum.tool,
+          AgentSkillCategoryEnum.coding
+        ]);
+
+        // 传入新 category 原子替换顺序
+        await repo.updateMetadataById({
+          id: skillA._id,
+          teamId,
+          data: {
+            category: [AgentSkillCategoryEnum.search, AgentSkillCategoryEnum.data],
+            updateTime: new Date('2026-06-03T00:00:00Z')
+          }
+        });
+        expect((await repo.findActiveById({ id: skillA._id }))?.category).toEqual([
+          AgentSkillCategoryEnum.search,
+          AgentSkillCategoryEnum.data
+        ]);
+
+        // 传入空数组清空分类
+        await repo.updateMetadataById({
+          id: skillB._id,
+          teamId,
+          data: {
+            category: [],
+            updateTime: new Date('2026-06-02T00:00:00Z')
+          }
+        });
+        expect((await repo.findActiveById({ id: skillB._id }))?.category).toEqual([]);
+
+        if (ctx.dialect === 'oceanbase') {
+          // OceanBase ER 子表额外校验重复分类去重与空分类零残留
+          const dupCatSkill = await repo.create({
+            data: {
+              source: AgentSkillSourceEnum.personal,
+              name: 'Dup Category Skill',
+              teamId,
+              tmbId,
+              category: [
+                AgentSkillCategoryEnum.tool,
+                AgentSkillCategoryEnum.coding,
+                AgentSkillCategoryEnum.tool
+              ]
+            }
+          });
+          expect(dupCatSkill.category).toEqual([
+            AgentSkillCategoryEnum.tool,
+            AgentSkillCategoryEnum.coding
+          ]);
+          const catExecutor = getOceanBaseExecutor<AgentSkillDatabase>({
+            datasource: 'main'
+          });
+          const bCatRows = await catExecutor
+            .selectFrom(AgentSkillCategoryTableName)
+            .select(['skill_id'])
+            .where('skill_id', '=', skillB._id)
+            .execute();
+          expect(bCatRows).toHaveLength(0);
+          expect(await repo.deleteByIds({ ids: [dupCatSkill._id], teamId })).toBe(1);
+        }
+
+        // 2. searchKey 特殊字符精确转义与大小写不敏感、中文检索（防 % _ 误匹配通配符）
+        for (const searchKey of [
+          '100%',
+          'foo_bar',
+          'bang!',
+          'back\\slash',
+          '(v1)',
+          '[bracket]',
+          'ALPHA',
+          '智能体技能'
+        ]) {
+          const matched = await repo.listActive({ teamId, searchKey });
+          expect(matched.list.map((i) => i._id)).toEqual([skillA._id]);
+        }
+
+        // 3. listActive({ paged: true, offset: 1 }) 省略 limit 跨引擎一致
+        const offsetOnlyPage = await repo.listActive({
+          teamId,
+          paged: true,
+          offset: 1,
+          sort: AppListSortEnum.updateTimeDesc
+        });
+        expect(offsetOnlyPage.total).toBe(3);
+        expect(offsetOnlyPage.list.map((i) => i._id)).toEqual([skillB._id, skillC._id]);
+
+        // 4. reassignOwnerByIds 同负责人转移双引擎均返回 modifiedCount = 0
+        expect(
+          await repo.reassignOwnerByIds({
+            teamId,
+            ids: [skillA._id, skillB._id],
+            fromTmbId: tmbId,
+            toTmbId: tmbId
+          })
+        ).toBe(0);
+
+        // 5. 软删保留 ER 分类供 includeDeleted: true 回查；跨团队 deleteByIds 拒绝误删；本团队硬删级联清零
+        expect(await repo.markDeletedByIds({ ids: [skillA._id], teamId })).toBe(1);
+        const softDeletedSubtree = await repo.findSubtree({
+          teamId,
+          skillId: skillA._id,
+          includeDeleted: true
+        });
+        expect(softDeletedSubtree[0]?.category).toEqual([
+          AgentSkillCategoryEnum.search,
+          AgentSkillCategoryEnum.data
+        ]);
+
+        // 跨团队 deleteByIds 不删主表也不误删子表
+        expect(await repo.deleteByIds({ ids: [skillA._id, skillC._id], teamId: otherTeamId })).toBe(
+          0
+        );
+        expect(
+          (await repo.findSubtree({ teamId, skillId: skillA._id, includeDeleted: true })).length
+        ).toBe(1);
+
+        // 本团队 deleteByIds 级联清零子表
+        expect(await repo.deleteByIds({ ids: [skillA._id, skillC._id], teamId })).toBe(2);
+        if (ctx.dialect === 'oceanbase') {
+          const orphanExecutor = getOceanBaseExecutor<AgentSkillDatabase>({
+            datasource: 'main'
+          });
+          const orphanCats = await orphanExecutor
+            .selectFrom(AgentSkillCategoryTableName)
+            .select(['skill_id'])
+            .where('skill_id', 'in', [skillA._id, skillC._id])
+            .execute();
+          expect(orphanCats).toHaveLength(0);
+        }
+      });
     });
   }
 });
 
-describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat, explain & hybrid mode', () => {
+describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & explain', () => {
   afterEach(async () => {
     await closeDbRuntime();
   });
@@ -2018,63 +2800,249 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat, exp
     }
   });
 
-  it('routes to fallbackMongo in hybrid OceanBase mode and rejects foreign OceanBase tx fail-closed', async () => {
-    await runPhase1AHybridVerification({
-      collections: [agentSkillMongoCollection],
-      verify: async ({ assertRejectsOceanBaseTx }) => {
-        const repo = injectRepo(AgentSkillRepoToken);
-        const teamId = createEntityId();
-        const tmbId = createEntityId();
+  it('verifies OceanBase live EXPLAIN index plans, iterateDeletionRoots corrupt parentId strict check, and future-version boundaries', async () => {
+    const obUri = process.env.FASTGPT_TEST_OCEANBASE_URI?.trim() ?? '';
+    if (obUri.length === 0) {
+      return;
+    }
 
-        const created = await runInTransaction(
-          async (tx) =>
-            repo.create({
-              data: {
-                source: AgentSkillSourceEnum.personal,
-                name: 'Hybrid Skill',
-                teamId,
-                tmbId
-              },
-              tx
-            }),
-          { repos: [AgentSkillRepoToken] }
-        );
-        expect(
-          await repo.findActiveById({
-            id: created._id,
-            teamId,
-            includeRuntimeSkills: true
-          })
-        ).toEqual(created);
-
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.findActiveById({ id: created._id, teamId, tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.create({
-            data: {
-              source: AgentSkillSourceEnum.personal,
-              name: 'Bad Hybrid',
-              teamId,
-              tmbId
-            },
-            tx: obTx
-          })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.updateMetadataById({
-            id: created._id,
-            teamId,
-            data: { name: 'Bad Update' },
-            tx: obTx
-          })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.markDeletedByTeam({ teamId: 'bad-id', tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) => repo.countByTeam({ teamId: 'bad-id', tx: obTx }));
-      }
+    const harness = await createOceanBaseTestHarness({
+      uri: obUri,
+      tables: [AgentSkillTableName, AgentSkillCategoryTableName],
+      ddls: coreOceanBaseDdls
     });
+
+    try {
+      const repo = injectRepo(AgentSkillRepoToken);
+      const teamId = createEntityId();
+      const tmbId = createEntityId();
+
+      const folder = await repo.create({
+        data: {
+          source: AgentSkillSourceEnum.personal,
+          type: AgentSkillTypeEnum.folder,
+          name: 'OB Explain Folder',
+          teamId,
+          tmbId
+        }
+      });
+      const normalCreating = await repo.create({
+        data: {
+          source: AgentSkillSourceEnum.personal,
+          name: 'Normal Creating',
+          parentId: folder._id,
+          teamId,
+          tmbId,
+          category: [AgentSkillCategoryEnum.tool],
+          creationStatus: AgentSkillCreationStatusEnum.creating
+        }
+      });
+      const legacyNoTypeCreating = await repo.create({
+        data: {
+          source: AgentSkillSourceEnum.personal,
+          name: 'Legacy No Type',
+          teamId,
+          tmbId,
+          creationStatus: AgentSkillCreationStatusEnum.creating
+        }
+      });
+      const futureTypeCreating = await repo.create({
+        data: {
+          source: AgentSkillSourceEnum.personal,
+          name: 'Future Type',
+          teamId,
+          tmbId,
+          creationStatus: AgentSkillCreationStatusEnum.creating
+        }
+      });
+      const futureSourceCreating = await repo.create({
+        data: {
+          source: AgentSkillSourceEnum.personal,
+          name: 'Future Source',
+          teamId,
+          tmbId,
+          creationStatus: AgentSkillCreationStatusEnum.creating
+        }
+      });
+      const archivingWithVersion = await repo.create({
+        data: {
+          source: AgentSkillSourceEnum.personal,
+          name: 'Archiving With Version',
+          teamId,
+          tmbId,
+          currentVersionId: createEntityId(),
+          creationStatus: AgentSkillCreationStatusEnum.ready
+        }
+      });
+      const failedRetryable = await repo.create({
+        data: {
+          source: AgentSkillSourceEnum.personal,
+          name: 'Failed Retryable',
+          teamId,
+          tmbId,
+          creationStatus: AgentSkillCreationStatusEnum.failed,
+          creationError: 'transient'
+        }
+      });
+
+      const executor = getOceanBaseExecutor<AgentSkillDatabase>({
+        datasource: 'main'
+      });
+      await executor
+        .updateTable(AgentSkillTableName)
+        .set({ type: null })
+        .where('_id', '=', legacyNoTypeCreating._id)
+        .execute();
+      await executor
+        .updateTable(AgentSkillTableName)
+        .set({ type: 'bundle_v2' })
+        .where('_id', '=', futureTypeCreating._id)
+        .execute();
+      await executor
+        .updateTable(AgentSkillTableName)
+        .set({ source: 'external_v2' })
+        .where('_id', '=', futureSourceCreating._id)
+        .execute();
+      await executor
+        .updateTable(AgentSkillTableName)
+        .set({ creation_status: 'archiving' })
+        .where('_id', '=', archivingWithVersion._id)
+        .execute();
+
+      // 校验主表与 ER 子表真实 SHOW INDEX 元数据与 EXPLAIN 执行计划（OceanBase `Query Plan` 或 MySQL `possible_keys`）
+      const showSkillIndexes = await sql<{ Key_name?: string; Collation?: string | null }>`
+        SHOW INDEX FROM agent_skills
+      `.execute(executor);
+      const skillIndexNames = new Set(showSkillIndexes.rows.map((row) => row.Key_name));
+      expect(skillIndexNames).toEqual(
+        new Set([
+          'PRIMARY',
+          'fg_as_team_parent_del',
+          'fg_as_src_team_ctime',
+          'fg_as_src_team_utime',
+          'fg_as_del_time',
+          'fg_as_pending_create'
+        ])
+      );
+
+      const showCatIndexes = await sql<{ Key_name?: string }>`
+        SHOW INDEX FROM agent_skill_categories
+      `.execute(executor);
+      const catIndexNames = new Set(showCatIndexes.rows.map((row) => row.Key_name));
+      expect(catIndexNames).toEqual(new Set(['PRIMARY', 'fg_asc_cat_skill']));
+
+      // 注入跨团队背景样本让优化器优先选择 fg_ 索引范围扫描
+      const noiseTeamId = createEntityId();
+      const now = new Date();
+      await executor
+        .insertInto(AgentSkillTableName)
+        .values(
+          Array.from({ length: 40 }, (_, i) => ({
+            _id: createEntityId(),
+            parent_id: createEntityId(),
+            type: AgentSkillTypeEnum.skill,
+            inherit_permission: 1,
+            source: AgentSkillSourceEnum.personal,
+            name: `noise-${i}`,
+            description: '',
+            avatar: null,
+            team_id: noiseTeamId,
+            tmb_id: tmbId,
+            create_time: now,
+            update_time: now,
+            delete_time: null,
+            current_version_id: null,
+            current_runtime_skills_json: '[]',
+            creation_status: AgentSkillCreationStatusEnum.ready,
+            creation_error: null
+          }))
+        )
+        .execute();
+
+      const serializePlan = (rows: readonly Record<string, unknown>[]) => JSON.stringify(rows);
+
+      const explainList = await sql<Record<string, unknown>>`
+        EXPLAIN SELECT _id, name FROM agent_skills
+        WHERE source = 'personal' AND team_id = ${teamId} AND delete_time IS NULL
+        ORDER BY update_time DESC, _id DESC LIMIT 20
+      `.execute(executor);
+      expect(serializePlan(explainList.rows)).toContain('fg_as_src_team_utime');
+
+      const explainTree = await sql<Record<string, unknown>>`
+        EXPLAIN SELECT _id, parent_id FROM agent_skills
+        WHERE team_id = ${teamId} AND parent_id = ${folder._id} AND delete_time IS NULL
+      `.execute(executor);
+      expect(serializePlan(explainTree.rows)).toContain('fg_as_team_parent_del');
+
+      const explainCat = await sql<Record<string, unknown>>`
+        EXPLAIN SELECT skill_id FROM agent_skill_categories
+        WHERE category = 'tool'
+      `.execute(executor);
+      expect(serializePlan(explainCat.rows)).toContain('fg_asc_cat_skill');
+
+      const explainPending = await sql<Record<string, unknown>>`
+        EXPLAIN SELECT _id, team_id, tmb_id FROM agent_skills
+        WHERE creation_status = 'creating' AND source = 'personal' AND delete_time IS NULL
+      `.execute(executor);
+      expect(serializePlan(explainPending.rows)).toContain('fg_as_pending_create');
+
+      const pending = await Array.fromAsync(repo.iteratePendingCreationSkills());
+      expect(pending.map((r) => r._id).sort()).toEqual(
+        [normalCreating._id, legacyNoTypeCreating._id].sort()
+      );
+
+      for (const blockedId of [
+        futureTypeCreating._id,
+        futureSourceCreating._id,
+        archivingWithVersion._id
+      ]) {
+        expect(
+          await repo.bindCurrentVersion({
+            id: blockedId,
+            teamId,
+            data: {
+              currentVersionId: createEntityId(),
+              runtimeSkills: [],
+              markReady: true,
+              onlyInitialCreation: true
+            }
+          })
+        ).toBe(false);
+      }
+
+      expect(
+        await repo.bindCurrentVersion({
+          id: failedRetryable._id,
+          teamId,
+          data: {
+            currentVersionId: createEntityId(),
+            runtimeSkills: [],
+            markReady: true,
+            onlyInitialCreation: true
+          }
+        })
+      ).toBe(true);
+
+      // iterateDeletionRoots({ teamId }) 对损坏 parent_id 必须 strict Fail-Fast
+      const corruptParentTeam = createEntityId();
+      await harness.insertRawRow({
+        table: AgentSkillTableName,
+        row: {
+          _id: createEntityId(),
+          parent_id: 'corrupted-parent-id',
+          source: AgentSkillSourceEnum.personal,
+          name: 'Corrupt Parent OB',
+          team_id: corruptParentTeam,
+          tmb_id: tmbId,
+          delete_time: new Date()
+        }
+      });
+      await expect(
+        Array.fromAsync(repo.iterateDeletionRoots({ teamId: corruptParentTeam }))
+      ).rejects.toBeInstanceOf(DbRecordCorruptedError);
+    } finally {
+      await harness.close();
+    }
   });
 
   it('enforces AgentSkillReadSchema nullish defaults vs unknown enum degradation and CreateAgentSkillWriteSchema strictness', () => {
