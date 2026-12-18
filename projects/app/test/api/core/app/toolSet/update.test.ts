@@ -295,9 +295,54 @@ describe('tool set update handlers', () => {
     });
     await expect(updateHttpTools(escapeCtx.req, escapeCtx.res)).rejects.toThrow(UserConfigError);
     expect(mocks.updateAppPublishedVersion).not.toHaveBeenCalled();
+
+    for (const spoofedBaseUrl of [
+      'https://trusted@api.example.com',
+      'https://user:pass@api.example.com'
+    ]) {
+      const userinfoCommonCtx = createNextHttpContext({
+        body: {
+          appId,
+          baseUrl: spoofedBaseUrl,
+          headerSecret: { Authorization: { secret: 'stored-http-cipher' } },
+          toolList: [
+            {
+              name: 'getUser',
+              description: 'desc',
+              path: '/users',
+              method: 'GET'
+            }
+          ]
+        } as UpdateHttpToolsBodyType
+      });
+      await expect(updateHttpTools(userinfoCommonCtx.req, userinfoCommonCtx.res)).rejects.toThrow(
+        UserConfigError
+      );
+
+      const userinfoChildCtx = createNextHttpContext({
+        body: {
+          appId,
+          baseUrl: spoofedBaseUrl,
+          headerSecret: {},
+          toolList: [
+            {
+              name: 'getUser',
+              description: 'desc',
+              path: '/users',
+              method: 'GET',
+              headerSecret: { Authorization: { secret: 'stored-http-cipher' } }
+            }
+          ]
+        } as UpdateHttpToolsBodyType
+      });
+      await expect(updateHttpTools(userinfoChildCtx.req, userinfoChildCtx.res)).rejects.toThrow(
+        UserConfigError
+      );
+    }
+    expect(mocks.updateAppPublishedVersion).not.toHaveBeenCalled();
   });
 
-  it('accepts both legacy client ciphertexts and ******** masks identically from server DB without persisting masks', async () => {
+  it('accepts matching stored ciphertexts and ******** masks while rejecting forged same-key ciphertexts', async () => {
     mocks.updateAppPublishedVersion.mockResolvedValue({ versionId });
     mocks.getAppDraftWorkflow.mockResolvedValue({
       nodes: [
@@ -324,11 +369,24 @@ describe('tool set update handlers', () => {
       ]
     });
 
+    const forgedMcpCtx = createNextHttpContext({
+      body: {
+        appId,
+        url: 'https://mcp.example.com/v2/sse',
+        headerSecret: { Authorization: { secret: 'forged-same-key-cipher' } },
+        toolList: []
+      } as UpdateMcpToolsBodyType
+    });
+    await expect(updateMcpTools(forgedMcpCtx.req, forgedMcpCtx.res)).rejects.toThrow(
+      UserConfigError
+    );
+    expect(mocks.updateAppPublishedVersion).not.toHaveBeenCalled();
+
     const legacyMcpCtx = createNextHttpContext({
       body: {
         appId,
         url: 'https://mcp.example.com/v2/sse',
-        headerSecret: { Authorization: { secret: 'v4183-legacy-cipher' } },
+        headerSecret: { Authorization: { secret: 'stored-mcp-cipher' } },
         toolList: []
       } as UpdateMcpToolsBodyType
     });

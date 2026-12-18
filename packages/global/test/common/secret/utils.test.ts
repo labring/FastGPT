@@ -165,9 +165,16 @@ describe('client secret cipher detection', () => {
   it('detects non-empty cipher objects while ignoring empty ciphers, plaintexts, and refs', () => {
     expect(isClientSecretCipher({ secret: 'iv:ct:tag' })).toBe(true);
     expect(isClientSecretCipher({ secret: '********' })).toBe(true);
+    expect(isClientSecretCipher(JSON.stringify({ secret: 'iv:ct:tag' }))).toBe(true);
+    expect(isClientSecretCipher(JSON.stringify({ value: '', secret: 'iv:ct:tag' }))).toBe(true);
     expect(isClientSecretCipher({ secret: '' })).toBe(false);
     expect(isClientSecretCipher({ value: 'plain' })).toBe(false);
     expect(isClientSecretCipher({ ref: ['node', 'key'] })).toBe(false);
+
+    expect(hasClientSecretCipher(JSON.stringify({ secret: 'iv:ct:tag' }))).toBe(true);
+    expect(hasClientSecretCipher(JSON.stringify({ value: '', secret: 'iv:ct:tag' }))).toBe(true);
+    expect(hasClientSecretCipher(JSON.stringify({ value: 'plain' }))).toBe(false);
+    expect(hasClientSecretCipher('plain-string')).toBe(false);
 
     expect(
       hasClientSecretCipher({

@@ -32,18 +32,22 @@ export const resolveHttpToolRequestUrl = ({
   return { fullBaseUrl, fullUrl };
 };
 
+const hasAuthorityUserinfo = (rawUrl: string): boolean => {
+  const withoutScheme = rawUrl.replace(/^(?:[a-zA-Z][a-zA-Z\d+\-.]*:)?\/\//, '');
+  const authority = withoutScheme.split(/[/?#\\]/, 1)[0] ?? '';
+  return authority.includes('@');
+};
+
 const parseHttpOrHttpsUrl = (rawUrl: string): URL | undefined => {
+  if (hasAuthorityUserinfo(rawUrl)) {
+    return undefined;
+  }
   try {
     const parsed = new URL(rawUrl);
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
       return undefined;
     }
-    if (
-      !parsed.hostname ||
-      hasTemplateBraces(parsed.username) ||
-      hasTemplateBraces(parsed.password) ||
-      hasTemplateBraces(parsed.host)
-    ) {
+    if (!parsed.hostname || parsed.username || parsed.password || hasTemplateBraces(parsed.host)) {
       return undefined;
     }
     return parsed;
@@ -91,6 +95,12 @@ export const resolveHttpToolTargetOrigin = ({
 
   if (trimmedBase) {
     if (!extractStaticUrlOrigin(trimmedBase)) return undefined;
+    if (
+      /^(?:[a-zA-Z][a-zA-Z\d+\-.]*:)?\/\//.test(trimmedPath) &&
+      hasAuthorityUserinfo(trimmedPath)
+    ) {
+      return undefined;
+    }
     const normalizedBase = normalizeHttpToolBaseUrl(trimmedBase);
     try {
       const resolved = parseHttpOrHttpsUrl(new URL(trimmedPath, normalizedBase).toString());

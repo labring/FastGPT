@@ -160,10 +160,12 @@ describe('getSecretValue', () => {
 });
 
 describe('anyValueDecrypt', () => {
-  it('delegates credentials to the shared decoder after transport parsing', () => {
+  it('delegates credentials to the shared decoder after transport parsing without double-parsing strings', () => {
     const value = { value: '', secret: encryptSecret('legacy') };
+    const singleEncoded = JSON.stringify(value);
     expect(anyValueDecrypt(value)).toBe('legacy');
-    expect(anyValueDecrypt(JSON.stringify(value))).toBe('legacy');
+    expect(anyValueDecrypt(singleEncoded)).toBe('legacy');
+    expect(anyValueDecrypt(JSON.stringify(singleEncoded))).toBe(singleEncoded);
     expect(anyValueDecrypt(JSON.stringify(reference))).toEqual(reference);
   });
 

@@ -1,3 +1,4 @@
+import { timingSafeEqual } from 'node:crypto';
 import { UserConfigError } from '@fastgpt/global/common/error/utils';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import {
@@ -7,6 +8,7 @@ import {
   StoreSecretValueTypeSchema
 } from '@fastgpt/global/common/secret/type';
 import {
+  getSecretCipherValue,
   hasClientSecretCipher,
   isClientSecretCipher,
   isSecretValueConfigured
@@ -92,6 +94,33 @@ const isTargetOriginUnchanged = (
   return Boolean(storedOrigin && currentOrigin && storedOrigin === currentOrigin);
 };
 
+const CLIENT_SECRET_MASK = '********';
+
+const isSameSecretCipher = (a: string, b: string): boolean => {
+  const bufA = Buffer.from(a);
+  const bufB = Buffer.from(b);
+  return bufA.length === bufB.length && timingSafeEqual(bufA, bufB);
+};
+
+const isIncomingCipherAuthorizedForStored = ({
+  incomingCipher,
+  storedValue
+}: {
+  incomingCipher: string;
+  storedValue: unknown;
+}): boolean => {
+  if (incomingCipher === CLIENT_SECRET_MASK) {
+    return true;
+  }
+  const parsed = SecretValueTypeSchema.safeParse(storedValue);
+  if (!parsed.success) return false;
+  const val = parsed.data;
+  if ('secret' in val && val.secret !== '') {
+    return isSameSecretCipher(incomingCipher, val.secret);
+  }
+  return false;
+};
+
 const resolveStoredSingleSecret = (storedValue: unknown): SecretValueType | undefined => {
   const parsed = SecretValueTypeSchema.safeParse(storedValue);
   if (!parsed.success) return undefined;
@@ -117,13 +146,18 @@ const mergeSingleSecretItem = ({
   targetMatched: boolean;
   onUnmatchedCipher: OnUnmatchedCipherMode;
 }): SecretValueType | undefined => {
-  if (!isClientSecretCipher(incoming)) {
+  const incomingCipher = getSecretCipherValue(incoming);
+  if (incomingCipher === undefined || incomingCipher === '') {
     const parsed = SecretValueTypeSchema.safeParse(incoming);
     return parsed.success ? parsed.data : undefined;
   }
 
-  // 绝不解密客户端提交的密文；仅当归属目标未变更且服务端存在同槽位真密文时复用。
-  const resolved = targetMatched ? resolveStoredSingleSecret(stored) : undefined;
+  // 绝不解密客户端提交的密文；仅当归属目标未变更、提交密文与服务端已存密文一致（或为约定的掩码占位符）
+  // 且服务端存在同槽位真密文时复用，拒绝任意同键名伪造密文或跨应用密文。
+  const resolved =
+    targetMatched && isIncomingCipherAuthorizedForStored({ incomingCipher, storedValue: stored })
+      ? resolveStoredSingleSecret(stored)
+      : undefined;
   if (resolved) {
     return resolved;
   }
@@ -972,7 +1006,9 @@ const nodeNeedsSecretBinding = (node: StoreNodeItemType): boolean =>
   nodeHasClientSecretCipher(node) ||
   toolConfigHasInlineHttpToolSet(node.toolConfig) ||
   Boolean(
-    node.inputs?.some((input) => inputNeedsSecretBinding({ flowNodeType: node.flowNodeType, input }))
+    node.inputs?.some((input) =>
+      inputNeedsSecretBinding({ flowNodeType: node.flowNodeType, input })
+    )
   );
 
 const hydrateNodeInputsSecrets = async ({

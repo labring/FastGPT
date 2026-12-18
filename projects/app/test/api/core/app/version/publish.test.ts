@@ -1976,6 +1976,64 @@ describe('publish secret ciphertext binding', () => {
       expect(rejectedResult.error).toBeInstanceOf(UserConfigError);
       expect(await countAppVersionDocs({ appId: app._id })).toBe(countBefore);
 
+      // Same-key forged ciphertext and cross-app ciphertext must also be rejected without creating a version
+      const forgedResult = await Call<PublishAppBodyType>(handler, {
+        auth: user,
+        query: { appId: String(app._id) },
+        body: {
+          isPublish: true,
+          nodes: [
+            createInlineHttpSchemaNode({
+              apiSchemaUrl: 'https://schema.example.com/openapi.json',
+              headerSecret: { Authorization: { secret: 'forged-same-key-cipher' } }
+            })
+          ]
+        }
+      });
+      expect(forgedResult.error).toBeInstanceOf(UserConfigError);
+      expect(await countAppVersionDocs({ appId: app._id })).toBe(countBefore);
+
+      const otherApp = await insertAppDoc({
+        name: 'Other app with distinct cipher',
+        type: AppTypeEnum.workflow,
+        teamId: user.teamId,
+        tmbId: user.tmbId
+      });
+      const otherPublish = await Call<PublishAppBodyType>(handler, {
+        auth: user,
+        query: { appId: String(otherApp._id) },
+        body: {
+          isPublish: true,
+          nodes: [
+            createInlineHttpSchemaNode({
+              apiSchemaUrl: 'https://schema.example.com/openapi.json',
+              headerSecret: { Authorization: { value: 'other-app-secret' } }
+            })
+          ]
+        }
+      });
+      expect(otherPublish.code, JSON.stringify(otherPublish)).toBe(200);
+      const otherAppCipher = getHttpToolSetHeaderSecret(
+        await getAppLatestVersion(String(otherApp._id))
+      )?.Authorization?.secret;
+      expect(otherAppCipher).toBeTruthy();
+
+      const crossAppResult = await Call<PublishAppBodyType>(handler, {
+        auth: user,
+        query: { appId: String(app._id) },
+        body: {
+          isPublish: true,
+          nodes: [
+            createInlineHttpSchemaNode({
+              apiSchemaUrl: 'https://schema.example.com/openapi.json',
+              headerSecret: { Authorization: { secret: otherAppCipher! } }
+            })
+          ]
+        }
+      });
+      expect(crossAppResult.error).toBeInstanceOf(UserConfigError);
+      expect(await countAppVersionDocs({ appId: app._id })).toBe(countBefore);
+
       const latestAfter = await getAppLatestVersion(String(app._id));
       expect(latestAfter.versionId).toBe(latestBefore.versionId);
       expect(latestAfter.nodes[0]?.toolConfig?.httpToolSet).toMatchObject({

@@ -307,6 +307,66 @@ describe('chatTest API permission', () => {
     expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
     expect(mocks.sseErrRes).toHaveBeenLastCalledWith(varCtx.res, expect.any(UserConfigError));
 
+    mocks.sseErrRes.mockClear();
+    const jsonStringVarCtx = createNextHttpContext({
+      body: buildRequest({
+        variables: { secretVar: JSON.stringify({ secret: 'stolen-cipher' }) }
+      }).body
+    });
+
+    await handler(jsonStringVarCtx.req, jsonStringVarCtx.res);
+    expect(preChatRound).not.toHaveBeenCalled();
+    expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
+    expect(mocks.sseErrRes).toHaveBeenLastCalledWith(
+      jsonStringVarCtx.res,
+      expect.any(UserConfigError)
+    );
+
+    vi.clearAllMocks();
+    mocks.getIpFromRequest.mockReturnValue('127.0.0.1');
+    mocks.authApp.mockResolvedValue({
+      app: { _id: appId, type: AppTypeEnum.workflow, teamId: 't1', tmbId: 'u1' },
+      teamId: 't1',
+      tmbId: 'u1',
+      isRoot: false
+    });
+    mocks.prepareAppWorkflowResources.mockResolvedValue([]);
+
+    const forgedNodeCtx = createNextHttpContext({
+      body: buildRequest({
+        nodes: [
+          {
+            nodeId: 'http-1',
+            name: 'http',
+            flowNodeType: FlowNodeTypeEnum.httpRequest468,
+            outputs: [],
+            inputs: [
+              {
+                key: NodeInputKeyEnum.httpReqUrl,
+                label: 'url',
+                renderTypeList: [FlowNodeInputTypeEnum.input],
+                value: 'https://api.example.com/v1'
+              },
+              {
+                key: NodeInputKeyEnum.headerSecret,
+                label: 'headers',
+                renderTypeList: [FlowNodeInputTypeEnum.custom],
+                value: { Authorization: { secret: 'forged-same-key-cipher' } }
+              }
+            ]
+          }
+        ]
+      }).body
+    });
+
+    await handler(forgedNodeCtx.req, forgedNodeCtx.res);
+    expect(preChatRound).not.toHaveBeenCalled();
+    expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
+    expect(mocks.sseErrRes).toHaveBeenLastCalledWith(
+      forgedNodeCtx.res,
+      expect.any(UserConfigError)
+    );
+
     vi.clearAllMocks();
     mocks.getIpFromRequest.mockReturnValue('127.0.0.1');
     mocks.authApp.mockResolvedValue({

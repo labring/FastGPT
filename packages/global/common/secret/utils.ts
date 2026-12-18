@@ -65,10 +65,10 @@ export const isClientSecretCipher = (value: unknown): boolean => {
   return cipher !== undefined && cipher !== '';
 };
 
-/** 判断凭据对象或单个凭据值中是否存在客户端密文字段。 */
+/** 判断凭据对象或单个凭据值中是否存在客户端密文字段（含 JSON 字符串形式的密文对象）。 */
 export const hasClientSecretCipher = (store: unknown): boolean => {
-  if (!store || typeof store !== 'object') return false;
   if (isClientSecretCipher(store)) return true;
+  if (!store || typeof store !== 'object') return false;
 
   return Object.values(store as Record<string, unknown>).some((value) =>
     isClientSecretCipher(value)

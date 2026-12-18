@@ -91,16 +91,20 @@ export const getSecretValue = ({
   }, {});
 };
 
-/** 兼容旧请求中的 JSON 编码值；凭据分支判断和解密复用统一解码器。 */
+/** 兼容旧请求中的 JSON 编码值；凭据分支判断和解密复用统一解码器，禁止二次 JSON 解析绕过。 */
 export const anyValueDecrypt = (value: any) => {
-  const val = (() => {
-    if (typeof value !== 'string') return value;
-    try {
-      return JSON.parse(value);
-    } catch {
-      return value;
-    }
-  })();
+  if (typeof value !== 'string') {
+    return decryptSecretValue(value);
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    return value;
+  }
+  if (typeof parsed === 'string') {
+    return parsed;
+  }
 
-  return decryptSecretValue(val);
+  return decryptSecretValue(parsed);
 };

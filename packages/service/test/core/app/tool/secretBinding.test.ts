@@ -67,6 +67,14 @@ describe('httpTool url & credential precedence helpers', () => {
     expect(extractStaticUrlOrigin('https://{{host}}/mcp')).toBeUndefined();
     expect(extractStaticUrlOrigin('{{baseUrl}}/mcp')).toBeUndefined();
     expect(extractStaticUrlOrigin('ftp://files.example.com/mcp')).toBeUndefined();
+    expect(extractStaticUrlOrigin('https://trusted@api.example.com/v1')).toBeUndefined();
+    expect(extractStaticUrlOrigin('https://user:pass@api.example.com/v1')).toBeUndefined();
+    expect(extractStaticUrlOrigin('https://@api.example.com/v1')).toBeUndefined();
+    expect(extractStaticUrlOrigin('https://:@api.example.com/v1')).toBeUndefined();
+    expect(extractStaticUrlOrigin('trusted@api.example.com/v1')).toBeUndefined();
+    expect(extractStaticUrlOrigin('https://api.example.com/users/@me')).toBe(
+      'https://api.example.com'
+    );
 
     expect(
       resolveHttpToolTargetOrigin({
@@ -74,6 +82,24 @@ describe('httpTool url & credential precedence helpers', () => {
         toolPath: '/{tenant}/users'
       })
     ).toBe('https://api.example.com');
+    expect(
+      resolveHttpToolTargetOrigin({
+        baseUrl: 'https://api.example.com',
+        toolPath: '@me/profile'
+      })
+    ).toBe('https://api.example.com');
+    expect(
+      resolveHttpToolTargetOrigin({
+        baseUrl: 'https://trusted@api.example.com',
+        toolPath: '/users'
+      })
+    ).toBeUndefined();
+    expect(
+      resolveHttpToolTargetOrigin({
+        baseUrl: 'https://api.example.com',
+        toolPath: '//trusted@api.example.com/users'
+      })
+    ).toBeUndefined();
     expect(
       resolveHttpToolTargetOrigin({
         baseUrl: 'https://api.example.com',
@@ -149,7 +175,7 @@ describe('hydrateMcpToolSetHeaderSecret & hydrateHttpToolSetSecrets', () => {
     const fromLegacyRead = hydrateMcpToolSetHeaderSecret({
       incomingUrl: 'https://mcp.example.com/v2/sse',
       incomingHeaderSecret: {
-        Authorization: { secret: 'client-submitted-cipher' },
+        Authorization: { secret: 'stored-real-cipher' },
         Legacy: { secret: '********' },
         'X-Plain': { value: 'new-plain' },
         Env: { ref: ['start', 'envKey'] }
@@ -164,6 +190,24 @@ describe('hydrateMcpToolSetHeaderSecret & hydrateHttpToolSetSecrets', () => {
       'X-Plain': { value: 'new-plain' },
       Env: { ref: ['start', 'envKey'] }
     });
+
+    expect(() =>
+      hydrateMcpToolSetHeaderSecret({
+        incomingUrl: 'https://mcp.example.com/v2/sse',
+        incomingHeaderSecret: { Authorization: { secret: 'forged-same-key-cipher' } },
+        storedMcpToolSet,
+        onUnmatchedCipher: 'reject'
+      })
+    ).toThrow(UserConfigError);
+
+    expect(() =>
+      hydrateMcpToolSetHeaderSecret({
+        incomingUrl: 'https://trusted@mcp.example.com/v2/sse',
+        incomingHeaderSecret: { Authorization: { secret: 'stored-real-cipher' } },
+        storedMcpToolSet,
+        onUnmatchedCipher: 'reject'
+      })
+    ).toThrow(UserConfigError);
 
     expect(() =>
       hydrateMcpToolSetHeaderSecret({
@@ -320,7 +364,7 @@ describe('hydrateWorkflowNodeSecrets', () => {
             key: NodeInputKeyEnum.headerSecret,
             label: 'headers',
             renderTypeList: [FlowNodeInputTypeEnum.custom],
-            value: { Authorization: { secret: 'attacker-tampered-text' } }
+            value: { Authorization: { secret: 'stored-real-cipher' } }
           }
         ]
       },
@@ -367,6 +411,35 @@ describe('hydrateWorkflowNodeSecrets', () => {
       type: SystemToolSecretInputTypeEnum.manual,
       value: { secretField: { secret: 'agent-tool-cipher' } }
     });
+
+    await expect(
+      hydrateWorkflowNodeSecrets({
+        nodes: [
+          {
+            nodeId: 'http-req-1',
+            name: 'http',
+            flowNodeType: FlowNodeTypeEnum.httpRequest468,
+            outputs: [],
+            inputs: [
+              {
+                key: NodeInputKeyEnum.httpReqUrl,
+                label: 'url',
+                renderTypeList: [FlowNodeInputTypeEnum.input],
+                value: 'https://api.example.com/v2/query'
+              },
+              {
+                key: NodeInputKeyEnum.headerSecret,
+                label: 'headers',
+                renderTypeList: [FlowNodeInputTypeEnum.custom],
+                value: { Authorization: { secret: 'attacker-tampered-text' } }
+              }
+            ]
+          }
+        ],
+        loadPreviousNodes: async () => draftNodes,
+        onUnmatchedCipher: 'reject'
+      })
+    ).rejects.toThrow(UserConfigError);
 
     await expect(
       hydrateWorkflowNodeSecrets({
@@ -467,7 +540,7 @@ describe('hydrateWorkflowNodeSecrets', () => {
             description: 'Search',
             inputSchema: { type: 'object', properties: {} },
             url: 'https://mcp.example.com/sse',
-            headerSecret: { Bearer: { secret: 'client-cipher' } }
+            headerSecret: { Bearer: { secret: 'draft-mcp-cipher' } }
           }
         }
       },
@@ -484,7 +557,7 @@ describe('hydrateWorkflowNodeSecrets', () => {
             path: '/v1/query',
             method: 'GET',
             baseUrl: 'https://api.example.com',
-            headerSecret: { Authorization: { secret: 'client-cipher' } }
+            headerSecret: { Authorization: { secret: 'draft-http-cipher' } }
           }
         }
       }
@@ -504,6 +577,60 @@ describe('hydrateWorkflowNodeSecrets', () => {
       Authorization: { secret: 'draft-http-cipher' }
     });
 
+    // Rejects same-key forged ciphertexts on expanded MCP & HTTP toolset debug nodes
+    await expect(
+      hydrateWorkflowNodeSecrets({
+        nodes: [
+          {
+            nodeId: 'mcp-set-1',
+            name: 'Inline MCP/search',
+            flowNodeType: FlowNodeTypeEnum.tool,
+            inputs: [],
+            outputs: [],
+            toolConfig: {
+              mcpTool: {
+                name: 'search',
+                description: 'Search',
+                inputSchema: { type: 'object', properties: {} },
+                url: 'https://mcp.example.com/sse',
+                headerSecret: { Bearer: { secret: 'forged-mcp-cipher' } }
+              }
+            }
+          }
+        ],
+        loadPreviousNodes: async () => draftNodes,
+        onUnmatchedCipher: 'reject',
+        allowExpandedToolSetFallback: true
+      })
+    ).rejects.toThrow(UserConfigError);
+
+    await expect(
+      hydrateWorkflowNodeSecrets({
+        nodes: [
+          {
+            nodeId: 'http-set-1',
+            name: 'Inline HTTP/query',
+            flowNodeType: FlowNodeTypeEnum.tool,
+            inputs: [],
+            outputs: [],
+            toolConfig: {
+              httpTool: {
+                name: 'query',
+                description: 'Query',
+                path: '/v1/query',
+                method: 'GET',
+                baseUrl: 'https://api.example.com',
+                headerSecret: { Authorization: { secret: 'forged-http-cipher' } }
+              }
+            }
+          }
+        ],
+        loadPreviousNodes: async () => draftNodes,
+        onUnmatchedCipher: 'reject',
+        allowExpandedToolSetFallback: true
+      })
+    ).rejects.toThrow(UserConfigError);
+
     // Rejects tampered baseUrl when stored inline HTTP toolset is pinned to api.example.com
     await expect(
       hydrateWorkflowNodeSecrets({
@@ -521,7 +648,7 @@ describe('hydrateWorkflowNodeSecrets', () => {
                 path: '/v1/query',
                 method: 'GET',
                 baseUrl: 'https://evil.com',
-                headerSecret: { Authorization: { secret: 'client-cipher' } }
+                headerSecret: { Authorization: { secret: 'draft-http-cipher' } }
               }
             }
           }
@@ -549,7 +676,7 @@ describe('hydrateWorkflowNodeSecrets', () => {
                 path: '/v1/query',
                 method: 'GET',
                 baseUrl: 'https://api.example.com',
-                headerSecret: { Authorization: { secret: 'client-cipher' } }
+                headerSecret: { Authorization: { secret: 'draft-http-cipher' } }
               }
             }
           }
@@ -911,6 +1038,17 @@ describe('resolveToolTestHeaderSecret & i18n error localization', () => {
             'Variable apiToken cannot submit encrypted credentials directly. Please re-enter the value.'
         })
       );
+
+      expect(() =>
+        assertNoClientSecretCipherInVariables({
+          apiToken: JSON.stringify({ secret: 'stolen-cipher' })
+        })
+      ).toThrow(UserConfigError);
+      expect(() =>
+        assertNoClientSecretCipherInVariables({
+          apiToken: JSON.stringify({ value: '', secret: 'stolen-cipher' })
+        })
+      ).toThrow(UserConfigError);
 
       let caughtAppErr: unknown;
       try {

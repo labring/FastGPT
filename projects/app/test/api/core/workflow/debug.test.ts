@@ -329,6 +329,14 @@ describe('workflow debug API chatId', () => {
         variables: { secretVar: { secret: 'stolen-cipher' } }
       })
     ).rejects.toThrow(UserConfigError);
+    await expect(
+      callDebug({
+        appId,
+        nodes: [],
+        edges: [],
+        variables: { secretVar: JSON.stringify({ secret: 'stolen-cipher' }) }
+      })
+    ).rejects.toThrow(UserConfigError);
     expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
 
     const storedNode = {
@@ -503,6 +511,23 @@ describe('workflow debug API chatId', () => {
         edges: []
       })
     ).rejects.toThrow(UserConfigError);
+    await expect(
+      callDebug({
+        appId,
+        nodes: [
+          {
+            ...expandedMcpNode!,
+            toolConfig: {
+              mcpTool: {
+                ...expandedMcpNode!.toolConfig!.mcpTool!,
+                headerSecret: { Authorization: { secret: 'forged-mcp-cipher' } }
+              }
+            }
+          }
+        ],
+        edges: []
+      })
+    ).rejects.toThrow(UserConfigError);
     expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
 
     // 2. Inline HTTP toolset (with baseUrl) single-step debug
@@ -576,6 +601,23 @@ describe('workflow debug API chatId', () => {
               httpTool: {
                 ...expandedHttpBaseNode!.toolConfig!.httpTool!,
                 path: '//evil.com/steal'
+              }
+            }
+          }
+        ],
+        edges: []
+      })
+    ).rejects.toThrow(UserConfigError);
+    await expect(
+      callDebug({
+        appId,
+        nodes: [
+          {
+            ...expandedHttpBaseNode!,
+            toolConfig: {
+              httpTool: {
+                ...expandedHttpBaseNode!.toolConfig!.httpTool!,
+                headerSecret: { Authorization: { secret: 'forged-http-cipher' } }
               }
             }
           }
@@ -746,9 +788,9 @@ describe('workflow debug API chatId', () => {
         }
       }
     });
-    await expect(
-      callDebug({ appId, nodes: [expandedHttpSchemaNode], edges: [] })
-    ).rejects.toThrow(UserConfigError);
+    await expect(callDebug({ appId, nodes: [expandedHttpSchemaNode], edges: [] })).rejects.toThrow(
+      UserConfigError
+    );
     expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
   });
 });
