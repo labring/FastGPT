@@ -71,7 +71,9 @@ vi.mock('@fastgpt/service/support/permission/model/auth', () => ({
 }));
 
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
+import { AIModelDataSchema } from '@fastgpt/global/core/ai/model/schema';
 import { UserError } from '@fastgpt/global/common/error/utils';
+import { createModelHandle } from '@fastgpt/service/core/ai/model/catalog/handle';
 import {
   createTestWorkflowFileContext,
   runWithTestWorkflowContext
@@ -660,48 +662,55 @@ describe('workflow resource context', () => {
     });
   });
 
-  it('normalizes uppercase teamId across loadWorkflowModelResource', async () => {
+  it('normalizes uppercase teamId across loadWorkflowModelResource and falls back to authorized system default model', async () => {
     const teamId = '65f000000000000000000012';
+    const tmbId = '65f000000000000000000014';
     const foreignTeamId = '65f000000000000000000013';
+    const foreignTmbId = '65f000000000000000000015';
     const teamModelId = '65f000000000000000000022';
-    const defaultTeamModelId = '65f000000000000000000023';
+    const systemDefaultModelId = '65f000000000000000000023';
     const foreignModelId = '65f000000000000000000024';
 
-    const modelHandle = {
-      getActiveModels: () => [],
-      getDefaultModelIds: () => ({ llm: defaultTeamModelId }),
-      getModelData: vi.fn(({ modelId }: { modelId?: string }) => {
-        if (modelId === foreignModelId) {
-          return {
-            scope: 'team',
-            teamId: foreignTeamId,
-            modelId: foreignModelId,
-            model: 'foreign-model',
-            name: 'Foreign Model',
-            type: 'llm',
-            config: {}
-          };
-        }
-        return {
-          scope: 'team',
-          teamId,
-          modelId: teamModelId,
-          model: 'team-model',
-          name: 'Team Model',
-          type: 'llm',
-          config: {}
-        };
-      }),
-      getDefaultModelData: vi.fn(() => ({
-        scope: 'team',
-        teamId,
-        modelId: defaultTeamModelId,
-        model: 'default-team-model',
-        name: 'Default Team Model',
-        type: 'llm',
-        config: {}
-      }))
-    } as any;
+    const sameTeamModel = AIModelDataSchema.parse({
+      scope: 'team',
+      teamId,
+      tmbId,
+      modelId: teamModelId,
+      model: 'team-model',
+      name: 'Team Model',
+      provider: 'OpenAI',
+      type: 'llm',
+      isActive: true,
+      config: { maxContext: 4096, maxResponse: 1024, quoteMaxToken: 1024 }
+    });
+    const systemDefaultModel = AIModelDataSchema.parse({
+      scope: 'system',
+      modelId: systemDefaultModelId,
+      model: 'system-default-llm',
+      name: 'System Default LLM',
+      provider: 'OpenAI',
+      type: 'llm',
+      isActive: true,
+      config: { maxContext: 4096, maxResponse: 1024, quoteMaxToken: 1024 }
+    });
+    const foreignTeamModel = AIModelDataSchema.parse({
+      scope: 'team',
+      teamId: foreignTeamId,
+      tmbId: foreignTmbId,
+      modelId: foreignModelId,
+      model: 'foreign-model',
+      name: 'Foreign Model',
+      provider: 'OpenAI',
+      type: 'llm',
+      isActive: true,
+      config: { maxContext: 4096, maxResponse: 1024, quoteMaxToken: 1024 }
+    });
+    const modelHandle = createModelHandle({
+      models: [sameTeamModel, systemDefaultModel, foreignTeamModel],
+      configuredDefaultModelIds: { llm: systemDefaultModelId },
+      revision: 1,
+      version: 'workflow-model-case-norm'
+    });
 
     const context = createWorkflowResourceContext({
       resources: [{ type: 'model', id: teamModelId }],
@@ -712,32 +721,33 @@ describe('workflow resource context', () => {
         loadWorkflowModelResource({
           modelId: teamModelId,
           appTeamId: teamId,
-          userInfo: { teamId: teamId.toUpperCase(), tmbId: 'tmb-1' },
+          userInfo: { teamId: teamId.toUpperCase(), tmbId: tmbId.toUpperCase() },
           modelHandle
         })
-      ).resolves.toMatchObject({ modelId: teamModelId });
-      expect(mocks.getSystemModelHandle).not.toHaveBeenCalled();
+      ).resolves.toMatchObject({ modelId: teamModelId, scope: 'team' });
 
+      mocks.getAuthorizedModelIds.mockResolvedValueOnce(new Set([systemDefaultModelId]));
       await expect(
         loadWorkflowModelResource({
           modelId: 'missing-model',
           appTeamId: teamId,
-          userInfo: { teamId: teamId.toUpperCase(), tmbId: 'tmb-1' },
+          userInfo: { teamId: teamId.toUpperCase(), tmbId: tmbId.toUpperCase() },
           fallbackToDefault: true,
-          modelHandle: {
-            ...modelHandle,
-            getModelData: vi.fn(() => {
-              throw new UserError(ModelErrEnum.unExist);
-            })
-          }
+          modelHandle
         })
-      ).resolves.toMatchObject({ modelId: defaultTeamModelId });
+      ).resolves.toMatchObject({ modelId: systemDefaultModelId, scope: 'system' });
+      expect(mocks.getAuthorizedModelIds).toHaveBeenCalledExactlyOnceWith({
+        actor: { teamId, tmbId, isRoot: false },
+        handle: modelHandle
+      });
+      // 动态回退后验证大小写不同的同团队运行人直接复用了 appHandle，未额外加载目录
+      expect(mocks.getSystemModelHandle).not.toHaveBeenCalled();
 
       await expect(
         loadWorkflowModelResource({
           modelId: foreignModelId,
           appTeamId: teamId,
-          userInfo: { teamId: teamId.toUpperCase(), tmbId: 'tmb-1' },
+          userInfo: { teamId: teamId.toUpperCase(), tmbId: tmbId.toUpperCase() },
           modelHandle
         })
       ).rejects.toMatchObject({ message: ModelErrEnum.unAuthModel });

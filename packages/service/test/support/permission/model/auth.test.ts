@@ -717,4 +717,38 @@ describe('getAuthorizedModelIds', () => {
     ).toEqual(new Set());
     expect(await getTmpDataCollection().findOne({ 'data.teamId': teamId })).toEqual(cached);
   });
+
+  it('normalizes teamId and tmbId in member model cache across warmup and clearing', async () => {
+    const created = await createModel({ ...owner, tmbId: otherTmbId, modelData: draft });
+    const handle = await getTeamModelHandle({ teamId });
+    const upperActor = {
+      ...actor,
+      teamId: teamId.toUpperCase(),
+      tmbId: tmbId.toUpperCase()
+    };
+
+    expect(await authModels({ actor: upperActor, modelIds: [created.modelId], handle })).toEqual([
+      created.modelId
+    ]);
+    expect(await authModels({ actor, modelIds: [created.modelId], handle })).toEqual([
+      created.modelId
+    ]);
+    expect(await getTmpDataCollection().countDocuments({})).toBe(1);
+    const cached = await getTmpDataCollection().findOne({
+      dataId: `my_models--${teamId}--${tmbId}`
+    });
+    expect(cached?.data).toMatchObject({ teamId, tmbId });
+
+    await grant(created.modelId, tmbId);
+    const clearedLower = await clearMemberModelsCache({ teamId });
+    expect(clearedLower.deletedCount).toBe(1);
+
+    expect(await authModels({ actor, modelIds: [created.modelId], handle })).toEqual([]);
+    expect(await authModels({ actor: upperActor, modelIds: [created.modelId], handle })).toEqual(
+      []
+    );
+
+    const clearedUpper = await clearMemberModelsCache({ teamId: teamId.toUpperCase() });
+    expect(clearedUpper.deletedCount).toBe(1);
+  });
 });

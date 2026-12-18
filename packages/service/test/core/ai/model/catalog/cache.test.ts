@@ -190,4 +190,24 @@ describe('scoped team catalog cache', () => {
     expect(next).not.toBe(first);
     expect(next.getSystemModels()).toHaveLength(1);
   });
+
+  it('reuses and invalidates team catalog cache consistently across upper/lower teamId casing', async () => {
+    await runModelTransaction(context, (tx) => createAIModel(modelData, tx));
+    const snapshotSpy = vi.spyOn(modelEntity, 'readModelCatalogSnapshot');
+
+    const first = await getScopedTeamModelHandle({ teamId, systemHandle });
+    expect(snapshotSpy).toHaveBeenCalledTimes(1);
+
+    const upperHit = await getScopedTeamModelHandle({
+      teamId: teamId.toUpperCase(),
+      systemHandle
+    });
+    expect(upperHit).toBe(first);
+    expect(snapshotSpy).toHaveBeenCalledTimes(1);
+
+    invalidateTeamModelCatalog(teamId.toUpperCase());
+    const reloaded = await getScopedTeamModelHandle({ teamId, systemHandle });
+    expect(reloaded).not.toBe(first);
+    expect(snapshotSpy).toHaveBeenCalledTimes(2);
+  });
 });

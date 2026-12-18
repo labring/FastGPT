@@ -101,18 +101,20 @@ export const loadWorkflowModelResource = async <
   type Result = Fallback extends true
     ? Extract<AIModelDataType, { type: T }> | undefined
     : Extract<AIModelDataType, { type: T }>;
-  const appHandle = modelHandle ?? (await getTeamModelHandle({ teamId: appTeamId }));
+  const normalizedAppTeamId = normalizeEntityId(String(appTeamId));
+  const normalizedUserTeamId = userInfo.teamId ? normalizeEntityId(String(userInfo.teamId)) : '';
+  const normalizedUserTmbId = userInfo.tmbId ? normalizeEntityId(String(userInfo.tmbId)) : '';
+  const appHandle = modelHandle ?? (await getTeamModelHandle({ teamId: normalizedAppTeamId }));
   const context = getWorkflowResourceContext();
   const actor = {
-    teamId: userInfo.teamId,
-    tmbId: userInfo.tmbId,
+    teamId: normalizedUserTeamId,
+    tmbId: normalizedUserTmbId,
     isRoot: context?.isRoot ?? false
   };
   const getAuthHandle = async () =>
-    !userInfo.teamId ||
-    normalizeEntityId(String(userInfo.teamId)) === normalizeEntityId(String(appTeamId))
+    !normalizedUserTeamId || normalizedUserTeamId === normalizedAppTeamId
       ? appHandle
-      : getTeamModelHandle({ teamId: userInfo.teamId });
+      : getTeamModelHandle({ teamId: normalizedUserTeamId });
 
   try {
     const rawId = typeof modelId === 'string' ? modelId.trim() : '';
@@ -132,7 +134,7 @@ export const loadWorkflowModelResource = async <
     const modelData = resolveHandle.getModelData({ modelId }, { type });
     const resolvedId = rawId || modelData.modelId;
     // ACL 快照与 root 身份都不能授权其他团队的模型；系统工具内部静态资源保留例外。
-    const resourceTeamId = context?.teamId ?? (isPreAuthorized ? undefined : userInfo.teamId);
+    const resourceTeamId = context?.teamId ?? (isPreAuthorized ? undefined : normalizedUserTeamId);
     if (
       resourceTeamId &&
       isTeamModel(modelData) &&
