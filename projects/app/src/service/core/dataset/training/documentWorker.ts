@@ -328,6 +328,8 @@ function buildParseCollectionUpdate(
         rawTextLength?: number;
         hashRawText?: string;
         updateTime?: Date;
+        'metadata.pageBoundaries'?: number[] | null;
+        'metadata.pagingStatus'?: string;
       }
     | undefined
 ) {
@@ -337,7 +339,13 @@ function buildParseCollectionUpdate(
       ? { rawTextLength: parseUpdate.rawTextLength }
       : {}),
     ...(parseUpdate.hashRawText !== undefined ? { hashRawText: parseUpdate.hashRawText } : {}),
-    ...(parseUpdate.updateTime !== undefined ? { updateTime: parseUpdate.updateTime } : {})
+    ...(parseUpdate.updateTime !== undefined ? { updateTime: parseUpdate.updateTime } : {}),
+    ...(parseUpdate['metadata.pageBoundaries'] !== undefined
+      ? { 'metadata.pageBoundaries': parseUpdate['metadata.pageBoundaries'] }
+      : {}),
+    ...(parseUpdate['metadata.pagingStatus'] !== undefined
+      ? { 'metadata.pagingStatus': parseUpdate['metadata.pagingStatus'] }
+      : {})
   };
   return parseUpdate.name !== undefined
     ? {

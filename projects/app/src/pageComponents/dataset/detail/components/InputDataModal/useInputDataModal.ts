@@ -28,6 +28,9 @@ export type InputDataType = Pick<DatasetDataItemType, 'indexStatus' | 'indexErro
   q: string;
   a: string;
   imagePreivewUrl?: string;
+  /** 原文件页码（保存后由详情回填 → onSuccess 带给卡片，含 null 表示已失效） */
+  pageStart?: number | null;
+  pageEnd?: number | null;
   indexes: (Omit<DatasetDataIndexItemReadType, 'dataId'> & {
     // Backend index data id. New client-side rows do not have it until create succeeds.
     dataId?: string;
@@ -103,7 +106,10 @@ export const formatIndexesForRequest = (indexes: InputDataType['indexes'] = []) 
 
 const formatDataForForm = (
   data: Partial<
-    Pick<InputDataType, 'q' | 'a' | 'imagePreivewUrl' | 'indexStatus' | 'indexErrorMsg'>
+    Pick<
+      InputDataType,
+      'q' | 'a' | 'imagePreivewUrl' | 'indexStatus' | 'indexErrorMsg' | 'pageStart' | 'pageEnd'
+    >
   > & {
     indexes?: DatasetDataIndexItemReadType[];
   } = {},
@@ -117,6 +123,9 @@ const formatDataForForm = (
   // 保存后的详情状态需随回调同步到卡片；显式 undefined 可清除旧错误信息。
   indexStatus: data.indexStatus,
   indexErrorMsg: data.indexErrorMsg,
+  // 页码（含 null）随保存回调带回卡片：编辑正文后服务端已清空，卡片不能还留着旧页码。
+  pageStart: data.pageStart ?? null,
+  pageEnd: data.pageEnd ?? null,
   indexes: formatIndexesForForm(data.indexes, previousIndexes)
 });
 

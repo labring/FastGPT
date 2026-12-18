@@ -1323,6 +1323,8 @@ export type DatasetCollectionRepository = {
         rawTextLength?: number;
         hashRawText?: string;
         updateTime?: Date;
+        'metadata.pageBoundaries'?: number[] | null;
+        'metadata.pagingStatus'?: string;
       };
     } & DbWriteOptions
   ) => Promise<boolean>;
@@ -1374,6 +1376,8 @@ export type DatasetCollectionRepository = {
         rawTextLength?: number;
         hashRawText?: string;
         updateTime?: Date;
+        'metadata.pageBoundaries'?: number[] | null;
+        'metadata.pagingStatus'?: string;
       };
     } & DbWriteOptions
   ) => Promise<boolean>;

@@ -55,7 +55,15 @@ export const GetDatasetDataDetailQuerySchema = z.object({
 });
 export type GetDatasetDataDetailQuery = z.infer<typeof GetDatasetDataDetailQuerySchema>;
 
-export const GetDatasetDataDetailResponseSchema = DatasetDataItemSchema;
+export const GetDatasetDataDetailResponseSchema = DatasetDataItemSchema.extend({
+  // 原始文件页码（1-based 闭区间；无边界/老数据为 null）
+  pageStart: z
+    .number()
+    .nullable()
+    .optional()
+    .meta({ description: '原始文件起始页码，无值为 null' }),
+  pageEnd: z.number().nullable().optional().meta({ description: '原始文件结束页码，无值为 null' })
+});
 export type GetDatasetDataDetailResponse = z.infer<typeof GetDatasetDataDetailResponseSchema>;
 
 /* ============================================================================
@@ -326,7 +334,15 @@ export const GetDataListItemSchema = z.object({
     description: '索引状态，字段缺失表示已索引的历史数据'
   }),
   indexErrorMsg: z.string().optional().meta({ description: '索引错误信息' }),
-  updated: z.boolean().optional().meta({ description: '是否已更新' })
+  updated: z.boolean().optional().meta({ description: '是否已更新' }),
+  // 按 collection.metadata.pageBoundaries 换算出的原始文件页码
+  // （1-based 闭区间；跨页为区间；老数据 / 非 PDF/OFD/DOCX/DOC/WPS 为 null）
+  pageStart: z
+    .number()
+    .nullable()
+    .optional()
+    .meta({ description: '原始文件起始页码，无值为 null' }),
+  pageEnd: z.number().nullable().optional().meta({ description: '原始文件结束页码，无值为 null' })
 });
 
 export const GetDatasetDataListBodySchema = createPaginationSchema({

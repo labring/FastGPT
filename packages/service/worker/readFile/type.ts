@@ -38,6 +38,8 @@ export type ParsedPage = {
 
 export type ReadFileResponse = {
   rawText: string;
+  /** 每页在 rawText 中的起始偏移：0-based 字符偏移（首元素 0，内置解析）或 1-based 行号（首元素 1，外部解析）；无页信息时不返回 */
+  pageBoundaries?: number[];
   formatText?: string;
   /** 单工作表按行号排序的有值单元格，Map 的键为零基列坐标。 */
   xlsxRows?: Map<number, string>[];

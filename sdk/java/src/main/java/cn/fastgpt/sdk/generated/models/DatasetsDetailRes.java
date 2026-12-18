@@ -240,7 +240,7 @@ public final class DatasetsDetailRes {
 
   /**
    * 数据集类型
-   * Allowed values: "folder", "dataset", "websiteDataset", "externalFile", "apiDataset", "feishu", "yuque", "dingtalk".
+   * Allowed values: "folder", "dataset", "websiteDataset", "externalFile", "apiDataset", "feishu", "yuque", "dingtalk", "unknown".
    */
   @JsonProperty("type")
   public String type() {
@@ -389,7 +389,7 @@ public final class DatasetsDetailRes {
 
   /**
    * 状态
-   * Allowed values: "active", "syncing", "waiting", "error".
+   * Allowed values: "active", "syncing", "waiting", "error", "unknown".
    */
   @JsonProperty("status")
   public String status() {
@@ -414,7 +414,7 @@ public final class DatasetsDetailRes {
 
   /**
    * 外部文件权限同步状态；仅在 permissionSync 开启时返回
-   * Allowed values: "active", "syncing", "waiting", "error".
+   * Allowed values: "active", "syncing", "waiting", "error", "unknown".
    */
   @JsonProperty("permissionSyncStatus")
   public String permissionSyncStatus() {

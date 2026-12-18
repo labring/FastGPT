@@ -1,4 +1,5 @@
 import { S3PrivateBucket } from '../../buckets/private';
+import { getLogger, LogCategories } from '../../../logger';
 import streamConsumer from 'node:stream/consumers';
 import {
   type CreateGetDatasetFileURLParams,
@@ -24,6 +25,8 @@ import { getS3RawTextSource } from '../rawText';
 import { getS3UploadContentDisposition, encodeS3Filename } from '../../filename';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { createS3FileSource } from '../../../file/read/source';
+
+const logger = getLogger(LogCategories.INFRA.S3);
 
 export class S3DatasetSource extends S3PrivateBucket {
   private rawTextSource: S3RawTextSource;
@@ -132,14 +135,15 @@ export class S3DatasetSource extends S3PrivateBucket {
     if (rawTextBuffer) {
       return {
         rawText: rawTextBuffer.text,
-        filename: rawTextBuffer.filename
+        filename: rawTextBuffer.filename,
+        ...(rawTextBuffer.pageBoundaries ? { pageBoundaries: rawTextBuffer.pageBoundaries } : {})
       };
     }
 
     const source = await this.getDatasetFileSource({ fileId, datasetId });
     const filename = source.metadata.filename || '';
     const { fileParsedPrefix } = getFileS3Key.s3Key(fileId);
-    const { rawText } = await readFileContentBySource({
+    const { rawText, pageBoundaries } = await readFileContentBySource({
       caller: 'dataset',
       teamId,
       tmbId,
@@ -153,17 +157,24 @@ export class S3DatasetSource extends S3PrivateBucket {
       }
     });
 
-    this.rawTextSource.addRawTextBuffer({
-      sourceId: fileId,
-      sourceName: filename,
-      text: rawText,
-      customPdfParse,
-      sangforFileParseConfig
-    });
+    await this.rawTextSource
+      .addRawTextBuffer({
+        sourceId: fileId,
+        sourceName: filename,
+        text: rawText,
+        customPdfParse,
+        sangforFileParseConfig,
+        ...(pageBoundaries ? { pageBoundaries } : {})
+      })
+      .catch((error) => {
+        // 缓存写入失败不影响本次解析结果（下次未命中再解析即可）
+        logger.warn('Add dataset raw text buffer cache failed', { fileId, error });
+      });
 
     return {
       rawText,
-      filename
+      filename,
+      pageBoundaries
     };
   }
 

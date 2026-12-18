@@ -8,11 +8,17 @@ import {
   GetDatasetDataDetailResponseSchema,
   type GetDatasetDataDetailResponse
 } from '@fastgpt/global/openapi/core/dataset/data/api';
+import {
+  getCollectionPageBoundaries,
+  getDataPageLines,
+  getDataPageRange,
+  resolvePageRange
+} from '@fastgpt/service/core/dataset/pageRange';
 
 async function handler(req: ApiRequestProps): Promise<GetDatasetDataDetailResponse> {
   const { id: dataId } = parseApiInput({ req, querySchema: GetDatasetDataDetailQuerySchema }).query;
 
-  const { datasetData } = await authDatasetData({
+  const { datasetData, collection } = await authDatasetData({
     req,
     authToken: true,
     authApiKey: true,
@@ -20,7 +26,20 @@ async function handler(req: ApiRequestProps): Promise<GetDatasetDataDetailRespon
     per: ReadPermissionVal
   });
 
-  return GetDatasetDataDetailResponseSchema.parse(datasetData);
+  // 原始文件页码（无边界 / 老数据均为 null）
+  // 与 list 一致：优先读写入时定稿的 metadata.pageStart/pageEnd，老数据回退用边界换算。
+  const pageBoundaries = getCollectionPageBoundaries(collection?.metadata);
+  const range =
+    getDataPageRange(datasetData.metadata) ??
+    (pageBoundaries
+      ? resolvePageRange({ pageBoundaries, ...getDataPageLines(datasetData.metadata) })
+      : null);
+
+  return GetDatasetDataDetailResponseSchema.parse({
+    ...datasetData,
+    pageStart: range?.pageStart ?? null,
+    pageEnd: range?.pageEnd ?? null
+  });
 }
 
 export default NextAPI(handler);

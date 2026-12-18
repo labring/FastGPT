@@ -334,5 +334,7 @@
   "sync_new_children": "Folder sync",
   "sync_new_children_tip": "When enabled, manual and scheduled syncs will automatically pull new files and subfolders under this folder; when disabled, new items in this folder are no longer pulled, while existing files continue to update",
   "sync_children_enabled_next_sync_tip": "Folder sync enabled. New items in this folder will be pulled on the next manual or scheduled sync.",
-  "sync_children_paused_tip": "Folder sync disabled; existing files will continue to update"
+  "sync_children_paused_tip": "Folder sync disabled; existing files will continue to update",
+  "chunk_page": "Page {{pageStart}}",
+  "chunk_page_range": "Pages {{pageStart}}-{{pageEnd}}"
 }

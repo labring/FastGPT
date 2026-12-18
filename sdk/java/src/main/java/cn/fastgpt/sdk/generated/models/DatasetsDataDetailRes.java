@@ -80,6 +80,12 @@ public final class DatasetsDataDetailRes {
   @JsonProperty("metadata")
   private Map<String, Object> metadata;
 
+  @JsonProperty("pageStart")
+  private Double pageStart;
+
+  @JsonProperty("pageEnd")
+  private Double pageEnd;
+
   private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
   private DatasetsDataDetailRes() {}
@@ -190,7 +196,7 @@ public final class DatasetsDataDetailRes {
 
   /**
    * 索引状态，字段缺失表示已索引的历史数据
-   * Allowed values: "indexing", "indexed", "error", "rebuildIndexPending", "rebuildIndexRunning", "rebuildIndexFailed", "rebuildSynonymPending", "rebuildSynonymRunning", "rebuildSynonymFailed".
+   * Allowed values: "indexing", "indexed", "error", "rebuildIndexPending", "rebuildIndexRunning", "rebuildIndexFailed", "rebuildSynonymPending", "rebuildSynonymRunning", "rebuildSynonymFailed", "unknown".
    */
   @JsonProperty("indexStatus")
   public String indexStatus() {
@@ -229,6 +235,22 @@ public final class DatasetsDataDetailRes {
     return metadata;
   }
 
+  /**
+   * 原始文件起始页码，无值为 null
+   */
+  @JsonProperty("pageStart")
+  public Double pageStart() {
+    return pageStart;
+  }
+
+  /**
+   * 原始文件结束页码，无值为 null
+   */
+  @JsonProperty("pageEnd")
+  public Double pageEnd() {
+    return pageEnd;
+  }
+
   @JsonAnySetter
   void putAdditionalProperty(String key, Object value) {
     if (key != null) {
@@ -258,7 +280,7 @@ public final class DatasetsDataDetailRes {
 
     /**
      * 索引类型, 外部接口不需要传，都 custom，其他 type 是系统自动生成的
-     * Allowed values: "default", "imageEmbedding", "summary", "question", "image", "custom".
+     * Allowed values: "default", "imageEmbedding", "summary", "question", "image", "custom", "unknown".
      */
     @JsonProperty("type")
     public String type() {

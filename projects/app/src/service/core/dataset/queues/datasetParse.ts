@@ -166,11 +166,11 @@ export const prepareDatasetCollectionParse = async ({
     collection.trainingType === DatasetCollectionDataProcessModeEnum.backup ||
     collection.trainingType === DatasetCollectionDataProcessModeEnum.template;
 
-  // 1. Parse rawtext（同步/爬虫已将预拉取正文存入临时 S3 时直接读取，避免二次抓取远端源站）
   const sourceResult = await (async (): Promise<{
     title?: string;
     rawText: string;
     importedTable?: Awaited<ReturnType<typeof readDatasetSourceRawText>>['importedTable'];
+    pageBoundaries?: number[];
   } | null> => {
     if (rawTextS3Key) {
       const cachedRawText = await getS3DatasetSource().getDatasetRawTextObject({
@@ -239,7 +239,12 @@ export const prepareDatasetCollectionParse = async ({
   })();
 
   if (!sourceResult) return null;
-  const { title, rawText, importedTable } = sourceResult;
+  const {
+    title,
+    rawText,
+    importedTable,
+    pageBoundaries: rawPageBoundaries
+  } = sourceResult;
 
   // 结构化 CSV 直接交由 Worker 走流式分批解析写暂存，避免在 Worker 中一次性展开百万行数组与分块对象。
   // template / backup 参数格式化阶段已剥离 paragraphChunkAIMode，且不走 QA 模式。
@@ -260,7 +265,6 @@ export const prepareDatasetCollectionParse = async ({
       paragraphUsage: undefined
     };
   }
-
   // 3. LLM Pargraph
   const { resultText, totalInputTokens, totalOutputTokens, cacheReadTokens, cacheCreationTokens } =
     await requestLLMPargraph({
@@ -291,6 +295,10 @@ export const prepareDatasetCollectionParse = async ({
     };
   }
 
+  // 文本被 LLM 段落改写后行号与内容不再对应，此时不写边界
+  const textRewritten = totalInputTokens > 0 || resultText !== rawText;
+  const pageBoundaries = textRewritten ? undefined : rawPageBoundaries;
+
   // 4. Chunk split
   const chunks =
     importedTable?.chunks ??
@@ -307,7 +315,8 @@ export const prepareDatasetCollectionParse = async ({
       customReg: collection.chunkSplitter ? [collection.chunkSplitter] : [],
       chunkSettingMode: collection.chunkSettingMode,
       trainingType: collection.trainingType,
-      backupParse: structured
+      backupParse: structured,
+      pageBoundaries
     }));
 
   // Check dataset limit（结构化表格导入已得精确块数，按 100% 与 V1/V2 入口对齐；非结构化文档维持 70% 预估；
@@ -325,6 +334,13 @@ export const prepareDatasetCollectionParse = async ({
     teamId,
     insertLen: estimatedNewLen - existingCollectionVectorCount
   });
+  // 'done'：边界可用；'stale'：解析侧有边界但文本被改写后行区间失效；'skipped'：解析未产出边界。
+  // 消费方只判非 'done'，取值名不进对外契约。
+  const pagingStatus: 'done' | 'stale' | 'skipped' = pageBoundaries
+    ? 'done'
+    : rawPageBoundaries
+      ? 'stale'
+      : 'skipped';
 
   const trainingData = chunks.map((item, index) => ({
     ...item,
@@ -341,7 +357,12 @@ export const prepareDatasetCollectionParse = async ({
       rawTextLength: importedTable?.rawTextLength ?? resultText.length,
       // 始终按源正文 rawText 计算哈希，确保 AI 分段加标题后 syncCollection 对比同一源文返回 sameRaw 而非重复重建。
       ...(importedTable ? {} : { hashRawText: hashStr(rawText) }),
-      ...(clearBeforePromote ? { updateTime: new Date() } : {})
+      ...(clearBeforePromote ? { updateTime: new Date() } : {}),
+      // 重新解析未产出边界时显式清掉旧值，避免旧 pageBoundaries 与新内容（hashRawText 已更新）错位
+      ...(pageBoundaries
+        ? { 'metadata.pageBoundaries': pageBoundaries }
+        : { 'metadata.pageBoundaries': null }),
+      'metadata.pagingStatus': pagingStatus
     },
     trainingMode,
     streamCsvRawText: undefined,

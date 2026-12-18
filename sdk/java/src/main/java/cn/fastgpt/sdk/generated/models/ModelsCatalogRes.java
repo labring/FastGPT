@@ -471,7 +471,7 @@ public final class ModelsCatalogRes {
 
     /**
      * 模型实例作用域
-     * Allowed values: "system", "team".
+     * Allowed values: "system", "team", "unknown".
      */
     @JsonProperty("scope")
     public String scope() {
@@ -820,7 +820,7 @@ public final class ModelsCatalogRes {
 
     /**
      * 模型实例作用域
-     * Allowed values: "system", "team".
+     * Allowed values: "system", "team", "unknown".
      */
     @JsonProperty("scope")
     public String scope() {
@@ -1121,7 +1121,7 @@ public final class ModelsCatalogRes {
 
     /**
      * 模型实例作用域
-     * Allowed values: "system", "team".
+     * Allowed values: "system", "team", "unknown".
      */
     @JsonProperty("scope")
     public String scope() {
@@ -1574,7 +1574,7 @@ public final class ModelsCatalogRes {
 
     /**
      * 模型实例作用域
-     * Allowed values: "system", "team".
+     * Allowed values: "system", "team", "unknown".
      */
     @JsonProperty("scope")
     public String scope() {
@@ -1965,7 +1965,7 @@ public final class ModelsCatalogRes {
 
     /**
      * 模型实例作用域
-     * Allowed values: "system", "team".
+     * Allowed values: "system", "team", "unknown".
      */
     @JsonProperty("scope")
     public String scope() {

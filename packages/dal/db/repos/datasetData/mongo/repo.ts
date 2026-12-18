@@ -174,7 +174,8 @@ const DATASET_DATA_LIST_ITEM_PROJECTION = {
   imageId: 1,
   indexStatus: 1,
   indexError: 1,
-  indexErrorMsg: 1
+  indexErrorMsg: 1,
+  metadata: 1
 } as const;
 
 const DATASET_DATA_SYNONYM_SNAPSHOT_PROJECTION = {
@@ -2574,6 +2575,7 @@ export class MongoDatasetDataRepository
     q,
     a,
     indexes,
+    clearPageRange = false,
     metadata,
     imageDescMap,
     history,
@@ -2590,6 +2592,7 @@ export class MongoDatasetDataRepository
     q: string;
     a: string;
     indexes: readonly DatasetDataIndexItemWriteInput[];
+    clearPageRange?: boolean;
     metadata?: Record<string, unknown>;
     imageDescMap?: Record<string, string>;
     history?: readonly DatasetDataHistoryWriteInput[];
@@ -2639,7 +2642,9 @@ export class MongoDatasetDataRepository
       indexError: '',
       trainingIndexSize: '',
       indexErrorMsg: '',
-      ...(clearSynonymRebuildingVersion ? { synonymRebuildingVersion: '' } : {})
+      ...(clearSynonymRebuildingVersion ? { synonymRebuildingVersion: '' } : {}),
+      // 正文内容被改写：原文件定位/页码失效（只清内部命名空间 metadata.pageRange，不动用户自定义 metadata）
+      ...(clearPageRange ? { 'metadata.pageRange': '' } : {})
     };
 
     const res = await this.model.updateOne(
@@ -2702,6 +2707,7 @@ export class MongoDatasetDataRepository
     id,
     q,
     a,
+    clearPageRange = false,
     history,
     replaceAllIndexes,
     nextIndexes,
@@ -2717,6 +2723,7 @@ export class MongoDatasetDataRepository
     id: string;
     q: string;
     a: string;
+    clearPageRange?: boolean;
     history?: readonly DatasetDataHistoryWriteInput[];
     replaceAllIndexes: boolean;
     nextIndexes: readonly DatasetDataIndexItemWriteInput[];
@@ -2775,6 +2782,7 @@ export class MongoDatasetDataRepository
       indexErrorMsg: '$$REMOVE',
       ...(synonymVersion !== undefined ? { synonymVersion: { $literal: synonymVersion } } : {}),
       ...(clearSynonymRebuildingVersion ? { synonymRebuildingVersion: '$$REMOVE' } : {}),
+      ...(clearPageRange ? { 'metadata.pageRange': '$$REMOVE' } : {}),
       updateTime: { $literal: updateTime ?? new Date() }
     };
 
