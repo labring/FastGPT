@@ -158,7 +158,13 @@ export const rekeyUserSession = async (
     | { sessionId: string; passwordUpdateTime: Date }
     | { sessionId: string; data: SessionTokenData; teamId: string; tmbId: string }
 ): Promise<SessionCredentials> => {
-  if ('data' in params) return userSessionTokenService.rekey(params);
+  if ('data' in params) {
+    return userSessionTokenService.rekey({
+      ...params,
+      teamId: normalizeEntityId(String(params.teamId)),
+      tmbId: normalizeEntityId(String(params.tmbId))
+    });
+  }
   const { sessionId, passwordUpdateTime } = params;
   const data = await sessionTokenCache.get(sessionId);
   if (!data) throw new Error(SessionErrEnum.revoked);

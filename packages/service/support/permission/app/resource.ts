@@ -168,7 +168,9 @@ export const getUnauthorizedAppResources = async ({
   modelHandle?: ModelHandle;
 }) => {
   const normalizedTargetTeamId =
-    targetTeamId !== null && targetTeamId !== undefined ? String(targetTeamId) : undefined;
+    targetTeamId !== null && targetTeamId !== undefined
+      ? normalizeEntityId(String(targetTeamId))
+      : undefined;
   const normalizedResources = mergeAppResources(resources);
   const modelResources = normalizedResources.filter((resource) => resource.type === 'model');
   let tmbInfoPromise:
@@ -181,7 +183,8 @@ export const getUnauthorizedAppResources = async ({
     return tmbInfoPromise;
   };
   const getExpectedTeamId = (tmbInfo?: Pick<TeamTmbItemType, 'teamId' | 'permission'>) =>
-    normalizedTargetTeamId ?? (tmbInfo?.teamId ? String(tmbInfo.teamId) : undefined);
+    normalizedTargetTeamId ??
+    (tmbInfo?.teamId ? normalizeEntityId(String(tmbInfo.teamId)) : undefined);
 
   let modelCatalogPromise:
     | Promise<
@@ -210,10 +213,12 @@ export const getUnauthorizedAppResources = async ({
           activeModelIds: new Set(
             handle
               .getActiveModels()
-              .filter((model) => !isTeamModel(model) || String(model.teamId) === teamId)
-              .map((model) => model.modelId)
+              .filter(
+                (model) => !isTeamModel(model) || normalizeEntityId(String(model.teamId)) === teamId
+              )
+              .map((model) => normalizeEntityId(model.modelId))
           ),
-          deniedModelIds: new Set(denied)
+          deniedModelIds: new Set(denied.map(normalizeEntityId))
         };
       })();
     }
@@ -282,10 +287,11 @@ export const getUnauthorizedAppResources = async ({
         }
 
         const modelCatalog = await getModelCatalog();
-        if (!modelCatalog?.activeModelIds.has(resource.id)) {
+        const normalizedModelId = normalizeEntityId(resource.id);
+        if (!modelCatalog?.activeModelIds.has(normalizedModelId)) {
           return { resource, error: ModelErrEnum.unExist };
         }
-        if (modelCatalog.deniedModelIds.has(resource.id)) {
+        if (modelCatalog.deniedModelIds.has(normalizedModelId)) {
           return { resource, error: ERROR_ENUM.unAuthModel };
         }
       } catch (error) {

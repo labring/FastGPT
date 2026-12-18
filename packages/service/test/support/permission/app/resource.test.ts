@@ -2,6 +2,7 @@ import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
+import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
@@ -48,7 +49,8 @@ vi.mock('@fastgpt/service/support/user/team/controller', () => ({
 import {
   checkAppResourceReadPermissions,
   filterAuthorizedAppResources,
-  getAppResourcesOutsideTeam
+  getAppResourcesOutsideTeam,
+  getUnauthorizedAppResources
 } from '@fastgpt/service/support/permission/app/resource';
 
 beforeEach(() => {
@@ -369,5 +371,69 @@ describe('getAppResourcesOutsideTeam entity ID case normalization', () => {
         resources: [foreignUpper]
       })
     ).resolves.toEqual([{ resource: foreignUpper, error: DatasetErrEnum.unAuthDataset }]);
+
+    // 同域 getUnauthorizedAppResources 与 filterAuthorizedAppResources 也应统一归一化模型 ID，并保留报错中的原请求键
+    const deniedTeamModelId = '65f0000000000000000000bb';
+    const mixedModelHandle = createModelHandle({
+      models: [
+        AIModelDataSchema.parse({
+          scope: 'team',
+          teamId: owner.teamId,
+          tmbId: owner.tmbId,
+          modelId: teamModelId,
+          model: 'team-custom-llm',
+          name: 'Team Custom',
+          provider: 'OpenAI',
+          type: 'llm',
+          isActive: true,
+          config: { maxContext: 4096, maxResponse: 1024, quoteMaxToken: 1024 }
+        }),
+        AIModelDataSchema.parse({
+          scope: 'team',
+          teamId: owner.teamId,
+          tmbId: foreignOwner.tmbId,
+          modelId: deniedTeamModelId,
+          model: 'team-denied-llm',
+          name: 'Team Denied',
+          provider: 'OpenAI',
+          type: 'llm',
+          isActive: true,
+          config: { maxContext: 4096, maxResponse: 1024, quoteMaxToken: 1024 }
+        })
+      ],
+      configuredDefaultModelIds: {},
+      revision: 1,
+      version: 'case-norm-unauth-test'
+    });
+    mocks.getTmbInfoByTmbId.mockResolvedValue({
+      teamId: owner.teamId,
+      permission: { isOwner: false }
+    });
+    const upperAllowedModel = { type: 'model' as const, id: teamModelId.toUpperCase() };
+    const upperDeniedModel = { type: 'model' as const, id: deniedTeamModelId.toUpperCase() };
+    await expect(
+      getUnauthorizedAppResources({
+        tmbId: owner.tmbId,
+        teamId: owner.teamId.toUpperCase(),
+        modelHandle: mixedModelHandle,
+        resources: [upperAllowedModel]
+      })
+    ).resolves.toEqual([]);
+    await expect(
+      getUnauthorizedAppResources({
+        tmbId: owner.tmbId,
+        teamId: owner.teamId,
+        modelHandle: mixedModelHandle,
+        resources: [upperAllowedModel, upperDeniedModel]
+      })
+    ).resolves.toEqual([{ resource: upperDeniedModel, error: ERROR_ENUM.unAuthModel }]);
+    await expect(
+      filterAuthorizedAppResources({
+        tmbId: owner.tmbId,
+        teamId: owner.teamId,
+        modelHandle: mixedModelHandle,
+        resources: [upperAllowedModel, upperDeniedModel]
+      })
+    ).resolves.toEqual([upperAllowedModel]);
   });
 });

@@ -279,7 +279,14 @@ export const loadWorkflowSkillResources = async ({
   tmbId: string;
 }) => {
   const context = getWorkflowResourceContext();
-  const uniqueIds = Array.from(new Set(skillIds));
+  const seenSkillIds = new Set<string>();
+  const uniqueIds: string[] = [];
+  for (const skillId of skillIds) {
+    const normalizedId = normalizeEntityId(skillId);
+    if (seenSkillIds.has(normalizedId)) continue;
+    seenSkillIds.add(normalizedId);
+    uniqueIds.push(normalizedId);
+  }
   const resolved = await Promise.all(
     uniqueIds.map(async (skillId) => {
       const fromSnapshot = hasWorkflowResource({ context, type: 'skill', id: skillId });
@@ -310,7 +317,7 @@ export const loadWorkflowSkillResources = async ({
         if (
           teamId &&
           skill.source !== AgentSkillSourceEnum.system &&
-          String(skill.teamId) !== teamId
+          normalizeEntityId(String(skill.teamId)) !== normalizeEntityId(teamId)
         ) {
           throw SkillErrEnum.unAuthSkill;
         }

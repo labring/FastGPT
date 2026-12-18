@@ -8,6 +8,12 @@ import {
   FlowNodeTypeEnum
 } from '@fastgpt/global/core/workflow/node/constant';
 import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
+import { AIModelDataSchema } from '@fastgpt/global/core/ai/model/schema';
+import { createModelHandle } from '@fastgpt/service/core/ai/model/catalog/handle';
+import {
+  inspectAppResourcesWithToolModels,
+  resolveAppResourcesByPermission
+} from '@fastgpt/service/core/app/resource/service';
 import {
   extractAppResources,
   mergeAppResources,
@@ -559,5 +565,75 @@ describe('splitExtractedAppResources', () => {
       { type: 'skill', id: 'new-skill' },
       { type: 'model', id: 'gpt' }
     ]);
+  });
+
+  it('preserves verified baseline model bindings during degraded debug draft save when baseline model IDs are uppercase', async () => {
+    const teamId = new Types.ObjectId().toString();
+    const tmbId = new Types.ObjectId().toString();
+    const modelId = '507f1f77bcf86cd799439022';
+    const handle = createModelHandle({
+      models: [
+        AIModelDataSchema.parse({
+          scope: 'system',
+          modelId,
+          model: 'system-summary-llm',
+          name: 'System Summary LLM',
+          provider: 'OpenAI',
+          type: ModelTypeEnum.llm,
+          isActive: true,
+          config: { maxContext: 4096, maxResponse: 1024, quoteMaxToken: 1024 }
+        })
+      ],
+      configuredDefaultModelIds: {},
+      revision: 1,
+      version: 'degraded-model-baseline-case'
+    });
+
+    const debugModelNodes = [
+      createNode({
+        flowNodeType: FlowNodeTypeEnum.agent,
+        inputs: [
+          createInput(
+            NodeInputKeyEnum.selectedTools,
+            [
+              {
+                id: 'systemTool-kbSearch',
+                name: 'KB Search',
+                source: 'debug:tmbId:tmb-owner',
+                config: {
+                  summaryModel: modelId
+                }
+              }
+            ],
+            false,
+            { renderTypeList: [FlowNodeInputTypeEnum.selectTool] }
+          )
+        ]
+      })
+    ];
+
+    const foreignExtraction = await inspectAppResourcesWithToolModels({
+      nodes: debugModelNodes,
+      teamId,
+      tmbId: 'tmb-attacker',
+      modelHandle: handle
+    });
+    expect(foreignExtraction.unresolvedToolCandidates).toHaveLength(1);
+
+    const preserved = await resolveAppResourcesByPermission({
+      appId: 'app-degraded-model-baseline',
+      extracted: foreignExtraction.resources,
+      unresolvedToolCandidates: foreignExtraction.unresolvedToolCandidates,
+      tmbId,
+      teamId,
+      modelHandle: handle,
+      blockOnUnauthorized: false,
+      draftVersion: {
+        appId: 'app-degraded-model-baseline',
+        nodes: debugModelNodes,
+        resources: [{ type: 'model', id: modelId.toUpperCase() }]
+      }
+    });
+    expect(preserved).toEqual([{ type: 'model', id: modelId }]);
   });
 });
