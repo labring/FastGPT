@@ -237,6 +237,13 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
       name: 'Owner',
       avatar: '/owner.png'
     });
+    expect(await repo.findDisplayById({ id: ownerTmbId, teamId })).toEqual({
+      _id: ownerTmbId,
+      name: 'Owner',
+      avatar: '/owner.png'
+    });
+    expect(await repo.findDisplayById({ id: ownerTmbId, teamId: createEntityId() })).toBeNull();
+    expect(await repo.findDisplayById({ id: ownerTmbId, teamId: 'invalid' })).toBeNull();
     expect(await repo.findTeamDisplayById({ id: ownerTmbId })).toEqual({
       _id: ownerTmbId,
       teamId,
@@ -344,6 +351,12 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
         avatar: undefined,
         status: UNKNOWN_ENUM_VALUE
       });
+      expect(await repo.findDisplayById({ id: dirtyTmbId, teamId })).toEqual({
+        _id: dirtyTmbId,
+        name: undefined,
+        avatar: undefined
+      });
+      expect(await repo.findDisplayById({ id: dirtyTmbId, teamId: createEntityId() })).toBeNull();
       const [legacyFull] = await repo.listByIds({ ids: [legacyFallbackTmbId], teamId });
       expect(legacyFull?.name).toBe('Member');
       expect(legacyFull?.role).toBeUndefined();
@@ -381,6 +394,11 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
       const singleTeamItem = await repo.findByTeamAndId({ teamId, id: badDisplayTmbId });
       expect(singleTeamItem?.name).toBe('Member');
       expect(singleTeamItem?.avatar).toBeUndefined();
+      expect(await repo.findDisplayById({ id: badDisplayTmbId, teamId })).toEqual({
+        _id: badDisplayTmbId,
+        name: undefined,
+        avatar: undefined
+      });
 
       expect(
         await repo.listIdsByTeam({ teamId, status: TeamMemberStatusEnum.pendingLeave })
@@ -884,7 +902,7 @@ describe('TeamMemberRepository MongoDB explain, index upgrade & Phase 1A topolog
       const teamId = createEntityId();
       const userId = createEntityId();
 
-      await repo.create({
+      const indexedMember = await repo.create({
         data: {
           teamId,
           userId,
@@ -893,6 +911,23 @@ describe('TeamMemberRepository MongoDB explain, index upgrade & Phase 1A topolog
           status: TeamMemberStatusEnum.active
         }
       });
+
+      const displayExplain = await captureAndExplainMongoQuery({
+        model,
+        method: 'findOne',
+        run: () => repo.findDisplayById({ id: indexedMember._id, teamId })
+      });
+      expect(displayExplain.filter).toEqual({
+        _id: new Types.ObjectId(indexedMember._id),
+        teamId: new Types.ObjectId(teamId)
+      });
+      expect(displayExplain.explain.hasCollscan).toBe(false);
+      expect(
+        displayExplain.explain.usesIndex('_id_') ||
+          displayExplain.explain.usesIndex('teamId_1') ||
+          displayExplain.explain.usesIndex('fg_team_member_status_sort') ||
+          displayExplain.explain.hasStage('IDHACK')
+      ).toBe(true);
 
       const pageExplain = await captureAndExplainMongoQuery({
         model,
@@ -955,6 +990,7 @@ describe('TeamMemberRepository MongoDB explain, index upgrade & Phase 1A topolog
     await assertPhase1APureOceanBaseFailClosed({
       invocations: [
         () => injectRepo(TeamMemberRepoToken).findIdentityById({ id: createEntityId() }),
+        () => injectRepo(TeamMemberRepoToken).findDisplayById({ id: createEntityId(), teamId }),
         () => injectRepo(TeamMemberRepoToken).findByTeamAndId({ teamId, id: createEntityId() }),
         () => injectRepo(TeamMemberRepoToken).listIdsByTeam({ teamId }),
         () => injectRepo(TeamMemberRepoToken).listAdminMembershipsByTeam({ teamId }),
@@ -1001,6 +1037,12 @@ describe('TeamMemberRepository MongoDB explain, index upgrade & Phase 1A topolog
         );
         await assertRejectsOceanBaseTx((obTx) =>
           currentRepo.findIdentityById({ id: 'invalid', tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          currentRepo.findDisplayById({ id: 'invalid', tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          currentRepo.findDisplayById({ id: created._id, teamId: 'invalid', tx: obTx })
         );
         await assertRejectsOceanBaseTx((obTx) =>
           currentRepo.listIdsByTeam({ teamId: 'invalid', tx: obTx })

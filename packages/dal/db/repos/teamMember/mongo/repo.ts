@@ -441,14 +441,21 @@ export class MongoTeamMemberRepository
 
   async findDisplayById({
     id,
+    teamId,
     tx,
     useReadReplica
-  }: { id: string } & DbReadOptions): Promise<TeamMemberDisplayDTO | null> {
+  }: { id: string; teamId?: string } & DbReadOptions): Promise<TeamMemberDisplayDTO | null> {
     const readOpts = this.readOpts({ tx, useReadReplica });
     const idOid = this.tryOid(id);
     if (idOid === null) return null;
+    const filter: FilterQuery<TeamMemberMongoDoc> = { _id: idOid };
+    if (teamId !== undefined) {
+      const teamOid = this.tryOid(teamId);
+      if (teamOid === null) return null;
+      filter.teamId = teamOid;
+    }
     return this.findOneProjected({
-      filter: { _id: idOid },
+      filter,
       projection: TEAM_MEMBER_DISPLAY_PROJECTION,
       readSchema: TeamMemberDisplayReadSchema,
       readOpts
