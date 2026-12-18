@@ -15,8 +15,6 @@ export type DiscountCouponTypeRead = z.infer<typeof DiscountCouponTypeReadSchema
 export const DiscountCouponStatusReadSchema = fallbackEnum(DiscountCouponStatusEnum);
 export type DiscountCouponStatusRead = z.infer<typeof DiscountCouponStatusReadSchema>;
 
-const knownDiscountCouponTypeSet = new Set<string>(Object.values(DiscountCouponTypeEnum));
-
-/** 判断读取到的折扣券类型是否为当前版本已知枚举值。 */
+/** 判断读取到的折扣券类型是否为当前版本已知枚举值（直接复用写契约，确保守卫与严格契约单一来源）。 */
 export const isKnownDiscountCouponType = (type: unknown): type is DiscountCouponTypeEnum =>
-  typeof type === 'string' && knownDiscountCouponTypeSet.has(type);
+  DiscountCouponTypeWriteSchema.safeParse(type).success;

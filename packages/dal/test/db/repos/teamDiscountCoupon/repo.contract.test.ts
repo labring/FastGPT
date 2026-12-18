@@ -277,6 +277,28 @@ describe.each(createContractBackends({ mongoCollections: [teamDiscountCouponMong
 
       expect(await repo.redeemIfActive({ id: unknownTypeId, teamId })).toBe('unavailable');
       expect((await repo.findById({ id: unknownTypeId, teamId }))?.usedAt).toBeUndefined();
+
+      // 5. 数组型脏 type（含合法元素）：读出口降级为 'unknown'，$expr 整字段比较同样必须 fail-closed 拒绝核销
+      const arrayTypeId = createEntityId();
+      await ctx.insertRawRow({
+        table: TeamDiscountCouponCollectionName,
+        row: {
+          _id: new Types.ObjectId(arrayTypeId),
+          teamId: new Types.ObjectId(teamId),
+          type: [DiscountCouponTypeEnum.monthStandardDiscount70],
+          startTime: past,
+          expiredTime: future,
+          createTime: now
+        }
+      });
+      const arrayTypeRead = await repo.findById({ id: arrayTypeId, teamId });
+      expect(arrayTypeRead).toMatchObject({
+        _id: arrayTypeId,
+        teamId,
+        type: UNKNOWN_ENUM_VALUE
+      });
+      expect(await repo.redeemIfActive({ id: arrayTypeId, teamId })).toBe('unavailable');
+      expect((await repo.findById({ id: arrayTypeId, teamId }))?.usedAt).toBeUndefined();
     });
 
     it('commits and rolls back atomically in runInTransaction and enforces line-1 session validation', async () => {

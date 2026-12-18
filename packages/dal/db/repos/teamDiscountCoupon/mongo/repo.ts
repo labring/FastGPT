@@ -105,15 +105,16 @@ export class MongoTeamDiscountCouponRepository
       teamId: teamOid
     };
 
-    // 单次原子 CAS 核销：以数据库服务端 $$NOW 同时校验所属团队、已知折扣券类型、未核销（兼容缺失与 null）、
+    // 单次原子 CAS 核销：以数据库服务端 $$NOW 同时校验所属团队、标量已知折扣券类型（在 $expr 内按整字段比较，
+    // 防止数组型脏值 ['monthStandardDiscount70'] 被查询式 $in 误命中）、未核销（兼容缺失与 null）、
     // 未过期且已到生效时间，并约束日期 BSON 类型，防止未知券被烧毁、并发双花与跨宿主机时钟偏差。
     const updateRes = await this.model.updateOne(
       {
         ...baseFilter,
-        type: { $in: KNOWN_DISCOUNT_COUPON_TYPES },
         usedAt: null,
         $expr: {
           $and: [
+            { $in: ['$type', KNOWN_DISCOUNT_COUPON_TYPES] },
             { $eq: [{ $type: '$expiredTime' }, 'date'] },
             { $gte: ['$expiredTime', '$$NOW'] },
             {
