@@ -1,6 +1,7 @@
 import React, { type CSSProperties } from 'react';
 import { Badge, Box, Flex, Grid, HStack } from '@chakra-ui/react';
 import dynamic from 'next/dynamic';
+import { ChatRoleMap } from '@fastgpt/global/core/chat/constants';
 import type { ChatHistoryItemResType } from '@fastgpt/global/core/chat/type';
 import { getChildrenTotalPoints } from '@fastgpt/global/core/chat/utils/mergeNode';
 import { DatasetSearchModeMap } from '@fastgpt/global/core/dataset/constants';
@@ -185,6 +186,10 @@ export const CommonInfoRows = ({ activeModule }: { activeModule: ChatHistoryItem
   const { t } = useSafeTranslation();
   const hasChildResponses = (activeModule.childrenResponses?.length ?? 0) > 0;
   const childTotalPoints = getChildrenTotalPoints(activeModule);
+  const agentPlanStatusKey =
+    activeModule.agentPlanStatus && Object.hasOwn(agentPlanStatusMap, activeModule.agentPlanStatus)
+      ? agentPlanStatusMap[activeModule.agentPlanStatus]
+      : undefined;
 
   return (
     <>
@@ -194,11 +199,7 @@ export const CommonInfoRows = ({ activeModule }: { activeModule: ChatHistoryItem
       />
       <Row
         label={t('chat:response.status')}
-        value={
-          activeModule.agentPlanStatus
-            ? t(agentPlanStatusMap[activeModule.agentPlanStatus])
-            : undefined
-        }
+        value={agentPlanStatusKey ? t(agentPlanStatusKey) : undefined}
       />
       {activeModule.totalPoints !== undefined && (
         <Row
@@ -453,7 +454,11 @@ export const AiChatRows = ({
                   }}
                   pb={2}
                 >
-                  <Box fontWeight={'bold'}>{item.obj}</Box>
+                  <Box fontWeight={'bold'}>
+                    {item.obj !== UNKNOWN_ENUM_VALUE && Object.hasOwn(ChatRoleMap, item.obj)
+                      ? item.obj
+                      : t('common:UnKnow')}
+                  </Box>
                   <Box whiteSpace={'pre-wrap'}>{item.value}</Box>
                 </Box>
               ))}
@@ -475,6 +480,12 @@ export const DatasetSearchRows = ({
   dataId?: string;
 }) => {
   const { t } = useSafeTranslation();
+  const searchModeTitle =
+    activeModule.searchMode &&
+    activeModule.searchMode !== UNKNOWN_ENUM_VALUE &&
+    Object.hasOwn(DatasetSearchModeMap, activeModule.searchMode)
+      ? DatasetSearchModeMap[activeModule.searchMode].title
+      : 'common:UnKnow';
 
   return (
     <>
@@ -484,7 +495,7 @@ export const DatasetSearchRows = ({
           rawDomBoxProps={responseRowValueBoxStyles}
           rawDom={
             <Flex>
-              <Box>{t(DatasetSearchModeMap[activeModule.searchMode]?.title)}</Box>
+              <Box>{t(searchModeTitle)}</Box>
               {activeModule.embeddingWeight && (
                 <>{`(${t('chat:response.hybrid_weight', {
                   emb: activeModule.embeddingWeight,

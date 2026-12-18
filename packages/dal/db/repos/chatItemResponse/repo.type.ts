@@ -9,8 +9,19 @@ import type {
   ChildrenResponseField,
   NodeResponseIncrementNumberField
 } from '@fastgpt/global/core/chat/utils/mergeNode';
-import { SearchDataResponseQuoteScoreSchema } from '@fastgpt/global/core/dataset/type';
-import { CompressTextAgentResponseSchema } from '@fastgpt/global/core/workflow/runtime/type';
+import {
+  DatasetSearchModeReadSchema,
+  DatasetSearchModeWriteSchema,
+  SearchDataResponseQuoteScoreSchema
+} from '@fastgpt/global/core/dataset/type';
+import {
+  AgentPlanNodeStatusReadSchema,
+  AgentPlanNodeStatusWriteSchema,
+  CompressTextAgentResponseSchema,
+  DispatchHistoryPreviewItemReadSchema,
+  DispatchHistoryPreviewItemWriteSchema,
+  type DispatchHistoryPreviewItemType
+} from '@fastgpt/global/core/workflow/runtime/type';
 import { nullishToDefault, PersistedDateSchema } from '../../parse';
 import type { DbReadOptions, DbWriteOptions } from '../../types';
 
@@ -154,6 +165,15 @@ export const ChatItemResponsePreviewDataSchema = z
   .transform(omitUndefinedEntries);
 export type ChatItemResponsePreviewData = z.infer<typeof ChatItemResponsePreviewDataSchema>;
 
+/** 历史上下文预览读边界：保留合法项与非空未知角色（降级为 unknown），过滤结构损坏元素而不阻断整行读取。 */
+export const ChatItemResponseReadHistoryPreviewSchema = z
+  .array(DispatchHistoryPreviewItemReadSchema.optional().catch(undefined))
+  .transform((items) =>
+    items.filter((item): item is DispatchHistoryPreviewItemType => item !== undefined)
+  )
+  .optional()
+  .catch(undefined);
+
 const ChatItemResponseReadDataBaseObjectSchema = z.looseObject({
   ...chatItemResponsePreviewDataShape,
   quoteList: ChatItemResponseReadQuoteListSchema,
@@ -162,6 +182,9 @@ const ChatItemResponseReadDataBaseObjectSchema = z.looseObject({
   ...chatItemResponseIncrementNumberShape,
   llmRequestIds: ChatItemResponseReadLlmRequestIdsSchema,
   compressTextAgent: ChatItemResponseReadCompressTextAgentSchema,
+  agentPlanStatus: AgentPlanNodeStatusReadSchema,
+  historyPreview: ChatItemResponseReadHistoryPreviewSchema,
+  searchMode: optionalNullToUndefined(DatasetSearchModeReadSchema),
   childTotalPoints: z.number().optional().catch(undefined)
 });
 
@@ -208,18 +231,22 @@ const ChatItemResponseReadDataSchema: z.ZodType<ChatItemResponseReadData> = z.la
 );
 
 /**
- * 节点响应写入载荷 Schema（严格校验必填节点契约）：
+ * 节点响应写入载荷 Schema（严格校验必填节点契约与已知枚举字段）：
  * - 复用 `ChatHistoryItemResSchema` 校验必填节点标识与展示字段（`id` 非空，防详情拼树因缺 `id` 静默跳过）；
+ * - 对 `agentPlanStatus`、`historyPreview[].obj`、`searchMode` 显式收紧为 WriteSchema，防止读侧降级契约渗入写入；
  * - 通过 `.loose()` 无损保留 `DispatchNodeResponseSchema` 可选字段与自定义扩展字段。
  */
-const ChatItemResponseWriteDataSchema = ChatHistoryItemResSchema.pick({
+export const ChatItemResponseWriteDataSchema = ChatHistoryItemResSchema.pick({
   nodeId: true,
   id: true,
   moduleType: true,
   moduleName: true
 })
   .extend({
-    id: ChatHistoryItemResSchema.shape.id.min(1)
+    id: ChatHistoryItemResSchema.shape.id.min(1),
+    agentPlanStatus: AgentPlanNodeStatusWriteSchema.optional(),
+    historyPreview: z.array(DispatchHistoryPreviewItemWriteSchema).optional(),
+    searchMode: DatasetSearchModeWriteSchema.optional()
   })
   .loose();
 

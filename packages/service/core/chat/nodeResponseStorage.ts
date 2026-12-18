@@ -3,7 +3,9 @@ import { isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import { ChatItemResponseRepoToken } from '@fastgpt/dal/db/repos/chatItemResponse/repo';
 import {
   CHAT_ITEM_RESPONSE_WRITE_CHUNK_SIZE,
+  ChatItemResponseReadHistoryPreviewSchema,
   ChatItemResponseReadQuoteListSchema,
+  ChatItemResponseWriteDataSchema,
   type ChatItemResponsePreviewData,
   type ChatItemResponsePreviewQuoteItem,
   type ChatItemResponseQuoteAuthData,
@@ -20,7 +22,11 @@ import {
   type ChatHistoryItemResType
 } from '@fastgpt/global/core/chat/type';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
-import type { SearchDataResponseQuoteListItemType } from '@fastgpt/global/core/dataset/type';
+import {
+  DatasetSearchModeReadSchema,
+  type SearchDataResponseQuoteListItemType
+} from '@fastgpt/global/core/dataset/type';
+import { AgentPlanNodeStatusReadSchema } from '@fastgpt/global/core/workflow/runtime/type';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import {
   childrenResponseFields,
@@ -383,7 +389,15 @@ export const composeNodeResponseDetail = (
   const normalizeMergedNodeForDisplay = (
     data: MergedSparseNodeResponseItem
   ): ChatHistoryItemResType => {
-    const { quoteList, retrievalResults, childTotalPoints: _childTotalPoints, ...rest } = data;
+    const {
+      quoteList,
+      retrievalResults,
+      childTotalPoints: _childTotalPoints,
+      agentPlanStatus,
+      historyPreview,
+      searchMode,
+      ...rest
+    } = data;
     const normalizedChildren: Partial<ChatHistoryItemResType> = {};
 
     for (const field of childrenResponseFields) {
@@ -396,6 +410,18 @@ export const composeNodeResponseDetail = (
     const parsedModuleType = ChatHistoryItemResSchema.shape.moduleType.safeParse(data.moduleType);
     const parsedQuoteList = ChatItemResponseReadQuoteListSchema.parse(quoteList);
     const parsedRetrievalResults = ChatItemResponseReadQuoteListSchema.parse(retrievalResults);
+    const parsedAgentPlanStatus =
+      agentPlanStatus !== undefined
+        ? AgentPlanNodeStatusReadSchema.parse(agentPlanStatus)
+        : undefined;
+    const parsedHistoryPreview =
+      historyPreview !== undefined
+        ? ChatItemResponseReadHistoryPreviewSchema.parse(historyPreview)
+        : undefined;
+    const parsedSearchMode =
+      searchMode !== undefined && searchMode !== null
+        ? DatasetSearchModeReadSchema.parse(searchMode)
+        : undefined;
 
     return {
       ...rest,
@@ -403,6 +429,9 @@ export const composeNodeResponseDetail = (
       nodeId: typeof data.nodeId === 'string' ? data.nodeId : '',
       moduleName: typeof data.moduleName === 'string' ? data.moduleName : '',
       moduleType: parsedModuleType.success ? parsedModuleType.data : FlowNodeTypeEnum.emptyNode,
+      ...(parsedAgentPlanStatus !== undefined ? { agentPlanStatus: parsedAgentPlanStatus } : {}),
+      ...(parsedHistoryPreview !== undefined ? { historyPreview: parsedHistoryPreview } : {}),
+      ...(parsedSearchMode !== undefined ? { searchMode: parsedSearchMode } : {}),
       ...(parsedQuoteList !== undefined
         ? { quoteList: parsedQuoteList.map(normalizeReadQuoteItem) }
         : {}),
@@ -624,7 +653,7 @@ export class WorkflowNodeResponseWriter {
       sourceId: row.appId,
       chatId: row.chatId,
       chatItemDataId: row.chatItemDataId,
-      data: row.data,
+      data: ChatItemResponseWriteDataSchema.parse(row.data),
       time
     }));
   }

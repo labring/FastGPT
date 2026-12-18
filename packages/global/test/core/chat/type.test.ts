@@ -3,6 +3,7 @@ import { AppChatLogSchema } from '@fastgpt/global/core/app/logs/type';
 import { ChatLogItemSchema } from '@fastgpt/global/openapi/core/app/log/api';
 import { ChatPublishSourceResponseSchema } from '@fastgpt/global/core/chat/publishSource/type';
 import {
+  ChatHistoryItemResSchema,
   ChatSchema,
   ToolModuleResponseItemSchema,
   UserChatItemFileItemSchema,
@@ -17,6 +18,17 @@ import {
   ToolCiteLinksSchema,
   RuntimeUserPromptSchema
 } from '@fastgpt/global/core/chat/type';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
+import { DatasetSearchModeEnum } from '@fastgpt/global/core/dataset/constants';
+import { DatasetSearchModeWriteSchema } from '@fastgpt/global/core/dataset/type';
+import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import {
+  AgentPlanNodeStatusReadSchema,
+  AgentPlanNodeStatusWriteSchema,
+  DispatchHistoryPreviewItemReadSchema,
+  DispatchHistoryPreviewItemWriteSchema
+} from '@fastgpt/global/core/workflow/runtime/type';
+import { FlowNodeTypeWriteSchema } from '@fastgpt/global/core/workflow/type/node';
 import { GetRecordsV2ResponseSchema } from '@fastgpt/global/openapi/core/chat/record/api';
 import { WorkflowDebugBodySchema } from '@fastgpt/global/openapi/core/workflow/api';
 import {
@@ -575,5 +587,84 @@ describe('RuntimeUserPromptSchema', () => {
       files: []
     });
     expect(result.success).toBe(false);
+  });
+});
+
+describe('ChatHistoryItemResSchema and runtime enum boundaries', () => {
+  const baseNodeResponse = {
+    nodeId: 'node-1',
+    id: 'res-1',
+    moduleType: FlowNodeTypeEnum.datasetSearchNode,
+    moduleName: 'Dataset Search'
+  };
+
+  it('keeps moduleType strict while degrading read-side runtime enums and rejecting invalid writes on the same inputs', () => {
+    // moduleType 在 ChatHistoryItemResSchema 上保持严格 FlowNodeTypeWriteSchema，不遮蔽 DAL 读侧 .catch(undefined)。
+    const invalidModuleType = ChatHistoryItemResSchema.safeParse({
+      ...baseNodeResponse,
+      moduleType: 'removedLegacyNodeType'
+    });
+    expect(invalidModuleType.success).toBe(false);
+    if (!invalidModuleType.success) {
+      expect(invalidModuleType.error.issues[0]?.path).toEqual(['moduleType']);
+    }
+    expect(FlowNodeTypeWriteSchema.safeParse('removedLegacyNodeType').success).toBe(false);
+
+    // 省略可选枚举时不得虚构 unknown。
+    const minimal = ChatHistoryItemResSchema.parse(baseNodeResponse);
+    expect(Object.hasOwn(minimal, 'agentPlanStatus')).toBe(false);
+    expect(Object.hasOwn(minimal, 'searchMode')).toBe(false);
+    expect(Object.hasOwn(minimal, 'historyPreview')).toBe(false);
+
+    // 同输入读宽写严对照：agentPlanStatus、historyPreview[].obj、searchMode。
+    const unknownAgentPlanStatus = 'pause_plan';
+    const unknownHistoryRole = 'Tool';
+    const unknownSearchMode = 'futureHybridRecall';
+
+    const parsedRead = ChatHistoryItemResSchema.parse({
+      ...baseNodeResponse,
+      agentPlanStatus: unknownAgentPlanStatus,
+      searchMode: unknownSearchMode,
+      historyPreview: [
+        { obj: ChatRoleEnum.Human, value: 'hi' },
+        { obj: unknownHistoryRole, value: 'tool output' }
+      ]
+    });
+    expect(parsedRead.agentPlanStatus).toBeUndefined();
+    expect(parsedRead.searchMode).toBe(UNKNOWN_ENUM_VALUE);
+    expect(parsedRead.historyPreview).toEqual([
+      { obj: ChatRoleEnum.Human, value: 'hi' },
+      { obj: UNKNOWN_ENUM_VALUE, value: 'tool output' }
+    ]);
+
+    expect(AgentPlanNodeStatusReadSchema.parse(unknownAgentPlanStatus)).toBeUndefined();
+    expect(AgentPlanNodeStatusWriteSchema.safeParse(unknownAgentPlanStatus).success).toBe(false);
+    expect(AgentPlanNodeStatusWriteSchema.parse('set_plan')).toBe('set_plan');
+
+    expect(
+      DispatchHistoryPreviewItemReadSchema.parse({ obj: unknownHistoryRole, value: 'tool output' })
+    ).toEqual({ obj: UNKNOWN_ENUM_VALUE, value: 'tool output' });
+    for (const rejectedRole of ['', null, undefined, 123]) {
+      expect(
+        DispatchHistoryPreviewItemReadSchema.safeParse({ obj: rejectedRole, value: 'x' }).success
+      ).toBe(false);
+    }
+    expect(
+      DispatchHistoryPreviewItemWriteSchema.safeParse({ obj: unknownHistoryRole, value: 'x' })
+        .success
+    ).toBe(false);
+    expect(
+      DispatchHistoryPreviewItemWriteSchema.safeParse({ obj: UNKNOWN_ENUM_VALUE, value: 'x' })
+        .success
+    ).toBe(false);
+    expect(
+      DispatchHistoryPreviewItemWriteSchema.parse({ obj: ChatRoleEnum.AI, value: 'ok' })
+    ).toEqual({ obj: ChatRoleEnum.AI, value: 'ok' });
+
+    expect(DatasetSearchModeWriteSchema.safeParse(unknownSearchMode).success).toBe(false);
+    expect(DatasetSearchModeWriteSchema.safeParse(UNKNOWN_ENUM_VALUE).success).toBe(false);
+    expect(DatasetSearchModeWriteSchema.parse(DatasetSearchModeEnum.mixedRecall)).toBe(
+      DatasetSearchModeEnum.mixedRecall
+    );
   });
 });

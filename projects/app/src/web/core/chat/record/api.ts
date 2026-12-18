@@ -11,18 +11,32 @@ import type {
   GetSubAgentItemsResponseType
 } from '@fastgpt/global/openapi/core/chat/record/api';
 import { GET, POST, DELETE } from '@/web/common/api/request';
-import { normalizeListResponse } from '@/web/common/api/readBoundary';
+import {
+  assertResponseObject,
+  normalizeArrayResponse,
+  normalizeListResponse
+} from '@/web/common/api/readBoundary';
 import type { ChatHistoryItemResType } from '@fastgpt/global/core/chat/type';
-import { normalizeChatRecordFileTypes, toChatAuthQueryInput } from '@/web/core/chat/utils';
+import {
+  normalizeChatHistoryItemRes,
+  normalizeChatRecordFileTypes,
+  toChatAuthQueryInput
+} from '@/web/core/chat/utils';
 
 /**
  * get detail responseData by dataId, chat target and chatId
  */
-export const getChatResData = (data: GetResDataQueryType) =>
-  GET<ChatHistoryItemResType[]>({
+export const getChatResData = async (
+  data: GetResDataQueryType
+): Promise<ChatHistoryItemResType[]> => {
+  const response = await GET<ChatHistoryItemResType[]>({
     url: `/core/chat/record/getResData`,
     params: toChatAuthQueryInput(data)
   });
+  return normalizeArrayResponse(response, (item) =>
+    normalizeChatHistoryItemRes(assertResponseObject(item, 'chat response'))
+  );
+};
 
 /** 分页读取对话记录，并在读边界把跨版本未知用户附件类型降级为 unknown 通用附件。 */
 export const getChatRecords = async (

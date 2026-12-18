@@ -1,7 +1,9 @@
 import { mongo, Mongoose, Schema, Types, type PipelineStage } from 'mongoose';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { ChatRoleEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { DatasetSearchModeEnum } from '@fastgpt/global/core/dataset/constants';
 import {
   ChatHistoryItemResSchema,
   type ChatHistoryItemResType
@@ -29,7 +31,8 @@ import {
   ChatItemResponseItemReadSchema,
   ChatItemResponsePreviewItemReadSchema,
   ChatItemResponseReadSchema,
-  CreateChatItemResponseWriteSchema
+  CreateChatItemResponseWriteSchema,
+  type CreateChatItemResponseWriteInput
 } from '@fastgpt/dal/db/repos/chatItemResponse/repo.type';
 import {
   ChatItemResponseCollectionName,
@@ -38,8 +41,8 @@ import {
 } from '../../../../db/repos/chatItemResponse/mongo/schema';
 
 const makeNodeResponse = (
-  overrides: Partial<ChatHistoryItemResType> & Pick<ChatHistoryItemResType, 'id'>
-): ChatHistoryItemResType => ({
+  overrides: Partial<CreateChatItemResponseWriteInput['data']> & Pick<ChatHistoryItemResType, 'id'>
+): CreateChatItemResponseWriteInput['data'] => ({
   nodeId: overrides.id,
   moduleName: overrides.id,
   moduleType: FlowNodeTypeEnum.chatNode,
@@ -399,6 +402,116 @@ describe('ChatItemResponseRepository Phase 1A purity, schema & OceanBase guards'
           data: badWriteData
         }).success
       ).toBe(false);
+    }
+
+    // 同输入读宽写严对照：历史未知枚举（moduleType / agentPlanStatus / searchMode / historyPreview[].obj）读侧降级、写侧严格拒绝。
+    const sameInputUnknownEnums = {
+      id: 'resp-enum-boundary',
+      nodeId: 'node-enum-boundary',
+      moduleType: FlowNodeTypeEnum.datasetSearchNode,
+      moduleName: 'Dataset Search',
+      agentPlanStatus: 'future_plan_status',
+      searchMode: 'futureSearchMode',
+      historyPreview: [
+        { obj: ChatRoleEnum.Human, value: 'question' },
+        { obj: 'Tool', value: 'tool output' },
+        { obj: '', value: 'empty-role-dropped' },
+        'corrupt-entry'
+      ]
+    };
+
+    const readNormalized = ChatItemResponseItemReadSchema.parse({
+      _id: new Types.ObjectId(id),
+      chatItemDataId: 'ai-enum-boundary',
+      data: sameInputUnknownEnums
+    });
+    expect(readNormalized.data).toMatchObject({
+      id: 'resp-enum-boundary',
+      moduleType: FlowNodeTypeEnum.datasetSearchNode,
+      searchMode: UNKNOWN_ENUM_VALUE,
+      historyPreview: [
+        { obj: ChatRoleEnum.Human, value: 'question' },
+        { obj: UNKNOWN_ENUM_VALUE, value: 'tool output' }
+      ]
+    });
+    expect(Object.hasOwn(readNormalized.data!, 'agentPlanStatus')).toBe(false);
+
+    // 显式 null 的可选枚举在 DAL 读出口省略，避免后续增量合并覆盖前序真实字段。
+    const readNullEnums = ChatItemResponseItemReadSchema.parse({
+      _id: new Types.ObjectId(id),
+      chatItemDataId: 'ai-null-enums',
+      data: {
+        id: 'resp-null-enums',
+        agentPlanStatus: null,
+        searchMode: null,
+        historyPreview: null
+      }
+    });
+    expect(readNullEnums.data).toEqual({ id: 'resp-null-enums' });
+
+    const strictEnumWriteRejects: Array<{
+      data: Record<string, unknown>;
+      path: (string | number)[];
+    }> = [
+      {
+        data: {
+          ...sameInputUnknownEnums,
+          agentPlanStatus: 'future_plan_status',
+          searchMode: DatasetSearchModeEnum.embedding,
+          historyPreview: [{ obj: ChatRoleEnum.Human, value: 'q' }]
+        },
+        path: ['data', 'agentPlanStatus']
+      },
+      {
+        data: {
+          ...sameInputUnknownEnums,
+          agentPlanStatus: 'set_plan',
+          searchMode: 'futureSearchMode',
+          historyPreview: [{ obj: ChatRoleEnum.Human, value: 'q' }]
+        },
+        path: ['data', 'searchMode']
+      },
+      {
+        data: {
+          ...sameInputUnknownEnums,
+          agentPlanStatus: 'set_plan',
+          searchMode: UNKNOWN_ENUM_VALUE,
+          historyPreview: [{ obj: ChatRoleEnum.Human, value: 'q' }]
+        },
+        path: ['data', 'searchMode']
+      },
+      {
+        data: {
+          ...sameInputUnknownEnums,
+          agentPlanStatus: 'set_plan',
+          searchMode: DatasetSearchModeEnum.embedding,
+          historyPreview: [{ obj: 'Tool', value: 'tool output' }]
+        },
+        path: ['data', 'historyPreview', 0, 'obj']
+      },
+      {
+        data: {
+          ...sameInputUnknownEnums,
+          agentPlanStatus: 'set_plan',
+          searchMode: DatasetSearchModeEnum.embedding,
+          historyPreview: [{ obj: UNKNOWN_ENUM_VALUE, value: 'tool output' }]
+        },
+        path: ['data', 'historyPreview', 0, 'obj']
+      }
+    ];
+    for (const { data, path } of strictEnumWriteRejects) {
+      const parsed = CreateChatItemResponseWriteSchema.safeParse({
+        teamId,
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId,
+        chatId: 'chat-write',
+        chatItemDataId: 'ai-write',
+        data
+      });
+      expect(parsed.success).toBe(false);
+      if (!parsed.success) {
+        expect(parsed.error.issues[0]?.path).toEqual(path);
+      }
     }
   });
 

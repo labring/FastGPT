@@ -1,10 +1,20 @@
 import type { ChatTargetInputType } from '@fastgpt/global/openapi/core/chat/api';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
+import { CompletionFinishReasonSchema } from '@fastgpt/global/core/ai/llm/type';
 import { ChatRoleEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import {
   ChatFileTypeReadSchema,
   ChatGenerateStatusReadSchema
 } from '@fastgpt/global/core/chat/schema';
+import { childrenResponseFields } from '@fastgpt/global/core/chat/utils/mergeNode';
+import { DatasetSearchModeReadSchema } from '@fastgpt/global/core/dataset/type';
+import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import {
+  AgentPlanNodeStatusReadSchema,
+  HistoryPreviewRoleReadSchema
+} from '@fastgpt/global/core/workflow/runtime/type';
+import { FlowNodeTypeWriteSchema } from '@fastgpt/global/core/workflow/type/node';
 import { isAuxiliaryGenerationSourceType } from '@fastgpt/global/common/chat/source';
 import { useMemo } from 'react';
 import type { ChatAuthProxy, OutLinkChatAuthProps } from '@fastgpt/global/support/permission/chat';
@@ -290,25 +300,107 @@ export const normalizeOptionalChatGenerateStatusField = <
 };
 
 /**
- * 归一化单条聊天记录中 Human 消息的附件文件类型：
- * 供 `getRecords_v2` 与 `streamResumeFetch` 已完成恢复记录共用，避免跨版本未知附件类型在前端漏归一化。
+ * 递归归一化工作流节点响应中的跨版本枚举字段（读边界无原地修改）：
+ * 供 `getChatResData`、`getChatRecords`、`postWorkflowDebug` 与 SSE `flowNodeResponse` 共用，
+ * 避免新服务端新增节点类型、检索模式、计划状态或预览角色导致旧前端展示异常或崩溃。
  */
-export const normalizeChatRecordFileTypes = <T>(item: T): T => {
-  if (!isPlainRecord(item) || item.obj !== ChatRoleEnum.Human || !Array.isArray(item.value)) {
+export const normalizeChatHistoryItemRes = <T>(item: T): T => {
+  if (!isPlainRecord(item)) {
     return item;
   }
-  return {
-    ...item,
-    value: item.value.map((val) =>
-      isPlainRecord(val) && isPlainRecord(val.file)
-        ? {
-            ...val,
-            file: {
-              ...val.file,
-              type: ChatFileTypeReadSchema.parse(val.file.type)
+
+  const next: Record<string, unknown> = { ...item };
+
+  if (Object.hasOwn(item, 'moduleType') && item.moduleType !== undefined) {
+    const parsedModuleType = FlowNodeTypeWriteSchema.safeParse(item.moduleType);
+    next.moduleType = parsedModuleType.success ? parsedModuleType.data : FlowNodeTypeEnum.emptyNode;
+  }
+
+  if (Object.hasOwn(item, 'agentPlanStatus')) {
+    const parsedStatus = AgentPlanNodeStatusReadSchema.parse(item.agentPlanStatus);
+    if (parsedStatus === undefined) {
+      delete next.agentPlanStatus;
+    } else {
+      next.agentPlanStatus = parsedStatus;
+    }
+  }
+
+  if (Object.hasOwn(item, 'searchMode')) {
+    if (item.searchMode === null || item.searchMode === undefined) {
+      delete next.searchMode;
+    } else {
+      next.searchMode = DatasetSearchModeReadSchema.parse(item.searchMode);
+    }
+  }
+
+  if (Object.hasOwn(item, 'finishReason') && item.finishReason !== undefined) {
+    const parsedFinishReason = CompletionFinishReasonSchema.parse(item.finishReason);
+    if (parsedFinishReason === undefined) {
+      delete next.finishReason;
+    } else {
+      next.finishReason = parsedFinishReason;
+    }
+  }
+
+  if (Array.isArray(item.historyPreview)) {
+    next.historyPreview = item.historyPreview.map((entry) => {
+      if (!isPlainRecord(entry)) return entry;
+      const parsedRole = HistoryPreviewRoleReadSchema.safeParse(entry.obj);
+      return {
+        ...entry,
+        obj: parsedRole.success ? parsedRole.data : UNKNOWN_ENUM_VALUE
+      };
+    });
+  }
+
+  for (const field of childrenResponseFields) {
+    const children = item[field];
+    if (Array.isArray(children)) {
+      next[field] = children.map((child) =>
+        isPlainRecord(child) ? normalizeChatHistoryItemRes(child) : child
+      );
+    }
+  }
+
+  return next as T;
+};
+
+/**
+ * 归一化单条聊天记录中的跨版本枚举：
+ * - Human 消息：未知附件文件类型降级为 `unknown`；
+ * - AI 消息：递归归一化可选 `responseData` 节点响应枚举。
+ * 供 `getRecords_v2` 与 `streamResumeFetch` 已完成恢复记录共用。
+ */
+export const normalizeChatRecordFileTypes = <T>(item: T): T => {
+  if (!isPlainRecord(item)) {
+    return item;
+  }
+
+  if (item.obj === ChatRoleEnum.Human && Array.isArray(item.value)) {
+    return {
+      ...item,
+      value: item.value.map((val) =>
+        isPlainRecord(val) && isPlainRecord(val.file)
+          ? {
+              ...val,
+              file: {
+                ...val.file,
+                type: ChatFileTypeReadSchema.parse(val.file.type)
+              }
             }
-          }
-        : val
-    )
-  } as T;
+          : val
+      )
+    } as T;
+  }
+
+  if (item.obj === ChatRoleEnum.AI && Array.isArray(item.responseData)) {
+    return {
+      ...item,
+      responseData: item.responseData.map((res) =>
+        isPlainRecord(res) ? normalizeChatHistoryItemRes(res) : res
+      )
+    } as T;
+  }
+
+  return item;
 };

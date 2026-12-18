@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { AppLogTimespanEnum } from '@fastgpt/global/core/app/logs/constants';
-import { ChatSourceEnum } from '@fastgpt/global/core/chat/constants';
+import { ChatRoleEnum, ChatSourceEnum } from '@fastgpt/global/core/chat/constants';
 import { EvaluationStatusEnum } from '@fastgpt/global/core/app/evaluation/constants';
 import {
   BillPayWayEnum,
@@ -122,6 +122,12 @@ import {
 } from '@/web/admin/system/inform/api';
 import { getInforms, getUnreadCount } from '@/web/support/user/inform/api';
 import { getAccountCancellationStatus } from '@/web/support/user/account/cancellation/api';
+import { getChatRecords, getChatResData } from '@/web/core/chat/record/api';
+import { postWorkflowDebug } from '@/web/core/workflow/api';
+import { loadWorkflowBuilderVersion } from '@/pageComponents/app/detail/WorkflowComponents/WorkflowBuilder/api';
+import { DatasetSearchModeEnum } from '@fastgpt/global/core/dataset/constants';
+import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import { WORKFLOW_DOCUMENT_SCHEMA_VERSION } from '@fastgpt/global/core/workflow/type/document';
 import { checkSandboxExist } from '@/pageComponents/chat/SandboxEditor/api';
 import { getTeamList } from '@/web/support/user/team/api';
 import { useSystemStore } from '@/web/common/system/useSystemStore';
@@ -1459,5 +1465,192 @@ describe('frontend HTTP read boundary enum normalization', () => {
 
     mocks.get.mockResolvedValueOnce(null);
     await expect(getSkillDetail({ skillId: 'sk-null' })).rejects.toThrow(TypeError);
+  });
+
+  it('normalizes unknown chat response, workflow debug, and workflow builder version enums at client read boundaries', async () => {
+    // 1. getChatResData：递归归一化根响应与嵌套子响应中的未知枚举，拒绝 null/非数组外层与畸形条目。
+    mocks.get.mockResolvedValueOnce([
+      {
+        id: 'root-1',
+        nodeId: 'node-root',
+        moduleName: 'Agent',
+        moduleType: 'future_agent_node',
+        agentPlanStatus: 'future_plan_status',
+        finishReason: 'future_finish_reason',
+        searchMode: 'future_search_mode',
+        historyPreview: [
+          { obj: ChatRoleEnum.System, value: 'sys' },
+          { obj: 'Tool', value: 'tool output' }
+        ],
+        childrenResponses: [
+          {
+            id: 'child-1',
+            nodeId: 'node-child',
+            moduleName: 'Dataset',
+            moduleType: FlowNodeTypeEnum.datasetSearchNode,
+            searchMode: DatasetSearchModeEnum.embedding,
+            agentPlanStatus: 'set_plan'
+          }
+        ],
+        toolDetail: [
+          {
+            id: 'legacy-tool-1',
+            nodeId: 'node-legacy-tool',
+            moduleName: 'Legacy Tool',
+            moduleType: 'removed_tool_node',
+            searchMode: null
+          }
+        ]
+      }
+    ]);
+    const resData = await getChatResData({
+      appId: '68ad85a7463006c963799a05',
+      chatId: 'c1',
+      dataId: 'd1'
+    });
+    expect(resData[0]).toMatchObject({
+      id: 'root-1',
+      moduleType: FlowNodeTypeEnum.emptyNode,
+      searchMode: UNKNOWN_ENUM_VALUE,
+      historyPreview: [
+        { obj: ChatRoleEnum.System, value: 'sys' },
+        { obj: UNKNOWN_ENUM_VALUE, value: 'tool output' }
+      ],
+      childrenResponses: [
+        {
+          id: 'child-1',
+          moduleType: FlowNodeTypeEnum.datasetSearchNode,
+          searchMode: DatasetSearchModeEnum.embedding,
+          agentPlanStatus: 'set_plan'
+        }
+      ],
+      toolDetail: [
+        {
+          id: 'legacy-tool-1',
+          moduleType: FlowNodeTypeEnum.emptyNode
+        }
+      ]
+    });
+    expect(Object.hasOwn(resData[0]!, 'agentPlanStatus')).toBe(false);
+    expect(Object.hasOwn(resData[0]!, 'finishReason')).toBe(false);
+    expect(Object.hasOwn(resData[0]!.toolDetail![0]!, 'searchMode')).toBe(false);
+
+    mocks.get.mockResolvedValueOnce(null);
+    await expect(
+      getChatResData({ appId: '68ad85a7463006c963799a05', chatId: 'c1', dataId: 'd1' })
+    ).rejects.toThrow(TypeError);
+    mocks.get.mockResolvedValueOnce(['not-an-object']);
+    await expect(
+      getChatResData({ appId: '68ad85a7463006c963799a05', chatId: 'c1', dataId: 'd1' })
+    ).rejects.toThrow(TypeError);
+
+    // 2. getChatRecords：同步归一化 AI 记录中携带的 responseData 节点响应枚举。
+    mocks.post.mockResolvedValueOnce({
+      total: 1,
+      hasMorePrev: false,
+      hasMoreNext: false,
+      prevCursor: null,
+      nextCursor: null,
+      list: [
+        {
+          dataId: 'ai-1',
+          obj: ChatRoleEnum.AI,
+          value: [{ text: { content: 'answer' } }],
+          responseData: [
+            {
+              id: 'resp-1',
+              nodeId: 'node-1',
+              moduleName: 'Search',
+              moduleType: 'future_node',
+              searchMode: 'future_mode',
+              agentPlanStatus: 'future_plan'
+            }
+          ]
+        }
+      ]
+    });
+    const records = await getChatRecords({ appId: '68ad85a7463006c963799a05', chatId: 'c1' });
+    const aiRecord = records.list[0];
+    expect(aiRecord?.obj).toBe(ChatRoleEnum.AI);
+    if (aiRecord?.obj === ChatRoleEnum.AI) {
+      expect(aiRecord.responseData?.[0]).toMatchObject({
+        moduleType: FlowNodeTypeEnum.emptyNode,
+        searchMode: UNKNOWN_ENUM_VALUE
+      });
+      expect(Object.hasOwn(aiRecord.responseData![0]!, 'agentPlanStatus')).toBe(false);
+    }
+
+    // 3. postWorkflowDebug：归一化单步调试 nodeResponses[*].response 并在响应畸形时抛 TypeError。
+    mocks.post.mockResolvedValueOnce({
+      memoryEdges: [],
+      memoryNodes: [],
+      entryNodeIds: [],
+      nodeResponses: {
+        n1: {
+          nodeId: 'n1',
+          type: 'run',
+          response: {
+            id: 'debug-1',
+            nodeId: 'n1',
+            moduleName: 'Dataset',
+            moduleType: FlowNodeTypeEnum.datasetSearchNode,
+            searchMode: 'future_debug_mode',
+            agentPlanStatus: 'future_debug_plan',
+            historyPreview: [{ obj: 'Developer', value: 'ctx' }]
+          }
+        }
+      },
+      newVariables: {},
+      usageId: 'usage-1'
+    });
+    const debugRes = await postWorkflowDebug({ appId: '68ad85a7463006c963799a05' });
+    expect(debugRes.nodeResponses.n1?.response).toMatchObject({
+      searchMode: UNKNOWN_ENUM_VALUE,
+      historyPreview: [{ obj: UNKNOWN_ENUM_VALUE, value: 'ctx' }]
+    });
+    expect(Object.hasOwn(debugRes.nodeResponses.n1!.response!, 'agentPlanStatus')).toBe(false);
+
+    mocks.post.mockResolvedValueOnce(null);
+    await expect(postWorkflowDebug({ appId: '68ad85a7463006c963799a05' })).rejects.toThrow(
+      TypeError
+    );
+
+    // 4. loadWorkflowBuilderVersion：兼容未知非空 source 降级为 unknown 且容忍新版服务端扩展字段，缺失 source 仍拒绝。
+    const validLoadIdentity = {
+      appId: '68ad85a7463006c963799a05',
+      chatId: 'wf-builder-chat-1',
+      responseChatItemId: 'ai-resp-1'
+    };
+    const validChecksum = `sha256:${'b'.repeat(64)}`;
+    mocks.post.mockResolvedValueOnce({
+      versionNo: 2,
+      document: {
+        schemaVersion: WORKFLOW_DOCUMENT_SCHEMA_VERSION,
+        app: {},
+        nodes: [],
+        executionEdges: [],
+        chatConfig: {}
+      },
+      checksum: validChecksum,
+      source: 'oss',
+      futureMetadata: 'ignored'
+    });
+    const loadedFuture = await loadWorkflowBuilderVersion(validLoadIdentity);
+    expect(loadedFuture.source).toBe(UNKNOWN_ENUM_VALUE);
+    expect(loadedFuture).not.toHaveProperty('futureMetadata');
+
+    mocks.post.mockResolvedValueOnce({
+      versionNo: 2,
+      document: {
+        schemaVersion: WORKFLOW_DOCUMENT_SCHEMA_VERSION,
+        app: {},
+        nodes: [],
+        executionEdges: [],
+        chatConfig: {}
+      },
+      checksum: validChecksum,
+      source: ''
+    });
+    await expect(loadWorkflowBuilderVersion(validLoadIdentity)).rejects.toThrow();
   });
 });
