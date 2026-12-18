@@ -1,3 +1,4 @@
+import { sql, type Kysely } from 'kysely';
 import { Schema, Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
@@ -12,19 +13,22 @@ import {
   teamSubCouponMongoCollection,
   type TeamSubCouponMongoDoc
 } from '../../../../db/repos/teamSubCoupon/mongo/schema';
+import {
+  TEAM_SUB_COUPON_OCEANBASE_DDL,
+  TeamSubCouponTableName,
+  type TeamSubCouponDatabase
+} from '../../../../db/repos/teamSubCoupon/oceanbase/table';
 import { TeamSubCouponRepoToken } from '@fastgpt/dal/db/repos/teamSubCoupon/repo';
 import { CreateTeamSubCouponWriteSchema } from '@fastgpt/dal/db/repos/teamSubCoupon/repo.type';
-import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
+import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
-  assertPhase1APureOceanBaseFailClosed,
   captureAndExplainMongoQuery,
   createContractBackends,
   createMockOceanBaseKysely,
   createMongoTestHarness,
   getCurrentMongoServerTime,
-  runPhase1AHybridVerification,
   type ContractBackendContext,
   type MongoTestHarness
 } from '@fastgpt/dal/testing';
@@ -34,559 +38,680 @@ import { CouponTypeEnum } from '@fastgpt/global/support/wallet/sub/coupon/consta
 
 const legacySubCouponIndexes = [{ key: { key: 1 as const }, options: { unique: true } }] as const;
 
-describe.each(createContractBackends({ mongoCollections: [teamSubCouponMongoCollection] }))(
-  'TeamSubCouponRepository contract (%s backend)',
-  (backend) => {
-    const repo = injectRepo(TeamSubCouponRepoToken);
-    let ctx: ContractBackendContext;
+describe.each(
+  createContractBackends({
+    mongoCollections: [teamSubCouponMongoCollection],
+    oceanBaseTables: [TeamSubCouponTableName],
+    oceanBaseDdls: [TEAM_SUB_COUPON_OCEANBASE_DDL]
+  })
+)('TeamSubCouponRepository contract (%s backend)', (backend) => {
+  const repo = injectRepo(TeamSubCouponRepoToken);
+  let ctx: ContractBackendContext;
 
-    beforeAll(async () => {
-      ctx = await backend.setup();
+  const getServerNow = async (): Promise<Date> => {
+    if (ctx.dialect === 'mongo') {
+      return getCurrentMongoServerTime(teamSubCouponMongoCollection);
+    }
+    const obDb = getDbRuntime('oceanbase').getOceanBaseExecutorResolver()({
+      datasource: 'main',
+      useReadReplica: false
+    }) as Kysely<TeamSubCouponDatabase>;
+    const res = await sql<{ server_now: Date }>`SELECT UTC_TIMESTAMP(3) AS server_now`.execute(
+      obDb
+    );
+    return res.rows[0]!.server_now;
+  };
+
+  beforeAll(async () => {
+    ctx = await backend.setup();
+  }, 60_000);
+
+  afterAll(async () => {
+    await backend.teardown();
+  }, 60_000);
+
+  beforeEach(async () => {
+    await ctx.clearAll();
+  });
+
+  it('creates in batches, enforces unique keys, lists active coupons, redeems with CAS, and disables in chunks', async () => {
+    const teamA = createEntityId();
+    const teamB = createEntityId();
+    const now = await getServerNow();
+    const expSoon = new Date(now.getTime() + 2 * 24 * 3600 * 1000);
+    const expLater = new Date(now.getTime() + 10 * 24 * 3600 * 1000);
+    const expPast = new Date(now.getTime() - 24 * 3600 * 1000);
+
+    expect(await repo.createMany({ items: [] })).toBe(0);
+
+    const inserted = await repo.createMany({
+      items: [
+        {
+          key: 'coupon-later',
+          type: CouponTypeEnum.bank,
+          price: 100,
+          paidAmount: 80,
+          transactionId: 'TXN-001',
+          description: 'Bank coupon',
+          expiredAt: expLater,
+          subscriptions: [
+            {
+              type: SubTypeEnum.standard,
+              durationDay: 30,
+              level: StandardSubLevelEnum.basic,
+              totalPoints: 5000,
+              customConfig: { maxTeamMember: 20 }
+            }
+          ]
+        },
+        {
+          key: 'coupon-soon',
+          type: CouponTypeEnum.activity,
+          expiredAt: expSoon,
+          subscriptions: [
+            {
+              type: SubTypeEnum.extraPoints,
+              durationDay: 15,
+              totalPoints: 1000
+            }
+          ]
+        },
+        {
+          key: 'coupon-expired',
+          type: CouponTypeEnum.activity,
+          expiredAt: expPast,
+          subscriptions: [
+            {
+              type: SubTypeEnum.extraDatasetSize,
+              durationDay: 30,
+              extraDatasetSize: 1000
+            }
+          ]
+        }
+      ]
     });
+    expect(inserted).toBe(3);
 
-    afterAll(async () => {
-      await backend.teardown();
-    });
-
-    beforeEach(async () => {
-      await ctx.clearAll();
-    });
-
-    it('creates in batches, enforces unique keys, lists active coupons, redeems with CAS, and disables in chunks', async () => {
-      const teamA = createEntityId();
-      const teamB = createEntityId();
-      const now = await getCurrentMongoServerTime(teamSubCouponMongoCollection);
-      const expSoon = new Date(now.getTime() + 2 * 24 * 3600 * 1000);
-      const expLater = new Date(now.getTime() + 10 * 24 * 3600 * 1000);
-      const expPast = new Date(now.getTime() - 24 * 3600 * 1000);
-
-      expect(await repo.createMany({ items: [] })).toBe(0);
-
-      const inserted = await repo.createMany({
+    // 签发写边界校验：标准套餐校验部分自定义配额（剔除 null、保留 0/false、拒绝非法值）与必填 level
+    expect(
+      await repo.createMany({
         items: [
           {
-            key: 'coupon-later',
-            type: CouponTypeEnum.bank,
-            price: 100,
-            paidAmount: 80,
-            transactionId: 'TXN-001',
-            description: 'Bank coupon',
+            key: 'coupon-custom-normalized',
+            type: CouponTypeEnum.activity,
             expiredAt: expLater,
             subscriptions: [
               {
                 type: SubTypeEnum.standard,
                 durationDay: 30,
-                level: StandardSubLevelEnum.basic,
-                totalPoints: 5000,
-                customConfig: { maxTeamMember: 20 }
+                level: StandardSubLevelEnum.custom,
+                totalPoints: 2000,
+                customConfig: {
+                  maxTeamMember: 25,
+                  customDomain: 0,
+                  enableSandbox: false,
+                  ticketResponseTime: null
+                }
               }
             ]
           },
+          {
+            key: 'coupon-custom-all-null',
+            type: CouponTypeEnum.activity,
+            expiredAt: expLater,
+            subscriptions: [
+              {
+                type: SubTypeEnum.standard,
+                durationDay: 30,
+                level: StandardSubLevelEnum.custom,
+                customConfig: {
+                  ticketResponseTime: null
+                }
+              }
+            ]
+          }
+        ]
+      })
+    ).toBe(2);
+    expect(
+      (await repo.findByKey({ key: 'coupon-custom-normalized' }))?.subscriptions[0]?.customConfig
+    ).toEqual({
+      maxTeamMember: 25,
+      customDomain: 0,
+      enableSandbox: false
+    });
+    expect(
+      (await repo.findByKey({ key: 'coupon-custom-all-null' }))?.subscriptions[0]?.customConfig
+    ).toBeUndefined();
+
+    await expect(
+      repo.createMany({
+        items: [
+          {
+            key: 'coupon-invalid-custom-config',
+            type: CouponTypeEnum.activity,
+            subscriptions: [
+              {
+                type: SubTypeEnum.standard,
+                durationDay: 30,
+                level: StandardSubLevelEnum.custom,
+                customConfig: {
+                  // @ts-expect-error 验证运行时拦截非法非数值自定义配额
+                  maxTeamMember: 'not-a-number'
+                }
+              }
+            ]
+          }
+        ]
+      })
+    ).rejects.toThrow();
+    await expect(
+      repo.createMany({
+        items: [
+          {
+            key: 'coupon-string-custom-config',
+            type: CouponTypeEnum.activity,
+            subscriptions: [
+              {
+                type: SubTypeEnum.standard,
+                durationDay: 30,
+                level: StandardSubLevelEnum.custom,
+                // @ts-expect-error 新标准券签发仍严格拒绝字符串 customConfig
+                customConfig: ''
+              }
+            ]
+          }
+        ]
+      })
+    ).rejects.toThrow();
+    await expect(
+      repo.createMany({
+        items: [
+          {
+            key: 'coupon-missing-level',
+            type: CouponTypeEnum.activity,
+            subscriptions: [
+              {
+                type: SubTypeEnum.standard,
+                durationDay: 30
+              }
+            ]
+          }
+        ]
+      })
+    ).rejects.toThrow();
+    expect(await repo.findByKey({ key: 'coupon-invalid-custom-config' })).toBeNull();
+    expect(await repo.findByKey({ key: 'coupon-string-custom-config' })).toBeNull();
+    expect(await repo.findByKey({ key: 'coupon-missing-level' })).toBeNull();
+    await repo.disableByKeys({ keys: ['coupon-custom-normalized', 'coupon-custom-all-null'] });
+
+    // 重复 key 写入统一映射为 DbUniqueConflictError
+    await expect(
+      repo.createMany({
+        items: [
           {
             key: 'coupon-soon',
             type: CouponTypeEnum.activity,
-            expiredAt: expSoon,
-            subscriptions: [
-              {
-                type: SubTypeEnum.extraPoints,
-                durationDay: 15,
-                totalPoints: 1000
-              }
-            ]
-          },
-          {
-            key: 'coupon-expired',
-            type: CouponTypeEnum.activity,
-            expiredAt: expPast,
-            subscriptions: [
-              {
-                type: SubTypeEnum.extraDatasetSize,
-                durationDay: 30,
-                extraDatasetSize: 1000
-              }
-            ]
+            subscriptions: [{ type: SubTypeEnum.extraPoints, durationDay: 7, totalPoints: 100 }]
           }
         ]
-      });
-      expect(inserted).toBe(3);
+      })
+    ).rejects.toThrow(DbUniqueConflictError);
 
-      // 签发写边界校验：标准套餐校验部分自定义配额（剔除 null、保留 0/false、拒绝非法值）与必填 level
-      expect(
-        await repo.createMany({
-          items: [
-            {
-              key: 'coupon-custom-normalized',
-              type: CouponTypeEnum.activity,
-              expiredAt: expLater,
-              subscriptions: [
-                {
-                  type: SubTypeEnum.standard,
-                  durationDay: 30,
-                  level: StandardSubLevelEnum.custom,
-                  totalPoints: 2000,
-                  customConfig: {
-                    maxTeamMember: 25,
-                    customDomain: 0,
-                    enableSandbox: false,
-                    ticketResponseTime: null
-                  }
-                }
-              ]
-            },
-            {
-              key: 'coupon-custom-all-null',
-              type: CouponTypeEnum.activity,
-              expiredAt: expLater,
-              subscriptions: [
-                {
-                  type: SubTypeEnum.standard,
-                  durationDay: 30,
-                  level: StandardSubLevelEnum.custom,
-                  customConfig: {
-                    ticketResponseTime: null
-                  }
-                }
-              ]
-            }
-          ]
-        })
-      ).toBe(2);
-      expect(
-        (await repo.findByKey({ key: 'coupon-custom-normalized' }))?.subscriptions[0]?.customConfig
-      ).toEqual({
-        maxTeamMember: 25,
-        customDomain: 0,
-        enableSandbox: false
-      });
-      expect(
-        (await repo.findByKey({ key: 'coupon-custom-all-null' }))?.subscriptions[0]?.customConfig
-      ).toBeUndefined();
+    // findByKey 与窄投影 listActive 行为校验
+    expect(await repo.findByKey({ key: '' })).toBeNull();
+    expect(await repo.findByKey({ key: 'missing-key' })).toBeNull();
+    const bankCoupon = await repo.findByKey({ key: 'coupon-later', useReadReplica: true });
+    expect(bankCoupon).toMatchObject({
+      key: 'coupon-later',
+      type: CouponTypeEnum.bank,
+      price: 100,
+      paidAmount: 80,
+      transactionId: 'TXN-001',
+      description: 'Bank coupon',
+      expiredAt: expLater
+    });
+    expect(bankCoupon?.redeemedAt).toBeUndefined();
+    expect(bankCoupon?.redeemedTeamId).toBeUndefined();
+    expect(bankCoupon?.createdAt).toBeInstanceOf(Date);
 
-      await expect(
-        repo.createMany({
-          items: [
-            {
-              key: 'coupon-invalid-custom-config',
-              type: CouponTypeEnum.activity,
+    const activeList = await repo.listActive({ useReadReplica: true });
+    expect(activeList.map((item) => item.key)).toEqual(['coupon-soon', 'coupon-later']);
+    expect(Object.keys(activeList[0] ?? {}).sort()).toEqual(['expiredAt', 'key', 'subscriptions']);
+
+    // 并发 CAS 核销防双花：仅 1 个团队能抢占成功
+    expect(await repo.markRedeemedByKey({ key: '', teamId: teamA })).toBe(false);
+    expect(await repo.markRedeemedByKey({ key: 'coupon-soon', teamId: 'bad-team' })).toBe(false);
+    expect(await repo.markRedeemedByKey({ key: 'coupon-expired', teamId: teamA })).toBe(false);
+
+    const raceResults = await Promise.all([
+      repo.markRedeemedByKey({ key: 'coupon-soon', teamId: teamA.toUpperCase() }),
+      repo.markRedeemedByKey({ key: 'coupon-soon', teamId: teamB }),
+      repo.markRedeemedByKey({ key: 'coupon-soon', teamId: teamA })
+    ]);
+    expect(raceResults.filter(Boolean)).toHaveLength(1);
+    const redeemedCoupon = await repo.findByKey({ key: 'coupon-soon' });
+    expect(redeemedCoupon?.redeemedAt).toBeInstanceOf(Date);
+    expect([teamA, teamB]).toContain(redeemedCoupon?.redeemedTeamId);
+
+    // 已兑换券不再出现在 listActive
+    expect((await repo.listActive()).map((item) => item.key)).toEqual(['coupon-later']);
+
+    // disableByKeys 使用数据库服务端时钟置过期，立即从 listActive 消失且无法再兑换
+    expect(await repo.disableByKeys({ keys: ['', ''] })).toBe(0);
+    expect(await repo.disableByKeys({ keys: ['coupon-later', 'coupon-later', ''] })).toBe(1);
+    expect(await repo.listActive()).toEqual([]);
+    expect(await repo.markRedeemedByKey({ key: 'coupon-later', teamId: teamA })).toBe(false);
+  });
+
+  it('supports chunked createMany and disableByKeys across DEFAULT_MONGO_INSERT_CHUNK_SIZE + 1 items', async () => {
+    const total = DEFAULT_MONGO_INSERT_CHUNK_SIZE + 1;
+    const now = await getServerNow();
+    const future = new Date(now.getTime() + 7 * 24 * 3600 * 1000);
+    const keys = Array.from({ length: total }, (_, idx) => `chunk-key-${idx}`);
+
+    const createdCount = await repo.createMany({
+      items: keys.map((key) => ({
+        key,
+        type: CouponTypeEnum.activity,
+        expiredAt: future,
+        subscriptions: [{ type: SubTypeEnum.extraPoints, durationDay: 7, totalPoints: 100 }]
+      }))
+    });
+    expect(createdCount).toBe(total);
+    expect((await repo.listActive()).length).toBe(total);
+
+    const disabledCount = await repo.disableByKeys({ keys: [...keys, keys[0], ''] });
+    expect(disabledCount).toBe(total);
+    expect(await repo.listActive()).toEqual([]);
+  });
+
+  it('preserves legacy listing scope and allows atomic redemption of nullable historical coupons', async () => {
+    const teamId = createEntityId();
+    const now = await getServerNow();
+    const future = new Date(now.getTime() + 7 * 24 * 3600 * 1000);
+    const past = new Date(now.getTime() - 24 * 3600 * 1000);
+
+    // 1. 历史文档：缺失 type/createdAt、显式 null redeemedAt、含小数积分与部分 customConfig
+    await ctx.insertRawRow(
+      ctx.dialect === 'mongo'
+        ? {
+            table: TeamSubCouponCollectionName,
+            row: {
+              _id: new Types.ObjectId(),
+              key: 'legacy-null-redeemed',
+              type: null,
+              price: null,
+              paidAmount: null,
+              transactionId: null,
+              description: null,
               subscriptions: [
                 {
-                  type: SubTypeEnum.standard,
-                  durationDay: 30,
-                  level: StandardSubLevelEnum.custom,
-                  customConfig: {
-                    // @ts-expect-error 验证运行时拦截非法非数值自定义配额
-                    maxTeamMember: 'not-a-number'
-                  }
+                  type: SubTypeEnum.extraPoints,
+                  durationDay: 10,
+                  totalPoints: 666666.7,
+                  level: null,
+                  extraDatasetSize: null,
+                  customConfig: null
                 }
-              ]
+              ],
+              createdAt: null,
+              redeemedAt: null,
+              redeemedTeamId: null,
+              expiredAt: future
             }
-          ]
-        })
-      ).rejects.toThrow();
-      await expect(
-        repo.createMany({
-          items: [
-            {
-              key: 'coupon-string-custom-config',
+          }
+        : {
+            table: TeamSubCouponTableName,
+            row: {
+              _id: createEntityId(),
+              coupon_key: 'legacy-null-redeemed',
+              type: null,
+              price: null,
+              paid_amount: null,
+              transaction_id: null,
+              description: null,
+              subscriptions_json: JSON.stringify([
+                {
+                  type: SubTypeEnum.extraPoints,
+                  durationDay: 10,
+                  totalPoints: 666666.7,
+                  level: null,
+                  extraDatasetSize: null,
+                  customConfig: null
+                }
+              ]),
+              created_at: null,
+              redeemed_at: null,
+              redeemed_team_id: null,
+              expired_at: future
+            }
+          }
+    );
+
+    // 2. 历史文档：v4.18.0 额外积分券携带无关的非对象 customConfig: ''（列表必须可见且可按 key 读取与核销）
+    await ctx.insertRawRow(
+      ctx.dialect === 'mongo'
+        ? {
+            table: TeamSubCouponCollectionName,
+            row: {
+              _id: new Types.ObjectId(),
+              key: 'legacy-extra-points-empty-custom-config',
               type: CouponTypeEnum.activity,
               subscriptions: [
                 {
-                  type: SubTypeEnum.standard,
+                  type: SubTypeEnum.extraPoints,
                   durationDay: 30,
-                  level: StandardSubLevelEnum.custom,
-                  // @ts-expect-error 新标准券签发仍严格拒绝字符串 customConfig
+                  totalPoints: 500,
                   customConfig: ''
                 }
-              ]
+              ],
+              createdAt: now,
+              expiredAt: future
             }
-          ]
-        })
-      ).rejects.toThrow();
-      await expect(
-        repo.createMany({
-          items: [
-            {
-              key: 'coupon-missing-level',
+          }
+        : {
+            table: TeamSubCouponTableName,
+            row: {
+              _id: createEntityId(),
+              coupon_key: 'legacy-extra-points-empty-custom-config',
               type: CouponTypeEnum.activity,
+              subscriptions_json: JSON.stringify([
+                {
+                  type: SubTypeEnum.extraPoints,
+                  durationDay: 30,
+                  totalPoints: 500,
+                  customConfig: ''
+                }
+              ]),
+              created_at: now,
+              expired_at: future
+            }
+          }
+    );
+
+    // 3. 历史文档：缺少 expiredAt（永不过期语义）且 redeemedAt: null
+    await ctx.insertRawRow(
+      ctx.dialect === 'mongo'
+        ? {
+            table: TeamSubCouponCollectionName,
+            row: {
+              _id: new Types.ObjectId(),
+              key: 'legacy-no-expiry',
+              subscriptions: [{ type: SubTypeEnum.extraPoints, durationDay: 5, totalPoints: 500 }],
+              redeemedAt: null,
+              expiredAt: null
+            }
+          }
+        : {
+            table: TeamSubCouponTableName,
+            row: {
+              _id: createEntityId(),
+              coupon_key: 'legacy-no-expiry',
+              subscriptions_json: JSON.stringify([
+                { type: SubTypeEnum.extraPoints, durationDay: 5, totalPoints: 500 }
+              ]),
+              redeemed_at: null,
+              expired_at: null
+            }
+          }
+    );
+
+    // 4. 损坏文档：Mongo 为字符串 expiredAt，OceanBase 为非法非数组 subscriptions_json + 已过期日期
+    await ctx.insertRawRow(
+      ctx.dialect === 'mongo'
+        ? {
+            table: TeamSubCouponCollectionName,
+            row: {
+              _id: new Types.ObjectId(),
+              key: 'corrupted-date-coupon',
+              subscriptions: [{ type: SubTypeEnum.extraPoints, durationDay: 5, totalPoints: 500 }],
+              expiredAt: '2099-01-01T00:00:00.000Z'
+            }
+          }
+        : {
+            table: TeamSubCouponTableName,
+            row: {
+              _id: createEntityId(),
+              coupon_key: 'corrupted-date-coupon',
+              subscriptions_json: JSON.stringify({ corrupted: 'not-an-array' }),
+              expired_at: past
+            }
+          }
+    );
+
+    const legacyDoc = await repo.findByKey({ key: 'legacy-null-redeemed' });
+    expect(legacyDoc).toMatchObject({
+      key: 'legacy-null-redeemed',
+      expiredAt: future,
+      subscriptions: [{ type: SubTypeEnum.extraPoints, durationDay: 10, totalPoints: 666666.7 }]
+    });
+    expect(legacyDoc?.type).toBeUndefined();
+    expect(legacyDoc?.createdAt).toBeUndefined();
+    expect(legacyDoc?.redeemedAt).toBeUndefined();
+    expect(legacyDoc?.redeemedTeamId).toBeUndefined();
+
+    const legacyEmptyConfigDoc = await repo.findByKey({
+      key: 'legacy-extra-points-empty-custom-config'
+    });
+    expect(legacyEmptyConfigDoc).toMatchObject({
+      key: 'legacy-extra-points-empty-custom-config',
+      subscriptions: [
+        {
+          type: SubTypeEnum.extraPoints,
+          durationDay: 30,
+          totalPoints: 500,
+          customConfig: ''
+        }
+      ]
+    });
+
+    // 5. 历史未知/空串枚举字段：读接口原样保留以便兑换层返回 CouponErrEnum.invalid 并支持展示降级，写入仍严格拒绝
+    await ctx.insertRawRow(
+      ctx.dialect === 'mongo'
+        ? {
+            table: TeamSubCouponCollectionName,
+            row: {
+              _id: new Types.ObjectId(),
+              key: 'legacy-unknown-enum-coupon',
+              type: 'future_coupon_type_v9',
               subscriptions: [
                 {
                   type: SubTypeEnum.standard,
-                  durationDay: 30
+                  durationDay: 30,
+                  level: ''
+                },
+                {
+                  type: 'future_sub_type_v9',
+                  durationDay: 7,
+                  level: 'future_level_v9'
                 }
-              ]
+              ],
+              createdAt: now,
+              expiredAt: future
             }
-          ]
-        })
-      ).rejects.toThrow();
-      expect(await repo.findByKey({ key: 'coupon-invalid-custom-config' })).toBeNull();
-      expect(await repo.findByKey({ key: 'coupon-string-custom-config' })).toBeNull();
-      expect(await repo.findByKey({ key: 'coupon-missing-level' })).toBeNull();
-      await repo.disableByKeys({ keys: ['coupon-custom-normalized', 'coupon-custom-all-null'] });
+          }
+        : {
+            table: TeamSubCouponTableName,
+            row: {
+              _id: createEntityId(),
+              coupon_key: 'legacy-unknown-enum-coupon',
+              type: 'future_coupon_type_v9',
+              subscriptions_json: JSON.stringify([
+                {
+                  type: SubTypeEnum.standard,
+                  durationDay: 30,
+                  level: ''
+                },
+                {
+                  type: 'future_sub_type_v9',
+                  durationDay: 7,
+                  level: 'future_level_v9'
+                }
+              ]),
+              created_at: now,
+              expired_at: future
+            }
+          }
+    );
 
-      // 重复 key 写入统一映射为 DbUniqueConflictError
-      await expect(
-        repo.createMany({
+    const unknownEnumDoc = await repo.findByKey({ key: 'legacy-unknown-enum-coupon' });
+    expect(unknownEnumDoc).toMatchObject({
+      key: 'legacy-unknown-enum-coupon',
+      type: 'future_coupon_type_v9',
+      subscriptions: [
+        {
+          type: SubTypeEnum.standard,
+          durationDay: 30,
+          level: ''
+        },
+        {
+          type: 'future_sub_type_v9',
+          durationDay: 7,
+          level: 'future_level_v9'
+        }
+      ]
+    });
+
+    const invalidTypeParse = CreateTeamSubCouponWriteSchema.safeParse({
+      key: 'strict-invalid-sub-type',
+      type: CouponTypeEnum.activity,
+      subscriptions: [{ type: 'future_sub_type_v9', durationDay: 7 }]
+    });
+    expect(invalidTypeParse.success).toBe(false);
+    if (!invalidTypeParse.success) {
+      expect(invalidTypeParse.error.issues).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            code: 'invalid_value',
+            path: ['subscriptions', 0, 'type']
+          })
+        ])
+      );
+    }
+
+    const invalidLevelParse = CreateTeamSubCouponWriteSchema.safeParse({
+      key: 'strict-invalid-sub-level',
+      type: CouponTypeEnum.activity,
+      subscriptions: [
+        {
+          type: SubTypeEnum.standard,
+          durationDay: 7,
+          level: 'future_level_v9'
+        }
+      ]
+    });
+    expect(invalidLevelParse.success).toBe(false);
+    if (!invalidLevelParse.success) {
+      expect(invalidLevelParse.error.issues).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            code: 'invalid_value',
+            path: ['subscriptions', 0, 'level']
+          })
+        ])
+      );
+    }
+
+    // Mongo 区分 missing vs explicit null redeemedAt；OceanBase SQL NULL 统一视为未兑换活跃券
+    const activeKeys = (await repo.listActive()).map((item) => item.key);
+    if (ctx.dialect === 'mongo') {
+      expect(activeKeys).not.toContain('legacy-null-redeemed');
+    } else {
+      expect(activeKeys).toContain('legacy-null-redeemed');
+    }
+    expect(activeKeys).toContain('legacy-extra-points-empty-custom-config');
+    expect(activeKeys).toContain('legacy-unknown-enum-coupon');
+    expect(activeKeys).not.toContain('corrupted-date-coupon');
+
+    // CAS 核销在 redeemedAt: null + 无 expiredAt 或带旧 customConfig 时均可正常抢占，损坏/过期券 fail-closed 返回 false
+    expect(
+      await repo.markRedeemedByKey({
+        key: 'legacy-extra-points-empty-custom-config',
+        teamId
+      })
+    ).toBe(true);
+    expect(await repo.markRedeemedByKey({ key: 'legacy-no-expiry', teamId })).toBe(true);
+    expect(await repo.markRedeemedByKey({ key: 'corrupted-date-coupon', teamId })).toBe(false);
+
+    // findByKey 遇损坏文档 Fail-Fast 抛 DbRecordCorruptedError
+    await expect(repo.findByKey({ key: 'corrupted-date-coupon' })).rejects.toThrow(
+      DbRecordCorruptedError
+    );
+  });
+
+  it('commits and rolls back atomically in runInTransaction and enforces line-1 session validation', async () => {
+    const teamId = createEntityId();
+    const now = await getServerNow();
+    const future = new Date(now.getTime() + 7 * 24 * 3600 * 1000);
+
+    await runInTransaction(
+      async (tx) => {
+        const count = await repo.createMany({
           items: [
             {
-              key: 'coupon-soon',
+              key: 'tx-coupon-1',
               type: CouponTypeEnum.activity,
-              subscriptions: [{ type: SubTypeEnum.extraPoints, durationDay: 7, totalPoints: 100 }]
-            }
-          ]
-        })
-      ).rejects.toThrow(DbUniqueConflictError);
-
-      // findByKey 与窄投影 listActive 行为校验
-      expect(await repo.findByKey({ key: '' })).toBeNull();
-      expect(await repo.findByKey({ key: 'missing-key' })).toBeNull();
-      const bankCoupon = await repo.findByKey({ key: 'coupon-later', useReadReplica: true });
-      expect(bankCoupon).toMatchObject({
-        key: 'coupon-later',
-        type: CouponTypeEnum.bank,
-        price: 100,
-        paidAmount: 80,
-        transactionId: 'TXN-001',
-        description: 'Bank coupon',
-        expiredAt: expLater
-      });
-      expect(bankCoupon?.redeemedAt).toBeUndefined();
-      expect(bankCoupon?.redeemedTeamId).toBeUndefined();
-      expect(bankCoupon?.createdAt).toBeInstanceOf(Date);
-
-      const activeList = await repo.listActive({ useReadReplica: true });
-      expect(activeList.map((item) => item.key)).toEqual(['coupon-soon', 'coupon-later']);
-      expect(Object.keys(activeList[0] ?? {}).sort()).toEqual([
-        'expiredAt',
-        'key',
-        'subscriptions'
-      ]);
-
-      // 并发 CAS 核销防双花：仅 1 个团队能抢占成功
-      expect(await repo.markRedeemedByKey({ key: '', teamId: teamA })).toBe(false);
-      expect(await repo.markRedeemedByKey({ key: 'coupon-soon', teamId: 'bad-team' })).toBe(false);
-      expect(await repo.markRedeemedByKey({ key: 'coupon-expired', teamId: teamA })).toBe(false);
-
-      const raceResults = await Promise.all([
-        repo.markRedeemedByKey({ key: 'coupon-soon', teamId: teamA.toUpperCase() }),
-        repo.markRedeemedByKey({ key: 'coupon-soon', teamId: teamB }),
-        repo.markRedeemedByKey({ key: 'coupon-soon', teamId: teamA })
-      ]);
-      expect(raceResults.filter(Boolean)).toHaveLength(1);
-      const redeemedCoupon = await repo.findByKey({ key: 'coupon-soon' });
-      expect(redeemedCoupon?.redeemedAt).toBeInstanceOf(Date);
-      expect([teamA, teamB]).toContain(redeemedCoupon?.redeemedTeamId);
-
-      // 已兑换券不再出现在 listActive
-      expect((await repo.listActive()).map((item) => item.key)).toEqual(['coupon-later']);
-
-      // disableByKeys 使用数据库服务端时钟置过期，立即从 listActive 消失且无法再兑换
-      expect(await repo.disableByKeys({ keys: ['', ''] })).toBe(0);
-      expect(await repo.disableByKeys({ keys: ['coupon-later', 'coupon-later', ''] })).toBe(1);
-      expect(await repo.listActive()).toEqual([]);
-      expect(await repo.markRedeemedByKey({ key: 'coupon-later', teamId: teamA })).toBe(false);
-    });
-
-    it('supports chunked createMany and disableByKeys across DEFAULT_MONGO_INSERT_CHUNK_SIZE + 1 items', async () => {
-      const total = DEFAULT_MONGO_INSERT_CHUNK_SIZE + 1;
-      const now = await getCurrentMongoServerTime(teamSubCouponMongoCollection);
-      const future = new Date(now.getTime() + 7 * 24 * 3600 * 1000);
-      const keys = Array.from({ length: total }, (_, idx) => `chunk-key-${idx}`);
-
-      const createdCount = await repo.createMany({
-        items: keys.map((key) => ({
-          key,
-          type: CouponTypeEnum.activity,
-          expiredAt: future,
-          subscriptions: [{ type: SubTypeEnum.extraPoints, durationDay: 7, totalPoints: 100 }]
-        }))
-      });
-      expect(createdCount).toBe(total);
-      expect((await repo.listActive()).length).toBe(total);
-
-      const disabledCount = await repo.disableByKeys({ keys: [...keys, keys[0], ''] });
-      expect(disabledCount).toBe(total);
-      expect(await repo.listActive()).toEqual([]);
-    });
-
-    it('preserves legacy listing scope and allows atomic redemption of nullable historical coupons', async () => {
-      const teamId = createEntityId();
-      const now = await getCurrentMongoServerTime(teamSubCouponMongoCollection);
-      const future = new Date(now.getTime() + 7 * 24 * 3600 * 1000);
-
-      // 1. 历史文档：缺失 type/createdAt、显式 null redeemedAt、含小数积分与部分 customConfig
-      await ctx.insertRawRow({
-        table: TeamSubCouponCollectionName,
-        row: {
-          _id: new Types.ObjectId(),
-          key: 'legacy-null-redeemed',
-          type: null,
-          price: null,
-          paidAmount: null,
-          transactionId: null,
-          description: null,
-          subscriptions: [
-            {
-              type: SubTypeEnum.extraPoints,
-              durationDay: 10,
-              totalPoints: 666666.7,
-              level: null,
-              extraDatasetSize: null,
-              customConfig: null
+              expiredAt: future,
+              subscriptions: [{ type: SubTypeEnum.extraPoints, durationDay: 7, totalPoints: 200 }]
             }
           ],
-          createdAt: null,
-          redeemedAt: null,
-          redeemedTeamId: null,
-          expiredAt: future
-        }
-      });
+          tx
+        });
+        expect(count).toBe(1);
+      },
+      { repos: [TeamSubCouponRepoToken] }
+    );
+    expect((await repo.findByKey({ key: 'tx-coupon-1' }))?.key).toBe('tx-coupon-1');
 
-      // 2. 历史文档：v4.18.0 额外积分券携带无关的非对象 customConfig: ''（列表必须可见且可按 key 读取与核销）
-      await ctx.insertRawRow({
-        table: TeamSubCouponCollectionName,
-        row: {
-          _id: new Types.ObjectId(),
-          key: 'legacy-extra-points-empty-custom-config',
-          type: CouponTypeEnum.activity,
-          subscriptions: [
-            {
-              type: SubTypeEnum.extraPoints,
-              durationDay: 30,
-              totalPoints: 500,
-              customConfig: ''
-            }
-          ],
-          createdAt: now,
-          expiredAt: future
-        }
-      });
-
-      // 3. 历史文档：缺少 expiredAt（永不过期语义）且 redeemedAt: null
-      await ctx.insertRawRow({
-        table: TeamSubCouponCollectionName,
-        row: {
-          _id: new Types.ObjectId(),
-          key: 'legacy-no-expiry',
-          subscriptions: [{ type: SubTypeEnum.extraPoints, durationDay: 5, totalPoints: 500 }],
-          redeemedAt: null,
-          expiredAt: null
-        }
-      });
-
-      // 4. 损坏文档：expiredAt 为字符串（非 BSON Date）
-      await ctx.insertRawRow({
-        table: TeamSubCouponCollectionName,
-        row: {
-          _id: new Types.ObjectId(),
-          key: 'corrupted-date-coupon',
-          subscriptions: [{ type: SubTypeEnum.extraPoints, durationDay: 5, totalPoints: 500 }],
-          expiredAt: '2099-01-01T00:00:00.000Z'
-        }
-      });
-
-      const legacyDoc = await repo.findByKey({ key: 'legacy-null-redeemed' });
-      expect(legacyDoc).toMatchObject({
-        key: 'legacy-null-redeemed',
-        expiredAt: future,
-        subscriptions: [{ type: SubTypeEnum.extraPoints, durationDay: 10, totalPoints: 666666.7 }]
-      });
-      expect(legacyDoc?.type).toBeUndefined();
-      expect(legacyDoc?.createdAt).toBeUndefined();
-      expect(legacyDoc?.redeemedAt).toBeUndefined();
-      expect(legacyDoc?.redeemedTeamId).toBeUndefined();
-
-      const legacyEmptyConfigDoc = await repo.findByKey({
-        key: 'legacy-extra-points-empty-custom-config'
-      });
-      expect(legacyEmptyConfigDoc).toMatchObject({
-        key: 'legacy-extra-points-empty-custom-config',
-        subscriptions: [
-          {
-            type: SubTypeEnum.extraPoints,
-            durationDay: 30,
-            totalPoints: 500,
-            customConfig: ''
-          }
-        ]
-      });
-
-      // 5. 历史未知/空串枚举字段：读接口原样保留以便兑换层返回 CouponErrEnum.invalid 并支持展示降级，写入仍严格拒绝
-      await ctx.insertRawRow({
-        table: TeamSubCouponCollectionName,
-        row: {
-          _id: new Types.ObjectId(),
-          key: 'legacy-unknown-enum-coupon',
-          type: 'future_coupon_type_v9',
-          subscriptions: [
-            {
-              type: SubTypeEnum.standard,
-              durationDay: 30,
-              level: ''
-            },
-            {
-              type: 'future_sub_type_v9',
-              durationDay: 7,
-              level: 'future_level_v9'
-            }
-          ],
-          createdAt: now,
-          expiredAt: future
-        }
-      });
-
-      const unknownEnumDoc = await repo.findByKey({ key: 'legacy-unknown-enum-coupon' });
-      expect(unknownEnumDoc).toMatchObject({
-        key: 'legacy-unknown-enum-coupon',
-        type: 'future_coupon_type_v9',
-        subscriptions: [
-          {
-            type: SubTypeEnum.standard,
-            durationDay: 30,
-            level: ''
-          },
-          {
-            type: 'future_sub_type_v9',
-            durationDay: 7,
-            level: 'future_level_v9'
-          }
-        ]
-      });
-
-      const invalidTypeParse = CreateTeamSubCouponWriteSchema.safeParse({
-        key: 'strict-invalid-sub-type',
-        type: CouponTypeEnum.activity,
-        subscriptions: [{ type: 'future_sub_type_v9', durationDay: 7 }]
-      });
-      expect(invalidTypeParse.success).toBe(false);
-      if (!invalidTypeParse.success) {
-        expect(invalidTypeParse.error.issues).toEqual(
-          expect.arrayContaining([
-            expect.objectContaining({
-              code: 'invalid_value',
-              path: ['subscriptions', 0, 'type']
-            })
-          ])
-        );
-      }
-
-      const invalidLevelParse = CreateTeamSubCouponWriteSchema.safeParse({
-        key: 'strict-invalid-sub-level',
-        type: CouponTypeEnum.activity,
-        subscriptions: [
-          {
-            type: SubTypeEnum.standard,
-            durationDay: 7,
-            level: 'future_level_v9'
-          }
-        ]
-      });
-      expect(invalidLevelParse.success).toBe(false);
-      if (!invalidLevelParse.success) {
-        expect(invalidLevelParse.error.issues).toEqual(
-          expect.arrayContaining([
-            expect.objectContaining({
-              code: 'invalid_value',
-              path: ['subscriptions', 0, 'level']
-            })
-          ])
-        );
-      }
-
-      // 管理列表只展示未写入 redeemedAt 的券，核销仍兼容历史显式 null
-      const activeKeys = (await repo.listActive()).map((item) => item.key);
-      expect(activeKeys).not.toContain('legacy-null-redeemed');
-      expect(activeKeys).toContain('legacy-extra-points-empty-custom-config');
-      expect(activeKeys).toContain('legacy-unknown-enum-coupon');
-      expect(activeKeys).not.toContain('corrupted-date-coupon');
-
-      // CAS 核销在 redeemedAt: null + 无 expiredAt 或带旧 customConfig 时均可正常抢占，遇字符串 expiredAt fail-closed 返回 false
-      expect(
-        await repo.markRedeemedByKey({
-          key: 'legacy-extra-points-empty-custom-config',
-          teamId
-        })
-      ).toBe(true);
-      expect(await repo.markRedeemedByKey({ key: 'legacy-no-expiry', teamId })).toBe(true);
-      expect(await repo.markRedeemedByKey({ key: 'corrupted-date-coupon', teamId })).toBe(false);
-
-      // findByKey 遇损坏文档 Fail-Fast 抛 DbRecordCorruptedError
-      await expect(repo.findByKey({ key: 'corrupted-date-coupon' })).rejects.toThrow(
-        DbRecordCorruptedError
-      );
-    });
-
-    it('commits and rolls back atomically in runInTransaction and enforces line-1 session validation', async () => {
-      const teamId = createEntityId();
-      const now = await getCurrentMongoServerTime(teamSubCouponMongoCollection);
-      const future = new Date(now.getTime() + 7 * 24 * 3600 * 1000);
-
-      await runInTransaction(
+    await expect(
+      runInTransaction(
         async (tx) => {
-          const count = await repo.createMany({
-            items: [
-              {
-                key: 'tx-coupon-1',
-                type: CouponTypeEnum.activity,
-                expiredAt: future,
-                subscriptions: [{ type: SubTypeEnum.extraPoints, durationDay: 7, totalPoints: 200 }]
-              }
-            ],
-            tx
-          });
-          expect(count).toBe(1);
+          expect(await repo.markRedeemedByKey({ key: 'tx-coupon-1', teamId, tx })).toBe(true);
+          throw new Error('simulated redeem rollback');
         },
         { repos: [TeamSubCouponRepoToken] }
-      );
-      expect((await repo.findByKey({ key: 'tx-coupon-1' }))?.key).toBe('tx-coupon-1');
+      )
+    ).rejects.toThrow('simulated redeem rollback');
+    expect((await repo.findByKey({ key: 'tx-coupon-1' }))?.redeemedAt).toBeUndefined();
 
-      await expect(
-        runInTransaction(
-          async (tx) => {
-            expect(await repo.markRedeemedByKey({ key: 'tx-coupon-1', teamId, tx })).toBe(true);
-            throw new Error('simulated redeem rollback');
-          },
-          { repos: [TeamSubCouponRepoToken] }
-        )
-      ).rejects.toThrow('simulated redeem rollback');
-      expect((await repo.findByKey({ key: 'tx-coupon-1' }))?.redeemedAt).toBeUndefined();
-
-      const wrongDatasourceManaged = createManagedDbSession({
-        dialect: 'mongo',
-        datasource: 'log',
-        nativeTx: undefined
-      });
-      const wrongDialectManaged = createManagedDbSession({
-        dialect: 'oceanbase',
-        datasource: 'main',
-        nativeTx: createMockOceanBaseKysely(() => ({ rows: [] })).db
-      });
-      try {
-        await expect(
-          repo.findByKey({ key: '', tx: wrongDatasourceManaged.session })
-        ).rejects.toThrow(DbConfigurationError);
-        await expect(repo.listActive({ tx: wrongDialectManaged.session })).rejects.toThrow(
-          DbConfigurationError
-        );
-        await expect(
-          repo.createMany({ items: [], tx: wrongDialectManaged.session })
-        ).rejects.toThrow(DbConfigurationError);
-        await expect(
-          repo.markRedeemedByKey({ key: '', teamId: 'bad', tx: wrongDatasourceManaged.session })
-        ).rejects.toThrow(DbConfigurationError);
-        await expect(
-          repo.disableByKeys({ keys: [], tx: wrongDialectManaged.session })
-        ).rejects.toThrow(DbConfigurationError);
-      } finally {
-        wrongDatasourceManaged.dispose('aborted');
-        wrongDialectManaged.dispose('aborted');
-      }
-
+    const wrongDatasourceManaged = createManagedDbSession({
+      dialect: ctx.dialect,
+      datasource: 'log',
+      nativeTx: undefined
+    });
+    const wrongDialectManaged = createManagedDbSession({
+      dialect: ctx.dialect === 'mongo' ? 'oceanbase' : 'mongo',
+      datasource: 'main',
+      nativeTx:
+        ctx.dialect === 'mongo' ? createMockOceanBaseKysely(() => ({ rows: [] })).db : undefined
+    });
+    try {
       await expect(repo.findByKey({ key: '', tx: wrongDatasourceManaged.session })).rejects.toThrow(
         DbConfigurationError
       );
-    });
-  }
-);
+      await expect(repo.listActive({ tx: wrongDialectManaged.session })).rejects.toThrow(
+        DbConfigurationError
+      );
+      await expect(repo.createMany({ items: [], tx: wrongDialectManaged.session })).rejects.toThrow(
+        DbConfigurationError
+      );
+      await expect(
+        repo.markRedeemedByKey({ key: '', teamId: 'bad', tx: wrongDatasourceManaged.session })
+      ).rejects.toThrow(DbConfigurationError);
+      await expect(
+        repo.disableByKeys({ keys: [], tx: wrongDialectManaged.session })
+      ).rejects.toThrow(DbConfigurationError);
+    } finally {
+      wrongDatasourceManaged.dispose('aborted');
+      wrongDialectManaged.dispose('aborted');
+    }
+
+    await expect(repo.findByKey({ key: '', tx: wrongDatasourceManaged.session })).rejects.toThrow(
+      DbConfigurationError
+    );
+  });
+});
 
 describe('TeamSubCouponRepository Mongo-specific behavior, legacy upgrade, hybrid mode, and IXSCAN verification', () => {
   afterEach(async () => {
@@ -685,100 +810,116 @@ describe('TeamSubCouponRepository Mongo-specific behavior, legacy upgrade, hybri
     }
   });
 
-  it('supports bridged Mongo ClientSessions (co-transactional pays rollback) and hybrid OceanBase+Mongo tx isolation', async () => {
-    await runPhase1AHybridVerification({
-      collections: [teamSubCouponMongoCollection],
-      verify: async ({ harness, assertRejectsOceanBaseTx }) => {
-        const repo = injectRepo(TeamSubCouponRepoToken);
-        const teamId = createEntityId();
-        const future = new Date(Date.now() + 7 * 24 * 3600 * 1000);
+  it('supports bridged Mongo ClientSessions (co-transactional pays rollback) and OceanBase L0 DDL + closed-runtime guards', async () => {
+    const harness = await createMongoTestHarness({ collections: [teamSubCouponMongoCollection] });
+    try {
+      const repo = injectRepo(TeamSubCouponRepoToken);
+      const teamId = createEntityId();
+      const future = new Date(Date.now() + 7 * 24 * 3600 * 1000);
 
-        await runInTransaction(
-          async (tx) => {
-            expect(
-              await repo.createMany({
-                items: [
-                  {
-                    key: 'hybrid-coupon-1',
-                    type: CouponTypeEnum.activity,
-                    expiredAt: future,
-                    subscriptions: [
-                      { type: SubTypeEnum.extraPoints, durationDay: 7, totalPoints: 100 }
-                    ]
-                  }
-                ],
-                tx
-              })
-            ).toBe(1);
-          },
-          { repos: [TeamSubCouponRepoToken] }
-        );
-
-        await assertRejectsOceanBaseTx((obTx) => repo.findByKey({ key: '', tx: obTx }));
-        await assertRejectsOceanBaseTx((obTx) => repo.createMany({ items: [], tx: obTx }));
-
-        // 验证桥接原生 ClientSession 与存量 pays 集合共享事务并原子回滚
-        const paysCollection = harness.client.connection.db!.collection('pays');
-        await paysCollection.insertOne({ _id: new Types.ObjectId(), marker: 'init' });
-        const activeSession = await harness.client.startSession();
-        const billId = new Types.ObjectId();
-        try {
-          await expect(
-            activeSession.withTransaction(async () => {
-              const managed = createManagedDbSession({
-                dialect: 'mongo',
-                datasource: 'main',
-                nativeTx: activeSession
-              });
-              try {
-                expect(
-                  await repo.markRedeemedByKey({
-                    key: 'hybrid-coupon-1',
-                    teamId,
-                    tx: managed.session
-                  })
-                ).toBe(true);
-                await paysCollection.insertOne(
-                  { _id: billId, orderId: 'coupon-hybrid-coupon-1-abcde' },
-                  { session: activeSession }
-                );
-                throw new Error('abort co-transactional coupon redeem');
-              } finally {
-                managed.dispose('aborted');
-              }
+      await runInTransaction(
+        async (tx) => {
+          expect(
+            await repo.createMany({
+              items: [
+                {
+                  key: 'hybrid-coupon-1',
+                  type: CouponTypeEnum.activity,
+                  expiredAt: future,
+                  subscriptions: [
+                    { type: SubTypeEnum.extraPoints, durationDay: 7, totalPoints: 100 }
+                  ]
+                }
+              ],
+              tx
             })
-          ).rejects.toThrow('abort co-transactional coupon redeem');
+          ).toBe(1);
+        },
+        { repos: [TeamSubCouponRepoToken] }
+      );
 
-          expect((await repo.findByKey({ key: 'hybrid-coupon-1' }))?.redeemedAt).toBeUndefined();
-          expect(await paysCollection.findOne({ _id: billId })).toBeNull();
-        } finally {
-          await activeSession.endSession();
-        }
+      // 验证桥接原生 ClientSession 与存量 pays 集合共享事务并原子回滚
+      const paysCollection = harness.client.connection.db!.collection('pays');
+      await paysCollection.insertOne({ _id: new Types.ObjectId(), marker: 'init' });
+      const activeSession = await harness.client.startSession();
+      const billId = new Types.ObjectId();
+      try {
+        await expect(
+          activeSession.withTransaction(async () => {
+            const managed = createManagedDbSession({
+              dialect: 'mongo',
+              datasource: 'main',
+              nativeTx: activeSession
+            });
+            try {
+              expect(
+                await repo.markRedeemedByKey({
+                  key: 'hybrid-coupon-1',
+                  teamId,
+                  tx: managed.session
+                })
+              ).toBe(true);
+              await paysCollection.insertOne(
+                { _id: billId, orderId: 'coupon-hybrid-coupon-1-abcde' },
+                { session: activeSession }
+              );
+              throw new Error('abort co-transactional coupon redeem');
+            } finally {
+              managed.dispose('aborted');
+            }
+          })
+        ).rejects.toThrow('abort co-transactional coupon redeem');
+
+        expect((await repo.findByKey({ key: 'hybrid-coupon-1' }))?.redeemedAt).toBeUndefined();
+        expect(await paysCollection.findOne({ _id: billId })).toBeNull();
+      } finally {
+        await activeSession.endSession();
       }
-    });
-  });
+    } finally {
+      await harness.close();
+    }
 
-  it('fails closed across all operations in Phase 1A pure OceanBase mode', async () => {
-    const repo = injectRepo(TeamSubCouponRepoToken);
-    const id = createEntityId();
+    expect(TEAM_SUB_COUPON_OCEANBASE_DDL).toContain(
+      'CREATE TABLE IF NOT EXISTS `team_sub_coupons`'
+    );
+    expect(TEAM_SUB_COUPON_OCEANBASE_DDL).toContain('UNIQUE KEY `fg_tsc_key` (`coupon_key`)');
+    expect(TEAM_SUB_COUPON_OCEANBASE_DDL).toContain(
+      'KEY `fg_tsc_redeemed_expired_id` (`redeemed_at`, `expired_at`, `_id`)'
+    );
+    expect(TEAM_SUB_COUPON_OCEANBASE_DDL).toContain('DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;');
 
-    await assertPhase1APureOceanBaseFailClosed({
-      invocations: [
-        () => repo.findByKey({ key: 'any-key' }),
-        () => repo.listActive(),
-        () =>
-          repo.createMany({
-            items: [
-              {
-                key: 'ob-key',
-                type: CouponTypeEnum.activity,
-                subscriptions: [{ type: SubTypeEnum.extraPoints, durationDay: 7, totalPoints: 100 }]
-              }
-            ]
-          }),
-        () => repo.markRedeemedByKey({ key: 'ob-key', teamId: id }),
-        () => repo.disableByKeys({ keys: ['ob-key'] })
-      ]
+    const { db, queries } = createMockOceanBaseKysely(() => ({ rows: [] }));
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => db
     });
+    const obRepo = injectRepo(TeamSubCouponRepoToken);
+    const boundFindByKey = obRepo.findByKey.bind(obRepo);
+    const boundListActive = obRepo.listActive.bind(obRepo);
+    const boundCreateMany = obRepo.createMany.bind(obRepo);
+    const boundMarkRedeemedByKey = obRepo.markRedeemedByKey.bind(obRepo);
+    const boundDisableByKeys = obRepo.disableByKeys.bind(obRepo);
+    expect(await boundFindByKey({ key: 'sample-key' })).toBeNull();
+    expect(queries[0]?.sql).toContain('from `team_sub_coupons`');
+
+    await closeDbRuntime();
+    await expect(boundFindByKey({ key: 'any-key' })).rejects.toThrow(DbConfigurationError);
+    await expect(boundListActive()).rejects.toThrow(DbConfigurationError);
+    await expect(
+      boundCreateMany({
+        items: [
+          {
+            key: 'ob-key',
+            type: CouponTypeEnum.activity,
+            subscriptions: [{ type: SubTypeEnum.extraPoints, durationDay: 7, totalPoints: 100 }]
+          }
+        ]
+      })
+    ).rejects.toThrow(DbConfigurationError);
+    await expect(
+      boundMarkRedeemedByKey({ key: 'ob-key', teamId: createEntityId() })
+    ).rejects.toThrow(DbConfigurationError);
+    await expect(boundDisableByKeys({ keys: ['ob-key'] })).rejects.toThrow(DbConfigurationError);
   });
 });

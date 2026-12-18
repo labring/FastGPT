@@ -1,19 +1,19 @@
+import { sql, type Kysely } from 'kysely';
 import { mongo, Mongoose, Schema, Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DbUniqueConflictError } from '@fastgpt/dal/db/errors';
+import { DbConfigurationError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
 import { inspectMongoIndexes, syncMongoCollectionIndexes } from '@fastgpt/dal/db/mongo/indexSync';
-import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
+import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
-  assertPhase1APureOceanBaseFailClosed,
   captureAndExplainMongoQuery,
   createContractBackends,
+  createMockOceanBaseKysely,
   createMongoTestHarness,
-  runPhase1AHybridVerification,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
@@ -30,6 +30,11 @@ import {
   usageItemMongoCollection,
   type UsageItemMongoDoc
 } from '../../../../db/repos/usageItem/mongo/schema';
+import {
+  USAGE_ITEM_OCEANBASE_DDL,
+  UsageItemTableName,
+  type UsageItemDatabase
+} from '../../../../db/repos/usageItem/oceanbase/table';
 
 const buildLegacyUsageItemSchema = () =>
   new Schema({
@@ -176,82 +181,94 @@ describe('UsageItemRepository Phase 1A purity, schema & OceanBase guards', () =>
     ).toBe(false);
   });
 
-  it('fails closed in pure OceanBase mode across all repository methods and enforces first-line runtime check', async () => {
+  it('declares native OceanBase utf8mb4_bin DDL and validates line-1 session / L0 SQL execution', async () => {
+    expect(USAGE_ITEM_OCEANBASE_DDL).toContain('CREATE TABLE IF NOT EXISTS `usage_items`');
+    expect(USAGE_ITEM_OCEANBASE_DDL).toContain('KEY `fg_usage_items_usage_id` (`usage_id`, `_id`)');
+    expect(USAGE_ITEM_OCEANBASE_DDL).toContain('KEY `fg_usage_items_time_id` (`time`, `_id`)');
+    expect(USAGE_ITEM_OCEANBASE_DDL).toContain('DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;');
+
+    const { db, queries } = createMockOceanBaseKysely((q) => {
+      if (q.sql.includes('update `usage_items`')) {
+        return { rows: [], numAffectedRows: 0n };
+      }
+      return { rows: [], numAffectedRows: 1n };
+    });
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => db
+    });
+
     const repo = injectRepo(UsageItemRepoToken);
     const validId = createEntityId();
+    const boundCreateMany = repo.createMany.bind(repo);
+    const boundListByUsageIds = repo.listByUsageIds.bind(repo);
+    const boundListTrainingKeys = repo.listTrainingKeysByUsageId.bind(repo);
+    const boundIncrementOne = repo.incrementOne.bind(repo);
+    const boundBulkIncrement = repo.bulkIncrement.bind(repo);
 
-    await assertPhase1APureOceanBaseFailClosed({
-      invocations: [
-        () => repo.createMany({ items: [] }),
-        () => repo.listByUsageIds({ teamId: 'invalid-id', usageIds: [] }),
-        () => repo.listTrainingKeysByUsageId({ teamId: 'invalid-id', usageId: validId }),
-        () =>
-          repo.incrementOne({
+    await boundIncrementOne({
+      data: {
+        teamId: validId,
+        usageId: validId,
+        itemType: UsageItemTypeEnum.training_vector,
+        upsertName: 'L0 Vector',
+        amountDelta: 1
+      }
+    });
+    expect(queries.some((q) => q.sql.includes('update `usage_items`'))).toBe(true);
+    expect(queries.some((q) => q.sql.includes('insert into `usage_items`'))).toBe(true);
+
+    const wrongDialectManaged = createManagedDbSession({
+      dialect: 'mongo',
+      datasource: 'main',
+      nativeTx: undefined
+    });
+    const wrongDatasourceManaged = createManagedDbSession({
+      dialect: 'oceanbase',
+      datasource: 'log',
+      nativeTx: db
+    });
+    try {
+      for (const badTx of [wrongDialectManaged.session, wrongDatasourceManaged.session]) {
+        await expect(boundCreateMany({ items: [], tx: badTx })).rejects.toThrow(
+          DbConfigurationError
+        );
+        await expect(
+          boundListByUsageIds({ teamId: 'bad-id', usageIds: [], tx: badTx })
+        ).rejects.toThrow(DbConfigurationError);
+        await expect(
+          boundListTrainingKeys({ teamId: 'bad-id', usageId: validId, tx: badTx })
+        ).rejects.toThrow(DbConfigurationError);
+        await expect(
+          boundIncrementOne({
             data: {
               teamId: validId,
               usageId: validId,
               itemType: UsageItemTypeEnum.training_vector,
               amountDelta: 1
-            }
-          }),
-        () => repo.bulkIncrement({ items: [] })
-      ],
-      expectedMessagePattern: /UsageItemRepository/
-    });
-  });
-
-  it('routes Mongo-only transactions cleanly in Phase 1A hybrid mode and rejects OceanBase transactions', async () => {
-    const teamId = createEntityId();
-    const usageId = createEntityId();
-
-    await runPhase1AHybridVerification({
-      collections: [usageItemMongoCollection],
-      verify: async ({ getOceanBaseTxCalls, assertRejectsOceanBaseTx }) => {
-        const repo = injectRepo(UsageItemRepoToken);
-        await runInTransaction(
-          async (tx) => {
-            await repo.createMany({
-              items: [
-                {
-                  teamId,
-                  usageId,
-                  name: 'Hybrid Vector',
-                  itemType: UsageItemTypeEnum.training_vector,
-                  amount: 0,
-                  inputTokens: 0,
-                  modelId: '507f1f77bcf86cd799439022'
-                }
-              ],
-              tx
-            });
-            await repo.incrementOne({
-              data: {
-                teamId,
-                usageId,
-                itemType: UsageItemTypeEnum.training_vector,
-                modelId: '507f1f77bcf86cd799439022',
-                upsertName: 'Vector',
-                amountDelta: 3,
-                inputTokensDelta: 100
-              },
-              tx
-            });
-          },
-          { repos: [UsageItemRepoToken] }
-        );
-        expect(getOceanBaseTxCalls()).toBe(0);
-
-        const rows = await repo.listByUsageIds({ teamId, usageIds: [usageId] });
-        expect(rows).toMatchObject([{ amount: 3, inputTokens: 100 }]);
-
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.createMany({
-            items: [{ teamId, usageId, name: 'Should fail', amount: 1 }],
-            tx: obTx
+            },
+            tx: badTx
           })
+        ).rejects.toThrow(DbConfigurationError);
+        await expect(boundBulkIncrement({ items: [], tx: badTx })).rejects.toThrow(
+          DbConfigurationError
         );
       }
-    });
+    } finally {
+      wrongDialectManaged.dispose('aborted');
+      wrongDatasourceManaged.dispose('aborted');
+    }
+
+    await closeDbRuntime();
+    await expect(boundCreateMany({ items: [] })).rejects.toThrow(DbConfigurationError);
+    await expect(boundListByUsageIds({ teamId: 'bad-id', usageIds: [] })).rejects.toThrow(
+      DbConfigurationError
+    );
+    await expect(boundListTrainingKeys({ teamId: 'bad-id', usageId: validId })).rejects.toThrow(
+      DbConfigurationError
+    );
+    await expect(boundBulkIncrement({ items: [] })).rejects.toThrow(DbConfigurationError);
   });
 });
 
@@ -329,8 +346,16 @@ describe('UsageItemRepository legacy upgrade & index parity', () => {
 
 describe('UsageItemRepository contract suite', () => {
   const contractBackends = createContractBackends({
-    mongoCollections: [usageItemMongoCollection]
+    mongoCollections: [usageItemMongoCollection],
+    oceanBaseTables: [UsageItemTableName],
+    oceanBaseDdls: [USAGE_ITEM_OCEANBASE_DDL]
   });
+
+  const getOceanBaseDb = () =>
+    getDbRuntime('oceanbase').getOceanBaseExecutorResolver()({
+      datasource: 'main',
+      useReadReplica: false
+    }) as Kysely<UsageItemDatabase>;
 
   for (const backend of contractBackends) {
     describe(`${backend.name} backend`, () => {
@@ -338,7 +363,7 @@ describe('UsageItemRepository contract suite', () => {
 
       beforeAll(async () => {
         ctx = await backend.setup();
-      });
+      }, 60_000);
 
       afterEach(async () => {
         await ctx.clearAll();
@@ -346,7 +371,7 @@ describe('UsageItemRepository contract suite', () => {
 
       afterAll(async () => {
         await backend.teardown();
-      });
+      }, 60_000);
 
       it('isolates teams/usages, omits zero cache tokens in physical BSON, preserves explicit zeros, and handles >500 chunking', async () => {
         const repo = injectRepo(UsageItemRepoToken);
@@ -407,26 +432,48 @@ describe('UsageItemRepository contract suite', () => {
         });
         expect(rowsA[1]).not.toHaveProperty('cacheReadTokens');
 
-        // 校验物理 BSON 确无 0 值缓存字段落盘，且 24-hex modelId 规范落盘为小写、非 ID 模型名原样保留
-        const mongoModel = getDbRuntime().bindMongoModel<
-          UsageItemMongoDoc,
-          Model<UsageItemMongoDoc>
-        >(usageItemMongoCollection);
-        const rawZeroDoc = await mongoModel
-          .findOne({ usageId: new Types.ObjectId(usageIdsA[0]!) })
-          .lean();
-        expect(rawZeroDoc).not.toHaveProperty('cacheReadTokens');
-        expect(rawZeroDoc).not.toHaveProperty('cacheCreationTokens');
-        expect(rawZeroDoc).toMatchObject({
-          inputTokens: 0,
-          outputTokens: 0,
-          duration: 0,
-          modelId: 'Text-Embedding-3-Small'
-        });
-        const rawNormalizedModelDoc = await mongoModel
-          .findOne({ usageId: new Types.ObjectId(usageIdsA[1]!) })
-          .lean();
-        expect(rawNormalizedModelDoc?.modelId).toBe('507f1f77bcf86cd799439011');
+        // 校验物理持久化确无 0 值缓存字段落盘，且 24-hex modelId 规范落盘为小写、非 ID 模型名原样保留
+        if (ctx.dialect === 'mongo') {
+          const mongoModel = getDbRuntime().bindMongoModel<
+            UsageItemMongoDoc,
+            Model<UsageItemMongoDoc>
+          >(usageItemMongoCollection);
+          const rawZeroDoc = await mongoModel
+            .findOne({ usageId: new Types.ObjectId(usageIdsA[0]!) })
+            .lean();
+          expect(rawZeroDoc).not.toHaveProperty('cacheReadTokens');
+          expect(rawZeroDoc).not.toHaveProperty('cacheCreationTokens');
+          expect(rawZeroDoc).toMatchObject({
+            inputTokens: 0,
+            outputTokens: 0,
+            duration: 0,
+            modelId: 'Text-Embedding-3-Small'
+          });
+          const rawNormalizedModelDoc = await mongoModel
+            .findOne({ usageId: new Types.ObjectId(usageIdsA[1]!) })
+            .lean();
+          expect(rawNormalizedModelDoc?.modelId).toBe('507f1f77bcf86cd799439011');
+        } else {
+          const obDb = getOceanBaseDb();
+          const rawZeroRow = await obDb
+            .selectFrom(UsageItemTableName)
+            .selectAll()
+            .where('usage_id', '=', usageIdsA[0]!)
+            .executeTakeFirstOrThrow();
+          expect(rawZeroRow.cache_read_tokens).toBeNull();
+          expect(rawZeroRow.cache_creation_tokens).toBeNull();
+          expect(Number(rawZeroRow.input_tokens)).toBe(0);
+          expect(Number(rawZeroRow.output_tokens)).toBe(0);
+          expect(rawZeroRow.duration).toBe(0);
+          expect(rawZeroRow.model_id).toBe('Text-Embedding-3-Small');
+
+          const rawNormalizedRow = await obDb
+            .selectFrom(UsageItemTableName)
+            .select('model_id')
+            .where('usage_id', '=', usageIdsA[1]!)
+            .executeTakeFirstOrThrow();
+          expect(rawNormalizedRow.model_id).toBe('507f1f77bcf86cd799439011');
+        }
 
         // Duplicate _id maps to DbUniqueConflictError
         const fixedId = createEntityId();
@@ -447,19 +494,35 @@ describe('UsageItemRepository contract suite', () => {
         const teamId = createEntityId();
         const usageId = createEntityId();
 
-        await ctx.insertRawRow({
-          table: UsageItemCollectionName,
-          row: {
-            _id: new Types.ObjectId(),
-            teamId: new Types.ObjectId(teamId),
-            usageId: new Types.ObjectId(usageId),
-            name: null,
-            amount: 'corrupted-amount',
-            itemType: UsageItemTypeEnum.training_qa,
-            modelId: '507F1F77BCF86CD799439033',
-            time: 'not-a-date'
-          }
-        });
+        await ctx.insertRawRow(
+          ctx.dialect === 'mongo'
+            ? {
+                table: UsageItemCollectionName,
+                row: {
+                  _id: new Types.ObjectId(),
+                  teamId: new Types.ObjectId(teamId),
+                  usageId: new Types.ObjectId(usageId),
+                  name: null,
+                  amount: 'corrupted-amount',
+                  itemType: UsageItemTypeEnum.training_qa,
+                  modelId: '507F1F77BCF86CD799439033',
+                  time: 'not-a-date'
+                }
+              }
+            : {
+                table: UsageItemTableName,
+                row: {
+                  _id: createEntityId(),
+                  team_id: teamId,
+                  usage_id: usageId,
+                  name: null,
+                  amount: null,
+                  item_type: UsageItemTypeEnum.training_qa,
+                  model_id: '507F1F77BCF86CD799439033',
+                  time: null
+                }
+              }
+        );
 
         const keys = await repo.listTrainingKeysByUsageId({ teamId, usageId });
         expect(keys).toEqual([
@@ -470,35 +533,60 @@ describe('UsageItemRepository contract suite', () => {
         ]);
       });
 
-      it('normalizes legacy BSON Decimal128 and Long numeric fields in listByUsageIds and listTrainingKeysByUsageId', async () => {
+      it('normalizes legacy BSON Decimal128/Long and SQL BIGINT/DOUBLE numeric fields in listByUsageIds and listTrainingKeysByUsageId', async () => {
         const repo = injectRepo(UsageItemRepoToken);
         const { Decimal128, Long } = mongo.BSON;
         const teamId = createEntityId();
         const usageId = createEntityId();
         const docId = new Types.ObjectId();
 
-        await ctx.insertRawRow({
-          table: UsageItemCollectionName,
-          row: {
-            _id: docId,
-            teamId: new Types.ObjectId(teamId),
-            usageId: new Types.ObjectId(usageId),
-            name: 'Legacy BSON Numeric Row',
-            amount: Decimal128.fromString('12.345'),
-            itemType: Decimal128.fromString(String(UsageItemTypeEnum.training_qa)),
-            time: new Date('2026-12-01T00:00:00.000Z'),
-            inputTokens: Long.fromNumber(1024),
-            outputTokens: Decimal128.fromString('256'),
-            totalTokens: Long.fromNumber(1280),
-            cacheReadTokens: Decimal128.fromString('64'),
-            cacheCreationTokens: Long.fromNumber(32),
-            charsLength: Long.fromNumber(4096),
-            duration: Decimal128.fromString('3.75'),
-            pages: Long.fromNumber(8),
-            count: Decimal128.fromString('2'),
-            modelId: '507F1F77BCF86CD799439066'
-          }
-        });
+        await ctx.insertRawRow(
+          ctx.dialect === 'mongo'
+            ? {
+                table: UsageItemCollectionName,
+                row: {
+                  _id: docId,
+                  teamId: new Types.ObjectId(teamId),
+                  usageId: new Types.ObjectId(usageId),
+                  name: 'Legacy BSON Numeric Row',
+                  amount: Decimal128.fromString('12.345'),
+                  itemType: Decimal128.fromString(String(UsageItemTypeEnum.training_qa)),
+                  time: new Date('2026-12-01T00:00:00.000Z'),
+                  inputTokens: Long.fromNumber(1024),
+                  outputTokens: Decimal128.fromString('256'),
+                  totalTokens: Long.fromNumber(1280),
+                  cacheReadTokens: Decimal128.fromString('64'),
+                  cacheCreationTokens: Long.fromNumber(32),
+                  charsLength: Long.fromNumber(4096),
+                  duration: Decimal128.fromString('3.75'),
+                  pages: Long.fromNumber(8),
+                  count: Decimal128.fromString('2'),
+                  modelId: '507F1F77BCF86CD799439066'
+                }
+              }
+            : {
+                table: UsageItemTableName,
+                row: {
+                  _id: docId.toHexString(),
+                  team_id: teamId,
+                  usage_id: usageId,
+                  name: 'Legacy BSON Numeric Row',
+                  amount: 12.345,
+                  item_type: UsageItemTypeEnum.training_qa,
+                  time: new Date('2026-12-01T00:00:00.000Z'),
+                  input_tokens: 1024,
+                  output_tokens: 256,
+                  total_tokens: 1280,
+                  cache_read_tokens: 64,
+                  cache_creation_tokens: 32,
+                  chars_length: 4096,
+                  duration: 3.75,
+                  pages: 8,
+                  count: 2,
+                  model_id: '507F1F77BCF86CD799439066'
+                }
+              }
+        );
 
         const rows = await repo.listByUsageIds({ teamId, usageIds: [usageId] });
         expect(rows).toEqual([
@@ -549,21 +637,38 @@ describe('UsageItemRepository contract suite', () => {
         });
         expect(await repo.listByUsageIds({ teamId, usageIds: [usageId] })).toEqual([]);
 
-        // 2. Legacy null fields accumulate cleanly without MongoDB Error 14
-        await ctx.insertRawRow({
-          table: UsageItemCollectionName,
-          row: {
-            _id: new Types.ObjectId(),
-            teamId: new Types.ObjectId(teamId),
-            usageId: new Types.ObjectId(usageId),
-            name: 'Legacy Null Counters',
-            amount: null,
-            inputTokens: null,
-            cacheReadTokens: null,
-            itemType: UsageItemTypeEnum.training_vector,
-            time: new Date()
-          }
-        });
+        // 2. Legacy null fields accumulate cleanly without error
+        await ctx.insertRawRow(
+          ctx.dialect === 'mongo'
+            ? {
+                table: UsageItemCollectionName,
+                row: {
+                  _id: new Types.ObjectId(),
+                  teamId: new Types.ObjectId(teamId),
+                  usageId: new Types.ObjectId(usageId),
+                  name: 'Legacy Null Counters',
+                  amount: null,
+                  inputTokens: null,
+                  cacheReadTokens: null,
+                  itemType: UsageItemTypeEnum.training_vector,
+                  time: new Date()
+                }
+              }
+            : {
+                table: UsageItemTableName,
+                row: {
+                  _id: createEntityId(),
+                  team_id: teamId,
+                  usage_id: usageId,
+                  name: 'Legacy Null Counters',
+                  amount: null,
+                  input_tokens: null,
+                  cache_read_tokens: null,
+                  item_type: UsageItemTypeEnum.training_vector,
+                  time: new Date()
+                }
+              }
+        );
         await repo.incrementOne({
           data: {
             teamId,
@@ -678,27 +783,43 @@ describe('UsageItemRepository contract suite', () => {
           { name: 'Committed', amount: 3 }
         ]);
 
-        const mongoModel = getDbRuntime().bindMongoModel<
-          UsageItemMongoDoc,
-          Model<UsageItemMongoDoc>
-        >(usageItemMongoCollection);
-        const clientSession = await mongoModel.db.startSession();
-        try {
-          expect(clientSession.inTransaction()).toBe(false);
-          const nonTxManaged = createManagedDbSession({
+        if (ctx.dialect === 'mongo') {
+          const mongoModel = getDbRuntime().bindMongoModel<
+            UsageItemMongoDoc,
+            Model<UsageItemMongoDoc>
+          >(usageItemMongoCollection);
+          const clientSession = await mongoModel.db.startSession();
+          try {
+            expect(clientSession.inTransaction()).toBe(false);
+            const nonTxManaged = createManagedDbSession({
+              dialect: 'mongo',
+              datasource: 'main',
+              nativeTx: clientSession
+            });
+            const nonTxRows = await repo.listByUsageIds({
+              teamId,
+              usageIds: [txUsageId],
+              tx: nonTxManaged.session
+            });
+            expect(nonTxRows).toHaveLength(1);
+            nonTxManaged.dispose('committed');
+          } finally {
+            await clientSession.endSession();
+          }
+        } else {
+          // 跨方言事务会话拒绝与读写一致语义
+          const foreignManaged = createManagedDbSession({
             dialect: 'mongo',
             datasource: 'main',
-            nativeTx: clientSession
+            nativeTx: undefined
           });
-          const nonTxRows = await repo.listByUsageIds({
-            teamId,
-            usageIds: [txUsageId],
-            tx: nonTxManaged.session
-          });
-          expect(nonTxRows).toHaveLength(1);
-          nonTxManaged.dispose('committed');
-        } finally {
-          await clientSession.endSession();
+          try {
+            await expect(
+              repo.listByUsageIds({ teamId, usageIds: [txUsageId], tx: foreignManaged.session })
+            ).rejects.toThrow(DbConfigurationError);
+          } finally {
+            foreignManaged.dispose('aborted');
+          }
         }
       });
 
@@ -739,12 +860,16 @@ describe('UsageItemRepository contract suite', () => {
               incomingModelId: canonicalModelId.toUpperCase(),
               expectedModelId: canonicalModelId
             },
-            {
-              label: 'legacy BSON ObjectId',
-              storedModelId: new Types.ObjectId(canonicalModelId),
-              incomingModelId: canonicalModelId,
-              expectedModelId: canonicalModelId
-            },
+            ...(ctx.dialect === 'mongo'
+              ? [
+                  {
+                    label: 'legacy BSON ObjectId',
+                    storedModelId: new Types.ObjectId(canonicalModelId),
+                    incomingModelId: canonicalModelId,
+                    expectedModelId: canonicalModelId
+                  }
+                ]
+              : []),
             {
               label: 'canonical lowercase 24-hex control',
               storedModelId: canonicalModelId,
@@ -759,68 +884,113 @@ describe('UsageItemRepository contract suite', () => {
             }
           ];
 
-          const mongoModel = getDbRuntime().bindMongoModel<
-            UsageItemMongoDoc,
-            Model<UsageItemMongoDoc>
-          >(usageItemMongoCollection);
-
           for (const testCase of cases) {
             const usageId = createEntityId();
             const originalRowId = new Types.ObjectId();
 
-            await ctx.insertRawRow({
-              table: UsageItemCollectionName,
-              row: {
-                _id: originalRowId,
-                teamId: new Types.ObjectId(teamId),
-                usageId: new Types.ObjectId(usageId),
-                name: `Original (${testCase.label})`,
-                amount: 4,
-                itemType: UsageItemTypeEnum.training_qa,
-                modelId: testCase.storedModelId,
-                time: new Date()
-              }
-            });
-            // 同账单混入其他模型、尾换行字符串与异常类型 modelId 行，验证 $or/$regex/ObjectId 谓词精准隔离
-            await ctx.insertRawRow({
-              table: UsageItemCollectionName,
-              row: {
-                _id: new Types.ObjectId(),
-                teamId: new Types.ObjectId(teamId),
-                usageId: new Types.ObjectId(usageId),
-                name: 'Sibling Other Model',
-                amount: 10,
-                itemType: UsageItemTypeEnum.training_qa,
-                modelId: siblingModelId,
-                time: new Date()
-              }
-            });
-            await ctx.insertRawRow({
-              table: UsageItemCollectionName,
-              row: {
-                _id: new Types.ObjectId(),
-                teamId: new Types.ObjectId(teamId),
-                usageId: new Types.ObjectId(usageId),
-                name: 'Sibling Trailing Newline',
-                amount: 2,
-                itemType: UsageItemTypeEnum.training_qa,
-                modelId: `${canonicalModelId}\n`,
-                time: new Date()
-              }
-            });
-            await ctx.insertRawRow({
-              table: UsageItemCollectionName,
-              row: {
-                _id: new Types.ObjectId(),
-                teamId: new Types.ObjectId(teamId),
-                usageId: new Types.ObjectId(usageId),
-                name: 'Sibling Corrupted ModelId',
-                amount: 1,
-                itemType: UsageItemTypeEnum.training_qa,
-                modelId: 12345,
-                time: new Date()
-              }
-            });
+            await ctx.insertRawRow(
+              ctx.dialect === 'mongo'
+                ? {
+                    table: UsageItemCollectionName,
+                    row: {
+                      _id: originalRowId,
+                      teamId: new Types.ObjectId(teamId),
+                      usageId: new Types.ObjectId(usageId),
+                      name: `Original (${testCase.label})`,
+                      amount: 4,
+                      itemType: UsageItemTypeEnum.training_qa,
+                      modelId: testCase.storedModelId,
+                      time: new Date()
+                    }
+                  }
+                : {
+                    table: UsageItemTableName,
+                    row: {
+                      _id: originalRowId.toHexString(),
+                      team_id: teamId,
+                      usage_id: usageId,
+                      name: `Original (${testCase.label})`,
+                      amount: 4,
+                      item_type: UsageItemTypeEnum.training_qa,
+                      model_id: String(testCase.storedModelId),
+                      time: new Date()
+                    }
+                  }
+            );
+            // 同账单混入其他模型、尾换行字符串与异常类型 modelId 行，验证匹配谓词精准隔离
+            await ctx.insertRawRow(
+              ctx.dialect === 'mongo'
+                ? {
+                    table: UsageItemCollectionName,
+                    row: {
+                      _id: new Types.ObjectId(),
+                      teamId: new Types.ObjectId(teamId),
+                      usageId: new Types.ObjectId(usageId),
+                      name: 'Sibling Other Model',
+                      amount: 10,
+                      itemType: UsageItemTypeEnum.training_qa,
+                      modelId: siblingModelId,
+                      time: new Date()
+                    }
+                  }
+                : {
+                    table: UsageItemTableName,
+                    row: {
+                      _id: createEntityId(),
+                      team_id: teamId,
+                      usage_id: usageId,
+                      name: 'Sibling Other Model',
+                      amount: 10,
+                      item_type: UsageItemTypeEnum.training_qa,
+                      model_id: siblingModelId,
+                      time: new Date()
+                    }
+                  }
+            );
+            await ctx.insertRawRow(
+              ctx.dialect === 'mongo'
+                ? {
+                    table: UsageItemCollectionName,
+                    row: {
+                      _id: new Types.ObjectId(),
+                      teamId: new Types.ObjectId(teamId),
+                      usageId: new Types.ObjectId(usageId),
+                      name: 'Sibling Trailing Newline',
+                      amount: 2,
+                      itemType: UsageItemTypeEnum.training_qa,
+                      modelId: `${canonicalModelId}\n`,
+                      time: new Date()
+                    }
+                  }
+                : {
+                    table: UsageItemTableName,
+                    row: {
+                      _id: createEntityId(),
+                      team_id: teamId,
+                      usage_id: usageId,
+                      name: 'Sibling Trailing Newline',
+                      amount: 2,
+                      item_type: UsageItemTypeEnum.training_qa,
+                      model_id: `${canonicalModelId}\n`,
+                      time: new Date()
+                    }
+                  }
+            );
+            if (ctx.dialect === 'mongo') {
+              await ctx.insertRawRow({
+                table: UsageItemCollectionName,
+                row: {
+                  _id: new Types.ObjectId(),
+                  teamId: new Types.ObjectId(teamId),
+                  usageId: new Types.ObjectId(usageId),
+                  name: 'Sibling Corrupted ModelId',
+                  amount: 1,
+                  itemType: UsageItemTypeEnum.training_qa,
+                  modelId: 12345,
+                  time: new Date()
+                }
+              });
+            }
 
             await runIncrement({
               usageId,
@@ -843,9 +1013,21 @@ describe('UsageItemRepository contract suite', () => {
               name: `Original (${testCase.label})`
             });
 
-            const rawUpdated = await mongoModel.findById(originalRowId).lean();
-            // 读侧归一化与存储格式独立，累加不可重写历史模型标识。
-            expect(rawUpdated?.modelId, testCase.label).toEqual(testCase.storedModelId);
+            if (ctx.dialect === 'mongo') {
+              const mongoModel = getDbRuntime().bindMongoModel<
+                UsageItemMongoDoc,
+                Model<UsageItemMongoDoc>
+              >(usageItemMongoCollection);
+              const rawUpdated = await mongoModel.findById(originalRowId).lean();
+              expect(rawUpdated?.modelId, testCase.label).toEqual(testCase.storedModelId);
+            } else {
+              const rawUpdated = await getOceanBaseDb()
+                .selectFrom(UsageItemTableName)
+                .select('model_id')
+                .where('_id', '=', originalRowId.toHexString())
+                .executeTakeFirstOrThrow();
+              expect(rawUpdated.model_id, testCase.label).toBe(String(testCase.storedModelId));
+            }
           }
 
           // Upsert 缺失行时，大写 24-hex 必须以规范小写落盘且不得漏写 modelId
@@ -864,27 +1046,56 @@ describe('UsageItemRepository contract suite', () => {
             amount: 6,
             modelId: canonicalModelId
           });
-          const rawUpserted = await mongoModel
-            .findOne({ usageId: new Types.ObjectId(upsertUsageId) })
-            .lean();
-          expect(rawUpserted?.modelId).toBe(canonicalModelId);
+          if (ctx.dialect === 'mongo') {
+            const mongoModel = getDbRuntime().bindMongoModel<
+              UsageItemMongoDoc,
+              Model<UsageItemMongoDoc>
+            >(usageItemMongoCollection);
+            const rawUpserted = await mongoModel
+              .findOne({ usageId: new Types.ObjectId(upsertUsageId) })
+              .lean();
+            expect(rawUpserted?.modelId).toBe(canonicalModelId);
+          } else {
+            const rawUpserted = await getOceanBaseDb()
+              .selectFrom(UsageItemTableName)
+              .select('model_id')
+              .where('usage_id', '=', upsertUsageId)
+              .executeTakeFirstOrThrow();
+            expect(rawUpserted.model_id).toBe(canonicalModelId);
+          }
 
           // 非 ID 模型名保持大小写敏感原文匹配：不同大小写不合并到已有行
           const nonIdUsageId = createEntityId();
           const nonIdRowId = new Types.ObjectId();
-          await ctx.insertRawRow({
-            table: UsageItemCollectionName,
-            row: {
-              _id: nonIdRowId,
-              teamId: new Types.ObjectId(teamId),
-              usageId: new Types.ObjectId(nonIdUsageId),
-              name: 'Non-ID Exact',
-              amount: 4,
-              itemType: UsageItemTypeEnum.training_vector,
-              modelId: legacyNonIdModel,
-              time: new Date()
-            }
-          });
+          await ctx.insertRawRow(
+            ctx.dialect === 'mongo'
+              ? {
+                  table: UsageItemCollectionName,
+                  row: {
+                    _id: nonIdRowId,
+                    teamId: new Types.ObjectId(teamId),
+                    usageId: new Types.ObjectId(nonIdUsageId),
+                    name: 'Non-ID Exact',
+                    amount: 4,
+                    itemType: UsageItemTypeEnum.training_vector,
+                    modelId: legacyNonIdModel,
+                    time: new Date()
+                  }
+                }
+              : {
+                  table: UsageItemTableName,
+                  row: {
+                    _id: nonIdRowId.toHexString(),
+                    team_id: teamId,
+                    usage_id: nonIdUsageId,
+                    name: 'Non-ID Exact',
+                    amount: 4,
+                    item_type: UsageItemTypeEnum.training_vector,
+                    model_id: legacyNonIdModel,
+                    time: new Date()
+                  }
+                }
+          );
           await runIncrement({
             usageId: nonIdUsageId,
             itemType: UsageItemTypeEnum.training_vector,
@@ -905,7 +1116,7 @@ describe('UsageItemRepository contract suite', () => {
         }
       );
 
-      it('uses usageId_hashed index without COLLSCAN or blocking SORT in Mongo explain', async () => {
+      it('uses usageId_hashed index in Mongo explain and fg_usage_items_usage_id B-tree index in OceanBase EXPLAIN', async () => {
         const repo = injectRepo(UsageItemRepoToken);
         const teamId = createEntityId();
         const usageId = createEntityId();
@@ -920,28 +1131,37 @@ describe('UsageItemRepository contract suite', () => {
           }))
         });
 
-        const mongoModel = getDbRuntime().bindMongoModel<
-          UsageItemMongoDoc,
-          Model<UsageItemMongoDoc>
-        >(usageItemMongoCollection);
+        if (ctx.dialect === 'mongo') {
+          const mongoModel = getDbRuntime().bindMongoModel<
+            UsageItemMongoDoc,
+            Model<UsageItemMongoDoc>
+          >(usageItemMongoCollection);
 
-        const { explain: listExplain } = await captureAndExplainMongoQuery({
-          model: mongoModel,
-          method: 'find',
-          run: () => repo.listByUsageIds({ teamId, usageIds: [usageId] })
-        });
-        expect(listExplain.hasCollscan).toBe(false);
-        expect(listExplain.hasSort).toBe(false);
-        expect(listExplain.usesIndex('usageId_hashed')).toBe(true);
+          const { explain: listExplain } = await captureAndExplainMongoQuery({
+            model: mongoModel,
+            method: 'find',
+            run: () => repo.listByUsageIds({ teamId, usageIds: [usageId] })
+          });
+          expect(listExplain.hasCollscan).toBe(false);
+          expect(listExplain.hasSort).toBe(false);
+          expect(listExplain.usesIndex('usageId_hashed')).toBe(true);
 
-        const { explain: keysExplain } = await captureAndExplainMongoQuery({
-          model: mongoModel,
-          method: 'find',
-          run: () => repo.listTrainingKeysByUsageId({ teamId, usageId })
-        });
-        expect(keysExplain.hasCollscan).toBe(false);
-        expect(keysExplain.hasSort).toBe(false);
-        expect(keysExplain.usesIndex('usageId_hashed')).toBe(true);
+          const { explain: keysExplain } = await captureAndExplainMongoQuery({
+            model: mongoModel,
+            method: 'find',
+            run: () => repo.listTrainingKeysByUsageId({ teamId, usageId })
+          });
+          expect(keysExplain.hasCollscan).toBe(false);
+          expect(keysExplain.hasSort).toBe(false);
+          expect(keysExplain.usesIndex('usageId_hashed')).toBe(true);
+        } else {
+          const explainRes =
+            await sql`EXPLAIN SELECT * FROM \`usage_items\` WHERE \`team_id\` = ${teamId} AND \`usage_id\` = ${usageId} ORDER BY \`_id\` ASC`.execute(
+              getOceanBaseDb()
+            );
+          const planText = JSON.stringify(explainRes.rows);
+          expect(planText).toContain('fg_usage_items_usage_id');
+        }
       });
     });
   }

@@ -1,0 +1,811 @@
+import {
+  sql,
+  type InsertObject,
+  type Kysely,
+  type RawBuilder,
+  type SelectQueryBuilder,
+  type SqlBool
+} from 'kysely';
+import z from 'zod';
+import {
+  createEntityId,
+  EntityIdStringSchema,
+  toUniqueEntityIds
+} from '@fastgpt/global/common/string/entityId';
+import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
+import {
+  DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
+  OceanBaseRepositoryBase
+} from '../../../oceanbase/base';
+import { clampQueryLimit, clampQueryOffset, PersistedDateSchema } from '../../../parse';
+import type { DbRuntime } from '../../../runtime';
+import type { DbReadOptions, DbWriteOptions } from '../../../types';
+import {
+  BulkIncrementUsagePointsWriteSchema,
+  ClaimTrainingUsageWriteSchema,
+  CreateUsageWriteSchema,
+  DEFAULT_USAGE_EXPORT_BATCH_LIMIT,
+  DEFAULT_USAGE_PAGE_LIMIT,
+  IncrementUsagePointsWriteSchema,
+  MAX_USAGE_EXPORT_BATCH_LIMIT,
+  MAX_USAGE_PAGE_LIMIT,
+  UsageDashboardGranularitySchema,
+  UsageDomainReadSchema,
+  UsageExportRowReadSchema,
+  UsageOwnerReadSchema,
+  UsagePointsBucketReadSchema,
+  UsageSourceSchema,
+  UsageTimezoneSchema,
+  type BulkIncrementUsagePointsWriteInput,
+  type ClaimTrainingUsageWriteInput,
+  type CreateUsageWriteInput,
+  type IncrementUsagePointsWriteInput,
+  type UsageDashboardGranularity,
+  type UsageDomainDTO,
+  type UsageExportRowDTO,
+  type UsagePointsBucketDTO,
+  type UsageRepository,
+  type UsageScopeKeyDTO,
+  type UsageSource,
+  type UsageTeamQueryFilter
+} from '../repo.type';
+import { UsageTableName, type UsageDatabase, type UsageOceanBaseRow } from './table';
+
+const AggregateTeamDashboardArgsSchema = z.object({
+  timezone: UsageTimezoneSchema.default('UTC'),
+  granularity: UsageDashboardGranularitySchema.default('day')
+});
+
+const AggregateAdminCostArgsSchema = z.object({
+  startTime: PersistedDateSchema,
+  sources: z.array(UsageSourceSchema).optional(),
+  timezone: UsageTimezoneSchema.default('UTC'),
+  granularity: UsageDashboardGranularitySchema.default('day')
+});
+
+type ResolvedTeamSqlFilter = {
+  teamId: string;
+  tmbIds?: string[];
+  sources?: UsageSource[];
+  dateStart: Date;
+  dateEnd: Date;
+  appNamePattern?: string;
+};
+
+type ParsedTimezoneMode =
+  | { kind: 'fixed'; offsetMinutes: number }
+  | { kind: 'iana'; timezone: string };
+
+const escapeLikePattern = (value: string): string =>
+  value.replaceAll('!', '!!').replaceAll('%', '!%').replaceAll('_', '!_');
+
+const parseJsonValue = (raw: unknown): unknown => {
+  if (raw === null || raw === undefined) {
+    return undefined;
+  }
+  if (typeof raw === 'string') {
+    try {
+      return JSON.parse(raw);
+    } catch {
+      return raw;
+    }
+  }
+  return raw;
+};
+
+const parseTimezoneMode = (timezone: string): ParsedTimezoneMode => {
+  if (timezone === 'UTC' || timezone === 'GMT') {
+    return { kind: 'fixed', offsetMinutes: 0 };
+  }
+  const match = timezone.match(/^([+-])(\d{2}):(\d{2})$/);
+  if (match !== null) {
+    const sign = match[1] === '-' ? -1 : 1;
+    const hours = Number(match[2]);
+    const minutes = Number(match[3]);
+    return { kind: 'fixed', offsetMinutes: sign * (hours * 60 + minutes) };
+  }
+  return { kind: 'iana', timezone };
+};
+
+const buildBucketSqlExpr = ({
+  tzMode,
+  granularity
+}: {
+  tzMode: ParsedTimezoneMode;
+  granularity: UsageDashboardGranularity;
+}): RawBuilder<string | null> => {
+  const timeRef = sql.ref('time');
+  const localTimeExpr =
+    tzMode.kind === 'fixed'
+      ? tzMode.offsetMinutes === 0
+        ? timeRef
+        : sql`TIMESTAMPADD(MINUTE, ${tzMode.offsetMinutes}, ${timeRef})`
+      : sql`CONVERT_TZ(${timeRef}, '+00:00', ${tzMode.timezone})`;
+
+  if (granularity === 'quarter') {
+    return sql<
+      string | null
+    >`CONCAT(YEAR(${localTimeExpr}), '-', LPAD((QUARTER(${localTimeExpr}) - 1) * 3 + 1, 2, '0'), '-01')`;
+  }
+  if (granularity === 'month') {
+    return sql<string | null>`DATE_FORMAT(${localTimeExpr}, '%Y-%m-01')`;
+  }
+  return sql<string | null>`DATE_FORMAT(${localTimeExpr}, '%Y-%m-%d')`;
+};
+
+const formatQuarterBucketInTimezone = (utcDate: Date, timezone: string): string => {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: timezone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).formatToParts(utcDate);
+
+  const year = parts.find((p) => p.type === 'year')?.value ?? '1970';
+  const month = Number(parts.find((p) => p.type === 'month')?.value ?? '1');
+  const quarterMonth = String(Math.floor((month - 1) / 3) * 3 + 1).padStart(2, '0');
+  return `${year}-${quarterMonth}-01`;
+};
+
+const formatBucketInTimezone = ({
+  utcDate,
+  timezone,
+  granularity
+}: {
+  utcDate: Date;
+  timezone: string;
+  granularity: UsageDashboardGranularity;
+}): string => {
+  if (granularity === 'quarter') {
+    return formatQuarterBucketInTimezone(utcDate, timezone);
+  }
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: timezone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).formatToParts(utcDate);
+
+  const year = parts.find((p) => p.type === 'year')?.value ?? '1970';
+  const month = parts.find((p) => p.type === 'month')?.value ?? '01';
+  if (granularity === 'month') {
+    return `${year}-${month}-01`;
+  }
+  const day = parts.find((p) => p.type === 'day')?.value ?? '01';
+  return `${year}-${month}-${day}`;
+};
+
+/** Usage 仓储的 OceanBase（Kysely + mysql2）策略实现。 */
+export class OceanBaseUsageRepository
+  extends OceanBaseRepositoryBase<
+    UsageDatabase,
+    typeof UsageTableName,
+    typeof UsageDomainReadSchema
+  >
+  implements UsageRepository
+{
+  constructor({ runtime }: { runtime?: DbRuntime } = {}) {
+    super({
+      tableName: UsageTableName,
+      readSchema: UsageDomainReadSchema,
+      runtime
+    });
+  }
+
+  private mapDomainRow(row: UsageOceanBaseRow) {
+    return {
+      _id: row._id,
+      teamId: row.team_id,
+      tmbId: row.tmb_id,
+      source: row.source,
+      appName: row.app_name,
+      totalPoints: row.total_points === null ? null : Number(row.total_points),
+      time: row.time,
+      appId: row.app_id,
+      skillId: row.skill_id,
+      datasetId: row.dataset_id,
+      list: parseJsonValue(row.list_json)
+    };
+  }
+
+  private buildTeamFilter({
+    teamId,
+    scope,
+    dateStart,
+    dateEnd,
+    sources,
+    projectName
+  }: UsageTeamQueryFilter): ResolvedTeamSqlFilter | null {
+    const validDateStart = PersistedDateSchema.parse(dateStart);
+    const validDateEnd = PersistedDateSchema.parse(dateEnd);
+    const parsedSources =
+      sources !== undefined ? z.array(UsageSourceSchema).parse(sources) : undefined;
+
+    const normalizedTeamId = this.tryNormalizeId(teamId);
+    if (normalizedTeamId === null || validDateStart.getTime() > validDateEnd.getTime()) {
+      return null;
+    }
+
+    let tmbIds: string[] | undefined;
+    if (scope.kind === 'none') {
+      return null;
+    }
+    if (scope.kind === 'self') {
+      const normalizedTmbId = this.tryNormalizeId(scope.tmbId);
+      if (normalizedTmbId === null) {
+        return null;
+      }
+      tmbIds = [normalizedTmbId];
+    } else if (scope.kind === 'members') {
+      const memberIds = toUniqueEntityIds(scope.ids);
+      if (memberIds.length === 0) {
+        return null;
+      }
+      tmbIds = memberIds;
+    }
+
+    let uniqueSources: UsageSource[] | undefined;
+    if (parsedSources !== undefined) {
+      uniqueSources = Array.from(new Set(parsedSources));
+      if (uniqueSources.length === 0) {
+        return null;
+      }
+    }
+
+    const appNamePattern =
+      projectName !== undefined && projectName.length > 0
+        ? `%${escapeLikePattern(projectName.toLowerCase())}%`
+        : undefined;
+
+    return {
+      teamId: normalizedTeamId,
+      ...(tmbIds !== undefined ? { tmbIds } : {}),
+      ...(uniqueSources !== undefined ? { sources: uniqueSources } : {}),
+      dateStart: validDateStart,
+      dateEnd: validDateEnd,
+      ...(appNamePattern !== undefined ? { appNamePattern } : {})
+    };
+  }
+
+  private applyTeamWhere<O>(
+    query: SelectQueryBuilder<UsageDatabase, typeof UsageTableName, O>,
+    filter: ResolvedTeamSqlFilter,
+    cursor?: string
+  ): SelectQueryBuilder<UsageDatabase, typeof UsageTableName, O> {
+    let q = query
+      .where('team_id', '=', filter.teamId)
+      .where('time', '>=', filter.dateStart)
+      .where('time', '<=', filter.dateEnd);
+
+    if (cursor !== undefined) {
+      q = q.where('_id', '<', cursor);
+    }
+
+    if (filter.tmbIds !== undefined) {
+      if (filter.tmbIds.length === 1) {
+        q = q.where('tmb_id', '=', filter.tmbIds[0]!);
+      } else {
+        const chunks = this.chunkBatch(filter.tmbIds, DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE);
+        q = q.where((eb) =>
+          chunks.length === 1
+            ? eb('tmb_id', 'in', chunks[0]!)
+            : eb.or(chunks.map((chunk) => eb('tmb_id', 'in', chunk)))
+        );
+      }
+    }
+
+    if (filter.sources !== undefined) {
+      q =
+        filter.sources.length === 1
+          ? q.where('source', '=', filter.sources[0]!)
+          : q.where('source', 'in', filter.sources);
+    }
+
+    if (filter.appNamePattern !== undefined) {
+      const pattern = filter.appNamePattern;
+      q = q.where(sql<SqlBool>`LOWER(${sql.ref('app_name')}) LIKE ${pattern} ESCAPE '!'`);
+    }
+
+    return q;
+  }
+
+  private async executeSingleIncrementPoints(
+    executor: Kysely<UsageDatabase>,
+    parsed: z.output<typeof BulkIncrementUsagePointsWriteSchema>
+  ): Promise<number> {
+    let query = executor
+      .updateTable(UsageTableName)
+      .set({
+        total_points: sql`COALESCE(${sql.ref('total_points')}, 0) + ${parsed.totalPointsDelta}`,
+        ...(parsed.bumpVersion ? { version: sql`${sql.ref('version')} + 1` } : {}),
+        ...(parsed.occurredAt !== undefined
+          ? { time: sql`GREATEST(${sql.ref('time')}, ${parsed.occurredAt})` }
+          : parsed.touchTime
+            ? { time: sql`UTC_TIMESTAMP(3)` }
+            : {})
+      })
+      .where('_id', '=', parsed.usageId);
+
+    if (parsed.teamId !== undefined) {
+      query = query.where('team_id', '=', parsed.teamId);
+    }
+
+    const res = await query.executeTakeFirst();
+    return Number(res?.numUpdatedRows ?? 0n) > 0 ? 1 : 0;
+  }
+
+  private async aggregatePointsByBucket({
+    executor,
+    applyWhere,
+    timezone,
+    granularity
+  }: {
+    executor: Kysely<UsageDatabase>;
+    applyWhere: <O>(
+      query: SelectQueryBuilder<UsageDatabase, typeof UsageTableName, O>
+    ) => SelectQueryBuilder<UsageDatabase, typeof UsageTableName, O>;
+    timezone: string;
+    granularity: UsageDashboardGranularity;
+  }): Promise<UsagePointsBucketDTO[]> {
+    const tzMode = parseTimezoneMode(timezone);
+    const bucketExpr = buildBucketSqlExpr({ tzMode, granularity });
+
+    const baseQuery = applyWhere(executor.selectFrom(UsageTableName));
+    const rows = await baseQuery
+      .select([
+        bucketExpr.as('bucket_key'),
+        sql<string | number>`COALESCE(SUM(${sql.ref('total_points')}), 0)`.as('total_points')
+      ])
+      .groupBy('bucket_key')
+      .orderBy('bucket_key', 'asc')
+      .execute();
+
+    // 若目标 OceanBase 实例未装载 IANA 时区名表，CONVERT_TZ 返回 NULL；降级为 SQL 15 分钟切片并在应用侧按 Intl 重分桶。
+    if (tzMode.kind === 'iana' && rows.some((row) => row.bucket_key === null)) {
+      const hourHourExpr = sql<string>`DATE_FORMAT(${sql.ref('time')}, '%Y-%m-%d %H')`;
+      const quarterSlotExpr = sql<number>`FLOOR(MINUTE(${sql.ref('time')}) / 15)`;
+      const fallbackQuery = applyWhere(executor.selectFrom(UsageTableName));
+      const sliceRows = await fallbackQuery
+        .select([
+          hourHourExpr.as('utc_hour'),
+          quarterSlotExpr.as('quarter_slot'),
+          sql<string | number>`COALESCE(SUM(${sql.ref('total_points')}), 0)`.as('total_points')
+        ])
+        .groupBy(['utc_hour', 'quarter_slot'])
+        .orderBy('utc_hour', 'asc')
+        .orderBy('quarter_slot', 'asc')
+        .execute();
+
+      const bucketTotals = new Map<string, number>();
+      for (const slice of sliceRows) {
+        const minute = String(Number(slice.quarter_slot) * 15).padStart(2, '0');
+        const utcDate = new Date(`${slice.utc_hour.replace(' ', 'T')}:${minute}:00.000Z`);
+        const bucketKey = formatBucketInTimezone({
+          utcDate,
+          timezone: tzMode.timezone,
+          granularity
+        });
+        bucketTotals.set(
+          bucketKey,
+          (bucketTotals.get(bucketKey) ?? 0) + Number(slice.total_points)
+        );
+      }
+
+      const sortedEntries = Array.from(bucketTotals.entries()).sort(([a], [b]) =>
+        a < b ? -1 : a > b ? 1 : 0
+      );
+      return this.parseList(
+        sortedEntries.map(([bucketKey, totalPoints]) => ({
+          date: new Date(`${bucketKey}T00:00:00.000Z`),
+          totalPoints
+        })),
+        UsagePointsBucketReadSchema
+      );
+    }
+
+    return this.parseList(
+      rows
+        .filter((row): row is { bucket_key: string; total_points: string | number } =>
+          Boolean(row.bucket_key)
+        )
+        .map((row) => ({
+          date: new Date(`${row.bucket_key}T00:00:00.000Z`),
+          totalPoints: Number(row.total_points)
+        })),
+      UsagePointsBucketReadSchema
+    );
+  }
+
+  async create({
+    data,
+    tx
+  }: { data: CreateUsageWriteInput } & DbWriteOptions): Promise<UsageDomainDTO> {
+    const executor = this.db(tx);
+    const parsed = CreateUsageWriteSchema.parse(data);
+    const id = parsed._id ?? createEntityId();
+    const docTime = parsed.time ?? new Date();
+
+    const insertRow: InsertObject<UsageDatabase, typeof UsageTableName> = {
+      _id: id,
+      team_id: parsed.teamId,
+      tmb_id: parsed.tmbId,
+      source: parsed.source,
+      app_name: parsed.appName,
+      total_points: parsed.totalPoints,
+      time: docTime,
+      created_at: docTime,
+      app_id: parsed.appId ?? null,
+      skill_id: parsed.skillId ?? null,
+      dataset_id: parsed.datasetId ?? null,
+      training_collection_id: parsed.trainingCollectionId ?? null,
+      list_json: null,
+      version: 0
+    };
+
+    await this.withUniqueConflict(() =>
+      executor.insertInto(UsageTableName).values(insertRow).executeTakeFirst()
+    );
+
+    return this.parseRow({
+      _id: id,
+      teamId: parsed.teamId,
+      tmbId: parsed.tmbId,
+      source: parsed.source,
+      appName: parsed.appName,
+      totalPoints: parsed.totalPoints,
+      time: docTime,
+      appId: parsed.appId,
+      skillId: parsed.skillId,
+      datasetId: parsed.datasetId
+    });
+  }
+
+  async createMany({
+    items,
+    tx
+  }: { items: readonly CreateUsageWriteInput[] } & DbWriteOptions): Promise<string[]> {
+    const executor = this.db(tx);
+    if (items.length === 0) {
+      return [];
+    }
+
+    const now = new Date();
+    const rows: InsertObject<UsageDatabase, typeof UsageTableName>[] = items.map((item) => {
+      const parsed = CreateUsageWriteSchema.parse(item);
+      const id = parsed._id ?? createEntityId();
+      const docTime = parsed.time ?? now;
+
+      return {
+        _id: id,
+        team_id: parsed.teamId,
+        tmb_id: parsed.tmbId,
+        source: parsed.source,
+        app_name: parsed.appName,
+        total_points: parsed.totalPoints,
+        time: docTime,
+        created_at: docTime,
+        app_id: parsed.appId ?? null,
+        skill_id: parsed.skillId ?? null,
+        dataset_id: parsed.datasetId ?? null,
+        training_collection_id: parsed.trainingCollectionId ?? null,
+        list_json: null,
+        version: 0
+      };
+    });
+
+    for (const chunk of this.chunkBatch(rows, DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE)) {
+      await this.withUniqueConflict(
+        () => executor.insertInto(UsageTableName).values(chunk).executeTakeFirst(),
+        { table: UsageTableName }
+      );
+    }
+    return rows.map((row) => String(row._id));
+  }
+
+  async claimTrainingBill({
+    teamId,
+    usageId,
+    datasetId,
+    trainingCollectionId,
+    tx
+  }: ClaimTrainingUsageWriteInput & DbWriteOptions): Promise<boolean> {
+    const executor = this.db(tx);
+    const parsed = ClaimTrainingUsageWriteSchema.parse({
+      teamId,
+      usageId,
+      datasetId,
+      trainingCollectionId
+    });
+
+    const result = await executor
+      .updateTable(UsageTableName)
+      .set({
+        training_collection_id: parsed.trainingCollectionId,
+        time: sql<Date>`UTC_TIMESTAMP(3)`
+      })
+      .where('_id', '=', parsed.usageId)
+      .where('team_id', '=', parsed.teamId)
+      .where('source', '=', UsageSourceEnum.training)
+      .where('total_points', '=', 0)
+      .where('training_collection_id', 'is', null)
+      .where((eb) => eb.or([eb('dataset_id', '=', parsed.datasetId), eb('dataset_id', 'is', null)]))
+      .executeTakeFirst();
+
+    return Number(result?.numUpdatedRows ?? 0n) > 0;
+  }
+
+  async incrementPoints({
+    teamId,
+    usageId,
+    totalPointsDelta,
+    bumpVersion,
+    occurredAt,
+    touchTime,
+    tx
+  }: IncrementUsagePointsWriteInput & DbWriteOptions): Promise<boolean> {
+    const executor = this.db(tx);
+    const parsed = IncrementUsagePointsWriteSchema.parse({
+      teamId,
+      usageId,
+      totalPointsDelta,
+      bumpVersion,
+      occurredAt,
+      touchTime
+    });
+
+    return (await this.executeSingleIncrementPoints(executor, parsed)) > 0;
+  }
+
+  async bulkIncrementPoints({
+    items,
+    tx
+  }: { items: readonly BulkIncrementUsagePointsWriteInput[] } & DbWriteOptions): Promise<number> {
+    const executor = this.db(tx);
+    if (items.length === 0) {
+      return 0;
+    }
+
+    const parsedItems = items.map((item) => BulkIncrementUsagePointsWriteSchema.parse(item));
+
+    let matchedCount = 0;
+    for (const parsed of parsedItems) {
+      matchedCount += await this.executeSingleIncrementPoints(executor, parsed);
+    }
+    return matchedCount;
+  }
+
+  async listOwnersByIds({
+    usageIds,
+    tx,
+    useReadReplica
+  }: { usageIds: readonly string[] } & DbReadOptions): Promise<UsageScopeKeyDTO[]> {
+    const executor = this.readDb({ tx, useReadReplica });
+    const uniqueUsageIds = toUniqueEntityIds(usageIds);
+    if (uniqueUsageIds.length === 0) {
+      return [];
+    }
+
+    const allRows: Array<{ _id: string; team_id: string }> = [];
+    for (const chunk of this.chunkBatch(uniqueUsageIds, DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE)) {
+      const rows = await executor
+        .selectFrom(UsageTableName)
+        .select(['_id', 'team_id'])
+        .where('_id', 'in', chunk)
+        .execute();
+      allRows.push(...rows);
+    }
+
+    const parsedOwners = this.parseList(
+      allRows.map((row) => ({ _id: row._id, teamId: row.team_id })),
+      UsageOwnerReadSchema
+    );
+    return parsedOwners.map((row) => ({
+      teamId: row.teamId,
+      usageId: row._id
+    }));
+  }
+
+  async findTeamPage({
+    teamId,
+    scope,
+    dateStart,
+    dateEnd,
+    sources,
+    projectName,
+    offset,
+    limit,
+    tx,
+    useReadReplica
+  }: UsageTeamQueryFilter & {
+    offset?: number;
+    limit?: number;
+  } & DbReadOptions): Promise<{ total: number; list: UsageDomainDTO[] }> {
+    const executor = this.readDb({ tx, useReadReplica });
+    const filter = this.buildTeamFilter({
+      teamId,
+      scope,
+      dateStart,
+      dateEnd,
+      sources,
+      projectName
+    });
+    if (filter === null) {
+      return { total: 0, list: [] };
+    }
+
+    const safeOffset = clampQueryOffset(offset);
+    const safeLimit = clampQueryLimit(limit, {
+      defaultLimit: DEFAULT_USAGE_PAGE_LIMIT,
+      maxLimit: MAX_USAGE_PAGE_LIMIT
+    });
+
+    const [countRow, rows] = await this.runReadPair({
+      tx,
+      runFirst: () =>
+        this.applyTeamWhere(executor.selectFrom(UsageTableName), filter)
+          .select((eb) => eb.fn.countAll<string>().as('count'))
+          .executeTakeFirstOrThrow(),
+      runSecond: () =>
+        this.applyTeamWhere(executor.selectFrom(UsageTableName), filter)
+          .selectAll()
+          .orderBy('_id', 'desc')
+          .limit(safeLimit)
+          .offset(safeOffset)
+          .execute()
+    });
+
+    return {
+      total: Number(countRow.count),
+      list: this.parseList(rows.map((row) => this.mapDomainRow(row)))
+    };
+  }
+
+  async findTeamExportPage({
+    teamId,
+    scope,
+    dateStart,
+    dateEnd,
+    sources,
+    projectName,
+    cursor,
+    limit,
+    tx,
+    useReadReplica
+  }: UsageTeamQueryFilter & {
+    cursor?: string;
+    limit?: number;
+  } & DbReadOptions): Promise<{ items: UsageExportRowDTO[]; nextCursor?: string }> {
+    const executor = this.readDb({ tx, useReadReplica });
+    const validCursor = cursor !== undefined ? EntityIdStringSchema.parse(cursor) : undefined;
+    const filter = this.buildTeamFilter({
+      teamId,
+      scope,
+      dateStart,
+      dateEnd,
+      sources,
+      projectName
+    });
+    if (filter === null) {
+      return { items: [] };
+    }
+
+    const safeLimit = clampQueryLimit(limit, {
+      defaultLimit: DEFAULT_USAGE_EXPORT_BATCH_LIMIT,
+      maxLimit: MAX_USAGE_EXPORT_BATCH_LIMIT
+    });
+
+    const rawRows = await this.applyTeamWhere(
+      executor.selectFrom(UsageTableName),
+      filter,
+      validCursor
+    )
+      .select(['_id', 'tmb_id', 'source', 'app_name', 'time', 'total_points'])
+      .orderBy('_id', 'desc')
+      .limit(safeLimit + 1)
+      .execute();
+
+    const hasMore = rawRows.length > safeLimit;
+    const pageRows = hasMore ? rawRows.slice(0, safeLimit) : rawRows;
+    const lastRow = hasMore ? pageRows[pageRows.length - 1] : undefined;
+
+    const items = this.parseList(
+      pageRows.map((row) => ({
+        _id: row._id,
+        tmbId: row.tmb_id,
+        source: row.source,
+        appName: row.app_name,
+        time: row.time,
+        totalPoints: row.total_points === null ? null : Number(row.total_points)
+      })),
+      UsageExportRowReadSchema
+    );
+
+    return {
+      items,
+      ...(lastRow !== undefined ? { nextCursor: lastRow._id } : {})
+    };
+  }
+
+  async aggregateTeamDashboardPoints({
+    teamId,
+    scope,
+    dateStart,
+    dateEnd,
+    sources,
+    projectName,
+    timezone,
+    granularity,
+    tx,
+    useReadReplica
+  }: UsageTeamQueryFilter & {
+    timezone?: string;
+    granularity?: UsageDashboardGranularity;
+  } & DbReadOptions): Promise<UsagePointsBucketDTO[]> {
+    const executor = this.readDb({ tx, useReadReplica });
+    const parsedArgs = AggregateTeamDashboardArgsSchema.parse({ timezone, granularity });
+    const filter = this.buildTeamFilter({
+      teamId,
+      scope,
+      dateStart,
+      dateEnd,
+      sources,
+      projectName
+    });
+    if (filter === null) {
+      return [];
+    }
+
+    return this.aggregatePointsByBucket({
+      executor,
+      applyWhere: (query) => this.applyTeamWhere(query, filter),
+      timezone: parsedArgs.timezone,
+      granularity: parsedArgs.granularity
+    });
+  }
+
+  async aggregateAdminCostPoints({
+    startTime,
+    sources,
+    timezone,
+    granularity,
+    tx,
+    useReadReplica
+  }: {
+    startTime: Date;
+    sources?: readonly UsageSource[];
+    timezone?: string;
+    granularity?: UsageDashboardGranularity;
+  } & DbReadOptions): Promise<UsagePointsBucketDTO[]> {
+    const executor = this.readDb({ tx, useReadReplica });
+    const parsedArgs = AggregateAdminCostArgsSchema.parse({
+      startTime,
+      sources,
+      timezone,
+      granularity
+    });
+
+    let uniqueSources: UsageSource[] | undefined;
+    if (parsedArgs.sources !== undefined) {
+      uniqueSources = Array.from(new Set(parsedArgs.sources));
+      if (uniqueSources.length === 0) {
+        return [];
+      }
+    }
+
+    return this.aggregatePointsByBucket({
+      executor,
+      applyWhere: (query) => {
+        let q = query.where('time', '>=', parsedArgs.startTime);
+        if (uniqueSources !== undefined) {
+          q =
+            uniqueSources.length === 1
+              ? q.where('source', '=', uniqueSources[0]!)
+              : q.where('source', 'in', uniqueSources);
+        }
+        return q;
+      },
+      timezone: parsedArgs.timezone,
+      granularity: parsedArgs.granularity
+    });
+  }
+}
