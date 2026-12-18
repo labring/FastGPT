@@ -3,6 +3,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import {
+  DbConfigurationError,
   DbRecordCorruptedError,
   DbTransactionConflictError,
   DbUniqueConflictError
@@ -10,14 +11,14 @@ import {
 import { DEFAULT_MONGO_INSERT_CHUNK_SIZE } from '@fastgpt/dal/db/mongo/query';
 import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
 import { parseRepoRow } from '@fastgpt/dal/db/parse';
-import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
+import { coreOceanBaseDdls } from '@fastgpt/dal/db/repos/registry';
+import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
-  assertPhase1APureOceanBaseFailClosed,
   createContractBackends,
+  createMockOceanBaseKysely,
   createMongoTestHarness,
   inspectMongoExplainResult,
-  runPhase1AHybridVerification,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
@@ -28,47 +29,157 @@ import {
   chatInputGuideMongoCollection,
   type ChatInputGuideMongoDoc
 } from '../../../../db/repos/chatInputGuide/mongo/schema';
+import {
+  CHAT_INPUT_GUIDE_OCEANBASE_DDL,
+  ChatInputGuideTableName
+} from '../../../../db/repos/chatInputGuide/oceanbase/table';
 
-describe('ChatInputGuideRepository Phase 1A dialect, schema purity & contract guards', () => {
+describe('ChatInputGuideRepository OceanBase DDL & L0 SQL behavior', () => {
   afterEach(async () => {
     await closeDbRuntime();
   });
 
-  it('fails closed with DbConfigurationError under pure oceanbase dialect without fallbackMongo across all methods', async () => {
-    const repo = injectRepo(ChatInputGuideRepoToken);
-    const id = createEntityId();
+  it('declares OceanBase DDL with text_sha256 generated column and registers dual backends', () => {
+    expect(CHAT_INPUT_GUIDE_OCEANBASE_DDL).toContain(
+      'CREATE TABLE IF NOT EXISTS `chat_input_guides`'
+    );
+    expect(CHAT_INPUT_GUIDE_OCEANBASE_DDL).toContain(
+      "`text_sha256` CHAR(64) GENERATED ALWAYS AS (COALESCE(SHA2(`text`, 256), RPAD('NULL', 64, '_'))) STORED NOT NULL"
+    );
+    expect(CHAT_INPUT_GUIDE_OCEANBASE_DDL).toContain(
+      'UNIQUE KEY `fg_input_guide_app_text_sha` (`app_id`, `text_sha256`)'
+    );
+    expect(CHAT_INPUT_GUIDE_OCEANBASE_DDL).toContain(
+      'KEY `fg_chat_input_guide_app_id` (`app_id`, `_id` DESC)'
+    );
+    expect(CHAT_INPUT_GUIDE_OCEANBASE_DDL).toContain(
+      'DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;'
+    );
 
-    await assertPhase1APureOceanBaseFailClosed({
-      invocations: [
-        () => repo.countByAppId({ appId: id }),
-        () => repo.findPage({ appId: id }),
-        () => repo.findRecentByAppId({ appId: id }),
-        () => repo.createManyIgnoreDuplicates({ data: { appId: id, textList: ['hello'] } }),
-        () => repo.updateTextById({ id, appId: id, data: { text: 'updated' } }),
-        () => repo.deleteByIds({ appId: id, ids: [id] }),
-        () => repo.deleteByAppId({ appId: id })
-      ],
-      expectedMessagePattern: /ChatInputGuideRepository/
-    });
-  });
-
-  it('registers only mongo backend in Phase 1A even when FASTGPT_TEST_REQUIRED_OCEANBASE=1', () => {
     const backends = createContractBackends({
       mongoCollections: [chatInputGuideMongoCollection],
+      oceanBaseTables: [ChatInputGuideTableName],
+      oceanBaseDdls: coreOceanBaseDdls,
       env: {
         FASTGPT_TEST_OCEANBASE_URI: 'mysql://root@127.0.0.1:2881/test',
         FASTGPT_TEST_REQUIRED_OCEANBASE: '1'
       }
     });
+    expect(backends.map((entry) => entry.name)).toEqual(['mongo', 'oceanbase']);
+  });
 
-    expect(backends.map((entry) => entry.name)).toEqual(['mongo']);
+  it('compiles OceanBase Kysely queries, skips empty IN(), and rejects cross-dialect / log DbSessions', async () => {
+    const appId = createEntityId();
+    const id1 = createEntityId();
+
+    const { db, queries } = createMockOceanBaseKysely((q) => {
+      if (q.sql.includes('count(*)')) {
+        return { rows: [{ count: '1' }] };
+      }
+      if (q.sql.startsWith('insert ignore')) {
+        return { rows: [], numAffectedRows: 1n };
+      }
+      if (q.sql.startsWith('update')) {
+        return { rows: [], numAffectedRows: 1n, numChangedRows: 0n };
+      }
+      if (q.sql.startsWith('select')) {
+        return { rows: [{ _id: id1, app_id: appId, text: null }] };
+      }
+      return { rows: [], numAffectedRows: 1n };
+    });
+
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => db
+    });
+
+    const repo = injectRepo(ChatInputGuideRepoToken);
+    expect(
+      await repo.createManyIgnoreDuplicates({
+        data: { appId: appId.toUpperCase(), textList: ['a', 'a'] }
+      })
+    ).toBe(1);
+    expect(queries[0].sql).toContain('insert ignore into `chat_input_guides`');
+    expect(await repo.findPage({ appId, searchKey: 'A%B' })).toEqual({
+      total: 1,
+      list: [{ _id: id1, appId, text: '' }]
+    });
+    expect(await repo.updateTextById({ id: id1, appId, data: { text: 'same' } })).toEqual({
+      matchedCount: 1,
+      modifiedCount: 0
+    });
+    expect(await repo.deleteByIds({ appId, ids: ['invalid'] })).toBe(0);
+    expect(queries.some((q) => q.sql.includes('in ()'))).toBe(false);
+
+    const foreignMongoSession = createManagedDbSession({
+      dialect: 'mongo',
+      datasource: 'main',
+      nativeTx: {}
+    }).session;
+    const logSession = createManagedDbSession({
+      dialect: 'oceanbase',
+      datasource: 'log',
+      nativeTx: {}
+    }).session;
+
+    await expect(repo.countByAppId({ appId: 'bad-id', tx: foreignMongoSession })).rejects.toThrow(
+      /DbSession dialect mismatch/
+    );
+    await expect(repo.findPage({ appId: 'bad-id', tx: foreignMongoSession })).rejects.toThrow(
+      /DbSession dialect mismatch/
+    );
+    await expect(
+      repo.findRecentByAppId({ appId: 'bad-id', tx: foreignMongoSession })
+    ).rejects.toThrow(/DbSession dialect mismatch/);
+    await expect(
+      repo.createManyIgnoreDuplicates({ data: { appId, textList: [] }, tx: foreignMongoSession })
+    ).rejects.toThrow(/DbSession dialect mismatch/);
+    await expect(
+      repo.updateTextById({ id: 'bad-id', appId, data: { text: 'x' }, tx: foreignMongoSession })
+    ).rejects.toThrow(/DbSession dialect mismatch/);
+    await expect(repo.deleteByIds({ appId, ids: [], tx: foreignMongoSession })).rejects.toThrow(
+      /DbSession dialect mismatch/
+    );
+    await expect(repo.deleteByAppId({ appId: 'bad-id', tx: foreignMongoSession })).rejects.toThrow(
+      /DbSession dialect mismatch/
+    );
+
+    await expect(repo.countByAppId({ appId: 'bad-id', tx: logSession })).rejects.toThrow(
+      /datasource mismatch/i
+    );
+    await expect(repo.findPage({ appId: 'bad-id', tx: logSession })).rejects.toThrow(
+      /datasource mismatch/i
+    );
+    await expect(repo.findRecentByAppId({ appId: 'bad-id', tx: logSession })).rejects.toThrow(
+      /datasource mismatch/i
+    );
+    await expect(
+      repo.createManyIgnoreDuplicates({ data: { appId, textList: [] }, tx: logSession })
+    ).rejects.toThrow(/datasource mismatch/i);
+    await expect(
+      repo.updateTextById({ id: 'bad-id', appId, data: { text: 'x' }, tx: logSession })
+    ).rejects.toThrow(/datasource mismatch/i);
+    await expect(repo.deleteByIds({ appId, ids: [], tx: logSession })).rejects.toThrow(
+      /datasource mismatch/i
+    );
+    await expect(repo.deleteByAppId({ appId: 'bad-id', tx: logSession })).rejects.toThrow(
+      /datasource mismatch/i
+    );
+
+    const cachedRepo = ChatInputGuideRepoToken.resolveFactory('oceanbase')(
+      getDbRuntime('oceanbase')
+    );
+    await closeDbRuntime();
+    await expect(cachedRepo.countByAppId({ appId })).rejects.toThrow(DbConfigurationError);
   });
 });
 
-describe('ChatInputGuideRepository live contract (Phase 1A MongoDB)', () => {
-  // Phase 1A 显式省略 oceanBaseTables 与 oceanBaseDdls
+describe('ChatInputGuideRepository dual-engine live contract (MongoDB + OceanBase/SeekDB)', () => {
   const backends = createContractBackends({
-    mongoCollections: [chatInputGuideMongoCollection]
+    mongoCollections: [chatInputGuideMongoCollection],
+    oceanBaseTables: [ChatInputGuideTableName],
+    oceanBaseDdls: coreOceanBaseDdls
   });
 
   for (const backend of backends) {
@@ -78,7 +189,7 @@ describe('ChatInputGuideRepository live contract (Phase 1A MongoDB)', () => {
 
       beforeAll(async () => {
         ctx = await backend.setup();
-      });
+      }, 120_000);
 
       beforeEach(async () => {
         await ctx.clearAll();
@@ -86,15 +197,11 @@ describe('ChatInputGuideRepository live contract (Phase 1A MongoDB)', () => {
 
       afterAll(async () => {
         await backend.teardown();
-      });
+      }, 60_000);
 
       it('supports CRUD, deduplicated batch inserts, literal regex search, pagination, app isolation & invalid-input guards', async () => {
         const appId1 = createEntityId();
         const appId2 = createEntityId();
-        const model = getDbRuntime().bindMongoModel<
-          ChatInputGuideMongoDoc,
-          Model<ChatInputGuideMongoDoc>
-        >(chatInputGuideMongoCollection);
 
         expect(await repo.countByAppId({ appId: 'bad-id' })).toBe(0);
         expect(await repo.findPage({ appId: 'bad-id' })).toEqual({ list: [], total: 0 });
@@ -135,14 +242,40 @@ describe('ChatInputGuideRepository live contract (Phase 1A MongoDB)', () => {
           4
         );
 
-        // 核对底层 MongoDB BSON 类型：ObjectId、无 __v
-        const rawOne = await model.collection.findOne({
-          appId: new Types.ObjectId(appId1),
-          text: 'A+B'
-        });
-        expect(rawOne?._id).toBeInstanceOf(Types.ObjectId);
-        expect(rawOne?.appId).toBeInstanceOf(Types.ObjectId);
-        expect(Object.hasOwn(rawOne!, '__v')).toBe(false);
+        if (ctx.dialect === 'mongo') {
+          const model = getDbRuntime().bindMongoModel<
+            ChatInputGuideMongoDoc,
+            Model<ChatInputGuideMongoDoc>
+          >(chatInputGuideMongoCollection);
+          // 核对底层 MongoDB BSON 类型：ObjectId、无 __v
+          const rawOne = await model.collection.findOne({
+            appId: new Types.ObjectId(appId1),
+            text: 'A+B'
+          });
+          expect(rawOne?._id).toBeInstanceOf(Types.ObjectId);
+          expect(rawOne?.appId).toBeInstanceOf(Types.ObjectId);
+          expect(Object.hasOwn(rawOne!, '__v')).toBe(false);
+        } else {
+          // OceanBase 验证长文本（>10KB，仅末尾差异）通过 text_sha256 区分且去重
+          const longPrefix = 'x'.repeat(12_000);
+          const longA = `${longPrefix}-A`;
+          const longB = `${longPrefix}-B`;
+          const longAppId = createEntityId();
+          expect(
+            await repo.createManyIgnoreDuplicates({
+              data: { appId: longAppId, textList: [longA, longB, longA] }
+            })
+          ).toBe(2);
+          const longItems = await repo.findRecentByAppId({ appId: longAppId, limit: 10 });
+          expect(longItems).toHaveLength(2);
+          await expect(
+            repo.updateTextById({
+              id: longItems[0]!._id,
+              appId: longAppId,
+              data: { text: longItems[1]!.text }
+            })
+          ).rejects.toBeInstanceOf(DbUniqueConflictError);
+        }
 
         // 2. 再次批量写入：忽略已存在重复项，只计数新增项
         const secondInsert = await repo.createManyIgnoreDuplicates({
@@ -245,12 +378,8 @@ describe('ChatInputGuideRepository live contract (Phase 1A MongoDB)', () => {
         expect(await repo.countByAppId({ appId: appId2 })).toBe(2);
       });
 
-      it('handles multi-chunk batch inserts (>500) with duplicates and never swallows non-duplicate write errors', async () => {
+      it('handles multi-chunk batch inserts (>500) with duplicates and preserves error propagation', async () => {
         const appId = createEntityId();
-        const model = getDbRuntime().bindMongoModel<
-          ChatInputGuideMongoDoc,
-          Model<ChatInputGuideMongoDoc>
-        >(chatInputGuideMongoCollection);
 
         await repo.createManyIgnoreDuplicates({
           data: {
@@ -272,6 +401,15 @@ describe('ChatInputGuideRepository live contract (Phase 1A MongoDB)', () => {
         });
         expect(inserted).toBe(DEFAULT_MONGO_INSERT_CHUNK_SIZE + 10 - 3);
         expect(await repo.countByAppId({ appId })).toBe(DEFAULT_MONGO_INSERT_CHUNK_SIZE + 10);
+
+        if (ctx.dialect !== 'mongo') {
+          return;
+        }
+
+        const model = getDbRuntime().bindMongoModel<
+          ChatInputGuideMongoDoc,
+          Model<ChatInputGuideMongoDoc>
+        >(chatInputGuideMongoCollection);
 
         // 非重复键异常（例如网络/校验/混合 writeErrors 含非 11000 或 writeConcernErrors）严禁被静默吞掉
         const insertManySpy = vi.spyOn(model, 'insertMany');
@@ -386,48 +524,83 @@ describe('ChatInputGuideRepository live contract (Phase 1A MongoDB)', () => {
         const validId = createEntityId();
         const corruptedId = createEntityId();
 
-        await ctx.insertRawRow({
-          table: ChatInputGuideCollectionName,
-          row: {
-            _id: new Types.ObjectId(nullTextId),
-            appId: new Types.ObjectId(appId),
-            text: null,
-            __v: 0
-          }
-        });
-        // MongoDB 唯一索引将缺失字段与 null 均视作 null，因此将缺失 text 样本放在独立 appId 下验证。
-        await ctx.insertRawRow({
-          table: ChatInputGuideCollectionName,
-          row: {
-            _id: new Types.ObjectId(missingTextId),
-            appId: new Types.ObjectId(appMissingId)
-          }
-        });
-        await ctx.insertRawRow({
-          table: ChatInputGuideCollectionName,
-          row: {
-            _id: new Types.ObjectId(validId),
-            appId: new Types.ObjectId(appId),
-            text: 'healthy-guide'
-          }
-        });
-        await ctx.insertRawRow({
-          table: ChatInputGuideCollectionName,
-          row: {
-            _id: new Types.ObjectId(corruptedId),
-            appId: new Types.ObjectId(appId),
-            text: { bad: 'not-a-string' }
-          }
-        });
+        await ctx.insertRawRow(
+          ctx.dialect === 'mongo'
+            ? {
+                table: ChatInputGuideCollectionName,
+                row: {
+                  _id: new Types.ObjectId(nullTextId),
+                  appId: new Types.ObjectId(appId),
+                  text: null,
+                  __v: 0
+                }
+              }
+            : {
+                table: ChatInputGuideTableName,
+                row: {
+                  _id: nullTextId,
+                  app_id: appId,
+                  text: null
+                }
+              }
+        );
+        // 唯一索引将缺失字段与 null 均视作 NULL，因此将第二条缺失 text 样本放在独立 appId 下验证。
+        await ctx.insertRawRow(
+          ctx.dialect === 'mongo'
+            ? {
+                table: ChatInputGuideCollectionName,
+                row: {
+                  _id: new Types.ObjectId(missingTextId),
+                  appId: new Types.ObjectId(appMissingId)
+                }
+              }
+            : {
+                table: ChatInputGuideTableName,
+                row: {
+                  _id: missingTextId,
+                  app_id: appMissingId,
+                  text: null
+                }
+              }
+        );
+        await ctx.insertRawRow(
+          ctx.dialect === 'mongo'
+            ? {
+                table: ChatInputGuideCollectionName,
+                row: {
+                  _id: new Types.ObjectId(validId),
+                  appId: new Types.ObjectId(appId),
+                  text: 'healthy-guide'
+                }
+              }
+            : {
+                table: ChatInputGuideTableName,
+                row: {
+                  _id: validId,
+                  app_id: appId,
+                  text: 'healthy-guide'
+                }
+              }
+        );
+        if (ctx.dialect === 'mongo') {
+          await ctx.insertRawRow({
+            table: ChatInputGuideCollectionName,
+            row: {
+              _id: new Types.ObjectId(corruptedId),
+              appId: new Types.ObjectId(appId),
+              text: { bad: 'not-a-string' }
+            }
+          });
+        }
 
         // 单行读取解析边界：对非字符串损坏记录 Fail-Fast 抛 DbRecordCorruptedError
         expect(() =>
           parseRepoRow({
-            table: ChatInputGuideCollectionName,
+            table: ctx.dialect === 'mongo' ? ChatInputGuideCollectionName : ChatInputGuideTableName,
             schema: ChatInputGuideReadSchema,
             row: {
-              _id: new Types.ObjectId(corruptedId),
-              appId: new Types.ObjectId(appId),
+              _id: ctx.dialect === 'mongo' ? new Types.ObjectId(corruptedId) : corruptedId,
+              appId: ctx.dialect === 'mongo' ? new Types.ObjectId(appId) : appId,
               text: 12345
             }
           })
@@ -439,55 +612,69 @@ describe('ChatInputGuideRepository live contract (Phase 1A MongoDB)', () => {
           list: [{ _id: missingTextId, appId: appMissingId, text: '' }]
         });
 
-        // 列表查询边界：历史 null text 归一为 ''，损坏行 Warn & Skip 不阻断列表
+        // 列表查询边界：历史 null text 归一为 ''；Mongo 损坏行 Warn & Skip 不阻断列表
         const errorSpy = vi.spyOn(getDbRuntime().getLogger(), 'error');
         try {
           const page = await repo.findPage({ appId });
-          expect(page.total).toBe(3);
-          expect(page.list).toEqual([
-            { _id: validId, appId, text: 'healthy-guide' },
-            { _id: nullTextId, appId, text: '' }
-          ]);
+          expect(page.total).toBe(ctx.dialect === 'mongo' ? 3 : 2);
+          expect(page.list).toHaveLength(2);
+          expect(page.list).toEqual(
+            expect.arrayContaining([
+              { _id: validId, appId, text: 'healthy-guide' },
+              { _id: nullTextId, appId, text: '' }
+            ])
+          );
 
           const recent = await repo.findRecentByAppId({ appId });
-          expect(recent).toEqual([
-            { _id: validId, appId, text: 'healthy-guide' },
-            { _id: nullTextId, appId, text: '' }
-          ]);
-          expect(errorSpy).toHaveBeenCalledTimes(2);
+          expect(recent).toEqual(
+            expect.arrayContaining([
+              { _id: validId, appId, text: 'healthy-guide' },
+              { _id: nullTextId, appId, text: '' }
+            ])
+          );
+          if (ctx.dialect === 'mongo') {
+            expect(errorSpy).toHaveBeenCalledTimes(2);
+          }
         } finally {
           errorSpy.mockRestore();
         }
       });
 
-      it('commits with afterCommit, safely runs createManyIgnoreDuplicates and runReadPair inside active tx, supports ordinary ClientSession, and rolls back on error', async () => {
+      it('commits with afterCommit, safely runs createManyIgnoreDuplicates and runReadPair inside active tx, and rolls back on error', async () => {
         const appId = createEntityId();
-        const model = getDbRuntime().bindMongoModel<
-          ChatInputGuideMongoDoc,
-          Model<ChatInputGuideMongoDoc>
-        >(chatInputGuideMongoCollection);
 
         await repo.createManyIgnoreDuplicates({
           data: { appId, textList: ['existing-before-tx'] }
         });
 
-        // 1. 普通非事务 ClientSession（inTransaction === false）透传
-        const plainSession = await model.db.startSession();
-        try {
-          const { session: nonTxSession } = createManagedDbSession({
-            dialect: 'mongo',
-            datasource: 'main',
-            nativeTx: plainSession
+        if (ctx.dialect === 'mongo') {
+          const model = getDbRuntime().bindMongoModel<
+            ChatInputGuideMongoDoc,
+            Model<ChatInputGuideMongoDoc>
+          >(chatInputGuideMongoCollection);
+          // 1. 普通非事务 ClientSession（inTransaction === false）透传
+          const plainSession = await model.db.startSession();
+          try {
+            const { session: nonTxSession } = createManagedDbSession({
+              dialect: 'mongo',
+              datasource: 'main',
+              nativeTx: plainSession
+            });
+            expect(
+              await repo.createManyIgnoreDuplicates({
+                data: { appId, textList: ['existing-before-tx', 'plain-session-item'] },
+                tx: nonTxSession
+              })
+            ).toBe(1);
+            expect(await repo.countByAppId({ appId, tx: nonTxSession })).toBe(2);
+          } finally {
+            await plainSession.endSession();
+          }
+        } else {
+          // OceanBase 下无需普通会话，直接保持同口径 2 条基线以与后续事务断言对齐
+          await repo.createManyIgnoreDuplicates({
+            data: { appId, textList: ['existing-before-tx', 'plain-session-item'] }
           });
-          expect(
-            await repo.createManyIgnoreDuplicates({
-              data: { appId, textList: ['existing-before-tx', 'plain-session-item'] },
-              tx: nonTxSession
-            })
-          ).toBe(1);
-          expect(await repo.countByAppId({ appId, tx: nonTxSession })).toBe(2);
-        } finally {
-          await plainSession.endSession();
         }
 
         // 2. 活跃事务：createManyIgnoreDuplicates 对已存在项先排查不触发 E11000 中止，runReadPair（findPage）串行读己之写，afterCommit 顺序触发
@@ -540,6 +727,24 @@ describe('ChatInputGuideRepository live contract (Phase 1A MongoDB)', () => {
 
         expect(abortedHook).not.toHaveBeenCalled();
         expect(await repo.countByAppId({ appId })).toBe(4);
+
+        if (ctx.dialect !== 'mongo') {
+          const longDup = `${'z'.repeat(12_000)}-dup-tx`;
+          await repo.createManyIgnoreDuplicates({ data: { appId, textList: [longDup] } });
+          const txInserted = await runInTransaction(async (tx) =>
+            repo.createManyIgnoreDuplicates({
+              data: { appId, textList: [longDup, `${longDup}-new`] },
+              tx
+            })
+          );
+          expect(txInserted).toBe(1);
+          return;
+        }
+
+        const model = getDbRuntime().bindMongoModel<
+          ChatInputGuideMongoDoc,
+          Model<ChatInputGuideMongoDoc>
+        >(chatInputGuideMongoCollection);
 
         // 4. 真实 MongoDB insertMany E11000 回放至活跃事务分支：
         //    - 普通文本与含未转义双引号文本（How many cm in 12"?）命中 appId_1_text_1 -> 均转 DbTransactionConflictError；
@@ -742,76 +947,5 @@ describe('ChatInputGuideRepository MongoDB legacy upgrade indexes, query plans &
     } finally {
       await harness.close();
     }
-  });
-
-  it('routes to fallbackMongo in OceanBase hybrid mode, derives mongo tx via repos, and rejects OceanBase/log DbSessions', async () => {
-    await runPhase1AHybridVerification({
-      collections: [chatInputGuideMongoCollection],
-      verify: async ({ getOceanBaseTxCalls, assertRejectsOceanBaseTx }) => {
-        const repo = injectRepo(ChatInputGuideRepoToken);
-        const appId = createEntityId();
-
-        // 1. 混合模式下优先通过 repos: [ChatInputGuideRepoToken] 自动推导 mongo 事务方言
-        const insertedViaRepos = await runInTransaction(
-          async (mongoTx) =>
-            repo.createManyIgnoreDuplicates({
-              data: { appId, textList: ['hybrid-1', 'hybrid-2'] },
-              tx: mongoTx
-            }),
-          { repos: [ChatInputGuideRepoToken] }
-        );
-        expect(insertedViaRepos).toBe(2);
-        expect(getOceanBaseTxCalls()).toBe(0);
-
-        // 回滚验证
-        await expect(
-          runInTransaction(
-            async (mongoTx) => {
-              await repo.deleteByAppId({ appId, tx: mongoTx });
-              throw new Error('simulated hybrid rollback');
-            },
-            { repos: [ChatInputGuideRepoToken] }
-          )
-        ).rejects.toThrow('simulated hybrid rollback');
-        expect(await repo.countByAppId({ appId })).toBe(2);
-        expect(getOceanBaseTxCalls()).toBe(0);
-
-        // 2. 混合模式下默认主方言事务走 oceanbase：传入所有 7 个仓储方法（含早退分支）均须 fail-closed
-        await assertRejectsOceanBaseTx((obTx) => repo.countByAppId({ appId: 'bad-id', tx: obTx }));
-        await assertRejectsOceanBaseTx((obTx) => repo.findPage({ appId: 'bad-id', tx: obTx }));
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.findRecentByAppId({ appId: 'bad-id', tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.createManyIgnoreDuplicates({ data: { appId, textList: [] }, tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.updateTextById({ id: 'bad-id', appId, data: { text: 'x' }, tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) => repo.deleteByIds({ appId, ids: [], tx: obTx }));
-        await assertRejectsOceanBaseTx((obTx) => repo.deleteByAppId({ appId: 'bad-id', tx: obTx }));
-
-        // 3. datasource: 'log' 的 DbSession 传入 main 仓储同样 fail-closed
-        const expectRejectsLogTx = async (
-          fn: (logTx: Parameters<Parameters<typeof runInTransaction>[0]>[0]) => Promise<unknown>
-        ) => {
-          await expect(
-            runInTransaction(fn, { dialect: 'mongo', datasource: 'log' })
-          ).rejects.toThrow(/datasource mismatch/i);
-        };
-
-        await expectRejectsLogTx((logTx) => repo.countByAppId({ appId: 'bad-id', tx: logTx }));
-        await expectRejectsLogTx((logTx) => repo.findPage({ appId: 'bad-id', tx: logTx }));
-        await expectRejectsLogTx((logTx) => repo.findRecentByAppId({ appId: 'bad-id', tx: logTx }));
-        await expectRejectsLogTx((logTx) =>
-          repo.createManyIgnoreDuplicates({ data: { appId, textList: [] }, tx: logTx })
-        );
-        await expectRejectsLogTx((logTx) =>
-          repo.updateTextById({ id: 'bad-id', appId, data: { text: 'x' }, tx: logTx })
-        );
-        await expectRejectsLogTx((logTx) => repo.deleteByIds({ appId, ids: [], tx: logTx }));
-        await expectRejectsLogTx((logTx) => repo.deleteByAppId({ appId: 'bad-id', tx: logTx }));
-      }
-    });
   });
 });

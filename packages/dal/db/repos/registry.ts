@@ -7,11 +7,18 @@ import { aiModelCatalogMongoCollection } from './aiModelCatalog/mongo/schema';
 import { appMongoCollection } from './app/mongo/schema';
 import { appChatLogMongoCollection } from './appChatLog/mongo/schema';
 import { appLogKeysMongoCollection } from './appLogKeys/mongo/schema';
+import { APP_LOG_KEYS_OCEANBASE_DDL } from './appLogKeys/oceanbase/table';
 import { appRecordMongoCollection } from './appRecord/mongo/schema';
+import { APP_RECORD_OCEANBASE_DDL } from './appRecord/oceanbase/table';
 import { appRegistrationMongoCollection } from './appRegistration/mongo/schema';
 import { APP_REGISTRATION_OCEANBASE_DDL } from './appRegistration/oceanbase/table';
 import { appTemplateMongoCollection } from './appTemplate/mongo/schema';
+import {
+  APP_TEMPLATE_OCEANBASE_DDL,
+  APP_TEMPLATE_TAG_OCEANBASE_DDL
+} from './appTemplate/oceanbase/table';
 import { appTemplateTypeMongoCollection } from './appTemplateType/mongo/schema';
+import { APP_TEMPLATE_TYPE_OCEANBASE_DDL } from './appTemplateType/oceanbase/table';
 import { appVersionMongoCollection } from './appVersion/mongo/schema';
 import { chatMongoCollection } from './chat/mongo/schema';
 import { chatCheckpointMongoCollection } from './chatCheckpoint/mongo/schema';
@@ -21,6 +28,7 @@ import {
   CHAT_FAVOURITE_APP_TAG_OCEANBASE_DDL
 } from './chatFavouriteApp/oceanbase/table';
 import { chatInputGuideMongoCollection } from './chatInputGuide/mongo/schema';
+import { CHAT_INPUT_GUIDE_OCEANBASE_DDL } from './chatInputGuide/oceanbase/table';
 import { chatItemMongoCollection } from './chatItem/mongo/schema';
 import { chatItemResponseMongoCollection } from './chatItemResponse/mongo/schema';
 import { chatSettingMongoCollection } from './chatSetting/mongo/schema';
@@ -59,6 +67,7 @@ import { opsPerfEventMongoCollection } from './opsPerfEvent/mongo/schema';
 import { orgMongoCollection } from './org/mongo/schema';
 import { orgMemberMongoCollection } from './orgMember/mongo/schema';
 import { outLinkMongoCollection } from './outLink/mongo/schema';
+import { OUT_LINK_OCEANBASE_DDL } from './outLink/oceanbase/table';
 import { pluginToolSecretMongoCollection } from './pluginToolSecret/mongo/schema';
 import { resourcePermissionMongoCollection } from './resourcePermission/mongo/schema';
 import { s3DownloadAliasMongoCollection } from './s3DownloadAlias/mongo/schema';
@@ -173,6 +182,13 @@ export const coreMongoCollections: readonly MongoCollectionDefinition<unknown>[]
 /** 开源主仓已迁入 `@fastgpt/dal` 的 OceanBase 原生建表 DDL 列表（供测试环境初始化使用）。 */
 export const coreOceanBaseDdls: readonly string[] = [
   APP_REGISTRATION_OCEANBASE_DDL,
+  APP_RECORD_OCEANBASE_DDL,
+  APP_LOG_KEYS_OCEANBASE_DDL,
+  APP_TEMPLATE_TYPE_OCEANBASE_DDL,
+  APP_TEMPLATE_OCEANBASE_DDL,
+  APP_TEMPLATE_TAG_OCEANBASE_DDL,
+  CHAT_INPUT_GUIDE_OCEANBASE_DDL,
+  OUT_LINK_OCEANBASE_DDL,
   OPEN_API_TAG_OCEANBASE_DDL,
   OPEN_API_OCEANBASE_DDL,
   OPEN_API_KEY_TAG_OCEANBASE_DDL,

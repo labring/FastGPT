@@ -1,70 +1,417 @@
 import { Schema, Types, type Model } from 'mongoose';
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { UserTagsSchema } from '@fastgpt/global/support/user/type';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { UserTagsEnum, UserTagsSchema } from '@fastgpt/global/support/user/type';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DbRecordCorruptedError } from '@fastgpt/dal/db/errors';
+import {
+  DbConfigurationError,
+  DbRecordCorruptedError,
+  DbUniqueConflictError
+} from '@fastgpt/dal/db/errors';
 import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
 import { unwrapMongoSession } from '@fastgpt/dal/db/mongo/session';
-import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
+import { coreOceanBaseDdls } from '@fastgpt/dal/db/repos/registry';
+import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
-  assertPhase1APureOceanBaseFailClosed,
   captureAndExplainMongoQuery,
   createContractBackends,
+  createMockOceanBaseKysely,
   createMongoTestHarness,
   inspectMongoExplainResult,
-  runPhase1AHybridVerification
+  type ContractBackendContext
 } from '@fastgpt/dal/testing';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { AppTemplateRepoToken } from '@fastgpt/dal/db/repos/appTemplate/repo';
 import {
   AppTemplateCollectionName,
   appTemplateMongoCollection,
   type AppTemplateDoc
 } from '../../../../db/repos/appTemplate/mongo/schema';
+import {
+  APP_TEMPLATE_OCEANBASE_DDL,
+  APP_TEMPLATE_TAG_OCEANBASE_DDL,
+  AppTemplateTableName,
+  AppTemplateTagTableName
+} from '../../../../db/repos/appTemplate/oceanbase/table';
 
-describe('AppTemplateRepository Phase 1A dialect, legacy schema, index & contract guards', () => {
+describe('AppTemplateRepository OceanBase DDL & L0 SQL behavior', () => {
   afterEach(async () => {
     await closeDbRuntime();
   });
 
-  it('fails closed with DbConfigurationError under pure oceanbase dialect across all methods', async () => {
-    const repo = injectRepo(AppTemplateRepoToken);
+  it('declares parent + app_template_tags OceanBase DDLs and registers dual backends', () => {
+    expect(APP_TEMPLATE_OCEANBASE_DDL).toContain('CREATE TABLE IF NOT EXISTS `app_templates`');
+    expect(APP_TEMPLATE_OCEANBASE_DDL).toContain('`has_tags` TINYINT(1) NOT NULL DEFAULT 0');
+    expect(APP_TEMPLATE_OCEANBASE_DDL).toContain(
+      'UNIQUE KEY `fg_app_tpl_template_id` (`template_id`)'
+    );
+    expect(APP_TEMPLATE_OCEANBASE_DDL).toContain('DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;');
 
-    await assertPhase1APureOceanBaseFailClosed({
-      invocations: [
-        () => repo.listAll(),
-        () => repo.listTemplateIds(),
-        () => repo.findByTemplateId({ templateId: 'commercial-x' }),
-        () => repo.findMetaByTemplateId({ templateId: 'commercial-x' }),
-        () =>
-          repo.create({
-            templateId: 'commercial-x',
-            name: 'Template X',
-            type: 'advanced',
-            workflow: { nodes: [], edges: [] }
-          }),
-        () => repo.upsertByTemplateId({ templateId: 'commercial-x', isActive: true }),
-        () => repo.updateOrders({ items: [] }),
-        () => repo.updateQuickTemplateFlags({ updates: [] }),
-        () => repo.deleteByTemplateId({ templateId: 'commercial-x' }),
-        () => repo.deleteByTag({ tag: 'agent' })
-      ],
-      expectedMessagePattern: /AppTemplateRepository/
-    });
-  });
+    expect(APP_TEMPLATE_TAG_OCEANBASE_DDL).toContain(
+      'CREATE TABLE IF NOT EXISTS `app_template_tags`'
+    );
+    expect(APP_TEMPLATE_TAG_OCEANBASE_DDL).toContain(
+      'PRIMARY KEY (`template_row_id`, `tag_order`)'
+    );
+    expect(APP_TEMPLATE_TAG_OCEANBASE_DDL).toContain(
+      'KEY `fg_app_tpl_tags_tag` (`tag`, `template_row_id`)'
+    );
 
-  it('registers only mongo backend in Phase 1A even when FASTGPT_TEST_REQUIRED_OCEANBASE=1', () => {
     const backends = createContractBackends({
       mongoCollections: [appTemplateMongoCollection],
+      oceanBaseTables: [AppTemplateTableName, AppTemplateTagTableName],
+      oceanBaseDdls: coreOceanBaseDdls,
       env: {
         FASTGPT_TEST_OCEANBASE_URI: 'mysql://root@127.0.0.1:2881/test',
         FASTGPT_TEST_REQUIRED_OCEANBASE: '1'
       }
     });
+    expect(backends.map((entry) => entry.name)).toEqual(['mongo', 'oceanbase']);
+  });
 
-    expect(backends.map((entry) => entry.name)).toEqual(['mongo']);
+  it('compiles OceanBase Kysely queries and rejects cross-dialect / log DbSessions across all methods', async () => {
+    const id1 = createEntityId();
+
+    const { db, queries } = createMockOceanBaseKysely((q) => {
+      if (q.sql.includes('from `app_template_tags`')) {
+        if (q.sql.includes('distinct')) {
+          return { rows: [] };
+        }
+        return { rows: [{ template_row_id: id1, tag_order: 0, tag: 'agent' }] };
+      }
+      if (q.sql.startsWith('select')) {
+        return {
+          rows: [
+            {
+              _id: id1,
+              template_id: 'tpl-1',
+              name: 'Template 1',
+              intro: null,
+              avatar: null,
+              author: null,
+              has_tags: 1,
+              type: 'advanced',
+              is_active: 1,
+              is_promoted: null,
+              promote_tags: null,
+              hide_tags: null,
+              recommend_text: null,
+              experience_url: null,
+              user_guide: null,
+              is_quick_template: 0,
+              sort_order: -1,
+              workflow: { nodes: [], edges: [] }
+            }
+          ]
+        };
+      }
+      return { rows: [], numAffectedRows: 1n };
+    });
+
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => db,
+      transactionRunner: async ({ execute }) => execute(db)
+    });
+
+    const repo = injectRepo(AppTemplateRepoToken);
+    const found = await repo.findByTemplateId({ templateId: 'tpl-1' });
+    expect(found?.tags).toEqual(['agent']);
+    expect(found?.isActive).toBe(true);
+    expect(found?.isQuickTemplate).toBe(false);
+    expect(queries.some((q) => q.sql.includes('from `app_template_tags`'))).toBe(true);
+
+    const foreignMongoSession = createManagedDbSession({
+      dialect: 'mongo',
+      datasource: 'main',
+      nativeTx: {}
+    }).session;
+    const logSession = createManagedDbSession({
+      dialect: 'oceanbase',
+      datasource: 'log',
+      nativeTx: {}
+    }).session;
+
+    await expect(repo.listAll({ tx: foreignMongoSession })).rejects.toThrow(
+      /DbSession dialect mismatch/
+    );
+    await expect(repo.listTemplateIds({ tx: foreignMongoSession })).rejects.toThrow(
+      /DbSession dialect mismatch/
+    );
+    await expect(
+      repo.findByTemplateId({ templateId: 'tpl-1', tx: foreignMongoSession })
+    ).rejects.toThrow(/DbSession dialect mismatch/);
+    await expect(
+      repo.findMetaByTemplateId({ templateId: 'tpl-1', tx: foreignMongoSession })
+    ).rejects.toThrow(/DbSession dialect mismatch/);
+    await expect(
+      repo.create({
+        templateId: 'tpl-new',
+        name: 'T',
+        type: 'advanced',
+        workflow: { nodes: [], edges: [] },
+        tx: foreignMongoSession
+      })
+    ).rejects.toThrow(/DbSession dialect mismatch/);
+    await expect(
+      repo.upsertByTemplateId({ templateId: 'tpl-1', isActive: false, tx: foreignMongoSession })
+    ).rejects.toThrow(/DbSession dialect mismatch/);
+    await expect(repo.updateOrders({ items: [], tx: foreignMongoSession })).rejects.toThrow(
+      /DbSession dialect mismatch/
+    );
+    await expect(
+      repo.updateQuickTemplateFlags({ updates: [], tx: foreignMongoSession })
+    ).rejects.toThrow(/DbSession dialect mismatch/);
+    await expect(
+      repo.deleteByTemplateId({ templateId: 'tpl-1', tx: foreignMongoSession })
+    ).rejects.toThrow(/DbSession dialect mismatch/);
+    await expect(repo.deleteByTag({ tag: 'agent', tx: foreignMongoSession })).rejects.toThrow(
+      /DbSession dialect mismatch/
+    );
+
+    await expect(repo.listAll({ tx: logSession })).rejects.toThrow(/datasource mismatch/i);
+    await expect(repo.listTemplateIds({ tx: logSession })).rejects.toThrow(/datasource mismatch/i);
+    await expect(repo.findByTemplateId({ templateId: 'tpl-1', tx: logSession })).rejects.toThrow(
+      /datasource mismatch/i
+    );
+    await expect(
+      repo.findMetaByTemplateId({ templateId: 'tpl-1', tx: logSession })
+    ).rejects.toThrow(/datasource mismatch/i);
+    await expect(
+      repo.create({
+        templateId: 'tpl-new',
+        name: 'T',
+        type: 'advanced',
+        workflow: { nodes: [], edges: [] },
+        tx: logSession
+      })
+    ).rejects.toThrow(/datasource mismatch/i);
+    await expect(
+      repo.upsertByTemplateId({ templateId: 'tpl-1', isActive: false, tx: logSession })
+    ).rejects.toThrow(/datasource mismatch/i);
+    await expect(repo.updateOrders({ items: [], tx: logSession })).rejects.toThrow(
+      /datasource mismatch/i
+    );
+    await expect(repo.updateQuickTemplateFlags({ updates: [], tx: logSession })).rejects.toThrow(
+      /datasource mismatch/i
+    );
+    await expect(repo.deleteByTemplateId({ templateId: 'tpl-1', tx: logSession })).rejects.toThrow(
+      /datasource mismatch/i
+    );
+    await expect(repo.deleteByTag({ tag: 'agent', tx: logSession })).rejects.toThrow(
+      /datasource mismatch/i
+    );
+
+    const cachedRepo = AppTemplateRepoToken.resolveFactory('oceanbase')(getDbRuntime('oceanbase'));
+    await closeDbRuntime();
+    await expect(cachedRepo.listAll()).rejects.toThrow(DbConfigurationError);
+  });
+});
+
+describe('AppTemplateRepository dual-engine live contract (MongoDB + OceanBase/SeekDB)', () => {
+  const backends = createContractBackends({
+    mongoCollections: [appTemplateMongoCollection],
+    oceanBaseTables: [AppTemplateTableName, AppTemplateTagTableName],
+    oceanBaseDdls: coreOceanBaseDdls
+  });
+
+  for (const backend of backends) {
+    describe(`[${backend.name}]`, () => {
+      let ctx!: ContractBackendContext;
+      const repo = injectRepo(AppTemplateRepoToken);
+
+      beforeAll(async () => {
+        ctx = await backend.setup();
+      }, 120_000);
+
+      beforeEach(async () => {
+        await ctx.clearAll();
+      });
+
+      afterAll(async () => {
+        await backend.teardown();
+      }, 60_000);
+
+      it('supports create, tags vs undefined semantics, unsetFields, order/quick-template updates, and cascade deletes', async () => {
+        const noTags = await repo.create({
+          templateId: 'tpl-no-tags',
+          name: 'No Tags',
+          intro: null,
+          avatar: '/imgs/no-tags.png',
+          type: 'advanced',
+          workflow: { nodes: [], edges: [] }
+        });
+        expect(noTags.order).toBe(-1);
+        expect(noTags.tags).toBeUndefined();
+
+        const emptyTags = await repo.create({
+          templateId: 'tpl-empty-tags',
+          name: 'Empty Tags',
+          tags: [],
+          type: 'simple',
+          promoteTags: [UserTagsEnum.wecom],
+          userGuide: { type: 'markdown', content: 'Guide' },
+          order: 5,
+          workflow: { nodes: [], edges: [] }
+        });
+        expect(emptyTags.tags).toEqual([]);
+
+        const withTags = await repo.create({
+          templateId: 'tpl-with-tags',
+          name: 'With Tags',
+          tags: ['writing', 'coding', 'writing'],
+          type: 'advanced',
+          order: 1,
+          workflow: { nodes: [], edges: [] }
+        });
+        expect(withTags.tags).toEqual(['writing', 'coding', 'writing']);
+
+        if (ctx.dialect !== 'mongo') {
+          await expect(
+            repo.create({
+              templateId: 'tpl-with-tags',
+              name: 'Duplicate',
+              type: 'advanced',
+              workflow: { nodes: [], edges: [] }
+            })
+          ).rejects.toBeInstanceOf(DbUniqueConflictError);
+        }
+
+        const listed = await repo.listAll({ batchSize: 1 });
+        expect(listed.map((r) => r.templateId)).toEqual([
+          'tpl-no-tags',
+          'tpl-with-tags',
+          'tpl-empty-tags'
+        ]);
+        expect(listed[0]?.tags).toBeUndefined();
+        expect(listed[1]?.tags).toEqual(['writing', 'coding', 'writing']);
+        expect(listed[2]?.tags).toEqual([]);
+
+        // upsertByTemplateId：新建返回 null；更新返回旧元信息并正确处理 unsetFields + userGuide: null
+        const firstUpsertMeta = await repo.upsertByTemplateId({
+          templateId: 'community-1',
+          name: 'Community',
+          isActive: true,
+          unsetFields: ['name', 'workflow', 'tags']
+        });
+        expect(firstUpsertMeta).toBeNull();
+
+        const beforeMeta = await repo.upsertByTemplateId({
+          templateId: 'tpl-empty-tags',
+          name: 'Updated Name',
+          tags: ['new-tag'],
+          userGuide: null,
+          unsetFields: ['intro', 'workflow']
+        });
+        expect(beforeMeta).toEqual({
+          _id: emptyTags._id,
+          templateId: 'tpl-empty-tags',
+          name: 'Empty Tags',
+          avatar: undefined
+        });
+
+        const updatedEmpty = await repo.findByTemplateId({ templateId: 'tpl-empty-tags' });
+        expect(updatedEmpty?.name).toBe('Updated Name');
+        expect(updatedEmpty?.tags).toEqual(['new-tag']);
+        expect(updatedEmpty?.userGuide).toBeUndefined();
+        expect(updatedEmpty?.workflow).toBeUndefined();
+        expect(updatedEmpty?.order).toBe(5);
+
+        await repo.updateOrders({
+          items: [
+            { templateId: 'tpl-no-tags', order: 20 },
+            { templateId: 'tpl-empty-tags', order: 2, unsetFields: ['tags'] },
+            { templateId: 'community-order-only', order: -10, unsetFields: ['name', 'tags'] }
+          ]
+        });
+        const afterOrderUpdate = await repo.findByTemplateId({ templateId: 'tpl-empty-tags' });
+        expect(afterOrderUpdate?.order).toBe(2);
+        expect(afterOrderUpdate?.tags).toBeUndefined();
+
+        await repo.updateQuickTemplateFlags({
+          updates: [
+            { templateId: 'tpl-no-tags', isQuickTemplate: true },
+            { templateId: 'non-existent-no-upsert', isQuickTemplate: true, upsert: false },
+            {
+              templateId: 'community-quick-upsert',
+              isQuickTemplate: true,
+              upsert: true,
+              unsetFields: ['tags']
+            }
+          ]
+        });
+        expect((await repo.findByTemplateId({ templateId: 'tpl-no-tags' }))?.isQuickTemplate).toBe(
+          true
+        );
+        expect(await repo.findByTemplateId({ templateId: 'non-existent-no-upsert' })).toBeNull();
+        expect(
+          (await repo.findByTemplateId({ templateId: 'community-quick-upsert' }))?.isQuickTemplate
+        ).toBe(true);
+
+        const deletedMeta = await repo.deleteByTemplateId({ templateId: 'tpl-no-tags' });
+        expect(deletedMeta?._id).toBe(noTags._id);
+        expect(await repo.findByTemplateId({ templateId: 'tpl-no-tags' })).toBeNull();
+
+        expect(await repo.deleteByTag({ tag: 'writing' })).toBe(1);
+        expect(await repo.findByTemplateId({ templateId: 'tpl-with-tags' })).toBeNull();
+        expect(await repo.findMetaByTemplateId({ templateId: 'community-1' })).not.toBeNull();
+      });
+
+      it('commits with afterCommit and rolls back cleanly across parent + tags tables', async () => {
+        const events: string[] = [];
+        await runInTransaction(
+          async (tx) => {
+            await repo.create({
+              templateId: 'tx-tpl',
+              name: 'Tx Template',
+              tags: ['tx-tag'],
+              type: 'advanced',
+              workflow: { nodes: [], edges: [] },
+              tx
+            });
+            tx.afterCommit(() => {
+              events.push('committed');
+            });
+          },
+          { repos: [AppTemplateRepoToken] }
+        );
+        expect(events).toEqual(['committed']);
+        expect((await repo.findByTemplateId({ templateId: 'tx-tpl' }))?.tags).toEqual(['tx-tag']);
+
+        await expect(
+          runInTransaction(
+            async (tx) => {
+              await repo.upsertByTemplateId({
+                templateId: 'tx-tpl',
+                tags: ['mutated'],
+                tx
+              });
+              await repo.create({
+                templateId: 'tx-rollback',
+                name: 'Should Rollback',
+                tags: ['rb-tag'],
+                type: 'advanced',
+                workflow: { nodes: [], edges: [] },
+                tx
+              });
+              throw new Error('force appTemplate rollback');
+            },
+            { repos: [AppTemplateRepoToken] }
+          )
+        ).rejects.toThrow('force appTemplate rollback');
+
+        expect((await repo.findByTemplateId({ templateId: 'tx-tpl' }))?.tags).toEqual(['tx-tag']);
+        expect(await repo.findByTemplateId({ templateId: 'tx-rollback' })).toBeNull();
+      });
+    });
+  }
+});
+
+describe('AppTemplateRepository MongoDB legacy upgrade index & IXSCAN guards', () => {
+  afterEach(async () => {
+    await closeDbRuntime();
   });
 
   it('upgrades legacy index in place, preserves historical data tolerance, uses IXSCAN and forwards nativeTx', async () => {
@@ -537,15 +884,25 @@ describe('AppTemplateRepository Phase 1A dialect, legacy schema, index & contrac
             await repo.deleteByTag({ tag: 'tx-tag', tx });
             await repo.deleteByTemplateId({ templateId: 'commercial-tx-1', tx });
 
-            expect(createTxSpy.mock.calls[0]?.[1]?.session).toBe(expectedSession);
+            const getCallSession = (
+              call: readonly unknown[] | undefined,
+              index: number
+            ): unknown => {
+              const opts = call?.[index];
+              return typeof opts === 'object' && opts !== null && 'session' in opts
+                ? opts.session
+                : undefined;
+            };
+
+            expect(getCallSession(createTxSpy.mock.calls[0], 1)).toBe(expectedSession);
             expect(findOneAndUpdateTxSpy.mock.calls[0]?.[2]?.session).toBe(expectedSession);
             expect(bulkWriteTxSpy.mock.calls[0]?.[1]?.session).toBe(expectedSession);
             expect(bulkWriteTxSpy.mock.calls[1]?.[1]?.session).toBe(expectedSession);
-            expect(findOneTxSpy.mock.calls[0]?.[2]?.session).toBe(expectedSession);
-            expect(findOneTxSpy.mock.calls[1]?.[2]?.session).toBe(expectedSession);
-            expect(findTxSpy.mock.calls[0]?.[2]?.session).toBe(expectedSession);
-            expect(findTxSpy.mock.calls[1]?.[2]?.session).toBe(expectedSession);
-            expect(deleteManyTxSpy.mock.calls[0]?.[1]?.session).toBe(expectedSession);
+            expect(getCallSession(findOneTxSpy.mock.calls[0], 2)).toBe(expectedSession);
+            expect(getCallSession(findOneTxSpy.mock.calls[1], 2)).toBe(expectedSession);
+            expect(getCallSession(findTxSpy.mock.calls[0], 2)).toBe(expectedSession);
+            expect(getCallSession(findTxSpy.mock.calls[1], 2)).toBe(expectedSession);
+            expect(getCallSession(deleteManyTxSpy.mock.calls[0], 1)).toBe(expectedSession);
             expect(findOneAndDeleteTxSpy.mock.calls[0]?.[1]?.session).toBe(expectedSession);
           },
           { repos: [AppTemplateRepoToken] }
@@ -579,107 +936,5 @@ describe('AppTemplateRepository Phase 1A dialect, legacy schema, index & contrac
     } finally {
       await harness.close();
     }
-  });
-
-  it('routes to fallbackMongo in OceanBase hybrid mode and rejects OceanBase/log DbSessions', async () => {
-    await runPhase1AHybridVerification({
-      collections: [appTemplateMongoCollection],
-      verify: async ({ getOceanBaseTxCalls, assertRejectsOceanBaseTx }) => {
-        const repo = injectRepo(AppTemplateRepoToken);
-
-        const created = await runInTransaction(
-          async (mongoTx) =>
-            repo.create({
-              templateId: 'commercial-hybrid',
-              name: 'Hybrid Template',
-              tags: ['hybrid-tag'],
-              type: 'advanced',
-              workflow: { nodes: [], edges: [] },
-              tx: mongoTx
-            }),
-          { repos: [AppTemplateRepoToken] }
-        );
-        expect(created.templateId).toBe('commercial-hybrid');
-        expect(getOceanBaseTxCalls()).toBe(0);
-
-        await expect(
-          runInTransaction(
-            async (mongoTx) => {
-              await repo.deleteByTemplateId({ templateId: 'commercial-hybrid', tx: mongoTx });
-              throw new Error('simulated hybrid rollback');
-            },
-            { repos: [AppTemplateRepoToken] }
-          )
-        ).rejects.toThrow('simulated hybrid rollback');
-        expect(await repo.findByTemplateId({ templateId: 'commercial-hybrid' })).not.toBeNull();
-        expect(getOceanBaseTxCalls()).toBe(0);
-
-        await assertRejectsOceanBaseTx((obTx) => repo.listAll({ tx: obTx }));
-        await assertRejectsOceanBaseTx((obTx) => repo.listTemplateIds({ tx: obTx }));
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.findByTemplateId({ templateId: 'commercial-hybrid', tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.findMetaByTemplateId({ templateId: 'commercial-hybrid', tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.create({
-            templateId: 'commercial-ob-reject',
-            name: 'OB Reject',
-            type: 'advanced',
-            workflow: { nodes: [], edges: [] },
-            tx: obTx
-          })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.upsertByTemplateId({ templateId: 'commercial-hybrid', isActive: false, tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) => repo.updateOrders({ items: [], tx: obTx }));
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.updateQuickTemplateFlags({ updates: [], tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.deleteByTemplateId({ templateId: 'commercial-hybrid', tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) => repo.deleteByTag({ tag: 'hybrid-tag', tx: obTx }));
-
-        const expectRejectsLogTx = async (
-          fn: (logTx: Parameters<Parameters<typeof runInTransaction>[0]>[0]) => Promise<unknown>
-        ) => {
-          await expect(
-            runInTransaction(fn, { dialect: 'mongo', datasource: 'log' })
-          ).rejects.toThrow(/datasource mismatch/i);
-        };
-
-        await expectRejectsLogTx((logTx) => repo.listAll({ tx: logTx }));
-        await expectRejectsLogTx((logTx) => repo.listTemplateIds({ tx: logTx }));
-        await expectRejectsLogTx((logTx) =>
-          repo.findByTemplateId({ templateId: 'commercial-hybrid', tx: logTx })
-        );
-        await expectRejectsLogTx((logTx) =>
-          repo.findMetaByTemplateId({ templateId: 'commercial-hybrid', tx: logTx })
-        );
-        await expectRejectsLogTx((logTx) =>
-          repo.create({
-            templateId: 'commercial-log-reject',
-            name: 'Log Reject',
-            type: 'advanced',
-            workflow: { nodes: [], edges: [] },
-            tx: logTx
-          })
-        );
-        await expectRejectsLogTx((logTx) =>
-          repo.upsertByTemplateId({ templateId: 'commercial-hybrid', isActive: false, tx: logTx })
-        );
-        await expectRejectsLogTx((logTx) => repo.updateOrders({ items: [], tx: logTx }));
-        await expectRejectsLogTx((logTx) =>
-          repo.updateQuickTemplateFlags({ updates: [], tx: logTx })
-        );
-        await expectRejectsLogTx((logTx) =>
-          repo.deleteByTemplateId({ templateId: 'commercial-hybrid', tx: logTx })
-        );
-        await expectRejectsLogTx((logTx) => repo.deleteByTag({ tag: 'hybrid-tag', tx: logTx }));
-      }
-    });
   });
 });

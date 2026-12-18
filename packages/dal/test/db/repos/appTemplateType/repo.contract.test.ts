@@ -1,56 +1,288 @@
 import { Schema, Types, type Model } from 'mongoose';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DbRecordCorruptedError } from '@fastgpt/dal/db/errors';
+import { DbConfigurationError, DbRecordCorruptedError } from '@fastgpt/dal/db/errors';
 import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
 import { unwrapMongoSession } from '@fastgpt/dal/db/mongo/session';
-import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
+import { coreOceanBaseDdls } from '@fastgpt/dal/db/repos/registry';
+import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
-  assertPhase1APureOceanBaseFailClosed,
   createContractBackends,
+  createMockOceanBaseKysely,
   createMongoTestHarness,
-  runPhase1AHybridVerification
+  type ContractBackendContext
 } from '@fastgpt/dal/testing';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { AppTemplateTypeRepoToken } from '@fastgpt/dal/db/repos/appTemplateType/repo';
 import {
   AppTemplateTypeCollectionName,
   appTemplateTypeMongoCollection,
   type AppTemplateTypeDoc
 } from '../../../../db/repos/appTemplateType/mongo/schema';
+import {
+  APP_TEMPLATE_TYPE_OCEANBASE_DDL,
+  AppTemplateTypeTableName
+} from '../../../../db/repos/appTemplateType/oceanbase/table';
 
-describe('AppTemplateTypeRepository Phase 1A dialect, legacy schema & contract guards', () => {
+describe('AppTemplateTypeRepository OceanBase DDL & L0 SQL behavior', () => {
   afterEach(async () => {
     await closeDbRuntime();
   });
 
-  it('fails closed with DbConfigurationError under pure oceanbase dialect across all methods', async () => {
-    const repo = injectRepo(AppTemplateTypeRepoToken);
+  it('declares native OceanBase utf8mb4_bin DDL and registers dual backends', () => {
+    expect(APP_TEMPLATE_TYPE_OCEANBASE_DDL).toContain(
+      'CREATE TABLE IF NOT EXISTS `app_template_types`'
+    );
+    expect(APP_TEMPLATE_TYPE_OCEANBASE_DDL).toContain(
+      'UNIQUE KEY `fg_app_tpl_types_type_id` (`type_id`)'
+    );
+    expect(APP_TEMPLATE_TYPE_OCEANBASE_DDL).toContain(
+      'KEY `fg_app_tpl_types_order_id` (`type_order`, `_id`)'
+    );
+    expect(APP_TEMPLATE_TYPE_OCEANBASE_DDL).toContain(
+      'DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;'
+    );
 
-    await assertPhase1APureOceanBaseFailClosed({
-      invocations: [
-        () => repo.list(),
-        () => repo.findByTypeId({ typeId: 'agent' }),
-        () => repo.upsert({ typeId: 'agent', typeName: 'Agent' }),
-        () => repo.updateOrders({ types: [] }),
-        () => repo.deleteByTypeId({ typeId: 'agent' })
-      ],
-      expectedMessagePattern: /AppTemplateTypeRepository/
-    });
-  });
-
-  it('registers only mongo backend in Phase 1A even when FASTGPT_TEST_REQUIRED_OCEANBASE=1', () => {
     const backends = createContractBackends({
       mongoCollections: [appTemplateTypeMongoCollection],
+      oceanBaseTables: [AppTemplateTypeTableName],
+      oceanBaseDdls: coreOceanBaseDdls,
       env: {
         FASTGPT_TEST_OCEANBASE_URI: 'mysql://root@127.0.0.1:2881/test',
         FASTGPT_TEST_REQUIRED_OCEANBASE: '1'
       }
     });
+    expect(backends.map((entry) => entry.name)).toEqual(['mongo', 'oceanbase']);
+  });
 
-    expect(backends.map((entry) => entry.name)).toEqual(['mongo']);
+  it('compiles OceanBase Kysely queries and rejects cross-dialect / log DbSessions', async () => {
+    const id1 = createEntityId();
+    const id2 = createEntityId();
+
+    const { db, queries } = createMockOceanBaseKysely((q) => {
+      if (q.sql.startsWith('insert into')) {
+        return { rows: [], numAffectedRows: 1n };
+      }
+      if (q.sql.startsWith('select') && q.sql.includes('where `type_id` = ?')) {
+        return {
+          rows: [{ _id: id1, type_id: 'agent', type_name: 'Agent', type_order: null }]
+        };
+      }
+      if (q.sql.startsWith('select')) {
+        if (q.parameters.includes(id2)) {
+          return { rows: [] };
+        }
+        return {
+          rows: [
+            { _id: id1, type_id: 'agent', type_name: 'Agent', type_order: null },
+            { _id: id2, type_id: 'rag', type_name: 'RAG', type_order: -5 },
+            { _id: 'corrupted-id', type_id: 'bad', type_name: 'Bad', type_order: 1 }
+          ]
+        };
+      }
+      if (q.sql.startsWith('update') || q.sql.startsWith('delete from')) {
+        return { rows: [], numAffectedRows: 1n };
+      }
+      return { rows: [] };
+    });
+
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => db,
+      transactionRunner: async ({ execute }) => execute(db)
+    });
+
+    const repo = injectRepo(AppTemplateTypeRepoToken);
+    const upserted = await repo.upsert({ typeId: 'agent', typeName: 'Agent' });
+    expect(upserted).toEqual({ _id: id1, typeId: 'agent', typeName: 'Agent', typeOrder: 0 });
+    expect(queries.some((q) => q.sql.includes('on duplicate key update'))).toBe(true);
+
+    const listed = await repo.list({ batchSize: 10 });
+    expect(listed.map((row) => row.typeId)).toEqual(['agent', 'rag']);
+    expect(listed[0]?.typeOrder).toBe(0);
+
+    await repo.updateOrders({ types: [{ typeId: 'agent', typeOrder: 2 }] });
+    expect(await repo.deleteByTypeId({ typeId: 'agent' })).toBe(1);
+
+    const foreignMongoSession = createManagedDbSession({
+      dialect: 'mongo',
+      datasource: 'main',
+      nativeTx: {}
+    }).session;
+    const logSession = createManagedDbSession({
+      dialect: 'oceanbase',
+      datasource: 'log',
+      nativeTx: {}
+    }).session;
+
+    await expect(repo.list({ tx: foreignMongoSession })).rejects.toThrow(
+      /DbSession dialect mismatch/
+    );
+    await expect(repo.findByTypeId({ typeId: 'agent', tx: foreignMongoSession })).rejects.toThrow(
+      /DbSession dialect mismatch/
+    );
+    await expect(
+      repo.upsert({ typeId: 'agent', typeName: 'Agent', tx: foreignMongoSession })
+    ).rejects.toThrow(/DbSession dialect mismatch/);
+    await expect(repo.updateOrders({ types: [], tx: foreignMongoSession })).rejects.toThrow(
+      /DbSession dialect mismatch/
+    );
+    await expect(repo.deleteByTypeId({ typeId: 'agent', tx: foreignMongoSession })).rejects.toThrow(
+      /DbSession dialect mismatch/
+    );
+
+    await expect(repo.list({ tx: logSession })).rejects.toThrow(/datasource mismatch/i);
+    await expect(repo.findByTypeId({ typeId: 'agent', tx: logSession })).rejects.toThrow(
+      /datasource mismatch/i
+    );
+    await expect(
+      repo.upsert({ typeId: 'agent', typeName: 'Agent', tx: logSession })
+    ).rejects.toThrow(/datasource mismatch/i);
+    await expect(repo.updateOrders({ types: [], tx: logSession })).rejects.toThrow(
+      /datasource mismatch/i
+    );
+    await expect(repo.deleteByTypeId({ typeId: 'agent', tx: logSession })).rejects.toThrow(
+      /datasource mismatch/i
+    );
+
+    const cachedRepo = AppTemplateTypeRepoToken.resolveFactory('oceanbase')(
+      getDbRuntime('oceanbase')
+    );
+    await closeDbRuntime();
+    await expect(cachedRepo.list()).rejects.toThrow(DbConfigurationError);
+  });
+});
+
+describe('AppTemplateTypeRepository dual-engine live contract (MongoDB + OceanBase/SeekDB)', () => {
+  const backends = createContractBackends({
+    mongoCollections: [appTemplateTypeMongoCollection],
+    oceanBaseTables: [AppTemplateTypeTableName],
+    oceanBaseDdls: coreOceanBaseDdls
+  });
+
+  for (const backend of backends) {
+    describe(`[${backend.name}]`, () => {
+      let ctx!: ContractBackendContext;
+      const repo = injectRepo(AppTemplateTypeRepoToken);
+
+      beforeAll(async () => {
+        ctx = await backend.setup();
+      }, 120_000);
+
+      beforeEach(async () => {
+        await ctx.clearAll();
+      });
+
+      afterAll(async () => {
+        await backend.teardown();
+      }, 60_000);
+
+      it('handles upsert defaults, preserves existing typeOrder when omitted, lists in sorted batches, and deletes', async () => {
+        const createdDefault = await repo.upsert({
+          typeId: 'agent',
+          typeName: 'Agent V1'
+        });
+        expect(createdDefault.typeOrder).toBe(0);
+
+        const createdExplicit = await repo.upsert({
+          typeId: 'rag',
+          typeName: 'RAG V1',
+          typeOrder: -5
+        });
+        expect(createdExplicit.typeOrder).toBe(-5);
+
+        // 省略 typeOrder 更新时不覆盖既有排序值
+        const renamedRag = await repo.upsert({
+          typeId: 'rag',
+          typeName: 'RAG V2'
+        });
+        expect(renamedRag._id).toBe(createdExplicit._id);
+        expect(renamedRag.typeOrder).toBe(-5);
+
+        await repo.upsert({
+          typeId: 'agent',
+          typeName: 'Agent V2',
+          typeOrder: 10
+        });
+
+        await ctx.insertRawRow(
+          ctx.dialect === 'mongo'
+            ? {
+                table: AppTemplateTypeCollectionName,
+                row: {
+                  _id: new Types.ObjectId(createEntityId()),
+                  typeId: 'null-order',
+                  typeName: 'Null Order',
+                  typeOrder: null
+                }
+              }
+            : {
+                table: AppTemplateTypeTableName,
+                row: {
+                  _id: createEntityId(),
+                  type_id: 'null-order',
+                  type_name: 'Null Order',
+                  type_order: null
+                }
+              }
+        );
+
+        const listed = await repo.list({ batchSize: 1, useReadReplica: true });
+        expect(listed.map((r) => [r.typeId, r.typeOrder])).toEqual([
+          ['null-order', 0],
+          ['rag', -5],
+          ['agent', 10]
+        ]);
+
+        await repo.updateOrders({
+          types: [
+            { typeId: 'agent', typeOrder: 1 },
+            { typeId: 'rag', typeOrder: 2 }
+          ]
+        });
+        await repo.updateOrders({ types: [] });
+
+        expect((await repo.findByTypeId({ typeId: 'agent' }))?.typeOrder).toBe(1);
+        expect(await repo.deleteByTypeId({ typeId: 'agent' })).toBe(1);
+        expect(await repo.deleteByTypeId({ typeId: 'agent' })).toBe(0);
+      });
+
+      it('commits with afterCommit and rolls back cleanly on error', async () => {
+        const events: string[] = [];
+        await runInTransaction(
+          async (tx) => {
+            await repo.upsert({ typeId: 'tx-type', typeName: 'In Tx', typeOrder: 3, tx });
+            await repo.updateOrders({ types: [{ typeId: 'tx-type', typeOrder: 9 }], tx });
+            expect((await repo.findByTypeId({ typeId: 'tx-type', tx }))?.typeOrder).toBe(9);
+            tx.afterCommit(() => {
+              events.push('committed');
+            });
+          },
+          { repos: [AppTemplateTypeRepoToken] }
+        );
+        expect(events).toEqual(['committed']);
+
+        await expect(
+          runInTransaction(
+            async (tx) => {
+              await repo.upsert({ typeId: 'rollback-type', typeName: 'Rollback', tx });
+              throw new Error('force rollback');
+            },
+            { repos: [AppTemplateTypeRepoToken] }
+          )
+        ).rejects.toThrow('force rollback');
+        expect(await repo.findByTypeId({ typeId: 'rollback-type' })).toBeNull();
+      });
+    });
+  }
+});
+
+describe('AppTemplateTypeRepository MongoDB legacy schema & index guards', () => {
+  afterEach(async () => {
+    await closeDbRuntime();
   });
 
   it('preserves collection compatibility, index purity, bidirectional reads, CRUD semantics and nativeTx sessions', async () => {
@@ -266,11 +498,21 @@ describe('AppTemplateTypeRepository Phase 1A dialect, legacy schema & contract g
             await repo.list({ tx });
             await repo.deleteByTypeId({ typeId: 'tx-type', tx });
 
+            const getCallSession = (
+              call: readonly unknown[] | undefined,
+              index: number
+            ): unknown => {
+              const opts = call?.[index];
+              return typeof opts === 'object' && opts !== null && 'session' in opts
+                ? opts.session
+                : undefined;
+            };
+
             expect(findOneAndUpdateTxSpy.mock.calls[0]?.[2]?.session).toBe(expectedSession);
             expect(bulkWriteTxSpy.mock.calls[0]?.[1]?.session).toBe(expectedSession);
-            expect(findOneTxSpy.mock.calls[0]?.[2]?.session).toBe(expectedSession);
-            expect(findTxSpy.mock.calls[0]?.[2]?.session).toBe(expectedSession);
-            expect(deleteOneTxSpy.mock.calls[0]?.[1]?.session).toBe(expectedSession);
+            expect(getCallSession(findOneTxSpy.mock.calls[0], 2)).toBe(expectedSession);
+            expect(getCallSession(findTxSpy.mock.calls[0], 2)).toBe(expectedSession);
+            expect(getCallSession(deleteOneTxSpy.mock.calls[0], 1)).toBe(expectedSession);
           },
           { repos: [AppTemplateTypeRepoToken] }
         );
@@ -295,66 +537,5 @@ describe('AppTemplateTypeRepository Phase 1A dialect, legacy schema & contract g
     } finally {
       await harness.close();
     }
-  });
-
-  it('routes to fallbackMongo in OceanBase hybrid mode and rejects OceanBase/log DbSessions', async () => {
-    await runPhase1AHybridVerification({
-      collections: [appTemplateTypeMongoCollection],
-      verify: async ({ getOceanBaseTxCalls, assertRejectsOceanBaseTx }) => {
-        const repo = injectRepo(AppTemplateTypeRepoToken);
-
-        const created = await runInTransaction(
-          async (mongoTx) =>
-            repo.upsert({ typeId: 'hybrid-type', typeName: 'Hybrid Type', tx: mongoTx }),
-          { repos: [AppTemplateTypeRepoToken] }
-        );
-        expect(created.typeId).toBe('hybrid-type');
-        expect(getOceanBaseTxCalls()).toBe(0);
-
-        await expect(
-          runInTransaction(
-            async (mongoTx) => {
-              await repo.deleteByTypeId({ typeId: 'hybrid-type', tx: mongoTx });
-              throw new Error('simulated hybrid rollback');
-            },
-            { repos: [AppTemplateTypeRepoToken] }
-          )
-        ).rejects.toThrow('simulated hybrid rollback');
-        expect(await repo.findByTypeId({ typeId: 'hybrid-type' })).not.toBeNull();
-        expect(getOceanBaseTxCalls()).toBe(0);
-
-        await assertRejectsOceanBaseTx((obTx) => repo.list({ tx: obTx }));
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.findByTypeId({ typeId: 'hybrid-type', tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.upsert({ typeId: 'ob-reject', typeName: 'OB Reject', tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) => repo.updateOrders({ types: [], tx: obTx }));
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.deleteByTypeId({ typeId: 'hybrid-type', tx: obTx })
-        );
-
-        const expectRejectsLogTx = async (
-          fn: (logTx: Parameters<Parameters<typeof runInTransaction>[0]>[0]) => Promise<unknown>
-        ) => {
-          await expect(
-            runInTransaction(fn, { dialect: 'mongo', datasource: 'log' })
-          ).rejects.toThrow(/datasource mismatch/i);
-        };
-
-        await expectRejectsLogTx((logTx) => repo.list({ tx: logTx }));
-        await expectRejectsLogTx((logTx) =>
-          repo.findByTypeId({ typeId: 'hybrid-type', tx: logTx })
-        );
-        await expectRejectsLogTx((logTx) =>
-          repo.upsert({ typeId: 'log-reject', typeName: 'Log Reject', tx: logTx })
-        );
-        await expectRejectsLogTx((logTx) => repo.updateOrders({ types: [], tx: logTx }));
-        await expectRejectsLogTx((logTx) =>
-          repo.deleteByTypeId({ typeId: 'hybrid-type', tx: logTx })
-        );
-      }
-    });
   });
 });

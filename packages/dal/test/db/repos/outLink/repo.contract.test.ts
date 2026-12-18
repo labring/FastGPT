@@ -1,3 +1,4 @@
+import { sql } from 'kysely';
 import { mongo, Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -5,9 +6,14 @@ import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import { WechatConnectionErrorSchema } from '@fastgpt/global/support/outLink/type';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DbRecordCorruptedError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
+import {
+  DbConfigurationError,
+  DbRecordCorruptedError,
+  DbUniqueConflictError
+} from '@fastgpt/dal/db/errors';
 import { inspectMongoIndexes, syncMongoCollectionIndexes } from '@fastgpt/dal/db/mongo/indexSync';
-import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
+import { getOceanBaseExecutor } from '@fastgpt/dal/db/oceanbase/base';
+import { coreMongoCollections, coreOceanBaseDdls } from '@fastgpt/dal/db/repos/registry';
 import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
 import {
   CreateOutLinkWriteSchema,
@@ -17,16 +23,15 @@ import {
   OutLinkTypeCountReadSchema,
   type OutLinkRepository
 } from '@fastgpt/dal/db/repos/outLink/repo.type';
-import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
+import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
-  assertPhase1APureOceanBaseFailClosed,
   captureAndExplainMongoQuery,
   createContractBackends,
+  createMockOceanBaseKysely,
   createMongoTestHarness,
   inspectMongoExplainResult,
-  runPhase1AHybridVerification,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import {
@@ -34,6 +39,10 @@ import {
   outLinkMongoCollection,
   type OutLinkMongoDoc
 } from '../../../../db/repos/outLink/mongo/schema';
+import {
+  OUT_LINK_OCEANBASE_DDL,
+  OutLinkTableName
+} from '../../../../db/repos/outLink/oceanbase/table';
 
 const LEGACY_OUT_LINK_INDEXES = [
   { key: { shareId: -1 } },
@@ -174,38 +183,116 @@ const buildAllMethodInvocations = ({
     })
 ];
 
-describe('OutLinkRepository Phase 1A dialect & contract guards', () => {
+describe('OutLinkRepository OceanBase DDL & L0 SQL behavior', () => {
   afterEach(async () => {
     await closeDbRuntime();
   });
 
-  it('fails closed with DbConfigurationError under pure oceanbase dialect without fallbackMongo across all methods', async () => {
-    const repo = injectRepo(OutLinkRepoToken);
-    const id = createEntityId();
+  it('declares OceanBase DDL with partial wecom_bot_id unique + wechat polling indexes and registers dual backends', () => {
+    expect(OUT_LINK_OCEANBASE_DDL).toContain('CREATE TABLE IF NOT EXISTS `outlinks`');
+    expect(OUT_LINK_OCEANBASE_DDL).toContain('`limit_config` JSON NULL');
+    expect(OUT_LINK_OCEANBASE_DDL).toContain('`wecom_bot_id` VARCHAR(256) NULL');
+    expect(OUT_LINK_OCEANBASE_DDL).toContain(
+      'UNIQUE KEY `fg_outlinks_wecom_bot_id` (`wecom_bot_id`)'
+    );
+    expect(OUT_LINK_OCEANBASE_DDL).toContain(
+      'KEY `fg_outlinks_wechat_online` (`type`, `wechat_status`, `_id`)'
+    );
+    expect(OUT_LINK_OCEANBASE_DDL).toContain('DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;');
 
-    await assertPhase1APureOceanBaseFailClosed({
-      invocations: buildAllMethodInvocations({ repo, id }),
-      expectedMessagePattern: /OutLinkRepository/
-    });
-  });
-
-  it('registers only mongo backend in Phase 1A even when FASTGPT_TEST_REQUIRED_OCEANBASE=1', () => {
     const backends = createContractBackends({
       mongoCollections: [outLinkMongoCollection],
+      oceanBaseTables: [OutLinkTableName],
+      oceanBaseDdls: coreOceanBaseDdls,
       env: {
         FASTGPT_TEST_OCEANBASE_URI: 'mysql://root@127.0.0.1:2881/test',
         FASTGPT_TEST_REQUIRED_OCEANBASE: '1'
       }
     });
+    expect(backends.map((entry) => entry.name)).toEqual(['mongo', 'oceanbase']);
+  });
 
-    expect(backends.map((entry) => entry.name)).toEqual(['mongo']);
+  it('compiles OceanBase Kysely queries, maps wecom_bot_id conflict, and rejects cross-dialect / log DbSessions across all methods', async () => {
+    const id = createEntityId();
+
+    const { db, queries } = createMockOceanBaseKysely((q) => {
+      if (q.sql.startsWith('insert into') && q.parameters.includes('dup_bot_1')) {
+        throw Object.assign(
+          new Error("Duplicate entry 'dup_bot_1' for key 'fg_outlinks_wecom_bot_id'"),
+          {
+            code: 'ER_DUP_ENTRY',
+            errno: 1062
+          }
+        );
+      }
+      if (q.sql.includes('count(*)')) {
+        return { rows: [{ count: '3' }] };
+      }
+      return { rows: [], numAffectedRows: 1n };
+    });
+
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => db,
+      transactionRunner: async ({ execute }) => execute(db)
+    });
+
+    const repo = injectRepo(OutLinkRepoToken);
+
+    await expect(
+      repo.create({
+        data: {
+          shareId: 'ws-dup',
+          teamId: id,
+          tmbId: id,
+          appId: id,
+          type: PublishChannelEnum.wecomWebsocket,
+          name: 'Dup Bot',
+          app: { botId: 'dup_bot_1', secret: 'sec' }
+        }
+      })
+    ).rejects.toMatchObject({
+      table: OutLinkTableName,
+      constraint: OUT_LINK_WECOM_BOT_ID_UNIQUE_CONSTRAINT
+    });
+
+    expect(
+      await repo.countByAppAndType({ appId: id.toUpperCase(), type: PublishChannelEnum.share })
+    ).toBe(3);
+    expect(queries.some((q) => q.sql.includes('in ()'))).toBe(false);
+
+    const foreignMongoSession = createManagedDbSession({
+      dialect: 'mongo',
+      datasource: 'main',
+      nativeTx: {}
+    }).session;
+    const logSession = createManagedDbSession({
+      dialect: 'oceanbase',
+      datasource: 'log',
+      nativeTx: {}
+    }).session;
+
+    for (const invoke of buildAllMethodInvocations({ repo, id, tx: foreignMongoSession })) {
+      await expect(invoke()).rejects.toThrow(/DbSession dialect mismatch/);
+    }
+    for (const invoke of buildAllMethodInvocations({ repo, id, tx: logSession })) {
+      await expect(invoke()).rejects.toThrow(/datasource mismatch/i);
+    }
+
+    const cachedRepo = OutLinkRepoToken.resolveFactory('oceanbase')(getDbRuntime('oceanbase'));
+    await closeDbRuntime();
+    await expect(
+      cachedRepo.countByAppAndType({ appId: id, type: PublishChannelEnum.share })
+    ).rejects.toThrow(DbConfigurationError);
   });
 });
 
-describe('OutLinkRepository live contract (Phase 1A MongoDB)', () => {
-  // Phase 1A 显式省略 oceanBaseTables 与 oceanBaseDdls
+describe('OutLinkRepository dual-engine live contract (MongoDB + OceanBase/SeekDB)', () => {
   const backends = createContractBackends({
-    mongoCollections: [outLinkMongoCollection]
+    mongoCollections: [outLinkMongoCollection],
+    oceanBaseTables: [OutLinkTableName],
+    oceanBaseDdls: coreOceanBaseDdls
   });
 
   for (const backend of backends) {
@@ -215,7 +302,7 @@ describe('OutLinkRepository live contract (Phase 1A MongoDB)', () => {
 
       beforeAll(async () => {
         ctx = await backend.setup();
-      });
+      }, 120_000);
 
       beforeEach(async () => {
         await ctx.clearAll();
@@ -223,7 +310,7 @@ describe('OutLinkRepository live contract (Phase 1A MongoDB)', () => {
 
       afterAll(async () => {
         await backend.teardown();
-      });
+      }, 60_000);
 
       it('supports CRUD, narrow projections, partial updates, playground upsert, usage increments, and tenant isolation', async () => {
         const teamId1 = createEntityId();
@@ -233,9 +320,6 @@ describe('OutLinkRepository live contract (Phase 1A MongoDB)', () => {
         const appId1 = createEntityId();
         const appId2 = createEntityId();
         const expiredAt = new Date('2028-01-01T00:00:00.000Z');
-        const model = getDbRuntime().bindMongoModel<OutLinkMongoDoc, Model<OutLinkMongoDoc>>(
-          outLinkMongoCollection
-        );
 
         // 1. 非法 ID / 空列表早退守卫
         expect(await repo.findByIdInTeam({ id: 'bad-id', teamId: teamId1 })).toBeNull();
@@ -404,25 +488,30 @@ describe('OutLinkRepository live contract (Phase 1A MongoDB)', () => {
           }
         });
 
-        const rawMinimal = await model.collection.findOne({
-          _id: new Types.ObjectId(minimalLink._id)
-        });
-        expect(rawMinimal).not.toBeNull();
-        if (rawMinimal === null) {
-          throw new Error('Expected raw outlinks document to exist');
+        if (ctx.dialect === 'mongo') {
+          const model = getDbRuntime().bindMongoModel<OutLinkMongoDoc, Model<OutLinkMongoDoc>>(
+            outLinkMongoCollection
+          );
+          const rawMinimal = await model.collection.findOne({
+            _id: new Types.ObjectId(minimalLink._id)
+          });
+          expect(rawMinimal).not.toBeNull();
+          if (rawMinimal === null) {
+            throw new Error('Expected raw outlinks document to exist');
+          }
+          expect(rawMinimal._id).toBeInstanceOf(Types.ObjectId);
+          expect(rawMinimal.teamId).toBeInstanceOf(Types.ObjectId);
+          expect(rawMinimal.tmbId).toBeInstanceOf(Types.ObjectId);
+          expect(rawMinimal.appId).toBeInstanceOf(Types.ObjectId);
+          expect(Object.hasOwn(rawMinimal, '__v')).toBe(false);
+          expect(Object.hasOwn(rawMinimal, 'isShowBrand')).toBe(false);
+          expect(Object.hasOwn(rawMinimal, 'allowAnonymous')).toBe(false);
+          expect(rawMinimal.limit).toEqual({
+            QPM: OUT_LINK_DEFAULT_QPM,
+            maxUsagePoints: OUT_LINK_DEFAULT_MAX_USAGE_POINTS
+          });
+          expect(Object.hasOwn(rawMinimal, 'lastTime')).toBe(false);
         }
-        expect(rawMinimal._id).toBeInstanceOf(Types.ObjectId);
-        expect(rawMinimal.teamId).toBeInstanceOf(Types.ObjectId);
-        expect(rawMinimal.tmbId).toBeInstanceOf(Types.ObjectId);
-        expect(rawMinimal.appId).toBeInstanceOf(Types.ObjectId);
-        expect(Object.hasOwn(rawMinimal, '__v')).toBe(false);
-        expect(Object.hasOwn(rawMinimal, 'isShowBrand')).toBe(false);
-        expect(Object.hasOwn(rawMinimal, 'allowAnonymous')).toBe(false);
-        expect(rawMinimal.limit).toEqual({
-          QPM: OUT_LINK_DEFAULT_QPM,
-          maxUsagePoints: OUT_LINK_DEFAULT_MAX_USAGE_POINTS
-        });
-        expect(Object.hasOwn(rawMinimal, 'lastTime')).toBe(false);
 
         // 3. 精确读与窄投影读
         expect(
@@ -542,10 +631,15 @@ describe('OutLinkRepository live contract (Phase 1A MongoDB)', () => {
           }
         });
         expect(shareWithNullApp.app).toBeUndefined();
-        const rawNullAppCreated = await model.collection.findOne({
-          _id: new Types.ObjectId(shareWithNullApp._id)
-        });
-        expect(rawNullAppCreated?.app).toBeNull();
+        if (ctx.dialect === 'mongo') {
+          const model = getDbRuntime().bindMongoModel<OutLinkMongoDoc, Model<OutLinkMongoDoc>>(
+            outLinkMongoCollection
+          );
+          const rawNullAppCreated = await model.collection.findOne({
+            _id: new Types.ObjectId(shareWithNullApp._id)
+          });
+          expect(rawNullAppCreated?.app).toBeNull();
+        }
 
         await repo.updateById({
           id: minimalLink._id,
@@ -567,10 +661,15 @@ describe('OutLinkRepository live contract (Phase 1A MongoDB)', () => {
         expect(
           (await repo.findByIdInTeam({ id: minimalLink._id, teamId: teamId1 }))?.app
         ).toBeUndefined();
-        const rawClearedApp = await model.collection.findOne({
-          _id: new Types.ObjectId(minimalLink._id)
-        });
-        expect(rawClearedApp?.app).toBeNull();
+        if (ctx.dialect === 'mongo') {
+          const model = getDbRuntime().bindMongoModel<OutLinkMongoDoc, Model<OutLinkMongoDoc>>(
+            outLinkMongoCollection
+          );
+          const rawClearedApp = await model.collection.findOne({
+            _id: new Types.ObjectId(minimalLink._id)
+          });
+          expect(rawClearedApp?.app).toBeNull();
+        }
         expect(await repo.deleteById({ id: shareWithNullApp._id, teamId: teamId1 })).toBe(1);
 
         // 限额按字段更新，空补丁和未传字段均保留原值。
@@ -584,10 +683,15 @@ describe('OutLinkRepository live contract (Phase 1A MongoDB)', () => {
         expect((await repo.findByIdInTeam(target))?.limit).toEqual(edited?.limit);
 
         // 写后窄返回 { shareId } 不受同一文档其他历史脏字段干扰
-        await model.collection.updateOne(
-          { _id: new Types.ObjectId(secondShare._id) },
-          { $set: { usagePoints: 'corrupted-legacy-string' } }
-        );
+        if (ctx.dialect === 'mongo') {
+          const model = getDbRuntime().bindMongoModel<OutLinkMongoDoc, Model<OutLinkMongoDoc>>(
+            outLinkMongoCollection
+          );
+          await model.collection.updateOne(
+            { _id: new Types.ObjectId(secondShare._id) },
+            { $set: { usagePoints: 'corrupted-legacy-string' } }
+          );
+        }
         expect(
           await repo.updateById({
             id: secondShare._id,
@@ -651,17 +755,27 @@ describe('OutLinkRepository live contract (Phase 1A MongoDB)', () => {
         expect(playgroundFull?.showRunningStatus).toBe(true);
         expect(playgroundFull?.showWholeResponse).toBe(true);
         expect(
-          await model.countDocuments({
-            appId: new Types.ObjectId(appId1),
+          await repo.countByAppAndType({
+            appId: appId1,
             type: PublishChannelEnum.playground
           })
         ).toBe(1);
 
         // 6. incrementUsagePointsByShareId：兼容历史 null / 缺失 usagePoints
-        await model.collection.updateOne(
-          { _id: new Types.ObjectId(shareLink._id) },
-          { $set: { usagePoints: null } }
-        );
+        if (ctx.dialect === 'mongo') {
+          const model = getDbRuntime().bindMongoModel<OutLinkMongoDoc, Model<OutLinkMongoDoc>>(
+            outLinkMongoCollection
+          );
+          await model.collection.updateOne(
+            { _id: new Types.ObjectId(shareLink._id) },
+            { $set: { usagePoints: null } }
+          );
+        } else {
+          const obExecutor = getOceanBaseExecutor({ runtime: getDbRuntime() });
+          await sql`UPDATE \`outlinks\` SET \`usage_points\` = NULL WHERE \`_id\` = ${shareLink._id}`.execute(
+            obExecutor
+          );
+        }
         const usedAt = new Date('2026-12-08T02:00:00.000Z');
         expect(
           await repo.incrementUsagePointsByShareId({
@@ -692,7 +806,7 @@ describe('OutLinkRepository live contract (Phase 1A MongoDB)', () => {
         expect(await repo.findByIdInTeam({ id: foreignShare._id, teamId: teamId2 })).toBeNull();
       });
 
-      it('sends only $unset when clearing an MCP link expiry', async () => {
+      it('clears only expiredTime when updating an MCP link expiry', async () => {
         const teamId = createEntityId();
         const link = await repo.create({
           data: {
@@ -710,28 +824,35 @@ describe('OutLinkRepository live contract (Phase 1A MongoDB)', () => {
             }
           }
         });
-        const model = getDbRuntime().bindMongoModel<OutLinkMongoDoc, Model<OutLinkMongoDoc>>(
-          outLinkMongoCollection
-        );
-        const findOneAndUpdate = vi.spyOn(model, 'findOneAndUpdate');
+        const target = { id: link._id, teamId };
 
-        try {
-          const target = { id: link._id, teamId };
+        if (ctx.dialect === 'mongo') {
+          const model = getDbRuntime().bindMongoModel<OutLinkMongoDoc, Model<OutLinkMongoDoc>>(
+            outLinkMongoCollection
+          );
+          const findOneAndUpdate = vi.spyOn(model, 'findOneAndUpdate');
+          try {
+            await expect(
+              repo.updateMcpById({ ...target, data: { limit: { expiredTime: null } } })
+            ).resolves.toEqual({ shareId: link.shareId });
+            expect(findOneAndUpdate).toHaveBeenCalledExactlyOnceWith(
+              expect.anything(),
+              { $unset: { 'limit.expiredTime': 1 } },
+              expect.anything()
+            );
+          } finally {
+            findOneAndUpdate.mockRestore();
+          }
+        } else {
           await expect(
             repo.updateMcpById({ ...target, data: { limit: { expiredTime: null } } })
           ).resolves.toEqual({ shareId: link.shareId });
-          expect(findOneAndUpdate).toHaveBeenCalledExactlyOnceWith(
-            expect.anything(),
-            { $unset: { 'limit.expiredTime': 1 } },
-            expect.anything()
-          );
-          expect(await repo.findByIdInTeam(target)).toEqual({
-            ...link,
-            limit: { QPM: 30, maxUsagePoints: 100 }
-          });
-        } finally {
-          findOneAndUpdate.mockRestore();
         }
+
+        expect(await repo.findByIdInTeam(target)).toEqual({
+          ...link,
+          limit: { QPM: 30, maxUsagePoints: 100 }
+        });
       });
 
       it('enforces global partial uniqueness on wecom_websocket app.botId across teams on create and updateById', async () => {
@@ -853,7 +974,7 @@ describe('OutLinkRepository live contract (Phase 1A MongoDB)', () => {
         expect(untouchedBotB?.name).toBe('WeCom WS Bot B');
         expect(untouchedBotB?.app).toEqual({ botId: 'aib_unique_002', secret: 'sec_b' });
 
-        // 删除后可重新绑定原 botId
+        // 删除后可重新绑定原 botId；清空 app: null 同样释放 wecom_bot_id
         expect(await repo.deleteById({ id: botA._id, teamId: teamId1 })).toBe(1);
         const rebound = await repo.create({
           data: {
@@ -867,9 +988,23 @@ describe('OutLinkRepository live contract (Phase 1A MongoDB)', () => {
           }
         });
         expect(rebound.shareId).toBe('ws-bot-rebound');
+
+        await repo.updateById({ id: rebound._id, teamId: teamId2, data: { app: null } });
+        const reboundAfterNull = await repo.create({
+          data: {
+            shareId: 'ws-bot-rebound-2',
+            teamId: teamId1,
+            tmbId: tmbId1,
+            appId: appId1,
+            type: PublishChannelEnum.wecomWebsocket,
+            name: 'Rebound After Null',
+            app: { botId: 'aib_unique_001', secret: 'sec_new_2' }
+          }
+        });
+        expect(reboundAfterNull.shareId).toBe('ws-bot-rebound-2');
       });
 
-      it('normalizes legacy BSON numeric/null rows while preserving runtime absence semantics, and fails fast on authoritative reads', async () => {
+      it('normalizes legacy numeric/null rows while preserving runtime absence semantics, and fails fast on authoritative reads', async () => {
         const { Decimal128, Int32, Long } = mongo.BSON;
         const teamId = createEntityId();
         const tmbId = createEntityId();
@@ -884,38 +1019,72 @@ describe('OutLinkRepository live contract (Phase 1A MongoDB)', () => {
         const healthyListId = createEntityId();
         const corruptListId = createEntityId();
 
-        // 1. 历史 Decimal128 / Int32 / Long + null 字段兼容：保留展示开关与 limit.QPM / maxUsagePoints 的 undefined 缺省语义
-        await ctx.insertRawRow({
-          table: OutLinkCollectionName,
-          row: {
-            _id: new Types.ObjectId(legacyId),
-            shareId: 'legacy-bson-share',
-            teamId: new Types.ObjectId(teamId),
-            tmbId: new Types.ObjectId(tmbId),
-            appId: new Types.ObjectId(appId),
-            type: PublishChannelEnum.share,
-            name: null,
-            usagePoints: Decimal128.fromString('15.25'),
-            lastTime: null,
-            showRunningStatus: null,
-            showSkillReferences: null,
-            showCite: null,
-            showFullText: null,
-            canDownloadSource: null,
-            showWholeResponse: null,
-            isShowBrand: null,
-            allowAnonymous: null,
-            limit: {
-              QPM: new Int32(250),
-              maxUsagePoints: Long.fromNumber(900),
-              expiredTime: null,
-              hookUrl: null
-            },
-            responseDetail: true,
-            showNodeStatus: false,
-            showRawSource: true
-          }
-        });
+        // 1. 历史数值 / null 字段兼容：保留展示开关与 limit.QPM / maxUsagePoints 的 undefined 缺省语义
+        await ctx.insertRawRow(
+          ctx.dialect === 'mongo'
+            ? {
+                table: OutLinkCollectionName,
+                row: {
+                  _id: new Types.ObjectId(legacyId),
+                  shareId: 'legacy-bson-share',
+                  teamId: new Types.ObjectId(teamId),
+                  tmbId: new Types.ObjectId(tmbId),
+                  appId: new Types.ObjectId(appId),
+                  type: PublishChannelEnum.share,
+                  name: null,
+                  usagePoints: Decimal128.fromString('15.25'),
+                  lastTime: null,
+                  showRunningStatus: null,
+                  showSkillReferences: null,
+                  showCite: null,
+                  showFullText: null,
+                  canDownloadSource: null,
+                  showWholeResponse: null,
+                  isShowBrand: null,
+                  allowAnonymous: null,
+                  limit: {
+                    QPM: new Int32(250),
+                    maxUsagePoints: Long.fromNumber(900),
+                    expiredTime: null,
+                    hookUrl: null
+                  },
+                  responseDetail: true,
+                  showNodeStatus: false,
+                  showRawSource: true
+                }
+              }
+            : {
+                table: OutLinkTableName,
+                row: {
+                  _id: legacyId,
+                  share_id: 'legacy-bson-share',
+                  team_id: teamId,
+                  tmb_id: tmbId,
+                  app_id: appId,
+                  type: PublishChannelEnum.share,
+                  name: null,
+                  usage_points: 15.25,
+                  last_time: null,
+                  show_running_status: null,
+                  show_skill_references: null,
+                  show_cite: null,
+                  show_full_text: null,
+                  can_download_source: null,
+                  show_whole_response: null,
+                  is_show_brand: null,
+                  allow_anonymous: null,
+                  limit_config: JSON.stringify({
+                    QPM: 250,
+                    maxUsagePoints: 900,
+                    expiredTime: null,
+                    hookUrl: null
+                  }),
+                  response_detail: 1,
+                  show_node_status: 0,
+                  show_raw_source: 1
+                }
+              }
+        );
 
         const legacyDto = await repo.findByIdInTeam({ id: legacyId, teamId });
         expect(legacyDto).toEqual({
@@ -951,39 +1120,78 @@ describe('OutLinkRepository live contract (Phase 1A MongoDB)', () => {
         });
 
         // 存量缺失展示开关与 limit.QPM: null / maxUsagePoints: null 必须保留 undefined，同时精确区分显式 false / 0
-        await ctx.insertRawRow({
-          table: OutLinkCollectionName,
-          row: {
-            _id: new Types.ObjectId(legacyNullLimitId),
-            shareId: 'legacy-null-limit-share',
-            teamId: new Types.ObjectId(teamId),
-            tmbId: new Types.ObjectId(tmbId),
-            appId: new Types.ObjectId(appId),
-            type: PublishChannelEnum.share,
-            name: 'Legacy Null Limit',
-            limit: {
-              QPM: null,
-              maxUsagePoints: null
-            }
-          }
-        });
-        await ctx.insertRawRow({
-          table: OutLinkCollectionName,
-          row: {
-            _id: new Types.ObjectId(explicitFalseId),
-            shareId: 'explicit-false-share',
-            teamId: new Types.ObjectId(teamId),
-            tmbId: new Types.ObjectId(tmbId),
-            appId: new Types.ObjectId(appId),
-            type: PublishChannelEnum.share,
-            name: 'Explicit False',
-            showRunningStatus: false,
-            limit: {
-              QPM: 0,
-              maxUsagePoints: 0
-            }
-          }
-        });
+        await ctx.insertRawRow(
+          ctx.dialect === 'mongo'
+            ? {
+                table: OutLinkCollectionName,
+                row: {
+                  _id: new Types.ObjectId(legacyNullLimitId),
+                  shareId: 'legacy-null-limit-share',
+                  teamId: new Types.ObjectId(teamId),
+                  tmbId: new Types.ObjectId(tmbId),
+                  appId: new Types.ObjectId(appId),
+                  type: PublishChannelEnum.share,
+                  name: 'Legacy Null Limit',
+                  limit: {
+                    QPM: null,
+                    maxUsagePoints: null
+                  }
+                }
+              }
+            : {
+                table: OutLinkTableName,
+                row: {
+                  _id: legacyNullLimitId,
+                  share_id: 'legacy-null-limit-share',
+                  team_id: teamId,
+                  tmb_id: tmbId,
+                  app_id: appId,
+                  type: PublishChannelEnum.share,
+                  name: 'Legacy Null Limit',
+                  limit_config: JSON.stringify({
+                    QPM: null,
+                    maxUsagePoints: null
+                  })
+                }
+              }
+        );
+        await ctx.insertRawRow(
+          ctx.dialect === 'mongo'
+            ? {
+                table: OutLinkCollectionName,
+                row: {
+                  _id: new Types.ObjectId(explicitFalseId),
+                  shareId: 'explicit-false-share',
+                  teamId: new Types.ObjectId(teamId),
+                  tmbId: new Types.ObjectId(tmbId),
+                  appId: new Types.ObjectId(appId),
+                  type: PublishChannelEnum.share,
+                  name: 'Explicit False',
+                  showRunningStatus: false,
+                  limit: {
+                    QPM: 0,
+                    maxUsagePoints: 0
+                  }
+                }
+              }
+            : {
+                table: OutLinkTableName,
+                row: {
+                  _id: explicitFalseId,
+                  share_id: 'explicit-false-share',
+                  team_id: teamId,
+                  tmb_id: tmbId,
+                  app_id: appId,
+                  type: PublishChannelEnum.share,
+                  name: 'Explicit False',
+                  show_running_status: 0,
+                  limit_config: JSON.stringify({
+                    QPM: 0,
+                    maxUsagePoints: 0
+                  })
+                }
+              }
+        );
 
         const legacyNullLimitDto = await repo.findByShareIdAndType({
           shareId: 'legacy-null-limit-share',
@@ -1019,19 +1227,35 @@ describe('OutLinkRepository live contract (Phase 1A MongoDB)', () => {
         expect((await repo.findByIdInTeam({ id: legacyId, teamId }))?.usagePoints).toBe(20);
 
         // 2. Playground 历史缺失布尔字段必须保留 undefined，不能被默认成 false
-        await ctx.insertRawRow({
-          table: OutLinkCollectionName,
-          row: {
-            _id: new Types.ObjectId(playgroundLegacyId),
-            shareId: `playground-${appId}`,
-            teamId: new Types.ObjectId(teamId),
-            tmbId: new Types.ObjectId(tmbId),
-            appId: new Types.ObjectId(appId),
-            type: PublishChannelEnum.playground,
-            name: 'Legacy Playground',
-            showCite: false
-          }
-        });
+        await ctx.insertRawRow(
+          ctx.dialect === 'mongo'
+            ? {
+                table: OutLinkCollectionName,
+                row: {
+                  _id: new Types.ObjectId(playgroundLegacyId),
+                  shareId: `playground-${appId}`,
+                  teamId: new Types.ObjectId(teamId),
+                  tmbId: new Types.ObjectId(tmbId),
+                  appId: new Types.ObjectId(appId),
+                  type: PublishChannelEnum.playground,
+                  name: 'Legacy Playground',
+                  showCite: false
+                }
+              }
+            : {
+                table: OutLinkTableName,
+                row: {
+                  _id: playgroundLegacyId,
+                  share_id: `playground-${appId}`,
+                  team_id: teamId,
+                  tmb_id: tmbId,
+                  app_id: appId,
+                  type: PublishChannelEnum.playground,
+                  name: 'Legacy Playground',
+                  show_cite: 0
+                }
+              }
+        );
         expect(await repo.findPlaygroundConfig({ appId })).toEqual({
           showRunningStatus: undefined,
           showSkillReferences: undefined,
@@ -1042,18 +1266,33 @@ describe('OutLinkRepository live contract (Phase 1A MongoDB)', () => {
         });
 
         // 3. findPublishSourceRefsByShareIds（权威迁移读）：未知 type 降级为 undefined，坏外键 Fail-Fast 抛 DbRecordCorruptedError
-        await ctx.insertRawRow({
-          table: OutLinkCollectionName,
-          row: {
-            _id: new Types.ObjectId(unknownTypeId),
-            shareId: 'legacy-unknown-type',
-            teamId: new Types.ObjectId(teamId),
-            appId: new Types.ObjectId(appId),
-            tmbId: new Types.ObjectId(tmbId),
-            type: 'legacy_custom_channel',
-            name: 'Unknown Channel'
-          }
-        });
+        await ctx.insertRawRow(
+          ctx.dialect === 'mongo'
+            ? {
+                table: OutLinkCollectionName,
+                row: {
+                  _id: new Types.ObjectId(unknownTypeId),
+                  shareId: 'legacy-unknown-type',
+                  teamId: new Types.ObjectId(teamId),
+                  appId: new Types.ObjectId(appId),
+                  tmbId: new Types.ObjectId(tmbId),
+                  type: 'legacy_custom_channel',
+                  name: 'Unknown Channel'
+                }
+              }
+            : {
+                table: OutLinkTableName,
+                row: {
+                  _id: unknownTypeId,
+                  share_id: 'legacy-unknown-type',
+                  team_id: teamId,
+                  app_id: appId,
+                  tmb_id: tmbId,
+                  type: 'legacy_custom_channel',
+                  name: 'Unknown Channel'
+                }
+              }
+        );
         expect(
           await repo.findPublishSourceRefsByShareIds({
             shareIds: ['legacy-unknown-type', 'legacy-unknown-type']
@@ -1103,66 +1342,126 @@ describe('OutLinkRepository live contract (Phase 1A MongoDB)', () => {
           })
         ).toEqual([{ type: PublishChannelEnum.share, count: 3 }]);
 
-        await ctx.insertRawRow({
-          table: OutLinkCollectionName,
-          row: {
-            _id: new Types.ObjectId(corruptRefId),
-            shareId: 'corrupt-team-ref',
-            teamId: 'not-an-object-id',
-            appId: new Types.ObjectId(appId),
-            tmbId: new Types.ObjectId(tmbId),
-            type: PublishChannelEnum.share,
-            name: 'Corrupt Ref'
-          }
-        });
+        await ctx.insertRawRow(
+          ctx.dialect === 'mongo'
+            ? {
+                table: OutLinkCollectionName,
+                row: {
+                  _id: new Types.ObjectId(corruptRefId),
+                  shareId: 'corrupt-team-ref',
+                  teamId: 'not-an-object-id',
+                  appId: new Types.ObjectId(appId),
+                  tmbId: new Types.ObjectId(tmbId),
+                  type: PublishChannelEnum.share,
+                  name: 'Corrupt Ref'
+                }
+              }
+            : {
+                table: OutLinkTableName,
+                row: {
+                  _id: corruptRefId,
+                  share_id: 'corrupt-team-ref',
+                  team_id: 'not-an-object-id',
+                  app_id: appId,
+                  tmb_id: tmbId,
+                  type: PublishChannelEnum.share,
+                  name: 'Corrupt Ref'
+                }
+              }
+        );
         await expect(
           repo.findPublishSourceRefsByShareIds({ shareIds: ['corrupt-team-ref'] })
         ).rejects.toBeInstanceOf(DbRecordCorruptedError);
 
         // 4. findOwnerTransferCandidates（权威交接读）：仅投影 _id/appId，坏 appId 必须 Fail-Fast
         const otherTmbId = createEntityId();
-        await ctx.insertRawRow({
-          table: OutLinkCollectionName,
-          row: {
-            _id: new Types.ObjectId(corruptTransferId),
-            shareId: 'corrupt-transfer',
-            teamId: new Types.ObjectId(teamId),
-            tmbId: new Types.ObjectId(otherTmbId),
-            appId: 'broken-app-id',
-            type: PublishChannelEnum.share,
-            name: 'Broken Transfer Row'
-          }
-        });
+        await ctx.insertRawRow(
+          ctx.dialect === 'mongo'
+            ? {
+                table: OutLinkCollectionName,
+                row: {
+                  _id: new Types.ObjectId(corruptTransferId),
+                  shareId: 'corrupt-transfer',
+                  teamId: new Types.ObjectId(teamId),
+                  tmbId: new Types.ObjectId(otherTmbId),
+                  appId: 'broken-app-id',
+                  type: PublishChannelEnum.share,
+                  name: 'Broken Transfer Row'
+                }
+              }
+            : {
+                table: OutLinkTableName,
+                row: {
+                  _id: corruptTransferId,
+                  share_id: 'corrupt-transfer',
+                  team_id: teamId,
+                  tmb_id: otherTmbId,
+                  app_id: 'broken-app-id',
+                  type: PublishChannelEnum.share,
+                  name: 'Broken Transfer Row'
+                }
+              }
+        );
         await expect(
           repo.findOwnerTransferCandidates({ teamId, tmbId: otherTmbId })
         ).rejects.toBeInstanceOf(DbRecordCorruptedError);
 
         // 5. listByAppAndType（非权威列表读）：Warn & Skip 损坏行，保留健康行
         const listAppId = createEntityId();
-        await ctx.insertRawRow({
-          table: OutLinkCollectionName,
-          row: {
-            _id: new Types.ObjectId(healthyListId),
-            shareId: 'healthy-list-row',
-            teamId: new Types.ObjectId(teamId),
-            tmbId: new Types.ObjectId(tmbId),
-            appId: new Types.ObjectId(listAppId),
-            type: PublishChannelEnum.dingtalk,
-            name: 'Healthy'
-          }
-        });
-        await ctx.insertRawRow({
-          table: OutLinkCollectionName,
-          row: {
-            _id: new Types.ObjectId(corruptListId),
-            shareId: '',
-            teamId: new Types.ObjectId(teamId),
-            tmbId: new Types.ObjectId(tmbId),
-            appId: new Types.ObjectId(listAppId),
-            type: PublishChannelEnum.dingtalk,
-            name: 'Corrupted Empty ShareId'
-          }
-        });
+        await ctx.insertRawRow(
+          ctx.dialect === 'mongo'
+            ? {
+                table: OutLinkCollectionName,
+                row: {
+                  _id: new Types.ObjectId(healthyListId),
+                  shareId: 'healthy-list-row',
+                  teamId: new Types.ObjectId(teamId),
+                  tmbId: new Types.ObjectId(tmbId),
+                  appId: new Types.ObjectId(listAppId),
+                  type: PublishChannelEnum.dingtalk,
+                  name: 'Healthy'
+                }
+              }
+            : {
+                table: OutLinkTableName,
+                row: {
+                  _id: healthyListId,
+                  share_id: 'healthy-list-row',
+                  team_id: teamId,
+                  tmb_id: tmbId,
+                  app_id: listAppId,
+                  type: PublishChannelEnum.dingtalk,
+                  name: 'Healthy'
+                }
+              }
+        );
+        await ctx.insertRawRow(
+          ctx.dialect === 'mongo'
+            ? {
+                table: OutLinkCollectionName,
+                row: {
+                  _id: new Types.ObjectId(corruptListId),
+                  shareId: '',
+                  teamId: new Types.ObjectId(teamId),
+                  tmbId: new Types.ObjectId(tmbId),
+                  appId: new Types.ObjectId(listAppId),
+                  type: PublishChannelEnum.dingtalk,
+                  name: 'Corrupted Empty ShareId'
+                }
+              }
+            : {
+                table: OutLinkTableName,
+                row: {
+                  _id: corruptListId,
+                  share_id: '',
+                  team_id: teamId,
+                  tmb_id: tmbId,
+                  app_id: listAppId,
+                  type: PublishChannelEnum.dingtalk,
+                  name: 'Corrupted Empty ShareId'
+                }
+              }
+        );
         const listRows = await repo.listByAppAndType({
           appId: listAppId,
           type: PublishChannelEnum.dingtalk
@@ -1175,11 +1474,8 @@ describe('OutLinkRepository live contract (Phase 1A MongoDB)', () => {
         const otherTeamId = createEntityId();
         const tmbId = createEntityId();
         const appId = createEntityId();
-        const model = getDbRuntime().bindMongoModel<OutLinkMongoDoc, Model<OutLinkMongoDoc>>(
-          outLinkMongoCollection
-        );
 
-        // 构造 app 为 null 的历史微信渠道，验证聚合管道更新不抛 Cannot create field 错误
+        // 构造 app 为 null 的历史微信渠道，验证更新兼容空 app 字段
         const wechatLink = await repo.create({
           data: {
             shareId: 'wechat-cas-1',
@@ -1190,10 +1486,20 @@ describe('OutLinkRepository live contract (Phase 1A MongoDB)', () => {
             name: 'WeChat Main'
           }
         });
-        await model.collection.updateOne(
-          { _id: new Types.ObjectId(wechatLink._id) },
-          { $set: { app: null } }
-        );
+        if (ctx.dialect === 'mongo') {
+          const model = getDbRuntime().bindMongoModel<OutLinkMongoDoc, Model<OutLinkMongoDoc>>(
+            outLinkMongoCollection
+          );
+          await model.collection.updateOne(
+            { _id: new Types.ObjectId(wechatLink._id) },
+            { $set: { app: null } }
+          );
+        } else {
+          const obExecutor = getOceanBaseExecutor({ runtime: getDbRuntime() });
+          await sql`UPDATE \`outlinks\` SET \`app\` = NULL, \`wechat_status\` = NULL, \`wechat_token\` = NULL WHERE \`_id\` = ${wechatLink._id}`.execute(
+            obExecutor
+          );
+        }
         const nonWechatLink = await repo.create({
           data: {
             shareId: 'share-not-wechat',
@@ -1301,45 +1607,99 @@ describe('OutLinkRepository live contract (Phase 1A MongoDB)', () => {
         expect(await repo.existsActiveWechatByShareId({ shareId: 'wechat-cas-1' })).toBe(true);
 
         // 注入空 token、数组 token（Mongo $type:'string' 陷阱）、offline 渠道验证均被过滤
-        await ctx.insertRawRow({
-          table: OutLinkCollectionName,
-          row: {
-            _id: new Types.ObjectId(),
-            shareId: 'wechat-empty-token',
-            teamId: new Types.ObjectId(teamId),
-            tmbId: new Types.ObjectId(tmbId),
-            appId: new Types.ObjectId(appId),
-            type: PublishChannelEnum.wechat,
-            name: 'Empty Token',
-            app: { status: 'online', token: '' }
-          }
-        });
-        await ctx.insertRawRow({
-          table: OutLinkCollectionName,
-          row: {
-            _id: new Types.ObjectId(),
-            shareId: 'wechat-array-token',
-            teamId: new Types.ObjectId(teamId),
-            tmbId: new Types.ObjectId(tmbId),
-            appId: new Types.ObjectId(appId),
-            type: PublishChannelEnum.wechat,
-            name: 'Array Token',
-            app: { status: 'online', token: ['tok-in-array'] }
-          }
-        });
-        await ctx.insertRawRow({
-          table: OutLinkCollectionName,
-          row: {
-            _id: new Types.ObjectId(),
-            shareId: 'wechat-null-syncbuf',
-            teamId: new Types.ObjectId(teamId),
-            tmbId: new Types.ObjectId(tmbId),
-            appId: new Types.ObjectId(appId),
-            type: PublishChannelEnum.wechat,
-            name: 'Missing Optional Fields',
-            app: { status: 'online', token: 'tok-minimal' }
-          }
-        });
+        await ctx.insertRawRow(
+          ctx.dialect === 'mongo'
+            ? {
+                table: OutLinkCollectionName,
+                row: {
+                  _id: new Types.ObjectId(),
+                  shareId: 'wechat-empty-token',
+                  teamId: new Types.ObjectId(teamId),
+                  tmbId: new Types.ObjectId(tmbId),
+                  appId: new Types.ObjectId(appId),
+                  type: PublishChannelEnum.wechat,
+                  name: 'Empty Token',
+                  app: { status: 'online', token: '' }
+                }
+              }
+            : {
+                table: OutLinkTableName,
+                row: {
+                  _id: createEntityId(),
+                  share_id: 'wechat-empty-token',
+                  team_id: teamId,
+                  tmb_id: tmbId,
+                  app_id: appId,
+                  type: PublishChannelEnum.wechat,
+                  name: 'Empty Token',
+                  wechat_status: 'online',
+                  wechat_token: '',
+                  app: JSON.stringify({ status: 'online', token: '' })
+                }
+              }
+        );
+        await ctx.insertRawRow(
+          ctx.dialect === 'mongo'
+            ? {
+                table: OutLinkCollectionName,
+                row: {
+                  _id: new Types.ObjectId(),
+                  shareId: 'wechat-array-token',
+                  teamId: new Types.ObjectId(teamId),
+                  tmbId: new Types.ObjectId(tmbId),
+                  appId: new Types.ObjectId(appId),
+                  type: PublishChannelEnum.wechat,
+                  name: 'Array Token',
+                  app: { status: 'online', token: ['tok-in-array'] }
+                }
+              }
+            : {
+                table: OutLinkTableName,
+                row: {
+                  _id: createEntityId(),
+                  share_id: 'wechat-array-token',
+                  team_id: teamId,
+                  tmb_id: tmbId,
+                  app_id: appId,
+                  type: PublishChannelEnum.wechat,
+                  name: 'Array Token',
+                  wechat_status: 'online',
+                  wechat_token: null,
+                  app: JSON.stringify({ status: 'online', token: ['tok-in-array'] })
+                }
+              }
+        );
+        await ctx.insertRawRow(
+          ctx.dialect === 'mongo'
+            ? {
+                table: OutLinkCollectionName,
+                row: {
+                  _id: new Types.ObjectId(),
+                  shareId: 'wechat-null-syncbuf',
+                  teamId: new Types.ObjectId(teamId),
+                  tmbId: new Types.ObjectId(tmbId),
+                  appId: new Types.ObjectId(appId),
+                  type: PublishChannelEnum.wechat,
+                  name: 'Missing Optional Fields',
+                  app: { status: 'online', token: 'tok-minimal' }
+                }
+              }
+            : {
+                table: OutLinkTableName,
+                row: {
+                  _id: createEntityId(),
+                  share_id: 'wechat-null-syncbuf',
+                  team_id: teamId,
+                  tmb_id: tmbId,
+                  app_id: appId,
+                  type: PublishChannelEnum.wechat,
+                  name: 'Missing Optional Fields',
+                  wechat_status: 'online',
+                  wechat_token: 'tok-minimal',
+                  app: JSON.stringify({ status: 'online', token: 'tok-minimal' })
+                }
+              }
+        );
 
         expect(await repo.findActiveWechatByShareId({ shareId: 'wechat-empty-token' })).toBeNull();
         expect(await repo.findActiveWechatByShareId({ shareId: 'wechat-array-token' })).toBeNull();
@@ -1450,19 +1810,35 @@ describe('OutLinkRepository live contract (Phase 1A MongoDB)', () => {
 
         // 历史 app: null 微信渠道执行 logoutWechatChannel 不报非对象字段写入错误
         const nullAppWechatId = createEntityId();
-        await ctx.insertRawRow({
-          table: OutLinkCollectionName,
-          row: {
-            _id: new Types.ObjectId(nullAppWechatId),
-            shareId: 'wechat-logout-null-app',
-            teamId: new Types.ObjectId(teamId),
-            tmbId: new Types.ObjectId(tmbId),
-            appId: new Types.ObjectId(appId),
-            type: PublishChannelEnum.wechat,
-            name: 'Legacy Null App Logout',
-            app: null
-          }
-        });
+        await ctx.insertRawRow(
+          ctx.dialect === 'mongo'
+            ? {
+                table: OutLinkCollectionName,
+                row: {
+                  _id: new Types.ObjectId(nullAppWechatId),
+                  shareId: 'wechat-logout-null-app',
+                  teamId: new Types.ObjectId(teamId),
+                  tmbId: new Types.ObjectId(tmbId),
+                  appId: new Types.ObjectId(appId),
+                  type: PublishChannelEnum.wechat,
+                  name: 'Legacy Null App Logout',
+                  app: null
+                }
+              }
+            : {
+                table: OutLinkTableName,
+                row: {
+                  _id: nullAppWechatId,
+                  share_id: 'wechat-logout-null-app',
+                  team_id: teamId,
+                  tmb_id: tmbId,
+                  app_id: appId,
+                  type: PublishChannelEnum.wechat,
+                  name: 'Legacy Null App Logout',
+                  app: null
+                }
+              }
+        );
         expect(await repo.logoutWechatChannel({ id: nullAppWechatId, teamId })).toBe(true);
         expect((await repo.findByIdInTeam({ id: nullAppWechatId, teamId }))?.app).toEqual({
           status: 'offline',
@@ -1542,10 +1918,27 @@ describe('OutLinkRepository live contract (Phase 1A MongoDB)', () => {
           }
         );
 
-        const model = getDbRuntime().bindMongoModel<OutLinkMongoDoc, Model<OutLinkMongoDoc>>(
-          outLinkMongoCollection
-        );
-        await model.collection.insertMany(rawRows);
+        if (ctx.dialect === 'mongo') {
+          const model = getDbRuntime().bindMongoModel<OutLinkMongoDoc, Model<OutLinkMongoDoc>>(
+            outLinkMongoCollection
+          );
+          await model.collection.insertMany(rawRows);
+        } else {
+          const obExecutor = getOceanBaseExecutor({ runtime: getDbRuntime() });
+          const obRows = rawRows.map((row) => ({
+            _id: String(row._id),
+            share_id: String(row.shareId),
+            team_id: String(row.teamId),
+            tmb_id: String(row.tmbId),
+            app_id: String(row.appId),
+            type: String(row.type),
+            name: String(row.name)
+          }));
+          for (let offset = 0; offset < obRows.length; offset += 250) {
+            const chunk = obRows.slice(offset, offset + 250);
+            await obExecutor.insertInto(OutLinkTableName).values(chunk).execute();
+          }
+        }
 
         const names = await repo.findNamesByTeamAppAndIds({
           teamId,
@@ -1598,24 +1991,44 @@ describe('OutLinkRepository live contract (Phase 1A MongoDB)', () => {
         ).toBe(count + 1);
       });
 
-      it('commits with afterCommit, supports ordinary ClientSession, and rolls back active tx writes on error', async () => {
+      it('commits with afterCommit and rolls back active tx writes on error', async () => {
         const teamId = createEntityId();
         const tmbId1 = createEntityId();
         const tmbId2 = createEntityId();
         const appId = createEntityId();
-        const model = getDbRuntime().bindMongoModel<OutLinkMongoDoc, Model<OutLinkMongoDoc>>(
-          outLinkMongoCollection
-        );
-
-        // 普通 ClientSession（非事务会话）读写兼容
-        const plainSession = await model.db.startSession();
         let createdId = '';
-        try {
-          const { session: nonTxSession } = createManagedDbSession({
-            dialect: 'mongo',
-            datasource: 'main',
-            nativeTx: plainSession
-          });
+
+        if (ctx.dialect === 'mongo') {
+          const model = getDbRuntime().bindMongoModel<OutLinkMongoDoc, Model<OutLinkMongoDoc>>(
+            outLinkMongoCollection
+          );
+          // 普通 ClientSession（非事务会话）读写兼容
+          const plainSession = await model.db.startSession();
+          try {
+            const { session: nonTxSession } = createManagedDbSession({
+              dialect: 'mongo',
+              datasource: 'main',
+              nativeTx: plainSession
+            });
+            const created = await repo.create({
+              data: {
+                shareId: 'tx-plain-session',
+                teamId,
+                tmbId: tmbId1,
+                appId,
+                type: PublishChannelEnum.share,
+                name: 'Plain Session Share'
+              },
+              tx: nonTxSession
+            });
+            createdId = created._id;
+            expect(
+              await repo.findByIdInTeam({ id: created._id, teamId, tx: nonTxSession })
+            ).toEqual(created);
+          } finally {
+            await plainSession.endSession();
+          }
+        } else {
           const created = await repo.create({
             data: {
               shareId: 'tx-plain-session',
@@ -1624,15 +2037,9 @@ describe('OutLinkRepository live contract (Phase 1A MongoDB)', () => {
               appId,
               type: PublishChannelEnum.share,
               name: 'Plain Session Share'
-            },
-            tx: nonTxSession
+            }
           });
           createdId = created._id;
-          expect(await repo.findByIdInTeam({ id: created._id, teamId, tx: nonTxSession })).toEqual(
-            created
-          );
-        } finally {
-          await plainSession.endSession();
         }
 
         // 活跃事务提交与 afterCommit
@@ -1990,70 +2397,5 @@ describe('OutLinkRepository MongoDB legacy upgrade indexes, query plans & OceanB
     } finally {
       await harness.close();
     }
-  });
-
-  it('routes to fallbackMongo in OceanBase hybrid mode, derives mongo tx via repos, and rejects OceanBase/log DbSessions across all methods', async () => {
-    await runPhase1AHybridVerification({
-      collections: [outLinkMongoCollection],
-      verify: async ({ getOceanBaseTxCalls, assertRejectsOceanBaseTx }) => {
-        const repo = injectRepo(OutLinkRepoToken);
-        const teamId = createEntityId();
-        const tmbId = createEntityId();
-        const appId = createEntityId();
-
-        // 1. 混合模式下通过 repos: [OutLinkRepoToken] 自动推导 mongo 事务方言
-        const createdInTx = await runInTransaction(
-          async (mongoTx) =>
-            repo.create({
-              data: {
-                shareId: 'hybrid-share-1',
-                teamId,
-                tmbId,
-                appId,
-                type: PublishChannelEnum.share,
-                name: 'Hybrid Share'
-              },
-              tx: mongoTx
-            }),
-          { repos: [OutLinkRepoToken] }
-        );
-        expect(createdInTx.name).toBe('Hybrid Share');
-        expect(getOceanBaseTxCalls()).toBe(0);
-
-        await expect(
-          runInTransaction(
-            async (mongoTx) => {
-              await repo.deleteById({ id: createdInTx._id, teamId, tx: mongoTx });
-              throw new Error('simulated hybrid rollback');
-            },
-            { repos: [OutLinkRepoToken] }
-          )
-        ).rejects.toThrow('simulated hybrid rollback');
-        expect(await repo.findByIdInTeam({ id: createdInTx._id, teamId })).not.toBeNull();
-        expect(getOceanBaseTxCalls()).toBe(0);
-
-        // 2. 混合模式下默认主方言事务走 oceanbase：传入所有方法（含早退分支）均须 fail-closed
-        const methodCount = buildAllMethodInvocations({ repo, id: teamId }).length;
-        for (let idx = 0; idx < methodCount; idx++) {
-          await assertRejectsOceanBaseTx((obTx) => {
-            const invocations = buildAllMethodInvocations({ repo, id: teamId, tx: obTx });
-            return invocations[idx]();
-          });
-        }
-
-        // 3. datasource: 'log' 的 DbSession 传入 main 仓储所有方法同样 fail-closed
-        for (let idx = 0; idx < methodCount; idx++) {
-          await expect(
-            runInTransaction(
-              (logTx) => {
-                const invocations = buildAllMethodInvocations({ repo, id: teamId, tx: logTx });
-                return invocations[idx]();
-              },
-              { dialect: 'mongo', datasource: 'log' }
-            )
-          ).rejects.toThrow(/datasource mismatch/i);
-        }
-      }
-    });
   });
 });
