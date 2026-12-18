@@ -1286,7 +1286,7 @@ export async function markCollectionsForDeletion(input: {
   }
 }
 
-/** 完整删除在原事务内标记。重训、替换需保留源文件并原子换代，仍同步清除旧版本。 */
+/** 完整删除在原事务内标记。保留源文件的旧调用仍同步清理，手动重训由文档训练任务原地替换。 */
 export async function delCollection({
   collections,
   tx,

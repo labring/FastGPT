@@ -214,12 +214,6 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
         chunkImagePrefixId: presetId
       })
     ).toBe(true);
-    expect(
-      await repo.findChunkImagePrefixId({ teamId, datasetId, collectionId: presetId })
-    ).toEqual({ exists: true, chunkImagePrefixId: presetId });
-    expect(
-      await repo.findChunkImagePrefixId({ teamId, datasetId, collectionId: createEntityId() })
-    ).toEqual({ exists: false });
   });
 
   it('supports listPage nameSortKey indexed sort, tag prefilters, tag updates, and audit display fault tolerance', async () => {

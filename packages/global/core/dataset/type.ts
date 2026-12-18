@@ -360,6 +360,12 @@ export type DatasetCollectionTypeRead = z.infer<typeof DatasetCollectionTypeRead
 export const DatasetCollectionSyncResultReadSchema = fallbackEnum(DatasetCollectionSyncResultEnum);
 export type DatasetCollectionSyncResultRead = z.infer<typeof DatasetCollectionSyncResultReadSchema>;
 
+/** 重训只暂存本轮解析所需的参数，解析成功前保留原文档的有效配置。 */
+export const DatasetRetrainSettingsSchema = ChunkSettingsSchema.extend({
+  customPdfParse: z.boolean().optional(),
+  metadata: z.record(z.string(), z.unknown()).optional()
+});
+
 /** 文档本轮训练的持久状态，仅供训练写入、消费与对账读取。 */
 export const DatasetCollectionTrainingSchema = z.object({
   status: DatasetCollectionTrainingStatusSchema,
@@ -371,6 +377,7 @@ export const DatasetCollectionTrainingSchema = z.object({
       rawTextS3Key: z.string().min(1).optional(),
       pendingName: z.string().optional(),
       clearBeforePromote: z.boolean().optional(),
+      retrainSettings: DatasetRetrainSettingsSchema.optional(),
       parseRunId: z.string().min(1).optional(),
       stagedCount: z.number().int().nonnegative().optional(),
       nextPromoteSeq: z.number().int().nonnegative().optional(),
@@ -386,7 +393,7 @@ export const DatasetCollectionTrainingSchema = z.object({
 /** 集合解析任务激活载荷（临时 S3 原文键、待提交标题、原地替换清旧标记），跨 DAL/Service/Worker 共享单一来源。 */
 export type DatasetCollectionParsePayload = Pick<
   NonNullable<z.infer<typeof DatasetCollectionTrainingSchema>['parse']>,
-  'rawTextS3Key' | 'pendingName' | 'clearBeforePromote'
+  'rawTextS3Key' | 'pendingName' | 'clearBeforePromote' | 'retrainSettings'
 >;
 
 export const DatasetCollectionSchema = ChunkSettingsReadSchema.omit({

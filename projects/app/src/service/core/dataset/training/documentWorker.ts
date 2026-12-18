@@ -37,6 +37,7 @@ import {
 } from '@fastgpt/global/core/dataset/data/utils';
 import { getMaxIndexSize } from '@fastgpt/global/core/dataset/training/utils';
 import { predictDataLimitLength } from '@fastgpt/global/core/dataset/utils';
+import { ChunkSettingsSchema } from '@fastgpt/global/core/dataset/type';
 import type {
   DatasetCollectionParsePayload,
   DatasetCollectionSchemaType,
@@ -845,10 +846,17 @@ async function processParse(
     });
   }
 
-  const { collection, dataset, scope, ownership, teamId, usageId } = context;
+  const { dataset, scope, ownership, teamId, usageId } = context;
+  const retrainSettings = context.collection.training?.parse?.retrainSettings;
+  // 只给本次解析使用新参数。确认暂存前失败或取消，原分块和原配置仍配套。
+  const collection = retrainSettings ? { ...context.collection } : context.collection;
+  if (retrainSettings) {
+    for (const key of ChunkSettingsSchema.keyof().options) delete collection[key];
+    Object.assign(collection, retrainSettings);
+  }
   const clearBeforePromote = Boolean(parseState.clearBeforePromote);
   const rawTextS3Key = parseState.rawTextS3Key;
-  // 普通新建在解析前校验容量与积分；同步原地更新将清空旧分块，先验积分、切块后再按净增量校验容量。
+  // 普通新建在解析前校验容量与积分；原地更新将清空旧分块，先验积分、切块后再按净增量校验容量。
   if (!(await canStartWork(context, { checkDatasetCapacity: !clearBeforePromote }))) return false;
   const tmbId = String(collection.tmbId);
   const datasetCollectionRepo = injectRepo(DatasetCollectionRepoToken);
@@ -929,7 +937,8 @@ async function processParse(
       let stagedCount = 0;
       let nextSeq = 0;
       let streamChunkIndex = 0;
-      let streamPredictedLimitLen = 0;
+      // 流式 CSV 每批累计新索引，原地替换只抵扣一次旧向量数。
+      let streamPredictedLimitLen = -prepared.existingCollectionVectorCount;
       let lastCapacityCheckedCount = 0;
 
       const cleanupUncommittedStaging = async () => {
@@ -1045,7 +1054,7 @@ async function processParse(
           }
         }
 
-        // 空结果（空文件或全部被长度过滤掉）：普通新建直接关闭解析；同步原地更新仍须提交 parseRunId 进入 clearing 清空旧分块。
+        // 空结果（空文件或全部被长度过滤掉）：普通新建直接关闭解析；原地更新仍须提交 parseRunId 进入 clearing 清空旧分块。
         if (stagedCount === 0 && !clearBeforePromote) {
           const completed = await writeWhileOwned(ownership, async (tx) => {
             const ok = await datasetCollectionRepo.completeTrainingParse({
@@ -1075,6 +1084,7 @@ async function processParse(
                 runId: ownership.runId,
                 parseRunId,
                 stagedCount,
+                retrainSettings,
                 ...(parseCollectionUpdate ? { update: parseCollectionUpdate } : {}),
                 tx
               });
@@ -1181,6 +1191,8 @@ async function processParse(
     return Boolean(await stillOwnsRun(ownership));
   }
 
+  // 同一 Worker 随后生成 QA 和索引，使用刚随暂存提交的配置。
+  if (retrainSettings) context.collection = collection;
   return executeCommittedParseLanding(context, {
     parseRunId,
     stagedCount: stageAndCommit.value.stagedCount,

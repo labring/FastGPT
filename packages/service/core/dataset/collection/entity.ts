@@ -63,25 +63,3 @@ export const hasCollectionChunkImagePrefix = async ({
     chunkImagePrefixId,
     tx
   });
-
-/** 重建前从删除事务读取最新目录；鉴权或远端拉取期间可能刚发生首次上传，不能沿用旧快照。 */
-export const readChunkImagePrefixIdForRebuild = async ({
-  teamId,
-  datasetId,
-  collectionId,
-  tx
-}: {
-  teamId: string;
-  datasetId: string;
-  collectionId: string;
-  tx?: DbSession;
-}) => {
-  const res = await injectRepo(DatasetCollectionRepoToken).findChunkImagePrefixId({
-    teamId: String(teamId),
-    datasetId: String(datasetId),
-    collectionId: String(collectionId),
-    tx
-  });
-  if (!res.exists) throw new UserError('Collection no longer exists');
-  return res.chunkImagePrefixId;
-};

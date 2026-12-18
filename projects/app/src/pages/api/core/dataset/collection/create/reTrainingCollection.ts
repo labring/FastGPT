@@ -1,11 +1,15 @@
-import { readChunkImagePrefixIdForRebuild } from '@fastgpt/service/core/dataset/collection/entity';
+import { formatCollectionParamsByDataset } from '@fastgpt/service/core/dataset/collection/controller';
+import { ensureDatasetCollectionTraining } from '@fastgpt/service/core/dataset/training/orchestration';
 import {
-  createCollectionAndInsertData,
-  delCollection
-} from '@fastgpt/service/core/dataset/collection/controller';
+  ChunkSettingsSchema,
+  DatasetRetrainSettingsSchema
+} from '@fastgpt/global/core/dataset/type';
 import { enqueueDatasetTrainingBatch } from '@fastgpt/service/core/dataset/training/runtime';
 import { getDatasetModelAuthContext } from '@fastgpt/service/core/dataset/model';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { ApiHttpError } from '@fastgpt/service/common/http/apiError';
+import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
+import { checkCollectionIsFolder } from '@fastgpt/global/core/dataset/collection/utils';
 import { NextAPI } from '@/service/middleware/entry';
 import { type ApiRequestProps } from '@fastgpt/next/type';
 import { authDatasetCollection } from '@fastgpt/service/support/permission/dataset/auth';
@@ -13,9 +17,6 @@ import { WritePermissionVal } from '@fastgpt/global/support/permission/constant'
 import { addAuditLog, getI18nDatasetType } from '@fastgpt/service/support/user/audit/util';
 import { buildCollectionAuditResource } from '@fastgpt/global/support/user/audit/type';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
-import { collectionTagsToTagLabel } from '@fastgpt/service/core/dataset/collection/utils';
-import { getCollectionCollaborators } from '@fastgpt/service/support/permission/collection/collaborator';
-import { carryOverCollectionPermission } from '@fastgpt/service/support/permission/collection/controller';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import {
@@ -39,6 +40,14 @@ async function handler(req: ApiRequestProps): Promise<ReTrainingCollectionRespon
     collectionId: inputCollectionId,
     per: WritePermissionVal
   });
+  // 目录和图片集没有可供文档解析器重新切分的原文。
+  if (
+    checkCollectionIsFolder(collection.type) ||
+    collection.type === DatasetCollectionTypeEnum.images
+  ) {
+    throw new ApiHttpError(400, 'This collection type does not support document retraining');
+  }
+
   const modelAuthContext = await getDatasetModelAuthContext({
     dataset: collection.dataset,
     teamId,
@@ -46,59 +55,50 @@ async function handler(req: ApiRequestProps): Promise<ReTrainingCollectionRespon
     isRoot
   });
 
-  const result = await runInTransaction(
-    async (tx) => {
-      const chunkImagePrefixId = await readChunkImagePrefixIdForRebuild({
-        teamId: String(collection.teamId),
-        datasetId: String(collection.datasetId),
-        collectionId: String(collection._id),
+  const collectionId = String(collection._id);
+  const {
+    formatCreateCollectionParams,
+    trainingType,
+    embeddingModelData,
+    agentModelData,
+    vlmModelData
+  } = await formatCollectionParamsByDataset({
+    dataset: collection.dataset,
+    modelAuthContext,
+    createCollectionParams: {
+      ...ChunkSettingsSchema.parse(collection),
+      ...data,
+      teamId,
+      tmbId: String(collection.tmbId),
+      datasetId: String(collection.datasetId),
+      type: collection.type
+    }
+  });
+
+  // 即使正文相同也要按新策略重新切分。只保存解析配置，原集合的权属、目录、标签和源文件不变。
+  const retrainSettings = DatasetRetrainSettingsSchema.parse({
+    ...formatCreateCollectionParams,
+    trainingType,
+    metadata: data.metadata,
+    customPdfParse: data.customPdfParse
+  });
+  await runInTransaction(
+    (tx) =>
+      ensureDatasetCollectionTraining(
+        {
+          teamId,
+          datasetId: String(collection.datasetId),
+          collectionId,
+          tmbId: String(collection.tmbId),
+          vectorModelId: embeddingModelData.modelId!,
+          agentModelId: agentModelData.modelId,
+          vlmModelId: vlmModelData?.modelId,
+          parse: true,
+          forceResume: true,
+          parsePayload: { clearBeforePromote: true, retrainSettings }
+        },
         tx
-      });
-      // 重训会以新 _id 重建 collection，而创建流程只写入默认快照（独立态仅 owner）：
-      // 必须在删除原集合前留存其权限快照，并在新集合创建后写回，否则协作者配置会丢失。
-      const collaborators = await getCollectionCollaborators({
-        teamId,
-        collectionId: inputCollectionId,
-        tx
-      });
-
-      await delCollection({
-        collections: [collection],
-        tx,
-        delImg: false,
-        delFile: false
-      });
-
-      const { collectionId } = await createCollectionAndInsertData({
-        dataset: collection.dataset,
-        tx,
-        modelAuthContext,
-        createCollectionParams: {
-          ...collection,
-          ...data,
-          chunkImagePrefixId,
-          datasetId: collection.datasetId,
-          teamId: collection.teamId,
-          tmbId: collection.tmbId,
-          parentId: collection.parentId ?? undefined,
-          updateTime: new Date(),
-          tags: await collectionTagsToTagLabel({
-            datasetId: collection.datasetId,
-            tags: collection.tags,
-            tx
-          })
-        }
-      });
-
-      await carryOverCollectionPermission({
-        teamId,
-        collectionId,
-        collaborators,
-        tx
-      });
-
-      return { collectionId };
-    },
+      ),
     { dialect: 'mongo', timeoutScope: 'commit' }
   );
 
@@ -109,7 +109,7 @@ async function handler(req: ApiRequestProps): Promise<ReTrainingCollectionRespon
     event: AuditEventEnum.RETRAIN_COLLECTION,
     resources: [
       buildCollectionAuditResource({
-        _id: result.collectionId,
+        _id: collectionId,
         datasetId: collection.datasetId,
         name: collection.name,
         type: collection.type
@@ -123,13 +123,13 @@ async function handler(req: ApiRequestProps): Promise<ReTrainingCollectionRespon
   }).catch((error) => {
     logger.warn('Failed to write retrain collection audit log', {
       teamId,
-      collectionId: result.collectionId,
+      collectionId,
       error
     });
   });
 
-  await enqueueDatasetTrainingBatch({ teamId, collectionIds: [result.collectionId] });
-  return ReTrainingCollectionResponseSchema.parse({ collectionId: result.collectionId });
+  await enqueueDatasetTrainingBatch({ teamId, collectionIds: [collectionId] });
+  return ReTrainingCollectionResponseSchema.parse({ collectionId });
 }
 
 export default NextAPI(handler);

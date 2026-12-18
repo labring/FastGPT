@@ -361,12 +361,15 @@ export const ensureDatasetCollectionTraining = async (
     if (!updated) {
       throw syncingConflict();
     }
-    if (parse && parsePayload?.rawTextS3Key) {
-      await removeS3TTL({ key: parsePayload.rawTextS3Key, bucketName: 'private', tx });
+    if (parse) {
+      if (parsePayload?.rawTextS3Key) {
+        await removeS3TTL({ key: parsePayload.rawTextS3Key, bucketName: 'private', tx });
+      }
+      // 手动重训直接读原文件，替换未提交的同步任务时也要释放其预取正文。
       await scheduleParseRawTextDeletion({
         key: collection.training.parse?.rawTextS3Key,
         fileId: collection.fileId,
-        excludeKey: parsePayload.rawTextS3Key,
+        excludeKey: parsePayload?.rawTextS3Key,
         datasetId: normalizedDatasetId,
         tx
       });

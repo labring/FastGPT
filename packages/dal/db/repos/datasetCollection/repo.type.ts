@@ -13,6 +13,7 @@ import {
 } from '@fastgpt/global/core/dataset/constants';
 import {
   DatasetCollectionParseStatusSchema,
+  DatasetRetrainSettingsSchema,
   DatasetCollectionTrainingPausedStatusSchema,
   DatasetCollectionTrainingStatusSchema,
   DatasetCollectionTypeWriteSchema,
@@ -108,6 +109,7 @@ export const DatasetCollectionTrainingReadSchema = z.object({
       rawTextS3Key: optionalNullToUndefined(z.string().min(1)),
       pendingName: optionalNullToUndefined(z.string()),
       clearBeforePromote: optionalNullToUndefined(z.boolean()),
+      retrainSettings: optionalNullToUndefined(DatasetRetrainSettingsSchema),
       parseRunId: optionalNullToUndefined(z.string().min(1)),
       stagedCount: optionalNullToUndefined(z.number().int().nonnegative()),
       nextPromoteSeq: optionalNullToUndefined(z.number().int().nonnegative()),
@@ -132,6 +134,7 @@ export const DatasetCollectionTrainingWriteSchema = z.object({
       rawTextS3Key: z.string().min(1).optional(),
       pendingName: z.string().optional(),
       clearBeforePromote: z.boolean().optional(),
+      retrainSettings: DatasetRetrainSettingsSchema.optional(),
       parseRunId: z.string().min(1).optional(),
       stagedCount: z.number().int().nonnegative().optional(),
       nextPromoteSeq: z.number().int().nonnegative().optional(),
@@ -1060,9 +1063,6 @@ export type DatasetCollectionRepository = {
       chunkImagePrefixId: string;
     } & DbReadOptions
   ) => Promise<boolean>;
-  findChunkImagePrefixId: (
-    params: { teamId: string; datasetId: string; collectionId: string } & DbReadOptions
-  ) => Promise<{ exists: boolean; chunkImagePrefixId?: string }>;
   listChunkImageScopesByIds: (
     params: { teamId: string; collectionIds: readonly string[] } & DbReadOptions
   ) => Promise<DatasetCollectionChunkImageScopeDTO[]>;
@@ -1316,6 +1316,7 @@ export type DatasetCollectionRepository = {
       runId: string;
       parseRunId: string;
       stagedCount: number;
+      retrainSettings?: DatasetCollectionParsePayload['retrainSettings'];
       update?: (
         | { name?: undefined; nameSortKey?: undefined }
         | { name: string; nameSortKey: string }

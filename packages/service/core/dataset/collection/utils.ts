@@ -566,11 +566,16 @@ export const syncCollection = async (
     return Boolean(doc.hashRawText && !doc.parseIncomplete && doc.hashRawText === hashRawText);
   };
 
-  // 从主库读取当前权威状态（仅以库中已落地 hashRawText / 在途 pendingHashRawText 判断，不回退调用方快照）。
-  const currentSnapshot = await collectionRepo.findById({ id: collectionId, teamId });
-  if (!currentSnapshot) {
-    return Promise.reject(DatasetErrEnum.unExistCollection);
-  }
+  // 预取正文期间也可能启动手动重训。事务内再读时同样不能按正文哈希撤销新的分块策略。
+  const readSyncTarget = async (tx?: DbSession) => {
+    const doc = await collectionRepo.findById({ id: collectionId, teamId, tx });
+    if (!doc) throw DatasetErrEnum.unExistCollection;
+    if (doc.training?.parse?.retrainSettings) {
+      throw new ApiHttpError(409, 'Collection is currently retraining, please retry later');
+    }
+    return doc;
+  };
+  const currentSnapshot = await readSyncTarget();
 
   // 0) 首次异步导入已被 Worker 领取（有 training.runId 且未提交）：直接按 sameRaw 收敛（仅处理改名），不上传新原文也不撤销执行权。
   if (isClaimedInitialParseInProgress(currentSnapshot)) {
@@ -589,8 +594,7 @@ export const syncCollection = async (
 
     const revertOutcome = await runInTransaction(
       async (tx) => {
-        const latest = await collectionRepo.findById({ id: collectionId, teamId, tx });
-        if (!latest) throw DatasetErrEnum.unExistCollection;
+        const latest = await readSyncTarget(tx);
         if (!hasMatchedContent(latest)) return null;
         return applyMatchedLandedContent(latest, tx);
       },
@@ -631,8 +635,7 @@ export const syncCollection = async (
   try {
     syncOutcome = await runInTransaction(
       async (tx) => {
-        const latest = await collectionRepo.findById({ id: collectionId, teamId, tx });
-        if (!latest) throw DatasetErrEnum.unExistCollection;
+        const latest = await readSyncTarget(tx);
         // 上传临时正文期间若首次解析已被 Worker 领取，回收本次临时文件并直接按 sameRaw 处理改名，不抢断执行权。
         if (isClaimedInitialParseInProgress(latest)) {
           await scheduleParseRawTextDeletion({ key: rawTextS3Key, datasetId, tx });

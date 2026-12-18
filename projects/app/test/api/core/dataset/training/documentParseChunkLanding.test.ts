@@ -1574,6 +1574,78 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
     }
   }, 25_000);
 
+  it('keeps old chunks and settings on failed retraining, then retries the same content in place', async () => {
+    const redis = await openTrainingQueue(redisUrl);
+    try {
+      const { root, dataset, datasetId } = await createStagingTestContext();
+      const teamId = String(root.teamId);
+      const rawText = 'Same link content';
+      const { collectionId } = await createCollectionAndInsertData({
+        dataset: DatasetSchema.parse(dataset),
+        rawText,
+        createCollectionParams: {
+          teamId,
+          datasetId,
+          tmbId: String(root.tmbId),
+          type: DatasetCollectionTypeEnum.link,
+          name: 'retrain-link',
+          rawLink: 'https://example.com/retrain',
+          trainingType: DatasetCollectionDataProcessModeEnum.chunk,
+          chunkSettingMode: ChunkSettingModeEnum.custom,
+          chunkSize: 900
+        }
+      });
+      const find = () =>
+        injectRepo(DatasetCollectionRepoToken).findById({ id: collectionId, teamId });
+      const [old] = await findDatasetDataDocs({ collectionId });
+      const source = vi
+        .spyOn(datasetRead, 'readDatasetSourceRawText')
+        .mockRejectedValue(new Error('Source unavailable'));
+      const response = await Call(reTrainingHandler, {
+        auth: root,
+        body: { collectionId, chunkSettingMode: ChunkSettingModeEnum.custom, chunkSize: 500 }
+      });
+      expect(response.data.collectionId).toBe(collectionId);
+      // 定时同步读到相同正文，不能按 sameRaw 撤销手动重训。
+      await expect(
+        syncCollection(
+          { ...(await find())!, dataset: DatasetSchema.parse(dataset) },
+          { prefetchedSource: { rawText } }
+        )
+      ).rejects.toMatchObject({ statusCode: 409 });
+      await initDatasetTrainingWorker();
+      await vi.waitFor(
+        async () => {
+          expect((await find())?.training?.parse?.status).toBe('error');
+        },
+        { timeout: 10000 }
+      );
+      expect(await find()).toMatchObject({
+        chunkSize: 900,
+        training: { parse: { retrainSettings: { chunkSize: 500 } } }
+      });
+      expect(await findDatasetDataDocs({ collectionId })).toMatchObject([
+        { _id: old._id, q: old.q }
+      ]);
+      source.mockResolvedValue({ rawText, title: 'retrain-link' });
+      await retryDocumentTrainingWork({ scope: { teamId, datasetId, collectionId } });
+      await vi.waitFor(
+        async () => {
+          const doc = await find();
+          expect(doc?.chunkSize).toBe(500);
+          expect(doc?.training?.parse).toBeUndefined();
+        },
+        { timeout: 10000 }
+      );
+      const chunks = await findDatasetDataDocs({ collectionId });
+      expect(chunks).toHaveLength(1);
+      expect(chunks[0].q).toBe(old.q);
+      expect(String(chunks[0]._id)).not.toBe(String(old._id));
+    } finally {
+      await redis.close();
+    }
+  }, 25000);
+
   it('syncCollection updates collection in place via staging -> clearing -> promoting, preserves old data on quota failure, and retries without re-fetching remote source', async () => {
     const redis = await openTrainingQueue(redisUrl);
     const colRepo = injectRepo(DatasetCollectionRepoToken);
@@ -3367,7 +3439,9 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
           metadata: { category: 'docs', SourceURL: 'https://example.com' }
         });
 
-        // 存量带自定义元数据列的集合触发重训：旧集合被替换后，新集合仍完整解析并保留全部元数据，不发生 1→0 丢失
+        // 存量带自定义元数据列的集合触发重训：在原集合中替换分块，保留自定义元数据
+        mockGetVectorCount.mockResolvedValueOnce(1);
+        const capacity = vi.spyOn(teamLimit, 'checkDatasetIndexLimit');
         const retrainRes = await Call(reTrainingHandler, {
           auth: root,
           body: {
@@ -3376,13 +3450,12 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
           }
         });
         expect(retrainRes.code).toBe(200);
-        const newCollectionId = retrainRes.data.collectionId as string;
-        expect(newCollectionId).not.toBe(collectionId);
+        expect(retrainRes.data.collectionId).toBe(collectionId);
 
         await vi.waitFor(
           async () => {
             const newCol = await colRepo.findById({
-              id: newCollectionId,
+              id: collectionId,
               teamId: String(root.teamId)
             });
             expect(newCol?.training?.parse).toBeUndefined();
@@ -3390,9 +3463,11 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
           { timeout: 15_000 }
         );
 
-        expect(await countDatasetDataDocs({ collectionId })).toBe(0);
-        const retrainedDocs = await findDatasetDataDocs({ collectionId: newCollectionId });
+        // 流式 CSV 只替换一条旧索引，净增为零。
+        expect(capacity).toHaveBeenCalledWith({ teamId: String(root.teamId), insertLen: 0 });
+        const retrainedDocs = await findDatasetDataDocs({ collectionId });
         expect(retrainedDocs).toHaveLength(1);
+        expect(String(retrainedDocs[0]._id)).not.toBe(String(initialDocs[0]._id));
         expect(retrainedDocs[0]).toMatchObject({
           q: 'Legacy Q',
           a: 'Legacy A',

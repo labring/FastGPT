@@ -57,6 +57,8 @@ const setupCollection = async ({
     items: [
       {
         name: 'file',
+        fileId: 'dataset/' + dataset._id + '/file.txt',
+        chunkSize: 500,
         nameSortKey: buildDatasetCollectionNameSortKey('file'),
         type: DatasetCollectionTypeEnum.file,
         teamId: String(teamId),
@@ -118,7 +120,7 @@ const collectionPermissions = async ({
   return rows.map((row) => `${String(row.tmbId)}:${row.permission}`).sort();
 };
 
-describe('reTrainingCollection permission carry over', () => {
+describe('reTrainingCollection in place', () => {
   it('keeps an independent collection collaborators after retrain', async () => {
     const users = await getFakeUsers(2);
     const [owner, collaborator] = users.members;
@@ -135,22 +137,40 @@ describe('reTrainingCollection permission carry over', () => {
 
     const response = await Call(retrainHandler, {
       auth: collaborator,
-      body: { collectionId: String(collection._id) }
+      body: {
+        collectionId: String(collection._id),
+        trainingType: 'qa',
+        qaPrompt: 'question',
+        parentId: new Types.ObjectId().toString()
+      }
     });
 
     expect(response.code).toBe(200);
-    const newCollectionId = response.data.collectionId;
-    expect(newCollectionId).not.toBe(String(collection._id));
+    const returnedId = response.data.collectionId;
+    expect(returnedId).toBe(String(collection._id));
     expect(
-      (await injectRepo(DatasetCollectionRepoToken).findById({ id: newCollectionId }))
+      (await injectRepo(DatasetCollectionRepoToken).findById({ id: returnedId }))
         ?.chunkImagePrefixId
     ).toBe(String(collection._id));
 
     const newCollection = await injectRepo(DatasetCollectionRepoToken).findById({
-      id: newCollectionId
+      id: returnedId
     });
-    expect(newCollection?.inheritPermission).toBe(false);
-    await expect(collectionPermissions({ teamId, collectionId: newCollectionId })).resolves.toEqual(
+    expect(newCollection).toMatchObject({
+      inheritPermission: false,
+      tmbId: String(owner.tmbId),
+      fileId: collection.fileId,
+      chunkSize: 500,
+      training: {
+        parse: {
+          status: 'active',
+          clearBeforePromote: true,
+          retrainSettings: { trainingType: 'qa', qaPrompt: 'question' }
+        }
+      }
+    });
+    expect(newCollection?.parentId).toBeNull();
+    await expect(collectionPermissions({ teamId, collectionId: returnedId })).resolves.toEqual(
       before
     );
   });
@@ -170,18 +190,23 @@ describe('reTrainingCollection permission carry over', () => {
 
     const response = await Call(retrainHandler, {
       auth: collaborator,
-      body: { collectionId: String(collection._id) }
+      body: {
+        collectionId: String(collection._id),
+        trainingType: 'qa',
+        qaPrompt: 'question',
+        parentId: new Types.ObjectId().toString()
+      }
     });
 
     expect(response.code).toBe(200);
-    const newCollectionId = response.data.collectionId;
-    expect(newCollectionId).not.toBe(String(collection._id));
+    const returnedId = response.data.collectionId;
+    expect(returnedId).toBe(String(collection._id));
     expect(
-      (await injectRepo(DatasetCollectionRepoToken).findById({ id: newCollectionId }))
+      (await injectRepo(DatasetCollectionRepoToken).findById({ id: returnedId }))
         ?.chunkImagePrefixId
     ).toBe(String(collection._id));
 
-    await expect(collectionPermissions({ teamId, collectionId: newCollectionId })).resolves.toEqual(
+    await expect(collectionPermissions({ teamId, collectionId: returnedId })).resolves.toEqual(
       before
     );
   });
