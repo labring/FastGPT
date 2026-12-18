@@ -1,8 +1,10 @@
 import z from 'zod';
 import { ObjectIdSchema } from '../../../common/type/mongo';
 import { BoolSchema, DateSchema } from '../../../common/zod';
+import { fallbackEnum, strictEnum } from '../../../common/zod/enum';
 import { SourceMemberSchema } from '../../user/type';
 import { UsageSourceEnum } from './constants';
+import { UsageSourceWriteSchema } from './type';
 
 const UsageObjectIdSchema = ObjectIdSchema.overwrite((id) => id.toLowerCase());
 const UsageIdsSchema = z.array(UsageObjectIdSchema).overwrite((ids) => [...new Set(ids)]);
@@ -35,7 +37,7 @@ export const UsageCommonFiltersSchema = z.object({
     description: '查询结束时间（包含），按自带偏移解释；无偏移时按服务器时区'
   }),
   sources: z
-    .array(z.enum(UsageSourceEnum))
+    .array(UsageSourceWriteSchema)
     .optional()
     .meta({
       example: [UsageSourceEnum.fastgpt, UsageSourceEnum.api],
@@ -56,17 +58,31 @@ export const UsageSelectedItemSchema = UsageSourceMemberSchema.extend({
 });
 export type UsageSelectedItem = z.infer<typeof UsageSelectedItemSchema>;
 
-export const UsageFilterNoticeSchema = z.enum([
+export const USAGE_FILTER_NOTICES = [
   'ORG_PATH_RESET',
   'DEPARTMENT_INVALID',
   'GROUP_INVALID',
   'PERMISSION_CHANGED'
-]);
+] as const;
+
+/** 使用记录筛选上下文通知读契约：跨版本未知通知值回退为 `'unknown'`，消费方忽略未知通知避免弹出空白提示。 */
+export const UsageFilterNoticeSchema = fallbackEnum(USAGE_FILTER_NOTICES);
 export type UsageFilterNotice = z.infer<typeof UsageFilterNoticeSchema>;
+
+export const USAGE_FILTER_SCOPES = ['team', 'self'] as const;
+
+/** 权限范围变更检测写契约：入参强校验，拒绝非法范围值避免漏报权限变更。 */
+export const UsageFilterScopeWriteSchema = strictEnum(USAGE_FILTER_SCOPES, {
+  reason: '权限范围变更检测协议入参，拒绝非法范围值避免漏报权限变更'
+});
+
+/** 当前授权范围读契约：跨版本未知范围值安全收敛为最小权限 `'self'`。 */
+export const UsageFilterScopeReadSchema = fallbackEnum(USAGE_FILTER_SCOPES, 'self');
+export type UsageFilterScopeRead = z.infer<typeof UsageFilterScopeReadSchema>;
 
 export const UsageFilterContextSchema = z.object({
   canManageMembers: BoolSchema.meta({ description: '当前是否拥有团队管理权限' }),
-  scope: z.enum(['team', 'self']).meta({ description: '当前授权范围' }),
+  scope: UsageFilterScopeReadSchema.meta({ description: '当前授权范围' }),
   subjectFilter: UsageSubjectFilterSchema.meta({ description: '服务端标准化后的选择' }),
   selectedItems: z.array(UsageSelectedItemSchema).meta({ description: '当前选中项资料' }),
   notices: z.array(UsageFilterNoticeSchema).meta({ description: '本次操作发现的业务变化' }),

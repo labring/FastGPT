@@ -15,6 +15,10 @@ import {
   SubModeEnum,
   SubTypeEnum
 } from '@fastgpt/global/support/wallet/sub/constants';
+import {
+  DiscountCouponStatusEnum,
+  DiscountCouponTypeEnum
+} from '@fastgpt/global/support/wallet/sub/discountCoupon/constants';
 
 const mocks = vi.hoisted(() => ({
   get: vi.fn(),
@@ -129,6 +133,7 @@ import {
   postCreatePayBill
 } from '@/web/support/wallet/bill/api';
 import { getInvoiceBillsList, getInvoiceRecords } from '@/web/support/wallet/bill/invoice/api';
+import { getDiscountCouponList } from '@/web/support/wallet/sub/discountCoupon/api';
 import {
   getDashboardData,
   getUsageFilterOptions,
@@ -2292,5 +2297,105 @@ describe('frontend HTTP read boundary enum normalization', () => {
 
     mocks.get.mockResolvedValueOnce({ chatId: 'c3', app: null });
     await expect(getInitChatInfo({ appId: 'a1', chatId: 'c3' })).rejects.toThrow(TypeError);
+  });
+
+  it('normalizes unknown discount coupon enums and usage filter context notices/scope at frontend boundaries', async () => {
+    mocks.get.mockResolvedValueOnce([
+      {
+        _id: 'c1',
+        teamId: 't1',
+        type: DiscountCouponTypeEnum.monthStandardDiscount70,
+        status: DiscountCouponStatusEnum.active,
+        name: 'common:old_user_month_discount_70',
+        description: '',
+        discount: 0.7,
+        iconZh: '/imgs/system/discount70CN.svg',
+        iconEn: '/imgs/system/discount70EN.svg',
+        expiredTime: new Date('2026-12-31T00:00:00.000Z'),
+        createTime: new Date('2026-01-01T00:00:00.000Z')
+      },
+      {
+        _id: 'c2',
+        teamId: 't1',
+        type: 'future_discount_v9',
+        status: 'future_status_v9',
+        name: 'common:UnKnow',
+        description: '',
+        discount: 1,
+        iconZh: '',
+        iconEn: '',
+        expiredTime: new Date('2026-12-31T00:00:00.000Z'),
+        createTime: new Date('2026-01-02T00:00:00.000Z')
+      }
+    ]);
+    const coupons = await getDiscountCouponList('t1');
+    expect(coupons.map((item) => [item.type, item.status])).toEqual([
+      [DiscountCouponTypeEnum.monthStandardDiscount70, DiscountCouponStatusEnum.active],
+      [UNKNOWN_ENUM_VALUE, UNKNOWN_ENUM_VALUE]
+    ]);
+
+    mocks.get.mockResolvedValueOnce([]);
+    await expect(getDiscountCouponList('t1')).resolves.toEqual([]);
+    mocks.get.mockResolvedValueOnce(null);
+    await expect(getDiscountCouponList('t1')).rejects.toThrow(TypeError);
+    mocks.get.mockResolvedValueOnce([null]);
+    await expect(getDiscountCouponList('t1')).rejects.toThrow(TypeError);
+
+    const buildContext = (overrides: Record<string, unknown> = {}) => ({
+      canManageMembers: true,
+      scope: 'future_scope',
+      subjectFilter: { type: 'member', ids: [] },
+      selectedItems: [],
+      notices: ['GROUP_INVALID', 'FUTURE_NOTICE'],
+      selectionChanged: false,
+      scopeChanged: false,
+      resetPagination: false,
+      ...overrides
+    });
+
+    mocks.post.mockResolvedValueOnce({
+      total: 0,
+      list: [],
+      context: buildContext()
+    });
+    const usages = await getUserUsages({ pageNum: 1, pageSize: 20 });
+    expect(usages.context?.scope).toBe('self');
+    expect(usages.context?.notices).toEqual(['GROUP_INVALID', UNKNOWN_ENUM_VALUE]);
+
+    mocks.post.mockResolvedValueOnce({
+      list: [],
+      context: buildContext({ scope: 'team', notices: ['FUTURE_ONLY'] })
+    });
+    const dashboard = await getDashboardData({
+      dateStart: '2026-01-01T00:00:00Z',
+      dateEnd: '2026-01-02T00:00:00Z',
+      unit: 'day'
+    });
+    expect(!Array.isArray(dashboard) && dashboard.context.scope).toBe('team');
+    expect(!Array.isArray(dashboard) && dashboard.context.notices).toEqual([UNKNOWN_ENUM_VALUE]);
+
+    mocks.post.mockResolvedValueOnce({
+      context: buildContext(),
+      options: [],
+      total: 0,
+      hasMore: false,
+      breadcrumbs: []
+    });
+    const filterOptions = await getUsageFilterOptions({
+      subjectFilter: { type: 'member', ids: [] }
+    });
+    expect(filterOptions.context.scope).toBe('self');
+    expect(filterOptions.context.notices).toEqual(['GROUP_INVALID', UNKNOWN_ENUM_VALUE]);
+
+    mocks.post.mockResolvedValueOnce({
+      context: buildContext({ notices: null }),
+      options: [],
+      total: 0,
+      hasMore: false,
+      breadcrumbs: []
+    });
+    await expect(
+      getUsageFilterOptions({ subjectFilter: { type: 'member', ids: [] } })
+    ).rejects.toThrow(TypeError);
   });
 });

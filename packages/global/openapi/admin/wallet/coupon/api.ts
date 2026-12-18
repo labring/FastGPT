@@ -5,11 +5,13 @@ import { PartialCustomSubConfigSchema } from '../../../../support/wallet/sub/cou
 import { StandardSubLevelEnum, SubTypeEnum } from '../../../../support/wallet/sub/constants';
 import {
   OptionalStandardSubLevelReadSchema,
-  SubTypeReadSchema
+  StandardSubLevelWriteSchema,
+  SubTypeReadSchema,
+  SubTypeWriteSchema
 } from '../../../../support/wallet/sub/type';
 
 const CouponSubscriptionBaseSchema = z.object({
-  type: z.enum(SubTypeEnum).meta({
+  type: SubTypeWriteSchema.meta({
     description: '套餐类型',
     example: SubTypeEnum.standard
   }),
@@ -17,7 +19,7 @@ const CouponSubscriptionBaseSchema = z.object({
     description: '套餐有效天数',
     example: 30
   }),
-  level: z.enum(StandardSubLevelEnum).optional().meta({
+  level: StandardSubLevelWriteSchema.optional().meta({
     description: '标准套餐等级，仅标准套餐需要',
     example: StandardSubLevelEnum.basic
   }),

@@ -1,15 +1,6 @@
 // @ts-check
 
 /**
- * 存量裸写 `z.enum()` / `z.nativeEnum()` 文件基线（按 P1–P3 分批迁移收口）。
- *
- * - 本清单内文件暂按 `warn` 告警，不阻断无关 PR；完成某个文件改造后应将其从本清单移除，自动升级为 `error` 门禁。
- * - 严禁向本清单新增文件；所有新增或新建的源码文件默认强制执行 `error`。
+ * 存量裸写 `z.enum()` / `z.nativeEnum()` 文件基线（开源主仓 201 文件已 100% 清零；待 `pro/` 清零升 `error` 后一并移除）。
  */
-export const legacyZodEnumFiles = [
-  'packages/dal/db/repos/teamDiscountCoupon/repo.type.ts',
-  'packages/dal/db/repos/teamSubCoupon/repo.type.ts',
-  'packages/global/openapi/admin/wallet/coupon/api.ts',
-  'packages/global/openapi/support/wallet/discountCoupon/api.ts',
-  'packages/global/support/wallet/usage/filter.ts'
-];
+export const legacyZodEnumFiles = [];

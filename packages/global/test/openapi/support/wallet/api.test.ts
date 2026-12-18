@@ -20,7 +20,26 @@ import {
   UpdatePaymentPropsSchema
 } from '../../../../openapi/support/wallet/bill/api';
 import { GetPaysBodySchema, GetPaysResponseSchema } from '../../../../openapi/admin/wallet/pay/api';
-import { CreateCouponBodySchema } from '../../../../openapi/admin/wallet/coupon/api';
+import {
+  DiscountCouponItemSchema,
+  DiscountCouponListResponseSchema
+} from '../../../../openapi/support/wallet/discountCoupon/api';
+import {
+  CreateCouponBodySchema,
+  ListCouponResponseSchema
+} from '../../../../openapi/admin/wallet/coupon/api';
+import {
+  DiscountCouponStatusEnum,
+  DiscountCouponTypeEnum
+} from '../../../../support/wallet/sub/discountCoupon/constants';
+import {
+  DiscountCouponTypeWriteSchema,
+  isKnownDiscountCouponType
+} from '../../../../support/wallet/sub/discountCoupon/type';
+import {
+  UsageCommonFiltersSchema,
+  UsageFilterContextSchema
+} from '../../../../support/wallet/usage/filter';
 import {
   GetTeamHeaderResponseSchema,
   InvoiceRecordsResponseSchema,
@@ -127,6 +146,111 @@ describe('wallet OpenAPI contracts', () => {
         subjectFilter: { type: 'member', ids: [] }
       }).success
     ).toBe(false);
+
+    // UsageCommonFiltersSchema.sources 强校验拒绝未知来源
+    expect(
+      UsageCommonFiltersSchema.parse({
+        sources: [UsageSourceEnum.fastgpt, UsageSourceEnum.api]
+      }).sources
+    ).toEqual([UsageSourceEnum.fastgpt, UsageSourceEnum.api]);
+    expect(UsageCommonFiltersSchema.safeParse({ sources: ['future_source'] }).success).toBe(false);
+    expect(UsageCommonFiltersSchema.safeParse({ sources: [UNKNOWN_ENUM_VALUE] }).success).toBe(
+      false
+    );
+
+    // UsageFilterContextSchema 在读路径将未知 notices 降级为 'unknown'、未知 scope 安全收敛为 'self'
+    const parsedContext = UsageFilterContextSchema.parse({
+      canManageMembers: true,
+      scope: 'future_scope',
+      subjectFilter: { type: 'member', ids: [] },
+      selectedItems: [],
+      notices: ['GROUP_INVALID', 'FUTURE_NOTICE'],
+      selectionChanged: false,
+      scopeChanged: false,
+      resetPagination: false
+    });
+    expect(parsedContext.scope).toBe('self');
+    expect(parsedContext.notices).toEqual(['GROUP_INVALID', UNKNOWN_ENUM_VALUE]);
+  });
+
+  it('degrades unknown discount coupon type/status on read while enforcing write schemas strictly', () => {
+    expect(isKnownDiscountCouponType(DiscountCouponTypeEnum.monthStandardDiscount70)).toBe(true);
+    expect(isKnownDiscountCouponType(UNKNOWN_ENUM_VALUE)).toBe(false);
+    expect(isKnownDiscountCouponType('future_discount_v9')).toBe(false);
+
+    expect(
+      DiscountCouponTypeWriteSchema.safeParse(DiscountCouponTypeEnum.yearStandardDiscount90).success
+    ).toBe(true);
+    expect(DiscountCouponTypeWriteSchema.safeParse('future_discount_v9').success).toBe(false);
+    expect(DiscountCouponTypeWriteSchema.safeParse(UNKNOWN_ENUM_VALUE).success).toBe(false);
+
+    const parsedList = DiscountCouponListResponseSchema.parse([
+      {
+        _id: '68ee0bd23d17260b7829b139',
+        teamId: '68ee0bd23d17260b7829b137',
+        type: DiscountCouponTypeEnum.monthStandardDiscount70,
+        expiredTime: '2026-02-01T00:00:00.000Z',
+        createTime: '2026-01-01T00:00:00.000Z',
+        name: 'common:old_user_month_discount_70',
+        description: 'common:old_user_month_discount_70_description',
+        discount: 0.7,
+        iconZh: '/imgs/system/discount70CN.svg',
+        iconEn: '/imgs/system/discount70EN.svg',
+        status: DiscountCouponStatusEnum.active
+      },
+      {
+        _id: '68ee0bd23d17260b7829b140',
+        teamId: '68ee0bd23d17260b7829b137',
+        type: 'future_discount_v9',
+        expiredTime: '2026-02-01T00:00:00.000Z',
+        createTime: '2026-01-02T00:00:00.000Z',
+        name: 'common:UnKnow',
+        description: '',
+        discount: 1,
+        iconZh: '',
+        iconEn: '',
+        status: 'future_status_v9'
+      }
+    ]);
+    expect(parsedList[0]?.type).toBe(DiscountCouponTypeEnum.monthStandardDiscount70);
+    expect(parsedList[0]?.status).toBe(DiscountCouponStatusEnum.active);
+    expect(parsedList[1]?.type).toBe(UNKNOWN_ENUM_VALUE);
+    expect(parsedList[1]?.status).toBe(UNKNOWN_ENUM_VALUE);
+    expect(
+      DiscountCouponItemSchema.parse({
+        ...parsedList[1],
+        type: null,
+        status: null
+      })
+    ).toMatchObject({
+      type: UNKNOWN_ENUM_VALUE,
+      status: UNKNOWN_ENUM_VALUE
+    });
+
+    // Admin 兑换码写契约严格拒绝未知套餐类型与等级，列表读契约保持宽容降级
+    expect(
+      CreateCouponBodySchema.safeParse({
+        type: CouponTypeEnum.activity,
+        subscriptions: [{ type: 'future_sub_type', durationDay: 30 }]
+      }).success
+    ).toBe(false);
+    expect(
+      CreateCouponBodySchema.safeParse({
+        type: CouponTypeEnum.activity,
+        subscriptions: [{ type: SubTypeEnum.standard, durationDay: 30, level: 'platinum' }]
+      }).success
+    ).toBe(false);
+    const listedCoupons = ListCouponResponseSchema.parse([
+      {
+        key: 'k1',
+        expiredAt: '2026-03-24T00:00:00.000Z',
+        subscriptions: [{ type: 'future_sub_type', durationDay: 30, level: 'platinum' }]
+      }
+    ]);
+    expect(listedCoupons[0]?.subscriptions[0]).toMatchObject({
+      type: UNKNOWN_ENUM_VALUE,
+      level: undefined
+    });
   });
 
   it('registers all wallet routes with their real proApi paths and methods', () => {
