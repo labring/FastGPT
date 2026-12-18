@@ -47,7 +47,7 @@ DAL Phase 1A 迁移收口后，主仓与 `pro` 共合入 35 个 DAL 相关修复
 ## 后续关注
 
 - 在途 [#9094](https://github.com/labring/FastGPT/pull/9094)（历史兑换券未知枚举，I1）与 [#9105](https://github.com/labring/FastGPT/pull/9105)（大写 `teamId` 清错缓存键，I5）属于同类问题。
-- OceanBase Phase 1B 同样适用五条不变量；I3 的 `repos` 声明与 I5 的运行时短路会在纯 OceanBase 运行时首先暴露。
+- OceanBase Phase 1B 同样适用五条不变量；I3 的 `repos` 声明会在混合模式方言推导时暴露，I5 的运行时短路会在纯 OceanBase 运行时首先暴露。
 
 ## 附：修复明细
 

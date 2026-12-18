@@ -159,7 +159,7 @@ await runInTransaction(async (tx) => {
 
 `runInTransaction` 会在写冲突时重跑回调，也可能在回调执行完后整体回滚。回调必须满足「执行多次或被丢弃，世界状态不变」：
 
-- **只访问已声明的仓储**：`{ repos }` 列表与回调内（含被调函数）实际注入的 `RepoToken` 一一对应。方言由声明推导，漏声明在严格路由与纯 OceanBase 运行时下 fail-closed。
+- **只访问已声明的仓储**：`{ repos }` 列表须覆盖回调内（含被调函数）实际注入的全部 `RepoToken`。`runInTransaction` 只根据 `repos` 推导事务方言（回调执行期不会校验实际访问的仓储是否全部列出）：同方言下漏声明可能静默通过，混合模式下则会选错事务方言、延迟到具体方法因方言不匹配或缺少实现报错。因此不能以「事务跑通」判定声明完整，审查与测试须沿回调及被调函数核对 Token 或直接断言 `options.repos`。
 - **不产生回调外可见的效果**：不修改闭包或模块级的内存状态（`Set`、`Map`、计数器、进度对象），不嵌套 `retryFn` 或自建重试，不执行 HTTP、SMTP、Webhook、模型调用与 S3 物理操作（租约保护区内同理，外部 I/O 在释放租约后执行）。需要随提交生效的效果（缓存失效、审计、入队、内存登记）挂入 `tx.afterCommit(...)`，或由回调返回结果、提交后在外层处理；S3 走 `s3_ttls`、向量删除走 `vector_tasks` Outbox。
 - **外部 `tx` 下的异常原样上抛**：函数接收调用方传入的 `tx` 时，写入失败不得吞掉，也不得在事务外回查补救，由外层统一回滚与重试；只有函数自行开启事务时才能按批兜底。
 - **同一业务变更的多表写入同属一个事务**：例如标签定义与引用它的集合字段，不得只在部分路由包事务；长流程按 [3.6](#36-复用基类原语保持有界) 分片提交时，每批自身完整且可重放。
@@ -168,9 +168,9 @@ await runInTransaction(async (tx) => {
 
 ```typescript
 // ❌ 不好的实践：回调内登记内存集合，冲突重跑或回滚后 Set 里留下未提交的 ID；
-//    下游吞掉外部 tx 的异常并在事务外回查；回调用到 UserAccountRepoToken 却未声明
+//    下游吞掉外部 tx 的异常并在事务外回查；回调访问了 UserAccountRepoToken 却未声明（以下为简化示意，仅演示所列两个仓储）
 await runInTransaction(async (tx) => {
-  const result = await bulkInsertFolders({ docs, tx }); // 内部 catch 后返回部分成功
+  const result = await bulkInsertFolders({ docs, tx }); // 示意函数；内部 catch 后返回部分成功
   result.successIds.forEach((id) => createdIdsInRound.add(id));
   await userAccountRepo.bind({ data, tx });
 }, { repos: [DatasetCollectionRepoToken] });
@@ -178,7 +178,7 @@ await runInTransaction(async (tx) => {
 // ✅ 好的实践：回调只做数据库读写并返回结果；外部 tx 下异常直接上抛；提交成功后再改内存状态
 const { committedIds } = await runInTransaction(
   async (tx) => {
-    const result = await bulkInsertFolders({ docs, tx }); // 传入 tx 时失败即抛出
+    const result = await bulkInsertFolders({ docs, tx }); // 示意函数；传入 tx 时失败即抛出
     await userAccountRepo.bind({ data, tx });
     return { committedIds: result.successIds };
   },
@@ -249,7 +249,7 @@ if (EntityIdStringSchema.parse(body.toTmbId) === rootTmbId) throw new UserError(
 | 5 | I1 | 服务端谓词、汇总与读归一化对称，同源视图宽容度一致 | `$ne: null` 漏算缺失字段；计数有数、列表为空 |
 | 6 | I1 / I4 | 历史形态在全部对称入口一致处理，单对象等非标结构不被静默覆盖，退役字段清理绕开 `strict` | 只修仓储读，迁移任务仍被阻断；CAS 覆盖手工索引；`$unset` 被剥离，注销后敏感字段残留 |
 | 7 | I2 | 决定写入的读取在同一事务内（含辅助校验透传 `tx`）或写成条件更新，不可逆决策读主库，跨请求结构写使用租约 | 并发双倍兑换；并发移动产生环路；从库判断无付费套餐后删库 |
-| 8 | I3 | 事务回调只访问已声明 `repos`，无内存状态修改、嵌套重试与外部 I/O，副作用走 `afterCommit` / Outbox，外部 `tx` 下异常原样上抛，日志脱敏 | 事务重试重复扣费或通知；重跑前已登记内存集合；漏声明仓储在纯 OceanBase 下报错；日志泄露 Webhook |
+| 8 | I3 | 沿回调及被调函数核对实际注入的 `RepoToken` 是否全部声明在 `repos` 中（或测试直接断言 `options.repos`），无内存状态修改、嵌套重试与外部 I/O，副作用走 `afterCommit` / Outbox，外部 `tx` 下异常原样上抛，日志脱敏 | 事务重试重复扣费或通知；重跑前已登记内存集合；混合模式选错方言；日志泄露 Webhook |
 | 9 | I4 | 有界分批、显式投影、`_id` 副键、服务端时钟，树和图遍历有环保护 | 无界 `$in`、应用时钟判断过期、`parentId` 成环无限递归 |
 | 10 | I5 | 旧 Mongo 专属服务按 `hasLegacyMongoSource()` 短路，身份比较与缓存键使用规范化 `EntityId` | 纯 OceanBase 拒绝事务；大写 ID 清错缓存或绕过权限拦截 |
 | 11 | 全部 | 修复 PR 的回归测试能检出回退，负例断言具体原因 | 撤回修复后测试仍通过 |
