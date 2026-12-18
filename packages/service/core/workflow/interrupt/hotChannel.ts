@@ -296,8 +296,8 @@ export const createWorkflowHotInterruptController = async ({
   enabled = true,
   initialActiveEntries = [],
   initialConsumedIds = [],
-  checkpointRepo = injectRepo(ChatCheckpointRepoToken),
-  mux = getWorkflowCommandMux()
+  checkpointRepo: providedCheckpointRepo,
+  mux: providedMux
 }: ActiveRunBootstrapMeta & {
   enabled?: boolean;
   initialActiveEntries?: readonly PendingInterruptEntry[];
@@ -306,6 +306,9 @@ export const createWorkflowHotInterruptController = async ({
   mux?: Pick<WorkflowCommandMux, 'subscribe'>;
 }): Promise<WorkflowHotInterruptController | undefined> => {
   if (!enabled || !runId || !chatId) return undefined;
+
+  const checkpointRepo = providedCheckpointRepo ?? injectRepo(ChatCheckpointRepoToken);
+  const mux = providedMux ?? getWorkflowCommandMux();
 
   const scope = { sourceType, sourceId, chatId };
   const bootstrapMeta: ActiveRunBootstrapMeta = {

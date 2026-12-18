@@ -299,7 +299,9 @@ export const executeAppChatRealtimeRun = async ({
         aiChatItemDataId: input.responseChatItemId,
         ...(versionId ? { appVersionId: String(versionId) } : {}),
         runId: input.runId,
-        enabled: !isLocalExecution && input.shouldPersistChatRound && input.stream,
+        // 热收件箱单真相源位于 MongoDB chat_checkpoints.activeRun（零 Redis 键写入），
+        // 即使流式 Redis 命中内存水位降级为本机直跑（isLocalExecution）仍可安全开启早推与热唤醒。
+        enabled: input.shouldPersistChatRound && input.stream,
         initialActiveEntries: initialCarryoverHotInterrupts,
         initialConsumedIds: Array.from(prepared.checkpointContext.answeringInterrupts.keys())
       });
@@ -584,7 +586,8 @@ export const executeAppTestRealtimeRun = async ({
         chatId: input.chatId,
         aiChatItemDataId: input.responseChatItemId,
         runId: input.runId,
-        enabled: !isLocalExecution && input.shouldPersistChatRound,
+        // 同 appChat：热收件箱完全落库 MongoDB，本机降级直跑期间仍保留早推与原地热唤醒能力。
+        enabled: input.shouldPersistChatRound,
         initialActiveEntries: initialCarryoverHotInterrupts,
         initialConsumedIds: Array.from(prepared.checkpointContext.answeringInterrupts.keys())
       });

@@ -114,6 +114,8 @@ const createInteractiveUserSelectResponseExample = (includeLegacyType: boolean) 
             ...(includeLegacyType && { type: 'interactive' }),
             interactive: {
               type: 'userSelect',
+              interruptId: 'int_user_select_1',
+              status: 'pending',
               params: {
                 description: '测试',
                 userSelectOptions: [
@@ -145,6 +147,8 @@ const createInteractiveUserInputResponseExample = (includeLegacyType: boolean) =
             ...(includeLegacyType && { type: 'interactive' }),
             interactive: {
               type: 'userInput',
+              interruptId: 'int_user_input_1',
+              status: 'pending',
               params: {
                 description: '测试',
                 inputForm: [

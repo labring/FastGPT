@@ -7,11 +7,11 @@ import type { ChatCompletionsV2Req, ChatCompletionsV2Res } from '../generated/ty
 /** 交互卡片生命周期状态（开放未知状态字符串分支以保证读取侧 fail-closed）。 */
 export type InteractiveCardStatus = 'pending' | 'submitted' | 'expired' | (string & {});
 
-/** 交互卡片顶层元信息（SSE `interactive` 事件与消息记录下发；非流式 `completionsV2` 省略）。 */
+/** 交互卡片顶层元信息（SSE `interactive`、非流式 `completions` 与消息记录统一返回；兼容旧服务端缺省场景）。 */
 export type InteractiveCardMeta = {
-  /** 服务端签发的不透明中断 ID，续跑时可透传至 `interruptId` 以精确校验目标交互断点 */
+  /** 服务端签发的不透明中断 ID，续跑时可透传至 `interruptId` 或 `interruptAnswers` 以精确校验目标交互断点 */
   interruptId?: string;
-  /** 交互卡片状态；缺省（非流式响应）或 `'pending'` 表示待用户输入 */
+  /** 交互卡片状态；`'pending'`（或旧服务端缺省）表示待用户输入 */
   status?: InteractiveCardStatus;
 };
 

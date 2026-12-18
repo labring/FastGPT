@@ -130,7 +130,7 @@ export const PaymentPauseInteractiveSchema = z.object({
 });
 export type PaymentPauseInteractive = z.infer<typeof PaymentPauseInteractiveSchema>;
 
-/** 叶子交互纯展示联合体（服务端 PendingInterruptEntry.prompt 与非流式 completions 复用）。 */
+/** 叶子交互纯展示联合体（服务端 PendingInterruptEntry.prompt 复用）。 */
 export const InteractivePromptPayloadSchema = z.discriminatedUnion('type', [
   UserSelectInteractiveSchema,
   UserInputInteractiveSchema,

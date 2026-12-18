@@ -129,6 +129,8 @@ describe('formatCompletionResponseContent', () => {
         type: 'interactive',
         interactive: {
           type: 'userSelect',
+          interruptId: 'int-v1-select',
+          status: 'pending',
           params: interactive.params
         }
       }
@@ -216,35 +218,119 @@ describe('formatCompletionResponseContent', () => {
     ]);
   });
 
-  it('returns only public { type, params } fields from flat PersistedInteractiveCard', () => {
-    const interactive: AIChatItemValueItemType['interactive'] = {
+  it('projects public ClientInteractiveCard fields while stripping internal parentToolCallId on both v1 and v2', () => {
+    const pendingFormCard: AIChatItemValueItemType['interactive'] = {
       type: 'userInput',
       interruptId: 'int-card-1',
       status: 'pending',
+      nodeName: 'Form Branch',
       parentToolCallId: 'tool_call_1',
       params: {
         description: '填写信息',
         inputForm: []
       }
     };
+    const submittedFormCard: AIChatItemValueItemType['interactive'] = {
+      type: 'userInput',
+      interruptId: 'int-card-2',
+      status: 'submitted',
+      parentToolCallId: 'tool_call_2',
+      params: {
+        description: '已填表单',
+        inputForm: []
+      }
+    };
+    const pendingSelectCard: AIChatItemValueItemType['interactive'] = {
+      type: 'userSelect',
+      interruptId: 'int-card-3',
+      status: 'pending',
+      nodeName: 'Select Branch',
+      params: {
+        description: '请选择',
+        userSelectOptions: [{ key: 'opt_1', value: 'A' }]
+      }
+    };
 
-    const result = formatCompletionResponseContent({
+    const v2Result = formatCompletionResponseContent({
       detail: true,
       includeLegacyType: false,
       responseContent: [
-        {
-          interactive
-        }
+        { interactive: pendingFormCard },
+        { interactive: submittedFormCard },
+        { interactive: pendingSelectCard }
       ]
     });
 
-    expect(result).toEqual([
+    expect(v2Result).toEqual([
       {
         interactive: {
           type: 'userInput',
+          interruptId: 'int-card-1',
+          status: 'pending',
+          nodeName: 'Form Branch',
           params: {
             description: '填写信息',
             inputForm: []
+          }
+        }
+      },
+      {
+        interactive: {
+          type: 'userInput',
+          interruptId: 'int-card-2',
+          status: 'submitted',
+          params: {
+            description: '已填表单',
+            inputForm: [],
+            submitted: true
+          }
+        }
+      },
+      {
+        interactive: {
+          type: 'userSelect',
+          interruptId: 'int-card-3',
+          status: 'pending',
+          nodeName: 'Select Branch',
+          params: {
+            description: '请选择',
+            userSelectOptions: [{ key: 'opt_1', value: 'A' }]
+          }
+        }
+      }
+    ]);
+    expect(JSON.stringify(v2Result)).not.toContain('parentToolCallId');
+
+    const v1Result = formatCompletionResponseContent({
+      detail: true,
+      includeLegacyType: true,
+      responseContent: [{ interactive: pendingFormCard }, { interactive: pendingSelectCard }]
+    });
+
+    expect(v1Result).toEqual([
+      {
+        type: 'interactive',
+        interactive: {
+          type: 'userInput',
+          interruptId: 'int-card-1',
+          status: 'pending',
+          nodeName: 'Form Branch',
+          params: {
+            description: '填写信息',
+            inputForm: []
+          }
+        }
+      },
+      {
+        type: 'interactive',
+        interactive: {
+          type: 'userSelect',
+          interruptId: 'int-card-3',
+          status: 'pending',
+          nodeName: 'Select Branch',
+          params: {
+            description: '请选择',
+            userSelectOptions: [{ key: 'opt_1', value: 'A' }]
           }
         }
       }
@@ -279,6 +365,8 @@ describe('formatCompletionResponseContent', () => {
       {
         interactive: {
           type: 'agentAsk',
+          interruptId: 'call_ask_silent',
+          status: 'pending',
           params: interactive.params
         }
       }

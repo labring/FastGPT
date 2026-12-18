@@ -34,7 +34,7 @@ export const getChatItemValueType = (item: ChatItemValueTypeInput): ChatItemValu
 };
 /* ===== 兼容性代码 ===== */
 
-export type PublicCompletionInteractive = Pick<ClientInteractiveCard, 'type' | 'params'>;
+export type PublicCompletionInteractive = ClientInteractiveCard;
 
 const publicCompletionValueKeys = [
   'id',
@@ -82,13 +82,38 @@ export const formatCompletionResponseContent = ({
   detail: boolean;
   includeLegacyType: boolean;
 }): CompletionResponseContent => {
-  /** 仅投影公开展示字段 { type, params }，与 OpenAI/v1/v2 非流式响应及已发布 sdk/client 保持线兼容。 */
+  /**
+   * 仅投影公开客户端展示字段 `{ type, params, interruptId, status, nodeName? }`，
+   * 与 SSE `event=interactive` 及历史消息出站边界保持一致，严格剥离 `parentToolCallId` 等内部字段。
+   */
   const formatPublicCompletionInteractive = (
     interactive: ClientInteractiveCard
-  ): PublicCompletionInteractive => ({
-    type: interactive.type,
-    params: interactive.params
-  });
+  ): PublicCompletionInteractive => {
+    const meta = {
+      interruptId: interactive.interruptId,
+      status: interactive.status,
+      ...(interactive.nodeName !== undefined ? { nodeName: interactive.nodeName } : {})
+    };
+    switch (interactive.type) {
+      case 'userInput': {
+        const { submitted: _omitted, ...cleanParams } = interactive.params;
+        return {
+          type: 'userInput',
+          params:
+            interactive.status === 'pending' ? cleanParams : { ...cleanParams, submitted: true },
+          ...meta
+        };
+      }
+      case 'userSelect':
+        return { type: 'userSelect', params: interactive.params, ...meta };
+      case 'paymentPause':
+        return { type: 'paymentPause', params: interactive.params, ...meta };
+      case 'agentAsk':
+        return { type: 'agentAsk', params: interactive.params, ...meta };
+      case 'workflowBuilderPreview':
+        return { type: 'workflowBuilderPreview', params: interactive.params, ...meta };
+    }
+  };
 
   /** 只投影公开展示字段；新增恢复元数据默认不出现在非流式 API 响应中。 */
   const publicValues = responseContent.flatMap((item): CompletionDetailValueItem[] => {
