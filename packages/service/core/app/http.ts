@@ -233,18 +233,8 @@ export const runHTTPTool = async ({
   }
 };
 
-type HttpToolSetWorkflowSource =
-  | AppPublishedWorkflow
-  | {
-      nodes: ReadonlyArray<{
-        toolConfig?: {
-          httpToolSet?: unknown;
-        };
-      }>;
-    };
-
 /** Read the current HTTP tool list from a toolset app. */
-export const getHTTPToolList = async (app: AppEntityType, workflow?: HttpToolSetWorkflowSource) => {
+export const getHTTPToolList = async (app: AppEntityType, workflow?: AppPublishedWorkflow) => {
   if (app.type !== AppTypeEnum.httpToolSet) return [];
 
   const nodes = decodeHttpToolSetNodesFromStorage(
@@ -256,7 +246,7 @@ export const getHTTPToolList = async (app: AppEntityType, workflow?: HttpToolSet
   ).data;
   // 只有导入工具有 OpenAPI 原文；历史 Body-only Schema 只补原文明示的非 Body 参数。
   const apiSchemaStr =
-    isPlainRecord(toolSet) && typeof toolSet.apiSchemaStr === 'string'
+    isPlainRecord(toolSet) && 'apiSchemaStr' in toolSet && typeof toolSet.apiSchemaStr === 'string'
       ? toolSet.apiSchemaStr
       : undefined;
   const pathData =

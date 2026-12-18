@@ -147,8 +147,8 @@ describe('normalizeSimpleImportForm', () => {
     expect(unknown.aiSettings.aiChatReasoningEffort).toBeUndefined();
   });
 
-  it('allows simple template creation when template contains a future unknown reasoningEffort', () => {
-    const workflow = resolveTemplateCreateWorkflow({
+  it('allows simple template creation when template contains future unknown or explicit null reasoningEffort', () => {
+    const unknownWorkflow = resolveTemplateCreateWorkflow({
       type: AppTypeEnum.simple,
       workflow: createSimpleConfig({
         aiSettings: {
@@ -161,7 +161,7 @@ describe('normalizeSimpleImportForm', () => {
       t
     });
 
-    expect(workflow).toMatchObject({
+    expect(unknownWorkflow).toMatchObject({
       nodes: [
         {
           flowNodeType: 'workflowStart',
@@ -169,6 +169,33 @@ describe('normalizeSimpleImportForm', () => {
             aiSettings: {
               model: 'gpt-4o',
               aiChatReasoningEffort: undefined
+            }
+          }
+        }
+      ]
+    });
+
+    const explicitNullWorkflow = resolveTemplateCreateWorkflow({
+      type: AppTypeEnum.simple,
+      workflow: createSimpleConfig({
+        aiSettings: {
+          model: 'gpt-4o',
+          isResponseAnswerText: true,
+          maxHistories: 6,
+          aiChatReasoningEffort: null
+        }
+      }),
+      t
+    });
+
+    expect(explicitNullWorkflow).toMatchObject({
+      nodes: [
+        {
+          flowNodeType: 'workflowStart',
+          formData: {
+            aiSettings: {
+              model: 'gpt-4o',
+              aiChatReasoningEffort: null
             }
           }
         }

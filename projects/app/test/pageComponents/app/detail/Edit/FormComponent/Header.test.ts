@@ -3,8 +3,16 @@ import { createRoot } from 'react-dom/client';
 import { ChakraProvider } from '@chakra-ui/react';
 import { JSDOM } from 'jsdom';
 import { getDefaultAppForm } from '@fastgpt/global/core/app/utils';
+import { mergeAiSettingsFromModal } from '@fastgpt/global/core/app/formEdit/utils';
+import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
+import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import { PublishAppBodySchema } from '@fastgpt/global/openapi/core/app/version/api';
 import { expect, it, vi } from 'vitest';
 import Header from '@/pageComponents/app/detail/Edit/FormComponent/Header';
+import {
+  appWorkflow2Form,
+  form2AppWorkflow
+} from '@/pageComponents/app/detail/Edit/SimpleApp/utils';
 import type { SimpleAppSnapshotType } from '@/pageComponents/app/detail/Edit/FormComponent/useSnapshots';
 import { publishStatusStyle } from '@/pageComponents/app/detail/constants';
 import type { PostPublishAppProps } from '@/global/core/app/api';
@@ -100,7 +108,7 @@ it('retries newer form changes when only the earlier save succeeded', async () =
       setAppForm: vi.fn(),
       forbiddenSaveSnapshot: { current: false },
       saveSnapshot: async () => true,
-      form2WorkflowFn: () => ({ nodes: [], edges: [] }),
+      form2WorkflowFn: () => ({ nodes: [], edges: [], chatConfig: {} }),
       form2AppWorkflowFn: () => initial
     });
   };
@@ -156,6 +164,126 @@ it('retries newer form changes when only the earlier save succeeded', async () =
   } finally {
     publish.resolve(true);
     draft.resolve(false);
+    await act(async () => root.unmount());
+    dom.window.close();
+    vi.unstubAllGlobals();
+  }
+});
+
+it('preserves unknown persisted aiChatReasoningEffort on leave auto-save and applies explicit changes', async () => {
+  mocks.save.mockReset();
+  mocks.save.mockResolvedValue(true);
+
+  const dom = new JSDOM('<!doctype html><html><body></body></html>', { pretendToBeVisual: true });
+  vi.stubGlobal('window', dom.window);
+  vi.stubGlobal('document', dom.window.document);
+  vi.stubGlobal('navigator', dom.window.navigator);
+  vi.stubGlobal('requestAnimationFrame', dom.window.requestAnimationFrame);
+  vi.stubGlobal('cancelAnimationFrame', dom.window.cancelAnimationFrame);
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+
+  const baseWorkflow = form2AppWorkflow(getDefaultAppForm(), (key: string) => key);
+  const persistedNodes = baseWorkflow.nodes.map((node) =>
+    node.flowNodeType === FlowNodeTypeEnum.chatNode
+      ? {
+          ...node,
+          inputs: node.inputs.map((input) =>
+            input.key === NodeInputKeyEnum.aiChatReasoningEffort
+              ? { ...input, value: 'max' }
+              : input
+          )
+        }
+      : node
+  );
+  const initialForm = appWorkflow2Form({ nodes: persistedNodes, chatConfig: {} });
+  expect(initialForm.aiSettings.aiChatReasoningEffort).toBeUndefined();
+  expect(initialForm.aiSettings.rawAiChatReasoningEffort).toBe('max');
+
+  const promptOnlyEditedForm = {
+    ...initialForm,
+    aiSettings: {
+      ...initialForm.aiSettings,
+      systemPrompt: 'Only edited prompt before leaving'
+    }
+  };
+  const explicitHighForm = {
+    ...promptOnlyEditedForm,
+    aiSettings: mergeAiSettingsFromModal(promptOnlyEditedForm.aiSettings, {
+      aiChatReasoningEffort: 'high'
+    })
+  };
+
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  const TestHeader = ({ appForm }: { appForm: typeof initialForm }) => {
+    const [past, setPast] = useState<SimpleAppSnapshotType[]>([
+      { title: 'Initial', appForm: initialForm, isSaved: true }
+    ]);
+    useEffect(() => {
+      setPast((prev) =>
+        prev[0].appForm === appForm ? prev : [{ title: 'Edit', appForm }, ...prev]
+      );
+    }, [appForm]);
+
+    return React.createElement(Header, {
+      appForm,
+      past,
+      setAppForm: vi.fn(),
+      forbiddenSaveSnapshot: { current: false },
+      saveSnapshot: async () => true,
+      form2WorkflowFn: form2AppWorkflow,
+      form2AppWorkflowFn: appWorkflow2Form
+    });
+  };
+  const render = (appForm: typeof initialForm) =>
+    root.render(
+      React.createElement(ChakraProvider, null, React.createElement(TestHeader, { appForm }))
+    );
+
+  try {
+    await act(async () => render(initialForm));
+    await act(async () => render(promptOnlyEditedForm));
+    await act(async () => {
+      await mocks.leave?.();
+    });
+
+    expect(mocks.save).toHaveBeenCalledTimes(1);
+    const autoSavedPayload = PublishAppBodySchema.parse(
+      JSON.parse(JSON.stringify(mocks.save.mock.calls[0][0]))
+    );
+    expect(autoSavedPayload.autoSave).toBe(true);
+    const autoSavedChatNode = autoSavedPayload.nodes?.find(
+      (node) => node.flowNodeType === FlowNodeTypeEnum.chatNode
+    );
+    expect(
+      autoSavedChatNode?.inputs.find((input) => input.key === NodeInputKeyEnum.aiSystemPrompt)
+        ?.value
+    ).toBe('Only edited prompt before leaving');
+    expect(
+      autoSavedChatNode?.inputs.find(
+        (input) => input.key === NodeInputKeyEnum.aiChatReasoningEffort
+      )?.value
+    ).toBe('max');
+
+    // 用户显式修改思考等级为 'high' 后再次保存，生效并替换原值
+    await act(async () => render(explicitHighForm));
+    await act(async () => {
+      await mocks.clickSave?.({ isPublish: true });
+    });
+
+    expect(mocks.save).toHaveBeenCalledTimes(2);
+    const publishedPayload = PublishAppBodySchema.parse(
+      JSON.parse(JSON.stringify(mocks.save.mock.calls[1][0]))
+    );
+    const publishedChatNode = publishedPayload.nodes?.find(
+      (node) => node.flowNodeType === FlowNodeTypeEnum.chatNode
+    );
+    expect(
+      publishedChatNode?.inputs.find(
+        (input) => input.key === NodeInputKeyEnum.aiChatReasoningEffort
+      )?.value
+    ).toBe('high');
+  } finally {
     await act(async () => root.unmount());
     dom.window.close();
     vi.unstubAllGlobals();

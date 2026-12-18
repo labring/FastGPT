@@ -149,7 +149,11 @@ export function resolveTemplateCreateWorkflow({
   const normalizedWorkflow = {
     aiSettings: {
       ...defaultForm.aiSettings,
-      ...omitNullishEntries(rawWorkflow.aiSettings)
+      ...omitNullishEntries(rawWorkflow.aiSettings),
+      // aiChatReasoningEffort 的显式 null 表示“跟随模型默认”，不能被 omitNullishEntries 抹为 undefined，交由 ReadSchema 统一处理。
+      ...('aiChatReasoningEffort' in rawWorkflow.aiSettings
+        ? { aiChatReasoningEffort: rawWorkflow.aiSettings.aiChatReasoningEffort }
+        : {})
     },
     dataset: {
       ...defaultForm.dataset,

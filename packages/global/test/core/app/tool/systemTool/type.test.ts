@@ -2,11 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import {
   AdminSystemToolDetailSchema,
-  AdminSystemToolListItemSchema,
-  SystemToolDetailSchema,
-  SystemToolListItemSchema
-} from '@fastgpt/global/core/app/tool/systemTool/type';
+  AdminSystemToolListItemSchema
+} from '@fastgpt/global/core/app/tool/systemTool/type/admin';
 import {
+  SystemToolDetailSchema,
+  SystemToolListItemSchema,
   SystemToolSystemSecretStatusReadSchema,
   SystemToolVersionSchema
 } from '@fastgpt/global/core/app/tool/systemTool/type/base';

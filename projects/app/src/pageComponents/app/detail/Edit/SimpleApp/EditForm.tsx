@@ -14,6 +14,7 @@ import type {
   AppFormEditFormType,
   SelectedToolItemType
 } from '@fastgpt/global/core/app/formEdit/type';
+import { mergeAiSettingsFromModal } from '@fastgpt/global/core/app/formEdit/utils';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import React, { useCallback, useMemo, useState, useTransition } from 'react';
 import OptimizerPopover from '@/components/common/PromptEditor/OptimizerPopover';
@@ -204,13 +205,12 @@ const EditForm = ({
                 onChange={({ modelId, maxHistories = 6, ...data }) => {
                   setAppForm((state) => ({
                     ...state,
-                    aiSettings: {
-                      ...state.aiSettings,
+                    aiSettings: mergeAiSettingsFromModal(state.aiSettings, {
                       ...data,
                       modelId,
                       model: undefined,
                       maxHistories
-                    }
+                    })
                   }));
                 }}
               />

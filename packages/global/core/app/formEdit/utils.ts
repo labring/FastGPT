@@ -8,7 +8,9 @@ import {
   normalizeDatasetIdList,
   normalizeDatasetSelectValue
 } from '../../../common/workflow/input';
-import type { SelectedToolItemType } from './type';
+import type { AppFormEditFormType, SelectedToolItemType } from './type';
+import { ReasoningEffortLevelReadSchema } from '../../ai/model/schema';
+import type { ReasoningEffort } from '../../ai/llm/type';
 import { AgentToolInputModeEnum } from '../tool/constants';
 import { isSecretValueConfigured } from '../../../common/secret/utils';
 import { SecretRefValueSchema } from '../../../common/secret/type';
@@ -821,4 +823,58 @@ export const getAgentToolRuntimeStatus = (
   if (tool.pluginData?.error) return 'invalid';
   if ((tool.status ?? tool.pluginData?.status) === PluginStatusEnum.Offline) return 'offline';
   return getToolConfigStatus({ tool, ...options }).status;
+};
+
+/**
+ * 拆解工作流节点中的思考等级：
+ * - `aiChatReasoningEffort` 始终为当前版本可展示的合法等级、`null`（跟随模型默认）或 `undefined`；
+ * - `rawAiChatReasoningEffort` 仅在持久化值为当前版本不认识的非空字符串（如未来等级 `'max'`）时保留原值，
+ *   确保用户仅编辑其他字段或触发离开自动保存时不会静默清空。
+ */
+export const splitPersistedReasoningEffort = (
+  rawValue: unknown
+): {
+  aiChatReasoningEffort: ReasoningEffort | undefined;
+  rawAiChatReasoningEffort?: string;
+} => {
+  const aiChatReasoningEffort = ReasoningEffortLevelReadSchema.parse(rawValue);
+  if (
+    aiChatReasoningEffort === undefined &&
+    typeof rawValue === 'string' &&
+    rawValue.trim().length > 0
+  ) {
+    return {
+      aiChatReasoningEffort: undefined,
+      rawAiChatReasoningEffort: rawValue
+    };
+  }
+  return { aiChatReasoningEffort };
+};
+
+/**
+ * 解析写回工作流节点时的思考等级：
+ * 用户显式设置合法等级或 `null`（跟随模型默认）时优先使用当前值；未显式修改（`undefined`）时回落到保留的原始未知等级。
+ */
+export const resolvePersistedReasoningEffort = (
+  aiSettings: Pick<
+    AppFormEditFormType['aiSettings'],
+    NodeInputKeyEnum.aiChatReasoningEffort | 'rawAiChatReasoningEffort'
+  >
+): ReasoningEffort | string | undefined => {
+  if (aiSettings.aiChatReasoningEffort !== undefined) {
+    return aiSettings.aiChatReasoningEffort;
+  }
+  return aiSettings.rawAiChatReasoningEffort;
+};
+
+/** 合并模型参数配置面板提交的改动：仅当用户显式修改思考等级（合法等级或 `null`）时清除保留的原始未知等级。 */
+export const mergeAiSettingsFromModal = (
+  current: AppFormEditFormType['aiSettings'],
+  patch: Partial<AppFormEditFormType['aiSettings']>
+): AppFormEditFormType['aiSettings'] => {
+  const next: AppFormEditFormType['aiSettings'] = { ...current, ...patch };
+  if (patch.aiChatReasoningEffort !== undefined) {
+    delete next.rawAiChatReasoningEffort;
+  }
+  return next;
 };

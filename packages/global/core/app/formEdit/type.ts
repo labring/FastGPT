@@ -71,7 +71,12 @@ export const AppFormEditFormV1TypeSchema = z.object({
   selectedAgentSkills: z.array(SelectedAgentSkillItemTypeSchema).optional(),
   chatConfig: AppChatConfigTypeSchema
 });
-export type AppFormEditFormType = z.infer<typeof AppFormEditFormV1TypeSchema>;
+export type AppFormEditFormType = z.infer<typeof AppFormEditFormV1TypeSchema> & {
+  aiSettings: z.infer<typeof AppFormEditFormV1TypeSchema>['aiSettings'] & {
+    /** 仅用于编辑器态保留当前版本无法识别的原始持久化思考等级（如未来等级）；未显式修改时原样写回工作流节点，不写入模板写契约。 */
+    rawAiChatReasoningEffort?: string;
+  };
+};
 
 /** 历史或跨版本简单应用表单读契约：未知思考等级降级为 `undefined`，保留 `null`（跟随模型默认）与合法等级。 */
 export const AppFormEditFormV1ReadSchema = AppFormEditFormV1TypeSchema.extend({

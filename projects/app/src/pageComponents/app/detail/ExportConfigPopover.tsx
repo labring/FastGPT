@@ -81,6 +81,8 @@ const ExportConfigPopover = ({
         const appConfig = cloneDeep(
           filterSensitiveInfo ? filterSensitiveFormData(appForm) : appForm
         );
+        // 内部编辑器保留字段不泄漏到导出的简单应用 JSON。
+        delete appConfig.aiSettings.rawAiChatReasoningEffort;
         if (filterSensitiveInfo) {
           appConfig.chatConfig = filterSensitiveChatConfig(appConfig.chatConfig);
         }

@@ -7,10 +7,17 @@ import {
   type AppVersionWorkflowDTO
 } from '@fastgpt/dal/db/repos/appVersion/repo.type';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import type { AppResourcesType } from '@fastgpt/global/core/app/type';
 import { getHTTPToolSetRuntimeNode } from '@fastgpt/global/core/app/tool/httpTool/utils';
 import { getMCPToolSetRuntimeNode } from '@fastgpt/global/core/app/tool/mcpTool/utils';
-import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
+import { ContentTypes, NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
+import { CreateAppBodySchema } from '@fastgpt/global/openapi/core/app/common/api';
+import {
+  GetAppVersionDetailResponseSchema,
+  GetLatestAppVersionResponseSchema,
+  PublishHttpToolSetAppBodySchema
+} from '@fastgpt/global/openapi/core/app/version/api';
 import {
   FlowNodeInputTypeEnum,
   FlowNodeTypeEnum
@@ -82,6 +89,7 @@ import {
   getAppPublishedWorkflowMap,
   getAppVersionById,
   normalizeAppWorkflow,
+  normalizeAppWorkflowForWrite,
   updateAppPublishedVersion
 } from '@fastgpt/service/core/app/version/controller';
 
@@ -317,6 +325,115 @@ describe('normalizeAppWorkflow', () => {
       expect(result.nodes[0].inputs[0]).toMatchObject({ key, value: { toolList } });
     }
   );
+
+  it('degrades unknown HTTP tool staticBody.type on read normalization while keeping write schemas strict', () => {
+    const baseRoot = getHTTPToolSetRuntimeNode({
+      name: 'HTTP toolset',
+      baseUrl: 'https://http.example.com',
+      toolList: [
+        {
+          name: 'validJson',
+          description: 'Valid JSON tool',
+          path: '/valid',
+          method: 'POST',
+          staticBody: { type: ContentTypes.json, content: '{"ok":true}' }
+        },
+        {
+          name: 'futureGraphql',
+          description: 'Future GraphQL tool',
+          path: '/graphql',
+          method: 'POST',
+          staticBody: { type: ContentTypes.json, content: '{ viewer { id } }' }
+        }
+      ]
+    });
+    const baseToolSet = baseRoot.toolConfig?.httpToolSet;
+    if (!baseToolSet || !('toolList' in baseToolSet) || !baseToolSet.toolList) {
+      throw new Error('Expected runtime HTTP toolset node');
+    }
+    const persistedRoot = {
+      ...baseRoot,
+      toolConfig: {
+        ...baseRoot.toolConfig,
+        httpToolSet: {
+          ...baseToolSet,
+          toolList: baseToolSet.toolList.map((tool, index) =>
+            index === 1
+              ? {
+                  ...tool,
+                  staticBody: { type: 'graphql', content: '{ viewer { id } }' }
+                }
+              : tool
+          )
+        }
+      }
+    };
+
+    const readResult = normalizeAppWorkflow(
+      { nodes: [persistedRoot], edges: [] },
+      AppTypeEnum.httpToolSet
+    );
+    const readToolSet = readResult.nodes[0].toolConfig?.httpToolSet;
+    expect(readToolSet && 'toolList' in readToolSet ? readToolSet.toolList : []).toEqual([
+      expect.objectContaining({
+        name: 'validJson',
+        staticBody: { type: ContentTypes.json, content: '{"ok":true}' }
+      }),
+      expect.objectContaining({
+        name: 'futureGraphql',
+        staticBody: { type: UNKNOWN_ENUM_VALUE, content: '{ viewer { id } }' }
+      })
+    ]);
+
+    // 版本详情 / 最新版本读响应契约可正常解析降级后的根节点
+    expect(
+      GetAppVersionDetailResponseSchema.safeParse({
+        _id: DEFAULT_VERSION_ID,
+        tmbId: DEFAULT_TMB_ID,
+        appId: DEFAULT_APP_ID,
+        time: new Date('2026-01-01T00:00:00Z'),
+        versionName: 'v1',
+        nodes: readResult.nodes,
+        edges: readResult.edges,
+        chatConfig: readResult.chatConfig,
+        referenceSnapshots: readResult.referenceSnapshots,
+        resources: []
+      }).success
+    ).toBe(true);
+    expect(
+      GetLatestAppVersionResponseSchema.safeParse({
+        versionId: DEFAULT_VERSION_ID,
+        versionName: 'v1',
+        nodes: readResult.nodes,
+        edges: readResult.edges,
+        chatConfig: readResult.chatConfig,
+        referenceSnapshots: readResult.referenceSnapshots,
+        resources: []
+      }).success
+    ).toBe(true);
+
+    // 写路径严格保持拒绝：创建、发布与写归一化均拒绝未知 staticBody.type 及 unknown
+    expect(() =>
+      normalizeAppWorkflowForWrite({ nodes: [persistedRoot], edges: [] }, AppTypeEnum.httpToolSet)
+    ).toThrow();
+    expect(
+      CreateAppBodySchema.safeParse({
+        name: 'HTTP toolset',
+        type: AppTypeEnum.httpToolSet,
+        nodes: [persistedRoot]
+      }).success
+    ).toBe(false);
+    expect(
+      PublishHttpToolSetAppBodySchema.safeParse({
+        nodes: [persistedRoot]
+      }).success
+    ).toBe(false);
+    expect(
+      PublishHttpToolSetAppBodySchema.safeParse({
+        nodes: readResult.nodes
+      }).success
+    ).toBe(false);
+  });
 });
 
 describe('getAppLatestVersion', () => {
