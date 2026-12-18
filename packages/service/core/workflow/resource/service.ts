@@ -6,9 +6,9 @@ import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
-import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { isModelConfigError } from '@fastgpt/global/common/error/model';
 import { UserError } from '@fastgpt/global/common/error/utils';
+import { isAutoRerankAuthFallbackError } from '@fastgpt/global/core/dataset/search/utils';
 import type { AIModelDataType, RerankModelDataType } from '@fastgpt/global/core/ai/model/schema';
 import { isTeamModel } from '@fastgpt/global/core/ai/model/utils';
 import { isValidEntityId, normalizeEntityId } from '@fastgpt/global/common/string/entityId';
@@ -168,25 +168,6 @@ export const loadWorkflowModelResource = async <
   }
 };
 
-/** 仅对自动重排解析阶段的成员/模型权限异常优雅降级 RRF，数据库/Redis 等基础设施异常继续上抛。 */
-const isAutoRerankAuthFallbackError = (error: unknown): boolean => {
-  if (error instanceof UserError) return true;
-  if (error === TeamErrEnum.unAuthTeam || error === ModelErrEnum.unAuthModel) return true;
-  if (typeof error === 'object' && error !== null) {
-    const statusText = 'statusText' in error ? error.statusText : undefined;
-    const message = 'message' in error ? error.message : undefined;
-    if (
-      statusText === TeamErrEnum.unAuthTeam ||
-      statusText === ModelErrEnum.unAuthModel ||
-      message === TeamErrEnum.unAuthTeam ||
-      message === ModelErrEnum.unAuthModel
-    ) {
-      return true;
-    }
-  }
-  return false;
-};
-
 /**
  * 跨 Embedding 模型知识库联合检索时，按「发布快照优先 → 运行人个人 ACL 回退 → 优雅降级 RRF」解析可选系统默认 Rerank：
  * 1. 先查应用目录默认 Rerank，命中当前 WorkflowResourceContext 快照且团队归属合法时直接放行（不依赖 userInfo.tmbId）；
@@ -209,12 +190,11 @@ export const loadWorkflowAutoRerankModelResource = async ({
   const snapshotCandidate = appHandle.getDefaultModelData('rerank', { optional: true });
   if (
     snapshotCandidate &&
-    (hasWorkflowResource({
+    hasWorkflowResource({
       context,
       type: 'model',
-      id: normalizeEntityId(snapshotCandidate.modelId)
-    }) ||
-      hasWorkflowResource({ context, type: 'model', id: snapshotCandidate.modelId }))
+      id: snapshotCandidate.modelId
+    })
   ) {
     if (
       context?.teamId &&

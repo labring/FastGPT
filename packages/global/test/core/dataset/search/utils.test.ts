@@ -1,8 +1,12 @@
 import { describe, it, expect } from 'vitest';
+import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
+import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
+import { UserError } from '@fastgpt/global/common/error/utils';
 import {
   assertSearchEmbeddingModelLimit,
   datasetSearchResultConcat,
   hasMultipleDatasetEmbeddingModels,
+  isAutoRerankAuthFallbackError,
   MAX_SEARCH_EMBEDDING_MODEL_GROUPS,
   normalizeRerankCandidateNum,
   rerankCandidateNumRange
@@ -846,5 +850,29 @@ describe('assertSearchEmbeddingModelLimit', () => {
         displayMessage: 'dataset:search_embedding_models_exceed_limit'
       })
     );
+  });
+});
+
+describe('isAutoRerankAuthFallbackError', () => {
+  it.each([
+    new UserError(ModelErrEnum.unAuthModel),
+    TeamErrEnum.unAuthTeam,
+    ModelErrEnum.unAuthModel,
+    { statusText: TeamErrEnum.unAuthTeam },
+    { statusText: ModelErrEnum.unAuthModel },
+    { message: TeamErrEnum.unAuthTeam },
+    { message: ModelErrEnum.unAuthModel }
+  ])('returns true for auth fallback error: %o', (error) => {
+    expect(isAutoRerankAuthFallbackError(error)).toBe(true);
+  });
+
+  it.each([
+    new Error('Redis connection lost'),
+    { statusText: 'internal_error', message: 'timeout' },
+    'unknownError',
+    null,
+    undefined
+  ])('returns false for infrastructure or unrelated error: %o', (error) => {
+    expect(isAutoRerankAuthFallbackError(error)).toBe(false);
   });
 });

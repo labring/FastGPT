@@ -1,6 +1,4 @@
-import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
-import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
-import { UserError } from '@fastgpt/global/common/error/utils';
+import { isAutoRerankAuthFallbackError } from '@fastgpt/global/core/dataset/search/utils';
 import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
 import { authDatasetByTmbId } from '../../../support/permission/dataset/auth';
 import { resolveReadableCollectionIds } from '../../../support/permission/collection/auth';
@@ -104,11 +102,7 @@ export const createDatasetSearchRuntime = ({
             action: 'use'
           });
         } catch (error) {
-          if (
-            error instanceof UserError ||
-            error === TeamErrEnum.unAuthTeam ||
-            error === ModelErrEnum.unAuthModel
-          ) {
+          if (isAutoRerankAuthFallbackError(error)) {
             autoRerankModel = undefined;
           } else {
             throw error;

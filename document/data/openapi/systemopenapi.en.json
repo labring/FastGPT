@@ -49906,7 +49906,7 @@
     "/core/dataset/search": {
       "post": {
         "summary": "Dataset Search",
-        "description": "Search across one or more readable datasets using an API Key or login session. Vector recall requires matching active embedding models across target datasets, and results respect collection-level permissions. Choose either `result.topk` (returns top 1–100 items without token truncation) or `result.maxTokens` (truncates on complete chunks with no fixed cap); defaults to `topk=20` when omitted, and prioritizes `topk` if both are sent. Response `meta` reports effective execution parameters.",
+        "description": "Search across one or more readable datasets using an API Key or login session. Supports joint search across datasets with different embedding models (up to 10 distinct embedding models per request), and results respect collection-level permissions. For cross-embedding multi-dataset searches (non-fullText with a text query), omitting `rerank` automatically uses the accessible default rerank model for fusion (gracefully falling back to RRF if unavailable or unauthorized), while explicitly passing `rerank.enabled=false` disables automatic rerank and uses RRF fusion only with zero rerank billing. Choose either `result.topk` (returns top 1–100 items without token truncation) or `result.maxTokens` (truncates on complete chunks with no fixed cap); defaults to `topk=20` when omitted, and prioritizes `topk` if both are sent. Response `meta` reports effective execution parameters.",
         "tags": [
           "Dataset Search"
         ],
@@ -49933,7 +49933,7 @@
                           "example": "68ee0bd23d17260b7829b137",
                           "description": "ObjectId"
                         },
-                        "description": "Target dataset IDs (max 100; deduplicated server-side with per-dataset read permission checks)",
+                        "description": "Target dataset IDs (up to 100); deduplicated server-side with per-dataset read permission checks. Supports joint search across datasets using different embedding models (up to 10 distinct embedding models per request)",
                         "example": [
                           "507f1f77bcf86cd799439011"
                         ]
@@ -50705,10 +50705,7 @@
                     "additionalProperties": false
                   },
                   "rerank": {
-                    "default": {
-                      "enabled": false
-                    },
-                    "description": "Rerank configuration; do not pass model or weight when disabled",
+                    "description": "Rerank configuration. When omitted, single-embedding searches disable rerank by default, while cross-embedding multi-dataset searches (non-fullText with a text query) automatically use the accessible default rerank model for fusion. Explicitly passing `enabled=false` disables rerank (including automatic rerank), using RRF fusion only with zero rerank billing. Do not pass model or weight when disabled.",
                     "example": {
                       "enabled": false
                     },
@@ -50721,7 +50718,7 @@
                               {
                                 "type": "boolean",
                                 "const": false,
-                                "description": "Disable Rerank",
+                                "description": "Explicitly disable rerank (also disables automatic rerank for cross-embedding multi-dataset searches, using RRF fusion only with zero rerank billing)",
                                 "example": false
                               }
                             ],
@@ -50926,7 +50923,7 @@
                           },
                           "similarity": {
                             "default": 0,
-                            "description": "Minimum similarity score threshold (applied when `usingSimilarityFilter` is enabled)",
+                            "description": "Score threshold semantics; applies only when rerank is explicitly enabled or during single-embedding semantic search, and is skipped during cross-embedding automatic rerank or RRF fallback (see `usingSimilarityFilter` for effective behavior)",
                             "example": 0,
                             "type": "number",
                             "minimum": 0,
@@ -50960,7 +50957,7 @@
                           },
                           "similarity": {
                             "default": 0,
-                            "description": "Minimum similarity score threshold (applied when `usingSimilarityFilter` is enabled)",
+                            "description": "Score threshold semantics; applies only when rerank is explicitly enabled or during single-embedding semantic search, and is skipped during cross-embedding automatic rerank or RRF fallback (see `usingSimilarityFilter` for effective behavior)",
                             "example": 0,
                             "type": "number",
                             "minimum": 0,

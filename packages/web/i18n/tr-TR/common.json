@@ -497,7 +497,7 @@
   "core.dataset.data.Search data placeholder": "İlgili verileri ara",
   "core.dataset.data.Updated": "Güncellendi",
   "core.dataset.data.group": "grup",
-  "core.dataset.embedding model tip": "Embedding modeli veri kümesi içeriğini anlamsal arama için vektörlere dönüştürür. Dikkat: farklı embedding modelleri kullanan veri kümeleri aynı anda sorgulanamaz; embedding modelini değiştirmek tüm vektör dizinlerinin yeniden oluşturulmasını gerektirir, bu yüzden dikkatli seç.",
+  "core.dataset.embedding model tip": "Embedding modeli veri kümesi içeriğini anlamsal arama için vektörlere dönüştürür; farklı embedding modelleri kullanan veri kümeleri birlikte sorgulanabilir. Embedding modelini değiştirmek tüm vektör dizinlerinin yeniden oluşturulmasını gerektirir, bu nedenle arama kalitesi ve maliyete göre dikkatli seçin.",
   "core.dataset.error.Data not found": "Veri bulunamadı veya silinmiş",
   "core.dataset.error.Start Sync Failed": "Senkronizasyon başlatılamadı",
   "core.dataset.error.canNotEditAdminPermission": "Yönetici izni düzenlenemez",

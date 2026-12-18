@@ -9,11 +9,11 @@ import {
   type AppResource
 } from '@fastgpt/global/core/app/type';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
-import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { DatasetSearchModeEnum } from '@fastgpt/global/core/dataset/constants';
+import { isAutoRerankAuthFallbackError } from '@fastgpt/global/core/dataset/search/utils';
 import { extractSystemToolResourceKeys } from '@fastgpt/global/core/app/jsonschema';
 import { AgentToolInputModeEnum, AppToolSourceEnum } from '@fastgpt/global/core/app/tool/constants';
 import {
@@ -713,24 +713,6 @@ export const extractSelectedToolResources = async ({
   return resources;
 };
 
-const isAutoRerankAuthFallbackError = (error: unknown): boolean => {
-  if (error instanceof UserError) return true;
-  if (error === TeamErrEnum.unAuthTeam || error === ModelErrEnum.unAuthModel) return true;
-  if (typeof error === 'object' && error !== null) {
-    const statusText = 'statusText' in error ? error.statusText : undefined;
-    const message = 'message' in error ? error.message : undefined;
-    if (
-      statusText === TeamErrEnum.unAuthTeam ||
-      statusText === ModelErrEnum.unAuthModel ||
-      message === TeamErrEnum.unAuthTeam ||
-      message === ModelErrEnum.unAuthModel
-    ) {
-      return true;
-    }
-  }
-  return false;
-};
-
 /**
  * 扫描静态绑定 >=2 个知识库且未显式开启重排、非纯全文模式的知识库搜索节点与 Agent 节点，
  * 收集可能触发跨 Embedding 自动默认重排的知识库 ID 分组。
@@ -800,10 +782,10 @@ const collectAutoRerankDatasetGroups = (nodes: readonly unknown[]): string[][] =
 };
 
 /**
- * 为静态绑定多 Embedding 知识库且未显式开启重排的节点补录系统默认 Rerank 到应用资源快照：
+ * 为静态绑定多 Embedding 知识库且未显式开启重排的节点补录全局系统默认 Rerank 到应用资源快照：
  * 1. 仅当存在静态 >=2 库非全文节点时才批量窄投影查询 1 次知识库索引模型；
- * 2. 确认同一节点内确有 >=2 种不同 Embedding 模型后，按发布者权限解析默认 Rerank；
- * 3. 仅当发布者对该默认 Rerank 拥有 use 权限时才写入快照，无权限时不强塞，避免 blockOnUnauthorized 阻断本可降级 RRF 的发布。
+ * 2. 确认同一节点内确有 >=2 种不同 Embedding 模型后，直接取全局系统默认 Rerank（不回退次选模型，与运行期快照查表严格对称）；
+ * 3. 仅当发布者为 root 或对该全局系统默认 Rerank 拥有 use 权限时才写入快照；无权限时不写入也不阻断可降级 RRF 的发布。
  */
 const extractAutoRerankResources = async ({
   nodes = [],
@@ -875,25 +857,35 @@ const extractAutoRerankResources = async ({
   }
 
   try {
-    if (!authorizedIds && !isRoot && !tmbId) {
+    // 严格取全局系统默认 Rerank（不传 authorizedIds），不回退到次选模型，与运行期快照匹配逻辑 100% 对称。
+    const systemDefault = resolveHandle.getDefaultModelData('rerank', { optional: true });
+    if (!systemDefault) {
       return [];
     }
-    const effectiveAuthorizedIds =
-      authorizedIds ??
-      (isRoot
-        ? undefined
-        : await getAuthorizedModelIds({
-            actor: { teamId, tmbId: tmbId ?? '', isRoot: false },
-            handle: resolveHandle
-          }));
-    const defaultRerank = resolveHandle.getDefaultModelData('rerank', {
-      authorizedIds: effectiveAuthorizedIds,
-      optional: true
-    });
-    if (!defaultRerank) {
-      return [];
+    const normalizedDefaultId = normalizeEntityId(systemDefault.modelId);
+    if (!isRoot) {
+      const effectiveAuthorizedIds =
+        authorizedIds ??
+        (tmbId
+          ? await getAuthorizedModelIds({
+              actor: { teamId, tmbId, isRoot: false },
+              handle: resolveHandle
+            })
+          : undefined);
+      if (!effectiveAuthorizedIds) {
+        return [];
+      }
+      const isAuthorized =
+        effectiveAuthorizedIds.has(systemDefault.modelId) ||
+        effectiveAuthorizedIds.has(normalizedDefaultId) ||
+        Array.from(effectiveAuthorizedIds).some(
+          (id) => normalizeEntityId(id) === normalizedDefaultId
+        );
+      if (!isAuthorized) {
+        return [];
+      }
     }
-    return [{ type: 'model', id: normalizeEntityId(defaultRerank.modelId) }];
+    return [{ type: 'model', id: normalizedDefaultId }];
   } catch (error) {
     if (isAutoRerankAuthFallbackError(error)) {
       return [];

@@ -31,7 +31,9 @@ export const defaultSearchDatasetData = async ({
   const perfEmbeddingModel =
     uniqueEmbeddingModels.length > 1
       ? {
-          name: uniqueEmbeddingModels.map((item) => item.model || item.name).join(',')
+          name: Array.from(
+            new Set(uniqueEmbeddingModels.map((item) => item.model || item.name).filter(Boolean))
+          ).join(',')
         }
       : props.model;
 

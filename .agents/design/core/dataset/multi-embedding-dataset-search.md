@@ -82,7 +82,8 @@ Stage 3: 统一融合 → 重排 → 过滤截断 → 后处理
 - `SearchDatasetDataResponse` 保留 `embeddingTokens: number`，新增 `embeddingUsages?: DatasetSearchEmbeddingUsage[]` 按模型精确分账。
 
 #### 3. 实体 ID 规范化与 `opsPerf` 多组聚合（P1 #6 / #7）
-- **实体 ID 规范化**：`buildNativeRecallGroupSpecs`、`loadWorkflowDatasetResources` 对 `datasetIds`、`snapshotIds` 与 `Map` key 统一使用 `normalizeEntityId`；`service.ts`、`dispatch/dataset/search.ts`、`agent/sub/dataset/index.ts` 鉴权后向底座传入权威 ID 列表 `datasets.map((d) => String(d._id))`，杜绝大写 Hex ObjectId 失配。
+- **实体 ID 规范化**：`getAppResourceKey`、`buildNativeRecallGroupSpecs`、`loadWorkflowDatasetResources` 对 `datasetIds`、`snapshotIds` 与 `Map` key 统一使用 `normalizeEntityId`（仅规范化 24 位 Hex 实体 ID，保留非 Hex 模型名/工具 ID 原样大小写）；`service.ts`、`dispatch/dataset/search.ts`、`agent/sub/dataset/index.ts` 鉴权后向底座传入权威 ID 列表 `datasets.map((d) => String(d._id))`，杜绝历史大写 Hex ObjectId 失配。
+- **自动重排权限异常判定收口**：在 `packages/global/core/dataset/search/utils.ts` 统一导出 `isAutoRerankAuthFallbackError`，识别 `UserError`、`TeamErrEnum.unAuthTeam` / `ModelErrEnum.unAuthModel` 字符串及 `{ statusText / message }` 权限对象，由 `app/resource/service.ts`、`workflow/resource/service.ts`、`dataset/search/runtime.ts`、`invokeSearch.ts` 四处统一复用。
 - **`opsPerf` 多组聚合**（`packages/service/common/opsPerf/context.ts` & `datasetSearch.ts`）：新增 `updatePerfContext` 原子更新函数：
   - `trackDatasetEmbeddingPerf` 不覆盖外层已写入的多模型 `detail.embeddingModel`（仅在为空时补写或去重拼接）；
   - `recordDatasetSearchFilterPerf`、`recordDatasetVectorRoutePerf`、`recordDatasetPgRoutePerf` 在多组并行下累计过滤计数、对 `totalIndexCount` 求和、对 `maxDatasetIndexCount` / `hnswEfSearch` / `pgMaxRows` 取最大值并按汇总 `totalIndexCount` 重算 `dims.indexScale`、对 `pgUsesHnsw` 取逻辑或，消除后写覆写先写。
@@ -104,7 +105,7 @@ Stage 3: 统一融合 → 重排 → 过滤截断 → 后处理
    - `extractAppResources` 保持同步纯函数不变；在 `inspectAppResourcesWithToolModels` 中并行调用异步 helper `extractAutoRerankResources`。
    - 扫描 `datasetSearchNode`、新版 Agent（`datasetSelectList`）及旧版 Agent（`datasetParams`）中静态绑定 `>=2` 个 `datasetId` 且 `searchMode !== fullTextRecall` 且 `usingReRank !== true` 的节点。
    - 批量查询 1 次 `DatasetRepoToken.listActiveIndexModelRefsByIds` 投影模型引用，归一化为 `modelId` 判断是否确实 `>=2` 种不同 Embedding 模型。
-   - 若确实跨模型，按发布者权限解析默认 Rerank：`modelHandle.getDefaultModelData('rerank', { authorizedIds, optional: true })`；**仅当发布者对该默认 Rerank 有权时**才将 `{ type: 'model', id: defaultRerank.modelId }` 合并进快照，发布者无权时不强塞，避免 `blockOnUnauthorized: true` 阻断本可降级 RRF 的发布。
+   - 若确实跨模型，直接取全局系统默认 Rerank：`resolveHandle.getDefaultModelData('rerank', { optional: true })`（**不传 `authorizedIds`**，绝不回退次选模型，与运行期快照查表 100% 对称）；**仅当 `isRoot` 或发布者 `authorizedIds` 包含该全局系统默认 Rerank 的 `modelId`（经 `normalizeEntityId` 规范化比对）时**才将 `{ type: 'model', id: normalizeEntityId(systemDefault.modelId) }` 合并进快照；发布者对全局默认无权时不写入也不阻断可降级 RRF 的发布，杜绝幽灵快照依赖。
 2. **工作流 & Agent 运行期收口**（`packages/service/core/workflow/resource/service.ts`、`dispatch/dataset/search.ts`、`agent/sub/dataset/index.ts`）：
    - 统一封装 `loadWorkflowAutoRerankModelResource({ appTeamId, userInfo, modelHandle })`：
      1. 先查 `appHandle.getDefaultModelData('rerank', { optional: true })`，若命中 `WorkflowResourceContext` 快照（`hasWorkflowResource`）直接放行（不依赖 `userInfo.tmbId`，覆盖匿名外链、普通成员、定时任务、发布者离职）；
@@ -119,17 +120,19 @@ Stage 3: 统一融合 → 重排 → 过滤截断 → 后处理
    - `projects/app/src/pages/api/core/dataset/createWithFiles.ts` 与 `CreateDatasetWithFilesResponseSchema` 补齐 `vectorModel.modelId`；
    - `NodePluginIO/InputTypeConfig.tsx` 透传并保留 `vectorModel`。
 2. **`DatasetSelectModal.tsx`**：
-   - 从已加载 `datasets` 按 `_id` 回填缺失的 `vectorModel`；
+   - 跨目录/跨搜索页累积缓存已加载 `datasets` 的 `vectorModel`（合并历史缓存与当前列表），切换目录或搜索后仍保留已选知识库的 `vectorModel` 回填信息；
+   - 接入 `useModelDefault({ enabled: hasMultiEmbeddingModels && searchMode !== fullTextRecall && hasDefaultRerankModel === undefined, modelType: ModelTypeEnum.rerank })` 真实判断系统默认 Rerank 可用性（并保留 `hasDefaultRerankModel` 可选 prop 覆写）；
    - 右侧「已选知识库」列表展示索引模型名称标签（P2 #4）；
-   - 底部「确认」按钮补 `flexShrink={0}`；若当前为 `fullTextRecall` 或 `hasDefaultRerankModel === false` 则隐藏自动重排提示。
+   - 底部「确认」按钮补 `flexShrink={0}`；若当前为 `fullTextRecall` 或无可用默认 Rerank 则隐藏自动重排提示。
 3. **`SearchParamsTip.tsx` & `DatasetParamsModal.tsx`**：
    - 透入可选 `hasMultiEmbeddingModels`（接入 `ChatAgent/EditForm`、`SimpleApp/EditForm`、`SelectDataset`、`SelectDatasetParams`）；
-   - 当 `hasMultiEmbeddingModels && !usingReRank && searchMode !== fullTextRecall` 时，重排状态展示「自动」并附带说明，同时隐藏最低相关度阈值展示（与 2A 一致）。
+   - 当 `showReRank && hasMultiEmbeddingModels && !usingReRank && searchMode !== fullTextRecall` 时，重排状态展示「自动」并附带说明，未部署重排模型（`!showReRank`）时不展示矛盾的自动重排提示；同时隐藏最低相关度阈值展示（与 2A 一致）。
 4. **全语言 i18n（6 语言：`zh-CN`、`en`、`zh-Hant`、`ko-KR`、`tr-TR`、`ar`）**：
    - 新增 `common:core.dataset.search.auto_rerank_label`、`common:core.dataset.search.multi_embedding_auto_rerank_desc`、`dataset:search_embedding_models_exceed_limit`；
+   - 更新创建知识库弹窗 `common:core.dataset.embedding model tip` 6 语言文案，移除“不同索引模型的知识库无法同时查询”过时限制；
    - 清理旧互斥 key（`app:dataset.Select_dataset_model_tip`、`dataset:search_embedding_models_must_match`）。
-5. **中英文产品与 OpenAPI 文档**：
-   - 同步更新 `packages/global/openapi/core/dataset/search/index.ts`、`packages/global/core/dataset/search/type.ts` 的 Zod `.meta` 描述，以及 `document/content/openapi/reference/dataset-search/search(.en).mdx` 与 `document/content/guide/build/workflow/nodes/dataset_search(.en).mdx`。
+5. **中英文产品与 OpenAPI / SDK 产物**：
+   - 同步更新 `packages/global/openapi/core/dataset/search/index.ts`、`packages/global/core/dataset/search/type.ts` 的 Zod `.meta` 描述，`document/content/openapi/reference/dataset-search/search(.en).mdx` 与 `document/content/guide/build/workflow/nodes/dataset_search(.en).mdx`，以及 `document/data/openapi/{en-translations,systemopenapi.zh-CN,systemopenapi.en}.json` 与多语言 SDK `/core/dataset/search` 产物。
 
 ---
 

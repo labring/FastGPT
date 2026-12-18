@@ -7569,7 +7569,7 @@ type DatasetsSearchParamsScopeFilter struct {
 
 // 搜索范围
 type DatasetsSearchParamsScope struct {
-	// 目标知识库 ID，最多 100 个；服务端去重，逐个校验读取权限
+	// 目标知识库 ID，最多 100 个；服务端去重，逐个校验读取权限；支持不同索引模型的知识库联合检索，单次检索最多支持 10 种不同的索引模型
 	DatasetIDs []string `json:"datasetIds"`
 	// 集合与标签筛选，需要服务端提供筛选能力
 	Filter Opt[DatasetsSearchParamsScopeFilter] `json:"filter,omitzero"`
@@ -7617,13 +7617,13 @@ type DatasetsSearchParamsRetrieval struct {
 	EmbeddingWeight Opt[float64] `json:"embeddingWeight,omitzero"`
 }
 
-// 重排配置；关闭时不能传模型或权重
+// 重排配置。省略时单模型默认不重排，跨多索引模型联合检索（非全文检索且含文本查询）将自动使用有权调用的默认重排模型融合；显式传入 enabled=false 时一律关闭重排（包括自动重排），仅走 RRF 融合且不产生重排计费；关闭时不能传模型或权重
 type DatasetsSearchParamsRerank interface {
 	isDatasetsSearchParamsRerank()
 }
 
 type DatasetsSearchParamsRerankDisabled struct {
-	// 关闭重排
+	// 显式关闭重排（跨多索引模型联合检索时也会关闭自动重排，仅走 RRF 融合且不扣重排费）
 	// Fixed literal value: false.
 	Enabled bool `json:"enabled"`
 }
@@ -7725,7 +7725,7 @@ type DatasetsSearchParamsResult interface {
 type DatasetsSearchParamsResultByMaxTokens struct {
 	// 结果总 token 预算，无业务上限；保留完整数据块，最后一块可能使预算超出
 	MaxTokens int `json:"maxTokens"`
-	// 沿用检索分数阈值语义；是否生效以 usingSimilarityFilter 为准
+	// 沿用检索分数阈值语义；仅在显式开启重排或单索引模型语义检索时生效，跨模型自动重排或 RRF 降级时跳过阈值过滤，是否生效以 usingSimilarityFilter 为准
 	Similarity Opt[float64] `json:"similarity,omitzero"`
 }
 
@@ -7739,7 +7739,7 @@ func SearchResultByMaxTokens(maxTokens int) DatasetsSearchParamsResultByMaxToken
 type DatasetsSearchParamsResultByTopK struct {
 	// 返回排序后的前 k 条，范围 1–100；未传两种预算时默认 20，不做 token 过滤
 	Topk Opt[int] `json:"topk,omitzero"`
-	// 沿用检索分数阈值语义；是否生效以 usingSimilarityFilter 为准
+	// 沿用检索分数阈值语义；仅在显式开启重排或单索引模型语义检索时生效，跨模型自动重排或 RRF 降级时跳过阈值过滤，是否生效以 usingSimilarityFilter 为准
 	Similarity Opt[float64] `json:"similarity,omitzero"`
 }
 
@@ -7758,7 +7758,7 @@ type DatasetsSearchParams struct {
 	Query DatasetsSearchParamsQuery `json:"query"`
 	// 召回配置
 	Retrieval Opt[DatasetsSearchParamsRetrieval] `json:"retrieval,omitzero"`
-	// 重排配置；关闭时不能传模型或权重
+	// 重排配置。省略时单模型默认不重排，跨多索引模型联合检索（非全文检索且含文本查询）将自动使用有权调用的默认重排模型融合；显式传入 enabled=false 时一律关闭重排（包括自动重排），仅走 RRF 融合且不产生重排计费；关闭时不能传模型或权重
 	Rerank Opt[DatasetsSearchParamsRerank] `json:"rerank,omitzero"`
 	// 查询扩展配置
 	QueryExtension Opt[DatasetsSearchParamsQueryExtension] `json:"queryExtension,omitzero"`

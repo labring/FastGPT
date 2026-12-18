@@ -23,6 +23,7 @@ import type {
 } from '@fastgpt/global/common/parentFolder/type';
 import { useToast } from '@fastgpt/web/hooks/useToast';
 import MyIcon from '@fastgpt/web/components/common/Icon';
+import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { DatasetSearchModeEnum, DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { hasMultipleDatasetEmbeddingModels } from '@fastgpt/global/core/dataset/search/utils';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
@@ -36,6 +37,7 @@ import QuickCreateDatasetModal from '@/pageComponents/app/detail/components/Quic
 import { useUserStore } from '@/web/support/user/useUserStore';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import { getAllDatasets, getDatasetPaths } from '@/web/core/dataset/api';
+import { useModelDefault } from '@/web/core/ai/model/useModelDefault';
 
 type SelectableDatasetListItem = DatasetListItemType & {
   vectorModel: NonNullable<DatasetListItemType['vectorModel']>;
@@ -76,6 +78,9 @@ export const DatasetSelectModal = ({
 
   const [parentId, setParentId] = useState<ParentIdType>('');
   const [searchKey, setSearchKey] = useState('');
+  const [cachedDatasetMap, setCachedDatasetMap] = useState<Map<string, DatasetListItemType>>(
+    () => new Map()
+  );
   const {
     data = {
       datasets: [],
@@ -98,16 +103,43 @@ export const DatasetSelectModal = ({
     },
     {
       manual: false,
-      refreshDeps: [parentId, searchKey]
+      refreshDeps: [parentId, searchKey],
+      onSuccess: ({ datasets: loaded }) => {
+        if (loaded.length === 0) return;
+        setCachedDatasetMap((prev) => {
+          let changed = false;
+          const next = new Map(prev);
+          for (const item of loaded) {
+            if (!item.vectorModel) continue;
+            const existing = next.get(item._id);
+            if (
+              !existing ||
+              existing.vectorModel?.modelId !== item.vectorModel.modelId ||
+              existing.vectorModel?.model !== item.vectorModel.model ||
+              existing.vectorModel?.name !== item.vectorModel.name
+            ) {
+              next.set(item._id, item);
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
+      }
     }
   );
   const { datasets, paths } = data;
 
-  const loadedDatasetMap = useMemo(
-    () => new Map(datasets.map((item) => [item._id, item])),
-    [datasets]
-  );
-  // 从已加载列表中按 _id 回填缺失的 vectorModel，兼容历史未存 modelId 或旧入口只存基本字段的已选知识库。
+  // 合并历史目录/搜索缓存与当前列表，切换目录或搜索后仍保留已选知识库的 vectorModel 回填信息。
+  const loadedDatasetMap = useMemo(() => {
+    const merged = new Map(cachedDatasetMap);
+    datasets.forEach((item) => {
+      if (item.vectorModel) {
+        merged.set(item._id, item);
+      }
+    });
+    return merged;
+  }, [cachedDatasetMap, datasets]);
+  // 从已加载缓存中按 _id 回填缺失的 vectorModel，兼容历史未存 modelId 或旧入口只存基本字段的已选知识库。
   const enrichedSelectedDatasets = useMemo(
     () =>
       availableSelectedDatasets.map((selected) => {
@@ -128,6 +160,16 @@ export const DatasetSelectModal = ({
     () => hasMultipleDatasetEmbeddingModels(enrichedSelectedDatasets),
     [enrichedSelectedDatasets]
   );
+
+  const shouldCheckDefaultRerank =
+    hasMultiEmbeddingModels &&
+    searchMode !== DatasetSearchModeEnum.fullTextRecall &&
+    hasDefaultRerankModel === undefined;
+  const { model: defaultRerankModel } = useModelDefault({
+    enabled: shouldCheckDefaultRerank,
+    modelType: ModelTypeEnum.rerank
+  });
+  const effectiveHasDefaultRerankModel = hasDefaultRerankModel ?? Boolean(defaultRerankModel);
 
   // Check if a dataset is selected
   const isDatasetSelected = useCallback(
@@ -194,7 +236,7 @@ export const DatasetSelectModal = ({
     !isRootEmpty &&
     hasMultiEmbeddingModels &&
     searchMode !== DatasetSearchModeEnum.fullTextRecall &&
-    hasDefaultRerankModel !== false;
+    effectiveHasDefaultRerankModel;
 
   // Render component
   return (

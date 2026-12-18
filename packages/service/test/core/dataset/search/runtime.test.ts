@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ModelHandle } from '../../../../core/ai/model/catalog/handle';
 import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
+import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
+import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { createModelHandle } from '../../../../core/ai/model/catalog/handle';
 import { TeamPermission } from '@fastgpt/global/support/permission/user/controller';
@@ -411,5 +413,46 @@ describe('createDatasetSearchRuntime', () => {
       allowAutoRerank: true
     });
     expect(degraded.rerank).toBeUndefined();
+
+    // assertAuthModels 抛出 { statusText } 权限错误对象 → 统一通过 isAutoRerankAuthFallbackError 降级为 undefined
+    mocks.authorized.mockResolvedValueOnce(new Set(['embedding', 'embedding-2', 'default-rerank']));
+    mocks.assertModels
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce({ statusText: ModelErrEnum.unAuthModel });
+    const degradedStatusText = await createDatasetSearchRuntime({ modelHandle }).resolveModels({
+      actor,
+      datasets: [dataset, dataset2],
+      rerank: { enabled: false },
+      queryExtension: { enabled: false },
+      allowAutoRerank: true
+    });
+    expect(degradedStatusText.rerank).toBeUndefined();
+
+    mocks.authorized.mockResolvedValueOnce(new Set(['embedding', 'embedding-2', 'default-rerank']));
+    mocks.assertModels
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce({ statusText: TeamErrEnum.unAuthTeam });
+    const degradedTeamStatusText = await createDatasetSearchRuntime({ modelHandle }).resolveModels({
+      actor,
+      datasets: [dataset, dataset2],
+      rerank: { enabled: false },
+      queryExtension: { enabled: false },
+      allowAutoRerank: true
+    });
+    expect(degradedTeamStatusText.rerank).toBeUndefined();
+
+    // 基础设施异常继续上抛
+    const infraErr = new Error('redis timeout');
+    mocks.authorized.mockResolvedValueOnce(new Set(['embedding', 'embedding-2', 'default-rerank']));
+    mocks.assertModels.mockResolvedValueOnce(undefined).mockRejectedValueOnce(infraErr);
+    await expect(
+      createDatasetSearchRuntime({ modelHandle }).resolveModels({
+        actor,
+        datasets: [dataset, dataset2],
+        rerank: { enabled: false },
+        queryExtension: { enabled: false },
+        allowAutoRerank: true
+      })
+    ).rejects.toBe(infraErr);
   });
 });

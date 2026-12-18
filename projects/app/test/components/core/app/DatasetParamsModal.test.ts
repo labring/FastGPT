@@ -496,5 +496,21 @@ describe('DatasetParamsModal', () => {
     expect(fullTextHtml).not.toContain(
       'common:core.dataset.search.multi_embedding_auto_rerank_desc'
     );
+
+    // 未部署重排模型（usingReRank 为 undefined，即 !showReRank）时不展示矛盾的“自动使用默认重排模型融合”提示
+    const noRerankDeployedHtml = renderToStaticMarkup(
+      React.createElement(DatasetParamsModal, {
+        searchMode: DatasetSearchModeEnum.embedding,
+        usingReRank: undefined,
+        hasMultiEmbeddingModels: true,
+        onClose: vi.fn(),
+        onSuccess: vi.fn()
+      })
+    );
+    expect(noRerankDeployedHtml).toContain('common:core.ai.Not deploy rerank model');
+    expect(noRerankDeployedHtml).not.toContain('common:core.dataset.search.auto_rerank_label');
+    expect(noRerankDeployedHtml).not.toContain(
+      'common:core.dataset.search.multi_embedding_auto_rerank_desc'
+    );
   });
 });

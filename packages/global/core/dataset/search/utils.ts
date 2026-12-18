@@ -1,4 +1,6 @@
-import { UserConfigError } from '../../../common/error/utils';
+import { ModelErrEnum } from '../../../common/error/code/model';
+import { TeamErrEnum } from '../../../common/error/code/team';
+import { UserConfigError, UserError } from '../../../common/error/utils';
 import { i18nT } from '../../../common/i18n/utils';
 import { SearchScoreTypeEnum } from '../constants';
 import { type SearchDataResponseItemType } from '../type';
@@ -52,6 +54,29 @@ export const hasMultipleDatasetEmbeddingModels = (
     if (!modelKey) continue;
     modelKeys.add(modelKey);
     if (modelKeys.size >= 2) return true;
+  }
+  return false;
+};
+
+/**
+ * 判断自动默认重排解析阶段抛出的异常是否属于可优雅降级为 RRF 的成员/模型权限异常。
+ * 识别 UserError、权限错误枚举字符串以及 `{ statusText / message }` 形态的权限错误对象；
+ * 数据库/Redis 等基础设施异常返回 false，由调用方继续上抛。
+ */
+export const isAutoRerankAuthFallbackError = (error: unknown): boolean => {
+  if (error instanceof UserError) return true;
+  if (error === TeamErrEnum.unAuthTeam || error === ModelErrEnum.unAuthModel) return true;
+  if (typeof error === 'object' && error !== null) {
+    const statusText = 'statusText' in error ? error.statusText : undefined;
+    const message = 'message' in error ? error.message : undefined;
+    if (
+      statusText === TeamErrEnum.unAuthTeam ||
+      statusText === ModelErrEnum.unAuthModel ||
+      message === TeamErrEnum.unAuthTeam ||
+      message === ModelErrEnum.unAuthModel
+    ) {
+      return true;
+    }
   }
   return false;
 };

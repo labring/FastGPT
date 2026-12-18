@@ -2037,5 +2037,91 @@ describe('prepareAppWorkflowResources', () => {
     expect(agentResult.resources).toEqual(
       expect.arrayContaining([{ type: 'model', id: defaultRerankId }])
     );
+
+    // 5. 多 Rerank 模型场景（QA P1-4 + Review #1）：系统存在默认 rerank-default 与次选 rerank-alt，
+    // 发布者仅对 rerank-alt 有权 → 发布不被阻断，且快照不包含 rerank-alt（杜绝幽灵依赖）；
+    // 发布者对 rerank-default 有权（或 isRoot）→ 快照包含 rerank-default。
+    const systemDefaultRerankId = '507f1f77bcf86cd7994390d1';
+    const altRerankId = '507f1f77bcf86cd7994390d2';
+    const multiRerankHandle = createModelHandle({
+      models: [
+        AIModelDataSchema.parse({
+          scope: 'system',
+          isActive: true,
+          modelId: '507f1f77bcf86cd7994390a1',
+          model: 'bge-m3',
+          name: 'BGE-M3',
+          provider: 'OpenAI',
+          type: 'embedding',
+          config: { defaultToken: 512, maxToken: 8192, weight: 1 }
+        }),
+        AIModelDataSchema.parse({
+          scope: 'system',
+          isActive: true,
+          modelId: '507f1f77bcf86cd7994390a2',
+          model: 'text-embedding-3',
+          name: 'Text Embedding 3',
+          provider: 'OpenAI',
+          type: 'embedding',
+          config: { defaultToken: 512, maxToken: 8192, weight: 1 }
+        }),
+        AIModelDataSchema.parse({
+          scope: 'system',
+          isActive: true,
+          modelId: systemDefaultRerankId,
+          model: 'rerank-default',
+          name: 'Default Rerank',
+          provider: 'OpenAI',
+          type: 'rerank',
+          config: {}
+        }),
+        AIModelDataSchema.parse({
+          scope: 'system',
+          isActive: true,
+          modelId: altRerankId,
+          model: 'rerank-alt',
+          name: 'Alt Rerank',
+          provider: 'OpenAI',
+          type: 'rerank',
+          config: {}
+        })
+      ],
+      configuredDefaultModelIds: { rerank: systemDefaultRerankId },
+      revision: 1,
+      version: 'multi-rerank-v1'
+    });
+
+    const onlyAltAuthorized = await inspectAppResourcesWithToolModels({
+      nodes: buildDatasetSearchNode({ datasets: [String(dsA._id), String(dsB._id)] }),
+      teamId,
+      tmbId,
+      isRoot: false,
+      modelHandle: multiRerankHandle,
+      authorizedIds: new Set([altRerankId])
+    });
+    expect(onlyAltAuthorized.resources.some((r) => r.type === 'model')).toBe(false);
+
+    const memberDefaultAuthorized = await inspectAppResourcesWithToolModels({
+      nodes: buildDatasetSearchNode({ datasets: [String(dsA._id), String(dsB._id)] }),
+      teamId,
+      tmbId,
+      isRoot: false,
+      modelHandle: multiRerankHandle,
+      authorizedIds: new Set([systemDefaultRerankId.toUpperCase()])
+    });
+    expect(memberDefaultAuthorized.resources).toEqual(
+      expect.arrayContaining([{ type: 'model', id: systemDefaultRerankId }])
+    );
+
+    const rootMultiRerank = await inspectAppResourcesWithToolModels({
+      nodes: buildDatasetSearchNode({ datasets: [String(dsA._id), String(dsB._id)] }),
+      teamId,
+      tmbId,
+      isRoot: true,
+      modelHandle: multiRerankHandle
+    });
+    expect(rootMultiRerank.resources).toEqual(
+      expect.arrayContaining([{ type: 'model', id: systemDefaultRerankId }])
+    );
   });
 });

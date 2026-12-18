@@ -728,6 +728,61 @@ describe('workflow resource context', () => {
         })
       )
     ).rejects.toBe(dbErr);
+
+    // 6. 已发布快照含大写 Hex modelId，运行期匿名外链与无个人 ACL 成员均可命中快照
+    const upperModelSnapshotContext = createWorkflowResourceContext({
+      resources: [{ type: 'model', id: defaultRerank.modelId.toUpperCase() }],
+      teamId: 'team-1'
+    });
+    mocks.getAuthorizedModelIds.mockClear();
+    mocks.assertAuthModels.mockClear();
+    const upperAnonHit = await runWithResourceContext(upperModelSnapshotContext, () =>
+      loadWorkflowAutoRerankModelResource({
+        appTeamId: 'team-1',
+        userInfo: { teamId: 'team-1', tmbId: '' },
+        modelHandle
+      })
+    );
+    const upperMemberHit = await runWithResourceContext(upperModelSnapshotContext, () =>
+      loadWorkflowAutoRerankModelResource({
+        appTeamId: 'team-1',
+        userInfo: { teamId: 'team-1', tmbId: 'member-without-acl' },
+        modelHandle
+      })
+    );
+    expect(upperAnonHit).toEqual(defaultRerank);
+    expect(upperMemberHit).toEqual(defaultRerank);
+    expect(mocks.getAuthorizedModelIds).not.toHaveBeenCalled();
+    expect(mocks.assertAuthModels).not.toHaveBeenCalled();
+  });
+
+  it('matches uppercase hex datasetId stored in published snapshots for both anonymous outlinks and members without personal ACL', async () => {
+    const lowerDatasetId = '507f1f77bcf86cd799439011';
+    const upperDatasetId = lowerDatasetId.toUpperCase();
+    const snapshotContext = createWorkflowResourceContext({
+      resources: [{ type: 'dataset', id: upperDatasetId }],
+      teamId: 'current-team'
+    });
+    mocks.listActiveDatasetsByIds.mockResolvedValue([
+      { _id: lowerDatasetId, teamId: 'current-team', vectorModelId: 'embed-1' }
+    ]);
+
+    // 匿名外链（无 tmbId）分别传大写与小写 datasetId 均命中快照
+    for (const inputId of [upperDatasetId, lowerDatasetId]) {
+      const anonymousDatasets = await runWithResourceContext(snapshotContext, () =>
+        loadWorkflowDatasetResources({ datasetIds: [inputId] })
+      );
+      expect(anonymousDatasets.map((item) => String(item._id))).toEqual([lowerDatasetId]);
+    }
+
+    // 无个人 ACL 成员分别传大写与小写 datasetId 均命中快照，不触发 authDatasetByTmbId
+    for (const inputId of [upperDatasetId, lowerDatasetId]) {
+      const memberDatasets = await runWithResourceContext(snapshotContext, () =>
+        loadWorkflowDatasetResources({ datasetIds: [inputId], tmbId: 'member-no-acl' })
+      );
+      expect(memberDatasets.map((item) => String(item._id))).toEqual([lowerDatasetId]);
+    }
+    expect(mocks.authDatasetByTmbId).not.toHaveBeenCalled();
   });
 });
 

@@ -375,7 +375,6 @@ describe('structured dataset search OpenAPI', () => {
         },
         retrieval: { properties: { mode: { default: 'embedding' } } },
         rerank: {
-          default: { enabled: false },
           oneOf: expect.arrayContaining([
             expect.objectContaining({
               properties: expect.objectContaining({
@@ -403,6 +402,7 @@ describe('structured dataset search OpenAPI', () => {
       }
     });
     expect(SearchDatasetBodySchema.safeParse(media.example).success).toBe(true);
+    expect(media.schema).not.toHaveProperty(['properties', 'rerank', 'default']);
     expect(media.schema).not.toHaveProperty([
       'properties',
       'result',

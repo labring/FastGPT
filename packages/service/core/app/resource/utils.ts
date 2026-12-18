@@ -47,8 +47,9 @@ const getEntityId = (value: unknown, specificKey?: string) =>
   (specificKey ? getStringValue(getObjectValue(value, specificKey)) : undefined) ??
   getStringValue(getObjectValue(value, 'id'));
 
-/** 资源快照统一按 type + id 去重。 */
-export const getAppResourceKey = (resource: AppResource) => `${resource.type}:${resource.id}`;
+/** 资源快照统一按 type + 规范化后的实体 id 去重与查表（兼容历史大写 Hex ObjectId，保留非 Hex 字符串原样大小写）。 */
+export const getAppResourceKey = (resource: AppResource) =>
+  `${resource.type}:${normalizeEntityId(resource.id)}`;
 
 /** 从应用资源快照读取规范化后的稳定模型 ID。 */
 export const getAppResourceModelIds = (resources: unknown): string[] =>

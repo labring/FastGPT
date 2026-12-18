@@ -168,7 +168,10 @@ const DatasetParamsModal = ({
     [tagFilterReferenceList]
   );
 
+  const showReRank = usingReRank !== undefined;
+
   const isAutoReRank =
+    showReRank &&
     !usingReRankWatch &&
     hasMultiEmbeddingModels &&
     searchModeWatch !== DatasetSearchModeEnum.fullTextRecall;
@@ -180,8 +183,6 @@ const DatasetParamsModal = ({
       return true;
     return false;
   }, [hasMultiEmbeddingModels, searchModeWatch, similarity, usingReRankWatch]);
-
-  const showReRank = usingReRank !== undefined;
 
   // 保证只有 80 左右个刻度。
   const maxTokenStep = useMemo(() => {
@@ -374,7 +375,7 @@ const DatasetParamsModal = ({
                   </HStack>
                 )}
               </HStack>
-              {isAutoReRank && (
+              {showReRank && isAutoReRank && (
                 <Flex
                   mt={2}
                   px={3}

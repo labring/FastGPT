@@ -497,7 +497,7 @@
   "core.dataset.data.Search data placeholder": "Search Related Data",
   "core.dataset.data.Updated": "Updated",
   "core.dataset.data.group": " Groups",
-  "core.dataset.embedding model tip": "The embedding model converts dataset content into vectors for semantic search. Note that datasets using different embedding models cannot be queried together. Switching the embedding model requires rebuilding all vector indexes, so choose carefully.",
+  "core.dataset.embedding model tip": "The embedding model converts dataset content into vectors for semantic search. Datasets using different embedding models can still be queried together. Switching the embedding model requires rebuilding all vector indexes, so choose carefully based on retrieval quality and cost.",
   "core.dataset.error.Data not found": "Data Not Found or Deleted",
   "core.dataset.error.Start Sync Failed": "Failed to Start Sync",
   "core.dataset.error.canNotEditAdminPermission": "Can not edit admin permission",

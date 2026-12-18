@@ -97,7 +97,7 @@ public final class DatasetsSearchParams {
   }
 
   /**
-   * 重排配置；关闭时不能传模型或权重
+   * 重排配置。省略时单模型默认不重排，跨多索引模型联合检索（非全文检索且含文本查询）将自动使用有权调用的默认重排模型融合；显式传入 enabled=false 时一律关闭重排（包括自动重排），仅走 RRF 融合且不产生重排计费；关闭时不能传模型或权重
    */
   @JsonProperty("rerank")
   public JsonField<DatasetsSearchParamsRerank> rerank() {
@@ -180,7 +180,7 @@ public final class DatasetsSearchParams {
     }
 
     /**
-     * 重排配置；关闭时不能传模型或权重
+     * 重排配置。省略时单模型默认不重排，跨多索引模型联合检索（非全文检索且含文本查询）将自动使用有权调用的默认重排模型融合；显式传入 enabled=false 时一律关闭重排（包括自动重排），仅走 RRF 融合且不产生重排计费；关闭时不能传模型或权重
      */
     public Builder rerank(DatasetsSearchParamsRerank value) {
       this.rerank = JsonField.ofNullable(value);
@@ -1845,7 +1845,7 @@ public final class DatasetsSearchParams {
     }
 
     /**
-     * 目标知识库 ID，最多 100 个；服务端去重，逐个校验读取权限
+     * 目标知识库 ID，最多 100 个；服务端去重，逐个校验读取权限；支持不同索引模型的知识库联合检索，单次检索最多支持 10 种不同的索引模型
      */
     @JsonProperty("datasetIds")
     public List<String> datasetIds() {
@@ -1867,7 +1867,7 @@ public final class DatasetsSearchParams {
       private Builder() {}
 
       /**
-       * 目标知识库 ID，最多 100 个；服务端去重，逐个校验读取权限
+       * 目标知识库 ID，最多 100 个；服务端去重，逐个校验读取权限；支持不同索引模型的知识库联合检索，单次检索最多支持 10 种不同的索引模型
        */
       public Builder datasetIds(List<String> value) {
         this.datasetIds = value == null ? null : List.copyOf(value);
@@ -2207,7 +2207,7 @@ public final class DatasetsSearchParams {
   }
 
   /**
-   * 重排配置；关闭时不能传模型或权重
+   * 重排配置。省略时单模型默认不重排，跨多索引模型联合检索（非全文检索且含文本查询）将自动使用有权调用的默认重排模型融合；显式传入 enabled=false 时一律关闭重排（包括自动重排），仅走 RRF 融合且不产生重排计费；关闭时不能传模型或权重
    */
   public static sealed interface DatasetsSearchParamsRerank {
 
@@ -2245,7 +2245,7 @@ public final class DatasetsSearchParams {
       }
 
       /**
-       * 关闭重排
+       * 显式关闭重排（跨多索引模型联合检索时也会关闭自动重排，仅走 RRF 融合且不扣重排费）
        * Fixed value: false.
        */
       @JsonProperty("enabled")
@@ -2674,7 +2674,7 @@ public final class DatasetsSearchParams {
       }
 
       /**
-       * 沿用检索分数阈值语义；是否生效以 usingSimilarityFilter 为准
+       * 沿用检索分数阈值语义；仅在显式开启重排或单索引模型语义检索时生效，跨模型自动重排或 RRF 降级时跳过阈值过滤，是否生效以 usingSimilarityFilter 为准
        */
       @JsonProperty("similarity")
       public JsonField<Double> similarity() {
@@ -2701,7 +2701,7 @@ public final class DatasetsSearchParams {
         }
 
         /**
-         * 沿用检索分数阈值语义；是否生效以 usingSimilarityFilter 为准
+         * 沿用检索分数阈值语义；仅在显式开启重排或单索引模型语义检索时生效，跨模型自动重排或 RRF 降级时跳过阈值过滤，是否生效以 usingSimilarityFilter 为准
          */
         public Builder similarity(Double value) {
           this.similarity = JsonField.ofNullable(value);
@@ -2764,7 +2764,7 @@ public final class DatasetsSearchParams {
       }
 
       /**
-       * 沿用检索分数阈值语义；是否生效以 usingSimilarityFilter 为准
+       * 沿用检索分数阈值语义；仅在显式开启重排或单索引模型语义检索时生效，跨模型自动重排或 RRF 降级时跳过阈值过滤，是否生效以 usingSimilarityFilter 为准
        */
       @JsonProperty("similarity")
       public JsonField<Double> similarity() {
@@ -2806,7 +2806,7 @@ public final class DatasetsSearchParams {
         }
 
         /**
-         * 沿用检索分数阈值语义；是否生效以 usingSimilarityFilter 为准
+         * 沿用检索分数阈值语义；仅在显式开启重排或单索引模型语义检索时生效，跨模型自动重排或 RRF 降级时跳过阈值过滤，是否生效以 usingSimilarityFilter 为准
          */
         public Builder similarity(Double value) {
           this.similarity = JsonField.ofNullable(value);

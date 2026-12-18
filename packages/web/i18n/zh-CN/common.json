@@ -497,7 +497,7 @@
   "core.dataset.data.Search data placeholder": "搜索相关数据",
   "core.dataset.data.Updated": "已更新",
   "core.dataset.data.group": "组",
-  "core.dataset.embedding model tip": "索引模型可以将知识库内容转成向量，用于进行语义检索。注意，不同索引模型的知识库无法同时查询，切换索引模型需重建全量向量索引，请慎重选择。",
+  "core.dataset.embedding model tip": "索引模型可以将知识库内容转成向量，用于进行语义检索，不同索引模型的知识库支持联合检索。切换索引模型需重建全量向量索引，请根据检索效果与成本慎重选择。",
   "core.dataset.error.Data not found": "数据不存在或已被删除",
   "core.dataset.error.Start Sync Failed": "开始同步失败",
   "core.dataset.error.canNotEditAdminPermission": "不能编辑管理员权限",

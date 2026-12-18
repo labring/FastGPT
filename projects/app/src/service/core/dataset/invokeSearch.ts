@@ -5,11 +5,10 @@ import type { DatasetRepository } from '@fastgpt/dal/db/repos/dataset/repo.type'
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import type { DatasetCollectionRepository } from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
 import type { DatasetSearchParams } from '@fastgpt/global/core/dataset/search/type';
+import { isAutoRerankAuthFallbackError } from '@fastgpt/global/core/dataset/search/utils';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
-import { UserError } from '@fastgpt/global/common/error/utils';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
-import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { search } from '@fastgpt/service/core/dataset/search/service';
 import { createDatasetSearchRuntime } from '@fastgpt/service/core/dataset/search/runtime';
@@ -39,24 +38,6 @@ import type { InvokeSessionType } from '@fastgpt/service/support/invoke/type';
 const logger = getLogger(LogCategories.MODULE.DATASET.DATA);
 const defaultDatasetRepo = injectRepo(DatasetRepoToken);
 const defaultDatasetCollectionRepo = injectRepo(DatasetCollectionRepoToken);
-
-const isAutoRerankAuthFallbackError = (error: unknown): boolean => {
-  if (error instanceof UserError) return true;
-  if (error === TeamErrEnum.unAuthTeam || error === ModelErrEnum.unAuthModel) return true;
-  if (typeof error === 'object' && error !== null) {
-    const statusText = 'statusText' in error ? error.statusText : undefined;
-    const message = 'message' in error ? error.message : undefined;
-    if (
-      statusText === TeamErrEnum.unAuthTeam ||
-      statusText === ModelErrEnum.unAuthModel ||
-      message === TeamErrEnum.unAuthTeam ||
-      message === ModelErrEnum.unAuthModel
-    ) {
-      return true;
-    }
-  }
-  return false;
-};
 
 /**
  * 组装反向调用场景的知识库检索运行时适配：
