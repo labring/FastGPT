@@ -34,7 +34,7 @@ import {
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
-import { sql, type Kysely } from 'kysely';
+import { CompiledQuery, type Kysely } from 'kysely';
 
 const legacyOpenApiIndexes = [
   { key: { teamId: 1 } },
@@ -1259,28 +1259,56 @@ describe.each(
         });
       }
 
-      const byApiKeyExplain = await sql
-        .raw<Record<string, unknown>>(
-          `EXPLAIN SELECT p._id, p.team_id, p.tmb_id, p.api_key, t.tag_id
-           FROM (SELECT _id, team_id, tmb_id, api_key FROM openapis WHERE api_key = 'fg-chunk-has-all-501' LIMIT 1) p
-           LEFT JOIN openapi_key_tags t ON t.key_id = p._id
-           ORDER BY t.seq ASC, t.tag_id ASC`
-        )
-        .execute(obDb);
-      const apiKeyPlanText = JSON.stringify(byApiKeyExplain.rows);
-      expect(apiKeyPlanText).toMatch(/fg_oapi_api_key|PRIMARY/);
+      const explainCapturedQuery = async (run: () => Promise<unknown>): Promise<string> => {
+        const executor = obDb.getExecutor();
+        const executeSpy = vi.spyOn(executor, 'executeQuery');
+        let callCount = 0;
+        let captured: CompiledQuery | undefined;
+        try {
+          await run();
+          callCount = executeSpy.mock.calls.length;
+          captured = executeSpy.mock.calls[0]?.[0];
+        } finally {
+          executeSpy.mockRestore();
+        }
+        expect(callCount).toBe(1);
+        if (captured === undefined) {
+          throw new Error('Expected OceanBase query to be executed');
+        }
+        const explainResult = await obDb.executeQuery<Record<string, unknown>>(
+          CompiledQuery.raw(`EXPLAIN ${captured.sql}`, [...captured.parameters])
+        );
+        return JSON.stringify(explainResult.rows);
+      };
 
-      const manageExplain = await sql
-        .raw<Record<string, unknown>>(
-          `EXPLAIN SELECT openapis._id, openapis.name, openapi_key_tags.tag_id
-           FROM openapis
-           LEFT JOIN openapi_key_tags ON openapi_key_tags.key_id = openapis._id
-           WHERE openapis.team_id = '${teamId}' AND openapis.type = 'personal' AND openapis.tmb_id = '${tmbId}'
-           ORDER BY openapis._id DESC, openapi_key_tags.seq ASC, openapi_key_tags.tag_id ASC`
-        )
-        .execute(obDb);
-      const managePlanText = JSON.stringify(manageExplain.rows);
-      expect(managePlanText).toContain('fg_oapi_team_tmb_id');
+      const apiKeyPlanText = await explainCapturedQuery(() =>
+        repo.findByApiKey({ apiKey: 'fg-chunk-has-all-501' })
+      );
+      expect(apiKeyPlanText).toContain('openapis(fg_oapi_api_key)');
+
+      const managePlanText = await explainCapturedQuery(() =>
+        repo.listForManage({
+          teamId,
+          type: ApiKeyTypeEnum.personal,
+          tmbId
+        })
+      );
+      expect(managePlanText).toContain('openapis(fg_oapi_team_tmb_id');
+      expect(managePlanText).not.toMatch(/TABLE FULL SCAN\s*\|\s*openapis/);
+
+      const manageWithTagsPlanText = await explainCapturedQuery(() =>
+        repo.listForManage({
+          teamId,
+          type: ApiKeyTypeEnum.personal,
+          tmbId,
+          tags: [tags[0]!, tags[DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE]!]
+        })
+      );
+      expect(manageWithTagsPlanText).toContain('openapi_key_tags(fg_okt_tag_key)');
+      expect(manageWithTagsPlanText).toMatch(
+        /TABLE GET\s*\|\s*openapis|openapis\(fg_oapi_team_tmb_id/
+      );
+      expect(manageWithTagsPlanText).not.toContain('TABLE FULL SCAN');
     }
   }, 60_000);
 
