@@ -24,6 +24,7 @@ import {
   SubTypeEnum
 } from '../../../../support/wallet/sub/constants';
 import {
+  OptionalStandardSubLevelReadSchema,
   StandardSubLevelReadSchema,
   StandardSubLevelWriteSchema,
   SubModeReadSchema,
@@ -167,7 +168,7 @@ export const BillDetailResponseSchema = BillItemSchema.extend({
               totalPoints: NumSchema.nonnegative()
                 .optional()
                 .meta({ example: 10000.5, description: '赠送积分数，支持小数' }),
-              level: StandardSubLevelReadSchema.optional().meta({
+              level: OptionalStandardSubLevelReadSchema.meta({
                 example: StandardSubLevelEnum.basic,
                 description: '标准套餐等级'
               }),

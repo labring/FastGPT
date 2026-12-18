@@ -3,6 +3,10 @@ import { IntSchema, NumSchema } from '../../../../common/zod';
 import { CouponTypeEnum } from '../../../../support/wallet/sub/coupon/constants';
 import { PartialCustomSubConfigSchema } from '../../../../support/wallet/sub/coupon/type';
 import { StandardSubLevelEnum, SubTypeEnum } from '../../../../support/wallet/sub/constants';
+import {
+  OptionalStandardSubLevelReadSchema,
+  SubTypeReadSchema
+} from '../../../../support/wallet/sub/type';
 
 const CouponSubscriptionBaseSchema = z.object({
   type: z.enum(SubTypeEnum).meta({
@@ -98,8 +102,16 @@ export const CreateCouponResponseSchema = z
   });
 export type CreateCouponResponseType = z.infer<typeof CreateCouponResponseSchema>;
 
-// 列表读契约需兼容历史库中的小数积分或旧结构 customConfig，避免阻断管理端查询。
+// 列表读契约需兼容历史库中的小数积分、旧结构 customConfig 及历史空/未知枚举值，避免阻断管理端查询。
 const ListCouponSubscriptionSchema = CouponSubscriptionBaseSchema.extend({
+  type: SubTypeReadSchema.meta({
+    description: '套餐类型',
+    example: SubTypeEnum.standard
+  }),
+  level: OptionalStandardSubLevelReadSchema.meta({
+    description: '标准套餐等级，仅标准套餐需要',
+    example: StandardSubLevelEnum.basic
+  }),
   totalPoints: z.number().optional().meta({
     description: '额外积分或套餐积分',
     example: 5000

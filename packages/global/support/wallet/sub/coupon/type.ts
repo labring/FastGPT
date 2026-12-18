@@ -1,8 +1,13 @@
 import z from 'zod';
-import { fallbackEnum } from '../../../../common/zod/enum';
+import { fallbackEnum, strictEnum } from '../../../../common/zod/enum';
 import { CouponTypeEnum } from './constants';
 
-/** 兑换码类型读契约：合法值原样保留，跨版本未知类型回退为 `'unknown'`。 */
+/** 兑换码类型写契约：兑换入口严格校验已知券类型后再生成支付渠道和订单前缀，拒绝未知券类型。 */
+export const CouponTypeWriteSchema = strictEnum(CouponTypeEnum, {
+  reason: '兑换入口必须识别兑换码类型后再生成对应支付渠道和订单前缀，拒绝未知券类型并返回业务无效码'
+});
+
+/** 兑换码类型读契约：订单详情等展示入口遇跨版本未知券类型时统一回退为 `'unknown'`。 */
 export const CouponTypeReadSchema = fallbackEnum(CouponTypeEnum);
 
 export const CustomSubConfigSchema = z.object({
