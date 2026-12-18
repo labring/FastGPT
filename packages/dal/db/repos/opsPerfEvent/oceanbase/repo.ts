@@ -1,11 +1,11 @@
-import { sql, type InsertObject, type Kysely } from 'kysely';
+import { sql, type InsertObject, type SqlBool } from 'kysely';
 import type { OpsPerfDomain } from '@fastgpt/global/common/opsPerf/constants';
 import { OpsPerfDomainWriteSchema } from '@fastgpt/global/common/opsPerf/type';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { OceanBaseRepositoryBase } from '../../../oceanbase/base';
+import { parseOceanBaseJsonColumn, runInOceanBaseWriteTx } from '../../../oceanbase/helpers';
 import { clampQueryLimit, PersistedDateSchema } from '../../../parse';
-import { getConfiguredDbRuntime, type DbRuntime } from '../../../runtime';
-import { runInTransaction } from '../../../transaction';
+import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
   CreateOpsPerfEventWriteSchema,
@@ -22,17 +22,6 @@ import {
   OpsPerfEventTableName,
   type OpsPerfEventsDatabase
 } from './table';
-
-const parseJsonColumn = (value: unknown): unknown => {
-  if (typeof value !== 'string') {
-    return value;
-  }
-  try {
-    return JSON.parse(value);
-  } catch {
-    return value;
-  }
-};
 
 const extractNullableStringProp = (dims: object, key: string): string | null => {
   const value = Reflect.get(dims, key);
@@ -57,23 +46,6 @@ export class OceanBaseOpsPerfEventRepository
     });
   }
 
-  private async runInWriteTx<T>(
-    tx: DbSession | undefined,
-    db: Kysely<OpsPerfEventsDatabase>,
-    fn: (executor: Kysely<OpsPerfEventsDatabase>) => Promise<T>
-  ): Promise<T> {
-    if (tx !== undefined) {
-      return fn(db);
-    }
-    if (getConfiguredDbRuntime('oceanbase') === this.runtime) {
-      return runInTransaction((activeTx) => fn(this.db(activeTx)), {
-        dialect: 'oceanbase',
-        datasource: 'log'
-      });
-    }
-    return db.transaction().execute((trx) => fn(trx));
-  }
-
   async insertManyUnordered({
     items,
     tx
@@ -81,7 +53,7 @@ export class OceanBaseOpsPerfEventRepository
     items: readonly CreateOpsPerfEventWriteInput[];
     tx?: DbSession;
   }): Promise<void> {
-    const db = this.db(tx);
+    const initialDb = this.db(tx);
     if (items.length === 0) {
       return;
     }
@@ -131,23 +103,30 @@ export class OceanBaseOpsPerfEventRepository
     }
 
     // 主表与 resourceIds ER 子表同事务原子落库，避免半写产生孤儿索引行或漏检样本。
-    await this.runInWriteTx(tx, db, async (executor) => {
-      for (const chunk of this.chunkBatch(eventRows)) {
-        await this.withUniqueConflict(() =>
-          executor
-            .insertInto(OpsPerfEventTableName)
-            .values([...chunk])
-            .execute()
-        );
-      }
-      if (resourceRows.length > 0) {
-        for (const chunk of this.chunkBatch(resourceRows)) {
+    await runInOceanBaseWriteTx({
+      tx,
+      initialDb,
+      runtime: this.runtime,
+      datasource: this.datasource,
+      tableName: this.tableName,
+      fn: async (executor) => {
+        for (const chunk of this.chunkBatch(eventRows)) {
           await this.withUniqueConflict(() =>
             executor
-              .insertInto(OpsPerfEventResourceTableName)
+              .insertInto(OpsPerfEventTableName)
               .values([...chunk])
               .execute()
           );
+        }
+        if (resourceRows.length > 0) {
+          for (const chunk of this.chunkBatch(resourceRows)) {
+            await this.withUniqueConflict(() =>
+              executor
+                .insertInto(OpsPerfEventResourceTableName)
+                .values([...chunk])
+                .execute()
+            );
+          }
         }
       }
     });
@@ -184,7 +163,8 @@ export class OceanBaseOpsPerfEventRepository
       let query = db
         .selectFrom(OpsPerfEventTableName)
         .where('domain', '=', validDomain)
-        .where('create_time', '>=', validStartTime);
+        .where('create_time', '>=', validStartTime)
+        .where(sql<SqlBool>`\`ops_perf_events\`.\`expire_at\` > UTC_TIMESTAMP(3)`);
 
       if (reason !== undefined) {
         query = query.where('reason', '=', reason);
@@ -204,6 +184,7 @@ export class OceanBaseOpsPerfEventRepository
               .whereRef('ops_perf_event_resources.event_id', '=', 'ops_perf_events._id')
               .where('ops_perf_event_resources.domain', '=', validDomain)
               .where('ops_perf_event_resources.resource_id', '=', trimmedResourceId)
+              .where(sql<SqlBool>`\`ops_perf_event_resources\`.\`expire_at\` > UTC_TIMESTAMP(3)`)
           )
         );
       }
@@ -251,11 +232,11 @@ export class OceanBaseOpsPerfEventRepository
       status: row.status,
       ...(row.error_code !== null ? { errorCode: row.error_code } : {}),
       ...(row.team_id !== null ? { teamId: row.team_id } : {}),
-      resourceIds: parseJsonColumn(row.resource_ids),
+      resourceIds: parseOceanBaseJsonColumn(row.resource_ids),
       totalMs: row.total_ms,
-      dims: parseJsonColumn(row.dims),
-      stages: parseJsonColumn(row.stages),
-      detail: parseJsonColumn(row.detail)
+      dims: parseOceanBaseJsonColumn(row.dims),
+      stages: parseOceanBaseJsonColumn(row.stages),
+      detail: parseOceanBaseJsonColumn(row.detail)
     }));
 
     return {

@@ -1,28 +1,26 @@
 import type { FilterQuery } from 'mongoose';
-import z from 'zod';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { replaceRegChars } from '@fastgpt/global/common/string/tools';
 import { AppLogTimespanEnum } from '@fastgpt/global/core/app/logs/constants';
-import { AppLogTimespanWriteSchema } from '@fastgpt/global/core/app/logs/type';
 import {
   buildChatPublishSourceExpr,
   buildChatPublishSourceFilter
 } from '@fastgpt/global/core/chat/publishSource/utils';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import { buildEqOrInFilter } from '../../../mongo/query';
-import {
-  clampQueryLimit,
-  clampQueryOffset,
-  dedupeNonEmptyStrings,
-  PersistedDateSchema
-} from '../../../parse';
+import { clampQueryLimit, clampQueryOffset, dedupeNonEmptyStrings } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbWriteOptions } from '../../../types';
+import {
+  AppChatLogAggregateUsersArgsSchema,
+  AppChatLogGetChartAggregatesArgsSchema,
+  AppChatLogGetDashboardStatsArgsSchema,
+  EMPTY_APP_CHAT_LOG_TOTAL_STATS
+} from '../../_shared/appChatLog';
 import {
   APP_CHAT_LOG_MERGE_WINDOW_MS,
   AppChatLogDailyMetricReadSchema,
   AppChatLogDashboardBucketReadSchema,
-  AppChatLogDashboardGranularitySchema,
   AppChatLogReadSchema,
   AppChatLogRetentionBucketReadSchema,
   AppChatLogSourceCountBucketReadSchema,
@@ -50,26 +48,6 @@ import {
 import { appChatLogMongoCollection, type AppChatLogMongoDoc } from './schema';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-
-const AggregateUsersArgsSchema = z.object({
-  dateStart: PersistedDateSchema,
-  dateEnd: PersistedDateSchema
-});
-
-const GetChartAggregatesArgsSchema = z.object({
-  dateStart: PersistedDateSchema,
-  dateEnd: PersistedDateSchema,
-  offsetMilliseconds: z.number().int(),
-  retentionOffsetMilliseconds: z.number().int(),
-  userTimespan: AppLogTimespanWriteSchema,
-  sourceTimespan: AppLogTimespanWriteSchema
-});
-
-const GetDashboardStatsArgsSchema = z.object({
-  startTime: PersistedDateSchema,
-  timezone: z.string().trim().min(1),
-  granularity: AppChatLogDashboardGranularitySchema.default('day')
-});
 
 /**
  * 仅使用 MongoDB 4.4 原生支持的日期与算术算子，在固定偏移的虚拟 UTC 轴上计算周期起点，
@@ -172,19 +150,6 @@ const buildDashboardDateExpr = ({
       timezone
     }
   };
-};
-
-type AggregateUsersFacetRaw = {
-  list: Array<{ userId: unknown; source: unknown; count: unknown }>;
-  total: Array<{ count?: unknown }>;
-};
-
-const EMPTY_TOTAL_STATS: AppChatLogTotalStatsDTO = {
-  totalUsers: 0,
-  totalChats: 0,
-  totalPoints: 0,
-  totalInputTokens: 0,
-  totalOutputTokens: 0
 };
 
 /** AppChatLog 仓储的 MongoDB 策略实现（Phase 1A Mongo 先行收口，路由至 `log` 数据源）。 */
@@ -391,7 +356,7 @@ export class MongoAppChatLogRepository
     useReadReplica
   }: AggregateAppChatLogUsersParams & DbReadOptions): Promise<AppChatLogUsersPageDTO> {
     const readOpts = this.readOpts({ tx, useReadReplica });
-    const parsedRange = AggregateUsersArgsSchema.parse({ dateStart, dateEnd });
+    const parsedRange = AppChatLogAggregateUsersArgsSchema.parse({ dateStart, dateEnd });
     const teamOid = this.tryOid(teamId);
     const appOid = this.tryOid(appId);
     if (
@@ -445,7 +410,10 @@ export class MongoAppChatLogRepository
     };
 
     const [aggregateResult] = await this.model
-      .aggregate<AggregateUsersFacetRaw>(
+      .aggregate<{
+        list: Array<{ userId: unknown; source: unknown; count: unknown }>;
+        total: Array<{ count?: unknown }>;
+      }>(
         [
           { $match: matchStage },
           {
@@ -498,7 +466,7 @@ export class MongoAppChatLogRepository
     const teamOid = this.tryOid(teamId);
     const appOid = this.tryOid(appId);
     if (teamOid === null || appOid === null) {
-      return { ...EMPTY_TOTAL_STATS };
+      return { ...EMPTY_APP_CHAT_LOG_TOTAL_STATS };
     }
 
     const where = { teamId: teamOid, appId: appOid };
@@ -549,7 +517,7 @@ export class MongoAppChatLogRepository
     if (chatRow === undefined) {
       return this.parseRow(
         {
-          ...EMPTY_TOTAL_STATS,
+          ...EMPTY_APP_CHAT_LOG_TOTAL_STATS,
           totalUsers
         },
         AppChatLogTotalStatsReadSchema
@@ -582,7 +550,7 @@ export class MongoAppChatLogRepository
     useReadReplica
   }: GetAppChatLogChartAggregatesParams & DbReadOptions): Promise<AppChatLogChartAggregatesDTO> {
     const readOpts = this.readOpts({ tx, useReadReplica });
-    const parsedArgs = GetChartAggregatesArgsSchema.parse({
+    const parsedArgs = AppChatLogGetChartAggregatesArgsSchema.parse({
       dateStart,
       dateEnd,
       offsetMilliseconds,
@@ -877,7 +845,7 @@ export class MongoAppChatLogRepository
     useReadReplica
   }: GetAppChatLogDashboardStatsParams & DbReadOptions): Promise<AppChatLogDashboardBucketDTO[]> {
     const readOpts = this.readOpts({ tx, useReadReplica });
-    const parsedArgs = GetDashboardStatsArgsSchema.parse({
+    const parsedArgs = AppChatLogGetDashboardStatsArgsSchema.parse({
       startTime,
       timezone,
       granularity

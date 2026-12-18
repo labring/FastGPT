@@ -245,6 +245,7 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   \`tmb_id\` VARCHAR(255) NULL,
   \`create_time\` DATETIME(3) NULL,
   \`dataset_id\` VARCHAR(255) NULL,
+  \`count_bucket_key\` VARCHAR(64) NULL,
   \`data\` JSON NULL,
   \`share_brand_exposure_event_id\` VARCHAR(255) GENERATED ALWAYS AS (
     IF(\`event\` = 'app.share.brand.exposure', \`event_id\`, NULL)
@@ -259,6 +260,7 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   PRIMARY KEY (\`_id\`),
   UNIQUE KEY \`fg_trk_share_exposure_uq\` (\`share_brand_exposure_event_id\`),
   UNIQUE KEY \`fg_trk_wf_click_uq\` (\`wf_builder_click_bucket\`),
+  UNIQUE KEY \`fg_trk_count_bucket_uq\` (\`count_bucket_key\`),
   KEY \`fg_trk_evt\` (\`event\`),
   KEY \`fg_trk_ds_search\` (\`event\`, \`team_id\`, \`dataset_id\`, \`create_time\`),
   KEY \`fg_trk_evt_ct\` (\`event\`, \`create_time\`)
@@ -358,7 +360,8 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   \`team_id\` VARCHAR(24) NOT NULL,
   \`app_id\` VARCHAR(24) NOT NULL,
   \`chat_id\` VARCHAR(1024) NOT NULL,
-  \`user_id\` VARCHAR(255) NOT NULL,
+  \`user_id\` TEXT NOT NULL,
+  \`active_chat_key\` VARCHAR(64) NULL,
   \`publish_source_type\` VARCHAR(64) NULL,
   \`publish_source_id\` VARCHAR(24) NULL,
   \`source\` VARCHAR(64) NOT NULL,
@@ -375,9 +378,10 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   \`total_response_time\` DOUBLE NULL DEFAULT 0,
   \`is_first_chat\` TINYINT(1) NULL DEFAULT 0,
   PRIMARY KEY (\`_id\`),
-  KEY \`fg_acl_team_app_ut_usr\` (\`team_id\`, \`app_id\`, \`update_time\`, \`user_id\`),
+  UNIQUE KEY \`fg_acl_active_chat_uq\` (\`active_chat_key\`),
+  KEY \`fg_acl_team_app_ut_usr\` (\`team_id\`, \`app_id\`, \`update_time\`, \`user_id\`(191)),
   KEY \`fg_acl_first_ct\` (\`is_first_chat\`, \`team_id\`, \`app_id\`, \`source\`, \`create_time\`),
-  KEY \`fg_acl_usr_ct\` (\`team_id\`, \`app_id\`, \`user_id\`, \`create_time\`),
+  KEY \`fg_acl_usr_ct\` (\`team_id\`, \`app_id\`, \`user_id\`(191), \`create_time\`),
   KEY \`fg_acl_chat_ut\` (\`team_id\`, \`app_id\`, \`chat_id\`(191), \`update_time\`, \`_id\`),
   KEY \`fg_acl_create_time\` (\`create_time\`)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,

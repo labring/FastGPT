@@ -1,12 +1,13 @@
-import { sql, type Kysely } from 'kysely';
+import { createHash } from 'node:crypto';
+import type { InsertObject, Kysely } from 'kysely';
 import { TrackEnum } from '@fastgpt/global/common/middle/tracks/constants';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { DbUniqueConflictError, isDbUniqueConflictError } from '../../../errors';
 import { OceanBaseRepositoryBase } from '../../../oceanbase/base';
+import { parseOceanBaseJsonColumn, runInOceanBaseWriteTx } from '../../../oceanbase/helpers';
 import { PersistedDateSchema } from '../../../parse';
-import { getConfiguredDbRuntime, type DbRuntime } from '../../../runtime';
-import { runInTransaction } from '../../../transaction';
+import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
   CreateTrackWriteSchema,
@@ -22,22 +23,12 @@ import {
   type TrackTeamChatQpmCountDTO
 } from '../repo.type';
 import {
+  TrackCountBucketUniqueKeyName,
   TrackShareBrandExposureUniqueKeyName,
   TrackTableName,
   TrackWorkflowBuilderClickUniqueKeyName,
   type TracksDatabase
 } from './table';
-
-const parseJsonColumn = (value: unknown): unknown => {
-  if (typeof value !== 'string') {
-    return value;
-  }
-  try {
-    return JSON.parse(value);
-  } catch {
-    return value;
-  }
-};
 
 type ParsedTrackCountItem = ReturnType<typeof FlushTrackCountBatchWriteSchema.parse>[number];
 
@@ -69,6 +60,17 @@ type AggregatedTrackCountBucket =
   | AggregatedWorkflowClick
   | AggregatedDatasetSearch
   | AggregatedTeamChatQpm;
+
+const buildCountBucketKey = (bucket: AggregatedDatasetSearch | AggregatedTeamChatQpm): string => {
+  const payload =
+    bucket.kind === 'datasetSearch'
+      ? ['datasetSearch', bucket.teamId, bucket.datasetId, bucket.createTime.toISOString()]
+      : ['teamChatQPM', bucket.teamId, bucket.createTime.toISOString()];
+  return createHash('sha256').update(JSON.stringify(payload)).digest('hex');
+};
+
+const readFinitePositiveNumber = (raw: unknown): number =>
+  typeof raw === 'number' && Number.isFinite(raw) ? raw : 0;
 
 const aggregateTrackCountBuckets = (
   items: readonly ParsedTrackCountItem[]
@@ -144,21 +146,161 @@ export class OceanBaseTrackRepository
     });
   }
 
-  private async runInWriteTx<T>(
-    tx: DbSession | undefined,
-    db: Kysely<TracksDatabase>,
-    fn: (executor: Kysely<TracksDatabase>) => Promise<T>
-  ): Promise<T> {
-    if (tx !== undefined) {
-      return fn(db);
+  private buildBucketDescriptor(bucket: AggregatedTrackCountBucket): {
+    targetUniqueKey: string;
+    insertValues: InsertObject<TracksDatabase, typeof TrackTableName>;
+    selectExisting: (
+      executor: Kysely<TracksDatabase>
+    ) => Promise<Array<{ _id: string; data: unknown }>>;
+    buildUpdatedData: (existingData: unknown) => string;
+  } {
+    if (bucket.kind === 'workflowBuilderClick') {
+      return {
+        targetUniqueKey: TrackWorkflowBuilderClickUniqueKeyName,
+        insertValues: {
+          _id: createEntityId(),
+          event: TrackEnum.workflowBuilderClick,
+          event_id: null,
+          uid: null,
+          team_id: null,
+          tmb_id: null,
+          create_time: bucket.createTime,
+          dataset_id: null,
+          count_bucket_key: null,
+          data: JSON.stringify({ count: bucket.count })
+        },
+        selectExisting: (executor) =>
+          executor
+            .selectFrom(TrackTableName)
+            .select(['_id', 'data'])
+            .where('event', '=', TrackEnum.workflowBuilderClick)
+            .where('create_time', '=', bucket.createTime)
+            .orderBy('_id', 'asc')
+            .forUpdate()
+            .execute(),
+        buildUpdatedData: (existingData) => {
+          const parsed = parseOceanBaseJsonColumn(existingData);
+          const existingObj = isPlainRecord(parsed) ? parsed : {};
+          return JSON.stringify({
+            ...existingObj,
+            count: readFinitePositiveNumber(existingObj.count) + bucket.count
+          });
+        }
+      };
     }
-    if (getConfiguredDbRuntime('oceanbase') === this.runtime) {
-      return runInTransaction((activeTx) => fn(this.db(activeTx)), {
-        dialect: 'oceanbase',
-        datasource: 'main'
-      });
+
+    const bucketKey = buildCountBucketKey(bucket);
+    if (bucket.kind === 'datasetSearch') {
+      return {
+        targetUniqueKey: TrackCountBucketUniqueKeyName,
+        insertValues: {
+          _id: createEntityId(),
+          event: TrackEnum.datasetSearch,
+          event_id: null,
+          uid: null,
+          team_id: bucket.teamId,
+          tmb_id: null,
+          create_time: bucket.createTime,
+          dataset_id: bucket.datasetId,
+          count_bucket_key: bucketKey,
+          data: JSON.stringify({
+            datasetId: bucket.datasetId,
+            count: bucket.count
+          })
+        },
+        selectExisting: (executor) =>
+          executor
+            .selectFrom(TrackTableName)
+            .select(['_id', 'data'])
+            .where((eb) =>
+              eb.or([
+                eb('count_bucket_key', '=', bucketKey),
+                eb.and([
+                  eb('event', '=', TrackEnum.datasetSearch),
+                  eb('team_id', '=', bucket.teamId),
+                  eb('dataset_id', '=', bucket.datasetId),
+                  eb('create_time', '=', bucket.createTime)
+                ])
+              ])
+            )
+            .orderBy('_id', 'asc')
+            .forUpdate()
+            .execute(),
+        buildUpdatedData: (existingData) => {
+          const parsed = parseOceanBaseJsonColumn(existingData);
+          const currentCount = isPlainRecord(parsed) ? readFinitePositiveNumber(parsed.count) : 0;
+          return JSON.stringify({
+            datasetId: bucket.datasetId,
+            count: currentCount + bucket.count
+          });
+        }
+      };
     }
-    return db.transaction().execute((trx) => fn(trx));
+
+    return {
+      targetUniqueKey: TrackCountBucketUniqueKeyName,
+      insertValues: {
+        _id: createEntityId(),
+        event: TrackEnum.teamChatQPM,
+        event_id: null,
+        uid: null,
+        team_id: bucket.teamId,
+        tmb_id: null,
+        create_time: bucket.createTime,
+        dataset_id: null,
+        count_bucket_key: bucketKey,
+        data: JSON.stringify({
+          requestCount: bucket.count
+        })
+      },
+      selectExisting: (executor) =>
+        executor
+          .selectFrom(TrackTableName)
+          .select(['_id', 'data'])
+          .where((eb) =>
+            eb.or([
+              eb('count_bucket_key', '=', bucketKey),
+              eb.and([
+                eb('event', '=', TrackEnum.teamChatQPM),
+                eb('team_id', '=', bucket.teamId),
+                eb('create_time', '=', bucket.createTime)
+              ])
+            ])
+          )
+          .orderBy('_id', 'asc')
+          .forUpdate()
+          .execute(),
+      buildUpdatedData: (existingData) => {
+        const parsed = parseOceanBaseJsonColumn(existingData);
+        const currentCount = isPlainRecord(parsed)
+          ? readFinitePositiveNumber(parsed.requestCount)
+          : 0;
+        return JSON.stringify({
+          requestCount: currentCount + bucket.count
+        });
+      }
+    };
+  }
+
+  private async lockAndMergeBucket(
+    executor: Kysely<TracksDatabase>,
+    descriptor: ReturnType<OceanBaseTrackRepository['buildBucketDescriptor']>
+  ): Promise<boolean> {
+    const existingRows = await descriptor.selectExisting(executor);
+    const existing = existingRows[0];
+    if (existing === undefined) {
+      return false;
+    }
+
+    await executor
+      .updateTable(TrackTableName)
+      .set({
+        data: descriptor.buildUpdatedData(existing.data)
+      })
+      .where('_id', '=', existing._id)
+      .execute();
+
+    return true;
   }
 
   async create({ data, tx }: { data: CreateTrackWriteInput; tx?: DbSession }): Promise<TrackDTO> {
@@ -185,6 +327,7 @@ export class OceanBaseTrackRepository
             tmb_id: parsed.tmbId ?? null,
             create_time: createTime,
             dataset_id: datasetId,
+            count_bucket_key: null,
             data: dataJson
           })
           .execute()
@@ -227,7 +370,7 @@ export class OceanBaseTrackRepository
       ...(parsed.teamId !== undefined ? { teamId: parsed.teamId } : {}),
       ...(parsed.tmbId !== undefined ? { tmbId: parsed.tmbId } : {}),
       createTime,
-      ...(dataJson !== null ? { data: parseJsonColumn(dataJson) } : {})
+      ...(dataJson !== null ? { data: parseOceanBaseJsonColumn(dataJson) } : {})
     });
   }
 
@@ -238,130 +381,44 @@ export class OceanBaseTrackRepository
     items: readonly TrackCountBatchItem[];
     tx?: DbSession;
   }): Promise<void> {
-    const db = this.db(tx);
-    const parsedItems = FlushTrackCountBatchWriteSchema.parse(items);
-    if (parsedItems.length === 0) {
+    const initialDb = this.db(tx);
+    if (items.length === 0) {
       return;
     }
 
+    const parsedItems = FlushTrackCountBatchWriteSchema.parse(items);
     const buckets = aggregateTrackCountBuckets(parsedItems);
 
-    await this.runInWriteTx(tx, db, async (executor) => {
-      for (const bucket of buckets) {
-        if (bucket.kind === 'workflowBuilderClick') {
-          const initialDataJson = JSON.stringify({ count: bucket.count });
-          // 借助部分唯一键与 ON DUPLICATE KEY UPDATE 实现单语句原子累加，并发写不再丢失计数。
-          await sql`
-            INSERT INTO \`tracks\` (\`_id\`, \`event\`, \`create_time\`, \`data\`)
-            VALUES (${createEntityId()}, ${TrackEnum.workflowBuilderClick}, ${bucket.createTime}, ${initialDataJson})
-            ON DUPLICATE KEY UPDATE
-              \`data\` = JSON_SET(
-                COALESCE(\`data\`, JSON_OBJECT()),
-                '$.count',
-                COALESCE(CAST(JSON_EXTRACT(\`data\`, '$.count') AS DOUBLE), 0) + ${bucket.count}
-              )
-          `.execute(executor);
-          continue;
-        }
-
-        if (bucket.kind === 'datasetSearch') {
-          const existingRows = await executor
-            .selectFrom(TrackTableName)
-            .select(['_id', 'data'])
-            .where('event', '=', TrackEnum.datasetSearch)
-            .where('team_id', '=', bucket.teamId)
-            .where('dataset_id', '=', bucket.datasetId)
-            .where('create_time', '=', bucket.createTime)
-            .orderBy('_id', 'asc')
-            .forUpdate()
-            .execute();
-
-          const existing = existingRows[0];
-          if (existing !== undefined) {
-            const parsedData = parseJsonColumn(existing.data);
-            const currentCount =
-              isPlainRecord(parsedData) &&
-              typeof parsedData.count === 'number' &&
-              Number.isFinite(parsedData.count)
-                ? parsedData.count
-                : 0;
-            await executor
-              .updateTable(TrackTableName)
-              .set({
-                data: JSON.stringify({
-                  datasetId: bucket.datasetId,
-                  count: currentCount + bucket.count
-                })
-              })
-              .where('_id', '=', existing._id)
-              .execute();
-          } else {
-            await executor
-              .insertInto(TrackTableName)
-              .values({
-                _id: createEntityId(),
-                event: TrackEnum.datasetSearch,
-                event_id: null,
-                uid: null,
-                team_id: bucket.teamId,
-                tmb_id: null,
-                create_time: bucket.createTime,
-                dataset_id: bucket.datasetId,
-                data: JSON.stringify({
-                  datasetId: bucket.datasetId,
-                  count: bucket.count
-                })
-              })
-              .execute();
+    await runInOceanBaseWriteTx({
+      tx,
+      initialDb,
+      runtime: this.runtime,
+      datasource: this.datasource,
+      tableName: this.tableName,
+      fn: async (executor) => {
+        for (const bucket of buckets) {
+          const descriptor = this.buildBucketDescriptor(bucket);
+          const updated = await this.lockAndMergeBucket(executor, descriptor);
+          if (updated) {
+            continue;
           }
-          continue;
-        }
 
-        const existingRows = await executor
-          .selectFrom(TrackTableName)
-          .select(['_id', 'data'])
-          .where('event', '=', TrackEnum.teamChatQPM)
-          .where('team_id', '=', bucket.teamId)
-          .where('create_time', '=', bucket.createTime)
-          .orderBy('_id', 'asc')
-          .forUpdate()
-          .execute();
-
-        const existing = existingRows[0];
-        if (existing !== undefined) {
-          const parsedData = parseJsonColumn(existing.data);
-          const currentCount =
-            isPlainRecord(parsedData) &&
-            typeof parsedData.requestCount === 'number' &&
-            Number.isFinite(parsedData.requestCount)
-              ? parsedData.requestCount
-              : 0;
-          await executor
-            .updateTable(TrackTableName)
-            .set({
-              data: JSON.stringify({
-                requestCount: currentCount + bucket.count
-              })
-            })
-            .where('_id', '=', existing._id)
-            .execute();
-        } else {
-          await executor
-            .insertInto(TrackTableName)
-            .values({
-              _id: createEntityId(),
-              event: TrackEnum.teamChatQPM,
-              event_id: null,
-              uid: null,
-              team_id: bucket.teamId,
-              tmb_id: null,
-              create_time: bucket.createTime,
-              dataset_id: null,
-              data: JSON.stringify({
-                requestCount: bucket.count
-              })
-            })
-            .execute();
+          try {
+            await this.withUniqueConflict(() =>
+              executor.insertInto(TrackTableName).values(descriptor.insertValues).execute()
+            );
+          } catch (error) {
+            if (
+              isDbUniqueConflictError(error) &&
+              this.isUniqueConflictOnKey({ error, keyNames: [descriptor.targetUniqueKey] })
+            ) {
+              const retried = await this.lockAndMergeBucket(executor, descriptor);
+              if (retried) {
+                continue;
+              }
+            }
+            throw error;
+          }
         }
       }
     });
@@ -387,7 +444,7 @@ export class OceanBaseTrackRepository
       .execute();
 
     const mapped = rows.map((row) => {
-      const parsedData = parseJsonColumn(row.data);
+      const parsedData = parseOceanBaseJsonColumn(row.data);
       const qpm = isPlainRecord(parsedData) ? (parsedData.requestCount ?? 0) : 0;
       return {
         _id: row._id,

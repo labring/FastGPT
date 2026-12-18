@@ -4,7 +4,12 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { TrackEnum } from '@fastgpt/global/common/middle/tracks/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DbTransactionConflictError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
+import {
+  DbConfigurationError,
+  DbTransactionConflictError,
+  DbTransactionOutcomeUnknownError,
+  DbUniqueConflictError
+} from '@fastgpt/dal/db/errors';
 import { isPureMongoDuplicateKeyBulkError } from '@fastgpt/dal/db/mongo/errors';
 import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
 import { getOceanBaseExecutor } from '@fastgpt/dal/db/oceanbase/base';
@@ -32,7 +37,9 @@ import {
 } from '../../../../db/repos/track/mongo/schema';
 import {
   TRACK_OCEANBASE_DDL,
+  TrackCountBucketUniqueKeyName,
   TrackTableName,
+  TrackWorkflowBuilderClickUniqueKeyName,
   type TracksDatabase
 } from '../../../../db/repos/track/oceanbase/table';
 
@@ -98,6 +105,155 @@ describe('TrackRepository Phase 1B topology & schema guards', () => {
         tx: foreignMongoSession
       })
     ).rejects.toThrow(/dialect mismatch/i);
+  });
+
+  it('throws DbConfigurationError when flushCountBatch runs on a non-active OceanBase runtime and maps 1062 targets deterministically', async () => {
+    const { db } = createMockOceanBaseKysely(async () => ({
+      rows: [],
+      numAffectedRows: BigInt(1)
+    }));
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => db
+    });
+    const staleRepo = new (
+      await import('../../../../db/repos/track/oceanbase/repo')
+    ).OceanBaseTrackRepository();
+    await closeDbRuntime();
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => db
+    });
+
+    const bucketTime = new Date('2026-10-28T00:00:00.000Z');
+    await expect(
+      staleRepo.flushCountBatch({
+        items: [
+          { event: TrackEnum.teamChatQPM, teamId: 't-stale', count: 1, createTime: bucketTime }
+        ]
+      })
+    ).rejects.toBeInstanceOf(DbConfigurationError);
+
+    let primaryErrCount = 0;
+    let seenUpdate = false;
+    let targetDupCount = 0;
+    const { db: conflictDb } = createMockOceanBaseKysely(async (q) => {
+      const normalized = q.sql.replace(/\s+/g, ' ').trim().toUpperCase();
+      if (normalized.startsWith('SELECT')) {
+        return {
+          rows:
+            targetDupCount > 0
+              ? [{ _id: '672000000000000000000001', data: JSON.stringify({ requestCount: 2 }) }]
+              : [],
+          numAffectedRows: 0n
+        };
+      }
+      if (normalized.startsWith('UPDATE')) {
+        seenUpdate = true;
+        return { rows: [], numAffectedRows: 1n };
+      }
+      if (normalized.startsWith('INSERT')) {
+        if (q.parameters.includes('t-primary')) {
+          primaryErrCount += 1;
+          throw Object.assign(new Error("Duplicate entry 'x' for key 'PRIMARY'"), {
+            errno: 1062,
+            code: 'ER_DUP_ENTRY',
+            sqlMessage: "Duplicate entry 'x' for key 'tracks.PRIMARY'"
+          });
+        }
+        targetDupCount += 1;
+        throw Object.assign(
+          new Error(`Duplicate entry 'x' for key '${TrackCountBucketUniqueKeyName}'`),
+          {
+            errno: 1062,
+            code: 'ER_DUP_ENTRY',
+            sqlMessage: `Duplicate entry 'x' for key 'tracks.${TrackCountBucketUniqueKeyName}'`
+          }
+        );
+      }
+      return { rows: [], numAffectedRows: 0n };
+    });
+
+    await closeDbRuntime();
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: ({ nativeTx }) =>
+        (nativeTx as typeof conflictDb | undefined) ?? conflictDb,
+      transactionRunner: async ({ execute }) => execute(conflictDb)
+    });
+
+    const activeRepo = injectRepo(TrackRepoToken);
+    await expect(
+      activeRepo.flushCountBatch({
+        items: [
+          { event: TrackEnum.teamChatQPM, teamId: 't-primary', count: 1, createTime: bucketTime }
+        ]
+      })
+    ).rejects.toBeInstanceOf(DbUniqueConflictError);
+    expect(primaryErrCount).toBe(1);
+
+    await activeRepo.flushCountBatch({
+      items: [
+        { event: TrackEnum.teamChatQPM, teamId: 't-biz-dup', count: 3, createTime: bucketTime }
+      ]
+    });
+    expect(seenUpdate).toBe(true);
+
+    const clickConflictDb = createMockOceanBaseKysely(async (q) => {
+      const normalized = q.sql.replace(/\s+/g, ' ').trim().toUpperCase();
+      if (normalized.startsWith('SELECT')) return { rows: [], numAffectedRows: 0n };
+      if (normalized.startsWith('INSERT')) {
+        throw Object.assign(new Error("Duplicate entry 'id' for key 'PRIMARY'"), {
+          errno: 1062,
+          code: 'ER_DUP_ENTRY',
+          sqlMessage: `Duplicate entry 'id' for key 'tracks.PRIMARY'`
+        });
+      }
+      return { rows: [], numAffectedRows: 0n };
+    }).db;
+    const localTx = createManagedDbSession({
+      dialect: 'oceanbase',
+      datasource: 'main',
+      nativeTx: clickConflictDb
+    }).session;
+    await expect(
+      activeRepo.flushCountBatch({
+        items: [{ event: TrackEnum.workflowBuilderClick, count: 1, createTime: bucketTime }],
+        tx: localTx
+      })
+    ).rejects.toBeInstanceOf(DbUniqueConflictError);
+    expect(TrackWorkflowBuilderClickUniqueKeyName).toBe('fg_trk_wf_click_uq');
+  });
+
+  it('surfaces DbTransactionOutcomeUnknownError on 6225 inside implicit OceanBase flushCountBatch', async () => {
+    const { db } = createMockOceanBaseKysely(async () => ({
+      rows: [],
+      numAffectedRows: BigInt(1)
+    }));
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => db,
+      transactionRunner: async () => {
+        throw Object.assign(new Error('Unknown commit state'), { errno: 6225 });
+      }
+    });
+
+    await expect(
+      injectRepo(TrackRepoToken).flushCountBatch({
+        items: [
+          {
+            event: TrackEnum.teamChatQPM,
+            teamId: 't-6225',
+            count: 1,
+            createTime: new Date('2026-10-28T00:00:00.000Z')
+          }
+        ]
+      })
+    ).rejects.toBeInstanceOf(DbTransactionOutcomeUnknownError);
   });
 
   it('falls back unknown persisted track event on read and strictly rejects unknown write event', () => {
@@ -825,6 +981,93 @@ describe('TrackRepository live contract (MongoDB + OceanBase)', () => {
         );
         expect(raceDocs).toHaveLength(1);
         expect(raceDocs[0]?.data).toEqual({ count: 6 });
+
+        if (backend.dialect === 'oceanbase') {
+          // OceanBase 下两个独立事务同时首次写入同一空 teamChatQPM / datasetSearch 桶严格收敛到单行且累加精确；普通 create() 不受互斥限制
+          const concurrentQpmBucket = new Date('2026-10-27T16:01:00.000Z');
+          const concurrentSearchBucket = new Date('2026-10-27T16:02:00.000Z');
+          await Promise.all([
+            runInTransaction(
+              (tx) =>
+                repo.flushCountBatch({
+                  items: [
+                    {
+                      event: TrackEnum.teamChatQPM,
+                      teamId: 'race-qpm-team',
+                      count: 2,
+                      createTime: concurrentQpmBucket
+                    },
+                    {
+                      event: TrackEnum.datasetSearch,
+                      teamId: 'race-ds-team',
+                      datasetId: 'race-ds-1',
+                      count: 4,
+                      createTime: concurrentSearchBucket
+                    }
+                  ],
+                  tx
+                }),
+              { dialect: 'oceanbase', datasource: 'main' }
+            ),
+            runInTransaction(
+              (tx) =>
+                repo.flushCountBatch({
+                  items: [
+                    {
+                      event: TrackEnum.teamChatQPM,
+                      teamId: 'race-qpm-team',
+                      count: 3,
+                      createTime: concurrentQpmBucket
+                    },
+                    {
+                      event: TrackEnum.datasetSearch,
+                      teamId: 'race-ds-team',
+                      datasetId: 'race-ds-1',
+                      count: 5,
+                      createTime: concurrentSearchBucket
+                    }
+                  ],
+                  tx
+                }),
+              { dialect: 'oceanbase', datasource: 'main' }
+            )
+          ]);
+
+          const concurrentQpmRows = (await findRawTrackRowsByEvent(TrackEnum.teamChatQPM)).filter(
+            (doc) => doc.teamId === 'race-qpm-team'
+          );
+          expect(concurrentQpmRows).toHaveLength(1);
+          expect(concurrentQpmRows[0]?.data).toEqual({ requestCount: 5 });
+
+          const concurrentSearchRows = (
+            await findRawTrackRowsByEvent(TrackEnum.datasetSearch)
+          ).filter((doc) => doc.teamId === 'race-ds-team');
+          expect(concurrentSearchRows).toHaveLength(1);
+          expect(concurrentSearchRows[0]?.data).toEqual({ datasetId: 'race-ds-1', count: 9 });
+        }
+
+        const normalCreateTime = new Date('2026-10-27T16:05:00.000Z');
+        await repo.create({
+          data: {
+            event: TrackEnum.teamChatQPM,
+            teamId: 'normal-qpm-team',
+            createTime: normalCreateTime,
+            data: { requestCount: 1 }
+          }
+        });
+        await repo.create({
+          data: {
+            event: TrackEnum.teamChatQPM,
+            teamId: 'normal-qpm-team',
+            createTime: normalCreateTime,
+            data: { requestCount: 2 }
+          }
+        });
+        expect(
+          (await findRawTrackRowsByEvent(TrackEnum.teamChatQPM)).filter(
+            (doc) => doc.teamId === 'normal-qpm-team'
+          )
+        ).toHaveLength(2);
       });
 
       it('handles flushCountBatch transaction commit/rollback and Mongo bulkWrite collision retries', async () => {

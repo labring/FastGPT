@@ -1276,6 +1276,61 @@ describe('TeamAuditRepository live contract (MongoDB + OceanBase shared mode)', 
         expect(Object.hasOwn(archivedItems[4], 'resources')).toBe(true);
         expect(archivedItems[4]?.resources).toBeNull();
 
+        // 传入原始大写 collection datasetId / parentId 时，写入后冷归档与列表读出口均统一归一化为 24-hex 小写
+        const mixedCaseArchiveTeam = createEntityId();
+        const rawUpperDatasetId = createEntityId().toUpperCase();
+        const rawUpperParentId = createEntityId().toUpperCase();
+        const rawUpperColId = createEntityId().toUpperCase();
+        await repo.create({
+          data: {
+            teamId: mixedCaseArchiveTeam,
+            tmbId,
+            timestamp: ts1,
+            event: AuditEventEnum.CREATE_COLLECTION,
+            resources: [
+              {
+                type: AuditResourceTypeEnum.collection,
+                id: rawUpperColId,
+                name: 'UpperCaseCol',
+                datasetId: rawUpperDatasetId,
+                parentId: rawUpperParentId
+              }
+            ]
+          }
+        });
+        await repo.insertMany({
+          items: [
+            {
+              teamId: mixedCaseArchiveTeam,
+              tmbId,
+              timestamp: ts2,
+              event: AuditEventEnum.DELETE_COLLECTION,
+              resources: [
+                {
+                  type: AuditResourceTypeEnum.collectionFolder,
+                  id: rawUpperColId,
+                  name: 'UpperCaseFolder',
+                  datasetId: rawUpperDatasetId,
+                  parentId: rawUpperParentId
+                }
+              ]
+            }
+          ]
+        });
+        const normalizedArchivePage = await repo.findTeamArchivePage({
+          teamId: mixedCaseArchiveTeam,
+          cutoffDate: cutoff,
+          limit: 10
+        });
+        expect(normalizedArchivePage.items).toHaveLength(2);
+        for (const item of normalizedArchivePage.items) {
+          expect(item.resources?.[0]).toMatchObject({
+            datasetId: rawUpperDatasetId.toLowerCase(),
+            parentId: rawUpperParentId.toLowerCase()
+          });
+        }
+        expect(await repo.deleteByTeam({ teamId: mixedCaseArchiveTeam })).toBe(2);
+
         // 列表展示读路径对显式 resources: null 仍保持省略语义
         const listPageForNull = await repo.findTeamPage({
           teamId: teamA,

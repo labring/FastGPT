@@ -10,6 +10,7 @@ import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import {
   DbTransactionConflictError,
+  DbTransactionOutcomeUnknownError,
   DbUniqueConflictError,
   isDbUniqueConflictError
 } from '@fastgpt/dal/db/errors';
@@ -160,6 +161,43 @@ describe('OpsPerfBucketRepository Phase 1A dialect, schema purity & contract bac
     });
 
     expect(backends.map((entry) => entry.name)).toEqual(['mongo', 'oceanbase']);
+  });
+
+  it('classifies OceanBase 6225 unknown outcome in implicit write tx instead of bypassing runInTransaction', async () => {
+    const unknownOutcomeErr = Object.assign(new Error('Transaction outcome unknown'), {
+      errno: 6225,
+      sqlState: 'HY000'
+    });
+    const { db } = createMockOceanBaseKysely(async () => ({
+      rows: [],
+      numAffectedRows: BigInt(1)
+    }));
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => db,
+      transactionRunner: async () => {
+        throw unknownOutcomeErr;
+      }
+    });
+
+    const repo = injectRepo(OpsPerfBucketRepoToken);
+    const now = new Date('2026-11-01T00:00:00.000Z');
+    await expect(
+      repo.mergeBucketIncrements({
+        items: [
+          {
+            domain: 'dataset.embedding',
+            granularity: '1h',
+            bucketTime: now,
+            expireAt: new Date(now.getTime() + 3600_000),
+            dimKey: 'model=err-6225',
+            dims: { model: 'err-6225' },
+            total: { count: 1, errorCount: 0, sumMs: 10, maxMs: 10 }
+          }
+        ]
+      })
+    ).rejects.toBeInstanceOf(DbTransactionOutcomeUnknownError);
   });
 });
 
@@ -386,6 +424,89 @@ describe('OpsPerfBucketRepository live contract (MongoDB + OceanBase shared mode
         });
         expect(sinceHour2).toHaveLength(1);
         expect(sinceHour2[0]?.dims.searchMode).toBe('embedding');
+
+        // 1b. 阶段直方图缺省或零增量时不合成 stages.<key>.hist 键，保持 Object.hasOwn(stage, 'hist') === false，且已有 hist 不被覆盖
+        const hour3 = new Date(hour2.getTime() + 3600_000);
+        await repo.mergeBucketIncrements({
+          items: [
+            {
+              domain: 'dataset.search',
+              granularity: '1h',
+              bucketTime: hour3,
+              expireAt: createFutureExpireAt(hour3),
+              dimKey: 'stage-hist-omitted',
+              dims: searchDims,
+              total: { count: 1, errorCount: 0, sumMs: 25, maxMs: 25 },
+              stages: {
+                vectorRecall: { count: 1, errorCount: 0, sumMs: 25, maxMs: 25, hist: { '1': 0 } },
+                fullTextRecall: { count: 1, errorCount: 0, sumMs: 10, maxMs: 10 }
+              },
+              metrics: {}
+            }
+          ]
+        });
+        const omittedHistRows = await repo.findByDomainSince({
+          domain: 'dataset.search',
+          granularity: '1h',
+          startTime: hour3
+        });
+        expect(omittedHistRows).toHaveLength(1);
+        expect(Object.hasOwn(omittedHistRows[0]!.stages.vectorRecall!, 'hist')).toBe(false);
+        expect(Object.hasOwn(omittedHistRows[0]!.stages.fullTextRecall!, 'hist')).toBe(false);
+        expect(omittedHistRows[0]!.total.hist).toEqual({});
+
+        // 合入另一阶段后，未改动的 existing 阶段也不补 hist，且含非零增量阶段正常建立 hist
+        await repo.mergeBucketIncrements({
+          items: [
+            {
+              domain: 'dataset.search',
+              granularity: '1h',
+              bucketTime: hour3,
+              expireAt: createFutureExpireAt(hour3),
+              dimKey: 'stage-hist-omitted',
+              dims: searchDims,
+              total: { count: 1, errorCount: 0, sumMs: 30, maxMs: 30 },
+              stages: {
+                fullTextRecall: { count: 1, errorCount: 0, sumMs: 30, maxMs: 30, hist: { '2': 1 } }
+              },
+              metrics: {}
+            }
+          ]
+        });
+        const updatedHistRows = await repo.findByDomainSince({
+          domain: 'dataset.search',
+          granularity: '1h',
+          startTime: hour3
+        });
+        expect(Object.hasOwn(updatedHistRows[0]!.stages.vectorRecall!, 'hist')).toBe(false);
+        expect(updatedHistRows[0]!.stages.fullTextRecall!.hist).toEqual({ '2': 1 });
+
+        if (backend.dialect === 'oceanbase') {
+          await ctx.insertRawRow({
+            table: OpsPerfBucketCollectionName,
+            row: {
+              _id: createEntityId(),
+              schema_version: 1,
+              domain: 'dataset.search',
+              granularity: '1h',
+              bucket_time: hour3,
+              expire_at: new Date(dbNow.getTime() - 1_500),
+              dim_key: 'expired-bucket-before-purge',
+              dim_search_mode: 'mixedRecall',
+              dim_index_scale: 'm_100k',
+              dims: JSON.stringify(searchDims),
+              total: JSON.stringify({ count: 9, errorCount: 0, sumMs: 90, maxMs: 20, hist: {} }),
+              stages: JSON.stringify({}),
+              metrics: JSON.stringify({})
+            }
+          });
+          const activeOnly = await repo.findByDomainSince({
+            domain: 'dataset.search',
+            granularity: '1h',
+            startTime: hour3
+          });
+          expect(activeOnly.map((b) => b.dimKey)).toEqual(['stage-hist-omitted']);
+        }
 
         // 2. 点路径 / 原型污染键与非法日期原子预校验：整批拒绝且第一条不得部分落盘
         const protoPoisonedStages: Record<
