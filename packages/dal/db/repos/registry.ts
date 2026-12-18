@@ -2,7 +2,12 @@ import type { MongoCollectionDefinition } from '../mongo/collection';
 import { accountCancellationMongoCollection } from './accountCancellation/mongo/schema';
 import { ACCOUNT_CANCELLATION_OCEANBASE_DDL } from './accountCancellation/oceanbase/table';
 import { agentSkillMongoCollection } from './agentSkill/mongo/schema';
+import {
+  AGENT_SKILL_CATEGORY_OCEANBASE_DDL,
+  AGENT_SKILL_OCEANBASE_DDL
+} from './agentSkill/oceanbase/table';
 import { agentSkillsVersionMongoCollection } from './agentSkillsVersion/mongo/schema';
+import { AGENT_SKILLS_VERSION_OCEANBASE_DDL } from './agentSkillsVersion/oceanbase/table';
 import { aiModelMongoCollection } from './aiModel/mongo/schema';
 import { aiModelCatalogMongoCollection } from './aiModelCatalog/mongo/schema';
 import { appMongoCollection } from './app/mongo/schema';
@@ -225,5 +230,8 @@ export const coreOceanBaseDdls: readonly string[] = [
   TEAM_OCEANBASE_DDL,
   TEAM_MEMBER_OCEANBASE_DDL,
   USER_OCEANBASE_DDL,
-  USER_ACCOUNT_OCEANBASE_DDL
+  USER_ACCOUNT_OCEANBASE_DDL,
+  AGENT_SKILLS_VERSION_OCEANBASE_DDL,
+  AGENT_SKILL_OCEANBASE_DDL,
+  AGENT_SKILL_CATEGORY_OCEANBASE_DDL
 ];

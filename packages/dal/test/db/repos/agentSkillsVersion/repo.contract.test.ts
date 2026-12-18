@@ -2,16 +2,21 @@ import { Schema, Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DbRecordCorruptedError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
+import {
+  DbConfigurationError,
+  DbRecordCorruptedError,
+  DbUniqueConflictError
+} from '@fastgpt/dal/db/errors';
 import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
-import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
+import { getOceanBaseExecutor } from '@fastgpt/dal/db/oceanbase/base';
+import { coreOceanBaseDdls } from '@fastgpt/dal/db/repos/registry';
+import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
-  assertPhase1APureOceanBaseFailClosed,
   captureAndExplainMongoQuery,
   createContractBackends,
+  createMockOceanBaseKysely,
   createMongoTestHarness,
-  runPhase1AHybridVerification,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
@@ -22,53 +27,208 @@ import {
   agentSkillsVersionMongoCollection,
   type AgentSkillsVersionMongoDoc
 } from '../../../../db/repos/agentSkillsVersion/mongo/schema';
+import {
+  AGENT_SKILLS_VERSION_OCEANBASE_DDL,
+  AgentSkillsVersionTableName,
+  type AgentSkillsVersionDatabase
+} from '../../../../db/repos/agentSkillsVersion/oceanbase/table';
 
-describe('AgentSkillsVersionRepository Phase 1A dialect, schema purity & contract guards', () => {
+describe('AgentSkillsVersionRepository OceanBase DDL & L0 SQL behavior', () => {
   afterEach(async () => {
     await closeDbRuntime();
   });
 
-  it('fails closed with DbConfigurationError under pure oceanbase dialect without fallbackMongo across all methods', async () => {
-    const repo = injectRepo(AgentSkillsVersionRepoToken);
-    const id = createEntityId();
+  it('declares native OceanBase utf8mb4_bin DDL with fg_ index naming and registers OB backend', () => {
+    expect(AGENT_SKILLS_VERSION_OCEANBASE_DDL).toContain(
+      'CREATE TABLE IF NOT EXISTS `agent_skills_versions`'
+    );
+    expect(AGENT_SKILLS_VERSION_OCEANBASE_DDL).toContain('`created_at` DATETIME(3) NOT NULL');
+    expect(AGENT_SKILLS_VERSION_OCEANBASE_DDL).toContain(
+      'KEY `fg_asv_skill_ctime_id` (`skill_id`, `created_at`, `_id`)'
+    );
+    expect(AGENT_SKILLS_VERSION_OCEANBASE_DDL).toContain(
+      'DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;'
+    );
 
-    await assertPhase1APureOceanBaseFailClosed({
-      invocations: [
-        () =>
-          repo.create({
-            data: {
-              skillId: id,
-              tmbId: id,
-              storageKey: `agent-skills/${id}/${id}/v0.zip`
-            }
-          }),
-        () => repo.findByIdAndSkillId({ id, skillId: id }),
-        () => repo.findStorageByIds({ ids: [id] }),
-        () => repo.findPageBySkillId({ skillId: id }),
-        () => repo.updateVersionNameByIdAndSkillId({ id, skillId: id, versionName: 'v1' }),
-        () => repo.deleteBySkillIds({ skillIds: [id] })
-      ],
-      expectedMessagePattern: /AgentSkillsVersionRepository/
-    });
-  });
-
-  it('registers only mongo backend in Phase 1A even when FASTGPT_TEST_REQUIRED_OCEANBASE=1', () => {
     const backends = createContractBackends({
       mongoCollections: [agentSkillsVersionMongoCollection],
+      oceanBaseTables: [AgentSkillsVersionTableName],
+      oceanBaseDdls: coreOceanBaseDdls,
       env: {
         FASTGPT_TEST_OCEANBASE_URI: 'mysql://root@127.0.0.1:2881/test',
         FASTGPT_TEST_REQUIRED_OCEANBASE: '1'
       }
     });
 
-    expect(backends.map((entry) => entry.name)).toEqual(['mongo']);
+    expect(backends.map((entry) => entry.name)).toEqual(['mongo', 'oceanbase']);
+  });
+
+  it('compiles Kysely queries, converts importSource.importedAt ISO timestamps, and isolates corrupted rows without Docker', async () => {
+    const skillId = createEntityId();
+    const tmbId = createEntityId();
+    const id = createEntityId();
+    const duplicateId = createEntityId();
+    const corruptedId = createEntityId();
+    const importedAtIso = '2026-06-01T10:00:00.123Z';
+    const createdAt = new Date('2026-06-01T10:00:00.123Z');
+
+    const { db, queries } = createMockOceanBaseKysely((q) => {
+      if (q.sql.startsWith('insert into') && q.parameters[0] === duplicateId) {
+        throw Object.assign(new Error('Duplicate entry for key PRIMARY'), {
+          code: 'ER_DUP_ENTRY',
+          errno: 1062
+        });
+      }
+      if (q.sql.includes('count(*)')) {
+        return { rows: [{ count: '2' }] };
+      }
+      if (q.sql.startsWith('update') || q.sql.startsWith('delete from')) {
+        return { rows: [], numAffectedRows: 1n };
+      }
+      if (q.sql.includes('where `_id` = ? and `skill_id` = ?')) {
+        if (q.parameters[0] === corruptedId) {
+          return {
+            rows: [
+              {
+                _id: corruptedId,
+                skill_id: skillId,
+                tmb_id: tmbId,
+                version_name: 'corrupt-import-date',
+                storage_key: 'k',
+                runtime_skills_json: '[]',
+                import_source_json: JSON.stringify({
+                  originalFilename: 'bad.zip',
+                  importedAt: 'not-an-iso-date'
+                }),
+                created_at: createdAt
+              }
+            ]
+          };
+        }
+        return {
+          rows: [
+            {
+              _id: id,
+              skill_id: skillId,
+              tmb_id: tmbId,
+              version_name: null,
+              storage_key: 'k',
+              runtime_skills_json: JSON.stringify([{ name: 's1', description: null, path: 'p' }]),
+              import_source_json: JSON.stringify({
+                originalFilename: 'ok.zip',
+                importedAt: importedAtIso
+              }),
+              created_at: createdAt
+            }
+          ]
+        };
+      }
+      if (q.sql.includes('where `_id` in')) {
+        return {
+          rows: [
+            { _id: id, skill_id: skillId, storage_key: 'k' },
+            { _id: corruptedId, skill_id: skillId, storage_key: 'bad-row-ok-storage' }
+          ]
+        };
+      }
+      if (q.sql.includes('order by `created_at` desc, `_id` desc')) {
+        return {
+          rows: [
+            {
+              _id: id,
+              skill_id: skillId,
+              tmb_id: tmbId,
+              version_name: null,
+              created_at: createdAt
+            },
+            {
+              _id: corruptedId,
+              skill_id: skillId,
+              tmb_id: 'bad-tmb-id',
+              version_name: 'skipped',
+              created_at: createdAt
+            }
+          ]
+        };
+      }
+      return { rows: [] };
+    });
+
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => db
+    });
+
+    const repo = injectRepo(AgentSkillsVersionRepoToken);
+    const created = await repo.create({
+      data: {
+        id: id.toUpperCase(),
+        skillId: skillId.toUpperCase(),
+        tmbId: tmbId.toUpperCase(),
+        storageKey: 'k',
+        importSource: { originalFilename: 'ok.zip', importedAt: new Date(importedAtIso) },
+        createdAt
+      }
+    });
+    expect(created._id).toBe(id);
+    expect(created.importSource).toEqual({
+      originalFilename: 'ok.zip',
+      importedAt: new Date(importedAtIso)
+    });
+
+    await expect(
+      repo.create({ data: { id: duplicateId, skillId, tmbId, storageKey: 'dup' } })
+    ).rejects.toBeInstanceOf(DbUniqueConflictError);
+
+    const found = await repo.findByIdAndSkillId({ id, skillId });
+    expect(found?.versionName).toBe('');
+    expect(found?.runtimeSkills).toEqual([{ name: 's1', description: '', path: 'p' }]);
+    expect(found?.importSource).toEqual({
+      originalFilename: 'ok.zip',
+      importedAt: new Date(importedAtIso)
+    });
+
+    await expect(repo.findByIdAndSkillId({ id: corruptedId, skillId })).rejects.toBeInstanceOf(
+      DbRecordCorruptedError
+    );
+
+    const page = await repo.findPageBySkillId({ skillId });
+    expect(page.total).toBe(2);
+    expect(page.list.map((row) => row._id)).toEqual([id]);
+
+    expect(await repo.findStorageByIds({ ids: [id, corruptedId] })).toHaveLength(2);
+    expect(
+      await repo.updateVersionNameByIdAndSkillId({ id, skillId, versionName: 'renamed' })
+    ).toBe(true);
+    expect(await repo.deleteBySkillIds({ skillIds: [skillId] })).toBe(1);
+
+    // 非法 ID / 空数组早退分支仍必须先校验 foreign tx
+    const foreignMongo = createManagedDbSession({
+      dialect: 'mongo',
+      datasource: 'main',
+      nativeTx: { engine: 'mongo-mock' }
+    });
+    try {
+      await expect(
+        repo.findByIdAndSkillId({ id: 'bad', skillId, tx: foreignMongo.session })
+      ).rejects.toThrow(DbConfigurationError);
+      await expect(
+        repo.deleteBySkillIds({ skillIds: [], tx: foreignMongo.session })
+      ).rejects.toThrow(DbConfigurationError);
+    } finally {
+      await foreignMongo.dispose();
+    }
+
+    expect(queries.length).toBeGreaterThanOrEqual(7);
   });
 });
 
-describe('AgentSkillsVersionRepository live contract (Phase 1A MongoDB)', () => {
-  // Phase 1A 显式省略 oceanBaseTables 与 oceanBaseDdls
+describe('AgentSkillsVersionRepository live contract (MongoDB & OceanBase)', () => {
   const backends = createContractBackends({
-    mongoCollections: [agentSkillsVersionMongoCollection]
+    mongoCollections: [agentSkillsVersionMongoCollection],
+    oceanBaseTables: [AgentSkillsVersionTableName],
+    oceanBaseDdls: coreOceanBaseDdls
   });
 
   for (const backend of backends) {
@@ -93,10 +253,6 @@ describe('AgentSkillsVersionRepository live contract (Phase 1A MongoDB)', () => 
         const skillId2 = createEntityId();
         const tmbId1 = createEntityId();
         const tmbId2 = createEntityId();
-        const model = getDbRuntime().bindMongoModel<
-          AgentSkillsVersionMongoDoc,
-          Model<AgentSkillsVersionMongoDoc>
-        >(agentSkillsVersionMongoCollection);
 
         // 1. 非法 ID 与空数组早退守卫
         expect(await repo.findByIdAndSkillId({ id: 'bad-id', skillId: skillId1 })).toBeNull();
@@ -206,20 +362,60 @@ describe('AgentSkillsVersionRepository live contract (Phase 1A MongoDB)', () => 
           })
         ).rejects.toBeInstanceOf(DbUniqueConflictError);
 
-        // 核对底层 BSON 存储形态：ObjectId、Date、无 __v、嵌套子结构无多余 _id
-        const rawDoc = await model.collection.findOne({ _id: new Types.ObjectId(preassignedId) });
-        expect(rawDoc).not.toBeNull();
-        if (rawDoc === null) {
-          throw new Error('Expected raw agent_skills_versions document to exist');
+        // 核对底层存储形态（MongoDB BSON vs OceanBase 毫秒 DATETIME(3) 与 JSON 列）
+        if (ctx.dialect === 'mongo') {
+          const model = getDbRuntime().bindMongoModel<
+            AgentSkillsVersionMongoDoc,
+            Model<AgentSkillsVersionMongoDoc>
+          >(agentSkillsVersionMongoCollection);
+          const rawDoc = await model.collection.findOne({ _id: new Types.ObjectId(preassignedId) });
+          expect(rawDoc).not.toBeNull();
+          if (rawDoc === null) {
+            throw new Error('Expected raw agent_skills_versions document to exist');
+          }
+          expect(rawDoc._id).toBeInstanceOf(Types.ObjectId);
+          expect(rawDoc.skillId).toBeInstanceOf(Types.ObjectId);
+          expect(rawDoc.tmbId).toBeInstanceOf(Types.ObjectId);
+          expect(rawDoc.createdAt).toBeInstanceOf(Date);
+          expect(rawDoc.importSource?.importedAt).toBeInstanceOf(Date);
+          expect(Object.hasOwn(rawDoc, '__v')).toBe(false);
+          expect(Object.hasOwn(rawDoc.importSource ?? {}, '_id')).toBe(false);
+          expect(Object.hasOwn(rawDoc.runtimeSkills?.[0] ?? {}, '_id')).toBe(false);
+        } else {
+          const obExecutor = getOceanBaseExecutor<AgentSkillsVersionDatabase>({
+            datasource: 'main'
+          });
+          const rawRow = await obExecutor
+            .selectFrom(AgentSkillsVersionTableName)
+            .selectAll()
+            .where('_id', '=', preassignedId)
+            .executeTakeFirst();
+          expect(rawRow).toBeDefined();
+          expect(rawRow?.created_at.getTime()).toBe(createdAt1.getTime());
         }
-        expect(rawDoc._id).toBeInstanceOf(Types.ObjectId);
-        expect(rawDoc.skillId).toBeInstanceOf(Types.ObjectId);
-        expect(rawDoc.tmbId).toBeInstanceOf(Types.ObjectId);
-        expect(rawDoc.createdAt).toBeInstanceOf(Date);
-        expect(rawDoc.importSource?.importedAt).toBeInstanceOf(Date);
-        expect(Object.hasOwn(rawDoc, '__v')).toBe(false);
-        expect(Object.hasOwn(rawDoc.importSource ?? {}, '_id')).toBe(false);
-        expect(Object.hasOwn(rawDoc.runtimeSkills?.[0] ?? {}, '_id')).toBe(false);
+
+        // >512 字符版本名（如复制拼接 `Copied from ...`）在双引擎均可完整写入与重命名
+        const longVersionName = `Copied from ${'v'.repeat(620)}`;
+        const longVersion = await repo.create({
+          data: {
+            skillId: skillId2,
+            tmbId: tmbId2,
+            versionName: longVersionName,
+            storageKey: `agent-skills/t1/${skillId2}/long.zip`
+          }
+        });
+        expect(longVersion.versionName).toBe(longVersionName);
+        expect(
+          await repo.updateVersionNameByIdAndSkillId({
+            id: longVersion._id,
+            skillId: skillId2,
+            versionName: `${longVersionName}-updated`
+          })
+        ).toBe(true);
+        expect(
+          (await repo.findByIdAndSkillId({ id: longVersion._id, skillId: skillId2 }))?.versionName
+        ).toBe(`${longVersionName}-updated`);
+        expect(await repo.deleteBySkillIds({ skillIds: [skillId2] })).toBe(1);
 
         // 4. 创建同毫秒及跨 skill 记录，验证 findByIdAndSkillId 隔离与 findPageBySkillId 排序分页
         const sameMs = new Date('2026-06-02T12:00:00.500Z');
@@ -374,29 +570,65 @@ describe('AgentSkillsVersionRepository live contract (Phase 1A MongoDB)', () => 
       it('chunks >500 ids in findStorageByIds and deleteBySkillIds', async () => {
         const tmbId = createEntityId();
         const skillIds = Array.from({ length: 505 }, () => createEntityId());
-        const versionDocs = skillIds.map((skillId, idx) => ({
-          _id: new Types.ObjectId(),
-          skillId: new Types.ObjectId(skillId),
-          tmbId: new Types.ObjectId(tmbId),
-          versionName: `v-${idx}`,
-          storageKey: `agent-skills/t1/${skillId}/v-${idx}.zip`,
-          runtimeSkills: [],
-          createdAt: new Date()
-        }));
+        const versionIds = Array.from({ length: 505 }, () => createEntityId());
 
-        const model = getDbRuntime().bindMongoModel<
-          AgentSkillsVersionMongoDoc,
-          Model<AgentSkillsVersionMongoDoc>
-        >(agentSkillsVersionMongoCollection);
-        await model.collection.insertMany(versionDocs);
+        if (ctx.dialect === 'mongo') {
+          const model = getDbRuntime().bindMongoModel<
+            AgentSkillsVersionMongoDoc,
+            Model<AgentSkillsVersionMongoDoc>
+          >(agentSkillsVersionMongoCollection);
+          await model.collection.insertMany(
+            skillIds.map((skillId, idx) => ({
+              _id: new Types.ObjectId(versionIds[idx]),
+              skillId: new Types.ObjectId(skillId),
+              tmbId: new Types.ObjectId(tmbId),
+              versionName: `v-${idx}`,
+              storageKey: `agent-skills/t1/${skillId}/v-${idx}.zip`,
+              runtimeSkills: [],
+              createdAt: new Date()
+            }))
+          );
+          const found = await repo.findStorageByIds({ ids: versionIds });
+          expect(found).toHaveLength(505);
 
-        const versionIds = versionDocs.map((doc) => doc._id.toHexString());
+          const deleted = await repo.deleteBySkillIds({ skillIds });
+          expect(deleted).toBe(505);
+          expect(await model.countDocuments({})).toBe(0);
+          return;
+        }
+
+        const obExecutor = getOceanBaseExecutor<AgentSkillsVersionDatabase>({
+          datasource: 'main'
+        });
+        const now = new Date();
+        for (let offset = 0; offset < skillIds.length; offset += 250) {
+          const batch = skillIds.slice(offset, offset + 250);
+          await obExecutor
+            .insertInto(AgentSkillsVersionTableName)
+            .values(
+              batch.map((skillId, idx) => ({
+                _id: versionIds[offset + idx],
+                skill_id: skillId,
+                tmb_id: tmbId,
+                version_name: `v-${offset + idx}`,
+                storage_key: `agent-skills/t1/${skillId}/v-${offset + idx}.zip`,
+                runtime_skills_json: '[]',
+                import_source_json: null,
+                created_at: now
+              }))
+            )
+            .execute();
+        }
         const found = await repo.findStorageByIds({ ids: versionIds });
         expect(found).toHaveLength(505);
 
         const deleted = await repo.deleteBySkillIds({ skillIds });
         expect(deleted).toBe(505);
-        expect(await model.countDocuments({})).toBe(0);
+        const remaining = await obExecutor
+          .selectFrom(AgentSkillsVersionTableName)
+          .select((eb) => eb.fn.countAll<string>().as('count'))
+          .executeTakeFirstOrThrow();
+        expect(Number(remaining.count)).toBe(0);
       });
 
       it('normalizes legacy nullish fields and isolates corrupted rows by read policy', async () => {
@@ -404,61 +636,186 @@ describe('AgentSkillsVersionRepository live contract (Phase 1A MongoDB)', () => 
         const tmbId = createEntityId();
         const legacyMinimalId = createEntityId();
         const legacyNullsId = createEntityId();
-        const corruptedDateId = createEntityId();
-        const corruptedStorageId = createEntityId();
 
-        await ctx.insertRawRow({
-          table: AgentSkillsVersionCollectionName,
-          row: {
-            _id: new Types.ObjectId(legacyMinimalId),
-            skillId: new Types.ObjectId(skillId),
-            tmbId: new Types.ObjectId(tmbId),
+        if (ctx.dialect === 'mongo') {
+          const corruptedDateId = createEntityId();
+          const corruptedStorageId = createEntityId();
+
+          await ctx.insertRawRow({
+            table: AgentSkillsVersionCollectionName,
+            row: {
+              _id: new Types.ObjectId(legacyMinimalId),
+              skillId: new Types.ObjectId(skillId),
+              tmbId: new Types.ObjectId(tmbId),
+              storageKey: 'legacy/minimal.zip',
+              createdAt: new Date('2025-09-22T00:00:00.000Z'),
+              __v: 0
+            }
+          });
+
+          await ctx.insertRawRow({
+            table: AgentSkillsVersionCollectionName,
+            row: {
+              _id: new Types.ObjectId(legacyNullsId),
+              skillId: new Types.ObjectId(skillId),
+              tmbId: new Types.ObjectId(tmbId),
+              versionName: null,
+              storageKey: 'legacy/nulls.zip',
+              runtimeSkills: [{ name: 'legacy-sub', description: null, path: 'SKILL.md' }],
+              importSource: null,
+              createdAt: new Date('2025-09-23T00:00:00.000Z')
+            }
+          });
+
+          await ctx.insertRawRow({
+            table: AgentSkillsVersionCollectionName,
+            row: {
+              _id: new Types.ObjectId(corruptedDateId),
+              skillId: new Types.ObjectId(skillId),
+              tmbId: new Types.ObjectId(tmbId),
+              versionName: 'corrupted-date',
+              storageKey: 'legacy/corrupted.zip',
+              createdAt: '2025-09-24T00:00:00.000Z'
+            }
+          });
+
+          await ctx.insertRawRow({
+            table: AgentSkillsVersionCollectionName,
+            row: {
+              _id: new Types.ObjectId(corruptedStorageId),
+              skillId: new Types.ObjectId(skillId),
+              tmbId: new Types.ObjectId(tmbId),
+              versionName: 'corrupted-storage',
+              storageKey: null,
+              createdAt: new Date('2025-09-25T00:00:00.000Z')
+            }
+          });
+
+          const minimal = await repo.findByIdAndSkillId({ id: legacyMinimalId, skillId });
+          expect(minimal).toEqual({
+            _id: legacyMinimalId,
+            skillId,
+            tmbId,
+            versionName: '',
             storageKey: 'legacy/minimal.zip',
-            createdAt: new Date('2025-09-22T00:00:00.000Z'),
-            __v: 0
-          }
-        });
+            runtimeSkills: [],
+            importSource: undefined,
+            createdAt: new Date('2025-09-22T00:00:00.000Z')
+          });
 
-        await ctx.insertRawRow({
-          table: AgentSkillsVersionCollectionName,
-          row: {
-            _id: new Types.ObjectId(legacyNullsId),
-            skillId: new Types.ObjectId(skillId),
-            tmbId: new Types.ObjectId(tmbId),
-            versionName: null,
+          const withNulls = await repo.findByIdAndSkillId({ id: legacyNullsId, skillId });
+          expect(withNulls).toEqual({
+            _id: legacyNullsId,
+            skillId,
+            tmbId,
+            versionName: '',
             storageKey: 'legacy/nulls.zip',
-            runtimeSkills: [{ name: 'legacy-sub', description: null, path: 'SKILL.md' }],
-            importSource: null,
+            runtimeSkills: [{ name: 'legacy-sub', description: '', path: 'SKILL.md' }],
+            importSource: undefined,
             createdAt: new Date('2025-09-23T00:00:00.000Z')
-          }
-        });
+          });
+
+          // 单条读 Fail-Fast
+          await expect(
+            repo.findByIdAndSkillId({ id: corruptedDateId, skillId })
+          ).rejects.toBeInstanceOf(DbRecordCorruptedError);
+          await expect(
+            repo.findByIdAndSkillId({ id: corruptedStorageId, skillId })
+          ).rejects.toBeInstanceOf(DbRecordCorruptedError);
+
+          // 列表读 Warn & Skip（按各自窄投影契约分别隔离坏字段）
+          const page = await repo.findPageBySkillId({ skillId });
+          expect(page.total).toBe(4);
+          expect(page.list.map((item) => item._id)).toEqual([
+            corruptedStorageId,
+            legacyNullsId,
+            legacyMinimalId
+          ]);
+
+          const storages = await repo.findStorageByIds({
+            ids: [legacyMinimalId, legacyNullsId, corruptedDateId, corruptedStorageId]
+          });
+          expect(storages).toHaveLength(3);
+          expect(storages.map((item) => item._id)).not.toContain(corruptedStorageId);
+          return;
+        }
+
+        const corruptedImportDateId = createEntityId();
+        const corruptedTmbId = createEntityId();
+        const corruptedRuntimeId = createEntityId();
 
         await ctx.insertRawRow({
-          table: AgentSkillsVersionCollectionName,
+          table: AgentSkillsVersionTableName,
           row: {
-            _id: new Types.ObjectId(corruptedDateId),
-            skillId: new Types.ObjectId(skillId),
-            tmbId: new Types.ObjectId(tmbId),
-            versionName: 'corrupted-date',
-            storageKey: 'legacy/corrupted.zip',
-            createdAt: '2025-09-24T00:00:00.000Z'
+            _id: legacyMinimalId,
+            skill_id: skillId,
+            tmb_id: tmbId,
+            version_name: null,
+            storage_key: 'legacy/minimal.zip',
+            runtime_skills_json: null,
+            import_source_json: null,
+            created_at: new Date('2025-09-22T00:00:00.000Z')
           }
         });
-
         await ctx.insertRawRow({
-          table: AgentSkillsVersionCollectionName,
+          table: AgentSkillsVersionTableName,
           row: {
-            _id: new Types.ObjectId(corruptedStorageId),
-            skillId: new Types.ObjectId(skillId),
-            tmbId: new Types.ObjectId(tmbId),
-            versionName: 'corrupted-storage',
-            storageKey: null,
-            createdAt: new Date('2025-09-25T00:00:00.000Z')
+            _id: legacyNullsId,
+            skill_id: skillId,
+            tmb_id: tmbId,
+            version_name: null,
+            storage_key: 'legacy/nulls.zip',
+            runtime_skills_json: JSON.stringify([
+              { name: 'legacy-sub', description: null, path: 'SKILL.md' }
+            ]),
+            import_source_json: null,
+            created_at: new Date('2025-09-23T00:00:00.000Z')
+          }
+        });
+        await ctx.insertRawRow({
+          table: AgentSkillsVersionTableName,
+          row: {
+            _id: corruptedImportDateId,
+            skill_id: skillId,
+            tmb_id: tmbId,
+            version_name: 'bad-import-date',
+            storage_key: 'legacy/bad-import.zip',
+            runtime_skills_json: '[]',
+            import_source_json: JSON.stringify({
+              originalFilename: 'a.zip',
+              importedAt: 'not-a-date'
+            }),
+            created_at: new Date('2025-09-24T00:00:00.000Z')
+          }
+        });
+        await ctx.insertRawRow({
+          table: AgentSkillsVersionTableName,
+          row: {
+            _id: corruptedTmbId,
+            skill_id: skillId,
+            tmb_id: 'invalid-tmb-id',
+            version_name: 'bad-tmb',
+            storage_key: 'legacy/bad-tmb.zip',
+            runtime_skills_json: '[]',
+            import_source_json: null,
+            created_at: new Date('2025-09-25T00:00:00.000Z')
+          }
+        });
+        await ctx.insertRawRow({
+          table: AgentSkillsVersionTableName,
+          row: {
+            _id: corruptedRuntimeId,
+            skill_id: skillId,
+            tmb_id: tmbId,
+            version_name: 'bad-runtime',
+            storage_key: 'legacy/bad-runtime.zip',
+            runtime_skills_json: JSON.stringify([{ name: 999, path: null }]),
+            import_source_json: null,
+            created_at: new Date('2025-09-26T00:00:00.000Z')
           }
         });
 
-        const minimal = await repo.findByIdAndSkillId({ id: legacyMinimalId, skillId });
-        expect(minimal).toEqual({
+        expect(await repo.findByIdAndSkillId({ id: legacyMinimalId, skillId })).toEqual({
           _id: legacyMinimalId,
           skillId,
           tmbId,
@@ -468,9 +825,7 @@ describe('AgentSkillsVersionRepository live contract (Phase 1A MongoDB)', () => 
           importSource: undefined,
           createdAt: new Date('2025-09-22T00:00:00.000Z')
         });
-
-        const withNulls = await repo.findByIdAndSkillId({ id: legacyNullsId, skillId });
-        expect(withNulls).toEqual({
+        expect(await repo.findByIdAndSkillId({ id: legacyNullsId, skillId })).toEqual({
           _id: legacyNullsId,
           skillId,
           tmbId,
@@ -481,60 +836,126 @@ describe('AgentSkillsVersionRepository live contract (Phase 1A MongoDB)', () => 
           createdAt: new Date('2025-09-23T00:00:00.000Z')
         });
 
-        // 单条读 Fail-Fast
         await expect(
-          repo.findByIdAndSkillId({ id: corruptedDateId, skillId })
+          repo.findByIdAndSkillId({ id: corruptedImportDateId, skillId })
         ).rejects.toBeInstanceOf(DbRecordCorruptedError);
         await expect(
-          repo.findByIdAndSkillId({ id: corruptedStorageId, skillId })
+          repo.findByIdAndSkillId({ id: corruptedTmbId, skillId })
+        ).rejects.toBeInstanceOf(DbRecordCorruptedError);
+        await expect(
+          repo.findByIdAndSkillId({ id: corruptedRuntimeId, skillId })
         ).rejects.toBeInstanceOf(DbRecordCorruptedError);
 
-        // 列表读 Warn & Skip（按各自窄投影契约分别隔离坏字段）
         const page = await repo.findPageBySkillId({ skillId });
-        expect(page.total).toBe(4);
+        expect(page.total).toBe(5);
         expect(page.list.map((item) => item._id)).toEqual([
-          corruptedStorageId,
+          corruptedRuntimeId,
+          corruptedImportDateId,
           legacyNullsId,
           legacyMinimalId
         ]);
 
         const storages = await repo.findStorageByIds({
-          ids: [legacyMinimalId, legacyNullsId, corruptedDateId, corruptedStorageId]
+          ids: [
+            legacyMinimalId,
+            legacyNullsId,
+            corruptedImportDateId,
+            corruptedTmbId,
+            corruptedRuntimeId
+          ]
         });
-        expect(storages).toHaveLength(3);
-        expect(storages.map((item) => item._id)).not.toContain(corruptedStorageId);
+        expect(storages).toHaveLength(5);
       });
 
-      it('commits with afterCommit, supports ordinary ClientSession, and rolls back active tx writes', async () => {
+      it('commits with afterCommit, supports ordinary ClientSession, rejects foreign tx, and rolls back active tx writes', async () => {
         const skillId = createEntityId();
         const tmbId = createEntityId();
-        const model = getDbRuntime().bindMongoModel<
-          AgentSkillsVersionMongoDoc,
-          Model<AgentSkillsVersionMongoDoc>
-        >(agentSkillsVersionMongoCollection);
 
-        // 1. 普通非事务 ClientSession 透传
-        const plainSession = await model.db.startSession();
+        // 1. 普通非事务 ClientSession 透传（MongoDB）
+        if (ctx.dialect === 'mongo') {
+          const model = getDbRuntime().bindMongoModel<
+            AgentSkillsVersionMongoDoc,
+            Model<AgentSkillsVersionMongoDoc>
+          >(agentSkillsVersionMongoCollection);
+          const plainSession = await model.db.startSession();
+          try {
+            const { session: nonTxSession } = createManagedDbSession({
+              dialect: 'mongo',
+              datasource: 'main',
+              nativeTx: plainSession
+            });
+            const created = await repo.create({
+              data: {
+                skillId,
+                tmbId,
+                versionName: 'plain-session',
+                storageKey: 'plain/v0.zip'
+              },
+              tx: nonTxSession
+            });
+            expect(
+              await repo.findByIdAndSkillId({ id: created._id, skillId, tx: nonTxSession })
+            ).toEqual(created);
+          } finally {
+            await plainSession.endSession();
+          }
+        }
+
+        // 跨方言与 log 数据源 DbSession 均 fail-closed 拒绝（含无效 ID / 空数组早退分支）
+        const oppositeDialect = ctx.dialect === 'mongo' ? 'oceanbase' : 'mongo';
+        const foreignDialectManaged = createManagedDbSession({
+          dialect: oppositeDialect,
+          datasource: 'main',
+          nativeTx: { engine: `${oppositeDialect}-mock` }
+        });
+        const foreignLogManaged = createManagedDbSession({
+          dialect: ctx.dialect,
+          datasource: 'log',
+          nativeTx: { engine: `${ctx.dialect}-log-mock` }
+        });
         try {
-          const { session: nonTxSession } = createManagedDbSession({
-            dialect: 'mongo',
-            datasource: 'main',
-            nativeTx: plainSession
-          });
-          const created = await repo.create({
+          for (const badTx of [foreignDialectManaged.session, foreignLogManaged.session]) {
+            await expect(
+              repo.create({
+                data: { skillId, tmbId, storageKey: 'bad-tx.zip' },
+                tx: badTx
+              })
+            ).rejects.toThrow(DbConfigurationError);
+            await expect(
+              repo.findByIdAndSkillId({ id: 'bad-id', skillId, tx: badTx })
+            ).rejects.toThrow(DbConfigurationError);
+            await expect(repo.findStorageByIds({ ids: [], tx: badTx })).rejects.toThrow(
+              DbConfigurationError
+            );
+            await expect(repo.findPageBySkillId({ skillId: 'bad-id', tx: badTx })).rejects.toThrow(
+              DbConfigurationError
+            );
+            await expect(
+              repo.updateVersionNameByIdAndSkillId({
+                id: 'bad-id',
+                skillId,
+                versionName: 'x',
+                tx: badTx
+              })
+            ).rejects.toThrow(DbConfigurationError);
+            await expect(repo.deleteBySkillIds({ skillIds: [], tx: badTx })).rejects.toThrow(
+              DbConfigurationError
+            );
+          }
+        } finally {
+          await foreignDialectManaged.dispose();
+          await foreignLogManaged.dispose();
+        }
+
+        if (ctx.dialect !== 'mongo') {
+          await repo.create({
             data: {
               skillId,
               tmbId,
-              versionName: 'plain-session',
-              storageKey: 'plain/v0.zip'
-            },
-            tx: nonTxSession
+              versionName: 'baseline',
+              storageKey: 'baseline/v0.zip'
+            }
           });
-          expect(
-            await repo.findByIdAndSkillId({ id: created._id, skillId, tx: nonTxSession })
-          ).toEqual(created);
-        } finally {
-          await plainSession.endSession();
         }
 
         // 2. 活跃事务提交与事务内 findPageBySkillId 串行读（含 useReadReplica 忽略，保证读己之写）
@@ -605,7 +1026,7 @@ describe('AgentSkillsVersionRepository live contract (Phase 1A MongoDB)', () => 
   }
 });
 
-describe('AgentSkillsVersionRepository MongoDB legacy upgrade, bidirectional compat, explain & hybrid mode', () => {
+describe('AgentSkillsVersionRepository MongoDB legacy upgrade, bidirectional compat & explain', () => {
   afterEach(async () => {
     await closeDbRuntime();
   });
@@ -846,102 +1267,5 @@ describe('AgentSkillsVersionRepository MongoDB legacy upgrade, bidirectional com
     } finally {
       await harness.close();
     }
-  });
-
-  it('routes to fallbackMongo in OceanBase hybrid mode, derives mongo tx via repos, and rejects OceanBase/log DbSessions', async () => {
-    await runPhase1AHybridVerification({
-      collections: [agentSkillsVersionMongoCollection],
-      verify: async ({ getOceanBaseTxCalls, assertRejectsOceanBaseTx }) => {
-        const repo = injectRepo(AgentSkillsVersionRepoToken);
-        const skillId = createEntityId();
-        const tmbId = createEntityId();
-
-        // 1. 混合模式下通过 repos: [AgentSkillsVersionRepoToken] 自动推导 mongo 事务方言
-        const createdInTx = await runInTransaction(
-          async (mongoTx) =>
-            repo.create({
-              data: {
-                skillId,
-                tmbId,
-                versionName: 'Hybrid Mode Version',
-                storageKey: `agent-skills/t1/${skillId}/hybrid.zip`
-              },
-              tx: mongoTx
-            }),
-          { repos: [AgentSkillsVersionRepoToken] }
-        );
-        expect(createdInTx.versionName).toBe('Hybrid Mode Version');
-        expect(getOceanBaseTxCalls()).toBe(0);
-
-        // 回滚验证
-        await expect(
-          runInTransaction(
-            async (mongoTx) => {
-              await repo.deleteBySkillIds({ skillIds: [skillId], tx: mongoTx });
-              throw new Error('simulated hybrid rollback');
-            },
-            { repos: [AgentSkillsVersionRepoToken] }
-          )
-        ).rejects.toThrow('simulated hybrid rollback');
-        expect((await repo.findPageBySkillId({ skillId })).total).toBe(1);
-        expect(getOceanBaseTxCalls()).toBe(0);
-
-        // 2. 混合模式下默认主方言事务走 oceanbase：传入所有 6 个仓储方法（含早退分支）均须 fail-closed
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.create({
-            data: { skillId, tmbId, storageKey: 'ob-rejected.zip' },
-            tx: obTx
-          })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.findByIdAndSkillId({ id: 'bad-id', skillId, tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) => repo.findStorageByIds({ ids: [], tx: obTx }));
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.findPageBySkillId({ skillId: 'bad-id', tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.updateVersionNameByIdAndSkillId({
-            id: 'bad-id',
-            skillId,
-            versionName: 'x',
-            tx: obTx
-          })
-        );
-        await assertRejectsOceanBaseTx((obTx) => repo.deleteBySkillIds({ skillIds: [], tx: obTx }));
-
-        // 3. datasource: 'log' 的 DbSession 传入 main 仓储同样 fail-closed
-        const expectRejectsLogTx = async (
-          fn: (logTx: Parameters<Parameters<typeof runInTransaction>[0]>[0]) => Promise<unknown>
-        ) => {
-          await expect(
-            runInTransaction(fn, { dialect: 'mongo', datasource: 'log' })
-          ).rejects.toThrow(/datasource mismatch/i);
-        };
-
-        await expectRejectsLogTx((logTx) =>
-          repo.create({
-            data: { skillId, tmbId, storageKey: 'log-rejected.zip' },
-            tx: logTx
-          })
-        );
-        await expectRejectsLogTx((logTx) =>
-          repo.findByIdAndSkillId({ id: 'bad-id', skillId, tx: logTx })
-        );
-        await expectRejectsLogTx((logTx) => repo.findStorageByIds({ ids: [], tx: logTx }));
-        await expectRejectsLogTx((logTx) =>
-          repo.findPageBySkillId({ skillId: 'bad-id', tx: logTx })
-        );
-        await expectRejectsLogTx((logTx) =>
-          repo.updateVersionNameByIdAndSkillId({
-            id: 'bad-id',
-            skillId,
-            versionName: 'x',
-            tx: logTx
-          })
-        );
-        await expectRejectsLogTx((logTx) => repo.deleteBySkillIds({ skillIds: [], tx: logTx }));
-      }
-    });
   });
 });
