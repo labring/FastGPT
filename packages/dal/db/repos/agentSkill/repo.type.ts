@@ -229,7 +229,8 @@ export type ListActiveAgentSkillsQuery = {
   teamId?: string;
   /** 与 `teamId` 同用时同时匹配当前团队资源与全局 `system` 技能。 */
   allowSystem?: boolean;
-  source?: AgentSkillSourceEnum;
+  /** 精确限定单个或多个已知来源，用于在分页与计数前过滤未知跨版本来源。 */
+  source?: AgentSkillSourceEnum | readonly AgentSkillSourceEnum[];
   /** 精确限定结果集 ID（传入空数组或全非法 ID 时短路返回空）。 */
   ids?: readonly string[];
   /** 可读权限 ID 集合；与 `ids` 同时传入时求交集，绝不互相覆盖。 */

@@ -272,11 +272,7 @@ describe('authSkillByTmbId', () => {
     expect(mockFindActiveById).not.toHaveBeenCalled();
   });
 
-  it('fails closed when skill source is unknown even for team owner or creator', async () => {
-    mockGetTmbInfoByTmbId.mockResolvedValue({
-      teamId: 'team-a',
-      permission: { isOwner: true }
-    });
+  it('fails closed when skill source is unknown for owner, existing ACL, and root', async () => {
     mockSkillQuery({
       _id: skillId,
       teamId: 'team-a',
@@ -285,13 +281,49 @@ describe('authSkillByTmbId', () => {
       deleteTime: null
     });
 
-    await expect(
-      authSkillByTmbId({ tmbId: 'owner-tmb', skillId, per: ReadPermissionVal })
-    ).rejects.toBe(SkillErrEnum.unAuthSkill);
+    // Team owner / creator
+    mockGetTmbInfoByTmbId.mockResolvedValue({
+      teamId: 'team-a',
+      permission: { isOwner: true }
+    });
+    for (const per of [
+      ReadPermissionVal,
+      WritePermissionVal,
+      ManagePermissionVal,
+      OwnerPermissionVal
+    ]) {
+      await expect(authSkillByTmbId({ tmbId: 'owner-tmb', skillId, per })).rejects.toBe(
+        SkillErrEnum.unAuthSkill
+      );
+    }
+
+    // Existing ACL member (even with OwnerRoleVal)
+    mockGetTmbInfoByTmbId.mockResolvedValue({
+      teamId: 'team-a',
+      permission: { isOwner: false }
+    });
+    mockGetTmbPermission.mockResolvedValue(OwnerRoleVal);
+    for (const per of [ReadPermissionVal, WritePermissionVal, ManagePermissionVal]) {
+      await expect(authSkillByTmbId({ tmbId: 'member-tmb', skillId, per })).rejects.toBe(
+        SkillErrEnum.unAuthSkill
+      );
+    }
+
+    // Root user must also be rejected before any write/owner grant
+    for (const per of [
+      ReadPermissionVal,
+      WritePermissionVal,
+      ManagePermissionVal,
+      OwnerPermissionVal
+    ]) {
+      await expect(
+        authSkillByTmbId({ tmbId: 'root-tmb', skillId, per, isRoot: true })
+      ).rejects.toBe(SkillErrEnum.unAuthSkill);
+    }
     expect(mockGetTmbPermission).not.toHaveBeenCalled();
   });
 
-  it('does not inherit parent folder permissions when skill type is unknown', async () => {
+  it('downgrades unknown node type to read-only for owner, existing ACL, and root while rejecting write/manage/owner', async () => {
     mockSkillQuery({
       _id: skillId,
       teamId: 'team-a',
@@ -302,9 +334,77 @@ describe('authSkillByTmbId', () => {
       inheritPermission: true,
       deleteTime: null
     });
-    // 仅自身 ACL（0）被读取，不应查询父目录权限，因此鉴权失败
-    mockGetTmbPermission.mockResolvedValueOnce(0);
 
+    // 1. Owner: read-only display allowed; write/manage/owner rejected
+    mockGetTmbInfoByTmbId.mockResolvedValue({
+      teamId: 'team-a',
+      permission: { isOwner: true }
+    });
+    mockGetTmbPermission.mockResolvedValue(0);
+    await expect(
+      authSkillByTmbId({ tmbId: 'owner-tmb', skillId, per: ReadPermissionVal })
+    ).resolves.toMatchObject({
+      skill: {
+        permission: {
+          hasReadPer: true,
+          hasWritePer: false,
+          hasManagePer: false,
+          isOwner: false
+        }
+      }
+    });
+    for (const per of [WritePermissionVal, ManagePermissionVal, OwnerPermissionVal]) {
+      await expect(authSkillByTmbId({ tmbId: 'owner-tmb', skillId, per })).rejects.toBe(
+        SkillErrEnum.unAuthSkill
+      );
+    }
+
+    // 2. Existing ACL member with Write/Manage/Owner role: downgraded to read-only, never inherits parent
+    mockGetTmbInfoByTmbId.mockResolvedValue({
+      teamId: 'team-a',
+      permission: { isOwner: false }
+    });
+    mockGetTmbPermission.mockResolvedValue(OwnerRoleVal);
+    await expect(
+      authSkillByTmbId({ tmbId: 'member-tmb', skillId, per: ReadPermissionVal })
+    ).resolves.toMatchObject({
+      skill: {
+        permission: {
+          hasReadPer: true,
+          hasWritePer: false,
+          hasManagePer: false,
+          isOwner: false
+        }
+      }
+    });
+    for (const per of [WritePermissionVal, ManagePermissionVal, OwnerPermissionVal]) {
+      await expect(authSkillByTmbId({ tmbId: 'member-tmb', skillId, per })).rejects.toBe(
+        SkillErrEnum.unAuthSkill
+      );
+    }
+
+    // 3. Root user: read-only display allowed, write/manage/owner rejected
+    await expect(
+      authSkillByTmbId({ tmbId: 'root-tmb', skillId, per: ReadPermissionVal, isRoot: true })
+    ).resolves.toMatchObject({
+      skill: {
+        permission: {
+          hasReadPer: true,
+          hasWritePer: false,
+          hasManagePer: false,
+          isOwner: false
+        }
+      }
+    });
+    for (const per of [WritePermissionVal, ManagePermissionVal, OwnerPermissionVal]) {
+      await expect(
+        authSkillByTmbId({ tmbId: 'root-tmb', skillId, per, isRoot: true })
+      ).rejects.toBe(SkillErrEnum.unAuthSkill);
+    }
+
+    // 4. Member with no direct ACL does not inherit parent folder permission
+    mockGetTmbPermission.mockClear();
+    mockGetTmbPermission.mockResolvedValueOnce(0);
     await expect(
       authSkillByTmbId({ tmbId: 'member-tmb', skillId, per: ReadPermissionVal })
     ).rejects.toBe(SkillErrEnum.unAuthSkill);

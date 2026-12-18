@@ -16,10 +16,13 @@ import { SkillListContext } from './context';
 import MyMenu from '@fastgpt/web/components/common/MyMenu';
 import { formatTimeToChatTime } from '@fastgpt/global/common/string/time';
 import {
-  AgentSkillSourceEnum,
   AgentSkillCreationStatusEnum,
   AgentSkillTypeEnum
 } from '@fastgpt/global/core/ai/skill/constants';
+import {
+  isOperablePersonalSkillNode,
+  isSelectableAgentSkill
+} from '@fastgpt/global/core/ai/skill/utils';
 import {
   batchMoveSkills,
   deleteSkill,
@@ -222,6 +225,17 @@ const List = ({
       borderColor: 'primary.600'
     },
     onDrop: (dragId: string, targetId: string) => {
+      const dragSkill = skills.find((item) => item._id === dragId);
+      const targetSkill = skills.find((item) => item._id === targetId);
+      if (
+        !dragSkill ||
+        !isOperablePersonalSkillNode(dragSkill) ||
+        !targetSkill ||
+        !isOperablePersonalSkillNode(targetSkill) ||
+        targetSkill.type !== AgentSkillTypeEnum.folder
+      ) {
+        return;
+      }
       openMoveConfirm({
         onConfirm: () => onDragMoveSkill(dragId, targetId)
       })();
@@ -234,11 +248,11 @@ const List = ({
       createTime: skill.createTime,
       updateTime: skill.updateTime
     });
-    const isFolder = skill.type === AgentSkillTypeEnum.folder;
-    const isSkill = skill.type === AgentSkillTypeEnum.skill;
-    const isRecognizedType = isFolder || isSkill;
+    const isOperableNode = isOperablePersonalSkillNode(skill);
+    const isFolder = isOperableNode && skill.type === AgentSkillTypeEnum.folder;
+    const isFolderIcon = skill.type === AgentSkillTypeEnum.folder;
+    const isSkill = isSelectableAgentSkill(skill);
     const isNavigableItem = skill.folderAccessMode === 'navigate';
-    const isPersonal = skill.source === AgentSkillSourceEnum.personal;
     const isSkillReady =
       isFolder ||
       (isSkill &&
@@ -249,7 +263,7 @@ const List = ({
     const isSkillCreateFailed =
       isSkill && skill.creationStatus === AgentSkillCreationStatusEnum.failed;
     const menuList = [
-      ...(isFolder || isSkillReady
+      ...(isOperableNode && (isFolder || isSkillReady)
         ? [
             {
               children: [
@@ -309,7 +323,7 @@ const List = ({
               : [])
           ]
         : []),
-      ...(isRecognizedType && skill.permission?.isOwner
+      ...(isOperableNode && skill.permission?.isOwner
         ? [
             {
               children: [
@@ -341,9 +355,7 @@ const List = ({
 
     const isSelected = selectedSkillIds.includes(skill._id);
     const hasBatchPer =
-      isRecognizedType &&
-      isPersonal &&
-      Boolean(skill.permission?.hasManagePer || skill.permission?.isOwner);
+      isOperableNode && Boolean(skill.permission?.hasManagePer || skill.permission?.isOwner);
 
     return (
       <ResourceListCard
@@ -355,7 +367,7 @@ const List = ({
         isSelected={isSelected}
         canSelect={hasBatchPer}
         dragProps={
-          isRecognizedType
+          isOperableNode
             ? getBoxProps({
                 dataId: skill._id,
                 isFolder
@@ -379,7 +391,7 @@ const List = ({
         }}
       >
         <Grid templateColumns={'auto minmax(0, 1fr) auto'} alignItems={'center'} gap={2}>
-          {isFolder ? (
+          {isFolderIcon ? (
             <MyIcon name={'common/folderFill'} w={'1.5rem'} flexShrink={0} color={'myGray.500'} />
           ) : (
             <Avatar
@@ -484,8 +496,7 @@ const List = ({
                 </HStack>
               )}
               {!isBatchMode &&
-                isPersonal &&
-                isRecognizedType &&
+                isOperableNode &&
                 menuList.length > 0 &&
                 (isFolder ? skill.permission?.hasManagePer : skill.permission?.hasWritePer) && (
                   <Box className="more" display={['', 'none']} onClick={(e) => e.stopPropagation()}>

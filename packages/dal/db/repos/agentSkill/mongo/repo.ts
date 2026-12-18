@@ -949,7 +949,15 @@ export class MongoAgentSkillRepository
     const clauses: FilterQuery<AgentSkillMongoDoc>[] = [{ deleteTime: null }];
 
     if (source !== undefined) {
-      clauses.push({ source });
+      if (Array.isArray(source)) {
+        const uniqueSources = Array.from(new Set(source));
+        if (uniqueSources.length === 0) {
+          return { list: [], total: 0 };
+        }
+        clauses.push({ source: buildEqOrInFilter(uniqueSources) });
+      } else {
+        clauses.push({ source });
+      }
     }
 
     const teamScopeFilter = this.resolveTeamOrSystemScopeFilter({ teamId, allowSystem });

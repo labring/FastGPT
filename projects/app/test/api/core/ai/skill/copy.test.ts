@@ -321,7 +321,7 @@ describe('skill/copy', () => {
     try {
       const unknownTypeRes = await callCopy(owner, unknownTypeSkillId);
       expect(unknownTypeRes.code).not.toBe(200);
-      expect(unknownTypeRes.error).toBe(SkillErrEnum.invalidConfig);
+      expect(unknownTypeRes.error).toBe(SkillErrEnum.unAuthSkill);
 
       const unknownCategoryRes = await callCopy(owner, unknownCategorySkillId);
       expect(unknownCategoryRes.code).not.toBe(200);

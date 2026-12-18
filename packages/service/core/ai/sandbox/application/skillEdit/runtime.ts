@@ -37,6 +37,11 @@ import { SandboxStatusEnum } from '@fastgpt/global/core/ai/sandbox/constants';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
 import {
+  AgentSkillCreationStatusEnum,
+  AgentSkillTypeEnum
+} from '@fastgpt/global/core/ai/skill/constants';
+import { isKnownAgentSkillSource } from '@fastgpt/global/core/ai/skill/utils';
+import {
   connectToOpenSandbox,
   disconnectSandbox
 } from '../../infrastructure/opensandbox/opensandbox';
@@ -99,6 +104,14 @@ export async function getSkillEditRuntimeContext(params: {
 
   if (!skill) {
     throw new Error('Skill not found or access denied');
+  }
+
+  if (!isKnownAgentSkillSource(skill.source) || skill.type !== AgentSkillTypeEnum.skill) {
+    throw new UserError(SkillErrEnum.unAuthSkill);
+  }
+
+  if (skill.creationStatus !== AgentSkillCreationStatusEnum.ready) {
+    throw new UserError(skill.creationError || SkillErrEnum.noStorage);
   }
 
   if (!skill.currentVersionId) {

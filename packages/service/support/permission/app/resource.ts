@@ -6,7 +6,7 @@ import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 
 import type { AppResource } from '@fastgpt/global/core/app/type';
-import { AgentSkillSourceEnum } from '@fastgpt/global/core/ai/skill/constants';
+import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
 import { isTeamModel } from '@fastgpt/global/core/ai/model/utils';
 import type { TeamTmbItemType } from '@fastgpt/global/support/user/team/type';
 
@@ -268,6 +268,12 @@ export const getUnauthorizedAppResources = async ({
             isRoot,
             ...(tmbInfo ? { tmbInfo } : {})
           });
+          if (
+            authorized.skill.type !== undefined &&
+            authorized.skill.type !== AgentSkillTypeEnum.skill
+          ) {
+            throw SkillErrEnum.unAuthSkill;
+          }
           if (
             authorized.skill.source !== AgentSkillSourceEnum.system &&
             String(authorized.skill.teamId) !== getExpectedTeamId(tmbInfo)

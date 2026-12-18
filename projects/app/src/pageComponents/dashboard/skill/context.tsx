@@ -38,7 +38,8 @@ import {
   getGridRequestPageSize,
   useResponsiveGridPageSize
 } from '@fastgpt/web/hooks/useResponsiveGridPageSize';
-import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
+import { AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
+import { isOperablePersonalSkillNode } from '@fastgpt/global/core/ai/skill/utils';
 import { FolderImgUrl } from '@fastgpt/global/common/file/image/constants';
 import type { SelectOneResourceServer } from '@/components/common/folder/SelectOneResource';
 import { useTranslation } from 'next-i18next';
@@ -311,8 +312,7 @@ const SkillListContextProvider = ({ children }: { children: ReactNode }) => {
     () =>
       skills.filter(
         (skill) =>
-          (skill.type === AgentSkillTypeEnum.folder || skill.type === AgentSkillTypeEnum.skill) &&
-          skill.source === AgentSkillSourceEnum.personal &&
+          isOperablePersonalSkillNode(skill) &&
           Boolean(skill.permission?.hasManagePer || skill.permission?.isOwner)
       ),
     [skills]

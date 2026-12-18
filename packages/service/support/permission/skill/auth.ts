@@ -7,7 +7,12 @@ import type {
 import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
 import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
 import {
+  isKnownAgentSkillSource,
+  isKnownAgentSkillType
+} from '@fastgpt/global/core/ai/skill/utils';
+import {
   AuthUserTypeEnum,
+  NullRoleVal,
   PerResourceTypeEnum,
   ReadRoleVal
 } from '@fastgpt/global/support/permission/constant';
@@ -63,32 +68,40 @@ const authorizeSkillByTmbId = async <TSkill extends AgentSkillNodeDTO>({
     return Promise.reject(SkillErrEnum.unExist);
   }
 
-  if (isRoot) {
+  // Fail-closed: 未知跨版本来源无法确认所属隔离域，所有角色（含 root）一律拒绝授权。
+  if (!isKnownAgentSkillSource(skill.source)) {
+    return Promise.reject(SkillErrEnum.unAuthSkill);
+  }
+
+  const isKnownType = isKnownAgentSkillType(skill.type);
+  const readOnlyPer = new SkillPermission({ role: ReadRoleVal, isOwner: false });
+  const finalizePermission = (rawPer: SkillPermission) => {
+    // 未知节点类型仅保留展示所需的只读权限，禁止对 owner / 已有 ACL / root 授予写、管理或所有者权限。
+    const effectivePer = isKnownType
+      ? rawPer
+      : rawPer.hasReadPer
+        ? readOnlyPer
+        : new SkillPermission({ role: NullRoleVal, isOwner: false });
+
+    if (!effectivePer.checkPer(per)) {
+      return Promise.reject(SkillErrEnum.unAuthSkill);
+    }
+
     return {
       skill: {
         ...skill,
-        permission: new SkillPermission({ isOwner: true })
+        permission: effectivePer
       }
     };
+  };
+
+  if (isRoot) {
+    return finalizePermission(new SkillPermission({ isOwner: true }));
   }
 
   // System skills are global read-only resources and do not belong to a team.
   if (skill.source === AgentSkillSourceEnum.system) {
-    const sysPer = new SkillPermission({ role: ReadRoleVal, isOwner: false });
-    if (!sysPer.checkPer(per)) {
-      return Promise.reject(SkillErrEnum.unAuthSkill);
-    }
-    return {
-      skill: {
-        ...skill,
-        permission: sysPer
-      }
-    };
-  }
-
-  // Fail-closed: 未知跨版本来源既不属于全局只读系统技能，也不能落入个人技能/团队 owner 授权分支。
-  if (skill.source !== AgentSkillSourceEnum.personal) {
-    return Promise.reject(SkillErrEnum.unAuthSkill);
+    return finalizePermission(readOnlyPer);
   }
 
   if (String(skill.teamId) !== teamId) {
@@ -124,16 +137,7 @@ const authorizeSkillByTmbId = async <TSkill extends AgentSkillNodeDTO>({
     isOwner
   });
 
-  if (!Per.checkPer(per)) {
-    return Promise.reject(SkillErrEnum.unAuthSkill);
-  }
-
-  return {
-    skill: {
-      ...skill,
-      permission: Per
-    }
-  };
+  return finalizePermission(Per);
 };
 
 /**

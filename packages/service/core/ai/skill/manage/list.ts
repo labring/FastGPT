@@ -7,11 +7,13 @@ import { getVisibleChildren } from '@fastgpt/global/common/parentFolder/visibleC
 import { isValidEntityId } from '@fastgpt/global/common/string/entityId';
 import type { AgentSkillCreationStatusEnum } from '@fastgpt/global/core/ai/skill/constants';
 import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
+import { isKnownAgentSkillType } from '@fastgpt/global/core/ai/skill/utils';
 import type { ListSkillsV2Query } from '@fastgpt/global/openapi/core/ai/skill/api';
 import {
   NullRoleVal,
   PerResourceTypeEnum,
-  ReadPermissionVal
+  ReadPermissionVal,
+  ReadRoleVal
 } from '@fastgpt/global/support/permission/constant';
 import { SkillPermission } from '@fastgpt/global/support/permission/skill/controller';
 import { sumPer } from '@fastgpt/global/support/permission/utils';
@@ -180,7 +182,8 @@ export const listReadableAgentSkills = async (params: ListReadableAgentSkillsPar
   const resolvedSource = (() => {
     if (source === 'store') return AgentSkillSourceEnum.system;
     if (source === 'mine') return AgentSkillSourceEnum.personal;
-    return undefined;
+    // 未指定 source 时在分页与计数前限定允许的已知来源，避免未知跨版本来源占用分页名额或计入 total。
+    return [AgentSkillSourceEnum.personal, AgentSkillSourceEnum.system] as const;
   })();
 
   const allowedIds = teamPer.isOwner || source === 'store' ? undefined : readableResourceIds;
@@ -268,10 +271,17 @@ export const listReadableAgentSkills = async (params: ListReadableAgentSkillsPar
               )
               .map((item) => item.permission)
           );
-          return new SkillPermission({
+          const rawPer = new SkillPermission({
             role: tmbRole ?? groupAndOrgRole,
             isOwner: String(skill.tmbId) === String(tmbId) || teamPer.isOwner
           });
+          // 与 authSkill 对齐：未知节点类型仅保留展示所需的只读权限，禁止返回写/管理/所有者权限。
+          if (!isKnownAgentSkillType(skill.type)) {
+            return rawPer.hasReadPer
+              ? new SkillPermission({ role: ReadRoleVal, isOwner: false })
+              : new SkillPermission({ role: NullRoleVal });
+          }
+          return rawPer;
         };
 
         return {

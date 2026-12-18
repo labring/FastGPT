@@ -52,8 +52,12 @@ import {
   updateOneAgentSkillDoc
 } from '@test/utils/agentSkillFixture';
 import { uploadSkillPackage } from '@fastgpt/service/core/ai/skill/package/storage';
-import { AgentSkillSourceEnum } from '@fastgpt/global/core/ai/skill/constants';
-import { Types } from '@fastgpt/service/common/mongo';
+import {
+  AgentSkillCreationStatusEnum,
+  AgentSkillSourceEnum,
+  AgentSkillTypeEnum
+} from '@fastgpt/global/core/ai/skill/constants';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 
 import { getUser } from '@test/datas/users';
@@ -812,12 +816,117 @@ description: Latest current skill
     });
     expect(resultNoVersion).toEqual([]);
   });
+
+  it('skips unknown source, unknown type, and unknown creationStatus on both first deploy and cache hit', async () => {
+    const { teamId, tmbId } = await getUser(`runtime-skill-unknown-enums-${getNanoid(6)}`);
+    const createReadySkillWithVersion = async (name: string) => {
+      const skill = await insertAgentSkillDoc({
+        name,
+        description: `${name} desc`,
+        teamId,
+        tmbId,
+        source: AgentSkillSourceEnum.personal
+      });
+      const versionId = new Types.ObjectId();
+      const storage = await uploadSkillPackage({
+        teamId,
+        skillId: String(skill._id),
+        packageObjectId: `${name}-${getNanoid(4)}`,
+        packageBuffer: await makePackage([{ path: 'SKILL.md', name, description: name }]),
+        extension: 'zip'
+      });
+      await injectRepo(AgentSkillsVersionRepoToken).create({
+        data: {
+          id: String(versionId),
+          skillId: String(skill._id),
+          tmbId,
+          storageKey: storage.key
+        }
+      });
+      await updateOneAgentSkillDoc({
+        filter: { _id: skill._id },
+        update: { $set: { currentVersionId: versionId } }
+      });
+      return { skill, versionId };
+    };
+
+    const normal = await createReadySkillWithVersion('NormalSkill');
+    const unknownSource = await createReadySkillWithVersion('UnknownSourceSkill');
+    const unknownType = await createReadySkillWithVersion('UnknownTypeSkill');
+    const unknownCreationStatus = await createReadySkillWithVersion('UnknownStatusSkill');
+
+    const rawCollection = connectionMongo.connection.db!.collection('agent_skills');
+    await Promise.all([
+      rawCollection.updateOne(
+        { _id: unknownSource.skill._id },
+        { $set: { source: 'marketplace_v2' } }
+      ),
+      rawCollection.updateOne({ _id: unknownType.skill._id }, { $set: { type: 'bundle_v2' } }),
+      rawCollection.updateOne(
+        { _id: unknownCreationStatus.skill._id },
+        { $set: { creationStatus: 'archiving' } }
+      )
+    ]);
+
+    const loadedSkills = (
+      await injectRepo(AgentSkillRepoToken).listActive({
+        ids: [
+          String(normal.skill._id),
+          String(unknownSource.skill._id),
+          String(unknownType.skill._id),
+          String(unknownCreationStatus.skill._id)
+        ]
+      })
+    ).list;
+    expect(loadedSkills).toHaveLength(4);
+
+    // 1. 首次部署：仅解压并移动正常 ready skill，跳过未知 source/type/creationStatus
+    const coldSandbox = {
+      ...createSkillFilesystemMocks(),
+      writeFiles: vi.fn(async (entries: Array<{ path: string; data: Buffer }>) =>
+        makeWriteResults(entries)
+      ),
+      readFiles: vi.fn(async () => []),
+      execute: vi.fn(async () => ({ exitCode: 0, stdout: '', stderr: '' }))
+    };
+    const coldDeployed = await injectAgentSkillFilesToSandbox({
+      sandbox: coldSandbox as any,
+      workDirectory: '/workspace',
+      skills: loadedSkills
+    });
+    expect(coldDeployed.map((item) => item.skillId)).toEqual([String(normal.skill._id)]);
+    expect(coldSandbox.moveFiles).toHaveBeenCalledTimes(1);
+    expect(coldSandbox.moveFiles).toHaveBeenCalledWith([
+      expect.objectContaining({ dest: `/workspace/projects/${String(normal.versionId)}` })
+    ]);
+
+    // 2. 目录缓存命中：即使 4 个版本目录均已存在，也绝不把未知枚举技能返回给入口脚本执行器
+    const cachedDirs = [
+      `/workspace/projects/${String(normal.versionId)}`,
+      `/workspace/projects/${String(unknownSource.versionId)}`,
+      `/workspace/projects/${String(unknownType.versionId)}`,
+      `/workspace/projects/${String(unknownCreationStatus.versionId)}`
+    ];
+    const warmSandbox = {
+      ...createSkillFilesystemMocks(cachedDirs),
+      writeFiles: vi.fn(),
+      execute: vi.fn()
+    };
+    const warmDeployed = await injectAgentSkillFilesToSandbox({
+      sandbox: warmSandbox as any,
+      workDirectory: '/workspace',
+      skills: loadedSkills
+    });
+    expect(warmDeployed.map((item) => item.skillId)).toEqual([String(normal.skill._id)]);
+    expect(warmSandbox.writeFiles).not.toHaveBeenCalled();
+    expect(warmSandbox.moveFiles).not.toHaveBeenCalled();
+  });
 });
 
 describe('getAgentSkillInfos', () => {
   it('uses the injected sandbox instance to load sandbox-workspace skill infos', async () => {
     const sandbox = {
-      execute: vi.fn(async () => ({
+      execute: vi.fn(async (_cmd?: string) => ({
         exitCode: 0,
         stdout: '/workspace/Report/SKILL.md\0',
         stderr: ''
@@ -921,7 +1030,7 @@ description: Read webpages
     expect(emptySandbox.execute).toHaveBeenCalledWith('true', { idempotent: true });
 
     const dashSandbox = {
-      execute: vi.fn(async () => ({ stdout: '', stderr: '', exitCode: 0 })),
+      execute: vi.fn(async (_cmd?: string) => ({ stdout: '', stderr: '', exitCode: 0 })),
       readFiles: vi.fn(async () => [])
     };
     await getAgentSkillInfos({
@@ -1064,6 +1173,8 @@ describe('getAgentSkillInfos recursive scan', () => {
             description: skill.description,
             avatar: skill.avatar,
             source: AgentSkillSourceEnum.personal,
+            type: AgentSkillTypeEnum.skill,
+            creationStatus: AgentSkillCreationStatusEnum.ready,
             currentVersionId: String(versionId)
           }
         ]

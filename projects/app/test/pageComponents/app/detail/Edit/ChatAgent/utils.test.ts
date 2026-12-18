@@ -8,6 +8,8 @@ import {
 } from '@/pageComponents/app/detail/Edit/ChatAgent/utils';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { describe, expect, it } from 'vitest';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
+import { AgentSkillSourceEnum } from '@fastgpt/global/core/ai/skill/constants';
 import type { AppTTSConfigType } from '@fastgpt/global/core/app/type';
 import { DatasetCollectionTagTypeEnum } from '@fastgpt/global/core/dataset/constants';
 
@@ -315,5 +317,44 @@ describe('agentForm2AppWorkflow model reference', () => {
       source: 'teamId:team-1'
     });
     expect(afterRemoveTeam.map((item) => item.name)).toEqual(['官方秘塔']);
+  });
+
+  it('omits unknown skill source when serializing selectedAgentSkills into workflow inputs', () => {
+    const workflow = agentForm2AppWorkflow(
+      {
+        ...getDefaultAppForm(),
+        selectedAgentSkills: [
+          {
+            skillId: '65f000000000000000000001',
+            source: AgentSkillSourceEnum.personal,
+            name: 'Personal',
+            description: 'desc'
+          },
+          {
+            skillId: '65f000000000000000000002',
+            source: UNKNOWN_ENUM_VALUE,
+            name: 'Unknown Source',
+            description: 'desc'
+          }
+        ]
+      },
+      (key: string) => key
+    );
+
+    const agentNode = workflow.nodes.find((node) => node.flowNodeType === FlowNodeTypeEnum.agent);
+    const skillsInput = agentNode?.inputs.find((input) => input.key === NodeInputKeyEnum.skills);
+    expect(skillsInput?.value).toEqual([
+      {
+        skillId: '65f000000000000000000001',
+        source: AgentSkillSourceEnum.personal,
+        name: 'Personal',
+        description: 'desc'
+      },
+      {
+        skillId: '65f000000000000000000002',
+        name: 'Unknown Source',
+        description: 'desc'
+      }
+    ]);
   });
 });

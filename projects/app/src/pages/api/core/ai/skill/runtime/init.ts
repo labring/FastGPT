@@ -14,7 +14,10 @@ import { isValidEntityId } from '@fastgpt/global/common/string/entityId';
 import { ERROR_RESPONSE } from '@fastgpt/global/common/error/errorCode';
 import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
 import { UserError } from '@fastgpt/global/common/error/utils';
-import { AgentSkillCreationStatusEnum } from '@fastgpt/global/core/ai/skill/constants';
+import {
+  AgentSkillCreationStatusEnum,
+  AgentSkillTypeEnum
+} from '@fastgpt/global/core/ai/skill/constants';
 import {
   ApiRequestInputParseError,
   parseApiInput
@@ -55,6 +58,12 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       skillId,
       per: WritePermissionVal
     });
+
+    if (skill.type !== AgentSkillTypeEnum.skill) {
+      sseErrRes(res, SkillErrEnum.unAuthSkill);
+      res.end();
+      return;
+    }
 
     if (skill.creationStatus !== AgentSkillCreationStatusEnum.ready || !skill.currentVersionId) {
       sseErrRes(res, skill.creationError || SkillErrEnum.noStorage);

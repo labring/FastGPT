@@ -7,10 +7,8 @@ import type { AgentSkillDetailType } from '@fastgpt/global/core/ai/skill/type';
 import type { SandboxStatusItemType, SandboxStatusPhase } from '@fastgpt/global/core/chat/type';
 import { SandboxErrEnum } from '@fastgpt/global/common/error/code/sandbox';
 import { getErrText } from '@fastgpt/global/common/error/utils';
-import {
-  AgentSkillCreationStatusEnum,
-  AgentSkillTypeEnum
-} from '@fastgpt/global/core/ai/skill/constants';
+import { AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
+import { getAgentSkillDetailStatus } from '@fastgpt/global/core/ai/skill/utils';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { getSkillDetail, streamInitSkillRuntime } from '@/web/core/skill/api';
 import { useSkillDebugChatStore } from './useSkillDebugChatStore';
@@ -273,23 +271,20 @@ const SkillDetailContextProviderInner = ({
   );
 
   const currentSkillDetail = skillDetail?._id === skillId ? skillDetail : undefined;
-  const creationStatus = currentSkillDetail?.creationStatus;
-  const isSkillCreating = creationStatus === AgentSkillCreationStatusEnum.creating;
-  const isSkillCreateFailed = creationStatus === AgentSkillCreationStatusEnum.failed;
-  const isSkillNoCurrentVersion =
-    !!currentSkillDetail &&
-    creationStatus === AgentSkillCreationStatusEnum.ready &&
-    !currentSkillDetail.currentVersionId;
-  const isSkillReady =
-    !!currentSkillDetail &&
-    currentSkillDetail.type === AgentSkillTypeEnum.skill &&
-    creationStatus === AgentSkillCreationStatusEnum.ready &&
-    !!currentSkillDetail.currentVersionId;
+  const detailStatus = getAgentSkillDetailStatus(currentSkillDetail);
+  const isSkillCreating = detailStatus === 'creating';
+  const isSkillReady = detailStatus === 'ready';
   const visibleSandboxState: SandboxState =
-    isSkillCreateFailed || isSkillNoCurrentVersion ? 'failed' : sandboxState;
+    detailStatus === 'unsupported' ||
+    detailStatus === 'create_failed' ||
+    detailStatus === 'no_current_version'
+      ? 'failed'
+      : sandboxState;
   const visibleSandboxError = (() => {
-    if (isSkillCreateFailed) return currentSkillDetail?.creationError || t('common:create_failed');
-    if (isSkillNoCurrentVersion) return t('skill:no_current_version');
+    if (detailStatus === 'unsupported') return t('skill:unsupported_skill_tip');
+    if (detailStatus === 'create_failed')
+      return currentSkillDetail?.creationError || t('common:create_failed');
+    if (detailStatus === 'no_current_version') return t('skill:no_current_version');
     return sandboxError;
   })();
   useEffect(() => {

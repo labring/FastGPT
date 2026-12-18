@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
+import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
 import { AGENT_SANDBOX_TOOLSET_ID } from '@fastgpt/global/core/ai/sandbox/tools';
 import { SubAppIds } from '@fastgpt/global/core/workflow/node/agent/constants';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
@@ -10,7 +12,7 @@ const mocks = vi.hoisted(() => ({
   systemToolsData: [] as any[],
   getAppToolTemplates: vi.fn(async () => []),
   getNewToolPreviewNode: vi.fn(),
-  getSkillListV2: vi.fn(async () => ({ list: [], total: 0 })),
+  getSkillListV2: vi.fn(async () => ({ list: [] as any[], total: 0 })),
   toast: vi.fn()
 }));
 
@@ -99,7 +101,12 @@ describe('useSkillManager sandbox & skill visibility', () => {
       const manager = useSkillManager({
         selectedTools: [],
         selectedAgentSkills: [
-          { skillId: 'skill-1', source: 'personal', name: '演示技能', description: '' }
+          {
+            skillId: 'skill-1',
+            source: AgentSkillSourceEnum.personal,
+            name: '演示技能',
+            description: ''
+          }
         ],
         onUpdateOrAddTool: vi.fn(),
         onAddAgentSkill: vi.fn(() => true),
@@ -116,7 +123,7 @@ describe('useSkillManager sandbox & skill visibility', () => {
         ...(showSkills ? ['agentSkill'] : [])
       ]);
       if (!showSkills) {
-        expect(await manager.skillOption.onSelect('agentSkill')).toBeUndefined();
+        expect(await manager.skillOption.onSelect?.('agentSkill')).toBeUndefined();
         expect(mocks.getSkillListV2).not.toHaveBeenCalled();
       }
 
@@ -143,8 +150,8 @@ describe('useSkillManager sandbox & skill visibility', () => {
     const systemToolSet = {
       toolId: id,
       toolList: [
-        { toolId: 'catalog/search', name: 'Search catalog' },
-        { toolId: `${id}/catalog/list`, name: 'List catalog' }
+        { toolId: 'catalog/search', name: 'Search catalog', description: '' },
+        { toolId: `${id}/catalog/list`, name: 'List catalog', description: '' }
       ]
     };
     const tool: SelectedToolItemType = {
@@ -345,7 +352,7 @@ describe('useSkillManager sandbox & skill visibility', () => {
       useAgentSandbox: true
     });
 
-    const myToolsMenu = await manager.skillOption.onSelect('myTools');
+    const myToolsMenu = await manager.skillOption.onSelect?.('myTools');
     expect(myToolsMenu?.onClick).toBeDefined();
 
     // 选中已删除的旧菜单项（即使本地 selectedTools 仍持有删除前数据）：实时预览发现回退后拒绝插入
@@ -368,5 +375,71 @@ describe('useSkillManager sandbox & skill visibility', () => {
     expect(onUpdateOrAddTool).not.toHaveBeenCalled();
     expect(validRes?.id).toBe(`app:team:${appId}/search`);
     expect(manager.promptRefRegistry.resolve(validRes!.id).status).toBe('resolved');
+  });
+
+  it('disables clicking and adding unknown-source or unknown-type skills in prompt skill picker', async () => {
+    mocks.feConfigs = { show_agent_sandbox: true };
+    mocks.teamPlanStatus = { standard: { enableSandbox: true } };
+    mocks.getSkillListV2.mockResolvedValueOnce({
+      list: [
+        {
+          _id: 'normal-skill',
+          source: AgentSkillSourceEnum.personal,
+          type: AgentSkillTypeEnum.skill,
+          name: 'Normal Skill',
+          description: 'ok'
+        },
+        {
+          _id: 'normal-folder',
+          source: AgentSkillSourceEnum.personal,
+          type: AgentSkillTypeEnum.folder,
+          name: 'Normal Folder',
+          description: ''
+        },
+        {
+          _id: 'unknown-source-skill',
+          source: UNKNOWN_ENUM_VALUE,
+          type: AgentSkillTypeEnum.skill,
+          name: 'Unknown Source Skill',
+          description: ''
+        },
+        {
+          _id: 'unknown-type-skill',
+          source: AgentSkillSourceEnum.personal,
+          type: UNKNOWN_ENUM_VALUE,
+          name: 'Unknown Type Skill',
+          description: ''
+        }
+      ],
+      total: 4
+    });
+
+    const onAddAgentSkill = vi.fn(() => true);
+    const manager = useSkillManager({
+      selectedTools: [],
+      selectedAgentSkills: [],
+      onUpdateOrAddTool: vi.fn(),
+      onAddAgentSkill,
+      onEnableSandbox: vi.fn(),
+      canUploadFile: true,
+      hasSelectedDataset: true,
+      useAgentSandbox: true
+    });
+
+    const agentSkillMenu = await manager.skillOption.onSelect?.('agentSkill');
+    expect(agentSkillMenu?.list).toEqual([
+      expect.objectContaining({ id: 'normal-skill', isFolder: false, canClick: true }),
+      expect.objectContaining({ id: 'normal-folder', isFolder: true, canClick: false }),
+      expect.objectContaining({ id: 'unknown-source-skill', isFolder: false, canClick: false }),
+      expect.objectContaining({ id: 'unknown-type-skill', isFolder: false, canClick: false })
+    ]);
+
+    expect(await agentSkillMenu?.onClick?.('unknown-source-skill')).toBeUndefined();
+    expect(await agentSkillMenu?.onClick?.('unknown-type-skill')).toBeUndefined();
+    expect(onAddAgentSkill).not.toHaveBeenCalled();
+
+    const added = await agentSkillMenu?.onClick?.('normal-skill');
+    expect(added?.id).toBe('skill:team:normal-skill');
+    expect(onAddAgentSkill).toHaveBeenCalledTimes(1);
   });
 });
