@@ -22,8 +22,11 @@ import type { TeamSubscriptionRepository } from '@fastgpt/dal/db/repos/teamSubsc
 import type { AgentSkillDeleteJobData } from '@fastgpt/dal/redis/bullmq';
 import { GroupMemberRole } from '@fastgpt/global/support/permission/memberGroup/constant';
 import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
+import { TmpDataEnum } from '@fastgpt/global/support/tmpData/constants';
 import { DefaultGroupName } from '@fastgpt/global/support/user/team/group/constant';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
+import { setMemberModelsCache } from '@fastgpt/service/support/permission/model/cache';
+import { getTmpData } from '@fastgpt/service/support/tmpData/controller';
 
 const mocks = vi.hoisted(() => ({
   withTeamLock: vi.fn(),
@@ -628,5 +631,51 @@ describe('teamDeleteProcessor failure logging', () => {
     expect(secondAttemptIds).toEqual([failedSkillId]);
     expect(await skillRepo.countByTeam({ teamId })).toBe(0);
     expect(await skillRepo.findDeletedIdsByIds({ ids: allRootIds, teamId })).toEqual([]);
+  });
+
+  it('clears deleted team MemberModels cache without affecting other teams', async () => {
+    const deletedTeamId = new Types.ObjectId().toHexString();
+    const deletedTmbId = new Types.ObjectId().toHexString();
+    const otherTeamId = new Types.ObjectId().toHexString();
+    const otherTmbId = new Types.ObjectId().toHexString();
+
+    await setMemberModelsCache({
+      teamId: deletedTeamId,
+      tmbId: deletedTmbId,
+      modelIds: ['gpt-4o'],
+      catalogVersion: '1:0',
+      hasManagePer: false
+    });
+    await setMemberModelsCache({
+      teamId: otherTeamId,
+      tmbId: otherTmbId,
+      modelIds: ['gpt-4o'],
+      catalogVersion: '1:1',
+      hasManagePer: false
+    });
+
+    mocks.existsTeamById.mockResolvedValueOnce(true);
+    mocks.countApps.mockResolvedValueOnce(0);
+    mocks.countDatasets.mockResolvedValueOnce(0);
+    mocks.hasPending.mockResolvedValueOnce(false);
+
+    await teamDeleteProcessor({
+      data: { teamId: deletedTeamId },
+      attemptsMade: 0,
+      opts: { attempts: 10 }
+    } as Parameters<typeof teamDeleteProcessor>[0]);
+
+    expect(
+      await getTmpData({
+        type: TmpDataEnum.MemberModels,
+        metadata: { teamId: deletedTeamId, tmbId: deletedTmbId }
+      })
+    ).toBeNull();
+    expect(
+      await getTmpData({
+        type: TmpDataEnum.MemberModels,
+        metadata: { teamId: otherTeamId, tmbId: otherTmbId }
+      })
+    ).not.toBeNull();
   });
 });

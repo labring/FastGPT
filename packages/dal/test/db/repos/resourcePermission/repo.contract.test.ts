@@ -22,6 +22,7 @@ import {
   captureAndExplainMongoQuery,
   createContractBackends,
   createMongoTestHarness,
+  inspectMongoExplainResult,
   runPhase1AHybridVerification,
   type ContractBackendContext,
   type MongoTestHarness
@@ -690,6 +691,137 @@ describe.each(createContractBackends({ mongoCollections: [resourcePermissionMong
           excludeResourceType: PerResourceTypeEnum.collection
         })
       ).toBe(1);
+
+      // 同时传入 resourceType 与 excludeResourceType 时显式包含优先，且 findDistinctTeamIdsByCollaborator 支持事务内查询
+      const modelResourceId = createEntityId();
+      const modelGroupId = createEntityId();
+      await repo.upsertCollaborator({
+        teamId,
+        resourceType: PerResourceTypeEnum.model,
+        resourceId: modelResourceId,
+        collaborator: { groupId: modelGroupId },
+        permission: ReadRoleVal
+      });
+      await repo.upsertCollaborator({
+        teamId: otherTeamId,
+        resourceType: PerResourceTypeEnum.app,
+        resourceId: existingId,
+        collaborator: { groupId: modelGroupId },
+        permission: ReadRoleVal
+      });
+      await runInTransaction(
+        async (tx) => {
+          expect(
+            await repo.findDistinctTeamIdsByCollaborator({
+              collaborator: { groupId: modelGroupId },
+              resourceType: PerResourceTypeEnum.model,
+              tx
+            })
+          ).toEqual([teamId]);
+          expect(
+            await repo.findDistinctTeamIdsByCollaborator({
+              collaborator: { groupId: modelGroupId },
+              resourceType: PerResourceTypeEnum.model,
+              resourceIds: [modelResourceId],
+              tx
+            })
+          ).toEqual([teamId]);
+          // 存在匹配模型 ACL 时校验空数组、全非法 resourceIds 与非法协作者 ID 均返回空集，防止退化为忽略过滤
+          expect(
+            await repo.findDistinctTeamIdsByCollaborator({
+              collaborator: { groupId: modelGroupId },
+              resourceType: PerResourceTypeEnum.model,
+              resourceIds: [],
+              tx
+            })
+          ).toEqual([]);
+          expect(
+            await repo.findDistinctTeamIdsByCollaborator({
+              collaborator: { groupId: modelGroupId },
+              resourceType: PerResourceTypeEnum.model,
+              resourceIds: ['invalid-oid'],
+              tx
+            })
+          ).toEqual([]);
+          expect(
+            await repo.findDistinctTeamIdsByCollaborator({
+              collaborator: { tmbId: 'invalid-oid' },
+              resourceType: PerResourceTypeEnum.model,
+              tx
+            })
+          ).toEqual([]);
+          expect(
+            await repo.deleteCollaborator({
+              teamId,
+              collaborator: { groupId: modelGroupId },
+              resourceType: PerResourceTypeEnum.model,
+              excludeResourceType: PerResourceTypeEnum.model,
+              tx
+            })
+          ).toBe(1);
+          expect(
+            await repo.findDistinctTeamIdsByCollaborator({
+              collaborator: { groupId: modelGroupId },
+              resourceType: PerResourceTypeEnum.model,
+              tx
+            })
+          ).toEqual([]);
+        },
+        { repos: [ResourcePermissionRepoToken] }
+      );
+
+      // 跨 1000 条分片边界（1001 个 resourceId）：第二个团队仅命中尾片第 1001 个资源，返回去重后的全部受影响团队
+      const chunkGroupId = createEntityId();
+      const tailTeamId = createEntityId();
+      const nonModelTailTeamId = createEntityId();
+      const crossChunkResourceIds = Array.from({ length: 1001 }, () => createEntityId());
+      const firstChunkResourceId = crossChunkResourceIds[0];
+      const tailChunkResourceId = crossChunkResourceIds[1000];
+      await repo.upsertCollaborator({
+        teamId,
+        resourceType: PerResourceTypeEnum.model,
+        resourceId: firstChunkResourceId,
+        collaborator: { groupId: chunkGroupId },
+        permission: ReadRoleVal
+      });
+      await repo.upsertCollaborator({
+        teamId,
+        resourceType: PerResourceTypeEnum.model,
+        resourceId: tailChunkResourceId,
+        collaborator: { groupId: chunkGroupId },
+        permission: ReadRoleVal
+      });
+      await repo.upsertCollaborator({
+        teamId: tailTeamId,
+        resourceType: PerResourceTypeEnum.model,
+        resourceId: tailChunkResourceId,
+        collaborator: { groupId: chunkGroupId },
+        permission: ReadRoleVal
+      });
+      await repo.upsertCollaborator({
+        teamId: nonModelTailTeamId,
+        resourceType: PerResourceTypeEnum.app,
+        resourceId: tailChunkResourceId,
+        collaborator: { groupId: chunkGroupId },
+        permission: ReadRoleVal
+      });
+
+      const crossChunkTeams = await repo.findDistinctTeamIdsByCollaborator({
+        collaborator: { groupId: chunkGroupId },
+        resourceType: PerResourceTypeEnum.model,
+        resourceIds: crossChunkResourceIds
+      });
+      expect([...crossChunkTeams].sort()).toEqual([teamId, tailTeamId].sort());
+      expect(new Set(crossChunkTeams).size).toBe(2);
+
+      await repo.deleteCollaborator({
+        collaborator: { groupId: chunkGroupId }
+      });
+      await repo.deleteCollaborator({
+        teamId: otherTeamId,
+        collaborator: { groupId: modelGroupId },
+        resourceType: PerResourceTypeEnum.app
+      });
       expect(
         await repo.deleteByResource({
           teamId,
@@ -1498,6 +1630,24 @@ describe('ResourcePermissionRepository Mongo-specific behavior, legacy upgrade, 
       });
       expect(deleteByOrg.explain.usesIndex('fg_rp_team_org')).toBe(true);
       expect(deleteByOrg.explain.hasCollscan).toBe(false);
+
+      let capturedTeamPipeline: Parameters<typeof model.aggregate>[0] | undefined;
+      const aggregateSpy = vi.spyOn(model, 'aggregate');
+      try {
+        await repo.findDistinctTeamIdsByCollaborator({
+          collaborator: { groupId },
+          resourceType: PerResourceTypeEnum.collection
+        });
+        capturedTeamPipeline = aggregateSpy.mock.calls[0]?.[0];
+      } finally {
+        aggregateSpy.mockRestore();
+      }
+      expect(capturedTeamPipeline).toBeDefined();
+      const byCollaboratorTeams = inspectMongoExplainResult(
+        await model.aggregate(capturedTeamPipeline ?? []).explain('executionStats')
+      );
+      expect(byCollaboratorTeams.hasStage('IXSCAN')).toBe(true);
+      expect(byCollaboratorTeams.hasCollscan).toBe(false);
     } finally {
       await harness.close();
     }
@@ -1571,6 +1721,13 @@ describe('ResourcePermissionRepository Mongo-specific behavior, legacy upgrade, 
           repo.applyRowMutations({
             teamId,
             operations: [],
+            tx: obTx
+          })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.findDistinctTeamIdsByCollaborator({
+            collaborator: { tmbId: 'invalid-oid' },
+            resourceType: PerResourceTypeEnum.model,
             tx: obTx
           })
         );
@@ -2065,6 +2222,11 @@ describe('ResourcePermissionRepository Mongo-specific behavior, legacy upgrade, 
               teamId: id,
               operations: [],
               tx: fakeTx.session
+            }),
+          () =>
+            repo.findDistinctTeamIdsByCollaborator({
+              collaborator: { tmbId: id },
+              resourceType: PerResourceTypeEnum.model
             }),
           () =>
             repo.deleteCollaborator({
