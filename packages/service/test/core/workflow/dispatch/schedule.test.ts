@@ -184,6 +184,61 @@ it('旧版已投递的循环出口留到本轮结束，恢复后汇合恰好一�
   expect(responses.map((r) => r.nodeId)).toEqual(['choice', 'join']);
 });
 
+it.each([false, true])(
+  '双人审批退回后同轮重审，发货只读取两人的最终选择，旧断点 %s',
+  async (legacy) => {
+    const approvers = ['A', 'B'];
+    const graph = {
+      nodes: [
+        plain('start'),
+        plain('edit'),
+        ...approvers.map((nodeId) => ({ ...select(), nodeId, name: nodeId })),
+        graphNode({
+          id: 'ship',
+          type: Type.toolParams,
+          inputs: approvers.map((key) => graphReference({ key, from: [key, 'selectResult'] })),
+          outputs: approvers
+        })
+      ],
+      edges: [
+        link('start', 'edit'),
+        ...approvers.flatMap((id) => [
+          link('edit', id),
+          link(id, 'edit', 'back'),
+          link(id, 'ship', 'pass')
+        ])
+      ]
+    };
+    const first = await runGraph(structuredClone(graph));
+    const partial = await resume(graph, first, '通过');
+    if (legacy) {
+      // c370fec0f6 在 A 通过、B 待答时已向外投递 A 的出口，并挂起 edit 的跳过传播。
+      const dag = partial.result.workflowSuspendResult!.scopes.root.dag!;
+      delete dag.schedule;
+      dag.edgeStates = {
+        'A|A-source-back|edit|edit-target-left': 'skipped',
+        'A|A-source-pass|ship|ship-target-left': 'active'
+      };
+      dag.skipNodeQueue = [{ id: 'edit', skippedNodeIdList: ['A'] }];
+    }
+    const retry = await resume(graph, partial, '退回');
+    expect(
+      retry.result.workflowSuspendResult?.pendingInterrupts.map((p) => p.sourceNodeId)
+    ).toEqual(approvers);
+    const approved = await resume(graph, retry, '通过');
+    const done = await resume(graph, approved, '通过');
+    expect(done.result.scheduleError).toBeUndefined();
+    expect(
+      [partial, retry, approved, done]
+        .flatMap((run) => run.responses)
+        .filter((r) => r.nodeId === 'ship')
+    ).toHaveLength(1);
+    expect(
+      graphValues(done.result.debugResponse.memoryNodes.find((n) => n.nodeId === 'ship')!)
+    ).toEqual({ A: '通过', B: '通过' });
+  }
+);
+
 it('旧断点和直接单步调试可以从循环中段进入，不重跑已消费的入口', async () => {
   const graph = {
     nodes: [plain('start'), plain('edit'), select(), plain('end')],

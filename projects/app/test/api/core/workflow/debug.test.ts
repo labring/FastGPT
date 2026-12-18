@@ -1,4 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  WorkflowDebugBodySchema,
+  WorkflowDebugResponseSchema
+} from '@fastgpt/global/openapi/core/workflow/api';
 import type { WorkflowCheckpointContext } from '@fastgpt/service/core/workflow/checkpoint/type';
 import { WORKFLOW_INTERRUPT_EXPIRED_ERROR } from '@fastgpt/service/core/workflow/checkpoint/service';
 import { UserError } from '@fastgpt/global/common/error/utils';
@@ -117,6 +121,11 @@ describe('workflow debug API chatId', () => {
     });
     mocks.getWorkflowFinalResponseData.mockReturnValue([]);
     mocks.composeDebugNodeResponseMap.mockReturnValue({});
+  });
+
+  it('marks the legacy skip queue as deprecated in both directions', () => {
+    expect(WorkflowDebugBodySchema.shape.skipNodeQueue.meta()?.deprecated).toBe(true);
+    expect(WorkflowDebugResponseSchema.shape.skipNodeQueue.meta()?.deprecated).toBe(true);
   });
 
   it('passes the upload session chatId to workflow dispatch', async () => {

@@ -1,4 +1,5 @@
-import { it } from 'vitest';
+import { expect, it } from 'vitest';
+import { compileSchedule } from '@fastgpt/service/core/workflow/dispatch/schedule/plan';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { createNode, createEdge } from '../../utils';
 import { exercise } from './exercise';
@@ -79,4 +80,16 @@ it('场景23: userSelect 节点的多选项分支', () => {
   ];
 
   exercise({ nodes, edges, routes: { Select: ['option2'] }, expected: ['Select', 'B', 'End'] });
+});
+
+it('长链编译不依赖 JS 递归深度，每个节点独立调度', () => {
+  const nodes = Array.from({ length: 10000 }, (_, i) =>
+    createNode(String(i), FlowNodeTypeEnum.textEditor)
+  );
+  const edges = nodes
+    .slice(1)
+    .map(({ nodeId }, index) => createEdge({ source: nodes[index].nodeId, target: nodeId }));
+  const { root } = compileSchedule({ nodes, edges, entries: ['0'] });
+  expect(root.cells).toHaveLength(nodes.length);
+  expect(root.cells.at(-1)?.id).toBe('9999');
 });

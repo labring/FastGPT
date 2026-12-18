@@ -2323,6 +2323,8 @@ describe('WorkflowQueue', () => {
 
         // 只有第一条边应该被索引
         expect(result.bySource.get('A')).toHaveLength(1);
+        expect(result.controlEdges).toEqual([edges[0]]);
+        expect(result.controlEdges[0]).toBe(result.bySource.get('A')?.[0]);
         expect(result.bySource.get('A')?.[0].target).toBe('B');
         expect(result.bySource.has('D')).toBe(false);
         expect(result.byTarget.has('C')).toBe(false);

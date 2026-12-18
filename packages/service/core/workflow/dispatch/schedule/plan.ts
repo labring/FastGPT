@@ -245,7 +245,9 @@ export function compileSchedule({
     for (const cell of cells) {
       if (!cell.inner.length || cell.trap) continue;
       const decisions = new Set(cell.outputs.filter((e) => !owner.has(e.id)).map((e) => e.source));
-      const heads = new Set(cell.inputs.map((e) => e.target));
+      // 恢复或调试的虚拟入口只负责唤醒首轮。有真实入边时，不能据此把普通前向边切成回边。
+      const incoming = cell.inputs.filter((e) => e.edge);
+      const heads = new Set((incoming.length ? incoming : cell.inputs).map((e) => e.target));
       if (!heads.size) heads.add(cell.id);
       const decision = decisions.values().next().value;
       // 单一互斥出口在判定点切分，多入口交叉循环在入口切分。回连按完整一轮合并。

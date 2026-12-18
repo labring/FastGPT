@@ -206,12 +206,7 @@ export class WorkflowQueue {
   private stopSignal?: AbortSignal;
   private closed = false; // 队列收尾后封锁迟到副作用标记
 
-  // Buffer
-  // 可以根据 nodeId 获取所有的 source 边和 target 边
-  private edgeIndex = {
-    bySource: new Map<string, RuntimeEdgeItemType[]>(),
-    byTarget: new Map<string, RuntimeEdgeItemType[]>()
-  };
+  private readonly edgeIndex: ReturnType<typeof WorkflowQueue.buildEdgeIndex>;
   // 引用来源需要经过工具挂载边，普通调度索引不包含这些边。
   private referenceGraph?: ReturnType<typeof createRuntimeReferenceGraph>;
   private isStopping(workflowContext = getWorkflowContext()) {
@@ -451,7 +446,7 @@ export class WorkflowQueue {
   }
 
   /** 返回本层从断点恢复时应当直接派发的入口节点 ID（含根无出边简单 Agent 轻量化恢复）。 */
-  getResumeDispatchNodeIds(): string[] {
+  private getResumeDispatchNodeIds(): string[] {
     if (this.isDebugMode) return [];
     if (this.dispatchedPausedNodes.size > 0) {
       return Array.from(this.dispatchedPausedNodes.keys());
@@ -470,15 +465,14 @@ export class WorkflowQueue {
     return [];
   }
 
-  /* ===== utils ===== */
-  // 一次性构建edge索引 - O(m)
+  /** 计划、派发和断点共用同一批控制边。工具展开只改变挂载边。 */
   static buildEdgeIndex({ runtimeEdges }: { runtimeEdges: RuntimeEdgeItemType[] }) {
     const edgeIndex = {
+      controlEdges: filterWorkflowEdges(runtimeEdges),
       bySource: new Map<string, RuntimeEdgeItemType[]>(),
       byTarget: new Map<string, RuntimeEdgeItemType[]>()
     };
-    const filteredEdges = filterWorkflowEdges(runtimeEdges);
-    filteredEdges.forEach((edge) => {
+    for (const edge of edgeIndex.controlEdges) {
       if (!edgeIndex.bySource.has(edge.source)) {
         edgeIndex.bySource.set(edge.source, []);
       }
@@ -488,7 +482,7 @@ export class WorkflowQueue {
         edgeIndex.byTarget.set(edge.target, []);
       }
       edgeIndex.byTarget.get(edge.target)!.push(edge);
-    });
+    }
 
     return edgeIndex;
   }
@@ -558,8 +552,11 @@ export class WorkflowQueue {
             ? resume
             : entryIds);
       if (!cursor && !entries.length) return;
-      const edges = filterWorkflowEdges(this.data.runtimeEdges);
-      const plan = compileSchedule({ nodes: this.data.runtimeNodes, edges, entries });
+      const plan = compileSchedule({
+        nodes: this.data.runtimeNodes,
+        edges: this.edgeIndex.controlEdges,
+        entries
+      });
       const schedule = new WorkflowSchedule(entries, budget, (ids, carry) => {
         const inputs = carry?.size
           ? mergeNodeOutputs({
@@ -1738,7 +1735,7 @@ export class WorkflowQueue {
 
     if (!this.isDebugMode && !isLightweightRootAgentAsk) {
       const edgeStates: SparseEdgeStateMap = {};
-      for (const edge of filterWorkflowEdges(this.data.runtimeEdges)) {
+      for (const edge of this.edgeIndex.controlEdges) {
         if (edge.status === 'active' || edge.status === 'skipped') {
           edgeStates[encodeEdgeStateKey(edge)] = edge.status;
         }
