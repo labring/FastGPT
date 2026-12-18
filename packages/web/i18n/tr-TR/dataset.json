@@ -312,6 +312,7 @@
   "data_indexing_cannot_modify": "Veri dizinleniyor, şu an değiştirilemez",
   "training.delete_rebuild_data_title": "Yeniden oluşturulan veri silinsin mi?",
   "training.delete_rebuild_data_content": "Bu yeniden oluşturma görevini silmek, orijinal veriyi ve tüm dizinlerini de siler ve geri alınamaz. Silinsin mi?",
+  "training.unknown_status_not_editable": "Bilinmeyen durumdaki eğitim görevlerinde işlem yapılamaz",
   "process.Synonym_Rebuild": "Eş anlamlıları yeniden oluşturma",
   "data_index_status_synonym_pending": "Eş anlamlılar yeniden oluşturulacak",
   "data_index_status_synonym_running": "Eş anlamlılar yeniden oluşturuluyor",

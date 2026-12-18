@@ -317,6 +317,7 @@
   "data_indexing_cannot_modify": "Data is being indexed and cannot be modified at this time",
   "training.delete_rebuild_data_title": "Delete rebuild data?",
   "training.delete_rebuild_data_content": "Deleting this rebuild task also permanently deletes the original data and all its indexes. Continue?",
+  "training.unknown_status_not_editable": "Operations on training tasks with an unknown status are not supported",
   "process.Synonym_Rebuild": "Synonym rebuild",
   "data_index_status_synonym_pending": "Pending synonym rebuild",
   "data_index_status_synonym_running": "Rebuilding synonyms",

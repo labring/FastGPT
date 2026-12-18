@@ -20,6 +20,7 @@ import { EvaluationStatusEnum } from '@fastgpt/global/core/app/evaluation/consta
 import { EvaluationRecoveryRepoToken } from '@fastgpt/dal/db/repos/evaluationRecovery/repo';
 import { evaluationRecoveryMongoCollection } from '../../../db/repos/evaluationRecovery/mongo/schema';
 import { DatasetTrainingErrorRepoToken } from '@fastgpt/dal/db/repos/datasetTrainingError/repo';
+import { DatasetTrainingErrorItemReadSchema } from '@fastgpt/dal/db/repos/datasetTrainingError/repo.type';
 import { DAL_MONGO_COLLECTION_NAMES } from '../../../db/repos/_catalog/mongoCollectionNames';
 import { datasetCollectionMongoCollection } from '../../../db/repos/datasetCollection/mongo/schema';
 import { datasetQaTrainingMongoCollection } from '../../../db/repos/datasetQaTraining/mongo/schema';
@@ -609,6 +610,98 @@ describe('CQRS DatasetTrainingErrorRepository live Mongo contract', () => {
         }))
       }).list[0].items
     ).toHaveLength(5);
+  });
+
+  it('degrades unknown persisted collection.type, item.mode, and pausedStatus instead of dropping or corrupting error views', async () => {
+    const repo = injectRepo(DatasetTrainingErrorRepoToken);
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    const datasetId = createEntityId();
+    const unknownTypeColId = createEntityId();
+
+    await harness.insertRawRow({
+      collection: DAL_MONGO_COLLECTION_NAMES.datasetCollections,
+      doc: {
+        _id: new Types.ObjectId(unknownTypeColId),
+        teamId: new Types.ObjectId(teamId),
+        tmbId: new Types.ObjectId(tmbId),
+        datasetId: new Types.ObjectId(datasetId),
+        name: 'Future Source Doc',
+        type: 'future_source_v2'
+      }
+    });
+    await harness.insertRawRow({
+      collection: DAL_MONGO_COLLECTION_NAMES.datasetDatas,
+      doc: {
+        _id: new Types.ObjectId(),
+        teamId: new Types.ObjectId(teamId),
+        tmbId: new Types.ObjectId(tmbId),
+        datasetId: new Types.ObjectId(datasetId),
+        collectionId: new Types.ObjectId(unknownTypeColId),
+        indexStatus: DatasetDataIndexStageEnum.index,
+        indexError: true,
+        indexErrorMsg: 'future collection error',
+        q: 'chunk-in-future-collection',
+        chunkIndex: 0,
+        indexes: []
+      }
+    });
+
+    const colPage = await repo.getCollectionPage({
+      scope: { teamId, datasetId },
+      offset: 0,
+      limit: 10,
+      itemLimit: 10
+    });
+    expect(colPage.total).toBe(1);
+    expect(colPage.list).toHaveLength(1);
+    expect(colPage.list[0].collection.type).toBe(UNKNOWN_ENUM_VALUE);
+    expect(colPage.list[0].items).toHaveLength(1);
+    expect(
+      GetDatasetTrainingErrorResponseSchema.parse({
+        total: colPage.total,
+        list: colPage.list.map(({ collection, items, errorCount }) => ({
+          collection: {
+            _id: collection._id,
+            collectionId: collection._id,
+            name: collection.name,
+            type: collection.type
+          },
+          items,
+          errorCount,
+          hasMoreItems: items.length < errorCount
+        }))
+      }).list[0].collection.type
+    ).toBe(UNKNOWN_ENUM_VALUE);
+
+    const parsedUnknownItem = DatasetTrainingErrorItemReadSchema.parse({
+      _id: createEntityId(),
+      teamId,
+      tmbId,
+      datasetId,
+      collectionId: unknownTypeColId,
+      expireAt: new Date(0),
+      lockTime: new Date(0),
+      mode: 'future_mode_v2',
+      pausedStatus: 'paused_future_quota',
+      indexes: []
+    });
+    expect(parsedUnknownItem.mode).toBe(UNKNOWN_ENUM_VALUE);
+    expect(parsedUnknownItem.pausedStatus).toBeUndefined();
+
+    const parsedNullPaused = DatasetTrainingErrorItemReadSchema.parse({
+      _id: createEntityId(),
+      teamId,
+      tmbId,
+      datasetId,
+      collectionId: unknownTypeColId,
+      expireAt: new Date(0),
+      lockTime: new Date(0),
+      mode: TrainingModeEnum.parse,
+      pausedStatus: null,
+      indexes: []
+    });
+    expect(parsedNullPaused.pausedStatus).toBeUndefined();
   });
 });
 

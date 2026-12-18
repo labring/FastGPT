@@ -8,6 +8,7 @@ import {
   CreateDatasetQaTrainingWriteSchema,
   DatasetQaTrainingCountsReadSchema,
   DatasetQaTrainingDomainReadSchema,
+  DatasetQaTrainingStatusSchema,
   MAX_DATASET_QA_TRAINING_LIST_LIMIT,
   type CreateDatasetQaTrainingWriteInput,
   type DatasetQaTrainingCounts,
@@ -93,6 +94,11 @@ export class MongoDatasetQaTrainingRepository
     return filter;
   }
 
+  /** 暂停编辑（includeActive=true）仅放行已知可编辑状态及历史缺省/null，严禁命中高版本未知状态。 */
+  private buildEditableStatusFilter(includeActive: boolean) {
+    return includeActive ? { $in: [...DatasetQaTrainingStatusSchema.options, null] } : 'error';
+  }
+
   async findById({
     id,
     scope,
@@ -135,10 +141,10 @@ export class MongoDatasetQaTrainingRepository
       id: taskId,
       teamId,
       datasetId,
-      collectionId,
-      ...(includeActive ? {} : { status: 'error' })
+      collectionId
     });
     if (!filter) return null;
+    filter.status = this.buildEditableStatusFilter(includeActive);
 
     const doc = await this.model.findOne(filter, DATASET_QA_TRAINING_PROJECTION, readOpts).lean();
     return this.parseNullable(doc);
@@ -354,10 +360,10 @@ export class MongoDatasetQaTrainingRepository
       id: taskId,
       teamId,
       datasetId,
-      collectionId,
-      ...(includeActive ? {} : { status: 'error' })
+      collectionId
     });
     if (!filter) return 0;
+    filter.status = this.buildEditableStatusFilter(includeActive);
 
     const res = await this.model.updateMany(
       filter,

@@ -2,10 +2,10 @@ import z from 'zod';
 import { EntityIdSchema, type EntityId } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import {
-  DatasetCollectionTypeEnum,
-  TrainingModeEnum
-} from '@fastgpt/global/core/dataset/constants';
-import { DatasetCollectionTrainingPausedStatusSchema } from '@fastgpt/global/core/dataset/type';
+  DatasetCollectionTrainingPausedStatusOptionalReadSchema,
+  DatasetCollectionTypeReadSchema,
+  TrainingModeReadSchema
+} from '@fastgpt/global/core/dataset/type';
 import {
   TolerantDraftIndexesReadSchema,
   TolerantImageDescMapReadSchema,
@@ -19,7 +19,7 @@ export const MAX_DATASET_TRAINING_ERROR_PAGE_LIMIT = 500;
 export const DatasetTrainingErrorCollectionReadSchema = z.object({
   _id: EntityIdSchema,
   name: z.string(),
-  type: z.enum(DatasetCollectionTypeEnum),
+  type: DatasetCollectionTypeReadSchema,
   fileId: optionalNullToUndefined(z.string()),
   rawLink: optionalNullToUndefined(z.string()),
   externalFileId: optionalNullToUndefined(z.string()),
@@ -42,7 +42,7 @@ export const DatasetTrainingErrorItemReadSchema = z.object({
   collectionId: EntityIdSchema,
   expireAt: PersistedDateSchema,
   lockTime: PersistedDateSchema,
-  mode: z.enum(TrainingModeEnum),
+  mode: TrainingModeReadSchema,
   dataId: optionalNullToUndefined(EntityIdSchema),
   q: nullishToDefault(z.string(), () => ''),
   a: nullishToDefault(z.string(), () => ''),
@@ -58,7 +58,7 @@ export const DatasetTrainingErrorItemReadSchema = z.object({
   billId: optionalNullToUndefined(z.string()),
   userId: optionalNullToUndefined(EntityIdSchema),
   /** 若因集合处于额度暂停态而呈现阻塞状态（非显式处理失败），透出对应暂停原因；由领域 Service 负责映射国际化提示文案。 */
-  pausedStatus: optionalNullToUndefined(DatasetCollectionTrainingPausedStatusSchema)
+  pausedStatus: DatasetCollectionTrainingPausedStatusOptionalReadSchema
 });
 export type DatasetTrainingErrorItemDTO = z.infer<typeof DatasetTrainingErrorItemReadSchema>;
 

@@ -10,7 +10,10 @@ import {
   UpdateTrainingDataResponseSchema,
   type UpdateTrainingDataResponse
 } from '@fastgpt/global/openapi/core/dataset/training/api';
+import { ApiHttpError } from '@fastgpt/service/common/http/apiError';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
+import { i18nT } from '@fastgpt/global/common/i18n/utils';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { TrainingModeEnum } from '@fastgpt/global/core/dataset/constants';
 import { DatasetAuditEventEnum } from '@fastgpt/global/core/dataset/audit/constants/event';
 import { addAuditLog } from '@fastgpt/service/support/user/audit/util';
@@ -155,6 +158,11 @@ async function handler(req: ApiRequestProps): Promise<UpdateTrainingDataResponse
     (q !== undefined || a !== undefined || chunkIndex !== undefined)
   ) {
     return Promise.reject('重建任务不支持编辑正文');
+  }
+
+  // 高版本未知状态的 QA 任务仅保留读容错，写/重试入口显式拒绝，避免把未知状态改写回 active。
+  if (data.mode === TrainingModeEnum.qa && data.status === UNKNOWN_ENUM_VALUE) {
+    throw new ApiHttpError(409, i18nT('dataset:training.unknown_status_not_editable'));
   }
 
   // 同步原地替换待清空窗口禁止编辑历史失败分块，入口先拦截避免多传内联图片到 S3，事务内 lockTrainingForRetry 兜底防竞态。
