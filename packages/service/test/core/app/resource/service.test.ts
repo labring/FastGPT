@@ -735,7 +735,12 @@ describe('prepareAppWorkflowResources', () => {
               name: 'Chat',
               flowNodeType: FlowNodeTypeEnum.chatNode,
               inputs: [
-                { key, value: '{{selectedModel}}', renderTypeList: [FlowNodeInputTypeEnum.hidden] }
+                {
+                  key,
+                  label: 'Model',
+                  value: '{{selectedModel}}',
+                  renderTypeList: [FlowNodeInputTypeEnum.hidden]
+                }
               ],
               outputs: []
             }
@@ -1188,7 +1193,7 @@ describe('prepareAppWorkflowResources', () => {
       config: { maxContext: 4096, maxResponse: 1024, quoteMaxToken: 1024 }
     });
     const restrictedHandle = createModelHandle({
-      models: [model, privateModel, anotherPrivateModel],
+      models: [model as any, privateModel, anotherPrivateModel],
       defaultModels: {},
       configuredDefaultModelIds: {},
       revision: 1,
@@ -1854,5 +1859,183 @@ describe('prepareAppWorkflowResources', () => {
     } finally {
       schemaDetailSpy.mockRestore();
     }
+  });
+
+  it('A1: includes default rerank in snapshot only when static multi-embedding datasets exist and publisher is authorized', async () => {
+    const teamId = new Types.ObjectId().toHexString();
+    const tmbId = new Types.ObjectId().toHexString();
+    const datasetRepo = injectRepo(DatasetRepoToken);
+    const dsA = await datasetRepo.create({
+      data: {
+        teamId,
+        tmbId,
+        name: 'Embed A KB',
+        vectorModelId: '507f1f77bcf86cd7994390a1',
+        vectorModel: 'bge-m3'
+      }
+    });
+    const dsB = await datasetRepo.create({
+      data: {
+        teamId,
+        tmbId,
+        name: 'Embed B KB',
+        vectorModelId: '507f1f77bcf86cd7994390a2',
+        vectorModel: 'text-embedding-3'
+      }
+    });
+    const dsSameA = await datasetRepo.create({
+      data: {
+        teamId,
+        tmbId,
+        name: 'Embed A2 KB',
+        vectorModelId: '507f1f77bcf86cd7994390a1',
+        vectorModel: 'bge-m3'
+      }
+    });
+    const defaultRerankId = '507f1f77bcf86cd7994390ff';
+
+    const createHandle = (allowDefaultRerank: boolean) =>
+      ({
+        findModelData: (ref: { modelId?: string }) =>
+          ref.modelId ? { modelId: ref.modelId } : undefined,
+        getDefaultModelData: (
+          type: string,
+          opts?: { authorizedIds?: ReadonlySet<string>; optional?: boolean }
+        ) => {
+          if (type !== 'rerank') return undefined;
+          if (!allowDefaultRerank) return undefined;
+          if (opts?.authorizedIds && !opts.authorizedIds.has(defaultRerankId)) return undefined;
+          return {
+            modelId: defaultRerankId,
+            model: 'bge-reranker',
+            name: 'Default Rerank',
+            type: 'rerank',
+            scope: 'system',
+            isActive: true,
+            config: {}
+          };
+        }
+      }) as any;
+
+    const buildDatasetSearchNode = ({
+      datasets,
+      searchMode = 'embedding',
+      usingReRank = false
+    }: {
+      datasets: string[];
+      searchMode?: string;
+      usingReRank?: boolean;
+    }): StoreNodeItemType[] => [
+      {
+        nodeId: 'dataset-search-1',
+        name: 'Dataset Search',
+        flowNodeType: FlowNodeTypeEnum.datasetSearchNode,
+        inputs: [
+          {
+            key: NodeInputKeyEnum.datasetSelectList,
+            label: 'Datasets',
+            renderTypeList: [FlowNodeInputTypeEnum.selectDataset],
+            value: datasets.map((datasetId) => ({ datasetId }))
+          },
+          {
+            key: NodeInputKeyEnum.datasetSearchMode,
+            label: 'Mode',
+            renderTypeList: [FlowNodeInputTypeEnum.hidden],
+            value: searchMode
+          },
+          {
+            key: NodeInputKeyEnum.datasetSearchUsingReRank,
+            label: 'Rerank',
+            renderTypeList: [FlowNodeInputTypeEnum.hidden],
+            value: usingReRank
+          }
+        ],
+        outputs: []
+      }
+    ];
+
+    // 1. 跨模型 datasetSearchNode + 发布者有默认 Rerank 权限 -> 快照收录默认 Rerank
+    const authorizedResult = await inspectAppResourcesWithToolModels({
+      nodes: buildDatasetSearchNode({ datasets: [String(dsA._id), String(dsB._id)] }),
+      teamId,
+      tmbId,
+      isRoot: true,
+      modelHandle: createHandle(true),
+      authorizedIds: new Set([defaultRerankId])
+    });
+    expect(authorizedResult.resources).toEqual(
+      expect.arrayContaining([
+        { type: 'dataset', id: String(dsA._id) },
+        { type: 'dataset', id: String(dsB._id) },
+        { type: 'model', id: defaultRerankId }
+      ])
+    );
+
+    // 2. 发布者无默认 Rerank 权限 -> 不强塞默认 Rerank，避免阻断可降级 RRF 的发布
+    const unauthorizedResult = await inspectAppResourcesWithToolModels({
+      nodes: buildDatasetSearchNode({ datasets: [String(dsA._id), String(dsB._id)] }),
+      teamId,
+      tmbId,
+      modelHandle: createHandle(true),
+      authorizedIds: new Set()
+    });
+    expect(unauthorizedResult.resources.some((r) => r.type === 'model')).toBe(false);
+
+    // 3. 同模型多库 / fullTextRecall / 显式开启 usingReRank -> 不追加自动默认 Rerank
+    const sameModelResult = await inspectAppResourcesWithToolModels({
+      nodes: buildDatasetSearchNode({ datasets: [String(dsA._id), String(dsSameA._id)] }),
+      teamId,
+      tmbId,
+      isRoot: true,
+      modelHandle: createHandle(true),
+      authorizedIds: new Set([defaultRerankId])
+    });
+    expect(sameModelResult.resources.some((r) => r.type === 'model')).toBe(false);
+
+    const fullTextResult = await inspectAppResourcesWithToolModels({
+      nodes: buildDatasetSearchNode({
+        datasets: [String(dsA._id), String(dsB._id)],
+        searchMode: 'fullTextRecall'
+      }),
+      teamId,
+      tmbId,
+      isRoot: true,
+      modelHandle: createHandle(true),
+      authorizedIds: new Set([defaultRerankId])
+    });
+    expect(fullTextResult.resources.some((r) => r.type === 'model')).toBe(false);
+
+    // 4. Agent datasetParams 跨模型同样补录默认 Rerank
+    const agentDatasetParamsNodes: StoreNodeItemType[] = [
+      {
+        nodeId: 'agent-legacy',
+        name: 'Agent',
+        flowNodeType: FlowNodeTypeEnum.agent,
+        inputs: [
+          {
+            key: NodeInputKeyEnum.datasetParams,
+            label: 'Dataset Params',
+            renderTypeList: [FlowNodeInputTypeEnum.hidden],
+            value: {
+              datasets: [{ datasetId: String(dsA._id) }, { datasetId: String(dsB._id) }],
+              searchMode: 'mixedRecall',
+              usingReRank: false
+            }
+          }
+        ],
+        outputs: []
+      }
+    ];
+    const agentResult = await inspectAppResourcesWithToolModels({
+      nodes: agentDatasetParamsNodes,
+      teamId,
+      tmbId,
+      isRoot: true,
+      modelHandle: createHandle(true),
+      authorizedIds: new Set([defaultRerankId])
+    });
+    expect(agentResult.resources).toEqual(
+      expect.arrayContaining([{ type: 'model', id: defaultRerankId }])
+    );
   });
 });

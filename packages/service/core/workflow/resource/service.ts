@@ -6,11 +6,12 @@ import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
+import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { isModelConfigError } from '@fastgpt/global/common/error/model';
 import { UserError } from '@fastgpt/global/common/error/utils';
-import type { AIModelDataType } from '@fastgpt/global/core/ai/model/schema';
+import type { AIModelDataType, RerankModelDataType } from '@fastgpt/global/core/ai/model/schema';
 import { isTeamModel } from '@fastgpt/global/core/ai/model/utils';
-import { isValidEntityId } from '@fastgpt/global/common/string/entityId';
+import { isValidEntityId, normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { AgentSkillSourceEnum } from '@fastgpt/global/core/ai/skill/constants';
 import type { AppEntityType, AppResourceType } from '@fastgpt/global/core/app/type';
 import type { WorkflowResourceContext } from '@fastgpt/global/core/workflow/runtime/type';
@@ -167,23 +168,127 @@ export const loadWorkflowModelResource = async <
   }
 };
 
+/** 仅对自动重排解析阶段的成员/模型权限异常优雅降级 RRF，数据库/Redis 等基础设施异常继续上抛。 */
+const isAutoRerankAuthFallbackError = (error: unknown): boolean => {
+  if (error instanceof UserError) return true;
+  if (error === TeamErrEnum.unAuthTeam || error === ModelErrEnum.unAuthModel) return true;
+  if (typeof error === 'object' && error !== null) {
+    const statusText = 'statusText' in error ? error.statusText : undefined;
+    const message = 'message' in error ? error.message : undefined;
+    if (
+      statusText === TeamErrEnum.unAuthTeam ||
+      statusText === ModelErrEnum.unAuthModel ||
+      message === TeamErrEnum.unAuthTeam ||
+      message === ModelErrEnum.unAuthModel
+    ) {
+      return true;
+    }
+  }
+  return false;
+};
+
 /**
- * 读取工作流使用的知识库。
+ * 跨 Embedding 模型知识库联合检索时，按「发布快照优先 → 运行人个人 ACL 回退 → 优雅降级 RRF」解析可选系统默认 Rerank：
+ * 1. 先查应用目录默认 Rerank，命中当前 WorkflowResourceContext 快照且团队归属合法时直接放行（不依赖 userInfo.tmbId）；
+ * 2. 未命中快照时（如动态引用变量传多库、老版本快照），若无运行人成员身份且非 root，直接返回 undefined 降级 RRF；
+ * 3. 否则回退查运行人有权使用的默认 Rerank；成员失效/无权限（UserError / unAuthTeam / unAuthModel）降级为 undefined，基础设施异常继续上抛。
+ */
+export const loadWorkflowAutoRerankModelResource = async ({
+  appTeamId,
+  userInfo,
+  modelHandle
+}: {
+  appTeamId: string;
+  userInfo: WorkflowResourceUserInfo;
+  modelHandle?: ModelHandle;
+}): Promise<RerankModelDataType | undefined> => {
+  const appHandle = modelHandle ?? (await getTeamModelHandle({ teamId: appTeamId }));
+  const context = getWorkflowResourceContext();
+
+  // 1. 快照优先：发布时已收录默认 Rerank 快照则直接放行，兼容匿名外链、定时任务与普通成员。
+  const snapshotCandidate = appHandle.getDefaultModelData('rerank', { optional: true });
+  if (
+    snapshotCandidate &&
+    (hasWorkflowResource({
+      context,
+      type: 'model',
+      id: normalizeEntityId(snapshotCandidate.modelId)
+    }) ||
+      hasWorkflowResource({ context, type: 'model', id: snapshotCandidate.modelId }))
+  ) {
+    if (
+      context?.teamId &&
+      isTeamModel(snapshotCandidate) &&
+      String(snapshotCandidate.teamId) !== context.teamId
+    ) {
+      return undefined;
+    }
+    return snapshotCandidate;
+  }
+
+  // 2. 未命中快照且无运行人成员身份（且非 root）时直接降级 RRF，避免用空 tmbId 触发成员查库。
+  if (!userInfo.tmbId && !context?.isRoot) {
+    return undefined;
+  }
+
+  // 3. 回退运行人个人 ACL 默认 Rerank；成员失效/无权优雅降级，基础设施异常原样上抛。
+  try {
+    const authHandle =
+      !userInfo.teamId || userInfo.teamId === appTeamId
+        ? appHandle
+        : await getTeamModelHandle({ teamId: userInfo.teamId });
+    const actor = {
+      teamId: userInfo.teamId || appTeamId,
+      tmbId: userInfo.tmbId,
+      isRoot: context?.isRoot ?? false
+    };
+    const authorizedIds = await getAuthorizedModelIds({ actor, handle: authHandle });
+    const defaultModel = authHandle.getDefaultModelData('rerank', {
+      authorizedIds,
+      optional: true
+    });
+    if (!defaultModel) return undefined;
+    if (
+      context?.teamId &&
+      isTeamModel(defaultModel) &&
+      String(defaultModel.teamId) !== context.teamId
+    ) {
+      return undefined;
+    }
+    await assertAuthModels({
+      actor,
+      modelIds: [defaultModel.modelId],
+      action: 'use',
+      handle: authHandle
+    });
+    return defaultModel;
+  } catch (error) {
+    if (isAutoRerankAuthFallbackError(error)) {
+      return undefined;
+    }
+    throw error;
+  }
+};
+
+/**
+ * 批量读取工作流使用的全部知识库，按输入去重顺序返回全部已鉴权实体。
  * 全部知识库都核对团队归属，快照只跳过 ACL；未命中快照时按运行人 tmbId 鉴权。
  */
-export const loadWorkflowDatasetResource = async ({
-  datasetId,
-  datasetIds = [datasetId],
+export const loadWorkflowDatasetResources = async ({
+  datasetIds,
   tmbId
 }: {
-  datasetId: string;
-  /** 工作流可能一次使用多个知识库，加载首个实体前需要完整校验未命中快照的知识库权限。 */
-  datasetIds?: string[];
+  datasetIds: string[];
   tmbId?: string;
 }) => {
   const context = getWorkflowResourceContext();
-  const allDatasetIds = Array.from(new Set([datasetId, ...datasetIds]));
-  // 先检查全部未命中项的权限；只需要首个实体来确定检索使用的向量模型。
+  const allDatasetIds = Array.from(
+    new Set(datasetIds.map((id) => normalizeEntityId(String(id).trim())))
+  ).filter(Boolean);
+  if (allDatasetIds.length === 0) {
+    return [];
+  }
+
   const uncheckedDatasetIds = allDatasetIds.filter(
     (id) => !hasWorkflowResource({ context, type: 'dataset', id })
   );
@@ -216,10 +321,38 @@ export const loadWorkflowDatasetResource = async ({
           ids: snapshotIds.map(String),
           ...(context?.teamId ? { teamId: String(context.teamId) } : {})
         });
-  const snapshotDatasets = new Map(datasets.map((dataset) => [String(dataset._id), dataset]));
-  if (snapshotIds.some((id) => !snapshotDatasets.has(id))) throw DatasetErrEnum.unExist;
-  const firstIndex = uncheckedDatasetIds.indexOf(datasetId);
-  return firstIndex !== -1 ? authorizedDatasets[firstIndex] : snapshotDatasets.get(datasetId)!;
+  const datasetMap = new Map<
+    string,
+    (typeof datasets)[number] | (typeof authorizedDatasets)[number]
+  >(datasets.map((dataset) => [normalizeEntityId(String(dataset._id)), dataset]));
+  if (snapshotIds.some((id) => !datasetMap.has(id))) throw DatasetErrEnum.unExist;
+
+  uncheckedDatasetIds.forEach((id, index) => {
+    datasetMap.set(id, authorizedDatasets[index]);
+  });
+
+  return allDatasetIds.map((id) => datasetMap.get(id)!);
+};
+
+/**
+ * 读取工作流使用的知识库（兼容单库返回入口）。
+ * 全部知识库都核对团队归属，快照只跳过 ACL；未命中快照时按运行人 tmbId 鉴权。
+ */
+export const loadWorkflowDatasetResource = async ({
+  datasetId,
+  datasetIds = [datasetId],
+  tmbId
+}: {
+  datasetId: string;
+  /** 工作流可能一次使用多个知识库，加载首个实体前需要完整校验未命中快照的知识库权限。 */
+  datasetIds?: string[];
+  tmbId?: string;
+}) => {
+  const datasets = await loadWorkflowDatasetResources({
+    datasetIds: [datasetId, ...datasetIds],
+    tmbId
+  });
+  return datasets[0];
 };
 
 /**

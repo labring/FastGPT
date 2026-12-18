@@ -6,8 +6,10 @@ import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollect
 import type { DatasetCollectionRepository } from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
 import type { DatasetSearchParams } from '@fastgpt/global/core/dataset/search/type';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
+import { UserError } from '@fastgpt/global/common/error/utils';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
+import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { search } from '@fastgpt/service/core/dataset/search/service';
 import { createDatasetSearchRuntime } from '@fastgpt/service/core/dataset/search/runtime';
@@ -37,6 +39,24 @@ import type { InvokeSessionType } from '@fastgpt/service/support/invoke/type';
 const logger = getLogger(LogCategories.MODULE.DATASET.DATA);
 const defaultDatasetRepo = injectRepo(DatasetRepoToken);
 const defaultDatasetCollectionRepo = injectRepo(DatasetCollectionRepoToken);
+
+const isAutoRerankAuthFallbackError = (error: unknown): boolean => {
+  if (error instanceof UserError) return true;
+  if (error === TeamErrEnum.unAuthTeam || error === ModelErrEnum.unAuthModel) return true;
+  if (typeof error === 'object' && error !== null) {
+    const statusText = 'statusText' in error ? error.statusText : undefined;
+    const message = 'message' in error ? error.message : undefined;
+    if (
+      statusText === TeamErrEnum.unAuthTeam ||
+      statusText === ModelErrEnum.unAuthModel ||
+      message === TeamErrEnum.unAuthTeam ||
+      message === ModelErrEnum.unAuthModel
+    ) {
+      return true;
+    }
+  }
+  return false;
+};
 
 /**
  * 组装反向调用场景的知识库检索运行时适配：
@@ -122,7 +142,7 @@ export const createInvokeDatasetSearchRuntime = ({
         return Array.from(new Set([...uncheckedReadable, ...snapshotCollectionIds]));
       }
     },
-    resolveModels: async ({ actor, datasets, rerank, queryExtension }) => {
+    resolveModels: async ({ actor, datasets, rerank, queryExtension, allowAutoRerank = false }) => {
       const handle = modelHandle ?? (await getTeamModelHandle({ teamId: actor.teamId }));
       const hasUncheckedDataset = datasets.some(
         (dataset) => !isAuthorizedDataset(String(dataset._id))
@@ -154,18 +174,19 @@ export const createInvokeDatasetSearchRuntime = ({
           (rerank.enabled && !isPreAuthorizedRerankModel) ||
           (queryExtension.enabled && !isPreAuthorizedExtensionModel));
 
-      const modelActor = needMemberModelAuth
-        ? actor.isRoot
+      const loadMemberModelAuth = async () => {
+        const nextActor = actor.isRoot
           ? actor
           : {
               ...actor,
               teamPermission: (await getTmbInfoByTmbId({ tmbId: actor.tmbId })).permission
-            }
-        : undefined;
-      const authorizedIds =
-        needMemberModelAuth && modelActor
-          ? await getAuthorizedModelIds({ actor: modelActor, handle })
-          : undefined;
+            };
+        const nextAuthorizedIds = await getAuthorizedModelIds({ actor: nextActor, handle });
+        return { modelActor: nextActor, authorizedIds: nextAuthorizedIds };
+      };
+      const initialMemberAuth = needMemberModelAuth ? await loadMemberModelAuth() : undefined;
+      const modelActor = initialMemberAuth?.modelActor;
+      const authorizedIds = initialMemberAuth?.authorizedIds;
 
       const embeddings = datasets.map((dataset) => {
         const isSnapshotDataset = isAuthorizedDataset(String(dataset._id));
@@ -175,7 +196,7 @@ export const createInvokeDatasetSearchRuntime = ({
         });
       });
 
-      const rerankModel = rerank.enabled
+      const explicitRerankModel = rerank.enabled
         ? isPreAuthorizedRerankModel
           ? handle.getModelData({ modelId: rerank.modelId }, { type: 'rerank' })
           : handle.getModelData(
@@ -199,8 +220,8 @@ export const createInvokeDatasetSearchRuntime = ({
 
       if (!allowMemberAclFallback) {
         const hasUnauthorizedResolvedModel =
-          (rerankModel &&
-            !authorizedModelIdSet.has(normalizeEntityId(rerankModel.modelId.trim()))) ||
+          (explicitRerankModel &&
+            !authorizedModelIdSet.has(normalizeEntityId(explicitRerankModel.modelId.trim()))) ||
           (extensionModel &&
             !authorizedModelIdSet.has(normalizeEntityId(extensionModel.modelId.trim())));
         if (hasUnauthorizedResolvedModel) {
@@ -209,7 +230,7 @@ export const createInvokeDatasetSearchRuntime = ({
       }
 
       const modelIdsToAuth = [
-        isPreAuthorizedRerankModel ? undefined : rerankModel?.modelId,
+        isPreAuthorizedRerankModel ? undefined : explicitRerankModel?.modelId,
         isPreAuthorizedExtensionModel ? undefined : extensionModel?.modelId
       ].filter((id): id is string => Boolean(id));
 
@@ -222,9 +243,45 @@ export const createInvokeDatasetSearchRuntime = ({
         });
       }
 
+      // 跨 Embedding 模型未显式开启重排时尝试自动解析默认 Rerank：
+      // 统一先查快照白名单（命中 authorizedModelIdSet 时匿名外链与已认证成员均直接放行），
+      // 未命中且允许成员 ACL 回退时再查运行成员默认模型，成员失效/无权限优雅降级 RRF，基础设施异常原样上抛。
+      const hasMultipleEmbeddings = new Set(embeddings.map((model) => model.modelId)).size >= 2;
+      let autoRerankModel = undefined;
+      if (!rerank.enabled && allowAutoRerank && hasMultipleEmbeddings) {
+        const snapshotCandidate = handle.getDefaultModelData('rerank', { optional: true });
+        if (
+          snapshotCandidate &&
+          authorizedModelIdSet.has(normalizeEntityId(snapshotCandidate.modelId.trim()))
+        ) {
+          autoRerankModel = snapshotCandidate;
+        } else if (allowMemberAclFallback) {
+          try {
+            const memberAuth = initialMemberAuth ?? (await loadMemberModelAuth());
+            const candidate = handle.getDefaultModelData('rerank', {
+              authorizedIds: memberAuth.authorizedIds,
+              optional: true
+            });
+            if (candidate) {
+              await assertAuthModels({
+                actor: memberAuth.modelActor,
+                handle,
+                modelIds: [candidate.modelId],
+                action: 'use'
+              });
+              autoRerankModel = candidate;
+            }
+          } catch (error) {
+            if (!isAutoRerankAuthFallbackError(error)) {
+              throw error;
+            }
+          }
+        }
+      }
+
       return {
         embeddings,
-        rerank: rerankModel,
+        rerank: explicitRerankModel ?? autoRerankModel,
         queryExtension: extensionModel,
         imageCaption: findFirstDatasetSearchVlmModel(datasets, handle)
       };

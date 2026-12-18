@@ -348,4 +348,68 @@ describe('createDatasetSearchRuntime', () => {
     expect(mocks.authorized).toHaveBeenCalledExactlyOnceWith({ actor: root, handle });
     expect(mocks.getTmbInfo).not.toHaveBeenCalled();
   });
+
+  it('auto-resolves optional default rerank for multi-embedding search and degrades cleanly when unavailable', async () => {
+    const dataset2 = { ...dataset, _id: 'dataset-2', vectorModelId: 'embedding-2' };
+    const modelHandle = createModelHandle({
+      models: [
+        {
+          modelId: 'embedding',
+          model: 'embedding',
+          name: 'Embedding 1',
+          provider: 'test',
+          scope: ModelScopeEnum.system,
+          type: ModelTypeEnum.embedding,
+          isActive: true,
+          config: { defaultToken: 512, maxToken: 8192, weight: 1 }
+        },
+        {
+          modelId: 'embedding-2',
+          model: 'embedding-2',
+          name: 'Embedding 2',
+          provider: 'test',
+          scope: ModelScopeEnum.system,
+          type: ModelTypeEnum.embedding,
+          isActive: true,
+          config: { defaultToken: 512, maxToken: 8192, weight: 1 }
+        },
+        {
+          modelId: 'default-rerank',
+          model: 'default-rerank',
+          name: 'Default Rerank',
+          provider: 'test',
+          scope: ModelScopeEnum.system,
+          type: ModelTypeEnum.rerank,
+          isActive: true,
+          config: {}
+        }
+      ],
+      configuredDefaultModelIds: { rerank: 'default-rerank' },
+      revision: 0,
+      version: 'test'
+    });
+    mocks.indexModels.mockResolvedValue([dataset, dataset2]);
+
+    // 成员有权使用默认重排 → 自动返回默认重排模型
+    mocks.authorized.mockResolvedValueOnce(new Set(['embedding', 'embedding-2', 'default-rerank']));
+    const withDefault = await createDatasetSearchRuntime({ modelHandle }).resolveModels({
+      actor,
+      datasets: [dataset, dataset2],
+      rerank: { enabled: false },
+      queryExtension: { enabled: false },
+      allowAutoRerank: true
+    });
+    expect(withDefault.rerank?.modelId).toBe('default-rerank');
+
+    // 成员无权使用默认重排 → 优雅降级返回 undefined（不抛错）
+    mocks.authorized.mockResolvedValueOnce(new Set(['embedding', 'embedding-2']));
+    const degraded = await createDatasetSearchRuntime({ modelHandle }).resolveModels({
+      actor,
+      datasets: [dataset, dataset2],
+      rerank: { enabled: false },
+      queryExtension: { enabled: false },
+      allowAutoRerank: true
+    });
+    expect(degraded.rerank).toBeUndefined();
+  });
 });

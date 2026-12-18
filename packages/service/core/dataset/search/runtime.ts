@@ -1,3 +1,6 @@
+import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
+import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
+import { UserError } from '@fastgpt/global/common/error/utils';
 import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
 import { authDatasetByTmbId } from '../../../support/permission/dataset/auth';
 import { resolveReadableCollectionIds } from '../../../support/permission/collection/auth';
@@ -49,7 +52,7 @@ export const createDatasetSearchRuntime = ({
           ...(datasetIds.length === 0 ? {} : { tmbInfo: await getTmbInfo(actor) })
         })
     },
-    resolveModels: async ({ actor, datasets, rerank, queryExtension }) => {
+    resolveModels: async ({ actor, datasets, rerank, queryExtension, allowAutoRerank = false }) => {
       const handle = modelHandle ?? (await getTeamModelHandle({ teamId: actor.teamId }));
       const modelActor = actor.isRoot
         ? actor
@@ -65,7 +68,7 @@ export const createDatasetSearchRuntime = ({
       const embeddings = datasets.map((dataset) =>
         getAssertedDatasetEmbeddingModel(embeddingModels, String(dataset._id))
       );
-      const rerankModel = rerank.enabled
+      const explicitRerankModel = rerank.enabled
         ? handle.getModelData(
             { modelId: rerank.modelId },
             { type: 'rerank', authorizedIds, fallbackToDefault: rerank.modelId === undefined }
@@ -80,14 +83,42 @@ export const createDatasetSearchRuntime = ({
       await assertAuthModels({
         actor: modelActor,
         handle,
-        modelIds: [rerankModel, extensionModel]
+        modelIds: [explicitRerankModel, extensionModel]
           .filter((model) => model !== undefined)
           .map((model) => model.modelId),
         action: 'use'
       });
+
+      // 跨 Embedding 模型且未显式开启重排时，尝试解析可选系统默认 Rerank；无配置或无权限时优雅降级为 RRF。
+      const hasMultipleEmbeddings = new Set(embeddings.map((model) => model.modelId)).size >= 2;
+      let autoRerankModel =
+        !rerank.enabled && allowAutoRerank && hasMultipleEmbeddings
+          ? handle.getDefaultModelData('rerank', { authorizedIds, optional: true })
+          : undefined;
+      if (autoRerankModel) {
+        try {
+          await assertAuthModels({
+            actor: modelActor,
+            handle,
+            modelIds: [autoRerankModel.modelId],
+            action: 'use'
+          });
+        } catch (error) {
+          if (
+            error instanceof UserError ||
+            error === TeamErrEnum.unAuthTeam ||
+            error === ModelErrEnum.unAuthModel
+          ) {
+            autoRerankModel = undefined;
+          } else {
+            throw error;
+          }
+        }
+      }
+
       return {
         embeddings,
-        rerank: rerankModel,
+        rerank: explicitRerankModel ?? autoRerankModel,
         queryExtension: extensionModel,
         imageCaption: findFirstDatasetSearchVlmModel(datasets, handle)
       };

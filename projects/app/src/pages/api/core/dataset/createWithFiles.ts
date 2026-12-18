@@ -229,6 +229,7 @@ async function handler(req: ApiRequestProps): Promise<CreateDatasetWithFilesResp
               name: dataset.name,
               avatar: dataset.avatar,
               vectorModel: {
+                modelId: vectorModelData.modelId,
                 model: vectorModelData.model
               }
             },

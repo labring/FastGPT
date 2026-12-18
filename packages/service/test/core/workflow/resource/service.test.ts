@@ -4,13 +4,16 @@ import type { AppRepository } from '@fastgpt/dal/db/repos/app/repo.type';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { AgentSkillSourceEnum } from '@fastgpt/global/core/ai/skill/constants';
 import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
+import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { insertAgentSkillDoc } from '@test/utils/agentSkillFixture';
 import { insertAppDoc } from '@test/utils/appFixture';
 import {
+  loadWorkflowAutoRerankModelResource,
   loadWorkflowSkillResources,
   loadWorkflowAppResource,
   loadWorkflowDatasetResource,
+  loadWorkflowDatasetResources,
   loadWorkflowModelResource,
   isWorkflowResourceError,
   WorkflowResourceError
@@ -269,6 +272,28 @@ describe('workflow resource context', () => {
     expect(mocks.authDatasetByTmbId).toHaveBeenCalledWith(
       expect.objectContaining({ isRoot: true })
     );
+  });
+
+  it('loads all authorized and snapshot datasets in input deduplicated order via loadWorkflowDatasetResources', async () => {
+    const context = createWorkflowResourceContext({
+      resources: [{ type: 'dataset', id: 'snap-ds' }],
+      teamId: 'current-team'
+    });
+    mocks.listActiveDatasetsByIds.mockResolvedValueOnce([
+      { _id: 'snap-ds', teamId: 'current-team', vectorModelId: 'embed-1' }
+    ]);
+    mocks.authDatasetByTmbId.mockResolvedValueOnce({
+      dataset: { _id: 'dyn-ds', teamId: 'current-team', vectorModelId: 'embed-2' }
+    });
+
+    const datasets = await runWithResourceContext(context, () =>
+      loadWorkflowDatasetResources({
+        datasetIds: ['dyn-ds', 'snap-ds', 'dyn-ds'],
+        tmbId: 'tmb-1'
+      })
+    );
+
+    expect(datasets.map((item) => String(item._id))).toEqual(['dyn-ds', 'snap-ds']);
   });
 
   it('rejects a foreign team model from a snapshot without falling back, while system tools keep static access', async () => {
@@ -598,6 +623,111 @@ describe('workflow resource context', () => {
         })
       ).rejects.toBeInstanceOf(WorkflowResourceError)
     );
+  });
+
+  it('P1 #6: loadWorkflowDatasetResources normalizes uppercase hex datasetIds against lowercase snapshot entries', async () => {
+    const lowerId = '507f1f77bcf86cd799439011';
+    const upperId = '507F1F77BCF86CD799439011';
+    mocks.listActiveDatasetsByIds.mockResolvedValueOnce([{ _id: lowerId, vectorModelId: 'emb-a' }]);
+    const context = createWorkflowResourceContext({
+      resources: [{ type: 'dataset', id: lowerId }],
+      teamId: 'team-1'
+    });
+
+    const datasets = await runWithResourceContext(context, () =>
+      loadWorkflowDatasetResources({
+        datasetIds: [upperId, lowerId]
+      })
+    );
+
+    expect(mocks.authDatasetByTmbId).not.toHaveBeenCalled();
+    expect(mocks.listActiveDatasetsByIds).toHaveBeenCalledExactlyOnceWith({
+      ids: [lowerId],
+      teamId: 'team-1'
+    });
+    expect(datasets).toEqual([{ _id: lowerId, vectorModelId: 'emb-a' }]);
+  });
+
+  it('A1: loadWorkflowAutoRerankModelResource prefers snapshot for anonymous/member callers, degrades on unAuthTeam/unAuthModel, and propagates DB errors', async () => {
+    const defaultRerank = {
+      modelId: '507f1f77bcf86cd7994390aa',
+      model: 'bge-reranker',
+      name: 'BGE Reranker',
+      type: 'rerank',
+      scope: 'system',
+      isActive: true,
+      config: {}
+    };
+    const modelHandle = {
+      getDefaultModelData: vi.fn(() => defaultRerank)
+    } as any;
+
+    // 1. 匿名外链（tmbId 为空）且默认 Rerank 命中快照 -> 直接放行，不查成员权限
+    const snapshotContext = createWorkflowResourceContext({
+      resources: [{ type: 'model', id: defaultRerank.modelId }],
+      teamId: 'team-1'
+    });
+    const fromSnapshot = await runWithResourceContext(snapshotContext, () =>
+      loadWorkflowAutoRerankModelResource({
+        appTeamId: 'team-1',
+        userInfo: { teamId: 'team-1', tmbId: '' },
+        modelHandle
+      })
+    );
+    expect(fromSnapshot).toEqual(defaultRerank);
+    expect(mocks.getAuthorizedModelIds).not.toHaveBeenCalled();
+    expect(mocks.assertAuthModels).not.toHaveBeenCalled();
+
+    // 2. 未命中快照且无 tmbId（非 root）-> 优雅降级 undefined
+    const emptyContext = createWorkflowResourceContext({
+      resources: [],
+      teamId: 'team-1'
+    });
+    const anonMiss = await runWithResourceContext(emptyContext, () =>
+      loadWorkflowAutoRerankModelResource({
+        appTeamId: 'team-1',
+        userInfo: { teamId: 'team-1', tmbId: '' },
+        modelHandle
+      })
+    );
+    expect(anonMiss).toBeUndefined();
+    expect(mocks.getAuthorizedModelIds).not.toHaveBeenCalled();
+
+    // 3. 未命中快照且 tmbId 失效（抛 TeamErrEnum.unAuthTeam）-> 优雅降级 undefined 不崩溃
+    mocks.getAuthorizedModelIds.mockRejectedValueOnce(TeamErrEnum.unAuthTeam);
+    const unAuthTeamDegraded = await runWithResourceContext(emptyContext, () =>
+      loadWorkflowAutoRerankModelResource({
+        appTeamId: 'team-1',
+        userInfo: { teamId: 'team-1', tmbId: 'deleted-tmb' },
+        modelHandle
+      })
+    );
+    expect(unAuthTeamDegraded).toBeUndefined();
+
+    // 4. 未命中快照且 assertAuthModels 抛 ModelErrEnum.unAuthModel -> 优雅降级 undefined
+    mocks.getAuthorizedModelIds.mockResolvedValueOnce(new Set([defaultRerank.modelId]));
+    mocks.assertAuthModels.mockRejectedValueOnce(ModelErrEnum.unAuthModel);
+    const unAuthModelDegraded = await runWithResourceContext(emptyContext, () =>
+      loadWorkflowAutoRerankModelResource({
+        appTeamId: 'team-1',
+        userInfo: { teamId: 'team-1', tmbId: 'member-1' },
+        modelHandle
+      })
+    );
+    expect(unAuthModelDegraded).toBeUndefined();
+
+    // 5. 基础设施异常（如 DB/Redis 连接中断）继续上抛
+    const dbErr = new Error('Redis connection lost');
+    mocks.getAuthorizedModelIds.mockRejectedValueOnce(dbErr);
+    await expect(
+      runWithResourceContext(emptyContext, () =>
+        loadWorkflowAutoRerankModelResource({
+          appTeamId: 'team-1',
+          userInfo: { teamId: 'team-1', tmbId: 'member-1' },
+          modelHandle
+        })
+      )
+    ).rejects.toBe(dbErr);
   });
 });
 

@@ -1,6 +1,7 @@
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import {
   AppResourcesSchema,
   type AppResourcesType,
@@ -8,9 +9,11 @@ import {
   type AppResource
 } from '@fastgpt/global/core/app/type';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
+import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
+import { DatasetSearchModeEnum } from '@fastgpt/global/core/dataset/constants';
 import { extractSystemToolResourceKeys } from '@fastgpt/global/core/app/jsonschema';
 import { AgentToolInputModeEnum, AppToolSourceEnum } from '@fastgpt/global/core/app/tool/constants';
 import {
@@ -710,16 +713,208 @@ export const extractSelectedToolResources = async ({
   return resources;
 };
 
+const isAutoRerankAuthFallbackError = (error: unknown): boolean => {
+  if (error instanceof UserError) return true;
+  if (error === TeamErrEnum.unAuthTeam || error === ModelErrEnum.unAuthModel) return true;
+  if (typeof error === 'object' && error !== null) {
+    const statusText = 'statusText' in error ? error.statusText : undefined;
+    const message = 'message' in error ? error.message : undefined;
+    if (
+      statusText === TeamErrEnum.unAuthTeam ||
+      statusText === ModelErrEnum.unAuthModel ||
+      message === TeamErrEnum.unAuthTeam ||
+      message === ModelErrEnum.unAuthModel
+    ) {
+      return true;
+    }
+  }
+  return false;
+};
+
+/**
+ * 扫描静态绑定 >=2 个知识库且未显式开启重排、非纯全文模式的知识库搜索节点与 Agent 节点，
+ * 收集可能触发跨 Embedding 自动默认重排的知识库 ID 分组。
+ */
+const collectAutoRerankDatasetGroups = (nodes: readonly unknown[]): string[][] => {
+  const groups: string[][] = [];
+
+  for (const node of nodes) {
+    if (!isPlainObjectRecord(node)) continue;
+    const flowNodeType = node.flowNodeType;
+    const inputs = Array.isArray(node.inputs) ? node.inputs : [];
+
+    // 1. datasetSearchNode 与现代 Agent 节点（均通过 datasetSelectList + 兄弟输入项声明知识库与检索参数）
+    if (
+      flowNodeType === FlowNodeTypeEnum.datasetSearchNode ||
+      flowNodeType === FlowNodeTypeEnum.agent
+    ) {
+      let datasetIds: string[] = [];
+      let searchMode: unknown;
+      let usingReRank: unknown;
+
+      for (const input of inputs) {
+        if (!isPlainObjectRecord(input) || typeof input.key !== 'string') continue;
+        if (nodeInputIsReference(input as FlowNodeInputItemType)) continue;
+        if (input.key === NodeInputKeyEnum.datasetSelectList) {
+          datasetIds = extractDatasetIdValues(input.value);
+        } else if (input.key === NodeInputKeyEnum.datasetSearchMode) {
+          searchMode = input.value ?? input.defaultValue;
+        } else if (input.key === NodeInputKeyEnum.datasetSearchUsingReRank) {
+          usingReRank = input.value ?? input.defaultValue;
+        }
+      }
+
+      if (
+        datasetIds.length >= 2 &&
+        searchMode !== DatasetSearchModeEnum.fullTextRecall &&
+        usingReRank !== true
+      ) {
+        groups.push(datasetIds);
+      }
+    }
+
+    // 2. 兼容历史 Agent `datasetParams` 聚合配置结构
+    for (const input of inputs) {
+      if (
+        !isPlainObjectRecord(input) ||
+        input.key !== NodeInputKeyEnum.datasetParams ||
+        nodeInputIsReference(input as FlowNodeInputItemType) ||
+        !isPlainObjectRecord(input.value)
+      ) {
+        continue;
+      }
+      const datasetIds = extractDatasetIdValues(input.value.datasets);
+      const searchMode = input.value.searchMode;
+      const usingReRank = input.value.usingReRank;
+      if (
+        datasetIds.length >= 2 &&
+        searchMode !== DatasetSearchModeEnum.fullTextRecall &&
+        usingReRank !== true
+      ) {
+        groups.push(datasetIds);
+      }
+    }
+  }
+
+  return groups;
+};
+
+/**
+ * 为静态绑定多 Embedding 知识库且未显式开启重排的节点补录系统默认 Rerank 到应用资源快照：
+ * 1. 仅当存在静态 >=2 库非全文节点时才批量窄投影查询 1 次知识库索引模型；
+ * 2. 确认同一节点内确有 >=2 种不同 Embedding 模型后，按发布者权限解析默认 Rerank；
+ * 3. 仅当发布者对该默认 Rerank 拥有 use 权限时才写入快照，无权限时不强塞，避免 blockOnUnauthorized 阻断本可降级 RRF 的发布。
+ */
+const extractAutoRerankResources = async ({
+  nodes = [],
+  teamId,
+  tmbId,
+  isRoot = false,
+  modelHandle,
+  authorizedIds
+}: {
+  nodes?: readonly unknown[];
+  teamId?: string;
+  tmbId?: string;
+  isRoot?: boolean;
+  modelHandle?: ModelHandle;
+  authorizedIds?: ReadonlySet<string>;
+}): Promise<AppResourcesType> => {
+  if (!teamId || (!authorizedIds && !tmbId && !isRoot)) {
+    return [];
+  }
+
+  const candidateGroups = collectAutoRerankDatasetGroups(nodes);
+  if (candidateGroups.length === 0) {
+    return [];
+  }
+
+  const resolveHandle = await resolveModelHandleForToolExtraction({ teamId, modelHandle });
+  if (!resolveHandle || typeof resolveHandle.getDefaultModelData !== 'function') {
+    return [];
+  }
+
+  const allDatasetIds = Array.from(new Set(candidateGroups.flat()));
+  const datasetModelRefs = await injectRepo(DatasetRepoToken).listActiveIndexModelRefsByIds({
+    teamId: String(teamId),
+    datasetIds: allDatasetIds
+  });
+  if (datasetModelRefs.length < 2) {
+    return [];
+  }
+
+  const datasetModelIdMap = new Map<string, string>();
+  for (const dataset of datasetModelRefs) {
+    const ref = {
+      modelId: dataset.vectorModelId,
+      model: dataset.vectorModel
+    };
+    const resolvedModelId =
+      resolveHandle.findModelData?.(ref, { type: 'embedding' })?.modelId ??
+      (dataset.vectorModelId
+        ? normalizeEntityId(dataset.vectorModelId)
+        : dataset.vectorModel?.trim());
+    if (resolvedModelId) {
+      datasetModelIdMap.set(normalizeEntityId(String(dataset._id)), resolvedModelId);
+    }
+  }
+
+  const hasCrossEmbeddingGroup = candidateGroups.some((groupIds) => {
+    const distinctModels = new Set<string>();
+    for (const id of groupIds) {
+      const modelId = datasetModelIdMap.get(id);
+      if (modelId) {
+        distinctModels.add(modelId);
+        if (distinctModels.size >= 2) return true;
+      }
+    }
+    return false;
+  });
+  if (!hasCrossEmbeddingGroup) {
+    return [];
+  }
+
+  try {
+    if (!authorizedIds && !isRoot && !tmbId) {
+      return [];
+    }
+    const effectiveAuthorizedIds =
+      authorizedIds ??
+      (isRoot
+        ? undefined
+        : await getAuthorizedModelIds({
+            actor: { teamId, tmbId: tmbId ?? '', isRoot: false },
+            handle: resolveHandle
+          }));
+    const defaultRerank = resolveHandle.getDefaultModelData('rerank', {
+      authorizedIds: effectiveAuthorizedIds,
+      optional: true
+    });
+    if (!defaultRerank) {
+      return [];
+    }
+    return [{ type: 'model', id: normalizeEntityId(defaultRerank.modelId) }];
+  } catch (error) {
+    if (isAutoRerankAuthFallbackError(error)) {
+      return [];
+    }
+    throw error;
+  }
+};
+
 /**
  * 结合同步节点资源提取与 Agent `selectedTools` 的 `selectLLMModel` / `selectDataset` 异步 schema 提取，
- * 同时返回暂无法读取详情的候选工具列表，供草稿保存时保守继承未改动的已验证绑定。
+ * 同时为静态跨 Embedding 知识库检索节点按发布者权限补录系统默认 Rerank 快照，
+ * 并返回暂无法读取详情的候选工具列表，供草稿保存时保守继承未改动的已验证绑定。
  */
 export const inspectAppResourcesWithToolModels = async ({
   nodes = [],
   chatConfig,
   teamId,
   tmbId,
+  isRoot = false,
   modelHandle,
+  authorizedIds,
   onToolDetailError = 'ignore',
   normalizeToolModelConfig = false,
   resourceKeyCache
@@ -728,26 +923,39 @@ export const inspectAppResourcesWithToolModels = async ({
   chatConfig?: AppChatConfigType;
   teamId?: string;
   tmbId?: string;
+  isRoot?: boolean;
   modelHandle?: ModelHandle;
+  authorizedIds?: ReadonlySet<string>;
   onToolDetailError?: ToolDetailErrorPolicy;
   normalizeToolModelConfig?: boolean;
   resourceKeyCache?: SystemToolResourceKeyCache;
 }): Promise<AppResourcesExtractionResult> => {
   const staticResources = extractAppResources({ nodes, chatConfig });
-  const { resources: selectedToolResources, unresolvedToolCandidates } =
-    await inspectSelectedToolResources({
-      nodes,
-      teamId,
-      tmbId,
-      modelHandle,
-      onToolDetailError,
-      normalizeToolModelConfig,
-      resourceKeyCache
-    });
+  const [{ resources: selectedToolResources, unresolvedToolCandidates }, autoRerankResources] =
+    await Promise.all([
+      inspectSelectedToolResources({
+        nodes,
+        teamId,
+        tmbId,
+        modelHandle,
+        onToolDetailError,
+        normalizeToolModelConfig,
+        resourceKeyCache
+      }),
+      extractAutoRerankResources({
+        nodes,
+        teamId,
+        tmbId,
+        isRoot,
+        modelHandle,
+        authorizedIds
+      })
+    ]);
+  const extraResources = [...selectedToolResources, ...autoRerankResources];
   return {
     resources:
-      selectedToolResources.length > 0
-        ? mergeAppResources([...staticResources, ...selectedToolResources])
+      extraResources.length > 0
+        ? mergeAppResources([...staticResources, ...extraResources])
         : staticResources,
     unresolvedToolCandidates
   };
@@ -759,7 +967,9 @@ export const extractAppResourcesWithToolModels = async ({
   chatConfig,
   teamId,
   tmbId,
+  isRoot = false,
   modelHandle,
+  authorizedIds,
   onToolDetailError = 'ignore',
   normalizeToolModelConfig = false,
   resourceKeyCache
@@ -768,7 +978,9 @@ export const extractAppResourcesWithToolModels = async ({
   chatConfig?: AppChatConfigType;
   teamId?: string;
   tmbId?: string;
+  isRoot?: boolean;
   modelHandle?: ModelHandle;
+  authorizedIds?: ReadonlySet<string>;
   onToolDetailError?: ToolDetailErrorPolicy;
   normalizeToolModelConfig?: boolean;
   resourceKeyCache?: SystemToolResourceKeyCache;
@@ -778,7 +990,9 @@ export const extractAppResourcesWithToolModels = async ({
     chatConfig,
     teamId,
     tmbId,
+    isRoot,
     modelHandle,
+    authorizedIds,
     onToolDetailError,
     normalizeToolModelConfig,
     resourceKeyCache
@@ -1158,7 +1372,9 @@ export const prepareAppWorkflowResources = async ({
     chatConfig,
     teamId,
     tmbId,
+    isRoot,
     modelHandle,
+    authorizedIds,
     onToolDetailError: 'throw',
     normalizeToolModelConfig: true
   });
