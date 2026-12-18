@@ -476,6 +476,34 @@ describe('affected test planner', () => {
     }
   });
 
+  it('skips Mongo only for exact Pro unit tests from the target checkout', () => {
+    const repoRoot = mkdtempSync(path.join(tmpdir(), 'fastgpt-admin-units-'));
+    try {
+      const admin = path.join(repoRoot, 'pro/admin');
+      const manifest = 'pro/admin/vitestUnitTests.json';
+      const unit = 'pro/admin/test/sample.test.ts';
+      const db = 'pro/admin/test/other.test.ts';
+      mkdirSync(path.join(admin, 'test'), { recursive: true });
+      writeFileSync(path.join(admin, 'package.json'), '{}');
+      for (const file of [unit, db]) writeFileSync(path.join(repoRoot, file), '');
+      const plan = (...changedFiles: string[]) =>
+        computeAffectedTestPlan({ repoRoot, changedFiles, scopes: ['admin'], includePro: true })
+          .scopes.admin;
+
+      // 旧子模块没有清单，损坏的清单也不能让数据库用例跳过初始化。
+      expect(plan(unit).needsMongo).toBe(true);
+      writeFileSync(path.join(repoRoot, manifest), 'invalid');
+      expect(plan(unit).needsMongo).toBe(true);
+      writeFileSync(path.join(repoRoot, manifest), '["test/sample.test.ts"]');
+      expect(plan(unit)).toMatchObject({ mode: 'incremental', needsMongo: false });
+      expect(plan(unit, db)).toMatchObject({ mode: 'incremental', needsMongo: true });
+      expect(plan(manifest).mode).toBe('full');
+      expect(plan('test/setup.unit.ts').mode).toBe('full');
+    } finally {
+      rmSync(repoRoot, { recursive: true, force: true });
+    }
+  });
+
   it('runs cleanly from a sparse scripts/test-only checkout without sibling vitestProjectRules files', () => {
     const sparseRoot = realpathSync(mkdtempSync(path.join(tmpdir(), 'fastgpt-sparse-planner-')));
     const targetRepo = realpathSync(mkdtempSync(path.join(tmpdir(), 'fastgpt-sparse-target-')));

@@ -6,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const PLANNER_SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const PLANNER_REPO_ROOT = path.resolve(PLANNER_SCRIPT_DIR, '../..');
+const ADMIN_UNIT_TESTS_FILE = 'pro/admin/vitestUnitTests.json';
 
 /**
  * 按需加载包内 L0 零库分组规则：
@@ -72,7 +73,7 @@ const ZERO_DB_PROJECT_RULES = {
 };
 
 /**
- * 判定单个测试文件（相对 workspace 目录 POSIX 路径）是否属于 L0 零数据库 `unit` project。
+ * 判定 App / Service 测试文件（相对 workspace 目录 POSIX 路径）是否属于零数据库 `unit` project。
  * 复用 `projects/app/vitestProjectRules.mjs` 与 `packages/service/vitestProjectRules.mjs` 的分组列表，
  * 先排除 DB 例外（优先级高于 `*.unit.test.ts` 与目录匹配），再命中零库白名单。
  */
@@ -222,6 +223,8 @@ export const SCOPE_CONFIGS = {
       'pro/admin/test/support/polyfills.ts',
       'pro/admin/test/support/setup.ts',
       'pro/admin/test/support/globalSetup.ts',
+      'test/setup.unit.ts',
+      ADMIN_UNIT_TESTS_FILE,
       'packages/dal/vitestBoundary.ts'
     ],
     coverageDirs: ['pro/admin/src'],
@@ -1612,6 +1615,19 @@ export const computeAffectedTestPlan = ({
   const indexedFiles = repoIndex?.indexedFiles ?? collectRepoFiles({ repoRoot, includePro });
   const existingFileSet = repoIndex?.existingFileSet ?? new Set(indexedFiles);
 
+  /** Pro 规划器从可信基线稀疏检出，只读取目标子模块中已索引的静态路径清单，不加载其可执行配置。 */
+  const isUnitOnly = (scope, tests) => {
+    if (scope !== 'admin') return tests.every((file) => isZeroDbUnitTest(scope, file));
+    if (!existingFileSet.has(ADMIN_UNIT_TESTS_FILE)) return false;
+    try {
+      const files = JSON.parse(readFileSync(path.join(repoRoot, ADMIN_UNIT_TESTS_FILE), 'utf8'));
+      return Array.isArray(files) && tests.every((file) => files.includes(file));
+    } catch {
+      // 旧版本或清单不可读时保留 Mongo，避免输出包含私有路径的解析错误。
+      return false;
+    }
+  };
+
   const allTestsByScope = new Map(activeScopes.map((scope) => [scope, []]));
   for (const file of indexedFiles) {
     const scope = getScopeForTestFile(file);
@@ -1853,9 +1869,7 @@ export const computeAffectedTestPlan = ({
     const selectedRelativeTests = selectedRepoPaths.map((file) =>
       toPosixPath(path.relative(config.dir, file))
     );
-    const incrementalNeedsMongo =
-      config.needsMongo &&
-      !selectedRelativeTests.every((testPath) => isZeroDbUnitTest(scope, testPath));
+    const incrementalNeedsMongo = config.needsMongo && !isUnitOnly(scope, selectedRelativeTests);
 
     scopePlans[scope] = {
       mode: 'incremental',
