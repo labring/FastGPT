@@ -276,13 +276,13 @@ describe('affected test planner', () => {
     expect(eslintChange.scopes.dal.selectedTests).toEqual(['test/db/package-exports.test.ts']);
     const outputs = formatActionOutputs(eslintChange);
     expect(outputs.run_lint_diff).toBe('true');
-    expect(outputs.should_report).toBe('true');
+    expect(outputs.run_light).toBe('true');
     expect(outputs.run_cli).toBe('true');
     expect(outputs.checks_cli).toBe('true');
     expect(outputs.mode_cli).toBe('skip');
     expect(outputs.run_service).toBe('false');
 
-    // 4b. 仅改动非 scope TS 文件（projects/mcp_server 与 projects/marketplace）→ 仅触发 lint-diff，不触发单测与覆盖率评论
+    // 4b. 仅改动非 scope TS 文件（projects/mcp_server 与 projects/marketplace）→ 仅触发 lint-diff，不触发单测和计划下载
     for (const filePath of [
       'projects/mcp_server/src/index.ts',
       'projects/marketplace/src/pages/api/demo/newRoute.ts'
@@ -295,8 +295,8 @@ describe('affected test planner', () => {
       const nonScopeOutputs = formatActionOutputs(nonScopeChange);
       expect(nonScopeChange.globalFull).toBe(false);
       expect(nonScopeOutputs.run_lint_diff).toBe('true');
-      expect(nonScopeOutputs.should_report).toBe('true');
-      expect(nonScopeOutputs.should_report_coverage).toBe('false');
+      expect(nonScopeOutputs.run_light).toBe('true');
+      expect(nonScopeOutputs.light_needs_plan).toBe('false');
       expect(nonScopeOutputs.run_app).toBe('false');
       expect(nonScopeOutputs.run_global).toBe('false');
     }
@@ -309,6 +309,10 @@ describe('affected test planner', () => {
       redactProPaths: true,
       forceFull: true,
       forceFullReason: 'pro-file-changed (pro/admin/src/service/secret.ts)'
+    });
+    expect(formatActionOutputs(redacted)).toMatchObject({
+      run_light: 'true',
+      light_needs_plan: 'false'
     });
     expect(redacted.changedFiles).toEqual([]);
     expect(redacted.changedFileCount).toBe(1);
@@ -343,6 +347,8 @@ describe('affected test planner', () => {
       'test/web/core/workflow/issueView.test.ts'
     );
     const i18nIncrementalOutputs = formatActionOutputs(i18nChange);
+    expect(i18nIncrementalOutputs.run_light).toBe('true');
+    expect(i18nIncrementalOutputs.light_needs_plan).toBe('true');
     expect(i18nIncrementalOutputs.shard_count_app).toBe('1');
     expect(i18nIncrementalOutputs.shards_app).toBe('[1]');
 

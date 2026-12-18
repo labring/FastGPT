@@ -48,6 +48,15 @@ describe('resolveTestPlan', () => {
     );
   });
 
+  it('passes the CI coverage opt-out through Turbo to full workspace tests', () => {
+    const [command] = resolveTestPlan({ scopeValue: 'web', noCoverageValue: '1' });
+    expect(command.args.slice(-3)).toEqual([
+      '--filter=@fastgpt/web',
+      '--',
+      '--coverage.enabled=false'
+    ]);
+  });
+
   it('supports optional workflow package scopes used by the CI workflows', () => {
     const workflowScopes = ['workflow-core'];
     const availableScopes = workflowScopes.filter((scope) =>
