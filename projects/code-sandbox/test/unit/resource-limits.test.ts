@@ -20,6 +20,7 @@ import {
   waitForCondition,
   waitForPidExit
 } from '../helpers/custom-process-pool';
+import { useShortTaskTimeout } from '../helpers/task-timeout';
 
 beforeAll(async () => {
   console.log(`\n=== Memory Limit Test Status ===`);
@@ -230,6 +231,7 @@ describe('JS CPU 密集型超时', () => {
   });
 
   it('纯计算死循环被超时终止', async () => {
+    useShortTaskTimeout();
     pool = new ProcessPool(1);
     await pool.init();
 
@@ -248,6 +250,7 @@ describe('JS CPU 密集型超时', () => {
   });
 
   it('CPU 密集型计算（大量数学运算）被超时终止', async () => {
+    useShortTaskTimeout();
     pool = new ProcessPool(1);
     await pool.init();
 
@@ -265,6 +268,7 @@ describe('JS CPU 密集型超时', () => {
   });
 
   it('CPU 超时后 runner 可继续执行新任务', async () => {
+    useShortTaskTimeout();
     pool = new ProcessPool(1);
     await pool.init();
 
@@ -293,6 +297,7 @@ describe('Python CPU 密集型超时', () => {
   });
 
   it('纯计算死循环被超时终止', async () => {
+    useShortTaskTimeout();
     pool = new PythonIsolatedRunner(1);
     await pool.init();
 
@@ -310,6 +315,7 @@ describe('Python CPU 密集型超时', () => {
   });
 
   it('CPU 超时后 worker 恢复正常', async () => {
+    useShortTaskTimeout();
     pool = new PythonIsolatedRunner(1);
     await pool.init();
 
@@ -339,6 +345,7 @@ describe('JS 运行时长限制', () => {
   });
 
   it('sleep 超过 maxTimeoutMs 被终止', async () => {
+    useShortTaskTimeout();
     pool = new ProcessPool(1);
     await pool.init();
 
@@ -359,6 +366,7 @@ describe('JS 运行时长限制', () => {
   });
 
   it('异步超时后回收 worker，避免超时任务残留到下一次执行', async () => {
+    useShortTaskTimeout();
     pool = new ProcessPool(1);
     await pool.init();
 
@@ -421,6 +429,7 @@ describe('Python 运行时长限制', () => {
   });
 
   it('sleep 超过超时限制被终止', async () => {
+    useShortTaskTimeout();
     pool = new PythonIsolatedRunner(1);
     await pool.init();
 
@@ -438,6 +447,7 @@ describe('Python 运行时长限制', () => {
   });
 
   it('超时后清理 Python 子进程，避免状态残留到下一次执行', async () => {
+    useShortTaskTimeout();
     pool = new PythonIsolatedRunner(1);
     await pool.init();
 
