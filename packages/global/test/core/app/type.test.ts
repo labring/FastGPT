@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { ZodError } from 'zod';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import {
@@ -240,7 +241,7 @@ describe('AppTypeEnum SSOT read/write boundaries & pure guards', () => {
       ttsConfig: { type: 'none', model: 'legacy-tts' }
     });
 
-    // 存量工作流读侧迁移（顶层 chatConfig 与旧 userGuide 节点 tts 输入）降级为 none，写入迁移保持严格拒绝。
+    // 存量工作流读侧迁移（旧 userGuide 节点 tts 输入作为唯一来源）降级为 none，写入迁移保持严格拒绝。
     const rawWorkflowWithFutureTts = {
       nodes: [
         {
@@ -258,16 +259,30 @@ describe('AppTypeEnum SSOT read/write boundaries & pure guards', () => {
           outputs: []
         }
       ],
-      edges: [],
-      chatConfig: { ttsConfig: { type: 'future_tts', model: 'legacy-top-tts' } }
+      edges: []
     };
-    expect(() => migrateWorkflowToCurrent(rawWorkflowWithFutureTts)).toThrow();
+    let strictMigrationError: unknown;
+    try {
+      migrateWorkflowToCurrent(rawWorkflowWithFutureTts);
+    } catch (error) {
+      strictMigrationError = error;
+    }
+    expect(strictMigrationError).toBeInstanceOf(ZodError);
+    expect(strictMigrationError instanceof ZodError ? strictMigrationError.issues : []).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          code: 'invalid_value',
+          path: ['chatConfig', 'ttsConfig', 'type']
+        })
+      ])
+    );
+
     const migratedRead = migrateWorkflowToCurrent(
       normalizeStoredWorkflowTtsForRead(rawWorkflowWithFutureTts)
     );
     expect(migratedRead.chatConfig.ttsConfig).toEqual({
       type: 'none',
-      model: 'legacy-top-tts'
+      model: 'legacy-node-tts'
     });
   });
 
