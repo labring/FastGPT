@@ -42,9 +42,12 @@ import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
 import { S3PrivateBucket } from '@fastgpt/service/common/s3/buckets/private';
 import * as imageController from '@fastgpt/service/common/file/image/controller';
 import { clearExpiredMinioFiles } from '@fastgpt/service/common/s3/lifecycle/cleanup';
-import { s3FileDeleteMQService } from '@fastgpt/dal/redis/bullmq';
+import { s3FileDeleteMQService, type DatasetDeleteJobData } from '@fastgpt/dal/redis/bullmq';
 
-const mocks = vi.hoisted(() => ({ removeIndexes: vi.fn(), addDeleteJob: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  removeIndexes: vi.fn(),
+  addDeleteJob: vi.fn<(data: DatasetDeleteJobData) => Promise<void>>()
+}));
 vi.mock('@fastgpt/service/core/dataset/vectorData/service', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   removeDatasetVectorIndexes: mocks.removeIndexes
@@ -64,10 +67,7 @@ const { executeS3DeleteJob } = await vi.importActual<
 
 const originalDatasetSynonymEnabled = serviceEnv.DATASET_SYNONYM_ENABLED;
 
-const createDeleteJob = (
-  data: Parameters<typeof datasetDeleteProcessor>[0]['data']
-): Parameters<typeof datasetDeleteProcessor>[0] =>
-  ({ data }) as Parameters<typeof datasetDeleteProcessor>[0];
+const createDeleteJob = (data: DatasetDeleteJobData) => ({ data });
 
 describe('datasetDeleteProcessor', () => {
   beforeEach(() => {
@@ -906,8 +906,7 @@ describe('deleteTeamAllDatasets', () => {
       // 账号/团队元数据被删除后，Dataset 和 S3 worker 仍须仅依靠任务范围继续执行。
       await injectRepo(TeamRepoToken).deleteById({ id: String(user.teamId) });
       // Redis/队列离线时，删除事务仍可原子提交并持久化 0s Outbox 前缀记录，不阻塞数据库清理。
-      for (const data of jobs)
-        await datasetDeleteProcessor({ data } as Parameters<typeof datasetDeleteProcessor>[0]);
+      for (const data of jobs) await datasetDeleteProcessor({ data });
       expect(await datasetRepo.count({ teamId: String(user.teamId) })).toBe(0);
       expect(
         await connectionMongo.connection

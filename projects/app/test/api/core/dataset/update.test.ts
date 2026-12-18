@@ -13,6 +13,7 @@ import type { UpdateDatasetBody } from '@fastgpt/global/openapi/core/dataset/api
 import { RebuildEmbeddingBodySchema } from '@fastgpt/global/openapi/core/dataset/training/api';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import {
+  AuthUserTypeEnum,
   ManageRoleVal,
   OwnerRoleVal,
   PerResourceTypeEnum,
@@ -41,6 +42,7 @@ import {
 import { resourcePermissionService } from '@fastgpt/service/support/permission/resourcePermissionService';
 import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 import { findTeamAuditDocs } from '@test/utils/teamAuditFixture';
+import { createDatasetCollectionFixture } from '@test/datas/dataset';
 import { getFakeUsers, getRootUser, getUser } from '@test/datas/users';
 import { getModelTestDefaults, setModelTestSnapshot } from '@test/modelCache';
 import { Call } from '@test/utils/request';
@@ -396,7 +398,7 @@ describe('update dataset', () => {
     // by the parseHeaderCert mock which grants access based on the auth object
     const apikeyAuth = {
       ...users.members[0],
-      authType: 'apikey' as const,
+      authType: AuthUserTypeEnum.apikey,
       apikey: 'test-api-key'
     };
 
@@ -1370,6 +1372,41 @@ describe('dataset permission sync switch', () => {
     expect(res.code).toBe(200);
     expect(enqueueDatasetPermissionSync).not.toHaveBeenCalled();
   });
+});
+
+it('defers website re-chunking until sync and keeps it pending across repeated saves', async () => {
+  const { root, scope } = await createDatasetCollectionFixture();
+  const { datasetId, collectionId } = scope;
+  const models = getModelTestDefaults();
+  await connectionMongo.connection.collection('datasets').updateOne(
+    { _id: new Types.ObjectId(datasetId) },
+    {
+      $set: {
+        type: DatasetTypeEnum.websiteDataset,
+        websiteConfig: { url: 'https://docs.example.org' },
+        agentModelId: models.llm!.modelId,
+        vectorModelId: models.embedding!.modelId,
+        chunkSettings: { chunkSettingMode: 'custom', chunkSize: 512 }
+      }
+    }
+  );
+  const repo = injectRepo(DatasetRepoToken);
+  const save = async (chunkSize: number) => {
+    const res = await Call(updateHandler, {
+      auth: root,
+      body: { id: datasetId, chunkSettings: { chunkSettingMode: 'custom', chunkSize } }
+    });
+    expect(res.code).toBe(200);
+    return repo.findById({ id: datasetId });
+  };
+
+  expect(await save(512)).not.toHaveProperty('websiteRebuildPending', true);
+  expect(await save(1024)).toMatchObject({
+    chunkSettings: { chunkSize: 1024 },
+    websiteRebuildPending: true
+  });
+  expect(await save(1024)).toMatchObject({ websiteRebuildPending: true });
+  expect(await injectRepo(DatasetCollectionRepoToken).findById({ id: collectionId })).toBeTruthy();
 });
 
 describe('update dataset audit', () => {

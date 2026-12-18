@@ -1,4 +1,3 @@
-import type { Processor } from '@fastgpt/dal/redis/bullmq';
 import { addDatasetDeleteJob, type DatasetDeleteJobData } from './index';
 import { findDatasetAndAllChildren } from '../controller';
 import { delCollectionRelatedSource } from '../collection/controller';
@@ -150,7 +149,9 @@ const deleteDatasets = async ({
         });
         await injectRepo(DatasetRepoToken).deleteByIds({ teamId, datasetIds: [datasetId], tx });
         // 整库删除提交后按库清理暂存分块，覆盖集合已不存在的解析批次。
-        tx.afterCommit(() => scheduleDatasetParseChunksCleanup({ teamId, datasetIds: [datasetId] }));
+        tx.afterCommit(() =>
+          scheduleDatasetParseChunksCleanup({ teamId, datasetIds: [datasetId] })
+        );
       },
       {
         repos: [DatasetRepoToken, ResourcePermissionRepoToken, S3TtlRepoToken, ImageRepoToken],
@@ -160,7 +161,7 @@ const deleteDatasets = async ({
   }
 };
 
-export const datasetDeleteProcessor: Processor<DatasetDeleteJobData> = async (job) => {
+export const datasetDeleteProcessor = async (job: { data: DatasetDeleteJobData }) => {
   const { teamId, datasetId } = job.data;
   const startTime = Date.now();
 

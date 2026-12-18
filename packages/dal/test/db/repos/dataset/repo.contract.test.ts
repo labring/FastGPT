@@ -144,6 +144,42 @@ describe.each(backends)('DatasetRepository contract ($name)', (backend) => {
     });
   });
 
+  it('claims only the current pending website once within its team', async () => {
+    const teamId = createEntityId();
+    const updateTime = new Date();
+    const scope = { teamId, updateTime };
+    const website = {
+      teamId: new Types.ObjectId(teamId),
+      updateTime,
+      type: DatasetTypeEnum.websiteDataset
+    };
+    for (const fields of [
+      {},
+      { websiteRebuildPending: true, deleteTime: new Date() },
+      { websiteRebuildPending: true, type: DatasetTypeEnum.dataset }
+    ]) {
+      const _id = new Types.ObjectId();
+      await ctx.insertRawRow({ table: DatasetCollectionName, row: { _id, ...website, ...fields } });
+      expect(await repo.consumeWebsiteRebuild({ ...scope, datasetId: _id.toHexString() })).toBe(
+        false
+      );
+    }
+
+    const _id = new Types.ObjectId();
+    await ctx.insertRawRow({
+      table: DatasetCollectionName,
+      row: { _id, ...website, websiteRebuildPending: true }
+    });
+    const claim = { ...scope, datasetId: _id.toHexString() };
+    await expect(
+      repo.consumeWebsiteRebuild({ ...claim, datasetId: 'invalid' })
+    ).rejects.toMatchObject({ name: 'BSONError' });
+    expect(await repo.consumeWebsiteRebuild({ ...claim, teamId: createEntityId() })).toBe(false);
+    expect(await repo.consumeWebsiteRebuild({ ...claim, updateTime: new Date(0) })).toBe(false);
+    expect(await repo.consumeWebsiteRebuild(claim)).toBe(true);
+    expect(await repo.consumeWebsiteRebuild(claim)).toBe(false);
+  });
+
   it('advances a due schedule only once and never revives a disabled or deleted dataset', async () => {
     const teamId = createEntityId();
     const { _id: datasetId } = await repo.create({
@@ -1211,6 +1247,16 @@ describe('DatasetRepository MongoDB index, explain, legacy upgrade & Phase 1A hy
       ).toBe(false);
 
       // 验证关键目录与列表查询命中声明的物理索引（IXSCAN，非 COLLSCAN）
+      const claim = await captureAndExplainMongoQuery({
+        model,
+        method: 'updateOne',
+        run: () =>
+          repo.consumeWebsiteRebuild({ teamId, datasetId: nonFolder._id, updateTime: new Date() })
+      });
+      expect(claim.explain.hasStage('IXSCAN') || claim.explain.hasStage('EXPRESS_IXSCAN')).toBe(
+        true
+      );
+
       const explainAncestor = await captureAndExplainMongoQuery({
         model,
         method: 'find',
@@ -1260,6 +1306,9 @@ describe('DatasetRepository MongoDB index, explain, legacy upgrade & Phase 1A hy
         expect(created.name).toBe('Hybrid Dataset');
 
         // 即使输入为空数组或非法 ID，首行 readOpts/txOpts 仍必须 fail-closed 拒绝外方言 OceanBase tx
+        await assertRejectsOceanBaseTx((tx) =>
+          repo.consumeWebsiteRebuild({ teamId, datasetId: 'invalid', updateTime: new Date(), tx })
+        );
         await assertRejectsOceanBaseTx((obTx) =>
           repo.findById({ id: 'invalid', teamId: 'invalid', tx: obTx })
         );

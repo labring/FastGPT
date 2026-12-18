@@ -952,6 +952,36 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
     expect(streamed).toEqual([doc._id]);
   });
 
+  it('marks only active pages of one team and dataset, including legacy pages', async () => {
+    const scope = { teamId: createEntityId(), datasetId: createEntityId() };
+    const page = {
+      teamId: new Types.ObjectId(scope.teamId),
+      datasetId: new Types.ObjectId(scope.datasetId)
+    };
+    for (const fields of [
+      {},
+      { deleteTime: new Date() },
+      { teamId: new Types.ObjectId() },
+      { datasetId: new Types.ObjectId() }
+    ]) {
+      await ctx.insertRawRow({ table: DatasetColCollectionName, row: { ...page, ...fields } });
+    }
+    await expect(
+      repo.markForDeletion({ ...scope, datasetId: 'invalid', collectionIds: [] })
+    ).rejects.toMatchObject({ name: 'BSONError' });
+    await expect(
+      repo.iterateActiveDeletionBatches({ ...scope, teamId: 'invalid' }).next()
+    ).rejects.toMatchObject({ name: 'BSONError' });
+    expect(await repo.markForDeletion({ ...scope, collectionIds: ['invalid'] })).toBe(0);
+    const [pages] = await Array.fromAsync(repo.iterateActiveDeletionBatches(scope));
+    expect(pages).toHaveLength(1);
+    const collectionIds = pages.map((row) => row._id);
+    expect(await repo.markForDeletion({ ...scope, collectionIds })).toBe(1);
+    expect(await repo.markForDeletion({ ...scope, collectionIds })).toBe(0);
+    expect(await Array.fromAsync(repo.iterateActiveDeletionBatches(scope))).toEqual([]);
+    expect(await repo.listDeletingIds(scope)).toHaveLength(2);
+  });
+
   it('handles chunked $in reads/deletes beyond MAX_MONGO_INSERT_CHUNK_SIZE and bulkUpdateParents partial failures', async () => {
     const teamId = createEntityId();
     const tmbId = createEntityId();
@@ -1846,6 +1876,52 @@ describe('DatasetCollectionRepository Mongo index upgrade, explain plans & Phase
         findOneSpy.mockRestore();
         modelBulkWriteSpy.mockRestore();
       }
+
+      // 复用两条索引样本，跨过批次边界后回滚，所有页面都应继续可用。
+      await repo.createMany({
+        items: Array.from({ length: MAX_MONGO_INSERT_CHUNK_SIZE - 1 }, (_, i) => ({
+          teamId,
+          tmbId,
+          datasetId,
+          type: DatasetCollectionTypeEnum.file,
+          name: String(i),
+          nameSortKey: String(i)
+        }))
+      });
+      const scope = { teamId, datasetId };
+      const writes = vi.spyOn(model, 'updateMany');
+      try {
+        await expect(
+          runInTransaction(
+            async (tx) => {
+              for await (const batch of repo.iterateActiveDeletionBatches({ ...scope, tx })) {
+                const collectionIds = batch.map((row) => row._id);
+                expect(await repo.markForDeletion({ ...scope, collectionIds, tx })).toBe(
+                  batch.length
+                );
+              }
+              throw new Error('rollback marks');
+            },
+            { repos: [DatasetCollectionRepoToken] }
+          )
+        ).rejects.toThrow('rollback marks');
+        expect(writes).toHaveBeenCalledTimes(2);
+        expect(writes.mock.calls[0][0]).toHaveProperty(
+          '_id.$in.length',
+          MAX_MONGO_INSERT_CHUNK_SIZE
+        );
+        expect(writes.mock.calls[1][0]).toHaveProperty('_id.$in.length', 1);
+        expect(await repo.listDeletingIds(scope)).toEqual([]);
+      } finally {
+        writes.mockRestore();
+      }
+      const scan = await captureAndExplainMongoQuery({
+        model,
+        method: 'find',
+        run: () => Array.fromAsync(repo.iterateActiveDeletionBatches(scope))
+      });
+      expect(scan.explain.usesIndex('fg_dataset_col_parent_name_sort')).toBe(true);
+      expect(scan.explain.hasSort).toBe(false);
     } finally {
       await harness.close();
     }
@@ -1892,6 +1968,12 @@ describe('DatasetCollectionRepository Mongo index upgrade, explain plans & Phase
         // 即使输入为空数组或非法 ID，首行 readOpts/txOpts 仍必须 fail-closed 拒绝外方言 OceanBase tx
         await assertRejectsOceanBaseTx((tx) =>
           repo.listDatasetDeletionBatch({ teamId: 'invalid', datasetId, tx })
+        );
+        await assertRejectsOceanBaseTx((tx) =>
+          repo.markForDeletion({ teamId, datasetId, collectionIds: [], tx })
+        );
+        await assertRejectsOceanBaseTx((tx) =>
+          repo.iterateActiveDeletionBatches({ teamId, datasetId: 'invalid', tx }).next()
         );
         await assertRejectsOceanBaseTx((obTx) =>
           repo.findById({ id: 'invalid', teamId: 'invalid', tx: obTx })

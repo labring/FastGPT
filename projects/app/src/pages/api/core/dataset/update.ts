@@ -16,7 +16,6 @@ import {
   computeDatasetModelIssues,
   createReferenceModelLookup
 } from '@fastgpt/service/core/ai/model/issue';
-import { delDatasetRelevantData } from '@fastgpt/service/core/dataset/controller';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { refreshDatasetSyncSchedule } from '@fastgpt/service/core/dataset/datasetSync';
@@ -34,7 +33,6 @@ import { addAuditLogs } from '@fastgpt/service/support/user/audit/util';
 import { buildDatasetAuditResource } from '@fastgpt/global/support/user/audit/type';
 import { buildDatasetConfigUpdatePatch } from '@fastgpt/service/core/dataset/audit/patch';
 import { buildDatasetUpdateAuditLogs } from '@fastgpt/service/core/dataset/audit/config';
-import { isEqual } from 'lodash-es';
 import { ZodError } from 'zod';
 
 import { moveDataset } from '@/service/core/dataset/move';
@@ -285,41 +283,25 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
       lockedApiDatasetServer?.permissionSync === true &&
       (lockedDataset.apiDatasetServer?.permissionSync !== true ||
         lockedDataset.collectionPermissionEnabled !== true);
-    // Website dataset update chunkSettings, need to clean up dataset
-    if (
-      dataset.type === DatasetTypeEnum.websiteDataset &&
+
+    // 保存后仍可能被限流或未入队。只登记分块变更，等同步通过准入后再替换旧页面。
+    const previous = lockedDataset.chunkSettings;
+    const rebuildFields = [
+      'imageIndex',
+      'autoIndexes',
+      'trainingType',
+      'chunkSettingMode',
+      'chunkSplitMode',
+      'chunkSize',
+      'chunkSplitter',
+      'indexSize',
+      'qaPrompt'
+    ] as const;
+    const needsWebsiteRebuild =
+      lockedDataset.type === DatasetTypeEnum.websiteDataset &&
+      previous &&
       chunkSettings &&
-      dataset.chunkSettings &&
-      !isEqual(
-        {
-          imageIndex: dataset.chunkSettings.imageIndex,
-          autoIndexes: dataset.chunkSettings.autoIndexes,
-          trainingType: dataset.chunkSettings.trainingType,
-          chunkSettingMode: dataset.chunkSettings.chunkSettingMode,
-          chunkSplitMode: dataset.chunkSettings.chunkSplitMode,
-          chunkSize: dataset.chunkSettings.chunkSize,
-          chunkSplitter: dataset.chunkSettings.chunkSplitter,
-          indexSize: dataset.chunkSettings.indexSize,
-          qaPrompt: dataset.chunkSettings.qaPrompt
-        },
-        {
-          imageIndex: chunkSettings.imageIndex,
-          autoIndexes: chunkSettings.autoIndexes,
-          trainingType: chunkSettings.trainingType,
-          chunkSettingMode: chunkSettings.chunkSettingMode,
-          chunkSplitMode: chunkSettings.chunkSplitMode,
-          chunkSize: chunkSettings.chunkSize,
-          chunkSplitter: chunkSettings.chunkSplitter,
-          indexSize: chunkSettings.indexSize,
-          qaPrompt: chunkSettings.qaPrompt
-        }
-      )
-    ) {
-      // web 站点改分块大小 = 数据重建而非删除知识库：传 keepSynonyms 让
-      // delDatasetRelevantData 跳过同义词配置与映射的删除（配置与当前版本映射
-      // 原地保留，历史残留映射由清理器按版本条件回收）。真实删除知识库路径不变。
-      await delDatasetRelevantData({ datasets: [dataset], tx }, { keepSynonyms: true });
-    }
+      rebuildFields.some((field) => previous[field] !== chunkSettings[field]);
 
     const nextModelSlots = {
       agentModelId: agentModelData?.modelId ?? lockedDataset.agentModelId,
@@ -347,6 +329,7 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
         ...(clearVlmModel && { clearVlmModel: true }),
         ...(websiteConfig && { websiteConfig }),
         ...(chunkSettings && { chunkSettings }),
+        ...(needsWebsiteRebuild && { websiteRebuildPending: true }),
         ...(intro !== undefined && { intro }),
         ...(externalReadUrl !== undefined && { externalReadUrl }),
         ...(typeof autoSync === 'boolean' && { autoSync }),
