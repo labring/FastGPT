@@ -3,7 +3,7 @@ import { EntityIdSchema } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import {
-  AppTemplateUserGuideReadSchema as GlobalAppTemplateUserGuideReadSchema,
+  AppTemplateUserGuideOptionalReadSchema,
   AppTemplateUserGuideSchema
 } from '@fastgpt/global/core/app/type';
 import { UserTagsSchema, type UserTagsType } from '@fastgpt/global/support/user/type';
@@ -22,17 +22,6 @@ export const AppTemplateUnsettableFieldSchema = strictEnum(
 );
 
 export type AppTemplateUnsettableField = z.output<typeof AppTemplateUnsettableFieldSchema>;
-
-// 兼容历史遗留空对象 `{}` / `null` / 畸形 userGuide（含 content/link 为 null），未知非空 type 降级为 unknown
-const AppTemplateUserGuideReadItemSchema = GlobalAppTemplateUserGuideReadSchema.extend({
-  content: optionalNullToUndefined(GlobalAppTemplateUserGuideReadSchema.shape.content),
-  link: optionalNullToUndefined(GlobalAppTemplateUserGuideReadSchema.shape.link)
-});
-
-// 兼容历史遗留空对象 `{}` / `null` / 畸形 userGuide，降级为 undefined
-const AppTemplateUserGuideReadSchema = optionalNullToUndefined(
-  AppTemplateUserGuideReadItemSchema
-).catch(undefined);
 
 // 兼容历史空值 `null` 以及未来已下线的枚举标签，过滤保留仍有效的 UserTags
 const AppTemplateUserTagListReadSchema = optionalNullToUndefined(
@@ -69,7 +58,7 @@ export const AppTemplateReadSchema = z.object({
   hideTags: AppTemplateUserTagListReadSchema,
   recommendText: optionalNullToUndefined(z.string()),
   experienceUrl: optionalNullToUndefined(z.string()),
-  userGuide: AppTemplateUserGuideReadSchema,
+  userGuide: AppTemplateUserGuideOptionalReadSchema,
   isQuickTemplate: optionalNullToUndefined(z.boolean()),
   order: optionalNullToUndefined(z.number()),
   workflow: optionalNullToUndefined(AppTemplateWorkflowReadSchema)

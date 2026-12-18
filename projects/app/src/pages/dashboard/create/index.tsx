@@ -166,14 +166,14 @@ const CreateAppsPage = () => {
 
         if (templateId) {
           const templateDetail = await getTemplateMarketItemDetail(templateId);
-          if (!isKnownAppType(templateDetail.type)) {
-            throw new Error('Unsupported app template type');
+          if (!isKnownAppType(templateDetail.type) || templateDetail.type !== appType) {
+            throw new Error(t('app:unknown_app_type_tip'));
           }
           return postCreateApp({
             ...baseParams,
             avatar: templateDetail.avatar,
             name: templateDetail.name,
-            type: appType,
+            type: templateDetail.type,
             nodes: templateDetail.workflow.nodes || [],
             edges: templateDetail.workflow.edges || [],
             chatConfig: templateDetail.workflow.chatConfig || {},

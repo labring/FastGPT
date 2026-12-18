@@ -2,13 +2,11 @@ import { assertResponseObject, normalizeArrayResponse } from '@/web/common/api/r
 import { normalizeFolderListItem } from '@/web/common/folder/readBoundary';
 import { normalizeSourceMember } from '@/web/support/user/team/readBoundary';
 import type { FolderAccessMode } from '@fastgpt/global/common/parentFolder/type';
-import { isPlainRecord } from '@fastgpt/global/common/system/utils';
-import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import {
   AppStorageVersionOptionalReadSchema,
-  AppTTSConfigTypeReadSchema,
-  AppTemplateUserGuideReadSchema,
+  AppTemplateUserGuideOptionalReadSchema,
   AppTypeReadSchema,
+  normalizeChatConfigTtsForRead,
   type AppChatConfigType,
   type AppDetailType,
   type AppTemplateUserGuideReadType,
@@ -24,38 +22,6 @@ import {
   type SourceMemberType,
   type UserTagsType
 } from '@fastgpt/global/support/user/type';
-
-const ClientTemplateUserGuideReadSchema = optionalNullToUndefined(
-  AppTemplateUserGuideReadSchema.extend({
-    content: optionalNullToUndefined(AppTemplateUserGuideReadSchema.shape.content),
-    link: optionalNullToUndefined(AppTemplateUserGuideReadSchema.shape.link)
-  })
-).catch(undefined);
-
-/**
- * 归一化对话配置中的可选 `ttsConfig.type`：
- * 跨版本未知语音播报模式必须回退为 `'none'`（严禁回退 `'unknown'`，避免非 `'none'` 判定误启用 TTS）。
- */
-export const normalizeOptionalChatConfigTts = <T extends AppChatConfigType | undefined>(
-  chatConfig: T
-): T => {
-  if (!isPlainRecord(chatConfig) || chatConfig.ttsConfig === undefined) {
-    return chatConfig;
-  }
-
-  if (!isPlainRecord(chatConfig.ttsConfig)) {
-    const { ttsConfig: _ignored, ...rest } = chatConfig;
-    return rest as T;
-  }
-
-  return {
-    ...chatConfig,
-    ttsConfig: {
-      ...chatConfig.ttsConfig,
-      type: AppTTSConfigTypeReadSchema.parse(chatConfig.ttsConfig.type)
-    }
-  } as T;
-};
 
 /** 归一化应用列表项的 `type`、`folderAccessMode` 与 `sourceMember`。 */
 export const normalizeAppListItem = <
@@ -78,7 +44,7 @@ export const normalizeAppListItem = <
 export const normalizeAppDetail = <T extends AppDetailType>(detail: T): T => {
   const validDetail = assertResponseObject(detail, 'app detail');
   const nextType = AppTypeReadSchema.parse(validDetail.type);
-  const nextChatConfig = normalizeOptionalChatConfigTts(validDetail.chatConfig);
+  const nextChatConfig = normalizeChatConfigTtsForRead(validDetail.chatConfig);
 
   if (validDetail.version !== undefined) {
     const nextVersion = AppStorageVersionOptionalReadSchema.parse(validDetail.version);
@@ -138,7 +104,9 @@ export const normalizeAppTemplateItem = <
     ...rest
   } = validItem;
   const normalizedUserGuide =
-    rawUserGuide !== undefined ? ClientTemplateUserGuideReadSchema.parse(rawUserGuide) : undefined;
+    rawUserGuide !== undefined
+      ? AppTemplateUserGuideOptionalReadSchema.parse(rawUserGuide)
+      : undefined;
   const normalizedPromoteTags =
     rawPromoteTags !== undefined ? UserTagsReadSchema.parse(rawPromoteTags) : undefined;
   const normalizedHideTags =
@@ -205,7 +173,7 @@ export const normalizeInitChatAppField = <
 ): T => {
   const validResponse = assertResponseObject(response, label);
   const validApp = assertResponseObject(validResponse.app, `${label} app`);
-  const nextChatConfig = normalizeOptionalChatConfigTts(validApp.chatConfig);
+  const nextChatConfig = normalizeChatConfigTtsForRead(validApp.chatConfig);
 
   return {
     ...validResponse,

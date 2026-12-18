@@ -163,5 +163,39 @@ describe('createAppFromTemplate', () => {
     ).rejects.toThrow('app:unknown_app_type_tip');
     expect(postCreateAppMock).not.toHaveBeenCalled();
     expect(useAppTemplateMock).not.toHaveBeenCalled();
+
+    // 列表传入旧已知类型（advanced），但最新拉取的模板详情为 unknown：必须以详情为准并终止创建。
+    getTemplateMarketItemDetailMock.mockResolvedValueOnce(
+      makeTemplateDetail({
+        type: UNKNOWN_ENUM_VALUE,
+        workflow: { nodes: [], edges: [] }
+      })
+    );
+    await expect(
+      createAppFromTemplate({
+        templateId: 'tpl-stale-list-type',
+        type: AppTypeEnum.workflow,
+        t
+      })
+    ).rejects.toThrow('app:unknown_app_type_tip');
+    expect(postCreateAppMock).not.toHaveBeenCalled();
+    expect(useAppTemplateMock).not.toHaveBeenCalled();
+
+    // 列表传入类型与详情最新类型冲突时同样 fail-closed。
+    getTemplateMarketItemDetailMock.mockResolvedValueOnce(
+      makeTemplateDetail({
+        type: AppTypeEnum.simple,
+        workflow: getDefaultAppForm()
+      })
+    );
+    await expect(
+      createAppFromTemplate({
+        templateId: 'tpl-conflict-type',
+        type: AppTypeEnum.workflow,
+        t
+      })
+    ).rejects.toThrow('app:unknown_app_type_tip');
+    expect(postCreateAppMock).not.toHaveBeenCalled();
+    expect(useAppTemplateMock).not.toHaveBeenCalled();
   });
 });

@@ -25,6 +25,7 @@ import {
 } from '../../support/user/type';
 import z from 'zod';
 import { LOGO_ICON } from '../../common/system/constants';
+import { isPlainRecord } from '../../common/system/utils';
 import { ObjectIdSchema } from '../../common/type/mongo';
 import { AppFileSelectConfigTypeSchema } from './type/config.schema';
 import { BoolSchema, IntSchema, NumSchema, optionalNullToUndefined } from '../../common/zod';
@@ -112,6 +113,34 @@ const AppTTSConfigTypeWriteSchema = strictEnum(APP_TTS_CONFIG_TYPES, {
 
 /** 语音播报方式读契约：未知值必须回退为 none，严禁回退 unknown（非 none 判定会误启用播报）。 */
 export const AppTTSConfigTypeReadSchema = fallbackEnum(APP_TTS_CONFIG_TYPES, 'none');
+
+/**
+ * 读侧归一化对话配置中的 `ttsConfig.type`：
+ * 仅在 `ttsConfig` 已存在时把未知模式安全降级为 `'none'`（严禁回退 `'unknown'`，且不补出缺省 `ttsConfig`）。
+ */
+export const normalizeChatConfigTtsForRead = <T>(chatConfig: T): T => {
+  if (!isPlainRecord(chatConfig) || chatConfig.ttsConfig === undefined) {
+    return chatConfig;
+  }
+
+  if (!isPlainRecord(chatConfig.ttsConfig)) {
+    const { ttsConfig: _ignored, ...rest } = chatConfig;
+    return rest as T;
+  }
+
+  const nextType = AppTTSConfigTypeReadSchema.parse(chatConfig.ttsConfig.type);
+  if (nextType === chatConfig.ttsConfig.type) {
+    return chatConfig;
+  }
+
+  return {
+    ...chatConfig,
+    ttsConfig: {
+      ...chatConfig.ttsConfig,
+      type: nextType
+    }
+  } as T;
+};
 
 // tts
 export const AppTTSConfigTypeSchema = z.object({
@@ -610,6 +639,18 @@ export const AppTemplateUserGuideReadSchema = AppTemplateUserGuideSchema.extend(
   })
 });
 export type AppTemplateUserGuideReadType = z.infer<typeof AppTemplateUserGuideReadSchema>;
+
+/**
+ * 兼容读取应用模板用户指引的单一可信 Schema（供 DAL / Service / 客户端读边界复用）：
+ * - 历史空对象 `{}`、`null`、`undefined` 或缺 `type` 的畸形对象降级为 `undefined`；
+ * - 携带未知非空 `type` 时保留 `content` / `link`（并将字段内 `null` 归一为 `undefined`），同时将 `type` 降级为 `unknown`。
+ */
+export const AppTemplateUserGuideOptionalReadSchema = optionalNullToUndefined(
+  AppTemplateUserGuideReadSchema.extend({
+    content: optionalNullToUndefined(AppTemplateUserGuideReadSchema.shape.content),
+    link: optionalNullToUndefined(AppTemplateUserGuideReadSchema.shape.link)
+  })
+).catch(undefined);
 
 export const AppTemplateStorageSchema = z.object({
   templateId: z.string().meta({

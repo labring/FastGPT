@@ -9,7 +9,7 @@ import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { useToast } from '@fastgpt/web/hooks/useToast';
 import type { DragEvent } from 'react';
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import { useSystem } from '@fastgpt/web/hooks/useSystem';
@@ -62,6 +62,207 @@ export const resolveTemplateExperienceUrlPatch = ({
   }
   if (!isValidHttpUrl(current)) return { valid: false };
   return { valid: true, include: true, value: current };
+};
+
+const serializeTemplateWorkflow = (workflow: unknown): string => {
+  try {
+    return JSON.stringify(workflow, null, 2) ?? '';
+  } catch {
+    return '';
+  }
+};
+
+const isSameStringArray = (a?: readonly string[], b?: readonly string[]) => {
+  const left = a ?? [];
+  const right = b ?? [];
+  return left.length === right.length && left.every((item, index) => item === right[index]);
+};
+
+const isSameTemplateUserGuide = (
+  current: AppTemplateSchemaType['userGuide'],
+  initial: AppTemplateSchemaType['userGuide']
+) => {
+  const currentContent = current?.content ?? '';
+  const initialContent = initial?.content ?? '';
+  const currentLink = current?.link ?? '';
+  const initialLink = initial?.link ?? '';
+  const currentType = current?.type;
+  const initialType = initial?.type;
+
+  // 原模板未配置指引且表单既未主动选择指引类型也未输入内容时，视为未改动。
+  if (!initial && !currentType && !currentContent && !currentLink) {
+    return true;
+  }
+
+  return (
+    currentType === initialType && currentContent === initialContent && currentLink === initialLink
+  );
+};
+
+type TemplateSubmitPayloadResult =
+  | { ok: false; errorKey: string }
+  | { ok: true; mode: 'create'; body: CreateTemplateBodyType }
+  | { ok: true; mode: 'update'; body: UpdateTemplateBodyType };
+
+/**
+ * 构造模板创建或增量更新请求体：
+ * - 编辑态严格遵循增量语义，仅提交相对 `defaultForm` 实际修改的字段，避免把未知模板 `type`、
+ *   未知 `userGuide`（如 `video`）、已被读边界过滤的标签或未改动的 `workflow` 覆写为默认值；
+ * - 原始 `type` 为未知类型的模板禁止替换 `workflow` / 重算 `type`。
+ */
+export const buildTemplateSubmitPayload = ({
+  isEdit,
+  isPluginSystemTemplate,
+  defaultForm,
+  data,
+  initialWorkflowStr,
+  workflowStr
+}: {
+  isEdit: boolean;
+  isPluginSystemTemplate: boolean;
+  defaultForm: AppTemplateSchemaType;
+  data: TemplateFormType;
+  initialWorkflowStr: string;
+  workflowStr: string;
+}): TemplateSubmitPayloadResult => {
+  const experienceUrlPatch = resolveTemplateExperienceUrlPatch({
+    isEdit,
+    initialExperienceUrl: defaultForm.experienceUrl,
+    inputExperienceUrl: data.experienceUrl
+  });
+  if (!experienceUrlPatch.valid) {
+    return { ok: false, errorKey: 'admin:experience_url_invalid' };
+  }
+
+  if (!isEdit) {
+    if (!workflowStr.trim()) {
+      return { ok: false, errorKey: 'admin:please_upload_the_configuration_file_first' };
+    }
+    let workflow: unknown;
+    try {
+      workflow = JSON.parse(workflowStr);
+    } catch {
+      return { ok: false, errorKey: 'admin:invalid_configuration_file_json' };
+    }
+
+    const createType = getAppType(workflow as Parameters<typeof getAppType>[0]);
+    if (!isKnownAppType(createType)) {
+      return { ok: false, errorKey: 'admin:app_type_not_recognized' };
+    }
+
+    const createGuideType = data.userGuide?.type ?? 'markdown';
+    if (!isKnownAppTemplateUserGuideType(createGuideType)) {
+      return { ok: false, errorKey: 'app:unknown_app_type_tip' };
+    }
+
+    return {
+      ok: true,
+      mode: 'create',
+      body: {
+        isActive: data.isActive,
+        isPromoted: data.isPromoted,
+        promoteTags: data.promoteTags,
+        hideTags: data.hideTags,
+        recommendText: data.recommendText,
+        ...(experienceUrlPatch.include ? { experienceUrl: experienceUrlPatch.value } : {}),
+        name: data.name,
+        intro: data.intro,
+        avatar: data.avatar,
+        tags: data.tags,
+        author: data.author,
+        type: createType,
+        userGuide: {
+          type: createGuideType,
+          content: data.userGuide?.content ?? '',
+          link: data.userGuide?.link ?? ''
+        },
+        workflow: workflow as CreateTemplateBodyType['workflow']
+      }
+    };
+  }
+
+  const updateBody: UpdateTemplateBodyType = {
+    templateId: data.templateId
+  };
+
+  if (data.isActive !== defaultForm.isActive) {
+    updateBody.isActive = data.isActive;
+  }
+  if (data.isPromoted !== defaultForm.isPromoted) {
+    updateBody.isPromoted = data.isPromoted;
+  }
+  if (!isSameStringArray(data.promoteTags, defaultForm.promoteTags)) {
+    updateBody.promoteTags = data.promoteTags;
+  }
+  if (!isSameStringArray(data.hideTags, defaultForm.hideTags)) {
+    updateBody.hideTags = data.hideTags;
+  }
+  if ((data.recommendText ?? '') !== (defaultForm.recommendText ?? '')) {
+    updateBody.recommendText = data.recommendText;
+  }
+  if (experienceUrlPatch.include) {
+    updateBody.experienceUrl = experienceUrlPatch.value;
+  }
+
+  if (!isPluginSystemTemplate) {
+    if (data.name !== defaultForm.name) {
+      updateBody.name = data.name;
+    }
+    if ((data.intro ?? '') !== (defaultForm.intro ?? '')) {
+      updateBody.intro = data.intro;
+    }
+    if ((data.avatar ?? '') !== (defaultForm.avatar ?? '')) {
+      updateBody.avatar = data.avatar;
+    }
+    if ((data.author ?? '') !== (defaultForm.author ?? '')) {
+      updateBody.author = data.author;
+    }
+    if (!isSameStringArray(data.tags, defaultForm.tags)) {
+      updateBody.tags = data.tags;
+    }
+
+    if (!isSameTemplateUserGuide(data.userGuide, defaultForm.userGuide)) {
+      const nextGuideType =
+        data.userGuide?.type ?? (!defaultForm.userGuide ? 'markdown' : undefined);
+      if (!isKnownAppTemplateUserGuideType(nextGuideType)) {
+        return { ok: false, errorKey: 'app:unknown_app_type_tip' };
+      }
+      updateBody.userGuide = {
+        type: nextGuideType,
+        content: data.userGuide?.content ?? '',
+        link: data.userGuide?.link ?? ''
+      };
+    }
+
+    const isWorkflowModified = workflowStr !== initialWorkflowStr;
+    if (isWorkflowModified) {
+      // 原始类型为未知类型的模板禁止在旧版后台替换配置或改写类型。
+      if (!isKnownAppType(defaultForm.type)) {
+        return { ok: false, errorKey: 'admin:app_type_not_recognized' };
+      }
+      if (!workflowStr.trim()) {
+        return { ok: false, errorKey: 'admin:please_upload_the_configuration_file_first' };
+      }
+      let workflow: unknown;
+      try {
+        workflow = JSON.parse(workflowStr);
+      } catch {
+        return { ok: false, errorKey: 'admin:invalid_configuration_file_json' };
+      }
+      const nextType = getAppType(workflow as Parameters<typeof getAppType>[0]);
+      if (!isKnownAppType(nextType)) {
+        return { ok: false, errorKey: 'admin:app_type_not_recognized' };
+      }
+      updateBody.type = nextType;
+      updateBody.workflow = workflow as UpdateTemplateBodyType['workflow'];
+    }
+  }
+
+  return {
+    ok: true,
+    mode: 'update',
+    body: updateBody
+  };
 };
 
 export const defaultTemplate: AppTemplateSchemaType = {
@@ -123,7 +324,11 @@ const TemplateConfigModal = ({
   const { t } = useSafeTranslation();
   const { isPc } = useSystem();
   const [isDragging, setIsDragging] = useState(false);
-  const [workflowStr, setWorkflowStr] = useState('');
+  const initialWorkflowStr = useMemo(
+    () => serializeTemplateWorkflow(defaultForm.workflow),
+    [defaultForm.workflow]
+  );
+  const [workflowStr, setWorkflowStr] = useState(initialWorkflowStr);
 
   const { register, setValue, watch, handleSubmit } = useForm<TemplateFormType>({
     defaultValues: defaultForm
@@ -131,7 +336,10 @@ const TemplateConfigModal = ({
 
   const avatar = watch('avatar');
   const templateId = watch('templateId');
-  const userGuideType = watch('userGuide.type') ?? 'markdown';
+  const rawUserGuideType = watch('userGuide.type');
+  const isUnknownUserGuideType =
+    rawUserGuideType !== undefined && !isKnownAppTemplateUserGuideType(rawUserGuideType);
+  const userGuideType = isUnknownUserGuideType ? '' : (rawUserGuideType ?? 'markdown');
   const type = watch('type');
   const tags = watch('tags');
   const isPromoted = watch('isPromoted');
@@ -151,6 +359,7 @@ const TemplateConfigModal = ({
   const isCommunity = source === AppToolSourceEnum.community;
   const isEdit = !!defaultForm.templateId;
   const isPluginSystemTemplate = isEdit && isCommunity;
+  const isUnknownOriginalType = isEdit && !isKnownAppType(defaultForm.type);
   const templateType = tags.find((tag) => tag !== AppTemplateTypeEnum.recommendation);
   const templateTypeName = templateTypes.find(
     (templateTypeItem) => templateTypeItem.typeId === templateType
@@ -195,10 +404,14 @@ const TemplateConfigModal = ({
     [toast, t]
   );
 
-  const handleDragEnter = useCallback((e: DragEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    setIsDragging(true);
-  }, []);
+  const handleDragEnter = useCallback(
+    (e: DragEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      if (isUnknownOriginalType) return;
+      setIsDragging(true);
+    },
+    [isUnknownOriginalType]
+  );
 
   const handleDragLeave = useCallback((e: DragEvent<HTMLDivElement>) => {
     e.preventDefault();
@@ -208,19 +421,21 @@ const TemplateConfigModal = ({
   const handleDrop = useCallback(
     async (e: DragEvent<HTMLDivElement>) => {
       e.preventDefault();
-      const file = e.dataTransfer.files[0];
-      readJSONFile(file);
       setIsDragging(false);
+      if (isUnknownOriginalType) return;
+      const file = e.dataTransfer.files[0];
+      if (file) readJSONFile(file);
     },
-    [readJSONFile]
+    [isUnknownOriginalType, readJSONFile]
   );
 
   const onSelectConfigFile = useCallback(
     async (e: File[]) => {
+      if (isUnknownOriginalType) return;
       const file = e[0];
-      readJSONFile(file);
+      if (file) readJSONFile(file);
     },
-    [readJSONFile]
+    [isUnknownOriginalType, readJSONFile]
   );
 
   const { ConfirmModal: DeleteConfirmModal, openConfirm: openDeleteConfirm } = useConfirm({
@@ -241,66 +456,22 @@ const TemplateConfigModal = ({
 
   const { runAsync: onSubmit, loading } = useRequest(
     async (data: TemplateFormType) => {
-      if (!isPluginSystemTemplate && !workflowStr) {
-        return Promise.reject(t('admin:please_upload_the_configuration_file_first'));
-      }
-
-      if (!isKnownAppType(data.type)) {
-        return Promise.reject(t('admin:app_type_not_recognized'));
-      }
-
-      const experienceUrlPatch = resolveTemplateExperienceUrlPatch({
+      const result = buildTemplateSubmitPayload({
         isEdit,
-        initialExperienceUrl: defaultForm.experienceUrl,
-        inputExperienceUrl: data.experienceUrl
+        isPluginSystemTemplate,
+        defaultForm,
+        data,
+        initialWorkflowStr,
+        workflowStr
       });
-      if (!experienceUrlPatch.valid) {
-        return Promise.reject(t('admin:experience_url_invalid'));
+      if (!result.ok) {
+        return Promise.reject(t(result.errorKey));
       }
 
-      let workflow = defaultForm.workflow;
-      if (!isPluginSystemTemplate) {
-        try {
-          workflow = JSON.parse(workflowStr);
-        } catch {
-          return Promise.reject(t('admin:invalid_configuration_file_json'));
-        }
-      }
-
-      const sharedConfigBody = {
-        isActive: data.isActive,
-        isPromoted: data.isPromoted,
-        promoteTags: data.promoteTags,
-        hideTags: data.hideTags,
-        recommendText: data.recommendText,
-        ...(experienceUrlPatch.include ? { experienceUrl: experienceUrlPatch.value } : {})
-      };
-
-      const createBody: CreateTemplateBodyType = {
-        ...sharedConfigBody,
-        name: data.name,
-        intro: data.intro,
-        avatar: data.avatar,
-        tags: data.tags,
-        author: data.author,
-        type: data.type,
-        userGuide: {
-          type: isKnownAppTemplateUserGuideType(data.userGuide?.type)
-            ? data.userGuide.type
-            : 'markdown',
-          content: data.userGuide?.content ?? '',
-          link: data.userGuide?.link ?? ''
-        },
-        workflow: workflow as CreateTemplateBodyType['workflow']
-      };
-
-      if (isEdit) {
-        await putUpdateTemplate({
-          templateId: data.templateId,
-          ...(isPluginSystemTemplate ? sharedConfigBody : createBody)
-        } satisfies UpdateTemplateBodyType);
+      if (result.mode === 'update') {
+        await putUpdateTemplate(result.body);
       } else {
-        await postCreateTemplate(createBody);
+        await postCreateTemplate(result.body);
       }
     },
     {
@@ -313,16 +484,15 @@ const TemplateConfigModal = ({
   );
 
   useEffect(() => {
-    try {
-      setWorkflowStr(JSON.stringify(defaultForm.workflow, null, 2));
-    } catch (err) {
-      console.error('JSON 序列化失败:', err);
-      setWorkflowStr('');
-    }
-  }, [defaultForm.workflow]);
+    setWorkflowStr(initialWorkflowStr);
+  }, [initialWorkflowStr]);
 
   useEffect(() => {
-    if (isPluginSystemTemplate || !workflowStr.trim()) {
+    // 仅在新建或用户实际修改了工作流 JSON 时重新识别应用类型；严禁在编辑态初始化时用 getAppType 覆盖原未知类型。
+    if (isPluginSystemTemplate || isUnknownOriginalType || !workflowStr.trim()) {
+      return;
+    }
+    if (isEdit && workflowStr === initialWorkflowStr) {
       return;
     }
 
@@ -332,7 +502,14 @@ const TemplateConfigModal = ({
     } catch {
       return;
     }
-  }, [isPluginSystemTemplate, setValue, workflowStr]);
+  }, [
+    initialWorkflowStr,
+    isEdit,
+    isPluginSystemTemplate,
+    isUnknownOriginalType,
+    setValue,
+    workflowStr
+  ]);
 
   return (
     <MyModal
@@ -625,7 +802,12 @@ const TemplateConfigModal = ({
                     <Box fontSize={'sm'} fontWeight={'500'}>
                       {t('admin:config_file')}
                     </Box>
-                    <Button onClick={onOpenSelectConfigFile} variant={'whiteBase'} p={0}>
+                    <Button
+                      onClick={onOpenSelectConfigFile}
+                      variant={'whiteBase'}
+                      p={0}
+                      isDisabled={isUnknownOriginalType}
+                    >
                       <Flex
                         px={'14px'}
                         color={'myGray.600'}
@@ -653,7 +835,10 @@ const TemplateConfigModal = ({
                       placeholder={isPc ? '粘贴配置或拖入 JSON 文件' : '粘贴配置'}
                       rows={4}
                       minH={'100px'}
+                      isReadOnly={isUnknownOriginalType}
+                      isDisabled={isUnknownOriginalType}
                       onChange={(e) => {
+                        if (isUnknownOriginalType) return;
                         setWorkflowStr(e.target.value);
                       }}
                     />
@@ -686,7 +871,19 @@ const TemplateConfigModal = ({
                   px={2}
                 />
               </Flex>
-              {userGuideType === 'markdown' ? (
+              {isUnknownUserGuideType ? (
+                <Box
+                  p={3}
+                  border={'1px solid'}
+                  borderColor={'myGray.200'}
+                  borderRadius={'md'}
+                  bg={'myGray.50'}
+                  color={'myGray.600'}
+                  fontSize={'xs'}
+                >
+                  {t('app:unknown_app_type_tip')}
+                </Box>
+              ) : userGuideType === 'markdown' ? (
                 <Textarea
                   {...register('userGuide.content')}
                   placeholder={'使用 markdown 语法'}

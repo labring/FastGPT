@@ -12,7 +12,10 @@ import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { type AppEntityType, type AppResourcesType } from '@fastgpt/global/core/app/type';
 import type { AppVersionSchemaType } from '@fastgpt/global/core/app/version/type';
 import { filterWorkflowEdgesWithExistingNodes } from '@fastgpt/global/common/workflow/connection';
-import { migrateWorkflowToCurrent } from '@fastgpt/global/common/workflow/migration';
+import {
+  migrateWorkflowToCurrent,
+  normalizeStoredWorkflowTtsForRead
+} from '@fastgpt/global/common/workflow/migration';
 import {
   LegacyMcpToolSetRuntimeConfigSchema,
   type StoreWorkflowInput
@@ -251,12 +254,15 @@ export const normalizeAppWorkflowForWrite = (
     })
   );
 
-/** 读历史工作流时清理悬挂边，使旧客户端可原样保存。新写入仍检查完整结构。 */
+/** 读历史工作流时清理悬挂边并对未知 TTS 模式降级为 none，使旧客户端可安全读取；新写入仍走严格校验。 */
 const normalizeStoredVersionWorkflow = (
   { nodes, edges, chatConfig, referenceSnapshots }: Parameters<typeof normalizeAppWorkflow>[0],
   appType?: AppTypeEnum
 ) => {
-  const workflow = normalizeAppWorkflow({ nodes, edges, chatConfig, referenceSnapshots }, appType);
+  const workflow = normalizeAppWorkflow(
+    normalizeStoredWorkflowTtsForRead({ nodes, edges, chatConfig, referenceSnapshots }),
+    appType
+  );
   return { ...workflow, edges: filterWorkflowEdgesWithExistingNodes(workflow) };
 };
 

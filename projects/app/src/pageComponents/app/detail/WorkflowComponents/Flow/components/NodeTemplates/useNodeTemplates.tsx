@@ -7,8 +7,12 @@ import type {
 } from '@fastgpt/global/core/workflow/type/node';
 import { isTemplateAddable } from '@fastgpt/global/common/workflow/editor/utils';
 import { isTemplateVisible } from '@fastgpt/global/core/workflow/template/context';
-import { isKnownAppType, type AppTypeRead } from '@fastgpt/global/core/app/type';
-import { getTeamAppTemplatesV2, getAppToolTemplates } from '@/web/core/app/api/tool';
+import { isKnownAppType } from '@fastgpt/global/core/app/type';
+import {
+  getTeamAppTemplatesV2,
+  getAppToolTemplates,
+  type TeamAppTemplateListItemType
+} from '@/web/core/app/api/tool';
 import { TemplateTypeEnum } from './header';
 import { useContextSelector } from 'use-context-selector';
 import type { ParentIdType } from '@fastgpt/global/common/parentFolder/type';
@@ -79,9 +83,7 @@ export const useNodeTemplates = (context: NodeTemplateContext | null = null) => 
   });
 
   useEffect(() => {
-    (
-      teamTemplates as (NodeTemplateListItemType & { appType?: AppTypeRead })[] | undefined
-    )?.forEach(({ id, appType }) => {
+    teamTemplates?.forEach(({ id, appType }) => {
       if (isKnownAppType(appType)) parentTypes.current.set(id, appType);
     });
   }, [teamTemplates]);
@@ -147,9 +149,9 @@ export const useNodeTemplates = (context: NodeTemplateContext | null = null) => 
         tags
       }),
     {
-      onSuccess(list: (NodeTemplateListItemType & { appType?: AppTypeEnum })[] | undefined) {
+      onSuccess(list: TeamAppTemplateListItemType[] | undefined) {
         list?.forEach(({ id, appType }) => {
-          if (appType) parentTypes.current.set(id, appType);
+          if (isKnownAppType(appType)) parentTypes.current.set(id, appType);
         });
       }
     }

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
+import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
 import type { AgentSkillSourceRead, AgentSkillTypeRead } from '@fastgpt/global/core/ai/skill/type';
 import { AGENT_SANDBOX_TOOLSET_ID } from '@fastgpt/global/core/ai/sandbox/tools';
@@ -13,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   systemToolsData: [] as any[],
   getAppToolTemplates: vi.fn(async () => []),
   getNewToolPreviewNode: vi.fn(),
+  getTeamAppTemplatesV2: vi.fn(async () => ({ list: [] as unknown[], total: 0 })),
   getSkillListV2: vi.fn(async () => ({
     list: [] as Array<{
       _id: string;
@@ -59,11 +61,15 @@ vi.mock('@/web/common/system/useSystemStore', () => ({
 vi.mock('@/web/support/user/useUserStore', () => ({
   useUserStore: () => ({ teamPlanStatus: mocks.teamPlanStatus })
 }));
-vi.mock('@/web/core/app/api/tool', () => ({
-  getAppToolTemplates: mocks.getAppToolTemplates,
-  getNewToolPreviewNode: mocks.getNewToolPreviewNode,
-  getTeamAppTemplatesV2: vi.fn(async () => ({ list: [], total: 0 }))
-}));
+vi.mock('@/web/core/app/api/tool', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/web/core/app/api/tool')>();
+  return {
+    ...actual,
+    getAppToolTemplates: mocks.getAppToolTemplates,
+    getNewToolPreviewNode: mocks.getNewToolPreviewNode,
+    getTeamAppTemplatesV2: mocks.getTeamAppTemplatesV2
+  };
+});
 vi.mock('@/web/core/skill/api', () => ({
   getSkillListV2: mocks.getSkillListV2
 }));
@@ -451,5 +457,54 @@ describe('useSkillManager sandbox & skill visibility', () => {
     const added = await agentSkillMenu?.onClick?.('normal-skill');
     expect(added?.id).toBe('skill:team:normal-skill');
     expect(onAddAgentSkill).toHaveBeenCalledTimes(1);
+  });
+
+  it('disables clicking and adding team apps/tools with unknown appType while preserving pagination total', async () => {
+    mocks.getTeamAppTemplatesV2.mockResolvedValueOnce({
+      total: 2,
+      list: [
+        {
+          id: 'known-tool-1',
+          name: 'Known Tool',
+          intro: 'known',
+          avatar: '',
+          flowNodeType: FlowNodeTypeEnum.pluginModule,
+          isFolder: false,
+          appType: AppTypeEnum.workflowTool
+        },
+        {
+          id: 'unknown-app-1',
+          name: 'Future App',
+          intro: 'future',
+          avatar: '',
+          flowNodeType: FlowNodeTypeEnum.pluginModule,
+          isFolder: false,
+          appType: UNKNOWN_ENUM_VALUE
+        }
+      ]
+    });
+
+    const onUpdateOrAddTool = vi.fn();
+    const manager = useSkillManager({
+      selectedTools: [],
+      selectedAgentSkills: [],
+      onUpdateOrAddTool,
+      onAddAgentSkill: vi.fn(() => true),
+      onEnableSandbox: vi.fn(),
+      canUploadFile: true,
+      hasSelectedDataset: true,
+      useAgentSandbox: true
+    });
+
+    const myToolsMenu = await manager.skillOption.onSelect?.('myTools');
+    expect(myToolsMenu?.total).toBe(2);
+    expect(myToolsMenu?.list).toEqual([
+      expect.objectContaining({ id: 'known-tool-1', isFolder: false, canClick: true }),
+      expect.objectContaining({ id: 'unknown-app-1', isFolder: false, canClick: false })
+    ]);
+
+    expect(await myToolsMenu?.onClick?.('unknown-app-1')).toBeUndefined();
+    expect(mocks.getNewToolPreviewNode).not.toHaveBeenCalled();
+    expect(onUpdateOrAddTool).not.toHaveBeenCalled();
   });
 });

@@ -13,11 +13,13 @@ import {
   AppTTSConfigTypeSchema,
   AppTemplateSchema,
   AppTemplateStorageSchema,
+  AppTemplateUserGuideOptionalReadSchema,
   AppTemplateUserGuideReadSchema,
   AppTemplateUserGuideSchema,
   AppTypeReadSchema,
   AppTypeWriteSchema,
   ReferencedAppSchema,
+  normalizeChatConfigTtsForRead,
   isAgentAppType,
   isAppFolderType,
   isKnownAppTemplateUserGuideType,
@@ -28,7 +30,11 @@ import {
   isToolSetAppType
 } from '@fastgpt/global/core/app/type';
 import { DatasetSearchModeEnum } from '@fastgpt/global/core/dataset/constants';
-import { VariableInputEnum } from '@fastgpt/global/core/workflow/constants';
+import {
+  migrateWorkflowToCurrent,
+  normalizeStoredWorkflowTtsForRead
+} from '@fastgpt/global/common/workflow/migration';
+import { NodeInputKeyEnum, VariableInputEnum } from '@fastgpt/global/core/workflow/constants';
 
 describe('AppChatConfigTypeSchema', () => {
   it('should reject old boolean questionGuide format', () => {
@@ -221,6 +227,48 @@ describe('AppTypeEnum SSOT read/write boundaries & pure guards', () => {
       model: 'legacy-tts',
       speed: 1.2
     });
+
+    // 读侧辅助归一化不补出缺省 ttsConfig，仅在存在未知模式时安全降级为 none。
+    expect(normalizeChatConfigTtsForRead({ welcomeText: 'hi' })).toEqual({ welcomeText: 'hi' });
+    expect(
+      normalizeChatConfigTtsForRead({
+        welcomeText: 'hi',
+        ttsConfig: { type: 'future_tts', model: 'legacy-tts' }
+      })
+    ).toEqual({
+      welcomeText: 'hi',
+      ttsConfig: { type: 'none', model: 'legacy-tts' }
+    });
+
+    // 存量工作流读侧迁移（顶层 chatConfig 与旧 userGuide 节点 tts 输入）降级为 none，写入迁移保持严格拒绝。
+    const rawWorkflowWithFutureTts = {
+      nodes: [
+        {
+          nodeId: 'legacy-guide',
+          flowNodeType: 'userGuide',
+          name: 'Legacy Guide',
+          inputs: [
+            {
+              key: NodeInputKeyEnum.tts,
+              label: 'TTS',
+              renderTypeList: ['hidden'],
+              value: { type: 'future_tts', model: 'legacy-node-tts' }
+            }
+          ],
+          outputs: []
+        }
+      ],
+      edges: [],
+      chatConfig: { ttsConfig: { type: 'future_tts', model: 'legacy-top-tts' } }
+    };
+    expect(() => migrateWorkflowToCurrent(rawWorkflowWithFutureTts)).toThrow();
+    const migratedRead = migrateWorkflowToCurrent(
+      normalizeStoredWorkflowTtsForRead(rawWorkflowWithFutureTts)
+    );
+    expect(migratedRead.chatConfig.ttsConfig).toEqual({
+      type: 'none',
+      model: 'legacy-top-tts'
+    });
   });
 
   it('handles AppTemplateUserGuide and AppTemplate read-wide vs write-strict boundaries', () => {
@@ -232,8 +280,21 @@ describe('AppTypeEnum SSOT read/write boundaries & pure guards', () => {
     expect(isKnownAppTemplateUserGuideType('link')).toBe(true);
     expect(isKnownAppTemplateUserGuideType(UNKNOWN_ENUM_VALUE)).toBe(false);
 
-    // 缺失 type 的历史空对象 `{}` 不能通过 ReadSchema，保留 DAL `.catch(undefined)` 清理语义。
+    // 缺失 type 的历史空对象 `{}` 不能通过 ReadSchema，在统一 OptionalReadSchema 中降级为 undefined。
     expect(AppTemplateUserGuideReadSchema.safeParse({}).success).toBe(false);
+    expect(AppTemplateUserGuideOptionalReadSchema.parse({})).toBeUndefined();
+    expect(AppTemplateUserGuideOptionalReadSchema.parse(null)).toBeUndefined();
+    expect(
+      AppTemplateUserGuideOptionalReadSchema.parse({
+        type: 'video',
+        content: null,
+        link: 'https://example.com/guide'
+      })
+    ).toEqual({
+      type: UNKNOWN_ENUM_VALUE,
+      content: undefined,
+      link: 'https://example.com/guide'
+    });
     expect(
       AppTemplateUserGuideReadSchema.parse({ type: 'video', link: 'https://example.com/guide' })
     ).toEqual({

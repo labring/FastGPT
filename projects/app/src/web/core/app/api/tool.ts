@@ -48,9 +48,23 @@ type TeamAppTemplatesV2Query = PaginationType &
     type?: AppTypeEnum[];
   };
 
+/** 团队应用/工具模板列表项：显式携带读边界归一化后的可选 `appType`，供选择器统一禁选跨版本未知类型。 */
+export type TeamAppTemplateListItemType = NodeTemplateListItemType & {
+  tmbId?: string;
+  pluginId?: string;
+  showStatus?: boolean;
+  version?: string;
+  appType?: AppTypeRead;
+};
+
+/** 判断模板项是否携带了跨版本未知 `appType`（非团队应用项未声明 `appType` 时返回 false）。 */
+export const isUnknownTeamAppTemplate = (
+  template: Pick<TeamAppTemplateListItemType, 'appType'>
+): boolean => template.appType !== undefined && !isKnownAppType(template.appType);
+
 type AppListItem = ListAppV2ResponseType['list'][number];
 
-const mapAppToTeamTemplate = (app: AppListItem) => ({
+const mapAppToTeamTemplate = (app: AppListItem): TeamAppTemplateListItemType => ({
   tmbId: app.tmbId,
   id: app._id,
   pluginId: app._id,
@@ -116,7 +130,7 @@ export const getTeamAppTemplates = async (data?: {
 export const getTeamAppTemplatesV2 = async (
   data: TeamAppTemplatesV2Query,
   cancelToken?: AbortController
-): Promise<PaginationResponseType<NodeTemplateListItemType>> => {
+): Promise<PaginationResponseType<TeamAppTemplateListItemType>> => {
   const { parentId, parentType, searchKey, type, excludeAppId, ...pagination } = data;
 
   if (parentId) {

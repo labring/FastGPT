@@ -6,6 +6,8 @@ import type { TFunction } from 'i18next';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useContextSelector } from 'use-context-selector';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
+import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import type { AppDetailType } from '@fastgpt/global/core/app/type';
 import type { PostPublishAppProps } from '@/global/core/app/api';
 import type { WorkflowSaveRequest } from '@/web/core/workflow/editor/session/workflowPersistence';
@@ -74,8 +76,16 @@ vi.mock('@/web/support/user/useUserStore', () => ({
   useUserStore: () => ({ userInfo: { team: { tmbId: 'team-member' } } })
 }));
 
+const makeNode = (nodeId: string) => ({
+  nodeId,
+  name: nodeId,
+  flowNodeType: FlowNodeTypeEnum.answerNode,
+  inputs: [],
+  outputs: []
+});
+
 const saveData: PostPublishAppProps = {
-  nodes: [{ nodeId: 'node-1', inputs: [] }],
+  nodes: [makeNode('node-1')],
   edges: [
     {
       source: 'node-1',
@@ -122,7 +132,7 @@ const renderProvider = async ({
 
   mocks.getAppDetailById.mockResolvedValue({
     _id: 'app-1',
-    type: 'workflow',
+    type: AppTypeEnum.workflow,
     permission: { hasWritePer }
   });
   mocks.getAppLatestVersion.mockImplementation(() => new Promise(() => {}));
@@ -164,12 +174,12 @@ describe('AppContextProvider', () => {
     vi.stubGlobal('window', dom.window);
     vi.stubGlobal('document', dom.window.document);
     vi.stubGlobal('navigator', dom.window.navigator);
-    globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.clearAllMocks();
     mocks.router.query = { appId: 'app-1', currentTab: 'appEdit' };
     mocks.getAppDetailById.mockResolvedValue({
       _id: 'app-1',
-      type: 'workflow',
+      type: AppTypeEnum.workflow,
       permission: { hasWritePer: true }
     });
     mocks.getAppLatestVersion.mockResolvedValue(undefined);
@@ -245,7 +255,7 @@ describe('AppContextProvider', () => {
       expect(mocks.postPublishApp).toHaveBeenNthCalledWith(1, 'app-1', saveData);
       mocks.getAppDetailById.mockImplementation(async (appId: string) => ({
         _id: appId,
-        type: 'workflow',
+        type: AppTypeEnum.workflow,
         permission: { hasWritePer: true }
       }));
       await act(async () => switchApp(render));
@@ -293,13 +303,14 @@ describe('AppContextProvider', () => {
           }
         ],
         edges: [],
-        chatConfig: {}
+        chatConfig: {},
+        referenceSnapshots: []
       };
       const leaveSaveSign = { current: true };
       const writtenDraftRef = { current: undefined };
       const DraftEditor = () => {
         const appId = useContextSelector(AppContext, (value) => value.appDetail._id);
-        const runtime = hydrateRuntime({ input: data, t: (key) => key });
+        const runtime = hydrateRuntime({ input: data, t: ((key: string) => key) as TFunction });
         useWorkflowDraftLifecycle({
           appId,
           runtime,
@@ -315,8 +326,7 @@ describe('AppContextProvider', () => {
             contentRevision: 0,
             requestToken: 1,
             data
-          }),
-          isCurrentSaveRequest: () => false
+          })
         });
         return null;
       };
@@ -433,7 +443,7 @@ describe('AppContextProvider', () => {
       const publish = save({ ...saveData, versionName: 'explicit-publish', isPublish: true });
       const latestDraft = save({
         ...saveData,
-        nodes: [{ nodeId: 'latest', inputs: [] }],
+        nodes: [makeNode('latest')],
         versionName: 'latest-draft',
         autoSave: true
       });
@@ -455,7 +465,7 @@ describe('AppContextProvider', () => {
     ]);
     expect(mocks.postPublishApp.mock.calls[3]?.[1]).toMatchObject({ isPublish: true });
     expect(getAppDetail()).toMatchObject({
-      nodes: [{ nodeId: 'latest', inputs: [] }],
+      nodes: [makeNode('latest')],
       edges: saveData.edges,
       chatConfig: saveData.chatConfig,
       referenceSnapshots: saveData.referenceSnapshots
@@ -499,7 +509,7 @@ describe('AppContextProvider', () => {
     const firstSave = getSaveApp()(
       {
         ...saveData,
-        nodes: [{ nodeId: 'first' }]
+        nodes: [makeNode('first')]
       },
       requestA
     );
@@ -511,7 +521,7 @@ describe('AppContextProvider', () => {
     const latestSave = getSaveApp()(
       {
         ...saveData,
-        nodes: [{ nodeId: 'latest' }]
+        nodes: [makeNode('latest')]
       },
       requestB
     );
@@ -549,7 +559,8 @@ describe('AppContextProvider', () => {
           }
         ],
         edges: [],
-        chatConfig: { welcomeText: 'hello' }
+        chatConfig: { welcomeText: 'hello' },
+        referenceSnapshots: []
       };
       const runtime = hydrateRuntime({
         input: runtimeData,
@@ -626,7 +637,7 @@ describe('AppContextProvider', () => {
 
     const previousAppSave = getSaveApp()({
       ...saveData,
-      nodes: [{ nodeId: 'previous-app' }]
+      nodes: [makeNode('previous-app')]
     });
     await act(async () => {
       await Promise.resolve();
@@ -635,7 +646,7 @@ describe('AppContextProvider', () => {
 
     mocks.getAppDetailById.mockResolvedValue({
       _id: 'app-2',
-      type: 'workflow',
+      type: AppTypeEnum.workflow,
       permission: { hasWritePer: true }
     });
     switchApp(render);
@@ -645,7 +656,7 @@ describe('AppContextProvider', () => {
       await previousAppSave;
     });
 
-    expect(getAppDetail().nodes).not.toEqual([{ nodeId: 'previous-app' }]);
+    expect(getAppDetail().nodes).not.toEqual([makeNode('previous-app')]);
 
     act(() => root.unmount());
   });
@@ -676,7 +687,7 @@ describe('AppContextProvider', () => {
 
     mocks.getAppDetailById.mockResolvedValue({
       _id: 'app-2',
-      type: 'workflow',
+      type: AppTypeEnum.workflow,
       permission: { hasWritePer: true }
     });
     await act(async () => switchApp(render));
@@ -715,4 +726,53 @@ describe('AppContextProvider', () => {
       });
     }
   );
+
+  it('refuses to send save requests when appDetail.type is unknown', async () => {
+    const { root, getSaveApp } = await renderProvider({ hasWritePer: true });
+    mocks.getAppDetailById.mockResolvedValueOnce({
+      _id: 'app-unknown',
+      type: UNKNOWN_ENUM_VALUE,
+      permission: { hasWritePer: true }
+    });
+    mocks.router.query = { appId: 'app-unknown', currentTab: 'appEdit' };
+    await act(async () => {
+      root.render(
+        React.createElement(
+          AppContextProvider,
+          { openPublishedVersion: false },
+          React.createElement(() => null)
+        )
+      );
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    // 通过未知类型应用直接挂载并触发 onSaveApp，验证不会发出保存请求。
+    let unknownSave: AppSaveHandler | undefined;
+    const CaptureUnknown = () => {
+      unknownSave = useContextSelector(AppContext, (value) => value.onSaveApp);
+      return null;
+    };
+    mocks.getAppDetailById.mockResolvedValueOnce({
+      _id: 'app-unknown-2',
+      type: UNKNOWN_ENUM_VALUE,
+      permission: { hasWritePer: true }
+    });
+    mocks.router.query = { appId: 'app-unknown-2', currentTab: 'appEdit' };
+    await act(async () => {
+      root.render(
+        React.createElement(
+          AppContextProvider,
+          { openPublishedVersion: false },
+          React.createElement(CaptureUnknown)
+        )
+      );
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(getSaveApp).toBeDefined();
+    await expect(unknownSave!(saveData)).resolves.toBe(false);
+    expect(mocks.postPublishApp).not.toHaveBeenCalled();
+    expect(mocks.putAppById).not.toHaveBeenCalled();
+    act(() => root.unmount());
+  });
 });

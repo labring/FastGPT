@@ -11,15 +11,13 @@ import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { isProduction } from '@fastgpt/global/common/system/constants';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
-import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import type { AppFormEditFormType } from '@fastgpt/global/core/app/formEdit/type';
 import { AppToolSourceEnum } from '@fastgpt/global/core/app/tool/constants';
 import {
-  AppTemplateUserGuideReadSchema,
+  AppTemplateUserGuideOptionalReadSchema,
   AppTypeReadSchema,
   type AppTemplateSchemaType,
-  type AppTemplateStorageSchemaType,
-  type AppTemplateUserGuideReadType
+  type AppTemplateStorageSchemaType
 } from '@fastgpt/global/core/app/type';
 import { UserTagsReadSchema } from '@fastgpt/global/support/user/type';
 import { SystemCacheKeyEnum } from '../../../common/cache/type';
@@ -44,24 +42,10 @@ type PluginSystemTemplateDbConfig = Pick<AppTemplateSchemaType, 'templateId'> &
     >
   >;
 
-const NormalizedTemplateUserGuideSchema = optionalNullToUndefined(
-  AppTemplateUserGuideReadSchema.extend({
-    content: optionalNullToUndefined(AppTemplateUserGuideReadSchema.shape.content),
-    link: optionalNullToUndefined(AppTemplateUserGuideReadSchema.shape.link)
-  })
-).catch(undefined);
-
-/**
- * 归一化外部插件或历史落库模板中的枚举字段：
- * 单条模板含未知应用类型、未知指引类型或已下线用户标签时原地降级，避免拖垮整页模板列表。
- */
-const normalizeTemplateUserGuide = (value: unknown): AppTemplateUserGuideReadType | undefined =>
-  NormalizedTemplateUserGuideSchema.parse(value);
-
 const getFileTemplates = async (): Promise<AppTemplateSchemaType[]> => {
   return (await pluginClient.listWorkflows()).map((template) => {
     const raw = template as Record<string, unknown>;
-    const normalizedUserGuide = normalizeTemplateUserGuide(raw.userGuide);
+    const normalizedUserGuide = AppTemplateUserGuideOptionalReadSchema.parse(raw.userGuide);
     const normalizedPromoteTags = UserTagsReadSchema.parse(raw.promoteTags);
     const normalizedHideTags = UserTagsReadSchema.parse(raw.hideTags);
     const { userGuide: _userGuide, promoteTags: _promoteTags, hideTags: _hideTags, ...rest } = raw;
@@ -211,7 +195,7 @@ export class AppTemplateData extends VersionedDataCache<AppTemplateSchemaType[]>
       .filter((t) => isCommercialTemaplte(t.templateId))
       .map((t) => {
         const { userGuide: rawUserGuide, ...rest } = t;
-        const normalizedUserGuide = normalizeTemplateUserGuide(rawUserGuide);
+        const normalizedUserGuide = AppTemplateUserGuideOptionalReadSchema.parse(rawUserGuide);
 
         return {
           ...rest,

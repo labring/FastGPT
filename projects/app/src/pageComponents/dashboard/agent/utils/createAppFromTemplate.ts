@@ -29,11 +29,14 @@ export const createAppFromTemplate = async ({
     throw new Error(t('app:unknown_app_type_tip'));
   }
   const templateDetail = await getTemplateMarketItemDetail(templateId);
-  const resolvedType = type ?? templateDetail.type;
-  if (!isKnownAppType(resolvedType)) {
+  // 始终以最新拉取的模板详情类型为准：详情为未知类型或与列表传入类型冲突时立即 fail-closed，避免旧列表类型覆盖详情。
+  if (!isKnownAppType(templateDetail.type)) {
     throw new Error(t('app:unknown_app_type_tip'));
   }
-  const appType: AppTypeEnum = resolvedType;
+  if (type !== undefined && templateDetail.type !== type) {
+    throw new Error(t('app:unknown_app_type_tip'));
+  }
+  const appType: AppTypeEnum = templateDetail.type;
   const workflow = resolveTemplateCreateWorkflow({
     type: appType,
     workflow: templateDetail.workflow,

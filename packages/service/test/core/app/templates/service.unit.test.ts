@@ -511,4 +511,109 @@ describe('AppTemplateData constructor DI & afterCommit unit behavior', () => {
       userGuide: { type: UNKNOWN_ENUM_VALUE, content: '# Future Guide' }
     });
   });
+
+  it('migrates mixed template batches with valid and future TTS modes without aborting the batch or synthesizing defaults', async () => {
+    const { appTemplateRepo, appTemplateTypeRepo } = createRepoStubs();
+    mocks.listWorkflows.mockResolvedValueOnce([
+      {
+        templateId: 'tts-none',
+        name: 'TTS None',
+        intro: '',
+        avatar: '',
+        tags: [],
+        type: AppTypeEnum.workflow,
+        isActive: true,
+        workflow: { nodes: [], edges: [], chatConfig: { ttsConfig: { type: 'none' } } }
+      },
+      {
+        templateId: 'tts-web',
+        name: 'TTS Web',
+        intro: '',
+        avatar: '',
+        tags: [],
+        type: AppTypeEnum.workflow,
+        isActive: true,
+        workflow: { nodes: [], edges: [], chatConfig: { ttsConfig: { type: 'web' } } }
+      },
+      {
+        templateId: 'tts-model',
+        name: 'TTS Model',
+        intro: '',
+        avatar: '',
+        tags: [],
+        type: AppTypeEnum.simple,
+        isActive: true,
+        workflow: { chatConfig: { ttsConfig: { type: 'model', model: 'tts-1', voice: 'alloy' } } }
+      },
+      {
+        templateId: 'tts-future-workflow',
+        name: 'TTS Future Workflow',
+        intro: '',
+        avatar: '',
+        tags: [],
+        type: AppTypeEnum.workflow,
+        isActive: true,
+        workflow: {
+          nodes: [],
+          edges: [],
+          chatConfig: { ttsConfig: { type: 'future', model: 'future-tts' } }
+        }
+      },
+      {
+        templateId: 'tts-future-simple',
+        name: 'TTS Future Simple',
+        intro: '',
+        avatar: '',
+        tags: [],
+        type: AppTypeEnum.simple,
+        isActive: true,
+        workflow: {
+          chatConfig: { ttsConfig: { type: 'future', voice: 'nova' } }
+        }
+      },
+      {
+        templateId: 'tts-omitted',
+        name: 'TTS Omitted',
+        intro: '',
+        avatar: '',
+        tags: [],
+        type: AppTypeEnum.workflow,
+        isActive: true,
+        workflow: { nodes: [], edges: [], chatConfig: {} }
+      }
+    ]);
+
+    const data = new AppTemplateData({
+      appTemplateRepo,
+      appTemplateTypeRepo,
+      runTx: async () => undefined
+    });
+
+    const templates = await data.get();
+    expect(templates).toHaveLength(6);
+    expect(
+      templates.find((item) => item.templateId === 'community-tts-none')?.workflow?.chatConfig
+        ?.ttsConfig
+    ).toEqual({ type: 'none' });
+    expect(
+      templates.find((item) => item.templateId === 'community-tts-web')?.workflow?.chatConfig
+        ?.ttsConfig
+    ).toEqual({ type: 'web' });
+    expect(
+      templates.find((item) => item.templateId === 'community-tts-model')?.workflow?.chatConfig
+        ?.ttsConfig
+    ).toEqual({ type: 'model', model: 'tts-1', voice: 'alloy' });
+    expect(
+      templates.find((item) => item.templateId === 'community-tts-future-workflow')?.workflow
+        ?.chatConfig?.ttsConfig
+    ).toEqual({ type: 'none', model: 'future-tts' });
+    expect(
+      templates.find((item) => item.templateId === 'community-tts-future-simple')?.workflow
+        ?.chatConfig?.ttsConfig
+    ).toEqual({ type: 'none', voice: 'nova' });
+    expect(
+      templates.find((item) => item.templateId === 'community-tts-omitted')?.workflow?.chatConfig
+        ?.ttsConfig
+    ).toBeUndefined();
+  });
 });
