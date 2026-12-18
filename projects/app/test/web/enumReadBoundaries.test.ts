@@ -81,6 +81,17 @@ import { getSkillFolderPath, getSkillListV2, getSkillVersionList } from '@/web/c
 import { getModelStatus, postModelStatusProbe } from '@/web/core/ai/model/statusApi';
 import { getSystemMigrationList } from '@/web/common/system/migrations/api';
 import { getMarketplaceToolDetail, getMarketplaceTools } from '@/web/core/plugin/marketplace/api';
+import {
+  enablePluginDebugChannel,
+  getPluginDebugChannel,
+  refreshPluginDebugConnectionKey
+} from '@/web/core/plugin/debug/api';
+import { getTeamSystemPluginList } from '@/web/core/plugin/team/api';
+import {
+  TeamPluginInstallSourceEnum,
+  TeamPluginPolicyStatusEnum,
+  TeamPluginRegistrySourceEnum
+} from '@fastgpt/global/core/plugin/schema/type';
 import { getOperationLogs as getAdminOperationLogs } from '@/web/admin/system/audit/api';
 import { getInvoiceList } from '@/web/admin/wallet/bill/invoice/api';
 import { getPays } from '@/web/admin/wallet/pay/api';
@@ -1229,5 +1240,86 @@ describe('frontend HTTP read boundary enum normalization', () => {
     });
     expect(searchRes.list[0]?.score[0]?.type).toBe(UNKNOWN_ENUM_VALUE);
     expect(searchRes.list[0]?.indexStatus).toBe(UNKNOWN_ENUM_VALUE);
+  });
+
+  it('normalizes plugin debug channel status and team plugin list enums at client read boundaries', async () => {
+    mocks.get.mockResolvedValueOnce({
+      tmbId: 'tmb-1',
+      status: 'reconnecting',
+      enabled: true,
+      plugins: []
+    });
+    expect((await getPluginDebugChannel()).status).toBe(UNKNOWN_ENUM_VALUE);
+
+    mocks.post.mockResolvedValueOnce({
+      tmbId: 'tmb-1',
+      source: 'debug:tmbId:tmb-1',
+      status: 'connected',
+      enabled: true
+    });
+    expect((await enablePluginDebugChannel({})).status).toBe('connected');
+
+    mocks.post.mockResolvedValueOnce({
+      tmbId: 'tmb-1',
+      source: 'debug:tmbId:tmb-1',
+      status: 'future_debug_state',
+      enabled: true,
+      connectionKey: 'fgdbg_xxx'
+    });
+    expect((await refreshPluginDebugConnectionKey({})).status).toBe(UNKNOWN_ENUM_VALUE);
+
+    mocks.get.mockResolvedValueOnce(null);
+    await expect(getPluginDebugChannel()).rejects.toThrow(TypeError);
+    mocks.post.mockResolvedValueOnce('invalid');
+    await expect(enablePluginDebugChannel({})).rejects.toThrow(TypeError);
+    mocks.post.mockResolvedValueOnce([]);
+    await expect(refreshPluginDebugConnectionKey({})).rejects.toThrow(TypeError);
+
+    mocks.get.mockResolvedValueOnce([
+      {
+        id: 'systemTool-sys',
+        registrySource: TeamPluginRegistrySourceEnum.system,
+        teamInstallStatus: 'system'
+      },
+      {
+        id: 'systemTool-team',
+        registrySource: TeamPluginRegistrySourceEnum.team,
+        installSource: TeamPluginInstallSourceEnum.marketplace,
+        teamInstallStatus: TeamPluginPolicyStatusEnum.installed
+      },
+      {
+        id: 'systemTool-future',
+        registrySource: 'future_registry',
+        installSource: 'future_install',
+        teamInstallStatus: 'suspended'
+      },
+      {
+        id: 'systemTool-omitted'
+      }
+    ]);
+
+    const teamTools = await getTeamSystemPluginList({});
+    expect(teamTools[0]).toMatchObject({
+      registrySource: TeamPluginRegistrySourceEnum.system,
+      teamInstallStatus: 'system'
+    });
+    expect(teamTools[1]).toMatchObject({
+      registrySource: TeamPluginRegistrySourceEnum.team,
+      installSource: TeamPluginInstallSourceEnum.marketplace,
+      teamInstallStatus: TeamPluginPolicyStatusEnum.installed
+    });
+    expect(teamTools[2]?.registrySource).toBeUndefined();
+    expect(teamTools[2]?.installSource).toBeUndefined();
+    expect(teamTools[2]?.teamInstallStatus).toBe(UNKNOWN_ENUM_VALUE);
+    expect(Object.hasOwn(teamTools[3]!, 'registrySource')).toBe(false);
+    expect(Object.hasOwn(teamTools[3]!, 'installSource')).toBe(false);
+    expect(Object.hasOwn(teamTools[3]!, 'teamInstallStatus')).toBe(false);
+
+    mocks.get.mockResolvedValueOnce([]);
+    await expect(getTeamSystemPluginList({})).resolves.toEqual([]);
+    mocks.get.mockResolvedValueOnce(null);
+    await expect(getTeamSystemPluginList({})).rejects.toThrow(TypeError);
+    mocks.get.mockResolvedValueOnce([null]);
+    await expect(getTeamSystemPluginList({})).rejects.toThrow(TypeError);
   });
 });

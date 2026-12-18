@@ -1,4 +1,5 @@
 import z from 'zod';
+import { strictEnum } from '../../common/zod/enum';
 import { i18nT } from '../../common/i18n/utils';
 import {
   I18nStringSchema as CommonI18nStringSchema,
@@ -25,7 +26,12 @@ export const PluginToolTagSchema = z.object({
 
 export type SystemPluginToolTagType = z.infer<typeof PluginToolTagSchema>;
 
-export const PluginStatusSchema = z.enum(['Normal', 'Hidden', 'SoonOffline', 'Offline']);
+const PLUGIN_STATUS_VALUES = ['Normal', 'Hidden', 'SoonOffline', 'Offline'] as const;
+
+/** 插件运行状态严格契约：用于系统工具管理写契约、状态码解码后校验与节点展示映射边界。 */
+export const PluginStatusSchema = strictEnum(PLUGIN_STATUS_VALUES, {
+  reason: '插件状态用于系统工具管理写契约与状态码解码后校验，非法状态不得静默降级'
+});
 export const PluginStatusEnum = PluginStatusSchema.enum;
 export type PluginStatusType = z.infer<typeof PluginStatusSchema>;
 

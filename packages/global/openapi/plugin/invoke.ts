@@ -1,6 +1,7 @@
 import z from 'zod';
 import { EntityIdStringSchema } from '../../common/string/entityId';
 import { optionalNullToUndefined } from '../../common/zod';
+import { strictEnum } from '../../common/zod/enum';
 import { OpenObjectOpenApiMeta } from '../../common/zod/openapi';
 import {
   ChatCompletionMessageParamSchema,
@@ -9,6 +10,7 @@ import {
 } from '../../core/ai/llm/type';
 import { ReasoningEffortLevelSchema } from '../../core/ai/model/schema';
 import { ChatFileTypeEnum } from '../../core/chat/constants';
+import { ChatFileTypeReadSchema } from '../../core/chat/schema';
 import { DatasetSearchParamsSchema } from '../../core/dataset/search/type';
 
 /* ============================================================================
@@ -94,7 +96,7 @@ export const InvokeFileUploadResponseSchema = z.object({
     description: '文件 MIME 类型',
     example: 'text/plain'
   }),
-  type: z.enum(ChatFileTypeEnum).meta({
+  type: ChatFileTypeReadSchema.meta({
     description: '聊天文件类型',
     example: ChatFileTypeEnum.document
   })
@@ -138,7 +140,9 @@ export const InvokeChatCompletionToolSchema = z.object({
 });
 
 export const InvokeChatCompletionToolChoiceSchema = z.union([
-  z.enum(['none', 'auto', 'required']),
+  strictEnum(['none', 'auto', 'required'] as const, {
+    reason: 'OpenAI Chat Completions tool_choice 协议请求入参且位于联合首分支，不可静默降级'
+  }),
   z.object({
     type: z.literal('function'),
     function: z.object({

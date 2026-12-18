@@ -1,12 +1,14 @@
 import z from 'zod';
+import { fallbackEnum } from '../../../../common/zod/enum';
 import { I18nStringSchema } from '../../../../core/plugin/type';
 
-export const PluginDebugChannelStatusSchema = z.enum([
+/** 插件调试通道状态读契约：跨版本新增状态降级为 `'unknown'`，由前端按非活跃态安全处理。 */
+export const PluginDebugChannelStatusReadSchema = fallbackEnum([
   'enabled',
   'connected',
   'disconnected',
   'revoked'
-]);
+] as const);
 
 export const PluginDebugChannelActionBodySchema = z.object({}).optional().default({});
 
@@ -21,7 +23,7 @@ const PluginDebugChannelBaseSchema = z.object({
     example: 'debug:tmbId:tmb_xxx',
     description: 'plugin-server 返回的调试 source，后续查询和运行必须原样透传'
   }),
-  status: PluginDebugChannelStatusSchema.meta({
+  status: PluginDebugChannelStatusReadSchema.meta({
     example: 'enabled',
     description: '调试通道状态'
   }),

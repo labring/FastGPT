@@ -608,7 +608,7 @@ function PluginDebugModal({
   const tutorialUrl = getDocPath('/plugin/system-tool-development');
 
   const saveDebugSession = (data: EnablePluginDebugChannelResponseType) => {
-    setSession({
+    const nextSession: PluginDebugSessionState = {
       tmbId: data.tmbId,
       source: data.source,
       status: data.status,
@@ -618,7 +618,14 @@ function PluginDebugModal({
       connectionUrl: data.connectionUrl,
       createdAt: data.createdAt,
       updatedAt: data.updatedAt
-    });
+    };
+
+    if (!isActiveDebugSession(nextSession)) {
+      clearSession();
+      return;
+    }
+
+    setSession(nextSession);
   };
 
   const { runAsync: createSession, loading: isCreating } = useRequest(enablePluginDebugChannel, {

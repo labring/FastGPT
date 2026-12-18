@@ -1,6 +1,7 @@
 import { Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import {
   TeamPluginInstallSourceEnum,
   TeamPluginPolicyStatusEnum
@@ -26,7 +27,10 @@ import {
 } from '@fastgpt/dal/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { TeamInstalledPluginRepoToken } from '@fastgpt/dal/db/repos/teamInstalledPlugin/repo';
-import { TeamInstalledPluginDomainReadSchema } from '@fastgpt/dal/db/repos/teamInstalledPlugin/repo.type';
+import {
+  TeamInstalledPluginDomainReadSchema,
+  UpsertTeamInstalledPluginWriteSchema
+} from '@fastgpt/dal/db/repos/teamInstalledPlugin/repo.type';
 import {
   TeamInstalledPluginCollectionName,
   teamInstalledPluginMongoCollection,
@@ -324,10 +328,10 @@ describe('TeamInstalledPluginRepository live contract (Phase 1A MongoDB)', () =>
         expect(reinstalled.updatedAt).toEqual(t3);
       });
 
-      it('normalizes legacy null/missing fields, fails fast on single corrupted reads, and warns & skips in listByTeam', async () => {
+      it('normalizes legacy null/missing fields, degrades unknown enums, fails fast on corrupted dates, and warns & skips in listByTeam', async () => {
         const teamId = createEntityId();
         const legacyId = createEntityId();
-        const corruptedStatusId = createEntityId();
+        const futureEnumId = createEntityId();
         const corruptedDateId = createEntityId();
         const badIsoDateId = createEntityId();
 
@@ -367,16 +371,20 @@ describe('TeamInstalledPluginRepository live contract (Phase 1A MongoDB)', () =>
           confirmedPermissions: []
         });
 
-        // 写入两条损坏记录（非法 status 与非法字符串日期）
+        // 未来/未知枚举记录：status 降级为 'unknown'（供上游 fail-closed），installSource 降级为 undefined
         await ctx.insertRawRow({
           table: TeamInstalledPluginCollectionName,
           row: {
-            _id: new Types.ObjectId(corruptedStatusId),
+            _id: new Types.ObjectId(futureEnumId),
             teamId: new Types.ObjectId(teamId),
-            pluginId: 'bad-status-tool',
-            status: 'unknown-status'
+            pluginId: 'future-enum-tool',
+            installSource: 'future_source',
+            status: 'suspended',
+            installed: true
           }
         });
+
+        // 写入两条日期损坏记录（非法字符串日期与 ISO 字符串日期）
         await ctx.insertRawRow({
           table: TeamInstalledPluginCollectionName,
           row: {
@@ -396,9 +404,18 @@ describe('TeamInstalledPluginRepository live contract (Phase 1A MongoDB)', () =>
           }
         });
 
-        await expect(repo.findById({ id: corruptedStatusId, teamId })).rejects.toBeInstanceOf(
-          DbRecordCorruptedError
-        );
+        const degraded = await repo.findById({ id: futureEnumId, teamId });
+        expect(degraded).toEqual({
+          _id: futureEnumId,
+          teamId,
+          pluginType: 'tool',
+          pluginId: 'future-enum-tool',
+          status: UNKNOWN_ENUM_VALUE,
+          installed: true,
+          confirmedPermissions: []
+        });
+        expect(degraded?.installSource).toBeUndefined();
+
         await expect(
           repo.findByTeamAndPlugin({ teamId, pluginId: 'bad-date-tool' })
         ).rejects.toBeInstanceOf(DbRecordCorruptedError);
@@ -406,12 +423,22 @@ describe('TeamInstalledPluginRepository live contract (Phase 1A MongoDB)', () =>
           repo.findByTeamAndPlugin({ teamId, pluginId: 'iso-string-date-tool' })
         ).rejects.toBeInstanceOf(DbRecordCorruptedError);
 
-        // 列表读取 Warn & Skip：记录错误日志并跳过损坏行，正常返回健康行
+        // 写入边界仍严格拒绝非法 installSource
+        expect(
+          UpsertTeamInstalledPluginWriteSchema.safeParse({
+            teamId,
+            pluginId: 'invalid-write-source',
+            installSource: 'future_source',
+            tmbId: 'tmb-1'
+          }).success
+        ).toBe(false);
+
+        // 列表读取 Warn & Skip：记录错误日志并跳过损坏日期行，保留健康行与未知枚举降级行
         const errorSpy = vi.spyOn(getDbRuntime().getLogger(), 'error');
         try {
           const list = await repo.listByTeam({ teamId });
-          expect(list).toEqual([normalized]);
-          expect(errorSpy).toHaveBeenCalledTimes(3);
+          expect(list).toEqual([degraded, normalized]);
+          expect(errorSpy).toHaveBeenCalledTimes(2);
         } finally {
           errorSpy.mockRestore();
         }
@@ -863,13 +890,12 @@ describe('TeamInstalledPluginRepository live contract (Phase 1A MongoDB)', () =>
           return;
         }
         const teamId = createEntityId();
-        const client = (
-          getDbRuntime().bindMongoModel(teamInstalledPluginMongoCollection).db as {
-            getClient: () => {
-              startSession: () => Promise<{ endSession: () => Promise<void> }>;
-            };
-          }
-        ).getClient();
+        const client = getDbRuntime()
+          .bindMongoModel<
+            TeamInstalledPluginMongoDoc,
+            Model<TeamInstalledPluginMongoDoc>
+          >(teamInstalledPluginMongoCollection)
+          .db.getClient();
 
         const sessions = await Promise.all([
           client.startSession(),
