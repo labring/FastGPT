@@ -914,5 +914,68 @@ describe('team model writes', () => {
       ).rejects.toThrow('modelUnExist');
       expect(await countAIModelDocs({ deleteTime: null })).toBe(1);
     });
+
+    it('canonicalizes uppercase modelId in updateModel rename sync, audit log, status update, and deleteModels', async () => {
+      const a = await createModel({ ...owner, modelData: draft });
+      const audit = {
+        userId: new Types.ObjectId().toString(),
+        teamId,
+        tmbId
+      };
+      const addAuditSpy = vi.spyOn(auditUtil, 'addAuditLog').mockResolvedValue(undefined);
+      proxy.rename.mockClear();
+      try {
+        const renameResult = await updateModel({
+          ...owner,
+          modelId: a.modelId.toUpperCase(),
+          modelData: { ...draft, model: 'upper-renamed' },
+          audit
+        });
+        expect(renameResult).toEqual({
+          modelId: a.modelId,
+          oldModel: 'custom',
+          newModel: 'upper-renamed'
+        });
+        expect(proxy.rename).toHaveBeenCalledTimes(1);
+        const renameCall = proxy.rename.mock.calls[0]?.[0] as
+          | { canWrite?: () => Promise<boolean>; oldModel?: string; newModel?: string }
+          | undefined;
+        expect(renameCall?.oldModel).toBe('custom');
+        expect(renameCall?.newModel).toBe('upper-renamed');
+        await expect(renameCall?.canWrite?.()).resolves.toBe(true);
+        expect(addAuditSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            teamId,
+            tmbId,
+            event: AuditEventEnum.UPDATE_MODEL,
+            resources: [expect.objectContaining({ id: a.modelId })],
+            params: { oldModel: 'custom', newModel: 'upper-renamed' }
+          })
+        );
+
+        await updateModel({
+          ...owner,
+          modelId: a.modelId.toUpperCase(),
+          modelData: { ...draft, model: 'upper-renamed-twice' }
+        });
+        await expect(renameCall?.canWrite?.()).resolves.toBe(false);
+
+        await updateModelStatus({
+          ...owner,
+          modelIds: [a.modelId, a.modelId.toUpperCase()],
+          isActive: false
+        });
+        expect(await findAIModelDocById(a.modelId)).toMatchObject({ isActive: false });
+
+        const deletedNames = await deleteModels({
+          ...owner,
+          modelIds: [a.modelId, a.modelId.toUpperCase()]
+        });
+        expect(deletedNames).toEqual(['upper-renamed-twice']);
+        expect(await countAIModelDocs({ deleteTime: null })).toBe(0);
+      } finally {
+        addAuditSpy.mockRestore();
+      }
+    });
   });
 });

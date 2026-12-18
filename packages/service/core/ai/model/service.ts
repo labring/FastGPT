@@ -104,6 +104,7 @@ export const updateModel = async ({
       const aiModelRepo = injectRepo(AIModelRepoToken);
       const existing = await aiModelRepo.findByIdInScope({ modelId, scope: filter, tx });
       if (!existing) throw new UserError(ModelErrEnum.unExist);
+      const canonicalModelId = existing._id;
       if (existing.type !== modelData.type) throw new UserError('Model type cannot be changed');
       const newModel = modelData.model?.trim() ?? existing.model;
       if (
@@ -111,7 +112,7 @@ export const updateModel = async ({
         (await aiModelRepo.existsByModelNameInScope({
           scope: filter,
           model: newModel,
-          excludeModelId: modelId,
+          excludeModelId: canonicalModelId,
           tx
         }))
       )
@@ -125,16 +126,16 @@ export const updateModel = async ({
           : normalizedModelData;
       const patch = getModelConfigUpdate(persistedModelData);
       const updated = await aiModelRepo.updateConfigInScope({
-        modelId,
+        modelId: canonicalModelId,
         scope: filter,
         patch,
         tx
       });
       if (updated.matchedCount !== 1) throw new UserError(ModelErrEnum.unExist);
       return {
-        change: { modelId, oldModel: existing.model, newModel },
+        change: { modelId: canonicalModelId, oldModel: existing.model, newModel },
         issueChanges: collectModelStatusChange({
-          modelId,
+          modelId: canonicalModelId,
           modelScope: context.scope,
           revision,
           before: existing,
@@ -146,7 +147,7 @@ export const updateModel = async ({
         existingSnapshot: existing,
         persistedSnapshot: persistedModelData,
         auditModel: {
-          modelId,
+          modelId: canonicalModelId,
           name: persistedModelData.name,
           model: newModel,
           provider: persistedModelData.provider
@@ -197,18 +198,21 @@ export const updateModelStatus = async ({
     context,
     async (tx, revision) => {
       const aiModelRepo = injectRepo(AIModelRepoToken);
+      const normalizedModelIds = [...new Set(modelIds.map(normalizeEntityId))];
       const existing = await aiModelRepo.listStatusSummariesByIdsInScope({
-        modelIds,
+        modelIds: normalizedModelIds,
         scope: filter,
         tx
       });
       const result = await aiModelRepo.updateActiveStatusByIdsInScope({
-        modelIds,
+        modelIds: normalizedModelIds,
         scope: filter,
         isActive,
         tx
       });
-      if (result.matchedCount !== new Set(modelIds).size) throw new UserError(ModelErrEnum.unExist);
+      if (result.matchedCount !== normalizedModelIds.length) {
+        throw new UserError(ModelErrEnum.unExist);
+      }
       return {
         changedModels: existing.filter((item) => Boolean(item.isActive) !== isActive),
         issueChanges: existing.flatMap((record) =>
@@ -474,13 +478,17 @@ export const deleteModels = async ({
 }: { modelIds: string[]; audit?: ModelAuditActor } & ModelMutationOwner): Promise<string[]> => {
   const { context, filter } = getMutationScope(owner);
   const { models } = await runModelTransactionWithIssueScan(context, async (tx, revision) => {
+    const normalizedModelIds = [...new Set(modelIds.map(normalizeEntityId))];
     const records = await injectRepo(AIModelRepoToken).listStatusSummariesByIdsInScope({
-      modelIds,
+      modelIds: normalizedModelIds,
       scope: filter,
       tx
     });
-    if (records.length !== new Set(modelIds).size) throw new UserError(ModelErrEnum.unExist);
-    await deleteModelRecords(modelIds, tx);
+    if (records.length !== normalizedModelIds.length) throw new UserError(ModelErrEnum.unExist);
+    await deleteModelRecords(
+      records.map((record) => record._id),
+      tx
+    );
     return {
       models: records,
       issueChanges: records.flatMap((record) =>
@@ -526,10 +534,10 @@ export const listCurrentBindingIds = async ({
     scope: filter,
     models: models.map(({ model }) => model)
   });
-  const idsByName = new Map(live.map(({ model, _id }) => [model, _id]));
+  const idsByName = new Map(live.map(({ model, _id }) => [model, normalizeEntityId(_id)]));
   return new Set(
     models
-      .filter(({ model, modelId }) => idsByName.get(model) === modelId)
+      .filter(({ model, modelId }) => idsByName.get(model) === normalizeEntityId(modelId))
       .map(({ modelId }) => modelId)
   );
 };

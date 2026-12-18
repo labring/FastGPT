@@ -223,12 +223,17 @@ export const assertAuthModels = async <T extends `${ModelTypeEnum}` = `${ModelTy
   }
 
   // 无权限判断已排除不存在的 ID；use 场景或显式指定 type/vision 时通过 getModelData 校验可用性与类型。
+  const seenModelIds = new Set<string>();
   const models = [...new Set(modelIds)].flatMap((modelId) => {
     const model =
       action === 'use' || type !== undefined || vision !== undefined
         ? handle.getModelData({ modelId }, { type, vision })
         : handle.findModelData({ modelId });
-    return model ? [model as Extract<AIModelDataType, { type: T }>] : [];
+    if (!model) return [];
+    const canonicalModelId = normalizeEntityId(model.modelId);
+    if (seenModelIds.has(canonicalModelId)) return [];
+    seenModelIds.add(canonicalModelId);
+    return [model as Extract<AIModelDataType, { type: T }>];
   });
   return { handle, models };
 };
