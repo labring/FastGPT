@@ -1,10 +1,12 @@
 import { z } from 'zod';
 import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { DatasetCollectionTagTypeEnum } from '@fastgpt/global/core/dataset/constants';
+import {
+  DatasetCollectionTagTypeReadSchema,
+  DatasetCollectionTagTypeWriteSchema
+} from '@fastgpt/global/core/dataset/type';
 import type { DbReadOptions, DbWriteOptions } from '../../types';
 import { nullishToDefault } from '../../parse';
-
-export const DatasetCollectionTagTypeSchema = z.enum(DatasetCollectionTagTypeEnum);
 
 const LegacyTagOptionsReadSchema = z.preprocess((val) => {
   if (val === null || val === undefined) return undefined;
@@ -17,14 +19,17 @@ const LegacyTagOptionsReadSchema = z.preprocess((val) => {
 
 /**
  * `dataset_collection_tags_v2` 全字段读模型（读宽写严）：
- * 兼容历史缺少 `tagType`/`fromMigration` 或 `options: null` / 非空字符串脏数据的存量文档。
+ * 兼容历史缺少 `tagType`/`fromMigration`、未知 `tagType` 或 `options: null` / 非空字符串脏数据的存量文档。
  */
 export const DatasetCollectionTagV2ReadSchema = z.object({
   _id: EntityIdSchema,
   teamId: EntityIdSchema,
   datasetId: EntityIdSchema,
   tag: z.string(),
-  tagType: nullishToDefault(DatasetCollectionTagTypeSchema, DatasetCollectionTagTypeEnum.string),
+  tagType: nullishToDefault(
+    DatasetCollectionTagTypeReadSchema,
+    DatasetCollectionTagTypeEnum.string
+  ),
   options: LegacyTagOptionsReadSchema,
   fromMigration: nullishToDefault(z.boolean(), false)
 });
@@ -61,7 +66,7 @@ export const DatasetCollectionTagV2CreateSchema = z.object({
   teamId: EntityIdStringSchema,
   datasetId: EntityIdStringSchema,
   tag: z.string().trim().min(1),
-  tagType: DatasetCollectionTagTypeSchema.optional(),
+  tagType: DatasetCollectionTagTypeWriteSchema.optional(),
   options: z.array(z.string()).optional(),
   fromMigration: z.boolean().optional()
 });

@@ -114,7 +114,6 @@ describe('structured knowledge search HTTP boundary', () => {
       scope: { datasetIds: [id] },
       query: { text: 'q'.repeat(10001), imageKeys }
     })),
-    { scope: { datasetIds: [id] }, query: { text: 'q' }, actor: { isRoot: true } },
     { scope: { datasetIds: [id] }, query: { text: 'q' }, usageScene: 'custom-name' },
     {
       scope: { datasetIds: [id] },
@@ -148,6 +147,31 @@ describe('structured knowledge search HTTP boundary', () => {
     await expect(handler(request(body))).rejects.toBeInstanceOf(ApiRequestInputParseError);
     expect(mocks.auth).not.toHaveBeenCalled();
     expect(mocks.search).not.toHaveBeenCalled();
+  });
+
+  it('strips unknown top-level, retrieval, and tag condition fields for forward-compatible rolling upgrades', async () => {
+    await handler(
+      request({
+        scope: {
+          datasetIds: [id],
+          filter: {
+            tags: {
+              and: [{ tag: 'department', op: '$eq', value: 'support', futureMeta: 'x' }]
+            }
+          }
+        },
+        query: { text: 'q' },
+        retrieval: { mode: 'embedding', futureOption: true },
+        actor: { isRoot: true }
+      })
+    );
+    expect(mocks.search).toHaveBeenCalledTimes(1);
+    const passedParams = mocks.search.mock.calls[0][0].params;
+    expect(passedParams).not.toHaveProperty('actor');
+    expect(passedParams.retrieval).toEqual({ mode: 'embedding', embeddingWeight: 0.5 });
+    expect(passedParams.scope.filter?.tags?.and).toEqual([
+      { tag: 'department', op: '$eq', value: 'support' }
+    ]);
   });
 
   it('does not search when API Key authentication fails', async () => {

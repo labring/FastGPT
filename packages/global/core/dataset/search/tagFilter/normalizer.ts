@@ -11,11 +11,13 @@ import {
 import {
   type DatasetSearchValue,
   type DatasetTagFilterCondition,
+  type DatasetTagFilterRawValue,
   type DatasetTagFilterValue,
   type DatasetTagFilterVersion,
   type TagConditionObject,
   createEmptyTagFilterValue,
-  isDatasetTagFilterValue
+  parseDatasetTagFilterState,
+  parseDatasetTagFilterValue
 } from './type';
 
 const emptyOps = new Set(emptyValueOperators.map((item) => item.value));
@@ -317,7 +319,7 @@ export const formatCollectionFilterMatchParam = ({
     }
   }
 
-  const structured = isDatasetTagFilterValue(parsed) ? parsed : undefined;
+  const structured = parseDatasetTagFilterValue(parsed);
 
   // 1. 表单 AST 结构：解析 reference 模式下的引用变量并序列化为检索 JSON
   if (structured) {
@@ -425,8 +427,9 @@ export const formatCollectionFilterMatchParam = ({
  */
 export const isDatasetTagFilterOpen = (value: unknown): boolean => {
   if (Array.isArray(value)) return true;
-  if (!isDatasetTagFilterValue(value)) return false;
-  return value.open ?? Boolean(serializeDatasetTagFilterValue(value));
+  const parsed = parseDatasetTagFilterValue(value);
+  if (!parsed) return false;
+  return parsed.open ?? Boolean(serializeDatasetTagFilterValue(parsed));
 };
 
 /**
@@ -442,12 +445,13 @@ export const getNextDatasetTagFilterValue = ({
   value: unknown;
   isReference: boolean;
   open: boolean;
-}): DatasetTagFilterValue | [string, string?] | [] | undefined => {
+}): DatasetTagFilterRawValue | [string, string?] | [] | undefined => {
   if (isReference) {
     return open ? [] : undefined;
   }
+  const state = parseDatasetTagFilterState(value);
   return {
-    ...(isDatasetTagFilterValue(value) ? value : createEmptyTagFilterValue()),
+    ...(state ? state.raw : createEmptyTagFilterValue()),
     open
   };
 };

@@ -6,7 +6,7 @@ import {
   nodeInputIsReference
 } from '@fastgpt/global/common/workflow/reference';
 import { formatCollectionFilterMatchParam } from '@fastgpt/global/core/dataset/search/tagFilter/normalizer';
-import { isDatasetTagFilterValue } from '@fastgpt/global/core/dataset/search/tagFilter/type';
+import { parseDatasetTagFilterValue } from '@fastgpt/global/core/dataset/search/tagFilter/type';
 import {
   FlowNodeInputTypeEnum,
   type FlowNodeTypeEnum
@@ -55,11 +55,13 @@ export const getWorkflowInputValueForValidation = ({
     return config;
   }
   if (
-    (input.key === NodeInputKeyEnum.collectionFilterMatch ||
-      getSelectedInputRenderType(input) === FlowNodeInputTypeEnum.datasetTagFilter) &&
-    isDatasetTagFilterValue(value)
+    input.key === NodeInputKeyEnum.collectionFilterMatch ||
+    getSelectedInputRenderType(input) === FlowNodeInputTypeEnum.datasetTagFilter
   ) {
-    return formatCollectionFilterMatchParam({ value }) ?? '';
+    const parsedTagFilter = parseDatasetTagFilterValue(value);
+    if (parsedTagFilter) {
+      return formatCollectionFilterMatchParam({ value: parsedTagFilter }) ?? '';
+    }
   }
   if (
     getSelectedInputRenderType(input) === FlowNodeInputTypeEnum.selectDataset &&

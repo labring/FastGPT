@@ -17,12 +17,13 @@ import {
   createEmptyTagFilterValue,
   getTagFilterOpsByCondition,
   intersectWorkflowTagOptions,
-  isDatasetTagFilterValue,
   isTagFilterAttributeField,
   isTagFilterOpWithoutValue,
+  parseDatasetTagFilterState,
   pruneTagFilterConditions,
   type DatasetTagFilterCondition,
-  type DatasetTagFilterValue,
+  type DatasetTagFilterRawCondition,
+  type DatasetTagFilterRawValue,
   type WorkflowTagFilterOption
 } from '@fastgpt/global/core/dataset/search/tagFilter';
 import type {
@@ -60,8 +61,8 @@ export const TagFilterLogicToggle = ({
   value,
   onChange
 }: {
-  value?: DatasetTagFilterValue;
-  onChange: (value: DatasetTagFilterValue) => void;
+  value?: DatasetTagFilterRawValue;
+  onChange: (value: DatasetTagFilterRawValue) => void;
 }) => {
   const logic = value?.logic ?? DatasetTagFilterLogicEnum.AND;
 
@@ -530,16 +531,20 @@ export const useDatasetTagFilterPrune = ({
 }: {
   datasetIds?: string[];
   value: unknown;
-  onChange: (value: DatasetTagFilterValue) => void;
+  onChange: (value: DatasetTagFilterRawValue) => void;
   fetchWhenEmptyValue?: boolean;
 }) => {
   const { feConfigs } = useSystemStore();
   const hasStaticDatasetIds = Array.isArray(datasetIds);
   const resolvedDatasetIds = hasStaticDatasetIds ? datasetIds : [];
   const datasetIdsKey = resolvedDatasetIds.join(',');
+  const parsedState = useMemo(() => parseDatasetTagFilterState(value), [value]);
+  const parsedValue = parsedState?.parsed;
+  const rawValue = parsedState?.raw;
   const hasCustomTagCondition =
-    isDatasetTagFilterValue(value) &&
-    value.conditions.some((item) => !isTagFilterAttributeField(item.field) && Boolean(item.tag));
+    parsedValue?.conditions.some(
+      (item) => !isTagFilterAttributeField(item.field) && Boolean(item.tag)
+    ) ?? false;
   const shouldFetch =
     Boolean(feConfigs?.isPlus) &&
     resolvedDatasetIds.length > 0 &&
@@ -568,10 +573,10 @@ export const useDatasetTagFilterPrune = ({
   );
 
   useEffect(() => {
-    if (!hasStaticDatasetIds || !isDatasetTagFilterValue(value)) return;
+    if (!hasStaticDatasetIds || !rawValue) return;
     if (resolvedDatasetIds.length === 0) {
-      const next = pruneTagFilterConditions(value, []);
-      if (JSON.stringify(next) !== JSON.stringify(value)) {
+      const next = pruneTagFilterConditions(rawValue, []);
+      if (next !== rawValue && JSON.stringify(next) !== JSON.stringify(rawValue)) {
         onChange(next);
       }
       return;
@@ -580,8 +585,8 @@ export const useDatasetTagFilterPrune = ({
       return;
     }
 
-    const next = pruneTagFilterConditions(value, options);
-    if (JSON.stringify(next) === JSON.stringify(value)) return;
+    const next = pruneTagFilterConditions(rawValue, options);
+    if (next === rawValue || JSON.stringify(next) === JSON.stringify(rawValue)) return;
     onChange(next);
   }, [
     data?.key,
@@ -591,9 +596,9 @@ export const useDatasetTagFilterPrune = ({
     loading,
     onChange,
     options,
+    rawValue,
     resolvedDatasetIds.length,
-    shouldFetch,
-    value
+    shouldFetch
   ]);
 
   return { options };
@@ -612,29 +617,47 @@ const DatasetTagFilterRows = ({
   usePortal = false
 }: {
   value: unknown;
-  onChange: (value: DatasetTagFilterValue) => void;
+  onChange: (value: DatasetTagFilterRawValue) => void;
   datasetIds?: string[];
   referenceList: TagFilterReferenceList;
   usePortal?: boolean;
 }) => {
   const { t } = useTranslation();
-  const filterValue = isDatasetTagFilterValue(value) ? value : createEmptyTagFilterValue();
+  const parsedState = useMemo(() => parseDatasetTagFilterState(value), [value]);
+  const filterValue = useMemo(
+    () => parsedState?.parsed ?? createEmptyTagFilterValue(),
+    [parsedState]
+  );
+  const persistBaseValue: DatasetTagFilterRawValue = parsedState?.raw ?? filterValue;
 
   // 系统标签尚未选择具体属性时的待选空行
   const [pendingSystemRows, setPendingSystemRows] = useState<DatasetTagFilterCondition[]>([]);
 
-  const customConditions = filterValue.conditions.filter(
-    (item) => !isTagFilterAttributeField(item.field)
+  // 渲染态与持久化原值按索引配对：展示使用归一化 parsed 防止未知枚举崩溃，局部写回基于 raw 保留未编辑行与扩展字段。
+  const conditionEntries: {
+    raw: DatasetTagFilterRawCondition;
+    parsed: DatasetTagFilterCondition;
+  }[] = filterValue.conditions.map((parsed, index) => ({
+    raw: parsedState?.raw.conditions[index] ?? parsed,
+    parsed
+  }));
+  const customEntries = conditionEntries.filter(
+    (entry) => !isTagFilterAttributeField(entry.parsed.field)
   );
-  const systemConditions = filterValue.conditions.filter((item) =>
-    isTagFilterAttributeField(item.field)
+  const systemEntries = conditionEntries.filter((entry) =>
+    isTagFilterAttributeField(entry.parsed.field)
   );
 
   // 每组无条件时默认至少展示 1 条空行
   const customRows =
-    customConditions.length > 0 ? customConditions : [createEmptyTagFilterCondition()];
+    customEntries.length > 0
+      ? customEntries
+      : (() => {
+          const empty = createEmptyTagFilterCondition();
+          return [{ raw: empty, parsed: empty }];
+        })();
   const pendingRows =
-    systemConditions.length === 0 && pendingSystemRows.length === 0
+    systemEntries.length === 0 && pendingSystemRows.length === 0
       ? [createEmptyTagFilterCondition()]
       : pendingSystemRows;
 
@@ -645,48 +668,55 @@ const DatasetTagFilterRows = ({
     fetchWhenEmptyValue: true
   });
 
-  const updateGroup = (isSystem: boolean, conditions: DatasetTagFilterCondition[]) => {
+  const updateGroup = (isSystem: boolean, nextRawConditions: DatasetTagFilterRawCondition[]) => {
+    const currentCustomRaw = customRows.map((entry) => entry.raw);
+    const currentSystemRaw = systemEntries.map((entry) => entry.raw);
     onChange({
-      ...filterValue,
+      ...persistBaseValue,
       conditions: isSystem
-        ? [...customRows, ...conditions]
+        ? [...currentCustomRaw, ...nextRawConditions]
         : [
-            ...(conditions.length > 0 ? conditions : [createEmptyTagFilterCondition()]),
-            ...systemConditions
+            ...(nextRawConditions.length > 0
+              ? nextRawConditions
+              : [createEmptyTagFilterCondition()]),
+            ...currentSystemRaw
           ]
     });
   };
 
   /** 两组共用增删改与行渲染；待选系统行只存在于界面，选定属性后才写入过滤配置。 */
   const renderConditions = (isSystem: boolean) => {
-    const committed = isSystem ? systemConditions : customRows;
-    const rows = isSystem ? [...systemConditions, ...pendingRows] : customRows;
+    const committedEntries = isSystem ? systemEntries : customRows;
+    const rows = isSystem
+      ? [...systemEntries, ...pendingRows.map((pending) => ({ raw: pending, parsed: pending }))]
+      : customRows;
 
     return (
       <>
         <Flex direction={'column'} gap={2} w={'100%'}>
-          {rows.map((condition, index) => {
-            const isPending = isSystem && index >= systemConditions.length;
-            const pendingIndex = index - systemConditions.length;
+          {rows.map((entry, index) => {
+            const isPending = isSystem && index >= systemEntries.length;
+            const pendingIndex = index - systemEntries.length;
 
             return (
               <TagFilterConditionRow
-                key={`${isSystem ? 'system' : 'custom'}-${index}-${condition.field ?? condition.tag ?? ''}`}
-                condition={condition}
+                key={`${isSystem ? 'system' : 'custom'}-${index}-${entry.parsed.field ?? entry.parsed.tag ?? ''}`}
+                condition={entry.parsed}
                 options={options}
                 referenceList={referenceList}
                 isSystem={isSystem}
                 usePortal={usePortal}
                 onChange={(patch) => {
-                  const nextCondition = { ...condition, ...patch };
+                  const nextCondition: DatasetTagFilterRawCondition = { ...entry.raw, ...patch };
                   if (isPending) {
                     if (isTagFilterAttributeField(patch.field)) {
                       setPendingSystemRows(pendingRows.filter((_, idx) => idx !== pendingIndex));
-                      updateGroup(true, [...systemConditions, nextCondition]);
+                      updateGroup(true, [...systemEntries.map((item) => item.raw), nextCondition]);
                     } else {
+                      const nextPendingCondition = { ...entry.parsed, ...patch };
                       setPendingSystemRows(
                         pendingRows.map((item, idx) =>
-                          idx === pendingIndex ? nextCondition : item
+                          idx === pendingIndex ? nextPendingCondition : item
                         )
                       );
                     }
@@ -694,7 +724,7 @@ const DatasetTagFilterRows = ({
                   }
                   updateGroup(
                     isSystem,
-                    committed.map((item, idx) => (idx === index ? nextCondition : item))
+                    committedEntries.map((item, idx) => (idx === index ? nextCondition : item.raw))
                   );
                 }}
                 onRemove={() => {
@@ -704,7 +734,7 @@ const DatasetTagFilterRows = ({
                   }
                   updateGroup(
                     isSystem,
-                    committed.filter((_, idx) => idx !== index)
+                    committedEntries.filter((_, idx) => idx !== index).map((item) => item.raw)
                   );
                 }}
               />
@@ -721,7 +751,7 @@ const DatasetTagFilterRows = ({
               setPendingSystemRows([...pendingRows, condition]);
               return;
             }
-            updateGroup(false, [...customRows, condition]);
+            updateGroup(false, [...customRows.map((item) => item.raw), condition]);
           }}
         >
           {t('workflow:tag_filter_add_condition')}
@@ -770,7 +800,7 @@ const DatasetTagFilterRows = ({
           w={'100%'}
         >
           <Box position={'absolute'} left={'12px'} top={'-11px'} bg={'white'} borderRadius={'md'}>
-            <TagFilterLogicToggle value={filterValue} onChange={onChange} />
+            <TagFilterLogicToggle value={persistBaseValue} onChange={onChange} />
           </Box>
 
           <Flex direction={'column'} gap={2} w={'100%'} minW={0} alignItems={'flex-start'}>

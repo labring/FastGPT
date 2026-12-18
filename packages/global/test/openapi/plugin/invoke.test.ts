@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { UNKNOWN_ENUM_VALUE } from '../../../common/zod/enum';
 import { openAPIDocument } from '../../../openapi/provider/devapi';
 import { openAPITagGroups } from '../../../openapi/path';
 import { DevApiTagsMap } from '../../../openapi/tag';
@@ -35,7 +36,11 @@ describe('reverse invoke OpenAPI contracts', () => {
   it('documents invoke authorization and multipart file upload fields', () => {
     const fileUpload = openAPIDocument.paths?.['/invoke/fileUpload']?.post;
     const userInfo = openAPIDocument.paths?.['/invoke/userInfo']?.post;
-    const uploadSchema = fileUpload?.requestBody?.content?.['multipart/form-data']?.schema;
+    const fileUploadBody = fileUpload?.requestBody;
+    const uploadSchema =
+      fileUploadBody && !('$ref' in fileUploadBody)
+        ? fileUploadBody.content?.['multipart/form-data']?.schema
+        : undefined;
 
     expect(fileUpload?.parameters).toContainEqual(
       expect.objectContaining({ name: 'authorization', in: 'header', required: true })
@@ -126,5 +131,18 @@ describe('reverse invoke OpenAPI contracts', () => {
         }
       }).meta.maxTokens
     ).toBeUndefined();
+
+    expect(
+      DatasetSearchResultSchema.parse({
+        list: [],
+        meta: {
+          durationMs: 12,
+          searchMode: 'futureSearchMode',
+          similarity: 0,
+          usingSimilarityFilter: true,
+          usingReRank: false
+        }
+      }).meta.searchMode
+    ).toBe(UNKNOWN_ENUM_VALUE);
   });
 });

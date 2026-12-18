@@ -1,5 +1,6 @@
 import json5 from 'json5';
 import safeRegex from 'safe-regex';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import {
   FROM_MIGRATION_CARRIER,
   type DatasetTagCompareOp
@@ -94,6 +95,11 @@ export function checkValue({
   storedVal: string | number | string[] | null | undefined;
   tagType: string;
 }): boolean {
+  // 未知或高版本标签类型无法确认比较语义，按 fail-closed 拒绝匹配（含 $empty/$notEmpty）。
+  if (tagType === UNKNOWN_ENUM_VALUE) {
+    return false;
+  }
+
   if (op === '$empty') {
     return tagType === 'array'
       ? !Array.isArray(storedVal) || storedVal.length === 0
@@ -283,6 +289,10 @@ export async function filterCollectionByKeyValueTags({
       // 标签未在该知识库定义，等同于所有集合都未打该标签：否定/空值型条件应视为满足，
       // 与集合级「缺少该标签」保持一致，避免多知识库检索时静默丢掉整个知识库。
       return isAbsentAllowedOp(op);
+    }
+    // 已定义标签但类型无法识别时 fail-closed，避免 $ne/$empty 等否定操作符放行未打标集合。
+    if (tagInfo.type === UNKNOWN_ENUM_VALUE) {
+      return false;
     }
 
     const entry = tagsArr.find((t) => t.tagId === tagInfo.id);

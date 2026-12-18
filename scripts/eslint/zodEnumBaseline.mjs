@@ -8,7 +8,6 @@
  */
 export const legacyZodEnumFiles = [
   'packages/dal/db/repos/appTemplate/repo.type.ts',
-  'packages/dal/db/repos/datasetCollectionTagV2/repo.type.ts',
   'packages/dal/db/repos/teamDiscountCoupon/repo.type.ts',
   'packages/dal/db/repos/teamSubCoupon/repo.type.ts',
   'packages/global/core/ai/agent/type.ts',
@@ -23,8 +22,6 @@ export const legacyZodEnumFiles = [
   'packages/global/core/app/type.ts',
   'packages/global/core/app/variable/type.ts',
   'packages/global/core/chat/type.ts',
-  'packages/global/core/dataset/search/tagFilter/type.ts',
-  'packages/global/core/dataset/search/type.ts',
   'packages/global/core/plugin/schema/type.ts',
   'packages/global/core/plugin/tool/type.ts',
   'packages/global/core/plugin/type.ts',
@@ -50,8 +47,6 @@ export const legacyZodEnumFiles = [
   'packages/global/openapi/core/app/tool/api.ts',
   'packages/global/openapi/core/app/toolSet/api.ts',
   'packages/global/openapi/core/chat/controler/api.ts',
-  'packages/global/openapi/core/dataset/collection/tagApi.ts',
-  'packages/global/openapi/core/dataset/search/api.ts',
   'packages/global/openapi/core/plugin/debug/api.ts',
   'packages/global/openapi/core/plugin/team/api.ts',
   'packages/global/openapi/core/plugin/team/tool/api.ts',

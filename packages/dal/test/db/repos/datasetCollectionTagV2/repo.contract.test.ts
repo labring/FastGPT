@@ -1,6 +1,7 @@
 import { Schema, Types, type Model } from 'mongoose';
 import { ZodError } from 'zod';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { DatasetCollectionTagTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { injectRepo } from '@fastgpt/dal/db/container';
@@ -431,7 +432,7 @@ describe.each(
     ).toEqual(otherTag);
   });
 
-  it('normalizes historical missing tagType/fromMigration and null options via ReadSchema', () => {
+  it('normalizes historical missing/null tagType to string and degrades unknown tagType to unknown', async () => {
     const id = createEntityId();
     const teamId = createEntityId();
     const datasetId = createEntityId();
@@ -459,9 +460,89 @@ describe.each(
         teamId: new Types.ObjectId(teamId),
         datasetId: new Types.ObjectId(datasetId),
         tag: 'legacy-string-opt',
+        tagType: null,
         options: ' kept-option '
-      }).options
-    ).toEqual(['kept-option']);
+      })
+    ).toMatchObject({
+      tagType: DatasetCollectionTagTypeEnum.string,
+      options: ['kept-option']
+    });
+    expect(
+      DatasetCollectionTagV2ReadSchema.parse({
+        _id: new Types.ObjectId(id),
+        teamId: new Types.ObjectId(teamId),
+        datasetId: new Types.ObjectId(datasetId),
+        tag: 'future-tag',
+        tagType: 'boolean'
+      }).tagType
+    ).toBe(UNKNOWN_ENUM_VALUE);
+
+    // 真实落库历史缺失/null/未知 tagType 文档，覆盖全字段、类型窄视图与过滤窄视图读路径
+    const model = getDbRuntime().bindMongoModel<
+      DatasetCollectionTagV2MongoDoc,
+      Model<DatasetCollectionTagV2MongoDoc>
+    >(datasetCollectionTagV2MongoCollection);
+    const missingId = createEntityId();
+    const nullId = createEntityId();
+    const unknownId = createEntityId();
+    await model.collection.insertMany([
+      {
+        _id: new Types.ObjectId(missingId),
+        teamId: new Types.ObjectId(teamId),
+        datasetId: new Types.ObjectId(datasetId),
+        tag: 'persisted-missing-type'
+      },
+      {
+        _id: new Types.ObjectId(nullId),
+        teamId: new Types.ObjectId(teamId),
+        datasetId: new Types.ObjectId(datasetId),
+        tag: 'persisted-null-type',
+        tagType: null
+      },
+      {
+        _id: new Types.ObjectId(unknownId),
+        teamId: new Types.ObjectId(teamId),
+        datasetId: new Types.ObjectId(datasetId),
+        tag: 'persisted-unknown-type',
+        tagType: 'boolean'
+      }
+    ]);
+
+    expect((await repo.findById({ id: missingId, teamId, datasetId }))?.tagType).toBe(
+      DatasetCollectionTagTypeEnum.string
+    );
+    expect((await repo.findById({ id: nullId, teamId, datasetId }))?.tagType).toBe(
+      DatasetCollectionTagTypeEnum.string
+    );
+    expect((await repo.findById({ id: unknownId, teamId, datasetId }))?.tagType).toBe(
+      UNKNOWN_ENUM_VALUE
+    );
+
+    const typedRows = await repo.findTypesByIds({
+      teamId,
+      datasetId,
+      ids: [missingId, nullId, unknownId]
+    });
+    expect(new Map(typedRows.map((row) => [row._id, row.tagType]))).toEqual(
+      new Map<string, string>([
+        [missingId, DatasetCollectionTagTypeEnum.string],
+        [nullId, DatasetCollectionTagTypeEnum.string],
+        [unknownId, UNKNOWN_ENUM_VALUE]
+      ])
+    );
+
+    const filterRows = await repo.findForCollectionFilter({
+      teamId,
+      datasetIds: [datasetId],
+      tags: ['persisted-missing-type', 'persisted-null-type', 'persisted-unknown-type']
+    });
+    expect(new Map(filterRows.map((row) => [row.tag, row.tagType]))).toEqual(
+      new Map<string, string>([
+        ['persisted-missing-type', DatasetCollectionTagTypeEnum.string],
+        ['persisted-null-type', DatasetCollectionTagTypeEnum.string],
+        ['persisted-unknown-type', UNKNOWN_ENUM_VALUE]
+      ])
+    );
   });
 
   it('maps unique index violations to DbUniqueConflictError on create, createMany, and updateById (non-tx & tx rollback)', async () => {
@@ -500,7 +581,7 @@ describe.each(
     expect(await repo.findById({ id: first._id, teamId, datasetId })).toEqual(first);
   });
 
-  it('rejects malformed write input with ZodError', async () => {
+  it('rejects malformed write input and unknown tagType with ZodError', async () => {
     const id = createEntityId();
     await expect(
       repo.create({ teamId: 'bad-id', datasetId: id, tag: 'safety' })
@@ -508,6 +589,40 @@ describe.each(
     await expect(repo.create({ teamId: id, datasetId: id, tag: '   ' })).rejects.toBeInstanceOf(
       ZodError
     );
+
+    const createErr = await repo
+      .create({
+        teamId: id,
+        datasetId: id,
+        tag: 'bad-type',
+        // @ts-expect-error verify runtime Zod rejection on invalid tagType
+        tagType: 'boolean'
+      })
+      .catch((error: unknown) => error);
+    expect(createErr).toBeInstanceOf(ZodError);
+    expect((createErr as ZodError).issues[0]).toMatchObject({
+      code: 'invalid_value',
+      path: ['tagType']
+    });
+
+    const createManyErr = await repo
+      .createMany({
+        items: [
+          {
+            teamId: id,
+            datasetId: id,
+            tag: 'bad-type',
+            // @ts-expect-error verify runtime Zod rejection on invalid tagType
+            tagType: 'boolean'
+          }
+        ]
+      })
+      .catch((error: unknown) => error);
+    expect(createManyErr).toBeInstanceOf(ZodError);
+    expect((createManyErr as ZodError).issues[0]).toMatchObject({
+      code: 'invalid_value',
+      path: ['items', 0, 'tagType']
+    });
   });
 
   it('supports runInTransaction commit/rollback and propagates native Mongo session across queries & writes', async () => {
@@ -571,10 +686,24 @@ describe.each(
       return created;
     });
 
-    expect(createSpy.mock.calls[0]?.[1]).toMatchObject({ session: expect.anything() });
-    expect(updateOneSpy.mock.calls[0]?.[2]).toMatchObject({ session: expect.anything() });
-    expect(findOneSpy.mock.calls[0]?.[2]).toMatchObject({ session: expect.anything() });
-    expect(deleteOneSpy.mock.calls[0]?.[1]).toMatchObject({ session: expect.anything() });
+    expect(createSpy).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ session: expect.anything() })
+    );
+    expect(updateOneSpy).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({ session: expect.anything() })
+    );
+    expect(findOneSpy).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({ session: expect.anything() })
+    );
+    expect(deleteOneSpy).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ session: expect.anything() })
+    );
     expect(await repo.findById({ id: committed._id, teamId, datasetId })).toBeNull();
   });
 });
@@ -696,30 +825,44 @@ describe('DatasetCollectionTagV2Repository MongoDB legacy upgrade, bidirectional
       const findOneSpy = vi.spyOn(model, 'findOne');
       try {
         await repo.findById({ id: createdByNew._id, teamId, datasetId });
-        expect(findOneSpy.mock.calls[0]?.[1]).toEqual({
-          _id: 1,
-          teamId: 1,
-          datasetId: 1,
-          tag: 1,
-          tagType: 1,
-          options: 1,
-          fromMigration: 1
-        });
+        expect(findOneSpy).toHaveBeenCalledWith(
+          expect.anything(),
+          {
+            _id: 1,
+            teamId: 1,
+            datasetId: 1,
+            tag: 1,
+            tagType: 1,
+            options: 1,
+            fromMigration: 1
+          },
+          expect.anything()
+        );
         await repo.findNamesByDatasetAndIds({ datasetId, ids: [legacyId] });
-        expect(findSpy.mock.calls[0]?.[1]).toEqual({ _id: 1, tag: 1 });
+        expect(findSpy).toHaveBeenNthCalledWith(
+          1,
+          expect.anything(),
+          { _id: 1, tag: 1 },
+          expect.anything()
+        );
         await repo.findForCollectionFilter({
           teamId,
           datasetIds: [datasetId],
           tags: ['new-tag'],
           includeMigrationCarrier: false
         });
-        expect(findSpy.mock.calls[1]?.[1]).toEqual({
-          _id: 1,
-          datasetId: 1,
-          tag: 1,
-          tagType: 1,
-          fromMigration: 1
-        });
+        expect(findSpy).toHaveBeenNthCalledWith(
+          2,
+          expect.anything(),
+          {
+            _id: 1,
+            datasetId: 1,
+            tag: 1,
+            tagType: 1,
+            fromMigration: 1
+          },
+          expect.anything()
+        );
       } finally {
         findSpy.mockRestore();
         findOneSpy.mockRestore();
