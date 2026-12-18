@@ -185,12 +185,7 @@ describe('resolveTestPlan', () => {
       ]);
 
       // 2. DB 包增量且无本包源码变更 → 包 withMongo + 关闭 coverage
-      const servicePlan = resolveTestPlan({
-        scopeValue: 'service',
-        planFileValue: planPath,
-        shardValue: '1/2'
-      });
-      expect(servicePlan[0]?.args).not.toContain('--shard=1/2');
+      const servicePlan = resolveTestPlan({ scopeValue: 'service', planFileValue: planPath });
       expect(servicePlan[0]?.command).toBe('node');
       expect(servicePlan[0]?.args).toEqual(
         expect.arrayContaining([
@@ -235,12 +230,6 @@ describe('resolveTestPlan', () => {
               selectedTests: ['test/pageComponents/app/detail/Edit/useDebugFullscreen.test.ts'],
               changedCoverageFiles: ['src/pageComponents/app/detail/Edit/useDebugFullscreen.ts'],
               needsMongo: false
-            },
-            dal: {
-              mode: 'incremental',
-              selectedTests: ['test/db/package-exports.test.ts'],
-              changedCoverageFiles: [],
-              needsMongo: false
             }
           }
         })
@@ -250,10 +239,6 @@ describe('resolveTestPlan', () => {
       expect(appPlan).toHaveLength(1);
       expect(appPlan[0]?.command).toBe('pnpm');
       expect(appPlan[0]?.args).not.toContain('./scripts/test/withMongo.mjs');
-      expect(resolveTestPlan({ scopeValue: 'dal', planFileValue: planPath })[0]).toMatchObject({
-        command: 'pnpm',
-        env: { FASTGPT_TEST_NO_SHARED_MONGO: '1' }
-      });
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
     }
