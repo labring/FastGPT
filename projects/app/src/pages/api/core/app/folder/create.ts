@@ -1,6 +1,7 @@
 import { NextAPI } from '@/service/middleware/entry';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { FolderImgUrl } from '@fastgpt/global/common/file/image/constants';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
@@ -112,7 +113,10 @@ async function handler(req: ApiRequestProps<CreateAppFolderBodyType>): Promise<v
           lease.assertValid();
           return app;
         },
-        { dialect: 'mongo', timeoutScope: 'commit' }
+        {
+          repos: [AppRepoToken, ResourcePermissionRepoToken],
+          timeoutScope: 'commit'
+        }
       );
     }
   );

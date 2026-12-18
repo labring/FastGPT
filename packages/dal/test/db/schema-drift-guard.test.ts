@@ -76,7 +76,6 @@ const PENDING_OCEANBASE_REPOS = new Set([
   'orgMember',
   'outLink',
   'pluginToolSecret',
-  'resourcePermission',
   'sandboxInstance',
   'systemInstanceConfig',
   'systemMigrationFailedRecord',
