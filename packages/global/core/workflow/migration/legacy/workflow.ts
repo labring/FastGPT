@@ -340,6 +340,10 @@ export const migrateLegacyWorkflowStructureToCurrent = (
           !!node.toolConfig?.systemTool ||
           !!node.pluginId?.startsWith('systemTool-') ||
           !!node.pluginId?.startsWith('commercial-'));
+      const hasSingleChildHistory =
+        !isTool &&
+        node.flowNodeType === FlowNodeTypeEnum.appModule &&
+        node.inputs.filter(({ key }) => key === NodeInputKeyEnum.history).length === 1;
       const inputs = node.inputs.map((input) => {
         const sourceInput = (() => {
           // toolParams 的全部输入均由 Agent 工具调用生成。
@@ -349,6 +353,25 @@ export const migrateLegacyWorkflowStructureToCurrent = (
               defaultToAgentGenerated: true,
               selectedType: FlowNodeInputTypeEnum.agentGenerated
             };
+          }
+
+          // 旧子应用未保存控件时，数字默认值会掩盖已有的系统历史引用。保留显式选择和工具参数。
+          if (
+            hasSingleChildHistory &&
+            input.key === NodeInputKeyEnum.history &&
+            input.valueType === WorkflowIOValueTypeEnum.chatHistory &&
+            input.selectedType === undefined &&
+            input.selectedTypeIndex === undefined &&
+            input.isToolParam !== true &&
+            input.defaultToAgentGenerated !== true &&
+            input.renderTypeList?.[0] === FlowNodeInputTypeEnum.numberInput &&
+            input.renderTypeList.includes(FlowNodeInputTypeEnum.reference) &&
+            isWorkflowReferenceItem(input.value) &&
+            input.value[0] === VARIABLE_NODE_ID &&
+            input.value[1] === 'histories' &&
+            !workflow.chatConfig.variables?.some((variable) => variable.key === 'histories')
+          ) {
+            return { ...input, selectedType: FlowNodeInputTypeEnum.reference };
           }
 
           // HTTP 468 的旧默认模式规则与普通工作流输入不同，先单独恢复再做通用归一。

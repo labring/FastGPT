@@ -29,7 +29,7 @@ const graph = (flowNodeType: string, input: Record<string, unknown>) => ({
 });
 
 /** 两个入口分别读取旧图，保存再打开时不得丢失模式或更改端口。 */
-const roundTrip = (data: ReturnType<typeof graph>) => {
+const roundTrip = (data: Parameters<typeof migrateWorkflowToCurrent>[0]) => {
   const stored = migrateWorkflowToCurrent(structuredClone(data));
   const editor = migrateStoreWorkflow(structuredClone(data));
   expect(editor).toEqual(stored);
@@ -43,6 +43,73 @@ const roundTrip = (data: ReturnType<typeof graph>) => {
 };
 
 describe('旧版 V2 工作流输入', () => {
+  const history = {
+    key: 'history',
+    valueType: 'chatHistory',
+    value: [VARIABLE_NODE_ID, 'histories'],
+    renderTypeList: ['numberInput', 'reference']
+  };
+
+  it('普通子应用恢复系统历史引用，保留显式选择和旧下标', () => {
+    for (const mode of [{}, { selectedType: 'reference' }, { selectedTypeIndex: 1 }]) {
+      const stored = roundTrip(graph('appModule', { ...history, ...mode }));
+      expect(stored.nodes[1].inputs[0]).toMatchObject({
+        selectedType: 'reference',
+        value: history.value
+      });
+    }
+  });
+
+  it('保留显式数字模式、未知控件和非系统历史输入的数字回退', () => {
+    for (const override of [
+      { selectedType: 'numberInput' },
+      { selectedType: 'unknown-control' },
+      { selectedType: null },
+      { selectedTypeIndex: 0 },
+      { renderTypeList: ['numberInput'] },
+      { renderTypeList: ['unknown-control', 'numberInput', 'reference'] },
+      { valueType: 'string' },
+      { value: 0 },
+      { value: null },
+      { value: [VARIABLE_NODE_ID, 'city'] },
+      { value: ['other', 'histories'] },
+      { value: [...history.value, 'extra'] },
+      { isToolParam: true },
+      { defaultToAgentGenerated: true }
+    ]) {
+      const stored = roundTrip(graph('appModule', { ...history, ...override }));
+      expect(stored.nodes[1].inputs[0].selectedType, JSON.stringify(override)).toBe('numberInput');
+    }
+  });
+
+  it('跳过重复历史输入、工具调用和其他节点', () => {
+    const duplicate = graph('appModule', history);
+    duplicate.nodes[1].inputs?.push({ ...history });
+    const tool = graph('appModule', history);
+    tool.edges = [{ ...edge, targetHandle: 'selectedTools', sourceHandle: 'selectedTools' }];
+    for (const data of [duplicate, tool, graph('chatNode', history)]) {
+      for (const input of roundTrip(data).nodes[1].inputs) {
+        expect(input.selectedType).toBe('numberInput');
+      }
+    }
+  });
+
+  it('优先按 chatConfig 判断 histories 同名变量，缺省时才读取旧引导配置', () => {
+    const variables = [{ key: 'histories', label: 'history', type: 'input', valueType: 'string' }];
+    const { nodes, edges } = graph('appModule', history);
+    const guide = graph('userGuide', { key: 'variables', value: variables });
+    const legacy = { nodes: [...nodes, { ...guide.nodes[1], nodeId: 'guide' }], edges };
+    for (const data of [
+      { nodes, edges, chatConfig: { variables } },
+      legacy,
+      { ...legacy, chatConfig: { variables: null } }
+    ]) {
+      expect(roundTrip(data).nodes[1].inputs[0].selectedType).toBe('numberInput');
+    }
+    const stored = roundTrip({ ...legacy, chatConfig: { variables: [] } });
+    expect(stored.nodes[1].inputs[0].selectedType).toBe('reference');
+  });
+
   const update = { variable: [VARIABLE_NODE_ID, 'city'], valueType: 'string' };
   const assignment = (value: unknown[]) => graph('variableUpdate', { key: 'updateList', value });
 
