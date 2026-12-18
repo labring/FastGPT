@@ -5,7 +5,8 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import {
   S3_TTL_BATCH_KEYS_CHUNK_SIZE,
-  S3TtlPrefixKeySchema
+  S3TtlPrefixKeySchema,
+  type S3TtlKeysByPrefixPage
 } from '@fastgpt/dal/db/repos/s3Ttl/repo.type';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { isSkipSaveChatId } from '@fastgpt/global/core/chat/constants';
@@ -406,10 +407,10 @@ export class S3ToolOutputSpillSource extends S3PrivateBucket {
   }
 
   /**
-   * 每个事务只登记一页确切对象 key，返回下一页游标。禁止按可复用的 chatId 前缀延迟删除，
+   * 读取一页确切对象 key，由清理事务决定是否登记和推进游标。禁止按可复用的 chatId 前缀延迟删除，
    * 避免误删同名新会话。按 s3_ttls 取数也能覆盖尚未写入 chatitems 的孤儿快照。
    */
-  async scheduleDeletionPageForChats({
+  async listDeletionKeysForChats({
     sourceType,
     sourceId,
     chatIds,
@@ -419,22 +420,20 @@ export class S3ToolOutputSpillSource extends S3PrivateBucket {
     chatIds: readonly string[];
     afterKey?: string;
     tx?: DbSession;
-  }): Promise<string | undefined> {
+  }): Promise<S3TtlKeysByPrefixPage> {
     const prefixes = [...new Set(chatIds)]
       .filter((chatId) => chatId.length > 0)
       .map((chatId) => buildToolOutputSpillPrefix({ sourceType, sourceId, chatId }))
       .filter((prefix) => S3TtlPrefixKeySchema.safeParse(prefix).success);
-    if (prefixes.length === 0) return;
+    if (prefixes.length === 0) return { keys: [] };
 
-    const page = await injectRepo(S3TtlRepoToken).findKeysByPrefix({
+    return injectRepo(S3TtlRepoToken).findKeysByPrefix({
       bucketName: this.bucketName,
       prefix: prefixes,
       afterKey,
       limit: S3_TTL_BATCH_KEYS_CHUNK_SIZE,
       tx
     });
-    if (page.keys.length) await this.scheduleDeletionByKeys({ keys: page.keys, tx });
-    return page.nextAfterKey;
   }
 }
 

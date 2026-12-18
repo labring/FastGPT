@@ -199,7 +199,7 @@ describe('S3ToolOutputSpillSource & Scoped Dual-Track Store', () => {
       tx: undefined
     });
 
-    // 各页由事务调用方提交后推进游标，只登记当前页的准确 key。
+    // 单独读取快照页时不提前登记删除，也不消费下一页。
     scheduleS3DeletionMock.mockClear();
     findKeysByPrefixMock
       .mockResolvedValueOnce({
@@ -215,9 +215,11 @@ describe('S3ToolOutputSpillSource & Scoped Dual-Track Store', () => {
       sourceId: 'app-1',
       chatIds: ['wechat-fixed-chat', 'wechat-fixed-chat']
     };
-    const afterKey = await source.scheduleDeletionPageForChats(scope);
-    expect(afterKey).toBe(key1);
-    expect(await source.scheduleDeletionPageForChats({ ...scope, afterKey })).toBeUndefined();
+    const first = await source.listDeletionKeysForChats(scope);
+    expect(first).toEqual({ keys: [key1], nextAfterKey: key1 });
+    expect(
+      await source.listDeletionKeysForChats({ ...scope, afterKey: first.nextAfterKey })
+    ).toEqual({ keys: [key2] });
 
     expect(findKeysByPrefixMock).toHaveBeenCalledTimes(2);
     expect(findKeysByPrefixMock).toHaveBeenNthCalledWith(1, {
@@ -233,7 +235,7 @@ describe('S3ToolOutputSpillSource & Scoped Dual-Track Store', () => {
       limit: 500,
       tx: undefined
     });
-    expect(scheduleS3DeletionMock.mock.calls.map(([call]) => call.keys)).toEqual([[key1], [key2]]);
+    expect(scheduleS3DeletionMock).not.toHaveBeenCalled();
   });
 
   it('switches cleanly between in-memory ephemeral store (no chatId) and S3 store (with chatId) and enforces quotas', async () => {

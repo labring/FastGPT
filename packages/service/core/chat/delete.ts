@@ -14,6 +14,7 @@ import type { DbSession } from '@fastgpt/dal/db/types';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import type {
+  ChatAccessRecordDTO,
   ChatCleanupBatch,
   ChatExpiredCleanupItemDTO
 } from '@fastgpt/dal/db/repos/chat/repo.type';
@@ -123,13 +124,6 @@ export type DeleteChatResourcesBySourceParams = ChatSourceParams & {
   scope?: ChatAccessScope;
 };
 
-type ChatResourceRecord = {
-  chatId: string;
-  teamId: string;
-  tmbId?: string;
-  outLinkUid?: string;
-};
-
 /** 单次会话硬删事务处理的最大会话数，避免大批次删除触发 MongoDB 60s 事务超时。 */
 const CHAT_DELETE_TX_BATCH_SIZE = 100;
 export type DeleteChatBatchItem = {
@@ -137,7 +131,7 @@ export type DeleteChatBatchItem = {
   uId?: string;
 };
 
-const getChatResourceUid = (chat: Pick<ChatResourceRecord, 'outLinkUid' | 'tmbId'>) => {
+const getChatResourceUid = (chat: Pick<ChatAccessRecordDTO, 'outLinkUid' | 'tmbId'>) => {
   const uid = chat.outLinkUid || chat.tmbId;
   return uid ? String(uid) : undefined;
 };
@@ -157,11 +151,7 @@ type ChildPage = { table: number; afterKey?: string };
 /** 从上次填满预算的表开始，绕回检查所有子表后才允许释放会话 ID，覆盖在途工作流的迟到写入。 */
 async function deleteChildPage(
   source: ChatSourceParams,
-  {
-    chatIds,
-    tx,
-    page = { table: 0 }
-  }: { chatIds?: string[]; tx?: DbSession; page?: ChildPage } = {}
+  { chatIds, tx, page }: { chatIds?: string[]; tx?: DbSession; page?: ChildPage } = {}
 ): Promise<ChildPage | undefined> {
   const repos = [
     injectRepo(ChatItemResponseRepoToken),
@@ -170,21 +160,26 @@ async function deleteChildPage(
   ];
   let remaining = DELETE_PAGE_SIZE;
   for (let offset = 0; offset < repos.length; offset++) {
-    const table = (page.table + offset) % repos.length;
+    const table = ((page?.table ?? 0) + offset) % repos.length;
     const deleted = await repos[table].deleteBySource({ ...source, chatIds, limit: remaining, tx });
     remaining -= deleted;
     if (!remaining || (!tx && deleted > 0)) {
-      return { table, afterKey: page.afterKey };
+      return { table, afterKey: page?.afterKey };
     }
   }
   if (chatIds) {
-    const afterKey = await getS3ToolOutputSpillSource().scheduleDeletionPageForChats({
+    const spills = getS3ToolOutputSpillSource();
+    const { keys, nextAfterKey } = await spills.listDeletionKeysForChats({
       ...source,
       chatIds,
-      afterKey: page.afterKey,
+      afterKey: page?.afterKey,
       tx
     });
-    if (afterKey) return { table: 0, afterKey };
+    // 快照键按哈希排序，生成结束前新增的键可能排在游标之前。首批若装不下，
+    // 仅提交清理标记，等续删确认生成结束后再从头登记，避免漏键或重复登记首页。
+    if (!page && nextAfterKey) return { table: 0 };
+    if (keys.length) await spills.scheduleDeletionByKeys({ keys, tx });
+    if (nextAfterKey) return { table: 0, afterKey: nextAfterKey };
   }
 }
 
@@ -262,7 +257,7 @@ async function finishCleanupBatch(
   }
 }
 
-function toDeleteItem(chat: ChatResourceRecord | ChatExpiredCleanupItemDTO) {
+function toDeleteItem(chat: ChatAccessRecordDTO | ChatExpiredCleanupItemDTO) {
   return { chatId: chat.chatId, uId: getChatResourceUid(chat) };
 }
 
@@ -281,6 +276,24 @@ export async function recoverChatCleanups(assertValid: () => void) {
       });
     }
   }
+}
+
+/** 批量鉴权与首批事务之间，其他请求可能已开始清理。不能重新标记或提前释放这些会话。 */
+async function confirmSelectedChats(
+  source: ChatSourceParams,
+  chats: readonly DeleteChatBatchItem[],
+  scope: ChatAccessScope | undefined,
+  tx: DbSession
+) {
+  const rows = await injectRepo(ChatRepoToken).listAccessRecordsBySource({
+    ...source,
+    chatIds: chats.map((item) => item.chatId),
+    tx
+  });
+  const claimed = new Set(rows.filter((row) => row.cleanupId).map((row) => row.chatId));
+  if (!scope) return chats.filter((item) => !claimed.has(item.chatId));
+  for (const chat of rows) assertChatAccess({ chat, scope });
+  return rows.filter((row) => !claimed.has(row.chatId)).map(toDeleteItem);
 }
 
 /** 过期扫描只提供候选。首次事务每次重试都重新确认身份、版本和归属。 */
@@ -313,7 +326,12 @@ export async function deleteChatBatchBySource(
                 tx
               })
             ).map(toDeleteItem)
-          : params.chats.slice(i, i + CHAT_DELETE_TX_BATCH_SIZE);
+          : await confirmSelectedChats(
+              source,
+              params.chats.slice(i, i + CHAT_DELETE_TX_BATCH_SIZE),
+              params.scope,
+              tx
+            );
         if (params.retention && batchChats.length < batchSize) {
           getLogger(LogCategories.MODULE.CHAT.HISTORY).warn(
             'Skipped changed or ambiguous expired chats',
@@ -499,7 +517,7 @@ export async function deleteChatResourcesBySource({
   const source = { sourceType, sourceId: resolvedSourceId };
   if (!chatIds && !scope) return deleteWholeSource(source);
 
-  const rawChatList: ChatResourceRecord[] = await chatRepo.listAccessRecordsBySource({
+  const rawChatList = await chatRepo.listAccessRecordsBySource({
     sourceType,
     sourceId: resolvedSourceId,
     chatIds
@@ -523,7 +541,7 @@ export async function deleteChatResourcesBySource({
   }
   await deleteChatBatchBySource({
     ...source,
-    chats: [...chatById.values()].map(toDeleteItem),
+    chats: [...chatById.values()].filter((chat) => !chat.cleanupId).map(toDeleteItem),
     scope
   });
 }

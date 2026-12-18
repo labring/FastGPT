@@ -722,7 +722,7 @@ export class MongoChatRepository
           ...sourceFilter,
           chatId: chatIdFilter
         }),
-        projection: { _id: 0, chatId: 1, teamId: 1, tmbId: 1, outLinkUid: 1 },
+        projection: { _id: 0, chatId: 1, teamId: 1, tmbId: 1, outLinkUid: 1, cleanupId: 1 },
         readSchema: ChatAccessRecordReadSchema,
         readOpts,
         onRowError: 'strict'
@@ -730,7 +730,11 @@ export class MongoChatRepository
     }
 
     const docs = await this.model
-      .find(sourceFilter, { _id: 0, chatId: 1, teamId: 1, tmbId: 1, outLinkUid: 1 }, readOpts)
+      .find(
+        sourceFilter,
+        { _id: 0, chatId: 1, teamId: 1, tmbId: 1, outLinkUid: 1, cleanupId: 1 },
+        readOpts
+      )
       .lean();
     return docs.map((doc) => this.parseRow(doc, ChatAccessRecordReadSchema));
   }
@@ -1312,7 +1316,7 @@ export class MongoChatRepository
     if (!source || owner === null || !params.chatIds.length) return 0;
     const { cleanupId } = ChatCleanupBatchSchema.parse(params);
     const result = await this.model.updateMany(
-      { ...source, ...owner, chatId: { $in: params.chatIds } },
+      { ...source, ...owner, chatId: { $in: params.chatIds }, cleanupId: { $exists: false } },
       { $set: { cleanupId }, $currentDate: { deleteTime: true } },
       txOpts
     );
@@ -1752,6 +1756,7 @@ export class MongoChatRepository
               sourceType: 1,
               chatId: 1,
               updateTime: 1,
+              cleanupId: 1,
               tmbId: 1,
               outLinkUid: 1
             }
@@ -1764,6 +1769,7 @@ export class MongoChatRepository
               teamId: team,
               appId,
               ...buildChatSourceTypeFilter(sourceType),
+              cleanupId: { $exists: false },
               updateTime: { $lt: before }
             }
           }
@@ -1815,6 +1821,7 @@ export class MongoChatRepository
       filter: {
         teamId: teamOid,
         updateTime: { $lt: parsedBefore },
+        cleanupId: { $exists: false },
         // 仅扫描可被精确清理的 BSON 键。按原始时间和 _id 前进，冲突行留给下轮处理。
         $expr: {
           $and: [

@@ -543,6 +543,7 @@ describe('ChatRepository live contract (Phase 1A MongoDB)', () => {
             };
             expect(await repo.markCleanupBatch({ ...input, sourceId: 'bad' })).toBe(0);
             expect(await repo.markCleanupBatch(input)).toBe(2);
+            expect(await repo.markCleanupBatch({ ...input, cleanupId: createEntityId() })).toBe(0);
             expect(
               await repo.listCleanupBatch({ ...batch, cleanupId: createEntityId(), tx })
             ).toEqual([]);
