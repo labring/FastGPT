@@ -7,6 +7,7 @@ import {
 } from '@fastgpt/global/common/workflow/editor/protocol';
 import { VARIABLE_NODE_ID } from '@fastgpt/global/core/workflow/constants';
 import { filterAgentGeneratedToolParams } from '@fastgpt/global/core/app/formEdit/utils';
+import { compileToolRuntime, mergeToolRuntimeParams } from '@fastgpt/global/core/app/tool/runtime';
 import { FormInputConfigItemSchema } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 
 const edge = {
@@ -315,6 +316,21 @@ describe('旧版 V2 工作流输入', () => {
     data.edges = [{ ...edge, sourceHandle: 'selectedTools', targetHandle: 'selectedTools' }];
     return data;
   };
+
+  it.each([
+    { selectedType: null, isToolParam: 'true', defaultToAgentGenerated: undefined },
+    { selectedType: 'unknown-control', defaultToAgentGenerated: 1 }
+  ])('旧模式为 $selectedType 时，子应用工具重开后仍由 Agent 提供历史轮数', (options) => {
+    const data = tool('appModule', history.key, { ...history, value: 6, ...options });
+    const { inputs } = roundTrip(data).nodes[1];
+    expect(inputs[0].selectedType).toBe('agentGenerated');
+    const runtime = compileToolRuntime({ toolId: 'child', name: 'child', inputs });
+    expect(runtime.agentGeneratedKeys).toContain('history');
+    expect(mergeToolRuntimeParams({ ...runtime, aiParams: { history: 2 } })).toEqual({
+      history: 2
+    });
+  });
+
   it.each([
     ['datasetSearchNode', 'userChatInput', 'datasetSearchInput'],
     ['contentExtract', 'content', 'content']

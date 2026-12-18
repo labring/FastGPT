@@ -12,6 +12,7 @@ import {
 } from '../../node/constant';
 import { PluginStatusEnum } from '../../../plugin/type';
 import { normalizeVariableValueType } from '../../../app/variable/utils';
+import { BoolSchema } from '../../../../common/zod';
 
 const inputTypes = new Set<string>(Object.values(FlowNodeInputTypeEnum));
 const outputTypes = new Set(Object.values(FlowNodeOutputTypeEnum));
@@ -321,13 +322,14 @@ export const migrateLegacyWorkflowStructureData = ({
         node.flowNodeType === FlowNodeTypeEnum.appModule &&
         input.key === NodeInputKeyEnum.history &&
         input.valueType === WorkflowIOValueTypeEnum.chatHistory &&
-        input.isToolParam !== true &&
-        input.defaultToAgentGenerated !== true &&
         isRecord(value) &&
         (value.selectedType !== undefined ||
           inputTypesBeforeFilter[0] !== FlowNodeInputTypeEnum.numberInput) &&
         input.selectedTypeIndex === undefined &&
-        renderTypeList[0] === FlowNodeInputTypeEnum.numberInput
+        renderTypeList[0] === FlowNodeInputTypeEnum.numberInput &&
+        // 旧工具标记可能是字符串或数字，按后续输入 Schema 的语义保留 Agent 默认模式。
+        BoolSchema.safeParse(input.isToolParam).data !== true &&
+        BoolSchema.safeParse(input.defaultToAgentGenerated).data !== true
       ) {
         // 清理 null 或未知控件后仍沿用数字回退，避免误判为未保存模式的子应用历史。
         input.selectedType = FlowNodeInputTypeEnum.numberInput;
