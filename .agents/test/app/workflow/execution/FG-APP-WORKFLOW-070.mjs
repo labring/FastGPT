@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { setTimeout as delay } from 'node:timers/promises';
 import { runNodeCase } from '../../../support/runtime.mjs';
 import { success } from '../../../support/scenario.mjs';
 import { workflowItemScenario } from './workflow-api.mjs';
@@ -139,6 +140,8 @@ await runNodeCase('FG-APP-WORKFLOW-070', {
       await c.poll(async () => {
         assert.ok(events.some((event) => event.data?.nodeId === `${first}Value`));
       });
+      // 让真实 HTTP 节点跨过旧调度器的 30 秒限制，再核对流式终态、汇合次数和落库结果。
+      if (second === 'Slow') await delay(31_000);
       const interim = (await c.gateObservations()).filter((item) => item.body.runId === question);
       assert.ok(!interim.some((item) => item.body.node === 'Merge'));
       assert.ok(!events.some((event) => event.data?.nodeId === 'Reply'));
@@ -160,7 +163,7 @@ await runNodeCase('FG-APP-WORKFLOW-070', {
       assert.ok(!final.some((item) => item.body.node === 'Unreachable'));
       c.record('分叉汇合逐步放行', { first, second, interim, final, events });
     }
-    return '快慢两种放行顺序均实际到达屏障；单侧完成时未汇合，两侧完成后只执行一次 Merge，未连接节点不运行。';
+    return '两种放行顺序均到达屏障，Slow 等待 31 秒后仍正常结束；单侧完成时未汇合，两侧完成后只执行一次 Merge，未连接节点不运行。';
   },
   async C3(context) {
     const c = await workflowItemScenario(context);

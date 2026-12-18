@@ -30,7 +30,6 @@ export type WorkflowExecutionBudget = {
   remainingSteps: number;
   /** 信号、派发与轮次独立限流，所有子队列共享。 */
   remainingOperations?: number;
-  deadline?: number;
   exhausted?: string;
 };
 

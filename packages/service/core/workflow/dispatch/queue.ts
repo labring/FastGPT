@@ -516,7 +516,6 @@ export class WorkflowQueue {
     this.stopSignal = this.stopSignal
       ? AbortSignal.any([this.stopSignal, abort.signal])
       : abort.signal;
-    budget.deadline ??= Date.now() + 30000;
     const fail = (error: unknown) => {
       if (this.halted) return;
       this.halted = true;
@@ -531,13 +530,6 @@ export class WorkflowQueue {
         edgeId: error instanceof Error && 'edgeId' in error ? error.edgeId : undefined
       });
     };
-    const timeout = setTimeout(
-      () => {
-        budget.exhausted = workflowScheduleMessages.timeout;
-        abort.abort();
-      },
-      Math.max(0, budget.deadline - Date.now())
-    );
     const hasPending = () =>
       this.carryoverPausedNodes.size > 0 || this.suspendedPausedNodes.size > 0;
     try {
@@ -641,7 +633,6 @@ export class WorkflowQueue {
       abort.abort();
     } finally {
       await Promise.allSettled(running);
-      clearTimeout(timeout);
       if (budget.exhausted) fail(new UserError(budget.exhausted));
       this.closed = true;
     }

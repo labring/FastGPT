@@ -1470,7 +1470,6 @@
   "api_error.workflow_interrupted": "执行意外中断，请刷新查看状态或重试",
   "api_error.workflow_step_limit": "工作流已达到最大运行步数，请检查循环逻辑",
   "api_error.workflow_dead_loop": "工作流存在死循环，请修改后重试",
-  "api_error.workflow_timeout": "工作流运行超时，请重试",
   "api_error.workflow_operation_limit": "工作流调度操作次数超出上限，请修改后重试",
   "api_error.workflow_depth_limit": "工作流嵌套超过 20 层，请减少嵌套层数后重试",
   "api_error.workflow_loop_depth_limit": "工作流循环嵌套层数超出上限，请修改后重试",

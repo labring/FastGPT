@@ -322,7 +322,6 @@ export async function workflowService(context, c) {
     }
     if (control.remainingOperations !== undefined)
       runtimeControl.budget.remainingOperations = control.remainingOperations;
-    if (control.deadline !== undefined) runtimeControl.budget.deadline = control.deadline;
     try {
       const result = await runWithContext(
         {

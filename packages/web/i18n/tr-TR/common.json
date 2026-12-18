@@ -1470,7 +1470,6 @@
   "api_error.workflow_interrupted": "Çalıştırma beklenmedik şekilde kesildi. Durumu kontrol etmek için lütfen sayfayı yenileyin veya tekrar deneyin.",
   "api_error.workflow_step_limit": "İş akışı adım sınırına ulaştı. Döngü mantığını kontrol edin.",
   "api_error.workflow_dead_loop": "İş akışında sonsuz döngü var. Düzeltip tekrar deneyin.",
-  "api_error.workflow_timeout": "İş akışı zaman aşımına uğradı. Tekrar deneyin.",
   "api_error.workflow_operation_limit": "İş akışı zamanlama işlemi sınırını aştı. Düzenleyip tekrar deneyin.",
   "api_error.workflow_depth_limit": "İş akışı 20 düzeylik iç içe geçme sınırını aştı. Düzey sayısını azaltıp tekrar deneyin.",
   "api_error.workflow_loop_depth_limit": "İş akışında çok fazla iç içe döngü var. Düzey sayısını azaltıp tekrar deneyin.",

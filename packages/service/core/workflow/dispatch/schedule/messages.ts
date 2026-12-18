@@ -4,7 +4,6 @@ import { i18nT } from '@fastgpt/global/common/i18n/utils';
 export const workflowScheduleMessages = {
   stepLimit: i18nT('common:api_error.workflow_step_limit'),
   deadLoop: i18nT('common:api_error.workflow_dead_loop'),
-  timeout: i18nT('common:api_error.workflow_timeout'),
   operationLimit: i18nT('common:api_error.workflow_operation_limit'),
   depthLimit: i18nT('common:api_error.workflow_depth_limit'),
   loopDepthLimit: i18nT('common:api_error.workflow_loop_depth_limit'),

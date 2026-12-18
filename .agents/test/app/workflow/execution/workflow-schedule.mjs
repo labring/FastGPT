@@ -269,14 +269,7 @@ export const schedulingCases = {
       [],
       'operation_limit'
     );
-    await check(
-      'timeout',
-      topology([], []),
-      { maxRunTimes: 1, deadline: Date.now() - 1 },
-      [],
-      'timeout'
-    );
-    return '跳过链、整环跳过、激活拦截、两种必死环、条件环耗尽、缺边、操作上限与超时均核对实际派发和剩余步数。';
+    return '跳过链、整环跳过、激活拦截、两种必死环、条件环耗尽、缺边、操作上限均核对实际派发和剩余步数。';
   },
   async C8(context) {
     const c = await workflowItemScenario(context);

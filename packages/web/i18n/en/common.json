@@ -1470,7 +1470,6 @@
   "api_error.workflow_interrupted": "Execution was interrupted unexpectedly. Please refresh to check the status or try again.",
   "api_error.workflow_step_limit": "The workflow reached its step limit. Check the loop logic.",
   "api_error.workflow_dead_loop": "The workflow contains an infinite loop. Fix it and try again.",
-  "api_error.workflow_timeout": "The workflow timed out. Please try again.",
   "api_error.workflow_operation_limit": "The workflow exceeded the scheduling operation limit. Modify it and try again.",
   "api_error.workflow_depth_limit": "The workflow exceeds the maximum nesting depth of 20 levels. Reduce the nesting and try again.",
   "api_error.workflow_loop_depth_limit": "The workflow has too many nested loops. Reduce the nesting and try again.",

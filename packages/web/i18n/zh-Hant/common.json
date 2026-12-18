@@ -1470,7 +1470,6 @@
   "api_error.workflow_interrupted": "執行意外中斷，請重新整理查看狀態或重試",
   "api_error.workflow_step_limit": "工作流已達到最大執行步數，請檢查迴圈邏輯",
   "api_error.workflow_dead_loop": "工作流存在無窮迴圈，請修改後重試",
-  "api_error.workflow_timeout": "工作流執行逾時，請重試",
   "api_error.workflow_operation_limit": "工作流排程操作次數超出上限，請修改後重試",
   "api_error.workflow_depth_limit": "工作流巢狀結構超過 20 層，請減少層數後重試",
   "api_error.workflow_loop_depth_limit": "工作流迴圈巢狀層數超出上限，請修改後重試",

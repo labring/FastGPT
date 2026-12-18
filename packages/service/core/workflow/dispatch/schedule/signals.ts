@@ -20,7 +20,7 @@ type Frame = {
 type Activation = { frame: Frame; cell: ScheduleCell; trigger: Signal };
 export type ScheduledNode = Activation & { status: 'run' | 'skip' | 'failed' };
 
-/** 每层队列独享节点并发额度，容器共享请求级步数、调度操作额度和截止时间。 */
+/** 每层队列独享节点并发额度，容器共享请求级步数和调度操作额度。 */
 export class WorkflowSchedule {
   private frames = new Set<Frame>();
   private saved = new Map<string, SavedFrame>();
@@ -41,10 +41,6 @@ export class WorkflowSchedule {
       throw new UserError(this.budget.exhausted);
     }
     this.budget.remainingOperations = remaining - 1;
-    if (this.budget.deadline !== undefined && Date.now() >= this.budget.deadline) {
-      this.budget.exhausted = workflowScheduleMessages.timeout;
-      throw new UserError(this.budget.exhausted);
-    }
   }
 
   /** 仅让当前轮次首次到达的信号减少一次依赖数。相同边的下轮输入拥有独立的槽。 */

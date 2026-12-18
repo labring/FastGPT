@@ -303,12 +303,12 @@ describe('runSkillDebugChat', () => {
     expect(streamContext.writeStreamError).not.toHaveBeenCalled();
   });
 
-  it('commits a timed out Skill run before returning a terminal error without done', async () => {
-    const message = 'common:api_error.workflow_timeout';
+  it('commits a step-limited Skill run before returning a terminal error without done', async () => {
+    const message = 'common:api_error.workflow_step_limit';
     mocks.dispatchWorkFlow.mockResolvedValueOnce({
       flatNodeResponses: [],
       assistantResponses: [],
-      durationSeconds: 30,
+      durationSeconds: 1,
       workflowRuntimeSummary: { errorCount: 1, errorText: message },
       scheduleError: new UserError(message)
     });

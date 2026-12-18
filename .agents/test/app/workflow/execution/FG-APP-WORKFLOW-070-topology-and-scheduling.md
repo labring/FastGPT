@@ -39,7 +39,7 @@ automation:
   - runner: node
     script: .agents/test/app/workflow/execution/FG-APP-WORKFLOW-070.mjs
     items: [C1, C2, C3, C4, C5, C6, C7, C8, C9, C10, C11, C12, C13, C14]
-baseline: "ce31b4fced73b1c1671f759574b32df7a3d86317"
+baseline: "4a70c74466100180d4469841b667fa3d2e178512"
 ---
 
 # 工作流拓扑、调度顺序与版本入口
@@ -67,12 +67,12 @@ baseline: "ce31b4fced73b1c1671f759574b32df7a3d86317"
 | 子场景 | 类型与起始状态 | 输入与操作 |
 | --- | --- | --- |
 | C1 | 基础；发布 `basic-dataflow` | 传问题 Q，执行 Start → Compose → Remember → Reply。分别读取 Compose 输出、Remember 更新结果、Reply 和最终会话变量；同一 App 新会话再传不同问题 Q2。 |
-| C2 | 并发汇合；`basic-fan-in`，两个门控均到达 | 两路分别在 gate 后写入 a=Fast 和 b=Slow，同时把 stamp 改为各自分支名。只放行 Fast，等待 FastValue 完成后检查当前事件和 gate 记录；再放行 Slow。恢复原图和新 RUN，反向先放行 Slow，再放行 Fast。Merge 只有一个实例，Unreachable 无入口连线。 |
+| C2 | 并发汇合；`basic-fan-in`，两个门控均到达 | 两路分别在 gate 后写入 a=Fast 和 b=Slow，同时把 stamp 改为各自分支名。只放行 Fast，等待 FastValue 完成，继续保持 Slow 31 秒，检查当前事件和 gate 记录后再放行 Slow。恢复原图和新 RUN，反向先放行 Slow，再放行 Fast。Merge 只有一个实例，Unreachable 无入口连线。 |
 | C3 | 条件与首个命中；`basic-branch` | 原图 n=5/15/25，flag=true，各自新会话；n=5 同时符合 low 与 mid，观察首个分支。再将 low 条件改成 `n<10 AND flag==true`，以 n=5,flag=false 对照；将 AND 改 OR，以 n=15,flag=true 对照。 |
 | C4 | 嵌套跳过传播；恢复 `basic-branch` | 分别传 n=5,flag=false 和 n=15,flag=true；在第二组中 Nested 整段被跳过。观察四条候选路径到 Merge 的最终状态、外部计数和未连接 Unreachable。 |
 | C5 | 有出口回环；`basic-cycle`，n 初始 0 | 执行 Start → Increment(+1) → Count → Continue；n<3 时回到 Increment，否则到 Reply。再以新会话 n=2 对照。模板有合法条件出口；若编辑器拒绝合法图，记录产品失败，不绕过校验伪造发布成功。 |
 | C6 | 版本切换；恢复 `basic-dataflow` | 发布 Compose 前缀 V1，记录版本；编辑测试请求体把 Compose 改 V2，但不发布，分别执行 chatTest 和正式聊天。然后通过正常发布接口发布 V2，再执行正式聊天。三次正式/测试运行均保存其实际图/版本与各自 chatId。 |
-| C7 | 运行时边界，每图独立预算 | 判断 n<0，未选侧为两级链或无出口环，选中侧到 Reply，给 3 步。改为 n<1，同一出口先连通知再连闭环。另测同口回连并外发、所有条件都回连、有出口但条件始终为真（4 步）、Join 缺 Missing 入边且有孤立节点、操作额度 1、已过截止时间。 |
+| C7 | 运行时边界，每图独立预算 | 判断 n<0，未选侧为两级链或无出口环，选中侧到 Reply，给 3 步。改为 n<1，同一出口先连通知再连闭环。另测同口回连并外发、所有条件都回连、有出口但条件始终为真（4 步）、Join 缺 Missing 入边且有孤立节点、操作额度 1。 |
 | C8 | 用户审批与跨循环汇合 | Start 并发备货和出卡。同一 chatId 提交、退回、退回、通过。退回口同时回连审批和通知，通知与备货汇合，通过口发货。每次读回聊天记录。 |
 | C9 | 循环中段恢复与调试 | Start → Edit → Select，退回经 Notify 回到 Edit，通过到 Reply。直接 Debug Select。以出卡时的断点对照删除出口边、原图退回再通过、去掉 dag.schedule 的旧断点通过。 |
 | C10 | 多循环作用域 | 外层 2 轮，每轮清零并运行内层 2 轮。另测两个各 2 轮的独立循环汇合，以及双入口共用判断器，同时回连两支直到 n=2。 |
@@ -88,12 +88,12 @@ baseline: "ce31b4fced73b1c1671f759574b32df7a3d86317"
 | 子场景 | 特有预期 | 证据获取方式 |
 | --- | --- | --- |
 | C1 | 四节点各执行一次；Compose=V1:Q，Remember 后 a=V1:Q，Reply 为 `a=V1:Q\|node=V1:Q`。Q2 得到对应 Q2 的结果，不读到 Q 的节点输出；Reply 在 Remember 完成后才解析参数。 | 节点输出/更新详情、最终响应及 chats.variables.a。 |
-| C2 | 单独一侧完成时，Merge 和 Reply 尚未执行；两侧完成后 Merge 外部调用恰好 1 次，Reply=FAST\|SLOW。两次均保留 a=Fast、b=Slow，stamp 由后完成的分支覆盖，依次为 Slow 和 Fast；Unreachable 调用始终为 0。不能要求 Merge 等待所有入边都 active：条件跳过的对照由 C4 验证。 | 两次释放前后 observations 快照、FastValue/SlowValue/Merge/Reply 节点实例与完成事件；保留门控时间线。 |
+| C2 | 单独一侧完成时，Merge 和 Reply 尚未执行。Slow 等待超过 30 秒仍正常完成，SSE 返回 [DONE] 且无错误事件。两侧完成后 Merge 外部调用恰好 1 次，Reply=FAST\|SLOW。两次均保留 a=Fast、b=Slow，stamp 由后完成的分支覆盖，依次为 Slow 和 Fast；Unreachable 调用始终为 0。不能要求 Merge 等待所有入边都 active：条件跳过的对照由 C4 验证。 | 两次释放前后 observations 快照、FastValue/SlowValue/Merge/Reply 节点实例与完成事件；保留门控时间线。 |
 | C3 | 原图依次只执行 LowTrue、Mid、High，Merge 各 1 次。n=5 首个 low 命中，不能再执行 mid；AND 对照只执行 Mid，OR 对照只执行 LowTrue。Choose 输出展示标签 IF / ELSE IF 1 / ELSE，但连线按稳定 branchId low/mid 激活，不能混用标签作端口。 | 各组 Choose.ifElseResult、真实外部 node 计数精确集合、发布 JSON。 |
 | C4 | n=5,false 只执行 LowFalse；n=15,true 只执行 Mid，Nested/LowTrue/LowFalse 均无实际执行，High 也无副作用。Merge 不因跳过分支永久 waiting，也不因多条 skipped 边重复运行，恰好 1 次；Unreachable=0。 | 分支节点详情和 gate 精确调用集合，终态与最终 Reply。 |
 | C5 | 初值 0 时 Count 依次收到数字 n=1,2,3，Increment/Count/Continue 各执行 3 次，Reply 仅 1 次且 DONE:3；初值 2 时这三节点各 1 次。没有同一节点重叠执行、过早结束、额外第四轮或读取旧输出。 | Count 的有序 body.n、同 nodeId 的独立响应实例、最终变量及 Reply；不把多次合法迭代误报重复执行。 |
 | C6 | 未发布 V2 时 chatTest 返回 V2，正式聊天仍 V1；发布 V2 后正式聊天变 V2。两个入口均按实际图完成参数传递，不是只显示编辑器状态；测试聊天不能暗中切换 App 发布版本。 | 发布接口返回、版本 ID/实际图、三阶段请求响应与各会话证据。 |
-| C7 | 跳过链和环均只扣 Start、Check、Reply 三步。条件激活闭环时止于 Check，通知不执行且剩余一步。必死环零执行，可退出环耗尽 4 步。仅报告 Join 缺 Missing 的完整边标识。操作耗尽与超时均零执行且保留业务步数。 | 逐图记录节点集合、剩余步数、精确错误键和 blocked 列表。 |
+| C7 | 跳过链和环均只扣 Start、Check、Reply 三步。条件激活闭环时止于 Check，通知不执行且剩余一步。必死环零执行，可退出环耗尽 4 步。仅报告 Join 缺 Missing 的完整边标识。操作耗尽时零执行且保留业务步数。 | 逐图记录节点集合、剩余步数、精确错误键和 blocked 列表。 |
 | C8 | 每次退回再出卡，通知累计 0、1、2、2 次，文本为通知:退回。Start 和备货各一次，汇合与发货仅最终各一次，汇合不读上轮退回值，回复发货:通过。 | 四次 SSE 与同 chatId 的交互卡、节点详情快照。 |
 | C9 | 中段调试直接出卡。变图报 checkpoint_plan 且零执行。原断点退回时 Notify 读到退回，新旧断点通过都只执行 Select 和 Reply，回复发货:通过。 | Debug 节点响应、服务断点与实际执行集合。 |
 | C10 | 嵌套图外层和重置各 2 次，内层及其判断各 4 次。独立图各循环体和判断各 2 次，交叉图两支和共同判断各 2 次。三图各一次 Start、一次 Reply，结果 2/2。 | 核对全部节点实例 ID、执行次数、会话变量和最终输出。 |

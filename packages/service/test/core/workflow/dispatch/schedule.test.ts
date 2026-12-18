@@ -517,8 +517,8 @@ it('调度额度仅够注入入口信号时，不扣未派发节点的业务步�
   expect(responses).toEqual([]);
 });
 
-it('额度查询未响应时，超时仍能终止，返回后不会补发节点', async () => {
-  vi.useFakeTimers();
+it('额度查询未响应时仍能手动停止，返回后不会补发节点', async () => {
+  const controller = new AbortController();
   const gate = Promise.withResolvers<void>();
   const started = Promise.withResolvers<void>();
   vi.mocked(teamLimit.checkTeamAIPoints).mockImplementationOnce(async () => {
@@ -528,44 +528,54 @@ it('额度查询未响应时，超时仍能终止，返回后不会补发节点'
   const callback = vi.spyOn(callbackMap, Type.toolParams);
   const work = runGraph({
     nodes: [plain('start')],
-    edges: [],
-    overrides: { runtimeControl: { budget: { remainingSteps: 1, deadline: Date.now() + 50 } } }
+    overrides: { stopSignal: controller.signal }
   });
   await started.promise;
-  await vi.advanceTimersByTimeAsync(51);
+  controller.abort();
   const { result } = await work;
-  expect(result.workflowRuntimeSummary.errorText).toBe('common:api_error.workflow_timeout');
+  expect(result.scheduleError).toBeUndefined();
   gate.resolve();
-  await vi.advanceTimersByTimeAsync(1);
+  await new Promise((resolve) => setImmediate(resolve));
   expect(callback).not.toHaveBeenCalled();
 });
 
-it('超时中止尚未返回的叶子，迟到结果不再激活下游', async () => {
+it.each([
+  { count: 1, delay: 31000 },
+  { count: 2, delay: 20000 }
+])('串行 $count 个模型各等待 $delay 毫秒后仍能派发下游', async ({ count, delay }) => {
   vi.useFakeTimers();
-  const gate = Promise.withResolvers<{ data: { value: string } }>();
   const started = Promise.withResolvers<void>();
-  const callback = vi.spyOn(callbackMap, Type.toolParams).mockImplementation(() => {
+  const model = vi.spyOn(callbackMap, Type.chatNode).mockImplementation(async () => {
     started.resolve();
-    return gate.promise;
+    await new Promise((resolve) => setTimeout(resolve, delay));
+    return { data: { answerText: '完成' }, responseData: {} };
   });
+  const nodes = [
+    graphNode({ id: 'start', type: Type.workflowStart, isEntry: true }),
+    ...Array.from({ length: count }, (_, i) =>
+      graphNode({ id: 'model' + i, type: Type.chatNode, outputs: ['answerText'] })
+    ),
+    graphNode({
+      id: 'end',
+      type: Type.toolParams,
+      inputs: [graphReference({ key: 'value', from: ['model' + (count - 1), 'answerText'] })],
+      outputs: ['value']
+    })
+  ];
   const work = runGraph({
-    nodes: [plain('start'), plain('end')],
-    edges: [link('start', 'end')],
-    overrides: {
-      runtimeControl: {
-        leafStopGraceMs: 10,
-        budget: { remainingSteps: 10, deadline: Date.now() + 50 }
-      }
-    }
+    nodes,
+    edges: nodes.slice(1).map((node, i) => link(nodes[i].nodeId, node.nodeId))
   });
   await started.promise;
-  await vi.advanceTimersByTimeAsync(61);
-  const { result } = await work;
-  expect(result.workflowRuntimeSummary.errorText).toBe('common:api_error.workflow_timeout');
-  gate.resolve({ data: { value: 'late' } });
-  await vi.advanceTimersByTimeAsync(1);
-  expect(callback).toHaveBeenCalledTimes(1);
-  expect(graphValues(result.debugResponse.memoryNodes[0]).value).toBeUndefined();
+  await vi.advanceTimersByTimeAsync(count * delay);
+  const { result, responses } = await work;
+  expect(result.scheduleError).toBeUndefined();
+  expect(result.workflowRuntimeSummary.errorCount).toBe(0);
+  expect(model).toHaveBeenCalledTimes(count);
+  expect(responses.map((r) => r.nodeId)).toEqual(nodes.map((node) => node.nodeId));
+  expect(graphValues(result.debugResponse.memoryNodes.find((n) => n.nodeId === 'end')!).value).toBe(
+    '完成'
+  );
 });
 
 it.each(['left', 'right'])('并发写变量只合并变化的键，最后提交 %s', async (later) => {
