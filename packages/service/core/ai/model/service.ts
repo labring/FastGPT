@@ -7,6 +7,7 @@ import type {
 import { AIModelCatalogRepoToken } from '@fastgpt/dal/db/repos/aiModelCatalog/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { ModelScopeEnum } from '@fastgpt/global/core/ai/constants';
 import { normalizeModelPricingForSave } from '@fastgpt/global/core/ai/model/pricing';
@@ -257,18 +258,21 @@ export const updateModelOrder = async ({
       const modelDocuments = await aiModelRepo.listSortOrdersInScope({ scope: filter, tx });
       const currentIds = sortModelOrderItems(
         modelDocuments.map(({ _id, sortOrder }) => ({ modelId: _id, sortOrder }))
-      ).map(({ modelId }) => modelId);
+      ).map(({ modelId }) => normalizeEntityId(modelId));
       const currentIdSet = new Set(currentIds);
+      const normalizedModelIds = modelIds.map(normalizeEntityId);
       if (
-        modelIds.length !== currentIds.length ||
-        new Set(modelIds).size !== modelIds.length ||
-        modelIds.some((modelId) => !currentIdSet.has(modelId))
+        normalizedModelIds.length !== currentIds.length ||
+        new Set(normalizedModelIds).size !== normalizedModelIds.length ||
+        normalizedModelIds.some((modelId) => !currentIdSet.has(modelId))
       ) {
         throw new UserError(ModelErrEnum.unExist);
       }
 
-      const modelById = new Map(modelDocuments.map(({ _id, sortOrder }) => [_id, { sortOrder }]));
-      const updates = modelIds.flatMap((modelId, index) => {
+      const modelById = new Map(
+        modelDocuments.map(({ _id, sortOrder }) => [normalizeEntityId(_id), { sortOrder }])
+      );
+      const updates = normalizedModelIds.flatMap((modelId, index) => {
         const sortOrder = index + 1;
         if (modelById.get(modelId)?.sortOrder === sortOrder) return [];
         return [{ modelId, sortOrder }];

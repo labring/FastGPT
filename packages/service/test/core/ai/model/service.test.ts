@@ -159,6 +159,30 @@ describe('model lifecycle', () => {
     ).rejects.toThrow('modelUnExist');
   });
 
+  it('normalizes 24-hex model IDs in updateModelOrder and rejects case-duplicate IDs', async () => {
+    const first = await createModel({ ...owner, modelData: draft });
+    const second = await createModel({ ...owner, modelData: { ...draft, model: 'second-upper' } });
+
+    await updateModelOrder({
+      ...owner,
+      modelIds: [first.modelId.toUpperCase(), second.modelId.toUpperCase()]
+    });
+
+    const orderedModels = await findAIModelDocs(
+      { scope: ModelScopeEnum.system, deleteTime: null },
+      { sort: { sortOrder: 1 } }
+    );
+    expect(orderedModels.map(({ model }) => model)).toEqual(['original', 'second-upper']);
+    expect(orderedModels.map(({ sortOrder }) => sortOrder)).toEqual([1, 2]);
+
+    await expect(
+      updateModelOrder({
+        ...owner,
+        modelIds: [first.modelId, first.modelId.toUpperCase()]
+      })
+    ).rejects.toThrow(ModelErrEnum.unExist);
+  });
+
   it('places newly created, template-installed and JSON-imported models at the top with leading rank 0', async () => {
     const first = await createModel({ ...owner, modelData: draft });
     const second = await createModel({ ...owner, modelData: { ...draft, model: 'second' } });

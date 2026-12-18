@@ -10,7 +10,7 @@ import { isModelConfigError } from '@fastgpt/global/common/error/model';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import type { AIModelDataType } from '@fastgpt/global/core/ai/model/schema';
 import { isTeamModel } from '@fastgpt/global/core/ai/model/utils';
-import { isValidEntityId } from '@fastgpt/global/common/string/entityId';
+import { isValidEntityId, normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { AgentSkillSourceEnum } from '@fastgpt/global/core/ai/skill/constants';
 import type { AppEntityType, AppResourceType } from '@fastgpt/global/core/app/type';
 import type { WorkflowResourceContext } from '@fastgpt/global/core/workflow/runtime/type';
@@ -216,10 +216,15 @@ export const loadWorkflowDatasetResource = async ({
           ids: snapshotIds.map(String),
           ...(context?.teamId ? { teamId: String(context.teamId) } : {})
         });
-  const snapshotDatasets = new Map(datasets.map((dataset) => [String(dataset._id), dataset]));
-  if (snapshotIds.some((id) => !snapshotDatasets.has(id))) throw DatasetErrEnum.unExist;
+  const snapshotDatasets = new Map(
+    datasets.map((dataset) => [normalizeEntityId(String(dataset._id)), dataset])
+  );
+  if (snapshotIds.some((id) => !snapshotDatasets.has(normalizeEntityId(id))))
+    throw DatasetErrEnum.unExist;
   const firstIndex = uncheckedDatasetIds.indexOf(datasetId);
-  return firstIndex !== -1 ? authorizedDatasets[firstIndex] : snapshotDatasets.get(datasetId)!;
+  return firstIndex !== -1
+    ? authorizedDatasets[firstIndex]
+    : snapshotDatasets.get(normalizeEntityId(datasetId))!;
 };
 
 /**

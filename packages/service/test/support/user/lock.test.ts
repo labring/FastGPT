@@ -72,4 +72,30 @@ describe('user and team locks', () => {
     await expect(withUserLock('user-1', vi.fn())).rejects.toBe(infraError);
     expect(withLease).toHaveBeenCalledTimes(1);
   });
+
+  it('normalizes uppercase 24-hex entity IDs while preserving non-hex case-sensitive keys', async () => {
+    const rawHexId = '65f0000000000000000000ab';
+    await withUserLock(rawHexId.toUpperCase(), async () => 'ok');
+    expect(withLease).toHaveBeenCalledWith(
+      expect.objectContaining({
+        key: `user:${rawHexId}`
+      })
+    );
+
+    withLease.mockClear();
+    await withTeamLock(rawHexId.toUpperCase(), async () => 'ok');
+    expect(withLease).toHaveBeenCalledWith(
+      expect.objectContaining({
+        key: `team:${rawHexId}`
+      })
+    );
+
+    withLease.mockClear();
+    await withUserLock('ext:github:CaseSensitive', async () => 'ok');
+    expect(withLease).toHaveBeenCalledWith(
+      expect.objectContaining({
+        key: 'user:ext:github:CaseSensitive'
+      })
+    );
+  });
 });
