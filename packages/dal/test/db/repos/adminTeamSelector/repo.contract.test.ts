@@ -443,6 +443,45 @@ describe.each(backends)(
         unswitchedNewer,
         unswitchedNoTime
       ]);
+
+      // 置顶团队本身存在脏/缺失 name 时应 Warn & Skip（不抛 DbRecordCorruptedError 阻断整页），
+      // 且从其余桶排除、total 与 Mongo $facet + parseList 一致。
+      const corruptPinnedId = createEntityId();
+      await ctx.insertRawRow(
+        ctx.dialect === 'mongo'
+          ? {
+              table: DAL_MONGO_COLLECTION_NAMES.teams,
+              row: {
+                _id: new Types.ObjectId(corruptPinnedId),
+                ownerId: new Types.ObjectId(userId),
+                createTime: new Date('2026-01-01T00:00:00.000Z')
+              }
+            }
+          : {
+              table: TeamTableName,
+              row: {
+                _id: corruptPinnedId,
+                name: null,
+                owner_id: userId,
+                avatar: null,
+                create_time: new Date('2026-01-01T00:00:00.000Z'),
+                notification_account_is_null: 0,
+                delete_time: null
+              }
+            }
+      );
+      const corruptPinnedPage = await repo.findOwnedTeamsPage({
+        userId,
+        currentTeamId: corruptPinnedId,
+        offset: 0,
+        limit: 10
+      });
+      expect(corruptPinnedPage.total).toBe(4);
+      expect(corruptPinnedPage.list.map((t) => t._id)).toEqual([
+        ownedSwitched,
+        ownedCurrent,
+        ownedOldest
+      ]);
     });
 
     it('rejects foreign or disposed DbSession across all read methods', async () => {

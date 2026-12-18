@@ -128,6 +128,7 @@ export class OceanBaseAdminTeamSelectorRepository
         : undefined;
     const activeMemberStatuses = [...effectiveTeamMemberStatuses];
 
+    let pinnedRowId: string | undefined;
     let pinnedTeam: AdminTeamSelectorSwitchedTeamDTO | null = null;
     if (normalizedCurrentTeamId !== null) {
       const pinnedRow = await this.applyActiveTeamSearch(
@@ -140,18 +141,13 @@ export class OceanBaseAdminTeamSelectorRepository
       ).executeTakeFirst();
 
       if (pinnedRow !== undefined) {
-        pinnedTeam = this.parseNullable(
-          {
-            _id: pinnedRow._id,
-            name: pinnedRow.name ?? undefined,
-            avatar: pinnedRow.avatar ?? undefined
-          },
-          AdminTeamSelectorSwitchedTeamReadSchema
-        );
+        pinnedRowId = pinnedRow._id;
+        // 与 Mongo 聚合结果统一走 parseList（Warn & Skip），避免单条脏 name 团队阻断整个选择器分页。
+        pinnedTeam = this.mapTeamRows([pinnedRow])[0] ?? null;
       }
     }
 
-    const pinnedId = pinnedTeam?._id;
+    const pinnedId = pinnedRowId;
     const buildSwitchedOwnedBase = () =>
       this.applyActiveTeamSearch(
         executor
@@ -201,15 +197,17 @@ export class OceanBaseAdminTeamSelectorRepository
 
     const switchedCount = Number(switchedCountRow.count);
     const unswitchedCount = Number(unswitchedCountRow.count);
-    const total = (pinnedTeam !== null ? 1 : 0) + switchedCount + unswitchedCount;
+    const total = (pinnedRowId !== undefined ? 1 : 0) + switchedCount + unswitchedCount;
 
     const list: AdminTeamSelectorSwitchedTeamDTO[] = [];
     let needed = safeLimit;
     let remainingOffset = safeOffset;
 
-    if (pinnedTeam !== null) {
+    if (pinnedRowId !== undefined) {
       if (remainingOffset === 0 && needed > 0) {
-        list.push(pinnedTeam);
+        if (pinnedTeam !== null) {
+          list.push(pinnedTeam);
+        }
         needed -= 1;
       } else if (remainingOffset > 0) {
         remainingOffset -= 1;
