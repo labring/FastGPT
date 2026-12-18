@@ -557,7 +557,7 @@ describe('ChatRepository live contract (Phase 1A MongoDB)', () => {
           model,
           method: 'find',
           run: async () => {
-            const rows = await Array.fromAsync(repo.iteratePendingCleanups(new Date('2099-01-01')));
+            const rows = await Array.fromAsync(repo.iteratePendingCleanups(0));
             expect(rows).toEqual([batch]);
           }
         });

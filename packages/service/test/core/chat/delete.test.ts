@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
+import { tryStartChatGenerationLease } from '@fastgpt/service/core/chat/generationLease';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
 import type { ChatRepository } from '@fastgpt/dal/db/repos/chat/repo.type';
@@ -688,6 +690,89 @@ describe('deleteChatResourcesBySource', () => {
     expect(await countChatItemDocs({ appId, sourceType: ChatSourceTypeEnum.app })).toBe(1);
   });
 
+  it('defers cleanup for an existing generation and drains responses written after the first page', async () => {
+    const source = { sourceType: ChatSourceTypeEnum.app, sourceId: createEntityId() };
+    const { chatId, teamId, tmbId } = await createChatTree(source);
+    const scope = { appId: source.sourceId, chatId };
+    await insertChatItemDocs(
+      Array.from({ length: 2000 }, () => ({
+        ...scope,
+        teamId,
+        tmbId,
+        sourceType: source.sourceType,
+        obj: ChatRoleEnum.AI
+      }))
+    );
+    const lease = await tryStartChatGenerationLease({ ...source, chatId });
+    expect(lease).toBeDefined();
+    try {
+      await deleteChatResourcesBySource({ ...source, chatIds: [chatId], scope: { teamId } });
+      expect(await countChatDocs({ ...scope, cleanupId: { $exists: true } })).toBe(1);
+      await insertChatItemResponseDocs([
+        { ...scope, teamId, sourceType: source.sourceType, chatItemDataId: 'in-flight' }
+      ]);
+      await updateOneChatDoc(scope, { $set: { deleteTime: new Date('2020-01-01') } });
+      await recoverChatCleanups(vi.fn());
+      expect(await countChatItemResponseDocs(scope)).toBe(1);
+    } finally {
+      await lease?.release();
+    }
+    await recoverChatCleanups(vi.fn());
+    expect(await countChatDocs(scope)).toBe(0);
+    expect(await countChatItemResponseDocs(scope)).toBe(0);
+    expect(await countChatItemDocs(scope)).toBe(0);
+  });
+
+  it('rechecks earlier tables before releasing a chat ID even when the generation already ended', async () => {
+    const source = { sourceType: ChatSourceTypeEnum.app, sourceId: createEntityId() };
+    const { chatId, teamId, tmbId } = await createChatTree(source);
+    const scope = { appId: source.sourceId, chatId };
+    await insertChatItemDocs(
+      Array.from({ length: 2000 }, () => ({
+        ...scope,
+        teamId,
+        tmbId,
+        sourceType: source.sourceType,
+        obj: ChatRoleEnum.AI
+      }))
+    );
+    const repo = injectRepo(ChatRepoToken);
+    const list = repo.listCleanupBatch.bind(repo);
+    let wrote = false;
+    chatRepoOverrides.listCleanupBatch = async (args) => {
+      if (!wrote) {
+        wrote = true;
+        await insertChatItemResponseDocs([
+          { ...scope, teamId, sourceType: source.sourceType, chatItemDataId: 'late' }
+        ]);
+      }
+      return list(args);
+    };
+    await deleteChatResourcesBySource({ ...source, chatIds: [chatId], scope: { teamId } });
+    expect(wrote).toBe(true);
+    expect(await countChatItemResponseDocs(scope)).toBe(0);
+    expect(await countChatDocs(scope)).toBe(0);
+  });
+
+  it('propagates unknown commit results without continuing to another cleanup batch', async () => {
+    const error = new DbTransactionOutcomeUnknownError(new Error('commit lost'));
+    const batch = {
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: createEntityId(),
+      cleanupId: createEntityId()
+    };
+    chatRepoOverrides.iteratePendingCleanups = async function* () {
+      yield batch;
+      yield batch;
+    };
+    const lookup = vi.fn(async () => {
+      throw error;
+    });
+    chatRepoOverrides.listCleanupBatch = lookup;
+    await expect(recoverChatCleanups(vi.fn())).rejects.toBe(error);
+    expect(lookup).toHaveBeenCalledTimes(1);
+  });
+
   it('resumes an interrupted long chat and fences both new messages and stale cleanup replays', async () => {
     const source = { sourceType: ChatSourceTypeEnum.app, sourceId: createEntityId() };
     const { chatId, teamId, tmbId } = await createChatTree(source);
@@ -723,7 +808,7 @@ describe('deleteChatResourcesBySource', () => {
     await recoverChatCleanups(vi.fn());
     expect(await countChatItemDocs(scope)).toBe(3);
     await updateOneChatDoc(scope, { $set: { deleteTime: old } });
-    const [stale] = await Array.fromAsync(repo.iteratePendingCleanups(new Date()));
+    const [stale] = await Array.fromAsync(repo.iteratePendingCleanups(0));
     expect(stale).toMatchObject(source);
     await recoverChatCleanups(vi.fn());
     expect(await countChatDocs(scope)).toBe(0);
@@ -855,6 +940,26 @@ describe('deleteChatResourcesBySource', () => {
     expect(await countChatItemResponseDocs({ appId: sourceId })).toBe(1);
     expect(mocks.scheduleChatFilesDeletionByPrefix).not.toHaveBeenCalled();
     expect(mocks.scheduleChatFilesDeletionByPrefixes).not.toHaveBeenCalled();
+  });
+
+  it('excludes a rebuilt chat while still deleting its orphaned sibling', async () => {
+    const source = { sourceType: ChatSourceTypeEnum.app, sourceId: createEntityId() };
+    const appId = source.sourceId;
+    const { teamId, tmbId } = await createChatTree({ ...source, chatId: 'aa' });
+    await createChatTree({ ...source, chatId: 'bb' });
+    await clearChatCollection({ appId });
+    const repo = injectRepo(ChatRepoToken);
+    const list = repo.listAccessRecordsBySource.bind(repo);
+    chatRepoOverrides.listAccessRecordsBySource = async (args) => {
+      const rows = await list(args);
+      if (!args.tx)
+        await insertChatDoc({ appId, teamId, tmbId, sourceType: source.sourceType, chatId: 'aa' });
+      return rows;
+    };
+    await deleteChatResourcesBySource({ ...source, chatIds: ['aa', 'bb'], scope: { teamId } });
+    expect(await countChatItemDocs({ appId, chatId: 'aa' })).toBe(1);
+    expect(await countChatItemDocs({ appId, chatId: 'bb' })).toBe(0);
+    expect(await countChatItemResponseDocs({ appId, chatId: 'bb' })).toBe(0);
   });
 
   it('preserves resource-level cleanup of explicitly selected orphaned App records', async () => {

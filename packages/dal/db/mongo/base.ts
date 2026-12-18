@@ -702,16 +702,19 @@ export abstract class MongoRepositoryBase<
     if (!Number.isInteger(limit) || limit < 1 || limit > MAX_MONGO_DELETE_BATCH_LIMIT) {
       throw new RangeError('Invalid deletion page size');
     }
-    const rows = await this.model
-      .find(filter, { _id: 1 }, { ...txOpts, limit, batchSize: limit })
-      .read('primary')
-      .lean();
-    if (!rows.length) return 0;
-    const result = await this.model.deleteMany(
-      { ...filter, _id: { $in: rows.map((row) => row._id) } },
-      { ...txOpts, hint: { _id: 1 } }
-    );
-    return result.deletedCount;
+    // 事务外可能被并发任务抢先删完整页。只有选页本身为空才表示范围已经清空。
+    while (true) {
+      const rows = await this.model
+        .find(filter, { _id: 1 }, { ...txOpts, limit, batchSize: limit })
+        .read('primary')
+        .lean();
+      if (!rows.length) return 0;
+      const result = await this.model.deleteMany(
+        { ...filter, _id: { $in: rows.map((row) => row._id) } },
+        { ...txOpts, hint: { _id: 1 } }
+      );
+      if (result.deletedCount > 0) return result.deletedCount;
+    }
   }
 
   /** 按分片执行 `$in` 批量删除（单元素自动退化为等值）。 */

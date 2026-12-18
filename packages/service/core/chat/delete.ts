@@ -1,3 +1,7 @@
+import { isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
+import { ChatGenerateStatusEnum } from '@fastgpt/global/core/chat/constants';
+import { ChatIdSchema } from '@fastgpt/global/core/chat/schema';
+import { getChatGenerationStatuses } from './generationLease';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
@@ -150,7 +154,7 @@ const cleanupRepos = [
 ];
 type ChildPage = { table: number; afterKey?: string };
 
-/** 只推进已清空的表，事务回滚时由调用方用原游标重试。重启可从第一张表幂等重扫。 */
+/** 从上次填满预算的表开始，绕回检查所有子表后才允许释放会话 ID，覆盖在途工作流的迟到写入。 */
 async function deleteChildPage(
   source: ChatSourceParams,
   {
@@ -165,11 +169,12 @@ async function deleteChildPage(
     injectRepo(ChatItemRepoToken)
   ];
   let remaining = DELETE_PAGE_SIZE;
-  for (let table = page.table; table < repos.length; table++) {
+  for (let offset = 0; offset < repos.length; offset++) {
+    const table = (page.table + offset) % repos.length;
     const deleted = await repos[table].deleteBySource({ ...source, chatIds, limit: remaining, tx });
     remaining -= deleted;
     if (!remaining || (!tx && deleted > 0)) {
-      return { table };
+      return { table, afterKey: page.afterKey };
     }
   }
   if (chatIds) {
@@ -179,7 +184,7 @@ async function deleteChildPage(
       afterKey: page.afterKey,
       tx
     });
-    if (afterKey) return { table: repos.length, afterKey };
+    if (afterKey) return { table: 0, afterKey };
   }
 }
 
@@ -226,6 +231,22 @@ async function finishCleanupBatch(
   { page = { table: 0 }, assertValid }: { page?: ChildPage; assertValid?: () => void }
 ) {
   const source = { sourceType: batch.sourceType, sourceId: batch.sourceId };
+  // 首批已提交，新的生成请求无法再绑定这批会话。事务外一次检查先前在途的工作流，
+  // 待租约释放后由补偿继续。每次真正删除仍在事务内按 cleanupId 重读，不能依赖此处的旧快照。
+  const rows = await injectRepo(ChatRepoToken).listCleanupBatch(batch);
+  if (!rows.length) return;
+  const chatIds = rows
+    .map((row) => row.chatId)
+    .filter((id) => id && ChatIdSchema.safeParse(id).success);
+  if (chatIds.length) {
+    const statuses = await getChatGenerationStatuses({
+      ...source,
+      chatIds,
+      fallbackOnError: false
+    });
+    if ([...statuses.values()].includes(ChatGenerateStatusEnum.generating)) return;
+  }
+
   let next: ChildPage | undefined = page;
   while (next) {
     assertValid?.();
@@ -247,12 +268,12 @@ function toDeleteItem(chat: ChatResourceRecord | ChatExpiredCleanupItemDTO) {
 
 /** 仅兜底进程中断的跨事务清理。正常请求直接处理完，不依赖下一次过期扫描或套餐配置。 */
 export async function recoverChatCleanups(assertValid: () => void) {
-  const before = new Date(Date.now() - 10 * 60 * 1000);
-  for await (const batch of injectRepo(ChatRepoToken).iteratePendingCleanups(before)) {
+  for await (const batch of injectRepo(ChatRepoToken).iteratePendingCleanups(10 * 60 * 1000)) {
     assertValid();
     try {
       await finishCleanupBatch(batch, { assertValid });
     } catch (error) {
+      if (isDbTransactionOutcomeUnknownError(error)) throw error;
       assertValid();
       getLogger(LogCategories.MODULE.CHAT.HISTORY).error('Chat cleanup recovery failed', {
         ...batch,
@@ -421,21 +442,25 @@ async function deleteWholeSource(source: ChatSourceParams) {
 
 /** 仅资源级授权可走孤儿兜底。每页复查有无新父会话，不能把孤儿删除扩大到新会话。 */
 async function deleteOrphans(source: ChatSourceParams, chatIds?: string[]) {
-  let page: ChildPage | undefined = { table: 0 };
-  while (page) {
-    const current = page;
-    page = await runInTransaction(
-      async (tx): Promise<ChildPage | undefined> => {
+  type OrphanPage = { page: ChildPage; chatIds?: string[] };
+  let next: OrphanPage | undefined = { page: { table: 0 }, chatIds };
+  while (next) {
+    const current: OrphanPage = next;
+    next = await runInTransaction(
+      async (tx): Promise<OrphanPage | undefined> => {
         const parents = await injectRepo(ChatRepoToken).listAccessRecordsBySource({
           ...source,
-          chatIds,
+          chatIds: current.chatIds,
           tx
         });
-        if (parents.length) return;
-        const next = await deleteChildPage(source, { chatIds, tx, page: current });
-        if (next) return next;
-        if (chatIds) {
-          await chatCheckpointService.deleteByChats({ ...source, chatIds, tx });
+        // 只排除已重建的会话。提交后不再把它加入后续批次，即使新会话又被删掉。
+        const live = new Set(parents.map((row) => row.chatId));
+        const remaining = current.chatIds?.filter((id) => !live.has(id));
+        if (remaining ? !remaining.length : live.size > 0) return;
+        const page = await deleteChildPage(source, { chatIds: remaining, tx, page: current.page });
+        if (page) return { page, chatIds: remaining };
+        if (remaining) {
+          await chatCheckpointService.deleteByChats({ ...source, chatIds: remaining, tx });
         } else {
           const deleted = await chatCheckpointService.deleteBySource({
             ...source,

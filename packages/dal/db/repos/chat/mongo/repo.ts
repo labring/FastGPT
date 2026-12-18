@@ -1313,14 +1313,14 @@ export class MongoChatRepository
     const { cleanupId } = ChatCleanupBatchSchema.parse(params);
     const result = await this.model.updateMany(
       { ...source, ...owner, chatId: { $in: params.chatIds } },
-      { $set: { cleanupId, deleteTime: new Date() } },
+      { $set: { cleanupId }, $currentDate: { deleteTime: true } },
       txOpts
     );
     return result.matchedCount;
   }
 
   async listCleanupBatch(params: Parameters<ChatRepository['listCleanupBatch']>[0]) {
-    const readOpts = this.readOpts({ tx: params.tx });
+    const readOpts = this.readOpts({ tx: params.tx, forcePrimary: true });
     const source = this.buildSourceFilter(params);
     if (!source) return [];
     const { cleanupId } = ChatCleanupBatchSchema.parse(params);
@@ -1334,13 +1334,16 @@ export class MongoChatRepository
     return rows.map((row) => this.parseRow(row, ChatAccessRecordReadSchema));
   }
 
-  async *iteratePendingCleanups(before: Date) {
+  async *iteratePendingCleanups(staleAfterMs: number) {
+    const readOpts = this.readOpts({ forcePrimary: true });
+    // 与首批写入的 $currentDate 同用数据库时钟，避免两台实例的本地时钟偏差。
+    const before = new Date((await this.getServerTime()).getTime() - staleAfterMs);
     const cursor = this.model
       .find(
         { cleanupId: { $exists: true }, deleteTime: { $lte: before } },
-        { _id: 0, cleanupId: 1, sourceType: 1, appId: 1 }
+        { _id: 0, cleanupId: 1, sourceType: 1, appId: 1 },
+        readOpts
       )
-      .read('primary')
       .sort({ cleanupId: 1 })
       .lean()
       .cursor({ batchSize: 100 });

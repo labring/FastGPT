@@ -689,9 +689,9 @@ export type ChatRepository = {
     params: ChatCleanupBatch & { chatIds: string[]; scope?: ChatOwnerAccessScope; tx: DbSession }
   ) => Promise<number>;
   listCleanupBatch: (
-    params: ChatCleanupBatch & { tx: DbSession }
+    params: ChatCleanupBatch & { tx?: DbSession }
   ) => Promise<ChatAccessRecordDTO[]>;
-  iteratePendingCleanups: (before: Date) => AsyncIterable<ChatCleanupBatch>;
+  iteratePendingCleanups: (staleAfterMs: number) => AsyncIterable<ChatCleanupBatch>;
 
   deleteBySource: (
     params: ChatSourceScope & {
