@@ -1,0 +1,30 @@
+import type { ColumnType } from 'kysely';
+
+/** `SystemPluginToolTag` 在 OceanBase（MySQL 兼容模式）中的物理表名。 */
+export const SystemPluginToolTagTableName = 'system_plugin_tool_tags' as const;
+
+/** `system_plugin_tool_tags` 物理表行结构，与 Kysely 查询映射对称。 */
+export type SystemPluginToolTagTable = {
+  _id: string;
+  tag_id: string;
+  tag_name: ColumnType<unknown, string | null, string | null>;
+  tag_order: number | null;
+  is_system: number | null;
+};
+
+/** `system_plugin_tool_tags` 物理表数据库类型映射。 */
+export type SystemPluginToolTagDatabase = {
+  [SystemPluginToolTagTableName]: SystemPluginToolTagTable;
+};
+
+/** `system_plugin_tool_tags` 原生 OceanBase 建表 DDL（静态字面量，供静态 DDL 护栏与迁移注册复用）。 */
+export const SYSTEM_PLUGIN_TOOL_TAG_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`system_plugin_tool_tags\` (
+  \`_id\` VARCHAR(24) NOT NULL,
+  \`tag_id\` VARCHAR(255) NOT NULL,
+  \`tag_name\` JSON NULL,
+  \`tag_order\` DOUBLE NULL DEFAULT 0,
+  \`is_system\` TINYINT(1) NULL DEFAULT 0,
+  PRIMARY KEY (\`_id\`),
+  UNIQUE KEY \`fg_spt_tag_id_uniq\` (\`tag_id\`),
+  KEY \`fg_spt_tag_order\` (\`tag_order\`, \`_id\`)
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`;

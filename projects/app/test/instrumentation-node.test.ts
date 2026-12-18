@@ -125,6 +125,7 @@ import { registerNodeInstrumentation } from '@/instrumentation-node';
 import { getSystemInstanceConfigCollection } from '@test/utils/systemInstanceConfigFixture';
 import { getSystemMigrationStateCollection as getMigrationStateCollection } from '@test/utils/systemMigrationFixture';
 import { getSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
+import * as systemInstanceConfigDefaultConfig from '@fastgpt/service/common/system/systemInstanceConfig/defaultConfig';
 import { FastGPTPluginClient } from '@fastgpt/global/sdk/fastgpt-plugin';
 
 afterEach(async () => {
@@ -319,6 +320,10 @@ describe('registerNodeInstrumentation', () => {
       ]
     });
     vi.spyOn(redisCacheAdapter, 'evalScript').mockResolvedValue(1);
+    // 该启动编排单测使用不可达的占位 OCEANBASE_DB_URI，systemInstanceConfig 接入 OB 仓储后需隔离默认配置初始化的真实建连查询。
+    const ensureDefaultSpy = vi
+      .spyOn(systemInstanceConfigDefaultConfig, 'ensureDefaultInstanceConfigInitialized')
+      .mockResolvedValueOnce([]);
 
     vi.stubEnv('OCEANBASE_DB_URI', 'mysql://root@127.0.0.1:2881/fastgpt');
     vi.stubEnv('MONGODB_URI', process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/fastgpt');
@@ -332,6 +337,10 @@ describe('registerNodeInstrumentation', () => {
       await registerNodeInstrumentation();
       expect(mocks.exit).not.toHaveBeenCalled();
       expect(mocks.runCoreOceanBaseDdlMigrations).toHaveBeenCalledTimes(1);
+      expect(ensureDefaultSpy).toHaveBeenCalledTimes(1);
+      expect(mocks.runCoreOceanBaseDdlMigrations.mock.invocationCallOrder[0]).toBeLessThan(
+        ensureDefaultSpy.mock.invocationCallOrder[0]
+      );
       expect(mocks.runCoreOceanBaseDdlMigrations.mock.invocationCallOrder[0]).toBeLessThan(
         mocks.getInitConfig.mock.invocationCallOrder[0]
       );
@@ -339,6 +348,7 @@ describe('registerNodeInstrumentation', () => {
         mocks.initSystemUser.mock.invocationCallOrder[0]
       );
     } finally {
+      ensureDefaultSpy.mockRestore();
       global.systemMigrationRunner?.stop();
       vi.unstubAllEnvs();
       await closeDbRuntime();

@@ -7,6 +7,10 @@ import {
   systemPluginToolMongoCollection,
   type SystemPluginToolMongoDoc
 } from '../../../../db/repos/systemPluginTool/mongo/schema';
+import {
+  SYSTEM_PLUGIN_TOOL_OCEANBASE_DDL,
+  SystemPluginToolTableName
+} from '../../../../db/repos/systemPluginTool/oceanbase/table';
 import { SystemPluginToolRepoToken } from '@fastgpt/dal/db/repos/systemPluginTool/repo';
 import {
   SYSTEM_PLUGIN_TOOL_STATUS_CODE,
@@ -14,16 +18,20 @@ import {
   encodeSystemPluginToolStatus
 } from '@fastgpt/dal/db/repos/systemPluginTool/repo.type';
 import { systemPluginToolTagMongoCollection } from '../../../../db/repos/systemPluginToolTag/mongo/schema';
+import {
+  SYSTEM_PLUGIN_TOOL_TAG_OCEANBASE_DDL,
+  SystemPluginToolTagTableName
+} from '../../../../db/repos/systemPluginToolTag/oceanbase/table';
 import { SystemPluginToolTagRepoToken } from '@fastgpt/dal/db/repos/systemPluginToolTag/repo';
-import { getDbRuntime } from '@fastgpt/dal/db/runtime';
+import { DbConfigurationError } from '@fastgpt/dal/db/errors';
+import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
-  assertPhase1APureOceanBaseFailClosed,
   captureAndExplainMongoQuery,
   createContractBackends,
+  createMockOceanBaseKysely,
   createMongoTestHarness,
-  runPhase1AHybridVerification,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import { SystemToolCodec } from '@fastgpt/global/core/app/tool/systemTool/codec';
@@ -31,9 +39,84 @@ import { PluginStatusEnum } from '@fastgpt/global/core/plugin/type';
 
 const legacySystemPluginToolIndexes = [{ key: { pluginId: 1 } }] as const;
 
+describe('SystemPluginToolRepository OceanBase DDL & L0 SQL behavior', () => {
+  it('declares native OceanBase utf8mb4_bin DDL with associated_plugin_id index and fg_ naming', () => {
+    expect(SYSTEM_PLUGIN_TOOL_OCEANBASE_DDL).toContain(
+      'CREATE TABLE IF NOT EXISTS `system_plugin_tools`'
+    );
+    expect(SYSTEM_PLUGIN_TOOL_OCEANBASE_DDL).toContain('`status` TINYINT NULL DEFAULT 1');
+    expect(SYSTEM_PLUGIN_TOOL_OCEANBASE_DDL).toContain(
+      '`secrets_disabled` TINYINT(1) NOT NULL DEFAULT 0'
+    );
+    expect(SYSTEM_PLUGIN_TOOL_OCEANBASE_DDL).toContain(
+      'UNIQUE KEY `fg_sys_tool_plugin_id_uniq` (`plugin_id`)'
+    );
+    expect(SYSTEM_PLUGIN_TOOL_OCEANBASE_DDL).toContain(
+      'KEY `fg_sys_tool_assoc_plugin` (`associated_plugin_id`)'
+    );
+    expect(SYSTEM_PLUGIN_TOOL_OCEANBASE_DDL).toContain(
+      'DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;'
+    );
+  });
+
+  it('compiles OceanBase Kysely queries, preserves secrets_disabled three-state, and escapes LIKE wildcards', async () => {
+    const id = new Types.ObjectId().toHexString();
+    const mock = createMockOceanBaseKysely(async (compiled) => {
+      if (compiled.sql.startsWith('update')) {
+        return { rows: [], numAffectedRows: 1n, numChangedRows: 1n };
+      }
+      return {
+        rows: [
+          {
+            _id: id,
+            plugin_id: 'systemTool-a',
+            status: 3,
+            origin_cost: 0,
+            current_cost: 0,
+            has_token_fee: 0,
+            system_key_cost: 0,
+            plugin_order: null,
+            promote_tags: null,
+            hide_tags: null,
+            secrets_val: null,
+            secrets_disabled: 1,
+            input_list_val: { apiKey: 'legacy' },
+            associated_plugin_id: 'app-1',
+            custom_config: { name: 'Tool A' }
+          }
+        ]
+      };
+    });
+
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => mock.db
+    });
+    try {
+      const repo = injectRepo(SystemPluginToolRepoToken);
+      const found = await repo.findByPluginId({ pluginId: 'systemTool-a' });
+      expect(found?.status).toBe(PluginStatusEnum.Offline);
+      expect(found?.secretsVal).toBeNull();
+      expect(found?.customConfig?.associatedPluginId).toBe('app-1');
+
+      await repo.updateChildrenByParentPrefix({
+        parentPluginId: 'tool_100%\\x',
+        data: { status: PluginStatusEnum.Hidden }
+      });
+      const updateQuery = mock.queries.find((q) => q.sql.includes('LIKE CONCAT'));
+      expect(updateQuery?.parameters).toContain('tool\\_100\\%\\\\x');
+    } finally {
+      await closeDbRuntime();
+    }
+  });
+});
+
 describe.each(
   createContractBackends({
-    mongoCollections: [systemPluginToolMongoCollection, systemPluginToolTagMongoCollection]
+    mongoCollections: [systemPluginToolMongoCollection, systemPluginToolTagMongoCollection],
+    oceanBaseTables: [SystemPluginToolTableName, SystemPluginToolTagTableName],
+    oceanBaseDdls: [SYSTEM_PLUGIN_TOOL_OCEANBASE_DDL, SYSTEM_PLUGIN_TOOL_TAG_OCEANBASE_DDL]
   })
 )('SystemPluginToolRepository contract (%s backend)', (backend) => {
   const repo = injectRepo(SystemPluginToolRepoToken);
@@ -105,14 +188,25 @@ describe.each(
 
   it('preserves secretsVal three-state semantics (absent vs null vs object) with legacy inputListVal fallback', async () => {
     // 1. 仅存在历史 inputListVal 且 secretsVal 缺省 -> 允许回退读取 inputListVal
+    const rawTable =
+      ctx.dialect === 'mongo' ? SystemPluginToolCollectionName : SystemPluginToolTableName;
     await ctx.insertRawRow({
-      table: SystemPluginToolCollectionName,
-      row: {
-        _id: new Types.ObjectId(),
-        pluginId: 'systemTool-legacy-secret',
-        status: 1,
-        inputListVal: { apiKey: 'legacy-token' }
-      }
+      table: rawTable,
+      row:
+        ctx.dialect === 'mongo'
+          ? {
+              _id: new Types.ObjectId(),
+              pluginId: 'systemTool-legacy-secret',
+              status: 1,
+              inputListVal: { apiKey: 'legacy-token' }
+            }
+          : {
+              _id: new Types.ObjectId().toHexString(),
+              plugin_id: 'systemTool-legacy-secret',
+              status: 1,
+              secrets_disabled: 0,
+              input_list_val: JSON.stringify({ apiKey: 'legacy-token' })
+            }
     });
     const legacyRow = await repo.findByPluginId({ pluginId: 'systemTool-legacy-secret' });
     expect(legacyRow).not.toBeNull();
@@ -152,32 +246,59 @@ describe.each(
   });
 
   it('tolerates historical dirty non-core fields in authoritative reads without silently dropping valid tools', async () => {
+    const rawTable =
+      ctx.dialect === 'mongo' ? SystemPluginToolCollectionName : SystemPluginToolTableName;
     await ctx.insertRawRow({
-      table: SystemPluginToolCollectionName,
-      row: {
-        _id: new Types.ObjectId(),
-        pluginId: 'systemTool-dirty-noncore',
-        status: 99,
-        originCost: 'not-a-number',
-        currentCost: null,
-        hasTokenFee: 'invalid',
-        systemKeyCost: Number.NaN,
-        pluginOrder: null,
-        promoteTags: ['wecom', 'unknown-future-tag'],
-        hideTags: 'not-an-array',
-        customConfig: {
-          tags: ['search', 123],
-          avatar: null
-        }
-      }
+      table: rawTable,
+      row:
+        ctx.dialect === 'mongo'
+          ? {
+              _id: new Types.ObjectId(),
+              pluginId: 'systemTool-dirty-noncore',
+              status: 99,
+              originCost: 'not-a-number',
+              currentCost: null,
+              hasTokenFee: 'invalid',
+              systemKeyCost: Number.NaN,
+              pluginOrder: null,
+              promoteTags: ['wecom', 'unknown-future-tag'],
+              hideTags: 'not-an-array',
+              customConfig: {
+                tags: ['search', 123],
+                avatar: null
+              }
+            }
+          : {
+              _id: new Types.ObjectId().toHexString(),
+              plugin_id: 'systemTool-dirty-noncore',
+              status: 99,
+              origin_cost: null,
+              current_cost: null,
+              has_token_fee: null,
+              system_key_cost: null,
+              plugin_order: null,
+              promote_tags: JSON.stringify(['wecom', 'unknown-future-tag']),
+              hide_tags: JSON.stringify('not-an-array'),
+              custom_config: JSON.stringify({
+                tags: ['search', 123],
+                avatar: null
+              })
+            }
     });
     await ctx.insertRawRow({
-      table: SystemPluginToolCollectionName,
-      row: {
-        _id: new Types.ObjectId(),
-        pluginId: '',
-        status: 1
-      }
+      table: rawTable,
+      row:
+        ctx.dialect === 'mongo'
+          ? {
+              _id: new Types.ObjectId(),
+              pluginId: '',
+              status: 1
+            }
+          : {
+              _id: new Types.ObjectId().toHexString(),
+              plugin_id: '',
+              status: 1
+            }
     });
 
     const all = await repo.listAll();
@@ -200,6 +321,10 @@ describe.each(
   });
 
   it('matches legacy Mongoose read semantics for string status/cost/boolean/pluginOrder and keeps findMinPluginOrder symmetric', async () => {
+    if (ctx.dialect !== 'mongo') {
+      return;
+    }
+
     await ctx.insertRawRow({
       table: SystemPluginToolCollectionName,
       row: {
@@ -462,19 +587,34 @@ describe.each(
   });
 
   it('merges customConfig partially without dropping legacy keys and handles missing/null/corrupted parent customConfig', async () => {
+    const rawTable =
+      ctx.dialect === 'mongo' ? SystemPluginToolCollectionName : SystemPluginToolTableName;
     await ctx.insertRawRow({
-      table: SystemPluginToolCollectionName,
-      row: {
-        _id: new Types.ObjectId(),
-        pluginId: 'systemTool-legacy-extra-keys',
-        status: 1,
-        currentCost: 1,
-        customConfig: {
-          tags: ['old-tag'],
-          toolDescription: 'v4.14.6 legacy tool description',
-          legacyExtra: { nested: true }
-        }
-      }
+      table: rawTable,
+      row:
+        ctx.dialect === 'mongo'
+          ? {
+              _id: new Types.ObjectId(),
+              pluginId: 'systemTool-legacy-extra-keys',
+              status: 1,
+              currentCost: 1,
+              customConfig: {
+                tags: ['old-tag'],
+                toolDescription: 'v4.14.6 legacy tool description',
+                legacyExtra: { nested: true }
+              }
+            }
+          : {
+              _id: new Types.ObjectId().toHexString(),
+              plugin_id: 'systemTool-legacy-extra-keys',
+              status: 1,
+              current_cost: 1,
+              custom_config: JSON.stringify({
+                tags: ['old-tag'],
+                toolDescription: 'v4.14.6 legacy tool description',
+                legacyExtra: { nested: true }
+              })
+            }
     });
 
     // 1. 仅更新价格（省略 customConfig）-> 原始 BSON 的 customConfig 与未知历史键完整保留
@@ -512,28 +652,51 @@ describe.each(
       expect(Object.prototype.hasOwnProperty.call(rawDoc, 'originCost')).toBe(false);
     }
 
-    // 3. 历史父字段 customConfig 缺失 / null / 非对象脏值时局部更新均安全不抛 Mongo 28
+    // 3. 历史父字段 customConfig 缺失 / null / 非对象脏值时局部更新均安全不报错
     await ctx.insertRawRow({
-      table: SystemPluginToolCollectionName,
-      row: { _id: new Types.ObjectId(), pluginId: 'systemTool-missing-cc', status: 1 }
+      table: rawTable,
+      row:
+        ctx.dialect === 'mongo'
+          ? { _id: new Types.ObjectId(), pluginId: 'systemTool-missing-cc', status: 1 }
+          : {
+              _id: new Types.ObjectId().toHexString(),
+              plugin_id: 'systemTool-missing-cc',
+              status: 1
+            }
     });
     await ctx.insertRawRow({
-      table: SystemPluginToolCollectionName,
-      row: {
-        _id: new Types.ObjectId(),
-        pluginId: 'systemTool-null-cc',
-        status: 1,
-        customConfig: null
-      }
+      table: rawTable,
+      row:
+        ctx.dialect === 'mongo'
+          ? {
+              _id: new Types.ObjectId(),
+              pluginId: 'systemTool-null-cc',
+              status: 1,
+              customConfig: null
+            }
+          : {
+              _id: new Types.ObjectId().toHexString(),
+              plugin_id: 'systemTool-null-cc',
+              status: 1,
+              custom_config: null
+            }
     });
     await ctx.insertRawRow({
-      table: SystemPluginToolCollectionName,
-      row: {
-        _id: new Types.ObjectId(),
-        pluginId: 'systemTool-bad-cc',
-        status: 1,
-        customConfig: 'not-an-object'
-      }
+      table: rawTable,
+      row:
+        ctx.dialect === 'mongo'
+          ? {
+              _id: new Types.ObjectId(),
+              pluginId: 'systemTool-bad-cc',
+              status: 1,
+              customConfig: 'not-an-object'
+            }
+          : {
+              _id: new Types.ObjectId().toHexString(),
+              plugin_id: 'systemTool-bad-cc',
+              status: 1,
+              custom_config: JSON.stringify('not-an-object')
+            }
     });
 
     await repo.upsertByPluginId({
@@ -653,38 +816,70 @@ describe.each(
       (await repo.findByPluginId({ pluginId: 'systemTool-a.b+c(1)2/child' }))?.secretsVal
     ).toEqual({ k: 'prefix-collision' });
 
-    // 2. 兼容历史字符串状态码（"3"、" 3 "）与非法脏状态行（"Offline"）对称恢复：
-    //    可识别为 Offline 的字符串状态须与数字 3 一并恢复并写回规范数字 1，非数字字符串不误改。
-    await ctx.insertRawRow({
-      table: SystemPluginToolCollectionName,
-      row: {
-        _id: new Types.ObjectId(),
-        pluginId: 'systemTool-a.b+c(1)/legacy-str-offline',
-        status: '3'
+    // 2. SQL LIKE 通配符边界测试（含 %、_、\ 字面量不误匹配相似前缀工具），并在 Mongo 测试遗留字符串状态码
+    await repo.create({
+      data: {
+        pluginId: 'systemTool-like_100%\\a',
+        status: PluginStatusEnum.Offline
       }
     });
-    await ctx.insertRawRow({
-      table: SystemPluginToolCollectionName,
-      row: {
-        _id: new Types.ObjectId(),
-        pluginId: 'systemTool-a.b+c(1)/legacy-trimmed-offline',
-        status: ' 3 '
+    await repo.create({
+      data: {
+        pluginId: 'systemTool-like_100%\\a/child',
+        status: PluginStatusEnum.Offline
       }
     });
-    await ctx.insertRawRow({
-      table: SystemPluginToolCollectionName,
-      row: {
-        _id: new Types.ObjectId(),
-        pluginId: 'systemTool-a.b+c(1)/string-status',
-        status: 'Offline'
+    await repo.create({
+      data: {
+        pluginId: 'systemTool-likeX1005\\a/child',
+        status: PluginStatusEnum.Offline
       }
     });
+    expect(
+      await repo.updateChildrenByParentPrefix({
+        parentPluginId: 'systemTool-like_100%\\a',
+        data: { secretsVal: null }
+      })
+    ).toBe(1);
+    expect(
+      (await repo.findByPluginId({ pluginId: 'systemTool-like_100%\\a/child' }))?.secretsVal
+    ).toBeNull();
+    expect(
+      (await repo.findByPluginId({ pluginId: 'systemTool-likeX1005\\a/child' }))?.secretsVal
+    ).toBeUndefined();
 
-    // 3. restoreOfflineByPluginPrefixes 仅将精确匹配及 `${prefix}/...` 下 Offline(3 / "3" / " 3 ") 恢复为 Normal(1)
+    if (ctx.dialect === 'mongo') {
+      await ctx.insertRawRow({
+        table: SystemPluginToolCollectionName,
+        row: {
+          _id: new Types.ObjectId(),
+          pluginId: 'systemTool-a.b+c(1)/legacy-str-offline',
+          status: '3'
+        }
+      });
+      await ctx.insertRawRow({
+        table: SystemPluginToolCollectionName,
+        row: {
+          _id: new Types.ObjectId(),
+          pluginId: 'systemTool-a.b+c(1)/legacy-trimmed-offline',
+          status: ' 3 '
+        }
+      });
+      await ctx.insertRawRow({
+        table: SystemPluginToolCollectionName,
+        row: {
+          _id: new Types.ObjectId(),
+          pluginId: 'systemTool-a.b+c(1)/string-status',
+          status: 'Offline'
+        }
+      });
+    }
+
+    // 3. restoreOfflineByPluginPrefixes 仅将精确匹配及 `${prefix}/...` 下 Offline 恢复为 Normal
     const restored = await repo.restoreOfflineByPluginPrefixes({
       pluginPrefixes: ['systemTool-a.b+c(1)', '']
     });
-    expect(restored).toBe(5);
+    expect(restored).toBe(ctx.dialect === 'mongo' ? 5 : 3);
     expect((await repo.findByPluginId({ pluginId: 'systemTool-a.b+c(1)' }))?.status).toBe(
       PluginStatusEnum.Normal
     );
@@ -694,14 +889,14 @@ describe.each(
     expect(
       (await repo.findByPluginId({ pluginId: 'systemTool-a.b+c(1)/nested/sub' }))?.status
     ).toBe(PluginStatusEnum.Normal);
-    expect(
-      (await repo.findByPluginId({ pluginId: 'systemTool-a.b+c(1)/legacy-str-offline' }))?.status
-    ).toBe(PluginStatusEnum.Normal);
-    expect(
-      (await repo.findByPluginId({ pluginId: 'systemTool-a.b+c(1)/legacy-trimmed-offline' }))
-        ?.status
-    ).toBe(PluginStatusEnum.Normal);
     if (ctx.dialect === 'mongo') {
+      expect(
+        (await repo.findByPluginId({ pluginId: 'systemTool-a.b+c(1)/legacy-str-offline' }))?.status
+      ).toBe(PluginStatusEnum.Normal);
+      expect(
+        (await repo.findByPluginId({ pluginId: 'systemTool-a.b+c(1)/legacy-trimmed-offline' }))
+          ?.status
+      ).toBe(PluginStatusEnum.Normal);
       const model = getDbRuntime('mongo').bindMongoModel<
         SystemPluginToolMongoDoc,
         Model<SystemPluginToolMongoDoc>
@@ -738,17 +933,27 @@ describe.each(
         }
       }
     });
-    // 插入 customConfig.tags 为非数组字符串（且值恰好等于目标 tagId）的脏行，验证不抛 Mongo 16837
+    // 插入 customConfig.tags 为非数组字符串（且值恰好等于目标 tagId）的脏行，验证安全跳过不报错
     await ctx.insertRawRow({
-      table: SystemPluginToolCollectionName,
-      row: {
-        _id: new Types.ObjectId(),
-        pluginId: 'systemTool-non-array-tags',
-        status: 1,
-        customConfig: {
-          tags: 'tag-remove'
-        }
-      }
+      table: ctx.dialect === 'mongo' ? SystemPluginToolCollectionName : SystemPluginToolTableName,
+      row:
+        ctx.dialect === 'mongo'
+          ? {
+              _id: new Types.ObjectId(),
+              pluginId: 'systemTool-non-array-tags',
+              status: 1,
+              customConfig: {
+                tags: 'tag-remove'
+              }
+            }
+          : {
+              _id: new Types.ObjectId().toHexString(),
+              plugin_id: 'systemTool-non-array-tags',
+              status: 1,
+              custom_config: JSON.stringify({
+                tags: 'tag-remove'
+              })
+            }
     });
 
     expect(await repo.removeTagFromAll({ tagId: 'tag-remove' })).toBe(1);
@@ -876,10 +1081,43 @@ describe.each(
     expect(
       (await repo.findByPluginId({ pluginId: 'systemTool-tx-tagged' }))?.customConfig?.tags
     ).toEqual(['keep-tag']);
+
+    // 跨方言 foreign tx 在空数组/早退路径也必须第一时间拒绝
+    const foreignManaged = createManagedDbSession({
+      dialect: ctx.dialect === 'mongo' ? 'oceanbase' : 'mongo',
+      datasource: 'main',
+      nativeTx: { engine: 'foreign-mock' }
+    });
+    const foreignTx = foreignManaged.session;
+    try {
+      await expect(repo.findByPluginId({ pluginId: '', tx: foreignTx })).rejects.toThrow(
+        DbConfigurationError
+      );
+      await expect(repo.findByPluginIds({ pluginIds: [], tx: foreignTx })).rejects.toThrow(
+        DbConfigurationError
+      );
+      await expect(
+        repo.restoreOfflineByPluginPrefixes({ pluginPrefixes: [], tx: foreignTx })
+      ).rejects.toThrow(DbConfigurationError);
+      await expect(
+        repo.clearAssociatedPluginIds({ associatedPluginIds: [], tx: foreignTx })
+      ).rejects.toThrow(DbConfigurationError);
+      await expect(repo.removeTagFromAll({ tagId: '', tx: foreignTx })).rejects.toThrow(
+        DbConfigurationError
+      );
+      await expect(
+        repo.upsertPluginOrders({ data: { plugins: [] }, tx: foreignTx })
+      ).rejects.toThrow(DbConfigurationError);
+      await expect(
+        repo.updateChildrenByParentPrefix({ parentPluginId: '', data: {}, tx: foreignTx })
+      ).rejects.toThrow(DbConfigurationError);
+    } finally {
+      foreignManaged.dispose('aborted');
+    }
   });
 });
 
-describe('SystemPluginToolRepository MongoDB index, explain, and Phase 1A runtime guardrails', () => {
+describe('SystemPluginToolRepository MongoDB index & explain verification', () => {
   it('preserves legacy pluginId_1 index in-place and adds sparse fg_sys_tool_assoc_plugin with zero drift', async () => {
     const harness = await createMongoTestHarness({ collections: [] });
     try {
@@ -984,91 +1222,5 @@ describe('SystemPluginToolRepository MongoDB index, explain, and Phase 1A runtim
     } finally {
       await harness.close();
     }
-  });
-
-  it('supports hybrid OceanBase+Mongo tx isolation and rejects foreign OceanBase sessions even on early returns', async () => {
-    await runPhase1AHybridVerification({
-      collections: [systemPluginToolMongoCollection],
-      verify: async ({ harness, assertRejectsOceanBaseTx }) => {
-        const repo = injectRepo(SystemPluginToolRepoToken);
-
-        await runInTransaction(
-          async (tx) => {
-            await repo.upsertByPluginId({
-              pluginId: 'systemTool-hybrid',
-              data: { status: PluginStatusEnum.Hidden, currentCost: 2 },
-              tx
-            });
-          },
-          { repos: [SystemPluginToolRepoToken] }
-        );
-        expect((await repo.findByPluginId({ pluginId: 'systemTool-hybrid' }))?.status).toBe(
-          PluginStatusEnum.Hidden
-        );
-
-        await assertRejectsOceanBaseTx((obTx) => repo.findByPluginId({ pluginId: '', tx: obTx }));
-        await assertRejectsOceanBaseTx((obTx) => repo.findByPluginIds({ pluginIds: [], tx: obTx }));
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.restoreOfflineByPluginPrefixes({ pluginPrefixes: [], tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.clearAssociatedPluginIds({ associatedPluginIds: [], tx: obTx })
-        );
-
-        const activeSession = await harness.client.startSession();
-        try {
-          await expect(
-            activeSession.withTransaction(async () => {
-              const managed = createManagedDbSession({
-                dialect: 'mongo',
-                datasource: 'main',
-                nativeTx: activeSession
-              });
-              try {
-                await repo.upsertByPluginId({
-                  pluginId: 'systemTool-hybrid-aborted',
-                  data: { status: PluginStatusEnum.Offline },
-                  tx: managed.session
-                });
-                throw new Error('abort native session');
-              } finally {
-                managed.dispose('aborted');
-              }
-            })
-          ).rejects.toThrow('abort native session');
-          expect(await repo.findByPluginId({ pluginId: 'systemTool-hybrid-aborted' })).toBeNull();
-        } finally {
-          await activeSession.endSession();
-        }
-      }
-    });
-  });
-
-  it('fails closed across all operations in Phase 1A pure OceanBase mode', async () => {
-    const repo = injectRepo(SystemPluginToolRepoToken);
-
-    await assertPhase1APureOceanBaseFailClosed({
-      invocations: [
-        () => repo.findByPluginId({ pluginId: 'systemTool-a' }),
-        () => repo.findByPluginIds({ pluginIds: ['systemTool-a'] }),
-        () => repo.listAll(),
-        () => repo.findMinPluginOrder(),
-        () => repo.create({ data: { pluginId: 'systemTool-a' } }),
-        () => repo.updateByPluginId({ pluginId: 'systemTool-a', data: { currentCost: 1 } }),
-        () => repo.upsertByPluginId({ pluginId: 'systemTool-a', data: { currentCost: 1 } }),
-        () =>
-          repo.updateChildrenByParentPrefix({
-            parentPluginId: 'systemTool-a',
-            data: { status: PluginStatusEnum.Offline }
-          }),
-        () =>
-          repo.upsertPluginOrders({
-            data: { plugins: [{ pluginId: 'systemTool-a', pluginOrder: 0 }] }
-          }),
-        () => repo.removeTagFromAll({ tagId: 'tag-a' }),
-        () => repo.clearAssociatedPluginIds({ associatedPluginIds: ['app-1'] }),
-        () => repo.restoreOfflineByPluginPrefixes({ pluginPrefixes: ['systemTool-a'] })
-      ]
-    });
   });
 });
