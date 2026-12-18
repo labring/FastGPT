@@ -1,5 +1,9 @@
-import { LLMModelDocumentSchema } from '../../../../core/ai/model/schema';
+import {
+  LLMModelDocumentSchema,
+  ModelTypeOptionalReadSchema
+} from '../../../../core/ai/model/schema';
 import { z } from 'zod';
+import { strictEnum } from '../../../../common/zod/enum';
 import { ModelTypeEnum } from '../../../../core/ai/constants';
 import { ObjectIdSchema } from '../../../../common/type/mongo';
 import { OutLinkChatAuthSchema } from '../../../../support/permission/chat';
@@ -42,7 +46,7 @@ export const ModelSummarySchema = z.discriminatedUnion('status', [
     status: z.literal('deleted').meta({ description: '模型不存在' })
   }),
   DisplayModelIdentitySchema.extend({
-    type: z.enum(ModelTypeEnum).optional().meta({
+    type: ModelTypeOptionalReadSchema.meta({
       description: '模型类型，用于应用资源校验；旧版响应可能不包含此字段',
       example: ModelTypeEnum.llm
     }),
@@ -51,7 +55,9 @@ export const ModelSummarySchema = z.discriminatedUnion('status', [
       .string()
       .optional()
       .meta({ description: '模型 logo 地址', example: '/icon/logo.svg' }),
-    status: z.enum(['active', 'disabled', 'forbidden']).meta({
+    status: strictEnum(['active', 'disabled', 'forbidden'] as const, {
+      reason: 'ModelSummarySchema 判别联合的 status 判别键，不可静默降级'
+    }).meta({
       description: '当前身份的可用状态；无权限优先于停用',
       example: 'active'
     })

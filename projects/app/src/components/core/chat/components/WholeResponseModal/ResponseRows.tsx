@@ -360,13 +360,17 @@ export const AiChatRows = ({
     hasPositiveTokenCount(activeModule.toolCallInputTokens) ||
     hasPositiveTokenCount(activeModule.toolCallOutputTokens);
 
+  const finishReasonText =
+    !hasError &&
+    activeModule.finishReason &&
+    Object.hasOwn(completionFinishReasonMap, activeModule.finishReason)
+      ? completionFinishReasonMap[activeModule.finishReason]
+      : undefined;
+
   return (
     <>
-      {!hasError && activeModule.finishReason && (
-        <Row
-          label={t('chat:response.completion_finish_reason')}
-          value={t(completionFinishReasonMap[activeModule.finishReason])}
-        />
+      {finishReasonText && (
+        <Row label={t('chat:response.completion_finish_reason')} value={t(finishReasonText)} />
       )}
       <Row label={t('chat:response.model')} value={activeModule.model} />
       {hasPositiveTokenCount(activeModule.tokens) && (

@@ -33,7 +33,7 @@ import {
 import { WORKFLOW_BUILDER_PREVIEW_TOOL_NAME } from '../workflow/builder/constants';
 import {
   ChatCompletionToolMessageContentPartSchema,
-  ChatCompletionUserMessageParamSchema
+  ChatCompletionUserMessageParamReadSchema
 } from '../ai/llm/type';
 import { AgentAskInteractiveSchema } from '../ai/agent/type';
 import type {
@@ -702,7 +702,7 @@ export const chats2GPTMessages = ({
         (value) => !value.displayOnly && value.inputContext
       )?.inputContext;
       if (inputContext) {
-        const parsed = ChatCompletionUserMessageParamSchema.safeParse({
+        const parsed = ChatCompletionUserMessageParamReadSchema.safeParse({
           role: 'user',
           ...inputContext
         });

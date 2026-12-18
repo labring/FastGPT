@@ -2,9 +2,10 @@ import { STT_PRICE_UNITS } from '@fastgpt/global/core/ai/audio/constants';
 import React, { useMemo } from 'react';
 import { Box, Flex } from '@chakra-ui/react';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
-import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
+import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
+import { isSystemModel } from '@fastgpt/global/core/ai/model/utils';
 import type { ColorSchemaType } from '@fastgpt/web/components/common/Tag/index';
-import type { PriceType } from '@fastgpt/global/core/ai/model/schema';
+import type { ModelScopeRead, PriceType } from '@fastgpt/global/core/ai/model/schema';
 import PriceTiersLabel from '@/components/core/ai/PriceTiersLabel';
 import {
   roundModelPrice,
@@ -31,12 +32,12 @@ export type BaseFormatModelItem = Partial<PriceType> & {
   config?: ModelConfigCapabilityFields | Record<string, unknown>;
   isActive?: boolean;
   testMode?: boolean;
-  scope?: ModelScopeEnum;
+  scope?: ModelScopeRead;
 };
 
 export type FormattedModelTableItem<T extends BaseFormatModelItem> = T & {
   modelId?: string;
-  scope?: ModelScopeEnum;
+  scope?: ModelScopeRead;
   typeLabel: string;
   priceLabel: React.ReactNode;
   tagColor: ColorSchemaType;
@@ -118,35 +119,35 @@ export const formatModelTableList = <T extends BaseFormatModelItem>({
           : item.type === ModelTypeEnum.tts && ttsPricing.type === 'tokens'
             ? ttsPricing
             : undefined;
-      const priceLabel =
-        item.scope === ModelScopeEnum.team ? (
-          '-'
-        ) : item.type === ModelTypeEnum.llm ? (
-          <PriceTiersLabel
-            config={item}
-            unitLabel={`${t('common:support.wallet.subscription.point')} / ${unit}`}
-          />
-        ) : tokenSplitPricing ? (
-          <Box color={'myGray.700'}>
-            {[
-              { label: t('common:Input'), price: tokenSplitPricing.inputPrice },
-              { label: t('common:Output'), price: tokenSplitPricing.outputPrice }
-            ].map(({ label, price }) => (
-              <Box key={label}>
-                {`${label}: ${roundModelPrice(price)} ${t('common:support.wallet.subscription.point')} / 1M Tokens`}
-              </Box>
-            ))}
-          </Box>
-        ) : typeof item.pricing?.unitPrice === 'number' ? (
-          <Flex color={'myGray.700'}>
-            {(item.type === ModelTypeEnum.embedding || item.type === ModelTypeEnum.rerank) &&
-              `${t('common:Input')}: `}
-            <Box mr={0.5}>{roundModelPrice(item.pricing?.unitPrice)}</Box>
-            {` ${t('common:support.wallet.subscription.point')} / ${unit}`}
-          </Flex>
-        ) : (
-          '-'
-        );
+      // 仅传入 scope 复用系统模型判定：公开价格表无 scope 视为系统模型，team / unknown 隐藏计价，且避免触发旧 isSystem/tmbId 优先级。
+      const priceLabel = !isSystemModel({ scope: item.scope }) ? (
+        '-'
+      ) : item.type === ModelTypeEnum.llm ? (
+        <PriceTiersLabel
+          config={item}
+          unitLabel={`${t('common:support.wallet.subscription.point')} / ${unit}`}
+        />
+      ) : tokenSplitPricing ? (
+        <Box color={'myGray.700'}>
+          {[
+            { label: t('common:Input'), price: tokenSplitPricing.inputPrice },
+            { label: t('common:Output'), price: tokenSplitPricing.outputPrice }
+          ].map(({ label, price }) => (
+            <Box key={label}>
+              {`${label}: ${roundModelPrice(price)} ${t('common:support.wallet.subscription.point')} / 1M Tokens`}
+            </Box>
+          ))}
+        </Box>
+      ) : typeof item.pricing?.unitPrice === 'number' ? (
+        <Flex color={'myGray.700'}>
+          {(item.type === ModelTypeEnum.embedding || item.type === ModelTypeEnum.rerank) &&
+            `${t('common:Input')}: `}
+          <Box mr={0.5}>{roundModelPrice(item.pricing?.unitPrice)}</Box>
+          {` ${t('common:support.wallet.subscription.point')} / ${unit}`}
+        </Flex>
+      ) : (
+        '-'
+      );
       return { ...item, typeLabel, tagColor: color, priceLabel };
     });
 
@@ -156,10 +157,7 @@ export const formatModelTableList = <T extends BaseFormatModelItem>({
     return {
       ...item,
       modelId: 'modelId' in item && typeof item.modelId === 'string' ? item.modelId : undefined,
-      scope:
-        'scope' in item && typeof item.scope === 'string'
-          ? (item.scope as ModelScopeEnum)
-          : undefined,
+      scope: 'scope' in item && typeof item.scope === 'string' ? item.scope : undefined,
       avatar: providerMeta?.avatar,
       providerId: providerMeta?.id,
       providerName: providerMeta?.name,
