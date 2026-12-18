@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { coreOceanBaseDdlMigrations } from '@fastgpt/dal/db/oceanbase/migrations/registry';
 import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
 import { createMockOceanBaseKysely } from '@fastgpt/dal/testing';
 import { configureDalRuntime } from '../../../common/db/dalRuntime';
@@ -56,7 +57,7 @@ describe('@fastgpt/service/common/db/oceanbaseMigrations', () => {
       datasources: [
         {
           datasource: 'main',
-          applied: ['20261208_0001_app_registrations'],
+          applied: coreOceanBaseDdlMigrations.map((migration) => migration.id),
           reapplied: [],
           skippedApplied: [],
           skippedUnknownFutureIds: []
@@ -66,5 +67,10 @@ describe('@fastgpt/service/common/db/oceanbaseMigrations', () => {
     expect(acquiredKeys).toEqual(['ob-ddl-migration:core:main']);
     expect(executedSql.some((s) => s.includes('`_fg_migrations`'))).toBe(true);
     expect(executedSql.some((s) => s.includes('`app_registrations`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`system_migration_states`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`system_migration_failed_records`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`model_status_probe_records`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`ai_default_models`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`ai_models`'))).toBe(true);
   });
 });

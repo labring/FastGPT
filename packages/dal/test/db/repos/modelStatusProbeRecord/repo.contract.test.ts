@@ -16,9 +16,9 @@ import {
   MongoExplainStatsSchema,
   collectMongoWinningPlanStages,
   createContractBackends,
+  createMockOceanBaseKysely,
   createMongoTestHarness,
   isMongoIndexScanStage,
-  runPhase1AHybridVerification,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
@@ -31,6 +31,10 @@ import {
   ModelStatusProbeRecordCollectionName,
   modelStatusProbeRecordMongoCollection
 } from '../../../../db/repos/modelStatusProbeRecord/mongo/schema';
+import {
+  ModelStatusProbeRecordTableName,
+  MODEL_STATUS_PROBE_RECORD_OCEANBASE_DDL
+} from '../../../../db/repos/modelStatusProbeRecord/oceanbase/table';
 
 describe('ModelStatusProbeRecordRepository Phase 1A dialect, schema purity & contract backend guards', () => {
   afterEach(async () => {
@@ -100,55 +104,79 @@ describe('ModelStatusProbeRecordRepository Phase 1A dialect, schema purity & con
     ).toBe(false);
   });
 
-  it('fails closed with DbConfigurationError under pure oceanbase dialect without fallbackMongo', async () => {
+  it('compiles inline TTL queries, short-circuits empty inputs, and rejects foreign tx under oceanbase dialect', async () => {
+    const executedSql: string[] = [];
+    const { db } = createMockOceanBaseKysely((compiled) => {
+      executedSql.push(compiled.sql);
+      return { rows: [] };
+    });
+
     configureDbRuntime({
       dialect: 'oceanbase',
-      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt'
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => db
     });
 
-    const repo = injectRepo(ModelStatusProbeRecordRepoToken);
-    const now = new Date();
-
-    const createWithObRuntime = () =>
-      repo.create({
-        data: {
-          modelId: 'model-status-test-id',
-          name: 'Test Model',
-          model: 'gpt-5',
-          provider: 'OpenAI',
-          type: ModelTypeEnum.llm,
-          status: ModelStatusProbeStatusEnum.green,
-          attempts: 1,
-          requestStartedAt: now,
-          requestEndedAt: now
-        }
-      });
-    expect(createWithObRuntime).toThrow(DbConfigurationError);
-    expect(createWithObRuntime).toThrow(/ModelStatusProbeRecordRepository/);
-    expect(() => repo.findByModelIdsSince({ modelIds: ['m1'], since: now })).toThrow(
-      DbConfigurationError
-    );
-    expect(() => repo.findLatestStatusByModelId({ modelId: 'm1' })).toThrow(DbConfigurationError);
-    expect(() => repo.deleteByModelIds({ modelIds: ['m1'] })).toThrow(DbConfigurationError);
-  });
-
-  it('registers only mongo backend in Phase 1A even when FASTGPT_TEST_REQUIRED_OCEANBASE=1', () => {
-    const backends = createContractBackends({
-      mongoCollections: [modelStatusProbeRecordMongoCollection],
-      env: {
-        FASTGPT_TEST_OCEANBASE_URI: 'mysql://root@127.0.0.1:2881/test',
-        FASTGPT_TEST_REQUIRED_OCEANBASE: '1'
-      }
+    const foreignMongoTx = createManagedDbSession({
+      dialect: 'mongo',
+      datasource: 'main',
+      nativeTx: {}
+    });
+    const logObTx = createManagedDbSession({
+      dialect: 'oceanbase',
+      datasource: 'log',
+      nativeTx: {}
     });
 
-    expect(backends.map((entry) => entry.name)).toEqual(['mongo']);
+    try {
+      const repo = injectRepo(ModelStatusProbeRecordRepoToken);
+      const now = new Date();
+
+      expect(await repo.findLatestStatusByModelId({ modelId: '' })).toBeNull();
+      expect(await repo.findByModelIdsSince({ modelIds: [], since: now })).toEqual([]);
+      expect(await repo.deleteByModelIds({ modelIds: [] })).toBe(0);
+      expect(executedSql).toHaveLength(0);
+
+      expect(await repo.findLatestStatusByModelId({ modelId: 'm1' })).toBeNull();
+      expect(executedSql.some((s) => s.includes('UTC_TIMESTAMP(3)'))).toBe(true);
+
+      await expect(
+        repo.create({
+          data: {
+            modelId: 'm1',
+            name: 'Test',
+            model: 'gpt-5',
+            provider: 'OpenAI',
+            type: ModelTypeEnum.llm,
+            status: ModelStatusProbeStatusEnum.green,
+            attempts: 1,
+            requestStartedAt: now,
+            requestEndedAt: now
+          },
+          tx: foreignMongoTx.session
+        })
+      ).rejects.toThrow(DbConfigurationError);
+      await expect(
+        repo.findLatestStatusByModelId({ modelId: '', tx: foreignMongoTx.session })
+      ).rejects.toThrow(DbConfigurationError);
+      await expect(
+        repo.findByModelIdsSince({ modelIds: [], since: now, tx: logObTx.session })
+      ).rejects.toThrow(DbConfigurationError);
+      await expect(repo.deleteByModelIds({ modelIds: [], tx: logObTx.session })).rejects.toThrow(
+        DbConfigurationError
+      );
+    } finally {
+      foreignMongoTx.dispose();
+      logObTx.dispose();
+    }
   });
 });
 
-describe('ModelStatusProbeRecordRepository live contract (Phase 1A MongoDB)', () => {
-  // Phase 1A 显式省略 oceanBaseTables / oceanBaseDdls，避免 CI 开启 SeekDB 强门禁时误报。
+describe('ModelStatusProbeRecordRepository live contract (dual-engine MongoDB & OceanBase)', () => {
   const backends = createContractBackends({
-    mongoCollections: [modelStatusProbeRecordMongoCollection]
+    mongoCollections: [modelStatusProbeRecordMongoCollection],
+    oceanBaseTables: [ModelStatusProbeRecordTableName],
+    oceanBaseDdls: [MODEL_STATUS_PROBE_RECORD_OCEANBASE_DDL]
   });
 
   for (const backend of backends) {
@@ -158,7 +186,7 @@ describe('ModelStatusProbeRecordRepository live contract (Phase 1A MongoDB)', ()
 
       beforeAll(async () => {
         ctx = await backend.setup();
-      });
+      }, 90_000);
 
       beforeEach(async () => {
         await ctx.clearAll();
@@ -227,24 +255,105 @@ describe('ModelStatusProbeRecordRepository live contract (Phase 1A MongoDB)', ()
         // 历史文档可选字段显式为 null 时安全归一为 undefined
         const legacyId = createEntityId();
         const legacyEndedAt = new Date(nowMs - 10 * 60 * 1000);
-        await ctx.insertRawRow({
-          table: ModelStatusProbeRecordCollectionName,
-          row: {
-            _id: new Types.ObjectId(legacyId),
-            modelId: 'external-json-model',
-            name: 'Embedding V3',
-            model: 'text-embedding-3-small',
-            provider: 'OpenAI',
-            type: ModelTypeEnum.embedding,
-            status: ModelStatusProbeStatusEnum.red,
-            latencyMs: null,
-            attempts: 4,
-            error: null,
-            startedAt: new Date(nowMs - 10 * 60 * 1000 - 1000),
-            requestStartedAt: new Date(nowMs - 10 * 60 * 1000 - 500),
-            requestEndedAt: legacyEndedAt
-          }
-        });
+        const legacyStartedAt = new Date(nowMs - 10 * 60 * 1000 - 1000);
+        const legacyReqStartedAt = new Date(nowMs - 10 * 60 * 1000 - 500);
+        await ctx.insertRawRow(
+          ctx.dialect === 'mongo'
+            ? {
+                table: ModelStatusProbeRecordCollectionName,
+                row: {
+                  _id: new Types.ObjectId(legacyId),
+                  modelId: 'external-json-model',
+                  name: 'Embedding V3',
+                  model: 'text-embedding-3-small',
+                  provider: 'OpenAI',
+                  type: ModelTypeEnum.embedding,
+                  status: ModelStatusProbeStatusEnum.red,
+                  latencyMs: null,
+                  attempts: 4,
+                  error: null,
+                  startedAt: legacyStartedAt,
+                  requestStartedAt: legacyReqStartedAt,
+                  requestEndedAt: legacyEndedAt
+                }
+              }
+            : {
+                table: ModelStatusProbeRecordTableName,
+                row: {
+                  _id: legacyId,
+                  model_id: 'external-json-model',
+                  name: 'Embedding V3',
+                  model: 'text-embedding-3-small',
+                  provider: 'OpenAI',
+                  type: ModelTypeEnum.embedding,
+                  status: ModelStatusProbeStatusEnum.red,
+                  latency_ms: null,
+                  attempts: 4,
+                  error: null,
+                  started_at: legacyStartedAt,
+                  request_started_at: legacyReqStartedAt,
+                  request_ended_at: legacyEndedAt
+                }
+              }
+        );
+
+        // 超过 30 天 TTL 期限的记录应被内联 TTL 过滤排除（不依赖后台异步淘汰）
+        const expiredEndedAt = new Date(
+          nowMs - (MODEL_STATUS_PROBE_RECORD_TTL_SECONDS + 3600) * 1000
+        );
+        await ctx.insertRawRow(
+          ctx.dialect === 'mongo'
+            ? {
+                table: ModelStatusProbeRecordCollectionName,
+                row: {
+                  _id: new Types.ObjectId(),
+                  modelId: 'expired-ttl-model',
+                  name: 'Expired Model',
+                  model: 'gpt-5',
+                  provider: 'OpenAI',
+                  type: ModelTypeEnum.llm,
+                  status: ModelStatusProbeStatusEnum.red,
+                  attempts: 1,
+                  startedAt: expiredEndedAt,
+                  requestStartedAt: expiredEndedAt,
+                  requestEndedAt: expiredEndedAt
+                }
+              }
+            : {
+                table: ModelStatusProbeRecordTableName,
+                row: {
+                  _id: createEntityId(),
+                  model_id: 'expired-ttl-model',
+                  name: 'Expired Model',
+                  model: 'gpt-5',
+                  provider: 'OpenAI',
+                  type: ModelTypeEnum.llm,
+                  status: ModelStatusProbeStatusEnum.red,
+                  attempts: 1,
+                  started_at: expiredEndedAt,
+                  request_started_at: expiredEndedAt,
+                  request_ended_at: expiredEndedAt
+                }
+              }
+        );
+        // OceanBase 缺乏后台异步 TTL 索引淘汰，需靠内联 TTL 过滤主动排除 30 天前过期记录；
+        // MongoDB 在显式传入 minRequestEndedAt 截止线时等价过滤。
+        const ttlCutoff = new Date(nowMs - MODEL_STATUS_PROBE_RECORD_TTL_SECONDS * 1000);
+        expect(
+          await repo.findLatestStatusByModelId({
+            modelId: 'expired-ttl-model',
+            minRequestEndedAt: ttlCutoff
+          })
+        ).toBeNull();
+        if (ctx.dialect === 'oceanbase') {
+          expect(await repo.findLatestStatusByModelId({ modelId: 'expired-ttl-model' })).toBeNull();
+          expect(
+            await repo.findByModelIdsSince({
+              modelIds: ['expired-ttl-model'],
+              since: new Date(expiredEndedAt.getTime() - 1000)
+            })
+          ).toEqual([]);
+        }
 
         const expectedLegacy = {
           _id: legacyId,
@@ -408,6 +517,51 @@ describe('ModelStatusProbeRecordRepository live contract (Phase 1A MongoDB)', ()
           }
         });
 
+        const insertRawProbe = async (
+          rowId: string | Types.ObjectId,
+          fields: {
+            modelId: string;
+            name?: string | null;
+            model: string;
+            provider: string;
+            type: string;
+            status: string;
+            latencyMs?: number | null;
+            attempts?: number | null;
+            error?: string | null;
+            startedAt?: Date | string | null;
+            requestStartedAt?: Date | null;
+            requestEndedAt?: Date | string | null;
+          }
+        ) => {
+          await ctx.insertRawRow(
+            ctx.dialect === 'mongo'
+              ? {
+                  table: ModelStatusProbeRecordCollectionName,
+                  row: { _id: rowId, ...fields }
+                }
+              : {
+                  table: ModelStatusProbeRecordTableName,
+                  row: {
+                    _id: rowId instanceof Types.ObjectId ? rowId.toHexString() : rowId,
+                    model_id: fields.modelId,
+                    name: fields.name ?? null,
+                    model: fields.model,
+                    provider: fields.provider,
+                    type: fields.type,
+                    status: fields.status,
+                    latency_ms: fields.latencyMs ?? null,
+                    attempts: fields.attempts ?? null,
+                    error: fields.error ?? null,
+                    started_at: fields.startedAt instanceof Date ? fields.startedAt : null,
+                    request_started_at: fields.requestStartedAt ?? null,
+                    request_ended_at:
+                      fields.requestEndedAt instanceof Date ? fields.requestEndedAt : null
+                  }
+                }
+          );
+        };
+
         const badRows = [
           {
             label: 'null-ended-at',
@@ -425,18 +579,21 @@ describe('ModelStatusProbeRecordRepository live contract (Phase 1A MongoDB)', ()
             }
           },
           {
-            label: 'string-ended-at',
+            label: ctx.dialect === 'mongo' ? 'string-ended-at' : 'null-request-started-at',
             row: {
               modelId: 'corrupt-check-model',
-              name: 'String EndedAt',
+              name: 'Corrupt Date Field',
               model: 'gpt-5',
               provider: 'OpenAI',
               type: 'llm',
               status: 'green',
               attempts: 1,
               startedAt: tValid,
-              requestStartedAt: tValid,
-              requestEndedAt: '2026-11-30T10:00:00.000Z'
+              requestStartedAt: ctx.dialect === 'mongo' ? tValid : null,
+              requestEndedAt:
+                ctx.dialect === 'mongo'
+                  ? '2026-11-30T10:00:00.000Z'
+                  : new Date(tValid.getTime() - 4000)
             }
           },
           {
@@ -473,52 +630,38 @@ describe('ModelStatusProbeRecordRepository live contract (Phase 1A MongoDB)', ()
         ];
 
         const futureStatusId = createEntityId();
-        await ctx.insertRawRow({
-          table: ModelStatusProbeRecordCollectionName,
-          row: {
-            _id: new Types.ObjectId(futureStatusId),
-            modelId: 'corrupt-check-model',
-            name: 'Future Status',
-            model: 'gpt-5',
-            provider: 'OpenAI',
-            type: 'llm',
-            status: 'blue',
-            attempts: 1,
-            startedAt: tValid,
-            requestStartedAt: tValid,
-            requestEndedAt: new Date(tValid.getTime() - 2000)
-          }
+        await insertRawProbe(new Types.ObjectId(futureStatusId), {
+          modelId: 'corrupt-check-model',
+          name: 'Future Status',
+          model: 'gpt-5',
+          provider: 'OpenAI',
+          type: 'llm',
+          status: 'blue',
+          attempts: 1,
+          startedAt: tValid,
+          requestStartedAt: tValid,
+          requestEndedAt: new Date(tValid.getTime() - 2000)
         });
 
         for (const item of badRows) {
-          await ctx.insertRawRow({
-            table: ModelStatusProbeRecordCollectionName,
-            row: {
-              _id: new Types.ObjectId(),
-              ...item.row
-            }
-          });
+          await insertRawProbe(new Types.ObjectId(), item.row);
         }
 
         // findLatestStatusByModelId 仅校验 _id 与 status：
         // 1) 跨版本未知 status（如 'blue'）统一降级为 'unknown'，避免阻断后续探活与告警判定
         const badStatusSingleId = 'corrupt-single-bad-status';
         const futureSingleRecordId = createEntityId();
-        await ctx.insertRawRow({
-          table: ModelStatusProbeRecordCollectionName,
-          row: {
-            _id: new Types.ObjectId(futureSingleRecordId),
-            modelId: badStatusSingleId,
-            name: 'Future Status',
-            model: 'gpt-5',
-            provider: 'OpenAI',
-            type: 'llm',
-            status: 'blue',
-            attempts: 1,
-            startedAt: tValid,
-            requestStartedAt: tValid,
-            requestEndedAt: tValid
-          }
+        await insertRawProbe(new Types.ObjectId(futureSingleRecordId), {
+          modelId: badStatusSingleId,
+          name: 'Future Status',
+          model: 'gpt-5',
+          provider: 'OpenAI',
+          type: 'llm',
+          status: 'blue',
+          attempts: 1,
+          startedAt: tValid,
+          requestStartedAt: tValid,
+          requestEndedAt: tValid
         });
         expect(await repo.findLatestStatusByModelId({ modelId: badStatusSingleId })).toEqual({
           _id: futureSingleRecordId,
@@ -527,43 +670,35 @@ describe('ModelStatusProbeRecordRepository live contract (Phase 1A MongoDB)', ()
 
         // 2) _id 自身非法时仍 Fail-Fast 抛 DbRecordCorruptedError
         const badIdModel = 'corrupt-single-bad-id';
-        await ctx.insertRawRow({
-          table: ModelStatusProbeRecordCollectionName,
-          row: {
-            _id: 'not-a-valid-object-id',
-            modelId: badIdModel,
-            name: 'Bad Id',
-            model: 'gpt-5',
-            provider: 'OpenAI',
-            type: 'llm',
-            status: 'green',
-            attempts: 1,
-            startedAt: tValid,
-            requestStartedAt: tValid,
-            requestEndedAt: tValid
-          }
+        await insertRawProbe('not-a-valid-object-id', {
+          modelId: badIdModel,
+          name: 'Bad Id',
+          model: 'gpt-5',
+          provider: 'OpenAI',
+          type: 'llm',
+          status: 'green',
+          attempts: 1,
+          startedAt: tValid,
+          requestStartedAt: tValid,
+          requestEndedAt: tValid
         });
         await expect(
           repo.findLatestStatusByModelId({ modelId: badIdModel })
         ).rejects.toBeInstanceOf(DbRecordCorruptedError);
 
-        // 3) 非状态字段（如历史 attempts: 1.5、负延迟、缺失 name 或非 Date startedAt）不阻断状态读取
+        // 3) 非状态字段（如历史 attempts: 1.5、负延迟、缺失 name 或缺失/非 Date startedAt）不阻断状态读取
         const legacyNonStatusDocId = createEntityId();
-        await ctx.insertRawRow({
-          table: ModelStatusProbeRecordCollectionName,
-          row: {
-            _id: new Types.ObjectId(legacyNonStatusDocId),
-            modelId: 'corrupt-check-model',
-            model: 'gpt-5',
-            provider: 'OpenAI',
-            type: 'llm',
-            status: 'red',
-            latencyMs: -5,
-            attempts: 1.5,
-            startedAt: 'not-a-date',
-            requestStartedAt: tValid,
-            requestEndedAt: new Date(tValid.getTime() + 1000)
-          }
+        await insertRawProbe(new Types.ObjectId(legacyNonStatusDocId), {
+          modelId: 'corrupt-check-model',
+          model: 'gpt-5',
+          provider: 'OpenAI',
+          type: 'llm',
+          status: 'red',
+          latencyMs: -5,
+          attempts: 1.5,
+          startedAt: ctx.dialect === 'mongo' ? 'not-a-date' : null,
+          requestStartedAt: tValid,
+          requestEndedAt: new Date(tValid.getTime() + 1000)
         });
         expect(await repo.findLatestStatusByModelId({ modelId: 'corrupt-check-model' })).toEqual({
           _id: legacyNonStatusDocId,
@@ -572,21 +707,17 @@ describe('ModelStatusProbeRecordRepository live contract (Phase 1A MongoDB)', ()
 
         // 列表查询走 Warn & Skip，坏结构行跳过，未知状态/未知模型类型行以 'unknown' 保留
         const futureTypeId = createEntityId();
-        await ctx.insertRawRow({
-          table: ModelStatusProbeRecordCollectionName,
-          row: {
-            _id: new Types.ObjectId(futureTypeId),
-            modelId: 'corrupt-check-model',
-            name: 'Future Model Type',
-            model: 'video-v2',
-            provider: 'OpenAI',
-            type: 'video_v2',
-            status: 'green',
-            attempts: 1,
-            startedAt: new Date(tValid.getTime() - 2000),
-            requestStartedAt: new Date(tValid.getTime() - 2000),
-            requestEndedAt: new Date(tValid.getTime() - 2000)
-          }
+        await insertRawProbe(new Types.ObjectId(futureTypeId), {
+          modelId: 'corrupt-check-model',
+          name: 'Future Model Type',
+          model: 'video-v2',
+          provider: 'OpenAI',
+          type: 'video_v2',
+          status: 'green',
+          attempts: 1,
+          startedAt: new Date(tValid.getTime() - 2000),
+          requestStartedAt: new Date(tValid.getTime() - 2000),
+          requestEndedAt: new Date(tValid.getTime() - 2000)
         });
         const rows = await repo.findByModelIdsSince({
           modelIds: ['corrupt-check-model'],
@@ -977,123 +1108,5 @@ describe('ModelStatusProbeRecordRepository MongoDB upgrade sync, explain plans, 
     } finally {
       await harness.close();
     }
-  });
-
-  it('routes to fallbackMongo in OceanBase hybrid mode and rejects OceanBase or log-datasource transactions', async () => {
-    await runPhase1AHybridVerification({
-      collections: [modelStatusProbeRecordMongoCollection],
-      verify: async ({ getOceanBaseTxCalls, assertRejectsOceanBaseTx }) => {
-        const repo = injectRepo(ModelStatusProbeRecordRepoToken);
-        const now = new Date();
-
-        const committed = await runInTransaction(
-          async (mongoTx) =>
-            repo.create({
-              data: {
-                modelId: 'hybrid-model',
-                name: 'Hybrid Model',
-                model: 'gpt-5',
-                provider: 'OpenAI',
-                type: ModelTypeEnum.llm,
-                status: ModelStatusProbeStatusEnum.green,
-                latencyMs: 88,
-                attempts: 1,
-                requestStartedAt: now,
-                requestEndedAt: now
-              },
-              tx: mongoTx
-            }),
-          { dialect: 'mongo' }
-        );
-
-        expect(getOceanBaseTxCalls()).toBe(0);
-        expect(await repo.findLatestStatusByModelId({ modelId: 'hybrid-model' })).toEqual({
-          _id: committed._id,
-          status: committed.status
-        });
-
-        // 混合模式下默认事务为 oceanbase 方言：全部 4 个方法（含空输入早退分支）在真实 runInTransaction 下必须 fail-closed 拒绝
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.create({
-            data: {
-              modelId: 'ob-mismatch',
-              name: 'OB Mismatch',
-              model: 'gpt-5',
-              provider: 'OpenAI',
-              type: ModelTypeEnum.llm,
-              status: ModelStatusProbeStatusEnum.green,
-              attempts: 1,
-              requestStartedAt: now,
-              requestEndedAt: now
-            },
-            tx: obTx
-          })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.findLatestStatusByModelId({ modelId: 'hybrid-model', tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.findLatestStatusByModelId({ modelId: '', tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.findByModelIdsSince({ modelIds: ['hybrid-model'], since: now, tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.findByModelIdsSince({ modelIds: [], since: now, tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.deleteByModelIds({ modelIds: ['hybrid-model'], tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) => repo.deleteByModelIds({ modelIds: [], tx: obTx }));
-
-        // 真实 log 数据源事务（shared 模式下绑定真实 ClientSession 且逻辑数据源为 'log'）传入主库仓储同样必须 fail-closed
-        const expectRejectsLogTx = async (
-          fn: (logTx: Parameters<Parameters<typeof runInTransaction>[0]>[0]) => Promise<unknown>
-        ) => {
-          await expect(
-            runInTransaction(fn, { dialect: 'mongo', datasource: 'log' })
-          ).rejects.toThrow(/datasource mismatch/i);
-        };
-
-        await expectRejectsLogTx((logTx) =>
-          repo.create({
-            data: {
-              modelId: 'log-mismatch',
-              name: 'Log Mismatch',
-              model: 'gpt-5',
-              provider: 'OpenAI',
-              type: ModelTypeEnum.llm,
-              status: ModelStatusProbeStatusEnum.green,
-              attempts: 1,
-              requestStartedAt: now,
-              requestEndedAt: now
-            },
-            tx: logTx
-          })
-        );
-        await expectRejectsLogTx((logTx) =>
-          repo.findLatestStatusByModelId({ modelId: '', tx: logTx })
-        );
-        await expectRejectsLogTx((logTx) =>
-          repo.findByModelIdsSince({ modelIds: [], since: now, tx: logTx })
-        );
-        await expectRejectsLogTx((logTx) => repo.deleteByModelIds({ modelIds: [], tx: logTx }));
-
-        // 混合模式 { dialect: 'mongo' } 回滚同样完整生效，且不会触发 OceanBase runner
-        await expect(
-          runInTransaction(
-            async (mongoTx) => {
-              await repo.deleteByModelIds({ modelIds: ['hybrid-model'], tx: mongoTx });
-              throw new Error('abort hybrid mongo tx');
-            },
-            { dialect: 'mongo' }
-          )
-        ).rejects.toThrow('abort hybrid mongo tx');
-        expect(await repo.findLatestStatusByModelId({ modelId: 'hybrid-model' })).toEqual({
-          _id: committed._id,
-          status: committed.status
-        });
-      }
-    });
   });
 });
