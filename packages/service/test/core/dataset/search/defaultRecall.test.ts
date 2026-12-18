@@ -18,6 +18,7 @@ const mockRecallFromVectorStore = vi.hoisted(() => vi.fn());
 const mockCreateLLMResponse = vi.hoisted(() => vi.fn());
 const mockReRankRecall = vi.hoisted(() => vi.fn());
 const mockListForbidIdsByDatasets = vi.hoisted(() => vi.fn());
+const mockListIdAndDatasetByIds = vi.hoisted(() => vi.fn());
 const mockFindRecallSourcesByIds = vi.hoisted(() => vi.fn());
 const mockFindRecallItemsByVectorIds = vi.hoisted(() => vi.fn());
 const mockSearchVectorFullTextDocs = vi.hoisted(() => vi.fn());
@@ -113,6 +114,7 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
     tokenName: 'DatasetCollectionRepository',
     overrides: {
       listForbidIdsByDatasets: mockListForbidIdsByDatasets,
+      listIdAndDatasetByIds: mockListIdAndDatasetByIds,
       findRecallSourcesByIds: mockFindRecallSourcesByIds
     }
   });
@@ -161,6 +163,7 @@ describe('default recall dataset search', () => {
       results: []
     });
     mockListForbidIdsByDatasets.mockResolvedValue([]);
+    mockListIdAndDatasetByIds.mockResolvedValue([]);
     mockFindRecallSourcesByIds.mockResolvedValue([]);
     mockFindRecallItemsByVectorIds.mockResolvedValue([]);
     mockSearchVectorFullTextDocs.mockResolvedValue([]);
@@ -658,17 +661,21 @@ describe('default recall dataset search', () => {
       }
     );
 
-    const originalLimit = serviceEnv.RETRIEVAL_RESULTS_LIMIT;
-    const originalSynonymEnabled = serviceEnv.DATASET_SYNONYM_ENABLED;
+    const mutableServiceEnv = serviceEnv as {
+      RETRIEVAL_RESULTS_LIMIT: number;
+      DATASET_SYNONYM_ENABLED: boolean;
+    };
+    const originalLimit = mutableServiceEnv.RETRIEVAL_RESULTS_LIMIT;
+    const originalSynonymEnabled = mutableServiceEnv.DATASET_SYNONYM_ENABLED;
     afterEach(() => {
-      serviceEnv.RETRIEVAL_RESULTS_LIMIT = originalLimit;
-      serviceEnv.DATASET_SYNONYM_ENABLED = originalSynonymEnabled;
+      mutableServiceEnv.RETRIEVAL_RESULTS_LIMIT = originalLimit;
+      mutableServiceEnv.DATASET_SYNONYM_ENABLED = originalSynonymEnabled;
     });
 
     it('重排生效时产出重排前的召回快照，含被重排淘汰的候选，且同义词只装饰最终结果', async () => {
       arrangeTwoCandidates();
-      serviceEnv.RETRIEVAL_RESULTS_LIMIT = 20;
-      serviceEnv.DATASET_SYNONYM_ENABLED = true;
+      mutableServiceEnv.RETRIEVAL_RESULTS_LIMIT = 20;
+      mutableServiceEnv.DATASET_SYNONYM_ENABLED = true;
 
       const result = await runSearch({ usingReRank: true, rerankWeight: 1 });
 
@@ -686,7 +693,7 @@ describe('default recall dataset search', () => {
 
     it('为召回候选写入 retrievalRank，重排后最终结果仍可回溯召回位置', async () => {
       arrangeTwoCandidates();
-      serviceEnv.RETRIEVAL_RESULTS_LIMIT = 20;
+      mutableServiceEnv.RETRIEVAL_RESULTS_LIMIT = 20;
 
       const result = await runSearch({ usingReRank: true, rerankWeight: 1 });
 
@@ -703,7 +710,7 @@ describe('default recall dataset search', () => {
 
     it('重排未生效时不产出候选集，避免占用内存又最终不用', async () => {
       arrangeTwoCandidates();
-      serviceEnv.RETRIEVAL_RESULTS_LIMIT = 20;
+      mutableServiceEnv.RETRIEVAL_RESULTS_LIMIT = 20;
 
       const result = await runSearch({ usingReRank: false });
 
@@ -715,7 +722,7 @@ describe('default recall dataset search', () => {
 
     it('重排请求但 rerank 模型缺失时不产出候选集', async () => {
       arrangeTwoCandidates();
-      serviceEnv.RETRIEVAL_RESULTS_LIMIT = 20;
+      mutableServiceEnv.RETRIEVAL_RESULTS_LIMIT = 20;
 
       const result = await runSearch({ usingReRank: true, rerankModel: undefined });
 
@@ -727,7 +734,7 @@ describe('default recall dataset search', () => {
 
     it('RETRIEVAL_RESULTS_LIMIT 为 0 时不产出候选集', async () => {
       arrangeTwoCandidates();
-      serviceEnv.RETRIEVAL_RESULTS_LIMIT = 0;
+      mutableServiceEnv.RETRIEVAL_RESULTS_LIMIT = 0;
 
       const result = await runSearch({ usingReRank: true, rerankWeight: 1 });
 
@@ -737,7 +744,7 @@ describe('default recall dataset search', () => {
 
     it('候选数超过上限时按上限截断', async () => {
       arrangeTwoCandidates();
-      serviceEnv.RETRIEVAL_RESULTS_LIMIT = 1;
+      mutableServiceEnv.RETRIEVAL_RESULTS_LIMIT = 1;
 
       const result = await runSearch({ usingReRank: true, rerankWeight: 1 });
 
@@ -770,6 +777,7 @@ describe('fullTextRecall engine dispatch', () => {
     vi.clearAllMocks();
     mockSearchVectorFullTextDocs.mockReset().mockResolvedValue([]);
     mockListForbidIdsByDatasets.mockResolvedValue([]);
+    mockListIdAndDatasetByIds.mockResolvedValue([]);
     mockFindRecallSourcesByIds.mockResolvedValue([]);
   });
 
@@ -953,5 +961,434 @@ describe('reRankSearchResults rerank candidate limit', () => {
       usingReRank: false
     });
     expect(mockReRankRecall).not.toHaveBeenCalled();
+  });
+
+  it('recalls multiple embedding model groups in parallel, merges via RRF, reranks, and returns per-model embeddingUsages', async () => {
+    const embeddingModel2: EmbeddingModelDataType = {
+      ...embeddingModel,
+      modelId: '507f1f77bcf86cd799439099',
+      model: 'mock-embedding-model-2',
+      name: 'Mock Embedding Model 2'
+    };
+
+    mockGetVectors.mockImplementation(async ({ model }: { model: EmbeddingModelDataType }) => ({
+      tokens: model.modelId === embeddingModel.modelId ? 11 : 17,
+      vectors: [model.modelId === embeddingModel.modelId ? [1, 0] : [0, 1]]
+    }));
+    mockRecallFromVectorStore.mockImplementation(
+      async ({ datasetIds }: { datasetIds: string[] }) =>
+        datasetIds.includes('ds-a')
+          ? { results: [{ id: 'vec-a', collectionId: 'col-a', score: 0.2 }] }
+          : { results: [{ id: 'vec-b', collectionId: 'col-b', score: 0.9 }] }
+    );
+    mockFindRecallItemsByVectorIds.mockImplementation(
+      async ({ datasetIds }: { datasetIds: string[] }) =>
+        datasetIds.includes('ds-a')
+          ? [
+              {
+                _id: 'data-a',
+                teamId: '507f1f77bcf86cd799439011',
+                datasetId: 'ds-a',
+                collectionId: 'col-a',
+                q: 'chunk from model A',
+                a: '',
+                indexes: [{ dataId: 'vec-a' }]
+              }
+            ]
+          : [
+              {
+                _id: 'data-b',
+                teamId: '507f1f77bcf86cd799439011',
+                datasetId: 'ds-b',
+                collectionId: 'col-b',
+                q: 'chunk from model B',
+                a: '',
+                indexes: [{ dataId: 'vec-b' }]
+              }
+            ]
+    );
+    mockFindRecallSourcesByIds.mockImplementation(async ({ ids }: { ids: string[] }) =>
+      ids.map((id) => ({ _id: id, name: `${id}.txt` }))
+    );
+    mockSearchVectorFullTextDocs.mockResolvedValue([]);
+    mockReRankRecall.mockResolvedValue({
+      results: [
+        { id: 'data-a', score: 0.85 },
+        { id: 'data-b', score: 0.4 }
+      ],
+      inputTokens: 19
+    });
+
+    // 1. 跨模型 + 自动重排（embedding 模式）：2A 规则一律跳过原向量余弦 similarity 阈值过滤，按重排分排序保留全部候选
+    const rerankedResult = await searchDatasetData({
+      metadataFilterEnabled: false,
+      histories: [],
+      teamId: '507f1f77bcf86cd799439011',
+      model: embeddingModel,
+      datasetIds: ['ds-a', 'ds-b'],
+      datasetModels: [
+        { datasetId: 'ds-a', model: embeddingModel },
+        { datasetId: 'ds-b', model: embeddingModel2 }
+      ],
+      reRankQuery: 'multi embedding query',
+      textQueries: ['multi embedding query'],
+      imageQueries: [],
+      limit: 5000,
+      similarity: 0.5,
+      searchMode: DatasetSearchModeEnum.embedding,
+      usingReRank: true,
+      isAutoReRank: true,
+      rerankModel,
+      rerankWeight: 1
+    });
+
+    expect(mockGetVectors).toHaveBeenCalledTimes(2);
+    expect(rerankedResult.embeddingTokens).toBe(28);
+    expect(rerankedResult.embeddingUsages).toEqual([
+      { model: embeddingModel, inputTokens: 11 },
+      { model: embeddingModel2, inputTokens: 17 }
+    ]);
+    expect(rerankedResult.usingReRank).toBe(true);
+    expect(rerankedResult.usingSimilarityFilter).toBe(false);
+    expect(rerankedResult.reRankInputTokens).toBe(19);
+    expect(rerankedResult.searchRes.map((item) => item.id)).toEqual(['data-a', 'data-b']);
+
+    // 2. 跨模型 + 自动重排（mixedRecall 模式）：同样跳过 similarity 阈值过滤并保留重排顺序
+    const mixedAutoRerankResult = await searchDatasetData({
+      metadataFilterEnabled: false,
+      histories: [],
+      teamId: '507f1f77bcf86cd799439011',
+      model: embeddingModel,
+      datasetIds: ['ds-a', 'ds-b'],
+      datasetModels: [
+        { datasetId: 'ds-a', model: embeddingModel },
+        { datasetId: 'ds-b', model: embeddingModel2 }
+      ],
+      reRankQuery: 'multi embedding query',
+      textQueries: ['multi embedding query'],
+      imageQueries: [],
+      limit: 5000,
+      similarity: 0.99,
+      searchMode: DatasetSearchModeEnum.mixedRecall,
+      usingReRank: true,
+      isAutoReRank: true,
+      rerankModel,
+      rerankWeight: 1
+    });
+
+    expect(mixedAutoRerankResult.usingReRank).toBe(true);
+    expect(mixedAutoRerankResult.usingSimilarityFilter).toBe(false);
+    expect(mixedAutoRerankResult.reRankInputTokens).toBe(19);
+    expect(mixedAutoRerankResult.searchRes.map((item) => item.id)).toEqual(['data-a', 'data-b']);
+
+    // 3. 跨模型 + 用户显式开启重排（mixedRecall / embedding 模式）：按 Rerank 分数执行 similarity 阈值过滤
+    const mixedExplicitRerankResult = await searchDatasetData({
+      metadataFilterEnabled: false,
+      histories: [],
+      teamId: '507f1f77bcf86cd799439011',
+      model: embeddingModel,
+      datasetIds: ['ds-a', 'ds-b'],
+      datasetModels: [
+        { datasetId: 'ds-a', model: embeddingModel },
+        { datasetId: 'ds-b', model: embeddingModel2 }
+      ],
+      reRankQuery: 'multi embedding query',
+      textQueries: ['multi embedding query'],
+      imageQueries: [],
+      limit: 5000,
+      similarity: 0.5,
+      searchMode: DatasetSearchModeEnum.mixedRecall,
+      usingReRank: true,
+      isAutoReRank: false,
+      rerankModel,
+      rerankWeight: 0.5
+    });
+
+    expect(mixedExplicitRerankResult.usingReRank).toBe(true);
+    expect(mixedExplicitRerankResult.usingSimilarityFilter).toBe(true);
+    expect(mixedExplicitRerankResult.searchRes.map((item) => item.id)).toEqual(['data-a']);
+
+    // 4. 跨模型 + 降级 RRF（无重排模型或 Rerank 抛错降级）：绝不拿异构裸余弦分做阈值过滤
+    mockReRankRecall.mockRejectedValueOnce(new Error('rerank provider timeout'));
+    const rerankFailedFallbackResult = await searchDatasetData({
+      metadataFilterEnabled: false,
+      histories: [],
+      teamId: '507f1f77bcf86cd799439011',
+      model: embeddingModel,
+      datasetIds: ['ds-a', 'ds-b'],
+      datasetModels: [
+        { datasetId: 'ds-a', model: embeddingModel },
+        { datasetId: 'ds-b', model: embeddingModel2 }
+      ],
+      reRankQuery: 'multi embedding query',
+      textQueries: ['multi embedding query'],
+      imageQueries: [],
+      limit: 5000,
+      similarity: 0.8,
+      searchMode: DatasetSearchModeEnum.embedding,
+      usingReRank: true,
+      isAutoReRank: false,
+      rerankModel,
+      rerankWeight: 0.5
+    });
+
+    expect(rerankFailedFallbackResult.usingReRank).toBe(false);
+    expect(rerankFailedFallbackResult.usingSimilarityFilter).toBe(false);
+    expect(rerankFailedFallbackResult.searchRes.map((item) => item.id)).toEqual([
+      'data-a',
+      'data-b'
+    ]);
+  });
+
+  it('filterSearchResultsByScore skips similarity for all auto-rerank modes and only filters explicit rerank or single-group embedding', () => {
+    const sampleData = [
+      {
+        id: 'high',
+        score: [{ type: SearchScoreTypeEnum.reRank, value: 0.8, index: 0 }]
+      },
+      {
+        id: 'low',
+        score: [{ type: SearchScoreTypeEnum.reRank, value: 0.2, index: 1 }]
+      }
+    ] as any;
+
+    expect(
+      filterSearchResultsByScore({
+        data: sampleData,
+        usingReRank: true,
+        isAutoReRank: true,
+        searchMode: DatasetSearchModeEnum.mixedRecall,
+        similarity: 0.99
+      })
+    ).toEqual({
+      results: sampleData,
+      usingSimilarityFilter: false
+    });
+
+    expect(
+      filterSearchResultsByScore({
+        data: sampleData,
+        usingReRank: true,
+        isAutoReRank: true,
+        searchMode: DatasetSearchModeEnum.embedding,
+        similarity: 0.5
+      })
+    ).toEqual({
+      results: sampleData,
+      usingSimilarityFilter: false
+    });
+
+    expect(
+      filterSearchResultsByScore({
+        data: sampleData,
+        usingReRank: true,
+        isAutoReRank: false,
+        searchMode: DatasetSearchModeEnum.mixedRecall,
+        similarity: 0.5
+      })
+    ).toEqual({
+      results: [sampleData[0]],
+      usingSimilarityFilter: true
+    });
+
+    expect(
+      filterSearchResultsByScore({
+        data: sampleData,
+        usingReRank: true,
+        isAutoReRank: false,
+        searchMode: DatasetSearchModeEnum.embedding,
+        similarity: 0.5
+      })
+    ).toEqual({
+      results: [sampleData[0]],
+      usingSimilarityFilter: true
+    });
+  });
+
+  it('4A: shares single collection filter and single global fullTextRecall in multi-model mixedRecall and applies embeddingWeight', async () => {
+    const embeddingModel2: EmbeddingModelDataType = {
+      ...embeddingModel,
+      modelId: '507f1f77bcf86cd799439099',
+      model: 'mock-embedding-model-2',
+      name: 'Mock Embedding Model 2'
+    };
+
+    mockGetVectors.mockImplementation(async ({ model }: { model: EmbeddingModelDataType }) => ({
+      tokens: model.modelId === embeddingModel.modelId ? 5 : 7,
+      vectors: [[0.1, 0.2]]
+    }));
+    mockRecallFromVectorStore.mockImplementation(
+      async ({ datasetIds }: { datasetIds: string[] }) =>
+        datasetIds.includes('ds-a')
+          ? { results: [{ id: 'vec-a', collectionId: 'col-a', score: 0.9 }] }
+          : { results: [{ id: 'vec-b', collectionId: 'col-b', score: 0.85 }] }
+    );
+    mockFindRecallItemsByVectorIds.mockImplementation(
+      async ({ datasetIds }: { datasetIds: string[] }) =>
+        datasetIds.includes('ds-a')
+          ? [
+              {
+                _id: 'data-a',
+                teamId: '507f1f77bcf86cd799439011',
+                datasetId: 'ds-a',
+                collectionId: 'col-a',
+                q: 'vector hit A',
+                a: '',
+                indexes: [{ dataId: 'vec-a' }]
+              }
+            ]
+          : [
+              {
+                _id: 'data-b',
+                teamId: '507f1f77bcf86cd799439011',
+                datasetId: 'ds-b',
+                collectionId: 'col-b',
+                q: 'vector hit B',
+                a: '',
+                indexes: [{ dataId: 'vec-b' }]
+              }
+            ]
+    );
+    mockFindRecallSourcesByIds.mockImplementation(async ({ ids }: { ids: string[] }) =>
+      ids.map((id) => ({ _id: id, name: `${id}.txt` }))
+    );
+    mockSearchVectorFullTextDocs.mockResolvedValue([
+      {
+        data: {
+          _id: 'data-ft',
+          teamId: '507f1f77bcf86cd799439011',
+          datasetId: 'ds-b',
+          collectionId: 'col-b',
+          q: 'exact fulltext hit',
+          a: '',
+          indexes: []
+        },
+        dataId: 'data-ft',
+        collectionId: 'col-b',
+        score: 9.5
+      }
+    ]);
+
+    // embeddingWeight = 0.2 -> fullTextWeight = 0.8，全文首位结果应以更高权重排在第一位
+    const result = await searchDatasetData({
+      metadataFilterEnabled: false,
+      histories: [],
+      teamId: '507f1f77bcf86cd799439011',
+      model: embeddingModel,
+      datasetIds: ['ds-a', 'ds-b'],
+      datasetModels: [
+        { datasetId: 'ds-a', model: embeddingModel },
+        { datasetId: 'ds-b', model: embeddingModel2 }
+      ],
+      reRankQuery: 'exact keyword',
+      textQueries: ['exact keyword'],
+      imageQueries: [],
+      limit: 5000,
+      searchMode: DatasetSearchModeEnum.mixedRecall,
+      embeddingWeight: 0.2,
+      usingReRank: false
+    });
+
+    // 集合禁用查询与全文检索在多模型分组外各自仅执行 1 次
+    expect(mockListForbidIdsByDatasets).toHaveBeenCalledTimes(1);
+    expect(mockSearchVectorFullTextDocs).toHaveBeenCalledTimes(1);
+    expect(mockSearchVectorFullTextDocs).toHaveBeenCalledWith(
+      expect.objectContaining({ datasetIds: ['ds-a', 'ds-b'] })
+    );
+    expect(mockGetVectors).toHaveBeenCalledTimes(2);
+    expect(result.searchRes[0]?.id).toBe('data-ft');
+    expect(result.searchRes.map((item) => item.id)).toEqual(['data-ft', 'data-a', 'data-b']);
+  });
+
+  it('P2: short-circuits model groups with no readable collections and avoids redundant embedding calls', async () => {
+    const embeddingModel2: EmbeddingModelDataType = {
+      ...embeddingModel,
+      modelId: '507f1f77bcf86cd799439099',
+      model: 'mock-embedding-model-2',
+      name: 'Mock Embedding Model 2'
+    };
+
+    mockListIdAndDatasetByIds.mockResolvedValueOnce([{ _id: 'col-a-only', datasetId: 'ds-a' }]);
+    mockGetVectors.mockResolvedValue({ tokens: 9, vectors: [[0.5, 0.5]] });
+    mockRecallFromVectorStore.mockResolvedValue({
+      results: [{ id: 'vec-a', collectionId: 'col-a-only', score: 0.9 }]
+    });
+    mockFindRecallItemsByVectorIds.mockResolvedValue([
+      {
+        _id: 'data-a',
+        teamId: '507f1f77bcf86cd799439011',
+        datasetId: 'ds-a',
+        collectionId: 'col-a-only',
+        q: 'readable A',
+        a: '',
+        indexes: [{ dataId: 'vec-a' }]
+      }
+    ]);
+    mockFindRecallSourcesByIds.mockResolvedValue([{ _id: 'col-a-only', name: 'A.txt' }]);
+
+    const result = await searchDatasetData({
+      metadataFilterEnabled: false,
+      histories: [],
+      teamId: '507f1f77bcf86cd799439011',
+      model: embeddingModel,
+      datasetIds: ['ds-a', 'ds-b'],
+      datasetModels: [
+        { datasetId: 'ds-a', model: embeddingModel },
+        { datasetId: 'ds-b', model: embeddingModel2 }
+      ],
+      readableCollectionIdList: ['col-a-only'],
+      reRankQuery: 'query',
+      textQueries: ['query'],
+      imageQueries: [],
+      limit: 5000,
+      searchMode: DatasetSearchModeEnum.embedding,
+      usingReRank: false
+    });
+
+    // 仅 ds-a 所属分组执行向量化，ds-b 分组因无可读集合提前短路，不触发第 2 次 getVectors
+    expect(mockGetVectors).toHaveBeenCalledTimes(1);
+    expect(mockGetVectors).toHaveBeenCalledWith(expect.objectContaining({ model: embeddingModel }));
+    expect(result.embeddingUsages).toEqual([{ model: embeddingModel, inputTokens: 9 }]);
+    expect(result.searchRes.map((item) => item.id)).toEqual(['data-a']);
+  });
+
+  it('P2: invokes VLM image caption only once for pure-image multi-embedding search', async () => {
+    const embeddingModel2: EmbeddingModelDataType = {
+      ...embeddingModel,
+      modelId: '507f1f77bcf86cd799439099',
+      model: 'mock-embedding-model-2',
+      name: 'Mock Embedding Model 2'
+    };
+
+    mockCreateLLMResponse.mockResolvedValueOnce({
+      requestId: 'req_vlm_once',
+      answerText: 'blue ceramic mug',
+      usage: { inputTokens: 10, outputTokens: 5, usedUserOpenAIKey: false }
+    });
+    mockGetVectors.mockResolvedValue({ tokens: 6, vectors: [[0.1, 0.2]] });
+    mockRecallFromVectorStore.mockResolvedValue({ results: [] });
+
+    const result = await searchDatasetData({
+      metadataFilterEnabled: false,
+      histories: [],
+      teamId: '507f1f77bcf86cd799439011',
+      model: embeddingModel,
+      vlmModel,
+      datasetIds: ['ds-a', 'ds-b'],
+      datasetModels: [
+        { datasetId: 'ds-a', model: embeddingModel },
+        { datasetId: 'ds-b', model: embeddingModel2 }
+      ],
+      reRankQuery: '',
+      textQueries: [],
+      imageQueries: ['data:image/png;base64,mug-image'],
+      limit: 5000,
+      searchMode: DatasetSearchModeEnum.embedding,
+      usingReRank: false
+    });
+
+    expect(mockCreateLLMResponse).toHaveBeenCalledTimes(1);
+    expect(mockGetVectors).toHaveBeenCalledTimes(2);
+    expect(result.imageCaptionResult?.queries).toEqual(['blue ceramic mug']);
   });
 });

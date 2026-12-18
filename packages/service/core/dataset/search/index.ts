@@ -1,3 +1,4 @@
+import { DatasetSearchModeEnum } from '@fastgpt/global/core/dataset/constants';
 import { withDatasetSearchPerf } from '../../../common/opsPerf/datasetSearch';
 import { getVectorCount } from '../../../common/vectorDB/controller';
 import type { DefaultSearchDatasetDataProps, SearchDatasetDataResponse } from './type';
@@ -9,7 +10,7 @@ export * from './type';
 /**
  * 知识库搜索统一入口。
  *
- * 入口层负责搜索前置编排：文本 query extension、rerank query 生成，以及后续搜索方式分发。
+ * 入口层负责搜索前置编排：文本 query extension（全请求仅执行 1 次）、rerank query 生成，以及后续搜索方式分发。
  * 当前只接入默认召回实现，调用方不直接依赖具体 recall 目录。
  */
 export const defaultSearchDatasetData = async ({
@@ -21,6 +22,18 @@ export const defaultSearchDatasetData = async ({
 }: DefaultSearchDatasetDataProps): Promise<SearchDatasetDataResponse> => {
   const textQueries = props.textQueries.map((query) => query.trim()).filter(Boolean);
   const query = textQueries.join('\n');
+  const uniqueEmbeddingModels =
+    props.searchMode !== DatasetSearchModeEnum.fullTextRecall && props.datasetModels?.length
+      ? Array.from(
+          new Map(props.datasetModels.map((item) => [item.model.modelId, item.model])).values()
+        )
+      : [props.model];
+  const perfEmbeddingModel =
+    uniqueEmbeddingModels.length > 1
+      ? {
+          name: uniqueEmbeddingModels.map((item) => item.model || item.name).join(',')
+        }
+      : props.model;
 
   return withDatasetSearchPerf(
     {
@@ -32,7 +45,7 @@ export const defaultSearchDatasetData = async ({
       searchMode: props.searchMode,
       usingReRank: props.usingReRank,
       usingExtension: datasetSearchUsingExtensionQuery,
-      embeddingModel: props.model,
+      embeddingModel: perfEmbeddingModel,
       rerankModel: props.rerankModel,
       extensionModel: datasetSearchExtensionModel,
       fetchVectorCount: ({ teamId, datasetId }) =>

@@ -155,7 +155,8 @@ const MaxTokensSchema = z.number().int().min(1).meta({
   example: 25000
 });
 const ResultSimilaritySchema = WeightSchema.default(0).meta({
-  description: '沿用检索分数阈值语义；是否生效以 usingSimilarityFilter 为准',
+  description:
+    '沿用检索分数阈值语义；仅在显式开启重排或单索引模型语义检索时生效，跨模型自动重排或 RRF 降级时跳过阈值过滤，是否生效以 usingSimilarityFilter 为准',
   example: 0
 });
 
@@ -168,7 +169,8 @@ export const DatasetSearchParamsSchema = z.object({
         .min(1)
         .max(100)
         .meta({
-          description: '目标知识库 ID，最多 100 个；服务端去重，逐个校验读取权限',
+          description:
+            '目标知识库 ID，最多 100 个；服务端去重，逐个校验读取权限；支持不同索引模型的知识库联合检索，单次检索最多支持 10 种不同的索引模型',
           example: ['507f1f77bcf86cd799439011']
         }),
       filter: DatasetSearchFilterSchema.optional().meta({
@@ -206,7 +208,11 @@ export const DatasetSearchParamsSchema = z.object({
   rerank: z
     .discriminatedUnion('enabled', [
       z.strictObject({
-        enabled: z.literal(false).meta({ description: '关闭重排', example: false })
+        enabled: z.literal(false).meta({
+          description:
+            '显式关闭重排（跨多索引模型联合检索时也会关闭自动重排，仅走 RRF 融合且不扣重排费）',
+          example: false
+        })
       }),
       z.strictObject({
         enabled: z.literal(true).meta({ description: '启用重排', example: true }),
@@ -218,8 +224,12 @@ export const DatasetSearchParamsSchema = z.object({
         weight: WeightSchema.default(0.5).meta({ description: '重排结果的融合权重', example: 0.5 })
       })
     ])
-    .default({ enabled: false })
-    .meta({ description: '重排配置；关闭时不能传模型或权重', example: { enabled: false } }),
+    .optional()
+    .meta({
+      description:
+        '重排配置。省略时单模型默认不重排，跨多索引模型联合检索（非全文检索且含文本查询）将自动使用有权调用的默认重排模型融合；显式传入 enabled=false 时一律关闭重排（包括自动重排），仅走 RRF 融合且不产生重排计费；关闭时不能传模型或权重',
+      example: { enabled: false }
+    }),
   queryExtension: z
     .discriminatedUnion('enabled', [
       z.strictObject({

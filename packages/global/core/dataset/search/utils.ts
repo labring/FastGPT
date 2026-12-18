@@ -1,5 +1,20 @@
+import { UserConfigError } from '../../../common/error/utils';
+import { i18nT } from '../../../common/i18n/utils';
 import { SearchScoreTypeEnum } from '../constants';
 import { type SearchDataResponseItemType } from '../type';
+
+/** 单次知识库联合检索允许的最大异构 Embedding 模型分组数上限。 */
+export const MAX_SEARCH_EMBEDDING_MODEL_GROUPS = 10;
+
+/** 校验单次检索去重后的异构 Embedding 模型数不超过上限，超限时抛出明确配置错误。 */
+export const assertSearchEmbeddingModelLimit = (distinctModelCount: number): void => {
+  if (distinctModelCount > MAX_SEARCH_EMBEDDING_MODEL_GROUPS) {
+    throw new UserConfigError(
+      `At most ${MAX_SEARCH_EMBEDDING_MODEL_GROUPS} distinct embedding models are supported in a single search`,
+      i18nT('dataset:search_embedding_models_exceed_limit')
+    );
+  }
+};
 
 /** 重排候选数的边界、步长与默认值；UI 与服务端共用，避免两处漂移。 */
 export const rerankCandidateNumRange = {
@@ -20,6 +35,25 @@ export const normalizeRerankCandidateNum = (value?: number | null) => {
     return rerankCandidateNumRange.default;
   }
   return value;
+};
+
+/**
+ * 判断已选有效知识库是否包含 2 个及以上不同的 Embedding 模型。
+ * 忽略已失效/异常（error）条目；`modelId` 缺失时回退兼容历史 `vectorModel.model`；前后端共用同一口径。
+ */
+export const hasMultipleDatasetEmbeddingModels = (
+  datasets?: ReadonlyArray<{ error?: unknown; vectorModel?: { modelId?: string; model?: string } }>
+): boolean => {
+  if (!datasets || datasets.length < 2) return false;
+  const modelKeys = new Set<string>();
+  for (const dataset of datasets) {
+    if (dataset.error) continue;
+    const modelKey = dataset.vectorModel?.modelId?.trim() || dataset.vectorModel?.model?.trim();
+    if (!modelKey) continue;
+    modelKeys.add(modelKey);
+    if (modelKeys.size >= 2) return true;
+  }
+  return false;
 };
 
 /* dataset search result concat */
