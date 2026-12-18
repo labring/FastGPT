@@ -608,7 +608,7 @@ describeStorage('local PG FP16 dataset index with %s storage', (storage) => {
     try {
       await datasetDeleteProcessor({
         data: { teamId, datasetId: rootId }
-      } as Parameters<typeof datasetDeleteProcessor>[0]);
+      });
       expect(
         (await pool.query('SELECT to_regclass($1) AS index', [`${target!.schema}.${name}`])).rows[0]
           .index

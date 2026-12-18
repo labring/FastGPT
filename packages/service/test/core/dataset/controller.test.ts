@@ -54,9 +54,7 @@ vi.mock('@fastgpt/service/core/dataset/vectorData/service', async (importOrigina
 // 整库删除先提交标记，再由后台任务分批清理。
 const deleteDataset = async (teamId: string, datasetId: string) => {
   await markDatasetsForDeletion({ teamId, datasetIds: [datasetId] });
-  await datasetDeleteProcessor({ data: { teamId, datasetId } } as Parameters<
-    typeof datasetDeleteProcessor
-  >[0]);
+  await datasetDeleteProcessor({ data: { teamId, datasetId } });
 };
 
 const originalDatasetSynonymEnabled = serviceEnv.DATASET_SYNONYM_ENABLED;
