@@ -31,10 +31,13 @@ import { AppToolSourceEnum } from '@fastgpt/global/core/app/tool/constants';
 import LeftRadio from '@fastgpt/web/components/common/Radio/LeftRadio';
 import MultipleSelect from '@fastgpt/web/components/common/MySelect/MultipleSelect';
 import { UserTagsEnum } from '@fastgpt/global/support/user/type';
+import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { isValidHttpUrl } from '@fastgpt/global/common/string/url';
-import type {
-  CreateTemplateBodyType,
-  UpdateTemplateBodyType
+import { isPlainRecord } from '@fastgpt/global/common/system/utils';
+import {
+  CreateTemplateBodySchema,
+  type CreateTemplateBodyType,
+  type UpdateTemplateBodyType
 } from '@fastgpt/global/openapi/admin/app/templates/api';
 
 /**
@@ -99,6 +102,82 @@ const isSameTemplateUserGuide = (
   );
 };
 
+type ParsedTemplateWorkflowResult =
+  | { ok: false; errorKey: string }
+  | {
+      ok: true;
+      type: AppTypeEnum.simple | AppTypeEnum.workflow | AppTypeEnum.workflowTool;
+      workflow: CreateTemplateBodyType['workflow'];
+    };
+
+/**
+ * 解析并校验模板编排 JSON：
+ * 统一用于预览类型识别与创建/更新提交，拒绝空文本、非法 JSON、非纯对象（如 `123`/`null`/数组）、
+ * 不符合模板工作流契约的对象及无法识别为受支持类型的配置，彻底消除 `as` 强转与 `getAppType` 非对象崩溃。
+ */
+export const parseTemplateWorkflowConfig = (workflowStr: string): ParsedTemplateWorkflowResult => {
+  if (!workflowStr.trim()) {
+    return { ok: false, errorKey: i18nT('admin:please_upload_the_configuration_file_first') };
+  }
+
+  let raw: unknown;
+  try {
+    raw = JSON.parse(workflowStr);
+  } catch {
+    return { ok: false, errorKey: i18nT('admin:invalid_configuration_file_json') };
+  }
+
+  if (!isPlainRecord(raw)) {
+    return { ok: false, errorKey: i18nT('admin:invalid_configuration_file_json') };
+  }
+
+  const parsedWorkflow = CreateTemplateBodySchema.shape.workflow.safeParse(raw);
+  if (!parsedWorkflow.success) {
+    return { ok: false, errorKey: i18nT('admin:invalid_configuration_file_json') };
+  }
+
+  const detectedType = getAppType(parsedWorkflow.data);
+  if (!detectedType) {
+    return { ok: false, errorKey: i18nT('admin:app_type_not_recognized') };
+  }
+
+  return {
+    ok: true,
+    type: detectedType,
+    workflow: parsedWorkflow.data
+  };
+};
+
+/**
+ * 计算模板配置弹窗当前应展示的应用类型：
+ * - 系统插件模板或编辑态原始类型为未知的模板始终回显原始 `type`；
+ * - 编辑态编排文本未修改（含修改后撤销恢复原值）时直接回显模板原始 `type`；
+ * - 新建或编辑态修改编排文本时复用 `parseTemplateWorkflowConfig` 识别，失败返回空串。
+ */
+export const resolveTemplatePreviewType = ({
+  isEdit,
+  isPluginSystemTemplate,
+  originalType,
+  initialWorkflowStr,
+  workflowStr
+}: {
+  isEdit: boolean;
+  isPluginSystemTemplate: boolean;
+  originalType: AppTypeRead;
+  initialWorkflowStr: string;
+  workflowStr: string;
+}): AppTypeRead | '' => {
+  if (isPluginSystemTemplate || (isEdit && !isKnownAppType(originalType))) {
+    return originalType;
+  }
+  if (isEdit && workflowStr === initialWorkflowStr) {
+    return originalType;
+  }
+
+  const parsed = parseTemplateWorkflowConfig(workflowStr);
+  return parsed.ok ? parsed.type : '';
+};
+
 type TemplateSubmitPayloadResult =
   | { ok: false; errorKey: string }
   | { ok: true; mode: 'create'; body: CreateTemplateBodyType }
@@ -131,28 +210,18 @@ export const buildTemplateSubmitPayload = ({
     inputExperienceUrl: data.experienceUrl
   });
   if (!experienceUrlPatch.valid) {
-    return { ok: false, errorKey: 'admin:experience_url_invalid' };
+    return { ok: false, errorKey: i18nT('admin:experience_url_invalid') };
   }
 
   if (!isEdit) {
-    if (!workflowStr.trim()) {
-      return { ok: false, errorKey: 'admin:please_upload_the_configuration_file_first' };
-    }
-    let workflow: unknown;
-    try {
-      workflow = JSON.parse(workflowStr);
-    } catch {
-      return { ok: false, errorKey: 'admin:invalid_configuration_file_json' };
-    }
-
-    const createType = getAppType(workflow as Parameters<typeof getAppType>[0]);
-    if (!isKnownAppType(createType)) {
-      return { ok: false, errorKey: 'admin:app_type_not_recognized' };
+    const parsedWorkflow = parseTemplateWorkflowConfig(workflowStr);
+    if (!parsedWorkflow.ok) {
+      return parsedWorkflow;
     }
 
     const createGuideType = data.userGuide?.type ?? 'markdown';
     if (!isKnownAppTemplateUserGuideType(createGuideType)) {
-      return { ok: false, errorKey: 'app:unknown_app_type_tip' };
+      return { ok: false, errorKey: i18nT('app:unknown_app_type_tip') };
     }
 
     return {
@@ -170,13 +239,13 @@ export const buildTemplateSubmitPayload = ({
         avatar: data.avatar,
         tags: data.tags,
         author: data.author,
-        type: createType,
+        type: parsedWorkflow.type,
         userGuide: {
           type: createGuideType,
           content: data.userGuide?.content ?? '',
           link: data.userGuide?.link ?? ''
         },
-        workflow: workflow as CreateTemplateBodyType['workflow']
+        workflow: parsedWorkflow.workflow
       }
     };
   }
@@ -225,7 +294,7 @@ export const buildTemplateSubmitPayload = ({
       const nextGuideType =
         data.userGuide?.type ?? (!defaultForm.userGuide ? 'markdown' : undefined);
       if (!isKnownAppTemplateUserGuideType(nextGuideType)) {
-        return { ok: false, errorKey: 'app:unknown_app_type_tip' };
+        return { ok: false, errorKey: i18nT('app:unknown_app_type_tip') };
       }
       updateBody.userGuide = {
         type: nextGuideType,
@@ -238,23 +307,14 @@ export const buildTemplateSubmitPayload = ({
     if (isWorkflowModified) {
       // 原始类型为未知类型的模板禁止在旧版后台替换配置或改写类型。
       if (!isKnownAppType(defaultForm.type)) {
-        return { ok: false, errorKey: 'admin:app_type_not_recognized' };
+        return { ok: false, errorKey: i18nT('admin:app_type_not_recognized') };
       }
-      if (!workflowStr.trim()) {
-        return { ok: false, errorKey: 'admin:please_upload_the_configuration_file_first' };
+      const parsedWorkflow = parseTemplateWorkflowConfig(workflowStr);
+      if (!parsedWorkflow.ok) {
+        return parsedWorkflow;
       }
-      let workflow: unknown;
-      try {
-        workflow = JSON.parse(workflowStr);
-      } catch {
-        return { ok: false, errorKey: 'admin:invalid_configuration_file_json' };
-      }
-      const nextType = getAppType(workflow as Parameters<typeof getAppType>[0]);
-      if (!isKnownAppType(nextType)) {
-        return { ok: false, errorKey: 'admin:app_type_not_recognized' };
-      }
-      updateBody.type = nextType;
-      updateBody.workflow = workflow as UpdateTemplateBodyType['workflow'];
+      updateBody.type = parsedWorkflow.type;
+      updateBody.workflow = parsedWorkflow.workflow;
     }
   }
 
@@ -340,7 +400,6 @@ const TemplateConfigModal = ({
   const isUnknownUserGuideType =
     rawUserGuideType !== undefined && !isKnownAppTemplateUserGuideType(rawUserGuideType);
   const userGuideType = isUnknownUserGuideType ? '' : (rawUserGuideType ?? 'markdown');
-  const type = watch('type');
   const tags = watch('tags');
   const isPromoted = watch('isPromoted');
   const intro = watch('intro');
@@ -483,33 +542,25 @@ const TemplateConfigModal = ({
     }
   );
 
+  const previewType = useMemo(
+    () =>
+      resolveTemplatePreviewType({
+        isEdit,
+        isPluginSystemTemplate,
+        originalType: defaultForm.type,
+        initialWorkflowStr,
+        workflowStr
+      }),
+    [defaultForm.type, initialWorkflowStr, isEdit, isPluginSystemTemplate, workflowStr]
+  );
+
   useEffect(() => {
     setWorkflowStr(initialWorkflowStr);
   }, [initialWorkflowStr]);
 
   useEffect(() => {
-    // 仅在新建或用户实际修改了工作流 JSON 时重新识别应用类型；严禁在编辑态初始化时用 getAppType 覆盖原未知类型。
-    if (isPluginSystemTemplate || isUnknownOriginalType || !workflowStr.trim()) {
-      return;
-    }
-    if (isEdit && workflowStr === initialWorkflowStr) {
-      return;
-    }
-
-    try {
-      const workflow = JSON.parse(workflowStr);
-      setValue('type', getAppType(workflow));
-    } catch {
-      return;
-    }
-  }, [
-    initialWorkflowStr,
-    isEdit,
-    isPluginSystemTemplate,
-    isUnknownOriginalType,
-    setValue,
-    workflowStr
-  ]);
+    setValue('type', previewType);
+  }, [previewType, setValue]);
 
   return (
     <MyModal
@@ -605,7 +656,7 @@ const TemplateConfigModal = ({
                     color={'myGray.600'}
                     fontSize={'xs'}
                   >
-                    {isKnownAppType(type) ? appTypeMap[type] : '未识别到应用属性'}
+                    {isKnownAppType(previewType) ? appTypeMap[previewType] : '未识别到应用属性'}
                   </Box>
                 </Flex>
               </Box>
@@ -852,7 +903,7 @@ const TemplateConfigModal = ({
                 <Box color={'myGray.500'}>{'(自动识别)'}</Box>
               </Flex>
               <Flex fontSize={'sm'} fontWeight={'medium'}>
-                {isKnownAppType(type) ? appTypeMap[type] : '未识别到应用属性'}
+                {isKnownAppType(previewType) ? appTypeMap[previewType] : '未识别到应用属性'}
               </Flex>
             </HStack>
             <Box>

@@ -41,7 +41,11 @@ import { AppTemplateRepoToken } from '@fastgpt/dal/db/repos/appTemplate/repo';
 import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { isPluginSystemTemplate } from '@fastgpt/service/core/app/templates/service';
-import { normalizeAppWorkflowForWrite } from '@fastgpt/service/core/app/version/controller';
+import {
+  getAppDraftVersion,
+  normalizeAppWorkflowForWrite,
+  preserveUnknownPersistedTtsConfig
+} from '@fastgpt/service/core/app/version/controller';
 import { authApp } from '@fastgpt/service/support/permission/app/auth';
 import { filterAuthorizedAppResources } from '@fastgpt/service/support/permission/app/resource';
 import { createResourceDefaultCollaborators } from '@fastgpt/service/support/permission/controller';
@@ -485,13 +489,19 @@ export const onUpdateAppWorkflow = async ({
     isRoot
   });
 
+  const previousVersion = await getAppDraftVersion(appId, tx);
+  const persistedChatConfig = preserveUnknownPersistedTtsConfig({
+    previousVersion,
+    nextChatConfig: workflow.chatConfig
+  });
+
   await injectRepo(AppVersionRepoToken).upsertAutoSave({
     data: {
       tmbId,
       appId,
       nodes: workflow.nodes,
       edges: workflow.edges,
-      chatConfig: workflow.chatConfig,
+      chatConfig: persistedChatConfig,
       referenceSnapshots: workflow.referenceSnapshots,
       time: new Date(),
       resources

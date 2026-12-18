@@ -9,7 +9,12 @@ import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 import { isValidEntityId, normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
-import { type AppEntityType, type AppResourcesType } from '@fastgpt/global/core/app/type';
+import {
+  isKnownAppTTSConfigType,
+  type AppChatConfigType,
+  type AppEntityType,
+  type AppResourcesType
+} from '@fastgpt/global/core/app/type';
 import type { AppVersionSchemaType } from '@fastgpt/global/core/app/version/type';
 import { filterWorkflowEdgesWithExistingNodes } from '@fastgpt/global/common/workflow/connection';
 import {
@@ -20,6 +25,7 @@ import {
   LegacyMcpToolSetRuntimeConfigSchema,
   type StoreWorkflowInput
 } from '@fastgpt/global/core/workflow/migration/legacy/schema';
+import { legacySystemConfigNodeType } from '@fastgpt/global/core/workflow/migration/legacy/systemConfig';
 import { migrateSecretStoreToCurrent } from '@fastgpt/global/core/workflow/migration/secret';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import {
@@ -264,6 +270,56 @@ const normalizeStoredVersionWorkflow = (
     appType
   );
   return { ...workflow, edges: filterWorkflowEdgesWithExistingNodes(workflow) };
+};
+
+/** 从持久化版本读取原始 `ttsConfig`（优先顶层 `chatConfig.ttsConfig`，缺失时回退历史 `userGuide` 节点 `tts` 输入）。 */
+const extractPersistedTtsConfig = (
+  version?: Pick<AppVersionDTO, 'chatConfig' | 'nodes'> | null
+): Record<string, unknown> | undefined => {
+  if (isPlainRecord(version?.chatConfig) && isPlainRecord(version.chatConfig.ttsConfig)) {
+    return version.chatConfig.ttsConfig;
+  }
+
+  if (!Array.isArray(version?.nodes)) return undefined;
+  const systemConfigNode = version.nodes.find(
+    (node) => isPlainRecord(node) && node.flowNodeType === legacySystemConfigNodeType
+  );
+  if (!isPlainRecord(systemConfigNode) || !Array.isArray(systemConfigNode.inputs)) {
+    return undefined;
+  }
+  const ttsInput = systemConfigNode.inputs.find(
+    (input) => isPlainRecord(input) && input.key === NodeInputKeyEnum.tts
+  );
+  return isPlainRecord(ttsInput) && isPlainRecord(ttsInput.value) ? ttsInput.value : undefined;
+};
+
+/**
+ * 保存或发布版本时保护原持久化记录中的未知 `ttsConfig.type`：
+ * 详情读路径已将不支持的播报模式（如 `future_tts`）降级展示为 `'none'`；
+ * 当编辑器仅修改其他配置而回传缺省或 `'none'` 时，保留原 `ttsConfig` 不被静默覆写为 `'none'`；
+ * 仅当用户显式切换为当前支持的启用模式（`'web'` / `'model'`）时按新配置覆盖。
+ */
+export const preserveUnknownPersistedTtsConfig = ({
+  previousVersion,
+  nextChatConfig
+}: {
+  previousVersion?: Pick<AppVersionDTO, 'chatConfig' | 'nodes'> | null;
+  nextChatConfig: AppChatConfigType;
+}): Record<string, unknown> => {
+  const persistedTtsConfig = extractPersistedTtsConfig(previousVersion);
+  if (!persistedTtsConfig || isKnownAppTTSConfigType(persistedTtsConfig.type)) {
+    return nextChatConfig;
+  }
+
+  const nextTtsType = nextChatConfig.ttsConfig?.type;
+  if (nextTtsType !== undefined && nextTtsType !== 'none') {
+    return nextChatConfig;
+  }
+
+  return {
+    ...nextChatConfig,
+    ttsConfig: persistedTtsConfig
+  };
 };
 
 /**

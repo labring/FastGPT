@@ -105,6 +105,13 @@ export const AppStorageVersionOptionalReadSchema = optionalFallbackEnum(APP_STOR
 export type AppStorageVersionRead = z.infer<typeof AppStorageVersionOptionalReadSchema>;
 
 const APP_TTS_CONFIG_TYPES = ['none', 'web', 'model'] as const;
+const appTTSConfigTypeSet: ReadonlySet<string> = new Set(APP_TTS_CONFIG_TYPES);
+
+/** 判断语音播报方式是否为当前版本支持的已知模式（`none | web | model`）。 */
+export const isKnownAppTTSConfigType = (
+  type: unknown
+): type is (typeof APP_TTS_CONFIG_TYPES)[number] =>
+  typeof type === 'string' && appTTSConfigTypeSet.has(type);
 
 /** 语音播报方式写契约（严格校验，未知模式禁止写入）。 */
 const AppTTSConfigTypeWriteSchema = strictEnum(APP_TTS_CONFIG_TYPES, {

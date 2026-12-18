@@ -6,6 +6,7 @@ import publishHandler from '@/pages/api/core/app/version/publish';
 import chatInitHandler from '@/pages/api/core/chat/init';
 import { onCreateApp } from '@/pages/api/core/app/create';
 import { DbRecordCorruptedError } from '@fastgpt/dal/db/errors';
+import { ApiRequestInputParseError } from '@fastgpt/service/common/zod/requestParseError';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
@@ -17,11 +18,20 @@ import type {
   ListAppV2ResponseType
 } from '@fastgpt/global/openapi/core/app/common/api';
 import type {
+  PublishAppBodyType,
+  PublishAppQueryType,
+  PublishAppResponseType
+} from '@fastgpt/global/openapi/core/app/version/api';
+import type {
   InitChatQueryType,
   InitChatResponseType
 } from '@fastgpt/global/openapi/core/chat/controler/api';
 import { findAppById, insertAppDoc, updateOneAppDoc } from '@test/utils/appFixture';
-import { findOneAppVersionDoc, updateManyAppVersionDocs } from '@test/utils/appVersionFixture';
+import {
+  createAppVersionDoc,
+  findOneAppVersionDoc,
+  updateManyAppVersionDocs
+} from '@test/utils/appVersionFixture';
 import { getFakeUsers } from '@test/datas/users';
 import { Call } from '@test/utils/request';
 
@@ -90,7 +100,10 @@ describe('unknown app.type read degradation and write fail-closed boundaries', (
       body: { type: 'future_app_type' }
     });
     expect(badTypeBodyRes.code).toBe(500);
-    expect(badTypeBodyRes.error).toBeDefined();
+    expect(badTypeBodyRes.error).toBeInstanceOf(ApiRequestInputParseError);
+    if (badTypeBodyRes.error instanceof ApiRequestInputParseError) {
+      expect(badTypeBodyRes.error.cause.issues.map((issue) => issue.path)).toContainEqual(['type']);
+    }
     expect((await findAppById(knownApp._id))?.type).toBe(AppTypeEnum.simple);
   });
 
@@ -186,6 +199,156 @@ describe('unknown app.type read degradation and write fail-closed boundaries', (
       }
     });
     expect(publishBadTtsRes.code).toBe(500);
-    expect(publishBadTtsRes.error).toBeDefined();
+    expect(publishBadTtsRes.error).toBeInstanceOf(ApiRequestInputParseError);
+    if (publishBadTtsRes.error instanceof ApiRequestInputParseError) {
+      expect(publishBadTtsRes.error.cause.issues.map((issue) => issue.path)).toContainEqual([
+        'chatConfig',
+        'ttsConfig',
+        'type'
+      ]);
+    }
+  });
+
+  it('preserves persisted future ttsConfig.type on auto-save/publish when editor only edits other fields and echoes none', async () => {
+    const { owner } = await getFakeUsers(1);
+    const workflowNodes = [
+      {
+        nodeId: 'start-1',
+        flowNodeType: FlowNodeTypeEnum.workflowStart,
+        name: 'Start',
+        inputs: [],
+        outputs: []
+      }
+    ];
+    const appId = await onCreateApp({
+      name: 'Future TTS AutoSave App',
+      intro: '',
+      type: AppTypeEnum.workflow,
+      teamId: owner.teamId,
+      tmbId: owner.tmbId,
+      nodes: workflowNodes,
+      edges: [],
+      chatConfig: { welcomeText: 'hello' }
+    });
+
+    const autoSaveDraft = await createAppVersionDoc({
+      appId,
+      tmbId: owner.tmbId,
+      nodes: workflowNodes,
+      edges: [],
+      isAutoSave: true,
+      isPublish: false,
+      versionName: 'app:auto_save',
+      time: new Date(Date.now() + 1000),
+      chatConfig: {
+        welcomeText: 'hello',
+        ttsConfig: { type: 'future_tts', model: 'legacy-tts' }
+      }
+    });
+
+    // 1. 读详情返回降级后的 none，不暴露未登记模式给旧编辑器。
+    const detailRes = await Call<
+      Record<string, never>,
+      GetAppDetailQueryType,
+      GetAppDetailResponseType
+    >(detailHandler, {
+      auth: owner,
+      query: { appId }
+    });
+    expect(detailRes.code).toBe(200);
+    expect(detailRes.data.chatConfig.ttsConfig).toEqual({
+      type: 'none',
+      model: 'legacy-tts'
+    });
+
+    // 2. 编辑器仅改欢迎语并按详情回显提交 autoSave=true（携带 ttsConfig.type='none'）。
+    const autoSaveRes = await Call<PublishAppBodyType, PublishAppQueryType, PublishAppResponseType>(
+      publishHandler,
+      {
+        auth: owner,
+        query: { appId },
+        body: {
+          nodes: workflowNodes,
+          edges: [],
+          chatConfig: {
+            ...detailRes.data.chatConfig,
+            welcomeText: 'hello updated',
+            welcomeConfig: {
+              ...detailRes.data.chatConfig.welcomeConfig,
+              welcomeText: 'hello updated'
+            }
+          },
+          autoSave: true,
+          isPublish: false,
+          returnWorkflow: true
+        }
+      }
+    );
+    expect(autoSaveRes.code, JSON.stringify(autoSaveRes)).toBe(200);
+    expect(autoSaveRes.data?.workflow?.chatConfig?.welcomeText).toBe('hello updated');
+    expect(autoSaveRes.data?.workflow?.chatConfig?.ttsConfig).toEqual({
+      type: 'none',
+      model: 'legacy-tts'
+    });
+
+    // 3. 回查同一自动草稿 _id：欢迎语已更新，且原 future_tts 未被覆盖成 none。
+    const persistedDraft = await findOneAppVersionDoc({ _id: autoSaveDraft._id });
+    expect(persistedDraft?.chatConfig).toMatchObject({
+      welcomeText: 'hello updated',
+      ttsConfig: { type: 'future_tts', model: 'legacy-tts' }
+    });
+
+    // 4. 正式发布同样保留未修改的 future_tts；仅当显式切换到 web/model 时覆盖。
+    const publishKeepRes = await Call<
+      PublishAppBodyType,
+      PublishAppQueryType,
+      PublishAppResponseType
+    >(publishHandler, {
+      auth: owner,
+      query: { appId },
+      body: {
+        nodes: workflowNodes,
+        edges: [],
+        chatConfig: {
+          ...detailRes.data.chatConfig,
+          welcomeText: 'hello published',
+          welcomeConfig: {
+            ...detailRes.data.chatConfig.welcomeConfig,
+            welcomeText: 'hello published'
+          }
+        },
+        autoSave: false,
+        isPublish: true,
+        versionName: 'v-keep-future-tts'
+      }
+    });
+    expect(publishKeepRes.code, JSON.stringify(publishKeepRes)).toBe(200);
+    const publishedDoc = await findOneAppVersionDoc({ appId, versionName: 'v-keep-future-tts' });
+    expect(publishedDoc?.chatConfig).toMatchObject({
+      welcomeText: 'hello published',
+      ttsConfig: { type: 'future_tts', model: 'legacy-tts' }
+    });
+
+    const explicitWebRes = await Call<
+      PublishAppBodyType,
+      PublishAppQueryType,
+      PublishAppResponseType
+    >(publishHandler, {
+      auth: owner,
+      query: { appId },
+      body: {
+        nodes: workflowNodes,
+        edges: [],
+        chatConfig: {
+          welcomeText: 'hello web tts',
+          ttsConfig: { type: 'web' }
+        },
+        autoSave: true,
+        isPublish: false
+      }
+    });
+    expect(explicitWebRes.code, JSON.stringify(explicitWebRes)).toBe(200);
+    const switchedDraft = await findOneAppVersionDoc({ _id: autoSaveDraft._id });
+    expect(switchedDraft?.chatConfig?.ttsConfig).toEqual({ type: 'web' });
   });
 });

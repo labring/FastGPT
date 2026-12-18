@@ -6,7 +6,9 @@ import type { AppTemplateSchemaType } from '@fastgpt/global/core/app/type';
 import { UserTagsEnum } from '@fastgpt/global/support/user/type';
 import {
   buildTemplateSubmitPayload,
-  resolveTemplateExperienceUrlPatch
+  parseTemplateWorkflowConfig,
+  resolveTemplateExperienceUrlPatch,
+  resolveTemplatePreviewType
 } from '@/pageComponents/admin/templates/app/components/ItemConfigModal';
 
 describe('resolveTemplateExperienceUrlPatch', () => {
@@ -221,5 +223,120 @@ describe('buildTemplateSubmitPayload incremental update & unknown field preserva
         }
       }
     });
+  });
+
+  it('rejects non-object JSON like 123, null, and arrays in both create and edit without throwing TypeError', () => {
+    const defaultForm = makeTemplate({ type: AppTypeEnum.workflow });
+    const initialWorkflowStr = JSON.stringify(defaultForm.workflow, null, 2);
+
+    for (const nonObjectJson of ['123', 'null', '[]', '"workflow"']) {
+      expect(parseTemplateWorkflowConfig(nonObjectJson)).toEqual({
+        ok: false,
+        errorKey: 'admin:invalid_configuration_file_json'
+      });
+
+      expect(
+        buildTemplateSubmitPayload({
+          isEdit: false,
+          isPluginSystemTemplate: false,
+          defaultForm,
+          data: { ...defaultForm, templateId: '', userGuide: { type: 'markdown', content: '' } },
+          initialWorkflowStr: '',
+          workflowStr: nonObjectJson
+        })
+      ).toEqual({
+        ok: false,
+        errorKey: 'admin:invalid_configuration_file_json'
+      });
+
+      expect(
+        buildTemplateSubmitPayload({
+          isEdit: true,
+          isPluginSystemTemplate: false,
+          defaultForm,
+          data: defaultForm,
+          initialWorkflowStr,
+          workflowStr: nonObjectJson
+        })
+      ).toEqual({
+        ok: false,
+        errorKey: 'admin:invalid_configuration_file_json'
+      });
+    }
+  });
+
+  it('restores original template type in preview when edited workflow JSON is reverted back to initial value', () => {
+    const initialWorkflowStr = JSON.stringify(workflowWithStart, null, 2);
+    const workflowToolStr = JSON.stringify(
+      {
+        nodes: [
+          {
+            nodeId: 'plugin-1',
+            flowNodeType: FlowNodeTypeEnum.pluginInput,
+            name: 'Plugin Input',
+            inputs: [],
+            outputs: []
+          }
+        ],
+        edges: []
+      },
+      null,
+      2
+    );
+
+    // 1. 初始回显原类型（工作流 Agent）
+    expect(
+      resolveTemplatePreviewType({
+        isEdit: true,
+        isPluginSystemTemplate: false,
+        originalType: AppTypeEnum.workflow,
+        initialWorkflowStr,
+        workflowStr: initialWorkflowStr
+      })
+    ).toBe(AppTypeEnum.workflow);
+
+    // 2. 改为工作流工具 JSON 后预览切为 workflowTool
+    expect(
+      resolveTemplatePreviewType({
+        isEdit: true,
+        isPluginSystemTemplate: false,
+        originalType: AppTypeEnum.workflow,
+        initialWorkflowStr,
+        workflowStr: workflowToolStr
+      })
+    ).toBe(AppTypeEnum.workflowTool);
+
+    // 3. 输入非对象 JSON 123 安全降级为空串，不抛 TypeError
+    expect(
+      resolveTemplatePreviewType({
+        isEdit: true,
+        isPluginSystemTemplate: false,
+        originalType: AppTypeEnum.workflow,
+        initialWorkflowStr,
+        workflowStr: '123'
+      })
+    ).toBe('');
+
+    // 4. 撤销恢复为原 JSON 后预览重新回到原类型 workflow
+    expect(
+      resolveTemplatePreviewType({
+        isEdit: true,
+        isPluginSystemTemplate: false,
+        originalType: AppTypeEnum.workflow,
+        initialWorkflowStr,
+        workflowStr: initialWorkflowStr
+      })
+    ).toBe(AppTypeEnum.workflow);
+
+    // 5. 原始类型为 unknown 的模板无论编辑态预览都维持 unknown，不会被重算为 workflow
+    expect(
+      resolveTemplatePreviewType({
+        isEdit: true,
+        isPluginSystemTemplate: false,
+        originalType: UNKNOWN_ENUM_VALUE,
+        initialWorkflowStr,
+        workflowStr: initialWorkflowStr
+      })
+    ).toBe(UNKNOWN_ENUM_VALUE);
   });
 });

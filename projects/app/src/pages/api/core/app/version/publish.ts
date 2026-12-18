@@ -38,6 +38,7 @@ import {
   getAppDraftVersion,
   normalizeAppVersionWorkflow,
   normalizeAppWorkflowForWrite,
+  preserveUnknownPersistedTtsConfig,
   type AppVersionWorkflowInput
 } from '@fastgpt/service/core/app/version/controller';
 import { authApp } from '@fastgpt/service/support/permission/app/auth';
@@ -160,7 +161,15 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
       tx,
       draftVersion
     });
-    return { referenceSnapshots: compactedSnapshots, resources };
+    const chatConfigToPersist = preserveUnknownPersistedTtsConfig({
+      previousVersion: draftVersion,
+      nextChatConfig: normalizedWorkflow.chatConfig
+    });
+    return {
+      referenceSnapshots: compactedSnapshots,
+      resources,
+      chatConfig: chatConfigToPersist
+    };
   };
 
   /** 从本次写入的快照构造回执，避免重读最新草稿时将其他成员的并发保存纳入同步基线。 */
@@ -192,7 +201,6 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
             appId,
             nodes: normalizedWorkflow.nodes,
             edges: normalizedWorkflow.edges,
-            chatConfig: normalizedWorkflow.chatConfig,
             versionName: i18nT('app:auto_save'),
             time: new Date(),
             ...metadata
@@ -252,7 +260,6 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
           appId,
           nodes: normalizedWorkflow.nodes,
           edges: normalizedWorkflow.edges,
-          chatConfig: normalizedWorkflow.chatConfig,
           isPublish,
           versionName,
           tmbId,
