@@ -368,7 +368,10 @@ export type TeamMemberRepository = {
   /** 按主键查询所属团队 ID（仅投影 `_id`/`teamId`）。 */
   findTeamIdById: (params: { id: string } & DbReadOptions) => Promise<TeamMemberTeamIdDTO | null>;
 
-  /** 按主键（可选限定团队）查询成员展示资料（仅投影 `_id`/`name`/`avatar`）。 */
+  /**
+   * 按主键（可选限定团队）查询成员展示资料（仅投影 `_id`/`name`/`avatar`，不限定状态，包含已离队/待离队记录）。
+   * 非法 `id` / 非法 `teamId`、记录不存在或所属团队不匹配均返回 `null`；先校验会话/事务方言与数据源再执行非法 ID 早退。
+   */
   findDisplayById: (
     params: { id: string; teamId?: string } & DbReadOptions
   ) => Promise<TeamMemberDisplayDTO | null>;
