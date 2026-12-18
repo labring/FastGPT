@@ -11,6 +11,7 @@ type Frame = {
   path: string[];
   round: number;
   parent?: Activation;
+  feedbackOutputs?: SavedFrame['feedbackOutputs'];
   slots: Map<string, Signal>;
   done: Set<string>;
   arrivals: Map<ScheduleCell, number>;
@@ -29,7 +30,7 @@ export class WorkflowSchedule {
   constructor(
     private entries: string[],
     private budget: WorkflowExecutionBudget,
-    private resetOutputs: (ids: string[]) => void
+    private resetOutputs: (ids: string[], carry?: Set<string>) => SavedFrame['feedbackOutputs']
   ) {}
 
   countOperation() {
@@ -53,7 +54,7 @@ export class WorkflowSchedule {
     const previous = frame.slots.get(id);
     if (previous !== undefined) {
       if (previous !== signal)
-        throw Object.assign(new Error(workflowScheduleMessages.signalConflict), { edgeId: id });
+        throw Object.assign(new UserError(workflowScheduleMessages.signalConflict), { edgeId: id });
       return;
     }
     frame.slots.set(id, signal);
@@ -73,6 +74,7 @@ export class WorkflowSchedule {
       path,
       round: saved?.round ?? round,
       parent,
+      feedbackOutputs: saved?.feedbackOutputs,
       slots: new Map(),
       done: new Set(saved?.done),
       arrivals: new Map(),
@@ -83,10 +85,10 @@ export class WorkflowSchedule {
       const ids = new Set(layer.cells.map((c) => c.id));
       const outputs = new Set(layer.outputs.map((e) => e.id));
       if (saved.done.some((id) => !ids.has(id)))
-        throw new Error(workflowScheduleMessages.checkpointNode);
+        throw new UserError(workflowScheduleMessages.checkpointNode);
       for (const [id, signal] of saved.signals) {
         if (!layer.targets.has(id) && !outputs.has(id))
-          throw new Error(workflowScheduleMessages.checkpointEdge);
+          throw new UserError(workflowScheduleMessages.checkpointEdge);
         this.deliver(frame, id, signal, true);
       }
     }
@@ -98,11 +100,11 @@ export class WorkflowSchedule {
     cursor?: ScheduleCursor,
     legacy?: { importAll: boolean; resumed: ReadonlySet<string> }
   ) {
-    if (this.signature) throw new Error(workflowScheduleMessages.started);
+    if (this.signature) throw new UserError(workflowScheduleMessages.started);
     const { root: layer, signature } = plan;
     this.signature = signature;
     if (cursor && (signature() !== cursor.graph || !cursor.frames.some((f) => !f.path.length)))
-      throw new Error(workflowScheduleMessages.checkpointPlan);
+      throw new UserError(workflowScheduleMessages.checkpointPlan);
     for (const state of cursor?.frames ?? []) this.saved.set(JSON.stringify(state.path), state);
     const { frame, restored } = this.open(layer, [], 1);
     if (restored) return;
@@ -110,13 +112,19 @@ export class WorkflowSchedule {
     // 容器克隆的父图仅用于引用解析，绝不能把父图的边作为本轮控制信号。
     const sources = new Set(this.entries);
     for (const cell of layer.cells) {
+      // 已经在循环内部暂停或直接选中内部节点调试时，外部入口在此前已经消费。
+      // 仅补齐该循环的 waiting 外边，实际激活来自指向内部节点的虚拟入口。
+      const insideLoop =
+        cell.child &&
+        cell.inputs.some((e) => !e.edge && (legacy?.resumed.has(e.target) || legacy?.importAll));
       for (const input of cell.inputs) {
         if (!input.edge || sources.has(input.source)) continue;
-        if (!legacy?.importAll && !sources.has(input.target)) continue;
+        if (!insideLoop && !legacy?.importAll && !sources.has(input.target)) continue;
         const { status } = input.edge;
         if (status !== 'waiting') this.deliver(frame, input.id, status);
         // 轻量 Agent 断点未保留入边；已获恢复票据的节点在上次暂停前已经完成汇合。
-        else if (legacy?.resumed.has(input.target)) this.deliver(frame, input.id, 'skipped');
+        else if (insideLoop || legacy?.resumed.has(input.target))
+          this.deliver(frame, input.id, 'skipped');
       }
     }
     for (const e of layer.inputs) this.deliver(frame, e.id, 'active');
@@ -133,8 +141,13 @@ export class WorkflowSchedule {
     );
     if (restored) return;
     this.countOperation();
-    // 旧轮在任何下一轮回调读取输入前失效，外层出口只消费最终轮。
-    if (previous) this.resetOutputs(cell.members);
+    // 先取出激活回边携带的输入，再清空上轮输出。同一来源扇出时仅快照一份。
+    if (previous) {
+      const carry = new Set(
+        cell.feedback.filter((e) => previous.slots.get(e.id) === 'active').map((e) => e.source)
+      );
+      frame.feedbackOutputs = this.resetOutputs(cell.members, carry);
+    }
     for (const e of cell.inputs)
       this.deliver(frame, e.id, previous ? 'skipped' : outer.slots.get(e.id)!);
     for (const e of cell.feedback)
@@ -212,6 +225,26 @@ export class WorkflowSchedule {
     }
   }
 
+  /** 回边值仅在直接目标的输入视图可见，包含被缩到嵌套循环内部的目标。 */
+  feedbackInputs(task: ScheduledNode) {
+    const values = new Map<string, Map<string, unknown>>();
+    const sources = new Set(
+      task.cell.inputs
+        .filter((e) => e.id.startsWith('next:') && task.frame.slots.get(e.id) === 'active')
+        .map((e) => e.source)
+    );
+    if (!sources.size) return values;
+    for (let frame: Frame | undefined = task.frame; frame; frame = frame.parent?.frame) {
+      for (const item of frame.feedbackOutputs ?? []) {
+        if (!sources.has(item.nodeId)) continue;
+        const fields = values.get(item.nodeId) ?? new Map<string, unknown>();
+        fields.set(item.key, item.value);
+        values.set(item.nodeId, fields);
+      }
+    }
+    return values;
+  }
+
   /** 未结束的轮次只向本层与其子层暴露输出，外侧任务和父图始终看不到中间结果。 */
   unpublished(task?: ScheduledNode) {
     const hidden = new Set<string>();
@@ -238,6 +271,7 @@ export class WorkflowSchedule {
         path: f.path,
         round: f.round,
         done: [...f.done],
+        ...(f.feedbackOutputs?.length ? { feedbackOutputs: f.feedbackOutputs } : {}),
         signals: [...f.slots].filter(([id]) => {
           const target = f.layer.targets.get(id);
           return !target || !f.done.has(target.id);

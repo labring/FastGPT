@@ -486,6 +486,7 @@ export const runWorkflow = async (data: RunWorkflowProps): Promise<DispatchFlowR
         workflowRuntimeSummary.errorText = depthErrorText;
       }
       return {
+        scheduleError: new UserError(depthErrorText),
         flowUsages: [],
         debugResponse: {
           memoryEdges: [],

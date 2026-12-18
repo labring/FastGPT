@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { FlowNodeTypeEnum as Type } from '@fastgpt/global/core/workflow/node/constant';
 import { createWorkflowCheckpointContext } from '@fastgpt/service/core/workflow/checkpoint/context';
 import { ScopeCheckpointSchema } from '@fastgpt/global/core/workflow/checkpoint/type';
+import { getScheduleFailure } from '@fastgpt/service/core/workflow/transport/workerRunner';
 import { getWorkflowContext } from '@fastgpt/service/core/workflow/dispatch/context';
 import { callbackMap } from '@fastgpt/service/core/workflow/dispatch/constants';
 import * as teamLimit from '@fastgpt/service/support/permission/teamLimit';
@@ -112,6 +113,71 @@ it.each(['通过', '退回'])('仅在实际激活可跳过的闭环时拦截 %s'
   expect(responses.map((r) => r.nodeId)).toEqual(value === '通过' ? ['choice', 'end'] : ['choice']);
 });
 
+it('旧断点和直接单步调试可以从循环中段进入，不重跑已消费的入口', async () => {
+  const graph = {
+    nodes: [plain('start'), plain('edit'), select(), plain('end')],
+    edges: [
+      link('start', 'edit'),
+      link('edit', 'choice'),
+      link('choice', 'edit', 'back'),
+      link('choice', 'end', 'pass')
+    ]
+  };
+  const first = await runGraph(structuredClone(graph));
+  for (const scope of Object.values(first.result.workflowSuspendResult!.scopes)) {
+    if (scope.dag) delete scope.dag.schedule;
+  }
+  const done = await resume(graph, first, '通过');
+  expect(done.responses.map((r) => r.nodeId)).toEqual(['choice', 'end']);
+  const debug = await runGraph({
+    nodes: graph.nodes.map((node) => ({ ...node, isEntry: node.nodeId === 'choice' })),
+    edges: graph.edges,
+    overrides: { mode: 'debug' }
+  });
+  expect(debug.result.debugResponse.scheduleError).toBeUndefined();
+  expect(debug.result.debugResponse.nodeResponses.choice.interactiveResponse).toBeDefined();
+});
+
+it('回边直接消费者读取本次选择，最终出口只读取最后一轮', async () => {
+  const graph = {
+    nodes: [
+      plain('start'),
+      plain('edit'),
+      select(),
+      graphNode({
+        id: 'notify',
+        type: Type.toolParams,
+        inputs: [graphReference({ key: 'answer', from: ['choice', 'selectResult'] })],
+        outputs: ['answer']
+      }),
+      graphNode({
+        id: 'end',
+        type: Type.toolParams,
+        inputs: [graphReference({ key: 'final', from: ['choice', 'selectResult'] })],
+        outputs: ['final']
+      })
+    ],
+    edges: [
+      link('start', 'edit'),
+      link('edit', 'choice'),
+      link('choice', 'notify', 'back'),
+      link('notify', 'edit'),
+      link('choice', 'end', 'pass')
+    ]
+  };
+  const first = await runGraph(structuredClone(graph));
+  const again = await resume(graph, first, '退回');
+  const outputs = Object.values(again.result.workflowSuspendResult!.scopes).flatMap(
+    (s) => s.dag?.nodeOutputs ?? []
+  );
+  expect(outputs).toContainEqual({ nodeId: 'notify', key: 'answer', value: '退回' });
+  const done = await resume(graph, again, '通过');
+  expect(done.responses.map((r) => r.nodeId)).toEqual(['choice', 'end']);
+  expect(
+    graphValues(done.result.debugResponse.memoryNodes.find((n) => n.nodeId === 'end')!).final
+  ).toBe('通过');
+});
+
 it('同口回连与通知逐轮执行，父层只汇合末轮且不读取上一轮通知值', async () => {
   const graph = {
     nodes: [
@@ -145,6 +211,10 @@ it('同口回连与通知逐轮执行，父层只汇合末轮且不读取上一�
   expect(mismatch.result.workflowRuntimeSummary.errorText).toBe(
     'common:api_error.workflow_checkpoint_plan'
   );
+  expect(getScheduleFailure(mismatch.result, 'reply')).toMatchObject({
+    status: 'error',
+    error: { message: 'common:api_error.workflow_checkpoint_plan', isUserError: true }
+  });
   expect(mismatch.responses).toEqual([]);
   const retry1 = await resume(graph, first, '退回');
   const retry2 = await resume(graph, retry1, '退回');
@@ -206,6 +276,10 @@ it('队列空闲时仅报告部分到达的汇合及缺失连线', async () => {
   const { result } = await runGraph({
     nodes: ['start', 'missing', 'join', 'isolated'].map(plain),
     edges: [link('start', 'join'), link('missing', 'join')]
+  });
+  expect(getScheduleFailure(result, 'reply')).toMatchObject({
+    status: 'error',
+    error: { message: 'common:api_error.workflow_blocked', isUserError: true }
   });
   expect(result.workflowRuntimeSummary.blocked).toEqual([
     { target: ['join'], missing: ['missing|missing-source-right|join|join-target-left#0'] }

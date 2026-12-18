@@ -30,7 +30,7 @@ export function exercise({
     const schedule = new WorkflowSchedule(
       entries,
       { remainingSteps: 100, remainingOperations: 1000 },
-      () => {}
+      () => undefined
     );
     schedule.start(plan);
     const calls: string[] = [];

@@ -560,11 +560,19 @@ export class WorkflowQueue {
       if (!cursor && !entries.length) return;
       const edges = filterWorkflowEdges(this.data.runtimeEdges);
       const plan = compileSchedule({ nodes: this.data.runtimeNodes, edges, entries });
-      const schedule = new WorkflowSchedule(entries, budget, (ids) => {
+      const schedule = new WorkflowSchedule(entries, budget, (ids, carry) => {
+        const inputs = carry?.size
+          ? mergeNodeOutputs({
+              priorOutputs: [],
+              executedNodeIds: carry,
+              runtimeNodesMap: this.runtimeNodesMap
+            })
+          : undefined;
         for (const id of ids) {
           this.executedNodeIds.add(id);
           for (const output of this.runtimeNodesMap.get(id)!.outputs) output.value = undefined;
         }
+        return inputs;
       });
       this.schedule = schedule;
       schedule.start(plan, cursor, {
@@ -630,7 +638,8 @@ export class WorkflowQueue {
         const blocked = schedule.blocked();
         if (blocked.length) {
           this.workflowRuntimeSummary.blocked = blocked;
-          if (!this.workflowRuntimeSummary.errorCount) fail(workflowScheduleMessages.blocked);
+          if (!this.workflowRuntimeSummary.errorCount)
+            fail(new UserError(workflowScheduleMessages.blocked));
         }
       }
     } catch (error) {
@@ -743,16 +752,18 @@ export class WorkflowQueue {
         getWorkflowContext().workflowStreamResponse?.(workflowSseEvent.flowNodeStatus(node.name));
       }
       const startTime = Date.now();
-      // 仅当并发存在尚未提交的其他循环时，给本节点提供屏蔽局部值的引用视图。
+      // 隔离并行循环未发布的值。上轮回边的值仅覆盖当前消费者的引用视图。
       const hidden = this.schedule!.unpublished(options.task);
-      const visibleNodes = hidden.size
-        ? this.data.runtimeNodes.map((n) =>
-            hidden.has(n.nodeId)
-              ? { ...n, outputs: n.outputs.map((o) => ({ ...o, value: undefined })) }
-              : n
-          )
+      const feedback = this.schedule!.feedbackInputs(options.task);
+      const scoped = hidden.size || feedback.size;
+      const visibleNodes = scoped
+        ? this.data.runtimeNodes.map((n) => {
+            const inputs = feedback.get(n.nodeId);
+            if (!inputs && !hidden.has(n.nodeId)) return n;
+            return { ...n, outputs: n.outputs.map((o) => ({ ...o, value: inputs?.get(o.key) })) };
+          })
         : this.data.runtimeNodes;
-      const visibleMap = hidden.size
+      const visibleMap = scoped
         ? new Map(visibleNodes.map((n) => [n.nodeId, n]))
         : this.runtimeNodesMap;
       // get node running params
@@ -869,9 +880,9 @@ export class WorkflowQueue {
                   await this.prepareInlineMcpToolSets(node.nodeId, visibleMap);
                   if (this.isStopping()) return {};
                   // 隔离视图在工具发现前生成，展开后同步替换工具节点并保留已屏蔽的局部值。
-                  if (hidden.size) {
-                    dispatchData.runtimeNodes = this.data.runtimeNodes.map((n) =>
-                      hidden.has(n.nodeId) ? visibleMap.get(n.nodeId)! : n
+                  if (scoped) {
+                    dispatchData.runtimeNodes = this.data.runtimeNodes.map(
+                      (n) => visibleMap.get(n.nodeId) ?? n
                     );
                     dispatchData.runtimeNodesMap = new Map(
                       dispatchData.runtimeNodes.map((n) => [n.nodeId, n])

@@ -129,9 +129,9 @@ export function compileSchedule({
   const routes = new Map(nodes.map((node) => [node.nodeId, describeRoutes(node)]));
   const nodeMap = new Map(nodes.map((node) => [node.nodeId, node]));
   if (nodeMap.size !== nodes.length || new Set(entries).size !== entries.length)
-    throw new Error(workflowScheduleMessages.duplicateEntry);
+    throw new UserError(workflowScheduleMessages.duplicateEntry);
   if (entries.some((id) => !nodeMap.has(id)))
-    throw new Error(workflowScheduleMessages.missingEntry);
+    throw new UserError(workflowScheduleMessages.missingEntry);
   const occurrences = new Map<string, number>();
   const edges: SignalEdge[] = runtimeEdges.map((edge) => {
     const key = encodeEdgeStateKey(edge);
@@ -171,7 +171,7 @@ export function compileSchedule({
     depth: number
   ): ScheduleLayer => {
     // 逐层切断反馈，限制病态稠密嵌套图的计划大小和递归深度。
-    if (depth > 128) throw new Error(workflowScheduleMessages.loopDepthLimit);
+    if (depth > 128) throw new UserError(workflowScheduleMessages.loopDepthLimit);
     const byNode = new Map<string, ScheduleCell>();
     const cells = components(ids, inside).map((members): ScheduleCell => {
       members.sort();
