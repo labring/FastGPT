@@ -378,6 +378,33 @@ describe('assertAuthModels', () => {
       displayMessage: 'Model type mismatch: Custom'
     });
   });
+
+  it('deduplicates resolved models across mixed-case 24-hex duplicates in assertAuthModels while preserving raw denied keys in authModels', async () => {
+    const first = await createModel({ ...owner, modelData: draft });
+    const second = await createModel({
+      ...owner,
+      modelData: { ...draft, model: 'second-model' }
+    });
+    const forbidden = await createModel({
+      ...owner,
+      tmbId: otherTmbId,
+      modelData: { ...draft, model: 'forbidden-model' }
+    });
+
+    const { models } = await assertAuthModels({
+      actor,
+      modelIds: [first.modelId, second.modelId, first.modelId.toUpperCase()],
+      action: 'grant'
+    });
+    expect(models.map((item) => item.modelId)).toEqual([first.modelId, second.modelId]);
+
+    const denied = await authModels({
+      actor,
+      modelIds: [first.modelId, forbidden.modelId.toUpperCase()],
+      action: 'grant'
+    });
+    expect(denied).toEqual([forbidden.modelId.toUpperCase()]);
+  });
 });
 
 describe('getAuthorizedModelIds', () => {
