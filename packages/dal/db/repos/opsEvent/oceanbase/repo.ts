@@ -1,4 +1,4 @@
-import { sql, type SqlBool } from 'kysely';
+import { sql, type Kysely, type RawBuilder, type SqlBool } from 'kysely';
 import type z from 'zod';
 import {
   MAX_OPS_EVENT_KEYWORD_LENGTH,
@@ -17,8 +17,15 @@ import {
   SandboxEventOperationWriteSchema
 } from '@fastgpt/global/core/ai/sandbox/type';
 import { PaginationPageSizeLimit } from '@fastgpt/global/openapi/api';
-import { OceanBaseRepositoryBase } from '../../../oceanbase/base';
-import { parseOceanBaseJsonColumn } from '../../../oceanbase/helpers';
+import {
+  DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
+  OceanBaseRepositoryBase
+} from '../../../oceanbase/base';
+import {
+  compareUtf8Bin,
+  mergeSortedPartitionWindow,
+  parseOceanBaseJsonColumn
+} from '../../../oceanbase/helpers';
 import {
   clampQueryLimit,
   clampQueryOffset,
@@ -155,6 +162,8 @@ const sortCategoryCounts = <D extends OpsEventDomain>(
     .map(([category, count]) => ({ category, count }))
     .sort((a, b) => b.count - a.count || a.category.localeCompare(b.category));
 
+type OpsEventPartition = { kind: 'keyword' } | { kind: 'userIds'; chunk: readonly string[] };
+
 /** 通用运维异常事件仓储的 OceanBase 策略实现（路由至 `log` 数据源）。 */
 export class OceanBaseOpsEventRepository
   extends OceanBaseRepositoryBase<
@@ -171,6 +180,93 @@ export class OceanBaseOpsEventRepository
       datasource: 'log',
       runtime
     });
+  }
+
+  private buildPageBaseQuery({
+    db,
+    validDomain,
+    validSince,
+    validLevel,
+    validOperation,
+    trimmedTeamId,
+    trimmedResourceId,
+    keywordMatchSql,
+    singleChunk,
+    categoryFilter,
+    withCategoryFilter,
+    partition,
+    lastItem
+  }: {
+    db: Kysely<OpsEventsDatabase>;
+    validDomain: OpsEventDomain;
+    validSince: Date;
+    validLevel?: string;
+    validOperation?: string;
+    trimmedTeamId?: string;
+    trimmedResourceId?: string;
+    keywordMatchSql?: RawBuilder<SqlBool>;
+    singleChunk?: readonly string[];
+    categoryFilter?: { kind: 'eq' | 'not_in'; values: string[] };
+    withCategoryFilter: boolean;
+    partition?: OpsEventPartition;
+    lastItem?: { _id: string; created_at: Date };
+  }) {
+    let query = db
+      .selectFrom(OpsEventTableName)
+      .where('domain', '=', validDomain)
+      .where('created_at', '>=', validSince)
+      .where(sql<SqlBool>`\`expire_at\` > UTC_TIMESTAMP(3)`);
+
+    if (validLevel !== undefined) {
+      query = query.where('level', '=', validLevel);
+    }
+    if (validOperation !== undefined) {
+      query = query.where('operation', '=', validOperation);
+    }
+    if (trimmedTeamId !== undefined && trimmedTeamId.length > 0) {
+      query = query.where('team_id', '=', trimmedTeamId);
+    }
+    if (trimmedResourceId !== undefined && trimmedResourceId.length > 0) {
+      query = query.where('resource_id', '=', trimmedResourceId);
+    }
+
+    if (partition === undefined) {
+      if (keywordMatchSql !== undefined && singleChunk !== undefined) {
+        query = query.where((eb) =>
+          eb.or([keywordMatchSql, eb('user_id', 'in', [...singleChunk])])
+        );
+      } else if (keywordMatchSql !== undefined) {
+        query = query.where(keywordMatchSql);
+      } else if (singleChunk !== undefined) {
+        query = query.where('user_id', 'in', [...singleChunk]);
+      }
+    } else if (partition.kind === 'keyword') {
+      query = query.where(keywordMatchSql!);
+    } else {
+      if (keywordMatchSql !== undefined) {
+        query = query.where(sql<SqlBool>`NOT (${keywordMatchSql})`);
+      }
+      query = query.where('user_id', 'in', [...partition.chunk]);
+    }
+
+    if (withCategoryFilter && categoryFilter !== undefined) {
+      if (categoryFilter.kind === 'not_in') {
+        query = query.where('category', 'not in', categoryFilter.values);
+      } else {
+        query = query.where('category', '=', categoryFilter.values[0]!);
+      }
+    }
+
+    if (lastItem !== undefined) {
+      query = query.where((eb) =>
+        eb.or([
+          eb('created_at', '<', lastItem.created_at),
+          eb.and([eb('created_at', '=', lastItem.created_at), eb('_id', '<', lastItem._id)])
+        ])
+      );
+    }
+
+    return query;
   }
 
   async create({
@@ -291,115 +387,188 @@ export class OceanBaseOpsEventRepository
       maxLimit: PaginationPageSizeLimit
     });
 
-    const buildBase = (withCategoryFilter: boolean) => {
-      let query = db
-        .selectFrom(OpsEventTableName)
-        .where('domain', '=', validDomain)
-        .where('created_at', '>=', validSince)
-        .where(sql<SqlBool>`\`expire_at\` > UTC_TIMESTAMP(3)`);
+    const hasKeyword = trimmedKeyword !== undefined && trimmedKeyword.length > 0;
+    // 显式 IS NOT NULL 守卫可空列，防止 SQL 三值逻辑下 NOT(keywordMatchSql) 对 NULL 列评估为 UNKNOWN 漏行。
+    const keywordMatchSql = hasKeyword
+      ? (() => {
+          const likePattern = `%${escapeSqlLikePattern(trimmedKeyword)}%`;
+          return sql<SqlBool>`(
+            (\`resource_id\` IS NOT NULL AND LOWER(\`resource_id\`) LIKE LOWER(${likePattern}) ESCAPE '\\\\')
+            OR (\`source_id\` IS NOT NULL AND LOWER(\`source_id\`) LIKE LOWER(${likePattern}) ESCAPE '\\\\')
+            OR LOWER(\`message\`) LIKE LOWER(${likePattern}) ESCAPE '\\\\'
+          )`;
+        })()
+      : undefined;
+    const userIdChunks =
+      normalizedMatchedUserIds.length > 0 ? this.chunkBatch(normalizedMatchedUserIds) : [];
 
-      if (validLevel !== undefined) {
-        query = query.where('level', '=', validLevel);
-      }
-      if (validOperation !== undefined) {
-        query = query.where('operation', '=', validOperation);
-      }
-      if (trimmedTeamId !== undefined && trimmedTeamId.length > 0) {
-        query = query.where('team_id', '=', trimmedTeamId);
-      }
-      if (trimmedResourceId !== undefined && trimmedResourceId.length > 0) {
-        query = query.where('resource_id', '=', trimmedResourceId);
+    const buildBase = (
+      withCategoryFilter: boolean,
+      partition?: OpsEventPartition,
+      lastItem?: { _id: string; created_at: Date }
+    ) =>
+      this.buildPageBaseQuery({
+        db,
+        validDomain,
+        validSince,
+        validLevel,
+        validOperation,
+        trimmedTeamId,
+        trimmedResourceId,
+        keywordMatchSql,
+        singleChunk: userIdChunks[0],
+        categoryFilter,
+        withCategoryFilter,
+        partition,
+        lastItem
+      });
+
+    const rowColumns = [
+      '_id',
+      'schema_version',
+      'domain',
+      'created_at',
+      'expire_at',
+      'level',
+      'operation',
+      'category',
+      'resource_type',
+      'resource_id',
+      'source_type',
+      'source_id',
+      'team_id',
+      'user_id',
+      'message',
+      'trace_id',
+      'detail'
+    ] as const;
+
+    if (userIdChunks.length <= 1) {
+      const [[totalRow, rows], categoryRows] = await this.runReadPair({
+        tx,
+        runFirst: () =>
+          this.runReadPair({
+            tx,
+            runFirst: () =>
+              buildBase(true)
+                .select(sql<string>`COUNT(*)`.as('total'))
+                .executeTakeFirst(),
+            runSecond: () =>
+              buildBase(true)
+                .select(rowColumns)
+                .orderBy('created_at', 'desc')
+                .orderBy('_id', 'desc')
+                .limit(safeLimit)
+                .offset(safeOffset)
+                .execute()
+          }),
+        runSecond: () =>
+          buildBase(false)
+            .select(['category', sql<string>`COUNT(*)`.as('count')])
+            .groupBy('category')
+            .execute()
+      });
+
+      const categoryCountMap = new Map<OpsEventDomainCategoryMap[D], number>();
+      for (const rawRow of categoryRows) {
+        const parsedCategory = codec.parseCategoryGroupRow(rawRow.category, Number(rawRow.count));
+        categoryCountMap.set(
+          parsedCategory.category,
+          (categoryCountMap.get(parsedCategory.category) ?? 0) + parsedCategory.count
+        );
       }
 
-      if (
-        (trimmedKeyword !== undefined && trimmedKeyword.length > 0) ||
-        normalizedMatchedUserIds.length > 0
-      ) {
-        query = query.where((eb) => {
-          const branches = [];
-          if (trimmedKeyword !== undefined && trimmedKeyword.length > 0) {
-            const likePattern = `%${escapeSqlLikePattern(trimmedKeyword)}%`;
-            branches.push(
-              sql<boolean>`LOWER(\`resource_id\`) LIKE LOWER(${likePattern}) ESCAPE '\\\\'`,
-              sql<boolean>`LOWER(\`source_id\`) LIKE LOWER(${likePattern}) ESCAPE '\\\\'`,
-              sql<boolean>`LOWER(\`message\`) LIKE LOWER(${likePattern}) ESCAPE '\\\\'`
-            );
-          }
-          if (normalizedMatchedUserIds.length > 0) {
-            for (const chunk of this.chunkBatch(normalizedMatchedUserIds)) {
-              branches.push(eb('user_id', 'in', [...chunk]));
-            }
-          }
-          return eb.or(branches);
-        });
+      return {
+        total: Number(totalRow?.total ?? 0),
+        list: this.parseList(rows.map(toReadCandidate)).filter(
+          (row): row is OpsEventByDomainDTO<D> => row.domain === domain
+        ),
+        summaryByCategory: sortCategoryCounts<D>(categoryCountMap)
+      };
+    }
+
+    const partitions: OpsEventPartition[] = [
+      ...(keywordMatchSql !== undefined ? [{ kind: 'keyword' as const }] : []),
+      ...userIdChunks.map((chunk) => ({ kind: 'userIds' as const, chunk }))
+    ];
+
+    let total = 0;
+    for (const partition of partitions) {
+      const totalRow = await buildBase(true, partition)
+        .select(sql<string>`COUNT(*)`.as('total'))
+        .executeTakeFirst();
+      total += Number(totalRow?.total ?? 0);
+    }
+
+    const categoryCountMap = new Map<OpsEventDomainCategoryMap[D], number>();
+    for (const partition of partitions) {
+      const categoryRows = await buildBase(false, partition)
+        .select(['category', sql<string>`COUNT(*)`.as('count')])
+        .groupBy('category')
+        .execute();
+      for (const rawRow of categoryRows) {
+        const parsedCategory = codec.parseCategoryGroupRow(rawRow.category, Number(rawRow.count));
+        categoryCountMap.set(
+          parsedCategory.category,
+          (categoryCountMap.get(parsedCategory.category) ?? 0) + parsedCategory.count
+        );
       }
+    }
 
-      if (withCategoryFilter && categoryFilter !== undefined) {
-        if (categoryFilter.kind === 'not_in') {
-          query = query.where('category', 'not in', categoryFilter.values);
-        } else {
-          query = query.where('category', '=', categoryFilter.values[0]!);
-        }
-      }
+    if (total === 0 || safeOffset >= total) {
+      return {
+        total,
+        list: [],
+        summaryByCategory: sortCategoryCounts<D>(categoryCountMap)
+      };
+    }
 
-      return query;
-    };
-
-    const [[totalRow, rows], categoryRows] = await this.runReadPair({
-      tx,
-      runFirst: () =>
-        this.runReadPair({
-          tx,
-          runFirst: () =>
-            buildBase(true)
-              .select(sql<string>`COUNT(*)`.as('total'))
-              .executeTakeFirst(),
-          runSecond: () =>
-            buildBase(true)
-              .select([
-                '_id',
-                'schema_version',
-                'domain',
-                'created_at',
-                'expire_at',
-                'level',
-                'operation',
-                'category',
-                'resource_type',
-                'resource_id',
-                'source_type',
-                'source_id',
-                'team_id',
-                'user_id',
-                'message',
-                'trace_id',
-                'detail'
-              ])
-              .orderBy('created_at', 'desc')
-              .orderBy('_id', 'desc')
-              .limit(safeLimit)
-              .offset(safeOffset)
-              .execute()
-        }),
-      runSecond: () =>
-        buildBase(false)
-          .select(['category', sql<string>`COUNT(*)`.as('count')])
-          .groupBy('category')
+    const keyRows = await mergeSortedPartitionWindow<
+      OpsEventPartition,
+      { _id: string; created_at: Date }
+    >({
+      partitions,
+      offset: safeOffset,
+      limit: safeLimit,
+      batchSize: Math.min(
+        DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
+        Math.max(safeOffset + safeLimit, 50)
+      ),
+      compare: (a, b) =>
+        b.created_at.getTime() - a.created_at.getTime() || compareUtf8Bin(b._id, a._id),
+      getKey: (item) => item._id,
+      fetchBatch: ({ partition, lastItem, limit: batchLimit }) =>
+        buildBase(true, partition, lastItem)
+          .select(['_id', 'created_at'])
+          .orderBy('created_at', 'desc')
+          .orderBy('_id', 'desc')
+          .limit(batchLimit)
           .execute()
     });
 
-    const categoryCountMap = new Map<OpsEventDomainCategoryMap[D], number>();
-    for (const rawRow of categoryRows) {
-      const parsedCategory = codec.parseCategoryGroupRow(rawRow.category, Number(rawRow.count));
-      categoryCountMap.set(
-        parsedCategory.category,
-        (categoryCountMap.get(parsedCategory.category) ?? 0) + parsedCategory.count
-      );
+    const winningIds = keyRows.map((row) => row._id);
+    const byId = new Map<string, SelectedOpsEventRow>();
+    for (const idChunk of this.chunkBatch(winningIds)) {
+      const rows = await db
+        .selectFrom(OpsEventTableName)
+        .select(rowColumns)
+        .where('_id', 'in', [...idChunk])
+        .execute();
+      for (const row of rows) {
+        byId.set(row._id, row);
+      }
+    }
+    const orderedRows: SelectedOpsEventRow[] = [];
+    for (const id of winningIds) {
+      const row = byId.get(id);
+      if (row !== undefined) {
+        orderedRows.push(row);
+      }
     }
 
     return {
-      total: Number(totalRow?.total ?? 0),
-      list: this.parseList(rows.map(toReadCandidate)).filter(
+      total,
+      list: this.parseList(orderedRows.map(toReadCandidate)).filter(
         (row): row is OpsEventByDomainDTO<D> => row.domain === domain
       ),
       summaryByCategory: sortCategoryCounts<D>(categoryCountMap)

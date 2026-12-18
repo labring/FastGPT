@@ -20,7 +20,6 @@ import {
   createMockOceanBaseKysely,
   createMongoTestHarness,
   createOceanBaseTestHarness,
-  getCurrentMongoServerTime,
   getMongoServerTime,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
@@ -42,6 +41,7 @@ import {
   OpsPerfEventTableName,
   type OpsPerfEventsDatabase
 } from '../../../../db/repos/opsPerfEvent/oceanbase/table';
+import { getDbServerNow as getSharedDbServerNow, parseJsonIfStr } from '../contractHelpers';
 
 const createFutureExpireAt = (baseTime: Date = new Date(), days = 7): Date =>
   new Date(baseTime.getTime() + days * 24 * 3600_000);
@@ -188,18 +188,12 @@ describe('OpsPerfEventRepository live contract (MongoDB + OceanBase shared mode)
           datasource: 'log'
         });
 
-      const getDbServerNow = async (): Promise<Date> => {
-        if (backend.dialect === 'mongo') {
-          return getCurrentMongoServerTime(opsPerfEventMongoCollection);
-        }
-        const row = await sql<{ now: Date }>`SELECT UTC_TIMESTAMP(3) AS \`now\``.execute(
-          getObLogDb()
-        );
-        return row.rows[0]!.now;
-      };
-
-      const parseJsonIfStr = (value: unknown): unknown =>
-        typeof value === 'string' ? JSON.parse(value) : value;
+      const getDbServerNow = () =>
+        getSharedDbServerNow({
+          dialect: backend.dialect,
+          mongoCollection: opsPerfEventMongoCollection,
+          getObDb: getObLogDb
+        });
 
       beforeAll(async () => {
         ctx = await backend.setup();

@@ -44,7 +44,6 @@ import {
   createMockOceanBaseKysely,
   createMongoTestHarness,
   createOceanBaseTestHarness,
-  getCurrentMongoServerTime,
   getMongoServerTime,
   inspectMongoExplainResult,
   type ContractBackendContext
@@ -65,6 +64,7 @@ import {
   TeamAuditTableName,
   type TeamAuditsDatabase
 } from '../../../../db/repos/teamAudit/oceanbase/table';
+import { getDbServerNow as getSharedDbServerNow } from '../contractHelpers';
 import {
   TeamAuditCollectionName,
   teamAuditMongoCollection,
@@ -219,15 +219,12 @@ describe('TeamAuditRepository live contract (MongoDB + OceanBase shared mode)', 
           datasource: 'log'
         });
 
-      const getDbServerNow = async (): Promise<Date> => {
-        if (backend.dialect === 'mongo') {
-          return getCurrentMongoServerTime(teamAuditMongoCollection);
-        }
-        const row = await sql<{ now: Date }>`SELECT UTC_TIMESTAMP(3) AS \`now\``.execute(
-          getObLogDb()
-        );
-        return row.rows[0]!.now;
-      };
+      const getDbServerNow = () =>
+        getSharedDbServerNow({
+          dialect: backend.dialect,
+          mongoCollection: teamAuditMongoCollection,
+          getObDb: getObLogDb
+        });
 
       beforeAll(async () => {
         ctx = await backend.setup();
@@ -874,6 +871,207 @@ describe('TeamAuditRepository live contract (MongoDB + OceanBase shared mode)', 
             ids: Array.from({ length: MAX_TEAM_AUDIT_IDS_BATCH_LIMIT + 1 }, () => createEntityId())
           })
         ).rejects.toThrow(RangeError);
+      });
+
+      it('bounds >CHUNK_SIZE (2500) tmbIds across admin and team counts, ID snapshots, and tie-break pagination', async () => {
+        const teamId = createEntityId();
+        const tmbIds = Array.from({ length: 2500 }, () => createEntityId());
+        const mChunk0 = tmbIds[0]!;
+        const mChunk1 = tmbIds[500]!;
+        const mChunk2 = tmbIds[1001]!;
+        const mChunk4a = tmbIds[2498]!;
+        const mChunk4b = tmbIds[2499]!;
+        const mExcluded = createEntityId();
+
+        const dateStart = new Date('2026-05-10T00:00:00.000Z');
+        const dateEnd = new Date('2026-05-10T23:59:59.999Z');
+        const tOlder = new Date('2026-05-10T09:00:00.000Z');
+        const tTie = new Date('2026-05-10T12:00:00.000Z');
+        const tNewer = new Date('2026-05-10T15:00:00.000Z');
+
+        const idPrefix = new Types.ObjectId().toHexString().slice(0, 8);
+        const tieLowId = `${idPrefix}0000000000000001`;
+        const tieMidId = `${idPrefix}0000000000000002`;
+        const tieHighId = `${idPrefix}0000000000000003`;
+
+        const teamOldest = await repo.create({
+          data: {
+            teamId,
+            tmbId: mChunk1,
+            timestamp: tOlder,
+            event: AuditEventEnum.LOGIN
+          }
+        });
+        const teamTieLow = await repo.create({
+          data: {
+            _id: tieLowId,
+            teamId,
+            tmbId: mChunk0,
+            timestamp: tTie,
+            event: AuditEventEnum.LOGIN
+          }
+        });
+        const teamTieMid = await repo.create({
+          data: {
+            _id: tieMidId,
+            teamId,
+            tmbId: mChunk2,
+            timestamp: tTie,
+            event: AuditEventEnum.LOGIN
+          }
+        });
+        const teamTieHigh = await repo.create({
+          data: {
+            _id: tieHighId,
+            teamId,
+            tmbId: mChunk4a,
+            timestamp: tTie,
+            event: AuditEventEnum.LOGIN
+          }
+        });
+        const teamNewest = await repo.create({
+          data: {
+            teamId,
+            tmbId: mChunk4b,
+            timestamp: tNewer,
+            event: AuditEventEnum.LOGIN
+          }
+        });
+        await repo.create({
+          data: {
+            teamId,
+            tmbId: mExcluded,
+            timestamp: tNewer,
+            event: AuditEventEnum.LOGIN
+          }
+        });
+
+        const expectedTeamIds = [
+          teamNewest._id,
+          teamTieHigh._id,
+          teamTieMid._id,
+          teamTieLow._id,
+          teamOldest._id
+        ];
+        expect(await repo.countTeamLogs({ teamId, dateStart, dateEnd, tmbIds })).toBe(5);
+        expect(await repo.findTeamLogIds({ teamId, dateStart, dateEnd, tmbIds })).toEqual(
+          expectedTeamIds
+        );
+
+        const teamPage1 = await repo.findTeamPage({
+          teamId,
+          dateStart,
+          dateEnd,
+          tmbIds,
+          offset: 0,
+          limit: 2
+        });
+        const teamPage2 = await repo.findTeamPage({
+          teamId,
+          dateStart,
+          dateEnd,
+          tmbIds,
+          offset: 2,
+          limit: 2
+        });
+        const teamPage3 = await repo.findTeamPage({
+          teamId,
+          dateStart,
+          dateEnd,
+          tmbIds,
+          offset: 4,
+          limit: 2
+        });
+        expect(teamPage1.total).toBe(5);
+        expect([...teamPage1.list, ...teamPage2.list, ...teamPage3.list].map((r) => r._id)).toEqual(
+          expectedTeamIds
+        );
+
+        const adminTieLowId = `${idPrefix}0000000000000011`;
+        const adminTieHighId = `${idPrefix}0000000000000012`;
+        const adminOldest = await repo.create({
+          data: {
+            teamId,
+            tmbId: mChunk2,
+            timestamp: tOlder,
+            event: AdminAuditEventEnum.ADMIN_LOGIN
+          }
+        });
+        const adminTieLow = await repo.create({
+          data: {
+            _id: adminTieLowId,
+            teamId,
+            tmbId: mChunk0,
+            timestamp: tTie,
+            event: AdminAuditEventEnum.ADMIN_LOGIN
+          }
+        });
+        const adminTieHigh = await repo.create({
+          data: {
+            _id: adminTieHighId,
+            teamId,
+            tmbId: mChunk4a,
+            timestamp: tTie,
+            event: AdminAuditEventEnum.ADMIN_LOGIN
+          }
+        });
+        const adminNewest = await repo.create({
+          data: {
+            teamId,
+            tmbId: mChunk4b,
+            timestamp: tNewer,
+            event: AdminAuditEventEnum.ADMIN_LOGIN
+          }
+        });
+        await repo.create({
+          data: {
+            teamId,
+            tmbId: mExcluded,
+            timestamp: tNewer,
+            event: AdminAuditEventEnum.ADMIN_LOGIN
+          }
+        });
+
+        const expectedAdminIdsByTs = [
+          adminNewest._id,
+          adminTieHigh._id,
+          adminTieLow._id,
+          adminOldest._id
+        ];
+        expect(await repo.countAdminLogs({ dateStart, dateEnd, tmbIds })).toBe(4);
+        expect(await repo.findAdminLogIds({ dateStart, dateEnd, tmbIds })).toEqual(
+          expectedAdminIdsByTs
+        );
+
+        const adminPage1 = await repo.findAdminPage({
+          dateStart,
+          dateEnd,
+          tmbIds,
+          offset: 0,
+          limit: 2
+        });
+        const adminPage2 = await repo.findAdminPage({
+          dateStart,
+          dateEnd,
+          tmbIds,
+          offset: 2,
+          limit: 2
+        });
+        expect(adminPage1.total).toBe(4);
+        expect([...adminPage1.list, ...adminPage2.list].map((r) => r._id)).toEqual(
+          expectedAdminIdsByTs
+        );
+
+        // 未传时间过滤时管理员分页按 _id DESC 归并排序
+        const expectedAdminIdsById = [...expectedAdminIdsByTs].sort((a, b) =>
+          a > b ? -1 : a < b ? 1 : 0
+        );
+        const adminNoDate1 = await repo.findAdminPage({ tmbIds, offset: 0, limit: 2 });
+        const adminNoDate2 = await repo.findAdminPage({ tmbIds, offset: 2, limit: 2 });
+        expect(adminNoDate1.total).toBe(4);
+        expect([...adminNoDate1.list, ...adminNoDate2.list].map((r) => r._id)).toEqual(
+          expectedAdminIdsById
+        );
       });
 
       it('normalizes legacy resources, null metadata, unrecognized events, and skips corrupted rows in lists', async () => {

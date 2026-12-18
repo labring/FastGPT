@@ -24,7 +24,6 @@ import {
   createMockOceanBaseKysely,
   createMongoTestHarness,
   createOceanBaseTestHarness,
-  getCurrentMongoServerTime,
   getMongoServerTime,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
@@ -45,6 +44,7 @@ import {
   OpsPerfBucketTableName,
   type OpsPerfBucketsDatabase
 } from '../../../../db/repos/opsPerfBucket/oceanbase/table';
+import { getDbServerNow as getSharedDbServerNow, parseJsonIfStr } from '../contractHelpers';
 
 const createFutureExpireAt = (baseTime: Date = new Date(), days = 90): Date =>
   new Date(baseTime.getTime() + days * 24 * 3600_000);
@@ -219,18 +219,12 @@ describe('OpsPerfBucketRepository live contract (MongoDB + OceanBase shared mode
           datasource: 'log'
         });
 
-      const getDbServerNow = async (): Promise<Date> => {
-        if (backend.dialect === 'mongo') {
-          return getCurrentMongoServerTime(opsPerfBucketMongoCollection);
-        }
-        const row = await sql<{ now: Date }>`SELECT UTC_TIMESTAMP(3) AS \`now\``.execute(
-          getObLogDb()
-        );
-        return row.rows[0]!.now;
-      };
-
-      const parseJsonIfStr = (value: unknown): unknown =>
-        typeof value === 'string' ? JSON.parse(value) : value;
+      const getDbServerNow = () =>
+        getSharedDbServerNow({
+          dialect: backend.dialect,
+          mongoCollection: opsPerfBucketMongoCollection,
+          getObDb: getObLogDb
+        });
 
       beforeAll(async () => {
         ctx = await backend.setup();
@@ -481,6 +475,119 @@ describe('OpsPerfBucketRepository live contract (MongoDB + OceanBase shared mode
         expect(Object.hasOwn(updatedHistRows[0]!.stages.vectorRecall!, 'hist')).toBe(false);
         expect(updatedHistRows[0]!.stages.fullTextRecall!.hist).toEqual({ '2': 1 });
 
+        // 同阶段连续多批：先正增量建立 hist，再依次省略 / 传 {} / 全零，均保留既有 hist 且不抛错，随后再累加正增量
+        const multiBatchDimKey = 'stage-hist-multi-batch';
+        await repo.mergeBucketIncrements({
+          items: [
+            {
+              domain: 'dataset.search',
+              granularity: '1h',
+              bucketTime: hour3,
+              expireAt: createFutureExpireAt(hour3),
+              dimKey: multiBatchDimKey,
+              dims: searchDims,
+              total: { count: 1, errorCount: 0, sumMs: 10, maxMs: 10, hist: { '2': 1 } },
+              stages: {
+                vectorRecall: { count: 1, errorCount: 0, sumMs: 10, maxMs: 10, hist: { '2': 1 } },
+                fullTextRecall: { count: 1, errorCount: 0, sumMs: 5, maxMs: 5 }
+              },
+              metrics: {}
+            }
+          ]
+        });
+        const emptyStageHistBatches: Array<
+          Extract<MergeOpsPerfBucketItemWriteInput, { domain: 'dataset.search' }>['stages']
+        > = [
+          {
+            vectorRecall: { count: 1, errorCount: 0, sumMs: 12, maxMs: 12 },
+            fullTextRecall: { count: 1, errorCount: 0, sumMs: 6, maxMs: 6 }
+          },
+          {
+            vectorRecall: { count: 1, errorCount: 0, sumMs: 14, maxMs: 14, hist: {} },
+            fullTextRecall: { count: 1, errorCount: 0, sumMs: 7, maxMs: 7, hist: {} }
+          },
+          {
+            vectorRecall: { count: 1, errorCount: 0, sumMs: 16, maxMs: 16, hist: { '1': 0 } },
+            fullTextRecall: { count: 1, errorCount: 0, sumMs: 8, maxMs: 8, hist: { '1': 0 } }
+          }
+        ];
+        for (const nextStages of emptyStageHistBatches) {
+          await repo.mergeBucketIncrements({
+            items: [
+              {
+                domain: 'dataset.search',
+                granularity: '1h',
+                bucketTime: hour3,
+                expireAt: createFutureExpireAt(hour3),
+                dimKey: multiBatchDimKey,
+                dims: searchDims,
+                total: { count: 1, errorCount: 0, sumMs: 15, maxMs: 15 },
+                stages: nextStages,
+                metrics: {}
+              }
+            ]
+          });
+        }
+        const midMultiRows = await repo.findByDomainSince({
+          domain: 'dataset.search',
+          granularity: '1h',
+          startTime: hour3
+        });
+        const midMulti = midMultiRows.find((b) => b.dimKey === multiBatchDimKey);
+        expect(midMulti?.stages.vectorRecall).toEqual({
+          count: 4,
+          errorCount: 0,
+          sumMs: 52,
+          maxMs: 16,
+          hist: { '2': 1 }
+        });
+        expect(midMulti?.stages.fullTextRecall).toEqual({
+          count: 4,
+          errorCount: 0,
+          sumMs: 26,
+          maxMs: 8
+        });
+        expect(Object.hasOwn(midMulti!.stages.fullTextRecall!, 'hist')).toBe(false);
+
+        await repo.mergeBucketIncrements({
+          items: [
+            {
+              domain: 'dataset.search',
+              granularity: '1h',
+              bucketTime: hour3,
+              expireAt: createFutureExpireAt(hour3),
+              dimKey: multiBatchDimKey,
+              dims: searchDims,
+              total: { count: 1, errorCount: 0, sumMs: 20, maxMs: 20, hist: { '3': 1 } },
+              stages: {
+                vectorRecall: { count: 1, errorCount: 0, sumMs: 20, maxMs: 20, hist: { '3': 1 } },
+                fullTextRecall: { count: 1, errorCount: 0, sumMs: 9, maxMs: 9, hist: { '4': 2 } }
+              },
+              metrics: {}
+            }
+          ]
+        });
+        const finalMultiRows = await repo.findByDomainSince({
+          domain: 'dataset.search',
+          granularity: '1h',
+          startTime: hour3
+        });
+        const finalMulti = finalMultiRows.find((b) => b.dimKey === multiBatchDimKey);
+        expect(finalMulti?.stages.vectorRecall).toEqual({
+          count: 5,
+          errorCount: 0,
+          sumMs: 72,
+          maxMs: 20,
+          hist: { '2': 1, '3': 1 }
+        });
+        expect(finalMulti?.stages.fullTextRecall).toEqual({
+          count: 5,
+          errorCount: 0,
+          sumMs: 35,
+          maxMs: 9,
+          hist: { '4': 2 }
+        });
+
         if (backend.dialect === 'oceanbase') {
           await ctx.insertRawRow({
             table: OpsPerfBucketCollectionName,
@@ -505,7 +612,69 @@ describe('OpsPerfBucketRepository live contract (MongoDB + OceanBase shared mode
             granularity: '1h',
             startTime: hour3
           });
-          expect(activeOnly.map((b) => b.dimKey)).toEqual(['stage-hist-omitted']);
+          expect(activeOnly.map((b) => b.dimKey).sort()).toEqual(
+            ['stage-hist-multi-batch', 'stage-hist-omitted'].sort()
+          );
+
+          // 同唯一业务键存在未清理过期行时：同事务清理旧行并用新过期时间与新统计重建，不累加过期计数
+          const replacementExpireAt = createFutureExpireAt(hour3, 2);
+          await repo.mergeBucketIncrements({
+            items: [
+              {
+                domain: 'dataset.search',
+                granularity: '1h',
+                bucketTime: hour3,
+                expireAt: replacementExpireAt,
+                dimKey: 'expired-bucket-before-purge',
+                dims: searchDims,
+                total: { count: 2, errorCount: 0, sumMs: 50, maxMs: 30, hist: { '4': 2 } },
+                stages: {},
+                metrics: {}
+              }
+            ]
+          });
+          const afterReplace = await repo.findByDomainSince({
+            domain: 'dataset.search',
+            granularity: '1h',
+            startTime: hour3
+          });
+          const replaced = afterReplace.find((b) => b.dimKey === 'expired-bucket-before-purge');
+          expect(replaced).toBeDefined();
+          expect(replaced?.expireAt).toEqual(replacementExpireAt);
+          expect(replaced?.total).toEqual({
+            count: 2,
+            errorCount: 0,
+            sumMs: 50,
+            maxMs: 30,
+            hist: { '4': 2 }
+          });
+
+          // 再次合入有效桶时保留有效桶的首次 expireAt
+          await repo.mergeBucketIncrements({
+            items: [
+              {
+                domain: 'dataset.search',
+                granularity: '1h',
+                bucketTime: hour3,
+                expireAt: createFutureExpireAt(hour3, 5),
+                dimKey: 'expired-bucket-before-purge',
+                dims: searchDims,
+                total: { count: 1, errorCount: 0, sumMs: 10, maxMs: 10, hist: { '1': 1 } },
+                stages: {},
+                metrics: {}
+              }
+            ]
+          });
+          const afterSecondMerge = await repo.findByDomainSince({
+            domain: 'dataset.search',
+            granularity: '1h',
+            startTime: hour3
+          });
+          const mergedReplaced = afterSecondMerge.find(
+            (b) => b.dimKey === 'expired-bucket-before-purge'
+          );
+          expect(mergedReplaced?.expireAt).toEqual(replacementExpireAt);
+          expect(mergedReplaced?.total.count).toBe(3);
         }
 
         // 2. 点路径 / 原型污染键与非法日期原子预校验：整批拒绝且第一条不得部分落盘

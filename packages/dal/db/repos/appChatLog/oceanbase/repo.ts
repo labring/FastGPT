@@ -1,12 +1,19 @@
 import { createHash } from 'node:crypto';
-import { sql, type Kysely, type RawBuilder } from 'kysely';
+import { sql, type Kysely, type RawBuilder, type SqlBool } from 'kysely';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { AppLogTimespanEnum } from '@fastgpt/global/core/app/logs/constants';
 import { ChatSourceEnum } from '@fastgpt/global/core/chat/constants';
 import { ChatSourceReadSchema } from '@fastgpt/global/core/chat/schema';
 import { isDbUniqueConflictError } from '../../../errors';
-import { OceanBaseRepositoryBase } from '../../../oceanbase/base';
-import { runInOceanBaseWriteTx } from '../../../oceanbase/helpers';
+import {
+  DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
+  OceanBaseRepositoryBase
+} from '../../../oceanbase/base';
+import {
+  compareUtf8Bin,
+  mergeSortedPartitionWindow,
+  runInOceanBaseWriteTx
+} from '../../../oceanbase/helpers';
 import { clampQueryLimit, clampQueryOffset, dedupeNonEmptyStrings } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbWriteOptions } from '../../../types';
@@ -129,6 +136,8 @@ const buildDashboardBucketDateSql = ({
   return sql<string>`DATE_FORMAT(${localDt}, '%Y-%m-%d')`;
 };
 
+type AggregateUserPartition = { kind: 'search' } | { kind: 'userIds'; chunk: readonly string[] };
+
 /** AppChatLog 仓储的 OceanBase 策略实现（路由至 `log` 数据源）。 */
 export class OceanBaseAppChatLogRepository
   extends OceanBaseRepositoryBase<
@@ -145,6 +154,62 @@ export class OceanBaseAppChatLogRepository
       datasource: 'log',
       runtime
     });
+  }
+
+  private buildAggregateUsersPartitionQuery({
+    db,
+    normalizedTeamId,
+    normalizedAppId,
+    dateStart,
+    dateEnd,
+    sources,
+    likeSql,
+    singleChunk,
+    partition
+  }: {
+    db: Kysely<AppChatLogsDatabase>;
+    normalizedTeamId: string;
+    normalizedAppId: string;
+    dateStart: Date;
+    dateEnd: Date;
+    sources?: readonly string[];
+    likeSql?: RawBuilder<SqlBool>;
+    singleChunk?: readonly string[];
+    partition?: AggregateUserPartition;
+  }) {
+    const rawSourceExpr = sql<string>`COALESCE(\`publish_source_type\`, \`source\`)`;
+    let query = db
+      .selectFrom(AppChatLogTableName)
+      .where('team_id', '=', normalizedTeamId)
+      .where('app_id', '=', normalizedAppId)
+      .where('update_time', '>=', dateStart)
+      .where('update_time', '<=', dateEnd)
+      .where('user_id', '>', '');
+
+    if (sources !== undefined) {
+      query = query.where(buildSourcePredicateSql(sources));
+    }
+
+    if (partition === undefined) {
+      if (likeSql !== undefined && singleChunk !== undefined) {
+        query = query.where((eb) => eb.or([likeSql, eb('user_id', 'in', [...singleChunk])]));
+      } else if (likeSql !== undefined) {
+        query = query.where(likeSql);
+      } else if (singleChunk !== undefined) {
+        query = query.where('user_id', 'in', [...singleChunk]);
+      }
+    } else if (partition.kind === 'search') {
+      query = query.where(likeSql!);
+    } else {
+      if (likeSql !== undefined) {
+        query = query.where(sql<SqlBool>`NOT (${likeSql})`);
+      }
+      query = query.where('user_id', 'in', [...partition.chunk]);
+    }
+
+    return query
+      .select(['user_id', rawSourceExpr.as('raw_source'), sql<string>`COUNT(*)`.as('cnt')])
+      .groupBy(['user_id', rawSourceExpr]);
   }
 
   private async updateRoundMetricsById({
@@ -419,84 +484,130 @@ export class OceanBaseAppChatLogRepository
     });
 
     const trimmedSearch = userIdSearch?.trim();
+    const hasSearch = trimmedSearch !== undefined && trimmedSearch.length > 0;
     const dedupedMatchedUserIds =
       matchedUserIds !== undefined ? dedupeNonEmptyStrings(matchedUserIds) : [];
 
-    if (
-      (trimmedSearch === undefined || trimmedSearch.length === 0) &&
-      matchedUserIds !== undefined &&
-      dedupedMatchedUserIds.length === 0
-    ) {
+    if (!hasSearch && matchedUserIds !== undefined && dedupedMatchedUserIds.length === 0) {
       return { list: [], total: 0 };
     }
 
-    const buildFilteredQuery = () => {
-      let query = db
-        .selectFrom(AppChatLogTableName)
-        .where('team_id', '=', normalizedTeamId)
-        .where('app_id', '=', normalizedAppId)
-        .where('update_time', '>=', parsedRange.dateStart)
-        .where('update_time', '<=', parsedRange.dateEnd)
-        .where('user_id', '>', '');
+    const likeSql = hasSearch
+      ? (() => {
+          const likePattern = `%${escapeSqlLikePattern(trimmedSearch)}%`;
+          return sql<SqlBool>`LOWER(\`user_id\`) LIKE LOWER(${likePattern}) ESCAPE '\\\\'`;
+        })()
+      : undefined;
+    const userIdChunks =
+      dedupedMatchedUserIds.length > 0 ? this.chunkBatch(dedupedMatchedUserIds) : [];
 
-      if (sources !== undefined) {
-        query = query.where(buildSourcePredicateSql(sources));
-      }
+    const buildGroupedPartition = (partition?: AggregateUserPartition) =>
+      this.buildAggregateUsersPartitionQuery({
+        db,
+        normalizedTeamId,
+        normalizedAppId,
+        dateStart: parsedRange.dateStart,
+        dateEnd: parsedRange.dateEnd,
+        sources,
+        likeSql,
+        singleChunk: userIdChunks[0],
+        partition
+      });
 
-      if (trimmedSearch !== undefined && trimmedSearch.length > 0) {
-        const likePattern = `%${escapeSqlLikePattern(trimmedSearch)}%`;
-        const likeSql = sql<boolean>`LOWER(\`user_id\`) LIKE LOWER(${likePattern}) ESCAPE '\\\\'`;
-        if (dedupedMatchedUserIds.length > 0) {
-          const userIdChunks = this.chunkBatch(dedupedMatchedUserIds);
-          query = query.where((eb) =>
-            eb.or([likeSql, ...userIdChunks.map((chunk) => eb('user_id', 'in', [...chunk]))])
-          );
-        } else {
-          query = query.where(likeSql);
-        }
-      } else if (matchedUserIds !== undefined) {
-        const userIdChunks = this.chunkBatch(dedupedMatchedUserIds);
-        query = query.where((eb) =>
-          eb.or(userIdChunks.map((chunk) => eb('user_id', 'in', [...chunk])))
-        );
-      }
+    if (userIdChunks.length <= 1) {
+      const groupedBase = buildGroupedPartition();
+      const [totalRow, rows] = await this.runReadPair({
+        tx,
+        runFirst: () =>
+          db
+            .selectFrom(groupedBase.as('grouped_users'))
+            .select(sql<string>`COUNT(*)`.as('total'))
+            .executeTakeFirst(),
+        runSecond: () =>
+          db
+            .selectFrom(groupedBase.as('grouped_users'))
+            .select(['user_id', 'raw_source', 'cnt'])
+            .orderBy('cnt', 'desc')
+            .orderBy('user_id', 'asc')
+            .orderBy('raw_source', 'asc')
+            .limit(safeLimit)
+            .offset(safeOffset)
+            .execute()
+      });
 
-      return query;
-    };
+      const mapped = rows.map((row) => ({
+        userId: row.user_id,
+        source: row.raw_source,
+        count: Number(row.cnt)
+      }));
 
-    const rawSourceExpr = sql<string>`COALESCE(\`publish_source_type\`, \`source\`)`;
-    const groupedBase = buildFilteredQuery()
-      .select(['user_id', rawSourceExpr.as('raw_source'), sql<string>`COUNT(*)`.as('cnt')])
-      .groupBy(['user_id', rawSourceExpr]);
+      return {
+        list: this.parseList(mapped, AppChatLogUserStatReadSchema),
+        total: Number(totalRow?.total ?? 0)
+      };
+    }
 
-    const [totalRow, rows] = await this.runReadPair({
-      tx,
-      runFirst: () =>
-        db
-          .selectFrom(groupedBase.as('grouped_users'))
-          .select(sql<string>`COUNT(*)`.as('total'))
-          .executeTakeFirst(),
-      runSecond: () =>
-        db
-          .selectFrom(groupedBase.as('grouped_users'))
+    const partitions: AggregateUserPartition[] = [
+      ...(likeSql !== undefined ? [{ kind: 'search' as const }] : []),
+      ...userIdChunks.map((chunk) => ({ kind: 'userIds' as const, chunk }))
+    ];
+
+    let total = 0;
+    for (const partition of partitions) {
+      const totalRow = await db
+        .selectFrom(buildGroupedPartition(partition).as('grouped_users'))
+        .select(sql<string>`COUNT(*)`.as('total'))
+        .executeTakeFirst();
+      total += Number(totalRow?.total ?? 0);
+    }
+
+    if (total === 0 || safeOffset >= total) {
+      return { list: [], total };
+    }
+
+    const mergedRows = await mergeSortedPartitionWindow<
+      AggregateUserPartition,
+      { user_id: string; raw_source: string; cnt: number }
+    >({
+      partitions,
+      offset: safeOffset,
+      limit: safeLimit,
+      batchSize: Math.min(
+        DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
+        Math.max(safeOffset + safeLimit, 50)
+      ),
+      compare: (a, b) =>
+        b.cnt - a.cnt ||
+        compareUtf8Bin(a.user_id, b.user_id) ||
+        compareUtf8Bin(a.raw_source, b.raw_source),
+      getKey: (item) => `${item.user_id}\0${item.raw_source}`,
+      fetchBatch: async ({ partition, fetchedCount, limit: batchLimit }) => {
+        const chunkRows = await db
+          .selectFrom(buildGroupedPartition(partition).as('grouped_users'))
           .select(['user_id', 'raw_source', 'cnt'])
           .orderBy('cnt', 'desc')
           .orderBy('user_id', 'asc')
           .orderBy('raw_source', 'asc')
-          .limit(safeLimit)
-          .offset(safeOffset)
-          .execute()
+          .limit(batchLimit)
+          .offset(fetchedCount)
+          .execute();
+        return chunkRows.map((row) => ({
+          user_id: row.user_id,
+          raw_source: row.raw_source,
+          cnt: Number(row.cnt)
+        }));
+      }
     });
 
-    const mapped = rows.map((row) => ({
+    const mapped = mergedRows.map((row) => ({
       userId: row.user_id,
       source: row.raw_source,
-      count: Number(row.cnt)
+      count: row.cnt
     }));
 
     return {
       list: this.parseList(mapped, AppChatLogUserStatReadSchema),
-      total: Number(totalRow?.total ?? 0)
+      total
     };
   }
 

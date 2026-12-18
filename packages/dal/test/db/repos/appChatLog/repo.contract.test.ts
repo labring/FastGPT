@@ -41,6 +41,7 @@ import {
   AppChatLogTableName,
   type AppChatLogsDatabase
 } from '../../../../db/repos/appChatLog/oceanbase/table';
+import { getDbServerNow as getSharedDbServerNow } from '../contractHelpers';
 
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
@@ -228,15 +229,12 @@ describe('AppChatLogRepository live contract (MongoDB + OceanBase shared mode)',
           datasource: 'log'
         });
 
-      const getDbServerNow = async (): Promise<Date> => {
-        if (backend.dialect === 'mongo') {
-          return getCurrentMongoServerTime(appChatLogMongoCollection);
-        }
-        const row = await sql<{ now: Date }>`SELECT UTC_TIMESTAMP(3) AS \`now\``.execute(
-          getObLogDb()
-        );
-        return row.rows[0]!.now;
-      };
+      const getDbServerNow = () =>
+        getSharedDbServerNow({
+          dialect: backend.dialect,
+          mongoCollection: appChatLogMongoCollection,
+          getObDb: getObLogDb
+        });
 
       const insertRawChatLog = async (doc: {
         _id?: string;
@@ -631,6 +629,23 @@ describe('AppChatLogRepository live contract (MongoDB + OceanBase shared mode)',
         expect(longUsersPage.total).toBe(2);
         expect(longUsersPage.list.map((u) => u.userId).sort()).toEqual([longUidA, longUidB].sort());
         expect((await repo.getTotalStats({ teamId, appId: longAppId })).totalUsers).toBe(2);
+
+        // 两位共享 250 字符前缀的超长用户均必须独立判定为首聊（防止误按 191 前缀索引命中历史记录）
+        const longUsersChart = await repo.getChartAggregates({
+          teamId,
+          appId: longAppId,
+          dateStart: new Date(raceTime0.getTime() - 60_000),
+          dateEnd: new Date(raceTime0.getTime() + 60_000),
+          offsetMilliseconds: 0,
+          retentionOffsetMilliseconds: DAY_MS,
+          userTimespan: AppLogTimespanEnum.day,
+          sourceTimespan: AppLogTimespanEnum.day
+        });
+        expect(longUsersChart.userCounts).toHaveLength(1);
+        expect(longUsersChart.userCounts[0]).toMatchObject({
+          userCount: 2,
+          newUserCount: 2
+        });
       });
 
       it('increments latest bucket feedback by createTime/_id order, skips zero delta, and deletes scoped by app', async () => {
@@ -929,6 +944,70 @@ describe('AppChatLogRepository live contract (MongoDB + OceanBase shared mode)',
           list: [{ userId: 'null-publish-fallback-user', source: ChatSourceEnum.api, count: 1 }],
           total: 1
         });
+
+        // >CHUNK_SIZE (2500) matchedUserIds 与 userIdSearch 交集去重、跨片排序（cnt DESC, userId ASC, source ASC）及稳定分页
+        const chunkAppId = createEntityId();
+        const bulkMatchedUserIds = Array.from(
+          { length: 2500 },
+          (_, i) => `chunk-user-${String(i).padStart(4, '0')}`
+        );
+        const user0 = bulkMatchedUserIds[0]!;
+        const user1001 = bulkMatchedUserIds[1001]!;
+        const user2498 = `${bulkMatchedUserIds[2498]!}-kw-hit`;
+        bulkMatchedUserIds[2498] = user2498;
+        const user2499 = bulkMatchedUserIds[2499]!;
+        const searchOnlyTop = 'only-kw-hit-top';
+        const tBulk = new Date('2026-11-02T12:00:00.000Z');
+
+        for (const [uid, rounds] of [
+          [searchOnlyTop, 3],
+          [user2499, 2],
+          [user2498, 2],
+          [user1001, 2],
+          [user0, 2]
+        ] as const) {
+          for (let r = 0; r < rounds; r += 1) {
+            await insertRawChatLog({
+              teamId,
+              appId: chunkAppId,
+              chatId: `${uid}-chat-${r}`,
+              userId: uid,
+              source: ChatSourceEnum.online,
+              createTime: tBulk,
+              updateTime: tBulk
+            });
+          }
+        }
+
+        const chunkPage1 = await repo.aggregateUsers({
+          teamId,
+          appId: chunkAppId,
+          dateStart: start,
+          dateEnd: end,
+          userIdSearch: 'kw-hit',
+          matchedUserIds: bulkMatchedUserIds,
+          offset: 0,
+          limit: 2
+        });
+        const chunkPage2 = await repo.aggregateUsers({
+          teamId,
+          appId: chunkAppId,
+          dateStart: start,
+          dateEnd: end,
+          userIdSearch: 'kw-hit',
+          matchedUserIds: bulkMatchedUserIds,
+          offset: 2,
+          limit: 3
+        });
+        expect(chunkPage1.total).toBe(5);
+        expect(chunkPage2.total).toBe(5);
+        expect([...chunkPage1.list, ...chunkPage2.list]).toEqual([
+          { userId: searchOnlyTop, source: ChatSourceEnum.online, count: 3 },
+          { userId: user0, source: ChatSourceEnum.online, count: 2 },
+          { userId: user1001, source: ChatSourceEnum.online, count: 2 },
+          { userId: user2498, source: ChatSourceEnum.online, count: 2 },
+          { userId: user2499, source: ChatSourceEnum.online, count: 2 }
+        ]);
       });
 
       it('computes total stats, chart aggregates across timespans/retention/$unionWith, and deduplicated global dashboard stats', async () => {
