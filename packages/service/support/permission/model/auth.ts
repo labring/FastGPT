@@ -1,5 +1,6 @@
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { UserError } from '@fastgpt/global/common/error/utils';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import type { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import type { AIModelDataType } from '@fastgpt/global/core/ai/model/schema';
 import { isTeamModel } from '@fastgpt/global/core/ai/model/utils';
@@ -78,7 +79,8 @@ export const getAuthorizedModelIds = async ({
   handle: ModelHandle;
   includeInactive?: boolean;
 }): Promise<Set<string>> => {
-  const { teamId, tmbId } = actor;
+  const teamId = normalizeEntityId(String(actor.teamId));
+  const tmbId = normalizeEntityId(String(actor.tmbId));
   const isOutLink = actor.source === 'outLink';
   const hasManagePer = isOutLink ? false : (await getMemberAbility(actor)).hasManagePer;
 
@@ -166,20 +168,22 @@ export const authModels = async ({
   // 外链只代表发布者使用模型，不具备配置和授权能力。
   if (actor.source === 'outLink' && action !== 'use') return ids;
 
-  const handle = inputHandle ?? (await getTeamModelHandle({ teamId: actor.teamId }));
+  const normalizedTeamId = normalizeEntityId(String(actor.teamId));
+  const handle = inputHandle ?? (await getTeamModelHandle({ teamId: normalizedTeamId }));
 
   if (actor.source === 'outLink' || action === 'use') {
     const authorizedIds = await getAuthorizedModelIds({ actor, handle });
     return ids.filter((modelId) => !authorizedIds.has(modelId));
   }
 
+  const normalizedTmbId = normalizeEntityId(String(actor.tmbId));
   const { hasManagePer, hasModelCreatePer } = await getMemberAbility(actor);
   return ids.filter((modelId) => {
     const model = handle.findModelData({ modelId });
     if (!model) return true;
 
     if (isTeamModel(model)) {
-      const isOwner = model.tmbId === actor.tmbId;
+      const isOwner = model.tmbId === normalizedTmbId;
       return action === 'config' ? !(isOwner && hasModelCreatePer) : !isOwner;
     }
     // 系统模型配置只能由 root 修改；授权可由团队管理员维护。
@@ -210,7 +214,8 @@ export const assertAuthModels = async <T extends `${ModelTypeEnum}` = `${ModelTy
   handle: ModelHandle;
   models: Array<Extract<AIModelDataType, { type: T }>>;
 }> => {
-  const handle = inputHandle ?? (await getTeamModelHandle({ teamId: actor.teamId }));
+  const handle =
+    inputHandle ?? (await getTeamModelHandle({ teamId: normalizeEntityId(String(actor.teamId)) }));
   const deniedIds = await authModels({ actor, modelIds, action, handle });
   if (deniedIds.length > 0) {
     throw new UserError(action === 'config' ? ModelErrEnum.unExist : ModelErrEnum.unAuthModel);

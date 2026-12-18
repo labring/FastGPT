@@ -28,6 +28,7 @@ import { deleteTeamAllSkills } from '../../../../core/ai/skill/delete/processor'
 import { onDelAllApp } from './utils';
 import { deleteEvaluationsByTeamId } from '../../../../core/app/evaluation/delete';
 import { getLogger, LogCategories } from '../../../../common/logger';
+import { clearMemberModelsCache } from '../../../permission/model/cache';
 import { withTeamLock } from '../../lock';
 
 const logger = getLogger(LogCategories.MODULE.USER.TEAM);
@@ -123,6 +124,9 @@ export const teamDeleteProcessor: Processor<TeamDeleteJobData> = async (job) =>
       // 删除组织
       await injectRepo(OrgRepoToken).deleteByTeam({ teamId: normalizedTeamId });
       await injectRepo(OrgMemberRepoToken).deleteByTeam({ teamId: normalizedTeamId });
+
+      // 清理团队模型权限缓存
+      await clearMemberModelsCache({ teamId: normalizedTeamId });
 
       // 7. 删除成员 session 和成员信息
       const teamMemberRepo = injectRepo(TeamMemberRepoToken);
