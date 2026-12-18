@@ -14,7 +14,7 @@ import {
   ChatSourceTypeEnum,
   SUB_AGENT_RUN_STATUS_VALUES
 } from './constants';
-import { FlowNodeTypeEnum } from '../workflow/node/constant';
+import { FlowNodeTypeWriteSchema } from '../workflow/type/node';
 import { DispatchNodeResponseKeyEnum } from '../workflow/runtime/constants';
 import { AppSchemaTypeSchema } from '../app/type';
 import { VariableItemTypeSchema } from '../app/variable/type';
@@ -51,7 +51,7 @@ export const ChatHistoryItemResSchema = DispatchNodeResponseSchema.extend({
   nodeId: z.string(),
   id: z.string(),
   parentId: z.string().optional(),
-  moduleType: z.enum(FlowNodeTypeEnum),
+  moduleType: FlowNodeTypeWriteSchema,
   moduleName: z.string(),
   childResponseCount: z.number().optional()
 });

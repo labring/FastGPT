@@ -1,7 +1,9 @@
 import { mongo, Mongoose, Schema, Types, type PipelineStage } from 'mongoose';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { ChatRoleEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { DatasetSearchModeEnum } from '@fastgpt/global/core/dataset/constants';
 import {
   ChatHistoryItemResSchema,
   type ChatHistoryItemResType
@@ -29,7 +31,8 @@ import {
   ChatItemResponseItemReadSchema,
   ChatItemResponsePreviewItemReadSchema,
   ChatItemResponseReadSchema,
-  CreateChatItemResponseWriteSchema
+  CreateChatItemResponseWriteSchema,
+  type CreateChatItemResponseWriteInput
 } from '@fastgpt/dal/db/repos/chatItemResponse/repo.type';
 import {
   ChatItemResponseCollectionName,
@@ -38,8 +41,8 @@ import {
 } from '../../../../db/repos/chatItemResponse/mongo/schema';
 
 const makeNodeResponse = (
-  overrides: Partial<ChatHistoryItemResType> & Pick<ChatHistoryItemResType, 'id'>
-): ChatHistoryItemResType => ({
+  overrides: Partial<CreateChatItemResponseWriteInput['data']> & Pick<ChatHistoryItemResType, 'id'>
+): CreateChatItemResponseWriteInput['data'] => ({
   nodeId: overrides.id,
   moduleName: overrides.id,
   moduleType: FlowNodeTypeEnum.chatNode,
@@ -400,6 +403,208 @@ describe('ChatItemResponseRepository Phase 1A purity, schema & OceanBase guards'
         }).success
       ).toBe(false);
     }
+
+    // 同输入读宽写严对照：历史未知枚举（moduleType / agentPlanStatus / searchMode / historyPreview[].obj）读侧降级、写侧严格拒绝。
+    const sameInputUnknownEnums = {
+      id: 'resp-enum-boundary',
+      nodeId: 'node-enum-boundary',
+      moduleType: FlowNodeTypeEnum.datasetSearchNode,
+      moduleName: 'Dataset Search',
+      agentPlanStatus: 'future_plan_status',
+      searchMode: 'futureSearchMode',
+      historyPreview: [
+        { obj: ChatRoleEnum.Human, value: 'question' },
+        { obj: 'Tool', value: 'tool output' },
+        { obj: '', value: 'empty-role-dropped' },
+        'corrupt-entry'
+      ]
+    };
+
+    const readNormalized = ChatItemResponseItemReadSchema.parse({
+      _id: new Types.ObjectId(id),
+      chatItemDataId: 'ai-enum-boundary',
+      data: sameInputUnknownEnums
+    });
+    expect(readNormalized.data).toMatchObject({
+      id: 'resp-enum-boundary',
+      moduleType: FlowNodeTypeEnum.datasetSearchNode,
+      searchMode: UNKNOWN_ENUM_VALUE,
+      historyPreview: [
+        { obj: ChatRoleEnum.Human, value: 'question' },
+        { obj: UNKNOWN_ENUM_VALUE, value: 'tool output' }
+      ]
+    });
+    expect(Object.hasOwn(readNormalized.data!, 'agentPlanStatus')).toBe(false);
+
+    // 显式 null 的可选枚举在 DAL 读出口省略，避免后续增量合并覆盖前序真实字段。
+    const readNullEnums = ChatItemResponseItemReadSchema.parse({
+      _id: new Types.ObjectId(id),
+      chatItemDataId: 'ai-null-enums',
+      data: {
+        id: 'resp-null-enums',
+        agentPlanStatus: null,
+        searchMode: null,
+        historyPreview: null
+      }
+    });
+    expect(readNullEnums.data).toEqual({ id: 'resp-null-enums' });
+
+    const strictEnumWriteRejects: Array<{
+      data: Record<string, unknown>;
+      path: (string | number)[];
+    }> = [
+      {
+        data: {
+          ...sameInputUnknownEnums,
+          agentPlanStatus: 'future_plan_status',
+          searchMode: DatasetSearchModeEnum.embedding,
+          historyPreview: [{ obj: ChatRoleEnum.Human, value: 'q' }]
+        },
+        path: ['data', 'agentPlanStatus']
+      },
+      {
+        data: {
+          ...sameInputUnknownEnums,
+          agentPlanStatus: 'set_plan',
+          searchMode: 'futureSearchMode',
+          historyPreview: [{ obj: ChatRoleEnum.Human, value: 'q' }]
+        },
+        path: ['data', 'searchMode']
+      },
+      {
+        data: {
+          ...sameInputUnknownEnums,
+          agentPlanStatus: 'set_plan',
+          searchMode: UNKNOWN_ENUM_VALUE,
+          historyPreview: [{ obj: ChatRoleEnum.Human, value: 'q' }]
+        },
+        path: ['data', 'searchMode']
+      },
+      {
+        data: {
+          ...sameInputUnknownEnums,
+          agentPlanStatus: 'set_plan',
+          searchMode: DatasetSearchModeEnum.embedding,
+          historyPreview: [{ obj: 'Tool', value: 'tool output' }]
+        },
+        path: ['data', 'historyPreview', 0, 'obj']
+      },
+      {
+        data: {
+          ...sameInputUnknownEnums,
+          agentPlanStatus: 'set_plan',
+          searchMode: DatasetSearchModeEnum.embedding,
+          historyPreview: [{ obj: UNKNOWN_ENUM_VALUE, value: 'tool output' }]
+        },
+        path: ['data', 'historyPreview', 0, 'obj']
+      },
+      {
+        data: {
+          ...makeNodeResponse({ id: 'parent-nested-search' }),
+          childrenResponses: [
+            {
+              ...makeNodeResponse({ id: 'child-bad-search' }),
+              searchMode: UNKNOWN_ENUM_VALUE
+            }
+          ]
+        },
+        path: ['data', 'childrenResponses', 0, 'searchMode']
+      },
+      {
+        data: {
+          ...makeNodeResponse({ id: 'parent-nested-plan' }),
+          childrenResponses: [
+            {
+              ...makeNodeResponse({ id: 'child-bad-plan' }),
+              agentPlanStatus: 'future_plan_status'
+            }
+          ]
+        },
+        path: ['data', 'childrenResponses', 0, 'agentPlanStatus']
+      },
+      {
+        data: {
+          ...makeNodeResponse({ id: 'parent-nested-preview' }),
+          childrenResponses: [
+            {
+              ...makeNodeResponse({ id: 'child-bad-preview' }),
+              historyPreview: [{ obj: 'Tool', value: 'tool output' }]
+            }
+          ]
+        },
+        path: ['data', 'childrenResponses', 0, 'historyPreview', 0, 'obj']
+      },
+      {
+        data: {
+          ...makeNodeResponse({ id: 'parent-nested-module' }),
+          childrenResponses: [
+            {
+              ...makeNodeResponse({ id: 'child-bad-module' }),
+              moduleType: 'removedLegacyNodeType'
+            }
+          ]
+        },
+        path: ['data', 'childrenResponses', 0, 'moduleType']
+      },
+      {
+        data: {
+          ...makeNodeResponse({ id: 'parent-nested-legacy-field' }),
+          toolDetail: [
+            {
+              ...makeNodeResponse({ id: 'tool-child' }),
+              childrenResponses: [
+                {
+                  ...makeNodeResponse({ id: 'grandchild-bad-search' }),
+                  searchMode: 'futureSearchMode'
+                }
+              ]
+            }
+          ]
+        },
+        path: ['data', 'toolDetail', 0, 'childrenResponses', 0, 'searchMode']
+      }
+    ];
+    for (const { data, path } of strictEnumWriteRejects) {
+      const parsed = CreateChatItemResponseWriteSchema.safeParse({
+        teamId,
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId,
+        chatId: 'chat-write',
+        chatItemDataId: 'ai-write',
+        data
+      });
+      expect(parsed.success).toBe(false);
+      if (!parsed.success) {
+        expect(parsed.error.issues[0]?.path).toEqual(path);
+      }
+    }
+
+    // 合法嵌套子响应在通过递归写校验的同时，保留顶层与子节点的无关扩展字段（.loose()）。
+    const validNestedWrite = CreateChatItemResponseWriteSchema.parse({
+      teamId,
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId,
+      chatId: 'chat-write',
+      chatItemDataId: 'ai-write',
+      data: {
+        ...makeNodeResponse({ id: 'parent-valid' }),
+        customOutputs: { keepRoot: true },
+        childrenResponses: [
+          {
+            ...makeNodeResponse({
+              id: 'child-valid',
+              moduleType: FlowNodeTypeEnum.datasetSearchNode,
+              searchMode: DatasetSearchModeEnum.embedding
+            }),
+            customOutputs: { keepChild: true }
+          }
+        ]
+      }
+    });
+    expect(validNestedWrite.data.customOutputs).toEqual({ keepRoot: true });
+    expect(validNestedWrite.data.childrenResponses?.[0]?.customOutputs).toEqual({
+      keepChild: true
+    });
   });
 
   it('fails closed in pure OceanBase mode across all repository methods including early-return inputs', async () => {
