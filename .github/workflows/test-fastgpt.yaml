@@ -34,7 +34,6 @@ on:
       - 'lint-staged.config.mjs'
       - '.npmrc'
       - '.github/workflows/test-fastgpt.yaml'
-      - '.github/actions/setup-test-workspace/**'
   workflow_dispatch:
     inputs:
       mode:
@@ -65,32 +64,12 @@ permissions:
   contents: read
 
 jobs:
-  # 手动增量的分支或标签只解析一次，避免两个并行任务排队期间基线移动。
-  # 无法解析时沿用全量回退。普通 PR 直接使用事件中已固定的 base SHA。
-  pin-dispatch-base:
-    if: github.event_name == 'workflow_dispatch' && github.event.inputs.mode == 'incremental'
-    runs-on: ubuntu-latest
-    outputs:
-      sha: ${{ steps.base.outputs.commit }}
-    steps:
-      - uses: actions/checkout@v4
-        id: base
-        continue-on-error: true
-        with:
-          ref: ${{ github.event.inputs.base_ref || 'main' }}
-          sparse-checkout: .github/workflows/test-fastgpt.yaml
-          sparse-checkout-cone-mode: false
-          persist-credentials: false
-
   detect-changes:
-    needs: pin-dispatch-base
-    if: ${{ !cancelled() && !failure() && github.event.action != 'closed' }}
+    if: github.event.action != 'closed'
     runs-on: ubuntu-latest
     permissions:
       contents: read
     outputs:
-      run_inline: ${{ steps.plan.outputs.run_inline }}
-      inline_summary: ${{ steps.inline.outputs.summary }}
       global_full: ${{ steps.plan.outputs.global_full }}
       global_full_reason: ${{ steps.plan.outputs.global_full_reason }}
       run_global: ${{ steps.plan.outputs.run_global }}
@@ -99,11 +78,9 @@ jobs:
       run_dal: ${{ steps.plan.outputs.run_dal }}
       mode_dal: ${{ steps.plan.outputs.mode_dal }}
       checks_dal: ${{ steps.plan.outputs.checks_dal }}
-      mongo_dal: ${{ steps.plan.outputs.mongo_dal }}
       run_service: ${{ steps.plan.outputs.run_service }}
       mode_service: ${{ steps.plan.outputs.mode_service }}
       checks_service: ${{ steps.plan.outputs.checks_service }}
-      mongo_service: ${{ steps.plan.outputs.mongo_service }}
       shards_service: ${{ steps.plan.outputs.shards_service }}
       shard_count_service: ${{ steps.plan.outputs.shard_count_service }}
       run_web: ${{ steps.plan.outputs.run_web }}
@@ -112,7 +89,6 @@ jobs:
       run_app: ${{ steps.plan.outputs.run_app }}
       mode_app: ${{ steps.plan.outputs.mode_app }}
       checks_app: ${{ steps.plan.outputs.checks_app }}
-      mongo_app: ${{ steps.plan.outputs.mongo_app }}
       shards_app: ${{ steps.plan.outputs.shards_app }}
       shard_count_app: ${{ steps.plan.outputs.shard_count_app }}
       run_workflow_core: ${{ steps.plan.outputs.run_workflow_core }}
@@ -121,6 +97,8 @@ jobs:
       run_cli: ${{ steps.plan.outputs.run_cli }}
       mode_cli: ${{ steps.plan.outputs.mode_cli }}
       checks_cli: ${{ steps.plan.outputs.checks_cli }}
+      run_lint_diff: ${{ steps.plan.outputs.run_lint_diff }}
+      run_planner_guard: ${{ steps.plan.outputs.run_planner_guard }}
       should_report_coverage: ${{ steps.plan.outputs.should_report_coverage }}
       should_report: ${{ steps.plan.outputs.should_report }}
 
@@ -130,51 +108,44 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
 
-      - &resolve-base
-        name: Resolve diff base
-        id: base
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || needs.pin-dispatch-base.outputs.sha }}
-        run: |
-          set -euo pipefail
-          if [ -z "$BASE_SHA" ]; then exit 0; fi
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
 
-          # 合并提交通常已包含第一父提交。手动增量及 head 检出需同时补齐两端历史。
-          if ! git merge-base "$BASE_SHA" HEAD >/dev/null 2>&1; then
-            git fetch --no-tags --deepen=50 origin -- "$GITHUB_SHA" "$BASE_SHA"
-          fi
-          if ! git merge-base "$BASE_SHA" HEAD >/dev/null && [ "$(git rev-parse --is-shallow-repository)" = true ]; then
-            git fetch --no-tags --unshallow origin -- "$GITHUB_SHA" "$BASE_SHA"
-          fi
-          MERGE_BASE="$(git merge-base "$BASE_SHA" HEAD)"
-          echo "base_sha=$MERGE_BASE" >> "$GITHUB_OUTPUT"
-
-      # 规划器仅使用 Node 内置模块，测试前由 setup-test-workspace 统一准备 Node 24。
-      - &compute-plan
-        name: Compute affected test plan
+      - name: Compute affected test plan
         id: plan
         env:
-          FASTGPT_TEST_SAMPLE_SEED: ${{ github.run_id || github.sha }}
           EVENT_NAME: ${{ github.event_name }}
           DISPATCH_MODE: ${{ github.event.inputs.mode }}
-          RESOLVED_BASE: ${{ steps.base.outputs.base_sha }}
+          DISPATCH_BASE_REF: ${{ github.event.inputs.base_ref }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HAS_FULL_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'run-full-tests') }}
         run: |
           set -euo pipefail
           EXTRA_ARGS=()
-          if [ "${GITHUB_JOB:-detect-changes}" = "detect-changes" ]; then
-            EXTRA_ARGS+=(--summary-file "$GITHUB_STEP_SUMMARY")
-          fi
-          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "${DISPATCH_MODE:-full}" != "incremental" ]; then
-            EXTRA_ARGS+=(--force-full --force-full-reason "workflow-dispatch-full")
-          elif [ "$HAS_FULL_LABEL" = "true" ]; then
-            EXTRA_ARGS+=(--force-full --force-full-reason "pr-label:run-full-tests")
-          elif [ -z "$RESOLVED_BASE" ]; then
-            EXTRA_ARGS+=(--force-full --force-full-reason "base-ref-fetch-failed")
+
+          if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
+            if [ "${DISPATCH_MODE:-full}" = "incremental" ]; then
+              BASE_REF="${DISPATCH_BASE_REF:-main}"
+              if git fetch --no-tags --depth=50 origin -- "${BASE_REF}"; then
+                RESOLVED_BASE="$(git rev-parse --verify FETCH_HEAD)"
+                EXTRA_ARGS+=(--base "${RESOLVED_BASE}" --full-probability 0)
+              else
+                EXTRA_ARGS+=(--force-full --force-full-reason "base-ref-fetch-failed:${BASE_REF}")
+              fi
+            else
+              EXTRA_ARGS+=(--force-full --force-full-reason "workflow-dispatch-full")
+            fi
+          elif [ "${EVENT_NAME}" != "pull_request" ]; then
+            EXTRA_ARGS+=(--force-full --force-full-reason "event:${EVENT_NAME}")
           else
-            EXTRA_ARGS+=(--base "$RESOLVED_BASE")
-            if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-              EXTRA_ARGS+=(--full-probability 0)
+            if [ "${HAS_FULL_LABEL}" = "true" ]; then
+              EXTRA_ARGS+=(--force-full --force-full-reason "pr-label:run-full-tests")
+            elif [ -n "${PR_BASE_SHA}" ]; then
+              if ! git rev-parse --verify "${PR_BASE_SHA}^{commit}" >/dev/null 2>&1; then
+                git fetch --no-tags --depth=50 origin "${PR_BASE_SHA}" || true
+              fi
+              EXTRA_ARGS+=(--base "${PR_BASE_SHA}")
             fi
           fi
 
@@ -183,6 +154,7 @@ jobs:
             --full-probability 0.05 \
             --plan-out test-plan.json \
             --github-output "${GITHUB_OUTPUT}" \
+            --summary-file "${GITHUB_STEP_SUMMARY}" \
             "${EXTRA_ARGS[@]}"
 
       - name: Upload test plan
@@ -192,41 +164,9 @@ jobs:
           path: test-plan.json
           retention-days: 1
 
-      - uses: ./.github/actions/setup-test-workspace
-        if: steps.plan.outputs.run_inline == 'true'
-        with:
-          save: ${{ github.event_name == 'workflow_dispatch' }}
-
-      - name: Cache MongoDB binary
-        if: steps.plan.outputs.inline_mongo == 'true'
-        uses: actions/cache@v4
-        with: &mongo-cache
-          path: ~/.cache/mongodb-binaries
-          key: mongoms-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
-          restore-keys: |
-            mongoms-${{ runner.os }}-${{ runner.arch }}-
-
-      - name: Run small incremental plan
-        id: inline
-        if: steps.plan.outputs.run_inline == 'true'
-        env:
-          FASTGPT_TEST_OCEANBASE_URI: ${{ vars.FASTGPT_TEST_OCEANBASE_URI }}
-        run: |
-          export MONGOMS_DOWNLOAD_DIR="$HOME/.cache/mongodb-binaries"
-          node scripts/test/runInline.mjs
-
-      - name: Upload incremental coverage
-        if: ${{ !cancelled() && steps.plan.outputs.inline_coverage == 'true' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: coverage-inline
-          path: ${{ runner.temp }}/inline-coverage
-          if-no-files-found: error
-
-  # 检查与包测试并行；两边用同一提交、同一抽样种子和同一份规划步骤。
   lint-diff:
-    needs: pin-dispatch-base
-    if: ${{ !cancelled() && !failure() && github.event.action != 'closed' }}
+    needs: detect-changes
+    if: ${{ needs.detect-changes.outputs.run_lint_diff == 'true' || needs.detect-changes.outputs.run_planner_guard == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -234,35 +174,37 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
 
-      - *resolve-base
-      - *compute-plan
+      - uses: pnpm/action-setup@v4
 
-      - uses: ./.github/actions/setup-test-workspace
-        if: steps.plan.outputs.run_lint_diff == 'true' || steps.plan.outputs.run_planner_guard == 'true'
+      - uses: actions/setup-node@v4
         with:
-          profile: lint
-          save: ${{ github.event_name == 'workflow_dispatch' }}
+          node-version: '24'
+          cache: 'pnpm'
+
+      - name: 'Install Deps'
+        run: pnpm install --frozen-lockfile
 
       - name: 'Test ESLint Rules & Diff Linter'
-        if: ${{ steps.plan.outputs.run_lint_diff == 'true' }}
+        if: ${{ needs.detect-changes.outputs.run_lint_diff == 'true' }}
         run: pnpm test:eslint
 
       - name: 'Run Diff ESLint'
-        if: steps.plan.outputs.run_lint_diff == 'true' && steps.base.outputs.base_sha != ''
-        env:
-          BASE_SHA: ${{ steps.base.outputs.base_sha }}
-        run: pnpm lint:diff --base "$BASE_SHA"
+        if: ${{ github.event_name == 'pull_request' && needs.detect-changes.outputs.run_lint_diff == 'true' }}
+        run: |
+          if git rev-parse --verify -q HEAD^2 >/dev/null; then
+            pnpm lint:diff --base HEAD^1
+          else
+            echo "::error::Expected pull_request merge commit (HEAD^2) for diff ESLint."
+            exit 1
+          fi
 
       - name: 'Test Incremental Planner & Guardrails'
-        if: ${{ steps.plan.outputs.run_planner_guard == 'true' }}
+        if: ${{ needs.detect-changes.outputs.run_planner_guard == 'true' }}
         run: pnpm test:scripts
 
-  # PR 和手动全量都跳过基线解析任务。显式判断规划结果，避免默认 success() 连带跳过所有包。
   test-global:
     needs: detect-changes
-    if: >-
-      ${{ !cancelled() && needs.detect-changes.result == 'success' &&
-      needs.detect-changes.outputs.run_inline != 'true' && needs.detect-changes.outputs.run_global == 'true' }}
+    if: ${{ needs.detect-changes.outputs.run_global == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -276,9 +218,15 @@ jobs:
           name: test-plan
           path: ${{ runner.temp }}/ci-test-plan
 
-      - uses: ./.github/actions/setup-test-workspace
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
         with:
-          save: ${{ github.event_name == 'workflow_dispatch' }}
+          node-version: '24'
+          cache: 'pnpm'
+
+      - name: 'Install Deps'
+        run: pnpm install --frozen-lockfile
 
       - name: 'Test Global'
         if: ${{ needs.detect-changes.outputs.mode_global != 'skip' }}
@@ -298,9 +246,7 @@ jobs:
 
   test-dal:
     needs: detect-changes
-    if: >-
-      ${{ !cancelled() && needs.detect-changes.result == 'success' &&
-      needs.detect-changes.outputs.run_inline != 'true' && needs.detect-changes.outputs.run_dal == 'true' }}
+    if: ${{ needs.detect-changes.outputs.run_dal == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -314,12 +260,24 @@ jobs:
           name: test-plan
           path: ${{ runner.temp }}/ci-test-plan
 
-      - uses: ./.github/actions/setup-test-workspace
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'pnpm'
 
       - name: 'Cache MongoDB Binary'
-        if: ${{ needs.detect-changes.outputs.mongo_dal == 'true' }}
+        if: ${{ needs.detect-changes.outputs.mode_dal != 'skip' }}
         uses: actions/cache@v4
-        with: *mongo-cache
+        with:
+          path: ~/.cache/mongodb-binaries
+          key: mongoms-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            mongoms-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: 'Install Deps'
+        run: pnpm install --frozen-lockfile
 
       - name: 'Typecheck DAL'
         if: ${{ needs.detect-changes.outputs.checks_dal == 'true' || needs.detect-changes.outputs.mode_dal == 'full' }}
@@ -349,9 +307,7 @@ jobs:
 
   test-service:
     needs: detect-changes
-    if: >-
-      ${{ !cancelled() && needs.detect-changes.result == 'success' &&
-      needs.detect-changes.outputs.run_inline != 'true' && needs.detect-changes.outputs.run_service == 'true' }}
+    if: ${{ needs.detect-changes.outputs.run_service == 'true' }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -369,12 +325,24 @@ jobs:
           name: test-plan
           path: ${{ runner.temp }}/ci-test-plan
 
-      - uses: ./.github/actions/setup-test-workspace
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'pnpm'
 
       - name: 'Cache MongoDB Binary'
-        if: ${{ needs.detect-changes.outputs.mongo_service == 'true' }}
+        if: ${{ needs.detect-changes.outputs.mode_service != 'skip' }}
         uses: actions/cache@v4
-        with: *mongo-cache
+        with:
+          path: ~/.cache/mongodb-binaries
+          key: mongoms-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            mongoms-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: 'Install Deps'
+        run: pnpm install --frozen-lockfile
 
       - name: 'Test Service'
         if: ${{ needs.detect-changes.outputs.mode_service != 'skip' }}
@@ -397,9 +365,7 @@ jobs:
 
   test-app:
     needs: detect-changes
-    if: >-
-      ${{ !cancelled() && needs.detect-changes.result == 'success' &&
-      needs.detect-changes.outputs.run_inline != 'true' && needs.detect-changes.outputs.run_app == 'true' }}
+    if: ${{ needs.detect-changes.outputs.run_app == 'true' }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -417,12 +383,24 @@ jobs:
           name: test-plan
           path: ${{ runner.temp }}/ci-test-plan
 
-      - uses: ./.github/actions/setup-test-workspace
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'pnpm'
 
       - name: 'Cache MongoDB Binary'
-        if: ${{ needs.detect-changes.outputs.mongo_app == 'true' }}
+        if: ${{ needs.detect-changes.outputs.mode_app != 'skip' }}
         uses: actions/cache@v4
-        with: *mongo-cache
+        with:
+          path: ~/.cache/mongodb-binaries
+          key: mongoms-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            mongoms-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: 'Install Deps'
+        run: pnpm install --frozen-lockfile
 
       - name: 'Test App'
         if: ${{ needs.detect-changes.outputs.mode_app != 'skip' }}
@@ -445,9 +423,7 @@ jobs:
 
   test-web:
     needs: detect-changes
-    if: >-
-      ${{ !cancelled() && needs.detect-changes.result == 'success' &&
-      needs.detect-changes.outputs.run_inline != 'true' && needs.detect-changes.outputs.run_web == 'true' }}
+    if: ${{ needs.detect-changes.outputs.run_web == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -461,7 +437,15 @@ jobs:
           name: test-plan
           path: ${{ runner.temp }}/ci-test-plan
 
-      - uses: ./.github/actions/setup-test-workspace
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+
+      - name: 'Install Deps'
+        run: pnpm install --frozen-lockfile
 
       - name: 'Check Web i18n Loaders'
         if: ${{ needs.detect-changes.outputs.checks_web == 'true' && needs.detect-changes.outputs.mode_web != 'full' }}
@@ -485,9 +469,7 @@ jobs:
 
   test-workflow-core:
     needs: detect-changes
-    if: >-
-      ${{ !cancelled() && needs.detect-changes.result == 'success' &&
-      needs.detect-changes.outputs.run_inline != 'true' && needs.detect-changes.outputs.run_workflow_core == 'true' }}
+    if: ${{ needs.detect-changes.outputs.run_workflow_core == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -501,7 +483,15 @@ jobs:
           name: test-plan
           path: ${{ runner.temp }}/ci-test-plan
 
-      - uses: ./.github/actions/setup-test-workspace
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+
+      - name: 'Install Deps'
+        run: pnpm install --frozen-lockfile
 
       - name: 'Typecheck Workflow Core'
         if: ${{ needs.detect-changes.outputs.checks_workflow_core == 'true' || needs.detect-changes.outputs.mode_workflow_core == 'full' }}
@@ -527,9 +517,7 @@ jobs:
 
   test-cli:
     needs: detect-changes
-    if: >-
-      ${{ !cancelled() && needs.detect-changes.result == 'success' &&
-      needs.detect-changes.outputs.run_inline != 'true' && needs.detect-changes.outputs.run_cli == 'true' }}
+    if: ${{ needs.detect-changes.outputs.run_cli == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -543,7 +531,15 @@ jobs:
           name: test-plan
           path: ${{ runner.temp }}/ci-test-plan
 
-      - uses: ./.github/actions/setup-test-workspace
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+
+      - name: 'Install Deps'
+        run: pnpm install --frozen-lockfile
 
       - name: 'Typecheck CLI'
         if: ${{ needs.detect-changes.outputs.checks_cli == 'true' || needs.detect-changes.outputs.mode_cli == 'full' }}
@@ -593,17 +589,15 @@ jobs:
       pull-requests: write
     steps:
       - name: 'Checkout Coverage Merger'
-        if: ${{ needs.detect-changes.outputs.inline_summary == '' && needs.detect-changes.outputs.should_report_coverage == 'true' }}
+        if: ${{ github.event_name == 'pull_request' && needs.detect-changes.outputs.should_report_coverage == 'true' }}
         uses: actions/checkout@v4
         with:
-          # 带评论权限的 job 只从受信任的目标分支加载合并脚本。
-          ref: ${{ github.event.pull_request.base.sha || github.sha }}
           sparse-checkout: scripts/test/mergeCoverage.mjs
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
       - name: 'Download Test Plan'
-        if: ${{ needs.detect-changes.outputs.inline_summary == '' && needs.detect-changes.outputs.should_report_coverage == 'true' }}
+        if: ${{ needs.detect-changes.outputs.should_report_coverage == 'true' }}
         uses: actions/download-artifact@v4
         with:
           name: test-plan
@@ -611,17 +605,15 @@ jobs:
         continue-on-error: true
 
       - name: 'Download Coverage Artifacts'
-        if: ${{ needs.detect-changes.outputs.inline_summary == '' && needs.detect-changes.outputs.should_report_coverage == 'true' }}
+        if: ${{ needs.detect-changes.outputs.should_report_coverage == 'true' }}
         uses: actions/download-artifact@v4
         with:
           path: coverage-artifacts
           pattern: coverage-*
-          merge-multiple: ${{ needs.detect-changes.outputs.run_inline == 'true' }}
 
       - name: 'Report Coverage'
-        if: ${{ needs.detect-changes.outputs.should_report_coverage == 'true' }}
+        if: ${{ github.event_name == 'pull_request' && needs.detect-changes.outputs.should_report_coverage == 'true' }}
         env:
-          INLINE_SUMMARY: ${{ needs.detect-changes.outputs.inline_summary }}
           SHARD_COUNT_SERVICE: ${{ needs.detect-changes.outputs.shard_count_service }}
           SHARD_COUNT_APP: ${{ needs.detect-changes.outputs.shard_count_app }}
         uses: actions/github-script@v7
@@ -630,15 +622,14 @@ jobs:
             const fs = require('fs');
             const path = require('path');
             const { pathToFileURL } = require('url');
-            const inline = process.env.INLINE_SUMMARY ? JSON.parse(process.env.INLINE_SUMMARY) : null;
-            const { evaluatePackageCoverage } = inline ?? await import(
+            const { evaluatePackageCoverage } = await import(
               pathToFileURL(path.join(process.cwd(), 'scripts', 'test', 'mergeCoverage.mjs')).href
             );
 
             const marker = '<!-- fastgpt-coverage-report -->';
             const coverageRoot = path.join(process.cwd(), 'coverage-artifacts');
             const planPath = path.join(coverageRoot, 'test-plan', 'test-plan.json');
-            const plan = inline?.plan ?? (fs.existsSync(planPath) ? JSON.parse(fs.readFileSync(planPath, 'utf8')) : null);
+            const plan = fs.existsSync(planPath) ? JSON.parse(fs.readFileSync(planPath, 'utf8')) : null;
 
             const parseShardCount = (value) => {
               const parsed = Number.parseInt(String(value ?? ''), 10);
@@ -672,10 +663,10 @@ jobs:
 
             const rows = packages.map((pkg) => {
               const scopePlan = plan?.scopes?.[pkg.scope];
-              const coverage = inline?.coverage[pkg.scope] ?? evaluatePackageCoverage({
+              const coverage = evaluatePackageCoverage({
                 coverageRoot,
                 baseName: pkg.dir,
-                expectedShards: scopePlan?.mode === "incremental" && !scopePlan.changedCoverageFiles?.length ? 1 : pkg.expectedShards
+                expectedShards: pkg.expectedShards
               });
               const total = coverage.total;
               const hasSummary = coverage.status === 'complete' && total !== null;
@@ -683,7 +674,7 @@ jobs:
               const testsLabel = (() => {
                 if (!scopePlan) return '—';
                 if (scopePlan.mode === 'full') return `${scopePlan.totalTests}/${scopePlan.totalTests}`;
-                return `${scopePlan.selectedCount ?? scopePlan.selectedTests?.length ?? 0}/${scopePlan.totalTests}`;
+                return `${scopePlan.selectedTests?.length ?? 0}/${scopePlan.totalTests}`;
               })();
 
               if (coverage.status === 'incomplete') {
@@ -731,7 +722,6 @@ jobs:
 
             await core.summary.addRaw(body).write();
 
-            if (context.eventName !== 'pull_request') return;
             const { owner, repo } = context.repo;
             const issue_number = context.payload.pull_request.number;
             try {
@@ -765,20 +755,22 @@ jobs:
             }
 
       - name: 'Check Test Results'
-        env:
-          JOBS: ${{ toJSON(needs) }}
         run: |
-          node <<'NODE'
-          const jobs = JSON.parse(process.env.JOBS);
-          const plan = jobs['detect-changes'].outputs;
-          // 只有计划未选中的包和已在规划任务内执行的包允许跳过。
-          for (const [name, { result }] of Object.entries(jobs)) {
-            if (result === 'success') continue;
-            if (name.startsWith('test-') && result === 'skipped') {
-              const key = name.slice('test-'.length).replaceAll('-', '_');
-              if (plan.run_inline === 'true' || plan['run_' + key] === 'false') continue;
-            }
-            console.error(name + ' ended with ' + result);
-            process.exitCode = 1;
-          }
-          NODE
+          if { [ "${{ needs.lint-diff.result }}" != "success" ] &&
+               [ "${{ needs.lint-diff.result }}" != "skipped" ]; } ||
+             { [ "${{ needs.test-global.result }}" != "success" ] &&
+               [ "${{ needs.test-global.result }}" != "skipped" ]; } ||
+             { [ "${{ needs.test-dal.result }}" != "success" ] &&
+               [ "${{ needs.test-dal.result }}" != "skipped" ]; } ||
+             { [ "${{ needs.test-service.result }}" != "success" ] &&
+               [ "${{ needs.test-service.result }}" != "skipped" ]; } ||
+             { [ "${{ needs.test-web.result }}" != "success" ] &&
+               [ "${{ needs.test-web.result }}" != "skipped" ]; } ||
+             { [ "${{ needs.test-workflow-core.result }}" != "success" ] &&
+               [ "${{ needs.test-workflow-core.result }}" != "skipped" ]; } ||
+             { [ "${{ needs.test-cli.result }}" != "success" ] &&
+               [ "${{ needs.test-cli.result }}" != "skipped" ]; } ||
+             { [ "${{ needs.test-app.result }}" != "success" ] &&
+               [ "${{ needs.test-app.result }}" != "skipped" ]; }; then
+            exit 1
+          fi

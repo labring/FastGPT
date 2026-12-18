@@ -153,11 +153,6 @@ describe('affected test planner', () => {
     expect(shouldRunRandomFull({ fullProbability: 0, random: () => 0 })).toBe(false);
     expect(shouldRunRandomFull({ fullProbability: 1, random: () => 0.9999 })).toBe(true);
     expect(shouldRunRandomFull({ fullProbability: Number.NaN, random: () => 0 })).toBe(false);
-    // 两个 job 的本机随机数即使不同，同一个 run 也应抽到相同计划。
-    for (const random of [() => 0, () => 0.99]) {
-      expect(shouldRunRandomFull({ seed: '39', random })).toBe(true);
-      expect(shouldRunRandomFull({ seed: '40', random })).toBe(false);
-    }
   });
 
   it('parses git name-status keeping deleted and renamed old paths for dead-import detection', () => {
@@ -181,15 +176,7 @@ describe('affected test planner', () => {
   });
 
   it('computes precise incremental scope plan, random full, scoped setup full and implicit guards', () => {
-    const otherProjects = [
-      'projects/mcp_server/src/index.ts',
-      'projects/marketplace/src/pages/api/demo/newRoute.ts'
-    ];
-    const repoIndex = buildRepoDependencyIndex({
-      repoRoot: REPO_ROOT,
-      extraNodes: ['eslint.config.mjs', ...otherProjects]
-    });
-    expect(repoIndex.existingFileSet.has(otherProjects[1])).toBe(false);
+    const repoIndex = buildRepoDependencyIndex({ repoRoot: REPO_ROOT });
 
     // 1. 5% 随机概率命中时触发全局全量
     const randomFull = computeAffectedTestPlan({
@@ -202,14 +189,6 @@ describe('affected test planner', () => {
     expect(randomFull.globalFull).toBe(true);
     expect(randomFull.globalFullReason).toBe('random-full (5% sampling)');
     expect(randomFull.scopes.service.mode).toBe('full');
-    expect(formatActionOutputs(randomFull)).toMatchObject({
-      run_inline: 'false',
-      mongo_dal: 'true',
-      shard_count_service: '3',
-      shards_service: '[1,2,3]',
-      mongo_service: 'true',
-      mongo_app: 'true'
-    });
 
     // 2. 单文件业务改动精准裁剪：命中对应 service 测试与 DAL AST 守卫，无关 scope 自动 skip
     const narrow = computeAffectedTestPlan({
@@ -233,27 +212,6 @@ describe('affected test planner', () => {
     expect(narrow.scopes.web.mode).toBe('skip');
     expect(narrow.scopes.cli.mode).toBe('skip');
     expect(narrow.runPlannerGuard).toBe(false);
-    expect(narrow.scopes.dal.needsMongo).toBe(false);
-    expect(isZeroDbUnitTest('dal', 'test/db/container.test.ts')).toBe(false);
-    expect(formatActionOutputs(narrow)).toMatchObject({
-      run_inline: 'true',
-      run_dal: 'true',
-      mongo_dal: 'false',
-      run_service: 'true',
-      run_lint_diff: 'true',
-      should_report_coverage: 'true'
-    });
-    const large = { ...narrow.scopes.service, selectedTests: Array(100).fill('a.test.ts') };
-    const largeOutputs = formatActionOutputs({
-      ...narrow,
-      scopes: { ...narrow.scopes, service: large }
-    });
-    expect(largeOutputs).toMatchObject({
-      run_inline: 'false',
-      mode_service: 'incremental',
-      shard_count_service: '1',
-      shards_service: '[1]'
-    });
 
     // 2b. Worker 源码与单测不能被误剪枝，且产物目录 projects/app/worker 仍被排除
     const workerSrcChange = computeAffectedTestPlan({
@@ -325,7 +283,10 @@ describe('affected test planner', () => {
     expect(outputs.run_service).toBe('false');
 
     // 4b. 仅改动非 scope TS 文件（projects/mcp_server 与 projects/marketplace）→ 仅触发 lint-diff，不触发单测与覆盖率评论
-    for (const filePath of otherProjects) {
+    for (const filePath of [
+      'projects/mcp_server/src/index.ts',
+      'projects/marketplace/src/pages/api/demo/newRoute.ts'
+    ]) {
       const nonScopeChange = computeAffectedTestPlan({
         repoRoot: REPO_ROOT,
         repoIndex,
@@ -382,7 +343,6 @@ describe('affected test planner', () => {
       'test/web/core/workflow/issueView.test.ts'
     );
     const i18nIncrementalOutputs = formatActionOutputs(i18nChange);
-    expect(i18nIncrementalOutputs.run_inline).toBe('false');
     expect(i18nIncrementalOutputs.shard_count_app).toBe('1');
     expect(i18nIncrementalOutputs.shards_app).toBe('[1]');
 
@@ -423,11 +383,6 @@ describe('affected test planner', () => {
     });
     expect(pureUiChange.scopes.app.mode).toBe('incremental');
     expect(pureUiChange.scopes.app.needsMongo).toBe(false);
-    expect(formatActionOutputs(pureUiChange)).toMatchObject({
-      run_inline: 'true',
-      inline_mongo: 'false',
-      run_planner_guard: 'true'
-    });
   });
 
   it('detects tests referencing deleted source files and skips deleted test files themselves', () => {

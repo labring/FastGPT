@@ -12,7 +12,6 @@ import { describe, it, expect, afterEach } from 'vitest';
 import { BaseProcessPool } from '../../src/pool/base-process-pool';
 import { ProcessPool } from '../../src/pool/process-pool';
 import { getWorkerPid, waitForCondition } from '../helpers/custom-process-pool';
-import { useShortTaskTimeout } from '../helpers/task-timeout';
 import { PythonIsolatedRunner } from '../../src/isolated/python-isolated-runner';
 
 // ============================================================
@@ -239,7 +238,6 @@ describe('ProcessPool Worker 恢复', () => {
   });
 
   it('超时后 worker 被 kill 并 respawn', async () => {
-    useShortTaskTimeout();
     pool = new ProcessPool(1);
     await pool.init();
 
@@ -407,8 +405,6 @@ describe('ProcessPool Worker 健康检查 (ping/pong)', () => {
 // ============================================================
 describe('ProcessPool shutdown reject waiters', () => {
   it('shutdown 后 waitQueue 中的请求被 reject', async () => {
-    // 高于任务本身的 3 秒，确保由 shutdown 清空队列。
-    useShortTaskTimeout(5000);
     const pool = new ProcessPool(1);
     await pool.init();
 
@@ -807,7 +803,6 @@ describe('PythonIsolatedRunner 恢复能力', () => {
   });
 
   it('超时子进程被清理后，后续请求正常', async () => {
-    useShortTaskTimeout();
     pool = new PythonIsolatedRunner(1);
     await pool.init();
 
@@ -848,8 +843,6 @@ describe('PythonIsolatedRunner 恢复能力', () => {
 
 describe('PythonIsolatedRunner shutdown reject waiters', () => {
   it('shutdown 后排队中的请求返回 not ready 或被 reject', async () => {
-    // 高于任务本身的 3 秒，确保由 shutdown 清空队列。
-    useShortTaskTimeout(5000);
     const pool = new PythonIsolatedRunner(1);
     await pool.init();
 
