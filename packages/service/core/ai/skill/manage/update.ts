@@ -8,6 +8,7 @@ type UpdateCurrentVersionParams = {
   skillId: string;
   currentVersionId: string;
   runtimeSkills: RuntimeSkillMetadataType[];
+  onlyInitialCreation?: boolean;
   updateTime?: Date;
   tx?: DbSession;
 };
@@ -48,6 +49,7 @@ export async function updateCurrentVersion({
   skillId,
   currentVersionId,
   runtimeSkills,
+  onlyInitialCreation,
   updateTime = new Date(),
   tx
 }: UpdateCurrentVersionParams): Promise<boolean> {
@@ -57,6 +59,7 @@ export async function updateCurrentVersion({
       currentVersionId,
       runtimeSkills,
       markReady: true,
+      ...(onlyInitialCreation !== undefined ? { onlyInitialCreation } : {}),
       updateTime
     },
     tx

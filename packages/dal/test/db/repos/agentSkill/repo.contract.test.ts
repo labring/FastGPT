@@ -2140,4 +2140,184 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat, exp
       }).success
     ).toBe(false);
   });
+
+  it('scopes iteratePendingCreationSkills, bindCurrentVersion, and markCreationFailed away from future-version enums while keeping legacy null type and failed retries', async () => {
+    const harness = await createMongoTestHarness({ collections: [agentSkillMongoCollection] });
+
+    try {
+      const db = harness.client.connection.db;
+      expect(db).toBeDefined();
+      if (db === undefined) {
+        return;
+      }
+      const collection = db.collection(AgentSkillCollectionName);
+      const repo = injectRepo(AgentSkillRepoToken);
+      const teamId = createEntityId();
+      const tmbId = createEntityId();
+
+      const normalCreating = await repo.create({
+        data: {
+          source: AgentSkillSourceEnum.personal,
+          name: 'Normal Creating',
+          teamId,
+          tmbId,
+          creationStatus: AgentSkillCreationStatusEnum.creating
+        }
+      });
+      const legacyNoTypeCreating = await repo.create({
+        data: {
+          source: AgentSkillSourceEnum.personal,
+          name: 'Legacy Missing Type Creating',
+          teamId,
+          tmbId,
+          creationStatus: AgentSkillCreationStatusEnum.creating
+        }
+      });
+      const futureTypeCreating = await repo.create({
+        data: {
+          source: AgentSkillSourceEnum.personal,
+          name: 'Future Type Creating',
+          teamId,
+          tmbId,
+          creationStatus: AgentSkillCreationStatusEnum.creating
+        }
+      });
+      const futureSourceCreating = await repo.create({
+        data: {
+          source: AgentSkillSourceEnum.personal,
+          name: 'Future Source Creating',
+          teamId,
+          tmbId,
+          creationStatus: AgentSkillCreationStatusEnum.creating
+        }
+      });
+      const archivingWithVersion = await repo.create({
+        data: {
+          source: AgentSkillSourceEnum.personal,
+          name: 'Archiving With Version',
+          teamId,
+          tmbId,
+          currentVersionId: createEntityId(),
+          creationStatus: AgentSkillCreationStatusEnum.ready
+        }
+      });
+      const failedRetryable = await repo.create({
+        data: {
+          source: AgentSkillSourceEnum.personal,
+          name: 'Failed Retryable',
+          teamId,
+          tmbId,
+          creationStatus: AgentSkillCreationStatusEnum.failed,
+          creationError: 'transient upload error'
+        }
+      });
+
+      await Promise.all([
+        collection.updateOne(
+          { _id: new Types.ObjectId(legacyNoTypeCreating._id) },
+          { $unset: { type: '' } }
+        ),
+        collection.updateOne(
+          { _id: new Types.ObjectId(futureTypeCreating._id) },
+          { $set: { type: 'bundle_v2' } }
+        ),
+        collection.updateOne(
+          { _id: new Types.ObjectId(futureSourceCreating._id) },
+          { $set: { source: 'external_v2' } }
+        ),
+        collection.updateOne(
+          { _id: new Types.ObjectId(archivingWithVersion._id) },
+          { $set: { creationStatus: 'archiving' } }
+        )
+      ]);
+
+      // 1. 恢复扫描仅返回本版本可处理的 personal creating skill（含历史缺省 type），排除 bundle_v2 / external_v2
+      const pending = await Array.fromAsync(repo.iteratePendingCreationSkills());
+      expect(pending.map((row) => row._id).sort()).toEqual(
+        [normalCreating._id, legacyNoTypeCreating._id].sort()
+      );
+
+      // 2. onlyInitialCreation 原子拒绝未来版本枚举与已绑定版本，允许 failed 重试与历史缺省 type
+      for (const blockedId of [
+        futureTypeCreating._id,
+        futureSourceCreating._id,
+        archivingWithVersion._id
+      ]) {
+        expect(
+          await repo.bindCurrentVersion({
+            id: blockedId,
+            teamId,
+            data: {
+              currentVersionId: createEntityId(),
+              runtimeSkills: [],
+              markReady: true,
+              onlyInitialCreation: true
+            }
+          })
+        ).toBe(false);
+      }
+
+      // 3. markCreationFailed 原子拒绝 bundle_v2 / external_v2
+      expect(
+        await repo.markCreationFailed({
+          id: futureTypeCreating._id,
+          teamId,
+          error: 'should not overwrite'
+        })
+      ).toBe(false);
+      expect(
+        await repo.markCreationFailed({
+          id: futureSourceCreating._id,
+          teamId,
+          error: 'should not overwrite'
+        })
+      ).toBe(false);
+
+      // 4. 合法重跑（failed 无版本）与历史缺省 type 均可原子完成绑定
+      const retryVersionId = createEntityId();
+      expect(
+        await repo.bindCurrentVersion({
+          id: failedRetryable._id,
+          teamId,
+          data: {
+            currentVersionId: retryVersionId,
+            runtimeSkills: [],
+            markReady: true,
+            onlyInitialCreation: true
+          }
+        })
+      ).toBe(true);
+      expect(
+        await repo.bindCurrentVersion({
+          id: legacyNoTypeCreating._id,
+          teamId,
+          data: {
+            currentVersionId: createEntityId(),
+            runtimeSkills: [],
+            markReady: true,
+            onlyInitialCreation: true
+          }
+        })
+      ).toBe(true);
+
+      // 5. 原始未来版本字段保持原样未被改写
+      const rawFutureType = await collection.findOne({
+        _id: new Types.ObjectId(futureTypeCreating._id)
+      });
+      const rawFutureSource = await collection.findOne({
+        _id: new Types.ObjectId(futureSourceCreating._id)
+      });
+      const rawArchiving = await collection.findOne({
+        _id: new Types.ObjectId(archivingWithVersion._id)
+      });
+      expect(rawFutureType?.creationStatus).toBe('creating');
+      expect(rawFutureType?.currentVersionId).toBeUndefined();
+      expect(rawFutureSource?.creationStatus).toBe('creating');
+      expect(rawFutureSource?.currentVersionId).toBeUndefined();
+      expect(rawArchiving?.creationStatus).toBe('archiving');
+      expect(String(rawArchiving?.currentVersionId)).toBe(archivingWithVersion.currentVersionId);
+    } finally {
+      await harness.close();
+    }
+  });
 });

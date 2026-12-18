@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import type { WorkflowSkillDebugRunInput } from '@fastgpt/dal/redis/workflow/runPayload';
 import type { NodeApiRequest, NodeApiResponse, NodeHttpRequest } from '../../../../types/http';
+import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
 import { UserError } from '@fastgpt/global/common/error/utils';
+import { isDeployableAgentSkill } from '@fastgpt/global/core/ai/skill/utils';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import type { SkillDebugChatBody } from '@fastgpt/global/core/ai/skill/api';
 import { GPTMessages2Chats } from '@fastgpt/global/core/chat/adapt';
@@ -134,6 +136,10 @@ export async function runSkillDebugChat({
       skillId,
       per: WritePermissionVal
     });
+    // Fail-closed: 仅允许已知来源、skill 类型且已就绪的技能发起调试对话，防止未知 creationStatus 在已有沙盒中继续派发。
+    if (!isDeployableAgentSkill(skill)) {
+      throw skill.creationError ? new UserError(skill.creationError) : SkillErrEnum.noStorage;
+    }
     // Skill 编辑权限不包含任意模型的使用权限，创建对话和调用沙盒前单独校验。
     const {
       models: [modelData]

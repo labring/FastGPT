@@ -41,7 +41,7 @@ export const isOperablePersonalSkillNode = (skill: {
   type?: AgentSkillTypeRead;
 }): boolean => skill.source === AgentSkillSourceEnum.personal && isKnownAgentSkillType(skill.type);
 
-/** 判断技能是否具备运行态沙箱部署资格（已知来源、skill 类型且已就绪）。 */
+/** 判断技能是否具备运行态沙箱部署与可操作就绪资格（已知来源、skill 类型且已就绪）。 */
 export const isDeployableAgentSkill = (skill: {
   source?: AgentSkillSourceRead;
   type?: AgentSkillTypeRead;
@@ -50,6 +50,22 @@ export const isDeployableAgentSkill = (skill: {
   isKnownAgentSkillSource(skill.source) &&
   skill.type === AgentSkillTypeEnum.skill &&
   skill.creationStatus === AgentSkillCreationStatusEnum.ready;
+
+/**
+ * 判断记录是否属于当前版本异步创建 worker 可处理的待创建/失败重跑个人技能。
+ * 仅允许 `source === personal`、`type === skill`、`creationStatus in (creating | failed)` 且尚未绑定 `currentVersionId`。
+ */
+export const isPendingCreatableAgentSkill = (skill: {
+  source?: AgentSkillSourceRead;
+  type?: AgentSkillTypeRead;
+  creationStatus?: AgentSkillCreationStatusRead;
+  currentVersionId?: string;
+}): boolean =>
+  skill.source === AgentSkillSourceEnum.personal &&
+  skill.type === AgentSkillTypeEnum.skill &&
+  (skill.creationStatus === AgentSkillCreationStatusEnum.creating ||
+    skill.creationStatus === AgentSkillCreationStatusEnum.failed) &&
+  !skill.currentVersionId;
 
 export type AgentSkillDetailViewStatus =
   | 'loading'

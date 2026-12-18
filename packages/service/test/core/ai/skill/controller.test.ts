@@ -3,9 +3,11 @@ import { describe, expect, it, beforeAll, afterAll, beforeEach, vi } from 'vites
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import * as dalTransaction from '@fastgpt/dal/db/transaction';
 import * as imageController from '@fastgpt/service/common/file/image/controller';
+import * as skillStorageModule from '@fastgpt/service/core/ai/skill/package/storage';
 import { getS3SkillSource } from '@fastgpt/service/common/s3/sources/skill';
 import { DbRecordCorruptedError } from '@fastgpt/dal/db/errors';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
 import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
 import * as sandboxSourceCleanupModule from '@fastgpt/service/core/ai/sandbox/interface/resource/sourceCleanup';
 import * as skillUpdateModule from '@fastgpt/service/core/ai/skill/manage/update';
@@ -804,6 +806,147 @@ describe('AgentSkill Controller', () => {
       } finally {
         txSpy.mockRestore();
         deleteObjectSpy.mockRestore();
+      }
+    });
+
+    it('skips future-version type/source/archiving skills without S3 upload or DB mutation while preserving legal failed retries', async () => {
+      const normalCreatingId = await createSkill({
+        name: 'Normal Creating For Recovery',
+        description: '',
+        category: [],
+        creationStatus: AgentSkillCreationStatusEnum.creating,
+        teamId: testTeamId,
+        tmbId: testTmbId
+      });
+      const futureTypeSkillId = await createSkill({
+        name: 'Future Type Creating',
+        description: '',
+        category: [],
+        creationStatus: AgentSkillCreationStatusEnum.creating,
+        teamId: testTeamId,
+        tmbId: testTmbId
+      });
+      const futureSourceSkillId = await createSkill({
+        name: 'Future Source Creating',
+        description: '',
+        category: [],
+        creationStatus: AgentSkillCreationStatusEnum.creating,
+        teamId: testTeamId,
+        tmbId: testTmbId
+      });
+      const archivingSkillId = await createSkill({
+        name: 'Archiving With Existing Version',
+        description: '',
+        category: [],
+        creationStatus: AgentSkillCreationStatusEnum.creating,
+        teamId: testTeamId,
+        tmbId: testTmbId
+      });
+      // 先为 archiving 用例生成真实初始版本，再把状态改为未来版本的 archiving
+      await completePendingSkillCreation({
+        skillId: archivingSkillId,
+        teamId: testTeamId,
+        tmbId: testTmbId
+      });
+      const archivingInitialVersionId = String(
+        (await findAgentSkillById(archivingSkillId))?.currentVersionId
+      );
+      const failedRetrySkillId = await createSkill({
+        name: 'Failed Retryable Skill',
+        description: '',
+        category: [],
+        creationStatus: AgentSkillCreationStatusEnum.failed,
+        teamId: testTeamId,
+        tmbId: testTmbId
+      });
+
+      const rawCollection = connectionMongo.connection.db!.collection('agent_skills');
+      await Promise.all([
+        rawCollection.updateOne(
+          { _id: new Types.ObjectId(futureTypeSkillId) },
+          { $set: { type: 'bundle_v2' } }
+        ),
+        rawCollection.updateOne(
+          { _id: new Types.ObjectId(futureSourceSkillId) },
+          { $set: { source: 'external_v2' } }
+        ),
+        rawCollection.updateOne(
+          { _id: new Types.ObjectId(archivingSkillId) },
+          { $set: { creationStatus: 'archiving' } }
+        ),
+        rawCollection.updateOne(
+          { _id: new Types.ObjectId(failedRetrySkillId) },
+          { $set: { creationError: 'previous transient error' } }
+        )
+      ]);
+
+      // 1. 恢复扫描仅返回本版本可处理的 normalCreatingId，过滤 bundle_v2 与 external_v2
+      const pendingRows = await Array.fromAsync(
+        injectRepo(AgentSkillRepoToken).iteratePendingCreationSkills()
+      );
+      const scannedIds = pendingRows
+        .filter((row) => row.teamId === testTeamId)
+        .map((row) => row._id);
+      expect(scannedIds).toEqual([normalCreatingId]);
+
+      const uploadSpy = vi.spyOn(skillStorageModule, 'uploadSkillPackage');
+      const versionRepo = injectRepo(AgentSkillsVersionRepoToken);
+      try {
+        // 2. 直接投递 bundle_v2 / external_v2 / archiving：0 次上传、0 新增版本、不改写为 ready 或 failed
+        for (const unsupportedId of [futureTypeSkillId, futureSourceSkillId, archivingSkillId]) {
+          await expect(
+            completePendingSkillCreation({
+              skillId: unsupportedId,
+              teamId: testTeamId,
+              tmbId: testTmbId
+            })
+          ).resolves.toBeUndefined();
+        }
+        expect(uploadSpy).not.toHaveBeenCalled();
+
+        const rawFutureType = await rawCollection.findOne({
+          _id: new Types.ObjectId(futureTypeSkillId)
+        });
+        const rawFutureSource = await rawCollection.findOne({
+          _id: new Types.ObjectId(futureSourceSkillId)
+        });
+        const rawArchiving = await rawCollection.findOne({
+          _id: new Types.ObjectId(archivingSkillId)
+        });
+        expect(rawFutureType?.creationStatus).toBe('creating');
+        expect(rawFutureType?.currentVersionId).toBeUndefined();
+        expect(rawFutureSource?.creationStatus).toBe('creating');
+        expect(rawFutureSource?.currentVersionId).toBeUndefined();
+        expect(rawArchiving?.creationStatus).toBe('archiving');
+        expect(String(rawArchiving?.currentVersionId)).toBe(archivingInitialVersionId);
+        expect((await versionRepo.findPageBySkillId({ skillId: futureTypeSkillId })).total).toBe(0);
+        expect((await versionRepo.findPageBySkillId({ skillId: futureSourceSkillId })).total).toBe(
+          0
+        );
+        expect((await versionRepo.findPageBySkillId({ skillId: archivingSkillId })).total).toBe(1);
+
+        // 3. 正常创建与失败重跑均可正常完成并进入 ready
+        await completePendingSkillCreation({
+          skillId: normalCreatingId,
+          teamId: testTeamId,
+          tmbId: testTmbId
+        });
+        await completePendingSkillCreation({
+          skillId: failedRetrySkillId,
+          teamId: testTeamId,
+          tmbId: testTmbId
+        });
+        expect(uploadSpy).toHaveBeenCalledTimes(2);
+
+        const readyNormal = await findAgentSkillById(normalCreatingId);
+        const readyRetried = await findAgentSkillById(failedRetrySkillId);
+        expect(readyNormal?.creationStatus).toBe(AgentSkillCreationStatusEnum.ready);
+        expect(readyNormal?.currentVersionId).toBeTruthy();
+        expect(readyRetried?.creationStatus).toBe(AgentSkillCreationStatusEnum.ready);
+        expect(readyRetried?.currentVersionId).toBeTruthy();
+        expect(readyRetried?.creationError).toBeUndefined();
+      } finally {
+        uploadSpy.mockRestore();
       }
     });
 

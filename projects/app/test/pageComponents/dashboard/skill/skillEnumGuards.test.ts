@@ -8,22 +8,31 @@ import {
   AgentSkillSourceEnum,
   AgentSkillTypeEnum
 } from '@fastgpt/global/core/ai/skill/constants';
+import { AppListSortEnum } from '@fastgpt/global/core/app/constants';
+import type { GetSkillDetailResponse } from '@fastgpt/global/core/ai/skill/api';
+import { SkillPermission } from '@fastgpt/global/support/permission/skill/controller';
+import { NullRoleVal } from '@fastgpt/global/support/permission/constant';
+import type { SkillSelectItemType } from '@/pageComponents/app/detail/Edit/FormComponent/ToolSelector/hooks/useSkillSelectData';
+
+type SkillListProviderValue = React.ComponentProps<typeof SkillListContext.Provider>['value'];
+type SkillListCardEntry = SkillListProviderValue['skills'][number];
 
 const mocks = vi.hoisted(() => ({
   router: {
-    query: {} as Record<string, unknown>,
+    pathname: '/dashboard/skill',
+    query: {} as Record<string, string | string[] | undefined>,
     push: vi.fn(),
     replace: vi.fn()
   },
-  skillSelectList: [] as any[],
+  skillSelectList: [] as SkillSelectItemType[],
   getBoxProps: vi.fn((arg: { dataId: string; isFolder?: boolean }) => ({
     'data-drag-id': arg.dataId
   })),
   onDropCallback: undefined as ((dragId: string, targetId: string) => void) | undefined,
   openConfirmAction: vi.fn(),
   openConfirm: vi.fn(),
-  getSkillDetail: vi.fn(),
-  streamInitSkillRuntime: vi.fn()
+  getSkillDetail: vi.fn<() => Promise<GetSkillDetailResponse>>(),
+  streamInitSkillRuntime: vi.fn<() => Promise<void>>()
 }));
 
 vi.mock('next/router', () => ({ useRouter: () => mocks.router }));
@@ -46,8 +55,8 @@ vi.mock('@fastgpt/web/hooks/useConfirm', () => ({
 vi.mock('@fastgpt/web/hooks/useRequest', async () => {
   const React = await import('react');
   return {
-    useRequest: (fn: () => Promise<any>, options?: { manual?: boolean }) => {
-      const [data, setData] = React.useState<any>(undefined);
+    useRequest: <T>(fn: () => Promise<T>, options?: { manual?: boolean }) => {
+      const [data, setData] = React.useState<T | undefined>(undefined);
       const [loading, setLoading] = React.useState(!options?.manual);
       const fnRef = React.useRef(fn);
       fnRef.current = fn;
@@ -69,9 +78,9 @@ vi.mock('@fastgpt/web/hooks/useRequest', async () => {
   };
 });
 vi.mock('@fastgpt/web/hooks/useVirtualGridList', () => ({
-  useVirtualGridList: ({ list }: { list: unknown[] }) => ({
+  useVirtualGridList: <T>({ list }: { list: T[] }) => ({
     gridRef: { current: null },
-    renderVirtualGridItems: (renderItem: (item: any) => React.ReactNode) =>
+    renderVirtualGridItems: (renderItem: (item: T) => React.ReactNode) =>
       list.map((item) => renderItem(item))
   })
 }));
@@ -124,10 +133,17 @@ vi.mock('@/web/core/skill/collaborator', () => ({
 }));
 vi.mock('@/pageComponents/dashboard/skill/context', async () => {
   const { createContext } = await import('use-context-selector');
-  return { SkillListContext: createContext({}) };
+  return { SkillListContext: createContext<SkillListProviderValue>({} as SkillListProviderValue) };
 });
 vi.mock('@/pageComponents/dashboard/skill/detail/useSkillDebugChatStore', () => ({
-  useSkillDebugChatStore: (selector: (state: any) => any) =>
+  useSkillDebugChatStore: <T>(
+    selector: (state: {
+      skillId: string;
+      chatId: string;
+      setSkillId: () => void;
+      setChatId: () => void;
+    }) => T
+  ) =>
     selector({
       skillId: '',
       chatId: 'chat-1',
@@ -195,14 +211,28 @@ vi.mock('@fastgpt/web/components/common/MyMenu', () => ({ default: () => null })
 vi.mock('@chakra-ui/react', async (importOriginal) => {
   const React = await import('react');
   const original = await importOriginal<typeof import('@chakra-ui/react')>();
-  const Div = React.forwardRef<HTMLDivElement, any>(function Div({ children, ...rest }, ref) {
+  type MockDivProps = {
+    children?: React.ReactNode;
+    'data-testid'?: string;
+    'data-virtual-item'?: string;
+  };
+  const Div = React.forwardRef<HTMLDivElement, MockDivProps>(function Div(
+    { children, ...rest },
+    ref
+  ) {
     return React.createElement(
       'div',
       { ref, 'data-testid': rest['data-testid'], 'data-virtual-item': rest['data-virtual-item'] },
       children
     );
   });
-  const Button = ({ children, onClick, isDisabled, 'aria-label': ariaLabel }: any) =>
+  type MockButtonProps = {
+    children?: React.ReactNode;
+    onClick?: () => void;
+    isDisabled?: boolean;
+    'aria-label'?: string;
+  };
+  const Button = ({ children, onClick, isDisabled, 'aria-label': ariaLabel }: MockButtonProps) =>
     React.createElement(
       'button',
       { onClick, disabled: isDisabled, 'aria-label': ariaLabel },
@@ -226,6 +256,72 @@ import { SkillListContext } from '@/pageComponents/dashboard/skill/context';
 import SkillDetailContextProvider from '@/pageComponents/dashboard/skill/detail/context';
 import SkillDetailContent from '@/pageComponents/dashboard/skill/detail/Content';
 
+const createSkillListContextValue = (skills: SkillListCardEntry[]): SkillListProviderValue => ({
+  skills,
+  isFetchingSkills: false,
+  isEmpty: false,
+  refreshSkills: vi.fn(async () => undefined),
+  ScrollData: ({ children }: { children?: React.ReactNode }) =>
+    React.createElement('div', null, children),
+  searchKey: '',
+  setSearchKey: vi.fn(),
+  parentId: null,
+  paths: [],
+  folderDetail: undefined,
+  listFilters: {
+    sort: AppListSortEnum.updateTimeDesc,
+    creator: { mode: 'all', tmbIds: [] }
+  },
+  setListFilters: vi.fn(),
+  columnCount: 4,
+  pageSize: 20,
+  isBatchMode: false,
+  setIsBatchMode: vi.fn(),
+  selectedSkillIds: [],
+  setSelectedSkillIds: vi.fn(),
+  onToggleSelectSkill: vi.fn(),
+  onSelectAllSkills: vi.fn(),
+  isAllSelected: false,
+  isIndeterminate: false,
+  selectableSkills: [],
+  selectedSkills: [],
+  isBatchMoving: false,
+  setIsBatchMoving: vi.fn(),
+  isBatchDeleting: false,
+  setIsBatchDeleting: vi.fn(),
+  getSkillFolderList: vi.fn(async () => ({ list: [], total: 0 }))
+});
+
+const createSkillSelectItem = (
+  overrides: Partial<SkillSelectItemType> & Pick<SkillSelectItemType, '_id' | 'name'>
+): SkillSelectItemType => ({
+  source: AgentSkillSourceEnum.personal,
+  type: AgentSkillTypeEnum.skill,
+  description: '',
+  category: [],
+  avatar: 'core/skill/default',
+  createTime: '2026-01-01T00:00:00.000Z',
+  updateTime: '2026-01-01T00:00:00.000Z',
+  permission: new SkillPermission({ isOwner: true }),
+  ...overrides
+});
+
+const createSkillDetailPayload = (
+  overrides: Partial<GetSkillDetailResponse> & Pick<GetSkillDetailResponse, '_id' | 'name'>
+): GetSkillDetailResponse => ({
+  source: AgentSkillSourceEnum.personal,
+  type: AgentSkillTypeEnum.skill,
+  description: '',
+  category: [],
+  avatar: 'core/skill/default',
+  creationStatus: AgentSkillCreationStatusEnum.ready,
+  currentVersionId: 'ver-1',
+  createTime: '2026-01-01T00:00:00.000Z',
+  updateTime: '2026-01-01T00:00:00.000Z',
+  permission: new SkillPermission({ isOwner: true }),
+  ...overrides
+});
+
 describe('Skill frontend unknown-enum guards', () => {
   let dom: JSDOM;
   let container: HTMLDivElement;
@@ -237,11 +333,11 @@ describe('Skill frontend unknown-enum guards', () => {
     mocks.skillSelectList = [];
     mocks.onDropCallback = undefined;
     dom = new JSDOM('<!doctype html><html><body></body></html>');
-    (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
-    (globalThis as any).window = dom.window;
-    (globalThis as any).document = dom.window.document;
-    container = dom.window.document.createElement('div');
-    dom.window.document.body.appendChild(container);
+    vi.stubGlobal('window', dom.window);
+    vi.stubGlobal('document', dom.window.document);
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    container = document.createElement('div');
+    document.body.appendChild(container);
     root = createRoot(container);
   });
 
@@ -249,39 +345,37 @@ describe('Skill frontend unknown-enum guards', () => {
     await act(async () => {
       root.unmount();
     });
+    container.remove();
     dom.window.close();
+    vi.unstubAllGlobals();
   });
 
   it('hides Add for unknown-source/type skills in SkillSelectModal while allowing Remove for already-selected unknown items', async () => {
     mocks.skillSelectList = [
-      {
+      createSkillSelectItem({
         _id: 'normal-1',
         source: AgentSkillSourceEnum.personal,
         type: AgentSkillTypeEnum.skill,
-        name: 'Normal Skill',
-        description: ''
-      },
-      {
+        name: 'Normal Skill'
+      }),
+      createSkillSelectItem({
         _id: 'unknown-source-unselected',
         source: UNKNOWN_ENUM_VALUE,
         type: AgentSkillTypeEnum.skill,
-        name: 'Future Source Skill',
-        description: ''
-      },
-      {
+        name: 'Future Source Skill'
+      }),
+      createSkillSelectItem({
         _id: 'unknown-type-unselected',
         source: AgentSkillSourceEnum.personal,
         type: UNKNOWN_ENUM_VALUE,
-        name: 'Future Type Skill',
-        description: ''
-      },
-      {
+        name: 'Future Type Skill'
+      }),
+      createSkillSelectItem({
         _id: 'unknown-source-selected',
         source: UNKNOWN_ENUM_VALUE,
         type: AgentSkillTypeEnum.skill,
-        name: 'Selected Future Source Skill',
-        description: ''
-      }
+        name: 'Selected Future Source Skill'
+      })
     ];
     const onAddSkill = vi.fn();
     const onRemoveSkill = vi.fn();
@@ -325,17 +419,20 @@ describe('Skill frontend unknown-enum guards', () => {
   });
 
   it('disables dragProps and drop move confirmation for unknown-source and unknown-type cards in dashboard Skill List', async () => {
-    const skills = [
+    const ownerPermission = new SkillPermission({ isOwner: true });
+    const readOnlyPermission = new SkillPermission({ role: NullRoleVal, isOwner: false });
+    const skills: SkillListCardEntry[] = [
       {
         _id: 'folder-1',
         source: AgentSkillSourceEnum.personal,
         type: AgentSkillTypeEnum.folder,
         name: 'Folder 1',
         description: '',
+        avatar: 'common/folderFill',
         category: [],
         createTime: new Date('2026-01-01'),
         updateTime: new Date('2026-01-01'),
-        permission: { hasManagePer: true, hasWritePer: true, isOwner: true }
+        permission: ownerPermission
       },
       {
         _id: 'skill-normal',
@@ -343,12 +440,13 @@ describe('Skill frontend unknown-enum guards', () => {
         type: AgentSkillTypeEnum.skill,
         name: 'Normal Skill',
         description: '',
+        avatar: 'core/skill/default',
         category: [],
         creationStatus: AgentSkillCreationStatusEnum.ready,
         currentVersionId: 'ver-1',
         createTime: new Date('2026-01-01'),
         updateTime: new Date('2026-01-01'),
-        permission: { hasManagePer: true, hasWritePer: true, isOwner: true }
+        permission: ownerPermission
       },
       {
         _id: 'skill-unknown-source',
@@ -356,12 +454,13 @@ describe('Skill frontend unknown-enum guards', () => {
         type: AgentSkillTypeEnum.skill,
         name: 'Unknown Source Skill',
         description: '',
+        avatar: 'core/skill/default',
         category: [],
         creationStatus: AgentSkillCreationStatusEnum.ready,
         currentVersionId: 'ver-2',
         createTime: new Date('2026-01-01'),
         updateTime: new Date('2026-01-01'),
-        permission: { hasManagePer: true, hasWritePer: true, isOwner: true }
+        permission: ownerPermission
       },
       {
         _id: 'skill-unknown-type',
@@ -369,17 +468,18 @@ describe('Skill frontend unknown-enum guards', () => {
         type: UNKNOWN_ENUM_VALUE,
         name: 'Unknown Type Skill',
         description: '',
+        avatar: 'core/skill/default',
         category: [],
         creationStatus: AgentSkillCreationStatusEnum.ready,
         currentVersionId: 'ver-3',
         createTime: new Date('2026-01-01'),
         updateTime: new Date('2026-01-01'),
-        permission: { hasManagePer: false, hasWritePer: false, isOwner: false }
+        permission: readOnlyPermission
       }
     ];
 
     const Provider = SkillListContext.Provider as React.ComponentType<{
-      value: any;
+      value: SkillListProviderValue;
       children?: React.ReactNode;
     }>;
 
@@ -387,31 +487,7 @@ describe('Skill frontend unknown-enum guards', () => {
       root.render(
         React.createElement(
           Provider,
-          {
-            value: {
-              skills,
-              isFetchingSkills: false,
-              isEmpty: false,
-              refreshSkills: vi.fn(),
-              ScrollData: ({ children }: { children?: React.ReactNode }) =>
-                React.createElement('div', null, children),
-              searchKey: '',
-              setSearchKey: vi.fn(),
-              parentId: null,
-              paths: [],
-              folderDetail: undefined,
-              listFilters: {
-                sort: 'updateTimeDesc',
-                creator: { mode: 'all', tmbIds: [] }
-              },
-              columnCount: 4,
-              pageSize: 20,
-              isBatchMode: false,
-              selectedSkillIds: [],
-              onToggleSelectSkill: vi.fn(),
-              getSkillFolderList: vi.fn()
-            }
-          },
+          { value: createSkillListContextValue(skills) },
           React.createElement(SkillList, {
             guardSkillSandboxOperation: () => true
           })
@@ -472,16 +548,13 @@ describe('Skill frontend unknown-enum guards', () => {
     async ({ overrides }) => {
       const skillId = '65f000000000000000000099';
       mocks.router.query = { skillId };
-      mocks.getSkillDetail.mockResolvedValueOnce({
-        _id: skillId,
-        name: 'Future Skill',
-        description: '',
-        category: [],
-        currentVersionId: 'ver-1',
-        createTime: '2026-01-01T00:00:00.000Z',
-        updateTime: '2026-01-01T00:00:00.000Z',
-        ...overrides
-      });
+      mocks.getSkillDetail.mockResolvedValueOnce(
+        createSkillDetailPayload({
+          _id: skillId,
+          name: 'Future Skill',
+          ...overrides
+        })
+      );
 
       await act(async () => {
         root.render(
@@ -504,18 +577,12 @@ describe('Skill frontend unknown-enum guards', () => {
   it('starts sandbox normally on detail page for a recognized ready skill', async () => {
     const skillId = '65f000000000000000000100';
     mocks.router.query = { skillId };
-    mocks.getSkillDetail.mockResolvedValueOnce({
-      _id: skillId,
-      source: AgentSkillSourceEnum.personal,
-      type: AgentSkillTypeEnum.skill,
-      creationStatus: AgentSkillCreationStatusEnum.ready,
-      name: 'Ready Skill',
-      description: '',
-      category: [],
-      currentVersionId: 'ver-1',
-      createTime: '2026-01-01T00:00:00.000Z',
-      updateTime: '2026-01-01T00:00:00.000Z'
-    });
+    mocks.getSkillDetail.mockResolvedValueOnce(
+      createSkillDetailPayload({
+        _id: skillId,
+        name: 'Ready Skill'
+      })
+    );
     mocks.streamInitSkillRuntime.mockResolvedValueOnce(undefined);
 
     await act(async () => {

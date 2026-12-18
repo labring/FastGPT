@@ -11,6 +11,7 @@ import {
   isKnownAgentSkillSource,
   isKnownAgentSkillType,
   isOperablePersonalSkillNode,
+  isPendingCreatableAgentSkill,
   isSelectableAgentSkill
 } from '@fastgpt/global/core/ai/skill/utils';
 
@@ -113,6 +114,50 @@ describe('core/ai/skill/utils enum capability guards', () => {
     ).toBe(false);
     expect(
       isDeployableAgentSkill({
+        source: AgentSkillSourceEnum.personal,
+        type: AgentSkillTypeEnum.skill,
+        creationStatus: UNKNOWN_ENUM_VALUE
+      })
+    ).toBe(false);
+
+    expect(
+      isPendingCreatableAgentSkill({
+        source: AgentSkillSourceEnum.personal,
+        type: AgentSkillTypeEnum.skill,
+        creationStatus: AgentSkillCreationStatusEnum.creating
+      })
+    ).toBe(true);
+    expect(
+      isPendingCreatableAgentSkill({
+        source: AgentSkillSourceEnum.personal,
+        type: AgentSkillTypeEnum.skill,
+        creationStatus: AgentSkillCreationStatusEnum.failed
+      })
+    ).toBe(true);
+    expect(
+      isPendingCreatableAgentSkill({
+        source: AgentSkillSourceEnum.personal,
+        type: AgentSkillTypeEnum.skill,
+        creationStatus: AgentSkillCreationStatusEnum.creating,
+        currentVersionId: 'ver-1'
+      })
+    ).toBe(false);
+    expect(
+      isPendingCreatableAgentSkill({
+        source: UNKNOWN_ENUM_VALUE,
+        type: AgentSkillTypeEnum.skill,
+        creationStatus: AgentSkillCreationStatusEnum.creating
+      })
+    ).toBe(false);
+    expect(
+      isPendingCreatableAgentSkill({
+        source: AgentSkillSourceEnum.personal,
+        type: UNKNOWN_ENUM_VALUE,
+        creationStatus: AgentSkillCreationStatusEnum.creating
+      })
+    ).toBe(false);
+    expect(
+      isPendingCreatableAgentSkill({
         source: AgentSkillSourceEnum.personal,
         type: AgentSkillTypeEnum.skill,
         creationStatus: UNKNOWN_ENUM_VALUE

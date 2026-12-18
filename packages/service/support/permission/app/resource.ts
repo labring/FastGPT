@@ -268,10 +268,7 @@ export const getUnauthorizedAppResources = async ({
             isRoot,
             ...(tmbInfo ? { tmbInfo } : {})
           });
-          if (
-            authorized.skill.type !== undefined &&
-            authorized.skill.type !== AgentSkillTypeEnum.skill
-          ) {
+          if (authorized.skill.type !== AgentSkillTypeEnum.skill) {
             throw SkillErrEnum.unAuthSkill;
           }
           if (

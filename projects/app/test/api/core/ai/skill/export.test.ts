@@ -235,4 +235,23 @@ describe('GET /api/core/ai/skill/export', () => {
     });
     expect(skillExportMocks.streamSkillEditWorkspaceZipMock).not.toHaveBeenCalled();
   });
+
+  it('rejects exporting skills with unknown creationStatus fail-closed (HTTP 400)', async () => {
+    const user = await getRootUser();
+    const skill = await createPersonalSkill({ user, name: 'archiving-export' });
+    await connectionMongo.connection
+      .db!.collection('agent_skills')
+      .updateOne({ _id: skill._id }, { $set: { creationStatus: 'archiving' } });
+
+    const res = makeMockRes();
+    const req = makeMockReq({ auth: user, query: { skillId: String(skill._id) } });
+
+    await handler(req, res);
+
+    expect(mockJsonRes).toHaveBeenCalledWith(res, {
+      code: 400,
+      error: SkillErrEnum.noStorage
+    });
+    expect(skillExportMocks.streamSkillEditWorkspaceZipMock).not.toHaveBeenCalled();
+  });
 });

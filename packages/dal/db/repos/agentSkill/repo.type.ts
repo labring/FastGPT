@@ -213,6 +213,8 @@ export const BindAgentSkillCurrentVersionWriteSchema = z.object({
   runtimeSkills: z.array(RuntimeSkillMetadataSchema),
   /** 为 true 时同步将 `creationStatus` 转为 `ready` 并清理历史 `creationError` / `creationPayload`。 */
   markReady: z.boolean().optional(),
+  /** 为 true 时仅允许处于 `creating`/`failed` 且尚未绑定版本的个人 skill 原子绑定，防止异步创建任务覆盖未来版本状态或已有版本。 */
+  onlyInitialCreation: z.boolean().optional(),
   updateTime: PersistedDateSchema.optional()
 });
 export type BindAgentSkillCurrentVersionWriteInput = z.input<

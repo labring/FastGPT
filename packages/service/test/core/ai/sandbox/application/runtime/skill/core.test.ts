@@ -61,6 +61,7 @@ import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 
 import { getUser } from '@test/datas/users';
+import { createTestOpenSandbox } from '../testFixtures';
 
 const makePackage = async (entries: Array<{ path: string; name: string; description: string }>) => {
   const zip = new JSZip();
@@ -881,22 +882,31 @@ description: Latest current skill
     expect(loadedSkills).toHaveLength(4);
 
     // 1. 首次部署：仅解压并移动正常 ready skill，跳过未知 source/type/creationStatus
-    const coldSandbox = {
-      ...createSkillFilesystemMocks(),
-      writeFiles: vi.fn(async (entries: Array<{ path: string; data: Buffer }>) =>
-        makeWriteResults(entries)
-      ),
-      readFiles: vi.fn(async () => []),
-      execute: vi.fn(async () => ({ exitCode: 0, stdout: '', stderr: '' }))
-    };
+    const { client: coldSandbox } = createTestOpenSandbox('pod-cold-enum');
+    vi.spyOn(coldSandbox, 'createDirectories').mockResolvedValue(undefined);
+    vi.spyOn(coldSandbox, 'listDirectory').mockResolvedValue([]);
+    vi.spyOn(coldSandbox, 'deleteDirectories').mockResolvedValue(undefined);
+    const coldMoveFiles = vi.spyOn(coldSandbox, 'moveFiles').mockResolvedValue(undefined);
+    vi.spyOn(coldSandbox, 'writeFiles').mockImplementation(async (entries) =>
+      entries.map((entry) => ({
+        path: entry.path,
+        bytesWritten: Buffer.isBuffer(entry.data)
+          ? entry.data.length
+          : Buffer.byteLength(String(entry.data)),
+        error: null
+      }))
+    );
+    vi.spyOn(coldSandbox, 'readFiles').mockResolvedValue([]);
+    vi.spyOn(coldSandbox, 'execute').mockResolvedValue({ exitCode: 0, stdout: '', stderr: '' });
+
     const coldDeployed = await injectAgentSkillFilesToSandbox({
-      sandbox: coldSandbox as any,
+      sandbox: coldSandbox,
       workDirectory: '/workspace',
       skills: loadedSkills
     });
     expect(coldDeployed.map((item) => item.skillId)).toEqual([String(normal.skill._id)]);
-    expect(coldSandbox.moveFiles).toHaveBeenCalledTimes(1);
-    expect(coldSandbox.moveFiles).toHaveBeenCalledWith([
+    expect(coldMoveFiles).toHaveBeenCalledTimes(1);
+    expect(coldMoveFiles).toHaveBeenCalledWith([
       expect.objectContaining({ dest: `/workspace/projects/${String(normal.versionId)}` })
     ]);
 
@@ -907,19 +917,29 @@ description: Latest current skill
       `/workspace/projects/${String(unknownType.versionId)}`,
       `/workspace/projects/${String(unknownCreationStatus.versionId)}`
     ];
-    const warmSandbox = {
-      ...createSkillFilesystemMocks(cachedDirs),
-      writeFiles: vi.fn(),
-      execute: vi.fn()
-    };
+    const { client: warmSandbox } = createTestOpenSandbox('pod-warm-enum');
+    vi.spyOn(warmSandbox, 'createDirectories').mockResolvedValue(undefined);
+    vi.spyOn(warmSandbox, 'listDirectory').mockResolvedValue(
+      cachedDirs.map((path) => ({
+        name: path.split('/').pop() || path,
+        path,
+        isDirectory: true,
+        isFile: false
+      }))
+    );
+    vi.spyOn(warmSandbox, 'deleteDirectories').mockResolvedValue(undefined);
+    const warmMoveFiles = vi.spyOn(warmSandbox, 'moveFiles').mockResolvedValue(undefined);
+    const warmWriteFiles = vi.spyOn(warmSandbox, 'writeFiles').mockResolvedValue([]);
+    vi.spyOn(warmSandbox, 'execute').mockResolvedValue({ exitCode: 0, stdout: '', stderr: '' });
+
     const warmDeployed = await injectAgentSkillFilesToSandbox({
-      sandbox: warmSandbox as any,
+      sandbox: warmSandbox,
       workDirectory: '/workspace',
       skills: loadedSkills
     });
     expect(warmDeployed.map((item) => item.skillId)).toEqual([String(normal.skill._id)]);
-    expect(warmSandbox.writeFiles).not.toHaveBeenCalled();
-    expect(warmSandbox.moveFiles).not.toHaveBeenCalled();
+    expect(warmWriteFiles).not.toHaveBeenCalled();
+    expect(warmMoveFiles).not.toHaveBeenCalled();
   });
 });
 
