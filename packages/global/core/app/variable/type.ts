@@ -1,4 +1,5 @@
 import z from 'zod';
+import { strictEnum } from '../../../common/zod/enum';
 import { VariableInputEnum } from '../../workflow/constants';
 import { InputComponentPropsTypeSchema } from '../../workflow/type/io';
 import { AppFileSelectConfigTypeSchema } from '../type/config.schema';
@@ -10,7 +11,10 @@ import { AppFileSelectConfigTypeSchema } from '../type/config.schema';
 export const VariableItemTypeSchema = AppFileSelectConfigTypeSchema.extend(
   InputComponentPropsTypeSchema.shape
 ).extend({
-  type: z.enum(VariableInputEnum).meta({
+  type: strictEnum(VariableInputEnum, {
+    reason:
+      '变量输入组件类型决定表单控件、敏感字段脱敏（password）与内部变量权限隔离（internal/custom），写路径严禁非法值静默降级'
+  }).meta({
     description: '变量输入组件类型'
   }),
   description: z.string().meta({

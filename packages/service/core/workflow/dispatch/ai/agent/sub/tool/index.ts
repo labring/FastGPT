@@ -23,7 +23,7 @@ import { assertMCPUrlNotInternal, getMCPChildren, MCPClient } from '../../../../
 import { getHTTPToolList, runHTTPTool } from '../../../../../../app/http';
 import { getAppVersionById } from '../../../../../../app/version/controller';
 import {
-  HttpToolSetRuntimeConfigSchema,
+  HttpToolSetRuntimeConfigReadSchema,
   McpToolSetRuntimeConfigSchema
 } from '@fastgpt/global/core/workflow/type/node';
 import { isPluginAnswerType, parseToolId } from '../../../../child/runTool';
@@ -404,7 +404,7 @@ export const dispatchTool = async ({
         versionId: version,
         app
       });
-      const toolSetData = HttpToolSetRuntimeConfigSchema.safeParse(
+      const toolSetData = HttpToolSetRuntimeConfigReadSchema.safeParse(
         workflow.nodes[0]?.toolConfig?.httpToolSet
       ).data;
       const toolList = await getHTTPToolList(app, workflow);

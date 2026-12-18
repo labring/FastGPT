@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
+import { VariableItemTypeSchema } from '@fastgpt/global/core/app/variable/type';
 import {
   normalizeAndParseVariableList,
   normalizeVariableValueType
@@ -81,5 +83,19 @@ describe('normalizeAndParseVariableList', () => {
       ])
     ).toThrow();
     expect(() => normalizeAndParseVariableList({})).toThrow();
+  });
+
+  it('strictly rejects unknown variable input types without silently downgrading them', () => {
+    for (const invalidType of ['future_secret', UNKNOWN_ENUM_VALUE, '']) {
+      const candidate = {
+        key: 'secret_token',
+        label: 'Secret Token',
+        description: '',
+        type: invalidType,
+        valueType: WorkflowIOValueTypeEnum.string
+      };
+      expect(VariableItemTypeSchema.safeParse(candidate).success).toBe(false);
+      expect(() => normalizeAndParseVariableList([candidate])).toThrow();
+    }
   });
 });

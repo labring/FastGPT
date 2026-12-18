@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { RunAppNode } from '@fastgpt/global/core/workflow/template/system/runApp';
 import { Input_Template_Stream_MODE } from '@fastgpt/global/core/workflow/template/input';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
 
 const getModelInputs = ({ modelId, model }: { modelId?: string; model?: string }) => {
   const form = getDefaultAppForm();
@@ -305,4 +306,32 @@ describe('form2AppWorkflow model reference', () => {
       ).toBe('user');
     }
   );
+
+  it('normalizes unknown persisted aiChatReasoningEffort to undefined while preserving valid levels and null', () => {
+    const baseWorkflow = form2AppWorkflow(getFormWithDataset(), (key: string) => key);
+    const withReasoningEffort = (value: unknown) =>
+      baseWorkflow.nodes.map((node) =>
+        node.flowNodeType === FlowNodeTypeEnum.chatNode
+          ? {
+              ...node,
+              inputs: node.inputs.map((input) =>
+                input.key === NodeInputKeyEnum.aiChatReasoningEffort ? { ...input, value } : input
+              )
+            }
+          : node
+      );
+
+    expect(
+      appWorkflow2Form({ nodes: withReasoningEffort('medium'), chatConfig: {} }).aiSettings
+        .aiChatReasoningEffort
+    ).toBe('medium');
+    expect(
+      appWorkflow2Form({ nodes: withReasoningEffort(null), chatConfig: {} }).aiSettings
+        .aiChatReasoningEffort
+    ).toBeNull();
+    expect(
+      appWorkflow2Form({ nodes: withReasoningEffort('max'), chatConfig: {} }).aiSettings
+        .aiChatReasoningEffort
+    ).toBeUndefined();
+  });
 });

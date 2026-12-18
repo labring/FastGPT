@@ -2,7 +2,7 @@ import { FlowNodeTypeEnum, NodeColorSchemaEnum } from '../node/constant';
 import { WorkflowDiagnosticCodeEnum, WorkflowCheckIssueCodeEnum } from '../diagnostic/constants';
 import { FlowNodeInputItemTypeSchema, FlowNodeOutputItemTypeSchema } from './io';
 import { FlowNodeTemplateOutputItemTypeSchema } from '../template/output';
-import { HttpToolConfigTypeSchema } from '../../app/tool/httpTool/type';
+import { HttpToolConfigReadSchema, HttpToolConfigTypeSchema } from '../../app/tool/httpTool/type';
 import { McpToolConfigSchema } from '../../app/tool/mcpTool/type';
 import { ToolSetToolSummarySchema } from '../../app/tool/toolSet/type';
 import { ParentIdSchema } from '../../../common/parentFolder/type';
@@ -70,6 +70,13 @@ export const HttpToolSetRuntimeConfigSchema = z.object({
   }),
   headerSecret: StoreSecretValueTypeSchema.nullish().meta({
     description: 'HTTP 工具集请求头密钥配置'
+  })
+});
+
+/** 持久化读边界使用的 HTTP 工具集运行时配置契约：单条工具未知 `staticBody.type` 降级为 `'unknown'`，避免阻断同组其余工具读取。 */
+export const HttpToolSetRuntimeConfigReadSchema = HttpToolSetRuntimeConfigSchema.extend({
+  toolList: z.array(HttpToolConfigReadSchema).meta({
+    description: 'HTTP 工具集包含的工具列表'
   })
 });
 

@@ -94,7 +94,9 @@ import {
   getPluginDebugChannel,
   refreshPluginDebugConnectionKey
 } from '@/web/core/plugin/debug/api';
-import { getTeamSystemPluginList } from '@/web/core/plugin/team/api';
+import { getTeamSystemPluginList, getTeamToolDetail } from '@/web/core/plugin/team/api';
+import { getAdminSystemToolDetail, getAdminSystemTools } from '@/web/core/plugin/admin/tool/api';
+import { SystemToolSystemSecretStatusEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
 import {
   TeamPluginInstallSourceEnum,
   TeamPluginPolicyStatusEnum,
@@ -1297,19 +1299,22 @@ describe('frontend HTTP read boundary enum normalization', () => {
       {
         id: 'systemTool-sys',
         registrySource: TeamPluginRegistrySourceEnum.system,
-        teamInstallStatus: 'system'
+        teamInstallStatus: 'system',
+        systemSecretStatus: SystemToolSystemSecretStatusEnum.configured
       },
       {
         id: 'systemTool-team',
         registrySource: TeamPluginRegistrySourceEnum.team,
         installSource: TeamPluginInstallSourceEnum.marketplace,
-        teamInstallStatus: TeamPluginPolicyStatusEnum.installed
+        teamInstallStatus: TeamPluginPolicyStatusEnum.installed,
+        systemSecretStatus: SystemToolSystemSecretStatusEnum.unconfigured
       },
       {
         id: 'systemTool-future',
         registrySource: 'future_registry',
         installSource: 'future_install',
-        teamInstallStatus: 'suspended'
+        teamInstallStatus: 'suspended',
+        systemSecretStatus: 'expired_v2'
       },
       {
         id: 'systemTool-omitted'
@@ -1319,16 +1324,20 @@ describe('frontend HTTP read boundary enum normalization', () => {
     const teamTools = await getTeamSystemPluginList({});
     expect(teamTools[0]).toMatchObject({
       registrySource: TeamPluginRegistrySourceEnum.system,
-      teamInstallStatus: 'system'
+      teamInstallStatus: 'system',
+      systemSecretStatus: SystemToolSystemSecretStatusEnum.configured
     });
     expect(teamTools[1]).toMatchObject({
       registrySource: TeamPluginRegistrySourceEnum.team,
       installSource: TeamPluginInstallSourceEnum.marketplace,
-      teamInstallStatus: TeamPluginPolicyStatusEnum.installed
+      teamInstallStatus: TeamPluginPolicyStatusEnum.installed,
+      systemSecretStatus: SystemToolSystemSecretStatusEnum.unconfigured
     });
     expect(teamTools[2]?.registrySource).toBeUndefined();
     expect(teamTools[2]?.installSource).toBeUndefined();
     expect(teamTools[2]?.teamInstallStatus).toBe(UNKNOWN_ENUM_VALUE);
+    expect(teamTools[2]?.systemSecretStatus).toBe(UNKNOWN_ENUM_VALUE);
+    expect(teamTools[3]?.systemSecretStatus).toBe(SystemToolSystemSecretStatusEnum.none);
     expect(Object.hasOwn(teamTools[3]!, 'registrySource')).toBe(false);
     expect(Object.hasOwn(teamTools[3]!, 'installSource')).toBe(false);
     expect(Object.hasOwn(teamTools[3]!, 'teamInstallStatus')).toBe(false);
@@ -1339,6 +1348,71 @@ describe('frontend HTTP read boundary enum normalization', () => {
     await expect(getTeamSystemPluginList({})).rejects.toThrow(TypeError);
     mocks.get.mockResolvedValueOnce([null]);
     await expect(getTeamSystemPluginList({})).rejects.toThrow(TypeError);
+
+    mocks.get.mockResolvedValueOnce({
+      id: 'systemTool-detail-future',
+      systemSecretStatus: 'expired_v2'
+    });
+    expect(
+      (await getTeamToolDetail({ toolId: 'systemTool-detail-future' })).systemSecretStatus
+    ).toBe(UNKNOWN_ENUM_VALUE);
+    mocks.get.mockResolvedValueOnce({
+      id: 'systemTool-detail-omitted'
+    });
+    expect(
+      (await getTeamToolDetail({ toolId: 'systemTool-detail-omitted' })).systemSecretStatus
+    ).toBe(SystemToolSystemSecretStatusEnum.none);
+    mocks.get.mockResolvedValueOnce(null);
+    await expect(getTeamToolDetail({ toolId: 'systemTool-null' })).rejects.toThrow(TypeError);
+  });
+
+  it('normalizes admin system tool list and detail systemSecretStatus while rejecting malformed outer payloads', async () => {
+    mocks.get.mockResolvedValueOnce([
+      { id: 'systemTool-1', systemSecretStatus: SystemToolSystemSecretStatusEnum.configured },
+      { id: 'systemTool-2', systemSecretStatus: 'expired_v2' },
+      { id: 'systemTool-3' }
+    ]);
+    const adminTools = await getAdminSystemTools({});
+    expect(adminTools.map((tool) => tool.systemSecretStatus)).toEqual([
+      SystemToolSystemSecretStatusEnum.configured,
+      UNKNOWN_ENUM_VALUE,
+      SystemToolSystemSecretStatusEnum.none
+    ]);
+
+    mocks.get.mockResolvedValueOnce([]);
+    await expect(getAdminSystemTools({})).resolves.toEqual([]);
+    mocks.get.mockResolvedValueOnce(null);
+    await expect(getAdminSystemTools({})).rejects.toThrow(TypeError);
+    mocks.get.mockResolvedValueOnce([null]);
+    await expect(getAdminSystemTools({})).rejects.toThrow(TypeError);
+
+    mocks.get.mockResolvedValueOnce({
+      id: 'systemTool-detail-1',
+      systemSecretStatus: SystemToolSystemSecretStatusEnum.unconfigured
+    });
+    expect(
+      (await getAdminSystemToolDetail({ toolId: 'systemTool-detail-1' })).systemSecretStatus
+    ).toBe(SystemToolSystemSecretStatusEnum.unconfigured);
+
+    mocks.get.mockResolvedValueOnce({
+      id: 'systemTool-detail-2',
+      systemSecretStatus: 'expired_v2'
+    });
+    expect(
+      (await getAdminSystemToolDetail({ toolId: 'systemTool-detail-2' })).systemSecretStatus
+    ).toBe(UNKNOWN_ENUM_VALUE);
+
+    mocks.get.mockResolvedValueOnce({
+      id: 'systemTool-detail-3'
+    });
+    expect(
+      (await getAdminSystemToolDetail({ toolId: 'systemTool-detail-3' })).systemSecretStatus
+    ).toBe(SystemToolSystemSecretStatusEnum.none);
+
+    mocks.get.mockResolvedValueOnce(null);
+    await expect(getAdminSystemToolDetail({ toolId: 'systemTool-null' })).rejects.toThrow(
+      TypeError
+    );
   });
 
   it('normalizes unknown model catalog scope and model summary type while rejecting malformed outer payloads', async () => {

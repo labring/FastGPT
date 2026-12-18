@@ -7,6 +7,7 @@ import { AiChatQuoteRoleSchema } from '../../workflow/template/system/aiChat/typ
 import { SANDBOX_ENTRYPOINT_MAX_LENGTH } from '../../ai/sandbox/constants';
 import { AgentToolSchema } from '../tool/type';
 import { AgentSkillSourceReadSchema, AgentSkillSourceWriteSchema } from '../../ai/skill/type';
+import { ReasoningEffortLevelReadSchema, ReasoningEffortLevelSchema } from '../../ai/model/schema';
 
 /* ===== Agent Skill ===== */
 export const SelectedAgentSkillItemTypeSchema = z.object({
@@ -55,9 +56,7 @@ export const AppFormEditFormV1TypeSchema = z.object({
     [NodeInputKeyEnum.aiChatVideo]: z.boolean().optional(),
     [NodeInputKeyEnum.aiChatExtractFiles]: z.boolean().optional(),
     [NodeInputKeyEnum.aiChatReasoning]: z.boolean().optional(),
-    [NodeInputKeyEnum.aiChatReasoningEffort]: z
-      .enum(['none', 'minimal', 'low', 'medium', 'high', 'xhigh'])
-      .nullish(),
+    [NodeInputKeyEnum.aiChatReasoningEffort]: ReasoningEffortLevelSchema.nullish(),
     [NodeInputKeyEnum.aiChatTopP]: z.number().optional(),
     [NodeInputKeyEnum.aiChatStopSign]: z.string().optional(),
     [NodeInputKeyEnum.aiChatResponseFormat]: z.string().optional(),
@@ -73,3 +72,10 @@ export const AppFormEditFormV1TypeSchema = z.object({
   chatConfig: AppChatConfigTypeSchema
 });
 export type AppFormEditFormType = z.infer<typeof AppFormEditFormV1TypeSchema>;
+
+/** 历史或跨版本简单应用表单读契约：未知思考等级降级为 `undefined`，保留 `null`（跟随模型默认）与合法等级。 */
+export const AppFormEditFormV1ReadSchema = AppFormEditFormV1TypeSchema.extend({
+  aiSettings: AppFormEditFormV1TypeSchema.shape.aiSettings.extend({
+    [NodeInputKeyEnum.aiChatReasoningEffort]: ReasoningEffortLevelReadSchema
+  })
+});

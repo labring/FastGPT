@@ -1,5 +1,6 @@
 import type { AppChatConfigType } from '@fastgpt/global/core/app/type';
 import type { AppFormEditFormType } from '@fastgpt/global/core/app/formEdit/type';
+import { ReasoningEffortLevelReadSchema } from '@fastgpt/global/core/ai/model/schema';
 import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
 import {
   FlowNodeInputTypeEnum,
@@ -90,9 +91,8 @@ export const appWorkflow2Form = ({
         node.inputs,
         NodeInputKeyEnum.aiChatReasoning
       );
-      defaultAppForm.aiSettings.aiChatReasoningEffort = findInputValueByKey(
-        node.inputs,
-        NodeInputKeyEnum.aiChatReasoningEffort
+      defaultAppForm.aiSettings.aiChatReasoningEffort = ReasoningEffortLevelReadSchema.parse(
+        findInputValueByKey(node.inputs, NodeInputKeyEnum.aiChatReasoningEffort)
       );
       defaultAppForm.aiSettings.aiChatTopP = findInputValueByKey(
         node.inputs,

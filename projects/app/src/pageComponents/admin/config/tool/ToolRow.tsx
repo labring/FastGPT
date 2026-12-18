@@ -12,7 +12,7 @@ import { selectPluginText } from '@fastgpt/global/common/i18n/utils';
 import React from 'react';
 import { PluginStatusEnum } from '@fastgpt/global/core/plugin/type';
 import type { AdminSystemToolListItemType } from '@fastgpt/global/core/app/tool/systemTool/type';
-import { SystemToolSystemSecretStatusEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
+import { getSystemToolSecretStatusDisplay } from '@fastgpt/global/core/app/tool/systemTool/utils';
 
 const ToolRow = ({
   tool,
@@ -27,6 +27,7 @@ const ToolRow = ({
 }) => {
   const { t, i18n } = useSafeTranslation();
   const { draggableItemProps, dragHandleProps } = getDraggableItemProps(provided, snapshot);
+  const secretStatusDisplay = getSystemToolSecretStatusDisplay(tool.systemSecretStatus);
 
   return (
     <Tr
@@ -130,20 +131,10 @@ const ToolRow = ({
         </Box>
       </Td>
       <Td px={0}>
-        {tool.systemSecretStatus === SystemToolSystemSecretStatusEnum.none ? (
-          '-'
+        {secretStatusDisplay.labelKey ? (
+          <Box color={secretStatusDisplay.color}>{t(secretStatusDisplay.labelKey)}</Box>
         ) : (
-          <Box
-            color={
-              tool.systemSecretStatus === SystemToolSystemSecretStatusEnum.configured
-                ? 'green.600'
-                : 'myGray.500'
-            }
-          >
-            {tool.systemSecretStatus === SystemToolSystemSecretStatusEnum.configured
-              ? t('app:toolkit_system_key_configured')
-              : t('app:toolkit_system_key_not_configured')}
-          </Box>
+          '-'
         )}
       </Td>
     </Tr>

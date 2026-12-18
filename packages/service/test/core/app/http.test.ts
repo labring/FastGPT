@@ -7,7 +7,9 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 (global as any).systemInstanceConfig = createDefaultInstanceConfig();
 
 import { getHTTPToolList, runHTTPTool } from '@fastgpt/service/core/app/http';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import { AppSchemaTypeSchema } from '@fastgpt/global/core/app/type';
 import { PRIVATE_URL_TEXT } from '@fastgpt/service/common/system/utils';
 
 import { ContentTypes } from '@fastgpt/global/core/workflow/constants';
@@ -159,6 +161,23 @@ describe('runHTTPTool request routing', () => {
     expect(result.errorMsg).toContain('Request failed with status code 400');
     expect(result.errorMsg).toContain('invalid payload');
   });
+
+  it('fails closed without sending an HTTP request when staticBody.type is unknown', async () => {
+    const result = await runHTTPTool({
+      baseUrl: 'https://example.com',
+      toolPath: '/echo',
+      method: 'POST',
+      params: { q: 'test' },
+      staticBody: {
+        type: UNKNOWN_ENUM_VALUE,
+        content: '{"q":"{{q}}"}'
+      }
+    });
+
+    expect(result.errorMsg).toContain('Unsupported HTTP tool staticBody content type');
+    expect(result.data).toBeUndefined();
+    expect(axiosMock).not.toHaveBeenCalled();
+  });
 });
 
 describe('SSRF Vulnerability Fix Tests', () => {
@@ -290,6 +309,52 @@ describe('SSRF Vulnerability Fix Tests', () => {
           name: 'search',
           id: 'http-507f1f77bcf86cd799439011/search'
         }
+      ]);
+    });
+
+    it('preserves sibling valid tools and degrades unknown staticBody.type to unknown on persisted read', async () => {
+      const app = AppSchemaTypeSchema.parse({
+        _id: '507f1f77bcf86cd799439011',
+        teamId: '507f1f77bcf86cd799439012',
+        tmbId: '507f1f77bcf86cd799439013',
+        name: 'HTTP tools',
+        intro: '',
+        type: AppTypeEnum.httpToolSet,
+        updateTime: new Date('2026-01-01T00:00:00Z'),
+        modules: [],
+        edges: []
+      });
+
+      const result = await getHTTPToolList(app, {
+        nodes: [
+          {
+            toolConfig: {
+              httpToolSet: {
+                toolList: [
+                  {
+                    name: 'validJson',
+                    description: 'Valid JSON tool',
+                    path: '/valid',
+                    method: 'POST',
+                    staticBody: { type: ContentTypes.json, content: '{"ok":true}' }
+                  },
+                  {
+                    name: 'futureGraphql',
+                    description: 'Future GraphQL tool',
+                    path: '/graphql',
+                    method: 'POST',
+                    staticBody: { type: 'graphql', content: '{ viewer { id } }' }
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      });
+
+      expect(result.map((item) => [item.name, item.staticBody?.type])).toEqual([
+        ['validJson', ContentTypes.json],
+        ['futureGraphql', UNKNOWN_ENUM_VALUE]
       ]);
     });
   });

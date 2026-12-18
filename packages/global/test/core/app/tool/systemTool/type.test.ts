@@ -1,9 +1,15 @@
 import { describe, expect, it } from 'vitest';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import {
   AdminSystemToolDetailSchema,
-  SystemToolDetailSchema
+  AdminSystemToolListItemSchema,
+  SystemToolDetailSchema,
+  SystemToolListItemSchema
 } from '@fastgpt/global/core/app/tool/systemTool/type';
-import { SystemToolVersionSchema } from '@fastgpt/global/core/app/tool/systemTool/type/base';
+import {
+  SystemToolSystemSecretStatusReadSchema,
+  SystemToolVersionSchema
+} from '@fastgpt/global/core/app/tool/systemTool/type/base';
 import { MarketplaceToolBaseSchema } from '@fastgpt/global/openapi/core/plugin/marketplace/api';
 import { UploadPkgPluginResponseItemSchema } from '@fastgpt/global/openapi/core/plugin/admin/api';
 import { PluginStatusEnum } from '@fastgpt/global/core/plugin/type';
@@ -250,5 +256,57 @@ describe('TeamToolDetailSchema', () => {
     expect(result.outputSchema).toBeUndefined();
     expect(result.children?.[0].inputSchema).toBeUndefined();
     expect(result.children?.[0].outputSchema).toBeUndefined();
+  });
+});
+
+describe('SystemToolSystemSecretStatusReadSchema', () => {
+  it('defaults omitted or undefined status to none, preserves valid values, and degrades explicit unknown values', () => {
+    expect(SystemToolSystemSecretStatusReadSchema.parse(undefined)).toBe(
+      SystemToolSystemSecretStatusEnum.none
+    );
+    expect(
+      SystemToolSystemSecretStatusReadSchema.parse(SystemToolSystemSecretStatusEnum.none)
+    ).toBe(SystemToolSystemSecretStatusEnum.none);
+    expect(
+      SystemToolSystemSecretStatusReadSchema.parse(SystemToolSystemSecretStatusEnum.configured)
+    ).toBe(SystemToolSystemSecretStatusEnum.configured);
+    expect(
+      SystemToolSystemSecretStatusReadSchema.parse(SystemToolSystemSecretStatusEnum.unconfigured)
+    ).toBe(SystemToolSystemSecretStatusEnum.unconfigured);
+
+    for (const invalid of ['expired_v2', '', null, 123, {}]) {
+      expect(SystemToolSystemSecretStatusReadSchema.parse(invalid)).toBe(UNKNOWN_ENUM_VALUE);
+    }
+  });
+
+  it('normalizes omitted and unknown systemSecretStatus consistently across base, admin, and team schemas', () => {
+    const { systemSecretStatus: _omitted, ...withoutStatus } = createAdminToolDetail();
+
+    expect(SystemToolListItemSchema.parse(withoutStatus).systemSecretStatus).toBe(
+      SystemToolSystemSecretStatusEnum.none
+    );
+    expect(AdminSystemToolListItemSchema.parse(withoutStatus).systemSecretStatus).toBe(
+      SystemToolSystemSecretStatusEnum.none
+    );
+    expect(AdminSystemToolDetailSchema.parse(withoutStatus).systemSecretStatus).toBe(
+      SystemToolSystemSecretStatusEnum.none
+    );
+    expect(TeamToolDetailSchema.parse(withoutStatus).systemSecretStatus).toBe(
+      SystemToolSystemSecretStatusEnum.none
+    );
+
+    const withFutureStatus = { ...createAdminToolDetail(), systemSecretStatus: 'expired_v2' };
+    expect(SystemToolListItemSchema.parse(withFutureStatus).systemSecretStatus).toBe(
+      UNKNOWN_ENUM_VALUE
+    );
+    expect(AdminSystemToolListItemSchema.parse(withFutureStatus).systemSecretStatus).toBe(
+      UNKNOWN_ENUM_VALUE
+    );
+    expect(AdminSystemToolDetailSchema.parse(withFutureStatus).systemSecretStatus).toBe(
+      UNKNOWN_ENUM_VALUE
+    );
+    expect(TeamToolDetailSchema.parse(withFutureStatus).systemSecretStatus).toBe(
+      UNKNOWN_ENUM_VALUE
+    );
   });
 });

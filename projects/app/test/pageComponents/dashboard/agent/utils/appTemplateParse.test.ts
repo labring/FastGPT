@@ -28,6 +28,7 @@ const {
   parseDashboardImportConfig,
   parseWorkflowImportConfig,
   resolveImportAppType,
+  resolveTemplateCreateWorkflow,
   isDashboardImportAppTypeAllowed
 } = await import('@/pageComponents/dashboard/agent/utils/appTemplateParse');
 
@@ -106,6 +107,73 @@ describe('normalizeSimpleImportForm', () => {
     expect(result.selectedAgentSkills).toEqual([]);
     expect(result.dataset.limit).toBe(3000);
     expect(result.dataset.searchMode).toBe(DatasetSearchModeEnum.embedding);
+  });
+
+  it('normalizes unknown aiChatReasoningEffort to undefined while preserving valid levels and null', () => {
+    const valid = normalizeSimpleImportForm(
+      createSimpleConfig({
+        aiSettings: {
+          model: 'gpt-4o',
+          isResponseAnswerText: true,
+          maxHistories: 6,
+          aiChatReasoningEffort: 'high'
+        }
+      })
+    );
+    expect(valid.aiSettings.aiChatReasoningEffort).toBe('high');
+
+    const explicitDefault = normalizeSimpleImportForm(
+      createSimpleConfig({
+        aiSettings: {
+          model: 'gpt-4o',
+          isResponseAnswerText: true,
+          maxHistories: 6,
+          aiChatReasoningEffort: null
+        }
+      })
+    );
+    expect(explicitDefault.aiSettings.aiChatReasoningEffort).toBeNull();
+
+    const unknown = normalizeSimpleImportForm(
+      createSimpleConfig({
+        aiSettings: {
+          model: 'gpt-4o',
+          isResponseAnswerText: true,
+          maxHistories: 6,
+          aiChatReasoningEffort: 'max'
+        }
+      })
+    );
+    expect(unknown.aiSettings.aiChatReasoningEffort).toBeUndefined();
+  });
+
+  it('allows simple template creation when template contains a future unknown reasoningEffort', () => {
+    const workflow = resolveTemplateCreateWorkflow({
+      type: AppTypeEnum.simple,
+      workflow: createSimpleConfig({
+        aiSettings: {
+          model: 'gpt-4o',
+          isResponseAnswerText: true,
+          maxHistories: 6,
+          aiChatReasoningEffort: 'max'
+        }
+      }),
+      t
+    });
+
+    expect(workflow).toMatchObject({
+      nodes: [
+        {
+          flowNodeType: 'workflowStart',
+          formData: {
+            aiSettings: {
+              model: 'gpt-4o',
+              aiChatReasoningEffort: undefined
+            }
+          }
+        }
+      ]
+    });
   });
 
   it('preserves legacy tool input fields for server migration', () => {
