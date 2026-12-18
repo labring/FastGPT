@@ -428,9 +428,60 @@ describe('UserAccountRepository live contract (MongoDB + OceanBase)', () => {
         expect(settledCross.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
         const crossRejection = settledCross.find((r) => r.status === 'rejected');
         expect(crossRejection?.reason).toBeInstanceOf(DbUniqueConflictError);
+
+        // 并发 bulkBind 重叠对账 + >500 分片批量绑定
+        const overlapItems = [
+          { userId: raceUserA, type: 'sso', externalId: 'bulk-race-1' },
+          { userId: raceUserA, type: 'sso', externalId: 'bulk-race-2' }
+        ];
+        const [bulkA, bulkB] = await Promise.all([
+          repo.bulkBind({ items: overlapItems }),
+          repo.bulkBind({ items: overlapItems })
+        ]);
+        expect(bulkA.boundCount + bulkB.boundCount).toBe(2);
+        expect(bulkA.existingCount + bulkB.existingCount).toBe(2);
+
+        const bulkManyRes = await repo.bulkBind({
+          items: Array.from({ length: 505 }, (_, idx) => ({
+            userId: raceUserA,
+            type: 'oidc',
+            externalId: `bulk-many-${idx}`
+          }))
+        });
+        expect(bulkManyRes).toEqual({ boundCount: 505, existingCount: 0 });
+
+        // OceanBase 严格模式：>255 字符 externalId / rawUsername 必须显式报错，绝不静默截断为错误记录
+        if (ctx.dialect === 'oceanbase') {
+          const tooLongId = 'x'.repeat(256);
+          await expect(
+            repo.bind({ data: { userId: raceUserA, type: 'sso', externalId: tooLongId } })
+          ).rejects.toThrow();
+          await expect(
+            repo.bulkBind({
+              items: [{ userId: raceUserA, type: 'sso', externalId: tooLongId }]
+            })
+          ).rejects.toThrow();
+          await expect(
+            repo.bind({
+              data: {
+                userId: raceUserA,
+                type: 'sso',
+                externalId: 'valid-id-long-username',
+                rawUsername: 'u'.repeat(256)
+              }
+            })
+          ).rejects.toThrow();
+          expect(
+            await repo.findByIdentity({ type: 'sso', externalId: 'valid-id-long-username' })
+          ).toBeNull();
+          expect(
+            await repo.findByIdentity({ type: 'sso', externalId: tooLongId.slice(0, 255) })
+          ).toBeNull();
+        }
       });
 
       it('uses fg_ indexes with zero COLLSCAN and zero blocking SORT across all read paths', async () => {
+        // MongoDB 专属 explain() 查询计划断言（OceanBase 索引覆盖见上方 SHOW INDEX 检查）
         if (ctx.dialect !== 'mongo') {
           return;
         }
@@ -529,6 +580,7 @@ describe('UserAccountRepository live contract (MongoDB + OceanBase)', () => {
       });
 
       it('reconciles partial concurrent same-user E11000 in bulkBind with exact counts and maps bind retry exhaustion to DbTransactionConflictError', async () => {
+        // 依赖 MongoDB collection.insertMany / findOneAndUpdate spy 注入 E11000 重试耗尽故障
         if (ctx.dialect !== 'mongo') {
           return;
         }
@@ -589,6 +641,7 @@ describe('UserAccountRepository live contract (MongoDB + OceanBase)', () => {
       });
 
       it('maps concurrent target-index E11000 inside active transactions to retryable DbTransactionConflictError', async () => {
+        // 依赖 MongoDB model.create / collection.insertMany spy 注入事务内 E11000 故障
         if (ctx.dialect !== 'mongo') {
           return;
         }

@@ -203,12 +203,48 @@ export class OceanBaseUserAccountRepository
     });
   }
 
-  async bind({
+  private async updateSameUserRow({
+    tx,
+    existing,
+    rawUsername,
+    lastLoginAt,
+    now
+  }: {
+    tx: DbSession;
+    existing: UserAccountOceanBaseRow;
+    rawUsername?: string;
+    lastLoginAt?: Date;
+    now: Date;
+  }): Promise<UserAccountDTO> {
+    const db = this.db(tx);
+    const nextRawUsername = rawUsername ?? existing.raw_username;
+    const nextLastLoginAt = lastLoginAt ?? existing.last_login_at;
+    await db
+      .updateTable(UserAccountTableName)
+      .set({
+        update_time: now,
+        ...(rawUsername !== undefined ? { raw_username: rawUsername } : {}),
+        ...(lastLoginAt !== undefined ? { last_login_at: lastLoginAt } : {})
+      })
+      .where('_id', '=', existing._id)
+      .execute();
+
+    return this.parseRow(
+      this.mapRow({
+        ...existing,
+        raw_username: nextRawUsername,
+        last_login_at: nextLastLoginAt,
+        update_time: now
+      })
+    );
+  }
+
+  private async bindWithStatus({
     data,
     tx
   }: {
     data: BindUserAccountWriteInput;
-  } & DbWriteOptions): Promise<UserAccountDTO> {
+  } & DbWriteOptions): Promise<{ record: UserAccountDTO; inserted: boolean }> {
     const executor = this.db(tx);
     void executor;
     const parsed = BindUserAccountWriteSchema.parse(data);
@@ -216,7 +252,9 @@ export class OceanBaseUserAccountRepository
     const now = new Date();
     const boundAt = parsed.boundAt ?? now;
 
-    const executeBind = async (activeTx: DbSession): Promise<UserAccountDTO> => {
+    const executeBind = async (
+      activeTx: DbSession
+    ): Promise<{ record: UserAccountDTO; inserted: boolean }> => {
       const db = this.db(activeTx);
       const locked = await this.selectForUpdate({
         tx: activeTx,
@@ -234,27 +272,14 @@ export class OceanBaseUserAccountRepository
         if (existing.user_id !== normalizedUserId) {
           throw this.buildCrossUserConflictError(parsed.type, parsed.externalId);
         }
-
-        const nextRawUsername = parsed.rawUsername ?? existing.raw_username;
-        const nextLastLoginAt = parsed.lastLoginAt ?? existing.last_login_at;
-        await db
-          .updateTable(UserAccountTableName)
-          .set({
-            update_time: now,
-            ...(parsed.rawUsername !== undefined ? { raw_username: parsed.rawUsername } : {}),
-            ...(parsed.lastLoginAt !== undefined ? { last_login_at: parsed.lastLoginAt } : {})
-          })
-          .where('_id', '=', existing._id)
-          .execute();
-
-        return this.parseRow(
-          this.mapRow({
-            ...existing,
-            raw_username: nextRawUsername,
-            last_login_at: nextLastLoginAt,
-            update_time: now
-          })
-        );
+        const record = await this.updateSameUserRow({
+          tx: activeTx,
+          existing,
+          rawUsername: parsed.rawUsername,
+          lastLoginAt: parsed.lastLoginAt,
+          now
+        });
+        return { record, inserted: false };
       }
 
       const newRow: UserAccountOceanBaseRow = {
@@ -268,18 +293,18 @@ export class OceanBaseUserAccountRepository
         update_time: now
       };
 
-      // 使用 INSERT IGNORE 避开 1062 唯一冲突导致的事务中止，随后回查行锁收敛同用户幂等/跨用户冲突。
-      const insertRes = await db
+      // 用 ON DUPLICATE KEY UPDATE（空操作）替代 INSERT IGNORE：既避开 1062 中止事务，
+      // 又保持严格模式使超长 external_id/raw_username（1406）及 NOT NULL 错误显式报错而非静默截断。
+      // 无条件回查 FOR UPDATE 并比对 _id，避免不同 MySQL/OceanBase 版本对 no-op affectedRows（0/1）的差异。
+      await db
         .insertInto(UserAccountTableName)
-        .ignore()
         .values(newRow)
+        .onDuplicateKeyUpdate({
+          user_id: (eb) => eb.ref('user_id')
+        })
         .executeTakeFirst();
 
-      if (Number(insertRes.numInsertedOrUpdatedRows ?? 0n) === 1) {
-        return this.parseRow(this.mapRow(newRow));
-      }
-
-      const racedRows = await this.selectForUpdate({
+      const persistedRows = await this.selectForUpdate({
         tx: activeTx,
         skipLocked: false,
         buildQuery: (q) =>
@@ -289,37 +314,28 @@ export class OceanBaseUserAccountRepository
             .where('type', '=', parsed.type)
             .where('external_id', '=', parsed.externalId)
       });
-      const raced = racedRows[0];
-      if (raced === undefined) {
+      const persisted = persistedRows[0];
+      if (persisted === undefined) {
         throw new DbTransactionConflictError(
           undefined,
           `${this.tableName} concurrent bind lost visibility inside transaction`
         );
       }
-      if (raced.user_id !== normalizedUserId) {
+      if (persisted._id === newRow._id) {
+        return { record: this.parseRow(this.mapRow(persisted)), inserted: true };
+      }
+      if (persisted.user_id !== normalizedUserId) {
         throw this.buildCrossUserConflictError(parsed.type, parsed.externalId);
       }
 
-      const nextRawUsername = parsed.rawUsername ?? raced.raw_username;
-      const nextLastLoginAt = parsed.lastLoginAt ?? raced.last_login_at;
-      await db
-        .updateTable(UserAccountTableName)
-        .set({
-          update_time: now,
-          ...(parsed.rawUsername !== undefined ? { raw_username: parsed.rawUsername } : {}),
-          ...(parsed.lastLoginAt !== undefined ? { last_login_at: parsed.lastLoginAt } : {})
-        })
-        .where('_id', '=', raced._id)
-        .execute();
-
-      return this.parseRow(
-        this.mapRow({
-          ...raced,
-          raw_username: nextRawUsername,
-          last_login_at: nextLastLoginAt,
-          update_time: now
-        })
-      );
+      const record = await this.updateSameUserRow({
+        tx: activeTx,
+        existing: persisted,
+        rawUsername: parsed.rawUsername,
+        lastLoginAt: parsed.lastLoginAt,
+        now
+      });
+      return { record, inserted: false };
     };
 
     if (tx !== undefined) {
@@ -329,6 +345,15 @@ export class OceanBaseUserAccountRepository
       dialect: 'oceanbase',
       datasource: this.datasource
     });
+  }
+
+  async bind({
+    data,
+    tx
+  }: {
+    data: BindUserAccountWriteInput;
+  } & DbWriteOptions): Promise<UserAccountDTO> {
+    return (await this.bindWithStatus({ data, tx })).record;
   }
 
   async bulkBind({
@@ -427,17 +452,16 @@ export class OceanBaseUserAccountRepository
 
     let boundCount = 0;
     for (const chunk of this.chunkBatch(toInsert)) {
-      const inserted = await this.insertChunked({
-        rows: chunk.map((entry) => entry.row),
-        ignore: true,
-        tx
-      });
-      if (inserted === chunk.length) {
-        boundCount += inserted;
-        continue;
-      }
+      // 避免 INSERT IGNORE 静默截断超长 external_id/raw_username；ON DUPLICATE KEY 空操作保持 1406 严格报错且不中止事务。
+      // 无条件按 _id 回查归属（活跃事务下走 FOR UPDATE 当前读），避免 SeekDB/OB 对 no-op affectedRows 返回 1 误计。
+      await executor
+        .insertInto(UserAccountTableName)
+        .values(chunk.map((entry) => entry.row))
+        .onDuplicateKeyUpdate({
+          user_id: (eb) => eb.ref('user_id')
+        })
+        .executeTakeFirst();
 
-      // 部分行被并发写入抢先插入时，逐项核查真实归属：跨用户抛 DbUniqueConflictError，同用户计入 existingCount。
       const insertedByType = new Map<string, string[]>();
       for (const entry of chunk) {
         const list = insertedByType.get(entry.item.type) ?? [];
@@ -446,12 +470,24 @@ export class OceanBaseUserAccountRepository
       }
       const ownerLookup = new Map<string, { id: string; userId: string }>();
       for (const [type, externalIds] of insertedByType.entries()) {
-        const currentRows = await executor
-          .selectFrom(UserAccountTableName)
-          .select(['_id', 'type', 'external_id', 'user_id'])
-          .where('type', '=', type)
-          .where('external_id', 'in', externalIds)
-          .execute();
+        const currentRows =
+          tx !== undefined
+            ? await this.selectForUpdate({
+                tx,
+                skipLocked: false,
+                buildQuery: (q) =>
+                  q
+                    .selectFrom(UserAccountTableName)
+                    .select(['_id', 'type', 'external_id', 'user_id'])
+                    .where('type', '=', type)
+                    .where('external_id', 'in', externalIds)
+              })
+            : await executor
+                .selectFrom(UserAccountTableName)
+                .select(['_id', 'type', 'external_id', 'user_id'])
+                .where('type', '=', type)
+                .where('external_id', 'in', externalIds)
+                .execute();
         for (const row of currentRows) {
           ownerLookup.set(makeIdentityKey(row.type, row.external_id), {
             id: row._id,
@@ -463,8 +499,12 @@ export class OceanBaseUserAccountRepository
       for (const entry of chunk) {
         const current = ownerLookup.get(makeIdentityKey(entry.item.type, entry.item.externalId));
         if (current === undefined) {
-          await this.bind({ data: entry.item, tx });
-          boundCount += 1;
+          const { inserted: didInsert } = await this.bindWithStatus({ data: entry.item, tx });
+          if (didInsert) {
+            boundCount += 1;
+          } else {
+            existingCount += 1;
+          }
         } else if (current.id === entry.row._id) {
           boundCount += 1;
         } else if (current.userId !== entry.item.userId) {

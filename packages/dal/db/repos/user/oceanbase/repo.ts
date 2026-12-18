@@ -101,6 +101,9 @@ const parseTimezoneMode = (timezone: string): ParsedTimezoneMode => {
     const sign = match[1] === '-' ? -1 : 1;
     const hours = Number(match[2]);
     const minutes = Number(match[3]);
+    if (hours > 23 || minutes > 59) {
+      throw new RangeError(`Invalid timezone offset: ${timezone}`);
+    }
     return { kind: 'fixed', offsetMinutes: sign * (hours * 60 + minutes) };
   }
   // 提前校验 IANA 时区合法性，保持与 Mongo $dateToString 非法时区报错一致。
@@ -126,7 +129,7 @@ const buildBucketSqlExpr = ({
   if (granularity === 'quarter') {
     return sql<
       string | null
-    >`CONCAT(YEAR(${localTimeExpr}), '-', LPAD((QUARTER(${localTimeExpr}) - 1) * 3 + 1, 2, '0'), '-01')`;
+    >`CONCAT(LPAD(YEAR(${localTimeExpr}), 4, '0'), '-', LPAD((QUARTER(${localTimeExpr}) - 1) * 3 + 1, 2, '0'), '-01')`;
   }
   if (granularity === 'month') {
     return sql<string | null>`DATE_FORMAT(${localTimeExpr}, '%Y-%m-01')`;
