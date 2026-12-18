@@ -12,7 +12,13 @@ const mocks = vi.hoisted(() => ({
   putUpdateHttpTool: vi.fn(),
   reloadApp: vi.fn(),
   toast: vi.fn(),
-  nodes: [] as StoreNodeItemReadType[]
+  nodes: [] as StoreNodeItemReadType[],
+  chatTestProps: undefined as
+    | {
+        currentTool?: { name: string; method: string; path: string };
+        isUnsupportedTool?: boolean;
+      }
+    | undefined
 }));
 
 vi.mock('@chakra-ui/react', async (importOriginal) => {
@@ -79,7 +85,7 @@ vi.mock('next-i18next', () => ({
       params?.total !== undefined ? `${key}:${String(params.total)}` : key
   })
 }));
-vi.mock('@fastgpt/web/hooks/useSystem', () => ({ useSystem: () => ({ isPc: false }) }));
+vi.mock('@fastgpt/web/hooks/useSystem', () => ({ useSystem: () => ({ isPc: true }) }));
 vi.mock('@fastgpt/web/hooks/useToast', () => ({ useToast: () => ({ toast: mocks.toast }) }));
 vi.mock('@fastgpt/web/hooks/useRequest', () => ({
   useRequest: (
@@ -113,7 +119,15 @@ vi.mock('@fastgpt/web/components/common/Icon/button', () => ({
     React.createElement('button', { type: 'button', 'aria-label': tip, onClick }, tip)
 }));
 vi.mock('@fastgpt/web/components/common/MyBox', () => ({
-  default: ({ children }: { children?: ReactNode }) => React.createElement('div', null, children)
+  default: ({
+    children,
+    role,
+    onClick
+  }: {
+    children?: ReactNode;
+    role?: string;
+    onClick?: () => void;
+  }) => React.createElement('div', { role, onClick }, children)
 }));
 vi.mock('@fastgpt/web/components/common/MyBox/FormLabel', () => ({
   default: ({ children }: { children?: ReactNode }) => React.createElement('span', null, children)
@@ -132,7 +146,15 @@ vi.mock('@fastgpt/web/components/common/MyTooltip/QuestionTip', () => ({ default
 vi.mock('@fastgpt/web/components/common/Avatar', () => ({ default: () => null }));
 vi.mock('@/components/common/secret/HeaderAuthForm', () => ({ default: () => null }));
 vi.mock('@/pageComponents/app/detail/Edit/HTTPTools/AppCard', () => ({ default: () => null }));
-vi.mock('@/pageComponents/app/detail/Edit/HTTPTools/ChatTest', () => ({ default: () => null }));
+vi.mock('@/pageComponents/app/detail/Edit/HTTPTools/ChatTest', () => ({
+  default: (props: {
+    currentTool?: { name: string; method: string; path: string };
+    isUnsupportedTool?: boolean;
+  }) => {
+    mocks.chatTestProps = props;
+    return null;
+  }
+}));
 vi.mock('@/pageComponents/app/detail/Edit/HTTPTools/SchemaConfigModal', () => ({
   default: () => null
 }));
@@ -159,6 +181,7 @@ describe('HTTPTools editor mixed-config guard', () => {
     mocks.reloadApp.mockReset();
     mocks.toast.mockReset();
     mocks.nodes = [];
+    mocks.chatTestProps = undefined;
     container = document.createElement('div');
     document.body.appendChild(container);
     root = createRoot(container);
@@ -328,5 +351,192 @@ describe('HTTPTools editor mixed-config guard', () => {
         })
       ]
     });
+  });
+
+  it('tracks duplicate-named HTTP tools by row index for debug, edit, save, and delete', async () => {
+    mocks.nodes = [
+      {
+        nodeId: 'http-toolset-dup',
+        name: 'Duplicate HTTP Tools',
+        flowNodeType: FlowNodeTypeEnum.toolSet,
+        inputs: [],
+        outputs: [],
+        toolConfig: {
+          httpToolSet: {
+            baseUrl: 'https://api.example.com',
+            toolList: [
+              {
+                name: 'demo',
+                description: 'First demo tool',
+                path: '/first',
+                method: 'post',
+                inputSchema: { type: 'object', properties: {}, required: [] },
+                outputSchema: { type: 'object', properties: {}, required: [] }
+              },
+              {
+                name: 'demo',
+                description: 'Second demo tool',
+                path: '/second',
+                method: 'get',
+                inputSchema: { type: 'object', properties: {}, required: [] },
+                outputSchema: { type: 'object', properties: {}, required: [] }
+              }
+            ]
+          }
+        }
+      }
+    ];
+
+    await act(async () => {
+      root.render(React.createElement(Edit));
+    });
+
+    expect(mocks.chatTestProps?.currentTool).toMatchObject({
+      name: 'demo',
+      method: 'post',
+      path: '/first'
+    });
+    expect(mocks.chatTestProps?.isUnsupportedTool).toBe(false);
+
+    const rows = Array.from(container.querySelectorAll<HTMLDivElement>('[role="group"]'));
+    expect(rows).toHaveLength(2);
+
+    // 点击第二行同名工具：调试区必须收到第二行 GET /second，而不是第一行 POST /first
+    await act(async () => {
+      rows[1]?.click();
+    });
+    expect(mocks.chatTestProps?.currentTool).toMatchObject({
+      name: 'demo',
+      method: 'get',
+      path: '/second'
+    });
+    expect(mocks.chatTestProps?.isUnsupportedTool).toBe(false);
+
+    // 点击第二行编辑按钮：弹窗必须回填第二行 GET /second，且保存只替换第二行
+    const secondEditButton = rows[1]?.querySelector<HTMLButtonElement>(
+      '[aria-label="common:Edit"]'
+    );
+    expect(secondEditButton).not.toBeNull();
+    await act(async () => {
+      secondEditButton?.click();
+    });
+
+    const pathInput = container.querySelector<HTMLInputElement>('input[name="path"]');
+    const descInput = container.querySelector<HTMLTextAreaElement>('textarea[name="description"]');
+    expect(pathInput?.value).toBe('/second');
+    expect(descInput?.value).toBe('Second demo tool');
+
+    if (!pathInput || !descInput) {
+      throw new Error('Missing manual tool edit form inputs');
+    }
+    await act(async () => {
+      pathInput.value = '/second-updated';
+      Simulate.change(pathInput);
+      descInput.value = 'Updated second tool';
+      Simulate.change(descInput);
+    });
+
+    const confirmButton = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent === 'common:Confirm'
+    );
+    await act(async () => {
+      confirmButton?.click();
+      await Promise.resolve();
+    });
+
+    expect(mocks.putUpdateHttpTool).toHaveBeenCalledTimes(1);
+    expect(mocks.putUpdateHttpTool).toHaveBeenLastCalledWith({
+      appId: '68ad85a7463006c963799a12',
+      toolList: [
+        expect.objectContaining({
+          name: 'demo',
+          method: 'post',
+          path: '/first',
+          description: 'First demo tool'
+        }),
+        expect.objectContaining({
+          name: 'demo',
+          method: 'get',
+          path: '/second-updated',
+          description: 'Updated second tool'
+        })
+      ]
+    });
+
+    // 点击第二行删除按钮：仅删除第二行，保留第一行同名工具
+    const secondDeleteButton = rows[1]?.querySelector<HTMLButtonElement>(
+      '[aria-label="common:Delete"]'
+    );
+    expect(secondDeleteButton).not.toBeNull();
+    await act(async () => {
+      secondDeleteButton?.click();
+      await Promise.resolve();
+    });
+
+    expect(mocks.putUpdateHttpTool).toHaveBeenCalledTimes(2);
+    expect(mocks.putUpdateHttpTool).toHaveBeenLastCalledWith({
+      appId: '68ad85a7463006c963799a12',
+      toolList: [
+        expect.objectContaining({
+          name: 'demo',
+          method: 'post',
+          path: '/first'
+        })
+      ]
+    });
+  });
+
+  it('does not leak runnable first row to ChatTest when selecting a duplicate-named unsupported second row', async () => {
+    mocks.nodes = [
+      {
+        nodeId: 'http-toolset-dup-mixed',
+        name: 'Duplicate Mixed HTTP Tools',
+        flowNodeType: FlowNodeTypeEnum.toolSet,
+        inputs: [],
+        outputs: [],
+        toolConfig: {
+          httpToolSet: {
+            baseUrl: 'https://api.example.com',
+            toolList: [
+              {
+                name: 'demo',
+                description: 'Valid JSON demo',
+                path: '/first',
+                method: 'post',
+                staticBody: { type: ContentTypes.json, content: '{"ok":true}' }
+              },
+              {
+                name: 'demo',
+                description: 'Future GraphQL demo',
+                path: '/second',
+                method: 'post',
+                staticBody: { type: UNKNOWN_ENUM_VALUE, content: '{ viewer { id } }' }
+              }
+            ]
+          }
+        }
+      }
+    ];
+
+    await act(async () => {
+      root.render(React.createElement(Edit));
+    });
+
+    // 默认选中第一行合法工具时可调试
+    expect(mocks.chatTestProps?.currentTool).toMatchObject({
+      name: 'demo',
+      method: 'post',
+      path: '/first'
+    });
+    expect(mocks.chatTestProps?.isUnsupportedTool).toBe(false);
+
+    // 点击第二行未知类型工具时，严禁把同名第一行传给调试区，且标记为不支持
+    const rows = Array.from(container.querySelectorAll<HTMLDivElement>('[role="group"]'));
+    expect(rows).toHaveLength(2);
+    await act(async () => {
+      rows[1]?.click();
+    });
+    expect(mocks.chatTestProps?.currentTool).toBeUndefined();
+    expect(mocks.chatTestProps?.isUnsupportedTool).toBe(true);
   });
 });

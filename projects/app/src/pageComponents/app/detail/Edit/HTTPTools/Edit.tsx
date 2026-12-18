@@ -1,16 +1,13 @@
 import { Box, Flex } from '@chakra-ui/react';
 import { useSystem } from '@fastgpt/web/hooks/useSystem';
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import styles from '../FormComponent/styles.module.scss';
 import { cardStyles } from '../../constants';
 import AppCard from './AppCard';
 import ChatTest from './ChatTest';
 import MyBox from '@fastgpt/web/components/common/MyBox';
 import EditForm from './EditForm';
-import {
-  HttpToolConfigTypeSchema,
-  type HttpToolConfigReadType
-} from '@fastgpt/global/core/app/tool/httpTool/type';
+import { HttpToolConfigTypeSchema } from '@fastgpt/global/core/app/tool/httpTool/type';
 import { useContextSelector } from 'use-context-selector';
 import { AppContext } from '../../context';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
@@ -30,19 +27,16 @@ const Edit = () => {
   const isUnsupportedConfig = editorState.status === 'unsupported';
   const displayToolSetData = editorState.toolSet;
 
-  const [selectedToolName, setSelectedToolName] = useState<string | undefined>(
-    displayToolSetData?.toolList?.[0]?.name
-  );
+  const [selectedToolIndex, setSelectedToolIndex] = useState<number>(0);
   const baseUrl = displayToolSetData?.baseUrl ?? '';
   const toolList = useMemo(() => displayToolSetData?.toolList ?? [], [displayToolSetData]);
-  const currentTool = useMemo(
-    () => toolList.find((tool) => tool.name === selectedToolName) ?? toolList[0],
-    [selectedToolName, toolList]
-  );
-  const setCurrentTool = useCallback(
-    (tool: HttpToolConfigReadType) => setSelectedToolName(tool.name),
-    []
-  );
+  const activeToolIndex =
+    toolList.length === 0
+      ? -1
+      : selectedToolIndex >= 0 && selectedToolIndex < toolList.length
+        ? selectedToolIndex
+        : 0;
+  const currentTool = activeToolIndex >= 0 ? toolList[activeToolIndex] : undefined;
   const apiSchemaStr = displayToolSetData?.apiSchemaStr;
   const headerSecret = displayToolSetData?.headerSecret ?? {};
   const customHeaders = displayToolSetData?.customHeaders;
@@ -50,6 +44,9 @@ const Edit = () => {
     const parsed = HttpToolConfigTypeSchema.safeParse(currentTool);
     return parsed.success ? parsed.data : undefined;
   }, [currentTool]);
+  const isUnsupportedSelectedTool = Boolean(
+    !runnableCurrentTool && (currentTool || isUnsupportedConfig)
+  );
   const parsedCustomHeaders = useMemo(() => {
     try {
       return JSON.parse(customHeaders || '{}') || {};
@@ -82,8 +79,8 @@ const Edit = () => {
 
         <Box mt={4} {...cardStyles} flex={'1 0 0'} overflow={'auto'} boxShadow={'2'}>
           <EditForm
-            currentTool={currentTool}
-            setCurrentTool={setCurrentTool}
+            selectedToolIndex={activeToolIndex}
+            onSelectToolIndex={setSelectedToolIndex}
             toolList={toolList}
             baseUrl={baseUrl}
             apiSchemaStr={apiSchemaStr}
@@ -98,6 +95,7 @@ const Edit = () => {
           <ChatTest
             apiSchemaStr={apiSchemaStr}
             currentTool={runnableCurrentTool}
+            isUnsupportedTool={isUnsupportedSelectedTool}
             baseUrl={baseUrl}
             headerSecret={headerSecret}
             customHeaders={parsedCustomHeaders}

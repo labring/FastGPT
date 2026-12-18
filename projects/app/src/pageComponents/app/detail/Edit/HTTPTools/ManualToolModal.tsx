@@ -89,17 +89,19 @@ export type ParamItemType = {
 
 const ManualToolModal = ({
   onClose,
-  editingTool
+  editingTool,
+  editingToolIndex
 }: {
   onClose: () => void;
   editingTool: HttpToolConfigType;
+  editingToolIndex?: number;
 }) => {
   const { t } = useTranslation();
   const { toast } = useToast();
   const appDetail = useContextSelector(AppContext, (v) => v.appDetail);
   const reloadApp = useContextSelector(AppContext, (v) => v.reloadApp);
 
-  const isEditMode = !!editingTool.name;
+  const isEditMode = editingToolIndex !== undefined;
   const toolSetData = useMemo(() => {
     const toolSetNode = appDetail.nodes.find(
       (item) => item.flowNodeType === FlowNodeTypeEnum.toolSet
@@ -220,8 +222,10 @@ const ManualToolModal = ({
       const existingToolList = currentEditorState.toolSet?.toolList ?? [];
 
       const updatedToolList = (() => {
-        if (isEditMode) {
-          return existingToolList.map((tool) => (tool.name === editingTool.name ? newTool : tool));
+        if (editingToolIndex !== undefined) {
+          return existingToolList.map((tool, index) =>
+            index === editingToolIndex ? newTool : tool
+          );
         }
         return [...existingToolList, newTool];
       })();

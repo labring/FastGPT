@@ -38,11 +38,18 @@ vi.mock('@/web/admin/common/request', () => ({
 }));
 
 import { getEvalItemsList } from '@/web/core/app/api/evaluation';
-import { getMyApps, getMyAppsV2 } from '@/web/core/app/api';
+import { getAppDetailById, getMyApps, getMyAppsV2 } from '@/web/core/app/api';
 import { getAppFolderPath, getReferencedApps } from '@/web/core/app/api/app';
 import { getChannelPageList } from '@/web/core/ai/model/channel';
 import { getAppChartData, searchAppChatLogs } from '@/web/core/app/api/log';
-import { getAppVersionList } from '@/web/core/app/api/version';
+import {
+  getAppLatestVersion,
+  getAppVersionDetail,
+  getAppVersionList,
+  postPublishApp
+} from '@/web/core/app/api/version';
+import { ContentTypes } from '@fastgpt/global/core/workflow/constants';
+import type { NodeToolConfigReadType } from '@fastgpt/global/core/workflow/type/node';
 import {
   getDatasetById,
   getDatasetPaths,
@@ -1818,5 +1825,162 @@ describe('frontend HTTP read boundary enum normalization', () => {
       source: ''
     });
     await expect(loadWorkflowBuilderVersion(validLoadIdentity)).rejects.toThrow();
+  });
+
+  it('normalizes unknown HTTP tool staticBody.type across app detail and version web APIs', async () => {
+    const createMixedNodes = () => [
+      {
+        nodeId: 'http-toolset-root',
+        name: 'HTTP ToolSet',
+        flowNodeType: 'toolSet',
+        inputs: [],
+        outputs: [],
+        toolConfig: {
+          httpToolSet: {
+            baseUrl: 'https://api.example.com',
+            futureOption: true,
+            toolList: [
+              {
+                name: 'jsonTool',
+                description: 'JSON tool',
+                path: '/json',
+                method: 'post',
+                staticBody: { type: ContentTypes.json, content: '{"ok":true}' }
+              },
+              {
+                name: 'graphqlTool',
+                description: 'Future GraphQL tool',
+                path: '/graphql',
+                method: 'post',
+                staticBody: { type: 'graphql', content: '{ viewer { id } }' }
+              },
+              {
+                name: 'noBodyTool',
+                description: 'GET tool without staticBody',
+                path: '/items',
+                method: 'get'
+              }
+            ]
+          }
+        }
+      },
+      {
+        nodeId: 'http-external-ref',
+        name: 'External HTTP Ref',
+        flowNodeType: 'toolSet',
+        inputs: [],
+        outputs: [],
+        toolConfig: {
+          httpToolSet: {
+            toolId: 'http-external-toolset-1',
+            toolList: [{ name: 'summaryOnly', description: 'Preview summary' }]
+          }
+        }
+      }
+    ];
+
+    const assertNormalizedNodes = (nodes: { toolConfig?: NodeToolConfigReadType }[]) => {
+      expect(nodes[0]).toMatchObject({
+        toolConfig: {
+          httpToolSet: {
+            baseUrl: 'https://api.example.com',
+            futureOption: true,
+            toolList: [
+              {
+                name: 'jsonTool',
+                staticBody: { type: ContentTypes.json, content: '{"ok":true}' }
+              },
+              {
+                name: 'graphqlTool',
+                staticBody: { type: UNKNOWN_ENUM_VALUE, content: '{ viewer { id } }' }
+              },
+              {
+                name: 'noBodyTool',
+                path: '/items',
+                method: 'get'
+              }
+            ]
+          }
+        }
+      });
+      const rootToolSet = nodes[0]?.toolConfig?.httpToolSet;
+      expect(rootToolSet && !('toolId' in rootToolSet)).toBe(true);
+      if (rootToolSet && !('toolId' in rootToolSet)) {
+        expect(Object.hasOwn(rootToolSet.toolList[2] ?? {}, 'staticBody')).toBe(false);
+      }
+      expect(nodes[1]).toEqual({
+        nodeId: 'http-external-ref',
+        name: 'External HTTP Ref',
+        flowNodeType: 'toolSet',
+        inputs: [],
+        outputs: [],
+        toolConfig: {
+          httpToolSet: {
+            toolId: 'http-external-toolset-1',
+            toolList: [{ name: 'summaryOnly', description: 'Preview summary' }]
+          }
+        }
+      });
+    };
+
+    mocks.get.mockResolvedValueOnce({
+      _id: '68ad85a7463006c963799a05',
+      name: 'HTTP App',
+      nodes: createMixedNodes(),
+      edges: []
+    });
+    const detailRes = await getAppDetailById('68ad85a7463006c963799a05');
+    assertNormalizedNodes(detailRes.nodes);
+
+    mocks.get.mockResolvedValueOnce({
+      versionId: '68ad85a7463006c963799a06',
+      versionName: 'v1',
+      nodes: createMixedNodes(),
+      edges: []
+    });
+    const latestRes = await getAppLatestVersion({ appId: '68ad85a7463006c963799a05' });
+    assertNormalizedNodes(latestRes.nodes);
+
+    mocks.get.mockResolvedValueOnce({
+      _id: '68ad85a7463006c963799a06',
+      appId: '68ad85a7463006c963799a05',
+      versionName: 'v1',
+      nodes: createMixedNodes(),
+      edges: []
+    });
+    const versionDetailRes = await getAppVersionDetail(
+      '68ad85a7463006c963799a06',
+      '68ad85a7463006c963799a05'
+    );
+    assertNormalizedNodes(versionDetailRes.nodes);
+
+    mocks.post.mockResolvedValueOnce({
+      workflow: {
+        nodes: createMixedNodes(),
+        edges: [],
+        chatConfig: {}
+      }
+    });
+    const publishWithWorkflowRes = await postPublishApp('68ad85a7463006c963799a05', {
+      returnWorkflow: true
+    });
+    expect(publishWithWorkflowRes?.workflow).toBeDefined();
+    assertNormalizedNodes(publishWithWorkflowRes?.workflow.nodes ?? []);
+
+    // returnWorkflow 为 false/未传时服务端可返回空值，客户端读边界必须原样保留 undefined
+    mocks.post.mockResolvedValueOnce(undefined);
+    await expect(postPublishApp('68ad85a7463006c963799a05', {})).resolves.toBeUndefined();
+
+    // 必需外层对象缺失时拒绝伪成功响应
+    mocks.get.mockResolvedValueOnce(null);
+    await expect(getAppDetailById('68ad85a7463006c963799a05')).rejects.toThrow(TypeError);
+    mocks.get.mockResolvedValueOnce(null);
+    await expect(getAppLatestVersion({ appId: '68ad85a7463006c963799a05' })).rejects.toThrow(
+      TypeError
+    );
+    mocks.get.mockResolvedValueOnce(null);
+    await expect(
+      getAppVersionDetail('68ad85a7463006c963799a06', '68ad85a7463006c963799a05')
+    ).rejects.toThrow(TypeError);
   });
 });

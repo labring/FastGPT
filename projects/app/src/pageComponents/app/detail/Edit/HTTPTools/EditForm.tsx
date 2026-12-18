@@ -36,8 +36,8 @@ import type { StoreSecretValueType } from '@fastgpt/global/common/secret/type';
 import type { UpdateHttpToolsBodyType } from '@fastgpt/global/openapi/core/app/httpTools/api';
 
 const EditForm = ({
-  currentTool,
-  setCurrentTool,
+  selectedToolIndex,
+  onSelectToolIndex,
   toolList,
   baseUrl,
   headerSecret,
@@ -45,8 +45,8 @@ const EditForm = ({
   apiSchemaStr,
   isUnsupportedConfig = false
 }: {
-  currentTool?: HttpToolConfigReadType;
-  setCurrentTool?: (tool: HttpToolConfigReadType) => void;
+  selectedToolIndex?: number;
+  onSelectToolIndex?: (index: number) => void;
   toolList?: HttpToolConfigReadType[];
   baseUrl?: string;
   headerSecret?: StoreSecretValueType;
@@ -59,8 +59,14 @@ const EditForm = ({
   const appDetail = useContextSelector(AppContext, (v) => v.appDetail);
   const reloadApp = useContextSelector(AppContext, (v) => v.reloadApp);
 
-  const [toolDetail, setToolDetail] = useState<HttpToolConfigType | null>(null);
-  const [editingManualTool, setEditingManualTool] = useState<HttpToolConfigType | null>(null);
+  const [toolDetailState, setToolDetailState] = useState<{
+    tool: HttpToolConfigType;
+    index: number;
+  } | null>(null);
+  const [editingManualToolState, setEditingManualToolState] = useState<{
+    tool: HttpToolConfigType;
+    index?: number;
+  } | null>(null);
   const editableToolList = isUnsupportedConfig
     ? []
     : (HttpToolConfigTypeSchema.array().safeParse(toolList ?? []).data ?? []);
@@ -125,13 +131,15 @@ const EditForm = ({
               leftIcon={<MyIcon name={'common/addLight'} w={'18px'} />}
               onClick={() => {
                 if (isUnsupportedConfig) return;
-                setEditingManualTool({
-                  name: '',
-                  description: '',
-                  inputSchema: { type: 'object' },
-                  outputSchema: { type: 'object' },
-                  path: '',
-                  method: 'POST'
+                setEditingManualToolState({
+                  tool: {
+                    name: '',
+                    description: '',
+                    inputSchema: { type: 'object' },
+                    outputSchema: { type: 'object' },
+                    path: '',
+                    method: 'POST'
+                  }
                 });
               }}
             >
@@ -162,11 +170,11 @@ const EditForm = ({
             toolList.map((tool, index) => {
               return (
                 <MyBox
-                  key={tool.name}
+                  key={`${index}-${tool.name}-${tool.method}-${tool.path}`}
                   role="group"
                   position="relative"
                   border={'1px solid'}
-                  {...(currentTool?.name === tool.name
+                  {...(selectedToolIndex === index
                     ? {
                         borderRadius: '8px',
                         borderColor: 'primary.600',
@@ -187,7 +195,7 @@ const EditForm = ({
                   }}
                   cursor={'pointer'}
                   onClick={() => {
-                    setCurrentTool?.(tool);
+                    onSelectToolIndex?.(index);
                   }}
                 >
                   <Flex alignItems={'center'} py={3} px={3}>
@@ -259,10 +267,8 @@ const EditForm = ({
                           tip={t('app:HTTP_tools_detail')}
                           onClick={(e) => {
                             e.stopPropagation();
-                            const editableTool = editableToolList.find(
-                              (item) => item.name === tool.name
-                            );
-                            if (editableTool) setToolDetail(editableTool);
+                            const editableTool = editableToolList[index];
+                            if (editableTool) setToolDetailState({ tool: editableTool, index });
                           }}
                         />
                       ) : (
@@ -278,10 +284,10 @@ const EditForm = ({
                             tip={t('common:Edit')}
                             onClick={(e) => {
                               e.stopPropagation();
-                              const editableTool = editableToolList.find(
-                                (item) => item.name === tool.name
-                              );
-                              if (editableTool) setEditingManualTool(editableTool);
+                              const editableTool = editableToolList[index];
+                              if (editableTool) {
+                                setEditingManualToolState({ tool: editableTool, index });
+                              }
                             }}
                           />
                           <MyIconButton
@@ -299,7 +305,7 @@ const EditForm = ({
                             onClick={(e) => {
                               e.stopPropagation();
                               const updatedToolList = editableToolList.filter(
-                                (item) => item.name !== tool.name
+                                (_, itemIndex) => itemIndex !== index
                               );
                               runDeleteHttpTool(updatedToolList);
                             }}
@@ -322,10 +328,11 @@ const EditForm = ({
       {isOpenConfigModal && !isUnsupportedConfig && (
         <SchemaConfigModal onClose={onCloseConfigModal} />
       )}
-      {toolDetail && !isUnsupportedConfig && (
+      {toolDetailState && !isUnsupportedConfig && (
         <ToolDetailModal
-          tool={toolDetail}
-          onClose={() => setToolDetail(null)}
+          tool={toolDetailState.tool}
+          toolIndex={toolDetailState.index}
+          onClose={() => setToolDetailState(null)}
           toolList={editableToolList}
           baseUrl={baseUrl || ''}
           apiSchemaStr={apiSchemaStr || ''}
@@ -333,10 +340,11 @@ const EditForm = ({
           customHeaders={customHeaders || '{}'}
         />
       )}
-      {editingManualTool && !isUnsupportedConfig && (
+      {editingManualToolState && !isUnsupportedConfig && (
         <ManualToolModal
-          onClose={() => setEditingManualTool(null)}
-          editingTool={editingManualTool}
+          onClose={() => setEditingManualToolState(null)}
+          editingTool={editingManualToolState.tool}
+          editingToolIndex={editingManualToolState.index}
         />
       )}
     </>
@@ -347,6 +355,7 @@ export default React.memo(EditForm);
 
 const ToolDetailModal = ({
   tool,
+  toolIndex,
   onClose,
   toolList,
   baseUrl,
@@ -355,6 +364,7 @@ const ToolDetailModal = ({
   customHeaders
 }: {
   tool: HttpToolConfigType;
+  toolIndex: number;
   onClose: () => void;
   toolList: HttpToolConfigType[];
   baseUrl: string;
@@ -539,8 +549,8 @@ const ToolDetailModal = ({
                 }
               };
 
-              const updatedToolList = toolList.map((item) =>
-                item.name === tool.name ? updatedTool : item
+              const updatedToolList = toolList.map((item, itemIndex) =>
+                itemIndex === toolIndex ? updatedTool : item
               );
 
               runUpdateHttpPlugin({
