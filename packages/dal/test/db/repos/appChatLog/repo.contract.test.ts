@@ -194,6 +194,52 @@ describe('AppChatLogRepository Phase 1A dialect, schema purity & contract backen
     await expect(
       repo.aggregateUsers({ teamId, appId, dateStart: now, dateEnd: now, tx: foreignMongoSession })
     ).rejects.toThrow(/dialect mismatch/i);
+
+    // 确认 SQL 不含引发 SeekDB 1690 溢出的大微秒 INTERVAL，且不依赖 mysql.time_zone_name (CONVERT_TZ)
+    const preQueryCount = queries.length;
+    await repo.getChartAggregates({
+      teamId,
+      appId,
+      dateStart: new Date('2026-11-01T00:00:00.000Z'),
+      dateEnd: new Date('2026-11-02T00:00:00.000Z'),
+      offsetMilliseconds: 8 * HOUR_MS,
+      retentionOffsetMilliseconds: DAY_MS,
+      userTimespan: AppLogTimespanEnum.day,
+      sourceTimespan: AppLogTimespanEnum.month
+    });
+    const chartQueries = queries.slice(preQueryCount);
+    expect(chartQueries.length).toBe(4);
+    for (const q of chartQueries) {
+      expect(q.sql.toUpperCase()).not.toContain('MICROSECOND');
+      expect(q.sql.toUpperCase()).toContain('TIMESTAMPDIFF(SECOND');
+    }
+
+    const preDashCount = queries.length;
+    await expect(
+      repo.getDashboardChatFormStats({
+        startTime: now,
+        timezone: 'Invalid/Timezone_Name',
+        granularity: 'day'
+      })
+    ).rejects.toBeInstanceOf(RangeError);
+    expect(
+      await repo.getDashboardChatFormStats({
+        startTime: now,
+        timezone: 'Z',
+        granularity: 'day'
+      })
+    ).toEqual([]);
+    expect(
+      await repo.getDashboardChatFormStats({
+        startTime: now,
+        timezone: 'America/New_York',
+        granularity: 'day'
+      })
+    ).toEqual([]);
+    const dashQueries = queries.slice(preDashCount);
+    for (const q of dashQueries) {
+      expect(q.sql.toUpperCase()).not.toContain('CONVERT_TZ');
+    }
   });
 
   it('registers both mongo and oceanbase backends when OceanBase DDL config is supplied', () => {
@@ -1180,6 +1226,516 @@ describe('AppChatLogRepository live contract (MongoDB + OceanBase shared mode)',
         ]);
       });
 
+      it('computes getChartAggregates identically across +8h, -5h, 0, and sub-second offsets for day/week/month/quarter', async () => {
+        const teamId = createEntityId();
+        const appId = createEntityId();
+        // 2026-11-01T23:59:59.500Z（周日）位于 +1500ms 下落入 2026-11-02（周一），位于 -1500ms 下仍落 2026-11-01；
+        // 2026-11-02T04:30:00.000Z 位于 -5h 下落入 2026-11-01，位于 +8h 下落入 2026-11-02；
+        // 2026-09-30T23:00:00.000Z 位于 +8h 下跨入 2026-10-01（Q4 / 10月），位于 -5h 下仍属 2026-09-30（Q3 / 9月）。
+        const tBoundarySubSec = new Date('2026-11-01T23:59:59.500Z');
+        const tMorningUtc = new Date('2026-11-02T04:30:00.000Z');
+        const tQuarterEdge = new Date('2026-09-30T23:00:00.000Z');
+
+        await insertRawChatLog({
+          teamId,
+          appId,
+          chatId: 'offset-c1',
+          userId: 'u-q',
+          source: ChatSourceEnum.online,
+          createTime: tQuarterEdge,
+          updateTime: tQuarterEdge,
+          chatItemCount: 1,
+          isFirstChat: true
+        });
+        await insertRawChatLog({
+          teamId,
+          appId,
+          chatId: 'offset-c2',
+          userId: 'u-sub',
+          source: ChatSourceEnum.share,
+          createTime: tBoundarySubSec,
+          updateTime: tBoundarySubSec,
+          chatItemCount: 2,
+          isFirstChat: true
+        });
+        await insertRawChatLog({
+          teamId,
+          appId,
+          chatId: 'offset-c3',
+          userId: 'u-morn',
+          source: ChatSourceEnum.api,
+          createTime: tMorningUtc,
+          updateTime: tMorningUtc,
+          chatItemCount: 3,
+          isFirstChat: true
+        });
+
+        const rangeStart = new Date('2026-09-01T00:00:00.000Z');
+        const rangeEnd = new Date('2026-12-01T00:00:00.000Z');
+
+        // 1. +8h 覆盖 day/week/month/quarter
+        const plus8WeekMonth = await repo.getChartAggregates({
+          teamId,
+          appId,
+          dateStart: rangeStart,
+          dateEnd: rangeEnd,
+          offsetMilliseconds: 8 * HOUR_MS,
+          retentionOffsetMilliseconds: DAY_MS,
+          userTimespan: AppLogTimespanEnum.week,
+          sourceTimespan: AppLogTimespanEnum.month
+        });
+        expect([...plus8WeekMonth.dailyMetrics].sort((a, b) => a.timestamp - b.timestamp)).toEqual([
+          {
+            timestamp: new Date('2026-10-01T00:00:00.000+08:00').getTime(),
+            chatCount: 1,
+            chatItemCount: 1,
+            errorCount: 0,
+            totalPoints: 0,
+            totalInputTokens: 0,
+            totalOutputTokens: 0,
+            goodFeedbackCount: 0,
+            badFeedbackCount: 0,
+            totalResponseTime: 0
+          },
+          {
+            timestamp: new Date('2026-11-02T00:00:00.000+08:00').getTime(),
+            chatCount: 2,
+            chatItemCount: 5,
+            errorCount: 0,
+            totalPoints: 0,
+            totalInputTokens: 0,
+            totalOutputTokens: 0,
+            goodFeedbackCount: 0,
+            badFeedbackCount: 0,
+            totalResponseTime: 0
+          }
+        ]);
+        expect([...plus8WeekMonth.userCounts].sort((a, b) => a.timestamp - b.timestamp)).toEqual([
+          {
+            timestamp: new Date('2026-09-28T00:00:00.000+08:00').getTime(),
+            userCount: 1,
+            newUserCount: 1
+          },
+          {
+            timestamp: new Date('2026-11-02T00:00:00.000+08:00').getTime(),
+            userCount: 2,
+            newUserCount: 2
+          }
+        ]);
+        expect(
+          [...plus8WeekMonth.sourceCounts].sort(
+            (a, b) => a.timestamp - b.timestamp || a.source.localeCompare(b.source)
+          )
+        ).toEqual([
+          {
+            timestamp: new Date('2026-10-01T00:00:00.000+08:00').getTime(),
+            source: ChatSourceEnum.online,
+            count: 1
+          },
+          {
+            timestamp: new Date('2026-11-01T00:00:00.000+08:00').getTime(),
+            source: ChatSourceEnum.api,
+            count: 1
+          },
+          {
+            timestamp: new Date('2026-11-01T00:00:00.000+08:00').getTime(),
+            source: ChatSourceEnum.share,
+            count: 1
+          }
+        ]);
+
+        const plus8Quarter = await repo.getChartAggregates({
+          teamId,
+          appId,
+          dateStart: rangeStart,
+          dateEnd: rangeEnd,
+          offsetMilliseconds: 8 * HOUR_MS,
+          retentionOffsetMilliseconds: DAY_MS,
+          userTimespan: AppLogTimespanEnum.quarter,
+          sourceTimespan: AppLogTimespanEnum.day
+        });
+        expect(plus8Quarter.userCounts).toEqual([
+          {
+            timestamp: new Date('2026-10-01T00:00:00.000+08:00').getTime(),
+            userCount: 3,
+            newUserCount: 3
+          }
+        ]);
+
+        // 2. -5h 覆盖负偏移 day/week/month/quarter
+        const minus5 = await repo.getChartAggregates({
+          teamId,
+          appId,
+          dateStart: rangeStart,
+          dateEnd: rangeEnd,
+          offsetMilliseconds: -5 * HOUR_MS,
+          retentionOffsetMilliseconds: DAY_MS,
+          userTimespan: AppLogTimespanEnum.week,
+          sourceTimespan: AppLogTimespanEnum.quarter
+        });
+        expect([...minus5.dailyMetrics].sort((a, b) => a.timestamp - b.timestamp)).toEqual([
+          {
+            timestamp: new Date('2026-09-30T05:00:00.000Z').getTime(),
+            chatCount: 1,
+            chatItemCount: 1,
+            errorCount: 0,
+            totalPoints: 0,
+            totalInputTokens: 0,
+            totalOutputTokens: 0,
+            goodFeedbackCount: 0,
+            badFeedbackCount: 0,
+            totalResponseTime: 0
+          },
+          {
+            timestamp: new Date('2026-11-01T05:00:00.000Z').getTime(),
+            chatCount: 2,
+            chatItemCount: 5,
+            errorCount: 0,
+            totalPoints: 0,
+            totalInputTokens: 0,
+            totalOutputTokens: 0,
+            goodFeedbackCount: 0,
+            badFeedbackCount: 0,
+            totalResponseTime: 0
+          }
+        ]);
+        expect([...minus5.userCounts].sort((a, b) => a.timestamp - b.timestamp)).toEqual([
+          {
+            timestamp: new Date('2026-09-28T05:00:00.000Z').getTime(),
+            userCount: 1,
+            newUserCount: 1
+          },
+          {
+            timestamp: new Date('2026-10-26T05:00:00.000Z').getTime(),
+            userCount: 2,
+            newUserCount: 2
+          }
+        ]);
+        expect(
+          [...minus5.sourceCounts].sort(
+            (a, b) => a.timestamp - b.timestamp || a.source.localeCompare(b.source)
+          )
+        ).toEqual([
+          {
+            timestamp: new Date('2026-07-01T05:00:00.000Z').getTime(),
+            source: ChatSourceEnum.online,
+            count: 1
+          },
+          {
+            timestamp: new Date('2026-10-01T05:00:00.000Z').getTime(),
+            source: ChatSourceEnum.api,
+            count: 1
+          },
+          {
+            timestamp: new Date('2026-10-01T05:00:00.000Z').getTime(),
+            source: ChatSourceEnum.share,
+            count: 1
+          }
+        ]);
+
+        // 3. 零偏移与正负亚秒偏移（+1500ms / -1500ms / -500ms）与 MongoDB 完全对齐
+        const zeroOffset = await repo.getChartAggregates({
+          teamId,
+          appId,
+          dateStart: new Date('2026-11-01T00:00:00.000Z'),
+          dateEnd: new Date('2026-11-03T00:00:00.000Z'),
+          offsetMilliseconds: 0,
+          retentionOffsetMilliseconds: DAY_MS,
+          userTimespan: AppLogTimespanEnum.day,
+          sourceTimespan: AppLogTimespanEnum.day
+        });
+        expect([...zeroOffset.dailyMetrics].sort((a, b) => a.timestamp - b.timestamp)).toEqual([
+          expect.objectContaining({
+            timestamp: new Date('2026-11-01T00:00:00.000Z').getTime(),
+            chatCount: 1,
+            chatItemCount: 2
+          }),
+          expect.objectContaining({
+            timestamp: new Date('2026-11-02T00:00:00.000Z').getTime(),
+            chatCount: 1,
+            chatItemCount: 3
+          })
+        ]);
+
+        const subPlus = await repo.getChartAggregates({
+          teamId,
+          appId,
+          dateStart: new Date('2026-11-01T00:00:00.000Z'),
+          dateEnd: new Date('2026-11-03T00:00:00.000Z'),
+          offsetMilliseconds: 1500,
+          retentionOffsetMilliseconds: DAY_MS,
+          userTimespan: AppLogTimespanEnum.week,
+          sourceTimespan: AppLogTimespanEnum.month
+        });
+        expect(subPlus.dailyMetrics).toEqual([
+          expect.objectContaining({
+            timestamp: new Date('2026-11-02T00:00:00.000Z').getTime() - 1500,
+            chatCount: 2,
+            chatItemCount: 5
+          })
+        ]);
+        expect(subPlus.userCounts).toEqual([
+          {
+            timestamp: new Date('2026-11-02T00:00:00.000Z').getTime() - 1500,
+            userCount: 2,
+            newUserCount: 2
+          }
+        ]);
+        expect([...subPlus.sourceCounts].sort((a, b) => a.source.localeCompare(b.source))).toEqual([
+          {
+            timestamp: new Date('2026-11-01T00:00:00.000Z').getTime() - 1500,
+            source: ChatSourceEnum.api,
+            count: 1
+          },
+          {
+            timestamp: new Date('2026-11-01T00:00:00.000Z').getTime() - 1500,
+            source: ChatSourceEnum.share,
+            count: 1
+          }
+        ]);
+
+        const subMinus = await repo.getChartAggregates({
+          teamId,
+          appId,
+          dateStart: new Date('2026-11-01T00:00:00.000Z'),
+          dateEnd: new Date('2026-11-03T00:00:00.000Z'),
+          offsetMilliseconds: -1500,
+          retentionOffsetMilliseconds: DAY_MS,
+          userTimespan: AppLogTimespanEnum.week,
+          sourceTimespan: AppLogTimespanEnum.quarter
+        });
+        expect([...subMinus.dailyMetrics].sort((a, b) => a.timestamp - b.timestamp)).toEqual([
+          expect.objectContaining({
+            timestamp: new Date('2026-11-01T00:00:00.000Z').getTime() + 1500,
+            chatCount: 1,
+            chatItemCount: 2
+          }),
+          expect.objectContaining({
+            timestamp: new Date('2026-11-02T00:00:00.000Z').getTime() + 1500,
+            chatCount: 1,
+            chatItemCount: 3
+          })
+        ]);
+        expect([...subMinus.userCounts].sort((a, b) => a.timestamp - b.timestamp)).toEqual([
+          {
+            timestamp: new Date('2026-10-26T00:00:00.000Z').getTime() + 1500,
+            userCount: 1,
+            newUserCount: 1
+          },
+          {
+            timestamp: new Date('2026-11-02T00:00:00.000Z').getTime() + 1500,
+            userCount: 1,
+            newUserCount: 1
+          }
+        ]);
+        expect([...subMinus.sourceCounts].sort((a, b) => a.source.localeCompare(b.source))).toEqual(
+          [
+            {
+              timestamp: new Date('2026-10-01T00:00:00.000Z').getTime() + 1500,
+              source: ChatSourceEnum.api,
+              count: 1
+            },
+            {
+              timestamp: new Date('2026-10-01T00:00:00.000Z').getTime() + 1500,
+              source: ChatSourceEnum.share,
+              count: 1
+            }
+          ]
+        );
+
+        const subOnlyMinus = await repo.getChartAggregates({
+          teamId,
+          appId,
+          dateStart: new Date('2026-11-01T00:00:00.000Z'),
+          dateEnd: new Date('2026-11-03T00:00:00.000Z'),
+          offsetMilliseconds: -500,
+          retentionOffsetMilliseconds: DAY_MS,
+          userTimespan: AppLogTimespanEnum.day,
+          sourceTimespan: AppLogTimespanEnum.day
+        });
+        expect([...subOnlyMinus.dailyMetrics].sort((a, b) => a.timestamp - b.timestamp)).toEqual([
+          expect.objectContaining({
+            timestamp: new Date('2026-11-01T00:00:00.000Z').getTime() + 500,
+            chatCount: 1
+          }),
+          expect.objectContaining({
+            timestamp: new Date('2026-11-02T00:00:00.000Z').getTime() + 500,
+            chatCount: 1
+          })
+        ]);
+      });
+
+      it('computes getDashboardChatFormStats identically across UTC, fixed offsets, IANA zones (including DST edges), and rejects invalid timezones even when empty', async () => {
+        const emptyStart = new Date('2026-01-01T00:00:00.000Z');
+        if (backend.dialect === 'oceanbase') {
+          await expect(
+            repo.getDashboardChatFormStats({
+              startTime: emptyStart,
+              timezone: 'Invalid/Timezone',
+              granularity: 'day'
+            })
+          ).rejects.toBeInstanceOf(RangeError);
+          await expect(
+            repo.getDashboardChatFormStats({
+              startTime: emptyStart,
+              timezone: '+25:00',
+              granularity: 'day'
+            })
+          ).rejects.toBeInstanceOf(RangeError);
+          expect(
+            await repo.getDashboardChatFormStats({
+              startTime: emptyStart,
+              timezone: 'Z',
+              granularity: 'day'
+            })
+          ).toEqual([]);
+        } else {
+          await expect(
+            repo.getDashboardChatFormStats({
+              startTime: emptyStart,
+              timezone: 'Invalid/Timezone',
+              granularity: 'day'
+            })
+          ).rejects.toThrow();
+        }
+        expect(
+          await repo.getDashboardChatFormStats({
+            startTime: emptyStart,
+            timezone: 'UTC',
+            granularity: 'day'
+          })
+        ).toEqual([]);
+        expect(
+          await repo.getDashboardChatFormStats({
+            startTime: emptyStart,
+            timezone: 'America/New_York',
+            granularity: 'day'
+          })
+        ).toEqual([]);
+
+        const teamId = createEntityId();
+        const appId = createEntityId();
+        const dstDates = [
+          // Spring forward 2026-03-08T07:00:00.000Z (EST -05:00 -> EDT -04:00)
+          { chatId: 'sf-1', ts: new Date('2026-03-08T04:59:59.999Z'), items: 1 }, // NY: 2026-03-07 23:59:59.999
+          { chatId: 'sf-2', ts: new Date('2026-03-08T05:00:00.000Z'), items: 2 }, // NY: 2026-03-08 00:00:00.000
+          { chatId: 'sf-3', ts: new Date('2026-03-08T06:59:59.999Z'), items: 3 }, // NY: 2026-03-08 01:59:59.999
+          { chatId: 'sf-4', ts: new Date('2026-03-08T07:00:00.000Z'), items: 4 }, // NY: 2026-03-08 03:00:00.000
+          { chatId: 'sf-5', ts: new Date('2026-03-09T03:59:59.999Z'), items: 5 }, // NY: 2026-03-08 23:59:59.999
+          { chatId: 'sf-6', ts: new Date('2026-03-09T04:00:00.000Z'), items: 6 }, // NY: 2026-03-09 00:00:00.000
+          // Fall back 2026-11-01T06:00:00.000Z (EDT -04:00 -> EST -05:00)
+          { chatId: 'fb-1', ts: new Date('2026-11-01T03:59:59.999Z'), items: 1 }, // NY: 2026-10-31 23:59:59.999
+          { chatId: 'fb-2', ts: new Date('2026-11-01T04:00:00.000Z'), items: 2 }, // NY: 2026-11-01 00:00:00.000
+          { chatId: 'fb-3', ts: new Date('2026-11-01T05:59:59.999Z'), items: 3 }, // NY: 2026-11-01 01:59:59.999
+          { chatId: 'fb-4', ts: new Date('2026-11-01T06:00:00.000Z'), items: 4 }, // NY: 2026-11-01 01:00:00.000
+          { chatId: 'fb-5', ts: new Date('2026-11-02T04:59:59.999Z'), items: 5 }, // NY: 2026-11-01 23:59:59.999
+          { chatId: 'fb-6', ts: new Date('2026-11-02T05:00:00.000Z'), items: 6 }, // NY: 2026-11-02 00:00:00.000
+          // Asia/Kolkata (+05:30) 午夜边界 2026-11-01T18:30:00.000Z -> 2026-11-02 00:00 IST
+          { chatId: 'ist-1', ts: new Date('2026-11-01T18:29:59.999Z'), items: 7 },
+          { chatId: 'ist-2', ts: new Date('2026-11-01T18:30:00.000Z'), items: 8 }
+        ];
+
+        for (const item of dstDates) {
+          await insertRawChatLog({
+            teamId,
+            appId,
+            chatId: item.chatId,
+            userId: `u-${item.chatId}`,
+            source: ChatSourceEnum.online,
+            createTime: item.ts,
+            updateTime: item.ts,
+            chatItemCount: item.items
+          });
+        }
+
+        expect(
+          await repo.getDashboardChatFormStats({
+            startTime: new Date('2026-03-08T00:00:00.000Z'),
+            timezone: 'America/New_York',
+            granularity: 'day'
+          })
+        ).toEqual([
+          { date: new Date('2026-03-07T00:00:00.000Z'), totalChatItemCount: 1, chatCount: 1 },
+          { date: new Date('2026-03-08T00:00:00.000Z'), totalChatItemCount: 14, chatCount: 4 },
+          { date: new Date('2026-03-09T00:00:00.000Z'), totalChatItemCount: 6, chatCount: 1 },
+          { date: new Date('2026-10-31T00:00:00.000Z'), totalChatItemCount: 1, chatCount: 1 },
+          { date: new Date('2026-11-01T00:00:00.000Z'), totalChatItemCount: 29, chatCount: 6 },
+          { date: new Date('2026-11-02T00:00:00.000Z'), totalChatItemCount: 6, chatCount: 1 }
+        ]);
+
+        // 2026-11-01T18:30:00.000Z 在 UTC 与 +05:30 / Asia/Kolkata / Asia/Shanghai 的日历切分对比
+        expect(
+          await repo.getDashboardChatFormStats({
+            startTime: new Date('2026-11-01T00:00:00.000Z'),
+            timezone: 'UTC',
+            granularity: 'day'
+          })
+        ).toEqual([
+          { date: new Date('2026-11-01T00:00:00.000Z'), totalChatItemCount: 25, chatCount: 6 },
+          { date: new Date('2026-11-02T00:00:00.000Z'), totalChatItemCount: 11, chatCount: 2 }
+        ]);
+        expect(
+          await repo.getDashboardChatFormStats({
+            startTime: new Date('2026-11-01T00:00:00.000Z'),
+            timezone: 'Etc/UTC',
+            granularity: 'month'
+          })
+        ).toEqual([
+          { date: new Date('2026-11-01T00:00:00.000Z'), totalChatItemCount: 36, chatCount: 8 }
+        ]);
+        expect(
+          await repo.getDashboardChatFormStats({
+            startTime: new Date('2026-11-01T00:00:00.000Z'),
+            timezone: 'Asia/Kolkata',
+            granularity: 'day'
+          })
+        ).toEqual([
+          { date: new Date('2026-11-01T00:00:00.000Z'), totalChatItemCount: 17, chatCount: 5 },
+          { date: new Date('2026-11-02T00:00:00.000Z'), totalChatItemCount: 19, chatCount: 3 }
+        ]);
+        expect(
+          await repo.getDashboardChatFormStats({
+            startTime: new Date('2026-11-01T00:00:00.000Z'),
+            timezone: '+05:30',
+            granularity: 'day'
+          })
+        ).toEqual([
+          { date: new Date('2026-11-01T00:00:00.000Z'), totalChatItemCount: 17, chatCount: 5 },
+          { date: new Date('2026-11-02T00:00:00.000Z'), totalChatItemCount: 19, chatCount: 3 }
+        ]);
+        expect(
+          await repo.getDashboardChatFormStats({
+            startTime: new Date('2026-11-01T00:00:00.000Z'),
+            timezone: 'Asia/Shanghai',
+            granularity: 'day'
+          })
+        ).toEqual([
+          { date: new Date('2026-11-01T00:00:00.000Z'), totalChatItemCount: 10, chatCount: 4 },
+          { date: new Date('2026-11-02T00:00:00.000Z'), totalChatItemCount: 26, chatCount: 4 }
+        ]);
+        expect(
+          await repo.getDashboardChatFormStats({
+            startTime: new Date('2026-11-01T00:00:00.000Z'),
+            timezone: '-05:30',
+            granularity: 'quarter'
+          })
+        ).toEqual([
+          { date: new Date('2026-10-01T00:00:00.000Z'), totalChatItemCount: 36, chatCount: 8 }
+        ]);
+        if (backend.dialect === 'oceanbase') {
+          expect(
+            await repo.getDashboardChatFormStats({
+              startTime: new Date('2026-11-01T00:00:00.000Z'),
+              timezone: 'Z',
+              granularity: 'day'
+            })
+          ).toEqual([
+            { date: new Date('2026-11-01T00:00:00.000Z'), totalChatItemCount: 25, chatCount: 6 },
+            { date: new Date('2026-11-02T00:00:00.000Z'), totalChatItemCount: 11, chatCount: 2 }
+          ]);
+        }
+      });
+
       it('computes retention without row buffering and handles cross-boundary isFirstChat inside active log tx', async () => {
         const bulkTeamId = createEntityId();
         const bulkAppId = createEntityId();
@@ -1865,7 +2421,36 @@ describe('AppChatLogRepository separate logClient upgrade, real explain plans & 
       });
       expect((await repo.getTotalStats({ teamId, appId })).totalUsers).toBe(1);
 
-      // IANA 时区 America/New_York (EDT -04:00 at 2026-11-01/02 DST switch: 2026-11-02T02:30Z -> 2026-11-01 21:30 EST)
+      // IANA 时区 America/New_York (2026-11-01 DST 切换前后)、UTC / Asia/Shanghai / +08:00 看板与图表聚合在 logMode=separate 下全部走 logDb
+      await expect(
+        repo.getDashboardChatFormStats({
+          startTime: new Date('2026-11-01T00:00:00.000Z'),
+          timezone: 'Invalid/Zone',
+          granularity: 'day'
+        })
+      ).rejects.toBeInstanceOf(RangeError);
+
+      await repo.recordChatRound({
+        data: {
+          teamId,
+          appId,
+          chatId: 'ob-sep-dst-before',
+          userId: 'ob-sep-user-2',
+          source: ChatSourceEnum.online,
+          now: new Date('2026-11-01T05:59:59.000Z')
+        }
+      });
+      await repo.recordChatRound({
+        data: {
+          teamId,
+          appId,
+          chatId: 'ob-sep-dst-after',
+          userId: 'ob-sep-user-3',
+          source: ChatSourceEnum.online,
+          now: new Date('2026-11-01T06:00:00.000Z')
+        }
+      });
+
       const dashboardStats = await repo.getDashboardChatFormStats({
         startTime: new Date('2026-11-01T00:00:00.000Z'),
         timezone: 'America/New_York',
@@ -1874,9 +2459,80 @@ describe('AppChatLogRepository separate logClient upgrade, real explain plans & 
       expect(dashboardStats).toEqual([
         {
           date: new Date('2026-11-01T00:00:00.000Z'),
-          totalChatItemCount: 1,
-          chatCount: 1
+          totalChatItemCount: 3,
+          chatCount: 3
         }
+      ]);
+      expect(
+        await repo.getDashboardChatFormStats({
+          startTime: new Date('2026-11-01T00:00:00.000Z'),
+          timezone: 'UTC',
+          granularity: 'day'
+        })
+      ).toEqual([
+        { date: new Date('2026-11-01T00:00:00.000Z'), totalChatItemCount: 2, chatCount: 2 },
+        { date: new Date('2026-11-02T00:00:00.000Z'), totalChatItemCount: 1, chatCount: 1 }
+      ]);
+      expect(
+        await repo.getDashboardChatFormStats({
+          startTime: new Date('2026-11-01T00:00:00.000Z'),
+          timezone: 'Asia/Shanghai',
+          granularity: 'day'
+        })
+      ).toEqual([
+        { date: new Date('2026-11-01T00:00:00.000Z'), totalChatItemCount: 2, chatCount: 2 },
+        { date: new Date('2026-11-02T00:00:00.000Z'), totalChatItemCount: 1, chatCount: 1 }
+      ]);
+      expect(
+        await repo.getDashboardChatFormStats({
+          startTime: new Date('2026-11-01T00:00:00.000Z'),
+          timezone: '+08:00',
+          granularity: 'day'
+        })
+      ).toEqual([
+        { date: new Date('2026-11-01T00:00:00.000Z'), totalChatItemCount: 2, chatCount: 2 },
+        { date: new Date('2026-11-02T00:00:00.000Z'), totalChatItemCount: 1, chatCount: 1 }
+      ]);
+
+      const sepChart = await repo.getChartAggregates({
+        teamId,
+        appId,
+        dateStart: new Date('2026-11-01T00:00:00.000Z'),
+        dateEnd: new Date('2026-11-03T00:00:00.000Z'),
+        offsetMilliseconds: 8 * HOUR_MS,
+        retentionOffsetMilliseconds: DAY_MS,
+        userTimespan: AppLogTimespanEnum.day,
+        sourceTimespan: AppLogTimespanEnum.day
+      });
+      expect([...sepChart.dailyMetrics].sort((a, b) => a.timestamp - b.timestamp)).toEqual([
+        expect.objectContaining({
+          timestamp: new Date('2026-11-01T00:00:00.000+08:00').getTime(),
+          chatCount: 2
+        }),
+        expect.objectContaining({
+          timestamp: new Date('2026-11-02T00:00:00.000+08:00').getTime(),
+          chatCount: 1
+        })
+      ]);
+      const sepSubSecChart = await repo.getChartAggregates({
+        teamId,
+        appId,
+        dateStart: new Date('2026-11-01T00:00:00.000Z'),
+        dateEnd: new Date('2026-11-03T00:00:00.000Z'),
+        offsetMilliseconds: -1500,
+        retentionOffsetMilliseconds: DAY_MS,
+        userTimespan: AppLogTimespanEnum.day,
+        sourceTimespan: AppLogTimespanEnum.day
+      });
+      expect([...sepSubSecChart.dailyMetrics].sort((a, b) => a.timestamp - b.timestamp)).toEqual([
+        expect.objectContaining({
+          timestamp: new Date('2026-11-01T00:00:00.000Z').getTime() + 1500,
+          chatCount: 2
+        }),
+        expect.objectContaining({
+          timestamp: new Date('2026-11-02T00:00:00.000Z').getTime() + 1500,
+          chatCount: 1
+        })
       ]);
 
       await runInTransaction(
@@ -1896,7 +2552,7 @@ describe('AppChatLogRepository separate logClient upgrade, real explain plans & 
         },
         { dialect: 'oceanbase', datasource: 'log' }
       );
-      expect((await repo.getTotalStats({ teamId, appId })).totalUsers).toBe(2);
+      expect((await repo.getTotalStats({ teamId, appId })).totalUsers).toBe(4);
 
       await expect(
         runInTransaction(
@@ -1917,7 +2573,7 @@ describe('AppChatLogRepository separate logClient upgrade, real explain plans & 
           { dialect: 'oceanbase', datasource: 'log' }
         )
       ).rejects.toThrow('simulated ob separate appChatLog rollback');
-      expect((await repo.getTotalStats({ teamId, appId })).totalUsers).toBe(2);
+      expect((await repo.getTotalStats({ teamId, appId })).totalUsers).toBe(4);
 
       await runInTransaction(
         async (mainTx) => {

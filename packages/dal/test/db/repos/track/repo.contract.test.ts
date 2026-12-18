@@ -1,4 +1,4 @@
-import { sql } from 'kysely';
+import { CompiledQuery, sql } from 'kysely';
 import { Schema, Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -1090,6 +1090,281 @@ describe('TrackRepository live contract (MongoDB + OceanBase)', () => {
             (doc) => doc.teamId === 'normal-qpm-team'
           )
         ).toHaveLength(2);
+
+        // 同时合并既有 count_bucket_key 桶与历史 count_bucket_key=null 桶（datasetSearch & teamChatQPM），不产生重复行
+        const legacySearchBucket = new Date('2026-10-27T17:01:00.000Z');
+        const legacyQpmBucket = new Date('2026-10-27T17:02:00.000Z');
+        await ctx.insertRawRow({
+          table: TrackCollectionName,
+          row:
+            backend.dialect === 'mongo'
+              ? {
+                  _id: new Types.ObjectId(),
+                  event: TrackEnum.datasetSearch,
+                  teamId: 'legacy-ds-team',
+                  createTime: legacySearchBucket,
+                  data: { datasetId: 'legacy-ds-1', count: 4 }
+                }
+              : {
+                  _id: createEntityId(),
+                  event: TrackEnum.datasetSearch,
+                  team_id: 'legacy-ds-team',
+                  dataset_id: 'legacy-ds-1',
+                  create_time: legacySearchBucket,
+                  count_bucket_key: null,
+                  data: JSON.stringify({ datasetId: 'legacy-ds-1', count: 4 })
+                }
+        });
+        await ctx.insertRawRow({
+          table: TrackCollectionName,
+          row:
+            backend.dialect === 'mongo'
+              ? {
+                  _id: new Types.ObjectId(),
+                  event: TrackEnum.teamChatQPM,
+                  teamId: 'legacy-qpm-team',
+                  createTime: legacyQpmBucket,
+                  data: { requestCount: 6 }
+                }
+              : {
+                  _id: createEntityId(),
+                  event: TrackEnum.teamChatQPM,
+                  team_id: 'legacy-qpm-team',
+                  create_time: legacyQpmBucket,
+                  count_bucket_key: null,
+                  data: JSON.stringify({ requestCount: 6 })
+                }
+        });
+
+        await repo.flushCountBatch({
+          items: [
+            {
+              event: TrackEnum.datasetSearch,
+              teamId: 'legacy-ds-team',
+              datasetId: 'legacy-ds-1',
+              count: 3,
+              createTime: legacySearchBucket
+            },
+            {
+              event: TrackEnum.teamChatQPM,
+              teamId: 'legacy-qpm-team',
+              count: 5,
+              createTime: legacyQpmBucket
+            },
+            {
+              event: TrackEnum.datasetSearch,
+              teamId: dollarTeamId,
+              datasetId: dollarDatasetId,
+              count: 4,
+              createTime: searchBucket
+            },
+            {
+              event: TrackEnum.teamChatQPM,
+              teamId: dollarTeamId,
+              count: 7,
+              createTime: qpmBucket
+            }
+          ]
+        });
+
+        const mergedLegacyDs = (await findRawTrackRowsByEvent(TrackEnum.datasetSearch)).filter(
+          (doc) => doc.teamId === 'legacy-ds-team'
+        );
+        expect(mergedLegacyDs).toHaveLength(1);
+        expect(mergedLegacyDs[0]?.data).toEqual({ datasetId: 'legacy-ds-1', count: 7 });
+
+        const mergedLegacyQpm = (await findRawTrackRowsByEvent(TrackEnum.teamChatQPM)).filter(
+          (doc) => doc.teamId === 'legacy-qpm-team'
+        );
+        expect(mergedLegacyQpm).toHaveLength(1);
+        expect(mergedLegacyQpm[0]?.data).toEqual({ requestCount: 11 });
+
+        const updatedDollarDs = (await findRawTrackRowsByEvent(TrackEnum.datasetSearch)).filter(
+          (doc) => doc.teamId === dollarTeamId
+        );
+        expect(updatedDollarDs).toHaveLength(1);
+        expect(updatedDollarDs[0]?.data).toEqual({ datasetId: dollarDatasetId, count: 9 });
+
+        const updatedDollarQpm = (await findRawTrackRowsByEvent(TrackEnum.teamChatQPM)).filter(
+          (doc) => doc.teamId === dollarTeamId
+        );
+        expect(updatedDollarQpm).toHaveLength(1);
+        expect(updatedDollarQpm[0]?.data).toEqual({ requestCount: 17 });
+      });
+
+      it('uses indexed OceanBase plans (zero TABLE FULL SCAN) for flushCountBatch count_bucket_key and legacy fallback queries', async () => {
+        if (backend.dialect !== 'oceanbase') {
+          return;
+        }
+
+        const obDb = getObDb();
+        const baseMs = Date.parse('2026-11-15T00:00:00.000Z');
+        const seedRows = Array.from({ length: 650 }, (_, idx) => {
+          const event =
+            idx % 3 === 0
+              ? TrackEnum.teamChatQPM
+              : idx % 3 === 1
+                ? TrackEnum.datasetSearch
+                : TrackEnum.login;
+          return {
+            _id: createEntityId(),
+            event,
+            event_id: null,
+            uid: null,
+            team_id: `explain-team-${idx % 50}`,
+            tmb_id: null,
+            create_time: new Date(baseMs + idx * 60_000),
+            dataset_id: event === TrackEnum.datasetSearch ? `explain-ds-${idx % 30}` : null,
+            count_bucket_key:
+              idx % 2 === 0 && event !== TrackEnum.login
+                ? `seed_key_${String(idx).padStart(8, '0')}`.padEnd(64, '_')
+                : null,
+            data: JSON.stringify({ requestCount: idx, count: idx })
+          };
+        });
+        for (let i = 0; i < seedRows.length; i += 250) {
+          await obDb
+            .insertInto(TrackTableName)
+            .values(seedRows.slice(i, i + 250))
+            .execute();
+        }
+
+        // 额外写入 1 组 count_bucket_key-keyed 桶与 1 组 legacy count_bucket_key=null 桶
+        const keyedBucketTime = new Date('2026-11-16T01:00:00.000Z');
+        const legacyBucketTime = new Date('2026-11-16T02:00:00.000Z');
+        await repo.flushCountBatch({
+          items: [
+            {
+              event: TrackEnum.datasetSearch,
+              teamId: 'explain-keyed-team',
+              datasetId: 'explain-keyed-ds',
+              count: 1,
+              createTime: keyedBucketTime
+            },
+            {
+              event: TrackEnum.teamChatQPM,
+              teamId: 'explain-keyed-team',
+              count: 1,
+              createTime: keyedBucketTime
+            }
+          ]
+        });
+        await ctx.insertRawRow({
+          table: TrackCollectionName,
+          row: {
+            _id: createEntityId(),
+            event: TrackEnum.datasetSearch,
+            team_id: 'explain-legacy-team',
+            dataset_id: 'explain-legacy-ds',
+            create_time: legacyBucketTime,
+            count_bucket_key: null,
+            data: JSON.stringify({ datasetId: 'explain-legacy-ds', count: 2 })
+          }
+        });
+        await ctx.insertRawRow({
+          table: TrackCollectionName,
+          row: {
+            _id: createEntityId(),
+            event: TrackEnum.teamChatQPM,
+            team_id: 'explain-legacy-team',
+            create_time: legacyBucketTime,
+            count_bucket_key: null,
+            data: JSON.stringify({ requestCount: 3 })
+          }
+        });
+
+        await sql.raw('ANALYZE TABLE `tracks`').execute(obDb);
+
+        const capturedSelects: Array<{ sql: string; parameters: readonly unknown[] }> = [];
+        const executor = obDb.getExecutor();
+        const origExecuteQuery = executor.executeQuery.bind(executor);
+        const execSpy = vi
+          .spyOn(executor, 'executeQuery')
+          .mockImplementation((compiledQuery, queryId) => {
+            if (compiledQuery.sql.trimStart().toUpperCase().startsWith('SELECT')) {
+              capturedSelects.push({
+                sql: compiledQuery.sql,
+                parameters: compiledQuery.parameters
+              });
+            }
+            return origExecuteQuery(compiledQuery, queryId);
+          });
+
+        const managedTx = createManagedDbSession({
+          dialect: 'oceanbase',
+          datasource: 'main',
+          nativeTx: obDb
+        });
+        try {
+          await repo.flushCountBatch({
+            items: [
+              {
+                event: TrackEnum.datasetSearch,
+                teamId: 'explain-keyed-team',
+                datasetId: 'explain-keyed-ds',
+                count: 2,
+                createTime: keyedBucketTime
+              },
+              {
+                event: TrackEnum.teamChatQPM,
+                teamId: 'explain-keyed-team',
+                count: 4,
+                createTime: keyedBucketTime
+              },
+              {
+                event: TrackEnum.datasetSearch,
+                teamId: 'explain-legacy-team',
+                datasetId: 'explain-legacy-ds',
+                count: 5,
+                createTime: legacyBucketTime
+              },
+              {
+                event: TrackEnum.teamChatQPM,
+                teamId: 'explain-legacy-team',
+                count: 6,
+                createTime: legacyBucketTime
+              }
+            ],
+            tx: managedTx.session
+          });
+        } finally {
+          managedTx.dispose('committed');
+          execSpy.mockRestore();
+        }
+
+        // keyed buckets 仅触发 1 次 count_bucket_key 查询；legacy buckets 先查 count_bucket_key 再走复合索引回查，共 6 条 SELECT ... FOR UPDATE
+        expect(capturedSelects).toHaveLength(6);
+        const plans: string[] = [];
+        for (const query of capturedSelects) {
+          expect(query.sql.toUpperCase()).not.toContain(' OR ');
+          const explainRes = await obDb.executeQuery<{ 'Query Plan'?: string }>(
+            CompiledQuery.raw(`EXPLAIN ${query.sql}`, [...query.parameters])
+          );
+          const planText = explainRes.rows.map((row) => row['Query Plan'] ?? '').join('\n');
+          plans.push(planText);
+          expect(planText).not.toContain('TABLE FULL SCAN');
+        }
+
+        // 按 sortKey 排序执行：datasetSearch(keyed) -> datasetSearch(legacy) -> teamChatQPM(keyed) -> teamChatQPM(legacy)
+        expect(plans[0]).toContain('TABLE GET');
+        expect(plans[0]).toContain(TrackCountBucketUniqueKeyName);
+        expect(plans[1]).toContain('TABLE GET');
+        expect(plans[1]).toContain(TrackCountBucketUniqueKeyName);
+        expect(plans[2]).toContain('fg_trk_ds_search');
+        expect(plans[3]).toContain('TABLE GET');
+        expect(plans[3]).toContain(TrackCountBucketUniqueKeyName);
+        expect(plans[4]).toContain('TABLE GET');
+        expect(plans[4]).toContain(TrackCountBucketUniqueKeyName);
+        expect(plans[5]).toMatch(/fg_trk_(?:evt_ct|ds_search)/);
+
+        const legacyDsUpdated = (await findRawTrackRowsByEvent(TrackEnum.datasetSearch)).find(
+          (row) => row.teamId === 'explain-legacy-team'
+        );
+        expect(legacyDsUpdated?.data).toEqual({ datasetId: 'explain-legacy-ds', count: 7 });
+        const legacyQpmUpdated = (await findRawTrackRowsByEvent(TrackEnum.teamChatQPM)).find(
+          (row) => row.teamId === 'explain-legacy-team'
+        );
+        expect(legacyQpmUpdated?.data).toEqual({ requestCount: 9 });
       });
 
       it('handles flushCountBatch transaction commit/rollback and Mongo bulkWrite collision retries', async () => {

@@ -132,6 +132,29 @@ const aggregateTrackCountBuckets = (
   );
 };
 
+const selectByCountBucketKeyOrFallback = async ({
+  executor,
+  bucketKey,
+  selectFallback
+}: {
+  executor: Kysely<TracksDatabase>;
+  bucketKey: string;
+  selectFallback: () => Promise<Array<{ _id: string; data: unknown }>>;
+}): Promise<Array<{ _id: string; data: unknown }>> => {
+  // 先走唯一索引 fg_trk_count_bucket_uq 点查加锁；仅未命中时回查复合索引覆盖历史 count_bucket_key IS NULL 行，
+  // 避免跨索引 OR + FOR UPDATE 在 SeekDB/OceanBase 退化为全表扫描加锁。
+  const byBucketKey = await executor
+    .selectFrom(TrackTableName)
+    .select(['_id', 'data'])
+    .where('count_bucket_key', '=', bucketKey)
+    .forUpdate()
+    .execute();
+  if (byBucketKey.length > 0) {
+    return byBucketKey;
+  }
+  return selectFallback();
+};
+
 /** Track 仓储的 OceanBase 策略实现（数据源 `main`）。 */
 export class OceanBaseTrackRepository
   extends OceanBaseRepositoryBase<TracksDatabase, typeof TrackTableName, typeof TrackReadSchema>
@@ -209,23 +232,21 @@ export class OceanBaseTrackRepository
           })
         },
         selectExisting: (executor) =>
-          executor
-            .selectFrom(TrackTableName)
-            .select(['_id', 'data'])
-            .where((eb) =>
-              eb.or([
-                eb('count_bucket_key', '=', bucketKey),
-                eb.and([
-                  eb('event', '=', TrackEnum.datasetSearch),
-                  eb('team_id', '=', bucket.teamId),
-                  eb('dataset_id', '=', bucket.datasetId),
-                  eb('create_time', '=', bucket.createTime)
-                ])
-              ])
-            )
-            .orderBy('_id', 'asc')
-            .forUpdate()
-            .execute(),
+          selectByCountBucketKeyOrFallback({
+            executor,
+            bucketKey,
+            selectFallback: () =>
+              executor
+                .selectFrom(TrackTableName)
+                .select(['_id', 'data'])
+                .where('event', '=', TrackEnum.datasetSearch)
+                .where('team_id', '=', bucket.teamId)
+                .where('dataset_id', '=', bucket.datasetId)
+                .where('create_time', '=', bucket.createTime)
+                .orderBy('_id', 'asc')
+                .forUpdate()
+                .execute()
+          }),
         buildUpdatedData: (existingData) => {
           const parsed = parseOceanBaseJsonColumn(existingData);
           const currentCount = isPlainRecord(parsed) ? readFinitePositiveNumber(parsed.count) : 0;
@@ -254,22 +275,20 @@ export class OceanBaseTrackRepository
         })
       },
       selectExisting: (executor) =>
-        executor
-          .selectFrom(TrackTableName)
-          .select(['_id', 'data'])
-          .where((eb) =>
-            eb.or([
-              eb('count_bucket_key', '=', bucketKey),
-              eb.and([
-                eb('event', '=', TrackEnum.teamChatQPM),
-                eb('team_id', '=', bucket.teamId),
-                eb('create_time', '=', bucket.createTime)
-              ])
-            ])
-          )
-          .orderBy('_id', 'asc')
-          .forUpdate()
-          .execute(),
+        selectByCountBucketKeyOrFallback({
+          executor,
+          bucketKey,
+          selectFallback: () =>
+            executor
+              .selectFrom(TrackTableName)
+              .select(['_id', 'data'])
+              .where('event', '=', TrackEnum.teamChatQPM)
+              .where('team_id', '=', bucket.teamId)
+              .where('create_time', '=', bucket.createTime)
+              .orderBy('_id', 'asc')
+              .forUpdate()
+              .execute()
+        }),
       buildUpdatedData: (existingData) => {
         const parsed = parseOceanBaseJsonColumn(existingData);
         const currentCount = isPlainRecord(parsed)

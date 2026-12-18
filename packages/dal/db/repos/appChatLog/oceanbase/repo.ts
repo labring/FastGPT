@@ -86,6 +86,46 @@ const buildSourcePredicateSql = (sources: readonly string[]): RawBuilder<boolean
   return sql<boolean>`(${sourceExpr}) IN (${sourceVals})`;
 };
 
+const FIXED_OFFSET_TIMEZONE_RE = /^([+-])(\d{2})(?::?(\d{2}))?$/;
+const UTC_ALIAS_TIMEZONES = new Set(['UTC', 'Etc/UTC', 'Etc/GMT', 'Z']);
+const DST_SCAN_STEP_SECONDS = 12 * 60 * 60;
+
+type ResolvedTimezoneSpec =
+  | { kind: 'fixed'; offsetSeconds: number }
+  | { kind: 'iana'; formatter: Intl.DateTimeFormat };
+
+type OffsetTransition = {
+  boundary: Date;
+  offsetSeconds: number;
+};
+
+type OffsetSchedule = {
+  initialOffsetSeconds: number;
+  transitions: OffsetTransition[];
+};
+
+const buildShiftedDatetimeSql = ({
+  colRef,
+  offsetMilliseconds
+}: {
+  colRef: RawBuilder<unknown>;
+  offsetMilliseconds: number;
+}): RawBuilder<unknown> => {
+  // SeekDB 对超过 32 位范围的 MICROSECOND 间隔会触发 1690 ER_DATA_OUT_OF_RANGE，
+  // 拆分为整秒偏移与亚秒微秒余数后各自安全落在有符号 32 位整型范围内。
+  const offsetSeconds = Math.trunc(offsetMilliseconds / 1000) || 0;
+  const remainderMicros = (offsetMilliseconds % 1000) * 1000 || 0;
+
+  let expr = colRef;
+  if (offsetSeconds !== 0) {
+    expr = sql`DATE_ADD(${expr}, INTERVAL ${offsetSeconds} SECOND)`;
+  }
+  if (remainderMicros !== 0) {
+    expr = sql`DATE_ADD(${expr}, INTERVAL ${remainderMicros} MICROSECOND)`;
+  }
+  return expr;
+};
+
 const buildChartBucketTimestampSql = ({
   columnName,
   timespan,
@@ -95,38 +135,197 @@ const buildChartBucketTimestampSql = ({
   timespan: AppLogTimespanEnum;
   offsetMilliseconds: number;
 }): RawBuilder<number> => {
-  const offsetMicros = offsetMilliseconds * 1000;
+  const safeOffsetMs = offsetMilliseconds || 0;
   const colRef = columnName === 'create_time' ? sql`\`create_time\`` : sql`\`update_time\``;
-  const localDt = sql`DATE_ADD(${colRef}, INTERVAL ${offsetMicros} MICROSECOND)`;
+  const localDt = buildShiftedDatetimeSql({
+    colRef,
+    offsetMilliseconds: safeOffsetMs
+  });
 
   let bucketStartStr: RawBuilder<string>;
   if (timespan === AppLogTimespanEnum.day) {
-    bucketStartStr = sql<string>`DATE_FORMAT(${localDt}, '%Y-%m-%d 00:00:00.000')`;
+    bucketStartStr = sql<string>`DATE_FORMAT(${localDt}, '%Y-%m-%d 00:00:00')`;
   } else if (timespan === AppLogTimespanEnum.week) {
-    bucketStartStr = sql<string>`DATE_FORMAT(DATE_SUB(${localDt}, INTERVAL WEEKDAY(${localDt}) DAY), '%Y-%m-%d 00:00:00.000')`;
+    bucketStartStr = sql<string>`DATE_FORMAT(DATE_SUB(${localDt}, INTERVAL WEEKDAY(${localDt}) DAY), '%Y-%m-%d 00:00:00')`;
   } else if (timespan === AppLogTimespanEnum.month) {
-    bucketStartStr = sql<string>`DATE_FORMAT(${localDt}, '%Y-%m-01 00:00:00.000')`;
+    bucketStartStr = sql<string>`DATE_FORMAT(${localDt}, '%Y-%m-01 00:00:00')`;
   } else {
-    bucketStartStr = sql<string>`CONCAT(YEAR(${localDt}), '-', LPAD(((QUARTER(${localDt}) - 1) * 3) + 1, 2, '0'), '-01 00:00:00.000')`;
+    bucketStartStr = sql<string>`CONCAT(YEAR(${localDt}), '-', LPAD(((QUARTER(${localDt}) - 1) * 3) + 1, 2, '0'), '-01 00:00:00')`;
   }
 
-  return sql<number>`((TIMESTAMPDIFF(MICROSECOND, '1970-01-01 00:00:00.000', ${bucketStartStr}) DIV 1000) - ${offsetMilliseconds})`;
+  return sql<number>`((TIMESTAMPDIFF(SECOND, '1970-01-01 00:00:00', ${bucketStartStr}) * 1000) - ${safeOffsetMs})`;
 };
 
-const validateTimezone = (timezone: string): string => {
-  // 通过 Node Intl.DateTimeFormat 校验 IANA 时区或固定偏移，非法时区立即 fail-fast 对齐 Mongo $dateToString。
-  new Intl.DateTimeFormat(undefined, { timeZone: timezone });
-  return timezone;
+const resolveTimezoneSpec = (timezone: string): ResolvedTimezoneSpec => {
+  if (UTC_ALIAS_TIMEZONES.has(timezone)) {
+    return { kind: 'fixed', offsetSeconds: 0 };
+  }
+
+  const fixedMatch = timezone.match(FIXED_OFFSET_TIMEZONE_RE);
+  if (fixedMatch !== null) {
+    const sign = fixedMatch[1] === '-' ? -1 : 1;
+    const hours = Number(fixedMatch[2]);
+    const minutes = fixedMatch[3] !== undefined ? Number(fixedMatch[3]) : 0;
+    if (hours > 23 || minutes > 59) {
+      throw new RangeError(`Unrecognized time zone offset: ${timezone}`);
+    }
+    const offsetSeconds = sign * (hours * 3600 + minutes * 60) || 0;
+    return { kind: 'fixed', offsetSeconds };
+  }
+
+  // 通过 Node Intl.DateTimeFormat 校验 IANA 时区并复用同一 formatter 计算偏移分段，
+  // 消除对 SeekDB 默认为空的 mysql.time_zone_name 表（CONVERT_TZ 返回 NULL）的运行时依赖。
+  const formatter = new Intl.DateTimeFormat('en-US', {
+    timeZone: timezone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23'
+  });
+  return { kind: 'iana', formatter };
+};
+
+const toValidDateOrNull = (value: unknown): Date | null => {
+  if (value === null || value === undefined) {
+    return null;
+  }
+  const date = value instanceof Date ? value : typeof value === 'string' ? new Date(value) : null;
+  return date !== null && !Number.isNaN(date.getTime()) ? date : null;
+};
+
+const getUtcOffsetSecondsAt = (formatter: Intl.DateTimeFormat, utcSeconds: number): number => {
+  const parts = formatter.formatToParts(new Date(utcSeconds * 1000));
+  let year = 0;
+  let month = 0;
+  let day = 0;
+  let hour = 0;
+  let minute = 0;
+  let second = 0;
+
+  for (const part of parts) {
+    if (part.type === 'year') {
+      year = Number(part.value);
+    } else if (part.type === 'month') {
+      month = Number(part.value);
+    } else if (part.type === 'day') {
+      day = Number(part.value);
+    } else if (part.type === 'hour') {
+      hour = Number(part.value);
+    } else if (part.type === 'minute') {
+      minute = Number(part.value);
+    } else if (part.type === 'second') {
+      second = Number(part.value);
+    }
+  }
+
+  const localAsUtc = new Date(0);
+  localAsUtc.setUTCFullYear(year, month - 1, day);
+  localAsUtc.setUTCHours(hour, minute, second, 0);
+  return Math.trunc(localAsUtc.getTime() / 1000) - utcSeconds;
+};
+
+const findExactTransitionUtcSec = ({
+  formatter,
+  loSec,
+  hiSec,
+  loOffsetSeconds
+}: {
+  formatter: Intl.DateTimeFormat;
+  loSec: number;
+  hiSec: number;
+  loOffsetSeconds: number;
+}): number => {
+  let lo = loSec;
+  let hi = hiSec;
+  while (lo + 1 < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (getUtcOffsetSecondsAt(formatter, mid) === loOffsetSeconds) {
+      lo = mid;
+    } else {
+      hi = mid;
+    }
+  }
+  return hi;
+};
+
+const computeIanaOffsetSchedule = ({
+  formatter,
+  minTime,
+  maxTime
+}: {
+  formatter: Intl.DateTimeFormat;
+  minTime: Date;
+  maxTime: Date;
+}): OffsetSchedule => {
+  const startSec = Math.floor(minTime.getTime() / 1000);
+  const endSec = Math.floor(maxTime.getTime() / 1000);
+  const initialOffsetSeconds = getUtcOffsetSecondsAt(formatter, startSec);
+  const transitions: OffsetTransition[] = [];
+
+  if (endSec <= startSec) {
+    return { initialOffsetSeconds, transitions };
+  }
+
+  let prevSec = startSec;
+  let prevOffset = initialOffsetSeconds;
+  for (let curSec = startSec + DST_SCAN_STEP_SECONDS; ; curSec += DST_SCAN_STEP_SECONDS) {
+    const probeSec = Math.min(curSec, endSec);
+    const probeOffset = getUtcOffsetSecondsAt(formatter, probeSec);
+    if (probeOffset !== prevOffset) {
+      const boundarySec = findExactTransitionUtcSec({
+        formatter,
+        loSec: prevSec,
+        hiSec: probeSec,
+        loOffsetSeconds: prevOffset
+      });
+      transitions.push({
+        boundary: new Date(boundarySec * 1000),
+        offsetSeconds: probeOffset
+      });
+      prevOffset = probeOffset;
+    }
+    if (probeSec >= endSec) {
+      break;
+    }
+    prevSec = probeSec;
+  }
+
+  return { initialOffsetSeconds, transitions };
+};
+
+const shiftCreateTimeBySecondsSql = (offsetSeconds: number): RawBuilder<unknown> =>
+  offsetSeconds === 0
+    ? sql`\`create_time\``
+    : sql`DATE_ADD(\`create_time\`, INTERVAL ${offsetSeconds} SECOND)`;
+
+const buildDashboardLocalDatetimeSql = (schedule: OffsetSchedule): RawBuilder<unknown> => {
+  if (schedule.transitions.length === 0) {
+    return shiftCreateTimeBySecondsSql(schedule.initialOffsetSeconds);
+  }
+
+  let currentOffset = schedule.initialOffsetSeconds;
+  const whenClauses: RawBuilder<unknown>[] = [];
+  for (const transition of schedule.transitions) {
+    whenClauses.push(
+      sql`WHEN \`create_time\` < ${transition.boundary} THEN ${shiftCreateTimeBySecondsSql(currentOffset)}`
+    );
+    currentOffset = transition.offsetSeconds;
+  }
+
+  return sql`CASE ${sql.join(whenClauses, sql` `)} ELSE ${shiftCreateTimeBySecondsSql(currentOffset)} END`;
 };
 
 const buildDashboardBucketDateSql = ({
-  timezone,
+  schedule,
   granularity
 }: {
-  timezone: string;
+  schedule: OffsetSchedule;
   granularity: AppChatLogDashboardGranularity;
 }): RawBuilder<string> => {
-  const localDt = sql`CONVERT_TZ(\`create_time\`, '+00:00', ${timezone})`;
+  const localDt = buildDashboardLocalDatetimeSql(schedule);
   if (granularity === 'quarter') {
     return sql<string>`CONCAT(YEAR(${localDt}), '-', LPAD(((QUARTER(${localDt}) - 1) * 3) + 1, 2, '0'), '-01')`;
   }
@@ -959,9 +1158,39 @@ export class OceanBaseAppChatLogRepository
       timezone,
       granularity
     });
-    const validTimezone = validateTimezone(parsedArgs.timezone);
+    const timezoneSpec = resolveTimezoneSpec(parsedArgs.timezone);
+
+    let schedule: OffsetSchedule;
+    if (timezoneSpec.kind === 'fixed') {
+      schedule = {
+        initialOffsetSeconds: timezoneSpec.offsetSeconds,
+        transitions: []
+      };
+    } else {
+      const boundsRow = await db
+        .selectFrom(AppChatLogTableName)
+        .select([
+          sql<unknown>`MIN(\`create_time\`)`.as('minCreateTime'),
+          sql<unknown>`MAX(\`create_time\`)`.as('maxCreateTime')
+        ])
+        .where('create_time', '>=', parsedArgs.startTime)
+        .executeTakeFirst();
+
+      const minTime = toValidDateOrNull(boundsRow?.minCreateTime);
+      const maxTime = toValidDateOrNull(boundsRow?.maxCreateTime);
+      if (minTime === null || maxTime === null) {
+        return [];
+      }
+
+      schedule = computeIanaOffsetSchedule({
+        formatter: timezoneSpec.formatter,
+        minTime,
+        maxTime
+      });
+    }
+
     const bucketDateSql = buildDashboardBucketDateSql({
-      timezone: validTimezone,
+      schedule,
       granularity: parsedArgs.granularity
     });
 
@@ -990,7 +1219,7 @@ export class OceanBaseAppChatLogRepository
     const mapped = result.rows.map((row) => {
       if (row.bucketDate === null) {
         throw new RangeError(
-          `Unrecognized time zone name for OceanBase CONVERT_TZ: ${validTimezone}`
+          `Failed to compute dashboard bucket date for time zone: ${parsedArgs.timezone}`
         );
       }
       return {
