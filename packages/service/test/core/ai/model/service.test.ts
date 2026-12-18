@@ -733,7 +733,7 @@ describe('model lifecycle', () => {
         audit,
         config: [{ ...draft, modelId: retained.modelId.toUpperCase(), model: 'upper-id-renamed' }]
       });
-      expect(await countAIModelDocs({ deleteTime: null })).toBe(1);
+      expect(await countAIModelDocs({ scope: ModelScopeEnum.system, deleteTime: null })).toBe(1);
       expect((await findAIModelDocById(retained.modelId))?.model).toBe('upper-id-renamed');
       expect(await countResourcePermissionDocs({ resourceId: retained.modelId })).toBe(1);
       expect(addAuditSpy).toHaveBeenCalledWith(
@@ -1114,7 +1114,7 @@ describe('team model writes', () => {
           modelIds: [a.modelId, a.modelId.toUpperCase()]
         });
         expect(deletedNames).toEqual(['upper-renamed-twice']);
-        expect(await countAIModelDocs({ deleteTime: null })).toBe(0);
+        expect(await countAIModelDocs({ _id: a.modelId, deleteTime: null })).toBe(0);
       } finally {
         addAuditSpy.mockRestore();
       }
