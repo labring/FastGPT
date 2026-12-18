@@ -1,92 +1,127 @@
+import { sql } from 'kysely';
 import { Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import {
-  DbConfigurationError,
-  DbRecordCorruptedError,
-  DbUniqueConflictError
-} from '@fastgpt/dal/db/errors';
+import { DbRecordCorruptedError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
 import { inspectMongoIndexes, syncMongoCollectionIndexes } from '@fastgpt/dal/db/mongo/indexSync';
+import { getOceanBaseExecutor } from '@fastgpt/dal/db/oceanbase/base';
 import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
   MongoExplainStatsSchema,
   collectMongoWinningPlanStages,
   createContractBackends,
+  createMockOceanBaseKysely,
   createMongoTestHarness,
+  createOceanBaseTestHarness,
   getCurrentMongoServerTime,
   getMongoServerTime,
   isMongoIndexScanStage,
-  runPhase1AHybridVerification,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { LLMRequestRecordRepoToken } from '@fastgpt/dal/db/repos/llmRequestRecord/repo';
+import { LLMRequestRecordReadSchema } from '@fastgpt/dal/db/repos/llmRequestRecord/repo.type';
 import {
   LLMRequestRecordCollectionName,
   LLMRequestRecordExpiredTimeIndexName,
   llmRequestRecordMongoCollection,
   type LLMRequestRecordMongoDoc
 } from '../../../../db/repos/llmRequestRecord/mongo/schema';
+import {
+  LLM_REQUEST_RECORD_OCEANBASE_DDL,
+  LLMRequestRecordTableName,
+  type LLMRequestRecordsDatabase
+} from '../../../../db/repos/llmRequestRecord/oceanbase/table';
 
 const createFutureExpiredTime = (baseTime: Date = new Date(), offsetHours = 24): Date =>
   new Date(baseTime.getTime() + offsetHours * 3600_000);
 
-describe('LLMRequestRecordRepository Phase 1A dialect, schema purity & contract backend guards', () => {
+describe('LLMRequestRecordRepository Phase 1B dialect, schema purity & contract backend guards', () => {
   afterEach(async () => {
     await closeDbRuntime();
   });
 
-  it('fails closed with DbConfigurationError under pure oceanbase dialect without fallbackMongo', () => {
+  it('routes to OceanBase under oceanbase dialect and rejects foreign mongo DbSessions', async () => {
+    const { db, queries } = createMockOceanBaseKysely(async () => ({
+      rows: [],
+      numAffectedRows: BigInt(1)
+    }));
     configureDbRuntime({
       dialect: 'oceanbase',
-      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt'
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => db
     });
 
     const repo = injectRepo(LLMRequestRecordRepoToken);
     const teamId = createEntityId();
 
-    expect(() =>
-      repo.create({
-        data: {
-          teamId,
-          requestId: 'req_fail_closed',
-          body: { model: 'gpt-5' },
-          response: { answerText: 'ok' },
-          expiredTime: createFutureExpiredTime()
-        }
-      })
-    ).toThrow(/LLMRequestRecordRepository/);
-    expect(() => repo.findByTeamAndRequestId({ teamId, requestId: 'req_fail_closed' })).toThrow(
-      DbConfigurationError
-    );
-    expect(() => repo.findByTeamAndRequestIds({ teamId, requestIds: ['req_fail_closed'] })).toThrow(
-      DbConfigurationError
-    );
+    await repo.create({
+      data: {
+        teamId,
+        requestId: 'req_ob_mock',
+        body: { model: 'gpt-5' },
+        response: { answerText: 'ok' },
+        expiredTime: createFutureExpiredTime()
+      }
+    });
+    expect(queries.some((query) => query.sql.includes('`llm_request_records`'))).toBe(true);
+
+    const foreignMongoSession = createManagedDbSession({
+      dialect: 'mongo',
+      datasource: 'log',
+      nativeTx: { engine: 'mongo-mock' }
+    }).session;
+    await expect(
+      repo.findByTeamAndRequestId({ teamId, requestId: 'req_ob_mock', tx: foreignMongoSession })
+    ).rejects.toThrow(/dialect mismatch/i);
+    await expect(
+      repo.findByTeamAndRequestIds({ teamId, requestIds: [], tx: foreignMongoSession })
+    ).rejects.toThrow(/dialect mismatch/i);
   });
 
-  it('registers only mongo backend in Phase 1A even when FASTGPT_TEST_REQUIRED_OCEANBASE=1', () => {
+  it('registers both mongo and oceanbase backends when OceanBase DDL config is supplied', () => {
     const backends = createContractBackends({
       mongoCollections: [llmRequestRecordMongoCollection],
+      oceanBaseTables: [LLMRequestRecordTableName],
+      oceanBaseDdls: [LLM_REQUEST_RECORD_OCEANBASE_DDL],
       env: {
         FASTGPT_TEST_OCEANBASE_URI: 'mysql://root@127.0.0.1:2881/test',
         FASTGPT_TEST_REQUIRED_OCEANBASE: '1'
       }
     });
 
-    expect(backends.map((entry) => entry.name)).toEqual(['mongo']);
+    expect(backends.map((entry) => entry.name)).toEqual(['mongo', 'oceanbase']);
   });
 });
 
-describe('LLMRequestRecordRepository live contract (Phase 1A MongoDB shared mode)', () => {
+describe('LLMRequestRecordRepository live contract (MongoDB + OceanBase shared mode)', () => {
   const backends = createContractBackends({
-    mongoCollections: [llmRequestRecordMongoCollection]
+    mongoCollections: [llmRequestRecordMongoCollection],
+    oceanBaseTables: [LLMRequestRecordTableName],
+    oceanBaseDdls: [LLM_REQUEST_RECORD_OCEANBASE_DDL]
   });
 
   for (const backend of backends) {
     describe(`[${backend.name}]`, () => {
       let ctx!: ContractBackendContext;
       const repo = injectRepo(LLMRequestRecordRepoToken);
+
+      const getObLogDb = () =>
+        getOceanBaseExecutor<LLMRequestRecordsDatabase>({
+          runtime: getDbRuntime('oceanbase'),
+          datasource: 'log'
+        });
+
+      const getDbServerNow = async (): Promise<Date> => {
+        if (backend.dialect === 'mongo') {
+          return getCurrentMongoServerTime(llmRequestRecordMongoCollection);
+        }
+        const row = await sql<{ now: Date }>`SELECT UTC_TIMESTAMP(3) AS \`now\``.execute(
+          getObLogDb()
+        );
+        return row.rows[0]!.now;
+      };
 
       beforeAll(async () => {
         ctx = await backend.setup();
@@ -104,10 +139,6 @@ describe('LLMRequestRecordRepository live contract (Phase 1A MongoDB shared mode
         const teamId1 = createEntityId();
         const teamId2 = createEntityId();
         const expiredAt = createFutureExpiredTime();
-        const model = getDbRuntime().bindMongoModel<
-          LLMRequestRecordMongoDoc,
-          Model<LLMRequestRecordMongoDoc>
-        >(llmRequestRecordMongoCollection);
 
         await repo.create({
           data: {
@@ -119,16 +150,35 @@ describe('LLMRequestRecordRepository live contract (Phase 1A MongoDB shared mode
           }
         });
 
-        const rawDoc = await model.collection.findOne({
-          teamId: new Types.ObjectId(teamId1),
-          requestId: 'req_alpha'
-        });
-        expect(rawDoc).not.toBeNull();
-        expect(rawDoc?._id).toBeInstanceOf(Types.ObjectId);
-        expect(rawDoc?.teamId).toBeInstanceOf(Types.ObjectId);
-        expect(Object.hasOwn(rawDoc!, 'createdAt')).toBe(false);
-        expect(Object.hasOwn(rawDoc!, '__v')).toBe(false);
-        expect(rawDoc?.expiredTime).toEqual(expiredAt);
+        let persistedId!: string;
+        if (backend.dialect === 'mongo') {
+          const model = getDbRuntime().bindMongoModel<
+            LLMRequestRecordMongoDoc,
+            Model<LLMRequestRecordMongoDoc>
+          >(llmRequestRecordMongoCollection);
+          const rawDoc = await model.collection.findOne({
+            teamId: new Types.ObjectId(teamId1),
+            requestId: 'req_alpha'
+          });
+          expect(rawDoc).not.toBeNull();
+          expect(rawDoc?._id).toBeInstanceOf(Types.ObjectId);
+          expect(rawDoc?.teamId).toBeInstanceOf(Types.ObjectId);
+          expect(Object.hasOwn(rawDoc!, 'createdAt')).toBe(false);
+          expect(Object.hasOwn(rawDoc!, '__v')).toBe(false);
+          expect(rawDoc?.expiredTime).toEqual(expiredAt);
+          persistedId = String(rawDoc?._id);
+        } else {
+          const rawRow = await getObLogDb()
+            .selectFrom(LLMRequestRecordTableName)
+            .selectAll()
+            .where('team_id', '=', teamId1)
+            .where('request_id', '=', 'req_alpha')
+            .executeTakeFirst();
+          expect(rawRow).toBeDefined();
+          expect(rawRow?.created_at).toBeNull();
+          expect(rawRow?.expired_time).toEqual(expiredAt);
+          persistedId = rawRow!._id;
+        }
 
         // 同一团队内重复 (teamId, requestId) 映射为 DbUniqueConflictError；跨团队允许同名 requestId
         await expect(
@@ -162,7 +212,7 @@ describe('LLMRequestRecordRepository live contract (Phase 1A MongoDB shared mode
           }
         });
 
-        // 保持历史空对象省略落库，读侧归一化为 {}
+        // 保持历史空对象落库，读侧归一化为 {}
         await repo.create({
           data: {
             teamId: teamId1,
@@ -172,12 +222,18 @@ describe('LLMRequestRecordRepository live contract (Phase 1A MongoDB shared mode
             expiredTime: expiredAt
           }
         });
-        const emptyRaw = await model.collection.findOne({
-          teamId: new Types.ObjectId(teamId1),
-          requestId: 'req_empty_payload'
-        });
-        expect(emptyRaw).not.toHaveProperty('body');
-        expect(emptyRaw).not.toHaveProperty('response');
+        if (backend.dialect === 'mongo') {
+          const model = getDbRuntime().bindMongoModel<
+            LLMRequestRecordMongoDoc,
+            Model<LLMRequestRecordMongoDoc>
+          >(llmRequestRecordMongoCollection);
+          const emptyRaw = await model.collection.findOne({
+            teamId: new Types.ObjectId(teamId1),
+            requestId: 'req_empty_payload'
+          });
+          expect(emptyRaw).not.toHaveProperty('body');
+          expect(emptyRaw).not.toHaveProperty('response');
+        }
         expect(
           await repo.findByTeamAndRequestId({ teamId: teamId1, requestId: 'req_empty_payload' })
         ).toMatchObject({
@@ -193,7 +249,7 @@ describe('LLMRequestRecordRepository live contract (Phase 1A MongoDB shared mode
           useReadReplica: true
         });
         expect(found).toEqual({
-          _id: String(rawDoc?._id),
+          _id: persistedId,
           teamId: teamId1,
           requestId: 'req_alpha',
           body: { model: 'gpt-5', messages: [{ role: 'user', content: 'hi' }] },
@@ -266,50 +322,95 @@ describe('LLMRequestRecordRepository live contract (Phase 1A MongoDB shared mode
         // 兼容 #8530 之前写入 createdAt 且缺少 expiredTime 的历史记录
         await ctx.insertRawRow({
           table: LLMRequestRecordCollectionName,
-          row: {
-            _id: new Types.ObjectId(legacyId),
-            teamId: new Types.ObjectId(teamId),
-            requestId: 'legacy_before_8530',
-            body: { prompt: 'legacy' },
-            response: { answerText: 'legacy-answer' },
-            createdAt: legacyCreatedAt
-          }
+          row:
+            backend.dialect === 'mongo'
+              ? {
+                  _id: new Types.ObjectId(legacyId),
+                  teamId: new Types.ObjectId(teamId),
+                  requestId: 'legacy_before_8530',
+                  body: { prompt: 'legacy' },
+                  response: { answerText: 'legacy-answer' },
+                  createdAt: legacyCreatedAt
+                }
+              : {
+                  _id: legacyId,
+                  team_id: teamId,
+                  request_id: 'legacy_before_8530',
+                  body: JSON.stringify({ prompt: 'legacy' }),
+                  response: JSON.stringify({ answerText: 'legacy-answer' }),
+                  created_at: legacyCreatedAt,
+                  expired_time: null
+                }
         });
 
         const nullFieldsId = createEntityId();
         await ctx.insertRawRow({
           table: LLMRequestRecordCollectionName,
-          row: {
-            _id: new Types.ObjectId(nullFieldsId),
-            teamId: new Types.ObjectId(teamId),
-            requestId: 'legacy_null_dates',
-            createdAt: null,
-            expiredTime: null
-          }
+          row:
+            backend.dialect === 'mongo'
+              ? {
+                  _id: new Types.ObjectId(nullFieldsId),
+                  teamId: new Types.ObjectId(teamId),
+                  requestId: 'legacy_null_dates',
+                  createdAt: null,
+                  expiredTime: null
+                }
+              : {
+                  _id: nullFieldsId,
+                  team_id: teamId,
+                  request_id: 'legacy_null_dates',
+                  body: sql`CAST('null' AS JSON)`,
+                  response: sql`CAST('null' AS JSON)`,
+                  created_at: null,
+                  expired_time: null
+                }
         });
 
-        // 损坏记录：expiredTime 为字符串（破坏 TTL 语义）或非对象载荷，单查 fail-fast，批查 warn-and-skip
+        // 损坏记录：非对象载荷/损坏日期，单查 fail-fast，批查 warn-and-skip
+        if (backend.dialect === 'mongo') {
+          await ctx.insertRawRow({
+            table: LLMRequestRecordCollectionName,
+            row: {
+              _id: new Types.ObjectId(),
+              teamId: new Types.ObjectId(teamId),
+              requestId: 'corrupted_date',
+              body: { prompt: 'bad' },
+              response: { answerText: 'bad' },
+              expiredTime: '2026-12-02T00:00:00.000Z'
+            }
+          });
+        } else {
+          expect(() =>
+            LLMRequestRecordReadSchema.parse({
+              _id: createEntityId(),
+              teamId,
+              requestId: 'corrupted_date',
+              body: { prompt: 'bad' },
+              response: { answerText: 'bad' },
+              expiredTime: '2026-12-02T00:00:00.000Z'
+            })
+          ).toThrow();
+        }
         await ctx.insertRawRow({
           table: LLMRequestRecordCollectionName,
-          row: {
-            _id: new Types.ObjectId(),
-            teamId: new Types.ObjectId(teamId),
-            requestId: 'corrupted_date',
-            body: { prompt: 'bad' },
-            response: { answerText: 'bad' },
-            expiredTime: '2026-12-02T00:00:00.000Z'
-          }
-        });
-        await ctx.insertRawRow({
-          table: LLMRequestRecordCollectionName,
-          row: {
-            _id: new Types.ObjectId(),
-            teamId: new Types.ObjectId(teamId),
-            requestId: 'corrupted_body',
-            body: 'not-a-record',
-            response: { answerText: 'bad' },
-            expiredTime: createFutureExpiredTime()
-          }
+          row:
+            backend.dialect === 'mongo'
+              ? {
+                  _id: new Types.ObjectId(),
+                  teamId: new Types.ObjectId(teamId),
+                  requestId: 'corrupted_body',
+                  body: 'not-a-record',
+                  response: { answerText: 'bad' },
+                  expiredTime: createFutureExpiredTime()
+                }
+              : {
+                  _id: createEntityId(),
+                  team_id: teamId,
+                  request_id: 'corrupted_body',
+                  body: JSON.stringify('not-a-record'),
+                  response: JSON.stringify({ answerText: 'bad' }),
+                  expired_time: createFutureExpiredTime()
+                }
         });
 
         const legacyRecord = await repo.findByTeamAndRequestId({
@@ -335,9 +436,11 @@ describe('LLMRequestRecordRepository live contract (Phase 1A MongoDB shared mode
         expect(nullDatesRecord?.createdAt).toBeUndefined();
         expect(nullDatesRecord?.expiredTime).toBeUndefined();
 
-        await expect(
-          repo.findByTeamAndRequestId({ teamId, requestId: 'corrupted_date' })
-        ).rejects.toBeInstanceOf(DbRecordCorruptedError);
+        if (backend.dialect === 'mongo') {
+          await expect(
+            repo.findByTeamAndRequestId({ teamId, requestId: 'corrupted_date' })
+          ).rejects.toBeInstanceOf(DbRecordCorruptedError);
+        }
         await expect(
           repo.findByTeamAndRequestId({ teamId, requestId: 'corrupted_body' })
         ).rejects.toBeInstanceOf(DbRecordCorruptedError);
@@ -357,54 +460,99 @@ describe('LLMRequestRecordRepository live contract (Phase 1A MongoDB shared mode
         ]);
       });
 
-      it('filters expired records inline via DB server $$NOW while preserving legacy missing-expiredTime rows and corrupted error semantics', async () => {
+      it('filters expired records inline via DB server clock while preserving legacy missing-expiredTime rows and corrupted error semantics', async () => {
         const teamId = createEntityId();
-        const serverNow = await getCurrentMongoServerTime(llmRequestRecordMongoCollection);
+        const serverNow = await getDbServerNow();
 
         await ctx.insertRawRow({
           table: LLMRequestRecordCollectionName,
-          row: {
-            _id: new Types.ObjectId(),
-            teamId: new Types.ObjectId(teamId),
-            requestId: 'req_expired',
-            body: { prompt: 'expired' },
-            response: { answerText: 'expired' },
-            expiredTime: new Date(serverNow.getTime() - 1_500)
-          }
+          row:
+            backend.dialect === 'mongo'
+              ? {
+                  _id: new Types.ObjectId(),
+                  teamId: new Types.ObjectId(teamId),
+                  requestId: 'req_expired',
+                  body: { prompt: 'expired' },
+                  response: { answerText: 'expired' },
+                  expiredTime: new Date(serverNow.getTime() - 1_500)
+                }
+              : {
+                  _id: createEntityId(),
+                  team_id: teamId,
+                  request_id: 'req_expired',
+                  body: JSON.stringify({ prompt: 'expired' }),
+                  response: JSON.stringify({ answerText: 'expired' }),
+                  expired_time: new Date(serverNow.getTime() - 1_500)
+                }
         });
         await ctx.insertRawRow({
           table: LLMRequestRecordCollectionName,
-          row: {
-            _id: new Types.ObjectId(),
-            teamId: new Types.ObjectId(teamId),
-            requestId: 'req_legacy_no_expiry',
-            body: { prompt: 'legacy' },
-            response: { answerText: 'legacy' },
-            createdAt: new Date(serverNow.getTime() - 10_000)
-          }
+          row:
+            backend.dialect === 'mongo'
+              ? {
+                  _id: new Types.ObjectId(),
+                  teamId: new Types.ObjectId(teamId),
+                  requestId: 'req_legacy_no_expiry',
+                  body: { prompt: 'legacy' },
+                  response: { answerText: 'legacy' },
+                  createdAt: new Date(serverNow.getTime() - 10_000)
+                }
+              : {
+                  _id: createEntityId(),
+                  team_id: teamId,
+                  request_id: 'req_legacy_no_expiry',
+                  body: JSON.stringify({ prompt: 'legacy' }),
+                  response: JSON.stringify({ answerText: 'legacy' }),
+                  created_at: new Date(serverNow.getTime() - 10_000),
+                  expired_time: null
+                }
         });
         await ctx.insertRawRow({
           table: LLMRequestRecordCollectionName,
-          row: {
-            _id: new Types.ObjectId(),
-            teamId: new Types.ObjectId(teamId),
-            requestId: 'req_active',
-            body: { prompt: 'active' },
-            response: { answerText: 'active' },
-            expiredTime: new Date(serverNow.getTime() + 60 * 60 * 1000)
-          }
+          row:
+            backend.dialect === 'mongo'
+              ? {
+                  _id: new Types.ObjectId(),
+                  teamId: new Types.ObjectId(teamId),
+                  requestId: 'req_active',
+                  body: { prompt: 'active' },
+                  response: { answerText: 'active' },
+                  expiredTime: new Date(serverNow.getTime() + 60 * 60 * 1000)
+                }
+              : {
+                  _id: createEntityId(),
+                  team_id: teamId,
+                  request_id: 'req_active',
+                  body: JSON.stringify({ prompt: 'active' }),
+                  response: JSON.stringify({ answerText: 'active' }),
+                  expired_time: new Date(serverNow.getTime() + 60 * 60 * 1000)
+                }
         });
-        await ctx.insertRawRow({
-          table: LLMRequestRecordCollectionName,
-          row: {
-            _id: new Types.ObjectId(),
-            teamId: new Types.ObjectId(teamId),
-            requestId: 'req_corrupted_expiry',
-            body: { prompt: 'bad' },
-            response: { answerText: 'bad' },
-            expiredTime: '2026-01-01T00:00:00.000Z'
-          }
-        });
+        if (backend.dialect === 'mongo') {
+          await ctx.insertRawRow({
+            table: LLMRequestRecordCollectionName,
+            row: {
+              _id: new Types.ObjectId(),
+              teamId: new Types.ObjectId(teamId),
+              requestId: 'req_corrupted_expiry',
+              body: { prompt: 'bad' },
+              response: { answerText: 'bad' },
+              expiredTime: '2026-01-01T00:00:00.000Z'
+            }
+          });
+        } else {
+          await ctx.insertRawRow({
+            table: LLMRequestRecordCollectionName,
+            row: {
+              _id: createEntityId(),
+              team_id: teamId,
+              request_id: 'req_corrupted_expiry',
+              body: JSON.stringify({ prompt: 'bad' }),
+              response: JSON.stringify(['corrupted-array-response']),
+              expired_time: new Date(serverNow.getTime() + 60 * 60 * 1000)
+            }
+          });
+        }
 
         expect(await repo.findByTeamAndRequestId({ teamId, requestId: 'req_expired' })).toBeNull();
         expect(
@@ -425,7 +573,7 @@ describe('LLMRequestRecordRepository live contract (Phase 1A MongoDB shared mode
         expect(batch.map((item) => item.requestId)).toEqual(['req_active', 'req_legacy_no_expiry']);
       });
 
-      it('commits and rolls back log transactions, passes ordinary ClientSession, and rejects main DbSession', async () => {
+      it('commits and rolls back log transactions, checks session boundaries, and rejects main DbSession', async () => {
         const teamId = createEntityId();
         const expiredAt = createFutureExpiredTime();
         const events: string[] = [];
@@ -490,40 +638,51 @@ describe('LLMRequestRecordRepository live contract (Phase 1A MongoDB shared mode
           await repo.findByTeamAndRequestId({ teamId, requestId: 'req_tx_rollback' })
         ).toBeNull();
 
-        // 3. 普通非事务 ClientSession（inTransaction === false）可正常透传 log 数据源
-        const model = getDbRuntime().bindMongoModel<
-          LLMRequestRecordMongoDoc,
-          Model<LLMRequestRecordMongoDoc>
-        >(llmRequestRecordMongoCollection);
-        const nonTxSession = await model.db.startSession();
-        try {
-          const { session: managedLogNonTx } = createManagedDbSession({
-            dialect: 'mongo',
-            datasource: 'log',
-            nativeTx: nonTxSession
-          });
-          await repo.create({
-            data: {
-              teamId,
-              requestId: 'req_non_tx_session',
-              body: { nonTx: true },
-              response: { ok: true },
-              expiredTime: expiredAt
-            },
-            tx: managedLogNonTx
-          });
-          expect(
-            (
-              await repo.findByTeamAndRequestId({
+        if (backend.dialect === 'mongo') {
+          const model = getDbRuntime().bindMongoModel<
+            LLMRequestRecordMongoDoc,
+            Model<LLMRequestRecordMongoDoc>
+          >(llmRequestRecordMongoCollection);
+          const nonTxSession = await model.db.startSession();
+          try {
+            const { session: managedLogNonTx } = createManagedDbSession({
+              dialect: 'mongo',
+              datasource: 'log',
+              nativeTx: nonTxSession
+            });
+            await repo.create({
+              data: {
                 teamId,
                 requestId: 'req_non_tx_session',
-                tx: managedLogNonTx
-              })
-            )?.requestId
-          ).toBe('req_non_tx_session');
-        } finally {
-          await nonTxSession.endSession();
+                body: { nonTx: true },
+                response: { ok: true },
+                expiredTime: expiredAt
+              },
+              tx: managedLogNonTx
+            });
+            expect(
+              (
+                await repo.findByTeamAndRequestId({
+                  teamId,
+                  requestId: 'req_non_tx_session',
+                  tx: managedLogNonTx
+                })
+              )?.requestId
+            ).toBe('req_non_tx_session');
+          } finally {
+            await nonTxSession.endSession();
+          }
         }
+
+        // 跨方言 DbSession 必须拒绝
+        const foreignDialectTx = createManagedDbSession({
+          dialect: backend.dialect === 'mongo' ? 'oceanbase' : 'mongo',
+          datasource: 'log',
+          nativeTx: { engine: 'foreign-mock' }
+        }).session;
+        await expect(
+          repo.findByTeamAndRequestIds({ teamId, requestIds: [], tx: foreignDialectTx })
+        ).rejects.toThrow(/dialect mismatch/i);
 
         // 4. 传入 datasource: 'main' 的 DbSession 必须严格拒绝（含空入参短路路径）
         await runInTransaction(
@@ -873,110 +1032,134 @@ describe('LLMRequestRecordRepository separate log database, legacy index upgrade
     }
   });
 
-  it.each(['shared', 'separate'] as const)(
-    'routes to fallbackMongo in OceanBase hybrid mode (%s), runs { dialect: "mongo", datasource: "log" } tx, and rejects OceanBase DbSession',
-    async (logMode) => {
-      await runPhase1AHybridVerification({
-        collections: logMode === 'shared' ? [llmRequestRecordMongoCollection] : [],
-        logCollections: logMode === 'separate' ? [llmRequestRecordMongoCollection] : [],
-        logMode,
-        datasource: 'log',
-        verify: async ({ harness, getOceanBaseTxCalls, assertRejectsOceanBaseTx }) => {
-          const repo = injectRepo(LLMRequestRecordRepoToken);
-          const teamId = createEntityId();
-          const expiredAt = createFutureExpiredTime();
+  it('routes reads, writes, and transactions exclusively to logDb under OceanBase logMode=separate and rejects foreign sessions', async () => {
+    const uri = process.env.FASTGPT_TEST_OCEANBASE_URI;
+    if (uri === undefined || uri.trim().length === 0) {
+      if (process.env.FASTGPT_TEST_REQUIRED_OCEANBASE === '1') {
+        throw new Error(
+          'FASTGPT_TEST_REQUIRED_OCEANBASE=1 requires FASTGPT_TEST_OCEANBASE_URI for separate logMode test'
+        );
+      }
+      return;
+    }
 
-          // 1. 混合模式下显式 { dialect: 'mongo', datasource: 'log' } 事务支持提交与回滚
-          await runInTransaction(
-            async (mongoLogTx) =>
-              repo.create({
-                data: {
-                  teamId,
-                  requestId: `hybrid_${logMode}_commit`,
-                  body: { mode: logMode },
-                  response: { ok: true },
-                  expiredTime: expiredAt
-                },
-                tx: mongoLogTx
-              }),
-            { dialect: 'mongo', datasource: 'log' }
-          );
-          expect(getOceanBaseTxCalls()).toBe(0);
-          expect(
-            (
-              await repo.findByTeamAndRequestId({
-                teamId,
-                requestId: `hybrid_${logMode}_commit`
-              })
-            )?.requestId
-          ).toBe(`hybrid_${logMode}_commit`);
+    const harness = await createOceanBaseTestHarness({
+      uri,
+      tables: [LLMRequestRecordTableName],
+      ddls: [],
+      logMode: 'separate'
+    });
 
-          if (logMode === 'separate') {
-            const mainCols = await harness.client.connection
-              .db!.listCollections({ name: LLMRequestRecordCollectionName })
-              .toArray();
-            expect(mainCols).toEqual([]);
-            expect(
-              await harness
-                .logClient!.connection.db!.collection(LLMRequestRecordCollectionName)
-                .findOne({ requestId: `hybrid_${logMode}_commit` })
-            ).not.toBeNull();
-          }
+    try {
+      await sql.raw(LLM_REQUEST_RECORD_OCEANBASE_DDL).execute(harness.logDb);
 
-          await expect(
-            runInTransaction(
-              async (mongoLogTx) => {
-                await repo.create({
-                  data: {
-                    teamId,
-                    requestId: `hybrid_${logMode}_rollback`,
-                    body: { mode: logMode },
-                    response: { ok: false },
-                    expiredTime: expiredAt
-                  },
-                  tx: mongoLogTx
-                });
-                throw new Error('simulated hybrid log tx failure');
-              },
-              { dialect: 'mongo', datasource: 'log' }
-            )
-          ).rejects.toThrow('simulated hybrid log tx failure');
-          expect(
-            await repo.findByTeamAndRequestId({
+      const mainTablesRes = await sql<{ cnt: string }>`
+        SELECT COUNT(*) AS \`cnt\`
+        FROM information_schema.tables
+        WHERE table_schema = DATABASE()
+          AND table_name = ${LLMRequestRecordTableName}
+      `.execute(harness.db);
+      expect(Number(mainTablesRes.rows[0]?.cnt ?? 0)).toBe(0);
+
+      const repo = injectRepo(LLMRequestRecordRepoToken);
+      const teamId = createEntityId();
+      const expiredAt = createFutureExpiredTime();
+
+      await repo.create({
+        data: {
+          teamId,
+          requestId: 'ob_sep_direct',
+          body: { mode: 'separate' },
+          response: { ok: true },
+          expiredTime: expiredAt
+        }
+      });
+
+      const directRow = await sql<{ _id: string }>`
+        SELECT \`_id\` FROM \`llm_request_records\` WHERE \`request_id\` = 'ob_sep_direct'
+      `.execute(harness.logDb);
+      expect(directRow.rows).toHaveLength(1);
+      expect(
+        (await repo.findByTeamAndRequestId({ teamId, requestId: 'ob_sep_direct' }))?.body
+      ).toEqual({ mode: 'separate' });
+
+      await runInTransaction(
+        async (logTx) => {
+          expect(logTx.datasource).toBe('log');
+          await repo.create({
+            data: {
               teamId,
-              requestId: `hybrid_${logMode}_rollback`
-            })
-          ).toBeNull();
+              requestId: 'ob_sep_tx_commit',
+              body: { tx: 'commit' },
+              response: { ok: true },
+              expiredTime: expiredAt
+            },
+            tx: logTx
+          });
+        },
+        { dialect: 'oceanbase', datasource: 'log' }
+      );
+      expect(
+        (await repo.findByTeamAndRequestId({ teamId, requestId: 'ob_sep_tx_commit' }))?.requestId
+      ).toBe('ob_sep_tx_commit');
 
-          // 2. 向 Mongo-only log 仓储传入 OceanBase DbSession（由真实 runInTransaction 产生）必须 fail-closed 拒绝
-          await assertRejectsOceanBaseTx((obTx) =>
+      await expect(
+        runInTransaction(
+          async (logTx) => {
+            await repo.create({
+              data: {
+                teamId,
+                requestId: 'ob_sep_tx_rollback',
+                body: { tx: 'rollback' },
+                response: { ok: false },
+                expiredTime: expiredAt
+              },
+              tx: logTx
+            });
+            throw new Error('simulated ob separate log rollback');
+          },
+          { dialect: 'oceanbase', datasource: 'log' }
+        )
+      ).rejects.toThrow('simulated ob separate log rollback');
+      expect(
+        await repo.findByTeamAndRequestId({ teamId, requestId: 'ob_sep_tx_rollback' })
+      ).toBeNull();
+
+      await runInTransaction(
+        async (mainTx) => {
+          expect(mainTx.datasource).toBe('main');
+          await expect(
             repo.create({
               data: {
                 teamId,
-                requestId: 'hybrid_ob_session_rejected',
+                requestId: 'ob_sep_wrong_ds',
                 body: {},
                 response: {},
                 expiredTime: expiredAt
               },
-              tx: obTx
+              tx: mainTx
             })
-          );
-          await assertRejectsOceanBaseTx((obTx) =>
-            repo.findByTeamAndRequestId({
-              teamId,
-              requestId: `hybrid_${logMode}_commit`,
-              tx: obTx
-            })
-          );
-          await assertRejectsOceanBaseTx((obTx) =>
-            repo.findByTeamAndRequestIds({
-              teamId,
-              requestIds: [],
-              tx: obTx
-            })
-          );
-        }
-      });
+          ).rejects.toThrow(/datasource mismatch/i);
+          await expect(
+            repo.findByTeamAndRequestId({ teamId, requestId: 'ob_sep_direct', tx: mainTx })
+          ).rejects.toThrow(/datasource mismatch/i);
+          await expect(
+            repo.findByTeamAndRequestIds({ teamId, requestIds: [], tx: mainTx })
+          ).rejects.toThrow(/datasource mismatch/i);
+        },
+        { dialect: 'oceanbase', datasource: 'main' }
+      );
+
+      const foreignMongoSession = createManagedDbSession({
+        dialect: 'mongo',
+        datasource: 'log',
+        nativeTx: { engine: 'mongo-mock' }
+      }).session;
+      await expect(
+        repo.findByTeamAndRequestId({ teamId, requestId: 'ob_sep_direct', tx: foreignMongoSession })
+      ).rejects.toThrow(/dialect mismatch/i);
+    } finally {
+      await harness.close();
     }
-  );
+  }, 90_000);
 });

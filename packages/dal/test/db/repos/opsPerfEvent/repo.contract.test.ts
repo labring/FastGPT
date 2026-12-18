@@ -1,3 +1,4 @@
+import { sql } from 'kysely';
 import { Mongoose, Schema, Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -10,16 +11,17 @@ import { DatasetSearchEventStagesSchema } from '@fastgpt/global/common/opsPerf/t
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
-import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
+import { getOceanBaseExecutor } from '@fastgpt/dal/db/oceanbase/base';
+import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
-  assertPhase1APureOceanBaseFailClosed,
   captureAndExplainMongoQuery,
   createContractBackends,
+  createMockOceanBaseKysely,
   createMongoTestHarness,
+  createOceanBaseTestHarness,
   getCurrentMongoServerTime,
   getMongoServerTime,
-  runPhase1AHybridVerification,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
@@ -33,6 +35,13 @@ import {
   opsPerfEventMongoCollection,
   type OpsPerfEventMongoDoc
 } from '../../../../db/repos/opsPerfEvent/mongo/schema';
+import {
+  OPS_PERF_EVENT_OCEANBASE_DDL,
+  OPS_PERF_EVENT_RESOURCE_OCEANBASE_DDL,
+  OpsPerfEventResourceTableName,
+  OpsPerfEventTableName,
+  type OpsPerfEventsDatabase
+} from '../../../../db/repos/opsPerfEvent/oceanbase/table';
 
 const createFutureExpireAt = (baseTime: Date = new Date(), days = 7): Date =>
   new Date(baseTime.getTime() + days * 24 * 3600_000);
@@ -107,70 +116,90 @@ describe('OpsPerfEventRepository Phase 1A dialect, schema purity & contract back
     ]);
   });
 
-  it('fails closed with DbConfigurationError under pure oceanbase dialect without fallbackMongo', async () => {
+  it('routes to OceanBase under oceanbase dialect and rejects foreign mongo DbSessions', async () => {
+    const { db, queries } = createMockOceanBaseKysely(async () => ({
+      rows: [],
+      numAffectedRows: BigInt(1)
+    }));
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => db
+    });
+
     const repo = injectRepo(OpsPerfEventRepoToken);
     const now = new Date();
-
-    await assertPhase1APureOceanBaseFailClosed({
-      invocations: [
-        () => repo.insertManyUnordered({ items: [] }),
-        () =>
-          repo.insertManyUnordered({
-            items: [
-              {
-                domain: 'dataset.search',
-                createTime: now,
-                expireAt: createFutureExpireAt(now),
-                reason: 'error',
-                status: 'error',
-                errorCode: 'SEARCH_ERROR',
-                totalMs: 120,
-                dims: {
-                  searchMode: 'embedding',
-                  indexScale: 's_10k',
-                  usingReRank: false,
-                  usingExtension: false,
-                  searchEngine: 'pg'
-                },
-                stages: {},
-                detail: {}
-              }
-            ]
-          }),
-        () =>
-          repo.findPage({
-            domain: 'dataset.search',
-            startTime: now,
-            pageNum: 1,
-            pageSize: 20
-          })
-      ],
-      expectedMessagePattern: /OpsPerfEventRepository/
+    const res = await repo.findPage({
+      domain: 'dataset.search',
+      startTime: now,
+      pageNum: 1,
+      pageSize: 20
     });
+    expect(res).toEqual({ total: 0, list: [] });
+    expect(queries.some((query) => query.sql.includes('`ops_perf_events`'))).toBe(true);
+
+    const foreignMongoSession = createManagedDbSession({
+      dialect: 'mongo',
+      datasource: 'log',
+      nativeTx: { engine: 'mongo-mock' }
+    }).session;
+    await expect(repo.insertManyUnordered({ items: [], tx: foreignMongoSession })).rejects.toThrow(
+      /dialect mismatch/i
+    );
+    await expect(
+      repo.findPage({
+        domain: 'dataset.search',
+        startTime: now,
+        tx: foreignMongoSession
+      })
+    ).rejects.toThrow(/dialect mismatch/i);
   });
 
-  it('registers only mongo backend in Phase 1A even when FASTGPT_TEST_REQUIRED_OCEANBASE=1', () => {
+  it('registers both mongo and oceanbase backends when OceanBase DDL config is supplied', () => {
     const backends = createContractBackends({
       mongoCollections: [opsPerfEventMongoCollection],
+      oceanBaseTables: [OpsPerfEventTableName, OpsPerfEventResourceTableName],
+      oceanBaseDdls: [OPS_PERF_EVENT_OCEANBASE_DDL, OPS_PERF_EVENT_RESOURCE_OCEANBASE_DDL],
       env: {
         FASTGPT_TEST_OCEANBASE_URI: 'mysql://root@127.0.0.1:2881/test',
         FASTGPT_TEST_REQUIRED_OCEANBASE: '1'
       }
     });
 
-    expect(backends.map((entry) => entry.name)).toEqual(['mongo']);
+    expect(backends.map((entry) => entry.name)).toEqual(['mongo', 'oceanbase']);
   });
 });
 
-describe('OpsPerfEventRepository live contract (Phase 1A MongoDB shared mode)', () => {
+describe('OpsPerfEventRepository live contract (MongoDB + OceanBase shared mode)', () => {
   const backends = createContractBackends({
-    mongoCollections: [opsPerfEventMongoCollection]
+    mongoCollections: [opsPerfEventMongoCollection],
+    oceanBaseTables: [OpsPerfEventTableName, OpsPerfEventResourceTableName],
+    oceanBaseDdls: [OPS_PERF_EVENT_OCEANBASE_DDL, OPS_PERF_EVENT_RESOURCE_OCEANBASE_DDL]
   });
 
   for (const backend of backends) {
     describe(`[${backend.name}]`, () => {
       let ctx!: ContractBackendContext;
       const repo = injectRepo(OpsPerfEventRepoToken);
+
+      const getObLogDb = () =>
+        getOceanBaseExecutor<OpsPerfEventsDatabase>({
+          runtime: getDbRuntime('oceanbase'),
+          datasource: 'log'
+        });
+
+      const getDbServerNow = async (): Promise<Date> => {
+        if (backend.dialect === 'mongo') {
+          return getCurrentMongoServerTime(opsPerfEventMongoCollection);
+        }
+        const row = await sql<{ now: Date }>`SELECT UTC_TIMESTAMP(3) AS \`now\``.execute(
+          getObLogDb()
+        );
+        return row.rows[0]!.now;
+      };
+
+      const parseJsonIfStr = (value: unknown): unknown =>
+        typeof value === 'string' ? JSON.parse(value) : value;
 
       beforeAll(async () => {
         ctx = await backend.setup();
@@ -185,15 +214,11 @@ describe('OpsPerfEventRepository live contract (Phase 1A MongoDB shared mode)', 
       });
 
       it('inserts unordered batches with optional teamId, supports filtered pagination, and validates inputs atomically', async () => {
-        const dbNow = await getCurrentMongoServerTime(opsPerfEventMongoCollection);
+        const dbNow = await getDbServerNow();
         const baseTime = new Date(dbNow.getTime() - 120_000);
         const teamId = createEntityId();
         const ds1 = createEntityId();
         const ds2 = createEntityId();
-        const model = getDbRuntime().bindMongoModel<
-          OpsPerfEventMongoDoc,
-          Model<OpsPerfEventMongoDoc>
-        >(opsPerfEventMongoCollection);
 
         await repo.insertManyUnordered({
           items: [
@@ -260,16 +285,44 @@ describe('OpsPerfEventRepository live contract (Phase 1A MongoDB shared mode)', 
           ]
         });
 
-        // 校验物理落库：teamId 有值时落 ObjectId、缺失时省略；无 __v
-        const withTeamRaw = await model.collection.findOne({ reason: 'error' });
-        expect(withTeamRaw?.teamId).toBeInstanceOf(Types.ObjectId);
-        expect(String(withTeamRaw?.teamId)).toBe(teamId);
-        expect(Object.hasOwn(withTeamRaw!, '__v')).toBe(false);
+        if (backend.dialect === 'mongo') {
+          const model = getDbRuntime().bindMongoModel<
+            OpsPerfEventMongoDoc,
+            Model<OpsPerfEventMongoDoc>
+          >(opsPerfEventMongoCollection);
+          const withTeamRaw = await model.collection.findOne({ reason: 'error' });
+          expect(withTeamRaw?.teamId).toBeInstanceOf(Types.ObjectId);
+          expect(String(withTeamRaw?.teamId)).toBe(teamId);
+          expect(Object.hasOwn(withTeamRaw!, '__v')).toBe(false);
 
-        const withoutTeamRaw = await model.collection.findOne({ reason: 'degraded' });
-        expect(Object.hasOwn(withoutTeamRaw!, 'teamId')).toBe(false);
-        expect(withoutTeamRaw).not.toHaveProperty('stages');
-        expect(withoutTeamRaw).not.toHaveProperty('detail');
+          const withoutTeamRaw = await model.collection.findOne({ reason: 'degraded' });
+          expect(Object.hasOwn(withoutTeamRaw!, 'teamId')).toBe(false);
+          expect(withoutTeamRaw).not.toHaveProperty('stages');
+          expect(withoutTeamRaw).not.toHaveProperty('detail');
+        } else {
+          const withTeamRaw = await getObLogDb()
+            .selectFrom(OpsPerfEventTableName)
+            .select(['_id', 'team_id'])
+            .where('reason', '=', 'error')
+            .executeTakeFirst();
+          expect(withTeamRaw?.team_id).toBe(teamId);
+
+          const childRows = await getObLogDb()
+            .selectFrom(OpsPerfEventResourceTableName)
+            .select(['resource_id'])
+            .where('event_id', '=', withTeamRaw!._id)
+            .execute();
+          expect(childRows.map((row) => row.resource_id).sort()).toEqual([ds1, ds2].sort());
+
+          const withoutTeamRaw = await getObLogDb()
+            .selectFrom(OpsPerfEventTableName)
+            .select(['team_id', 'stages', 'detail'])
+            .where('reason', '=', 'degraded')
+            .executeTakeFirst();
+          expect(withoutTeamRaw?.team_id).toBeNull();
+          expect(parseJsonIfStr(withoutTeamRaw?.stages)).toEqual({});
+          expect(parseJsonIfStr(withoutTeamRaw?.detail)).toEqual({});
+        }
 
         // 分页降序排序（createTime: -1）
         const page1 = await repo.findPage({
@@ -612,31 +665,39 @@ describe('OpsPerfEventRepository live contract (Phase 1A MongoDB shared mode)', 
         });
 
         // >500 条分片写入验证
-        const insertSpy = vi.spyOn(model, 'insertMany');
-        try {
-          await repo.insertManyUnordered({
-            items: Array.from({ length: 520 }, (_, idx) => ({
-              domain: 'dataset.rerank' as const,
-              createTime: new Date(baseTime.getTime() + idx),
-              expireAt: createFutureExpireAt(baseTime),
-              reason: 'sample' as const,
-              status: 'ok' as const,
-              totalMs: idx,
-              dims: { model: 'bge-reranker', hasSynonym: false },
-              stages: {},
-              detail: {}
-            }))
-          });
-          expect(insertSpy).toHaveBeenCalledTimes(2);
-          for (const index of [1, 2]) {
-            expect(insertSpy).toHaveBeenNthCalledWith(
-              index,
-              expect.any(Array),
-              expect.objectContaining({ ordered: false, throwOnValidationError: true })
-            );
+        const bulk520 = Array.from({ length: 520 }, (_, idx) => ({
+          domain: 'dataset.rerank' as const,
+          createTime: new Date(baseTime.getTime() + idx),
+          expireAt: createFutureExpireAt(baseTime),
+          reason: 'sample' as const,
+          status: 'ok' as const,
+          totalMs: idx,
+          dims: { model: 'bge-reranker', hasSynonym: false },
+          stages: {},
+          detail: {}
+        }));
+
+        if (backend.dialect === 'mongo') {
+          const model = getDbRuntime().bindMongoModel<
+            OpsPerfEventMongoDoc,
+            Model<OpsPerfEventMongoDoc>
+          >(opsPerfEventMongoCollection);
+          const insertSpy = vi.spyOn(model, 'insertMany');
+          try {
+            await repo.insertManyUnordered({ items: bulk520 });
+            expect(insertSpy).toHaveBeenCalledTimes(2);
+            for (const index of [1, 2]) {
+              expect(insertSpy).toHaveBeenNthCalledWith(
+                index,
+                expect.any(Array),
+                expect.objectContaining({ ordered: false, throwOnValidationError: true })
+              );
+            }
+          } finally {
+            insertSpy.mockRestore();
           }
-        } finally {
-          insertSpy.mockRestore();
+        } else {
+          await repo.insertManyUnordered({ items: bulk520 });
         }
         const rerankPage = await repo.findPage({
           domain: 'dataset.rerank',
@@ -648,62 +709,125 @@ describe('OpsPerfEventRepository live contract (Phase 1A MongoDB shared mode)', 
         expect(rerankPage.list).toHaveLength(10);
       });
 
-      it('normalizes legacy BSON null fields, unknown errorCode, and warns-and-skips corrupted rows', async () => {
-        const dbNow = await getCurrentMongoServerTime(opsPerfEventMongoCollection);
+      it('normalizes legacy null fields, unknown errorCode, and warns-and-skips corrupted rows', async () => {
+        const dbNow = await getDbServerNow();
         const baseTime = new Date(dbNow.getTime() - 60_000);
         const legacyId = new Types.ObjectId();
 
         await ctx.insertRawRow({
           table: OpsPerfEventCollectionName,
-          row: {
-            _id: legacyId,
-            schemaVersion: null,
-            domain: 'dataset.search',
-            createTime: baseTime,
-            expireAt: createFutureExpireAt(baseTime),
-            reason: 'sample',
-            status: 'ok',
-            errorCode: 'HISTORICAL_UNKNOWN_ERROR_CODE',
-            teamId: null,
-            resourceIds: null,
-            totalMs: 410,
-            dims: {
-              searchMode: 'fullTextRecall',
-              indexScale: 's_10k',
-              usingReRank: null,
-              usingExtension: null,
-              searchEngine: null
-            },
-            stages: {
-              filter: { offsetMs: 0, ms: 20, endOffsetMs: null, callCount: null, errorCount: null },
-              postProcess: null
-            },
-            detail: {
-              totalIndexCount: 3500,
-              datasetCount: 1,
-              pgUsesHnsw: null,
-              rerankModel: null,
-              queryExtModel: null,
-              resultCount: 4
-            }
-          }
+          row:
+            backend.dialect === 'mongo'
+              ? {
+                  _id: legacyId,
+                  schemaVersion: null,
+                  domain: 'dataset.search',
+                  createTime: baseTime,
+                  expireAt: createFutureExpireAt(baseTime),
+                  reason: 'sample',
+                  status: 'ok',
+                  errorCode: 'HISTORICAL_UNKNOWN_ERROR_CODE',
+                  teamId: null,
+                  resourceIds: null,
+                  totalMs: 410,
+                  dims: {
+                    searchMode: 'fullTextRecall',
+                    indexScale: 's_10k',
+                    usingReRank: null,
+                    usingExtension: null,
+                    searchEngine: null
+                  },
+                  stages: {
+                    filter: {
+                      offsetMs: 0,
+                      ms: 20,
+                      endOffsetMs: null,
+                      callCount: null,
+                      errorCount: null
+                    },
+                    postProcess: null
+                  },
+                  detail: {
+                    totalIndexCount: 3500,
+                    datasetCount: 1,
+                    pgUsesHnsw: null,
+                    rerankModel: null,
+                    queryExtModel: null,
+                    resultCount: 4
+                  }
+                }
+              : {
+                  _id: legacyId.toHexString(),
+                  schema_version: 1,
+                  domain: 'dataset.search',
+                  create_time: baseTime,
+                  expire_at: createFutureExpireAt(baseTime),
+                  reason: 'sample',
+                  status: 'ok',
+                  error_code: 'HISTORICAL_UNKNOWN_ERROR_CODE',
+                  team_id: null,
+                  resource_ids: null,
+                  total_ms: 410,
+                  dim_search_mode: 'fullTextRecall',
+                  dim_index_scale: 's_10k',
+                  dims: JSON.stringify({
+                    searchMode: 'fullTextRecall',
+                    indexScale: 's_10k',
+                    usingReRank: null,
+                    usingExtension: null,
+                    searchEngine: null
+                  }),
+                  stages: JSON.stringify({
+                    filter: {
+                      offsetMs: 0,
+                      ms: 20,
+                      endOffsetMs: null,
+                      callCount: null,
+                      errorCount: null
+                    },
+                    postProcess: null
+                  }),
+                  detail: JSON.stringify({
+                    totalIndexCount: 3500,
+                    datasetCount: 1,
+                    pgUsesHnsw: null,
+                    rerankModel: null,
+                    queryExtModel: null,
+                    resultCount: 4
+                  })
+                }
         });
 
-        // 损坏记录：expireAt 为字符串（同索引前缀匹配后由 parseRepoRows 隔离跳过）
+        // 损坏记录（同索引前缀匹配后由 parseList 隔离跳过）
         await ctx.insertRawRow({
           table: OpsPerfEventCollectionName,
-          row: {
-            _id: new Types.ObjectId(),
-            domain: 'dataset.search',
-            createTime: baseTime,
-            expireAt: baseTime.toISOString(),
-            reason: 'error',
-            status: 'error',
-            totalMs: 100,
-            dims: {},
-            stages: {},
-            detail: {}
-          }
+          row:
+            backend.dialect === 'mongo'
+              ? {
+                  _id: new Types.ObjectId(),
+                  domain: 'dataset.search',
+                  createTime: baseTime,
+                  expireAt: baseTime.toISOString(),
+                  reason: 'error',
+                  status: 'error',
+                  totalMs: 100,
+                  dims: {},
+                  stages: {},
+                  detail: {}
+                }
+              : {
+                  _id: createEntityId(),
+                  schema_version: 1,
+                  domain: 'dataset.search',
+                  create_time: baseTime,
+                  expire_at: createFutureExpireAt(baseTime),
+                  reason: 'error',
+                  status: 'error',
+                  total_ms: -1,
+                  dims: JSON.stringify({}),
+                  stages: JSON.stringify({}),
+                  detail: JSON.stringify({})
+                }
         });
 
         const page = await repo.findPage({
@@ -712,7 +836,6 @@ describe('OpsPerfEventRepository live contract (Phase 1A MongoDB shared mode)', 
           pageNum: 1,
           pageSize: 10
         });
-        // countDocuments 与过滤前一致为 2，parseList 跳过 1 条损坏记录并保留 1 条合法历史记录
         expect(page.total).toBe(2);
         expect(page.list).toHaveLength(1);
         const item = page.list[0]!;
@@ -743,19 +866,35 @@ describe('OpsPerfEventRepository live contract (Phase 1A MongoDB shared mode)', 
         const futureEnumId = new Types.ObjectId();
         await ctx.insertRawRow({
           table: OpsPerfEventCollectionName,
-          row: {
-            _id: futureEnumId,
-            domain: 'dataset.search',
-            createTime: new Date(baseTime.getTime() + 1000),
-            expireAt: createFutureExpireAt(baseTime),
-            reason: 'future_reason',
-            status: 'future_status',
-            errorCode: 'FUTURE_CODE',
-            totalMs: 88,
-            dims: {},
-            stages: {},
-            detail: {}
-          }
+          row:
+            backend.dialect === 'mongo'
+              ? {
+                  _id: futureEnumId,
+                  domain: 'dataset.search',
+                  createTime: new Date(baseTime.getTime() + 1000),
+                  expireAt: createFutureExpireAt(baseTime),
+                  reason: 'future_reason',
+                  status: 'future_status',
+                  errorCode: 'FUTURE_CODE',
+                  totalMs: 88,
+                  dims: {},
+                  stages: {},
+                  detail: {}
+                }
+              : {
+                  _id: futureEnumId.toHexString(),
+                  schema_version: 1,
+                  domain: 'dataset.search',
+                  create_time: new Date(baseTime.getTime() + 1000),
+                  expire_at: createFutureExpireAt(baseTime),
+                  reason: 'future_reason',
+                  status: 'future_status',
+                  error_code: 'FUTURE_CODE',
+                  total_ms: 88,
+                  dims: JSON.stringify({}),
+                  stages: JSON.stringify({}),
+                  detail: JSON.stringify({})
+                }
         });
         const futurePage = await repo.findPage({
           domain: 'dataset.search',
@@ -827,12 +966,8 @@ describe('OpsPerfEventRepository live contract (Phase 1A MongoDB shared mode)', 
         }
       });
 
-      it('commits and rolls back log transactions, handles active tx ordered writes/reads, and rejects main DbSession', async () => {
-        const baseTime = await getCurrentMongoServerTime(opsPerfEventMongoCollection);
-        const model = getDbRuntime().bindMongoModel<
-          OpsPerfEventMongoDoc,
-          Model<OpsPerfEventMongoDoc>
-        >(opsPerfEventMongoCollection);
+      it('commits and rolls back log transactions, handles active tx writes/reads, and rejects main DbSession', async () => {
+        const baseTime = await getDbServerNow();
 
         const sampleItem: CreateOpsPerfEventWriteInput = {
           domain: 'dataset.search' as const,
@@ -853,11 +988,37 @@ describe('OpsPerfEventRepository live contract (Phase 1A MongoDB shared mode)', 
           detail: {}
         };
 
-        // 1. 活跃事务内使用 ordered:true 并通过 runReadPair 串行读取
-        const insertSpy = vi.spyOn(model, 'insertMany');
-        try {
+        if (backend.dialect === 'mongo') {
+          const model = getDbRuntime().bindMongoModel<
+            OpsPerfEventMongoDoc,
+            Model<OpsPerfEventMongoDoc>
+          >(opsPerfEventMongoCollection);
+          const insertSpy = vi.spyOn(model, 'insertMany');
+          try {
+            await runInTransaction(
+              async (tx) => {
+                await repo.insertManyUnordered({ items: [sampleItem], tx });
+                const inTxPage = await repo.findPage({
+                  domain: 'dataset.search',
+                  startTime: baseTime,
+                  tx,
+                  useReadReplica: true
+                });
+                expect(inTxPage.total).toBe(1);
+              },
+              { datasource: 'log' }
+            );
+            expect(insertSpy).toHaveBeenCalledWith(
+              expect.any(Array),
+              expect.objectContaining({ ordered: true })
+            );
+          } finally {
+            insertSpy.mockRestore();
+          }
+        } else {
           await runInTransaction(
             async (tx) => {
+              expect(tx.dialect).toBe('oceanbase');
               await repo.insertManyUnordered({ items: [sampleItem], tx });
               const inTxPage = await repo.findPage({
                 domain: 'dataset.search',
@@ -869,12 +1030,6 @@ describe('OpsPerfEventRepository live contract (Phase 1A MongoDB shared mode)', 
             },
             { datasource: 'log' }
           );
-          expect(insertSpy).toHaveBeenCalledWith(
-            expect.any(Array),
-            expect.objectContaining({ ordered: true })
-          );
-        } finally {
-          insertSpy.mockRestore();
         }
 
         // 2. 事务回滚丢弃写入
@@ -882,7 +1037,13 @@ describe('OpsPerfEventRepository live contract (Phase 1A MongoDB shared mode)', 
           runInTransaction(
             async (tx) => {
               await repo.insertManyUnordered({
-                items: [{ ...sampleItem, createTime: new Date(baseTime.getTime() + 5000) }],
+                items: [
+                  {
+                    ...sampleItem,
+                    createTime: new Date(baseTime.getTime() + 5000),
+                    resourceIds: ['rb-res-1']
+                  }
+                ],
                 tx
               });
               throw new Error('simulated event tx rollback');
@@ -894,30 +1055,51 @@ describe('OpsPerfEventRepository live contract (Phase 1A MongoDB shared mode)', 
           1
         );
 
-        // 3. 普通非事务 ClientSession
-        const nonTxSession = await model.db.startSession();
-        try {
-          const { session: managedLogNonTx } = createManagedDbSession({
-            dialect: 'mongo',
-            datasource: 'log',
-            nativeTx: nonTxSession
-          });
-          await repo.insertManyUnordered({
-            items: [{ ...sampleItem, createTime: new Date(baseTime.getTime() + 6000) }],
-            tx: managedLogNonTx
-          });
-          expect(
-            (
-              await repo.findPage({
-                domain: 'dataset.search',
-                startTime: baseTime,
-                tx: managedLogNonTx
-              })
-            ).total
-          ).toBe(2);
-        } finally {
-          await nonTxSession.endSession();
+        if (backend.dialect === 'mongo') {
+          const model = getDbRuntime().bindMongoModel<
+            OpsPerfEventMongoDoc,
+            Model<OpsPerfEventMongoDoc>
+          >(opsPerfEventMongoCollection);
+          const nonTxSession = await model.db.startSession();
+          try {
+            const { session: managedLogNonTx } = createManagedDbSession({
+              dialect: 'mongo',
+              datasource: 'log',
+              nativeTx: nonTxSession
+            });
+            await repo.insertManyUnordered({
+              items: [{ ...sampleItem, createTime: new Date(baseTime.getTime() + 6000) }],
+              tx: managedLogNonTx
+            });
+            expect(
+              (
+                await repo.findPage({
+                  domain: 'dataset.search',
+                  startTime: baseTime,
+                  tx: managedLogNonTx
+                })
+              ).total
+            ).toBe(2);
+          } finally {
+            await nonTxSession.endSession();
+          }
+        } else {
+          const resCountRow = await getObLogDb()
+            .selectFrom(OpsPerfEventResourceTableName)
+            .select(sql<string>`COUNT(*)`.as('cnt'))
+            .where('resource_id', '=', 'rb-res-1')
+            .executeTakeFirst();
+          expect(Number(resCountRow?.cnt ?? 0)).toBe(0);
         }
+
+        const foreignDialectTx = createManagedDbSession({
+          dialect: backend.dialect === 'mongo' ? 'oceanbase' : 'mongo',
+          datasource: 'log',
+          nativeTx: { engine: 'foreign-mock' }
+        }).session;
+        await expect(repo.insertManyUnordered({ items: [], tx: foreignDialectTx })).rejects.toThrow(
+          /dialect mismatch/i
+        );
 
         // 4. 传入 main DbSession 必须严格拒绝（含空入参短路路径）
         await runInTransaction(
@@ -1116,65 +1298,130 @@ describe('OpsPerfEventRepository separate log database, legacy index upgrade, ex
     }
   });
 
-  it.each(['shared', 'separate'] as const)(
-    'routes to fallbackMongo in OceanBase hybrid mode (%s), runs { dialect: "mongo", datasource: "log" } tx, and rejects OceanBase DbSession',
-    async (logMode) => {
-      await runPhase1AHybridVerification({
-        collections: logMode === 'shared' ? [opsPerfEventMongoCollection] : [],
-        logCollections: logMode === 'separate' ? [opsPerfEventMongoCollection] : [],
-        logMode,
-        datasource: 'log',
-        verify: async ({ getOceanBaseTxCalls, assertRejectsOceanBaseTx }) => {
-          const repo = injectRepo(OpsPerfEventRepoToken);
-          const now = await getCurrentMongoServerTime(opsPerfEventMongoCollection);
-          const eventItem = {
-            domain: 'dataset.embedding' as const,
-            createTime: now,
-            expireAt: createFutureExpireAt(now),
-            reason: 'error' as const,
-            status: 'error' as const,
-            totalMs: 75,
-            dims: { model: `hybrid_${logMode}` },
-            stages: {},
-            detail: {}
-          };
-
-          await runInTransaction(
-            async (mongoLogTx) => repo.insertManyUnordered({ items: [eventItem], tx: mongoLogTx }),
-            { dialect: 'mongo', datasource: 'log' }
-          );
-          expect(getOceanBaseTxCalls()).toBe(0);
-          const committed = await repo.findPage({
-            domain: 'dataset.embedding',
-            startTime: now
-          });
-          expect(committed.total).toBe(1);
-          expect(committed.list[0]?.dims.model).toBe(`hybrid_${logMode}`);
-
-          await expect(
-            runInTransaction(
-              async (mongoLogTx) => {
-                await repo.insertManyUnordered({
-                  items: [{ ...eventItem, createTime: new Date(now.getTime() + 1000) }],
-                  tx: mongoLogTx
-                });
-                throw new Error('simulated hybrid event tx failure');
-              },
-              { dialect: 'mongo', datasource: 'log' }
-            )
-          ).rejects.toThrow('simulated hybrid event tx failure');
-          expect((await repo.findPage({ domain: 'dataset.embedding', startTime: now })).total).toBe(
-            1
-          );
-
-          await assertRejectsOceanBaseTx((obTx) =>
-            repo.insertManyUnordered({ items: [], tx: obTx })
-          );
-          await assertRejectsOceanBaseTx((obTx) =>
-            repo.findPage({ domain: 'dataset.embedding', startTime: now, tx: obTx })
-          );
-        }
-      });
+  it('routes reads, writes, and transactions exclusively to logDb under OceanBase logMode=separate and rejects foreign sessions', async () => {
+    const uri = process.env.FASTGPT_TEST_OCEANBASE_URI;
+    if (uri === undefined || uri.trim().length === 0) {
+      if (process.env.FASTGPT_TEST_REQUIRED_OCEANBASE === '1') {
+        throw new Error(
+          'FASTGPT_TEST_REQUIRED_OCEANBASE=1 requires FASTGPT_TEST_OCEANBASE_URI for separate logMode test'
+        );
+      }
+      return;
     }
-  );
+
+    const harness = await createOceanBaseTestHarness({
+      uri,
+      tables: [OpsPerfEventTableName, OpsPerfEventResourceTableName],
+      ddls: [],
+      logMode: 'separate'
+    });
+
+    try {
+      await sql.raw(OPS_PERF_EVENT_OCEANBASE_DDL).execute(harness.logDb);
+      await sql.raw(OPS_PERF_EVENT_RESOURCE_OCEANBASE_DDL).execute(harness.logDb);
+
+      const mainTablesRes = await sql<{ cnt: string }>`
+        SELECT COUNT(*) AS \`cnt\`
+        FROM information_schema.tables
+        WHERE table_schema = DATABASE()
+          AND table_name IN (${OpsPerfEventTableName}, ${OpsPerfEventResourceTableName})
+      `.execute(harness.db);
+      expect(Number(mainTablesRes.rows[0]?.cnt ?? 0)).toBe(0);
+
+      const repo = injectRepo(OpsPerfEventRepoToken);
+      const now = new Date();
+      const eventItem: CreateOpsPerfEventWriteInput = {
+        domain: 'dataset.search',
+        createTime: now,
+        expireAt: createFutureExpireAt(now),
+        reason: 'error',
+        status: 'error',
+        resourceIds: ['sep-ds-1'],
+        totalMs: 75,
+        dims: {
+          searchMode: 'embedding',
+          indexScale: 's_10k',
+          usingReRank: false,
+          usingExtension: false,
+          searchEngine: 'pg'
+        },
+        stages: {},
+        detail: {}
+      };
+
+      await repo.insertManyUnordered({ items: [eventItem] });
+      const byRes = await repo.findPage({
+        domain: 'dataset.search',
+        startTime: now,
+        resourceId: 'sep-ds-1'
+      });
+      expect(byRes.total).toBe(1);
+
+      await runInTransaction(
+        async (logTx) => {
+          expect(logTx.datasource).toBe('log');
+          await repo.insertManyUnordered({
+            items: [{ ...eventItem, resourceIds: ['sep-ds-commit'] }],
+            tx: logTx
+          });
+        },
+        { dialect: 'oceanbase', datasource: 'log' }
+      );
+      expect(
+        (
+          await repo.findPage({
+            domain: 'dataset.search',
+            startTime: now,
+            resourceId: 'sep-ds-commit'
+          })
+        ).total
+      ).toBe(1);
+
+      await expect(
+        runInTransaction(
+          async (logTx) => {
+            await repo.insertManyUnordered({
+              items: [{ ...eventItem, resourceIds: ['sep-ds-rb'] }],
+              tx: logTx
+            });
+            throw new Error('simulated ob separate event rollback');
+          },
+          { dialect: 'oceanbase', datasource: 'log' }
+        )
+      ).rejects.toThrow('simulated ob separate event rollback');
+      expect(
+        (
+          await repo.findPage({
+            domain: 'dataset.search',
+            startTime: now,
+            resourceId: 'sep-ds-rb'
+          })
+        ).total
+      ).toBe(0);
+
+      await runInTransaction(
+        async (mainTx) => {
+          expect(mainTx.datasource).toBe('main');
+          await expect(repo.insertManyUnordered({ items: [], tx: mainTx })).rejects.toThrow(
+            /datasource mismatch/i
+          );
+          await expect(
+            repo.findPage({ domain: 'dataset.search', startTime: now, tx: mainTx })
+          ).rejects.toThrow(/datasource mismatch/i);
+        },
+        { dialect: 'oceanbase', datasource: 'main' }
+      );
+
+      const foreignMongoSession = createManagedDbSession({
+        dialect: 'mongo',
+        datasource: 'log',
+        nativeTx: { engine: 'mongo-mock' }
+      }).session;
+      await expect(
+        repo.findPage({ domain: 'dataset.search', startTime: now, tx: foreignMongoSession })
+      ).rejects.toThrow(/dialect mismatch/i);
+    } finally {
+      await harness.close();
+    }
+  }, 90_000);
 });

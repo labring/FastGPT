@@ -1,3 +1,4 @@
+import { sql } from 'kysely';
 import { Mongoose, Schema, Types, type Model } from 'mongoose';
 import {
   afterAll,
@@ -30,17 +31,18 @@ import {
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbRecordCorruptedError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
 import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
-import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
+import { getOceanBaseExecutor } from '@fastgpt/dal/db/oceanbase/base';
+import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
-  assertPhase1APureOceanBaseFailClosed,
   captureAndExplainMongoQuery,
   createContractBackends,
+  createMockOceanBaseKysely,
   createMongoTestHarness,
+  createOceanBaseTestHarness,
   getCurrentMongoServerTime,
   getMongoServerTime,
   inspectMongoExplainResult,
-  runPhase1AHybridVerification,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
@@ -54,6 +56,11 @@ import {
   type TeamAuditArchiveDTO,
   type TeamAuditDTO
 } from '@fastgpt/dal/db/repos/teamAudit/repo.type';
+import {
+  TEAM_AUDIT_OCEANBASE_DDL,
+  TeamAuditTableName,
+  type TeamAuditsDatabase
+} from '../../../../db/repos/teamAudit/oceanbase/table';
 import {
   TeamAuditCollectionName,
   teamAuditMongoCollection,
@@ -117,7 +124,7 @@ const buildLegacyTeamAuditSchema = () => {
   return schema;
 };
 
-describe('TeamAuditRepository Phase 1A dialect, schema purity & contract backend guards', () => {
+describe('TeamAuditRepository Phase 1B dialect, schema purity & contract backend guards', () => {
   afterEach(async () => {
     await closeDbRuntime();
   });
@@ -141,60 +148,82 @@ describe('TeamAuditRepository Phase 1A dialect, schema purity & contract backend
     ]);
   });
 
-  it('fails closed with DbConfigurationError under pure oceanbase dialect without fallbackMongo', async () => {
+  it('routes to OceanBase under oceanbase dialect and rejects foreign mongo DbSessions', async () => {
+    const { db, queries } = createMockOceanBaseKysely(async () => ({
+      rows: [],
+      numAffectedRows: BigInt(1)
+    }));
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => db
+    });
+
     const repo = injectRepo(TeamAuditRepoToken);
     const teamId = createEntityId();
     const tmbId = createEntityId();
-    const now = new Date();
 
-    await assertPhase1APureOceanBaseFailClosed({
-      invocations: [
-        () =>
-          repo.create({
-            data: { teamId, tmbId, event: AuditEventEnum.LOGIN }
-          }),
-        () => repo.insertMany({ items: [] }),
-        () =>
-          repo.insertMany({
-            items: [{ teamId, tmbId, event: AuditEventEnum.LOGIN }]
-          }),
-        () => repo.deleteByTeam({ teamId }),
-        () => repo.findAdminPage({}),
-        () => repo.findTeamPage({ teamId, dateStart: now, dateEnd: now }),
-        () => repo.countTeamLogs({ teamId, dateStart: now, dateEnd: now }),
-        () => repo.findTeamLogIds({ teamId, dateStart: now, dateEnd: now }),
-        () => repo.findTeamLogsByIds({ teamId, ids: [createEntityId()] }),
-        () => repo.findDistinctTeamIdsAtOrBefore({ cutoffDate: now }),
-        () => repo.existsByTeamBefore({ teamId, cutoffDate: now }),
-        () => repo.findTeamArchivePage({ teamId, cutoffDate: now }),
-        () => repo.deleteByTeamAndIds({ teamId, ids: [createEntityId()] })
-      ],
-      expectedMessagePattern: /TeamAuditRepository/
+    const created = await repo.create({
+      data: { teamId, tmbId, event: AuditEventEnum.LOGIN }
     });
+    expect(created.teamId).toBe(teamId);
+    expect(queries.some((query) => query.sql.includes('`operationlogs`'))).toBe(true);
+
+    const foreignMongoSession = createManagedDbSession({
+      dialect: 'mongo',
+      datasource: 'log',
+      nativeTx: { engine: 'mongo-mock' }
+    }).session;
+    await expect(repo.insertMany({ items: [], tx: foreignMongoSession })).rejects.toThrow(
+      /dialect mismatch/i
+    );
+    await expect(
+      repo.findDistinctTeamIdsAtOrBefore({ cutoffDate: new Date(), tx: foreignMongoSession })
+    ).rejects.toThrow(/dialect mismatch/i);
   });
 
-  it('registers only mongo backend in Phase 1A even when FASTGPT_TEST_REQUIRED_OCEANBASE=1', () => {
+  it('registers both mongo and oceanbase backends when OceanBase DDL config is supplied', () => {
     const backends = createContractBackends({
       mongoCollections: [teamAuditMongoCollection],
+      oceanBaseTables: [TeamAuditTableName],
+      oceanBaseDdls: [TEAM_AUDIT_OCEANBASE_DDL],
       env: {
         FASTGPT_TEST_OCEANBASE_URI: 'mysql://root@127.0.0.1:2881/test',
         FASTGPT_TEST_REQUIRED_OCEANBASE: '1'
       }
     });
 
-    expect(backends.map((entry) => entry.name)).toEqual(['mongo']);
+    expect(backends.map((entry) => entry.name)).toEqual(['mongo', 'oceanbase']);
   });
 });
 
-describe('TeamAuditRepository live contract (Phase 1A MongoDB shared mode)', () => {
+describe('TeamAuditRepository live contract (MongoDB + OceanBase shared mode)', () => {
   const backends = createContractBackends({
-    mongoCollections: [teamAuditMongoCollection]
+    mongoCollections: [teamAuditMongoCollection],
+    oceanBaseTables: [TeamAuditTableName],
+    oceanBaseDdls: [TEAM_AUDIT_OCEANBASE_DDL]
   });
 
   for (const backend of backends) {
     describe(`[${backend.name}]`, () => {
       let ctx!: ContractBackendContext;
       const repo = injectRepo(TeamAuditRepoToken);
+
+      const getObLogDb = () =>
+        getOceanBaseExecutor<TeamAuditsDatabase>({
+          runtime: getDbRuntime('oceanbase'),
+          datasource: 'log'
+        });
+
+      const getDbServerNow = async (): Promise<Date> => {
+        if (backend.dialect === 'mongo') {
+          return getCurrentMongoServerTime(teamAuditMongoCollection);
+        }
+        const row = await sql<{ now: Date }>`SELECT UTC_TIMESTAMP(3) AS \`now\``.execute(
+          getObLogDb()
+        );
+        return row.rows[0]!.now;
+      };
 
       beforeAll(async () => {
         ctx = await backend.setup();
@@ -258,16 +287,25 @@ describe('TeamAuditRepository live contract (Phase 1A MongoDB shared mode)', () 
         });
         expect(created).not.toHaveProperty('scope');
 
-        // 验证底层持久化使用真实 BSON ObjectId，确保与存量查询/测试断言零漂移
-        const model = getDbRuntime().bindMongoModel<TeamAuditMongoDoc, Model<TeamAuditMongoDoc>>(
-          teamAuditMongoCollection
-        );
-        const rawDoc = await model.collection.findOne({
-          _id: new Types.ObjectId(fixedId)
-        });
-        expect(rawDoc?.teamId).toBeInstanceOf(Types.ObjectId);
-        expect(rawDoc?.tmbId).toBeInstanceOf(Types.ObjectId);
-        expect(rawDoc?.resources?.[0]?.datasetId).toBeInstanceOf(Types.ObjectId);
+        if (backend.dialect === 'mongo') {
+          const model = getDbRuntime().bindMongoModel<TeamAuditMongoDoc, Model<TeamAuditMongoDoc>>(
+            teamAuditMongoCollection
+          );
+          const rawDoc = await model.collection.findOne({
+            _id: new Types.ObjectId(fixedId)
+          });
+          expect(rawDoc?.teamId).toBeInstanceOf(Types.ObjectId);
+          expect(rawDoc?.tmbId).toBeInstanceOf(Types.ObjectId);
+          expect(rawDoc?.resources?.[0]?.datasetId).toBeInstanceOf(Types.ObjectId);
+        } else {
+          const rawRow = await getObLogDb()
+            .selectFrom(TeamAuditTableName)
+            .selectAll()
+            .where('_id', '=', fixedId)
+            .executeTakeFirst();
+          expect(rawRow?.team_id).toBe(teamId);
+          expect(rawRow?.tmb_id).toBe(tmbId);
+        }
 
         // 主键重复统一映射为 DbUniqueConflictError
         await expect(
@@ -344,6 +382,9 @@ describe('TeamAuditRepository live contract (Phase 1A MongoDB shared mode)', () 
       });
 
       it('matches legacy Mongoose minimize semantics for omitted, explicit empty, and non-empty metadata on single and batch writes', async () => {
+        if (backend.dialect !== 'mongo') {
+          return;
+        }
         const teamId = createEntityId();
         const tmbId = createEntityId();
         const ts = new Date('2026-05-01T12:00:00.000Z');
@@ -494,13 +535,10 @@ describe('TeamAuditRepository live contract (Phase 1A MongoDB shared mode)', () 
         }
       });
 
-      it('chunks insertMany across 500-item batches with ordered: true and validates all items before writing', async () => {
+      it('chunks insertMany across 500-item batches and validates all items before writing', async () => {
         const teamId = createEntityId();
         const tmbId = createEntityId();
         const baseTime = new Date('2026-05-02T00:00:00.000Z');
-        const model = getDbRuntime().bindMongoModel<TeamAuditMongoDoc, Model<TeamAuditMongoDoc>>(
-          teamAuditMongoCollection
-        );
 
         await expect(repo.insertMany({ items: [] })).resolves.toBeUndefined();
 
@@ -512,18 +550,31 @@ describe('TeamAuditRepository live contract (Phase 1A MongoDB shared mode)', () 
           metadata: { seq: index }
         }));
 
-        const insertSpy = vi.spyOn(model, 'insertMany');
-        try {
-          await repo.insertMany({ items });
-          expect(insertSpy).toHaveBeenCalledTimes(2);
-          const calls: ReadonlyArray<readonly unknown[]> = insertSpy.mock.calls;
-          expect(calls[0]?.[1]).toMatchObject({ ordered: true });
-          expect(calls[1]?.[1]).toMatchObject({ ordered: true });
-        } finally {
-          insertSpy.mockRestore();
-        }
+        if (backend.dialect === 'mongo') {
+          const model = getDbRuntime().bindMongoModel<TeamAuditMongoDoc, Model<TeamAuditMongoDoc>>(
+            teamAuditMongoCollection
+          );
+          const insertSpy = vi.spyOn(model, 'insertMany');
+          try {
+            await repo.insertMany({ items });
+            expect(insertSpy).toHaveBeenCalledTimes(2);
+            const calls: ReadonlyArray<readonly unknown[]> = insertSpy.mock.calls;
+            expect(calls[0]?.[1]).toMatchObject({ ordered: true });
+            expect(calls[1]?.[1]).toMatchObject({ ordered: true });
+          } finally {
+            insertSpy.mockRestore();
+          }
 
-        expect(await model.countDocuments({ teamId: new Types.ObjectId(teamId) })).toBe(505);
+          expect(await model.countDocuments({ teamId: new Types.ObjectId(teamId) })).toBe(505);
+        } else {
+          await repo.insertMany({ items });
+          const countRow = await getObLogDb()
+            .selectFrom(TeamAuditTableName)
+            .select(sql<string>`COUNT(*)`.as('cnt'))
+            .where('team_id', '=', teamId)
+            .executeTakeFirst();
+          expect(Number(countRow?.cnt ?? 0)).toBe(505);
+        }
 
         // 批内包含非法条目时在落库前整体失败，零部分写入
         const otherTeamId = createEntityId();
@@ -535,7 +586,13 @@ describe('TeamAuditRepository live contract (Phase 1A MongoDB shared mode)', () 
             ]
           })
         ).rejects.toThrow();
-        expect(await model.countDocuments({ teamId: new Types.ObjectId(otherTeamId) })).toBe(0);
+        expect(
+          await repo.countTeamLogs({
+            teamId: otherTeamId,
+            dateStart: new Date('2020-01-01T00:00:00.000Z'),
+            dateEnd: new Date('2030-01-01T00:00:00.000Z')
+          })
+        ).toBe(0);
       });
 
       it('filters admin audit logs by tmbIds/events, supports empty inputs, and excludes team/system events', async () => {
@@ -583,14 +640,25 @@ describe('TeamAuditRepository live contract (Phase 1A MongoDB shared mode)', () 
         });
         await ctx.insertRawRow({
           table: TeamAuditCollectionName,
-          row: {
-            _id: new Types.ObjectId(),
-            teamId: new Types.ObjectId(rootTeamId),
-            scope: 'system',
-            timestamp: t0,
-            event: AdminAuditEventEnum.ADMIN_LOGIN,
-            metadata: {}
-          }
+          row:
+            backend.dialect === 'mongo'
+              ? {
+                  _id: new Types.ObjectId(),
+                  teamId: new Types.ObjectId(rootTeamId),
+                  scope: 'system',
+                  timestamp: t0,
+                  event: AdminAuditEventEnum.ADMIN_LOGIN,
+                  metadata: {}
+                }
+              : {
+                  _id: createEntityId(),
+                  team_id: rootTeamId,
+                  tmb_id: null,
+                  scope: 'system',
+                  timestamp: t0,
+                  event: AdminAuditEventEnum.ADMIN_LOGIN,
+                  metadata: JSON.stringify({})
+                }
         });
 
         const allAdmin = await repo.findAdminPage({ useReadReplica: true });
@@ -635,21 +703,23 @@ describe('TeamAuditRepository live contract (Phase 1A MongoDB shared mode)', () 
         });
 
         // 模拟已发布 V4.18.0 团队审计读过滤（$nin 不包含新事件 ADMIN_EXPORT_AUDIT_LOGS）
-        const v4180AdminEvents = Object.values(AdminAuditEventEnum).filter(
-          (event) => event !== AdminAuditEventEnum.ADMIN_EXPORT_AUDIT_LOGS
-        );
-        const model = getDbRuntime().bindMongoModel<TeamAuditMongoDoc, Model<TeamAuditMongoDoc>>(
-          teamAuditMongoCollection
-        );
-        const legacyTeamDocs = await model
-          .find({
-            teamId: new Types.ObjectId(customerTeamId),
-            timestamp: { $gte: dateStart, $lte: dateEnd },
-            event: { $nin: v4180AdminEvents },
-            tmbId: { $exists: true, $ne: null }
-          })
-          .lean();
-        expect(legacyTeamDocs).toEqual([]);
+        if (backend.dialect === 'mongo') {
+          const v4180AdminEvents = Object.values(AdminAuditEventEnum).filter(
+            (event) => event !== AdminAuditEventEnum.ADMIN_EXPORT_AUDIT_LOGS
+          );
+          const model = getDbRuntime().bindMongoModel<TeamAuditMongoDoc, Model<TeamAuditMongoDoc>>(
+            teamAuditMongoCollection
+          );
+          const legacyTeamDocs = await model
+            .find({
+              teamId: new Types.ObjectId(customerTeamId),
+              timestamp: { $gte: dateStart, $lte: dateEnd },
+              event: { $nin: v4180AdminEvents },
+              tmbId: { $exists: true, $ne: null }
+            })
+            .lean();
+          expect(legacyTeamDocs).toEqual([]);
+        }
 
         // 当前版本团队查询同样不可见
         const teamPage = await repo.findTeamPage({ teamId: customerTeamId, dateStart, dateEnd });
@@ -815,58 +885,112 @@ describe('TeamAuditRepository live contract (Phase 1A MongoDB shared mode)', () 
 
         await ctx.insertRawRow({
           table: TeamAuditCollectionName,
-          row: {
-            _id: legacyId,
-            teamId: new Types.ObjectId(teamId),
-            tmbId: new Types.ObjectId(tmbId),
-            timestamp: t0,
-            event: AuditEventEnum.CREATE_APP,
-            resources: [
-              { appId: new Types.ObjectId(appId), appType: AppTypeEnum.workflowTool },
-              { datasetId: new Types.ObjectId(datasetId) },
-              { skillId: new Types.ObjectId(skillId) },
-              {
-                collectionId: new Types.ObjectId(collectionId),
-                datasetId: new Types.ObjectId(datasetId),
-                collectionType: DatasetCollectionTypeEnum.file
-              }
-            ],
-            metadata: null
-          }
+          row:
+            backend.dialect === 'mongo'
+              ? {
+                  _id: legacyId,
+                  teamId: new Types.ObjectId(teamId),
+                  tmbId: new Types.ObjectId(tmbId),
+                  timestamp: t0,
+                  event: AuditEventEnum.CREATE_APP,
+                  resources: [
+                    { appId: new Types.ObjectId(appId), appType: AppTypeEnum.workflowTool },
+                    { datasetId: new Types.ObjectId(datasetId) },
+                    { skillId: new Types.ObjectId(skillId) },
+                    {
+                      collectionId: new Types.ObjectId(collectionId),
+                      datasetId: new Types.ObjectId(datasetId),
+                      collectionType: DatasetCollectionTypeEnum.file
+                    }
+                  ],
+                  metadata: null
+                }
+              : {
+                  _id: legacyId.toHexString(),
+                  team_id: teamId,
+                  tmb_id: tmbId,
+                  timestamp: t0,
+                  event: AuditEventEnum.CREATE_APP,
+                  resources: JSON.stringify([
+                    { appId, appType: AppTypeEnum.workflowTool },
+                    { datasetId },
+                    { skillId },
+                    {
+                      collectionId,
+                      datasetId,
+                      collectionType: DatasetCollectionTypeEnum.file
+                    }
+                  ]),
+                  metadata: null
+                }
         });
         await ctx.insertRawRow({
           table: TeamAuditCollectionName,
-          row: {
-            _id: unknownEventId,
-            teamId: new Types.ObjectId(teamId),
-            tmbId: new Types.ObjectId(tmbId),
-            scope: 'future_automation_scope',
-            timestamp: new Date(t0.getTime() + 1000),
-            event: 'FUTURE_AUDIT_EVENT_FROM_NEW_VERSION',
-            resources: [
-              { type: 'futureWidget', id: appId, name: 'Widget A' },
-              {
-                type: AuditResourceTypeEnum.collection,
-                id: collectionId,
-                datasetId: new Types.ObjectId(datasetId),
-                name: 'future-col.pdf',
-                collectionType: 'future_collection_type'
-              }
-            ],
-            metadata: { resourceType: 'futureMetaResource', note: 'keep-me' }
-          }
+          row:
+            backend.dialect === 'mongo'
+              ? {
+                  _id: unknownEventId,
+                  teamId: new Types.ObjectId(teamId),
+                  tmbId: new Types.ObjectId(tmbId),
+                  scope: 'future_automation_scope',
+                  timestamp: new Date(t0.getTime() + 1000),
+                  event: 'FUTURE_AUDIT_EVENT_FROM_NEW_VERSION',
+                  resources: [
+                    { type: 'futureWidget', id: appId, name: 'Widget A' },
+                    {
+                      type: AuditResourceTypeEnum.collection,
+                      id: collectionId,
+                      datasetId: new Types.ObjectId(datasetId),
+                      name: 'future-col.pdf',
+                      collectionType: 'future_collection_type'
+                    }
+                  ],
+                  metadata: { resourceType: 'futureMetaResource', note: 'keep-me' }
+                }
+              : {
+                  _id: unknownEventId.toHexString(),
+                  team_id: teamId,
+                  tmb_id: tmbId,
+                  scope: 'future_automation_scope',
+                  timestamp: new Date(t0.getTime() + 1000),
+                  event: 'FUTURE_AUDIT_EVENT_FROM_NEW_VERSION',
+                  resources: JSON.stringify([
+                    { type: 'futureWidget', id: appId, name: 'Widget A' },
+                    {
+                      type: AuditResourceTypeEnum.collection,
+                      id: collectionId,
+                      datasetId,
+                      name: 'future-col.pdf',
+                      collectionType: 'future_collection_type'
+                    }
+                  ]),
+                  metadata: JSON.stringify({
+                    resourceType: 'futureMetaResource',
+                    note: 'keep-me'
+                  })
+                }
         });
-        // 缺少合法 Date 时间戳的脏行应在列表读取时被 Warn & Skip 隔离，不影响正常记录
+        // 缺少合法格式/字段的脏行应在列表读取时被 Warn & Skip 隔离，不影响正常记录
         await ctx.insertRawRow({
           table: TeamAuditCollectionName,
-          row: {
-            _id: new Types.ObjectId(),
-            teamId: new Types.ObjectId(teamId),
-            tmbId: new Types.ObjectId(tmbId),
-            timestamp: 'invalid-date-string',
-            event: AuditEventEnum.LOGIN,
-            metadata: {}
-          }
+          row:
+            backend.dialect === 'mongo'
+              ? {
+                  _id: new Types.ObjectId(),
+                  teamId: new Types.ObjectId(teamId),
+                  tmbId: new Types.ObjectId(tmbId),
+                  timestamp: 'invalid-date-string',
+                  event: AuditEventEnum.LOGIN,
+                  metadata: {}
+                }
+              : {
+                  _id: createEntityId(),
+                  team_id: teamId,
+                  tmb_id: tmbId,
+                  timestamp: t0,
+                  event: '',
+                  metadata: JSON.stringify({})
+                }
         });
 
         const page = await repo.findTeamPage({
@@ -961,27 +1085,29 @@ describe('TeamAuditRepository live contract (Phase 1A MongoDB shared mode)', () 
         });
 
         // 写入后返读若触发 schema 校验失败必须 Fail-Fast 抛 DbRecordCorruptedError
-        const model = getDbRuntime().bindMongoModel<TeamAuditMongoDoc, Model<TeamAuditMongoDoc>>(
-          teamAuditMongoCollection
-        );
-        const createSpy = vi.spyOn(model, 'create').mockResolvedValueOnce([
-          {
-            toObject: () => ({
-              _id: new Types.ObjectId(),
-              teamId: new Types.ObjectId(teamId),
-              tmbId: new Types.ObjectId(tmbId),
-              timestamp: 'corrupted-date',
-              event: AuditEventEnum.LOGIN,
-              metadata: {}
-            })
+        if (backend.dialect === 'mongo') {
+          const model = getDbRuntime().bindMongoModel<TeamAuditMongoDoc, Model<TeamAuditMongoDoc>>(
+            teamAuditMongoCollection
+          );
+          const createSpy = vi.spyOn(model, 'create').mockResolvedValueOnce([
+            {
+              toObject: () => ({
+                _id: new Types.ObjectId(),
+                teamId: new Types.ObjectId(teamId),
+                tmbId: new Types.ObjectId(tmbId),
+                timestamp: 'corrupted-date',
+                event: AuditEventEnum.LOGIN,
+                metadata: {}
+              })
+            }
+          ] as Awaited<ReturnType<typeof model.create>>);
+          try {
+            await expect(
+              repo.create({ data: { teamId, tmbId, event: AuditEventEnum.LOGIN } })
+            ).rejects.toThrow(DbRecordCorruptedError);
+          } finally {
+            createSpy.mockRestore();
           }
-        ] as Awaited<ReturnType<typeof model.create>>);
-        try {
-          await expect(
-            repo.create({ data: { teamId, tmbId, event: AuditEventEnum.LOGIN } })
-          ).rejects.toThrow(DbRecordCorruptedError);
-        } finally {
-          createSpy.mockRestore();
         }
       });
 
@@ -1006,32 +1132,59 @@ describe('TeamAuditRepository live contract (Phase 1A MongoDB shared mode)', () 
 
         await ctx.insertRawRow({
           table: TeamAuditCollectionName,
-          row: {
-            _id: new Types.ObjectId(legacyId),
-            teamId: new Types.ObjectId(teamA),
-            tmbId: new Types.ObjectId(tmbId),
-            timestamp: ts0,
-            event: 'LEGACY_EVENT',
-            resources: [
-              {
-                appId: new Types.ObjectId(legacyAppId),
-                appType: AppTypeEnum.workflowTool
-              }
-            ],
-            metadata: { legacyNote: 'raw' }
-          }
+          row:
+            backend.dialect === 'mongo'
+              ? {
+                  _id: new Types.ObjectId(legacyId),
+                  teamId: new Types.ObjectId(teamA),
+                  tmbId: new Types.ObjectId(tmbId),
+                  timestamp: ts0,
+                  event: 'LEGACY_EVENT',
+                  resources: [
+                    {
+                      appId: new Types.ObjectId(legacyAppId),
+                      appType: AppTypeEnum.workflowTool
+                    }
+                  ],
+                  metadata: { legacyNote: 'raw' }
+                }
+              : {
+                  _id: legacyId,
+                  team_id: teamA,
+                  tmb_id: tmbId,
+                  timestamp: ts0,
+                  event: 'LEGACY_EVENT',
+                  resources: JSON.stringify([
+                    {
+                      appId: legacyAppId,
+                      appType: AppTypeEnum.workflowTool
+                    }
+                  ]),
+                  metadata: JSON.stringify({ legacyNote: 'raw' })
+                }
         });
         await ctx.insertRawRow({
           table: TeamAuditCollectionName,
-          row: {
-            _id: new Types.ObjectId(nullResourcesId),
-            teamId: new Types.ObjectId(teamA),
-            tmbId: new Types.ObjectId(tmbId),
-            timestamp: ts3,
-            event: AuditEventEnum.LOGIN,
-            resources: null,
-            metadata: { kind: 'explicit-null' }
-          }
+          row:
+            backend.dialect === 'mongo'
+              ? {
+                  _id: new Types.ObjectId(nullResourcesId),
+                  teamId: new Types.ObjectId(teamA),
+                  tmbId: new Types.ObjectId(tmbId),
+                  timestamp: ts3,
+                  event: AuditEventEnum.LOGIN,
+                  resources: null,
+                  metadata: { kind: 'explicit-null' }
+                }
+              : {
+                  _id: nullResourcesId,
+                  team_id: teamA,
+                  tmb_id: tmbId,
+                  timestamp: ts3,
+                  event: AuditEventEnum.LOGIN,
+                  resources: sql`CAST('null' AS JSON)`,
+                  metadata: JSON.stringify({ kind: 'explicit-null' })
+                }
         });
         // 插入 3 条过期记录（含同毫秒 id1/id2 与页尾脏时间戳 id3），加 1 条跨边界 teamB 恰好等于 cutoff
         await repo.insertMany({
@@ -1046,14 +1199,24 @@ describe('TeamAuditRepository live contract (Phase 1A MongoDB shared mode)', () 
         const corruptedTailId = `${prefix}0000000000000009`;
         await ctx.insertRawRow({
           table: TeamAuditCollectionName,
-          row: {
-            _id: new Types.ObjectId(corruptedTailId),
-            teamId: new Types.ObjectId(teamA),
-            tmbId: new Types.ObjectId(tmbId),
-            timestamp: ts1,
-            event: '',
-            metadata: {}
-          }
+          row:
+            backend.dialect === 'mongo'
+              ? {
+                  _id: new Types.ObjectId(corruptedTailId),
+                  teamId: new Types.ObjectId(teamA),
+                  tmbId: new Types.ObjectId(tmbId),
+                  timestamp: ts1,
+                  event: '',
+                  metadata: {}
+                }
+              : {
+                  _id: corruptedTailId,
+                  team_id: teamA,
+                  tmb_id: tmbId,
+                  timestamp: ts1,
+                  event: '',
+                  metadata: JSON.stringify({})
+                }
         });
 
         const distinctTeams = await repo.findDistinctTeamIdsAtOrBefore({ cutoffDate: cutoff });
@@ -1151,15 +1314,26 @@ describe('TeamAuditRepository live contract (Phase 1A MongoDB shared mode)', () 
 
         await ctx.insertRawRow({
           table: TeamAuditCollectionName,
-          row: {
-            _id: new Types.ObjectId(futureScopeId),
-            teamId: new Types.ObjectId(teamId),
-            tmbId: new Types.ObjectId(tmbId),
-            scope: 'future_scope',
-            timestamp: ts1,
-            event: AuditEventEnum.CREATE_APP,
-            metadata: { note: 'keep-original-scope-in-mongo' }
-          }
+          row:
+            backend.dialect === 'mongo'
+              ? {
+                  _id: new Types.ObjectId(futureScopeId),
+                  teamId: new Types.ObjectId(teamId),
+                  tmbId: new Types.ObjectId(tmbId),
+                  scope: 'future_scope',
+                  timestamp: ts1,
+                  event: AuditEventEnum.CREATE_APP,
+                  metadata: { note: 'keep-original-scope-in-mongo' }
+                }
+              : {
+                  _id: futureScopeId,
+                  team_id: teamId,
+                  tmb_id: tmbId,
+                  scope: 'future_scope',
+                  timestamp: ts1,
+                  event: AuditEventEnum.CREATE_APP,
+                  metadata: JSON.stringify({ note: 'keep-original-scope-in-mongo' })
+                }
         });
         await repo.insertMany({
           items: [
@@ -1228,30 +1402,57 @@ describe('TeamAuditRepository live contract (Phase 1A MongoDB shared mode)', () 
         });
         expect(deleted).toBe(2);
 
-        const model = getDbRuntime().bindMongoModel<TeamAuditMongoDoc, Model<TeamAuditMongoDoc>>(
-          teamAuditMongoCollection
-        );
-        const remainingRaw = await model.collection.findOne({
-          _id: new Types.ObjectId(futureScopeId)
-        });
-        expect(remainingRaw).not.toBeNull();
-        expect(remainingRaw?.scope).toBe('future_scope');
-        expect(remainingRaw?.metadata).toEqual({ note: 'keep-original-scope-in-mongo' });
+        if (backend.dialect === 'mongo') {
+          const model = getDbRuntime().bindMongoModel<TeamAuditMongoDoc, Model<TeamAuditMongoDoc>>(
+            teamAuditMongoCollection
+          );
+          const remainingRaw = await model.collection.findOne({
+            _id: new Types.ObjectId(futureScopeId)
+          });
+          expect(remainingRaw).not.toBeNull();
+          expect(remainingRaw?.scope).toBe('future_scope');
+          expect(remainingRaw?.metadata).toEqual({ note: 'keep-original-scope-in-mongo' });
+        } else {
+          const remainingRow = await getObLogDb()
+            .selectFrom(TeamAuditTableName)
+            .select(['scope', 'metadata'])
+            .where('_id', '=', futureScopeId)
+            .executeTakeFirst();
+          expect(remainingRow).toBeDefined();
+          expect(remainingRow?.scope).toBe('future_scope');
+        }
       });
 
-      it('passes native log ClientSession in transactions, rolls back on failure, and rejects mismatched main DbSession', async () => {
+      it('passes log transactions, rolls back on failure, and rejects mismatched main/foreign DbSession', async () => {
         const teamId = createEntityId();
         const tmbId = createEntityId();
-        const model = getDbRuntime().bindMongoModel<TeamAuditMongoDoc, Model<TeamAuditMongoDoc>>(
-          teamAuditMongoCollection
-        );
-        const now = await getCurrentMongoServerTime(teamAuditMongoCollection);
+        const now = await getDbServerNow();
 
-        // 1. 验证 nativeTx.session 真实透传到 Mongoose 写调用且提交成功
-        const createSpy = vi.spyOn(model, 'create');
-        try {
+        if (backend.dialect === 'mongo') {
+          const model = getDbRuntime().bindMongoModel<TeamAuditMongoDoc, Model<TeamAuditMongoDoc>>(
+            teamAuditMongoCollection
+          );
+          const createSpy = vi.spyOn(model, 'create');
+          try {
+            await runInTransaction(
+              async (tx) => {
+                await repo.create({
+                  data: { teamId, tmbId, timestamp: now, event: AuditEventEnum.LOGIN },
+                  tx
+                });
+              },
+              { repos: [TeamAuditRepoToken], datasource: 'log' }
+            );
+            expect(createSpy.mock.calls[0]?.[1]).toMatchObject({
+              session: expect.objectContaining({ inTransaction: expect.any(Function) })
+            });
+          } finally {
+            createSpy.mockRestore();
+          }
+        } else {
           await runInTransaction(
             async (tx) => {
+              expect(tx.dialect).toBe('oceanbase');
               await repo.create({
                 data: { teamId, tmbId, timestamp: now, event: AuditEventEnum.LOGIN },
                 tx
@@ -1259,11 +1460,6 @@ describe('TeamAuditRepository live contract (Phase 1A MongoDB shared mode)', () 
             },
             { repos: [TeamAuditRepoToken], datasource: 'log' }
           );
-          expect(createSpy.mock.calls[0]?.[1]).toMatchObject({
-            session: expect.objectContaining({ inTransaction: expect.any(Function) })
-          });
-        } finally {
-          createSpy.mockRestore();
         }
         expect(await repo.countTeamLogs({ teamId, dateStart: now, dateEnd: now })).toBe(1);
 
@@ -1282,29 +1478,42 @@ describe('TeamAuditRepository live contract (Phase 1A MongoDB shared mode)', () 
         ).rejects.toThrow('simulated audit tx rollback');
         expect(await repo.countTeamLogs({ teamId, dateStart: now, dateEnd: now })).toBe(1);
 
-        // 3. 普通非事务 ClientSession
-        const nonTxSession = await model.db.startSession();
-        try {
-          const { session: managedLogNonTx } = createManagedDbSession({
-            dialect: 'mongo',
-            datasource: 'log',
-            nativeTx: nonTxSession
-          });
-          await repo.insertMany({
-            items: [{ teamId, tmbId, timestamp: now, event: AuditEventEnum.CREATE_APP }],
-            tx: managedLogNonTx
-          });
-          expect(
-            await repo.countTeamLogs({
-              teamId,
-              dateStart: now,
-              dateEnd: now,
+        if (backend.dialect === 'mongo') {
+          const model = getDbRuntime().bindMongoModel<TeamAuditMongoDoc, Model<TeamAuditMongoDoc>>(
+            teamAuditMongoCollection
+          );
+          const nonTxSession = await model.db.startSession();
+          try {
+            const { session: managedLogNonTx } = createManagedDbSession({
+              dialect: 'mongo',
+              datasource: 'log',
+              nativeTx: nonTxSession
+            });
+            await repo.insertMany({
+              items: [{ teamId, tmbId, timestamp: now, event: AuditEventEnum.CREATE_APP }],
               tx: managedLogNonTx
-            })
-          ).toBe(2);
-        } finally {
-          await nonTxSession.endSession();
+            });
+            expect(
+              await repo.countTeamLogs({
+                teamId,
+                dateStart: now,
+                dateEnd: now,
+                tx: managedLogNonTx
+              })
+            ).toBe(2);
+          } finally {
+            await nonTxSession.endSession();
+          }
         }
+
+        const foreignDialectTx = createManagedDbSession({
+          dialect: backend.dialect === 'mongo' ? 'oceanbase' : 'mongo',
+          datasource: 'log',
+          nativeTx: { engine: 'foreign-mock' }
+        }).session;
+        await expect(
+          repo.findTeamPage({ teamId, dateStart: now, dateEnd: now, tx: foreignDialectTx })
+        ).rejects.toThrow(/dialect mismatch/i);
 
         // 4. 传入 main 数据源 DbSession 必须严格拒绝（含空入参短路路径）
         await runInTransaction(
@@ -1480,51 +1689,97 @@ describe('TeamAuditRepository separate log database, legacy index upgrade, expla
     }
   });
 
-  it.each(['shared', 'separate'] as const)(
-    'routes to fallbackMongo in OceanBase hybrid mode (%s), runs { repos: [TeamAuditRepoToken] } tx, and rejects OceanBase DbSession',
-    async (logMode) => {
-      await runPhase1AHybridVerification({
-        collections: logMode === 'shared' ? [teamAuditMongoCollection] : [],
-        logCollections: logMode === 'separate' ? [teamAuditMongoCollection] : [],
-        logMode,
-        datasource: 'log',
-        verify: async ({ getOceanBaseTxCalls, assertRejectsOceanBaseTx }) => {
-          const repo = injectRepo(TeamAuditRepoToken);
-          const now = await getCurrentMongoServerTime(teamAuditMongoCollection);
-          const teamId = createEntityId();
-          const tmbId = createEntityId();
-
-          await runInTransaction(
-            async (mongoLogTx) =>
-              repo.create({
-                data: { teamId, tmbId, timestamp: now, event: AuditEventEnum.LOGIN },
-                tx: mongoLogTx
-              }),
-            { dialect: 'mongo', datasource: 'log' }
-          );
-          expect(getOceanBaseTxCalls()).toBe(0);
-          expect(await repo.countTeamLogs({ teamId, dateStart: now, dateEnd: now })).toBe(1);
-
-          await expect(
-            runInTransaction(
-              async (mongoLogTx) => {
-                await repo.create({
-                  data: { teamId, tmbId, timestamp: now, event: AuditEventEnum.CREATE_APP },
-                  tx: mongoLogTx
-                });
-                throw new Error('simulated hybrid audit tx failure');
-              },
-              { dialect: 'mongo', datasource: 'log' }
-            )
-          ).rejects.toThrow('simulated hybrid audit tx failure');
-          expect(await repo.countTeamLogs({ teamId, dateStart: now, dateEnd: now })).toBe(1);
-
-          await assertRejectsOceanBaseTx((obTx) => repo.insertMany({ items: [], tx: obTx }));
-          await assertRejectsOceanBaseTx((obTx) =>
-            repo.findTeamPage({ teamId, dateStart: now, dateEnd: now, tx: obTx })
-          );
-        }
-      });
+  it('routes reads, writes, and transactions exclusively to logDb under OceanBase logMode=separate and rejects foreign sessions', async () => {
+    const uri = process.env.FASTGPT_TEST_OCEANBASE_URI;
+    if (uri === undefined || uri.trim().length === 0) {
+      if (process.env.FASTGPT_TEST_REQUIRED_OCEANBASE === '1') {
+        throw new Error(
+          'FASTGPT_TEST_REQUIRED_OCEANBASE=1 requires FASTGPT_TEST_OCEANBASE_URI for separate logMode test'
+        );
+      }
+      return;
     }
-  );
+
+    const harness = await createOceanBaseTestHarness({
+      uri,
+      tables: [TeamAuditTableName],
+      ddls: [],
+      logMode: 'separate'
+    });
+
+    try {
+      await sql.raw(TEAM_AUDIT_OCEANBASE_DDL).execute(harness.logDb);
+
+      const mainTablesRes = await sql<{ cnt: string }>`
+        SELECT COUNT(*) AS \`cnt\`
+        FROM information_schema.tables
+        WHERE table_schema = DATABASE()
+          AND table_name = ${TeamAuditTableName}
+      `.execute(harness.db);
+      expect(Number(mainTablesRes.rows[0]?.cnt ?? 0)).toBe(0);
+
+      const repo = injectRepo(TeamAuditRepoToken);
+      const teamId = createEntityId();
+      const tmbId = createEntityId();
+      const now = new Date();
+
+      await repo.create({
+        data: { teamId, tmbId, timestamp: now, event: AuditEventEnum.LOGIN }
+      });
+      const logCountRes = await sql<{ cnt: string }>`
+        SELECT COUNT(*) AS \`cnt\` FROM \`operationlogs\` WHERE \`team_id\` = ${teamId}
+      `.execute(harness.logDb);
+      expect(Number(logCountRes.rows[0]?.cnt ?? 0)).toBe(1);
+
+      await runInTransaction(
+        async (logTx) => {
+          expect(logTx.datasource).toBe('log');
+          await repo.create({
+            data: { teamId, tmbId, timestamp: now, event: AuditEventEnum.CREATE_APP },
+            tx: logTx
+          });
+        },
+        { dialect: 'oceanbase', datasource: 'log' }
+      );
+      expect(await repo.countTeamLogs({ teamId, dateStart: now, dateEnd: now })).toBe(2);
+
+      await expect(
+        runInTransaction(
+          async (logTx) => {
+            await repo.create({
+              data: { teamId, tmbId, timestamp: now, event: AuditEventEnum.DELETE_APP },
+              tx: logTx
+            });
+            throw new Error('simulated ob separate audit rollback');
+          },
+          { dialect: 'oceanbase', datasource: 'log' }
+        )
+      ).rejects.toThrow('simulated ob separate audit rollback');
+      expect(await repo.countTeamLogs({ teamId, dateStart: now, dateEnd: now })).toBe(2);
+
+      await runInTransaction(
+        async (mainTx) => {
+          expect(mainTx.datasource).toBe('main');
+          await expect(repo.insertMany({ items: [], tx: mainTx })).rejects.toThrow(
+            /datasource mismatch/i
+          );
+          await expect(
+            repo.findTeamPage({ teamId, dateStart: now, dateEnd: now, tx: mainTx })
+          ).rejects.toThrow(/datasource mismatch/i);
+        },
+        { dialect: 'oceanbase', datasource: 'main' }
+      );
+
+      const foreignMongoSession = createManagedDbSession({
+        dialect: 'mongo',
+        datasource: 'log',
+        nativeTx: { engine: 'mongo-mock' }
+      }).session;
+      await expect(
+        repo.findTeamPage({ teamId, dateStart: now, dateEnd: now, tx: foreignMongoSession })
+      ).rejects.toThrow(/dialect mismatch/i);
+    } finally {
+      await harness.close();
+    }
+  }, 90_000);
 });

@@ -1,3 +1,4 @@
+import { sql } from 'kysely';
 import { Mongoose, Schema, Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -5,6 +6,7 @@ import {
   OpsPerfGranularityValues
 } from '@fastgpt/global/common/opsPerf/constants';
 import { DatasetSearchBucketStagesSchema } from '@fastgpt/global/common/opsPerf/type';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import {
   DbTransactionConflictError,
@@ -12,16 +14,17 @@ import {
   isDbUniqueConflictError
 } from '@fastgpt/dal/db/errors';
 import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
-import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
+import { getOceanBaseExecutor } from '@fastgpt/dal/db/oceanbase/base';
+import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
-  assertPhase1APureOceanBaseFailClosed,
   captureAndExplainMongoQuery,
   createContractBackends,
+  createMockOceanBaseKysely,
   createMongoTestHarness,
+  createOceanBaseTestHarness,
   getCurrentMongoServerTime,
   getMongoServerTime,
-  runPhase1AHybridVerification,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
@@ -36,6 +39,11 @@ import {
   opsPerfBucketMongoCollection,
   type OpsPerfBucketMongoDoc
 } from '../../../../db/repos/opsPerfBucket/mongo/schema';
+import {
+  OPS_PERF_BUCKET_OCEANBASE_DDL,
+  OpsPerfBucketTableName,
+  type OpsPerfBucketsDatabase
+} from '../../../../db/repos/opsPerfBucket/oceanbase/table';
 
 const createFutureExpireAt = (baseTime: Date = new Date(), days = 90): Date =>
   new Date(baseTime.getTime() + days * 24 * 3600_000);
@@ -102,62 +110,89 @@ describe('OpsPerfBucketRepository Phase 1A dialect, schema purity & contract bac
     ]);
   });
 
-  it('fails closed with DbConfigurationError under pure oceanbase dialect without fallbackMongo', async () => {
+  it('routes to OceanBase under oceanbase dialect and rejects foreign mongo DbSessions', async () => {
+    const { db, queries } = createMockOceanBaseKysely(async () => ({
+      rows: [],
+      numAffectedRows: BigInt(1)
+    }));
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => db
+    });
+
     const repo = injectRepo(OpsPerfBucketRepoToken);
     const now = new Date();
-
-    await assertPhase1APureOceanBaseFailClosed({
-      invocations: [
-        () => repo.mergeBucketIncrements({ items: [] }),
-        () =>
-          repo.mergeBucketIncrements({
-            items: [
-              {
-                domain: 'dataset.embedding',
-                granularity: '1h',
-                bucketTime: now,
-                expireAt: createFutureExpireAt(now),
-                dimKey: 'model=text-embedding-3-small',
-                dims: { model: 'text-embedding-3-small' },
-                total: { count: 1, errorCount: 0, sumMs: 50, maxMs: 50, hist: { '2': 1 } },
-                stages: {},
-                metrics: { totalInputs: 1 }
-              }
-            ]
-          }),
-        () =>
-          repo.findByDomainSince({
-            domain: 'dataset.embedding',
-            granularity: '1h',
-            startTime: now
-          })
-      ],
-      expectedMessagePattern: /OpsPerfBucketRepository/
+    const res = await repo.findByDomainSince({
+      domain: 'dataset.embedding',
+      granularity: '1h',
+      startTime: now
     });
+    expect(res).toEqual([]);
+    expect(queries.some((query) => query.sql.includes('`ops_perf_buckets`'))).toBe(true);
+
+    const foreignMongoSession = createManagedDbSession({
+      dialect: 'mongo',
+      datasource: 'log',
+      nativeTx: { engine: 'mongo-mock' }
+    }).session;
+    await expect(
+      repo.mergeBucketIncrements({ items: [], tx: foreignMongoSession })
+    ).rejects.toThrow(/dialect mismatch/i);
+    await expect(
+      repo.findByDomainSince({
+        domain: 'dataset.embedding',
+        startTime: now,
+        tx: foreignMongoSession
+      })
+    ).rejects.toThrow(/dialect mismatch/i);
   });
 
-  it('registers only mongo backend in Phase 1A even when FASTGPT_TEST_REQUIRED_OCEANBASE=1', () => {
+  it('registers both mongo and oceanbase backends when OceanBase DDL config is supplied', () => {
     const backends = createContractBackends({
       mongoCollections: [opsPerfBucketMongoCollection],
+      oceanBaseTables: [OpsPerfBucketTableName],
+      oceanBaseDdls: [OPS_PERF_BUCKET_OCEANBASE_DDL],
       env: {
         FASTGPT_TEST_OCEANBASE_URI: 'mysql://root@127.0.0.1:2881/test',
         FASTGPT_TEST_REQUIRED_OCEANBASE: '1'
       }
     });
 
-    expect(backends.map((entry) => entry.name)).toEqual(['mongo']);
+    expect(backends.map((entry) => entry.name)).toEqual(['mongo', 'oceanbase']);
   });
 });
 
-describe('OpsPerfBucketRepository live contract (Phase 1A MongoDB shared mode)', () => {
+describe('OpsPerfBucketRepository live contract (MongoDB + OceanBase shared mode)', () => {
   const backends = createContractBackends({
-    mongoCollections: [opsPerfBucketMongoCollection]
+    mongoCollections: [opsPerfBucketMongoCollection],
+    oceanBaseTables: [OpsPerfBucketTableName],
+    oceanBaseDdls: [OPS_PERF_BUCKET_OCEANBASE_DDL]
   });
 
   for (const backend of backends) {
     describe(`[${backend.name}]`, () => {
       let ctx!: ContractBackendContext;
       const repo = injectRepo(OpsPerfBucketRepoToken);
+
+      const getObLogDb = () =>
+        getOceanBaseExecutor<OpsPerfBucketsDatabase>({
+          runtime: getDbRuntime('oceanbase'),
+          datasource: 'log'
+        });
+
+      const getDbServerNow = async (): Promise<Date> => {
+        if (backend.dialect === 'mongo') {
+          return getCurrentMongoServerTime(opsPerfBucketMongoCollection);
+        }
+        const row = await sql<{ now: Date }>`SELECT UTC_TIMESTAMP(3) AS \`now\``.execute(
+          getObLogDb()
+        );
+        return row.rows[0]!.now;
+      };
+
+      const parseJsonIfStr = (value: unknown): unknown =>
+        typeof value === 'string' ? JSON.parse(value) : value;
 
       beforeAll(async () => {
         ctx = await backend.setup();
@@ -172,13 +207,9 @@ describe('OpsPerfBucketRepository live contract (Phase 1A MongoDB shared mode)',
       });
 
       it('merges atomic bucket increments across domains, validates safe path keys, and filters queries cleanly', async () => {
-        const dbNow = await getCurrentMongoServerTime(opsPerfBucketMongoCollection);
+        const dbNow = await getDbServerNow();
         const hour1 = new Date(alignToUtcHour(dbNow).getTime() - 2 * 3600_000);
         const hour2 = new Date(hour1.getTime() + 3600_000);
-        const model = getDbRuntime().bindMongoModel<
-          OpsPerfBucketMongoDoc,
-          Model<OpsPerfBucketMongoDoc>
-        >(opsPerfBucketMongoCollection);
 
         const searchDims = {
           searchMode: 'mixedRecall',
@@ -226,22 +257,52 @@ describe('OpsPerfBucketRepository live contract (Phase 1A MongoDB shared mode)',
           ]
         });
 
-        const rawInitial = await model.collection.findOne({
-          domain: 'dataset.search',
-          granularity: '1h',
-          bucketTime: hour1,
-          dimKey
-        });
-        expect(rawInitial).not.toBeNull();
-        expect(Object.hasOwn(rawInitial!, '__v')).toBe(false);
+        let rawInitialId!: string;
+        let rawInitialExpireAt!: Date;
+        if (backend.dialect === 'mongo') {
+          const model = getDbRuntime().bindMongoModel<
+            OpsPerfBucketMongoDoc,
+            Model<OpsPerfBucketMongoDoc>
+          >(opsPerfBucketMongoCollection);
+          const rawInitial = await model.collection.findOne({
+            domain: 'dataset.search',
+            granularity: '1h',
+            bucketTime: hour1,
+            dimKey
+          });
+          expect(rawInitial).not.toBeNull();
+          expect(Object.hasOwn(rawInitial!, '__v')).toBe(false);
+          rawInitialId = String(rawInitial?._id);
+          rawInitialExpireAt = rawInitial!.expireAt;
 
-        // 原子更新保留显式传入或默认空对象 {}（如 dataset.embedding 的 stages / metrics）
-        const rawEmb = await model.collection.findOne({
-          domain: 'dataset.embedding',
-          bucketTime: hour2
-        });
-        expect(rawEmb?.stages).toEqual({});
-        expect(rawEmb?.metrics).toEqual({});
+          const rawEmb = await model.collection.findOne({
+            domain: 'dataset.embedding',
+            bucketTime: hour2
+          });
+          expect(rawEmb?.stages).toEqual({});
+          expect(rawEmb?.metrics).toEqual({});
+        } else {
+          const rawInitial = await getObLogDb()
+            .selectFrom(OpsPerfBucketTableName)
+            .selectAll()
+            .where('domain', '=', 'dataset.search')
+            .where('granularity', '=', '1h')
+            .where('bucket_time', '=', hour1)
+            .where('dim_key', '=', dimKey)
+            .executeTakeFirst();
+          expect(rawInitial).toBeDefined();
+          rawInitialId = rawInitial!._id;
+          rawInitialExpireAt = rawInitial!.expire_at;
+
+          const rawEmb = await getObLogDb()
+            .selectFrom(OpsPerfBucketTableName)
+            .selectAll()
+            .where('domain', '=', 'dataset.embedding')
+            .where('bucket_time', '=', hour2)
+            .executeTakeFirst();
+          expect(parseJsonIfStr(rawEmb?.stages)).toEqual({});
+          expect(parseJsonIfStr(rawEmb?.metrics)).toEqual({});
+        }
 
         // 第二批合入：total.maxMs 更大 (600 > 350)，vectorRecall.maxMs 更小 (80 < 140)
         await repo.mergeBucketIncrements({
@@ -295,10 +356,10 @@ describe('OpsPerfBucketRepository live contract (Phase 1A MongoDB shared mode)',
         });
         expect(mergedBuckets).toHaveLength(1);
         const merged = mergedBuckets[0]!;
-        expect(merged._id).toBe(String(rawInitial?._id));
+        expect(merged._id).toBe(rawInitialId);
         expect(merged.schemaVersion).toBe(1);
-        // $setOnInsert 中的 expireAt 不应被第二次 upsert 覆写
-        expect(merged.expireAt).toEqual(rawInitial?.expireAt);
+        // 首次写入中的 expireAt 不应被第二次合入覆写
+        expect(merged.expireAt).toEqual(rawInitialExpireAt);
         expect(merged.total).toEqual({
           count: 3,
           errorCount: 1,
@@ -467,14 +528,10 @@ describe('OpsPerfBucketRepository live contract (Phase 1A MongoDB shared mode)',
         ).toEqual([]);
       });
 
-      it('retries only colliding indices on concurrent E11000 upsert races, handles mixed/non-11000 errors, and enforces active tx & session boundaries', async () => {
-        const dbNow = await getCurrentMongoServerTime(opsPerfBucketMongoCollection);
+      it('handles concurrent bucket merge races, transaction commit/rollback, and session boundaries', async () => {
+        const dbNow = await getDbServerNow();
         const hour1 = new Date(alignToUtcHour(dbNow).getTime() - 2 * 3600_000);
         const hour2 = new Date(hour1.getTime() + 3600_000);
-        const model = getDbRuntime().bindMongoModel<
-          OpsPerfBucketMongoDoc,
-          Model<OpsPerfBucketMongoDoc>
-        >(opsPerfBucketMongoCollection);
 
         const baseEntry = {
           domain: 'dataset.embedding' as const,
@@ -507,204 +564,248 @@ describe('OpsPerfBucketRepository live contract (Phase 1A MongoDB shared mode)',
         expect(raced).toHaveLength(1);
         expect(raced[0]?.total).toMatchObject({ count: 3, errorCount: 1, sumMs: 160, maxMs: 80 });
 
-        // 2. 从真实 MongoDB bulkWrite 捕获唯一索引 E11000（index=1 冲突），验证仅重试冲突下标 op
-        let realBucketDupErr: unknown;
-        try {
-          await model.bulkWrite(
-            [
-              {
-                insertOne: {
-                  document: {
-                    _id: new Types.ObjectId(),
-                    domain: 'dataset.embedding',
-                    granularity: '1h',
-                    bucketTime: hour2,
-                    expireAt: createFutureExpireAt(hour2),
-                    dimKey: 'model=unique-ok',
-                    dims: { model: 'unique-ok' },
-                    total: { count: 1, errorCount: 0, sumMs: 10, maxMs: 10, hist: {} },
-                    stages: {},
-                    metrics: {}
+        if (backend.dialect === 'mongo') {
+          const model = getDbRuntime().bindMongoModel<
+            OpsPerfBucketMongoDoc,
+            Model<OpsPerfBucketMongoDoc>
+          >(opsPerfBucketMongoCollection);
+
+          let realBucketDupErr: unknown;
+          try {
+            await model.bulkWrite(
+              [
+                {
+                  insertOne: {
+                    document: {
+                      _id: new Types.ObjectId(),
+                      domain: 'dataset.embedding',
+                      granularity: '1h',
+                      bucketTime: hour2,
+                      expireAt: createFutureExpireAt(hour2),
+                      dimKey: 'model=unique-ok',
+                      dims: { model: 'unique-ok' },
+                      total: { count: 1, errorCount: 0, sumMs: 10, maxMs: 10, hist: {} },
+                      stages: {},
+                      metrics: {}
+                    }
+                  }
+                },
+                {
+                  insertOne: {
+                    document: {
+                      _id: new Types.ObjectId(),
+                      domain: 'dataset.embedding',
+                      granularity: '1h',
+                      bucketTime: hour1,
+                      expireAt: createFutureExpireAt(hour1),
+                      dimKey: 'model=race-embed',
+                      dims: { model: 'race-embed' },
+                      total: { count: 1, errorCount: 0, sumMs: 10, maxMs: 10, hist: {} },
+                      stages: {},
+                      metrics: {}
+                    }
                   }
                 }
-              },
-              {
-                insertOne: {
-                  document: {
-                    _id: new Types.ObjectId(),
-                    domain: 'dataset.embedding',
-                    granularity: '1h',
-                    bucketTime: hour1,
-                    expireAt: createFutureExpireAt(hour1),
-                    dimKey: 'model=race-embed',
-                    dims: { model: 'race-embed' },
-                    total: { count: 1, errorCount: 0, sumMs: 10, maxMs: 10, hist: {} },
-                    stages: {},
-                    metrics: {}
+              ],
+              { ordered: false }
+            );
+          } catch (err) {
+            realBucketDupErr = err;
+          }
+          expect(isDbUniqueConflictError(realBucketDupErr)).toBe(true);
+
+          const retrySpy = vi.spyOn(model, 'bulkWrite').mockRejectedValueOnce(realBucketDupErr);
+          try {
+            await repo.mergeBucketIncrements({
+              items: [
+                {
+                  ...baseEntry,
+                  bucketTime: hour2,
+                  expireAt: createFutureExpireAt(hour2),
+                  dimKey: 'model=unique-ok'
+                },
+                baseEntry
+              ]
+            });
+            expect(retrySpy).toHaveBeenCalledTimes(2);
+            expect(retrySpy.mock.calls[0]?.[0]).toHaveLength(2);
+            expect(retrySpy.mock.calls[1]?.[0]).toHaveLength(1);
+            expect(retrySpy.mock.calls[1]?.[1]).toMatchObject({ ordered: false });
+          } finally {
+            retrySpy.mockRestore();
+          }
+
+          let realUnindexedBucketDupErr: unknown;
+          try {
+            await model.collection.insertOne({
+              _id: new Types.ObjectId(),
+              domain: 'dataset.embedding',
+              granularity: '1h',
+              bucketTime: hour1,
+              expireAt: createFutureExpireAt(hour1),
+              dimKey: 'model=race-embed',
+              dims: { model: 'race-embed' },
+              total: { count: 1, errorCount: 0, sumMs: 10, maxMs: 10, hist: {} },
+              stages: {},
+              metrics: {}
+            });
+          } catch (err) {
+            realUnindexedBucketDupErr = err;
+          }
+          expect(isDbUniqueConflictError(realUnindexedBucketDupErr)).toBe(true);
+
+          const unindexedSpy = vi
+            .spyOn(model, 'bulkWrite')
+            .mockRejectedValueOnce(realUnindexedBucketDupErr);
+          try {
+            await expect(repo.mergeBucketIncrements({ items: [baseEntry] })).rejects.toBeInstanceOf(
+              DbUniqueConflictError
+            );
+            expect(unindexedSpy).toHaveBeenCalledTimes(1);
+          } finally {
+            unindexedSpy.mockRestore();
+          }
+
+          let realMixedBulkErr: unknown;
+          try {
+            await Reflect.apply(model.bulkWrite, model, [
+              [
+                {
+                  insertOne: {
+                    document: {
+                      _id: new Types.ObjectId(),
+                      domain: 'dataset.embedding',
+                      granularity: '1h',
+                      bucketTime: hour1,
+                      expireAt: createFutureExpireAt(hour1),
+                      dimKey: 'model=race-embed',
+                      dims: {},
+                      total: { count: 1, errorCount: 0, sumMs: 10, maxMs: 10, hist: {} }
+                    }
+                  }
+                },
+                {
+                  insertOne: {
+                    document: {
+                      _id: 'not-an-objectid',
+                      domain: 'dataset.embedding',
+                      granularity: '1h',
+                      bucketTime: hour1,
+                      expireAt: createFutureExpireAt(hour1),
+                      dimKey: 'model=bad-cast'
+                    }
                   }
                 }
-              }
-            ],
-            { ordered: false }
-          );
-        } catch (err) {
-          realBucketDupErr = err;
-        }
-        expect(isDbUniqueConflictError(realBucketDupErr)).toBe(true);
+              ],
+              { ordered: false }
+            ]);
+          } catch (err) {
+            realMixedBulkErr = err;
+          }
+          expect(realMixedBulkErr).toBeDefined();
 
-        const retrySpy = vi.spyOn(model, 'bulkWrite').mockRejectedValueOnce(realBucketDupErr);
-        try {
-          await repo.mergeBucketIncrements({
-            items: [
-              {
-                ...baseEntry,
-                bucketTime: hour2,
-                expireAt: createFutureExpireAt(hour2),
-                dimKey: 'model=unique-ok'
-              },
-              baseEntry
-            ]
-          });
-          expect(retrySpy).toHaveBeenCalledTimes(2);
-          // 首次调用 2 条 ops，第二次仅重试 colliding index=1（1 条 op）
-          expect(retrySpy.mock.calls[0]?.[0]).toHaveLength(2);
-          expect(retrySpy.mock.calls[1]?.[0]).toHaveLength(1);
-          expect(retrySpy.mock.calls[1]?.[1]).toMatchObject({ ordered: false });
-        } finally {
-          retrySpy.mockRestore();
-        }
+          const mixedSpy = vi.spyOn(model, 'bulkWrite').mockRejectedValueOnce(realMixedBulkErr);
+          try {
+            await expect(repo.mergeBucketIncrements({ items: [baseEntry] })).rejects.toBe(
+              realMixedBulkErr
+            );
+            expect(mixedSpy).toHaveBeenCalledTimes(1);
+          } finally {
+            mixedSpy.mockRestore();
+          }
 
-        // 2b. 真实单文档 E11000（匹配唯一键但无 writeErrors 冲突下标）不得回放整批，应直接抛 DbUniqueConflictError
-        let realUnindexedBucketDupErr: unknown;
-        try {
-          await model.collection.insertOne({
-            _id: new Types.ObjectId(),
-            domain: 'dataset.embedding',
-            granularity: '1h',
-            bucketTime: hour1,
-            expireAt: createFutureExpireAt(hour1),
-            dimKey: 'model=race-embed',
-            dims: { model: 'race-embed' },
-            total: { count: 1, errorCount: 0, sumMs: 10, maxMs: 10, hist: {} },
-            stages: {},
-            metrics: {}
-          });
-        } catch (err) {
-          realUnindexedBucketDupErr = err;
-        }
-        expect(isDbUniqueConflictError(realUnindexedBucketDupErr)).toBe(true);
+          const networkErr = new Error('Simulated log mongo write timeout');
+          const netSpy = vi.spyOn(model, 'bulkWrite').mockRejectedValueOnce(networkErr);
+          try {
+            await expect(repo.mergeBucketIncrements({ items: [baseEntry] })).rejects.toThrow(
+              'Simulated log mongo write timeout'
+            );
+            expect(netSpy).toHaveBeenCalledTimes(1);
+          } finally {
+            netSpy.mockRestore();
+          }
 
-        const unindexedSpy = vi
-          .spyOn(model, 'bulkWrite')
-          .mockRejectedValueOnce(realUnindexedBucketDupErr);
-        try {
-          await expect(repo.mergeBucketIncrements({ items: [baseEntry] })).rejects.toBeInstanceOf(
-            DbUniqueConflictError
-          );
-          expect(unindexedSpy).toHaveBeenCalledTimes(1);
-        } finally {
-          unindexedSpy.mockRestore();
-        }
-
-        // 3. 真实 bulkWrite 混合错误（E11000 + CastError 挂载于 mongoose.validationErrors）严禁重试，直接上抛
-        let realMixedBulkErr: unknown;
-        try {
-          await Reflect.apply(model.bulkWrite, model, [
-            [
-              {
-                insertOne: {
-                  document: {
-                    _id: new Types.ObjectId(),
-                    domain: 'dataset.embedding',
-                    granularity: '1h',
-                    bucketTime: hour1,
-                    expireAt: createFutureExpireAt(hour1),
-                    dimKey: 'model=race-embed',
-                    dims: {},
-                    total: { count: 1, errorCount: 0, sumMs: 10, maxMs: 10, hist: {} }
+          const existingDoc = await model.collection.findOne({ dimKey: 'model=race-embed' });
+          let realIdDupErr: unknown;
+          try {
+            await model.bulkWrite(
+              [
+                {
+                  insertOne: {
+                    document: {
+                      _id: existingDoc!._id,
+                      domain: 'dataset.embedding',
+                      granularity: '1h',
+                      bucketTime: hour2,
+                      expireAt: createFutureExpireAt(hour2),
+                      dimKey: 'model=pk-dup',
+                      dims: { model: 'pk-dup' },
+                      total: { count: 1, errorCount: 0, sumMs: 10, maxMs: 10, hist: {} },
+                      stages: {},
+                      metrics: {}
+                    }
                   }
                 }
-              },
-              {
-                insertOne: {
-                  document: {
-                    _id: 'not-an-objectid',
-                    domain: 'dataset.embedding',
-                    granularity: '1h',
-                    bucketTime: hour1,
-                    expireAt: createFutureExpireAt(hour1),
-                    dimKey: 'model=bad-cast'
-                  }
-                }
-              }
-            ],
-            { ordered: false }
-          ]);
-        } catch (err) {
-          realMixedBulkErr = err;
-        }
-        expect(realMixedBulkErr).toBeDefined();
+              ],
+              { ordered: false }
+            );
+          } catch (err) {
+            realIdDupErr = err;
+          }
+          const pkSpy = vi.spyOn(model, 'bulkWrite').mockRejectedValueOnce(realIdDupErr);
+          try {
+            await expect(repo.mergeBucketIncrements({ items: [baseEntry] })).rejects.toBeInstanceOf(
+              DbUniqueConflictError
+            );
+            expect(pkSpy).toHaveBeenCalledTimes(1);
+          } finally {
+            pkSpy.mockRestore();
+          }
 
-        const mixedSpy = vi.spyOn(model, 'bulkWrite').mockRejectedValueOnce(realMixedBulkErr);
-        try {
-          await expect(repo.mergeBucketIncrements({ items: [baseEntry] })).rejects.toBe(
-            realMixedBulkErr
-          );
-          expect(mixedSpy).toHaveBeenCalledTimes(1);
-        } finally {
-          mixedSpy.mockRestore();
-        }
+          const txDupSpy = vi.spyOn(model, 'bulkWrite').mockRejectedValueOnce(realBucketDupErr);
+          try {
+            await expect(
+              runInTransaction(
+                async (tx) => {
+                  await repo.mergeBucketIncrements({ items: [baseEntry], tx });
+                },
+                { datasource: 'log', maxConflictRetries: 0 }
+              )
+            ).rejects.toBeInstanceOf(DbTransactionConflictError);
+            expect(txDupSpy).toHaveBeenCalledTimes(1);
+            expect(txDupSpy.mock.calls[0]?.[1]).toMatchObject({ ordered: true });
+          } finally {
+            txDupSpy.mockRestore();
+          }
 
-        // 4. 非 11000 普通错误直接透传不重试；真实 _id_ 冲突映射为 DbUniqueConflictError 不重试
-        const networkErr = new Error('Simulated log mongo write timeout');
-        const netSpy = vi.spyOn(model, 'bulkWrite').mockRejectedValueOnce(networkErr);
-        try {
-          await expect(repo.mergeBucketIncrements({ items: [baseEntry] })).rejects.toThrow(
-            'Simulated log mongo write timeout'
-          );
-          expect(netSpy).toHaveBeenCalledTimes(1);
-        } finally {
-          netSpy.mockRestore();
-        }
-
-        const existingDoc = await model.collection.findOne({ dimKey: 'model=race-embed' });
-        let realIdDupErr: unknown;
-        try {
-          await model.bulkWrite(
-            [
-              {
-                insertOne: {
-                  document: {
-                    _id: existingDoc!._id,
-                    domain: 'dataset.embedding',
-                    granularity: '1h',
-                    bucketTime: hour2,
-                    expireAt: createFutureExpireAt(hour2),
-                    dimKey: 'model=pk-dup',
-                    dims: { model: 'pk-dup' },
-                    total: { count: 1, errorCount: 0, sumMs: 10, maxMs: 10, hist: {} },
-                    stages: {},
-                    metrics: {}
-                  }
-                }
-              }
-            ],
-            { ordered: false }
-          );
-        } catch (err) {
-          realIdDupErr = err;
-        }
-        const pkSpy = vi.spyOn(model, 'bulkWrite').mockRejectedValueOnce(realIdDupErr);
-        try {
-          await expect(repo.mergeBucketIncrements({ items: [baseEntry] })).rejects.toBeInstanceOf(
-            DbUniqueConflictError
-          );
-          expect(pkSpy).toHaveBeenCalledTimes(1);
-        } finally {
-          pkSpy.mockRestore();
+          const nonTxSession = await model.db.startSession();
+          try {
+            const { session: managedLogNonTx } = createManagedDbSession({
+              dialect: 'mongo',
+              datasource: 'log',
+              nativeTx: nonTxSession
+            });
+            await repo.mergeBucketIncrements({
+              items: [
+                { ...baseEntry, dimKey: 'model=non-tx-session', dims: { model: 'non-tx-session' } }
+              ],
+              tx: managedLogNonTx
+            });
+            expect(
+              (
+                await repo.findByDomainSince({
+                  domain: 'dataset.embedding',
+                  startTime: hour1,
+                  tx: managedLogNonTx
+                })
+              ).some((b) => b.dimKey === 'model=non-tx-session')
+            ).toBe(true);
+          } finally {
+            await nonTxSession.endSession();
+          }
         }
 
-        // 5. log 事务提交/回滚、活跃事务内 ordered:true 与 E11000 不复用已中止 tx、普通 ClientSession 透传、main DbSession 拒绝
+        // log 事务提交与回滚闭环（双引擎一致）
         await runInTransaction(
           async (tx) => {
             expect(tx.datasource).toBe('log');
@@ -734,49 +835,38 @@ describe('OpsPerfBucketRepository live contract (Phase 1A MongoDB shared mode)',
           )
         ).toBe(true);
 
-        // 活跃事务内目标唯一键 E11000 不重试同一 aborted tx，直接抛 DbTransactionConflictError
-        const txDupSpy = vi.spyOn(model, 'bulkWrite').mockRejectedValueOnce(realBucketDupErr);
-        try {
-          await expect(
-            runInTransaction(
-              async (tx) => {
-                await repo.mergeBucketIncrements({ items: [baseEntry], tx });
-              },
-              { datasource: 'log', maxConflictRetries: 0 }
-            )
-          ).rejects.toBeInstanceOf(DbTransactionConflictError);
-          expect(txDupSpy).toHaveBeenCalledTimes(1);
-          expect(txDupSpy.mock.calls[0]?.[1]).toMatchObject({ ordered: true });
-        } finally {
-          txDupSpy.mockRestore();
-        }
+        await expect(
+          runInTransaction(
+            async (tx) => {
+              await repo.mergeBucketIncrements({
+                items: [
+                  {
+                    ...baseEntry,
+                    dimKey: 'model=tx-rollback',
+                    dims: { model: 'tx-rollback' }
+                  }
+                ],
+                tx
+              });
+              throw new Error('simulated bucket tx rollback');
+            },
+            { datasource: 'log' }
+          )
+        ).rejects.toThrow('simulated bucket tx rollback');
+        expect(
+          (await repo.findByDomainSince({ domain: 'dataset.embedding', startTime: hour1 })).some(
+            (b) => b.dimKey === 'model=tx-rollback'
+          )
+        ).toBe(false);
 
-        // 普通非事务 ClientSession
-        const nonTxSession = await model.db.startSession();
-        try {
-          const { session: managedLogNonTx } = createManagedDbSession({
-            dialect: 'mongo',
-            datasource: 'log',
-            nativeTx: nonTxSession
-          });
-          await repo.mergeBucketIncrements({
-            items: [
-              { ...baseEntry, dimKey: 'model=non-tx-session', dims: { model: 'non-tx-session' } }
-            ],
-            tx: managedLogNonTx
-          });
-          expect(
-            (
-              await repo.findByDomainSince({
-                domain: 'dataset.embedding',
-                startTime: hour1,
-                tx: managedLogNonTx
-              })
-            ).some((b) => b.dimKey === 'model=non-tx-session')
-          ).toBe(true);
-        } finally {
-          await nonTxSession.endSession();
-        }
+        const foreignDialectTx = createManagedDbSession({
+          dialect: backend.dialect === 'mongo' ? 'oceanbase' : 'mongo',
+          datasource: 'log',
+          nativeTx: { engine: 'foreign-mock' }
+        }).session;
+        await expect(
+          repo.mergeBucketIncrements({ items: [], tx: foreignDialectTx })
+        ).rejects.toThrow(/dialect mismatch/i);
 
         // main DbSession 必须被拒绝（含空 items 短路路径）
         await runInTransaction(
@@ -793,7 +883,7 @@ describe('OpsPerfBucketRepository live contract (Phase 1A MongoDB shared mode)',
       });
 
       it('normalizes legacy nullish documents and warns-and-skips corrupted rows on read', async () => {
-        const dbNow = await getCurrentMongoServerTime(opsPerfBucketMongoCollection);
+        const dbNow = await getDbServerNow();
         const hour1 = alignToUtcHour(dbNow);
         const legacyId = new Types.ObjectId();
 
@@ -857,43 +947,88 @@ describe('OpsPerfBucketRepository live contract (Phase 1A MongoDB shared mode)',
 
         await ctx.insertRawRow({
           table: OpsPerfBucketCollectionName,
-          row: {
-            _id: legacyId,
-            schemaVersion: null,
-            domain: 'dataset.search',
-            granularity: '1h',
-            bucketTime: hour1,
-            expireAt: createFutureExpireAt(hour1),
-            dimKey: 'legacy_nulls',
-            dims: {
-              searchMode: 'legacyRemovedMode',
-              indexScale: null,
-              usingReRank: null,
-              usingExtension: null,
-              searchEngine: null
-            },
-            total: { count: 2, errorCount: null, sumMs: 200, maxMs: 120, hist: null },
-            stages: {
-              filter: null,
-              vectorRecall: { count: 1, errorCount: null, sumMs: 50, maxMs: 50, hist: null }
-            },
-            metrics: { pgHnswCount: null, rerankFallbackCount: 1 }
-          }
+          row:
+            backend.dialect === 'mongo'
+              ? {
+                  _id: legacyId,
+                  schemaVersion: null,
+                  domain: 'dataset.search',
+                  granularity: '1h',
+                  bucketTime: hour1,
+                  expireAt: createFutureExpireAt(hour1),
+                  dimKey: 'legacy_nulls',
+                  dims: {
+                    searchMode: 'legacyRemovedMode',
+                    indexScale: null,
+                    usingReRank: null,
+                    usingExtension: null,
+                    searchEngine: null
+                  },
+                  total: { count: 2, errorCount: null, sumMs: 200, maxMs: 120, hist: null },
+                  stages: {
+                    filter: null,
+                    vectorRecall: { count: 1, errorCount: null, sumMs: 50, maxMs: 50, hist: null }
+                  },
+                  metrics: { pgHnswCount: null, rerankFallbackCount: 1 }
+                }
+              : {
+                  _id: legacyId.toHexString(),
+                  schema_version: 1,
+                  domain: 'dataset.search',
+                  granularity: '1h',
+                  bucket_time: hour1,
+                  expire_at: createFutureExpireAt(hour1),
+                  dim_key: 'legacy_nulls',
+                  dim_search_mode: 'legacyRemovedMode',
+                  dim_index_scale: null,
+                  dims: JSON.stringify({
+                    searchMode: 'legacyRemovedMode',
+                    indexScale: null,
+                    usingReRank: null,
+                    usingExtension: null,
+                    searchEngine: null
+                  }),
+                  total: JSON.stringify({
+                    count: 2,
+                    errorCount: null,
+                    sumMs: 200,
+                    maxMs: 120,
+                    hist: null
+                  }),
+                  stages: JSON.stringify({
+                    filter: null,
+                    vectorRecall: { count: 1, errorCount: null, sumMs: 50, maxMs: 50, hist: null }
+                  }),
+                  metrics: JSON.stringify({ pgHnswCount: null, rerankFallbackCount: 1 })
+                }
         });
 
-        // 损坏记录：expireAt 为字符串（同索引前缀被查询命中后，由 parseRepoRows 隔离跳过）
+        // 损坏记录（同索引前缀被查询命中后，由 parseRepoRows 隔离跳过）
         await ctx.insertRawRow({
           table: OpsPerfBucketCollectionName,
-          row: {
-            _id: new Types.ObjectId(),
-            domain: 'dataset.search',
-            granularity: '1h',
-            bucketTime: hour1,
-            expireAt: hour1.toISOString(),
-            dimKey: 'corrupted_date',
-            dims: {},
-            total: { count: 1, errorCount: 0, sumMs: 10, maxMs: 10, hist: {} }
-          }
+          row:
+            backend.dialect === 'mongo'
+              ? {
+                  _id: new Types.ObjectId(),
+                  domain: 'dataset.search',
+                  granularity: '1h',
+                  bucketTime: hour1,
+                  expireAt: hour1.toISOString(),
+                  dimKey: 'corrupted_date',
+                  dims: {},
+                  total: { count: 1, errorCount: 0, sumMs: 10, maxMs: 10, hist: {} }
+                }
+              : {
+                  _id: createEntityId(),
+                  schema_version: 1,
+                  domain: 'dataset.search',
+                  granularity: '1h',
+                  bucket_time: hour1,
+                  expire_at: createFutureExpireAt(hour1),
+                  dim_key: 'corrupted_total',
+                  dims: JSON.stringify({}),
+                  total: JSON.stringify('corrupted-total-string')
+                }
         });
 
         const rows = await repo.findByDomainSince({
@@ -1042,68 +1177,116 @@ describe('OpsPerfBucketRepository separate log database, legacy index upgrade, e
     }
   });
 
-  it.each(['shared', 'separate'] as const)(
-    'routes to fallbackMongo in OceanBase hybrid mode (%s), runs { dialect: "mongo", datasource: "log" } tx, and rejects OceanBase DbSession',
-    async (logMode) => {
-      await runPhase1AHybridVerification({
-        collections: logMode === 'shared' ? [opsPerfBucketMongoCollection] : [],
-        logCollections: logMode === 'separate' ? [opsPerfBucketMongoCollection] : [],
-        logMode,
-        datasource: 'log',
-        verify: async ({ getOceanBaseTxCalls, assertRejectsOceanBaseTx }) => {
-          const repo = injectRepo(OpsPerfBucketRepoToken);
-          const hour1 = alignToUtcHour(
-            await getCurrentMongoServerTime(opsPerfBucketMongoCollection)
-          );
-          const entry = {
-            domain: 'dataset.embedding' as const,
-            granularity: '1h' as const,
-            bucketTime: hour1,
-            expireAt: createFutureExpireAt(hour1),
-            dimKey: `hybrid_${logMode}`,
-            dims: { model: 'text-embedding-3-small' },
-            total: { count: 1, errorCount: 0, sumMs: 50, maxMs: 50, hist: {} },
-            stages: {},
-            metrics: {}
-          };
-
-          await runInTransaction(
-            async (mongoLogTx) => repo.mergeBucketIncrements({ items: [entry], tx: mongoLogTx }),
-            { dialect: 'mongo', datasource: 'log' }
-          );
-          expect(getOceanBaseTxCalls()).toBe(0);
-          expect(
-            (await repo.findByDomainSince({ domain: 'dataset.embedding', startTime: hour1 })).map(
-              (b) => b.dimKey
-            )
-          ).toEqual([`hybrid_${logMode}`]);
-
-          await expect(
-            runInTransaction(
-              async (mongoLogTx) => {
-                await repo.mergeBucketIncrements({
-                  items: [{ ...entry, dimKey: `hybrid_rb_${logMode}` }],
-                  tx: mongoLogTx
-                });
-                throw new Error('simulated hybrid bucket tx failure');
-              },
-              { dialect: 'mongo', datasource: 'log' }
-            )
-          ).rejects.toThrow('simulated hybrid bucket tx failure');
-          expect(
-            (await repo.findByDomainSince({ domain: 'dataset.embedding', startTime: hour1 })).some(
-              (b) => b.dimKey === `hybrid_rb_${logMode}`
-            )
-          ).toBe(false);
-
-          await assertRejectsOceanBaseTx((obTx) =>
-            repo.mergeBucketIncrements({ items: [], tx: obTx })
-          );
-          await assertRejectsOceanBaseTx((obTx) =>
-            repo.findByDomainSince({ domain: 'dataset.embedding', startTime: hour1, tx: obTx })
-          );
-        }
-      });
+  it('routes reads, writes, and transactions exclusively to logDb under OceanBase logMode=separate and rejects foreign sessions', async () => {
+    const uri = process.env.FASTGPT_TEST_OCEANBASE_URI;
+    if (uri === undefined || uri.trim().length === 0) {
+      if (process.env.FASTGPT_TEST_REQUIRED_OCEANBASE === '1') {
+        throw new Error(
+          'FASTGPT_TEST_REQUIRED_OCEANBASE=1 requires FASTGPT_TEST_OCEANBASE_URI for separate logMode test'
+        );
+      }
+      return;
     }
-  );
+
+    const harness = await createOceanBaseTestHarness({
+      uri,
+      tables: [OpsPerfBucketTableName],
+      ddls: [],
+      logMode: 'separate'
+    });
+
+    try {
+      await sql.raw(OPS_PERF_BUCKET_OCEANBASE_DDL).execute(harness.logDb);
+
+      const mainTablesRes = await sql<{ cnt: string }>`
+        SELECT COUNT(*) AS \`cnt\`
+        FROM information_schema.tables
+        WHERE table_schema = DATABASE()
+          AND table_name = ${OpsPerfBucketTableName}
+      `.execute(harness.db);
+      expect(Number(mainTablesRes.rows[0]?.cnt ?? 0)).toBe(0);
+
+      const repo = injectRepo(OpsPerfBucketRepoToken);
+      const hour1 = alignToUtcHour(new Date());
+      const entry = {
+        domain: 'dataset.embedding' as const,
+        granularity: '1h' as const,
+        bucketTime: hour1,
+        expireAt: createFutureExpireAt(hour1),
+        dimKey: 'model=ob-separate',
+        dims: { model: 'ob-separate' },
+        total: { count: 1, errorCount: 0, sumMs: 50, maxMs: 50, hist: {} },
+        stages: {},
+        metrics: {}
+      };
+
+      await repo.mergeBucketIncrements({ items: [entry] });
+      const rowsInLog = await sql<{ _id: string }>`
+        SELECT \`_id\` FROM \`ops_perf_buckets\` WHERE \`dim_key\` = 'model=ob-separate'
+      `.execute(harness.logDb);
+      expect(rowsInLog.rows).toHaveLength(1);
+
+      await runInTransaction(
+        async (logTx) => {
+          expect(logTx.datasource).toBe('log');
+          await repo.mergeBucketIncrements({
+            items: [{ ...entry, dimKey: 'model=ob-sep-commit', dims: { model: 'ob-sep-commit' } }],
+            tx: logTx
+          });
+        },
+        { dialect: 'oceanbase', datasource: 'log' }
+      );
+      expect(
+        (await repo.findByDomainSince({ domain: 'dataset.embedding', startTime: hour1 })).map(
+          (b) => b.dimKey
+        )
+      ).toEqual(expect.arrayContaining(['model=ob-separate', 'model=ob-sep-commit']));
+
+      await expect(
+        runInTransaction(
+          async (logTx) => {
+            await repo.mergeBucketIncrements({
+              items: [{ ...entry, dimKey: 'model=ob-sep-rb', dims: { model: 'ob-sep-rb' } }],
+              tx: logTx
+            });
+            throw new Error('simulated ob separate bucket rollback');
+          },
+          { dialect: 'oceanbase', datasource: 'log' }
+        )
+      ).rejects.toThrow('simulated ob separate bucket rollback');
+      expect(
+        (await repo.findByDomainSince({ domain: 'dataset.embedding', startTime: hour1 })).some(
+          (b) => b.dimKey === 'model=ob-sep-rb'
+        )
+      ).toBe(false);
+
+      await runInTransaction(
+        async (mainTx) => {
+          expect(mainTx.datasource).toBe('main');
+          await expect(repo.mergeBucketIncrements({ items: [], tx: mainTx })).rejects.toThrow(
+            /datasource mismatch/i
+          );
+          await expect(
+            repo.findByDomainSince({ domain: 'dataset.embedding', startTime: hour1, tx: mainTx })
+          ).rejects.toThrow(/datasource mismatch/i);
+        },
+        { dialect: 'oceanbase', datasource: 'main' }
+      );
+
+      const foreignMongoSession = createManagedDbSession({
+        dialect: 'mongo',
+        datasource: 'log',
+        nativeTx: { engine: 'mongo-mock' }
+      }).session;
+      await expect(
+        repo.findByDomainSince({
+          domain: 'dataset.embedding',
+          startTime: hour1,
+          tx: foreignMongoSession
+        })
+      ).rejects.toThrow(/dialect mismatch/i);
+    } finally {
+      await harness.close();
+    }
+  }, 90_000);
 });
