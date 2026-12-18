@@ -12,11 +12,11 @@ import {
   WechatConnectionErrorSchema,
   type WechatConnectionErrorType
 } from '@fastgpt/global/support/outLink/type';
-import { DbUniqueConflictError, isDbTransientConflictError } from '../../../errors';
+import { DbUniqueConflictError } from '../../../errors';
 import { OceanBaseRepositoryBase } from '../../../oceanbase/base';
 import { dedupeNonEmptyStrings, PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
-import { createManagedDbSession, DEFAULT_MAX_CONFLICT_RETRIES } from '../../../transaction';
+import { runInTransaction } from '../../../transaction';
 import type { DbReadOptions, DbSession, DbWriteOptions } from '../../../types';
 import {
   ConfirmWechatBindingWriteSchema,
@@ -376,45 +376,13 @@ export class OceanBaseOutLinkRepository
     });
   }
 
-  private async runInRuntimeTx<T>(
+  private withAtomicTx<T>(
     tx: DbSession | undefined,
     fn: (session: DbSession) => Promise<T>
   ): Promise<T> {
-    if (tx !== undefined) {
-      return fn(tx);
-    }
-
-    const runner = this.runtime.getTransactionRunner();
-    const effectiveDatasource = this.runtime.resolveEffectiveDatasource(this.datasource);
-    let retries = 0;
-
-    while (true) {
-      let managed: ReturnType<typeof createManagedDbSession> | undefined;
-      try {
-        const result = await runner({
-          datasource: effectiveDatasource,
-          timeoutMs: 60_000,
-          execute: async (nativeTx) => {
-            managed?.dispose('aborted');
-            managed = createManagedDbSession({
-              dialect: this.runtime.dialect,
-              datasource: this.datasource,
-              nativeTx
-            });
-            return fn(managed.session);
-          }
-        });
-        await managed?.flushAfterCommit();
-        return result;
-      } catch (error) {
-        managed?.dispose('aborted');
-        if (isDbTransientConflictError(error) && retries < DEFAULT_MAX_CONFLICT_RETRIES) {
-          retries += 1;
-          continue;
-        }
-        throw error;
-      }
-    }
+    return tx !== undefined
+      ? fn(tx)
+      : runInTransaction(fn, { dialect: this.runtime.dialect, datasource: this.datasource });
   }
 
   async findByIdInTeam({
@@ -612,7 +580,7 @@ export class OceanBaseOutLinkRepository
     tx
   }: { appId: string; type: PublishChannelEnum } & DbWriteOptions): Promise<number> {
     const executor = this.readDb({ tx });
-    const normalizedAppId = this.normalizeId(appId);
+    const normalizedAppId = EntityIdStringSchema.parse(appId);
 
     const row = await executor
       .selectFrom(OutLinkTableName)
@@ -863,11 +831,11 @@ export class OceanBaseOutLinkRepository
     teamId: string;
     data: UpdateOutLinkWriteInput;
   } & DbWriteOptions): Promise<OutLinkShareIdDTO | null> {
+    const executor = this.db(tx);
     const parsed = UpdateOutLinkWriteSchema.parse(data);
     const normalizedId = this.tryNormalizeId(id);
     const normalizedTeamId = this.tryNormalizeId(teamId);
     if (normalizedId === null || normalizedTeamId === null) {
-      const _executor = this.db(tx);
       return null;
     }
 
@@ -944,18 +912,18 @@ export class OceanBaseOutLinkRepository
 
     if (Object.keys(updateFields).length === 0) {
       return this.readShareId({
-        executor: this.db(tx),
+        executor,
         id: normalizedId,
         teamId: normalizedTeamId
       });
     }
 
-    return this.runInRuntimeTx(tx, async (activeTx) => {
-      const executor = this.db(activeTx);
+    return this.withAtomicTx(tx, async (activeTx) => {
+      const txExecutor = this.db(activeTx);
       try {
         const res = await this.withUniqueConflict(
           () =>
-            executor
+            txExecutor
               .updateTable(OutLinkTableName)
               .set(updateFields)
               .where('_id', '=', normalizedId)
@@ -970,7 +938,7 @@ export class OceanBaseOutLinkRepository
         this.rethrowMappedUniqueConflict(error);
       }
 
-      return this.readShareId({ executor, id: normalizedId, teamId: normalizedTeamId });
+      return this.readShareId({ executor: txExecutor, id: normalizedId, teamId: normalizedTeamId });
     });
   }
 
@@ -984,11 +952,11 @@ export class OceanBaseOutLinkRepository
     teamId: string;
     data: UpdateMcpOutLinkWriteInput;
   } & DbWriteOptions): Promise<OutLinkShareIdDTO | null> {
+    const executor = this.db(tx);
     const parsed = UpdateMcpOutLinkWriteSchema.parse(data);
     const normalizedId = this.tryNormalizeId(id);
     const normalizedTeamId = this.tryNormalizeId(teamId);
     if (normalizedId === null || normalizedTeamId === null) {
-      const _executor = this.db(tx);
       return null;
     }
 
@@ -1019,18 +987,18 @@ export class OceanBaseOutLinkRepository
 
     if (Object.keys(updateFields).length === 0) {
       return this.readShareId({
-        executor: this.db(tx),
+        executor,
         id: normalizedId,
         teamId: normalizedTeamId,
         type: PublishChannelEnum.mcp
       });
     }
 
-    return this.runInRuntimeTx(tx, async (activeTx) => {
-      const executor = this.db(activeTx);
+    return this.withAtomicTx(tx, async (activeTx) => {
+      const txExecutor = this.db(activeTx);
       const res = await this.withUniqueConflict(
         () =>
-          executor
+          txExecutor
             .updateTable(OutLinkTableName)
             .set(updateFields)
             .where('_id', '=', normalizedId)
@@ -1044,7 +1012,7 @@ export class OceanBaseOutLinkRepository
       }
 
       return this.readShareId({
-        executor,
+        executor: txExecutor,
         id: normalizedId,
         teamId: normalizedTeamId,
         type: PublishChannelEnum.mcp
@@ -1059,7 +1027,7 @@ export class OceanBaseOutLinkRepository
     const _executor = this.db(tx);
     const parsed = UpsertPlaygroundOutLinkWriteSchema.parse(data);
 
-    await this.runInRuntimeTx(tx, async (activeTx) => {
+    await this.withAtomicTx(tx, async (activeTx) => {
       const executor = this.db(activeTx);
       const lockedRows = await this.selectForUpdate({
         tx: activeTx,

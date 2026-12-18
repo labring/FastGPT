@@ -1,16 +1,13 @@
 import type { Selectable } from 'kysely';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
-import {
-  DbTransactionConflictError,
-  isDbTransientConflictError,
-  isDbUniqueConflictError
-} from '../../../errors';
+import { DbTransactionConflictError, isDbUniqueConflictError } from '../../../errors';
 import { OceanBaseRepositoryBase } from '../../../oceanbase/base';
 import { clampQueryLimit } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
-import { createManagedDbSession, DEFAULT_MAX_CONFLICT_RETRIES } from '../../../transaction';
+import { runInTransaction } from '../../../transaction';
 import type { DbSession } from '../../../types';
 import {
+  AppTemplateIdReadSchema,
   AppTemplateMetaReadSchema,
   AppTemplateReadSchema,
   CreateAppTemplateWriteSchema,
@@ -166,45 +163,13 @@ export class OceanBaseAppTemplateRepository
     };
   }
 
-  private async runInRuntimeTx<T>(
+  private withAtomicTx<T>(
     tx: DbSession | undefined,
     fn: (session: DbSession) => Promise<T>
   ): Promise<T> {
-    if (tx !== undefined) {
-      return fn(tx);
-    }
-
-    const runner = this.runtime.getTransactionRunner();
-    const effectiveDatasource = this.runtime.resolveEffectiveDatasource(this.datasource);
-    let retries = 0;
-
-    while (true) {
-      let managed: ReturnType<typeof createManagedDbSession> | undefined;
-      try {
-        const result = await runner({
-          datasource: effectiveDatasource,
-          timeoutMs: 60_000,
-          execute: async (nativeTx) => {
-            managed?.dispose('aborted');
-            managed = createManagedDbSession({
-              dialect: this.runtime.dialect,
-              datasource: this.datasource,
-              nativeTx
-            });
-            return fn(managed.session);
-          }
-        });
-        await managed?.flushAfterCommit();
-        return result;
-      } catch (error) {
-        managed?.dispose('aborted');
-        if (isDbTransientConflictError(error) && retries < DEFAULT_MAX_CONFLICT_RETRIES) {
-          retries += 1;
-          continue;
-        }
-        throw error;
-      }
-    }
+    return tx !== undefined
+      ? fn(tx)
+      : runInTransaction(fn, { dialect: this.runtime.dialect, datasource: this.datasource });
   }
 
   private async loadTagsMap({
@@ -400,8 +365,12 @@ export class OceanBaseAppTemplateRepository
       }
 
       lastId = rows[rows.length - 1]?._id;
-      for (const row of rows) {
-        ids.push(row.template_id);
+      const parsedIds = this.parseList(
+        rows.map((row) => ({ templateId: row.template_id })),
+        AppTemplateIdReadSchema
+      );
+      for (const item of parsedIds) {
+        ids.push(item.templateId);
       }
 
       if (rows.length < batchSize) {
@@ -465,7 +434,7 @@ export class OceanBaseAppTemplateRepository
     const order = parsed.order ?? -1;
     const hasTags = parsed.tags !== undefined ? 1 : 0;
 
-    return this.runInRuntimeTx(tx, async (activeTx) => {
+    return this.withAtomicTx(tx, async (activeTx) => {
       const executor = this.db(activeTx);
       await this.withUniqueConflict(
         () =>
@@ -540,7 +509,7 @@ export class OceanBaseAppTemplateRepository
     const hasUnset = (field: AppTemplateUnsettableField) =>
       parsed.unsetFields?.includes(field) ?? false;
 
-    return this.runInRuntimeTx(tx, async (activeTx) => {
+    return this.withAtomicTx(tx, async (activeTx) => {
       const executor = this.db(activeTx);
       const lockedRows = await this.selectForUpdate({
         tx: activeTx,
@@ -692,7 +661,7 @@ export class OceanBaseAppTemplateRepository
       return;
     }
 
-    await this.runInRuntimeTx(tx, async (activeTx) => {
+    await this.withAtomicTx(tx, async (activeTx) => {
       const templateIdsToClearTags: string[] = [];
 
       for (const chunk of this.chunkBatch(parsed.items)) {
@@ -733,7 +702,7 @@ export class OceanBaseAppTemplateRepository
       return;
     }
 
-    await this.runInRuntimeTx(tx, async (activeTx) => {
+    await this.withAtomicTx(tx, async (activeTx) => {
       const executor = this.db(activeTx);
       const templateIdsToClearTags: string[] = [];
 
@@ -784,7 +753,7 @@ export class OceanBaseAppTemplateRepository
     input: Parameters<AppTemplateRepository['deleteByTemplateId']>[0]
   ): Promise<AppTemplateMetaRecord | null> {
     const _executor = this.db(input.tx);
-    return this.runInRuntimeTx(input.tx, async (activeTx) => {
+    return this.withAtomicTx(input.tx, async (activeTx) => {
       const executor = this.db(activeTx);
       const lockedRows = await this.selectForUpdate({
         tx: activeTx,
@@ -812,7 +781,7 @@ export class OceanBaseAppTemplateRepository
 
   async deleteByTag(input: Parameters<AppTemplateRepository['deleteByTag']>[0]): Promise<number> {
     const _executor = this.db(input.tx);
-    return this.runInRuntimeTx(input.tx, async (activeTx) => {
+    return this.withAtomicTx(input.tx, async (activeTx) => {
       const executor = this.db(activeTx);
       let totalDeleted = 0;
 

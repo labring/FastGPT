@@ -281,6 +281,39 @@ describe('OutLinkRepository OceanBase DDL & L0 SQL behavior', () => {
     }
 
     const cachedRepo = OutLinkRepoToken.resolveFactory('oceanbase')(getDbRuntime('oceanbase'));
+    await expect(
+      repo.updateById({
+        id,
+        teamId: id,
+        data: { name: '' },
+        tx: foreignMongoSession
+      })
+    ).rejects.toThrow(/DbSession dialect mismatch/);
+    await expect(
+      repo.updateMcpById({
+        id,
+        teamId: id,
+        data: { name: '' },
+        tx: foreignMongoSession
+      })
+    ).rejects.toThrow(/DbSession dialect mismatch/);
+    await expect(
+      repo.updateById({
+        id,
+        teamId: id,
+        data: { name: '' },
+        tx: logSession
+      })
+    ).rejects.toThrow(/datasource mismatch/i);
+    await expect(
+      repo.updateMcpById({
+        id,
+        teamId: id,
+        data: { name: '' },
+        tx: logSession
+      })
+    ).rejects.toThrow(/datasource mismatch/i);
+
     await closeDbRuntime();
     await expect(
       cachedRepo.countByAppAndType({ appId: id, type: PublishChannelEnum.share })
@@ -672,11 +705,24 @@ describe('OutLinkRepository dual-engine live contract (MongoDB + OceanBase/SeekD
         }
         expect(await repo.deleteById({ id: shareWithNullApp._id, teamId: teamId1 })).toBe(1);
 
-        // 限额按字段更新，空补丁和未传字段均保留原值。
+        // 限额按字段更新，空补丁和未传字段均保留原值；设置新 expiredTime 验证 ISO Date 往返，无 tx 非法 appId 必须 fail-closed
+        await expect(
+          repo.countByAppAndType({ appId: 'bad-id', type: PublishChannelEnum.share })
+        ).rejects.toThrow();
+
         const target = { id: shareLink._id, teamId: teamId1 };
-        await repo.updateById({ ...target, data: { limit: { QPM: 30 } } });
+        const renewedExpiry = new Date('2029-05-01T12:34:56.789Z');
+        await repo.updateById({
+          ...target,
+          data: { limit: { QPM: 30, expiredTime: renewedExpiry } }
+        });
         const edited = await repo.findByIdInTeam(target);
-        expect(edited?.limit).toEqual({ ...shareLink.limit, QPM: 30 });
+        expect(edited?.limit).toEqual({
+          ...shareLink.limit,
+          QPM: 30,
+          expiredTime: renewedExpiry
+        });
+        expect(edited?.limit?.expiredTime).toBeInstanceOf(Date);
         expect(edited?.name).toBe('Public Portal');
         expect(edited?.allowAnonymous).toBe(true);
         await repo.updateById({ ...target, data: { limit: {} } });

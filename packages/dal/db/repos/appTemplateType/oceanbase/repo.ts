@@ -1,11 +1,10 @@
 import z from 'zod';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
-import { isDbTransientConflictError } from '../../../errors';
 import { OceanBaseRepositoryBase } from '../../../oceanbase/base';
 import { clampQueryLimit } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
-import { createManagedDbSession, DEFAULT_MAX_CONFLICT_RETRIES } from '../../../transaction';
+import { runInTransaction } from '../../../transaction';
 import type { DbSession } from '../../../types';
 import {
   AppTemplateTypeReadSchema,
@@ -53,45 +52,13 @@ export class OceanBaseAppTemplateTypeRepository
     };
   }
 
-  private async runInRuntimeTx<T>(
+  private withAtomicTx<T>(
     tx: DbSession | undefined,
     fn: (session: DbSession) => Promise<T>
   ): Promise<T> {
-    if (tx !== undefined) {
-      return fn(tx);
-    }
-
-    const runner = this.runtime.getTransactionRunner();
-    const effectiveDatasource = this.runtime.resolveEffectiveDatasource(this.datasource);
-    let retries = 0;
-
-    while (true) {
-      let managed: ReturnType<typeof createManagedDbSession> | undefined;
-      try {
-        const result = await runner({
-          datasource: effectiveDatasource,
-          timeoutMs: 60_000,
-          execute: async (nativeTx) => {
-            managed?.dispose('aborted');
-            managed = createManagedDbSession({
-              dialect: this.runtime.dialect,
-              datasource: this.datasource,
-              nativeTx
-            });
-            return fn(managed.session);
-          }
-        });
-        await managed?.flushAfterCommit();
-        return result;
-      } catch (error) {
-        managed?.dispose('aborted');
-        if (isDbTransientConflictError(error) && retries < DEFAULT_MAX_CONFLICT_RETRIES) {
-          retries += 1;
-          continue;
-        }
-        throw error;
-      }
-    }
+    return tx !== undefined
+      ? fn(tx)
+      : runInTransaction(fn, { dialect: this.runtime.dialect, datasource: this.datasource });
   }
 
   async list(
@@ -181,7 +148,7 @@ export class OceanBaseAppTemplateTypeRepository
     const { tx, ...payload } = input;
     const parsed = UpsertAppTemplateTypeWriteSchema.parse(payload);
 
-    return this.runInRuntimeTx(tx, async (activeTx) => {
+    return this.withAtomicTx(tx, async (activeTx) => {
       // 未显式传 typeOrder 时仅在首次插入初始化为 0，避免系统启动初始化覆盖管理员排序。
       await this.upsertRow({
         values: {
@@ -217,7 +184,7 @@ export class OceanBaseAppTemplateTypeRepository
       return;
     }
 
-    await this.runInRuntimeTx(tx, async (activeTx) => {
+    await this.withAtomicTx(tx, async (activeTx) => {
       const executor = this.db(activeTx);
       for (const chunk of this.chunkBatch(parsed.types)) {
         for (const item of chunk) {

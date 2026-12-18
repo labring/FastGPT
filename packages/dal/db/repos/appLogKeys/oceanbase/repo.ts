@@ -11,17 +11,6 @@ import {
 } from '../repo.type';
 import { AppLogKeysTableName, type AppLogKeysDatabase } from './table';
 
-const parseJsonColumn = (value: unknown): unknown => {
-  if (typeof value !== 'string') {
-    return value;
-  }
-  try {
-    return JSON.parse(value);
-  } catch {
-    return value;
-  }
-};
-
 /** AppLogKeys 仓储的 OceanBase（Kysely + mysql2）策略实现。 */
 export class OceanBaseAppLogKeysRepository
   extends OceanBaseRepositoryBase<
@@ -69,10 +58,19 @@ export class OceanBaseAppLogKeysRepository
       return null;
     }
 
+    let rawLogKeys: unknown = row.log_keys;
+    if (typeof row.log_keys === 'string') {
+      try {
+        rawLogKeys = JSON.parse(row.log_keys);
+      } catch {
+        rawLogKeys = row.log_keys;
+      }
+    }
+
     return this.parseNullable({
       teamId: row.team_id,
       appId: row.app_id,
-      logKeys: parseJsonColumn(row.log_keys)
+      logKeys: rawLogKeys
     });
   }
 
