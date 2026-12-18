@@ -183,6 +183,14 @@ export const createModelHandle = (input: ModelSnapshot) => {
     if (!isEmptyModelValue(reference.model)) return modelsByName.get(reference.model!);
   };
 
+  const normalizeIdSet = (ids: ReadonlySet<string>): ReadonlySet<string> => {
+    const normalized = new Set<string>();
+    for (const id of ids) {
+      normalized.add(normalizeEntityId(id));
+    }
+    return normalized;
+  };
+
   /**
    * 获取各槽位有效默认模型 ID。
    * - 未传 `authorizedIds`：返回系统快照默认 ID；
@@ -190,8 +198,9 @@ export const createModelHandle = (input: ModelSnapshot) => {
    */
   const getDefaultModelIds = (authorizedIds?: ReadonlySet<string>): DefaultIdsBySlot => {
     if (!authorizedIds) return defaultIds;
+    const normalizedAuth = normalizeIdSet(authorizedIds);
     return resolveDefaultModelIds({
-      models: systemModels.filter((model) => authorizedIds.has(model.modelId)),
+      models: systemModels.filter((model) => normalizedAuth.has(normalizeEntityId(model.modelId))),
       configuredDefaults: effectiveConfiguredDefaults
     });
   };
@@ -236,7 +245,8 @@ export const createModelHandle = (input: ModelSnapshot) => {
       return rawConfigured as Result;
     }
 
-    if (isConfiguredValid && options.authorizedIds.has(rawConfigured.modelId)) {
+    const normalizedAuth = normalizeIdSet(options.authorizedIds);
+    if (isConfiguredValid && normalizedAuth.has(normalizeEntityId(rawConfigured.modelId))) {
       return rawConfigured as Result;
     }
     if (
@@ -255,8 +265,8 @@ export const createModelHandle = (input: ModelSnapshot) => {
       }
     }
 
-    const modelId = getDefaultModelIds(options.authorizedIds)[slot];
-    const model = modelId ? modelsById.get(modelId) : undefined;
+    const modelId = getDefaultModelIds(normalizedAuth)[slot];
+    const model = modelId ? modelsById.get(normalizeEntityId(modelId)) : undefined;
     if (model) return model as Result;
     if (isOptionalSlot) return undefined as Result;
     if (isConfiguredValid || resolvedDefaultIds[slot]) {
@@ -305,8 +315,11 @@ export const createModelHandle = (input: ModelSnapshot) => {
       }
       const model = resolve(reference);
       assertModelAvailable({ model, type: options?.type, vision: options?.vision });
-      if (options?.authorizedIds && !options.authorizedIds.has(model!.modelId)) {
-        throw new UserError(ModelErrEnum.unAuthModel);
+      if (options?.authorizedIds) {
+        const normalizedAuth = normalizeIdSet(options.authorizedIds);
+        if (!normalizedAuth.has(normalizeEntityId(model!.modelId))) {
+          throw new UserError(ModelErrEnum.unAuthModel);
+        }
       }
       return model as ModelByType[T];
     };
@@ -352,8 +365,14 @@ export const createModelHandle = (input: ModelSnapshot) => {
     getAllModels: () => snapshot.models,
     getActiveModels: () => activeModels,
     getSystemModels: () => systemModels,
-    getTeamModels: (tmbId?: string) =>
-      tmbId ? teamModels.filter((model) => model.tmbId === tmbId) : teamModels,
+    getTeamModels: (tmbId?: string) => {
+      if (!tmbId) return teamModels;
+      const normalizedTmbId = normalizeEntityId(tmbId);
+      return teamModels.filter(
+        (model) =>
+          typeof model.tmbId === 'string' && normalizeEntityId(model.tmbId) === normalizedTmbId
+      );
+    },
     defaultModels
   });
 };

@@ -657,7 +657,7 @@ describe('loadWorkflowSkillResources', () => {
     });
     await runWithResourceContext(resourceContext, async () => {
       const resources = await loadWorkflowSkillResources({
-        skillIds: [skillId, skillId],
+        skillIds: [skillId, skillId.toUpperCase()],
         tmbId: member.tmbId
       });
       expect(resources.map((skill) => String(skill._id))).toEqual([skillId]);

@@ -1,3 +1,5 @@
+import { createModelHandle } from '@fastgpt/service/core/ai/model/catalog/handle';
+import { AIModelDataSchema } from '@fastgpt/global/core/ai/model/schema';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AIModelCatalogRepoToken } from '@fastgpt/dal/db/repos/aiModelCatalog/repo';
@@ -34,6 +36,7 @@ import {
   updateModelOrder,
   updateModelStatus
 } from '@fastgpt/service/core/ai/model/service';
+import { updateSystemDefaultModels } from '@fastgpt/service/core/ai/model/default/service';
 import { modelStatusProbeRecordService } from '@fastgpt/service/core/ai/modelStatus/recordService';
 import * as auditUtil from '@fastgpt/service/support/user/audit/util';
 import {
@@ -665,6 +668,145 @@ describe('model lifecycle', () => {
     expect(stored?.deleteTime).toBeInstanceOf(Date);
     expect(stored).not.toHaveProperty('pendingChannelChanges');
     expect(proxy.remove).toHaveBeenCalledTimes(1);
+  });
+
+  it('normalizes uppercase 24-hex default model IDs in updateSystemDefaultModels and skips no-op audit diff', async () => {
+    const llm = await createModel({ ...owner, modelData: draft });
+    const audit = {
+      userId: new Types.ObjectId().toString(),
+      teamId: new Types.ObjectId().toString(),
+      tmbId: new Types.ObjectId().toString()
+    };
+    const addAuditSpy = vi.spyOn(auditUtil, 'addAuditLog').mockResolvedValue(undefined);
+    const resolveTmbSpy = vi
+      .spyOn(auditUtil, 'resolvePersistentAdminAuditTmbId')
+      .mockResolvedValue(audit.tmbId);
+    try {
+      await updateSystemDefaultModels({ llm: llm.modelId.toUpperCase() }, { audit });
+
+      const catalogRepo = injectRepo(AIModelCatalogRepoToken);
+      const saved = await catalogRepo.findSystemDefaultModelIds();
+      expect(saved.llm).toBe(llm.modelId);
+      expect(addAuditSpy).toHaveBeenCalledTimes(1);
+      expect(addAuditSpy).toHaveBeenCalledWith({
+        teamId: SYSTEM_ADMIN_AUDIT_TEAM_ID,
+        tmbId: audit.tmbId,
+        event: AdminAuditEventEnum.ADMIN_UPDATE_DEFAULT_MODEL,
+        params: { changes: [{ slot: 'llm', newName: 'Original' }] }
+      });
+
+      // 历史配置已是相同模型时，用不同大小写再次保存不应产生虚假变更审计
+      addAuditSpy.mockClear();
+      await connectionMongo.connection
+        .collection('ai_default_models')
+        .updateOne({}, { $set: { 'defaultModelIds.llm': llm.modelId.toUpperCase() } });
+      await updateSystemDefaultModels({ llm: llm.modelId }, { audit });
+      expect(addAuditSpy).not.toHaveBeenCalled();
+      expect((await catalogRepo.findSystemDefaultModelIds()).llm).toBe(llm.modelId);
+    } finally {
+      addAuditSpy.mockRestore();
+      resolveTmbSpy.mockRestore();
+    }
+  });
+
+  it('matches existing system models by normalized uppercase modelId in importSystemModels and rejects case-duplicate IDs', async () => {
+    const retained = await createModel({ ...owner, modelData: draft });
+    await insertResourcePermissionDoc({
+      resourceType: PerResourceTypeEnum.model,
+      resourceId: retained.modelId,
+      teamId: new Types.ObjectId(),
+      tmbId: new Types.ObjectId(),
+      permission: ReadPermissionVal
+    });
+    const audit = {
+      userId: new Types.ObjectId().toString(),
+      teamId: new Types.ObjectId().toString(),
+      tmbId: new Types.ObjectId().toString()
+    };
+    const addAuditSpy = vi.spyOn(auditUtil, 'addAuditLog').mockResolvedValue(undefined);
+    const resolveTmbSpy = vi
+      .spyOn(auditUtil, 'resolvePersistentAdminAuditTmbId')
+      .mockResolvedValue(audit.tmbId);
+
+    try {
+      await importSystemModels({
+        audit,
+        config: [{ ...draft, modelId: retained.modelId.toUpperCase(), model: 'upper-id-renamed' }]
+      });
+      expect(await countAIModelDocs({ deleteTime: null })).toBe(1);
+      expect((await findAIModelDocById(retained.modelId))?.model).toBe('upper-id-renamed');
+      expect(await countResourcePermissionDocs({ resourceId: retained.modelId })).toBe(1);
+      expect(addAuditSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          event: AdminAuditEventEnum.ADMIN_IMPORT_MODELS_JSON,
+          params: {
+            totalCount: 1,
+            createdCount: 0,
+            updatedCount: 1,
+            removedCount: 0,
+            renamedCount: 1
+          }
+        })
+      );
+
+      await expect(
+        importSystemModels({
+          config: [
+            { ...draft, modelId: retained.modelId, model: 'upper-id-renamed' },
+            { ...draft, modelId: retained.modelId.toUpperCase(), model: 'second-model' }
+          ]
+        })
+      ).rejects.toThrow(/Duplicate modelId/);
+    } finally {
+      addAuditSpy.mockRestore();
+      resolveTmbSpy.mockRestore();
+    }
+  });
+
+  it('normalizes uppercase 24-hex snapshot modelIds across createModelHandle authorized fallback, getModelData, and getTeamModels', () => {
+    const restrictedId = '65f000000000000000000101';
+    const fallbackId = '65f000000000000000000102';
+    const memberId = '65f000000000000000000103';
+    const upperRestrictedLlm = AIModelDataSchema.parse({
+      ...draft,
+      modelId: restrictedId.toUpperCase(),
+      model: 'upper-restricted',
+      config: { ...draft.config, vision: true }
+    });
+    const upperFallbackLlm = AIModelDataSchema.parse({
+      ...draft,
+      modelId: fallbackId.toUpperCase(),
+      model: 'upper-fallback',
+      config: { ...draft.config, vision: false }
+    });
+    const teamModel = AIModelDataSchema.parse({
+      ...draft,
+      modelId: '65f000000000000000000104',
+      model: 'member-team-llm',
+      scope: ModelScopeEnum.team,
+      tmbId: memberId
+    });
+    const handle = createModelHandle({
+      models: [upperRestrictedLlm, upperFallbackLlm, teamModel],
+      configuredDefaultModelIds: { llm: restrictedId.toUpperCase() },
+      revision: 1,
+      version: 'v-case'
+    });
+
+    const authLower = new Set([fallbackId]);
+    expect(handle.getDefaultModelIds(authLower).llm).toBe(upperFallbackLlm.modelId);
+    expect(handle.getDefaultModelData('llm', { authorizedIds: authLower }).modelId).toBe(
+      upperFallbackLlm.modelId
+    );
+    expect(
+      handle.getModelData(
+        { modelId: fallbackId },
+        { type: ModelTypeEnum.llm, authorizedIds: new Set([fallbackId.toUpperCase()]) }
+      ).modelId
+    ).toBe(upperFallbackLlm.modelId);
+    expect(handle.getTeamModels(memberId.toUpperCase()).map((m) => m.modelId)).toEqual([
+      teamModel.modelId
+    ]);
   });
 });
 
