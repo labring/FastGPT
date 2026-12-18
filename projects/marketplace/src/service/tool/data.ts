@@ -276,7 +276,11 @@ export const getToolList = async ({
     }
 
     return groupSortedIndexesByPlugin(indexes).flatMap((sortedIndexes) => {
-      const selected = selectMarketplacePluginIndex({ sortedIndexes, client });
+      const selected = selectMarketplacePluginIndex({
+        sortedIndexes,
+        client,
+        includeIncompatibleInLegacy
+      });
       return selected ? [selected] : [];
     });
   })();

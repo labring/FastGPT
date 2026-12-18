@@ -90,10 +90,12 @@ export const selectMarketplacePluginIndex = <
   T extends { version: string; engines?: PluginEnginesType }
 >({
   sortedIndexes,
-  client
+  client,
+  includeIncompatibleInLegacy = false
 }: {
   sortedIndexes: T[];
   client: MarketplaceClientVersionContext;
+  includeIncompatibleInLegacy?: boolean;
 }): SelectedMarketplacePluginIndex<T> | undefined => {
   if (sortedIndexes.length === 0) {
     return undefined;
@@ -123,7 +125,7 @@ export const selectMarketplacePluginIndex = <
     };
   }
 
-  if (client.mode === 'legacy') {
+  if (client.mode === 'legacy' && !includeIncompatibleInLegacy) {
     return undefined;
   }
 

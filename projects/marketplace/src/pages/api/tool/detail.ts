@@ -9,7 +9,7 @@ import {
   type GetMarketplaceToolDetailResponseType
 } from '@fastgpt/global/openapi/core/plugin/marketplace/api';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
-import { NextAPI } from '@/service/middleware/entry';
+import { MarketplaceHttpError, NextAPI } from '@/service/middleware/entry';
 
 export type ToolDetailQuery = GetMarketplaceToolDetailQueryType;
 export type ToolDetailBody = Record<string, never>;
@@ -17,7 +17,7 @@ export type ToolDetailResponse = GetMarketplaceToolDetailResponseType;
 
 async function handler(
   req: ApiRequestProps<ToolDetailBody, ToolDetailQuery>,
-  res: ApiResponseType<any>
+  _res: ApiResponseType<any>
 ): Promise<ToolDetailResponse> {
   const {
     query: { toolId, version, type }
@@ -35,8 +35,7 @@ async function handler(
   });
 
   if (tools.length < 1) {
-    res.status(404);
-    return Promise.reject('tool not found');
+    throw new MarketplaceHttpError(404, 'tool not found');
   }
 
   return MarketplaceToolDetailSchema.parse({

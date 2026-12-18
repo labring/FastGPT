@@ -269,14 +269,40 @@ describe('/api/tool/detail', () => {
   });
 
   it.each([{ toolId: 'tool-a', version: '9.9.9' }, { toolId: '/child' }])(
-    'rejects missing version or empty parent id without loading manifests: %o',
+    'rejects missing version or empty parent id with 404 without loading manifests: %o',
     async (query) => {
       const response = await requestRoute(query);
-      expect(response.status).toBe(500);
+      expect(response.status).toBe(404);
+      expect(response.body).toEqual({
+        code: 404,
+        message: 'tool not found'
+      });
       expect(s3Mocks.downloadBufferFromS3).not.toHaveBeenCalled();
       expect(downloadMocks.getDownloadCounts).not.toHaveBeenCalled();
     }
   );
+
+  it('returns 404 in legacy mode when requested tool has only incompatible versions', async () => {
+    modelMocks.find.mockImplementation(({ type, pluginId }: { type: string; pluginId: string }) => ({
+      lean: vi.fn().mockResolvedValue([
+        {
+          type,
+          pluginId,
+          version: '2.0.0',
+          etag: '2.0.0',
+          engines: { pluginServer: '>=99.0.0' }
+        }
+      ])
+    }));
+
+    const response = await requestRoute({ toolId: 'tool-incompat' });
+    expect(response.status).toBe(404);
+    expect(response.body).toEqual({
+      code: 404,
+      message: 'tool not found'
+    });
+    expect(s3Mocks.downloadBufferFromS3).not.toHaveBeenCalled();
+  });
 
   it('ends an OPTIONS request with CORS headers without querying plugins', async () => {
     const response = await requestRoute({ toolId: 'tool-a' }, 'OPTIONS');
