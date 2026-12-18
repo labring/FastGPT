@@ -1,25 +1,25 @@
+import { createHash } from 'node:crypto';
 import { sql, type Kysely, type RawBuilder } from 'kysely';
-import z from 'zod';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { AppLogTimespanEnum } from '@fastgpt/global/core/app/logs/constants';
-import { AppLogTimespanWriteSchema } from '@fastgpt/global/core/app/logs/type';
 import { ChatSourceEnum } from '@fastgpt/global/core/chat/constants';
 import { ChatSourceReadSchema } from '@fastgpt/global/core/chat/schema';
+import { isDbUniqueConflictError } from '../../../errors';
 import { OceanBaseRepositoryBase } from '../../../oceanbase/base';
+import { runInOceanBaseWriteTx } from '../../../oceanbase/helpers';
+import { clampQueryLimit, clampQueryOffset, dedupeNonEmptyStrings } from '../../../parse';
+import type { DbRuntime } from '../../../runtime';
+import type { DbReadOptions, DbWriteOptions } from '../../../types';
 import {
-  clampQueryLimit,
-  clampQueryOffset,
-  dedupeNonEmptyStrings,
-  PersistedDateSchema
-} from '../../../parse';
-import { getConfiguredDbRuntime, type DbRuntime } from '../../../runtime';
-import { runInTransaction } from '../../../transaction';
-import type { DbReadOptions, DbSession, DbWriteOptions } from '../../../types';
+  AppChatLogAggregateUsersArgsSchema,
+  AppChatLogGetChartAggregatesArgsSchema,
+  AppChatLogGetDashboardStatsArgsSchema,
+  EMPTY_APP_CHAT_LOG_TOTAL_STATS
+} from '../../_shared/appChatLog';
 import {
   APP_CHAT_LOG_MERGE_WINDOW_MS,
   AppChatLogDailyMetricReadSchema,
   AppChatLogDashboardBucketReadSchema,
-  AppChatLogDashboardGranularitySchema,
   AppChatLogReadSchema,
   AppChatLogRetentionBucketReadSchema,
   AppChatLogSourceCountBucketReadSchema,
@@ -44,37 +44,27 @@ import {
   type IncrementAppChatLogFeedbackWriteInput,
   type RecordAppChatLogRoundWriteInput
 } from '../repo.type';
-import { AppChatLogTableName, type AppChatLogsDatabase } from './table';
+import {
+  AppChatLogActiveChatUniqueKeyName,
+  AppChatLogTableName,
+  type AppChatLogsDatabase
+} from './table';
 
+const MAX_ACTIVE_CHAT_SLOT_ATTEMPTS = 4;
 const KNOWN_CHAT_SOURCE_VALUES = ChatSourceReadSchema.unwrap().options;
 
-const AggregateUsersArgsSchema = z.object({
-  dateStart: PersistedDateSchema,
-  dateEnd: PersistedDateSchema
-});
-
-const GetChartAggregatesArgsSchema = z.object({
-  dateStart: PersistedDateSchema,
-  dateEnd: PersistedDateSchema,
-  offsetMilliseconds: z.number().int(),
-  retentionOffsetMilliseconds: z.number().int(),
-  userTimespan: AppLogTimespanWriteSchema,
-  sourceTimespan: AppLogTimespanWriteSchema
-});
-
-const GetDashboardStatsArgsSchema = z.object({
-  startTime: PersistedDateSchema,
-  timezone: z.string().trim().min(1),
-  granularity: AppChatLogDashboardGranularitySchema.default('day')
-});
-
-const EMPTY_TOTAL_STATS: AppChatLogTotalStatsDTO = {
-  totalUsers: 0,
-  totalChats: 0,
-  totalPoints: 0,
-  totalInputTokens: 0,
-  totalOutputTokens: 0
-};
+const buildActiveChatKey = ({
+  teamId,
+  appId,
+  chatId
+}: {
+  teamId: string;
+  appId: string;
+  chatId: string;
+}): string =>
+  createHash('sha256')
+    .update(JSON.stringify([teamId, appId, chatId]))
+    .digest('hex');
 
 const escapeSqlLikePattern = (keyword: string): string => keyword.replace(/[\\%_]/g, '\\$&');
 
@@ -157,109 +147,161 @@ export class OceanBaseAppChatLogRepository
     });
   }
 
-  private async runInWriteTx<T>(
-    tx: DbSession | undefined,
-    db: Kysely<AppChatLogsDatabase>,
-    fn: (executor: Kysely<AppChatLogsDatabase>) => Promise<T>
-  ): Promise<T> {
-    if (tx !== undefined) {
-      return fn(db);
-    }
-    if (getConfiguredDbRuntime('oceanbase') === this.runtime) {
-      return runInTransaction((activeTx) => fn(this.db(activeTx)), {
-        dialect: 'oceanbase',
-        datasource: 'log'
-      });
-    }
-    return db.transaction().execute((trx) => fn(trx));
+  private async updateRoundMetricsById({
+    executor,
+    id,
+    parsed,
+    now
+  }: {
+    executor: Kysely<AppChatLogsDatabase>;
+    id: string;
+    parsed: ReturnType<typeof RecordAppChatLogRoundWriteSchema.parse>;
+    now: Date;
+  }): Promise<void> {
+    await executor
+      .updateTable(AppChatLogTableName)
+      .set({
+        chat_item_count: sql`COALESCE(\`chat_item_count\`, 0) + 1`,
+        error_count: sql`COALESCE(\`error_count\`, 0) + ${parsed.errorCountDelta}`,
+        total_points: sql`COALESCE(\`total_points\`, 0) + ${parsed.totalPointsDelta}`,
+        total_input_tokens: sql`COALESCE(\`total_input_tokens\`, 0) + ${parsed.totalInputTokensDelta}`,
+        total_output_tokens: sql`COALESCE(\`total_output_tokens\`, 0) + ${parsed.totalOutputTokensDelta}`,
+        total_response_time: sql`COALESCE(\`total_response_time\`, 0) + ${parsed.totalResponseTimeDelta}`,
+        update_time: now
+      })
+      .where('_id', '=', id)
+      .execute();
   }
 
   async recordChatRound({
     data,
     tx
   }: { data: RecordAppChatLogRoundWriteInput } & DbWriteOptions): Promise<void> {
-    const db = this.db(tx);
+    const initialDb = this.db(tx);
     const parsed = RecordAppChatLogRoundWriteSchema.parse(data);
     const now = parsed.now ?? new Date();
     const windowStart = new Date(now.getTime() - APP_CHAT_LOG_MERGE_WINDOW_MS);
     const normalizedTeamId = this.normalizeId(parsed.teamId);
     const normalizedAppId = this.normalizeId(parsed.appId);
+    const activeChatKey = buildActiveChatKey({
+      teamId: normalizedTeamId,
+      appId: normalizedAppId,
+      chatId: parsed.chatId
+    });
+    const publishSourceType =
+      parsed.publishSource !== undefined ? parsed.publishSource.type : parsed.source;
+    const publishSourceId =
+      parsed.publishSource?.id !== undefined ? this.normalizeId(parsed.publishSource.id) : null;
 
-    // 无唯一约束的 15 分钟滑动窗先加行锁定位并更新，未命中再核查首聊并插入，避免并发漏写或重插。
-    await this.runInWriteTx(tx, db, async (executor) => {
-      const activeRows = await executor
-        .selectFrom(AppChatLogTableName)
-        .select('_id')
-        .where('team_id', '=', normalizedTeamId)
-        .where('app_id', '=', normalizedAppId)
-        .where('chat_id', '=', parsed.chatId)
-        .where('update_time', '>=', windowStart)
-        .orderBy('update_time', 'desc')
-        .orderBy('_id', 'desc')
-        .limit(1)
-        .forUpdate()
-        .execute();
+    // 借助可空唯一槽位 active_chat_key 串行化同一会话 15 分钟滑动窗首写竞争：
+    // 窗口过期时同事务置空旧槽位再插入新桶，并发首写命中唯一冲突后回查锁行即可合并增量。
+    await runInOceanBaseWriteTx({
+      tx,
+      initialDb,
+      runtime: this.runtime,
+      datasource: this.datasource,
+      tableName: this.tableName,
+      fn: async (executor) => {
+        for (let attempt = 0; attempt < MAX_ACTIVE_CHAT_SLOT_ATTEMPTS; attempt += 1) {
+          const slotRows = await executor
+            .selectFrom(AppChatLogTableName)
+            .select(['_id', 'update_time'])
+            .where('active_chat_key', '=', activeChatKey)
+            .forUpdate()
+            .execute();
 
-      const activeRow = activeRows[0];
-      if (activeRow !== undefined) {
-        await executor
-          .updateTable(AppChatLogTableName)
-          .set({
-            chat_item_count: sql`COALESCE(\`chat_item_count\`, 0) + 1`,
-            error_count: sql`COALESCE(\`error_count\`, 0) + ${parsed.errorCountDelta}`,
-            total_points: sql`COALESCE(\`total_points\`, 0) + ${parsed.totalPointsDelta}`,
-            total_input_tokens: sql`COALESCE(\`total_input_tokens\`, 0) + ${parsed.totalInputTokensDelta}`,
-            total_output_tokens: sql`COALESCE(\`total_output_tokens\`, 0) + ${parsed.totalOutputTokensDelta}`,
-            total_response_time: sql`COALESCE(\`total_response_time\`, 0) + ${parsed.totalResponseTimeDelta}`,
-            update_time: now
-          })
-          .where('_id', '=', activeRow._id)
-          .execute();
-        return;
+          const slotRow = slotRows[0];
+          if (slotRow !== undefined) {
+            if (slotRow.update_time.getTime() >= windowStart.getTime()) {
+              await this.updateRoundMetricsById({ executor, id: slotRow._id, parsed, now });
+              return;
+            }
+            await executor
+              .updateTable(AppChatLogTableName)
+              .set({ active_chat_key: null })
+              .where('_id', '=', slotRow._id)
+              .execute();
+          } else {
+            const activeLegacyRows = await executor
+              .selectFrom(AppChatLogTableName)
+              .select('_id')
+              .where('team_id', '=', normalizedTeamId)
+              .where('app_id', '=', normalizedAppId)
+              .where('chat_id', '=', parsed.chatId)
+              .where('update_time', '>=', windowStart)
+              .orderBy('update_time', 'desc')
+              .orderBy('_id', 'desc')
+              .limit(1)
+              .forUpdate()
+              .execute();
+
+            const activeLegacyRow = activeLegacyRows[0];
+            if (activeLegacyRow !== undefined) {
+              await this.updateRoundMetricsById({
+                executor,
+                id: activeLegacyRow._id,
+                parsed,
+                now
+              });
+              return;
+            }
+          }
+
+          const existingPrior = await executor
+            .selectFrom(AppChatLogTableName)
+            .select('_id')
+            .where('team_id', '=', normalizedTeamId)
+            .where('app_id', '=', normalizedAppId)
+            .where('user_id', '=', parsed.userId)
+            .where('create_time', '<', now)
+            .limit(1)
+            .executeTakeFirst();
+
+          try {
+            await this.withUniqueConflict(() =>
+              executor
+                .insertInto(AppChatLogTableName)
+                .values({
+                  _id: createEntityId(),
+                  team_id: normalizedTeamId,
+                  app_id: normalizedAppId,
+                  chat_id: parsed.chatId,
+                  user_id: parsed.userId,
+                  active_chat_key: activeChatKey,
+                  publish_source_type: publishSourceType,
+                  publish_source_id: publishSourceId,
+                  source: parsed.source,
+                  source_name: parsed.sourceName ?? null,
+                  create_time: now,
+                  update_time: now,
+                  chat_item_count: 1,
+                  error_count: parsed.errorCountDelta,
+                  total_points: parsed.totalPointsDelta,
+                  total_input_tokens: parsed.totalInputTokensDelta,
+                  total_output_tokens: parsed.totalOutputTokensDelta,
+                  good_feedback_count: 0,
+                  bad_feedback_count: 0,
+                  total_response_time: parsed.totalResponseTimeDelta,
+                  is_first_chat: existingPrior === undefined ? 1 : 0
+                })
+                .execute()
+            );
+            return;
+          } catch (error) {
+            if (
+              attempt + 1 < MAX_ACTIVE_CHAT_SLOT_ATTEMPTS &&
+              isDbUniqueConflictError(error) &&
+              this.isUniqueConflictOnKey({
+                error,
+                keyNames: [AppChatLogActiveChatUniqueKeyName]
+              })
+            ) {
+              continue;
+            }
+            throw error;
+          }
+        }
       }
-
-      const existingPrior = await executor
-        .selectFrom(AppChatLogTableName)
-        .select('_id')
-        .where('team_id', '=', normalizedTeamId)
-        .where('app_id', '=', normalizedAppId)
-        .where('user_id', '=', parsed.userId)
-        .where('create_time', '<', now)
-        .limit(1)
-        .executeTakeFirst();
-
-      const publishSourceType =
-        parsed.publishSource !== undefined ? parsed.publishSource.type : parsed.source;
-      const publishSourceId =
-        parsed.publishSource?.id !== undefined ? this.normalizeId(parsed.publishSource.id) : null;
-
-      await this.withUniqueConflict(() =>
-        executor
-          .insertInto(AppChatLogTableName)
-          .values({
-            _id: createEntityId(),
-            team_id: normalizedTeamId,
-            app_id: normalizedAppId,
-            chat_id: parsed.chatId,
-            user_id: parsed.userId,
-            publish_source_type: publishSourceType,
-            publish_source_id: publishSourceId,
-            source: parsed.source,
-            source_name: parsed.sourceName ?? null,
-            create_time: now,
-            update_time: now,
-            chat_item_count: 1,
-            error_count: parsed.errorCountDelta,
-            total_points: parsed.totalPointsDelta,
-            total_input_tokens: parsed.totalInputTokensDelta,
-            total_output_tokens: parsed.totalOutputTokensDelta,
-            good_feedback_count: 0,
-            bad_feedback_count: 0,
-            total_response_time: parsed.totalResponseTimeDelta,
-            is_first_chat: existingPrior === undefined ? 1 : 0
-          })
-          .execute()
-      );
     });
   }
 
@@ -358,7 +400,7 @@ export class OceanBaseAppChatLogRepository
     useReadReplica
   }: AggregateAppChatLogUsersParams & DbReadOptions): Promise<AppChatLogUsersPageDTO> {
     const db = this.readDb({ tx, useReadReplica });
-    const parsedRange = AggregateUsersArgsSchema.parse({ dateStart, dateEnd });
+    const parsedRange = AppChatLogAggregateUsersArgsSchema.parse({ dateStart, dateEnd });
     const normalizedTeamId = this.tryNormalizeId(teamId);
     const normalizedAppId = this.tryNormalizeId(appId);
     if (
@@ -468,7 +510,7 @@ export class OceanBaseAppChatLogRepository
     const normalizedTeamId = this.tryNormalizeId(teamId);
     const normalizedAppId = this.tryNormalizeId(appId);
     if (normalizedTeamId === null || normalizedAppId === null) {
-      return { ...EMPTY_TOTAL_STATS };
+      return { ...EMPTY_APP_CHAT_LOG_TOTAL_STATS };
     }
 
     const [userRow, chatRow] = await this.runReadPair({
@@ -503,7 +545,7 @@ export class OceanBaseAppChatLogRepository
     if (chatRow === undefined) {
       return this.parseRow(
         {
-          ...EMPTY_TOTAL_STATS,
+          ...EMPTY_APP_CHAT_LOG_TOTAL_STATS,
           totalUsers
         },
         AppChatLogTotalStatsReadSchema
@@ -536,7 +578,7 @@ export class OceanBaseAppChatLogRepository
     useReadReplica
   }: GetAppChatLogChartAggregatesParams & DbReadOptions): Promise<AppChatLogChartAggregatesDTO> {
     const db = this.readDb({ tx, useReadReplica });
-    const parsedArgs = GetChartAggregatesArgsSchema.parse({
+    const parsedArgs = AppChatLogGetChartAggregatesArgsSchema.parse({
       dateStart,
       dateEnd,
       offsetMilliseconds,
@@ -802,7 +844,7 @@ export class OceanBaseAppChatLogRepository
     useReadReplica
   }: GetAppChatLogDashboardStatsParams & DbReadOptions): Promise<AppChatLogDashboardBucketDTO[]> {
     const db = this.readDb({ tx, useReadReplica });
-    const parsedArgs = GetDashboardStatsArgsSchema.parse({
+    const parsedArgs = AppChatLogGetDashboardStatsArgsSchema.parse({
       startTime,
       timezone,
       granularity

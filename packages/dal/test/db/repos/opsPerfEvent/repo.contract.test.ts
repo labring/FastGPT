@@ -359,6 +359,61 @@ describe('OpsPerfEventRepository live contract (MongoDB + OceanBase shared mode)
         expect(byResource.total).toBe(1);
         expect(byResource.list[0]?.reason).toBe('sample');
 
+        if (backend.dialect === 'oceanbase') {
+          // 清理前共存的过期主表及资源子表行均被 SQL expire_at > UTC_TIMESTAMP(3) 排除
+          const expiredEventId = createEntityId();
+          const expiredAt = new Date(dbNow.getTime() - 1_500);
+          await ctx.insertRawRow({
+            table: OpsPerfEventCollectionName,
+            row: {
+              _id: expiredEventId,
+              schema_version: 1,
+              domain: 'dataset.search',
+              create_time: new Date(baseTime.getTime() + 4000),
+              expire_at: expiredAt,
+              reason: 'error',
+              status: 'error',
+              team_id: null,
+              resource_ids: JSON.stringify([ds1]),
+              total_ms: 999,
+              dim_search_mode: 'embedding',
+              dim_index_scale: 'm_100k',
+              dims: JSON.stringify({
+                searchMode: 'embedding',
+                indexScale: 'm_100k',
+                usingReRank: false,
+                usingExtension: false,
+                searchEngine: 'pg'
+              }),
+              stages: JSON.stringify({}),
+              detail: JSON.stringify({})
+            }
+          });
+          await getObLogDb()
+            .insertInto(OpsPerfEventResourceTableName)
+            .values({
+              _id: createEntityId(),
+              event_id: expiredEventId,
+              domain: 'dataset.search',
+              create_time: new Date(baseTime.getTime() + 4000),
+              expire_at: expiredAt,
+              resource_id: ds1
+            })
+            .execute();
+
+          const activeByRes = await repo.findPage({
+            domain: 'dataset.search',
+            startTime: baseTime,
+            resourceId: ds1,
+            searchMode: 'embedding',
+            indexScale: 'm_100k',
+            pageNum: 1,
+            pageSize: 10
+          });
+          expect(activeByRes.total).toBe(1);
+          expect(activeByRes.list[0]?.reason).toBe('sample');
+        }
+
         const byReason = await repo.findPage({
           domain: 'dataset.search',
           startTime: baseTime,

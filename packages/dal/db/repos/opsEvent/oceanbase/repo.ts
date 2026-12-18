@@ -1,4 +1,4 @@
-import { sql } from 'kysely';
+import { sql, type SqlBool } from 'kysely';
 import type z from 'zod';
 import {
   MAX_OPS_EVENT_KEYWORD_LENGTH,
@@ -18,6 +18,7 @@ import {
 } from '@fastgpt/global/core/ai/sandbox/type';
 import { PaginationPageSizeLimit } from '@fastgpt/global/openapi/api';
 import { OceanBaseRepositoryBase } from '../../../oceanbase/base';
+import { parseOceanBaseJsonColumn } from '../../../oceanbase/helpers';
 import {
   clampQueryLimit,
   clampQueryOffset,
@@ -51,17 +52,6 @@ const OPS_EVENT_RETENTION_MS = OPS_EVENT_RETENTION_DAYS * 24 * 60 * 60 * 1000;
 const KNOWN_SPECIFIC_SANDBOX_ERROR_CATEGORIES = SandboxErrorCategoryValues.filter(
   (category) => category !== 'unknown'
 );
-
-const parseJsonColumn = (value: unknown): unknown => {
-  if (typeof value !== 'string') {
-    return value;
-  }
-  try {
-    return JSON.parse(value);
-  } catch {
-    return value;
-  }
-};
 
 const escapeSqlLikePattern = (keyword: string): string => keyword.replace(/[\\%_]/g, '\\$&');
 
@@ -102,7 +92,7 @@ const toReadCandidate = (row: SelectedOpsEventRow) => ({
   ...(row.user_id !== null ? { userId: row.user_id } : {}),
   message: row.message,
   ...(row.trace_id !== null ? { traceId: row.trace_id } : {}),
-  detail: parseJsonColumn(row.detail)
+  detail: parseOceanBaseJsonColumn(row.detail)
 });
 
 type OpsEventDomainQueryCodec<D extends OpsEventDomain> = {
@@ -237,7 +227,7 @@ export class OceanBaseOpsEventRepository
       ...(parsed.teamId !== undefined ? { teamId: parsed.teamId } : {}),
       ...(parsed.userId !== undefined ? { userId: parsed.userId } : {}),
       ...(parsed.traceId !== undefined ? { traceId: parsed.traceId } : {}),
-      detail: parseJsonColumn(detailJson)
+      detail: parseOceanBaseJsonColumn(detailJson)
     });
   }
 
@@ -256,6 +246,7 @@ export class OceanBaseOpsEventRepository
       .select(sql<string>`COUNT(*)`.as('total'))
       .where('domain', '=', validDomain)
       .where('created_at', '>=', validSince)
+      .where(sql<SqlBool>`\`expire_at\` > UTC_TIMESTAMP(3)`)
       .executeTakeFirst();
 
     return Number(row?.total ?? 0);
@@ -304,7 +295,8 @@ export class OceanBaseOpsEventRepository
       let query = db
         .selectFrom(OpsEventTableName)
         .where('domain', '=', validDomain)
-        .where('created_at', '>=', validSince);
+        .where('created_at', '>=', validSince)
+        .where(sql<SqlBool>`\`expire_at\` > UTC_TIMESTAMP(3)`);
 
       if (validLevel !== undefined) {
         query = query.where('level', '=', validLevel);
@@ -455,6 +447,7 @@ export class OceanBaseOpsEventRepository
       ])
       .where('domain', '=', validDomain)
       .where('resource_id', '=', trimmedResourceId)
+      .where(sql<SqlBool>`\`expire_at\` > UTC_TIMESTAMP(3)`)
       .orderBy('created_at', 'desc')
       .orderBy('_id', 'desc')
       .limit(safeLimit)

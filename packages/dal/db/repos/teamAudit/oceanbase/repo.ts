@@ -10,6 +10,7 @@ import {
   TeamSystemAuditEventList
 } from '@fastgpt/global/support/user/audit/constants';
 import { OceanBaseRepositoryBase } from '../../../oceanbase/base';
+import { parseOceanBaseJsonColumn } from '../../../oceanbase/helpers';
 import {
   clampQueryLimit,
   clampQueryOffset,
@@ -18,6 +19,7 @@ import {
 } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
+import { mapCollectionAuditResourceIds } from '../../_shared/teamAudit';
 import {
   AdminAuditLogReadSchema,
   CreateTeamAuditWriteSchema,
@@ -45,17 +47,6 @@ const ADMIN_AUDIT_EVENT_VALUES: readonly AdminAuditEventEnum[] = Object.values(A
 const ADMIN_AUDIT_EVENT_SET = new Set<string>(ADMIN_AUDIT_EVENT_VALUES);
 const TEAM_SYSTEM_AUDIT_EVENT_SET = new Set<string>(TeamSystemAuditEventList);
 
-const parseJsonColumn = (value: unknown): unknown => {
-  if (typeof value !== 'string') {
-    return value;
-  }
-  try {
-    return JSON.parse(value);
-  } catch {
-    return value;
-  }
-};
-
 type SelectedTeamAuditRow = {
   _id: string;
   team_id: string;
@@ -78,8 +69,8 @@ const toReadCandidate = (row: SelectedTeamAuditRow) => ({
   scope: row.scope,
   timestamp: row.timestamp,
   event: row.event,
-  resources: parseJsonColumn(row.resources),
-  metadata: parseJsonColumn(row.metadata)
+  resources: parseOceanBaseJsonColumn(row.resources),
+  metadata: parseOceanBaseJsonColumn(row.metadata)
 });
 
 const toArchiveReadCandidate = (row: SelectedTeamAuditArchiveRow) => {
@@ -88,7 +79,7 @@ const toArchiveReadCandidate = (row: SelectedTeamAuditArchiveRow) => {
       ? {}
       : row.resources_json_type === 'NULL'
         ? { resources: null }
-        : { resources: parseJsonColumn(row.resources) };
+        : { resources: parseOceanBaseJsonColumn(row.resources) };
 
   return {
     _id: row._id,
@@ -98,7 +89,7 @@ const toArchiveReadCandidate = (row: SelectedTeamAuditArchiveRow) => {
     timestamp: row.timestamp,
     event: row.event,
     ...resourcesEntry,
-    metadata: parseJsonColumn(row.metadata)
+    metadata: parseOceanBaseJsonColumn(row.metadata)
   };
 };
 
@@ -184,7 +175,12 @@ export class OceanBaseTeamAuditRepository
       scope: parsed.scope === 'system' ? 'system' : (parsed.scope ?? null),
       timestamp: parsed.timestamp ?? new Date(),
       event: parsed.event,
-      resources: parsed.resources !== undefined ? JSON.stringify(parsed.resources) : null,
+      resources:
+        parsed.resources !== undefined
+          ? JSON.stringify(
+              mapCollectionAuditResourceIds(parsed.resources, (id) => this.normalizeId(id))
+            )
+          : null,
       metadata: parsed.metadata !== undefined ? JSON.stringify(parsed.metadata) : null
     };
   }
@@ -317,8 +313,10 @@ export class OceanBaseTeamAuditRepository
       scope: row.scope,
       timestamp: row.timestamp,
       event: row.event,
-      resources: typeof row.resources === 'string' ? parseJsonColumn(row.resources) : undefined,
-      metadata: typeof row.metadata === 'string' ? parseJsonColumn(row.metadata) : undefined
+      resources:
+        typeof row.resources === 'string' ? parseOceanBaseJsonColumn(row.resources) : undefined,
+      metadata:
+        typeof row.metadata === 'string' ? parseOceanBaseJsonColumn(row.metadata) : undefined
     });
   }
 
@@ -329,22 +327,14 @@ export class OceanBaseTeamAuditRepository
     items: readonly CreateTeamAuditWriteInput[];
     tx?: DbSession;
   }): Promise<void> {
-    const db = this.db(tx);
+    // 即使 items 为空，仍先经 insertChunked 首行校验运行时与 tx 会话一致性。
+    await this.insertChunked({ rows: [], tx });
     if (items.length === 0) {
       return;
     }
 
     const rows = items.map((item) => this.buildInsertRow(CreateTeamAuditWriteSchema.parse(item)));
-    for (const chunk of this.chunkBatch(rows)) {
-      await this.withUniqueConflict(
-        () =>
-          db
-            .insertInto(TeamAuditTableName)
-            .values([...chunk])
-            .execute(),
-        { table: TeamAuditTableName }
-      );
-    }
+    await this.insertChunked({ rows, tx });
   }
 
   async deleteByTeam({ teamId, tx }: { teamId: string; tx?: DbSession }): Promise<number> {

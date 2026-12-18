@@ -1,6 +1,7 @@
-import { sql } from 'kysely';
+import { sql, type SqlBool } from 'kysely';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { OceanBaseRepositoryBase } from '../../../oceanbase/base';
+import { parseOceanBaseJsonColumn } from '../../../oceanbase/helpers';
 import { dedupeNonEmptyStrings } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
@@ -13,17 +14,6 @@ import {
 } from '../repo.type';
 import { LLMRequestRecordTableName, type LLMRequestRecordsDatabase } from './table';
 
-const parseJsonColumn = (value: unknown): unknown => {
-  if (typeof value !== 'string') {
-    return value;
-  }
-  try {
-    return JSON.parse(value);
-  } catch {
-    return value;
-  }
-};
-
 type SelectedLLMRequestRecordRow = {
   _id: string;
   team_id: string;
@@ -32,21 +22,17 @@ type SelectedLLMRequestRecordRow = {
   response: unknown;
   created_at: Date | null;
   expired_time: Date | null;
-  __dbNow: Date;
 };
 
 const toReadCandidate = (row: SelectedLLMRequestRecordRow) => ({
   _id: row._id,
   teamId: row.team_id,
   requestId: row.request_id,
-  body: parseJsonColumn(row.body),
-  response: parseJsonColumn(row.response),
+  body: parseOceanBaseJsonColumn(row.body),
+  response: parseOceanBaseJsonColumn(row.response),
   ...(row.created_at !== null ? { createdAt: row.created_at } : {}),
   ...(row.expired_time !== null ? { expiredTime: row.expired_time } : {})
 });
-
-const isExpiredAtDbNow = (expiredTime: Date | undefined, dbNow: Date): boolean =>
-  expiredTime !== undefined && expiredTime.getTime() <= dbNow.getTime();
 
 /** LLMRequestRecord 仓储的 OceanBase 策略实现（路由至 `log` 数据源）。 */
 export class OceanBaseLLMRequestRecordRepository
@@ -111,31 +97,16 @@ export class OceanBaseLLMRequestRecordRepository
 
     const row = await db
       .selectFrom(LLMRequestRecordTableName)
-      .select([
-        '_id',
-        'team_id',
-        'request_id',
-        'body',
-        'response',
-        'created_at',
-        'expired_time',
-        sql<Date>`UTC_TIMESTAMP(3)`.as('__dbNow')
-      ])
+      .select(['_id', 'team_id', 'request_id', 'body', 'response', 'created_at', 'expired_time'])
       .where('team_id', '=', normalizedTeamId)
       .where('request_id', '=', requestId)
+      .where((eb) =>
+        eb.or([eb('expired_time', 'is', null), sql<SqlBool>`\`expired_time\` > UTC_TIMESTAMP(3)`])
+      )
       .limit(1)
       .executeTakeFirst();
 
-    if (row === undefined) {
-      return null;
-    }
-
-    // 先执行 ReadSchema 校验再按同次查询投影的数据库 UTC 时钟过滤过期，确保损坏字段仍 fail-fast。
-    const parsed = this.parseNullable(toReadCandidate(row));
-    if (parsed !== null && isExpiredAtDbNow(parsed.expiredTime, row.__dbNow)) {
-      return null;
-    }
-    return parsed;
+    return this.parseNullable(row !== undefined ? toReadCandidate(row) : undefined);
   }
 
   async findByTeamAndRequestIds({
@@ -164,18 +135,12 @@ export class OceanBaseLLMRequestRecordRepository
     for (const chunk of this.chunkBatch(uniqueRequestIds)) {
       const chunkRows = await db
         .selectFrom(LLMRequestRecordTableName)
-        .select([
-          '_id',
-          'team_id',
-          'request_id',
-          'body',
-          'response',
-          'created_at',
-          'expired_time',
-          sql<Date>`UTC_TIMESTAMP(3)`.as('__dbNow')
-        ])
+        .select(['_id', 'team_id', 'request_id', 'body', 'response', 'created_at', 'expired_time'])
         .where('team_id', '=', normalizedTeamId)
         .where('request_id', 'in', [...chunk])
+        .where((eb) =>
+          eb.or([eb('expired_time', 'is', null), sql<SqlBool>`\`expired_time\` > UTC_TIMESTAMP(3)`])
+        )
         .orderBy('request_id', 'asc')
         .execute();
       rows.push(...chunkRows);
@@ -183,13 +148,6 @@ export class OceanBaseLLMRequestRecordRepository
 
     rows.sort((a, b) => (a.request_id < b.request_id ? -1 : a.request_id > b.request_id ? 1 : 0));
 
-    const activeRecords: LLMRequestRecordDTO[] = [];
-    for (const row of rows) {
-      const [parsed] = this.parseList([toReadCandidate(row)]);
-      if (parsed !== undefined && !isExpiredAtDbNow(parsed.expiredTime, row.__dbNow)) {
-        activeRecords.push(parsed);
-      }
-    }
-    return activeRecords;
+    return this.parseList(rows.map(toReadCandidate));
   }
 }

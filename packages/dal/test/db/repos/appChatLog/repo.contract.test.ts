@@ -499,6 +499,138 @@ describe('AppChatLogRepository live contract (MongoDB + OceanBase shared mode)',
           totalPoints: 3,
           isFirstChat: false
         });
+
+        // 5. OceanBase 下两个独立事务并发首次写入同一 (teamId, appId, chatId) 仅建 1 行且精确累加计数；跨 15 分钟窗口并发滚动亦收敛为 1 个新活跃桶
+        const raceTime0 = new Date(expiredNow.getTime() + 60 * 60 * 1000);
+        if (backend.dialect === 'oceanbase') {
+          const raceAppId = createEntityId();
+          await Promise.all([
+            runInTransaction(
+              (tx) =>
+                repo.recordChatRound({
+                  data: {
+                    teamId,
+                    appId: raceAppId,
+                    chatId: 'race-chat-1',
+                    userId: 'race-user-1',
+                    source: ChatSourceEnum.online,
+                    now: raceTime0,
+                    totalPointsDelta: 2,
+                    totalInputTokensDelta: 10
+                  },
+                  tx
+                }),
+              { dialect: 'oceanbase', datasource: 'log' }
+            ),
+            runInTransaction(
+              (tx) =>
+                repo.recordChatRound({
+                  data: {
+                    teamId,
+                    appId: raceAppId,
+                    chatId: 'race-chat-1',
+                    userId: 'race-user-1',
+                    source: ChatSourceEnum.online,
+                    now: raceTime0,
+                    totalPointsDelta: 3,
+                    totalInputTokensDelta: 20
+                  },
+                  tx
+                }),
+              { dialect: 'oceanbase', datasource: 'log' }
+            )
+          ]);
+          const raceRolloverTime = new Date(
+            raceTime0.getTime() + APP_CHAT_LOG_MERGE_WINDOW_MS + 5_000
+          );
+          await Promise.all([
+            runInTransaction(
+              (tx) =>
+                repo.recordChatRound({
+                  data: {
+                    teamId,
+                    appId: raceAppId,
+                    chatId: 'race-chat-1',
+                    userId: 'race-user-1',
+                    source: ChatSourceEnum.online,
+                    now: raceRolloverTime,
+                    totalPointsDelta: 4
+                  },
+                  tx
+                }),
+              { dialect: 'oceanbase', datasource: 'log' }
+            ),
+            runInTransaction(
+              (tx) =>
+                repo.recordChatRound({
+                  data: {
+                    teamId,
+                    appId: raceAppId,
+                    chatId: 'race-chat-1',
+                    userId: 'race-user-1',
+                    source: ChatSourceEnum.online,
+                    now: raceRolloverTime,
+                    totalPointsDelta: 6
+                  },
+                  tx
+                }),
+              { dialect: 'oceanbase', datasource: 'log' }
+            )
+          ]);
+          const raceRows = await getObLogDb()
+            .selectFrom(AppChatLogTableName)
+            .select(['_id', 'chat_item_count', 'is_first_chat', 'total_points'])
+            .where('team_id', '=', teamId)
+            .where('app_id', '=', raceAppId)
+            .orderBy('create_time', 'asc')
+            .execute();
+          expect(raceRows).toHaveLength(2);
+          expect(raceRows[0]?.chat_item_count).toBe(2);
+          expect(raceRows[1]?.chat_item_count).toBe(2);
+          const raceStats = await repo.getTotalStats({ teamId, appId: raceAppId });
+          expect(raceStats.totalUsers).toBe(1);
+          expect(raceStats.totalChats).toBe(4);
+          expect(raceStats.totalPoints).toBe(15);
+        }
+
+        // 6. >255 字符共享前缀的合法 outLinkUid 无损存储、独立分组计数与首聊判定
+        const longPrefix = 'outlink-'.padEnd(250, 'x');
+        const longUidA = `${longPrefix}-alpha-suffix`;
+        const longUidB = `${longPrefix}-beta-suffix`;
+        expect(longUidA.length).toBeGreaterThan(255);
+        expect(longUidB.length).toBeGreaterThan(255);
+        const longAppId = createEntityId();
+        await repo.recordChatRound({
+          data: {
+            teamId,
+            appId: longAppId,
+            chatId: 'long-uid-chat-a',
+            userId: longUidA,
+            source: ChatSourceEnum.share,
+            now: raceTime0,
+            totalPointsDelta: 1
+          }
+        });
+        await repo.recordChatRound({
+          data: {
+            teamId,
+            appId: longAppId,
+            chatId: 'long-uid-chat-b',
+            userId: longUidB,
+            source: ChatSourceEnum.share,
+            now: new Date(raceTime0.getTime() + 1_000),
+            totalPointsDelta: 2
+          }
+        });
+        const longUsersPage = await repo.aggregateUsers({
+          teamId,
+          appId: longAppId,
+          dateStart: new Date(raceTime0.getTime() - 60_000),
+          dateEnd: new Date(raceTime0.getTime() + 60_000)
+        });
+        expect(longUsersPage.total).toBe(2);
+        expect(longUsersPage.list.map((u) => u.userId).sort()).toEqual([longUidA, longUidB].sort());
+        expect((await repo.getTotalStats({ teamId, appId: longAppId })).totalUsers).toBe(2);
       });
 
       it('increments latest bucket feedback by createTime/_id order, skips zero delta, and deletes scoped by app', async () => {

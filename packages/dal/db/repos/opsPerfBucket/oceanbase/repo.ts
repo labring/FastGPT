@@ -1,4 +1,4 @@
-import type { Kysely } from 'kysely';
+import { sql, type Kysely, type SqlBool } from 'kysely';
 import type z from 'zod';
 import type { OpsPerfDomain } from '@fastgpt/global/common/opsPerf/constants';
 import {
@@ -9,9 +9,9 @@ import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { isDbUniqueConflictError } from '../../../errors';
 import { OceanBaseRepositoryBase } from '../../../oceanbase/base';
+import { parseOceanBaseJsonColumn, runInOceanBaseWriteTx } from '../../../oceanbase/helpers';
 import { PersistedDateSchema } from '../../../parse';
-import { getConfiguredDbRuntime, type DbRuntime } from '../../../runtime';
-import { runInTransaction } from '../../../transaction';
+import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
   MergeOpsPerfBucketItemWriteSchema,
@@ -29,7 +29,7 @@ import {
 
 type ParsedMergeBucketItem = z.output<typeof MergeOpsPerfBucketItemWriteSchema>;
 
-type StageStatsAccumulator = {
+type TotalStatsAccumulator = {
   count: number;
   errorCount: number;
   sumMs: number;
@@ -37,47 +37,79 @@ type StageStatsAccumulator = {
   hist: Record<string, number>;
 };
 
-const SAFE_OBJ_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-
-const parseJsonColumn = (value: unknown): unknown => {
-  if (typeof value !== 'string') {
-    return value;
-  }
-  try {
-    return JSON.parse(value);
-  } catch {
-    return value;
-  }
+type StageStatsAccumulator = {
+  count: number;
+  errorCount: number;
+  sumMs: number;
+  maxMs: number;
+  hist?: Record<string, number>;
 };
+
+const SAFE_OBJ_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 const readFiniteNum = (value: unknown): number =>
   typeof value === 'number' && Number.isFinite(value) ? value : 0;
+
+const collectSafeExistingHist = (rawHist: unknown): Record<string, number> | undefined => {
+  if (!isPlainRecord(rawHist)) {
+    return undefined;
+  }
+  const copied: Record<string, number> = {};
+  for (const [key, val] of Object.entries(rawHist)) {
+    if (!SAFE_OBJ_KEYS.has(key) && typeof val === 'number' && Number.isFinite(val)) {
+      copied[key] = val;
+    }
+  }
+  return copied;
+};
+
+const mergeHistIncrements = (
+  existingRawHist: unknown,
+  deltaHist: Record<string, number>,
+  alwaysInclude: boolean
+): Record<string, number> | undefined => {
+  const existingHist = collectSafeExistingHist(existingRawHist);
+  const hasPositiveDelta = Object.entries(deltaHist).some(
+    ([key, val]) => !SAFE_OBJ_KEYS.has(key) && val > 0
+  );
+  if (!alwaysInclude && existingHist === undefined && !hasPositiveDelta) {
+    return undefined;
+  }
+  const merged: Record<string, number> = existingHist ? { ...existingHist } : {};
+  for (const [key, val] of Object.entries(deltaHist)) {
+    if (!SAFE_OBJ_KEYS.has(key) && val > 0) {
+      merged[key] = (merged[key] ?? 0) + val;
+    }
+  }
+  return merged;
+};
+
+const mergeTotalStats = (
+  existingRaw: unknown,
+  delta: ParsedMergeBucketItem['total']
+): TotalStatsAccumulator => {
+  const existing = isPlainRecord(existingRaw) ? existingRaw : {};
+  return {
+    count: readFiniteNum(existing.count) + delta.count,
+    errorCount: readFiniteNum(existing.errorCount) + delta.errorCount,
+    sumMs: readFiniteNum(existing.sumMs) + delta.sumMs,
+    maxMs: Math.max(readFiniteNum(existing.maxMs), delta.maxMs),
+    hist: mergeHistIncrements(existing.hist, delta.hist, true)!
+  };
+};
 
 const mergeStageStats = (
   existingRaw: unknown,
   delta: ParsedMergeBucketItem['total']
 ): StageStatsAccumulator => {
   const existing = isPlainRecord(existingRaw) ? existingRaw : {};
-  const existingHistRaw = isPlainRecord(existing.hist) ? existing.hist : {};
-  const mergedHist: Record<string, number> = {};
-
-  for (const [key, val] of Object.entries(existingHistRaw)) {
-    if (!SAFE_OBJ_KEYS.has(key) && typeof val === 'number' && Number.isFinite(val)) {
-      mergedHist[key] = val;
-    }
-  }
-  for (const [key, val] of Object.entries(delta.hist)) {
-    if (!SAFE_OBJ_KEYS.has(key) && val > 0) {
-      mergedHist[key] = (mergedHist[key] ?? 0) + val;
-    }
-  }
-
+  const mergedHist = mergeHistIncrements(existing.hist, delta.hist, false);
   return {
     count: readFiniteNum(existing.count) + delta.count,
     errorCount: readFiniteNum(existing.errorCount) + delta.errorCount,
     sumMs: readFiniteNum(existing.sumMs) + delta.sumMs,
     maxMs: Math.max(readFiniteNum(existing.maxMs), delta.maxMs),
-    hist: mergedHist
+    ...(mergedHist !== undefined ? { hist: mergedHist } : {})
   };
 };
 
@@ -90,20 +122,13 @@ const mergeStages = (
 
   for (const [key, stageVal] of Object.entries(existing)) {
     if (!SAFE_OBJ_KEYS.has(key) && isPlainRecord(stageVal)) {
-      const existingHist: Record<string, number> = {};
-      if (isPlainRecord(stageVal.hist)) {
-        for (const [hk, hv] of Object.entries(stageVal.hist)) {
-          if (!SAFE_OBJ_KEYS.has(hk) && typeof hv === 'number' && Number.isFinite(hv)) {
-            existingHist[hk] = hv;
-          }
-        }
-      }
+      const existingHist = collectSafeExistingHist(stageVal.hist);
       result[key] = {
         count: readFiniteNum(stageVal.count),
         errorCount: readFiniteNum(stageVal.errorCount),
         sumMs: readFiniteNum(stageVal.sumMs),
         maxMs: readFiniteNum(stageVal.maxMs),
-        hist: existingHist
+        ...(existingHist !== undefined ? { hist: existingHist } : {})
       };
     }
   }
@@ -142,7 +167,7 @@ const mergeMetrics = (
 type AggregatedBucketEntry = {
   sortKey: string;
   firstItem: ParsedMergeBucketItem;
-  total: StageStatsAccumulator;
+  total: TotalStatsAccumulator;
   stages: Record<string, StageStatsAccumulator>;
   metrics: Record<string, number>;
 };
@@ -157,12 +182,12 @@ const aggregateBucketItems = (items: readonly ParsedMergeBucketItem[]): Aggregat
       byKey.set(sortKey, {
         sortKey,
         firstItem: item,
-        total: mergeStageStats(undefined, item.total),
+        total: mergeTotalStats(undefined, item.total),
         stages: mergeStages(undefined, item.stages),
         metrics: mergeMetrics(undefined, item.metrics)
       });
     } else {
-      existing.total = mergeStageStats(existing.total, item.total);
+      existing.total = mergeTotalStats(existing.total, item.total);
       existing.stages = mergeStages(existing.stages, item.stages);
       existing.metrics = mergeMetrics(existing.metrics, item.metrics);
     }
@@ -196,23 +221,6 @@ export class OceanBaseOpsPerfBucketRepository
     });
   }
 
-  private async runInWriteTx<T>(
-    tx: DbSession | undefined,
-    db: Kysely<OpsPerfBucketsDatabase>,
-    fn: (executor: Kysely<OpsPerfBucketsDatabase>) => Promise<T>
-  ): Promise<T> {
-    if (tx !== undefined) {
-      return fn(db);
-    }
-    if (getConfiguredDbRuntime('oceanbase') === this.runtime) {
-      return runInTransaction((activeTx) => fn(this.db(activeTx)), {
-        dialect: 'oceanbase',
-        datasource: 'log'
-      });
-    }
-    return db.transaction().execute((trx) => fn(trx));
-  }
-
   private async lockAndMergeExistingBucket(
     executor: Kysely<OpsPerfBucketsDatabase>,
     entry: AggregatedBucketEntry
@@ -233,9 +241,9 @@ export class OceanBaseOpsPerfBucketRepository
       return false;
     }
 
-    const nextTotal = mergeStageStats(parseJsonColumn(existing.total), entry.total);
-    const nextStages = mergeStages(parseJsonColumn(existing.stages), entry.stages);
-    const nextMetrics = mergeMetrics(parseJsonColumn(existing.metrics), entry.metrics);
+    const nextTotal = mergeTotalStats(parseOceanBaseJsonColumn(existing.total), entry.total);
+    const nextStages = mergeStages(parseOceanBaseJsonColumn(existing.stages), entry.stages);
+    const nextMetrics = mergeMetrics(parseOceanBaseJsonColumn(existing.metrics), entry.metrics);
 
     await executor
       .updateTable(OpsPerfBucketTableName)
@@ -257,7 +265,7 @@ export class OceanBaseOpsPerfBucketRepository
     items: readonly MergeOpsPerfBucketItemWriteInput[];
     tx?: DbSession;
   }): Promise<void> {
-    const db = this.db(tx);
+    const initialDb = this.db(tx);
     if (items.length === 0) {
       return;
     }
@@ -266,46 +274,53 @@ export class OceanBaseOpsPerfBucketRepository
     const entries = aggregateBucketItems(parsedItems);
 
     // 按唯一键字典序加锁并在行锁内合并 JSON，杜绝交叉锁死锁并在首次创建并发竞争时回退更新。
-    await this.runInWriteTx(tx, db, async (executor) => {
-      for (const entry of entries) {
-        const updated = await this.lockAndMergeExistingBucket(executor, entry);
-        if (updated) {
-          continue;
-        }
-
-        const { firstItem } = entry;
-        try {
-          await this.withUniqueConflict(() =>
-            executor
-              .insertInto(OpsPerfBucketTableName)
-              .values({
-                _id: createEntityId(),
-                schema_version: firstItem.schemaVersion,
-                domain: firstItem.domain,
-                granularity: firstItem.granularity,
-                bucket_time: firstItem.bucketTime,
-                expire_at: firstItem.expireAt,
-                dim_key: firstItem.dimKey,
-                dim_search_mode: extractNullableStringProp(firstItem.dims, 'searchMode'),
-                dim_index_scale: extractNullableStringProp(firstItem.dims, 'indexScale'),
-                dims: JSON.stringify(firstItem.dims),
-                total: JSON.stringify(entry.total),
-                stages: JSON.stringify(entry.stages),
-                metrics: JSON.stringify(entry.metrics)
-              })
-              .execute()
-          );
-        } catch (error) {
-          if (
-            isDbUniqueConflictError(error) &&
-            this.isUniqueConflictOnKey({ error, keyNames: [OpsPerfBucketUniqueKeyName] })
-          ) {
-            const retried = await this.lockAndMergeExistingBucket(executor, entry);
-            if (retried) {
-              continue;
-            }
+    await runInOceanBaseWriteTx({
+      tx,
+      initialDb,
+      runtime: this.runtime,
+      datasource: this.datasource,
+      tableName: this.tableName,
+      fn: async (executor) => {
+        for (const entry of entries) {
+          const updated = await this.lockAndMergeExistingBucket(executor, entry);
+          if (updated) {
+            continue;
           }
-          throw error;
+
+          const { firstItem } = entry;
+          try {
+            await this.withUniqueConflict(() =>
+              executor
+                .insertInto(OpsPerfBucketTableName)
+                .values({
+                  _id: createEntityId(),
+                  schema_version: firstItem.schemaVersion,
+                  domain: firstItem.domain,
+                  granularity: firstItem.granularity,
+                  bucket_time: firstItem.bucketTime,
+                  expire_at: firstItem.expireAt,
+                  dim_key: firstItem.dimKey,
+                  dim_search_mode: extractNullableStringProp(firstItem.dims, 'searchMode'),
+                  dim_index_scale: extractNullableStringProp(firstItem.dims, 'indexScale'),
+                  dims: JSON.stringify(firstItem.dims),
+                  total: JSON.stringify(entry.total),
+                  stages: JSON.stringify(entry.stages),
+                  metrics: JSON.stringify(entry.metrics)
+                })
+                .execute()
+            );
+          } catch (error) {
+            if (
+              isDbUniqueConflictError(error) &&
+              this.isUniqueConflictOnKey({ error, keyNames: [OpsPerfBucketUniqueKeyName] })
+            ) {
+              const retried = await this.lockAndMergeExistingBucket(executor, entry);
+              if (retried) {
+                continue;
+              }
+            }
+            throw error;
+          }
         }
       }
     });
@@ -342,7 +357,8 @@ export class OceanBaseOpsPerfBucketRepository
       ])
       .where('domain', '=', validDomain)
       .where('granularity', '=', validGranularity)
-      .where('bucket_time', '>=', validStartTime);
+      .where('bucket_time', '>=', validStartTime)
+      .where(sql<SqlBool>`\`expire_at\` > UTC_TIMESTAMP(3)`);
 
     if (searchMode !== undefined) {
       query = query.where('dim_search_mode', '=', searchMode);
@@ -361,10 +377,10 @@ export class OceanBaseOpsPerfBucketRepository
       bucketTime: row.bucket_time,
       expireAt: row.expire_at,
       dimKey: row.dim_key,
-      dims: parseJsonColumn(row.dims),
-      total: parseJsonColumn(row.total),
-      stages: parseJsonColumn(row.stages),
-      metrics: parseJsonColumn(row.metrics)
+      dims: parseOceanBaseJsonColumn(row.dims),
+      total: parseOceanBaseJsonColumn(row.total),
+      stages: parseOceanBaseJsonColumn(row.stages),
+      metrics: parseOceanBaseJsonColumn(row.metrics)
     }));
 
     return this.parseList(mapped).filter(
