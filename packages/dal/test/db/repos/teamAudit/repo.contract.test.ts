@@ -29,7 +29,11 @@ import {
   type TeamAuditScopeRead
 } from '@fastgpt/global/support/user/audit/type';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DbRecordCorruptedError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
+import {
+  DbConfigurationError,
+  DbRecordCorruptedError,
+  DbUniqueConflictError
+} from '@fastgpt/dal/db/errors';
 import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
 import { getOceanBaseExecutor } from '@fastgpt/dal/db/oceanbase/base';
 import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
@@ -1514,13 +1518,29 @@ describe('TeamAuditRepository live contract (MongoDB + OceanBase shared mode)', 
         await expect(
           repo.findTeamPage({ teamId, dateStart: now, dateEnd: now, tx: foreignDialectTx })
         ).rejects.toThrow(/dialect mismatch/i);
+        await expect(
+          repo.insertMany({
+            items: [
+              { teamId: 'invalid-team-id', tmbId, timestamp: now, event: AuditEventEnum.LOGIN }
+            ],
+            tx: foreignDialectTx
+          })
+        ).rejects.toThrow(DbConfigurationError);
 
-        // 4. 传入 main 数据源 DbSession 必须严格拒绝（含空入参短路路径）
+        // 4. 传入 main 数据源 DbSession 必须严格拒绝（含空入参短路路径与非法入参路径）
         await runInTransaction(
           async (mainTx) => {
             await expect(repo.insertMany({ items: [], tx: mainTx })).rejects.toThrow(
               /datasource mismatch/i
             );
+            await expect(
+              repo.insertMany({
+                items: [
+                  { teamId: 'invalid-team-id', tmbId, timestamp: now, event: AuditEventEnum.LOGIN }
+                ],
+                tx: mainTx
+              })
+            ).rejects.toThrow(DbConfigurationError);
             await expect(
               repo.findTeamPage({ teamId, dateStart: now, dateEnd: now, tx: mainTx })
             ).rejects.toThrow(/datasource mismatch/i);
@@ -1764,6 +1784,14 @@ describe('TeamAuditRepository separate log database, legacy index upgrade, expla
             /datasource mismatch/i
           );
           await expect(
+            repo.insertMany({
+              items: [
+                { teamId: 'invalid-team-id', tmbId, timestamp: now, event: AuditEventEnum.LOGIN }
+              ],
+              tx: mainTx
+            })
+          ).rejects.toThrow(DbConfigurationError);
+          await expect(
             repo.findTeamPage({ teamId, dateStart: now, dateEnd: now, tx: mainTx })
           ).rejects.toThrow(/datasource mismatch/i);
         },
@@ -1778,6 +1806,14 @@ describe('TeamAuditRepository separate log database, legacy index upgrade, expla
       await expect(
         repo.findTeamPage({ teamId, dateStart: now, dateEnd: now, tx: foreignMongoSession })
       ).rejects.toThrow(/dialect mismatch/i);
+      await expect(
+        repo.insertMany({
+          items: [
+            { teamId: 'invalid-team-id', tmbId, timestamp: now, event: AuditEventEnum.LOGIN }
+          ],
+          tx: foreignMongoSession
+        })
+      ).rejects.toThrow(DbConfigurationError);
     } finally {
       await harness.close();
     }
