@@ -1,26 +1,55 @@
 import { GET, POST } from '@/web/common/api/request';
-import type {
-  EnablePluginDebugChannelBodyType,
-  EnablePluginDebugChannelResponseType,
-  GetPluginDebugChannelResponseType,
-  RefreshPluginDebugConnectionKeyBodyType,
-  RefreshPluginDebugConnectionKeyResponseType,
-  RevokePluginDebugChannelResponseType
+import { assertResponseObject } from '@/web/common/api/readBoundary';
+import {
+  PluginDebugChannelStatusReadSchema,
+  type EnablePluginDebugChannelBodyType,
+  type EnablePluginDebugChannelResponseType,
+  type GetPluginDebugChannelResponseType,
+  type RefreshPluginDebugConnectionKeyBodyType,
+  type RefreshPluginDebugConnectionKeyResponseType,
+  type RevokePluginDebugChannelResponseType
 } from '@fastgpt/global/openapi/core/plugin/debug/api';
 
-export const enablePluginDebugChannel = (data: EnablePluginDebugChannelBodyType = {}) =>
-  POST<EnablePluginDebugChannelResponseType>({ url: '/plugin/debug-channel/enable', data });
+const normalizePluginDebugChannelResponse = <T extends { status: unknown }>(
+  response: T,
+  label: string
+): Omit<T, 'status'> & {
+  status: ReturnType<typeof PluginDebugChannelStatusReadSchema.parse>;
+} => {
+  const valid = assertResponseObject(response, label);
+  return {
+    ...valid,
+    status: PluginDebugChannelStatusReadSchema.parse(valid.status)
+  };
+};
 
-export const refreshPluginDebugConnectionKey = (
+export const enablePluginDebugChannel = async (
+  data: EnablePluginDebugChannelBodyType = {}
+): Promise<EnablePluginDebugChannelResponseType> =>
+  normalizePluginDebugChannelResponse(
+    await POST<EnablePluginDebugChannelResponseType>({
+      url: '/plugin/debug-channel/enable',
+      data
+    }),
+    'enable plugin debug channel'
+  );
+
+export const refreshPluginDebugConnectionKey = async (
   data: RefreshPluginDebugConnectionKeyBodyType = {}
-) =>
-  POST<RefreshPluginDebugConnectionKeyResponseType>({
-    url: '/plugin/debug-channel/key/refresh',
-    data
-  });
+): Promise<RefreshPluginDebugConnectionKeyResponseType> =>
+  normalizePluginDebugChannelResponse(
+    await POST<RefreshPluginDebugConnectionKeyResponseType>({
+      url: '/plugin/debug-channel/key/refresh',
+      data
+    }),
+    'refresh plugin debug connection key'
+  );
 
-export const getPluginDebugChannel = () =>
-  GET<GetPluginDebugChannelResponseType>({ url: '/plugin/debug-channel', params: {} });
+export const getPluginDebugChannel = async (): Promise<GetPluginDebugChannelResponseType> =>
+  normalizePluginDebugChannelResponse(
+    await GET<GetPluginDebugChannelResponseType>({ url: '/plugin/debug-channel', params: {} }),
+    'plugin debug channel'
+  );
 
 export const revokePluginDebugChannel = () =>
   POST<RevokePluginDebugChannelResponseType>({ url: '/plugin/debug-channel/revoke', data: {} });

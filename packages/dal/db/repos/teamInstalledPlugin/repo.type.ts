@@ -3,8 +3,9 @@ import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/str
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import {
   TeamInstalledPluginSchema,
-  TeamPluginInstallSourceSchema,
-  TeamPluginPolicyStatusSchema
+  TeamPluginInstallSourceReadSchema,
+  TeamPluginInstallSourceWriteSchema,
+  TeamPluginPolicyStatusReadSchema
 } from '@fastgpt/global/core/plugin/schema/type';
 import { PersistedDateSchema } from '../../parse';
 import type { DbSession } from '../../types';
@@ -36,7 +37,8 @@ export type TeamInstalledPluginPackageSourceDTO = z.infer<
 /**
  * TeamInstalledPlugin 读路径归一化基准 Schema（兼容历史缺失或 `null` 字段，
  * 将可选 `null` 归一为 `undefined`，缺失/`null` 的 `pluginType` 归一为 `'tool'`、
- * `confirmedPermissions` 归一为 `[]`）。
+ * `confirmedPermissions` 归一为 `[]`；未知 `installSource` 降级为 `undefined`，
+ * 显式未知 `status` 降级为 `'unknown'` 以便上游 fail-closed，同时保留缺失/`null` 为 `undefined`）。
  */
 export const TeamInstalledPluginDomainReadSchema = z.object({
   _id: EntityIdSchema,
@@ -48,8 +50,8 @@ export const TeamInstalledPluginDomainReadSchema = z.object({
   pluginId: z.string().min(1),
   version: optionalNullToUndefined(z.string()),
   etag: optionalNullToUndefined(z.string()),
-  installSource: optionalNullToUndefined(TeamPluginInstallSourceSchema),
-  status: optionalNullToUndefined(TeamPluginPolicyStatusSchema),
+  installSource: TeamPluginInstallSourceReadSchema,
+  status: optionalNullToUndefined(TeamPluginPolicyStatusReadSchema),
   packageSource: optionalNullToUndefined(TeamInstalledPluginPackageSourceReadSchema),
   confirmedPermissions: z
     .array(z.string())
@@ -74,7 +76,7 @@ export const UpsertTeamInstalledPluginWriteSchema = z.object({
   pluginId: z.string().min(1),
   version: z.string().optional(),
   etag: z.string().optional(),
-  installSource: TeamPluginInstallSourceSchema,
+  installSource: TeamPluginInstallSourceWriteSchema,
   confirmedPermissions: z.array(z.string()).default([]),
   packageSource: TeamInstalledPluginPackageSourceWriteSchema.optional(),
   tmbId: z.string().min(1),

@@ -1,10 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { UNKNOWN_ENUM_VALUE } from '../../../common/zod/enum';
+import { ChatFileTypeEnum } from '../../../core/chat/constants';
 import { openAPIDocument } from '../../../openapi/provider/devapi';
 import { openAPITagGroups } from '../../../openapi/path';
 import { DevApiTagsMap } from '../../../openapi/tag';
 import { DatasetSearchResultSchema } from '../../../core/dataset/search/type';
-import { InvokeDatasetSearchBodySchema } from '../../../openapi/plugin/invoke';
+import {
+  InvokeChatCompletionToolChoiceSchema,
+  InvokeDatasetSearchBodySchema,
+  InvokeFileUploadResponseSchema
+} from '../../../openapi/plugin/invoke';
 
 describe('reverse invoke OpenAPI contracts', () => {
   it('groups plugin and sandbox reverse invoke APIs under the dedicated section', () => {
@@ -144,5 +149,39 @@ describe('reverse invoke OpenAPI contracts', () => {
         }
       }).meta.searchMode
     ).toBe(UNKNOWN_ENUM_VALUE);
+  });
+
+  it('degrades unknown invoke file upload type to ChatFileTypeEnum.unknown and keeps tool_choice strict', () => {
+    const validUpload = InvokeFileUploadResponseSchema.parse({
+      url: 'https://fastgpt.example.com/api/system/file/d/alias-abc',
+      key: 'chat/app/507f1f77bcf86cd799439011/u1/c1/doc.pdf',
+      filename: 'doc.pdf',
+      contentType: 'application/pdf',
+      type: ChatFileTypeEnum.document
+    });
+    expect(validUpload.type).toBe(ChatFileTypeEnum.document);
+
+    const unknownUpload = InvokeFileUploadResponseSchema.parse({
+      url: 'https://fastgpt.example.com/api/system/file/d/alias-abc',
+      key: 'chat/app/507f1f77bcf86cd799439011/u1/c1/model.glb',
+      filename: 'model.glb',
+      type: 'future_3d_asset'
+    });
+    expect(unknownUpload.type).toBe(ChatFileTypeEnum.unknown);
+
+    expect(InvokeChatCompletionToolChoiceSchema.parse('auto')).toBe('auto');
+    expect(InvokeChatCompletionToolChoiceSchema.parse('none')).toBe('none');
+    expect(InvokeChatCompletionToolChoiceSchema.parse('required')).toBe('required');
+    expect(
+      InvokeChatCompletionToolChoiceSchema.parse({
+        type: 'function',
+        function: { name: 'search_docs' }
+      })
+    ).toEqual({
+      type: 'function',
+      function: { name: 'search_docs' }
+    });
+    expect(InvokeChatCompletionToolChoiceSchema.safeParse('invalid_choice').success).toBe(false);
+    expect(InvokeChatCompletionToolChoiceSchema.safeParse(UNKNOWN_ENUM_VALUE).success).toBe(false);
   });
 });

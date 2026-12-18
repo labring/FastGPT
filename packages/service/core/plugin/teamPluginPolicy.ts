@@ -1,3 +1,4 @@
+import type { UnknownEnumValue } from '@fastgpt/global/common/zod/enum';
 import { getSystemInstanceConfig } from '../../common/system/systemInstanceConfig/runtime';
 import { SystemToolCodec } from '@fastgpt/global/core/app/tool/systemTool/codec';
 import { SystemToolSystemSecretStatusEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
@@ -27,7 +28,7 @@ export type TeamPluginPolicyRecord = TeamInstalledPluginSchemaType;
 export type TeamPluginListItem = SystemToolListItemType & {
   registrySource: TeamPluginRegistrySourceEnum;
   installSource?: TeamPluginInstallSourceEnum;
-  teamInstallStatus: TeamPluginPolicyStatusEnum | 'system';
+  teamInstallStatus: TeamPluginPolicyStatusEnum | 'system' | UnknownEnumValue;
   confirmedPermissions?: string[];
   installedVersion?: string;
   installedEtag?: string;

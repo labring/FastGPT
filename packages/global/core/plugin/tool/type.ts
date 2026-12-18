@@ -50,15 +50,3 @@ export const SystemPluginToolCollectionSchema = SystemToolBasicConfigSchema.exte
     .optional()
 });
 export type SystemPluginToolCollectionType = z.infer<typeof SystemPluginToolCollectionSchema>;
-
-// TODO: 移动到 plugin sdk 里
-export const ToolSecretInputItemSchema = z.object({
-  key: z.string(),
-  label: z.string(),
-  description: z.string().optional(),
-  required: z.boolean().optional(),
-  inputType: z.enum(['input', 'numberInput', 'secret', 'switch', 'select']),
-  value: z.any().optional(),
-  list: z.array(z.object({ label: z.string(), value: z.string() })).optional()
-});
-export type ToolSecretInputItemType = z.infer<typeof ToolSecretInputItemSchema>;
