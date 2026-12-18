@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { ChakraProvider } from '@chakra-ui/react';
 import { JSDOM } from 'jsdom';
 import { describe, expect, it, vi } from 'vitest';
+import z from 'zod';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import {
   ModerationActionEnum,
@@ -277,24 +278,29 @@ describe('AiChatRows token usage display', () => {
     }
   });
 
-  it('renders known historyPreview roles verbatim and unknown or prototype roles as common:UnKnow', () => {
-    const rows = renderAiChatRows({
-      historyPreview: [
-        { obj: ChatRoleEnum.Human, value: 'hello' },
+  it('renders known historyPreview roles verbatim, drops null/empty-role corrupt items, and renders unknown or prototype roles as common:UnKnow', () => {
+    const corruptedPreview = z
+      .custom<ChatHistoryItemResType['historyPreview']>()
+      .parse([
+        null,
+        { obj: '', value: 'bad' },
+        { obj: 'FutureRole', value: 'hi' },
+        { obj: ChatRoleEnum.Human, value: '提问' },
         { obj: UNKNOWN_ENUM_VALUE, value: 'future tool output' },
-        {
-          obj: 'toString' as NonNullable<ChatHistoryItemResType['historyPreview']>[number]['obj'],
-          value: 'proto role'
-        }
-      ]
+        { obj: 'toString', value: 'proto role' }
+      ]);
+
+    const rows = renderAiChatRows({
+      historyPreview: corruptedPreview
     });
 
     expect(rows).toEqual([
       {
         label: 'chat:response.history_preview',
-        value: 'Humanhellocommon:UnKnowfuture tool outputcommon:UnKnowproto role'
+        value: 'common:UnKnowhiHuman提问common:UnKnowfuture tool outputcommon:UnKnowproto role'
       }
     ]);
+    expect(rows[0]?.value).not.toContain('bad');
   });
 
   it('renders known DatasetSearchRows searchMode and degrades unknown or prototype searchMode to common:UnKnow', () => {

@@ -47,6 +47,19 @@ export const DispatchHistoryPreviewItemReadSchema = z.object({
 });
 export type DispatchHistoryPreviewItemType = z.infer<typeof DispatchHistoryPreviewItemReadSchema>;
 
+/**
+ * 上下文预览列表读边界（DAL 与客户端共用单一可信源）：
+ * 逐项经 `DispatchHistoryPreviewItemReadSchema` 校验，仅丢弃 `null`/非对象/空角色等结构损坏项，
+ * 保留合法项与非空未知角色（降级为 `unknown`）。
+ */
+export const DispatchHistoryPreviewListReadSchema = z
+  .array(DispatchHistoryPreviewItemReadSchema.optional().catch(undefined))
+  .transform((items) =>
+    items.filter((item): item is DispatchHistoryPreviewItemType => item !== undefined)
+  )
+  .optional()
+  .catch(undefined);
+
 /* node props */
 export type RuntimeNodeItemType = {
   nodeId: StoreNodeItemType['nodeId'];

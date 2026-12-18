@@ -26,7 +26,8 @@ import {
   AgentPlanNodeStatusReadSchema,
   AgentPlanNodeStatusWriteSchema,
   DispatchHistoryPreviewItemReadSchema,
-  DispatchHistoryPreviewItemWriteSchema
+  DispatchHistoryPreviewItemWriteSchema,
+  DispatchHistoryPreviewListReadSchema
 } from '@fastgpt/global/core/workflow/runtime/type';
 import { FlowNodeTypeWriteSchema } from '@fastgpt/global/core/workflow/type/node';
 import { GetRecordsV2ResponseSchema } from '@fastgpt/global/openapi/core/chat/record/api';
@@ -660,6 +661,23 @@ describe('ChatHistoryItemResSchema and runtime enum boundaries', () => {
     expect(
       DispatchHistoryPreviewItemWriteSchema.parse({ obj: ChatRoleEnum.AI, value: 'ok' })
     ).toEqual({ obj: ChatRoleEnum.AI, value: 'ok' });
+
+    expect(
+      DispatchHistoryPreviewListReadSchema.parse([
+        null,
+        { obj: '', value: 'bad' },
+        { obj: 'FutureRole', value: 'hi' },
+        { obj: ChatRoleEnum.Human, value: '提问' },
+        'corrupt',
+        { obj: ChatRoleEnum.Human, value: 123 }
+      ])
+    ).toEqual([
+      { obj: UNKNOWN_ENUM_VALUE, value: 'hi' },
+      { obj: ChatRoleEnum.Human, value: '提问' }
+    ]);
+    expect(DispatchHistoryPreviewListReadSchema.parse(null)).toBeUndefined();
+    expect(DispatchHistoryPreviewListReadSchema.parse(undefined)).toBeUndefined();
+    expect(DispatchHistoryPreviewListReadSchema.parse('not-an-array')).toBeUndefined();
 
     expect(DatasetSearchModeWriteSchema.safeParse(unknownSearchMode).success).toBe(false);
     expect(DatasetSearchModeWriteSchema.safeParse(UNKNOWN_ENUM_VALUE).success).toBe(false);

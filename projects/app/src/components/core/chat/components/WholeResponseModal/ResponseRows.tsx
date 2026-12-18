@@ -10,6 +10,7 @@ import { formatNumber } from '@fastgpt/global/common/math/tools';
 import { getFileIcon } from '@fastgpt/global/common/file/icon';
 import { completionFinishReasonMap } from '@fastgpt/global/core/ai/constants';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
+import { DispatchHistoryPreviewListReadSchema } from '@fastgpt/global/core/workflow/runtime/type';
 import {
   formatModerationLabel,
   ModerationStageEnum
@@ -353,6 +354,10 @@ export const AiChatRows = ({
   onOpenRequestIdDetail?: (requestId: string) => void;
 }) => {
   const { t } = useSafeTranslation();
+  const historyPreview =
+    activeModule.historyPreview !== undefined
+      ? DispatchHistoryPreviewListReadSchema.parse(activeModule.historyPreview)
+      : undefined;
   const hasError = Boolean(activeModule.error || activeModule.errorText);
   const hasLlmTokens =
     hasPositiveTokenCount(activeModule.inputTokens) ||
@@ -442,9 +447,9 @@ export const AiChatRows = ({
         label={t('chat:response.history_preview')}
         rawDomBoxProps={responseRowValueBoxStyles}
         rawDom={
-          activeModule.historyPreview ? (
+          historyPreview && historyPreview.length > 0 ? (
             <Box>
-              {activeModule.historyPreview.map((item, i) => (
+              {historyPreview.map((item, i) => (
                 <Box
                   key={i}
                   _notLast={{

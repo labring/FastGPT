@@ -497,6 +497,71 @@ describe('ChatItemResponseRepository Phase 1A purity, schema & OceanBase guards'
           historyPreview: [{ obj: UNKNOWN_ENUM_VALUE, value: 'tool output' }]
         },
         path: ['data', 'historyPreview', 0, 'obj']
+      },
+      {
+        data: {
+          ...makeNodeResponse({ id: 'parent-nested-search' }),
+          childrenResponses: [
+            {
+              ...makeNodeResponse({ id: 'child-bad-search' }),
+              searchMode: UNKNOWN_ENUM_VALUE
+            }
+          ]
+        },
+        path: ['data', 'childrenResponses', 0, 'searchMode']
+      },
+      {
+        data: {
+          ...makeNodeResponse({ id: 'parent-nested-plan' }),
+          childrenResponses: [
+            {
+              ...makeNodeResponse({ id: 'child-bad-plan' }),
+              agentPlanStatus: 'future_plan_status'
+            }
+          ]
+        },
+        path: ['data', 'childrenResponses', 0, 'agentPlanStatus']
+      },
+      {
+        data: {
+          ...makeNodeResponse({ id: 'parent-nested-preview' }),
+          childrenResponses: [
+            {
+              ...makeNodeResponse({ id: 'child-bad-preview' }),
+              historyPreview: [{ obj: 'Tool', value: 'tool output' }]
+            }
+          ]
+        },
+        path: ['data', 'childrenResponses', 0, 'historyPreview', 0, 'obj']
+      },
+      {
+        data: {
+          ...makeNodeResponse({ id: 'parent-nested-module' }),
+          childrenResponses: [
+            {
+              ...makeNodeResponse({ id: 'child-bad-module' }),
+              moduleType: 'removedLegacyNodeType'
+            }
+          ]
+        },
+        path: ['data', 'childrenResponses', 0, 'moduleType']
+      },
+      {
+        data: {
+          ...makeNodeResponse({ id: 'parent-nested-legacy-field' }),
+          toolDetail: [
+            {
+              ...makeNodeResponse({ id: 'tool-child' }),
+              childrenResponses: [
+                {
+                  ...makeNodeResponse({ id: 'grandchild-bad-search' }),
+                  searchMode: 'futureSearchMode'
+                }
+              ]
+            }
+          ]
+        },
+        path: ['data', 'toolDetail', 0, 'childrenResponses', 0, 'searchMode']
       }
     ];
     for (const { data, path } of strictEnumWriteRejects) {
@@ -513,6 +578,33 @@ describe('ChatItemResponseRepository Phase 1A purity, schema & OceanBase guards'
         expect(parsed.error.issues[0]?.path).toEqual(path);
       }
     }
+
+    // 合法嵌套子响应在通过递归写校验的同时，保留顶层与子节点的无关扩展字段（.loose()）。
+    const validNestedWrite = CreateChatItemResponseWriteSchema.parse({
+      teamId,
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId,
+      chatId: 'chat-write',
+      chatItemDataId: 'ai-write',
+      data: {
+        ...makeNodeResponse({ id: 'parent-valid' }),
+        customOutputs: { keepRoot: true },
+        childrenResponses: [
+          {
+            ...makeNodeResponse({
+              id: 'child-valid',
+              moduleType: FlowNodeTypeEnum.datasetSearchNode,
+              searchMode: DatasetSearchModeEnum.embedding
+            }),
+            customOutputs: { keepChild: true }
+          }
+        ]
+      }
+    });
+    expect(validNestedWrite.data.customOutputs).toEqual({ keepRoot: true });
+    expect(validNestedWrite.data.childrenResponses?.[0]?.customOutputs).toEqual({
+      keepChild: true
+    });
   });
 
   it('fails closed in pure OceanBase mode across all repository methods including early-return inputs', async () => {

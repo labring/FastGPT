@@ -3,7 +3,6 @@ import { isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import { ChatItemResponseRepoToken } from '@fastgpt/dal/db/repos/chatItemResponse/repo';
 import {
   CHAT_ITEM_RESPONSE_WRITE_CHUNK_SIZE,
-  ChatItemResponseReadHistoryPreviewSchema,
   ChatItemResponseReadQuoteListSchema,
   ChatItemResponseWriteDataSchema,
   type ChatItemResponsePreviewData,
@@ -26,7 +25,10 @@ import {
   DatasetSearchModeReadSchema,
   type SearchDataResponseQuoteListItemType
 } from '@fastgpt/global/core/dataset/type';
-import { AgentPlanNodeStatusReadSchema } from '@fastgpt/global/core/workflow/runtime/type';
+import {
+  AgentPlanNodeStatusReadSchema,
+  DispatchHistoryPreviewListReadSchema
+} from '@fastgpt/global/core/workflow/runtime/type';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import {
   childrenResponseFields,
@@ -416,7 +418,7 @@ export const composeNodeResponseDetail = (
         : undefined;
     const parsedHistoryPreview =
       historyPreview !== undefined
-        ? ChatItemResponseReadHistoryPreviewSchema.parse(historyPreview)
+        ? DispatchHistoryPreviewListReadSchema.parse(historyPreview)
         : undefined;
     const parsedSearchMode =
       searchMode !== undefined && searchMode !== null
@@ -640,31 +642,84 @@ export class WorkflowNodeResponseWriter {
     return this.repo ?? injectRepo(ChatItemResponseRepoToken);
   }
 
-  private toWriteItems(
-    rows: ChatItemResponseStorageRowWithId[],
+  private buildWriteItem(
+    row: ChatItemResponseStorageRowWithId,
+    data: CreateChatItemResponseWriteInput['data'],
     time: Date
-  ): CreateChatItemResponseWriteInput[] {
-    // 不在写入前用 JSON.stringify 预估体积；BSON 大小、不可序列化字段等问题统一交给
-    // 持久化层报错，非事务失败后进入 retry/slim fallback，避免正常路径额外 CPU 和临时内存开销。
-    return slimRowsQuoteListForStorage(rows).map((row) => ({
+  ): CreateChatItemResponseWriteInput {
+    return {
       _id: row._id,
       teamId: row.teamId,
       sourceType: row.sourceType,
       sourceId: row.appId,
       chatId: row.chatId,
       chatItemDataId: row.chatItemDataId,
-      data: ChatItemResponseWriteDataSchema.parse(row.data),
+      data,
       time
-    }));
+    };
+  }
+
+  /**
+   * 非事务批量写入前逐条执行写契约校验，隔离确定性契约非法行与瞬时存储失败：
+   * - 合法行保留完整（已瘦身 quoteList）载荷进入批量写入，绝不被同批其他非法行连带降级；
+   * - 单行契约非法时仅对该行降级为瘦身身份/用量行（若仍不满足必填身份契约则仅丢弃该行），
+   *   避免触发整批 3 次无意义存储重试与整批瘦身 fallback。
+   */
+  private prepareNonTxWriteBatch(
+    rows: ChatItemResponseStorageRowWithId[],
+    time: Date
+  ): {
+    items: CreateChatItemResponseWriteInput[];
+    fallbackRows: ChatItemResponseStorageRowWithId[];
+  } {
+    const items: CreateChatItemResponseWriteInput[] = [];
+    const fallbackRows: ChatItemResponseStorageRowWithId[] = [];
+
+    for (const row of slimRowsQuoteListForStorage(rows)) {
+      const parsed = ChatItemResponseWriteDataSchema.safeParse(row.data);
+      if (parsed.success) {
+        items.push(this.buildWriteItem(row, parsed.data, time));
+        fallbackRows.push(row);
+        continue;
+      }
+
+      const slimmedData = slimNodeResponseData(row.data);
+      const slimParsed = ChatItemResponseWriteDataSchema.safeParse(slimmedData);
+      if (slimParsed.success) {
+        logger.error(
+          'Workflow node response failed write contract validation; degraded single row to slim fallback',
+          {
+            error: parsed.error,
+            nodeId: row.data.nodeId,
+            id: row.data.id
+          }
+        );
+        items.push(this.buildWriteItem(row, slimParsed.data, time));
+        fallbackRows.push({ ...row, data: slimmedData });
+      } else {
+        logger.error(
+          'Workflow node response failed write contract validation even after slimming; dropping invalid row',
+          {
+            error: parsed.error,
+            slimError: slimParsed.error,
+            nodeId: row.data.nodeId,
+            id: row.data.id
+          }
+        );
+      }
+    }
+
+    return { items, fallbackRows };
   }
 
   /**
    * 持久化单个分片并执行非事务重试与瘦身 fallback。
    *
-   * - 显式事务内（`tx !== undefined`）严禁原地重试或吞错，失败后记录日志并直接上抛由外层回滚；
+   * - 显式事务内（`tx !== undefined`）先做确定性写契约校验再写入，严禁原地重试或吞错，失败后记录日志并直接上抛由外层回滚；
    * - 命中 `DbTransactionOutcomeUnknownError` 严禁重试、退化或吞错，直接上抛；
-   * - 非事务普通失败重试 3 次，仍失败时写入瘦身 rows；重试与瘦身路径均复用同批预分配的单调 `_id`
-   *   并开启 `ignoreDuplicateIds`，跳过已落库前缀行防重复累加，最终仍失败才丢弃本分片。
+   * - 非事务路径在存储重试前逐条校验并仅隔离非法行，合法行按完整内容写入；仅针对瞬时存储失败重试 3 次，
+   *   仍失败时写入瘦身 rows；重试与瘦身路径均复用同批预分配的单调 `_id` 并开启 `ignoreDuplicateIds`，
+   *   跳过已落库前缀行防重复累加，最终仍失败才丢弃本分片。
    */
   private async persistChunkWithRetry(chunk: ChatItemResponseStorageRow[]): Promise<boolean> {
     const time = new Date();
@@ -675,8 +730,12 @@ export class WorkflowNodeResponseWriter {
 
     if (this.tx !== undefined) {
       try {
+        // 不在写入前用 JSON.stringify 预估体积；仅先执行确定性写契约校验，非法枚举直接上抛由外层回滚。
+        const items = slimRowsQuoteListForStorage(rowsWithIds).map((row) =>
+          this.buildWriteItem(row, ChatItemResponseWriteDataSchema.parse(row.data), time)
+        );
         await this.getWriteRepo().createMany({
-          items: this.toWriteItems(rowsWithIds, time),
+          items,
           tx: this.tx
         });
         return true;
@@ -689,18 +748,24 @@ export class WorkflowNodeResponseWriter {
       }
     }
 
+    // 确定性写契约校验前移到存储重试循环之外，避免单条非法行导致整批重试 3 次后丢失同批合法行详情与引用。
+    const { items, fallbackRows } = this.prepareNonTxWriteBatch(rowsWithIds, time);
+    if (items.length === 0) {
+      return false;
+    }
+
     let lastError: unknown;
 
     for (let retry = 1; retry <= NODE_RESPONSE_WRITE_RETRY_TIMES; retry++) {
       try {
         await this.getWriteRepo().createMany({
-          items: this.toWriteItems(rowsWithIds, time),
+          items,
           ...(retry > 1 ? { ignoreDuplicateIds: true } : {})
         });
         if (retry > 1) {
           logger.info('Workflow node responses flushed after retry', {
             retry,
-            rowCount: chunk.length
+            rowCount: items.length
           });
         }
         return true;
@@ -709,7 +774,7 @@ export class WorkflowNodeResponseWriter {
           logger.error('Workflow node response flush outcome is unknown; refusing to retry', {
             error,
             retry,
-            rowCount: chunk.length
+            rowCount: items.length
           });
           throw error;
         }
@@ -718,20 +783,22 @@ export class WorkflowNodeResponseWriter {
           error,
           retry,
           maxRetry: NODE_RESPONSE_WRITE_RETRY_TIMES,
-          rowCount: chunk.length
+          rowCount: items.length
         });
       }
     }
 
-    const fallbackRows = slimRowsForFallback(rowsWithIds);
+    const fallbackItems = slimRowsForFallback(fallbackRows).map((row) =>
+      this.buildWriteItem(row, ChatItemResponseWriteDataSchema.parse(row.data), time)
+    );
     try {
       await this.getWriteRepo().createMany({
-        items: this.toWriteItems(fallbackRows, time),
+        items: fallbackItems,
         ignoreDuplicateIds: true
       });
       logger.error('Workflow node responses flushed with slim fallback rows', {
         error: lastError,
-        rowCount: chunk.length
+        rowCount: fallbackItems.length
       });
       return true;
     } catch (error) {
@@ -741,7 +808,7 @@ export class WorkflowNodeResponseWriter {
           {
             error,
             originalError: lastError,
-            rowCount: chunk.length
+            rowCount: fallbackItems.length
           }
         );
         throw error;
@@ -749,7 +816,7 @@ export class WorkflowNodeResponseWriter {
       logger.error('Failed to flush slim workflow node response fallback rows, dropping rows', {
         error,
         originalError: lastError,
-        rowCount: chunk.length
+        rowCount: fallbackItems.length
       });
       return false;
     }

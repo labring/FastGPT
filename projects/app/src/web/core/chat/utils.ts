@@ -1,6 +1,5 @@
 import type { ChatTargetInputType } from '@fastgpt/global/openapi/core/chat/api';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
-import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { CompletionFinishReasonSchema } from '@fastgpt/global/core/ai/llm/type';
 import { ChatRoleEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import {
@@ -12,7 +11,7 @@ import { DatasetSearchModeReadSchema } from '@fastgpt/global/core/dataset/type';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import {
   AgentPlanNodeStatusReadSchema,
-  HistoryPreviewRoleReadSchema
+  DispatchHistoryPreviewListReadSchema
 } from '@fastgpt/global/core/workflow/runtime/type';
 import { FlowNodeTypeWriteSchema } from '@fastgpt/global/core/workflow/type/node';
 import { isAuxiliaryGenerationSourceType } from '@fastgpt/global/common/chat/source';
@@ -342,15 +341,13 @@ export const normalizeChatHistoryItemRes = <T>(item: T): T => {
     }
   }
 
-  if (Array.isArray(item.historyPreview)) {
-    next.historyPreview = item.historyPreview.map((entry) => {
-      if (!isPlainRecord(entry)) return entry;
-      const parsedRole = HistoryPreviewRoleReadSchema.safeParse(entry.obj);
-      return {
-        ...entry,
-        obj: parsedRole.success ? parsedRole.data : UNKNOWN_ENUM_VALUE
-      };
-    });
+  if (Object.hasOwn(item, 'historyPreview')) {
+    const parsedHistoryPreview = DispatchHistoryPreviewListReadSchema.parse(item.historyPreview);
+    if (parsedHistoryPreview === undefined) {
+      delete next.historyPreview;
+    } else {
+      next.historyPreview = parsedHistoryPreview;
+    }
   }
 
   for (const field of childrenResponseFields) {

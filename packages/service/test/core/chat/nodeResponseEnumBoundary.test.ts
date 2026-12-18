@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import z, { ZodError } from 'zod';
 import { ChatItemResponseRepoToken } from '@fastgpt/dal/db/repos/chatItemResponse/repo';
 import type { ChatItemResponseRepository } from '@fastgpt/dal/db/repos/chatItemResponse/repo.type';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
@@ -8,6 +9,7 @@ import {
   ChatHistoryItemResSchema,
   type ChatHistoryItemResType
 } from '@fastgpt/global/core/chat/type';
+import { DatasetSearchModeEnum } from '@fastgpt/global/core/dataset/constants';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import {
   WorkflowNodeResponseWriter,
@@ -158,27 +160,147 @@ describe('nodeResponseStorage enum boundaries', () => {
     });
   });
 
-  it('rejects unknown write enums fail-closed inside a transaction before reaching repo.createMany', async () => {
+  it('isolates invalid rows before storage retries so valid sibling rows keep quoteList and preview', async () => {
+    const createMany = vi.fn().mockResolvedValue(2);
+    const writer = new WorkflowNodeResponseWriter({
+      ...base,
+      batchSize: 2,
+      repo: { createMany }
+    });
+
+    const quote = {
+      id: '68ad85a7463006c963799a31',
+      datasetId: '68ad85a7463006c963799a10',
+      collectionId: '68ad85a7463006c963799a20',
+      sourceId: 'source-1',
+      sourceName: 'handbook.md',
+      chunkIndex: 0,
+      score: [],
+      q: 'full question text',
+      a: 'full answer text'
+    };
+
+    await writer.record([
+      makeResponse({
+        id: 'valid-dataset-search',
+        moduleType: FlowNodeTypeEnum.datasetSearchNode,
+        searchMode: DatasetSearchModeEnum.embedding,
+        textOutput: 'valid search preview',
+        totalPoints: 1,
+        quoteList: [quote]
+      }),
+      makeResponse({
+        id: 'invalid-dataset-search',
+        moduleType: FlowNodeTypeEnum.datasetSearchNode,
+        searchMode: UNKNOWN_ENUM_VALUE,
+        textOutput: 'invalid search preview',
+        totalPoints: 2,
+        quoteList: [quote]
+      })
+    ]);
+
+    // 确定性写校验在存储重试前隔离非法行，仅调用 1 次 createMany，绝不触发 3 次无意义重试或整批降级。
+    expect(createMany).toHaveBeenCalledTimes(1);
+    const writtenItems = createMany.mock.calls[0][0].items;
+    expect(writtenItems).toHaveLength(2);
+    expect(writtenItems[0].data).toMatchObject({
+      id: 'valid-dataset-search',
+      searchMode: DatasetSearchModeEnum.embedding,
+      textOutput: 'valid search preview',
+      quoteList: [
+        expect.objectContaining({
+          id: quote.id,
+          collectionId: quote.collectionId,
+          datasetId: quote.datasetId,
+          sourceName: quote.sourceName
+        })
+      ]
+    });
+    expect(writtenItems[1].data).toEqual({
+      nodeId: 'invalid-dataset-search',
+      id: 'invalid-dataset-search',
+      moduleType: FlowNodeTypeEnum.datasetSearchNode,
+      moduleName: 'invalid-dataset-search',
+      totalPoints: 2
+    });
+    expect(writtenItems[1].data).not.toHaveProperty('searchMode');
+    expect(writtenItems[1].data).not.toHaveProperty('quoteList');
+
+    // 当非法行连瘦身身份契约也无法满足（如非法 moduleType）时，仅丢弃该非法行，同批合法行仍原样落库。
+    createMany.mockClear();
+    const invalidModuleTypeResponse = z.custom<ChatHistoryItemResType>().parse({
+      ...makeResponse({ id: 'invalid-module-type' }),
+      moduleType: 'removedLegacyNodeType'
+    });
+    await writer.record([
+      makeResponse({
+        id: 'valid-sibling',
+        moduleType: FlowNodeTypeEnum.datasetSearchNode,
+        searchMode: DatasetSearchModeEnum.mixedRecall,
+        quoteList: [quote]
+      }),
+      invalidModuleTypeResponse
+    ]);
+    expect(createMany).toHaveBeenCalledTimes(1);
+    expect(createMany.mock.calls[0][0].items).toHaveLength(1);
+    expect(createMany.mock.calls[0][0].items[0].data).toMatchObject({
+      id: 'valid-sibling',
+      searchMode: DatasetSearchModeEnum.mixedRecall,
+      quoteList: [expect.objectContaining({ id: quote.id })]
+    });
+  });
+
+  it('rejects unknown top-level and nested write enums fail-closed inside a transaction with exact field paths', async () => {
     const createMany = vi.fn().mockResolvedValue(1);
-    await expect(
-      runInTransaction(
-        async (tx) => {
-          const writer = new WorkflowNodeResponseWriter({
-            ...base,
-            batchSize: 1,
-            tx,
-            repo: { createMany }
-          });
-          await writer.record([
-            makeResponse({
-              id: 'bad-search-mode',
-              searchMode: UNKNOWN_ENUM_VALUE
-            })
-          ]);
-        },
-        { repos: [ChatItemResponseRepoToken] }
-      )
-    ).rejects.toThrow();
+
+    const runInvalidTxWrite = async (response: ChatHistoryItemResType) => {
+      try {
+        await runInTransaction(
+          async (tx) => {
+            const writer = new WorkflowNodeResponseWriter({
+              ...base,
+              batchSize: 1,
+              tx,
+              repo: { createMany }
+            });
+            await writer.record([response]);
+          },
+          { repos: [ChatItemResponseRepoToken] }
+        );
+        return undefined;
+      } catch (error) {
+        return error;
+      }
+    };
+
+    const topLevelError = await runInvalidTxWrite(
+      makeResponse({
+        id: 'bad-search-mode',
+        searchMode: UNKNOWN_ENUM_VALUE
+      })
+    );
+    expect(topLevelError).toBeInstanceOf(ZodError);
+    if (topLevelError instanceof ZodError) {
+      expect(topLevelError.issues[0]?.path).toEqual(['searchMode']);
+    }
+
+    const nestedError = await runInvalidTxWrite(
+      makeResponse({
+        id: 'parent-with-bad-child',
+        childrenResponses: [
+          makeResponse({
+            id: 'child-bad-search-mode',
+            moduleType: FlowNodeTypeEnum.datasetSearchNode,
+            searchMode: UNKNOWN_ENUM_VALUE
+          })
+        ]
+      })
+    );
+    expect(nestedError).toBeInstanceOf(ZodError);
+    if (nestedError instanceof ZodError) {
+      expect(nestedError.issues[0]?.path).toEqual(['childrenResponses', 0, 'searchMode']);
+    }
+
     expect(createMany).not.toHaveBeenCalled();
   });
 });

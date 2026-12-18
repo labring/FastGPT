@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ZodError } from 'zod';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { AppLogTimespanEnum } from '@fastgpt/global/core/app/logs/constants';
 import { ChatRoleEnum, ChatSourceEnum } from '@fastgpt/global/core/chat/constants';
@@ -123,10 +124,14 @@ import {
 import { getInforms, getUnreadCount } from '@/web/support/user/inform/api';
 import { getAccountCancellationStatus } from '@/web/support/user/account/cancellation/api';
 import { getChatRecords, getChatResData } from '@/web/core/chat/record/api';
+import { handleEventSourceData } from '@/web/common/api/fetch';
 import { postWorkflowDebug } from '@/web/core/workflow/api';
+import { failDebugStep } from '@/web/core/workflow/editor/debug/workflowDebugOverlay';
 import { loadWorkflowBuilderVersion } from '@/pageComponents/app/detail/WorkflowComponents/WorkflowBuilder/api';
+import { getErrText } from '@fastgpt/global/common/error/utils';
 import { DatasetSearchModeEnum } from '@fastgpt/global/core/dataset/constants';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import { SseResponseEventEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import { WORKFLOW_DOCUMENT_SCHEMA_VERSION } from '@fastgpt/global/core/workflow/type/document';
 import { checkSandboxExist } from '@/pageComponents/chat/SandboxEditor/api';
 import { getTeamList } from '@/web/support/user/team/api';
@@ -1479,8 +1484,10 @@ describe('frontend HTTP read boundary enum normalization', () => {
         finishReason: 'future_finish_reason',
         searchMode: 'future_search_mode',
         historyPreview: [
-          { obj: ChatRoleEnum.System, value: 'sys' },
-          { obj: 'Tool', value: 'tool output' }
+          null,
+          { obj: '', value: 'bad' },
+          { obj: 'FutureRole', value: 'hi' },
+          { obj: ChatRoleEnum.Human, value: '提问' }
         ],
         childrenResponses: [
           {
@@ -1513,8 +1520,8 @@ describe('frontend HTTP read boundary enum normalization', () => {
       moduleType: FlowNodeTypeEnum.emptyNode,
       searchMode: UNKNOWN_ENUM_VALUE,
       historyPreview: [
-        { obj: ChatRoleEnum.System, value: 'sys' },
-        { obj: UNKNOWN_ENUM_VALUE, value: 'tool output' }
+        { obj: UNKNOWN_ENUM_VALUE, value: 'hi' },
+        { obj: ChatRoleEnum.Human, value: '提问' }
       ],
       childrenResponses: [
         {
@@ -1580,7 +1587,42 @@ describe('frontend HTTP read boundary enum normalization', () => {
       expect(Object.hasOwn(aiRecord.responseData![0]!, 'agentPlanStatus')).toBe(false);
     }
 
-    // 3. postWorkflowDebug：归一化单步调试 nodeResponses[*].response 并在响应畸形时抛 TypeError。
+    // 2b. SSE flowNodeResponse：与 HTTP 共享 historyPreview 过滤归一规则，丢弃 null 与空角色，保留合法与非空未知角色。
+    const onSseMessage = vi.fn();
+    handleEventSourceData({
+      event: SseResponseEventEnum.flowNodeResponse,
+      data: JSON.stringify({
+        id: 'sse-node-1',
+        nodeId: 'node-sse',
+        moduleName: 'AI',
+        moduleType: 'future_sse_node',
+        searchMode: 'future_sse_mode',
+        agentPlanStatus: 'future_sse_plan',
+        historyPreview: [
+          null,
+          { obj: '', value: 'bad' },
+          { obj: 'FutureRole', value: 'hi' },
+          { obj: ChatRoleEnum.Human, value: '提问' }
+        ]
+      }),
+      enqueue: vi.fn(),
+      onmessage: onSseMessage,
+      onerror: vi.fn()
+    });
+    expect(onSseMessage).toHaveBeenCalledTimes(1);
+    const ssePayload = onSseMessage.mock.calls[0]?.[0];
+    expect(ssePayload?.nodeResponse).toMatchObject({
+      id: 'sse-node-1',
+      moduleType: FlowNodeTypeEnum.emptyNode,
+      searchMode: UNKNOWN_ENUM_VALUE,
+      historyPreview: [
+        { obj: UNKNOWN_ENUM_VALUE, value: 'hi' },
+        { obj: ChatRoleEnum.Human, value: '提问' }
+      ]
+    });
+    expect(Object.hasOwn(ssePayload?.nodeResponse ?? {}, 'agentPlanStatus')).toBe(false);
+
+    // 3. postWorkflowDebug：强校验 nodeResponses 与 run/skip 状态机协议，归一化合法响应详情，拒绝跨版本未知调试状态并进入失败分支。
     mocks.post.mockResolvedValueOnce({
       memoryEdges: [],
       memoryNodes: [],
@@ -1596,8 +1638,12 @@ describe('frontend HTTP read boundary enum normalization', () => {
             moduleType: FlowNodeTypeEnum.datasetSearchNode,
             searchMode: 'future_debug_mode',
             agentPlanStatus: 'future_debug_plan',
-            historyPreview: [{ obj: 'Developer', value: 'ctx' }]
+            historyPreview: [null, { obj: '', value: 'bad' }, { obj: 'Developer', value: 'ctx' }]
           }
+        },
+        n2: {
+          nodeId: 'n2',
+          type: 'skip'
         }
       },
       newVariables: {},
@@ -1608,7 +1654,53 @@ describe('frontend HTTP read boundary enum normalization', () => {
       searchMode: UNKNOWN_ENUM_VALUE,
       historyPreview: [{ obj: UNKNOWN_ENUM_VALUE, value: 'ctx' }]
     });
+    expect(debugRes.nodeResponses.n2).toEqual({ nodeId: 'n2', type: 'skip' });
     expect(Object.hasOwn(debugRes.nodeResponses.n1!.response!, 'agentPlanStatus')).toBe(false);
+
+    mocks.post.mockResolvedValueOnce({
+      memoryEdges: [],
+      memoryNodes: [],
+      entryNodeIds: [],
+      nodeResponses: {
+        n1: {
+          nodeId: 'n1',
+          type: 'paused'
+        }
+      },
+      newVariables: {},
+      usageId: 'usage-paused'
+    });
+    let pausedError: unknown;
+    try {
+      await postWorkflowDebug({ appId: '68ad85a7463006c963799a05' });
+    } catch (error) {
+      pausedError = error;
+    }
+    expect(pausedError).toBeInstanceOf(ZodError);
+    if (pausedError instanceof ZodError) {
+      expect(pausedError.issues[0]?.path).toEqual(['n1', 'type']);
+    }
+    const failedTransition = failDebugStep({
+      writtenNodeIds: [],
+      selectedNodeIds: [],
+      entryNodeIds: ['n1'],
+      message: getErrText(pausedError, 'Debug failed')
+    });
+    expect(failedTransition.overlayPatches[0]?.values.debugResult).toEqual(
+      expect.objectContaining({ status: 'failed' })
+    );
+
+    mocks.post.mockResolvedValueOnce({
+      memoryEdges: [],
+      memoryNodes: [],
+      entryNodeIds: [],
+      nodeResponses: null,
+      newVariables: {},
+      usageId: 'usage-null-map'
+    });
+    await expect(postWorkflowDebug({ appId: '68ad85a7463006c963799a05' })).rejects.toBeInstanceOf(
+      ZodError
+    );
 
     mocks.post.mockResolvedValueOnce(null);
     await expect(postWorkflowDebug({ appId: '68ad85a7463006c963799a05' })).rejects.toThrow(
