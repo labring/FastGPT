@@ -177,10 +177,12 @@ describe('@fastgpt/dal repository export & Vitest alias boundary', () => {
     const repoMod = await import('@fastgpt/dal/db/repos/appRegistration/repo');
     const repoTypeMod = await import('@fastgpt/dal/db/repos/appRegistration/repo.type');
     const registryMod = await import('@fastgpt/dal/db/repos/registry');
+    const migrationsRegistryMod = await import('@fastgpt/dal/db/oceanbase/migrations/registry');
 
     expect(repoMod.AppRegistrationRepoToken).toBeDefined();
     expect(repoTypeMod.AppRegistrationDomainReadSchema).toBeDefined();
     expect(registryMod.coreMongoCollections.length).toBeGreaterThan(0);
+    expect(migrationsRegistryMod.coreOceanBaseDdlMigrations.length).toBeGreaterThan(0);
 
     for (const specifier of PRIVATE_DAL_REPO_SPECIFIERS) {
       await expect(import(specifier)).rejects.toThrow(
@@ -555,6 +557,31 @@ describe('@fastgpt/dal repository export & Vitest alias boundary', () => {
         name: 'service importing private DAL _catalog',
         filePath: path.join(REPO_ROOT, 'packages/service/core/dataset/training/errorQuery.ts'),
         code: "import { DAL_MONGO_COLLECTION_NAMES } from '@fastgpt/dal/db/repos/_catalog/mongoCollectionNames';\nexport { DAL_MONGO_COLLECTION_NAMES };\n"
+      },
+      {
+        name: 'core OceanBase migrations registry importing oceanbase/repo',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/oceanbase/migrations/registry.ts'),
+        code: "import { OceanBaseAppRegistrationRepository } from '../../repos/appRegistration/oceanbase/repo';\nexport { OceanBaseAppRegistrationRepository };\n"
+      },
+      {
+        name: 'core OceanBase migrations registry importing mongo/schema',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/oceanbase/migrations/registry.ts'),
+        code: "import { appRegistrationMongoCollection } from '../../repos/appRegistration/mongo/schema';\nexport { appRegistrationMongoCollection };\n"
+      },
+      {
+        name: 'core OceanBase migrations registry importing pro oceanbase/table across scope',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/oceanbase/migrations/registry.ts'),
+        code: "import { x } from '../../../../pro/admin/src/dal/db/repos/teamInvoiceTitle/oceanbase/table';\nexport { x };\n"
+      },
+      {
+        name: 'core OceanBase migrations registry importing mutable same-scope oceanbase/table DDL constants',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/oceanbase/migrations/registry.ts'),
+        code: "import { APP_REGISTRATION_OCEANBASE_DDL } from '../../repos/appRegistration/oceanbase/table';\nexport const ddls = [APP_REGISTRATION_OCEANBASE_DDL];\n"
+      },
+      {
+        name: 'pro OceanBase migrations registry importing mutable same-scope oceanbase/table DDL constants',
+        filePath: path.join(REPO_ROOT, 'pro/admin/src/dal/db/oceanbase/migrations/registry.ts'),
+        code: "import { TEAM_INVOICE_TITLE_OCEANBASE_DDL } from '../../repos/teamInvoiceTitle/oceanbase/table';\nexport const ddls = [TEAM_INVOICE_TITLE_OCEANBASE_DDL];\n"
       }
     ];
 

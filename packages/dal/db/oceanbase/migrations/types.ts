@@ -173,6 +173,111 @@ export type OceanBaseMigrationInspectReport = {
 
 const VALID_MIGRATION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
+export const PHASE1B_OCEANBASE_MIGRATION_ID_PREFIX = '20261215_';
+
+export type OceanBasePhase1BMigrationSlot = {
+  readonly pr: string;
+  readonly scope: OceanBaseMigrationScope;
+  readonly id: string;
+  readonly datasource: DbDatasource;
+};
+
+/**
+ * Phase 1B（PR OB-1 ~ PR OB-20）预分配且锁定不可变更的 DDL 迁移 ID 槽位清单（唯一事实源）：
+ * - 严格按 `id` 字典序递增，防止多包跨域并行开发时撞号或乱序触发校验失败；
+ * - 新增 Phase 1B 迁移前必须核对本清单分配的 `id`、`scope` 与 `datasource`；
+ * - 全仓仅有的 6 张 `datasource: 'log'` 业务仓储（`llmRequestRecord`、`teamAudit` / `operationlogs`、`opsPerfBucket`、`opsPerfEvent`、`opsEvent`、`appChatLog`）全部统一归属 `PR OB-7` 的 `20261215_0702_telemetry_log`（`datasource: 'log'`），同包 `track` 归属 `20261215_0701_tracks_main`（`datasource: 'main'`）；其余全部仓储均为 `datasource: 'main'`。
+ */
+export const PHASE1B_OCEANBASE_MIGRATION_SLOTS: readonly OceanBasePhase1BMigrationSlot[] = [
+  { pr: 'PR OB-1', scope: 'core', id: '20261215_0100_infra_locks', datasource: 'main' },
+  { pr: 'PR OB-2', scope: 'core', id: '20261215_0200_s3_moderation', datasource: 'main' },
+  { pr: 'PR OB-3', scope: 'core', id: '20261215_0300_plugin_config', datasource: 'main' },
+  { pr: 'PR OB-4', scope: 'core', id: '20261215_0400_migration_ai_models', datasource: 'main' },
+  { pr: 'PR OB-5', scope: 'core', id: '20261215_0500_app_aux_outlinks', datasource: 'main' },
+  { pr: 'PR OB-6', scope: 'core', id: '20261215_0600_openapi_mcp_chat_pref', datasource: 'main' },
+  { pr: 'PR OB-7', scope: 'core', id: '20261215_0701_tracks_main', datasource: 'main' },
+  // 覆盖全仓全部 6 张 datasource: 'log' 表：llmRequestRecord / teamAudit(operationlogs) / opsPerfBucket / opsPerfEvent / opsEvent / appChatLog
+  { pr: 'PR OB-7', scope: 'core', id: '20261215_0702_telemetry_log', datasource: 'log' },
+  { pr: 'PR OB-8', scope: 'core', id: '20261215_0800_dataset_tags_synonyms', datasource: 'main' },
+  { pr: 'PR OB-11', scope: 'core', id: '20261215_1100_eval_sandbox', datasource: 'main' },
+  { pr: 'PR OB-12', scope: 'core', id: '20261215_1200_usage_coupon_sub', datasource: 'main' },
+  { pr: 'PR OB-13', scope: 'core', id: '20261215_1300_cancel_group_org', datasource: 'main' },
+  { pr: 'PR OB-14', scope: 'core', id: '20261215_1400_resource_permissions', datasource: 'main' },
+  { pr: 'PR OB-15', scope: 'core', id: '20261215_1500_identity_team_core', datasource: 'main' },
+  { pr: 'PR OB-16', scope: 'core', id: '20261215_1600_chat_checkpoints', datasource: 'main' },
+  { pr: 'PR OB-17', scope: 'core', id: '20261215_1700_app_core', datasource: 'main' },
+  { pr: 'PR OB-18', scope: 'core', id: '20261215_1800_agent_skills', datasource: 'main' },
+  { pr: 'PR OB-19', scope: 'core', id: '20261215_1900_dataset_collections', datasource: 'main' },
+  { pr: 'PR OB-20', scope: 'core', id: '20261215_2000_dataset_datas_qa', datasource: 'main' },
+  { pr: 'PR OB-9', scope: 'pro', id: '20261215_0100_pro_domains_informs', datasource: 'main' },
+  { pr: 'PR OB-10', scope: 'pro', id: '20261215_0200_pro_billing_auth_invite', datasource: 'main' }
+] as const;
+
+/**
+ * 校验 `scope` 下注册表中的 Phase 1B 迁移（`20261215_*`）严格匹配预分配槽位的 `id` 与 `datasource`。
+ */
+export const validateOceanBasePhase1BMigrationSlots = ({
+  scope,
+  migrations
+}: {
+  scope: OceanBaseMigrationScope;
+  migrations: readonly OceanBaseDdlMigration[];
+}): void => {
+  const slotsForScope = new Map<string, OceanBasePhase1BMigrationSlot>();
+  let previousSlotId: string | undefined;
+
+  for (const slot of PHASE1B_OCEANBASE_MIGRATION_SLOTS) {
+    if (slot.scope !== scope) {
+      continue;
+    }
+    if (!VALID_MIGRATION_ID_RE.test(slot.id) || slotsForScope.has(slot.id)) {
+      throw new OceanBaseMigrationError({
+        reason: 'invalid_migration',
+        scope,
+        migrationId: slot.id,
+        datasource: slot.datasource,
+        message: `Invalid or duplicate Phase 1B migration slot "${slot.id}"`
+      });
+    }
+    if (previousSlotId !== undefined && slot.id <= previousSlotId) {
+      throw new OceanBaseMigrationError({
+        reason: 'invalid_migration',
+        scope,
+        migrationId: slot.id,
+        datasource: slot.datasource,
+        message: `Phase 1B migration slots for scope "${scope}" must be strictly sorted by id ascending ("${slot.id}" after "${previousSlotId}")`
+      });
+    }
+    slotsForScope.set(slot.id, slot);
+    previousSlotId = slot.id;
+  }
+
+  for (const migration of migrations) {
+    if (!migration.id.startsWith(PHASE1B_OCEANBASE_MIGRATION_ID_PREFIX)) {
+      continue;
+    }
+    const allocated = slotsForScope.get(migration.id);
+    if (allocated === undefined) {
+      throw new OceanBaseMigrationError({
+        reason: 'invalid_migration',
+        scope,
+        migrationId: migration.id,
+        datasource: migration.datasource,
+        message: `OceanBase DDL migration "${migration.id}" is not an allocated Phase 1B slot for scope "${scope}"`
+      });
+    }
+    if (allocated.datasource !== migration.datasource) {
+      throw new OceanBaseMigrationError({
+        reason: 'invalid_migration',
+        scope,
+        migrationId: migration.id,
+        datasource: migration.datasource,
+        message: `OceanBase DDL migration "${migration.id}" must declare datasource "${allocated.datasource}" (received "${migration.datasource}")`
+      });
+    }
+  }
+};
+
 /** 统一规范化单条 DDL 文本（统一换行并去除首尾空白），避免跨平台换行符引起 SHA-256 误漂移。 */
 export const normalizeOceanBaseMigrationSql = (statement: string): string =>
   statement.replaceAll('\r\n', '\n').trim();
