@@ -181,6 +181,7 @@
   "hide_templates": "접기",
   "http_toolset_add_tips": "\"추가\" 버튼을 클릭하여 도구를 추가하세요",
   "http_toolset_config_tips": "\"시작 설정\"을 클릭하여 도구를 추가하세요",
+  "http_toolset_unsupported_edit_tips": "이 도구 세트에는 현재 버전에서 지원하지 않는 설정이 포함되어 있습니다. 기존 도구가 덮어쓰이지 않도록 편집이 비활성화되었습니다.",
   "import_configs": "가져오기",
   "import_configs_failed": "설정 가져오기에 실패했습니다. 설정이 올바른지 확인해 주세요!",
   "import_configs_success": "가져오기 성공",

@@ -181,6 +181,7 @@
   "hide_templates": "Şablonları gizle",
   "http_toolset_add_tips": "Araç eklemek için ekle düğmesine tıkla",
   "http_toolset_config_tips": "Araç eklemek için yapılandırmaya başla düğmesine tıkla",
+  "http_toolset_unsupported_edit_tips": "Bu araç seti mevcut sürüm tarafından desteklenmeyen bir yapılandırma içeriyor. Mevcut araçların üzerine yazılmasını önlemek için düzenleme devre dışı bırakıldı.",
   "import_configs": "Yapılandırmayı içe aktar",
   "import_configs_failed": "Yapılandırma içe aktarılamadı. Yapılandırmanın doğru olduğundan emin ol!",
   "import_configs_success": "İçe aktarıldı",

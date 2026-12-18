@@ -3,6 +3,7 @@ import { VersionListItemSchema } from '../../../../core/app/version/type';
 import { ObjectIdSchema } from '../../../../common/type/mongo';
 import { createPaginationSchema } from '../../../api';
 import {
+  OpenAPIStoreNodeItemReadSchema,
   OpenAPIStoreNodeItemTypeSchema,
   PersistedOpenAPIStoreNodeItemTypeSchema
 } from '../../workflow/node';
@@ -27,7 +28,7 @@ export const PublishAppQuerySchema = z.object({
 });
 export type PublishAppQueryType = z.infer<typeof PublishAppQuerySchema>;
 
-const AppVersionNodesSchema = z.array(OpenAPIStoreNodeItemTypeSchema).meta({
+const AppVersionNodesSchema = z.array(OpenAPIStoreNodeItemReadSchema).meta({
   description: '版本内保存的应用节点配置'
 });
 

@@ -2,7 +2,7 @@ import { FlowNodeTypeEnum, NodeColorSchemaEnum } from '../node/constant';
 import { WorkflowDiagnosticCodeEnum, WorkflowCheckIssueCodeEnum } from '../diagnostic/constants';
 import { FlowNodeInputItemTypeSchema, FlowNodeOutputItemTypeSchema } from './io';
 import { FlowNodeTemplateOutputItemTypeSchema } from '../template/output';
-import { HttpToolConfigTypeSchema } from '../../app/tool/httpTool/type';
+import { HttpToolConfigReadSchema, HttpToolConfigTypeSchema } from '../../app/tool/httpTool/type';
 import { McpToolConfigSchema } from '../../app/tool/mcpTool/type';
 import { ToolSetToolSummarySchema } from '../../app/tool/toolSet/type';
 import { ParentIdSchema } from '../../../common/parentFolder/type';
@@ -70,6 +70,13 @@ export const HttpToolSetRuntimeConfigSchema = z.object({
   }),
   headerSecret: StoreSecretValueTypeSchema.nullish().meta({
     description: 'HTTP 工具集请求头密钥配置'
+  })
+});
+
+/** 持久化读边界使用的 HTTP 工具集运行时配置契约：单条工具未知 `staticBody.type` 降级为 `'unknown'`，避免阻断同组其余工具读取。 */
+export const HttpToolSetRuntimeConfigReadSchema = HttpToolSetRuntimeConfigSchema.extend({
+  toolList: z.array(HttpToolConfigReadSchema).meta({
+    description: 'HTTP 工具集包含的工具列表'
   })
 });
 
@@ -236,6 +243,32 @@ export const NodeToolConfigTypeSchema = NodeToolConfigCommonSchema.extend({
     })
 });
 export type NodeToolConfigType = z.infer<typeof NodeToolConfigTypeSchema>;
+
+/** 读边界外部工具集引用契约：自动剔除未来扩展字段，确保含 `toolId` 的引用不误落入完整根配置分支。 */
+const ToolSetPreviewReferenceReadSchema = ToolSetReferenceSchema.extend({
+  toolList: z.array(ToolSetToolSummarySchema).optional().meta({
+    description: '工具集预览展示摘要，不包含执行 Schema'
+  })
+}).meta({
+  description: '工具集外部引用及可选展示摘要（读契约）'
+});
+
+/** 持久化读边界使用的节点工具配置契约：显式区分含 `toolId` 的外部引用与完整根配置，允许未知 `staticBody.type` 降级并自动剔除未来扩展字段。 */
+export const NodeToolConfigReadSchema = NodeToolConfigTypeSchema.extend({
+  httpToolSet: z
+    .union([
+      ToolSetPreviewReferenceReadSchema,
+      HttpToolSetNodeConfigSchema,
+      HttpToolSetRuntimeConfigReadSchema.extend({
+        toolId: z.never().optional()
+      })
+    ])
+    .optional()
+    .meta({
+      description: 'HTTP 节点摘要、工具集 App 完整配置（读契约）或外部引用摘要'
+    })
+});
+export type NodeToolConfigReadType = z.infer<typeof NodeToolConfigReadSchema>;
 
 export const ToolDataSchema = z.object({
   diagram: z.string().optional().meta({
@@ -473,7 +506,13 @@ export const StoreNodeItemBaseSchema = FlowNodeCommonTypeSchema.extend({
     .optional()
 });
 
-export const StoreNodeItemTypeSchema = StoreNodeItemBaseSchema.superRefine((node, ctx) => {
+const validateExclusiveToolSetConfig = (
+  node: {
+    flowNodeType: FlowNodeTypeEnum;
+    toolConfig?: { mcpToolSet?: unknown; httpToolSet?: unknown };
+  },
+  ctx: z.RefinementCtx
+) => {
   if (
     node.flowNodeType !== FlowNodeTypeEnum.toolSet ||
     !node.toolConfig?.mcpToolSet ||
@@ -487,5 +526,15 @@ export const StoreNodeItemTypeSchema = StoreNodeItemBaseSchema.superRefine((node
     path: ['toolConfig', 'httpToolSet'],
     message: '工具集节点只能配置 MCP 或 HTTP 工具集'
   });
-});
+};
+
+export const StoreNodeItemTypeSchema = StoreNodeItemBaseSchema.superRefine(
+  validateExclusiveToolSetConfig
+);
 export type StoreNodeItemType = z.infer<typeof StoreNodeItemTypeSchema>;
+
+/** 持久化读边界使用的工作流节点契约：仅放宽 HTTP 工具集完整配置的未知 `staticBody.type` 降级，不向写契约扩散。 */
+export const StoreNodeItemReadSchema = StoreNodeItemBaseSchema.extend({
+  toolConfig: NodeToolConfigReadSchema.optional()
+}).superRefine(validateExclusiveToolSetConfig);
+export type StoreNodeItemReadType = z.infer<typeof StoreNodeItemReadSchema>;

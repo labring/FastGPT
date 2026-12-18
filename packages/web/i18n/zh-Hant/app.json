@@ -181,6 +181,7 @@
   "hide_templates": "隱藏模板",
   "http_toolset_add_tips": "點擊添加按鈕來添加工具",
   "http_toolset_config_tips": "點擊開始配置來添加工具",
+  "http_toolset_unsupported_edit_tips": "目前工具集包含目前版本不支援的配置，已停用編輯以防覆蓋既有工具",
   "import_configs": "匯入設定",
   "import_configs_failed": "匯入設定失敗，請確認設定是否正常！",
   "import_configs_success": "匯入成功",

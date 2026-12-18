@@ -1,4 +1,6 @@
 import { GET, PUT, POST, DELETE } from '@/web/common/api/request';
+import { assertResponseObject, normalizeArrayResponse } from '@/web/common/api/readBoundary';
+import { SystemToolSystemSecretStatusReadSchema } from '@fastgpt/global/core/app/tool/systemTool/type/base';
 import type {
   GetAdminSystemToolsQueryType,
   GetAdminSystemToolsResponseType,
@@ -24,14 +26,38 @@ import type {
   UpdatePluginToolTagOrderBody
 } from '@fastgpt/global/openapi/core/plugin/admin/tool/tag/api';
 
-export const getAdminSystemTools = (data: GetAdminSystemToolsQueryType) =>
-  GET<GetAdminSystemToolsResponseType>({ url: '/core/plugin/admin/tool/list', params: data });
+const normalizeAdminSystemToolSecretStatus = <T extends { systemSecretStatus?: unknown }>(
+  item: T,
+  label: string
+): T => {
+  const validItem = assertResponseObject(item, label);
+  return {
+    ...validItem,
+    systemSecretStatus: SystemToolSystemSecretStatusReadSchema.parse(validItem.systemSecretStatus)
+  };
+};
 
-export const getAdminSystemToolDetail = (data: GetAdminSystemToolDetailQueryType) =>
-  GET<GetAdminSystemToolDetailResponseType>({
-    url: '/core/plugin/admin/tool/detail',
-    params: data
-  });
+export const getAdminSystemTools = async (
+  data: GetAdminSystemToolsQueryType
+): Promise<GetAdminSystemToolsResponseType> =>
+  normalizeArrayResponse(
+    await GET<GetAdminSystemToolsResponseType>({
+      url: '/core/plugin/admin/tool/list',
+      params: data
+    }),
+    (item) => normalizeAdminSystemToolSecretStatus(item, 'admin system tool list item')
+  );
+
+export const getAdminSystemToolDetail = async (
+  data: GetAdminSystemToolDetailQueryType
+): Promise<GetAdminSystemToolDetailResponseType> =>
+  normalizeAdminSystemToolSecretStatus(
+    await GET<GetAdminSystemToolDetailResponseType>({
+      url: '/core/plugin/admin/tool/detail',
+      params: data
+    }),
+    'admin system tool detail'
+  );
 
 export const getAdminSystemToolVersions = (data: GetAdminSystemToolVersionsQueryType) =>
   GET<GetAdminSystemToolVersionsResponseType>({

@@ -38,11 +38,18 @@ vi.mock('@/web/admin/common/request', () => ({
 }));
 
 import { getEvalItemsList } from '@/web/core/app/api/evaluation';
-import { getMyApps, getMyAppsV2 } from '@/web/core/app/api';
+import { getAppDetailById, getMyApps, getMyAppsV2 } from '@/web/core/app/api';
 import { getAppFolderPath, getReferencedApps } from '@/web/core/app/api/app';
 import { getChannelPageList } from '@/web/core/ai/model/channel';
 import { getAppChartData, searchAppChatLogs } from '@/web/core/app/api/log';
-import { getAppVersionList } from '@/web/core/app/api/version';
+import {
+  getAppLatestVersion,
+  getAppVersionDetail,
+  getAppVersionList,
+  postPublishApp
+} from '@/web/core/app/api/version';
+import { ContentTypes } from '@fastgpt/global/core/workflow/constants';
+import type { NodeToolConfigReadType } from '@fastgpt/global/core/workflow/type/node';
 import {
   getDatasetById,
   getDatasetPaths,
@@ -94,7 +101,9 @@ import {
   getPluginDebugChannel,
   refreshPluginDebugConnectionKey
 } from '@/web/core/plugin/debug/api';
-import { getTeamSystemPluginList } from '@/web/core/plugin/team/api';
+import { getTeamSystemPluginList, getTeamToolDetail } from '@/web/core/plugin/team/api';
+import { getAdminSystemToolDetail, getAdminSystemTools } from '@/web/core/plugin/admin/tool/api';
+import { SystemToolSystemSecretStatusEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
 import {
   TeamPluginInstallSourceEnum,
   TeamPluginPolicyStatusEnum,
@@ -1297,19 +1306,22 @@ describe('frontend HTTP read boundary enum normalization', () => {
       {
         id: 'systemTool-sys',
         registrySource: TeamPluginRegistrySourceEnum.system,
-        teamInstallStatus: 'system'
+        teamInstallStatus: 'system',
+        systemSecretStatus: SystemToolSystemSecretStatusEnum.configured
       },
       {
         id: 'systemTool-team',
         registrySource: TeamPluginRegistrySourceEnum.team,
         installSource: TeamPluginInstallSourceEnum.marketplace,
-        teamInstallStatus: TeamPluginPolicyStatusEnum.installed
+        teamInstallStatus: TeamPluginPolicyStatusEnum.installed,
+        systemSecretStatus: SystemToolSystemSecretStatusEnum.unconfigured
       },
       {
         id: 'systemTool-future',
         registrySource: 'future_registry',
         installSource: 'future_install',
-        teamInstallStatus: 'suspended'
+        teamInstallStatus: 'suspended',
+        systemSecretStatus: 'expired_v2'
       },
       {
         id: 'systemTool-omitted'
@@ -1319,16 +1331,20 @@ describe('frontend HTTP read boundary enum normalization', () => {
     const teamTools = await getTeamSystemPluginList({});
     expect(teamTools[0]).toMatchObject({
       registrySource: TeamPluginRegistrySourceEnum.system,
-      teamInstallStatus: 'system'
+      teamInstallStatus: 'system',
+      systemSecretStatus: SystemToolSystemSecretStatusEnum.configured
     });
     expect(teamTools[1]).toMatchObject({
       registrySource: TeamPluginRegistrySourceEnum.team,
       installSource: TeamPluginInstallSourceEnum.marketplace,
-      teamInstallStatus: TeamPluginPolicyStatusEnum.installed
+      teamInstallStatus: TeamPluginPolicyStatusEnum.installed,
+      systemSecretStatus: SystemToolSystemSecretStatusEnum.unconfigured
     });
     expect(teamTools[2]?.registrySource).toBeUndefined();
     expect(teamTools[2]?.installSource).toBeUndefined();
     expect(teamTools[2]?.teamInstallStatus).toBe(UNKNOWN_ENUM_VALUE);
+    expect(teamTools[2]?.systemSecretStatus).toBe(UNKNOWN_ENUM_VALUE);
+    expect(teamTools[3]?.systemSecretStatus).toBe(SystemToolSystemSecretStatusEnum.none);
     expect(Object.hasOwn(teamTools[3]!, 'registrySource')).toBe(false);
     expect(Object.hasOwn(teamTools[3]!, 'installSource')).toBe(false);
     expect(Object.hasOwn(teamTools[3]!, 'teamInstallStatus')).toBe(false);
@@ -1339,6 +1355,71 @@ describe('frontend HTTP read boundary enum normalization', () => {
     await expect(getTeamSystemPluginList({})).rejects.toThrow(TypeError);
     mocks.get.mockResolvedValueOnce([null]);
     await expect(getTeamSystemPluginList({})).rejects.toThrow(TypeError);
+
+    mocks.get.mockResolvedValueOnce({
+      id: 'systemTool-detail-future',
+      systemSecretStatus: 'expired_v2'
+    });
+    expect(
+      (await getTeamToolDetail({ toolId: 'systemTool-detail-future' })).systemSecretStatus
+    ).toBe(UNKNOWN_ENUM_VALUE);
+    mocks.get.mockResolvedValueOnce({
+      id: 'systemTool-detail-omitted'
+    });
+    expect(
+      (await getTeamToolDetail({ toolId: 'systemTool-detail-omitted' })).systemSecretStatus
+    ).toBe(SystemToolSystemSecretStatusEnum.none);
+    mocks.get.mockResolvedValueOnce(null);
+    await expect(getTeamToolDetail({ toolId: 'systemTool-null' })).rejects.toThrow(TypeError);
+  });
+
+  it('normalizes admin system tool list and detail systemSecretStatus while rejecting malformed outer payloads', async () => {
+    mocks.get.mockResolvedValueOnce([
+      { id: 'systemTool-1', systemSecretStatus: SystemToolSystemSecretStatusEnum.configured },
+      { id: 'systemTool-2', systemSecretStatus: 'expired_v2' },
+      { id: 'systemTool-3' }
+    ]);
+    const adminTools = await getAdminSystemTools({});
+    expect(adminTools.map((tool) => tool.systemSecretStatus)).toEqual([
+      SystemToolSystemSecretStatusEnum.configured,
+      UNKNOWN_ENUM_VALUE,
+      SystemToolSystemSecretStatusEnum.none
+    ]);
+
+    mocks.get.mockResolvedValueOnce([]);
+    await expect(getAdminSystemTools({})).resolves.toEqual([]);
+    mocks.get.mockResolvedValueOnce(null);
+    await expect(getAdminSystemTools({})).rejects.toThrow(TypeError);
+    mocks.get.mockResolvedValueOnce([null]);
+    await expect(getAdminSystemTools({})).rejects.toThrow(TypeError);
+
+    mocks.get.mockResolvedValueOnce({
+      id: 'systemTool-detail-1',
+      systemSecretStatus: SystemToolSystemSecretStatusEnum.unconfigured
+    });
+    expect(
+      (await getAdminSystemToolDetail({ toolId: 'systemTool-detail-1' })).systemSecretStatus
+    ).toBe(SystemToolSystemSecretStatusEnum.unconfigured);
+
+    mocks.get.mockResolvedValueOnce({
+      id: 'systemTool-detail-2',
+      systemSecretStatus: 'expired_v2'
+    });
+    expect(
+      (await getAdminSystemToolDetail({ toolId: 'systemTool-detail-2' })).systemSecretStatus
+    ).toBe(UNKNOWN_ENUM_VALUE);
+
+    mocks.get.mockResolvedValueOnce({
+      id: 'systemTool-detail-3'
+    });
+    expect(
+      (await getAdminSystemToolDetail({ toolId: 'systemTool-detail-3' })).systemSecretStatus
+    ).toBe(SystemToolSystemSecretStatusEnum.none);
+
+    mocks.get.mockResolvedValueOnce(null);
+    await expect(getAdminSystemToolDetail({ toolId: 'systemTool-null' })).rejects.toThrow(
+      TypeError
+    );
   });
 
   it('normalizes unknown model catalog scope and model summary type while rejecting malformed outer payloads', async () => {
@@ -1744,5 +1825,221 @@ describe('frontend HTTP read boundary enum normalization', () => {
       source: ''
     });
     await expect(loadWorkflowBuilderVersion(validLoadIdentity)).rejects.toThrow();
+  });
+
+  it('normalizes unknown HTTP tool staticBody.type across app detail and version web APIs', async () => {
+    const createMixedNodes = () => [
+      {
+        nodeId: 'http-toolset-root',
+        name: 'HTTP ToolSet',
+        flowNodeType: 'toolSet',
+        inputs: [],
+        outputs: [],
+        toolConfig: {
+          httpToolSet: {
+            baseUrl: 'https://api.example.com',
+            futureOption: true,
+            toolList: [
+              {
+                name: 'jsonTool',
+                description: 'JSON tool',
+                path: '/json',
+                method: 'post',
+                staticBody: { type: ContentTypes.json, content: '{"ok":true}' }
+              },
+              {
+                name: 'graphqlTool',
+                description: 'Future GraphQL tool',
+                path: '/graphql',
+                method: 'post',
+                staticBody: { type: 'graphql', content: '{ viewer { id } }' }
+              },
+              {
+                name: 'noBodyTool',
+                description: 'GET tool without staticBody',
+                path: '/items',
+                method: 'get'
+              }
+            ]
+          }
+        }
+      },
+      {
+        nodeId: 'http-external-ref',
+        name: 'External HTTP Ref',
+        flowNodeType: 'toolSet',
+        inputs: [],
+        outputs: [],
+        toolConfig: {
+          httpToolSet: {
+            toolId: 'http-external-toolset-1',
+            toolList: [{ name: 'summaryOnly', description: 'Preview summary' }]
+          }
+        }
+      }
+    ];
+
+    const assertNormalizedNodes = (nodes: { toolConfig?: NodeToolConfigReadType }[]) => {
+      expect(nodes[0]).toMatchObject({
+        toolConfig: {
+          httpToolSet: {
+            baseUrl: 'https://api.example.com',
+            futureOption: true,
+            toolList: [
+              {
+                name: 'jsonTool',
+                staticBody: { type: ContentTypes.json, content: '{"ok":true}' }
+              },
+              {
+                name: 'graphqlTool',
+                staticBody: { type: UNKNOWN_ENUM_VALUE, content: '{ viewer { id } }' }
+              },
+              {
+                name: 'noBodyTool',
+                path: '/items',
+                method: 'get'
+              }
+            ]
+          }
+        }
+      });
+      const rootToolSet = nodes[0]?.toolConfig?.httpToolSet;
+      expect(rootToolSet && !('toolId' in rootToolSet)).toBe(true);
+      if (rootToolSet && !('toolId' in rootToolSet)) {
+        expect(Object.hasOwn(rootToolSet.toolList[2] ?? {}, 'staticBody')).toBe(false);
+      }
+      expect(nodes[1]).toEqual({
+        nodeId: 'http-external-ref',
+        name: 'External HTTP Ref',
+        flowNodeType: 'toolSet',
+        inputs: [],
+        outputs: [],
+        toolConfig: {
+          httpToolSet: {
+            toolId: 'http-external-toolset-1',
+            toolList: [{ name: 'summaryOnly', description: 'Preview summary' }]
+          }
+        }
+      });
+    };
+
+    mocks.get.mockResolvedValueOnce({
+      _id: '68ad85a7463006c963799a05',
+      name: 'HTTP App',
+      nodes: createMixedNodes(),
+      edges: []
+    });
+    const detailRes = await getAppDetailById('68ad85a7463006c963799a05');
+    assertNormalizedNodes(detailRes.nodes);
+
+    mocks.get.mockResolvedValueOnce({
+      versionId: '68ad85a7463006c963799a06',
+      versionName: 'v1',
+      nodes: createMixedNodes(),
+      edges: []
+    });
+    const latestRes = await getAppLatestVersion({ appId: '68ad85a7463006c963799a05' });
+    assertNormalizedNodes(latestRes.nodes);
+
+    mocks.get.mockResolvedValueOnce({
+      _id: '68ad85a7463006c963799a06',
+      appId: '68ad85a7463006c963799a05',
+      versionName: 'v1',
+      nodes: createMixedNodes(),
+      edges: []
+    });
+    const versionDetailRes = await getAppVersionDetail(
+      '68ad85a7463006c963799a06',
+      '68ad85a7463006c963799a05'
+    );
+    assertNormalizedNodes(versionDetailRes.nodes);
+
+    mocks.post.mockResolvedValueOnce({
+      workflow: {
+        nodes: createMixedNodes(),
+        edges: [],
+        chatConfig: {}
+      }
+    });
+    const publishWithWorkflowRes = await postPublishApp('68ad85a7463006c963799a05', {
+      returnWorkflow: true
+    });
+    expect(publishWithWorkflowRes?.workflow).toBeDefined();
+    assertNormalizedNodes(publishWithWorkflowRes?.workflow.nodes ?? []);
+
+    // returnWorkflow 为 false/未传时服务端可返回空值，客户端读边界必须原样保留 undefined；合法空 nodes 数组保留 []
+    mocks.post.mockResolvedValueOnce(undefined);
+    await expect(postPublishApp('68ad85a7463006c963799a05', {})).resolves.toBeUndefined();
+    mocks.get.mockResolvedValueOnce({
+      _id: '68ad85a7463006c963799a05',
+      name: 'Empty App',
+      nodes: [],
+      edges: []
+    });
+    await expect(getAppDetailById('68ad85a7463006c963799a05')).resolves.toMatchObject({
+      nodes: []
+    });
+    mocks.post.mockResolvedValueOnce({
+      workflow: { nodes: [], edges: [], chatConfig: {} }
+    });
+    await expect(
+      postPublishApp('68ad85a7463006c963799a05', { returnWorkflow: true })
+    ).resolves.toMatchObject({
+      workflow: { nodes: [] }
+    });
+
+    // 必需外层对象缺失或合法外层仅将 nodes 替换为非数组（null / {}）时必须拒绝并抛 TypeError
+    mocks.get.mockResolvedValueOnce(null);
+    await expect(getAppDetailById('68ad85a7463006c963799a05')).rejects.toThrow(TypeError);
+    mocks.get.mockResolvedValueOnce(null);
+    await expect(getAppLatestVersion({ appId: '68ad85a7463006c963799a05' })).rejects.toThrow(
+      TypeError
+    );
+    mocks.get.mockResolvedValueOnce(null);
+    await expect(
+      getAppVersionDetail('68ad85a7463006c963799a06', '68ad85a7463006c963799a05')
+    ).rejects.toThrow(TypeError);
+
+    for (const badNodes of [null, {}]) {
+      mocks.get.mockResolvedValueOnce({
+        _id: '68ad85a7463006c963799a05',
+        name: 'Bad Nodes App',
+        nodes: badNodes,
+        edges: []
+      });
+      await expect(getAppDetailById('68ad85a7463006c963799a05')).rejects.toThrow(TypeError);
+
+      mocks.get.mockResolvedValueOnce({
+        versionId: '68ad85a7463006c963799a06',
+        versionName: 'v1',
+        nodes: badNodes,
+        edges: []
+      });
+      await expect(getAppLatestVersion({ appId: '68ad85a7463006c963799a05' })).rejects.toThrow(
+        TypeError
+      );
+
+      mocks.get.mockResolvedValueOnce({
+        _id: '68ad85a7463006c963799a06',
+        appId: '68ad85a7463006c963799a05',
+        versionName: 'v1',
+        nodes: badNodes,
+        edges: []
+      });
+      await expect(
+        getAppVersionDetail('68ad85a7463006c963799a06', '68ad85a7463006c963799a05')
+      ).rejects.toThrow(TypeError);
+
+      mocks.post.mockResolvedValueOnce({
+        workflow: {
+          nodes: badNodes,
+          edges: [],
+          chatConfig: {}
+        }
+      });
+      await expect(
+        postPublishApp('68ad85a7463006c963799a05', { returnWorkflow: true })
+      ).rejects.toThrow(TypeError);
+    }
   });
 });

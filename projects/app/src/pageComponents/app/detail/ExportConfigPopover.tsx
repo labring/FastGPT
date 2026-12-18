@@ -6,6 +6,7 @@ import { Box, Button, Checkbox, Divider, Flex, useDisclosure } from '@chakra-ui/
 import { type RequireOnlyOne } from '@fastgpt/global/common/type/utils';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import type { AppFormEditFormType } from '@fastgpt/global/core/app/formEdit/type';
+import { serializeAppFormForExport } from '@fastgpt/global/core/app/formEdit/utils';
 import type { AppChatConfigType } from '@fastgpt/global/core/app/type';
 import { type StoreEdgeItemType } from '@fastgpt/global/core/workflow/type/edge';
 import { type StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
@@ -85,9 +86,10 @@ const ExportConfigPopover = ({
           appConfig.chatConfig = filterSensitiveChatConfig(appConfig.chatConfig);
         }
         addModelNamesToAppForm({ appForm: appConfig, models: modelList });
+        const exportConfig = serializeAppFormForExport(appConfig);
         config = JSON.stringify(
           {
-            ...appConfig,
+            ...exportConfig,
             type: appType,
             name: appName,
             intro: appIntro ?? ''

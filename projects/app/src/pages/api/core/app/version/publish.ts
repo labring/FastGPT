@@ -37,7 +37,7 @@ import { assertAppDatasetIndexModelsAvailable } from '@fastgpt/service/core/data
 import {
   getAppDraftVersion,
   normalizeAppVersionWorkflow,
-  normalizeAppWorkflow,
+  normalizeAppWorkflowForWrite,
   type AppVersionWorkflowInput
 } from '@fastgpt/service/core/app/version/controller';
 import { authApp } from '@fastgpt/service/support/permission/app/auth';
@@ -97,7 +97,7 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
   const teamId = String(app.teamId);
   const normalizedWorkflow =
     app.type === AppTypeEnum.mcpToolSet || app.type === AppTypeEnum.httpToolSet
-      ? normalizeAppWorkflow({ nodes, edges, chatConfig, referenceSnapshots }, app.type)
+      ? normalizeAppWorkflowForWrite({ nodes, edges, chatConfig, referenceSnapshots }, app.type)
       : migrateWorkflowToCurrent({ nodes, edges, chatConfig, referenceSnapshots });
   assertWorkflowDocumentStructure(normalizedWorkflow);
   if (isPublish && hasDebugToolInNodes(normalizedWorkflow.nodes)) {

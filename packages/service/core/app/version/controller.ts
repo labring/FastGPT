@@ -26,7 +26,12 @@ import {
 } from '@fastgpt/global/core/workflow/node/constant';
 import { DbTransactionConflictError } from '@fastgpt/dal/db/errors';
 import type { DbSession } from '@fastgpt/dal/db/types';
-import { HttpToolSetRuntimeConfigSchema } from '@fastgpt/global/core/workflow/type/node';
+import {
+  HttpToolSetRuntimeConfigReadSchema,
+  HttpToolSetRuntimeConfigSchema,
+  type StoreNodeItemReadType,
+  type StoreNodeItemType
+} from '@fastgpt/global/core/workflow/type/node';
 import { decodeToolSetNodesFromStorage } from '../jsonSchemaStorage';
 import { resolveStoredAppResources } from '../resource/utils';
 
@@ -39,17 +44,20 @@ export type AppVersionWorkflowInput = Pick<AppVersionDTO, '_id' | 'nodes' | 'edg
     >
   >;
 type NormalizedWorkflow = ReturnType<typeof migrateWorkflowToCurrent>;
-export type AppVersionWorkflow = NormalizedWorkflow & {
+type NormalizedReadWorkflow = Omit<NormalizedWorkflow, 'nodes'> & {
+  nodes: StoreNodeItemReadType[];
+};
+export type AppVersionWorkflow = NormalizedReadWorkflow & {
   versionId?: string;
   versionName?: string;
   resources: AppResourcesType;
 };
-export type AppPublishedWorkflow = Pick<AppVersionSchemaType, 'nodes'>;
+export type AppPublishedWorkflow = Pick<AppVersionWorkflow, 'nodes'>;
 
 const getVersionResourceSnapshot = (
   version: VersionResourceSource,
-  nodes: NormalizedWorkflow['nodes'],
-  chatConfig: NormalizedWorkflow['chatConfig']
+  nodes: NormalizedReadWorkflow['nodes'],
+  chatConfig: NormalizedReadWorkflow['chatConfig']
 ): AppResourcesType =>
   resolveStoredAppResources({
     resources: version.resources,
@@ -58,8 +66,10 @@ const getVersionResourceSnapshot = (
     resourceRefs: version.resourceRefs
   });
 
-/** 工具集 App 根节点通过严格迁移时临时压缩为摘要，归一化后恢复完整运行配置。 */
-export const normalizeAppWorkflow = (workflow: StoreWorkflowInput, appType?: AppTypeEnum) => {
+const normalizeToolSetWorkflowNodes = (
+  workflow: StoreWorkflowInput,
+  appType: AppTypeEnum | undefined
+) => {
   const isRecord = (value: unknown): value is Record<string, unknown> =>
     typeof value === 'object' && value !== null && !Array.isArray(value);
   const decodedNodes = decodeToolSetNodesFromStorage(workflow.nodes);
@@ -107,7 +117,37 @@ export const normalizeAppWorkflow = (workflow: StoreWorkflowInput, appType?: App
       ...decodedNodes.slice(1)
     ];
   })();
-  const root = nodes[0];
+  return { isRecord, nodes, root: nodes[0] };
+};
+
+const isHttpToolSetExternalOrSummaryConfig = (value: unknown): boolean =>
+  isPlainRecord(value) && ('toolId' in value || 'apiSchemaUrl' in value);
+
+const parseHttpToolSetRuntimeConfigForRead = (value: unknown) => {
+  // 显式区分外部引用 / 节点内摘要与完整根配置；完整根配置采用默认对象解析以自动剔除未来扩展字段。
+  if (isHttpToolSetExternalOrSummaryConfig(value)) return { success: false as const };
+  return HttpToolSetRuntimeConfigReadSchema.safeParse(value);
+};
+
+const parseHttpToolSetRuntimeConfigForWrite = (value: unknown) => {
+  if (isHttpToolSetExternalOrSummaryConfig(value)) return { success: false as const };
+  return HttpToolSetRuntimeConfigSchema.strict().safeParse(value);
+};
+
+const runToolSetWorkflowMigration = <
+  THttpConfig extends NonNullable<
+    NonNullable<StoreNodeItemReadType['toolConfig']>['httpToolSet']
+  > & {
+    toolList: Array<{ name: string; description: string }>;
+  },
+  TNode extends StoreNodeItemReadType
+>(
+  workflow: StoreWorkflowInput,
+  appType: AppTypeEnum | undefined,
+  parseHttpToolSet: (value: unknown) => { success: true; data: THttpConfig } | { success: false },
+  attachHttpToolSet: (node: StoreNodeItemType, config: THttpConfig) => TNode
+): Omit<NormalizedWorkflow, 'nodes'> & { nodes: Array<StoreNodeItemType | TNode> } => {
+  const { isRecord, nodes, root } = normalizeToolSetWorkflowNodes(workflow, appType);
   const rootToolSet = (() => {
     if (
       !isRecord(root) ||
@@ -134,7 +174,7 @@ export const normalizeAppWorkflow = (workflow: StoreWorkflowInput, appType?: App
     }
 
     if (appType === AppTypeEnum.httpToolSet) {
-      const parsed = HttpToolSetRuntimeConfigSchema.strict().safeParse(root.toolConfig.httpToolSet);
+      const parsed = parseHttpToolSet(root.toolConfig.httpToolSet);
       if (!parsed.success) return;
       return {
         node: root,
@@ -176,13 +216,40 @@ export const normalizeAppWorkflow = (workflow: StoreWorkflowInput, appType?: App
           toolConfig: { ...node.toolConfig, mcpToolSet: rootToolSet.config }
         };
       }
-      return {
-        ...node,
-        toolConfig: { ...node.toolConfig, httpToolSet: rootToolSet.config }
-      };
+      return attachHttpToolSet(node, rootToolSet.config);
     })
   };
 };
+
+/** 持久化读路径归一化：工具集 App 根节点临时压缩为摘要通过迁移后恢复完整配置，HTTP 工具集按读契约兼容未知 `staticBody.type` 与未来扩展字段。 */
+export const normalizeAppWorkflow = (
+  workflow: StoreWorkflowInput,
+  appType?: AppTypeEnum
+): NormalizedReadWorkflow =>
+  runToolSetWorkflowMigration(
+    workflow,
+    appType,
+    parseHttpToolSetRuntimeConfigForRead,
+    (node, config): StoreNodeItemReadType => ({
+      ...node,
+      toolConfig: { ...node.toolConfig, httpToolSet: config }
+    })
+  );
+
+/** 写入路径归一化（创建/发布）：严格按写契约校验 HTTP 工具集根节点，拒绝未知 `staticBody.type` 落库。 */
+export const normalizeAppWorkflowForWrite = (
+  workflow: StoreWorkflowInput,
+  appType?: AppTypeEnum
+): NormalizedWorkflow =>
+  runToolSetWorkflowMigration(
+    workflow,
+    appType,
+    parseHttpToolSetRuntimeConfigForWrite,
+    (node, config): StoreNodeItemType => ({
+      ...node,
+      toolConfig: { ...node.toolConfig, httpToolSet: config }
+    })
+  );
 
 /** 读历史工作流时清理悬挂边，使旧客户端可原样保存。新写入仍检查完整结构。 */
 const normalizeStoredVersionWorkflow = (

@@ -161,7 +161,8 @@ vi.mock('@fastgpt/global/core/app/tool/httpTool/utils', () => ({
   pathData2ToolList: mocks.pathData2ToolList
 }));
 vi.mock('@fastgpt/global/core/workflow/type/node', () => ({
-  HttpToolSetRuntimeConfigSchema: { safeParse: () => ({ data: undefined }) }
+  HttpToolSetRuntimeConfigSchema: { safeParse: () => ({ success: false, data: undefined }) },
+  HttpToolSetRuntimeConfigReadSchema: { safeParse: () => ({ success: false, data: undefined }) }
 }));
 describe('SchemaConfigModal', () => {
   let dom: JSDOM;

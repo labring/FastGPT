@@ -181,6 +181,7 @@
   "hide_templates": "طيّ",
   "http_toolset_add_tips": "انقر على زر \"إضافة\" لإضافة الأدوات",
   "http_toolset_config_tips": "انقر على \"بدء الإعداد\" لإضافة الأدوات",
+  "http_toolset_unsupported_edit_tips": "تحتوي مجموعة الأدوات هذه على إعدادات غير مدعومة في الإصدار الحالي. تم تعطيل التعديل لتجنب الكتابة فوق الأدوات الموجودة.",
   "import_configs": "استيراد",
   "import_configs_failed": "فشل استيراد الإعداد، يرجى التأكد من صحة الإعداد!",
   "import_configs_success": "تم الاستيراد بنجاح",

@@ -11,6 +11,7 @@ import {
 } from '@chakra-ui/react';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import type { AppFormEditFormType } from '@fastgpt/global/core/app/formEdit/type';
+import { mergeAiSettingsFromModal } from '@fastgpt/global/core/app/formEdit/utils';
 import { useTranslation } from 'next-i18next';
 import React, { useCallback, useMemo } from 'react';
 import SettingLLMModel from '@/components/core/ai/SettingLLMModel';
@@ -232,13 +233,12 @@ const EditForm = ({
                 onChange={({ modelId, maxHistories = 6, ...data }) => {
                   setAppForm((state) => ({
                     ...state,
-                    aiSettings: {
-                      ...state.aiSettings,
+                    aiSettings: mergeAiSettingsFromModal(state.aiSettings, {
                       ...data,
                       modelId,
                       model: undefined,
                       maxHistories
-                    }
+                    })
                   }));
                 }}
               />

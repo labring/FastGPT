@@ -181,6 +181,7 @@
   "hide_templates": "Collapse",
   "http_toolset_add_tips": "Click the \"Add\" button to add tools",
   "http_toolset_config_tips": "Click \"Start Configuration\" to add tools",
+  "http_toolset_unsupported_edit_tips": "This toolset contains configuration unsupported by the current version. Editing is disabled to avoid overwriting existing tools.",
   "import_configs": "Import",
   "import_configs_failed": "Import configuration failed, please ensure the configuration is correct!",
   "import_configs_success": "Import Successful",

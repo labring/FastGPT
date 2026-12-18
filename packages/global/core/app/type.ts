@@ -19,6 +19,7 @@ import { AppFileSelectConfigTypeSchema } from './type/config.schema';
 import { BoolSchema, IntSchema, NumSchema, optionalNullToUndefined } from '../../common/zod';
 import { VariableItemTypeSchema } from './variable/type';
 import type { AppVersionSchemaType } from './version/type';
+import type { StoreNodeItemReadType } from '../workflow/type/node';
 
 // tts
 export const AppTTSConfigTypeSchema = z.object({
@@ -402,9 +403,9 @@ export type AppWithPermissionType = AppEntityType & {
   permission: AppPermission;
 };
 
-/** 应用详情：元数据与打开版本的 nodes、edges 和 chatConfig。 */
+/** 应用详情：元数据与打开版本的 nodes（读契约）、edges 和 chatConfig。 */
 export type AppDetailType = AppSchemaType & {
-  nodes: AppVersionSchemaType['nodes'];
+  nodes: StoreNodeItemReadType[];
   edges: AppVersionSchemaType['edges'];
   chatConfig: AppVersionSchemaType['chatConfig'];
   referenceSnapshots?: AppVersionSchemaType['referenceSnapshots'];

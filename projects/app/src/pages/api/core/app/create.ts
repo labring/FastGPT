@@ -41,7 +41,7 @@ import { AppTemplateRepoToken } from '@fastgpt/dal/db/repos/appTemplate/repo';
 import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { isPluginSystemTemplate } from '@fastgpt/service/core/app/templates/service';
-import { normalizeAppWorkflow } from '@fastgpt/service/core/app/version/controller';
+import { normalizeAppWorkflowForWrite } from '@fastgpt/service/core/app/version/controller';
 import { authApp } from '@fastgpt/service/support/permission/app/auth';
 import { filterAuthorizedAppResources } from '@fastgpt/service/support/permission/app/resource';
 import { createResourceDefaultCollaborators } from '@fastgpt/service/support/permission/controller';
@@ -168,7 +168,7 @@ const formatAppWorkflowForSave = async ({
   tmbId: string;
   isRoot?: boolean;
 }) => {
-  const workflow = normalizeAppWorkflow(
+  const workflow = normalizeAppWorkflowForWrite(
     {
       nodes: nodes ?? [],
       edges: edges ?? [],

@@ -7,7 +7,7 @@ import { isTeamPluginSource } from '@fastgpt/global/core/app/tool/utils';
 import { normalizeToolSecretPluginId } from '@fastgpt/global/core/plugin/secret/utils';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
-import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
+import type { StoreNodeItemReadType } from '@fastgpt/global/core/workflow/type/node';
 import { getAuthorizedToolSecretMap } from '../../../support/permission/toolSecret/auth';
 import { createToolSecretUserError, normalizeToolSecretSource } from './utils';
 
@@ -27,7 +27,7 @@ export type TeamSecretInspectableNode = {
   flowNodeType: FlowNodeTypeEnum;
   pluginId?: string;
   source?: string;
-  toolConfig?: StoreNodeItemType['toolConfig'];
+  toolConfig?: StoreNodeItemReadType['toolConfig'];
   inputs?: Array<{ key: string; value?: unknown }>;
 };
 
@@ -379,7 +379,7 @@ export const stripUnauthorizedTeamSecretsFromNodes = async ({
   tmbId,
   secretRepo
 }: {
-  nodes: StoreNodeItemType[];
+  nodes: StoreNodeItemReadType[];
   teamId: string;
   tmbId: string;
   secretRepo?: PluginToolSecretRepository;

@@ -492,6 +492,82 @@ describe('Tool Domain Services (folder / mcp / http)', () => {
       })
     ).rejects.toThrow('Upstream 502 error');
 
+    // 4b. Saved HTTP tool with unknown staticBody.type stays visible on getDetail and fails closed on run/update.
+    const futureBodyCalledPaths: string[] = [];
+    const futureBodyClient = createMockClient(async ({ path }) => {
+      futureBodyCalledPaths.push(path);
+      if (path === '/core/app/detail') {
+        return {
+          _id: HTTP_ID,
+          name: 'FutureHTTP',
+          type: 'httpToolSet',
+          nodes: [
+            {
+              toolConfig: {
+                httpToolSet: {
+                  baseUrl: 'https://trusted.api.example',
+                  toolList: [
+                    {
+                      name: 'future_graphql',
+                      path: '/graphql',
+                      method: 'POST',
+                      staticBody: { type: 'graphql', content: '{ viewer { id } }' }
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        };
+      }
+      return undefined;
+    });
+    const futureDetail = await httpService.getDetail({
+      client: futureBodyClient,
+      appId: HTTP_ID
+    });
+    expect(futureDetail.data?.httpConfig.toolList).toEqual([
+      expect.objectContaining({
+        name: 'future_graphql',
+        staticBody: { type: 'unknown', content: '{ viewer { id } }' }
+      })
+    ]);
+    expect(futureBodyCalledPaths).toEqual(['/core/app/detail']);
+
+    futureBodyCalledPaths.length = 0;
+    await expect(
+      httpService.run({
+        client: futureBodyClient,
+        input: { appId: HTTP_ID, toolPath: 'future_graphql' }
+      })
+    ).rejects.toMatchObject({
+      issues: expect.arrayContaining([
+        expect.objectContaining({
+          code: 'invalid_value',
+          path: ['staticBody', 'type']
+        })
+      ])
+    });
+    expect(futureBodyCalledPaths).toEqual(['/core/app/detail']);
+
+    futureBodyCalledPaths.length = 0;
+    await expect(
+      httpService.update({
+        client: futureBodyClient,
+        appId: HTTP_ID,
+        metadata: {},
+        config: { customHeaders: '{"X-Test":"1"}' }
+      })
+    ).rejects.toMatchObject({
+      issues: expect.arrayContaining([
+        expect.objectContaining({
+          code: 'invalid_value',
+          path: ['toolList', 0, 'staticBody', 'type']
+        })
+      ])
+    });
+    expect(futureBodyCalledPaths).toEqual(['/core/app/detail']);
+
     // 5. Partial failure recovery on HTTP create when follow-up configure fails (server reject vs network unknown)
     try {
       await httpService.create({
