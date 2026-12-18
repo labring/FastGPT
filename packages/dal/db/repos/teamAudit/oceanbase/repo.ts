@@ -9,8 +9,15 @@ import {
   AdminAuditEventEnum,
   TeamSystemAuditEventList
 } from '@fastgpt/global/support/user/audit/constants';
-import { OceanBaseRepositoryBase } from '../../../oceanbase/base';
-import { parseOceanBaseJsonColumn } from '../../../oceanbase/helpers';
+import {
+  DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
+  OceanBaseRepositoryBase
+} from '../../../oceanbase/base';
+import {
+  compareUtf8Bin,
+  mergeSortedPartitionWindow,
+  parseOceanBaseJsonColumn
+} from '../../../oceanbase/helpers';
 import {
   clampQueryLimit,
   clampQueryOffset,
@@ -242,10 +249,12 @@ export class OceanBaseTeamAuditRepository
 
   private buildAdminBaseQuery({
     db,
-    filter
+    filter,
+    tmbIdsChunk
   }: {
     db: Kysely<TeamAuditsDatabase>;
     filter: ValidatedAdminFilter;
+    tmbIdsChunk?: readonly string[];
   }) {
     let query = db.selectFrom(TeamAuditTableName).where('event', 'in', filter.validEvents);
     if (filter.validDateStart !== undefined) {
@@ -254,8 +263,8 @@ export class OceanBaseTeamAuditRepository
     if (filter.validDateEnd !== undefined) {
       query = query.where('timestamp', '<=', filter.validDateEnd);
     }
-    if (filter.validTmbIds !== undefined) {
-      query = query.where('tmb_id', 'in', filter.validTmbIds);
+    if (tmbIdsChunk !== undefined) {
+      query = query.where('tmb_id', 'in', [...tmbIdsChunk]);
     } else {
       query = query.where('tmb_id', 'is not', null);
     }
@@ -264,10 +273,12 @@ export class OceanBaseTeamAuditRepository
 
   private buildTeamBaseQuery({
     db,
-    filter
+    filter,
+    tmbIdsChunk
   }: {
     db: Kysely<TeamAuditsDatabase>;
     filter: ValidatedTeamFilter;
+    tmbIdsChunk?: readonly string[];
   }) {
     let query = db
       .selectFrom(TeamAuditTableName)
@@ -279,8 +290,8 @@ export class OceanBaseTeamAuditRepository
     } else {
       query = query.where('event', 'not in', [...ADMIN_AUDIT_EVENT_VALUES]);
     }
-    if (filter.validTmbIds !== undefined) {
-      return query.where('tmb_id', 'in', filter.validTmbIds);
+    if (tmbIdsChunk !== undefined) {
+      return query.where('tmb_id', 'in', [...tmbIdsChunk]);
     }
     if (filter.allowedSystemEvents.length === 0) {
       return query.where('tmb_id', 'is not', null);
@@ -291,6 +302,233 @@ export class OceanBaseTeamAuditRepository
         eb.and([eb('scope', '=', 'system'), eb('event', 'in', filter.allowedSystemEvents)])
       ])
     );
+  }
+
+  private resolveTmbIdChunks(
+    validTmbIds?: readonly string[]
+  ): Array<readonly string[] | undefined> {
+    return validTmbIds !== undefined ? this.chunkBatch(validTmbIds) : [undefined];
+  }
+
+  private async countTmbChunks(
+    tmbIdChunks: readonly (readonly string[] | undefined)[],
+    buildBaseQuery: (
+      tmbIdsChunk: readonly string[] | undefined
+    ) => ReturnType<OceanBaseTeamAuditRepository['buildAdminBaseQuery']>
+  ): Promise<number> {
+    let total = 0;
+    for (const chunk of tmbIdChunks) {
+      const row = await buildBaseQuery(chunk)
+        .select(sql<string>`COUNT(*)`.as('total'))
+        .executeTakeFirst();
+      total += Number(row?.total ?? 0);
+    }
+    return total;
+  }
+
+  private async mergeChunkedAuditKeys({
+    tmbIdChunks,
+    offset,
+    limit,
+    sortByTimestamp,
+    buildBaseQuery
+  }: {
+    tmbIdChunks: readonly (readonly string[] | undefined)[];
+    offset: number;
+    limit: number;
+    sortByTimestamp: boolean;
+    buildBaseQuery: (
+      tmbIdsChunk: readonly string[] | undefined
+    ) => ReturnType<OceanBaseTeamAuditRepository['buildAdminBaseQuery']>;
+  }): Promise<Array<{ _id: string; timestamp?: Date }>> {
+    return mergeSortedPartitionWindow<
+      readonly string[] | undefined,
+      { _id: string; timestamp?: Date }
+    >({
+      partitions: tmbIdChunks,
+      offset,
+      limit,
+      batchSize: Math.min(DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE, Math.max(offset + limit, 20)),
+      compare: (a, b) =>
+        (sortByTimestamp ? b.timestamp!.getTime() - a.timestamp!.getTime() : 0) ||
+        compareUtf8Bin(b._id, a._id),
+      getKey: (item) => item._id,
+      fetchBatch: async ({ partition, lastItem, limit: batchLimit }) => {
+        let query = buildBaseQuery(partition);
+        if (sortByTimestamp) {
+          if (lastItem !== undefined) {
+            const lastTs = lastItem.timestamp!;
+            query = query.where((eb) =>
+              eb.or([
+                eb('timestamp', '<', lastTs),
+                eb.and([eb('timestamp', '=', lastTs), eb('_id', '<', lastItem._id)])
+              ])
+            );
+          }
+          return query
+            .select(['_id', 'timestamp'])
+            .orderBy('timestamp', 'desc')
+            .orderBy('_id', 'desc')
+            .limit(batchLimit)
+            .execute();
+        }
+        if (lastItem !== undefined) {
+          query = query.where('_id', '<', lastItem._id);
+        }
+        return query.select(['_id']).orderBy('_id', 'desc').limit(batchLimit).execute();
+      }
+    });
+  }
+
+  private async findPageAcrossTmbChunks({
+    db,
+    tx,
+    tmbIdChunks,
+    offset,
+    limit,
+    sortByTimestamp,
+    buildBaseQuery
+  }: {
+    db: Kysely<TeamAuditsDatabase>;
+    tx?: DbSession;
+    tmbIdChunks: readonly (readonly string[] | undefined)[];
+    offset: number;
+    limit: number;
+    sortByTimestamp: boolean;
+    buildBaseQuery: (
+      tmbIdsChunk: readonly string[] | undefined
+    ) => ReturnType<OceanBaseTeamAuditRepository['buildAdminBaseQuery']>;
+  }): Promise<{ total: number; rows: SelectedTeamAuditRow[] }> {
+    if (tmbIdChunks.length === 1) {
+      const singleChunk = tmbIdChunks[0];
+      const [totalRow, rows] = await this.runReadPair({
+        tx,
+        runFirst: () =>
+          buildBaseQuery(singleChunk)
+            .select(sql<string>`COUNT(*)`.as('total'))
+            .executeTakeFirst(),
+        runSecond: () => {
+          const columns = [
+            '_id',
+            'team_id',
+            'tmb_id',
+            'scope',
+            'timestamp',
+            'event',
+            'resources',
+            'metadata'
+          ] as const;
+          if (sortByTimestamp) {
+            return buildBaseQuery(singleChunk)
+              .select(columns)
+              .orderBy('timestamp', 'desc')
+              .orderBy('_id', 'desc')
+              .limit(limit)
+              .offset(offset)
+              .execute();
+          }
+          return buildBaseQuery(singleChunk)
+            .select(columns)
+            .orderBy('_id', 'desc')
+            .limit(limit)
+            .offset(offset)
+            .execute();
+        }
+      });
+      return {
+        total: Number(totalRow?.total ?? 0),
+        rows
+      };
+    }
+
+    const total = await this.countTmbChunks(tmbIdChunks, buildBaseQuery);
+    if (total === 0 || offset >= total) {
+      return { total, rows: [] };
+    }
+
+    const keyRows = await this.mergeChunkedAuditKeys({
+      tmbIdChunks,
+      offset,
+      limit,
+      sortByTimestamp,
+      buildBaseQuery
+    });
+    const rows = await this.fetchChunkedRowsByIds({
+      db,
+      ids: keyRows.map((row) => row._id)
+    });
+    return { total, rows };
+  }
+
+  private async findLogIdsAcrossTmbChunks({
+    tmbIdChunks,
+    limit,
+    buildBaseQuery
+  }: {
+    tmbIdChunks: readonly (readonly string[] | undefined)[];
+    limit: number;
+    buildBaseQuery: (
+      tmbIdsChunk: readonly string[] | undefined
+    ) => ReturnType<OceanBaseTeamAuditRepository['buildAdminBaseQuery']>;
+  }): Promise<string[]> {
+    if (tmbIdChunks.length === 1) {
+      const rows = await buildBaseQuery(tmbIdChunks[0])
+        .select('_id')
+        .orderBy('timestamp', 'desc')
+        .orderBy('_id', 'desc')
+        .limit(limit)
+        .execute();
+      return rows.map((row) => EntityIdSchema.parse(row._id));
+    }
+
+    const keyRows = await this.mergeChunkedAuditKeys({
+      tmbIdChunks,
+      offset: 0,
+      limit,
+      sortByTimestamp: true,
+      buildBaseQuery
+    });
+    return keyRows.map((row) => EntityIdSchema.parse(row._id));
+  }
+
+  private async fetchChunkedRowsByIds({
+    db,
+    ids
+  }: {
+    db: Kysely<TeamAuditsDatabase>;
+    ids: readonly string[];
+  }): Promise<SelectedTeamAuditRow[]> {
+    if (ids.length === 0) {
+      return [];
+    }
+    const byId = new Map<string, SelectedTeamAuditRow>();
+    for (const chunk of this.chunkBatch(ids)) {
+      const rows = await db
+        .selectFrom(TeamAuditTableName)
+        .select([
+          '_id',
+          'team_id',
+          'tmb_id',
+          'scope',
+          'timestamp',
+          'event',
+          'resources',
+          'metadata'
+        ])
+        .where('_id', 'in', [...chunk])
+        .execute();
+      for (const row of rows) {
+        byId.set(row._id, row);
+      }
+    }
+    const ordered: SelectedTeamAuditRow[] = [];
+    for (const id of ids) {
+      const row = byId.get(id);
+      if (row !== undefined) {
+        ordered.push(row);
+      }
+    }
+    return ordered;
   }
 
   async create({
@@ -378,44 +616,18 @@ export class OceanBaseTeamAuditRepository
       maxLimit: MAX_TEAM_AUDIT_PAGE_LIMIT
     });
     const hasDateFilter = dateStart !== undefined || dateEnd !== undefined;
-
-    const [totalRow, rows] = await this.runReadPair({
+    const { total, rows } = await this.findPageAcrossTmbChunks({
+      db,
       tx,
-      runFirst: () =>
-        this.buildAdminBaseQuery({ db, filter })
-          .select(sql<string>`COUNT(*)`.as('total'))
-          .executeTakeFirst(),
-      runSecond: () => {
-        const columns = [
-          '_id',
-          'team_id',
-          'tmb_id',
-          'scope',
-          'timestamp',
-          'event',
-          'resources',
-          'metadata'
-        ] as const;
-        if (hasDateFilter) {
-          return this.buildAdminBaseQuery({ db, filter })
-            .select(columns)
-            .orderBy('timestamp', 'desc')
-            .orderBy('_id', 'desc')
-            .limit(safeLimit)
-            .offset(safeOffset)
-            .execute();
-        }
-        return this.buildAdminBaseQuery({ db, filter })
-          .select(columns)
-          .orderBy('_id', 'desc')
-          .limit(safeLimit)
-          .offset(safeOffset)
-          .execute();
-      }
+      tmbIdChunks: this.resolveTmbIdChunks(filter.validTmbIds),
+      offset: safeOffset,
+      limit: safeLimit,
+      sortByTimestamp: hasDateFilter,
+      buildBaseQuery: (tmbIdsChunk) => this.buildAdminBaseQuery({ db, filter, tmbIdsChunk })
     });
 
     return {
-      total: Number(totalRow?.total ?? 0),
+      total,
       list: this.parseList(rows.map(toReadCandidate), AdminAuditLogReadSchema)
     };
   }
@@ -437,10 +649,9 @@ export class OceanBaseTeamAuditRepository
       return 0;
     }
 
-    const row = await this.buildAdminBaseQuery({ db, filter })
-      .select(sql<string>`COUNT(*)`.as('total'))
-      .executeTakeFirst();
-    return Number(row?.total ?? 0);
+    return this.countTmbChunks(this.resolveTmbIdChunks(filter.validTmbIds), (tmbIdsChunk) =>
+      this.buildAdminBaseQuery({ db, filter, tmbIdsChunk })
+    );
   }
 
   async findAdminLogIds({
@@ -466,15 +677,11 @@ export class OceanBaseTeamAuditRepository
       defaultLimit: MAX_TEAM_AUDIT_EXPORT_ID_LIMIT,
       maxLimit: MAX_TEAM_AUDIT_EXPORT_ID_LIMIT
     });
-
-    const rows = await this.buildAdminBaseQuery({ db, filter })
-      .select('_id')
-      .orderBy('timestamp', 'desc')
-      .orderBy('_id', 'desc')
-      .limit(safeLimit)
-      .execute();
-
-    return rows.map((row) => EntityIdSchema.parse(row._id));
+    return this.findLogIdsAcrossTmbChunks({
+      tmbIdChunks: this.resolveTmbIdChunks(filter.validTmbIds),
+      limit: safeLimit,
+      buildBaseQuery: (tmbIdsChunk) => this.buildAdminBaseQuery({ db, filter, tmbIdsChunk })
+    });
   }
 
   async findAdminLogsByIds({
@@ -560,34 +767,18 @@ export class OceanBaseTeamAuditRepository
       defaultLimit: DEFAULT_TEAM_AUDIT_PAGE_LIMIT,
       maxLimit: MAX_TEAM_AUDIT_PAGE_LIMIT
     });
-
-    const [totalRow, rows] = await this.runReadPair({
+    const { total, rows } = await this.findPageAcrossTmbChunks({
+      db,
       tx,
-      runFirst: () =>
-        this.buildTeamBaseQuery({ db, filter })
-          .select(sql<string>`COUNT(*)`.as('total'))
-          .executeTakeFirst(),
-      runSecond: () =>
-        this.buildTeamBaseQuery({ db, filter })
-          .select([
-            '_id',
-            'team_id',
-            'tmb_id',
-            'scope',
-            'timestamp',
-            'event',
-            'resources',
-            'metadata'
-          ])
-          .orderBy('timestamp', 'desc')
-          .orderBy('_id', 'desc')
-          .limit(safeLimit)
-          .offset(safeOffset)
-          .execute()
+      tmbIdChunks: this.resolveTmbIdChunks(filter.validTmbIds),
+      offset: safeOffset,
+      limit: safeLimit,
+      sortByTimestamp: true,
+      buildBaseQuery: (tmbIdsChunk) => this.buildTeamBaseQuery({ db, filter, tmbIdsChunk })
     });
 
     return {
-      total: Number(totalRow?.total ?? 0),
+      total,
       list: this.parseList(rows.map(toReadCandidate))
     };
   }
@@ -610,10 +801,9 @@ export class OceanBaseTeamAuditRepository
       return 0;
     }
 
-    const row = await this.buildTeamBaseQuery({ db, filter })
-      .select(sql<string>`COUNT(*)`.as('total'))
-      .executeTakeFirst();
-    return Number(row?.total ?? 0);
+    return this.countTmbChunks(this.resolveTmbIdChunks(filter.validTmbIds), (tmbIdsChunk) =>
+      this.buildTeamBaseQuery({ db, filter, tmbIdsChunk })
+    );
   }
 
   async findTeamLogIds({
@@ -640,15 +830,11 @@ export class OceanBaseTeamAuditRepository
       defaultLimit: MAX_TEAM_AUDIT_EXPORT_ID_LIMIT,
       maxLimit: MAX_TEAM_AUDIT_EXPORT_ID_LIMIT
     });
-
-    const rows = await this.buildTeamBaseQuery({ db, filter })
-      .select('_id')
-      .orderBy('timestamp', 'desc')
-      .orderBy('_id', 'desc')
-      .limit(safeLimit)
-      .execute();
-
-    return rows.map((row) => EntityIdSchema.parse(row._id));
+    return this.findLogIdsAcrossTmbChunks({
+      tmbIdChunks: this.resolveTmbIdChunks(filter.validTmbIds),
+      limit: safeLimit,
+      buildBaseQuery: (tmbIdsChunk) => this.buildTeamBaseQuery({ db, filter, tmbIdsChunk })
+    });
   }
 
   async findTeamLogsByIds({

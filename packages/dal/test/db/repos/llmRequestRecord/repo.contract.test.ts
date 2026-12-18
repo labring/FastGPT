@@ -14,7 +14,6 @@ import {
   createMockOceanBaseKysely,
   createMongoTestHarness,
   createOceanBaseTestHarness,
-  getCurrentMongoServerTime,
   getMongoServerTime,
   isMongoIndexScanStage,
   type ContractBackendContext
@@ -33,6 +32,7 @@ import {
   LLMRequestRecordTableName,
   type LLMRequestRecordsDatabase
 } from '../../../../db/repos/llmRequestRecord/oceanbase/table';
+import { getDbServerNow } from '../contractHelpers';
 
 const createFutureExpiredTime = (baseTime: Date = new Date(), offsetHours = 24): Date =>
   new Date(baseTime.getTime() + offsetHours * 3600_000);
@@ -113,15 +113,12 @@ describe('LLMRequestRecordRepository live contract (MongoDB + OceanBase shared m
           datasource: 'log'
         });
 
-      const getDbServerNow = async (): Promise<Date> => {
-        if (backend.dialect === 'mongo') {
-          return getCurrentMongoServerTime(llmRequestRecordMongoCollection);
-        }
-        const row = await sql<{ now: Date }>`SELECT UTC_TIMESTAMP(3) AS \`now\``.execute(
-          getObLogDb()
-        );
-        return row.rows[0]!.now;
-      };
+      const fetchDbServerNow = () =>
+        getDbServerNow({
+          dialect: backend.dialect,
+          mongoCollection: llmRequestRecordMongoCollection,
+          getObDb: getObLogDb
+        });
 
       beforeAll(async () => {
         ctx = await backend.setup();
@@ -462,7 +459,7 @@ describe('LLMRequestRecordRepository live contract (MongoDB + OceanBase shared m
 
       it('filters expired records inline via DB server clock while preserving legacy missing-expiredTime rows and corrupted error semantics', async () => {
         const teamId = createEntityId();
-        const serverNow = await getDbServerNow();
+        const serverNow = await fetchDbServerNow();
 
         await ctx.insertRawRow({
           table: LLMRequestRecordCollectionName,

@@ -25,7 +25,6 @@ import {
   createMockOceanBaseKysely,
   createMongoTestHarness,
   createOceanBaseTestHarness,
-  getCurrentMongoServerTime,
   getMongoServerTime,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
@@ -45,6 +44,7 @@ import {
   OpsEventTableName,
   type OpsEventsDatabase
 } from '../../../db/repos/opsEvent/oceanbase/table';
+import { getDbServerNow as getSharedDbServerNow } from './contractHelpers';
 
 const RETENTION_MS = OPS_EVENT_RETENTION_DAYS * 24 * 60 * 60 * 1000;
 
@@ -387,15 +387,12 @@ describe('OpsEventRepository live contract (MongoDB + OceanBase)', () => {
           datasource: 'log'
         });
 
-      const getDbServerNow = async (): Promise<Date> => {
-        if (backend.dialect === 'mongo') {
-          return getCurrentMongoServerTime(opsEventMongoCollection);
-        }
-        const row = await sql<{ now: Date }>`SELECT UTC_TIMESTAMP(3) AS \`now\``.execute(
-          getObLogDb()
-        );
-        return row.rows[0]!.now;
-      };
+      const getDbServerNow = () =>
+        getSharedDbServerNow({
+          dialect: backend.dialect,
+          mongoCollection: opsEventMongoCollection,
+          getObDb: getObLogDb
+        });
 
       const insertRawEvent = async (doc: {
         domain: string;
@@ -850,6 +847,150 @@ describe('OpsEventRepository live contract (MongoDB + OceanBase)', () => {
           { dialect: backend.dialect, datasource: 'log' }
         );
         expect(txPage.total).toBeGreaterThanOrEqual(5);
+      });
+
+      it('bounds >CHUNK_SIZE (2500) matchedUserIds with keyword intersection dedup, NULL nullable columns, summaryByCategory, and tie-break pagination', async () => {
+        const dbNow = await getDbServerNow();
+        const since = new Date(dbNow.getTime() - 3600_000);
+        const futureExpireAt = new Date(dbNow.getTime() + RETENTION_MS);
+        const chunkTeamId = 'team-chunked-2500';
+        const matchedUserIds = Array.from(
+          { length: 2500 },
+          (_, i) => `sbx-bulk-user-${String(i).padStart(4, '0')}`
+        );
+
+        const tNewer = new Date(dbNow.getTime() + 20_000);
+        const tTie = new Date(dbNow.getTime() + 10_000);
+        const tOlder = new Date(dbNow.getTime() + 5_000);
+        const tOldest = new Date(dbNow.getTime() + 1_000);
+
+        const evKwOnly = await seedSandbox({
+          createdAt: tNewer,
+          expireAt: futureExpireAt,
+          teamId: chunkTeamId,
+          userId: 'outside-kw-user',
+          category: 'pod_ready_timeout',
+          message: 'chunk-needle-only'
+        });
+        // 同时命中 keyword 与 第 4 片 matchedUserIds[2498]，不得在 total / summaryByCategory / list 重复计数
+        const evOverlap = await seedSandbox({
+          createdAt: tTie,
+          expireAt: futureExpireAt,
+          teamId: chunkTeamId,
+          userId: matchedUserIds[2498]!,
+          category: 'volume_error',
+          message: 'chunk-needle-overlap'
+        });
+        // resource_id / source_id 为 NULL 的第 0 片样本，验证 NOT(keywordMatchSql) 三值逻辑不会误丢行，并与 evOverlap 同毫秒按 _id 决胜
+        const evChunk0NullCols = await seedSandbox({
+          createdAt: tTie,
+          expireAt: futureExpireAt,
+          teamId: chunkTeamId,
+          userId: matchedUserIds[0]!,
+          category: 'volume_error',
+          message: 'plain-chunk-0'
+        });
+        const evChunk2NullCols = await seedSandbox({
+          createdAt: tOlder,
+          expireAt: futureExpireAt,
+          teamId: chunkTeamId,
+          userId: matchedUserIds[1001]!,
+          category: 'quota_exceeded',
+          message: 'plain-chunk-2'
+        });
+        const evChunk4Only = await seedSandbox({
+          createdAt: tOldest,
+          expireAt: futureExpireAt,
+          teamId: chunkTeamId,
+          userId: matchedUserIds[2499]!,
+          resourceId: 'res-chunk-4',
+          category: 'quota_exceeded',
+          message: 'plain-chunk-4'
+        });
+        // 干扰项：不命中 keyword 且不在 matchedUserIds 内
+        await seedSandbox({
+          createdAt: tNewer,
+          expireAt: futureExpireAt,
+          teamId: chunkTeamId,
+          userId: 'unrelated-user',
+          category: 'pod_ready_timeout',
+          message: 'unrelated-message'
+        });
+
+        const tiePairOrdered =
+          evOverlap._id > evChunk0NullCols._id
+            ? [evOverlap._id, evChunk0NullCols._id]
+            : [evChunk0NullCols._id, evOverlap._id];
+        const expectedOrder = [
+          evKwOnly._id,
+          ...tiePairOrdered,
+          evChunk2NullCols._id,
+          evChunk4Only._id
+        ];
+
+        const page1 = await repo.findPage({
+          domain: 'sandbox',
+          since,
+          teamId: chunkTeamId,
+          keyword: 'chunk-needle',
+          matchedUserIds,
+          offset: 0,
+          pageSize: 2
+        });
+        const page2 = await repo.findPage({
+          domain: 'sandbox',
+          since,
+          teamId: chunkTeamId,
+          keyword: 'chunk-needle',
+          matchedUserIds,
+          offset: 2,
+          pageSize: 2
+        });
+        const page3 = await repo.findPage({
+          domain: 'sandbox',
+          since,
+          teamId: chunkTeamId,
+          keyword: 'chunk-needle',
+          matchedUserIds,
+          offset: 4,
+          pageSize: 2
+        });
+
+        expect(page1.total).toBe(5);
+        expect(page2.total).toBe(5);
+        expect(page3.total).toBe(5);
+        expect(page1.summaryByCategory).toEqual([
+          { category: 'quota_exceeded', count: 2 },
+          { category: 'volume_error', count: 2 },
+          { category: 'pod_ready_timeout', count: 1 }
+        ]);
+        expect([...page1.list, ...page2.list, ...page3.list].map((item) => item._id)).toEqual(
+          expectedOrder
+        );
+
+        // 附加 category 筛选且在活跃事务内串行执行：total 仅计 volume_error (2)，summaryByCategory 保留全部 3 类计数
+        const txFiltered = await runInTransaction(
+          (tx) =>
+            repo.findPage({
+              domain: 'sandbox',
+              since,
+              teamId: chunkTeamId,
+              keyword: 'chunk-needle',
+              matchedUserIds,
+              category: 'volume_error',
+              offset: 0,
+              pageSize: 10,
+              tx
+            }),
+          { dialect: backend.dialect, datasource: 'log' }
+        );
+        expect(txFiltered.total).toBe(2);
+        expect(txFiltered.list.map((item) => item._id)).toEqual(tiePairOrdered);
+        expect(txFiltered.summaryByCategory).toEqual([
+          { category: 'quota_exceeded', count: 2 },
+          { category: 'volume_error', count: 2 },
+          { category: 'pod_ready_timeout', count: 1 }
+        ]);
       });
 
       it('lists recent events by resourceId with domain isolation, createdAt DESC + _id DESC order, and default limit 20', async () => {

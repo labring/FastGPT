@@ -56,7 +56,6 @@ export const TRACK_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`tracks\` (
   UNIQUE KEY \`fg_trk_share_exposure_uq\` (\`share_brand_exposure_event_id\`),
   UNIQUE KEY \`fg_trk_wf_click_uq\` (\`wf_builder_click_bucket\`),
   UNIQUE KEY \`fg_trk_count_bucket_uq\` (\`count_bucket_key\`),
-  KEY \`fg_trk_evt\` (\`event\`),
   KEY \`fg_trk_ds_search\` (\`event\`, \`team_id\`, \`dataset_id\`, \`create_time\`),
   KEY \`fg_trk_evt_ct\` (\`event\`, \`create_time\`)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`;

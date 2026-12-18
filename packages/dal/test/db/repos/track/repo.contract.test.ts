@@ -42,6 +42,7 @@ import {
   TrackWorkflowBuilderClickUniqueKeyName,
   type TracksDatabase
 } from '../../../../db/repos/track/oceanbase/table';
+import { parseJsonIfStr } from '../contractHelpers';
 
 describe('TrackRepository Phase 1B topology & schema guards', () => {
   afterEach(async () => {
@@ -414,9 +415,6 @@ describe('TrackRepository live contract (MongoDB + OceanBase)', () => {
           datasource: 'main'
         });
 
-      const parseJsonIfStr = (value: unknown): unknown =>
-        typeof value === 'string' ? JSON.parse(value) : value;
-
       const countAllTrackRows = async (): Promise<number> => {
         if (backend.dialect === 'mongo') {
           const model = getDbRuntime('mongo').bindMongoModel<TrackMongoDoc, Model<TrackMongoDoc>>(
@@ -649,6 +647,30 @@ describe('TrackRepository live contract (MongoDB + OceanBase)', () => {
         });
         expect(rootKeyTrack.teamId).toBe('');
         expect(rootKeyTrack.tmbId).toBe('');
+
+        // 嵌套 Date（保留毫秒与 Date 实例类型）与普通 ISO 字符串在双端写后返回的 DTO 形态必须 1:1 一致
+        const requestedAt = new Date('2026-12-18T02:11:10.123Z');
+        const scheduledCancelAt = new Date('2026-12-25T02:11:10.456Z');
+        const createdWithNestedDate = await repo.create({
+          data: {
+            event: TrackEnum.createApp,
+            uid: 'user-cancellation-dto',
+            data: {
+              requestedAt,
+              nested: { scheduledCancelAt },
+              plainIso: '2026-12-18T02:11:10.123Z'
+            }
+          }
+        });
+        expect(createdWithNestedDate.data.requestedAt).toBeInstanceOf(Date);
+        expect((createdWithNestedDate.data.requestedAt as Date).getTime()).toBe(
+          requestedAt.getTime()
+        );
+        const nestedDto = createdWithNestedDate.data.nested as { scheduledCancelAt: unknown };
+        expect(nestedDto.scheduledCancelAt).toBeInstanceOf(Date);
+        expect((nestedDto.scheduledCancelAt as Date).getTime()).toBe(scheduledCancelAt.getTime());
+        expect(typeof createdWithNestedDate.data.plainIso).toBe('string');
+        expect(createdWithNestedDate.data.plainIso).toBe('2026-12-18T02:11:10.123Z');
 
         // 历史缺失/null 字段在 ReadSchema 边界安全归一，结构损坏行触发 DbRecordCorruptedError
         const legacyMissingDataId = createEntityId();

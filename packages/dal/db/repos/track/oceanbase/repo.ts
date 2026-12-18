@@ -370,7 +370,7 @@ export class OceanBaseTrackRepository
       ...(parsed.teamId !== undefined ? { teamId: parsed.teamId } : {}),
       ...(parsed.tmbId !== undefined ? { tmbId: parsed.tmbId } : {}),
       createTime,
-      ...(dataJson !== null ? { data: parseOceanBaseJsonColumn(dataJson) } : {})
+      ...(parsed.data !== undefined ? { data: parsed.data } : {})
     });
   }
 

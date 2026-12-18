@@ -5,6 +5,7 @@ import {
   OpsPerfDomainWriteSchema,
   OpsPerfGranularityWriteSchema
 } from '@fastgpt/global/common/opsPerf/type';
+import { mergeHistograms } from '@fastgpt/global/common/opsPerf/histogram';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { isDbUniqueConflictError } from '../../../errors';
@@ -50,13 +51,21 @@ const SAFE_OBJ_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const readFiniteNum = (value: unknown): number =>
   typeof value === 'number' && Number.isFinite(value) ? value : 0;
 
-const collectSafeExistingHist = (rawHist: unknown): Record<string, number> | undefined => {
+const collectSafeHist = (
+  rawHist: unknown,
+  { positiveOnly = false }: { positiveOnly?: boolean } = {}
+): Record<string, number> | undefined => {
   if (!isPlainRecord(rawHist)) {
     return undefined;
   }
   const copied: Record<string, number> = {};
   for (const [key, val] of Object.entries(rawHist)) {
-    if (!SAFE_OBJ_KEYS.has(key) && typeof val === 'number' && Number.isFinite(val)) {
+    if (
+      !SAFE_OBJ_KEYS.has(key) &&
+      typeof val === 'number' &&
+      Number.isFinite(val) &&
+      (!positiveOnly || val > 0)
+    ) {
       copied[key] = val;
     }
   }
@@ -65,28 +74,23 @@ const collectSafeExistingHist = (rawHist: unknown): Record<string, number> | und
 
 const mergeHistIncrements = (
   existingRawHist: unknown,
-  deltaHist: Record<string, number>,
+  deltaHist: Record<string, number> | undefined,
   alwaysInclude: boolean
 ): Record<string, number> | undefined => {
-  const existingHist = collectSafeExistingHist(existingRawHist);
-  const hasPositiveDelta = Object.entries(deltaHist).some(
-    ([key, val]) => !SAFE_OBJ_KEYS.has(key) && val > 0
-  );
+  const existingHist = collectSafeHist(existingRawHist);
+  const safeDelta =
+    deltaHist !== undefined ? collectSafeHist(deltaHist, { positiveOnly: true }) : undefined;
+  const hasPositiveDelta = safeDelta !== undefined && Object.keys(safeDelta).length > 0;
   if (!alwaysInclude && existingHist === undefined && !hasPositiveDelta) {
     return undefined;
   }
   const merged: Record<string, number> = existingHist ? { ...existingHist } : {};
-  for (const [key, val] of Object.entries(deltaHist)) {
-    if (!SAFE_OBJ_KEYS.has(key) && val > 0) {
-      merged[key] = (merged[key] ?? 0) + val;
-    }
-  }
-  return merged;
+  return mergeHistograms(merged, safeDelta);
 };
 
 const mergeTotalStats = (
   existingRaw: unknown,
-  delta: ParsedMergeBucketItem['total']
+  delta: TotalStatsAccumulator
 ): TotalStatsAccumulator => {
   const existing = isPlainRecord(existingRaw) ? existingRaw : {};
   return {
@@ -100,7 +104,7 @@ const mergeTotalStats = (
 
 const mergeStageStats = (
   existingRaw: unknown,
-  delta: ParsedMergeBucketItem['total']
+  delta: StageStatsAccumulator
 ): StageStatsAccumulator => {
   const existing = isPlainRecord(existingRaw) ? existingRaw : {};
   const mergedHist = mergeHistIncrements(existing.hist, delta.hist, false);
@@ -115,14 +119,14 @@ const mergeStageStats = (
 
 const mergeStages = (
   existingRaw: unknown,
-  deltaStages: ParsedMergeBucketItem['stages']
+  deltaStages: Partial<Record<string, StageStatsAccumulator>>
 ): Record<string, StageStatsAccumulator> => {
   const existing = isPlainRecord(existingRaw) ? existingRaw : {};
   const result: Record<string, StageStatsAccumulator> = {};
 
   for (const [key, stageVal] of Object.entries(existing)) {
     if (!SAFE_OBJ_KEYS.has(key) && isPlainRecord(stageVal)) {
-      const existingHist = collectSafeExistingHist(stageVal.hist);
+      const existingHist = collectSafeHist(stageVal.hist);
       result[key] = {
         count: readFiniteNum(stageVal.count),
         errorCount: readFiniteNum(stageVal.errorCount),
@@ -233,6 +237,7 @@ export class OceanBaseOpsPerfBucketRepository
       .where('granularity', '=', firstItem.granularity)
       .where('bucket_time', '=', firstItem.bucketTime)
       .where('dim_key', '=', firstItem.dimKey)
+      .where(sql<SqlBool>`\`expire_at\` > UTC_TIMESTAMP(3)`)
       .forUpdate()
       .execute();
 
@@ -256,6 +261,20 @@ export class OceanBaseOpsPerfBucketRepository
       .execute();
 
     return true;
+  }
+
+  private async deleteExpiredBucketByKey(
+    executor: Kysely<OpsPerfBucketsDatabase>,
+    firstItem: ParsedMergeBucketItem
+  ): Promise<void> {
+    await executor
+      .deleteFrom(OpsPerfBucketTableName)
+      .where('domain', '=', firstItem.domain)
+      .where('granularity', '=', firstItem.granularity)
+      .where('bucket_time', '=', firstItem.bucketTime)
+      .where('dim_key', '=', firstItem.dimKey)
+      .where(sql<SqlBool>`\`expire_at\` <= UTC_TIMESTAMP(3)`)
+      .execute();
   }
 
   async mergeBucketIncrements({
@@ -288,6 +307,9 @@ export class OceanBaseOpsPerfBucketRepository
           }
 
           const { firstItem } = entry;
+          // 若同业务键仍存在已过期但尚未物理清理的旧桶，先在同事务内按精确键+过期条件删除，再插入新桶。
+          await this.deleteExpiredBucketByKey(executor, firstItem);
+
           try {
             await this.withUniqueConflict(() =>
               executor
