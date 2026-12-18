@@ -196,6 +196,7 @@
   "rebuild_embedding_start_tip": "Embedding model switch started",
   "request_headers": "Request headers, will automatically append 'Bearer '",
   "retain_collection": "Adjust Indexing Parameters",
+  "retrain_invalid_settings": "This version does not support these retraining settings. Cancel the task and choose new settings.",
   "retrain_pending_sync": "This document has a pending retraining task. Sync after it finishes or is cancelled.",
   "retrain_task_submitted": "The reindex task has been submitted",
   "retrain_unsupported": "This collection type does not support document retraining.",

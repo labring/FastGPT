@@ -310,7 +310,19 @@ const TRAINING_STATUS_RUNNING_PROJECTION = {
   'training.runId': 1,
   'training.runningItems': 1
 } as const;
-const TRAINING_ADMISSION_PROJECTION = { _id: 1, name: 1, fileId: 1, training: 1 } as const;
+// 准入、追加训练与取消只需训练状态、账单和回收信息，不加载待执行参数或运行明细。
+const TRAINING_ADMISSION_PROJECTION = {
+  _id: 1,
+  name: 1,
+  fileId: 1,
+  'training.status': 1,
+  'training.usageId': 1,
+  'training.revision': 1,
+  'training.parse.status': 1,
+  'training.parse.clearBeforePromote': 1,
+  'training.parse.rawTextS3Key': 1,
+  'training.parse.parseRunId': 1
+} as const;
 const TRAINING_RECONCILE_PROJECTION = { _id: 1, teamId: 1, datasetId: 1, training: 1 } as const;
 const TRAINING_RECONCILE_LOCK_PROJECTION = { _id: 1, training: 1 } as const;
 const TRAINING_RETRY_LOCK_PROJECTION = { _id: 1, training: 1, autoIndexes: 1 } as const;
@@ -3418,10 +3430,7 @@ export class MongoDatasetCollectionRepository
         readOpts
       )
       .lean();
-    return this.parseNullable(
-      normalizeRawTrainingRunningItems(row),
-      DatasetCollectionTrainingAdmissionReadSchema
-    );
+    return this.parseNullable(row, DatasetCollectionTrainingAdmissionReadSchema);
   }
 
   async listTrainingAdmissionsByIds({
@@ -3456,10 +3465,7 @@ export class MongoDatasetCollectionRepository
           readOpts
         )
         .lean();
-      for (const row of this.parseList(
-        docs.map(normalizeRawTrainingRunningItems),
-        DatasetCollectionTrainingAdmissionReadSchema
-      )) {
+      for (const row of this.parseList(docs, DatasetCollectionTrainingAdmissionReadSchema)) {
         results.push(row);
       }
     }

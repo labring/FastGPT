@@ -1574,38 +1574,83 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
     }
   }, 25_000);
 
+  const stageManualRetraining = async () => {
+    const { root, dataset, datasetId } = await createStagingTestContext();
+    const teamId = String(root.teamId);
+    const rawText = 'Same link content';
+    const { collectionId } = await createCollectionAndInsertData({
+      dataset: DatasetSchema.parse(dataset),
+      rawText,
+      createCollectionParams: {
+        teamId,
+        datasetId,
+        tmbId: String(root.tmbId),
+        type: DatasetCollectionTypeEnum.link,
+        name: 'retrain-link',
+        rawLink: 'https://example.com/retrain',
+        trainingType: DatasetCollectionDataProcessModeEnum.chunk,
+        chunkSettingMode: ChunkSettingModeEnum.custom,
+        chunkSize: 900
+      }
+    });
+    const find = () =>
+      injectRepo(DatasetCollectionRepoToken).findById({ id: collectionId, teamId });
+    const [old] = await findDatasetDataDocs({ collectionId });
+    const response = await Call(reTrainingHandler, {
+      auth: root,
+      body: { collectionId, chunkSettingMode: ChunkSettingModeEnum.custom, chunkSize: 500 }
+    });
+    expect(response.data.collectionId).toBe(collectionId);
+    return { dataset, datasetId, teamId, collectionId, rawText, old, find };
+  };
+
+  it('rejects an unsupported stored retrain mode before reading the source and allows cancellation', async () => {
+    const redis = await openTrainingQueue(redisUrl);
+    try {
+      const { teamId, datasetId, collectionId, old, find } = await stageManualRetraining();
+      await connectionMongo.connection
+        .db!.collection('dataset_collections')
+        .updateOne(
+          { _id: new Types.ObjectId(collectionId) },
+          { $set: { 'training.parse.retrainSettings.chunkSplitMode': 'future_unknown_mode' } }
+        );
+      const source = vi.spyOn(datasetRead, 'readDatasetSourceRawText');
+      await initDatasetTrainingWorker();
+      await vi.waitFor(
+        async () => {
+          expect((await find())?.training?.parse).toMatchObject({
+            status: 'error',
+            errorMsg: 'dataset:retrain_invalid_settings'
+          });
+        },
+        { timeout: 10000 }
+      );
+      expect(source).not.toHaveBeenCalled();
+      expect(
+        await cancelDocumentTrainingTask({
+          scope: { teamId, datasetId, collectionId },
+          taskId: collectionId
+        })
+      ).toBe(true);
+      const doc = await find();
+      expect(doc?.training?.parse).toBeUndefined();
+      expect(doc?.chunkSize).toBe(900);
+      expect(await findDatasetDataDocs({ collectionId })).toMatchObject([
+        { _id: old._id, q: old.q }
+      ]);
+    } finally {
+      await redis.close();
+    }
+  }, 20000);
+
   it('keeps old chunks and settings on failed retraining, then retries the same content in place', async () => {
     const redis = await openTrainingQueue(redisUrl);
     try {
-      const { root, dataset, datasetId } = await createStagingTestContext();
-      const teamId = String(root.teamId);
-      const rawText = 'Same link content';
-      const { collectionId } = await createCollectionAndInsertData({
-        dataset: DatasetSchema.parse(dataset),
-        rawText,
-        createCollectionParams: {
-          teamId,
-          datasetId,
-          tmbId: String(root.tmbId),
-          type: DatasetCollectionTypeEnum.link,
-          name: 'retrain-link',
-          rawLink: 'https://example.com/retrain',
-          trainingType: DatasetCollectionDataProcessModeEnum.chunk,
-          chunkSettingMode: ChunkSettingModeEnum.custom,
-          chunkSize: 900
-        }
-      });
-      const find = () =>
-        injectRepo(DatasetCollectionRepoToken).findById({ id: collectionId, teamId });
-      const [old] = await findDatasetDataDocs({ collectionId });
+      const { dataset, datasetId, teamId, collectionId, rawText, old, find } =
+        await stageManualRetraining();
       const source = vi
         .spyOn(datasetRead, 'readDatasetSourceRawText')
         .mockRejectedValue(new Error('Source unavailable'));
-      const response = await Call(reTrainingHandler, {
-        auth: root,
-        body: { collectionId, chunkSettingMode: ChunkSettingModeEnum.custom, chunkSize: 500 }
-      });
-      expect(response.data.collectionId).toBe(collectionId);
       // 定时同步读到相同正文，不能按 sameRaw 撤销手动重训。
       await expect(
         syncCollection(

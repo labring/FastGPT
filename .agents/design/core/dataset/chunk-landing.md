@@ -68,6 +68,7 @@
 ## 4. 升级与兼容
 
 - `dataset_collections.training.parse` 仅增可选字段（`parseRunId`、`stagedCount`、`nextPromoteSeq`、`rawTextS3Key`、`pendingName`、`clearBeforePromote`、`retrainSettings`），不改枚举。
+- 待执行的重训参数原样读取，写入和 Worker 开始解析前严格校验。参数不兼容时保留旧分块与配置，标记解析失败，允许取消后重新提交。
 - `dataset_parse_chunks` 启动期异步补建 `fg_dpc_scope_run_seq` 与 `fg_dpc_created_at`，无需停服迁移存量业务表。
 - **严禁新旧 `datasetTraining` 消费端混跑**：本版本全面启用独立暂存表与临时 S3 `rawTextS3Key` / 原地同步 `clearBeforePromote` 清理阶段；而 v4.18.3 及更早版本的 Worker 仅按 `training.parse.status === 'active'` 领取任务且不识别 `rawTextS3Key`/`clearBeforePromote`/`parseRunId`，若混跑可能导致误抓源站、漏删旧数据或重复写入部分转正的批次。
   - 手动重训入口启用前也要停掉不识别 `retrainSettings` 的旧 Worker，否则会按旧配置重切。

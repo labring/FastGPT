@@ -19,6 +19,7 @@ import {
 import type { Job, Worker } from '@fastgpt/dal/redis/bullmq/types';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { isNonRetryableModelError } from '@fastgpt/global/common/error/model';
+import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { getErrText, isExpectedBusinessError } from '@fastgpt/global/common/error/utils';
 import { delay } from '@fastgpt/global/common/system/utils';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
@@ -37,7 +38,10 @@ import {
 } from '@fastgpt/global/core/dataset/data/utils';
 import { getMaxIndexSize } from '@fastgpt/global/core/dataset/training/utils';
 import { predictDataLimitLength } from '@fastgpt/global/core/dataset/utils';
-import { ChunkSettingsSchema } from '@fastgpt/global/core/dataset/type';
+import {
+  ChunkSettingsSchema,
+  DatasetRetrainSettingsSchema
+} from '@fastgpt/global/core/dataset/type';
 import type {
   DatasetCollectionParsePayload,
   DatasetCollectionSchemaType,
@@ -847,7 +851,19 @@ async function processParse(
   }
 
   const { dataset, scope, ownership, teamId, usageId } = context;
-  const retrainSettings = context.collection.training?.parse?.retrainSettings;
+  const datasetCollectionRepo = injectRepo(DatasetCollectionRepoToken);
+  const markFailed = (errorMsg: string, tx: DbSession) =>
+    datasetCollectionRepo.failTrainingParse({ ...ownership, errorMsg, tx });
+  // 跨版本参数不能按默认策略执行。保留待重训状态，用户仍可取消或重新提交。
+  const settings = DatasetRetrainSettingsSchema.optional().safeParse(
+    context.collection.training?.parse?.retrainSettings
+  );
+  if (!settings.success) {
+    return writeWhileOwned(ownership, (tx) =>
+      markFailed(i18nT('dataset:retrain_invalid_settings'), tx)
+    );
+  }
+  const retrainSettings = settings.data;
   // 只给本次解析使用新参数。确认暂存前失败或取消，原分块和原配置仍配套。
   const collection = retrainSettings ? { ...context.collection } : context.collection;
   if (retrainSettings) {
@@ -859,7 +875,6 @@ async function processParse(
   // 普通新建在解析前校验容量与积分；原地更新将清空旧分块，先验积分、切块后再按净增量校验容量。
   if (!(await canStartWork(context, { checkDatasetCapacity: !clearBeforePromote }))) return false;
   const tmbId = String(collection.tmbId);
-  const datasetCollectionRepo = injectRepo(DatasetCollectionRepoToken);
   const prepared = await runItem(context, {
     stage: TrainingModeEnum.parse,
     itemId: ownership.collectionId,
@@ -872,13 +887,7 @@ async function processParse(
         usageId,
         parseState
       }),
-    markFailed: async (errorMsg, tx) =>
-      datasetCollectionRepo.failTrainingParse({
-        collectionId: String(ownership.collectionId),
-        runId: ownership.runId,
-        errorMsg,
-        tx
-      })
+    markFailed
   });
   if (prepared === undefined) {
     return Boolean(await stillOwnsRun(ownership));

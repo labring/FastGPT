@@ -13,6 +13,7 @@ import {
 } from '@fastgpt/global/core/dataset/constants';
 import {
   DatasetCollectionParseStatusSchema,
+  DatasetRetrainSettingsReadSchema,
   DatasetRetrainSettingsSchema,
   DatasetCollectionTrainingPausedStatusSchema,
   DatasetCollectionTrainingStatusSchema,
@@ -109,7 +110,7 @@ export const DatasetCollectionTrainingReadSchema = z.object({
       rawTextS3Key: optionalNullToUndefined(z.string().min(1)),
       pendingName: optionalNullToUndefined(z.string()),
       clearBeforePromote: optionalNullToUndefined(z.boolean()),
-      retrainSettings: optionalNullToUndefined(DatasetRetrainSettingsSchema),
+      retrainSettings: optionalNullToUndefined(DatasetRetrainSettingsReadSchema),
       parseRunId: optionalNullToUndefined(z.string().min(1)),
       stagedCount: optionalNullToUndefined(z.number().int().nonnegative()),
       nextPromoteSeq: optionalNullToUndefined(z.number().int().nonnegative()),

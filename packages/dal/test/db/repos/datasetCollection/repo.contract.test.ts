@@ -11,7 +11,10 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbRecordCorruptedError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
 import { MAX_MONGO_INSERT_CHUNK_SIZE } from '@fastgpt/dal/db/mongo/query';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
-import type { DatasetCollectionRepository } from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
+import {
+  DatasetCollectionTrainingWriteSchema,
+  type DatasetCollectionRepository
+} from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
 import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
@@ -1015,6 +1018,47 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
     const deletedCount = await repo.deleteByIds({ teamId, collectionIds: allIds });
     expect(deletedCount).toBe(total);
   });
+
+  it.each(['future_unknown_mode', null])(
+    'keeps pending retraining readable and cancellable with stored split mode %s',
+    async (chunkSplitMode) => {
+      const _id = new Types.ObjectId();
+      const teamId = createEntityId();
+      const datasetId = createEntityId();
+      const collectionId = String(_id);
+      const retrainSettings = { chunkSplitMode, chunkSize: 500, autoIndexes: false };
+      await ctx.insertRawRow({
+        table: DatasetColCollectionName,
+        row: {
+          _id,
+          teamId: new Types.ObjectId(teamId),
+          datasetId: new Types.ObjectId(datasetId),
+          tmbId: new Types.ObjectId(),
+          name: 'Pending retrain',
+          type: DatasetCollectionTypeEnum.file,
+          training: {
+            status: 'active',
+            usageId: new Types.ObjectId(),
+            revision: 1,
+            parse: { status: 'active', clearBeforePromote: true, retrainSettings }
+          }
+        }
+      });
+
+      const lookup = { teamId, datasetId, id: collectionId };
+      const doc = await repo.findById(lookup);
+      expect(doc?.training?.parse?.retrainSettings).toEqual(retrainSettings);
+      expect(DatasetCollectionTrainingWriteSchema.safeParse(doc?.training).success).toBe(false);
+      const admission = await repo.findTrainingAdmissionById(lookup);
+      expect(admission?.training?.parse).toEqual({ status: 'active', clearBeforePromote: true });
+      const run = await repo.claimTrainingRun({ collectionId, runId: 'retrain-run' });
+      expect(run?.training).toMatchObject({ runId: 'retrain-run', parse: { retrainSettings } });
+      expect(
+        await repo.cancelTrainingTask({ teamId, datasetId, collectionId, cancelParse: true })
+      ).toBe(true);
+      expect((await repo.findById(lookup))?.training?.parse).toBeUndefined();
+    }
+  );
 
   it('enforces parse staging commit pointer (parseRunId) invariants across state transitions, cancel, and team quota pause', async () => {
     const teamId = createEntityId();

@@ -196,6 +196,7 @@
   "rebuild_embedding_start_tip": "切换索引模型任务已开始",
   "request_headers": "请求头参数，会自动补充 Bearer",
   "retain_collection": "调整训练参数",
+  "retrain_invalid_settings": "当前版本不支持此重训配置，请取消任务后重新设置。",
   "retrain_pending_sync": "文档有待完成的重训任务，请在重训完成或取消后再同步。",
   "retrain_task_submitted": "重新训练任务已提交",
   "retrain_unsupported": "该类型的集合不支持文档重训。",
