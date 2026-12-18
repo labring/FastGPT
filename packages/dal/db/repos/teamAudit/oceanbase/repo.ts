@@ -329,12 +329,22 @@ export class OceanBaseTeamAuditRepository
     items: readonly CreateTeamAuditWriteInput[];
     tx?: DbSession;
   }): Promise<void> {
+    const db = this.db(tx);
+    if (items.length === 0) {
+      return;
+    }
+
     const rows = items.map((item) => this.buildInsertRow(CreateTeamAuditWriteSchema.parse(item)));
-    await this.insertChunked({
-      table: TeamAuditTableName,
-      rows,
-      tx
-    });
+    for (const chunk of this.chunkBatch(rows)) {
+      await this.withUniqueConflict(
+        () =>
+          db
+            .insertInto(TeamAuditTableName)
+            .values([...chunk])
+            .execute(),
+        { table: TeamAuditTableName }
+      );
+    }
   }
 
   async deleteByTeam({ teamId, tx }: { teamId: string; tx?: DbSession }): Promise<number> {

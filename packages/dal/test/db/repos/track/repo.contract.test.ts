@@ -1116,6 +1116,26 @@ describe('TrackRepository live contract (MongoDB + OceanBase)', () => {
           createTime: new Date('2026-11-10T00:15:00.000Z'),
           data: { requestCount: 'not-a-number' }
         });
+        await ctx.insertRawRow({
+          table: TrackCollectionName,
+          row:
+            backend.dialect === 'mongo'
+              ? {
+                  _id: new Types.ObjectId(),
+                  event: TrackEnum.teamChatQPM,
+                  teamId: 'team-scalar-data',
+                  createTime: new Date('2026-11-10T00:20:00.000Z'),
+                  data: 42
+                }
+              : {
+                  _id: createEntityId(),
+                  event: TrackEnum.teamChatQPM,
+                  team_id: 'team-scalar-data',
+                  create_time: new Date('2026-11-10T00:20:00.000Z'),
+                  dataset_id: null,
+                  data: JSON.stringify(42)
+                }
+        });
 
         if (backend.dialect === 'mongo') {
           const model = getDbRuntime('mongo').bindMongoModel<TrackMongoDoc, Model<TrackMongoDoc>>(
@@ -1137,7 +1157,7 @@ describe('TrackRepository live contract (MongoDB + OceanBase)', () => {
             aggSpy.mockRestore();
           }
 
-          expect(results.map((item) => item.qpm).sort((a, b) => a - b)).toEqual([0, 12, 120]);
+          expect(results.map((item) => item.qpm).sort((a, b) => a - b)).toEqual([0, 0, 12, 120]);
           expect(results.every((item) => item.count === 1)).toBe(true);
 
           expect(capturedAgg).toBeDefined();
@@ -1159,7 +1179,7 @@ describe('TrackRepository live contract (MongoDB + OceanBase)', () => {
             startTime,
             useReadReplica: true
           });
-          expect(results.map((item) => item.qpm).sort((a, b) => a - b)).toEqual([0, 12, 120]);
+          expect(results.map((item) => item.qpm).sort((a, b) => a - b)).toEqual([0, 0, 12, 120]);
           expect(results.every((item) => item.count === 1)).toBe(true);
         }
 

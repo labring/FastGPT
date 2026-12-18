@@ -388,12 +388,7 @@ export class OceanBaseTrackRepository
 
     const mapped = rows.map((row) => {
       const parsedData = parseJsonColumn(row.data);
-      const qpm =
-        parsedData === null || parsedData === undefined
-          ? 0
-          : isPlainRecord(parsedData)
-            ? (parsedData.requestCount ?? 0)
-            : parsedData;
+      const qpm = isPlainRecord(parsedData) ? (parsedData.requestCount ?? 0) : 0;
       return {
         _id: row._id,
         qpm,
