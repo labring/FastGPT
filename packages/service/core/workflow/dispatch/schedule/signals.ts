@@ -25,7 +25,7 @@ export class WorkflowSchedule {
   private frames = new Set<Frame>();
   private saved = new Map<string, SavedFrame>();
   private legacyExits = new Map<string, Signal>();
-  private ready: Activation[] = [];
+  private ready: ScheduledNode[] = [];
   private head = 0;
   private signature?: () => string;
   constructor(
@@ -63,7 +63,13 @@ export class WorkflowSchedule {
     if (!cell || frame.done.has(cell.id)) return;
     const arrived = (frame.arrivals.get(cell) ?? 0) + 1;
     frame.arrivals.set(cell, arrived);
-    if (arrived === cell.inputs.length) this.ready.push({ frame, cell, trigger: signal });
+    if (arrived !== cell.inputs.length) return;
+    // 信号到齐时结果已确定。先拦截激活的闭环，避免同口旁路因连线顺序先扣步、掩盖死循环。
+    const failed = cell.inputs.some((e) => frame.slots.get(e.id) === 'failed');
+    const active = cell.inputs.some((e) => frame.slots.get(e.id) === 'active');
+    const status = failed ? 'failed' : active ? 'run' : 'skip';
+    if (cell.trap && status === 'run') throw new UserError(workflowScheduleMessages.deadLoop);
+    this.ready.push({ frame, cell, trigger: signal, status });
   }
 
   private open(layer: ScheduleLayer, path: string[], round: number, parent?: Activation) {
@@ -188,12 +194,8 @@ export class WorkflowSchedule {
         this.ready = this.ready.slice(this.head);
         this.head = 0;
       }
-      const { frame, cell } = activation;
+      const { frame, cell, status } = activation;
       if (frame.closed || frame.done.has(cell.id)) continue;
-      const failed = cell.inputs.some((e) => frame.slots.get(e.id) === 'failed');
-      const active = cell.inputs.some((e) => frame.slots.get(e.id) === 'active');
-      const status = failed ? 'failed' : active ? 'run' : 'skip';
-      if (cell.trap && status === 'run') throw new UserError(workflowScheduleMessages.deadLoop);
       if (cell.child || cell.trap) {
         this.countOperation();
         if (status === 'run') this.enter(activation);
@@ -205,7 +207,7 @@ export class WorkflowSchedule {
         }
         continue;
       }
-      return { ...activation, status };
+      return activation;
     }
   }
 

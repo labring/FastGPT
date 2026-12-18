@@ -29,10 +29,10 @@ const choose = (id, key = 'n', limit = 2) =>
       ]
     }
   });
-const select = () =>
+const select = (id = 'Select') =>
   fixtureNode({
     kind: 'select',
-    id: 'Select',
+    id,
     values: {
       description: '审批',
       userSelectOptions: [
@@ -85,6 +85,82 @@ function executions(rows, expected, label) {
   assert.deepEqual(rows.map((r) => r.nodeId).sort(), [...expected].sort(), label);
 }
 
+/** 通过聊天接口逐张提交队首卡。每轮核对用户可见的卡片和持久化的待答队列。 */
+async function runConversation(c, appId, name, turns) {
+  const chatId = c.run + '-' + name;
+  const ids = [];
+  const history = [];
+  let pending = [];
+  for (const [index, [question, expected]] of turns.entries()) {
+    const response = await c.complete(appId, {
+      chatId,
+      question,
+      stream: true,
+      extra: index ? { interruptId: pending[0].interruptId } : {}
+    });
+    success(response);
+    const stored = await c.persisted(appId, chatId);
+    const checkpoint = await c.db.collection('chat_checkpoints').findOne(
+      {
+        teamId: new c.ObjectId(c.fixture.teamId),
+        sourceType: 'app',
+        sourceId: new c.ObjectId(appId),
+        chatId
+      },
+      { projection: { pendingInterrupts: 1 } }
+    );
+    const queue = checkpoint?.pendingInterrupts ?? [];
+    assert.ok(queue.every((entry) => entry.interruptId));
+    assert.equal(new Set(queue.map((entry) => entry.interruptId)).size, queue.length);
+    c.record('本轮待答队列', { index, queue });
+    assert.deepEqual(
+      queue.map((entry) => entry.sourceNodeId),
+      expected
+    );
+    for (const sibling of pending.slice(1)) {
+      assert.ok(
+        queue.some(
+          (entry) =>
+            entry.interruptId === sibling.interruptId && entry.sourceNodeId === sibling.sourceNodeId
+        ),
+        '未回答的卡应保留原票据'
+      );
+    }
+    const cards = stored.items
+      .at(-1)
+      .value.map((v) => v.interactive)
+      .filter(Boolean);
+    if (expected.length) ids.push(queue[0].interruptId);
+    assert.deepEqual(
+      cards.map((card) => card.interruptId),
+      ids
+    );
+    assert.deepEqual(
+      cards.map((card) => card.status),
+      [...Array(index).fill('submitted'), ...(expected.length ? ['pending'] : [])]
+    );
+    assert.equal(new Set(ids).size, ids.length);
+    const rows = stored.rows.map((row) => row.data);
+    history.push(rows);
+    if (index === turns.length - 1) {
+      assert.equal(checkpoint, null, '完成后应删除断点');
+      return { rows, history, chat: stored.chats[0], answer: response.text.trim() };
+    }
+    assert.ok(!rows.some((row) => row.nodeId === 'Reply'), '仍有待答卡时不能执行最终回复');
+    pending = queue;
+  }
+}
+
+/** 按每轮持久化快照核对累计输出，避免依赖同一轮并发节点的落库顺序。 */
+function textsByTurn(history, id) {
+  return history.map((rows) =>
+    rows
+      .filter((row) => row.nodeId === id)
+      .map((row) => row.textOutput)
+      .sort()
+  );
+}
+
 function infinite() {
   return topology(
     [text('A'), text('B'), reply()],
@@ -133,13 +209,11 @@ export const schedulingCases = {
       );
     await check('skip-chain', branch(0, false), { maxRunTimes: 3 }, ['Start', 'Check', 'Reply']);
     await check('skip-cycle', branch(0, true), { maxRunTimes: 3 }, ['Start', 'Check', 'Reply']);
-    await check(
-      'activated-cycle',
-      branch(1, true),
-      { maxRunTimes: 3 },
-      ['Start', 'Check'],
-      'dead_loop'
-    );
+    const activated = branch(1, true);
+    // 把同一出口的通知边放在闭环前，避免按连线顺序先派发通知、消耗最后一步。
+    activated.nodes.push(text('Notice'));
+    activated.edges.unshift(fixtureEdge({ source: 'Check', target: 'Notice', handle: 'again' }));
+    await check('activated-cycle', activated, { maxRunTimes: 3 }, ['Start', 'Check'], 'dead_loop');
     await check('same-port', infinite(), { maxRunTimes: 5 }, [], 'dead_loop');
     await check(
       'all-return',
@@ -452,5 +526,170 @@ export const schedulingCases = {
       }
     }
     return 'v1/v2、流式/非流式及无语言 Cookie/中文八种组合均返回翻译后的死循环错误，未执行节点。';
+  },
+  async C12(context) {
+    const c = await workflowItemScenario(context);
+    const graph = topology(
+      [
+        text('Edit'),
+        select('Legal'),
+        select('Risk'),
+        text('Notify'),
+        reply('发货:{{$Legal.selectResult$}}/{{$Risk.selectResult$}}')
+      ],
+      [
+        ['Start', 'Edit'],
+        ['Edit', 'Legal'],
+        ['Edit', 'Risk'],
+        ['Legal', 'Edit', 'back'],
+        ['Risk', 'Edit', 'back'],
+        ['Risk', 'Notify', 'back'],
+        ['Legal', 'Reply', 'pass'],
+        ['Risk', 'Reply', 'pass']
+      ]
+    );
+    const appId = await c.create('joint-approval', graph);
+    const { rows, history, answer } = await runConversation(c, appId, 'joint-approval', [
+      ['提交', ['Legal', 'Risk']],
+      ['通过', ['Risk']],
+      ['退回', ['Legal', 'Risk']],
+      ['通过', ['Risk']],
+      ['通过', []]
+    ]);
+    executions(
+      rows,
+      ['Start', 'Edit', 'Legal', 'Risk', 'Notify', 'Edit', 'Legal', 'Risk', 'Reply'],
+      '两轮会签'
+    );
+    assert.deepEqual(textsByTurn(history, 'Notify'), [[], [], ['Notify'], ['Notify'], ['Notify']]);
+    assert.equal(answer, '发货:通过/通过');
+    return '会签一方退回后双方重审，未答票据跨请求保留，通知和最终发货各一次。';
+  },
+  async C13(context) {
+    const c = await workflowItemScenario(context);
+    const form = fixtureNode({
+      kind: 'form',
+      id: 'Form',
+      values: {
+        userInputForms: [
+          { key: 'ref', label: '批次', type: 'input', valueType: 'string', required: true }
+        ]
+      }
+    });
+    form.outputs.push({
+      id: 'ref',
+      key: 'ref',
+      label: '批次',
+      type: 'static',
+      valueType: 'string'
+    });
+    const graph = topology(
+      [
+        choose('Route', 'n', 1),
+        form,
+        text('Normalize', '{{$Form.ref$}}'),
+        text('Check', '核验{{$Normalize.system_text$}}'),
+        text('Archive', '归档{{$Normalize.system_text$}}'),
+        select(),
+        count('Reject', 'n', true),
+        count('Accept', 'n'),
+        reply('归档完成:{{$VARIABLE_NODE_ID.n$}}')
+      ],
+      [
+        ['Start', 'Route'],
+        ['Route', 'Form', 'again'],
+        ['Form', 'Normalize'],
+        ['Normalize', 'Archive'],
+        ['Normalize', 'Check'],
+        ['Check', 'Select'],
+        ['Select', 'Reject', 'back'],
+        ['Select', 'Accept', 'pass'],
+        ['Reject', 'Route'],
+        ['Accept', 'Route'],
+        ['Route', 'Reply', 'ELSE']
+      ]
+    );
+    const appId = await c.create('resubmit', graph);
+    const { rows, history, chat, answer } = await runConversation(c, appId, 'resubmit', [
+      ['提交', ['Form']],
+      [JSON.stringify({ ref: 'A' }), ['Select']],
+      ['退回', ['Form']],
+      [JSON.stringify({ ref: 'B' }), ['Select']],
+      ['通过', []]
+    ]);
+    const round = ['Route', 'Form', 'Normalize', 'Archive', 'Check', 'Select'];
+    executions(
+      rows,
+      ['Start', ...round, 'Reject', ...round, 'Accept', 'Route', 'Reply'],
+      '补件复核'
+    );
+    for (const [nodeId, prefix] of [
+      ['Archive', '归档'],
+      ['Check', '核验']
+    ]) {
+      const first = [prefix + 'A'];
+      const both = [...first, prefix + 'B'];
+      assert.deepEqual(textsByTurn(history, nodeId), [[], first, first, both, both]);
+    }
+    assert.equal(chat.variables.n, 1);
+    assert.equal(answer, '归档完成:1');
+    return '两次表单分别进入核验和归档，退回后再次收集，最终按更新后的变量退出。';
+  },
+  async C14(context) {
+    const c = await workflowItemScenario(context);
+    const child = topology(
+      [
+        select(),
+        fixtureNode({
+          kind: 'answer',
+          id: 'Receipt',
+          values: { text: '已审{{$Start.userChatInput$}}' }
+        })
+      ],
+      [
+        ['Start', 'Select'],
+        ['Select', 'Select', 'back'],
+        ['Select', 'Receipt', 'pass']
+      ]
+    );
+    const childId = await c.create('line-approval', child);
+    const graph = topology(
+      [
+        fixtureNode({
+          kind: 'loop',
+          id: 'Batch',
+          values: { loopRunInputArray: ['A', 'B'], childrenNodeIdList: ['Line', 'Apply'] }
+        }),
+        fixtureNode({ kind: 'loopStart', id: 'Line', extra: { parentNodeId: 'Batch' } }),
+        fixtureNode({
+          kind: 'app',
+          id: 'Apply',
+          values: { userChatInput: '{{$Line.currentItem$}}', system_forbid_stream: true },
+          extra: { parentNodeId: 'Batch', pluginId: childId }
+        }),
+        reply('批次完成')
+      ],
+      [
+        ['Start', 'Batch'],
+        ['Line', 'Apply'],
+        ['Batch', 'Reply']
+      ]
+    );
+    const appId = await c.create('batch-approval', graph);
+    const { rows, history, answer } = await runConversation(c, appId, 'batch-approval', [
+      ['提交', ['Select']],
+      ['退回', ['Select']],
+      ['通过', ['Select']],
+      ['通过', []]
+    ]);
+    assert.deepEqual(textsByTurn(history, 'Receipt'), [[], [], ['已审A'], ['已审A', '已审B']]);
+    for (const [id, n] of [
+      ['Line', 2],
+      ['Select', 3],
+      ['Reply', 1]
+    ])
+      assert.equal(rows.filter((r) => r.nodeId === id).length, n, id);
+    assert.equal(answer, '批次完成');
+    return '循环中逐项调用子应用，首项退回不跳项，次项使用新卡，父图最终只回复一次。';
   }
 };

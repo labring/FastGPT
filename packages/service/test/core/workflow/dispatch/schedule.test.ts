@@ -119,6 +119,47 @@ it.each(['通过', '退回'])('仅在实际激活可跳过的闭环时拦截 %s'
   expect(responses.map((r) => r.nodeId)).toEqual(value === '通过' ? ['choice', 'end'] : ['choice']);
 });
 
+it.each([2, 3])('同一出口激活旁路和闭环时先拦截，旁路不抢占步长 %i', async (remainingSteps) => {
+  const budget = { remainingSteps };
+  const { result, responses } = await runGraph({
+    nodes: [
+      plain('start'),
+      graphNode({
+        id: 'check',
+        type: Type.ifElseNode,
+        params: {
+          ifElseList: [
+            {
+              branchId: 'hit',
+              condition: 'AND',
+              list: [
+                {
+                  variable: ['start', 'value'],
+                  condition: 'equalTo',
+                  value: 'start',
+                  valueType: 'input'
+                }
+              ]
+            }
+          ]
+        }
+      }),
+      plain('notice'),
+      plain('cycle')
+    ],
+    edges: [
+      link('start', 'check'),
+      link('check', 'notice', 'hit'),
+      link('check', 'cycle', 'hit'),
+      link('cycle', 'cycle')
+    ],
+    overrides: { runtimeControl: { budget } }
+  });
+  expect(result.scheduleError?.message).toBe('common:api_error.workflow_dead_loop');
+  expect(budget.remainingSteps).toBe(remainingSteps - 2);
+  expect(responses.map((r) => r.nodeId)).toEqual(['start', 'check']);
+});
+
 it('旧版已投递的循环出口留到本轮结束，恢复后汇合恰好一次', async () => {
   // c370fec0f6 的 Queue 在选择出卡时已发送 edit → join。新断点删去 schedule 无法模拟这个状态。
   const checkpoint = DebugCheckpointSchema.parse({
