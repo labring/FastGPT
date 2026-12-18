@@ -68,9 +68,10 @@ export const compareUtf8Bin = (a: string, b: string): number =>
   Buffer.compare(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
 
 /**
- * 跨多个有序分片流执行受界 K 路归并分页：
+ * 跨多个严格互斥的有序分片流执行受界 K 路归并分页：
+ * - 调用方必须保证各 `partitions` 产出的数据集两两互斥（无重复项）且单分片内部按与 `compare` 一致的顺序单调产出；
  * - 每轮按全局比较器选出队首最小项（`compare(a, b) < 0` 排在前面），仅在当前流缓冲耗尽时串行拉取下一批（兼容活跃 `DbSession` 事务）；
- * - 通过 `getKey` 对交集或重叠结果去重，并按 `offset` / `limit` 截取全局窗口。
+ * - 不在内存中记录已跳过前缀（无全程去重集合），内存占用严格有界于 $O(\text{partitions} \times \text{batchSize} + \text{limit})$，不受 `offset` 大小影响。
  */
 export const mergeSortedPartitionWindow = async <TPartition, TItem>({
   partitions,
@@ -78,7 +79,6 @@ export const mergeSortedPartitionWindow = async <TPartition, TItem>({
   limit,
   batchSize,
   compare,
-  getKey,
   fetchBatch
 }: {
   partitions: readonly TPartition[];
@@ -86,7 +86,6 @@ export const mergeSortedPartitionWindow = async <TPartition, TItem>({
   limit: number;
   batchSize: number;
   compare: (a: TItem, b: TItem) => number;
-  getKey: (item: TItem) => string;
   fetchBatch: (params: {
     partition: TPartition;
     lastItem: TItem | undefined;
@@ -94,7 +93,9 @@ export const mergeSortedPartitionWindow = async <TPartition, TItem>({
     limit: number;
   }) => Promise<readonly TItem[]>;
 }): Promise<TItem[]> => {
-  if (partitions.length === 0 || limit <= 0) {
+  const safeOffset = Number.isFinite(offset) && offset > 0 ? Math.trunc(offset) : 0;
+  const safeLimit = Number.isFinite(limit) ? Math.trunc(limit) : 0;
+  if (partitions.length === 0 || safeLimit <= 0) {
     return [];
   }
 
@@ -139,8 +140,7 @@ export const mergeSortedPartitionWindow = async <TPartition, TItem>({
     }
   };
 
-  const seenKeys = new Set<string>();
-  const targetCount = offset + limit;
+  const targetCount = safeOffset + safeLimit;
   const collected: TItem[] = [];
   let emittedCount = 0;
 
@@ -166,13 +166,7 @@ export const mergeSortedPartitionWindow = async <TPartition, TItem>({
 
     bestStream.cursor += 1;
 
-    const key = getKey(bestItem);
-    if (seenKeys.has(key)) {
-      continue;
-    }
-    seenKeys.add(key);
-
-    if (emittedCount >= offset) {
+    if (emittedCount >= safeOffset) {
       collected.push(bestItem);
     }
     emittedCount += 1;

@@ -580,7 +580,6 @@ export class OceanBaseAppChatLogRepository
         b.cnt - a.cnt ||
         compareUtf8Bin(a.user_id, b.user_id) ||
         compareUtf8Bin(a.raw_source, b.raw_source),
-      getKey: (item) => `${item.user_id}\0${item.raw_source}`,
       fetchBatch: async ({ partition, fetchedCount, limit: batchLimit }) => {
         const chunkRows = await db
           .selectFrom(buildGroupedPartition(partition).as('grouped_users'))

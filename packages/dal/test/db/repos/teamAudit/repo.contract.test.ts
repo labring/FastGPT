@@ -173,6 +173,36 @@ describe('TeamAuditRepository Phase 1B dialect, schema purity & contract backend
     expect(created.teamId).toBe(teamId);
     expect(queries.some((query) => query.sql.includes('`operationlogs`'))).toBe(true);
 
+    const requestedAt = new Date('2026-01-02T03:04:05.123Z');
+    const scheduledCancelAt = new Date('2026-01-17T03:04:05.456Z');
+    const cancellationFromCreate = await repo.create({
+      data: {
+        teamId,
+        tmbId,
+        event: AuditEventEnum.ACCOUNT_CANCELLATION_SUBMIT,
+        metadata: {
+          userId: createEntityId(),
+          operatorUserId: createEntityId(),
+          operatorType: 'self',
+          requestSource: 'self',
+          verificationMethod: 'email',
+          affectedTeamIds: [teamId],
+          requestedAt,
+          scheduledCancelAt,
+          rawIsoString: '2026-01-02T03:04:05.123Z'
+        }
+      }
+    });
+    expect(cancellationFromCreate.metadata.requestedAt).toBeInstanceOf(Date);
+    expect((cancellationFromCreate.metadata.requestedAt as Date).getTime()).toBe(
+      requestedAt.getTime()
+    );
+    expect(cancellationFromCreate.metadata.scheduledCancelAt).toBeInstanceOf(Date);
+    expect((cancellationFromCreate.metadata.scheduledCancelAt as Date).getTime()).toBe(
+      scheduledCancelAt.getTime()
+    );
+    expect(cancellationFromCreate.metadata.rawIsoString).toBe('2026-01-02T03:04:05.123Z');
+
     const foreignMongoSession = createManagedDbSession({
       dialect: 'mongo',
       datasource: 'log',
@@ -1803,6 +1833,268 @@ describe('TeamAuditRepository live contract (MongoDB + OceanBase shared mode)', 
           },
           { datasource: 'main' }
         );
+      });
+
+      it('preserves Date instances with ms precision in cancellation & admin-delete metadata while leaving plain ISO strings untouched across all read/write exits', async () => {
+        const teamId = createEntityId();
+        const tmbId = createEntityId();
+        const targetUserId = createEntityId();
+        const operatorUserId = createEntityId();
+
+        const requestedAt = new Date('2026-01-02T03:04:05.123Z');
+        const scheduledCancelAt = new Date('2026-01-17T03:04:05.456Z');
+        const finalizedAt = new Date('2026-01-17T03:05:06.789Z');
+        const plainIsoValue = '2026-01-02T03:04:05.123Z';
+
+        const tsSubmit = new Date('2026-01-02T03:04:05.123Z');
+        const tsCancel = new Date('2026-01-03T03:04:05.123Z');
+        const tsFinalize = new Date('2026-01-17T03:05:06.789Z');
+        const tsAdminDelete = new Date('2026-01-18T04:05:06.123Z');
+        const tsNonDateEvent = new Date('2026-01-19T04:05:06.123Z');
+        const dateStart = new Date('2026-01-01T00:00:00.000Z');
+        const dateEnd = new Date('2026-01-20T00:00:00.000Z');
+        const archiveCutoff = new Date('2026-02-01T00:00:00.000Z');
+
+        const assertMetadataShape = (
+          metadata: Record<string, unknown>,
+          expectedDates: ReadonlyArray<[string, Date]>
+        ) => {
+          for (const [key, expectedDate] of expectedDates) {
+            const actual = metadata[key];
+            expect(actual, `${key} should be Date`).toBeInstanceOf(Date);
+            expect((actual as Date).getTime(), `${key} ms mismatch`).toBe(expectedDate.getTime());
+          }
+          expect(typeof metadata.rawIsoString).toBe('string');
+          expect(metadata.rawIsoString).toBe(plainIsoValue);
+        };
+
+        // 1. 单条写入 create() 覆盖 ACCOUNT_CANCELLATION_SUBMIT 与 ADMIN_DELETE_USER
+        const createdSubmit = await repo.create({
+          data: {
+            teamId,
+            tmbId,
+            timestamp: tsSubmit,
+            event: AuditEventEnum.ACCOUNT_CANCELLATION_SUBMIT,
+            metadata: {
+              userId: targetUserId,
+              operatorUserId,
+              operatorType: 'self',
+              requestSource: 'self',
+              verificationMethod: 'email',
+              affectedTeamIds: [teamId],
+              requestedAt,
+              scheduledCancelAt,
+              rawIsoString: plainIsoValue
+            }
+          }
+        });
+        assertMetadataShape(createdSubmit.metadata, [
+          ['requestedAt', requestedAt],
+          ['scheduledCancelAt', scheduledCancelAt]
+        ]);
+
+        const createdAdminDelete = await repo.create({
+          data: {
+            teamId,
+            tmbId,
+            timestamp: tsAdminDelete,
+            event: AdminAuditEventEnum.ADMIN_DELETE_USER,
+            metadata: {
+              userId: targetUserId,
+              userName: 'cancel-user',
+              operatorUserId,
+              operatorType: 'admin',
+              requestSource: 'admin',
+              requestedAt,
+              scheduledCancelAt,
+              rawIsoString: plainIsoValue
+            }
+          }
+        });
+        assertMetadataShape(createdAdminDelete.metadata, [
+          ['requestedAt', requestedAt],
+          ['scheduledCancelAt', scheduledCancelAt]
+        ]);
+
+        // 2. 批量写入 insertMany() 覆盖 ACCOUNT_CANCELLATION_CANCEL、ACCOUNT_CANCELLATION_FINALIZE 与普通事件同名键对照
+        const cancelId = createEntityId();
+        const finalizeId = createEntityId();
+        const loginControlId = createEntityId();
+        await repo.insertMany({
+          items: [
+            {
+              _id: cancelId,
+              teamId,
+              tmbId,
+              timestamp: tsCancel,
+              event: AuditEventEnum.ACCOUNT_CANCELLATION_CANCEL,
+              metadata: {
+                userId: targetUserId,
+                operatorUserId,
+                operatorType: 'self',
+                requestSource: 'self',
+                requestedAt,
+                scheduledCancelAt,
+                rawIsoString: plainIsoValue
+              }
+            },
+            {
+              _id: finalizeId,
+              teamId,
+              tmbId,
+              timestamp: tsFinalize,
+              event: AuditEventEnum.ACCOUNT_CANCELLATION_FINALIZE,
+              metadata: {
+                userId: targetUserId,
+                operatorUserId,
+                operatorType: 'system',
+                requestSource: 'self',
+                requestedAt,
+                scheduledCancelAt,
+                finalizedAt,
+                rawIsoString: plainIsoValue
+              }
+            },
+            {
+              _id: loginControlId,
+              teamId,
+              tmbId,
+              timestamp: tsNonDateEvent,
+              event: AuditEventEnum.LOGIN,
+              metadata: {
+                requestedAt: plainIsoValue,
+                rawIsoString: plainIsoValue
+              }
+            }
+          ]
+        });
+
+        // 3. findTeamPage()
+        const teamPage = await repo.findTeamPage({ teamId, dateStart, dateEnd, limit: 20 });
+        expect(teamPage.total).toBe(4);
+        const submitFromPage = teamPage.list.find((item) => item._id === createdSubmit._id)!;
+        const cancelFromPage = teamPage.list.find((item) => item._id === cancelId)!;
+        const finalizeFromPage = teamPage.list.find((item) => item._id === finalizeId)!;
+        const loginFromPage = teamPage.list.find((item) => item._id === loginControlId)!;
+
+        assertMetadataShape(submitFromPage.metadata, [
+          ['requestedAt', requestedAt],
+          ['scheduledCancelAt', scheduledCancelAt]
+        ]);
+        assertMetadataShape(cancelFromPage.metadata, [
+          ['requestedAt', requestedAt],
+          ['scheduledCancelAt', scheduledCancelAt]
+        ]);
+        assertMetadataShape(finalizeFromPage.metadata, [
+          ['requestedAt', requestedAt],
+          ['scheduledCancelAt', scheduledCancelAt],
+          ['finalizedAt', finalizedAt]
+        ]);
+        expect(typeof loginFromPage.metadata.requestedAt).toBe('string');
+        expect(loginFromPage.metadata.requestedAt).toBe(plainIsoValue);
+
+        // 4. findTeamLogsByIds()
+        const teamByIds = await repo.findTeamLogsByIds({
+          teamId,
+          ids: [createdSubmit._id, cancelId, finalizeId, loginControlId]
+        });
+        expect(teamByIds).toHaveLength(4);
+        assertMetadataShape(teamByIds[0]!.metadata, [
+          ['requestedAt', requestedAt],
+          ['scheduledCancelAt', scheduledCancelAt]
+        ]);
+        assertMetadataShape(teamByIds[1]!.metadata, [
+          ['requestedAt', requestedAt],
+          ['scheduledCancelAt', scheduledCancelAt]
+        ]);
+        assertMetadataShape(teamByIds[2]!.metadata, [
+          ['requestedAt', requestedAt],
+          ['scheduledCancelAt', scheduledCancelAt],
+          ['finalizedAt', finalizedAt]
+        ]);
+        expect(typeof teamByIds[3]!.metadata.requestedAt).toBe('string');
+        expect(teamByIds[3]!.metadata.requestedAt).toBe(plainIsoValue);
+
+        // 5. findAdminPage() 与 findAdminLogsByIds()
+        const adminPage = await repo.findAdminPage({
+          dateStart,
+          dateEnd,
+          tmbIds: [tmbId],
+          events: [AdminAuditEventEnum.ADMIN_DELETE_USER]
+        });
+        expect(adminPage.total).toBe(1);
+        assertMetadataShape(adminPage.list[0]!.metadata, [
+          ['requestedAt', requestedAt],
+          ['scheduledCancelAt', scheduledCancelAt]
+        ]);
+
+        const adminByIds = await repo.findAdminLogsByIds({ ids: [createdAdminDelete._id] });
+        expect(adminByIds).toHaveLength(1);
+        assertMetadataShape(adminByIds[0]!.metadata, [
+          ['requestedAt', requestedAt],
+          ['scheduledCancelAt', scheduledCancelAt]
+        ]);
+
+        // 6. findTeamArchivePage()
+        const archivePage = await repo.findTeamArchivePage({
+          teamId,
+          cutoffDate: archiveCutoff,
+          limit: 20
+        });
+        expect(archivePage.items).toHaveLength(5);
+        const archivedSubmit = archivePage.items.find((item) => item._id === createdSubmit._id)!;
+        const archivedCancel = archivePage.items.find((item) => item._id === cancelId)!;
+        const archivedFinalize = archivePage.items.find((item) => item._id === finalizeId)!;
+        const archivedAdminDelete = archivePage.items.find(
+          (item) => item._id === createdAdminDelete._id
+        )!;
+        const archivedLogin = archivePage.items.find((item) => item._id === loginControlId)!;
+
+        assertMetadataShape(archivedSubmit.metadata, [
+          ['requestedAt', requestedAt],
+          ['scheduledCancelAt', scheduledCancelAt]
+        ]);
+        assertMetadataShape(archivedCancel.metadata, [
+          ['requestedAt', requestedAt],
+          ['scheduledCancelAt', scheduledCancelAt]
+        ]);
+        assertMetadataShape(archivedFinalize.metadata, [
+          ['requestedAt', requestedAt],
+          ['scheduledCancelAt', scheduledCancelAt],
+          ['finalizedAt', finalizedAt]
+        ]);
+        assertMetadataShape(archivedAdminDelete.metadata, [
+          ['requestedAt', requestedAt],
+          ['scheduledCancelAt', scheduledCancelAt]
+        ]);
+        expect(typeof archivedLogin.metadata.requestedAt).toBe('string');
+        expect(archivedLogin.metadata.requestedAt).toBe(plainIsoValue);
+
+        // 7. OceanBase 边界保护：非严格 ISO 日期文本或越界日历（如 2026-02-30）保持原字符串不强转
+        if (backend.dialect === 'oceanbase') {
+          const invalidIsoId = createEntityId();
+          await ctx.insertRawRow({
+            table: TeamAuditCollectionName,
+            row: {
+              _id: invalidIsoId,
+              team_id: teamId,
+              tmb_id: tmbId,
+              timestamp: tsNonDateEvent,
+              event: AuditEventEnum.ACCOUNT_CANCELLATION_SUBMIT,
+              metadata: JSON.stringify({
+                requestedAt: '2026-02-30T03:04:05.123Z',
+                scheduledCancelAt: 'not-an-iso-date',
+                rawIsoString: plainIsoValue
+              })
+            }
+          });
+          const [edgeItem] = await repo.findTeamLogsByIds({ teamId, ids: [invalidIsoId] });
+          expect(edgeItem?.metadata).toEqual({
+            requestedAt: '2026-02-30T03:04:05.123Z',
+            scheduledCancelAt: 'not-an-iso-date',
+            rawIsoString: plainIsoValue
+          });
+        }
       });
     });
   }
