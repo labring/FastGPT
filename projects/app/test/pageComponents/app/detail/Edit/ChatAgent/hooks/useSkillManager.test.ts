@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
+import type { AgentSkillSourceRead, AgentSkillTypeRead } from '@fastgpt/global/core/ai/skill/type';
 import { AGENT_SANDBOX_TOOLSET_ID } from '@fastgpt/global/core/ai/sandbox/tools';
 import { SubAppIds } from '@fastgpt/global/core/workflow/node/agent/constants';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
@@ -12,7 +13,16 @@ const mocks = vi.hoisted(() => ({
   systemToolsData: [] as any[],
   getAppToolTemplates: vi.fn(async () => []),
   getNewToolPreviewNode: vi.fn(),
-  getSkillListV2: vi.fn(async () => ({ list: [] as any[], total: 0 })),
+  getSkillListV2: vi.fn(async () => ({
+    list: [] as Array<{
+      _id: string;
+      source: AgentSkillSourceRead;
+      type: AgentSkillTypeRead;
+      name: string;
+      description: string;
+    }>,
+    total: 0
+  })),
   toast: vi.fn()
 }));
 

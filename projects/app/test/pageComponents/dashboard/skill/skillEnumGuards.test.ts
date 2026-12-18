@@ -133,7 +133,7 @@ vi.mock('@/web/core/skill/collaborator', () => ({
 }));
 vi.mock('@/pageComponents/dashboard/skill/context', async () => {
   const { createContext } = await import('use-context-selector');
-  return { SkillListContext: createContext<SkillListProviderValue>({} as SkillListProviderValue) };
+  return { SkillListContext: createContext<SkillListProviderValue | undefined>(undefined) };
 });
 vi.mock('@/pageComponents/dashboard/skill/detail/useSkillDebugChatStore', () => ({
   useSkillDebugChatStore: <T>(
