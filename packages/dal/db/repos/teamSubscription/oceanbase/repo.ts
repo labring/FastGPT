@@ -698,7 +698,11 @@ export class OceanBaseTeamSubscriptionRepository
 
     const parsedRows: TeamSubscriptionCandidateDTO[] = [];
     for (const chunk of this.chunkBatch(uniqueTeamIds, DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE)) {
-      if (validField === 'auditLogStoreDuration') {
+      if (validField === 'auditLogStoreDuration' || validField === 'chatHistoryStoreDuration') {
+        const durationColumn =
+          validField === 'auditLogStoreDuration'
+            ? 'audit_log_store_duration'
+            : 'chat_history_store_duration';
         const rows = await executor
           .selectFrom(TeamSubscriptionTableName)
           .select([
@@ -709,7 +713,7 @@ export class OceanBaseTeamSubscriptionRepository
             'start_time',
             'expired_time',
             'explicit_null_mask',
-            'audit_log_store_duration'
+            sql<number | null>`${sql.ref(durationColumn)}`.as('duration')
           ])
           .where('team_id', 'in', chunk)
           .where('type', '=', SubTypeEnum.standard)
@@ -726,42 +730,7 @@ export class OceanBaseTeamSubscriptionRepository
               currentSubLevel: row.current_sub_level,
               startTime: mapMaskedDate(row.start_time, mask, NULL_MASK_BITS.startTime),
               expiredTime: mapMaskedDate(row.expired_time, mask, NULL_MASK_BITS.expiredTime),
-              duration: row.audit_log_store_duration
-            },
-            TeamSubscriptionRetentionReadSchema
-          );
-          const { _id, teamId, type, ...fields } = candidate;
-          parsedRows.push({ _id, teamId, type, ...omitUndefinedFields(fields) });
-        }
-      } else if (validField === 'chatHistoryStoreDuration') {
-        const rows = await executor
-          .selectFrom(TeamSubscriptionTableName)
-          .select([
-            '_id',
-            'team_id',
-            'type',
-            'current_sub_level',
-            'start_time',
-            'expired_time',
-            'explicit_null_mask',
-            'chat_history_store_duration'
-          ])
-          .where('team_id', 'in', chunk)
-          .where('type', '=', SubTypeEnum.standard)
-          .orderBy('_id', 'desc')
-          .execute();
-
-        for (const row of rows) {
-          const mask = Number(row.explicit_null_mask ?? 0);
-          const candidate = this.parseRow(
-            {
-              _id: row._id,
-              teamId: row.team_id,
-              type: row.type,
-              currentSubLevel: row.current_sub_level,
-              startTime: mapMaskedDate(row.start_time, mask, NULL_MASK_BITS.startTime),
-              expiredTime: mapMaskedDate(row.expired_time, mask, NULL_MASK_BITS.expiredTime),
-              duration: row.chat_history_store_duration
+              duration: row.duration
             },
             TeamSubscriptionRetentionReadSchema
           );

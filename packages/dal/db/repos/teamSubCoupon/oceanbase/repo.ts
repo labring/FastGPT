@@ -1,10 +1,7 @@
 import { sql, type InsertObject } from 'kysely';
 import type z from 'zod';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
-import {
-  DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
-  OceanBaseRepositoryBase
-} from '../../../oceanbase/base';
+import { OceanBaseRepositoryBase } from '../../../oceanbase/base';
 import { dedupeNonEmptyStrings } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbWriteOptions } from '../../../types';
@@ -134,9 +131,8 @@ export class OceanBaseTeamSubCouponRepository
     items,
     tx
   }: { items: readonly CreateTeamSubCouponWriteInput[] } & DbWriteOptions): Promise<number> {
-    const executor = this.db(tx);
     if (items.length === 0) {
-      return 0;
+      return this.insertChunked({ rows: [], constraint: 'fg_tsc_key', tx });
     }
 
     const now = new Date();
@@ -164,18 +160,11 @@ export class OceanBaseTeamSubCouponRepository
       }
     );
 
-    let totalInserted = 0;
-    for (const chunk of this.chunkBatch(rows, DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE)) {
-      const result = await this.withUniqueConflict(
-        () => executor.insertInto(TeamSubCouponTableName).values(chunk).executeTakeFirst(),
-        {
-          table: TeamSubCouponTableName,
-          constraint: 'fg_tsc_key'
-        }
-      );
-      totalInserted += Number(result?.numInsertedOrUpdatedRows ?? 0n);
-    }
-    return totalInserted;
+    return this.insertChunked({
+      rows,
+      constraint: 'fg_tsc_key',
+      tx
+    });
   }
 
   async markRedeemedByKey({

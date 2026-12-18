@@ -187,28 +187,12 @@ export class OceanBaseUsageItemRepository
     return 1;
   }
 
-  private async insertItemChunks(
-    executor: Kysely<UsageItemDatabase>,
-    rows: readonly InsertObject<UsageItemDatabase, typeof UsageItemTableName>[]
-  ): Promise<number> {
-    let totalInserted = 0;
-    for (const chunk of this.chunkBatch(rows, DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE)) {
-      const result = await this.withUniqueConflict(
-        () => executor.insertInto(UsageItemTableName).values(chunk).executeTakeFirst(),
-        { table: UsageItemTableName }
-      );
-      totalInserted += Number(result?.numInsertedOrUpdatedRows ?? 0n);
-    }
-    return totalInserted;
-  }
-
   async createMany({
     items,
     tx
   }: { items: readonly CreateUsageItemWriteInput[] } & DbWriteOptions): Promise<number> {
-    const executor = this.db(tx);
     if (items.length === 0) {
-      return 0;
+      return this.insertChunked({ rows: [], tx });
     }
 
     const now = new Date();
@@ -239,7 +223,7 @@ export class OceanBaseUsageItemRepository
       };
     });
 
-    return this.insertItemChunks(executor, rows);
+    return this.insertChunked({ rows, tx });
   }
 
   async listByUsageIds({
@@ -390,7 +374,7 @@ export class OceanBaseUsageItemRepository
     }
 
     if (toInsertRows.length > 0) {
-      count += await this.insertItemChunks(executor, toInsertRows);
+      count += await this.insertChunked({ rows: toInsertRows, tx });
     }
 
     return count;

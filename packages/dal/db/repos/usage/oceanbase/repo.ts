@@ -79,18 +79,15 @@ type ParsedTimezoneMode =
 const escapeLikePattern = (value: string): string =>
   value.replaceAll('!', '!!').replaceAll('%', '!%').replaceAll('_', '!_');
 
-const parseJsonValue = (raw: unknown): unknown => {
-  if (raw === null || raw === undefined) {
-    return undefined;
+const parseLegacyListJson = (raw: unknown): unknown => {
+  if (typeof raw !== 'string') {
+    return raw;
   }
-  if (typeof raw === 'string') {
-    try {
-      return JSON.parse(raw);
-    } catch {
-      return raw;
-    }
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return raw;
   }
-  return raw;
 };
 
 const parseTimezoneMode = (timezone: string): ParsedTimezoneMode => {
@@ -204,7 +201,7 @@ export class OceanBaseUsageRepository
       appId: row.app_id,
       skillId: row.skill_id,
       datasetId: row.dataset_id,
-      list: parseJsonValue(row.list_json)
+      list: parseLegacyListJson(row.list_json)
     };
   }
 
@@ -464,8 +461,8 @@ export class OceanBaseUsageRepository
     items,
     tx
   }: { items: readonly CreateUsageWriteInput[] } & DbWriteOptions): Promise<string[]> {
-    const executor = this.db(tx);
     if (items.length === 0) {
+      await this.insertChunked({ rows: [], tx });
       return [];
     }
 
@@ -493,12 +490,7 @@ export class OceanBaseUsageRepository
       };
     });
 
-    for (const chunk of this.chunkBatch(rows, DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE)) {
-      await this.withUniqueConflict(
-        () => executor.insertInto(UsageTableName).values(chunk).executeTakeFirst(),
-        { table: UsageTableName }
-      );
-    }
+    await this.insertChunked({ rows, tx });
     return rows.map((row) => String(row._id));
   }
 

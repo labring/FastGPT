@@ -52,32 +52,30 @@ const canonicalJsonStringify = (value: unknown): string => {
   return `{${entries.join(',')}}`;
 };
 
-const parseJsonPayload = (raw: unknown): unknown => {
-  if (raw === null || raw === undefined) {
-    return undefined;
-  }
-  if (typeof raw === 'string') {
+const decodeTaskPayload = (raw: unknown): { serialized: string; hydrated: unknown } | undefined => {
+  let parsed = raw;
+  if (typeof parsed === 'string') {
     try {
-      return JSON.parse(raw);
+      parsed = JSON.parse(parsed);
     } catch {
       return undefined;
     }
   }
-  return raw;
-};
-
-const hydrateStoredUsagePayload = (rawPayload: unknown): unknown => {
-  if (!isPlainRecord(rawPayload)) {
-    return rawPayload;
+  if (parsed === null || parsed === undefined) {
+    return undefined;
   }
-  const occurredAt = rawPayload.occurredAt;
-  if (typeof occurredAt === 'string' && ISO_DATETIME_RE.test(occurredAt)) {
-    const timestamp = Date.parse(occurredAt);
+
+  const serialized = canonicalJsonStringify(parsed);
+  if (!isPlainRecord(parsed) || typeof parsed.occurredAt !== 'string') {
+    return { serialized, hydrated: parsed };
+  }
+  if (ISO_DATETIME_RE.test(parsed.occurredAt)) {
+    const timestamp = Date.parse(parsed.occurredAt);
     if (!Number.isNaN(timestamp)) {
-      return { ...rawPayload, occurredAt: new Date(timestamp) };
+      return { serialized, hydrated: { ...parsed, occurredAt: new Date(timestamp) } };
     }
   }
-  return rawPayload;
+  return { serialized, hydrated: parsed };
 };
 
 const notExpiredPredicate = (): RawBuilder<SqlBool> =>
@@ -253,14 +251,13 @@ export class OceanBaseUsageTaskRepository
         break;
       }
 
-      const rawPayload = parseJsonPayload(row.payload_json);
-      const serialized = rawPayload !== undefined ? canonicalJsonStringify(rawPayload) : '';
-      const hydratedPayload = hydrateStoredUsagePayload(rawPayload);
+      const decoded = decodeTaskPayload(row.payload_json);
+      const serialized = decoded?.serialized ?? '';
       const parsed = PendingUsageSchema.safeParse({
         _id: row._id,
         teamId: row.team_id,
         payloadHash: row.payload_hash,
-        payload: hydratedPayload
+        payload: decoded?.hydrated
       });
 
       if (!parsed.success || digest(serialized) !== parsed.data.payloadHash) {
