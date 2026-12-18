@@ -27,7 +27,6 @@ import {
   ChatAgentHelperAppName,
   ChatAgentHelperAvatar
 } from '@fastgpt/global/core/ai/auxiliaryGeneration/chatAgentHelper';
-import { getActiveChatInterruptCards } from '@fastgpt/service/core/chat/interrupt/service';
 import { getDisplayChatTitle } from '@fastgpt/service/core/chat/title';
 
 /** 统一初始化已授权来源的会话状态；来源差异仅用于解析配置和展示信息。 */
@@ -114,22 +113,12 @@ async function handler(req: NextApiRequest): Promise<InitChatResponseType> {
         nodes.find((node) => node.flowNodeType === FlowNodeTypeEnum.pluginInput)?.inputs ??
         [])
       : [];
-    const [variables, activeInterrupts] = await Promise.all([
-      isAppChat
-        ? presignVariablesFileUrls({
-            variables: chat?.variables,
-            variableConfig: appChatConfig.variables
-          })
-        : Promise.resolve({}),
-      chatId
-        ? getActiveChatInterruptCards({
-            sourceType,
-            sourceId,
-            chatId,
-            teamId: String(teamId)
-          })
-        : Promise.resolve([])
-    ]);
+    const variables = isAppChat
+      ? await presignVariablesFileUrls({
+          variables: chat?.variables,
+          variableConfig: appChatConfig.variables
+        })
+      : {};
 
     return InitChatResponseSchema.parse({
       chatId,
@@ -141,7 +130,6 @@ async function handler(req: NextApiRequest): Promise<InitChatResponseType> {
       hasBeenRead: isAuxiliaryGenerationSourceType(sourceType)
         ? (chat?.hasBeenRead ?? true)
         : chat?.hasBeenRead,
-      ...(activeInterrupts.length > 0 ? { activeInterrupts } : {}),
       app: {
         ...appInfo,
         chatConfig: appChatConfig,

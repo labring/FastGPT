@@ -587,112 +587,6 @@ class ChatInitReq(FastGPTRequestModel):
     auth_proxy: ChatHistoriesClearReqAuthProxyVariant1 | ChatHistoriesClearReqAuthProxyVariant2 | str | None = Field(default=None, validation_alias=AliasChoices("auth_proxy", "authProxy"), serialization_alias="authProxy", description="代理身份的 JSON 字符串，例如 {\"tmbId\":\"团队成员ID\"} 或 {\"username\":\"用户名\"}")
 
 
-class ChatInitResVariant1ActiveInterruptsItemVariant1ParamsUserSelectOptionsItem(FastGPTResponseModel):
-    key: str
-    value: str
-
-
-class ChatInitResVariant1ActiveInterruptsItemVariant1Params(FastGPTResponseModel):
-    description: str
-    user_select_options: list[ChatInitResVariant1ActiveInterruptsItemVariant1ParamsUserSelectOptionsItem] = Field(validation_alias=AliasChoices("user_select_options", "userSelectOptions"), serialization_alias="userSelectOptions")
-    user_selected_val: str | None = Field(default=None, validation_alias=AliasChoices("user_selected_val", "userSelectedVal"), serialization_alias="userSelectedVal")
-
-
-class ChatInitResVariant1ActiveInterruptsItemVariant1(FastGPTResponseModel):
-    type: Literal["userSelect"]
-    params: ChatInitResVariant1ActiveInterruptsItemVariant1Params
-    interrupt_id: str = Field(validation_alias=AliasChoices("interrupt_id", "interruptId"), serialization_alias="interruptId", description="服务端签发的不透明交互 ID")
-    status: Literal["pending", "submitted", "expired"] = Field(description="卡片展示状态")
-    node_name: str | None = Field(default=None, validation_alias=AliasChoices("node_name", "nodeName"), serialization_alias="nodeName", description="产生该交互的来源节点名称")
-
-
-class ChatInitResVariant1ActiveInterruptsItemVariant2ParamsInputFormItemListItem(FastGPTResponseModel):
-    label: str
-    value: str
-
-
-class ChatInitResVariant1ActiveInterruptsItemVariant2ParamsInputFormItem(FastGPTResponseModel):
-    max_files: int | None = Field(default=None, validation_alias=AliasChoices("max_files", "maxFiles"), serialization_alias="maxFiles", description="单次对话允许选择的最大文件数量")
-    can_select_file: bool | None = Field(default=None, validation_alias=AliasChoices("can_select_file", "canSelectFile"), serialization_alias="canSelectFile", description="是否允许在对话中选择普通文件")
-    can_select_img: bool | None = Field(default=None, validation_alias=AliasChoices("can_select_img", "canSelectImg"), serialization_alias="canSelectImg", description="是否允许在对话中选择图片")
-    can_select_video: bool | None = Field(default=None, validation_alias=AliasChoices("can_select_video", "canSelectVideo"), serialization_alias="canSelectVideo", description="是否允许在对话中选择视频")
-    can_select_audio: bool | None = Field(default=None, validation_alias=AliasChoices("can_select_audio", "canSelectAudio"), serialization_alias="canSelectAudio", description="是否允许在对话中选择音频")
-    can_select_custom_file_extension: bool | None = Field(default=None, validation_alias=AliasChoices("can_select_custom_file_extension", "canSelectCustomFileExtension"), serialization_alias="canSelectCustomFileExtension", description="是否允许选择自定义扩展名的文件")
-    custom_file_extension_list: _builtins.list[str] | None = Field(default=None, validation_alias=AliasChoices("custom_file_extension_list", "customFileExtensionList"), serialization_alias="customFileExtensionList", description="允许选择的自定义文件扩展名列表")
-    type: Literal["reference", "input", "textarea", "numberInput", "switch", "select", "multipleSelect", "JSONEditor", "addInputParam", "customVariable", "selectApp", "selectLLMModel", "settingLLMModel", "selectDataset", "selectDatasetParamsModal", "settingDatasetQuotePrompt", "hidden", "custom", "selectSkill", "selectTool", "fileSelect", "timePointSelect", "timeRangeSelect", "password", "datasetTagFilter", "off", "agentGenerated"]
-    key: str
-    label: str
-    value: Any | None = Field(default=None, description="当前填写值")
-    description: str | None = None
-    default_value: Any | None = Field(default=None, validation_alias=AliasChoices("default_value", "defaultValue"), serialization_alias="defaultValue", description="默认值")
-    required: bool
-    time_granularity: Literal["day", "hour", "minute", "second"] | None = Field(default=None, validation_alias=AliasChoices("time_granularity", "timeGranularity"), serialization_alias="timeGranularity")
-    time_range_start: str | None = Field(default=None, validation_alias=AliasChoices("time_range_start", "timeRangeStart"), serialization_alias="timeRangeStart")
-    time_range_end: str | None = Field(default=None, validation_alias=AliasChoices("time_range_end", "timeRangeEnd"), serialization_alias="timeRangeEnd")
-    max_length: float | None = Field(default=None, validation_alias=AliasChoices("max_length", "maxLength"), serialization_alias="maxLength")
-    min_length: float | None = Field(default=None, validation_alias=AliasChoices("min_length", "minLength"), serialization_alias="minLength")
-    max: float | None = None
-    min: float | None = None
-    list: _builtins.list[ChatInitResVariant1ActiveInterruptsItemVariant2ParamsInputFormItemListItem] | None = None
-    can_local_upload: bool | None = Field(default=None, validation_alias=AliasChoices("can_local_upload", "canLocalUpload"), serialization_alias="canLocalUpload")
-    can_url_upload: bool | None = Field(default=None, validation_alias=AliasChoices("can_url_upload", "canUrlUpload"), serialization_alias="canUrlUpload")
-
-
-class ChatInitResVariant1ActiveInterruptsItemVariant2Params(FastGPTResponseModel):
-    description: str
-    input_form: list[ChatInitResVariant1ActiveInterruptsItemVariant2ParamsInputFormItem] = Field(validation_alias=AliasChoices("input_form", "inputForm"), serialization_alias="inputForm")
-    submitted: bool | None = Field(default=None, description="已弃用的只读兼容字段：当卡片 status !== \"pending\" 时在出站边界自动派生为 true，数据库不双写；请迁移使用顶层 status", deprecated=True)
-
-
-class ChatInitResVariant1ActiveInterruptsItemVariant2(FastGPTResponseModel):
-    type: Literal["userInput"]
-    params: ChatInitResVariant1ActiveInterruptsItemVariant2Params
-    interrupt_id: str = Field(validation_alias=AliasChoices("interrupt_id", "interruptId"), serialization_alias="interruptId", description="服务端签发的不透明交互 ID")
-    status: Literal["pending", "submitted", "expired"] = Field(description="卡片展示状态")
-    node_name: str | None = Field(default=None, validation_alias=AliasChoices("node_name", "nodeName"), serialization_alias="nodeName", description="产生该交互的来源节点名称")
-
-
-class ChatInitResVariant1ActiveInterruptsItemVariant3Params(FastGPTResponseModel):
-    description: str | None = None
-
-
-class ChatInitResVariant1ActiveInterruptsItemVariant3(FastGPTResponseModel):
-    type: Literal["paymentPause"]
-    params: ChatInitResVariant1ActiveInterruptsItemVariant3Params
-    interrupt_id: str = Field(validation_alias=AliasChoices("interrupt_id", "interruptId"), serialization_alias="interruptId", description="服务端签发的不透明交互 ID")
-    status: Literal["pending", "submitted", "expired"] = Field(description="卡片展示状态")
-    node_name: str | None = Field(default=None, validation_alias=AliasChoices("node_name", "nodeName"), serialization_alias="nodeName", description="产生该交互的来源节点名称")
-
-
-class ChatInitResVariant1ActiveInterruptsItemVariant4Params(FastGPTResponseModel):
-    tool_call_id: str = Field(validation_alias=AliasChoices("tool_call_id", "toolCallId"), serialization_alias="toolCallId", description="模型返回的原始 tool call ID")
-    arguments: str = Field(description="模型原始工具参数 JSON 字符串，保存及恢复时不重新序列化")
-
-
-class ChatInitResVariant1ActiveInterruptsItemVariant4(FastGPTResponseModel):
-    type: Literal["agentAsk"]
-    params: ChatInitResVariant1ActiveInterruptsItemVariant4Params
-    interrupt_id: str = Field(validation_alias=AliasChoices("interrupt_id", "interruptId"), serialization_alias="interruptId", description="服务端签发的不透明交互 ID")
-    status: Literal["pending", "submitted", "expired"] = Field(description="卡片展示状态")
-    node_name: str | None = Field(default=None, validation_alias=AliasChoices("node_name", "nodeName"), serialization_alias="nodeName", description="产生该交互的来源节点名称")
-
-
-class ChatInitResVariant1ActiveInterruptsItemVariant5Params(FastGPTResponseModel):
-    tool_call_id: str = Field(validation_alias=AliasChoices("tool_call_id", "toolCallId"), serialization_alias="toolCallId", description="模型返回的原始 tool call ID")
-    arguments: str = Field(description="模型原始 Preview 工具参数 JSON 字符串，展示时解析，恢复时原样使用")
-
-
-class ChatInitResVariant1ActiveInterruptsItemVariant5(FastGPTResponseModel):
-    type: Literal["workflowBuilderPreview"]
-    params: ChatInitResVariant1ActiveInterruptsItemVariant5Params
-    interrupt_id: str = Field(validation_alias=AliasChoices("interrupt_id", "interruptId"), serialization_alias="interruptId", description="服务端签发的不透明交互 ID")
-    status: Literal["pending", "submitted", "expired"] = Field(description="卡片展示状态")
-    node_name: str | None = Field(default=None, validation_alias=AliasChoices("node_name", "nodeName"), serialization_alias="nodeName", description="产生该交互的来源节点名称")
-
-
-ChatInitResVariant1ActiveInterruptsItem: TypeAlias = ChatInitResVariant1ActiveInterruptsItemVariant1 | ChatInitResVariant1ActiveInterruptsItemVariant2 | ChatInitResVariant1ActiveInterruptsItemVariant3 | ChatInitResVariant1ActiveInterruptsItemVariant4 | ChatInitResVariant1ActiveInterruptsItemVariant5
-
-
 class ChatInitResVariant1AppChatConfigWelcomeConfig(FastGPTResponseModel):
     """开场白配置"""
     welcome_text: str | None = Field(default=None, validation_alias=AliasChoices("welcome_text", "welcomeText"), serialization_alias="welcomeText", description="新会话开始时展示给用户的欢迎语")
@@ -955,7 +849,6 @@ class ChatInitResVariant1(FastGPTResponseModel):
     variables: dict[str, Any] | None = Field(default=None, description="全局变量值")
     chat_generate_status: Literal[0, 1] | None = Field(default=None, validation_alias=AliasChoices("chat_generate_status", "chatGenerateStatus"), serialization_alias="chatGenerateStatus", description="由 Redis 生成租约计算的运行状态：0=generating（生成中），1=done（空闲）")
     has_been_read: bool | None = Field(default=None, validation_alias=AliasChoices("has_been_read", "hasBeenRead"), serialization_alias="hasBeenRead", description="是否已读")
-    active_interrupts: list[ChatInitResVariant1ActiveInterruptsItem] | None = Field(default=None, validation_alias=AliasChoices("active_interrupts", "activeInterrupts"), serialization_alias="activeInterrupts", description="当前会话待处理的活跃交互卡片列表（由服务端断点与运行态权威投影）")
     app: ChatInitResVariant1App = Field(description="应用配置")
     app_id: str = Field(validation_alias=AliasChoices("app_id", "appId"), serialization_alias="appId", description="应用 ID，仅工作流辅助生成会话返回")
     source_type: Literal["workflowBuilder"] = Field(validation_alias=AliasChoices("source_type", "sourceType"), serialization_alias="sourceType", description="工作流辅助生成会话资源类型")
@@ -968,7 +861,6 @@ class ChatInitResVariant2(FastGPTResponseModel):
     variables: dict[str, Any] | None = Field(default=None, description="全局变量值")
     chat_generate_status: Literal[0, 1] | None = Field(default=None, validation_alias=AliasChoices("chat_generate_status", "chatGenerateStatus"), serialization_alias="chatGenerateStatus", description="由 Redis 生成租约计算的运行状态：0=generating（生成中），1=done（空闲）")
     has_been_read: bool | None = Field(default=None, validation_alias=AliasChoices("has_been_read", "hasBeenRead"), serialization_alias="hasBeenRead", description="是否已读")
-    active_interrupts: list[ChatInitResVariant1ActiveInterruptsItem] | None = Field(default=None, validation_alias=AliasChoices("active_interrupts", "activeInterrupts"), serialization_alias="activeInterrupts", description="当前会话待处理的活跃交互卡片列表（由服务端断点与运行态权威投影）")
     app: ChatInitResVariant1App = Field(description="应用配置")
     app_id: str = Field(validation_alias=AliasChoices("app_id", "appId"), serialization_alias="appId", description="应用 ID，仅 ChatAgentHelper 会话返回")
     source_type: Literal["chatAgentHelper"] = Field(validation_alias=AliasChoices("source_type", "sourceType"), serialization_alias="sourceType", description="ChatAgentHelper 会话资源类型")
@@ -981,7 +873,6 @@ class ChatInitResVariant3(FastGPTResponseModel):
     variables: dict[str, Any] | None = Field(default=None, description="全局变量值")
     chat_generate_status: Literal[0, 1] | None = Field(default=None, validation_alias=AliasChoices("chat_generate_status", "chatGenerateStatus"), serialization_alias="chatGenerateStatus", description="由 Redis 生成租约计算的运行状态：0=generating（生成中），1=done（空闲）")
     has_been_read: bool | None = Field(default=None, validation_alias=AliasChoices("has_been_read", "hasBeenRead"), serialization_alias="hasBeenRead", description="是否已读")
-    active_interrupts: list[ChatInitResVariant1ActiveInterruptsItem] | None = Field(default=None, validation_alias=AliasChoices("active_interrupts", "activeInterrupts"), serialization_alias="activeInterrupts", description="当前会话待处理的活跃交互卡片列表（由服务端断点与运行态权威投影）")
     app: ChatInitResVariant1App = Field(description="应用配置")
     app_id: str = Field(validation_alias=AliasChoices("app_id", "appId"), serialization_alias="appId", description="应用 ID，仅 App 会话返回")
 
@@ -993,7 +884,6 @@ class ChatInitResVariant4(FastGPTResponseModel):
     variables: dict[str, Any] | None = Field(default=None, description="全局变量值")
     chat_generate_status: Literal[0, 1] | None = Field(default=None, validation_alias=AliasChoices("chat_generate_status", "chatGenerateStatus"), serialization_alias="chatGenerateStatus", description="由 Redis 生成租约计算的运行状态：0=generating（生成中），1=done（空闲）")
     has_been_read: bool | None = Field(default=None, validation_alias=AliasChoices("has_been_read", "hasBeenRead"), serialization_alias="hasBeenRead", description="是否已读")
-    active_interrupts: list[ChatInitResVariant1ActiveInterruptsItem] | None = Field(default=None, validation_alias=AliasChoices("active_interrupts", "activeInterrupts"), serialization_alias="activeInterrupts", description="当前会话待处理的活跃交互卡片列表（由服务端断点与运行态权威投影）")
     app: ChatInitResVariant1App = Field(description="应用配置")
     skill_id: str = Field(validation_alias=AliasChoices("skill_id", "skillId"), serialization_alias="skillId", description="Skill Edit 调试 ID，仅 Skill Edit 会话返回")
 
@@ -1107,7 +997,7 @@ class ChatRecordsGetResponseDataResItemModerationRecordsItem(FastGPTResponseMode
 
 
 class ChatRecordsGetResponseDataResItemQuoteListItemVariant1ScoreItem(FastGPTResponseModel):
-    type: Literal["embedding", "fullText", "reRank", "rrf"] = Field(description="评分类型")
+    type: Literal["embedding", "fullText", "reRank", "rrf", "unknown"] = Field(description="评分类型")
     value: float = Field(description="评分值")
     index: float = Field(description="索引")
 
@@ -1125,7 +1015,7 @@ class ChatRecordsGetResponseDataResItemQuoteListItemVariant1(FastGPTResponseMode
     source_name: str = Field(validation_alias=AliasChoices("source_name", "sourceName"), serialization_alias="sourceName", description="来源名称")
     source_id: str | None = Field(default=None, validation_alias=AliasChoices("source_id", "sourceId"), serialization_alias="sourceId", description="来源 ID")
     chunk_index: float = Field(validation_alias=AliasChoices("chunk_index", "chunkIndex"), serialization_alias="chunkIndex", description="块索引")
-    index_status: Literal["indexing", "indexed", "error", "rebuildIndexPending", "rebuildIndexRunning", "rebuildIndexFailed", "rebuildSynonymPending", "rebuildSynonymRunning", "rebuildSynonymFailed"] | None = Field(default=None, validation_alias=AliasChoices("index_status", "indexStatus"), serialization_alias="indexStatus", description="索引状态，字段缺失表示已索引的历史数据")
+    index_status: Literal["indexing", "indexed", "error", "rebuildIndexPending", "rebuildIndexRunning", "rebuildIndexFailed", "rebuildSynonymPending", "rebuildSynonymRunning", "rebuildSynonymFailed", "unknown"] | None = Field(default=None, validation_alias=AliasChoices("index_status", "indexStatus"), serialization_alias="indexStatus", description="索引状态，字段缺失表示已索引的历史数据")
     index_error_msg: str | None = Field(default=None, validation_alias=AliasChoices("index_error_msg", "indexErrorMsg"), serialization_alias="indexErrorMsg", description="索引错误信息")
     image_desc_map: dict[str, str] | None = Field(default=None, validation_alias=AliasChoices("image_desc_map", "imageDescMap"), serialization_alias="imageDescMap", description="图片描述映射")
     score: list[ChatRecordsGetResponseDataResItemQuoteListItemVariant1ScoreItem] | float = Field(description="评分列表（兼容历史数值评分）")
@@ -1528,6 +1418,109 @@ class ChatRecordsListByAnchorResListItemVariant3ValueItemSkillsVariant1Item(Fast
     skill_md_path: str = Field(validation_alias=AliasChoices("skill_md_path", "skillMdPath"), serialization_alias="skillMdPath")
 
 
+class ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant1ParamsUserSelectOptionsItem(FastGPTResponseModel):
+    key: str
+    value: str
+
+
+class ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant1Params(FastGPTResponseModel):
+    description: str
+    user_select_options: list[ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant1ParamsUserSelectOptionsItem] = Field(validation_alias=AliasChoices("user_select_options", "userSelectOptions"), serialization_alias="userSelectOptions")
+    user_selected_val: str | None = Field(default=None, validation_alias=AliasChoices("user_selected_val", "userSelectedVal"), serialization_alias="userSelectedVal")
+
+
+class ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant1(FastGPTResponseModel):
+    type: Literal["userSelect"]
+    params: ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant1Params
+    interrupt_id: str = Field(validation_alias=AliasChoices("interrupt_id", "interruptId"), serialization_alias="interruptId", description="服务端签发的不透明交互 ID")
+    status: Literal["pending", "submitted", "expired"] = Field(description="卡片展示状态")
+    node_name: str | None = Field(default=None, validation_alias=AliasChoices("node_name", "nodeName"), serialization_alias="nodeName", description="产生该交互的来源节点名称")
+
+
+class ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant2ParamsInputFormItemListItem(FastGPTResponseModel):
+    label: str
+    value: str
+
+
+class ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant2ParamsInputFormItem(FastGPTResponseModel):
+    max_files: int | None = Field(default=None, validation_alias=AliasChoices("max_files", "maxFiles"), serialization_alias="maxFiles", description="单次对话允许选择的最大文件数量")
+    can_select_file: bool | None = Field(default=None, validation_alias=AliasChoices("can_select_file", "canSelectFile"), serialization_alias="canSelectFile", description="是否允许在对话中选择普通文件")
+    can_select_img: bool | None = Field(default=None, validation_alias=AliasChoices("can_select_img", "canSelectImg"), serialization_alias="canSelectImg", description="是否允许在对话中选择图片")
+    can_select_video: bool | None = Field(default=None, validation_alias=AliasChoices("can_select_video", "canSelectVideo"), serialization_alias="canSelectVideo", description="是否允许在对话中选择视频")
+    can_select_audio: bool | None = Field(default=None, validation_alias=AliasChoices("can_select_audio", "canSelectAudio"), serialization_alias="canSelectAudio", description="是否允许在对话中选择音频")
+    can_select_custom_file_extension: bool | None = Field(default=None, validation_alias=AliasChoices("can_select_custom_file_extension", "canSelectCustomFileExtension"), serialization_alias="canSelectCustomFileExtension", description="是否允许选择自定义扩展名的文件")
+    custom_file_extension_list: _builtins.list[str] | None = Field(default=None, validation_alias=AliasChoices("custom_file_extension_list", "customFileExtensionList"), serialization_alias="customFileExtensionList", description="允许选择的自定义文件扩展名列表")
+    type: Literal["reference", "input", "textarea", "numberInput", "switch", "select", "multipleSelect", "JSONEditor", "addInputParam", "customVariable", "selectApp", "selectLLMModel", "settingLLMModel", "selectDataset", "selectDatasetParamsModal", "settingDatasetQuotePrompt", "hidden", "custom", "selectSkill", "selectTool", "fileSelect", "timePointSelect", "timeRangeSelect", "password", "datasetTagFilter", "off", "agentGenerated"]
+    key: str
+    label: str
+    value: Any | None = Field(default=None, description="当前填写值")
+    description: str | None = None
+    default_value: Any | None = Field(default=None, validation_alias=AliasChoices("default_value", "defaultValue"), serialization_alias="defaultValue", description="默认值")
+    required: bool
+    time_granularity: Literal["day", "hour", "minute", "second"] | None = Field(default=None, validation_alias=AliasChoices("time_granularity", "timeGranularity"), serialization_alias="timeGranularity")
+    time_range_start: str | None = Field(default=None, validation_alias=AliasChoices("time_range_start", "timeRangeStart"), serialization_alias="timeRangeStart")
+    time_range_end: str | None = Field(default=None, validation_alias=AliasChoices("time_range_end", "timeRangeEnd"), serialization_alias="timeRangeEnd")
+    max_length: float | None = Field(default=None, validation_alias=AliasChoices("max_length", "maxLength"), serialization_alias="maxLength")
+    min_length: float | None = Field(default=None, validation_alias=AliasChoices("min_length", "minLength"), serialization_alias="minLength")
+    max: float | None = None
+    min: float | None = None
+    list: _builtins.list[ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant2ParamsInputFormItemListItem] | None = None
+    can_local_upload: bool | None = Field(default=None, validation_alias=AliasChoices("can_local_upload", "canLocalUpload"), serialization_alias="canLocalUpload")
+    can_url_upload: bool | None = Field(default=None, validation_alias=AliasChoices("can_url_upload", "canUrlUpload"), serialization_alias="canUrlUpload")
+
+
+class ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant2Params(FastGPTResponseModel):
+    description: str
+    input_form: list[ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant2ParamsInputFormItem] = Field(validation_alias=AliasChoices("input_form", "inputForm"), serialization_alias="inputForm")
+    submitted: bool | None = Field(default=None, description="已弃用的只读兼容字段：当卡片 status !== \"pending\" 时在出站边界自动派生为 true，数据库不双写；请迁移使用顶层 status", deprecated=True)
+
+
+class ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant2(FastGPTResponseModel):
+    type: Literal["userInput"]
+    params: ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant2Params
+    interrupt_id: str = Field(validation_alias=AliasChoices("interrupt_id", "interruptId"), serialization_alias="interruptId", description="服务端签发的不透明交互 ID")
+    status: Literal["pending", "submitted", "expired"] = Field(description="卡片展示状态")
+    node_name: str | None = Field(default=None, validation_alias=AliasChoices("node_name", "nodeName"), serialization_alias="nodeName", description="产生该交互的来源节点名称")
+
+
+class ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant3Params(FastGPTResponseModel):
+    description: str | None = None
+
+
+class ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant3(FastGPTResponseModel):
+    type: Literal["paymentPause"]
+    params: ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant3Params
+    interrupt_id: str = Field(validation_alias=AliasChoices("interrupt_id", "interruptId"), serialization_alias="interruptId", description="服务端签发的不透明交互 ID")
+    status: Literal["pending", "submitted", "expired"] = Field(description="卡片展示状态")
+    node_name: str | None = Field(default=None, validation_alias=AliasChoices("node_name", "nodeName"), serialization_alias="nodeName", description="产生该交互的来源节点名称")
+
+
+class ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant4Params(FastGPTResponseModel):
+    tool_call_id: str = Field(validation_alias=AliasChoices("tool_call_id", "toolCallId"), serialization_alias="toolCallId", description="模型返回的原始 tool call ID")
+    arguments: str = Field(description="模型原始工具参数 JSON 字符串，保存及恢复时不重新序列化")
+
+
+class ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant4(FastGPTResponseModel):
+    type: Literal["agentAsk"]
+    params: ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant4Params
+    interrupt_id: str = Field(validation_alias=AliasChoices("interrupt_id", "interruptId"), serialization_alias="interruptId", description="服务端签发的不透明交互 ID")
+    status: Literal["pending", "submitted", "expired"] = Field(description="卡片展示状态")
+    node_name: str | None = Field(default=None, validation_alias=AliasChoices("node_name", "nodeName"), serialization_alias="nodeName", description="产生该交互的来源节点名称")
+
+
+class ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant5Params(FastGPTResponseModel):
+    tool_call_id: str = Field(validation_alias=AliasChoices("tool_call_id", "toolCallId"), serialization_alias="toolCallId", description="模型返回的原始 tool call ID")
+    arguments: str = Field(description="模型原始 Preview 工具参数 JSON 字符串，展示时解析，恢复时原样使用")
+
+
+class ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant5(FastGPTResponseModel):
+    type: Literal["workflowBuilderPreview"]
+    params: ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant5Params
+    interrupt_id: str = Field(validation_alias=AliasChoices("interrupt_id", "interruptId"), serialization_alias="interruptId", description="服务端签发的不透明交互 ID")
+    status: Literal["pending", "submitted", "expired"] = Field(description="卡片展示状态")
+    node_name: str | None = Field(default=None, validation_alias=AliasChoices("node_name", "nodeName"), serialization_alias="nodeName", description="产生该交互的来源节点名称")
+
+
 class ChatRecordsListByAnchorResListItemVariant3ValueItemPlanVariant1StepsItem(FastGPTResponseModel):
     id: str = Field(description="步骤 ID，用于在计划更新和前端渲染中稳定定位该步骤")
     name: str = Field(description="步骤名称，简短描述该步骤要完成的事情")
@@ -1679,7 +1672,7 @@ class ChatRecordsListByAnchorResListItemVariant3ValueItem(FastGPTResponseModel):
     reasoning: ChatRecordsListByAnchorResListItemVariant1ValueItemText | None = None
     tools: list[ChatRecordsListByAnchorResListItemVariant3ValueItemToolsVariant1Item] | None = None
     skills: list[ChatRecordsListByAnchorResListItemVariant3ValueItemSkillsVariant1Item] | None = None
-    interactive: ChatInitResVariant1ActiveInterruptsItemVariant1 | ChatInitResVariant1ActiveInterruptsItemVariant2 | ChatInitResVariant1ActiveInterruptsItemVariant3 | ChatInitResVariant1ActiveInterruptsItemVariant4 | ChatInitResVariant1ActiveInterruptsItemVariant5 | None = None
+    interactive: ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant1 | ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant2 | ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant3 | ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant4 | ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant5 | None = None
     plan: ChatRecordsListByAnchorResListItemVariant3ValueItemPlanVariant1 | None = None
     plan_status: ChatRecordsListByAnchorResListItemVariant3ValueItemPlanStatusVariant1 | None = Field(default=None, validation_alias=AliasChoices("plan_status", "planStatus"), serialization_alias="planStatus", description="已弃用：旧版流式计划状态占位，当前仅通过 plan 事件下发完整计划", deprecated=True)
     agent_plan_update: ChatRecordsListByAnchorResListItemVariant3ValueItemAgentPlanUpdateVariant1 | None = Field(default=None, validation_alias=AliasChoices("agent_plan_update", "agentPlanUpdate"), serialization_alias="agentPlanUpdate")
@@ -2059,7 +2052,6 @@ class DatasetsCollectionsDetailResDatasetDingtalkServer(FastGPTResponseModel):
 
 
 class DatasetsCollectionsDetailResDataset(FastGPTResponseModel):
-    """知识库"""
     id_: str = Field(validation_alias=AliasChoices("id_", "_id"), serialization_alias="_id", description="数据集 ID")
     parent_id: str | None = Field(default=None, validation_alias=AliasChoices("parent_id", "parentId"), serialization_alias="parentId", description="父级 ID")
     ancestor_ids: list[str] | None = Field(default=None, validation_alias=AliasChoices("ancestor_ids", "ancestorIds"), serialization_alias="ancestorIds", description="仅文件夹持久化的祖先目录路径，不包含自身")
@@ -2073,7 +2065,7 @@ class DatasetsCollectionsDetailResDataset(FastGPTResponseModel):
     avatar: str = Field(description="头像")
     name: str = Field(description="名称")
     intro: str = Field(description="简介")
-    type: Literal["folder", "dataset", "websiteDataset", "externalFile", "apiDataset", "feishu", "yuque", "dingtalk"] = Field(description="数据集类型")
+    type: Literal["folder", "dataset", "websiteDataset", "externalFile", "apiDataset", "feishu", "yuque", "dingtalk", "unknown"] = Field(description="数据集类型")
     vector_model_id: str | None = Field(default=None, validation_alias=AliasChoices("vector_model_id", "vectorModelId"), serialization_alias="vectorModelId", description="向量模型 ID")
     agent_model_id: str | None = Field(default=None, validation_alias=AliasChoices("agent_model_id", "agentModelId"), serialization_alias="agentModelId", description="AI 模型 ID")
     vlm_model_id: str | None = Field(default=None, validation_alias=AliasChoices("vlm_model_id", "vlmModelId"), serialization_alias="vlmModelId", description="视觉语言模型 ID")
@@ -2136,7 +2128,7 @@ class DatasetsCollectionsDetailRes(FastGPTResponseModel):
     dataset_id: str = Field(validation_alias=AliasChoices("dataset_id", "datasetId"), serialization_alias="datasetId", description="数据集 ID")
     parent_id: str | None = Field(default=None, validation_alias=AliasChoices("parent_id", "parentId"), serialization_alias="parentId", description="父级 ID")
     name: str = Field(description="名称")
-    type: Literal["folder", "virtual", "file", "link", "externalFile", "apiFile", "images"] = Field(description="集合类型")
+    type: Literal["folder", "virtual", "file", "link", "externalFile", "apiFile", "images", "unknown"] = Field(description="集合类型")
     tags: list[DatasetsCollectionsDetailResTagsItem] | None = Field(default=None, description="标签。string 为标签名；新格式为 { tag, value }")
     create_time: str = Field(validation_alias=AliasChoices("create_time", "createTime"), serialization_alias="createTime", description="创建时间")
     update_time: str = Field(validation_alias=AliasChoices("update_time", "updateTime"), serialization_alias="updateTime", description="更新时间")
@@ -2152,10 +2144,11 @@ class DatasetsCollectionsDetailRes(FastGPTResponseModel):
     external_file_url: str | None = Field(default=None, validation_alias=AliasChoices("external_file_url", "externalFileUrl"), serialization_alias="externalFileUrl", description="外部文件 URL")
     raw_text_length: float | None = Field(default=None, validation_alias=AliasChoices("raw_text_length", "rawTextLength"), serialization_alias="rawTextLength", description="原始文本长度")
     hash_raw_text: str | None = Field(default=None, validation_alias=AliasChoices("hash_raw_text", "hashRawText"), serialization_alias="hashRawText", description="文本哈希")
+    parse_incomplete: bool | None = Field(default=None, validation_alias=AliasChoices("parse_incomplete", "parseIncomplete"), serialization_alias="parseIncomplete", description="正式分块已被部分清旧或部分转正但尚未完整落地；下轮同步必须清旧重跑")
     metadata: dict[str, Any] | None = Field(default=None, description="其他元数据")
     custom_pdf_parse: bool | None = Field(default=None, validation_alias=AliasChoices("custom_pdf_parse", "customPdfParse"), serialization_alias="customPdfParse", description="自定义 PDF 解析")
     training_type: Literal["chunk", "qa", "imageParse", "backup", "template", "auto"] | None = Field(default=None, validation_alias=AliasChoices("training_type", "trainingType"), serialization_alias="trainingType", description="训练类型")
-    dataset: DatasetsCollectionsDetailResDataset = Field(description="知识库")
+    dataset: DatasetsCollectionsDetailResDataset
     source_name: str = Field(validation_alias=AliasChoices("source_name", "sourceName"), serialization_alias="sourceName", description="来源名称")
     source_id: str | None = Field(default=None, validation_alias=AliasChoices("source_id", "sourceId"), serialization_alias="sourceId", description="来源 ID")
     file: DatasetsCollectionsDetailResFile | None = Field(default=None, description="文件信息")
@@ -2166,8 +2159,8 @@ class DatasetsCollectionsDetailRes(FastGPTResponseModel):
     active_training_amount: float = Field(validation_alias=AliasChoices("active_training_amount", "activeTrainingAmount"), serialization_alias="activeTrainingAmount", description="仍会继续处理的训练数量")
     final_error_amount: float = Field(validation_alias=AliasChoices("final_error_amount", "finalErrorAmount"), serialization_alias="finalErrorAmount", description="最终/阻塞异常训练数量")
     has_error: bool = Field(validation_alias=AliasChoices("has_error", "hasError"), serialization_alias="hasError", description="是否存在最终/阻塞异常")
-    slowest_training_mode: Literal["chunk", "parse", "rebuildIndex", "rebuildSynonym", "index", "qa", "auto", "image", "imageParse"] | None = Field(default=None, validation_alias=AliasChoices("slowest_training_mode", "slowestTrainingMode"), serialization_alias="slowestTrainingMode", description="最慢训练阶段")
-    slowest_training_status: Literal["running", "error", "ready"] = Field(validation_alias=AliasChoices("slowest_training_status", "slowestTrainingStatus"), serialization_alias="slowestTrainingStatus", description="最慢训练阶段状态")
+    slowest_training_mode: Literal["chunk", "parse", "rebuildIndex", "rebuildSynonym", "index", "qa", "auto", "image", "imageParse", "unknown"] | None = Field(default=None, validation_alias=AliasChoices("slowest_training_mode", "slowestTrainingMode"), serialization_alias="slowestTrainingMode", description="最慢训练阶段")
+    slowest_training_status: Literal["running", "error", "ready", "unknown"] = Field(validation_alias=AliasChoices("slowest_training_status", "slowestTrainingStatus"), serialization_alias="slowestTrainingStatus", description="最慢训练阶段状态")
     paused_status: Literal["paused_unpaid", "paused_capacity"] | None = Field(default=None, validation_alias=AliasChoices("paused_status", "pausedStatus"), serialization_alias="pausedStatus", description="集合因团队额度不足暂停的原因（积分不足或知识库容量不足）")
 
 
@@ -2211,7 +2204,7 @@ class DatasetsCollectionsListResListItem(FastGPTResponseModel):
     parent_id: str | None = Field(default=None, validation_alias=AliasChoices("parent_id", "parentId"), serialization_alias="parentId", description="父级 ID")
     tmb_id: str = Field(validation_alias=AliasChoices("tmb_id", "tmbId"), serialization_alias="tmbId", description="团队成员 ID")
     name: str = Field(description="名称")
-    type: Literal["folder", "virtual", "file", "link", "externalFile", "apiFile", "images"] = Field(description="集合类型")
+    type: Literal["folder", "virtual", "file", "link", "externalFile", "apiFile", "images", "unknown"] = Field(description="集合类型")
     create_time: str = Field(validation_alias=AliasChoices("create_time", "createTime"), serialization_alias="createTime", description="创建时间")
     update_time: str = Field(validation_alias=AliasChoices("update_time", "updateTime"), serialization_alias="updateTime", description="更新时间")
     forbid: bool | None = Field(default=None, description="是否禁用")
@@ -2229,8 +2222,8 @@ class DatasetsCollectionsListResListItem(FastGPTResponseModel):
     active_training_amount: float = Field(validation_alias=AliasChoices("active_training_amount", "activeTrainingAmount"), serialization_alias="activeTrainingAmount", description="仍会继续处理的训练数量")
     final_error_amount: float = Field(validation_alias=AliasChoices("final_error_amount", "finalErrorAmount"), serialization_alias="finalErrorAmount", description="最终/阻塞异常训练数量")
     has_error: bool = Field(validation_alias=AliasChoices("has_error", "hasError"), serialization_alias="hasError", description="是否存在最终/阻塞异常")
-    slowest_training_mode: Literal["chunk", "parse", "rebuildIndex", "rebuildSynonym", "index", "qa", "auto", "image", "imageParse"] | None = Field(default=None, validation_alias=AliasChoices("slowest_training_mode", "slowestTrainingMode"), serialization_alias="slowestTrainingMode", description="最慢训练阶段")
-    slowest_training_status: Literal["running", "error", "ready"] = Field(validation_alias=AliasChoices("slowest_training_status", "slowestTrainingStatus"), serialization_alias="slowestTrainingStatus", description="最慢训练阶段状态")
+    slowest_training_mode: Literal["chunk", "parse", "rebuildIndex", "rebuildSynonym", "index", "qa", "auto", "image", "imageParse", "unknown"] | None = Field(default=None, validation_alias=AliasChoices("slowest_training_mode", "slowestTrainingMode"), serialization_alias="slowestTrainingMode", description="最慢训练阶段")
+    slowest_training_status: Literal["running", "error", "ready", "unknown"] = Field(validation_alias=AliasChoices("slowest_training_status", "slowestTrainingStatus"), serialization_alias="slowestTrainingStatus", description="最慢训练阶段状态")
     paused_status: Literal["paused_unpaid", "paused_capacity"] | None = Field(default=None, validation_alias=AliasChoices("paused_status", "pausedStatus"), serialization_alias="pausedStatus", description="集合因团队额度不足暂停的原因（积分不足或知识库容量不足）")
 
 
@@ -2350,7 +2343,7 @@ class DatasetsDataDetailReq(FastGPTRequestModel):
 
 
 class DatasetsDataDetailResIndexesItem(FastGPTResponseModel):
-    type: Literal["default", "imageEmbedding", "summary", "question", "image", "custom"] = Field(description="索引类型, 外部接口不需要传，都 custom，其他 type 是系统自动生成的")
+    type: Literal["default", "imageEmbedding", "summary", "question", "image", "custom", "unknown"] = Field(description="索引类型, 外部接口不需要传，都 custom，其他 type 是系统自动生成的")
     data_id: str = Field(validation_alias=AliasChoices("data_id", "dataId"), serialization_alias="dataId", description="向量库里数据 ID（可选），可用于相同索引不重复创建，节省一次向量更新")
     text: str = Field(description="默认就是索引的文本内容，特殊的：\nimageEmbedding - 图片的 objectKey/url")
 
@@ -2370,7 +2363,7 @@ class DatasetsDataDetailRes(FastGPTResponseModel):
     source_id: str | None = Field(default=None, validation_alias=AliasChoices("source_id", "sourceId"), serialization_alias="sourceId", description="来源 ID")
     chunk_index: float = Field(validation_alias=AliasChoices("chunk_index", "chunkIndex"), serialization_alias="chunkIndex", description="块索引")
     indexes: list[DatasetsDataDetailResIndexesItem] = Field(description="向量索引")
-    index_status: Literal["indexing", "indexed", "error", "rebuildIndexPending", "rebuildIndexRunning", "rebuildIndexFailed", "rebuildSynonymPending", "rebuildSynonymRunning", "rebuildSynonymFailed"] | None = Field(default=None, validation_alias=AliasChoices("index_status", "indexStatus"), serialization_alias="indexStatus", description="索引状态，字段缺失表示已索引的历史数据")
+    index_status: Literal["indexing", "indexed", "error", "rebuildIndexPending", "rebuildIndexRunning", "rebuildIndexFailed", "rebuildSynonymPending", "rebuildSynonymRunning", "rebuildSynonymFailed", "unknown"] | None = Field(default=None, validation_alias=AliasChoices("index_status", "indexStatus"), serialization_alias="indexStatus", description="索引状态，字段缺失表示已索引的历史数据")
     index_error_msg: str | None = Field(default=None, validation_alias=AliasChoices("index_error_msg", "indexErrorMsg"), serialization_alias="indexErrorMsg", description="索引错误信息")
     image_desc_map: dict[str, str] | None = Field(default=None, validation_alias=AliasChoices("image_desc_map", "imageDescMap"), serialization_alias="imageDescMap", description="图片描述映射")
     is_owner: bool = Field(validation_alias=AliasChoices("is_owner", "isOwner"), serialization_alias="isOwner", description="是否为 owner")
@@ -2397,7 +2390,7 @@ class DatasetsDataListResListItem(FastGPTResponseModel):
     image_size: float | None = Field(default=None, validation_alias=AliasChoices("image_size", "imageSize"), serialization_alias="imageSize", description="图片大小（字节）")
     image_preview_url: str | None = Field(default=None, validation_alias=AliasChoices("image_preview_url", "imagePreviewUrl"), serialization_alias="imagePreviewUrl", description="图片预览 URL")
     chunk_index: float | None = Field(default=None, validation_alias=AliasChoices("chunk_index", "chunkIndex"), serialization_alias="chunkIndex", description="块索引")
-    index_status: Literal["indexing", "indexed", "error", "rebuildIndexPending", "rebuildIndexRunning", "rebuildIndexFailed", "rebuildSynonymPending", "rebuildSynonymRunning", "rebuildSynonymFailed"] | None = Field(default=None, validation_alias=AliasChoices("index_status", "indexStatus"), serialization_alias="indexStatus", description="索引状态，字段缺失表示已索引的历史数据")
+    index_status: Literal["indexing", "indexed", "error", "rebuildIndexPending", "rebuildIndexRunning", "rebuildIndexFailed", "rebuildSynonymPending", "rebuildSynonymRunning", "rebuildSynonymFailed", "unknown"] | None = Field(default=None, validation_alias=AliasChoices("index_status", "indexStatus"), serialization_alias="indexStatus", description="索引状态，字段缺失表示已索引的历史数据")
     index_error_msg: str | None = Field(default=None, validation_alias=AliasChoices("index_error_msg", "indexErrorMsg"), serialization_alias="indexErrorMsg", description="索引错误信息")
     updated: bool | None = Field(default=None, description="是否已更新")
 
@@ -2602,7 +2595,7 @@ class DatasetsDetailRes(FastGPTResponseModel):
     avatar: str = Field(description="头像")
     name: str = Field(description="名称")
     intro: str = Field(description="简介")
-    type: Literal["folder", "dataset", "websiteDataset", "externalFile", "apiDataset", "feishu", "yuque", "dingtalk"] = Field(description="数据集类型")
+    type: Literal["folder", "dataset", "websiteDataset", "externalFile", "apiDataset", "feishu", "yuque", "dingtalk", "unknown"] = Field(description="数据集类型")
     vector_model_id: str | None = Field(default=None, validation_alias=AliasChoices("vector_model_id", "vectorModelId"), serialization_alias="vectorModelId", description="向量模型 ID")
     agent_model_id: str | None = Field(default=None, validation_alias=AliasChoices("agent_model_id", "agentModelId"), serialization_alias="agentModelId", description="AI 模型 ID")
     vlm_model_id: str | None = Field(default=None, validation_alias=AliasChoices("vlm_model_id", "vlmModelId"), serialization_alias="vlmModelId", description="视觉语言模型 ID")
@@ -2619,10 +2612,10 @@ class DatasetsDetailRes(FastGPTResponseModel):
     feishu_server: DatasetsCollectionsDetailResDatasetFeishuServer | None = Field(default=None, validation_alias=AliasChoices("feishu_server", "feishuServer"), serialization_alias="feishuServer", description="飞书服务器配置", deprecated=True)
     yuque_server: DatasetsCollectionsDetailResDatasetYuqueServer | None = Field(default=None, validation_alias=AliasChoices("yuque_server", "yuqueServer"), serialization_alias="yuqueServer", description="语雀服务器配置", deprecated=True)
     dingtalk_server: DatasetsCollectionsDetailResDatasetDingtalkServer | None = Field(default=None, validation_alias=AliasChoices("dingtalk_server", "dingtalkServer"), serialization_alias="dingtalkServer", description="钉钉知识库配置", deprecated=True)
-    status: Literal["active", "syncing", "waiting", "error"] = Field(description="状态")
+    status: Literal["active", "syncing", "waiting", "error", "unknown"] = Field(description="状态")
     has_training_task: bool = Field(validation_alias=AliasChoices("has_training_task", "hasTrainingTask"), serialization_alias="hasTrainingTask", description="是否存在普通训练任务或待处理、处理中、失败的索引/同义词重建数据")
     error_msg: str | None = Field(default=None, validation_alias=AliasChoices("error_msg", "errorMsg"), serialization_alias="errorMsg", description="错误信息")
-    permission_sync_status: Literal["active", "syncing", "waiting", "error"] | None = Field(default=None, validation_alias=AliasChoices("permission_sync_status", "permissionSyncStatus"), serialization_alias="permissionSyncStatus", description="外部文件权限同步状态；仅在 permissionSync 开启时返回")
+    permission_sync_status: Literal["active", "syncing", "waiting", "error", "unknown"] | None = Field(default=None, validation_alias=AliasChoices("permission_sync_status", "permissionSyncStatus"), serialization_alias="permissionSyncStatus", description="外部文件权限同步状态；仅在 permissionSync 开启时返回")
     permission_sync_error_msg: str | None = Field(default=None, validation_alias=AliasChoices("permission_sync_error_msg", "permissionSyncErrorMsg"), serialization_alias="permissionSyncErrorMsg", description="外部文件权限同步失败信息")
     vector_model: DatasetsDetailResVectorModel | None = Field(default=None, validation_alias=AliasChoices("vector_model", "vectorModel"), serialization_alias="vectorModel", description="向量模型；模型已删除时为空，已停用模型仍返回展示数据")
     agent_model: DatasetsDetailResAgentModel | None = Field(default=None, validation_alias=AliasChoices("agent_model", "agentModel"), serialization_alias="agentModel", description="AI 模型；模型已删除时为空，已停用模型仍返回展示数据")
@@ -2681,7 +2674,7 @@ class DatasetsListResListItem(FastGPTResponseModel):
     update_time: str = Field(validation_alias=AliasChoices("update_time", "updateTime"), serialization_alias="updateTime", description="更新时间")
     name: str = Field(description="名称")
     intro: str = Field(description="简介")
-    type: Literal["folder", "dataset", "websiteDataset", "externalFile", "apiDataset", "feishu", "yuque", "dingtalk"] = Field(description="数据集类型")
+    type: Literal["folder", "dataset", "websiteDataset", "externalFile", "apiDataset", "feishu", "yuque", "dingtalk", "unknown"] = Field(description="数据集类型")
     permission: DatasetsCollectionsDetailResPermission = Field(description="权限对象序列化后的 JSON 结构")
     app_count: int | None = Field(default=None, validation_alias=AliasChoices("app_count", "appCount"), serialization_alias="appCount", description="被正式应用引用的数量，开启引用统计时仅非文件夹资源的 Owner 返回")
     file_count: int | None = Field(default=None, validation_alias=AliasChoices("file_count", "fileCount"), serialization_alias="fileCount", description="知识库所有层级的非目录集合数量，不按文件权限过滤；仅 listV2 请求 withFileCount 时返回，folder 类型不返回")
@@ -2826,7 +2819,7 @@ class DatasetsSearchResListItem(FastGPTResponseModel):
     source_name: str = Field(validation_alias=AliasChoices("source_name", "sourceName"), serialization_alias="sourceName", description="来源名称")
     source_id: str | None = Field(default=None, validation_alias=AliasChoices("source_id", "sourceId"), serialization_alias="sourceId", description="来源 ID")
     chunk_index: float = Field(validation_alias=AliasChoices("chunk_index", "chunkIndex"), serialization_alias="chunkIndex", description="块索引")
-    index_status: Literal["indexing", "indexed", "error", "rebuildIndexPending", "rebuildIndexRunning", "rebuildIndexFailed", "rebuildSynonymPending", "rebuildSynonymRunning", "rebuildSynonymFailed"] | None = Field(default=None, validation_alias=AliasChoices("index_status", "indexStatus"), serialization_alias="indexStatus", description="索引状态，字段缺失表示已索引的历史数据")
+    index_status: Literal["indexing", "indexed", "error", "rebuildIndexPending", "rebuildIndexRunning", "rebuildIndexFailed", "rebuildSynonymPending", "rebuildSynonymRunning", "rebuildSynonymFailed", "unknown"] | None = Field(default=None, validation_alias=AliasChoices("index_status", "indexStatus"), serialization_alias="indexStatus", description="索引状态，字段缺失表示已索引的历史数据")
     index_error_msg: str | None = Field(default=None, validation_alias=AliasChoices("index_error_msg", "indexErrorMsg"), serialization_alias="indexErrorMsg", description="索引错误信息")
     image_desc_map: dict[str, str] | None = Field(default=None, validation_alias=AliasChoices("image_desc_map", "imageDescMap"), serialization_alias="imageDescMap", description="图片描述映射")
     score: list[ChatRecordsGetResponseDataResItemQuoteListItemVariant1ScoreItem] = Field(description="评分列表")
@@ -3015,7 +3008,7 @@ class ModelsCatalogResDataModelsItemVariant4PricingVariant2(FastGPTResponseModel
 
 
 class ModelsCatalogResDataModelsItemVariant4Config(FastGPTResponseModel):
-    voices: list[ChatInitResVariant1ActiveInterruptsItemVariant2ParamsInputFormItemListItem]
+    voices: list[ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant2ParamsInputFormItemListItem]
 
 
 class ModelsCatalogResDataModelsItemVariant4(FastGPTResponseModel):

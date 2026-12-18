@@ -6,10 +6,30 @@ import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { ChatIdSchema } from '@fastgpt/global/core/chat/schema';
 import {
   PendingInterruptEntrySchema,
-  ScopeCheckpointSchema
+  ScopeCheckpointSchema,
+  WorkflowInterruptAnswerPayloadSchema,
+  type PendingInterruptEntry,
+  type WorkflowInterruptAnswerItem
 } from '@fastgpt/global/core/workflow/checkpoint/type';
 import { PersistedDateSchema } from '../../parse';
 import type { DbReadOptions, DbWriteOptions } from '../../types';
+
+/** API 已持久化受理、待在途 Worker 消费的结构化热答卷（Durable Inbox 条目）。 */
+export const QueuedInterruptAnswerSchema = z.object({
+  interruptId: z.string().min(1),
+  payload: WorkflowInterruptAnswerPayloadSchema.optional(),
+  submittedAt: PersistedDateSchema
+});
+export type QueuedInterruptAnswer = z.infer<typeof QueuedInterruptAnswerSchema>;
+
+/** 在途运行期热中断控制态（嵌入 chat_checkpoints 单文档，绝不覆写冷断点 pendingInterrupts/scopes）。 */
+export const ChatCheckpointActiveRunSchema = z.object({
+  runId: z.string().min(1),
+  activeInterrupts: z.array(PendingInterruptEntrySchema),
+  consumedInterruptIds: z.array(z.string().min(1)),
+  queuedAnswers: z.array(QueuedInterruptAnswerSchema)
+});
+export type ChatCheckpointActiveRun = z.infer<typeof ChatCheckpointActiveRunSchema>;
 
 /**
  * ChatCheckpoint 领域读模型 Schema（仓储统一出口归一化）。
@@ -31,6 +51,10 @@ export const ChatCheckpointDomainReadSchema = z.object({
   scopes: z.record(z.string(), ScopeCheckpointSchema),
   /** 按优先级排序的待处理中断队列（priority=0 的 paymentPause 始终排最前；队首即当前展示卡片）。 */
   pendingInterrupts: z.array(PendingInterruptEntrySchema),
+  /** 单调递增乐观锁版本（用于热提交与 Worker 收口单文档原子 CAS 线性化）。 */
+  version: optionalNullToUndefined(z.number().int().nonnegative()),
+  /** 在途 Run 的持久化热提交收件箱（存在即允许热提交，与冷断点字段物理隔离）。 */
+  activeRun: optionalNullToUndefined(ChatCheckpointActiveRunSchema),
   createdAt: PersistedDateSchema,
   updatedAt: PersistedDateSchema
 });
@@ -58,6 +82,23 @@ export type ChatCheckpointScope = {
   chatId: string;
 };
 
+export type ActiveRunBootstrapMeta = ChatCheckpointScope & {
+  teamId: string;
+  aiChatItemDataId: string;
+  appVersionId?: string;
+  runId: string;
+};
+
+export type EnqueueActiveRunAnswersResult =
+  | { status: 'accepted'; acceptedInterruptIds: string[]; runId: string }
+  | { status: 'not_running' }
+  | { status: 'already_submitted'; interruptId: string }
+  | { status: 'invalid_interrupt'; interruptId: string };
+
+export type SealActiveRunResult =
+  | { status: 'sealed' }
+  | { status: 'has_pending_answers'; answers: WorkflowInterruptAnswerItem[] };
+
 export type ChatCheckpointRepository = {
   /** 查询指定会话当前的唯一活跃断点；传入 teamId 时附带租户隔离过滤。 */
   findByChat: (
@@ -67,7 +108,7 @@ export type ChatCheckpointRepository = {
       }
   ) => Promise<ChatCheckpointDomainDTO | null>;
 
-  /** 原位覆写或创建指定会话的唯一活跃断点。 */
+  /** 原位覆写或创建指定会话的唯一活跃冷断点（同步清理在途 activeRun 并递增 version）。 */
   upsertByChat: (
     params: DbWriteOptions & {
       data: UpsertChatCheckpointWriteInput;
@@ -100,4 +141,66 @@ export type ChatCheckpointRepository = {
       sourceId: string;
     }
   ) => Promise<number>;
+
+  /** 为在途 Run 初始化热中断收件箱（绝不修改既有冷断点 pendingInterrupts/scopes）。 */
+  initActiveRun: (
+    params: ActiveRunBootstrapMeta &
+      DbWriteOptions & {
+        initialActiveEntries: readonly PendingInterruptEntry[];
+        initialConsumedIds?: readonly string[];
+        now?: Date;
+      }
+  ) => Promise<void>;
+
+  /** 登记一条在途早推中断（allowBootstrap=true 且无 activeRun 时自动创建临时外壳；返回是否登记成功）。 */
+  registerActiveRunInterrupt: (
+    params: ActiveRunBootstrapMeta &
+      DbWriteOptions & {
+        entry: PendingInterruptEntry;
+        allowBootstrap?: boolean;
+        now?: Date;
+      }
+  ) => Promise<boolean>;
+
+  /** API 侧单文档 CAS 原子受理一条或多条热答卷（全有或全无写入 activeRun.queuedAnswers）。 */
+  enqueueActiveRunAnswers: (
+    params: ChatCheckpointScope &
+      DbWriteOptions & {
+        runId: string;
+        answers: readonly WorkflowInterruptAnswerItem[];
+        now?: Date;
+      }
+  ) => Promise<EnqueueActiveRunAnswersResult>;
+
+  /** 确认 Worker 已将指定 interruptId 落入内存，从 activeRun.queuedAnswers 精确移除。 */
+  ackQueuedAnswers: (
+    params: ChatCheckpointScope &
+      DbWriteOptions & {
+        runId: string;
+        interruptIds: readonly string[];
+        now?: Date;
+      }
+  ) => Promise<number>;
+
+  /**
+   * Worker 静止收口时的单文档线性化栅栏：
+   * - 若 activeRun.queuedAnswers 非空则只读返回 has_pending_answers（不封口）；
+   * - 否则原子移除 activeRun（无冷断点外壳时整条物理删除），此后 API 自动转冷恢复。
+   */
+  trySealActiveRun: (
+    params: ChatCheckpointScope &
+      DbWriteOptions & {
+        runId: string;
+        now?: Date;
+      }
+  ) => Promise<SealActiveRunResult>;
+
+  /** 取消或异常清理在途 activeRun（保留冷断点 pendingInterrupts/scopes；空外壳直接删除）。 */
+  clearActiveRun: (
+    params: ChatCheckpointScope &
+      DbWriteOptions & {
+        runId?: string;
+        now?: Date;
+      }
+  ) => Promise<void>;
 };

@@ -331,6 +331,8 @@
   "interactive.dock.dock_side": "تثبيت في اللوحة الجانبية",
   "interactive.dock.dock_bottom": "إعادة إلى الأسفل",
   "interactive.dock.cancel": "إلغاء الإجراءات",
+  "interactive.dock.cancel_confirm_title": "تأكيد إلغاء الإجراءات المعلّقة",
+  "interactive.dock.cancel_confirm_content": "سيؤدي الإلغاء إلى إيقاف التشغيل النشط ومسح جميع العناصر التفاعلية المعلّقة واستعادة إدخال المحادثة العادي.",
   "interactive.dock.submit_all": "إرسال الكل ({{count}})",
   "interactive.dock.submitting": "جارٍ الإرسال...",
   "interactive.dock.fallback_form": "إدخال نموذج",

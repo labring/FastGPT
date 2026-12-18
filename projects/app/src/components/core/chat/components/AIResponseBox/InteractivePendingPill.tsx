@@ -4,22 +4,8 @@ import MyIcon from '@fastgpt/web/components/common/Icon';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import { useTranslation } from 'next-i18next';
 import React from 'react';
+import { getInteractiveFallbackLabelKey } from '../../ChatContainer/ChatBox/utils/interactiveCard';
 import { useChatInstanceActions } from '../../ChatContainer/context/chatInstanceActionsContext';
-
-const getInteractiveFallbackLabelKey = (type: ClientInteractiveCard['type']) => {
-  switch (type) {
-    case 'userInput':
-      return 'chat:interactive.dock.fallback_form';
-    case 'userSelect':
-      return 'chat:interactive.dock.fallback_select';
-    case 'paymentPause':
-      return 'chat:interactive.dock.fallback_payment';
-    case 'agentAsk':
-      return 'chat:interactive.dock.fallback_ask';
-    case 'workflowBuilderPreview':
-      return 'chat:interactive.dock.fallback_preview';
-  }
-};
 
 /**
  * 聊天气泡内的轻量化单行交互定位胶囊（动静分离）：

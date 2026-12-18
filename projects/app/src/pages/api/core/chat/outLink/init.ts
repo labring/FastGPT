@@ -24,7 +24,6 @@ import {
 } from '@fastgpt/global/openapi/core/chat/outLink/api';
 import { ChatGenerateStatusEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
-import { getActiveChatInterruptCards } from '@fastgpt/service/core/chat/interrupt/service';
 import { buildChatTargetResponse } from '@fastgpt/global/openapi/core/chat/api';
 
 export async function handler(req: NextApiRequest): Promise<InitOutLinkChatResponseType> {
@@ -92,20 +91,12 @@ export async function handler(req: NextApiRequest): Promise<InitOutLinkChatRespo
     variableConfig: appChatConfig.variables
   });
 
-  const [branding, uploadLimits, activeInterrupts] = await Promise.all([
+  const [branding, uploadLimits] = await Promise.all([
     getOutLinkBranding({
       outLink: outLinkConfig,
       getTeamCanHideShareBrand
     }),
-    getTeamFileUploadLimits(String(outLinkConfig.teamId)),
-    chatId
-      ? getActiveChatInterruptCards({
-          sourceType: ChatSourceTypeEnum.app,
-          sourceId: String(appId),
-          chatId,
-          teamId: String(outLinkConfig.teamId)
-        })
-      : Promise.resolve([])
+    getTeamFileUploadLimits(String(outLinkConfig.teamId))
   ]);
   return InitOutLinkChatResponseSchema.parse({
     branding,
@@ -120,7 +111,6 @@ export async function handler(req: NextApiRequest): Promise<InitOutLinkChatRespo
     variables,
     chatGenerateStatus,
     hasBeenRead: chat?.hasBeenRead,
-    ...(activeInterrupts.length > 0 ? { activeInterrupts } : {}),
     app: {
       chatConfig: appChatConfig,
       name: app.name,

@@ -890,150 +890,6 @@ export type ChatInitRes =
       chatGenerateStatus?: 0 | 1;
       /** 是否已读 */
       hasBeenRead?: boolean;
-      /** 当前会话待处理的活跃交互卡片列表（由服务端断点与运行态权威投影） */
-      activeInterrupts?: Array<
-        | {
-            type: 'userSelect';
-            params: {
-              description: string;
-              userSelectOptions: Array<{
-                key: string;
-                value: string;
-              }>;
-              userSelectedVal?: string;
-            };
-            /** 服务端签发的不透明交互 ID */
-            interruptId: string;
-            /** 卡片展示状态 */
-            status: 'pending' | 'submitted' | 'expired';
-            /** 产生该交互的来源节点名称 */
-            nodeName?: string;
-          }
-        | {
-            type: 'userInput';
-            params: {
-              description: string;
-              inputForm: Array<{
-                /** 单次对话允许选择的最大文件数量 */
-                maxFiles?: number;
-                /** 是否允许在对话中选择普通文件 */
-                canSelectFile?: boolean;
-                /** 是否允许在对话中选择图片 */
-                canSelectImg?: boolean;
-                /** 是否允许在对话中选择视频 */
-                canSelectVideo?: boolean;
-                /** 是否允许在对话中选择音频 */
-                canSelectAudio?: boolean;
-                /** 是否允许选择自定义扩展名的文件 */
-                canSelectCustomFileExtension?: boolean;
-                /** 允许选择的自定义文件扩展名列表 */
-                customFileExtensionList?: string[];
-                type:
-                  | 'reference'
-                  | 'input'
-                  | 'textarea'
-                  | 'numberInput'
-                  | 'switch'
-                  | 'select'
-                  | 'multipleSelect'
-                  | 'JSONEditor'
-                  | 'addInputParam'
-                  | 'customVariable'
-                  | 'selectApp'
-                  | 'selectLLMModel'
-                  | 'settingLLMModel'
-                  | 'selectDataset'
-                  | 'selectDatasetParamsModal'
-                  | 'settingDatasetQuotePrompt'
-                  | 'hidden'
-                  | 'custom'
-                  | 'selectSkill'
-                  | 'selectTool'
-                  | 'fileSelect'
-                  | 'timePointSelect'
-                  | 'timeRangeSelect'
-                  | 'password'
-                  | 'datasetTagFilter'
-                  | 'off'
-                  | 'agentGenerated';
-                key: string;
-                label: string;
-                /** 当前填写值 */
-                value?: unknown;
-                description?: string;
-                /** 默认值 */
-                defaultValue?: unknown;
-                required: boolean;
-                timeGranularity?: 'day' | 'hour' | 'minute' | 'second';
-                timeRangeStart?: string;
-                timeRangeEnd?: string;
-                maxLength?: number;
-                minLength?: number;
-                max?: number;
-                min?: number;
-                list?: Array<{
-                  label: string;
-                  value: string;
-                }>;
-                canLocalUpload?: boolean;
-                canUrlUpload?: boolean;
-              }>;
-              /**
-               * 已弃用的只读兼容字段：当卡片 status !== "pending" 时在出站边界自动派生为 true，数据库不双写；请迁移使用顶层 status
-               * @deprecated
-               */
-              submitted?: boolean;
-            };
-            /** 服务端签发的不透明交互 ID */
-            interruptId: string;
-            /** 卡片展示状态 */
-            status: 'pending' | 'submitted' | 'expired';
-            /** 产生该交互的来源节点名称 */
-            nodeName?: string;
-          }
-        | {
-            type: 'paymentPause';
-            params: {
-              description?: string;
-            };
-            /** 服务端签发的不透明交互 ID */
-            interruptId: string;
-            /** 卡片展示状态 */
-            status: 'pending' | 'submitted' | 'expired';
-            /** 产生该交互的来源节点名称 */
-            nodeName?: string;
-          }
-        | {
-            type: 'agentAsk';
-            params: {
-              /** 模型返回的原始 tool call ID */
-              toolCallId: string;
-              /** 模型原始工具参数 JSON 字符串，保存及恢复时不重新序列化 */
-              arguments: string;
-            };
-            /** 服务端签发的不透明交互 ID */
-            interruptId: string;
-            /** 卡片展示状态 */
-            status: 'pending' | 'submitted' | 'expired';
-            /** 产生该交互的来源节点名称 */
-            nodeName?: string;
-          }
-        | {
-            type: 'workflowBuilderPreview';
-            params: {
-              /** 模型返回的原始 tool call ID */
-              toolCallId: string;
-              /** 模型原始 Preview 工具参数 JSON 字符串，展示时解析，恢复时原样使用 */
-              arguments: string;
-            };
-            /** 服务端签发的不透明交互 ID */
-            interruptId: string;
-            /** 卡片展示状态 */
-            status: 'pending' | 'submitted' | 'expired';
-            /** 产生该交互的来源节点名称 */
-            nodeName?: string;
-          }
-      >;
       /** 应用配置 */
       app: {
         /** 聊天配置 */
@@ -1831,150 +1687,6 @@ export type ChatInitRes =
       chatGenerateStatus?: 0 | 1;
       /** 是否已读 */
       hasBeenRead?: boolean;
-      /** 当前会话待处理的活跃交互卡片列表（由服务端断点与运行态权威投影） */
-      activeInterrupts?: Array<
-        | {
-            type: 'userSelect';
-            params: {
-              description: string;
-              userSelectOptions: Array<{
-                key: string;
-                value: string;
-              }>;
-              userSelectedVal?: string;
-            };
-            /** 服务端签发的不透明交互 ID */
-            interruptId: string;
-            /** 卡片展示状态 */
-            status: 'pending' | 'submitted' | 'expired';
-            /** 产生该交互的来源节点名称 */
-            nodeName?: string;
-          }
-        | {
-            type: 'userInput';
-            params: {
-              description: string;
-              inputForm: Array<{
-                /** 单次对话允许选择的最大文件数量 */
-                maxFiles?: number;
-                /** 是否允许在对话中选择普通文件 */
-                canSelectFile?: boolean;
-                /** 是否允许在对话中选择图片 */
-                canSelectImg?: boolean;
-                /** 是否允许在对话中选择视频 */
-                canSelectVideo?: boolean;
-                /** 是否允许在对话中选择音频 */
-                canSelectAudio?: boolean;
-                /** 是否允许选择自定义扩展名的文件 */
-                canSelectCustomFileExtension?: boolean;
-                /** 允许选择的自定义文件扩展名列表 */
-                customFileExtensionList?: string[];
-                type:
-                  | 'reference'
-                  | 'input'
-                  | 'textarea'
-                  | 'numberInput'
-                  | 'switch'
-                  | 'select'
-                  | 'multipleSelect'
-                  | 'JSONEditor'
-                  | 'addInputParam'
-                  | 'customVariable'
-                  | 'selectApp'
-                  | 'selectLLMModel'
-                  | 'settingLLMModel'
-                  | 'selectDataset'
-                  | 'selectDatasetParamsModal'
-                  | 'settingDatasetQuotePrompt'
-                  | 'hidden'
-                  | 'custom'
-                  | 'selectSkill'
-                  | 'selectTool'
-                  | 'fileSelect'
-                  | 'timePointSelect'
-                  | 'timeRangeSelect'
-                  | 'password'
-                  | 'datasetTagFilter'
-                  | 'off'
-                  | 'agentGenerated';
-                key: string;
-                label: string;
-                /** 当前填写值 */
-                value?: unknown;
-                description?: string;
-                /** 默认值 */
-                defaultValue?: unknown;
-                required: boolean;
-                timeGranularity?: 'day' | 'hour' | 'minute' | 'second';
-                timeRangeStart?: string;
-                timeRangeEnd?: string;
-                maxLength?: number;
-                minLength?: number;
-                max?: number;
-                min?: number;
-                list?: Array<{
-                  label: string;
-                  value: string;
-                }>;
-                canLocalUpload?: boolean;
-                canUrlUpload?: boolean;
-              }>;
-              /**
-               * 已弃用的只读兼容字段：当卡片 status !== "pending" 时在出站边界自动派生为 true，数据库不双写；请迁移使用顶层 status
-               * @deprecated
-               */
-              submitted?: boolean;
-            };
-            /** 服务端签发的不透明交互 ID */
-            interruptId: string;
-            /** 卡片展示状态 */
-            status: 'pending' | 'submitted' | 'expired';
-            /** 产生该交互的来源节点名称 */
-            nodeName?: string;
-          }
-        | {
-            type: 'paymentPause';
-            params: {
-              description?: string;
-            };
-            /** 服务端签发的不透明交互 ID */
-            interruptId: string;
-            /** 卡片展示状态 */
-            status: 'pending' | 'submitted' | 'expired';
-            /** 产生该交互的来源节点名称 */
-            nodeName?: string;
-          }
-        | {
-            type: 'agentAsk';
-            params: {
-              /** 模型返回的原始 tool call ID */
-              toolCallId: string;
-              /** 模型原始工具参数 JSON 字符串，保存及恢复时不重新序列化 */
-              arguments: string;
-            };
-            /** 服务端签发的不透明交互 ID */
-            interruptId: string;
-            /** 卡片展示状态 */
-            status: 'pending' | 'submitted' | 'expired';
-            /** 产生该交互的来源节点名称 */
-            nodeName?: string;
-          }
-        | {
-            type: 'workflowBuilderPreview';
-            params: {
-              /** 模型返回的原始 tool call ID */
-              toolCallId: string;
-              /** 模型原始 Preview 工具参数 JSON 字符串，展示时解析，恢复时原样使用 */
-              arguments: string;
-            };
-            /** 服务端签发的不透明交互 ID */
-            interruptId: string;
-            /** 卡片展示状态 */
-            status: 'pending' | 'submitted' | 'expired';
-            /** 产生该交互的来源节点名称 */
-            nodeName?: string;
-          }
-      >;
       /** 应用配置 */
       app: {
         /** 聊天配置 */
@@ -2772,150 +2484,6 @@ export type ChatInitRes =
       chatGenerateStatus?: 0 | 1;
       /** 是否已读 */
       hasBeenRead?: boolean;
-      /** 当前会话待处理的活跃交互卡片列表（由服务端断点与运行态权威投影） */
-      activeInterrupts?: Array<
-        | {
-            type: 'userSelect';
-            params: {
-              description: string;
-              userSelectOptions: Array<{
-                key: string;
-                value: string;
-              }>;
-              userSelectedVal?: string;
-            };
-            /** 服务端签发的不透明交互 ID */
-            interruptId: string;
-            /** 卡片展示状态 */
-            status: 'pending' | 'submitted' | 'expired';
-            /** 产生该交互的来源节点名称 */
-            nodeName?: string;
-          }
-        | {
-            type: 'userInput';
-            params: {
-              description: string;
-              inputForm: Array<{
-                /** 单次对话允许选择的最大文件数量 */
-                maxFiles?: number;
-                /** 是否允许在对话中选择普通文件 */
-                canSelectFile?: boolean;
-                /** 是否允许在对话中选择图片 */
-                canSelectImg?: boolean;
-                /** 是否允许在对话中选择视频 */
-                canSelectVideo?: boolean;
-                /** 是否允许在对话中选择音频 */
-                canSelectAudio?: boolean;
-                /** 是否允许选择自定义扩展名的文件 */
-                canSelectCustomFileExtension?: boolean;
-                /** 允许选择的自定义文件扩展名列表 */
-                customFileExtensionList?: string[];
-                type:
-                  | 'reference'
-                  | 'input'
-                  | 'textarea'
-                  | 'numberInput'
-                  | 'switch'
-                  | 'select'
-                  | 'multipleSelect'
-                  | 'JSONEditor'
-                  | 'addInputParam'
-                  | 'customVariable'
-                  | 'selectApp'
-                  | 'selectLLMModel'
-                  | 'settingLLMModel'
-                  | 'selectDataset'
-                  | 'selectDatasetParamsModal'
-                  | 'settingDatasetQuotePrompt'
-                  | 'hidden'
-                  | 'custom'
-                  | 'selectSkill'
-                  | 'selectTool'
-                  | 'fileSelect'
-                  | 'timePointSelect'
-                  | 'timeRangeSelect'
-                  | 'password'
-                  | 'datasetTagFilter'
-                  | 'off'
-                  | 'agentGenerated';
-                key: string;
-                label: string;
-                /** 当前填写值 */
-                value?: unknown;
-                description?: string;
-                /** 默认值 */
-                defaultValue?: unknown;
-                required: boolean;
-                timeGranularity?: 'day' | 'hour' | 'minute' | 'second';
-                timeRangeStart?: string;
-                timeRangeEnd?: string;
-                maxLength?: number;
-                minLength?: number;
-                max?: number;
-                min?: number;
-                list?: Array<{
-                  label: string;
-                  value: string;
-                }>;
-                canLocalUpload?: boolean;
-                canUrlUpload?: boolean;
-              }>;
-              /**
-               * 已弃用的只读兼容字段：当卡片 status !== "pending" 时在出站边界自动派生为 true，数据库不双写；请迁移使用顶层 status
-               * @deprecated
-               */
-              submitted?: boolean;
-            };
-            /** 服务端签发的不透明交互 ID */
-            interruptId: string;
-            /** 卡片展示状态 */
-            status: 'pending' | 'submitted' | 'expired';
-            /** 产生该交互的来源节点名称 */
-            nodeName?: string;
-          }
-        | {
-            type: 'paymentPause';
-            params: {
-              description?: string;
-            };
-            /** 服务端签发的不透明交互 ID */
-            interruptId: string;
-            /** 卡片展示状态 */
-            status: 'pending' | 'submitted' | 'expired';
-            /** 产生该交互的来源节点名称 */
-            nodeName?: string;
-          }
-        | {
-            type: 'agentAsk';
-            params: {
-              /** 模型返回的原始 tool call ID */
-              toolCallId: string;
-              /** 模型原始工具参数 JSON 字符串，保存及恢复时不重新序列化 */
-              arguments: string;
-            };
-            /** 服务端签发的不透明交互 ID */
-            interruptId: string;
-            /** 卡片展示状态 */
-            status: 'pending' | 'submitted' | 'expired';
-            /** 产生该交互的来源节点名称 */
-            nodeName?: string;
-          }
-        | {
-            type: 'workflowBuilderPreview';
-            params: {
-              /** 模型返回的原始 tool call ID */
-              toolCallId: string;
-              /** 模型原始 Preview 工具参数 JSON 字符串，展示时解析，恢复时原样使用 */
-              arguments: string;
-            };
-            /** 服务端签发的不透明交互 ID */
-            interruptId: string;
-            /** 卡片展示状态 */
-            status: 'pending' | 'submitted' | 'expired';
-            /** 产生该交互的来源节点名称 */
-            nodeName?: string;
-          }
-      >;
       /** 应用配置 */
       app: {
         /** 聊天配置 */
@@ -3711,150 +3279,6 @@ export type ChatInitRes =
       chatGenerateStatus?: 0 | 1;
       /** 是否已读 */
       hasBeenRead?: boolean;
-      /** 当前会话待处理的活跃交互卡片列表（由服务端断点与运行态权威投影） */
-      activeInterrupts?: Array<
-        | {
-            type: 'userSelect';
-            params: {
-              description: string;
-              userSelectOptions: Array<{
-                key: string;
-                value: string;
-              }>;
-              userSelectedVal?: string;
-            };
-            /** 服务端签发的不透明交互 ID */
-            interruptId: string;
-            /** 卡片展示状态 */
-            status: 'pending' | 'submitted' | 'expired';
-            /** 产生该交互的来源节点名称 */
-            nodeName?: string;
-          }
-        | {
-            type: 'userInput';
-            params: {
-              description: string;
-              inputForm: Array<{
-                /** 单次对话允许选择的最大文件数量 */
-                maxFiles?: number;
-                /** 是否允许在对话中选择普通文件 */
-                canSelectFile?: boolean;
-                /** 是否允许在对话中选择图片 */
-                canSelectImg?: boolean;
-                /** 是否允许在对话中选择视频 */
-                canSelectVideo?: boolean;
-                /** 是否允许在对话中选择音频 */
-                canSelectAudio?: boolean;
-                /** 是否允许选择自定义扩展名的文件 */
-                canSelectCustomFileExtension?: boolean;
-                /** 允许选择的自定义文件扩展名列表 */
-                customFileExtensionList?: string[];
-                type:
-                  | 'reference'
-                  | 'input'
-                  | 'textarea'
-                  | 'numberInput'
-                  | 'switch'
-                  | 'select'
-                  | 'multipleSelect'
-                  | 'JSONEditor'
-                  | 'addInputParam'
-                  | 'customVariable'
-                  | 'selectApp'
-                  | 'selectLLMModel'
-                  | 'settingLLMModel'
-                  | 'selectDataset'
-                  | 'selectDatasetParamsModal'
-                  | 'settingDatasetQuotePrompt'
-                  | 'hidden'
-                  | 'custom'
-                  | 'selectSkill'
-                  | 'selectTool'
-                  | 'fileSelect'
-                  | 'timePointSelect'
-                  | 'timeRangeSelect'
-                  | 'password'
-                  | 'datasetTagFilter'
-                  | 'off'
-                  | 'agentGenerated';
-                key: string;
-                label: string;
-                /** 当前填写值 */
-                value?: unknown;
-                description?: string;
-                /** 默认值 */
-                defaultValue?: unknown;
-                required: boolean;
-                timeGranularity?: 'day' | 'hour' | 'minute' | 'second';
-                timeRangeStart?: string;
-                timeRangeEnd?: string;
-                maxLength?: number;
-                minLength?: number;
-                max?: number;
-                min?: number;
-                list?: Array<{
-                  label: string;
-                  value: string;
-                }>;
-                canLocalUpload?: boolean;
-                canUrlUpload?: boolean;
-              }>;
-              /**
-               * 已弃用的只读兼容字段：当卡片 status !== "pending" 时在出站边界自动派生为 true，数据库不双写；请迁移使用顶层 status
-               * @deprecated
-               */
-              submitted?: boolean;
-            };
-            /** 服务端签发的不透明交互 ID */
-            interruptId: string;
-            /** 卡片展示状态 */
-            status: 'pending' | 'submitted' | 'expired';
-            /** 产生该交互的来源节点名称 */
-            nodeName?: string;
-          }
-        | {
-            type: 'paymentPause';
-            params: {
-              description?: string;
-            };
-            /** 服务端签发的不透明交互 ID */
-            interruptId: string;
-            /** 卡片展示状态 */
-            status: 'pending' | 'submitted' | 'expired';
-            /** 产生该交互的来源节点名称 */
-            nodeName?: string;
-          }
-        | {
-            type: 'agentAsk';
-            params: {
-              /** 模型返回的原始 tool call ID */
-              toolCallId: string;
-              /** 模型原始工具参数 JSON 字符串，保存及恢复时不重新序列化 */
-              arguments: string;
-            };
-            /** 服务端签发的不透明交互 ID */
-            interruptId: string;
-            /** 卡片展示状态 */
-            status: 'pending' | 'submitted' | 'expired';
-            /** 产生该交互的来源节点名称 */
-            nodeName?: string;
-          }
-        | {
-            type: 'workflowBuilderPreview';
-            params: {
-              /** 模型返回的原始 tool call ID */
-              toolCallId: string;
-              /** 模型原始 Preview 工具参数 JSON 字符串，展示时解析，恢复时原样使用 */
-              arguments: string;
-            };
-            /** 服务端签发的不透明交互 ID */
-            interruptId: string;
-            /** 卡片展示状态 */
-            status: 'pending' | 'submitted' | 'expired';
-            /** 产生该交互的来源节点名称 */
-            nodeName?: string;
-          }
-      >;
       /** 应用配置 */
       app: {
         /** 聊天配置 */
@@ -4934,7 +4358,8 @@ export type ChatRecordsGetResponseDataRes = Array<{
           | 'rebuildIndexFailed'
           | 'rebuildSynonymPending'
           | 'rebuildSynonymRunning'
-          | 'rebuildSynonymFailed';
+          | 'rebuildSynonymFailed'
+          | 'unknown';
         /** 索引错误信息 */
         indexErrorMsg?: string;
         /** 图片描述映射 */
@@ -4942,7 +4367,7 @@ export type ChatRecordsGetResponseDataRes = Array<{
         /** 评分列表（兼容历史数值评分） */
         score: Array<{
           /** 评分类型 */
-          type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
+          type: 'embedding' | 'fullText' | 'reRank' | 'rrf' | 'unknown';
           /** 评分值 */
           value: number;
           /** 索引 */
@@ -4975,7 +4400,7 @@ export type ChatRecordsGetResponseDataRes = Array<{
         /** 评分列表（兼容历史数值评分） */
         score: Array<{
           /** 评分类型 */
-          type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
+          type: 'embedding' | 'fullText' | 'reRank' | 'rrf' | 'unknown';
           /** 评分值 */
           value: number;
           /** 索引 */
@@ -5060,7 +4485,8 @@ export type ChatRecordsGetResponseDataRes = Array<{
           | 'rebuildIndexFailed'
           | 'rebuildSynonymPending'
           | 'rebuildSynonymRunning'
-          | 'rebuildSynonymFailed';
+          | 'rebuildSynonymFailed'
+          | 'unknown';
         /** 索引错误信息 */
         indexErrorMsg?: string;
         /** 图片描述映射 */
@@ -5068,7 +4494,7 @@ export type ChatRecordsGetResponseDataRes = Array<{
         /** 评分列表（兼容历史数值评分） */
         score: Array<{
           /** 评分类型 */
-          type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
+          type: 'embedding' | 'fullText' | 'reRank' | 'rrf' | 'unknown';
           /** 评分值 */
           value: number;
           /** 索引 */
@@ -5101,7 +4527,7 @@ export type ChatRecordsGetResponseDataRes = Array<{
         /** 评分列表（兼容历史数值评分） */
         score: Array<{
           /** 评分类型 */
-          type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
+          type: 'embedding' | 'fullText' | 'reRank' | 'rrf' | 'unknown';
           /** 评分值 */
           value: number;
           /** 索引 */
@@ -5443,7 +4869,8 @@ export type ChatRecordsListByAnchorRes = {
                 | 'rebuildIndexFailed'
                 | 'rebuildSynonymPending'
                 | 'rebuildSynonymRunning'
-                | 'rebuildSynonymFailed';
+                | 'rebuildSynonymFailed'
+                | 'unknown';
               /** 索引错误信息 */
               indexErrorMsg?: string;
               /** 图片描述映射 */
@@ -5451,7 +4878,7 @@ export type ChatRecordsListByAnchorRes = {
               /** 评分列表（兼容历史数值评分） */
               score: Array<{
                 /** 评分类型 */
-                type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
+                type: 'embedding' | 'fullText' | 'reRank' | 'rrf' | 'unknown';
                 /** 评分值 */
                 value: number;
                 /** 索引 */
@@ -5484,7 +4911,7 @@ export type ChatRecordsListByAnchorRes = {
               /** 评分列表（兼容历史数值评分） */
               score: Array<{
                 /** 评分类型 */
-                type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
+                type: 'embedding' | 'fullText' | 'reRank' | 'rrf' | 'unknown';
                 /** 评分值 */
                 value: number;
                 /** 索引 */
@@ -5560,7 +4987,8 @@ export type ChatRecordsListByAnchorRes = {
                 | 'rebuildIndexFailed'
                 | 'rebuildSynonymPending'
                 | 'rebuildSynonymRunning'
-                | 'rebuildSynonymFailed';
+                | 'rebuildSynonymFailed'
+                | 'unknown';
               /** 索引错误信息 */
               indexErrorMsg?: string;
               /** 图片描述映射 */
@@ -5568,7 +4996,7 @@ export type ChatRecordsListByAnchorRes = {
               /** 评分列表（兼容历史数值评分） */
               score: Array<{
                 /** 评分类型 */
-                type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
+                type: 'embedding' | 'fullText' | 'reRank' | 'rrf' | 'unknown';
                 /** 评分值 */
                 value: number;
                 /** 索引 */
@@ -5601,7 +5029,7 @@ export type ChatRecordsListByAnchorRes = {
               /** 评分列表（兼容历史数值评分） */
               score: Array<{
                 /** 评分类型 */
-                type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
+                type: 'embedding' | 'fullText' | 'reRank' | 'rrf' | 'unknown';
                 /** 评分值 */
                 value: number;
                 /** 索引 */
@@ -6429,7 +5857,8 @@ export type ChatRecordsListByAnchorRes = {
                   | 'rebuildIndexFailed'
                   | 'rebuildSynonymPending'
                   | 'rebuildSynonymRunning'
-                  | 'rebuildSynonymFailed';
+                  | 'rebuildSynonymFailed'
+                  | 'unknown';
                 /** 索引错误信息 */
                 indexErrorMsg?: string;
                 /** 图片描述映射 */
@@ -6437,7 +5866,7 @@ export type ChatRecordsListByAnchorRes = {
                 /** 评分列表（兼容历史数值评分） */
                 score: Array<{
                   /** 评分类型 */
-                  type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
+                  type: 'embedding' | 'fullText' | 'reRank' | 'rrf' | 'unknown';
                   /** 评分值 */
                   value: number;
                   /** 索引 */
@@ -6470,7 +5899,7 @@ export type ChatRecordsListByAnchorRes = {
                 /** 评分列表（兼容历史数值评分） */
                 score: Array<{
                   /** 评分类型 */
-                  type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
+                  type: 'embedding' | 'fullText' | 'reRank' | 'rrf' | 'unknown';
                   /** 评分值 */
                   value: number;
                   /** 索引 */
@@ -6555,7 +5984,8 @@ export type ChatRecordsListByAnchorRes = {
                   | 'rebuildIndexFailed'
                   | 'rebuildSynonymPending'
                   | 'rebuildSynonymRunning'
-                  | 'rebuildSynonymFailed';
+                  | 'rebuildSynonymFailed'
+                  | 'unknown';
                 /** 索引错误信息 */
                 indexErrorMsg?: string;
                 /** 图片描述映射 */
@@ -6563,7 +5993,7 @@ export type ChatRecordsListByAnchorRes = {
                 /** 评分列表（兼容历史数值评分） */
                 score: Array<{
                   /** 评分类型 */
-                  type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
+                  type: 'embedding' | 'fullText' | 'reRank' | 'rrf' | 'unknown';
                   /** 评分值 */
                   value: number;
                   /** 索引 */
@@ -6596,7 +6026,7 @@ export type ChatRecordsListByAnchorRes = {
                 /** 评分列表（兼容历史数值评分） */
                 score: Array<{
                   /** 评分类型 */
-                  type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
+                  type: 'embedding' | 'fullText' | 'reRank' | 'rrf' | 'unknown';
                   /** 评分值 */
                   value: number;
                   /** 索引 */
@@ -6807,7 +6237,8 @@ export type ChatRecordsListByAnchorRes = {
                 | 'rebuildIndexFailed'
                 | 'rebuildSynonymPending'
                 | 'rebuildSynonymRunning'
-                | 'rebuildSynonymFailed';
+                | 'rebuildSynonymFailed'
+                | 'unknown';
               /** 索引错误信息 */
               indexErrorMsg?: string;
               /** 图片描述映射 */
@@ -6815,7 +6246,7 @@ export type ChatRecordsListByAnchorRes = {
               /** 评分列表（兼容历史数值评分） */
               score: Array<{
                 /** 评分类型 */
-                type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
+                type: 'embedding' | 'fullText' | 'reRank' | 'rrf' | 'unknown';
                 /** 评分值 */
                 value: number;
                 /** 索引 */
@@ -6848,7 +6279,7 @@ export type ChatRecordsListByAnchorRes = {
               /** 评分列表（兼容历史数值评分） */
               score: Array<{
                 /** 评分类型 */
-                type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
+                type: 'embedding' | 'fullText' | 'reRank' | 'rrf' | 'unknown';
                 /** 评分值 */
                 value: number;
                 /** 索引 */
@@ -7266,7 +6697,7 @@ export type DatasetsCollectionsDetailRes = {
   /** 名称 */
   name: string;
   /** 集合类型 */
-  type: 'folder' | 'virtual' | 'file' | 'link' | 'externalFile' | 'apiFile' | 'images';
+  type: 'folder' | 'virtual' | 'file' | 'link' | 'externalFile' | 'apiFile' | 'images' | 'unknown';
   /** 标签。string 为标签名；新格式为 { tag, value } */
   tags?: Array<
     | string
@@ -7303,13 +6734,14 @@ export type DatasetsCollectionsDetailRes = {
   rawTextLength?: number;
   /** 文本哈希 */
   hashRawText?: string;
+  /** 正式分块已被部分清旧或部分转正但尚未完整落地；下轮同步必须清旧重跑 */
+  parseIncomplete?: boolean;
   /** 其他元数据 */
   metadata?: Record<string, unknown>;
   /** 自定义 PDF 解析 */
   customPdfParse?: boolean;
   /** 训练类型 */
   trainingType?: 'chunk' | 'qa' | 'imageParse' | 'backup' | 'template' | 'auto';
-  /** 知识库 */
   dataset: {
     /** 数据集 ID */
     _id: string;
@@ -7349,7 +6781,8 @@ export type DatasetsCollectionsDetailRes = {
       | 'apiDataset'
       | 'feishu'
       | 'yuque'
-      | 'dingtalk';
+      | 'dingtalk'
+      | 'unknown';
     /** 向量模型 ID */
     vectorModelId?: string;
     /** AI 模型 ID */
@@ -7567,9 +7000,10 @@ export type DatasetsCollectionsDetailRes = {
     | 'qa'
     | 'auto'
     | 'image'
-    | 'imageParse';
+    | 'imageParse'
+    | 'unknown';
   /** 最慢训练阶段状态 */
-  slowestTrainingStatus: 'running' | 'error' | 'ready';
+  slowestTrainingStatus: 'running' | 'error' | 'ready' | 'unknown';
   /** 集合因团队额度不足暂停的原因（积分不足或知识库容量不足） */
   pausedStatus?: 'paused_unpaid' | 'paused_capacity';
 };
@@ -7634,7 +7068,15 @@ export type DatasetsCollectionsListRes = {
     /** 名称 */
     name: string;
     /** 集合类型 */
-    type: 'folder' | 'virtual' | 'file' | 'link' | 'externalFile' | 'apiFile' | 'images';
+    type:
+      | 'folder'
+      | 'virtual'
+      | 'file'
+      | 'link'
+      | 'externalFile'
+      | 'apiFile'
+      | 'images'
+      | 'unknown';
     /** 创建时间 */
     createTime: string;
     /** 更新时间 */
@@ -7703,9 +7145,10 @@ export type DatasetsCollectionsListRes = {
       | 'qa'
       | 'auto'
       | 'image'
-      | 'imageParse';
+      | 'imageParse'
+      | 'unknown';
     /** 最慢训练阶段状态 */
-    slowestTrainingStatus: 'running' | 'error' | 'ready';
+    slowestTrainingStatus: 'running' | 'error' | 'ready' | 'unknown';
     /** 集合因团队额度不足暂停的原因（积分不足或知识库容量不足） */
     pausedStatus?: 'paused_unpaid' | 'paused_capacity';
   }>;
@@ -7899,7 +7342,7 @@ export type DatasetsDataDetailRes = {
   /** 向量索引 */
   indexes: Array<{
     /** 索引类型, 外部接口不需要传，都 custom，其他 type 是系统自动生成的 */
-    type: 'default' | 'imageEmbedding' | 'summary' | 'question' | 'image' | 'custom';
+    type: 'default' | 'imageEmbedding' | 'summary' | 'question' | 'image' | 'custom' | 'unknown';
     /** 向量库里数据 ID（可选），可用于相同索引不重复创建，节省一次向量更新 */
     dataId: string;
     /**
@@ -7918,7 +7361,8 @@ export type DatasetsDataDetailRes = {
     | 'rebuildIndexFailed'
     | 'rebuildSynonymPending'
     | 'rebuildSynonymRunning'
-    | 'rebuildSynonymFailed';
+    | 'rebuildSynonymFailed'
+    | 'unknown';
   /** 索引错误信息 */
   indexErrorMsg?: string;
   /** 图片描述映射 */
@@ -7977,7 +7421,8 @@ export type DatasetsDataListRes = {
       | 'rebuildIndexFailed'
       | 'rebuildSynonymPending'
       | 'rebuildSynonymRunning'
-      | 'rebuildSynonymFailed';
+      | 'rebuildSynonymFailed'
+      | 'unknown';
     /** 索引错误信息 */
     indexErrorMsg?: string;
     /** 是否已更新 */
@@ -8121,7 +7566,8 @@ export type DatasetsDetailRes = {
     | 'apiDataset'
     | 'feishu'
     | 'yuque'
-    | 'dingtalk';
+    | 'dingtalk'
+    | 'unknown';
   /** 向量模型 ID */
   vectorModelId?: string;
   /** AI 模型 ID */
@@ -8271,13 +7717,13 @@ export type DatasetsDetailRes = {
     workspaceName?: string;
   };
   /** 状态 */
-  status: 'active' | 'syncing' | 'waiting' | 'error';
+  status: 'active' | 'syncing' | 'waiting' | 'error' | 'unknown';
   /** 是否存在普通训练任务或待处理、处理中、失败的索引/同义词重建数据 */
   hasTrainingTask: boolean;
   /** 错误信息 */
   errorMsg?: string;
   /** 外部文件权限同步状态；仅在 permissionSync 开启时返回 */
-  permissionSyncStatus?: 'active' | 'syncing' | 'waiting' | 'error';
+  permissionSyncStatus?: 'active' | 'syncing' | 'waiting' | 'error' | 'unknown';
   /** 外部文件权限同步失败信息 */
   permissionSyncErrorMsg?: string;
   /** 向量模型；模型已删除时为空，已停用模型仍返回展示数据 */
@@ -8534,7 +7980,8 @@ export type DatasetsListRes = {
       | 'apiDataset'
       | 'feishu'
       | 'yuque'
-      | 'dingtalk';
+      | 'dingtalk'
+      | 'unknown';
     /** 权限对象序列化后的 JSON 结构 */
     permission: {
       /** 权限角色值 */
@@ -8823,7 +8270,8 @@ export type DatasetsSearchRes = {
       | 'rebuildIndexFailed'
       | 'rebuildSynonymPending'
       | 'rebuildSynonymRunning'
-      | 'rebuildSynonymFailed';
+      | 'rebuildSynonymFailed'
+      | 'unknown';
     /** 索引错误信息 */
     indexErrorMsg?: string;
     /** 图片描述映射 */
@@ -8831,7 +8279,7 @@ export type DatasetsSearchRes = {
     /** 评分列表 */
     score: Array<{
       /** 评分类型 */
-      type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
+      type: 'embedding' | 'fullText' | 'reRank' | 'rrf' | 'unknown';
       /** 评分值 */
       value: number;
       /** 索引 */

@@ -1,9 +1,14 @@
 import { updateChatPublishSource } from '@fastgpt/service/core/chat/publishSource/service';
 import {
+  getChatGenerationLeaseState,
   tryStartChatGenerationLease,
   getChatGenerationStatuses
 } from '@fastgpt/service/core/chat/generationLease';
-import { ChatGeneratingConflictError } from '@fastgpt/global/core/chat/error';
+import { MODERATION_BLOCKED_ERROR_MESSAGE } from '@fastgpt/global/core/plugin/moderation/constants';
+import {
+  ChatEntryModerationError,
+  ChatGeneratingConflictError
+} from '@fastgpt/global/core/chat/error';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
@@ -1628,6 +1633,125 @@ describe('prepare chat round', () => {
       );
     } finally {
       await roundB.releaseGenerationLease?.();
+    }
+  });
+
+  it('moderates all structured interruptAnswers in preChatRound and keeps checkpoint intact when the second card is blocked', async () => {
+    const chatId = `chat-mod-batch-${Date.now()}`;
+    const aiDataId = 'ai-mod-batch-1';
+    await insertChatDoc({
+      teamId: testTeamId,
+      tmbId: testTmbId,
+      appId: testAppId,
+      chatId,
+      source: ChatSourceEnum.test,
+      title: 'Moderation Batch'
+    });
+    await insertChatItemDocs([
+      {
+        teamId: testTeamId,
+        tmbId: testTmbId,
+        appId: testAppId,
+        chatId,
+        dataId: aiDataId,
+        obj: ChatRoleEnum.AI,
+        value: [
+          {
+            interactive: {
+              type: 'userInput',
+              interruptId: 'int-form-1',
+              status: 'pending',
+              params: { description: 'Form 1', inputForm: [] }
+            }
+          },
+          {
+            interactive: {
+              type: 'userInput',
+              interruptId: 'int-form-2',
+              status: 'pending',
+              params: { description: 'Form 2', inputForm: [] }
+            }
+          }
+        ]
+      }
+    ]);
+    await chatCheckpointService.saveSuspendedCheckpoint({
+      teamId: testTeamId,
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: testAppId,
+      chatId,
+      aiChatItemDataId: aiDataId,
+      scopes: {},
+      pendingInterrupts: [
+        {
+          interruptId: 'int-form-1',
+          scopePath: 'root/f1',
+          priority: 1,
+          rootEntryNodeId: 'f1',
+          sourceNodeId: 'f1',
+          prompt: { type: 'userInput', params: { description: 'Form 1', inputForm: [] } }
+        },
+        {
+          interruptId: 'int-form-2',
+          scopePath: 'root/f2',
+          priority: 1,
+          rootEntryNodeId: 'f2',
+          sourceNodeId: 'f2',
+          prompt: { type: 'userInput', params: { description: 'Form 2', inputForm: [] } }
+        }
+      ]
+    });
+
+    const entryModerationMod = await import('@fastgpt/service/core/plugin/moderation/entry');
+    const moderationSpy = vi
+      .spyOn(entryModerationMod, 'checkEntryModeration')
+      .mockImplementationOnce(async ({ query }) => {
+        const joined = (query ?? []).map((item) => item.text?.content ?? '').join('\n');
+        if (joined.includes('blocked-second-card')) {
+          throw new UserError(MODERATION_BLOCKED_ERROR_MESSAGE);
+        }
+      });
+
+    try {
+      await expect(
+        preChatRound(
+          createPreChatRoundParams(
+            {
+              chatId,
+              // 模拟 chatTest / completions 仅将首卡文本放入 userContent，第二张卡内容仅在 interruptAnswers 中
+              userContent: {
+                obj: ChatRoleEnum.Human,
+                value: [{ text: { content: JSON.stringify({ note: 'safe-first-card' }) } }]
+              },
+              interruptAnswers: [
+                { interruptId: 'int-form-1', payload: { note: 'safe-first-card' } },
+                { interruptId: 'int-form-2', payload: { note: 'blocked-second-card' } }
+              ]
+            },
+            { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
+          )
+        )
+      ).rejects.toBeInstanceOf(ChatEntryModerationError);
+
+      expect(moderationSpy).toHaveBeenCalledTimes(1);
+      // 审核拦截后断点必须完好保留，且租约已释放
+      const cpAfterBlock = await chatCheckpointService.findByChat({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: testAppId,
+        chatId
+      });
+      expect(cpAfterBlock?.pendingInterrupts.map((item) => item.interruptId)).toEqual([
+        'int-form-1',
+        'int-form-2'
+      ]);
+      const leaseState = await getChatGenerationLeaseState({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: testAppId,
+        chatId
+      });
+      expect(leaseState.status).toBe(ChatGenerateStatusEnum.done);
+    } finally {
+      moderationSpy.mockRestore();
     }
   });
 });

@@ -1,3 +1,4 @@
+import { i18nT } from '@fastgpt/web/i18n/utils';
 import type { ChatItemObjItemType } from '@fastgpt/global/core/chat/type';
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
 import {
@@ -17,6 +18,22 @@ export const parseClientInteractiveCard = (
 ): ClientInteractiveCard | undefined => {
   const result = ClientInteractiveCardSchema.safeParse(interactive);
   return result.success ? result.data : undefined;
+};
+
+/** 交互卡片缺省展示标题对应的 i18n 键（单点静态注册，供 PendingInterruptDock 与 InteractivePendingPill 共用）。 */
+export const getInteractiveFallbackLabelKey = (type: ClientInteractiveCard['type']) => {
+  switch (type) {
+    case 'userInput':
+      return i18nT('chat:interactive.dock.fallback_form');
+    case 'userSelect':
+      return i18nT('chat:interactive.dock.fallback_select');
+    case 'paymentPause':
+      return i18nT('chat:interactive.dock.fallback_payment');
+    case 'agentAsk':
+      return i18nT('chat:interactive.dock.fallback_ask');
+    case 'workflowBuilderPreview':
+      return i18nT('chat:interactive.dock.fallback_preview');
+  }
 };
 
 /** 判断扁平交互卡片是否处于待用户响应状态（过滤已提交与已过期卡片）。 */
@@ -72,70 +89,4 @@ export const findAllActivePendingInteractives = (
 
   const paymentPause = result.find((item) => item.card.type === 'paymentPause');
   return paymentPause ? [paymentPause] : result;
-};
-
-/**
- * 合并服务端 init 快照 `activeInterrupts` 与前端实时 `chatRecords` 中的待处理交互卡片：
- * - 任何已在 `chatRecords` 或本地乐观集合中进入非 `pending`（`submitted`/`expired`）终态的卡片立即排除，
- *   防止过时的 init 快照把已提交卡片重新复活；
- * - 若最后一条消息已是 Human（尚未收到新一轮 AI 输出），仅保留仍在活跃态的 init 卡片或清空，
- *   保持 `paymentPause` 独占优先级一致。
- */
-export const mergeActiveInterruptCards = ({
-  histories,
-  initInterrupts,
-  locallyClosedIds
-}: {
-  histories: readonly (ChatItemObjItemType & { dataId?: string })[];
-  initInterrupts?: readonly ClientInteractiveCard[];
-  locallyClosedIds?: ReadonlySet<string>;
-}): ClientInteractiveCard[] => {
-  const closedIds = new Set<string>(locallyClosedIds ?? []);
-  const lastIndex = histories.length - 1;
-  const lastRecord = lastIndex >= 0 ? histories[lastIndex] : undefined;
-
-  for (let i = 0; i < histories.length; i += 1) {
-    const record = histories[i];
-    if (record.obj !== ChatRoleEnum.AI) continue;
-    const isTailRecord = i === lastIndex;
-    for (const val of record.value) {
-      if (!val.interactive) continue;
-      const card = parseClientInteractiveCard(val.interactive);
-      // 任何已结束的卡片，或属于更早历史轮次的旧卡片，都不能被过时的 init 快照重新复活。
-      if (card && (!isTailRecord || !isPendingInteractiveCard(card))) {
-        closedIds.add(card.interruptId);
-      }
-    }
-  }
-
-  // 最新一条已是 Human 回复（如新轮次刚发出或 query 模式追问已答复），不再展示上一轮的挂起卡片。
-  if (lastRecord?.obj === ChatRoleEnum.Human) {
-    return [];
-  }
-
-  const fromRecords = findAllActivePendingInteractives(histories)
-    .map((item) => item.card)
-    .filter((card) => !closedIds.has(card.interruptId));
-
-  const seenIds = new Set(fromRecords.map((card) => card.interruptId));
-  const merged: ClientInteractiveCard[] = [...fromRecords];
-
-  if (initInterrupts && initInterrupts.length > 0) {
-    for (const rawCard of initInterrupts) {
-      const card = parseClientInteractiveCard(rawCard);
-      if (
-        !card ||
-        !isPendingInteractiveCard(card) ||
-        closedIds.has(card.interruptId) ||
-        seenIds.has(card.interruptId)
-      ) {
-        continue;
-      }
-      seenIds.add(card.interruptId);
-      merged.push(card);
-    }
-  }
-
-  const paymentPause = merged.find((card) => card.type === 'paymentPause');
-  return paymentPause ? [paymentPause] : merged;
 };

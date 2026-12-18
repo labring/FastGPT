@@ -4,9 +4,12 @@ import type {
   ChatItemProjectedDTO
 } from '@fastgpt/dal/db/repos/chatItem/repo.type';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
+import { UserError } from '@fastgpt/global/common/error/utils';
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
 import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { anyValueDecrypt, encryptSecretValue } from '../../common/secret/utils';
+import { isAuthorizedChatFileS3Key, parseChatFileS3Key } from '../../common/s3/sources/chat/key';
+import type { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { normalizeChatFileStoreValues } from './fileStoreValue';
 import {
   HistoricalAIChatItemValueItemSchema,
@@ -19,7 +22,11 @@ import {
   type HistoricalChatItemWithResponsesType
 } from '@fastgpt/global/core/chat/type';
 import { getLogger, LogCategories } from '../../common/logger';
-import type { PendingInterruptEntry } from '@fastgpt/global/core/workflow/checkpoint/type';
+import type {
+  PendingInterruptEntry,
+  WorkflowInterruptAnswerItem,
+  WorkflowInterruptAnswerPayload
+} from '@fastgpt/global/core/workflow/checkpoint/type';
 import {
   getInteractiveContinuationMode,
   normalizeUserInputFormItem
@@ -131,6 +138,154 @@ export const buildPersistedInteractiveCardFromInterrupt = ({
   ...(entry.nodeName ? { nodeName: entry.nodeName } : {}),
   ...(entry.parentToolCallId ? { parentToolCallId: entry.parentToolCallId } : {})
 });
+
+/**
+ * 按目标中断卡片定义校验并归一化单条结构化答卷载荷（冷/热受理入口共用同一规则）：
+ * - 仅 `continue` 续跑模式（`paymentPause`）允许省略或空载荷；
+ * - `userSelect` 要求非空字符串或 `{ value: string }` 并归一化为字符串；
+ * - `userInput` 要求普通对象或可解析为对象的 JSON 字符串，并仅按 `fileSelect` 字段归一化文件数组；
+ * - `query` 续跑模式（`agentAsk` / `workflowBuilderPreview`）要求非空载荷。
+ */
+export const normalizeAndValidateInterruptAnswer = ({
+  entry,
+  payload
+}: {
+  entry: PendingInterruptEntry;
+  payload?: WorkflowInterruptAnswerPayload;
+}): { normalizedPayload?: WorkflowInterruptAnswerPayload } => {
+  if (entry.prompt.type === 'paymentPause') {
+    return { ...(payload !== undefined ? { normalizedPayload: payload } : {}) };
+  }
+
+  if (entry.prompt.type === 'userSelect') {
+    const selected =
+      typeof payload === 'string'
+        ? payload
+        : isPlainRecord(payload) &&
+            typeof payload.value === 'string' &&
+            Object.keys(payload).length === 1
+          ? payload.value
+          : undefined;
+    if (!selected || selected.trim().length === 0) {
+      throw new UserError('Interactive selection answer payload is required');
+    }
+    return { normalizedPayload: selected };
+  }
+
+  if (entry.prompt.type === 'userInput') {
+    const rawRecord: Record<string, unknown> | undefined = (() => {
+      if (isPlainRecord(payload)) return payload;
+      if (typeof payload === 'string') {
+        try {
+          const parsed: unknown = JSON.parse(payload);
+          return isPlainRecord(parsed) ? parsed : undefined;
+        } catch {
+          return undefined;
+        }
+      }
+      return undefined;
+    })();
+    if (!rawRecord) {
+      throw new UserError('Interactive form answer payload is required');
+    }
+
+    const fileSelectKeys = new Set(
+      entry.prompt.params.inputForm
+        .filter((item) => item.type === FlowNodeInputTypeEnum.fileSelect)
+        .map((item) => item.key)
+    );
+    const normalizedRecord: Record<string, unknown> = { ...rawRecord };
+    for (const fieldKey of fileSelectKeys) {
+      const fieldVal = normalizedRecord[fieldKey];
+      if (Array.isArray(fieldVal)) {
+        normalizedRecord[fieldKey] = normalizeChatFileStoreValues(
+          fieldVal.map((item) => (typeof item === 'string' ? { url: item } : item))
+        );
+      }
+    }
+    return { normalizedPayload: normalizedRecord };
+  }
+
+  // query 模式（agentAsk / workflowBuilderPreview）要求明确非空答卷
+  if (
+    payload === undefined ||
+    (typeof payload === 'string' && payload.trim().length === 0) ||
+    (isPlainRecord(payload) && Object.keys(payload).length === 0)
+  ) {
+    throw new UserError('Interactive answer payload is required');
+  }
+  return { normalizedPayload: payload };
+};
+
+const unwrapCompatSelectPayload = (payload: unknown): string | undefined => {
+  if (typeof payload === 'string') return payload;
+  if (
+    isPlainRecord(payload) &&
+    typeof payload.value === 'string' &&
+    Object.keys(payload).length === 1
+  ) {
+    return payload.value;
+  }
+  return undefined;
+};
+
+/**
+ * 将结构化中断回答列表格式化为标准文本数组，供入口审核（Entry Guard）、外链 Hook 与跨进程兼容文本共用。
+ * 单条回答保持原语义文本/JSON 序列化（对 `{ value: string }` 单选对象解包为纯文本以兼容滚动混跑期旧 Worker），
+ * 多条回答按行拼接以便审核覆盖所有提交内容。
+ */
+export const formatInterruptAnswersText = (
+  answers: readonly Pick<WorkflowInterruptAnswerItem, 'payload'>[]
+): string =>
+  answers
+    .map((item) => {
+      if (item.payload === undefined || item.payload === null) return '';
+      const plainText = unwrapCompatSelectPayload(item.payload);
+      if (plainText !== undefined) return plainText;
+      try {
+        return JSON.stringify(item.payload);
+      } catch {
+        return String(item.payload);
+      }
+    })
+    .filter((part) => part.length > 0)
+    .join('\n');
+
+/**
+ * 从已落盘（或待落盘）AI 消息的 `submitted` 表单卡片中，仅提取 `fileSelect` 字段下经校验归属的聊天 S3 文件 key，
+ * 避免普通选项 `key` 或任意未校验字符串中的伪造 key 进入 `removeS3TTL`。
+ */
+export const extractPersistedUserInputFileKeys = ({
+  values,
+  scope
+}: {
+  values?: readonly AIChatItemValueItemType[];
+  scope?: {
+    sourceType: ChatSourceTypeEnum;
+    sourceId: string;
+    uid: string;
+    chatId?: string;
+  };
+}): string[] => {
+  if (!values || values.length === 0) return [];
+  const keys = new Set<string>();
+  for (const item of values) {
+    const card = item.interactive;
+    if (!card || card.type !== 'userInput' || card.status !== 'submitted') continue;
+    for (const formItem of card.params.inputForm) {
+      if (formItem.type !== FlowNodeInputTypeEnum.fileSelect || !Array.isArray(formItem.value)) {
+        continue;
+      }
+      for (const file of formItem.value) {
+        if (!isPlainRecord(file) || typeof file.key !== 'string' || !file.key) continue;
+        if (!parseChatFileS3Key(file.key)) continue;
+        if (scope && !isAuthorizedChatFileS3Key({ key: file.key, ...scope })) continue;
+        keys.add(file.key);
+      }
+    }
+  }
+  return Array.from(keys);
+};
 
 /**
  * 将单条交互答卷载荷应用到对应持久化卡片（供 saveChat 冷恢复落库与 WorkflowQueue 热唤醒复用）：

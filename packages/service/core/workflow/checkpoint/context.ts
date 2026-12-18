@@ -38,13 +38,14 @@ export type CreateWorkflowCheckpointContextParams = {
 type MutableAnsweringInterruptEntry = {
   entry: PendingInterruptEntry;
   payload?: WorkflowInterruptAnswerPayload;
+  isStructuredAnswer: boolean;
   consumed: boolean;
 };
 
 type SharedCheckpointRuntimeState = {
   isResuming: boolean;
   readonly answeringInterrupts: Map<string, MutableAnsweringInterruptEntry>;
-  readonly initialPendingInterrupts: readonly PendingInterruptEntry[];
+  initialPendingInterrupts: readonly PendingInterruptEntry[];
   readonly draftScopes: Record<string, ScopeCheckpoint>;
   readonly resumeReadableScopes: Record<string, ScopeCheckpoint>;
 };
@@ -128,6 +129,7 @@ const createScopedContext = ({
         return false;
       }
       for (const item of state.answeringInterrupts.values()) {
+        if (item.consumed) continue;
         const target = item.entry.scopePath;
         if (scopePath === target || target.startsWith(`${scopePath}/`)) {
           return true;
@@ -219,21 +221,44 @@ const createScopedContext = ({
           item.consumed = true;
           return {
             interruptId: item.entry.interruptId,
-            ...(item.payload !== undefined ? { answerPayload: cloneDeep(item.payload) } : {})
+            ...(item.payload !== undefined ? { answerPayload: cloneDeep(item.payload) } : {}),
+            isStructuredAnswer: item.isStructuredAnswer
           };
         }
       }
       return undefined;
     },
 
-    registerHotResumeAnswers(items) {
+    registerHotResumeAnswers(items, siblingPendingInterrupts = []) {
       if (items.length === 0) return;
       state.isResuming = true;
+
+      // 多波次热唤醒前清理前波已消费条目，避免次波重入容器时因旧 scopePath 残留误派发循环节点或兄弟子工具。
+      for (const [id, existing] of state.answeringInterrupts.entries()) {
+        if (existing.consumed) {
+          state.answeringInterrupts.delete(id);
+        }
+      }
+
+      if (siblingPendingInterrupts.length > 0) {
+        const existingIds = new Set(
+          state.initialPendingInterrupts.map((entry) => entry.interruptId)
+        );
+        const mergedInitial = [...state.initialPendingInterrupts];
+        for (const sibling of siblingPendingInterrupts) {
+          if (existingIds.has(sibling.interruptId)) continue;
+          existingIds.add(sibling.interruptId);
+          mergedInitial.push(cloneDeep(sibling));
+        }
+        state.initialPendingInterrupts = mergedInitial;
+      }
+
       for (const item of items) {
         const entry = cloneDeep(item.entry);
         state.answeringInterrupts.set(entry.interruptId, {
           entry,
           ...(item.payload !== undefined ? { payload: cloneDeep(item.payload) } : {}),
+          isStructuredAnswer: true,
           consumed: false
         });
         // 仅迁移本次被热唤醒分支的子树状态，绝不触碰仍在并发运行或继续挂起的兄弟分支。
@@ -284,7 +309,8 @@ export const resolveAnsweringInterruptInputs = ({
       if (entry) {
         matched.push({
           entry,
-          ...(answer.payload !== undefined ? { payload: answer.payload } : {})
+          ...(answer.payload !== undefined ? { payload: answer.payload } : {}),
+          isStructuredAnswer: true
         });
       }
     }
@@ -326,6 +352,7 @@ export const createWorkflowCheckpointContext = ({
       answeringMap.set(clonedEntry.interruptId, {
         entry: clonedEntry,
         ...(item.payload !== undefined ? { payload: cloneDeep(item.payload) } : {}),
+        isStructuredAnswer: Boolean(item.isStructuredAnswer),
         consumed: false
       });
     }

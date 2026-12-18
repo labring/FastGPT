@@ -1,4 +1,3 @@
-import { assertChatPublishSource } from '@fastgpt/service/core/chat/publishSource/utils';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { sseErrRes, jsonRes } from '@fastgpt/service/common/response';
 import {
@@ -18,13 +17,9 @@ import {
   createGenerationLeaseReleaser,
   finalizeChatStreamResponse
 } from '@fastgpt/service/core/chat/generationLease';
-import { authOutLinkChatStart } from '@fastgpt/service/support/permission/publish/authChat';
 import { concatHistories } from '@fastgpt/global/core/chat/utils';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
-import type { AppEntityType } from '@fastgpt/global/core/app/type';
-import { type AuthOutLinkChatProps } from '@fastgpt/global/support/outLink/api';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import type { UserChatItemType } from '@fastgpt/global/core/chat/type';
 import { NextAPI } from '@/service/middleware/entry';
@@ -40,11 +35,7 @@ import { formatTime2YMDHM } from '@fastgpt/global/common/string/time';
 import { LimitTypeEnum, teamFrequencyLimit } from '@fastgpt/service/common/api/frequencyLimit';
 import { getIpFromRequest } from '@fastgpt/service/common/geo';
 import { pushTrack } from '@fastgpt/service/common/middle/tracks/utils';
-import {
-  type AuthResponseType,
-  CompletionsPropsSchema
-} from '@fastgpt/global/openapi/core/chat/completion/api';
-import type { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
+import { CompletionsPropsSchema } from '@fastgpt/global/openapi/core/chat/completion/api';
 
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { getWorkflowRunTransport } from '@fastgpt/service/core/workflow/transport';
@@ -59,7 +50,10 @@ import { ensureAppWorkflowLoopbackRegistered } from '@/service/core/workflow/rea
 import { runAppChatCompletionsViaTransport } from '@/service/core/workflow/completionsTransport';
 import { writeStoppedChatCompletionResponse } from '@fastgpt/service/core/chat/stoppedResponse';
 import type { WorkflowStreamResponseContext } from '@fastgpt/service/core/workflow/dispatch/context/streamResponse';
-import { authChatCompletionHeaderRequest } from '@/service/support/permission/auth/chatCompletion';
+import {
+  authChatCompletionHeaderRequest,
+  authShareChatRequest
+} from '@/service/support/permission/auth/chatCompletion';
 import { formatInterruptAnswersAsUserContent } from '@fastgpt/service/core/chat/interrupt/service';
 import {
   getCompletionStartHookText,
@@ -143,7 +137,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
           fallback: JSON.stringify(variables)
         });
 
-        return authShareChat({
+        return authShareChatRequest({
           req,
           shareId,
           outLinkUid,
@@ -450,77 +444,6 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
   }
 }
 export default NextAPI(handler);
-
-const authShareChat = async ({
-  chatId,
-  req,
-  ...data
-}: AuthOutLinkChatProps & {
-  shareId: string;
-  chatId?: string;
-  req: NextApiRequest;
-}): Promise<
-  Omit<AuthResponseType, 'app'> & {
-    app: AppEntityType;
-    isRoot?: boolean;
-    apiKeyType?: ApiKeyTypeEnum;
-  }
-> => {
-  const {
-    teamId,
-    tmbId,
-    hasVerifiedMember,
-    isRoot,
-    appId,
-    authType,
-    showCite,
-    showRunningStatus,
-    showSkillReferences,
-    uid,
-    publishSource,
-    sourceName
-  } = await authOutLinkChatStart({ ...data, req });
-  const app = await injectRepo(AppRepoToken).findById({ id: appId });
-
-  if (!app) {
-    return Promise.reject('app is empty');
-  }
-
-  // get chat
-  const chat = chatId
-    ? await injectRepo(ChatRepoToken).findAuthCheckBySourceChatId({
-        sourceType: ChatSourceTypeEnum.app,
-        sourceId: String(appId),
-        chatId
-      })
-    : null;
-  if (chat) {
-    assertChatPublishSource({ previous: chat.publishSource, current: publishSource });
-    if (chat.outLinkUid !== uid) {
-      return Promise.reject(ChatErrEnum.unAuthChat);
-    }
-  }
-
-  return {
-    publishSource,
-    sourceName,
-    teamId,
-    tmbId,
-    app,
-    apikey: '',
-    authType,
-    canReadModerationRecords: false,
-    // 工作流工具的分享运行需要把完整节点链路返回给运行面板；普通对话仍按公开字段过滤。
-    responseAllData: app.type === AppTypeEnum.workflowTool,
-    showCite,
-    outLinkUserId: uid,
-    hasVerifiedMember,
-    isRoot,
-    isAnonymousVisitor: !hasVerifiedMember,
-    showRunningStatus,
-    showSkillReferences
-  };
-};
 export const config = {
   api: {
     bodyParser: {

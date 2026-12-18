@@ -29,6 +29,7 @@ import {
   stripModerationRecordsFromNodeResponses
 } from '@fastgpt/global/core/chat/utils';
 import type { PendingInterruptEntry } from '@fastgpt/global/core/workflow/checkpoint/type';
+import { getInteractiveContinuationMode } from '@fastgpt/global/core/workflow/template/system/interactive/constants';
 import { SseResponseEventEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import { workflowSseEvent } from '@fastgpt/global/core/workflow/runtime/sse';
 import {
@@ -283,9 +284,24 @@ export const executeAppChatRealtimeRun = async ({
         shouldCollectFinalResponseData &&
         (!input.stream || !input.shouldPersistChatRound || Boolean(input.shareId));
 
+      const initialCarryoverHotInterrupts = prepared.activeCheckpoint
+        ? prepared.activeCheckpoint.pendingInterrupts.filter(
+            (entry) =>
+              entry.priority === 1 &&
+              getInteractiveContinuationMode(entry.prompt.type) === 'submit' &&
+              !prepared.checkpointContext.answeringInterrupts.has(entry.interruptId)
+          )
+        : [];
       hotInterruptController = await createWorkflowHotInterruptController({
+        teamId: input.teamId,
+        ...chatSource,
+        chatId: input.chatId,
+        aiChatItemDataId: input.responseChatItemId,
+        ...(versionId ? { appVersionId: String(versionId) } : {}),
         runId: input.runId,
-        enabled: !isLocalExecution && input.shouldPersistChatRound && input.stream
+        enabled: !isLocalExecution && input.shouldPersistChatRound && input.stream,
+        initialActiveEntries: initialCarryoverHotInterrupts,
+        initialConsumedIds: Array.from(prepared.checkpointContext.answeringInterrupts.keys())
       });
 
       const dispatchRes = await dispatchWorkFlow({
@@ -554,9 +570,23 @@ export const executeAppTestRealtimeRun = async ({
         showRunningStatus: true
       });
 
+      const initialCarryoverHotInterrupts = prepared.activeCheckpoint
+        ? prepared.activeCheckpoint.pendingInterrupts.filter(
+            (entry) =>
+              entry.priority === 1 &&
+              getInteractiveContinuationMode(entry.prompt.type) === 'submit' &&
+              !prepared.checkpointContext.answeringInterrupts.has(entry.interruptId)
+          )
+        : [];
       hotInterruptController = await createWorkflowHotInterruptController({
+        teamId: input.teamId,
+        ...chatSource,
+        chatId: input.chatId,
+        aiChatItemDataId: input.responseChatItemId,
         runId: input.runId,
-        enabled: !isLocalExecution && input.shouldPersistChatRound
+        enabled: !isLocalExecution && input.shouldPersistChatRound,
+        initialActiveEntries: initialCarryoverHotInterrupts,
+        initialConsumedIds: Array.from(prepared.checkpointContext.answeringInterrupts.keys())
       });
 
       const dispatchRes = await dispatchWorkFlow({

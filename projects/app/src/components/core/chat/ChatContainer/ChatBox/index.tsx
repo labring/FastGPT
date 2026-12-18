@@ -8,10 +8,13 @@ import React, {
   useLayoutEffect
 } from 'react';
 import { Box, Flex, type BoxProps } from '@chakra-ui/react';
-import { useTranslation } from 'next-i18next';
+import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import type { AgentAskQuestion } from '@fastgpt/global/core/ai/agent/type';
-import type { WorkflowInterruptAnswerItem } from '@fastgpt/global/core/workflow/checkpoint/type';
+import {
+  CHAT_TEST_DRAFT_RESUME_REQUIRED_ERROR,
+  type WorkflowInterruptAnswerItem
+} from '@fastgpt/global/core/workflow/checkpoint/type';
 import type { ClientInteractiveCard } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import type { MarkChatReadBodyType } from '@fastgpt/global/openapi/core/chat/history/api';
 import {
@@ -22,24 +25,20 @@ import {
 import type {
   ChatBoxInputType,
   ChatGenerateStatusChangeHandler,
-  ChatGeneratingConflictRecovery
+  ChatGeneratingConflictRecovery,
+  ChatSiteItemType
 } from './type';
 import type { generatingMessageProps, StartChatFnProps } from '../type';
 import ChatInput from './Input/ChatInput';
 import PendingInterruptDock, { type PendingInterruptDockMode } from './Input/PendingInterruptDock';
 import {
-  ChatRoleEnum,
+  ChatGenerateStatusEnum,
   ChatStatusEnum,
   ChatSourceTypeEnum
 } from '@fastgpt/global/core/chat/constants';
 import { useUserStore } from '@/web/support/user/useUserStore';
-import type { ChatGenerateStatusEnum } from '@fastgpt/global/core/chat/constants';
-import {
-  applyClientInteractiveAnswer,
-  findInteractiveByInterruptId,
-  getInteractiveByHistories
-} from './utils/interactive';
-import { mergeActiveInterruptCards, parseClientInteractiveCard } from './utils/interactiveCard';
+import { findInteractiveByInterruptId, getInteractiveByHistories } from './utils/interactive';
+import { findAllActivePendingInteractives } from './utils/interactiveCard';
 import { formatChatRequestVariables } from './utils/requestVariables';
 import { ChatInputWrapperStyle, ChatTypeEnum, HomeChatContentWrapperStyle } from './constants';
 import ChatProvider, { ChatBoxContext, type ChatProviderProps } from './Provider';
@@ -47,7 +46,7 @@ import { WorkflowRuntimeContext } from '../context/workflowRuntimeContext';
 import dynamic from 'next/dynamic';
 import { type StreamResponseType } from '@/web/common/api/fetch';
 import { useContextSelector } from 'use-context-selector';
-import { useCreation, useDebounceEffect, useMemoizedFn } from 'ahooks';
+import { useCreation, useDebounceEffect, useLatest, useMemoizedFn } from 'ahooks';
 import { ChatRecordContext } from '@/web/core/chat/context/chatRecordContext';
 import { ChatItemContext } from '@/web/core/chat/context/chatItemContext';
 import MyBox from '@fastgpt/web/components/common/MyBox';
@@ -189,7 +188,7 @@ const ChatBox = ({
   feedbackUserName,
   ...props
 }: Props) => {
-  const { t } = useTranslation();
+  const { t } = useSafeTranslation();
   const { toast } = useToast();
   const { isPc } = useSystem();
   const TextareaDom = useRef<HTMLTextAreaElement>(null);
@@ -206,13 +205,14 @@ const ChatBox = ({
   const [submittingInterruptIds, setSubmittingInterruptIds] = useState<Set<string>>(
     () => new Set()
   );
-  const [locallyClosedInterruptIds, setLocallyClosedInterruptIds] = useState<Set<string>>(
-    () => new Set()
-  );
   const [activeInterruptId, setActiveInterruptId] = useState<string>('');
   const [isDockCollapsed, setIsDockCollapsed] = useState(false);
   const [dockMode, setDockMode] = useState<PendingInterruptDockMode>('bottom');
   const [isCancellingInterrupts, setIsCancellingInterrupts] = useState(false);
+  const pendingInterruptAttachRef = useRef(false);
+  const pendingDraftInterruptSubmitRef = useRef<ChatBoxInputType>();
+  const pendingAttachIdsRef = useRef<Map<string, Set<string>>>(new Map());
+  const pendingHotIdsRef = useRef<Map<string, Set<string>>>(new Map());
   const {
     ScrollContainerRef,
     scrollToBottom,
@@ -225,6 +225,8 @@ const ChatBox = ({
   const setChatBoxData = useContextSelector(ChatItemContext, (v) => v.setChatBoxData);
   const ChatBoxRef = useContextSelector(ChatItemContext, (v) => v.ChatBoxRef);
   const setIsVariableVisible = useContextSelector(ChatItemContext, (v) => v.setIsVariableVisible);
+  const variablesForm = useContextSelector(ChatItemContext, (v) => v.variablesForm);
+  const isShowCite = useContextSelector(ChatItemContext, (v) => v.isShowCite);
 
   const isLoadingRecords = useContextSelector(ChatRecordContext, (v) => v.isLoadingRecords);
   const isInitialLoadingRecords = useContextSelector(
@@ -234,6 +236,7 @@ const ChatBox = ({
   const paginationLoading = useContextSelector(ChatRecordContext, (v) => v.paginationLoading);
   const chatRecords = useContextSelector(ChatRecordContext, (v) => v.chatRecords);
   const setChatRecords = useContextSelector(ChatRecordContext, (v) => v.setChatRecords);
+  const refreshChatRecords = useContextSelector(ChatRecordContext, (v) => v.refreshChatRecords);
   const isChatRecordsLoaded = useContextSelector(ChatRecordContext, (v) => v.isChatRecordsLoaded);
   const ScrollData = useContextSelector(ChatRecordContext, (v) => v.ScrollData);
   const itemRefs = useContextSelector(ChatRecordContext, (v) => v.itemRefs);
@@ -271,6 +274,7 @@ const ChatBox = ({
   const variableList = useContextSelector(ChatBoxContext, (v) => v.variableList);
   const questionGuide = useContextSelector(ChatBoxContext, (v) => v.questionGuide);
   const isChatting = useContextSelector(ChatBoxContext, (v) => v.isChatting);
+  const isChattingRef = useLatest(isChatting);
   const isRoundPending = isChatRoundPending({
     isChatting,
     chatGenerateStatus:
@@ -311,10 +315,52 @@ const ChatBox = ({
 
     return onMarkChatRead(data);
   });
+  const settlePendingInterruptIds = useMemoizedFn(
+    async ({
+      targetSourceKey,
+      targetChatId,
+      finalStatus,
+      settledIds,
+      hasAuthoritativeRecords = false
+    }: {
+      targetSourceKey: string;
+      targetChatId: string;
+      finalStatus: ChatGenerateStatusEnum;
+      settledIds: readonly string[];
+      hasAuthoritativeRecords?: boolean;
+    }) => {
+      if (settledIds.length === 0) return;
+
+      const isStillActive = () =>
+        activeSourceKeyRef.current === targetSourceKey && activeChatIdRef.current === targetChatId;
+      const clearSubmitting = () => {
+        if (!isStillActive()) return;
+        setSubmittingInterruptIds((prev) => {
+          const next = new Set(prev);
+          settledIds.forEach((id) => next.delete(id));
+          return next;
+        });
+      };
+
+      // 服务端仍处于 generating（中途断流/传输异常）：严禁关闭、伪造回执或拉黑卡片，仅解锁按钮等待后续重连。
+      if (finalStatus === ChatGenerateStatusEnum.generating) {
+        clearSubmitting();
+        return;
+      }
+
+      if (!isStillActive()) return;
+      if (!hasAuthoritativeRecords) {
+        await refreshChatRecords().catch(() => undefined);
+      }
+      clearSubmitting();
+    }
+  );
+
   const finishChatGenerateStatus = useMemoizedFn(
     ({
       status,
       finishedInActiveChat,
+      fromResume = false,
       targetChatTarget = chatAuthTarget,
       targetSourceKey = sourceKey,
       targetChatId = chatId,
@@ -322,6 +368,7 @@ const ChatBox = ({
     }: {
       status: ChatGenerateStatusEnum;
       finishedInActiveChat: boolean;
+      fromResume?: boolean;
       targetChatTarget?: ResolvedChatAuthTargetInput;
       targetSourceKey?: string;
       targetChatId?: string;
@@ -335,12 +382,24 @@ const ChatBox = ({
           ? {
               ...state,
               chatGenerateStatus: status,
-              hasBeenRead: finishedInActiveChat,
-              // 本轮流/恢复流收尾后，活跃交互卡片以最新 chatRecords 为准，清理初始 init 快照避免陈旧卡复活。
-              activeInterrupts: undefined
+              hasBeenRead: finishedInActiveChat
             }
           : state
       );
+
+      if (!fromResume && finishedInActiveChat) {
+        const targetKey = `${targetSourceKey}:${targetChatId}`;
+        const hotIds = pendingHotIdsRef.current.get(targetKey);
+        if (hotIds && hotIds.size > 0) {
+          pendingHotIdsRef.current.delete(targetKey);
+          void settlePendingInterruptIds({
+            targetSourceKey,
+            targetChatId,
+            finalStatus: status,
+            settledIds: Array.from(hotIds)
+          });
+        }
+      }
 
       const syncStatus = (hasBeenRead: boolean) => {
         notifyChatGenerateStatusChange(status, {
@@ -373,18 +432,9 @@ const ChatBox = ({
     () => getInteractiveByHistories(chatRecords),
     [chatRecords]
   );
-  const initActiveInterrupts =
-    chatBoxData.sourceKey === sourceKey && chatBoxData.chatId === chatId
-      ? chatBoxData.activeInterrupts
-      : undefined;
   const activeInterruptCards = useMemo(
-    () =>
-      mergeActiveInterruptCards({
-        histories: chatRecords,
-        initInterrupts: initActiveInterrupts,
-        locallyClosedIds: locallyClosedInterruptIds
-      }),
-    [chatRecords, initActiveInterrupts, locallyClosedInterruptIds]
+    () => findAllActivePendingInteractives(chatRecords).map((item) => item.card),
+    [chatRecords]
   );
   const effectiveActiveInterruptId = useMemo(() => {
     if (activeInterruptCards.some((card) => card.interruptId === activeInterruptId)) {
@@ -488,10 +538,13 @@ const ChatBox = ({
     setQuestionGuide([]);
     setChatGeneratingConflict(undefined);
     setSubmittingInterruptIds(new Set());
-    setLocallyClosedInterruptIds(new Set());
     setActiveInterruptId('');
     setIsDockCollapsed(false);
     setIsCancellingInterrupts(false);
+    pendingInterruptAttachRef.current = false;
+    pendingDraftInterruptSubmitRef.current = undefined;
+    pendingAttachIdsRef.current.clear();
+    pendingHotIdsRef.current.clear();
     setValue('chatStarted', false);
     resumedChatTargetRef.current = undefined;
     // abortRequest('leave');
@@ -524,6 +577,37 @@ const ChatBox = ({
     });
   });
 
+  const onResumeSettled = useMemoizedFn(
+    async ({
+      finalStatus,
+      sourceKey: settledSourceKey,
+      chatId: settledChatId,
+      completedRecords
+    }: {
+      finalStatus: ChatGenerateStatusEnum;
+      sourceKey: string;
+      chatId: string;
+      completedRecords?: ChatSiteItemType[];
+    }) => {
+      const targetKey = `${settledSourceKey}:${settledChatId}`;
+      const attachIds = pendingAttachIdsRef.current.get(targetKey);
+      const hotIds = pendingHotIdsRef.current.get(targetKey);
+      const settledIds = Array.from(new Set([...(attachIds ?? []), ...(hotIds ?? [])]));
+      if (settledIds.length === 0) return;
+
+      pendingAttachIdsRef.current.delete(targetKey);
+      pendingHotIdsRef.current.delete(targetKey);
+
+      await settlePendingInterruptIds({
+        targetSourceKey: settledSourceKey,
+        targetChatId: settledChatId,
+        finalStatus,
+        settledIds,
+        hasAuthoritativeRecords: Boolean(completedRecords)
+      });
+    }
+  );
+
   const { recoverChatGeneratingConflict, attachInterruptStream, getActiveResumeStopTarget } =
     useChatResume({
       enableAutoResume: resolvedFeatures.autoResume,
@@ -537,7 +621,8 @@ const ChatBox = ({
       flushGeneratingMessages,
       scrollToBottom: autoScrollToBottom,
       finishChatGenerateStatus,
-      onChatGeneratingConflictRecovered
+      onChatGeneratingConflictRecovered,
+      onResumeSettled
     });
   const requestStopChat = useMemoizedFn(async () => {
     const generateTarget = getActiveGenerateStopTarget();
@@ -565,6 +650,21 @@ const ChatBox = ({
     setChatGeneratingConflict(undefined);
     recoverChatGeneratingConflict(chatGeneratingConflict);
   }, [chatGeneratingConflict, isChatting, recoverChatGeneratingConflict]);
+
+  useEffect(() => {
+    if (!pendingInterruptAttachRef.current || isChatting || resumeController.current) return;
+
+    pendingInterruptAttachRef.current = false;
+    attachInterruptStream();
+  }, [attachInterruptStream, chatBoxData.chatGenerateStatus, isChatting]);
+
+  useEffect(() => {
+    if (!pendingDraftInterruptSubmitRef.current || isChatting) return;
+
+    const payload = pendingDraftInterruptSubmitRef.current;
+    pendingDraftInterruptSubmitRef.current = undefined;
+    sendPrompt(payload);
+  }, [isChatting, sendPrompt]);
 
   // 日志详情是历史回看场景，底部“内容由 AI 生成”合规提示与交互操作面板只在真实对话入口展示
   const isLogMode = chatType === ChatTypeEnum.log;
@@ -643,15 +743,17 @@ const ChatBox = ({
             ? JSON.stringify(primaryPayload)
             : '';
 
-      // 编辑器草稿调试（chatTest）静止冷态下，未保存画布 nodes/edges 仅存在于前端，
-      // 因此经由 /api/core/chat/chatTest 携带最新草稿与 interruptAnswers 冷恢复。
-      if (chatType === ChatTypeEnum.test && !isChatting) {
-        sendPrompt({
-          text: fallbackText,
-          interactive: primaryCard,
-          interruptId: answers[0].interruptId,
-          interruptAnswers: answers
-        });
+      const draftPromptInput: ChatBoxInputType = {
+        text: fallbackText,
+        interactive: primaryCard,
+        interruptId: answers[0].interruptId,
+        interruptAnswers: answers
+      };
+
+      // 首页对话（chatHome）与编辑器草稿静止冷态（chatTest）均依赖前端动态编排画布/首页工具，
+      // 不经由已发布版本冷恢复，直接沿用原对话入口 sendPrompt。
+      if (chatType === ChatTypeEnum.home || (chatType === ChatTypeEnum.test && !isChatting)) {
+        sendPrompt(draftPromptInput);
         return;
       }
 
@@ -667,17 +769,19 @@ const ChatBox = ({
         return next;
       });
 
+      let keepSubmittingIds = new Set<string>();
       try {
         const requestVariables = formatChatRequestVariables({
           variableList,
-          variables: chatForm.getValues('variables')
+          variables: variablesForm?.getValues('variables')
         });
         const res = await postSubmitChatInterrupt({
           ...chatAuthTarget,
           chatId: targetChatId,
           answers,
           variables: requestVariables,
-          detail: true
+          detail: true,
+          retainDatasetCite: isShowCite
         });
 
         if (
@@ -687,74 +791,51 @@ const ChatBox = ({
           return;
         }
 
-        const acceptedSet = new Set(
-          res.acceptedInterruptIds.length > 0 ? res.acceptedInterruptIds : answerIds
-        );
-        const answerPayloadMap = new Map(
-          answers.map((item) => [item.interruptId, item.payload] as const)
-        );
-
-        setLocallyClosedInterruptIds((prev) => {
-          const next = new Set(prev);
-          acceptedSet.forEach((id) => next.add(id));
-          return next;
-        });
-        setChatBoxData((state) =>
-          state.sourceKey === targetSourceKey &&
-          state.chatId === targetChatId &&
-          state.activeInterrupts
-            ? {
-                ...state,
-                activeInterrupts: state.activeInterrupts.filter(
-                  (card) => !acceptedSet.has(card.interruptId)
-                )
-              }
-            : state
-        );
-        // 乐观回写本地气泡回执状态（保持消息 status 不变，避免在 streamMode==='attach' 前置位 isChatting 阻塞 resume）。
-        setChatRecords((records) => {
-          const lastIndex = records.length - 1;
-          if (lastIndex < 0) return records;
-          const lastRecord = records[lastIndex];
-          if (lastRecord.obj !== ChatRoleEnum.AI) return records;
-
-          let updated = false;
-          const nextValue = lastRecord.value.map((val) => {
-            if (!val.interactive || !acceptedSet.has(val.interactive.interruptId)) {
-              return val;
-            }
-            const parsed = parseClientInteractiveCard(val.interactive);
-            if (!parsed) return val;
-            updated = true;
-            return {
-              ...val,
-              interactive: applyClientInteractiveAnswer(
-                parsed,
-                answerPayloadMap.get(parsed.interruptId)
-              )
-            };
-          });
-
-          if (!updated) return records;
-          return [
-            ...records.slice(0, lastIndex),
-            {
-              ...lastRecord,
-              value: nextValue
-            }
-          ];
-        });
+        // 统一由服务端事件与持久化记录驱动卡片闭环：热/冷受理均只锁提交态不本地伪造回执，
+        // 热通道随 Worker SSE 实时回写 submitted 卡，冷附着或实流结束后由 refreshChatRecords 同步 DB 真相。
+        if (res.acceptedInterruptIds.length > 0) {
+          if (
+            res.streamMode === 'existing' &&
+            !isChattingRef.current &&
+            !resumeController.current
+          ) {
+            await refreshChatRecords().catch(() => undefined);
+          } else {
+            keepSubmittingIds = new Set(res.acceptedInterruptIds);
+            const targetKey = `${targetSourceKey}:${targetChatId}`;
+            const targetRef =
+              res.streamMode === 'attach' ? pendingAttachIdsRef.current : pendingHotIdsRef.current;
+            const existingSet = targetRef.get(targetKey) ?? new Set<string>();
+            res.acceptedInterruptIds.forEach((id) => existingSet.add(id));
+            targetRef.set(targetKey, existingSet);
+          }
+        }
 
         if (res.streamMode === 'attach') {
-          attachInterruptStream();
+          if (!attachInterruptStream()) {
+            pendingInterruptAttachRef.current = true;
+          }
         }
       } catch (error) {
         if (
           activeSourceKeyRef.current === targetSourceKey &&
           activeChatIdRef.current === targetChatId
         ) {
+          const errMessage = getErrText(error, '');
+          // 编辑器草稿调试（chatTest）热提交撞上 CLOSING/已结束时，读实时 ref 避免闭包陈旧，无缝回退前端草稿续跑。
+          if (
+            chatType === ChatTypeEnum.test &&
+            errMessage.includes(CHAT_TEST_DRAFT_RESUME_REQUIRED_ERROR)
+          ) {
+            if (!isChattingRef.current) {
+              sendPrompt(draftPromptInput);
+            } else {
+              pendingDraftInterruptSubmitRef.current = draftPromptInput;
+            }
+            return;
+          }
           toast({
-            title: t(getErrText(error, t('common:core.chat.error.Chat error') as any)),
+            title: t(getErrText(error, t('common:core.chat.error.Chat error'))),
             status: 'error',
             duration: 5000,
             isClosable: true
@@ -767,7 +848,11 @@ const ChatBox = ({
         ) {
           setSubmittingInterruptIds((prev) => {
             const next = new Set(prev);
-            answerIds.forEach((id) => next.delete(id));
+            answerIds.forEach((id) => {
+              if (!keepSubmittingIds.has(id)) {
+                next.delete(id);
+              }
+            });
             return next;
           });
         }
@@ -779,11 +864,10 @@ const ChatBox = ({
     if (!chatId || isCancellingInterrupts) return;
     const targetSourceKey = sourceKey;
     const targetChatId = chatId;
-    const currentCardIds = activeInterruptCards.map((card) => card.interruptId);
 
     setIsCancellingInterrupts(true);
     try {
-      const res = await postCancelChatInterrupt({
+      await postCancelChatInterrupt({
         ...chatAuthTarget,
         chatId: targetChatId
       });
@@ -795,59 +879,18 @@ const ChatBox = ({
         return;
       }
 
-      const closedIds = new Set<string>([...res.expiredInterruptIds, ...currentCardIds]);
-      setLocallyClosedInterruptIds((prev) => {
-        const next = new Set(prev);
-        closedIds.forEach((id) => next.add(id));
-        return next;
-      });
-      setChatBoxData((state) =>
-        state.sourceKey === targetSourceKey && state.chatId === targetChatId
-          ? {
-              ...state,
-              activeInterrupts: []
-            }
-          : state
-      );
-      setChatRecords((records) => {
-        const lastIndex = records.length - 1;
-        if (lastIndex < 0) return records;
-        const lastRecord = records[lastIndex];
-        if (lastRecord.obj !== ChatRoleEnum.AI) return records;
-
-        let updated = false;
-        const nextValue = lastRecord.value.map((val) => {
-          if (!val.interactive || !closedIds.has(val.interactive.interruptId)) {
-            return val;
-          }
-          const parsed = parseClientInteractiveCard(val.interactive);
-          if (!parsed || parsed.status !== 'pending') return val;
-          updated = true;
-          return {
-            ...val,
-            interactive: {
-              ...parsed,
-              status: 'expired' as const
-            }
-          };
-        });
-
-        if (!updated) return records;
-        return [
-          ...records.slice(0, lastIndex),
-          {
-            ...lastRecord,
-            value: nextValue
-          }
-        ];
-      });
+      const targetKey = `${targetSourceKey}:${targetChatId}`;
+      pendingAttachIdsRef.current.delete(targetKey);
+      pendingHotIdsRef.current.delete(targetKey);
+      setSubmittingInterruptIds(new Set());
+      await refreshChatRecords().catch(() => undefined);
     } catch (error) {
       if (
         activeSourceKeyRef.current === targetSourceKey &&
         activeChatIdRef.current === targetChatId
       ) {
         toast({
-          title: t(getErrText(error, t('common:core.chat.error.Chat error') as any)),
+          title: t(getErrText(error, t('common:core.chat.error.Chat error'))),
           status: 'error',
           duration: 5000,
           isClosable: true
@@ -976,10 +1019,13 @@ const ChatBox = ({
     restartChat() {
       abortRequest('leave');
       subAgentStreamStore.reset();
-      setLocallyClosedInterruptIds(new Set());
       setSubmittingInterruptIds(new Set());
       setActiveInterruptId('');
       setIsDockCollapsed(false);
+      pendingInterruptAttachRef.current = false;
+      pendingDraftInterruptSubmitRef.current = undefined;
+      pendingAttachIdsRef.current.clear();
+      pendingHotIdsRef.current.clear();
 
       setChatRecords([]);
       setValue('chatStarted', false);
@@ -1226,6 +1272,7 @@ const ChatBox = ({
                       showDockModeToggle={isPc}
                       submittingIds={submittingInterruptIds}
                       isCancelling={isCancellingInterrupts}
+                      allowBatchSubmit={chatType !== ChatTypeEnum.home}
                       hideAgentAskOptionDescription={resolvedFeatures.hideAgentAskOptionDescription}
                       onSubmitCards={handleSubmitInterruptCards}
                       onSubmitAgentAsk={handleSubmitAgentAsk}

@@ -331,6 +331,8 @@
   "interactive.dock.dock_side": "사이드 패널로 전환",
   "interactive.dock.dock_bottom": "하단 패널로 전환",
   "interactive.dock.cancel": "작업 취소",
+  "interactive.dock.cancel_confirm_title": "대기 중인 작업 취소",
+  "interactive.dock.cancel_confirm_content": "취소하면 실행 중인 작업이 중지되고 대기 중인 모든 대화형 항목이 지워지며 일반 채팅 입력이 복원됩니다.",
   "interactive.dock.submit_all": "모두 제출 ({{count}})",
   "interactive.dock.submitting": "제출 중...",
   "interactive.dock.fallback_form": "양식 입력",

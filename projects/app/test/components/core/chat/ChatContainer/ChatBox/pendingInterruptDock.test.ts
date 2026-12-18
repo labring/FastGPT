@@ -12,8 +12,28 @@ type FormControlCapture = {
 };
 
 const testState = vi.hoisted(() => ({
-  controls: new Map<string, FormControlCapture>()
+  controls: new Map<string, FormControlCapture>(),
+  pendingConfirmCallback: undefined as (() => void) | undefined
 }));
+
+vi.mock('@fastgpt/web/hooks/useConfirm', async () => {
+  const { createElement } = await import('react');
+  return {
+    useConfirm: () => ({
+      openConfirm:
+        ({ onConfirm }: { onConfirm?: () => void }) =>
+        () => {
+          testState.pendingConfirmCallback = onConfirm;
+        },
+      ConfirmModal: () =>
+        createElement('button', {
+          type: 'button',
+          'data-testid': 'confirm-cancel-modal-ok',
+          onClick: () => testState.pendingConfirmCallback?.()
+        })
+    })
+  };
+});
 
 vi.mock('next-i18next', () => ({
   useTranslation: () => ({
@@ -259,6 +279,26 @@ describe('PendingInterruptDock', () => {
     });
     expect(testState.controls.get('fieldA')?.value).toBe('alpha');
 
+    // 模拟并行流式输出每 50ms 重新 safeParse 构造全新 card/inputForm 引用，表单内已输入草稿绝不被清空
+    await act(async () => {
+      root.render(
+        React.createElement(PendingInterruptDock, {
+          cards: [structuredClone(formA), structuredClone(formB)],
+          activeInterruptId: 'int-a',
+          onSelectInterruptId,
+          isCollapsed: false,
+          onToggleCollapse,
+          dockMode: 'bottom',
+          submittingIds: new Set<string>(),
+          isCancelling: false,
+          onSubmitCards,
+          onSubmitAgentAsk: vi.fn(),
+          onCancelAll
+        })
+      );
+    });
+    expect(testState.controls.get('fieldA')?.value).toBe('alpha');
+
     // 切换到分支 B 再切回分支 A，已填草稿不丢失
     await renderDock({ activeInterruptId: 'int-b' });
     await renderDock({ activeInterruptId: 'int-a' });
@@ -293,9 +333,17 @@ describe('PendingInterruptDock', () => {
       { interruptId: 'int-b', payload: { fieldB: 'beta' } }
     ]);
 
-    // 点击放弃交互应触发 onCancelAll
+    // 点击放弃交互必须先经过 useConfirm 二次确认，未确认前不立即调用 onCancelAll
+    testState.pendingConfirmCallback = undefined;
     await act(async () => {
       findButtonByText('chat:interactive.dock.cancel')?.click();
+    });
+    expect(onCancelAll).not.toHaveBeenCalled();
+
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="confirm-cancel-modal-ok"]')
+        ?.click();
     });
     expect(onCancelAll).toHaveBeenCalledTimes(1);
   });
@@ -393,6 +441,7 @@ describe('PendingInterruptDock', () => {
       }
     };
 
+    const onCancelAsk = vi.fn();
     await act(async () => {
       root.render(
         React.createElement(PendingInterruptDock, {
@@ -406,12 +455,27 @@ describe('PendingInterruptDock', () => {
           isCancelling: false,
           onSubmitCards: vi.fn(),
           onSubmitAgentAsk: vi.fn(),
-          onCancelAll: vi.fn()
+          onCancelAll: onCancelAsk
         })
       );
     });
 
     expect(container.querySelector('[data-agent-ask="Which environment?"]')).not.toBeNull();
     expect(container.textContent).not.toContain('chat:interactive.dock.pending_count');
+    // 单张追问卡片同样提供二次确认放弃入口，确保版本漂移时可退出恢复普通输入
+    testState.pendingConfirmCallback = undefined;
+    await act(async () => {
+      const cancelBtn = Array.from(container.querySelectorAll('button')).find((btn) =>
+        btn.textContent?.includes('chat:interactive.dock.cancel')
+      );
+      cancelBtn?.click();
+    });
+    expect(onCancelAsk).not.toHaveBeenCalled();
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="confirm-cancel-modal-ok"]')
+        ?.click();
+    });
+    expect(onCancelAsk).toHaveBeenCalledTimes(1);
   });
 });

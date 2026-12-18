@@ -1,14 +1,20 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { ChatGenerateStatusEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
-import type { ChatCheckpointDomainDTO } from '@fastgpt/dal/db/repos/chatCheckpoint/repo.type';
+import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import type { PendingInterruptEntry } from '@fastgpt/global/core/workflow/checkpoint/type';
+import {
+  extractPersistedUserInputFileKeys,
+  normalizeAndValidateInterruptAnswer
+} from '@fastgpt/service/core/chat/interactiveCard';
 
 const mocks = vi.hoisted(() => ({
   findByChat: vi.fn(),
   deleteByChat: vi.fn(),
+  clearActiveRun: vi.fn(),
   getChatGenerationLeaseState: vi.fn(),
-  listActiveInterrupts: vi.fn(),
+  tryStartChatGenerationLease: vi.fn(),
   setAgentRuntimeStop: vi.fn(),
   updateChatItemInteractiveCardStatus: vi.fn(),
   sealLegacyTailInteractiveInTx: vi.fn(),
@@ -18,10 +24,11 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@fastgpt/dal/db/transaction', () => ({
   runInTransaction: mocks.runInTransaction
 }));
-vi.mock('@fastgpt/dal/redis/workflow/interruptControl', () => ({
-  workflowInterruptControlStore: {
-    listActiveInterrupts: mocks.listActiveInterrupts
-  }
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@fastgpt/dal/db/container')>()),
+  injectRepo: vi.fn(() => ({
+    clearActiveRun: mocks.clearActiveRun
+  }))
 }));
 vi.mock('@fastgpt/service/core/workflow/checkpoint/service', () => ({
   chatCheckpointService: {
@@ -30,7 +37,8 @@ vi.mock('@fastgpt/service/core/workflow/checkpoint/service', () => ({
   }
 }));
 vi.mock('@fastgpt/service/core/chat/generationLease', () => ({
-  getChatGenerationLeaseState: mocks.getChatGenerationLeaseState
+  getChatGenerationLeaseState: mocks.getChatGenerationLeaseState,
+  tryStartChatGenerationLease: mocks.tryStartChatGenerationLease
 }));
 vi.mock('@fastgpt/service/core/chat/stop', () => ({
   setAgentRuntimeStop: mocks.setAgentRuntimeStop
@@ -42,8 +50,7 @@ vi.mock('@fastgpt/service/core/chat/utils/prepare', () => ({
 
 import {
   cancelChatActiveInterrupts,
-  formatInterruptAnswersAsUserContent,
-  getActiveChatInterruptCards
+  formatInterruptAnswersAsUserContent
 } from '@fastgpt/service/core/chat/interrupt/service';
 
 const makeInterrupt = (overrides: Partial<PendingInterruptEntry> = {}): PendingInterruptEntry => ({
@@ -69,10 +76,15 @@ describe('chat interrupt service', () => {
     mocks.getChatGenerationLeaseState.mockResolvedValue({
       status: ChatGenerateStatusEnum.done
     });
-    mocks.listActiveInterrupts.mockResolvedValue([]);
+    mocks.tryStartChatGenerationLease.mockResolvedValue({
+      releaseIfOwned: vi.fn(async () => true),
+      getLeaseValue: () => 'lease-token-1',
+      leaseLostSignal: new AbortController().signal
+    });
+    mocks.clearActiveRun.mockResolvedValue(undefined);
   });
 
-  it('formats single and multi-card interrupt answers for moderation', () => {
+  it('formats single and multi-card interrupt answers for moderation and unwraps compat select object payload', () => {
     expect(
       formatInterruptAnswersAsUserContent([
         { interruptId: 'a', payload: 'Approve' },
@@ -82,84 +94,32 @@ describe('chat interrupt service', () => {
       obj: 'Human',
       value: [{ text: { content: 'Approve\n{"city":"Shanghai"}' } }]
     });
-  });
 
-  it('projects active interrupts with nodeName and respects paymentPause priority-0 dominance', async () => {
-    const intA = makeInterrupt({ interruptId: 'int-a', nodeName: 'Branch A' });
-    const intB = makeInterrupt({ interruptId: 'int-b', nodeName: 'Branch B' });
-    const checkpoint: ChatCheckpointDomainDTO = {
-      _id: createEntityId(),
-      teamId: createEntityId(),
-      sourceType: ChatSourceTypeEnum.app,
-      sourceId: createEntityId(),
-      chatId: 'chat-1',
-      aiChatItemDataId: 'ai-1',
-      scopes: {},
-      pendingInterrupts: [intA, intB],
-      createdAt: new Date(),
-      updatedAt: new Date()
-    };
-
-    mocks.findByChat.mockResolvedValueOnce(checkpoint);
-    const cards = await getActiveChatInterruptCards({
-      sourceType: ChatSourceTypeEnum.app,
-      sourceId: checkpoint.sourceId,
-      chatId: 'chat-1',
-      teamId: checkpoint.teamId
-    });
     expect(
-      cards.map((c) => ({ id: c.interruptId, nodeName: c.nodeName, status: c.status }))
-    ).toEqual([
-      { id: 'int-a', nodeName: 'Branch A', status: 'pending' },
-      { id: 'int-b', nodeName: 'Branch B', status: 'pending' }
-    ]);
-
-    const paymentPause = makeInterrupt({
-      interruptId: 'pay-1',
-      priority: 0,
-      nodeName: 'Balance Check',
-      prompt: { type: 'paymentPause', params: { description: 'Top up' } }
+      formatInterruptAnswersAsUserContent([{ interruptId: 's', payload: { value: 'Option A' } }])
+    ).toEqual({
+      obj: 'Human',
+      value: [{ text: { content: 'Option A' } }]
     });
-    mocks.findByChat.mockResolvedValueOnce({
-      ...checkpoint,
-      pendingInterrupts: [paymentPause, intA]
-    });
-    const payCards = await getActiveChatInterruptCards({
-      sourceType: ChatSourceTypeEnum.app,
-      sourceId: checkpoint.sourceId,
-      chatId: 'chat-1'
-    });
-    expect(payCards.map((c) => c.interruptId)).toEqual(['pay-1']);
   });
 
-  it('returns live hot-run active interrupts from Redis when chat is actively generating', async () => {
-    const sourceId = createEntityId();
-    const liveEntry = makeInterrupt({ interruptId: 'hot-live-1', nodeName: 'Hot Branch' });
-    mocks.getChatGenerationLeaseState.mockResolvedValueOnce({
-      status: ChatGenerateStatusEnum.generating,
-      runId: 'run-live-1'
-    });
-    mocks.listActiveInterrupts.mockResolvedValueOnce([liveEntry]);
-
-    const cards = await getActiveChatInterruptCards({
-      sourceType: ChatSourceTypeEnum.app,
-      sourceId,
-      chatId: 'chat-live'
-    });
-
-    expect(mocks.listActiveInterrupts).toHaveBeenCalledWith({ runId: 'run-live-1' });
-    expect(mocks.findByChat).not.toHaveBeenCalled();
-    expect(cards.map((c) => ({ id: c.interruptId, nodeName: c.nodeName }))).toEqual([
-      { id: 'hot-live-1', nodeName: 'Hot Branch' }
-    ]);
-  });
-
-  it('cancels active interrupts in a transaction, triggers runtime stop when generating, and expires all pending cards', async () => {
+  it('cancels active interrupts in a transaction, triggers runtime stop and clears DB activeRun when generating', async () => {
     const sourceId = createEntityId();
     const teamId = createEntityId();
-    mocks.getChatGenerationLeaseState.mockResolvedValueOnce({
-      status: ChatGenerateStatusEnum.generating
+    const releaseIfOwned = vi.fn(async () => true);
+    mocks.tryStartChatGenerationLease.mockResolvedValueOnce({
+      releaseIfOwned,
+      getLeaseValue: () => 'lease-token-cancel',
+      leaseLostSignal: new AbortController().signal
     });
+    mocks.getChatGenerationLeaseState
+      .mockResolvedValueOnce({
+        status: ChatGenerateStatusEnum.generating,
+        runId: 'run-cancel-1'
+      })
+      .mockResolvedValueOnce({
+        status: ChatGenerateStatusEnum.done
+      });
     mocks.findByChat.mockResolvedValueOnce({
       _id: createEntityId(),
       teamId,
@@ -189,6 +149,13 @@ describe('chat interrupt service', () => {
       sourceId,
       chatId: 'chat-cancel'
     });
+    expect(mocks.clearActiveRun).toHaveBeenCalledWith({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId,
+      chatId: 'chat-cancel',
+      runId: 'run-cancel-1'
+    });
+    expect(releaseIfOwned).toHaveBeenCalledTimes(1);
     expect(mocks.deleteByChat).toHaveBeenCalledWith(
       expect.objectContaining({
         sourceType: ChatSourceTypeEnum.app,
@@ -227,5 +194,151 @@ describe('chat interrupt service', () => {
         expirePendingCards: true
       })
     );
+  });
+
+  it('refuses to delete checkpoint when concurrent submit grabs the lease or active worker fails to release before timeout', async () => {
+    const sourceId = createEntityId();
+    const abortedController = new AbortController();
+    abortedController.abort('lease_lost');
+    for (const invalidHandle of [
+      null,
+      {
+        releaseIfOwned: vi.fn(async () => false),
+        getLeaseValue: () => '',
+        leaseLostSignal: new AbortController().signal
+      },
+      {
+        releaseIfOwned: vi.fn(async () => false),
+        getLeaseValue: () => 'stale-token',
+        leaseLostSignal: abortedController.signal
+      }
+    ]) {
+      mocks.tryStartChatGenerationLease.mockResolvedValueOnce(invalidHandle);
+      await expect(
+        cancelChatActiveInterrupts({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId,
+          chatId: 'chat-race'
+        })
+      ).rejects.toBe(ChatErrEnum.chatIsGenerating);
+    }
+    expect(mocks.deleteByChat).not.toHaveBeenCalled();
+    expect(mocks.updateChatItemInteractiveCardStatus).not.toHaveBeenCalled();
+
+    mocks.getChatGenerationLeaseState.mockRejectedValueOnce(new Error('redis down'));
+    await expect(
+      cancelChatActiveInterrupts({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId,
+        chatId: 'chat-redis-down'
+      })
+    ).rejects.toBe(ChatErrEnum.chatIsGenerating);
+    expect(mocks.deleteByChat).not.toHaveBeenCalled();
+
+    vi.useFakeTimers();
+    try {
+      mocks.getChatGenerationLeaseState.mockResolvedValue({
+        status: ChatGenerateStatusEnum.generating,
+        runId: 'run-stuck'
+      });
+      const pending = cancelChatActiveInterrupts({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId,
+        chatId: 'chat-stuck'
+      });
+      const assertion = expect(pending).rejects.toBe(ChatErrEnum.chatIsGenerating);
+      await vi.advanceTimersByTimeAsync(6_000);
+      await assertion;
+      expect(mocks.deleteByChat).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('validates card payloads strictly and extracts only authorized fileSelect S3 keys for persistence', () => {
+    const formEntry: PendingInterruptEntry = {
+      interruptId: 'int-form',
+      scopePath: 'root/form',
+      priority: 1,
+      rootEntryNodeId: 'form',
+      sourceNodeId: 'form',
+      prompt: {
+        type: 'userInput',
+        params: {
+          description: 'Upload',
+          inputForm: [
+            {
+              key: 'docs',
+              label: 'Docs',
+              type: FlowNodeInputTypeEnum.fileSelect,
+              required: false
+            },
+            {
+              key: 'choice',
+              label: 'Choice',
+              type: FlowNodeInputTypeEnum.select,
+              required: false
+            }
+          ]
+        }
+      }
+    };
+    expect(() => normalizeAndValidateInterruptAnswer({ entry: formEntry })).toThrow();
+    expect(() =>
+      normalizeAndValidateInterruptAnswer({ entry: makeInterrupt({ interruptId: 'sel' }) })
+    ).toThrow();
+    expect(
+      normalizeAndValidateInterruptAnswer({
+        entry: makeInterrupt({
+          interruptId: 'pay',
+          priority: 0,
+          prompt: { type: 'paymentPause', params: { description: 'pay' } }
+        })
+      })
+    ).toEqual({});
+
+    const sourceId = createEntityId();
+    const ownKey = `chat/${sourceId}/uid-1/chat-1/abc123-report.pdf`;
+    const otherUserKey = `chat/${sourceId}/uid-2/chat-1/stolen.pdf`;
+    const keys = extractPersistedUserInputFileKeys({
+      values: [
+        {
+          interactive: {
+            type: 'userInput',
+            interruptId: 'int-form',
+            status: 'submitted',
+            params: {
+              description: 'Upload',
+              inputForm: [
+                {
+                  key: 'docs',
+                  label: 'Docs',
+                  type: FlowNodeInputTypeEnum.fileSelect,
+                  required: false,
+                  value: [
+                    { key: ownKey, name: 'report.pdf', type: 'file' },
+                    { key: otherUserKey, name: 'stolen.pdf', type: 'file' }
+                  ]
+                },
+                {
+                  key: 'choice',
+                  label: 'Choice',
+                  type: FlowNodeInputTypeEnum.select,
+                  required: false,
+                  value: [{ key: 'option_key_1', value: 'A' }]
+                }
+              ]
+            }
+          }
+        }
+      ],
+      scope: {
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId,
+        uid: 'uid-1',
+        chatId: 'chat-1'
+      }
+    });
+    expect(keys).toEqual([ownKey]);
   });
 });

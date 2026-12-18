@@ -131,6 +131,25 @@ describe('ChatCheckpointRepository Phase 1A topology & index guards', () => {
             tx: foreignOceanBaseSession
           })
         ).rejects.toThrow();
+        await expect(
+          repo.enqueueActiveRunAnswers({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: 'not-a-valid-oid',
+            chatId: 'hybrid-chat',
+            runId: 'run-foreign',
+            answers: [{ interruptId: 'int-1', payload: 'A' }],
+            tx: foreignOceanBaseSession
+          })
+        ).rejects.toThrow();
+        await expect(
+          repo.trySealActiveRun({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: 'not-a-valid-oid',
+            chatId: 'hybrid-chat',
+            runId: 'run-foreign',
+            tx: foreignOceanBaseSession
+          })
+        ).rejects.toThrow();
       }
     });
   });
@@ -369,6 +388,206 @@ describe('ChatCheckpointRepository contract', () => {
             chatId: 'chat-bad'
           })
         ).rejects.toBeInstanceOf(DbRecordCorruptedError);
+      });
+
+      it('manages activeRun durable inbox with version CAS, legacy doc compatibility, shell cleanup, and cold checkpoint isolation', async () => {
+        const teamId = createEntityId();
+        const sourceId = createEntityId();
+        const scope = { sourceType: ChatSourceTypeEnum.app, sourceId, chatId: 'chat-active' };
+        const intA = sampleInterrupt({ interruptId: 'int-a' });
+        const intB = sampleInterrupt({ interruptId: 'int-b', sourceNodeId: 'select2' });
+        const intC = sampleInterrupt({ interruptId: 'int-c', sourceNodeId: 'select3' });
+
+        // 1) 全新运行懒创建临时外壳（pendingInterrupts=[]），空队列封口直接物理删除不留空壳
+        expect(
+          await repo.registerActiveRunInterrupt({
+            teamId,
+            ...scope,
+            aiChatItemDataId: 'ai-fresh',
+            runId: 'run-fresh-1',
+            entry: intA,
+            now: T1
+          })
+        ).toBe(true);
+        // 并发向同一活跃 run 追加待办并提交答卷，单文档 CAS 线性化保证零丢写
+        const [regB, enqA] = await Promise.all([
+          repo.registerActiveRunInterrupt({
+            teamId,
+            ...scope,
+            aiChatItemDataId: 'ai-fresh',
+            runId: 'run-fresh-1',
+            entry: intB,
+            allowBootstrap: false,
+            now: T1
+          }),
+          repo.enqueueActiveRunAnswers({
+            ...scope,
+            runId: 'run-fresh-1',
+            answers: [{ interruptId: 'int-a', payload: 'A' }],
+            now: T1
+          })
+        ]);
+        expect(regB).toBe(true);
+        expect(enqA).toEqual({
+          status: 'accepted',
+          acceptedInterruptIds: ['int-a'],
+          runId: 'run-fresh-1'
+        });
+
+        // 重复提交与未知中断均原子拒绝，不污染 queuedAnswers
+        expect(
+          await repo.enqueueActiveRunAnswers({
+            ...scope,
+            runId: 'run-fresh-1',
+            answers: [{ interruptId: 'int-a', payload: 'A' }]
+          })
+        ).toEqual({ status: 'already_submitted', interruptId: 'int-a' });
+        expect(
+          await repo.enqueueActiveRunAnswers({
+            ...scope,
+            runId: 'run-fresh-1',
+            answers: [{ interruptId: 'int-unknown', payload: 'X' }]
+          })
+        ).toEqual({ status: 'invalid_interrupt', interruptId: 'int-unknown' });
+        // 已消费 ID 绝不可重新登记为 active
+        expect(
+          await repo.registerActiveRunInterrupt({
+            teamId,
+            ...scope,
+            aiChatItemDataId: 'ai-fresh',
+            runId: 'run-fresh-1',
+            entry: intA,
+            allowBootstrap: false
+          })
+        ).toBe(false);
+
+        // queuedAnswers 非空时 trySealActiveRun 绝不封口，原样返回待消费答卷
+        expect(await repo.trySealActiveRun({ ...scope, runId: 'run-fresh-1' })).toEqual({
+          status: 'has_pending_answers',
+          answers: [{ interruptId: 'int-a', payload: 'A' }]
+        });
+        expect(
+          await repo.ackQueuedAnswers({
+            ...scope,
+            runId: 'run-fresh-1',
+            interruptIds: ['int-a']
+          })
+        ).toBe(1);
+        expect(await repo.trySealActiveRun({ ...scope, runId: 'run-fresh-1' })).toEqual({
+          status: 'sealed'
+        });
+        // 全新运行外壳在封口后已被物理删除
+        expect(await repo.findByChat(scope)).toBeNull();
+        // 已封口后 allowBootstrap=false 绝不复活 activeRun
+        expect(
+          await repo.registerActiveRunInterrupt({
+            teamId,
+            ...scope,
+            aiChatItemDataId: 'ai-fresh',
+            runId: 'run-fresh-1',
+            entry: intC,
+            allowBootstrap: false
+          })
+        ).toBe(false);
+
+        // 非法 sourceId 按契约安全早退，不抛 BSONError
+        const invalidScope = {
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: 'not-an-oid',
+          chatId: 'chat-invalid'
+        };
+        expect(
+          await repo.enqueueActiveRunAnswers({
+            ...invalidScope,
+            runId: 'run-1',
+            answers: [{ interruptId: 'int-a', payload: 'A' }]
+          })
+        ).toEqual({ status: 'not_running' });
+        expect(
+          await repo.ackQueuedAnswers({ ...invalidScope, runId: 'run-1', interruptIds: ['int-a'] })
+        ).toBe(0);
+        expect(await repo.trySealActiveRun({ ...invalidScope, runId: 'run-1' })).toEqual({
+          status: 'sealed'
+        });
+        await expect(
+          repo.clearActiveRun({ ...invalidScope, runId: 'run-1' })
+        ).resolves.toBeUndefined();
+
+        // 2) 存量缺少 version / 显式 null 的冷断点文档：initActiveRun / clearActiveRun / trySealActiveRun 严格保留冷断点
+        const legacyScope = { sourceType: ChatSourceTypeEnum.app, sourceId, chatId: 'chat-legacy' };
+        await ctx.insertRawRow({
+          table: ChatCheckpointCollectionName,
+          row: {
+            _id: new Types.ObjectId(createEntityId()),
+            teamId: new Types.ObjectId(teamId),
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: new Types.ObjectId(sourceId),
+            chatId: 'chat-legacy',
+            aiChatItemDataId: 'ai-legacy',
+            scopes: sampleScopes(),
+            pendingInterrupts: [intA, intB],
+            version: null,
+            activeRun: null,
+            createdAt: T1,
+            updatedAt: T1
+          }
+        });
+        // 显式 null 的 version/activeRun 同样支持懒引导与 CAS
+        expect(
+          await repo.registerActiveRunInterrupt({
+            teamId,
+            ...legacyScope,
+            aiChatItemDataId: 'ai-legacy',
+            runId: 'run-null-compat',
+            entry: intA,
+            now: T1
+          })
+        ).toBe(true);
+        await repo.clearActiveRun({ ...legacyScope, runId: 'run-null-compat' });
+        await repo.initActiveRun({
+          teamId,
+          ...legacyScope,
+          aiChatItemDataId: 'ai-legacy',
+          runId: 'run-cold-1',
+          initialActiveEntries: [intB],
+          initialConsumedIds: ['int-a'],
+          now: T1
+        });
+        const afterInit = await repo.findByChat(legacyScope);
+        expect(afterInit?.pendingInterrupts.map((item) => item.interruptId)).toEqual([
+          'int-a',
+          'int-b'
+        ]);
+        expect(afterInit?.activeRun?.runId).toBe('run-cold-1');
+        expect(afterInit?.activeRun?.consumedInterruptIds).toEqual(['int-a']);
+
+        // 异 runId clearActiveRun 绝不误清当前运行；同 runId clearActiveRun 仅移除 activeRun 并完好保留冷断点
+        await repo.clearActiveRun({ ...legacyScope, runId: 'other-run' });
+        expect((await repo.findByChat(legacyScope))?.activeRun?.runId).toBe('run-cold-1');
+        await repo.clearActiveRun({ ...legacyScope, runId: 'run-cold-1' });
+        const afterClear = await repo.findByChat(legacyScope);
+        expect(afterClear?.activeRun).toBeUndefined();
+        expect(afterClear?.pendingInterrupts.map((item) => item.interruptId)).toEqual([
+          'int-a',
+          'int-b'
+        ]);
+
+        // upsertByChat 覆写新冷断点时同步清理残留 activeRun 并递增 version
+        await repo.initActiveRun({
+          teamId,
+          ...legacyScope,
+          aiChatItemDataId: 'ai-legacy',
+          runId: 'run-cold-2',
+          initialActiveEntries: [intB]
+        });
+        const updatedCold = await seedCheckpoint({
+          teamId,
+          sourceId,
+          chatId: 'chat-legacy',
+          pendingInterrupts: [intC]
+        });
+        expect(updatedCold.activeRun).toBeUndefined();
+        expect(updatedCold.pendingInterrupts.map((item) => item.interruptId)).toEqual(['int-c']);
       });
     });
   }

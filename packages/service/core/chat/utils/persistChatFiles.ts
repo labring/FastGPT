@@ -19,13 +19,14 @@ export const persistChatFiles = async ({
   contents,
   variables,
   variableList,
-  interruptAnswers,
+  interactiveFileKeys,
   tx
 }: {
   contents: (UserChatItemType | AIChatItemType)[];
   variables?: Record<string, any>;
   variableList?: VariableItemType[];
-  interruptAnswers?: readonly { payload?: unknown }[];
+  /** 已按卡片 `fileSelect` 字段与会话范围鉴权提取的待转正交互文件 key（避免任意字符串/选项 key 误入转正）。 */
+  interactiveFileKeys?: readonly string[];
   tx?: DbSession;
 }) => {
   const extractFileKeysFromRecord = (record: unknown): string[] => {
@@ -35,8 +36,13 @@ export const persistChatFiles = async ({
       record.forEach((field) => {
         if (isFileValueWithKey(field)) {
           keys.push(field.key);
-        } else if (field && typeof field === 'object' && Array.isArray((field as any).value)) {
-          (field as any).value.forEach((file: unknown) => {
+        } else if (
+          field &&
+          typeof field === 'object' &&
+          'value' in field &&
+          Array.isArray(field.value)
+        ) {
+          field.value.forEach((file: unknown) => {
             if (isFileValueWithKey(file)) {
               keys.push(file.key);
             }
@@ -84,19 +90,9 @@ export const persistChatFiles = async ({
     .flat()
     .filter(Boolean) as string[];
 
-  const interruptAnswerFileKeys: string[] = [];
-  if (interruptAnswers && interruptAnswers.length > 0) {
-    interruptAnswers.forEach((answer) => {
-      if (answer.payload === undefined) return;
-      if (typeof answer.payload === 'string') {
-        try {
-          interruptAnswerFileKeys.push(...extractFileKeysFromRecord(JSON.parse(answer.payload)));
-        } catch {}
-      } else {
-        interruptAnswerFileKeys.push(...extractFileKeysFromRecord(answer.payload));
-      }
-    });
-  }
+  const authorizedInteractiveKeys = (interactiveFileKeys ?? []).filter(
+    (key): key is string => typeof key === 'string' && key.length > 0
+  );
 
   const variableFileKeys: string[] = [];
   if (variables && variableList) {
@@ -115,7 +111,7 @@ export const persistChatFiles = async ({
   }
 
   const allFileKeys = [
-    ...new Set([...contentFileKeys, ...interruptAnswerFileKeys, ...variableFileKeys])
+    ...new Set([...contentFileKeys, ...authorizedInteractiveKeys, ...variableFileKeys])
   ];
 
   if (allFileKeys.length > 0) {

@@ -11,6 +11,7 @@ import type { ClientInteractiveCard } from '@fastgpt/global/core/workflow/templa
 export type AnsweringInterruptRuntimeEntry = {
   readonly entry: PendingInterruptEntry;
   readonly payload?: WorkflowInterruptAnswerPayload;
+  readonly isStructuredAnswer: boolean;
   readonly consumed: boolean;
 };
 
@@ -18,21 +19,23 @@ export type AnsweringInterruptRuntimeEntry = {
 export type AnsweringInterruptInput = {
   entry: PendingInterruptEntry;
   payload?: WorkflowInterruptAnswerPayload;
+  /** 标记该条来自结构化 `interruptAnswers` 或热通道（禁用共享 `props.query` 回退，防止跨分支串读）。 */
+  isStructuredAnswer?: boolean;
 };
 
 /** 叶子交互节点一次性消费返回的命中结果。 */
 export type ConsumedLeafInterrupt = {
   interruptId: string;
   answerPayload?: WorkflowInterruptAnswerPayload;
+  /** 为 true 时严禁回退读取共享 `props.query`，仅旧单卡协议（false）允许兼容回退。 */
+  isStructuredAnswer: boolean;
 };
 
 /** 工作流或子容器因交互节点 / 欠费暂停时向上返回的轻量结果。 */
 export type WorkflowSuspendResult = {
   pendingInterrupts: PendingInterruptEntry[];
-  /** 队首卡片（兼容旧单卡调用方，恒等于 clientCards[0]）。 */
+  /** 队首卡片（用于单卡兼容入口与错误/日志摘要）。 */
   clientCard: ClientInteractiveCard;
-  /** 本次挂起面向客户端展示的全部扁平交互卡片（欠费暂停时仅含 priority=0 卡；普通交互含全部并发 pending 卡）。 */
-  clientCards: ClientInteractiveCard[];
   scopes: Record<string, ScopeCheckpoint>;
 };
 
@@ -73,9 +76,13 @@ export type WorkflowCheckpointContext = {
 
   /**
    * 运行中热唤醒注入：将指定中断对应的 `draftScopes` 分支子树局部迁移至 `resumeReadableScopes`
-   * 并写入 `answeringInterrupts`，使该分支可在同一进程内与运行中的兄弟分支并发续跑。
+   * 并写入 `answeringInterrupts`，同时将同根容器内尚未作答的兄弟中断并入 `initialPendingInterrupts`
+   * 以便容器内层队列正确保留 carryover。
    */
-  registerHotResumeAnswers: (items: readonly AnsweringInterruptInput[]) => void;
+  registerHotResumeAnswers: (
+    items: readonly AnsweringInterruptInput[],
+    siblingPendingInterrupts?: readonly PendingInterruptEntry[]
+  ) => void;
 
   /** 节点正常完成（返回 0 中断）后清理当前作用域及 `${scopePath}/` 后代，不影响兄弟作用域。 */
   clearScope: (targetScope?: string) => void;

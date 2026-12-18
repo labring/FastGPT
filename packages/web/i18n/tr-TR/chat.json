@@ -331,6 +331,8 @@
   "interactive.dock.dock_side": "Yan panele sabitle",
   "interactive.dock.dock_bottom": "Alt panele al",
   "interactive.dock.cancel": "İşlemleri iptal et",
+  "interactive.dock.cancel_confirm_title": "Bekleyen işlemleri iptal et",
+  "interactive.dock.cancel_confirm_content": "İptal edildiğinde çalışan görev durdurulur, bekleyen tüm etkileşimli öğeler temizlenir ve normal sohbet girişi geri yüklenir.",
   "interactive.dock.submit_all": "Tümünü gönder ({{count}})",
   "interactive.dock.submitting": "Gönderiliyor...",
   "interactive.dock.fallback_form": "Form girişi",

@@ -15,6 +15,7 @@ import type {
 } from '@fastgpt/global/core/workflow/checkpoint/type';
 import { sortPendingInterrupts } from './context';
 import type { AnsweringInterruptInput } from './type';
+import { normalizeAndValidateInterruptAnswer } from '../../chat/interactiveCard';
 
 export const WORKFLOW_INTERRUPT_EXPIRED_ERROR =
   'Interactive prompt has expired or already been submitted';
@@ -137,10 +138,15 @@ export class ChatCheckpointService {
         if (!entry) {
           throw new UserError(WORKFLOW_INTERRUPT_EXPIRED_ERROR);
         }
+        const { normalizedPayload } = normalizeAndValidateInterruptAnswer({
+          entry,
+          payload: answer.payload
+        });
         seenIds.add(targetId);
         matched.push({
           entry,
-          payload: answer.payload
+          ...(normalizedPayload !== undefined ? { payload: normalizedPayload } : {}),
+          isStructuredAnswer: true
         });
       }
 

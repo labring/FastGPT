@@ -33,7 +33,10 @@ import {
   mergeResumedAssistantValues
 } from '@fastgpt/global/core/chat/adapt';
 import { getErrText } from '@fastgpt/global/common/error/utils';
-import { applyInteractiveAnswerToPersistedCard } from './interactiveCard';
+import {
+  applyInteractiveAnswerToPersistedCard,
+  extractPersistedUserInputFileKeys
+} from './interactiveCard';
 import type { WorkflowRuntimeSummaryType } from '../workflow/dispatch/type';
 import {
   getPreparedRoundDataIds,
@@ -600,7 +603,14 @@ export const finalizeChatRound = async (props: Props) => {
         contents: processedContent,
         variables,
         variableList,
-        interruptAnswers: props.answeringInterrupts,
+        interactiveFileKeys: extractPersistedUserInputFileKeys({
+          values: aiResponse.value,
+          scope: {
+            ...chatSource,
+            uid: String(outLinkUid || tmbId),
+            chatId
+          }
+        }),
         tx
       });
 
@@ -901,10 +911,18 @@ export const updateInteractiveChat = async ({
       });
 
       await persistChatFiles({
-        contents: [userContent, aiContent],
+        // submit 交互续跑仅更新 AI 卡片（不落库 Human 消息），仅从已落盘且归属当前会话的 fileSelect 表单字段提取待转正文件。
+        contents: [aiContent],
         variables,
         variableList,
-        interruptAnswers: effectiveAnswers,
+        interactiveFileKeys: extractPersistedUserInputFileKeys({
+          values: nextValue,
+          scope: {
+            ...chatSource,
+            uid: String(props.outLinkUid || props.tmbId),
+            chatId
+          }
+        }),
         tx
       });
 

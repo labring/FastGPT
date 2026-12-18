@@ -35,7 +35,7 @@ import { tryStartChatGenerationLease, type ChatGenerationLeaseRecovery } from '.
 import { createChatStopController, delAgentRuntimeStopSign } from '../stop';
 import { checkEntryModeration, markEntryModerationChecked } from '../../plugin/moderation/entry';
 import { persistChatFiles } from './persistChatFiles';
-import { buildTailInteractiveSealPatches } from '../interactiveCard';
+import { buildTailInteractiveSealPatches, formatInterruptAnswersText } from '../interactiveCard';
 import {
   WORKFLOW_INTERRUPT_EXPIRED_ERROR,
   chatCheckpointService
@@ -547,7 +547,8 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
   const shouldResolveCheckpoint = params.resolveInteractiveCheckpoint ?? true;
 
   const runEntryModerationWithStop = async (
-    moderationResponseChatItemId: string
+    moderationResponseChatItemId: string,
+    answeringInterrupts?: readonly AnsweringInterruptInput[]
   ): Promise<{ stopped: boolean }> => {
     const entryStopController = await createChatStopController({
       sourceType: params.sourceType,
@@ -556,9 +557,29 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
     });
     let stopped = false;
     try {
+      // 当本轮以结构化 interruptAnswers 恢复时，确保整批全部答卷（而不仅是 messages 末条文本）均纳入入口审核。
+      const structuredAnswerText = (() => {
+        const structuredItems = answeringInterrupts?.filter((item) => item.isStructuredAnswer);
+        if (structuredItems && structuredItems.length > 0) {
+          return formatInterruptAnswersText(structuredItems);
+        }
+        if (params.interruptAnswers && params.interruptAnswers.length > 0) {
+          return formatInterruptAnswersText(params.interruptAnswers);
+        }
+        return '';
+      })();
+      const moderationQuery = (() => {
+        if (!structuredAnswerText) return params.userContent.value;
+        const alreadyCovered = params.userContent.value.some(
+          (item) => item.text?.content === structuredAnswerText
+        );
+        return alreadyCovered
+          ? params.userContent.value
+          : [...params.userContent.value, { text: { content: structuredAnswerText } }];
+      })();
       try {
         await checkEntryModeration({
-          query: params.userContent.value,
+          query: moderationQuery,
           variables: params.variables,
           signal: entryStopController.stopSignal,
           context: {
@@ -726,7 +747,8 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
       await lease.updateRecovery({ reusePreviousAi: true });
 
       const { stopped: stoppedDuringEntryModeration } = await runEntryModerationWithStop(
-        previousAiItem.dataId
+        previousAiItem.dataId,
+        answeringInterrupts
       );
       if (stoppedDuringEntryModeration) {
         await closeStoppedCheckpointInTx();
@@ -769,8 +791,10 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
       };
     }
 
-    const { stopped: stoppedDuringEntryModeration } =
-      await runEntryModerationWithStop(responseChatItemId);
+    const { stopped: stoppedDuringEntryModeration } = await runEntryModerationWithStop(
+      responseChatItemId,
+      resolvedCheckpoint.kind === 'resume' ? resolvedCheckpoint.answeringInterrupts : undefined
+    );
     if (stoppedDuringEntryModeration) {
       await closeStoppedCheckpointInTx();
       await lease.release();

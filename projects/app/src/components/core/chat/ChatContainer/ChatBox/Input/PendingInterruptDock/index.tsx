@@ -1,13 +1,14 @@
 import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { Box, Button, Flex, IconButton } from '@chakra-ui/react';
+import { useConfirm } from '@fastgpt/web/hooks/useConfirm';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { parseAgentAskArguments } from '@fastgpt/global/core/ai/agent/utils';
 import type { AgentAskQuestion } from '@fastgpt/global/core/ai/agent/type';
 import type { WorkflowInterruptAnswerItem } from '@fastgpt/global/core/workflow/checkpoint/type';
 import type { ClientInteractiveCard } from '@fastgpt/global/core/workflow/template/system/interactive/type';
-import { getInteractiveContinuationMode } from '@fastgpt/global/core/workflow/template/system/interactive/constants';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
+import { getInteractiveFallbackLabelKey } from '../../utils/interactiveCard';
 import {
   FormInputComponent,
   SelectOptionsComponent
@@ -30,6 +31,7 @@ type PendingInterruptDockProps = {
   showDockModeToggle?: boolean;
   submittingIds: ReadonlySet<string>;
   isCancelling: boolean;
+  allowBatchSubmit?: boolean;
   hideAgentAskOptionDescription?: boolean;
   onSubmitCards: (answers: WorkflowInterruptAnswerItem[]) => Promise<void> | void;
   onSubmitAgentAsk: (
@@ -38,21 +40,6 @@ type PendingInterruptDockProps = {
     answers: string[]
   ) => void;
   onCancelAll?: () => Promise<void> | void;
-};
-
-const getCardFallbackLabelKey = (type: ClientInteractiveCard['type']) => {
-  switch (type) {
-    case 'userInput':
-      return 'chat:interactive.dock.fallback_form';
-    case 'userSelect':
-      return 'chat:interactive.dock.fallback_select';
-    case 'paymentPause':
-      return 'chat:interactive.dock.fallback_payment';
-    case 'agentAsk':
-      return 'chat:interactive.dock.fallback_ask';
-    case 'workflowBuilderPreview':
-      return 'chat:interactive.dock.fallback_preview';
-  }
 };
 
 const DockFormCard = React.memo(function DockFormCard({
@@ -136,6 +123,7 @@ const PendingInterruptDock = React.memo(function PendingInterruptDock({
   showDockModeToggle = false,
   submittingIds,
   isCancelling,
+  allowBatchSubmit = true,
   hideAgentAskOptionDescription = false,
   onSubmitCards,
   onSubmitAgentAsk,
@@ -144,6 +132,16 @@ const PendingInterruptDock = React.memo(function PendingInterruptDock({
   const { t } = useSafeTranslation();
   const formValidatorsRef = useRef<Map<string, FormValidator>>(new Map());
   const [isBatchValidating, setIsBatchValidating] = useState(false);
+  const { openConfirm: openCancelConfirm, ConfirmModal: CancelConfirmModal } = useConfirm({
+    type: 'delete',
+    title: t('chat:interactive.dock.cancel_confirm_title'),
+    content: t('chat:interactive.dock.cancel_confirm_content')
+  });
+
+  const handleRequestCancelAll = useCallback(() => {
+    if (!onCancelAll || isCancelling) return;
+    openCancelConfirm({ onConfirm: () => onCancelAll() })();
+  }, [isCancelling, onCancelAll, openCancelConfirm]);
 
   const registerFormValidator = useCallback(
     (interruptId: string, validator: FormValidator | null) => {
@@ -174,11 +172,6 @@ const PendingInterruptDock = React.memo(function PendingInterruptDock({
         (card): card is Extract<ClientInteractiveCard, { type: 'userInput' }> =>
           card.type === 'userInput'
       ),
-    [cards]
-  );
-
-  const hasSubmitModeCard = useMemo(
-    () => cards.some((card) => getInteractiveContinuationMode(card.type) === 'submit'),
     [cards]
   );
 
@@ -229,7 +222,7 @@ const PendingInterruptDock = React.memo(function PendingInterruptDock({
   if (!activeCard) return null;
 
   const getCardLabel = (card: ClientInteractiveCard) =>
-    card.nodeName?.trim() || t(getCardFallbackLabelKey(card.type));
+    card.nodeName?.trim() || t(getInteractiveFallbackLabelKey(card.type));
 
   // 单张 query 模式交互卡在底部展开态保留原有紧凑外观，避免叠套重复外框。
   const isStandaloneQueryComposer =
@@ -243,16 +236,54 @@ const PendingInterruptDock = React.memo(function PendingInterruptDock({
       const parsedAsk = parseAgentAskArguments(activeCard.params.arguments);
       if (!parsedAsk) return null;
       return (
-        <AgentAskComposer
-          key={activeCard.interruptId}
-          questions={parsedAsk.questions}
-          showOptionValue={!hideAgentAskOptionDescription}
-          onSubmit={(answers) => onSubmitAgentAsk(activeCard, parsedAsk.questions, answers)}
-        />
+        <Box w="100%">
+          {onCancelAll && (
+            <Flex justifyContent="flex-end" mb={1.5}>
+              <Button
+                type="button"
+                size="xs"
+                variant="whiteBase"
+                color="myGray.600"
+                _hover={{ color: 'red.600', borderColor: 'red.200', bg: 'red.50' }}
+                isLoading={isCancelling}
+                onClick={handleRequestCancelAll}
+              >
+                {t('chat:interactive.dock.cancel')}
+              </Button>
+            </Flex>
+          )}
+          <AgentAskComposer
+            key={activeCard.interruptId}
+            questions={parsedAsk.questions}
+            showOptionValue={!hideAgentAskOptionDescription}
+            onSubmit={(answers) => onSubmitAgentAsk(activeCard, parsedAsk.questions, answers)}
+          />
+          <CancelConfirmModal />
+        </Box>
       );
     }
 
-    return <WorkflowBuilderPreviewComposer key={activeCard.interruptId} interactive={activeCard} />;
+    return (
+      <Box w="100%">
+        {onCancelAll && (
+          <Flex justifyContent="flex-end" mb={1.5}>
+            <Button
+              type="button"
+              size="xs"
+              variant="whiteBase"
+              color="myGray.600"
+              _hover={{ color: 'red.600', borderColor: 'red.200', bg: 'red.50' }}
+              isLoading={isCancelling}
+              onClick={handleRequestCancelAll}
+            >
+              {t('chat:interactive.dock.cancel')}
+            </Button>
+          </Flex>
+        )}
+        <WorkflowBuilderPreviewComposer key={activeCard.interruptId} interactive={activeCard} />
+        <CancelConfirmModal />
+      </Box>
+    );
   }
 
   const isSideMode = dockMode === 'side';
@@ -294,13 +325,13 @@ const PendingInterruptDock = React.memo(function PendingInterruptDock({
             </MyTooltip>
           </Flex>
           <Flex alignItems="center" gap={1.5} flexShrink={0}>
-            {hasSubmitModeCard && onCancelAll && (
+            {onCancelAll && (
               <Button
                 type="button"
                 size="xs"
                 variant="whiteDanger"
                 isLoading={isCancelling}
-                onClick={() => void onCancelAll()}
+                onClick={handleRequestCancelAll}
               >
                 {t('chat:interactive.dock.cancel')}
               </Button>
@@ -368,7 +399,7 @@ const PendingInterruptDock = React.memo(function PendingInterruptDock({
           </Flex>
 
           <Flex alignItems="center" gap={1.5} flexShrink={0}>
-            {formCards.length >= 2 && (
+            {allowBatchSubmit && formCards.length >= 2 && (
               <Button
                 type="button"
                 size="xs"
@@ -380,7 +411,7 @@ const PendingInterruptDock = React.memo(function PendingInterruptDock({
                 {t('chat:interactive.dock.submit_all', { count: formCards.length })}
               </Button>
             )}
-            {hasSubmitModeCard && onCancelAll && (
+            {onCancelAll && (
               <Button
                 type="button"
                 size="xs"
@@ -388,7 +419,7 @@ const PendingInterruptDock = React.memo(function PendingInterruptDock({
                 color="myGray.600"
                 _hover={{ color: 'red.600', borderColor: 'red.200', bg: 'red.50' }}
                 isLoading={isCancelling}
-                onClick={() => void onCancelAll()}
+                onClick={handleRequestCancelAll}
               >
                 {t('chat:interactive.dock.cancel')}
               </Button>
@@ -578,6 +609,7 @@ const PendingInterruptDock = React.memo(function PendingInterruptDock({
           )}
         </Box>
       </Flex>
+      <CancelConfirmModal />
     </Box>
   );
 });

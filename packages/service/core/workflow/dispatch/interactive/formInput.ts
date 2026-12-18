@@ -225,6 +225,11 @@ export const dispatchFormInput = async (props: Props): Promise<FormInputResponse
       return {};
     }
 
+    // 结构化多中断与热唤醒路径严禁回退读取共享 query，防止缺失载荷时误读兄弟分支答卷。
+    if (consumedInterrupt.isStructuredAnswer) {
+      return {};
+    }
+
     // 兼容旧单卡入口：无独立 answerPayload 时回退从共享 query 解析 JSON。
     const { text } = chatValue2RuntimePrompt(query);
     try {

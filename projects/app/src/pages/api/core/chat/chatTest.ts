@@ -36,7 +36,10 @@ import { UserError } from '@fastgpt/global/common/error/utils';
 import { ChatTestPropsSchema } from '@fastgpt/global/openapi/core/chat/completion/api';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { extractCurrentTraceCarrier } from '@fastgpt/service/common/tracing/client';
-import { exportAuthorizedManifest } from '@fastgpt/service/core/workflow/dispatch/context/file';
+import {
+  exportAuthorizedManifest,
+  stripPrivateFileUrlsForTransport
+} from '@fastgpt/service/core/workflow/dispatch/context/file';
 import {
   createWorkflowStreamResponseContext,
   type WorkflowStreamResponseContext
@@ -272,13 +275,15 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     const epoch = preparedRound.epoch ?? 1;
     const leaseValue = preparedRound.getGenerationLeaseValue?.();
     const leaseRecovery = preparedRound.getGenerationLeaseRecovery?.();
-    const interruptAnswersPayload =
-      preparedRound.answeringInterrupts && preparedRound.answeringInterrupts.length > 0
-        ? preparedRound.answeringInterrupts.map((item) => ({
-            interruptId: item.entry.interruptId,
-            ...(item.payload !== undefined ? { payload: item.payload } : {})
-          }))
-        : undefined;
+    const hasStructuredInterruptAnswers = Boolean(
+      preparedRound.answeringInterrupts?.some((item) => item.isStructuredAnswer)
+    );
+    const interruptAnswersPayload = hasStructuredInterruptAnswers
+      ? preparedRound.answeringInterrupts!.map((item) => ({
+          interruptId: item.entry.interruptId,
+          ...(item.payload !== undefined ? { payload: item.payload } : {})
+        }))
+      : undefined;
     const authorizedFiles = exportAuthorizedManifest({
       query: workflowQuery,
       histories: newHistories,
@@ -292,6 +297,18 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         chatId: runningChatId
       }
     });
+    const authorizedObjectKeys = new Set(
+      authorizedFiles
+        .filter((item) => item.sourceType === 'chatObject')
+        .map((item) => item.objectKey)
+    );
+    const sanitizedInterruptAnswers = interruptAnswersPayload
+      ? stripPrivateFileUrlsForTransport(interruptAnswersPayload, authorizedObjectKeys)
+      : undefined;
+    const effectiveTransportUserQuestion =
+      sanitizedInterruptAnswers && !preparedRound.shouldFinalizePreparedRound
+        ? formatInterruptAnswersAsUserContent(sanitizedInterruptAnswers)
+        : workflowUserQuestion;
 
     const traceCarrier = extractCurrentTraceCarrier();
     const runInput: WorkflowAppTestRunInput = {
@@ -318,7 +335,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       ...(preparedRound.answeringInterrupt
         ? { answeringInterrupt: preparedRound.answeringInterrupt }
         : {}),
-      ...(interruptAnswersPayload ? { interruptAnswers: interruptAnswersPayload } : {}),
+      ...(sanitizedInterruptAnswers ? { interruptAnswers: sanitizedInterruptAnswers } : {}),
       requestContext: {
         ...traceCarrier,
         lang: getLocale(req),
@@ -346,7 +363,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       authorizedFiles,
       maxFileAmount,
       maxBytesPerFile,
-      userContent: toTransportUserContent(workflowUserQuestion, isPlugin),
+      userContent: toTransportUserContent(effectiveTransportUserQuestion, isPlugin),
       ...(chatMessages.length > 0 ? { extraMessages: chatMessages } : {}),
       historyLimit: limit,
       appId: runningSourceId,

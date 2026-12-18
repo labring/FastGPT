@@ -331,6 +331,8 @@
   "interactive.dock.dock_side": "Dock to side panel",
   "interactive.dock.dock_bottom": "Dock to bottom",
   "interactive.dock.cancel": "Cancel actions",
+  "interactive.dock.cancel_confirm_title": "Cancel pending actions",
+  "interactive.dock.cancel_confirm_content": "Canceling will stop any active run, clear all pending interactive items, and restore normal chat input.",
   "interactive.dock.submit_all": "Submit all ({{count}})",
   "interactive.dock.submitting": "Submitting...",
   "interactive.dock.fallback_form": "Form input",

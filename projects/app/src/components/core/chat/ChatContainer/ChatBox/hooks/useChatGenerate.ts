@@ -612,8 +612,7 @@ export const useChatGenerate = ({
               ? {
                   ...state,
                   chatGenerateStatus: ChatGenerateStatusEnum.generating,
-                  hasBeenRead: false,
-                  activeInterrupts: undefined
+                  hasBeenRead: false
                 }
               : state
           );

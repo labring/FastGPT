@@ -30,6 +30,7 @@ import { useMemoizedFn } from 'ahooks';
 import { ChatRecordContext } from '@/web/core/chat/context/chatRecordContext';
 import {
   findActivePendingInteractive,
+  isPendingInteractiveCard,
   parseClientInteractiveCard
 } from '../../ChatContainer/ChatBox/utils/interactiveCard';
 import { getVisibleChatValueTools } from '../../ChatContainer/ChatBox/components/AIChatBubble/utils';
@@ -231,7 +232,7 @@ const AIResponseBox = ({
     const interactive = parseClientInteractiveCard(value.interactive);
     if (
       interactive &&
-      interactive.status === 'pending' &&
+      isPendingInteractiveCard(interactive) &&
       (interactive.type === 'userSelect' ||
         interactive.type === 'userInput' ||
         interactive.type === 'paymentPause')

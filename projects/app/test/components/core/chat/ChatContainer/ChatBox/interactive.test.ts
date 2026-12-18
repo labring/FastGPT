@@ -17,10 +17,7 @@ import {
   resolveInteractiveResponseChatItemId,
   rewriteHistoriesByInteractiveResponse
 } from '@/components/core/chat/ChatContainer/ChatBox/utils/interactive';
-import {
-  findAllActivePendingInteractives,
-  mergeActiveInterruptCards
-} from '@/components/core/chat/ChatContainer/ChatBox/utils/interactiveCard';
+import { findAllActivePendingInteractives } from '@/components/core/chat/ChatContainer/ChatBox/utils/interactiveCard';
 
 const createAiRecord = (
   interactive?: ClientInteractiveCard,
@@ -512,55 +509,6 @@ describe('parallel multi-interrupt card collection and batch rewrite', () => {
     expect(
       findAllActivePendingInteractives([aiRecord]).map((item) => item.card.interruptId)
     ).toEqual(['int-pay']);
-    expect(
-      mergeActiveInterruptCards({
-        histories: [createAiRecord(formA)],
-        initInterrupts: [payCard]
-      }).map((card) => card.interruptId)
-    ).toEqual(['int-pay']);
-  });
-
-  it('merges init activeInterrupts without resurrecting closed, non-tail, or Human-followed cards', () => {
-    const cardA = createUserInputInteractive({ interruptId: 'int-a' });
-    const cardB = createUserSelectInteractive({ interruptId: 'int-b' });
-    const closedA = applyClientInteractiveAnswer(cardA, { name: 'Alice' });
-
-    // 热态刷新场景：chatRecords 仅含已提交的 A，init 快照仍带 A+B 时，仅保留未决的 B
-    expect(
-      mergeActiveInterruptCards({
-        histories: [createAiRecord(closedA)],
-        initInterrupts: [cardA, cardB]
-      }).map((card) => card.interruptId)
-    ).toEqual(['int-b']);
-
-    // 本地乐观关闭 ID 立即生效
-    expect(
-      mergeActiveInterruptCards({
-        histories: [createAiRecord(cardA)],
-        initInterrupts: [cardA, cardB],
-        locallyClosedIds: new Set(['int-a'])
-      }).map((card) => card.interruptId)
-    ).toEqual(['int-b']);
-
-    // 末尾已是 Human 回复（新轮次已发出）时，不复活陈旧 init 卡片
-    expect(
-      mergeActiveInterruptCards({
-        histories: [createAiRecord(cardA), createHumanRecord()],
-        initInterrupts: [cardA]
-      })
-    ).toEqual([]);
-
-    // 非末尾历史轮次的旧卡不复活
-    expect(
-      mergeActiveInterruptCards({
-        histories: [
-          createAiRecord(cardA, { dataId: 'ai-old' }),
-          createHumanRecord(),
-          createAiRecord(undefined, { dataId: 'ai-new' })
-        ],
-        initInterrupts: [cardA]
-      })
-    ).toEqual([]);
   });
 
   it('batch-rewrites multiple submitted cards via interruptAnswers on cold chatTest resume', () => {

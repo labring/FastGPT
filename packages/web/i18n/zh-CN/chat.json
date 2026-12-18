@@ -331,6 +331,8 @@
   "interactive.dock.dock_side": "切至右侧面板",
   "interactive.dock.dock_bottom": "切回底部面板",
   "interactive.dock.cancel": "放弃交互",
+  "interactive.dock.cancel_confirm_title": "确认放弃当前交互",
+  "interactive.dock.cancel_confirm_content": "放弃后将停止当前运行中的任务并清空所有待处理交互，恢复普通对话输入。",
   "interactive.dock.submit_all": "全部提交 ({{count}})",
   "interactive.dock.submitting": "提交中...",
   "interactive.dock.fallback_form": "表单填报",

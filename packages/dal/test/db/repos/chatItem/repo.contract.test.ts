@@ -1648,6 +1648,17 @@ describe('ChatItemRepository behavioral contract suite', () => {
           })
         ).toBe(true);
 
+        // 重复触发同状态更新时 $elemMatch 不命中，返回 false 且不误增乐观并发版本
+        expect(
+          await repo.updateInteractiveCardStatus({
+            ...chatScope,
+            aiChatItemDataId: 'r2',
+            interruptIds: ['int-1'],
+            fromStatus: 'pending',
+            toStatus: 'submitted'
+          })
+        ).toBe(false);
+
         const afterStatus = await repo.findLatestActiveInteractiveTail(chatScope);
         expect(afterStatus?._id).toBe(a2._id);
         expect(afterStatus?.value?.[0]).toMatchObject({
@@ -1687,7 +1698,8 @@ describe('ChatItemRepository behavioral contract suite', () => {
           dataId: 'r2'
         });
         expect(afterPatch?.value).toEqual([{ text: { content: 'wait' } }]);
-        expect(afterPatch?.version).toBe(0);
+        // updateInteractiveCardStatus(pending -> submitted) 已原子递增 __v 至 1，防并发覆写
+        expect(afterPatch?.version).toBe(1);
 
         // updateInteractiveAiItem 仅写入传入字段，并严格校验乐观并发版本
         expect(
@@ -1707,13 +1719,13 @@ describe('ChatItemRepository behavioral contract suite', () => {
         });
         expect(afterInteractive?.durationSeconds).toBe(3.5);
         expect(afterInteractive?.citeCollectionIds).toEqual(['col-a']);
-        expect(afterInteractive?.version).toBe(1);
+        expect(afterInteractive?.version).toBe(2);
 
         // 过期版本写入返回 false 且不覆盖已提交值
         expect(
           await repo.updateInteractiveAiItem({
             id: a2._id,
-            expectedVersion: 0,
+            expectedVersion: 1,
             data: {
               value: [{ text: { content: 'stale-overwrite' } }],
               durationSeconds: 99
@@ -1732,7 +1744,7 @@ describe('ChatItemRepository behavioral contract suite', () => {
         expect(
           await repo.updateInteractiveAiItem({
             id: a2._id,
-            expectedVersion: 1,
+            expectedVersion: 2,
             data: {
               value: [{ text: { content: 'after-delete' } }],
               durationSeconds: 5

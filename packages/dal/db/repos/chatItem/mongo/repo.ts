@@ -1470,10 +1470,17 @@ export class MongoChatItemRepository
       {
         ...scopeFilter,
         dataId: aiChatItemDataId,
-        obj: ChatRoleEnum.AI
+        obj: ChatRoleEnum.AI,
+        value: {
+          $elemMatch: {
+            'interactive.interruptId': { $in: uniqueInterruptIds },
+            'interactive.status': parsed.fromStatus
+          }
+        }
       },
       {
-        $set: { 'value.$[card].interactive.status': parsed.toStatus }
+        $set: { 'value.$[card].interactive.status': parsed.toStatus },
+        ...(parsed.toStatus !== parsed.fromStatus ? { $inc: { __v: 1 } } : {})
       },
       {
         ...txOpts,

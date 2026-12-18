@@ -127,7 +127,6 @@ export const useChatTest = ({
         chatId,
         chatGenerateStatus: isSameChat ? prev.chatGenerateStatus : undefined,
         hasBeenRead: isSameChat ? prev.hasBeenRead : undefined,
-        activeInterrupts: isSameChat ? prev.activeInterrupts : undefined,
         app: {
           chatConfig,
           name: appDetail.name,
@@ -170,8 +169,7 @@ export const useChatTest = ({
         chatId: res.chatId || chatId,
         title: res.title,
         chatGenerateStatus: res.chatGenerateStatus,
-        hasBeenRead: res.hasBeenRead,
-        activeInterrupts: res.activeInterrupts
+        hasBeenRead: res.hasBeenRead
       }));
     },
     {

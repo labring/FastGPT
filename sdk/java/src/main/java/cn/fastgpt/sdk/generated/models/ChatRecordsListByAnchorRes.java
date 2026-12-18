@@ -572,7 +572,7 @@ public final class ChatRecordsListByAnchorRes {
 
     /**
      * 评分类型
-     * Allowed values: "embedding", "fullText", "reRank", "rrf".
+     * Allowed values: "embedding", "fullText", "reRank", "rrf", "unknown".
      */
     @JsonProperty("type")
     public String type() {
@@ -762,7 +762,7 @@ public final class ChatRecordsListByAnchorRes {
 
     /**
      * 索引状态，字段缺失表示已索引的历史数据
-     * Allowed values: "indexing", "indexed", "error", "rebuildIndexPending", "rebuildIndexRunning", "rebuildIndexFailed", "rebuildSynonymPending", "rebuildSynonymRunning", "rebuildSynonymFailed".
+     * Allowed values: "indexing", "indexed", "error", "rebuildIndexPending", "rebuildIndexRunning", "rebuildIndexFailed", "rebuildSynonymPending", "rebuildSynonymRunning", "rebuildSynonymFailed", "unknown".
      */
     @JsonProperty("indexStatus")
     public String indexStatus() {
@@ -878,7 +878,7 @@ public final class ChatRecordsListByAnchorRes {
 
     /**
      * 评分类型
-     * Allowed values: "embedding", "fullText", "reRank", "rrf".
+     * Allowed values: "embedding", "fullText", "reRank", "rrf", "unknown".
      */
     @JsonProperty("type")
     public String type() {
@@ -1396,7 +1396,7 @@ public final class ChatRecordsListByAnchorRes {
 
     /**
      * 评分类型
-     * Allowed values: "embedding", "fullText", "reRank", "rrf".
+     * Allowed values: "embedding", "fullText", "reRank", "rrf", "unknown".
      */
     @JsonProperty("type")
     public String type() {
@@ -1586,7 +1586,7 @@ public final class ChatRecordsListByAnchorRes {
 
     /**
      * 索引状态，字段缺失表示已索引的历史数据
-     * Allowed values: "indexing", "indexed", "error", "rebuildIndexPending", "rebuildIndexRunning", "rebuildIndexFailed", "rebuildSynonymPending", "rebuildSynonymRunning", "rebuildSynonymFailed".
+     * Allowed values: "indexing", "indexed", "error", "rebuildIndexPending", "rebuildIndexRunning", "rebuildIndexFailed", "rebuildSynonymPending", "rebuildSynonymRunning", "rebuildSynonymFailed", "unknown".
      */
     @JsonProperty("indexStatus")
     public String indexStatus() {
@@ -1702,7 +1702,7 @@ public final class ChatRecordsListByAnchorRes {
 
     /**
      * 评分类型
-     * Allowed values: "embedding", "fullText", "reRank", "rrf".
+     * Allowed values: "embedding", "fullText", "reRank", "rrf", "unknown".
      */
     @JsonProperty("type")
     public String type() {
@@ -8684,7 +8684,7 @@ public final class ChatRecordsListByAnchorRes {
 
     /**
      * 评分类型
-     * Allowed values: "embedding", "fullText", "reRank", "rrf".
+     * Allowed values: "embedding", "fullText", "reRank", "rrf", "unknown".
      */
     @JsonProperty("type")
     public String type() {
@@ -8874,7 +8874,7 @@ public final class ChatRecordsListByAnchorRes {
 
     /**
      * 索引状态，字段缺失表示已索引的历史数据
-     * Allowed values: "indexing", "indexed", "error", "rebuildIndexPending", "rebuildIndexRunning", "rebuildIndexFailed", "rebuildSynonymPending", "rebuildSynonymRunning", "rebuildSynonymFailed".
+     * Allowed values: "indexing", "indexed", "error", "rebuildIndexPending", "rebuildIndexRunning", "rebuildIndexFailed", "rebuildSynonymPending", "rebuildSynonymRunning", "rebuildSynonymFailed", "unknown".
      */
     @JsonProperty("indexStatus")
     public String indexStatus() {
@@ -8990,7 +8990,7 @@ public final class ChatRecordsListByAnchorRes {
 
     /**
      * 评分类型
-     * Allowed values: "embedding", "fullText", "reRank", "rrf".
+     * Allowed values: "embedding", "fullText", "reRank", "rrf", "unknown".
      */
     @JsonProperty("type")
     public String type() {
@@ -9271,7 +9271,7 @@ public final class ChatRecordsListByAnchorRes {
 
     /**
      * 评分类型
-     * Allowed values: "embedding", "fullText", "reRank", "rrf".
+     * Allowed values: "embedding", "fullText", "reRank", "rrf", "unknown".
      */
     @JsonProperty("type")
     public String type() {
@@ -9461,7 +9461,7 @@ public final class ChatRecordsListByAnchorRes {
 
     /**
      * 索引状态，字段缺失表示已索引的历史数据
-     * Allowed values: "indexing", "indexed", "error", "rebuildIndexPending", "rebuildIndexRunning", "rebuildIndexFailed", "rebuildSynonymPending", "rebuildSynonymRunning", "rebuildSynonymFailed".
+     * Allowed values: "indexing", "indexed", "error", "rebuildIndexPending", "rebuildIndexRunning", "rebuildIndexFailed", "rebuildSynonymPending", "rebuildSynonymRunning", "rebuildSynonymFailed", "unknown".
      */
     @JsonProperty("indexStatus")
     public String indexStatus() {
@@ -9577,7 +9577,7 @@ public final class ChatRecordsListByAnchorRes {
 
     /**
      * 评分类型
-     * Allowed values: "embedding", "fullText", "reRank", "rrf".
+     * Allowed values: "embedding", "fullText", "reRank", "rrf", "unknown".
      */
     @JsonProperty("type")
     public String type() {
@@ -11121,7 +11121,7 @@ public final class ChatRecordsListByAnchorRes {
 
     /**
      * 评分类型
-     * Allowed values: "embedding", "fullText", "reRank", "rrf".
+     * Allowed values: "embedding", "fullText", "reRank", "rrf", "unknown".
      */
     @JsonProperty("type")
     public String type() {
@@ -11311,7 +11311,7 @@ public final class ChatRecordsListByAnchorRes {
 
     /**
      * 索引状态，字段缺失表示已索引的历史数据
-     * Allowed values: "indexing", "indexed", "error", "rebuildIndexPending", "rebuildIndexRunning", "rebuildIndexFailed", "rebuildSynonymPending", "rebuildSynonymRunning", "rebuildSynonymFailed".
+     * Allowed values: "indexing", "indexed", "error", "rebuildIndexPending", "rebuildIndexRunning", "rebuildIndexFailed", "rebuildSynonymPending", "rebuildSynonymRunning", "rebuildSynonymFailed", "unknown".
      */
     @JsonProperty("indexStatus")
     public String indexStatus() {
@@ -11427,7 +11427,7 @@ public final class ChatRecordsListByAnchorRes {
 
     /**
      * 评分类型
-     * Allowed values: "embedding", "fullText", "reRank", "rrf".
+     * Allowed values: "embedding", "fullText", "reRank", "rrf", "unknown".
      */
     @JsonProperty("type")
     public String type() {

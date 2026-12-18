@@ -80,6 +80,12 @@ const createFakeRepo = (
   deleteByChat: vi.fn().mockResolvedValue(1),
   deleteByChats: vi.fn().mockResolvedValue(1),
   deleteBySource: vi.fn().mockResolvedValue(1),
+  initActiveRun: vi.fn().mockResolvedValue(undefined),
+  registerActiveRunInterrupt: vi.fn().mockResolvedValue(true),
+  enqueueActiveRunAnswers: vi.fn().mockResolvedValue({ status: 'not_running' }),
+  ackQueuedAnswers: vi.fn().mockResolvedValue(0),
+  trySealActiveRun: vi.fn().mockResolvedValue({ status: 'sealed' }),
+  clearActiveRun: vi.fn().mockResolvedValue(undefined),
   ...overrides
 });
 
@@ -148,7 +154,8 @@ describe('createWorkflowCheckpointContext', () => {
     expect(leafCtx.consumeLeafInterrupt('userInput', 'select1')).toBeUndefined();
     expect(leafCtx.consumeLeafInterrupt('userSelect', 'other')).toBeUndefined();
     expect(leafCtx.consumeLeafInterrupt('userSelect', 'select1')).toEqual({
-      interruptId: 'int-loop-select'
+      interruptId: 'int-loop-select',
+      isStructuredAnswer: false
     });
     expect(leafCtx.consumeLeafInterrupt('userSelect', 'select1')).toBeUndefined();
 
@@ -209,12 +216,14 @@ describe('createWorkflowCheckpointContext', () => {
 
     expect(formACtx.consumeLeafInterrupt('userInput', 'formA')).toEqual({
       interruptId: 'int-a',
-      answerPayload: { name: 'Alice' }
+      answerPayload: { name: 'Alice' },
+      isStructuredAnswer: false
     });
     expect(formACtx.consumeLeafInterrupt('userInput', 'formA')).toBeUndefined();
     expect(selectBCtx.consumeLeafInterrupt('userSelect', 'selectB')).toEqual({
       interruptId: 'int-b',
-      answerPayload: 'V1'
+      answerPayload: 'V1',
+      isStructuredAnswer: false
     });
 
     // Hot branch registration migrates only target subtree from draftScopes -> resumeReadableScopes
@@ -252,8 +261,26 @@ describe('createWorkflowCheckpointContext', () => {
       freshCtx.forkScope('branch2').forkScope('inner').consumeLeafInterrupt('userSelect', 'inner')
     ).toEqual({
       interruptId: 'hot-2',
-      answerPayload: 'HotVal'
+      answerPayload: 'HotVal',
+      isStructuredAnswer: true
     });
+    // 已消费条目不再被 isOnResumePath 命中，且次波 registerHotResumeAnswers 会清理前波已消费条目
+    expect(freshCtx.forkScope('branch2').isOnResumePath()).toBe(false);
+    freshCtx.registerHotResumeAnswers([
+      {
+        entry: makeInterrupt({
+          interruptId: 'hot-3',
+          scopePath: 'root/branch1',
+          rootEntryNodeId: 'branch1',
+          sourceNodeId: 'branch1'
+        }),
+        payload: 'Wave2'
+      }
+    ]);
+    expect(freshCtx.answeringInterrupts.has('hot-2')).toBe(false);
+    expect(freshCtx.answeringInterrupts.has('hot-3')).toBe(true);
+    expect(freshCtx.forkScope('branch1').isOnResumePath()).toBe(true);
+    expect(freshCtx.forkScope('branch2').isOnResumePath()).toBe(false);
   });
 });
 
@@ -318,8 +345,8 @@ describe('ChatCheckpointService', () => {
       checkpoint: active,
       answeringInterrupt: biz2,
       answeringInterrupts: [
-        { entry: biz2, payload: 'opt2' },
-        { entry: biz1, payload: 'opt1' }
+        { entry: biz2, payload: 'opt2', isStructuredAnswer: true },
+        { entry: biz1, payload: 'opt1', isStructuredAnswer: true }
       ]
     });
     await expect(

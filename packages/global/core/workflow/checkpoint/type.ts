@@ -99,3 +99,6 @@ export const DebugCheckpointSchema = z.object({
   debugResumeNodeIds: z.array(z.string()).optional()
 });
 export type DebugCheckpoint = z.infer<typeof DebugCheckpointSchema>;
+
+/** 编辑器草稿调试会话（chatTest）热通道已关闭时，拒绝在服务端用已发布版冷恢复，通知客户端回退草稿续跑。 */
+export const CHAT_TEST_DRAFT_RESUME_REQUIRED_ERROR = 'chat_test_draft_resume_required';

@@ -39,6 +39,7 @@ import { getChatHistoryStatus } from '@/web/core/chat/history/api';
 type FinishChatGenerateStatus = (params: {
   status: ChatGenerateStatusEnum;
   finishedInActiveChat: boolean;
+  fromResume?: boolean;
   targetChatTarget?: ResolvedChatAuthTargetInput;
   targetSourceKey?: string;
   targetChatId?: string;
@@ -64,6 +65,12 @@ type UseChatResumeProps = {
   finishChatGenerateStatus: FinishChatGenerateStatus;
   onResumeStart?: () => void;
   onChatGeneratingConflictRecovered?: () => void;
+  onResumeSettled?: (outcome: {
+    finalStatus: ChatGenerateStatusEnum;
+    sourceKey: string;
+    chatId: string;
+    completedRecords?: ChatSiteItemType[];
+  }) => void;
 };
 
 const isResumeLifecycleAbort = (reason: unknown) => {
@@ -114,7 +121,8 @@ export const useChatResume = ({
   scrollToBottom,
   finishChatGenerateStatus,
   onResumeStart,
-  onChatGeneratingConflictRecovered
+  onChatGeneratingConflictRecovered,
+  onResumeSettled
 }: UseChatResumeProps) => {
   const { t } = useTranslation();
   const { toast } = useToast();
@@ -138,6 +146,7 @@ export const useChatResume = ({
   const isChatting = isChattingProp ?? chatBoxIsChatting;
   const isChattingRef = useLatest(isChatting);
   const onResumeStartRef = useLatest(onResumeStart);
+  const onResumeSettledRef = useLatest(onResumeSettled);
   const documentVisibility = useDocumentVisibility();
   const resumeStatusCheckingRef = useRef(false);
   const explicitResumeRequestedRef = useRef(false);
@@ -324,6 +333,7 @@ export const useChatResume = ({
     scrollToBottom('auto');
     scrollToBottom('auto', 100);
     let resumeFinalStatus = ChatGenerateStatusEnum.done;
+    let settledCompletedRecords: ChatSiteItemType[] | undefined;
     let hasPreparedResumeAiRecord = false;
     let hasReceivedResumeOutput = false;
     let hasStartedResumeStream = false;
@@ -564,6 +574,7 @@ export const useChatResume = ({
               status: ChatStatusEnum.finish
             })
           );
+          settledCompletedRecords = completedRecords;
           // 断流期间若服务端已完成且审核拦截了子 Agent，需同步撤回断流前缓存在本地的实时轨迹。
           for (const record of completedRecords) {
             if (record.obj !== ChatRoleEnum.AI || !Array.isArray(record.value)) continue;
@@ -651,10 +662,19 @@ export const useChatResume = ({
         finishChatGenerateStatus({
           status: resumeFinalStatus,
           finishedInActiveChat,
+          fromResume: true,
           targetChatTarget: resumeForChatTarget,
           targetSourceKey: resumeForSourceKey,
           targetChatId: resumeForChatId
         });
+        if (finishedInActiveChat) {
+          onResumeSettledRef.current?.({
+            finalStatus: resumeFinalStatus,
+            sourceKey: resumeForSourceKey,
+            chatId: resumeForChatId,
+            completedRecords: settledCompletedRecords
+          });
+        }
       }
     })();
     activeResumePromiseRef.current = resumeStreamPromise;

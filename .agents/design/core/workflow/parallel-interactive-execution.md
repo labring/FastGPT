@@ -1,6 +1,6 @@
 # 工作流多分支并发交互与热冷双态并行执行设计方案
 
-> 状态：定稿实施中（单 PR、3 层 Commit 交付，基于 `upstream/main` `70470d6dff` 及 `#9034` Run 级 BullMQ 底座）
+> 状态：已落地 Final-State A（DB 单真相源 Durable Inbox + 0-状态 Redis 门铃 + 前端纯 `chatRecords` 派生）
 >
 > 关联文档：[交互断点深度重构设计](./interactive-checkpoint-refactor.md)、[对话停止架构设计](../chat/stop.md)、[工作流 Runtime 逻辑](./runtime.md)
 
@@ -17,11 +17,11 @@
 3. **交互答案耦合共享 `props.query` 与旧版断点缺少版本防漂移**：[formInput.ts](../../../packages/service/core/workflow/dispatch/interactive/formInput.ts) 与 [userSelect.ts](../../../packages/service/core/workflow/dispatch/interactive/userSelect.ts) 直接解析共享 `props.query`，无法同时消费多个分支各自的答卷；`chat_checkpoints` 未记录 `appVersionId`，画布改版后陈年断点可能命中已变动的节点结构。
 4. **前端交互渲染割裂且与气泡流式输出打架**：`agentAsk` / `workflowBuilderPreview` 已抽至 [ChatBox](../../../projects/app/src/components/core/chat/ChatContainer/ChatBox/index.tsx) 底部 Composer，而 `userInput` / `userSelect` / `paymentPause` 仍嵌在 [AIResponseBox](../../../projects/app/src/components/core/chat/components/AIResponseBox/index.tsx) 气泡内，靠 [findActivePendingInteractive](../../../projects/app/src/components/core/chat/ChatContainer/ChatBox/utils/interactiveCard.ts) 反扫末尾消息猜唯一待办卡；并行流式吐字与多卡并发时会导致表单被顶出屏幕、滚动抖动和 `react-hook-form` 状态冲突。
 
-### 1.2 核心架构选型（为什么不做节点级 MQ）
+### 1.2 核心架构选型（为什么不做节点级 MQ，也不在 Redis 维护双真相源状态机）
 
-对标 Dify、LangGraph、n8n 与 Restate/DBOS 后，确认**不做全节点 Node-per-Job MQ**（避免 18 类纯内存轻节点每跳增加 10–50ms 序列化/队列延迟），采用：
+对标 Dify、LangGraph、n8n、Temporal/Restate 与 DBOS 后，确认**不做全节点 Node-per-Job MQ**（避免纯内存轻节点每跳增加 10–50ms 序列化/队列延迟），也不在 Redis 维护多键 Lua 控制面状态机（消除 Redis 故障/应答丢失时的双真相源脑裂），采用：
 
-> **「Run 级 BullMQ 跨机扩展 + 进程内 `<1ms` DAG 并发 + 热冷双态交互并行 + 前端动静分离 `PendingInterruptDock`」**
+> **「Run 级 BullMQ 跨机扩展 + 进程内 `<1ms` DAG 并发 + DB 单真相源 Durable Inbox + 0-状态 Redis 门铃 + 前端纯 `chatRecords` 派生 `PendingInterruptDock`」**
 
 ### 1.3 明确不做（Out of Scope）
 
@@ -32,7 +32,7 @@
 
 ---
 
-## 二、总体架构与 3 层 Commit 切分
+## 二、总体架构与 3 层切分
 
 ```mermaid
 flowchart TD
@@ -41,26 +41,25 @@ flowchart TD
     Client -->|"放弃未决交互"| CancelApi["POST /api/core/chat/interrupt/cancel"]
     Client <-->|"SSE 实时流 / 断线续流"| ResumeApi["GET /api/core/chat/resume (WorkflowStreamMux)"]
 
-    SubmitApi -->|"Lua 原子路由: RUNNING -> 热唤醒"| CmdChannel["Redis wf:cmd:runId + wf:int:runId:cmds"]
-    SubmitApi -->|"Lua 原子路由: PAUSED -> 冷唤醒"| RealtimeQ["BullMQ: workflowRealtime"]
+    SubmitApi -->|"单文档 version CAS 写 activeRun.queuedAnswers"| DB["MongoDB: chat_checkpoints / chatitems"]
+    SubmitApi -.->|"0-状态 fire-and-forget 门铃"| Doorbell["Redis Pub/Sub wf:cmd:runId"]
+    SubmitApi -->|"activeRun 已封口/无在途运行 -> 冷唤醒"| RealtimeQ["BullMQ: workflowRealtime"]
     Completions --> RealtimeQ
 
     RealtimeQ --> Worker["WorkflowQueue (进程内并发 + 多 interruptId 映射)"]
-    CmdChannel -->|"hotResumeWakeupPromise 原地唤醒"| Worker
-    Worker -->|"命中交互立刻早推卡"| StreamRedis["Stream Redis (wf:stream:runId:epoch)"]
+    Doorbell -.->|"毫秒级唤醒 (+ 1000ms 本地兜底定时器)"| Worker
+    Worker <-->|"单文档 CAS 登记/消费/封口 activeRun"| DB
+    Worker -->|"命中交互立刻早推卡 & 热答卷实时回推 submitted 卡"| StreamRedis["Stream Redis (wf:stream:runId:epoch)"]
     StreamRedis <--> ResumeApi
-    Worker -->|"全分支静止 -> Lua 切 CLOSING -> 落盘释租"| DB["MongoDB: chat_checkpoints / chatitems"]
 ```
 
-PR 内严格按 3 个清晰 Commit 递进落地：
-
-1. **Commit 1 — 后端多中断契约与冷态并发恢复**
-2. **Commit 2 — 后端热冷双态引擎（早推卡 + Redis Lua 栅栏 + 原地热唤醒）**
-3. **Commit 3 — 前端 UI 动静分离（统一 `PendingInterruptDock` + 气泡纯只读化）**
+1. **后端多中断契约与冷态并发恢复**
+2. **后端热冷双态引擎（DB 单真相源 Durable Inbox + 0-状态 Redis 门铃 + 原地热唤醒）**
+3. **前端 UI 动静分离（统一 `PendingInterruptDock` + 气泡纯只读化 + 纯 `chatRecords` 派生）**
 
 ---
 
-## 三、Commit 1：后端多中断契约与冷态并发恢复
+## 三、后端多中断契约与冷态并发恢复
 
 ### 3.1 共享类型与持久化演进（纯向后兼容只增字段）
 
@@ -68,127 +67,100 @@ PR 内严格按 3 个清晰 Commit 递进落地：
    - 新增可选展示字段 `nodeName?: string`（用于在 Dock 多卡 Tab 与气泡胶囊上标识来源节点）。
    - 新增结构化答卷契约：
      - `WorkflowInterruptAnswerPayloadSchema = z.union([z.string(), z.record(z.string(), z.unknown())])`
-     - `WorkflowInterruptAnswerItemSchema = z.object({ interruptId: z.string().min(1), payload: WorkflowInterruptAnswerPayloadSchema })`
+     - `WorkflowInterruptAnswerItemSchema = z.object({ interruptId: z.string().min(1), payload: WorkflowInterruptAnswerPayloadSchema.optional() })`
 2. **`ClientInteractiveCard` / `PersistedInteractiveCard`**（`packages/global/core/workflow/template/system/interactive/type.ts`）：
    - `ClientInteractiveCardMetaShape` 新增可选 `nodeName?: string`；`buildClientInteractiveCardFromInterrupt` 与 `buildPersistedInteractiveCardFromInterrupt` 自动透传 `entry.nodeName`。
 3. **`chat_checkpoints` 仓储**（`packages/dal/db/repos/chatCheckpoint/`）：
-   - `ChatCheckpointDomainReadSchema` / `UpsertChatCheckpointWriteSchema` / `ChatCheckpointMongoSchema` 新增可选字段 `appVersionId?: string`（老文档为 `undefined`，零迁移成本）；
-   - `chatCheckpointService.resolveForResume` / `resolveMultipleForResume` 在同时存在 `active.appVersionId` 与当前 `expectedAppVersionId` 且两者不等时，抛出明确 `UserError(WORKFLOW_INTERRUPT_VERSION_CHANGED_ERROR)`，防长期不交互后画布改版导致的陈年断点漂移。
+   - 新增可选字段 `appVersionId?: string`、`version?: number`、`activeRun?: ChatCheckpointActiveRun`（均兼容老文档缺省值，复用既有唯一索引 `fg_chat_ckpt_chat_u`，零新增索引）；
+   - `chatCheckpointService.resolveForResume` 在同时存在 `active.appVersionId` 与当前 `expectedAppVersionId` 且两者不等时抛出明确 `UserError(WORKFLOW_INTERRUPT_VERSION_CHANGED_ERROR)`，防止画布改版导致陈年断点漂移。
 4. **`wf:input:{runId}` 传输载荷**（`packages/dal/redis/workflow/runPayload.ts`）：
-   - `workflowRunInputCommonFields` 新增可选 `interruptAnswers?: WorkflowInterruptAnswerItem[]`（同步保留 `answeringInterrupt` 兼容旧单卡路径与滚动升级），并在 `sanitizeWorkflowRunInputForTransport` 中对 `interruptAnswers` 执行私有文件 URL 剥离。
+   - `workflowRunInputCommonFields` 新增可选 `interruptAnswers?: WorkflowInterruptAnswerItem[]`（保留 `answeringInterrupt` 兼容旧单卡路径与滚动升级；`formatInterruptAnswersAsUserContent` 对单卡 `{ value }` 选择载荷解包纯文本保障单卡双向兼容；多卡批量提交场景滚动升级遵循 **Worker 先于 API 发布**顺序），并在传输前对 `interruptAnswers` 执行私有文件 URL 剥离与授权清单校验。
 
 ### 3.2 运行时多中断上下文与引擎冷恢复
 
 1. **`WorkflowCheckpointContext`**（`packages/service/core/workflow/checkpoint/context.ts` & `type.ts`）：
-   - 内部状态由单 `answeringInterrupt` + `answeringConsumed` 升级为 `answeringInterrupts: Map<string /* interruptId */, AnsweringInterruptState>`（每个条目含 `{ entry, payload?, consumed }`），同时保留 `answeringInterrupt` getter（指向首个未消费项/首项）以向后兼容单卡调用方；
+   - 内部状态由单 `answeringInterrupt` 升级为 `answeringInterrupts: Map<string, AnsweringInterruptState>`（每个条目含 `{ entry, payload?, isStructuredAnswer?, consumed }`），同时保留 `answeringInterrupt` getter 兼容单卡调用方；
    - `isOnResumePath()` 只要当前 `scopePath` 位于 `answeringInterrupts` 中任意一条的祖先或自身路径即返回 `true`；
-   - `consumeLeafInterrupt(expectedType, nodeId)` 精确匹配当前 `scopePath` + `sourceNodeId` + `prompt.type` 的未消费条目，标记 `consumed = true`，并返回 `{ interruptId, answerPayload }`；
-   - 新增运行时方法 `registerHotResumeAnswers(items)`（供 Commit 2 原地热唤醒使用，将 `draftScopes` 中对应根分支子树迁移到 `resumeReadableScopes` 并写入 `answeringInterrupts`）。
+   - `consumeLeafInterrupt(expectedType, nodeId)` 精确匹配当前 `scopePath` + `sourceNodeId` + `prompt.type` 的未消费条目，标记 `consumed = true`，并返回 `{ interruptId, answerPayload, isStructuredAnswer }`（结构化恢复下缺省 payload 严禁回退读取共享 `props.query` 串味）；
+   - 新增 `registerHotResumeAnswers(items, siblingPendingInterrupts)` 供运行期原地热唤醒，将对应根分支子树从 `draftScopes` 迁移到 `resumeReadableScopes` 并保留未决兄弟中断。
 2. **叶子与容器消费者**：
-   - `formInput.ts` / `userSelect.ts` 优先消费 `consumedInterrupt.answerPayload`（对象或字符串），仅当 `answerPayload === undefined` 时回退解析 `props.query`（100% 兼容 `/v1`、`/v2` 旧单卡提交）；
+   - `formInput.ts` / `userSelect.ts` 优先消费 `consumedInterrupt.answerPayload`，仅非结构化旧入口回退解析 `props.query`；
    - `agent/index.ts` 并行暂停工具列表匹配支持命中 `answeringInterrupts` 集合；
-   - `WorkflowQueue.restoreFromDagCursor()` 遍历 `priorDagCursor.pausedNodes`，凡匹配 `answeringInterrupts` 任意一项的暂停节点全部进入 `dispatchedPausedNodes` + `resumedNodeIds`，**启动时一次性全部投入 `activeRunQueue` 并发执行**；
-   - `WorkflowQueue.finalizeSuspension()`：
-     - `WorkflowSuspendResult` 新增 `clientCards: ClientInteractiveCard[]`（保留 `clientCard = clientCards[0]` 兼容旧调用方）；
-     - 除已提前发出的卡片外，为 `finalInterrupts` 中全部平级待处理中断（遇 `priority === 0` 欠费暂停时仅优先呈现欠费卡）生成扁平 `ClientInteractiveCard` 并挂载到 `chatAssistantResponse`（按 `interruptId` 去重，绝不重复挂载）；
-     - `updateInteractiveChat` / `syncChatCheckpointInTx` 升级为按 `answeredInterrupts` 批量更新已提交卡片状态（`pending → submitted`，回填表单/选择值，移除已续费 `paymentPause` 卡），保留剩余未回答兄弟卡片仍为 `pending`。
+   - `WorkflowQueue.restoreFromDagCursor()` 将匹配 `answeringInterrupts` 任意一项的暂停节点一次性全部投入 `activeRunQueue` 并发执行；
+   - `WorkflowQueue.finalizeSuspension()` 保持 `WorkflowSuspendResult` 仅含 `{ pendingInterrupts, clientCard, scopes }`，并在根运行时为所有未早推的可见待办卡推送扁平 `ClientInteractiveCard` SSE 并挂载至 `chatAssistantResponse`；
+   - `updateInteractiveChat` / `syncChatCheckpointInTx` 升级为按 `answeredInterrupts` 批量更新已提交卡片状态（`pending → submitted`，回填表单/选择值，移除已续费 `paymentPause` 卡），保留剩余未回答兄弟卡片仍为 `pending`。
 
-### 3.3 新增独立接口与初始化增强
+### 3.3 新增独立接口（不污染公开 `/init` 契约）
 
-1. **`GET /api/core/chat/init` 与 `GET /api/core/chat/outLink/init`**：
-   - 响应 `InitChatResponseSchema` 新增可选 `activeInterrupts?: ClientInteractiveCard[]`：从 `chatCheckpointService.findByChat` 投影权威活跃中断列表（若当前处于热运行态则合并 `wf:int:{runId}:active` 中的早推待办卡）。
+1. **保持 `GET /api/core/chat/init` 与 `GET /api/core/chat/outLink/init` 零契约膨胀**：
+   - 不向公开 `InitChatResponseSchema` 注入 `activeInterrupts`：冷态刷新由数据库 `chatRecords` 末尾 AI 消息直接承载全部 `pending` 卡片；热态刷新由 `chatGenerateStatus === 'generating'` 自动连接 `/api/core/chat/resume` 从第 0 帧回放所有早推 `interactive` 事件。
 2. **`POST /api/core/chat/interrupt/submit`**（`packages/global/openapi/core/chat/interrupt/api.ts`）：
-   - 鉴权复用 `authChatTargetCrud`（同时支持登录成员 App/Skill 会话与 `outLinkAuthData` 分享外链会话）；
-   - 入参：`{ ...chatTarget, chatId, answers: [{ interruptId, payload }].min(1), variables?, metadata? }`；
-   - 行为：
-     - 入口内容审核（对 `answers` 文本内容做 `checkEntryModeration`）；
-     - 先尝试热路由（Commit 2 接入；若无活跃运行或热通道不可用直接走冷路径）；
-     - 冷路径：抢占 `generationLease` → `resolveMultipleForResume`（校验全部 `interruptId` 合法有效 + `appVersionId` 未漂移）→ 组装 `WorkflowAppChatRunInput`（含 `activeCheckpoint` + `interruptAnswers`）→ 交接租约并投递 `workflowRealtime` BullMQ（内存水位降级或 loopback 时后台本地执行并维持租约）→ 返回 `{ runId, epoch, streamMode: 'attach', acceptedInterruptIds }`；
-     - 客户端收到 `streamMode: 'attach'` 后立即通过既有 `GET /api/core/chat/resume` 接入 `WorkflowStreamMux` 消费实时流（零丢首帧）。
+   - 鉴权复用 `authShareChatRequest` / `authChatCompletionHeaderRequest`；入参 `{ ...chatTarget, chatId, answers: [{ interruptId, payload? }].min(1), variables?, metadata? }`；
+   - 热路径：检查 `activeLease` 与 DB `chat_checkpoints.activeRun`（若命中启动初始化或封口落库交接窗口则有界等待）→ 按权威条目校验归一化 + 文件归属剥离 + `checkEntryModeration` 入口审核 → 单文档 `version` CAS 写入 `activeRun.queuedAnswers` → 异步发 0-状态 Redis 门铃 `notifyWorkflowCommandWake` → 返回 `{ runId, epoch, streamMode: 'existing', acceptedInterruptIds }`；
+   - 冷路径：抢占 `generationLease` → `preChatRound`（校验全部 `interruptId` + `appVersionId` + 入口审核）→ 复用共享 `buildAppChatWorkflowRunInput` 构造 `WorkflowAppChatRunInput` 并投递 `workflowRealtime` → 返回 `{ runId, epoch, streamMode: 'attach', acceptedInterruptIds }`。
 3. **`POST /api/core/chat/interrupt/cancel`**（逃生口）：
-   - 鉴权同上；在单事务内将 `chat_checkpoints` 对应 `aiChatItemDataId` 上所有 `pending` 交互卡原子置为 `expired`，物理删除 `chat_checkpoints` 记录（若存在运行中会话同步发送停止信号），返回 `{ cancelled: boolean, expiredInterruptIds: string[] }`。
-4. **现有 `/v2/chat/completions` 与 `chatTest.ts`**：
-   - 100% 保留原有单卡 `interruptId` 续跑兼容，并在 `ChatTestPropsSchema` / `CompletionsPropsSchema` 支持可选 `interruptAnswers` 以覆盖草稿测试多卡并发冷恢复；
-   - `preChatRound` 在无 `interruptId` 的普通聊天消息下，若当前活跃断点仅含 `submit` 态交互且前端走独立提交端点，外部 OpenAI API 仍保持兼容（不传 `interruptId` 可继续沿用兼容逻辑，前端输入框在存在未决 `submit` 交互时通过 UI 引导操作 Dock 或放弃交互，避免误把普通聊天灌进表单）。
+   - 若会话处于 `generating`，先发 `setAgentRuntimeStop` 并按 `runId` 清理 DB `activeRun` 阻断新热提交，严格模式（`fallbackOnError: false`）有界等待在途 Worker 释租；
+   - 持严格生成租约后在单 MongoDB 事务内物理删除 `chat_checkpoints` 并将承载 AI 消息上全部 `pending` 卡片置为 `expired`，无断点时幂等清理末尾残余卡片。
 
 ---
 
-## 四、Commit 2：后端热冷双态引擎（早推卡 + Lua 栅栏 + 原地热唤醒）
+## 四、后端热冷双态引擎（DB 单真相源 Durable Inbox + 0-状态 Redis 门铃）
 
-### 4.1 单槽 Cluster 安全 Redis 键空间（`packages/dal/redis/workflow/interruptControl.ts`）
+### 4.1 单文档嵌入式 `activeRun` 模型（`packages/dal/db/repos/chatCheckpoint/`）
 
-所有同一次 Run 的多键操作强制共用 hash tag `{runId}`（通过 `createRedisLogicalKey` 与 hash tag 约定构造，零 `CROSSSLOT`），Pub/Sub 频道名作为 `ARGV` 传入：
+运行期热中断控制面直接嵌入既有 `chat_checkpoints` 单文档（复用 `fg_chat_ckpt_chat_u` 唯一索引，**零新增索引、零 Redis 状态键、零 Lua 脚本**）：
 
-| 逻辑键 | 类型 | TTL | 职责 |
-| :--- | :--- | :--- | :--- |
-| `wf:int:{runId}:state` | String | `600s`（活跃续期），`CLOSING` 时 `60s` | Run 热状态：`RUNNING` / `CLOSING` |
-| `wf:int:{runId}:active` | Hash | 与 state 同 TTL | 当前活跃待响应的早推中断（`field = interruptId`, `value = JSON(ActiveInterruptMeta)`） |
-| `wf:int:{runId}:cmds` | Hash | 与 state 同 TTL | 热提交待消费答卷队列（`field = interruptId`, `value = JSON(HotInterruptCommand)`） |
-| `wf:int:{runId}:consumed` | Set | 与 state 同 TTL | 本 Run 已消费的 `interruptId` 集合（防重复提交与双执行） |
-| `wf:cmd:{runId}` | Pub/Sub | 无存储 | 轻量唤醒门铃（仅发 `wake`，正文始终从 `cmds` Hash 原子拉取） |
+```ts
+activeRun?: {
+  runId: string;
+  activeInterrupts: PendingInterruptEntry[];
+  consumedInterruptIds: string[];
+  queuedAnswers: Array<{ interruptId: string; payload?: WorkflowInterruptAnswerPayload; submittedAt: Date }>;
+};
+version?: number; // 乐观锁版本（兼容存量缺省字段按 0 处理）
+```
 
-### 4.2 5 个原子 Lua 原语与状态不变量
+- **物理隔离冷热数据**：冷恢复运行调用 `initActiveRun` 时仅写入 `activeRun` 与递增 `version`，绝不覆写既有冷断点 `scopes` / `pendingInterrupts`；全新运行仅在首次早推中断时由 `registerActiveRunInterrupt` 懒创建 `pendingInterrupts: []` 的临时外壳，非交互运行**零额外 DB 写入**。
+- **崩溃天然安全**：冷断点恢复逻辑 `resolveForResume` 要求 `pendingInterrupts.length > 0`，绝不会把崩溃残留的全新运行临时外壳误判为冷断点；封口（`trySealActiveRun`）与清理（`clearActiveRun`）会自动物理删除 `pendingInterrupts.length === 0` 的临时外壳，对存在冷断点的文档则仅 `$unset: { activeRun: 1 }` 完整保留冷断点。
 
-1. **`initRun(runId)`**：`SET state "RUNNING" EX 600`。
-2. **`registerActiveInterrupt(runId, interruptId, metaJson)`**：仅当 `state == "RUNNING"` 且 `SISMEMBER consumed interruptId == 0` 时 `HSET active interruptId metaJson`，续期 TTL。
-3. **`submitHotAnswers(runId, answersJson, cmdChannel)`**：
-   - 若 `state` 不存在 → 返回 `{ status: 'not_running' }`（转冷路径）；
-   - 若 `state == 'CLOSING'` → 返回 `{ status: 'closing' }`（调用方短等收口释租后转冷路径）；
-   - 若 `state == 'RUNNING'`：
-     - 校验每条 `interruptId` 均存在于 `active` 且不在 `consumed` 且不在 `cmds`（否则返回 `already_submitted` / `invalid_interrupt`）；
-     - 全部通过后原子写入 `HSET cmds interruptId itemJson`、`HDEL active interruptId`，并 `PUBLISH cmdChannel "wake"` → 返回 `{ status: 'hot_accepted', acceptedInterruptIds }`。
-4. **`drainPendingCmds(runId)`**：仅当 `state == 'RUNNING'` 时原子弹出 `HGETALL cmds`、`DEL cmds`、将全部 `interruptId` 加入 `SADD consumed ...` 并返回给 Worker。
-5. **`tryBeginClosing(runId)`**：
-   - 若 `HLEN cmds > 0`：原子弹出全部 `cmds`、记入 `consumed`，**保持 `state == 'RUNNING'` 并返回 `{ status: 'has_pending_cmds', cmds }`**（彻底消灭“Worker 刚退出、用户刚提交”的丢唤醒竞态！）；
-   - 若 `HLEN cmds == 0`：`SET state "CLOSING" EX 60` 并返回 `{ status: 'closing' }` → Worker 安心落盘 `chat_checkpoints` 并释放租约。
+### 4.2 单文档 `version` CAS 线性化原语
 
-### 4.3 进程单例 `WorkflowCommandMux` 与 `WorkflowQueue` 早推卡 + 热唤醒
+1. **`initActiveRun`**：冷恢复存在 carryover 兄弟待办时初始化 `activeRun`（预填 `activeInterrupts` 与 `initialConsumedIds`）。
+2. **`registerActiveRunInterrupt`**：CAS 追加早推待办（已消费返回 `false`；`allowBootstrap=false` 时防止被取消/封口的运行复活 `activeRun`）。
+3. **`enqueueActiveRunAnswers`**：API 侧单文档 CAS 原子校验全有或全无（排除重复/已消费/非法 ID），从 `activeInterrupts` 移入 `consumedInterruptIds` 并持久化写入 `queuedAnswers`。
+4. **`ackQueuedAnswers`**：Worker 将答卷应用到内存后按 `interruptIds` 精确移除 `queuedAnswers`。
+5. **`trySealActiveRun`**：Worker 静止收口栅栏——若 `queuedAnswers` 非空只读返回 `{ status: 'has_pending_answers', answers }`；否则 CAS 移除 `activeRun`（或删空壳）返回 `{ status: 'sealed' }`。与 `enqueueActiveRunAnswers` 共享同一 `version` 锁，数学保证二者严格线性化（零丢单、零双执行）。
+6. **`clearActiveRun`**：取消或异常中止时按 `runId` 精确清理 `activeRun`，不误伤后续新运行。
 
-- **零连接爆炸**：新增 `packages/service/core/workflow/interrupt/hotChannel.ts`，进程单例 `WorkflowCommandMux` 复用 1 条共享动态订阅连接（与 `WorkflowStreamMux` 完全同构：仅 `SUBSCRIBE` 本机活跃运行的 `wf:cmd:{runId}`，配 `1000ms` 兜底 `drainPendingCmds` 补拉，退出立即 `UNSUBSCRIBE`）。
-- **早推卡**：`WorkflowQueue` 在节点返回业务交互（`userInput` / `userSelect` / `agentAsk` / `workflowBuilderPreview`，含容器冒泡的 `suspended`；`paymentPause` 优先级为 0 仍按原有收敛策略处理）时：
-  - 若热通道已激活且非调试模式：立即调 `registerActiveInterrupt` 并发射 `workflowSseEvent.interactive(clientCard)`（记入 `earlyEmittedInterruptIds` 避免 `finalizeSuspension` 重复发送），卡片立即进入 `wf:stream:{runId}:{epoch}`，客户端刷新自动追平！
-- **原地热唤醒**：
-  - `WorkflowQueue.startProcessing()` 等待集合新增 `hotResumeWakeupPromise`；
-  - 收到热答卷批次后，立即调用 `applyHotInterruptAnswers(cmds)`：
-    1. 校验每条命令归属当前队列 `suspendedPausedNodes` 或 `carryoverPausedNodes`；
-    2. 将提交卡片立即更新回写（发出状态同步事件 / 记录到 `resolvedHotInterrupts` 供最终落库同步到 `chatitems.value`）；
-    3. 调 `checkpointContext.registerHotResumeAnswers(...)` 局部搬移 `draftScopes` 到 `resumeReadableScopes`；
-    4. 将对应 `rootEntryNodeId` 从 `suspendedPausedNodes` 移回 `dispatchedPausedNodes` + `resumedNodeIds`，回填消费前入边，调用 `addActiveNode(rootEntryNodeId)`！
-  - 当 `activeRunQueue.size === 0 && runningNodePromises.size === 0` 且存在 `suspendedPausedNodes` 时，先经 `tryBeginClosing` 过 Lua 栅栏：若有刚到的答卷则立刻 `applyHotInterruptAnswers` 继续主循环，否则安全跳出循环进入 `finalizeSuspension()`。
-- **零连带降级兜底**：任何 Redis 异常或本机 Loopback 降级时，热通道自动静默关闭（`disabled`），`WorkflowQueue` 零报错退回 Commit 1 的冷恢复路径。
+### 4.3 0-状态 Redis 门铃与 `WorkflowCommandMux`（`packages/service/core/workflow/interrupt/hotChannel.ts`）
+
+- **纯唤醒加速器**：API 在 `enqueueActiveRunAnswers` 成功后 fire-and-forget 发布 `streamRedisCacheAdapter.publish('wf:cmd:{runId}', 'wake')`；Worker 单例 `WorkflowCommandMux` 复用 1 条动态 Pub/Sub 连接订阅本机活跃 `runId`，并配备 `1000ms` 本地兜底定时器。
+- **Redis 完全宕机仍 100% 正确**：即使 Redis Pub/Sub 订阅或发布完全失败，`WorkflowCommandMux` 仍保留本地 `1000ms` 兜底定时器定时唤醒 Worker 从 MongoDB Durable Inbox 拉取答卷，且静止收口时 `trySealActiveRun` 必然扫空 `queuedAnswers`。
+- **早推卡与原地热唤醒**：`WorkflowQueue` 在 `priority === 1` 的 `submit` 类交互挂起时立即调 `registerActiveInterrupt` 并早推 `pending` SSE 卡片；收到热答卷后在主循环串行调用 `applyHotInterruptAnswers`，同步回推 `submitted` SSE 卡片并立即重新入队对应分支；若容器节点运行中先收到同根兄弟答卷则暂存 `bufferedHotAnswers` 待容器重挂起即刻消费。
 
 ---
 
-## 五、Commit 3：前端 UI 动静分离（统一 `PendingInterruptDock` + 只读气泡）
+## 五、前端 UI 动静分离（统一 `PendingInterruptDock` + 纯 `chatRecords` 派生）
 
 ### 5.1 活跃待办区：`PendingInterruptDock`
 
-新建独立组件目录 `projects/app/src/components/core/chat/ChatContainer/ChatBox/Input/PendingInterruptDock/`：
+组件位于 `projects/app/src/components/core/chat/ChatContainer/ChatBox/Input/PendingInterruptDock/`：
 
-1. **权威状态来源**：
-   - `ChatBox` 维护独立派生的活跃交互列表 `activeInterrupts: ClientInteractiveCard[]`，合并自 `chatBoxData.activeInterrupts`（`/init` 加载）、实时 SSE 增量 `interactive` 事件、以及本地乐观提交/取消状态（兼容 `chatTest` 等未走 `/init` 的场景从最新 AI 消息回落提取）。
-2. **统一承接 5 类交互**：
-   - `userInput`（表单，使用稳定 `key={card.interruptId}` 彻底隔离 `react-hook-form` 实例）；
-   - `userSelect`（选项单选）；
-   - `paymentPause`（余额不足继续）；
-   - `agentAsk`（复用 `AgentAskComposer`）；
-   - `workflowBuilderPreview`（复用 `WorkflowBuilderPreviewComposer`）。
-3. **布局与交互细节**：
-   - **默认形态**：锚定在 `ChatInput` 上方（复用 `AgentAskComposer` 视觉体系），内容区限高 `maxH="45vh"` 内部滚动；
-   - **多卡切换**：≥2 张并发 `pending` 卡时顶部显示紧凑横向 Tab 栏（展示 `card.nodeName || 节点类型兜底名` + 待处理/提交中状态点 + `1/N` 进度），支持单卡独立乐观提交（各自独立 `submittingIds` 锁，不互斥其他卡）以及「提交全部已填」批量提交；
-   - **可操作性解耦 `isChatting`**：卡片填写与提交按钮仅由 `card.status === 'pending' && !isCardSubmitting` 控制（Step 3 兄弟分支仍在流式吐字时也能直接填写提交！）；
-   - **防遮挡双手段**：顶部栏提供一键折叠成 1 行状态条（`待处理交互 (N) · 展开`）+ 桌面宽屏（`isPc`）一键切换右侧 Side Panel（与聊天流左右对照）；
-   - **顶部逃生口**：提供「放弃交互」按钮，二次确认后调用 `POST /api/core/chat/interrupt/cancel`，清空 Dock 并将对应气泡胶囊置为已过期；
-   - **防止普通输入误灌旧表单**：存在活跃 `submit` 类交互时禁用底部主输入（或清晰提示优先在上方交互面板操作 / 放弃交互），彻底避免普通聊天消息误提交给 `formInput`；
-   - **热冷分流消费**：调用 `POST /api/core/chat/interrupt/submit` 后：
-     - `streamMode === 'existing'`：更新该卡本地状态为 `submitted`，继续保持当前 SSE 流不断开；
-     - `streamMode === 'attach'`：更新已提交卡为 `submitted`，立即触发既有 `resumeChat` 挂接新 `runId` SSE 流。
+1. **纯服务端记录派生（零本地黑名单、零伪造回执）**：
+   - `ChatBox` 直接由 `findAllActivePendingInteractives(chatRecords)` 派生 `activeInterruptCards`，不维护 `locallyClosedInterruptIds` 或 `/init` 差集猜测；
+   - **热提交（`streamMode === 'existing'`）**：仅将该卡加入 `submittingInterruptIds` 锁定按钮防重复提交；Worker 热唤醒后通过 SSE 实时推送 `status: 'submitted'` 卡片更新 `chatRecords`，卡片自动移出 Dock 并渲染服务端回执；流收尾时执行一次 `refreshChatRecords()` 对齐 DB 最终态；
+   - **冷提交（`streamMode === 'attach'`）**：保持表单挂载与草稿（仅锁提交态）并挂接 `/api/core/chat/resume`：
+     - 若 `/resume` 返回权威 `completedRecords`，直接合并进 `chatRecords` 并解锁按钮；
+     - 若实流 `[DONE]` 或流错误收尾（`finalStatus !== generating` 且无 `completedRecords`），调用 `ChatRecordContext.refreshChatRecords()` 回刷权威 DB 记录（期间不清空 `chatRecords`、不卸载 Dock，保留未提交兄弟卡或失败重试卡的表单草稿）；
+     - 若中途网络断流（`finalStatus === generating`），不关闭、不伪造、不拉黑任何卡片，仅解锁等待后续自动重连；
+   - **放弃交互**：二次确认调用 `POST /api/core/chat/interrupt/cancel` 成功后直接 `refreshChatRecords()` 对齐 DB 的 `expired` 卡片状态。
+2. **统一承接 5 类交互**：`userInput`（稳定 `key={card.interruptId}` 隔离表单状态）、`userSelect`、`paymentPause`、`agentAsk`（复用 `AgentAskComposer`）、`workflowBuilderPreview`（复用 `WorkflowBuilderPreviewComposer`）。
+3. **布局与防遮挡**：锚定在 `ChatInput` 上方（`maxH="45vh"` 内部滚动），≥2 张并发卡顶部显示紧凑横向 Tab 栏，支持单卡独立提交与批量提交、一键折叠为单行状态条、桌面宽屏一键切换右侧 Side Panel，操作状态与 `isChatting` 解耦。
 
 ### 5.2 对话气泡区：`AIResponseBox` 纯只读化
 
-- `AIResponseBox` 与 [ChatBox](../../../projects/app/src/components/core/chat/ChatContainer/ChatBox/index.tsx) 通过实例动作 `focusInterrupt(interruptId)` 联动：
-  - **`status === 'pending'`**：气泡内不再渲染可编辑大表单或按钮组，统一渲染 1 行轻量可点击定位胶囊（原生 `<Button>`，含 `MyTooltip showOnlyWhenOverflow` 截断保护），点击即展开并切换 `PendingInterruptDock` 至对应 `interruptId` Tab；
-  - **`status === 'submitted'` / `'expired'`**：原地只读展示结果回执（保留存量 4.18/4.19 历史表单、选项、追问、方案预览完整只读回显）。
+- **`status === 'pending'`**：渲染 1 行轻量可点击定位胶囊，点击展开并切换 `PendingInterruptDock` 至对应 `interruptId` Tab；
+- **`status === 'submitted'` / `'expired'`**：原地只读展示结果回执（完整兼容存量历史消息）。
 
 ### 5.3 i18n 全语言补齐
 
@@ -198,9 +170,9 @@ PR 内严格按 3 个清晰 Commit 递进落地：
 
 ## 六、可观测验收场景
 
-1. **双线双表单冷态并发恢复**：节点 A 分出分支 1（`formInput`）和分支 2（`userSelect`）汇合到节点 D；两张卡同时出现在 `PendingInterruptDock` Tab 栏，用户分次或批量提交后两条分支在 `WorkflowQueue` 同时恢复并汇合触发 D；刷新页面后气泡内只读展示两份已提交回执，且 `chat_checkpoints` 已物理删除。
-2. **分支 1 早推卡 + 分支 2 慢执行热态并行**：节点 A 分出分支 1（`formInput`）和分支 2（长耗时节点）汇合到节点 D；分支 1 在 100ms 内早推卡片到 Dock，用户在分支 2 仍在运行时提交分支 1，`POST /api/core/chat/interrupt/submit` 返回 `streamMode: 'existing'`，分支 1 原地热唤醒并与分支 2 并发推进直至 D 汇合。
-3. **热冷撞车边界（`RUNNING ↔ CLOSING`）**：Worker 在分支 2 结束准备退出切 `CLOSING` 的同一时刻收到热提交——Lua 栅栏拦截退出并原地继续执行分支 1；若在 `CLOSING` 之后到达则平稳转冷唤醒，零丢唤醒、零双执行。
-4. **刷新追平早推卡与重复提交幂等**：早推卡发出后刷新浏览器，`/api/core/chat/resume` 从 `wf:stream:{runId}:{epoch}` 追平早推卡片，Dock 完整恢复待填状态；同 `interruptId` 并发提交 2 次仅生效 1 次。
-5. **版本漂移保护与放弃交互**：暂停期间应用重新发布新版本，再次提交旧断点抛出明确版本变更提示；点击 Dock「放弃交互」后 `chat_checkpoints` 被物理清理，气泡胶囊标为已过期，用户可正常开启新对话。
+1. **双线双表单冷态并发恢复**：节点 A 分出分支 1（`formInput`）和分支 2（`userSelect`）汇合到节点 D；两张卡同时出现在 `PendingInterruptDock` Tab 栏，用户分次或批量提交后两条分支在 `WorkflowQueue` 同时恢复并汇合触发 D；实流 `[DONE]` 结束后自动 `refreshChatRecords()` 对齐 DB 终态回执且 `chat_checkpoints` 已物理删除。
+2. **分支 1 早推卡 + 分支 2 慢执行热态并行**：分支 1 在 100ms 内早推卡片到 Dock，用户在分支 2 仍在运行时提交分支 1，`POST /api/core/chat/interrupt/submit` 经 DB 单文档 CAS 写入 `activeRun.queuedAnswers` 并返回 `streamMode: 'existing'`，分支 1 原地热唤醒并发推进直至 D 汇合（即使 Redis Pub/Sub 不可用也由 1000ms 本地定时器从 DB Durable Inbox 可靠拉起）。
+3. **热冷撞车线性化边界**：Worker 在分支 2 结束执行 `trySealActiveRun` 的同一时刻收到 API `enqueueActiveRunAnswers`——双方在 `chat_checkpoints` 同一 `version` 锁上严格线性化：API 先胜则 Worker 读回 `has_pending_answers` 原地续跑；Worker 先胜则 API 获 `not_running` 并短等释租后无缝转冷唤醒，零丢唤醒、零双执行。
+4. **中途断流与刷新追平**：热态刷新页面由 `/resume` 从帧 0 回放早推卡；冷附着中途断流（`finalStatus === generating`）不误关卡片不丢草稿；同 `interruptId` 并发提交 2 次仅生效 1 次。
+5. **版本漂移保护与放弃交互**：暂停期间应用重新发布新版本，再次提交旧断点抛出明确版本变更提示；点击 Dock「放弃交互」后 `chat_checkpoints` 物理清理、卡片置为 `expired`，用户可立即开启新对话。
 6. **宽屏侧栏 / 折叠 / 流式不失焦**：上方分支 2 持续流式追加文本并自动滚底时，用户在底部 Dock 或右侧 Side Panel 的大表单中输入文字不失焦、不重置、不抖动。
