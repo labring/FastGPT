@@ -10,6 +10,11 @@ import { appLogKeysMongoCollection } from './appLogKeys/mongo/schema';
 import { appRecordMongoCollection } from './appRecord/mongo/schema';
 import { appRegistrationMongoCollection } from './appRegistration/mongo/schema';
 import { APP_REGISTRATION_OCEANBASE_DDL } from './appRegistration/oceanbase/table';
+import { COUNT_LIMIT_OCEANBASE_DDL } from './countLimit/oceanbase/table';
+import { IMAGE_OCEANBASE_DDL } from './image/oceanbase/table';
+import { TIMER_LOCK_OCEANBASE_DDL } from './timerLock/oceanbase/table';
+import { TMP_DATA_OCEANBASE_DDL } from './tmpData/oceanbase/table';
+import { TTS_BUFFER_OCEANBASE_DDL } from './ttsBuffer/oceanbase/table';
 import { appTemplateMongoCollection } from './appTemplate/mongo/schema';
 import { appTemplateTypeMongoCollection } from './appTemplateType/mongo/schema';
 import { appVersionMongoCollection } from './appVersion/mongo/schema';
@@ -183,6 +188,11 @@ export const coreMongoCollections: readonly MongoCollectionDefinition<unknown>[]
 /** 开源主仓已迁入 `@fastgpt/dal` 的 OceanBase 原生建表 DDL 列表（供测试环境初始化使用）。 */
 export const coreOceanBaseDdls: readonly string[] = [
   APP_REGISTRATION_OCEANBASE_DDL,
+  TTS_BUFFER_OCEANBASE_DDL,
+  TIMER_LOCK_OCEANBASE_DDL,
+  COUNT_LIMIT_OCEANBASE_DDL,
+  TMP_DATA_OCEANBASE_DDL,
+  IMAGE_OCEANBASE_DDL,
   S3_DOWNLOAD_ALIAS_OCEANBASE_DDL,
   S3_UPLOAD_SESSION_OCEANBASE_DDL,
   S3_TTL_OCEANBASE_DDL,
