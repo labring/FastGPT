@@ -1,6 +1,7 @@
 import { FixedTableContainer } from '@fastgpt/web/components/common/FixedTable';
 import { ModelStatusLabel } from '@/components/Select/ModelStatusLabel';
 import { useModelSummary } from '@/web/core/ai/model/useModelSummary';
+import { useAutoRerankAvailability } from '@/web/core/dataset/hooks/useAutoRerankAvailability';
 import { Flex, Table, Tbody, Td, Th, Thead, Tr } from '@chakra-ui/react';
 import QuestionTip from '@fastgpt/web/components/common/MyTooltip/QuestionTip';
 import { DatasetSearchModeEnum } from '@fastgpt/global/core/dataset/constants';
@@ -20,6 +21,7 @@ const SearchParamsTip = ({
   responseEmptyText,
   usingReRank = false,
   hasMultiEmbeddingModels = false,
+  hasDefaultRerankModel,
   usingExtensionQuery,
   queryExtensionModel,
   showTagFilter = false,
@@ -31,6 +33,7 @@ const SearchParamsTip = ({
   responseEmptyText?: string;
   usingReRank?: boolean;
   hasMultiEmbeddingModels?: boolean;
+  hasDefaultRerankModel?: boolean;
   usingExtensionQuery?: boolean;
   queryExtensionModel?: string;
   showTagFilter?: boolean;
@@ -43,8 +46,12 @@ const SearchParamsTip = ({
 
   const hasReRankModel = true;
   const hasEmptyResponseMode = responseEmptyText !== undefined;
-  const isAutoReRank =
-    !usingReRank && hasMultiEmbeddingModels && searchMode !== DatasetSearchModeEnum.fullTextRecall;
+  const { isAutoReRank } = useAutoRerankAvailability({
+    hasMultiEmbeddingModels,
+    searchMode,
+    usingReRank,
+    hasDefaultRerankModel
+  });
   const hasSimilarityMode =
     usingReRank || (!hasMultiEmbeddingModels && searchMode === DatasetSearchModeEnum.embedding);
   const isTagFilterEnabled = isDatasetTagFilterOpen(collectionFilterMatch);

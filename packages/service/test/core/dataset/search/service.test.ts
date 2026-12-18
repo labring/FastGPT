@@ -1,12 +1,18 @@
 import { setTestProLicense } from '../../../utils/instanceConfig';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
+import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
+import type {
+  EmbeddingModelDataType,
+  RerankModelDataType
+} from '@fastgpt/global/core/ai/model/schema';
 import { DatasetSearchModeEnum } from '@fastgpt/global/core/dataset/constants';
 import type { DatasetSearchInput } from '@fastgpt/global/core/dataset/search/type';
 import {
   DatasetSearchParamsSchema,
   DatasetSearchResultSchema
 } from '@fastgpt/global/core/dataset/search/type';
+import { createModelHandle } from '../../../../core/ai/model/catalog/handle';
+import { resolveAutoRerankModel } from '../../../../core/dataset/search/autoRerank';
 import type { DatasetSearchProps } from '../../../../core/dataset/search/type';
 import { search } from '../../../../core/dataset/search/service';
 
@@ -745,5 +751,112 @@ describe('member knowledge search orchestration', () => {
         datasetModels: [{ datasetId: lowerId, model: embedding }]
       })
     );
+  });
+
+  it('degrades to RRF with zero rerank billing when omitting rerank and member only has secondary rerank B', async () => {
+    const embeddingA: EmbeddingModelDataType = {
+      ...embedding,
+      modelId: 'embed-a',
+      model: 'embed-a',
+      type: ModelTypeEnum.embedding,
+      isActive: true,
+      scope: ModelScopeEnum.system
+    };
+    const embeddingB: EmbeddingModelDataType = {
+      ...embedding,
+      modelId: 'embed-b',
+      model: 'embed-b',
+      type: ModelTypeEnum.embedding,
+      isActive: true,
+      scope: ModelScopeEnum.system
+    };
+    const defaultRerankA: RerankModelDataType = {
+      ...rerank,
+      modelId: 'rerank-default-a',
+      model: 'rerank-default-a',
+      name: 'Global Default Rerank A',
+      type: ModelTypeEnum.rerank,
+      isActive: true,
+      scope: ModelScopeEnum.system
+    };
+    const secondaryRerankB: RerankModelDataType = {
+      ...rerank,
+      modelId: 'rerank-secondary-b',
+      model: 'rerank-secondary-b',
+      name: 'Secondary Rerank B',
+      type: ModelTypeEnum.rerank,
+      isActive: true,
+      scope: ModelScopeEnum.system
+    };
+    const modelHandle = createModelHandle({
+      models: [embeddingA, embeddingB, defaultRerankA, secondaryRerankB],
+      configuredDefaultModelIds: { rerank: defaultRerankA.modelId },
+      revision: 1,
+      version: 'test-multi-rerank'
+    });
+    const memberAuthorizedIds = new Set([
+      embeddingA.modelId,
+      embeddingB.modelId,
+      secondaryRerankB.modelId
+    ]);
+
+    mocks.models.mockImplementationOnce(
+      async ({ datasets, rerank: rerankConfig, allowAutoRerank }) => {
+        const embeddings = datasets.map((_: unknown, index: number) =>
+          index === 0 ? embeddingA : embeddingB
+        );
+        const autoRerank =
+          !rerankConfig.enabled && allowAutoRerank
+            ? await resolveAutoRerankModel({
+                modelHandle,
+                loadMemberAuth: () => ({
+                  actor,
+                  authorizedIds: memberAuthorizedIds,
+                  verifyWithAssert: false
+                })
+              })
+            : undefined;
+        return {
+          embeddings,
+          rerank: autoRerank
+        };
+      }
+    );
+    mocks.recall.mockResolvedValueOnce({
+      searchRes: [],
+      embeddingTokens: 20,
+      embeddingUsages: [
+        { model: embeddingA, inputTokens: 8 },
+        { model: embeddingB, inputTokens: 12 }
+      ],
+      reRankInputTokens: 0,
+      searchMode: DatasetSearchModeEnum.embedding,
+      limit: 5000,
+      similarity: 0,
+      usingReRank: false,
+      usingSimilarityFilter: false
+    });
+
+    const { deps, promise } = run({
+      scope: { datasetIds: ids },
+      query: { text: 'multi model without default rerank permission' },
+      retrieval: { mode: DatasetSearchModeEnum.embedding }
+    });
+    const res = await promise;
+
+    expect(mocks.recall).toHaveBeenCalledWith(
+      expect.objectContaining({
+        usingReRank: false,
+        isAutoReRank: false,
+        rerankModel: undefined
+      })
+    );
+    expect(res.meta.usingReRank).toBe(false);
+    const usage = vi.mocked(deps.onUsage).mock.calls[0]?.[0];
+    expect(usage?.items.some((item) => item.phase === 'rerank')).toBe(false);
+    expect(usage?.items).toEqual([
+      expect.objectContaining({ phase: 'embedding', model: embeddingA, inputTokens: 8 }),
+      expect.objectContaining({ phase: 'embedding', model: embeddingB, inputTokens: 12 })
+    ]);
   });
 });

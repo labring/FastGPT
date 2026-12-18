@@ -1,10 +1,27 @@
 import SearchParamsTip from '@/components/core/dataset/SearchParamsTip';
+import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { DatasetSearchModeEnum } from '@fastgpt/global/core/dataset/constants';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const mocks = vi.hoisted(() => ({ loading: false, error: false }));
+const mocks = vi.hoisted(() => ({
+  loading: false,
+  error: false,
+  defaultRerankModel: { modelId: 'default-rerank', name: 'Default Rerank' } as
+    | { modelId: string; name?: string }
+    | undefined,
+  useModelDefaultCalls: [] as Array<{ enabled: boolean; modelType: ModelTypeEnum }>
+}));
+vi.mock('@/web/core/ai/model/useModelDefault', () => ({
+  useModelDefault: (args: { enabled: boolean; modelType: ModelTypeEnum }) => {
+    mocks.useModelDefaultCalls.push(args);
+    return {
+      model: args.enabled ? mocks.defaultRerankModel : undefined,
+      loaded: args.enabled
+    };
+  }
+}));
 vi.mock('@/web/core/ai/model/useModelSummary', () => ({
   useModelSummary: ({ modelId }: { modelId?: string }) => ({
     loading: mocks.loading,
@@ -59,6 +76,8 @@ describe('SearchParamsTip', () => {
   beforeEach(() => {
     mocks.loading = false;
     mocks.error = false;
+    mocks.defaultRerankModel = { modelId: 'default-rerank', name: 'Default Rerank' };
+    mocks.useModelDefaultCalls = [];
   });
   const render = (queryExtensionModel?: string, usingExtensionQuery = true) =>
     renderToStaticMarkup(
@@ -114,5 +133,24 @@ describe('SearchParamsTip', () => {
     );
     expect(fullTextMarkup).not.toContain('common:core.dataset.search.auto_rerank_label');
     expect(fullTextMarkup).toContain('common:core.app.whisper.Close');
+
+    // 空重排模型目录（无可用默认重排模型）+ usingReRank=false：不展示“自动”，仍隐藏无效的最低相关度阈值。
+    mocks.defaultRerankModel = undefined;
+    mocks.useModelDefaultCalls = [];
+    const emptyCatalogMarkup = renderToStaticMarkup(
+      React.createElement(SearchParamsTip, {
+        searchMode: DatasetSearchModeEnum.embedding,
+        similarity: 0.6,
+        usingReRank: false,
+        hasMultiEmbeddingModels: true
+      })
+    );
+    expect(mocks.useModelDefaultCalls.at(-1)).toEqual({
+      enabled: true,
+      modelType: ModelTypeEnum.rerank
+    });
+    expect(emptyCatalogMarkup).not.toContain('common:core.dataset.search.auto_rerank_label');
+    expect(emptyCatalogMarkup).toContain('common:core.app.whisper.Close');
+    expect(emptyCatalogMarkup).toContain('common:core.dataset.search.Nonsupport');
   });
 });

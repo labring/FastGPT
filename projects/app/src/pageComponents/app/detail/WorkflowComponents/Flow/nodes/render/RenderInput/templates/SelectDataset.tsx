@@ -9,6 +9,7 @@ import QuestionTip from '@fastgpt/web/components/common/MyTooltip/QuestionTip';
 import { useContextSelector } from 'use-context-selector';
 import { NodeInputKeyEnum, WorkflowIOValueTypeEnum } from '@fastgpt/global/core/workflow/constants';
 import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import { normalizeSelectedDatasets } from '@fastgpt/global/common/workflow/input';
 import { getSelectedInputRenderType } from '@fastgpt/global/common/workflow/reference';
 import type { DatasetTagFilterRawValue } from '@fastgpt/global/core/dataset/search/tagFilter';
 import { hasMultipleDatasetEmbeddingModels } from '@fastgpt/global/core/dataset/search/utils';
@@ -57,10 +58,10 @@ export const SelectDatasetRender = React.memo(function SelectDatasetRender({
     onClose: onCloseDatasetSelect
   } = useDisclosure();
 
-  const selectedDatasets = useMemo(() => {
-    if (Array.isArray(currentInput?.value)) return currentInput.value as SelectedDatasetType[];
-    return [] as SelectedDatasetType[];
-  }, [currentInput?.value]);
+  const selectedDatasets = useMemo(
+    () => (Array.isArray(currentInput?.value) ? normalizeSelectedDatasets(currentInput.value) : []),
+    [currentInput?.value]
+  );
   const datasetSearchMode = useMemo(() => getDatasetSearchParams(inputs).searchMode, [inputs]);
 
   const updateDatasets = useCallback(
@@ -158,7 +159,7 @@ export const SwitchAuthTmb = React.memo(function SwitchAuthTmb({
   const hasMultiEmbeddingModels = useMemo(
     () =>
       Array.isArray(item.value)
-        ? hasMultipleDatasetEmbeddingModels(item.value as SelectedDatasetType[])
+        ? hasMultipleDatasetEmbeddingModels(normalizeSelectedDatasets(item.value))
         : false,
     [item.value]
   );

@@ -4,7 +4,6 @@ import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import type { ChatHistoryItemResType } from '@fastgpt/global/core/chat/type';
 import { getChatItemTextContent } from '@fastgpt/global/core/chat/utils';
 import { DatasetSearchModeEnum } from '@fastgpt/global/core/dataset/constants';
-import { assertSearchEmbeddingModelLimit } from '@fastgpt/global/core/dataset/search/utils';
 import type { SearchDataResponseItemType } from '@fastgpt/global/core/dataset/type';
 import type { NodeOutputKeyEnum, NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 
@@ -15,19 +14,12 @@ import { getLogger, LogCategories } from '../../../../common/logger';
 import { pushTrack } from '../../../../common/middle/tracks/utils';
 import { resolveReadableCollectionIds } from '../../../../support/permission/collection/auth';
 import { formatModelChars2Points } from '../../../../support/wallet/usage/utils';
-import { getTeamModelHandle } from '../../../ai/model/catalog/service';
-import { getDatasetModelReference } from '../../../dataset/model';
 import { defaultSearchDatasetData } from '../../../dataset/search';
-import { findFirstDatasetSearchVlmModel } from '../../../dataset/search/vlm';
 import { filterDatasetsByTmbId } from '../../../dataset/utils';
 import type { DispatchNodeResultType, ModuleDispatchProps } from '../../types/runtime';
-import {
-  isWorkflowResourceError,
-  loadWorkflowAutoRerankModelResource,
-  loadWorkflowDatasetResources,
-  loadWorkflowModelResource
-} from '../../resource/service';
+import { isWorkflowResourceError, loadWorkflowDatasetResources } from '../../resource/service';
 import { getNodeErrResponse } from '../utils';
+import { resolveWorkflowDatasetSearchModels } from './models';
 import {
   createImageCaptionChildNodeResponse,
   createQueryExtensionChildNodeResponse
@@ -170,7 +162,7 @@ export const dispatchDatasetSearch = async (
         })
       : undefined;
 
-    // 全量加载并校验所有目标知识库及其 Embedding 模型，避免首库模型误查异构索引或漏检停用模型。
+    // 全量加载并鉴权所有目标知识库；检索模型按搜索模式解析（纯全文仅解析首库模型，语义/混合严格校验全部库）。
     const resolvedDatasets = await loadWorkflowDatasetResources({
       datasetIds,
       tmbId
@@ -179,54 +171,30 @@ export const dispatchDatasetSearch = async (
       return emptyResult;
     }
     const resolvedDatasetIds = resolvedDatasets.map((dataset) => String(dataset._id));
-    const modelHandle = await getTeamModelHandle({ teamId });
-    const datasetModels = resolvedDatasets.map((dataset) => ({
-      datasetId: String(dataset._id),
-      model: modelHandle.getModelData(getDatasetModelReference(dataset, 'embedding'), {
-        type: 'embedding'
-      })
-    }));
-    const vectorModel = datasetModels[0].model;
-    const uniqueVectorModels =
-      searchMode === DatasetSearchModeEnum.fullTextRecall
-        ? [vectorModel]
-        : Array.from(
-            new Map(datasetModels.map((item) => [item.model.modelId, item.model])).values()
-          );
-    assertSearchEmbeddingModelLimit(uniqueVectorModels.length);
-    const isMultiEmbeddingSearch =
-      searchMode !== DatasetSearchModeEnum.fullTextRecall && uniqueVectorModels.length >= 2;
-    const vlmModel = findFirstDatasetSearchVlmModel(resolvedDatasets, modelHandle);
-    const rerankModelData = usingReRank
-      ? await loadWorkflowModelResource({
-          appTeamId: teamId,
-          userInfo,
-          modelId: rerankModelId,
-          type: 'rerank',
-          fallbackToDefault: true,
-          modelHandle
-        })
-      : isMultiEmbeddingSearch && textQueries.length > 0
-        ? await loadWorkflowAutoRerankModelResource({
-            appTeamId: teamId,
-            userInfo,
-            modelHandle
-          })
-        : undefined;
-    const isAutoReRank = !usingReRank && Boolean(rerankModelData);
-    const effectiveUsingReRank = Boolean(usingReRank || rerankModelData);
-    // 跨模型未显式开启重排时，自动使用系统默认 Rerank 并以重排分为主导（weight = 1），忽略隐藏的旧重排参数。
-    const effectiveRerankWeight = usingReRank ? rerankWeight : isAutoReRank ? 1 : rerankWeight;
-    const effectiveRerankCandidateNum = isAutoReRank ? undefined : rerankCandidateNum;
-    const extensionModelData = datasetSearchUsingExtensionQuery
-      ? await loadWorkflowModelResource({
-          appTeamId: teamId,
-          userInfo,
-          modelId: datasetSearchExtensionModelId,
-          fallbackToDefault: true,
-          modelHandle
-        })
-      : undefined;
+    const {
+      vectorModel,
+      datasetModels,
+      uniqueVectorModels,
+      vlmModel,
+      rerankModel: rerankModelData,
+      isAutoReRank,
+      effectiveUsingReRank,
+      effectiveRerankWeight,
+      effectiveRerankCandidateNum,
+      extensionModel: extensionModelData
+    } = await resolveWorkflowDatasetSearchModels({
+      appTeamId: teamId,
+      userInfo,
+      datasets: resolvedDatasets,
+      searchMode,
+      hasTextQueries: textQueries.length > 0,
+      usingReRank,
+      rerankModelId,
+      rerankWeight,
+      rerankCandidateNum,
+      usingExtensionQuery: datasetSearchUsingExtensionQuery,
+      extensionModelId: datasetSearchExtensionModelId
+    });
 
     // start search
     const searchData = {

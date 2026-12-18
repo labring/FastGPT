@@ -5,12 +5,12 @@ import type { DatasetRepository } from '@fastgpt/dal/db/repos/dataset/repo.type'
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import type { DatasetCollectionRepository } from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
 import type { DatasetSearchParams } from '@fastgpt/global/core/dataset/search/type';
-import { isAutoRerankAuthFallbackError } from '@fastgpt/global/core/dataset/search/utils';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { search } from '@fastgpt/service/core/dataset/search/service';
+import { resolveAutoRerankModel } from '@fastgpt/service/core/dataset/search/autoRerank';
 import { createDatasetSearchRuntime } from '@fastgpt/service/core/dataset/search/runtime';
 import type { DatasetSearchRuntime } from '@fastgpt/service/core/dataset/search/type';
 import { findFirstDatasetSearchVlmModel } from '@fastgpt/service/core/dataset/search/vlm';
@@ -224,41 +224,27 @@ export const createInvokeDatasetSearchRuntime = ({
         });
       }
 
-      // 跨 Embedding 模型未显式开启重排时尝试自动解析默认 Rerank：
+      // 跨 Embedding 模型未显式开启重排时尝试自动解析全局系统默认 Rerank：
       // 统一先查快照白名单（命中 authorizedModelIdSet 时匿名外链与已认证成员均直接放行），
-      // 未命中且允许成员 ACL 回退时再查运行成员默认模型，成员失效/无权限优雅降级 RRF，基础设施异常原样上抛。
+      // 未命中且允许成员 ACL 回退时仅校验该全局默认模型的使用权，绝不回退次选模型；成员失效/无权限优雅降级 RRF，基础设施异常原样上抛。
       const hasMultipleEmbeddings = new Set(embeddings.map((model) => model.modelId)).size >= 2;
-      let autoRerankModel = undefined;
-      if (!rerank.enabled && allowAutoRerank && hasMultipleEmbeddings) {
-        const snapshotCandidate = handle.getDefaultModelData('rerank', { optional: true });
-        if (
-          snapshotCandidate &&
-          authorizedModelIdSet.has(normalizeEntityId(snapshotCandidate.modelId.trim()))
-        ) {
-          autoRerankModel = snapshotCandidate;
-        } else if (allowMemberAclFallback) {
-          try {
-            const memberAuth = initialMemberAuth ?? (await loadMemberModelAuth());
-            const candidate = handle.getDefaultModelData('rerank', {
-              authorizedIds: memberAuth.authorizedIds,
-              optional: true
-            });
-            if (candidate) {
-              await assertAuthModels({
-                actor: memberAuth.modelActor,
-                handle,
-                modelIds: [candidate.modelId],
-                action: 'use'
-              });
-              autoRerankModel = candidate;
-            }
-          } catch (error) {
-            if (!isAutoRerankAuthFallbackError(error)) {
-              throw error;
-            }
-          }
-        }
-      }
+      const autoRerankModel =
+        !rerank.enabled && allowAutoRerank && hasMultipleEmbeddings
+          ? await resolveAutoRerankModel({
+              modelHandle: handle,
+              isSnapshotAuthorized: (normalizedModelId) =>
+                authorizedModelIdSet.has(normalizedModelId),
+              loadMemberAuth: allowMemberAclFallback
+                ? async () => {
+                    const memberAuth = initialMemberAuth ?? (await loadMemberModelAuth());
+                    return {
+                      actor: memberAuth.modelActor,
+                      authorizedIds: memberAuth.authorizedIds
+                    };
+                  }
+                : undefined
+            })
+          : undefined;
 
       return {
         embeddings,

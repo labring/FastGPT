@@ -101,32 +101,27 @@ Stage 3: 统一融合 → 重排 → 过滤截断 → 后处理
 
 ### 2.4 [A1] 发布快照补录与运行期收口
 
-1. **发布/调试期快照补录**（`packages/service/core/app/resource/service.ts`）：
-   - `extractAppResources` 保持同步纯函数不变；在 `inspectAppResourcesWithToolModels` 中并行调用异步 helper `extractAutoRerankResources`。
-   - 扫描 `datasetSearchNode`、新版 Agent（`datasetSelectList`）及旧版 Agent（`datasetParams`）中静态绑定 `>=2` 个 `datasetId` 且 `searchMode !== fullTextRecall` 且 `usingReRank !== true` 的节点。
-   - 批量查询 1 次 `DatasetRepoToken.listActiveIndexModelRefsByIds` 投影模型引用，归一化为 `modelId` 判断是否确实 `>=2` 种不同 Embedding 模型。
-   - 若确实跨模型，直接取全局系统默认 Rerank：`resolveHandle.getDefaultModelData('rerank', { optional: true })`（**不传 `authorizedIds`**，绝不回退次选模型，与运行期快照查表 100% 对称）；**仅当 `isRoot` 或发布者 `authorizedIds` 包含该全局系统默认 Rerank 的 `modelId`（经 `normalizeEntityId` 规范化比对）时**才将 `{ type: 'model', id: normalizeEntityId(systemDefault.modelId) }` 合并进快照；发布者对全局默认无权时不写入也不阻断可降级 RRF 的发布，杜绝幽灵快照依赖。
-2. **工作流 & Agent 运行期收口**（`packages/service/core/workflow/resource/service.ts`、`dispatch/dataset/search.ts`、`agent/sub/dataset/index.ts`）：
-   - 统一封装 `loadWorkflowAutoRerankModelResource({ appTeamId, userInfo, modelHandle })`：
-     1. 先查 `appHandle.getDefaultModelData('rerank', { optional: true })`，若命中 `WorkflowResourceContext` 快照（`hasWorkflowResource`）直接放行（不依赖 `userInfo.tmbId`，覆盖匿名外链、普通成员、定时任务、发布者离职）；
-     2. 未命中快照时（如动态变量多库、历史旧快照），若 `!userInfo.tmbId && !context?.isRoot` 直接返回 `undefined` 降级 RRF；
-     3. 否则回退成员个人 ACL 查询默认 Rerank；`catch` 中除 `UserError` 外同步吞掉 `TeamErrEnum.unAuthTeam` 与 `ModelErrEnum.unAuthModel` 降级 `undefined`，继续抛出 DB/Redis 等基础设施异常。
+1. **发布/调试期快照补录 & 统一自动重排解析**（`packages/service/core/dataset/search/autoRerank.ts`、`packages/service/core/app/resource/service.ts`）：
+   - 统一沉淀 `resolveAutoRerankModel` 供 `dataset/search/runtime.ts`、`workflow/resource/service.ts`、`invokeSearch.ts`、`app/resource/service.ts` 四处共用：
+     1. 始终先无 `authorizedIds` 取全局系统默认 Rerank（`getDefaultModelData('rerank', { optional: true })`），绝不向 `getDefaultModelData` 传入 `authorizedIds` 回退次选模型 B；
+     2. 若命中应用发布快照（按 `normalizeEntityId` 规范化比对）直接放行；
+     3. 成员 ACL 回退路径仅校验该全局默认模型 A 的使用权（`isRoot` 或 `authorizedIds` 命中 + 单模型 `assertAuthModels`），无权或成员失效优雅降级返回 `undefined`（走 RRF，零重排账单），基础设施异常原样上抛。
+   - `extractAppResources` 保持同步纯函数不变；在 `inspectAppResourcesWithToolModels` 中并行调用异步 helper `extractAutoRerankResources`，仅对静态跨模型且非全文、未显式开启重排的节点补录发布者有权的全局系统默认 Rerank。
+2. **工作流 & Agent 运行期收口**（`packages/service/core/workflow/resource/service.ts`、`dispatch/dataset/models.ts`、`dispatch/dataset/search.ts`、`agent/sub/dataset/index.ts`）：
+   - `loadWorkflowAutoRerankModelResource` 复用 `resolveAutoRerankModel`；同时移除无业务调用的旧单库包装 `loadWorkflowDatasetResource` 及已退役的 DAL 方法 `listVlmModelRefsByIds`（含专用投影与 DTO）。
+   - 工作流知识库节点与 Agent 知识库子工具共用 `resolveWorkflowDatasetSearchModels`：全部知识库继续走 `loadWorkflowDatasetResources` 鉴权；`fullTextRecall` 提前分支，仅解析首库模型兼容已发布多库应用（不被第 2+ 个库停用向量模型阻断），`embedding` / `mixedRecall` 仍严格校验全部库的 Embedding 模型。
 3. **插件反向调用对齐**（`projects/app/src/service/core/dataset/invokeSearch.ts`）：
-   - 合并 `allowMemberAclFallback` 两条分支：统一先检查默认 Rerank 是否在快照 `authorizedModelIdSet` 中（匿名外链与已认证成员均快照优先直通）；未命中且 `allowMemberAclFallback === true` 时再走成员个人 ACL 回退并同样兜底 `UserError` / `TeamErrEnum.unAuthTeam` / `ModelErrEnum.unAuthModel`。
+   - `createInvokeDatasetSearchRuntime` 同样复用 `resolveAutoRerankModel`，统一快照白名单优先与成员 ACL 回退（仅校验全局默认 A，不回退次选模型 B）。
 
 ### 2.5 前端 UI、文档与全语言 i18n（P1 #8 / P2 #4 / 3A 文档）
 
 1. **`createWithFiles` & `InputTypeConfig`**：
    - `projects/app/src/pages/api/core/dataset/createWithFiles.ts` 与 `CreateDatasetWithFilesResponseSchema` 补齐 `vectorModel.modelId`；
    - `NodePluginIO/InputTypeConfig.tsx` 透传并保留 `vectorModel`。
-2. **`DatasetSelectModal.tsx`**：
-   - 跨目录/跨搜索页累积缓存已加载 `datasets` 的 `vectorModel`（合并历史缓存与当前列表），切换目录或搜索后仍保留已选知识库的 `vectorModel` 回填信息；
-   - 接入 `useModelDefault({ enabled: hasMultiEmbeddingModels && searchMode !== fullTextRecall && hasDefaultRerankModel === undefined, modelType: ModelTypeEnum.rerank })` 真实判断系统默认 Rerank 可用性（并保留 `hasDefaultRerankModel` 可选 prop 覆写）；
-   - 右侧「已选知识库」列表展示索引模型名称标签（P2 #4）；
-   - 底部「确认」按钮补 `flexShrink={0}`；若当前为 `fullTextRecall` 或无可用默认 Rerank 则隐藏自动重排提示。
-3. **`SearchParamsTip.tsx` & `DatasetParamsModal.tsx`**：
-   - 透入可选 `hasMultiEmbeddingModels`（接入 `ChatAgent/EditForm`、`SimpleApp/EditForm`、`SelectDataset`、`SelectDatasetParams`）；
-   - 当 `showReRank && hasMultiEmbeddingModels && !usingReRank && searchMode !== fullTextRecall` 时，重排状态展示「自动」并附带说明，未部署重排模型（`!showReRank`）时不展示矛盾的自动重排提示；同时隐藏最低相关度阈值展示（与 2A 一致）。
+2. **`DatasetSelectModal.tsx`、`SearchParamsTip.tsx` & `DatasetParamsModal.tsx`（共享默认重排可用性判定）**：
+   - 抽取共享 hook `projects/app/src/web/core/dataset/hooks/useAutoRerankAvailability.ts`（基于 `useModelDefault({ enabled, modelType: ModelTypeEnum.rerank })`，支持可选 `hasDefaultRerankModel` 覆写），让选库器、参数弹窗与参数摘要三组件保持 100% 一致的自动重排可用性判断；
+   - 无默认重排模型（空重排模型目录）+ `usingReRank = false` + 跨模型非全文时，三处均不展示「自动」及自动重排提示，同时参数弹窗与参数摘要仍保持隐藏无效的最低相关度阈值；
+   - `DatasetSelectModal.tsx` 跨目录/跨搜索页累积缓存已加载 `datasets` 的 `vectorModel`，右侧展示索引模型名称标签，底部「确认」按钮补 `flexShrink={0}`；历史选库数据统一经 `StoredSelectedDatasetSchema` / `normalizeSelectedDatasets` 在读取边界规范化。
 4. **全语言 i18n（6 语言：`zh-CN`、`en`、`zh-Hant`、`ko-KR`、`tr-TR`、`ar`）**：
    - 新增 `common:core.dataset.search.auto_rerank_label`、`common:core.dataset.search.multi_embedding_auto_rerank_desc`、`dataset:search_embedding_models_exceed_limit`；
    - 更新创建知识库弹窗 `common:core.dataset.embedding model tip` 6 语言文案，移除“不同索引模型的知识库无法同时查询”过时限制；

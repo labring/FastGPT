@@ -455,4 +455,76 @@ describe('createDatasetSearchRuntime', () => {
       })
     ).rejects.toBe(infraErr);
   });
+
+  it('does not fall back to a secondary rerank model when the member lacks permission for the global system default', async () => {
+    const dataset2 = { ...dataset, _id: 'dataset-2', vectorModelId: 'embedding-2' };
+    const modelHandle = createModelHandle({
+      models: [
+        {
+          modelId: 'embedding',
+          model: 'embedding',
+          name: 'Embedding 1',
+          provider: 'test',
+          scope: ModelScopeEnum.system,
+          type: ModelTypeEnum.embedding,
+          isActive: true,
+          config: { defaultToken: 512, maxToken: 8192, weight: 1 }
+        },
+        {
+          modelId: 'embedding-2',
+          model: 'embedding-2',
+          name: 'Embedding 2',
+          provider: 'test',
+          scope: ModelScopeEnum.system,
+          type: ModelTypeEnum.embedding,
+          isActive: true,
+          config: { defaultToken: 512, maxToken: 8192, weight: 1 }
+        },
+        {
+          modelId: 'rerank-default-a',
+          model: 'rerank-default-a',
+          name: 'Global Default Rerank A',
+          provider: 'test',
+          scope: ModelScopeEnum.system,
+          type: ModelTypeEnum.rerank,
+          isActive: true,
+          config: {}
+        },
+        {
+          modelId: 'rerank-secondary-b',
+          model: 'rerank-secondary-b',
+          name: 'Secondary Rerank B',
+          provider: 'test',
+          scope: ModelScopeEnum.system,
+          type: ModelTypeEnum.rerank,
+          isActive: true,
+          config: {}
+        }
+      ],
+      configuredDefaultModelIds: { rerank: 'rerank-default-a' },
+      revision: 1,
+      version: 'test-multi-rerank'
+    });
+    mocks.indexModels.mockResolvedValue([dataset, dataset2]);
+    // 成员仅有次选模型 B 权限，无全局系统默认 A 权限 -> 必须降级为 undefined，绝不选中 B。
+    mocks.authorized.mockResolvedValueOnce(
+      new Set(['embedding', 'embedding-2', 'rerank-secondary-b'])
+    );
+
+    const resolved = await createDatasetSearchRuntime({ modelHandle }).resolveModels({
+      actor,
+      datasets: [dataset, dataset2],
+      rerank: { enabled: false },
+      queryExtension: { enabled: false },
+      allowAutoRerank: true
+    });
+
+    expect(resolved.rerank).toBeUndefined();
+    expect(mocks.assertModels).toHaveBeenCalledExactlyOnceWith({
+      actor: { ...actor, teamPermission: tmbInfo.permission },
+      handle: modelHandle,
+      modelIds: [],
+      action: 'use'
+    });
+  });
 });

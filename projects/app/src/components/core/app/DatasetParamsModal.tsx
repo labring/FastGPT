@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { getModelDefault } from '@/web/core/ai/model/modelData';
+import { useAutoRerankAvailability } from '@/web/core/dataset/hooks/useAutoRerankAvailability';
 import {
   Box,
   Button,
@@ -104,6 +105,7 @@ const DatasetParamsModal = ({
   canSwitchTagFilterMode = false,
   datasetIds,
   hasMultiEmbeddingModels = false,
+  hasDefaultRerankModel,
   tagFilterReferenceList = [],
   maxTokens,
   appId,
@@ -114,6 +116,7 @@ const DatasetParamsModal = ({
   canSwitchTagFilterMode?: boolean;
   datasetIds?: string[];
   hasMultiEmbeddingModels?: boolean;
+  hasDefaultRerankModel?: boolean;
   tagFilterReferenceList?: TagFilterReferenceList;
   maxTokens?: number; // limit max tokens
   appId?: string;
@@ -170,11 +173,13 @@ const DatasetParamsModal = ({
 
   const showReRank = usingReRank !== undefined;
 
-  const isAutoReRank =
-    showReRank &&
-    !usingReRankWatch &&
-    hasMultiEmbeddingModels &&
-    searchModeWatch !== DatasetSearchModeEnum.fullTextRecall;
+  const { isAutoReRank } = useAutoRerankAvailability({
+    hasMultiEmbeddingModels,
+    searchMode: searchModeWatch,
+    usingReRank: usingReRankWatch,
+    enabled: showReRank,
+    hasDefaultRerankModel
+  });
 
   const showSimilarity = useMemo(() => {
     if (similarity === undefined) return false;

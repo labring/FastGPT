@@ -8,7 +8,6 @@ import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
 import { isModelConfigError } from '@fastgpt/global/common/error/model';
 import { UserError } from '@fastgpt/global/common/error/utils';
-import { isAutoRerankAuthFallbackError } from '@fastgpt/global/core/dataset/search/utils';
 import type { AIModelDataType, RerankModelDataType } from '@fastgpt/global/core/ai/model/schema';
 import { isTeamModel } from '@fastgpt/global/core/ai/model/utils';
 import { isValidEntityId, normalizeEntityId } from '@fastgpt/global/common/string/entityId';
@@ -24,6 +23,7 @@ import { getTmbInfoByTmbId } from '../../../support/user/team/controller';
 import type { ModelHandle } from '../../ai/model/catalog/handle';
 import { getTeamModelHandle } from '../../ai/model/catalog/service';
 import { getAppVersionById } from '../../app/version/controller';
+import { resolveAutoRerankModel } from '../../dataset/search/autoRerank';
 import { getWorkflowResourceContext } from '../dispatch/context';
 import { hasWorkflowResource, createWorkflowResourceContext } from '../dispatch/context/resource';
 
@@ -186,68 +186,30 @@ export const loadWorkflowAutoRerankModelResource = async ({
   const appHandle = modelHandle ?? (await getTeamModelHandle({ teamId: appTeamId }));
   const context = getWorkflowResourceContext();
 
-  // 1. 快照优先：发布时已收录默认 Rerank 快照则直接放行，兼容匿名外链、定时任务与普通成员。
-  const snapshotCandidate = appHandle.getDefaultModelData('rerank', { optional: true });
-  if (
-    snapshotCandidate &&
-    hasWorkflowResource({
-      context,
-      type: 'model',
-      id: snapshotCandidate.modelId
-    })
-  ) {
-    if (
-      context?.teamId &&
-      isTeamModel(snapshotCandidate) &&
-      String(snapshotCandidate.teamId) !== context.teamId
-    ) {
-      return undefined;
-    }
-    return snapshotCandidate;
-  }
-
-  // 2. 未命中快照且无运行人成员身份（且非 root）时直接降级 RRF，避免用空 tmbId 触发成员查库。
-  if (!userInfo.tmbId && !context?.isRoot) {
-    return undefined;
-  }
-
-  // 3. 回退运行人个人 ACL 默认 Rerank；成员失效/无权优雅降级，基础设施异常原样上抛。
-  try {
-    const authHandle =
-      !userInfo.teamId || userInfo.teamId === appTeamId
-        ? appHandle
-        : await getTeamModelHandle({ teamId: userInfo.teamId });
-    const actor = {
-      teamId: userInfo.teamId || appTeamId,
-      tmbId: userInfo.tmbId,
-      isRoot: context?.isRoot ?? false
-    };
-    const authorizedIds = await getAuthorizedModelIds({ actor, handle: authHandle });
-    const defaultModel = authHandle.getDefaultModelData('rerank', {
-      authorizedIds,
-      optional: true
-    });
-    if (!defaultModel) return undefined;
-    if (
-      context?.teamId &&
-      isTeamModel(defaultModel) &&
-      String(defaultModel.teamId) !== context.teamId
-    ) {
-      return undefined;
-    }
-    await assertAuthModels({
-      actor,
-      modelIds: [defaultModel.modelId],
-      action: 'use',
-      handle: authHandle
-    });
-    return defaultModel;
-  } catch (error) {
-    if (isAutoRerankAuthFallbackError(error)) {
-      return undefined;
-    }
-    throw error;
-  }
+  return resolveAutoRerankModel({
+    modelHandle: appHandle,
+    teamBoundaryId: context?.teamId,
+    isSnapshotAuthorized: (normalizedModelId) =>
+      hasWorkflowResource({
+        context,
+        type: 'model',
+        id: normalizedModelId
+      }),
+    loadMemberAuth:
+      userInfo.tmbId || context?.isRoot
+        ? async () => ({
+            actor: {
+              teamId: userInfo.teamId || appTeamId,
+              tmbId: userInfo.tmbId,
+              isRoot: context?.isRoot ?? false
+            },
+            handle:
+              !userInfo.teamId || userInfo.teamId === appTeamId
+                ? appHandle
+                : await getTeamModelHandle({ teamId: userInfo.teamId })
+          })
+        : undefined
+  });
 };
 
 /**
@@ -312,27 +274,6 @@ export const loadWorkflowDatasetResources = async ({
   });
 
   return allDatasetIds.map((id) => datasetMap.get(id)!);
-};
-
-/**
- * 读取工作流使用的知识库（兼容单库返回入口）。
- * 全部知识库都核对团队归属，快照只跳过 ACL；未命中快照时按运行人 tmbId 鉴权。
- */
-export const loadWorkflowDatasetResource = async ({
-  datasetId,
-  datasetIds = [datasetId],
-  tmbId
-}: {
-  datasetId: string;
-  /** 工作流可能一次使用多个知识库，加载首个实体前需要完整校验未命中快照的知识库权限。 */
-  datasetIds?: string[];
-  tmbId?: string;
-}) => {
-  const datasets = await loadWorkflowDatasetResources({
-    datasetIds: [datasetId, ...datasetIds],
-    tmbId
-  });
-  return datasets[0];
 };
 
 /**

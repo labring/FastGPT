@@ -1,4 +1,3 @@
-import { isAutoRerankAuthFallbackError } from '@fastgpt/global/core/dataset/search/utils';
 import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
 import { authDatasetByTmbId } from '../../../support/permission/dataset/auth';
 import { resolveReadableCollectionIds } from '../../../support/permission/collection/auth';
@@ -9,6 +8,7 @@ import { getS3DatasetSource } from '../../../common/s3/sources/dataset';
 import { getTeamModelHandle } from '../../ai/model/catalog/service';
 import type { ModelHandle } from '../../ai/model/catalog/handle';
 import { assertAppDatasetIndexModelsAvailable, getAssertedDatasetEmbeddingModel } from '../model';
+import { resolveAutoRerankModel } from './autoRerank';
 import { defaultSearchDatasetData } from './index';
 import { findFirstDatasetSearchVlmModel } from './vlm';
 import type { DatasetSearchActor, DatasetSearchRuntime } from './type';
@@ -87,28 +87,18 @@ export const createDatasetSearchRuntime = ({
         action: 'use'
       });
 
-      // 跨 Embedding 模型且未显式开启重排时，尝试解析可选系统默认 Rerank；无配置或无权限时优雅降级为 RRF。
+      // 跨 Embedding 模型且未显式开启重排时，仅校验全局系统默认 Rerank；无配置或无权限时优雅降级为 RRF。
       const hasMultipleEmbeddings = new Set(embeddings.map((model) => model.modelId)).size >= 2;
-      let autoRerankModel =
+      const autoRerankModel =
         !rerank.enabled && allowAutoRerank && hasMultipleEmbeddings
-          ? handle.getDefaultModelData('rerank', { authorizedIds, optional: true })
+          ? await resolveAutoRerankModel({
+              modelHandle: handle,
+              loadMemberAuth: () => ({
+                actor: modelActor,
+                authorizedIds
+              })
+            })
           : undefined;
-      if (autoRerankModel) {
-        try {
-          await assertAuthModels({
-            actor: modelActor,
-            handle,
-            modelIds: [autoRerankModel.modelId],
-            action: 'use'
-          });
-        } catch (error) {
-          if (isAutoRerankAuthFallbackError(error)) {
-            autoRerankModel = undefined;
-          } else {
-            throw error;
-          }
-        }
-      }
 
       return {
         embeddings,

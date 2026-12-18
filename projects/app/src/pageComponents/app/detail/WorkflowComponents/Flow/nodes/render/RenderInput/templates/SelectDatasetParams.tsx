@@ -6,12 +6,10 @@ import MyIcon from '@fastgpt/web/components/common/Icon';
 import { useTranslation } from 'next-i18next';
 import React, { useMemo } from 'react';
 import { useContextSelector } from 'use-context-selector';
+import { normalizeSelectedDatasets } from '@fastgpt/global/common/workflow/input';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import { hasMultipleDatasetEmbeddingModels } from '@fastgpt/global/core/dataset/search/utils';
-import type {
-  FlowNodeInputItemType,
-  SelectedDatasetType
-} from '@fastgpt/global/core/workflow/type/io';
+import type { FlowNodeInputItemType } from '@fastgpt/global/core/workflow/type/io';
 import { useNode, useNodeActions } from '@/web/core/workflow/editor/react/useNode';
 import { useWorkflowQuoteLimit } from '../../../../hooks/useWorkflowQuoteLimit';
 import type { RenderInputProps } from '../type';
@@ -54,7 +52,7 @@ const SelectDatasetParam = ({ nodeId }: RenderInputProps) => {
       (input) => input.key === NodeInputKeyEnum.datasetSelectList
     );
     return Array.isArray(datasetsInput?.value)
-      ? hasMultipleDatasetEmbeddingModels(datasetsInput.value as SelectedDatasetType[])
+      ? hasMultipleDatasetEmbeddingModels(normalizeSelectedDatasets(datasetsInput.value))
       : false;
   }, [currentInputs]);
 

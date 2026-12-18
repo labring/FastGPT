@@ -18,7 +18,7 @@ await runNodeCase('FG-PERMISSION-RESOURCE-004', {
     const { createWorkflowResourceContext } = s.load(
       'packages/service/core/workflow/dispatch/context/resource.ts'
     );
-    const { loadWorkflowModelResource, loadWorkflowDatasetResource } = s.load(
+    const { loadWorkflowModelResource, loadWorkflowDatasetResources } = s.load(
       'packages/service/core/workflow/resource/service.ts'
     );
     const teamId = c.fixture.teamId;
@@ -154,16 +154,18 @@ await runNodeCase('FG-PERMISSION-RESOURCE-004', {
           ],
           [
             'dynamic-dataset',
-            () => loadWorkflowDatasetResource({ datasetId: d2, tmbId: actor.tmbId })
+            async () =>
+              (await loadWorkflowDatasetResources({ datasetIds: [d2], tmbId: actor.tmbId }))[0]
           ],
           [
             'mixed-datasets',
-            () =>
-              loadWorkflowDatasetResource({
-                datasetId: d1,
-                datasetIds: [d1, d2],
-                tmbId: actor.tmbId
-              })
+            async () =>
+              (
+                await loadWorkflowDatasetResources({
+                  datasetIds: [d1, d2],
+                  tmbId: actor.tmbId
+                })
+              )[0]
           ]
         ];
         for (const [label, load] of requests) {

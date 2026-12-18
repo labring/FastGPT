@@ -3,6 +3,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { DatasetSearchModeEnum, DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
+import { normalizeSelectedDatasets } from '@fastgpt/global/common/workflow/input';
+import { StoredSelectedDatasetSchema } from '@fastgpt/global/core/workflow/type/io';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 
 type MockDatasetItem = {
@@ -275,13 +277,13 @@ describe('DatasetSelectModal', () => {
             datasetId: 'ds-a',
             name: 'KB A',
             avatar: '',
-            vectorModel: { isActive: true, modelId: 'model-a', name: 'BGE-M3' } as any
+            vectorModel: { modelId: 'model-a', model: 'bge-m3' }
           },
           {
             datasetId: 'ds-b',
             name: 'KB B',
             avatar: '',
-            vectorModel: { isActive: true, modelId: 'model-b', name: 'Text Embedding 3' } as any
+            vectorModel: { modelId: 'model-b', model: 'text-embedding-3' }
           }
         ],
         onChange: mocks.onChange,
@@ -389,13 +391,14 @@ describe('DatasetSelectModal', () => {
       }
     ];
 
-    // 1. 历史已选知识库缺少 vectorModel，从当前列表按 _id 回填后能识别跨模型并显示模型标签与提示
+    // 1. 历史已选知识库缺少 vectorModel，通过 StoredSelectedDatasetSchema 在读取边界规范化后，从当前列表按 _id 回填识别跨模型
+    const legacySelectedDatasets = normalizeSelectedDatasets([
+      StoredSelectedDatasetSchema.parse({ datasetId: 'ds-a', name: 'KB A', avatar: '' }),
+      StoredSelectedDatasetSchema.parse({ datasetId: 'ds-b', name: 'KB B', avatar: '' })
+    ]);
     const enrichedMarkup = renderToStaticMarkup(
       React.createElement(DatasetSelectModal, {
-        defaultSelectedDatasets: [
-          { datasetId: 'ds-a', name: 'KB A', avatar: '' } as any,
-          { datasetId: 'ds-b', name: 'KB B', avatar: '' } as any
-        ],
+        defaultSelectedDatasets: legacySelectedDatasets,
         onChange: mocks.onChange,
         onClose: vi.fn()
       })
@@ -420,10 +423,7 @@ describe('DatasetSelectModal', () => {
     // 2. fullTextRecall 模式隐藏自动重排提示
     const fullTextMarkup = renderToStaticMarkup(
       React.createElement(DatasetSelectModal, {
-        defaultSelectedDatasets: [
-          { datasetId: 'ds-a', name: 'KB A', avatar: '' } as any,
-          { datasetId: 'ds-b', name: 'KB B', avatar: '' } as any
-        ],
+        defaultSelectedDatasets: legacySelectedDatasets,
         searchMode: DatasetSearchModeEnum.fullTextRecall,
         onChange: mocks.onChange,
         onClose: vi.fn()
@@ -436,10 +436,7 @@ describe('DatasetSelectModal', () => {
     // 3. 明确无可用默认 Rerank 时隐藏自动重排提示
     const noDefaultRerankMarkup = renderToStaticMarkup(
       React.createElement(DatasetSelectModal, {
-        defaultSelectedDatasets: [
-          { datasetId: 'ds-a', name: 'KB A', avatar: '' } as any,
-          { datasetId: 'ds-b', name: 'KB B', avatar: '' } as any
-        ],
+        defaultSelectedDatasets: legacySelectedDatasets,
         hasDefaultRerankModel: false,
         onChange: mocks.onChange,
         onClose: vi.fn()
@@ -482,18 +479,13 @@ describe('DatasetSelectModal', () => {
         datasetId: 'ds-a',
         name: 'KB A',
         avatar: '',
-        vectorModel: { isActive: true, modelId: 'model-a', model: 'bge-m3', name: 'BGE-M3' } as any
+        vectorModel: { modelId: 'model-a', model: 'bge-m3' }
       },
       {
         datasetId: 'ds-b',
         name: 'KB B',
         avatar: '',
-        vectorModel: {
-          isActive: true,
-          modelId: 'model-b',
-          model: 'text-embedding-3',
-          name: 'Text Embedding 3'
-        } as any
+        vectorModel: { modelId: 'model-b', model: 'text-embedding-3' }
       }
     ];
 
@@ -530,14 +522,15 @@ describe('DatasetSelectModal', () => {
 
   it('retains backfilled vectorModel across folder switches and searches for multi-embedding detection', () => {
     mocks.statefulMode = true;
+    const legacySelected = normalizeSelectedDatasets([
+      StoredSelectedDatasetSchema.parse({ datasetId: 'ds-a', name: 'KB A', avatar: '' }),
+      StoredSelectedDatasetSchema.parse({ datasetId: 'ds-b', name: 'KB B', avatar: '' })
+    ]);
     const renderModal = () => {
       mocks.hookIndex = 0;
       const markup = renderToStaticMarkup(
         React.createElement(DatasetSelectModal, {
-          defaultSelectedDatasets: [
-            { datasetId: 'ds-a', name: 'KB A', avatar: '' } as any,
-            { datasetId: 'ds-b', name: 'KB B', avatar: '' } as any
-          ],
+          defaultSelectedDatasets: legacySelected,
           onChange: mocks.onChange,
           onClose: vi.fn()
         })

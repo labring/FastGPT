@@ -23,8 +23,8 @@ import type {
 } from '@fastgpt/global/common/parentFolder/type';
 import { useToast } from '@fastgpt/web/hooks/useToast';
 import MyIcon from '@fastgpt/web/components/common/Icon';
-import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
-import { DatasetSearchModeEnum, DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
+import type { DatasetSearchModeEnum } from '@fastgpt/global/core/dataset/constants';
+import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { hasMultipleDatasetEmbeddingModels } from '@fastgpt/global/core/dataset/search/utils';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { useTranslation } from 'next-i18next';
@@ -37,7 +37,7 @@ import QuickCreateDatasetModal from '@/pageComponents/app/detail/components/Quic
 import { useUserStore } from '@/web/support/user/useUserStore';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import { getAllDatasets, getDatasetPaths } from '@/web/core/dataset/api';
-import { useModelDefault } from '@/web/core/ai/model/useModelDefault';
+import { useAutoRerankAvailability } from '@/web/core/dataset/hooks/useAutoRerankAvailability';
 
 type SelectableDatasetListItem = DatasetListItemType & {
   vectorModel: NonNullable<DatasetListItemType['vectorModel']>;
@@ -161,16 +161,6 @@ export const DatasetSelectModal = ({
     [enrichedSelectedDatasets]
   );
 
-  const shouldCheckDefaultRerank =
-    hasMultiEmbeddingModels &&
-    searchMode !== DatasetSearchModeEnum.fullTextRecall &&
-    hasDefaultRerankModel === undefined;
-  const { model: defaultRerankModel } = useModelDefault({
-    enabled: shouldCheckDefaultRerank,
-    modelType: ModelTypeEnum.rerank
-  });
-  const effectiveHasDefaultRerankModel = hasDefaultRerankModel ?? Boolean(defaultRerankModel);
-
   // Check if a dataset is selected
   const isDatasetSelected = useCallback(
     (datasetId: string) => {
@@ -232,11 +222,12 @@ export const DatasetSelectModal = ({
   const isRootEmpty = useMemo(() => {
     return datasets.length === 0 && paths.length === 0 && !searchKey && !isFetching;
   }, [datasets.length, isFetching, paths.length, searchKey]);
-  const showAutoRerankTip =
-    !isRootEmpty &&
-    hasMultiEmbeddingModels &&
-    searchMode !== DatasetSearchModeEnum.fullTextRecall &&
-    effectiveHasDefaultRerankModel;
+  const { isAutoReRank: showAutoRerankTip } = useAutoRerankAvailability({
+    hasMultiEmbeddingModels,
+    searchMode,
+    enabled: !isRootEmpty,
+    hasDefaultRerankModel
+  });
 
   // Render component
   return (
@@ -533,8 +524,10 @@ export const DatasetSelectModal = ({
                           )?.vectorModel;
                           const vectorModelLabel =
                             loadedVectorModel?.name ||
-                            (item.vectorModel && 'name' in item.vectorModel
-                              ? (item.vectorModel as { name?: string }).name
+                            (item.vectorModel &&
+                            'name' in item.vectorModel &&
+                            typeof item.vectorModel.name === 'string'
+                              ? item.vectorModel.name
                               : undefined) ||
                             item.vectorModel?.model;
                           return (

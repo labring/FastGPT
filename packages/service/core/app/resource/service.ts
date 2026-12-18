@@ -13,7 +13,6 @@ import { UserError } from '@fastgpt/global/common/error/utils';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { DatasetSearchModeEnum } from '@fastgpt/global/core/dataset/constants';
-import { isAutoRerankAuthFallbackError } from '@fastgpt/global/core/dataset/search/utils';
 import { extractSystemToolResourceKeys } from '@fastgpt/global/core/app/jsonschema';
 import { AgentToolInputModeEnum, AppToolSourceEnum } from '@fastgpt/global/core/app/tool/constants';
 import {
@@ -48,6 +47,7 @@ import {
   getAppResourcesOutsideTeam
 } from '../../../support/permission/app/resource';
 import { getTmbInfoByTmbId } from '../../../support/user/team/controller';
+import { resolveAutoRerankModel } from '../../dataset/search/autoRerank';
 import { assertDebugToolSourceAccess } from '../../plugin/teamPluginPolicy';
 import { SystemToolRepo } from '../tool/systemTool/systemTool.repo';
 import { getAppDraftVersion, getAppLatestVersion } from '../version/controller';
@@ -856,42 +856,16 @@ const extractAutoRerankResources = async ({
     return [];
   }
 
-  try {
-    // 严格取全局系统默认 Rerank（不传 authorizedIds），不回退到次选模型，与运行期快照匹配逻辑 100% 对称。
-    const systemDefault = resolveHandle.getDefaultModelData('rerank', { optional: true });
-    if (!systemDefault) {
-      return [];
-    }
-    const normalizedDefaultId = normalizeEntityId(systemDefault.modelId);
-    if (!isRoot) {
-      const effectiveAuthorizedIds =
-        authorizedIds ??
-        (tmbId
-          ? await getAuthorizedModelIds({
-              actor: { teamId, tmbId, isRoot: false },
-              handle: resolveHandle
-            })
-          : undefined);
-      if (!effectiveAuthorizedIds) {
-        return [];
-      }
-      const isAuthorized =
-        effectiveAuthorizedIds.has(systemDefault.modelId) ||
-        effectiveAuthorizedIds.has(normalizedDefaultId) ||
-        Array.from(effectiveAuthorizedIds).some(
-          (id) => normalizeEntityId(id) === normalizedDefaultId
-        );
-      if (!isAuthorized) {
-        return [];
-      }
-    }
-    return [{ type: 'model', id: normalizedDefaultId }];
-  } catch (error) {
-    if (isAutoRerankAuthFallbackError(error)) {
-      return [];
-    }
-    throw error;
-  }
+  const systemDefault = await resolveAutoRerankModel({
+    modelHandle: resolveHandle,
+    loadMemberAuth: () => ({
+      actor: !isRoot && !authorizedIds && tmbId ? { teamId, tmbId, isRoot: false } : undefined,
+      authorizedIds,
+      isRoot,
+      verifyWithAssert: false
+    })
+  });
+  return systemDefault ? [{ type: 'model', id: normalizeEntityId(systemDefault.modelId) }] : [];
 };
 
 /**

@@ -14,6 +14,10 @@ const mocks = vi.hoisted(() => ({
   llmModels: [] as { modelId: string; model: string; name: string }[],
   defaultModelId: undefined as string | undefined,
   defaultRerankId: undefined as string | undefined,
+  defaultRerankModel: { modelId: 'rerank-id', name: 'Default Rerank' } as
+    | { modelId: string; name?: string }
+    | undefined,
+  useModelDefaultCalls: [] as Array<{ enabled: boolean; modelType: ModelTypeEnum }>,
   rerankToggle: undefined as ((event: { target: { checked: boolean } }) => void) | undefined,
   tab: 'searchMode',
   setTab: vi.fn(),
@@ -55,6 +59,15 @@ vi.mock('@/web/core/ai/model/modelData', () => ({
       mocks.llmModels.find((model) => model.modelId === mocks.defaultModelId) ?? mocks.llmModels[0]
     );
   })
+}));
+vi.mock('@/web/core/ai/model/useModelDefault', () => ({
+  useModelDefault: (args: { enabled: boolean; modelType: ModelTypeEnum }) => {
+    mocks.useModelDefaultCalls.push(args);
+    return {
+      model: args.enabled ? mocks.defaultRerankModel : undefined,
+      loaded: args.enabled
+    };
+  }
 }));
 vi.mock('@/components/Select/AIModelSelector', () => ({
   default: (props: unknown) => {
@@ -129,6 +142,8 @@ describe('DatasetParamsModal', () => {
     mocks.llmModels = [];
     mocks.defaultModelId = undefined;
     mocks.defaultRerankId = undefined;
+    mocks.defaultRerankModel = { modelId: 'rerank-id', name: 'Default Rerank' };
+    mocks.useModelDefaultCalls = [];
     mocks.rerankToggle = undefined;
     mocks.complete = undefined;
     mocks.completeDisabled = undefined;
@@ -512,5 +527,41 @@ describe('DatasetParamsModal', () => {
     expect(noRerankDeployedHtml).not.toContain(
       'common:core.dataset.search.multi_embedding_auto_rerank_desc'
     );
+
+    // 系统无可用默认重排模型（空重排模型目录）+ usingReRank=false：不展示“自动”和自动重排提示，
+    // 但跨模型降级 RRF 仍保持隐藏无效的最低相关度阈值。
+    mocks.defaultRerankModel = undefined;
+    mocks.useModelDefaultCalls = [];
+    const emptyCatalogSearchTabHtml = renderToStaticMarkup(
+      React.createElement(DatasetParamsModal, {
+        searchMode: DatasetSearchModeEnum.embedding,
+        usingReRank: false,
+        similarity: 0.6,
+        hasMultiEmbeddingModels: true,
+        onClose: vi.fn(),
+        onSuccess: vi.fn()
+      })
+    );
+    expect(mocks.useModelDefaultCalls.at(-1)).toEqual({
+      enabled: true,
+      modelType: ModelTypeEnum.rerank
+    });
+    expect(emptyCatalogSearchTabHtml).not.toContain('common:core.dataset.search.auto_rerank_label');
+    expect(emptyCatalogSearchTabHtml).not.toContain(
+      'common:core.dataset.search.multi_embedding_auto_rerank_desc'
+    );
+
+    mocks.tab = 'limit';
+    const emptyCatalogLimitTabHtml = renderToStaticMarkup(
+      React.createElement(DatasetParamsModal, {
+        searchMode: DatasetSearchModeEnum.embedding,
+        usingReRank: false,
+        similarity: 0.6,
+        hasMultiEmbeddingModels: true,
+        onClose: vi.fn(),
+        onSuccess: vi.fn()
+      })
+    );
+    expect(emptyCatalogLimitTabHtml).toContain('common:core.dataset.search.No support similarity');
   });
 });

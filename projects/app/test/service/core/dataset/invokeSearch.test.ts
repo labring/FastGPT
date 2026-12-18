@@ -609,6 +609,92 @@ describe('createInvokeDatasetSearchRuntime', () => {
       })
     ).rejects.toBe(dbErr);
   });
+
+  it('does not fall back to secondary rerank B on invoke member fallback when member lacks global default A', async () => {
+    const SECONDARY_RERANK_MODEL_ID = '68ad85a7463006c963799b09';
+    const secondaryRerankModel: RerankModelDataType = {
+      type: ModelTypeEnum.rerank,
+      modelId: SECONDARY_RERANK_MODEL_ID,
+      provider: 'Cohere',
+      model: 'rerank-secondary-b',
+      name: 'Secondary Rerank B',
+      config: {},
+      isActive: true,
+      scope: ModelScopeEnum.system
+    };
+    const multiRerankHandle = createModelHandle({
+      models: [
+        embeddingSnapshotModel,
+        embeddingMemberModel,
+        rerankModel,
+        secondaryRerankModel,
+        extensionLLMModel
+      ],
+      configuredDefaultModelIds: {
+        embedding: EMBEDDING_SNAPSHOT_MODEL_ID,
+        rerank: RERANK_MODEL_ID,
+        llm: LLM_MODEL_ID
+      },
+      revision: 2,
+      version: 'v2-multi-rerank'
+    });
+    const snapshotDatasetA: DatasetSearchDataset = {
+      _id: DATASET_SNAPSHOT_ID,
+      teamId: 'team-1',
+      name: 'KB A',
+      type: DatasetTypeEnum.dataset,
+      vectorModelId: EMBEDDING_SNAPSHOT_MODEL_ID
+    };
+    const snapshotDatasetB: DatasetSearchDataset = {
+      _id: DATASET_UNCHECKED_ID,
+      teamId: 'team-1',
+      name: 'KB B',
+      type: DatasetTypeEnum.dataset,
+      vectorModelId: EMBEDDING_MEMBER_MODEL_ID
+    };
+
+    // 成员仅有次选模型 B 权限，无全局系统默认 A 权限 -> 降级为 undefined，绝不选中 B。
+    mocks.getAuthorizedModelIds.mockResolvedValueOnce(new Set([SECONDARY_RERANK_MODEL_ID]));
+    mocks.assertAuthModels.mockClear();
+    const memberRuntime = createInvokeDatasetSearchRuntime({
+      authorizedDatasetIds: [DATASET_SNAPSHOT_ID, DATASET_UNCHECKED_ID],
+      hasVerifiedMember: true,
+      modelHandle: multiRerankHandle,
+      datasetRepo: { findActiveSearchTargetById: mocks.findActiveSearchTargetById },
+      datasetCollectionRepo: {
+        findNonFolderIdsByDatasetIds: mocks.findNonFolderIdsByDatasetIds
+      }
+    });
+
+    const deniedModels = await memberRuntime.resolveModels({
+      actor,
+      datasets: [snapshotDatasetA, snapshotDatasetB],
+      rerank: { enabled: false },
+      queryExtension: { enabled: false },
+      allowAutoRerank: true
+    });
+    expect(deniedModels.rerank).toBeUndefined();
+    expect(mocks.assertAuthModels).not.toHaveBeenCalled();
+
+    // 成员有全局默认 A 权限 -> 仅校验并返回全局默认 A。
+    mocks.getAuthorizedModelIds.mockResolvedValueOnce(
+      new Set([RERANK_MODEL_ID, SECONDARY_RERANK_MODEL_ID])
+    );
+    const allowedModels = await memberRuntime.resolveModels({
+      actor,
+      datasets: [snapshotDatasetA, snapshotDatasetB],
+      rerank: { enabled: false },
+      queryExtension: { enabled: false },
+      allowAutoRerank: true
+    });
+    expect(allowedModels.rerank).toEqual(rerankModel);
+    expect(mocks.assertAuthModels).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        modelIds: [RERANK_MODEL_ID],
+        action: 'use'
+      })
+    );
+  });
 });
 
 describe('searchDatasetForInvoke', () => {

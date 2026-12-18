@@ -1,6 +1,12 @@
 import { pushTrack } from '@fastgpt/service/common/middle/tracks/utils';
+import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
+import type {
+  EmbeddingModelDataType,
+  RerankModelDataType
+} from '@fastgpt/global/core/ai/model/schema';
 import { DatasetSearchModeEnum, SearchScoreTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import { createModelHandle } from '@fastgpt/service/core/ai/model/catalog/handle';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const {
@@ -12,6 +18,7 @@ const {
   loadWorkflowAutoRerankModelResourceMock,
   findFirstDatasetSearchVlmModelMock,
   formatModelChars2PointsMock,
+  getTeamModelHandleOverrideMock,
   resolveReadableCollectionIdsMock
 } = vi.hoisted(() => ({
   countPromptTokensMock: vi.fn(),
@@ -22,6 +29,7 @@ const {
   loadWorkflowAutoRerankModelResourceMock: vi.fn(),
   findFirstDatasetSearchVlmModelMock: vi.fn(),
   formatModelChars2PointsMock: vi.fn(),
+  getTeamModelHandleOverrideMock: vi.fn(),
   resolveReadableCollectionIdsMock: vi.fn()
 }));
 
@@ -96,7 +104,8 @@ vi.mock('@fastgpt/service/core/ai/model/catalog/service', () => {
   });
   return {
     getSystemModelHandle: async () => createHandle(),
-    getTeamModelHandle: async () => createHandle()
+    getTeamModelHandle: async (params?: { teamId?: string }) =>
+      (await getTeamModelHandleOverrideMock(params)) ?? createHandle()
   };
 });
 
@@ -730,23 +739,67 @@ describe('dispatchAgentDatasetSearch', () => {
     );
   });
 
-  it('auto-enables default rerank and bills each embedding model separately in multi-embedding agent search', async () => {
-    countPromptTokensMock.mockResolvedValue(0);
-    const embedA = {
+  const createAgentMultiEmbeddingTestCatalog = () => {
+    const embedA: EmbeddingModelDataType = {
       modelId: 'embed-a',
       model: 'bge-m3',
       name: 'Embedding Model',
-      config: {}
+      provider: 'OpenAI',
+      type: ModelTypeEnum.embedding,
+      scope: ModelScopeEnum.system,
+      isActive: true,
+      config: { defaultToken: 512, maxToken: 8192, weight: 1 }
     };
-    const embedB = {
+    const embedB: EmbeddingModelDataType = {
       modelId: 'embed-b',
       model: 'text-embedding-3',
       name: 'Text Embedding 3',
+      provider: 'OpenAI',
+      type: ModelTypeEnum.embedding,
+      scope: ModelScopeEnum.system,
+      isActive: true,
+      config: { defaultToken: 512, maxToken: 8192, weight: 1 }
+    };
+    const embedDisabled: EmbeddingModelDataType = {
+      modelId: 'embed-disabled',
+      model: 'disabled-embed',
+      name: 'Disabled Embed',
+      provider: 'OpenAI',
+      type: ModelTypeEnum.embedding,
+      scope: ModelScopeEnum.system,
+      isActive: false,
+      config: { defaultToken: 512, maxToken: 8192, weight: 1 }
+    };
+    const defaultRerank: RerankModelDataType = {
+      modelId: 'rerank-model',
+      model: 'bge-reranker',
+      name: 'Rerank Model',
+      provider: 'Cohere',
+      type: ModelTypeEnum.rerank,
+      scope: ModelScopeEnum.system,
+      isActive: true,
       config: {}
     };
+    const modelHandle = createModelHandle({
+      models: [embedA, embedB, embedDisabled, defaultRerank],
+      configuredDefaultModelIds: {
+        embedding: embedA.modelId,
+        rerank: defaultRerank.modelId
+      },
+      revision: 1,
+      version: 'test-agent-multi-embedding'
+    });
+    return { embedA, embedB, embedDisabled, defaultRerank, modelHandle };
+  };
+
+  it('auto-enables default rerank and bills each embedding model separately in multi-embedding agent search', async () => {
+    countPromptTokensMock.mockResolvedValue(0);
+    const { embedA, embedB, defaultRerank, modelHandle } = createAgentMultiEmbeddingTestCatalog();
+    getTeamModelHandleOverrideMock.mockResolvedValueOnce(modelHandle);
+    loadWorkflowAutoRerankModelResourceMock.mockResolvedValueOnce(defaultRerank);
     loadWorkflowDatasetResourcesMock.mockResolvedValueOnce([
-      { _id: 'dataset_1', vectorModelId: 'embed-a', vectorModel: 'bge-m3' },
-      { _id: 'dataset_2', vectorModelId: 'embed-b', vectorModel: 'text-embedding-3' }
+      { _id: 'dataset_1', vectorModelId: embedA.modelId, vectorModel: embedA.model },
+      { _id: 'dataset_2', vectorModelId: embedB.modelId, vectorModel: embedB.model }
     ]);
     defaultSearchDatasetDataMock.mockResolvedValueOnce({
       searchRes: [],
@@ -766,10 +819,23 @@ describe('dispatchAgentDatasetSearch', () => {
       tmbId: 'tmb_1',
       llmModel: llmModelData('gpt-main'),
       datasetParams: {
-        datasets: [{ datasetId: 'dataset_1' }, { datasetId: 'dataset_2' }],
+        datasets: [
+          {
+            datasetId: 'dataset_1',
+            name: 'KB 1',
+            vectorModel: { modelId: embedA.modelId, model: embedA.model }
+          },
+          {
+            datasetId: 'dataset_2',
+            name: 'KB 2',
+            vectorModel: { modelId: embedB.modelId, model: embedB.model }
+          }
+        ],
+        similarity: 0.4,
+        limit: 5000,
         searchMode: DatasetSearchModeEnum.embedding,
         usingReRank: false
-      } as any
+      }
     });
 
     expect(defaultSearchDatasetDataMock).toHaveBeenCalledWith(
@@ -778,8 +844,8 @@ describe('dispatchAgentDatasetSearch', () => {
         isAutoReRank: true,
         rerankWeight: 1,
         datasetModels: [
-          expect.objectContaining({ datasetId: 'dataset_1' }),
-          expect.objectContaining({ datasetId: 'dataset_2' })
+          { datasetId: 'dataset_1', model: embedA },
+          { datasetId: 'dataset_2', model: embedB }
         ]
       })
     );
@@ -806,21 +872,12 @@ describe('dispatchAgentDatasetSearch', () => {
 
   it('passes isAutoReRank=true in mixedRecall multi-embedding agent search and omits similarity when usingSimilarityFilter is false', async () => {
     countPromptTokensMock.mockResolvedValue(0);
-    const embedA = {
-      modelId: 'embed-a',
-      model: 'bge-m3',
-      name: 'Embedding Model',
-      config: {}
-    };
-    const embedB = {
-      modelId: 'embed-b',
-      model: 'text-embedding-3',
-      name: 'Text Embedding 3',
-      config: {}
-    };
+    const { embedA, embedB, defaultRerank, modelHandle } = createAgentMultiEmbeddingTestCatalog();
+    getTeamModelHandleOverrideMock.mockResolvedValueOnce(modelHandle);
+    loadWorkflowAutoRerankModelResourceMock.mockResolvedValueOnce(defaultRerank);
     loadWorkflowDatasetResourcesMock.mockResolvedValueOnce([
-      { _id: 'dataset_1', vectorModelId: 'embed-a', vectorModel: 'bge-m3' },
-      { _id: 'dataset_2', vectorModelId: 'embed-b', vectorModel: 'text-embedding-3' }
+      { _id: 'dataset_1', vectorModelId: embedA.modelId, vectorModel: embedA.model },
+      { _id: 'dataset_2', vectorModelId: embedB.modelId, vectorModel: embedB.model }
     ]);
     defaultSearchDatasetDataMock.mockResolvedValueOnce({
       searchRes: [],
@@ -840,12 +897,24 @@ describe('dispatchAgentDatasetSearch', () => {
       tmbId: 'tmb_1',
       llmModel: llmModelData('gpt-main'),
       datasetParams: {
-        datasets: [{ datasetId: 'dataset_1' }, { datasetId: 'dataset_2' }],
+        datasets: [
+          {
+            datasetId: 'dataset_1',
+            name: 'KB 1',
+            vectorModel: { modelId: embedA.modelId, model: embedA.model }
+          },
+          {
+            datasetId: 'dataset_2',
+            name: 'KB 2',
+            vectorModel: { modelId: embedB.modelId, model: embedB.model }
+          }
+        ],
+        limit: 5000,
         searchMode: DatasetSearchModeEnum.mixedRecall,
         similarity: 0.99,
         usingReRank: false,
         rerankCandidateNum: 10
-      } as any
+      }
     });
 
     expect(defaultSearchDatasetDataMock).toHaveBeenCalledWith(
@@ -865,20 +934,53 @@ describe('dispatchAgentDatasetSearch', () => {
     });
   });
 
-  it('skips auto-rerank for cross-model fullTextRecall and pure-image queries and settles billed usage once when aborted', async () => {
+  it('allows fullTextRecall with a disabled secondary dataset embedding model while blocking embedding/mixedRecall, skips auto-rerank for pure-image, and settles billed usage once when aborted', async () => {
     countPromptTokensMock.mockResolvedValue(0);
-    const embedA = {
-      modelId: 'embed-a',
-      model: 'bge-m3',
-      name: 'Embedding Model',
-      config: {}
-    };
+    const { embedA, embedB, embedDisabled, modelHandle } = createAgentMultiEmbeddingTestCatalog();
+    const datasetPair = [
+      {
+        datasetId: 'dataset_1',
+        name: 'KB 1',
+        vectorModel: { modelId: embedA.modelId, model: embedA.model }
+      },
+      {
+        datasetId: 'dataset_2',
+        name: 'KB 2',
+        vectorModel: { modelId: embedB.modelId, model: embedB.model }
+      }
+    ];
 
-    // 1. fullTextRecall 跨模型不调用自动重排
+    // 1. 第 2 个知识库的向量模型停用：embedding 与 mixedRecall 提前报错阻断，不调用 defaultSearchDatasetData。
+    for (const mode of [DatasetSearchModeEnum.embedding, DatasetSearchModeEnum.mixedRecall]) {
+      defaultSearchDatasetDataMock.mockClear();
+      getTeamModelHandleOverrideMock.mockResolvedValueOnce(modelHandle);
+      loadWorkflowDatasetResourcesMock.mockResolvedValueOnce([
+        { _id: 'dataset_1', vectorModelId: embedA.modelId, vectorModel: embedA.model },
+        { _id: 'dataset_2', vectorModelId: embedDisabled.modelId, vectorModel: embedDisabled.model }
+      ]);
+      const disabledResult = await dispatchAgentDatasetSearch({
+        args: JSON.stringify({ query: ['keyword'] }),
+        teamId: 'team_1',
+        tmbId: 'tmb_1',
+        llmModel: llmModelData('gpt-main'),
+        datasetParams: {
+          datasets: datasetPair,
+          similarity: 0.4,
+          limit: 5000,
+          searchMode: mode,
+          usingReRank: false
+        }
+      });
+      expect(disabledResult.errorMessage).toContain('Failed to search dataset:');
+      expect(defaultSearchDatasetDataMock).not.toHaveBeenCalled();
+    }
+
+    // 2. 第 2 个知识库的向量模型停用：fullTextRecall 顺利进入召回且不触发自动重排。
     loadWorkflowAutoRerankModelResourceMock.mockClear();
+    getTeamModelHandleOverrideMock.mockResolvedValueOnce(modelHandle);
     loadWorkflowDatasetResourcesMock.mockResolvedValueOnce([
-      { _id: 'dataset_1', vectorModelId: 'embed-a', vectorModel: 'bge-m3' },
-      { _id: 'dataset_2', vectorModelId: 'embed-b', vectorModel: 'text-embedding-3' }
+      { _id: 'dataset_1', vectorModelId: embedA.modelId, vectorModel: embedA.model },
+      { _id: 'dataset_2', vectorModelId: embedDisabled.modelId, vectorModel: embedDisabled.model }
     ]);
     defaultSearchDatasetDataMock.mockResolvedValueOnce({
       searchRes: [],
@@ -887,23 +989,39 @@ describe('dispatchAgentDatasetSearch', () => {
       usingSimilarityFilter: false,
       usingReRank: false
     });
-    await dispatchAgentDatasetSearch({
+    const fullTextRes = await dispatchAgentDatasetSearch({
       args: JSON.stringify({ query: ['keyword'] }),
       teamId: 'team_1',
       tmbId: 'tmb_1',
       llmModel: llmModelData('gpt-main'),
       datasetParams: {
-        datasets: [{ datasetId: 'dataset_1' }, { datasetId: 'dataset_2' }],
+        datasets: datasetPair,
+        similarity: 0.4,
+        limit: 5000,
         searchMode: DatasetSearchModeEnum.fullTextRecall,
         usingReRank: false
-      } as any
+      }
     });
+    expect(fullTextRes.errorMessage).toBeUndefined();
     expect(loadWorkflowAutoRerankModelResourceMock).not.toHaveBeenCalled();
+    expect(defaultSearchDatasetDataMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        datasetIds: ['dataset_1', 'dataset_2'],
+        model: embedA,
+        datasetModels: undefined,
+        searchMode: DatasetSearchModeEnum.fullTextRecall
+      })
+    );
+    expect(fullTextRes.nodeResponse).toMatchObject({
+      embeddingModel: embedA.name,
+      searchMode: DatasetSearchModeEnum.fullTextRecall
+    });
 
-    // 2. 纯图片查询不触发自动文本重排
+    // 3. 纯图片查询不触发自动文本重排
+    getTeamModelHandleOverrideMock.mockResolvedValueOnce(modelHandle);
     loadWorkflowDatasetResourcesMock.mockResolvedValueOnce([
-      { _id: 'dataset_1', vectorModelId: 'embed-a', vectorModel: 'bge-m3' },
-      { _id: 'dataset_2', vectorModelId: 'embed-b', vectorModel: 'text-embedding-3' }
+      { _id: 'dataset_1', vectorModelId: embedA.modelId, vectorModel: embedA.model },
+      { _id: 'dataset_2', vectorModelId: embedB.modelId, vectorModel: embedB.model }
     ]);
     defaultSearchDatasetDataMock.mockResolvedValueOnce({
       searchRes: [],
@@ -918,18 +1036,21 @@ describe('dispatchAgentDatasetSearch', () => {
       tmbId: 'tmb_1',
       llmModel: llmModelData('gpt-main'),
       datasetParams: {
-        datasets: [{ datasetId: 'dataset_1' }, { datasetId: 'dataset_2' }],
+        datasets: datasetPair,
+        similarity: 0.4,
+        limit: 5000,
         searchMode: DatasetSearchModeEnum.embedding,
         usingReRank: false
-      } as any
+      }
     });
     expect(loadWorkflowAutoRerankModelResourceMock).not.toHaveBeenCalled();
 
-    // 3. 中途 stopSignal 取消：仅结算已消耗的 embedding usage 一次
+    // 4. 中途 stopSignal 取消：仅结算已消耗的 embedding usage 一次
     const stopController = new AbortController();
+    getTeamModelHandleOverrideMock.mockResolvedValueOnce(modelHandle);
     loadWorkflowDatasetResourcesMock.mockResolvedValueOnce([
-      { _id: 'dataset_1', vectorModelId: 'embed-a', vectorModel: 'bge-m3' },
-      { _id: 'dataset_2', vectorModelId: 'embed-b', vectorModel: 'text-embedding-3' }
+      { _id: 'dataset_1', vectorModelId: embedA.modelId, vectorModel: embedA.model },
+      { _id: 'dataset_2', vectorModelId: embedB.modelId, vectorModel: embedB.model }
     ]);
     defaultSearchDatasetDataMock.mockImplementationOnce(async () => {
       stopController.abort('cancelled');
@@ -949,10 +1070,12 @@ describe('dispatchAgentDatasetSearch', () => {
       llmModel: llmModelData('gpt-main'),
       stopSignal: stopController.signal,
       datasetParams: {
-        datasets: [{ datasetId: 'dataset_1' }, { datasetId: 'dataset_2' }],
+        datasets: datasetPair,
+        similarity: 0.4,
+        limit: 5000,
         searchMode: DatasetSearchModeEnum.embedding,
         usingReRank: false
-      } as any
+      }
     });
     expect(stoppedRes.usages).toEqual([
       expect.objectContaining({ modelId: 'embed-a', inputTokens: 11 })
