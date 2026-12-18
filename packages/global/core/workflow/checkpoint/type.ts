@@ -32,8 +32,31 @@ export const PausedNodeCursorSchema = z.object({
 });
 export type PausedNodeCursor = z.infer<typeof PausedNodeCursorSchema>;
 
+/** 仅序列化活跃轮次。边以稳定键标识，避免画布连线重排改变断点含义。 */
+export const ScheduleCursorSchema = z.object({
+  graph: z.string(),
+  entries: z.array(z.string()),
+  frames: z.array(
+    z.object({
+      path: z.array(z.string()),
+      round: z.number().int().positive(),
+      done: z.array(z.string()),
+      signals: z.array(
+        z.tuple([
+          z.string(),
+          strictEnum(['active', 'skipped', 'failed'], {
+            reason: 'Persisted workflow scheduling signal'
+          })
+        ])
+      )
+    })
+  )
+});
+export type ScheduleCursor = z.infer<typeof ScheduleCursorSchema>;
+
 /** 单层 DAG 作用域游标：按 pausedNodes[nodeId] 归属保存，局部 carryover 无需反解析边键。 */
 export const DagCursorSchema = z.object({
+  schedule: ScheduleCursorSchema.optional(),
   pausedNodes: z.record(z.string(), PausedNodeCursorSchema),
   edgeStates: SparseEdgeStateMapSchema,
   /** 合并既有已恢复输出与本轮 executedNodeIds 新产出的增量输出表。 */
@@ -71,6 +94,7 @@ export type PendingInterruptEntry = z.infer<typeof PendingInterruptEntrySchema>;
 
 /** 画布单步调试（debug.ts）无状态往返使用的内联断点载荷。 */
 export const DebugCheckpointSchema = z.object({
+  schedule: ScheduleCursorSchema.optional(),
   scopes: z.record(z.string(), ScopeCheckpointSchema),
   pendingInterrupts: z.array(PendingInterruptEntrySchema),
   /** 调试模式下本步需要继续执行的嵌套入口节点 ID 列表。 */

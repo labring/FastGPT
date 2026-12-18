@@ -25,8 +25,12 @@ export type WorkflowCallFrame = {
 
 /** 请求级共享执行预算（getChildContext 保持同一对象引用，跨并行/嵌套子流程实时扣减）。 */
 export type WorkflowExecutionBudget = {
-  /** 总执行步数预算（默认取 getWorkflowMaxRunTimes()）：WorkflowQueue 每节点扣 1、skip 扣 0.1，AgentLoop 每轮扣 1。 */
+  /** 总执行步数预算（默认取 getWorkflowMaxRunTimes()）：WorkflowQueue 每次实际派发扣 1、跳过免费，AgentLoop 每轮扣 1。 */
   remainingSteps: number;
+  /** 信号、派发与轮次独立限流，所有子队列共享。 */
+  remainingOperations?: number;
+  deadline?: number;
+  exhausted?: string;
 };
 
 /**

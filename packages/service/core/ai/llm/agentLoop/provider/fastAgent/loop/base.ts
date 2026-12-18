@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { workflowScheduleMessages } from '../../../../../../workflow/dispatch/schedule/messages';
 import type { AgentLoopPause, AgentLoopPausedTool } from '../../../domain/result';
 import type { AgentAskInteractive, AgentPlanType } from '@fastgpt/global/core/ai/agent/type';
 import type {
@@ -824,7 +825,7 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
         break;
       }
       if (consumeStep && !consumeStep()) {
-        requestError = new Error('Workflow execution step budget exhausted');
+        requestError = new Error(workflowScheduleMessages.stepLimit);
         break;
       }
       let stopAgentLoop = false;

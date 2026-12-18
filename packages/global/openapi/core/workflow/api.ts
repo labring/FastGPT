@@ -131,7 +131,7 @@ export const WorkflowDebugBodySchema = z.object({
     description: '单步调试响应交互节点时传入的服务端中断 ID'
   }),
   debugCheckpoint: DebugCheckpointSchema.optional().meta({
-    description: '单步调试嵌套子容器交互暂停时无状态往返传递的断点载荷'
+    description: '单步调试时回传的轮次、信号与交互断点'
   })
 });
 export type WorkflowDebugBody = z.input<typeof WorkflowDebugBodySchema>;
@@ -182,7 +182,7 @@ export const WorkflowDebugResponseSchema = z.object({
     description: '本次调试对应的用量记录 ID'
   }),
   debugCheckpoint: DebugCheckpointSchema.optional().meta({
-    description: '本轮调试命中交互暂停时返回的无状态断点载荷，供下一轮调试续跑回传'
+    description: '本轮调试返回的调度或交互断点，供下一轮调试续跑回传'
   })
 });
 export type WorkflowDebugResponse = z.infer<typeof WorkflowDebugResponseSchema>;

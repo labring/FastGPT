@@ -72,10 +72,10 @@ describe('runWorkflow depth control', () => {
         expect(result.workflowRuntimeSummary.llmInputTokens).toBe(0);
         expect(result.workflowRuntimeSummary.errorCount).toBe(1);
         expect(result.workflowRuntimeSummary.errorText).toBe(
-          'Workflow maximum nesting depth (20) exceeded'
+          'common:api_error.workflow_depth_limit'
         );
         expect(result.toolResponse).toEqual({
-          error: 'Workflow maximum nesting depth (20) exceeded'
+          error: 'common:api_error.workflow_depth_limit'
         });
         expect(entry.workflowRuntimeSummary.llmInputTokens).toBe(99);
         expect(getWorkflowDepth(runtimeControl)).toBe(21);

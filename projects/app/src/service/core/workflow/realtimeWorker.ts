@@ -56,6 +56,7 @@ import {
 import { createWorkflowCheckpointContext } from '@fastgpt/service/core/workflow/checkpoint/context';
 import { dispatchWorkFlow } from '@fastgpt/service/core/workflow/dispatch';
 import { createWorkflowResourceContext } from '@fastgpt/service/core/workflow/dispatch/context/resource';
+import type { DispatchFlowResponse } from '@fastgpt/service/core/workflow/dispatch/type';
 import { getWorkflowResponseWrite } from '@fastgpt/service/core/workflow/dispatch/utils';
 import { WorkflowStreamWriter } from '@fastgpt/service/core/workflow/stream/writer';
 import {
@@ -67,7 +68,8 @@ import {
   buildShutdownInterruptedFields,
   commitWorkerChatRound,
   loadWorkerPersistedHistories,
-  runRealtimeWorkerLifecycle
+  runRealtimeWorkerLifecycle,
+  serializeWorkflowTransportError
 } from '@fastgpt/service/core/workflow/transport/workerRunner';
 import { updateApiKeyUsageById } from '@fastgpt/service/support/openapi/tools';
 import { addOutLinkUsage, pushResult2Remote } from '@fastgpt/service/support/outLink/tools';
@@ -79,6 +81,19 @@ import {
 } from './nodeResponse';
 
 const logger = getLogger(LogCategories.MODULE.WORKFLOW.STATUS);
+
+/** 调度拒绝可能没有任何节点响应。先提交轮次，再用错误终止帧通知流式调用方。 */
+const getScheduleFailure = (
+  { stopped, scheduleError }: DispatchFlowResponse,
+  responseChatItemId: string
+) =>
+  !stopped && scheduleError
+    ? {
+        status: 'error' as const,
+        error: serializeWorkflowTransportError(scheduleError),
+        responseChatItemId
+      }
+    : undefined;
 
 type RealtimeRunExecutionProps<T extends WorkflowAppChatRunInput | WorkflowAppTestRunInput> = {
   input: T;
@@ -396,8 +411,11 @@ export const executeAppChatRealtimeRun = async ({
       }
       titleSender.close();
 
+      const scheduleFailure = input.stream
+        ? getScheduleFailure(dispatchRes, input.responseChatItemId)
+        : undefined;
       const shouldStoreResultPayload =
-        !input.stream || (!input.shouldPersistChatRound && input.detail);
+        !input.stream || (!scheduleFailure && !input.shouldPersistChatRound && input.detail);
       if (shouldStoreResultPayload) {
         await setResult({
           runId: input.runId,
@@ -418,10 +436,11 @@ export const executeAppChatRealtimeRun = async ({
         0
       );
       return {
-        writeBeforeTerminal: input.stream
-          ? () => prepared.controlResponseWrite(workflowSseEvent.answerStop())
-          : undefined,
-        terminalPayload: {
+        writeBeforeTerminal:
+          input.stream && !scheduleFailure
+            ? () => prepared.controlResponseWrite(workflowSseEvent.answerStop())
+            : undefined,
+        terminalPayload: scheduleFailure ?? {
           status: dispatchRes.stopped ? 'stopped' : 'completed',
           doneEvent: input.detail ? SseResponseEventEnum.answer : undefined,
           ...(finalErrorText !== undefined ? { finalError: finalErrorText } : {}),
@@ -602,6 +621,8 @@ export const executeAppTestRealtimeRun = async ({
         markFinalized
       });
 
+      const scheduleFailure = getScheduleFailure(dispatchRes, input.responseChatItemId);
+      if (scheduleFailure) return { terminalPayload: scheduleFailure };
       return {
         writeBeforeTerminal: () => prepared.controlResponseWrite(workflowSseEvent.answerStop()),
         terminalPayload: {

@@ -1,3 +1,4 @@
+import { workflowScheduleMessages } from './schedule/messages';
 import type {
   AuthorizedFileManifestItem,
   WorkflowRunEntryModerationState
@@ -93,6 +94,7 @@ type Props = Pick<
   runtimeEdges: RuntimeEdgeItemType[];
   req?: IncomingMessage;
   res?: NodeHttpResponse; // 仅供入口 SSE 校验和 v1 断连检测使用，不传入 runtime 或节点执行上下文。
+  debugSchedule?: RunWorkflowProps['debugSchedule'];
   defaultSkipNodeQueue?: WorkflowDebugResponse['skipNodeQueue'];
   /** 服务端断点运行期上下文；未传入时由内核自动创建全新上下文。 */
   checkpointContext?: WorkflowCheckpointContext;
@@ -478,7 +480,7 @@ export const runWorkflow = async (data: RunWorkflowProps): Promise<DispatchFlowR
 
   try {
     if (currentWorkflowDepth > 20) {
-      const depthErrorText = 'Workflow maximum nesting depth (20) exceeded';
+      const depthErrorText = workflowScheduleMessages.depthLimit;
       workflowRuntimeSummary.errorCount += 1;
       if (!workflowRuntimeSummary.errorText) {
         workflowRuntimeSummary.errorText = depthErrorText;
@@ -565,43 +567,22 @@ export const runWorkflow = async (data: RunWorkflowProps): Promise<DispatchFlowR
             const priorDagCursor =
               runtimeControl.mode === 'debug' ? undefined : activeCheckpointContext.readDagCursor();
 
-            const workflowQueue = await new Promise<WorkflowQueue>((resolve) => {
-              logger.debug('Workflow run start', {
-                remainingSteps: runtimeControl.budget.remainingSteps,
-                ...getWorkflowSource(data.runningAppInfo)
-              });
-              const workflowQueue = new WorkflowQueue({
-                data,
-                resolve,
-                workflowRuntimeSummary,
-                stopSignal: bridgedSignal,
-                defaultSkipNodeQueue: data.defaultSkipNodeQueue,
-                checkpointContext: activeCheckpointContext,
-                priorDagCursor
-              });
-
-              const resumeNodeIds = workflowQueue.getResumeDispatchNodeIds();
-              if (resumeNodeIds.length > 0) {
-                resumeNodeIds.forEach((nodeId) => {
-                  workflowQueue.addActiveNode(nodeId);
-                });
-              } else if (workflowQueue.hasPriorDagCursor()) {
-                resolve(workflowQueue);
-              } else if (entryNodes.length > 0) {
-                const debugResumeNodeIds =
-                  runtimeControl.mode === 'debug' ? data.debugResumeNodeIds : undefined;
-                entryNodes.forEach((node) => {
-                  workflowQueue.addActiveNode(
-                    node.nodeId,
-                    debugResumeNodeIds?.includes(node.nodeId)
-                  );
-                });
-              } else {
-                resolve(workflowQueue);
-              }
+            logger.debug('Workflow run start', {
+              remainingSteps: runtimeControl.budget.remainingSteps,
+              ...getWorkflowSource(data.runningAppInfo)
             });
-
-            await workflowQueue.flushUsage();
+            const workflowQueue = new WorkflowQueue({
+              data,
+              workflowRuntimeSummary,
+              stopSignal: bridgedSignal,
+              checkpointContext: activeCheckpointContext,
+              priorDagCursor
+            });
+            try {
+              await workflowQueue.run(entryNodes.map((node) => node.nodeId));
+            } finally {
+              await workflowQueue.flushUsage();
+            }
             const isStoppingNow = isStopRequested({
               stopSignal: bridgedSignal,
               checkIsStopping: context.checkIsStopping
@@ -609,6 +590,7 @@ export const runWorkflow = async (data: RunWorkflowProps): Promise<DispatchFlowR
             // 收口本层断点（仅根层向客户端发射扁平 ClientInteractiveCard SSE 与挂载卡片）。
             const suspendResult = !isStoppingNow ? workflowQueue.finalizeSuspension() : undefined;
 
+            workflowQueue.releaseLocalOutputs();
             const durationSeconds = +((Date.now() - startTime) / 1000).toFixed(2);
 
             workflowSpan.setAttribute('fastgpt.workflow.duration_seconds', durationSeconds);
@@ -635,6 +617,9 @@ export const runWorkflow = async (data: RunWorkflowProps): Promise<DispatchFlowR
 
             return {
               flowUsages: workflowQueue.chatNodeUsages,
+              ...(workflowQueue.scheduleError
+                ? { scheduleError: workflowQueue.scheduleError }
+                : {}),
               debugResponse: workflowQueue.getDebugResponse(),
               workflowInteractiveResponse: suspendResult?.clientCard,
               workflowSuspendResult: suspendResult,

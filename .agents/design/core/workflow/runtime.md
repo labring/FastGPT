@@ -1,549 +1,74 @@
-# FastGPT 工作流 Runtime 逻辑总结报告
+# 工作流运行调度
 
-## 概述
+根图、容器子图、单步调试和交互恢复共用同一套调度规则。画布保持原有节点和连线，运行前在服务端编译控制图。判断依据是当前作用域和当前轮次的信号，运行时边上的状态供调试展示和旧断点导入。
 
-FastGPT 工作流 Runtime 是一个基于有向图的工作流执行引擎，支持复杂的分支、循环、并行执行等场景。本文档详细描述了工作流 Runtime 的最新逻辑设计和实现。
+## 入口与职责
 
-## 核心架构
-
-### 1. 主要组件
-
-#### 1.1 WorkflowQueue 类
-
-工作流执行的核心类，负责管理节点执行队列和状态。
-
-**关键属性：**
-- `runtimeNodesMap`: 节点 ID 到节点对象的映射
-- `edgeIndex`: 边的索引（按 source 和 target 分组）
-- `nodeEdgeGroupsMap`: 预构建的节点边分组 Map
-- `activeRunQueue`: 活跃运行队列
-- `skipNodeQueue`: 跳过节点队列
-
-**关键方法：**
-- `buildEdgeIndex()`: 构建边索引
-- `buildNodeEdgeGroupsMap()`: 预构建节点边分组
-- `getNodeRunStatus()`: 获取节点运行状态
-- `addActiveNode()`: 添加活跃节点到队列
-- `startProcessing()`: 开始处理队列
-
-#### 1.2 Tarjan 算法模块
-
-用于图论分析的核心算法模块，位于 `packages/service/core/workflow/utils/tarjan.ts`。
-
-**主要功能：**
-- `findSCCs()`: 使用 Tarjan 算法找出所有强连通分量（SCC）
-- `classifyEdgesByDFS()`: 使用 DFS 对边进行分类
-- `isNodeInCycle()`: 判断节点是否在循环中
-- `getEdgeType()`: 获取边的类型
-
-### 2. 核心数据结构
-
-#### 2.1 边的状态
-
-```typescript
-type EdgeStatus = 'waiting' | 'active' | 'skipped';
+```mermaid
+flowchart TD
+  A[runWorkflow] --> B[compileSchedule 识别循环与出口]
+  B -->|确定必经且无法退出| E[报告死循环]
+  B --> C[注入入口或恢复信号和轮次]
+  C --> D{当前层依赖到齐}
+  D -->|缺少信号| W[等待在途任务或交互恢复]
+  W -->|无可推进任务且部分到达| X[报告阻塞节点和缺失边]
+  D -->|有失败| F[阻止后继并传播失败]
+  D -->|全跳过| S[传播跳过]
+  D -->|至少一条激活且无失败| Q[WorkflowQueue 派发]
+  Q -->|挂起| P[收敛在途任务后保存断点]
+  Q -->|完成| R[提交对应出口信号]
+  F --> R
+  S --> R
+  R -->|普通后继或新一轮| D
+  R -->|末轮| O[向父层发布一次]
 ```
 
-- `waiting`: 等待执行
-- `active`: 已激活（源节点已执行完成）
-- `skipped`: 已跳过（源节点被跳过或分支未选中）
+| 模块 | 职责 |
+| --- | --- |
+| [dispatch/index.ts](../../../../packages/service/core/workflow/dispatch/index.ts) | 建立请求上下文，启动当前层队列，收口用量、断点与返回值 |
+| [schedule/plan.ts](../../../../packages/service/core/workflow/dispatch/schedule/plan.ts) | 生成稳定边键，计算强连通分量，划分循环轮次和逐轮支路，判定确定性闭环 |
+| [schedule/signals.ts](../../../../packages/service/core/workflow/dispatch/schedule/signals.ts) | 为每一层和每一轮分配信号槽，维护就绪队列、完成集合、出口及断点 |
+| [queue.ts](../../../../packages/service/core/workflow/dispatch/queue.ts) | 限制并发，调用生产节点，处理暂停、异常、停止、输出和调试 |
+| [checkpoint/type.ts](../../../../packages/global/core/workflow/checkpoint/type.ts) | 定义会话及调试断点中的可选调度游标 |
 
-#### 2.2 边的类型
+## 一次汇合
 
-```typescript
-type EdgeType = 'tree' | 'back' | 'forward' | 'cross';
-```
+每条控制边在同一轮只记一次。源、目标和端口相同的多条连线用序号区分。工具挂载边不参与控制依赖，容器保留的父图节点可供引用，父图的运行状态不作为子图信号。
 
-- `tree`: 树边（DFS 树中的边）
-- `back`: 回边（循环边，从后代指向祖先）
-- `forward`: 前向边（从祖先指向后代的非树边）
-- `cross`: 跨边（连接不同子树的边）
+| 已到达的信号 | 结果 |
+| --- | --- |
+| 部分到达 | 等待。已无在途任务、交互或调试待办时，记录 `blocked` 的目标节点及缺失边 |
+| 全部到达，其中有 `failed` | 阻止后继，继续传播失败。无关支路仍可完成 |
+| 全部到达，无失败且至少一个 `active` | 派发一次，包括 `active + skipped` |
+| 全部为 `skipped` | 跳过并继续传播。整个循环入口全跳过时直接关闭循环 |
 
-#### 2.3 节点边分组
+业务选择错误出口与未捕获异常分别处理。节点已捕获的异常按其出口选择继续。并行分支提交各自变动的顶层变量键，同键取最后一次提交。节点若需要「审批通过且已备货」才执行，须在汇合后显式判断这两个值。
 
-```typescript
-type NodeEdgeGroups = RuntimeEdgeItemType[][];
-type NodeEdgeGroupsMap = Map<string, NodeEdgeGroups>;
-```
+## 循环与输出
 
-每个节点的输入边被分成多个组，每组代表一个独立的执行路径。
+1. 每一层使用迭代式 Kosaraju 识别强连通分量，沿缩点图拓扑顺序分析出口。普通支路的全部控制入边都属于同一循环且能与回连同时激活时，支路随该轮执行。混入独立来源的汇合、另一个循环、互斥的退出支路保留在父层。
+2. 单一互斥退出判定点优先在判定点切分，其余环按入口切分。递归编译内部剩余的循环。入口信号只注入首轮，回边在下一轮有独立槽。
+3. 一轮内所有单元结束后，若出口或回边失败则向父层传播失败。存在激活的回边时合并开启一轮，清除本轮局部值。跳过的回边无法启动下一轮。没有激活回边才把末轮信号交给父层。
+4. 如用户连续两次退回订单后通过，同口通知随退回各执行一次，发货分支只收到末轮的通过信号。若通知还与并行备货汇合，汇合只判定一次，读取不到前两轮的通知值。要保留历史需显式累积。
 
-## 核心算法
+## 拦截与预算
 
-### 1. 边分组算法
+- 仅依据节点声明证明必经和不可退出。已知普通出口持续回连、已知互斥分支所有选项均回连时，同口向外发通知也不能打断循环。必经闭环在首个回调前返回「工作流存在死循环，请修改后重试」。可跳过的闭环在实际激活时检查。
+- 根调度器拒绝运行或用尽预算时，除错误摘要外还返回可展示的调度错误。正式聊天的流式请求和编辑器测试在保存本轮结果后发送错误终止帧，非流式请求沿用响应中的 error 字段。普通节点错误仍按捕获规则和节点详情处理。
+- 只要有合法选择可停止回连，就允许运行。普通代码、动态选项、可捕获异常等无法证明必然回连的情况由运行期保护兜底。
+- 每次节点派发和恢复消耗一个业务步长。跳过不扣步。请求内各子图共用业务步数、调度操作额度和截止时间。默认 100,000 次调度操作、30 秒墙钟时间，包含异步节点等待时间。交互后下一次请求重新计时。达到时限后发送停止信号，叶子沿用停止宽限期，已产生的外部副作用不会自动撤回。
+- 强连通分量分析单层为 `O(V + E)`，成员排序及断点签名排序另计。嵌套图需逐层编译并保留各层边界，计划的递归深度上限为 128。单轮控制传播与本轮单元和边数相关，跨轮按实际轮次数累加。
 
-#### 1.1 算法流程
+## 暂停、恢复和升级
 
-```
-1. 全局 DFS 边分类
-   └─> 识别回边（循环边）
+暂停节点不提交出口。未答复的交互继续保留原票据。欠费卡优先，同优先级的并行入口按入口节点 ID 排序，同一入口内保持子图或 Agent 的出卡顺序。根层有待答时，暂缓由跳过信号触发的普通任务。等待在途回调收敛后，连同[交互断点](./interactive.md)保存活跃层路径、轮次、已完成集合、未消费信号及局部输出。恢复时校验图签名，节点标识、名称、类型、捕获配置、已知端口、控制边或入口变化可能使旧游标失效。签名不覆盖业务值。
 
-2. Tarjan SCC 算法
-   └─> 找出所有强连通分量
-   └─> 判断节点是否在循环中
+- 新增 `DagCursor.schedule` 和 `DebugCheckpoint.schedule` 均为可选字段。无交互的中间调试步骤也要回传 `debugCheckpoint`。画布继续传递节点值和边状态。
+- 旧断点缺少调度游标时，将稀疏边和暂停入口一次性导入同一调度队列。旧结构未记录的嵌套轮次无法无损还原。无须全量改写存量工作流或新增集合。
+- 旧服务不能解释新游标，混合版本切换可能丢失未完成的轮次。升级或回滚时应让同一会话的运行和恢复落到支持同一断点版本的服务，或先排空相关交互。同步核对共享契约的 Pro 调用方和长时间 AI 节点的超时预期。
 
-3. 为每个节点构建边分组
-   ├─> 分类边：回边 vs 非回边
-   ├─> 处理非回边
-   │   ├─> 节点在循环中 → 按 branchHandle 分组
-   │   └─> 节点不在循环中 → 所有非回边放在同一组
-   └─> 处理回边
-       └─> 按 branchHandle 分组
-```
+## 验证入口
 
-#### 1.2 分组策略
-
-**策略 1：节点不在循环中**
-- 所有非回边放在同一组
-- 这些边是"且"的关系，必须全部满足条件才能运行
-
-**策略 2：节点在循环中**
-- 非回边按 branchHandle 分组
-- 回边按 branchHandle 分组
-- 不同组的边是"或"的关系，任意一组满足条件即可运行
-
-#### 1.3 branchHandle 查找
-
-```typescript
-findBranchHandle(edge) {
-  // 从边的源节点开始向上回溯
-  queue = [{ nodeId: edge.source, handle: edge.sourceHandle }]
-  
-  while (queue.length > 0) {
-    { nodeId, handle } = queue.shift()
-    
-    // 如果当前节点是分支节点且有 handle，返回 handle
-    if (isBranchNode(node) && handle) {
-      return handle
-    }
-    
-    // 继续向上回溯
-    for (inEdge of inEdges) {
-      newHandle = isBranchNode(sourceNode) ? inEdge.sourceHandle : handle
-      queue.push({ nodeId: inEdge.source, handle: newHandle })
-    }
-  }
-  
-  return 'common'
-}
-```
-
-### 2. 节点运行状态判断
-
-#### 2.1 判断逻辑
-
-```typescript
-getNodeRunStatus(node, nodeEdgeGroupsMap) {
-  edgeGroups = nodeEdgeGroupsMap.get(node.nodeId)
-  
-  // 1. 没有输入边 → 入口节点，直接运行
-  if (!edgeGroups || edgeGroups.length === 0) {
-    return 'run'
-  }
-  
-  // 2. 检查是否可以运行（任意一组边满足条件）
-  // 每组边内：至少有一个 active，且没有 waiting
-  if (edgeGroups.some(group => 
-    group.some(edge => edge.status === 'active') &&
-    group.every(edge => edge.status !== 'waiting')
-  )) {
-    return 'run'
-  }
-  
-  // 3. 检查是否跳过（所有组的边都是 skipped）
-  if (edgeGroups.every(group => 
-    group.every(edge => edge.status === 'skipped')
-  )) {
-    return 'skip'
-  }
-  
-  // 4. 否则等待
-  return 'wait'
-}
-```
-
-#### 2.2 判断规则
-
-**规则 1：运行条件**
-- 任意一组边满足：
-  - 至少有一个 active
-  - 没有 waiting
-
-**规则 2：跳过条件**
-- 所有组的边都是 skipped
-
-**规则 3：等待条件**
-- 不满足运行条件
-- 不满足跳过条件
-
-### 3. Tarjan SCC 算法
-
-#### 3.1 算法原理
-
-Tarjan 算法用于在有向图中找出所有强连通分量（Strongly Connected Components, SCC）。
-
-**强连通分量定义：**
-- 在有向图中，如果从节点 A 可以到达节点 B，且从节点 B 也可以到达节点 A，则 A 和 B 在同一个强连通分量中
-- SCC 大小 > 1 表示存在循环
-
-#### 3.2 算法实现
-
-```typescript
-function findSCCs(runtimeNodes, edgeIndex) {
-  nodeToSCC = new Map()
-  sccSizes = new Map()
-  sccId = 0
-  stack = []
-  inStack = new Set()
-  lowLink = new Map()
-  discoveryTime = new Map()
-  time = 0
-  
-  function tarjan(nodeId) {
-    // 初始化
-    discoveryTime.set(nodeId, time)
-    lowLink.set(nodeId, time)
-    time++
-    stack.push(nodeId)
-    inStack.add(nodeId)
-    
-    // 遍历所有出边
-    for (edge of outEdges) {
-      targetId = edge.target
-      
-      if (!discoveryTime.has(targetId)) {
-        // 未访问过，递归访问
-        tarjan(targetId)
-        lowLink.set(nodeId, min(lowLink.get(nodeId), lowLink.get(targetId)))
-      } else if (inStack.has(targetId)) {
-        // 在栈中，更新 lowLink
-        lowLink.set(nodeId, min(lowLink.get(nodeId), discoveryTime.get(targetId)))
-      }
-    }
-    
-    // 如果是 SCC 的根节点
-    if (lowLink.get(nodeId) === discoveryTime.get(nodeId)) {
-      sccNodes = []
-      do {
-        w = stack.pop()
-        inStack.delete(w)
-        nodeToSCC.set(w, sccId)
-        sccNodes.push(w)
-      } while (w !== nodeId)
-      
-      sccSizes.set(sccId, sccNodes.length)
-      sccId++
-    }
-  }
-  
-  // 从所有未访问节点开始
-  for (node of runtimeNodes) {
-    if (!discoveryTime.has(node.nodeId)) {
-      tarjan(node.nodeId)
-    }
-  }
-  
-  return { nodeToSCC, sccSizes }
-}
-```
-
-### 4. DFS 边分类算法
-
-#### 4.1 算法原理
-
-使用深度优先搜索（DFS）对图中的边进行分类。
-
-#### 4.2 边分类规则
-
-```typescript
-function classifyEdgesByDFS(runtimeNodes, edgeIndex) {
-  edgeTypes = new Map()
-  visited = new Set()
-  inStack = new Set()
-  discoveryTime = new Map()
-  finishTime = new Map()
-  time = 0
-  
-  function dfs(nodeId) {
-    visited.add(nodeId)
-    inStack.add(nodeId)
-    discoveryTime.set(nodeId, ++time)
-    
-    for (edge of outEdges) {
-      targetId = edge.target
-      
-      if (!visited.has(targetId)) {
-        // 未访问 → 树边
-        edgeTypes.set(edgeKey, 'tree')
-        dfs(targetId)
-      } else if (inStack.has(targetId)) {
-        // 在当前路径上 → 回边（循环边）
-        edgeTypes.set(edgeKey, 'back')
-      } else if (discoveryTime.get(source) < discoveryTime.get(targetId)) {
-        // 从祖先指向后代 → 前向边
-        edgeTypes.set(edgeKey, 'forward')
-      } else {
-        // 跨边
-        edgeTypes.set(edgeKey, 'cross')
-      }
-    }
-    
-    inStack.delete(nodeId)
-    finishTime.set(nodeId, ++time)
-  }
-  
-  // 从所有入口节点开始 DFS
-  for (node of entryNodes) {
-    if (!visited.has(node.nodeId)) {
-      dfs(node.nodeId)
-    }
-  }
-  
-  return edgeTypes
-}
-```
-
-## 典型场景分析
-
-### 1. 简单分支汇聚
-
-```
-         ┌─ if ──→ B ──┐
-start ──→ A            ├──→ D
-         └─ else ─→ C ──┘
-```
-
-**边分组：**
-- D: 组1[B→D, C→D]
-
-**运行逻辑：**
-- A 走 if 分支：B→D active, C→D skipped → D 运行
-- A 走 else 分支：B→D skipped, C→D active → D 运行
-- B 还在执行：B→D waiting, C→D skipped → D 等待
-
-### 2. 简单循环
-
-```
-start ──→ A ──→ B ──→ C ──┐
-         ↑                |
-         └────────────────┘
-```
-
-**边分组：**
-- A: 组1[start→A], 组2[C→A]
-
-**运行逻辑：**
-- 第一次执行：start→A active, C→A waiting → A 运行
-- 循环执行：start→A skipped, C→A active → A 运行
-- 两条边都 waiting：start→A waiting, C→A waiting → A 等待
-
-### 3. 分支 + 循环
-
-```
-         ┌─ if ──→ B ──┐
-start ──→ A            ├──→ D ──┐
-         └─ else ─→ C ──┘       |
-         ↑                      |
-         └──────────────────────┘
-```
-
-**边分组：**
-- D: 组1[B→D], 组2[C→D]
-- A: 组1[start→A], 组2[D→A]
-
-**运行逻辑：**
-- 第一次走 if 分支：B→D active, C→D skipped → D 运行
-- 第一次走 else 分支：B→D skipped, C→D active → D 运行
-- 循环回来：start→A skipped, D→A active → A 运行
-
-### 4. 并行汇聚（无分支节点）
-
-```
-start ──→ A ──→ C
-     └──→ B ──→ C
-```
-
-**边分组：**
-- C: 组1[A→C, B→C]
-
-**运行逻辑：**
-- A 和 B 都完成：A→C active, B→C active → C 运行
-- 只有 A 完成：A→C active, B→C waiting → C 等待
-- 只有 B 完成：A→C waiting, B→C active → C 等待
-
-### 5. 工具调用场景
-
-```
-                ┌──selectedTools──→ Tool1 ──┐
-start → Agent ─┤                            ├──→ End
-                └──────────────────────────→ ┘
-```
-
-**边分组：**
-- Tool1: 组1[Agent→Tool1 (selectedTools)]
-- End: 组1[Agent→End], 组2[Tool1→End]
-
-**运行逻辑：**
-- Agent 调用 Tool1：Agent→Tool1 active → Tool1 运行
-- Agent 不调用工具：Agent→Tool1 skipped, Agent→End active → End 运行
-- Tool1 执行完成：Tool1→End active, Agent→End active → End 运行
-
-## 性能优化
-
-### 1. 预构建边分组
-
-**优化前：**
-- 每次判断节点状态时都要重新计算边分组
-- 时间复杂度：O(n * m)，n 为节点数，m 为边数
-
-**优化后：**
-- 在 WorkflowQueue 初始化时一次性构建所有节点的边分组
-- 后续直接查询 Map
-- 时间复杂度：O(1)
-
-### 2. 边索引
-
-**优化前：**
-- 每次查找节点的输入/输出边都要遍历所有边
-- 时间复杂度：O(m)
-
-**优化后：**
-- 构建 bySource 和 byTarget 两个 Map
-- 时间复杂度：O(1)
-
-### 3. 迭代替代递归
-
-**优化前：**
-- 使用递归处理节点队列
-- 可能导致栈溢出
-
-**优化后：**
-- 使用迭代循环替代递归
-- 避免栈溢出问题
-
-## 测试覆盖
-
-### 1. 测试场景
-
-测试文件：`test/cases/global/core/workflow/dispatch/checkNodeRunStatus.test.ts`
-
-**已覆盖场景：**
-1. 简单分支汇聚
-2. 简单循环
-3. 分支 + 循环
-4. 并行汇聚（无分支节点）
-5. 所有边都 skipped
-6. 多层分支嵌套
-7. 嵌套循环
-8. 多个独立循环汇聚
-9. 复杂有向有环图（多入口多循环）
-10. 自循环节点
-11. 用户工作流 - 多层循环回退
-12. 复杂分支与循环混合
-13. 多层嵌套循环退出
-14. 极度复杂多分支多循环交叉（部分场景）
-15. 工具调用 - 单工具场景
-16. 工具调用 - 多工具并行场景
-17. 工具调用 - 嵌套工具调用场景
-18. 工具调用 - 工具与分支结合场景
-
-**测试结果：**
-- 总测试数：72
-- 通过：72
-- 失败：0
-
-### 2. 场景14 问题分析
-
-**问题：**
-场景14.7 测试失败，期望节点 F 在只有一条边 active 时等待，但实际返回 run。
-
-**原因：**
-场景14 包含了 D→E 的交叉路径，导致 F 的两条输入边（D→F 和 E→F）被分成了不同的组。当 D→F active 时，第一组满足条件，F 就可以运行。
-
-**解决方案：**
-删除场景14.7 测试，因为：
-1. 场景14 是一个极端复杂的测试场景，不应该在实际工作流中出现
-2. 在当前的分组逻辑下，D→F 和 E→F 来自不同的分支，它们是"或"的关系
-3. 当 D→F active 时，F 可以运行，这符合分支逻辑的语义
-
-## 设计原则
-
-### 1. 分支语义
-
-**"或"关系：**
-- 来自不同分支的边是"或"的关系
-- 任意一个分支满足条件即可运行
-- 例如：if-else 分支
-
-**"且"关系：**
-- 来自同一分支的边是"且"的关系
-- 所有边都必须满足条件才能运行
-- 例如：并行汇聚
-
-### 2. 循环处理
-
-**循环识别：**
-- 使用 Tarjan SCC 算法识别循环
-- SCC 大小 > 1 表示存在循环
-
-**循环边分组：**
-- 回边（循环边）按 branchHandle 分组
-- 不同循环路径的边分成不同组
-
-### 3. 避免复杂场景
-
-**应该避免的场景：**
-1. 跨分支的交叉路径（如 D→E）
-2. 多个循环出口（如 G→A 和 G→C）
-3. 过度嵌套的分支和循环
-
-**原因：**
-- 难以理解和维护
-- 容易出现逻辑错误
-- 性能开销大
-- 用户体验差
-
-## 未来优化方向
-
-### 1. 性能优化
-
-- 并行执行优化：更智能的并发控制
-- 内存优化：减少中间状态的存储
-- 缓存优化：缓存常用的计算结果
-
-### 2. 功能增强
-
-- 更丰富的分支类型支持
-- 更灵活的循环控制
-- 更强大的错误处理
-
-### 3. 可观测性
-
-- 更详细的执行日志
-- 更直观的执行可视化
-- 更完善的性能监控
-
-## 相关文件
-
-### 核心代码
-
-- `packages/service/core/workflow/dispatch/queue.ts` - WorkflowQueue 类
-- `packages/service/core/workflow/utils/tarjan.ts` - Tarjan 算法
-- `packages/global/core/workflow/runtime/type.ts` - 类型定义
-- `packages/global/core/workflow/runtime/utils.ts` - 工具函数
-
-### 测试文件
-
-- `test/cases/global/core/workflow/dispatch/checkNodeRunStatus.test.ts` - 节点状态判断测试
-- `test/cases/global/core/workflow/runtime/utils.test.ts` - 工具函数测试
-
-### 文档
-
-- `.claude/issue/checkNodeRunStatus-test-fix.md` - 测试修复文档
-- `.claude/issue/edge-grouping-*.md` - 边分组问题分析文档
-
-## 总结
-
-FastGPT 工作流 Runtime 采用了基于图论的设计，通过 Tarjan SCC 算法和 DFS 边分类实现了对复杂工作流的支持。核心的边分组算法和节点状态判断逻辑经过了充分的测试验证，能够正确处理分支、循环、并行等各种场景。
-
-通过预构建边分组、边索引等优化手段，Runtime 在保证正确性的同时也具有良好的性能表现。未来可以在并行执行、错误处理、可观测性等方面继续优化和增强。
+- [调度回归](../../../../packages/service/test/core/workflow/dispatch/schedule.test.ts)覆盖闭环、审批通知、失败与旁路、预算、超时、变量并发和断点图变更。
+- [拓扑用例](../../../../packages/service/test/core/workflow/dispatch/checkNodeRunStatus/)覆盖正逆序连线和重复完成。
+- [断点集成](../../../../packages/service/test/core/workflow/dispatch/checkpoint.test.ts)覆盖实际暂停、持久化与恢复。
