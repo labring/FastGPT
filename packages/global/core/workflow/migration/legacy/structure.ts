@@ -12,6 +12,7 @@ import {
 } from '../../node/constant';
 import { PluginStatusEnum } from '../../../plugin/type';
 import { normalizeVariableValueType } from '../../../app/variable/utils';
+import { BoolSchema } from '../../../../common/zod';
 
 const inputTypes = new Set<string>(Object.values(FlowNodeInputTypeEnum));
 const outputTypes = new Set(Object.values(FlowNodeOutputTypeEnum));
@@ -300,15 +301,16 @@ export const migrateLegacyWorkflowStructureData = ({
         }
       }
 
+      // 缺失或非法 valueType 统一使用 any，避免严格 schema 阻断整条 workflow。
+      input.valueType = normalizeValueType(input.valueType);
+
       // 将字符串形式的枚举表达式还原为枚举值，并过滤当前版本无法识别的输入类型。
-      const renderTypeList = Array.isArray(input.renderTypeList)
-        ? input.renderTypeList
-            .map(normalizeInputType)
-            .filter(
-              (type): type is FlowNodeInputTypeEnum =>
-                typeof type === 'string' && inputTypes.has(type)
-            )
+      const inputTypesBeforeFilter = Array.isArray(input.renderTypeList)
+        ? input.renderTypeList.map(normalizeInputType)
         : [];
+      const renderTypeList = inputTypesBeforeFilter.filter(
+        (type): type is FlowNodeInputTypeEnum => typeof type === 'string' && inputTypes.has(type)
+      );
       // 与历史 dataClean 保持一致：旧输入缺少有效渲染方式时回退为 reference，避免 canonical 数据进入不可渲染状态。
       input.renderTypeList =
         renderTypeList.length > 0 ? renderTypeList : [FlowNodeInputTypeEnum.reference];
@@ -316,11 +318,24 @@ export const migrateLegacyWorkflowStructureData = ({
       const selectedType = normalizeInputType(input.selectedType);
       if (typeof selectedType === 'string' && inputTypes.has(selectedType)) {
         input.selectedType = selectedType;
+      } else if (
+        node.flowNodeType === FlowNodeTypeEnum.appModule &&
+        input.key === NodeInputKeyEnum.history &&
+        input.valueType === WorkflowIOValueTypeEnum.chatHistory &&
+        isRecord(value) &&
+        (value.selectedType !== undefined ||
+          inputTypesBeforeFilter[0] !== FlowNodeInputTypeEnum.numberInput) &&
+        input.selectedTypeIndex === undefined &&
+        renderTypeList[0] === FlowNodeInputTypeEnum.numberInput &&
+        // 旧工具标记可能是字符串或数字，按后续输入 Schema 的语义保留 Agent 默认模式。
+        BoolSchema.safeParse(input.isToolParam).data !== true &&
+        BoolSchema.safeParse(input.defaultToAgentGenerated).data !== true
+      ) {
+        // 清理 null 或未知控件后仍沿用数字回退，避免误判为未保存模式的子应用历史。
+        input.selectedType = FlowNodeInputTypeEnum.numberInput;
       } else {
         delete input.selectedType;
       }
-      // 缺失或非法 valueType 统一使用 any，避免严格 schema 阻断整条 workflow。
-      input.valueType = normalizeValueType(input.valueType);
       const cleanedInput = stripInvalidTimeGranularity(input);
 
       // 旧表单清空长度上限后保存空串，画布表单配置只接受可选数字。
