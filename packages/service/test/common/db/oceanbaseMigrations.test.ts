@@ -51,13 +51,13 @@ describe('@fastgpt/service/common/db/oceanbaseMigrations', () => {
       }
     });
 
-    const expectedMainIds = coreOceanBaseDdlMigrations
-      .filter((migration) => migration.datasource === 'main')
-      .map((migration) => migration.id);
-    expect(expectedMainIds).toContain('20261208_0001_app_registrations');
-    expect(expectedMainIds).toContain('20261215_0200_s3_moderation');
-    expect(expectedMainIds).toContain('20261215_0600_openapi_mcp_chat_pref');
-    expect(expectedMainIds).toContain('20261215_0800_dataset_tags_synonyms');
+    const expectedAppliedIds = coreOceanBaseDdlMigrations.map((migration) => migration.id);
+    expect(expectedAppliedIds).toContain('20261208_0001_app_registrations');
+    expect(expectedAppliedIds).toContain('20261215_0200_s3_moderation');
+    expect(expectedAppliedIds).toContain('20261215_0600_openapi_mcp_chat_pref');
+    expect(expectedAppliedIds).toContain('20261215_0701_tracks_main');
+    expect(expectedAppliedIds).toContain('20261215_0702_telemetry_log');
+    expect(expectedAppliedIds).toContain('20261215_0800_dataset_tags_synonyms');
 
     expect(report).toEqual({
       scope: 'core',
@@ -65,7 +65,7 @@ describe('@fastgpt/service/common/db/oceanbaseMigrations', () => {
       datasources: [
         {
           datasource: 'main',
-          applied: expectedMainIds,
+          applied: expectedAppliedIds,
           reapplied: [],
           skippedApplied: [],
           skippedUnknownFutureIds: []
@@ -80,6 +80,8 @@ describe('@fastgpt/service/common/db/oceanbaseMigrations', () => {
     expect(executedSql.some((s) => s.includes('`s3_ttls`'))).toBe(true);
     expect(executedSql.some((s) => s.includes('`system_moderation_records`'))).toBe(true);
     expect(executedSql.some((s) => s.includes('`openapi_tags`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`tracks`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`app_chat_logs`'))).toBe(true);
     expect(executedSql.some((s) => s.includes('`dataset_collection_tags_v2`'))).toBe(true);
     expect(executedSql.some((s) => s.includes('`dataset_collection_tag_v2_options`'))).toBe(true);
     expect(executedSql.some((s) => s.includes('`dataset_synonyms`'))).toBe(true);
