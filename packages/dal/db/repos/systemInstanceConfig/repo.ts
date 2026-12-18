@@ -1,14 +1,15 @@
 import { defineRepoToken } from '../../container';
 import type { SystemInstanceConfigRepository } from './repo.type';
 import { MongoSystemInstanceConfigRepository } from './mongo/repo';
+import { OceanBaseSystemInstanceConfigRepository } from './oceanbase/repo';
 
 /**
- * SystemInstanceConfig 仓储 DI Token
- * （Phase 1A 仅提供 MongoDB 实现；未挂载伴生 Mongo 的纯 OceanBase 模式 fail-closed）。
+ * SystemInstanceConfig 仓储 DI Token（支持 MongoDB 与 OceanBase 双引擎）。
  */
 export const SystemInstanceConfigRepoToken = defineRepoToken<SystemInstanceConfigRepository>(
   'SystemInstanceConfigRepository',
   {
-    mongo: (runtime) => new MongoSystemInstanceConfigRepository(runtime)
+    mongo: (runtime) => new MongoSystemInstanceConfigRepository(runtime),
+    oceanbase: (runtime) => new OceanBaseSystemInstanceConfigRepository(runtime)
   }
 );

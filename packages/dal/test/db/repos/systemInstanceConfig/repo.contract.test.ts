@@ -1,5 +1,5 @@
 import { Schema, Types } from 'mongoose';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   SYSTEM_INSTANCE_CONFIG_DOMAINS,
   SYSTEM_INSTANCE_CONFIG_SCHEMA_VERSION,
@@ -13,16 +13,15 @@ import {
   DbUniqueConflictError
 } from '@fastgpt/dal/db/errors';
 import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
-import { closeDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
-  assertPhase1APureOceanBaseFailClosed,
   captureAndExplainMongoQuery,
   createContractBackends,
-  createHybridOceanBaseMongoTestHarness,
+  createMockOceanBaseKysely,
   createMongoTestHarness,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
+import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { SystemInstanceConfigRepoToken } from '@fastgpt/dal/db/repos/systemInstanceConfig/repo';
 import {
@@ -35,11 +34,68 @@ import {
 import { SystemModerationPluginRepoToken } from '@fastgpt/dal/db/repos/systemModerationPlugin/repo';
 import { systemModerationPluginMongoCollection } from '../../../../db/repos/systemModerationPlugin/mongo/schema';
 import {
+  SYSTEM_MODERATION_PLUGIN_OCEANBASE_DDL,
+  SystemModerationPluginTableName
+} from '../../../../db/repos/systemModerationPlugin/oceanbase/table';
+import {
   SystemInstanceConfigCollectionName,
   systemInstanceConfigMongoCollection
 } from '../../../../db/repos/systemInstanceConfig/mongo/schema';
+import {
+  SYSTEM_INSTANCE_CONFIG_OCEANBASE_DDL,
+  SystemInstanceConfigTableName
+} from '../../../../db/repos/systemInstanceConfig/oceanbase/table';
 
-describe('SystemInstanceConfigRepository Phase 1A purity, schema & OceanBase guards', () => {
+type RawInstanceConfigFixture = {
+  _id: Types.ObjectId | string;
+  domain?: string | null;
+  schemaVersion?: number | null;
+  revision?: number | null;
+  overrides?: unknown;
+  explicitDefaultPaths?: unknown;
+  updatedBy?: unknown;
+  createdAt?: Date | null;
+  updatedAt?: Date | null;
+};
+
+const insertRawInstanceConfigRow = async (
+  ctx: ContractBackendContext,
+  doc: RawInstanceConfigFixture
+): Promise<void> => {
+  if (ctx.dialect === 'mongo') {
+    await ctx.insertRawRow({
+      table: SystemInstanceConfigCollectionName,
+      row: doc
+    });
+    return;
+  }
+
+  await ctx.insertRawRow({
+    table: SystemInstanceConfigTableName,
+    row: {
+      _id: doc._id instanceof Types.ObjectId ? doc._id.toHexString() : doc._id,
+      ...(doc.domain !== undefined ? { domain: doc.domain } : {}),
+      ...(doc.schemaVersion !== undefined ? { schema_version: doc.schemaVersion } : {}),
+      ...(doc.revision !== undefined ? { revision: doc.revision } : {}),
+      ...(doc.overrides !== undefined
+        ? { overrides: doc.overrides === null ? null : JSON.stringify(doc.overrides) }
+        : {}),
+      ...(doc.explicitDefaultPaths !== undefined
+        ? {
+            explicit_default_paths:
+              doc.explicitDefaultPaths === null ? null : JSON.stringify(doc.explicitDefaultPaths)
+          }
+        : {}),
+      ...(doc.updatedBy !== undefined
+        ? { updated_by: doc.updatedBy === null ? null : JSON.stringify(doc.updatedBy) }
+        : {}),
+      ...(doc.createdAt !== undefined ? { created_at: doc.createdAt } : {}),
+      ...(doc.updatedAt !== undefined ? { updated_at: doc.updatedAt } : {})
+    }
+  });
+};
+
+describe('SystemInstanceConfigRepository OceanBase DDL, schema purity & L0 SQL behavior', () => {
   afterEach(async () => {
     await closeDbRuntime();
   });
@@ -157,126 +213,141 @@ describe('SystemInstanceConfigRepository Phase 1A purity, schema & OceanBase gua
     expect(schema.path('updatedBy.actor')?.options.enum).toEqual(['admin', 'migration', 'system']);
   });
 
-  it('fails closed in pure OceanBase mode without fallbackMongo across repo operations', async () => {
+  it('declares native OceanBase utf8mb4_bin DDL with non-null generated unique key and fg_ index naming', () => {
+    expect(SYSTEM_INSTANCE_CONFIG_OCEANBASE_DDL).toContain(
+      'CREATE TABLE IF NOT EXISTS `system_instance_configs`'
+    );
+    expect(SYSTEM_INSTANCE_CONFIG_OCEANBASE_DDL).toContain(
+      "`domain_uniq_key` VARCHAR(64) GENERATED ALWAYS AS (COALESCE(`domain`, '')) STORED"
+    );
+    expect(SYSTEM_INSTANCE_CONFIG_OCEANBASE_DDL).toContain(
+      'UNIQUE KEY `fg_sys_cfg_domain_uniq` (`domain_uniq_key`)'
+    );
+    expect(SYSTEM_INSTANCE_CONFIG_OCEANBASE_DDL).toContain('KEY `fg_sys_cfg_domain` (`domain`)');
+    expect(SYSTEM_INSTANCE_CONFIG_OCEANBASE_DDL).toContain(
+      'DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;'
+    );
+  });
+
+  it('compiles OceanBase Kysely queries and degrades unknown actor without live DB', async () => {
+    const id = new Types.ObjectId().toHexString();
+    const now = new Date('2026-10-01T10:00:00.000Z');
+    const mock = createMockOceanBaseKysely(async () => ({
+      rows: [
+        {
+          _id: id,
+          domain: 'site',
+          schema_version: 1,
+          revision: 3,
+          overrides: { name: 'Site' },
+          explicit_default_paths: ['name'],
+          updated_by: { actor: 'future_actor', username: 'bot' },
+          created_at: now,
+          updated_at: now
+        }
+      ]
+    }));
+
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => mock.db
+    });
+
     const repo = injectRepo(SystemInstanceConfigRepoToken);
-    await assertPhase1APureOceanBaseFailClosed({
-      invocations: [
-        () => repo.findByDomain({ domain: 'site' }),
-        () => repo.findOverridesByDomain({ domain: 'license' }),
-        () => repo.findOverridesByDomains({ domains: ['site', 'auth'] }),
-        () => repo.findAllScopes(),
-        () => repo.findScopeVersions(),
-        () =>
-          repo.createDomainConfig({
-            data: { domain: 'site', revision: 1, overrides: {}, explicitDefaultPaths: [] }
-          }),
-        () =>
-          repo.updateDomainByRevisionCas({
-            data: {
-              domain: 'site',
-              expectedRevision: 1,
-              overrides: {},
-              explicitDefaultPaths: []
-            }
-          }),
-        () =>
-          repo.upsertDomainOverrides({
-            data: { domain: 'operations', mode: 'patch', patchEntries: {} }
-          }),
-        () =>
-          repo.ensureFixedFieldIfMissing({
-            data: {
-              id: SYSTEM_INSTANCE_ID_DOC_ID,
-              domain: 'instanceId',
-              overrideKey: 'instanceId',
-              value: 'abc'
-            }
-          }),
-        () =>
-          repo.compareAndSetOverridesByRevision({
-            data: { domain: 'license', expectedRevision: 1, setEntries: {} }
-          }),
-        () => repo.findRawByDomain({ domain: 'site' })
-      ],
-      expectedMessagePattern:
-        /OceanBase SystemInstanceConfigRepository is not yet implemented|does not support dialect "oceanbase"|requires MongoDB runtime/i
+    const found = await repo.findByDomain({ domain: 'site' });
+    expect(found).toEqual({
+      _id: id,
+      domain: 'site',
+      schemaVersion: 1,
+      revision: 3,
+      overrides: { name: 'Site' },
+      explicitDefaultPaths: ['name'],
+      updatedBy: { actor: 'unknown', username: 'bot' },
+      createdAt: now,
+      updatedAt: now
     });
   });
 });
 
-describe('SystemInstanceConfigRepository contract suite', () => {
+describe('SystemInstanceConfigRepository dual-engine contract suite', () => {
   const contractBackends = createContractBackends({
-    mongoCollections: [systemInstanceConfigMongoCollection, systemModerationPluginMongoCollection]
+    mongoCollections: [systemInstanceConfigMongoCollection, systemModerationPluginMongoCollection],
+    oceanBaseTables: [SystemInstanceConfigTableName, SystemModerationPluginTableName],
+    oceanBaseDdls: [SYSTEM_INSTANCE_CONFIG_OCEANBASE_DDL, SYSTEM_MODERATION_PLUGIN_OCEANBASE_DDL]
   });
 
   for (const backend of contractBackends) {
     describe(`${backend.name} backend`, () => {
       let ctx: ContractBackendContext;
 
-      const setupBackend = async () => {
+      beforeAll(async () => {
         ctx = await backend.setup();
-      };
+      });
 
-      const cleanupBackend = async () => {
+      beforeEach(async () => {
+        await ctx.clearAll();
+      });
+
+      afterAll(async () => {
         await backend.teardown();
-      };
+      });
 
       it('supports CRUD, optimistic revision CAS, domain unique conflicts, and bulk empty initialization', async () => {
-        await setupBackend();
-        try {
-          const repo = injectRepo(SystemInstanceConfigRepoToken);
+        const repo = injectRepo(SystemInstanceConfigRepoToken);
 
-          const created = await repo.createDomainConfig({
-            data: {
-              domain: 'site',
-              revision: 1,
-              overrides: { name: 'FastGPT' },
-              explicitDefaultPaths: ['publicUrl'],
-              updatedBy: { actor: 'admin', userId: 'u-1', username: 'root' }
-            }
-          });
-          expect(created).toMatchObject({
+        const created = await repo.createDomainConfig({
+          data: {
             domain: 'site',
             revision: 1,
             overrides: { name: 'FastGPT' },
             explicitDefaultPaths: ['publicUrl'],
             updatedBy: { actor: 'admin', userId: 'u-1', username: 'root' }
-          });
+          }
+        });
+        expect(created).toMatchObject({
+          domain: 'site',
+          revision: 1,
+          overrides: { name: 'FastGPT' },
+          explicitDefaultPaths: ['publicUrl'],
+          updatedBy: { actor: 'admin', userId: 'u-1', username: 'root' }
+        });
 
-          await expect(
-            repo.createDomainConfig({
-              data: { domain: 'site', revision: 1, overrides: {}, explicitDefaultPaths: [] }
-            })
-          ).rejects.toBeInstanceOf(DbUniqueConflictError);
+        await expect(
+          repo.createDomainConfig({
+            data: { domain: 'site', revision: 1, overrides: {}, explicitDefaultPaths: [] }
+          })
+        ).rejects.toBeInstanceOf(DbUniqueConflictError);
 
-          // 乐观锁 CAS 成功递增 revision，过期 revision 拒绝写回返回 null
-          const casUpdated = await repo.updateDomainByRevisionCas({
-            data: {
-              domain: 'site',
-              expectedRevision: 1,
-              overrides: { name: 'FastGPT Updated' },
-              explicitDefaultPaths: [],
-              updatedBy: { actor: 'admin' }
-            }
-          });
-          expect(casUpdated?.revision).toBe(2);
-          expect(casUpdated?.overrides).toEqual({ name: 'FastGPT Updated' });
+        // 乐观锁 CAS 成功递增 revision，过期 revision 拒绝写回返回 null
+        const casUpdated = await repo.updateDomainByRevisionCas({
+          data: {
+            domain: 'site',
+            expectedRevision: 1,
+            overrides: { name: 'FastGPT Updated' },
+            explicitDefaultPaths: [],
+            updatedBy: { actor: 'admin' }
+          }
+        });
+        expect(casUpdated?.revision).toBe(2);
+        expect(casUpdated?.overrides).toEqual({ name: 'FastGPT Updated' });
 
-          const staleCas = await repo.updateDomainByRevisionCas({
-            data: {
-              domain: 'site',
-              expectedRevision: 1,
-              overrides: { name: 'Stale' },
-              explicitDefaultPaths: []
-            }
-          });
-          expect(staleCas).toBeNull();
-          expect((await repo.findByDomain({ domain: 'site' }))?.overrides).toEqual({
-            name: 'FastGPT Updated'
-          });
+        const staleCas = await repo.updateDomainByRevisionCas({
+          data: {
+            domain: 'site',
+            expectedRevision: 1,
+            overrides: { name: 'Stale' },
+            explicitDefaultPaths: []
+          }
+        });
+        expect(staleCas).toBeNull();
+        expect((await repo.findByDomain({ domain: 'site' }))?.overrides).toEqual({
+          name: 'FastGPT Updated'
+        });
 
-          // 批量初始化判空：已存在 site 时返回空数组
-          const skippedInit = await runInTransaction((tx) =>
+        // 批量初始化判空：已存在 site 时返回空数组
+        const skippedInit = await runInTransaction(
+          (tx) =>
             repo.initializeAllDomainsIfEmpty({
               documents: SYSTEM_INSTANCE_CONFIG_DOMAINS.map((domain) => ({
                 domain,
@@ -286,260 +357,391 @@ describe('SystemInstanceConfigRepository contract suite', () => {
               })),
               totalDomainCount: SYSTEM_INSTANCE_CONFIG_DOMAINS.length,
               tx
-            })
-          );
-          expect(skippedInit.createdDomains).toEqual([]);
-        } finally {
-          await cleanupBackend();
-        }
+            }),
+          { repos: [SystemInstanceConfigRepoToken] }
+        );
+        expect(skippedInit.createdDomains).toEqual([]);
       });
 
       it('reads legacy raw string-_id / missing-revision documents and enforces DbRecordCorruptedError on invalid domain rows', async () => {
-        await setupBackend();
-        try {
-          const repo = injectRepo(SystemInstanceConfigRepoToken);
+        const repo = injectRepo(SystemInstanceConfigRepoToken);
 
-          await ctx.insertRawRow({
-            table: SystemInstanceConfigCollectionName,
-            row: {
-              _id: 'security',
-              overrides: { fileUrlWhitelist: ['a.test'] },
-              explicitDefaultPaths: 'corrupted-meta'
-            }
-          });
-          await ctx.insertRawRow({
-            table: SystemInstanceConfigCollectionName,
-            row: {
-              _id: new Types.ObjectId(),
-              domain: 'license',
-              overrides: { license: 'legacy-lic' }
-            }
-          });
+        await insertRawInstanceConfigRow(ctx, {
+          _id: 'security',
+          overrides: { fileUrlWhitelist: ['a.test'] },
+          explicitDefaultPaths: 'corrupted-meta'
+        });
+        await insertRawInstanceConfigRow(ctx, {
+          _id: new Types.ObjectId(),
+          domain: 'license',
+          overrides: { license: 'legacy-lic' }
+        });
 
-          const rawSecurity = await repo.findRawByDomain({
-            domain: 'security',
-            includeStringIdFallback: true
-          });
-          expect(rawSecurity).toMatchObject({
-            _id: 'security',
-            explicitDefaultPaths: 'corrupted-meta'
-          });
-          expect(rawSecurity?.domain).toBeUndefined();
-          expect(rawSecurity?.revision).toBeUndefined();
+        const rawSecurity = await repo.findRawByDomain({
+          domain: 'security',
+          includeStringIdFallback: true
+        });
+        expect(rawSecurity).toMatchObject({
+          _id: 'security',
+          explicitDefaultPaths: 'corrupted-meta'
+        });
+        expect(rawSecurity?.domain).toBeUndefined();
+        expect(rawSecurity?.revision).toBeUndefined();
 
-          // 缺失 revision 的 license 文档精确 CAS 校验
-          const rawLic = await repo.findRawByDomain({ domain: 'license' });
-          expect(rawLic?.revision).toBeUndefined();
-          const licCas = await repo.compareAndSetOverridesByRevision({
-            data: {
-              id: rawLic!._id,
-              domain: 'license',
-              matchMissingRevision: true,
-              setEntries: { data: { verified: true } }
-            }
-          });
-          expect(licCas.matchedCount).toBe(1);
+        // 缺失 revision 的 license 文档精确 CAS 校验
+        const rawLic = await repo.findRawByDomain({ domain: 'license' });
+        expect(rawLic?.revision).toBeUndefined();
+        const licCas = await repo.compareAndSetOverridesByRevision({
+          data: {
+            id: rawLic!._id,
+            domain: 'license',
+            matchMissingRevision: true,
+            setEntries: { data: { verified: true } }
+          }
+        });
+        expect(licCas.matchedCount).toBe(1);
 
-          await ctx.insertRawRow({
-            table: SystemInstanceConfigCollectionName,
-            row: {
-              _id: new Types.ObjectId(),
-              domain: 'site',
-              revision: 3,
-              overrides: { name: 'Legacy Site', favicon: 'https://img.test/avatar/a.png' },
-              explicitDefaultPaths: 'legacy-corrupted-string'
-            }
-          });
-          // 历史非数组 explicitDefaultPaths 不得导致权威快照或批量 overrides 读取静默跳过有效 site 文档
-          const allScopesWithLegacyMeta = await repo.findAllScopes();
-          expect(allScopesWithLegacyMeta.find((doc) => doc.domain === 'site')).toMatchObject({
+        await insertRawInstanceConfigRow(ctx, {
+          _id: new Types.ObjectId(),
+          domain: 'site',
+          revision: 3,
+          overrides: { name: 'Legacy Site', favicon: 'https://img.test/avatar/a.png' },
+          explicitDefaultPaths: 'legacy-corrupted-string'
+        });
+        // 历史非数组 explicitDefaultPaths 不得导致权威快照或批量 overrides 读取静默跳过有效 site 文档
+        const allScopesWithLegacyMeta = await repo.findAllScopes();
+        expect(allScopesWithLegacyMeta.find((doc) => doc.domain === 'site')).toMatchObject({
+          domain: 'site',
+          revision: 3,
+          overrides: { name: 'Legacy Site', favicon: 'https://img.test/avatar/a.png' }
+        });
+        const siteOverridesList = await repo.findOverridesByDomains({
+          domains: ['site', 'auth']
+        });
+        expect(siteOverridesList).toHaveLength(1);
+        expect(siteOverridesList[0]).toMatchObject({
+          domain: 'site',
+          revision: 3,
+          overrides: { name: 'Legacy Site', favicon: 'https://img.test/avatar/a.png' }
+        });
+        const siteFullDoc = await repo.findByDomain({ domain: 'site' });
+        expect(siteFullDoc).toMatchObject({
+          domain: 'site',
+          revision: 3,
+          overrides: { name: 'Legacy Site', favicon: 'https://img.test/avatar/a.png' },
+          explicitDefaultPaths: []
+        });
+        const updatedSite = await repo.updateDomainByRevisionCas({
+          data: {
             domain: 'site',
-            revision: 3,
-            overrides: { name: 'Legacy Site', favicon: 'https://img.test/avatar/a.png' }
-          });
-          const siteOverridesList = await repo.findOverridesByDomains({
-            domains: ['site', 'auth']
-          });
-          expect(siteOverridesList).toHaveLength(1);
-          expect(siteOverridesList[0]).toMatchObject({
-            domain: 'site',
-            revision: 3,
-            overrides: { name: 'Legacy Site', favicon: 'https://img.test/avatar/a.png' }
-          });
-          const siteFullDoc = await repo.findByDomain({ domain: 'site' });
-          expect(siteFullDoc).toMatchObject({
-            domain: 'site',
-            revision: 3,
-            overrides: { name: 'Legacy Site', favicon: 'https://img.test/avatar/a.png' },
-            explicitDefaultPaths: []
-          });
-          const updatedSite = await repo.updateDomainByRevisionCas({
-            data: {
-              domain: 'site',
-              expectedRevision: 3,
-              overrides: { name: 'Updated Site', favicon: 'https://img.test/avatar/a.png' },
-              explicitDefaultPaths: siteFullDoc!.explicitDefaultPaths
-            }
-          });
-          expect(updatedSite).toMatchObject({
-            domain: 'site',
-            revision: 4,
+            expectedRevision: 3,
             overrides: { name: 'Updated Site', favicon: 'https://img.test/avatar/a.png' },
-            explicitDefaultPaths: []
-          });
+            explicitDefaultPaths: siteFullDoc!.explicitDefaultPaths
+          }
+        });
+        expect(updatedSite).toMatchObject({
+          domain: 'site',
+          revision: 4,
+          overrides: { name: 'Updated Site', favicon: 'https://img.test/avatar/a.png' },
+          explicitDefaultPaths: []
+        });
 
-          await ctx.insertRawRow({
-            table: SystemInstanceConfigCollectionName,
-            row: {
-              _id: new Types.ObjectId(),
-              domain: 'badScope'
-            }
-          });
-          // 查询条件过滤掉未知 scope，仅返回合法 scope（license, site）
-          await expect(repo.findAllScopes()).resolves.toHaveLength(2);
+        await insertRawInstanceConfigRow(ctx, {
+          _id: new Types.ObjectId(),
+          domain: 'badScope'
+        });
+        // 查询条件过滤掉未知 scope，仅返回合法 scope（license, site）
+        await expect(repo.findAllScopes()).resolves.toHaveLength(2);
 
-          await ctx.insertRawRow({
-            table: SystemInstanceConfigCollectionName,
-            row: {
-              _id: new Types.ObjectId(),
-              domain: 'vector',
-              revision: -5
-            }
-          });
-          await expect(repo.findByDomain({ domain: 'vector' })).rejects.toBeInstanceOf(
-            DbRecordCorruptedError
-          );
-          await expect(repo.findAllScopes()).rejects.toBeInstanceOf(DbRecordCorruptedError);
-          await expect(
-            repo.findOverridesByDomains({ domains: ['site', 'vector'] })
-          ).rejects.toBeInstanceOf(DbRecordCorruptedError);
-          await expect(repo.findScopeVersions()).rejects.toBeInstanceOf(DbRecordCorruptedError);
-        } finally {
-          await cleanupBackend();
-        }
+        await insertRawInstanceConfigRow(ctx, {
+          _id: new Types.ObjectId(),
+          domain: 'vector',
+          revision: -5
+        });
+        await expect(repo.findByDomain({ domain: 'vector' })).rejects.toBeInstanceOf(
+          DbRecordCorruptedError
+        );
+        await expect(repo.findAllScopes()).rejects.toBeInstanceOf(DbRecordCorruptedError);
+        await expect(
+          repo.findOverridesByDomains({ domains: ['site', 'vector'] })
+        ).rejects.toBeInstanceOf(DbRecordCorruptedError);
+        await expect(repo.findScopeVersions()).rejects.toBeInstanceOf(DbRecordCorruptedError);
       });
 
       it('degrades unknown persisted updatedBy.actor to unknown on findByDomain while keeping writes strict', async () => {
-        await setupBackend();
-        try {
-          const repo = injectRepo(SystemInstanceConfigRepoToken);
+        const repo = injectRepo(SystemInstanceConfigRepoToken);
 
-          await ctx.insertRawRow({
-            table: SystemInstanceConfigCollectionName,
-            row: {
-              _id: new Types.ObjectId(),
-              domain: 'site',
-              schemaVersion: SYSTEM_INSTANCE_CONFIG_SCHEMA_VERSION,
-              revision: 5,
-              overrides: { name: 'Future Site', publicUrl: 'https://future.example.com' },
-              explicitDefaultPaths: [],
-              updatedBy: {
-                actor: 'future_actor',
-                userId: 'u-future',
-                username: 'future-bot'
-              }
-            }
-          });
-
-          const doc = await repo.findByDomain({ domain: 'site' });
-          expect(doc).toMatchObject({
-            domain: 'site',
-            revision: 5,
-            overrides: { name: 'Future Site', publicUrl: 'https://future.example.com' },
-            explicitDefaultPaths: [],
-            updatedBy: {
-              actor: 'unknown',
-              userId: 'u-future',
-              username: 'future-bot'
-            }
-          });
-
-          for (const badActor of ['future_actor', 'unknown']) {
-            await expect(
-              Reflect.apply(repo.updateDomainByRevisionCas, repo, [
-                {
-                  data: {
-                    domain: 'site',
-                    expectedRevision: 5,
-                    overrides: { name: 'Should Reject' },
-                    explicitDefaultPaths: [],
-                    updatedBy: { actor: badActor }
-                  }
-                }
-              ])
-            ).rejects.toThrow();
+        await insertRawInstanceConfigRow(ctx, {
+          _id: new Types.ObjectId(),
+          domain: 'site',
+          schemaVersion: SYSTEM_INSTANCE_CONFIG_SCHEMA_VERSION,
+          revision: 5,
+          overrides: { name: 'Future Site', publicUrl: 'https://future.example.com' },
+          explicitDefaultPaths: [],
+          updatedBy: {
+            actor: 'future_actor',
+            userId: 'u-future',
+            username: 'future-bot'
           }
-        } finally {
-          await cleanupBackend();
+        });
+
+        const doc = await repo.findByDomain({ domain: 'site' });
+        expect(doc).toMatchObject({
+          domain: 'site',
+          revision: 5,
+          overrides: { name: 'Future Site', publicUrl: 'https://future.example.com' },
+          explicitDefaultPaths: [],
+          updatedBy: {
+            actor: 'unknown',
+            userId: 'u-future',
+            username: 'future-bot'
+          }
+        });
+
+        for (const badActor of ['future_actor', 'unknown']) {
+          await expect(
+            Reflect.apply(repo.updateDomainByRevisionCas, repo, [
+              {
+                data: {
+                  domain: 'site',
+                  expectedRevision: 5,
+                  overrides: { name: 'Should Reject' },
+                  explicitDefaultPaths: [],
+                  updatedBy: { actor: badActor }
+                }
+              }
+            ])
+          ).rejects.toThrow();
         }
       });
 
       it('commits cross-repo runInTransaction with SystemModerationPluginRepoToken and rolls back atomically', async () => {
-        await setupBackend();
-        try {
-          const configRepo = injectRepo(SystemInstanceConfigRepoToken);
-          const moderationRepo = injectRepo(SystemModerationPluginRepoToken);
+        const configRepo = injectRepo(SystemInstanceConfigRepoToken);
+        const moderationRepo = injectRepo(SystemModerationPluginRepoToken);
 
-          await runInTransaction(
+        await runInTransaction(
+          async (tx) => {
+            await configRepo.upsertDomainOverrides({
+              data: {
+                domain: 'moderationPolicy',
+                mode: 'replace',
+                overrides: { enabled: true, activePluginId: 'kw-tx' }
+              },
+              tx
+            });
+            await moderationRepo.enableSingle({
+              data: { pluginId: 'kw-tx' },
+              tx
+            });
+          },
+          { repos: [SystemInstanceConfigRepoToken, SystemModerationPluginRepoToken] }
+        );
+
+        expect((await configRepo.findByDomain({ domain: 'moderationPolicy' }))?.overrides).toEqual({
+          enabled: true,
+          activePluginId: 'kw-tx'
+        });
+        expect((await moderationRepo.findEnabled())?.pluginId).toBe('kw-tx');
+
+        await expect(
+          runInTransaction(
             async (tx) => {
               await configRepo.upsertDomainOverrides({
                 data: {
                   domain: 'moderationPolicy',
                   mode: 'replace',
-                  overrides: { enabled: true, activePluginId: 'kw-tx' }
+                  overrides: { enabled: false }
                 },
                 tx
               });
-              await moderationRepo.enableSingle({
-                data: { pluginId: 'kw-tx' },
-                tx
-              });
+              await moderationRepo.disableAll({ tx });
+              throw new Error('abort cross-repo moderation policy tx');
             },
             { repos: [SystemInstanceConfigRepoToken, SystemModerationPluginRepoToken] }
+          )
+        ).rejects.toThrow('abort cross-repo moderation policy tx');
+
+        expect((await configRepo.findByDomain({ domain: 'moderationPolicy' }))?.overrides).toEqual({
+          enabled: true,
+          activePluginId: 'kw-tx'
+        });
+        expect((await moderationRepo.findEnabled())?.pluginId).toBe('kw-tx');
+      });
+
+      it('serializes concurrent fixed 24-hex upserts, ensures fixed field once, validates dot-paths, and rejects foreign tx fail-fast', async () => {
+        const repo = injectRepo(SystemInstanceConfigRepoToken);
+
+        const [first, second] = await Promise.all([
+          repo.upsertDomainOverrides({
+            data: {
+              fixedId: SYSTEM_LICENSE_DOC_ID,
+              domain: 'license',
+              mode: 'patch',
+              patchEntries: { license: 'lic-a', 'data.plan': 'pro' }
+            }
+          }),
+          repo.upsertDomainOverrides({
+            data: {
+              fixedId: SYSTEM_LICENSE_DOC_ID,
+              domain: 'license',
+              mode: 'patch',
+              patchEntries: { license: 'lic-b', 'data.plan': 'ent' }
+            }
+          })
+        ]);
+        expect(first?._id).toBe(SYSTEM_LICENSE_DOC_ID);
+        expect(second?._id).toBe(SYSTEM_LICENSE_DOC_ID);
+        expect((await repo.findByDomain({ domain: 'license' }))?.revision).toBe(2);
+
+        // patch + unsetOverrideKeys 嵌套路径合并与删除对称验证
+        const unsetRes = await repo.upsertDomainOverrides({
+          data: {
+            domain: 'license',
+            mode: 'patch',
+            patchEntries: { 'data.tier': 'gold' },
+            unsetOverrideKeys: ['data.plan']
+          }
+        });
+        expect(unsetRes?.revision).toBe(3);
+        expect(unsetRes?.overrides).toMatchObject({
+          data: { tier: 'gold' }
+        });
+
+        // 带显式事务 tx 的并发 upsertDomainOverrides 首建同一 domain 时必须经 DbTransactionConflictError 重试收敛
+        const [txFirst, txSecond] = await Promise.all([
+          runInTransaction(
+            (tx) =>
+              repo.upsertDomainOverrides({
+                data: {
+                  domain: 'moderationPolicy',
+                  mode: 'patch',
+                  patchEntries: { enabled: true }
+                },
+                tx
+              }),
+            { repos: [SystemInstanceConfigRepoToken], maxConflictRetries: 5 }
+          ),
+          runInTransaction(
+            (tx) =>
+              repo.upsertDomainOverrides({
+                data: {
+                  domain: 'moderationPolicy',
+                  mode: 'patch',
+                  patchEntries: { activePluginId: 'kw-concurrent' }
+                },
+                tx
+              }),
+            { repos: [SystemInstanceConfigRepoToken], maxConflictRetries: 5 }
+          )
+        ]);
+        expect(txFirst).not.toBeNull();
+        expect(txSecond).not.toBeNull();
+        const mergedModeration = await repo.findByDomain({ domain: 'moderationPolicy' });
+        expect(mergedModeration?.revision).toBe(2);
+        expect(mergedModeration?.overrides).toMatchObject({
+          enabled: true,
+          activePluginId: 'kw-concurrent'
+        });
+
+        const idResults = await Promise.allSettled([
+          repo.ensureFixedFieldIfMissing({
+            data: {
+              id: SYSTEM_INSTANCE_ID_DOC_ID,
+              domain: 'instanceId',
+              overrideKey: 'instanceId',
+              value: 'id-race-1'
+            }
+          }),
+          repo.ensureFixedFieldIfMissing({
+            data: {
+              id: SYSTEM_INSTANCE_ID_DOC_ID,
+              domain: 'instanceId',
+              overrideKey: 'instanceId',
+              value: 'id-race-2'
+            }
+          })
+        ]);
+        const fulfilledIds = idResults.filter((r) => r.status === 'fulfilled');
+        const rejectedIds = idResults.filter((r) => r.status === 'rejected');
+        expect(fulfilledIds.length).toBeGreaterThanOrEqual(1);
+        for (const rej of rejectedIds) {
+          expect(rej.reason).toBeInstanceOf(DbUniqueConflictError);
+        }
+        await expect(
+          repo.ensureFixedFieldIfMissing({
+            data: {
+              id: SYSTEM_INSTANCE_ID_DOC_ID,
+              domain: 'instanceId',
+              overrideKey: 'instanceId',
+              value: 'should-conflict'
+            }
+          })
+        ).rejects.toBeInstanceOf(DbUniqueConflictError);
+
+        // 重复初始化在非事务态抛 DbUniqueConflictError，在事务态转抛 DbTransactionConflictError
+        await expect(
+          repo.initializeAllDomainsIfEmpty({
+            documents: [
+              { domain: 'auth', revision: 1, overrides: {}, explicitDefaultPaths: [] },
+              { domain: 'auth', revision: 1, overrides: {}, explicitDefaultPaths: [] }
+            ],
+            totalDomainCount: SYSTEM_INSTANCE_CONFIG_DOMAINS.length
+          })
+        ).rejects.toBeInstanceOf(DbUniqueConflictError);
+
+        await expect(
+          runInTransaction(
+            (tx) =>
+              repo.initializeAllDomainsIfEmpty({
+                documents: [
+                  { domain: 'operations', revision: 1, overrides: {}, explicitDefaultPaths: [] },
+                  { domain: 'operations', revision: 1, overrides: {}, explicitDefaultPaths: [] }
+                ],
+                totalDomainCount: 1,
+                tx
+              }),
+            { dialect: ctx.dialect, maxConflictRetries: 0 }
+          )
+        ).rejects.toBeInstanceOf(DbTransactionConflictError);
+
+        // 跨方言 foreign tx 在空数组/早退路径也必须第一时间拒绝
+        const foreignManaged = createManagedDbSession({
+          dialect: ctx.dialect === 'mongo' ? 'oceanbase' : 'mongo',
+          datasource: 'main',
+          nativeTx: { engine: 'foreign-mock' }
+        });
+        const foreignTx = foreignManaged.session;
+        try {
+          await expect(repo.findByDomain({ domain: 'site', tx: foreignTx })).rejects.toThrow(
+            DbConfigurationError
           );
-
-          expect(
-            (await configRepo.findByDomain({ domain: 'moderationPolicy' }))?.overrides
-          ).toEqual({
-            enabled: true,
-            activePluginId: 'kw-tx'
-          });
-          expect((await moderationRepo.findEnabled())?.pluginId).toBe('kw-tx');
-
+          await expect(repo.findOverridesByDomains({ domains: [], tx: foreignTx })).rejects.toThrow(
+            DbConfigurationError
+          );
+          await expect(repo.findScopeVersions({ domains: [], tx: foreignTx })).rejects.toThrow(
+            DbConfigurationError
+          );
           await expect(
-            runInTransaction(
-              async (tx) => {
-                await configRepo.upsertDomainOverrides({
-                  data: {
-                    domain: 'moderationPolicy',
-                    mode: 'replace',
-                    overrides: { enabled: false }
-                  },
-                  tx
-                });
-                await moderationRepo.disableAll({ tx });
-                throw new Error('abort cross-repo moderation policy tx');
+            repo.updateDomainByRevisionCas({
+              data: {
+                id: 'not-24-hex',
+                domain: 'site',
+                expectedRevision: 1,
+                overrides: {},
+                explicitDefaultPaths: []
               },
-              { repos: [SystemInstanceConfigRepoToken, SystemModerationPluginRepoToken] }
-            )
-          ).rejects.toThrow('abort cross-repo moderation policy tx');
-
-          expect(
-            (await configRepo.findByDomain({ domain: 'moderationPolicy' }))?.overrides
-          ).toEqual({
-            enabled: true,
-            activePluginId: 'kw-tx'
-          });
-          expect((await moderationRepo.findEnabled())?.pluginId).toBe('kw-tx');
+              tx: foreignTx
+            })
+          ).rejects.toThrow(DbConfigurationError);
         } finally {
-          await cleanupBackend();
+          foreignManaged.dispose('aborted');
         }
       });
     });
   }
 });
 
-describe('SystemInstanceConfigRepository fixed-id concurrency, primary-read, legacy upgrade, explain plans, nativeTx & hybrid mode', () => {
+describe('SystemInstanceConfigRepository MongoDB fixed-id index-free race, explain plans & nativeTx', () => {
   afterEach(async () => {
     await closeDbRuntime();
   });
@@ -888,64 +1090,6 @@ describe('SystemInstanceConfigRepository fixed-id concurrency, primary-read, leg
         txFindOneSpy.mockRestore();
         await nativeSession.endSession();
       }
-    } finally {
-      await harness.close();
-    }
-  });
-
-  it('routes to fallbackMongo in OceanBase hybrid mode and rejects OceanBase transactions', async () => {
-    const harness = await createHybridOceanBaseMongoTestHarness({
-      collections: [systemInstanceConfigMongoCollection, systemModerationPluginMongoCollection],
-      oceanBaseTransactionRunner: async ({ execute }) => execute({ engine: 'oceanbase-mock' })
-    });
-
-    try {
-      const repo = injectRepo(SystemInstanceConfigRepoToken);
-
-      const created = await runInTransaction(
-        (mongoTx) =>
-          repo.createDomainConfig({
-            data: {
-              domain: 'site',
-              revision: 1,
-              overrides: { name: 'Hybrid Site' },
-              explicitDefaultPaths: []
-            },
-            tx: mongoTx
-          }),
-        { dialect: 'mongo' }
-      );
-      expect(created.domain).toBe('site');
-
-      await expect(
-        runInTransaction((obTx) => repo.findByDomain({ domain: 'site', tx: obTx }))
-      ).rejects.toThrow(/dialect mismatch/i);
-
-      await expect(
-        runInTransaction((logTx) => repo.findByDomain({ domain: 'site', tx: logTx }), {
-          dialect: 'mongo',
-          datasource: 'log'
-        })
-      ).rejects.toThrow(/datasource mismatch/i);
-
-      await expect(
-        runInTransaction(
-          async (mongoTx) => {
-            await repo.updateDomainByRevisionCas({
-              data: {
-                domain: 'site',
-                expectedRevision: 1,
-                overrides: { name: 'Should Rollback' },
-                explicitDefaultPaths: []
-              },
-              tx: mongoTx
-            });
-            throw new Error('abort hybrid config tx');
-          },
-          { dialect: 'mongo' }
-        )
-      ).rejects.toThrow('abort hybrid config tx');
-      expect((await repo.findByDomain({ domain: 'site' }))?.revision).toBe(1);
     } finally {
       await harness.close();
     }
