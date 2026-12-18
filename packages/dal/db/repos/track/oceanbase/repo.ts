@@ -1,6 +1,7 @@
 import { sql, type Kysely } from 'kysely';
-import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { TrackEnum } from '@fastgpt/global/common/middle/tracks/constants';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { DbUniqueConflictError, isDbUniqueConflictError } from '../../../errors';
 import { OceanBaseRepositoryBase } from '../../../oceanbase/base';
 import { PersistedDateSchema } from '../../../parse';
@@ -26,9 +27,6 @@ import {
   TrackWorkflowBuilderClickUniqueKeyName,
   type TracksDatabase
 } from './table';
-
-const isPlainObject = (value: unknown): value is { [key: string]: unknown } =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
 
 const parseJsonColumn = (value: unknown): unknown => {
   if (typeof value !== 'string') {
@@ -282,7 +280,7 @@ export class OceanBaseTrackRepository
           if (existing !== undefined) {
             const parsedData = parseJsonColumn(existing.data);
             const currentCount =
-              isPlainObject(parsedData) &&
+              isPlainRecord(parsedData) &&
               typeof parsedData.count === 'number' &&
               Number.isFinite(parsedData.count)
                 ? parsedData.count
@@ -333,7 +331,7 @@ export class OceanBaseTrackRepository
         if (existing !== undefined) {
           const parsedData = parseJsonColumn(existing.data);
           const currentCount =
-            isPlainObject(parsedData) &&
+            isPlainRecord(parsedData) &&
             typeof parsedData.requestCount === 'number' &&
             Number.isFinite(parsedData.requestCount)
               ? parsedData.requestCount
@@ -393,7 +391,7 @@ export class OceanBaseTrackRepository
       const qpm =
         parsedData === null || parsedData === undefined
           ? 0
-          : isPlainObject(parsedData)
+          : isPlainRecord(parsedData)
             ? (parsedData.requestCount ?? 0)
             : parsedData;
       return {

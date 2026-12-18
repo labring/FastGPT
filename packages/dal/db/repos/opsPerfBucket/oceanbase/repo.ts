@@ -6,6 +6,7 @@ import {
   OpsPerfGranularityWriteSchema
 } from '@fastgpt/global/common/opsPerf/type';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { isDbUniqueConflictError } from '../../../errors';
 import { OceanBaseRepositoryBase } from '../../../oceanbase/base';
 import { PersistedDateSchema } from '../../../parse';
@@ -38,13 +39,6 @@ type StageStatsAccumulator = {
 
 const SAFE_OBJ_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
-const isPlainObject = (value: unknown): value is { [key: string]: unknown } => {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    return false;
-  }
-  return true;
-};
-
 const parseJsonColumn = (value: unknown): unknown => {
   if (typeof value !== 'string') {
     return value;
@@ -63,8 +57,8 @@ const mergeStageStats = (
   existingRaw: unknown,
   delta: ParsedMergeBucketItem['total']
 ): StageStatsAccumulator => {
-  const existing = isPlainObject(existingRaw) ? existingRaw : {};
-  const existingHistRaw = isPlainObject(existing.hist) ? existing.hist : {};
+  const existing = isPlainRecord(existingRaw) ? existingRaw : {};
+  const existingHistRaw = isPlainRecord(existing.hist) ? existing.hist : {};
   const mergedHist: Record<string, number> = {};
 
   for (const [key, val] of Object.entries(existingHistRaw)) {
@@ -91,13 +85,13 @@ const mergeStages = (
   existingRaw: unknown,
   deltaStages: ParsedMergeBucketItem['stages']
 ): Record<string, StageStatsAccumulator> => {
-  const existing = isPlainObject(existingRaw) ? existingRaw : {};
+  const existing = isPlainRecord(existingRaw) ? existingRaw : {};
   const result: Record<string, StageStatsAccumulator> = {};
 
   for (const [key, stageVal] of Object.entries(existing)) {
-    if (!SAFE_OBJ_KEYS.has(key) && isPlainObject(stageVal)) {
+    if (!SAFE_OBJ_KEYS.has(key) && isPlainRecord(stageVal)) {
       const existingHist: Record<string, number> = {};
-      if (isPlainObject(stageVal.hist)) {
+      if (isPlainRecord(stageVal.hist)) {
         for (const [hk, hv] of Object.entries(stageVal.hist)) {
           if (!SAFE_OBJ_KEYS.has(hk) && typeof hv === 'number' && Number.isFinite(hv)) {
             existingHist[hk] = hv;
@@ -128,7 +122,7 @@ const mergeMetrics = (
   existingRaw: unknown,
   deltaMetrics: ParsedMergeBucketItem['metrics']
 ): Record<string, number> => {
-  const existing = isPlainObject(existingRaw) ? existingRaw : {};
+  const existing = isPlainRecord(existingRaw) ? existingRaw : {};
   const result: Record<string, number> = {};
 
   for (const [key, val] of Object.entries(existing)) {
