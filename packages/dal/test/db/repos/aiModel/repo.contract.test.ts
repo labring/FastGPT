@@ -828,10 +828,11 @@ describe('AIModelRepository live contract (dual-engine MongoDB & OceanBase)', ()
           })
         ).rejects.toBeInstanceOf(DbRecordCorruptedError);
 
-        // 保留原始 config（null 与缺失均不得在仓储层静默补成 {}）
+        // 保留原始 config（null 与缺失均不得在仓储层静默补成 {}）与标量字符串（防 JSON 双重解析失真）
         await ctx.clearAll();
         const nullConfigId = new Types.ObjectId();
         const missingConfigId = new Types.ObjectId();
+        const scalarJsonStringId = new Types.ObjectId();
         await insertRawModelRow({
           _id: nullConfigId,
           model: 'rerank-null-config',
@@ -851,6 +852,17 @@ describe('AIModelRepository live contract (dual-engine MongoDB & OceanBase)', ()
           scope: ModelScopeEnum.system,
           isActive: true
         });
+        await insertRawModelRow({
+          _id: scalarJsonStringId,
+          model: 'rerank-scalar-json-string',
+          type: ModelTypeEnum.rerank,
+          provider: 'OpenAI',
+          name: 'Rerank Scalar JSON String',
+          scope: ModelScopeEnum.system,
+          isActive: true,
+          pricing: '123',
+          config: 'true'
+        });
         const rawConfigRows = await repo.listByScope({ scope: { scope: ModelScopeEnum.system } });
         expect(
           rawConfigRows.find((row) => row._id === nullConfigId.toHexString())?.config
@@ -858,6 +870,9 @@ describe('AIModelRepository live contract (dual-engine MongoDB & OceanBase)', ()
         expect(
           rawConfigRows.find((row) => row._id === missingConfigId.toHexString())?.config
         ).toBeUndefined();
+        const scalarRow = rawConfigRows.find((row) => row._id === scalarJsonStringId.toHexString());
+        expect(scalarRow?.pricing).toBe('123');
+        expect(scalarRow?.config).toBe('true');
 
         // 完整读取保留 6 个顶层可选字段的显式 null 与缺省差异；窄读视图各自维持原归约契约
         await ctx.clearAll();

@@ -36,5 +36,5 @@ export const AI_MODEL_CATALOG_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`ai_d
   \`has_pending_scans\` TINYINT(1) GENERATED ALWAYS AS (CASE WHEN \`pending_issue_scans\` IS NOT NULL THEN 1 ELSE NULL END) VIRTUAL,
   PRIMARY KEY (\`_id\`),
   UNIQUE KEY \`fg_ai_model_cat_scope_key\` (\`scope_key\`),
-  KEY \`fg_ai_model_cat_pending\` (\`has_pending_scans\`, \`scope\`, \`team_id\`, \`_id\`)
+  KEY \`fg_ai_model_cat_pending\` (\`has_pending_scans\`, \`_id\`, \`scope\`, \`team_id\`)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`;

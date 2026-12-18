@@ -20,19 +20,16 @@ import {
 
 const FAILED_RECORD_INSERT_CHUNK_SIZE = 500;
 
-/** 兼容 mysql2 已解析对象与驱动/桩返回的 JSON 文本双态，避免双重 `JSON.parse` 误转标量字符串。 */
+/**
+ * 兼容 mysql2 已解析对象与驱动/桩返回的 JSON 文本双态，避免双重 `JSON.parse` 误转标量字符串
+ * （受 PR OB-4 只读边界约束暂置于单仓储内，后续统一收敛至 OceanBaseRepositoryBase）。
+ */
 const parseJsonColumn = (value: unknown): unknown => {
   if (typeof value !== 'string') {
     return value;
   }
   const trimmed = value.trim();
-  if (
-    !trimmed.startsWith('{') &&
-    !trimmed.startsWith('[') &&
-    trimmed !== 'null' &&
-    trimmed !== 'true' &&
-    trimmed !== 'false'
-  ) {
+  if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) {
     return value;
   }
   try {
