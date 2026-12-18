@@ -621,6 +621,128 @@ describe('workflow resource context', () => {
       ).rejects.toBeInstanceOf(WorkflowResourceError)
     );
   });
+
+  it('dedupes mixed-case dataset IDs before authorization and normalizes teamId comparisons', async () => {
+    const teamId = '65f000000000000000000010';
+    const foreignTeamId = '65f000000000000000000011';
+    const datasetId = '65f000000000000000000020';
+    const foreignDatasetId = '65f000000000000000000021';
+
+    mocks.authDatasetByTmbId.mockImplementation(async ({ datasetId: requestedId }) => ({
+      dataset: {
+        _id: requestedId,
+        teamId: requestedId === foreignDatasetId ? foreignTeamId : teamId
+      }
+    }));
+
+    const context = createWorkflowResourceContext({
+      resources: [],
+      teamId: teamId.toUpperCase()
+    });
+    await runWithResourceContext(context, async () => {
+      await expect(
+        loadWorkflowDatasetResource({
+          datasetId: datasetId.toUpperCase(),
+          datasetIds: [datasetId.toUpperCase(), datasetId.toLowerCase()],
+          tmbId: 'member'
+        })
+      ).resolves.toEqual({ _id: datasetId, teamId });
+
+      expect(mocks.authDatasetByTmbId).toHaveBeenCalledTimes(1);
+      expect(mocks.authDatasetByTmbId).toHaveBeenCalledWith(expect.objectContaining({ datasetId }));
+
+      await expect(
+        loadWorkflowDatasetResource({
+          datasetId: foreignDatasetId.toUpperCase(),
+          tmbId: 'member'
+        })
+      ).rejects.toBe(DatasetErrEnum.unAuthDataset);
+    });
+  });
+
+  it('normalizes uppercase teamId across loadWorkflowModelResource', async () => {
+    const teamId = '65f000000000000000000012';
+    const foreignTeamId = '65f000000000000000000013';
+    const teamModelId = '65f000000000000000000022';
+    const defaultTeamModelId = '65f000000000000000000023';
+    const foreignModelId = '65f000000000000000000024';
+
+    const modelHandle = {
+      getActiveModels: () => [],
+      getDefaultModelIds: () => ({ llm: defaultTeamModelId }),
+      getModelData: vi.fn(({ modelId }: { modelId?: string }) => {
+        if (modelId === foreignModelId) {
+          return {
+            scope: 'team',
+            teamId: foreignTeamId,
+            modelId: foreignModelId,
+            model: 'foreign-model',
+            name: 'Foreign Model',
+            type: 'llm',
+            config: {}
+          };
+        }
+        return {
+          scope: 'team',
+          teamId,
+          modelId: teamModelId,
+          model: 'team-model',
+          name: 'Team Model',
+          type: 'llm',
+          config: {}
+        };
+      }),
+      getDefaultModelData: vi.fn(() => ({
+        scope: 'team',
+        teamId,
+        modelId: defaultTeamModelId,
+        model: 'default-team-model',
+        name: 'Default Team Model',
+        type: 'llm',
+        config: {}
+      }))
+    } as any;
+
+    const context = createWorkflowResourceContext({
+      resources: [{ type: 'model', id: teamModelId }],
+      teamId: teamId.toUpperCase()
+    });
+    await runWithResourceContext(context, async () => {
+      await expect(
+        loadWorkflowModelResource({
+          modelId: teamModelId,
+          appTeamId: teamId,
+          userInfo: { teamId: teamId.toUpperCase(), tmbId: 'tmb-1' },
+          modelHandle
+        })
+      ).resolves.toMatchObject({ modelId: teamModelId });
+      expect(mocks.getSystemModelHandle).not.toHaveBeenCalled();
+
+      await expect(
+        loadWorkflowModelResource({
+          modelId: 'missing-model',
+          appTeamId: teamId,
+          userInfo: { teamId: teamId.toUpperCase(), tmbId: 'tmb-1' },
+          fallbackToDefault: true,
+          modelHandle: {
+            ...modelHandle,
+            getModelData: vi.fn(() => {
+              throw new UserError(ModelErrEnum.unExist);
+            })
+          }
+        })
+      ).resolves.toMatchObject({ modelId: defaultTeamModelId });
+
+      await expect(
+        loadWorkflowModelResource({
+          modelId: foreignModelId,
+          appTeamId: teamId,
+          userInfo: { teamId: teamId.toUpperCase(), tmbId: 'tmb-1' },
+          modelHandle
+        })
+      ).rejects.toMatchObject({ message: ModelErrEnum.unAuthModel });
+    });
+  });
 });
 
 describe('loadWorkflowSkillResources', () => {

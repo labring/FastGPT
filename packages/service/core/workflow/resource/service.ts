@@ -109,7 +109,8 @@ export const loadWorkflowModelResource = async <
     isRoot: context?.isRoot ?? false
   };
   const getAuthHandle = async () =>
-    !userInfo.teamId || userInfo.teamId === appTeamId
+    !userInfo.teamId ||
+    normalizeEntityId(String(userInfo.teamId)) === normalizeEntityId(String(appTeamId))
       ? appHandle
       : getTeamModelHandle({ teamId: userInfo.teamId });
 
@@ -132,7 +133,11 @@ export const loadWorkflowModelResource = async <
     const resolvedId = rawId || modelData.modelId;
     // ACL 快照与 root 身份都不能授权其他团队的模型；系统工具内部静态资源保留例外。
     const resourceTeamId = context?.teamId ?? (isPreAuthorized ? undefined : userInfo.teamId);
-    if (resourceTeamId && isTeamModel(modelData) && String(modelData.teamId) !== resourceTeamId) {
+    if (
+      resourceTeamId &&
+      isTeamModel(modelData) &&
+      normalizeEntityId(String(modelData.teamId)) !== normalizeEntityId(String(resourceTeamId))
+    ) {
       throw new UserError(ModelErrEnum.unAuthModel);
     }
 
@@ -159,7 +164,7 @@ export const loadWorkflowModelResource = async <
       context?.teamId &&
       defaultModel &&
       isTeamModel(defaultModel) &&
-      String(defaultModel.teamId) !== context.teamId
+      normalizeEntityId(String(defaultModel.teamId)) !== normalizeEntityId(String(context.teamId))
     ) {
       throw new UserError(ModelErrEnum.unAuthModel);
     }
@@ -182,7 +187,10 @@ export const loadWorkflowDatasetResource = async ({
   tmbId?: string;
 }) => {
   const context = getWorkflowResourceContext();
-  const allDatasetIds = Array.from(new Set([datasetId, ...datasetIds]));
+  const normalizedFirstDatasetId = normalizeEntityId(datasetId);
+  const allDatasetIds = Array.from(
+    new Set([normalizedFirstDatasetId, ...datasetIds.map(normalizeEntityId)])
+  );
   // 先检查全部未命中项的权限；只需要首个实体来确定检索使用的向量模型。
   const uncheckedDatasetIds = allDatasetIds.filter(
     (id) => !hasWorkflowResource({ context, type: 'dataset', id })
@@ -201,7 +209,10 @@ export const loadWorkflowDatasetResource = async ({
           ...(context?.isRoot ? { isRoot: true } : {})
         })
       ).dataset;
-      if (resourceTeamId && String(dataset.teamId) !== resourceTeamId) {
+      if (
+        resourceTeamId &&
+        normalizeEntityId(String(dataset.teamId)) !== normalizeEntityId(String(resourceTeamId))
+      ) {
         throw DatasetErrEnum.unAuthDataset;
       }
       return dataset;
@@ -221,10 +232,10 @@ export const loadWorkflowDatasetResource = async ({
   );
   if (snapshotIds.some((id) => !snapshotDatasets.has(normalizeEntityId(id))))
     throw DatasetErrEnum.unExist;
-  const firstIndex = uncheckedDatasetIds.indexOf(datasetId);
+  const firstIndex = uncheckedDatasetIds.indexOf(normalizedFirstDatasetId);
   return firstIndex !== -1
     ? authorizedDatasets[firstIndex]
-    : snapshotDatasets.get(normalizeEntityId(datasetId))!;
+    : snapshotDatasets.get(normalizedFirstDatasetId)!;
 };
 
 /**
@@ -253,7 +264,9 @@ export const loadWorkflowAppResource = async ({
       })
     ).app;
     const teamId = await getDynamicResourceTeamId({ context, tmbId });
-    if (teamId && String(app.teamId) !== teamId) throw AppErrEnum.unAuthApp;
+    if (teamId && normalizeEntityId(String(app.teamId)) !== normalizeEntityId(String(teamId))) {
+      throw AppErrEnum.unAuthApp;
+    }
     return app;
   }
 
