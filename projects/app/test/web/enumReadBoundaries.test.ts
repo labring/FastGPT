@@ -895,6 +895,9 @@ describe('frontend HTTP read boundary enum normalization', () => {
     mocks.get.mockResolvedValueOnce(null);
     await expect(getBillDetail('b-missing')).resolves.toBeNull();
 
+    mocks.get.mockResolvedValueOnce(undefined);
+    await expect(getBillDetail('b-undefined')).rejects.toThrow(TypeError);
+
     mocks.get.mockResolvedValueOnce({
       _id: 'b2',
       teamId: 't1',

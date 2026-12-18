@@ -124,7 +124,7 @@ export const getBillDetail = async (billId: string): Promise<BillDetailResponseT
     url: `/proApi/support/wallet/bill/detail`,
     params: { billId }
   });
-  if (response === null || response === undefined) {
+  if (response === null) {
     return null;
   }
   const validResponse = assertResponseObject(response, 'bill detail');
