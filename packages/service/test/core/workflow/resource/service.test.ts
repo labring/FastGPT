@@ -246,6 +246,28 @@ describe('workflow resource context', () => {
     });
   });
 
+  it('hits workflow dataset snapshot and resolves entities when called with uppercase 24-hex IDs', async () => {
+    const datasetId = '65f0000000000000000000ab';
+    const context = createWorkflowResourceContext({
+      resources: [{ type: 'dataset', id: datasetId }],
+      teamId: 'current-team'
+    });
+    mocks.listActiveDatasetsByIds.mockResolvedValueOnce([
+      { _id: datasetId, teamId: 'current-team' }
+    ]);
+
+    const dataset = await runWithResourceContext(context, () =>
+      loadWorkflowDatasetResource({
+        datasetId: datasetId.toUpperCase(),
+        datasetIds: [datasetId.toUpperCase()],
+        tmbId: 'tmb-1'
+      })
+    );
+
+    expect(dataset).toEqual({ _id: datasetId, teamId: 'current-team' });
+    expect(mocks.authDatasetByTmbId).not.toHaveBeenCalled();
+  });
+
   it('preserves root access to same-team dynamic datasets and blocks other teams', async () => {
     const context = createWorkflowResourceContext({
       resources: [],

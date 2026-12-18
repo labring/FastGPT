@@ -12,7 +12,7 @@ import type { TeamTmbItemType } from '@fastgpt/global/support/user/team/type';
 
 import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
 import type { DbSession } from '@fastgpt/dal/db/types';
-import { isValidEntityId } from '@fastgpt/global/common/string/entityId';
+import { isValidEntityId, normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import type { ModelHandle } from '../../../core/ai/model/catalog/handle';
 import { getTeamModelHandle } from '../../../core/ai/model/catalog/service';
 import { getAppResourceKey, mergeAppResources } from '../../../core/app/resource/utils';
@@ -118,29 +118,30 @@ export const getAppResourcesOutsideTeam = async ({
   const handle = normalized.some(({ type }) => type === 'model')
     ? (modelHandle ?? (await getTeamModelHandle({ teamId })))
     : undefined;
-  const allowedApps = new Set(allowedAppIds);
-  const allowedDatasets = new Set(allowedDatasetIds);
-  const allowedSkills = new Set(activeSkillIds);
+  const allowedApps = new Set(allowedAppIds.map(normalizeEntityId));
+  const allowedDatasets = new Set(allowedDatasetIds.map(normalizeEntityId));
+  const allowedSkills = new Set(activeSkillIds.map(normalizeEntityId));
   const allowedModels = new Set(
     handle
       ?.getAllModels()
       .filter((model) => !isTeamModel(model) || String(model.teamId) === teamId)
-      .map(({ modelId }) => modelId)
+      .map(({ modelId }) => normalizeEntityId(modelId))
   );
 
   return normalized.flatMap((resource): UnauthorizedAppResource[] => {
+    const normalizedId = normalizeEntityId(resource.id);
     if (resource.type === 'agent' || resource.type === 'tool') {
-      return allowedApps.has(resource.id) ? [] : [{ resource, error: AppErrEnum.unAuthApp }];
+      return allowedApps.has(normalizedId) ? [] : [{ resource, error: AppErrEnum.unAuthApp }];
     }
     if (resource.type === 'dataset') {
-      return allowedDatasets.has(resource.id)
+      return allowedDatasets.has(normalizedId)
         ? []
         : [{ resource, error: DatasetErrEnum.unAuthDataset }];
     }
     if (resource.type === 'skill') {
-      return allowedSkills.has(resource.id) ? [] : [{ resource, error: SkillErrEnum.unAuthSkill }];
+      return allowedSkills.has(normalizedId) ? [] : [{ resource, error: SkillErrEnum.unAuthSkill }];
     }
-    return allowedModels.has(resource.id) ? [] : [{ resource, error: ERROR_ENUM.unAuthModel }];
+    return allowedModels.has(normalizedId) ? [] : [{ resource, error: ERROR_ENUM.unAuthModel }];
   });
 };
 

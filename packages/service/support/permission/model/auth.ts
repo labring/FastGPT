@@ -1,4 +1,5 @@
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import type { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
@@ -173,7 +174,7 @@ export const authModels = async ({
 
   if (actor.source === 'outLink' || action === 'use') {
     const authorizedIds = await getAuthorizedModelIds({ actor, handle });
-    return ids.filter((modelId) => !authorizedIds.has(modelId));
+    return ids.filter((modelId) => !authorizedIds.has(normalizeEntityId(modelId)));
   }
 
   const normalizedTmbId = normalizeEntityId(String(actor.tmbId));

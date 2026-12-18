@@ -4,7 +4,16 @@ import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
+import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import { AIModelDataSchema } from '@fastgpt/global/core/ai/model/schema';
 import type { AppResource } from '@fastgpt/global/core/app/type';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { createModelHandle } from '@fastgpt/service/core/ai/model/catalog/handle';
+import { insertAgentSkillDoc } from '@test/utils/agentSkillFixture';
+import { insertAppDoc } from '@test/utils/appFixture';
+import { getUser } from '@test/datas/users';
+import { getNanoid } from '@fastgpt/global/common/string/tools';
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -38,7 +47,8 @@ vi.mock('@fastgpt/service/support/user/team/controller', () => ({
 
 import {
   checkAppResourceReadPermissions,
-  filterAuthorizedAppResources
+  filterAuthorizedAppResources,
+  getAppResourcesOutsideTeam
 } from '@fastgpt/service/support/permission/app/resource';
 
 beforeEach(() => {
@@ -280,5 +290,84 @@ describe('root App resource scope', () => {
     expect(mocks.authDatasetByTmbId).toHaveBeenCalledWith(
       expect.objectContaining({ tmbId, isRoot: false })
     );
+  });
+});
+
+describe('getAppResourcesOutsideTeam entity ID case normalization', () => {
+  it('treats uppercase 24-hex same-team app/dataset/skill/model IDs as authorized', async () => {
+    const owner = await getUser(`app-res-case-${getNanoid(6)}`);
+    const foreignOwner = await getUser(`app-res-foreign-${getNanoid(6)}`);
+    const app = await insertAppDoc({
+      name: 'Same team app',
+      type: AppTypeEnum.workflow,
+      teamId: owner.teamId,
+      tmbId: owner.tmbId
+    });
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        name: 'Same team dataset',
+        teamId: owner.teamId,
+        tmbId: owner.tmbId
+      }
+    });
+    const foreignDataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        name: 'Foreign team dataset',
+        teamId: foreignOwner.teamId,
+        tmbId: foreignOwner.tmbId
+      }
+    });
+    const skill = await insertAgentSkillDoc({
+      name: 'Same team skill',
+      source: AgentSkillSourceEnum.personal,
+      teamId: owner.teamId,
+      tmbId: owner.tmbId
+    });
+    const teamModelId = '65f0000000000000000000aa';
+    const handle = createModelHandle({
+      models: [
+        AIModelDataSchema.parse({
+          scope: 'team',
+          teamId: owner.teamId,
+          tmbId: owner.tmbId,
+          modelId: teamModelId,
+          model: 'team-custom-llm',
+          name: 'Team Custom',
+          provider: 'OpenAI',
+          type: 'llm',
+          isActive: true,
+          config: { maxContext: 4096, maxResponse: 1024, quoteMaxToken: 1024 }
+        })
+      ],
+      configuredDefaultModelIds: {},
+      revision: 1,
+      version: 'case-norm-test'
+    });
+
+    await expect(
+      getAppResourcesOutsideTeam({
+        teamId: owner.teamId,
+        modelHandle: handle,
+        resources: [
+          { type: 'agent', id: String(app._id).toUpperCase() },
+          { type: 'tool', id: String(app._id).toUpperCase() },
+          { type: 'dataset', id: String(dataset._id).toUpperCase() },
+          { type: 'skill', id: String(skill._id).toUpperCase() },
+          { type: 'model', id: teamModelId.toUpperCase() }
+        ]
+      })
+    ).resolves.toEqual([]);
+
+    const foreignUpper = {
+      type: 'dataset' as const,
+      id: String(foreignDataset._id).toUpperCase()
+    };
+    await expect(
+      getAppResourcesOutsideTeam({
+        teamId: owner.teamId,
+        modelHandle: handle,
+        resources: [foreignUpper]
+      })
+    ).resolves.toEqual([{ resource: foreignUpper, error: DatasetErrEnum.unAuthDataset }]);
   });
 });

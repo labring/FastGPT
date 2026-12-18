@@ -141,6 +141,35 @@ describe('user session service', () => {
     expect(mocks.tokenCache.delete).not.toHaveBeenCalledWith('user-1:keep');
   });
 
+  it('normalizes uppercase 24-hex userId across session creation, count, and revocation', async () => {
+    const userId = '65f0000000000000000000ab';
+    const teamId = '65f0000000000000000000ac';
+    const tmbId = '65f0000000000000000000ad';
+
+    const credentials = await createUserSession({
+      userId: userId.toUpperCase(),
+      teamId: teamId.toUpperCase(),
+      tmbId: tmbId.toUpperCase(),
+      isRoot: false
+    });
+    expect(mocks.tokenCache.create).toHaveBeenCalledWith({
+      sessionId: credentials.session.sessionId,
+      data: expect.objectContaining({ userId, teamId, tmbId })
+    });
+
+    mocks.tokenCache.listSessionIdsByUser.mockResolvedValueOnce([credentials.session.sessionId]);
+    await expect(getUserSessionCount(userId.toUpperCase())).resolves.toBe(1);
+    expect(mocks.tokenCache.listSessionIdsByUser).toHaveBeenCalledWith(userId);
+
+    mocks.tokenCache.listSessionIdsByUser.mockResolvedValueOnce([credentials.session.sessionId]);
+    await delUserAllSession(userId.toUpperCase());
+    expect(mocks.tokenCache.listSessionIdsByUser).toHaveBeenCalledWith(userId);
+    expect(mocks.tokenCache.delete).toHaveBeenCalledWith(credentials.session.sessionId);
+
+    mocks.tokenCache.get.mockResolvedValueOnce(undefined);
+    await expect(authUserSession(credentials.token)).rejects.toThrow(SessionErrEnum.revoked);
+  });
+
   it('removes the oldest sessions in background when the login limit is exceeded', async () => {
     getTestInstanceConfig().security.maxLoginSession = 2;
     (global as any).systemInstanceConfig.security.maxLoginSession = 2;

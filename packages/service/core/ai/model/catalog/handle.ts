@@ -1,4 +1,5 @@
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { isModelConfigError } from '@fastgpt/global/common/error/model';
 import { UserConfigError, UserError } from '@fastgpt/global/common/error/utils';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
@@ -58,7 +59,7 @@ export const resolveDefaultModelIds = ({
   configuredDefaults: ModelDefaultIds;
 }): DefaultIdsBySlot => {
   const candidates = models.filter((model) => model.isActive && isSystemModel(model));
-  const modelMap = new Map(candidates.map((model) => [model.modelId, model]));
+  const modelMap = new Map(candidates.map((model) => [normalizeEntityId(model.modelId), model]));
   const resolve = ({
     configuredId,
     type,
@@ -70,17 +71,19 @@ export const resolveDefaultModelIds = ({
   }) => {
     const isCandidate = (model?: DefaultModelCandidate) =>
       !!model && model.type === type && (!predicate || predicate(model));
-    const configuredModel = configuredId ? modelMap.get(configuredId) : undefined;
+    const configuredModel = configuredId
+      ? modelMap.get(normalizeEntityId(configuredId))
+      : undefined;
     return isCandidate(configuredModel)
       ? configuredModel?.modelId
       : candidates.find((model) => isCandidate(model))?.modelId;
   };
 
   const configuredChatTitle = configuredDefaults.chatTitleLLM
-    ? modelMap.get(configuredDefaults.chatTitleLLM)
+    ? modelMap.get(normalizeEntityId(configuredDefaults.chatTitleLLM))
     : undefined;
   const configuredDatasetImage = configuredDefaults.datasetImageLLM
-    ? modelMap.get(configuredDefaults.datasetImageLLM)
+    ? modelMap.get(normalizeEntityId(configuredDefaults.datasetImageLLM))
     : undefined;
 
   const llm = resolve({ configuredId: configuredDefaults.llm, type: ModelTypeEnum.llm });
@@ -104,7 +107,8 @@ export const resolveDefaultModelIds = ({
     }),
     datasetTextLLM: resolve({
       configuredId:
-        modelMap.get(configuredDefaults.datasetTextLLM ?? '')?.type === ModelTypeEnum.llm
+        modelMap.get(normalizeEntityId(configuredDefaults.datasetTextLLM ?? ''))?.type ===
+        ModelTypeEnum.llm
           ? configuredDefaults.datasetTextLLM
           : llm,
       type: ModelTypeEnum.llm
@@ -134,7 +138,9 @@ export const createModelHandle = (input: ModelSnapshot) => {
     return value;
   };
   const snapshot = freeze(cloneDeep(input));
-  const modelsById = new Map(snapshot.models.map((model) => [model.modelId, model]));
+  const modelsById = new Map(
+    snapshot.models.map((model) => [normalizeEntityId(model.modelId), model])
+  );
   const modelsByName = new Map(
     snapshot.models.filter(isSystemModel).map((model) => [model.model, model])
   );
@@ -160,7 +166,7 @@ export const createModelHandle = (input: ModelSnapshot) => {
         snapshot.defaultModels
           ? snapshot.defaultModels[slot]
           : resolvedDefaultIds[slot]
-            ? modelsById.get(resolvedDefaultIds[slot]!)
+            ? modelsById.get(normalizeEntityId(resolvedDefaultIds[slot]!))
             : undefined
       ])
     ) as DefaultModelsBySlot
@@ -171,7 +177,9 @@ export const createModelHandle = (input: ModelSnapshot) => {
 
   /** modelId 一旦出现就禁止按旧名称回退；展示名不作为模型身份。 */
   const resolve = (reference: ModelReferenceType) => {
-    if (!isEmptyModelValue(reference.modelId)) return modelsById.get(reference.modelId!);
+    if (!isEmptyModelValue(reference.modelId)) {
+      return modelsById.get(normalizeEntityId(reference.modelId!));
+    }
     if (!isEmptyModelValue(reference.model)) return modelsByName.get(reference.model!);
   };
 
@@ -207,7 +215,8 @@ export const createModelHandle = (input: ModelSnapshot) => {
       slot === 'datasetImageLLM' || slot === 'chatTitleLLM' || Boolean(options?.optional);
     const configuredId = effectiveConfiguredDefaults[slot];
     const rawConfigured =
-      defaultModels[slot] ?? (configuredId ? modelsById.get(configuredId) : undefined);
+      defaultModels[slot] ??
+      (configuredId ? modelsById.get(normalizeEntityId(configuredId)) : undefined);
 
     const isConfiguredValid =
       !!rawConfigured?.isActive &&
