@@ -1,11 +1,13 @@
 import type { DbSession } from '@fastgpt/dal/db/types';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { TmpDataEnum } from '@fastgpt/global/support/tmpData/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { TmpDataRepoToken } from '@fastgpt/dal/db/repos/tmpData/repo';
 import { getTmpData, setTmpData } from '../../tmpData/controller';
 
 /** dataId 固定为 `my_models--{teamId}--{tmbId}`，按团队前缀定位该团队全部成员缓存。 */
-const getMemberModelsCachePrefix = (teamId: string) => `${TmpDataEnum.MemberModels}--${teamId}--`;
+const getMemberModelsCachePrefix = (teamId: string) =>
+  `${TmpDataEnum.MemberModels}--${normalizeEntityId(teamId)}--`;
 
 /**
  * 删除团队下所有成员的模型使用权缓存，下一次鉴权惰性重建。
@@ -37,7 +39,12 @@ export const getMemberModelsCache = async ({
   catalogVersion: string;
   hasManagePer: boolean;
 }) => {
-  const cached = await getTmpData({ type: TmpDataEnum.MemberModels, metadata: { teamId, tmbId } });
+  const normalizedTeamId = normalizeEntityId(teamId);
+  const normalizedTmbId = normalizeEntityId(tmbId);
+  const cached = await getTmpData({
+    type: TmpDataEnum.MemberModels,
+    metadata: { teamId: normalizedTeamId, tmbId: normalizedTmbId }
+  });
   if (cached?.data.catalogVersion === catalogVersion && cached.data.hasManagePer === hasManagePer)
     return cached.data;
 };
@@ -55,15 +62,18 @@ export const setMemberModelsCache = ({
   modelIds: string[];
   catalogVersion: string;
   hasManagePer: boolean;
-}) =>
-  setTmpData({
+}) => {
+  const normalizedTeamId = normalizeEntityId(teamId);
+  const normalizedTmbId = normalizeEntityId(tmbId);
+  return setTmpData({
     type: TmpDataEnum.MemberModels,
-    metadata: { teamId, tmbId },
+    metadata: { teamId: normalizedTeamId, tmbId: normalizedTmbId },
     data: {
-      teamId,
-      tmbId,
+      teamId: normalizedTeamId,
+      tmbId: normalizedTmbId,
       modelIds,
       catalogVersion,
       hasManagePer
     }
   });
+};

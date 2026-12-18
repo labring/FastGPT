@@ -10,7 +10,7 @@ import { isModelConfigError } from '@fastgpt/global/common/error/model';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import type { AIModelDataType } from '@fastgpt/global/core/ai/model/schema';
 import { isTeamModel } from '@fastgpt/global/core/ai/model/utils';
-import { isValidEntityId } from '@fastgpt/global/common/string/entityId';
+import { isValidEntityId, normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { AgentSkillSourceEnum } from '@fastgpt/global/core/ai/skill/constants';
 import type { AppEntityType, AppResourceType } from '@fastgpt/global/core/app/type';
 import type { WorkflowResourceContext } from '@fastgpt/global/core/workflow/runtime/type';
@@ -101,17 +101,20 @@ export const loadWorkflowModelResource = async <
   type Result = Fallback extends true
     ? Extract<AIModelDataType, { type: T }> | undefined
     : Extract<AIModelDataType, { type: T }>;
-  const appHandle = modelHandle ?? (await getTeamModelHandle({ teamId: appTeamId }));
+  const normalizedAppTeamId = normalizeEntityId(String(appTeamId));
+  const normalizedUserTeamId = userInfo.teamId ? normalizeEntityId(String(userInfo.teamId)) : '';
+  const normalizedUserTmbId = userInfo.tmbId ? normalizeEntityId(String(userInfo.tmbId)) : '';
+  const appHandle = modelHandle ?? (await getTeamModelHandle({ teamId: normalizedAppTeamId }));
   const context = getWorkflowResourceContext();
   const actor = {
-    teamId: userInfo.teamId,
-    tmbId: userInfo.tmbId,
+    teamId: normalizedUserTeamId,
+    tmbId: normalizedUserTmbId,
     isRoot: context?.isRoot ?? false
   };
   const getAuthHandle = async () =>
-    !userInfo.teamId || userInfo.teamId === appTeamId
+    !normalizedUserTeamId || normalizedUserTeamId === normalizedAppTeamId
       ? appHandle
-      : getTeamModelHandle({ teamId: userInfo.teamId });
+      : getTeamModelHandle({ teamId: normalizedUserTeamId });
 
   try {
     const rawId = typeof modelId === 'string' ? modelId.trim() : '';
@@ -131,8 +134,12 @@ export const loadWorkflowModelResource = async <
     const modelData = resolveHandle.getModelData({ modelId }, { type });
     const resolvedId = rawId || modelData.modelId;
     // ACL 快照与 root 身份都不能授权其他团队的模型；系统工具内部静态资源保留例外。
-    const resourceTeamId = context?.teamId ?? (isPreAuthorized ? undefined : userInfo.teamId);
-    if (resourceTeamId && isTeamModel(modelData) && String(modelData.teamId) !== resourceTeamId) {
+    const resourceTeamId = context?.teamId ?? (isPreAuthorized ? undefined : normalizedUserTeamId);
+    if (
+      resourceTeamId &&
+      isTeamModel(modelData) &&
+      normalizeEntityId(String(modelData.teamId)) !== normalizeEntityId(String(resourceTeamId))
+    ) {
       throw new UserError(ModelErrEnum.unAuthModel);
     }
 
@@ -159,7 +166,7 @@ export const loadWorkflowModelResource = async <
       context?.teamId &&
       defaultModel &&
       isTeamModel(defaultModel) &&
-      String(defaultModel.teamId) !== context.teamId
+      normalizeEntityId(String(defaultModel.teamId)) !== normalizeEntityId(String(context.teamId))
     ) {
       throw new UserError(ModelErrEnum.unAuthModel);
     }
@@ -182,7 +189,10 @@ export const loadWorkflowDatasetResource = async ({
   tmbId?: string;
 }) => {
   const context = getWorkflowResourceContext();
-  const allDatasetIds = Array.from(new Set([datasetId, ...datasetIds]));
+  const normalizedFirstDatasetId = normalizeEntityId(datasetId);
+  const allDatasetIds = Array.from(
+    new Set([normalizedFirstDatasetId, ...datasetIds.map(normalizeEntityId)])
+  );
   // 先检查全部未命中项的权限；只需要首个实体来确定检索使用的向量模型。
   const uncheckedDatasetIds = allDatasetIds.filter(
     (id) => !hasWorkflowResource({ context, type: 'dataset', id })
@@ -201,7 +211,10 @@ export const loadWorkflowDatasetResource = async ({
           ...(context?.isRoot ? { isRoot: true } : {})
         })
       ).dataset;
-      if (resourceTeamId && String(dataset.teamId) !== resourceTeamId) {
+      if (
+        resourceTeamId &&
+        normalizeEntityId(String(dataset.teamId)) !== normalizeEntityId(String(resourceTeamId))
+      ) {
         throw DatasetErrEnum.unAuthDataset;
       }
       return dataset;
@@ -216,10 +229,15 @@ export const loadWorkflowDatasetResource = async ({
           ids: snapshotIds.map(String),
           ...(context?.teamId ? { teamId: String(context.teamId) } : {})
         });
-  const snapshotDatasets = new Map(datasets.map((dataset) => [String(dataset._id), dataset]));
-  if (snapshotIds.some((id) => !snapshotDatasets.has(id))) throw DatasetErrEnum.unExist;
-  const firstIndex = uncheckedDatasetIds.indexOf(datasetId);
-  return firstIndex !== -1 ? authorizedDatasets[firstIndex] : snapshotDatasets.get(datasetId)!;
+  const snapshotDatasets = new Map(
+    datasets.map((dataset) => [normalizeEntityId(String(dataset._id)), dataset])
+  );
+  if (snapshotIds.some((id) => !snapshotDatasets.has(normalizeEntityId(id))))
+    throw DatasetErrEnum.unExist;
+  const firstIndex = uncheckedDatasetIds.indexOf(normalizedFirstDatasetId);
+  return firstIndex !== -1
+    ? authorizedDatasets[firstIndex]
+    : snapshotDatasets.get(normalizedFirstDatasetId)!;
 };
 
 /**
@@ -248,7 +266,9 @@ export const loadWorkflowAppResource = async ({
       })
     ).app;
     const teamId = await getDynamicResourceTeamId({ context, tmbId });
-    if (teamId && String(app.teamId) !== teamId) throw AppErrEnum.unAuthApp;
+    if (teamId && normalizeEntityId(String(app.teamId)) !== normalizeEntityId(String(teamId))) {
+      throw AppErrEnum.unAuthApp;
+    }
     return app;
   }
 
@@ -274,7 +294,14 @@ export const loadWorkflowSkillResources = async ({
   tmbId: string;
 }) => {
   const context = getWorkflowResourceContext();
-  const uniqueIds = Array.from(new Set(skillIds));
+  const seenSkillIds = new Set<string>();
+  const uniqueIds: string[] = [];
+  for (const skillId of skillIds) {
+    const normalizedId = normalizeEntityId(skillId);
+    if (seenSkillIds.has(normalizedId)) continue;
+    seenSkillIds.add(normalizedId);
+    uniqueIds.push(normalizedId);
+  }
   const resolved = await Promise.all(
     uniqueIds.map(async (skillId) => {
       const fromSnapshot = hasWorkflowResource({ context, type: 'skill', id: skillId });
@@ -305,7 +332,7 @@ export const loadWorkflowSkillResources = async ({
         if (
           teamId &&
           skill.source !== AgentSkillSourceEnum.system &&
-          String(skill.teamId) !== teamId
+          normalizeEntityId(String(skill.teamId)) !== normalizeEntityId(teamId)
         ) {
           throw SkillErrEnum.unAuthSkill;
         }

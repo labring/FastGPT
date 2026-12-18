@@ -1,3 +1,5 @@
+import { createModelHandle } from '@fastgpt/service/core/ai/model/catalog/handle';
+import { AIModelDataSchema } from '@fastgpt/global/core/ai/model/schema';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AIModelCatalogRepoToken } from '@fastgpt/dal/db/repos/aiModelCatalog/repo';
@@ -34,6 +36,7 @@ import {
   updateModelOrder,
   updateModelStatus
 } from '@fastgpt/service/core/ai/model/service';
+import { updateSystemDefaultModels } from '@fastgpt/service/core/ai/model/default/service';
 import { modelStatusProbeRecordService } from '@fastgpt/service/core/ai/modelStatus/recordService';
 import * as auditUtil from '@fastgpt/service/support/user/audit/util';
 import {
@@ -157,6 +160,30 @@ describe('model lifecycle', () => {
         modelIds: [first.modelId, '68ad85a7463006c963799a07']
       })
     ).rejects.toThrow('modelUnExist');
+  });
+
+  it('normalizes 24-hex model IDs in updateModelOrder and rejects case-duplicate IDs', async () => {
+    const first = await createModel({ ...owner, modelData: draft });
+    const second = await createModel({ ...owner, modelData: { ...draft, model: 'second-upper' } });
+
+    await updateModelOrder({
+      ...owner,
+      modelIds: [first.modelId.toUpperCase(), second.modelId.toUpperCase()]
+    });
+
+    const orderedModels = await findAIModelDocs(
+      { scope: ModelScopeEnum.system, deleteTime: null },
+      { sort: { sortOrder: 1 } }
+    );
+    expect(orderedModels.map(({ model }) => model)).toEqual(['original', 'second-upper']);
+    expect(orderedModels.map(({ sortOrder }) => sortOrder)).toEqual([1, 2]);
+
+    await expect(
+      updateModelOrder({
+        ...owner,
+        modelIds: [first.modelId, first.modelId.toUpperCase()]
+      })
+    ).rejects.toThrow(ModelErrEnum.unExist);
   });
 
   it('places newly created, template-installed and JSON-imported models at the top with leading rank 0', async () => {
@@ -642,6 +669,145 @@ describe('model lifecycle', () => {
     expect(stored).not.toHaveProperty('pendingChannelChanges');
     expect(proxy.remove).toHaveBeenCalledTimes(1);
   });
+
+  it('normalizes uppercase 24-hex default model IDs in updateSystemDefaultModels and skips no-op audit diff', async () => {
+    const llm = await createModel({ ...owner, modelData: draft });
+    const audit = {
+      userId: new Types.ObjectId().toString(),
+      teamId: new Types.ObjectId().toString(),
+      tmbId: new Types.ObjectId().toString()
+    };
+    const addAuditSpy = vi.spyOn(auditUtil, 'addAuditLog').mockResolvedValue(undefined);
+    const resolveTmbSpy = vi
+      .spyOn(auditUtil, 'resolvePersistentAdminAuditTmbId')
+      .mockResolvedValue(audit.tmbId);
+    try {
+      await updateSystemDefaultModels({ llm: llm.modelId.toUpperCase() }, { audit });
+
+      const catalogRepo = injectRepo(AIModelCatalogRepoToken);
+      const saved = await catalogRepo.findSystemDefaultModelIds();
+      expect(saved.llm).toBe(llm.modelId);
+      expect(addAuditSpy).toHaveBeenCalledTimes(1);
+      expect(addAuditSpy).toHaveBeenCalledWith({
+        teamId: SYSTEM_ADMIN_AUDIT_TEAM_ID,
+        tmbId: audit.tmbId,
+        event: AdminAuditEventEnum.ADMIN_UPDATE_DEFAULT_MODEL,
+        params: { changes: [{ slot: 'llm', newName: 'Original' }] }
+      });
+
+      // 历史配置已是相同模型时，用不同大小写再次保存不应产生虚假变更审计
+      addAuditSpy.mockClear();
+      await connectionMongo.connection
+        .collection('ai_default_models')
+        .updateOne({}, { $set: { 'defaultModelIds.llm': llm.modelId.toUpperCase() } });
+      await updateSystemDefaultModels({ llm: llm.modelId }, { audit });
+      expect(addAuditSpy).not.toHaveBeenCalled();
+      expect((await catalogRepo.findSystemDefaultModelIds()).llm).toBe(llm.modelId);
+    } finally {
+      addAuditSpy.mockRestore();
+      resolveTmbSpy.mockRestore();
+    }
+  });
+
+  it('matches existing system models by normalized uppercase modelId in importSystemModels and rejects case-duplicate IDs', async () => {
+    const retained = await createModel({ ...owner, modelData: draft });
+    await insertResourcePermissionDoc({
+      resourceType: PerResourceTypeEnum.model,
+      resourceId: retained.modelId,
+      teamId: new Types.ObjectId(),
+      tmbId: new Types.ObjectId(),
+      permission: ReadPermissionVal
+    });
+    const audit = {
+      userId: new Types.ObjectId().toString(),
+      teamId: new Types.ObjectId().toString(),
+      tmbId: new Types.ObjectId().toString()
+    };
+    const addAuditSpy = vi.spyOn(auditUtil, 'addAuditLog').mockResolvedValue(undefined);
+    const resolveTmbSpy = vi
+      .spyOn(auditUtil, 'resolvePersistentAdminAuditTmbId')
+      .mockResolvedValue(audit.tmbId);
+
+    try {
+      await importSystemModels({
+        audit,
+        config: [{ ...draft, modelId: retained.modelId.toUpperCase(), model: 'upper-id-renamed' }]
+      });
+      expect(await countAIModelDocs({ scope: ModelScopeEnum.system, deleteTime: null })).toBe(1);
+      expect((await findAIModelDocById(retained.modelId))?.model).toBe('upper-id-renamed');
+      expect(await countResourcePermissionDocs({ resourceId: retained.modelId })).toBe(1);
+      expect(addAuditSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          event: AdminAuditEventEnum.ADMIN_IMPORT_MODELS_JSON,
+          params: {
+            totalCount: 1,
+            createdCount: 0,
+            updatedCount: 1,
+            removedCount: 0,
+            renamedCount: 1
+          }
+        })
+      );
+
+      await expect(
+        importSystemModels({
+          config: [
+            { ...draft, modelId: retained.modelId, model: 'upper-id-renamed' },
+            { ...draft, modelId: retained.modelId.toUpperCase(), model: 'second-model' }
+          ]
+        })
+      ).rejects.toThrow(/Duplicate modelId/);
+    } finally {
+      addAuditSpy.mockRestore();
+      resolveTmbSpy.mockRestore();
+    }
+  });
+
+  it('normalizes uppercase 24-hex snapshot modelIds across createModelHandle authorized fallback, getModelData, and getTeamModels', () => {
+    const restrictedId = '65f000000000000000000101';
+    const fallbackId = '65f000000000000000000102';
+    const memberId = '65f000000000000000000103';
+    const upperRestrictedLlm = AIModelDataSchema.parse({
+      ...draft,
+      modelId: restrictedId.toUpperCase(),
+      model: 'upper-restricted',
+      config: { ...draft.config, vision: true }
+    });
+    const upperFallbackLlm = AIModelDataSchema.parse({
+      ...draft,
+      modelId: fallbackId.toUpperCase(),
+      model: 'upper-fallback',
+      config: { ...draft.config, vision: false }
+    });
+    const teamModel = AIModelDataSchema.parse({
+      ...draft,
+      modelId: '65f000000000000000000104',
+      model: 'member-team-llm',
+      scope: ModelScopeEnum.team,
+      tmbId: memberId
+    });
+    const handle = createModelHandle({
+      models: [upperRestrictedLlm, upperFallbackLlm, teamModel],
+      configuredDefaultModelIds: { llm: restrictedId.toUpperCase() },
+      revision: 1,
+      version: 'v-case'
+    });
+
+    const authLower = new Set([fallbackId]);
+    expect(handle.getDefaultModelIds(authLower).llm).toBe(upperFallbackLlm.modelId);
+    expect(handle.getDefaultModelData('llm', { authorizedIds: authLower }).modelId).toBe(
+      upperFallbackLlm.modelId
+    );
+    expect(
+      handle.getModelData(
+        { modelId: fallbackId },
+        { type: ModelTypeEnum.llm, authorizedIds: new Set([fallbackId.toUpperCase()]) }
+      ).modelId
+    ).toBe(upperFallbackLlm.modelId);
+    expect(handle.getTeamModels(memberId.toUpperCase()).map((m) => m.modelId)).toEqual([
+      teamModel.modelId
+    ]);
+  });
 });
 
 describe('team model writes', () => {
@@ -889,6 +1055,69 @@ describe('team model writes', () => {
         deleteModels({ ...owner, teamId: new Types.ObjectId().toString(), modelIds: [a.modelId] })
       ).rejects.toThrow('modelUnExist');
       expect(await countAIModelDocs({ deleteTime: null })).toBe(1);
+    });
+
+    it('canonicalizes uppercase modelId in updateModel rename sync, audit log, status update, and deleteModels', async () => {
+      const a = await createModel({ ...owner, modelData: draft });
+      const audit = {
+        userId: new Types.ObjectId().toString(),
+        teamId,
+        tmbId
+      };
+      const addAuditSpy = vi.spyOn(auditUtil, 'addAuditLog').mockResolvedValue(undefined);
+      proxy.rename.mockClear();
+      try {
+        const renameResult = await updateModel({
+          ...owner,
+          modelId: a.modelId.toUpperCase(),
+          modelData: { ...draft, model: 'upper-renamed' },
+          audit
+        });
+        expect(renameResult).toEqual({
+          modelId: a.modelId,
+          oldModel: 'custom',
+          newModel: 'upper-renamed'
+        });
+        expect(proxy.rename).toHaveBeenCalledTimes(1);
+        const renameCall = proxy.rename.mock.calls[0]?.[0] as
+          | { canWrite?: () => Promise<boolean>; oldModel?: string; newModel?: string }
+          | undefined;
+        expect(renameCall?.oldModel).toBe('custom');
+        expect(renameCall?.newModel).toBe('upper-renamed');
+        await expect(renameCall?.canWrite?.()).resolves.toBe(true);
+        expect(addAuditSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            teamId,
+            tmbId,
+            event: AuditEventEnum.UPDATE_MODEL,
+            resources: [expect.objectContaining({ id: a.modelId })],
+            params: { oldModel: 'custom', newModel: 'upper-renamed' }
+          })
+        );
+
+        await updateModel({
+          ...owner,
+          modelId: a.modelId.toUpperCase(),
+          modelData: { ...draft, model: 'upper-renamed-twice' }
+        });
+        await expect(renameCall?.canWrite?.()).resolves.toBe(false);
+
+        await updateModelStatus({
+          ...owner,
+          modelIds: [a.modelId, a.modelId.toUpperCase()],
+          isActive: false
+        });
+        expect(await findAIModelDocById(a.modelId)).toMatchObject({ isActive: false });
+
+        const deletedNames = await deleteModels({
+          ...owner,
+          modelIds: [a.modelId, a.modelId.toUpperCase()]
+        });
+        expect(deletedNames).toEqual(['upper-renamed-twice']);
+        expect(await countAIModelDocs({ _id: a.modelId, deleteTime: null })).toBe(0);
+      } finally {
+        addAuditSpy.mockRestore();
+      }
     });
   });
 });

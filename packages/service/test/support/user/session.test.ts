@@ -35,6 +35,7 @@ let authUserSession: typeof import('@fastgpt/service/support/user/session').auth
 let createUserSession: typeof import('@fastgpt/service/support/user/session').createUserSession;
 let delUserAllSession: typeof import('@fastgpt/service/support/user/session').delUserAllSession;
 let getUserSessionCount: typeof import('@fastgpt/service/support/user/session').getUserSessionCount;
+let rekeyUserSession: typeof import('@fastgpt/service/support/user/session').rekeyUserSession;
 let findActiveSessionAccount: typeof import('@fastgpt/service/support/user/session/service').findActiveSessionAccount;
 let originalMaxLoginSession: number;
 
@@ -47,6 +48,7 @@ beforeAll(async () => {
   createUserSession = sessionModule.createUserSession;
   delUserAllSession = sessionModule.delUserAllSession;
   getUserSessionCount = sessionModule.getUserSessionCount;
+  rekeyUserSession = sessionModule.rekeyUserSession;
   findActiveSessionAccount = sessionServiceModule.findActiveSessionAccount;
   originalMaxLoginSession = getTestInstanceConfig().security.maxLoginSession;
 });
@@ -139,6 +141,35 @@ describe('user session service', () => {
     expect(mocks.tokenCache.delete).toHaveBeenCalledWith('user-1:remove');
     expect(mocks.tokenCache.delete).toHaveBeenCalledWith('user-1:corrupt');
     expect(mocks.tokenCache.delete).not.toHaveBeenCalledWith('user-1:keep');
+  });
+
+  it('normalizes uppercase 24-hex userId across session creation, count, and revocation', async () => {
+    const userId = '65f0000000000000000000ab';
+    const teamId = '65f0000000000000000000ac';
+    const tmbId = '65f0000000000000000000ad';
+
+    const credentials = await createUserSession({
+      userId: userId.toUpperCase(),
+      teamId: teamId.toUpperCase(),
+      tmbId: tmbId.toUpperCase(),
+      isRoot: false
+    });
+    expect(mocks.tokenCache.create).toHaveBeenCalledWith({
+      sessionId: credentials.session.sessionId,
+      data: expect.objectContaining({ userId, teamId, tmbId })
+    });
+
+    mocks.tokenCache.listSessionIdsByUser.mockResolvedValueOnce([credentials.session.sessionId]);
+    await expect(getUserSessionCount(userId.toUpperCase())).resolves.toBe(1);
+    expect(mocks.tokenCache.listSessionIdsByUser).toHaveBeenCalledWith(userId);
+
+    mocks.tokenCache.listSessionIdsByUser.mockResolvedValueOnce([credentials.session.sessionId]);
+    await delUserAllSession(userId.toUpperCase());
+    expect(mocks.tokenCache.listSessionIdsByUser).toHaveBeenCalledWith(userId);
+    expect(mocks.tokenCache.delete).toHaveBeenCalledWith(credentials.session.sessionId);
+
+    mocks.tokenCache.get.mockResolvedValueOnce(undefined);
+    await expect(authUserSession(credentials.token)).rejects.toThrow(SessionErrEnum.revoked);
   });
 
   it('removes the oldest sessions in background when the login limit is exceeded', async () => {
@@ -270,5 +301,37 @@ describe('user session service', () => {
         isRoot: false
       })
     ).resolves.toBeNull();
+  });
+
+  it('normalizes uppercase 24-hex teamId and tmbId when rekeying team-switch sessions', async () => {
+    const userId = '65f000000000000000000201';
+    const nextTeamId = '65f000000000000000000202';
+    const nextTmbId = '65f000000000000000000203';
+    const initial = await createUserSession({
+      userId,
+      teamId: '65f000000000000000000200',
+      tmbId: '65f000000000000000000299',
+      isRoot: false,
+      ip: null
+    });
+    const createdData = mocks.tokenCache.create.mock.calls[0][0].data;
+
+    const res = await rekeyUserSession({
+      sessionId: initial.session.sessionId,
+      data: createdData,
+      teamId: nextTeamId.toUpperCase(),
+      tmbId: nextTmbId.toUpperCase()
+    });
+
+    expect(res.session.sessionId).toMatch(new RegExp(`^${userId}:`));
+    expect(mocks.tokenCache.replace).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: initial.session.sessionId,
+        next: expect.objectContaining({
+          teamId: nextTeamId,
+          tmbId: nextTmbId
+        })
+      })
+    );
   });
 });

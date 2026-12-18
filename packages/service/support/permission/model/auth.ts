@@ -1,4 +1,5 @@
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import type { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import type { AIModelDataType } from '@fastgpt/global/core/ai/model/schema';
@@ -78,7 +79,8 @@ export const getAuthorizedModelIds = async ({
   handle: ModelHandle;
   includeInactive?: boolean;
 }): Promise<Set<string>> => {
-  const { teamId, tmbId } = actor;
+  const teamId = normalizeEntityId(actor.teamId);
+  const tmbId = normalizeEntityId(actor.tmbId);
   const isOutLink = actor.source === 'outLink';
   const hasManagePer = isOutLink ? false : (await getMemberAbility(actor)).hasManagePer;
 
@@ -104,7 +106,7 @@ export const getAuthorizedModelIds = async ({
   const orgIds = new Set(orgs.map((org) => String(org.orgId)));
   // 配置过任意 ACL 的系统模型不再默认开放。
   const configuredResourceIds = new Set(
-    aclList.flatMap((acl) => (acl.resourceId ? [String(acl.resourceId)] : []))
+    aclList.flatMap((acl) => (acl.resourceId ? [normalizeEntityId(String(acl.resourceId))] : []))
   );
   // 模型沿用任一 collaborator 授权即可的规则：个人、用户组、直属组织任一命中读权限即授权，
   // 不用个人 ACL 覆盖组或组织授权。
@@ -112,11 +114,11 @@ export const getAuthorizedModelIds = async ({
     aclList.flatMap((acl) => {
       if (!acl.resourceId) return [];
       const isHit =
-        (acl.tmbId && String(acl.tmbId) === tmbId) ||
+        (acl.tmbId && normalizeEntityId(String(acl.tmbId)) === tmbId) ||
         (acl.groupId && groupIds.has(String(acl.groupId))) ||
         (acl.orgId && orgIds.has(String(acl.orgId)));
       return isHit && new Permission({ role: acl.permission }).hasReadPer
-        ? [String(acl.resourceId)]
+        ? [normalizeEntityId(String(acl.resourceId))]
         : [];
     })
   );
@@ -124,9 +126,17 @@ export const getAuthorizedModelIds = async ({
   const models = includeInactive ? handle.getAllModels() : handle.getActiveModels();
   const authorizedIds = models
     .filter((model) => {
-      if (isTeamModel(model)) return model.tmbId === tmbId || grantedIds.has(model.modelId);
+      if (isTeamModel(model)) {
+        return (
+          (typeof model.tmbId === 'string' && normalizeEntityId(model.tmbId) === tmbId) ||
+          grantedIds.has(normalizeEntityId(model.modelId))
+        );
+      }
+      const normalizedModelId = normalizeEntityId(model.modelId);
       return (
-        hasManagePer || !configuredResourceIds.has(model.modelId) || grantedIds.has(model.modelId)
+        hasManagePer ||
+        !configuredResourceIds.has(normalizedModelId) ||
+        grantedIds.has(normalizedModelId)
       );
     })
     .map((model) => model.modelId);
@@ -166,11 +176,12 @@ export const authModels = async ({
   // 外链只代表发布者使用模型，不具备配置和授权能力。
   if (actor.source === 'outLink' && action !== 'use') return ids;
 
-  const handle = inputHandle ?? (await getTeamModelHandle({ teamId: actor.teamId }));
+  const handle =
+    inputHandle ?? (await getTeamModelHandle({ teamId: normalizeEntityId(actor.teamId) }));
 
   if (actor.source === 'outLink' || action === 'use') {
     const authorizedIds = await getAuthorizedModelIds({ actor, handle });
-    return ids.filter((modelId) => !authorizedIds.has(modelId));
+    return ids.filter((modelId) => !authorizedIds.has(normalizeEntityId(modelId)));
   }
 
   const { hasManagePer, hasModelCreatePer } = await getMemberAbility(actor);
@@ -179,7 +190,9 @@ export const authModels = async ({
     if (!model) return true;
 
     if (isTeamModel(model)) {
-      const isOwner = model.tmbId === actor.tmbId;
+      const isOwner =
+        typeof model.tmbId === 'string' &&
+        normalizeEntityId(model.tmbId) === normalizeEntityId(actor.tmbId);
       return action === 'config' ? !(isOwner && hasModelCreatePer) : !isOwner;
     }
     // 系统模型配置只能由 root 修改；授权可由团队管理员维护。
@@ -210,19 +223,25 @@ export const assertAuthModels = async <T extends `${ModelTypeEnum}` = `${ModelTy
   handle: ModelHandle;
   models: Array<Extract<AIModelDataType, { type: T }>>;
 }> => {
-  const handle = inputHandle ?? (await getTeamModelHandle({ teamId: actor.teamId }));
+  const handle =
+    inputHandle ?? (await getTeamModelHandle({ teamId: normalizeEntityId(actor.teamId) }));
   const deniedIds = await authModels({ actor, modelIds, action, handle });
   if (deniedIds.length > 0) {
     throw new UserError(action === 'config' ? ModelErrEnum.unExist : ModelErrEnum.unAuthModel);
   }
 
   // 无权限判断已排除不存在的 ID；use 场景或显式指定 type/vision 时通过 getModelData 校验可用性与类型。
+  const seenModelIds = new Set<string>();
   const models = [...new Set(modelIds)].flatMap((modelId) => {
     const model =
       action === 'use' || type !== undefined || vision !== undefined
         ? handle.getModelData({ modelId }, { type, vision })
         : handle.findModelData({ modelId });
-    return model ? [model as Extract<AIModelDataType, { type: T }>] : [];
+    if (!model) return [];
+    const canonicalModelId = normalizeEntityId(model.modelId);
+    if (seenModelIds.has(canonicalModelId)) return [];
+    seenModelIds.add(canonicalModelId);
+    return [model as Extract<AIModelDataType, { type: T }>];
   });
   return { handle, models };
 };

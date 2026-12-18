@@ -1,6 +1,7 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AIModelRepoToken } from '@fastgpt/dal/db/repos/aiModel/repo';
 import { UserError } from '@fastgpt/global/common/error/utils';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { ModelScopeEnum } from '@fastgpt/global/core/ai/constants';
 import { NEW_MODEL_SORT_ORDER } from '@fastgpt/global/core/ai/model/order';
 import { normalizeModelPricingForSave } from '@fastgpt/global/core/ai/model/pricing';
@@ -16,7 +17,10 @@ import { getModelConfigUpdate } from './utils';
  * 输入中的 sortOrder 始终忽略；新建模型写入置顶位 `0`，无需修改存量模型的 sortOrder。
  */
 export const importSystemModels = async ({ config }: ParsedSystemModelsWithJsonBody) => {
-  const latestRecords = config.map((record) => ({ record, modelId: record.modelId }));
+  const latestRecords = config.map((record) => ({
+    record,
+    modelId: normalizeEntityId(record.modelId)
+  }));
 
   const assertNoDuplicateIds = (models: Array<{ modelId: string }>) => {
     const modelIds = new Set<string>();
@@ -31,7 +35,10 @@ export const importSystemModels = async ({ config }: ParsedSystemModelsWithJsonB
   const changes = await runModelTransactionWithIssueScan(context, async (tx, revision) => {
     const aiModelRepo = injectRepo(AIModelRepoToken);
     const existingModels = await aiModelRepo.listSystemModelIdentities({ tx });
-    const existing = existingModels.map((model) => ({ ...model, modelId: model._id }));
+    const existing = existingModels.map((model) => ({
+      ...model,
+      modelId: normalizeEntityId(model._id)
+    }));
     const existingModelMap = new Map(existing.map((model) => [model.modelId, model]));
     const existingModelNameMap = new Map(existing.map((model) => [model.model, model]));
     const resolvedLocalModelIds = new Set<string>();
@@ -54,17 +61,17 @@ export const importSystemModels = async ({ config }: ParsedSystemModelsWithJsonB
       if (existingModel && existingModel.type !== record.type) {
         throw new UserError(`Model type cannot be changed: ${modelId}`);
       }
-      return { data: record, existingModel };
+      return { data: record, modelId, existingModel };
     });
 
     const resolvedModels = importedModels.map(
-      ({ data: { modelId: importedModelId, ...importedData }, existingModel }) => {
+      ({ data: { modelId: _ignoredModelId, ...importedData }, modelId, existingModel }) => {
         const { sortOrder: _sortOrder, ...modelData } = normalizeModelReasoningEffortForSave(
           normalizeModelPricingForSave(importedData)
         );
         if (!existingModel) {
           return {
-            modelId: importedModelId,
+            modelId,
             model: modelData.model,
             modelData,
             isExistingModel: false
