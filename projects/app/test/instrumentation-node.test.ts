@@ -122,6 +122,7 @@ import {
 import * as mongoInit from '@fastgpt/service/common/mongo/init';
 import { redisCacheAdapter } from '@fastgpt/dal/redis/adapter';
 import { registerNodeInstrumentation } from '@/instrumentation-node';
+import * as systemMigrationRunnerModule from '@/migration/runner';
 import { getSystemInstanceConfigCollection } from '@test/utils/systemInstanceConfigFixture';
 import { getSystemMigrationStateCollection as getMigrationStateCollection } from '@test/utils/systemMigrationFixture';
 import { getSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
@@ -326,19 +327,36 @@ describe('registerNodeInstrumentation', () => {
     vi.spyOn(dalRuntime, 'configureDalRuntime').mockImplementationOnce((opts) =>
       actualConfigure({ ...opts, dialect: 'oceanbase' })
     );
+    const startMigrationRunnerSpy = vi
+      .spyOn(systemMigrationRunnerModule, 'startSystemMigrationRunner')
+      .mockResolvedValueOnce({
+        runnerId: 'test-runner',
+        hasBlockingMigrations: false,
+        tick: vi.fn().mockResolvedValue(undefined),
+        wake: vi.fn().mockResolvedValue(undefined),
+        start: vi.fn().mockResolvedValue(undefined),
+        waitForBlockingMigrations: vi.fn().mockResolvedValue(undefined),
+        startBackgroundMigrations: vi.fn(),
+        stop: vi.fn()
+      });
 
     await closeDbRuntime();
     try {
       await registerNodeInstrumentation();
       expect(mocks.exit).not.toHaveBeenCalled();
       expect(mocks.runCoreOceanBaseDdlMigrations).toHaveBeenCalledTimes(1);
+      expect(startMigrationRunnerSpy).toHaveBeenCalledTimes(1);
       expect(mocks.runCoreOceanBaseDdlMigrations.mock.invocationCallOrder[0]).toBeLessThan(
         mocks.getInitConfig.mock.invocationCallOrder[0]
       );
       expect(mocks.runCoreOceanBaseDdlMigrations.mock.invocationCallOrder[0]).toBeLessThan(
         mocks.initSystemUser.mock.invocationCallOrder[0]
       );
+      expect(mocks.runCoreOceanBaseDdlMigrations.mock.invocationCallOrder[0]).toBeLessThan(
+        startMigrationRunnerSpy.mock.invocationCallOrder[0]
+      );
     } finally {
+      startMigrationRunnerSpy.mockRestore();
       global.systemMigrationRunner?.stop();
       vi.unstubAllEnvs();
       await closeDbRuntime();
