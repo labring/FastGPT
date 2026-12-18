@@ -1,5 +1,6 @@
 import { ChatIdSchema } from '../../../core/chat/schema';
 import z from 'zod';
+import { strictEnum } from '../../../common/zod/enum';
 import { ChatCompletionMessageParamSchema } from '../../../core/ai/llm/type';
 import { ObjectIdSchema } from '../../../common/type/mongo';
 import { LanguageSchema } from '../../../common/i18n/type';
@@ -140,7 +141,10 @@ const WorkflowDebugNodeResponseSchema = z.object({
     example: 'node-1',
     description: '节点 ID'
   }),
-  type: z.enum(['skip', 'run']).meta({
+  type: strictEnum(['skip', 'run'] as const, {
+    reason:
+      '工作流单步调试节点执行结果状态机协议强校验，仅允许 run 与 skip，防止未知状态被误判为执行成功'
+  }).meta({
     example: 'run',
     description: '节点本轮是执行还是跳过'
   }),
