@@ -1,8 +1,14 @@
-import { NodeInputKeyEnum, VariableInputEnum, WorkflowIOValueTypeEnum } from '../../constants';
+import {
+  NodeInputKeyEnum,
+  VariableInputEnum,
+  WorkflowIOValueTypeEnum,
+  WorkflowTimeGranularityValues
+} from '../../constants';
 import {
   FlowNodeInputTypeEnum,
   FlowNodeOutputTypeEnum,
-  FlowNodeTypeEnum
+  FlowNodeTypeEnum,
+  NodeColorSchemaEnum
 } from '../../node/constant';
 import { PluginStatusEnum } from '../../../plugin/type';
 import { normalizeVariableValueType } from '../../../app/variable/utils';
@@ -10,7 +16,25 @@ import { normalizeVariableValueType } from '../../../app/variable/utils';
 const inputTypes = new Set<string>(Object.values(FlowNodeInputTypeEnum));
 const outputTypes = new Set(Object.values(FlowNodeOutputTypeEnum));
 const nodeTypes = new Set(Object.values(FlowNodeTypeEnum));
+const colorSchemas = new Set<string>(NodeColorSchemaEnum);
+const timeGranularities = new Set<string>(WorkflowTimeGranularityValues);
 const legacyNodeTypes = new Set(['userGuide', 'pluginConfig']);
+
+/** 清理历史或跨版本无法识别的时间粒度；保留合法粒度与缺省键语义，供输入与两类历史变量来源共用。 */
+export const stripInvalidTimeGranularity = <T extends { timeGranularity?: unknown }>(
+  item: T
+): T => {
+  if (
+    item.timeGranularity === undefined ||
+    (typeof item.timeGranularity === 'string' && timeGranularities.has(item.timeGranularity))
+  ) {
+    return item;
+  }
+
+  const next = { ...item };
+  delete next.timeGranularity;
+  return next;
+};
 const valueTypes = new Set(Object.values(WorkflowIOValueTypeEnum));
 const variableTypes = new Set(Object.values(VariableInputEnum));
 // 这些字段在历史数据中允许为 null；迁移后删除 null，让 canonical schema 只接收有效值或缺省值。
@@ -221,6 +245,13 @@ export const migrateLegacyWorkflowStructureData = ({
     if (typeof node.name !== 'string')
       node.name = String(node.flowNodeType ?? node.flowType ?? node.nodeId);
     if (
+      node.colorSchema !== undefined &&
+      (typeof node.colorSchema !== 'string' || !colorSchemas.has(node.colorSchema))
+    ) {
+      // 历史或跨版本无法识别的节点配色在迁移边界清理，避免阻断整条工作流读取。
+      delete node.colorSchema;
+    }
+    if (
       node.flowNodeType === 'lafModule' ||
       typeof node.flowNodeType !== 'string' ||
       (!nodeTypes.has(node.flowNodeType as FlowNodeTypeEnum) &&
@@ -290,25 +321,26 @@ export const migrateLegacyWorkflowStructureData = ({
       }
       // 缺失或非法 valueType 统一使用 any，避免严格 schema 阻断整条 workflow。
       input.valueType = normalizeValueType(input.valueType);
+      const cleanedInput = stripInvalidTimeGranularity(input);
 
       // 旧表单清空长度上限后保存空串，画布表单配置只接受可选数字。
       if (
         node.flowNodeType === FlowNodeTypeEnum.formInput &&
-        input.key === NodeInputKeyEnum.userInputForms &&
-        Array.isArray(input.value)
+        cleanedInput.key === NodeInputKeyEnum.userInputForms &&
+        Array.isArray(cleanedInput.value)
       ) {
-        input.value = input.value.map((field: unknown) => {
+        cleanedInput.value = cleanedInput.value.map((field: unknown) => {
           if (!isRecord(field) || field.maxLength !== '') return field;
           const { maxLength: _maxLength, ...rest } = field;
           return rest;
         });
       }
 
-      const inputList = normalizeInputList(input.inputList);
+      const inputList = normalizeInputList(cleanedInput.inputList);
       // null inputList 表示历史字段缺省；保留合法数组或其他原始值交给后续 schema 判断。
-      if (inputList === undefined) delete input.inputList;
-      else input.inputList = inputList;
-      return input;
+      if (inputList === undefined) delete cleanedInput.inputList;
+      else cleanedInput.inputList = inputList;
+      return cleanedInput;
     });
     node.outputs = (Array.isArray(node.outputs) ? node.outputs : []).map((value, outputIndex) => {
       const output = isRecord(value) ? { ...value } : {};
@@ -389,23 +421,24 @@ export const migrateLegacyWorkflowStructureData = ({
           // 负数或非数字长度没有有效含义，删除后使用当前默认约束。
           delete variable.maxLength;
         }
-        if (typeof variable.enums === 'string') {
+        const cleanedVariable = stripInvalidTimeGranularity(variable);
+        if (typeof cleanedVariable.enums === 'string') {
           // 旧版本可能把枚举数组序列化成 JSON 字符串；解析失败时删除脏值。
           try {
-            variable.enums = JSON.parse(variable.enums);
+            cleanedVariable.enums = JSON.parse(cleanedVariable.enums);
           } catch {
-            delete variable.enums;
+            delete cleanedVariable.enums;
           }
         }
-        if (Array.isArray(variable.enums)) {
+        if (Array.isArray(cleanedVariable.enums)) {
           // 枚举项缺少 label 时复用 value，保证选择控件有展示文本。
-          variable.enums = variable.enums.map((item) =>
+          cleanedVariable.enums = cleanedVariable.enums.map((item) =>
             isRecord(item) && item.label === undefined && typeof item.value === 'string'
               ? { ...item, label: item.value }
               : item
           );
         }
-        return variable;
+        return cleanedVariable;
       });
   }
   return {

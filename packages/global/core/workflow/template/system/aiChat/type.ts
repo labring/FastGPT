@@ -1,6 +1,9 @@
-import z from 'zod';
+import type z from 'zod';
+import { strictEnum } from '../../../../../common/zod/enum';
 
-export const AiChatQuoteRoleSchema = z.enum(['user', 'system']);
+export const AiChatQuoteRoleSchema = strictEnum(['user', 'system'] as const, {
+  reason: 'AI 对话引用角色协议强校验，parseAiChatQuoteRole 依赖 safeParse 拒绝非法值后再回退默认值'
+});
 export type AiChatQuoteRoleType = z.infer<typeof AiChatQuoteRoleSchema>;
 
 /** AI 对话知识库引用的默认角色：放进 user 消息以保持前缀缓存稳定。 */

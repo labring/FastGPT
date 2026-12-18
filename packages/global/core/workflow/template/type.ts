@@ -1,4 +1,5 @@
 import z from 'zod';
+import { strictEnum } from '../../../common/zod/enum';
 import { FlowNodeTemplateTypeSchema } from '../type/node';
 import { FlowNodeOutputItemTypeSchema } from '../type/io';
 
@@ -24,18 +25,37 @@ export const NodeTemplateRefSchema = z.discriminatedUnion('kind', [
 ]);
 export type NodeTemplateRef = z.infer<typeof NodeTemplateRefSchema>;
 
-export type WorkflowInputDefaultPolicy = 'template' | 'userRequired' | 'remoteValidated';
-export type WorkflowResourceKind = 'dataset' | 'model' | 'app' | 'tool' | 'secret';
+const WorkflowInputDefaultPolicyWriteSchema = strictEnum(
+  ['template', 'userRequired', 'remoteValidated'] as const,
+  {
+    reason: '工作流模板自动化元数据默认值策略协议强校验，拒绝未定义策略'
+  }
+);
+const WorkflowResourceKindWriteSchema = strictEnum(
+  ['dataset', 'model', 'app', 'tool', 'secret'] as const,
+  {
+    reason: '工作流模板自动化元数据绑定资源类型协议强校验，拒绝未定义资源类型'
+  }
+);
+
+export type WorkflowInputDefaultPolicy = z.infer<typeof WorkflowInputDefaultPolicyWriteSchema>;
+export type WorkflowResourceKind = z.infer<typeof WorkflowResourceKindWriteSchema>;
 
 export const NodeInputAutomationMetaSchema = z.object({
   configurable: z.boolean().optional(),
   agentHint: z.string().optional(),
   valueSchema: z.record(z.string(), z.unknown()).optional(),
   examples: z.array(z.unknown()).optional(),
-  defaultPolicy: z.enum(['template', 'userRequired', 'remoteValidated']).optional(),
-  resourceKind: z.enum(['dataset', 'model', 'app', 'tool', 'secret']).optional(),
+  defaultPolicy: WorkflowInputDefaultPolicyWriteSchema.optional(),
+  resourceKind: WorkflowResourceKindWriteSchema.optional(),
   bindingRequired: z.boolean().optional(),
-  inputModes: z.array(z.enum(['literal', 'reference', 'secret'])).optional()
+  inputModes: z
+    .array(
+      strictEnum(['literal', 'reference', 'secret'] as const, {
+        reason: '工作流模板自动化元数据允许输入模式协议强校验，拒绝未定义输入模式'
+      })
+    )
+    .optional()
 });
 export type NodeInputAutomationMeta = z.infer<typeof NodeInputAutomationMetaSchema>;
 

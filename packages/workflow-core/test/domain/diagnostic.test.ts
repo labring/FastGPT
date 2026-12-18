@@ -18,6 +18,7 @@ import {
 describe('workflow diagnostic codes', () => {
   it('requires enum members in TypeScript while preserving the serialized protocol value', () => {
     expectTypeOf<WorkflowDiagnostic['code']>().toEqualTypeOf<WorkflowDiagnosticCodeEnum>();
+    expectTypeOf<WorkflowDiagnostic['severity']>().toEqualTypeOf<'error' | 'warning'>();
     expectTypeOf<WorkflowCheckIssue['code']>().toEqualTypeOf<
       WorkflowIssueCode | WorkflowDiagnosticCodeEnum | WorkflowCheckIssueCodeEnum
     >();
@@ -44,6 +45,19 @@ describe('workflow diagnostic codes', () => {
     (code) => {
       expect(WorkflowDiagnosticSchema.safeParse({ code, severity: 'error' }).success).toBe(false);
       expect(WorkflowCheckIssueSchema.shape.code.safeParse(code).success).toBe(false);
+    }
+  );
+
+  it.each(['info', 'fatal', ''])(
+    'rejects unregistered severity %j at both diagnostic and UI boundaries',
+    (severity) => {
+      expect(
+        WorkflowDiagnosticSchema.safeParse({
+          code: WorkflowDiagnosticCodeEnum.referenceTypeMismatch,
+          severity
+        }).success
+      ).toBe(false);
+      expect(WorkflowCheckIssueSchema.shape.level.safeParse(severity).success).toBe(false);
     }
   );
 });
