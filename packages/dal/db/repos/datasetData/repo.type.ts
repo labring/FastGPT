@@ -828,8 +828,8 @@ export type DatasetDataRepository = {
     params: {
       teamId: string;
       datasetId: string;
-      collectionIds: readonly string[];
-    } & DbReadOptions
+      collectionIds: readonly string[] | 'all';
+    } & DbWriteOptions
   ) => Promise<
     (
       | (z.infer<typeof DatasetDataDeletionReadSchema> & { datasetId: string; vectorIds: string[] })

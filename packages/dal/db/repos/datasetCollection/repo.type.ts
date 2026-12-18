@@ -888,8 +888,11 @@ export type DatasetCollectionRepository = {
     params: {
       collectionIds: readonly string[];
       teamId?: string;
-      markedOnly?: boolean;
-    } & DbWriteOptions
+    } & DbWriteOptions &
+      (
+        | { markedOnly?: boolean; includeDeleting?: never }
+        | { markedOnly?: never; includeDeleting: true }
+      )
   ) => Promise<number>;
   deleteByDatasets: (
     params: { teamId: string; datasetIds: readonly string[] } & DbWriteOptions
@@ -1058,6 +1061,9 @@ export type DatasetCollectionRepository = {
   listParseRawTextKeysByIds: (
     params: { teamId: string; collectionIds: readonly string[] } & DbReadOptions
   ) => Promise<DatasetCollectionParseRawTextKeyDTO[]>;
+  listDatasetDeletionBatch: (
+    params: { teamId: string; datasetId: string } & DbWriteOptions
+  ) => Promise<DatasetCollectionCleanupTargetDTO[]>;
   listDatasetCleanupTargets: (
     params: { teamId: string; datasetIds: readonly string[] } & DbReadOptions
   ) => Promise<DatasetCollectionCleanupTargetDTO[]>;
