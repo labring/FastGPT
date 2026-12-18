@@ -33,7 +33,7 @@ export const OPEN_API_TAG_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`openapi_
   \`team_id\` VARCHAR(24) NOT NULL,
   \`tmb_id\` VARCHAR(24) NOT NULL,
   \`name\` VARCHAR(255) NOT NULL,
-  \`normalized_name\` VARCHAR(255) NOT NULL,
+  \`normalized_name\` VARCHAR(512) NOT NULL,
   \`type\` VARCHAR(64) NOT NULL,
   \`order\` DOUBLE NULL DEFAULT 100,
   \`sort_order\` DOUBLE GENERATED ALWAYS AS (COALESCE(\`order\`, 100)) STORED,

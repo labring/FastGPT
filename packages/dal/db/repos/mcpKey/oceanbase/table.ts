@@ -33,7 +33,7 @@ export type McpKeyDatabase = {
 export const MCP_KEY_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`mcp_keys\` (
   \`_id\` VARCHAR(24) NOT NULL,
   \`name\` VARCHAR(255) NOT NULL,
-  \`key\` VARCHAR(255) NOT NULL,
+  \`key\` VARCHAR(512) NOT NULL,
   \`team_id\` VARCHAR(24) NOT NULL,
   \`tmb_id\` VARCHAR(24) NOT NULL,
   \`auth_proxy\` TINYINT(1) NULL DEFAULT 0,

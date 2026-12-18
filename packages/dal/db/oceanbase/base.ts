@@ -218,6 +218,18 @@ const isSameClaimCursor = <TKey>(prev: TKey | undefined, next: TKey): boolean =>
   return Object.is(prev, next);
 };
 
+/** 解析 OceanBase `JSON` 列返回值（兼容 mysql2 返回字符串或已解析对象的双态）。 */
+export const parseOceanBaseJsonColumn = (raw: unknown): unknown => {
+  if (typeof raw === 'string') {
+    try {
+      return JSON.parse(raw) as unknown;
+    } catch {
+      return raw;
+    }
+  }
+  return raw;
+};
+
 /** 解析当前上下文对应的 OceanBase Kysely 执行器（携带 `tx` 时优先走事务连接并忽略只读副本）。 */
 export const getOceanBaseExecutor = <TDatabase = Record<string, any>>({
   datasource = 'main',
@@ -304,6 +316,37 @@ export abstract class OceanBaseRepositoryBase<
       tx,
       useReadReplica,
       runtime: this.runtime
+    });
+  }
+
+  /**
+   * 复用外部事务或按当前仓储绑定 `datasource` 自动开启 OceanBase 事务：
+   * - `tx !== undefined` 时复用已校验的执行器（或通过 `this.db(tx)` 校验方言/数据源）；
+   * - `tx === undefined` 时校验运行时未关闭且当前仓储归属活跃 `oceanbase` Runtime 后再开启事务，
+   *   避免过期孤立实例混用其他生命周期的事务句柄。
+   */
+  protected async runWithTx<T>({
+    tx,
+    executor,
+    fn
+  }: {
+    tx?: DbSession;
+    executor?: Kysely<TDatabase>;
+    fn: (activeExecutor: Kysely<TDatabase>, activeTx: DbSession) => Promise<T>;
+  }): Promise<T> {
+    if (tx !== undefined) {
+      const boundExecutor = executor ?? this.db(tx);
+      return fn(boundExecutor, tx);
+    }
+    this.assertRuntimeOpen(`execute OceanBase transaction on "${this.tableName}"`);
+    if (getConfiguredDbRuntime('oceanbase') !== this.runtime) {
+      throw new DbConfigurationError(
+        `Cannot open implicit OceanBase transaction for "${this.tableName}" when repository is bound to a non-active DbRuntime`
+      );
+    }
+    return runInTransaction((activeTx) => fn(this.db(activeTx), activeTx), {
+      dialect: 'oceanbase',
+      datasource: this.datasource
     });
   }
 

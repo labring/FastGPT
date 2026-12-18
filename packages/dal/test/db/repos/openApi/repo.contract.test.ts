@@ -2,6 +2,7 @@ import { Schema, Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbConfigurationError, DbRecordCorruptedError } from '@fastgpt/dal/db/errors';
+import { DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE } from '@fastgpt/dal/db/oceanbase/base';
 import {
   OPEN_API_KEY_TAG_OCEANBASE_DDL,
   OPEN_API_OCEANBASE_DDL,
@@ -15,7 +16,10 @@ import {
   type OpenApiMongoDoc
 } from '../../../../db/repos/openApi/mongo/schema';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
-import { CreateOpenApiWriteSchema } from '@fastgpt/dal/db/repos/openApi/repo.type';
+import {
+  CreateOpenApiWriteSchema,
+  OPEN_API_DEFAULT_MAX_USAGE_POINTS
+} from '@fastgpt/dal/db/repos/openApi/repo.type';
 import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
@@ -30,7 +34,7 @@ import {
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
-import type { Kysely } from 'kysely';
+import { sql, type Kysely } from 'kysely';
 
 const legacyOpenApiIndexes = [
   { key: { teamId: 1 } },
@@ -102,6 +106,37 @@ describe.each(
       maxUsagePoints: 500
     });
 
+    // 省略 limit 创建时 1:1 匹配 Mongo 默认嵌套对象 { maxUsagePoints: -1 }
+    const defaultLimitPersonal = await repo.create({
+      data: {
+        teamId,
+        tmbId,
+        type: ApiKeyTypeEnum.personal,
+        apiKey: 'fg-personal-default-limit',
+        name: 'Default Limit Personal'
+      }
+    });
+    expect(defaultLimitPersonal.limit).toEqual({
+      maxUsagePoints: OPEN_API_DEFAULT_MAX_USAGE_POINTS
+    });
+    expect((await repo.findById({ id: defaultLimitPersonal._id }))?.limit).toEqual({
+      maxUsagePoints: OPEN_API_DEFAULT_MAX_USAGE_POINTS
+    });
+    expect((await repo.findByApiKey({ apiKey: 'fg-personal-default-limit' }))?.limit).toEqual({
+      maxUsagePoints: OPEN_API_DEFAULT_MAX_USAGE_POINTS
+    });
+    expect(
+      (
+        await repo.listForManage({
+          teamId,
+          type: ApiKeyTypeEnum.personal,
+          tmbId
+        })
+      ).find((item) => item._id === defaultLimitPersonal._id)?.limit
+    ).toEqual({
+      maxUsagePoints: OPEN_API_DEFAULT_MAX_USAGE_POINTS
+    });
+
     const appKey = await repo.create({
       data: {
         teamId,
@@ -113,6 +148,9 @@ describe.each(
       }
     });
     expect(appKey.appId).toBe(appId);
+    expect(appKey.limit).toEqual({
+      maxUsagePoints: OPEN_API_DEFAULT_MAX_USAGE_POINTS
+    });
 
     // 查询按 apiKey / _id / (id, teamId) 与团队边界隔离
     expect(await repo.findByApiKey({ apiKey: 'fg-personal-key-1' })).toEqual(personal);
@@ -195,8 +233,9 @@ describe.each(
 
     // deleteByTeam 全删团队所有凭证
     expect(await repo.deleteByTeam({ teamId: 'bad-team' })).toBe(0);
-    expect(await repo.deleteByTeam({ teamId })).toBe(1);
+    expect(await repo.deleteByTeam({ teamId })).toBe(2);
     expect(await repo.findById({ id: appKey._id })).toBeNull();
+    expect(await repo.findById({ id: defaultLimitPersonal._id })).toBeNull();
     expect(await repo.findById({ id: foreign._id })).not.toBeNull();
   });
 
@@ -992,9 +1031,7 @@ describe.each(
               usage_points: null,
               create_time: null,
               last_used_time: null,
-              has_limit: 1,
-              limit_expired_time: null,
-              limit_max_usage_points: null
+              limit_config: JSON.stringify({ expiredTime: null, maxUsagePoints: null })
             }
           }
     );
@@ -1049,7 +1086,7 @@ describe.each(
               tmb_id: tmbId,
               api_key: 'fg-legacy-empty-appid',
               app_id: '',
-              has_limit: 0
+              limit_config: null
             }
           }
     );
@@ -1089,7 +1126,9 @@ describe.each(
         ['null-type', { type: null }],
         ['bad-type', { type: 'unknown' }],
         ['bad-appid', { app_id: 'not-an-entity-id' }],
-        ['empty-api-key', { api_key: '' }]
+        ['empty-api-key', { api_key: '' }],
+        ['bad-limit-date', { limit_config: JSON.stringify({ expiredTime: 'not-a-date' }) }],
+        ['scalar-limit', { limit_config: JSON.stringify('corrupted') }]
       ] as const) {
         const badId = createEntityId();
         await ctx.insertRawRow({
@@ -1106,6 +1145,144 @@ describe.each(
       }
     }
   });
+
+  it('handles 501-tag cross-chunk $all filtering/counting, snapshot consistency under concurrent updates, and OceanBase EXPLAIN plans', async () => {
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    const tags = Array.from({ length: DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE + 1 }, () =>
+      createEntityId()
+    );
+    const firstChunkPlusSecondChunkAll = tags;
+    const missingOnlyLastTag = tags.slice(0, DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE);
+
+    const keyMissingLast = await repo.create({
+      data: {
+        teamId,
+        tmbId,
+        type: ApiKeyTypeEnum.personal,
+        apiKey: 'fg-chunk-missing-501st',
+        name: 'Missing 501st Tag',
+        tagIds: missingOnlyLastTag
+      }
+    });
+    const keyWithAll = await repo.create({
+      data: {
+        teamId,
+        tmbId,
+        type: ApiKeyTypeEnum.personal,
+        apiKey: 'fg-chunk-has-all-501',
+        name: 'Has All 501 Tags',
+        tagIds: firstChunkPlusSecondChunkAll
+      }
+    });
+
+    const filtered = await repo.listForManage({
+      teamId,
+      type: ApiKeyTypeEnum.personal,
+      tmbId,
+      tags: firstChunkPlusSecondChunkAll
+    });
+    expect(filtered.map((item) => item._id)).toEqual([keyWithAll._id]);
+    expect(filtered[0]?.tagIds).toEqual(firstChunkPlusSecondChunkAll);
+    expect(keyMissingLast._id).not.toBe(keyWithAll._id);
+
+    const crossChunkCounts = await repo.countPersonalKeysByTagIds({
+      teamId,
+      tmbId,
+      tagIds: [tags[0]!, tags[DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE]!]
+    });
+    expect(new Map(crossChunkCounts.map((item) => [item.tagId, item.count]))).toEqual(
+      new Map([
+        [tags[0]!, 2],
+        [tags[DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE]!, 1]
+      ])
+    );
+
+    // 并发 listForManage({ tags: [tagA] }) 与 updateById(改名 + 摘除 tagA) 时，单条快照查询绝不能返回已不含 tagA 的记录
+    const tagA = createEntityId();
+    const tagB = createEntityId();
+    const raceKey = await repo.create({
+      data: {
+        teamId,
+        tmbId,
+        type: ApiKeyTypeEnum.personal,
+        apiKey: 'fg-race-snapshot-key',
+        name: 'Initial Race Name',
+        tagIds: [tagA]
+      }
+    });
+
+    const writerPromise = (async () => {
+      for (let i = 0; i < 8; i += 1) {
+        const hasTagA = i % 2 === 0;
+        await repo.updateById({
+          id: raceKey._id,
+          teamId,
+          data: {
+            name: hasTagA ? `WithA-${i}` : `OnlyB-${i}`,
+            tagIds: hasTagA ? [tagA] : [tagB]
+          }
+        });
+      }
+    })();
+    const readerPromise = (async () => {
+      for (let i = 0; i < 16; i += 1) {
+        const rows = await repo.listForManage({
+          teamId,
+          type: ApiKeyTypeEnum.personal,
+          tmbId,
+          tags: [tagA]
+        });
+        for (const row of rows) {
+          if (row._id === raceKey._id) {
+            expect(row.tagIds).toContain(tagA);
+          }
+        }
+      }
+    })();
+    await Promise.all([writerPromise, readerPromise]);
+
+    if (ctx.dialect === 'oceanbase') {
+      const obDb = getDbRuntime('oceanbase').getOceanBaseExecutorResolver()({
+        datasource: 'main'
+      }) as Kysely<OpenApiDatabase>;
+      // 填充少量噪声行确保 SeekDB 优化器选择 fg_oapi_* / fg_okt_* 索引
+      for (let i = 0; i < 20; i += 1) {
+        await repo.create({
+          data: {
+            teamId: createEntityId(),
+            tmbId: createEntityId(),
+            type: ApiKeyTypeEnum.personal,
+            apiKey: `fg-noise-${i}`,
+            tagIds: [createEntityId()]
+          }
+        });
+      }
+
+      const byApiKeyExplain = await sql
+        .raw<Record<string, unknown>>(
+          `EXPLAIN SELECT p._id, p.team_id, p.tmb_id, p.api_key, t.tag_id
+           FROM (SELECT _id, team_id, tmb_id, api_key FROM openapis WHERE api_key = 'fg-chunk-has-all-501' LIMIT 1) p
+           LEFT JOIN openapi_key_tags t ON t.key_id = p._id
+           ORDER BY t.seq ASC, t.tag_id ASC`
+        )
+        .execute(obDb);
+      const apiKeyPlanText = JSON.stringify(byApiKeyExplain.rows);
+      expect(apiKeyPlanText).toMatch(/fg_oapi_api_key|PRIMARY/);
+
+      const manageExplain = await sql
+        .raw<Record<string, unknown>>(
+          `EXPLAIN SELECT openapis._id, openapis.name, openapi_key_tags.tag_id
+           FROM openapis
+           LEFT JOIN openapi_key_tags ON openapi_key_tags.key_id = openapis._id
+           WHERE openapis.team_id = '${teamId}' AND openapis.type = 'personal' AND openapis.tmb_id = '${tmbId}'
+           ORDER BY openapis._id DESC, openapi_key_tags.seq ASC, openapi_key_tags.tag_id ASC`
+        )
+        .execute(obDb);
+      const managePlanText = JSON.stringify(manageExplain.rows);
+      expect(managePlanText).toContain('fg_oapi_team_tmb_id');
+    }
+  }, 60_000);
 
   it('commits and rolls back atomically in runInTransaction and rejects wrong-dialect/datasource sessions', async () => {
     const teamId = createEntityId();
@@ -1199,6 +1376,8 @@ describe('OpenApiRepository OceanBase DDL & L0 SQL behavior', () => {
 
   it('declares native OceanBase utf8mb4_bin DDLs for openapis and openapi_key_tags', () => {
     expect(OPEN_API_OCEANBASE_DDL).toContain('CREATE TABLE IF NOT EXISTS `openapis`');
+    expect(OPEN_API_OCEANBASE_DDL).toContain('`limit_config` JSON NULL');
+    expect(OPEN_API_OCEANBASE_DDL).toContain('`app_name` TEXT NULL');
     expect(OPEN_API_OCEANBASE_DDL).toContain('KEY `fg_oapi_team_type_app`');
     expect(OPEN_API_OCEANBASE_DDL).toContain('DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;');
     expect(OPEN_API_KEY_TAG_OCEANBASE_DDL).toContain(
@@ -1210,7 +1389,7 @@ describe('OpenApiRepository OceanBase DDL & L0 SQL behavior', () => {
     );
   });
 
-  it('compiles subtable queries and cascades deletions cleanly in L0 OceanBase mock', async () => {
+  it('compiles single-statement LEFT JOIN reads with explicit columns and subtable cascades in L0 OceanBase mock', async () => {
     const teamId = createEntityId();
     const tmbId = createEntityId();
     const id = createEntityId();
@@ -1220,6 +1399,46 @@ describe('OpenApiRepository OceanBase DDL & L0 SQL behavior', () => {
     const { db, queries } = createMockOceanBaseKysely((q) => {
       if (q.sql.includes('from `openapis`') && q.sql.includes('for update')) {
         return { rows: [{ _id: id }] };
+      }
+      if (q.sql.includes('left join `openapi_key_tags`')) {
+        return {
+          rows: [
+            {
+              _id: id,
+              team_id: teamId,
+              tmb_id: tmbId,
+              api_key: 'fg-ob-l0-key',
+              type: 'personal',
+              create_time: new Date('2026-12-01T00:00:00.000Z'),
+              last_used_time: null,
+              app_id: null,
+              app_name: null,
+              auth_proxy: 0,
+              disabled: 0,
+              name: 'Api Key',
+              usage_points: 0,
+              limit_config: JSON.stringify({ maxUsagePoints: -1 }),
+              tag_id: tag1
+            },
+            {
+              _id: id,
+              team_id: teamId,
+              tmb_id: tmbId,
+              api_key: 'fg-ob-l0-key',
+              type: 'personal',
+              create_time: new Date('2026-12-01T00:00:00.000Z'),
+              last_used_time: null,
+              app_id: null,
+              app_name: null,
+              auth_proxy: 0,
+              disabled: 0,
+              name: 'Api Key',
+              usage_points: 0,
+              limit_config: JSON.stringify({ maxUsagePoints: -1 }),
+              tag_id: tag2
+            }
+          ]
+        };
       }
       if (q.sql.startsWith('delete from')) {
         return { rows: [], numAffectedRows: 1n };
@@ -1247,7 +1466,24 @@ describe('OpenApiRepository OceanBase DDL & L0 SQL behavior', () => {
       }
     });
     expect(created.tagIds).toEqual([tag1, tag2]);
+    expect(created.limit).toEqual({ maxUsagePoints: -1 });
     expect(queries.some((q) => q.sql.includes('insert into `openapi_key_tags`'))).toBe(true);
+
+    const beforeReadCount = queries.length;
+    const byId = await repo.findById({ id });
+    expect(byId?.tagIds).toEqual([tag1, tag2]);
+    expect(queries.length - beforeReadCount).toBe(1);
+
+    const byApiKey = await repo.findByApiKey({ apiKey: 'fg-ob-l0-key' });
+    expect(byApiKey?.tagIds).toEqual([tag1, tag2]);
+    expect(queries.length - beforeReadCount).toBe(2);
+
+    const list = await repo.listForManage({ teamId, type: ApiKeyTypeEnum.personal });
+    expect(list).toHaveLength(1);
+    expect(list[0]?.tagIds).toEqual([tag1, tag2]);
+    expect(queries.length - beforeReadCount).toBe(3);
+
+    expect(queries.every((q) => !q.sql.toLowerCase().includes('select *'))).toBe(true);
 
     expect(await repo.deleteById({ id, teamId })).toBe(1);
     expect(queries.some((q) => q.sql.includes('delete from `openapi_key_tags`'))).toBe(true);

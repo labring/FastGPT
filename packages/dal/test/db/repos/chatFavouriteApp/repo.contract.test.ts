@@ -1,13 +1,16 @@
 import { Schema, Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { sql, type Kysely } from 'kysely';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbConfigurationError } from '@fastgpt/dal/db/errors';
+import { DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE } from '@fastgpt/dal/db/oceanbase/base';
 import { DEFAULT_MONGO_INSERT_CHUNK_SIZE } from '../../../../db/mongo/query';
 import {
   CHAT_FAVOURITE_APP_OCEANBASE_DDL,
   CHAT_FAVOURITE_APP_TAG_OCEANBASE_DDL,
   ChatFavouriteAppTableName,
-  ChatFavouriteAppTagTableName
+  ChatFavouriteAppTagTableName,
+  type ChatFavouriteAppDatabase
 } from '../../../../db/repos/chatFavouriteApp/oceanbase/table';
 import {
   ChatFavouriteAppCollectionName,
@@ -380,6 +383,132 @@ describe.each(
       })
     ).rejects.toThrow(DbConfigurationError);
   });
+
+  it('supports long favouriteTags (>=256 chars), 501-tag chunked counting parity, concurrent listByTeam snapshot consistency, and OceanBase EXPLAIN', async () => {
+    const teamId = createEntityId();
+    const appId = createEntityId();
+    const longTag256 = 't'.repeat(256);
+    const longTag512 = '精选标签-'.repeat(100);
+    const remainTag = 'keep-tag';
+
+    await repo.upsertManyByTeamAndApp({
+      teamId,
+      items: [{ appId, order: 1 }]
+    });
+    const [row] = await repo.listByTeam({ teamId });
+    if (row === undefined) {
+      throw new Error('Expected favourite app row');
+    }
+
+    expect(
+      await repo.updateTagsByIdsInTeam({
+        teamId,
+        items: [{ id: row._id, tags: [longTag256, remainTag, longTag512] }]
+      })
+    ).toBe(1);
+    expect((await repo.listByTeam({ teamId, tag: longTag256 }))[0]?.favouriteTags).toEqual([
+      longTag256,
+      remainTag,
+      longTag512
+    ]);
+    expect((await repo.listByTeam({ teamId, tag: longTag512 }))[0]?.favouriteTags).toEqual([
+      longTag256,
+      remainTag,
+      longTag512
+    ]);
+
+    // 501 个 tagIds 首(0)尾(500)各命中同一精选应用：Mongo 与 OceanBase 按片累加均返回 2
+    const crossChunkTags = [
+      longTag256,
+      ...Array.from({ length: DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE - 1 }, (_, i) => `miss-tag-${i}`),
+      longTag512
+    ];
+    expect(
+      await repo.removeTagsFromTeam({
+        teamId,
+        tagIds: crossChunkTags
+      })
+    ).toBe(2);
+    expect((await repo.listByTeam({ teamId }))[0]?.favouriteTags).toEqual([remainTag]);
+
+    // 并发 listByTeam({ tag: tagA }) 与 updateTagsByIdsInTeam 切换标签：按 tagA 筛选返回的行绝不能缺失 tagA
+    const tagA = 'tag-alpha-race';
+    const tagB = 'tag-beta-race';
+    const writer = (async () => {
+      for (let i = 0; i < 10; i += 1) {
+        await repo.updateTagsByIdsInTeam({
+          teamId,
+          items: [{ id: row._id, tags: i % 2 === 0 ? [tagA] : [tagB] }]
+        });
+      }
+    })();
+    const reader = (async () => {
+      for (let i = 0; i < 20; i += 1) {
+        const filtered = await repo.listByTeam({ teamId, tag: tagA });
+        for (const item of filtered) {
+          expect(item.favouriteTags).toContain(tagA);
+        }
+      }
+    })();
+    await Promise.all([writer, reader]);
+
+    if (ctx.dialect === 'oceanbase') {
+      const obDb = getDbRuntime('oceanbase').getOceanBaseExecutorResolver()({
+        datasource: 'main'
+      }) as Kysely<ChatFavouriteAppDatabase>;
+      const noiseParents = Array.from({ length: 100 }, (_, i) => ({
+        _id: createEntityId(),
+        team_id: createEntityId(),
+        app_id: createEntityId(),
+        order: i
+      }));
+      await obDb.insertInto(ChatFavouriteAppTableName).values(noiseParents).execute();
+      await obDb
+        .insertInto(ChatFavouriteAppTagTableName)
+        .values(
+          noiseParents.map((parent, i) => ({
+            _id: createEntityId(),
+            favourite_app_id: parent._id,
+            tag_id: `noise-tag-${i}`,
+            seq: 0
+          }))
+        )
+        .execute();
+
+      const listByTeamExplain = await sql
+        .raw<Record<string, unknown>>(
+          `EXPLAIN SELECT chat_favourite_apps._id, chat_favourite_apps.team_id, chat_favourite_apps.\`order\`, chat_favourite_app_tags.tag_id
+           FROM chat_favourite_apps
+           LEFT JOIN chat_favourite_app_tags ON chat_favourite_app_tags.favourite_app_id = chat_favourite_apps._id
+           WHERE chat_favourite_apps.team_id = '${teamId}'
+           ORDER BY chat_favourite_apps._id ASC, chat_favourite_app_tags.seq ASC, chat_favourite_app_tags._id ASC`
+        )
+        .execute(obDb);
+      const teamPlanText = JSON.stringify(listByTeamExplain.rows);
+      expect(teamPlanText).toContain('fg_cfa_team_app');
+      expect(teamPlanText).not.toMatch(/TABLE FULL SCAN\s*\|\s*chat_favourite_apps/);
+
+      const listByTagExplain = await sql
+        .raw<Record<string, unknown>>(
+          `EXPLAIN SELECT chat_favourite_apps._id, chat_favourite_apps.team_id, chat_favourite_app_tags.tag_id
+           FROM chat_favourite_apps
+           LEFT JOIN chat_favourite_app_tags ON chat_favourite_app_tags.favourite_app_id = chat_favourite_apps._id
+           WHERE chat_favourite_apps.team_id = '${teamId}'
+             AND EXISTS (
+               SELECT _id FROM chat_favourite_app_tags t
+               WHERE t.favourite_app_id = chat_favourite_apps._id
+                 AND t.tag_id_hash = SHA2('${tagA}', 256)
+                 AND t.tag_id = '${tagA}'
+             )
+           ORDER BY chat_favourite_apps._id ASC, chat_favourite_app_tags.seq ASC, chat_favourite_app_tags._id ASC`
+        )
+        .execute(obDb);
+      const tagPlanText = JSON.stringify(listByTagExplain.rows);
+      expect(tagPlanText).toContain('fg_cfat_tag_hash_fav');
+      expect(tagPlanText).toContain('fg_cfat_fav_seq');
+      expect(tagPlanText).not.toContain('TABLE FULL SCAN');
+    }
+  }, 60_000);
 });
 
 describe('ChatFavouriteAppRepository OceanBase DDL & L0 SQL behavior', () => {
@@ -400,8 +529,12 @@ describe('ChatFavouriteAppRepository OceanBase DDL & L0 SQL behavior', () => {
     expect(CHAT_FAVOURITE_APP_TAG_OCEANBASE_DDL).toContain(
       'CREATE TABLE IF NOT EXISTS `chat_favourite_app_tags`'
     );
+    expect(CHAT_FAVOURITE_APP_TAG_OCEANBASE_DDL).toContain('`tag_id` TEXT NOT NULL');
     expect(CHAT_FAVOURITE_APP_TAG_OCEANBASE_DDL).toContain(
-      'KEY `fg_cfat_tag_fav` (`tag_id`, `favourite_app_id`)'
+      '`tag_id_hash` CHAR(64) GENERATED ALWAYS AS (SHA2(`tag_id`, 256)) STORED'
+    );
+    expect(CHAT_FAVOURITE_APP_TAG_OCEANBASE_DDL).toContain(
+      'KEY `fg_cfat_tag_hash_fav` (`tag_id_hash`, `favourite_app_id`)'
     );
     expect(CHAT_FAVOURITE_APP_TAG_OCEANBASE_DDL).toContain(
       'DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;'
@@ -417,6 +550,20 @@ describe('ChatFavouriteAppRepository OceanBase DDL & L0 SQL behavior', () => {
           return { rows: [{ _id: favId }] };
         }
         return { rows: [] };
+      }
+      if (q.sql.includes('left join `chat_favourite_app_tags`')) {
+        return {
+          rows: [
+            {
+              _id: favId,
+              team_id: teamId,
+              app_id: appId,
+              order: 1,
+              tag_row_id: createEntityId(),
+              tag_id: 'tag-l0'
+            }
+          ]
+        };
       }
       if (q.sql.startsWith('insert into `chat_favourite_apps`')) {
         return { rows: [], numAffectedRows: 1n };
@@ -443,6 +590,13 @@ describe('ChatFavouriteAppRepository OceanBase DDL & L0 SQL behavior', () => {
       })
     ).toBe(1);
     expect(queries.some((q) => q.sql.includes('on duplicate key update'))).toBe(true);
+
+    const beforeReadCount = queries.length;
+    const listed = await repo.listByTeam({ teamId, tag: 'tag-l0' });
+    expect(listed[0]?.favouriteTags).toEqual(['tag-l0']);
+    expect(queries.length - beforeReadCount).toBe(1);
+    expect(queries.some((q) => q.sql.includes('`tag_id_hash` = ?'))).toBe(true);
+    expect(queries.every((q) => !q.sql.toLowerCase().includes('select *'))).toBe(true);
 
     expect(await repo.deleteByTeam({ teamId })).toBe(1);
     expect(queries.some((q) => q.sql.includes('delete from `chat_favourite_app_tags`'))).toBe(true);

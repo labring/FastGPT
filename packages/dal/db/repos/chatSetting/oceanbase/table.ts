@@ -44,7 +44,7 @@ export const CHAT_SETTING_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`chat_set
   \`slogan\` TEXT NULL,
   \`dialog_tips\` TEXT NULL,
   \`selected_tools\` JSON NULL,
-  \`home_tab_title\` VARCHAR(255) NULL,
+  \`home_tab_title\` TEXT NULL,
   \`wide_logo_url\` TEXT NULL,
   \`square_logo_url\` TEXT NULL,
   \`favourite_tags\` JSON NULL,

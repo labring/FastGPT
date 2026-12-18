@@ -1,14 +1,13 @@
+import { createHash } from 'node:crypto';
 import { sql, type Kysely } from 'kysely';
 import { createEntityId, toUniqueEntityIds } from '@fastgpt/global/common/string/entityId';
-import { DbConfigurationError } from '../../../errors';
 import {
   DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
   OceanBaseRepositoryBase
 } from '../../../oceanbase/base';
 import { dedupeNonEmptyStrings } from '../../../parse';
-import { getConfiguredDbRuntime, type DbRuntime } from '../../../runtime';
-import { runInTransaction } from '../../../transaction';
-import type { DbReadOptions, DbSession, DbWriteOptions } from '../../../types';
+import type { DbRuntime } from '../../../runtime';
+import type { DbReadOptions, DbWriteOptions } from '../../../types';
 import {
   ChatFavouriteAppIdReadSchema,
   ChatFavouriteAppReadSchema,
@@ -28,6 +27,26 @@ import {
   type ChatFavouriteAppOceanBaseRow
 } from './table';
 
+const CHAT_FAVOURITE_APP_PARENT_SELECT_COLUMNS = [
+  `${ChatFavouriteAppTableName}._id`,
+  `${ChatFavouriteAppTableName}.team_id`,
+  `${ChatFavouriteAppTableName}.app_id`,
+  `${ChatFavouriteAppTableName}.order`
+] as const;
+
+const CHAT_FAVOURITE_APP_TAG_JOIN_SELECT_COLUMNS = [
+  `${ChatFavouriteAppTagTableName}._id as tag_row_id`,
+  `${ChatFavouriteAppTagTableName}.tag_id as tag_id`
+] as const;
+
+type ChatFavouriteAppJoinedRow = ChatFavouriteAppOceanBaseRow & {
+  tag_row_id: string | null;
+  tag_id: string | null;
+};
+
+const hashTagId = (tagId: string): string =>
+  createHash('sha256').update(tagId, 'utf8').digest('hex');
+
 /** ChatFavouriteApp 仓储的 OceanBase（Kysely + mysql2）策略实现。 */
 export class OceanBaseChatFavouriteAppRepository
   extends OceanBaseRepositoryBase<
@@ -45,26 +64,6 @@ export class OceanBaseChatFavouriteAppRepository
     });
   }
 
-  private async runWithTx<T>(
-    tx: DbSession | undefined,
-    boundExecutor: Kysely<ChatFavouriteAppDatabase>,
-    fn: (executor: Kysely<ChatFavouriteAppDatabase>, activeTx: DbSession) => Promise<T>
-  ): Promise<T> {
-    if (tx !== undefined) {
-      return fn(boundExecutor, tx);
-    }
-    this.assertRuntimeOpen(`execute OceanBase transaction on "${this.tableName}"`);
-    if (getConfiguredDbRuntime('oceanbase') !== this.runtime) {
-      throw new DbConfigurationError(
-        `Cannot open implicit OceanBase transaction for "${this.tableName}" when repository is bound to a non-active DbRuntime`
-      );
-    }
-    return runInTransaction((activeTx) => fn(this.db(activeTx), activeTx), {
-      dialect: 'oceanbase',
-      datasource: this.datasource
-    });
-  }
-
   private mapDomainRow(row: ChatFavouriteAppOceanBaseRow, favouriteTags: readonly string[]) {
     return {
       _id: row._id,
@@ -75,36 +74,25 @@ export class OceanBaseChatFavouriteAppRepository
     };
   }
 
-  private async fetchTagsByFavouriteAppIds(
-    executor: Kysely<ChatFavouriteAppDatabase>,
-    favIds: readonly string[]
-  ): Promise<Map<string, string[]>> {
-    const tagMap = new Map<string, string[]>();
-    if (favIds.length === 0) {
-      return tagMap;
-    }
+  private collectJoinedRows(
+    joinedRows: readonly ChatFavouriteAppJoinedRow[]
+  ): Array<ReturnType<OceanBaseChatFavouriteAppRepository['mapDomainRow']>> {
+    const grouped: Array<{ parent: ChatFavouriteAppOceanBaseRow; tags: string[] }> = [];
+    const byId = new Map<string, { parent: ChatFavouriteAppOceanBaseRow; tags: string[] }>();
 
-    for (const chunk of this.chunkBatch(favIds)) {
-      const tagRows = await executor
-        .selectFrom(ChatFavouriteAppTagTableName)
-        .select(['favourite_app_id', 'tag_id'])
-        .where('favourite_app_id', 'in', chunk)
-        .orderBy('favourite_app_id', 'asc')
-        .orderBy('seq', 'asc')
-        .orderBy('_id', 'asc')
-        .execute();
-
-      for (const tagRow of tagRows) {
-        const list = tagMap.get(tagRow.favourite_app_id);
-        if (list === undefined) {
-          tagMap.set(tagRow.favourite_app_id, [tagRow.tag_id]);
-        } else {
-          list.push(tagRow.tag_id);
-        }
+    for (const row of joinedRows) {
+      let entry = byId.get(row._id);
+      if (entry === undefined) {
+        entry = { parent: row, tags: [] };
+        byId.set(row._id, entry);
+        grouped.push(entry);
+      }
+      if (row.tag_row_id !== null && row.tag_id !== null) {
+        entry.tags.push(row.tag_id);
       }
     }
 
-    return tagMap;
+    return grouped.map(({ parent, tags }) => this.mapDomainRow(parent, tags));
   }
 
   private async deleteFavouriteAppsInBatches({
@@ -153,10 +141,19 @@ export class OceanBaseChatFavouriteAppRepository
 
     let query = executor
       .selectFrom(ChatFavouriteAppTableName)
-      .selectAll()
-      .where('team_id', '=', normalizedTeamId);
+      .leftJoin(
+        ChatFavouriteAppTagTableName,
+        `${ChatFavouriteAppTagTableName}.favourite_app_id`,
+        `${ChatFavouriteAppTableName}._id`
+      )
+      .select([
+        ...CHAT_FAVOURITE_APP_PARENT_SELECT_COLUMNS,
+        ...CHAT_FAVOURITE_APP_TAG_JOIN_SELECT_COLUMNS
+      ])
+      .where(`${ChatFavouriteAppTableName}.team_id`, '=', normalizedTeamId);
 
     if (tag !== undefined && tag.length > 0) {
+      const tagHash = hashTagId(tag);
       query = query.where((eb) =>
         eb.exists(
           eb
@@ -167,23 +164,22 @@ export class OceanBaseChatFavouriteAppRepository
               '=',
               `${ChatFavouriteAppTableName}._id`
             )
+            .where(`${ChatFavouriteAppTagTableName}.tag_id_hash`, '=', tagHash)
             .where(`${ChatFavouriteAppTagTableName}.tag_id`, '=', tag)
         )
       );
     }
 
-    const rows = await query.execute();
-    if (rows.length === 0) {
+    const joinedRows = await query
+      .orderBy(`${ChatFavouriteAppTableName}._id`, 'asc')
+      .orderBy(`${ChatFavouriteAppTagTableName}.seq`, 'asc')
+      .orderBy(`${ChatFavouriteAppTagTableName}._id`, 'asc')
+      .execute();
+    if (joinedRows.length === 0) {
       return [];
     }
 
-    const tagMap = await this.fetchTagsByFavouriteAppIds(
-      executor,
-      rows.map((row) => row._id)
-    );
-    return this.parseList(
-      rows.map((row) => this.mapDomainRow(row, tagMap.get(row._id) ?? []))
-    ).sort((a, b) => {
+    return this.parseList(this.collectJoinedRows(joinedRows)).sort((a, b) => {
       if (a.order !== b.order) {
         return a.order - b.order;
       }
@@ -237,54 +233,58 @@ export class OceanBaseChatFavouriteAppRepository
       dedupedByAppId.set(item.appId, item);
     }
 
-    return this.runWithTx(tx, executor, async (exec) => {
-      let upsertedOrModified = 0;
+    return this.runWithTx({
+      tx,
+      executor,
+      fn: async (exec) => {
+        let upsertedOrModified = 0;
 
-      for (const chunk of this.chunkBatch(Array.from(dedupedByAppId.values()))) {
-        const chunkAppIds = chunk.map((item) => item.appId);
-        const existingRows = await exec
-          .selectFrom(ChatFavouriteAppTableName)
-          .select(['app_id', 'order'])
-          .where('team_id', '=', normalizedTeamId)
-          .where('app_id', 'in', chunkAppIds)
-          .forUpdate()
-          .execute();
+        for (const chunk of this.chunkBatch(Array.from(dedupedByAppId.values()))) {
+          const chunkAppIds = chunk.map((item) => item.appId);
+          const existingRows = await exec
+            .selectFrom(ChatFavouriteAppTableName)
+            .select(['app_id', 'order'])
+            .where('team_id', '=', normalizedTeamId)
+            .where('app_id', 'in', chunkAppIds)
+            .forUpdate()
+            .execute();
 
-        const existingOrderByAppId = new Map<string, number | null>();
-        for (const row of existingRows) {
-          existingOrderByAppId.set(row.app_id, row.order);
-        }
-
-        let chunkCount = 0;
-        for (const item of chunk) {
-          if (!existingOrderByAppId.has(item.appId)) {
-            chunkCount += 1;
-          } else if (existingOrderByAppId.get(item.appId) !== item.order) {
-            chunkCount += 1;
+          const existingOrderByAppId = new Map<string, number | null>();
+          for (const row of existingRows) {
+            existingOrderByAppId.set(row.app_id, row.order);
           }
+
+          let chunkCount = 0;
+          for (const item of chunk) {
+            if (!existingOrderByAppId.has(item.appId)) {
+              chunkCount += 1;
+            } else if (existingOrderByAppId.get(item.appId) !== item.order) {
+              chunkCount += 1;
+            }
+          }
+
+          await this.withUniqueConflict(() =>
+            exec
+              .insertInto(ChatFavouriteAppTableName)
+              .values(
+                chunk.map((item) => ({
+                  _id: createEntityId(),
+                  team_id: normalizedTeamId,
+                  app_id: item.appId,
+                  order: item.order
+                }))
+              )
+              .onDuplicateKeyUpdate({
+                order: sql`VALUES(\`order\`)`
+              })
+              .execute()
+          );
+
+          upsertedOrModified += chunkCount;
         }
 
-        await this.withUniqueConflict(() =>
-          exec
-            .insertInto(ChatFavouriteAppTableName)
-            .values(
-              chunk.map((item) => ({
-                _id: createEntityId(),
-                team_id: normalizedTeamId,
-                app_id: item.appId,
-                order: item.order
-              }))
-            )
-            .onDuplicateKeyUpdate({
-              order: sql`VALUES(\`order\`)`
-            })
-            .execute()
-        );
-
-        upsertedOrModified += chunkCount;
+        return upsertedOrModified;
       }
-
-      return upsertedOrModified;
     });
   }
 
@@ -303,18 +303,22 @@ export class OceanBaseChatFavouriteAppRepository
       return 0;
     }
 
-    return this.runWithTx(tx, executor, async (exec) => {
-      let modified = 0;
-      for (const item of parsedItems) {
-        const res = await exec
-          .updateTable(ChatFavouriteAppTableName)
-          .set({ order: item.order })
-          .where('team_id', '=', normalizedTeamId)
-          .where('_id', '=', item.id)
-          .executeTakeFirst();
-        modified += Number(res.numChangedRows ?? res.numUpdatedRows ?? 0n);
+    return this.runWithTx({
+      tx,
+      executor,
+      fn: async (exec) => {
+        let modified = 0;
+        for (const item of parsedItems) {
+          const res = await exec
+            .updateTable(ChatFavouriteAppTableName)
+            .set({ order: item.order })
+            .where('team_id', '=', normalizedTeamId)
+            .where('_id', '=', item.id)
+            .executeTakeFirst();
+          modified += Number(res.numChangedRows ?? res.numUpdatedRows ?? 0n);
+        }
+        return modified;
       }
-      return modified;
     });
   }
 
@@ -333,60 +337,64 @@ export class OceanBaseChatFavouriteAppRepository
       return 0;
     }
 
-    return this.runWithTx(tx, executor, async (exec, activeTx) => {
-      let modified = 0;
+    return this.runWithTx({
+      tx,
+      executor,
+      fn: async (exec, activeTx) => {
+        let modified = 0;
 
-      for (const item of parsedItems) {
-        const parent = await exec
-          .selectFrom(ChatFavouriteAppTableName)
-          .select('_id')
-          .where('team_id', '=', normalizedTeamId)
-          .where('_id', '=', item.id)
-          .limit(1)
-          .forUpdate()
-          .executeTakeFirst();
-        if (parent === undefined) {
-          continue;
+        for (const item of parsedItems) {
+          const parent = await exec
+            .selectFrom(ChatFavouriteAppTableName)
+            .select('_id')
+            .where('team_id', '=', normalizedTeamId)
+            .where('_id', '=', item.id)
+            .limit(1)
+            .forUpdate()
+            .executeTakeFirst();
+          if (parent === undefined) {
+            continue;
+          }
+
+          const existingTags = await exec
+            .selectFrom(ChatFavouriteAppTagTableName)
+            .select('tag_id')
+            .where('favourite_app_id', '=', item.id)
+            .orderBy('seq', 'asc')
+            .orderBy('_id', 'asc')
+            .execute();
+
+          const tagsChanged =
+            existingTags.length !== item.tags.length ||
+            existingTags.some((row, index) => row.tag_id !== item.tags[index]);
+
+          if (!tagsChanged) {
+            continue;
+          }
+
+          await exec
+            .deleteFrom(ChatFavouriteAppTagTableName)
+            .where('favourite_app_id', '=', item.id)
+            .execute();
+
+          if (item.tags.length > 0) {
+            await this.insertChunked({
+              table: ChatFavouriteAppTagTableName,
+              rows: item.tags.map((tagId, seq) => ({
+                _id: createEntityId(),
+                favourite_app_id: item.id,
+                tag_id: tagId,
+                seq
+              })),
+              tx: activeTx
+            });
+          }
+
+          modified += 1;
         }
 
-        const existingTags = await exec
-          .selectFrom(ChatFavouriteAppTagTableName)
-          .select('tag_id')
-          .where('favourite_app_id', '=', item.id)
-          .orderBy('seq', 'asc')
-          .orderBy('_id', 'asc')
-          .execute();
-
-        const tagsChanged =
-          existingTags.length !== item.tags.length ||
-          existingTags.some((row, index) => row.tag_id !== item.tags[index]);
-
-        if (!tagsChanged) {
-          continue;
-        }
-
-        await exec
-          .deleteFrom(ChatFavouriteAppTagTableName)
-          .where('favourite_app_id', '=', item.id)
-          .execute();
-
-        if (item.tags.length > 0) {
-          await this.insertChunked({
-            table: ChatFavouriteAppTagTableName,
-            rows: item.tags.map((tagId, seq) => ({
-              _id: createEntityId(),
-              favourite_app_id: item.id,
-              tag_id: tagId,
-              seq
-            })),
-            tx: activeTx
-          });
-        }
-
-        modified += 1;
+        return modified;
       }
-
-      return modified;
     });
   }
 
@@ -402,48 +410,54 @@ export class OceanBaseChatFavouriteAppRepository
       return 0;
     }
 
-    return this.runWithTx(tx, executor, async (exec) => {
-      const modifiedParentIds = new Set<string>();
+    return this.runWithTx({
+      tx,
+      executor,
+      fn: async (exec) => {
+        // 1:1 对齐 MongoDB 按分片调用 updateMany 的 modifiedCount 累加语义
+        let modified = 0;
 
-      for (const tagChunk of this.chunkBatch(uniqueTagIds)) {
-        const matchedParents = await exec
-          .selectFrom(ChatFavouriteAppTableName)
-          .select('_id')
-          .where('team_id', '=', normalizedTeamId)
-          .where((eb) =>
-            eb.exists(
-              eb
-                .selectFrom(ChatFavouriteAppTagTableName)
-                .select('_id')
-                .whereRef(
-                  `${ChatFavouriteAppTagTableName}.favourite_app_id`,
-                  '=',
-                  `${ChatFavouriteAppTableName}._id`
-                )
-                .where(`${ChatFavouriteAppTagTableName}.tag_id`, 'in', tagChunk)
+        for (const tagChunk of this.chunkBatch(uniqueTagIds)) {
+          const tagHashes = tagChunk.map(hashTagId);
+          const matchedParents = await exec
+            .selectFrom(ChatFavouriteAppTableName)
+            .select('_id')
+            .where('team_id', '=', normalizedTeamId)
+            .where((eb) =>
+              eb.exists(
+                eb
+                  .selectFrom(ChatFavouriteAppTagTableName)
+                  .select('_id')
+                  .whereRef(
+                    `${ChatFavouriteAppTagTableName}.favourite_app_id`,
+                    '=',
+                    `${ChatFavouriteAppTableName}._id`
+                  )
+                  .where(`${ChatFavouriteAppTagTableName}.tag_id_hash`, 'in', tagHashes)
+                  .where(`${ChatFavouriteAppTagTableName}.tag_id`, 'in', tagChunk)
+              )
             )
-          )
-          .forUpdate()
-          .execute();
-
-        if (matchedParents.length === 0) {
-          continue;
-        }
-
-        const parentIds = matchedParents.map((row) => row._id);
-        for (const parentChunk of this.chunkBatch(parentIds)) {
-          await exec
-            .deleteFrom(ChatFavouriteAppTagTableName)
-            .where('favourite_app_id', 'in', parentChunk)
-            .where('tag_id', 'in', tagChunk)
+            .forUpdate()
             .execute();
-        }
-        for (const parentId of parentIds) {
-          modifiedParentIds.add(parentId);
-        }
-      }
 
-      return modifiedParentIds.size;
+          if (matchedParents.length === 0) {
+            continue;
+          }
+
+          const parentIds = matchedParents.map((row) => row._id);
+          for (const parentChunk of this.chunkBatch(parentIds)) {
+            await exec
+              .deleteFrom(ChatFavouriteAppTagTableName)
+              .where('favourite_app_id', 'in', parentChunk)
+              .where('tag_id_hash', 'in', tagHashes)
+              .where('tag_id', 'in', tagChunk)
+              .execute();
+          }
+          modified += parentIds.length;
+        }
+
+        return modified;
+      }
     });
   }
 
@@ -459,29 +473,33 @@ export class OceanBaseChatFavouriteAppRepository
       return 0;
     }
 
-    return this.runWithTx(tx, executor, async (exec) => {
-      const existing = await exec
-        .selectFrom(ChatFavouriteAppTableName)
-        .select('_id')
-        .where('_id', '=', normalizedId)
-        .where('team_id', '=', normalizedTeamId)
-        .limit(1)
-        .forUpdate()
-        .executeTakeFirst();
-      if (existing === undefined) {
-        return 0;
-      }
+    return this.runWithTx({
+      tx,
+      executor,
+      fn: async (exec) => {
+        const existing = await exec
+          .selectFrom(ChatFavouriteAppTableName)
+          .select('_id')
+          .where('_id', '=', normalizedId)
+          .where('team_id', '=', normalizedTeamId)
+          .limit(1)
+          .forUpdate()
+          .executeTakeFirst();
+        if (existing === undefined) {
+          return 0;
+        }
 
-      await exec
-        .deleteFrom(ChatFavouriteAppTagTableName)
-        .where('favourite_app_id', '=', normalizedId)
-        .execute();
-      const res = await exec
-        .deleteFrom(ChatFavouriteAppTableName)
-        .where('_id', '=', normalizedId)
-        .where('team_id', '=', normalizedTeamId)
-        .executeTakeFirst();
-      return Number(res.numDeletedRows ?? 0n);
+        await exec
+          .deleteFrom(ChatFavouriteAppTagTableName)
+          .where('favourite_app_id', '=', normalizedId)
+          .execute();
+        const res = await exec
+          .deleteFrom(ChatFavouriteAppTableName)
+          .where('_id', '=', normalizedId)
+          .where('team_id', '=', normalizedTeamId)
+          .executeTakeFirst();
+        return Number(res.numDeletedRows ?? 0n);
+      }
     });
   }
 
@@ -497,25 +515,29 @@ export class OceanBaseChatFavouriteAppRepository
       return 0;
     }
 
-    return this.runWithTx(tx, executor, async (exec) => {
-      let deleted = 0;
-      for (const appChunk of this.chunkBatch(validAppIds)) {
-        deleted += await this.deleteFavouriteAppsInBatches({
-          executor: exec,
-          selectBatchIds: async (batchSize) => {
-            const rows = await exec
-              .selectFrom(ChatFavouriteAppTableName)
-              .select('_id')
-              .where('team_id', '=', normalizedTeamId)
-              .where('app_id', 'in', appChunk)
-              .limit(batchSize)
-              .forUpdate()
-              .execute();
-            return rows.map((row) => row._id);
-          }
-        });
+    return this.runWithTx({
+      tx,
+      executor,
+      fn: async (exec) => {
+        let deleted = 0;
+        for (const appChunk of this.chunkBatch(validAppIds)) {
+          deleted += await this.deleteFavouriteAppsInBatches({
+            executor: exec,
+            selectBatchIds: async (batchSize) => {
+              const rows = await exec
+                .selectFrom(ChatFavouriteAppTableName)
+                .select('_id')
+                .where('team_id', '=', normalizedTeamId)
+                .where('app_id', 'in', appChunk)
+                .limit(batchSize)
+                .forUpdate()
+                .execute();
+              return rows.map((row) => row._id);
+            }
+          });
+        }
+        return deleted;
       }
-      return deleted;
     });
   }
 
@@ -526,20 +548,23 @@ export class OceanBaseChatFavouriteAppRepository
       return 0;
     }
 
-    return this.runWithTx(tx, executor, (exec) =>
-      this.deleteFavouriteAppsInBatches({
-        executor: exec,
-        selectBatchIds: async (batchSize) => {
-          const rows = await exec
-            .selectFrom(ChatFavouriteAppTableName)
-            .select('_id')
-            .where('team_id', '=', normalizedTeamId)
-            .limit(batchSize)
-            .forUpdate()
-            .execute();
-          return rows.map((row) => row._id);
-        }
-      })
-    );
+    return this.runWithTx({
+      tx,
+      executor,
+      fn: (exec) =>
+        this.deleteFavouriteAppsInBatches({
+          executor: exec,
+          selectBatchIds: async (batchSize) => {
+            const rows = await exec
+              .selectFrom(ChatFavouriteAppTableName)
+              .select('_id')
+              .where('team_id', '=', normalizedTeamId)
+              .limit(batchSize)
+              .forUpdate()
+              .execute();
+            return rows.map((row) => row._id);
+          }
+        })
+    });
   }
 }

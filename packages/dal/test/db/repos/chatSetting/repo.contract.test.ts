@@ -1,13 +1,16 @@
 import { Schema, Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { sql, type Kysely } from 'kysely';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbConfigurationError, DbRecordCorruptedError } from '@fastgpt/dal/db/errors';
+import { DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE } from '@fastgpt/dal/db/oceanbase/base';
 import { DEFAULT_MONGO_INSERT_CHUNK_SIZE } from '../../../../db/mongo/query';
 import {
   CHAT_SETTING_OCEANBASE_DDL,
   CHAT_SETTING_QUICK_APP_OCEANBASE_DDL,
   ChatSettingQuickAppTableName,
-  ChatSettingTableName
+  ChatSettingTableName,
+  type ChatSettingDatabase
 } from '../../../../db/repos/chatSetting/oceanbase/table';
 import {
   ChatSettingCollectionName,
@@ -365,6 +368,120 @@ describe.each(
       repo.findByTeam({ teamId: 'bad', tx: wrongDatasourceManaged.session })
     ).rejects.toThrow(DbConfigurationError);
   });
+
+  it('supports long homeTabTitle (>=256 chars), 501-app chunked counting parity, concurrent findByTeam snapshot consistency, and OceanBase EXPLAIN', async () => {
+    const teamId = createEntityId();
+    const appId = createEntityId();
+    const appHit1 = createEntityId();
+    const appHit2 = createEntityId();
+    const appRemain = createEntityId();
+    const longTitle256 = '门'.repeat(256);
+    const longTitle512 = '首页标题-'.repeat(100);
+
+    const created = await repo.create({
+      data: {
+        teamId,
+        appId,
+        homeTabTitle: longTitle256,
+        quickAppIds: [appHit1, appRemain, appHit2]
+      }
+    });
+    expect(created.homeTabTitle).toBe(longTitle256);
+    expect((await repo.findByTeam({ teamId }))?.homeTabTitle).toBe(longTitle256);
+
+    expect(
+      await repo.updateByTeam({
+        teamId,
+        data: { homeTabTitle: longTitle512 }
+      })
+    ).toEqual({ matchedCount: 1, modifiedCount: 1 });
+    expect((await repo.findByTeam({ teamId }))?.homeTabTitle).toBe(longTitle512);
+
+    // 501 个 appIds 首(0)尾(500)各命中同一 chat_settings：Mongo 与 OceanBase 按片累加均返回 2
+    const crossChunkIds = [
+      appHit1,
+      ...Array.from({ length: DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE - 1 }, () => createEntityId()),
+      appHit2
+    ];
+    expect(
+      await repo.removeQuickAppsFromTeam({
+        teamId,
+        appIds: crossChunkIds
+      })
+    ).toBe(2);
+    expect((await repo.findByTeam({ teamId }))?.quickAppIds).toEqual([appRemain]);
+
+    // 并发 findByTeam 与 updateByTeam（同时修改 slogan 与 quickAppIds）保持单条快照一致
+    const writer = (async () => {
+      for (let i = 0; i < 10; i += 1) {
+        const state = i % 2 === 0 ? 'A' : 'B';
+        const appRef = state === 'A' ? appHit1 : appHit2;
+        await repo.updateByTeam({
+          teamId,
+          data: {
+            slogan: `Slogan-${state}`,
+            quickAppIds: [appRef]
+          }
+        });
+      }
+    })();
+    const reader = (async () => {
+      for (let i = 0; i < 20; i += 1) {
+        const doc = await repo.findByTeam({ teamId });
+        if (doc !== null && doc.slogan?.startsWith('Slogan-')) {
+          const expectedApp = doc.slogan === 'Slogan-A' ? appHit1 : appHit2;
+          expect(doc.quickAppIds).toEqual([expectedApp]);
+        }
+      }
+    })();
+    await Promise.all([writer, reader]);
+
+    if (ctx.dialect === 'oceanbase') {
+      const obDb = getDbRuntime('oceanbase').getOceanBaseExecutorResolver()({
+        datasource: 'main'
+      }) as Kysely<ChatSettingDatabase>;
+      const noiseParents = Array.from({ length: 120 }, () => ({
+        _id: createEntityId(),
+        team_id: createEntityId(),
+        app_id: createEntityId()
+      }));
+      await obDb.insertInto(ChatSettingTableName).values(noiseParents).execute();
+      await obDb
+        .insertInto(ChatSettingQuickAppTableName)
+        .values(
+          noiseParents.map((parent, i) => ({
+            _id: createEntityId(),
+            setting_id: parent._id,
+            app_id: createEntityId(),
+            seq: i
+          }))
+        )
+        .execute();
+
+      const byTeamExplain = await sql
+        .raw<Record<string, unknown>>(
+          `EXPLAIN SELECT p._id, p.team_id, q.app_id AS quick_app_id
+           FROM (SELECT _id, team_id FROM chat_settings WHERE team_id = '${teamId}' LIMIT 1) p
+           LEFT JOIN chat_setting_quick_apps q ON q.setting_id = p._id
+           ORDER BY q.seq ASC, q._id ASC`
+        )
+        .execute(obDb);
+      const planText = JSON.stringify(byTeamExplain.rows);
+      expect(planText).toContain('fg_cs_team_app');
+
+      const quickAppsExplain = await sql
+        .raw<Record<string, unknown>>(
+          `EXPLAIN SELECT _id, setting_id, app_id, seq
+           FROM chat_setting_quick_apps
+           WHERE setting_id = '${created._id}'
+           ORDER BY seq ASC, _id ASC`
+        )
+        .execute(obDb);
+      const quickAppsPlanText = JSON.stringify(quickAppsExplain.rows);
+      expect(quickAppsPlanText).toContain('fg_csqa_setting_seq');
+      expect(quickAppsPlanText).not.toContain('TABLE FULL SCAN');
+    }
+  }, 60_000);
 });
 
 describe('ChatSettingRepository OceanBase DDL & L0 SQL behavior', () => {
@@ -374,6 +491,7 @@ describe('ChatSettingRepository OceanBase DDL & L0 SQL behavior', () => {
 
   it('declares native OceanBase utf8mb4_bin DDLs and executes subtable/JSON queries in L0 mock', async () => {
     expect(CHAT_SETTING_OCEANBASE_DDL).toContain('CREATE TABLE IF NOT EXISTS `chat_settings`');
+    expect(CHAT_SETTING_OCEANBASE_DDL).toContain('`home_tab_title` TEXT NULL');
     expect(CHAT_SETTING_OCEANBASE_DDL).toContain('KEY `fg_cs_team_app` (`team_id`, `app_id`)');
     expect(CHAT_SETTING_OCEANBASE_DDL).toContain('DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;');
     expect(CHAT_SETTING_QUICK_APP_OCEANBASE_DDL).toContain(
@@ -394,6 +512,27 @@ describe('ChatSettingRepository OceanBase DDL & L0 SQL behavior', () => {
     const { db, queries } = createMockOceanBaseKysely((q) => {
       if (q.sql.includes('from `chat_settings`') && q.sql.includes('for update')) {
         return { rows: [{ _id: settingId }] };
+      }
+      if (q.sql.includes('left join `chat_setting_quick_apps`')) {
+        return {
+          rows: [
+            {
+              _id: settingId,
+              team_id: teamId,
+              app_id: appId,
+              enable_home: 1,
+              slogan: null,
+              dialog_tips: null,
+              selected_tools: JSON.stringify([{ pluginId: 'tool-a', inputs: { k: 'v' } }]),
+              home_tab_title: null,
+              wide_logo_url: null,
+              square_logo_url: null,
+              favourite_tags: JSON.stringify([{ id: 't1', name: 'T1' }]),
+              quick_app_row_id: createEntityId(),
+              quick_app_id: quickAppId
+            }
+          ]
+        };
       }
       if (q.sql.startsWith('delete from')) {
         return { rows: [], numAffectedRows: 1n };
@@ -423,6 +562,12 @@ describe('ChatSettingRepository OceanBase DDL & L0 SQL behavior', () => {
     expect(created.quickAppIds).toEqual([quickAppId]);
     expect(queries.some((q) => q.sql.includes('insert into `chat_settings`'))).toBe(true);
     expect(queries.some((q) => q.sql.includes('insert into `chat_setting_quick_apps`'))).toBe(true);
+
+    const beforeReadCount = queries.length;
+    const loaded = await repo.findByTeam({ teamId });
+    expect(loaded?.quickAppIds).toEqual([quickAppId]);
+    expect(queries.length - beforeReadCount).toBe(1);
+    expect(queries.every((q) => !q.sql.toLowerCase().includes('select *'))).toBe(true);
 
     expect(await repo.deleteByTeam({ teamId })).toBe(1);
     expect(queries.some((q) => q.sql.includes('delete from `chat_setting_quick_apps`'))).toBe(true);

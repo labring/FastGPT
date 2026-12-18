@@ -7,15 +7,14 @@ import {
   toUniqueEntityIds
 } from '@fastgpt/global/common/string/entityId';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
-import { DbConfigurationError } from '../../../errors';
 import {
   DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
-  OceanBaseRepositoryBase
+  OceanBaseRepositoryBase,
+  parseOceanBaseJsonColumn
 } from '../../../oceanbase/base';
 import { PersistedDateSchema } from '../../../parse';
-import { getConfiguredDbRuntime, type DbRuntime } from '../../../runtime';
-import { runInTransaction } from '../../../transaction';
-import type { DbReadOptions, DbSession, DbWriteOptions } from '../../../types';
+import type { DbRuntime } from '../../../runtime';
+import type { DbReadOptions, DbWriteOptions } from '../../../types';
 import {
   CreateOpenApiWriteSchema,
   OPEN_API_DEFAULT_MAX_USAGE_POINTS,
@@ -37,20 +36,74 @@ import {
   OpenApiKeyTagTableName,
   OpenApiTableName,
   type OpenApiDatabase,
-  type OpenApiOceanBaseRow
+  type OpenApiSelectableRow
 } from './table';
 
-type ValidMemberPair = {
-  teamId: string;
-  tmbId: string;
-};
+const OPEN_API_PARENT_SELECT_COLUMNS = [
+  `${OpenApiTableName}._id`,
+  `${OpenApiTableName}.team_id`,
+  `${OpenApiTableName}.tmb_id`,
+  `${OpenApiTableName}.api_key`,
+  `${OpenApiTableName}.type`,
+  `${OpenApiTableName}.create_time`,
+  `${OpenApiTableName}.last_used_time`,
+  `${OpenApiTableName}.app_id`,
+  `${OpenApiTableName}.app_name`,
+  `${OpenApiTableName}.auth_proxy`,
+  `${OpenApiTableName}.disabled`,
+  `${OpenApiTableName}.name`,
+  `${OpenApiTableName}.usage_points`,
+  `${OpenApiTableName}.limit_config`
+] as const;
+
+const OPEN_API_DERIVED_SELECT_COLUMNS = [
+  'p._id',
+  'p.team_id',
+  'p.tmb_id',
+  'p.api_key',
+  'p.type',
+  'p.create_time',
+  'p.last_used_time',
+  'p.app_id',
+  'p.app_name',
+  'p.auth_proxy',
+  'p.disabled',
+  'p.name',
+  'p.usage_points',
+  'p.limit_config'
+] as const;
 
 type OpenApiUpdateFields = {
   name?: string;
   auth_proxy?: number;
-  has_limit?: number;
-  limit_expired_time?: Date | null;
-  limit_max_usage_points?: number;
+  limit_config?: string;
+};
+
+type OpenApiJoinedRow = OpenApiSelectableRow & {
+  tag_id: string | null;
+};
+
+const serializeLimitConfig = (limit: { expiredTime?: Date; maxUsagePoints: number }): string =>
+  JSON.stringify({
+    ...(limit.expiredTime !== undefined ? { expiredTime: limit.expiredTime.toISOString() } : {}),
+    maxUsagePoints: limit.maxUsagePoints
+  });
+
+const mapLimitColumn = (raw: unknown): unknown => {
+  const parsed = parseOceanBaseJsonColumn(raw);
+  if (parsed === null || parsed === undefined) {
+    return undefined;
+  }
+  if (typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return parsed;
+  }
+  const rawExpiredTime = 'expiredTime' in parsed ? parsed.expiredTime : undefined;
+  const expiredTime =
+    typeof rawExpiredTime === 'string' ? new Date(rawExpiredTime) : rawExpiredTime;
+  return {
+    ...(expiredTime !== undefined ? { expiredTime } : {}),
+    ...('maxUsagePoints' in parsed ? { maxUsagePoints: parsed.maxUsagePoints } : {})
+  };
 };
 
 /** OpenAPI Key 仓储的 OceanBase（Kysely + mysql2）策略实现。 */
@@ -70,27 +123,7 @@ export class OceanBaseOpenApiRepository
     });
   }
 
-  private async runWithTx<T>(
-    tx: DbSession | undefined,
-    boundExecutor: Kysely<OpenApiDatabase>,
-    fn: (executor: Kysely<OpenApiDatabase>, activeTx: DbSession) => Promise<T>
-  ): Promise<T> {
-    if (tx !== undefined) {
-      return fn(boundExecutor, tx);
-    }
-    this.assertRuntimeOpen(`execute OceanBase transaction on "${this.tableName}"`);
-    if (getConfiguredDbRuntime('oceanbase') !== this.runtime) {
-      throw new DbConfigurationError(
-        `Cannot open implicit OceanBase transaction for "${this.tableName}" when repository is bound to a non-active DbRuntime`
-      );
-    }
-    return runInTransaction((activeTx) => fn(this.db(activeTx), activeTx), {
-      dialect: 'oceanbase',
-      datasource: this.datasource
-    });
-  }
-
-  private mapDomainRow(row: OpenApiOceanBaseRow, tagIds: readonly string[]) {
+  private mapDomainRow(row: OpenApiSelectableRow, tagIds: readonly string[]) {
     return {
       _id: row._id,
       teamId: row.team_id,
@@ -106,19 +139,34 @@ export class OceanBaseOpenApiRepository
       disabled: row.disabled === null ? null : Boolean(row.disabled),
       name: row.name,
       usagePoints: row.usage_points,
-      limit:
-        row.has_limit === 1
-          ? {
-              expiredTime: row.limit_expired_time,
-              maxUsagePoints: row.limit_max_usage_points
-            }
-          : undefined
+      limit: mapLimitColumn(row.limit_config)
     };
   }
 
-  private buildValidMemberPairs(pairs: readonly OpenApiTeamMemberPair[]): ValidMemberPair[] {
+  private collectJoinedRows(
+    joinedRows: readonly OpenApiJoinedRow[]
+  ): Array<ReturnType<OceanBaseOpenApiRepository['mapDomainRow']>> {
+    const grouped: Array<{ parent: OpenApiSelectableRow; tagIds: string[] }> = [];
+    const byId = new Map<string, { parent: OpenApiSelectableRow; tagIds: string[] }>();
+
+    for (const row of joinedRows) {
+      let entry = byId.get(row._id);
+      if (entry === undefined) {
+        entry = { parent: row, tagIds: [] };
+        byId.set(row._id, entry);
+        grouped.push(entry);
+      }
+      if (row.tag_id !== null) {
+        entry.tagIds.push(row.tag_id);
+      }
+    }
+
+    return grouped.map(({ parent, tagIds }) => this.mapDomainRow(parent, tagIds));
+  }
+
+  private buildValidMemberPairs(pairs: readonly OpenApiTeamMemberPair[]): OpenApiTeamMemberPair[] {
     const seen = new Set<string>();
-    const result: ValidMemberPair[] = [];
+    const result: OpenApiTeamMemberPair[] = [];
     for (const pair of pairs) {
       const normalizedTeamId = this.tryNormalizeId(pair.teamId);
       const normalizedTmbId = this.tryNormalizeId(pair.tmbId);
@@ -133,37 +181,6 @@ export class OceanBaseOpenApiRepository
       result.push({ teamId: normalizedTeamId, tmbId: normalizedTmbId });
     }
     return result;
-  }
-
-  private async fetchTagIdsByKeyIds(
-    executor: Kysely<OpenApiDatabase>,
-    keyIds: readonly string[]
-  ): Promise<Map<string, string[]>> {
-    const tagMap = new Map<string, string[]>();
-    if (keyIds.length === 0) {
-      return tagMap;
-    }
-
-    for (const chunk of this.chunkBatch(keyIds)) {
-      const tagRows = await executor
-        .selectFrom(OpenApiKeyTagTableName)
-        .select(['key_id', 'tag_id'])
-        .where('key_id', 'in', chunk)
-        .orderBy('key_id', 'asc')
-        .orderBy('seq', 'asc')
-        .execute();
-
-      for (const tagRow of tagRows) {
-        const list = tagMap.get(tagRow.key_id);
-        if (list === undefined) {
-          tagMap.set(tagRow.key_id, [tagRow.tag_id]);
-        } else {
-          list.push(tagRow.tag_id);
-        }
-      }
-    }
-
-    return tagMap;
   }
 
   private async deleteKeysInBatches({
@@ -205,18 +222,23 @@ export class OceanBaseOpenApiRepository
       return null;
     }
 
-    const row = await executor
-      .selectFrom(OpenApiTableName)
-      .selectAll()
-      .where('api_key', '=', apiKey)
-      .limit(1)
-      .executeTakeFirst();
-    if (row === undefined) {
-      return null;
-    }
+    const joinedRows = await executor
+      .selectFrom((eb) =>
+        eb
+          .selectFrom(OpenApiTableName)
+          .select(OPEN_API_PARENT_SELECT_COLUMNS)
+          .where('api_key', '=', apiKey)
+          .limit(1)
+          .as('p')
+      )
+      .leftJoin(OpenApiKeyTagTableName, `${OpenApiKeyTagTableName}.key_id`, 'p._id')
+      .select([...OPEN_API_DERIVED_SELECT_COLUMNS, `${OpenApiKeyTagTableName}.tag_id`])
+      .orderBy(`${OpenApiKeyTagTableName}.seq`, 'asc')
+      .orderBy(`${OpenApiKeyTagTableName}.tag_id`, 'asc')
+      .execute();
 
-    const tagMap = await this.fetchTagIdsByKeyIds(executor, [row._id]);
-    return this.parseNullable(this.mapDomainRow(row, tagMap.get(row._id) ?? []));
+    const mapped = this.collectJoinedRows(joinedRows)[0];
+    return this.parseNullable(mapped);
   }
 
   async findById({
@@ -230,18 +252,21 @@ export class OceanBaseOpenApiRepository
       return null;
     }
 
-    const row = await executor
+    const joinedRows = await executor
       .selectFrom(OpenApiTableName)
-      .selectAll()
-      .where('_id', '=', normalizedId)
-      .limit(1)
-      .executeTakeFirst();
-    if (row === undefined) {
-      return null;
-    }
+      .leftJoin(
+        OpenApiKeyTagTableName,
+        `${OpenApiKeyTagTableName}.key_id`,
+        `${OpenApiTableName}._id`
+      )
+      .select([...OPEN_API_PARENT_SELECT_COLUMNS, `${OpenApiKeyTagTableName}.tag_id`])
+      .where(`${OpenApiTableName}._id`, '=', normalizedId)
+      .orderBy(`${OpenApiKeyTagTableName}.seq`, 'asc')
+      .orderBy(`${OpenApiKeyTagTableName}.tag_id`, 'asc')
+      .execute();
 
-    const tagMap = await this.fetchTagIdsByKeyIds(executor, [row._id]);
-    return this.parseNullable(this.mapDomainRow(row, tagMap.get(row._id) ?? []));
+    const mapped = this.collectJoinedRows(joinedRows)[0];
+    return this.parseNullable(mapped);
   }
 
   async findByIdInTeam({
@@ -257,19 +282,22 @@ export class OceanBaseOpenApiRepository
       return null;
     }
 
-    const row = await executor
+    const joinedRows = await executor
       .selectFrom(OpenApiTableName)
-      .selectAll()
-      .where('_id', '=', normalizedId)
-      .where('team_id', '=', normalizedTeamId)
-      .limit(1)
-      .executeTakeFirst();
-    if (row === undefined) {
-      return null;
-    }
+      .leftJoin(
+        OpenApiKeyTagTableName,
+        `${OpenApiKeyTagTableName}.key_id`,
+        `${OpenApiTableName}._id`
+      )
+      .select([...OPEN_API_PARENT_SELECT_COLUMNS, `${OpenApiKeyTagTableName}.tag_id`])
+      .where(`${OpenApiTableName}._id`, '=', normalizedId)
+      .where(`${OpenApiTableName}.team_id`, '=', normalizedTeamId)
+      .orderBy(`${OpenApiKeyTagTableName}.seq`, 'asc')
+      .orderBy(`${OpenApiKeyTagTableName}.tag_id`, 'asc')
+      .execute();
 
-    const tagMap = await this.fetchTagIdsByKeyIds(executor, [row._id]);
-    return this.parseNullable(this.mapDomainRow(row, tagMap.get(row._id) ?? []));
+    const mapped = this.collectJoinedRows(joinedRows)[0];
+    return this.parseNullable(mapped);
   }
 
   async findNamesByTeamAndIds({
@@ -323,16 +351,21 @@ export class OceanBaseOpenApiRepository
 
     let query = executor
       .selectFrom(OpenApiTableName)
-      .selectAll()
-      .where('team_id', '=', normalizedTeamId)
-      .where('type', '=', type);
+      .leftJoin(
+        OpenApiKeyTagTableName,
+        `${OpenApiKeyTagTableName}.key_id`,
+        `${OpenApiTableName}._id`
+      )
+      .select([...OPEN_API_PARENT_SELECT_COLUMNS, `${OpenApiKeyTagTableName}.tag_id`])
+      .where(`${OpenApiTableName}.team_id`, '=', normalizedTeamId)
+      .where(`${OpenApiTableName}.type`, '=', type);
 
     if (tmbId !== undefined) {
       const normalizedTmbId = this.tryNormalizeId(tmbId);
       if (normalizedTmbId === null) {
         return [];
       }
-      query = query.where('tmb_id', '=', normalizedTmbId);
+      query = query.where(`${OpenApiTableName}.tmb_id`, '=', normalizedTmbId);
     }
 
     if (appId !== undefined) {
@@ -340,7 +373,7 @@ export class OceanBaseOpenApiRepository
       if (normalizedAppId === null) {
         return [];
       }
-      query = query.where('app_id', '=', normalizedAppId);
+      query = query.where(`${OpenApiTableName}.app_id`, '=', normalizedAppId);
     }
 
     if (tags !== undefined && tags.length > 0) {
@@ -350,7 +383,7 @@ export class OceanBaseOpenApiRepository
       }
       const uniqueTagIds = toUniqueEntityIds(normalizedTags);
       for (const tagChunk of this.chunkBatch(uniqueTagIds)) {
-        query = query.where('_id', 'in', (eb) =>
+        query = query.where(`${OpenApiTableName}._id`, 'in', (eb) =>
           eb
             .selectFrom(OpenApiKeyTagTableName)
             .select('key_id')
@@ -361,16 +394,17 @@ export class OceanBaseOpenApiRepository
       }
     }
 
-    const rows = await query.orderBy('_id', 'desc').execute();
-    if (rows.length === 0) {
+    const joinedRows = await query
+      .orderBy(`${OpenApiTableName}._id`, 'desc')
+      .orderBy(`${OpenApiKeyTagTableName}.seq`, 'asc')
+      .orderBy(`${OpenApiKeyTagTableName}.tag_id`, 'asc')
+      .execute();
+
+    if (joinedRows.length === 0) {
       return [];
     }
 
-    const tagMap = await this.fetchTagIdsByKeyIds(
-      executor,
-      rows.map((row) => row._id)
-    );
-    return this.parseList(rows.map((row) => this.mapDomainRow(row, tagMap.get(row._id) ?? [])));
+    return this.parseList(this.collectJoinedRows(joinedRows));
   }
 
   async countForCreateQuota({
@@ -502,11 +536,11 @@ export class OceanBaseOpenApiRepository
     const id = parsed._id ?? createEntityId();
     const createTime = parsed.createTime ?? new Date();
     const uniqueTagIds = toUniqueEntityIds(parsed.tagIds);
-    const hasLimit = parsed.limit !== undefined;
-    const limitMaxUsagePoints = hasLimit
-      ? (parsed.limit?.maxUsagePoints ?? OPEN_API_DEFAULT_MAX_USAGE_POINTS)
-      : null;
-    const limitExpiredTime = parsed.limit?.expiredTime ?? null;
+    // 1:1 对齐 Mongoose schema 默认行为：新建 Key 即使省略 limit 也补齐 { maxUsagePoints: -1 }
+    const effectiveLimit = {
+      ...(parsed.limit?.expiredTime !== undefined ? { expiredTime: parsed.limit.expiredTime } : {}),
+      maxUsagePoints: parsed.limit?.maxUsagePoints ?? OPEN_API_DEFAULT_MAX_USAGE_POINTS
+    };
 
     const insertParent = async (exec: Kysely<OpenApiDatabase>) => {
       await this.withUniqueConflict(() =>
@@ -526,9 +560,7 @@ export class OceanBaseOpenApiRepository
             disabled: parsed.disabled ? 1 : 0,
             name: parsed.name,
             usage_points: parsed.usagePoints,
-            has_limit: hasLimit ? 1 : 0,
-            limit_expired_time: limitExpiredTime,
-            limit_max_usage_points: limitMaxUsagePoints
+            limit_config: serializeLimitConfig(effectiveLimit)
           })
           .execute()
       );
@@ -537,17 +569,21 @@ export class OceanBaseOpenApiRepository
     if (uniqueTagIds.length === 0) {
       await insertParent(executor);
     } else {
-      await this.runWithTx(tx, executor, async (exec, activeTx) => {
-        await insertParent(exec);
-        await this.insertChunked({
-          table: OpenApiKeyTagTableName,
-          rows: uniqueTagIds.map((tagId, seq) => ({
-            key_id: id,
-            tag_id: tagId,
-            seq
-          })),
-          tx: activeTx
-        });
+      await this.runWithTx({
+        tx,
+        executor,
+        fn: async (exec, activeTx) => {
+          await insertParent(exec);
+          await this.insertChunked({
+            table: OpenApiKeyTagTableName,
+            rows: uniqueTagIds.map((tagId, seq) => ({
+              key_id: id,
+              tag_id: tagId,
+              seq
+            })),
+            tx: activeTx
+          });
+        }
       });
     }
 
@@ -565,14 +601,7 @@ export class OceanBaseOpenApiRepository
       disabled: parsed.disabled,
       name: parsed.name,
       usagePoints: parsed.usagePoints,
-      limit: hasLimit
-        ? {
-            ...(parsed.limit?.expiredTime !== undefined
-              ? { expiredTime: parsed.limit.expiredTime }
-              : {}),
-            maxUsagePoints: limitMaxUsagePoints ?? OPEN_API_DEFAULT_MAX_USAGE_POINTS
-          }
-        : undefined
+      limit: effectiveLimit
     });
   }
 
@@ -599,9 +628,12 @@ export class OceanBaseOpenApiRepository
       ...(parsed.authProxy !== undefined ? { auth_proxy: parsed.authProxy ? 1 : 0 } : {}),
       ...(parsed.limit !== undefined
         ? {
-            has_limit: 1,
-            limit_expired_time: parsed.limit.expiredTime ?? null,
-            limit_max_usage_points: parsed.limit.maxUsagePoints ?? OPEN_API_DEFAULT_MAX_USAGE_POINTS
+            limit_config: serializeLimitConfig({
+              ...(parsed.limit.expiredTime !== undefined
+                ? { expiredTime: parsed.limit.expiredTime }
+                : {}),
+              maxUsagePoints: parsed.limit.maxUsagePoints ?? OPEN_API_DEFAULT_MAX_USAGE_POINTS
+            })
           }
         : {})
     };
@@ -617,42 +649,46 @@ export class OceanBaseOpenApiRepository
     }
 
     const uniqueTagIds = toUniqueEntityIds(parsed.tagIds);
-    return this.runWithTx(tx, executor, async (exec, activeTx) => {
-      const existing = await exec
-        .selectFrom(OpenApiTableName)
-        .select('_id')
-        .where('_id', '=', normalizedId)
-        .where('team_id', '=', normalizedTeamId)
-        .limit(1)
-        .forUpdate()
-        .executeTakeFirst();
-      if (existing === undefined) {
-        return false;
-      }
-
-      if (Object.keys(updateFields).length > 0) {
-        await exec
-          .updateTable(OpenApiTableName)
-          .set(updateFields)
+    return this.runWithTx({
+      tx,
+      executor,
+      fn: async (exec, activeTx) => {
+        const existing = await exec
+          .selectFrom(OpenApiTableName)
+          .select('_id')
           .where('_id', '=', normalizedId)
           .where('team_id', '=', normalizedTeamId)
+          .limit(1)
+          .forUpdate()
           .executeTakeFirst();
-      }
+        if (existing === undefined) {
+          return false;
+        }
 
-      await exec.deleteFrom(OpenApiKeyTagTableName).where('key_id', '=', normalizedId).execute();
-      if (uniqueTagIds.length > 0) {
-        await this.insertChunked({
-          table: OpenApiKeyTagTableName,
-          rows: uniqueTagIds.map((tagId, seq) => ({
-            key_id: normalizedId,
-            tag_id: tagId,
-            seq
-          })),
-          tx: activeTx
-        });
-      }
+        if (Object.keys(updateFields).length > 0) {
+          await exec
+            .updateTable(OpenApiTableName)
+            .set(updateFields)
+            .where('_id', '=', normalizedId)
+            .where('team_id', '=', normalizedTeamId)
+            .executeTakeFirst();
+        }
 
-      return true;
+        await exec.deleteFrom(OpenApiKeyTagTableName).where('key_id', '=', normalizedId).execute();
+        if (uniqueTagIds.length > 0) {
+          await this.insertChunked({
+            table: OpenApiKeyTagTableName,
+            rows: uniqueTagIds.map((tagId, seq) => ({
+              key_id: normalizedId,
+              tag_id: tagId,
+              seq
+            })),
+            tx: activeTx
+          });
+        }
+
+        return true;
+      }
     });
   }
 
@@ -785,26 +821,30 @@ export class OceanBaseOpenApiRepository
       return 0;
     }
 
-    return this.runWithTx(tx, executor, async (exec) => {
-      const target = await exec
-        .selectFrom(OpenApiTableName)
-        .select('_id')
-        .where('_id', '=', normalizedId)
-        .where('team_id', '=', normalizedTeamId)
-        .limit(1)
-        .forUpdate()
-        .executeTakeFirst();
-      if (target === undefined) {
-        return 0;
-      }
+    return this.runWithTx({
+      tx,
+      executor,
+      fn: async (exec) => {
+        const target = await exec
+          .selectFrom(OpenApiTableName)
+          .select('_id')
+          .where('_id', '=', normalizedId)
+          .where('team_id', '=', normalizedTeamId)
+          .limit(1)
+          .forUpdate()
+          .executeTakeFirst();
+        if (target === undefined) {
+          return 0;
+        }
 
-      await exec.deleteFrom(OpenApiKeyTagTableName).where('key_id', '=', normalizedId).execute();
-      const res = await exec
-        .deleteFrom(OpenApiTableName)
-        .where('_id', '=', normalizedId)
-        .where('team_id', '=', normalizedTeamId)
-        .executeTakeFirst();
-      return Number(res.numDeletedRows ?? 0n);
+        await exec.deleteFrom(OpenApiKeyTagTableName).where('key_id', '=', normalizedId).execute();
+        const res = await exec
+          .deleteFrom(OpenApiTableName)
+          .where('_id', '=', normalizedId)
+          .where('team_id', '=', normalizedTeamId)
+          .executeTakeFirst();
+        return Number(res.numDeletedRows ?? 0n);
+      }
     });
   }
 
@@ -815,21 +855,24 @@ export class OceanBaseOpenApiRepository
       return 0;
     }
 
-    return this.runWithTx(tx, executor, (exec) =>
-      this.deleteKeysInBatches({
-        executor: exec,
-        selectBatchIds: async (batchSize) => {
-          const rows = await exec
-            .selectFrom(OpenApiTableName)
-            .select('_id')
-            .where('team_id', '=', normalizedTeamId)
-            .limit(batchSize)
-            .forUpdate()
-            .execute();
-          return rows.map((row) => row._id);
-        }
-      })
-    );
+    return this.runWithTx({
+      tx,
+      executor,
+      fn: (exec) =>
+        this.deleteKeysInBatches({
+          executor: exec,
+          selectBatchIds: async (batchSize) => {
+            const rows = await exec
+              .selectFrom(OpenApiTableName)
+              .select('_id')
+              .where('team_id', '=', normalizedTeamId)
+              .limit(batchSize)
+              .forUpdate()
+              .execute();
+            return rows.map((row) => row._id);
+          }
+        })
+    });
   }
 
   async deleteAppKeysByApps({
@@ -844,26 +887,30 @@ export class OceanBaseOpenApiRepository
       return 0;
     }
 
-    return this.runWithTx(tx, executor, async (exec) => {
-      let deleted = 0;
-      for (const appChunk of this.chunkBatch(validAppIds)) {
-        deleted += await this.deleteKeysInBatches({
-          executor: exec,
-          selectBatchIds: async (batchSize) => {
-            const rows = await exec
-              .selectFrom(OpenApiTableName)
-              .select('_id')
-              .where('team_id', '=', normalizedTeamId)
-              .where('type', '=', ApiKeyTypeEnum.app)
-              .where('app_id', 'in', appChunk)
-              .limit(batchSize)
-              .forUpdate()
-              .execute();
-            return rows.map((row) => row._id);
-          }
-        });
+    return this.runWithTx({
+      tx,
+      executor,
+      fn: async (exec) => {
+        let deleted = 0;
+        for (const appChunk of this.chunkBatch(validAppIds)) {
+          deleted += await this.deleteKeysInBatches({
+            executor: exec,
+            selectBatchIds: async (batchSize) => {
+              const rows = await exec
+                .selectFrom(OpenApiTableName)
+                .select('_id')
+                .where('team_id', '=', normalizedTeamId)
+                .where('type', '=', ApiKeyTypeEnum.app)
+                .where('app_id', 'in', appChunk)
+                .limit(batchSize)
+                .forUpdate()
+                .execute();
+              return rows.map((row) => row._id);
+            }
+          });
+        }
+        return deleted;
       }
-      return deleted;
     });
   }
 
@@ -953,44 +1000,48 @@ export class OceanBaseOpenApiRepository
       return 0;
     }
 
-    return this.runWithTx(tx, executor, async (exec) => {
-      let modified = 0;
-      const batchSize = DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE;
+    return this.runWithTx({
+      tx,
+      executor,
+      fn: async (exec) => {
+        let modified = 0;
+        const batchSize = DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE;
 
-      while (true) {
-        const matched = await exec
-          .selectFrom(OpenApiKeyTagTableName)
-          .innerJoin(
-            OpenApiTableName,
-            `${OpenApiKeyTagTableName}.key_id`,
-            `${OpenApiTableName}._id`
-          )
-          .select(`${OpenApiKeyTagTableName}.key_id as keyId`)
-          .where(`${OpenApiTableName}.team_id`, '=', normalizedTeamId)
-          .where(`${OpenApiTableName}.tmb_id`, '=', normalizedTmbId)
-          .where(`${OpenApiTableName}.type`, '=', ApiKeyTypeEnum.personal)
-          .where(`${OpenApiKeyTagTableName}.tag_id`, '=', normalizedTagId)
-          .limit(batchSize)
-          .forUpdate()
-          .execute();
+        while (true) {
+          const matched = await exec
+            .selectFrom(OpenApiKeyTagTableName)
+            .innerJoin(
+              OpenApiTableName,
+              `${OpenApiKeyTagTableName}.key_id`,
+              `${OpenApiTableName}._id`
+            )
+            .select(`${OpenApiKeyTagTableName}.key_id as keyId`)
+            .where(`${OpenApiTableName}.team_id`, '=', normalizedTeamId)
+            .where(`${OpenApiTableName}.tmb_id`, '=', normalizedTmbId)
+            .where(`${OpenApiTableName}.type`, '=', ApiKeyTypeEnum.personal)
+            .where(`${OpenApiKeyTagTableName}.tag_id`, '=', normalizedTagId)
+            .limit(batchSize)
+            .forUpdate()
+            .execute();
 
-        if (matched.length === 0) {
-          break;
+          if (matched.length === 0) {
+            break;
+          }
+          const keyIds = matched.map((row) => row.keyId);
+          const res = await exec
+            .deleteFrom(OpenApiKeyTagTableName)
+            .where('tag_id', '=', normalizedTagId)
+            .where('key_id', 'in', keyIds)
+            .executeTakeFirst();
+          modified += Number(res.numDeletedRows ?? 0n);
+
+          if (matched.length < batchSize) {
+            break;
+          }
         }
-        const keyIds = matched.map((row) => row.keyId);
-        const res = await exec
-          .deleteFrom(OpenApiKeyTagTableName)
-          .where('tag_id', '=', normalizedTagId)
-          .where('key_id', 'in', keyIds)
-          .executeTakeFirst();
-        modified += Number(res.numDeletedRows ?? 0n);
 
-        if (matched.length < batchSize) {
-          break;
-        }
+        return modified;
       }
-
-      return modified;
     });
   }
 
@@ -1004,30 +1055,34 @@ export class OceanBaseOpenApiRepository
       return 0;
     }
 
-    return this.runWithTx(tx, executor, async (exec) => {
-      let deleted = 0;
-      for (const batch of this.chunkBatch(validPairs)) {
-        deleted += await this.deleteKeysInBatches({
-          executor: exec,
-          selectBatchIds: async (batchSize) => {
-            const rows = await exec
-              .selectFrom(OpenApiTableName)
-              .select('_id')
-              .where((eb) =>
-                eb.or(
-                  batch.map((pair) =>
-                    eb.and([eb('team_id', '=', pair.teamId), eb('tmb_id', '=', pair.tmbId)])
+    return this.runWithTx({
+      tx,
+      executor,
+      fn: async (exec) => {
+        let deleted = 0;
+        for (const batch of this.chunkBatch(validPairs)) {
+          deleted += await this.deleteKeysInBatches({
+            executor: exec,
+            selectBatchIds: async (batchSize) => {
+              const rows = await exec
+                .selectFrom(OpenApiTableName)
+                .select('_id')
+                .where((eb) =>
+                  eb.or(
+                    batch.map((pair) =>
+                      eb.and([eb('team_id', '=', pair.teamId), eb('tmb_id', '=', pair.tmbId)])
+                    )
                   )
                 )
-              )
-              .limit(batchSize)
-              .forUpdate()
-              .execute();
-            return rows.map((row) => row._id);
-          }
-        });
+                .limit(batchSize)
+                .forUpdate()
+                .execute();
+              return rows.map((row) => row._id);
+            }
+          });
+        }
+        return deleted;
       }
-      return deleted;
     });
   }
 

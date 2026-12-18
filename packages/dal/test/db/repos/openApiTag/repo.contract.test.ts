@@ -1,5 +1,6 @@
-import { Types } from 'mongoose';
+import { Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { sql, type Kysely } from 'kysely';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import {
@@ -8,7 +9,8 @@ import {
   DbUniqueConflictError
 } from '@fastgpt/dal/db/errors';
 import { inspectMongoIndexes, syncMongoCollectionIndexes } from '@fastgpt/dal/db/mongo/indexSync';
-import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
+import { DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE } from '@fastgpt/dal/db/oceanbase/base';
+import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
   MongoExplainStatsSchema,
   collectMongoWinningPlanStages,
@@ -26,13 +28,16 @@ import {
   OPEN_API_TAG_NAME_MAX_LENGTH,
   UpdateOpenApiTagWriteSchema
 } from '@fastgpt/dal/db/repos/openApiTag/repo.type';
+import { OPEN_API_TAG_TYPES } from '@fastgpt/global/openapi/support/openapi/tag';
 import {
   OpenApiTagCollectionName,
-  openApiTagMongoCollection
+  openApiTagMongoCollection,
+  type OpenApiTagMongoDoc
 } from '../../../../db/repos/openApiTag/mongo/schema';
 import {
   OPEN_API_TAG_OCEANBASE_DDL,
-  OpenApiTagTableName
+  OpenApiTagTableName,
+  type OpenApiTagDatabase
 } from '../../../../db/repos/openApiTag/oceanbase/table';
 
 describe('OpenApiTagRepository dialect, schema purity & OceanBase L0 SQL behavior', () => {
@@ -1065,6 +1070,129 @@ describe('OpenApiTagRepository dual-engine live contract (MongoDB + OceanBase/Se
           })
         ).toBe(false);
       });
+
+      it('globally re-sorts 501 cross-chunk findByIdsForMember/findExistingIdsForMember results and verifies OceanBase EXPLAIN plans', async () => {
+        const teamId = createEntityId();
+        const tmbId = createEntityId();
+        const total = DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE + 1;
+        const t0 = new Date('2026-12-01T00:00:00.000Z');
+
+        // 批量构造前 500 条跨越单片上限的数据，再通过 repo.create 写入第 501 条(order=-999) 验证全局重排与契约写路径
+        const batchCount = total - 1;
+        const batchIds = Array.from({ length: batchCount }, () => createEntityId());
+        if (ctx.dialect === 'mongo') {
+          const model = getDbRuntime('mongo').bindMongoModel<
+            OpenApiTagMongoDoc,
+            Model<OpenApiTagMongoDoc>
+          >(openApiTagMongoCollection);
+          await model.insertMany(
+            batchIds.map((id, i) => ({
+              _id: new Types.ObjectId(id),
+              teamId: new Types.ObjectId(teamId),
+              tmbId: new Types.ObjectId(tmbId),
+              name: `Tag-${i}`,
+              normalizedName: `tag-${i}`,
+              type: OPEN_API_TAG_TYPES[0],
+              order: 100 + i,
+              createTime: t0,
+              updateTime: t0
+            }))
+          );
+        } else {
+          const obDb = getDbRuntime('oceanbase').getOceanBaseExecutorResolver()({
+            datasource: 'main'
+          }) as Kysely<OpenApiTagDatabase>;
+          await obDb
+            .insertInto(OpenApiTagTableName)
+            .values(
+              batchIds.map((id, i) => ({
+                _id: id,
+                team_id: teamId,
+                tmb_id: tmbId,
+                name: `Tag-${i}`,
+                normalized_name: `tag-${i}`,
+                type: OPEN_API_TAG_TYPES[0],
+                order: 100 + i,
+                create_time: t0,
+                update_time: t0
+              }))
+            )
+            .execute();
+        }
+
+        const lastRow = await repo.create({
+          data: {
+            teamId,
+            tmbId,
+            name: `Tag-${total - 1}`,
+            normalizedName: `tag-${total - 1}`,
+            order: -999,
+            createTime: t0,
+            updateTime: t0
+          }
+        });
+        const createdIds = [...batchIds, lastRow._id];
+
+        const chunk2LowestOrderId = createdIds[total - 1]!;
+        const byIds = await repo.findByIdsForMember({
+          teamId,
+          tmbId,
+          tagIds: createdIds
+        });
+        expect(byIds).toHaveLength(total);
+        expect(byIds[0]?._id).toBe(chunk2LowestOrderId);
+        expect(byIds[0]?.order).toBe(-999);
+        expect(byIds[1]?.order).toBe(100);
+        expect(byIds[total - 1]?.order).toBe(100 + total - 2);
+
+        const existingIds = await repo.findExistingIdsForMember({
+          teamId,
+          tmbId,
+          tagIds: [...createdIds].reverse()
+        });
+        expect(existingIds).toEqual([...createdIds].sort());
+
+        if (ctx.dialect === 'oceanbase') {
+          const obDb = getDbRuntime('oceanbase').getOceanBaseExecutorResolver()({
+            datasource: 'main'
+          }) as Kysely<OpenApiTagDatabase>;
+          const explainTeamId = createEntityId();
+          const explainTmbId = createEntityId();
+          await repo.create({
+            data: {
+              teamId: explainTeamId,
+              tmbId: explainTmbId,
+              name: 'Explain Tag',
+              normalizedName: 'explain tag',
+              order: 1,
+              createTime: t0,
+              updateTime: t0
+            }
+          });
+          const memberOrderExplain = await sql
+            .raw<Record<string, unknown>>(
+              `EXPLAIN SELECT _id, team_id, tmb_id, name, normalized_name, type, \`order\`, create_time, update_time
+               FROM openapi_tags
+               WHERE team_id = '${explainTeamId}' AND tmb_id = '${explainTmbId}'
+               ORDER BY sort_order ASC, create_time ASC, _id ASC`
+            )
+            .execute(obDb);
+          const memberPlanText = JSON.stringify(memberOrderExplain.rows);
+          expect(memberPlanText).toContain('fg_oat_member_order');
+          expect(memberPlanText).not.toContain('TABLE FULL SCAN');
+
+          const existsExplain = await sql
+            .raw<Record<string, unknown>>(
+              `EXPLAIN SELECT _id FROM openapi_tags
+               WHERE team_id = '${explainTeamId}' AND tmb_id = '${explainTmbId}' AND normalized_name = 'explain tag'
+               LIMIT 1`
+            )
+            .execute(obDb);
+          const existsPlanText = JSON.stringify(existsExplain.rows);
+          expect(existsPlanText).toContain('fg_oat_member_norm');
+          expect(existsPlanText).not.toContain('TABLE FULL SCAN');
+        }
+      }, 60_000);
     });
   }
 });

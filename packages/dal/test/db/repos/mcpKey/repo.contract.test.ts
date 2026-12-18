@@ -22,12 +22,13 @@ import {
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
 import { McpKeyReadSchema } from '@fastgpt/dal/db/repos/mcpKey/repo.type';
+import { DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE } from '@fastgpt/dal/db/oceanbase/base';
 import {
   McpKeyCollectionName,
   mcpKeyMongoCollection,
   type McpKeyMongoDoc
 } from '../../../../db/repos/mcpKey/mongo/schema';
-import type { Kysely } from 'kysely';
+import { sql, type Kysely } from 'kysely';
 import {
   MCP_KEY_APP_OCEANBASE_DDL,
   MCP_KEY_OCEANBASE_DDL,
@@ -59,6 +60,25 @@ describe('McpKeyRepository dialect, schema purity & OceanBase L0 SQL behavior', 
       if (q.sql.includes('from `mcp_keys`') && q.sql.includes('for update')) {
         return { rows: [{ _id: keyId }] };
       }
+      if (q.sql.includes('left join `mcp_key_apps`')) {
+        return {
+          rows: [
+            {
+              _id: keyId,
+              name: 'OB Mock MCP',
+              key: 'ob-mock-mcp-key',
+              team_id: teamId,
+              tmb_id: tmbId,
+              auth_proxy: 0,
+              app_row_id: createEntityId(),
+              app_id: appId,
+              app_name: null,
+              tool_name: 'tool_1',
+              description: 'desc'
+            }
+          ]
+        };
+      }
       if (q.sql.startsWith('delete from')) {
         return { rows: [], numAffectedRows: 1n };
       }
@@ -87,8 +107,22 @@ describe('McpKeyRepository dialect, schema purity & OceanBase L0 SQL behavior', 
     expect(queries.some((q) => q.sql.includes('insert into `mcp_keys`'))).toBe(true);
     expect(queries.some((q) => q.sql.includes('insert into `mcp_key_apps`'))).toBe(true);
 
+    const beforeReadCount = queries.length;
+    const byId = await repo.findById({ id: keyId });
+    expect(byId?.apps).toHaveLength(1);
+    expect(queries.length - beforeReadCount).toBe(1);
+
+    const byKey = await repo.findByKey({ key: 'ob-mock-mcp-key' });
+    expect(byKey?.apps).toHaveLength(1);
+    expect(queries.length - beforeReadCount).toBe(2);
+
+    const scoped = await repo.listByScope({ teamId });
+    expect(scoped).toHaveLength(1);
+    expect(queries.length - beforeReadCount).toBe(3);
+
     expect(await repo.removeAppsFromTeam({ teamId, appIds: [appId] })).toBe(1);
     expect(queries.some((q) => q.sql.includes('delete from `mcp_key_apps`'))).toBe(true);
+    expect(queries.every((q) => !q.sql.toLowerCase().includes('select *'))).toBe(true);
 
     // 非法 ID / 空数组短路路径在 line-1 仍必须拒绝跨方言或 log 数据源会话
     const mongoSession = createManagedDbSession({
@@ -952,6 +986,191 @@ describe('McpKeyRepository dual-engine live contract (MongoDB + OceanBase/SeekDB
           { appId: appId2, appName: undefined, toolName: 't2', description: 'd2' }
         ]);
       });
+
+      it('aligns updateById modifiedCount parity, 501-app cross-chunk removal count, findByKey snapshot consistency, and OceanBase EXPLAIN', async () => {
+        const teamId = createEntityId();
+        const tmbId = createEntityId();
+        const app1 = createEntityId();
+        const app2 = createEntityId();
+        const initialApps = [{ appId: app1, toolName: 'tool_one', description: 'desc one' }];
+
+        const nonEmptyKey = await repo.create({
+          data: {
+            name: 'Count Parity Key',
+            key: 'count-parity-key',
+            teamId,
+            tmbId,
+            apps: initialApps
+          }
+        });
+
+        // 1) 原样重提非空 apps：Mongo 会重新生成子文档 _id 实测 modifiedCount=1，OB 保持 1:1 等价
+        expect(
+          await repo.updateById({
+            id: nonEmptyKey._id,
+            teamId,
+            data: { apps: initialApps }
+          })
+        ).toEqual({ matchedCount: 1, modifiedCount: 1 });
+
+        // 2) 非空 -> [] -> []：首次清空返回 1，再次清空返回 0；纯标量同值返回 0，改值返回 1
+        expect(
+          await repo.updateById({
+            id: nonEmptyKey._id,
+            teamId,
+            data: { apps: [] }
+          })
+        ).toEqual({ matchedCount: 1, modifiedCount: 1 });
+        expect(
+          await repo.updateById({
+            id: nonEmptyKey._id,
+            teamId,
+            data: { apps: [] }
+          })
+        ).toEqual({ matchedCount: 1, modifiedCount: 0 });
+        expect(
+          await repo.updateById({
+            id: nonEmptyKey._id,
+            teamId,
+            data: { name: 'Count Parity Key' }
+          })
+        ).toEqual({ matchedCount: 1, modifiedCount: 0 });
+        expect(
+          await repo.updateById({
+            id: nonEmptyKey._id,
+            teamId,
+            data: { name: 'Count Parity Key Updated' }
+          })
+        ).toEqual({ matchedCount: 1, modifiedCount: 1 });
+
+        // 3) 501 个 appIds 首尾同时命中同一 MCP Key（分片 1 与分片 2）仍仅返回 1（对齐 Mongo 单次 updateMany）
+        const crossChunkAppIds = [
+          app1,
+          ...Array.from({ length: DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE - 1 }, () =>
+            createEntityId()
+          ),
+          app2
+        ];
+        const multiAppKey = await repo.create({
+          data: {
+            name: 'Cross Chunk Remove Key',
+            key: 'cross-chunk-remove-key',
+            teamId,
+            tmbId,
+            apps: [
+              { appId: app1, toolName: 't1', description: 'd1' },
+              { appId: app2, toolName: 't2', description: 'd2' }
+            ]
+          }
+        });
+        expect(
+          await repo.removeAppsFromTeam({
+            teamId,
+            appIds: crossChunkAppIds
+          })
+        ).toBe(1);
+        expect((await repo.findById({ id: multiAppKey._id }))?.apps).toEqual([]);
+
+        // 4) findByKey 无外部 tx 并发 updateById（同时更改 name 与 apps）：绝不读到旧名+新应用的撕裂快照
+        const raceKeyStr = 'race-snapshot-mcp-key';
+        const raceKey = await repo.create({
+          data: {
+            name: 'State-A',
+            key: raceKeyStr,
+            teamId,
+            tmbId,
+            apps: [{ appId: app1, toolName: 'tool-A', description: 'desc-A' }]
+          }
+        });
+
+        const writer = (async () => {
+          for (let i = 0; i < 10; i += 1) {
+            const state = i % 2 === 0 ? 'B' : 'A';
+            await repo.updateById({
+              id: raceKey._id,
+              teamId,
+              data: {
+                name: `State-${state}`,
+                apps: [{ appId: app1, toolName: `tool-${state}`, description: `desc-${state}` }]
+              }
+            });
+          }
+        })();
+        const reader = (async () => {
+          for (let i = 0; i < 20; i += 1) {
+            const doc = await repo.findByKey({ key: raceKeyStr });
+            if (doc !== null) {
+              const suffix = doc.name.slice('State-'.length);
+              expect(doc.apps[0]?.toolName).toBe(`tool-${suffix}`);
+              expect(doc.apps[0]?.description).toBe(`desc-${suffix}`);
+            }
+          }
+        })();
+        await Promise.all([writer, reader]);
+
+        if (ctx.dialect === 'oceanbase') {
+          const obDb = getDbRuntime('oceanbase').getOceanBaseExecutorResolver()({
+            datasource: 'main'
+          }) as Kysely<McpKeyDatabase>;
+          const noiseParents = Array.from({ length: 120 }, (_, i) => ({
+            _id: createEntityId(),
+            name: `Noise-${i}`,
+            key: `noise-mcp-key-${i}`,
+            team_id: createEntityId(),
+            tmb_id: createEntityId(),
+            auth_proxy: 0
+          }));
+          await obDb.insertInto(McpKeyTableName).values(noiseParents).execute();
+          await obDb
+            .insertInto(McpKeyAppTableName)
+            .values(
+              noiseParents.map((parent) => ({
+                _id: createEntityId(),
+                mcp_key_id: parent._id,
+                app_id: createEntityId(),
+                seq: 0,
+                app_name: null,
+                tool_name: 'n',
+                description: 'd'
+              }))
+            )
+            .execute();
+
+          const byKeyExplain = await sql
+            .raw<Record<string, unknown>>(
+              `EXPLAIN SELECT mcp_keys._id, mcp_keys.name, mcp_key_apps.tool_name
+               FROM mcp_keys
+               LEFT JOIN mcp_key_apps ON mcp_key_apps.mcp_key_id = mcp_keys._id
+               WHERE mcp_keys.\`key\` = '${raceKeyStr}'
+               ORDER BY mcp_key_apps.seq ASC, mcp_key_apps._id ASC`
+            )
+            .execute(obDb);
+          const byKeyPlanText = JSON.stringify(byKeyExplain.rows);
+          expect(byKeyPlanText).toContain('fg_mcp_keys_key');
+
+          const childExplain = await sql
+            .raw<Record<string, unknown>>(
+              `EXPLAIN SELECT _id, mcp_key_id, app_id, seq, tool_name
+               FROM mcp_key_apps
+               WHERE mcp_key_id = '${raceKey._id}'
+               ORDER BY seq ASC, _id ASC`
+            )
+            .execute(obDb);
+          const childPlanText = JSON.stringify(childExplain.rows);
+          expect(childPlanText).toContain('fg_mka_key_seq');
+          expect(childPlanText).not.toContain('TABLE FULL SCAN');
+
+          const scopeExplain = await sql
+            .raw<Record<string, unknown>>(
+              `EXPLAIN SELECT _id, name
+               FROM mcp_keys
+               WHERE team_id = '${teamId}' AND tmb_id = '${tmbId}'
+               ORDER BY _id DESC`
+            )
+            .execute(obDb);
+          expect(JSON.stringify(scopeExplain.rows)).toContain('fg_mcp_keys_team_tmb_id');
+        }
+      }, 60_000);
     });
   }
 });
