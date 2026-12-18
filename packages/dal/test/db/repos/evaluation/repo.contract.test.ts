@@ -4,14 +4,14 @@ import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbRecordCorruptedError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
 import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
-import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
+import { getOceanBaseExecutor } from '@fastgpt/dal/db/oceanbase/base';
+import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
-  assertPhase1APureOceanBaseFailClosed,
   captureAndExplainMongoQuery,
   createContractBackends,
+  createMockOceanBaseKysely,
   createMongoTestHarness,
-  runPhase1AHybridVerification,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
@@ -22,67 +22,115 @@ import {
   evaluationMongoCollection,
   type EvaluationMongoDoc
 } from '../../../../db/repos/evaluation/mongo/schema';
+import {
+  EVALUATION_OCEANBASE_DDL,
+  EvaluationTableName,
+  type EvaluationDatabase
+} from '../../../../db/repos/evaluation/oceanbase/table';
 
-describe('EvaluationRepository Phase 1A dialect, schema purity & contract guards', () => {
+describe('EvaluationRepository OceanBase DDL, L0 SQL & dialect registration', () => {
   afterEach(async () => {
     await closeDbRuntime();
   });
 
-  it('fails closed with DbConfigurationError under pure oceanbase dialect without fallbackMongo across all methods', async () => {
-    const repo = injectRepo(EvaluationRepoToken);
-    const id = createEntityId();
-
-    await assertPhase1APureOceanBaseFailClosed({
-      invocations: [
-        () =>
-          repo.create({
-            teamId: id,
-            tmbId: id,
-            appId: id,
-            usageId: id,
-            name: 'Fail-closed eval'
-          }),
-        () => repo.findById({ id }),
-        () => repo.findAuthByIdAndTeamId({ id, teamId: id }),
-        () => repo.findPage({ teamId: id }),
-        () => repo.hasRunningByTeamId({ teamId: id }),
-        () => repo.findPendingDispatchByTeamId({ teamId: id }),
-        () => repo.markDispatched({ id }),
-        () => repo.findPausedIdsByTeamId({ teamId: id, errorMessage: 'Points missing' }),
-        () => repo.findIdsByTeamAndAppIds({ teamId: id, appIds: [id] }),
-        () => repo.findIdsBatchByTeamId({ teamId: id }),
-        () => repo.setErrorMessage({ id, errorMessage: 'Paused' }),
-        () => repo.clearErrorMessage({ id }),
-        () => repo.complete({ id, score: 0.9 }),
-        () => repo.deleteById({ id }),
-        () => repo.deleteByTeamId({ teamId: id })
-      ],
-      expectedMessagePattern: /EvaluationRepository/
-    });
+  it('declares native OceanBase utf8mb4_bin DDL with DATETIME(3), TINYINT(1) and fg_ indexes', () => {
+    expect(EVALUATION_OCEANBASE_DDL).toContain('CREATE TABLE IF NOT EXISTS `evals`');
+    expect(EVALUATION_OCEANBASE_DDL).toContain('`_id` VARCHAR(24) NOT NULL');
+    expect(EVALUATION_OCEANBASE_DDL).toContain('`dispatch_pending` TINYINT(1) NULL');
+    expect(EVALUATION_OCEANBASE_DDL).toContain(
+      'KEY `fg_evals_team_create_id` (`team_id`, `create_time`, `_id`)'
+    );
+    expect(EVALUATION_OCEANBASE_DDL).toContain(
+      'KEY `fg_evals_team_tmb_create_id` (`team_id`, `tmb_id`, `create_time`, `_id`)'
+    );
+    expect(EVALUATION_OCEANBASE_DDL).toContain('KEY `fg_evals_team_id` (`team_id`, `_id`)');
+    expect(EVALUATION_OCEANBASE_DDL).toContain('DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;');
   });
 
-  it('registers only mongo backend in Phase 1A even when FASTGPT_TEST_REQUIRED_OCEANBASE=1', () => {
+  it('compiles OceanBase Kysely queries and maps TINYINT(1) boolean & SQL NULLs without Docker', async () => {
+    const id = createEntityId();
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    const appId = createEntityId();
+    const usageId = createEntityId();
+    const createTime = new Date('2026-05-01T10:00:00.000Z');
+
+    const { db, queries } = createMockOceanBaseKysely(() => ({
+      rows: [
+        {
+          _id: id,
+          team_id: teamId,
+          tmb_id: tmbId,
+          app_id: appId,
+          usage_id: usageId,
+          eval_model_id: null,
+          eval_model: null,
+          name: 'Mock Eval',
+          create_time: createTime,
+          finish_time: null,
+          score: null,
+          error_message: null,
+          dispatch_pending: 1,
+          dispatch_digest: 'd-1'
+        }
+      ]
+    }));
+
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => db
+    });
+
+    const repo = injectRepo(EvaluationRepoToken);
+    expect(await repo.findById({ id: id.toUpperCase() })).toEqual({
+      _id: id,
+      teamId,
+      tmbId,
+      appId,
+      usageId,
+      name: 'Mock Eval',
+      createTime,
+      dispatchPending: true,
+      dispatchDigest: 'd-1'
+    });
+    expect(queries[0]?.sql).toContain('`evals`');
+    expect(queries[0]?.parameters).toEqual([id, 1]);
+  });
+
+  it('registers both mongo and oceanbase backends when oceanBaseTables and oceanBaseDdls are configured', () => {
     const backends = createContractBackends({
       mongoCollections: [evaluationMongoCollection],
+      oceanBaseTables: [EvaluationTableName],
+      oceanBaseDdls: [EVALUATION_OCEANBASE_DDL],
       env: {
         FASTGPT_TEST_OCEANBASE_URI: 'mysql://root@127.0.0.1:2881/test',
         FASTGPT_TEST_REQUIRED_OCEANBASE: '1'
       }
     });
 
-    expect(backends.map((entry) => entry.name)).toEqual(['mongo']);
+    expect(backends.map((entry) => entry.name)).toEqual(['mongo', 'oceanbase']);
   });
 });
 
-describe('EvaluationRepository live contract (Phase 1A MongoDB)', () => {
+describe('EvaluationRepository dual-engine live contract (MongoDB + optional OceanBase/SeekDB)', () => {
   const backends = createContractBackends({
-    mongoCollections: [evaluationMongoCollection]
+    mongoCollections: [evaluationMongoCollection],
+    oceanBaseTables: [EvaluationTableName],
+    oceanBaseDdls: [EVALUATION_OCEANBASE_DDL]
   });
 
   for (const backend of backends) {
     describe(`[${backend.name}]`, () => {
       let ctx!: ContractBackendContext;
       const repo = injectRepo(EvaluationRepoToken);
+
+      const getMongoModel = () =>
+        getDbRuntime().bindMongoModel<EvaluationMongoDoc, Model<EvaluationMongoDoc>>(
+          evaluationMongoCollection
+        );
+
+      const getObExecutor = () => getOceanBaseExecutor<EvaluationDatabase>();
 
       beforeAll(async () => {
         ctx = await backend.setup();
@@ -104,9 +152,6 @@ describe('EvaluationRepository live contract (Phase 1A MongoDB)', () => {
         const appId1 = createEntityId();
         const appId2 = createEntityId();
         const usageId = createEntityId();
-        const model = getDbRuntime().bindMongoModel<EvaluationMongoDoc, Model<EvaluationMongoDoc>>(
-          evaluationMongoCollection
-        );
 
         // 1. 非法 ID 与空数组早退守卫
         expect(await repo.findById({ id: 'bad-id' })).toBeNull();
@@ -203,15 +248,28 @@ describe('EvaluationRepository live contract (Phase 1A MongoDB)', () => {
           })
         ).rejects.toBeInstanceOf(DbUniqueConflictError);
 
-        const rawDoc = await model.collection.findOne({ _id: new Types.ObjectId(preassignedId) });
-        expect(rawDoc).not.toBeNull();
-        expect(rawDoc?._id).toBeInstanceOf(Types.ObjectId);
-        expect(rawDoc?.teamId).toBeInstanceOf(Types.ObjectId);
-        expect(rawDoc?.tmbId).toBeInstanceOf(Types.ObjectId);
-        expect(rawDoc?.appId).toBeInstanceOf(Types.ObjectId);
-        expect(rawDoc?.usageId).toBeInstanceOf(Types.ObjectId);
-        expect(rawDoc?.createTime).toBeInstanceOf(Date);
-        expect(Object.hasOwn(rawDoc ?? {}, '__v')).toBe(false);
+        if (ctx.dialect === 'mongo') {
+          const rawDoc = await getMongoModel().collection.findOne({
+            _id: new Types.ObjectId(preassignedId)
+          });
+          expect(rawDoc).not.toBeNull();
+          expect(rawDoc?._id).toBeInstanceOf(Types.ObjectId);
+          expect(rawDoc?.teamId).toBeInstanceOf(Types.ObjectId);
+          expect(rawDoc?.tmbId).toBeInstanceOf(Types.ObjectId);
+          expect(rawDoc?.appId).toBeInstanceOf(Types.ObjectId);
+          expect(rawDoc?.usageId).toBeInstanceOf(Types.ObjectId);
+          expect(rawDoc?.createTime).toBeInstanceOf(Date);
+          expect(Object.hasOwn(rawDoc ?? {}, '__v')).toBe(false);
+        } else {
+          const rawRow = await getObExecutor()
+            .selectFrom(EvaluationTableName)
+            .selectAll()
+            .where('_id', '=', preassignedId)
+            .executeTakeFirst();
+          expect(rawRow?._id).toBe(preassignedId);
+          expect(rawRow?.team_id).toBe(teamId1);
+          expect(rawRow?.create_time).toBeInstanceOf(Date);
+        }
 
         // 4. findAuthByIdAndTeamId 跨团队隔离与窄投影
         const authDoc = await repo.findAuthByIdAndTeamId({
@@ -286,6 +344,29 @@ describe('EvaluationRepository live contract (Phase 1A MongoDB)', () => {
         expect(pageRegexSafe.total).toBe(1);
         expect(pageRegexSafe.list[0]?._id).toBe(eval1._id);
 
+        // SQL LIKE 通配符转义与大小写不敏感匹配：确保 % / _ / ! 仅作字面子串匹配
+        const wildcardTeamId = createEntityId();
+        await repo.create({
+          teamId: wildcardTeamId,
+          tmbId: tmbId1,
+          appId: appId1,
+          usageId,
+          name: 'Eval 100%_! Special'
+        });
+        await repo.create({
+          teamId: wildcardTeamId,
+          tmbId: tmbId1,
+          appId: appId1,
+          usageId,
+          name: 'Eval 100ab! Normal'
+        });
+        const pageWildcard = await repo.findPage({
+          teamId: wildcardTeamId,
+          searchKey: '100%_!'
+        });
+        expect(pageWildcard.total).toBe(1);
+        expect(pageWildcard.list[0]?.name).toBe('Eval 100%_! Special');
+
         // 6. 运行中检查、暂停恢复与 $unset 清理 errorMessage、完成状态更新
         expect(await repo.hasRunningByTeamId({ teamId: teamId1 })).toBe(true);
         expect(await repo.setErrorMessage({ id: eval1._id, errorMessage: 'LackOfPoints' })).toBe(
@@ -307,8 +388,19 @@ describe('EvaluationRepository live contract (Phase 1A MongoDB)', () => {
         ).toEqual([eval1._id]);
 
         expect(await repo.clearErrorMessage({ id: eval1._id })).toBe(true);
-        const clearedRaw = await model.collection.findOne({ _id: new Types.ObjectId(eval1._id) });
-        expect(Object.hasOwn(clearedRaw ?? {}, 'errorMessage')).toBe(false);
+        if (ctx.dialect === 'mongo') {
+          const clearedRaw = await getMongoModel().collection.findOne({
+            _id: new Types.ObjectId(eval1._id)
+          });
+          expect(Object.hasOwn(clearedRaw ?? {}, 'errorMessage')).toBe(false);
+        } else {
+          const clearedRaw = await getObExecutor()
+            .selectFrom(EvaluationTableName)
+            .selectAll()
+            .where('_id', '=', eval1._id)
+            .executeTakeFirst();
+          expect(clearedRaw?.error_message).toBeNull();
+        }
         expect((await repo.findById({ id: eval1._id }))?.errorMessage).toBeUndefined();
 
         const finishTime = new Date('2026-05-03T00:00:00.000Z');
@@ -367,11 +459,21 @@ describe('EvaluationRepository live contract (Phase 1A MongoDB)', () => {
         expect(await repo.markDispatched({ id: pendingEval._id })).toBe(true);
         expect(await repo.markDispatched({ id: pendingEval._id })).toBe(false);
         expect(await repo.findPendingDispatchByTeamId({ teamId: teamId1 })).toBeNull();
-        const pendingRaw = await model.collection.findOne({
-          _id: new Types.ObjectId(pendingEval._id)
-        });
-        expect(Object.hasOwn(pendingRaw ?? {}, 'dispatchPending')).toBe(false);
-        expect(Object.hasOwn(pendingRaw ?? {}, 'dispatchDigest')).toBe(false);
+        if (ctx.dialect === 'mongo') {
+          const pendingRaw = await getMongoModel().collection.findOne({
+            _id: new Types.ObjectId(pendingEval._id)
+          });
+          expect(Object.hasOwn(pendingRaw ?? {}, 'dispatchPending')).toBe(false);
+          expect(Object.hasOwn(pendingRaw ?? {}, 'dispatchDigest')).toBe(false);
+        } else {
+          const pendingRaw = await getObExecutor()
+            .selectFrom(EvaluationTableName)
+            .selectAll()
+            .where('_id', '=', pendingEval._id)
+            .executeTakeFirst();
+          expect(pendingRaw?.dispatch_pending).toBeNull();
+          expect(pendingRaw?.dispatch_digest).toBeNull();
+        }
       });
 
       it('normalizes legacy null/missing optional fields and skips corrupted rows in list queries', async () => {
@@ -383,44 +485,87 @@ describe('EvaluationRepository live contract (Phase 1A MongoDB)', () => {
         const nullsId = createEntityId();
         const corruptedId = createEntityId();
         const createTime = new Date('2026-04-01T00:00:00.000Z');
-        const model = getDbRuntime().bindMongoModel<EvaluationMongoDoc, Model<EvaluationMongoDoc>>(
-          evaluationMongoCollection
-        );
 
-        await model.collection.insertMany([
-          {
-            _id: new Types.ObjectId(minimalId),
-            teamId: new Types.ObjectId(teamId),
-            tmbId: new Types.ObjectId(tmbId),
-            appId: new Types.ObjectId(appId),
-            usageId: new Types.ObjectId(usageId),
-            name: 'Minimal legacy eval',
-            createTime
-          },
-          {
-            _id: new Types.ObjectId(nullsId),
-            teamId: new Types.ObjectId(teamId),
-            tmbId: new Types.ObjectId(tmbId),
-            appId: new Types.ObjectId(appId),
-            usageId: new Types.ObjectId(usageId),
-            evalModelId: null,
-            evalModel: null,
-            finishTime: null,
-            score: null,
-            errorMessage: null,
-            name: 'Nulls legacy eval',
-            createTime
-          },
-          {
-            _id: new Types.ObjectId(corruptedId),
-            teamId: new Types.ObjectId(teamId),
-            tmbId: new Types.ObjectId(tmbId),
-            appId: 'not-an-object-id',
-            usageId: new Types.ObjectId(usageId),
-            name: 'Corrupted eval',
-            createTime
-          }
-        ]);
+        if (ctx.dialect === 'mongo') {
+          await getMongoModel().collection.insertMany([
+            {
+              _id: new Types.ObjectId(minimalId),
+              teamId: new Types.ObjectId(teamId),
+              tmbId: new Types.ObjectId(tmbId),
+              appId: new Types.ObjectId(appId),
+              usageId: new Types.ObjectId(usageId),
+              name: 'Minimal legacy eval',
+              createTime
+            },
+            {
+              _id: new Types.ObjectId(nullsId),
+              teamId: new Types.ObjectId(teamId),
+              tmbId: new Types.ObjectId(tmbId),
+              appId: new Types.ObjectId(appId),
+              usageId: new Types.ObjectId(usageId),
+              evalModelId: null,
+              evalModel: null,
+              finishTime: null,
+              score: null,
+              errorMessage: null,
+              name: 'Nulls legacy eval',
+              createTime
+            },
+            {
+              _id: new Types.ObjectId(corruptedId),
+              teamId: new Types.ObjectId(teamId),
+              tmbId: new Types.ObjectId(tmbId),
+              appId: 'not-an-object-id',
+              usageId: new Types.ObjectId(usageId),
+              name: 'Corrupted eval',
+              createTime
+            }
+          ]);
+        } else {
+          await ctx.insertRawRow({
+            table: EvaluationTableName,
+            row: {
+              _id: minimalId,
+              team_id: teamId,
+              tmb_id: tmbId,
+              app_id: appId,
+              usage_id: usageId,
+              name: 'Minimal legacy eval',
+              create_time: createTime
+            }
+          });
+          await ctx.insertRawRow({
+            table: EvaluationTableName,
+            row: {
+              _id: nullsId,
+              team_id: teamId,
+              tmb_id: tmbId,
+              app_id: appId,
+              usage_id: usageId,
+              eval_model_id: null,
+              eval_model: null,
+              finish_time: null,
+              score: null,
+              error_message: null,
+              dispatch_pending: null,
+              dispatch_digest: null,
+              name: 'Nulls legacy eval',
+              create_time: createTime
+            }
+          });
+          await ctx.insertRawRow({
+            table: EvaluationTableName,
+            row: {
+              _id: corruptedId,
+              team_id: teamId,
+              tmb_id: tmbId,
+              app_id: 'not-an-object-id',
+              usage_id: usageId,
+              name: 'Corrupted eval',
+              create_time: createTime
+            }
+          });
+        }
 
         const nullsRead = await repo.findById({ id: nullsId });
         expect(nullsRead).toEqual({
@@ -442,34 +587,34 @@ describe('EvaluationRepository live contract (Phase 1A MongoDB)', () => {
         expect(page.list.map((item) => item._id).sort()).toEqual([minimalId, nullsId].sort());
       });
 
-      it('commits with afterCommit, supports ordinary ClientSession, and rolls back active tx writes', async () => {
+      it('commits with afterCommit, supports ordinary ClientSession, rolls back active tx writes, and rejects foreign-dialect/log DbSessions', async () => {
         const teamId = createEntityId();
         const tmbId = createEntityId();
         const appId = createEntityId();
         const usageId = createEntityId();
-        const model = getDbRuntime().bindMongoModel<EvaluationMongoDoc, Model<EvaluationMongoDoc>>(
-          evaluationMongoCollection
-        );
 
-        // 1. 普通非事务 ClientSession 透传
-        const plainSession = await model.db.startSession();
-        try {
-          const { session: nonTxSession } = createManagedDbSession({
-            dialect: 'mongo',
-            datasource: 'main',
-            nativeTx: plainSession
-          });
-          const created = await repo.create({
-            teamId,
-            tmbId,
-            appId,
-            usageId,
-            name: 'Plain session eval',
-            tx: nonTxSession
-          });
-          expect(await repo.findById({ id: created._id, tx: nonTxSession })).toEqual(created);
-        } finally {
-          await plainSession.endSession();
+        // 1. MongoDB 普通非事务 ClientSession 透传
+        if (ctx.dialect === 'mongo') {
+          const model = getMongoModel();
+          const plainSession = await model.db.startSession();
+          try {
+            const { session: nonTxSession } = createManagedDbSession({
+              dialect: 'mongo',
+              datasource: 'main',
+              nativeTx: plainSession
+            });
+            const created = await repo.create({
+              teamId,
+              tmbId,
+              appId,
+              usageId,
+              name: 'Plain session eval',
+              tx: nonTxSession
+            });
+            expect(await repo.findById({ id: created._id, tx: nonTxSession })).toEqual(created);
+          } finally {
+            await plainSession.endSession();
+          }
         }
 
         // 2. 活跃事务提交、afterCommit 与读己之写
@@ -488,7 +633,7 @@ describe('EvaluationRepository live contract (Phase 1A MongoDB)', () => {
             tx,
             useReadReplica: true
           });
-          expect(inTxPage.total).toBe(2);
+          expect(inTxPage.total).toBe(ctx.dialect === 'mongo' ? 2 : 1);
           expect(inTxPage.list.some((item) => item._id === created._id)).toBe(true);
           tx.afterCommit(() => {
             events.push(`committed:${created._id}`);
@@ -524,12 +669,73 @@ describe('EvaluationRepository live contract (Phase 1A MongoDB)', () => {
         const reloaded = await repo.findById({ id: committedEval._id, useReadReplica: true });
         expect(reloaded?.name).toBe('Committed tx eval');
         expect(reloaded?.errorMessage).toBeUndefined();
+
+        // 4. Phase 1B 双引擎外方言及 log 数据源 DbSession fail-closed 拒绝
+        const foreignManaged = createManagedDbSession({
+          dialect: ctx.dialect === 'mongo' ? 'oceanbase' : 'mongo',
+          datasource: 'main',
+          nativeTx: { foreignDialect: true }
+        });
+        const logManaged = createManagedDbSession({
+          dialect: ctx.dialect,
+          datasource: 'log',
+          nativeTx: { foreignDatasource: true }
+        });
+        try {
+          const dummyId = createEntityId();
+          for (const badTx of [foreignManaged.session, logManaged.session]) {
+            const pattern =
+              badTx === foreignManaged.session
+                ? /DbSession dialect mismatch/i
+                : /datasource mismatch/i;
+            await expect(
+              repo.create({ teamId, tmbId, appId, usageId, name: 'x', tx: badTx })
+            ).rejects.toThrow(pattern);
+            await expect(repo.findById({ id: 'bad-id', tx: badTx })).rejects.toThrow(pattern);
+            await expect(
+              repo.findAuthByIdAndTeamId({ id: 'bad-id', teamId, tx: badTx })
+            ).rejects.toThrow(pattern);
+            await expect(repo.findPage({ teamId: 'bad-id', tx: badTx })).rejects.toThrow(pattern);
+            await expect(repo.hasRunningByTeamId({ teamId: 'bad-id', tx: badTx })).rejects.toThrow(
+              pattern
+            );
+            await expect(
+              repo.findPendingDispatchByTeamId({ teamId: 'bad-id', tx: badTx })
+            ).rejects.toThrow(pattern);
+            await expect(repo.markDispatched({ id: 'bad-id', tx: badTx })).rejects.toThrow(pattern);
+            await expect(
+              repo.findPausedIdsByTeamId({ teamId: 'bad-id', errorMessage: 'e', tx: badTx })
+            ).rejects.toThrow(pattern);
+            await expect(
+              repo.findIdsByTeamAndAppIds({ teamId: 'bad-id', appIds: [], tx: badTx })
+            ).rejects.toThrow(pattern);
+            await expect(
+              repo.findIdsBatchByTeamId({ teamId: 'bad-id', tx: badTx })
+            ).rejects.toThrow(pattern);
+            await expect(
+              repo.setErrorMessage({ id: dummyId, errorMessage: 'e', tx: badTx })
+            ).rejects.toThrow(pattern);
+            await expect(repo.clearErrorMessage({ id: 'bad-id', tx: badTx })).rejects.toThrow(
+              pattern
+            );
+            await expect(repo.complete({ id: dummyId, score: 1, tx: badTx })).rejects.toThrow(
+              pattern
+            );
+            await expect(repo.deleteById({ id: 'bad-id', tx: badTx })).rejects.toThrow(pattern);
+            await expect(repo.deleteByTeamId({ teamId: 'bad-id', tx: badTx })).rejects.toThrow(
+              pattern
+            );
+          }
+        } finally {
+          await foreignManaged.dispose();
+          await logManaged.dispose();
+        }
       });
     });
   }
 });
 
-describe('EvaluationRepository MongoDB legacy upgrade, bidirectional compat, explain & hybrid mode', () => {
+describe('EvaluationRepository MongoDB legacy upgrade, bidirectional compat & explain', () => {
   afterEach(async () => {
     await closeDbRuntime();
   });
@@ -727,124 +933,5 @@ describe('EvaluationRepository MongoDB legacy upgrade, bidirectional compat, exp
     } finally {
       await harness.close();
     }
-  });
-
-  it('routes to fallbackMongo in OceanBase hybrid mode, derives mongo tx via repos, and rejects OceanBase/log DbSessions', async () => {
-    await runPhase1AHybridVerification({
-      collections: [evaluationMongoCollection],
-      verify: async ({ getOceanBaseTxCalls, assertRejectsOceanBaseTx }) => {
-        const repo = injectRepo(EvaluationRepoToken);
-        const teamId = createEntityId();
-        const tmbId = createEntityId();
-        const appId = createEntityId();
-        const usageId = createEntityId();
-
-        const createdInTx = await runInTransaction(
-          async (mongoTx) =>
-            repo.create({
-              teamId,
-              tmbId,
-              appId,
-              usageId,
-              name: 'Hybrid Mode Eval',
-              tx: mongoTx
-            }),
-          { repos: [EvaluationRepoToken] }
-        );
-        expect(createdInTx.name).toBe('Hybrid Mode Eval');
-        expect(getOceanBaseTxCalls()).toBe(0);
-
-        await expect(
-          runInTransaction(
-            async (mongoTx) => {
-              await repo.deleteByTeamId({ teamId, tx: mongoTx });
-              throw new Error('simulated hybrid rollback');
-            },
-            { repos: [EvaluationRepoToken] }
-          )
-        ).rejects.toThrow('simulated hybrid rollback');
-        expect((await repo.findPage({ teamId })).total).toBe(1);
-        expect(getOceanBaseTxCalls()).toBe(0);
-
-        const dummyId = createEntityId();
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.create({ teamId, tmbId, appId, usageId, name: 'x', tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) => repo.findById({ id: 'bad-id', tx: obTx }));
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.findAuthByIdAndTeamId({ id: 'bad-id', teamId, tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) => repo.findPage({ teamId: 'bad-id', tx: obTx }));
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.hasRunningByTeamId({ teamId: 'bad-id', tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.findPendingDispatchByTeamId({ teamId: 'bad-id', tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) => repo.markDispatched({ id: 'bad-id', tx: obTx }));
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.findPausedIdsByTeamId({ teamId: 'bad-id', errorMessage: 'e', tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.findIdsByTeamAndAppIds({ teamId: 'bad-id', appIds: [], tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.findIdsBatchByTeamId({ teamId: 'bad-id', tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.setErrorMessage({ id: dummyId, errorMessage: 'e', tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.clearErrorMessage({ id: 'bad-id', tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.complete({ id: dummyId, score: 1, tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) => repo.deleteById({ id: 'bad-id', tx: obTx }));
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.deleteByTeamId({ teamId: 'bad-id', tx: obTx })
-        );
-
-        const expectRejectsLogTx = async (
-          fn: (logTx: Parameters<Parameters<typeof runInTransaction>[0]>[0]) => Promise<unknown>
-        ) => {
-          await expect(
-            runInTransaction(fn, { dialect: 'mongo', datasource: 'log' })
-          ).rejects.toThrow(/datasource mismatch/i);
-        };
-
-        await expectRejectsLogTx((logTx) =>
-          repo.create({ teamId, tmbId, appId, usageId, name: 'x', tx: logTx })
-        );
-        await expectRejectsLogTx((logTx) => repo.findById({ id: 'bad-id', tx: logTx }));
-        await expectRejectsLogTx((logTx) =>
-          repo.findAuthByIdAndTeamId({ id: 'bad-id', teamId, tx: logTx })
-        );
-        await expectRejectsLogTx((logTx) => repo.findPage({ teamId: 'bad-id', tx: logTx }));
-        await expectRejectsLogTx((logTx) =>
-          repo.hasRunningByTeamId({ teamId: 'bad-id', tx: logTx })
-        );
-        await expectRejectsLogTx((logTx) =>
-          repo.findPendingDispatchByTeamId({ teamId: 'bad-id', tx: logTx })
-        );
-        await expectRejectsLogTx((logTx) => repo.markDispatched({ id: 'bad-id', tx: logTx }));
-        await expectRejectsLogTx((logTx) =>
-          repo.findPausedIdsByTeamId({ teamId: 'bad-id', errorMessage: 'e', tx: logTx })
-        );
-        await expectRejectsLogTx((logTx) =>
-          repo.findIdsByTeamAndAppIds({ teamId: 'bad-id', appIds: [], tx: logTx })
-        );
-        await expectRejectsLogTx((logTx) =>
-          repo.findIdsBatchByTeamId({ teamId: 'bad-id', tx: logTx })
-        );
-        await expectRejectsLogTx((logTx) =>
-          repo.setErrorMessage({ id: dummyId, errorMessage: 'e', tx: logTx })
-        );
-        await expectRejectsLogTx((logTx) => repo.clearErrorMessage({ id: 'bad-id', tx: logTx }));
-        await expectRejectsLogTx((logTx) => repo.complete({ id: dummyId, score: 1, tx: logTx }));
-        await expectRejectsLogTx((logTx) => repo.deleteById({ id: 'bad-id', tx: logTx }));
-        await expectRejectsLogTx((logTx) => repo.deleteByTeamId({ teamId: 'bad-id', tx: logTx }));
-      }
-    });
   });
 });

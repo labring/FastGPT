@@ -1,20 +1,21 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { Model } from 'mongoose';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
-  assertPhase1APureOceanBaseFailClosed,
   captureAndExplainMongoQuery,
   createContractBackends,
+  createMockOceanBaseKysely,
   createMongoTestHarness,
   inspectMongoExplainResult,
-  runPhase1AHybridVerification,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import {
   SANDBOX_PROVIDER,
   SandboxInstanceStatusEnum,
   SandboxOperationTypeEnum
 } from '@fastgpt/global/core/ai/sandbox/constants';
+import { SANDBOX_WORKSPACE_VOLUME_NAME } from '@fastgpt/global/core/ai/sandbox/volume';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { getSandboxImageStoredForms } from '@fastgpt/global/core/ai/sandbox/image';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
@@ -23,13 +24,20 @@ import { injectRepo } from '../../../../db/container';
 import { DbTransactionConflictError } from '../../../../db/errors';
 import { inspectMongoIndexes } from '../../../../db/mongo/indexSync';
 import { DEFAULT_MONGO_INSERT_CHUNK_SIZE } from '../../../../db/mongo/query';
-import { getDbRuntime } from '../../../../db/runtime';
-import { runInTransaction } from '../../../../db/transaction';
+import { getOceanBaseExecutor } from '../../../../db/oceanbase/base';
+import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '../../../../db/runtime';
+import { createManagedDbSession, runInTransaction } from '../../../../db/transaction';
 import {
   SandboxInstanceCollectionName,
   sandboxInstanceMongoCollection,
   type SandboxInstanceMongoDoc
 } from '../../../../db/repos/sandboxInstance/mongo/schema';
+import { assertSandboxLifecycleInvariant } from '../../../../db/repos/sandboxInstance/oceanbase/repo';
+import {
+  SANDBOX_INSTANCE_OCEANBASE_DDL,
+  SandboxInstanceTableName,
+  type SandboxInstanceDatabase
+} from '../../../../db/repos/sandboxInstance/oceanbase/table';
 import { SandboxInstanceRepoToken } from '../../../../db/repos/sandboxInstance/repo';
 import {
   SandboxArchiveCandidateReadSchema,
@@ -56,8 +64,129 @@ const TEST_STALE_POLICY: SandboxOpsStaleErrorPolicy = {
   ]
 };
 
+describe('SandboxInstanceRepository OceanBase DDL, L0 SQL & dialect registration', () => {
+  afterEach(async () => {
+    await closeDbRuntime();
+  });
+
+  it('declares native OceanBase utf8mb4_bin DDL with 7 fg_ indexes and widened string identities', () => {
+    expect(SANDBOX_INSTANCE_OCEANBASE_DDL).toContain(
+      'CREATE TABLE IF NOT EXISTS `agent_sandbox_instances_v3`'
+    );
+    expect(SANDBOX_INSTANCE_OCEANBASE_DDL).toContain('`_id` VARCHAR(24) NOT NULL');
+    expect(SANDBOX_INSTANCE_OCEANBASE_DDL).toContain('`sandbox_id` VARCHAR(191) NOT NULL');
+    expect(SANDBOX_INSTANCE_OCEANBASE_DDL).toContain('`source_id` VARCHAR(191) NOT NULL');
+    expect(SANDBOX_INSTANCE_OCEANBASE_DDL).toContain('`user_id` VARCHAR(191) NOT NULL');
+    expect(SANDBOX_INSTANCE_OCEANBASE_DDL).toContain(
+      'UNIQUE KEY `fg_sb_v3_provider_sandbox` (`provider`, `sandbox_id`)'
+    );
+    expect(SANDBOX_INSTANCE_OCEANBASE_DDL).toContain(
+      'UNIQUE KEY `fg_sb_v3_source_unique` (`source_type`, `source_id`, `user_id`)'
+    );
+    expect(SANDBOX_INSTANCE_OCEANBASE_DDL).toContain(
+      'KEY `fg_sb_v3_ws_claim` (`workspace_claim_name`)'
+    );
+    expect(SANDBOX_INSTANCE_OCEANBASE_DDL).toContain(
+      'DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;'
+    );
+  });
+
+  it('compiles OceanBase Kysely queries and enforces lifecycle state invariants without Docker', async () => {
+    const id = createEntityId();
+    const now = new Date('2026-06-01T00:00:00.000Z');
+
+    const { db, queries } = createMockOceanBaseKysely(() => ({
+      rows: [
+        {
+          _id: id,
+          provider: SANDBOX_PROVIDER,
+          instance_id: null,
+          sandbox_id: 'workflowbuilder-mock-1',
+          source_type: ChatSourceTypeEnum.workflowBuilder,
+          source_id: 'flow-1',
+          user_id: 'user-1',
+          status: SandboxInstanceStatusEnum.running,
+          last_active_at: now,
+          created_at: null,
+          limit_json: 'corrupted-limit',
+          storage_json: JSON.stringify({
+            volumes: { name: 'workspace', claimName: 'claim-mock-1', mountPath: '/home/sandbox' }
+          }),
+          team_id: 'team-default',
+          image: JSON.stringify({ repository: 'reg/img', tag: 'v2' }),
+          version_id: null,
+          operation_id: null,
+          operation_type: null,
+          operation_phase: null,
+          operation_previous_status: null,
+          operation_started_at: null,
+          operation_heartbeat_at: null,
+          operation_failed_at: null,
+          operation_retry_after: null,
+          operation_error: null
+        }
+      ]
+    }));
+
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => db
+    });
+
+    const repo = injectRepo(SandboxInstanceRepoToken);
+    const loaded = await repo.findBySandboxId({ sandboxId: 'workflowbuilder-mock-1' });
+    expect(loaded).toMatchObject({
+      _id: id,
+      sandboxId: 'workflowbuilder-mock-1',
+      status: SandboxInstanceStatusEnum.running,
+      image: 'reg/img:v2',
+      limit: undefined,
+      storage: {
+        volumes: [
+          {
+            name: 'workspace',
+            claimName: 'claim-mock-1',
+            mountPath: '/home/sandbox'
+          }
+        ]
+      }
+    });
+    expect(queries[0]?.sql).toContain('`agent_sandbox_instances_v3`');
+
+    expect(() =>
+      assertSandboxLifecycleInvariant({ status: SandboxInstanceStatusEnum.running })
+    ).not.toThrow();
+    expect(() =>
+      assertSandboxLifecycleInvariant({ status: SandboxInstanceStatusEnum.archiving })
+    ).toThrow('Status archiving requires archive operation');
+    expect(() =>
+      assertSandboxLifecycleInvariant({
+        status: SandboxInstanceStatusEnum.running,
+        operationType: SandboxOperationTypeEnum.stop
+      })
+    ).toThrow('Stable status running must not keep an operation');
+  });
+
+  it('registers both mongo and oceanbase backends when oceanBaseTables and oceanBaseDdls are configured', () => {
+    const dualBackends = createContractBackends({
+      mongoCollections: [sandboxInstanceMongoCollection],
+      oceanBaseTables: [SandboxInstanceTableName],
+      oceanBaseDdls: [SANDBOX_INSTANCE_OCEANBASE_DDL],
+      env: {
+        FASTGPT_TEST_OCEANBASE_URI: 'mysql://root@127.0.0.1:2881/test',
+        FASTGPT_TEST_REQUIRED_OCEANBASE: '1'
+      }
+    });
+
+    expect(dualBackends.map((entry) => entry.name)).toEqual(['mongo', 'oceanbase']);
+  });
+});
+
 const backends = createContractBackends({
-  mongoCollections: [sandboxInstanceMongoCollection]
+  mongoCollections: [sandboxInstanceMongoCollection],
+  oceanBaseTables: [SandboxInstanceTableName],
+  oceanBaseDdls: [SANDBOX_INSTANCE_OCEANBASE_DDL]
 });
 
 let seq = 0;
@@ -92,10 +221,90 @@ describe.each(backends)('SandboxInstanceRepository contract ($name)', (backend) 
       sandboxInstanceMongoCollection
     );
 
+  const getObExecutor = () => getOceanBaseExecutor<SandboxInstanceDatabase>();
+
+  const extractRawWorkspaceClaim = (storage: unknown): string | null => {
+    if (typeof storage !== 'object' || storage === null || Array.isArray(storage)) return null;
+    const volumes = Reflect.get(storage, 'volumes');
+    const list = Array.isArray(volumes)
+      ? volumes
+      : typeof volumes === 'object' && volumes !== null
+        ? [volumes]
+        : [];
+    for (const item of list) {
+      if (typeof item === 'object' && item !== null) {
+        const name = Reflect.get(item, 'name');
+        const claim = Reflect.get(item, 'claimName');
+        if (
+          name === SANDBOX_WORKSPACE_VOLUME_NAME &&
+          typeof claim === 'string' &&
+          claim.length > 0
+        ) {
+          return claim;
+        }
+      }
+    }
+    return null;
+  };
+
+  const toObRow = (doc: Record<string, unknown>) => {
+    const op =
+      typeof doc.operation === 'object' && doc.operation !== null
+        ? (doc.operation as Record<string, unknown>)
+        : undefined;
+    const hasStorage =
+      Object.hasOwn(doc, 'storage') && doc.storage !== undefined && doc.storage !== null;
+    const hasLimit = Object.hasOwn(doc, 'limit') && doc.limit !== undefined && doc.limit !== null;
+    const hasImage = Object.hasOwn(doc, 'image') && doc.image !== undefined && doc.image !== null;
+    return {
+      _id: typeof doc._id === 'string' ? doc._id : createEntityId(),
+      provider: typeof doc.provider === 'string' ? doc.provider : SANDBOX_PROVIDER,
+      instance_id: typeof doc.instanceId === 'string' ? doc.instanceId : null,
+      sandbox_id: typeof doc.sandboxId === 'string' ? doc.sandboxId : '',
+      source_type: typeof doc.sourceType === 'string' ? doc.sourceType : ChatSourceTypeEnum.app,
+      source_id: typeof doc.sourceId === 'string' ? doc.sourceId : '',
+      user_id: typeof doc.userId === 'string' ? doc.userId : '',
+      status: typeof doc.status === 'string' ? doc.status : 'legacy_non_enum_status',
+      last_active_at: doc.lastActiveAt instanceof Date ? doc.lastActiveAt : new Date(),
+      created_at:
+        doc.createdAt === null ? null : doc.createdAt instanceof Date ? doc.createdAt : new Date(),
+      limit_json: hasLimit ? JSON.stringify(doc.limit) : null,
+      storage_json: hasStorage ? JSON.stringify(doc.storage) : null,
+      workspace_claim_name: extractRawWorkspaceClaim(doc.storage),
+      team_id: doc.teamId === null ? null : typeof doc.teamId === 'string' ? doc.teamId : null,
+      image: hasImage ? JSON.stringify(doc.image) : null,
+      version_id: typeof doc.versionId === 'string' ? doc.versionId : null,
+      operation_id: op && typeof op.id === 'string' ? op.id : null,
+      operation_type: op && typeof op.type === 'string' ? op.type : op ? 'legacy_op' : null,
+      operation_phase: op && typeof op.phase === 'string' ? op.phase : null,
+      operation_previous_status:
+        op && typeof op.previousStatus === 'string' ? op.previousStatus : null,
+      operation_started_at: op?.startedAt instanceof Date ? op.startedAt : null,
+      operation_heartbeat_at: op?.heartbeatAt instanceof Date ? op.heartbeatAt : null,
+      operation_failed_at: op?.failedAt instanceof Date ? op.failedAt : null,
+      operation_retry_after: op?.retryAfter instanceof Date ? op.retryAfter : null,
+      operation_error: op && typeof op.error === 'string' ? op.error : null
+    };
+  };
+
+  const insertRawCompatRow = async (row: Record<string, unknown>) => {
+    if (ctx.dialect === 'mongo') {
+      await ctx.insertRawRow({
+        table: SandboxInstanceCollectionName,
+        row
+      });
+      return;
+    }
+    await ctx.insertRawRow({
+      table: SandboxInstanceTableName,
+      row: toObRow(row)
+    });
+  };
+
   const seedRunning = async (overrides: Partial<Record<string, unknown>> = {}) => {
     const identity = nextIdentity();
     const now = new Date('2026-06-01T00:00:00.000Z');
-    const doc = await getMongoModel().create({
+    const row = {
       provider: SANDBOX_PROVIDER,
       sourceType: ChatSourceTypeEnum.app,
       ...identity,
@@ -104,8 +313,9 @@ describe.each(backends)('SandboxInstanceRepository contract ($name)', (backend) 
       lastActiveAt: now,
       createdAt: now,
       ...overrides
-    });
-    return (await repo.findBySandboxId({ sandboxId: doc.sandboxId }))!;
+    };
+    await insertRawCompatRow(row);
+    return (await repo.findBySandboxId({ sandboxId: String(row.sandboxId) }))!;
   };
 
   it('creates provisioning claims idempotently, never upserts running rows, and enforces CAS fencing', async () => {
@@ -395,17 +605,14 @@ describe.each(backends)('SandboxInstanceRepository contract ($name)', (backend) 
     await seedRunning({ teamId: 'team-b', sourceType: ChatSourceTypeEnum.workflowBuilder });
     const noTeam = await seedRunning({ teamId: undefined });
     const explicitNullTeam = nextIdentity('null-team');
-    await ctx.insertRawRow({
-      table: SandboxInstanceCollectionName,
-      row: {
-        provider: SANDBOX_PROVIDER,
-        ...explicitNullTeam,
-        sourceType: ChatSourceTypeEnum.app,
-        teamId: null,
-        status: SandboxInstanceStatusEnum.running,
-        lastActiveAt: new Date('2026-06-01T00:00:00.000Z'),
-        createdAt: new Date('2026-06-01T00:00:00.000Z')
-      }
+    await insertRawCompatRow({
+      provider: SANDBOX_PROVIDER,
+      ...explicitNullTeam,
+      sourceType: ChatSourceTypeEnum.app,
+      teamId: null,
+      status: SandboxInstanceStatusEnum.running,
+      lastActiveAt: new Date('2026-06-01T00:00:00.000Z'),
+      createdAt: new Date('2026-06-01T00:00:00.000Z')
     });
 
     expect(await repo.countActive()).toBe(4);
@@ -489,125 +696,107 @@ describe.each(backends)('SandboxInstanceRepository contract ($name)', (backend) 
     const dirtyLive = nextIdentity('dirty-gc');
 
     // 显式 operation: null 必须被 findInactiveRunning / countArchiveCandidates / claimOperation / touchRunning 命中
-    await ctx.insertRawRow({
-      table: SandboxInstanceCollectionName,
-      row: {
-        provider: SANDBOX_PROVIDER,
-        ...runningNullOp,
-        sourceType: ChatSourceTypeEnum.app,
-        teamId: 'team-sym',
-        status: SandboxInstanceStatusEnum.running,
-        operation: null,
-        limit: { cpuCount: null, memoryMiB: 2048 },
-        lastActiveAt: oldTime,
-        createdAt: oldTime
-      }
+    await insertRawCompatRow({
+      provider: SANDBOX_PROVIDER,
+      ...runningNullOp,
+      sourceType: ChatSourceTypeEnum.app,
+      teamId: 'team-sym',
+      status: SandboxInstanceStatusEnum.running,
+      operation: null,
+      limit: { cpuCount: null, memoryMiB: 2048 },
+      lastActiveAt: oldTime,
+      createdAt: oldTime
     });
 
     // 显式 operation.retryAfter: null 必须被 findStaleOperations 命中（与 ReadSchema 对称）
-    await ctx.insertRawRow({
-      table: SandboxInstanceCollectionName,
-      row: {
-        provider: SANDBOX_PROVIDER,
-        ...staleNullRetry,
-        sourceType: ChatSourceTypeEnum.app,
-        teamId: 'team-sym',
-        status: SandboxInstanceStatusEnum.stopping,
-        operation: {
-          id: 'op-null-retry',
-          type: SandboxOperationTypeEnum.stop,
-          phase: 'claimed',
-          startedAt: oldTime,
-          heartbeatAt: oldTime,
-          retryAfter: null
-        },
-        lastActiveAt: oldTime,
-        createdAt: oldTime
-      }
+    await insertRawCompatRow({
+      provider: SANDBOX_PROVIDER,
+      ...staleNullRetry,
+      sourceType: ChatSourceTypeEnum.app,
+      teamId: 'team-sym',
+      status: SandboxInstanceStatusEnum.stopping,
+      operation: {
+        id: 'op-null-retry',
+        type: SandboxOperationTypeEnum.stop,
+        phase: 'claimed',
+        startedAt: oldTime,
+        heartbeatAt: oldTime,
+        retryAfter: null
+      },
+      lastActiveAt: oldTime,
+      createdAt: oldTime
     });
 
     // 脏记录 1（非法 status + 非字符串 volume/archive 字段）：GC 窄快照与卷引用查询必须保留绝不丢行
-    await ctx.insertRawRow({
-      table: SandboxInstanceCollectionName,
-      row: {
-        provider: SANDBOX_PROVIDER,
-        ...dirtyLive,
-        sourceType: ChatSourceTypeEnum.app,
-        teamId: 'team-sym',
-        status: 'legacy_unknown_status',
-        instanceId: 'live-container-dirty',
-        storage: {
-          volumes: [
-            { claimName: 123 },
-            { name: 'workspace', claimName: 'claim-dirty-live', mountPath: '/home/sandbox' }
-          ],
-          archive: {
-            objectKey: 'sandbox/archive-v2/dirty.tar.zst',
-            sizeBytes: Number.NaN,
-            archivedAt: 'not-a-date'
-          }
-        },
-        lastActiveAt: oldTime,
-        createdAt: oldTime
-      }
+    await insertRawCompatRow({
+      provider: SANDBOX_PROVIDER,
+      ...dirtyLive,
+      sourceType: ChatSourceTypeEnum.app,
+      teamId: 'team-sym',
+      status: 'legacy_unknown_status',
+      instanceId: 'live-container-dirty',
+      storage: {
+        volumes: [
+          { claimName: 123 },
+          { name: 'workspace', claimName: 'claim-dirty-live', mountPath: '/home/sandbox' }
+        ],
+        archive: {
+          objectKey: 'sandbox/archive-v2/dirty.tar.zst',
+          sizeBytes: Number.NaN,
+          archivedAt: 'not-a-date'
+        }
+      },
+      lastActiveAt: oldTime,
+      createdAt: oldTime
     });
 
     // 脏记录 2（非字符串 status / instanceId / operation.id + 混合脏 volumes）：权威窄读同样绝不丢行
     const dirtyNonString = nextIdentity('dirty-non-string');
-    await ctx.insertRawRow({
-      table: SandboxInstanceCollectionName,
-      row: {
-        provider: SANDBOX_PROVIDER,
-        ...dirtyNonString,
-        sourceType: ChatSourceTypeEnum.app,
-        teamId: 'team-sym',
-        status: 42,
-        instanceId: 999,
-        operation: { id: 777 },
-        storage: {
-          volumes: [{ claimName: 123 }, { claimName: 'claim-dirty-nonstring' }, 'bad-entry']
-        },
-        lastActiveAt: oldTime,
-        createdAt: oldTime
-      }
+    await insertRawCompatRow({
+      provider: SANDBOX_PROVIDER,
+      ...dirtyNonString,
+      sourceType: ChatSourceTypeEnum.app,
+      teamId: 'team-sym',
+      status: 42,
+      instanceId: 999,
+      operation: { id: 777 },
+      storage: {
+        volumes: [{ claimName: 123 }, { claimName: 'claim-dirty-nonstring' }, 'bad-entry']
+      },
+      lastActiveAt: oldTime,
+      createdAt: oldTime
     });
 
     // 脏记录 3（单对象 storage.volumes，无数组包裹）：与 Mongo 点路径匹配对称，v3 卷引用与对账快照均不得丢卷
     const singleObjVol = nextIdentity('single-obj-vol');
     const singleObjNamedVol = nextIdentity('single-obj-named-vol');
-    await ctx.insertRawRow({
-      table: SandboxInstanceCollectionName,
-      row: {
-        provider: SANDBOX_PROVIDER,
-        ...singleObjVol,
-        sourceType: ChatSourceTypeEnum.app,
-        teamId: 'team-sym',
-        status: SandboxInstanceStatusEnum.stopped,
-        storage: {
-          volumes: { claimName: 'claim-single-object-only' }
-        },
-        lastActiveAt: oldTime,
-        createdAt: oldTime
-      }
+    await insertRawCompatRow({
+      provider: SANDBOX_PROVIDER,
+      ...singleObjVol,
+      sourceType: ChatSourceTypeEnum.app,
+      teamId: 'team-sym',
+      status: SandboxInstanceStatusEnum.stopped,
+      storage: {
+        volumes: { claimName: 'claim-single-object-only' }
+      },
+      lastActiveAt: oldTime,
+      createdAt: oldTime
     });
-    await ctx.insertRawRow({
-      table: SandboxInstanceCollectionName,
-      row: {
-        provider: SANDBOX_PROVIDER,
-        ...singleObjNamedVol,
-        sourceType: ChatSourceTypeEnum.app,
-        teamId: 'team-sym',
-        status: SandboxInstanceStatusEnum.stopped,
-        storage: {
-          volumes: {
-            name: 'workspace',
-            claimName: 'claim-single-object-named',
-            mountPath: '/home/sandbox'
-          }
-        },
-        lastActiveAt: oldTime,
-        createdAt: oldTime
-      }
+    await insertRawCompatRow({
+      provider: SANDBOX_PROVIDER,
+      ...singleObjNamedVol,
+      sourceType: ChatSourceTypeEnum.app,
+      teamId: 'team-sym',
+      status: SandboxInstanceStatusEnum.stopped,
+      storage: {
+        volumes: {
+          name: 'workspace',
+          claimName: 'claim-single-object-named',
+          mountPath: '/home/sandbox'
+        }
+      },
+      lastActiveAt: oldTime,
+      createdAt: oldTime
     });
 
     const inactive = await repo.findInactiveRunning({ inactiveBefore: now });
@@ -649,7 +838,7 @@ describe.each(backends)('SandboxInstanceRepository contract ($name)', (backend) 
     });
     expect(snapById.get(dirtyNonString.sandboxId)).toEqual({
       sandboxId: dirtyNonString.sandboxId,
-      status: undefined,
+      status: ctx.dialect === 'mongo' ? undefined : 'legacy_non_enum_status',
       instanceId: undefined,
       operation: { id: undefined },
       storage: { volumes: [{ claimName: undefined }, { claimName: 'claim-dirty-nonstring' }] }
@@ -709,64 +898,55 @@ describe.each(backends)('SandboxInstanceRepository contract ($name)', (backend) 
     const singleOtherName = nextIdentity('single-other-name');
     const multiArrayRun = nextIdentity('array-cas');
 
-    await ctx.insertRawRow({
-      table: SandboxInstanceCollectionName,
-      row: {
-        provider: SANDBOX_PROVIDER,
-        ...singleRun,
-        sourceType: ChatSourceTypeEnum.app,
-        teamId: 'team-cas',
-        status: SandboxInstanceStatusEnum.running,
-        instanceId: 'remote-single-1',
-        storage: {
-          volumes: {
-            name: 'workspace',
-            claimName: 'claim-single-gen-2',
-            mountPath: '/home/sandbox'
-          }
-        },
-        lastActiveAt: oldTime,
-        createdAt: oldTime
-      }
+    await insertRawCompatRow({
+      provider: SANDBOX_PROVIDER,
+      ...singleRun,
+      sourceType: ChatSourceTypeEnum.app,
+      teamId: 'team-cas',
+      status: SandboxInstanceStatusEnum.running,
+      instanceId: 'remote-single-1',
+      storage: {
+        volumes: {
+          name: 'workspace',
+          claimName: 'claim-single-gen-2',
+          mountPath: '/home/sandbox'
+        }
+      },
+      lastActiveAt: oldTime,
+      createdAt: oldTime
     });
-    await ctx.insertRawRow({
-      table: SandboxInstanceCollectionName,
-      row: {
-        provider: SANDBOX_PROVIDER,
-        ...singleOtherName,
-        sourceType: ChatSourceTypeEnum.app,
-        teamId: 'team-cas',
-        status: SandboxInstanceStatusEnum.running,
-        instanceId: 'remote-single-other',
-        storage: {
-          volumes: {
-            name: 'cache',
-            claimName: 'claim-single-gen-2',
-            mountPath: '/cache'
-          }
-        },
-        lastActiveAt: oldTime,
-        createdAt: oldTime
-      }
+    await insertRawCompatRow({
+      provider: SANDBOX_PROVIDER,
+      ...singleOtherName,
+      sourceType: ChatSourceTypeEnum.app,
+      teamId: 'team-cas',
+      status: SandboxInstanceStatusEnum.running,
+      instanceId: 'remote-single-other',
+      storage: {
+        volumes: {
+          name: 'cache',
+          claimName: 'claim-single-gen-2',
+          mountPath: '/cache'
+        }
+      },
+      lastActiveAt: oldTime,
+      createdAt: oldTime
     });
-    await ctx.insertRawRow({
-      table: SandboxInstanceCollectionName,
-      row: {
-        provider: SANDBOX_PROVIDER,
-        ...multiArrayRun,
-        sourceType: ChatSourceTypeEnum.app,
-        teamId: 'team-cas',
-        status: SandboxInstanceStatusEnum.running,
-        instanceId: 'remote-array-1',
-        storage: {
-          volumes: [
-            { name: 'workspace', claimName: 'claim-array-gen-2', mountPath: '/home/sandbox' },
-            { name: 'cache', claimName: 'claim-array-gen-1', mountPath: '/cache' }
-          ]
-        },
-        lastActiveAt: oldTime,
-        createdAt: oldTime
-      }
+    await insertRawCompatRow({
+      provider: SANDBOX_PROVIDER,
+      ...multiArrayRun,
+      sourceType: ChatSourceTypeEnum.app,
+      teamId: 'team-cas',
+      status: SandboxInstanceStatusEnum.running,
+      instanceId: 'remote-array-1',
+      storage: {
+        volumes: [
+          { name: 'workspace', claimName: 'claim-array-gen-2', mountPath: '/home/sandbox' },
+          { name: 'cache', claimName: 'claim-array-gen-1', mountPath: '/cache' }
+        ]
+      },
+      lastActiveAt: oldTime,
+      createdAt: oldTime
     });
 
     // 1. 单对象运行态实例：旧代次与 `$$` 聚合变量路径字符串必须被拒绝，当前代次允许 touchRunning 与锁内抢占 stop
@@ -892,44 +1072,38 @@ describe.each(backends)('SandboxInstanceRepository contract ($name)', (backend) 
     const corruptedStorage = nextIdentity('mixed-corrupted');
     const badVolumeClaim = nextIdentity('mixed-bad-claim');
 
-    await ctx.insertRawRow({
-      table: SandboxInstanceCollectionName,
-      row: {
-        provider: SANDBOX_PROVIDER,
-        ...corruptedStorage,
-        sourceType: ChatSourceTypeEnum.app,
-        teamId: 'team-mixed',
-        status: SandboxInstanceStatusEnum.stopped,
-        limit: 'corrupted-limit',
-        storage: {
-          volumes: 'corrupted',
-          mountPath: 123,
-          archive: {
-            objectKey: 999,
-            generation: 123,
-            format: false,
-            sizeBytes: Number.NaN,
-            archivedAt: 'not-a-date'
-          }
-        },
-        lastActiveAt: now,
-        createdAt: now
-      }
+    await insertRawCompatRow({
+      provider: SANDBOX_PROVIDER,
+      ...corruptedStorage,
+      sourceType: ChatSourceTypeEnum.app,
+      teamId: 'team-mixed',
+      status: SandboxInstanceStatusEnum.stopped,
+      limit: 'corrupted-limit',
+      storage: {
+        volumes: 'corrupted',
+        mountPath: 123,
+        archive: {
+          objectKey: 999,
+          generation: 123,
+          format: false,
+          sizeBytes: Number.NaN,
+          archivedAt: 'not-a-date'
+        }
+      },
+      lastActiveAt: now,
+      createdAt: now
     });
-    await ctx.insertRawRow({
-      table: SandboxInstanceCollectionName,
-      row: {
-        provider: SANDBOX_PROVIDER,
-        ...badVolumeClaim,
-        sourceType: ChatSourceTypeEnum.app,
-        teamId: 'team-mixed',
-        status: SandboxInstanceStatusEnum.stopped,
-        storage: {
-          volumes: [{ name: 'workspace', claimName: 123 }, 'not-an-object']
-        },
-        lastActiveAt: now,
-        createdAt: now
-      }
+    await insertRawCompatRow({
+      provider: SANDBOX_PROVIDER,
+      ...badVolumeClaim,
+      sourceType: ChatSourceTypeEnum.app,
+      teamId: 'team-mixed',
+      status: SandboxInstanceStatusEnum.stopped,
+      storage: {
+        volumes: [{ name: 'workspace', claimName: 123 }, 'not-an-object']
+      },
+      lastActiveAt: now,
+      createdAt: now
     });
 
     const stats = await repo.getOpsOverviewStats({
@@ -997,17 +1171,14 @@ describe.each(backends)('SandboxInstanceRepository contract ($name)', (backend) 
     const s1 = await seedRunning({ status: SandboxInstanceStatusEnum.stopped, lastActiveAt: t1 });
     const s2 = await seedRunning({ status: SandboxInstanceStatusEnum.stopped, lastActiveAt: t1 });
     // 同页尾插入一条缺少 sandboxId 的脏 stopped 文档，验证游标基于原始尾文档正常推进不停滞
-    await ctx.insertRawRow({
-      table: SandboxInstanceCollectionName,
-      row: {
-        provider: SANDBOX_PROVIDER,
-        sourceType: ChatSourceTypeEnum.app,
-        sourceId: 'dirty-tail-src',
-        userId: 'dirty-tail-usr',
-        status: SandboxInstanceStatusEnum.stopped,
-        lastActiveAt: t2,
-        createdAt: t2
-      }
+    await insertRawCompatRow({
+      provider: SANDBOX_PROVIDER,
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: 'dirty-tail-src',
+      userId: 'dirty-tail-usr',
+      status: SandboxInstanceStatusEnum.stopped,
+      lastActiveAt: t2,
+      createdAt: t2
     });
     const s3 = await seedRunning({ status: SandboxInstanceStatusEnum.running, lastActiveAt: t3 });
     await seedRunning({
@@ -1061,33 +1232,27 @@ describe.each(backends)('SandboxInstanceRepository contract ($name)', (backend) 
       lastActiveAt: new Date(now.getTime() - 10_000)
     });
     // 2. 4.18.0 早期对象形态最新镜像（stopped）
-    await ctx.insertRawRow({
-      table: SandboxInstanceCollectionName,
-      row: {
-        provider: SANDBOX_PROVIDER,
-        ...nextIdentity('legacy-img-match'),
-        sourceType: ChatSourceTypeEnum.app,
-        teamId: 'team-hot',
-        status: SandboxInstanceStatusEnum.stopped,
-        image: { repository: 'registry.example.com:5000/team/runtime', tag: 'v2' },
-        lastActiveAt: new Date(now.getTime() - 20_000),
-        createdAt: new Date(now.getTime() - 20_000)
-      }
+    await insertRawCompatRow({
+      provider: SANDBOX_PROVIDER,
+      ...nextIdentity('legacy-img-match'),
+      sourceType: ChatSourceTypeEnum.app,
+      teamId: 'team-hot',
+      status: SandboxInstanceStatusEnum.stopped,
+      image: { repository: 'registry.example.com:5000/team/runtime', tag: 'v2' },
+      lastActiveAt: new Date(now.getTime() - 20_000),
+      createdAt: new Date(now.getTime() - 20_000)
     });
     // 3. 4.18.0 早期对象形态旧镜像（running）
     const outdatedId = nextIdentity('legacy-img-old');
-    await ctx.insertRawRow({
-      table: SandboxInstanceCollectionName,
-      row: {
-        provider: SANDBOX_PROVIDER,
-        ...outdatedId,
-        sourceType: ChatSourceTypeEnum.app,
-        teamId: 'team-hot',
-        status: SandboxInstanceStatusEnum.running,
-        image: { repository: 'registry.example.com:5000/team/runtime', tag: 'v1' },
-        lastActiveAt: new Date(now.getTime() - 30_000),
-        createdAt: new Date(now.getTime() - 30_000)
-      }
+    await insertRawCompatRow({
+      provider: SANDBOX_PROVIDER,
+      ...outdatedId,
+      sourceType: ChatSourceTypeEnum.app,
+      teamId: 'team-hot',
+      status: SandboxInstanceStatusEnum.running,
+      image: { repository: 'registry.example.com:5000/team/runtime', tag: 'v1' },
+      lastActiveAt: new Date(now.getTime() - 30_000),
+      createdAt: new Date(now.getTime() - 30_000)
     });
     // 4. 合法 archived（sizeBytes: 1024） + 脏 archived（sizeBytes: NaN，不应污染总字节数）
     await seedRunning({
@@ -1105,46 +1270,40 @@ describe.each(backends)('SandboxInstanceRepository contract ($name)', (backend) 
       lastActiveAt: new Date(now.getTime() - 40_000)
     });
     const dirtyArchId = nextIdentity('dirty-arch');
-    await ctx.insertRawRow({
-      table: SandboxInstanceCollectionName,
-      row: {
-        provider: SANDBOX_PROVIDER,
-        ...dirtyArchId,
-        sourceType: ChatSourceTypeEnum.app,
-        teamId: 'team-arch',
-        status: SandboxInstanceStatusEnum.archived,
-        storage: {
-          archive: {
-            objectKey: 'sandbox/archive-v2/nan.tar.zst',
-            sizeBytes: Number.NaN,
-            archivedAt: 'not-a-date'
-          }
-        },
-        lastActiveAt: new Date(now.getTime() - 50_000),
-        createdAt: new Date(now.getTime() - 50_000)
-      }
+    await insertRawCompatRow({
+      provider: SANDBOX_PROVIDER,
+      ...dirtyArchId,
+      sourceType: ChatSourceTypeEnum.app,
+      teamId: 'team-arch',
+      status: SandboxInstanceStatusEnum.archived,
+      storage: {
+        archive: {
+          objectKey: 'sandbox/archive-v2/nan.tar.zst',
+          sizeBytes: Number.NaN,
+          archivedAt: 'not-a-date'
+        }
+      },
+      lastActiveAt: new Date(now.getTime() - 50_000),
+      createdAt: new Date(now.getTime() - 50_000)
     });
     // 5. 异常过渡态（含显式 retryAfter: null 且 heartbeat 超时）
     const errId = nextIdentity('ops-err');
-    await ctx.insertRawRow({
-      table: SandboxInstanceCollectionName,
-      row: {
-        provider: SANDBOX_PROVIDER,
-        ...errId,
-        sourceType: ChatSourceTypeEnum.skillEdit,
-        teamId: 'team-err',
-        status: SandboxInstanceStatusEnum.stopping,
-        operation: {
-          id: 'op-err',
-          type: SandboxOperationTypeEnum.stop,
-          phase: 'claimed',
-          startedAt: new Date(now.getTime() - 120_000),
-          heartbeatAt: new Date(now.getTime() - 90_000),
-          retryAfter: null
-        },
-        lastActiveAt: new Date(now.getTime() - 60_000),
-        createdAt: new Date(now.getTime() - 60_000)
-      }
+    await insertRawCompatRow({
+      provider: SANDBOX_PROVIDER,
+      ...errId,
+      sourceType: ChatSourceTypeEnum.skillEdit,
+      teamId: 'team-err',
+      status: SandboxInstanceStatusEnum.stopping,
+      operation: {
+        id: 'op-err',
+        type: SandboxOperationTypeEnum.stop,
+        phase: 'claimed',
+        startedAt: new Date(now.getTime() - 120_000),
+        heartbeatAt: new Date(now.getTime() - 90_000),
+        retryAfter: null
+      },
+      lastActiveAt: new Date(now.getTime() - 60_000),
+      createdAt: new Date(now.getTime() - 60_000)
     });
 
     const stats = await repo.getOpsOverviewStats({
@@ -1275,7 +1434,14 @@ describe.each(backends)('SandboxInstanceRepository contract ($name)', (backend) 
         createdAt: ts
       };
     });
-    await getMongoModel().collection.insertMany(rawRows);
+    if (ctx.dialect === 'mongo') {
+      await getMongoModel().collection.insertMany(rawRows);
+    } else {
+      await getObExecutor()
+        .insertInto(SandboxInstanceTableName)
+        .values(rawRows.map((row) => toObRow(row)))
+        .execute();
+    }
 
     const page1 = await repo.findOpsInstancesPage({
       teamId: 'team-ops-page',
@@ -1316,48 +1482,68 @@ describe.each(backends)('SandboxInstanceRepository contract ($name)', (backend) 
     expect(fullPage.list).toHaveLength(totalRows);
   });
 
-  it('enforces schema lifecycle pre-validate invariants on stable and transitional states', async () => {
-    const model = getMongoModel();
-    const base = {
-      provider: SANDBOX_PROVIDER,
-      sandboxId: 'validate-sb-1',
-      sourceType: ChatSourceTypeEnum.app,
-      sourceId: 'validate-app-1',
-      userId: 'validate-user-1',
-      lastActiveAt: new Date(),
-      createdAt: new Date()
-    };
+  it('enforces schema lifecycle invariants on stable and transitional states', async () => {
+    if (ctx.dialect === 'mongo') {
+      const model = getMongoModel();
+      const base = {
+        provider: SANDBOX_PROVIDER,
+        sandboxId: 'validate-sb-1',
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: 'validate-app-1',
+        userId: 'validate-user-1',
+        lastActiveAt: new Date(),
+        createdAt: new Date()
+      };
 
-    await expect(new model({ ...base, status: 'running' }).validate()).resolves.toBeUndefined();
-    await expect(new model({ ...base, status: 'archiving' }).validate()).rejects.toThrow(
-      'Status archiving requires archive operation'
-    );
-    await expect(
-      new model({
-        ...base,
-        status: 'archiving',
-        operation: {
-          id: 'op-wrong',
-          type: 'stop',
-          phase: 'claimed',
-          startedAt: new Date(),
-          heartbeatAt: new Date()
-        }
-      }).validate()
-    ).rejects.toThrow('Status archiving requires archive operation');
-    await expect(
-      new model({
-        ...base,
-        status: 'running',
-        operation: {
-          id: 'op-stale',
-          type: 'stop',
-          phase: 'claimed',
-          startedAt: new Date(),
-          heartbeatAt: new Date()
-        }
-      }).validate()
-    ).rejects.toThrow('Stable status running must not keep an operation');
+      await expect(new model({ ...base, status: 'running' }).validate()).resolves.toBeUndefined();
+      await expect(new model({ ...base, status: 'archiving' }).validate()).rejects.toThrow(
+        'Status archiving requires archive operation'
+      );
+      await expect(
+        new model({
+          ...base,
+          status: 'archiving',
+          operation: {
+            id: 'op-wrong',
+            type: 'stop',
+            phase: 'claimed',
+            startedAt: new Date(),
+            heartbeatAt: new Date()
+          }
+        }).validate()
+      ).rejects.toThrow('Status archiving requires archive operation');
+      await expect(
+        new model({
+          ...base,
+          status: 'running',
+          operation: {
+            id: 'op-stale',
+            type: 'stop',
+            phase: 'claimed',
+            startedAt: new Date(),
+            heartbeatAt: new Date()
+          }
+        }).validate()
+      ).rejects.toThrow('Stable status running must not keep an operation');
+    } else {
+      expect(() => assertSandboxLifecycleInvariant({ status: 'running' })).not.toThrow();
+      expect(() => assertSandboxLifecycleInvariant({ status: 'archiving' })).toThrow(
+        'Status archiving requires archive operation'
+      );
+      expect(() =>
+        assertSandboxLifecycleInvariant({ status: 'archiving', operationType: 'stop' })
+      ).toThrow('Status archiving requires archive operation');
+      expect(() =>
+        assertSandboxLifecycleInvariant({ status: 'running', operationType: 'stop' })
+      ).toThrow('Stable status running must not keep an operation');
+      await expect(
+        repo.claimOperation({
+          resource: { sandboxId: 'validate-ob-1' },
+          status: SandboxInstanceStatusEnum.archiving,
+          type: SandboxOperationTypeEnum.stop
+        })
+      ).rejects.toThrow('Status archiving requires archive operation');
+    }
   });
 
   it('uses declared indexes without COLLSCAN on core Mongo queries', async () => {
@@ -1520,22 +1706,42 @@ describe.each(backends)('SandboxInstanceRepository contract ($name)', (backend) 
       overrides: Record<string, unknown>
     ): Promise<{ sandboxId: string; found: SandboxInstanceDTO }> => {
       const identity = nextIdentity(tag);
-      await ctx.insertRawRow({
-        table: SandboxInstanceCollectionName,
-        row: {
-          provider: SANDBOX_PROVIDER,
-          ...identity,
-          sourceType: ChatSourceTypeEnum.app,
-          teamId: 'team-future',
-          status: SandboxInstanceStatusEnum.running,
-          lastActiveAt: now,
-          createdAt: now,
-          ...overrides
-        }
+      await insertRawCompatRow({
+        provider: SANDBOX_PROVIDER,
+        ...identity,
+        sourceType: ChatSourceTypeEnum.app,
+        teamId: 'team-future',
+        status: SandboxInstanceStatusEnum.running,
+        lastActiveAt: now,
+        createdAt: now,
+        ...overrides
       });
       const found = await repo.findBySandboxId({ sandboxId: identity.sandboxId });
       expect(found).not.toBeNull();
       return { sandboxId: identity.sandboxId, found: found! };
+    };
+
+    const readRawCompatDoc = async (sandboxId: string) => {
+      if (ctx.dialect === 'mongo') {
+        return getMongoModel().findOne({ sandboxId }).lean();
+      }
+      const row = await getObExecutor()
+        .selectFrom(SandboxInstanceTableName)
+        .selectAll()
+        .where('sandbox_id', '=', sandboxId)
+        .executeTakeFirst();
+      if (!row) return null;
+      return {
+        status: row.status,
+        sourceType: row.source_type,
+        operation: row.operation_id
+          ? {
+              id: row.operation_id,
+              type: row.operation_type,
+              previousStatus: row.operation_previous_status
+            }
+          : undefined
+      };
     };
 
     // 1. 仅 status 变异为未来值：读回退 unknown，claimOperation（含缺省 status 的最小引用）拒绝抢占且原记录不变
@@ -1558,9 +1764,7 @@ describe.each(backends)('SandboxInstanceRepository contract ($name)', (backend) 
         type: SandboxOperationTypeEnum.delete
       })
     ).toBeNull();
-    const rawStatusDoc = await getMongoModel()
-      .findOne({ sandboxId: unknownStatus.sandboxId })
-      .lean();
+    const rawStatusDoc = await readRawCompatDoc(unknownStatus.sandboxId);
     expect(rawStatusDoc?.status).toBe('future_status');
     expect(rawStatusDoc?.operation).toBeUndefined();
 
@@ -1588,9 +1792,7 @@ describe.each(backends)('SandboxInstanceRepository contract ($name)', (backend) 
         type: SandboxOperationTypeEnum.archive
       })
     ).toBeNull();
-    const rawSourceDoc = await getMongoModel()
-      .findOne({ sandboxId: unknownSource.sandboxId })
-      .lean();
+    const rawSourceDoc = await readRawCompatDoc(unknownSource.sandboxId);
     expect(rawSourceDoc?.status).toBe(SandboxInstanceStatusEnum.running);
     expect(rawSourceDoc?.sourceType).toBe('future_source_type');
     expect(rawSourceDoc?.operation).toBeUndefined();
@@ -1628,9 +1830,7 @@ describe.each(backends)('SandboxInstanceRepository contract ($name)', (backend) 
         type: SandboxOperationTypeEnum.provision
       })
     ).toBeNull();
-    const rawOpTypeDoc = await getMongoModel()
-      .findOne({ sandboxId: unknownOpType.sandboxId })
-      .lean();
+    const rawOpTypeDoc = await readRawCompatDoc(unknownOpType.sandboxId);
     expect(rawOpTypeDoc?.status).toBe(SandboxInstanceStatusEnum.provisioning);
     expect(rawOpTypeDoc?.operation?.id).toBe('op-future-type');
     expect(rawOpTypeDoc?.operation?.type).toBe('future_op');
@@ -1666,7 +1866,7 @@ describe.each(backends)('SandboxInstanceRepository contract ($name)', (backend) 
         type: SandboxOperationTypeEnum.provision
       })
     ).toBeNull();
-    const rawPrevDoc = await getMongoModel().findOne({ sandboxId: unknownPrev.sandboxId }).lean();
+    const rawPrevDoc = await readRawCompatDoc(unknownPrev.sandboxId);
     expect(rawPrevDoc?.status).toBe(SandboxInstanceStatusEnum.provisioning);
     expect(rawPrevDoc?.operation?.id).toBe('op-future-prev');
     expect(rawPrevDoc?.operation?.previousStatus).toBe('future_stable_status');
@@ -1694,9 +1894,187 @@ describe.each(backends)('SandboxInstanceRepository contract ($name)', (backend) 
       });
     }
   });
+
+  it('rejects foreign-dialect and log datasource DbSessions across repository methods', async () => {
+    const foreignManaged = createManagedDbSession({
+      dialect: ctx.dialect === 'mongo' ? 'oceanbase' : 'mongo',
+      datasource: 'main',
+      nativeTx: { foreignDialect: true }
+    });
+    const logManaged = createManagedDbSession({
+      dialect: ctx.dialect,
+      datasource: 'log',
+      nativeTx: { foreignDatasource: true }
+    });
+    try {
+      const identity = nextIdentity('bad-tx');
+      const now = new Date('2026-06-01T00:00:00.000Z');
+      for (const badTx of [foreignManaged.session, logManaged.session]) {
+        const pattern =
+          badTx === foreignManaged.session ? /DbSession dialect mismatch/i : /datasource mismatch/i;
+        await expect(
+          repo.createProvisioning({
+            data: { ...identity, sourceType: ChatSourceTypeEnum.app, teamId: 'team-x' },
+            tx: badTx
+          })
+        ).rejects.toThrow(pattern);
+        await expect(
+          repo.claimOperation({
+            resource: { sandboxId: identity.sandboxId },
+            status: SandboxInstanceStatusEnum.stopping,
+            type: SandboxOperationTypeEnum.stop,
+            tx: badTx
+          })
+        ).rejects.toThrow(pattern);
+        await expect(
+          repo.advanceOperation({
+            resource: { sandboxId: identity.sandboxId },
+            operationId: 'op-1',
+            status: SandboxInstanceStatusEnum.stopping,
+            phase: 'claimed',
+            tx: badTx
+          })
+        ).rejects.toThrow(pattern);
+        await expect(
+          repo.touchOperationHeartbeat({
+            resource: { sandboxId: identity.sandboxId },
+            operationId: 'op-1',
+            status: SandboxInstanceStatusEnum.stopping,
+            tx: badTx
+          })
+        ).rejects.toThrow(pattern);
+        await expect(
+          repo.markOperationFailed({
+            resource: { sandboxId: identity.sandboxId },
+            operationId: 'op-1',
+            status: SandboxInstanceStatusEnum.stopping,
+            error: 'err',
+            retryAfter: now,
+            tx: badTx
+          })
+        ).rejects.toThrow(pattern);
+        await expect(
+          repo.completeOperation({
+            resource: { sandboxId: identity.sandboxId },
+            operationId: 'op-1',
+            fromStatus: SandboxInstanceStatusEnum.stopping,
+            status: SandboxInstanceStatusEnum.stopped,
+            tx: badTx
+          })
+        ).rejects.toThrow(pattern);
+        await expect(
+          repo.deleteClaimed({
+            resource: { sandboxId: identity.sandboxId },
+            operationId: 'op-1',
+            tx: badTx
+          })
+        ).rejects.toThrow(pattern);
+        await expect(
+          repo.touchRunning({
+            ...identity,
+            sourceType: ChatSourceTypeEnum.app,
+            tx: badTx
+          })
+        ).rejects.toThrow(pattern);
+        await expect(
+          repo.updateRunningBySandboxId({
+            ...identity,
+            sourceType: ChatSourceTypeEnum.app,
+            tx: badTx
+          })
+        ).rejects.toThrow(pattern);
+        await expect(
+          repo.backfillTeamId({ sandboxId: identity.sandboxId, teamId: 't', tx: badTx })
+        ).rejects.toThrow(pattern);
+        await expect(
+          repo.findBySandboxId({ sandboxId: identity.sandboxId, tx: badTx })
+        ).rejects.toThrow(pattern);
+        await expect(
+          repo.findBySandboxIdAndSource({
+            sandboxId: identity.sandboxId,
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: identity.sourceId,
+            tx: badTx
+          })
+        ).rejects.toThrow(pattern);
+        await expect(
+          repo.existsBySandboxId({ sandboxId: identity.sandboxId, tx: badTx })
+        ).rejects.toThrow(pattern);
+        await expect(
+          repo.findBySource({
+            ...identity,
+            sourceType: ChatSourceTypeEnum.app,
+            tx: badTx
+          })
+        ).rejects.toThrow(pattern);
+        await expect(
+          repo.findManyBySource({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: identity.sourceId,
+            tx: badTx
+          })
+        ).rejects.toThrow(pattern);
+        await expect(
+          repo.existsBySandboxIdOrSource({
+            sandboxId: identity.sandboxId,
+            source: {
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: identity.sourceId,
+              userId: identity.userId
+            },
+            tx: badTx
+          })
+        ).rejects.toThrow(pattern);
+        await expect(repo.findInactiveRunning({ inactiveBefore: now, tx: badTx })).rejects.toThrow(
+          pattern
+        );
+        await expect(
+          repo.countArchiveCandidates({ statuses: ['stopped'], tx: badTx })
+        ).rejects.toThrow(pattern);
+        await expect(
+          repo.findArchiveCandidates({ statuses: ['stopped'], tx: badTx })
+        ).rejects.toThrow(pattern);
+        await expect(
+          repo.findStaleOperations({
+            statuses: [SandboxInstanceStatusEnum.stopping],
+            heartbeatBefore: now,
+            tx: badTx
+          })
+        ).rejects.toThrow(pattern);
+        await expect(repo.countActive({ tx: badTx })).rejects.toThrow(pattern);
+        await expect(
+          repo.findOrphanReconcileSnapshotsBySandboxIds({ sandboxIds: [], tx: badTx })
+        ).rejects.toThrow(pattern);
+        await expect(
+          repo.findExistingVolumeClaimNames({ claimNames: [], tx: badTx })
+        ).rejects.toThrow(pattern);
+        await expect(repo.findBySkillIds({ skillIds: [], tx: badTx })).rejects.toThrow(pattern);
+        await expect(
+          repo.getOpsOverviewStats({
+            now,
+            staleErrorPolicy: TEST_STALE_POLICY,
+            maxPerTeam: null,
+            tx: badTx
+          })
+        ).rejects.toThrow(pattern);
+        await expect(
+          repo.findOpsInstancesPage({
+            staleErrorPolicy: TEST_STALE_POLICY,
+            offset: 0,
+            pageSize: 10,
+            now,
+            tx: badTx
+          })
+        ).rejects.toThrow(pattern);
+      }
+    } finally {
+      await foreignManaged.dispose();
+      await logManaged.dispose();
+    }
+  });
 });
 
-describe('SandboxInstanceRepository Mongo index upgrade & Phase 1A topology guardrails', () => {
+describe('SandboxInstanceRepository Mongo index upgrade', () => {
   it('preserves all 7 frozen legacy Mongo indexes in-place with zero errors or option drift', async () => {
     const harness = await createMongoTestHarness({
       collections: [sandboxInstanceMongoCollection]
@@ -1730,64 +2108,5 @@ describe('SandboxInstanceRepository Mongo index upgrade & Phase 1A topology guar
     } finally {
       await harness.close();
     }
-  });
-
-  it('fails closed on pure OceanBase runtime without fallbackMongo', async () => {
-    await assertPhase1APureOceanBaseFailClosed({
-      invocations: [
-        () => injectRepo(SandboxInstanceRepoToken).findBySandboxId({ sandboxId: 'sb-1' }),
-        () => injectRepo(SandboxInstanceRepoToken).countActive(),
-        () =>
-          runInTransaction(async () => undefined, {
-            repos: [SandboxInstanceRepoToken]
-          })
-      ],
-      expectedMessagePattern: /OceanBase|not yet implemented/i
-    });
-  });
-
-  it('routes through fallbackMongo in hybrid OceanBase mode and rejects foreign OceanBase sessions', async () => {
-    await runPhase1AHybridVerification({
-      collections: [sandboxInstanceMongoCollection],
-      verify: async ({ assertRejectsOceanBaseTx }) => {
-        const repo = injectRepo(SandboxInstanceRepoToken);
-        const identity = nextIdentity('hybrid');
-        const created = await repo.createProvisioning({
-          data: {
-            ...identity,
-            sourceType: ChatSourceTypeEnum.app,
-            teamId: 'team-hybrid'
-          }
-        });
-        expect(created.created).toBe(true);
-        expect((await repo.findBySandboxId({ sandboxId: identity.sandboxId }))?._id).toBe(
-          created.instance?._id
-        );
-        expect(await repo.countActive({ teamId: 'team-hybrid' })).toBe(1);
-
-        // 显式验证跨方言 OceanBase DbSession 在读写边界被 fail-closed 拒绝
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.findBySandboxId({ sandboxId: identity.sandboxId, tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.backfillTeamId({ sandboxId: identity.sandboxId, teamId: 'team-hybrid', tx: obTx })
-        );
-
-        // 通过 repos 推导自动走 fallbackMongo 事务
-        await runInTransaction(
-          async (tx) => {
-            const deleted = await repo.deleteClaimed({
-              resource: created.instance!,
-              operationId: created.instance!.operation!.id,
-              status: SandboxInstanceStatusEnum.provisioning,
-              tx
-            });
-            expect(deleted).toBe(1);
-          },
-          { repos: [SandboxInstanceRepoToken] }
-        );
-        expect(await repo.existsBySandboxId({ sandboxId: identity.sandboxId })).toBe(false);
-      }
-    });
   });
 });

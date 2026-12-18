@@ -58,6 +58,7 @@ describe('@fastgpt/service/common/db/oceanbaseMigrations', () => {
     expect(expectedMainIds).toContain('20261215_0200_s3_moderation');
     expect(expectedMainIds).toContain('20261215_0600_openapi_mcp_chat_pref');
     expect(expectedMainIds).toContain('20261215_0800_dataset_tags_synonyms');
+    expect(expectedMainIds).toContain('20261215_1100_eval_sandbox');
 
     expect(report).toEqual({
       scope: 'core',
@@ -84,5 +85,8 @@ describe('@fastgpt/service/common/db/oceanbaseMigrations', () => {
     expect(executedSql.some((s) => s.includes('`dataset_collection_tag_v2_options`'))).toBe(true);
     expect(executedSql.some((s) => s.includes('`dataset_synonyms`'))).toBe(true);
     expect(executedSql.some((s) => s.includes('`dataset_synonym_mappings`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`eval_items`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`evals`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`agent_sandbox_instances_v3`'))).toBe(true);
   });
 });
