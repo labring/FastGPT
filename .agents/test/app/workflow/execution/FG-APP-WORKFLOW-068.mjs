@@ -162,8 +162,7 @@ const handlers = {
     let { nodes, edges } = toDebugRuntimeGraph(graph);
     let variables = {},
       usageId,
-      debugCheckpoint,
-      skipNodeQueue;
+      debugCheckpoint;
     const stages = [];
     for (let index = 0; index < 6; index++) {
       const result = await c.request({
@@ -174,7 +173,6 @@ const handlers = {
           edges,
           variables,
           usageId,
-          skipNodeQueue,
           debugCheckpoint,
           chatConfig: graph.chatConfig,
           chatId: c.run + '-debug',
@@ -193,7 +191,6 @@ const handlers = {
       }));
       edges = data.memoryEdges;
       usageId = data.usageId;
-      skipNodeQueue = data.skipNodeQueue;
       debugCheckpoint = data.debugCheckpoint;
       if (data.entryNodeIds.length) assert.ok(debugCheckpoint?.schedule);
       if (data.entryNodeIds.length === 0) break;
@@ -244,8 +241,7 @@ const handlers = {
         edges: data.memoryEdges,
         variables: data.newVariables,
         usageId: data.usageId,
-        debugCheckpoint: data.debugCheckpoint,
-        skipNodeQueue: data.skipNodeQueue
+        debugCheckpoint: data.debugCheckpoint
       };
       if (!data.entryNodeIds.length) break;
     }

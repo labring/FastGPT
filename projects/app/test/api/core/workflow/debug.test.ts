@@ -122,8 +122,13 @@ describe('workflow debug API chatId', () => {
   it('passes the upload session chatId to workflow dispatch', async () => {
     mocks.getNanoid.mockReturnValue('response-chat-item-id');
 
-    await callDebug(
-      { appId, usageId: 'usage-id', chatId: 'debug-session-chat-id' },
+    const response = await callDebug(
+      {
+        appId,
+        usageId: 'usage-id',
+        chatId: 'debug-session-chat-id',
+        skipNodeQueue: [{ id: 'legacy', skippedNodeIdList: [] }]
+      },
       { origin: 'https://fastgpt.example.com' }
     );
 
@@ -134,6 +139,8 @@ describe('workflow debug API chatId', () => {
         usageId: 'usage-id'
       })
     );
+    expect(response).toMatchObject({ skipNodeQueue: [] });
+    expect(mocks.dispatchWorkFlow.mock.lastCall?.[0]).not.toHaveProperty('defaultSkipNodeQueue');
     // 执行预算由 dispatchWorkFlow 从当前实例读取，HTTP 入口不得覆盖。
     expect(mocks.dispatchWorkFlow.mock.lastCall?.[0]).not.toHaveProperty('maxRunTimes');
     expect(mocks.createChatUsageRecord).not.toHaveBeenCalled();

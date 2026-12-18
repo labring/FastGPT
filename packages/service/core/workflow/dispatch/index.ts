@@ -23,7 +23,7 @@ import type {
 import { UserError } from '@fastgpt/global/common/error/utils';
 import type { RuntimeEdgeItemType } from '@fastgpt/global/core/workflow/type/edge';
 import { getLogger, LogCategories } from '../../../common/logger';
-import type { DispatchFlowResponse, WorkflowDebugResponse, RunWorkflowProps } from './type';
+import type { DispatchFlowResponse, RunWorkflowProps } from './type';
 import { rewriteRuntimeWorkFlow, filterOrphanEdges } from './utils/index';
 import { getEntryPointRuntimeVariables, WorkflowVariableState } from './context/variables';
 import { getUserChatInfo } from '../../../support/user/team/utils';
@@ -95,7 +95,6 @@ type Props = Pick<
   req?: IncomingMessage;
   res?: NodeHttpResponse; // 仅供入口 SSE 校验和 v1 断连检测使用，不传入 runtime 或节点执行上下文。
   debugSchedule?: RunWorkflowProps['debugSchedule'];
-  defaultSkipNodeQueue?: WorkflowDebugResponse['skipNodeQueue'];
   /** 服务端断点运行期上下文；未传入时由内核自动创建全新上下文。 */
   checkpointContext?: WorkflowCheckpointContext;
   /** 画布单步调试模式下本轮待续跑的交互节点 ID 列表。 */
@@ -228,8 +227,7 @@ export async function dispatchWorkFlow({
           memoryEdges: [],
           memoryNodes: [],
           entryNodeIds: [],
-          nodeResponses: {},
-          skipNodeQueue: []
+          nodeResponses: {}
         },
         [DispatchNodeResponseKeyEnum.runTimes]: 0,
         [DispatchNodeResponseKeyEnum.assistantResponses]: [],
@@ -492,8 +490,7 @@ export const runWorkflow = async (data: RunWorkflowProps): Promise<DispatchFlowR
           memoryEdges: [],
           memoryNodes: [],
           entryNodeIds: [],
-          nodeResponses: {},
-          skipNodeQueue: []
+          nodeResponses: {}
         },
         [DispatchNodeResponseKeyEnum.runTimes]: 1,
         [DispatchNodeResponseKeyEnum.assistantResponses]: [],

@@ -97,7 +97,7 @@ export const WorkflowDebugBodySchema = z.object({
     description: '待调试的运行时连线列表'
   }),
   skipNodeQueue: z.array(WorkflowDebugSkipNodeQueueItemSchema).optional().meta({
-    description: '跨轮调试时需要保留的节点跳过状态'
+    description: '兼容旧客户端，服务端忽略此字段。续跑请回传 debugCheckpoint.schedule'
   }),
   variables: z
     .record(z.string(), z.any())
@@ -171,7 +171,7 @@ export const WorkflowDebugResponseSchema = z.object({
     description: '按节点 ID 聚合的本轮调试响应'
   }),
   skipNodeQueue: z.array(WorkflowDebugSkipNodeQueueItemSchema).optional().meta({
-    description: '下一轮调试需要携带的节点跳过状态'
+    description: '兼容旧客户端，固定返回空数组。调度状态保存在 debugCheckpoint.schedule'
   }),
   newVariables: z.record(z.string(), z.any()).meta({
     example: { result: 'success' },

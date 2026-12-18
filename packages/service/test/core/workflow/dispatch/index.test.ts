@@ -209,7 +209,6 @@ describe('runWorkflow single-step debug', () => {
   const runStep = ({
     runtimeNodes,
     runtimeEdges = [],
-    defaultSkipNodeQueue,
     checkpointContext,
     debugResumeNodeIds,
     debugSchedule,
@@ -217,7 +216,7 @@ describe('runWorkflow single-step debug', () => {
     mode = 'debug',
     apiVersion
   }: Pick<StepProps, 'runtimeNodes'> &
-    Partial<Pick<StepProps, 'runtimeEdges' | 'defaultSkipNodeQueue' | 'mode' | 'apiVersion'>> &
+    Partial<Pick<StepProps, 'runtimeEdges' | 'mode' | 'apiVersion'>> &
     Partial<InteractiveInput>) =>
     runWorkflow({
       apiVersion,
@@ -247,7 +246,6 @@ describe('runWorkflow single-step debug', () => {
       stream: false,
       runtimeNodes,
       runtimeEdges,
-      defaultSkipNodeQueue,
       checkpointContext,
       debugResumeNodeIds,
       debugSchedule
@@ -260,8 +258,7 @@ describe('runWorkflow single-step debug', () => {
         isEntry: response.entryNodeIds.includes(node.nodeId)
       })),
       runtimeEdges: response.memoryEdges.map((edge) => ({ ...edge })),
-      debugSchedule: response.schedule,
-      defaultSkipNodeQueue: response.skipNodeQueue
+      debugSchedule: response.schedule
     });
   const branch = (nodeId: string): ReturnType<typeof createNode> => ({
     ...createNode(nodeId, FlowNodeTypeEnum.ifElseNode),
@@ -912,7 +909,6 @@ describe('dispatchWorkFlow entry context isolation', () => {
         stream,
         workflowStreamResponse,
         concatUsage,
-        defaultSkipNodeQueue: [],
         agentSandboxPrepareActions,
         // 模拟入口扩展或旧调用方夹带的字段；类型收敛不能代替运行时正向选择。
         ...{ unexpectedEntryField: 'must not reach callback' },

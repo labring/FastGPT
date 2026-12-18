@@ -24,6 +24,7 @@ export type ScheduledNode = Activation & { status: 'run' | 'skip' | 'failed' };
 export class WorkflowSchedule {
   private frames = new Set<Frame>();
   private saved = new Map<string, SavedFrame>();
+  private legacyExits = new Map<string, Signal>();
   private ready: Activation[] = [];
   private head = 0;
   private signature?: () => string;
@@ -111,14 +112,28 @@ export class WorkflowSchedule {
     // 已发布的旧游标只有稀疏边。将尚未消费的边一次性导入首轮，后续统一使用信号表。
     // 容器克隆的父图仅用于引用解析，绝不能把父图的边作为本轮控制信号。
     const sources = new Set(this.entries);
+    // 旧队列暂停前可能已把循环出口投到父层。先识别全部活跃循环，再导入依赖，
+    // 避免依赖遍历顺序让汇合提前执行。出口只归属正在恢复的这一轮。
+    const resumedLoops = new Set<ScheduleCell>();
+    for (const input of layer.inputs) {
+      const cell = layer.targets.get(input.id);
+      if (cell?.child && (legacy?.importAll || legacy?.resumed.has(input.target))) {
+        resumedLoops.add(cell);
+      }
+    }
+    for (const cell of resumedLoops) {
+      for (const { id, source, edge } of cell.outputs) {
+        if (!edge || edge.status === 'waiting' || sources.has(source)) continue;
+        this.legacyExits.set(id, edge.status);
+        edge.status = 'waiting';
+      }
+    }
     for (const cell of layer.cells) {
       // 已经在循环内部暂停或直接选中内部节点调试时，外部入口在此前已经消费。
       // 仅补齐该循环的 waiting 外边，实际激活来自指向内部节点的虚拟入口。
-      const insideLoop =
-        cell.child &&
-        cell.inputs.some((e) => !e.edge && (legacy?.resumed.has(e.target) || legacy?.importAll));
+      const insideLoop = resumedLoops.has(cell);
       for (const input of cell.inputs) {
-        if (!input.edge || sources.has(input.source)) continue;
+        if (!input.edge || sources.has(input.source) || this.legacyExits.has(input.id)) continue;
         if (!insideLoop && !legacy?.importAll && !sources.has(input.target)) continue;
         const { status } = input.edge;
         if (status !== 'waiting') this.deliver(frame, input.id, status);
@@ -141,6 +156,14 @@ export class WorkflowSchedule {
     );
     if (restored) return;
     this.countOperation();
+    if (this.legacyExits.size) {
+      for (const edge of cell.outputs) {
+        const status = this.legacyExits.get(edge.id);
+        if (!status) continue;
+        this.legacyExits.delete(edge.id);
+        this.deliver(frame, edge.id, status, true);
+      }
+    }
     // 先取出激活回边携带的输入，再清空上轮输出。同一来源扇出时仅快照一份。
     if (previous) {
       const carry = new Set(
@@ -176,7 +199,9 @@ export class WorkflowSchedule {
         if (status === 'run') this.enter(activation);
         else {
           this.resetOutputs(cell.members);
-          this.finish(activation, () => (status === 'failed' ? 'failed' : 'skipped'));
+          this.finish(activation, (edge) =>
+            status === 'failed' ? 'failed' : this.skippedSignal(frame, edge)
+          );
         }
         continue;
       }
@@ -186,13 +211,19 @@ export class WorkflowSchedule {
 
   /** 交互挂起时不提交。只在真正结束时传播失败、跳过或各出口的实际选路。 */
   complete(task: ScheduledNode, skip: ReadonlySet<string>, failed: boolean) {
-    this.finish(task, (e) =>
-      failed
-        ? 'failed'
-        : task.status === 'skip' || skip.has(e.edge!.sourceHandle)
-          ? 'skipped'
-          : 'active'
-    );
+    this.finish(task, (edge) => {
+      if (failed) return 'failed';
+      if (task.status === 'skip') return this.skippedSignal(task.frame, edge);
+      return skip.has(edge.edge!.sourceHandle) ? 'skipped' : 'active';
+    });
+  }
+
+  /** 旧断点中已执行的前驱只补传跳过信号，已有的本轮出口仍按原选择发布。 */
+  private skippedSignal(frame: Frame, edge: SignalEdge): Signal {
+    if (frame.parent && !frame.layer.targets.has(edge.id)) {
+      return frame.slots.get(edge.id) ?? 'skipped';
+    }
+    return 'skipped';
   }
 
   private finish({ frame, cell }: Activation, signal: (e: SignalEdge) => Signal) {

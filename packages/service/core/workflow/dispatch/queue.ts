@@ -615,10 +615,7 @@ export class WorkflowQueue {
           schedule.complete(task, new Set(), task.status === 'failed');
           continue;
         }
-        if (!consumeWorkflowBudgetStep(this.runtimeControl)) {
-          budget.exhausted = workflowScheduleMessages.stepLimit;
-          break;
-        }
+        if (!consumeWorkflowBudgetStep(this.runtimeControl)) break;
         schedule.claim(task);
         const job = this.dispatch(node, task)
           .catch((error) => {
@@ -638,8 +635,8 @@ export class WorkflowQueue {
         const blocked = schedule.blocked();
         if (blocked.length) {
           this.workflowRuntimeSummary.blocked = blocked;
-          if (!this.workflowRuntimeSummary.errorCount)
-            fail(new UserError(workflowScheduleMessages.blocked));
+          // 旁路节点的失败详情独立保留，不能吞掉另一个汇合点的缺边错误。
+          fail(new UserError(workflowScheduleMessages.blocked));
         }
       }
     } catch (error) {
@@ -1886,8 +1883,7 @@ export class WorkflowQueue {
       memoryNodes: Array.from(this.runtimeNodesMap.values()),
       entryNodeIds,
       nodeResponses: this.debugNodeResponses,
-      ...(entryNodeIds.length ? { schedule: this.schedule?.snapshot() } : {}),
-      skipNodeQueue: [...this.held].map((id) => ({ id, skippedNodeIdList: [] }))
+      ...(entryNodeIds.length ? { schedule: this.schedule?.snapshot() } : {})
     };
   }
 }

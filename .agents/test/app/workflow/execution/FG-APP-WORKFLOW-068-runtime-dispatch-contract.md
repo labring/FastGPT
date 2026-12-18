@@ -41,7 +41,7 @@ baseline: "1d41d972b5240d790c9b8f7fbe2cb52c91c0675f"
 - 部署上述 PR 工作树，记录 commit、未提交改动摘要和实际启动路径；使用本地 dev 已配置的服务与本轮 FG-TEST 团队，按团队和应用清单隔离；不创建本机数据库、容器或卷，不修改 Dev 业务数据。准备隔离测试团队及登录态，确认主站、Pro 与服务入口均指向本轮依赖，并逐项保留执行证据。
 - 使用同目录 `fixtures/*.json`；生成与静态校验入口为 `workflow-fixtures.mjs`。所有 `__CHILD_APP_ID__`、`__GATE_URL__`、`__MODEL_ID__`、`__FILE_URL__` 必须绑定真实本轮资源后保存一份最终 JSON。静态校验不算业务通过。
 - 公共 D0 使用 `input-precedence.json`，变量默认 `a=A0,b=B0,stamp=S0,n=9,flag=true,text=seed`。故障使用真实 HTTP 节点访问 `workflow-fixture-server.mjs` 的外部受控 503；目录服务只提供明确声明的空模型目录，不替换内部权限、Context 或队列。
-- 每个独立变体新建 `fgtest-<RUN>-<场景>-<变体>` chatId；暂停恢复必须沿用原 chatId，连续 Debug 必须携带真实 memoryNodes/memoryEdges/entryNodeIds/skipNodeQueue/debugCheckpoint，不伪造完成状态。
+- 每个独立变体新建 `fgtest-<RUN>-<场景>-<变体>` chatId；暂停恢复必须沿用原 chatId，连续 Debug 必须携带真实 memoryNodes/memoryEdges/entryNodeIds/debugCheckpoint，不伪造完成状态。
 - 读 Mongo 时固定 teamId/sourceType/appId/chatId；核对 chats.variables、chatitems、chat_item_responses。预算和深度不是公开 API 参数，C6 通过真实服务入口构建 Context 验证，不向 HTTP body 增加假字段。
 - 读取 SSE/响应与完成后持久化结果，单阶段最长 120 秒；屏障到达最长 30 秒，超时保留实际事件，不能仅睡眠后判成功。清理只删除本轮创建的应用、会话与专用依赖。
 

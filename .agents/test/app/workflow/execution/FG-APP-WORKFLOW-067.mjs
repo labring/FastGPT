@@ -590,7 +590,7 @@ await runNodeCase('FG-APP-WORKFLOW-067', {
         })),
         edges: data.memoryEdges,
         usageId: data.usageId,
-        skipNodeQueue: data.skipNodeQueue
+        debugCheckpoint: data.debugCheckpoint
       };
     }
     assert.ok(sawTools);

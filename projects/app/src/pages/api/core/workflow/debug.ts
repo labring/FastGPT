@@ -36,7 +36,6 @@ async function handler(req: NextApiRequest, res: NextApiResponse): Promise<Workf
   const {
     nodes = [],
     edges = [],
-    skipNodeQueue,
     variables = {},
     appId,
     query = [],
@@ -153,7 +152,6 @@ async function handler(req: NextApiRequest, res: NextApiResponse): Promise<Workf
       responseChatItemId,
       runtimeNodes: nodes,
       runtimeEdges: edges,
-      defaultSkipNodeQueue: skipNodeQueue,
       checkpointContext,
       debugResumeNodeIds: debugCheckpoint?.debugResumeNodeIds,
       debugSchedule: debugCheckpoint?.schedule,
@@ -216,6 +214,8 @@ async function handler(req: NextApiRequest, res: NextApiResponse): Promise<Workf
 
   return WorkflowDebugResponseSchema.parse({
     ...debugResponse!,
+    // 旧画布读取该数组，新调试只通过 debugCheckpoint.schedule 恢复。
+    skipNodeQueue: [],
     nodeResponses,
     newVariables,
     usageId: newUsageId,

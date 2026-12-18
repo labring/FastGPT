@@ -1,3 +1,4 @@
+import { workflowScheduleMessages } from '../schedule/messages';
 import { AsyncLocalStorage } from 'async_hooks';
 import type { MCPClient } from '../../../app/mcp';
 import type { WorkflowFileContext, WorkflowFileInput } from './file';
@@ -98,7 +99,11 @@ export const pushWorkflowCallFrame = (
 
 /** 从请求级共享预算原子比较并扣减执行步数；余额不足本次成本时保留原余额并返回 false。 */
 export const consumeWorkflowBudgetStep = (control: WorkflowRuntimeControl, cost = 1): boolean => {
-  if (control.budget.remainingSteps < cost) return false;
+  if (control.budget.remainingSteps < cost) {
+    // 队列、Agent 与工具共用一次请求的终止原因。正好用完仍可正常完成。
+    control.budget.exhausted ??= workflowScheduleMessages.stepLimit;
+    return false;
+  }
   control.budget.remainingSteps = +(control.budget.remainingSteps - cost).toFixed(4);
   return true;
 };

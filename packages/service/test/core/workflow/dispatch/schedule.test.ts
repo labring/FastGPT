@@ -1,9 +1,15 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { FlowNodeTypeEnum as Type } from '@fastgpt/global/core/workflow/node/constant';
 import { createWorkflowCheckpointContext } from '@fastgpt/service/core/workflow/checkpoint/context';
-import { ScopeCheckpointSchema } from '@fastgpt/global/core/workflow/checkpoint/type';
+import {
+  DebugCheckpointSchema,
+  ScopeCheckpointSchema
+} from '@fastgpt/global/core/workflow/checkpoint/type';
 import { getScheduleFailure } from '@fastgpt/service/core/workflow/transport/workerRunner';
-import { getWorkflowContext } from '@fastgpt/service/core/workflow/dispatch/context';
+import {
+  consumeWorkflowBudgetStep,
+  getWorkflowContext
+} from '@fastgpt/service/core/workflow/dispatch/context';
 import { callbackMap } from '@fastgpt/service/core/workflow/dispatch/constants';
 import * as teamLimit from '@fastgpt/service/support/permission/teamLimit';
 import {
@@ -111,6 +117,71 @@ it.each(['通过', '退回'])('仅在实际激活可跳过的闭环时拦截 %s'
     value === '退回' ? 'common:api_error.workflow_dead_loop' : undefined
   );
   expect(responses.map((r) => r.nodeId)).toEqual(value === '通过' ? ['choice', 'end'] : ['choice']);
+});
+
+it('旧版已投递的循环出口留到本轮结束，恢复后汇合恰好一次', async () => {
+  // c370fec0f6 的 Queue 在选择出卡时已发送 edit → join。新断点删去 schedule 无法模拟这个状态。
+  const checkpoint = DebugCheckpointSchema.parse({
+    pendingInterrupts: [
+      {
+        interruptId: 'approval',
+        scopePath: 'root/choice',
+        priority: 1,
+        rootEntryNodeId: 'choice',
+        sourceNodeId: 'choice',
+        prompt: {
+          type: 'userSelect',
+          params: {
+            description: '',
+            userSelectOptions: [
+              { key: 'back', value: '退回' },
+              { key: 'pass', value: '通过' }
+            ]
+          }
+        }
+      }
+    ],
+    scopes: {
+      root: {
+        dag: {
+          pausedNodes: {
+            choice: {
+              entryMode: 'mid_node',
+              consumedIncomingEdges: {
+                'edit|edit-source-right|choice|choice-target-left': 'active'
+              },
+              nodeResponseId: 'editResponse'
+            }
+          },
+          edgeStates: { 'edit|edit-source-right|join|join-target-left': 'active' },
+          nodeOutputs: [
+            { nodeId: 'start', key: 'value', value: 'start' },
+            { nodeId: 'edit', key: 'value', value: 'edit' }
+          ],
+          skipNodeQueue: []
+        }
+      }
+    }
+  });
+  const { result, responses } = await runGraph({
+    nodes: [plain('start'), plain('edit'), select(), plain('join')].map((n) => ({
+      ...n,
+      isEntry: false
+    })),
+    edges: [
+      link('start', 'edit'),
+      link('edit', 'choice'),
+      link('choice', 'edit', 'back'),
+      link('choice', 'join', 'pass'),
+      link('edit', 'join')
+    ],
+    overrides: {
+      query: [{ text: { content: '通过' } }],
+      checkpointContext: createWorkflowCheckpointContext({ checkpoint })
+    }
+  });
+  expect(result.scheduleError).toBeUndefined();
+  expect(responses.map((r) => r.nodeId)).toEqual(['choice', 'join']);
 });
 
 it('旧断点和直接单步调试可以从循环中段进入，不重跑已消费的入口', async () => {
@@ -270,6 +341,41 @@ it('失败向依赖后继传播，旁路独立完成，active 不能覆盖失败
   });
   expect(result.workflowRuntimeSummary.errorText).toBe('fixture failure');
   expect(responses.map((r) => r.nodeId).sort()).toEqual(['bad', 'side', 'start']);
+});
+
+it('节点失败不掩盖独立汇合缺边，仍保留原始失败节点详情', async () => {
+  vi.spyOn(callbackMap, Type.code).mockRejectedValue(new Error('side failure'));
+  const { result, responses } = await runGraph({
+    nodes: [
+      plain('start'),
+      plain('missing'),
+      plain('join'),
+      graphNode({ id: 'bad', type: Type.code })
+    ],
+    edges: [link('start', 'bad'), link('start', 'join'), link('missing', 'join')]
+  });
+  expect(responses.find((r) => r.nodeId === 'bad')?.errorText).toBe('side failure');
+  expect(result.workflowRuntimeSummary.blocked).toHaveLength(1);
+  expect(getScheduleFailure(result, 'reply')?.error.message).toBe(
+    'common:api_error.workflow_blocked'
+  );
+});
+
+it.each([2, 3])('工具内部申请共享步骤，拒绝时才发送调度错误，预算 %i', async (remainingSteps) => {
+  const model = vi.fn();
+  vi.spyOn(callbackMap, Type.toolCall).mockImplementation(async () => {
+    if (consumeWorkflowBudgetStep(getWorkflowContext().runtimeControl)) model();
+    return {};
+  });
+  const { result } = await runGraph({
+    nodes: [plain('start'), graphNode({ id: 'tool', type: Type.toolCall })],
+    edges: [link('start', 'tool')],
+    overrides: { runtimeControl: { budget: { remainingSteps } } }
+  });
+  expect(model).toHaveBeenCalledTimes(remainingSteps - 2);
+  expect(getScheduleFailure(result, 'reply')?.error.message).toBe(
+    remainingSteps === 2 ? 'common:api_error.workflow_step_limit' : undefined
+  );
 });
 
 it('队列空闲时仅报告部分到达的汇合及缺失连线', async () => {
