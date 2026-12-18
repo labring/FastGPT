@@ -71,6 +71,12 @@ describe('isInternalResolvedIP', () => {
     it('169.254.0.1 (link-local 段任意 IP)', () => {
       expect(isInternalResolvedIP('169.254.0.1')).toBe(true);
     });
+    it('fe80::1 (IPv6 link-local)', () => {
+      expect(isInternalResolvedIP('fe80::1')).toBe(true);
+    });
+    it('febf:ffff::1 (IPv6 link-local fe80::/10 段内地址)', () => {
+      expect(isInternalResolvedIP('febf:ffff::1')).toBe(true);
+    });
     it('100.100.100.200 (阿里云元数据)', () => {
       expect(isInternalResolvedIP('100.100.100.200')).toBe(true);
     });
@@ -229,6 +235,10 @@ describe('isInternalAddress', () => {
     it('http://[fd00:ec2::254] 阻止 (AWS IPv6 metadata)', async () => {
       expect(await isInternalAddress('http://[fd00:ec2::254]/')).toBe(true);
     });
+    it('http://[fe80::1] 阻止 (IPv6 link-local，不受 CHECK_INTERNAL_IP 影响)', async () => {
+      expect(await isInternalAddress('http://[fe80::1]/')).toBe(true);
+      expect(await isInternalAddress('http://[febf::1]/')).toBe(true);
+    });
     it('http://0.0.0.0 阻止 (unspecified)', async () => {
       expect(await isInternalAddress('http://0.0.0.0/')).toBe(true);
     });
@@ -298,6 +308,10 @@ describe('isInternalAddress', () => {
     it('IPv6 解析到 loopback 阻止', async () => {
       resolve6.mockResolvedValue(['::1']);
       expect(await isInternalAddress('http://ipv6evil.com/')).toBe(true);
+    });
+    it('IPv6 解析到 link-local 阻止（不需要 CHECK_INTERNAL_IP）', async () => {
+      resolve6.mockResolvedValue(['fe80::1']);
+      expect(await isInternalAddress('http://ipv6-link-local.example.com/')).toBe(true);
     });
     it('DNS 解析失败放行（域名不存在等）', async () => {
       resolve4.mockRejectedValue(new Error('ENOTFOUND'));
