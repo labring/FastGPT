@@ -304,7 +304,8 @@ export const resolveTestPlan = ({
           'run',
           'test',
           ...(needsMongo ? ['--concurrency=1'] : []),
-          ...selectedWorkspaces.map((scope) => `--filter=${workspaceFilters[scope]}`)
+          ...selectedWorkspaces.map((scope) => `--filter=${workspaceFilters[scope]}`),
+          ...(disableCoverage ? ['--', '--coverage.enabled=false'] : [])
         ]
       })
     );

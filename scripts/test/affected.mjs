@@ -615,7 +615,7 @@ const LINT_DIFF_CONFIG_PREFIXES = [
 ];
 
 /**
- * 与 `lint-diff` CI 门禁对齐：判断文件是否纳入 PR Diff ESLint 检查范围。
+ * 与 `test-light` 中的差异检查对齐：判断文件是否纳入 PR Diff ESLint 检查范围。
  *
  * @param {string} filePath
  * @returns {boolean}
@@ -1906,29 +1906,27 @@ export const computeAffectedTestPlan = ({
  * @returns {Record<string, string>}
  */
 export const formatActionOutputs = (plan) => {
+  const lightScopes = ['global', 'web', 'workflow-core', 'cli'];
   const outputs = {
-    global_full: plan.globalFull ? 'true' : 'false',
-    global_full_reason: plan.globalFullReason ?? '',
+    run_light: String(plan.runLintDiff || plan.runPlannerGuard),
+    light_needs_plan: 'false',
     run_lint_diff: plan.runLintDiff ? 'true' : 'false',
     run_planner_guard: plan.runPlannerGuard ? 'true' : 'false'
   };
 
-  let shouldReportCoverage = false;
-
   for (const [scopeName, scopePlan] of Object.entries(plan.scopes)) {
     const key = SCOPE_CONFIGS[scopeName].outputKey;
     const shouldRunJob = scopePlan.mode !== 'skip' || scopePlan.runChecks;
-    if (shouldRunJob) shouldReportCoverage = true;
 
     outputs[`run_${key}`] = shouldRunJob ? 'true' : 'false';
     outputs[`mode_${key}`] = scopePlan.mode;
     outputs[`checks_${key}`] = scopePlan.runChecks ? 'true' : 'false';
-    outputs[`selected_${key}`] =
-      scopePlan.mode === 'full'
-        ? String(scopePlan.totalTests)
-        : String(scopePlan.selectedTests.length);
-    outputs[`total_${key}`] = String(scopePlan.totalTests);
-    outputs[`reason_${key}`] = scopePlan.reason;
+
+    // 轻量任务共用一次安装，只有选中增量测试时才需要下载计划。
+    if (lightScopes.includes(scopeName)) {
+      if (shouldRunJob) outputs.run_light = 'true';
+      if (scopePlan.mode === 'incremental') outputs.light_needs_plan = 'true';
+    }
 
     if (scopeName in FULL_CI_SHARD_COUNTS) {
       const shardCount = scopePlan.mode === 'full' ? FULL_CI_SHARD_COUNTS[scopeName] : 1;
@@ -1939,9 +1937,6 @@ export const formatActionOutputs = (plan) => {
     }
   }
 
-  outputs.should_report_coverage = shouldReportCoverage ? 'true' : 'false';
-  outputs.should_report =
-    shouldReportCoverage || plan.runLintDiff || plan.runPlannerGuard ? 'true' : 'false';
   return outputs;
 };
 
