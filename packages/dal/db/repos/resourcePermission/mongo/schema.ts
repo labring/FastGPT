@@ -278,6 +278,31 @@ export const resourcePermissionMongoCollection = defineMongoCollection<ResourceP
           resourceName: { $exists: true }
         }
       }
+    },
+    // Collaborator-wide cleanup indexes (e.g. group/org deletion across all resource types)
+    {
+      key: {
+        teamId: 1,
+        groupId: 1
+      },
+      options: {
+        name: 'fg_rp_team_group',
+        partialFilterExpression: {
+          groupId: { $exists: true }
+        }
+      }
+    },
+    {
+      key: {
+        teamId: 1,
+        orgId: 1
+      },
+      options: {
+        name: 'fg_rp_team_org',
+        partialFilterExpression: {
+          orgId: { $exists: true }
+        }
+      }
     }
   ]
 });

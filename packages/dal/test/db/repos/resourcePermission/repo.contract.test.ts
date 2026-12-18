@@ -1355,11 +1355,11 @@ describe('ResourcePermissionRepository Mongo-specific behavior, legacy upgrade, 
         client: harness.client,
         collection: resourcePermissionMongoCollection,
         legacyIndexes: legacyResourcePermissionIndexes,
-        expectedCreatedIndexNames: []
+        expectedCreatedIndexNames: ['fg_rp_team_group', 'fg_rp_team_org']
       });
 
-      // _id_ + 15 条存量冻结索引 = 16
-      expect(liveIndexes).toHaveLength(16);
+      // _id_ + 15 条存量冻结索引 + 2 条协作主体团队级部分索引 = 18
+      expect(liveIndexes).toHaveLength(18);
     } finally {
       await harness.close();
     }
@@ -1380,6 +1380,8 @@ describe('ResourcePermissionRepository Mongo-specific behavior, legacy upgrade, 
       const tmbId = createEntityId();
       const groupId = createEntityId();
 
+      const orgId = createEntityId();
+
       await repo.upsertCollaborator({
         teamId,
         resourceType: PerResourceTypeEnum.collection,
@@ -1392,6 +1394,13 @@ describe('ResourcePermissionRepository Mongo-specific behavior, legacy upgrade, 
         resourceType: PerResourceTypeEnum.collection,
         resourceId,
         collaborator: { groupId },
+        permission: ReadRoleVal
+      });
+      await repo.upsertCollaborator({
+        teamId,
+        resourceType: PerResourceTypeEnum.collection,
+        resourceId,
+        collaborator: { orgId },
         permission: ReadRoleVal
       });
 
@@ -1465,6 +1474,30 @@ describe('ResourcePermissionRepository Mongo-specific behavior, legacy upgrade, 
       });
       expect(byPage.explain.hasStage('IXSCAN')).toBe(true);
       expect(byPage.explain.hasCollscan).toBe(false);
+
+      const deleteByGroup = await captureAndExplainMongoQuery({
+        model,
+        method: 'deleteMany',
+        run: () =>
+          repo.deleteCollaborator({
+            teamId,
+            collaborator: { groupId }
+          })
+      });
+      expect(deleteByGroup.explain.usesIndex('fg_rp_team_group')).toBe(true);
+      expect(deleteByGroup.explain.hasCollscan).toBe(false);
+
+      const deleteByOrg = await captureAndExplainMongoQuery({
+        model,
+        method: 'deleteMany',
+        run: () =>
+          repo.deleteCollaborator({
+            teamId,
+            collaborator: { orgId }
+          })
+      });
+      expect(deleteByOrg.explain.usesIndex('fg_rp_team_org')).toBe(true);
+      expect(deleteByOrg.explain.hasCollscan).toBe(false);
     } finally {
       await harness.close();
     }

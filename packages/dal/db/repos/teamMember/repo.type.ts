@@ -368,8 +368,10 @@ export type TeamMemberRepository = {
   /** 按主键查询所属团队 ID（仅投影 `_id`/`teamId`）。 */
   findTeamIdById: (params: { id: string } & DbReadOptions) => Promise<TeamMemberTeamIdDTO | null>;
 
-  /** 按主键查询成员展示资料（仅投影 `_id`/`name`/`avatar`）。 */
-  findDisplayById: (params: { id: string } & DbReadOptions) => Promise<TeamMemberDisplayDTO | null>;
+  /** 按主键（可选限定团队）查询成员展示资料（仅投影 `_id`/`name`/`avatar`）。 */
+  findDisplayById: (
+    params: { id: string; teamId?: string } & DbReadOptions
+  ) => Promise<TeamMemberDisplayDTO | null>;
 
   /** 按主键查询成员所属团队与展示名称（仅投影 `_id`/`teamId`/`name`）。 */
   findTeamDisplayById: (

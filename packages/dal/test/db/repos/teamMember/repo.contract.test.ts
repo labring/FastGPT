@@ -237,6 +237,13 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
       name: 'Owner',
       avatar: '/owner.png'
     });
+    expect(await repo.findDisplayById({ id: ownerTmbId, teamId })).toEqual({
+      _id: ownerTmbId,
+      name: 'Owner',
+      avatar: '/owner.png'
+    });
+    expect(await repo.findDisplayById({ id: ownerTmbId, teamId: createEntityId() })).toBeNull();
+    expect(await repo.findDisplayById({ id: ownerTmbId, teamId: 'invalid' })).toBeNull();
     expect(await repo.findTeamDisplayById({ id: ownerTmbId })).toEqual({
       _id: ownerTmbId,
       teamId,
