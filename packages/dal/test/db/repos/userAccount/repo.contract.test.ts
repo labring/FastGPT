@@ -1,19 +1,19 @@
+import { sql } from 'kysely';
 import type { Model } from 'mongoose';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbTransactionConflictError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
 import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
-import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
+import { getDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
-  assertPhase1APureOceanBaseFailClosed,
   captureAndExplainMongoQuery,
   createContractBackends,
-  createHybridOceanBaseMongoTestHarness,
   type ContractBackendContext
 } from '@fastgpt/dal/db/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { UserAccountRepoToken } from '@fastgpt/dal/db/repos/userAccount/repo';
+import { getOceanBaseExecutor } from '../../../../db/oceanbase/base';
 import {
   USER_ACCOUNT_IDENTITY_INDEX_NAME,
   USER_ACCOUNT_TYPE_USER_INDEX_NAME,
@@ -22,130 +22,34 @@ import {
   userAccountMongoCollection,
   type UserAccountMongoDoc
 } from '../../../../db/repos/userAccount/mongo/schema';
+import {
+  USER_ACCOUNT_OCEANBASE_DDL,
+  UserAccountTableName
+} from '../../../../db/repos/userAccount/oceanbase/table';
 
-describe('UserAccountRepository Phase 1A dialect & contract guards', () => {
-  afterEach(async () => {
-    await closeDbRuntime();
-  });
-
-  it('fails closed with DbConfigurationError under pure oceanbase dialect without fallbackMongo across all methods', async () => {
-    const repo = injectRepo(UserAccountRepoToken);
-    const userId = createEntityId();
-
-    await assertPhase1APureOceanBaseFailClosed({
-      invocations: [
-        () => repo.findByIdentity({ type: 'sso', externalId: 'acme-alice' }),
-        () => repo.findByIdentities({ type: 'sso', externalIds: ['acme-alice'] }),
-        () => repo.listByUserId({ userId }),
-        () => repo.listByUserIds({ userIds: [userId] }),
-        () => repo.bind({ data: { userId, type: 'sso', externalId: 'acme-alice' } }),
-        () => repo.bulkBind({ items: [{ userId, type: 'sso', externalId: 'acme-alice' }] }),
-        () => repo.touchLastLogin({ type: 'sso', externalId: 'acme-alice', userId }),
-        () => repo.deleteByUserId({ userId })
-      ],
-      expectedMessagePattern: /UserAccountRepository/
-    });
-  });
-
-  it('routes to fallbackMongo in OceanBase hybrid mode, derives mongo tx via repos, and rejects foreign DbSessions even on early-return inputs', async () => {
-    const obTxRunner = vi.fn(async ({ execute }) => execute({ engine: 'oceanbase-mock' }));
-    const harness = await createHybridOceanBaseMongoTestHarness({
-      collections: [userAccountMongoCollection],
-      oceanBaseTransactionRunner: obTxRunner
-    });
-
-    const model = getDbRuntime('mongo').bindMongoModel<
-      UserAccountMongoDoc,
-      Model<UserAccountMongoDoc>
-    >(userAccountMongoCollection);
-    const rawSession = await model.db.startSession();
-
-    try {
-      const repo = injectRepo(UserAccountRepoToken);
-      const userId = createEntityId();
-
-      await runInTransaction(
-        async (tx) => {
-          expect(tx.dialect).toBe('mongo');
-          const created = await repo.bind({
-            data: { userId, type: 'sso', externalId: 'hybrid-user-1' },
-            tx
-          });
-          expect(created.userId).toBe(userId);
-        },
-        {
-          repos: [UserAccountRepoToken]
-        }
-      );
-
-      expect(obTxRunner).not.toHaveBeenCalled();
-      const loaded = await repo.findByIdentity({ type: 'sso', externalId: 'hybrid-user-1' });
-      expect(loaded?.userId).toBe(userId);
-
-      const foreignObTx = createManagedDbSession({
-        dialect: 'oceanbase',
-        datasource: 'main',
-        nativeTx: { engine: 'oceanbase-mock' }
-      }).session;
-      await expect(
-        repo.findByIdentity({ type: '', externalId: '', tx: foreignObTx })
-      ).rejects.toThrow(/dialect mismatch/i);
-      await expect(
-        repo.findByIdentities({ type: 'sso', externalIds: [], tx: foreignObTx })
-      ).rejects.toThrow(/dialect mismatch/i);
-      await expect(repo.listByUserId({ userId: 'not-an-oid', tx: foreignObTx })).rejects.toThrow(
-        /dialect mismatch/i
-      );
-      await expect(repo.listByUserIds({ userIds: [], tx: foreignObTx })).rejects.toThrow(
-        /dialect mismatch/i
-      );
-      await expect(repo.bulkBind({ items: [], tx: foreignObTx })).rejects.toThrow(
-        /dialect mismatch/i
-      );
-      await expect(
-        repo.touchLastLogin({ type: '', externalId: '', userId: 'not-an-oid', tx: foreignObTx })
-      ).rejects.toThrow(/dialect mismatch/i);
-      await expect(repo.deleteByUserId({ userId: 'not-an-oid', tx: foreignObTx })).rejects.toThrow(
-        /dialect mismatch/i
-      );
-
-      const foreignLogTx = createManagedDbSession({
-        dialect: 'mongo',
-        datasource: 'log',
-        nativeTx: rawSession
-      }).session;
-      await expect(
-        repo.findByIdentities({ type: 'sso', externalIds: [], tx: foreignLogTx })
-      ).rejects.toThrow(/datasource mismatch/i);
-      await expect(repo.deleteByUserId({ userId: 'not-an-oid', tx: foreignLogTx })).rejects.toThrow(
-        /datasource mismatch/i
-      );
-
-      const disposedManaged = createManagedDbSession({
-        dialect: 'mongo',
-        datasource: 'main',
-        nativeTx: rawSession
-      });
-      disposedManaged.dispose('aborted');
-      await expect(
-        repo.findByIdentity({ type: '', externalId: '', tx: disposedManaged.session })
-      ).rejects.toThrow(/Invalid or unregistered DbSession instance/i);
-      await expect(
-        repo.listByUserIds({ userIds: [], tx: disposedManaged.session })
-      ).rejects.toThrow(/Invalid or unregistered DbSession instance/i);
-      await expect(
-        repo.deleteByUserId({ userId: 'not-an-oid', tx: disposedManaged.session })
-      ).rejects.toThrow(/Invalid or unregistered DbSession instance/i);
-    } finally {
-      await rawSession.endSession();
-      await harness.close();
-    }
+describe('UserAccountRepository OceanBase DDL definition', () => {
+  it('declares native OceanBase utf8mb4_bin DDL with fg_ unique and lookup indexes', () => {
+    expect(USER_ACCOUNT_OCEANBASE_DDL).toContain(
+      'CREATE TABLE IF NOT EXISTS `user_external_accounts`'
+    );
+    expect(USER_ACCOUNT_OCEANBASE_DDL).toContain(
+      'UNIQUE KEY `fg_user_acct_identity_uq` (`type`, `external_id`)'
+    );
+    expect(USER_ACCOUNT_OCEANBASE_DDL).toContain(
+      'KEY `fg_user_acct_user_type_idx` (`user_id`, `type`)'
+    );
+    expect(USER_ACCOUNT_OCEANBASE_DDL).toContain(
+      'KEY `fg_user_acct_type_user_idx` (`type`, `user_id`)'
+    );
+    expect(USER_ACCOUNT_OCEANBASE_DDL).toContain('DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;');
   });
 });
 
-describe('UserAccountRepository live contract (Phase 1A MongoDB)', () => {
+describe('UserAccountRepository live contract (MongoDB + OceanBase)', () => {
   const backends = createContractBackends({
-    mongoCollections: [userAccountMongoCollection]
+    mongoCollections: [userAccountMongoCollection],
+    oceanBaseTables: [UserAccountTableName],
+    oceanBaseDdls: [USER_ACCOUNT_OCEANBASE_DDL]
   });
 
   for (const backend of backends) {
@@ -166,6 +70,25 @@ describe('UserAccountRepository live contract (Phase 1A MongoDB)', () => {
       });
 
       it('creates all fg_-prefixed indexes on user_external_accounts', async () => {
+        if (ctx.dialect === 'oceanbase') {
+          const executor = getOceanBaseExecutor({
+            runtime: getDbRuntime('oceanbase'),
+            datasource: 'main'
+          });
+          const result = await sql<{ Key_name?: string; key_name?: string }>`
+            SHOW INDEX FROM ${sql.table(UserAccountTableName)}
+          `.execute(executor);
+          const indexNames = new Set(
+            result.rows
+              .map((row) => row.Key_name ?? row.key_name)
+              .filter((name): name is string => typeof name === 'string')
+          );
+          expect(indexNames.has('fg_user_acct_identity_uq')).toBe(true);
+          expect(indexNames.has('fg_user_acct_user_type_idx')).toBe(true);
+          expect(indexNames.has('fg_user_acct_type_user_idx')).toBe(true);
+          return;
+        }
+
         const model = getDbRuntime().bindMongoModel<
           UserAccountMongoDoc,
           Model<UserAccountMongoDoc>
@@ -368,7 +291,7 @@ describe('UserAccountRepository live contract (Phase 1A MongoDB)', () => {
         ).rejects.toBeInstanceOf(DbUniqueConflictError);
       });
 
-      it('participates in Mongo transactions (commit, rollback, and in-tx conflict detection)', async () => {
+      it('participates in transactions (commit, rollback, and in-tx conflict detection)', async () => {
         const userId1 = createEntityId();
         const userId2 = createEntityId();
 
@@ -382,7 +305,7 @@ describe('UserAccountRepository live contract (Phase 1A MongoDB)', () => {
               });
               throw new Error('force-rollback');
             },
-            { dialect: 'mongo' }
+            { repos: [UserAccountRepoToken] }
           )
         ).rejects.toThrow('force-rollback');
         expect(await repo.findByIdentity({ type: 'wecom', externalId: 'wc-rollback' })).toBeNull();
@@ -405,7 +328,7 @@ describe('UserAccountRepository live contract (Phase 1A MongoDB)', () => {
               tx
             });
           },
-          { dialect: 'mongo' }
+          { repos: [UserAccountRepoToken] }
         );
 
         await expect(
@@ -416,7 +339,7 @@ describe('UserAccountRepository live contract (Phase 1A MongoDB)', () => {
                 tx
               });
             },
-            { dialect: 'mongo' }
+            { repos: [UserAccountRepoToken] }
           )
         ).rejects.toBeInstanceOf(DbUniqueConflictError);
 
@@ -425,7 +348,92 @@ describe('UserAccountRepository live contract (Phase 1A MongoDB)', () => {
         expect(committed?.rawUsername).toBe('wecom-wc-commit');
       });
 
+      it('rejects foreign or disposed DbSession even on early-return inputs and reconciles concurrent binds', async () => {
+        const foreignDialectTx = createManagedDbSession({
+          dialect: ctx.dialect === 'mongo' ? 'oceanbase' : 'mongo',
+          datasource: 'main',
+          nativeTx: { mocked: true }
+        });
+        const foreignLogTx = createManagedDbSession({
+          dialect: ctx.dialect,
+          datasource: 'log',
+          nativeTx: { mocked: true }
+        });
+        const disposedTx = createManagedDbSession({
+          dialect: ctx.dialect,
+          datasource: 'main',
+          nativeTx: { mocked: true }
+        });
+        disposedTx.dispose('aborted');
+
+        try {
+          for (const badTx of [foreignDialectTx.session, foreignLogTx.session]) {
+            const expectedPattern =
+              badTx === foreignDialectTx.session ? /dialect mismatch/i : /datasource mismatch/i;
+            await expect(
+              repo.findByIdentity({ type: '', externalId: '', tx: badTx })
+            ).rejects.toThrow(expectedPattern);
+            await expect(
+              repo.findByIdentities({ type: 'sso', externalIds: [], tx: badTx })
+            ).rejects.toThrow(expectedPattern);
+            await expect(repo.listByUserId({ userId: 'not-an-oid', tx: badTx })).rejects.toThrow(
+              expectedPattern
+            );
+            await expect(repo.listByUserIds({ userIds: [], tx: badTx })).rejects.toThrow(
+              expectedPattern
+            );
+            await expect(repo.bulkBind({ items: [], tx: badTx })).rejects.toThrow(expectedPattern);
+            await expect(
+              repo.touchLastLogin({ type: '', externalId: '', userId: 'not-an-oid', tx: badTx })
+            ).rejects.toThrow(expectedPattern);
+            await expect(repo.deleteByUserId({ userId: 'not-an-oid', tx: badTx })).rejects.toThrow(
+              expectedPattern
+            );
+          }
+
+          await expect(
+            repo.findByIdentity({ type: '', externalId: '', tx: disposedTx.session })
+          ).rejects.toThrow(/Invalid or unregistered DbSession instance/i);
+          await expect(repo.listByUserIds({ userIds: [], tx: disposedTx.session })).rejects.toThrow(
+            /Invalid or unregistered DbSession instance/i
+          );
+          await expect(
+            repo.deleteByUserId({ userId: 'not-an-oid', tx: disposedTx.session })
+          ).rejects.toThrow(/Invalid or unregistered DbSession instance/i);
+        } finally {
+          foreignDialectTx.dispose('committed');
+          foreignLogTx.dispose('committed');
+        }
+
+        // 并发同用户 idempotent bind + 并发 bulkBind 重叠对账
+        const raceUserA = createEntityId();
+        const raceUserB = createEntityId();
+        const [b1, b2] = await Promise.all([
+          repo.bind({ data: { userId: raceUserA, type: 'sso', externalId: 'race-same-user' } }),
+          repo.bind({
+            data: {
+              userId: raceUserA,
+              type: 'sso',
+              externalId: 'race-same-user',
+              rawUsername: 'alice'
+            }
+          })
+        ]);
+        expect(b1._id).toBe(b2._id);
+
+        const settledCross = await Promise.allSettled([
+          repo.bind({ data: { userId: raceUserA, type: 'sso', externalId: 'race-cross-user' } }),
+          repo.bind({ data: { userId: raceUserB, type: 'sso', externalId: 'race-cross-user' } })
+        ]);
+        expect(settledCross.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+        const crossRejection = settledCross.find((r) => r.status === 'rejected');
+        expect(crossRejection?.reason).toBeInstanceOf(DbUniqueConflictError);
+      });
+
       it('uses fg_ indexes with zero COLLSCAN and zero blocking SORT across all read paths', async () => {
+        if (ctx.dialect !== 'mongo') {
+          return;
+        }
         const userId1 = createEntityId();
         const userId2 = createEntityId();
         await repo.bulkBind({
@@ -521,6 +529,9 @@ describe('UserAccountRepository live contract (Phase 1A MongoDB)', () => {
       });
 
       it('reconciles partial concurrent same-user E11000 in bulkBind with exact counts and maps bind retry exhaustion to DbTransactionConflictError', async () => {
+        if (ctx.dialect !== 'mongo') {
+          return;
+        }
         const userId1 = createEntityId();
         const userId2 = createEntityId();
         const userId3 = createEntityId();
@@ -578,6 +589,9 @@ describe('UserAccountRepository live contract (Phase 1A MongoDB)', () => {
       });
 
       it('maps concurrent target-index E11000 inside active transactions to retryable DbTransactionConflictError', async () => {
+        if (ctx.dialect !== 'mongo') {
+          return;
+        }
         const userId1 = createEntityId();
         const userId2 = createEntityId();
         const model = getDbRuntime().bindMongoModel<

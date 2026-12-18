@@ -96,7 +96,9 @@ import { teamAuditMongoCollection } from './teamAudit/mongo/schema';
 import { teamDiscountCouponMongoCollection } from './teamDiscountCoupon/mongo/schema';
 import { teamInstalledPluginMongoCollection } from './teamInstalledPlugin/mongo/schema';
 import { teamMongoCollection } from './team/mongo/schema';
+import { TEAM_OCEANBASE_DDL } from './team/oceanbase/table';
 import { teamMemberMongoCollection } from './teamMember/mongo/schema';
+import { TEAM_MEMBER_OCEANBASE_DDL } from './teamMember/oceanbase/table';
 import { teamSubCouponMongoCollection } from './teamSubCoupon/mongo/schema';
 import { teamSubscriptionMongoCollection } from './teamSubscription/mongo/schema';
 import { timerLockMongoCollection } from './timerLock/mongo/schema';
@@ -106,7 +108,9 @@ import { ttsBufferMongoCollection } from './ttsBuffer/mongo/schema';
 import { usageMongoCollection } from './usage/mongo/schema';
 import { usageItemMongoCollection } from './usageItem/mongo/schema';
 import { userMongoCollection } from './user/mongo/schema';
+import { USER_OCEANBASE_DDL } from './user/oceanbase/table';
 import { userAccountMongoCollection } from './userAccount/mongo/schema';
+import { USER_ACCOUNT_OCEANBASE_DDL } from './userAccount/oceanbase/table';
 
 /** 开源主仓已迁入 `@fastgpt/dal` 的全部 MongoDB 集合声明注册表（供后台异步只增索引同步使用）。 */
 export const coreMongoCollections: readonly MongoCollectionDefinition<unknown>[] = [
@@ -217,5 +221,9 @@ export const coreOceanBaseDdls: readonly string[] = [
   GROUP_MEMBER_OCEANBASE_DDL,
   ORG_OCEANBASE_DDL,
   ORG_MEMBER_OCEANBASE_DDL,
-  RESOURCE_PERMISSION_OCEANBASE_DDL
+  RESOURCE_PERMISSION_OCEANBASE_DDL,
+  TEAM_OCEANBASE_DDL,
+  TEAM_MEMBER_OCEANBASE_DDL,
+  USER_OCEANBASE_DDL,
+  USER_ACCOUNT_OCEANBASE_DDL
 ];
