@@ -68,7 +68,7 @@ export function required(value, label) {
 }
 
 /** 复用真实 HTTP 与限定数据库查询；写入只允许显式隔离应用，并经正常 API 回收。 */
-export function createScenario(context) {
+export function createScenario(context, appCleanups = context.cleanups) {
   const { fixture, observations, run, cleanups } = context;
   const resources = context.resources;
   const secretValues = context.secrets;
@@ -96,6 +96,7 @@ export function createScenario(context) {
     signal,
     baseUrl = fixture.baseUrl,
     extraHeaders = {},
+    locale,
     formData
   }) {
     const identity = actor(role);
@@ -114,6 +115,8 @@ export function createScenario(context) {
       const state = JSON.parse(await readFile(secret(identity.stateEnv), 'utf8'));
       headers.Cookie = state.cookies
         .filter((cookie) => {
+          // 指定语言时只覆盖本次请求，null 用于验证没有语言 Cookie 的默认行为。
+          if (locale !== undefined && cookie.name === 'NEXT_LOCALE') return false;
           const domain = cookie.domain.replace(/^\./, '');
           const matchesDomain =
             url.hostname === domain ||
@@ -132,6 +135,7 @@ export function createScenario(context) {
         .map((cookie) => `${cookie.name}=${cookie.value}`)
         .join('; ');
       required(headers.Cookie, identity.stateEnv + ' 中的目标站点 Cookie');
+      if (locale) headers.Cookie += '; NEXT_LOCALE=' + encodeURIComponent(locale);
       secretValues.add(headers.Cookie);
       for (const cookie of state.cookies) secretValues.add(cookie.value);
     }
@@ -319,7 +323,7 @@ export function createScenario(context) {
     if (!resources.has(key)) {
       const ids = new Set();
       resources.set(key, ids);
-      cleanups.push(async () => {
+      appCleanups.push(async () => {
         const response = await request({
           route: '/api/core/chat/history/batchDelete',
           body: { appId, chatIds: [...ids] }
@@ -341,7 +345,9 @@ export function createScenario(context) {
           const value = await snapshot(appId, [...ids]);
           assert.equal(value.chats.length + value.items.length + value.logs.length, 0);
         });
-        return { appId, chatIds: [...ids], applicationAndStatisticsDeleted: true };
+        const result = { appId, chatIds: [...ids], applicationAndStatisticsDeleted: true };
+        record('回收测试应用和会话', result);
+        return result;
       });
     }
     resources.get(key).add(chatId);
@@ -359,6 +365,7 @@ export function createScenario(context) {
     extra = {},
     baseUrl,
     extraHeaders,
+    locale,
     raw,
     signal,
     kind = 'key'
@@ -381,6 +388,7 @@ export function createScenario(context) {
       signal,
       baseUrl,
       extraHeaders,
+      locale,
       route: `/api/${version}/chat/completions`,
       body: {
         appId,

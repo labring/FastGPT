@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { runNodeCase } from '../../../support/runtime.mjs';
 import { success } from '../../../support/scenario.mjs';
-import { workflowScenario } from './workflow-api.mjs';
+import { workflowItemScenario } from './workflow-api.mjs';
+import { schedulingCases } from './workflow-schedule.mjs';
+import { fixtureNode, fixtureEdge } from './workflow-fixtures.mjs';
 import { openEventStream } from '../../../support/stream.mjs';
 
 /** 各分支变体独立发布并以真实外部调用集合校验，避免仅凭最终文本判断路由。 */
@@ -49,7 +51,7 @@ async function runBranchVariants(c, variants) {
 
 await runNodeCase('FG-APP-WORKFLOW-070', {
   async C1(context) {
-    const c = await workflowScenario(context);
+    const c = await workflowItemScenario(context);
     const appId = await c.create('serial-dataflow', await c.load('basic-dataflow'));
     for (const suffix of ['one', 'two']) {
       const question = `${c.run}-${suffix}`;
@@ -70,8 +72,36 @@ await runNodeCase('FG-APP-WORKFLOW-070', {
     return '两个独立会话的四个节点各执行一次，引用、变量更新、下游回复和最终持久化均与各自问题一致。';
   },
   async C2(context) {
-    const c = await workflowScenario(context);
-    const appId = await c.create('parallel-fan-in', await c.load('basic-fan-in'));
+    const c = await workflowItemScenario(context);
+    const graph = await c.load('basic-fan-in');
+    for (const [branch, key] of [
+      ['Fast', 'a'],
+      ['Slow', 'b']
+    ]) {
+      const id = branch + 'Write';
+      graph.nodes.push(
+        fixtureNode({
+          kind: 'update',
+          id,
+          values: {
+            updateList: [key, 'stamp'].map((name) => ({
+              variable: ['VARIABLE_NODE_ID', name],
+              value: ['', branch],
+              valueType: 'string',
+              renderType: 'input'
+            }))
+          }
+        })
+      );
+      const index = graph.edges.findIndex((edge) => edge.source === branch);
+      graph.edges.splice(
+        index,
+        1,
+        fixtureEdge({ source: branch, target: id }),
+        fixtureEdge({ source: id, target: branch + 'Value' })
+      );
+    }
+    const appId = await c.create('parallel-fan-in', graph);
     for (const first of ['Fast', 'Slow']) {
       const second = first === 'Fast' ? 'Slow' : 'Fast';
       const question = `${c.run}-${first}`;
@@ -122,6 +152,8 @@ await runNodeCase('FG-APP-WORKFLOW-070', {
       const stored = await c.persisted(appId, chatId);
       const rows = stored.rows.map((row) => row.data);
       assert.equal(rows.filter((row) => row.nodeId === 'Merge').length, 1);
+      const { a, b, stamp } = stored.chats[0].variables;
+      assert.deepEqual({ a, b, stamp }, { a: 'Fast', b: 'Slow', stamp: second });
       assert.equal(rows.find((row) => row.nodeId === 'Reply')?.textOutput, 'FAST|SLOW');
       const final = (await c.gateObservations()).filter((item) => item.body.runId === question);
       assert.equal(final.filter((item) => item.body.node === 'Merge').length, 1);
@@ -131,7 +163,7 @@ await runNodeCase('FG-APP-WORKFLOW-070', {
     return '快慢两种放行顺序均实际到达屏障；单侧完成时未汇合，两侧完成后只执行一次 Merge，未连接节点不运行。';
   },
   async C3(context) {
-    const c = await workflowScenario(context);
+    const c = await workflowItemScenario(context);
     await runBranchVariants(c, [
       { name: 'first-match', n: 5, flag: true, expectedNode: 'LowTrue', label: 'IF' },
       { name: 'else-if', n: 15, flag: true, expectedNode: 'Mid', label: 'ELSE IF 1' },
@@ -142,7 +174,7 @@ await runNodeCase('FG-APP-WORKFLOW-070', {
     return '首个匹配、ELSE IF、ELSE 及 AND/OR 共五种变体均核对真实分支和外部调用集合。';
   },
   async C4(context) {
-    const c = await workflowScenario(context);
+    const c = await workflowItemScenario(context);
     await runBranchVariants(c, [
       { name: 'nested-false', n: 5, flag: false, expectedNode: 'LowFalse', label: 'IF' },
       { name: 'nested-skipped', n: 15, flag: true, expectedNode: 'Mid', label: 'ELSE IF 1' }
@@ -150,7 +182,7 @@ await runNodeCase('FG-APP-WORKFLOW-070', {
     return '嵌套 false 与整体跳过两种变体均只执行目标分支，Merge 各一次且未连接节点未执行。';
   },
   async C5(context) {
-    const c = await workflowScenario(context);
+    const c = await workflowItemScenario(context);
     for (const initial of [0, 2]) {
       const graph = await c.load('basic-cycle');
       graph.chatConfig.variables.find((variable) => variable.key === 'n').defaultValue = initial;
@@ -180,7 +212,7 @@ await runNodeCase('FG-APP-WORKFLOW-070', {
     return '初始值 0 和 2 的有出口回环均完成，外部计数、节点实例、最终变量与回复一致。';
   },
   async C6(context) {
-    const c = await workflowScenario(context);
+    const c = await workflowItemScenario(context);
     const graph = await c.load('basic-dataflow');
     const appId = await c.create('draft-publish', graph);
     const appQuery = { _id: new c.ObjectId(appId), teamId: new c.ObjectId(c.fixture.teamId) };
@@ -268,5 +300,6 @@ await runNodeCase('FG-APP-WORKFLOW-070', {
       newChatId
     });
     return '未发布请求图仅影响 chatTest；正式入口保持 V1，发布新版本后切换至 V2，版本 ID 与实际图均已核对。';
-  }
+  },
+  ...schedulingCases
 });
