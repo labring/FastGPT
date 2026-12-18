@@ -1,11 +1,13 @@
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import { describe, expect, it, beforeEach, vi, afterEach } from 'vitest';
 import type { ApiRequestProps } from '@fastgpt/next/type';
+import type { Job, Queue, QueueOptions } from '@fastgpt/dal/redis/bullmq/types';
 import type { AppDeleteJobData } from '@fastgpt/service/core/app/delete';
 import { addAppDeleteJob } from '@fastgpt/service/core/app/delete';
 import { appDeleteProcessor } from '@fastgpt/service/core/app/delete/processor';
 import { deleteApp } from '@/service/core/app/delete';
 import handler from '@/pages/api/core/app/del';
+import { createNextHttpContext } from '@test/utils/httpFixture';
 import {
   APP_COLLECTION_NAME,
   countAppDocs,
@@ -72,19 +74,45 @@ import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import { createMockOceanBaseKysely } from '@fastgpt/dal/db/testing';
 import { configureDalRuntime } from '@fastgpt/service/common/db/dalRuntime';
 
+type AppDeleteQueueAdd = (
+  name: Parameters<Queue<AppDeleteJobData>['add']>[0],
+  data: Parameters<Queue<AppDeleteJobData>['add']>[1],
+  opts?: Parameters<Queue<AppDeleteJobData>['add']>[2]
+) => Promise<Pick<Job<AppDeleteJobData>, 'id'>>;
+
+type AppDeleteQueueStub = {
+  add: AppDeleteQueueAdd;
+};
+
+const queueMocks = vi.hoisted(() => ({
+  getQueue:
+    vi.fn<(name: QueueNames, opts?: Omit<QueueOptions, 'connection'>) => AppDeleteQueueStub>(),
+  getWorker: vi.fn()
+}));
+
+const createMockAppDeleteQueue = (jobId: string): AppDeleteQueueStub => {
+  const queue: AppDeleteQueueStub = {
+    add: vi.fn<AppDeleteQueueAdd>().mockResolvedValue({ id: jobId })
+  };
+  queueMocks.getQueue.mockReturnValue(queue);
+  return queue;
+};
+
 // Mock dependencies for queue functionality
-vi.mock('@fastgpt/dal/redis/bullmq', () => {
+vi.mock('@fastgpt/dal/redis/bullmq', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/dal/redis/bullmq')>();
   const bullMQ = {
-    getQueue: vi.fn(),
-    getWorker: vi.fn()
+    getQueue: queueMocks.getQueue,
+    getWorker: queueMocks.getWorker
   };
 
   return {
+    ...actual,
     bullMQ,
     appDeleteMQService: {
       addJob: (data: AppDeleteJobData) =>
         bullMQ
-          .getQueue('appDelete', {
+          .getQueue(actual.QueueNames.appDelete, {
             defaultJobOptions: {
               attempts: 10,
               backoff: {
@@ -100,9 +128,7 @@ vi.mock('@fastgpt/dal/redis/bullmq', () => {
             delay: 1000
           })
     },
-    QueueNames: {
-      appDelete: 'appDelete'
-    }
+    QueueNames: actual.QueueNames
   };
 });
 
@@ -118,9 +144,9 @@ vi.mock('@fastgpt/service/common/file/image/controller', () => ({
 }));
 
 // Import mocked modules for type access
-import { bullMQ, QueueNames } from '@fastgpt/dal/redis/bullmq';
+import { QueueNames } from '@fastgpt/dal/redis/bullmq';
 
-const mockGetQueue = vi.mocked(bullMQ.getQueue);
+const mockGetQueue = queueMocks.getQueue;
 
 describe('App Delete Queue', () => {
   beforeEach(() => {
@@ -133,10 +159,7 @@ describe('App Delete Queue', () => {
 
   describe('addAppDeleteJob', () => {
     it('should add job to queue with correct parameters', async () => {
-      const mockQueue = {
-        add: vi.fn().mockResolvedValue({ id: 'job-123' })
-      };
-      mockGetQueue.mockReturnValue(mockQueue as any);
+      const mockQueue = createMockAppDeleteQueue('job-123');
 
       const jobData: AppDeleteJobData = {
         teamId: 'team-123',
@@ -166,10 +189,7 @@ describe('App Delete Queue', () => {
     });
 
     it('should use correct jobId format for preventing duplicates', async () => {
-      const mockQueue = {
-        add: vi.fn().mockResolvedValue({ id: 'job-456' })
-      };
-      mockGetQueue.mockReturnValue(mockQueue as any);
+      const mockQueue = createMockAppDeleteQueue('job-456');
 
       const jobData: AppDeleteJobData = {
         teamId: 'team-xyz',
@@ -190,7 +210,7 @@ describe('App Delete Queue', () => {
 });
 
 describe('App Delete API Integration', () => {
-  let rootUser: any;
+  let rootUser: Awaited<ReturnType<typeof getRootUser>>;
 
   beforeEach(async () => {
     // Get root user for testing
@@ -280,10 +300,7 @@ describe('App Delete API Integration', () => {
     ).toContain(String(testApp._id));
 
     // Mock the queue to avoid actual background deletion
-    const mockQueue = {
-      add: vi.fn().mockResolvedValue({ id: 'job-123' })
-    };
-    mockGetQueue.mockReturnValue(mockQueue as any);
+    const mockQueue = createMockAppDeleteQueue('job-123');
 
     // Call the delete API
     const result = await Call(handler, {
@@ -346,10 +363,7 @@ describe('App Delete API Integration', () => {
       deleteTime: null
     });
 
-    const mockQueue = {
-      add: vi.fn().mockResolvedValue({ id: 'job-legacy-subtree' })
-    };
-    mockGetQueue.mockReturnValue(mockQueue as any);
+    createMockAppDeleteQueue('job-legacy-subtree');
 
     const delRes = await Call(handler, {
       auth: rootUser,
@@ -359,9 +373,8 @@ describe('App Delete API Integration', () => {
     expect(delRes.data).toEqual([String(legacyChildId)]);
 
     await appDeleteProcessor({
-      data: { teamId: rootUser.teamId, appId: String(folder._id) },
-      id: 'job-legacy-subtree'
-    } as Parameters<typeof appDeleteProcessor>[0]);
+      data: { teamId: rootUser.teamId, appId: String(folder._id) }
+    });
 
     expect(await findOneAppDoc({ _id: folder._id })).toBeNull();
     expect(await findOneAppDoc({ _id: legacyChildId })).toBeNull();
@@ -387,10 +400,7 @@ describe('App Delete API Integration', () => {
     });
 
     // Mock the queue
-    const mockQueue = {
-      add: vi.fn().mockResolvedValue({ id: 'job-folder' })
-    };
-    mockGetQueue.mockReturnValue(mockQueue as any);
+    createMockAppDeleteQueue('job-folder');
 
     // Call the delete API
     const result = await Call(handler, {
@@ -434,10 +444,7 @@ describe('App Delete API Integration', () => {
       }
     });
 
-    const mockQueue = {
-      add: vi.fn().mockResolvedValue({ id: 'job-workflow-tool' })
-    };
-    mockGetQueue.mockReturnValue(mockQueue as any);
+    createMockAppDeleteQueue('job-workflow-tool');
 
     const result = await Call(handler, {
       auth: rootUser,
@@ -532,15 +539,12 @@ describe('App Delete API Integration', () => {
     });
     await appRecordService.recordUsage({ appId, tmbId, teamId });
 
-    const mockQueue = {
-      add: vi.fn().mockResolvedValue({ id: 'job-hybrid-reject' })
-    };
-    mockGetQueue.mockReturnValue(mockQueue as any);
+    const mockQueue = createMockAppDeleteQueue('job-hybrid-reject');
 
-    const req: ApiRequestProps = {
-      auth: rootUser,
-      headers: {}
-    } as any;
+    const { req: baseReq } = createNextHttpContext();
+    const req: ApiRequestProps = Object.assign(baseReq, {
+      auth: rootUser
+    });
 
     try {
       await closeDbRuntime();
@@ -624,8 +628,8 @@ describe('App Delete API Integration', () => {
 });
 
 describe('App Delete Data Cleanup Verification', () => {
-  let rootUser: any;
-  let testApp: any;
+  let rootUser: Awaited<ReturnType<typeof getRootUser>>;
+  let testApp: Awaited<ReturnType<typeof insertAppDoc>>;
   let teamId: string;
   let appId: string;
 
@@ -661,12 +665,9 @@ describe('App Delete Data Cleanup Verification', () => {
       await updateOneAppDoc({ filter: { _id: appId }, update: { deleteTime: new Date() } });
 
       // 3. 执行删除处理器（模拟队列任务执行）
-      const mockJob = {
-        data: { teamId, appId },
-        id: 'test-job-id'
-      };
-
-      await appDeleteProcessor(mockJob as Parameters<typeof appDeleteProcessor>[0]);
+      await appDeleteProcessor({
+        data: { teamId, appId }
+      });
 
       // 4. 验证所有相关数据都被删除
       await verifyAllDataDeleted(appId, teamId);
@@ -703,12 +704,9 @@ describe('App Delete Data Cleanup Verification', () => {
       });
 
       // 执行删除（应该级联删除子应用）
-      const mockJob = {
-        data: { teamId, appId: String(parentApp._id) },
-        id: 'test-nested-job'
-      };
-
-      await appDeleteProcessor(mockJob as Parameters<typeof appDeleteProcessor>[0]);
+      await appDeleteProcessor({
+        data: { teamId, appId: String(parentApp._id) }
+      });
 
       // 验证父应用和子应用都被删除
       expect(await countAppDocs({ _id: parentApp._id })).toBe(0);
@@ -742,9 +740,8 @@ describe('App Delete Data Cleanup Verification', () => {
 
       await expect(
         appDeleteProcessor({
-          data: { teamId, appId: String(parentApp._id) },
-          id: 'test-delete-safety-job'
-        } as Parameters<typeof appDeleteProcessor>[0])
+          data: { teamId, appId: String(parentApp._id) }
+        })
       ).rejects.toThrow('App delete safety check mismatch');
 
       expect(await countAppDocs({ _id: parentApp._id })).toBe(1);
@@ -771,12 +768,9 @@ describe('App Delete Data Cleanup Verification', () => {
       });
 
       // 删除第一个应用
-      const mockJob1 = {
-        data: { teamId, appId },
-        id: 'test-batch-job-1'
-      };
-
-      await appDeleteProcessor(mockJob1 as Parameters<typeof appDeleteProcessor>[0]);
+      await appDeleteProcessor({
+        data: { teamId, appId }
+      });
 
       // 验证第一个应用的数据被删除
       await verifyAllDataDeleted(appId, teamId);
@@ -818,9 +812,8 @@ describe('App Delete Data Cleanup Verification', () => {
       });
 
       await appDeleteProcessor({
-        data: { teamId, appId: workflowToolAppId },
-        id: 'test-workflow-tool-cleanup-job'
-      } as Parameters<typeof appDeleteProcessor>[0]);
+        data: { teamId, appId: workflowToolAppId }
+      });
 
       const systemTool = await systemPluginToolRepo.findByPluginId({ pluginId });
       expect(systemTool).not.toBeNull();
@@ -899,9 +892,8 @@ describe('App Delete Data Cleanup Verification', () => {
         });
 
         await appDeleteProcessor({
-          data: { teamId: ownerAuth.teamId, appId: targetAppId },
-          id: 'test-cross-team-log-keys-job'
-        } as Parameters<typeof appDeleteProcessor>[0]);
+          data: { teamId: ownerAuth.teamId, appId: targetAppId }
+        });
 
         expect(
           await repo.findByTeamAndApp({ teamId: ownerAuth.teamId, appId: targetAppId })

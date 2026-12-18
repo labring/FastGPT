@@ -1259,34 +1259,40 @@ describe.each(
         });
       }
 
-      const explainCapturedQuery = async (run: () => Promise<unknown>): Promise<string> => {
+      const explainCapturedQueries = async (
+        run: () => Promise<unknown>,
+        expectedCallCount = 1
+      ): Promise<string[]> => {
         const executor = obDb.getExecutor();
         const executeSpy = vi.spyOn(executor, 'executeQuery');
-        let callCount = 0;
-        let captured: CompiledQuery | undefined;
+        const captured: CompiledQuery[] = [];
         try {
           await run();
-          callCount = executeSpy.mock.calls.length;
-          captured = executeSpy.mock.calls[0]?.[0];
+          for (const call of executeSpy.mock.calls) {
+            if (call[0] !== undefined) {
+              captured.push(call[0]);
+            }
+          }
         } finally {
           executeSpy.mockRestore();
         }
-        expect(callCount).toBe(1);
-        if (captured === undefined) {
-          throw new Error('Expected OceanBase query to be executed');
+        expect(captured).toHaveLength(expectedCallCount);
+        const plans: string[] = [];
+        for (const query of captured) {
+          const explainResult = await obDb.executeQuery<Record<string, unknown>>(
+            CompiledQuery.raw(`EXPLAIN ${query.sql}`, [...query.parameters])
+          );
+          plans.push(JSON.stringify(explainResult.rows));
         }
-        const explainResult = await obDb.executeQuery<Record<string, unknown>>(
-          CompiledQuery.raw(`EXPLAIN ${captured.sql}`, [...captured.parameters])
-        );
-        return JSON.stringify(explainResult.rows);
+        return plans;
       };
 
-      const apiKeyPlanText = await explainCapturedQuery(() =>
+      const [apiKeyPlanText] = await explainCapturedQueries(() =>
         repo.findByApiKey({ apiKey: 'fg-chunk-has-all-501' })
       );
       expect(apiKeyPlanText).toContain('openapis(fg_oapi_api_key)');
 
-      const managePlanText = await explainCapturedQuery(() =>
+      const [managePlanText] = await explainCapturedQueries(() =>
         repo.listForManage({
           teamId,
           type: ApiKeyTypeEnum.personal,
@@ -1296,7 +1302,7 @@ describe.each(
       expect(managePlanText).toContain('openapis(fg_oapi_team_tmb_id');
       expect(managePlanText).not.toMatch(/TABLE FULL SCAN\s*\|\s*openapis/);
 
-      const manageWithTagsPlanText = await explainCapturedQuery(() =>
+      const [manageWithTagsPlanText] = await explainCapturedQueries(() =>
         repo.listForManage({
           teamId,
           type: ApiKeyTypeEnum.personal,
@@ -1309,6 +1315,21 @@ describe.each(
         /TABLE GET\s*\|\s*openapis|openapis\(fg_oapi_team_tmb_id/
       );
       expect(manageWithTagsPlanText).not.toContain('TABLE FULL SCAN');
+
+      // 501-tag 跨分片查询保留单语句快照读语义（1 次查询内包含两片 tag_id IN 子查询），
+      // 约千行夹具下 500 项 IN 命中率高，SeekDB CBO 会对子表选主键 MERGE GROUP BY，但主表 openapis 仍保持索引查找。
+      const [manageWith501TagsPlanText] = await explainCapturedQueries(() =>
+        repo.listForManage({
+          teamId,
+          type: ApiKeyTypeEnum.personal,
+          tmbId,
+          tags: firstChunkPlusSecondChunkAll
+        })
+      );
+      expect(manageWith501TagsPlanText).toMatch(
+        /TABLE GET\s*\|\s*openapis|openapis\(fg_oapi_team_tmb_id/
+      );
+      expect(manageWith501TagsPlanText).not.toMatch(/TABLE FULL SCAN\s*\|\s*openapis/);
     }
   }, 60_000);
 

@@ -58,7 +58,7 @@ export const TEAM_MEMBER_TRANSFER_TRANSACTION_TIMEOUT_MS = 180_000;
  * `resourcePermissionService.transferTmbPermissions` / `deleteCollaboratorPermissions`（涉及 `model` 权限）与
  * `clearMemberModelsCache`（同方言路径）均会校验或访问 `TmpDataRepoToken`。
  */
-const TRANSFER_TEAM_MEMBER_RESOURCES_TX_REPOS = [
+export const TRANSFER_TEAM_MEMBER_RESOURCES_TX_REPOS = [
   TeamMemberRepoToken,
   MemberGroupRepoToken,
   GroupMemberRepoToken,
