@@ -51,25 +51,35 @@ const AppChatLogGetDashboardStatsArgsSchema = z.object({
   granularity: AppChatLogDashboardGranularitySchema.default('day')
 });
 
-const resolveAppChatLogDashboardTimezone = (timezone: string): ResolvedAppChatLogTimezone => {
-  if (UTC_ALIAS_TIMEZONES.has(timezone)) {
-    return { kind: 'fixed', offsetSeconds: 0 };
-  }
-
+const parseFixedOffsetSeconds = (timezone: string): number | null => {
   const fixedMatch = timezone.match(FIXED_OFFSET_TIMEZONE_RE);
-  if (fixedMatch !== null) {
-    const sign = fixedMatch[1] === '-' ? -1 : 1;
-    const hours = Number(fixedMatch[2]);
-    const minutes = fixedMatch[3] !== undefined ? Number(fixedMatch[3]) : 0;
-    if (hours > 23 || minutes > 59) {
-      throw new RangeError(`Unrecognized time zone offset: ${timezone}`);
-    }
-    const offsetSeconds = sign * (hours * 3600 + minutes * 60) || 0;
-    return { kind: 'fixed', offsetSeconds };
+  if (fixedMatch === null) {
+    return null;
+  }
+  const sign = fixedMatch[1] === '-' ? -1 : 1;
+  const hours = Number(fixedMatch[2]);
+  const minutes = fixedMatch[3] !== undefined ? Number(fixedMatch[3]) : 0;
+  if (hours > 23 || minutes > 59) {
+    throw new RangeError(`Unrecognized time zone offset: ${timezone}`);
+  }
+  return sign * (hours * 3600 + minutes * 60) || 0;
+};
+
+const resolveAppChatLogDashboardTimezone = (
+  timezone: string
+): { timezone: string; timezoneSpec: ResolvedAppChatLogTimezone } => {
+  if (UTC_ALIAS_TIMEZONES.has(timezone)) {
+    return { timezone, timezoneSpec: { kind: 'fixed', offsetSeconds: 0 } };
   }
 
-  // 在共享入口通过 Node Intl.DateTimeFormat 统一校验 IANA 时区，
-  // 保证 MongoDB 与 OceanBase 对非法时区名和越界偏移均抛 RangeError，并让 OceanBase 复用同一 formatter。
+  const fixedOffsetSeconds = parseFixedOffsetSeconds(timezone);
+  if (fixedOffsetSeconds !== null) {
+    return { timezone, timezoneSpec: { kind: 'fixed', offsetSeconds: fixedOffsetSeconds } };
+  }
+
+  // 在共享入口通过 Node Intl.DateTimeFormat 统一校验并归一化 IANA 时区，
+  // 保证 MongoDB 与 OceanBase 消费同一标准拼写（如 'america/new_york' -> 'America/New_York'、'utc' -> 'UTC'），
+  // 对非法时区名和越界偏移均抛 RangeError，并让 OceanBase 复用同一 formatter。
   const formatter = new Intl.DateTimeFormat('en-US', {
     timeZone: timezone,
     year: 'numeric',
@@ -80,23 +90,37 @@ const resolveAppChatLogDashboardTimezone = (timezone: string): ResolvedAppChatLo
     second: '2-digit',
     hourCycle: 'h23'
   });
-  return { kind: 'iana', formatter };
+  const canonicalTimezone = formatter.resolvedOptions().timeZone;
+  if (UTC_ALIAS_TIMEZONES.has(canonicalTimezone)) {
+    return { timezone: canonicalTimezone, timezoneSpec: { kind: 'fixed', offsetSeconds: 0 } };
+  }
+  const canonicalFixedOffset = parseFixedOffsetSeconds(canonicalTimezone);
+  if (canonicalFixedOffset !== null) {
+    return {
+      timezone: canonicalTimezone,
+      timezoneSpec: { kind: 'fixed', offsetSeconds: canonicalFixedOffset }
+    };
+  }
+  return { timezone: canonicalTimezone, timezoneSpec: { kind: 'iana', formatter } };
 };
 
 /**
  * 校验并归一化 AppChatLog 看板统计入参（Mongo / OceanBase 共享单一事实源）。
  * - 空白时区由 Zod 校验抛 `ZodError`；
  * - `'Z'` 归一化为 `'UTC'`；
+ * - 通过 `formatter.resolvedOptions().timeZone` 归一化 IANA 大小写与别名（如 `'america/new_york'` -> `'America/New_York'`、`'utc'` -> `'UTC'`）；
  * - 越界固定偏移（如 `+25:00`、`+08:60`）与非法 IANA 名称统一抛 `RangeError`。
  */
 export const parseAppChatLogDashboardStatsArgs = (
   input: GetAppChatLogDashboardStatsParams
 ): ParsedAppChatLogDashboardStatsArgs => {
   const parsed = AppChatLogGetDashboardStatsArgsSchema.parse(input);
-  const timezoneSpec = resolveAppChatLogDashboardTimezone(parsed.timezone);
+  const resolved = resolveAppChatLogDashboardTimezone(parsed.timezone);
   return {
-    ...parsed,
-    timezoneSpec
+    startTime: parsed.startTime,
+    granularity: parsed.granularity,
+    timezone: resolved.timezone,
+    timezoneSpec: resolved.timezoneSpec
   };
 };
 
