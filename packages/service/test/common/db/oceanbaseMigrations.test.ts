@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { coreOceanBaseDdlMigrations } from '@fastgpt/dal/db/oceanbase/migrations/registry';
 import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
 import { createMockOceanBaseKysely } from '@fastgpt/dal/testing';
 import { configureDalRuntime } from '../../../common/db/dalRuntime';
@@ -50,13 +51,17 @@ describe('@fastgpt/service/common/db/oceanbaseMigrations', () => {
       }
     });
 
+    const expectedAppliedIds = coreOceanBaseDdlMigrations.map((migration) => migration.id);
+    expect(expectedAppliedIds).toContain('20261208_0001_app_registrations');
+    expect(expectedAppliedIds).toContain('20261215_0300_plugin_config');
+
     expect(report).toEqual({
       scope: 'core',
       logMode: 'shared',
       datasources: [
         {
           datasource: 'main',
-          applied: ['20261208_0001_app_registrations'],
+          applied: expectedAppliedIds,
           reapplied: [],
           skippedApplied: [],
           skippedUnknownFutureIds: []
@@ -66,5 +71,7 @@ describe('@fastgpt/service/common/db/oceanbaseMigrations', () => {
     expect(acquiredKeys).toEqual(['ob-ddl-migration:core:main']);
     expect(executedSql.some((s) => s.includes('`_fg_migrations`'))).toBe(true);
     expect(executedSql.some((s) => s.includes('`app_registrations`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`system_instance_configs`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`system_plugin_tools`'))).toBe(true);
   });
 });
