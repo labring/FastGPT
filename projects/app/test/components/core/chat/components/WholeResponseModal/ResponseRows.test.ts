@@ -227,4 +227,17 @@ describe('AiChatRows token usage display', () => {
     expect(html).toContain('chat:response.moderation_result_pass');
     expect(html).not.toContain('common:UnKnow');
   });
+
+  it('renders known completion finishReason and safely hides unrecognized or missing finishReason', () => {
+    expect(renderAiChatRows({ finishReason: 'stop' })).toEqual([
+      {
+        label: 'chat:response.completion_finish_reason',
+        value: 'chat:completion_finish_stop'
+      }
+    ]);
+    expect(renderAiChatRows({ finishReason: null })).toEqual([]);
+    expect(renderAiChatRows({ finishReason: undefined })).toEqual([]);
+    expect(renderAiChatRows({ finishReason: 'future_reason' as any })).toEqual([]);
+    expect(renderAiChatRows({ finishReason: 'toString' as any })).toEqual([]);
+  });
 });

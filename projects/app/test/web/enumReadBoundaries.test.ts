@@ -79,6 +79,8 @@ import { isKnownTrainingMode } from '@fastgpt/global/core/dataset/utils';
 import { canEditTrainingErrorItem } from '@/pageComponents/dataset/detail/CollectionCard/trainingErrorUtils';
 import { getSkillFolderPath, getSkillListV2, getSkillVersionList } from '@/web/core/skill/api';
 import { getModelStatus, postModelStatusProbe } from '@/web/core/ai/model/statusApi';
+import { getUserModelCatalog, getUserModelSummaries } from '@/web/core/ai/model/catalogApi';
+import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { getSystemMigrationList } from '@/web/common/system/migrations/api';
 import { getMarketplaceToolDetail, getMarketplaceTools } from '@/web/core/plugin/marketplace/api';
 import {
@@ -1321,5 +1323,62 @@ describe('frontend HTTP read boundary enum normalization', () => {
     await expect(getTeamSystemPluginList({})).rejects.toThrow(TypeError);
     mocks.get.mockResolvedValueOnce([null]);
     await expect(getTeamSystemPluginList({})).rejects.toThrow(TypeError);
+  });
+
+  it('normalizes unknown model catalog scope and model summary type while rejecting malformed outer payloads', async () => {
+    mocks.get.mockResolvedValueOnce({
+      version: 'v-1',
+      data: {
+        models: [
+          {
+            modelId: 'm-sys',
+            model: 'gpt-5',
+            name: 'GPT-5',
+            provider: 'OpenAI',
+            type: ModelTypeEnum.llm,
+            scope: ModelScopeEnum.system,
+            config: { maxContext: 16000, maxResponse: 8000, quoteMaxToken: 12000 }
+          },
+          {
+            modelId: 'm-future',
+            model: 'future-1',
+            name: 'Future',
+            provider: 'OpenAI',
+            type: ModelTypeEnum.llm,
+            scope: 'future_scope',
+            config: { maxContext: 16000, maxResponse: 8000, quoteMaxToken: 12000 }
+          }
+        ],
+        providers: [],
+        defaultModelIds: {}
+      }
+    });
+    const catalogRes = await getUserModelCatalog();
+    expect(catalogRes.data?.models.map((item) => item.scope)).toEqual([
+      ModelScopeEnum.system,
+      UNKNOWN_ENUM_VALUE
+    ]);
+
+    mocks.get.mockResolvedValueOnce({ version: 'v-1', data: { models: 'bad' } });
+    await expect(getUserModelCatalog()).rejects.toThrow(TypeError);
+
+    mocks.post.mockResolvedValueOnce({
+      models: [
+        { modelId: 'm-1', name: 'GPT-5', type: ModelTypeEnum.llm, status: 'active' },
+        { modelId: 'm-2', name: 'Future', type: 'future_modality', status: 'active' },
+        { modelId: 'm-3', name: 'Legacy', status: 'disabled' },
+        { modelId: 'm-4', status: 'deleted' }
+      ]
+    });
+    const summaryRes = await getUserModelSummaries({ modelIds: ['m-1', 'm-2', 'm-3', 'm-4'] });
+    expect(summaryRes.models[0]).toMatchObject({ modelId: 'm-1', type: ModelTypeEnum.llm });
+    expect(summaryRes.models[1]).toMatchObject({ modelId: 'm-2', type: undefined });
+    expect(Object.hasOwn(summaryRes.models[2]!, 'type')).toBe(false);
+    expect(summaryRes.models[3]).toEqual({ modelId: 'm-4', status: 'deleted' });
+
+    mocks.post.mockResolvedValueOnce(null);
+    await expect(getUserModelSummaries({ modelIds: ['m-1'] })).rejects.toThrow(TypeError);
+    mocks.post.mockResolvedValueOnce({ models: 'bad' });
+    await expect(getUserModelSummaries({ modelIds: ['m-1'] })).rejects.toThrow(TypeError);
   });
 });

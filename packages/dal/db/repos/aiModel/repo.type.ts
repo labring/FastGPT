@@ -1,9 +1,14 @@
 import z from 'zod';
 import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
-import { fallbackEnum, optionalFallbackEnum, strictEnum } from '@fastgpt/global/common/zod/enum';
-import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
-import { ModelPricingSchema, ModelScopeWriteSchema } from '@fastgpt/global/core/ai/model/schema';
+import { optionalFallbackEnum, strictEnum } from '@fastgpt/global/common/zod/enum';
+import { ModelScopeEnum } from '@fastgpt/global/core/ai/constants';
+import {
+  ModelPricingSchema,
+  ModelScopeReadSchema,
+  ModelScopeWriteSchema,
+  ModelTypeWriteSchema
+} from '@fastgpt/global/core/ai/model/schema';
 import { nullishToDefault, PersistedDateSchema } from '../../parse';
 import type { DbReadOptions, DbSession } from '../../types';
 
@@ -33,10 +38,6 @@ const AIModelClearableConfigFieldSchema = strictEnum(AI_MODEL_CLEARABLE_CONFIG_F
   reason: '仅允许清除明确声明的可选模型配置字段，防止误清核心归属与类型字段'
 });
 
-const AIModelTypeWriteSchema = strictEnum(ModelTypeEnum, {
-  reason: '模型写入契约仅接受已知模型类型，拒绝非法类型落库'
-});
-
 /**
  * `ai_models` 完整文档读契约（宽出归一化）：
  * 保留原始 `type`、未规整历史 `pricing`（缺 type 的旧 STT/TTS、已弃用 `maxInputTokens` 阶梯）、原始 `config`（含 `null`/缺省/非法值及内部历史字段）、
@@ -49,7 +50,7 @@ export const AIModelDomainReadSchema = z.object({
   type: z.string(),
   provider: z.string(),
   name: z.string(),
-  scope: nullishToDefault(fallbackEnum(ModelScopeEnum), ModelScopeEnum.system),
+  scope: nullishToDefault(ModelScopeReadSchema, ModelScopeEnum.system),
   sortOrder: z.number().nullish(),
   tmbId: EntityIdSchema.nullish(),
   teamId: EntityIdSchema.nullish(),
@@ -165,7 +166,7 @@ export type AIModelDeprecationConfigDTO = z.infer<typeof AIModelDeprecationConfi
 export const CreateAIModelWriteSchema = z.object({
   _id: EntityIdStringSchema.optional(),
   model: z.string().min(1),
-  type: AIModelTypeWriteSchema,
+  type: ModelTypeWriteSchema,
   provider: z.string().min(1),
   name: z.string().min(1),
   scope: ModelScopeWriteSchema.default(ModelScopeEnum.system),

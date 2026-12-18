@@ -8,6 +8,8 @@ import {
   LLMModelPricingSchema,
   ModelPriceTierSchema,
   ModelPricingSchema,
+  ModelScopeReadSchema,
+  ModelTypeWriteSchema,
   RerankModelConfigSchema,
   RerankModelDocumentSchema,
   STTModelConfigSchema,
@@ -45,7 +47,7 @@ const MyModelBaseSchema = z.object({
   model: z.string().meta({ description: 'Provider 请求使用的模型标识' }),
   name: z.string().meta({ description: '模型展示名称' }),
   provider: z.string().meta({ description: '模型提供商标识' }),
-  scope: z.nativeEnum(ModelScopeEnum).meta({ description: '模型实例作用域' }),
+  scope: ModelScopeReadSchema.meta({ description: '模型实例作用域' }),
   sortOrder: LLMModelDocumentSchema.shape.sortOrder,
   tmbId: z.string().optional().meta({ description: '模型归属成员 ID' }),
   sourceMember: SourceMemberSchema.optional().meta({
@@ -338,7 +340,7 @@ export type TestDraftModelBody = z.infer<typeof TestDraftModelBodySchema>;
 
 /* GET /api/core/ai/model/templates */
 export const ModelTemplateReferenceSchema = z.object({
-  type: z.nativeEnum(ModelTypeEnum).meta({
+  type: ModelTypeWriteSchema.meta({
     example: ModelTypeEnum.llm,
     description: '模板模型类型'
   }),

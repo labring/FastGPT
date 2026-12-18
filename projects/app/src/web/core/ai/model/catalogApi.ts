@@ -1,6 +1,10 @@
 import { GET, POST } from '@/web/common/api/request';
 import { assertResponseObject, normalizeArrayResponse } from '@/web/common/api/readBoundary';
 import { normalizeSourceMember } from '@/web/support/user/team/readBoundary';
+import {
+  ModelScopeReadSchema,
+  ModelTypeOptionalReadSchema
+} from '@fastgpt/global/core/ai/model/schema';
 import type {
   GetModelCatalogQuery,
   GetModelCatalogResponse,
@@ -8,7 +12,8 @@ import type {
 } from '@fastgpt/global/openapi/core/ai/model/api';
 import type {
   GetModelSummariesBody,
-  GetModelSummariesResponse
+  GetModelSummariesResponse,
+  ModelSummary
 } from '@fastgpt/global/openapi/core/ai/model/summary';
 
 const coreModelPath = '/core/ai/model';
@@ -45,16 +50,43 @@ export const getUserModelCatalog = async ({
     ...response,
     data: {
       ...data,
-      models: normalizeArrayResponse(data.models, (model) => ({
-        ...model,
-        ...(model.sourceMember !== undefined
-          ? { sourceMember: normalizeSourceMember(model.sourceMember, 'model sourceMember') }
-          : {})
-      }))
+      models: normalizeArrayResponse(data.models, (model) => {
+        const validModel = assertResponseObject(model, 'user model catalog item');
+        return {
+          ...validModel,
+          scope: ModelScopeReadSchema.parse(validModel.scope),
+          ...(validModel.sourceMember !== undefined
+            ? {
+                sourceMember: normalizeSourceMember(validModel.sourceMember, 'model sourceMember')
+              }
+            : {})
+        };
+      })
     }
   };
 };
 
+const normalizeModelSummary = (item: ModelSummary): ModelSummary => {
+  const validItem = assertResponseObject(item, 'model summary item');
+  if (validItem.status === 'deleted') return validItem;
+  return {
+    ...validItem,
+    ...(validItem.type !== undefined
+      ? { type: ModelTypeOptionalReadSchema.parse(validItem.type) }
+      : {})
+  };
+};
+
 /** 批量详情接口；选择器调用时只提交当前一个模型 ID。 */
-export const getUserModelSummaries = (body: GetModelSummariesBody) =>
-  POST<GetModelSummariesResponse>({ url: '/core/ai/model/summary', data: body });
+export const getUserModelSummaries = async (
+  body: GetModelSummariesBody
+): Promise<GetModelSummariesResponse> => {
+  const response = assertResponseObject(
+    await POST<GetModelSummariesResponse>({ url: '/core/ai/model/summary', data: body }),
+    'user model summaries'
+  );
+  return {
+    ...response,
+    models: normalizeArrayResponse(response.models, normalizeModelSummary)
+  };
+};

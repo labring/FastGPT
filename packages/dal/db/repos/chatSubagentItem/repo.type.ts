@@ -7,7 +7,11 @@ import {
   SUB_AGENT_RUN_STATUS_VALUES
 } from '@fastgpt/global/core/chat/constants';
 import { ChatIdSchema } from '@fastgpt/global/core/chat/schema';
-import { AIChatItemValueSchema, UserChatItemValueItemSchema } from '@fastgpt/global/core/chat/type';
+import {
+  AIChatItemValueSchema,
+  AIChatItemValueWriteSchema,
+  UserChatItemValueItemSchema
+} from '@fastgpt/global/core/chat/type';
 import { PersistedDateSchema } from '../../parse';
 import type { DbReadOptions, DbWriteOptions } from '../../types';
 
@@ -49,7 +53,7 @@ export const CreateChatSubagentRunWriteSchema = z.object({
   }),
   createdAt: PersistedDateSchema.optional(),
   input: z.array(UserChatItemValueItemSchema),
-  steps: z.array(AIChatItemValueSchema)
+  steps: z.array(AIChatItemValueWriteSchema)
 });
 export type CreateChatSubagentRunWrite = z.input<typeof CreateChatSubagentRunWriteSchema>;
 

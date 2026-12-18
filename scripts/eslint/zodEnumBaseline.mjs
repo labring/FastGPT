@@ -12,7 +12,6 @@ export const legacyZodEnumFiles = [
   'packages/dal/db/repos/teamSubCoupon/repo.type.ts',
   'packages/global/core/ai/agent/type.ts',
   'packages/global/core/ai/auxiliaryGeneration/type.ts',
-  'packages/global/core/ai/llm/type.ts',
   'packages/global/core/ai/skill/type.ts',
   'packages/global/core/app/formEdit/type.ts',
   'packages/global/core/app/jsonschema.ts',
@@ -25,9 +24,6 @@ export const legacyZodEnumFiles = [
   'packages/global/core/workflow/builder/type.ts',
   'packages/global/core/workflow/runtime/type.ts',
   'packages/global/openapi/admin/wallet/coupon/api.ts',
-  'packages/global/openapi/core/ai/api.ts',
-  'packages/global/openapi/core/ai/model/api.ts',
-  'packages/global/openapi/core/ai/model/summary.ts',
   'packages/global/openapi/core/ai/skill/api.ts',
   'packages/global/openapi/core/app/common/api.ts',
   'packages/global/openapi/core/app/folder/api.ts',
@@ -40,6 +36,5 @@ export const legacyZodEnumFiles = [
   'packages/global/openapi/core/workflow/builder/api.ts',
   'packages/global/openapi/support/wallet/discountCoupon/api.ts',
   'packages/global/support/wallet/usage/filter.ts',
-  'packages/service/core/ai/embedding/index.ts',
   'packages/service/core/workflow/dispatch/ai/agent/type.ts'
 ];

@@ -7,8 +7,9 @@ import type {
   EmbeddingModelConfigType,
   EmbeddingModelDataType
 } from '@fastgpt/global/core/ai/model/schema';
-import { EmbeddingTypeEnm, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
+import { EmbeddingTypeEnm, ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ZodError } from 'zod';
 import { withPerfContext } from '@fastgpt/service/common/opsPerf/context';
 import {
   getOpsPerfBufferSnapshotForTest,
@@ -430,7 +431,7 @@ describe('getVectors function test', () => {
       model: 'text-embedding-3-small',
       name: 'text-embedding-3-small',
       type: ModelTypeEnum.embedding,
-      scope: 'system' as const,
+      scope: ModelScopeEnum.system,
       isActive: true,
       ...commonOverrides,
       config: {
@@ -1137,6 +1138,20 @@ describe('getVectors function test', () => {
 
       warnSpy.mockRestore();
       errorSpy.mockRestore();
+    });
+
+    it('should reject invalid embedding input modality before requesting upstream', async () => {
+      const err = await getVectors({
+        model: buildModel(),
+        inputs: [{ type: 'audio' as any, input: 'https://example.com/a.mp3' }]
+      }).catch((e) => e);
+
+      expect(err).toBeInstanceOf(ZodError);
+      expect((err as ZodError).issues[0]).toMatchObject({
+        path: [0, 'type'],
+        code: 'invalid_value'
+      });
+      expect(mockCreate).not.toHaveBeenCalled();
     });
   });
 });

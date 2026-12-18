@@ -15,7 +15,10 @@ import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { isApiDatasetType } from '@fastgpt/global/core/dataset/utils';
 import type { DatasetItemType } from '@fastgpt/global/core/dataset/type';
-import type { MyEmbeddingModelItemType } from '@fastgpt/global/openapi/core/ai/model/api';
+import type {
+  MyEmbeddingModelItemType,
+  MyLLMModelItemType
+} from '@fastgpt/global/openapi/core/ai/model/api';
 import { ReadRoleVal } from '@fastgpt/global/support/permission/constant';
 import { DatasetRoleList } from '@fastgpt/global/support/permission/dataset/constant';
 import Avatar from '@fastgpt/web/components/common/Avatar';
@@ -38,6 +41,13 @@ import type { EditAPIDatasetInfoFormType } from './components/EditApiServiceModa
 const EditResourceModal = dynamic(() => import('@/components/common/Modal/EditResourceModal'));
 const EditAPIDatasetInfoModal = dynamic(() => import('./components/EditApiServiceModal'));
 
+/** 表单同时承接接口返回的初始模型对象与目录选择器新选中的 `MyModelItemType`，提交时仅提取稳定 `modelId`。 */
+type DatasetInfoFormType = Omit<DatasetItemType, 'vectorModel' | 'agentModel' | 'vlmModel'> & {
+  vectorModel?: DatasetItemType['vectorModel'] | MyEmbeddingModelItemType;
+  agentModel?: DatasetItemType['agentModel'] | MyLLMModelItemType;
+  vlmModel?: DatasetItemType['vlmModel'] | MyLLMModelItemType;
+};
+
 const Info = ({ datasetId }: { datasetId: string }) => {
   const { t } = useTranslation();
   const { toast } = useToast();
@@ -57,7 +67,7 @@ const Info = ({ datasetId }: { datasetId: string }) => {
     DatasetPageContext,
     (v) => v.refetchDatasetTraining
   );
-  const { setValue, register, handleSubmit, watch, reset } = useForm<DatasetItemType>({
+  const { setValue, register, handleSubmit, watch, reset } = useForm<DatasetInfoFormType>({
     defaultValues: datasetDetail
   });
 
@@ -143,7 +153,7 @@ const Info = ({ datasetId }: { datasetId: string }) => {
   );
 
   const { runAsync: onSave } = useRequest(
-    (data: DatasetItemType, clearVlmModel = false) => {
+    (data: DatasetInfoFormType, clearVlmModel = false) => {
       if (clearVlmModel) return updateDataset({ id: datasetId, vlmModelId: null });
       return updateDataset({
         id: datasetId,
