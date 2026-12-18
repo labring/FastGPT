@@ -6,6 +6,8 @@ export type WorkflowVersionEntry = {
   title: string;
   content?: CanonicalWorkflowData;
   contentRevision?: number;
+  /** 该历史条目对应的云端来源版本 ID（随快照进入版本历史，供切换/回放时同步恢复）。 */
+  sourceVersionId?: string;
   live?: boolean;
 };
 
@@ -19,7 +21,7 @@ export const recordWorkflowVersion = ({
 }: {
   current: WorkflowRuntimePort;
   versions: readonly WorkflowVersionEntry[];
-  entry?: Pick<WorkflowVersionEntry, 'title' | 'content'>;
+  entry?: Pick<WorkflowVersionEntry, 'title' | 'content' | 'sourceVersionId'>;
 }): WorkflowVersionEntry[] => {
   const liveIndex = versions.findIndex((entry) => entry.live);
   const initial = versions.at(-1);

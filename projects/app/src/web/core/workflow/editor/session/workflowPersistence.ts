@@ -28,6 +28,10 @@ export type WorkflowSaveRequest = {
   requestToken: number;
   data: StoreWorkflow;
   localDraft?: WorkflowLocalDraft;
+  /** 本次保存请求快照对应的来源版本 ID；undefined 表示无明确单一云端来源（如旧本地草稿）。 */
+  sourceVersionId?: string;
+  /** 保存成功后由保存队列调用，把同一快照线的来源推进到新落库的 versionId。 */
+  onSourceVersionAdvanced?: (versionId: string, submittedSourceVersionId?: string) => void;
 };
 
 type WorkflowSaveRequestInput = Omit<WorkflowSaveRequest, 'requestToken'>;

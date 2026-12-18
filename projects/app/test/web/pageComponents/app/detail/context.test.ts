@@ -112,28 +112,36 @@ const createDeferred = <T>() => {
 
 const renderProvider = async ({
   hasWritePer,
-  openPublishedVersion = false
+  openPublishedVersion = false,
+  versionId
 }: {
   hasWritePer: boolean;
   openPublishedVersion?: boolean;
+  versionId?: string;
 }) => {
   const container = document.createElement('div');
   const root = createRoot(container);
   let onSaveApp: AppSaveHandler;
   let appDetail: AppDetailType;
   let setAppDetail: React.Dispatch<React.SetStateAction<AppDetailType>>;
+  let setDocumentSourceVersion: ((versionId: string | undefined) => void) | undefined;
 
   const Capture = () => {
     onSaveApp = useContextSelector(AppContext, (value) => value.onSaveApp);
     appDetail = useContextSelector(AppContext, (value) => value.appDetail);
     setAppDetail = useContextSelector(AppContext, (value) => value.setAppDetail);
+    setDocumentSourceVersion = useContextSelector(
+      AppContext,
+      (value) => value.setDocumentSourceVersion
+    );
     return null;
   };
 
   mocks.getAppDetailById.mockResolvedValue({
     _id: 'app-1',
     type: AppTypeEnum.workflow,
-    permission: { hasWritePer }
+    permission: { hasWritePer },
+    ...(versionId !== undefined ? { versionId } : {})
   });
   mocks.getAppLatestVersion.mockImplementation(() => new Promise(() => {}));
 
@@ -157,7 +165,8 @@ const renderProvider = async ({
     render,
     getSaveApp: () => onSaveApp!,
     getAppDetail: () => appDetail!,
-    getSetAppDetail: () => setAppDetail!
+    getSetAppDetail: () => setAppDetail!,
+    getSetDocumentSourceVersion: () => setDocumentSourceVersion!
   };
 };
 
@@ -729,14 +738,12 @@ describe('AppContextProvider', () => {
 
   it('forwards loaded versionId as sourceVersionId when publishing from a loaded version', async () => {
     const publishedVersionId = '68ad85a7463006c963799a05';
-    const { root, getSaveApp, getSetAppDetail } = await renderProvider({
+    const { root, getSaveApp } = await renderProvider({
       hasWritePer: true,
-      openPublishedVersion: true
+      openPublishedVersion: true,
+      versionId: publishedVersionId
     });
     try {
-      await act(async () => {
-        getSetAppDetail()((state) => ({ ...state, versionId: publishedVersionId }));
-      });
       await act(async () => {
         expect(await getSaveApp()({ ...saveData, isPublish: true })).toBe(true);
       });
@@ -746,6 +753,129 @@ describe('AppContextProvider', () => {
         sourceVersionId: publishedVersionId
       });
     } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it('advances sourceVersionId across consecutive and queued publishes without returnWorkflow', async () => {
+    const v1 = '68ad85a7463006c963799a01';
+    const v2 = '68ad85a7463006c963799a02';
+    const v3 = '68ad85a7463006c963799a03';
+    const firstPublish = createDeferred<{ versionId: string }>();
+    const secondPublish = createDeferred<{ versionId: string }>();
+    mocks.postPublishApp
+      .mockImplementationOnce(() => firstPublish.promise)
+      .mockImplementationOnce(() => secondPublish.promise)
+      .mockResolvedValueOnce({ versionId: '68ad85a7463006c963799a04' });
+
+    const { root, getSaveApp, getAppDetail } = await renderProvider({
+      hasWritePer: true,
+      versionId: v1
+    });
+    try {
+      const save = getSaveApp();
+      const firstPromise = save({
+        ...saveData,
+        chatConfig: { welcomeText: 'step-web', ttsConfig: { type: 'web' } },
+        isPublish: true
+      });
+      // 第二笔保存在第一笔返回前入队，即便调用方入队时只看到 V1，出队时也必须继承 V2。
+      const secondPromise = save({
+        ...saveData,
+        sourceVersionId: v1,
+        chatConfig: { welcomeText: 'step-none', ttsConfig: { type: 'none' } },
+        isPublish: true
+      });
+      expect(mocks.postPublishApp).toHaveBeenCalledTimes(1);
+      expect(mocks.postPublishApp).toHaveBeenNthCalledWith(1, 'app-1', {
+        ...saveData,
+        chatConfig: { welcomeText: 'step-web', ttsConfig: { type: 'web' } },
+        isPublish: true,
+        sourceVersionId: v1
+      });
+
+      await act(async () => {
+        firstPublish.resolve({ versionId: v2 });
+        await expect(firstPromise).resolves.toBe(true);
+      });
+      expect(mocks.postPublishApp).toHaveBeenCalledTimes(2);
+      expect(mocks.postPublishApp).toHaveBeenNthCalledWith(2, 'app-1', {
+        ...saveData,
+        chatConfig: { welcomeText: 'step-none', ttsConfig: { type: 'none' } },
+        isPublish: true,
+        sourceVersionId: v2
+      });
+
+      await act(async () => {
+        secondPublish.resolve({ versionId: v3 });
+        await expect(secondPromise).resolves.toBe(true);
+      });
+      expect(getAppDetail().versionId).toBe(v3);
+
+      await act(async () => {
+        expect(await getSaveApp()({ ...saveData, isPublish: true })).toBe(true);
+      });
+      expect(mocks.postPublishApp).toHaveBeenNthCalledWith(3, 'app-1', {
+        ...saveData,
+        isPublish: true,
+        sourceVersionId: v3
+      });
+    } finally {
+      firstPublish.resolve({ versionId: v2 });
+      secondPublish.resolve({ versionId: v3 });
+      await act(async () => root.unmount());
+    }
+  });
+
+  it('prevents a late save receipt from overwriting a switched document sourceVersionId and omits undefined sources', async () => {
+    const v1 = '68ad85a7463006c963799b01';
+    const v2Late = '68ad85a7463006c963799b02';
+    const vOther = '68ad85a7463006c963799b09';
+    const inFlight = createDeferred<{ versionId: string }>();
+    mocks.postPublishApp
+      .mockImplementationOnce(() => inFlight.promise)
+      .mockResolvedValue({ versionId: '68ad85a7463006c963799b10' });
+
+    const { root, getSaveApp, getAppDetail, getSetDocumentSourceVersion } = await renderProvider({
+      hasWritePer: true,
+      versionId: v1
+    });
+    try {
+      const firstSave = getSaveApp()({ ...saveData, isPublish: true });
+      expect(mocks.postPublishApp).toHaveBeenCalledTimes(1);
+
+      // 保存飞行中切换到另一版本：迟到的 V2 回执不能覆写 V_other。
+      await act(async () => {
+        getSetDocumentSourceVersion()(vOther);
+      });
+      await act(async () => {
+        inFlight.resolve({ versionId: v2Late });
+        await expect(firstSave).resolves.toBe(true);
+      });
+      expect(getAppDetail().versionId).toBe(vOther);
+
+      await act(async () => {
+        expect(await getSaveApp()({ ...saveData, isPublish: true })).toBe(true);
+      });
+      expect(mocks.postPublishApp).toHaveBeenNthCalledWith(2, 'app-1', {
+        ...saveData,
+        isPublish: true,
+        sourceVersionId: vOther
+      });
+
+      // 切换到无明确来源版本的旧历史记录时，下一次保存必须省略 sourceVersionId。
+      await act(async () => {
+        getSetDocumentSourceVersion()(undefined);
+      });
+      await act(async () => {
+        expect(await getSaveApp()({ ...saveData, isPublish: true })).toBe(true);
+      });
+      expect(mocks.postPublishApp).toHaveBeenNthCalledWith(3, 'app-1', {
+        ...saveData,
+        isPublish: true
+      });
+    } finally {
+      inFlight.resolve({ versionId: v2Late });
       await act(async () => root.unmount());
     }
   });

@@ -29,6 +29,8 @@ type UseWorkflowDraftLifecycleProps = {
   leaveSaveSign: MutableRefObject<boolean>;
   /** 本页最后写入的备份，显式保存也按此身份确认是否已覆盖。 */
   writtenDraftRef: MutableRefObject<WorkflowLocalDraft | undefined>;
+  /** 同步读取当前编辑快照绑定的来源版本 ID（优先于可能延迟的 React state）。 */
+  getSourceVersionId?: () => string | undefined;
   /** 创建带当前 Runtime/session/app/revision 的自动保存请求。 */
   createSaveRequest: (appId: string) => WorkflowSaveRequest | undefined;
 };
@@ -47,6 +49,7 @@ export const useWorkflowDraftLifecycle = ({
   allowLoginRestore,
   leaveSaveSign,
   writtenDraftRef,
+  getSourceVersionId,
   createSaveRequest
 }: UseWorkflowDraftLifecycleProps) => {
   const { t } = useTranslation();
@@ -71,17 +74,18 @@ export const useWorkflowDraftLifecycle = ({
   const writeLocalDraft = useCallback(
     (data: StoreWorkflow | undefined, restoreAfterLogin = false) => {
       if (!data || !loginTmbId) return;
+      const sourceVersionId = getSourceVersionId ? getSourceVersionId() : loadedVersionId;
       const draft = saveWorkflowLocalDraft({
         appId,
         tmbId: loginTmbId,
         data,
         restoreAfterLogin,
-        sourceVersionId: loadedVersionId
+        sourceVersionId
       });
       if (draft) writtenDraftRef.current = draft;
       return draft;
     },
-    [appId, loadedVersionId, loginTmbId, writtenDraftRef]
+    [appId, getSourceVersionId, loadedVersionId, loginTmbId, writtenDraftRef]
   );
   /** 取消浏览器离开提示后，仍可按精确版本丢弃本页刚写下的备份。 */
   const discardWrittenDraft = useCallback(() => {
@@ -122,6 +126,9 @@ export const useWorkflowDraftLifecycle = ({
         const saved = await onSaveApp(
           {
             ...request.data,
+            ...(Object.hasOwn(request, 'sourceVersionId')
+              ? { sourceVersionId: request.sourceVersionId }
+              : {}),
             isPublish: false,
             autoSave: true
           },

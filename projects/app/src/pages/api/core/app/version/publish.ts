@@ -177,11 +177,15 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
     };
   };
 
-  /** 从本次写入的快照构造回执，避免重读最新草稿时将其他成员的并发保存纳入同步基线。 */
+  /** 从本次写入的快照构造回执，始终返回最新 versionId 供客户端推进来源基线；仅在 returnWorkflow 时补全工作流详情。 */
   const createSaveResponse = async (
     savedVersion: AppVersionWorkflowInput | undefined
   ): Promise<PublishAppResponseType> => {
     if (!savedVersion) return;
+    const versionId = String(savedVersion._id);
+    if (!returnWorkflow) {
+      return PublishAppResponseSchema.parse({ versionId });
+    }
 
     const workflow = normalizeAppVersionWorkflow(savedVersion, app.type);
     await rewriteAppWorkflowToDetail({
@@ -193,7 +197,7 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
       lang: getLocale(req),
       resources: workflow.resources
     });
-    return PublishAppResponseSchema.parse({ workflow });
+    return PublishAppResponseSchema.parse({ versionId, workflow });
   };
 
   if (autoSave) {
@@ -219,7 +223,7 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
           tx
         });
         if (!updated) throw AppErrEnum.unExist;
-        return returnWorkflow ? version : undefined;
+        return version;
       },
       {
         repos: [AppRepoToken, AppVersionRepoToken, DatasetRepoToken, AgentSkillRepoToken],
@@ -301,7 +305,7 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
         tx
       });
       if (!updated) throw AppErrEnum.unExist;
-      return returnWorkflow ? version : undefined;
+      return version;
     },
     {
       repos: [AppRepoToken, AppVersionRepoToken, DatasetRepoToken, AgentSkillRepoToken],

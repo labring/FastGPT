@@ -57,7 +57,10 @@ const Header = ({
   const appId = useContextSelector(AppContext, (v) => v.appId);
   const appName = useContextSelector(AppContext, (v) => v.appDetail?.name);
   const onSaveApp = useContextSelector(AppContext, (v) => v.onSaveApp);
-  const setAppDetail = useContextSelector(AppContext, (v) => v.setAppDetail);
+  const setDocumentSourceVersion = useContextSelector(
+    AppContext,
+    (v) => v.setDocumentSourceVersion
+  );
   const currentTab = useContextSelector(AppContext, (v) => v.currentTab);
 
   const { lastAppListRouteType, feConfigs } = useSystemStore();
@@ -117,7 +120,10 @@ const Header = ({
 
   const onSwitchTmpVersion = useCallback(
     (data: SimpleAppSnapshotType, customTitle: string) => {
+      // 显式切换历史快照不能被上一次云端切换遗留的防抖抑制标记吞掉。
+      forbiddenSaveSnapshotRef.current = false;
       setAppForm(data.appForm);
+      setDocumentSourceVersion?.(data.sourceVersionId);
 
       // Remove multiple "copy-"
       const copyText = t('app:version_copy');
@@ -126,10 +132,11 @@ const Header = ({
 
       return saveSnapshot({
         appForm: data.appForm,
-        title
+        title,
+        sourceVersionId: data.sourceVersionId
       });
     },
-    [saveSnapshot, setAppForm, t]
+    [forbiddenSaveSnapshotRef, saveSnapshot, setAppForm, setDocumentSourceVersion, t]
   );
   const onSwitchCloudVersion = useCallback(
     async (appVersion: AppVersionSchemaType) => {
@@ -138,22 +145,27 @@ const Header = ({
         chatConfig: appVersion.chatConfig
       });
 
+      forbiddenSaveSnapshotRef.current = false;
+      setDocumentSourceVersion?.(appVersion._id);
       const res = await saveSnapshot({
         appForm,
-        title: `${t('app:version_copy')}-${appVersion.versionName}`
+        title: `${t('app:version_copy')}-${appVersion.versionName}`,
+        sourceVersionId: appVersion._id
       });
       forbiddenSaveSnapshotRef.current = true;
 
       setAppForm(appForm);
-      if (res && appVersion._id) {
-        setAppDetail((state) =>
-          state._id === appId ? { ...state, versionId: appVersion._id } : state
-        );
-      }
 
       return res;
     },
-    [appId, forbiddenSaveSnapshotRef, form2AppWorkflowFn, saveSnapshot, setAppDetail, setAppForm, t]
+    [
+      forbiddenSaveSnapshotRef,
+      form2AppWorkflowFn,
+      saveSnapshot,
+      setAppForm,
+      setDocumentSourceVersion,
+      t
+    ]
   );
 
   const initialSavedForm = past.find((snapshot) => snapshot.isSaved)?.appForm;

@@ -241,7 +241,9 @@ describe('publish toolset App workflow', () => {
 
     expect(result.code, JSON.stringify(result)).toBe(200);
     const workflow = await getAppLatestVersion(String(app._id), { _id: String(app._id), type });
-    expect(workflow.nodes[0].toolConfig?.[configKey]?.toolList[0]).toHaveProperty('inputSchema');
+    expect(workflow?.nodes[0]?.toolConfig?.[configKey]?.toolList?.[0]).toHaveProperty(
+      'inputSchema'
+    );
   });
 
   it('rejects a complete toolset root on a normal workflow App', async () => {
@@ -270,15 +272,21 @@ describe('publish toolset App workflow', () => {
 });
 
 const PUBLISH_TEST_EMBEDDING_MODEL_ID = 'publish-test-embedding';
-const createEmbeddingTestModel = (baseModel: AIModelDataType, modelId: string) =>
-  AIModelDataSchema.parse({
+const createEmbeddingTestModel = (baseModel: AIModelDataType, modelId: string) => {
+  const parsed = AIModelDataSchema.parse({
     ...baseModel,
     modelId,
     model: 'publish-test-embedding',
     name: 'Publish test embedding',
     type: ModelTypeEnum.embedding,
+    pricing: undefined,
     config: { defaultToken: 512, maxToken: 8192, batchSize: 64 }
   });
+  if (parsed.type !== ModelTypeEnum.embedding) {
+    throw new Error('Expected embedding model');
+  }
+  return parsed;
+};
 
 describe('publish manually selected datasets', () => {
   let previousModels: AIModelDataType[];
@@ -677,6 +685,7 @@ describe('publish optional model defaults', () => {
     const llm = previousDefaults.llm!;
     const rerank: RerankModelDataType = {
       ...llm,
+      pricing: undefined,
       modelId: 'default-rerank',
       model: 'rerank',
       type: ModelTypeEnum.rerank,
@@ -684,6 +693,7 @@ describe('publish optional model defaults', () => {
     };
     const tts: TTSModelDataType = {
       ...llm,
+      pricing: undefined,
       modelId: 'default-tts',
       model: 'tts',
       type: ModelTypeEnum.tts,
@@ -1048,7 +1058,7 @@ describe('publish optional model defaults', () => {
 
       expect(result.code, String(result.error ?? JSON.stringify(result))).toBe(200);
       const version = await findOneAppVersionDoc({ appId: app._id });
-      expect(result.data?.workflow.chatConfig.questionGuide?.modelId).toBe(
+      expect(result.data?.workflow?.chatConfig.questionGuide?.modelId).toBe(
         previousDefaults.llm!.modelId
       );
       const loaded = await Call<
@@ -1061,9 +1071,9 @@ describe('publish optional model defaults', () => {
         query: { appId: String(app._id), versionId: String(version?._id) }
       });
       expect(loaded.code, JSON.stringify(loaded)).toBe(200);
-      expect(result.data?.workflow.chatConfig).toEqual(loaded.data.chatConfig);
-      expect(result.data?.workflow.nodes).toEqual(loaded.data.nodes);
-      expect(result.data?.workflow.edges).toEqual(loaded.data.edges);
+      expect(result.data?.workflow?.chatConfig).toEqual(loaded.data.chatConfig);
+      expect(result.data?.workflow?.nodes).toEqual(loaded.data.nodes);
+      expect(result.data?.workflow?.edges).toEqual(loaded.data.edges);
     }
   );
 
@@ -1370,7 +1380,7 @@ describe('publish optional model defaults', () => {
         returnWorkflow: true
       });
       expect(snapshots).toEqual([...referenceSnapshots.slice(0, 3), loopReferenceSnapshots[0]]);
-      expect(result.data?.workflow.referenceSnapshots).toEqual(snapshots);
+      expect(result.data?.workflow?.referenceSnapshots).toEqual(snapshots);
 
       const editor = createWorkflowEditor(
         migrateWorkflowToCurrent({
@@ -1415,7 +1425,7 @@ describe('publish optional model defaults', () => {
     expect(result.code).toBe(200);
     const saved = await findOneAppVersionDoc({ appId: app._id, isAutoSave: true });
     expect(saved?.referenceSnapshots).toEqual([referenceSnapshots[0], loopReferenceSnapshots[0]]);
-    expect(result.data?.workflow.referenceSnapshots).toEqual([
+    expect(result.data?.workflow?.referenceSnapshots).toEqual([
       referenceSnapshots[0],
       loopReferenceSnapshots[0]
     ]);
@@ -1442,6 +1452,7 @@ describe('publish optional model defaults', () => {
     const llm = previousDefaults.llm!;
     const gteRerank: RerankModelDataType = {
       ...llm,
+      pricing: undefined,
       modelId: '68ad85a7463006c963799aff',
       model: 'gte-rerank-v2',
       type: ModelTypeEnum.rerank,
@@ -1549,7 +1560,6 @@ describe('publish optional model defaults', () => {
                 },
                 type: 'rerank',
                 modelId: params[NodeInputKeyEnum.datasetSearchRerankModelId],
-                model: params[NodeInputKeyEnum.datasetSearchRerankModel],
                 fallbackToDefault: true
               });
             }

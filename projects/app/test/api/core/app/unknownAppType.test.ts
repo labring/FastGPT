@@ -630,4 +630,108 @@ describe('unknown app.type read degradation and write fail-closed boundaries', (
       type: 'none'
     });
   });
+
+  it('returns versionId without returnWorkflow so consecutive web -> none publishes do not restore V1 future_tts', async () => {
+    const { owner } = await getFakeUsers(1);
+    const workflowNodes = [
+      {
+        nodeId: 'start-1',
+        flowNodeType: FlowNodeTypeEnum.workflowStart,
+        name: 'Start',
+        inputs: [],
+        outputs: []
+      }
+    ];
+    const appId = await onCreateApp({
+      name: 'Consecutive Publish VersionId App',
+      intro: '',
+      type: AppTypeEnum.workflow,
+      teamId: owner.teamId,
+      tmbId: owner.tmbId,
+      nodes: workflowNodes,
+      edges: [],
+      chatConfig: { welcomeText: 'v1' }
+    });
+    await updateManyAppVersionDocs(
+      { appId },
+      {
+        $set: {
+          chatConfig: {
+            welcomeText: 'v1',
+            ttsConfig: { type: 'future_tts', model: 'v1-only' }
+          }
+        }
+      }
+    );
+
+    const detailRes = await Call<
+      Record<string, never>,
+      GetAppDetailQueryType,
+      GetAppDetailResponseType
+    >(detailHandler, {
+      auth: owner,
+      query: { appId }
+    });
+    expect(detailRes.code).toBe(200);
+    const v1Id = detailRes.data.versionId;
+    expect(v1Id).toBeTruthy();
+
+    // 1. 不传 returnWorkflow 显式切到 web 并发布 -> 响应仍返回新 versionId (V2)，无 workflow。
+    const publishV2Res = await Call<
+      PublishAppBodyType,
+      PublishAppQueryType,
+      PublishAppResponseType
+    >(publishHandler, {
+      auth: owner,
+      query: { appId },
+      body: {
+        nodes: workflowNodes,
+        edges: [],
+        sourceVersionId: v1Id,
+        chatConfig: {
+          welcomeText: 'v2-web',
+          ttsConfig: { type: 'web' }
+        },
+        isPublish: true,
+        versionName: 'v2-web'
+      }
+    });
+    expect(publishV2Res.code, JSON.stringify(publishV2Res)).toBe(200);
+    const v2Id = publishV2Res.data?.versionId;
+    expect(v2Id).toBeTruthy();
+    expect(v2Id).not.toBe(v1Id);
+    expect(publishV2Res.data?.workflow).toBeUndefined();
+
+    // 2. 同一会话推进 sourceVersionId 为 V2 后关闭播报（none）再发布 -> V3 落库为 none，不回恢复 V1 的 future_tts。
+    const publishV3Res = await Call<
+      PublishAppBodyType,
+      PublishAppQueryType,
+      PublishAppResponseType
+    >(publishHandler, {
+      auth: owner,
+      query: { appId },
+      body: {
+        nodes: workflowNodes,
+        edges: [],
+        sourceVersionId: v2Id,
+        chatConfig: {
+          welcomeText: 'v3-none',
+          ttsConfig: { type: 'none' }
+        },
+        isPublish: true,
+        versionName: 'v3-none'
+      }
+    });
+    expect(publishV3Res.code, JSON.stringify(publishV3Res)).toBe(200);
+    const v3Id = publishV3Res.data?.versionId;
+    expect(v3Id).toBeTruthy();
+    expect(v3Id).not.toBe(v2Id);
+
+    const v3Doc = await findOneAppVersionDoc({ _id: v3Id });
+    expect(v3Doc?.chatConfig).toMatchObject({
+      welcomeText: 'v3-none',
+      ttsConfig: { type: 'none' }
+    });
+    expect(v3Doc?.chatConfig?.ttsConfig?.model).toBeUndefined();
+  });
 });

@@ -43,7 +43,8 @@ const WorkflowEdit = () => {
         edges: appDetail.edges ?? [],
         referenceSnapshots: appDetail.referenceSnapshots
       },
-      chatConfig: appDetail.chatConfig
+      chatConfig: appDetail.chatConfig,
+      sourceVersionId: appDetail.versionId
     });
   });
 

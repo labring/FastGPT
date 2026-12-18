@@ -17,7 +17,8 @@ const SimpleEdit = () => {
 
   const { currentTab, appDetail } = useContextSelector(AppContext, (v) => v);
   const { forbiddenSaveSnapshot, past, setPast, saveSnapshot } = useSimpleAppSnapshots(
-    appDetail._id
+    appDetail._id,
+    appDetail.versionId
   );
 
   const [appForm, setAppForm] = useState(() => {
@@ -43,7 +44,8 @@ const SimpleEdit = () => {
       saveSnapshot({
         appForm,
         title: t('app:initial_form'),
-        isSaved: true
+        isSaved: true,
+        sourceVersionId: appDetail.versionId
       });
       setAppForm(appForm);
     }

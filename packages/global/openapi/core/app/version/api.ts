@@ -206,6 +206,9 @@ export type PublishAppBodyType = Omit<z.input<typeof PublishAppBodySchema>, 'nod
 
 export const PublishAppResponseSchema = z
   .object({
+    versionId: ObjectIdSchema.optional().meta({
+      description: '本次实际保存或发布生成的版本 ID'
+    }),
     workflow: z
       .object({
         versionId: ObjectIdSchema.optional().meta({
@@ -218,13 +221,15 @@ export const PublishAppResponseSchema = z
           description: '该版本内已删除引用来源的历史展示元数据'
         })
       })
+      .optional()
       .meta({
-        description: '本次实际保存的工作流，已完成迁移、模型归一化和详情补全'
+        description:
+          'returnWorkflow 为 true 时返回本次实际保存的工作流，已完成迁移、模型归一化和详情补全'
       })
   })
   .optional()
   .meta({
-    description: 'returnWorkflow 为 true 时返回本次保存的工作流快照，否则不返回业务数据'
+    description: '返回本次保存生成的版本 ID；returnWorkflow 为 true 时同时返回本次保存的工作流快照'
   });
 export type PublishAppResponseType = z.infer<typeof PublishAppResponseSchema>;
 
