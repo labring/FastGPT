@@ -1,4 +1,4 @@
-import { sql, type InsertObject } from 'kysely';
+import { sql, type InsertObject, type Kysely } from 'kysely';
 import type z from 'zod';
 import {
   createEntityId,
@@ -244,6 +244,59 @@ export class OceanBaseTeamAuditRepository
     };
   }
 
+  private buildAdminBaseQuery({
+    db,
+    filter
+  }: {
+    db: Kysely<TeamAuditsDatabase>;
+    filter: ValidatedAdminFilter;
+  }) {
+    let query = db.selectFrom(TeamAuditTableName).where('event', 'in', filter.validEvents);
+    if (filter.validDateStart !== undefined) {
+      query = query.where('timestamp', '>=', filter.validDateStart);
+    }
+    if (filter.validDateEnd !== undefined) {
+      query = query.where('timestamp', '<=', filter.validDateEnd);
+    }
+    if (filter.validTmbIds !== undefined) {
+      query = query.where('tmb_id', 'in', filter.validTmbIds);
+    } else {
+      query = query.where('tmb_id', 'is not', null);
+    }
+    return query;
+  }
+
+  private buildTeamBaseQuery({
+    db,
+    filter
+  }: {
+    db: Kysely<TeamAuditsDatabase>;
+    filter: ValidatedTeamFilter;
+  }) {
+    let query = db
+      .selectFrom(TeamAuditTableName)
+      .where('team_id', '=', filter.normalizedTeamId)
+      .where('timestamp', '>=', filter.validDateStart)
+      .where('timestamp', '<=', filter.validDateEnd);
+    if (filter.dedupedAllowedEvents !== undefined) {
+      query = query.where('event', 'in', filter.dedupedAllowedEvents);
+    } else {
+      query = query.where('event', 'not in', [...ADMIN_AUDIT_EVENT_VALUES]);
+    }
+    if (filter.validTmbIds !== undefined) {
+      return query.where('tmb_id', 'in', filter.validTmbIds);
+    }
+    if (filter.allowedSystemEvents.length === 0) {
+      return query.where('tmb_id', 'is not', null);
+    }
+    return query.where((eb) =>
+      eb.or([
+        eb('tmb_id', 'is not', null),
+        eb.and([eb('scope', '=', 'system'), eb('event', 'in', filter.allowedSystemEvents)])
+      ])
+    );
+  }
+
   async create({
     data,
     tx
@@ -276,18 +329,12 @@ export class OceanBaseTeamAuditRepository
     items: readonly CreateTeamAuditWriteInput[];
     tx?: DbSession;
   }): Promise<void> {
-    const db = this.db(tx);
-    if (items.length === 0) {
-      return;
-    }
-
     const rows = items.map((item) => this.buildInsertRow(CreateTeamAuditWriteSchema.parse(item)));
-    for (const chunk of this.chunkBatch(rows)) {
-      await this.withUniqueConflict(
-        () => db.insertInto(TeamAuditTableName).values(chunk).executeTakeFirst(),
-        { table: TeamAuditTableName }
-      );
-    }
+    await this.insertChunked({
+      table: TeamAuditTableName,
+      rows,
+      tx
+    });
   }
 
   async deleteByTeam({ teamId, tx }: { teamId: string; tx?: DbSession }): Promise<number> {
@@ -332,26 +379,10 @@ export class OceanBaseTeamAuditRepository
     });
     const hasDateFilter = dateStart !== undefined || dateEnd !== undefined;
 
-    const buildBase = () => {
-      let query = db.selectFrom(TeamAuditTableName).where('event', 'in', filter.validEvents);
-      if (filter.validDateStart !== undefined) {
-        query = query.where('timestamp', '>=', filter.validDateStart);
-      }
-      if (filter.validDateEnd !== undefined) {
-        query = query.where('timestamp', '<=', filter.validDateEnd);
-      }
-      if (filter.validTmbIds !== undefined) {
-        query = query.where('tmb_id', 'in', filter.validTmbIds);
-      } else {
-        query = query.where('tmb_id', 'is not', null);
-      }
-      return query;
-    };
-
     const [totalRow, rows] = await this.runReadPair({
       tx,
       runFirst: () =>
-        buildBase()
+        this.buildAdminBaseQuery({ db, filter })
           .select(sql<string>`COUNT(*)`.as('total'))
           .executeTakeFirst(),
       runSecond: () => {
@@ -366,7 +397,7 @@ export class OceanBaseTeamAuditRepository
           'metadata'
         ] as const;
         if (hasDateFilter) {
-          return buildBase()
+          return this.buildAdminBaseQuery({ db, filter })
             .select(columns)
             .orderBy('timestamp', 'desc')
             .orderBy('_id', 'desc')
@@ -374,7 +405,7 @@ export class OceanBaseTeamAuditRepository
             .offset(safeOffset)
             .execute();
         }
-        return buildBase()
+        return this.buildAdminBaseQuery({ db, filter })
           .select(columns)
           .orderBy('_id', 'desc')
           .limit(safeLimit)
@@ -406,23 +437,9 @@ export class OceanBaseTeamAuditRepository
       return 0;
     }
 
-    let query = db
-      .selectFrom(TeamAuditTableName)
+    const row = await this.buildAdminBaseQuery({ db, filter })
       .select(sql<string>`COUNT(*)`.as('total'))
-      .where('event', 'in', filter.validEvents);
-    if (filter.validDateStart !== undefined) {
-      query = query.where('timestamp', '>=', filter.validDateStart);
-    }
-    if (filter.validDateEnd !== undefined) {
-      query = query.where('timestamp', '<=', filter.validDateEnd);
-    }
-    if (filter.validTmbIds !== undefined) {
-      query = query.where('tmb_id', 'in', filter.validTmbIds);
-    } else {
-      query = query.where('tmb_id', 'is not', null);
-    }
-
-    const row = await query.executeTakeFirst();
+      .executeTakeFirst();
     return Number(row?.total ?? 0);
   }
 
@@ -450,23 +467,8 @@ export class OceanBaseTeamAuditRepository
       maxLimit: MAX_TEAM_AUDIT_EXPORT_ID_LIMIT
     });
 
-    let query = db
-      .selectFrom(TeamAuditTableName)
+    const rows = await this.buildAdminBaseQuery({ db, filter })
       .select('_id')
-      .where('event', 'in', filter.validEvents);
-    if (filter.validDateStart !== undefined) {
-      query = query.where('timestamp', '>=', filter.validDateStart);
-    }
-    if (filter.validDateEnd !== undefined) {
-      query = query.where('timestamp', '<=', filter.validDateEnd);
-    }
-    if (filter.validTmbIds !== undefined) {
-      query = query.where('tmb_id', 'in', filter.validTmbIds);
-    } else {
-      query = query.where('tmb_id', 'is not', null);
-    }
-
-    const rows = await query
       .orderBy('timestamp', 'desc')
       .orderBy('_id', 'desc')
       .limit(safeLimit)
@@ -559,39 +561,14 @@ export class OceanBaseTeamAuditRepository
       maxLimit: MAX_TEAM_AUDIT_PAGE_LIMIT
     });
 
-    const buildBase = () => {
-      let query = db
-        .selectFrom(TeamAuditTableName)
-        .where('team_id', '=', filter.normalizedTeamId)
-        .where('timestamp', '>=', filter.validDateStart)
-        .where('timestamp', '<=', filter.validDateEnd);
-      if (filter.dedupedAllowedEvents !== undefined) {
-        query = query.where('event', 'in', filter.dedupedAllowedEvents);
-      } else {
-        query = query.where('event', 'not in', [...ADMIN_AUDIT_EVENT_VALUES]);
-      }
-      if (filter.validTmbIds !== undefined) {
-        return query.where('tmb_id', 'in', filter.validTmbIds);
-      }
-      if (filter.allowedSystemEvents.length === 0) {
-        return query.where('tmb_id', 'is not', null);
-      }
-      return query.where((eb) =>
-        eb.or([
-          eb('tmb_id', 'is not', null),
-          eb.and([eb('scope', '=', 'system'), eb('event', 'in', filter.allowedSystemEvents)])
-        ])
-      );
-    };
-
     const [totalRow, rows] = await this.runReadPair({
       tx,
       runFirst: () =>
-        buildBase()
+        this.buildTeamBaseQuery({ db, filter })
           .select(sql<string>`COUNT(*)`.as('total'))
           .executeTakeFirst(),
       runSecond: () =>
-        buildBase()
+        this.buildTeamBaseQuery({ db, filter })
           .select([
             '_id',
             'team_id',
@@ -633,31 +610,9 @@ export class OceanBaseTeamAuditRepository
       return 0;
     }
 
-    let query = db
-      .selectFrom(TeamAuditTableName)
+    const row = await this.buildTeamBaseQuery({ db, filter })
       .select(sql<string>`COUNT(*)`.as('total'))
-      .where('team_id', '=', filter.normalizedTeamId)
-      .where('timestamp', '>=', filter.validDateStart)
-      .where('timestamp', '<=', filter.validDateEnd);
-    if (filter.dedupedAllowedEvents !== undefined) {
-      query = query.where('event', 'in', filter.dedupedAllowedEvents);
-    } else {
-      query = query.where('event', 'not in', [...ADMIN_AUDIT_EVENT_VALUES]);
-    }
-    if (filter.validTmbIds !== undefined) {
-      query = query.where('tmb_id', 'in', filter.validTmbIds);
-    } else if (filter.allowedSystemEvents.length === 0) {
-      query = query.where('tmb_id', 'is not', null);
-    } else {
-      query = query.where((eb) =>
-        eb.or([
-          eb('tmb_id', 'is not', null),
-          eb.and([eb('scope', '=', 'system'), eb('event', 'in', filter.allowedSystemEvents)])
-        ])
-      );
-    }
-
-    const row = await query.executeTakeFirst();
+      .executeTakeFirst();
     return Number(row?.total ?? 0);
   }
 
@@ -686,31 +641,8 @@ export class OceanBaseTeamAuditRepository
       maxLimit: MAX_TEAM_AUDIT_EXPORT_ID_LIMIT
     });
 
-    let query = db
-      .selectFrom(TeamAuditTableName)
+    const rows = await this.buildTeamBaseQuery({ db, filter })
       .select('_id')
-      .where('team_id', '=', filter.normalizedTeamId)
-      .where('timestamp', '>=', filter.validDateStart)
-      .where('timestamp', '<=', filter.validDateEnd);
-    if (filter.dedupedAllowedEvents !== undefined) {
-      query = query.where('event', 'in', filter.dedupedAllowedEvents);
-    } else {
-      query = query.where('event', 'not in', [...ADMIN_AUDIT_EVENT_VALUES]);
-    }
-    if (filter.validTmbIds !== undefined) {
-      query = query.where('tmb_id', 'in', filter.validTmbIds);
-    } else if (filter.allowedSystemEvents.length === 0) {
-      query = query.where('tmb_id', 'is not', null);
-    } else {
-      query = query.where((eb) =>
-        eb.or([
-          eb('tmb_id', 'is not', null),
-          eb.and([eb('scope', '=', 'system'), eb('event', 'in', filter.allowedSystemEvents)])
-        ])
-      );
-    }
-
-    const rows = await query
       .orderBy('timestamp', 'desc')
       .orderBy('_id', 'desc')
       .limit(safeLimit)
