@@ -1,4 +1,5 @@
 import { axios } from '../../common/api/axios';
+import { getSafeHttpErrorLog } from '../../common/api/httpError';
 import { MongoOutLink } from './schema';
 import { FastGPTProUrl } from '../../common/system/constants';
 import {
@@ -215,7 +216,7 @@ export const pushResult2Remote = async ({
     });
     if (!outLink?.limit?.hookUrl) return;
 
-    axios({
+    await axios({
       method: 'post',
       baseURL: outLink.limit.hookUrl,
       url: '/shareAuth/finish',
@@ -227,6 +228,10 @@ export const pushResult2Remote = async ({
       }
     });
   } catch (error) {
-    logger.error('Failed to push outlink result to remote hook', { shareId, error });
+    // 原始 AxiosError 会携带回调 token、工作流响应和上游头/正文，日志仅记录脱敏后的 HTTP 诊断摘要
+    logger.error('Failed to push outlink result to remote hook', {
+      shareId,
+      error: getSafeHttpErrorLog(error)
+    });
   }
 };
