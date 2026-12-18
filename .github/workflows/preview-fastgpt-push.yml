@@ -213,7 +213,7 @@ jobs:
 
               if (!buildRun) {
                 await upsertComment(prNumber, '<!-- fastgpt-preview-manual -->', `<!-- fastgpt-preview-manual -->
-            ⚠️ No successful preview build was found for the current PR commit \`${sha}\`. Some test-only changes have no preview. If a build is running, wait for it to finish and comment \`/preview push\` again.`);
+            ⚠️ No successful preview build was found for the current PR commit \`${sha}\`. If a build is running, wait for it to finish and comment \`/preview push\` again.`);
                 return;
               }
               runId = buildRun.id;

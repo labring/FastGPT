@@ -192,6 +192,7 @@ export const DatasetReadSchema = z.object({
   vlmModel: optionalNullToUndefined(z.string()),
   vlmModelId: optionalNullToUndefined(z.string()),
   websiteConfig: tolerantLegacyObjectField(DatasetWebsiteConfigReadSchema),
+  websiteRebuildPending: optionalNullToUndefined(z.boolean()),
   chunkSettings: optionalNullToUndefined(DatasetChunkSettingsReadSchema),
   sangforFileParseConfig: optionalNullToUndefined(DatasetSangforFileParseConfigReadSchema),
   inheritPermission: nullishToDefault(z.boolean(), true),
@@ -461,8 +462,9 @@ export const DatasetTypeApiServerReadSchema = DatasetReadSchema.pick({
 });
 export type DatasetTypeApiServerDTO = z.infer<typeof DatasetTypeApiServerReadSchema>;
 
-/** 配置更新事务锁后决策所需的窄 Read Schema（仅投影 `_id`/`type`/`collectionPermissionEnabled`/`apiDatasetServer`）。 */
+/** 配置更新事务锁后决策所需的权限、模型及分块配置。 */
 export const DatasetPermissionUpdateLockReadSchema = DatasetReadSchema.pick({
+  chunkSettings: true,
   _id: true,
   type: true,
   agentModelId: true,
@@ -671,6 +673,7 @@ export const UpdateDatasetConfigWriteSchema = z.object({
   modelIssues: DatasetModelIssueListWriteSchema.optional(),
   websiteConfig: DatasetWebsiteConfigWriteSchema.optional(),
   chunkSettings: ChunkSettingsSchema.optional(),
+  websiteRebuildPending: z.literal(true).optional(),
   externalReadUrl: z.string().optional(),
   autoSync: z.boolean().optional(),
   syncAll: z.boolean().optional(),
@@ -1073,6 +1076,14 @@ export type DatasetRepository = {
   /** 局部更新知识库基础属性与第三方配置（含 VLM `$unset` 与按叶路径局部合并 `apiDatasetServerPatch`）。 */
   updateConfigById: (
     params: { id: string; data: UpdateDatasetConfigWriteInput } & DbWriteOptions
+  ) => Promise<boolean>;
+
+  /**
+   * 按团队、站点和更新时间认领一次重建，与旧集合标记在同一事务提交。
+   * 非法 ID 抛错。未命中、已软删、非站点、版本过期或无待办时返回 false。
+   */
+  consumeWebsiteRebuild: (
+    params: { datasetId: string; teamId: string; updateTime: Date } & DbWriteOptions
   ) => Promise<boolean>;
 
   /** 移动知识库或目录：更新 `parentId`、`updateTime` 以及可选的 `ancestorIds` 与 `inheritPermission`。 */

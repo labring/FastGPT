@@ -211,6 +211,7 @@ const TYPE_API_SERVER_PROJECTION = {
   'apiDatasetServer.permissionSync': 1
 } as const;
 const PERMISSION_UPDATE_LOCK_PROJECTION = {
+  chunkSettings: 1,
   _id: 1,
   type: 1,
   agentModelId: 1,
@@ -2640,6 +2641,28 @@ export class MongoDatasetRepository
     });
   }
 
+  async consumeWebsiteRebuild({
+    datasetId,
+    teamId,
+    updateTime,
+    tx
+  }: Parameters<DatasetRepository['consumeWebsiteRebuild']>[0]) {
+    const txOpts = this.txOpts(tx);
+    const result = await this.model.updateOne(
+      {
+        _id: this.oid(datasetId),
+        teamId: this.oid(teamId),
+        type: DatasetTypeEnum.websiteDataset,
+        deleteTime: null,
+        websiteRebuildPending: true,
+        updateTime
+      },
+      { $unset: { websiteRebuildPending: 1 } },
+      txOpts
+    );
+    return result.modifiedCount === 1;
+  }
+
   async updateConfigById({
     id,
     data,
@@ -2667,6 +2690,7 @@ export class MongoDatasetRepository
     }
     if (parsed.websiteConfig !== undefined) setFields.websiteConfig = parsed.websiteConfig;
     if (parsed.chunkSettings !== undefined) setFields.chunkSettings = parsed.chunkSettings;
+    if (parsed.websiteRebuildPending) setFields.websiteRebuildPending = true;
     if (parsed.externalReadUrl !== undefined) setFields.externalReadUrl = parsed.externalReadUrl;
     if (parsed.autoSync !== undefined) {
       setFields.autoSync = parsed.autoSync;

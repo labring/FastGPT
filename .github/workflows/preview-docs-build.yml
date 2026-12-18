@@ -32,6 +32,9 @@ jobs:
           repository: ${{ github.event.pull_request.head.repo.full_name }}
           persist-credentials: false
 
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
       - name: Prepare Docker workspace catalog
         run: cp pnpm-workspace.yaml document/pnpm-workspace.yaml
 
@@ -42,7 +45,6 @@ jobs:
           file: ./document/Dockerfile
           platforms: linux/amd64
           push: false
-          load: true
           tags: fastgpt-docs-pr:${{ github.event.pull_request.head.sha }}
           provenance: false
           sbom: false
@@ -52,15 +54,7 @@ jobs:
           build-args: |
             DOCS_SITE_VARIANT=preview
             FASTGPT_HOME_DOMAIN=https://fastgpt.io
-
-      # 单架构构建直接复用 runner 的 Docker。保留现有制品名，docker load 自动识别 zstd。
-      - name: Save compressed Docker image
-        env:
-          IMAGE: fastgpt-docs-pr:${{ github.event.pull_request.head.sha }}
-          ARCHIVE: /tmp/docs-image.tar
-        run: |
-          set -euo pipefail
-          docker save "$IMAGE" | zstd -T0 -3 > "$ARCHIVE"
+          outputs: type=docker,dest=/tmp/docs-image.tar
 
       - name: Upload Docker image artifact
         uses: actions/upload-artifact@v4

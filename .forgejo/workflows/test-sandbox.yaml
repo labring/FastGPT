@@ -33,20 +33,17 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+          cache: 'pnpm'
 
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
 
-      - name: Install sandbox dependencies
-        run: |
-          set -euo pipefail
-          # Python 与 Node 依赖互不依赖，两个安装都必须成功。
-          python -m pip install -r projects/code-sandbox/requirements.txt &
-          pip_pid=$!
-          pnpm --filter '@fastgpt/code-sandbox...' install --frozen-lockfile --ignore-scripts
-          pnpm --filter @fastgpt-sdk/otel build
-          wait "$pip_pid"
+      - name: Install Dependencies
+        run: pnpm install
+
+      - name: Install Python Dependencies
+        run: pip install -r projects/code-sandbox/requirements.txt
 
       - name: Build native Python sandbox library
         run: |
@@ -61,5 +58,4 @@ jobs:
           cd projects/code-sandbox && pnpm run build:native:python
 
       - name: Run Unit Tests
-        # 仅在 CI 限制为两个独立 worker，保留文件间隔离，避免原生进程池无限并发。
-        run: pnpm --filter @fastgpt/code-sandbox test --fileParallelism --maxWorkers=2
+        run: pnpm --filter @fastgpt/code-sandbox test

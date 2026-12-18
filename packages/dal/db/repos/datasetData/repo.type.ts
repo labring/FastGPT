@@ -753,12 +753,15 @@ export type DatasetDataRepository = {
     } & DbReadOptions
   ) => Promise<DatasetDataSynonymSnapshotDTO[]>;
 
+  /**
+   * 按团队、知识库和集合读取含 imageId 字段的分块，包含已软删集合的分块。
+   * 忽略非法库及集合 ID。团队 ID 非法、任一有效列表为空或未命中时返回 []。
+   */
   listImageRefsByCollections: (
     params: {
       teamId: string;
       datasetIds: readonly string[];
-      collectionIds?: readonly string[];
-      requireImageIdExists?: boolean;
+      collectionIds: readonly string[];
     } & DbReadOptions
   ) => Promise<DatasetDataImageRefDTO[]>;
 
@@ -828,8 +831,8 @@ export type DatasetDataRepository = {
     params: {
       teamId: string;
       datasetId: string;
-      collectionIds: readonly string[];
-    } & DbReadOptions
+      collectionIds: readonly string[] | 'all';
+    } & DbWriteOptions
   ) => Promise<
     (
       | (z.infer<typeof DatasetDataDeletionReadSchema> & { datasetId: string; vectorIds: string[] })

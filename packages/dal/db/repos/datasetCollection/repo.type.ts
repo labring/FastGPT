@@ -861,6 +861,17 @@ export type DatasetCollectionRepository = {
       collectionId: string;
     } & DbWriteOptions
   ) => Promise<boolean>;
+  /**
+   * 重建时从主库分批读取未软删集合及临时原文引用，和标记操作共用认领事务。
+   * 非法 ID 或损坏的回收字段抛错，未命中不产出批次。
+   */
+  iterateActiveDeletionBatches: (
+    params: { teamId: string; datasetId: string } & DbWriteOptions
+  ) => AsyncGenerator<DatasetCollectionParseRawTextKeyDTO[]>;
+  /**
+   * 仅标记本团队、本库未软删的集合，返回本次标记数。
+   * 团队或库 ID 非法时抛错。忽略非法或重复集合 ID，空列表或未命中返回 0。
+   */
   markForDeletion: (
     params: {
       teamId: string;
@@ -888,11 +899,11 @@ export type DatasetCollectionRepository = {
     params: {
       collectionIds: readonly string[];
       teamId?: string;
-      markedOnly?: boolean;
-    } & DbWriteOptions
-  ) => Promise<number>;
-  deleteByDatasets: (
-    params: { teamId: string; datasetIds: readonly string[] } & DbWriteOptions
+    } & DbWriteOptions &
+      (
+        | { markedOnly?: boolean; includeDeleting?: never }
+        | { markedOnly?: never; includeDeleting: true }
+      )
   ) => Promise<number>;
 
   /* ---- 目录树、路径、权限与所有权 ---- */
@@ -1058,8 +1069,8 @@ export type DatasetCollectionRepository = {
   listParseRawTextKeysByIds: (
     params: { teamId: string; collectionIds: readonly string[] } & DbReadOptions
   ) => Promise<DatasetCollectionParseRawTextKeyDTO[]>;
-  listDatasetCleanupTargets: (
-    params: { teamId: string; datasetIds: readonly string[] } & DbReadOptions
+  listDatasetDeletionBatch: (
+    params: { teamId: string; datasetId: string } & DbWriteOptions
   ) => Promise<DatasetCollectionCleanupTargetDTO[]>;
 
   /* ---- API 知识库同步与历史 SYSTEM_ROOT 清理 ---- */

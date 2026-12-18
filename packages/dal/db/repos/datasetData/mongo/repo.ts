@@ -899,52 +899,28 @@ export class MongoDatasetDataRepository
     teamId,
     datasetIds,
     collectionIds,
-    requireImageIdExists = false,
     tx,
     useReadReplica
-  }: {
-    teamId: string;
-    datasetIds: readonly string[];
-    collectionIds?: readonly string[];
-    requireImageIdExists?: boolean;
-  } & DbReadOptions): Promise<DatasetDataImageRefDTO[]> {
+  }: Parameters<DatasetDataRepository['listImageRefsByCollections']>[0]): Promise<
+    DatasetDataImageRefDTO[]
+  > {
     const readOpts = this.readOpts({ tx, useReadReplica });
     const teamOid = this.tryOid(teamId);
     const datasetOids = this.validUniqueOids(datasetIds);
-    if (teamOid === null || datasetOids.length === 0) {
-      return [];
-    }
+    const collectionOids = this.validUniqueOids(collectionIds);
+    if (teamOid === null || !datasetOids.length || !collectionOids.length) return [];
 
     const datasetFilter = buildEqOrInFilter(datasetOids);
-
-    if (collectionIds !== undefined) {
-      const collectionOids = this.validUniqueOids(collectionIds);
-      if (collectionOids.length === 0) {
-        return [];
-      }
-      return this.findManyByInChunks({
-        values: collectionOids,
-        projection: DATASET_DATA_IMAGE_REF_PROJECTION,
-        readSchema: DatasetDataImageRefReadSchema,
-        readOpts,
-        buildFilter: (collectionFilter) => ({
-          teamId: teamOid,
-          datasetId: datasetFilter,
-          collectionId: collectionFilter,
-          ...(requireImageIdExists ? { imageId: { $exists: true } } : {})
-        })
-      });
-    }
-
     return this.findManyByInChunks({
-      values: datasetOids,
+      values: collectionOids,
       projection: DATASET_DATA_IMAGE_REF_PROJECTION,
       readSchema: DatasetDataImageRefReadSchema,
       readOpts,
-      buildFilter: (dsFilter) => ({
+      buildFilter: (collectionFilter) => ({
         teamId: teamOid,
-        datasetId: dsFilter,
-        ...(requireImageIdExists ? { imageId: { $exists: true } } : {})
+        datasetId: datasetFilter,
+        collectionId: collectionFilter,
+        imageId: { $exists: true }
       })
     });
   }
@@ -1344,15 +1320,18 @@ export class MongoDatasetDataRepository
     collectionIds,
     tx
   }: Parameters<DatasetDataRepository['listDeletionBatch']>[0]) {
+    const readOpts = this.readOpts({ tx, forcePrimary: true });
+    // 整库按集合索引顺序聚合向量登记，覆盖已失去集合记录的分块。图片由知识库前缀统一回收。
+    const all = collectionIds === 'all';
     const docs = await this.model
       .find(
         {
           teamId: this.oid(teamId),
           datasetId: this.oid(datasetId),
-          collectionId: { $in: this.validUniqueOids(collectionIds) }
+          ...(all ? {} : { collectionId: { $in: this.validUniqueOids(collectionIds) } })
         },
-        { _id: 1, collectionId: 1, imageId: 1, 'indexes.dataId': 1 },
-        this.readOpts({ tx })
+        { _id: 1, collectionId: 1, 'indexes.dataId': 1, ...(all ? {} : { imageId: 1 }) },
+        { ...readOpts, batchSize: 500, ...(all ? { sort: { collectionId: 1 } } : {}) }
       )
       .limit(500)
       .lean();
@@ -1377,13 +1356,15 @@ export class MongoDatasetDataRepository
     ids,
     tx
   }: Parameters<DatasetDataRepository['deleteBatch']>[0]) {
+    // 按本批主键定位。仅用 teamId + datasetId 索引时，每一批都可能扫描全库剩余分块。
+    const txOpts = { ...this.txOpts(tx), hint: { _id: 1 } };
     return this.deleteManyCount(
       {
         teamId: this.oid(teamId),
         datasetId: this.oid(datasetId),
         _id: { $in: this.validUniqueOids(ids) }
       },
-      this.txOpts(tx)
+      txOpts
     );
   }
 
