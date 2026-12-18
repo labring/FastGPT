@@ -649,6 +649,9 @@ export const GetAppDetailResponseSchema = AppSchemaTypeSchema.extend({
   publishedVersionId: ObjectIdSchema.optional().meta({
     description: '当前最新正式发布 Version ID'
   }),
+  versionId: ObjectIdSchema.optional().meta({
+    description: '本次详情实际载入的编排版本 ID；历史未迁移应用或无写权限时省略'
+  }),
   inheritPermission: BoolSchema.optional().meta({
     description: '是否继承父级文件夹权限'
   }),

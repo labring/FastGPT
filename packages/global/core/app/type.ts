@@ -551,6 +551,8 @@ export type AppWithPermissionType = AppEntityType & {
 export type AppDetailType = Omit<AppSchemaType, 'type' | 'version'> & {
   type: AppTypeRead;
   version?: AppStorageVersionRead;
+  /** 本次打开载入的编排版本 ID；历史未迁移应用或无写权限时省略。 */
+  versionId?: string;
   nodes: StoreNodeItemReadType[];
   edges: AppVersionSchemaType['edges'];
   chatConfig: AppVersionSchemaType['chatConfig'];

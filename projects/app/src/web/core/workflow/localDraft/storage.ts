@@ -14,6 +14,8 @@ export type WorkflowLocalDraft = {
   tmbId: string;
   savedAt: number;
   restoreAfterLogin?: boolean;
+  /** 记录本地草稿所基于的远端版本 ID，供登录后补保存时校验语音配置来源。 */
+  sourceVersionId?: string;
   data: {
     nodes: StoreNodeItemType[];
     edges: StoreEdgeItemType[];
@@ -129,12 +131,14 @@ export const saveWorkflowLocalDraft = ({
   appId,
   tmbId,
   data,
-  restoreAfterLogin = true
+  restoreAfterLogin = true,
+  sourceVersionId
 }: {
   appId: string;
   tmbId: string;
   data: WorkflowLocalDraft['data'];
   restoreAfterLogin?: boolean;
+  sourceVersionId?: string;
 }) => {
   if (typeof window === 'undefined' || !appId || !tmbId) return;
 
@@ -145,6 +149,7 @@ export const saveWorkflowLocalDraft = ({
       tmbId,
       savedAt: Date.now(),
       restoreAfterLogin,
+      ...(sourceVersionId ? { sourceVersionId } : {}),
       data
     };
 

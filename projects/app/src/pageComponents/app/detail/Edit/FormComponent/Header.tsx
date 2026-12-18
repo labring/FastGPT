@@ -57,6 +57,7 @@ const Header = ({
   const appId = useContextSelector(AppContext, (v) => v.appId);
   const appName = useContextSelector(AppContext, (v) => v.appDetail?.name);
   const onSaveApp = useContextSelector(AppContext, (v) => v.onSaveApp);
+  const setAppDetail = useContextSelector(AppContext, (v) => v.setAppDetail);
   const currentTab = useContextSelector(AppContext, (v) => v.currentTab);
 
   const { lastAppListRouteType, feConfigs } = useSystemStore();
@@ -131,23 +132,28 @@ const Header = ({
     [saveSnapshot, setAppForm, t]
   );
   const onSwitchCloudVersion = useCallback(
-    (appVersion: AppVersionSchemaType) => {
+    async (appVersion: AppVersionSchemaType) => {
       const appForm = form2AppWorkflowFn({
         nodes: appVersion.nodes,
         chatConfig: appVersion.chatConfig
       });
 
-      const res = saveSnapshot({
+      const res = await saveSnapshot({
         appForm,
         title: `${t('app:version_copy')}-${appVersion.versionName}`
       });
       forbiddenSaveSnapshotRef.current = true;
 
       setAppForm(appForm);
+      if (res && appVersion._id) {
+        setAppDetail((state) =>
+          state._id === appId ? { ...state, versionId: appVersion._id } : state
+        );
+      }
 
       return res;
     },
-    [forbiddenSaveSnapshotRef, form2AppWorkflowFn, saveSnapshot, setAppForm, t]
+    [appId, forbiddenSaveSnapshotRef, form2AppWorkflowFn, saveSnapshot, setAppDetail, setAppForm, t]
   );
 
   const initialSavedForm = past.find((snapshot) => snapshot.isSaved)?.appForm;

@@ -70,6 +70,11 @@ const PublishAppBodyCommonShape = {
   returnWorkflow: BoolSchema.optional().meta({
     example: true,
     description: '是否返回本次保存后的工作流快照，用于建立同步基线；默认不返回'
+  }),
+  sourceVersionId: ObjectIdSchema.optional().meta({
+    example: '68ad85a7463006c963799a05',
+    description:
+      '编辑器本次载入的来源版本 ID；用于跨版本保护未登记语音配置，避免草稿与正式版串味或覆盖'
   })
 };
 
@@ -203,6 +208,9 @@ export const PublishAppResponseSchema = z
   .object({
     workflow: z
       .object({
+        versionId: ObjectIdSchema.optional().meta({
+          description: '本次实际保存生成的版本 ID'
+        }),
         nodes: AppVersionNodesSchema,
         edges: AppVersionEdgesSchema,
         chatConfig: AppVersionChatConfigSchema,

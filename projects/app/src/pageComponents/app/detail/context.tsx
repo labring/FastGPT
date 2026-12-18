@@ -263,8 +263,9 @@ const AppContextProvider = ({
         throw new ToastHandledError('Debug tool cannot be published');
       }
 
+      let savedResult: Awaited<ReturnType<typeof postPublishApp>>;
       try {
-        await postPublishApp(scope.appId, data);
+        savedResult = await postPublishApp(scope.appId, data);
       } catch (error) {
         if (
           typeof error === 'object' &&
@@ -300,6 +301,9 @@ const AppContextProvider = ({
           }
           return {
             ...state,
+            ...(savedResult?.workflow?.versionId
+              ? { versionId: savedResult.workflow.versionId }
+              : {}),
             nodes: data.nodes,
             edges: data.edges,
             ...(state.chatConfig === chatConfigSnapshot ? { chatConfig: data.chatConfig } : {}),
@@ -339,9 +343,11 @@ const AppContextProvider = ({
           pending.pop();
           previous.resolve(false);
         }
+        const sourceVersionId = data.sourceVersionId ?? appDetail.versionId;
+        const payload = sourceVersionId ? { ...data, sourceVersionId } : data;
         pending.push({
           scope,
-          data,
+          data: payload,
           request,
           saveToken: ++scope.latestToken,
           chatConfigSnapshot: appDetail.chatConfig,
@@ -372,6 +378,7 @@ const AppContextProvider = ({
       appDetail.chatConfig,
       appDetail.permission.hasWritePer,
       appDetail.type,
+      appDetail.versionId,
       appId,
       openPublishedVersion,
       saveApp

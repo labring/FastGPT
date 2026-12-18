@@ -38,7 +38,7 @@ import {
   getAppDraftVersion,
   normalizeAppVersionWorkflow,
   normalizeAppWorkflowForWrite,
-  preserveUnknownPersistedTtsConfig,
+  resolveChatConfigTtsForSave,
   type AppVersionWorkflowInput
 } from '@fastgpt/service/core/app/version/controller';
 import { authApp } from '@fastgpt/service/support/permission/app/auth';
@@ -83,7 +83,8 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
       isPublish,
       versionName,
       autoSave,
-      returnWorkflow
+      returnWorkflow,
+      sourceVersionId
     }
   } = parseApiInput({
     req,
@@ -161,9 +162,13 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
       tx,
       draftVersion
     });
-    const chatConfigToPersist = preserveUnknownPersistedTtsConfig({
-      previousVersion: draftVersion,
-      nextChatConfig: normalizedWorkflow.chatConfig
+    const chatConfigToPersist = await resolveChatConfigTtsForSave({
+      appId,
+      publishedVersionId: app.publishedVersionId,
+      sourceVersionId,
+      draftVersion,
+      nextChatConfig: normalizedWorkflow.chatConfig,
+      tx
     });
     return {
       referenceSnapshots: compactedSnapshots,

@@ -7,6 +7,7 @@ import chatInitHandler from '@/pages/api/core/chat/init';
 import { onCreateApp } from '@/pages/api/core/app/create';
 import { DbRecordCorruptedError } from '@fastgpt/dal/db/errors';
 import { ApiRequestInputParseError } from '@fastgpt/service/common/zod/requestParseError';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
@@ -28,6 +29,7 @@ import type {
 } from '@fastgpt/global/openapi/core/chat/controler/api';
 import { findAppById, insertAppDoc, updateOneAppDoc } from '@test/utils/appFixture';
 import {
+  countAppVersionDocs,
   createAppVersionDoc,
   findOneAppVersionDoc,
   updateManyAppVersionDocs
@@ -246,7 +248,7 @@ describe('unknown app.type read degradation and write fail-closed boundaries', (
       }
     });
 
-    // 1. 读详情返回降级后的 none，不暴露未登记模式给旧编辑器。
+    // 1. 读详情返回降级后的 none，并携带实际载入的 versionId。
     const detailRes = await Call<
       Record<string, never>,
       GetAppDetailQueryType,
@@ -256,12 +258,13 @@ describe('unknown app.type read degradation and write fail-closed boundaries', (
       query: { appId }
     });
     expect(detailRes.code).toBe(200);
+    expect(detailRes.data.versionId).toBe(String(autoSaveDraft._id));
     expect(detailRes.data.chatConfig.ttsConfig).toEqual({
       type: 'none',
       model: 'legacy-tts'
     });
 
-    // 2. 编辑器仅改欢迎语并按详情回显提交 autoSave=true（携带 ttsConfig.type='none'）。
+    // 2. 编辑器仅改欢迎语并携带载入的 sourceVersionId 提交 autoSave=true（回显 ttsConfig.type='none'）。
     const autoSaveRes = await Call<PublishAppBodyType, PublishAppQueryType, PublishAppResponseType>(
       publishHandler,
       {
@@ -270,6 +273,7 @@ describe('unknown app.type read degradation and write fail-closed boundaries', (
         body: {
           nodes: workflowNodes,
           edges: [],
+          sourceVersionId: detailRes.data.versionId,
           chatConfig: {
             ...detailRes.data.chatConfig,
             welcomeText: 'hello updated',
@@ -285,6 +289,7 @@ describe('unknown app.type read degradation and write fail-closed boundaries', (
       }
     );
     expect(autoSaveRes.code, JSON.stringify(autoSaveRes)).toBe(200);
+    expect(autoSaveRes.data?.workflow?.versionId).toBe(String(autoSaveDraft._id));
     expect(autoSaveRes.data?.workflow?.chatConfig?.welcomeText).toBe('hello updated');
     expect(autoSaveRes.data?.workflow?.chatConfig?.ttsConfig).toEqual({
       type: 'none',
@@ -298,7 +303,7 @@ describe('unknown app.type read degradation and write fail-closed boundaries', (
       ttsConfig: { type: 'future_tts', model: 'legacy-tts' }
     });
 
-    // 4. 正式发布同样保留未修改的 future_tts；仅当显式切换到 web/model 时覆盖。
+    // 4. 正式发布携带同一 sourceVersionId 保留未修改的 future_tts；仅当显式切换到 web/model 时覆盖。
     const publishKeepRes = await Call<
       PublishAppBodyType,
       PublishAppQueryType,
@@ -309,6 +314,7 @@ describe('unknown app.type read degradation and write fail-closed boundaries', (
       body: {
         nodes: workflowNodes,
         edges: [],
+        sourceVersionId: detailRes.data.versionId,
         chatConfig: {
           ...detailRes.data.chatConfig,
           welcomeText: 'hello published',
@@ -339,6 +345,7 @@ describe('unknown app.type read degradation and write fail-closed boundaries', (
       body: {
         nodes: workflowNodes,
         edges: [],
+        sourceVersionId: detailRes.data.versionId,
         chatConfig: {
           welcomeText: 'hello web tts',
           ttsConfig: { type: 'web' }
@@ -350,5 +357,277 @@ describe('unknown app.type read degradation and write fail-closed boundaries', (
     expect(explicitWebRes.code, JSON.stringify(explicitWebRes)).toBe(200);
     const switchedDraft = await findOneAppVersionDoc({ _id: autoSaveDraft._id });
     expect(switchedDraft?.chatConfig?.ttsConfig).toEqual({ type: 'web' });
+  });
+
+  it('uses loaded sourceVersionId for DB-3/DB-4 published-vs-draft divergence and rejects ambiguous legacy saves', async () => {
+    const { owner } = await getFakeUsers(1);
+    const workflowNodes = [
+      {
+        nodeId: 'start-1',
+        flowNodeType: FlowNodeTypeEnum.workflowStart,
+        name: 'Start',
+        inputs: [],
+        outputs: []
+      }
+    ];
+
+    // === DB-3：正式版 none + 较新草稿 future_tts(draft-only) ===
+    const appIdDb3 = await onCreateApp({
+      name: 'DB3 Published None Draft Future',
+      intro: '',
+      type: AppTypeEnum.workflow,
+      teamId: owner.teamId,
+      tmbId: owner.tmbId,
+      nodes: workflowNodes,
+      edges: [],
+      chatConfig: { welcomeText: 'pub-v1', ttsConfig: { type: 'none' } }
+    });
+    const db3PublishedV1 = await findOneAppVersionDoc({ appId: appIdDb3, isPublish: true });
+    expect(db3PublishedV1).toBeTruthy();
+
+    const db3Draft = await createAppVersionDoc({
+      appId: appIdDb3,
+      tmbId: owner.tmbId,
+      nodes: workflowNodes,
+      edges: [],
+      isAutoSave: true,
+      isPublish: false,
+      versionName: 'app:auto_save',
+      time: new Date(Date.now() + 2000),
+      chatConfig: {
+        welcomeText: 'draft-v1',
+        ttsConfig: { type: 'future_tts', model: 'draft-only' }
+      }
+    });
+
+    // 以 version=published 打开正式版
+    const db3Detail = await Call<
+      Record<string, never>,
+      GetAppDetailQueryType,
+      GetAppDetailResponseType
+    >(detailHandler, {
+      auth: owner,
+      query: { appId: appIdDb3, version: 'published' }
+    });
+    expect(db3Detail.code).toBe(200);
+    expect(db3Detail.data.versionId).toBe(String(db3PublishedV1!._id));
+
+    // 旧客户端省略 sourceVersionId 且正式版与草稿存在未知 TTS 分歧 -> 必须拒绝覆盖并保留原版本数量
+    const db3CountBefore = await countAppVersionDocs({ appId: appIdDb3 });
+    const db3AmbiguousRes = await Call(publishHandler, {
+      auth: owner,
+      query: { appId: appIdDb3 },
+      body: {
+        nodes: workflowNodes,
+        edges: [],
+        chatConfig: { welcomeText: 'ambiguous-save', ttsConfig: { type: 'none' } },
+        autoSave: false,
+        isPublish: true,
+        versionName: 'should-not-create'
+      }
+    });
+    expect(db3AmbiguousRes.code).toBe(500);
+    expect(db3AmbiguousRes.error).toBe('app:version_source_reload_tip');
+    expect(await countAppVersionDocs({ appId: appIdDb3 })).toBe(db3CountBefore);
+
+    // 传入不存在/跨应用的 sourceVersionId 且存在未知 TTS 风险 -> 同样拒绝
+    const db3ForeignSourceRes = await Call(publishHandler, {
+      auth: owner,
+      query: { appId: appIdDb3 },
+      body: {
+        nodes: workflowNodes,
+        edges: [],
+        sourceVersionId: createEntityId(),
+        chatConfig: { welcomeText: 'foreign-source', ttsConfig: { type: 'none' } },
+        autoSave: false,
+        isPublish: true,
+        versionName: 'should-not-create-foreign'
+      }
+    });
+    expect(db3ForeignSourceRes.code).toBe(500);
+    expect(db3ForeignSourceRes.error).toBe('app:version_source_reload_tip');
+    expect(await countAppVersionDocs({ appId: appIdDb3 })).toBe(db3CountBefore);
+
+    // 携带实际载入的正式版 sourceVersionId 发布 -> 新正式版保持 none，不串入草稿的 future_tts / draft-only
+    const db3PublishRes = await Call<
+      PublishAppBodyType,
+      PublishAppQueryType,
+      PublishAppResponseType
+    >(publishHandler, {
+      auth: owner,
+      query: { appId: appIdDb3 },
+      body: {
+        nodes: workflowNodes,
+        edges: [],
+        sourceVersionId: db3Detail.data.versionId,
+        chatConfig: {
+          ...db3Detail.data.chatConfig,
+          welcomeText: 'pub-v2',
+          welcomeConfig: {
+            ...db3Detail.data.chatConfig.welcomeConfig,
+            welcomeText: 'pub-v2'
+          }
+        },
+        autoSave: false,
+        isPublish: true,
+        versionName: 'db3-pub-v2'
+      }
+    });
+    expect(db3PublishRes.code, JSON.stringify(db3PublishRes)).toBe(200);
+    const db3PublishedV2 = await findOneAppVersionDoc({
+      appId: appIdDb3,
+      versionName: 'db3-pub-v2'
+    });
+    expect(db3PublishedV2?.chatConfig).toMatchObject({
+      welcomeText: 'pub-v2',
+      ttsConfig: { type: 'none' }
+    });
+    expect(db3PublishedV2?.chatConfig?.ttsConfig?.model).toBeUndefined();
+    // 原草稿保持未发布状态与原 future_tts 不受影响
+    expect((await findOneAppVersionDoc({ _id: db3Draft._id }))?.chatConfig?.ttsConfig).toEqual({
+      type: 'future_tts',
+      model: 'draft-only'
+    });
+
+    // === DB-4：正式版 future_tts(published-only) + 较新草稿 none ===
+    const appIdDb4 = await onCreateApp({
+      name: 'DB4 Published Future Draft None',
+      intro: '',
+      type: AppTypeEnum.workflow,
+      teamId: owner.teamId,
+      tmbId: owner.tmbId,
+      nodes: workflowNodes,
+      edges: [],
+      chatConfig: { welcomeText: 'pub-v1' }
+    });
+    await updateManyAppVersionDocs(
+      { appId: appIdDb4 },
+      {
+        $set: {
+          chatConfig: {
+            welcomeText: 'pub-v1',
+            ttsConfig: { type: 'future_tts', model: 'published-only' }
+          }
+        }
+      }
+    );
+    const db4PublishedV1 = await findOneAppVersionDoc({ appId: appIdDb4, isPublish: true });
+    expect(db4PublishedV1).toBeTruthy();
+
+    // 单一版本（无分歧草稿）时，旧客户端省略 sourceVersionId 也可安全保留 future_tts
+    const singleVersionLegacySave = await Call<
+      PublishAppBodyType,
+      PublishAppQueryType,
+      PublishAppResponseType
+    >(publishHandler, {
+      auth: owner,
+      query: { appId: appIdDb4 },
+      body: {
+        nodes: workflowNodes,
+        edges: [],
+        chatConfig: {
+          welcomeText: 'pub-v1-legacy-client',
+          welcomeConfig: { welcomeText: 'pub-v1-legacy-client' },
+          ttsConfig: { type: 'none' }
+        },
+        autoSave: false,
+        isPublish: true,
+        versionName: 'db4-single-legacy'
+      }
+    });
+    expect(singleVersionLegacySave.code, JSON.stringify(singleVersionLegacySave)).toBe(200);
+    const db4SingleLegacyDoc = await findOneAppVersionDoc({
+      appId: appIdDb4,
+      versionName: 'db4-single-legacy'
+    });
+    expect(db4SingleLegacyDoc?.chatConfig).toMatchObject({
+      welcomeText: 'pub-v1-legacy-client',
+      ttsConfig: { type: 'future_tts', model: 'published-only' }
+    });
+
+    // 写入较新且 ttsConfig=none 的自动草稿，制造 DB-4 分歧
+    const db4Draft = await createAppVersionDoc({
+      appId: appIdDb4,
+      tmbId: owner.tmbId,
+      nodes: workflowNodes,
+      edges: [],
+      isAutoSave: true,
+      isPublish: false,
+      versionName: 'app:auto_save',
+      time: new Date(Date.now() + 2000),
+      chatConfig: {
+        welcomeText: 'draft-none',
+        ttsConfig: { type: 'none' }
+      }
+    });
+
+    const db4Detail = await Call<
+      Record<string, never>,
+      GetAppDetailQueryType,
+      GetAppDetailResponseType
+    >(detailHandler, {
+      auth: owner,
+      query: { appId: appIdDb4, version: 'published' }
+    });
+    expect(db4Detail.code).toBe(200);
+    expect(db4Detail.data.versionId).toBe(String(db4SingleLegacyDoc!._id));
+    expect(db4Detail.data.chatConfig.ttsConfig).toEqual({
+      type: 'none',
+      model: 'published-only'
+    });
+
+    // 省略 sourceVersionId 在 DB-4 分歧状态下拒绝覆盖
+    const db4AmbiguousRes = await Call(publishHandler, {
+      auth: owner,
+      query: { appId: appIdDb4 },
+      body: {
+        nodes: workflowNodes,
+        edges: [],
+        chatConfig: { welcomeText: 'db4-ambiguous', ttsConfig: { type: 'none' } },
+        autoSave: false,
+        isPublish: true,
+        versionName: 'db4-should-not-create'
+      }
+    });
+    expect(db4AmbiguousRes.code).toBe(500);
+    expect(db4AmbiguousRes.error).toBe('app:version_source_reload_tip');
+
+    // 携带正式版 sourceVersionId 发布 -> 新正式版保留 future_tts + published-only，不被草稿 none 冲掉
+    const db4PublishRes = await Call<
+      PublishAppBodyType,
+      PublishAppQueryType,
+      PublishAppResponseType
+    >(publishHandler, {
+      auth: owner,
+      query: { appId: appIdDb4 },
+      body: {
+        nodes: workflowNodes,
+        edges: [],
+        sourceVersionId: db4Detail.data.versionId,
+        chatConfig: {
+          ...db4Detail.data.chatConfig,
+          welcomeText: 'pub-v2',
+          welcomeConfig: {
+            ...db4Detail.data.chatConfig.welcomeConfig,
+            welcomeText: 'pub-v2'
+          }
+        },
+        autoSave: false,
+        isPublish: true,
+        versionName: 'db4-pub-v2'
+      }
+    });
+    expect(db4PublishRes.code, JSON.stringify(db4PublishRes)).toBe(200);
+    const db4PublishedV2 = await findOneAppVersionDoc({
+      appId: appIdDb4,
+      versionName: 'db4-pub-v2'
+    });
+    expect(db4PublishedV2?.chatConfig).toMatchObject({
+      welcomeText: 'pub-v2',
+      ttsConfig: { type: 'future_tts', model: 'published-only' }
+    });
+    expect((await findOneAppVersionDoc({ _id: db4Draft._id }))?.chatConfig?.ttsConfig).toEqual({
+      type: 'none'
+    });
   });
 });

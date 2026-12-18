@@ -513,7 +513,7 @@ const TemplateConfigModal = ({
     }
   });
 
-  const { runAsync: onSubmit, loading } = useRequest(
+  const { run: onSubmit, loading } = useRequest(
     async (data: TemplateFormType) => {
       const result = buildTemplateSubmitPayload({
         isEdit,

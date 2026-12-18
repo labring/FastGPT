@@ -727,6 +727,29 @@ describe('AppContextProvider', () => {
     }
   );
 
+  it('forwards loaded versionId as sourceVersionId when publishing from a loaded version', async () => {
+    const publishedVersionId = '68ad85a7463006c963799a05';
+    const { root, getSaveApp, getSetAppDetail } = await renderProvider({
+      hasWritePer: true,
+      openPublishedVersion: true
+    });
+    try {
+      await act(async () => {
+        getSetAppDetail()((state) => ({ ...state, versionId: publishedVersionId }));
+      });
+      await act(async () => {
+        expect(await getSaveApp()({ ...saveData, isPublish: true })).toBe(true);
+      });
+      expect(mocks.postPublishApp).toHaveBeenCalledExactlyOnceWith('app-1', {
+        ...saveData,
+        isPublish: true,
+        sourceVersionId: publishedVersionId
+      });
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
   it('refuses to send save requests when appDetail.type is unknown', async () => {
     const { root, getSaveApp } = await renderProvider({ hasWritePer: true });
     mocks.getAppDetailById.mockResolvedValueOnce({

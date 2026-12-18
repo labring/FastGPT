@@ -384,6 +384,7 @@ export const WorkflowSessionProvider = ({
     AppContext,
     (value) => value.openPublishedVersion
   );
+  const setAppDetail = useContextSelector(AppContext, (value) => value.setAppDetail);
   const showSandbox = feConfigs?.show_agent_sandbox;
   const enableSandbox = !teamPlanStatus?.standard || !!teamPlanStatus?.standard?.enableSandbox;
 
@@ -902,11 +903,21 @@ export const WorkflowSessionProvider = ({
         t
       });
       const title = `${t('app:version_copy')}-${appVersion.versionName}`;
+      const syncLoadedVersionId = () => {
+        if (!appVersion._id) return;
+        setAppDetail((state) =>
+          state._id === appId ? { ...state, versionId: appVersion._id } : state
+        );
+      };
       if (!runtimeRef.current || runtimeRef.current.isDisposed()) {
         initRuntime(content, title);
+        syncLoadedVersionId();
         return true;
       }
-      if (switchVersion({ title, content }, title)) return true;
+      if (switchVersion({ title, content }, title)) {
+        syncLoadedVersionId();
+        return true;
+      }
     } catch {
       // 未能打开的历史版本不替换当前内容。
     }

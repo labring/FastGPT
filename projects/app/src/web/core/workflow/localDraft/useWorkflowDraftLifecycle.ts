@@ -57,6 +57,9 @@ export const useWorkflowDraftLifecycle = ({
     (v) =>
       !v.openPublishedVersion && v.appDetail._id === appId && v.appDetail.permission?.hasWritePer
   );
+  const loadedVersionId = useContextSelector(AppContext, (v) =>
+    v.appDetail._id === appId ? v.appDetail.versionId : undefined
+  );
   const { userInfo } = useUserStore();
   const loginTmbId = userInfo?.team?.tmbId;
   const leavePageTip = t('common:core.tip.leave page');
@@ -68,11 +71,17 @@ export const useWorkflowDraftLifecycle = ({
   const writeLocalDraft = useCallback(
     (data: StoreWorkflow | undefined, restoreAfterLogin = false) => {
       if (!data || !loginTmbId) return;
-      const draft = saveWorkflowLocalDraft({ appId, tmbId: loginTmbId, data, restoreAfterLogin });
+      const draft = saveWorkflowLocalDraft({
+        appId,
+        tmbId: loginTmbId,
+        data,
+        restoreAfterLogin,
+        sourceVersionId: loadedVersionId
+      });
       if (draft) writtenDraftRef.current = draft;
       return draft;
     },
-    [appId, loginTmbId, writtenDraftRef]
+    [appId, loadedVersionId, loginTmbId, writtenDraftRef]
   );
   /** 取消浏览器离开提示后，仍可按精确版本丢弃本页刚写下的备份。 */
   const discardWrittenDraft = useCallback(() => {
