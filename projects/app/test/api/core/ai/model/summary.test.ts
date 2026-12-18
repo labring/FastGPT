@@ -1,6 +1,7 @@
 import { handler } from '@/pages/api/core/ai/model/summary';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { type getModelTestMap, getModelTestDefaults, setModelTestMap } from '@test/modelCache';
+import { createNextHttpContext } from '@test/utils/httpFixture';
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('@fastgpt/service/core/ai/model/catalog/service', async (importOriginal) => ({
@@ -186,9 +187,11 @@ describe('POST /api/core/ai/model/summary', () => {
 
     // 1. 成员直接授权（authorizedIds 仅含规范化小写 ID）
     mocks.permission.mockResolvedValue(new Set([hexModelId]));
-    const memberGranted = await handler({
-      body: { modelIds: [hexModelId, hexModelId.toUpperCase()] }
-    } as any);
+    const memberGranted = await handler(
+      createNextHttpContext({
+        body: { modelIds: [hexModelId, hexModelId.toUpperCase()] }
+      }).req
+    );
     expect(memberGranted.models).toEqual([
       { ...displayFields, modelId: hexModelId, status: 'active' },
       { ...displayFields, modelId: hexModelId.toUpperCase(), status: 'active' }
@@ -200,9 +203,11 @@ describe('POST /api/core/ai/model/summary', () => {
     mocks.getAppDraftResourceBaseline.mockResolvedValue([
       { type: 'model', id: hexModelId.toUpperCase() }
     ]);
-    const baselineGranted = await handler({
-      body: { appId, modelIds: [hexModelId, hexModelId.toUpperCase()] }
-    } as any);
+    const baselineGranted = await handler(
+      createNextHttpContext({
+        body: { appId, modelIds: [hexModelId, hexModelId.toUpperCase()] }
+      }).req
+    );
     expect(baselineGranted.models).toEqual([
       { ...displayFields, modelId: hexModelId, status: 'active' },
       { ...displayFields, modelId: hexModelId.toUpperCase(), status: 'active' }
@@ -210,9 +215,11 @@ describe('POST /api/core/ai/model/summary', () => {
 
     // 3. 既无成员直接授权也无草稿基线时，混合大小写均返回 forbidden
     mocks.getAppDraftResourceBaseline.mockResolvedValue([]);
-    const denied = await handler({
-      body: { appId, modelIds: [hexModelId, hexModelId.toUpperCase()] }
-    } as any);
+    const denied = await handler(
+      createNextHttpContext({
+        body: { appId, modelIds: [hexModelId, hexModelId.toUpperCase()] }
+      }).req
+    );
     expect(denied.models).toEqual([
       { ...displayFields, modelId: hexModelId, status: 'forbidden' },
       { ...displayFields, modelId: hexModelId.toUpperCase(), status: 'forbidden' }
