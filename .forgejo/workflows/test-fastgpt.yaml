@@ -35,6 +35,7 @@ on:
       - '.npmrc'
       - '.github/workflows/test-fastgpt.yaml'
       - '.forgejo/workflows/test-fastgpt.yaml'
+      - '.forgejo/scripts/setup-test-mongo.sh'
   workflow_dispatch:
     inputs:
       mode:
@@ -96,6 +97,7 @@ jobs:
       run_cli: ${{ steps.plan.outputs.run_cli }}
       mode_cli: ${{ steps.plan.outputs.mode_cli }}
       checks_cli: ${{ steps.plan.outputs.checks_cli }}
+      base_sha: ${{ steps.base.outputs.base_sha }}
       run_lint_diff: ${{ steps.plan.outputs.run_lint_diff }}
       run_planner_guard: ${{ steps.plan.outputs.run_planner_guard }}
       should_report_coverage: ${{ steps.plan.outputs.should_report_coverage }}
@@ -104,51 +106,36 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 50
+          fetch-depth: 0
           persist-credentials: false
 
+      # 手动增量只解析一次基线。规划与 lint 使用同一个共同祖先，避免分支移动改变检查范围。
       - name: Resolve diff base
         id: base
         env:
-          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           DISPATCH_MODE: ${{ github.event.inputs.mode }}
           DISPATCH_BASE_REF: ${{ github.event.inputs.base_ref }}
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HAS_FULL_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'run-full-tests') }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-
-          # 凭据仅作用于此 git fetch 步骤（不执行任何 PR 代码），向下游规划步骤只输出解析出的提交 SHA。
-          fetch_ref() {
-            local target="$1"
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            BASE_SHA="$(git merge-base "$PR_BASE_SHA" HEAD)"
+          elif [ "$DISPATCH_MODE" = "incremental" ]; then
+            # 内网凭据只用于解析基线，不传给执行仓库代码的步骤。
+            git_cmd=(git)
             if [ -n "${GITHUB_TOKEN:-}" ]; then
-              local auth_header
-              auth_header="$(printf 'x-access-token:%s' "${GITHUB_TOKEN}" | base64 | tr -d '\n')"
-              git -c "http.extraheader=AUTHORIZATION: basic ${auth_header}" \
-                fetch --no-tags --depth=50 origin -- "${target}" || \
-                git fetch --no-tags --depth=50 origin -- "${target}"
-            else
-              git fetch --no-tags --depth=50 origin -- "${target}"
+              auth_header="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\n')"
+              git_cmd+=(-c "http.extraheader=AUTHORIZATION: basic ${auth_header}")
             fi
-          }
-
-          RESOLVED_BASE=""
-          if [ "${EVENT_NAME}" = "workflow_dispatch" ] && [ "${DISPATCH_MODE:-full}" = "incremental" ]; then
-            BASE_REF="${DISPATCH_BASE_REF:-main}"
-            if fetch_ref "${BASE_REF}"; then
-              RESOLVED_BASE="$(git rev-parse --verify FETCH_HEAD)"
+            if ! "${git_cmd[@]}" fetch --no-tags origin -- "${DISPATCH_BASE_REF:-main}"; then
+              exit 0
             fi
-          elif [ "${EVENT_NAME}" = "pull_request" ] && [ "${HAS_FULL_LABEL}" != "true" ] && [ -n "${PR_BASE_SHA}" ]; then
-            if ! git rev-parse --verify "${PR_BASE_SHA}^{commit}" >/dev/null 2>&1; then
-              fetch_ref "${PR_BASE_SHA}" || true
-            fi
-            if git rev-parse --verify "${PR_BASE_SHA}^{commit}" >/dev/null 2>&1; then
-              RESOLVED_BASE="$(git rev-parse --verify "${PR_BASE_SHA}^{commit}")"
-            fi
+            BASE_SHA="$(git merge-base FETCH_HEAD HEAD)" || exit 0
+          else
+            exit 0
           fi
-
-          echo "base_sha=${RESOLVED_BASE}" >> "${GITHUB_OUTPUT}"
+          echo "base_sha=$BASE_SHA" >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-node@v4
         with:
@@ -157,34 +144,21 @@ jobs:
       - name: Compute affected test plan
         id: plan
         env:
-          EVENT_NAME: ${{ github.event_name }}
           DISPATCH_MODE: ${{ github.event.inputs.mode }}
-          DISPATCH_BASE_REF: ${{ github.event.inputs.base_ref }}
-          RESOLVED_BASE: ${{ steps.base.outputs.base_sha }}
+          BASE_SHA: ${{ steps.base.outputs.base_sha }}
           HAS_FULL_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'run-full-tests') }}
         run: |
           set -euo pipefail
-          EXTRA_ARGS=()
-
-          if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
-            if [ "${DISPATCH_MODE:-full}" = "incremental" ]; then
-              if [ -n "${RESOLVED_BASE}" ]; then
-                EXTRA_ARGS+=(--base "${RESOLVED_BASE}" --full-probability 0)
-              else
-                EXTRA_ARGS+=(--force-full --force-full-reason "base-ref-fetch-failed:${DISPATCH_BASE_REF:-main}")
-              fi
-            else
-              EXTRA_ARGS+=(--force-full --force-full-reason "workflow-dispatch-full")
-            fi
-          elif [ "${EVENT_NAME}" != "pull_request" ]; then
-            EXTRA_ARGS+=(--force-full --force-full-reason "event:${EVENT_NAME}")
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] && [ "$DISPATCH_MODE" != "incremental" ]; then
+            EXTRA_ARGS=(--force-full --force-full-reason "workflow-dispatch-full")
+          elif [ "$HAS_FULL_LABEL" = "true" ]; then
+            EXTRA_ARGS=(--force-full --force-full-reason "pr-label:run-full-tests")
+          elif [ -z "$BASE_SHA" ]; then
+            EXTRA_ARGS=(--force-full --force-full-reason "base-ref-fetch-failed")
           else
-            if [ "${HAS_FULL_LABEL}" = "true" ]; then
-              EXTRA_ARGS+=(--force-full --force-full-reason "pr-label:run-full-tests")
-            elif [ -n "${RESOLVED_BASE}" ]; then
-              EXTRA_ARGS+=(--base "${RESOLVED_BASE}")
-            else
-              EXTRA_ARGS+=(--force-full --force-full-reason "base-ref-fetch-failed")
+            EXTRA_ARGS=(--base "$BASE_SHA")
+            if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+              EXTRA_ARGS+=(--full-probability 0)
             fi
           fi
 
@@ -228,18 +202,10 @@ jobs:
         run: pnpm test:eslint
 
       - name: 'Run Diff ESLint'
-        if: ${{ github.event_name == 'pull_request' && needs.detect-changes.outputs.run_lint_diff == 'true' }}
+        if: needs.detect-changes.outputs.run_lint_diff == 'true' && needs.detect-changes.outputs.base_sha != ''
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: |
-          if git rev-parse --verify -q HEAD^2 >/dev/null; then
-            pnpm lint:diff --base HEAD^1
-          elif [ -n "${BASE_SHA}" ] && git rev-parse --verify -q "${BASE_SHA}^{commit}" >/dev/null; then
-            pnpm lint:diff --base "${BASE_SHA}"
-          else
-            echo "::error::Unable to determine PR base commit for diff ESLint."
-            exit 1
-          fi
+          BASE_SHA: ${{ needs.detect-changes.outputs.base_sha }}
+        run: pnpm lint:diff --base "$BASE_SHA"
 
       - name: 'Test Incremental Planner & Guardrails'
         if: ${{ needs.detect-changes.outputs.run_planner_guard == 'true' }}
@@ -319,34 +285,7 @@ jobs:
 
       - name: Pre-download MongoDB binary
         if: ${{ needs.detect-changes.outputs.mode_dal != 'skip' }}
-        run: |
-          MONGODB_VERSION="8.2.6"
-          UBUNTU_TAG="ubuntu2204"
-          if [ -r /etc/os-release ]; then
-            . /etc/os-release
-            case "${VERSION_ID%%.*}" in
-              24|26|28) UBUNTU_TAG="ubuntu2404" ;;
-            esac
-          fi
-          ARCHIVE="mongodb-linux-x86_64-${UBUNTU_TAG}-${MONGODB_VERSION}"
-          CACHE_DIR="$HOME/.cache/mongodb-binaries/${ARCHIVE}"
-          if [ ! -f "${CACHE_DIR}/mongod" ]; then
-            mkdir -p "${CACHE_DIR}"
-            TMP_DIR="$(mktemp -d)"
-            echo "Downloading MongoDB ${MONGODB_VERSION} (${UBUNTU_TAG}) via proxy..."
-            curl --proxy "${{ vars.AB_HTTP_PROXY }}" -fsSL \
-              "https://fastdl.mongodb.org/linux/${ARCHIVE}.tgz" \
-              | tar xz -C "${TMP_DIR}"
-            cp "${TMP_DIR}/${ARCHIVE}/bin/mongod" "${CACHE_DIR}/mongod.$$.tmp"
-            chmod +x "${CACHE_DIR}/mongod.$$.tmp"
-            mv -f "${CACHE_DIR}/mongod.$$.tmp" "${CACHE_DIR}/mongod"
-            rm -rf "${TMP_DIR}"
-            echo "MongoDB binary cached at ${CACHE_DIR}/mongod"
-          else
-            echo "MongoDB binary already cached at ${CACHE_DIR}/mongod"
-          fi
-          chmod +x "${CACHE_DIR}/mongod"
-          echo "MONGOMS_SYSTEM_BINARY=${CACHE_DIR}/mongod" >> "$GITHUB_ENV"
+        run: bash .forgejo/scripts/setup-test-mongo.sh
 
       - name: 'Install Deps'
         run: pnpm install --frozen-lockfile
@@ -412,34 +351,7 @@ jobs:
 
       - name: Pre-download MongoDB binary
         if: ${{ needs.detect-changes.outputs.mode_service != 'skip' }}
-        run: |
-          MONGODB_VERSION="8.2.6"
-          UBUNTU_TAG="ubuntu2204"
-          if [ -r /etc/os-release ]; then
-            . /etc/os-release
-            case "${VERSION_ID%%.*}" in
-              24|26|28) UBUNTU_TAG="ubuntu2404" ;;
-            esac
-          fi
-          ARCHIVE="mongodb-linux-x86_64-${UBUNTU_TAG}-${MONGODB_VERSION}"
-          CACHE_DIR="$HOME/.cache/mongodb-binaries/${ARCHIVE}"
-          if [ ! -f "${CACHE_DIR}/mongod" ]; then
-            mkdir -p "${CACHE_DIR}"
-            TMP_DIR="$(mktemp -d)"
-            echo "Downloading MongoDB ${MONGODB_VERSION} (${UBUNTU_TAG}) via proxy..."
-            curl --proxy "${{ vars.AB_HTTP_PROXY }}" -fsSL \
-              "https://fastdl.mongodb.org/linux/${ARCHIVE}.tgz" \
-              | tar xz -C "${TMP_DIR}"
-            cp "${TMP_DIR}/${ARCHIVE}/bin/mongod" "${CACHE_DIR}/mongod.$$.tmp"
-            chmod +x "${CACHE_DIR}/mongod.$$.tmp"
-            mv -f "${CACHE_DIR}/mongod.$$.tmp" "${CACHE_DIR}/mongod"
-            rm -rf "${TMP_DIR}"
-            echo "MongoDB binary cached at ${CACHE_DIR}/mongod"
-          else
-            echo "MongoDB binary already cached at ${CACHE_DIR}/mongod"
-          fi
-          chmod +x "${CACHE_DIR}/mongod"
-          echo "MONGOMS_SYSTEM_BINARY=${CACHE_DIR}/mongod" >> "$GITHUB_ENV"
+        run: bash .forgejo/scripts/setup-test-mongo.sh
 
       - name: 'Install Deps'
         run: pnpm install --frozen-lockfile
@@ -497,34 +409,7 @@ jobs:
 
       - name: Pre-download MongoDB binary
         if: ${{ needs.detect-changes.outputs.mode_app != 'skip' }}
-        run: |
-          MONGODB_VERSION="8.2.6"
-          UBUNTU_TAG="ubuntu2204"
-          if [ -r /etc/os-release ]; then
-            . /etc/os-release
-            case "${VERSION_ID%%.*}" in
-              24|26|28) UBUNTU_TAG="ubuntu2404" ;;
-            esac
-          fi
-          ARCHIVE="mongodb-linux-x86_64-${UBUNTU_TAG}-${MONGODB_VERSION}"
-          CACHE_DIR="$HOME/.cache/mongodb-binaries/${ARCHIVE}"
-          if [ ! -f "${CACHE_DIR}/mongod" ]; then
-            mkdir -p "${CACHE_DIR}"
-            TMP_DIR="$(mktemp -d)"
-            echo "Downloading MongoDB ${MONGODB_VERSION} (${UBUNTU_TAG}) via proxy..."
-            curl --proxy "${{ vars.AB_HTTP_PROXY }}" -fsSL \
-              "https://fastdl.mongodb.org/linux/${ARCHIVE}.tgz" \
-              | tar xz -C "${TMP_DIR}"
-            cp "${TMP_DIR}/${ARCHIVE}/bin/mongod" "${CACHE_DIR}/mongod.$$.tmp"
-            chmod +x "${CACHE_DIR}/mongod.$$.tmp"
-            mv -f "${CACHE_DIR}/mongod.$$.tmp" "${CACHE_DIR}/mongod"
-            rm -rf "${TMP_DIR}"
-            echo "MongoDB binary cached at ${CACHE_DIR}/mongod"
-          else
-            echo "MongoDB binary already cached at ${CACHE_DIR}/mongod"
-          fi
-          chmod +x "${CACHE_DIR}/mongod"
-          echo "MONGOMS_SYSTEM_BINARY=${CACHE_DIR}/mongod" >> "$GITHUB_ENV"
+        run: bash .forgejo/scripts/setup-test-mongo.sh
 
       - name: 'Install Deps'
         run: pnpm install --frozen-lockfile
@@ -706,7 +591,7 @@ jobs:
         test-workflow-core,
         test-cli
       ]
-    if: ${{ !cancelled() && needs.detect-changes.outputs.should_report == 'true' }}
+    if: ${{ !cancelled() && (needs.detect-changes.result == 'failure' || needs.detect-changes.outputs.should_report == 'true') }}
     permissions:
       contents: read
     steps:
@@ -898,22 +783,20 @@ jobs:
           '
 
       - name: 'Check Test Results'
+        env:
+          JOBS: ${{ toJSON(needs) }}
         run: |
-          if { [ "${{ needs.lint-diff.result }}" != "success" ] &&
-               [ "${{ needs.lint-diff.result }}" != "skipped" ]; } ||
-             { [ "${{ needs.test-global.result }}" != "success" ] &&
-               [ "${{ needs.test-global.result }}" != "skipped" ]; } ||
-             { [ "${{ needs.test-dal.result }}" != "success" ] &&
-               [ "${{ needs.test-dal.result }}" != "skipped" ]; } ||
-             { [ "${{ needs.test-service.result }}" != "success" ] &&
-               [ "${{ needs.test-service.result }}" != "skipped" ]; } ||
-             { [ "${{ needs.test-web.result }}" != "success" ] &&
-               [ "${{ needs.test-web.result }}" != "skipped" ]; } ||
-             { [ "${{ needs.test-workflow-core.result }}" != "success" ] &&
-               [ "${{ needs.test-workflow-core.result }}" != "skipped" ]; } ||
-             { [ "${{ needs.test-cli.result }}" != "success" ] &&
-               [ "${{ needs.test-cli.result }}" != "skipped" ]; } ||
-             { [ "${{ needs.test-app.result }}" != "success" ] &&
-               [ "${{ needs.test-app.result }}" != "skipped" ]; }; then
-            exit 1
-          fi
+          node <<'NODE'
+          const jobs = JSON.parse(process.env.JOBS);
+          const plan = jobs['detect-changes'].outputs;
+          // 仅允许明确未选中的包、无需 lint 且无需规划器检查的任务跳过。
+          for (const [name, { result }] of Object.entries(jobs)) {
+            if (result === 'success') continue;
+            if (result === 'skipped') {
+              if (name === 'lint-diff' && plan.run_lint_diff === 'false' && plan.run_planner_guard === 'false') continue;
+              if (name.startsWith('test-') && plan['run_' + name.slice(5).replaceAll('-', '_')] === 'false') continue;
+            }
+            console.error(name + ' ended with ' + result);
+            process.exitCode = 1;
+          }
+          NODE

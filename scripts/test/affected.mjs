@@ -271,6 +271,7 @@ const GLOBAL_FULL_PREFIXES = [
 ];
 
 const MAIN_WORKFLOW_FULL_FILES = new Set([
+  '.forgejo/scripts/setup-test-mongo.sh',
   '.github/workflows/test-fastgpt.yaml',
   '.forgejo/workflows/test-fastgpt.yaml'
 ]);

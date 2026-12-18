@@ -584,6 +584,6 @@ jobs:
 
       - name: Check Test Results
         run: |
-          if [ "${{ needs.test.result }}" != "success" ] && [ "${{ needs.test.result }}" != "skipped" ]; then
+          if [ "${{ needs.detect-changes.result }}" != "success" ] || [ "${{ needs.test.result }}" != "success" ]; then
             exit 1
           fi
