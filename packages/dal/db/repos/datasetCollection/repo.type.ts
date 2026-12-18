@@ -358,15 +358,6 @@ export type DatasetCollectionSubtreeNodeViewMap = {
 };
 export type DatasetCollectionSubtreeNodeView = keyof DatasetCollectionSubtreeNodeViewMap;
 
-/** 正文图片目录范围窄 Read Schema（用于删除集合前读取 S3 清理前缀）。 */
-export const DatasetCollectionChunkImageScopeReadSchema = DatasetCollectionReadSchema.pick({
-  datasetId: true,
-  chunkImagePrefixId: true
-});
-export type DatasetCollectionChunkImageScopeDTO = z.infer<
-  typeof DatasetCollectionChunkImageScopeReadSchema
->;
-
 /** 删除集合前回收临时解析原文 S3 对象的窄 Read Schema。 */
 export const DatasetCollectionParseRawTextKeyReadSchema = z.object({
   _id: EntityIdSchema,
@@ -1063,9 +1054,6 @@ export type DatasetCollectionRepository = {
       chunkImagePrefixId: string;
     } & DbReadOptions
   ) => Promise<boolean>;
-  listChunkImageScopesByIds: (
-    params: { teamId: string; collectionIds: readonly string[] } & DbReadOptions
-  ) => Promise<DatasetCollectionChunkImageScopeDTO[]>;
   listParseRawTextKeysByIds: (
     params: { teamId: string; collectionIds: readonly string[] } & DbReadOptions
   ) => Promise<DatasetCollectionParseRawTextKeyDTO[]>;

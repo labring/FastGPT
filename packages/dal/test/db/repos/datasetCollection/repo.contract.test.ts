@@ -1022,6 +1022,11 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
     const datasetId = createEntityId();
     const usageId = createEntityId();
 
+    const retrainSettings = {
+      trainingType: DatasetCollectionDataProcessModeEnum.chunk,
+      autoIndexes: false,
+      customPdfParse: false
+    };
     const [promotingDoc, plainParseDoc] = await repo.createMany({
       items: [
         {
@@ -1031,11 +1036,14 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
           type: DatasetCollectionTypeEnum.file,
           name: 'Promoting Doc',
           nameSortKey: '0:p:1:promoting doc',
+          trainingType: DatasetCollectionDataProcessModeEnum.qa,
+          qaPrompt: 'old QA prompt',
+          customPdfParse: true,
           training: {
             status: 'active',
             usageId,
             revision: 1,
-            parse: { status: 'active' }
+            parse: { status: 'active', retrainSettings }
           }
         },
         {
@@ -1075,6 +1083,12 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
       })
     ).toBe(false);
 
+    expect(await repo.findById({ id: promotingDoc._id, teamId })).toMatchObject({
+      trainingType: DatasetCollectionDataProcessModeEnum.qa,
+      qaPrompt: 'old QA prompt',
+      customPdfParse: true,
+      training: { parse: { retrainSettings } }
+    });
     // 提交暂存指针、预期总数并回写文档元信息；非法 stagedCount 或重复提交必须拒绝
     expect(
       await repo.commitTrainingParseStaging({
@@ -1090,6 +1104,7 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
         runId,
         parseRunId,
         stagedCount: 1200,
+        retrainSettings,
         update: {
           name: 'Renamed After Parse',
           nameSortKey: '0:r:1:renamed after parse',
@@ -1127,6 +1142,9 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
     });
     // 提交暂存阶段不提前覆写顶层 hashRawText，仅寄存于 training.parse.pendingHashRawText
     const committedBeforePromote = await repo.findById({ id: promotingDoc._id, teamId });
+    expect(committedBeforePromote).toMatchObject(retrainSettings);
+    expect(committedBeforePromote?.qaPrompt).toBeUndefined();
+    expect(committedBeforePromote?.training?.parse?.retrainSettings).toBeUndefined();
     expect(committedBeforePromote?.hashRawText).toBeUndefined();
     expect(committedBeforePromote?.training?.parse?.pendingHashRawText).toBe('hash-1');
 

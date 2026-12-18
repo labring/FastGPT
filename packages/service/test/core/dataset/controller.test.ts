@@ -13,7 +13,7 @@ import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import {
   cleanupDeletedCollections,
-  delCollection
+  delCollectionRelatedSource
 } from '@fastgpt/service/core/dataset/collection/controller';
 import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import {
@@ -143,33 +143,24 @@ it('retains collection, QA and chunks on marker rollback and cleans them after c
   expect(await findDatasetDataDocById(chunk._id)).toBeNull();
 });
 
-it('rolls back collection images without dispatching vector deletion', async () => {
+it('only removes legacy collection images when the transaction commits', async () => {
   const { collection, scope } = await createDatasetCollectionFixture();
-  const data = await insertDatasetDataDoc({ ...scope, q: 'retain on rollback' });
+  const collections = [{ ...collection, metadata: { relatedImgId: scope.collectionId } }];
   const images = connectionMongo.connection.collection('images');
   const image = await images.insertOne({
     teamId: new Types.ObjectId(scope.teamId),
     metadata: { relatedId: scope.collectionId },
     binary: Buffer.from('image')
   });
-  mockVectorDelete.mockClear();
   await expect(
     runInTransaction(async (tx) => {
-      await delCollection({
-        tx,
-        delImg: true,
-        delFile: false,
-        collections: [{ ...collection, metadata: { relatedImgId: scope.collectionId } }]
-      });
+      await delCollectionRelatedSource({ tx, collections });
       throw new Error('intentional collection rollback');
     })
   ).rejects.toThrow('intentional collection rollback');
   expect(await images.countDocuments({ _id: image.insertedId })).toBe(1);
-  expect(await findDatasetDataDocById(data._id)).toBeTruthy();
-  expect(await injectRepo(DatasetCollectionRepoToken).existsById({ id: scope.collectionId })).toBe(
-    true
-  );
-  expect(mockVectorDelete).not.toHaveBeenCalled();
+  await runInTransaction((tx) => delCollectionRelatedSource({ tx, collections }));
+  expect(await images.countDocuments({ _id: image.insertedId })).toBe(0);
 });
 
 it('does not coerce malformed collection metadata into an image deletion key', async () => {
@@ -181,10 +172,8 @@ it('does not coerce malformed collection metadata into an image deletion key', a
     binary: Buffer.from('keep')
   });
   await runInTransaction((tx) =>
-    delCollection({
+    delCollectionRelatedSource({
       tx,
-      delImg: true,
-      delFile: false,
       collections: [{ ...collection, metadata: { relatedImgId: 42 } }]
     })
   );

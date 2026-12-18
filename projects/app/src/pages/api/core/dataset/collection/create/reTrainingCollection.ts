@@ -1,3 +1,8 @@
+import { i18nT } from '@fastgpt/global/common/i18n/utils';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { UsageRepoToken } from '@fastgpt/dal/db/repos/usage/repo';
+import { UsageItemRepoToken } from '@fastgpt/dal/db/repos/usageItem/repo';
+import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { formatCollectionParamsByDataset } from '@fastgpt/service/core/dataset/collection/controller';
 import { ensureDatasetCollectionTraining } from '@fastgpt/service/core/dataset/training/orchestration';
 import {
@@ -33,7 +38,7 @@ async function handler(req: ApiRequestProps): Promise<ReTrainingCollectionRespon
     bodySchema: ReTrainingCollectionBodySchema
   }).body;
 
-  const { collection, teamId, tmbId, isRoot } = await authDatasetCollection({
+  const { collection, tmbId, isRoot } = await authDatasetCollection({
     req,
     authToken: true,
     authApiKey: true,
@@ -45,9 +50,11 @@ async function handler(req: ApiRequestProps): Promise<ReTrainingCollectionRespon
     checkCollectionIsFolder(collection.type) ||
     collection.type === DatasetCollectionTypeEnum.images
   ) {
-    throw new ApiHttpError(400, 'This collection type does not support document retraining');
+    throw new ApiHttpError(400, i18nT('dataset:retrain_unsupported'));
   }
 
+  // 系统管理员可能跨团队操作。模型、训练账单和审计归属文档团队，审计操作人仍取登录成员。
+  const teamId = String(collection.teamId);
   const modelAuthContext = await getDatasetModelAuthContext({
     dataset: collection.dataset,
     teamId,
@@ -99,7 +106,10 @@ async function handler(req: ApiRequestProps): Promise<ReTrainingCollectionRespon
         },
         tx
       ),
-    { dialect: 'mongo', timeoutScope: 'commit' }
+    {
+      repos: [DatasetCollectionRepoToken, UsageRepoToken, UsageItemRepoToken, S3TtlRepoToken],
+      timeoutScope: 'commit'
+    }
   );
 
   // 主库重训事务确认提交后再写独立审计日志，避免事务回滚或 WriteConflict 重试造成孤立审计记录。

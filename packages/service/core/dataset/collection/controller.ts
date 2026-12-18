@@ -22,7 +22,7 @@ import { getLogger, LogCategories } from '../../../common/logger';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { DbConfigurationError, isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import type { DbSession } from '@fastgpt/dal/db/types';
-import { scheduleBatchVectorDeletion, scheduleScopeVectorDeletion } from '../vectorTask/service';
+import { scheduleBatchVectorDeletion } from '../vectorTask/service';
 import { checkDatasetIndexLimit } from '../../../support/permission/teamLimit';
 import { createTrainingUsages } from '../../../support/wallet/usage/controller';
 import { getTeamModelHandle } from '../../ai/model/catalog/service';
@@ -73,10 +73,7 @@ import {
   appendDatasetQaTraining,
   ensureDatasetCollectionTraining
 } from '../training/orchestration';
-import {
-  getDeletableParseRawTextS3Key,
-  scheduleDatasetParseChunksCleanup
-} from '../training/mongo/progress';
+import { getDeletableParseRawTextS3Key } from '../training/mongo/progress';
 import { enqueueDatasetTrainingBatch } from '../training/runtime';
 import { getDatasetImageIndexCapability } from '../utils';
 
@@ -1229,17 +1226,6 @@ async function deleteFiles(keys: string[], tx: DbSession) {
     await scheduleS3Deletion({ bucketName: 'private', keys: [...new Set(keys)], delayMs: 0, tx });
 }
 
-async function deleteImages(
-  collections: Parameters<typeof delCollectionRelatedSource>[0]['collections'],
-  scopes: Parameters<typeof getChunkImageCleanupPrefixes>[0],
-  tx: DbSession
-) {
-  await delCollectionRelatedSource({ collections, tx });
-  const prefixes = getChunkImageCleanupPrefixes(scopes);
-  if (prefixes.length)
-    await scheduleS3Deletion({ bucketName: 'private', prefixes, delayMs: 0, tx });
-}
-
 const getRawTextKeys = (rows: DatasetCollectionParseRawTextKeyDTO[]) =>
   rows.flatMap((row) => {
     const key = getDeletableParseRawTextS3Key({
@@ -1286,92 +1272,30 @@ export async function markCollectionsForDeletion(input: {
   }
 }
 
-/** 完整删除在原事务内标记。保留源文件的旧调用仍同步清理，手动重训由文档训练任务原地替换。 */
+/** 按知识库分组标记集合，事务提交后由删除队列分批回收关联资源。 */
 export async function delCollection({
   collections,
-  tx,
-  delImg = true,
-  delFile = true
+  tx
 }: {
-  collections: Pick<
-    DatasetCollectionSchemaType,
-    '_id' | 'teamId' | 'datasetId' | 'type' | 'fileId' | 'metadata'
-  >[];
-  tx?: DbSession;
-  delImg: boolean;
-  delFile: boolean;
+  collections: Pick<DatasetCollectionSchemaType, '_id' | 'teamId' | 'datasetId'>[];
+  tx: DbSession;
+  // 兼容 Pro 同步入口传入的完整删除参数，不再提供同步删除分支。
+  delImg?: true;
+  delFile?: true;
 }) {
-  if (collections.length === 0) return;
-  if (!tx) {
-    throw new DbConfigurationError('delCollection requires tx');
-  }
-
+  if (!collections.length) return;
   const teamId = collections[0].teamId;
-
   if (!teamId) return Promise.reject('teamId is not exist');
-
-  if (delImg && delFile) {
-    const idsByDataset = new Map<string, string[]>();
-    for (const item of collections) {
-      const datasetId = String(item.datasetId);
-      const ids = idsByDataset.get(datasetId) ?? [];
-      ids.push(String(item._id));
-      idsByDataset.set(datasetId, ids);
-    }
-    for (const [datasetId, collectionIds] of idsByDataset) {
-      await markCollectionsForDeletion({ teamId, datasetId, collectionIds, tx });
-    }
-    return;
+  const idsByDataset = new Map<string, string[]>();
+  for (const item of collections) {
+    const datasetId = String(item.datasetId);
+    const ids = idsByDataset.get(datasetId) ?? [];
+    ids.push(String(item._id));
+    idsByDataset.set(datasetId, ids);
   }
-
-  const repo = injectRepo(DatasetCollectionRepoToken);
-  const collectionIds = collections.map((item) => String(item._id));
-  // 原地替换也要在清空 training 前取回临时原文。
-  const parseRawTextRows = await repo.listParseRawTextKeysByIds({
-    teamId: String(teamId),
-    collectionIds,
-    tx
-  });
-  const parseRawTextKeys = getRawTextKeys(parseRawTextRows);
-
-  const datasetIds = [...new Set(collections.map((item) => String(item.datasetId)))];
-  const data = injectRepo(DatasetDataRepoToken);
-  const keys: string[] = [...parseRawTextKeys];
-  if (delImg) {
-    const scopes = await repo.listChunkImageScopesByIds({ teamId, collectionIds, tx });
-    const images = await data.listImageRefsByCollections({
-      teamId,
-      datasetIds,
-      tx,
-      collectionIds: collections
-        .filter((item) => item.type === DatasetCollectionTypeEnum.images)
-        .map((item) => String(item._id))
-    });
-    keys.push(...ownedFileKeys(images));
-    await deleteImages(collections, scopes, tx);
+  for (const [datasetId, collectionIds] of idsByDataset) {
+    await markCollectionsForDeletion({ teamId, datasetId, collectionIds, tx });
   }
-  if (delFile)
-    keys.push(
-      ...ownedFileKeys(collections.map(({ datasetId, fileId }) => ({ datasetId, imageId: fileId })))
-    );
-  await repo.deleteByIds({ teamId, collectionIds, tx });
-  await injectRepo(DatasetQaTrainingRepoToken).deleteMany({
-    teamId,
-    datasetIds,
-    collectionIds,
-    tx
-  });
-  await scheduleScopeVectorDeletion({ teamId, datasetIds, collectionIds, tx });
-  await data.deleteByScope({ scope: { teamId, datasetIds, collectionIds }, tx });
-  await deleteCollectionPermissions({ teamId, collectionIds, tx });
-  await deleteFiles(keys, tx);
-  tx.afterCommit(() =>
-    scheduleDatasetParseChunksCleanup({
-      teamId: String(teamId),
-      datasetIds,
-      collectionIds
-    })
-  );
 }
 
 /** 每轮从主库重新取标记。每批独立提交，崩溃后从剩余分块继续，不需要额外的进度记录。 */
@@ -1446,7 +1370,11 @@ export async function cleanupDeletedCollections({ teamId, datasetId }: DatasetDe
           return false;
 
         // 最后一批才移除删除凭据。ACL、旧图及源文件清理登记失败时整轮回滚。
-        await deleteImages(collections, collections, tx);
+        await delCollectionRelatedSource({ collections, tx });
+        const prefixes = getChunkImageCleanupPrefixes(collections);
+        if (prefixes.length) {
+          await scheduleS3Deletion({ bucketName: 'private', prefixes, delayMs: 0, tx });
+        }
         await deleteFiles(
           ownedFileKeys(collections.map(({ fileId }) => ({ datasetId, imageId: fileId }))),
           tx

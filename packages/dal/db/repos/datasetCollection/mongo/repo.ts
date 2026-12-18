@@ -40,7 +40,6 @@ import {
   DatasetCollectionArchiveItemReadSchema,
   DatasetCollectionAuditDisplayReadSchema,
   DatasetCollectionBasicMetaReadSchema,
-  DatasetCollectionChunkImageScopeReadSchema,
   DatasetCollectionCleanupTargetReadSchema,
   DatasetCollectionDatasetIdReadSchema,
   DatasetCollectionDeleteDetailReadSchema,
@@ -80,7 +79,6 @@ import {
   type DatasetCollectionApiSyncStateRowDTO,
   type DatasetCollectionArchiveItemDTO,
   type DatasetCollectionAuditDisplayDTO,
-  type DatasetCollectionChunkImageScopeDTO,
   type DatasetCollectionDTO,
   type DatasetCollectionIdDatasetDTO,
   type DatasetCollectionIdParentDTO,
@@ -185,11 +183,6 @@ const DELETE_DETAIL_PROJECTION = {
   parentId: 1,
   apiFileId: 1,
   apiFileParentId: 1
-} as const;
-const CHUNK_IMAGE_SCOPE_PROJECTION = {
-  _id: 0,
-  datasetId: 1,
-  chunkImagePrefixId: 1
 } as const;
 const CHUNK_IMAGE_PREFIX_ONLY_PROJECTION = {
   _id: 0,
@@ -2070,35 +2063,6 @@ export class MongoDatasetCollectionRepository
       )
       .lean();
     return row !== null;
-  }
-
-  async listChunkImageScopesByIds({
-    teamId,
-    collectionIds,
-    tx,
-    useReadReplica
-  }: { teamId: string; collectionIds: readonly string[] } & DbReadOptions): Promise<
-    DatasetCollectionChunkImageScopeDTO[]
-  > {
-    const readOpts = this.readOpts({ tx, useReadReplica });
-    const teamOid = this.tryOid(teamId);
-    const oids = this.validUniqueOids(collectionIds);
-    if (teamOid === null || oids.length === 0) {
-      return [];
-    }
-
-    return this.findManyByInChunks({
-      values: oids,
-      chunkSize: MAX_MONGO_INSERT_CHUNK_SIZE,
-      projection: CHUNK_IMAGE_SCOPE_PROJECTION,
-      readSchema: DatasetCollectionChunkImageScopeReadSchema,
-      readOpts,
-      buildFilter: (idFilter) => ({
-        teamId: teamOid,
-        _id: idFilter,
-        chunkImagePrefixId: { $exists: true }
-      })
-    });
   }
 
   async listParseRawTextKeysByIds({

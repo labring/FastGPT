@@ -39,7 +39,6 @@ import {
   DatasetDataEditableTrainingItemReadSchema,
   DatasetDataEnhancementStateReadSchema,
   DatasetDataHistoryWriteSchema,
-  DatasetDataImageRefReadSchema,
   DatasetDataIndexItemWriteSchema,
   DatasetDataListItemReadSchema,
   DatasetDataQuoteDetailReadSchema,
@@ -65,7 +64,6 @@ import {
   type DatasetDataEditableTrainingItemDTO,
   type DatasetDataEnhancementStateDTO,
   type DatasetDataHistoryWriteInput,
-  type DatasetDataImageRefDTO,
   type DatasetDataIndexItemWriteInput,
   type DatasetDataListItemDTO,
   type DatasetDataQuoteDetailDTO,
@@ -186,12 +184,6 @@ const DATASET_DATA_SYNONYM_SNAPSHOT_PROJECTION = {
   a: 1,
   imageDescMap: 1,
   updateTime: 1
-} as const;
-
-const DATASET_DATA_IMAGE_REF_PROJECTION = {
-  _id: 1,
-  datasetId: 1,
-  imageId: 1
 } as const;
 
 const DATASET_DATA_ARCHIVE_IMAGE_PROJECTION = {
@@ -891,36 +883,6 @@ export class MongoDatasetDataRepository
         teamId: teamOid,
         datasetId: datasetFilter,
         _id: idFilter
-      })
-    });
-  }
-
-  async listImageRefsByCollections({
-    teamId,
-    datasetIds,
-    collectionIds,
-    tx,
-    useReadReplica
-  }: Parameters<DatasetDataRepository['listImageRefsByCollections']>[0]): Promise<
-    DatasetDataImageRefDTO[]
-  > {
-    const readOpts = this.readOpts({ tx, useReadReplica });
-    const teamOid = this.tryOid(teamId);
-    const datasetOids = this.validUniqueOids(datasetIds);
-    const collectionOids = this.validUniqueOids(collectionIds);
-    if (teamOid === null || !datasetOids.length || !collectionOids.length) return [];
-
-    const datasetFilter = buildEqOrInFilter(datasetOids);
-    return this.findManyByInChunks({
-      values: collectionOids,
-      projection: DATASET_DATA_IMAGE_REF_PROJECTION,
-      readSchema: DatasetDataImageRefReadSchema,
-      readOpts,
-      buildFilter: (collectionFilter) => ({
-        teamId: teamOid,
-        datasetId: datasetFilter,
-        collectionId: collectionFilter,
-        imageId: { $exists: true }
       })
     });
   }

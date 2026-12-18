@@ -1,3 +1,4 @@
+import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { isProVersion } from '../../../common/system/constants';
 import { getLogger, LogCategories } from '../../../common/logger';
 import type { DbSession } from '@fastgpt/dal/db/types';
@@ -571,7 +572,7 @@ export const syncCollection = async (
     const doc = await collectionRepo.findById({ id: collectionId, teamId, tx });
     if (!doc) throw DatasetErrEnum.unExistCollection;
     if (doc.training?.parse?.retrainSettings) {
-      throw new ApiHttpError(409, 'Collection is currently retraining, please retry later');
+      throw new ApiHttpError(409, i18nT('dataset:retrain_pending_sync'));
     }
     return doc;
   };

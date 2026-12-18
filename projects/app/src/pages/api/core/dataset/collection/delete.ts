@@ -202,8 +202,6 @@ async function handler(req: ApiRequestProps) {
 
       await delCollection({
         collections,
-        delImg: true,
-        delFile: true,
         tx
       });
 

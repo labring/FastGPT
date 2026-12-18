@@ -55,7 +55,7 @@
 | 超长在途写入（>24h）与孤儿清理竞争 | 双防线闭环：① 暂存行记录 `trainingRunId`，孤儿巡检调用 `isTrainingParseRunProtected` 同时保护「已提交 `parseRunId`」与「仍被集合当前活跃 `training.runId` 持有的在途写入」；② 提交记录 `stagedCount`、转正按 `nextPromoteSeq` 校验严格连续 `seq`，缺任意 1 行拒绝完成。 |
 | 原子提交 / 单页转正 `DbTransactionOutcomeUnknownError` | 提交未知时回查主库：确认命中 `parseRunId` 则补调 `enqueueUsageSettlement(teamId)` 后继续搬运；回查也失败则保留暂存交 BullMQ 接管。搬运单页未知时回查主库同步最新 `nextPromoteSeq` 幂等续跑（无进展超 3 次退避重试）。 |
 | 取消任务与配额暂停 | 提交前（无 `parseRunId`）可瞬时取消且不误伤并发 `pushData`；提交后拒绝取消且团队配额暂停跳过已提交批次，搬运完毕后在 QA/索引阶段再暂停。 |
-| 删除集合 / 删库 / 取消 / 孤儿巡检 | 主事务仅删正式表与集合文档，在事务内 `scheduleS3Deletion(delayMs: 0, tx)` 释放 `training.parse.rawTextS3Key`（即便 `delFile: false` 或被新同步覆盖），在 `tx.afterCommit` 分页清理暂存表，并由定时孤儿巡检按 `(createdAt, _id)` 键集游标兜底回收。 |
+| 删除集合 / 删库 / 取消 / 孤儿巡检 | 主事务仅删正式表与集合文档，在事务内 `scheduleS3Deletion(delayMs: 0, tx)` 释放 `training.parse.rawTextS3Key`（含手动重训或新同步接管未提交的同步任务），在 `tx.afterCommit` 分页清理暂存表，并由定时孤儿巡检按 `(createdAt, _id)` 键集游标兜底回收。 |
 
 ## 3. 模板与备份导入接口演进
 

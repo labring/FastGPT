@@ -2163,7 +2163,7 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
     }
   }, 45_000);
 
-  it('clears old chunks when syncCollection produces zero chunks and cleans up temp rawTextS3Key on cancel and delCollection(delFile=false)', async () => {
+  it('clears old chunks when syncCollection produces zero chunks and cleans up temp rawTextS3Key on cancellation and retraining', async () => {
     const redis = await openTrainingQueue(redisUrl);
     const colRepo = injectRepo(DatasetCollectionRepoToken);
 
@@ -2270,44 +2270,22 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
       );
       expect(await countDatasetDataDocs({ collectionId: colCancel.collectionId })).toBe(1);
 
-      // 3) delCollection(delFile=false) 仍须回收临时 rawTextS3Key（且不误删永久 fileId）
-      const colDel = await createCollectionAndInsertData({
-        dataset: DatasetSchema.parse(dataset),
-        rawText: 'Crawler page before delete',
-        asyncStaging: true,
-        createCollectionParams: {
-          datasetId,
-          teamId: String(root.teamId),
-          tmbId: String(root.tmbId),
-          type: DatasetCollectionTypeEnum.link,
-          name: 'delete-temp-key-doc',
-          rawLink: 'https://crawler.example.com/delete-temp-key'
-        }
-      });
-      const armedDelCol = await colRepo.findById({
-        id: colDel.collectionId,
-        teamId: String(root.teamId)
-      });
-      const delTempKey = armedDelCol!.training!.parse!.rawTextS3Key!;
-      expect(delTempKey).toBeTruthy();
-
-      scheduleDelSpy.mockClear();
-      await runInTransaction(
-        (tx) =>
-          delCollection({
-            collections: [armedDelCol!],
-            tx,
-            delImg: false,
-            delFile: false
-          }),
-        { dialect: 'mongo' }
+      // 手动重训接管尚未提交的同步任务，回收预取正文，保留原集合和旧分块。
+      const collectionId = colCancel.collectionId;
+      await syncCollection(
+        { ...cancelOldCol!, dataset: DatasetSchema.parse(dataset) },
+        { prefetchedSource: { rawText: 'Pending body before manual retraining' } }
       );
+      const find = () => colRepo.findById({ id: collectionId, teamId: String(root.teamId) });
+      const pendingKey = (await find())?.training?.parse?.rawTextS3Key;
+      expect(pendingKey).toBeTruthy();
+      scheduleDelSpy.mockClear();
+      const retrain = await Call(reTrainingHandler, { auth: root, body: { collectionId } });
+      expect(retrain.code).toBe(200);
+      expect((await find())?.training?.parse?.rawTextS3Key).toBeUndefined();
+      expect(await countDatasetDataDocs({ collectionId })).toBe(1);
       expect(scheduleDelSpy).toHaveBeenCalledWith(
-        expect.objectContaining({
-          bucketName: 'private',
-          keys: expect.arrayContaining([delTempKey]),
-          delayMs: 0
-        })
+        expect.objectContaining({ bucketName: 'private', key: pendingKey, delayMs: 0 })
       );
     } finally {
       await redis.close();
@@ -3879,66 +3857,6 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
 });
 
 describe('Plan A staged chunk deletion & orphan cleanup (Mongo-only)', () => {
-  it('cleans up staged chunks via afterCommit when deleting a collection', async () => {
-    const stagingRepo = injectRepo(DatasetParseChunkRepoToken);
-    const colRepo = injectRepo(DatasetCollectionRepoToken);
-    const { root, datasetId, createCollection } = await createStagingTestContext();
-    const { collectionId } = await createCollection('to-delete.csv');
-
-    await stagingRepo.createMany({
-      items: buildStructuredChunks(12).map((chunk, seq) => ({
-        teamId: String(root.teamId),
-        tmbId: String(root.tmbId),
-        datasetId,
-        collectionId,
-        parseRunId: 'delete-run',
-        seq,
-        q: chunk.q,
-        a: chunk.a,
-        chunkIndex: seq,
-        indexStatus: DatasetDataIndexStageEnum.index as const,
-        createdAt: new Date()
-      }))
-    });
-    expect(
-      (
-        await stagingRepo.listBatchForPromotion({
-          teamId: String(root.teamId),
-          datasetId,
-          collectionId,
-          parseRunId: 'delete-run',
-          limit: 50
-        })
-      ).items
-    ).toHaveLength(12);
-
-    const collection = await colRepo.findById({ id: collectionId, teamId: String(root.teamId) });
-    expect(collection).not.toBeNull();
-
-    await runInTransaction(
-      (tx) =>
-        delCollection({
-          collections: [collection!],
-          delImg: false,
-          delFile: false,
-          tx
-        }),
-      { dialect: 'mongo' }
-    );
-
-    expect(
-      (
-        await stagingRepo.listBatchForPromotion({
-          teamId: String(root.teamId),
-          datasetId,
-          collectionId,
-          parseRunId: 'delete-run',
-          limit: 10
-        })
-      ).items
-    ).toHaveLength(0);
-  });
-
   it('cleans up staged chunks in batches during cleanupDeletedCollections after marked deletion', async () => {
     const stagingRepo = injectRepo(DatasetParseChunkRepoToken);
     const colRepo = injectRepo(DatasetCollectionRepoToken);
@@ -3987,8 +3905,6 @@ describe('Plan A staged chunk deletion & orphan cleanup (Mongo-only)', () => {
       (tx) =>
         delCollection({
           collections: [collection!],
-          delImg: true,
-          delFile: true,
           tx
         }),
       { dialect: 'mongo' }

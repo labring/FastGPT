@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createManagedDbSession } from '@fastgpt/dal/db/transaction';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { UsageRepoToken } from '@fastgpt/dal/db/repos/usage/repo';
+import { UsageItemRepoToken } from '@fastgpt/dal/db/repos/usageItem/repo';
+import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { createNextHttpContext } from '@test/utils/httpFixture';
@@ -135,6 +139,15 @@ describe('reTrainingCollection', () => {
     });
     await expect(handler(req, res)).resolves.toEqual({ collectionId: sourceCollectionId });
     expect(mockFormat).toHaveBeenCalledWith(expect.objectContaining({ modelAuthContext }));
+    expect(mockRunInTransaction).toHaveBeenCalledWith(expect.any(Function), {
+      repos: expect.arrayContaining([
+        DatasetCollectionRepoToken,
+        UsageRepoToken,
+        UsageItemRepoToken,
+        S3TtlRepoToken
+      ]),
+      timeoutScope: 'commit'
+    });
     expect(mockEnsure).toHaveBeenCalledWith(
       expect.objectContaining({
         teamId: 'team-b',

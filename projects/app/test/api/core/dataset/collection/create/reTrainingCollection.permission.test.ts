@@ -15,10 +15,15 @@ import {
   findResourcePermissionDocs,
   insertResourcePermissionDocs
 } from '@test/utils/resourcePermissionFixture';
-import { getFakeUsers } from '@test/datas/users';
+import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
+import { findTeamAuditDocs } from '@test/utils/teamAuditFixture';
+import { getFakeUsers, getRootUser } from '@test/datas/users';
 import type { parseHeaderCertRet } from '@test/mocks/request';
 import { Call } from '@test/utils/request';
 import { describe, expect, it, vi } from 'vitest';
+
+vi.unmock('@fastgpt/service/support/user/audit/util');
+vi.unmock('@fastgpt/service/common/mongo/sessionRun');
 
 vi.mock('@fastgpt/service/common/s3/sources/dataset', () => ({
   getS3DatasetSource: () => ({
@@ -121,6 +126,38 @@ const collectionPermissions = async ({
 };
 
 describe('reTrainingCollection in place', () => {
+  it('registers root retraining and billing in the resource team and audits the actual actor', async () => {
+    const {
+      members: [owner, collaborator]
+    } = await getFakeUsers(2);
+    const root = await getRootUser();
+    const teamId = owner.teamId;
+    expect(root.teamId).not.toBe(teamId);
+    const collection = await setupCollection({
+      teamId,
+      owner,
+      collaborator,
+      inheritPermission: false
+    });
+    const collectionId = String(collection._id);
+    const response = await Call(retrainHandler, { auth: root, body: { collectionId } });
+    expect(response.code).toBe(200);
+    expect(response.data.collectionId).toBe(collectionId);
+    const doc = await injectRepo(DatasetCollectionRepoToken).findById({ id: collectionId, teamId });
+    expect(doc?.training?.parse?.status).toBe('active');
+    const bill = await connectionMongo.connection.collection('usages').findOne({
+      _id: new Types.ObjectId(doc!.training!.usageId)
+    });
+    expect(String(bill?.teamId)).toBe(teamId);
+    expect(String(bill?.tmbId)).toBe(owner.tmbId);
+    await vi.waitFor(async () => {
+      const logs = await findTeamAuditDocs({ event: AuditEventEnum.RETRAIN_COLLECTION });
+      expect(logs).toHaveLength(1);
+      expect(String(logs[0].teamId)).toBe(teamId);
+      expect(String(logs[0].tmbId)).toBe(root.tmbId);
+    });
+  });
+
   it('keeps an independent collection collaborators after retrain', async () => {
     const users = await getFakeUsers(2);
     const [owner, collaborator] = users.members;
