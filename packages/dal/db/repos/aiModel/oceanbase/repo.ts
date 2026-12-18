@@ -9,7 +9,6 @@ import z from 'zod';
 import { createEntityId, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { ModelScopeEnum } from '@fastgpt/global/core/ai/constants';
-import { isDbUniqueConflictError } from '../../../errors';
 import { OceanBaseRepositoryBase } from '../../../oceanbase/base';
 import { dedupeNonEmptyStrings, omitUndefinedFields } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
@@ -51,6 +50,8 @@ import {
   type UpdateAIModelSortOrderItemWriteInput
 } from '../repo.type';
 import { AIModelTableName, type AIModelDatabase, type AIModelOceanBaseRow } from './table';
+
+const AI_MODEL_SYSTEM_NAME_INDEX = 'fg_ai_model_system_name';
 
 const AI_MODEL_FULL_SELECT_COLUMNS = [
   '_id',
@@ -126,12 +127,20 @@ const omitUndefinedRecord = (record: Record<string, unknown>): Record<string, un
   return cleaned;
 };
 
+/**
+ * 兼容 mysql2 已解析对象与驱动/桩返回的 JSON 文本双态，避免双重 `JSON.parse` 误转标量字符串
+ * （受 PR OB-4 只读边界约束暂置于单仓储内，后续统一收敛至 OceanBaseRepositoryBase）。
+ */
 const parseJsonColumn = (value: unknown): unknown => {
   if (typeof value !== 'string') {
     return value;
   }
+  const trimmed = value.trim();
+  if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) {
+    return value;
+  }
   try {
-    return JSON.parse(value);
+    return JSON.parse(trimmed);
   } catch {
     return value;
   }
@@ -1228,8 +1237,14 @@ export class OceanBaseAIModelRepository
             executor.insertInto(AIModelTableName).values(row).execute()
           );
         } catch (error) {
-          // 并发下其他事务刚插入同名活跃系统模型时，回退更新目标系统模型行，保持 upsert 语义。
-          if (!isDbUniqueConflictError(error)) {
+          // 并发下其他事务刚插入同名活跃系统模型时，仅在命中系统模型名唯一索引时回退更新目标行，避免掩盖主键冲突。
+          if (
+            !this.isUniqueConflictOnKey({
+              error,
+              table: AIModelTableName,
+              keyNames: [AI_MODEL_SYSTEM_NAME_INDEX]
+            })
+          ) {
             throw error;
           }
           const concurrentExisting = await executor
