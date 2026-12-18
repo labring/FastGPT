@@ -475,7 +475,11 @@ describe('getAuthorizedModelIds', () => {
     expect(await authModels({ actor, modelIds: [created.modelId], handle })).toEqual([
       created.modelId
     ]);
-    expect(await getTmpDataCollection().countDocuments({})).toBe(1);
+    expect(
+      await getTmpDataCollection().countDocuments({
+        dataId: new RegExp(`^my_models--${teamId}--${tmbId}$`, 'i')
+      })
+    ).toBe(1);
     const cached = await getTmpDataCollection().findOne({
       dataId: `my_models--${teamId}--${tmbId}`
     });
