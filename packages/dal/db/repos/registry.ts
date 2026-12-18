@@ -9,7 +9,9 @@ import {
 import { agentSkillsVersionMongoCollection } from './agentSkillsVersion/mongo/schema';
 import { AGENT_SKILLS_VERSION_OCEANBASE_DDL } from './agentSkillsVersion/oceanbase/table';
 import { aiModelMongoCollection } from './aiModel/mongo/schema';
+import { AI_MODEL_OCEANBASE_DDL } from './aiModel/oceanbase/table';
 import { aiModelCatalogMongoCollection } from './aiModelCatalog/mongo/schema';
+import { AI_MODEL_CATALOG_OCEANBASE_DDL } from './aiModelCatalog/oceanbase/table';
 import { appMongoCollection } from './app/mongo/schema';
 import {
   APP_ANCESTOR_OCEANBASE_DDL,
@@ -85,6 +87,7 @@ import { MCP_KEY_APP_OCEANBASE_DDL, MCP_KEY_OCEANBASE_DDL } from './mcpKey/ocean
 import { memberGroupMongoCollection } from './memberGroup/mongo/schema';
 import { MEMBER_GROUP_OCEANBASE_DDL } from './memberGroup/oceanbase/table';
 import { modelStatusProbeRecordMongoCollection } from './modelStatusProbeRecord/mongo/schema';
+import { MODEL_STATUS_PROBE_RECORD_OCEANBASE_DDL } from './modelStatusProbeRecord/oceanbase/table';
 import { moderationRecordMongoCollection } from './moderationRecord/mongo/schema';
 import { MODERATION_RECORD_OCEANBASE_DDL } from './moderationRecord/oceanbase/table';
 import { openApiMongoCollection } from './openApi/mongo/schema';
@@ -120,7 +123,9 @@ import { sandboxInstanceMongoCollection } from './sandboxInstance/mongo/schema';
 import { SANDBOX_INSTANCE_OCEANBASE_DDL } from './sandboxInstance/oceanbase/table';
 import { systemInstanceConfigMongoCollection } from './systemInstanceConfig/mongo/schema';
 import { systemMigrationFailedRecordMongoCollection } from './systemMigrationFailedRecord/mongo/schema';
+import { SYSTEM_MIGRATION_FAILED_RECORD_OCEANBASE_DDL } from './systemMigrationFailedRecord/oceanbase/table';
 import { systemMigrationStateMongoCollection } from './systemMigrationState/mongo/schema';
+import { SYSTEM_MIGRATION_STATE_OCEANBASE_DDL } from './systemMigrationState/oceanbase/table';
 import { systemModerationPluginMongoCollection } from './systemModerationPlugin/mongo/schema';
 import { systemPluginToolMongoCollection } from './systemPluginTool/mongo/schema';
 import { systemPluginToolTagMongoCollection } from './systemPluginToolTag/mongo/schema';
@@ -285,5 +290,10 @@ export const coreOceanBaseDdls: readonly string[] = [
   APP_MODEL_ISSUE_OCEANBASE_DDL,
   AGENT_SKILLS_VERSION_OCEANBASE_DDL,
   AGENT_SKILL_OCEANBASE_DDL,
-  AGENT_SKILL_CATEGORY_OCEANBASE_DDL
+  AGENT_SKILL_CATEGORY_OCEANBASE_DDL,
+  SYSTEM_MIGRATION_STATE_OCEANBASE_DDL,
+  SYSTEM_MIGRATION_FAILED_RECORD_OCEANBASE_DDL,
+  MODEL_STATUS_PROBE_RECORD_OCEANBASE_DDL,
+  AI_MODEL_CATALOG_OCEANBASE_DDL,
+  AI_MODEL_OCEANBASE_DDL
 ];
