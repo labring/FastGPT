@@ -1,3 +1,4 @@
+import { sql } from 'kysely';
 import { Mongoose, Schema, Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -10,18 +11,19 @@ import {
   isDbUniqueConflictError
 } from '@fastgpt/dal/db/errors';
 import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
-import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
+import { getOceanBaseExecutor } from '@fastgpt/dal/db/oceanbase/base';
+import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
-  assertPhase1APureOceanBaseFailClosed,
   captureAndExplainMongoQuery,
   createContractBackends,
+  createMockOceanBaseKysely,
   createMongoTestHarness,
+  createOceanBaseTestHarness,
   getCurrentMongoServerTime,
   getMongoServerTime,
   inspectMongoExplainResult,
-  runPhase1AHybridVerification,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import { AppChatLogRepoToken } from '@fastgpt/dal/db/repos/appChatLog/repo';
@@ -34,6 +36,11 @@ import {
   appChatLogMongoCollection,
   type AppChatLogMongoDoc
 } from '../../../../db/repos/appChatLog/mongo/schema';
+import {
+  APP_CHAT_LOG_OCEANBASE_DDL,
+  AppChatLogTableName,
+  type AppChatLogsDatabase
+} from '../../../../db/repos/appChatLog/oceanbase/table';
 
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
@@ -155,92 +162,167 @@ describe('AppChatLogRepository Phase 1A dialect, schema purity & contract backen
     });
   });
 
-  it('fails closed with DbConfigurationError under pure oceanbase dialect without fallbackMongo', async () => {
+  it('routes to OceanBase under oceanbase dialect and rejects foreign mongo DbSessions', async () => {
+    const { db, queries } = createMockOceanBaseKysely(async () => ({
+      rows: [],
+      numAffectedRows: BigInt(1)
+    }));
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => db
+    });
+
     const repo = injectRepo(AppChatLogRepoToken);
     const teamId = createEntityId();
     const appId = createEntityId();
     const now = new Date('2026-11-01T10:00:00.000Z');
 
-    await assertPhase1APureOceanBaseFailClosed({
-      invocations: [
-        () =>
-          repo.recordChatRound({
-            data: {
-              teamId,
-              appId,
-              chatId: 'chat-1',
-              userId: 'user-1',
-              source: ChatSourceEnum.online,
-              now
-            }
-          }),
-        () =>
-          repo.incrementActiveBucketMetrics({
-            data: { teamId, appId, chatId: 'chat-1', now }
-          }),
-        () =>
-          repo.incrementLatestFeedback({
-            data: {
-              teamId,
-              appId,
-              chatId: 'chat-1',
-              goodFeedbackDelta: 1,
-              badFeedbackDelta: 0
-            }
-          }),
-        () => repo.deleteByApp({ teamId, appId }),
-        () =>
-          repo.aggregateUsers({
-            teamId,
-            appId,
-            dateStart: now,
-            dateEnd: now
-          }),
-        () => repo.getTotalStats({ teamId, appId }),
-        () =>
-          repo.getChartAggregates({
-            teamId,
-            appId,
-            dateStart: now,
-            dateEnd: now,
-            offsetMilliseconds: 0,
-            retentionOffsetMilliseconds: DAY_MS,
-            userTimespan: AppLogTimespanEnum.day,
-            sourceTimespan: AppLogTimespanEnum.day
-          }),
-        () =>
-          repo.getDashboardChatFormStats({
-            startTime: now,
-            timezone: '+08:00',
-            granularity: 'day'
-          })
-      ],
-      expectedMessagePattern: /AppChatLogRepository/
-    });
+    const totalStats = await repo.getTotalStats({ teamId, appId });
+    expect(totalStats.totalUsers).toBe(0);
+    expect(queries.some((query) => query.sql.includes('`app_chat_logs`'))).toBe(true);
+
+    const foreignMongoSession = createManagedDbSession({
+      dialect: 'mongo',
+      datasource: 'log',
+      nativeTx: { engine: 'mongo-mock' }
+    }).session;
+    await expect(repo.deleteByApp({ teamId, appId, tx: foreignMongoSession })).rejects.toThrow(
+      /dialect mismatch/i
+    );
+    await expect(
+      repo.aggregateUsers({ teamId, appId, dateStart: now, dateEnd: now, tx: foreignMongoSession })
+    ).rejects.toThrow(/dialect mismatch/i);
   });
 
-  it('registers only mongo backend in Phase 1A even when FASTGPT_TEST_REQUIRED_OCEANBASE=1', () => {
+  it('registers both mongo and oceanbase backends when OceanBase DDL config is supplied', () => {
     const backends = createContractBackends({
       mongoCollections: [appChatLogMongoCollection],
+      oceanBaseTables: [AppChatLogTableName],
+      oceanBaseDdls: [APP_CHAT_LOG_OCEANBASE_DDL],
       env: {
         FASTGPT_TEST_OCEANBASE_URI: 'mysql://root@127.0.0.1:2881/test',
         FASTGPT_TEST_REQUIRED_OCEANBASE: '1'
       }
     });
 
-    expect(backends.map((entry) => entry.name)).toEqual(['mongo']);
+    expect(backends.map((entry) => entry.name)).toEqual(['mongo', 'oceanbase']);
   });
 });
 
-describe('AppChatLogRepository live contract (Phase 1A MongoDB shared mode)', () => {
+describe('AppChatLogRepository live contract (MongoDB + OceanBase shared mode)', () => {
   const backends = createContractBackends({
-    mongoCollections: [appChatLogMongoCollection]
+    mongoCollections: [appChatLogMongoCollection],
+    oceanBaseTables: [AppChatLogTableName],
+    oceanBaseDdls: [APP_CHAT_LOG_OCEANBASE_DDL]
   });
 
   for (const backend of backends) {
     describe(`[${backend.name}]`, () => {
       let ctx!: ContractBackendContext;
       const repo = injectRepo(AppChatLogRepoToken);
+
+      const getObLogDb = () =>
+        getOceanBaseExecutor<AppChatLogsDatabase>({
+          runtime: getDbRuntime('oceanbase'),
+          datasource: 'log'
+        });
+
+      const getDbServerNow = async (): Promise<Date> => {
+        if (backend.dialect === 'mongo') {
+          return getCurrentMongoServerTime(appChatLogMongoCollection);
+        }
+        const row = await sql<{ now: Date }>`SELECT UTC_TIMESTAMP(3) AS \`now\``.execute(
+          getObLogDb()
+        );
+        return row.rows[0]!.now;
+      };
+
+      const insertRawChatLog = async (doc: {
+        _id?: string;
+        teamId: string;
+        appId: string;
+        chatId: string;
+        userId: string;
+        source: string;
+        publishSource?: { type?: unknown; id?: string | null };
+        publishSourceType?: string | null;
+        createTime: Date;
+        updateTime: Date;
+        chatItemCount?: number | null;
+        errorCount?: number;
+        totalPoints?: number;
+        totalInputTokens?: number | null;
+        totalOutputTokens?: number | null;
+        goodFeedbackCount?: number;
+        badFeedbackCount?: number | null;
+        totalResponseTime?: number;
+        isFirstChat?: boolean;
+      }) => {
+        const idHex = doc._id ?? createEntityId();
+        await ctx.insertRawRow({
+          table: AppChatLogCollectionName,
+          row:
+            backend.dialect === 'mongo'
+              ? {
+                  _id: new Types.ObjectId(idHex),
+                  teamId: new Types.ObjectId(doc.teamId),
+                  appId: new Types.ObjectId(doc.appId),
+                  chatId: doc.chatId,
+                  userId: doc.userId,
+                  source: doc.source,
+                  ...(doc.publishSource !== undefined ? { publishSource: doc.publishSource } : {}),
+                  createTime: doc.createTime,
+                  updateTime: doc.updateTime,
+                  ...(doc.chatItemCount !== undefined ? { chatItemCount: doc.chatItemCount } : {}),
+                  ...(doc.errorCount !== undefined ? { errorCount: doc.errorCount } : {}),
+                  ...(doc.totalPoints !== undefined ? { totalPoints: doc.totalPoints } : {}),
+                  ...(doc.totalInputTokens !== undefined
+                    ? { totalInputTokens: doc.totalInputTokens }
+                    : {}),
+                  ...(doc.totalOutputTokens !== undefined
+                    ? { totalOutputTokens: doc.totalOutputTokens }
+                    : {}),
+                  ...(doc.goodFeedbackCount !== undefined
+                    ? { goodFeedbackCount: doc.goodFeedbackCount }
+                    : {}),
+                  ...(doc.badFeedbackCount !== undefined
+                    ? { badFeedbackCount: doc.badFeedbackCount }
+                    : {}),
+                  ...(doc.totalResponseTime !== undefined
+                    ? { totalResponseTime: doc.totalResponseTime }
+                    : {}),
+                  ...(doc.isFirstChat !== undefined ? { isFirstChat: doc.isFirstChat } : {})
+                }
+              : {
+                  _id: idHex,
+                  team_id: doc.teamId,
+                  app_id: doc.appId,
+                  chat_id: doc.chatId,
+                  user_id: doc.userId,
+                  publish_source_type:
+                    doc.publishSourceType !== undefined
+                      ? doc.publishSourceType
+                      : typeof doc.publishSource?.type === 'string'
+                        ? doc.publishSource.type
+                        : null,
+                  publish_source_id: doc.publishSource?.id ?? null,
+                  source: doc.source,
+                  create_time: doc.createTime,
+                  update_time: doc.updateTime,
+                  chat_item_count: doc.chatItemCount === undefined ? 0 : doc.chatItemCount,
+                  error_count: doc.errorCount ?? 0,
+                  total_points: doc.totalPoints ?? 0,
+                  total_input_tokens: doc.totalInputTokens === undefined ? 0 : doc.totalInputTokens,
+                  total_output_tokens:
+                    doc.totalOutputTokens === undefined ? 0 : doc.totalOutputTokens,
+                  good_feedback_count: doc.goodFeedbackCount ?? 0,
+                  bad_feedback_count: doc.badFeedbackCount === undefined ? 0 : doc.badFeedbackCount,
+                  total_response_time: doc.totalResponseTime ?? 0,
+                  is_first_chat: doc.isFirstChat ? 1 : 0
+                }
+        });
+      };
 
       beforeAll(async () => {
         ctx = await backend.setup();
@@ -255,7 +337,7 @@ describe('AppChatLogRepository live contract (Phase 1A MongoDB shared mode)', ()
       });
 
       it('records rounds into 15-minute sliding buckets, tracks isFirstChat, rolls over after expiration, and persists BSON ObjectIds', async () => {
-        const dbNow = await getCurrentMongoServerTime(appChatLogMongoCollection);
+        const dbNow = await getDbServerNow();
         const t0 = new Date(dbNow.getTime() - 2 * HOUR_MS);
         const teamId = createEntityId();
         const appId = createEntityId();
@@ -334,18 +416,58 @@ describe('AppChatLogRepository live contract (Phase 1A MongoDB shared mode)', ()
           }
         });
 
-        const model = getDbRuntime().bindMongoModel<AppChatLogMongoDoc, Model<AppChatLogMongoDoc>>(
-          appChatLogMongoCollection
-        );
-        const rawDocs = await model.find({}).sort({ createTime: 1, _id: 1 }).lean();
-        expect(rawDocs).toHaveLength(2);
+        let rawDocs: unknown[];
+        if (backend.dialect === 'mongo') {
+          const model = getDbRuntime().bindMongoModel<
+            AppChatLogMongoDoc,
+            Model<AppChatLogMongoDoc>
+          >(appChatLogMongoCollection);
+          const docs = await model.find({}).sort({ createTime: 1, _id: 1 }).lean();
+          expect(docs).toHaveLength(2);
+          const [firstRaw] = docs;
+          expect(firstRaw?.teamId).toBeInstanceOf(Types.ObjectId);
+          expect(firstRaw?.appId).toBeInstanceOf(Types.ObjectId);
+          expect(firstRaw?.publishSource?.id).toBeInstanceOf(Types.ObjectId);
+          expect(firstRaw).not.toHaveProperty('__v');
+          rawDocs = docs;
+        } else {
+          const rows = await getObLogDb()
+            .selectFrom(AppChatLogTableName)
+            .selectAll()
+            .orderBy('create_time', 'asc')
+            .orderBy('_id', 'asc')
+            .execute();
+          expect(rows).toHaveLength(2);
+          rawDocs = rows.map((row) => ({
+            _id: row._id,
+            teamId: row.team_id,
+            appId: row.app_id,
+            chatId: row.chat_id,
+            userId: row.user_id,
+            publishSource:
+              row.publish_source_type !== null
+                ? {
+                    type: row.publish_source_type,
+                    ...(row.publish_source_id !== null ? { id: row.publish_source_id } : {})
+                  }
+                : undefined,
+            source: row.source,
+            ...(row.source_name !== null ? { sourceName: row.source_name } : {}),
+            createTime: row.create_time,
+            updateTime: row.update_time,
+            chatItemCount: row.chat_item_count,
+            errorCount: row.error_count,
+            totalPoints: row.total_points,
+            totalInputTokens: row.total_input_tokens,
+            totalOutputTokens: row.total_output_tokens,
+            goodFeedbackCount: row.good_feedback_count,
+            badFeedbackCount: row.bad_feedback_count,
+            totalResponseTime: row.total_response_time,
+            isFirstChat: row.is_first_chat === null ? null : Boolean(row.is_first_chat)
+          }));
+        }
 
         const [firstRaw, secondRaw] = rawDocs;
-        expect(firstRaw?.teamId).toBeInstanceOf(Types.ObjectId);
-        expect(firstRaw?.appId).toBeInstanceOf(Types.ObjectId);
-        expect(firstRaw?.publishSource?.id).toBeInstanceOf(Types.ObjectId);
-        expect(firstRaw).not.toHaveProperty('__v');
-
         expect(AppChatLogReadSchema.parse(firstRaw)).toMatchObject({
           teamId,
           appId,
@@ -385,38 +507,32 @@ describe('AppChatLogRepository live contract (Phase 1A MongoDB shared mode)', ()
         const appId = createEntityId();
         const otherAppId = createEntityId();
         const tSame = new Date('2026-11-01T10:00:00.000Z');
-        const olderOid = new Types.ObjectId('6724a0000000000000000001');
-        const newerOid = new Types.ObjectId('6724a0000000000000000002');
+        const olderId = '6724a0000000000000000001';
+        const newerId = '6724a0000000000000000002';
 
-        await ctx.insertRawRow({
-          table: AppChatLogCollectionName,
-          row: {
-            _id: olderOid,
-            teamId: new Types.ObjectId(teamId),
-            appId: new Types.ObjectId(appId),
-            chatId: 'chat-fb',
-            userId: 'u1',
-            source: ChatSourceEnum.online,
-            createTime: tSame,
-            updateTime: tSame,
-            goodFeedbackCount: 0,
-            badFeedbackCount: 0
-          }
+        await insertRawChatLog({
+          _id: olderId,
+          teamId,
+          appId,
+          chatId: 'chat-fb',
+          userId: 'u1',
+          source: ChatSourceEnum.online,
+          createTime: tSame,
+          updateTime: tSame,
+          goodFeedbackCount: 0,
+          badFeedbackCount: 0
         });
-        await ctx.insertRawRow({
-          table: AppChatLogCollectionName,
-          row: {
-            _id: newerOid,
-            teamId: new Types.ObjectId(teamId),
-            appId: new Types.ObjectId(appId),
-            chatId: 'chat-fb',
-            userId: 'u1',
-            source: ChatSourceEnum.online,
-            createTime: tSame,
-            updateTime: tSame,
-            goodFeedbackCount: 1,
-            badFeedbackCount: 1
-          }
+        await insertRawChatLog({
+          _id: newerId,
+          teamId,
+          appId,
+          chatId: 'chat-fb',
+          userId: 'u1',
+          source: ChatSourceEnum.online,
+          createTime: tSame,
+          updateTime: tSame,
+          goodFeedbackCount: 1,
+          badFeedbackCount: 1
         });
         await repo.recordChatRound({
           data: {
@@ -464,22 +580,49 @@ describe('AppChatLogRepository live contract (Phase 1A MongoDB shared mode)', ()
           })
         ).toBe(true);
 
-        const model = getDbRuntime().bindMongoModel<AppChatLogMongoDoc, Model<AppChatLogMongoDoc>>(
-          appChatLogMongoCollection
-        );
-        const [olderDoc, newerDoc] = await Promise.all([
-          model.findById(olderOid).lean(),
-          model.findById(newerOid).lean()
-        ]);
-        expect(olderDoc?.goodFeedbackCount).toBe(0);
-        expect(olderDoc?.badFeedbackCount).toBe(0);
-        expect(newerDoc?.goodFeedbackCount).toBe(2);
-        expect(newerDoc?.badFeedbackCount).toBe(0);
+        if (backend.dialect === 'mongo') {
+          const model = getDbRuntime().bindMongoModel<
+            AppChatLogMongoDoc,
+            Model<AppChatLogMongoDoc>
+          >(appChatLogMongoCollection);
+          const [olderDoc, newerDoc] = await Promise.all([
+            model.findById(new Types.ObjectId(olderId)).lean(),
+            model.findById(new Types.ObjectId(newerId)).lean()
+          ]);
+          expect(olderDoc?.goodFeedbackCount).toBe(0);
+          expect(olderDoc?.badFeedbackCount).toBe(0);
+          expect(newerDoc?.goodFeedbackCount).toBe(2);
+          expect(newerDoc?.badFeedbackCount).toBe(0);
 
-        // 删除仅限目标 (teamId, appId)
-        expect(await repo.deleteByApp({ teamId: 'invalid-id', appId })).toBe(0);
-        expect(await repo.deleteByApp({ teamId, appId })).toBe(2);
-        expect(await model.countDocuments({})).toBe(2);
+          expect(await repo.deleteByApp({ teamId: 'invalid-id', appId })).toBe(0);
+          expect(await repo.deleteByApp({ teamId, appId })).toBe(2);
+          expect(await model.countDocuments({})).toBe(2);
+        } else {
+          const [olderRow, newerRow] = await Promise.all([
+            getObLogDb()
+              .selectFrom(AppChatLogTableName)
+              .select(['good_feedback_count', 'bad_feedback_count'])
+              .where('_id', '=', olderId)
+              .executeTakeFirst(),
+            getObLogDb()
+              .selectFrom(AppChatLogTableName)
+              .select(['good_feedback_count', 'bad_feedback_count'])
+              .where('_id', '=', newerId)
+              .executeTakeFirst()
+          ]);
+          expect(olderRow?.good_feedback_count).toBe(0);
+          expect(olderRow?.bad_feedback_count).toBe(0);
+          expect(newerRow?.good_feedback_count).toBe(2);
+          expect(newerRow?.bad_feedback_count).toBe(0);
+
+          expect(await repo.deleteByApp({ teamId: 'invalid-id', appId })).toBe(0);
+          expect(await repo.deleteByApp({ teamId, appId })).toBe(2);
+          const remainRow = await getObLogDb()
+            .selectFrom(AppChatLogTableName)
+            .select(sql<string>`COUNT(*)`.as('cnt'))
+            .executeTakeFirst();
+          expect(Number(remainRow?.cnt ?? 0)).toBe(2);
+        }
       });
 
       it('aggregates users with publishSource fallback, search + matchedUserIds union, empty guards, and pagination', async () => {
@@ -488,86 +631,61 @@ describe('AppChatLogRepository live contract (Phase 1A MongoDB shared mode)', ()
         const start = new Date('2026-11-01T00:00:00.000Z');
         const end = new Date('2026-11-03T00:00:00.000Z');
 
-        await ctx.insertRawRow({
-          table: AppChatLogCollectionName,
-          row: {
-            _id: new Types.ObjectId(),
-            teamId: new Types.ObjectId(teamId),
-            appId: new Types.ObjectId(appId),
-            chatId: 'c1',
-            userId: 'alice.ops',
-            source: ChatSourceEnum.api,
-            publishSource: { type: ChatSourceEnum.share },
-            createTime: new Date('2026-11-01T10:00:00.000Z'),
-            updateTime: new Date('2026-11-01T10:00:00.000Z')
-          }
+        await insertRawChatLog({
+          teamId,
+          appId,
+          chatId: 'c1',
+          userId: 'alice.ops',
+          source: ChatSourceEnum.api,
+          publishSource: { type: ChatSourceEnum.share },
+          createTime: new Date('2026-11-01T10:00:00.000Z'),
+          updateTime: new Date('2026-11-01T10:00:00.000Z')
         });
-        await ctx.insertRawRow({
-          table: AppChatLogCollectionName,
-          row: {
-            _id: new Types.ObjectId(),
-            teamId: new Types.ObjectId(teamId),
-            appId: new Types.ObjectId(appId),
-            chatId: 'c2',
-            userId: 'alice.ops',
-            source: ChatSourceEnum.api,
-            publishSource: { type: ChatSourceEnum.share },
-            createTime: new Date('2026-11-01T12:00:00.000Z'),
-            updateTime: new Date('2026-11-01T12:00:00.000Z')
-          }
+        await insertRawChatLog({
+          teamId,
+          appId,
+          chatId: 'c2',
+          userId: 'alice.ops',
+          source: ChatSourceEnum.api,
+          publishSource: { type: ChatSourceEnum.share },
+          createTime: new Date('2026-11-01T12:00:00.000Z'),
+          updateTime: new Date('2026-11-01T12:00:00.000Z')
         });
-        await ctx.insertRawRow({
-          table: AppChatLogCollectionName,
-          row: {
-            _id: new Types.ObjectId(),
-            teamId: new Types.ObjectId(teamId),
-            appId: new Types.ObjectId(appId),
-            chatId: 'c3',
-            userId: 'bob',
-            source: 'legacy-unknown-channel',
-            createTime: new Date('2026-11-02T08:00:00.000Z'),
-            updateTime: new Date('2026-11-02T08:00:00.000Z')
-          }
+        await insertRawChatLog({
+          teamId,
+          appId,
+          chatId: 'c3',
+          userId: 'bob',
+          source: 'legacy-unknown-channel',
+          createTime: new Date('2026-11-02T08:00:00.000Z'),
+          updateTime: new Date('2026-11-02T08:00:00.000Z')
         });
-        await ctx.insertRawRow({
-          table: AppChatLogCollectionName,
-          row: {
-            _id: new Types.ObjectId(),
-            teamId: new Types.ObjectId(teamId),
-            appId: new Types.ObjectId(appId),
-            chatId: 'c4',
-            userId: 'tmb-001',
-            source: ChatSourceEnum.online,
-            createTime: new Date('2026-11-02T09:00:00.000Z'),
-            updateTime: new Date('2026-11-02T09:00:00.000Z')
-          }
+        await insertRawChatLog({
+          teamId,
+          appId,
+          chatId: 'c4',
+          userId: 'tmb-001',
+          source: ChatSourceEnum.online,
+          createTime: new Date('2026-11-02T09:00:00.000Z'),
+          updateTime: new Date('2026-11-02T09:00:00.000Z')
         });
-        // 空 userId 与超窗文档不计入结果
-        await ctx.insertRawRow({
-          table: AppChatLogCollectionName,
-          row: {
-            _id: new Types.ObjectId(),
-            teamId: new Types.ObjectId(teamId),
-            appId: new Types.ObjectId(appId),
-            chatId: 'c-empty-uid',
-            userId: '',
-            source: ChatSourceEnum.online,
-            createTime: new Date('2026-11-02T09:30:00.000Z'),
-            updateTime: new Date('2026-11-02T09:30:00.000Z')
-          }
+        await insertRawChatLog({
+          teamId,
+          appId,
+          chatId: 'c-empty-uid',
+          userId: '',
+          source: ChatSourceEnum.online,
+          createTime: new Date('2026-11-02T09:30:00.000Z'),
+          updateTime: new Date('2026-11-02T09:30:00.000Z')
         });
-        await ctx.insertRawRow({
-          table: AppChatLogCollectionName,
-          row: {
-            _id: new Types.ObjectId(),
-            teamId: new Types.ObjectId(teamId),
-            appId: new Types.ObjectId(appId),
-            chatId: 'c-out-of-range',
-            userId: 'out-user',
-            source: ChatSourceEnum.online,
-            createTime: new Date('2026-11-04T00:00:00.000Z'),
-            updateTime: new Date('2026-11-04T00:00:00.000Z')
-          }
+        await insertRawChatLog({
+          teamId,
+          appId,
+          chatId: 'c-out-of-range',
+          userId: 'out-user',
+          source: ChatSourceEnum.online,
+          createTime: new Date('2026-11-04T00:00:00.000Z'),
+          updateTime: new Date('2026-11-04T00:00:00.000Z')
         });
 
         expect(
@@ -631,35 +749,28 @@ describe('AppChatLogRepository live contract (Phase 1A MongoDB shared mode)', ()
           total: 2
         });
 
-        // 畸形 publishSource.type（如数组）统一归为 unknown（不崩溃 Zod）；缺失/null 时回退旧 source
         const malformedAppId = createEntityId();
-        await ctx.insertRawRow({
-          table: AppChatLogCollectionName,
-          row: {
-            _id: new Types.ObjectId(),
-            teamId: new Types.ObjectId(teamId),
-            appId: new Types.ObjectId(malformedAppId),
-            chatId: 'c-bad-publish-array',
-            userId: 'bad-publish-array-user',
-            publishSource: { type: ['api'] },
-            source: ChatSourceEnum.api,
-            createTime: new Date('2026-11-02T08:00:00.000Z'),
-            updateTime: new Date('2026-11-02T08:00:00.000Z')
-          }
+        await insertRawChatLog({
+          teamId,
+          appId: malformedAppId,
+          chatId: 'c-bad-publish-array',
+          userId: 'bad-publish-array-user',
+          publishSource: backend.dialect === 'mongo' ? { type: ['api'] } : undefined,
+          publishSourceType: backend.dialect === 'oceanbase' ? ChatSourceEnum.unknown : undefined,
+          source: ChatSourceEnum.api,
+          createTime: new Date('2026-11-02T08:00:00.000Z'),
+          updateTime: new Date('2026-11-02T08:00:00.000Z')
         });
-        await ctx.insertRawRow({
-          table: AppChatLogCollectionName,
-          row: {
-            _id: new Types.ObjectId(),
-            teamId: new Types.ObjectId(teamId),
-            appId: new Types.ObjectId(malformedAppId),
-            chatId: 'c-null-publish-fallback',
-            userId: 'null-publish-fallback-user',
-            publishSource: { type: null },
-            source: ChatSourceEnum.api,
-            createTime: new Date('2026-11-02T09:00:00.000Z'),
-            updateTime: new Date('2026-11-02T09:00:00.000Z')
-          }
+        await insertRawChatLog({
+          teamId,
+          appId: malformedAppId,
+          chatId: 'c-null-publish-fallback',
+          userId: 'null-publish-fallback-user',
+          publishSource: { type: null },
+          publishSourceType: null,
+          source: ChatSourceEnum.api,
+          createTime: new Date('2026-11-02T09:00:00.000Z'),
+          updateTime: new Date('2026-11-02T09:00:00.000Z')
         });
 
         expect(
@@ -709,61 +820,49 @@ describe('AppChatLogRepository live contract (Phase 1A MongoDB shared mode)', ()
         // UTC 2026-11-01T18:00:00Z = +08:00 2026-11-02T02:00:00（验证看板按 +08:00 日历分桶与同 (appId, chatId) 跨桶去重）
         const crossMidnightTime = new Date('2026-11-01T18:00:00.000Z');
 
-        await ctx.insertRawRow({
-          table: AppChatLogCollectionName,
-          row: {
-            _id: new Types.ObjectId(),
-            teamId: new Types.ObjectId(teamId),
-            appId: new Types.ObjectId(appA),
-            chatId: 'shared-chat',
-            userId: 'u1',
-            source: 'legacy-unknown',
-            createTime: crossMidnightTime,
-            updateTime: new Date('2026-11-04T00:05:00.000+08:00'),
-            chatItemCount: 2,
-            errorCount: 1,
-            totalPoints: 5,
-            totalInputTokens: null,
-            totalOutputTokens: null,
-            goodFeedbackCount: 1,
-            badFeedbackCount: null,
-            totalResponseTime: 1.5,
-            isFirstChat: true
-          }
+        await insertRawChatLog({
+          teamId,
+          appId: appA,
+          chatId: 'shared-chat',
+          userId: 'u1',
+          source: 'legacy-unknown',
+          createTime: crossMidnightTime,
+          updateTime: new Date('2026-11-04T00:05:00.000+08:00'),
+          chatItemCount: 2,
+          errorCount: 1,
+          totalPoints: 5,
+          totalInputTokens: null,
+          totalOutputTokens: null,
+          goodFeedbackCount: 1,
+          badFeedbackCount: null,
+          totalResponseTime: 1.5,
+          isFirstChat: true
         });
-        await ctx.insertRawRow({
-          table: AppChatLogCollectionName,
-          row: {
-            _id: new Types.ObjectId(),
-            teamId: new Types.ObjectId(teamId),
-            appId: new Types.ObjectId(appA),
-            chatId: 'shared-chat',
-            userId: 'u1',
-            source: ChatSourceEnum.share,
-            createTime: day1Create,
-            updateTime: day2Time,
-            chatItemCount: 3,
-            totalPoints: 4,
-            totalInputTokens: 30,
-            totalOutputTokens: 40,
-            isFirstChat: false
-          }
+        await insertRawChatLog({
+          teamId,
+          appId: appA,
+          chatId: 'shared-chat',
+          userId: 'u1',
+          source: ChatSourceEnum.share,
+          createTime: day1Create,
+          updateTime: day2Time,
+          chatItemCount: 3,
+          totalPoints: 4,
+          totalInputTokens: 30,
+          totalOutputTokens: 40,
+          isFirstChat: false
         });
-        await ctx.insertRawRow({
-          table: AppChatLogCollectionName,
-          row: {
-            _id: new Types.ObjectId(),
-            teamId: new Types.ObjectId(teamId),
-            appId: new Types.ObjectId(appB),
-            chatId: 'shared-chat',
-            userId: 'u2',
-            source: ChatSourceEnum.api,
-            createTime: day2Time,
-            updateTime: day2Time,
-            chatItemCount: null,
-            totalPoints: 2,
-            isFirstChat: true
-          }
+        await insertRawChatLog({
+          teamId,
+          appId: appB,
+          chatId: 'shared-chat',
+          userId: 'u2',
+          source: ChatSourceEnum.api,
+          createTime: day2Time,
+          updateTime: day2Time,
+          chatItemCount: null,
+          totalPoints: 2,
+          isFirstChat: true
         });
 
         const totalStats = await repo.getTotalStats({ teamId, appId: appA, useReadReplica: true });
@@ -871,47 +970,84 @@ describe('AppChatLogRepository live contract (Phase 1A MongoDB shared mode)', ()
       });
 
       it('computes retention without row buffering and handles cross-boundary isFirstChat inside active log tx', async () => {
-        const model = getDbRuntime().bindMongoModel<AppChatLogMongoDoc, Model<AppChatLogMongoDoc>>(
-          appChatLogMongoCollection
-        );
         const bulkTeamId = createEntityId();
         const bulkAppId = createEntityId();
         const rangeStart = new Date('2026-10-01T00:00:00.000Z');
         const rangeEnd = new Date('2026-10-07T23:59:59.999Z');
 
-        // 1. 200 名用户 x 7 天（均无匹配留存），通过服务端聚合直接返回 []，不在 Node 堆滞留明细
-        const teamOid = new Types.ObjectId(bulkTeamId);
-        const appOid = new Types.ObjectId(bulkAppId);
-        const bulkRows: Array<{
-          _id: Types.ObjectId;
-          teamId: Types.ObjectId;
-          appId: Types.ObjectId;
-          chatId: string;
-          userId: string;
-          source: string;
-          publishSource: { type: string };
-          isFirstChat: boolean;
-          createTime: Date;
-          updateTime: Date;
-        }> = [];
-        for (let userIndex = 0; userIndex < 200; userIndex++) {
-          for (let dayOffset = 0; dayOffset < 7; dayOffset++) {
-            const ts = new Date(rangeStart.getTime() + dayOffset * DAY_MS + 3600_000);
-            bulkRows.push({
-              _id: new Types.ObjectId(),
-              teamId: teamOid,
-              appId: appOid,
-              chatId: `bulk-c-${userIndex}-${dayOffset}`,
-              userId: `bulk-u-${userIndex}`,
-              source: ChatSourceEnum.online,
-              publishSource: { type: ChatSourceEnum.online },
-              isFirstChat: false,
-              createTime: ts,
-              updateTime: ts
-            });
+        if (backend.dialect === 'mongo') {
+          const model = getDbRuntime().bindMongoModel<
+            AppChatLogMongoDoc,
+            Model<AppChatLogMongoDoc>
+          >(appChatLogMongoCollection);
+          const teamOid = new Types.ObjectId(bulkTeamId);
+          const appOid = new Types.ObjectId(bulkAppId);
+          const bulkRows: Array<{
+            _id: Types.ObjectId;
+            teamId: Types.ObjectId;
+            appId: Types.ObjectId;
+            chatId: string;
+            userId: string;
+            source: string;
+            publishSource: { type: string };
+            isFirstChat: boolean;
+            createTime: Date;
+            updateTime: Date;
+          }> = [];
+          for (let userIndex = 0; userIndex < 200; userIndex++) {
+            for (let dayOffset = 0; dayOffset < 7; dayOffset++) {
+              const ts = new Date(rangeStart.getTime() + dayOffset * DAY_MS + 3600_000);
+              bulkRows.push({
+                _id: new Types.ObjectId(),
+                teamId: teamOid,
+                appId: appOid,
+                chatId: `bulk-c-${userIndex}-${dayOffset}`,
+                userId: `bulk-u-${userIndex}`,
+                source: ChatSourceEnum.online,
+                publishSource: { type: ChatSourceEnum.online },
+                isFirstChat: false,
+                createTime: ts,
+                updateTime: ts
+              });
+            }
+          }
+          await model.collection.insertMany(bulkRows);
+        } else {
+          const obBulkRows = [];
+          for (let userIndex = 0; userIndex < 200; userIndex++) {
+            for (let dayOffset = 0; dayOffset < 7; dayOffset++) {
+              const ts = new Date(rangeStart.getTime() + dayOffset * DAY_MS + 3600_000);
+              obBulkRows.push({
+                _id: createEntityId(),
+                team_id: bulkTeamId,
+                app_id: bulkAppId,
+                chat_id: `bulk-c-${userIndex}-${dayOffset}`,
+                user_id: `bulk-u-${userIndex}`,
+                publish_source_type: ChatSourceEnum.online,
+                publish_source_id: null,
+                source: ChatSourceEnum.online,
+                source_name: null,
+                create_time: ts,
+                update_time: ts,
+                chat_item_count: 1,
+                error_count: 0,
+                total_points: 0,
+                total_input_tokens: 0,
+                total_output_tokens: 0,
+                good_feedback_count: 0,
+                bad_feedback_count: 0,
+                total_response_time: 0,
+                is_first_chat: 0
+              });
+            }
+          }
+          for (let i = 0; i < obBulkRows.length; i += 500) {
+            await getObLogDb()
+              .insertInto(AppChatLogTableName)
+              .values(obBulkRows.slice(i, i + 500))
+              .execute();
           }
         }
-        await model.collection.insertMany(bulkRows);
 
         const bulkChart = await repo.getChartAggregates({
           teamId: bulkTeamId,
@@ -1002,6 +1138,9 @@ describe('AppChatLogRepository live contract (Phase 1A MongoDB shared mode)', ()
       });
 
       it('maps new-bucket upsert _id E11000 (non-tx and active-tx) to DbUniqueConflictError without reusing aborted tx', async () => {
+        if (backend.dialect !== 'mongo') {
+          return;
+        }
         const model = getDbRuntime().bindMongoModel<AppChatLogMongoDoc, Model<AppChatLogMongoDoc>>(
           appChatLogMongoCollection
         );
@@ -1149,15 +1288,68 @@ describe('AppChatLogRepository live contract (Phase 1A MongoDB shared mode)', ()
       it('commits/rolls back log tx, serializes multi-read calls inside tx, and rejects foreign/invalid DbSessions', async () => {
         const teamId = createEntityId();
         const appId = createEntityId();
-        const now = await getCurrentMongoServerTime(appChatLogMongoCollection);
+        const now = await getDbServerNow();
 
-        const model = getDbRuntime().bindMongoModel<AppChatLogMongoDoc, Model<AppChatLogMongoDoc>>(
-          appChatLogMongoCollection
-        );
-        const updateSpy = vi.spyOn(model, 'updateOne');
-        try {
+        if (backend.dialect === 'mongo') {
+          const model = getDbRuntime().bindMongoModel<
+            AppChatLogMongoDoc,
+            Model<AppChatLogMongoDoc>
+          >(appChatLogMongoCollection);
+          const updateSpy = vi.spyOn(model, 'updateOne');
+          try {
+            await runInTransaction(
+              async (tx) => {
+                await repo.recordChatRound({
+                  data: {
+                    teamId,
+                    appId,
+                    chatId: 'tx-chat',
+                    userId: 'tx-user',
+                    source: ChatSourceEnum.online,
+                    now
+                  },
+                  tx
+                });
+                await repo.incrementLatestFeedback({
+                  data: {
+                    teamId,
+                    appId,
+                    chatId: 'tx-chat',
+                    goodFeedbackDelta: 1,
+                    badFeedbackDelta: 0
+                  },
+                  tx
+                });
+                const inTxTotal = await repo.getTotalStats({ teamId, appId, tx });
+                expect(inTxTotal.totalUsers).toBe(1);
+                const inTxChart = await repo.getChartAggregates({
+                  teamId,
+                  appId,
+                  dateStart: new Date(now.getTime() - DAY_MS),
+                  dateEnd: new Date(now.getTime() + DAY_MS),
+                  offsetMilliseconds: 0,
+                  retentionOffsetMilliseconds: DAY_MS,
+                  userTimespan: AppLogTimespanEnum.day,
+                  sourceTimespan: AppLogTimespanEnum.day,
+                  tx
+                });
+                expect(inTxChart.dailyMetrics).toHaveLength(1);
+              },
+              { datasource: 'log' }
+            );
+
+            expect(updateSpy).toHaveBeenCalled();
+            const firstCallArgs: readonly unknown[] | undefined = updateSpy.mock.calls[0];
+            const txWriteOptions = firstCallArgs?.[2];
+            expect(txWriteOptions).toMatchObject({ session: expect.anything() });
+            expect(txWriteOptions).not.toHaveProperty('writeConcern');
+          } finally {
+            updateSpy.mockRestore();
+          }
+        } else {
           await runInTransaction(
             async (tx) => {
+              expect(tx.dialect).toBe('oceanbase');
               await repo.recordChatRound({
                 data: {
                   teamId,
@@ -1179,7 +1371,6 @@ describe('AppChatLogRepository live contract (Phase 1A MongoDB shared mode)', ()
                 },
                 tx
               });
-              // 在活跃事务内串行执行多路聚合（验证 runReadPair 不并发触发会话冲突）
               const inTxTotal = await repo.getTotalStats({ teamId, appId, tx });
               expect(inTxTotal.totalUsers).toBe(1);
               const inTxChart = await repo.getChartAggregates({
@@ -1197,13 +1388,6 @@ describe('AppChatLogRepository live contract (Phase 1A MongoDB shared mode)', ()
             },
             { datasource: 'log' }
           );
-
-          expect(updateSpy).toHaveBeenCalled();
-          const txWriteOptions = updateSpy.mock.calls[0]?.[2];
-          expect(txWriteOptions?.session).toBeDefined();
-          expect(txWriteOptions).not.toHaveProperty('writeConcern');
-        } finally {
-          updateSpy.mockRestore();
         }
 
         await expect(
@@ -1228,7 +1412,7 @@ describe('AppChatLogRepository live contract (Phase 1A MongoDB shared mode)', ()
 
         expect((await repo.getTotalStats({ teamId, appId })).totalUsers).toBe(1);
 
-        // 拒绝 main datasource / oceanbase dialect / 已释放 DbSession（含短路入口），并支持桥接非事务 ClientSession
+        // 拒绝 main datasource 与跨方言 DbSession
         await runInTransaction(
           async (mainTx) => {
             await expect(repo.deleteByApp({ teamId, appId, tx: mainTx })).rejects.toThrow(
@@ -1241,41 +1425,47 @@ describe('AppChatLogRepository live contract (Phase 1A MongoDB shared mode)', ()
           { datasource: 'main' }
         );
 
-        const { session: oceanBaseSession } = createManagedDbSession({
-          dialect: 'oceanbase',
+        const { session: foreignDialectSession } = createManagedDbSession({
+          dialect: backend.dialect === 'mongo' ? 'oceanbase' : 'mongo',
           datasource: 'log',
           nativeTx: {}
         });
-        await expect(repo.deleteByApp({ teamId, appId, tx: oceanBaseSession })).rejects.toThrow(
-          DbConfigurationError
-        );
+        await expect(
+          repo.deleteByApp({ teamId, appId, tx: foreignDialectSession })
+        ).rejects.toThrow(DbConfigurationError);
 
-        const rawSession = await model.db.startSession();
-        try {
-          const nonTxManaged = createManagedDbSession({
-            dialect: 'mongo',
-            datasource: 'log',
-            nativeTx: rawSession
-          });
-          await repo.recordChatRound({
-            data: {
-              teamId,
-              appId,
-              chatId: 'non-tx-bridged',
-              userId: 'non-tx-user',
-              source: ChatSourceEnum.api,
-              now
-            },
-            tx: nonTxManaged.session
-          });
-          expect((await repo.getTotalStats({ teamId, appId })).totalUsers).toBe(2);
+        if (backend.dialect === 'mongo') {
+          const model = getDbRuntime().bindMongoModel<
+            AppChatLogMongoDoc,
+            Model<AppChatLogMongoDoc>
+          >(appChatLogMongoCollection);
+          const rawSession = await model.db.startSession();
+          try {
+            const nonTxManaged = createManagedDbSession({
+              dialect: 'mongo',
+              datasource: 'log',
+              nativeTx: rawSession
+            });
+            await repo.recordChatRound({
+              data: {
+                teamId,
+                appId,
+                chatId: 'non-tx-bridged',
+                userId: 'non-tx-user',
+                source: ChatSourceEnum.api,
+                now
+              },
+              tx: nonTxManaged.session
+            });
+            expect((await repo.getTotalStats({ teamId, appId })).totalUsers).toBe(2);
 
-          nonTxManaged.dispose('aborted');
-          await expect(
-            repo.deleteByApp({ teamId, appId, tx: nonTxManaged.session })
-          ).rejects.toThrow(DbConfigurationError);
-        } finally {
-          await rawSession.endSession();
+            nonTxManaged.dispose('aborted');
+            await expect(
+              repo.deleteByApp({ teamId, appId, tx: nonTxManaged.session })
+            ).rejects.toThrow(DbConfigurationError);
+          } finally {
+            await rawSession.endSession();
+          }
         }
       });
     });
@@ -1418,75 +1608,129 @@ describe('AppChatLogRepository separate logClient upgrade, real explain plans & 
     }
   });
 
-  it.each(['shared', 'separate'] as const)(
-    'routes to fallbackMongo in OceanBase hybrid mode (%s), runs { dialect: "mongo", datasource: "log" } tx, and rejects OceanBase DbSession',
-    async (logMode) => {
-      await runPhase1AHybridVerification({
-        collections: logMode === 'shared' ? [appChatLogMongoCollection] : [],
-        logCollections: logMode === 'separate' ? [appChatLogMongoCollection] : [],
-        logMode,
-        datasource: 'log',
-        verify: async ({ getOceanBaseTxCalls, assertRejectsOceanBaseTx }) => {
-          const repo = injectRepo(AppChatLogRepoToken);
-          const now = await getCurrentMongoServerTime(appChatLogMongoCollection);
-          const teamId = createEntityId();
-          const appId = createEntityId();
+  it('routes reads, writes, and transactions exclusively to logDb under OceanBase logMode=separate, supports IANA timezones, and rejects foreign sessions', async () => {
+    const uri = process.env.FASTGPT_TEST_OCEANBASE_URI;
+    if (uri === undefined || uri.trim().length === 0) {
+      if (process.env.FASTGPT_TEST_REQUIRED_OCEANBASE === '1') {
+        throw new Error(
+          'FASTGPT_TEST_REQUIRED_OCEANBASE=1 requires FASTGPT_TEST_OCEANBASE_URI for separate logMode test'
+        );
+      }
+      return;
+    }
 
-          await runInTransaction(
-            async (mongoLogTx) =>
-              repo.recordChatRound({
-                data: {
-                  teamId,
-                  appId,
-                  chatId: `hybrid-${logMode}`,
-                  userId: `user-${logMode}`,
-                  source: ChatSourceEnum.online,
-                  now
-                },
-                tx: mongoLogTx
-              }),
-            { dialect: 'mongo', datasource: 'log' }
-          );
-          expect(getOceanBaseTxCalls()).toBe(0);
-          expect((await repo.getTotalStats({ teamId, appId })).totalUsers).toBe(1);
+    const harness = await createOceanBaseTestHarness({
+      uri,
+      tables: [AppChatLogTableName],
+      ddls: [],
+      logMode: 'separate'
+    });
 
-          await expect(
-            runInTransaction(
-              async (mongoLogTx) => {
-                await repo.recordChatRound({
-                  data: {
-                    teamId,
-                    appId,
-                    chatId: `hybrid-rb-${logMode}`,
-                    userId: 'rb-user',
-                    source: ChatSourceEnum.api,
-                    now
-                  },
-                  tx: mongoLogTx
-                });
-                throw new Error('simulated hybrid chat log rollback');
-              },
-              { dialect: 'mongo', datasource: 'log' }
-            )
-          ).rejects.toThrow('simulated hybrid chat log rollback');
-          expect((await repo.getTotalStats({ teamId, appId })).totalUsers).toBe(1);
+    try {
+      await sql.raw(APP_CHAT_LOG_OCEANBASE_DDL).execute(harness.logDb);
 
-          await assertRejectsOceanBaseTx((obTx) =>
-            repo.recordChatRound({
+      const mainTablesRes = await sql<{ cnt: string }>`
+        SELECT COUNT(*) AS \`cnt\`
+        FROM information_schema.tables
+        WHERE table_schema = DATABASE()
+          AND table_name = ${AppChatLogTableName}
+      `.execute(harness.db);
+      expect(Number(mainTablesRes.rows[0]?.cnt ?? 0)).toBe(0);
+
+      const repo = injectRepo(AppChatLogRepoToken);
+      const teamId = createEntityId();
+      const appId = createEntityId();
+      const now = new Date('2026-11-02T02:30:00.000Z');
+
+      await repo.recordChatRound({
+        data: {
+          teamId,
+          appId,
+          chatId: 'ob-sep-chat',
+          userId: 'ob-sep-user',
+          source: ChatSourceEnum.online,
+          now
+        }
+      });
+      expect((await repo.getTotalStats({ teamId, appId })).totalUsers).toBe(1);
+
+      // IANA 时区 America/New_York (EDT -04:00 at 2026-11-01/02 DST switch: 2026-11-02T02:30Z -> 2026-11-01 21:30 EST)
+      const dashboardStats = await repo.getDashboardChatFormStats({
+        startTime: new Date('2026-11-01T00:00:00.000Z'),
+        timezone: 'America/New_York',
+        granularity: 'day'
+      });
+      expect(dashboardStats).toEqual([
+        {
+          date: new Date('2026-11-01T00:00:00.000Z'),
+          totalChatItemCount: 1,
+          chatCount: 1
+        }
+      ]);
+
+      await runInTransaction(
+        async (logTx) => {
+          expect(logTx.datasource).toBe('log');
+          await repo.recordChatRound({
+            data: {
+              teamId,
+              appId,
+              chatId: 'ob-sep-tx',
+              userId: 'ob-sep-tx-user',
+              source: ChatSourceEnum.api,
+              now
+            },
+            tx: logTx
+          });
+        },
+        { dialect: 'oceanbase', datasource: 'log' }
+      );
+      expect((await repo.getTotalStats({ teamId, appId })).totalUsers).toBe(2);
+
+      await expect(
+        runInTransaction(
+          async (logTx) => {
+            await repo.recordChatRound({
               data: {
                 teamId,
                 appId,
-                chatId: 'ob-rejected',
-                userId: 'ob-user',
-                source: ChatSourceEnum.online,
+                chatId: 'ob-sep-rb',
+                userId: 'ob-sep-rb-user',
+                source: ChatSourceEnum.api,
                 now
               },
-              tx: obTx
-            })
+              tx: logTx
+            });
+            throw new Error('simulated ob separate appChatLog rollback');
+          },
+          { dialect: 'oceanbase', datasource: 'log' }
+        )
+      ).rejects.toThrow('simulated ob separate appChatLog rollback');
+      expect((await repo.getTotalStats({ teamId, appId })).totalUsers).toBe(2);
+
+      await runInTransaction(
+        async (mainTx) => {
+          expect(mainTx.datasource).toBe('main');
+          await expect(repo.deleteByApp({ teamId, appId, tx: mainTx })).rejects.toThrow(
+            /datasource mismatch/i
           );
-          await assertRejectsOceanBaseTx((obTx) => repo.getTotalStats({ teamId, appId, tx: obTx }));
-        }
-      });
+          await expect(repo.getTotalStats({ teamId, appId, tx: mainTx })).rejects.toThrow(
+            /datasource mismatch/i
+          );
+        },
+        { dialect: 'oceanbase', datasource: 'main' }
+      );
+
+      const foreignMongoSession = createManagedDbSession({
+        dialect: 'mongo',
+        datasource: 'log',
+        nativeTx: { engine: 'mongo-mock' }
+      }).session;
+      await expect(repo.getTotalStats({ teamId, appId, tx: foreignMongoSession })).rejects.toThrow(
+        /dialect mismatch/i
+      );
+    } finally {
+      await harness.close();
     }
-  );
+  }, 90_000);
 });

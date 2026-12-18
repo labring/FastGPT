@@ -1,0 +1,944 @@
+import { sql, type InsertObject } from 'kysely';
+import type z from 'zod';
+import {
+  createEntityId,
+  EntityIdSchema,
+  toUniqueEntityIds
+} from '@fastgpt/global/common/string/entityId';
+import {
+  AdminAuditEventEnum,
+  TeamSystemAuditEventList
+} from '@fastgpt/global/support/user/audit/constants';
+import { OceanBaseRepositoryBase } from '../../../oceanbase/base';
+import {
+  clampQueryLimit,
+  clampQueryOffset,
+  dedupeNonEmptyStrings,
+  PersistedDateSchema
+} from '../../../parse';
+import type { DbRuntime } from '../../../runtime';
+import type { DbSession } from '../../../types';
+import {
+  AdminAuditLogReadSchema,
+  CreateTeamAuditWriteSchema,
+  DEFAULT_TEAM_AUDIT_ARCHIVE_LIMIT,
+  DEFAULT_TEAM_AUDIT_PAGE_LIMIT,
+  MAX_TEAM_AUDIT_ARCHIVE_LIMIT,
+  MAX_TEAM_AUDIT_EXPORT_ID_LIMIT,
+  MAX_TEAM_AUDIT_IDS_BATCH_LIMIT,
+  MAX_TEAM_AUDIT_PAGE_LIMIT,
+  TeamAuditArchiveCursorSchema,
+  TeamAuditArchiveReadSchema,
+  TeamAuditReadSchema,
+  type AdminAuditFilterParams,
+  type AdminAuditLogDTO,
+  type CreateTeamAuditWriteInput,
+  type TeamAuditArchiveCursor,
+  type TeamAuditArchiveDTO,
+  type TeamAuditDTO,
+  type TeamAuditFilterParams,
+  type TeamAuditRepository
+} from '../repo.type';
+import { TeamAuditTableName, type TeamAuditsDatabase } from './table';
+
+const ADMIN_AUDIT_EVENT_VALUES: readonly AdminAuditEventEnum[] = Object.values(AdminAuditEventEnum);
+const ADMIN_AUDIT_EVENT_SET = new Set<string>(ADMIN_AUDIT_EVENT_VALUES);
+const TEAM_SYSTEM_AUDIT_EVENT_SET = new Set<string>(TeamSystemAuditEventList);
+
+const parseJsonColumn = (value: unknown): unknown => {
+  if (typeof value !== 'string') {
+    return value;
+  }
+  try {
+    return JSON.parse(value);
+  } catch {
+    return value;
+  }
+};
+
+type SelectedTeamAuditRow = {
+  _id: string;
+  team_id: string;
+  tmb_id: string | null;
+  scope: string | null;
+  timestamp: Date;
+  event: string;
+  resources: unknown;
+  metadata: unknown;
+};
+
+type SelectedTeamAuditArchiveRow = SelectedTeamAuditRow & {
+  resources_json_type: string | null;
+};
+
+const toReadCandidate = (row: SelectedTeamAuditRow) => ({
+  _id: row._id,
+  teamId: row.team_id,
+  tmbId: row.tmb_id,
+  scope: row.scope,
+  timestamp: row.timestamp,
+  event: row.event,
+  resources: parseJsonColumn(row.resources),
+  metadata: parseJsonColumn(row.metadata)
+});
+
+const toArchiveReadCandidate = (row: SelectedTeamAuditArchiveRow) => {
+  const resourcesEntry =
+    row.resources_json_type === null
+      ? {}
+      : row.resources_json_type === 'NULL'
+        ? { resources: null }
+        : { resources: parseJsonColumn(row.resources) };
+
+  return {
+    _id: row._id,
+    teamId: row.team_id,
+    tmbId: row.tmb_id,
+    scope: row.scope,
+    timestamp: row.timestamp,
+    event: row.event,
+    ...resourcesEntry,
+    metadata: parseJsonColumn(row.metadata)
+  };
+};
+
+type ValidatedAdminFilter = {
+  validDateStart?: Date;
+  validDateEnd?: Date;
+  validEvents: string[];
+  validTmbIds?: string[];
+};
+
+type ValidatedTeamFilter = {
+  normalizedTeamId: string;
+  validDateStart: Date;
+  validDateEnd: Date;
+  dedupedAllowedEvents?: string[];
+  validTmbIds?: string[];
+  allowedSystemEvents: string[];
+};
+
+const validateAdminFilter = ({
+  dateStart,
+  dateEnd,
+  tmbIds,
+  events
+}: AdminAuditFilterParams): ValidatedAdminFilter | null => {
+  const validDateStart = dateStart !== undefined ? PersistedDateSchema.parse(dateStart) : undefined;
+  const validDateEnd = dateEnd !== undefined ? PersistedDateSchema.parse(dateEnd) : undefined;
+  if (
+    validDateStart !== undefined &&
+    validDateEnd !== undefined &&
+    validDateStart.getTime() > validDateEnd.getTime()
+  ) {
+    return null;
+  }
+
+  const validEvents =
+    events !== undefined
+      ? dedupeNonEmptyStrings(events).filter((event) => ADMIN_AUDIT_EVENT_SET.has(event))
+      : [...ADMIN_AUDIT_EVENT_VALUES];
+  if (validEvents.length === 0) {
+    return null;
+  }
+
+  const validTmbIds = tmbIds !== undefined ? toUniqueEntityIds(tmbIds) : undefined;
+  if (validTmbIds !== undefined && validTmbIds.length === 0) {
+    return null;
+  }
+
+  return {
+    ...(validDateStart !== undefined ? { validDateStart } : {}),
+    ...(validDateEnd !== undefined ? { validDateEnd } : {}),
+    validEvents,
+    ...(validTmbIds !== undefined ? { validTmbIds } : {})
+  };
+};
+
+/** TeamAudit 仓储的 OceanBase 策略实现（路由至 `log` 数据源）。 */
+export class OceanBaseTeamAuditRepository
+  extends OceanBaseRepositoryBase<
+    TeamAuditsDatabase,
+    typeof TeamAuditTableName,
+    typeof TeamAuditReadSchema
+  >
+  implements TeamAuditRepository
+{
+  constructor(runtime?: DbRuntime) {
+    super({
+      tableName: TeamAuditTableName,
+      readSchema: TeamAuditReadSchema,
+      datasource: 'log',
+      runtime
+    });
+  }
+
+  private buildInsertRow(
+    parsed: z.output<typeof CreateTeamAuditWriteSchema>
+  ): InsertObject<TeamAuditsDatabase, typeof TeamAuditTableName> {
+    const _id = parsed._id ?? createEntityId();
+    return {
+      _id,
+      team_id: this.normalizeId(parsed.teamId),
+      tmb_id: parsed.scope === 'system' ? null : this.normalizeId(parsed.tmbId),
+      scope: parsed.scope === 'system' ? 'system' : (parsed.scope ?? null),
+      timestamp: parsed.timestamp ?? new Date(),
+      event: parsed.event,
+      resources: parsed.resources !== undefined ? JSON.stringify(parsed.resources) : null,
+      metadata: parsed.metadata !== undefined ? JSON.stringify(parsed.metadata) : null
+    };
+  }
+
+  private validateTeamFilter({
+    teamId,
+    dateStart,
+    dateEnd,
+    tmbIds,
+    events
+  }: TeamAuditFilterParams): ValidatedTeamFilter | null {
+    const validDateStart = PersistedDateSchema.parse(dateStart);
+    const validDateEnd = PersistedDateSchema.parse(dateEnd);
+    if (validDateStart.getTime() > validDateEnd.getTime()) {
+      return null;
+    }
+
+    const normalizedTeamId = this.tryNormalizeId(teamId);
+    if (normalizedTeamId === null) {
+      return null;
+    }
+
+    const dedupedAllowedEvents =
+      events !== undefined
+        ? dedupeNonEmptyStrings(events).filter((event) => !ADMIN_AUDIT_EVENT_SET.has(event))
+        : undefined;
+    if (dedupedAllowedEvents !== undefined && dedupedAllowedEvents.length === 0) {
+      return null;
+    }
+
+    if (tmbIds !== undefined) {
+      const validTmbIds = toUniqueEntityIds(tmbIds);
+      if (validTmbIds.length === 0) {
+        return null;
+      }
+      return {
+        normalizedTeamId,
+        validDateStart,
+        validDateEnd,
+        ...(dedupedAllowedEvents !== undefined ? { dedupedAllowedEvents } : {}),
+        validTmbIds,
+        allowedSystemEvents: []
+      };
+    }
+
+    const allowedSystemEvents =
+      dedupedAllowedEvents !== undefined
+        ? dedupedAllowedEvents.filter((event) => TEAM_SYSTEM_AUDIT_EVENT_SET.has(event))
+        : [...TeamSystemAuditEventList];
+
+    return {
+      normalizedTeamId,
+      validDateStart,
+      validDateEnd,
+      ...(dedupedAllowedEvents !== undefined ? { dedupedAllowedEvents } : {}),
+      allowedSystemEvents
+    };
+  }
+
+  async create({
+    data,
+    tx
+  }: {
+    data: CreateTeamAuditWriteInput;
+    tx?: DbSession;
+  }): Promise<TeamAuditDTO> {
+    const db = this.db(tx);
+    const parsed = CreateTeamAuditWriteSchema.parse(data);
+    const row = this.buildInsertRow(parsed);
+
+    await this.withUniqueConflict(() => db.insertInto(TeamAuditTableName).values(row).execute());
+
+    return this.parseRow({
+      _id: row._id,
+      teamId: row.team_id,
+      tmbId: row.tmb_id,
+      scope: row.scope,
+      timestamp: row.timestamp,
+      event: row.event,
+      resources: typeof row.resources === 'string' ? parseJsonColumn(row.resources) : undefined,
+      metadata: typeof row.metadata === 'string' ? parseJsonColumn(row.metadata) : undefined
+    });
+  }
+
+  async insertMany({
+    items,
+    tx
+  }: {
+    items: readonly CreateTeamAuditWriteInput[];
+    tx?: DbSession;
+  }): Promise<void> {
+    const db = this.db(tx);
+    if (items.length === 0) {
+      return;
+    }
+
+    const rows = items.map((item) => this.buildInsertRow(CreateTeamAuditWriteSchema.parse(item)));
+    for (const chunk of this.chunkBatch(rows)) {
+      await this.withUniqueConflict(
+        () => db.insertInto(TeamAuditTableName).values(chunk).executeTakeFirst(),
+        { table: TeamAuditTableName }
+      );
+    }
+  }
+
+  async deleteByTeam({ teamId, tx }: { teamId: string; tx?: DbSession }): Promise<number> {
+    const db = this.db(tx);
+    const normalizedTeamId = this.tryNormalizeId(teamId);
+    if (normalizedTeamId === null) {
+      return 0;
+    }
+
+    const result = await db
+      .deleteFrom(TeamAuditTableName)
+      .where('team_id', '=', normalizedTeamId)
+      .executeTakeFirst();
+    return Number(result.numDeletedRows ?? 0);
+  }
+
+  async findAdminPage({
+    dateStart,
+    dateEnd,
+    tmbIds,
+    events,
+    offset,
+    limit,
+    tx,
+    useReadReplica
+  }: AdminAuditFilterParams & {
+    offset?: number;
+    limit?: number;
+    tx?: DbSession;
+    useReadReplica?: boolean;
+  }): Promise<{ total: number; list: AdminAuditLogDTO[] }> {
+    const db = this.readDb({ tx, useReadReplica });
+    const filter = validateAdminFilter({ dateStart, dateEnd, tmbIds, events });
+    if (filter === null) {
+      return { total: 0, list: [] };
+    }
+
+    const safeOffset = clampQueryOffset(offset);
+    const safeLimit = clampQueryLimit(limit, {
+      defaultLimit: DEFAULT_TEAM_AUDIT_PAGE_LIMIT,
+      maxLimit: MAX_TEAM_AUDIT_PAGE_LIMIT
+    });
+    const hasDateFilter = dateStart !== undefined || dateEnd !== undefined;
+
+    const buildBase = () => {
+      let query = db.selectFrom(TeamAuditTableName).where('event', 'in', filter.validEvents);
+      if (filter.validDateStart !== undefined) {
+        query = query.where('timestamp', '>=', filter.validDateStart);
+      }
+      if (filter.validDateEnd !== undefined) {
+        query = query.where('timestamp', '<=', filter.validDateEnd);
+      }
+      if (filter.validTmbIds !== undefined) {
+        query = query.where('tmb_id', 'in', filter.validTmbIds);
+      } else {
+        query = query.where('tmb_id', 'is not', null);
+      }
+      return query;
+    };
+
+    const [totalRow, rows] = await this.runReadPair({
+      tx,
+      runFirst: () =>
+        buildBase()
+          .select(sql<string>`COUNT(*)`.as('total'))
+          .executeTakeFirst(),
+      runSecond: () => {
+        const columns = [
+          '_id',
+          'team_id',
+          'tmb_id',
+          'scope',
+          'timestamp',
+          'event',
+          'resources',
+          'metadata'
+        ] as const;
+        if (hasDateFilter) {
+          return buildBase()
+            .select(columns)
+            .orderBy('timestamp', 'desc')
+            .orderBy('_id', 'desc')
+            .limit(safeLimit)
+            .offset(safeOffset)
+            .execute();
+        }
+        return buildBase()
+          .select(columns)
+          .orderBy('_id', 'desc')
+          .limit(safeLimit)
+          .offset(safeOffset)
+          .execute();
+      }
+    });
+
+    return {
+      total: Number(totalRow?.total ?? 0),
+      list: this.parseList(rows.map(toReadCandidate), AdminAuditLogReadSchema)
+    };
+  }
+
+  async countAdminLogs({
+    dateStart,
+    dateEnd,
+    tmbIds,
+    events,
+    tx,
+    useReadReplica
+  }: AdminAuditFilterParams & {
+    tx?: DbSession;
+    useReadReplica?: boolean;
+  }): Promise<number> {
+    const db = this.readDb({ tx, useReadReplica });
+    const filter = validateAdminFilter({ dateStart, dateEnd, tmbIds, events });
+    if (filter === null) {
+      return 0;
+    }
+
+    let query = db
+      .selectFrom(TeamAuditTableName)
+      .select(sql<string>`COUNT(*)`.as('total'))
+      .where('event', 'in', filter.validEvents);
+    if (filter.validDateStart !== undefined) {
+      query = query.where('timestamp', '>=', filter.validDateStart);
+    }
+    if (filter.validDateEnd !== undefined) {
+      query = query.where('timestamp', '<=', filter.validDateEnd);
+    }
+    if (filter.validTmbIds !== undefined) {
+      query = query.where('tmb_id', 'in', filter.validTmbIds);
+    } else {
+      query = query.where('tmb_id', 'is not', null);
+    }
+
+    const row = await query.executeTakeFirst();
+    return Number(row?.total ?? 0);
+  }
+
+  async findAdminLogIds({
+    dateStart,
+    dateEnd,
+    tmbIds,
+    events,
+    limit,
+    tx,
+    useReadReplica
+  }: AdminAuditFilterParams & {
+    limit?: number;
+    tx?: DbSession;
+    useReadReplica?: boolean;
+  }): Promise<string[]> {
+    const db = this.readDb({ tx, useReadReplica });
+    const filter = validateAdminFilter({ dateStart, dateEnd, tmbIds, events });
+    if (filter === null) {
+      return [];
+    }
+
+    const safeLimit = clampQueryLimit(limit, {
+      defaultLimit: MAX_TEAM_AUDIT_EXPORT_ID_LIMIT,
+      maxLimit: MAX_TEAM_AUDIT_EXPORT_ID_LIMIT
+    });
+
+    let query = db
+      .selectFrom(TeamAuditTableName)
+      .select('_id')
+      .where('event', 'in', filter.validEvents);
+    if (filter.validDateStart !== undefined) {
+      query = query.where('timestamp', '>=', filter.validDateStart);
+    }
+    if (filter.validDateEnd !== undefined) {
+      query = query.where('timestamp', '<=', filter.validDateEnd);
+    }
+    if (filter.validTmbIds !== undefined) {
+      query = query.where('tmb_id', 'in', filter.validTmbIds);
+    } else {
+      query = query.where('tmb_id', 'is not', null);
+    }
+
+    const rows = await query
+      .orderBy('timestamp', 'desc')
+      .orderBy('_id', 'desc')
+      .limit(safeLimit)
+      .execute();
+
+    return rows.map((row) => EntityIdSchema.parse(row._id));
+  }
+
+  async findAdminLogsByIds({
+    ids,
+    tx,
+    useReadReplica
+  }: {
+    ids: readonly string[];
+    tx?: DbSession;
+    useReadReplica?: boolean;
+  }): Promise<AdminAuditLogDTO[]> {
+    const db = this.readDb({ tx, useReadReplica });
+    if (ids.length > MAX_TEAM_AUDIT_IDS_BATCH_LIMIT) {
+      throw new RangeError(
+        `findAdminLogsByIds ids length ${ids.length} exceeds limit ${MAX_TEAM_AUDIT_IDS_BATCH_LIMIT}`
+      );
+    }
+
+    const uniqueIds = toUniqueEntityIds(ids);
+    if (uniqueIds.length === 0) {
+      return [];
+    }
+
+    const parsedItems: AdminAuditLogDTO[] = [];
+    for (const chunk of this.chunkBatch(uniqueIds)) {
+      const rows = await db
+        .selectFrom(TeamAuditTableName)
+        .select([
+          '_id',
+          'team_id',
+          'tmb_id',
+          'scope',
+          'timestamp',
+          'event',
+          'resources',
+          'metadata'
+        ])
+        .where('_id', 'in', [...chunk])
+        .where('tmb_id', 'is not', null)
+        .where('event', 'in', [...ADMIN_AUDIT_EVENT_VALUES])
+        .execute();
+
+      for (const row of rows) {
+        parsedItems.push(this.parseRow(toReadCandidate(row), AdminAuditLogReadSchema));
+      }
+    }
+
+    const byId = new Map(parsedItems.map((item) => [item._id, item]));
+    const ordered: AdminAuditLogDTO[] = [];
+    for (const id of uniqueIds) {
+      const item = byId.get(id);
+      if (item !== undefined) {
+        ordered.push(item);
+      }
+    }
+    return ordered;
+  }
+
+  async findTeamPage({
+    teamId,
+    dateStart,
+    dateEnd,
+    tmbIds,
+    events,
+    offset,
+    limit,
+    tx,
+    useReadReplica
+  }: TeamAuditFilterParams & {
+    offset?: number;
+    limit?: number;
+    tx?: DbSession;
+    useReadReplica?: boolean;
+  }): Promise<{ total: number; list: TeamAuditDTO[] }> {
+    const db = this.readDb({ tx, useReadReplica });
+    const filter = this.validateTeamFilter({ teamId, dateStart, dateEnd, tmbIds, events });
+    if (filter === null) {
+      return { total: 0, list: [] };
+    }
+
+    const safeOffset = clampQueryOffset(offset);
+    const safeLimit = clampQueryLimit(limit, {
+      defaultLimit: DEFAULT_TEAM_AUDIT_PAGE_LIMIT,
+      maxLimit: MAX_TEAM_AUDIT_PAGE_LIMIT
+    });
+
+    const buildBase = () => {
+      let query = db
+        .selectFrom(TeamAuditTableName)
+        .where('team_id', '=', filter.normalizedTeamId)
+        .where('timestamp', '>=', filter.validDateStart)
+        .where('timestamp', '<=', filter.validDateEnd);
+      if (filter.dedupedAllowedEvents !== undefined) {
+        query = query.where('event', 'in', filter.dedupedAllowedEvents);
+      } else {
+        query = query.where('event', 'not in', [...ADMIN_AUDIT_EVENT_VALUES]);
+      }
+      if (filter.validTmbIds !== undefined) {
+        return query.where('tmb_id', 'in', filter.validTmbIds);
+      }
+      if (filter.allowedSystemEvents.length === 0) {
+        return query.where('tmb_id', 'is not', null);
+      }
+      return query.where((eb) =>
+        eb.or([
+          eb('tmb_id', 'is not', null),
+          eb.and([eb('scope', '=', 'system'), eb('event', 'in', filter.allowedSystemEvents)])
+        ])
+      );
+    };
+
+    const [totalRow, rows] = await this.runReadPair({
+      tx,
+      runFirst: () =>
+        buildBase()
+          .select(sql<string>`COUNT(*)`.as('total'))
+          .executeTakeFirst(),
+      runSecond: () =>
+        buildBase()
+          .select([
+            '_id',
+            'team_id',
+            'tmb_id',
+            'scope',
+            'timestamp',
+            'event',
+            'resources',
+            'metadata'
+          ])
+          .orderBy('timestamp', 'desc')
+          .orderBy('_id', 'desc')
+          .limit(safeLimit)
+          .offset(safeOffset)
+          .execute()
+    });
+
+    return {
+      total: Number(totalRow?.total ?? 0),
+      list: this.parseList(rows.map(toReadCandidate))
+    };
+  }
+
+  async countTeamLogs({
+    teamId,
+    dateStart,
+    dateEnd,
+    tmbIds,
+    events,
+    tx,
+    useReadReplica
+  }: TeamAuditFilterParams & {
+    tx?: DbSession;
+    useReadReplica?: boolean;
+  }): Promise<number> {
+    const db = this.readDb({ tx, useReadReplica });
+    const filter = this.validateTeamFilter({ teamId, dateStart, dateEnd, tmbIds, events });
+    if (filter === null) {
+      return 0;
+    }
+
+    let query = db
+      .selectFrom(TeamAuditTableName)
+      .select(sql<string>`COUNT(*)`.as('total'))
+      .where('team_id', '=', filter.normalizedTeamId)
+      .where('timestamp', '>=', filter.validDateStart)
+      .where('timestamp', '<=', filter.validDateEnd);
+    if (filter.dedupedAllowedEvents !== undefined) {
+      query = query.where('event', 'in', filter.dedupedAllowedEvents);
+    } else {
+      query = query.where('event', 'not in', [...ADMIN_AUDIT_EVENT_VALUES]);
+    }
+    if (filter.validTmbIds !== undefined) {
+      query = query.where('tmb_id', 'in', filter.validTmbIds);
+    } else if (filter.allowedSystemEvents.length === 0) {
+      query = query.where('tmb_id', 'is not', null);
+    } else {
+      query = query.where((eb) =>
+        eb.or([
+          eb('tmb_id', 'is not', null),
+          eb.and([eb('scope', '=', 'system'), eb('event', 'in', filter.allowedSystemEvents)])
+        ])
+      );
+    }
+
+    const row = await query.executeTakeFirst();
+    return Number(row?.total ?? 0);
+  }
+
+  async findTeamLogIds({
+    teamId,
+    dateStart,
+    dateEnd,
+    tmbIds,
+    events,
+    limit,
+    tx,
+    useReadReplica
+  }: TeamAuditFilterParams & {
+    limit?: number;
+    tx?: DbSession;
+    useReadReplica?: boolean;
+  }): Promise<string[]> {
+    const db = this.readDb({ tx, useReadReplica });
+    const filter = this.validateTeamFilter({ teamId, dateStart, dateEnd, tmbIds, events });
+    if (filter === null) {
+      return [];
+    }
+
+    const safeLimit = clampQueryLimit(limit, {
+      defaultLimit: MAX_TEAM_AUDIT_EXPORT_ID_LIMIT,
+      maxLimit: MAX_TEAM_AUDIT_EXPORT_ID_LIMIT
+    });
+
+    let query = db
+      .selectFrom(TeamAuditTableName)
+      .select('_id')
+      .where('team_id', '=', filter.normalizedTeamId)
+      .where('timestamp', '>=', filter.validDateStart)
+      .where('timestamp', '<=', filter.validDateEnd);
+    if (filter.dedupedAllowedEvents !== undefined) {
+      query = query.where('event', 'in', filter.dedupedAllowedEvents);
+    } else {
+      query = query.where('event', 'not in', [...ADMIN_AUDIT_EVENT_VALUES]);
+    }
+    if (filter.validTmbIds !== undefined) {
+      query = query.where('tmb_id', 'in', filter.validTmbIds);
+    } else if (filter.allowedSystemEvents.length === 0) {
+      query = query.where('tmb_id', 'is not', null);
+    } else {
+      query = query.where((eb) =>
+        eb.or([
+          eb('tmb_id', 'is not', null),
+          eb.and([eb('scope', '=', 'system'), eb('event', 'in', filter.allowedSystemEvents)])
+        ])
+      );
+    }
+
+    const rows = await query
+      .orderBy('timestamp', 'desc')
+      .orderBy('_id', 'desc')
+      .limit(safeLimit)
+      .execute();
+
+    return rows.map((row) => EntityIdSchema.parse(row._id));
+  }
+
+  async findTeamLogsByIds({
+    teamId,
+    ids,
+    tx,
+    useReadReplica
+  }: {
+    teamId: string;
+    ids: readonly string[];
+    tx?: DbSession;
+    useReadReplica?: boolean;
+  }): Promise<TeamAuditDTO[]> {
+    const db = this.readDb({ tx, useReadReplica });
+    if (ids.length > MAX_TEAM_AUDIT_IDS_BATCH_LIMIT) {
+      throw new RangeError(
+        `findTeamLogsByIds ids length ${ids.length} exceeds limit ${MAX_TEAM_AUDIT_IDS_BATCH_LIMIT}`
+      );
+    }
+
+    const normalizedTeamId = this.tryNormalizeId(teamId);
+    const uniqueIds = toUniqueEntityIds(ids);
+    if (normalizedTeamId === null || uniqueIds.length === 0) {
+      return [];
+    }
+
+    const parsedItems: TeamAuditDTO[] = [];
+    for (const chunk of this.chunkBatch(uniqueIds)) {
+      const rows = await db
+        .selectFrom(TeamAuditTableName)
+        .select([
+          '_id',
+          'team_id',
+          'tmb_id',
+          'scope',
+          'timestamp',
+          'event',
+          'resources',
+          'metadata'
+        ])
+        .where('team_id', '=', normalizedTeamId)
+        .where('_id', 'in', [...chunk])
+        .where('event', 'not in', [...ADMIN_AUDIT_EVENT_VALUES])
+        .execute();
+
+      parsedItems.push(...this.parseList(rows.map(toReadCandidate)));
+    }
+
+    const byId = new Map(parsedItems.map((item) => [item._id, item]));
+    const ordered: TeamAuditDTO[] = [];
+    for (const id of uniqueIds) {
+      const item = byId.get(id);
+      if (item !== undefined) {
+        ordered.push(item);
+      }
+    }
+    return ordered;
+  }
+
+  async findDistinctTeamIdsAtOrBefore({
+    cutoffDate,
+    tx,
+    useReadReplica
+  }: {
+    cutoffDate: Date;
+    tx?: DbSession;
+    useReadReplica?: boolean;
+  }): Promise<string[]> {
+    const db = this.readDb({ tx, useReadReplica });
+    const validCutoff = PersistedDateSchema.parse(cutoffDate);
+
+    const rows = await db
+      .selectFrom(TeamAuditTableName)
+      .select('team_id')
+      .distinct()
+      .where('timestamp', '<=', validCutoff)
+      .execute();
+
+    return toUniqueEntityIds(rows.map((row) => row.team_id));
+  }
+
+  async existsByTeamBefore({
+    teamId,
+    cutoffDate,
+    tx,
+    useReadReplica
+  }: {
+    teamId: string;
+    cutoffDate: Date;
+    tx?: DbSession;
+    useReadReplica?: boolean;
+  }): Promise<boolean> {
+    const db = this.readDb({ tx, useReadReplica });
+    const validCutoff = PersistedDateSchema.parse(cutoffDate);
+    const normalizedTeamId = this.tryNormalizeId(teamId);
+    if (normalizedTeamId === null) {
+      return false;
+    }
+
+    const row = await db
+      .selectFrom(TeamAuditTableName)
+      .select('_id')
+      .where('team_id', '=', normalizedTeamId)
+      .where('timestamp', '<', validCutoff)
+      .limit(1)
+      .executeTakeFirst();
+
+    return row !== undefined;
+  }
+
+  async findTeamArchivePage({
+    teamId,
+    cutoffDate,
+    cursor,
+    limit,
+    tx,
+    useReadReplica
+  }: {
+    teamId: string;
+    cutoffDate: Date;
+    cursor?: TeamAuditArchiveCursor;
+    limit?: number;
+    tx?: DbSession;
+    useReadReplica?: boolean;
+  }): Promise<{ items: TeamAuditArchiveDTO[]; nextCursor?: TeamAuditArchiveCursor }> {
+    const db = this.readDb({ tx, useReadReplica });
+    const validCutoff = PersistedDateSchema.parse(cutoffDate);
+    const validCursor =
+      cursor !== undefined ? TeamAuditArchiveCursorSchema.parse(cursor) : undefined;
+    const normalizedTeamId = this.tryNormalizeId(teamId);
+    if (normalizedTeamId === null) {
+      return { items: [] };
+    }
+
+    if (validCursor !== undefined && validCursor.timestamp.getTime() >= validCutoff.getTime()) {
+      return { items: [] };
+    }
+
+    const safeLimit = clampQueryLimit(limit, {
+      defaultLimit: DEFAULT_TEAM_AUDIT_ARCHIVE_LIMIT,
+      maxLimit: MAX_TEAM_AUDIT_ARCHIVE_LIMIT
+    });
+
+    let query = db
+      .selectFrom(TeamAuditTableName)
+      .select([
+        '_id',
+        'team_id',
+        'tmb_id',
+        'scope',
+        'timestamp',
+        'event',
+        'resources',
+        'metadata',
+        sql<string | null>`JSON_TYPE(\`resources\`)`.as('resources_json_type')
+      ])
+      .where('team_id', '=', normalizedTeamId)
+      .where('timestamp', '<', validCutoff);
+
+    if (validCursor !== undefined) {
+      query = query.where((eb) =>
+        eb.or([
+          eb('timestamp', '>', validCursor.timestamp),
+          eb.and([eb('timestamp', '=', validCursor.timestamp), eb('_id', '>', validCursor.id)])
+        ])
+      );
+    }
+
+    const rawRows = await query
+      .orderBy('timestamp', 'asc')
+      .orderBy('_id', 'asc')
+      .limit(safeLimit + 1)
+      .execute();
+
+    const hasMore = rawRows.length > safeLimit;
+    const pageRows = hasMore ? rawRows.slice(0, safeLimit) : rawRows;
+
+    let nextCursor: TeamAuditArchiveCursor | undefined;
+    if (hasMore && pageRows.length > 0) {
+      const tail = pageRows[pageRows.length - 1];
+      if (tail !== undefined) {
+        const parsedCursor = TeamAuditArchiveCursorSchema.safeParse({
+          timestamp: tail.timestamp,
+          id: tail._id
+        });
+        if (parsedCursor.success) {
+          nextCursor = parsedCursor.data;
+        }
+      }
+    }
+
+    return {
+      items: this.parseList(pageRows.map(toArchiveReadCandidate), TeamAuditArchiveReadSchema),
+      ...(nextCursor !== undefined ? { nextCursor } : {})
+    };
+  }
+
+  async deleteByTeamAndIds({
+    teamId,
+    ids,
+    tx
+  }: {
+    teamId: string;
+    ids: readonly string[];
+    tx?: DbSession;
+  }): Promise<number> {
+    const db = this.db(tx);
+    const normalizedTeamId = this.tryNormalizeId(teamId);
+    const uniqueIds = toUniqueEntityIds(ids);
+    if (normalizedTeamId === null || uniqueIds.length === 0) {
+      return 0;
+    }
+
+    let deletedCount = 0;
+    for (const chunk of this.chunkBatch(uniqueIds)) {
+      const result = await db
+        .deleteFrom(TeamAuditTableName)
+        .where('team_id', '=', normalizedTeamId)
+        .where('_id', 'in', [...chunk])
+        .executeTakeFirst();
+      deletedCount += Number(result.numDeletedRows ?? 0);
+    }
+    return deletedCount;
+  }
+}

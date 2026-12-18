@@ -1,3 +1,4 @@
+import { sql } from 'kysely';
 import type { Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -12,15 +13,18 @@ import {
   GetAgentSandboxOpsEventsResponseSchema,
   GetAgentSandboxOpsOverviewResponseSchema
 } from '@fastgpt/global/openapi/admin/ops/agentSandbox';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
-import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { getOceanBaseExecutor } from '@fastgpt/dal/db/oceanbase/base';
+import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
+import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
-  assertPhase1APureOceanBaseFailClosed,
   captureAndExplainMongoQuery,
   createContractBackends,
+  createMockOceanBaseKysely,
   createMongoTestHarness,
+  createOceanBaseTestHarness,
   getCurrentMongoServerTime,
   getMongoServerTime,
   type ContractBackendContext
@@ -36,10 +40,15 @@ import {
   opsEventMongoCollection,
   type OpsEventMongoDoc
 } from '../../../db/repos/opsEvent/mongo/schema';
+import {
+  OPS_EVENT_OCEANBASE_DDL,
+  OpsEventTableName,
+  type OpsEventsDatabase
+} from '../../../db/repos/opsEvent/oceanbase/table';
 
 const RETENTION_MS = OPS_EVENT_RETENTION_DAYS * 24 * 60 * 60 * 1000;
 
-describe('OpsEventRepository schema metadata, contract schemas & Phase 1A dialect guards', () => {
+describe('OpsEventRepository schema metadata, contract schemas & Phase 1B dialect guards', () => {
   afterEach(async () => {
     await closeDbRuntime();
   });
@@ -292,34 +301,62 @@ describe('OpsEventRepository schema metadata, contract schemas & Phase 1A dialec
     expect(detailWithoutInstance.recentEvents).toHaveLength(1);
   });
 
-  it('fails closed with DbConfigurationError under pure oceanbase dialect without fallbackMongo', async () => {
+  it('routes to OceanBase under oceanbase dialect and rejects foreign mongo DbSessions', async () => {
+    const { db, queries } = createMockOceanBaseKysely(async () => ({
+      rows: [],
+      numAffectedRows: BigInt(1)
+    }));
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => db
+    });
+
     const repo = injectRepo(OpsEventRepoToken);
     const now = new Date();
+    const res = await repo.listRecentByResource({ domain: 'sandbox', resourceId: 'app-1' });
+    expect(res).toEqual([]);
+    expect(queries.some((query) => query.sql.includes('`ops_events`'))).toBe(true);
 
-    await assertPhase1APureOceanBaseFailClosed({
-      invocations: [
-        () =>
-          repo.create({
-            data: {
-              domain: 'sandbox',
-              level: 'error',
-              operation: 'provision',
-              category: 'pod_ready_timeout',
-              message: 'Pod ready timeout'
-            }
-          }),
-        () => repo.countRecent({ domain: 'sandbox', since: now }),
-        () => repo.findPage({ domain: 'sandbox', since: now, offset: 0, pageSize: 20 }),
-        () => repo.listRecentByResource({ domain: 'sandbox', resourceId: 'app-1' })
-      ],
-      expectedMessagePattern: /OpsEventRepository/
+    const foreignMongoSession = createManagedDbSession({
+      dialect: 'mongo',
+      datasource: 'log',
+      nativeTx: { engine: 'mongo-mock' }
+    }).session;
+    await expect(
+      repo.countRecent({ domain: 'sandbox', since: now, tx: foreignMongoSession })
+    ).rejects.toThrow(/dialect mismatch/i);
+    await expect(
+      repo.findPage({
+        domain: 'sandbox',
+        since: now,
+        offset: 0,
+        pageSize: 20,
+        tx: foreignMongoSession
+      })
+    ).rejects.toThrow(/dialect mismatch/i);
+  });
+
+  it('registers both mongo and oceanbase backends when OceanBase DDL config is supplied', () => {
+    const backends = createContractBackends({
+      mongoCollections: [opsEventMongoCollection],
+      oceanBaseTables: [OpsEventTableName],
+      oceanBaseDdls: [OPS_EVENT_OCEANBASE_DDL],
+      env: {
+        FASTGPT_TEST_OCEANBASE_URI: 'mysql://root@127.0.0.1:2881/test',
+        FASTGPT_TEST_REQUIRED_OCEANBASE: '1'
+      }
     });
+
+    expect(backends.map((entry) => entry.name)).toEqual(['mongo', 'oceanbase']);
   });
 });
 
-describe('OpsEventRepository live contract (MongoDB)', () => {
+describe('OpsEventRepository live contract (MongoDB + OceanBase)', () => {
   const backends = createContractBackends({
-    mongoCollections: [opsEventMongoCollection]
+    mongoCollections: [opsEventMongoCollection],
+    oceanBaseTables: [OpsEventTableName],
+    oceanBaseDdls: [OPS_EVENT_OCEANBASE_DDL]
   });
 
   for (const backend of backends) {
@@ -343,6 +380,58 @@ describe('OpsEventRepository live contract (MongoDB)', () => {
         getDbRuntime('mongo').bindMongoModel<OpsEventMongoDoc, Model<OpsEventMongoDoc>>(
           opsEventMongoCollection
         );
+
+      const getObLogDb = () =>
+        getOceanBaseExecutor<OpsEventsDatabase>({
+          runtime: getDbRuntime('oceanbase'),
+          datasource: 'log'
+        });
+
+      const getDbServerNow = async (): Promise<Date> => {
+        if (backend.dialect === 'mongo') {
+          return getCurrentMongoServerTime(opsEventMongoCollection);
+        }
+        const row = await sql<{ now: Date }>`SELECT UTC_TIMESTAMP(3) AS \`now\``.execute(
+          getObLogDb()
+        );
+        return row.rows[0]!.now;
+      };
+
+      const insertRawEvent = async (doc: {
+        domain: string;
+        createdAt: Date;
+        expireAt: Date;
+        level: string;
+        operation: string;
+        category: string;
+        resourceId?: string;
+        teamId?: string;
+        userId?: string;
+        message: string;
+        detail?: Record<string, unknown>;
+      }) => {
+        await ctx.insertRawRow({
+          table: OpsEventCollectionName,
+          row:
+            backend.dialect === 'mongo'
+              ? { schemaVersion: 1, ...doc }
+              : {
+                  _id: createEntityId(),
+                  schema_version: 1,
+                  domain: doc.domain,
+                  created_at: doc.createdAt,
+                  expire_at: doc.expireAt,
+                  level: doc.level,
+                  operation: doc.operation,
+                  category: doc.category,
+                  resource_id: doc.resourceId ?? null,
+                  team_id: doc.teamId ?? null,
+                  user_id: doc.userId ?? null,
+                  message: doc.message,
+                  detail: doc.detail !== undefined ? JSON.stringify(doc.detail) : null
+                }
+        });
+      };
 
       const seedSandbox = (
         overrides: Partial<CreateOpsEventWriteInput> & {
@@ -420,7 +509,7 @@ describe('OpsEventRepository live contract (MongoDB)', () => {
       });
 
       it('counts recent events with domain isolation, rolling-upgrade unknown enums, and secondaryPreferred read preference', async () => {
-        const dbNow = await getCurrentMongoServerTime(opsEventMongoCollection);
+        const dbNow = await getDbServerNow();
         const since = new Date(dbNow.getTime() - 24 * 3600_000);
         const futureExpireAt = new Date(dbNow.getTime() + RETENTION_MS);
 
@@ -445,8 +534,7 @@ describe('OpsEventRepository live contract (MongoDB)', () => {
         });
 
         // 注入其他业务域文档，验证 countRecent 与 findPage 严格按 domain 物理隔离
-        await getMongoModel().collection.insertOne({
-          schemaVersion: 1,
+        await insertRawEvent({
           domain: 'other_domain',
           createdAt: new Date(dbNow.getTime() - 5_000),
           expireAt: futureExpireAt,
@@ -458,8 +546,7 @@ describe('OpsEventRepository live contract (MongoDB)', () => {
         });
 
         // 模拟滚动升级期间写入的未知分类与级别，验证计数与分页分类聚合平滑折叠而非抛错
-        await getMongoModel().collection.insertOne({
-          schemaVersion: 1,
+        await insertRawEvent({
           domain: 'sandbox',
           createdAt: new Date(dbNow.getTime() - 1_000),
           expireAt: futureExpireAt,
@@ -493,18 +580,19 @@ describe('OpsEventRepository live contract (MongoDB)', () => {
           { category: 'unknown', count: 1 }
         ]);
 
-        // 默认开启 useReadReplica: true
-        const countSpy = vi.spyOn(getMongoModel(), 'countDocuments');
-        await repo.countRecent({ domain: 'sandbox', since });
-        expect(countSpy).toHaveBeenCalledWith(
-          { domain: 'sandbox', createdAt: { $gte: since } },
-          expect.objectContaining({ readPreference: 'secondaryPreferred' })
-        );
-        countSpy.mockRestore();
+        if (backend.dialect === 'mongo') {
+          const countSpy = vi.spyOn(getMongoModel(), 'countDocuments');
+          await repo.countRecent({ domain: 'sandbox', since });
+          expect(countSpy).toHaveBeenCalledWith(
+            { domain: 'sandbox', createdAt: { $gte: since } },
+            expect.objectContaining({ readPreference: 'secondaryPreferred' })
+          );
+          countSpy.mockRestore();
+        }
       });
 
       it('paginates findPage with domain isolation, summaryByCategory excluding category, unknown parity, safe keyword matching, and same-ms stability', async () => {
-        const dbNow = await getCurrentMongoServerTime(opsEventMongoCollection);
+        const dbNow = await getDbServerNow();
         const since = new Date(dbNow.getTime() - 3600_000);
         const futureExpireAt = new Date(dbNow.getTime() + RETENTION_MS);
 
@@ -556,8 +644,7 @@ describe('OpsEventRepository live contract (MongoDB)', () => {
         });
 
         // 其他业务域同 teamId/resourceId/关键词事件不得串入 sandbox 域结果或分类计数
-        await getMongoModel().collection.insertOne({
-          schemaVersion: 1,
+        await insertRawEvent({
           domain: 'other_domain',
           createdAt: new Date(dbNow.getTime() - 15_000),
           expireAt: futureExpireAt,
@@ -651,8 +738,7 @@ describe('OpsEventRepository live contract (MongoDB)', () => {
           message: 'Literal unknown event',
           teamId: 'team-unknown-mix'
         });
-        await getMongoModel().collection.insertOne({
-          schemaVersion: 1,
+        await insertRawEvent({
           domain: 'sandbox',
           createdAt: new Date(dbNow.getTime() - 5_000),
           expireAt: futureExpireAt,
@@ -713,16 +799,16 @@ describe('OpsEventRepository live contract (MongoDB)', () => {
         expect(new Set(allIds).size).toBe(5);
         expect(allIds).toEqual([...allIds].sort((a, b) => (a < b ? 1 : a > b ? -1 : 0)));
 
-        // 事务内自动经 runMongoReadPair 串行执行，不触发 ClientSession 并发竞态
+        // 事务内自动经 runReadPair 串行执行，不触发会话并发竞态
         const txPage = await runInTransaction(
           (tx) => repo.findPage({ domain: 'sandbox', since, offset: 0, pageSize: 10, tx }),
-          { dialect: 'mongo', datasource: 'log' }
+          { dialect: backend.dialect, datasource: 'log' }
         );
         expect(txPage.total).toBeGreaterThanOrEqual(5);
       });
 
       it('lists recent events by resourceId with domain isolation, createdAt DESC + _id DESC order, and default limit 20', async () => {
-        const dbNow = await getCurrentMongoServerTime(opsEventMongoCollection);
+        const dbNow = await getDbServerNow();
         const futureExpireAt = new Date(dbNow.getTime() + RETENTION_MS);
 
         for (let i = 0; i < 25; i += 1) {
@@ -743,8 +829,7 @@ describe('OpsEventRepository live contract (MongoDB)', () => {
           message: 'other'
         });
         // 同 resourceId 但不同 domain 的事件必须隔离
-        await getMongoModel().collection.insertOne({
-          schemaVersion: 1,
+        await insertRawEvent({
           domain: 'other_domain',
           createdAt: new Date(dbNow.getTime() + 1_000),
           expireAt: futureExpireAt,
@@ -874,4 +959,121 @@ describe('OpsEventRepository separate log datasource & MongoDB IXSCAN explain ve
       await harness.close();
     }
   });
+
+  it('routes reads, writes, and transactions exclusively to logDb under OceanBase logMode=separate and rejects foreign sessions', async () => {
+    const uri = process.env.FASTGPT_TEST_OCEANBASE_URI;
+    if (uri === undefined || uri.trim().length === 0) {
+      if (process.env.FASTGPT_TEST_REQUIRED_OCEANBASE === '1') {
+        throw new Error(
+          'FASTGPT_TEST_REQUIRED_OCEANBASE=1 requires FASTGPT_TEST_OCEANBASE_URI for separate logMode test'
+        );
+      }
+      return;
+    }
+
+    const harness = await createOceanBaseTestHarness({
+      uri,
+      tables: [OpsEventTableName],
+      ddls: [],
+      logMode: 'separate'
+    });
+
+    try {
+      await sql.raw(OPS_EVENT_OCEANBASE_DDL).execute(harness.logDb);
+
+      const mainTablesRes = await sql<{ cnt: string }>`
+        SELECT COUNT(*) AS \`cnt\`
+        FROM information_schema.tables
+        WHERE table_schema = DATABASE()
+          AND table_name = ${OpsEventTableName}
+      `.execute(harness.db);
+      expect(Number(mainTablesRes.rows[0]?.cnt ?? 0)).toBe(0);
+
+      const repo = injectRepo(OpsEventRepoToken);
+      const now = new Date();
+      const created = await repo.create({
+        data: {
+          domain: 'sandbox',
+          createdAt: now,
+          level: 'error',
+          operation: 'provision',
+          category: 'pod_ready_timeout',
+          resourceId: 'ob-sep-res',
+          message: 'separate log write'
+        }
+      });
+      expect(created.resourceId).toBe('ob-sep-res');
+      expect(await repo.countRecent({ domain: 'sandbox', since: now })).toBe(1);
+
+      await runInTransaction(
+        async (logTx) => {
+          expect(logTx.datasource).toBe('log');
+          await repo.create({
+            data: {
+              domain: 'sandbox',
+              createdAt: now,
+              level: 'warn',
+              operation: 'runtime',
+              category: 'quota_exceeded',
+              resourceId: 'ob-sep-tx',
+              message: 'separate log tx commit'
+            },
+            tx: logTx
+          });
+        },
+        { dialect: 'oceanbase', datasource: 'log' }
+      );
+      expect(await repo.countRecent({ domain: 'sandbox', since: now })).toBe(2);
+
+      await expect(
+        runInTransaction(
+          async (logTx) => {
+            await repo.create({
+              data: {
+                domain: 'sandbox',
+                createdAt: now,
+                level: 'error',
+                operation: 'runtime',
+                category: 'volume_error',
+                resourceId: 'ob-sep-rb',
+                message: 'separate log tx rollback'
+              },
+              tx: logTx
+            });
+            throw new Error('simulated ob separate opsEvent rollback');
+          },
+          { dialect: 'oceanbase', datasource: 'log' }
+        )
+      ).rejects.toThrow('simulated ob separate opsEvent rollback');
+      expect(await repo.countRecent({ domain: 'sandbox', since: now })).toBe(2);
+
+      await runInTransaction(
+        async (mainTx) => {
+          expect(mainTx.datasource).toBe('main');
+          await expect(
+            repo.countRecent({ domain: 'sandbox', since: now, tx: mainTx })
+          ).rejects.toThrow(/datasource mismatch/i);
+          await expect(
+            repo.findPage({ domain: 'sandbox', since: now, offset: 0, pageSize: 10, tx: mainTx })
+          ).rejects.toThrow(/datasource mismatch/i);
+        },
+        { dialect: 'oceanbase', datasource: 'main' }
+      );
+
+      const foreignMongoSession = createManagedDbSession({
+        dialect: 'mongo',
+        datasource: 'log',
+        nativeTx: { engine: 'mongo-mock' }
+      }).session;
+      await expect(
+        repo.listRecentByResource({
+          domain: 'sandbox',
+          resourceId: 'ob-sep-res',
+          tx: foreignMongoSession
+        })
+      ).rejects.toThrow(/dialect mismatch/i);
+    } finally {
+      await harness.close();
+    }
+  }, 90_000);
 });

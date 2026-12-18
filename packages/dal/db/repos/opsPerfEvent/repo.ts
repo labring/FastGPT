@@ -1,11 +1,13 @@
 import { defineRepoToken } from '../../container';
-import type { OpsPerfEventRepository } from './repo.type';
 import { MongoOpsPerfEventRepository } from './mongo/repo';
+import { OceanBaseOpsPerfEventRepository } from './oceanbase/repo';
+import type { OpsPerfEventRepository } from './repo.type';
 
-/** OpsPerfEvent 仓储 DI Token（Phase 1A 仅提供 MongoDB 实现；未挂载伴生 Mongo 的纯 OceanBase 模式 fail-closed）。 */
+/** OpsPerfEvent 仓储 DI Token（支持 MongoDB / OceanBase 双引擎路由至 `log` 数据源）。 */
 export const OpsPerfEventRepoToken = defineRepoToken<OpsPerfEventRepository>(
   'OpsPerfEventRepository',
   {
-    mongo: (runtime) => new MongoOpsPerfEventRepository(runtime)
+    mongo: (runtime) => new MongoOpsPerfEventRepository(runtime),
+    oceanbase: (runtime) => new OceanBaseOpsPerfEventRepository(runtime)
   }
 );
