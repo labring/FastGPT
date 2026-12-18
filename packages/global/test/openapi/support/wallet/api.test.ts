@@ -507,7 +507,12 @@ describe('wallet OpenAPI contracts', () => {
       BillSchema.parse({ ...baseBill, metadata: { month: 1 } }).metadata.payWay
     ).toBeUndefined();
     expect(
-      BillSchema.parse({ ...baseBill, status: 'INVALID_STATUS', type: 'INVALID_TYPE', metadata: {} })
+      BillSchema.parse({
+        ...baseBill,
+        status: 'INVALID_STATUS',
+        type: 'INVALID_TYPE',
+        metadata: {}
+      })
     ).toMatchObject({
       status: UNKNOWN_ENUM_VALUE,
       type: UNKNOWN_ENUM_VALUE
@@ -653,6 +658,94 @@ describe('wallet OpenAPI contracts', () => {
 
     expect(GetPaysBodySchema.safeParse({ type: 'future_type' }).success).toBe(false);
     expect(GetPaysBodySchema.safeParse({ status: 'PROCESSING_V2' }).success).toBe(false);
+  });
+
+  it('maps null and empty paidAmount or month to undefined while accepting partial refundData and custom activitySource in GetPaysResponseSchema', () => {
+    const baseBill = {
+      _id: '68ee0bd23d17260b7829b137',
+      teamId: '68ee0bd23d17260b7829b138',
+      tmbId: '68ee0bd23d17260b7829b139',
+      createTime: '2026-01-01T00:00:00.000Z',
+      orderId: 'null-paid-order',
+      status: BillStatusEnum.SUCCESS,
+      type: BillTypeEnum.balance,
+      price: 100
+    };
+
+    expect(
+      BillSchema.parse({
+        ...baseBill,
+        paidAmount: null,
+        metadata: { payWay: BillPayWayEnum.wx, month: null }
+      })
+    ).toMatchObject({
+      paidAmount: undefined,
+      metadata: { payWay: BillPayWayEnum.wx, month: undefined }
+    });
+
+    expect(
+      BillSchema.parse({
+        ...baseBill,
+        paidAmount: '',
+        metadata: { payWay: BillPayWayEnum.wx, month: '' }
+      })
+    ).toMatchObject({
+      paidAmount: undefined,
+      metadata: { payWay: BillPayWayEnum.wx, month: undefined }
+    });
+
+    expect(
+      BillSchema.parse({
+        ...baseBill,
+        paidAmount: 0,
+        metadata: { payWay: BillPayWayEnum.wx, month: 0 }
+      })
+    ).toMatchObject({
+      paidAmount: 0,
+      metadata: { payWay: BillPayWayEnum.wx, month: 0 }
+    });
+
+    expect(
+      BillItemSchema.parse({
+        ...baseBill,
+        paidAmount: null,
+        refundData: null,
+        metadata: { payWay: BillPayWayEnum.wx, month: '' }
+      })
+    ).toMatchObject({
+      paidAmount: undefined,
+      refundData: undefined,
+      metadata: { payWay: BillPayWayEnum.wx, month: undefined }
+    });
+
+    const paysRes = GetPaysResponseSchema.parse({
+      list: [
+        {
+          ...baseBill,
+          username: 'legacy@example.com',
+          paidAmount: null,
+          refundData: { amount: 12 },
+          metadata: { activitySource: 'customPromo', month: null }
+        },
+        {
+          ...baseBill,
+          _id: '68ee0bd23d17260b7829b140',
+          orderId: 'str-paid-order',
+          username: 'legacy@example.com',
+          paidAmount: '12.5',
+          refundData: null,
+          metadata: { activitySource: null }
+        }
+      ],
+      total: 2
+    });
+    expect(paysRes.list[0].paidAmount).toBeUndefined();
+    expect(paysRes.list[0].refundData).toEqual({ amount: 12 });
+    expect(paysRes.list[0].metadata.activitySource).toBe('customPromo');
+    expect(paysRes.list[0].metadata.month).toBeUndefined();
+    expect(paysRes.list[1].paidAmount).toBe(12.5);
+    expect(paysRes.list[1].refundData).toBeUndefined();
+    expect(paysRes.list[1].metadata.activitySource).toBeUndefined();
   });
 
   it('groups wallet tags under auxiliary wallet', () => {
