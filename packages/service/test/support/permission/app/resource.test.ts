@@ -52,6 +52,7 @@ import {
   getAppResourcesOutsideTeam,
   getUnauthorizedAppResources
 } from '@fastgpt/service/support/permission/app/resource';
+import { resolveAppResourcesByPermission } from '@fastgpt/service/core/app/resource/service';
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -435,5 +436,150 @@ describe('getAppResourcesOutsideTeam entity ID case normalization', () => {
         resources: [upperAllowedModel, upperDeniedModel]
       })
     ).resolves.toEqual([upperAllowedModel]);
+  });
+
+  it('normalizes uppercase teamId across consecutive resolveAppResourcesByPermission saves and getAppResourcesOutsideTeam', async () => {
+    const owner = await getUser(`app-res-team-upper-owner-${getNanoid(6)}`);
+    const foreignOwner = await getUser(`app-res-team-upper-foreign-${getNanoid(6)}`);
+    const app = await insertAppDoc({
+      name: 'App consecutive save case test',
+      teamId: owner.teamId,
+      tmbId: owner.tmbId,
+      type: AppTypeEnum.simple
+    });
+
+    const teamModelId = '65f0000000000000000000cc';
+    const systemModelId = '65f0000000000000000000cd';
+    const foreignModelId = '65f0000000000000000000ce';
+    const handle = createModelHandle({
+      models: [
+        AIModelDataSchema.parse({
+          scope: 'team',
+          teamId: owner.teamId,
+          tmbId: owner.tmbId,
+          modelId: teamModelId,
+          model: 'team-consecutive-llm',
+          name: 'Team Consecutive LLM',
+          provider: 'OpenAI',
+          type: 'llm',
+          isActive: true,
+          config: { maxContext: 4096, maxResponse: 1024, quoteMaxToken: 1024 }
+        }),
+        AIModelDataSchema.parse({
+          scope: 'system',
+          modelId: systemModelId,
+          model: 'system-llm',
+          name: 'System LLM',
+          provider: 'OpenAI',
+          type: 'llm',
+          isActive: true,
+          config: { maxContext: 4096, maxResponse: 1024, quoteMaxToken: 1024 }
+        }),
+        AIModelDataSchema.parse({
+          scope: 'team',
+          teamId: foreignOwner.teamId,
+          tmbId: foreignOwner.tmbId,
+          modelId: foreignModelId,
+          model: 'foreign-team-llm',
+          name: 'Foreign Team LLM',
+          provider: 'OpenAI',
+          type: 'llm',
+          isActive: true,
+          config: { maxContext: 4096, maxResponse: 1024, quoteMaxToken: 1024 }
+        })
+      ],
+      configuredDefaultModelIds: {},
+      revision: 1,
+      version: 'team-upper-case-test'
+    });
+
+    mocks.getTmbInfoByTmbId.mockResolvedValue({
+      teamId: owner.teamId,
+      permission: { isOwner: false }
+    });
+    mocks.getTeamModelHandle.mockResolvedValue(handle);
+
+    const upperTeamId = owner.teamId.toUpperCase();
+    const upperTeamModel = { type: 'model' as const, id: teamModelId.toUpperCase() };
+    const upperSystemModel = { type: 'model' as const, id: systemModelId.toUpperCase() };
+    const upperForeignModel = { type: 'model' as const, id: foreignModelId.toUpperCase() };
+
+    await expect(
+      getAppResourcesOutsideTeam({
+        teamId: upperTeamId,
+        resources: [upperTeamModel, upperSystemModel]
+      })
+    ).resolves.toEqual([]);
+    expect(mocks.getTeamModelHandle).toHaveBeenCalledWith({ teamId: owner.teamId });
+
+    await expect(
+      getAppResourcesOutsideTeam({
+        teamId: upperTeamId,
+        modelHandle: handle,
+        resources: [upperTeamModel, upperSystemModel, upperForeignModel]
+      })
+    ).resolves.toEqual([{ resource: upperForeignModel, error: ERROR_ENUM.unAuthModel }]);
+
+    // 首次保存走新增校验，应保留原始大写 resource.id
+    const firstSaved = await resolveAppResourcesByPermission({
+      appId: String(app._id),
+      extracted: [upperTeamModel],
+      tmbId: owner.tmbId,
+      teamId: upperTeamId,
+      blockOnUnauthorized: false,
+      modelHandle: handle,
+      draftVersion: null
+    });
+    expect(firstSaved).toEqual([upperTeamModel]);
+
+    // 以首次返回值作为下次草稿基线，连续保存（放行模式与发布阻断模式）都不应被误剔除或误报 unAuthModel
+    await expect(
+      resolveAppResourcesByPermission({
+        appId: String(app._id),
+        extracted: [upperTeamModel],
+        tmbId: owner.tmbId,
+        teamId: upperTeamId,
+        blockOnUnauthorized: false,
+        modelHandle: handle,
+        draftVersion: { appId: String(app._id), nodes: [], resources: firstSaved }
+      })
+    ).resolves.toEqual([upperTeamModel]);
+
+    await expect(
+      resolveAppResourcesByPermission({
+        appId: String(app._id),
+        extracted: [upperTeamModel],
+        tmbId: owner.tmbId,
+        teamId: upperTeamId,
+        blockOnUnauthorized: true,
+        modelHandle: handle,
+        draftVersion: { appId: String(app._id), nodes: [], resources: firstSaved }
+      })
+    ).resolves.toEqual([upperTeamModel]);
+
+    // 异团队模型即使存在于草稿基线中，也应在放行模式被剔除、阻断模式拒绝并保留原键
+    await expect(
+      resolveAppResourcesByPermission({
+        appId: String(app._id),
+        extracted: [upperForeignModel],
+        tmbId: owner.tmbId,
+        teamId: upperTeamId,
+        blockOnUnauthorized: false,
+        modelHandle: handle,
+        draftVersion: { appId: String(app._id), nodes: [], resources: [upperForeignModel] }
+      })
+    ).resolves.toEqual([]);
+
+    await expect(
+      resolveAppResourcesByPermission({
+        appId: String(app._id),
+        extracted: [upperForeignModel],
+        tmbId: owner.tmbId,
+        teamId: upperTeamId,
+        blockOnUnauthorized: true,
+        modelHandle: handle,
+        draftVersion: { appId: String(app._id), nodes: [], resources: [upperForeignModel] }
+      })
+    ).rejects.toBe(ERROR_ENUM.unAuthModel);
   });
 });

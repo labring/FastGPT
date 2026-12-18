@@ -84,6 +84,7 @@ export const getAppResourcesOutsideTeam = async ({
   modelHandle?: ModelHandle;
   tx?: DbSession;
 }): Promise<UnauthorizedAppResource[]> => {
+  const normalizedTeamId = normalizeEntityId(String(teamId));
   const normalized = mergeAppResources(resources);
   const getIds = (types: AppResource['type'][]) =>
     normalized
@@ -95,14 +96,14 @@ export const getAppResourcesOutsideTeam = async ({
   // 保存和发布会传入事务 tx，同一事务内的数据库查询必须依次执行。
   const allowedAppIds = appIds.length
     ? await injectRepo(AppRepoToken).findActiveIdsByTeamAndIds({
-        teamId: String(teamId),
+        teamId: normalizedTeamId,
         ids: appIds,
         tx
       })
     : [];
   const allowedDatasetIds = datasetIds.length
     ? await injectRepo(DatasetRepoToken).findActiveIdsByTeamAndIds({
-        teamId: String(teamId),
+        teamId: normalizedTeamId,
         ids: datasetIds,
         tx
       })
@@ -110,13 +111,13 @@ export const getAppResourcesOutsideTeam = async ({
   const activeSkillIds = skillIds.length
     ? await injectRepo(AgentSkillRepoToken).findActiveIdsByIds({
         ids: skillIds,
-        teamId,
+        teamId: normalizedTeamId,
         allowSystem: true,
         tx
       })
     : [];
   const handle = normalized.some(({ type }) => type === 'model')
-    ? (modelHandle ?? (await getTeamModelHandle({ teamId })))
+    ? (modelHandle ?? (await getTeamModelHandle({ teamId: normalizedTeamId })))
     : undefined;
   const allowedApps = new Set(allowedAppIds.map(normalizeEntityId));
   const allowedDatasets = new Set(allowedDatasetIds.map(normalizeEntityId));
@@ -124,7 +125,10 @@ export const getAppResourcesOutsideTeam = async ({
   const allowedModels = new Set(
     handle
       ?.getAllModels()
-      .filter((model) => !isTeamModel(model) || String(model.teamId) === teamId)
+      .filter(
+        (model) =>
+          !isTeamModel(model) || normalizeEntityId(String(model.teamId)) === normalizedTeamId
+      )
       .map(({ modelId }) => normalizeEntityId(modelId))
   );
 
@@ -240,7 +244,7 @@ export const getUnauthorizedAppResources = async ({
             isRoot,
             ...(tmbInfo ? { tmbInfo } : {})
           });
-          if (String(authorized.app.teamId) !== getExpectedTeamId(tmbInfo)) {
+          if (normalizeEntityId(String(authorized.app.teamId)) !== getExpectedTeamId(tmbInfo)) {
             throw AppErrEnum.unAuthApp;
           }
           return;
@@ -257,7 +261,7 @@ export const getUnauthorizedAppResources = async ({
             isRoot,
             ...(tmbInfo ? { tmbInfo } : {})
           });
-          if (String(authorized.dataset.teamId) !== getExpectedTeamId(tmbInfo)) {
+          if (normalizeEntityId(String(authorized.dataset.teamId)) !== getExpectedTeamId(tmbInfo)) {
             throw DatasetErrEnum.unAuthDataset;
           }
           return;
@@ -279,7 +283,7 @@ export const getUnauthorizedAppResources = async ({
           }
           if (
             authorized.skill.source !== AgentSkillSourceEnum.system &&
-            String(authorized.skill.teamId) !== getExpectedTeamId(tmbInfo)
+            normalizeEntityId(String(authorized.skill.teamId)) !== getExpectedTeamId(tmbInfo)
           ) {
             throw SkillErrEnum.unAuthSkill;
           }
