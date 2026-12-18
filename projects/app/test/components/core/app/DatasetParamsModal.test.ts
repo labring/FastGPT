@@ -470,4 +470,31 @@ describe('DatasetParamsModal', () => {
       } as DatasetParamsModalFormType)
     ).toMatchObject({ rerankCandidateNum: 20 });
   });
+
+  it('shows automatic rerank description for multi-embedding non-fullText mode when rerank switch is off', () => {
+    const autoHtml = renderToStaticMarkup(
+      React.createElement(DatasetParamsModal, {
+        searchMode: DatasetSearchModeEnum.embedding,
+        usingReRank: false,
+        hasMultiEmbeddingModels: true,
+        onClose: vi.fn(),
+        onSuccess: vi.fn()
+      })
+    );
+    expect(autoHtml).toContain('common:core.dataset.search.auto_rerank_label');
+    expect(autoHtml).toContain('common:core.dataset.search.multi_embedding_auto_rerank_desc');
+
+    const fullTextHtml = renderToStaticMarkup(
+      React.createElement(DatasetParamsModal, {
+        searchMode: DatasetSearchModeEnum.fullTextRecall,
+        usingReRank: false,
+        hasMultiEmbeddingModels: true,
+        onClose: vi.fn(),
+        onSuccess: vi.fn()
+      })
+    );
+    expect(fullTextHtml).not.toContain(
+      'common:core.dataset.search.multi_embedding_auto_rerank_desc'
+    );
+  });
 });

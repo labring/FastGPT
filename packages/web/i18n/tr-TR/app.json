@@ -141,7 +141,6 @@
   "custom_plugin_user_guide_label": "Kullanım talimatları",
   "custom_plugin_user_guide_placeholder": "Markdown söz dizimi kullan",
   "dataset": "Veri kümesi",
-  "dataset.Select_dataset_model_tip": "Yalnızca aynı embedding modelini kullanan veri kümeleri seçilebilir",
   "dataset.Missing_index_model": "Embedding modeli eksik",
   "dataset.Missing_index_model_select_tip": "Bu veri kümesinin embedding modeli eksik, seçilemez",
   "dataset.Configure_index_model_first": "Önce embedding modelini yapılandır",

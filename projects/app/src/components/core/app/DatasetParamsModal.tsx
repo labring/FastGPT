@@ -103,6 +103,7 @@ const DatasetParamsModal = ({
   showTagFilter = false,
   canSwitchTagFilterMode = false,
   datasetIds,
+  hasMultiEmbeddingModels = false,
   tagFilterReferenceList = [],
   maxTokens,
   appId,
@@ -112,6 +113,7 @@ const DatasetParamsModal = ({
   showTagFilter?: boolean;
   canSwitchTagFilterMode?: boolean;
   datasetIds?: string[];
+  hasMultiEmbeddingModels?: boolean;
   tagFilterReferenceList?: TagFilterReferenceList;
   maxTokens?: number; // limit max tokens
   appId?: string;
@@ -166,12 +168,18 @@ const DatasetParamsModal = ({
     [tagFilterReferenceList]
   );
 
+  const isAutoReRank =
+    !usingReRankWatch &&
+    hasMultiEmbeddingModels &&
+    searchModeWatch !== DatasetSearchModeEnum.fullTextRecall;
+
   const showSimilarity = useMemo(() => {
     if (similarity === undefined) return false;
     if (usingReRankWatch) return true;
-    if (searchModeWatch === DatasetSearchModeEnum.embedding) return true;
+    if (searchModeWatch === DatasetSearchModeEnum.embedding && !hasMultiEmbeddingModels)
+      return true;
     return false;
-  }, [searchModeWatch, similarity, usingReRankWatch]);
+  }, [hasMultiEmbeddingModels, searchModeWatch, similarity, usingReRankWatch]);
 
   const showReRank = usingReRank !== undefined;
 
@@ -329,28 +337,59 @@ const DatasetParamsModal = ({
                     {t('common:core.ai.Not deploy rerank model')}
                   </Box>
                 ) : (
-                  <Switch
-                    {...register('usingReRank')}
-                    onChange={async (event) => {
-                      const enabled = event.target.checked;
-                      const wasEnabled = getValues('usingReRank');
-                      setValue('usingReRank', enabled, { shouldDirty: true });
-                      // 只在关闭→开启的用户操作中初始化，打开弹窗和目录更新均不改模型值。
-                      if (!enabled || wasEnabled) return;
-                      const currentModelId = getValues('rerankModelId');
-                      if (!isEmptyModelValue(currentModelId ?? rerankModel)) return;
-                      const model = await getModelDefault({ modelType: ModelTypeEnum.rerank });
-                      if (
-                        model &&
-                        getValues('usingReRank') &&
-                        getValues('rerankModelId') === currentModelId
-                      ) {
-                        setValue('rerankModelId', model.modelId, { shouldDirty: true });
-                      }
-                    }}
-                  />
+                  <HStack spacing={2} alignItems={'center'}>
+                    {isAutoReRank && (
+                      <Box
+                        px={2}
+                        py={0.5}
+                        borderRadius={'sm'}
+                        bg={'primary.50'}
+                        color={'primary.600'}
+                        fontSize={'xs'}
+                        fontWeight={'medium'}
+                      >
+                        {t('common:core.dataset.search.auto_rerank_label')}
+                      </Box>
+                    )}
+                    <Switch
+                      {...register('usingReRank')}
+                      onChange={async (event) => {
+                        const enabled = event.target.checked;
+                        const wasEnabled = getValues('usingReRank');
+                        setValue('usingReRank', enabled, { shouldDirty: true });
+                        // 只在关闭→开启的用户操作中初始化，打开弹窗和目录更新均不改模型值。
+                        if (!enabled || wasEnabled) return;
+                        const currentModelId = getValues('rerankModelId');
+                        if (!isEmptyModelValue(currentModelId ?? rerankModel)) return;
+                        const model = await getModelDefault({ modelType: ModelTypeEnum.rerank });
+                        if (
+                          model &&
+                          getValues('usingReRank') &&
+                          getValues('rerankModelId') === currentModelId
+                        ) {
+                          setValue('rerankModelId', model.modelId, { shouldDirty: true });
+                        }
+                      }}
+                    />
+                  </HStack>
                 )}
               </HStack>
+              {isAutoReRank && (
+                <Flex
+                  mt={2}
+                  px={3}
+                  py={2}
+                  borderRadius={'md'}
+                  bg={'primary.50'}
+                  color={'primary.600'}
+                  fontSize={'xs'}
+                  alignItems={'flex-start'}
+                  gap={1.5}
+                >
+                  <MyIcon name={'common/info'} w={3.5} mt={0.5} flexShrink={0} />
+                  <Box>{t('common:core.dataset.search.multi_embedding_auto_rerank_desc')}</Box>
+                </Flex>
+              )}
               {usingReRankWatch && (
                 <>
                   <HStack mt={3}>

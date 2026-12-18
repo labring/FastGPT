@@ -11,6 +11,7 @@ import { NodeInputKeyEnum, WorkflowIOValueTypeEnum } from '@fastgpt/global/core/
 import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { getSelectedInputRenderType } from '@fastgpt/global/common/workflow/reference';
 import type { DatasetTagFilterRawValue } from '@fastgpt/global/core/dataset/search/tagFilter';
+import { hasMultipleDatasetEmbeddingModels } from '@fastgpt/global/core/dataset/search/utils';
 import { AppContext } from '@/pageComponents/app/detail/context';
 import type { DatasetParamsModalFormType } from '@/components/core/app/DatasetParamsModal';
 import DatasetCard from '@/components/core/app/DatasetCard';
@@ -60,6 +61,7 @@ export const SelectDatasetRender = React.memo(function SelectDatasetRender({
     if (Array.isArray(currentInput?.value)) return currentInput.value as SelectedDatasetType[];
     return [] as SelectedDatasetType[];
   }, [currentInput?.value]);
+  const datasetSearchMode = useMemo(() => getDatasetSearchParams(inputs).searchMode, [inputs]);
 
   const updateDatasets = useCallback(
     (nextDatasets: SelectedDatasetType[]) => {
@@ -118,6 +120,7 @@ export const SelectDatasetRender = React.memo(function SelectDatasetRender({
             vectorModel: dataset.vectorModel,
             error: dataset.error
           }))}
+          searchMode={datasetSearchMode}
           onChange={updateDatasets}
           onClose={onCloseDatasetSelect}
         />
@@ -152,6 +155,13 @@ export const SwitchAuthTmb = React.memo(function SwitchAuthTmb({
 
   const hasInlineDatasetParams = useMemo(() => hasInlineDatasetParamsInput(inputs), [inputs]);
   const datasetIds = useMemo(() => getStaticDatasetIds(item), [item]);
+  const hasMultiEmbeddingModels = useMemo(
+    () =>
+      Array.isArray(item.value)
+        ? hasMultipleDatasetEmbeddingModels(item.value as SelectedDatasetType[])
+        : false,
+    [item.value]
+  );
   const datasetParams = useMemo(() => getDatasetSearchParams(inputs), [inputs]);
 
   // 参数编辑、权限开关和失效标签清理共用一次 Runtime 记录级提交。
@@ -230,6 +240,7 @@ export const SwitchAuthTmb = React.memo(function SwitchAuthTmb({
           showTagFilter={!!feConfigs?.isPlus}
           canSwitchTagFilterMode
           datasetIds={datasetIds}
+          hasMultiEmbeddingModels={hasMultiEmbeddingModels}
           tagFilterReferenceList={referenceList}
           onClose={onCloseDatasetParams}
           onSuccess={onChangeDatasetParams}
