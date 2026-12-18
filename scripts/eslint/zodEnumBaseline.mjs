@@ -26,15 +26,7 @@ export const legacyZodEnumFiles = [
   'packages/global/core/plugin/tool/type.ts',
   'packages/global/core/plugin/type.ts',
   'packages/global/core/workflow/builder/type.ts',
-  'packages/global/core/workflow/editor/issueCode.ts',
-  'packages/global/core/workflow/migration/legacy/schema.ts',
-  'packages/global/core/workflow/migration/schema.ts',
   'packages/global/core/workflow/runtime/type.ts',
-  'packages/global/core/workflow/template/system/aiChat/type.ts',
-  'packages/global/core/workflow/template/type.ts',
-  'packages/global/core/workflow/type/edge.ts',
-  'packages/global/core/workflow/type/io.ts',
-  'packages/global/core/workflow/type/node.ts',
   'packages/global/openapi/admin/wallet/coupon/api.ts',
   'packages/global/openapi/core/ai/api.ts',
   'packages/global/openapi/core/ai/model/api.ts',
@@ -56,6 +48,5 @@ export const legacyZodEnumFiles = [
   'packages/global/openapi/support/wallet/discountCoupon/api.ts',
   'packages/global/support/wallet/usage/filter.ts',
   'packages/service/core/ai/embedding/index.ts',
-  'packages/service/core/workflow/dispatch/ai/agent/type.ts',
-  'packages/workflow-core/src/domain/diagnostic.ts'
+  'packages/service/core/workflow/dispatch/ai/agent/type.ts'
 ];

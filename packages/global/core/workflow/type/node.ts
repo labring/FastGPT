@@ -12,8 +12,19 @@ import { PluginStatusSchema, PluginTextSchema } from '../../plugin/type';
 import { SourceMemberSchema } from '../../../support/user/type';
 import z from 'zod';
 import { BoolSchema, NumSchema } from '../../../common/zod';
+import { strictEnum } from '../../../common/zod/enum';
 import { WorkflowIssueCodeSchema } from '../editor/issueCode';
 import { LanguageSchema } from '../../../common/i18n/type';
+
+/** 工作流节点类型写契约（历史非法或已废弃节点类型由上游 migration/legacy/structure 降级为 emptyNode 后进入）。 */
+export const FlowNodeTypeWriteSchema = strictEnum(FlowNodeTypeEnum, {
+  reason: '工作流节点类型规范契约强校验，拒绝未登记节点类型写入或进入执行边界'
+});
+
+/** 工作流诊断码强校验写契约（对外稳定协议枚举，供诊断核心与编辑器检查共用）。 */
+export const WorkflowDiagnosticCodeWriteSchema = strictEnum(WorkflowDiagnosticCodeEnum, {
+  reason: '工作流诊断码为对外稳定协议枚举，拒绝未登记诊断码'
+});
 
 export const McpToolSetRuntimeConfigSchema = z.object({
   url: z.string().meta({
@@ -255,12 +266,14 @@ export const ToolDataSchema = z.object({
 
 export const FlowNodeCommonTypeSchema = z.object({
   parentNodeId: z.string().optional(),
-  flowNodeType: z.enum(FlowNodeTypeEnum), // render node card
+  flowNodeType: FlowNodeTypeWriteSchema, // render node card
   abandon: BoolSchema.optional(), // abandon node
 
   avatar: z.string().optional(), // avatar
   avatarLinear: z.string().optional(), // avatar linear
-  colorSchema: z.enum(NodeColorSchemaEnum).optional(), // color schema
+  colorSchema: strictEnum(NodeColorSchemaEnum, {
+    reason: '工作流节点配色规范契约强校验；历史非法配色由上游 migration/legacy/structure 清理后进入'
+  }).optional(), // color schema
   name: z.string(), // name
   intro: z.string().optional(), // template list intro
   showStatus: BoolSchema.optional(), // chatting response step status
@@ -361,7 +374,7 @@ export type NodeTemplateContextPredicate = (ctx: NodeTemplateContext | null) => 
 export const NodeTemplateListItemTypeSchema = z.object({
   id: z.string(), // 系统节点-系统节点的 id， 系统插件-插件的 id，团队应用的 id
   source: z.string().optional(), // 系统插件运行来源，例如 debug source
-  flowNodeType: z.enum(FlowNodeTypeEnum), // render node card
+  flowNodeType: FlowNodeTypeWriteSchema, // render node card
   parentId: ParentIdSchema.optional(),
   isFolder: BoolSchema.optional(),
   templateType: z.string().optional(),
@@ -399,7 +412,9 @@ export const NodeTemplateListTypeSchema = z.array(
 );
 export type NodeTemplateListType = z.infer<typeof NodeTemplateListTypeSchema>;
 
-export const WorkflowCheckIssueLevelSchema = z.enum(['error', 'warning']);
+export const WorkflowCheckIssueLevelSchema = strictEnum(['error', 'warning'] as const, {
+  reason: '工作流检查问题与诊断严重级别协议强校验，拒绝未登记级别'
+});
 export type WorkflowCheckIssueLevel = z.infer<typeof WorkflowCheckIssueLevelSchema>;
 
 /**
@@ -409,12 +424,14 @@ export type WorkflowCheckIssueLevel = z.infer<typeof WorkflowCheckIssueLevelSche
 export const WorkflowCheckIssueSchema = z.object({
   nodeId: z.string(),
   nodeName: z.string().optional(),
-  nodeType: z.enum(FlowNodeTypeEnum).optional(),
+  nodeType: FlowNodeTypeWriteSchema.optional(),
   level: WorkflowCheckIssueLevelSchema,
   code: z.union([
     WorkflowIssueCodeSchema,
-    z.enum(WorkflowDiagnosticCodeEnum),
-    z.enum(WorkflowCheckIssueCodeEnum)
+    WorkflowDiagnosticCodeWriteSchema,
+    strictEnum(WorkflowCheckIssueCodeEnum, {
+      reason: '工作流编辑器检查问题码为稳定展示协议枚举，拒绝未登记问题码'
+    })
   ]),
   message: z.string().optional(),
   inputKey: z.string().optional(),
@@ -430,7 +447,9 @@ export const FlowNodeItemSchema = FlowNodeTemplateTypeSchema.extend({
   searchedText: z.string().optional(),
   debugResult: z
     .object({
-      status: z.enum(['running', 'success', 'skipped', 'failed']),
+      status: strictEnum(['running', 'success', 'skipped', 'failed'] as const, {
+        reason: '工作流节点单步调试状态机协议强校验，仅允许已定义运行与终态'
+      }),
       message: z.string().optional(),
       showResult: BoolSchema.optional(),
       response: z.any().optional(),

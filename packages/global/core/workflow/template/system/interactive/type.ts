@@ -1,8 +1,12 @@
 import { WorkflowBuilderPreviewInteractiveSchema } from '../../../builder/type';
+import { WorkflowTimeGranularityValues } from '../../../constants';
 import { FlowNodeInputTypeEnum } from '../../../../../core/workflow/node/constant';
-import { WorkflowIOValueTypeEnum } from '../../../../../core/workflow/constants';
 import { AppFileSelectConfigTypeSchema } from '../../../../app/type/config.schema';
-import { ReferenceArrayValueTypeSchema } from '../../../type/io';
+import {
+  FlowNodeInputTypeWriteSchema,
+  ReferenceArrayValueTypeSchema,
+  WorkflowIOValueTypeWriteSchema
+} from '../../../type/io';
 import z from 'zod';
 import {
   optionalFallbackEnum,
@@ -46,9 +50,7 @@ export type UserSelectInteractive = z.infer<typeof UserSelectInteractiveSchema>;
 export const UserInputFormItemSchema = AppFileSelectConfigTypeSchema.omit({
   customPdfParse: true
 }).extend({
-  type: strictEnum(FlowNodeInputTypeEnum, {
-    reason: 'Interactive user input form control type discriminator'
-  }),
+  type: FlowNodeInputTypeWriteSchema,
   key: z.string(),
   label: z.string(),
   value: z
@@ -63,7 +65,7 @@ export const UserInputFormItemSchema = AppFileSelectConfigTypeSchema.omit({
   required: z.boolean(),
 
   // timePointSelect & timeRangeSelect
-  timeGranularity: optionalFallbackEnum(['day', 'hour', 'minute', 'second']),
+  timeGranularity: optionalFallbackEnum(WorkflowTimeGranularityValues),
   timeRangeStart: z.string().optional(),
   timeRangeEnd: z.string().optional(),
 
@@ -80,9 +82,7 @@ export type UserInputFormItemType = z.infer<typeof UserInputFormItemSchema>;
 
 /** 画布表单输入节点编辑器配置项（在运行时展示项基础上扩展输出端口类型与动态选项引用配置）。 */
 export const FormInputConfigItemSchema = UserInputFormItemSchema.extend({
-  valueType: strictEnum(WorkflowIOValueTypeEnum, {
-    reason: 'Workflow editor form input output port valueType contract'
-  }),
+  valueType: WorkflowIOValueTypeWriteSchema,
   listInputType: strictEnum([FlowNodeInputTypeEnum.input, FlowNodeInputTypeEnum.reference], {
     reason: 'Workflow editor form option source mode'
   })
