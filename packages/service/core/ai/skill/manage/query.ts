@@ -55,7 +55,7 @@ export async function canModifySkill(skillId: string, tmbId: string): Promise<bo
     return false;
   }
 
-  if (skill.source === AgentSkillSourceEnum.system) {
+  if (skill.source !== AgentSkillSourceEnum.personal) {
     return false;
   }
 

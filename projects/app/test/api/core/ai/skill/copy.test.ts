@@ -216,18 +216,17 @@ describe('skill/copy', () => {
 
     const order: string[] = [];
     const baseAvatarSource = getS3AvatarSource();
-    const copyAvatarSpy = vi.fn().mockImplementation(async () => {
+    const copyAvatarSpy = vi.spyOn(baseAvatarSource, 'copyAvatar').mockImplementation(async () => {
       order.push('copyAvatar');
       return copiedS3Avatar;
     });
-    const refreshAvatarSpy = vi.fn().mockImplementation(async () => {
-      order.push('refreshAvatar');
-    });
-    vi.mocked(getS3AvatarSource).mockImplementation(() => ({
-      ...baseAvatarSource,
-      copyAvatar: copyAvatarSpy,
-      refreshAvatar: refreshAvatarSpy
-    }));
+    const refreshAvatarSpy = vi
+      .spyOn(baseAvatarSource, 'refreshAvatar')
+      .mockImplementation(async () => {
+        order.push('refreshAvatar');
+      });
+    const prevAvatarSourceImpl = vi.mocked(getS3AvatarSource).getMockImplementation();
+    vi.mocked(getS3AvatarSource).mockReturnValue(baseAvatarSource);
     const origRunInTransaction = dalTransaction.runInTransaction;
     const txSpy = vi
       .spyOn(dalTransaction, 'runInTransaction')
@@ -251,7 +250,13 @@ describe('skill/copy', () => {
       expect(refreshAvatarSpy).toHaveBeenCalledWith(copiedS3Avatar, undefined, expect.anything());
     } finally {
       txSpy.mockRestore();
-      vi.mocked(getS3AvatarSource).mockImplementation(() => baseAvatarSource);
+      copyAvatarSpy.mockRestore();
+      refreshAvatarSpy.mockRestore();
+      if (prevAvatarSourceImpl) {
+        vi.mocked(getS3AvatarSource).mockImplementation(prevAvatarSourceImpl);
+      } else {
+        vi.mocked(getS3AvatarSource).mockImplementation(() => baseAvatarSource);
+      }
     }
   });
 
@@ -289,6 +294,42 @@ describe('skill/copy', () => {
     } finally {
       createSkillSpy.mockRestore();
       txSpy.mockRestore();
+    }
+  });
+
+  it('rejects copy fail-closed when source skill has unknown type or unknown category', async () => {
+    const owner = await getUser(`skill-copy-unknown-enum-${getNanoid(6)}`);
+    const unknownTypeSkillId = await createSourceSkill({
+      owner,
+      name: 'Unknown Type Source'
+    });
+    const unknownCategorySkillId = await createSourceSkill({
+      owner,
+      name: 'Unknown Category Source'
+    });
+    const collection = connectionMongo.connection.db!.collection('agent_skills');
+    await collection.updateOne(
+      { _id: new Types.ObjectId(unknownTypeSkillId) },
+      { $set: { type: 'future_node_type' } }
+    );
+    await collection.updateOne(
+      { _id: new Types.ObjectId(unknownCategorySkillId) },
+      { $set: { category: ['coding', 'future_category'] } }
+    );
+
+    const createSkillSpy = vi.spyOn(skillManage, 'createSkill');
+    try {
+      const unknownTypeRes = await callCopy(owner, unknownTypeSkillId);
+      expect(unknownTypeRes.code).not.toBe(200);
+      expect(unknownTypeRes.error).toBe(SkillErrEnum.invalidConfig);
+
+      const unknownCategoryRes = await callCopy(owner, unknownCategorySkillId);
+      expect(unknownCategoryRes.code).not.toBe(200);
+      expect(unknownCategoryRes.error).toBe(SkillErrEnum.invalidCategory);
+
+      expect(createSkillSpy).not.toHaveBeenCalled();
+    } finally {
+      createSkillSpy.mockRestore();
     }
   });
 });

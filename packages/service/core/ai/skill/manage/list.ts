@@ -252,6 +252,10 @@ export const listReadableAgentSkills = async (params: ListReadableAgentSkillsPar
           if (skill.source === AgentSkillSourceEnum.system) {
             return new SkillPermission({ role: 0b100 });
           }
+          // Fail-closed: 未知跨版本来源禁止落入个人技能授权并获得 teamPer.isOwner / 创建者权限。
+          if (skill.source !== AgentSkillSourceEnum.personal) {
+            return new SkillPermission({ role: NullRoleVal });
+          }
           const tmbRole = resourceClbs.find(
             (item) => String(item.tmbId) === String(tmbId)
           )?.permission;
@@ -382,7 +386,7 @@ export const listReadableAgentSkills = async (params: ListReadableAgentSkillsPar
       : await countTeamAppsByPublishedResourceGroups({
           teamId,
           resourceGroups: pagedSkills
-            .filter((skill) => skill.type !== AgentSkillTypeEnum.folder)
+            .filter((skill) => skill.type === AgentSkillTypeEnum.skill)
             .map((skill) => ({
               id: skill._id,
               isOwner: skill.permission.isOwner,

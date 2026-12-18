@@ -5,6 +5,7 @@
  */
 import type { OpenSandboxClient } from '../../../infrastructure/opensandbox/opensandbox';
 import { shellQuote } from '@fastgpt/global/common/string/utils';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import type { AgentSkillDTO } from '@fastgpt/dal/db/repos/agentSkill/repo.type';
 import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
@@ -202,6 +203,14 @@ export const injectAgentSkillFilesToSandbox = async ({
   }
 
   const deployableSkills = skills.flatMap((skill) => {
+    // Fail-closed: 未知跨版本来源禁止部署到运行态沙箱，避免绕过系统/团队隔离边界。
+    if (skill.source === UNKNOWN_ENUM_VALUE) {
+      logger.warn('[Agent Skills] Skipping skill with unknown source during sandbox deployment', {
+        skillId: String(skill._id)
+      });
+      return [];
+    }
+
     const version = versionMap.get(String(skill._id));
     if (!version?.storageKey) return [];
 
@@ -210,7 +219,10 @@ export const injectAgentSkillFilesToSandbox = async ({
 
     return [
       {
-        skill,
+        skill: {
+          ...skill,
+          source: skill.source
+        },
         version,
         versionId,
         targetDir

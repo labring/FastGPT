@@ -235,13 +235,19 @@ const List = ({
       updateTime: skill.updateTime
     });
     const isFolder = skill.type === AgentSkillTypeEnum.folder;
+    const isSkill = skill.type === AgentSkillTypeEnum.skill;
+    const isRecognizedType = isFolder || isSkill;
     const isNavigableItem = skill.folderAccessMode === 'navigate';
     const isPersonal = skill.source === AgentSkillSourceEnum.personal;
     const isSkillReady =
       isFolder ||
-      (skill.creationStatus === AgentSkillCreationStatusEnum.ready && !!skill.currentVersionId);
-    const isSkillCreating = skill.creationStatus === AgentSkillCreationStatusEnum.creating;
-    const isSkillCreateFailed = skill.creationStatus === AgentSkillCreationStatusEnum.failed;
+      (isSkill &&
+        skill.creationStatus === AgentSkillCreationStatusEnum.ready &&
+        !!skill.currentVersionId);
+    const isSkillCreating =
+      isSkill && skill.creationStatus === AgentSkillCreationStatusEnum.creating;
+    const isSkillCreateFailed =
+      isSkill && skill.creationStatus === AgentSkillCreationStatusEnum.failed;
     const menuList = [
       ...(isFolder || isSkillReady
         ? [
@@ -284,7 +290,7 @@ const List = ({
                   : [])
               ]
             },
-            ...(!isFolder && skill.permission?.hasWritePer
+            ...(isSkill && skill.permission?.hasWritePer
               ? [
                   {
                     children: [
@@ -303,7 +309,7 @@ const List = ({
               : [])
           ]
         : []),
-      ...(skill.permission?.isOwner
+      ...(isRecognizedType && skill.permission?.isOwner
         ? [
             {
               children: [
@@ -314,7 +320,7 @@ const List = ({
                   onClick: () =>
                     openConfirmDelete({
                       customContent:
-                        !isFolder && skill.appCount !== undefined && skill.appCount > 0 ? (
+                        isSkill && skill.appCount !== undefined && skill.appCount > 0 ? (
                           <Trans
                             i18nKey={i18nT('skill:confirm_delete_with_refs')}
                             values={{ count: skill.appCount }}
@@ -334,7 +340,10 @@ const List = ({
     ];
 
     const isSelected = selectedSkillIds.includes(skill._id);
-    const hasBatchPer = Boolean(skill.permission?.hasManagePer || skill.permission?.isOwner);
+    const hasBatchPer =
+      isRecognizedType &&
+      isPersonal &&
+      Boolean(skill.permission?.hasManagePer || skill.permission?.isOwner);
 
     return (
       <ResourceListCard
@@ -345,10 +354,14 @@ const List = ({
         isBatchMode={isBatchMode}
         isSelected={isSelected}
         canSelect={hasBatchPer}
-        dragProps={getBoxProps({
-          dataId: skill._id,
-          isFolder
-        })}
+        dragProps={
+          isRecognizedType
+            ? getBoxProps({
+                dataId: skill._id,
+                isFolder
+              })
+            : undefined
+        }
         onClick={() => {
           if (isBatchMode) {
             if (hasBatchPer) {
@@ -359,7 +372,7 @@ const List = ({
           if (isFolder) {
             setSearchKey('');
             router.push({ query: { ...router.query, parentId: skill._id } });
-          } else {
+          } else if (isSkill) {
             if (isSkillReady && !guardSkillSandboxOperation()) return;
             router.push(`/skill/detail?skillId=${skill._id}`);
           }
@@ -450,7 +463,7 @@ const List = ({
                 color={'myGray.500'}
                 iconColor={'myGray.400'}
               />
-              {!isFolder && isSkillReady && (
+              {isSkill && isSkillReady && (
                 <>
                   {typeof skill.appCount === 'number' && (
                     <ReferencedAppsPopover
@@ -472,6 +485,8 @@ const List = ({
               )}
               {!isBatchMode &&
                 isPersonal &&
+                isRecognizedType &&
+                menuList.length > 0 &&
                 (isFolder ? skill.permission?.hasManagePer : skill.permission?.hasWritePer) && (
                   <Box className="more" display={['', 'none']} onClick={(e) => e.stopPropagation()}>
                     <MyMenu

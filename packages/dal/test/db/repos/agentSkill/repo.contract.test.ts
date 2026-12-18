@@ -1,12 +1,17 @@
 import { Schema, Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import {
   AgentSkillCategoryEnum,
   AgentSkillCreationStatusEnum,
   AgentSkillSourceEnum,
   AgentSkillTypeEnum
 } from '@fastgpt/global/core/ai/skill/constants';
+import {
+  AgentSkillReadSchema,
+  CreateAgentSkillWriteSchema
+} from '@fastgpt/dal/db/repos/agentSkill/repo.type';
 import { AppListSortEnum } from '@fastgpt/global/core/app/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbRecordCorruptedError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
@@ -1421,8 +1426,35 @@ describe('AgentSkillRepository live contract (Phase 1A MongoDB)', () => {
         await expect(
           repo.findSubtree({ teamId, skillId: corruptSubtreeRootId })
         ).rejects.toBeInstanceOf(DbRecordCorruptedError);
+        // 跨版本未知 type 在树结构边视图中降级为 'unknown'（不再阻断目录遍历）；但非枚举核心结构字段（如 inheritPermission）损坏仍 Fail-Fast
+        expect(
+          await repo.findChildrenLinksByParentIds({ teamId, parentIds: [corruptSubtreeRootId] })
+        ).toEqual([
+          {
+            _id: corruptSubtreeChildId,
+            parentId: corruptSubtreeRootId,
+            type: UNKNOWN_ENUM_VALUE,
+            inheritPermission: true
+          }
+        ]);
+        const corruptBoolParentId = createEntityId();
+        const corruptBoolChildId = createEntityId();
+        await ctx.insertRawRow({
+          table: AgentSkillCollectionName,
+          row: {
+            _id: new Types.ObjectId(corruptBoolChildId),
+            parentId: new Types.ObjectId(corruptBoolParentId),
+            type: AgentSkillTypeEnum.skill,
+            source: AgentSkillSourceEnum.personal,
+            inheritPermission: 'not-a-boolean',
+            name: 'Corrupt Inherit Bool',
+            teamId: new Types.ObjectId(teamId),
+            tmbId: new Types.ObjectId(tmbId),
+            deleteTime: null
+          }
+        });
         await expect(
-          repo.findChildrenLinksByParentIds({ teamId, parentIds: [corruptSubtreeRootId] })
+          repo.findChildrenLinksByParentIds({ teamId, parentIds: [corruptBoolParentId] })
         ).rejects.toBeInstanceOf(DbRecordCorruptedError);
         await expect(
           repo.findSummariesByIds({
@@ -2043,5 +2075,69 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat, exp
         await assertRejectsOceanBaseTx((obTx) => repo.countByTeam({ teamId: 'bad-id', tx: obTx }));
       }
     });
+  });
+
+  it('enforces AgentSkillReadSchema nullish defaults vs unknown enum degradation and CreateAgentSkillWriteSchema strictness', () => {
+    const id = createEntityId();
+    const base = {
+      _id: id,
+      name: 'Skill Enum Guard',
+      source: AgentSkillSourceEnum.personal
+    };
+
+    // 缺失与显式 null 保持历史默认值（skill / ready）
+    expect(AgentSkillReadSchema.parse({ ...base, type: null, creationStatus: null })).toMatchObject(
+      {
+        type: AgentSkillTypeEnum.skill,
+        creationStatus: AgentSkillCreationStatusEnum.ready,
+        source: AgentSkillSourceEnum.personal,
+        category: []
+      }
+    );
+
+    // 显式未知跨版本枚举值必须降级为 'unknown'，严禁伪造为 skill / ready / personal
+    expect(
+      AgentSkillReadSchema.parse({
+        ...base,
+        source: 'enterprise_store',
+        type: 'bundle_v2',
+        category: [AgentSkillCategoryEnum.coding, 'future_category'],
+        creationStatus: 'archiving'
+      })
+    ).toMatchObject({
+      source: UNKNOWN_ENUM_VALUE,
+      type: UNKNOWN_ENUM_VALUE,
+      category: [AgentSkillCategoryEnum.coding, UNKNOWN_ENUM_VALUE],
+      creationStatus: UNKNOWN_ENUM_VALUE
+    });
+
+    // 写契约严进，拒绝任意未知枚举值
+    expect(
+      CreateAgentSkillWriteSchema.safeParse({
+        source: 'enterprise_store',
+        name: 'Bad Source'
+      }).success
+    ).toBe(false);
+    expect(
+      CreateAgentSkillWriteSchema.safeParse({
+        source: AgentSkillSourceEnum.personal,
+        type: 'bundle_v2',
+        name: 'Bad Type'
+      }).success
+    ).toBe(false);
+    expect(
+      CreateAgentSkillWriteSchema.safeParse({
+        source: AgentSkillSourceEnum.personal,
+        category: ['future_category'],
+        name: 'Bad Category'
+      }).success
+    ).toBe(false);
+    expect(
+      CreateAgentSkillWriteSchema.safeParse({
+        source: AgentSkillSourceEnum.personal,
+        creationStatus: 'archiving',
+        name: 'Bad Status'
+      }).success
+    ).toBe(false);
   });
 });

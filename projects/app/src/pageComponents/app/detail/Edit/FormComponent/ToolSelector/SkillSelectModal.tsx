@@ -342,6 +342,7 @@ const SkillCard = React.memo(function SkillCard({
 }) {
   const { t } = useTranslation();
   const isFolder = item.type === AgentSkillTypeEnum.folder;
+  const isSkill = item.type === AgentSkillTypeEnum.skill;
 
   return (
     <MyTooltip
@@ -429,7 +430,7 @@ const SkillCard = React.memo(function SkillCard({
             icon={<MyIcon name={'delete'} w={'13px'} />}
             onClick={onRemove}
           />
-        ) : (
+        ) : isSkill ? (
           <MyTooltip label={isAtLimit ? t('skill:skill_select_limit_tip') : undefined}>
             <Button
               size={'sm'}
@@ -443,7 +444,7 @@ const SkillCard = React.memo(function SkillCard({
               {t('common:Add')}
             </Button>
           </MyTooltip>
-        )}
+        ) : null}
       </Grid>
     </MyTooltip>
   );

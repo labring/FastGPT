@@ -5,6 +5,7 @@ import JSZip from 'jszip';
 import handler from '@/pages/api/core/ai/skill/export';
 import { deleteAgentSkillDocs, insertAgentSkillDoc } from '@test/utils/agentSkillFixture';
 import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
+import { connectionMongo } from '@fastgpt/service/common/mongo';
 import { getRootUser } from '@test/datas/users';
 import { jsonRes } from '@fastgpt/service/common/response';
 import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
@@ -214,5 +215,24 @@ describe('GET /api/core/ai/skill/export', () => {
         message: expect.stringContaining('Missing required file: SKILL.md')
       })
     });
+  });
+
+  it('rejects exporting skills with unknown node type fail-closed (HTTP 400)', async () => {
+    const user = await getRootUser();
+    const skill = await createPersonalSkill({ user, name: 'unknown-type-export' });
+    await connectionMongo.connection
+      .db!.collection('agent_skills')
+      .updateOne({ _id: skill._id }, { $set: { type: 'future_skill_type' } });
+
+    const res = makeMockRes();
+    const req = makeMockReq({ auth: user, query: { skillId: String(skill._id) } });
+
+    await handler(req, res);
+
+    expect(mockJsonRes).toHaveBeenCalledWith(res, {
+      code: 400,
+      error: 'Unsupported skill type cannot be exported'
+    });
+    expect(skillExportMocks.streamSkillEditWorkspaceZipMock).not.toHaveBeenCalled();
   });
 });

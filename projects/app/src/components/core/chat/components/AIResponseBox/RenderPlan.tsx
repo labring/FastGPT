@@ -1,10 +1,10 @@
 import { Box, Flex } from '@chakra-ui/react';
-import type { AgentPlanType } from '@fastgpt/global/core/ai/agent/type';
+import type { AgentPlanReadType } from '@fastgpt/global/core/ai/agent/type';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import React from 'react';
-import { planStepPulseAfterStyle, planStepPulseSx, planStepStatusStyle } from './constants';
+import { getPlanStepStatusStyle, planStepPulseAfterStyle, planStepPulseSx } from './constants';
 
-const RenderPlan = React.memo(function RenderPlan({ plan }: { plan: AgentPlanType }) {
+const RenderPlan = React.memo(function RenderPlan({ plan }: { plan: AgentPlanReadType }) {
   return (
     <Box border={'base'} bg={'white'} overflow={'hidden'} borderRadius={'md'} w={'full'}>
       <Flex alignItems={'center'} px={4} py={3} bg={'myGray.50'} borderBottom={'base'}>
@@ -16,7 +16,7 @@ const RenderPlan = React.memo(function RenderPlan({ plan }: { plan: AgentPlanTyp
       <Box px={4} py={4}>
         <Flex direction="column" gap={0}>
           {plan.steps.map((step, index) => {
-            const style = planStepStatusStyle[step.status];
+            const style = getPlanStepStatusStyle(step.status);
 
             return (
               <Flex key={step.id} gap={3}>

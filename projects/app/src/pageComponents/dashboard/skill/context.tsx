@@ -38,7 +38,7 @@ import {
   getGridRequestPageSize,
   useResponsiveGridPageSize
 } from '@fastgpt/web/hooks/useResponsiveGridPageSize';
-import { AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
+import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
 import { FolderImgUrl } from '@fastgpt/global/common/file/image/constants';
 import type { SelectOneResourceServer } from '@/components/common/folder/SelectOneResource';
 import { useTranslation } from 'next-i18next';
@@ -306,11 +306,14 @@ const SkillListContextProvider = ({ children }: { children: ReactNode }) => {
     });
   }, []);
 
-  // 可批量操作的资源（必须具有管理权限或为 Owner）
+  // 可批量操作的资源（仅识别为合法个人技能或文件夹且具备管理权限或 Owner）
   const selectableSkills = useMemo(
     () =>
-      skills.filter((skill) =>
-        Boolean(skill.permission?.hasManagePer || skill.permission?.isOwner)
+      skills.filter(
+        (skill) =>
+          (skill.type === AgentSkillTypeEnum.folder || skill.type === AgentSkillTypeEnum.skill) &&
+          skill.source === AgentSkillSourceEnum.personal &&
+          Boolean(skill.permission?.hasManagePer || skill.permission?.isOwner)
       ),
     [skills]
   );

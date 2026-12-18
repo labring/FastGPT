@@ -130,6 +130,7 @@ describe('AgentSkill Controller', () => {
   it('rejects a leaf parent for both direct skill creation and package import', async () => {
     const parentId = await createSkill({
       name: 'leaf-parent',
+      description: '',
       category: [],
       teamId: testTeamId,
       tmbId: testTmbId
@@ -137,6 +138,7 @@ describe('AgentSkill Controller', () => {
     await expect(
       createSkill({
         name: 'invalid-child',
+        description: '',
         category: [],
         parentId,
         teamId: testTeamId,
@@ -401,6 +403,41 @@ describe('AgentSkill Controller', () => {
       // Cleanup
       await deleteOneAgentSkillDoc({ _id: systemSkill._id });
     });
+
+    it('should fail closed when deleting a skill with unknown source or unknown type', async () => {
+      const unknownSourceSkill = await insertAgentSkillDoc({
+        source: AgentSkillSourceEnum.personal,
+        name: 'Unknown Source Skill',
+        description: '',
+        category: [],
+        teamId: testTeamId,
+        tmbId: testTmbId
+      });
+      const unknownTypeSkill = await insertAgentSkillDoc({
+        source: AgentSkillSourceEnum.personal,
+        name: 'Unknown Type Skill',
+        description: '',
+        category: [],
+        teamId: testTeamId,
+        tmbId: testTmbId
+      });
+      const collection = connectionMongo.connection.db!.collection('agent_skills');
+      await collection.updateOne(
+        { _id: unknownSourceSkill._id },
+        { $set: { source: 'future_source' } }
+      );
+      await collection.updateOne({ _id: unknownTypeSkill._id }, { $set: { type: 'future_type' } });
+
+      await expect(markSkillSubtreeDeleted(unknownSourceSkill._id.toString())).rejects.toThrow(
+        'Cannot delete skill with unknown source'
+      );
+      await expect(markSkillSubtreeDeleted(unknownTypeSkill._id.toString())).rejects.toThrow(
+        'Cannot delete skill with unknown type'
+      );
+
+      expect((await findAgentSkillById(unknownSourceSkill._id))?.deleteTime).toBeNull();
+      expect((await findAgentSkillById(unknownTypeSkill._id))?.deleteTime).toBeNull();
+    });
   });
 
   // ==================== Permission Checks ====================
@@ -442,6 +479,22 @@ describe('AgentSkill Controller', () => {
 
       expect(await canModifySkill(systemSkill._id.toString(), testTmbId)).toBe(false);
       await deleteOneAgentSkillDoc({ _id: systemSkill._id });
+    });
+
+    it('should return false for unknown source skill even when tmbId matches', async () => {
+      const unknownSourceSkill = await insertAgentSkillDoc({
+        source: AgentSkillSourceEnum.personal,
+        name: 'Unknown Source Modify Test',
+        description: '',
+        category: [],
+        teamId: testTeamId,
+        tmbId: testTmbId
+      });
+      await connectionMongo.connection
+        .db!.collection('agent_skills')
+        .updateOne({ _id: unknownSourceSkill._id }, { $set: { source: 'future_source' } });
+
+      expect(await canModifySkill(unknownSourceSkill._id.toString(), testTmbId)).toBe(false);
     });
   });
 
@@ -804,14 +857,14 @@ describe('AgentSkill Controller', () => {
           } as Parameters<typeof agentSkillDeleteProcessor>[0])
         ).resolves.toBeUndefined();
 
-        // 消费字段（type）损坏时不得吞错当“不存在”，必须抛回队列触发重试
+        // 消费的非枚举字段（avatar）损坏时不得吞错当“不存在”，必须抛回队列触发重试
         const brokenFolder = await createSkillFolder({
-          name: 'Corrupt Consumed Type Folder',
+          name: 'Corrupt Consumed Avatar Folder',
           teamId: testTeamId,
           tmbId: testTmbId
         });
         const brokenChildId = await createSkill({
-          name: 'Corrupt Type Child',
+          name: 'Corrupt Avatar Child',
           description: '',
           parentId: String(brokenFolder._id),
           category: [],
@@ -821,10 +874,7 @@ describe('AgentSkill Controller', () => {
         await markSkillSubtreeDeleted(String(brokenFolder._id));
         await connectionMongo.connection
           .db!.collection('agent_skills')
-          .updateOne(
-            { _id: new Types.ObjectId(brokenChildId) },
-            { $set: { type: 'corrupted_type' } }
-          );
+          .updateOne({ _id: new Types.ObjectId(brokenChildId) }, { $set: { avatar: 12345 } });
 
         await expect(
           agentSkillDeleteProcessor({
@@ -834,6 +884,19 @@ describe('AgentSkill Controller', () => {
         // 抛错后不应把未清理的软删记录误判为已完成
         expect(await findAgentSkillById(brokenFolder._id)).not.toBeNull();
         expect(await findAgentSkillById(brokenChildId)).not.toBeNull();
+
+        // 修复 avatar 并将 type 置为跨版本未知枚举后，已软删子树可安全完成后台清理而不卡死队列
+        await connectionMongo.connection
+          .db!.collection('agent_skills')
+          .updateOne(
+            { _id: new Types.ObjectId(brokenChildId) },
+            { $set: { avatar: '/api/system/img/repaired.png', type: 'future_type' } }
+          );
+        await agentSkillDeleteProcessor({
+          data: { teamId: testTeamId, skillId: String(brokenFolder._id) }
+        } as Parameters<typeof agentSkillDeleteProcessor>[0]);
+        expect(await findAgentSkillById(brokenFolder._id)).toBeNull();
+        expect(await findAgentSkillById(brokenChildId)).toBeNull();
       } finally {
         removeAvatarSpy.mockRestore();
         sandboxCleanupSpy.mockRestore();

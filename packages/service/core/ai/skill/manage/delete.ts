@@ -28,8 +28,12 @@ export async function markSkillSubtreeDeleted(skillId: string, tx?: DbSession): 
     throw new Error('Skill not found');
   }
 
-  if (skill.source === AgentSkillSourceEnum.system) {
-    throw new Error('Cannot delete system skill');
+  if (skill.source !== AgentSkillSourceEnum.personal) {
+    throw new Error(
+      skill.source === AgentSkillSourceEnum.system
+        ? 'Cannot delete system skill'
+        : 'Cannot delete skill with unknown source'
+    );
   }
 
   let deleteIds: string[];
@@ -41,8 +45,10 @@ export async function markSkillSubtreeDeleted(skillId: string, tx?: DbSession): 
       tx
     });
     deleteIds = deleteList.map((s) => s._id);
-  } else {
+  } else if (skill.type === AgentSkillTypeEnum.skill) {
     deleteIds = [skill._id];
+  } else {
+    throw new Error('Cannot delete skill with unknown type');
   }
 
   await repo.markDeletedByIds({

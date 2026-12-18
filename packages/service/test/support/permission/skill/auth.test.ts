@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import {
   AgentSkillCreationStatusEnum,
   AgentSkillSourceEnum,
@@ -269,5 +270,47 @@ describe('authSkillByTmbId', () => {
     });
     expect(mockFindNodeById).toHaveBeenCalledExactlyOnceWith({ id: skillId });
     expect(mockFindActiveById).not.toHaveBeenCalled();
+  });
+
+  it('fails closed when skill source is unknown even for team owner or creator', async () => {
+    mockGetTmbInfoByTmbId.mockResolvedValue({
+      teamId: 'team-a',
+      permission: { isOwner: true }
+    });
+    mockSkillQuery({
+      _id: skillId,
+      teamId: 'team-a',
+      tmbId: 'owner-tmb',
+      source: UNKNOWN_ENUM_VALUE,
+      deleteTime: null
+    });
+
+    await expect(
+      authSkillByTmbId({ tmbId: 'owner-tmb', skillId, per: ReadPermissionVal })
+    ).rejects.toBe(SkillErrEnum.unAuthSkill);
+    expect(mockGetTmbPermission).not.toHaveBeenCalled();
+  });
+
+  it('does not inherit parent folder permissions when skill type is unknown', async () => {
+    mockSkillQuery({
+      _id: skillId,
+      teamId: 'team-a',
+      tmbId: 'owner-tmb',
+      source: AgentSkillSourceEnum.personal,
+      type: UNKNOWN_ENUM_VALUE,
+      parentId: 'parent-folder',
+      inheritPermission: true,
+      deleteTime: null
+    });
+    // 仅自身 ACL（0）被读取，不应查询父目录权限，因此鉴权失败
+    mockGetTmbPermission.mockResolvedValueOnce(0);
+
+    await expect(
+      authSkillByTmbId({ tmbId: 'member-tmb', skillId, per: ReadPermissionVal })
+    ).rejects.toBe(SkillErrEnum.unAuthSkill);
+    expect(mockGetTmbPermission).toHaveBeenCalledTimes(1);
+    expect(mockGetTmbPermission).toHaveBeenCalledWith(
+      expect.objectContaining({ resourceId: skillId })
+    );
   });
 });

@@ -9,10 +9,14 @@ import {
   type AgentSkillSourceEnum
 } from '@fastgpt/global/core/ai/skill/constants';
 import {
-  AgentSkillCategorySchema,
-  AgentSkillCreationStatusSchema,
-  AgentSkillSourceSchema,
-  AgentSkillTypeSchema,
+  AgentSkillCategoryReadSchema,
+  AgentSkillCategoryWriteSchema,
+  AgentSkillCreationStatusReadSchema,
+  AgentSkillCreationStatusWriteSchema,
+  AgentSkillSourceReadSchema,
+  AgentSkillSourceWriteSchema,
+  AgentSkillTypeReadSchema,
+  AgentSkillTypeWriteSchema,
   RuntimeSkillMetadataSchema
 } from '@fastgpt/global/core/ai/skill/type';
 import type { AppListSortEnum } from '@fastgpt/global/core/app/constants';
@@ -33,22 +37,22 @@ const AgentSkillRuntimeSkillReadSchema = RuntimeSkillMetadataSchema.extend({
 export const AgentSkillReadSchema = z.object({
   _id: EntityIdSchema,
   parentId: nullishToDefault(EntityIdSchema.nullable(), null),
-  type: nullishToDefault(AgentSkillTypeSchema, AgentSkillTypeEnum.skill),
+  type: nullishToDefault(AgentSkillTypeReadSchema, AgentSkillTypeEnum.skill),
   inheritPermission: nullishToDefault(z.boolean(), true),
-  source: AgentSkillSourceSchema,
+  source: AgentSkillSourceReadSchema,
   name: z.string(),
   description: nullishToDefault(z.string(), ''),
   avatar: optionalNullToUndefined(z.string()),
   teamId: optionalNullToUndefined(EntityIdSchema),
   tmbId: optionalNullToUndefined(EntityIdSchema),
-  category: nullishToDefault(z.array(AgentSkillCategorySchema), () => []),
+  category: nullishToDefault(z.array(AgentSkillCategoryReadSchema), () => []),
   createTime: nullishToDefault(PersistedDateSchema, () => new Date(0)),
   updateTime: nullishToDefault(PersistedDateSchema, () => new Date(0)),
   deleteTime: nullishToDefault(PersistedDateSchema.nullable(), null),
   currentVersionId: optionalNullToUndefined(EntityIdSchema),
   currentRuntimeSkills: nullishToDefault(z.array(AgentSkillRuntimeSkillReadSchema), () => []),
   creationStatus: nullishToDefault(
-    AgentSkillCreationStatusSchema,
+    AgentSkillCreationStatusReadSchema,
     AgentSkillCreationStatusEnum.ready
   ),
   creationError: optionalNullToUndefined(z.string())
@@ -173,18 +177,18 @@ export type AgentSkillAvatarSnapshotDTO = z.infer<typeof AgentSkillAvatarSnapsho
 export const CreateAgentSkillWriteSchema = z.object({
   id: EntityIdStringSchema.optional(),
   parentId: EntityIdStringSchema.nullable().optional(),
-  type: AgentSkillTypeSchema.optional(),
+  type: AgentSkillTypeWriteSchema.optional(),
   inheritPermission: z.boolean().optional(),
-  source: AgentSkillSourceSchema,
+  source: AgentSkillSourceWriteSchema,
   name: z.string().min(1),
   description: z.string().optional(),
   avatar: z.string().optional(),
   teamId: EntityIdStringSchema.optional(),
   tmbId: EntityIdStringSchema.optional(),
-  category: z.array(AgentSkillCategorySchema).optional(),
+  category: z.array(AgentSkillCategoryWriteSchema).optional(),
   currentVersionId: EntityIdStringSchema.optional(),
   currentRuntimeSkills: z.array(RuntimeSkillMetadataSchema).optional(),
-  creationStatus: AgentSkillCreationStatusSchema.optional(),
+  creationStatus: AgentSkillCreationStatusWriteSchema.optional(),
   creationError: z.string().optional(),
   createTime: PersistedDateSchema.optional(),
   updateTime: PersistedDateSchema.optional()
@@ -195,7 +199,7 @@ export type CreateAgentSkillWriteInput = z.input<typeof CreateAgentSkillWriteSch
 export const UpdateAgentSkillMetadataWriteSchema = z.object({
   name: z.string().optional(),
   description: z.string().optional(),
-  category: z.array(AgentSkillCategorySchema).optional(),
+  category: z.array(AgentSkillCategoryWriteSchema).optional(),
   avatar: z.string().optional(),
   updateTime: PersistedDateSchema.optional()
 });

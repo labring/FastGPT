@@ -28,7 +28,7 @@ import {
   PerResourceTypeEnum,
   ReadPermissionVal
 } from '@fastgpt/global/support/permission/constant';
-import { Types } from '@fastgpt/service/common/mongo';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { ApiRequestInputParseError } from '@fastgpt/service/common/zod/requestParseError';
 import {
   countAgentSkillDocs,
@@ -795,5 +795,46 @@ describe('POST /api/core/ai/skill/listV2', () => {
       body: { skillIds: [], parentId: null, pageSize: 20 }
     });
     expect(response.error).toBeInstanceOf(ApiRequestInputParseError);
+  });
+
+  it('fails closed on unknown-source skills even for team owner and rejects invalid enum filters', async () => {
+    const owner = await getUser(`skill-list-unknown-source-${getNanoid(6)}`);
+    const normalSkill = await insertAgentSkillDoc({
+      name: 'Normal Skill',
+      type: AgentSkillTypeEnum.skill,
+      source: AgentSkillSourceEnum.personal,
+      teamId: owner.teamId,
+      tmbId: owner.tmbId,
+      parentId: null
+    });
+    const unknownSourceSkill = await insertAgentSkillDoc({
+      name: 'Future Source Skill',
+      type: AgentSkillTypeEnum.skill,
+      source: AgentSkillSourceEnum.personal,
+      teamId: owner.teamId,
+      tmbId: owner.tmbId,
+      parentId: null
+    });
+    await connectionMongo.connection
+      .db!.collection('agent_skills')
+      .updateOne({ _id: unknownSourceSkill._id }, { $set: { source: 'enterprise_store' } });
+
+    const listRes = await Call<ListSkillsV2Query, Record<string, never>, ListSkillsResponse>(
+      handler,
+      {
+        auth: owner,
+        body: {
+          skillIds: [String(normalSkill._id), String(unknownSourceSkill._id)]
+        }
+      }
+    );
+    expect(listRes.code).toBe(200);
+    expect(listRes.data.list.map((item) => item._id)).toEqual([String(normalSkill._id)]);
+
+    const invalidFilterRes = await Call(handler, {
+      auth: owner,
+      body: { source: 'enterprise_store', page: 1, pageSize: 20 }
+    });
+    expect(invalidFilterRes.error).toBeInstanceOf(ApiRequestInputParseError);
   });
 });

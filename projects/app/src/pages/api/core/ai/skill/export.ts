@@ -44,8 +44,14 @@ async function handler(req: ApiRequestProps, res: ApiResponseType<any>) {
     authApiKey: true
   });
 
-  if (skill.type === AgentSkillTypeEnum.folder) {
-    return jsonRes(res, { code: 400, error: 'Folders cannot be exported' });
+  if (skill.type !== AgentSkillTypeEnum.skill) {
+    return jsonRes(res, {
+      code: 400,
+      error:
+        skill.type === AgentSkillTypeEnum.folder
+          ? 'Folders cannot be exported'
+          : 'Unsupported skill type cannot be exported'
+    });
   }
 
   logger.debug('Exporting skill edit workspace', { skillId, skillName: skill.name });

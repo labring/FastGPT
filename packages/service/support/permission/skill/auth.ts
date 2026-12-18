@@ -86,15 +86,20 @@ const authorizeSkillByTmbId = async <TSkill extends AgentSkillNodeDTO>({
     };
   }
 
+  // Fail-closed: 未知跨版本来源既不属于全局只读系统技能，也不能落入个人技能/团队 owner 授权分支。
+  if (skill.source !== AgentSkillSourceEnum.personal) {
+    return Promise.reject(SkillErrEnum.unAuthSkill);
+  }
+
   if (String(skill.teamId) !== teamId) {
     return Promise.reject(SkillErrEnum.unAuthSkill);
   }
 
-  // Check if should inherit permission from parent folder
+  // Check if should inherit permission from parent folder (仅明确为 skill 节点才继承父目录权限，未知类型 fail-closed)
   const isOwner = tmbPer.isOwner || String(skill.tmbId) === String(tmbId);
   const isGetParentClb =
     shouldInheritResourcePermission(skill.inheritPermission) &&
-    skill.type !== AgentSkillTypeEnum.folder &&
+    skill.type === AgentSkillTypeEnum.skill &&
     !!skill.parentId;
   const [folderPer = 0, myPer = 0] = await Promise.all([
     isGetParentClb

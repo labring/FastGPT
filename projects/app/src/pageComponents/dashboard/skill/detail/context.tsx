@@ -248,7 +248,7 @@ const SkillDetailContextProviderInner = ({
       return getSkillDetail({ skillId }).then((res) => {
         const detail: AgentSkillDetailType = {
           ...res,
-          type: AgentSkillTypeEnum.skill,
+          type: res.type ?? AgentSkillTypeEnum.skill,
           teamId: res.teamId ?? '',
           tmbId: res.tmbId ?? '',
           currentVersionId: res.currentVersionId,
@@ -282,6 +282,7 @@ const SkillDetailContextProviderInner = ({
     !currentSkillDetail.currentVersionId;
   const isSkillReady =
     !!currentSkillDetail &&
+    currentSkillDetail.type === AgentSkillTypeEnum.skill &&
     creationStatus === AgentSkillCreationStatusEnum.ready &&
     !!currentSkillDetail.currentVersionId;
   const visibleSandboxState: SandboxState =
