@@ -57,6 +57,7 @@ describe('@fastgpt/service/common/db/oceanbaseMigrations', () => {
     expect(expectedMainMigrationIds).toEqual(
       expect.arrayContaining([
         '20261208_0001_app_registrations',
+        '20261215_0100_infra_locks',
         '20261215_0200_s3_moderation',
         '20261215_0600_openapi_mcp_chat_pref',
         '20261215_0800_dataset_tags_synonyms',
@@ -83,6 +84,11 @@ describe('@fastgpt/service/common/db/oceanbaseMigrations', () => {
     expect(acquiredKeys).toEqual(['ob-ddl-migration:core:main']);
     expect(executedSql.some((s) => s.includes('`_fg_migrations`'))).toBe(true);
     expect(executedSql.some((s) => s.includes('`app_registrations`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`buffer_tts`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`system_timer_locks`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`system_count_limits`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`tmp_datas`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`images`'))).toBe(true);
     expect(executedSql.some((s) => s.includes('`s3_download_aliases`'))).toBe(true);
     expect(executedSql.some((s) => s.includes('`s3_upload_sessions`'))).toBe(true);
     expect(executedSql.some((s) => s.includes('`s3_ttls`'))).toBe(true);
