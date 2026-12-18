@@ -126,9 +126,6 @@ export const useWorkflowDraftLifecycle = ({
         const saved = await onSaveApp(
           {
             ...request.data,
-            ...(Object.hasOwn(request, 'sourceVersionId')
-              ? { sourceVersionId: request.sourceVersionId }
-              : {}),
             isPublish: false,
             autoSave: true
           },

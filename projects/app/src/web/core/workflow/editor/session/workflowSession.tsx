@@ -67,6 +67,7 @@ import { nodeTemplate2FlowNode } from '@/web/core/workflow/utils';
 import { disposeWorkflowMonacoModels } from '@fastgpt/web/components/common/Textarea/monacoModelRegistry';
 import { getWorkflowEditorPathPrefix } from '../workflowEditorPath';
 import {
+  createWorkflowSourceLineageTracker,
   recordWorkflowVersion,
   syncWorkflowLiveVersion,
   type WorkflowVersionEntry
@@ -436,12 +437,12 @@ export const WorkflowSessionProvider = ({
   const overlayListenersRef = useRef(new Map<string, Set<() => void>>());
   const [versions, setVersionsRaw] = useState<WorkflowVersionEntry[]>([]);
   const versionsRef = useRef<WorkflowVersionEntry[]>([]);
-  /** 按 Runtime contentRevision 绑定每份历史快照的来源版本 ID，随 undo/redo/replay 与内容原子回放。 */
-  const revisionSourceVersionMapRef = useRef(new Map<number, string | undefined>());
-  const currentSourceVersionRef = useRef<string | undefined>(undefined);
-  const pendingCommandSourceVersionRef = useRef<{
+  /** 按 Runtime 活跃历史栈绑定每份快照的来源版本与编辑谱系，随提交/淘汰同步裁剪并隔离独立重开快照。 */
+  const sourceLineageTracker = useMemo(() => createWorkflowSourceLineageTracker(), []);
+  const pendingCommandSourceRef = useRef<{
     specified: boolean;
     value: string | undefined;
+    rollbackable?: boolean;
   }>({ specified: false, value: undefined });
   const pendingReplacementRef = useRef<
     WorkflowDocumentReplacement & { versions: WorkflowVersionEntry[] }
@@ -497,7 +498,7 @@ export const WorkflowSessionProvider = ({
     setVersionsRaw(next);
   });
 
-  const getSourceVersionId = useMemoizedFn(() => currentSourceVersionRef.current);
+  const getSourceVersionId = useMemoizedFn(() => sourceLineageTracker.getCurrent().sourceVersionId);
 
   const recordVersionHistory = useMemoizedFn(
     (
@@ -510,7 +511,7 @@ export const WorkflowSessionProvider = ({
         sourceVersionId:
           entry && Object.hasOwn(entry, 'sourceVersionId')
             ? entry.sourceVersionId
-            : currentSourceVersionRef.current
+            : sourceLineageTracker.getCurrent().sourceVersionId
       };
       setVersions(
         recordWorkflowVersion({ current, versions: versionsRef.current, entry: resolvedEntry })
@@ -522,8 +523,7 @@ export const WorkflowSessionProvider = ({
   const syncCurrentRevisionSourceVersion = useMemoizedFn(
     (current: WorkflowRuntimePort, nextSourceVersionId: string | undefined) => {
       const rev = current.getSavepoint().contentRevision;
-      revisionSourceVersionMapRef.current.set(rev, nextSourceVersionId);
-      currentSourceVersionRef.current = nextSourceVersionId;
+      sourceLineageTracker.replaceCurrentRevisionSource(rev, nextSourceVersionId);
       setDocumentSourceVersion?.(nextSourceVersionId);
       const nextVersions = versionsRef.current.map((entry) =>
         entry.contentRevision === rev || entry.live
@@ -569,9 +569,8 @@ export const WorkflowSessionProvider = ({
     saveCoordinator.invalidate();
     leaveSaveSign.current = true;
     if (nextVersions.length === 0) {
-      revisionSourceVersionMapRef.current.clear();
-      currentSourceVersionRef.current = undefined;
-      pendingCommandSourceVersionRef.current = { specified: false, value: undefined };
+      sourceLineageTracker.clear();
+      pendingCommandSourceRef.current = { specified: false, value: undefined };
     }
     setVersions(nextVersions);
     bumpView();
@@ -589,27 +588,30 @@ export const WorkflowSessionProvider = ({
       }
       const rev = next.getSavepoint().contentRevision;
       if (change.origin === 'command') {
-        const pendingSource = pendingCommandSourceVersionRef.current;
-        const nextSourceVersionId = pendingSource.specified
-          ? pendingSource.value
-          : currentSourceVersionRef.current;
-        if (pendingSource.specified) {
-          pendingCommandSourceVersionRef.current = { specified: false, value: undefined };
+        const pendingSource = pendingCommandSourceRef.current;
+        if (pendingSource.specified || pendingSource.rollbackable) {
+          pendingCommandSourceRef.current = { specified: false, value: undefined };
         }
-        revisionSourceVersionMapRef.current.set(rev, nextSourceVersionId);
-        currentSourceVersionRef.current = nextSourceVersionId;
+        const recorded = sourceLineageTracker.recordCommand({
+          revision: rev,
+          undoCount: next.getHistory().undoCount,
+          explicitSource: pendingSource.specified
+            ? { specified: true, value: pendingSource.value }
+            : undefined,
+          rollbackable: pendingSource.rollbackable
+        });
         if (pendingSource.specified) {
-          setDocumentSourceVersion?.(nextSourceVersionId);
+          setDocumentSourceVersion?.(recorded.sourceVersionId);
         }
         if (!suppressVersionHistoryRef.current) {
-          recordVersionHistory(next, { sourceVersionId: nextSourceVersionId });
+          recordVersionHistory(next, { sourceVersionId: recorded.sourceVersionId });
         }
       } else {
-        const restoredSourceVersionId = revisionSourceVersionMapRef.current.has(rev)
-          ? revisionSourceVersionMapRef.current.get(rev)
-          : versionsRef.current.find((entry) => entry.contentRevision === rev)?.sourceVersionId;
-        currentSourceVersionRef.current = restoredSourceVersionId;
-        setDocumentSourceVersion?.(restoredSourceVersionId);
+        const fallbackSource = versionsRef.current.find(
+          (entry) => entry.contentRevision === rev
+        )?.sourceVersionId;
+        const restored = sourceLineageTracker.syncReplay(rev, fallbackSource);
+        setDocumentSourceVersion?.(restored.sourceVersionId);
         syncLiveVersion(next);
       }
     });
@@ -644,8 +646,7 @@ export const WorkflowSessionProvider = ({
     if (runtimeRef.current === nextInitialRuntime) return;
     attachRuntime(nextInitialRuntime);
     const initialRevision = nextInitialRuntime.getSavepoint().contentRevision;
-    revisionSourceVersionMapRef.current = new Map([[initialRevision, initialAppVersionId]]);
-    currentSourceVersionRef.current = initialAppVersionId;
+    sourceLineageTracker.reset(initialRevision, initialAppVersionId);
     resetSessionState([
       {
         title: translationRef.current('app:app.version_initial'),
@@ -665,6 +666,7 @@ export const WorkflowSessionProvider = ({
     initialRuntimeActive,
     resetSessionState,
     setVersions,
+    sourceLineageTracker,
     teardownRuntime,
     focusIssueNode
   ]);
@@ -718,7 +720,8 @@ export const WorkflowSessionProvider = ({
         if (draft && matchesLocalDraft(data, draft)) return draft;
       })();
 
-      const capturedSourceVersionId = currentSourceVersionRef.current;
+      const { sourceVersionId: capturedSourceVersionId, lineageId: capturedLineageId } =
+        sourceLineageTracker.getCurrent();
       return saveCoordinator.begin({
         runtime: current,
         sessionId: editorSessionId,
@@ -729,22 +732,13 @@ export const WorkflowSessionProvider = ({
         sourceVersionId: capturedSourceVersionId,
         onSourceVersionAdvanced: (nextVersionId, submittedSourceVersionId) => {
           if (runtimeRef.current !== current || current.isDisposed()) return;
-          const expectedSourceVersionId = submittedSourceVersionId;
-          const map = revisionSourceVersionMapRef.current;
-          const updatedRevisions = new Set<number>();
-          for (const [rev, sourceId] of map.entries()) {
-            if (rev >= contentRevision && sourceId === expectedSourceVersionId) {
-              map.set(rev, nextVersionId);
-              updatedRevisions.add(rev);
-            }
-          }
-          const activeRevision = current.getSavepoint().contentRevision;
-          if (
-            activeRevision >= contentRevision &&
-            currentSourceVersionRef.current === expectedSourceVersionId
-          ) {
-            currentSourceVersionRef.current = nextVersionId;
-          }
+          const updatedRevisions = sourceLineageTracker.advanceLineage({
+            savedRevision: contentRevision,
+            lineageId: capturedLineageId,
+            submittedSourceVersionId,
+            nextVersionId,
+            activeRevision: current.getSavepoint().contentRevision
+          });
           if (updatedRevisions.size > 0) {
             setVersions(
               versionsRef.current.map((entry) =>
@@ -852,8 +846,7 @@ export const WorkflowSessionProvider = ({
     }
     attachRuntime(nextRuntime);
     const initialRevision = nextRuntime.getSavepoint().contentRevision;
-    revisionSourceVersionMapRef.current = new Map([[initialRevision, resolvedSourceVersionId]]);
-    currentSourceVersionRef.current = resolvedSourceVersionId;
+    sourceLineageTracker.reset(initialRevision, resolvedSourceVersionId);
     if (hasExplicitSource) {
       setDocumentSourceVersion?.(resolvedSourceVersionId);
     }
@@ -885,7 +878,10 @@ export const WorkflowSessionProvider = ({
             content,
             hasExplicitSourceVersionId
               ? { sourceVersionId }
-              : { sourceVersionId: currentSourceVersionRef.current ?? initialAppVersionId }
+              : {
+                  sourceVersionId:
+                    sourceLineageTracker.getCurrent().sourceVersionId ?? initialAppVersionId
+                }
           );
           return { ok: true };
         } catch (error) {
@@ -896,14 +892,18 @@ export const WorkflowSessionProvider = ({
         }
       }
       const previousVersions = versionsRef.current;
-      if (hasExplicitSourceVersionId) {
-        pendingCommandSourceVersionRef.current = { specified: true, value: sourceVersionId };
+      if (hasExplicitSourceVersionId || rollbackable) {
+        pendingCommandSourceRef.current = {
+          specified: Boolean(hasExplicitSourceVersionId),
+          value: sourceVersionId,
+          rollbackable: Boolean(rollbackable)
+        };
       }
       let res: ReturnType<WorkflowRuntimePort['dispatch']>;
       try {
         res = current.dispatch({ type: 'replaceDocument', document: content, rollbackable });
       } finally {
-        pendingCommandSourceVersionRef.current = { specified: false, value: undefined };
+        pendingCommandSourceRef.current = { specified: false, value: undefined };
       }
       if (!res.ok) return res;
       if (rollbackable && res.change) {
@@ -928,18 +928,21 @@ export const WorkflowSessionProvider = ({
       const result = runtime.rollbackDocumentReplacement(contentRevision);
       if (!result.ok) return false;
 
-      revisionSourceVersionMapRef.current.delete(contentRevision);
       const pending = pendingReplacementRef.current;
       const versions =
         pending?.runtime === runtime && pending.contentRevision === contentRevision
           ? pending.versions
           : versionsRef.current.filter((entry) => entry.contentRevision !== contentRevision);
       const restoredRevision = runtime.getSavepoint().contentRevision;
-      const restoredSource = revisionSourceVersionMapRef.current.has(restoredRevision)
-        ? revisionSourceVersionMapRef.current.get(restoredRevision)
-        : versions.find((entry) => entry.contentRevision === restoredRevision)?.sourceVersionId;
-      currentSourceVersionRef.current = restoredSource;
-      setDocumentSourceVersion?.(restoredSource);
+      const fallbackSource = versions.find(
+        (entry) => entry.contentRevision === restoredRevision
+      )?.sourceVersionId;
+      const restored = sourceLineageTracker.rollback(
+        contentRevision,
+        restoredRevision,
+        fallbackSource
+      );
+      setDocumentSourceVersion?.(restored.sourceVersionId);
       setVersions(syncWorkflowLiveVersion({ current: runtime, versions }) ?? versions);
       return true;
     }
@@ -949,6 +952,7 @@ export const WorkflowSessionProvider = ({
   const confirmDocument = useMemoizedFn<WorkflowSessionActions['confirmDocument']>(
     ({ runtime, contentRevision }) => {
       runtime.confirmDocumentReplacement(contentRevision);
+      sourceLineageTracker.confirm(contentRevision);
       const pending = pendingReplacementRef.current;
       if (pending?.runtime === runtime && pending.contentRevision === contentRevision) {
         pendingReplacementRef.current = undefined;
@@ -1027,7 +1031,7 @@ export const WorkflowSessionProvider = ({
         const hasExplicitEntrySource = Object.hasOwn(entry, 'sourceVersionId');
         suppressVersionHistoryRef.current = true;
         if (hasExplicitEntrySource) {
-          pendingCommandSourceVersionRef.current = {
+          pendingCommandSourceRef.current = {
             specified: true,
             value: entry.sourceVersionId
           };
@@ -1036,14 +1040,14 @@ export const WorkflowSessionProvider = ({
           res = current.dispatch({ type: 'replaceDocument', document: entry.content });
         } finally {
           suppressVersionHistoryRef.current = false;
-          pendingCommandSourceVersionRef.current = { specified: false, value: undefined };
+          pendingCommandSourceRef.current = { specified: false, value: undefined };
         }
         if (!res.ok) return false;
         if (res.change) {
           recordVersionHistory(current, {
             title: customTitle,
             content: entry.content,
-            sourceVersionId: currentSourceVersionRef.current
+            sourceVersionId: sourceLineageTracker.getCurrent().sourceVersionId
           });
         }
       }
@@ -1051,7 +1055,7 @@ export const WorkflowSessionProvider = ({
         if (
           Object.hasOwn(entry, 'sourceVersionId') &&
           current.getSavepoint().contentRevision === previousRevision &&
-          currentSourceVersionRef.current !== entry.sourceVersionId
+          sourceLineageTracker.getCurrent().sourceVersionId !== entry.sourceVersionId
         ) {
           syncCurrentRevisionSourceVersion(current, entry.sourceVersionId);
         }

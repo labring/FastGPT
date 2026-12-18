@@ -22,6 +22,7 @@ import {
   type WorkflowPersistenceState,
   type WorkflowSessionActions
 } from '@/web/core/workflow/editor/session/workflowSession';
+import { createWorkflowSourceLineageTracker } from '@/web/core/workflow/editor/session/workflowHistory';
 import {
   readWorkflowLocalDraft,
   saveWorkflowLocalDraft
@@ -500,7 +501,6 @@ describe('WorkflowSessionProvider snapshot sourceVersionId provenance', () => {
       expect(readWorkflowLocalDraft(scope)?.sourceVersionId).toBe(versionA);
       expect(onSaveApp).toHaveBeenCalledWith(
         expect.objectContaining({
-          sourceVersionId: versionA,
           autoSave: true,
           isPublish: false
         }),
@@ -510,5 +510,122 @@ describe('WorkflowSessionProvider snapshot sourceVersionId provenance', () => {
       act(() => root.unmount());
       runtime.dispose();
     }
+  });
+
+  it('does not overwrite an independently reloaded cloud snapshot in the redo stack when saving an earlier revision', async () => {
+    const versionA = '68ad85a7463006c963799g01';
+    const versionV2 = '68ad85a7463006c963799g02';
+    const cloudDocA = emptyDocument();
+
+    const { root, readHost, setSourceVersion } = await renderHost({
+      chatConfig: { welcomeText: 'cloud-A', ttsConfig: { type: 'none' } },
+      versionId: versionA
+    });
+
+    try {
+      // 1. 打开云端 A (rev 0)
+      await act(async () => {
+        readHost().loadInitialWorkflow({
+          input: { nodes: cloudDocA.nodes, edges: cloudDocA.edges },
+          chatConfig: { welcomeText: 'cloud-A', ttsConfig: { type: 'none' } },
+          sourceVersionId: versionA
+        });
+      });
+
+      // 2. 编辑改 web (rev 1)
+      await act(async () => {
+        readHost().runtime?.dispatch({
+          type: 'updateChatConfig',
+          chatConfig: { welcomeText: 'edit-web', ttsConfig: { type: 'web' } }
+        });
+      });
+
+      // 3. 从云端历史重新载入 A (rev 2，独立谱系)
+      await act(async () => {
+        expect(
+          readHost().switchCloudVersion(
+            createCloudVersion({
+              _id: versionA,
+              versionName: 'vA-reloaded',
+              nodes: cloudDocA.nodes,
+              edges: cloudDocA.edges,
+              chatConfig: { welcomeText: 'cloud-A', ttsConfig: { type: 'none' } }
+            })
+          )
+        ).toBe(true);
+      });
+
+      // 4. 撤销回 rev 1（此时 rev 2 在重做栈中）
+      await act(async () => {
+        readHost().undo();
+      });
+      expect(readHost().runtime?.getWorkflow().chatConfig.welcomeText).toBe('edit-web');
+
+      // 5. 保存 rev 1 得到回执 V2：仅推进 rev 1 所在谱系，不能改写重做栈中的 rev 2
+      const saveRev1Req = readHost().createSaveRequest('app-a', { explicit: true });
+      expect(saveRev1Req?.sourceVersionId).toBe(versionA);
+      await act(async () => {
+        saveRev1Req?.onSourceVersionAdvanced?.(versionV2, versionA);
+      });
+      expect(readHost().createSaveRequest('app-a', { explicit: true })?.sourceVersionId).toBe(
+        versionV2
+      );
+
+      // 6. 重做到 rev 2：内容为重新载入的云端 A，保存请求来源仍必须为 A 而非 V2
+      await act(async () => {
+        readHost().redo();
+      });
+      expect(readHost().runtime?.getWorkflow().chatConfig.welcomeText).toBe('cloud-A');
+      expect(readHost().createSaveRequest('app-a', { explicit: true })?.sourceVersionId).toBe(
+        versionA
+      );
+      expect(setSourceVersion).toHaveBeenLastCalledWith(versionA);
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
+  it('prunes truncated redo branches and evicted revisions beyond history capacity', () => {
+    const tracker = createWorkflowSourceLineageTracker();
+    tracker.reset(0, 'vA');
+
+    // rev 1（编辑） -> rev 2（独立重开 A） -> 撤销回 rev 1 -> 新编辑 rev 3 截断重做栈中的 rev 2
+    tracker.recordCommand({ revision: 1, undoCount: 1 });
+    tracker.recordCommand({
+      revision: 2,
+      undoCount: 2,
+      explicitSource: { specified: true, value: 'vA' }
+    });
+    tracker.syncReplay(1);
+    tracker.recordCommand({ revision: 3, undoCount: 2 });
+    expect(tracker.getTrackedRevisions()).toEqual([0, 1, 3]);
+    expect(tracker.getSize()).toBe(3);
+
+    // 连续提交超出 MAX_HISTORY=200 后，映射表上限始终保持 201 且最旧 revision 被淘汰
+    let rev = 3;
+    for (let undoCount = 3; undoCount <= 205; undoCount++) {
+      rev += 1;
+      tracker.recordCommand({ revision: rev, undoCount: Math.min(undoCount, 200) });
+    }
+    expect(tracker.getSize()).toBe(201);
+    expect(tracker.getTrackedRevisions()).not.toContain(0);
+    expect(tracker.getTrackedRevisions()).not.toContain(1);
+    expect(tracker.getTrackedRevisions()).toContain(rev);
+
+    // rollbackable 替换被回滚时可恢复因上限淘汰的旧 revision 映射，并移除失败的替换 revision
+    const oldestBeforeReplace = tracker.getTrackedRevisions()[0];
+    const failedRev = rev + 1;
+    tracker.recordCommand({
+      revision: failedRev,
+      undoCount: 200,
+      rollbackable: true
+    });
+    expect(tracker.getTrackedRevisions()).not.toContain(oldestBeforeReplace);
+    expect(tracker.getTrackedRevisions()).toContain(failedRev);
+
+    tracker.rollback(failedRev, rev);
+    expect(tracker.getTrackedRevisions()).toContain(oldestBeforeReplace);
+    expect(tracker.getTrackedRevisions()).not.toContain(failedRev);
+    expect(tracker.getSize()).toBe(201);
   });
 });

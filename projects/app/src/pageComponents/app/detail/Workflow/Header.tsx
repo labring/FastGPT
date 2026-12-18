@@ -89,9 +89,6 @@ const Header = () => {
       const saved = await onSaveApp(
         {
           ...request.data,
-          ...(Object.hasOwn(request, 'sourceVersionId')
-            ? { sourceVersionId: request.sourceVersionId }
-            : {}),
           isPublish,
           versionName
         },

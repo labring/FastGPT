@@ -880,6 +880,70 @@ describe('AppContextProvider', () => {
     }
   });
 
+  it('prefers request own sourceVersionId (including explicit undefined) over loaded cloud versionId without caller forwarding', async () => {
+    const cloudVersionId = '68ad85a7463006c963799c01';
+    const requestVersionId = '68ad85a7463006c963799c02';
+    mocks.postPublishApp.mockResolvedValue({ versionId: '68ad85a7463006c963799c03' });
+
+    const { root, getSaveApp } = await renderProvider({
+      hasWritePer: true,
+      versionId: cloudVersionId
+    });
+    const runtime = hydrateRuntime({
+      input: { nodes: saveData.nodes, edges: saveData.edges },
+      chatConfig: saveData.chatConfig,
+      t: ((key: string) => key) as TFunction
+    });
+    try {
+      const baseRequest: Omit<WorkflowSaveRequest, 'sourceVersionId'> = {
+        runtime,
+        sessionId: 'session-1',
+        appId: 'app-1',
+        contentRevision: 1,
+        requestToken: 1,
+        data: {
+          nodes: saveData.nodes ?? [],
+          edges: saveData.edges ?? [],
+          chatConfig: saveData.chatConfig ?? {},
+          referenceSnapshots: []
+        }
+      };
+
+      // request 显式携带 sourceVersionId: undefined（旧草稿）且 data 不带 sourceVersionId：不能回落到云端 versionId。
+      await act(async () => {
+        expect(
+          await getSaveApp()(
+            { ...saveData, isPublish: true },
+            { ...baseRequest, sourceVersionId: undefined }
+          )
+        ).toBe(true);
+      });
+      expect(mocks.postPublishApp).toHaveBeenNthCalledWith(1, 'app-1', {
+        ...saveData,
+        isPublish: true
+      });
+      expect(mocks.postPublishApp.mock.calls[0]?.[1]).not.toHaveProperty('sourceVersionId');
+
+      // request 显式携带具体来源版本 ID 时，data 不需要重复转写即可按 request.sourceVersionId 提交。
+      await act(async () => {
+        expect(
+          await getSaveApp()(
+            { ...saveData, isPublish: true },
+            { ...baseRequest, requestToken: 2, sourceVersionId: requestVersionId }
+          )
+        ).toBe(true);
+      });
+      expect(mocks.postPublishApp).toHaveBeenNthCalledWith(2, 'app-1', {
+        ...saveData,
+        isPublish: true,
+        sourceVersionId: requestVersionId
+      });
+    } finally {
+      runtime.dispose();
+      await act(async () => root.unmount());
+    }
+  });
+
   it('refuses to send save requests when appDetail.type is unknown', async () => {
     const { root, getSaveApp } = await renderProvider({ hasWritePer: true });
     mocks.getAppDetailById.mockResolvedValueOnce({

@@ -433,10 +433,16 @@ const AppContextProvider = ({
           pending.pop();
           previous.resolve(false);
         }
-        const hasExplicitSourceVersionId = Object.hasOwn(data, 'sourceVersionId');
-        const capturedSourceVersionId = hasExplicitSourceVersionId
-          ? data.sourceVersionId
-          : scope.sourceVersionId;
+        // 统一以 request 自有 sourceVersionId 为准（保留显式 undefined，避免旧草稿误落回云端 versionId）。
+        const capturedSourceVersionId = (() => {
+          if (request && Object.hasOwn(request, 'sourceVersionId')) {
+            return request.sourceVersionId;
+          }
+          if (Object.hasOwn(data, 'sourceVersionId')) {
+            return data.sourceVersionId;
+          }
+          return scope.sourceVersionId;
+        })();
         pending.push({
           scope,
           data,

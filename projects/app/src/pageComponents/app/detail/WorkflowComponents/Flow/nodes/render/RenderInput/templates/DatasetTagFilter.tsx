@@ -178,16 +178,7 @@ export const DatasetTagFilterLogic = React.memo(function DatasetTagFilterLogic({
           // 恢复工作流时先保留本地升级，等待顶部保存按钮确认整份内容。
           if (!request) return;
           try {
-            const saved = await onSaveApp(
-              {
-                ...request.data,
-                ...(Object.hasOwn(request, 'sourceVersionId')
-                  ? { sourceVersionId: request.sourceVersionId }
-                  : {}),
-                isPublish: false
-              },
-              request
-            );
+            const saved = await onSaveApp({ ...request.data, isPublish: false }, request);
             if (saved) {
               markSaved(request);
               return;
