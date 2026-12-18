@@ -1,10 +1,16 @@
 import z from 'zod';
 import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
-import { StandardSubLevelEnum, SubTypeEnum } from '@fastgpt/global/support/wallet/sub/constants';
-import { CouponTypeEnum } from '@fastgpt/global/support/wallet/sub/coupon/constants';
-import { PartialCustomSubConfigSchema } from '@fastgpt/global/support/wallet/sub/coupon/type';
-import { SubscriptionGrantPointsSchema } from '@fastgpt/global/support/wallet/sub/type';
+import { SubTypeEnum } from '@fastgpt/global/support/wallet/sub/constants';
+import {
+  CouponTypeWriteSchema,
+  PartialCustomSubConfigSchema
+} from '@fastgpt/global/support/wallet/sub/coupon/type';
+import {
+  StandardSubLevelWriteSchema,
+  SubscriptionGrantPointsSchema,
+  SubTypeWriteSchema
+} from '@fastgpt/global/support/wallet/sub/type';
 import { nullishToDefault, PersistedDateSchema } from '../../parse';
 import type { DbReadOptions, DbWriteOptions } from '../../types';
 
@@ -27,9 +33,9 @@ export type TeamSubCouponSubDTO = z.infer<typeof TeamSubCouponSubReadSchema>;
 /** 团队兑换码单条套餐权益写契约（严进校验：新发放积分强制非负整数、标准套餐必含等级且共享部分配置校验）。 */
 export const CreateTeamSubCouponSubWriteSchema = z
   .object({
-    type: z.enum(SubTypeEnum),
+    type: SubTypeWriteSchema,
     durationDay: z.number().positive(),
-    level: z.enum(StandardSubLevelEnum).optional(),
+    level: StandardSubLevelWriteSchema.optional(),
     extraDatasetSize: z.number().nonnegative().optional(),
     totalPoints: SubscriptionGrantPointsSchema.optional(),
     customConfig: PartialCustomSubConfigSchema
@@ -79,7 +85,7 @@ export type TeamSubCouponActiveListItemDTO = z.infer<typeof TeamSubCouponActiveL
 export const CreateTeamSubCouponWriteSchema = z.object({
   _id: EntityIdStringSchema.optional(),
   key: z.string().min(1),
-  type: z.enum(CouponTypeEnum),
+  type: CouponTypeWriteSchema,
   price: z.number().nonnegative().optional(),
   paidAmount: z.number().nonnegative().optional(),
   transactionId: z.string().optional(),

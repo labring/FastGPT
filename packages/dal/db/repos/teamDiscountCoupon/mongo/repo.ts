@@ -1,3 +1,4 @@
+import { DiscountCouponTypeEnum } from '@fastgpt/global/support/wallet/sub/discountCoupon/constants';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbWriteOptions } from '../../../types';
@@ -22,6 +23,8 @@ const TEAM_DISCOUNT_COUPON_PROJECTION = {
 const TEAM_DISCOUNT_COUPON_ID_PROJECTION = {
   _id: 1
 } as const;
+
+const KNOWN_DISCOUNT_COUPON_TYPES = Object.values(DiscountCouponTypeEnum);
 
 /** 团队折扣券仓储的 MongoDB 策略实现（Phase 1A Mongo 先行收口）。 */
 export class MongoTeamDiscountCouponRepository
@@ -102,11 +105,12 @@ export class MongoTeamDiscountCouponRepository
       teamId: teamOid
     };
 
-    // 单次原子 CAS 核销：以数据库服务端 $$NOW 同时校验所属团队、未核销（兼容缺失与 null）、
-    // 未过期且已到生效时间，并约束日期 BSON 类型，防止并发双花与跨宿主机时钟偏差。
+    // 单次原子 CAS 核销：以数据库服务端 $$NOW 同时校验所属团队、已知折扣券类型、未核销（兼容缺失与 null）、
+    // 未过期且已到生效时间，并约束日期 BSON 类型，防止未知券被烧毁、并发双花与跨宿主机时钟偏差。
     const updateRes = await this.model.updateOne(
       {
         ...baseFilter,
+        type: { $in: KNOWN_DISCOUNT_COUPON_TYPES },
         usedAt: null,
         $expr: {
           $and: [

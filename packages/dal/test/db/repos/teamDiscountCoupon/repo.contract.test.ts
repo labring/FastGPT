@@ -23,6 +23,7 @@ import {
   type MongoTestHarness
 } from '@fastgpt/dal/testing';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { DiscountCouponTypeEnum } from '@fastgpt/global/support/wallet/sub/discountCoupon/constants';
 
 const legacyDiscountCouponIndexes = [
@@ -247,6 +248,35 @@ describe.each(createContractBackends({ mongoCollections: [teamDiscountCouponMong
       expect(listed.map((item) => item._id)).toContain(legacyNull._id);
       expect(listed.map((item) => item._id)).toContain(expired._id);
       expect(listed.map((item) => item._id)).toContain(notStarted._id);
+
+      // 4. 未知/已退役券类型：读路径降级为 'unknown' 不阻断读取，原子核销 fail-closed 返回 unavailable 且不写 usedAt
+      const unknownTypeId = createEntityId();
+      await ctx.insertRawRow({
+        table: TeamDiscountCouponCollectionName,
+        row: {
+          _id: new Types.ObjectId(unknownTypeId),
+          teamId: new Types.ObjectId(teamId),
+          type: 'future_discount_v9',
+          startTime: past,
+          expiredTime: future,
+          createTime: now
+        }
+      });
+      const unknownRead = await repo.findById({ id: unknownTypeId, teamId });
+      expect(unknownRead).toMatchObject({
+        _id: unknownTypeId,
+        teamId,
+        type: UNKNOWN_ENUM_VALUE
+      });
+      expect(unknownRead?.usedAt).toBeUndefined();
+
+      const listedWithUnknown = await repo.listByTeam({ teamId });
+      expect(listedWithUnknown.find((item) => item._id === unknownTypeId)?.type).toBe(
+        UNKNOWN_ENUM_VALUE
+      );
+
+      expect(await repo.redeemIfActive({ id: unknownTypeId, teamId })).toBe('unavailable');
+      expect((await repo.findById({ id: unknownTypeId, teamId }))?.usedAt).toBeUndefined();
     });
 
     it('commits and rolls back atomically in runInTransaction and enforces line-1 session validation', async () => {

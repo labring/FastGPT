@@ -156,9 +156,8 @@ describe('fastgpt/no-raw-zod-enum ESLint gate', () => {
     }
   });
 
-  it('downgrades legacy baseline and pro files to warn while preserving chat-source-semantics error', async () => {
-    const baselineFile = legacyZodEnumFiles.find((file) => file.startsWith('packages/'));
-    expect(baselineFile).toBeTruthy();
+  it('enforces error across cleared main baseline while keeping pro warn and chat-source-semantics error', async () => {
+    expect(legacyZodEnumFiles).toEqual([]);
 
     const messages = await lintText(
       [
@@ -167,12 +166,12 @@ describe('fastgpt/no-raw-zod-enum ESLint gate', () => {
         "export const legacy = z.enum(['a', 'b']);",
         'export const badGroup = (x: ChatSourceTypeEnum) => x === ChatSourceTypeEnum.app || x === ChatSourceTypeEnum.skillEdit;'
       ].join('\n'),
-      baselineFile!
+      'packages/global/support/wallet/usage/filter.ts'
     );
 
     const enumHits = messages.filter((m) => m.ruleId === 'fastgpt/no-raw-zod-enum');
     expect(enumHits).toHaveLength(1);
-    expect(enumHits[0].severity).toBe(1);
+    expect(enumHits[0].severity).toBe(2);
 
     const chatSourceHits = messages.filter((m) => m.ruleId === 'no-restricted-syntax');
     expect(chatSourceHits).toHaveLength(1);

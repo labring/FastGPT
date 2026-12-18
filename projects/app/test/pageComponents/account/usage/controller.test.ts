@@ -14,6 +14,7 @@ import type {
   UsageFilterOptionsBody,
   UsageFilterOptionsResponse
 } from '@fastgpt/global/openapi/support/wallet/usage/api';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
 import { contextFor } from './fixtures';
 
@@ -51,8 +52,18 @@ const filters = {
 };
 const mapping = { appNameMap: {}, sourcesMap: {}, title: 'Time,Member' };
 
+const normalizeSubjectFilter = (
+  subjectFilter?: UsageFilterOptionsBody['subjectFilter']
+): UsageSubjectFilter | undefined =>
+  subjectFilter
+    ? {
+        type: subjectFilter.type,
+        ids: subjectFilter.ids.map(String)
+      }
+    : undefined;
+
 const optionsFor = (body: UsageFilterOptionsBody, manage = true): UsageFilterOptionsResponse => ({
-  context: contextFor(body.subjectFilter, manage),
+  context: contextFor(normalizeSubjectFilter(body.subjectFilter), manage),
   options: [],
   total: 0,
   hasMore: false,
@@ -192,7 +203,11 @@ describe('useUsageFilterController', () => {
     };
     const pendingUsagesResponse = deferred<unknown>();
     mocks.getUserUsages.mockImplementationOnce(() => pendingUsagesResponse.promise);
-    const pendingUsages = controller.fetchUsages({ ...controller.requestParams, pageNum: 1 });
+    const pendingUsages = controller.fetchUsages({
+      ...controller.requestParams,
+      pageNum: 1,
+      pageSize: 10
+    });
     await act(async () =>
       controller.toggleItem({ id: a, name: 'Member A', status: TeamMemberStatusEnum.active })
     );
@@ -330,7 +345,11 @@ describe('useUsageFilterController', () => {
       context: contextFor(body.subjectFilter, false)
     }));
     await act(async () => {
-      await controller.fetchUsages({ ...controller.requestParams, pageNum: 1 });
+      await controller.fetchUsages({
+        ...controller.requestParams,
+        pageNum: 1,
+        pageSize: 10
+      });
     });
     expect(controller.canManageMembers).toBe(false);
     expect(controller.requestParams.expectedScope).toBe('self');
@@ -343,7 +362,11 @@ describe('useUsageFilterController', () => {
           resolveLateSelf = resolve;
         })
     );
-    const pendingSelf = controller.fetchUsages({ ...controller.requestParams, pageNum: 1 });
+    const pendingSelf = controller.fetchUsages({
+      ...controller.requestParams,
+      pageNum: 1,
+      pageSize: 10
+    });
 
     mocks.options.mockClear();
     await render({ canManage: true });
@@ -395,7 +418,7 @@ describe('useUsageFilterController', () => {
     mocks.options.mockImplementationOnce(async (body: UsageFilterOptionsBody) => ({
       ...optionsFor(body),
       context: {
-        ...contextFor(body.subjectFilter),
+        ...contextFor(normalizeSubjectFilter(body.subjectFilter)),
         subjectFilter: { type: 'department', ids: [] },
         notices: ['ORG_PATH_RESET'],
         selectionChanged: true,
@@ -424,7 +447,7 @@ describe('useUsageFilterController', () => {
     mocks.options.mockImplementationOnce(async (body: UsageFilterOptionsBody) => ({
       ...optionsFor(body, false),
       context: {
-        ...contextFor(body.subjectFilter, false),
+        ...contextFor(normalizeSubjectFilter(body.subjectFilter), false),
         notices: ['PERMISSION_CHANGED'],
         scopeChanged: true,
         resetPagination: true
@@ -506,7 +529,7 @@ describe('useUsageFilterController', () => {
     mocks.options.mockImplementationOnce(async (body: UsageFilterOptionsBody) => ({
       ...optionsFor(body),
       context: {
-        ...contextFor(body.subjectFilter),
+        ...contextFor(normalizeSubjectFilter(body.subjectFilter)),
         notices: ['GROUP_INVALID'],
         selectionChanged: true,
         resetPagination: true
@@ -642,5 +665,35 @@ describe('useUsageFilterController', () => {
     expect(controller.subjectFilter).toEqual({ type: 'member', ids: [b] });
     expect(pagination!.data).toEqual([{ id: 'new-B' }]);
     expect(pagination!).toMatchObject({ total: 1, pageNum: 1, isLoading: false, error: null });
+  });
+
+  it('skips unknown context notices without triggering blank warning toasts', async () => {
+    mocks.getDashboardData.mockResolvedValueOnce({
+      list: [{ date: new Date('2026-11-01T00:00:00Z'), totalPoints: 5 }],
+      context: {
+        ...contextFor({ type: 'member', ids: [] }),
+        notices: [UNKNOWN_ENUM_VALUE]
+      }
+    });
+    await act(async () => {
+      await controller.fetchDashboard();
+    });
+    expect(mocks.toast).not.toHaveBeenCalled();
+
+    mocks.getDashboardData.mockResolvedValueOnce({
+      list: [{ date: new Date('2026-11-01T00:00:00Z'), totalPoints: 6 }],
+      context: {
+        ...contextFor({ type: 'member', ids: [] }),
+        notices: [UNKNOWN_ENUM_VALUE, 'GROUP_INVALID']
+      }
+    });
+    await act(async () => {
+      await controller.fetchDashboard();
+    });
+    expect(mocks.toast).toHaveBeenCalledTimes(1);
+    expect(mocks.toast).toHaveBeenCalledWith({
+      status: 'warning',
+      title: 'account_usage:group_invalid'
+    });
   });
 });
