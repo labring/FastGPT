@@ -1582,13 +1582,6 @@ describe('AppChatLogRepository live contract (MongoDB + OceanBase shared mode)',
               granularity: 'day'
             })
           ).rejects.toBeInstanceOf(RangeError);
-          expect(
-            await repo.getDashboardChatFormStats({
-              startTime: emptyStart,
-              timezone: 'Z',
-              granularity: 'day'
-            })
-          ).toEqual([]);
         } else {
           await expect(
             repo.getDashboardChatFormStats({
@@ -1598,6 +1591,20 @@ describe('AppChatLogRepository live contract (MongoDB + OceanBase shared mode)',
             })
           ).rejects.toThrow();
         }
+        expect(
+          await repo.getDashboardChatFormStats({
+            startTime: emptyStart,
+            timezone: 'Z',
+            granularity: 'day'
+          })
+        ).toEqual([]);
+        expect(
+          await repo.getDashboardChatFormStats({
+            startTime: emptyStart,
+            timezone: ' Z ',
+            granularity: 'day'
+          })
+        ).toEqual([]);
         expect(
           await repo.getDashboardChatFormStats({
             startTime: emptyStart,
@@ -1722,18 +1729,16 @@ describe('AppChatLogRepository live contract (MongoDB + OceanBase shared mode)',
         ).toEqual([
           { date: new Date('2026-10-01T00:00:00.000Z'), totalChatItemCount: 36, chatCount: 8 }
         ]);
-        if (backend.dialect === 'oceanbase') {
-          expect(
-            await repo.getDashboardChatFormStats({
-              startTime: new Date('2026-11-01T00:00:00.000Z'),
-              timezone: 'Z',
-              granularity: 'day'
-            })
-          ).toEqual([
-            { date: new Date('2026-11-01T00:00:00.000Z'), totalChatItemCount: 25, chatCount: 6 },
-            { date: new Date('2026-11-02T00:00:00.000Z'), totalChatItemCount: 11, chatCount: 2 }
-          ]);
-        }
+        expect(
+          await repo.getDashboardChatFormStats({
+            startTime: new Date('2026-11-01T00:00:00.000Z'),
+            timezone: 'Z',
+            granularity: 'day'
+          })
+        ).toEqual([
+          { date: new Date('2026-11-01T00:00:00.000Z'), totalChatItemCount: 25, chatCount: 6 },
+          { date: new Date('2026-11-02T00:00:00.000Z'), totalChatItemCount: 11, chatCount: 2 }
+        ]);
       });
 
       it('computes retention without row buffering and handles cross-boundary isFirstChat inside active log tx', async () => {
