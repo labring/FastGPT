@@ -477,12 +477,12 @@ export class OceanBaseEvaluationRepository
     tx?: DbSession;
   }): Promise<{ ids: EntityId[]; nextCursor?: EntityId }> {
     const executor = this.readDb({ tx });
-    if (afterId !== undefined && !isValidEntityId(afterId)) {
-      throw new RangeError(`Invalid keyset cursor id: ${afterId}`);
-    }
     const normalizedTeamId = this.tryNormalizeId(teamId);
     if (normalizedTeamId === null) {
       return { ids: [] };
+    }
+    if (afterId !== undefined && !isValidEntityId(afterId)) {
+      throw new RangeError(`Invalid keyset cursor id: ${afterId}`);
     }
 
     const safeLimit = clampQueryLimit(limit, {

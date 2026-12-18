@@ -1085,7 +1085,7 @@ export class OceanBaseSandboxInstanceRepository
           user_id: userId,
           ...(teamId !== undefined ? { team_id: teamId } : {}),
           ...(instanceId !== undefined ? { instance_id: instanceId } : {}),
-          ...(image !== undefined ? { image: JSON.stringify(image) } : {}),
+          ...(image !== undefined ? { image: JSON.stringify(image.trim()) } : {}),
           ...(versionId !== undefined ? { version_id: versionId } : {}),
           ...(touchActive ? { last_active_at: new Date() } : {})
         })
@@ -1558,6 +1558,8 @@ export class OceanBaseSandboxInstanceRepository
               eb('storage_json', 'is not', null),
               eb.or([
                 sql<SqlBool>`JSON_OVERLAPS(JSON_EXTRACT(storage_json, '$**.claimName'), CAST(${chunkJson} AS JSON))`,
+                sql<SqlBool>`JSON_OVERLAPS(JSON_EXTRACT(storage_json, '$**.claimName[*]'), CAST(${chunkJson} AS JSON))`,
+                sql<SqlBool>`CAST(storage_json AS CHAR) LIKE '%"claimName": [%'`,
                 sql<SqlBool>`CAST(storage_json AS CHAR) LIKE '%"claimName":[%'`
               ])
             ])
@@ -1740,9 +1742,7 @@ export class OceanBaseSandboxInstanceRepository
                 .where('team_id', '!=', '')
                 .groupBy('team_id')
                 .having(
-                  sql`SUM(CASE WHEN status IN (${activeStatusesSql}) THEN 1 ELSE 0 END)`,
-                  '>=',
-                  maxPerTeam
+                  sql<SqlBool>`SUM(CASE WHEN status IN (${activeStatusesSql}) THEN 1 ELSE 0 END) >= ${maxPerTeam} AND SUM(CASE WHEN status IN (${activeStatusesSql}) THEN 1 ELSE 0 END) > 0`
                 )
                 .as('limit_teams')
             )

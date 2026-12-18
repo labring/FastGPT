@@ -767,9 +767,10 @@ describe.each(backends)('SandboxInstanceRepository contract ($name)', (backend) 
       createdAt: oldTime
     });
 
-    // 脏记录 3（单对象 storage.volumes，无数组包裹）：与 Mongo 点路径匹配对称，v3 卷引用与对账快照均不得丢卷
+    // 脏记录 3（单对象 storage.volumes，无数组包裹）与脏记录 4（数组 claimName）：与 Mongo 点路径匹配对称，v3 卷引用与对账快照均不得丢卷
     const singleObjVol = nextIdentity('single-obj-vol');
     const singleObjNamedVol = nextIdentity('single-obj-named-vol');
+    const arrayClaimVol = nextIdentity('array-claim-vol');
     await insertRawCompatRow({
       provider: SANDBOX_PROVIDER,
       ...singleObjVol,
@@ -794,6 +795,18 @@ describe.each(backends)('SandboxInstanceRepository contract ($name)', (backend) 
           claimName: 'claim-single-object-named',
           mountPath: '/home/sandbox'
         }
+      },
+      lastActiveAt: oldTime,
+      createdAt: oldTime
+    });
+    await insertRawCompatRow({
+      provider: SANDBOX_PROVIDER,
+      ...arrayClaimVol,
+      sourceType: ChatSourceTypeEnum.app,
+      teamId: 'team-sym',
+      status: SandboxInstanceStatusEnum.stopped,
+      storage: {
+        volumes: [{ claimName: ['claim-array-1'] }]
       },
       lastActiveAt: oldTime,
       createdAt: oldTime
@@ -825,10 +838,11 @@ describe.each(backends)('SandboxInstanceRepository contract ($name)', (backend) 
         dirtyLive.sandboxId,
         dirtyNonString.sandboxId,
         singleObjVol.sandboxId,
-        singleObjNamedVol.sandboxId
+        singleObjNamedVol.sandboxId,
+        arrayClaimVol.sandboxId
       ]
     });
-    expect(orphanSnaps).toHaveLength(4);
+    expect(orphanSnaps).toHaveLength(5);
     const snapById = new Map(orphanSnaps.map((snap) => [snap.sandboxId, snap]));
     expect(snapById.get(dirtyLive.sandboxId)).toEqual({
       sandboxId: dirtyLive.sandboxId,
@@ -855,13 +869,20 @@ describe.each(backends)('SandboxInstanceRepository contract ($name)', (backend) 
       instanceId: undefined,
       storage: { volumes: [{ claimName: 'claim-single-object-named' }] }
     });
+    expect(snapById.get(arrayClaimVol.sandboxId)).toEqual({
+      sandboxId: arrayClaimVol.sandboxId,
+      status: SandboxInstanceStatusEnum.stopped,
+      instanceId: undefined,
+      storage: { volumes: [{ claimName: 'claim-array-1' }] }
+    });
     expect(
       await repo.findExistingVolumeClaimNames({
         claimNames: [
           'claim-dirty-live',
           'claim-dirty-nonstring',
           'claim-single-object-only',
-          'claim-single-object-named'
+          'claim-single-object-named',
+          'claim-array-1'
         ]
       })
     ).toEqual(
@@ -869,7 +890,8 @@ describe.each(backends)('SandboxInstanceRepository contract ($name)', (backend) 
         'claim-dirty-live',
         'claim-dirty-nonstring',
         'claim-single-object-only',
-        'claim-single-object-named'
+        'claim-single-object-named',
+        'claim-array-1'
       ])
     );
 
