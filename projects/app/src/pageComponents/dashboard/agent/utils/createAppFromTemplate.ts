@@ -1,5 +1,6 @@
 import type { ParentIdType } from '@fastgpt/global/common/parentFolder/type';
 import type { AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import { isKnownAppType, type AppTypeRead } from '@fastgpt/global/core/app/type';
 import { postCreateApp } from '@/web/core/app/api';
 import { getTemplateMarketItemDetail } from '@/web/core/app/api/template';
 import { webPushTrack } from '@/web/common/middle/tracks/utils';
@@ -21,11 +22,18 @@ export const createAppFromTemplate = async ({
   parentId?: ParentIdType;
   avatar?: string;
   name?: string;
-  type?: AppTypeEnum;
+  type?: AppTypeRead;
   t: any;
 }) => {
+  if (type !== undefined && !isKnownAppType(type)) {
+    throw new Error(t('app:unknown_app_type_tip'));
+  }
   const templateDetail = await getTemplateMarketItemDetail(templateId);
-  const appType = type ?? (templateDetail.type as AppTypeEnum);
+  const resolvedType = type ?? templateDetail.type;
+  if (!isKnownAppType(resolvedType)) {
+    throw new Error(t('app:unknown_app_type_tip'));
+  }
+  const appType: AppTypeEnum = resolvedType;
   const workflow = resolveTemplateCreateWorkflow({
     type: appType,
     workflow: templateDetail.workflow,

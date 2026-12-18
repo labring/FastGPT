@@ -23,6 +23,7 @@ import type {
   SelectedAgentSkillItemType,
   SelectedToolItemType
 } from '@fastgpt/global/core/app/formEdit/type';
+import { isKnownAppType, type AppTypeRead } from '@fastgpt/global/core/app/type';
 import { getAppToolTemplates, getTeamAppTemplatesV2 } from '@/web/core/app/api/tool';
 import { AppTypeEnum, AppTypeList, ToolTypeList } from '@fastgpt/global/core/app/constants';
 import { useLatest } from 'ahooks';
@@ -376,9 +377,9 @@ export const useSkillManager = ({
         },
         cancelToken
       );
-      (response.list as (NodeTemplateListItemType & { appType?: AppTypeEnum })[]).forEach(
+      (response.list as (NodeTemplateListItemType & { appType?: AppTypeRead })[]).forEach(
         ({ id, appType }) => {
-          if (appType) parentTypes.current.set(id, appType);
+          if (isKnownAppType(appType)) parentTypes.current.set(id, appType);
         }
       );
       return {

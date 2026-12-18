@@ -12,12 +12,15 @@ import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { useContextSelector } from 'use-context-selector';
 import { AppListContext } from './context';
+import { AppTypeEnum, ToolTypeList } from '@fastgpt/global/core/app/constants';
 import {
-  AppFolderTypeList,
-  AppTypeEnum,
-  AppTypeList,
-  ToolTypeList
-} from '@fastgpt/global/core/app/constants';
+  isAgentAppType,
+  isAppFolderType,
+  isKnownAppType,
+  isStandardAppFolderType,
+  isToolAppType,
+  isToolSetAppType
+} from '@fastgpt/global/core/app/type';
 import { useFolderDrag } from '@/components/common/folder/useFolderDrag';
 import dynamic from 'next/dynamic';
 import type { EditResourceInfoFormType } from '@/components/common/Modal/EditResourceModal';
@@ -94,7 +97,7 @@ const List = () => {
   } = useContextSelector(AppListContext, (v) => v);
 
   const hasCreatePer = parentId
-    ? Boolean(folderDetail?.permission.hasWritePer && folderDetail.type !== AppTypeEnum.httpPlugin)
+    ? Boolean(folderDetail?.permission.hasWritePer && isStandardAppFolderType(folderDetail.type))
     : userInfo?.team.permission.hasAppCreatePer;
   const hasActiveFilter = hasAppListActiveFilter({
     searchKey,
@@ -194,12 +197,14 @@ const List = () => {
       createTime: app.createTime,
       updateTime: app.updateTime
     });
-    const isAgent = AppTypeList.includes(app.type);
-    const isTool = ToolTypeList.includes(app.type);
-    const isFolder = AppFolderTypeList.includes(app.type);
+    const isKnownType = isKnownAppType(app.type);
+    const isAgent = isAgentAppType(app.type);
+    const isTool = isToolAppType(app.type);
+    const isFolder = isAppFolderType(app.type);
     const isNavigableItem = app.folderAccessMode === 'navigate';
     const isSelected = selectedAppIds.includes(app._id);
-    const canBatchOperate = Boolean(app.permission?.hasManagePer || app.permission?.isOwner);
+    const canBatchOperate =
+      isKnownType && Boolean(app.permission?.hasManagePer || app.permission?.isOwner);
 
     return (
       <ResourceListCard
@@ -212,8 +217,8 @@ const List = () => {
         canSelect={canBatchOperate}
         dragProps={getBoxProps({
           dataId: app._id,
-          isFolder: app.type === AppTypeEnum.folder || app.type === AppTypeEnum.toolFolder,
-          isDisabled: isNavigableItem
+          isFolder: isStandardAppFolderType(app.type),
+          isDisabled: isNavigableItem || !isKnownType
         })}
         onClick={() => {
           if (isBatchMode) {
@@ -222,7 +227,10 @@ const List = () => {
             }
             return;
           }
-          if (AppFolderTypeList.includes(app.type)) {
+          if (!isKnownType) {
+            return;
+          }
+          if (isFolder) {
             setSearchKey('');
             router.push({
               query: {
@@ -326,157 +334,153 @@ const List = () => {
                 <Box color={'myGray.500'}>{t(formatTimeToChatTime(displayTime))}</Box>
               </HStack>
             )}
-            {(AppFolderTypeList.includes(app.type)
-              ? app.permission.hasManagePer
-              : app.permission.hasWritePer || app.permission.hasReadChatLogPer) && (
-              <Box className="more" display={['', 'none']}>
-                <MyMenu
-                  Button={
-                    <IconButton
-                      size={'xsSquare'}
-                      variant={'transparentBase'}
-                      icon={<MyIcon name={'more'} w={'0.875rem'} color={'myGray.500'} />}
-                      aria-label={''}
-                    />
-                  }
-                  menuList={[
-                    ...([AppTypeEnum.simple, AppTypeEnum.workflow, AppTypeEnum.chatAgent].includes(
-                      app.type
-                    )
-                      ? [
-                          {
-                            children: [
-                              {
-                                icon: 'core/chat/chatLight',
-                                type: 'grayBg' as MenuItemType,
-                                label: t('app:go_to_chat'),
-                                onClick: () => {
-                                  window.open(
-                                    `/chat?appId=${app._id}&pane=${ChatSidebarPaneEnum.RECENTLY_USED_APPS}`,
-                                    '_blank'
-                                  );
+            {isKnownType &&
+              (isFolder
+                ? app.permission.hasManagePer
+                : app.permission.hasWritePer || app.permission.hasReadChatLogPer) && (
+                <Box className="more" display={['', 'none']}>
+                  <MyMenu
+                    Button={
+                      <IconButton
+                        size={'xsSquare'}
+                        variant={'transparentBase'}
+                        icon={<MyIcon name={'more'} w={'0.875rem'} color={'myGray.500'} />}
+                        aria-label={''}
+                      />
+                    }
+                    menuList={[
+                      ...(isAgent
+                        ? [
+                            {
+                              children: [
+                                {
+                                  icon: 'core/chat/chatLight',
+                                  type: 'grayBg' as MenuItemType,
+                                  label: t('app:go_to_chat'),
+                                  onClick: () => {
+                                    window.open(
+                                      `/chat?appId=${app._id}&pane=${ChatSidebarPaneEnum.RECENTLY_USED_APPS}`,
+                                      '_blank'
+                                    );
+                                  }
                                 }
-                              }
-                            ]
-                          }
-                        ]
-                      : []),
-                    ...([AppTypeEnum.workflowTool].includes(app.type)
-                      ? [
-                          {
-                            children: [
-                              {
-                                icon: 'core/chat/chatLight',
-                                type: 'grayBg' as MenuItemType,
-                                label: t('app:go_to_run'),
-                                onClick: () => {
-                                  window.open(
-                                    `/chat?appId=${app._id}&pane=${ChatSidebarPaneEnum.RECENTLY_USED_APPS}`,
-                                    '_blank'
-                                  );
+                              ]
+                            }
+                          ]
+                        : []),
+                      ...(app.type === AppTypeEnum.workflowTool
+                        ? [
+                            {
+                              children: [
+                                {
+                                  icon: 'core/chat/chatLight',
+                                  type: 'grayBg' as MenuItemType,
+                                  label: t('app:go_to_run'),
+                                  onClick: () => {
+                                    window.open(
+                                      `/chat?appId=${app._id}&pane=${ChatSidebarPaneEnum.RECENTLY_USED_APPS}`,
+                                      '_blank'
+                                    );
+                                  }
                                 }
-                              }
-                            ]
-                          }
-                        ]
-                      : []),
-                    ...(app.permission.hasManagePer
-                      ? [
-                          {
-                            children: [
-                              {
-                                icon: 'edit',
-                                type: 'grayBg' as MenuItemType,
-                                label: t('common:dataset.Edit Info'),
-                                onClick: () => {
-                                  if (app.type === AppTypeEnum.httpPlugin) {
-                                    toast({
-                                      title: t('app:type.Http plugin_deprecated'),
-                                      status: 'warning'
+                              ]
+                            }
+                          ]
+                        : []),
+                      ...(app.permission.hasManagePer
+                        ? [
+                            {
+                              children: [
+                                {
+                                  icon: 'edit',
+                                  type: 'grayBg' as MenuItemType,
+                                  label: t('common:dataset.Edit Info'),
+                                  onClick: () => {
+                                    if (app.type === AppTypeEnum.httpPlugin) {
+                                      toast({
+                                        title: t('app:type.Http plugin_deprecated'),
+                                        status: 'warning'
+                                      });
+                                    }
+                                    setEditedApp({
+                                      id: app._id,
+                                      avatar: app.avatar,
+                                      name: app.name,
+                                      intro: app.intro
                                     });
                                   }
-                                  setEditedApp({
-                                    id: app._id,
-                                    avatar: app.avatar,
-                                    name: app.name,
-                                    intro: app.intro
-                                  });
+                                },
+                                ...(folderDetail?.type === AppTypeEnum.httpPlugin &&
+                                !(parentApp ? parentApp.permission : app.permission).hasManagePer
+                                  ? []
+                                  : [
+                                      {
+                                        icon: 'common/file/move',
+                                        type: 'grayBg' as MenuItemType,
+                                        label: t('common:move_to'),
+                                        onClick: () => setMoveAppId(app._id)
+                                      }
+                                    ]),
+                                ...(app.permission.hasManagePer
+                                  ? [
+                                      {
+                                        icon: 'key',
+                                        type: 'grayBg' as MenuItemType,
+                                        label: t('common:permission.Permission'),
+                                        onClick: () => setEditPerAppId(app._id)
+                                      }
+                                    ]
+                                  : [])
+                              ]
+                            }
+                          ]
+                        : []),
+                      ...(!app.permission?.hasWritePer || isToolSetAppType(app.type) || isFolder
+                        ? []
+                        : [
+                            {
+                              children: [
+                                {
+                                  icon: 'copy',
+                                  type: 'grayBg' as MenuItemType,
+                                  label: t('app:copy_one_app'),
+                                  onClick: () =>
+                                    openConfirmCopy({
+                                      onConfirm: () => onclickCopy({ appId: app._id })
+                                    })()
                                 }
-                              },
-                              ...(folderDetail?.type === AppTypeEnum.httpPlugin &&
-                              !(parentApp ? parentApp.permission : app.permission).hasManagePer
-                                ? []
-                                : [
-                                    {
-                                      icon: 'common/file/move',
-                                      type: 'grayBg' as MenuItemType,
-                                      label: t('common:move_to'),
-                                      onClick: () => setMoveAppId(app._id)
-                                    }
-                                  ]),
-                              ...(app.permission.hasManagePer
-                                ? [
-                                    {
-                                      icon: 'key',
-                                      type: 'grayBg' as MenuItemType,
-                                      label: t('common:permission.Permission'),
-                                      onClick: () => setEditPerAppId(app._id)
-                                    }
-                                  ]
-                                : [])
-                            ]
-                          }
-                        ]
-                      : []),
-                    ...(!app.permission?.hasWritePer ||
-                    app.type === AppTypeEnum.mcpToolSet ||
-                    isFolder ||
-                    app.type === AppTypeEnum.httpToolSet
-                      ? []
-                      : [
-                          {
-                            children: [
-                              {
-                                icon: 'copy',
-                                type: 'grayBg' as MenuItemType,
-                                label: t('app:copy_one_app'),
-                                onClick: () =>
-                                  openConfirmCopy({
-                                    onConfirm: () => onclickCopy({ appId: app._id })
-                                  })()
-                              }
-                            ]
-                          }
-                        ]),
-                    ...(app.permission.isOwner
-                      ? [
-                          {
-                            children: [
-                              {
-                                type: 'danger' as const,
-                                icon: 'delete',
-                                label: t('common:Delete'),
-                                onClick: () =>
-                                  openConfirmDelete({
-                                    customContent: (() => {
-                                      if (isFolder) return t('app:confirm_delete_folder_tip');
-                                      if (isAgent) return t('app:confirm_del_app_tip');
-                                      if (isTool) return t('app:confirm_del_tool_tip');
-                                      return t('app:confirm_del_app_tip');
-                                    })(),
-                                    onConfirm: () => onclickDelApp(app._id),
-                                    confirmButtonVariant: 'dangerFill',
-                                    inputConfirmText: app.name
-                                  })()
-                              }
-                            ]
-                          }
-                        ]
-                      : [])
-                  ]}
-                />
-              </Box>
-            )}
+                              ]
+                            }
+                          ]),
+                      ...(app.permission.isOwner
+                        ? [
+                            {
+                              children: [
+                                {
+                                  type: 'danger' as const,
+                                  icon: 'delete',
+                                  label: t('common:Delete'),
+                                  onClick: () =>
+                                    openConfirmDelete({
+                                      customContent: (() => {
+                                        if (isFolder) return t('app:confirm_delete_folder_tip');
+                                        if (isAgent) return t('app:confirm_del_app_tip');
+                                        if (isTool) return t('app:confirm_del_tool_tip');
+                                        return t('app:confirm_del_app_tip');
+                                      })(),
+                                      onConfirm: () => onclickDelApp(app._id),
+                                      confirmButtonVariant: 'dangerFill',
+                                      inputConfirmText: app.name
+                                    })()
+                                }
+                              ]
+                            }
+                          ]
+                        : [])
+                    ]}
+                  />
+                </Box>
+              )}
           </HStack>
         </HStack>
       </ResourceListCard>

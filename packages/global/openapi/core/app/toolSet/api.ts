@@ -1,8 +1,15 @@
 import z from 'zod';
 import { PaginationResponseSchema, createPaginationSchema } from '../../../api';
+import { fallbackEnum } from '../../../../common/zod/enum';
 import { AppTypeEnum } from '../../../../core/app/constants';
 import { ObjectIdSchema } from '../../../../common/type/mongo';
 import { NodeTemplateListItemTypeSchema } from '../../../../core/workflow/type/node';
+
+const TOOL_SET_APP_TYPES = [AppTypeEnum.mcpToolSet, AppTypeEnum.httpToolSet] as const;
+
+/** 工具集类型读契约（跨版本或历史未知工具集类型降级为 unknown）。 */
+export const ToolSetAppTypeReadSchema = fallbackEnum(TOOL_SET_APP_TYPES);
+export type ToolSetAppTypeRead = z.infer<typeof ToolSetAppTypeReadSchema>;
 
 /**
  * API: 分页获取 MCP/HTTP 工具集下的工具
@@ -21,7 +28,7 @@ export const ListToolSetV2BodySchema = createPaginationSchema({
 export type ListToolSetV2BodyType = z.infer<typeof ListToolSetV2BodySchema>;
 
 export const ToolSetListItemSchema = NodeTemplateListItemTypeSchema.extend({
-  appType: z.enum([AppTypeEnum.mcpToolSet, AppTypeEnum.httpToolSet]).meta({
+  appType: ToolSetAppTypeReadSchema.meta({
     description: '工具集类型'
   })
 });

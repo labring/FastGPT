@@ -11,6 +11,7 @@ import {
   type NodeTemplateListItemType
 } from '@fastgpt/global/core/workflow/type/node';
 import MyIcon from '@fastgpt/web/components/common/Icon';
+import { isKnownAppType, type AppTypeRead } from '@fastgpt/global/core/app/type';
 import {
   getNewToolPreviewNode,
   getAppToolTemplates,
@@ -131,9 +132,9 @@ const ToolSelectModal = ({ onClose, ...props }: Props & { onClose: () => void })
 
   useEffect(() => {
     (
-      teamTemplates as (NodeTemplateListItemType & { appType?: AppTypeEnum })[] | undefined
+      teamTemplates as (NodeTemplateListItemType & { appType?: AppTypeRead })[] | undefined
     )?.forEach(({ id, appType }) => {
-      if (appType) parentTypes.current.set(id, appType);
+      if (isKnownAppType(appType)) parentTypes.current.set(id, appType);
     });
   }, [teamTemplates]);
 

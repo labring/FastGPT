@@ -1,5 +1,33 @@
 import { describe, expect, it } from 'vitest';
-import { AppChatConfigTypeSchema } from '@fastgpt/global/core/app/type';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
+import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import {
+  AppChatConfigTypeSchema,
+  AppDatasetSearchParamsTypeSchema,
+  AppResourceSchema,
+  AppResourceTypeSchema,
+  AppStorageVersionOptionalReadSchema,
+  AppStorageVersionWriteSchema,
+  AppTTSConfigReadSchema,
+  AppTTSConfigTypeReadSchema,
+  AppTTSConfigTypeSchema,
+  AppTemplateSchema,
+  AppTemplateStorageSchema,
+  AppTemplateUserGuideReadSchema,
+  AppTemplateUserGuideSchema,
+  AppTypeReadSchema,
+  AppTypeWriteSchema,
+  ReferencedAppSchema,
+  isAgentAppType,
+  isAppFolderType,
+  isKnownAppTemplateUserGuideType,
+  isKnownAppType,
+  isMcpPublishableAppType,
+  isStandardAppFolderType,
+  isToolAppType,
+  isToolSetAppType
+} from '@fastgpt/global/core/app/type';
+import { DatasetSearchModeEnum } from '@fastgpt/global/core/dataset/constants';
 import { VariableInputEnum } from '@fastgpt/global/core/workflow/constants';
 
 describe('AppChatConfigTypeSchema', () => {
@@ -108,5 +136,169 @@ describe('AppChatConfigTypeSchema', () => {
     expect(result.variables?.[1].enums).toEqual([
       { label: 'legacy-option', value: 'legacy-option' }
     ]);
+  });
+});
+
+describe('AppTypeEnum SSOT read/write boundaries & pure guards', () => {
+  it('enforces write-strict and read-wide semantics for the same unknown app type', () => {
+    for (const knownType of Object.values(AppTypeEnum)) {
+      expect(AppTypeWriteSchema.parse(knownType)).toBe(knownType);
+      expect(AppTypeReadSchema.parse(knownType)).toBe(knownType);
+      expect(isKnownAppType(knownType)).toBe(true);
+    }
+
+    expect(AppTypeWriteSchema.safeParse('future_app_type').success).toBe(false);
+    expect(AppTypeWriteSchema.safeParse(UNKNOWN_ENUM_VALUE).success).toBe(false);
+    expect(AppTypeReadSchema.parse('future_app_type')).toBe(UNKNOWN_ENUM_VALUE);
+    expect(AppTypeReadSchema.parse(undefined)).toBe(UNKNOWN_ENUM_VALUE);
+    expect(isKnownAppType(UNKNOWN_ENUM_VALUE)).toBe(false);
+    expect(isKnownAppType('future_app_type')).toBe(false);
+    expect(isKnownAppType(undefined)).toBe(false);
+  });
+
+  it('classifies folder, agent, tool, toolSet, and MCP-publishable types safely for unknown inputs', () => {
+    expect(isAppFolderType(AppTypeEnum.folder)).toBe(true);
+    expect(isAppFolderType(AppTypeEnum.toolFolder)).toBe(true);
+    expect(isAppFolderType(AppTypeEnum.simple)).toBe(false);
+    expect(isAppFolderType(UNKNOWN_ENUM_VALUE)).toBe(false);
+    expect(isAppFolderType(undefined)).toBe(false);
+
+    expect(isStandardAppFolderType(AppTypeEnum.folder)).toBe(true);
+    expect(isStandardAppFolderType(AppTypeEnum.toolFolder)).toBe(true);
+    expect(isStandardAppFolderType(AppTypeEnum.httpPlugin)).toBe(false);
+    expect(isStandardAppFolderType(UNKNOWN_ENUM_VALUE)).toBe(false);
+
+    expect(isAgentAppType(AppTypeEnum.simple)).toBe(true);
+    expect(isAgentAppType(AppTypeEnum.chatAgent)).toBe(true);
+    expect(isAgentAppType(AppTypeEnum.workflow)).toBe(true);
+    expect(isAgentAppType(AppTypeEnum.workflowTool)).toBe(false);
+    expect(isAgentAppType(UNKNOWN_ENUM_VALUE)).toBe(false);
+
+    expect(isToolAppType(AppTypeEnum.workflowTool)).toBe(true);
+    expect(isToolAppType(AppTypeEnum.mcpToolSet)).toBe(true);
+    expect(isToolAppType(AppTypeEnum.httpToolSet)).toBe(true);
+    expect(isToolAppType(AppTypeEnum.simple)).toBe(false);
+    expect(isToolAppType(UNKNOWN_ENUM_VALUE)).toBe(false);
+
+    expect(isToolSetAppType(AppTypeEnum.mcpToolSet)).toBe(true);
+    expect(isToolSetAppType(AppTypeEnum.httpToolSet)).toBe(true);
+    expect(isToolSetAppType(AppTypeEnum.workflowTool)).toBe(false);
+    expect(isToolSetAppType(UNKNOWN_ENUM_VALUE)).toBe(false);
+
+    expect(isMcpPublishableAppType(AppTypeEnum.simple)).toBe(true);
+    expect(isMcpPublishableAppType(AppTypeEnum.chatAgent)).toBe(true);
+    expect(isMcpPublishableAppType(AppTypeEnum.workflow)).toBe(true);
+    expect(isMcpPublishableAppType(AppTypeEnum.workflowTool)).toBe(true);
+    expect(isMcpPublishableAppType(AppTypeEnum.folder)).toBe(false);
+    expect(isMcpPublishableAppType(UNKNOWN_ENUM_VALUE)).toBe(false);
+  });
+
+  it('validates storage version strictly on write and degrades unknown version to undefined on read', () => {
+    expect(AppStorageVersionWriteSchema.parse('v2')).toBe('v2');
+    expect(AppStorageVersionWriteSchema.safeParse('v3').success).toBe(false);
+
+    expect(AppStorageVersionOptionalReadSchema.parse('v2')).toBe('v2');
+    expect(AppStorageVersionOptionalReadSchema.parse('v3')).toBeUndefined();
+    expect(AppStorageVersionOptionalReadSchema.parse(null)).toBeUndefined();
+    expect(AppStorageVersionOptionalReadSchema.parse(undefined)).toBeUndefined();
+  });
+
+  it('falls back unknown TTS config type to none on read (never unknown) while rejecting on write', () => {
+    for (const knownMode of ['none', 'web', 'model'] as const) {
+      expect(AppTTSConfigTypeReadSchema.parse(knownMode)).toBe(knownMode);
+      expect(AppTTSConfigTypeSchema.parse({ type: knownMode }).type).toBe(knownMode);
+      expect(AppTTSConfigReadSchema.parse({ type: knownMode }).type).toBe(knownMode);
+    }
+
+    expect(AppTTSConfigTypeSchema.safeParse({ type: 'future_tts' }).success).toBe(false);
+
+    expect(AppTTSConfigTypeReadSchema.parse('future_tts')).toBe('none');
+    expect(AppTTSConfigTypeReadSchema.parse('future_tts')).not.toBe(UNKNOWN_ENUM_VALUE);
+    expect(
+      AppTTSConfigReadSchema.parse({ type: 'future_tts', model: 'legacy-tts', speed: 1.2 })
+    ).toEqual({
+      type: 'none',
+      model: 'legacy-tts',
+      speed: 1.2
+    });
+  });
+
+  it('handles AppTemplateUserGuide and AppTemplate read-wide vs write-strict boundaries', () => {
+    expect(AppTemplateUserGuideSchema.parse({ type: 'markdown', content: '# Hi' }).type).toBe(
+      'markdown'
+    );
+    expect(AppTemplateUserGuideSchema.safeParse({ type: 'video' }).success).toBe(false);
+    expect(isKnownAppTemplateUserGuideType('markdown')).toBe(true);
+    expect(isKnownAppTemplateUserGuideType('link')).toBe(true);
+    expect(isKnownAppTemplateUserGuideType(UNKNOWN_ENUM_VALUE)).toBe(false);
+
+    // 缺失 type 的历史空对象 `{}` 不能通过 ReadSchema，保留 DAL `.catch(undefined)` 清理语义。
+    expect(AppTemplateUserGuideReadSchema.safeParse({}).success).toBe(false);
+    expect(
+      AppTemplateUserGuideReadSchema.parse({ type: 'video', link: 'https://example.com/guide' })
+    ).toEqual({
+      type: UNKNOWN_ENUM_VALUE,
+      link: 'https://example.com/guide'
+    });
+
+    const rawTemplateWithUnknowns = {
+      templateId: 'tpl-future',
+      name: 'Future Template',
+      intro: 'Future intro',
+      avatar: '/avatar.png',
+      tags: ['agent'],
+      type: 'future_app_type',
+      isActive: true,
+      promoteTags: ['wecom', 'future_tag'],
+      hideTags: ['future_hide'],
+      userGuide: { type: 'video', link: 'https://example.com/v' },
+      workflow: { nodes: [], edges: [] }
+    };
+    expect(AppTemplateStorageSchema.safeParse(rawTemplateWithUnknowns).success).toBe(false);
+    const parsedReadTemplate = AppTemplateSchema.parse(rawTemplateWithUnknowns);
+    expect(parsedReadTemplate.type).toBe(UNKNOWN_ENUM_VALUE);
+    expect(parsedReadTemplate.userGuide).toEqual({
+      type: UNKNOWN_ENUM_VALUE,
+      link: 'https://example.com/v'
+    });
+    expect(parsedReadTemplate.promoteTags).toEqual(['wecom']);
+    expect(parsedReadTemplate.hideTags).toEqual([]);
+  });
+
+  it('degrades unknown ReferencedApp type on read while keeping dataset searchMode and AppResource strict', () => {
+    const referenced = ReferencedAppSchema.parse({
+      _id: '64a000000000000000000001',
+      tmbId: '64a000000000000000000002',
+      avatar: '/a.png',
+      intro: 'desc',
+      name: 'Future Ref',
+      type: 'future_app_type',
+      updateTime: new Date('2026-01-01T00:00:00Z')
+    });
+    expect(referenced.type).toBe(UNKNOWN_ENUM_VALUE);
+    expect(referenced.name).toBe('Future Ref');
+
+    expect(
+      AppDatasetSearchParamsTypeSchema.safeParse({
+        datasets: [],
+        similarity: 0.5,
+        limit: 1500,
+        searchMode: DatasetSearchModeEnum.embedding,
+        usingReRank: false
+      }).success
+    ).toBe(true);
+    expect(
+      AppDatasetSearchParamsTypeSchema.safeParse({
+        datasets: [],
+        similarity: 0.5,
+        limit: 1500,
+        searchMode: 'future_mode',
+        usingReRank: false
+      }).success
+    ).toBe(false);
+
+    expect(AppResourceTypeSchema.safeParse('dataset').success).toBe(true);
+    expect(AppResourceTypeSchema.safeParse('future_resource').success).toBe(false);
+    expect(AppResourceSchema.safeParse({ type: 'future_resource', id: '1' }).success).toBe(false);
   });
 });

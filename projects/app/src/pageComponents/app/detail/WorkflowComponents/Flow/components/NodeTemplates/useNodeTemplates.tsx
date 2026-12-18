@@ -7,6 +7,7 @@ import type {
 } from '@fastgpt/global/core/workflow/type/node';
 import { isTemplateAddable } from '@fastgpt/global/common/workflow/editor/utils';
 import { isTemplateVisible } from '@fastgpt/global/core/workflow/template/context';
+import { isKnownAppType, type AppTypeRead } from '@fastgpt/global/core/app/type';
 import { getTeamAppTemplatesV2, getAppToolTemplates } from '@/web/core/app/api/tool';
 import { TemplateTypeEnum } from './header';
 import { useContextSelector } from 'use-context-selector';
@@ -79,9 +80,9 @@ export const useNodeTemplates = (context: NodeTemplateContext | null = null) => 
 
   useEffect(() => {
     (
-      teamTemplates as (NodeTemplateListItemType & { appType?: AppTypeEnum })[] | undefined
+      teamTemplates as (NodeTemplateListItemType & { appType?: AppTypeRead })[] | undefined
     )?.forEach(({ id, appType }) => {
-      if (appType) parentTypes.current.set(id, appType);
+      if (isKnownAppType(appType)) parentTypes.current.set(id, appType);
     });
   }, [teamTemplates]);
 

@@ -1,8 +1,7 @@
-import type { AppTypeEnum } from '@fastgpt/global/core/app/constants';
-import { UNKNOWN_ENUM_VALUE, type UnknownEnumValue } from '@fastgpt/global/common/zod/enum';
 import type {
   AppEntityType,
   AppResourceType,
+  AppTypeRead,
   ReferencedAppsResponse
 } from '@fastgpt/global/core/app/type';
 import { ReferencedAppsResponseSchema } from '@fastgpt/global/core/app/type';
@@ -23,14 +22,7 @@ type PublishedApp = Pick<
   AppEntityType,
   '_id' | 'avatar' | 'name' | 'intro' | 'tmbId' | 'updateTime' | 'publishedVersionId'
 > & {
-  type: AppTypeEnum | UnknownEnumValue;
-};
-
-const resolveReferencedAppType = (type: AppTypeEnum | UnknownEnumValue): AppTypeEnum => {
-  if (type === UNKNOWN_ENUM_VALUE) {
-    throw new Error('Unexpected unknown app type in referenced apps response');
-  }
-  return type;
+  type: AppTypeRead;
 };
 type ReferencedAppPagination = { offset: number; pageSize: number };
 
@@ -104,7 +96,7 @@ export const formatReadableReferencedApps = async ({
     avatar: app.avatar ?? undefined,
     intro: app.intro ?? '',
     tmbId: String(app.tmbId),
-    type: resolveReferencedAppType(app.type),
+    type: app.type,
     updateTime: app.updateTime ?? new Date(0),
     publishedVersionName: publishedVersionNames.get(String(app._id))
   }));

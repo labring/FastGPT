@@ -16,7 +16,13 @@ import { useSystem } from '@fastgpt/web/hooks/useSystem';
 import { delTemplate, postCreateTemplate, putUpdateTemplate } from '@/web/admin/app/templates/api';
 import { useConfirm } from '@fastgpt/web/hooks/useConfirm';
 import FillRowTabs from '@fastgpt/web/components/common/Tabs/FillRowTabs';
-import type { AppTemplateSchemaType, TemplateTypeSchemaType } from '@fastgpt/global/core/app/type';
+import {
+  isKnownAppTemplateUserGuideType,
+  isKnownAppType,
+  type AppTemplateSchemaType,
+  type AppTypeRead,
+  type TemplateTypeSchemaType
+} from '@fastgpt/global/core/app/type';
 import dynamic from 'next/dynamic';
 import { getAppType } from '@fastgpt/global/core/app/utils';
 import { getUploadAvatarPresignedUrl } from '@/web/common/file/api';
@@ -65,7 +71,7 @@ export const defaultTemplate: AppTemplateSchemaType = {
   avatar: '',
   author: '',
   tags: [AppTemplateTypeEnum.writing],
-  type: 'advanced',
+  type: AppTypeEnum.workflow,
   isActive: true,
   isPromoted: false,
   promoteTags: [],
@@ -98,7 +104,9 @@ export const appTypeMap = {
   [AppTypeEnum.httpPlugin]: 'HTTP 插件'
 };
 
-type TemplateFormType = Omit<AppTemplateSchemaType, 'workflow'>;
+type TemplateFormType = Omit<AppTemplateSchemaType, 'workflow' | 'type'> & {
+  type: AppTypeRead | '';
+};
 
 const TemplateConfigModal = ({
   defaultForm = defaultTemplate,
@@ -237,7 +245,7 @@ const TemplateConfigModal = ({
         return Promise.reject(t('admin:please_upload_the_configuration_file_first'));
       }
 
-      if (!data.type) {
+      if (!isKnownAppType(data.type)) {
         return Promise.reject(t('admin:app_type_not_recognized'));
       }
 
@@ -277,7 +285,9 @@ const TemplateConfigModal = ({
         author: data.author,
         type: data.type,
         userGuide: {
-          type: data.userGuide?.type ?? 'markdown',
+          type: isKnownAppTemplateUserGuideType(data.userGuide?.type)
+            ? data.userGuide.type
+            : 'markdown',
           content: data.userGuide?.content ?? '',
           link: data.userGuide?.link ?? ''
         },
@@ -418,7 +428,7 @@ const TemplateConfigModal = ({
                     color={'myGray.600'}
                     fontSize={'xs'}
                   >
-                    {type ? appTypeMap[type as AppTypeEnum] : '未识别到应用属性'}
+                    {isKnownAppType(type) ? appTypeMap[type] : '未识别到应用属性'}
                   </Box>
                 </Flex>
               </Box>
@@ -657,7 +667,7 @@ const TemplateConfigModal = ({
                 <Box color={'myGray.500'}>{'(自动识别)'}</Box>
               </Flex>
               <Flex fontSize={'sm'} fontWeight={'medium'}>
-                {type ? appTypeMap[type as AppTypeEnum] : '未识别到应用属性'}
+                {isKnownAppType(type) ? appTypeMap[type] : '未识别到应用属性'}
               </Flex>
             </HStack>
             <Box>

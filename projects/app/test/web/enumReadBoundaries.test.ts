@@ -19,6 +19,7 @@ import {
 const mocks = vi.hoisted(() => ({
   get: vi.fn(),
   post: vi.fn(),
+  adminGet: vi.fn(),
   adminPost: vi.fn()
 }));
 
@@ -31,7 +32,7 @@ vi.mock('@/web/common/api/request', () => ({
 }));
 
 vi.mock('@/web/admin/common/request', () => ({
-  GET: vi.fn(),
+  GET: mocks.adminGet,
   POST: mocks.adminPost,
   PUT: vi.fn(),
   DELETE: vi.fn()
@@ -40,6 +41,14 @@ vi.mock('@/web/admin/common/request', () => ({
 import { getEvalItemsList } from '@/web/core/app/api/evaluation';
 import { getAppDetailById, getMyApps, getMyAppsV2 } from '@/web/core/app/api';
 import { getAppFolderPath, getReferencedApps } from '@/web/core/app/api/app';
+import {
+  getTemplateMarketItemDetail,
+  getTemplateMarketItemList
+} from '@/web/core/app/api/template';
+import { getTeamAppTemplates, getToolSetListV2 } from '@/web/core/app/api/tool';
+import { getSystemTemplates } from '@/web/admin/app/templates/api';
+import { getInitChatInfo, getInitOutLinkChatInfo } from '@/web/core/chat/api';
+import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { getChannelPageList } from '@/web/core/ai/model/channel';
 import { getAppChartData, searchAppChatLogs } from '@/web/core/app/api/log';
 import {
@@ -2041,5 +2050,186 @@ describe('frontend HTTP read boundary enum normalization', () => {
         postPublishApp('68ad85a7463006c963799a05', { returnWorkflow: true })
       ).rejects.toThrow(TypeError);
     }
+  });
+
+  it('normalizes unknown app, template, toolSet, and chat init enum fields while falling back TTS to none', async () => {
+    mocks.post.mockResolvedValueOnce([
+      { _id: 'a-valid', type: AppTypeEnum.simple },
+      { _id: 'a-future', type: 'future_app_type' }
+    ]);
+    const myApps = await getMyApps();
+    expect(myApps.map((item) => item.type)).toEqual([AppTypeEnum.simple, UNKNOWN_ENUM_VALUE]);
+
+    mocks.post.mockResolvedValueOnce({
+      total: 2,
+      list: [
+        { _id: 'a-valid', type: AppTypeEnum.workflow },
+        { _id: 'a-future', type: 'future_app_type' }
+      ]
+    });
+    const myAppsV2 = await getMyAppsV2({ pageNum: 1, pageSize: 20 });
+    expect(myAppsV2.list.map((item) => item.type)).toEqual([
+      AppTypeEnum.workflow,
+      UNKNOWN_ENUM_VALUE
+    ]);
+
+    mocks.get.mockResolvedValueOnce({
+      _id: 'a-detail',
+      type: 'future_app_type',
+      version: 'v3',
+      nodes: [],
+      chatConfig: {
+        ttsConfig: { type: 'future_tts', model: 'legacy-tts' }
+      }
+    });
+    const detail = await getAppDetailById('a-detail');
+    expect(detail.type).toBe(UNKNOWN_ENUM_VALUE);
+    expect(Object.hasOwn(detail, 'version')).toBe(false);
+    expect(detail.chatConfig?.ttsConfig).toEqual({ type: 'none', model: 'legacy-tts' });
+
+    mocks.get.mockResolvedValueOnce(null);
+    await expect(getAppDetailById('a-null')).rejects.toThrow(TypeError);
+
+    mocks.get.mockResolvedValueOnce({
+      total: 1,
+      hiddenCount: 0,
+      hiddenApps: [],
+      list: [
+        {
+          _id: 'ref-1',
+          name: 'Future Ref',
+          type: 'future_app_type',
+          sourceMember: { name: 'Owner', avatar: '', status: 'future_status' }
+        }
+      ]
+    });
+    const refs = await getReferencedApps({
+      resourceType: 'skill',
+      resourceId: '68ad85a7463006c963799a05'
+    });
+    expect(refs.list[0]).toMatchObject({
+      type: UNKNOWN_ENUM_VALUE,
+      sourceMember: { status: UNKNOWN_ENUM_VALUE }
+    });
+
+    mocks.get.mockResolvedValueOnce({
+      total: 2,
+      list: [
+        {
+          templateId: 'tpl-future',
+          type: 'future_app_type',
+          userGuide: { type: 'video', link: 'https://example.com/guide' }
+        },
+        {
+          templateId: 'tpl-empty-guide',
+          type: AppTypeEnum.simple,
+          userGuide: {}
+        }
+      ]
+    });
+    const marketList = await getTemplateMarketItemList({ type: 'all' });
+    expect(marketList.list[0]).toMatchObject({
+      type: UNKNOWN_ENUM_VALUE,
+      userGuide: { type: UNKNOWN_ENUM_VALUE, link: 'https://example.com/guide' }
+    });
+    expect(marketList.list[1]?.type).toBe(AppTypeEnum.simple);
+    expect(Object.hasOwn(marketList.list[1]!, 'userGuide')).toBe(false);
+
+    mocks.get.mockResolvedValueOnce({
+      templateId: 'tpl-detail',
+      type: 'future_app_type',
+      promoteTags: ['wecom', 'future_tag'],
+      hideTags: ['future_hide'],
+      userGuide: { type: 'video', content: '# Video' }
+    });
+    const marketDetail = await getTemplateMarketItemDetail('tpl-detail');
+    expect(marketDetail).toMatchObject({
+      type: UNKNOWN_ENUM_VALUE,
+      promoteTags: ['wecom'],
+      hideTags: [],
+      userGuide: { type: UNKNOWN_ENUM_VALUE, content: '# Video' }
+    });
+
+    mocks.adminGet.mockResolvedValueOnce([
+      {
+        templateId: 'sys-1',
+        type: 'future_app_type',
+        promoteTags: ['wecom', 'future_tag'],
+        userGuide: { type: 'video', link: 'https://example.com/sys' }
+      }
+    ]);
+    const sysTemplates = await getSystemTemplates();
+    expect(sysTemplates[0]).toMatchObject({
+      type: UNKNOWN_ENUM_VALUE,
+      promoteTags: ['wecom'],
+      userGuide: { type: UNKNOWN_ENUM_VALUE, link: 'https://example.com/sys' }
+    });
+    mocks.adminGet.mockResolvedValueOnce({ list: [], total: 0 });
+    await expect(getSystemTemplates()).resolves.toEqual([]);
+    mocks.adminGet.mockResolvedValueOnce([null]);
+    await expect(getSystemTemplates()).rejects.toThrow(TypeError);
+
+    mocks.get.mockResolvedValueOnce({
+      type: 'future_toolset',
+      tools: [{ id: 'tool-1', name: 'Tool 1' }]
+    });
+    mocks.post.mockResolvedValueOnce([
+      { _id: 'known-tool', type: AppTypeEnum.workflowTool, name: 'Known', avatar: '', intro: '' },
+      { _id: 'unknown-tool', type: 'future_app_type', name: 'Unknown', avatar: '', intro: '' }
+    ]);
+    const teamTools = await getTeamAppTemplates({
+      parentId: 'ts-1',
+      parentType: AppTypeEnum.mcpToolSet
+    });
+    expect(teamTools.map((item) => item.id)).toEqual(['known-tool']);
+
+    mocks.post.mockResolvedValueOnce({
+      total: 2,
+      list: [
+        { id: 't1', appType: AppTypeEnum.mcpToolSet },
+        { id: 't2', appType: 'future_toolset' }
+      ]
+    });
+    const toolSetList = await getToolSetListV2({ parentId: 'ts-1', pageNum: 1, pageSize: 20 });
+    expect(toolSetList.list.map((item) => item.appType)).toEqual([
+      AppTypeEnum.mcpToolSet,
+      UNKNOWN_ENUM_VALUE
+    ]);
+    mocks.post.mockResolvedValueOnce({ total: 1, list: 'bad' });
+    await expect(getToolSetListV2({ parentId: 'ts-1', pageNum: 1, pageSize: 20 })).rejects.toThrow(
+      TypeError
+    );
+
+    mocks.get.mockResolvedValueOnce({
+      chatId: 'c1',
+      title: 'Chat',
+      app: {
+        name: 'Future Chat App',
+        type: 'future_app_type',
+        chatConfig: { ttsConfig: { type: 'future_tts', voice: 'alloy' } }
+      }
+    });
+    const initChat = await getInitChatInfo({ appId: 'a1', chatId: 'c1' });
+    expect(initChat.app.type).toBe(UNKNOWN_ENUM_VALUE);
+    expect(initChat.app.chatConfig?.ttsConfig).toEqual({ type: 'none', voice: 'alloy' });
+
+    mocks.get.mockResolvedValueOnce({
+      chatId: 'c2',
+      title: 'Share Chat',
+      app: {
+        name: 'Future Share App',
+        type: 'future_app_type',
+        chatConfig: { ttsConfig: { type: 'future_tts' } }
+      }
+    });
+    const initOutLink = await getInitOutLinkChatInfo({
+      chatId: 'c2',
+      outLinkAuthData: { shareId: 's1', outLinkUid: 'u1' }
+    });
+    expect(initOutLink.app.type).toBe(UNKNOWN_ENUM_VALUE);
+    expect(initOutLink.app.chatConfig?.ttsConfig).toEqual({ type: 'none' });
+
+    mocks.get.mockResolvedValueOnce({ chatId: 'c3', app: null });
+    await expect(getInitChatInfo({ appId: 'a1', chatId: 'c3' })).rejects.toThrow(TypeError);
   });
 });

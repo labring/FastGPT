@@ -15,7 +15,12 @@ import { defaultApp } from '@/web/core/app/constants';
 import { delAppById, getAppDetailById, putAppById } from '@/web/core/app/api';
 import { useRouter } from 'next/router';
 import { useTranslation } from 'next-i18next';
-import { type AppChatConfigType, type AppDetailType } from '@fastgpt/global/core/app/type';
+import {
+  isAgentAppType,
+  isKnownAppType,
+  type AppChatConfigType,
+  type AppDetailType
+} from '@fastgpt/global/core/app/type';
 import type { AppVersionSchemaType } from '@fastgpt/global/core/app/version/type';
 import { type PostPublishAppProps } from '@/global/core/app/api';
 import { type UpdateAppBodyType } from '@fastgpt/global/openapi/core/app/common/api';
@@ -27,7 +32,6 @@ import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node'
 import type { StoreEdgeItemType } from '@fastgpt/global/core/workflow/type/edge';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 import { useToast } from '@fastgpt/web/hooks/useToast';
-import { AppTypeList } from '@fastgpt/global/core/app/constants';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { useConfirm } from '@fastgpt/web/hooks/useConfirm';
 import { hasDebugToolInNodes } from '@fastgpt/global/core/app/utils';
@@ -221,15 +225,19 @@ const AppContextProvider = ({
     }
   );
 
+  const isKnownType = isKnownAppType(appDetail.type);
   const { data: appLatestVersion, run: reloadAppLatestVersion } = useRequest(
     () => getAppLatestVersion({ appId }),
     {
-      manual: !appDetail?.permission?.hasWritePer,
-      refreshDeps: [appDetail?.permission?.hasWritePer]
+      manual: !appDetail?.permission?.hasWritePer || !isKnownType,
+      refreshDeps: [appDetail?.permission?.hasWritePer, isKnownType]
     }
   );
 
   const { runAsync: updateAppDetail } = useRequest(async (data: UpdateAppBodyType) => {
+    if (!isKnownAppType(appDetail.type)) {
+      return Promise.reject(t('app:unknown_app_type_tip'));
+    }
     await putAppById(appId, data);
     const { avatar, intro, ...rest } = data;
     setAppDetail((state) => ({
@@ -315,6 +323,7 @@ const AppContextProvider = ({
         (openPublishedVersion && isBackgroundSave(data)) ||
         scope.appId !== appId ||
         appDetail._id !== appId ||
+        !isKnownAppType(appDetail.type) ||
         !appDetail.permission.hasWritePer ||
         (request && request.appId !== appId)
       ) {
@@ -362,17 +371,20 @@ const AppContextProvider = ({
       appDetail._id,
       appDetail.chatConfig,
       appDetail.permission.hasWritePer,
+      appDetail.type,
       appId,
       openPublishedVersion,
       saveApp
     ]
   );
 
-  const isAgent = AppTypeList.includes(appDetail.type);
+  const isAgent = isAgentAppType(appDetail.type);
   const { openConfirm, ConfirmModal } = useConfirm();
   const { runAsync: deleteApp } = useRequest(
     async () => {
-      if (!appDetail) return Promise.reject('Not load app');
+      if (!appDetail || !isKnownAppType(appDetail.type)) {
+        return Promise.reject(t('app:unknown_app_type_tip'));
+      }
       return delAppById(appDetail._id);
     },
     {
@@ -388,6 +400,7 @@ const AppContextProvider = ({
     }
   );
   const onDelApp = useCallback(() => {
+    if (!isKnownAppType(appDetail.type)) return;
     openConfirm({
       title: t('common:delete_warning'),
       customContent: isAgent ? t('app:confirm_del_app_tip') : t('app:confirm_del_tool_tip'),
@@ -395,7 +408,7 @@ const AppContextProvider = ({
       confirmButtonVariant: 'dangerFill',
       inputConfirmText: appDetail.name
     })();
-  }, [openConfirm, isAgent, deleteApp, appDetail.name, t]);
+  }, [openConfirm, isAgent, deleteApp, appDetail.name, appDetail.type, t]);
 
   const contextValue: AppContextType = useMemo(
     () => ({

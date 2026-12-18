@@ -2,6 +2,7 @@ import type { ReferencedAppsResponse } from '@fastgpt/global/core/app/type';
 import { GET, POST } from '@/web/common/api/request';
 import { assertResponseObject, normalizeArrayResponse } from '@/web/common/api/readBoundary';
 import { normalizeFolderAccessModeItem } from '@/web/common/folder/readBoundary';
+import { normalizeReferencedAppItem } from '@/web/core/app/readBoundary';
 import { normalizeSourceMember } from '@/web/support/user/team/readBoundary';
 import type {
   CopyAppBodyType,
@@ -53,14 +54,7 @@ export const getReferencedApps = async (
   );
   return {
     ...response,
-    list: normalizeArrayResponse(response.list, (item) => ({
-      ...item,
-      ...(item.sourceMember !== undefined
-        ? {
-            sourceMember: normalizeSourceMember(item.sourceMember, 'referenced app sourceMember')
-          }
-        : {})
-    })),
+    list: normalizeArrayResponse(response.list, normalizeReferencedAppItem),
     hiddenApps: normalizeArrayResponse(response.hiddenApps, (item) => ({
       ...item,
       ...(item.sourceMember !== undefined
