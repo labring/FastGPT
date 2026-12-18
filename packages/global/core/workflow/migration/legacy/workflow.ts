@@ -5,6 +5,8 @@ import {
   migrateLegacyHttpToolInputDefaultMode,
   migrateLegacyWorkflowToolInputDefaultMode
 } from './input';
+import { migrateLegacyWorkflowStructureData } from './structure';
+import { isPlainRecord } from '../../../../common/system/utils';
 import { migrateSystemConfigToChatConfig } from './systemConfig';
 import {
   FlowNodeInputTypeEnum,
@@ -22,6 +24,7 @@ import { StoreSecretValueTypeSchema } from '../../../../common/secret/type';
 import { migrateSecretStoreToCurrent, migrateWorkflowSecretValues } from '../secret';
 import { getElseIFLabel } from '../../../../common/workflow/condition';
 import {
+  areWorkflowNodesInSameScope,
   getHandleId,
   getWorkflowReferenceSourceNodes,
   isWorkflowReferenceEdgeValid,
@@ -44,7 +47,10 @@ const legacyCatchErrorPluginIds = new Set([
 ]);
 
 /** 将画布层曾承担的结构兼容集中到 migration。 */
-const migrateLegacyCanvasStructure = (workflow: CanonicalWorkflowData): CanonicalWorkflowData => {
+const migrateLegacyCanvasStructure = (
+  workflow: CanonicalWorkflowData,
+  startFiles?: { startId: string; chatIds: Set<string>; upload: boolean }
+): CanonicalWorkflowData => {
   const branchHandleMap = new Map<string, string>();
   const catchErrorNodeIds = new Set<string>();
   const nodes = workflow.nodes.map((node) => {
@@ -238,7 +244,16 @@ const migrateLegacyCanvasStructure = (workflow: CanonicalWorkflowData): Canonica
       list.push(edge);
       incoming.set(edge.target, list);
     }
-    return { byId, parentByNodeId, getIncomingEdges: (id: string) => incoming.get(id) ?? [] };
+    const getIncomingEdges = (id: string) => incoming.get(id) ?? [];
+    const getSources = (nodeId: string) =>
+      byId.size !== nodes.length
+        ? []
+        : getWorkflowReferenceSourceNodes({
+            nodeId,
+            getNodeById: (id) => byId.get(id),
+            getIncomingEdges
+          });
+    return { parentByNodeId, getIncomingEdges, getSources };
   };
   let referenceGraph: ReturnType<typeof buildReferenceGraph> | undefined;
 
@@ -276,12 +291,7 @@ const migrateLegacyCanvasStructure = (workflow: CanonicalWorkflowData): Canonica
 
       // 仅旧引用需要遍历图。沿用编辑器的可见范围，跳过失效端口和类型不明的输出。
       const graph = (referenceGraph ??= buildReferenceGraph());
-      if (graph.byId.size !== nodes.length) return item;
-      sources ??= getWorkflowReferenceSourceNodes({
-        nodeId,
-        getNodeById: (id) => graph.byId.get(id),
-        getIncomingEdges: graph.getIncomingEdges
-      });
+      sources ??= graph.getSources(nodeId);
       const source = sources.find((source) => source.nodeId === sourceId);
       if (!source) return item;
       const outputs = source.outputs.filter((output) => output.id === outputId);
@@ -303,6 +313,18 @@ const migrateLegacyCanvasStructure = (workflow: CanonicalWorkflowData): Canonica
   };
 
   for (const node of nodes) {
+    if (startFiles?.chatIds.has(node.nodeId)) {
+      const graph = (referenceGraph ??= buildReferenceGraph());
+      const start = graph
+        .getSources(node.nodeId)
+        .find((source) => source.nodeId === startFiles.startId);
+      const input = node.inputs.find((input) => input.key === NodeInputKeyEnum.fileUrlList);
+      if (start && input && areWorkflowNodesInSameScope(start, node)) {
+        // 清空绑定会同时停用历史附件解析。JSON 文本保留绑定且运行时求值为 []。
+        if (startFiles.upload) input.selectedType = FlowNodeInputTypeEnum.reference;
+        else input.value = '[]';
+      }
+    }
     if (node.flowNodeType !== FlowNodeTypeEnum.variableUpdate) continue;
     for (const input of node.inputs) {
       if (input.key === NodeInputKeyEnum.updateList && Array.isArray(input.value)) {
@@ -317,10 +339,16 @@ const migrateLegacyCanvasStructure = (workflow: CanonicalWorkflowData): Canonica
  * Agent 工具缺失 inputs 的补全由上层统一入口通过 resolver 处理。
  */
 export const migrateLegacyWorkflowStructureToCurrent = (
-  input: LegacyWorkflowDataInput
+  input: LegacyWorkflowDataInput,
+  sourceVersion?: string
 ): CanonicalWorkflowData => {
   // 先把输入收敛到只允许历史字段的边界，避免后续迁移函数处理任意脏数据。
-  const legacy = LegacyWorkflowDataSchema.parse(migrateWorkflowSecretValues(input));
+  const normalized = migrateLegacyWorkflowStructureData({
+    nodes: input.nodes,
+    edges: input.edges,
+    chatConfig: input.chatConfig
+  });
+  const legacy = LegacyWorkflowDataSchema.parse(migrateWorkflowSecretValues(normalized));
   // 废弃的系统配置节点需要先合并到 chatConfig，再从画布中移除。
   const workflow = migrateSystemConfigToChatConfig(legacy);
   // 工具节点由 selectedTools 边识别，后续输入迁移需要据此决定默认来源。
@@ -329,6 +357,92 @@ export const migrateLegacyWorkflowStructureToCurrent = (
       .filter((edge) => edge.targetHandle === NodeOutputKeyEnum.selectedTools)
       .map((edge) => edge.target)
   );
+
+  /** 4.14.6 连线会在手填模式写入开始节点引用，运行时仍解析元组。4.15.0 已按模式取值。 */
+  const getLegacyStartFileBindings = () => {
+    if (sourceVersion !== '4.14.6') return;
+
+    // 通用清洗会补空输出、id 和 static 类型。只采信导入包明确声明的输出。
+    const records = input.nodes.filter(isPlainRecord);
+    const starts = records.filter((node) => node.flowNodeType === FlowNodeTypeEnum.workflowStart);
+    if (starts.length !== 1) return;
+    const { nodeId: startId, outputs } = starts[0];
+    if (
+      typeof startId !== 'string' ||
+      startId === VARIABLE_NODE_ID ||
+      !Array.isArray(outputs) ||
+      !outputs.every(isPlainRecord)
+    )
+      return;
+    const files = outputs.filter(
+      (output) =>
+        output.id === NodeOutputKeyEnum.userFiles || output.key === NodeOutputKeyEnum.userFiles
+    );
+    const config = workflow.chatConfig.fileSelectConfig;
+    const upload = config?.canSelectFile === true || config?.canSelectImg === true;
+    if (upload) {
+      const [file] = files;
+      if (
+        files.length !== 1 ||
+        file.id !== NodeOutputKeyEnum.userFiles ||
+        file.key !== NodeOutputKeyEnum.userFiles ||
+        file.type !== FlowNodeOutputTypeEnum.static ||
+        file.valueType !== WorkflowIOValueTypeEnum.arrayString ||
+        file.invalid
+      )
+        return;
+    } else if (files.length) return;
+
+    // 在输入下标被移除前识别旧控件。显式选择、工具参数和手填内容沿用既有转换。
+    const chatIds = new Set<string>();
+    for (const node of records) {
+      if (
+        node.flowNodeType !== FlowNodeTypeEnum.chatNode ||
+        typeof node.nodeId !== 'string' ||
+        toolNodeIds.has(node.nodeId) ||
+        !Array.isArray(node.inputs)
+      )
+        continue;
+      const inputs = node.inputs
+        .filter(isPlainRecord)
+        .filter((input) => input.key === NodeInputKeyEnum.fileUrlList);
+      if (inputs.length !== 1) continue;
+      const [file] = inputs;
+      const { renderTypeList, value } = file;
+      if (
+        file.valueType !== WorkflowIOValueTypeEnum.arrayString ||
+        file.required ||
+        file.canEdit ||
+        file.defaultValue !== undefined ||
+        file.isToolParam ||
+        file.defaultToAgentGenerated ||
+        file.toolDescription ||
+        file.customJsonSchema
+      )
+        continue;
+      if (
+        file.selectedType === undefined &&
+        file.selectedTypeIndex === 1 &&
+        Array.isArray(renderTypeList) &&
+        renderTypeList.length === 2 &&
+        renderTypeList[0] === FlowNodeInputTypeEnum.reference &&
+        renderTypeList[1] === FlowNodeInputTypeEnum.input &&
+        Array.isArray(value) &&
+        value.length === 1 &&
+        isWorkflowReferenceItem(value[0]) &&
+        value[0][0] === startId &&
+        value[0][1] === NodeOutputKeyEnum.userFiles
+      ) {
+        chatIds.add(node.nodeId);
+      }
+    }
+    for (const edge of workflow.edges) {
+      if (edge.sourceHandle === NodeOutputKeyEnum.selectedTools) chatIds.delete(edge.target);
+    }
+    return { startId, chatIds, upload };
+  };
+  const startFiles = getLegacyStartFileBindings();
+
   const migrated = {
     ...workflow,
     nodes: workflow.nodes.map((node) => {
@@ -434,6 +548,6 @@ export const migrateLegacyWorkflowStructureToCurrent = (
 
   // 所有历史规则完成后再做 canonical 校验，保证调用方只拿到当前结构。
   return CanonicalWorkflowDataSchema.parse(
-    migrateLegacyCanvasStructure(migrated as CanonicalWorkflowData)
+    migrateLegacyCanvasStructure(migrated as CanonicalWorkflowData, startFiles)
   );
 };

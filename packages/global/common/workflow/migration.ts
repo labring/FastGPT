@@ -10,7 +10,6 @@ import type { LegacyWorkflowDataInput } from '../../core/workflow/migration/lega
 import { normalizeAgentToolInputs } from '../../core/workflow/migration/agentToolInput';
 import { migrateLegacyVariableUpdates } from '../../core/workflow/migration/legacy/variableUpdate';
 import { migrateLegacyWorkflowStructureToCurrent } from '../../core/workflow/migration/legacy/workflow';
-import { migrateLegacyWorkflowStructureData } from '../../core/workflow/migration/legacy/structure';
 import { migrateWorkflowSecretValues } from '../../core/workflow/migration/secret';
 import {
   FlowNodeInputTypeEnum,
@@ -163,15 +162,7 @@ const migrateWorkflow = (
   }
 
   const workflow = migrateWorkflowSecretValues(
-    migrateLegacyWorkflowStructureToCurrent(
-      migrateWorkflowSecretValues(
-        migrateLegacyWorkflowStructureData({
-          nodes: input.nodes,
-          edges: input.edges,
-          chatConfig: input.chatConfig
-        })
-      )
-    )
+    migrateLegacyWorkflowStructureToCurrent(input, options?.sourceVersion)
   );
 
   const nodes = workflow.nodes.map((rawNode) => {
