@@ -87,7 +87,7 @@ const buildSourcePredicateSql = (sources: readonly string[]): RawBuilder<boolean
 };
 
 const FIXED_OFFSET_TIMEZONE_RE = /^([+-])(\d{2})(?::?(\d{2}))?$/;
-const UTC_ALIAS_TIMEZONES = new Set(['UTC', 'Etc/UTC', 'Etc/GMT', 'Z']);
+const UTC_ALIAS_TIMEZONES = new Set(['UTC', 'Etc/UTC', 'Etc/GMT']);
 const DST_SCAN_STEP_SECONDS = 12 * 60 * 60;
 
 type ResolvedTimezoneSpec =

@@ -25,7 +25,12 @@ export const AppChatLogGetChartAggregatesArgsSchema = z.object({
 /** AppChatLog 看板统计入参校验 Schema（Mongo / OceanBase 共享单一事实源）。 */
 export const AppChatLogGetDashboardStatsArgsSchema = z.object({
   startTime: PersistedDateSchema,
-  timezone: z.string().trim().min(1),
+  // 统一将 ISO-8601 零偏移简写 `'Z'` 归一为 IANA 标准 `'UTC'`，确保 MongoDB 与 OceanBase 对外契约一致。
+  timezone: z
+    .string()
+    .trim()
+    .min(1)
+    .transform((value) => (value === 'Z' ? 'UTC' : value)),
   granularity: AppChatLogDashboardGranularitySchema.default('day')
 });
 
