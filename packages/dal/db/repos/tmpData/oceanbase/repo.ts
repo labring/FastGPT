@@ -223,6 +223,9 @@ export class OceanBaseTmpDataRepository
     tx?: DbSession;
   }): Promise<TmpDataDTO | null> {
     const initialExecutor = tx !== undefined ? this.db(tx) : undefined;
+    if (tx === undefined) {
+      this.assertRuntimeOpen(`createIfInactive on "${this.tableName}"`);
+    }
     const parsed = CreateTmpDataWriteSchema.parse(data);
     const id = parsed._id !== undefined ? this.normalizeId(parsed._id) : createEntityId();
 
@@ -306,6 +309,9 @@ export class OceanBaseTmpDataRepository
     tx?: DbSession;
   }): Promise<TmpDataDTO> {
     const initialExecutor = tx !== undefined ? this.db(tx) : undefined;
+    if (tx === undefined) {
+      this.assertRuntimeOpen(`upsert on "${this.tableName}"`);
+    }
     const parsed = CreateTmpDataWriteSchema.parse(data);
     const id = parsed._id !== undefined ? this.normalizeId(parsed._id) : createEntityId();
 
@@ -539,6 +545,9 @@ export class OceanBaseTmpDataRepository
     tx?: DbSession;
   }): Promise<TmpDataDTO | null> {
     const initialExecutor = tx !== undefined ? this.db(tx) : undefined;
+    if (tx === undefined) {
+      this.assertRuntimeOpen(`incrementActiveAttempts on "${this.tableName}"`);
+    }
     const parsed = IncrementTmpDataAttemptsWriteSchema.parse(data);
 
     return this.runInTmpDataTx({
