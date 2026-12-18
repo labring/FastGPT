@@ -247,6 +247,27 @@ describe('axios.ts', () => {
       expect(adapter).not.toHaveBeenCalled();
     });
 
+    it('应该在 checkInternalIp=false 时阻止 IPv6 link-local 字面量和 DNS 解析结果', async () => {
+      clearProxyEnv();
+      getTestInstanceConfig().security.checkInternalIp = false;
+      vi.spyOn(dns, 'resolve4').mockRejectedValue(new Error('No A records'));
+      vi.spyOn(dns, 'resolve6').mockResolvedValue(['fe80::1']);
+      const adapter = vi.fn().mockResolvedValue({
+        data: {},
+        status: 200,
+        statusText: 'OK',
+        headers: {},
+        config: {}
+      });
+      const instance = createProxyAxios({ adapter });
+
+      await expect(instance.get('http://[fe80::1]/')).rejects.toThrow(PRIVATE_URL_TEXT);
+      await expect(instance.get('http://link-local-v6.example.com/')).rejects.toThrow(
+        PRIVATE_URL_TEXT
+      );
+      expect(adapter).not.toHaveBeenCalled();
+    });
+
     it('应该允许公网地址继续进入 adapter', async () => {
       vi.spyOn(dns, 'resolve4').mockResolvedValue(['8.8.8.8']);
       vi.spyOn(dns, 'resolve6').mockRejectedValue(new Error('No AAAA records'));
@@ -418,6 +439,24 @@ describe('axios.ts', () => {
       } finally {
         await closeServer(protectedServer);
       }
+    });
+
+    it('应该拒绝 checkInternalIp=false 时直连路径预检后重绑定到 IPv6 link-local 的地址', async () => {
+      clearProxyEnv();
+      getTestInstanceConfig().security.checkInternalIp = false;
+
+      vi.spyOn(dns, 'resolve4').mockResolvedValue(['8.8.8.8']);
+      vi.spyOn(dns, 'resolve6').mockRejectedValue(new Error('No AAAA records'));
+      vi.spyOn(dns, 'lookup').mockImplementation(
+        async () => [{ address: 'fe80::1', family: 6 }] as any
+      );
+      const adapter = vi.fn();
+      const instance = createProxyAxios({ adapter });
+
+      await expect(instance.get('http://rebind-link-local-v6.test/secret')).rejects.toThrow(
+        PRIVATE_URL_TEXT
+      );
+      expect(adapter).not.toHaveBeenCalled();
     });
 
     it('应该覆盖直连路径调用方传入的自定义 lookup agent', async () => {
