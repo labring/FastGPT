@@ -20,8 +20,8 @@ import type { DbReadOptions, DbWriteOptions } from '../../../types';
 import {
   AppChatLogAggregateUsersArgsSchema,
   AppChatLogGetChartAggregatesArgsSchema,
-  AppChatLogGetDashboardStatsArgsSchema,
-  EMPTY_APP_CHAT_LOG_TOTAL_STATS
+  EMPTY_APP_CHAT_LOG_TOTAL_STATS,
+  parseAppChatLogDashboardStatsArgs
 } from '../../_shared/appChatLog';
 import {
   APP_CHAT_LOG_MERGE_WINDOW_MS,
@@ -86,13 +86,7 @@ const buildSourcePredicateSql = (sources: readonly string[]): RawBuilder<boolean
   return sql<boolean>`(${sourceExpr}) IN (${sourceVals})`;
 };
 
-const FIXED_OFFSET_TIMEZONE_RE = /^([+-])(\d{2})(?::?(\d{2}))?$/;
-const UTC_ALIAS_TIMEZONES = new Set(['UTC', 'Etc/UTC', 'Etc/GMT']);
 const DST_SCAN_STEP_SECONDS = 12 * 60 * 60;
-
-type ResolvedTimezoneSpec =
-  | { kind: 'fixed'; offsetSeconds: number }
-  | { kind: 'iana'; formatter: Intl.DateTimeFormat };
 
 type OffsetTransition = {
   boundary: Date;
@@ -154,38 +148,6 @@ const buildChartBucketTimestampSql = ({
   }
 
   return sql<number>`((TIMESTAMPDIFF(SECOND, '1970-01-01 00:00:00', ${bucketStartStr}) * 1000) - ${safeOffsetMs})`;
-};
-
-const resolveTimezoneSpec = (timezone: string): ResolvedTimezoneSpec => {
-  if (UTC_ALIAS_TIMEZONES.has(timezone)) {
-    return { kind: 'fixed', offsetSeconds: 0 };
-  }
-
-  const fixedMatch = timezone.match(FIXED_OFFSET_TIMEZONE_RE);
-  if (fixedMatch !== null) {
-    const sign = fixedMatch[1] === '-' ? -1 : 1;
-    const hours = Number(fixedMatch[2]);
-    const minutes = fixedMatch[3] !== undefined ? Number(fixedMatch[3]) : 0;
-    if (hours > 23 || minutes > 59) {
-      throw new RangeError(`Unrecognized time zone offset: ${timezone}`);
-    }
-    const offsetSeconds = sign * (hours * 3600 + minutes * 60) || 0;
-    return { kind: 'fixed', offsetSeconds };
-  }
-
-  // 通过 Node Intl.DateTimeFormat 校验 IANA 时区并复用同一 formatter 计算偏移分段，
-  // 消除对 SeekDB 默认为空的 mysql.time_zone_name 表（CONVERT_TZ 返回 NULL）的运行时依赖。
-  const formatter = new Intl.DateTimeFormat('en-US', {
-    timeZone: timezone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hourCycle: 'h23'
-  });
-  return { kind: 'iana', formatter };
 };
 
 const toValidDateOrNull = (value: unknown): Date | null => {
@@ -1153,12 +1115,12 @@ export class OceanBaseAppChatLogRepository
     useReadReplica
   }: GetAppChatLogDashboardStatsParams & DbReadOptions): Promise<AppChatLogDashboardBucketDTO[]> {
     const db = this.readDb({ tx, useReadReplica });
-    const parsedArgs = AppChatLogGetDashboardStatsArgsSchema.parse({
+    const parsedArgs = parseAppChatLogDashboardStatsArgs({
       startTime,
       timezone,
       granularity
     });
-    const timezoneSpec = resolveTimezoneSpec(parsedArgs.timezone);
+    const { timezoneSpec } = parsedArgs;
 
     let schedule: OffsetSchedule;
     if (timezoneSpec.kind === 'fixed') {

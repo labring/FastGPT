@@ -14,8 +14,8 @@ import type { DbReadOptions, DbWriteOptions } from '../../../types';
 import {
   AppChatLogAggregateUsersArgsSchema,
   AppChatLogGetChartAggregatesArgsSchema,
-  AppChatLogGetDashboardStatsArgsSchema,
-  EMPTY_APP_CHAT_LOG_TOTAL_STATS
+  EMPTY_APP_CHAT_LOG_TOTAL_STATS,
+  parseAppChatLogDashboardStatsArgs
 } from '../../_shared/appChatLog';
 import {
   APP_CHAT_LOG_MERGE_WINDOW_MS,
@@ -845,7 +845,7 @@ export class MongoAppChatLogRepository
     useReadReplica
   }: GetAppChatLogDashboardStatsParams & DbReadOptions): Promise<AppChatLogDashboardBucketDTO[]> {
     const readOpts = this.readOpts({ tx, useReadReplica });
-    const parsedArgs = AppChatLogGetDashboardStatsArgsSchema.parse({
+    const parsedArgs = parseAppChatLogDashboardStatsArgs({
       startTime,
       timezone,
       granularity

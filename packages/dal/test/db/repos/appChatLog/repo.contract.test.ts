@@ -1567,58 +1567,51 @@ describe('AppChatLogRepository live contract (MongoDB + OceanBase shared mode)',
 
       it('computes getDashboardChatFormStats identically across UTC, fixed offsets, IANA zones (including DST edges), and rejects invalid timezones even when empty', async () => {
         const emptyStart = new Date('2026-01-01T00:00:00.000Z');
-        if (backend.dialect === 'oceanbase') {
+        const invalidTimezones = [
+          'Invalid/Timezone',
+          'z',
+          '+25:00',
+          '+24:00',
+          '-24:00',
+          '+08:60',
+          '+2360'
+        ];
+        for (const tz of invalidTimezones) {
           await expect(
             repo.getDashboardChatFormStats({
               startTime: emptyStart,
-              timezone: 'Invalid/Timezone',
+              timezone: tz,
               granularity: 'day'
             })
           ).rejects.toBeInstanceOf(RangeError);
-          await expect(
-            repo.getDashboardChatFormStats({
-              startTime: emptyStart,
-              timezone: '+25:00',
-              granularity: 'day'
-            })
-          ).rejects.toBeInstanceOf(RangeError);
-        } else {
-          await expect(
-            repo.getDashboardChatFormStats({
-              startTime: emptyStart,
-              timezone: 'Invalid/Timezone',
-              granularity: 'day'
-            })
-          ).rejects.toThrow();
         }
-        expect(
-          await repo.getDashboardChatFormStats({
-            startTime: emptyStart,
-            timezone: 'Z',
-            granularity: 'day'
-          })
-        ).toEqual([]);
-        expect(
-          await repo.getDashboardChatFormStats({
-            startTime: emptyStart,
-            timezone: ' Z ',
-            granularity: 'day'
-          })
-        ).toEqual([]);
-        expect(
-          await repo.getDashboardChatFormStats({
-            startTime: emptyStart,
-            timezone: 'UTC',
-            granularity: 'day'
-          })
-        ).toEqual([]);
-        expect(
-          await repo.getDashboardChatFormStats({
-            startTime: emptyStart,
-            timezone: 'America/New_York',
-            granularity: 'day'
-          })
-        ).toEqual([]);
+        for (const tz of ['', '   ']) {
+          await expect(
+            repo.getDashboardChatFormStats({
+              startTime: emptyStart,
+              timezone: tz,
+              granularity: 'day'
+            })
+          ).rejects.toMatchObject({ name: 'ZodError' });
+        }
+        for (const tz of [
+          'Z',
+          ' Z ',
+          'UTC',
+          'Etc/UTC',
+          'Etc/GMT',
+          '+23:59',
+          '-23:59',
+          'America/New_York'
+        ]) {
+          expect(
+            await repo.getDashboardChatFormStats({
+              startTime: emptyStart,
+              timezone: tz,
+              granularity: 'day'
+            })
+          ).toEqual([]);
+        }
 
         const teamId = createEntityId();
         const appId = createEntityId();
@@ -1738,6 +1731,45 @@ describe('AppChatLogRepository live contract (MongoDB + OceanBase shared mode)',
         ).toEqual([
           { date: new Date('2026-11-01T00:00:00.000Z'), totalChatItemCount: 25, chatCount: 6 },
           { date: new Date('2026-11-02T00:00:00.000Z'), totalChatItemCount: 11, chatCount: 2 }
+        ]);
+        for (const tz of ['Invalid/Timezone', '+25:00', '+24:00', '-24:00', '+08:60', '+2360']) {
+          await expect(
+            repo.getDashboardChatFormStats({
+              startTime: new Date('2026-11-01T00:00:00.000Z'),
+              timezone: tz,
+              granularity: 'day'
+            })
+          ).rejects.toBeInstanceOf(RangeError);
+        }
+        expect(
+          await repo.getDashboardChatFormStats({
+            startTime: new Date('2026-11-01T00:00:00.000Z'),
+            timezone: '+23:59',
+            granularity: 'day'
+          })
+        ).toEqual([
+          { date: new Date('2026-11-02T00:00:00.000Z'), totalChatItemCount: 25, chatCount: 6 },
+          { date: new Date('2026-11-03T00:00:00.000Z'), totalChatItemCount: 11, chatCount: 2 }
+        ]);
+        expect(
+          await repo.getDashboardChatFormStats({
+            startTime: new Date('2026-11-01T00:00:00.000Z'),
+            timezone: '-23:59',
+            granularity: 'day'
+          })
+        ).toEqual([
+          { date: new Date('2026-10-31T00:00:00.000Z'), totalChatItemCount: 25, chatCount: 6 },
+          { date: new Date('2026-11-01T00:00:00.000Z'), totalChatItemCount: 11, chatCount: 2 }
+        ]);
+        expect(
+          await repo.getDashboardChatFormStats({
+            startTime: new Date('2026-11-01T00:00:00.000Z'),
+            timezone: '+0530',
+            granularity: 'day'
+          })
+        ).toEqual([
+          { date: new Date('2026-11-01T00:00:00.000Z'), totalChatItemCount: 17, chatCount: 5 },
+          { date: new Date('2026-11-02T00:00:00.000Z'), totalChatItemCount: 19, chatCount: 3 }
         ]);
       });
 
