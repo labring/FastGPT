@@ -16,21 +16,22 @@ import {
   hashUserPasswordForStorage,
   type UserRepository
 } from '@fastgpt/dal/db/repos/user/repo.type';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
-  assertPhase1APureOceanBaseFailClosed,
   captureAndExplainMongoQuery,
   createContractBackends,
   createMongoTestHarness,
   inspectMongoExplainResult,
-  runPhase1AHybridVerification,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import { UserCollectionName, userMongoCollection } from '../../../../db/repos/user/mongo/schema';
+import { USER_OCEANBASE_DDL, UserTableName } from '../../../../db/repos/user/oceanbase/table';
 
 const backends = createContractBackends({
-  mongoCollections: [userMongoCollection]
+  mongoCollections: [userMongoCollection],
+  oceanBaseTables: [UserTableName],
+  oceanBaseDdls: [USER_OCEANBASE_DDL]
 });
 
 describe.each(backends)('UserRepository contract ($name)', (backend) => {
@@ -185,6 +186,43 @@ describe.each(backends)('UserRepository contract ($name)', (backend) => {
           fastgpt_sem: { visitor_id: 'v-ok', extraBad: 123 },
           contact: 99999,
           language: 123,
+          timezone: null
+        }
+      });
+    } else {
+      await ctx.insertRawRow({
+        table: UserTableName,
+        row: {
+          _id: legacyId,
+          username: 'legacy-no-status',
+          status: null,
+          language: 'ja-JP',
+          create_time: new Date('2026-12-01T00:00:00.000Z'),
+          contact_is_null: 0
+        }
+      });
+      await ctx.insertRawRow({
+        table: UserTableName,
+        row: {
+          _id: nullContactId,
+          username: 'null-contact@example.com',
+          status: UserStatusEnum.active,
+          contact: null,
+          contact_is_null: 1,
+          create_time: new Date('2026-12-02T00:00:00.000Z')
+        }
+      });
+      await ctx.insertRawRow({
+        table: UserTableName,
+        row: {
+          _id: dirtyId,
+          username: 'dirty-tags@example.com',
+          status: 'legacy_unknown_status',
+          tags: JSON.stringify(['wecom', 'unknown_tag', 42]),
+          fastgpt_sem: JSON.stringify({ visitor_id: 'v-ok', extraBad: 123 }),
+          contact: null,
+          contact_is_null: 0,
+          language: null,
           timezone: null
         }
       });
@@ -369,21 +407,82 @@ describe.each(backends)('UserRepository contract ($name)', (backend) => {
     ).toBe(true);
     expect(await repo.existsByIdAndPassword({ id: target._id, password: psw2 })).toBe(true);
 
-    // 跨版本未知 status、显式 null 与非标量数组脏值不得命中改密守卫，历史缺省 status 仍按默认 active 放行
-    if (ctx.insertRawRow) {
-      const unknownStatusId = createEntityId();
+    // 跨版本未知 status 不得命中改密守卫，历史缺省 status 仍按默认 active 放行；Mongo 另验显式 BSON null 与非标量数组脏值
+    const unknownStatusId = createEntityId();
+    const missingStatusId = createEntityId();
+    await ctx.insertRawRow(
+      ctx.dialect === 'mongo'
+        ? {
+            table: UserCollectionName,
+            row: {
+              _id: new Types.ObjectId(unknownStatusId),
+              username: 'guard-unknown-status@example.com',
+              password: hashUserPasswordForStorage(psw1),
+              status: 'future_locked'
+            }
+          }
+        : {
+            table: UserTableName,
+            row: {
+              _id: unknownStatusId,
+              username: 'guard-unknown-status@example.com',
+              password: hashUserPasswordForStorage(psw1),
+              status: 'future_locked',
+              contact_is_null: 0
+            }
+          }
+    );
+    await ctx.insertRawRow(
+      ctx.dialect === 'mongo'
+        ? {
+            table: UserCollectionName,
+            row: {
+              _id: new Types.ObjectId(missingStatusId),
+              username: 'guard-missing-status@example.com',
+              password: hashUserPasswordForStorage(psw1)
+            }
+          }
+        : {
+            table: UserTableName,
+            row: {
+              _id: missingStatusId,
+              username: 'guard-missing-status@example.com',
+              password: hashUserPasswordForStorage(psw1),
+              status: null,
+              contact_is_null: 0
+            }
+          }
+    );
+
+    expect(
+      await repo.updatePasswordWithStatusGuard({
+        id: unknownStatusId,
+        password: psw2,
+        passwordUpdateTime: new Date(),
+        excludeStatus: UserStatusEnum.forbidden,
+        nextStatus: UserStatusEnum.active
+      })
+    ).toBe(false);
+    expect((await repo.findIdentityStatusById({ id: unknownStatusId }))?.status).toBe(
+      UNKNOWN_ENUM_VALUE
+    );
+
+    expect(
+      await repo.updatePasswordWithStatusGuard({
+        id: missingStatusId,
+        password: psw2,
+        passwordUpdateTime: new Date(),
+        excludeStatus: UserStatusEnum.forbidden,
+        nextStatus: UserStatusEnum.active
+      })
+    ).toBe(true);
+    expect((await repo.findIdentityStatusById({ id: missingStatusId }))?.status).toBe(
+      UserStatusEnum.active
+    );
+
+    if (ctx.dialect === 'mongo') {
       const nullStatusId = createEntityId();
       const arrayStatusId = createEntityId();
-      const missingStatusId = createEntityId();
-      await ctx.insertRawRow({
-        table: UserCollectionName,
-        row: {
-          _id: new Types.ObjectId(unknownStatusId),
-          username: 'guard-unknown-status@example.com',
-          password: hashUserPasswordForStorage(psw1),
-          status: 'future_locked'
-        }
-      });
       await ctx.insertRawRow({
         table: UserCollectionName,
         row: {
@@ -402,27 +501,6 @@ describe.each(backends)('UserRepository contract ($name)', (backend) => {
           status: [UserStatusEnum.active, UserStatusEnum.inactive]
         }
       });
-      await ctx.insertRawRow({
-        table: UserCollectionName,
-        row: {
-          _id: new Types.ObjectId(missingStatusId),
-          username: 'guard-missing-status@example.com',
-          password: hashUserPasswordForStorage(psw1)
-        }
-      });
-
-      expect(
-        await repo.updatePasswordWithStatusGuard({
-          id: unknownStatusId,
-          password: psw2,
-          passwordUpdateTime: new Date(),
-          excludeStatus: UserStatusEnum.forbidden,
-          nextStatus: UserStatusEnum.active
-        })
-      ).toBe(false);
-      expect((await repo.findIdentityStatusById({ id: unknownStatusId }))?.status).toBe(
-        UNKNOWN_ENUM_VALUE
-      );
 
       expect(
         await repo.updatePasswordWithStatusGuard({
@@ -457,19 +535,6 @@ describe.each(backends)('UserRepository contract ($name)', (backend) => {
       ).toBe(false);
       expect((await repo.findIdentityStatusById({ id: arrayStatusId }))?.status).toBe(
         UNKNOWN_ENUM_VALUE
-      );
-
-      expect(
-        await repo.updatePasswordWithStatusGuard({
-          id: missingStatusId,
-          password: psw2,
-          passwordUpdateTime: new Date(),
-          excludeStatus: UserStatusEnum.forbidden,
-          nextStatus: UserStatusEnum.active
-        })
-      ).toBe(true);
-      expect((await repo.findIdentityStatusById({ id: missingStatusId }))?.status).toBe(
-        UserStatusEnum.active
       );
     }
 
@@ -558,9 +623,92 @@ describe.each(backends)('UserRepository contract ($name)', (backend) => {
     ).rejects.toThrow('force rollback');
     expect(await repo.findIdByUsername({ username: 'tx-rollback@example.com' })).toBeNull();
   });
+
+  it('rejects foreign or disposed DbSession even on early-return inputs and rolls back license updates', async () => {
+    const foreignDialectTx = createManagedDbSession({
+      dialect: ctx.dialect === 'mongo' ? 'oceanbase' : 'mongo',
+      datasource: 'main',
+      nativeTx: { mocked: true }
+    });
+    const foreignLogTx = createManagedDbSession({
+      dialect: ctx.dialect,
+      datasource: 'log',
+      nativeTx: { mocked: true }
+    });
+    const disposedTx = createManagedDbSession({
+      dialect: ctx.dialect,
+      datasource: 'main',
+      nativeTx: { mocked: true }
+    });
+    disposedTx.dispose('aborted');
+
+    try {
+      for (const badTx of [foreignDialectTx.session, foreignLogTx.session]) {
+        const expectedPattern =
+          badTx === foreignDialectTx.session ? /dialect mismatch/i : /datasource mismatch/i;
+        await expect(repo.findDetailById({ id: 'invalid', tx: badTx })).rejects.toThrow(
+          expectedPattern
+        );
+        await expect(repo.findIdByUsername({ username: '', tx: badTx })).rejects.toThrow(
+          expectedPattern
+        );
+        await expect(repo.findUserIdMapByUsernames({ usernames: [], tx: badTx })).rejects.toThrow(
+          expectedPattern
+        );
+        await expect(repo.listUsernamesByIds({ ids: [], tx: badTx })).rejects.toThrow(
+          expectedPattern
+        );
+        await expect(
+          repo.listContactsByIdsOrKeyword({
+            includedIds: [],
+            scopeIds: [],
+            searchKey: 'a',
+            tx: badTx
+          })
+        ).rejects.toThrow(expectedPattern);
+        await expect(repo.createMany({ items: [], tx: badTx })).rejects.toThrow(expectedPattern);
+        await expect(
+          repo.updateStatusByIds({
+            ids: [],
+            status: UserStatusEnum.active,
+            tx: badTx
+          })
+        ).rejects.toThrow(expectedPattern);
+        await expect(
+          repo.anonymizeById({
+            id: 'invalid',
+            username: 'x',
+            password: 'y',
+            tx: badTx
+          })
+        ).rejects.toThrow(expectedPattern);
+      }
+
+      await expect(repo.findDetailById({ id: 'invalid', tx: disposedTx.session })).rejects.toThrow(
+        /Invalid or unregistered DbSession instance/i
+      );
+
+      const user = await repo.create({
+        data: { username: 'tx-license@example.com' }
+      });
+      await expect(
+        runInTransaction(
+          async (tx) => {
+            await repo.updateWecomLicenseById({ id: user._id, activated: true, tx });
+            throw new Error('rollback wecom license');
+          },
+          { repos: [UserRepoToken] }
+        )
+      ).rejects.toThrow('rollback wecom license');
+      expect(await repo.findFirstActivatedWecomLicenseIdByIds({ ids: [user._id] })).toBeNull();
+    } finally {
+      foreignDialectTx.dispose('committed');
+      foreignLogTx.dispose('committed');
+    }
+  });
 });
 
-describe('UserRepository MongoDB explain, index upgrade & Phase 1A topology', () => {
+describe('UserRepository MongoDB explain & index upgrade', () => {
   it('hits username_1, status_1__id_-1, and createTime_-1 indexes with zero COLLSCAN and upgrades legacy indexes in-place', async () => {
     const harness = await createMongoTestHarness({
       collections: [userMongoCollection]
@@ -689,76 +837,6 @@ describe('UserRepository MongoDB explain, index upgrade & Phase 1A topology', ()
     } finally {
       await harness.close();
     }
-  }, 60_000);
-
-  it('fails closed in pure OceanBase mode and routes hybrid fallbackMongo while rejecting foreign OceanBase tx', async () => {
-    await assertPhase1APureOceanBaseFailClosed({
-      invocations: [
-        () => injectRepo(UserRepoToken).findDetailById({ id: createEntityId() }),
-        () => injectRepo(UserRepoToken).findIdByUsername({ username: 'alice' }),
-        () => injectRepo(UserRepoToken).countAll(),
-        () => injectRepo(UserRepoToken).create({ data: { username: 'alice' } }),
-        () =>
-          injectRepo(UserRepoToken).updateStatusByIds({
-            ids: [createEntityId()],
-            status: UserStatusEnum.active
-          })
-      ],
-      expectedMessagePattern: /OceanBase UserRepository is not yet implemented/
-    });
-
-    await runPhase1AHybridVerification({
-      collections: [userMongoCollection],
-      verify: async ({ assertRejectsOceanBaseTx }) => {
-        const currentRepo = injectRepo(UserRepoToken);
-        const created = await runInTransaction(
-          (tx) =>
-            currentRepo.create({
-              data: { username: 'hybrid-user@example.com' },
-              tx
-            }),
-          { repos: [UserRepoToken] }
-        );
-        expect(created.username).toBe('hybrid-user@example.com');
-
-        await assertRejectsOceanBaseTx((obTx) =>
-          currentRepo.findDetailById({ id: 'invalid', tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          currentRepo.findIdByUsername({ username: '', tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          currentRepo.findUserIdMapByUsernames({ usernames: [], tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          currentRepo.listUsernamesByIds({ ids: [], tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          currentRepo.listContactsByIdsOrKeyword({
-            includedIds: [],
-            scopeIds: [],
-            searchKey: 'a',
-            tx: obTx
-          })
-        );
-        await assertRejectsOceanBaseTx((obTx) => currentRepo.createMany({ items: [], tx: obTx }));
-        await assertRejectsOceanBaseTx((obTx) =>
-          currentRepo.updateStatusByIds({
-            ids: [],
-            status: UserStatusEnum.active,
-            tx: obTx
-          })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          currentRepo.anonymizeById({
-            id: 'invalid',
-            username: 'x',
-            password: 'y',
-            tx: obTx
-          })
-        );
-      }
-    });
   }, 60_000);
 
   it('enforces explicit local readConcern on replica reads under majority connection while preserving tx readConcern', async () => {
