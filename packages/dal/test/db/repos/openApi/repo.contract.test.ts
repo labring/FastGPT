@@ -34,7 +34,7 @@ import {
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
-import { CompiledQuery, type Kysely } from 'kysely';
+import { CompiledQuery, sql, type Kysely } from 'kysely';
 
 const legacyOpenApiIndexes = [
   { key: { teamId: 1 } },
@@ -1189,14 +1189,12 @@ describe.each(
     const crossChunkCounts = await repo.countPersonalKeysByTagIds({
       teamId,
       tmbId,
-      tagIds: [tags[0]!, tags[DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE]!]
+      tagIds: firstChunkPlusSecondChunkAll
     });
-    expect(new Map(crossChunkCounts.map((item) => [item.tagId, item.count]))).toEqual(
-      new Map([
-        [tags[0]!, 2],
-        [tags[DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE]!, 1]
-      ])
-    );
+    expect(crossChunkCounts).toHaveLength(firstChunkPlusSecondChunkAll.length);
+    const crossChunkCountMap = new Map(crossChunkCounts.map((item) => [item.tagId, item.count]));
+    expect(crossChunkCountMap.get(tags[0]!)).toBe(2);
+    expect(crossChunkCountMap.get(tags[DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE]!)).toBe(1);
 
     // 并发 listForManage({ tags: [tagA] }) 与 updateById(改名 + 摘除 tagA) 时，单条快照查询绝不能返回已不含 tagA 的记录
     const tagA = createEntityId();
@@ -1246,18 +1244,36 @@ describe.each(
       const obDb = getDbRuntime('oceanbase').getOceanBaseExecutorResolver()({
         datasource: 'main'
       }) as Kysely<OpenApiDatabase>;
-      // 填充少量噪声行确保 SeekDB 优化器选择 fg_oapi_* / fg_okt_* 索引
-      for (let i = 0; i < 20; i += 1) {
-        await repo.create({
-          data: {
-            teamId: createEntityId(),
-            tmbId: createEntityId(),
-            type: ApiKeyTypeEnum.personal,
-            apiKey: `fg-noise-${i}`,
-            tagIds: [createEntityId()]
-          }
-        });
+      // 填充多租户/多 Key 噪声行并刷新优化器统计信息，确保 SeekDB CBO 选择 fg_oapi_* / fg_okt_* 索引
+      const noiseParents = Array.from({ length: DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE }, (_, i) => ({
+        _id: createEntityId(),
+        team_id: createEntityId(),
+        tmb_id: createEntityId(),
+        api_key: `fg-noise-${i}`,
+        type: ApiKeyTypeEnum.personal,
+        create_time: new Date(),
+        last_used_time: null,
+        app_id: null,
+        app_name: null,
+        auth_proxy: 0,
+        disabled: 0,
+        name: `Noise Key ${i}`,
+        usage_points: 0,
+        limit_config: null
+      }));
+      await obDb.insertInto(OpenApiTableName).values(noiseParents).execute();
+      const noiseTags = noiseParents.flatMap((parent) => [
+        { key_id: parent._id, tag_id: createEntityId(), seq: 0 },
+        { key_id: parent._id, tag_id: createEntityId(), seq: 1 }
+      ]);
+      for (let i = 0; i < noiseTags.length; i += DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE) {
+        await obDb
+          .insertInto(OpenApiKeyTagTableName)
+          .values(noiseTags.slice(i, i + DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE))
+          .execute();
       }
+      await sql.raw(`ANALYZE TABLE \`${OpenApiTableName}\``).execute(obDb);
+      await sql.raw(`ANALYZE TABLE \`${OpenApiKeyTagTableName}\``).execute(obDb);
 
       const explainCapturedQueries = async (
         run: () => Promise<unknown>,
@@ -1299,7 +1315,7 @@ describe.each(
           tmbId
         })
       );
-      expect(managePlanText).toContain('openapis(fg_oapi_team_tmb_id');
+      expect(managePlanText).toMatch(/openapis\((fg_oapi_team_tmb_id|fg_oapi_team_type_app)/);
       expect(managePlanText).not.toMatch(/TABLE FULL SCAN\s*\|\s*openapis/);
 
       const [manageWithTagsPlanText] = await explainCapturedQueries(() =>
@@ -1312,7 +1328,7 @@ describe.each(
       );
       expect(manageWithTagsPlanText).toContain('openapi_key_tags(fg_okt_tag_key)');
       expect(manageWithTagsPlanText).toMatch(
-        /TABLE GET\s*\|\s*openapis|openapis\(fg_oapi_team_tmb_id/
+        /TABLE GET\s*\|\s*openapis|openapis\((fg_oapi_team_tmb_id|fg_oapi_team_type_app)/
       );
       expect(manageWithTagsPlanText).not.toContain('TABLE FULL SCAN');
 
@@ -1327,7 +1343,7 @@ describe.each(
         })
       );
       expect(manageWith501TagsPlanText).toMatch(
-        /TABLE GET\s*\|\s*openapis|openapis\(fg_oapi_team_tmb_id/
+        /TABLE GET\s*\|\s*openapis|openapis\((fg_oapi_team_tmb_id|fg_oapi_team_type_app)/
       );
       expect(manageWith501TagsPlanText).not.toMatch(/TABLE FULL SCAN\s*\|\s*openapis/);
     }

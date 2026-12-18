@@ -1,6 +1,6 @@
 import { Schema, Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { sql, type Kysely } from 'kysely';
+import { CompiledQuery, sql, type Kysely } from 'kysely';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE } from '@fastgpt/dal/db/oceanbase/base';
@@ -456,54 +456,64 @@ describe.each(
       const obDb = getDbRuntime('oceanbase').getOceanBaseExecutorResolver()({
         datasource: 'main'
       }) as Kysely<ChatFavouriteAppDatabase>;
-      const noiseParents = Array.from({ length: 100 }, (_, i) => ({
+      const noiseParents = Array.from({ length: DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE }, (_, i) => ({
         _id: createEntityId(),
         team_id: createEntityId(),
         app_id: createEntityId(),
         order: i
       }));
       await obDb.insertInto(ChatFavouriteAppTableName).values(noiseParents).execute();
-      await obDb
-        .insertInto(ChatFavouriteAppTagTableName)
-        .values(
-          noiseParents.map((parent, i) => ({
-            _id: createEntityId(),
-            favourite_app_id: parent._id,
-            tag_id: `noise-tag-${i}`,
-            seq: 0
-          }))
-        )
-        .execute();
+      const noiseTags = noiseParents.flatMap((parent, i) => [
+        {
+          _id: createEntityId(),
+          favourite_app_id: parent._id,
+          tag_id: `noise-tag-${i}-0`,
+          seq: 0
+        },
+        {
+          _id: createEntityId(),
+          favourite_app_id: parent._id,
+          tag_id: `noise-tag-${i}-1`,
+          seq: 1
+        }
+      ]);
+      for (let i = 0; i < noiseTags.length; i += DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE) {
+        await obDb
+          .insertInto(ChatFavouriteAppTagTableName)
+          .values(noiseTags.slice(i, i + DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE))
+          .execute();
+      }
+      await sql.raw(`ANALYZE TABLE \`${ChatFavouriteAppTableName}\``).execute(obDb);
+      await sql.raw(`ANALYZE TABLE \`${ChatFavouriteAppTagTableName}\``).execute(obDb);
 
-      const listByTeamExplain = await sql
-        .raw<Record<string, unknown>>(
-          `EXPLAIN SELECT chat_favourite_apps._id, chat_favourite_apps.team_id, chat_favourite_apps.\`order\`, chat_favourite_app_tags.tag_id
-           FROM chat_favourite_apps
-           LEFT JOIN chat_favourite_app_tags ON chat_favourite_app_tags.favourite_app_id = chat_favourite_apps._id
-           WHERE chat_favourite_apps.team_id = '${teamId}'
-           ORDER BY chat_favourite_apps._id ASC, chat_favourite_app_tags.seq ASC, chat_favourite_app_tags._id ASC`
-        )
-        .execute(obDb);
-      const teamPlanText = JSON.stringify(listByTeamExplain.rows);
+      const explainCapturedQuery = async (run: () => Promise<unknown>): Promise<string> => {
+        const executor = obDb.getExecutor();
+        const executeSpy = vi.spyOn(executor, 'executeQuery');
+        const captured: CompiledQuery[] = [];
+        try {
+          await run();
+          for (const call of executeSpy.mock.calls) {
+            if (call[0] !== undefined) {
+              captured.push(call[0]);
+            }
+          }
+        } finally {
+          executeSpy.mockRestore();
+        }
+        expect(captured).toHaveLength(1);
+        const query = captured[0]!;
+        const explainResult = await obDb.executeQuery<Record<string, unknown>>(
+          CompiledQuery.raw(`EXPLAIN ${query.sql}`, [...query.parameters])
+        );
+        return JSON.stringify(explainResult.rows);
+      };
+
+      const teamPlanText = await explainCapturedQuery(() => repo.listByTeam({ teamId }));
       expect(teamPlanText).toContain('fg_cfa_team_app');
-      expect(teamPlanText).not.toMatch(/TABLE FULL SCAN\s*\|\s*chat_favourite_apps/);
+      expect(teamPlanText).toContain('fg_cfat_fav_seq');
+      expect(teamPlanText).not.toContain('TABLE FULL SCAN');
 
-      const listByTagExplain = await sql
-        .raw<Record<string, unknown>>(
-          `EXPLAIN SELECT chat_favourite_apps._id, chat_favourite_apps.team_id, chat_favourite_app_tags.tag_id
-           FROM chat_favourite_apps
-           LEFT JOIN chat_favourite_app_tags ON chat_favourite_app_tags.favourite_app_id = chat_favourite_apps._id
-           WHERE chat_favourite_apps.team_id = '${teamId}'
-             AND EXISTS (
-               SELECT _id FROM chat_favourite_app_tags t
-               WHERE t.favourite_app_id = chat_favourite_apps._id
-                 AND t.tag_id_hash = SHA2('${tagA}', 256)
-                 AND t.tag_id = '${tagA}'
-             )
-           ORDER BY chat_favourite_apps._id ASC, chat_favourite_app_tags.seq ASC, chat_favourite_app_tags._id ASC`
-        )
-        .execute(obDb);
-      const tagPlanText = JSON.stringify(listByTagExplain.rows);
+      const tagPlanText = await explainCapturedQuery(() => repo.listByTeam({ teamId, tag: tagA }));
       expect(tagPlanText).toContain('fg_cfat_tag_hash_fav');
       expect(tagPlanText).toContain('fg_cfat_fav_seq');
       expect(tagPlanText).not.toContain('TABLE FULL SCAN');
