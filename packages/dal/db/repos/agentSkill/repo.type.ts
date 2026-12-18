@@ -9,10 +9,14 @@ import {
   type AgentSkillSourceEnum
 } from '@fastgpt/global/core/ai/skill/constants';
 import {
-  AgentSkillCategorySchema,
-  AgentSkillCreationStatusSchema,
-  AgentSkillSourceSchema,
-  AgentSkillTypeSchema,
+  AgentSkillCategoryReadSchema,
+  AgentSkillCategoryWriteSchema,
+  AgentSkillCreationStatusReadSchema,
+  AgentSkillCreationStatusWriteSchema,
+  AgentSkillSourceReadSchema,
+  AgentSkillSourceWriteSchema,
+  AgentSkillTypeReadSchema,
+  AgentSkillTypeWriteSchema,
   RuntimeSkillMetadataSchema
 } from '@fastgpt/global/core/ai/skill/type';
 import type { AppListSortEnum } from '@fastgpt/global/core/app/constants';
@@ -33,22 +37,22 @@ const AgentSkillRuntimeSkillReadSchema = RuntimeSkillMetadataSchema.extend({
 export const AgentSkillReadSchema = z.object({
   _id: EntityIdSchema,
   parentId: nullishToDefault(EntityIdSchema.nullable(), null),
-  type: nullishToDefault(AgentSkillTypeSchema, AgentSkillTypeEnum.skill),
+  type: nullishToDefault(AgentSkillTypeReadSchema, AgentSkillTypeEnum.skill),
   inheritPermission: nullishToDefault(z.boolean(), true),
-  source: AgentSkillSourceSchema,
+  source: AgentSkillSourceReadSchema,
   name: z.string(),
   description: nullishToDefault(z.string(), ''),
   avatar: optionalNullToUndefined(z.string()),
   teamId: optionalNullToUndefined(EntityIdSchema),
   tmbId: optionalNullToUndefined(EntityIdSchema),
-  category: nullishToDefault(z.array(AgentSkillCategorySchema), () => []),
+  category: nullishToDefault(z.array(AgentSkillCategoryReadSchema), () => []),
   createTime: nullishToDefault(PersistedDateSchema, () => new Date(0)),
   updateTime: nullishToDefault(PersistedDateSchema, () => new Date(0)),
   deleteTime: nullishToDefault(PersistedDateSchema.nullable(), null),
   currentVersionId: optionalNullToUndefined(EntityIdSchema),
   currentRuntimeSkills: nullishToDefault(z.array(AgentSkillRuntimeSkillReadSchema), () => []),
   creationStatus: nullishToDefault(
-    AgentSkillCreationStatusSchema,
+    AgentSkillCreationStatusReadSchema,
     AgentSkillCreationStatusEnum.ready
   ),
   creationError: optionalNullToUndefined(z.string())
@@ -173,18 +177,18 @@ export type AgentSkillAvatarSnapshotDTO = z.infer<typeof AgentSkillAvatarSnapsho
 export const CreateAgentSkillWriteSchema = z.object({
   id: EntityIdStringSchema.optional(),
   parentId: EntityIdStringSchema.nullable().optional(),
-  type: AgentSkillTypeSchema.optional(),
+  type: AgentSkillTypeWriteSchema.optional(),
   inheritPermission: z.boolean().optional(),
-  source: AgentSkillSourceSchema,
+  source: AgentSkillSourceWriteSchema,
   name: z.string().min(1),
   description: z.string().optional(),
   avatar: z.string().optional(),
   teamId: EntityIdStringSchema.optional(),
   tmbId: EntityIdStringSchema.optional(),
-  category: z.array(AgentSkillCategorySchema).optional(),
+  category: z.array(AgentSkillCategoryWriteSchema).optional(),
   currentVersionId: EntityIdStringSchema.optional(),
   currentRuntimeSkills: z.array(RuntimeSkillMetadataSchema).optional(),
-  creationStatus: AgentSkillCreationStatusSchema.optional(),
+  creationStatus: AgentSkillCreationStatusWriteSchema.optional(),
   creationError: z.string().optional(),
   createTime: PersistedDateSchema.optional(),
   updateTime: PersistedDateSchema.optional()
@@ -195,7 +199,7 @@ export type CreateAgentSkillWriteInput = z.input<typeof CreateAgentSkillWriteSch
 export const UpdateAgentSkillMetadataWriteSchema = z.object({
   name: z.string().optional(),
   description: z.string().optional(),
-  category: z.array(AgentSkillCategorySchema).optional(),
+  category: z.array(AgentSkillCategoryWriteSchema).optional(),
   avatar: z.string().optional(),
   updateTime: PersistedDateSchema.optional()
 });
@@ -209,6 +213,8 @@ export const BindAgentSkillCurrentVersionWriteSchema = z.object({
   runtimeSkills: z.array(RuntimeSkillMetadataSchema),
   /** 为 true 时同步将 `creationStatus` 转为 `ready` 并清理历史 `creationError` / `creationPayload`。 */
   markReady: z.boolean().optional(),
+  /** 为 true 时仅允许处于 `creating`/`failed` 且尚未绑定版本的个人 skill 原子绑定，防止异步创建任务覆盖未来版本状态或已有版本。 */
+  onlyInitialCreation: z.boolean().optional(),
   updateTime: PersistedDateSchema.optional()
 });
 export type BindAgentSkillCurrentVersionWriteInput = z.input<
@@ -225,7 +231,8 @@ export type ListActiveAgentSkillsQuery = {
   teamId?: string;
   /** 与 `teamId` 同用时同时匹配当前团队资源与全局 `system` 技能。 */
   allowSystem?: boolean;
-  source?: AgentSkillSourceEnum;
+  /** 精确限定单个或多个已知来源，用于在分页与计数前过滤未知跨版本来源。 */
+  source?: AgentSkillSourceEnum | readonly AgentSkillSourceEnum[];
   /** 精确限定结果集 ID（传入空数组或全非法 ID 时短路返回空）。 */
   ids?: readonly string[];
   /** 可读权限 ID 集合；与 `ids` 同时传入时求交集，绝不互相覆盖。 */

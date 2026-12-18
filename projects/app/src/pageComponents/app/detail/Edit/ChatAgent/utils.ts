@@ -4,6 +4,7 @@ import {
   type SelectedToolItemType,
   type AppFormEditFormType
 } from '@fastgpt/global/core/app/formEdit/type';
+import { isKnownAgentSkillSource } from '@fastgpt/global/core/ai/skill/utils';
 import type { AppChatConfigType } from '@fastgpt/global/core/app/type';
 import type {
   FlowNodeTemplateType,
@@ -428,7 +429,7 @@ export function agentForm2AppWorkflow(
                     value: data.selectedAgentSkills.map(
                       ({ skillId, source, name, description, avatar }) => ({
                         skillId,
-                        ...(source ? { source } : {}),
+                        ...(isKnownAgentSkillSource(source) ? { source } : {}),
                         name,
                         description,
                         ...(avatar === undefined ? {} : { avatar })

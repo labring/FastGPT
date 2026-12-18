@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { useAgentSkillSelect } from '@/pageComponents/app/detail/Edit/ChatAgent/hooks/useAgentSkillSelect';
 
 const mocks = vi.hoisted(() => ({
@@ -34,14 +35,16 @@ vi.mock('next-i18next', () => ({ useTranslation: () => ({ t: (key: string) => ke
 
 const skill = { skillId: 'skill-1', name: 'Skill', description: '' };
 const render = (overrides: Partial<Parameters<typeof useAgentSkillSelect>[0]> = {}) => {
+  const onUpdateSkills = vi.fn();
+  const onUpdateSandbox = vi.fn();
   const props = {
     selectedAgentSkills: [],
     useAgentSandbox: false,
     showSandbox: true,
     enableSandbox: true,
-    onUpdateSkills: vi.fn(),
-    onUpdateSandbox: vi.fn(),
-    ...overrides
+    ...overrides,
+    onUpdateSkills,
+    onUpdateSandbox
   };
   return { props, hook: useAgentSkillSelect(props) };
 };
@@ -144,4 +147,25 @@ describe('useAgentSkillSelect', () => {
       expect(hook.isAgentSkillSandboxUnavailable).toBe(false);
     }
   );
+
+  it('blocks adding an unknown-source skill while still allowing removal of an already-selected one', () => {
+    const unknownSourceSkill = {
+      skillId: 'unknown-skill-1',
+      source: UNKNOWN_ENUM_VALUE,
+      name: 'Future Source Skill',
+      description: ''
+    };
+    const { props, hook } = render({
+      selectedAgentSkills: [unknownSourceSkill],
+      useAgentSandbox: true
+    });
+
+    expect(hook.onAddAgentSkill(unknownSourceSkill)).toBe(false);
+    expect(props.onUpdateSkills).not.toHaveBeenCalled();
+
+    hook.onRemoveAgentSkill(unknownSourceSkill.skillId);
+    expect(props.onUpdateSkills).toHaveBeenCalledTimes(1);
+    const remove = props.onUpdateSkills.mock.calls[0][0];
+    expect(remove([unknownSourceSkill, skill])).toEqual([skill]);
+  });
 });

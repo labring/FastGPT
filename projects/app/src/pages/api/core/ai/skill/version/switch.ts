@@ -3,10 +3,11 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
 import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
-import { authSkillNode } from '@fastgpt/service/support/permission/skill/auth';
+import { authSkill } from '@fastgpt/service/support/permission/skill/auth';
 import { WritePermissionVal } from '@fastgpt/global/support/permission/constant';
 import { type ApiRequestProps } from '@fastgpt/next/type';
 import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
+import { isDeployableAgentSkill } from '@fastgpt/global/core/ai/skill/utils';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import {
   SwitchSkillVersionBodySchema,
@@ -24,13 +25,16 @@ async function handler(
     req,
     bodySchema: SwitchSkillVersionBodySchema
   }).body;
-  await authSkillNode({
+  const { skill } = await authSkill({
     skillId,
     req,
     per: WritePermissionVal,
     authToken: true,
     authApiKey: true
   });
+  if (!isDeployableAgentSkill(skill)) {
+    return Promise.reject(skill.creationError || SkillErrEnum.noStorage);
+  }
 
   const targetVersion = await injectRepo(AgentSkillsVersionRepoToken).findByIdAndSkillId({
     id: versionId,

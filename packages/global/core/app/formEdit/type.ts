@@ -6,12 +6,12 @@ import { NodeInputKeyEnum } from '../../workflow/constants';
 import { AiChatQuoteRoleSchema } from '../../workflow/template/system/aiChat/type';
 import { SANDBOX_ENTRYPOINT_MAX_LENGTH } from '../../ai/sandbox/constants';
 import { AgentToolSchema } from '../tool/type';
-import { AgentSkillSourceSchema } from '../../ai/skill/type';
+import { AgentSkillSourceReadSchema, AgentSkillSourceWriteSchema } from '../../ai/skill/type';
 
 /* ===== Agent Skill ===== */
 export const SelectedAgentSkillItemTypeSchema = z.object({
   skillId: z.string(),
-  source: AgentSkillSourceSchema.optional(),
+  source: AgentSkillSourceReadSchema.optional(),
   name: z.string(),
   description: z.string().default(''),
   avatar: z.string().optional(),
@@ -21,7 +21,7 @@ export const SelectedAgentSkillItemTypeSchema = z.object({
 export type SelectedAgentSkillItemType = z.infer<typeof SelectedAgentSkillItemTypeSchema>;
 export const StoredSelectedAgentSkillItemTypeSchema = z.object({
   skillId: z.string(),
-  source: AgentSkillSourceSchema.optional(),
+  source: AgentSkillSourceWriteSchema.optional(),
   name: z.string().optional(),
   avatar: z.string().optional(),
   description: z.string().optional()

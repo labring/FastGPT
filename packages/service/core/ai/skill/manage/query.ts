@@ -2,7 +2,7 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
 import type { AgentSkillListItemDTO } from '@fastgpt/dal/db/repos/agentSkill/repo.type';
 import { toUniqueEntityIds } from '@fastgpt/global/common/string/entityId';
-import { AgentSkillSourceEnum } from '@fastgpt/global/core/ai/skill/constants';
+import { isOperablePersonalSkillNode } from '@fastgpt/global/core/ai/skill/utils';
 
 /**
  * Get a live skill by ID.
@@ -55,7 +55,7 @@ export async function canModifySkill(skillId: string, tmbId: string): Promise<bo
     return false;
   }
 
-  if (skill.source === AgentSkillSourceEnum.system) {
+  if (!isOperablePersonalSkillNode(skill)) {
     return false;
   }
 

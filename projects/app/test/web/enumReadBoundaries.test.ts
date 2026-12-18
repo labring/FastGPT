@@ -77,7 +77,12 @@ import { DatasetDataIndexTypeEnum } from '@fastgpt/global/core/dataset/data/cons
 import { isDatasetDataEditableStatus } from '@fastgpt/global/core/dataset/data/utils';
 import { isKnownTrainingMode } from '@fastgpt/global/core/dataset/utils';
 import { canEditTrainingErrorItem } from '@/pageComponents/dataset/detail/CollectionCard/trainingErrorUtils';
-import { getSkillFolderPath, getSkillListV2, getSkillVersionList } from '@/web/core/skill/api';
+import {
+  getSkillDetail,
+  getSkillFolderPath,
+  getSkillListV2,
+  getSkillVersionList
+} from '@/web/core/skill/api';
 import { getModelStatus, postModelStatusProbe } from '@/web/core/ai/model/statusApi';
 import { getUserModelCatalog, getUserModelSummaries } from '@/web/core/ai/model/catalogApi';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
@@ -1380,5 +1385,79 @@ describe('frontend HTTP read boundary enum normalization', () => {
     await expect(getUserModelSummaries({ modelIds: ['m-1'] })).rejects.toThrow(TypeError);
     mocks.post.mockResolvedValueOnce({ models: 'bad' });
     await expect(getUserModelSummaries({ modelIds: ['m-1'] })).rejects.toThrow(TypeError);
+  });
+
+  it('normalizes unknown skill enum fields in getSkillListV2 and getSkillDetail while rejecting malformed detail payloads', async () => {
+    mocks.post.mockResolvedValueOnce({
+      total: 2,
+      list: [
+        {
+          _id: 'sk-valid',
+          source: 'personal',
+          type: 'skill',
+          category: ['coding', 'future_cat'],
+          creationStatus: 'ready'
+        },
+        {
+          _id: 'sk-future',
+          source: 'enterprise_store',
+          type: 'bundle_v2',
+          category: ['future_cat'],
+          creationStatus: 'archiving'
+        }
+      ]
+    });
+    const listRes = await getSkillListV2({ page: 1, pageSize: 20 });
+    expect(listRes.list[0]).toMatchObject({
+      source: 'personal',
+      type: 'skill',
+      category: ['coding', UNKNOWN_ENUM_VALUE],
+      creationStatus: 'ready'
+    });
+    expect(listRes.list[1]).toMatchObject({
+      source: UNKNOWN_ENUM_VALUE,
+      type: UNKNOWN_ENUM_VALUE,
+      category: [UNKNOWN_ENUM_VALUE],
+      creationStatus: UNKNOWN_ENUM_VALUE
+    });
+
+    mocks.get.mockResolvedValueOnce({
+      _id: 'sk-detail-future',
+      source: 'enterprise_store',
+      type: 'bundle_v2',
+      category: ['tool', 'future_cat'],
+      creationStatus: 'archiving',
+      name: 'Future Skill',
+      description: '',
+      avatar: '',
+      createTime: '2026-01-01T00:00:00Z',
+      updateTime: '2026-01-01T00:00:00Z'
+    });
+    const detailFuture = await getSkillDetail({ skillId: 'sk-detail-future' });
+    expect(detailFuture).toMatchObject({
+      source: UNKNOWN_ENUM_VALUE,
+      type: UNKNOWN_ENUM_VALUE,
+      category: ['tool', UNKNOWN_ENUM_VALUE],
+      creationStatus: UNKNOWN_ENUM_VALUE
+    });
+
+    mocks.get.mockResolvedValueOnce({
+      _id: 'sk-detail-minimal',
+      source: 'personal',
+      category: ['coding'],
+      name: 'Minimal Skill',
+      description: '',
+      avatar: '',
+      createTime: '2026-01-01T00:00:00Z',
+      updateTime: '2026-01-01T00:00:00Z'
+    });
+    const detailMinimal = await getSkillDetail({ skillId: 'sk-detail-minimal' });
+    expect(detailMinimal.source).toBe('personal');
+    expect(detailMinimal.category).toEqual(['coding']);
+    expect(Object.hasOwn(detailMinimal, 'type')).toBe(false);
+    expect(Object.hasOwn(detailMinimal, 'creationStatus')).toBe(false);
+
+    mocks.get.mockResolvedValueOnce(null);
+    await expect(getSkillDetail({ skillId: 'sk-null' })).rejects.toThrow(TypeError);
   });
 });

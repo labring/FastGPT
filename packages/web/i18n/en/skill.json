@@ -96,5 +96,6 @@
   "delete_following_skills_tip": "Deleting the following skills cannot be undone.",
   "delete_following_folders_tip": "Once deleted, these folders and all skills inside them will be deleted.",
   "generating": "Generating",
+  "unsupported_skill_tip": "This skill is not supported in the current version. Please upgrade and try again.",
   "version_publish_tips": "Save this Skill version to the team cloud, share it with the entire team, and publish it as the latest active Skill version."
 }

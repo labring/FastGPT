@@ -2,7 +2,8 @@ import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
-import { AgentSkillSourceEnum } from '@fastgpt/global/core/ai/skill/constants';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
+import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
 import type { AppResource } from '@fastgpt/global/core/app/type';
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -47,7 +48,7 @@ beforeEach(() => {
   mocks.authAppByTmbId.mockReset().mockResolvedValue({ app: { teamId } });
   mocks.authDatasetByTmbId.mockReset().mockResolvedValue({ dataset: { teamId } });
   mocks.authSkillByTmbId.mockReset().mockResolvedValue({
-    skill: { teamId, source: AgentSkillSourceEnum.personal }
+    skill: { teamId, source: AgentSkillSourceEnum.personal, type: AgentSkillTypeEnum.skill }
   });
 });
 
@@ -221,7 +222,11 @@ describe('root App resource scope', () => {
     mocks.authAppByTmbId.mockResolvedValue({ app: { teamId: 'other-team' } });
     mocks.authDatasetByTmbId.mockResolvedValue({ dataset: { teamId: 'other-team' } });
     mocks.authSkillByTmbId.mockResolvedValue({
-      skill: { teamId: 'other-team', source: AgentSkillSourceEnum.personal }
+      skill: {
+        teamId: 'other-team',
+        source: AgentSkillSourceEnum.personal,
+        type: AgentSkillTypeEnum.skill
+      }
     });
     const args = { resources: [{ type, id: resourceId }], tmbId, isRoot: true };
     await expect(checkAppResourceReadPermissions(args)).rejects.toBe(error);
@@ -239,7 +244,9 @@ describe('root App resource scope', () => {
   });
 
   it('keeps global system skills readable without enabling cross-team access', async () => {
-    mocks.authSkillByTmbId.mockResolvedValue({ skill: { source: AgentSkillSourceEnum.system } });
+    mocks.authSkillByTmbId.mockResolvedValue({
+      skill: { source: AgentSkillSourceEnum.system, type: AgentSkillTypeEnum.skill }
+    });
     await expect(
       checkAppResourceReadPermissions({
         resources: [{ type: 'skill', id: resourceId }],
@@ -247,6 +254,19 @@ describe('root App resource scope', () => {
         isRoot: true
       })
     ).resolves.toBeUndefined();
+  });
+
+  it('rejects referencing a skill with unknown node type', async () => {
+    mocks.authSkillByTmbId.mockResolvedValueOnce({
+      skill: { teamId, source: AgentSkillSourceEnum.personal, type: UNKNOWN_ENUM_VALUE }
+    });
+    await expect(
+      checkAppResourceReadPermissions({
+        resources: [{ type: 'skill', id: resourceId }],
+        tmbId,
+        isRoot: false
+      })
+    ).rejects.toBe(SkillErrEnum.unAuthSkill);
   });
 
   it('preserves ordinary member ACL checks', async () => {

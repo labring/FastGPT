@@ -41,6 +41,12 @@ import {
 } from '@fastgpt/global/openapi/core/ai/skill/api';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
+import {
+  AgentSkillTypeEnum,
+  type AgentSkillCategoryEnum
+} from '@fastgpt/global/core/ai/skill/constants';
+import { isDeployableAgentSkill } from '@fastgpt/global/core/ai/skill/utils';
 
 async function handler(req: ApiRequestProps<CopySkillBody>): Promise<CopySkillResponse> {
   const { skillId } = parseApiInput({ req, bodySchema: CopySkillBodySchema }).body;
@@ -53,6 +59,21 @@ async function handler(req: ApiRequestProps<CopySkillBody>): Promise<CopySkillRe
     authToken: true,
     authApiKey: true
   });
+
+  // Fail-closed: 仅允许复制明确为 ready 的 skill 类型且所有分类均受支持的记录，避免未知跨版本枚举写回数据库或触发无效 S3 拷贝。
+  if (skill.type !== AgentSkillTypeEnum.skill) {
+    return Promise.reject(SkillErrEnum.invalidConfig);
+  }
+  if (!isDeployableAgentSkill(skill)) {
+    return Promise.reject(skill.creationError || SkillErrEnum.noStorage);
+  }
+  const validCategories: AgentSkillCategoryEnum[] = [];
+  for (const category of skill.category) {
+    if (category === UNKNOWN_ENUM_VALUE) {
+      return Promise.reject(SkillErrEnum.invalidCategory);
+    }
+    validCategories.push(category);
+  }
 
   // 2. Auth: require write permission on the parent folder, or team-level create permission for root
   const { tmbId } = skill.parentId
@@ -128,7 +149,7 @@ async function handler(req: ApiRequestProps<CopySkillBody>): Promise<CopySkillRe
           parentId: skill.parentId ?? null,
           name: copyName,
           description: skill.description,
-          category: skill.category,
+          category: validCategories,
           avatar,
           teamId,
           tmbId

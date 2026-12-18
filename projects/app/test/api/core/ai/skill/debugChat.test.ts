@@ -27,6 +27,7 @@ import {
   ReadPermissionVal
 } from '@fastgpt/global/support/permission/constant';
 import * as responseModule from '@fastgpt/service/common/response';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { createAIModel } from '@test/utils/aiModelFixture';
 import { getSandboxInstanceCollection } from '@test/utils/sandboxInstanceFixture';
 import { buildDebugRuntimeNodes } from '@fastgpt/service/core/ai/skill/debugChat';
@@ -762,4 +763,41 @@ describe('debugChat handler — parameter validation', () => {
       }
     }
   );
+
+  it('rejects debugChat for unknown creationStatus even when an edit sandbox is already running', async () => {
+    const now = new Date();
+    await getSandboxInstanceCollection().insertOne({
+      provider: 'opensandbox',
+      sandboxId: getEditDebugSandboxId(skillId),
+      sourceType: ChatSourceTypeEnum.skillEdit,
+      sourceId: skillId,
+      userId: ChatSourceTypeEnum.skillEdit,
+      status: 'running',
+      teamId: testUser.teamId,
+      image: 'test-image:latest',
+      createdAt: now,
+      lastActiveAt: now
+    });
+    await connectionMongo.connection
+      .db!.collection('agent_skills')
+      .updateOne({ _id: new Types.ObjectId(skillId) }, { $set: { creationStatus: 'archiving' } });
+
+    await Call(debugChatApi.default, {
+      auth: testUser,
+      cookies: {},
+      headers: { origin: 'http://test.local' },
+      body: {
+        skillId,
+        chatId: getNanoid(),
+        responseChatItemId: getNanoid(),
+        modelId: '507f1f77bcf86cd799439012',
+        messages: [{ role: 'user', content: 'hi' }]
+      }
+    });
+
+    const error = getSseErrResMock().mock.calls[0]?.[1];
+    expect(error?.message ?? error).toBe(SkillErrEnum.noStorage);
+    expect(debugChatMocks.preChatRound).not.toHaveBeenCalled();
+    expect(debugChatMocks.dispatchWorkFlow).not.toHaveBeenCalled();
+  });
 });

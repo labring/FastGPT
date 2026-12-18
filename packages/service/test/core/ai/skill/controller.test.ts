@@ -3,9 +3,11 @@ import { describe, expect, it, beforeAll, afterAll, beforeEach, vi } from 'vites
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import * as dalTransaction from '@fastgpt/dal/db/transaction';
 import * as imageController from '@fastgpt/service/common/file/image/controller';
+import * as skillStorageModule from '@fastgpt/service/core/ai/skill/package/storage';
 import { getS3SkillSource } from '@fastgpt/service/common/s3/sources/skill';
 import { DbRecordCorruptedError } from '@fastgpt/dal/db/errors';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
 import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
 import * as sandboxSourceCleanupModule from '@fastgpt/service/core/ai/sandbox/interface/resource/sourceCleanup';
 import * as skillUpdateModule from '@fastgpt/service/core/ai/skill/manage/update';
@@ -130,6 +132,7 @@ describe('AgentSkill Controller', () => {
   it('rejects a leaf parent for both direct skill creation and package import', async () => {
     const parentId = await createSkill({
       name: 'leaf-parent',
+      description: '',
       category: [],
       teamId: testTeamId,
       tmbId: testTmbId
@@ -137,6 +140,7 @@ describe('AgentSkill Controller', () => {
     await expect(
       createSkill({
         name: 'invalid-child',
+        description: '',
         category: [],
         parentId,
         teamId: testTeamId,
@@ -401,6 +405,41 @@ describe('AgentSkill Controller', () => {
       // Cleanup
       await deleteOneAgentSkillDoc({ _id: systemSkill._id });
     });
+
+    it('should fail closed when deleting a skill with unknown source or unknown type', async () => {
+      const unknownSourceSkill = await insertAgentSkillDoc({
+        source: AgentSkillSourceEnum.personal,
+        name: 'Unknown Source Skill',
+        description: '',
+        category: [],
+        teamId: testTeamId,
+        tmbId: testTmbId
+      });
+      const unknownTypeSkill = await insertAgentSkillDoc({
+        source: AgentSkillSourceEnum.personal,
+        name: 'Unknown Type Skill',
+        description: '',
+        category: [],
+        teamId: testTeamId,
+        tmbId: testTmbId
+      });
+      const collection = connectionMongo.connection.db!.collection('agent_skills');
+      await collection.updateOne(
+        { _id: unknownSourceSkill._id },
+        { $set: { source: 'future_source' } }
+      );
+      await collection.updateOne({ _id: unknownTypeSkill._id }, { $set: { type: 'future_type' } });
+
+      await expect(markSkillSubtreeDeleted(unknownSourceSkill._id.toString())).rejects.toThrow(
+        'Cannot delete skill with unknown source'
+      );
+      await expect(markSkillSubtreeDeleted(unknownTypeSkill._id.toString())).rejects.toThrow(
+        'Cannot delete skill with unknown type'
+      );
+
+      expect((await findAgentSkillById(unknownSourceSkill._id))?.deleteTime).toBeNull();
+      expect((await findAgentSkillById(unknownTypeSkill._id))?.deleteTime).toBeNull();
+    });
   });
 
   // ==================== Permission Checks ====================
@@ -442,6 +481,22 @@ describe('AgentSkill Controller', () => {
 
       expect(await canModifySkill(systemSkill._id.toString(), testTmbId)).toBe(false);
       await deleteOneAgentSkillDoc({ _id: systemSkill._id });
+    });
+
+    it('should return false for unknown source skill even when tmbId matches', async () => {
+      const unknownSourceSkill = await insertAgentSkillDoc({
+        source: AgentSkillSourceEnum.personal,
+        name: 'Unknown Source Modify Test',
+        description: '',
+        category: [],
+        teamId: testTeamId,
+        tmbId: testTmbId
+      });
+      await connectionMongo.connection
+        .db!.collection('agent_skills')
+        .updateOne({ _id: unknownSourceSkill._id }, { $set: { source: 'future_source' } });
+
+      expect(await canModifySkill(unknownSourceSkill._id.toString(), testTmbId)).toBe(false);
     });
   });
 
@@ -754,6 +809,147 @@ describe('AgentSkill Controller', () => {
       }
     });
 
+    it('skips future-version type/source/archiving skills without S3 upload or DB mutation while preserving legal failed retries', async () => {
+      const normalCreatingId = await createSkill({
+        name: 'Normal Creating For Recovery',
+        description: '',
+        category: [],
+        creationStatus: AgentSkillCreationStatusEnum.creating,
+        teamId: testTeamId,
+        tmbId: testTmbId
+      });
+      const futureTypeSkillId = await createSkill({
+        name: 'Future Type Creating',
+        description: '',
+        category: [],
+        creationStatus: AgentSkillCreationStatusEnum.creating,
+        teamId: testTeamId,
+        tmbId: testTmbId
+      });
+      const futureSourceSkillId = await createSkill({
+        name: 'Future Source Creating',
+        description: '',
+        category: [],
+        creationStatus: AgentSkillCreationStatusEnum.creating,
+        teamId: testTeamId,
+        tmbId: testTmbId
+      });
+      const archivingSkillId = await createSkill({
+        name: 'Archiving With Existing Version',
+        description: '',
+        category: [],
+        creationStatus: AgentSkillCreationStatusEnum.creating,
+        teamId: testTeamId,
+        tmbId: testTmbId
+      });
+      // 先为 archiving 用例生成真实初始版本，再把状态改为未来版本的 archiving
+      await completePendingSkillCreation({
+        skillId: archivingSkillId,
+        teamId: testTeamId,
+        tmbId: testTmbId
+      });
+      const archivingInitialVersionId = String(
+        (await findAgentSkillById(archivingSkillId))?.currentVersionId
+      );
+      const failedRetrySkillId = await createSkill({
+        name: 'Failed Retryable Skill',
+        description: '',
+        category: [],
+        creationStatus: AgentSkillCreationStatusEnum.failed,
+        teamId: testTeamId,
+        tmbId: testTmbId
+      });
+
+      const rawCollection = connectionMongo.connection.db!.collection('agent_skills');
+      await Promise.all([
+        rawCollection.updateOne(
+          { _id: new Types.ObjectId(futureTypeSkillId) },
+          { $set: { type: 'bundle_v2' } }
+        ),
+        rawCollection.updateOne(
+          { _id: new Types.ObjectId(futureSourceSkillId) },
+          { $set: { source: 'external_v2' } }
+        ),
+        rawCollection.updateOne(
+          { _id: new Types.ObjectId(archivingSkillId) },
+          { $set: { creationStatus: 'archiving' } }
+        ),
+        rawCollection.updateOne(
+          { _id: new Types.ObjectId(failedRetrySkillId) },
+          { $set: { creationError: 'previous transient error' } }
+        )
+      ]);
+
+      // 1. 恢复扫描仅返回本版本可处理的 normalCreatingId，过滤 bundle_v2 与 external_v2
+      const pendingRows = await Array.fromAsync(
+        injectRepo(AgentSkillRepoToken).iteratePendingCreationSkills()
+      );
+      const scannedIds = pendingRows
+        .filter((row) => row.teamId === testTeamId)
+        .map((row) => row._id);
+      expect(scannedIds).toEqual([normalCreatingId]);
+
+      const uploadSpy = vi.spyOn(skillStorageModule, 'uploadSkillPackage');
+      const versionRepo = injectRepo(AgentSkillsVersionRepoToken);
+      try {
+        // 2. 直接投递 bundle_v2 / external_v2 / archiving：0 次上传、0 新增版本、不改写为 ready 或 failed
+        for (const unsupportedId of [futureTypeSkillId, futureSourceSkillId, archivingSkillId]) {
+          await expect(
+            completePendingSkillCreation({
+              skillId: unsupportedId,
+              teamId: testTeamId,
+              tmbId: testTmbId
+            })
+          ).resolves.toBeUndefined();
+        }
+        expect(uploadSpy).not.toHaveBeenCalled();
+
+        const rawFutureType = await rawCollection.findOne({
+          _id: new Types.ObjectId(futureTypeSkillId)
+        });
+        const rawFutureSource = await rawCollection.findOne({
+          _id: new Types.ObjectId(futureSourceSkillId)
+        });
+        const rawArchiving = await rawCollection.findOne({
+          _id: new Types.ObjectId(archivingSkillId)
+        });
+        expect(rawFutureType?.creationStatus).toBe('creating');
+        expect(rawFutureType?.currentVersionId).toBeUndefined();
+        expect(rawFutureSource?.creationStatus).toBe('creating');
+        expect(rawFutureSource?.currentVersionId).toBeUndefined();
+        expect(rawArchiving?.creationStatus).toBe('archiving');
+        expect(String(rawArchiving?.currentVersionId)).toBe(archivingInitialVersionId);
+        expect((await versionRepo.findPageBySkillId({ skillId: futureTypeSkillId })).total).toBe(0);
+        expect((await versionRepo.findPageBySkillId({ skillId: futureSourceSkillId })).total).toBe(
+          0
+        );
+        expect((await versionRepo.findPageBySkillId({ skillId: archivingSkillId })).total).toBe(1);
+
+        // 3. 正常创建与失败重跑均可正常完成并进入 ready
+        await completePendingSkillCreation({
+          skillId: normalCreatingId,
+          teamId: testTeamId,
+          tmbId: testTmbId
+        });
+        await completePendingSkillCreation({
+          skillId: failedRetrySkillId,
+          teamId: testTeamId,
+          tmbId: testTmbId
+        });
+        expect(uploadSpy).toHaveBeenCalledTimes(2);
+
+        const readyNormal = await findAgentSkillById(normalCreatingId);
+        const readyRetried = await findAgentSkillById(failedRetrySkillId);
+        expect(readyNormal?.creationStatus).toBe(AgentSkillCreationStatusEnum.ready);
+        expect(readyNormal?.currentVersionId).toBeTruthy();
+        expect(readyRetried?.creationStatus).toBe(AgentSkillCreationStatusEnum.ready);
+        expect(readyRetried?.currentVersionId).toBeTruthy();
+        expect(readyRetried?.creationError).toBeUndefined();
+      } finally {
+        uploadSpy.mockRestore();
+      }
+    });
+
     it('hard-deletes a soft-deleted folder subtree when a child skill has corrupted non-consumed name, and rethrows corrupted consumed fields to the queue', async () => {
       const folder = await createSkillFolder({
         name: 'Dirty Child Name Folder',
@@ -804,14 +1000,14 @@ describe('AgentSkill Controller', () => {
           } as Parameters<typeof agentSkillDeleteProcessor>[0])
         ).resolves.toBeUndefined();
 
-        // 消费字段（type）损坏时不得吞错当“不存在”，必须抛回队列触发重试
+        // 消费的非枚举字段（avatar）损坏时不得吞错当“不存在”，必须抛回队列触发重试
         const brokenFolder = await createSkillFolder({
-          name: 'Corrupt Consumed Type Folder',
+          name: 'Corrupt Consumed Avatar Folder',
           teamId: testTeamId,
           tmbId: testTmbId
         });
         const brokenChildId = await createSkill({
-          name: 'Corrupt Type Child',
+          name: 'Corrupt Avatar Child',
           description: '',
           parentId: String(brokenFolder._id),
           category: [],
@@ -821,10 +1017,7 @@ describe('AgentSkill Controller', () => {
         await markSkillSubtreeDeleted(String(brokenFolder._id));
         await connectionMongo.connection
           .db!.collection('agent_skills')
-          .updateOne(
-            { _id: new Types.ObjectId(brokenChildId) },
-            { $set: { type: 'corrupted_type' } }
-          );
+          .updateOne({ _id: new Types.ObjectId(brokenChildId) }, { $set: { avatar: 12345 } });
 
         await expect(
           agentSkillDeleteProcessor({
@@ -834,6 +1027,19 @@ describe('AgentSkill Controller', () => {
         // 抛错后不应把未清理的软删记录误判为已完成
         expect(await findAgentSkillById(brokenFolder._id)).not.toBeNull();
         expect(await findAgentSkillById(brokenChildId)).not.toBeNull();
+
+        // 修复 avatar 并将 type 置为跨版本未知枚举后，已软删子树可安全完成后台清理而不卡死队列
+        await connectionMongo.connection
+          .db!.collection('agent_skills')
+          .updateOne(
+            { _id: new Types.ObjectId(brokenChildId) },
+            { $set: { avatar: '/api/system/img/repaired.png', type: 'future_type' } }
+          );
+        await agentSkillDeleteProcessor({
+          data: { teamId: testTeamId, skillId: String(brokenFolder._id) }
+        } as Parameters<typeof agentSkillDeleteProcessor>[0]);
+        expect(await findAgentSkillById(brokenFolder._id)).toBeNull();
+        expect(await findAgentSkillById(brokenChildId)).toBeNull();
       } finally {
         removeAvatarSpy.mockRestore();
         sandboxCleanupSpy.mockRestore();

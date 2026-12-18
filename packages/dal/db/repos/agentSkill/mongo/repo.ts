@@ -866,10 +866,14 @@ export class MongoAgentSkillRepository
     params: DbReadOptions = {}
   ): AsyncGenerator<AgentSkillScopeDTO> {
     const readOpts = this.readOpts({ ...params, forcePrimary: true });
+    // 仅扫描本版本可处理的个人 skill 待创建记录（兼容历史缺省/null type），避免捞出未来版本的未知来源或未知类型记录。
     const cursor = this.model
       .find(
         {
+          source: AgentSkillSourceEnum.personal,
+          type: { $in: [AgentSkillTypeEnum.skill, null] },
           creationStatus: AgentSkillCreationStatusEnum.creating,
+          currentVersionId: null,
           deleteTime: null
         },
         AGENT_SKILL_PENDING_CREATION_PROJECTION,
@@ -949,7 +953,15 @@ export class MongoAgentSkillRepository
     const clauses: FilterQuery<AgentSkillMongoDoc>[] = [{ deleteTime: null }];
 
     if (source !== undefined) {
-      clauses.push({ source });
+      if (Array.isArray(source)) {
+        const uniqueSources = Array.from(new Set(source));
+        if (uniqueSources.length === 0) {
+          return { list: [], total: 0 };
+        }
+        clauses.push({ source: buildEqOrInFilter(uniqueSources) });
+      } else {
+        clauses.push({ source });
+      }
     }
 
     const teamScopeFilter = this.resolveTeamOrSystemScopeFilter({ teamId, allowSystem });
@@ -1199,11 +1211,31 @@ export class MongoAgentSkillRepository
             $set: setPayload
           };
 
+    // 原子校验个人 skill 身份与受支持的创建状态；异步初始创建（onlyInitialCreation）仅允许 creating/failed 且未绑定版本的记录。
     const res = await this.model.updateOne(
       {
         _id: idOid,
         ...(teamOid !== undefined ? { teamId: teamOid } : {}),
-        deleteTime: null
+        deleteTime: null,
+        source: AgentSkillSourceEnum.personal,
+        type: { $in: [AgentSkillTypeEnum.skill, null] },
+        ...(parsed.onlyInitialCreation === true
+          ? {
+              creationStatus: {
+                $in: [AgentSkillCreationStatusEnum.creating, AgentSkillCreationStatusEnum.failed]
+              },
+              currentVersionId: null
+            }
+          : {
+              creationStatus: {
+                $in: [
+                  AgentSkillCreationStatusEnum.ready,
+                  AgentSkillCreationStatusEnum.creating,
+                  AgentSkillCreationStatusEnum.failed,
+                  null
+                ]
+              }
+            })
       },
       update,
       txOpts
@@ -1236,12 +1268,14 @@ export class MongoAgentSkillRepository
       return false;
     }
 
-    // 仅允许仍处于 creating 且尚未绑定版本的有效记录原子落失败态，防止覆盖已提交的 ready 状态。
+    // 仅允许仍处于 creating 且尚未绑定版本的本版本个人 skill 原子落失败态，防止覆盖已提交的 ready 或未来版本记录。
     const res = await this.model.updateOne(
       {
         _id: idOid,
         ...(teamOid !== undefined ? { teamId: teamOid } : {}),
         deleteTime: null,
+        source: AgentSkillSourceEnum.personal,
+        type: { $in: [AgentSkillTypeEnum.skill, null] },
         creationStatus: AgentSkillCreationStatusEnum.creating,
         currentVersionId: null
       },

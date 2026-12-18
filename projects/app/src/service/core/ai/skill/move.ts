@@ -4,6 +4,7 @@ import {
   AgentSkillCreationStatusEnum,
   AgentSkillTypeEnum
 } from '@fastgpt/global/core/ai/skill/constants';
+import { isOperablePersonalSkillNode } from '@fastgpt/global/core/ai/skill/utils';
 import {
   ManagePermissionVal,
   PerResourceTypeEnum,
@@ -70,6 +71,10 @@ export const moveSkill = async ({
     authToken: true,
     authApiKey: true
   });
+
+  if (!isOperablePersonalSkillNode(skill)) {
+    return Promise.reject(SkillErrEnum.unAuthSkill);
+  }
 
   if (skill.creationStatus && skill.creationStatus !== AgentSkillCreationStatusEnum.ready) {
     return Promise.reject(skill.creationError || 'Skill is not ready');

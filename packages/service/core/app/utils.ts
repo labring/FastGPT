@@ -43,7 +43,6 @@ import {
   SelectedAgentSkillItemTypeSchema,
   StoredSelectedAgentSkillItemTypeSchema,
   type AppFormEditFormType,
-  type StoredSelectedAgentSkillItemType,
   type SelectedAgentSkillItemType
 } from '@fastgpt/global/core/app/formEdit/type';
 import { authSkillByTmbId } from '../../support/permission/skill/auth';
@@ -189,10 +188,10 @@ export async function rewriteAppWorkflowToDetail({
       };
     }
   };
-  type AgentSkillSnapshot = StoredSelectedAgentSkillItemType & Partial<SelectedAgentSkillItemType>;
   const AgentSkillSnapshotSchema = SelectedAgentSkillItemTypeSchema.partial().extend({
     skillId: StoredSelectedAgentSkillItemTypeSchema.shape.skillId
   });
+  type AgentSkillSnapshot = z.infer<typeof AgentSkillSnapshotSchema>;
 
   /**
    * 通用外部资源快照解析驱动：

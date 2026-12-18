@@ -31,6 +31,10 @@ import { parseI18nString, selectPluginText } from '@fastgpt/global/common/i18n/u
 import { AGENT_SANDBOX_TOOLSET_ID } from '@fastgpt/global/core/ai/sandbox/tools';
 import { getSkillListV2 } from '@/web/core/skill/api';
 import { AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
+import {
+  isKnownAgentSkillSource,
+  isSelectableAgentSkill
+} from '@fastgpt/global/core/ai/skill/utils';
 import type { ListSkillsResponse } from '@fastgpt/global/core/ai/skill/api';
 import { inheritToolInputConfig } from '../../FormComponent/ToolSelector/utils';
 import { useAgentSandboxCapability } from '../../../hooks/useAgentSandboxCapability';
@@ -163,7 +167,7 @@ const toToolItem = ({
 };
 
 const toAgentSkillItem = (item: AgentSkillListItemType): SkillItemType => {
-  const isFolder = item.type === AgentSkillTypeEnum.folder;
+  const isFolder = isKnownAgentSkillSource(item.source) && item.type === AgentSkillTypeEnum.folder;
 
   return {
     id: item._id,
@@ -171,7 +175,7 @@ const toAgentSkillItem = (item: AgentSkillListItemType): SkillItemType => {
     icon: item.avatar || (isFolder ? 'common/folderFill' : 'core/skill/default'),
     description: item.description,
     isFolder,
-    canClick: item.type === AgentSkillTypeEnum.skill
+    canClick: isSelectableAgentSkill(item)
   };
 };
 
@@ -415,7 +419,7 @@ export const useSkillManager = ({
   const agentSkillMapRef = useRef<Map<string, AgentSkillListItemType>>(new Map());
   const cacheAgentSkillList = useCallback((list: AgentSkillListItemType[]) => {
     list.forEach((item) => {
-      if (item.type === AgentSkillTypeEnum.skill) {
+      if (isSelectableAgentSkill(item)) {
         agentSkillMapRef.current.set(item._id, item);
       }
     });
