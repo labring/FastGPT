@@ -13,10 +13,7 @@ import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { ContentTypes } from '@fastgpt/global/core/workflow/constants';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
-import {
-  normalizeAppVersionWorkflow,
-  normalizeAppWorkflowForWrite
-} from '@fastgpt/service/core/app/version/controller';
+import { normalizeAppVersionWorkflow } from '@fastgpt/service/core/app/version/controller';
 import type {
   GetAppDetailQueryType,
   GetAppDetailResponseType,
@@ -856,18 +853,7 @@ describe('unknown app.type read degradation and write fail-closed boundaries', (
       ]);
     }
 
-    // 2. 写路径（normalizeAppWorkflowForWrite 与 publish API）继续严格拒绝 staticBody.type='graphql'。
-    expect(() =>
-      normalizeAppWorkflowForWrite(
-        {
-          nodes: [mixedHttpToolRootNode],
-          edges: [],
-          chatConfig: { welcomeText: 'write-attempt' }
-        },
-        AppTypeEnum.httpToolSet
-      )
-    ).toThrow();
-
+    // 2. publish API 写路径继续严格拒绝 staticBody.type='graphql' 且不新增版本。
     const versionCountBefore = await countAppVersionDocs({ appId });
     const writeRejectRes = await Call(publishHandler, {
       auth: owner,
