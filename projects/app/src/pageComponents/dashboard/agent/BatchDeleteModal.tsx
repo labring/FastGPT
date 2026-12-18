@@ -1,7 +1,6 @@
 import React, { useMemo } from 'react';
 import CommonBatchDeleteModal from '@/components/common/batch/BatchDeleteModal';
-import { AppFolderTypeList } from '@fastgpt/global/core/app/constants';
-import type { AppListItemType } from '@fastgpt/global/core/app/type';
+import { isAppFolderType, type AppListItemType } from '@fastgpt/global/core/app/type';
 import { batchDeleteApps } from '@/web/core/app/api';
 import { useChatStore } from '@/web/core/chat/context/useChatStore';
 import type { BatchResourceActionResponse } from '@fastgpt/global/openapi/common/batch/api';
@@ -25,7 +24,7 @@ const BatchDeleteModal = ({ apps, onClose, onSuccess }: BatchDeleteModalProps) =
     () =>
       apps.map((app) => ({
         ...app,
-        isFolder: AppFolderTypeList.includes(app.type)
+        isFolder: isAppFolderType(app.type)
       })),
     [apps]
   );

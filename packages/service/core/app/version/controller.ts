@@ -6,17 +6,27 @@ import type {
   AppVersionWorkflowDTO
 } from '@fastgpt/dal/db/repos/appVersion/repo.type';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
+import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { isValidEntityId, normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
-import { type AppEntityType, type AppResourcesType } from '@fastgpt/global/core/app/type';
+import {
+  isKnownAppTTSConfigType,
+  type AppChatConfigType,
+  type AppEntityType,
+  type AppResourcesType
+} from '@fastgpt/global/core/app/type';
 import type { AppVersionSchemaType } from '@fastgpt/global/core/app/version/type';
 import { filterWorkflowEdgesWithExistingNodes } from '@fastgpt/global/common/workflow/connection';
-import { migrateWorkflowToCurrent } from '@fastgpt/global/common/workflow/migration';
+import {
+  migrateWorkflowToCurrent,
+  normalizeStoredWorkflowTtsForRead
+} from '@fastgpt/global/common/workflow/migration';
 import {
   LegacyMcpToolSetRuntimeConfigSchema,
   type StoreWorkflowInput
 } from '@fastgpt/global/core/workflow/migration/legacy/schema';
+import { legacySystemConfigNodeType } from '@fastgpt/global/core/workflow/migration/legacy/systemConfig';
 import { migrateSecretStoreToCurrent } from '@fastgpt/global/core/workflow/migration/secret';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import {
@@ -251,13 +261,213 @@ export const normalizeAppWorkflowForWrite = (
     })
   );
 
-/** 读历史工作流时清理悬挂边，使旧客户端可原样保存。新写入仍检查完整结构。 */
+/** 读历史工作流时清理悬挂边并对未知 TTS 模式降级为 none，使旧客户端可安全读取；新写入仍走严格校验。 */
 const normalizeStoredVersionWorkflow = (
   { nodes, edges, chatConfig, referenceSnapshots }: Parameters<typeof normalizeAppWorkflow>[0],
   appType?: AppTypeEnum
 ) => {
-  const workflow = normalizeAppWorkflow({ nodes, edges, chatConfig, referenceSnapshots }, appType);
+  const workflow = normalizeAppWorkflow(
+    normalizeStoredWorkflowTtsForRead({ nodes, edges, chatConfig, referenceSnapshots }),
+    appType
+  );
   return { ...workflow, edges: filterWorkflowEdgesWithExistingNodes(workflow) };
+};
+
+/** 从持久化版本读取原始 `ttsConfig`（优先顶层 `chatConfig.ttsConfig`，缺失时回退历史 `userGuide` 节点 `tts` 输入）。 */
+const extractPersistedTtsConfig = (
+  version?: Pick<AppVersionDTO, 'chatConfig' | 'nodes'> | null
+): Record<string, unknown> | undefined => {
+  if (isPlainRecord(version?.chatConfig) && isPlainRecord(version.chatConfig.ttsConfig)) {
+    return version.chatConfig.ttsConfig;
+  }
+
+  if (!Array.isArray(version?.nodes)) return undefined;
+  const systemConfigNode = version.nodes.find(
+    (node) => isPlainRecord(node) && node.flowNodeType === legacySystemConfigNodeType
+  );
+  if (!isPlainRecord(systemConfigNode) || !Array.isArray(systemConfigNode.inputs)) {
+    return undefined;
+  }
+  const ttsInput = systemConfigNode.inputs.find(
+    (input) => isPlainRecord(input) && input.key === NodeInputKeyEnum.tts
+  );
+  return isPlainRecord(ttsInput) && isPlainRecord(ttsInput.value) ? ttsInput.value : undefined;
+};
+
+/** 提取持久化版本中未登记（不支持）的原始 `ttsConfig`；缺失或使用已知模式时返回 `undefined`。 */
+const extractUnknownPersistedTtsConfig = (
+  version?: Pick<AppVersionDTO, 'chatConfig' | 'nodes'> | null
+): Record<string, unknown> | undefined => {
+  const persistedTtsConfig = extractPersistedTtsConfig(version);
+  if (!persistedTtsConfig || isKnownAppTTSConfigType(persistedTtsConfig.type)) {
+    return undefined;
+  }
+  return persistedTtsConfig;
+};
+
+const isSameJsonValue = (left: unknown, right: unknown): boolean => {
+  if (Object.is(left, right)) return true;
+  if (Array.isArray(left) && Array.isArray(right)) {
+    return (
+      left.length === right.length &&
+      left.every((item, index) => isSameJsonValue(item, right[index]))
+    );
+  }
+  if (isPlainRecord(left) && isPlainRecord(right)) {
+    const leftKeys = Object.keys(left).filter((key) => left[key] !== undefined);
+    const rightKeys = Object.keys(right).filter((key) => right[key] !== undefined);
+    if (leftKeys.length !== rightKeys.length) return false;
+    return leftKeys.every(
+      (key) => Object.hasOwn(right, key) && isSameJsonValue(left[key], right[key])
+    );
+  }
+  return false;
+};
+
+/**
+ * 保存或发布版本时保护原持久化记录中的未知 `ttsConfig.type`：
+ * 详情读路径已将不支持的播报模式（如 `future_tts`）降级展示为 `'none'`；
+ * 当编辑器仅修改其他配置而回传缺省或 `'none'` 时，保留来源版本的原 `ttsConfig` 不被静默覆写为 `'none'`；
+ * 仅当用户显式切换为当前支持的启用模式（`'web'` / `'model'`）时按新配置覆盖。
+ */
+export const preserveUnknownPersistedTtsConfig = ({
+  previousVersion,
+  nextChatConfig
+}: {
+  previousVersion?: Pick<AppVersionDTO, 'chatConfig' | 'nodes'> | null;
+  nextChatConfig: AppChatConfigType;
+}): Record<string, unknown> => {
+  const persistedTtsConfig = extractUnknownPersistedTtsConfig(previousVersion);
+  if (!persistedTtsConfig) {
+    return nextChatConfig;
+  }
+
+  const nextTtsType = nextChatConfig.ttsConfig?.type;
+  if (nextTtsType !== undefined && nextTtsType !== 'none') {
+    return nextChatConfig;
+  }
+
+  return {
+    ...nextChatConfig,
+    ttsConfig: persistedTtsConfig
+  };
+};
+
+/** 在同一事务内读取应用当前正式发布版本（优先 `publishedVersionId`，回退最新 `isPublish` 版本）。 */
+export const getAppPublishedVersion = async ({
+  appId,
+  publishedVersionId,
+  tx
+}: {
+  appId: string;
+  publishedVersionId?: unknown;
+  tx?: DbSession;
+}): Promise<AppVersionDTO | null> => {
+  const appVersionRepo = injectRepo(AppVersionRepoToken);
+  const pointerVersion =
+    publishedVersionId && isValidEntityId(String(publishedVersionId))
+      ? await appVersionRepo.findByIdAndAppId({
+          id: String(publishedVersionId),
+          appId: String(appId),
+          tx
+        })
+      : null;
+  if (pointerVersion) return pointerVersion;
+  return appVersionRepo.findLatestPublishedByAppId({
+    appId: String(appId),
+    tx
+  });
+};
+
+/**
+ * 在保存/发布事务内按实际载入的来源版本解析并保护未登记 `ttsConfig`：
+ * - 用户显式切换为 `'web'` / `'model'` 时直接采用新配置；
+ * - 传入 `sourceVersionId` 时严格按 `(appId, sourceVersionId)` 溯源；若来源版本已不存在/不属于当前应用且线上/草稿含未登记语音配置，则拒绝并提示刷新；
+ * - 兼容旧客户端省略 `sourceVersionId`：若最新草稿与当前发布版在未登记语音配置上存在分歧（无法判定编辑基线），拒绝覆盖并提示刷新；无分歧或仅单一版本时安全保留。
+ */
+export const resolveChatConfigTtsForSave = async ({
+  appId,
+  publishedVersionId,
+  sourceVersionId,
+  draftVersion,
+  nextChatConfig,
+  tx
+}: {
+  appId: string;
+  publishedVersionId?: unknown;
+  sourceVersionId?: string;
+  draftVersion?: AppVersionDTO | null;
+  nextChatConfig: AppChatConfigType;
+  tx?: DbSession;
+}): Promise<Record<string, unknown>> => {
+  const nextTtsType = nextChatConfig.ttsConfig?.type;
+  if (nextTtsType !== undefined && nextTtsType !== 'none') {
+    return nextChatConfig;
+  }
+
+  const loadPublishedVersion = async (): Promise<AppVersionDTO | null> => {
+    const pointerId = tx
+      ? (await injectRepo(AppRepoToken).findPublishedPointerById({ id: String(appId), tx }))
+          ?.publishedVersionId
+      : publishedVersionId;
+    if (
+      draftVersion?.isPublish === true &&
+      (!pointerId || normalizeEntityId(draftVersion._id) === normalizeEntityId(String(pointerId)))
+    ) {
+      return draftVersion;
+    }
+    return getAppPublishedVersion({ appId, publishedVersionId: pointerId, tx });
+  };
+
+  if (sourceVersionId) {
+    const sourceVersion =
+      draftVersion && normalizeEntityId(draftVersion._id) === normalizeEntityId(sourceVersionId)
+        ? draftVersion
+        : await injectRepo(AppVersionRepoToken).findByIdAndAppId({
+            id: sourceVersionId,
+            appId: String(appId),
+            tx
+          });
+
+    if (sourceVersion) {
+      return preserveUnknownPersistedTtsConfig({
+        previousVersion: sourceVersion,
+        nextChatConfig
+      });
+    }
+
+    const draftUnknown = extractUnknownPersistedTtsConfig(draftVersion);
+    const publishedUnknown =
+      draftUnknown !== undefined
+        ? undefined
+        : extractUnknownPersistedTtsConfig(await loadPublishedVersion());
+    if (draftUnknown !== undefined || publishedUnknown !== undefined) {
+      throw i18nT('app:version_source_reload_tip');
+    }
+    return nextChatConfig;
+  }
+
+  const draftUnknown = extractUnknownPersistedTtsConfig(draftVersion);
+  const publishedVersion = await loadPublishedVersion();
+  const publishedUnknown = extractUnknownPersistedTtsConfig(publishedVersion);
+
+  if (draftUnknown === undefined && publishedUnknown === undefined) {
+    return nextChatConfig;
+  }
+
+  const hasBothDistinctVersions =
+    Boolean(draftVersion) &&
+    Boolean(publishedVersion) &&
+    normalizeEntityId(draftVersion!._id) !== normalizeEntityId(publishedVersion!._id);
+
+  if (hasBothDistinctVersions && !isSameJsonValue(draftUnknown, publishedUnknown)) {
+    throw i18nT('app:version_source_reload_tip');
+  }
+
+  return {
+    ...nextChatConfig,
+    ttsConfig: draftUnknown ?? publishedUnknown
+  };
 };
 
 /**
@@ -351,19 +561,10 @@ const normalizeLegacyAppWorkflow = (app?: AppVersionLookupApp | null): AppVersio
  */
 export const getAppLatestVersion = async (appId: string, app?: AppVersionLookupApp) => {
   const migrationApp = await loadApp(appId, app);
-  const appVersionRepo = injectRepo(AppVersionRepoToken);
-  const publishedVersion =
-    migrationApp?.publishedVersionId && isValidEntityId(String(migrationApp.publishedVersionId))
-      ? await appVersionRepo.findByIdAndAppId({
-          id: String(migrationApp.publishedVersionId),
-          appId: String(appId)
-        })
-      : null;
-  const version =
-    publishedVersion ??
-    (await appVersionRepo.findLatestPublishedByAppId({
-      appId: String(appId)
-    }));
+  const version = await getAppPublishedVersion({
+    appId: String(appId),
+    publishedVersionId: migrationApp?.publishedVersionId
+  });
 
   if (version) return normalizeAppVersionWorkflow(version, migrationApp?.type);
   return normalizeLegacyAppWorkflow(migrationApp);

@@ -9,6 +9,8 @@ import { ChatRecordContext } from '@/web/core/chat/context/chatRecordContext';
 import { ChatPageContext } from '@/web/core/chat/context/chatPageContext';
 import { ChatSidebarPaneEnum, defaultCollapseStatus } from '@/pageComponents/chat/constants';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
+import type { AppTypeRead } from '@fastgpt/global/core/app/type';
 import { PluginRunBoxTabEnum } from '@/components/core/chat/ChatContainer/PluginRunBox/constants';
 import { useChatStore } from '@/web/core/chat/context/useChatStore';
 import { createJSONStorage } from '@fastgpt/web/common/zustand';
@@ -50,7 +52,7 @@ describe('AppChatWindow recently used refresh timing', () => {
   let dom: JSDOM;
   let root: Root;
 
-  const render = async () => {
+  const render = async (appType: AppTypeRead = AppTypeEnum.simple) => {
     type ChatPageValue = React.ComponentProps<typeof ChatPageContext.Provider>['value'];
     type ChatValue = React.ComponentProps<typeof ChatContext.Provider>['value'];
     type ChatItemValue = React.ComponentProps<typeof ChatItemContext.Provider>['value'];
@@ -104,7 +106,7 @@ describe('AppChatWindow recently used refresh timing', () => {
       chatBoxData: {
         appId: 'A',
         chatId: 'chat',
-        app: { name: 'A', type: AppTypeEnum.simple, pluginInputs: [] }
+        app: { name: 'A', type: appType, pluginInputs: [] }
       },
       setChatBoxData: () => {},
       isPlugin: false,
@@ -213,5 +215,13 @@ describe('AppChatWindow recently used refresh timing', () => {
     mocks.stream.mockRejectedValueOnce(new Error('offline'));
     await expect(startChat(new AbortController())).rejects.toThrow('offline');
     expect(mocks.refreshRecent).not.toHaveBeenCalled();
+  });
+
+  it('disables ChatBox onStartChat and never calls streamFetch when app.type is unknown', async () => {
+    await render(UNKNOWN_ENUM_VALUE);
+    const chatBoxProps = mocks.box.mock.lastCall![0] as { onStartChat?: unknown };
+    expect(chatBoxProps.onStartChat).toBeUndefined();
+    expect(document.body.textContent).toContain('app:unknown_app_type_tip');
+    expect(mocks.stream).not.toHaveBeenCalled();
   });
 });

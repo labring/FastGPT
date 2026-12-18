@@ -578,7 +578,7 @@ export function createWorkflowSyncService(deps: WorkflowSyncServiceDeps): Workfl
     submittedChecksum: string;
   }): Promise<{ checksum: string; warnings: string[] }> {
     const saved = PublishAppResponseSchema.parse(response ?? undefined);
-    if (!saved) {
+    if (!saved?.workflow) {
       return {
         checksum: submittedChecksum,
         warnings: [

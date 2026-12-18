@@ -9,8 +9,10 @@ import {
   OpenAPIFlowNodeOutputItemTypeSchema
 } from '../../workflow/node';
 import { BoolSchema } from '../../../../common/zod';
+import { FolderPathTypeWriteSchema } from '../../../../common/parentFolder/type';
 import { ObjectIdSchema } from '../../../../common/type/mongo';
 import { AppTypeEnum } from '../../../../core/app/constants';
+import { AppTypeReadSchema } from '../../../../core/app/type';
 import { ToolSetToolSummarySchema } from '../../../../core/app/tool/toolSet/type';
 import { LanguageSchema } from '../../../../common/i18n/type';
 
@@ -31,7 +33,7 @@ export const GetToolSetChildrenQuerySchema = z.object({
 export type GetToolSetChildrenQueryType = z.infer<typeof GetToolSetChildrenQuerySchema>;
 
 export const GetToolSetChildrenResponseSchema = z.object({
-  type: z.enum(AppTypeEnum).meta({
+  type: AppTypeReadSchema.meta({
     description: '资源类型；非 MCP/HTTP 工具集时由客户端继续加载普通目录',
     example: AppTypeEnum.httpToolSet
   }),
@@ -122,7 +124,7 @@ export const GetToolPathQuerySchema = z.object({
     example: 'debug:tmbId:tmb_xxx',
     description: '工具来源。调试状态下显式传入 debug source，不再拼接到工具 ID 中'
   }),
-  type: z.enum(['current', 'parent']).optional().meta({
+  type: FolderPathTypeWriteSchema.optional().meta({
     example: 'current',
     description: '路径类型：current 返回当前工具路径，parent 只返回父工具路径'
   })

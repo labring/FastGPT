@@ -6,6 +6,9 @@ import SharePage from '@/pages/chat/share';
 import { useChatStore } from '@/web/core/chat/context/useChatStore';
 import { createJSONStorage } from '@fastgpt/web/common/zustand';
 import type { StartChatFnProps } from '@/components/core/chat/ChatContainer/type';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
+import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import type { AppTypeRead } from '@fastgpt/global/core/app/type';
 import type { InitOutLinkChatResponseType } from '@fastgpt/global/openapi/core/chat/outLink/api';
 
 const mocks = vi.hoisted(() => ({
@@ -57,7 +60,7 @@ vi.mock('@/web/core/chat/context/chatItemContext', async () => {
     ChatItemContext,
     default: ({ children }: { children: React.ReactNode }) => {
       const [chatBoxData, setChatBoxData] = React.useState({
-        app: { name: 'Shared app', chatConfig: {} }
+        app: { name: 'Shared app', type: AppTypeEnum.simple as AppTypeRead, chatConfig: {} }
       });
       const value = React.useMemo(
         () => ({
@@ -146,9 +149,9 @@ const props: React.ComponentProps<typeof SharePage> = {
   showRunningStatus: false,
   showSkillReferences: false
 };
-const initResult = (showBrand = true) =>
+const initResult = (showBrand = true, appType: AppTypeRead = AppTypeEnum.simple) =>
   ({
-    app: { name: 'Shared app', chatConfig: {} },
+    app: { name: 'Shared app', type: appType, chatConfig: {} },
     variables: {},
     branding: { enabled: true, showBrand },
     uploadLimits: { maxUploadFileSize: 50, maxUploadFileCount: 10 }
@@ -310,5 +313,15 @@ describe('share page branding across chat initialization', () => {
     expect(brand()).toBeNull();
     await act(async () => previous.resolve(initResult()));
     expect(brand()).toBeNull();
+  });
+
+  it('disables ChatBox sending and triggers zero streamFetch when share init returns unknown app.type', async () => {
+    mocks.init.mockResolvedValueOnce(initResult(true, UNKNOWN_ENUM_VALUE));
+    await render();
+
+    const chatBoxProps = mocks.box.mock.lastCall![0] as { onStartChat?: unknown };
+    expect(chatBoxProps.onStartChat).toBeUndefined();
+    expect(container.textContent).toContain('app:unknown_app_type_tip');
+    expect(mocks.stream).not.toHaveBeenCalled();
   });
 });

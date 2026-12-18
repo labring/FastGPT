@@ -1,10 +1,11 @@
 import React, { useMemo } from 'react';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import { isKnownAppType, type AppTypeRead } from '@fastgpt/global/core/app/type';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import { Box, Flex } from '@chakra-ui/react';
 import { useTranslation } from 'next-i18next';
 
-const AppTypeTag = ({ type }: { type: AppTypeEnum }) => {
+const AppTypeTag = ({ type }: { type: AppTypeRead }) => {
   const { t } = useTranslation();
 
   const map = useMemo(
@@ -57,6 +58,24 @@ const AppTypeTag = ({ type }: { type: AppTypeEnum }) => {
     }),
     [t]
   );
+
+  if (!isKnownAppType(type)) {
+    return (
+      <Flex
+        bg={'myGray.100'}
+        color={'myGray.600'}
+        gap={1}
+        py={0.5}
+        pl={2}
+        pr={3}
+        borderLeftRadius={'sm'}
+        whiteSpace={'nowrap'}
+      >
+        <MyIcon name={'common/info'} w={'0.8rem'} color={'myGray.500'} />
+        <Box fontSize={'mini'}>{t('app:type.Unknown')}</Box>
+      </Flex>
+    );
+  }
 
   const data = map[type as keyof typeof map];
 

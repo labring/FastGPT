@@ -5,7 +5,11 @@ import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { useScrollPagination, type ScrollListType } from '@fastgpt/web/hooks/useScrollPagination';
 import { batchMoveApps, getAppDetailById, getMyAppsV2, putAppById } from '@/web/core/app/api';
 import type { SelectOneResourceServer } from '@/components/common/folder/SelectOneResource';
-import { type AppDetailType, type AppListItemType } from '@fastgpt/global/core/app/type';
+import {
+  isKnownAppType,
+  type AppDetailType,
+  type AppListItemType
+} from '@fastgpt/global/core/app/type';
 import { getAppFolderPath } from '@/web/core/app/api/app';
 import {
   type ParentIdType,
@@ -386,9 +390,14 @@ const AppListContextProvider = ({
     });
   }, []);
 
-  // 可批量操作的资源（必须具有管理权限或为 Owner）
+  // 可批量操作的资源（必须类型已知，且具有管理权限或为 Owner）
   const selectableApps = useMemo(
-    () => myApps.filter((app) => Boolean(app.permission?.hasManagePer || app.permission?.isOwner)),
+    () =>
+      myApps.filter(
+        (app) =>
+          isKnownAppType(app.type) &&
+          Boolean(app.permission?.hasManagePer || app.permission?.isOwner)
+      ),
     [myApps]
   );
   const selectableAppIds = useMemo(() => selectableApps.map((a) => a._id), [selectableApps]);

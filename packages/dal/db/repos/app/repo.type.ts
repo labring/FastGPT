@@ -2,14 +2,20 @@ import z from 'zod';
 import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
-import { fallbackEnum, optionalFallbackEnum, strictEnum } from '@fastgpt/global/common/zod/enum';
+import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import {
   AppModelIssueSchema,
   appReplaceableModelTypes,
   modelIssueStatuses,
   type AppModelIssue
 } from '@fastgpt/global/core/ai/model/issue';
-import { AppTypeEnum, type AppListSortEnum } from '@fastgpt/global/core/app/constants';
+import { type AppListSortEnum, type AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import {
+  AppStorageVersionOptionalReadSchema,
+  AppStorageVersionWriteSchema,
+  AppTypeReadSchema as AppTypeEnumReadSchema,
+  AppTypeWriteSchema
+} from '@fastgpt/global/core/app/type';
 import {
   NullableDisplayStringSchema,
   nullishToDefault,
@@ -19,16 +25,6 @@ import {
   PersistedDateSchema
 } from '../../parse';
 import type { DbReadOptions, DbWriteOptions } from '../../types';
-
-/** 应用类型严格枚举（决定目录树归属、hidden 特殊权限与分发分支，不可静默降级）。 */
-const AppTypeWriteSchema = strictEnum(AppTypeEnum, {
-  reason: '应用类型决定目录树归属、hidden 特殊权限与版本/工具分发分支，不可静默降级'
-});
-
-/** 应用存储版本严格枚举（写路径定位字段，不可静默降级）。 */
-const AppVersionWriteSchema = strictEnum(['v1', 'v2'] as const, {
-  reason: '应用存储版本决定旧工作流兼容读取分支，不可静默降级'
-});
 
 /** 非数组普通对象宽容归一化（历史兼容字段非对象时回退 `undefined`）。 */
 const TolerantLegacyRecordReadSchema = z
@@ -133,7 +129,7 @@ export const AppReadSchema = z.object({
   teamId: EntityIdSchema,
   tmbId: EntityIdSchema,
   type: AppTypeWriteSchema,
-  version: optionalFallbackEnum(['v1', 'v2'] as const),
+  version: AppStorageVersionOptionalReadSchema,
   name: z.string(),
   avatar: OptionalDisplayStringSchema,
   intro: nullishToDefault(z.string(), ''),
@@ -226,7 +222,7 @@ export type AppParentLinkDTO = z.infer<typeof AppParentLinkReadSchema>;
 export const AppFolderStructureNodeReadSchema = z.object({
   _id: EntityIdSchema,
   parentId: EntityIdSchema.nullish().transform((value): string | null => value ?? null),
-  type: fallbackEnum(AppTypeEnum)
+  type: AppTypeEnumReadSchema
 });
 export type AppFolderStructureNodeDTO = z.infer<typeof AppFolderStructureNodeReadSchema>;
 
@@ -287,7 +283,7 @@ export const AppAuditSummaryReadSchema = z
     _id: EntityIdSchema,
     name: OptionalDisplayStringSchema,
     avatar: OptionalDisplayStringSchema,
-    type: fallbackEnum(AppTypeEnum),
+    type: AppTypeEnumReadSchema,
     deleteTime: z.unknown().optional()
   })
   .transform(({ _id, name, avatar, type, deleteTime }) => ({
@@ -304,7 +300,7 @@ export const AppTransferItemReadSchema = z
   .object({
     _id: EntityIdSchema,
     name: TolerantDisplayNameSchema,
-    type: fallbackEnum(AppTypeEnum),
+    type: AppTypeEnumReadSchema,
     deleteTime: z.unknown().optional()
   })
   .transform(({ _id, name, type, deleteTime }) => ({
@@ -331,7 +327,7 @@ export const AppListItemReadSchema = z
     _id: EntityIdSchema,
     parentId: EntityIdSchema.nullish().transform((value): string | null => value ?? null),
     avatar: OptionalDisplayStringSchema,
-    type: fallbackEnum(AppTypeEnum),
+    type: AppTypeEnumReadSchema,
     name: TolerantDisplayNameSchema,
     intro: nullishToDefault(z.string(), ''),
     tmbId: EntityIdSchema,
@@ -386,7 +382,7 @@ export const AppPublishedLookupSummaryReadSchema = z.object({
   _id: EntityIdSchema,
   parentId: EntityIdSchema.nullish().transform((value): string | null => value ?? null),
   avatar: OptionalDisplayStringSchema,
-  type: fallbackEnum(AppTypeEnum),
+  type: AppTypeEnumReadSchema,
   name: TolerantDisplayNameSchema,
   intro: nullishToDefault(z.string(), ''),
   tmbId: EntityIdSchema,
@@ -464,7 +460,7 @@ export type AppMcpSummaryDTO = z.infer<typeof AppMcpSummaryReadSchema>;
 export const AppReferenceSourceNodeReadSchema = z
   .object({
     _id: EntityIdSchema,
-    type: fallbackEnum(AppTypeEnum),
+    type: AppTypeEnumReadSchema,
     deleteTime: z.unknown().optional()
   })
   .transform(({ _id, type, deleteTime }) => ({
@@ -477,7 +473,7 @@ export type AppReferenceSourceNodeDTO = z.infer<typeof AppReferenceSourceNodeRea
 /** 应用子树删除与异步清理窄视图（仅 `_id`/`type`/`avatar`，`type` 容忍历史未知枚举避免阻断整棵树软删/硬删）。 */
 export const AppDeleteNodeReadSchema = z.object({
   _id: EntityIdSchema,
-  type: fallbackEnum(AppTypeEnum),
+  type: AppTypeEnumReadSchema,
   avatar: OptionalDisplayStringSchema
 });
 export type AppDeleteNodeDTO = z.infer<typeof AppDeleteNodeReadSchema>;
@@ -580,7 +576,7 @@ export const CreateAppWriteSchema = z.object({
   tmbId: EntityIdStringSchema,
   name: z.string(),
   type: AppTypeWriteSchema,
-  version: AppVersionWriteSchema.optional(),
+  version: AppStorageVersionWriteSchema.optional(),
   avatar: z.string().optional(),
   intro: z.string().nullable().optional(),
   pluginData: PluginDataWriteSchema,
@@ -614,7 +610,7 @@ export const PublishAppStateWriteSchema = z.object({
   modelIssues: AppModelIssueWriteSchema.array().optional(),
   id: EntityIdStringSchema,
   updateTime: PersistedDateSchema,
-  version: AppVersionWriteSchema,
+  version: AppStorageVersionWriteSchema,
   publishedVersionId: EntityIdStringSchema.optional(),
   scheduledTriggerConfig: ScheduledTriggerConfigWriteSchema.optional(),
   scheduledTriggerNextTime: PersistedDateSchema.optional(),

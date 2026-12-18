@@ -7,17 +7,9 @@
  * - 严禁向本清单新增文件；所有新增或新建的源码文件默认强制执行 `error`。
  */
 export const legacyZodEnumFiles = [
-  'packages/dal/db/repos/appTemplate/repo.type.ts',
   'packages/dal/db/repos/teamDiscountCoupon/repo.type.ts',
   'packages/dal/db/repos/teamSubCoupon/repo.type.ts',
-  'packages/global/core/app/type.ts',
   'packages/global/openapi/admin/wallet/coupon/api.ts',
-  'packages/global/openapi/core/app/common/api.ts',
-  'packages/global/openapi/core/app/folder/api.ts',
-  'packages/global/openapi/core/app/template/api.ts',
-  'packages/global/openapi/core/app/tool/api.ts',
-  'packages/global/openapi/core/app/toolSet/api.ts',
-  'packages/global/openapi/core/chat/controler/api.ts',
   'packages/global/openapi/support/wallet/discountCoupon/api.ts',
   'packages/global/support/wallet/usage/filter.ts'
 ];

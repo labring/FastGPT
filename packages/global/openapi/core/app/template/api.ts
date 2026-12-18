@@ -1,8 +1,7 @@
 import z from 'zod';
 import { OpenObjectOpenApiMeta } from '../../../../common/zod/openapi';
 import { BoolSchema, NumSchema } from '../../../../common/zod';
-import { AppTypeEnum } from '../../../../core/app/constants';
-import { AppTemplateSchema } from '../../../../core/app/type';
+import { AppTemplateSchema, AppTypeWriteSchema } from '../../../../core/app/type';
 
 /* ============================================================================
  * API: 获取应用模板列表
@@ -24,7 +23,7 @@ export const ListAppTemplateQuerySchema = z.object({
   type: z
     .preprocess(
       (value) => (value === '' ? 'all' : value),
-      z.union([z.enum(AppTypeEnum), z.literal('all')])
+      z.union([AppTypeWriteSchema, z.literal('all')])
     )
     .optional()
     .meta({

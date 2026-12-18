@@ -7,7 +7,11 @@ import { type RequireOnlyOne } from '@fastgpt/global/common/type/utils';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import type { AppFormEditFormType } from '@fastgpt/global/core/app/formEdit/type';
 import { serializeAppFormForExport } from '@fastgpt/global/core/app/formEdit/utils';
-import type { AppChatConfigType } from '@fastgpt/global/core/app/type';
+import {
+  isKnownAppType,
+  type AppChatConfigType,
+  type AppTypeRead
+} from '@fastgpt/global/core/app/type';
 import { type StoreEdgeItemType } from '@fastgpt/global/core/workflow/type/edge';
 import { type StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
 import { type WorkflowReferenceSnapshot } from '@fastgpt/global/core/workflow/type/io';
@@ -22,7 +26,7 @@ import { useTranslation } from 'next-i18next';
 import React, { useCallback, useRef, useState } from 'react';
 
 type ExportConfigPopoverProps = {
-  appType: AppTypeEnum;
+  appType: AppTypeRead;
   appName: string;
   appIntro?: string | null;
   chatConfig?: AppChatConfigType;
@@ -74,6 +78,7 @@ const ExportConfigPopover = ({
 
   const onExportWorkflow = useCallback(
     async (mode: 'copy' | 'json') => {
+      if (!isKnownAppType(appType)) return;
       const modelList = await getModelList();
 
       let config = '';

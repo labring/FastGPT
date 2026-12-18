@@ -38,6 +38,7 @@ import {
   getAppDraftVersion,
   normalizeAppVersionWorkflow,
   normalizeAppWorkflowForWrite,
+  resolveChatConfigTtsForSave,
   type AppVersionWorkflowInput
 } from '@fastgpt/service/core/app/version/controller';
 import { authApp } from '@fastgpt/service/support/permission/app/auth';
@@ -82,7 +83,8 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
       isPublish,
       versionName,
       autoSave,
-      returnWorkflow
+      returnWorkflow,
+      sourceVersionId
     }
   } = parseApiInput({
     req,
@@ -160,14 +162,30 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
       tx,
       draftVersion
     });
-    return { referenceSnapshots: compactedSnapshots, resources };
+    const chatConfigToPersist = await resolveChatConfigTtsForSave({
+      appId,
+      publishedVersionId: app.publishedVersionId,
+      sourceVersionId,
+      draftVersion,
+      nextChatConfig: normalizedWorkflow.chatConfig,
+      tx
+    });
+    return {
+      referenceSnapshots: compactedSnapshots,
+      resources,
+      chatConfig: chatConfigToPersist
+    };
   };
 
-  /** 从本次写入的快照构造回执，避免重读最新草稿时将其他成员的并发保存纳入同步基线。 */
+  /** 从本次写入的快照构造回执，始终返回最新 versionId 供客户端推进来源基线；仅在 returnWorkflow 时补全工作流详情。 */
   const createSaveResponse = async (
     savedVersion: AppVersionWorkflowInput | undefined
   ): Promise<PublishAppResponseType> => {
     if (!savedVersion) return;
+    const versionId = String(savedVersion._id);
+    if (!returnWorkflow) {
+      return PublishAppResponseSchema.parse({ versionId });
+    }
 
     const workflow = normalizeAppVersionWorkflow(savedVersion, app.type);
     await rewriteAppWorkflowToDetail({
@@ -179,7 +197,7 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
       lang: getLocale(req),
       resources: workflow.resources
     });
-    return PublishAppResponseSchema.parse({ workflow });
+    return PublishAppResponseSchema.parse({ versionId, workflow });
   };
 
   if (autoSave) {
@@ -192,7 +210,6 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
             appId,
             nodes: normalizedWorkflow.nodes,
             edges: normalizedWorkflow.edges,
-            chatConfig: normalizedWorkflow.chatConfig,
             versionName: i18nT('app:auto_save'),
             time: new Date(),
             ...metadata
@@ -206,7 +223,7 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
           tx
         });
         if (!updated) throw AppErrEnum.unExist;
-        return returnWorkflow ? version : undefined;
+        return version;
       },
       {
         repos: [AppRepoToken, AppVersionRepoToken, DatasetRepoToken, AgentSkillRepoToken],
@@ -252,7 +269,6 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
           appId,
           nodes: normalizedWorkflow.nodes,
           edges: normalizedWorkflow.edges,
-          chatConfig: normalizedWorkflow.chatConfig,
           isPublish,
           versionName,
           tmbId,
@@ -289,7 +305,7 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
         tx
       });
       if (!updated) throw AppErrEnum.unExist;
-      return returnWorkflow ? version : undefined;
+      return version;
     },
     {
       repos: [AppRepoToken, AppVersionRepoToken, DatasetRepoToken, AgentSkillRepoToken],

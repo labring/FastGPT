@@ -1,7 +1,7 @@
 import { GET, POST, DELETE, PUT } from '@/web/common/api/request';
 import { normalizeArrayResponse, normalizeListResponse } from '@/web/common/api/readBoundary';
 import { normalizeAppNodesResponse } from './httpToolReadBoundary';
-import { normalizeFolderListItem } from '@/web/common/folder/readBoundary';
+import { normalizeAppDetail, normalizeAppListItem } from '@/web/core/app/readBoundary';
 import type { AppPermissionCheckType } from '@fastgpt/global/support/permission/app/controller.schema';
 import type {
   BatchResourceActionResponse,
@@ -47,7 +47,7 @@ export const getMyApps = async (data?: ListAppBodyType): Promise<ListAppResponse
         maxQuantity: 1
       }
     }),
-    (item) => normalizeFolderListItem(item, 'app')
+    normalizeAppListItem
   );
 
 export const getMyAppsV2 = async (
@@ -63,7 +63,7 @@ export const getMyAppsV2 = async (
         cancelToken
       }
     }),
-    (item) => normalizeFolderListItem(item, 'app')
+    normalizeAppListItem
   );
 
 /**
@@ -91,9 +91,11 @@ export const getAppDetailById = async (
   appId: GetAppDetailQueryType['appId'],
   version?: GetAppDetailQueryType['version']
 ): Promise<GetAppDetailResponseType> =>
-  normalizeAppNodesResponse(
-    await GET<GetAppDetailResponseType>({ url: '/core/app/detail', params: { appId, version } }),
-    'app detail'
+  normalizeAppDetail(
+    normalizeAppNodesResponse(
+      await GET<GetAppDetailResponseType>({ url: '/core/app/detail', params: { appId, version } }),
+      'app detail'
+    )
   );
 
 /**

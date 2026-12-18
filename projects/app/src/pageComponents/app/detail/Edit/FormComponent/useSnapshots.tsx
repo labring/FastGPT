@@ -8,6 +8,8 @@ export type SimpleAppSnapshotType = {
   title: string;
   isSaved?: boolean;
   appForm: AppFormEditFormType;
+  /** 该表单快照对应的云端来源版本 ID；缺省（undefined）表示无明确来源，由服务端歧义保护兜底。 */
+  sourceVersionId?: string;
 
   // abandon
   state?: AppFormEditFormType;
@@ -17,6 +19,7 @@ export type onSaveSnapshotFnType = (props: {
   appForm: AppFormEditFormType; // Current edited app form data
   title?: string;
   isSaved?: boolean;
+  sourceVersionId?: string;
 }) => Promise<boolean>;
 
 export const compareSimpleAppSnapshot = (
@@ -56,36 +59,46 @@ export const compareSimpleAppSnapshot = (
   return isEqual({ ...appForm1, chatConfig: undefined }, { ...appForm2, chatConfig: undefined });
 };
 
-export const useSimpleAppSnapshots = (appId: string) => {
+export const useSimpleAppSnapshots = (_appId: string, currentSourceVersionId?: string) => {
   const forbiddenSaveSnapshot = useRef(false);
   const [past, setPast] = useState<SimpleAppSnapshotType[]>([]);
 
-  const saveSnapshot: onSaveSnapshotFnType = useMemoizedFn(async ({ appForm, title, isSaved }) => {
+  const saveSnapshot: onSaveSnapshotFnType = useMemoizedFn(async (props) => {
+    const { appForm, title, isSaved } = props;
     if (forbiddenSaveSnapshot.current) {
       forbiddenSaveSnapshot.current = false;
       return false;
     }
+
+    const hasExplicitSourceVersionId = Object.hasOwn(props, 'sourceVersionId');
+    const nextSourceVersionId = hasExplicitSourceVersionId
+      ? props.sourceVersionId
+      : currentSourceVersionId;
 
     if (past.length === 0) {
       setPast([
         {
           title: title || formatTime2YMDHMS(new Date()),
           isSaved,
-          appForm
+          appForm,
+          ...(nextSourceVersionId !== undefined ? { sourceVersionId: nextSourceVersionId } : {})
         }
       ]);
       return true;
     }
 
     const pastState = past[0];
-    const isPastEqual = compareSimpleAppSnapshot(pastState?.appForm, appForm);
+    const isPastEqual =
+      compareSimpleAppSnapshot(pastState?.appForm, appForm) &&
+      pastState?.sourceVersionId === nextSourceVersionId;
     if (isPastEqual) return false;
 
     setPast((past) => [
       {
         appForm,
         title: title || formatTime2YMDHMS(new Date()),
-        isSaved
+        isSaved,
+        ...(nextSourceVersionId !== undefined ? { sourceVersionId: nextSourceVersionId } : {})
       },
       ...past.slice(0, 99)
     ]);

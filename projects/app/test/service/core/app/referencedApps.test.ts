@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 
 const mocks = vi.hoisted(() => ({
@@ -82,6 +83,41 @@ describe('formatReadableReferencedApps', () => {
       ],
       hiddenCount: 3
     });
+  });
+
+  it('degrades unknown app type cleanly without failing the referenced apps response', async () => {
+    mocks.addSourceMember.mockImplementation(async ({ list }) => list);
+
+    const result = await formatReadableReferencedApps({
+      teamId: 'team-1',
+      tmbId: 'requester',
+      isTeamOwner: true,
+      apps: [
+        {
+          _id: 'future-app',
+          avatar: '/future.png',
+          intro: 'future intro',
+          name: 'Future App',
+          tmbId: 'requester',
+          type: UNKNOWN_ENUM_VALUE,
+          updateTime: new Date('2026-01-01T00:00:00.000Z')
+        }
+      ]
+    });
+
+    expect(result.hiddenCount).toBe(0);
+    expect(result.list).toEqual([
+      {
+        _id: 'future-app',
+        avatar: '/future.png',
+        intro: 'future intro',
+        name: 'Future App',
+        publishedVersionName: undefined,
+        tmbId: 'requester',
+        type: UNKNOWN_ENUM_VALUE,
+        updateTime: new Date('2026-01-01T00:00:00.000Z')
+      }
+    ]);
   });
 });
 
