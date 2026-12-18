@@ -1974,7 +1974,68 @@ describe('frontend HTTP read boundary enum normalization', () => {
       returnWorkflow: true
     });
     expect(publishWithWorkflowRes?.workflow).toBeDefined();
-    assertNormalizedNodes(publishWithWorkflowRes?.workflow.nodes ?? []);
+    assertNormalizedNodes(publishWithWorkflowRes?.workflow?.nodes ?? []);
+
+    // 跨 PR 联合校验（#9126 + #9129）：同一响应同时携带未知 type、future_tts 与未知 HTTP staticBody.type
+    mocks.get.mockResolvedValueOnce({
+      _id: '68ad85a7463006c963799a05',
+      name: 'Combined Future App',
+      type: 'future_app',
+      chatConfig: {
+        ttsConfig: { type: 'future_tts', model: 'legacy-tts' }
+      },
+      nodes: createMixedNodes(),
+      edges: []
+    });
+    const combinedDetail = await getAppDetailById('68ad85a7463006c963799a05');
+    expect(combinedDetail.type).toBe(UNKNOWN_ENUM_VALUE);
+    expect(combinedDetail.chatConfig?.ttsConfig).toEqual({ type: 'none', model: 'legacy-tts' });
+    assertNormalizedNodes(combinedDetail.nodes);
+
+    mocks.get.mockResolvedValueOnce({
+      _id: '68ad85a7463006c963799a05',
+      name: 'Combined Future App Bad Nodes',
+      type: 'future_app',
+      chatConfig: {
+        ttsConfig: { type: 'future_tts', model: 'legacy-tts' }
+      },
+      nodes: null,
+      edges: []
+    });
+    await expect(getAppDetailById('68ad85a7463006c963799a05')).rejects.toThrow(TypeError);
+
+    // postPublishApp 联合校验：无 workflow 时保留 { versionId }；有 workflow 时同时保留 versionId 并归一化 nodes；workflow.nodes 为 null 抛 TypeError
+    const v2Id = '68ad85a7463006c963799a99';
+    mocks.post.mockResolvedValueOnce({ versionId: v2Id });
+    await expect(postPublishApp('68ad85a7463006c963799a05', {})).resolves.toEqual({
+      versionId: v2Id
+    });
+
+    mocks.post.mockResolvedValueOnce({
+      versionId: v2Id,
+      workflow: {
+        nodes: createMixedNodes(),
+        edges: [],
+        chatConfig: {}
+      }
+    });
+    const publishVersionAndWorkflow = await postPublishApp('68ad85a7463006c963799a05', {
+      returnWorkflow: true
+    });
+    expect(publishVersionAndWorkflow?.versionId).toBe(v2Id);
+    assertNormalizedNodes(publishVersionAndWorkflow?.workflow?.nodes ?? []);
+
+    mocks.post.mockResolvedValueOnce({
+      versionId: v2Id,
+      workflow: {
+        nodes: null,
+        edges: [],
+        chatConfig: {}
+      }
+    });
+    await expect(
+      postPublishApp('68ad85a7463006c963799a05', { returnWorkflow: true })
+    ).rejects.toThrow(TypeError);
 
     // returnWorkflow 为 false/未传时服务端可返回空值，客户端读边界必须原样保留 undefined；合法空 nodes 数组保留 []
     mocks.post.mockResolvedValueOnce(undefined);

@@ -10,8 +10,13 @@ import { ApiRequestInputParseError } from '@fastgpt/service/common/zod/requestPa
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import { ContentTypes } from '@fastgpt/global/core/workflow/constants';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import {
+  normalizeAppVersionWorkflow,
+  normalizeAppWorkflowForWrite
+} from '@fastgpt/service/core/app/version/controller';
 import type {
   GetAppDetailQueryType,
   GetAppDetailResponseType,
@@ -733,5 +738,150 @@ describe('unknown app.type read degradation and write fail-closed boundaries', (
       ttsConfig: { type: 'none' }
     });
     expect(v3Doc?.chatConfig?.ttsConfig?.model).toBeUndefined();
+  });
+
+  it('degrades persisted future_tts together with unknown HTTP tool staticBody.type on read while rejecting graphql on write', async () => {
+    const { owner } = await getFakeUsers(1);
+    const validHttpToolRootNode = {
+      nodeId: 'http-toolset-root',
+      flowNodeType: FlowNodeTypeEnum.toolSet,
+      name: 'HTTP ToolSet',
+      inputs: [],
+      outputs: [],
+      toolConfig: {
+        httpToolSet: {
+          baseUrl: 'https://api.example.com',
+          toolList: [
+            {
+              name: 'jsonTool',
+              description: 'Valid JSON tool',
+              path: '/json',
+              method: 'post',
+              staticBody: { type: ContentTypes.json, content: '{"ok":true}' }
+            }
+          ]
+        }
+      }
+    };
+    const appId = await onCreateApp({
+      name: 'Combined TTS + HTTP ToolSet App',
+      intro: '',
+      type: AppTypeEnum.httpToolSet,
+      teamId: owner.teamId,
+      tmbId: owner.tmbId,
+      nodes: [validHttpToolRootNode],
+      edges: [],
+      chatConfig: { welcomeText: 'http-v1' }
+    });
+
+    const mixedHttpToolRootNode = {
+      ...validHttpToolRootNode,
+      toolConfig: {
+        httpToolSet: {
+          baseUrl: 'https://api.example.com',
+          toolList: [
+            {
+              name: 'jsonTool',
+              description: 'Valid JSON tool',
+              path: '/json',
+              method: 'post',
+              staticBody: { type: ContentTypes.json, content: '{"ok":true}' }
+            },
+            {
+              name: 'graphqlTool',
+              description: 'Future GraphQL tool',
+              path: '/graphql',
+              method: 'post',
+              staticBody: { type: 'graphql', content: '{ viewer { id } }' }
+            }
+          ]
+        }
+      }
+    };
+
+    // 直接向隔离 Mongo 写入同一版本同时含 future_tts 与混合 [json, graphql] HTTP 工具集节点。
+    await updateManyAppVersionDocs(
+      { appId },
+      {
+        $set: {
+          nodes: [mixedHttpToolRootNode],
+          chatConfig: {
+            welcomeText: 'http-v1',
+            ttsConfig: { type: 'future_tts', model: 'legacy-tts' }
+          }
+        }
+      }
+    );
+
+    const persistedVersion = await findOneAppVersionDoc({ appId });
+    expect(persistedVersion).toBeTruthy();
+
+    // 1. 服务端读归一化与 detail.ts 同时安全降级 future_tts -> none、graphql -> unknown，且保留合法兄弟 jsonTool。
+    const normalizedRead = normalizeAppVersionWorkflow(
+      { ...persistedVersion!, _id: String(persistedVersion!._id) },
+      AppTypeEnum.httpToolSet
+    );
+    expect(normalizedRead.chatConfig.ttsConfig).toEqual({ type: 'none', model: 'legacy-tts' });
+    const readToolSet = normalizedRead.nodes[0]?.toolConfig?.httpToolSet;
+    expect(readToolSet && !('toolId' in readToolSet)).toBe(true);
+    if (readToolSet && !('toolId' in readToolSet)) {
+      expect(readToolSet.toolList).toMatchObject([
+        { name: 'jsonTool', staticBody: { type: ContentTypes.json, content: '{"ok":true}' } },
+        {
+          name: 'graphqlTool',
+          staticBody: { type: UNKNOWN_ENUM_VALUE, content: '{ viewer { id } }' }
+        }
+      ]);
+    }
+
+    const detailRes = await Call<
+      Record<string, never>,
+      GetAppDetailQueryType,
+      GetAppDetailResponseType
+    >(detailHandler, {
+      auth: owner,
+      query: { appId }
+    });
+    expect(detailRes.code, JSON.stringify(detailRes)).toBe(200);
+    expect(detailRes.data.chatConfig.ttsConfig).toEqual({ type: 'none', model: 'legacy-tts' });
+    const detailToolSet = detailRes.data.nodes[0]?.toolConfig?.httpToolSet;
+    expect(detailToolSet && !('toolId' in detailToolSet)).toBe(true);
+    if (detailToolSet && !('toolId' in detailToolSet)) {
+      expect(detailToolSet.toolList).toMatchObject([
+        { name: 'jsonTool', staticBody: { type: ContentTypes.json, content: '{"ok":true}' } },
+        {
+          name: 'graphqlTool',
+          staticBody: { type: UNKNOWN_ENUM_VALUE, content: '{ viewer { id } }' }
+        }
+      ]);
+    }
+
+    // 2. 写路径（normalizeAppWorkflowForWrite 与 publish API）继续严格拒绝 staticBody.type='graphql'。
+    expect(() =>
+      normalizeAppWorkflowForWrite(
+        {
+          nodes: [mixedHttpToolRootNode],
+          edges: [],
+          chatConfig: { welcomeText: 'write-attempt' }
+        },
+        AppTypeEnum.httpToolSet
+      )
+    ).toThrow();
+
+    const versionCountBefore = await countAppVersionDocs({ appId });
+    const writeRejectRes = await Call(publishHandler, {
+      auth: owner,
+      query: { appId },
+      body: {
+        nodes: [mixedHttpToolRootNode],
+        edges: [],
+        chatConfig: { welcomeText: 'write-attempt' },
+        isPublish: true,
+        versionName: 'should-reject-graphql'
+      }
+    });
+    expect(writeRejectRes.code).toBe(500);
+    expect(writeRejectRes.error).toBeInstanceOf(ApiRequestInputParseError);
+    expect(await countAppVersionDocs({ appId })).toBe(versionCountBefore);
   });
 });
