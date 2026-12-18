@@ -31,11 +31,8 @@ import type {
 import type { generatingMessageProps, StartChatFnProps } from '../type';
 import ChatInput from './Input/ChatInput';
 import PendingInterruptDock, { type PendingInterruptDockMode } from './Input/PendingInterruptDock';
-import {
-  ChatGenerateStatusEnum,
-  ChatStatusEnum,
-  ChatSourceTypeEnum
-} from '@fastgpt/global/core/chat/constants';
+import type { ChatGenerateStatusEnum } from '@fastgpt/global/core/chat/constants';
+import { ChatStatusEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { useUserStore } from '@/web/support/user/useUserStore';
 import { findInteractiveByInterruptId, getInteractiveByHistories } from './utils/interactive';
 import { findAllActivePendingInteractives } from './utils/interactiveCard';
@@ -75,7 +72,7 @@ import {
 import type { ResolvedChatAuthTargetInput } from '@/web/core/chat/type';
 import { useChatAuthApiTarget } from '@/web/core/chat/utils';
 import { createCapturedStopHandlers, requestStopAndAbortClient } from './utils/stop';
-import { getLastAiDataId } from './utils/resume';
+import { getLastAiDataId, settlePendingInterruptSync } from './utils/resume';
 import ComplianceTip from '@/components/common/ComplianceTip/index';
 import { ChatInstanceActionsContext } from '../context/chatInstanceActionsContext';
 import { ChatFeedbackProvider, type TrackLogFeedback } from '../context/chatFeedbackContext';
@@ -320,16 +317,25 @@ const ChatBox = ({
       targetSourceKey,
       targetChatId,
       finalStatus,
-      settledIds,
+      fromResume,
       hasAuthoritativeRecords = false
     }: {
       targetSourceKey: string;
       targetChatId: string;
       finalStatus: ChatGenerateStatusEnum;
-      settledIds: readonly string[];
+      fromResume: boolean;
       hasAuthoritativeRecords?: boolean;
     }) => {
-      if (settledIds.length === 0) return;
+      const targetKey = `${targetSourceKey}:${targetChatId}`;
+      const { unlockIds, shouldRefreshRecords } = settlePendingInterruptSync({
+        targetKey,
+        finalStatus,
+        fromResume,
+        hasAuthoritativeRecords,
+        pendingAttachIds: pendingAttachIdsRef.current,
+        pendingHotIds: pendingHotIdsRef.current
+      });
+      if (unlockIds.length === 0) return;
 
       const isStillActive = () =>
         activeSourceKeyRef.current === targetSourceKey && activeChatIdRef.current === targetChatId;
@@ -337,21 +343,19 @@ const ChatBox = ({
         if (!isStillActive()) return;
         setSubmittingInterruptIds((prev) => {
           const next = new Set(prev);
-          settledIds.forEach((id) => next.delete(id));
+          unlockIds.forEach((id) => next.delete(id));
           return next;
         });
       };
 
-      // 服务端仍处于 generating（中途断流/传输异常）：严禁关闭、伪造回执或拉黑卡片，仅解锁按钮等待后续重连。
-      if (finalStatus === ChatGenerateStatusEnum.generating) {
+      if (!isStillActive()) return;
+      // 服务端仍处于 generating（中途断流/传输异常）：保留待同步集合等待后续重连，仅解锁按钮。
+      if (!shouldRefreshRecords) {
         clearSubmitting();
         return;
       }
 
-      if (!isStillActive()) return;
-      if (!hasAuthoritativeRecords) {
-        await refreshChatRecords().catch(() => undefined);
-      }
+      await refreshChatRecords().catch(() => undefined);
       clearSubmitting();
     }
   );
@@ -388,17 +392,12 @@ const ChatBox = ({
       );
 
       if (!fromResume && finishedInActiveChat) {
-        const targetKey = `${targetSourceKey}:${targetChatId}`;
-        const hotIds = pendingHotIdsRef.current.get(targetKey);
-        if (hotIds && hotIds.size > 0) {
-          pendingHotIdsRef.current.delete(targetKey);
-          void settlePendingInterruptIds({
-            targetSourceKey,
-            targetChatId,
-            finalStatus: status,
-            settledIds: Array.from(hotIds)
-          });
-        }
+        void settlePendingInterruptIds({
+          targetSourceKey,
+          targetChatId,
+          finalStatus: status,
+          fromResume: false
+        });
       }
 
       const syncStatus = (hasBeenRead: boolean) => {
@@ -589,20 +588,11 @@ const ChatBox = ({
       chatId: string;
       completedRecords?: ChatSiteItemType[];
     }) => {
-      const targetKey = `${settledSourceKey}:${settledChatId}`;
-      const attachIds = pendingAttachIdsRef.current.get(targetKey);
-      const hotIds = pendingHotIdsRef.current.get(targetKey);
-      const settledIds = Array.from(new Set([...(attachIds ?? []), ...(hotIds ?? [])]));
-      if (settledIds.length === 0) return;
-
-      pendingAttachIdsRef.current.delete(targetKey);
-      pendingHotIdsRef.current.delete(targetKey);
-
       await settlePendingInterruptIds({
         targetSourceKey: settledSourceKey,
         targetChatId: settledChatId,
         finalStatus,
-        settledIds,
+        fromResume: true,
         hasAuthoritativeRecords: Boolean(completedRecords)
       });
     }

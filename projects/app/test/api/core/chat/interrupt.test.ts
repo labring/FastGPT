@@ -3,6 +3,7 @@ import { Socket } from 'node:net';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import {
   ChatGenerateStatusEnum,
@@ -28,7 +29,7 @@ const mocks = vi.hoisted(() => ({
   shouldFallbackToLocal: vi.fn(),
   getChatGenerationLeaseState: vi.fn(),
   checkEntryModeration: vi.fn(),
-  findCheckpointByChat: vi.fn(),
+  findActiveRunByChat: vi.fn(),
   enqueueActiveRunAnswers: vi.fn(),
   notifyWorkflowCommandWake: vi.fn()
 }));
@@ -64,7 +65,7 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@fastgpt/dal/db/container')>()),
   injectRepo: vi.fn(() => ({
     findInitDetailBySourceChatId: mocks.findInitDetailBySourceChatId,
-    findByChat: mocks.findCheckpointByChat,
+    findActiveRunByChat: mocks.findActiveRunByChat,
     enqueueActiveRunAnswers: mocks.enqueueActiveRunAnswers
   }))
 }));
@@ -157,7 +158,7 @@ describe('POST /api/core/chat/interrupt/cancel & submit', () => {
     mocks.getChatGenerationLeaseState.mockResolvedValue({
       status: ChatGenerateStatusEnum.done
     });
-    mocks.findCheckpointByChat.mockResolvedValue(null);
+    mocks.findActiveRunByChat.mockResolvedValue(null);
     mocks.checkEntryModeration.mockResolvedValue(undefined);
     mocks.enqueueActiveRunAnswers.mockResolvedValue({ status: 'not_running' });
     mocks.notifyWorkflowCommandWake.mockResolvedValue(undefined);
@@ -359,25 +360,23 @@ describe('POST /api/core/chat/interrupt/cancel & submit', () => {
       runId: 'run-hot-live',
       epoch: 1
     });
-    mocks.findCheckpointByChat.mockResolvedValueOnce({
-      activeRun: {
-        runId: 'run-hot-live',
-        activeInterrupts: [
-          {
-            interruptId: 'int-hot-1',
-            scopePath: 'root/form1',
-            priority: 1,
-            rootEntryNodeId: 'form1',
-            sourceNodeId: 'form1',
-            prompt: {
-              type: 'userInput',
-              params: { description: 'Fill city', inputForm: [] }
-            }
+    mocks.findActiveRunByChat.mockResolvedValueOnce({
+      runId: 'run-hot-live',
+      activeInterrupts: [
+        {
+          interruptId: 'int-hot-1',
+          scopePath: 'root/form1',
+          priority: 1,
+          rootEntryNodeId: 'form1',
+          sourceNodeId: 'form1',
+          prompt: {
+            type: 'userInput',
+            params: { description: 'Fill city', inputForm: [] }
           }
-        ],
-        consumedInterruptIds: [],
-        queuedAnswers: []
-      }
+        }
+      ],
+      consumedInterruptIds: [],
+      queuedAnswers: []
     });
     mocks.enqueueActiveRunAnswers.mockResolvedValueOnce({
       status: 'accepted',
@@ -430,7 +429,7 @@ describe('POST /api/core/chat/interrupt/cancel & submit', () => {
       .mockResolvedValueOnce({
         status: ChatGenerateStatusEnum.done
       });
-    mocks.findCheckpointByChat.mockResolvedValueOnce(null);
+    mocks.findActiveRunByChat.mockResolvedValueOnce(null);
     mocks.preChatRound.mockResolvedValueOnce({
       chatId: 'chat-closing',
       responseChatItemId: 'ai-1',
@@ -518,22 +517,20 @@ describe('POST /api/core/chat/interrupt/cancel & submit', () => {
       runId: 'run-hot-validate',
       epoch: 1
     });
-    mocks.findCheckpointByChat.mockResolvedValueOnce({
-      activeRun: {
-        runId: 'run-hot-validate',
-        activeInterrupts: [
-          {
-            interruptId: 'int-form-req',
-            scopePath: 'root/form1',
-            priority: 1,
-            rootEntryNodeId: 'form1',
-            sourceNodeId: 'form1',
-            prompt: { type: 'userInput', params: { description: 'Fill', inputForm: [] } }
-          }
-        ],
-        consumedInterruptIds: [],
-        queuedAnswers: []
-      }
+    mocks.findActiveRunByChat.mockResolvedValueOnce({
+      runId: 'run-hot-validate',
+      activeInterrupts: [
+        {
+          interruptId: 'int-form-req',
+          scopePath: 'root/form1',
+          priority: 1,
+          rootEntryNodeId: 'form1',
+          sourceNodeId: 'form1',
+          prompt: { type: 'userInput', params: { description: 'Fill', inputForm: [] } }
+        }
+      ],
+      consumedInterruptIds: [],
+      queuedAnswers: []
     });
     await expect(
       submitHandler(
@@ -597,5 +594,25 @@ describe('POST /api/core/chat/interrupt/cancel & submit', () => {
     const enqueuedInput = mocks.enqueue.mock.calls.at(-1)?.[0]?.input;
     expect(JSON.stringify(enqueuedInput.interruptAnswers)).not.toContain('X-Amz-Signature');
     expect(JSON.stringify(enqueuedInput.userContent)).not.toContain('X-Amz-Signature');
+
+    // 3. 租约查询异常时严格拒绝提交，绝不按空闲态降级落入冷恢复覆盖在途运行
+    mocks.preChatRound.mockClear();
+    mocks.enqueue.mockClear();
+    mocks.getChatGenerationLeaseState.mockRejectedValueOnce(new Error('Redis down'));
+    await expect(
+      submitHandler(
+        createReq({
+          appId,
+          chatId: 'chat-lease-err',
+          answers: [{ interruptId: 'int-a', payload: 'Yes' }]
+        }),
+        createRes()
+      )
+    ).rejects.toBe(ChatErrEnum.chatIsGenerating);
+    expect(mocks.getChatGenerationLeaseState).toHaveBeenLastCalledWith(
+      expect.objectContaining({ fallbackOnError: false })
+    );
+    expect(mocks.preChatRound).not.toHaveBeenCalled();
+    expect(mocks.enqueue).not.toHaveBeenCalled();
   });
 });

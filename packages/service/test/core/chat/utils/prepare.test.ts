@@ -11,6 +11,7 @@ import {
 } from '@fastgpt/global/core/chat/error';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { ChatCheckpointRepoToken } from '@fastgpt/dal/db/repos/chatCheckpoint/repo';
 import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
 import type { ChatItemRepository } from '@fastgpt/dal/db/repos/chatItem/repo.type';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
@@ -675,6 +676,95 @@ describe('prepare chat round', () => {
       } finally {
         await roundB.releaseGenerationLease?.();
       }
+    } finally {
+      acquire.mockRestore();
+    }
+  });
+
+  it('rejects explicit, implicit, and activeRun-shell resumes when lease cannot be acquired while preserving in-flight queued hot answers', async () => {
+    const chatId = 'redis-down-resume-guard';
+    const checkpointRepo = injectRepo(ChatCheckpointRepoToken);
+    const baseScope = { sourceType: ChatSourceTypeEnum.app, sourceId: testAppId, chatId };
+    const makeSelect = (id: string, node: string) => ({
+      interruptId: id,
+      scopePath: `root/${node}`,
+      priority: 1 as const,
+      rootEntryNodeId: node,
+      sourceNodeId: node,
+      prompt: {
+        type: 'userSelect' as const,
+        params: { description: id, userSelectOptions: [{ key: 'a', value: 'A' }] }
+      }
+    });
+    const [intA, intB] = [makeSelect('int-a', 'nA'), makeSelect('int-b', 'nB')];
+
+    await insertChatItemDoc({
+      appId: testAppId,
+      sourceType: ChatSourceTypeEnum.app,
+      teamId: testTeamId,
+      tmbId: testTmbId,
+      chatId,
+      obj: ChatRoleEnum.AI,
+      dataId: 'ai-running-1',
+      value: []
+    });
+    await chatCheckpointService.saveSuspendedCheckpoint({
+      teamId: testTeamId,
+      ...baseScope,
+      aiChatItemDataId: 'ai-running-1',
+      scopes: {},
+      pendingInterrupts: [intA, intB]
+    });
+    await checkpointRepo.initActiveRun({
+      teamId: testTeamId,
+      ...baseScope,
+      aiChatItemDataId: 'ai-running-1',
+      runId: 'run-1',
+      initialActiveEntries: [intB],
+      initialConsumedIds: ['int-a']
+    });
+    expect(
+      await checkpointRepo.enqueueActiveRunAnswers({
+        ...baseScope,
+        runId: 'run-1',
+        answers: [{ interruptId: 'int-b', payload: 'A' }]
+      })
+    ).toEqual({ status: 'accepted', acceptedInterruptIds: ['int-b'], runId: 'run-1' });
+
+    const acquire = vi
+      .spyOn(ChatGenerationLeaseCache.prototype, 'tryAcquire')
+      .mockRejectedValue(new Error('Redis down'));
+    try {
+      const baseParams = createPreChatRoundParams(
+        { chatId },
+        { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
+      );
+      await expect(
+        preChatRound({ ...baseParams, interruptAnswers: [{ interruptId: 'int-a', payload: 'A' }] })
+      ).rejects.toBe(ChatErrEnum.chatIsGenerating);
+      await expect(preChatRound(baseParams)).rejects.toBe(ChatErrEnum.chatIsGenerating);
+      expect(await checkpointRepo.trySealActiveRun({ ...baseScope, runId: 'run-1' })).toEqual({
+        status: 'has_pending_answers',
+        answers: [{ interruptId: 'int-b', payload: 'A' }]
+      });
+
+      const shellScope = { ...baseScope, chatId: 'redis-down-active-shell' };
+      await checkpointRepo.registerActiveRunInterrupt({
+        teamId: testTeamId,
+        ...shellScope,
+        aiChatItemDataId: 'ai-shell',
+        runId: 'run-shell',
+        entry: intA
+      });
+      await expect(
+        preChatRound(
+          createPreChatRoundParams(
+            { chatId: shellScope.chatId },
+            { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
+          )
+        )
+      ).rejects.toBe(ChatErrEnum.chatIsGenerating);
+      expect((await checkpointRepo.findActiveRunByChat(shellScope))?.runId).toBe('run-shell');
     } finally {
       acquire.mockRestore();
     }

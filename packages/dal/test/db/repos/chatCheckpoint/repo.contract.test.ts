@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Types } from 'mongoose';
+import { ZodError } from 'zod';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DbRecordCorruptedError } from '@fastgpt/dal/db/errors';
+import { DbConfigurationError, DbRecordCorruptedError } from '@fastgpt/dal/db/errors';
 import { ChatCheckpointRepoToken } from '@fastgpt/dal/db/repos/chatCheckpoint/repo';
 import {
   ChatCheckpointCollectionName,
@@ -122,34 +123,54 @@ describe('ChatCheckpointRepository Phase 1A topology & index guards', () => {
             chatId: 'hybrid-chat'
           })
         ).toEqual(saved);
-        // 传入异方言事务会话且即使 sourceId 无效，也必须先触发会话方言校验而非早退返回 null
-        await expect(
-          repo.findByChat({
-            sourceType: ChatSourceTypeEnum.app,
-            sourceId: 'not-a-valid-oid',
-            chatId: 'hybrid-chat',
-            tx: foreignOceanBaseSession
-          })
-        ).rejects.toThrow();
-        await expect(
-          repo.enqueueActiveRunAnswers({
-            sourceType: ChatSourceTypeEnum.app,
-            sourceId: 'not-a-valid-oid',
-            chatId: 'hybrid-chat',
-            runId: 'run-foreign',
-            answers: [{ interruptId: 'int-1', payload: 'A' }],
-            tx: foreignOceanBaseSession
-          })
-        ).rejects.toThrow();
-        await expect(
-          repo.trySealActiveRun({
-            sourceType: ChatSourceTypeEnum.app,
-            sourceId: 'not-a-valid-oid',
-            chatId: 'hybrid-chat',
-            runId: 'run-foreign',
-            tx: foreignOceanBaseSession
-          })
-        ).rejects.toThrow();
+        // 传入异方言事务会话且即使 ID 无效，全部读写方法都必须先触发会话方言校验（DbConfigurationError）而非早退或抛 BSONError
+        const foreignScope = {
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: 'not-a-valid-oid',
+          chatId: 'hybrid-chat',
+          tx: foreignOceanBaseSession
+        };
+        const foreignMeta = {
+          ...foreignScope,
+          teamId: 'not-a-valid-oid',
+          aiChatItemDataId: 'ai-1',
+          runId: 'run-foreign'
+        };
+        for (const call of [
+          () => repo.findByChat(foreignScope),
+          () => repo.findActiveRunByChat(foreignScope),
+          () =>
+            repo.upsertByChat({
+              data: {
+                teamId: 'not-a-valid-oid',
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: 'not-a-valid-oid',
+                chatId: 'hybrid-chat',
+                aiChatItemDataId: 'ai-1',
+                scopes: sampleScopes(),
+                pendingInterrupts: [sampleInterrupt()]
+              },
+              tx: foreignOceanBaseSession
+            }),
+          () => repo.initActiveRun({ ...foreignMeta, initialActiveEntries: [sampleInterrupt()] }),
+          () => repo.registerActiveRunInterrupt({ ...foreignMeta, entry: sampleInterrupt() }),
+          () =>
+            repo.enqueueActiveRunAnswers({
+              ...foreignScope,
+              runId: 'run-foreign',
+              answers: [{ interruptId: 'int-1', payload: 'A' }]
+            }),
+          () =>
+            repo.ackQueuedAnswers({
+              ...foreignScope,
+              runId: 'run-foreign',
+              interruptIds: ['int-1']
+            }),
+          () => repo.trySealActiveRun({ ...foreignScope, runId: 'run-foreign' }),
+          () => repo.clearActiveRun({ ...foreignScope, runId: 'run-foreign' })
+        ]) {
+          await expect(call()).rejects.toBeInstanceOf(DbConfigurationError);
+        }
       }
     });
   });
@@ -187,6 +208,19 @@ describe('ChatCheckpointRepository Phase 1A topology & index guards', () => {
       });
       expect(fullCapture.explain).toMatchObject({ hasCollscan: false, hasSort: false });
       expect(fullCapture.explain.usesIndex('fg_chat_ckpt_chat_u')).toBe(true);
+
+      const activeRunCapture = await captureAndExplainMongoQuery({
+        model,
+        method: 'findOne',
+        run: () =>
+          repo.findActiveRunByChat({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId,
+            chatId: 'explain-chat'
+          })
+      });
+      expect(activeRunCapture.explain).toMatchObject({ hasCollscan: false, hasSort: false });
+      expect(activeRunCapture.explain.usesIndex('fg_chat_ckpt_chat_u')).toBe(true);
     } finally {
       await harness.close();
     }
@@ -461,6 +495,17 @@ describe('ChatCheckpointRepository contract', () => {
           })
         ).toBe(false);
 
+        // 空入队 / 空确认不修改 queuedAnswers
+        expect(
+          await repo.enqueueActiveRunAnswers({ ...scope, runId: 'run-fresh-1', answers: [] })
+        ).toEqual({ status: 'invalid_interrupt', interruptId: '' });
+        expect(
+          await repo.ackQueuedAnswers({ ...scope, runId: 'run-fresh-1', interruptIds: [] })
+        ).toBe(0);
+        expect(
+          (await repo.findActiveRunByChat(scope))?.queuedAnswers.map((item) => item.interruptId)
+        ).toEqual(['int-a']);
+
         // queuedAnswers 非空时 trySealActiveRun 绝不封口，原样返回待消费答卷
         expect(await repo.trySealActiveRun({ ...scope, runId: 'run-fresh-1' })).toEqual({
           status: 'has_pending_answers',
@@ -490,12 +535,31 @@ describe('ChatCheckpointRepository contract', () => {
           })
         ).toBe(false);
 
-        // 非法 sourceId 按契约安全早退，不抛 BSONError
+        const insertRawCheckpoint = (chatId: string, overrides: Record<string, unknown> = {}) =>
+          ctx.insertRawRow({
+            table: ChatCheckpointCollectionName,
+            row: {
+              _id: new Types.ObjectId(createEntityId()),
+              teamId: new Types.ObjectId(teamId),
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: new Types.ObjectId(sourceId),
+              chatId,
+              aiChatItemDataId: 'ai-raw',
+              scopes: sampleScopes(),
+              pendingInterrupts: [intA, intB],
+              createdAt: T1,
+              updatedAt: T1,
+              ...overrides
+            }
+          });
+
+        // 非法 ID 按写严读宽契约处理：读/条件操作安全早退，写入口 init/register 抛明确 ZodError（绝不泄漏 BSONError）
         const invalidScope = {
           sourceType: ChatSourceTypeEnum.app,
           sourceId: 'not-an-oid',
           chatId: 'chat-invalid'
         };
+        expect(await repo.findActiveRunByChat(invalidScope)).toBeNull();
         expect(
           await repo.enqueueActiveRunAnswers({
             ...invalidScope,
@@ -512,26 +576,154 @@ describe('ChatCheckpointRepository contract', () => {
         await expect(
           repo.clearActiveRun({ ...invalidScope, runId: 'run-1' })
         ).resolves.toBeUndefined();
+        for (const [field, override] of [
+          ['sourceId', { sourceId: 'not-an-oid' }],
+          ['teamId', { teamId: 'not-an-oid' }]
+        ] as const) {
+          const badMeta = {
+            teamId,
+            ...scope,
+            aiChatItemDataId: 'ai-bad',
+            runId: 'run-bad',
+            ...override
+          };
+          for (const writeCall of [
+            () =>
+              repo.upsertByChat({
+                data: {
+                  teamId,
+                  ...scope,
+                  aiChatItemDataId: 'ai-bad',
+                  scopes: sampleScopes(),
+                  pendingInterrupts: [intA],
+                  ...override
+                }
+              }),
+            () => repo.initActiveRun({ ...badMeta, initialActiveEntries: [intA] }),
+            () => repo.registerActiveRunInterrupt({ ...badMeta, entry: intA })
+          ]) {
+            await expect(writeCall()).rejects.toSatisfy(
+              (err: unknown) =>
+                err instanceof ZodError && err.issues.some((issue) => issue.path[0] === field)
+            );
+          }
+        }
 
-        // 2) 存量缺少 version / 显式 null 的冷断点文档：initActiveRun / clearActiveRun / trySealActiveRun 严格保留冷断点
-        const legacyScope = { sourceType: ChatSourceTypeEnum.app, sourceId, chatId: 'chat-legacy' };
-        await ctx.insertRawRow({
-          table: ChatCheckpointCollectionName,
-          row: {
-            _id: new Types.ObjectId(createEntityId()),
-            teamId: new Types.ObjectId(teamId),
-            sourceType: ChatSourceTypeEnum.app,
-            sourceId: new Types.ObjectId(sourceId),
-            chatId: 'chat-legacy',
-            aiChatItemDataId: 'ai-legacy',
-            scopes: sampleScopes(),
-            pendingInterrupts: [intA, intB],
-            version: null,
-            activeRun: null,
-            createdAt: T1,
-            updatedAt: T1
+        // 2) 独立原始样本直测显式 version: null、缺失与 0：initActiveRun 与 upsertByChat 均原子递增至 1 且安全存储 $ 前缀字面量
+        const dollarEntry = sampleInterrupt({
+          interruptId: 'int-dollar',
+          prompt: {
+            type: 'userSelect',
+            params: { description: '$100 price', userSelectOptions: [{ key: 'a', value: '$A' }] }
           }
         });
+        for (const [label, versionField] of [
+          ['null', { version: null }],
+          ['missing', {}],
+          ['zero', { version: 0 }]
+        ] as const) {
+          const initChatId = `chat-ver-init-${label}`;
+          const upsertChatId = `chat-ver-upsert-${label}`;
+          await insertRawCheckpoint(initChatId, { activeRun: null, ...versionField });
+          await insertRawCheckpoint(upsertChatId, { activeRun: null, ...versionField });
+
+          await repo.initActiveRun({
+            teamId,
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId,
+            chatId: initChatId,
+            aiChatItemDataId: 'ai-raw',
+            runId: `run-init-${label}`,
+            initialActiveEntries: [dollarEntry],
+            now: T1
+          });
+          const afterRawInit = await repo.findByChat({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId,
+            chatId: initChatId
+          });
+          expect(afterRawInit?.version).toBe(1);
+          expect(afterRawInit?.pendingInterrupts.map((item) => item.interruptId)).toEqual([
+            'int-a',
+            'int-b'
+          ]);
+          expect(afterRawInit?.activeRun?.activeInterrupts[0]?.prompt.params).toMatchObject({
+            description: '$100 price'
+          });
+
+          const afterRawUpsert = await seedCheckpoint({
+            teamId,
+            sourceId,
+            chatId: upsertChatId,
+            aiChatItemDataId: '$ai-literal',
+            usageId: '$usage-literal',
+            pendingInterrupts: [intC]
+          });
+          expect(afterRawUpsert).toMatchObject({
+            version: 1,
+            aiChatItemDataId: '$ai-literal',
+            usageId: '$usage-literal'
+          });
+        }
+
+        // 3) 窄投影热路径免疫无关冷字段（scopes / 非数组 pendingInterrupts）损坏，全量 findByChat 仍 Fail-Fast 且非数组脏冷断点不被误删
+        const corruptColdScope = {
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId,
+          chatId: 'chat-corrupt-cold'
+        };
+        await insertRawCheckpoint('chat-corrupt-cold', {
+          scopes: 'corrupted-not-an-object',
+          pendingInterrupts: 'corrupted-not-an-array',
+          version: 2,
+          activeRun: {
+            runId: 'run-corrupt',
+            activeInterrupts: [intA],
+            consumedInterruptIds: [],
+            queuedAnswers: []
+          }
+        });
+        await expect(repo.findByChat(corruptColdScope)).rejects.toBeInstanceOf(
+          DbRecordCorruptedError
+        );
+        expect((await repo.findActiveRunByChat(corruptColdScope))?.runId).toBe('run-corrupt');
+        expect(
+          await repo.registerActiveRunInterrupt({
+            teamId,
+            ...corruptColdScope,
+            aiChatItemDataId: 'ai-raw',
+            runId: 'run-corrupt',
+            entry: intB,
+            allowBootstrap: false,
+            now: T1
+          })
+        ).toBe(true);
+        expect(
+          await repo.enqueueActiveRunAnswers({
+            ...corruptColdScope,
+            runId: 'run-corrupt',
+            answers: [{ interruptId: 'int-a', payload: 'A' }],
+            now: T1
+          })
+        ).toEqual({ status: 'accepted', acceptedInterruptIds: ['int-a'], runId: 'run-corrupt' });
+        expect(
+          await repo.ackQueuedAnswers({
+            ...corruptColdScope,
+            runId: 'run-corrupt',
+            interruptIds: ['int-a']
+          })
+        ).toBe(1);
+        expect(await repo.trySealActiveRun({ ...corruptColdScope, runId: 'run-corrupt' })).toEqual({
+          status: 'sealed'
+        });
+        expect(await repo.findActiveRunByChat(corruptColdScope)).toBeNull();
+        await expect(repo.findByChat(corruptColdScope)).rejects.toBeInstanceOf(
+          DbRecordCorruptedError
+        );
+
+        // 4) 存量显式 null 冷断点：registerActiveRunInterrupt / clearActiveRun / upsertByChat 保留冷断点
+        const legacyScope = { sourceType: ChatSourceTypeEnum.app, sourceId, chatId: 'chat-legacy' };
+        await insertRawCheckpoint('chat-legacy', { version: null, activeRun: null });
         // 显式 null 的 version/activeRun 同样支持懒引导与 CAS
         expect(
           await repo.registerActiveRunInterrupt({

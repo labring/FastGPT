@@ -271,7 +271,7 @@ export const getWorkflowCommandMux = (): WorkflowCommandMux => {
 
 type HotChannelCheckpointRepo = Pick<
   ChatCheckpointRepository,
-  | 'findByChat'
+  | 'findActiveRunByChat'
   | 'initActiveRun'
   | 'registerActiveRunInterrupt'
   | 'ackQueuedAnswers'
@@ -417,11 +417,11 @@ export const createWorkflowHotInterruptController = async ({
     async drainPendingAnswers() {
       if (stopped || sealed || !hadDbWriteAttempt) return [];
       try {
-        const doc = await checkpointRepo.findByChat(scope);
-        if (!doc?.activeRun || doc.activeRun.runId !== runId) {
+        const activeRun = await checkpointRepo.findActiveRunByChat(scope);
+        if (!activeRun || activeRun.runId !== runId) {
           return [];
         }
-        const queued: WorkflowInterruptAnswerItem[] = doc.activeRun.queuedAnswers.map(
+        const queued: WorkflowInterruptAnswerItem[] = activeRun.queuedAnswers.map(
           ({ interruptId, payload }) => ({
             interruptId,
             ...(payload !== undefined ? { payload } : {})

@@ -256,7 +256,13 @@ export const useChatResume = ({
         chatIds: [chatId]
       });
       const currentStatus = list.find((item) => item.chatId === chatId)?.chatGenerateStatus;
-      if (currentStatus !== ChatGenerateStatusEnum.generating) return false;
+      if (
+        currentStatus === undefined ||
+        (currentStatus !== ChatGenerateStatusEnum.generating &&
+          chatGenerateStatus !== ChatGenerateStatusEnum.generating)
+      ) {
+        return false;
+      }
       if (
         activeSourceKeyRef.current !== sourceKey ||
         activeChatIdRef.current !== chatId ||
@@ -702,6 +708,7 @@ export const useChatResume = ({
     refreshChatRecords,
     finishChatGenerateStatus,
     onResumeStartRef,
+    onResumeSettledRef,
     onChatGeneratingConflictRecovered,
     t,
     toast,

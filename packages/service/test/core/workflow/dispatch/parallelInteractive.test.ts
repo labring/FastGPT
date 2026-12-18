@@ -684,7 +684,7 @@ describe('Parallel interactive workflow hot/cold dual-mode engine (Commit 2)', (
       aiChatItemDataId: 'ai-1'
     };
     const makeRepo = (overrides: Record<string, unknown> = {}) => ({
-      findByChat: vi.fn(async () => null),
+      findActiveRunByChat: vi.fn(async () => null),
       initActiveRun: vi.fn(async () => undefined),
       registerActiveRunInterrupt: vi.fn(async () => true),
       ackQueuedAnswers: vi.fn(async () => 0),
@@ -742,16 +742,14 @@ describe('Parallel interactive workflow hot/cold dual-mode engine (Commit 2)', (
           }
           return true;
         }),
-        findByChat: vi.fn(async () => ({
-          activeRun: {
-            runId: 'run-redis-down',
-            activeInterrupts: [],
-            consumedInterruptIds: [],
-            queuedAnswers: Array.from(queued.values()).map((item) => ({
-              ...item,
-              submittedAt: new Date()
-            }))
-          }
+        findActiveRunByChat: vi.fn(async () => ({
+          runId: 'run-redis-down',
+          activeInterrupts: [],
+          consumedInterruptIds: [],
+          queuedAnswers: Array.from(queued.values()).map((item) => ({
+            ...item,
+            submittedAt: new Date()
+          }))
         })),
         ackQueuedAnswers: vi.fn(async ({ interruptIds }: { interruptIds: readonly string[] }) => {
           if (ackFailsOnce) {

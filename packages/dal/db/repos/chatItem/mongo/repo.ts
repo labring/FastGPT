@@ -1466,6 +1466,65 @@ export class MongoChatItemRepository
       return false;
     }
 
+    // 使用聚合更新管道同步修改目标卡片状态并原子递增 __v（缺失与显式 null 按 0 递增至 1，规避 Mongo 8 对 null 执行 $inc 报 TypeMismatch）。
+    const updatePipeline: Record<string, unknown>[] = [
+      {
+        $set: {
+          value: {
+            $cond: [
+              { $isArray: '$value' },
+              {
+                $map: {
+                  input: '$value',
+                  as: 'item',
+                  in: {
+                    $cond: [
+                      {
+                        $and: [
+                          { $eq: [{ $type: '$$item.interactive' }, 'object'] },
+                          {
+                            $in: [
+                              '$$item.interactive.interruptId',
+                              { $literal: uniqueInterruptIds }
+                            ]
+                          },
+                          {
+                            $eq: ['$$item.interactive.status', { $literal: parsed.fromStatus }]
+                          }
+                        ]
+                      },
+                      {
+                        $mergeObjects: [
+                          '$$item',
+                          {
+                            interactive: {
+                              $mergeObjects: [
+                                '$$item.interactive',
+                                { status: { $literal: parsed.toStatus } }
+                              ]
+                            }
+                          }
+                        ]
+                      },
+                      '$$item'
+                    ]
+                  }
+                }
+              },
+              '$value'
+            ]
+          },
+          ...(parsed.toStatus !== parsed.fromStatus
+            ? {
+                __v: {
+                  $add: [{ $cond: [{ $isNumber: '$__v' }, '$__v', 0] }, 1]
+                }
+              }
+            : {})
+        }
+      }
+    ];
+
     const res = await this.model.updateOne(
       {
         ...scopeFilter,
@@ -1478,19 +1537,8 @@ export class MongoChatItemRepository
           }
         }
       },
-      {
-        $set: { 'value.$[card].interactive.status': parsed.toStatus },
-        ...(parsed.toStatus !== parsed.fromStatus ? { $inc: { __v: 1 } } : {})
-      },
-      {
-        ...txOpts,
-        arrayFilters: [
-          {
-            'card.interactive.interruptId': { $in: uniqueInterruptIds },
-            'card.interactive.status': parsed.fromStatus
-          }
-        ]
-      }
+      updatePipeline,
+      txOpts
     );
     return (res.matchedCount ?? 0) > 0;
   }

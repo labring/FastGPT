@@ -72,6 +72,7 @@ const createFakeRepo = (
   overrides: Partial<ChatCheckpointRepository> = {}
 ): ChatCheckpointRepository => ({
   findByChat: vi.fn().mockResolvedValue(null),
+  findActiveRunByChat: vi.fn().mockResolvedValue(null),
   upsertByChat: vi
     .fn()
     .mockImplementation(async ({ data, now }) =>

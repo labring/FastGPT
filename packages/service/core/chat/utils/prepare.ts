@@ -10,13 +10,17 @@ import {
   NO_RECORD_CHAT_ID
 } from '@fastgpt/global/core/chat/constants';
 import type { ChatSourceEnum } from '@fastgpt/global/core/chat/constants';
-import { ChatEntryModerationError } from '@fastgpt/global/core/chat/error';
+import {
+  ChatEntryModerationError,
+  ChatGeneratingConflictError
+} from '@fastgpt/global/core/chat/error';
 import type { AIChatItemType, UserChatItemType } from '@fastgpt/global/core/chat/type';
 import { isModerationBlockErrorMessage } from '@fastgpt/global/core/plugin/moderation/constants';
 import type { localeType } from '@fastgpt/global/common/i18n/type';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
 import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
+import { ChatCheckpointRepoToken } from '@fastgpt/dal/db/repos/chatCheckpoint/repo';
 import type { ChatCheckpointDomainDTO } from '@fastgpt/dal/db/repos/chatCheckpoint/repo.type';
 import type { WorkflowRunEntryModerationState } from '@fastgpt/dal/redis/workflow/runPayload';
 import type { DbSession } from '@fastgpt/dal/db/types';
@@ -653,17 +657,34 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
   const runId = randomUUID();
   const epoch = 1;
   const generationToken = randomUUID();
-  const lease = await tryStartChatGenerationLease({
-    sourceType: params.sourceType,
-    sourceId: params.sourceId,
-    chatId,
-    responseChatItemId,
-    leaseToken: generationToken,
-    runId,
-    epoch,
-    streamResumeEnabled: params.stream ?? true
-  });
+  const isExplicitInterruptResume = Boolean(
+    params.interruptId?.trim() || (params.interruptAnswers && params.interruptAnswers.length > 0)
+  );
+  let lease: Awaited<ReturnType<typeof tryStartChatGenerationLease>>;
+  try {
+    lease = await tryStartChatGenerationLease({
+      sourceType: params.sourceType,
+      sourceId: params.sourceId,
+      chatId,
+      responseChatItemId,
+      leaseToken: generationToken,
+      runId,
+      epoch,
+      streamResumeEnabled: params.stream ?? true,
+      // 显式交互恢复依赖生成租约互斥：Redis 异常时严禁降级为空句柄绕过在途运行。
+      fallbackOnError: !isExplicitInterruptResume
+    });
+  } catch (error) {
+    if (error instanceof ChatGeneratingConflictError) {
+      throw error;
+    }
+    throw ChatErrEnum.chatIsGenerating;
+  }
   if (!lease) throw ChatErrEnum.chatIsGenerating;
+  if (isExplicitInterruptResume && (!lease.getLeaseValue() || lease.leaseLostSignal.aborted)) {
+    await lease.releaseIfOwned().catch(() => undefined);
+    throw ChatErrEnum.chatIsGenerating;
+  }
 
   try {
     const resolvedCheckpoint = shouldResolveCheckpoint
@@ -677,6 +698,26 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
           appVersionId: params.appVersionId
         })
       : ({ kind: 'none' } as const);
+
+    // 隐式断点恢复或命中在途 activeRun 外壳时同样必须确认持有有效租约，防止无租约重跑覆写收件箱；
+    // 无断点且无在途运行的普通新对话保留原降级可用性。
+    const hasConfirmedLease = Boolean(lease.getLeaseValue() && !lease.leaseLostSignal.aborted);
+    if (!hasConfirmedLease) {
+      if (resolvedCheckpoint.kind === 'resume') {
+        throw ChatErrEnum.chatIsGenerating;
+      }
+      if (shouldResolveCheckpoint) {
+        const activeRun = await injectRepo(ChatCheckpointRepoToken).findActiveRunByChat({
+          sourceType: params.sourceType,
+          sourceId: String(params.sourceId),
+          chatId,
+          teamId: params.teamId
+        });
+        if (activeRun) {
+          throw ChatErrEnum.chatIsGenerating;
+        }
+      }
+    }
 
     if (resolvedCheckpoint.kind === 'resume' && resolvedCheckpoint.answeringInterrupts.length > 1) {
       const hasQueryMode = resolvedCheckpoint.answeringInterrupts.some(
@@ -744,7 +785,10 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
       }
 
       // 原子将本轮租约 recovery 切为 reusePreviousAi，保持 409 冲突恢复目标与后续续租/释放 token 一致。
-      await lease.updateRecovery({ reusePreviousAi: true });
+      const recoveryUpdated = await lease.updateRecovery({ reusePreviousAi: true });
+      if (!recoveryUpdated || lease.leaseLostSignal.aborted) {
+        throw ChatErrEnum.chatIsGenerating;
+      }
 
       const { stopped: stoppedDuringEntryModeration } = await runEntryModerationWithStop(
         previousAiItem.dataId,

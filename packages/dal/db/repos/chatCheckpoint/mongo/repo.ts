@@ -1,4 +1,6 @@
+import z from 'zod';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import type { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import {
   PendingInterruptEntrySchema,
@@ -16,6 +18,8 @@ import { PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbWriteOptions } from '../../../types';
 import {
+  ActiveRunBootstrapMetaWriteSchema,
+  ChatCheckpointActiveRunSchema,
   ChatCheckpointDomainReadSchema,
   QueuedInterruptAnswerSchema,
   UpsertChatCheckpointWriteSchema,
@@ -45,6 +49,36 @@ const CHAT_CHECKPOINT_PROJECTION = {
   activeRun: 1,
   createdAt: 1,
   updatedAt: 1
+} as const;
+
+const ACTIVE_RUN_READ_PROJECTION = {
+  _id: 1,
+  activeRun: 1
+} as const;
+
+const ACTIVE_RUN_CAS_PROJECTION = {
+  _id: 1,
+  version: 1,
+  activeRun: 1,
+  isEmptyColdShell: {
+    $eq: [{ $cond: [{ $isArray: '$pendingInterrupts' }, { $size: '$pendingInterrupts' }, -1] }, 0]
+  }
+} as const;
+
+const ActiveRunOnlyReadSchema = z.object({
+  activeRun: optionalNullToUndefined(ChatCheckpointActiveRunSchema)
+});
+
+const ActiveRunCasStateSchema = z.object({
+  version: optionalNullToUndefined(z.number().int().nonnegative()),
+  activeRun: optionalNullToUndefined(ChatCheckpointActiveRunSchema),
+  isEmptyColdShell: z.boolean().default(false)
+});
+type ActiveRunCasState = z.infer<typeof ActiveRunCasStateSchema>;
+
+/** 原子递增版本表达式：兼容缺失或显式 null 历史断点（统一按 0 递增至 1），规避 Mongo 8 对 null 执行 $inc 报 TypeMismatch。 */
+const ATOMIC_INCREMENT_VERSION_EXPR = {
+  $add: [{ $cond: [{ $isNumber: '$version' }, '$version', 0] }, 1]
 } as const;
 
 const CHAT_UNIQUE_FIELDS = ['sourceType', 'sourceId', 'chatId'] as const;
@@ -87,6 +121,46 @@ export class MongoChatCheckpointRepository
     };
   }
 
+  /** 统一归类唯一键冲突：非事务可重试的会话键冲突正常返回以触发下轮重试，其余均抛出规范仓储异常。 */
+  private assertCanRetryChatWriteConflict({
+    error,
+    mode,
+    canRetry,
+    action
+  }: {
+    error: unknown;
+    mode: 'tx' | 'non-tx';
+    canRetry: boolean;
+    action: string;
+  }): void {
+    if (
+      this.isUniqueConflictOnFields({
+        error,
+        fields: CHAT_UNIQUE_FIELDS,
+        strict: true
+      })
+    ) {
+      if (mode === 'tx') {
+        throw new DbTransactionConflictError(
+          error,
+          `${this.tableName} concurrent ${action} conflict inside transaction`
+        );
+      }
+      if (canRetry) return;
+      throw new DbTransactionConflictError(
+        error,
+        `${this.tableName} concurrent ${action} exceeded retry attempts`
+      );
+    }
+    if (isDbUniqueConflictError(error)) {
+      throw new DbUniqueConflictError({
+        table: this.tableName,
+        cause: error
+      });
+    }
+    throw error;
+  }
+
   async findByChat(params: ChatLookupParams): Promise<ChatCheckpointDomainDTO | null> {
     const readOpts = this.readOpts(params);
     const filter = this.buildChatFilter(params);
@@ -94,6 +168,15 @@ export class MongoChatCheckpointRepository
 
     const doc = await this.model.findOne(filter, CHAT_CHECKPOINT_PROJECTION, readOpts).lean();
     return this.parseNullable(doc);
+  }
+
+  async findActiveRunByChat(params: ChatLookupParams): Promise<ChatCheckpointActiveRun | null> {
+    const readOpts = this.readOpts(params);
+    const filter = this.buildChatFilter(params);
+    if (!filter) return null;
+
+    const doc = await this.model.findOne(filter, ACTIVE_RUN_READ_PROJECTION, readOpts).lean();
+    return this.parseNullable(doc, ActiveRunOnlyReadSchema)?.activeRun ?? null;
   }
 
   async upsertByChat({
@@ -114,20 +197,27 @@ export class MongoChatCheckpointRepository
       sourceId: this.oid(parsed.sourceId),
       chatId: parsed.chatId
     };
-    const setFields: Record<string, unknown> = {
+    // 聚合更新管道内所有外部字符串/对象均以 $literal 包裹防止 `$` 路径注入，并原子兼容显式 null/缺失 version。
+    const setStage: Record<string, unknown> = {
+      _id: { $ifNull: ['$_id', this.oid(insertId)] },
       teamId: this.oid(parsed.teamId),
-      aiChatItemDataId: parsed.aiChatItemDataId,
-      scopes: parsed.scopes,
-      pendingInterrupts: parsed.pendingInterrupts,
+      aiChatItemDataId: { $literal: parsed.aiChatItemDataId },
+      scopes: { $literal: parsed.scopes },
+      pendingInterrupts: { $literal: parsed.pendingInterrupts },
+      version: ATOMIC_INCREMENT_VERSION_EXPR,
+      createdAt: { $ifNull: ['$createdAt', timestamp] },
       updatedAt: timestamp,
-      ...(parsed.usageId !== undefined ? { usageId: parsed.usageId } : {}),
-      ...(parsed.appVersionId !== undefined ? { appVersionId: parsed.appVersionId } : {})
+      ...(parsed.usageId !== undefined ? { usageId: { $literal: parsed.usageId } } : {}),
+      ...(parsed.appVersionId !== undefined
+        ? { appVersionId: { $literal: parsed.appVersionId } }
+        : {})
     };
-    const unsetFields: Record<string, 1> = {
-      activeRun: 1,
-      ...(parsed.usageId === undefined ? { usageId: 1 } : {}),
-      ...(parsed.appVersionId === undefined ? { appVersionId: 1 } : {})
-    };
+    const unsetFields: string[] = [
+      'activeRun',
+      ...(parsed.usageId === undefined ? ['usageId'] : []),
+      ...(parsed.appVersionId === undefined ? ['appVersionId'] : [])
+    ];
+    const updatePipeline: Record<string, unknown>[] = [{ $set: setStage }, { $unset: unsetFields }];
 
     const inActiveTx = this.isInActiveTransaction(txOpts);
     const maxAttempts = inActiveTx ? 1 : DEFAULT_MONGO_UPSERT_MAX_ATTEMPTS;
@@ -136,55 +226,23 @@ export class MongoChatCheckpointRepository
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
       try {
         const doc = await this.model
-          .findOneAndUpdate(
-            filter,
-            {
-              $set: setFields,
-              $unset: unsetFields,
-              $inc: { version: 1 },
-              $setOnInsert: {
-                _id: this.oid(insertId),
-                createdAt: timestamp
-              }
-            },
-            {
-              ...txOpts,
-              upsert: true,
-              returnDocument: 'after',
-              projection: CHAT_CHECKPOINT_PROJECTION
-            }
-          )
+          .findOneAndUpdate(filter, updatePipeline, {
+            ...txOpts,
+            upsert: true,
+            setDefaultsOnInsert: false,
+            returnDocument: 'after',
+            projection: CHAT_CHECKPOINT_PROJECTION
+          })
           .lean();
         return this.parseRow(doc);
       } catch (error) {
-        if (
-          this.isUniqueConflictOnFields({
-            error,
-            fields: CHAT_UNIQUE_FIELDS,
-            strict: true
-          })
-        ) {
-          if (inActiveTx) {
-            throw new DbTransactionConflictError(
-              error,
-              `${this.tableName} concurrent upsert conflict inside transaction`
-            );
-          }
-          if (attempt + 1 < maxAttempts) {
-            continue;
-          }
-          throw new DbTransactionConflictError(
-            error,
-            `${this.tableName} concurrent upsert exceeded retry attempts`
-          );
-        }
-        if (isDbUniqueConflictError(error)) {
-          throw new DbUniqueConflictError({
-            table: this.tableName,
-            cause: error
-          });
-        }
-        throw error;
+        this.assertCanRetryChatWriteConflict({
+          error,
+          mode: inActiveTx ? 'tx' : 'non-tx',
+          canRetry: attempt + 1 < maxAttempts,
+          action: 'upsert'
+        });
+        continue;
       }
     }
 
@@ -286,6 +344,15 @@ export class MongoChatCheckpointRepository
       now?: Date;
     }): Promise<void> {
     const txOpts = this.txOpts(tx);
+    const parsedMeta = ActiveRunBootstrapMetaWriteSchema.parse({
+      teamId,
+      sourceType,
+      sourceId,
+      chatId,
+      aiChatItemDataId,
+      ...(appVersionId !== undefined ? { appVersionId } : {}),
+      runId
+    });
     const timestamp = now !== undefined ? PersistedDateSchema.parse(now) : new Date();
     const consumedSet = new Set(initialConsumedIds.filter((id) => id.length > 0));
     const seenActiveIds = new Set<string>();
@@ -301,68 +368,62 @@ export class MongoChatCheckpointRepository
     }
 
     const nextActiveRun: ChatCheckpointActiveRun = {
-      runId,
+      runId: parsedMeta.runId,
       activeInterrupts,
       consumedInterruptIds: Array.from(consumedSet),
       queuedAnswers: []
     };
     const filter = {
-      sourceType,
-      sourceId: this.oid(sourceId),
-      chatId
+      sourceType: parsedMeta.sourceType,
+      sourceId: this.oid(parsedMeta.sourceId),
+      chatId: parsedMeta.chatId
     };
+    const isInsertExpr = { $eq: [{ $type: '$_id' }, 'missing'] };
+    const updatePipeline: Record<string, unknown>[] = [
+      {
+        $set: {
+          _id: { $ifNull: ['$_id', this.oid(createEntityId())] },
+          teamId: { $ifNull: ['$teamId', this.oid(parsedMeta.teamId)] },
+          aiChatItemDataId: {
+            $ifNull: ['$aiChatItemDataId', { $literal: parsedMeta.aiChatItemDataId }]
+          },
+          ...(parsedMeta.appVersionId !== undefined
+            ? {
+                appVersionId: {
+                  $cond: [isInsertExpr, { $literal: parsedMeta.appVersionId }, '$appVersionId']
+                }
+              }
+            : {}),
+          scopes: { $ifNull: ['$scopes', { $literal: {} }] },
+          pendingInterrupts: { $ifNull: ['$pendingInterrupts', { $literal: [] }] },
+          activeRun: { $literal: nextActiveRun },
+          version: ATOMIC_INCREMENT_VERSION_EXPR,
+          createdAt: { $ifNull: ['$createdAt', timestamp] },
+          updatedAt: timestamp
+        }
+      }
+    ];
     const inActiveTx = this.isInActiveTransaction(txOpts);
     const maxAttempts = inActiveTx ? 1 : DEFAULT_MONGO_UPSERT_MAX_ATTEMPTS;
 
-    // 仅写入 activeRun 并递增 version，绝不覆写既有冷断点的 scopes / pendingInterrupts。
+    // 仅写入 activeRun 并原子递增 version（兼容显式 null/缺失版本），绝不覆写既有冷断点的 scopes / pendingInterrupts。
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
       try {
-        await this.model.findOneAndUpdate(
-          filter,
-          {
-            $set: {
-              activeRun: nextActiveRun,
-              updatedAt: timestamp
-            },
-            $inc: { version: 1 },
-            $setOnInsert: {
-              _id: this.oid(createEntityId()),
-              teamId: this.oid(teamId),
-              aiChatItemDataId,
-              ...(appVersionId !== undefined ? { appVersionId } : {}),
-              scopes: {},
-              pendingInterrupts: [],
-              createdAt: timestamp
-            }
-          },
-          {
-            ...txOpts,
-            upsert: true,
-            projection: { _id: 1 }
-          }
-        );
+        await this.model.findOneAndUpdate(filter, updatePipeline, {
+          ...txOpts,
+          upsert: true,
+          setDefaultsOnInsert: false,
+          projection: { _id: 1 }
+        });
         return;
       } catch (error) {
-        if (
-          this.isUniqueConflictOnFields({
-            error,
-            fields: CHAT_UNIQUE_FIELDS,
-            strict: true
-          })
-        ) {
-          if (inActiveTx) {
-            throw new DbTransactionConflictError(
-              error,
-              `${this.tableName} concurrent initActiveRun conflict inside transaction`
-            );
-          }
-          if (attempt + 1 < maxAttempts) continue;
-          throw new DbTransactionConflictError(
-            error,
-            `${this.tableName} concurrent initActiveRun exceeded retry attempts`
-          );
-        }
-        throw error;
+        this.assertCanRetryChatWriteConflict({
+          error,
+          mode: inActiveTx ? 'tx' : 'non-tx',
+          canRetry: attempt + 1 < maxAttempts,
+          action: 'initActiveRun'
+        });
+        continue;
       }
     }
   }
@@ -386,19 +447,29 @@ export class MongoChatCheckpointRepository
       now?: Date;
     }): Promise<boolean> {
     const txOpts = this.txOpts(tx);
+    const parsedMeta = ActiveRunBootstrapMetaWriteSchema.parse({
+      teamId,
+      sourceType,
+      sourceId,
+      chatId,
+      aiChatItemDataId,
+      ...(appVersionId !== undefined ? { appVersionId } : {}),
+      runId
+    });
     const parsedEntry = PendingInterruptEntrySchema.parse(entry);
     const timestamp = now !== undefined ? PersistedDateSchema.parse(now) : new Date();
     const baseFilter = {
-      sourceType,
-      sourceId: this.oid(sourceId),
-      chatId
+      sourceType: parsedMeta.sourceType,
+      sourceId: this.oid(parsedMeta.sourceId),
+      chatId: parsedMeta.chatId
     };
     const inActiveTx = this.isInActiveTransaction(txOpts);
     const maxAttempts = inActiveTx ? 1 : ACTIVE_RUN_CAS_MAX_ATTEMPTS;
 
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
       const doc = this.parseNullable(
-        await this.model.findOne(baseFilter, CHAT_CHECKPOINT_PROJECTION, txOpts).lean()
+        await this.model.findOne(baseFilter, ACTIVE_RUN_CAS_PROJECTION, txOpts).lean(),
+        ActiveRunCasStateSchema
       );
 
       if (!doc) {
@@ -408,17 +479,19 @@ export class MongoChatCheckpointRepository
             [
               {
                 _id: this.oid(createEntityId()),
-                teamId: this.oid(teamId),
-                sourceType,
+                teamId: this.oid(parsedMeta.teamId),
+                sourceType: parsedMeta.sourceType,
                 sourceId: baseFilter.sourceId,
-                chatId,
-                aiChatItemDataId,
-                ...(appVersionId !== undefined ? { appVersionId } : {}),
+                chatId: parsedMeta.chatId,
+                aiChatItemDataId: parsedMeta.aiChatItemDataId,
+                ...(parsedMeta.appVersionId !== undefined
+                  ? { appVersionId: parsedMeta.appVersionId }
+                  : {}),
                 scopes: {},
                 pendingInterrupts: [],
                 version: 1,
                 activeRun: {
-                  runId,
+                  runId: parsedMeta.runId,
                   activeInterrupts: [parsedEntry],
                   consumedInterruptIds: [],
                   queuedAnswers: []
@@ -431,22 +504,13 @@ export class MongoChatCheckpointRepository
           );
           return true;
         } catch (error) {
-          if (
-            this.isUniqueConflictOnFields({
-              error,
-              fields: CHAT_UNIQUE_FIELDS,
-              strict: true
-            })
-          ) {
-            if (inActiveTx) {
-              throw new DbTransactionConflictError(
-                error,
-                `${this.tableName} concurrent registerActiveRunInterrupt conflict inside transaction`
-              );
-            }
-            continue;
-          }
-          throw error;
+          this.assertCanRetryChatWriteConflict({
+            error,
+            mode: inActiveTx ? 'tx' : 'non-tx',
+            canRetry: attempt + 1 < maxAttempts,
+            action: 'registerActiveRunInterrupt'
+          });
+          continue;
         }
       }
 
@@ -462,7 +526,7 @@ export class MongoChatCheckpointRepository
           {
             $set: {
               activeRun: {
-                runId,
+                runId: parsedMeta.runId,
                 activeInterrupts: [parsedEntry],
                 consumedInterruptIds: [],
                 queuedAnswers: []
@@ -477,7 +541,7 @@ export class MongoChatCheckpointRepository
         continue;
       }
 
-      if (doc.activeRun.runId !== runId) return false;
+      if (doc.activeRun.runId !== parsedMeta.runId) return false;
       if (doc.activeRun.consumedInterruptIds.includes(parsedEntry.interruptId)) return false;
       if (
         doc.activeRun.activeInterrupts.some((item) => item.interruptId === parsedEntry.interruptId)
@@ -489,7 +553,7 @@ export class MongoChatCheckpointRepository
         {
           ...baseFilter,
           ...buildVersionFilter(currentVersion),
-          'activeRun.runId': runId
+          'activeRun.runId': parsedMeta.runId
         },
         {
           $set: {
@@ -541,7 +605,8 @@ export class MongoChatCheckpointRepository
 
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
       const doc = this.parseNullable(
-        await this.model.findOne(baseFilter, CHAT_CHECKPOINT_PROJECTION, txOpts).lean()
+        await this.model.findOne(baseFilter, ACTIVE_RUN_CAS_PROJECTION, txOpts).lean(),
+        ActiveRunCasStateSchema
       );
       if (!doc?.activeRun || doc.activeRun.runId !== runId) {
         return { status: 'not_running' };
@@ -626,7 +691,8 @@ export class MongoChatCheckpointRepository
 
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
       const doc = this.parseNullable(
-        await this.model.findOne(baseFilter, CHAT_CHECKPOINT_PROJECTION, txOpts).lean()
+        await this.model.findOne(baseFilter, ACTIVE_RUN_CAS_PROJECTION, txOpts).lean(),
+        ActiveRunCasStateSchema
       );
       if (!doc?.activeRun || doc.activeRun.runId !== runId) {
         return 0;
@@ -671,7 +737,7 @@ export class MongoChatCheckpointRepository
     txOpts
   }: {
     baseFilter: Record<string, unknown>;
-    doc: ChatCheckpointDomainDTO;
+    doc: ActiveRunCasState;
     runId: string;
     timestamp: Date;
     txOpts: ReturnType<MongoChatCheckpointRepository['txOpts']>;
@@ -682,8 +748,8 @@ export class MongoChatCheckpointRepository
       ...buildVersionFilter(currentVersion),
       'activeRun.runId': runId
     };
-    // 无冷断点数据的全新运行临时外壳在封口/清理时直接物理删除；有冷断点则仅移除 activeRun。
-    if (doc.pendingInterrupts.length === 0) {
+    // 无冷断点数据的全新运行临时外壳在封口/清理时直接物理删除；有冷断点或非数组脏态仅移除 activeRun。
+    if (doc.isEmptyColdShell) {
       return (await this.model.deleteOne(casFilter, txOpts)).deletedCount === 1;
     }
     const res = await this.model.updateOne(
@@ -718,7 +784,8 @@ export class MongoChatCheckpointRepository
 
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
       const doc = this.parseNullable(
-        await this.model.findOne(baseFilter, CHAT_CHECKPOINT_PROJECTION, txOpts).lean()
+        await this.model.findOne(baseFilter, ACTIVE_RUN_CAS_PROJECTION, txOpts).lean(),
+        ActiveRunCasStateSchema
       );
       if (!doc?.activeRun || doc.activeRun.runId !== runId) {
         return { status: 'sealed' };
@@ -766,7 +833,8 @@ export class MongoChatCheckpointRepository
 
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
       const doc = this.parseNullable(
-        await this.model.findOne(baseFilter, CHAT_CHECKPOINT_PROJECTION, txOpts).lean()
+        await this.model.findOne(baseFilter, ACTIVE_RUN_CAS_PROJECTION, txOpts).lean(),
+        ActiveRunCasStateSchema
       );
       if (!doc?.activeRun) return;
       if (runId !== undefined && doc.activeRun.runId !== runId) return;

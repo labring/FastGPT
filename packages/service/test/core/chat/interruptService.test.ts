@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ChatCheckpointRepoToken } from '@fastgpt/dal/db/repos/chatCheckpoint/repo';
+import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { ChatGenerateStatusEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
@@ -156,6 +158,9 @@ describe('chat interrupt service', () => {
       runId: 'run-cancel-1'
     });
     expect(releaseIfOwned).toHaveBeenCalledTimes(1);
+    expect(mocks.runInTransaction).toHaveBeenCalledWith(expect.any(Function), {
+      repos: [ChatCheckpointRepoToken, ChatItemRepoToken]
+    });
     expect(mocks.deleteByChat).toHaveBeenCalledWith(
       expect.objectContaining({
         sourceType: ChatSourceTypeEnum.app,

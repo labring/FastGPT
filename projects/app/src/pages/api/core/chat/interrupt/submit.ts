@@ -188,15 +188,24 @@ async function handler(
     const uid = String(outLinkUserId || tmbId);
     const checkpointRepo = injectRepo(ChatCheckpointRepoToken);
 
+    const readStrictLeaseState = async () => {
+      try {
+        return await getChatGenerationLeaseState({
+          ...chatSource,
+          chatId,
+          fallbackOnError: false
+        });
+      } catch {
+        // 中断提交依赖生成租约判定热/冷归属：Redis 异常时严禁降级为空闲并覆写在途 activeRun。
+        throw ChatErrEnum.chatIsGenerating;
+      }
+    };
+
     const waitForLeaseRelease = async (targetRunId: string) => {
       const deadline = Date.now() + HANDOFF_WAIT_MAX_MS;
       while (Date.now() < deadline) {
         await delay(HANDOFF_WAIT_STEP_MS);
-        const nextLease = await getChatGenerationLeaseState({
-          ...chatSource,
-          chatId,
-          fallbackOnError: true
-        });
+        const nextLease = await readStrictLeaseState();
         if (
           nextLease.status !== ChatGenerateStatusEnum.generating ||
           nextLease.runId !== targetRunId
@@ -207,32 +216,24 @@ async function handler(
     };
 
     // 1. 热冷双模原子路由：活跃运行态优先检查 DB `chat_checkpoints.activeRun` 持久化收件箱。
-    const activeLease = await getChatGenerationLeaseState({
-      ...chatSource,
-      chatId,
-      fallbackOnError: true
-    });
+    const activeLease = await readStrictLeaseState();
     if (activeLease.status === ChatGenerateStatusEnum.generating && activeLease.runId) {
       let activeRun: ChatCheckpointActiveRun | undefined;
-      const initialCheckpoint = await checkpointRepo.findByChat({
+      const initialActiveRun = await checkpointRepo.findActiveRunByChat({
         ...chatSource,
         chatId,
         teamId
       });
-      if (initialCheckpoint?.activeRun?.runId === activeLease.runId) {
-        activeRun = initialCheckpoint.activeRun;
+      if (initialActiveRun?.runId === activeLease.runId) {
+        activeRun = initialActiveRun;
       } else {
         // 可能命中 Worker 冷恢复刚启动（尚未 initActiveRun）或刚封口落库交接窗口，有界等待直至明确分支。
         const deadline = Date.now() + HANDOFF_WAIT_MAX_MS;
         while (Date.now() < deadline) {
           await delay(HANDOFF_WAIT_STEP_MS);
-          const [nextLease, nextCheckpoint] = await Promise.all([
-            getChatGenerationLeaseState({
-              ...chatSource,
-              chatId,
-              fallbackOnError: true
-            }),
-            checkpointRepo.findByChat({
+          const [nextLease, nextActiveRun] = await Promise.all([
+            readStrictLeaseState(),
+            checkpointRepo.findActiveRunByChat({
               ...chatSource,
               chatId,
               teamId
@@ -244,8 +245,8 @@ async function handler(
           ) {
             break;
           }
-          if (nextCheckpoint?.activeRun?.runId === activeLease.runId) {
-            activeRun = nextCheckpoint.activeRun;
+          if (nextActiveRun?.runId === activeLease.runId) {
+            activeRun = nextActiveRun;
             break;
           }
         }

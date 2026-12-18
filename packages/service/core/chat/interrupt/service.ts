@@ -1,5 +1,6 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { ChatCheckpointRepoToken } from '@fastgpt/dal/db/repos/chatCheckpoint/repo';
+import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { delay } from '@fastgpt/global/common/system/utils';
@@ -185,7 +186,7 @@ export const cancelChatActiveInterrupts = async ({
         });
         return { deletedCheckpoint: false, expiredInterruptIds: [] };
       },
-      { dialect: 'mongo' }
+      { repos: [ChatCheckpointRepoToken, ChatItemRepoToken] }
     );
   } finally {
     await cancelLease?.releaseIfOwned().catch(() => undefined);
