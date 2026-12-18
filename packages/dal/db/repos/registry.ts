@@ -16,10 +16,18 @@ import { appVersionMongoCollection } from './appVersion/mongo/schema';
 import { chatMongoCollection } from './chat/mongo/schema';
 import { chatCheckpointMongoCollection } from './chatCheckpoint/mongo/schema';
 import { chatFavouriteAppMongoCollection } from './chatFavouriteApp/mongo/schema';
+import {
+  CHAT_FAVOURITE_APP_OCEANBASE_DDL,
+  CHAT_FAVOURITE_APP_TAG_OCEANBASE_DDL
+} from './chatFavouriteApp/oceanbase/table';
 import { chatInputGuideMongoCollection } from './chatInputGuide/mongo/schema';
 import { chatItemMongoCollection } from './chatItem/mongo/schema';
 import { chatItemResponseMongoCollection } from './chatItemResponse/mongo/schema';
 import { chatSettingMongoCollection } from './chatSetting/mongo/schema';
+import {
+  CHAT_SETTING_OCEANBASE_DDL,
+  CHAT_SETTING_QUICK_APP_OCEANBASE_DDL
+} from './chatSetting/oceanbase/table';
 import { chatSubagentItemMongoCollection } from './chatSubagentItem/mongo/schema';
 import { countLimitMongoCollection } from './countLimit/mongo/schema';
 import { datasetMongoCollection } from './dataset/mongo/schema';
@@ -37,11 +45,14 @@ import { groupMemberMongoCollection } from './groupMember/mongo/schema';
 import { imageMongoCollection } from './image/mongo/schema';
 import { llmRequestRecordMongoCollection } from './llmRequestRecord/mongo/schema';
 import { mcpKeyMongoCollection } from './mcpKey/mongo/schema';
+import { MCP_KEY_APP_OCEANBASE_DDL, MCP_KEY_OCEANBASE_DDL } from './mcpKey/oceanbase/table';
 import { memberGroupMongoCollection } from './memberGroup/mongo/schema';
 import { modelStatusProbeRecordMongoCollection } from './modelStatusProbeRecord/mongo/schema';
 import { moderationRecordMongoCollection } from './moderationRecord/mongo/schema';
 import { openApiMongoCollection } from './openApi/mongo/schema';
+import { OPEN_API_KEY_TAG_OCEANBASE_DDL, OPEN_API_OCEANBASE_DDL } from './openApi/oceanbase/table';
 import { openApiTagMongoCollection } from './openApiTag/mongo/schema';
+import { OPEN_API_TAG_OCEANBASE_DDL } from './openApiTag/oceanbase/table';
 import { opsEventMongoCollection } from './opsEvent/mongo/schema';
 import { opsPerfBucketMongoCollection } from './opsPerfBucket/mongo/schema';
 import { opsPerfEventMongoCollection } from './opsPerfEvent/mongo/schema';
@@ -160,4 +171,15 @@ export const coreMongoCollections: readonly MongoCollectionDefinition<unknown>[]
 ];
 
 /** 开源主仓已迁入 `@fastgpt/dal` 的 OceanBase 原生建表 DDL 列表（供测试环境初始化使用）。 */
-export const coreOceanBaseDdls: readonly string[] = [APP_REGISTRATION_OCEANBASE_DDL];
+export const coreOceanBaseDdls: readonly string[] = [
+  APP_REGISTRATION_OCEANBASE_DDL,
+  OPEN_API_TAG_OCEANBASE_DDL,
+  OPEN_API_OCEANBASE_DDL,
+  OPEN_API_KEY_TAG_OCEANBASE_DDL,
+  MCP_KEY_OCEANBASE_DDL,
+  MCP_KEY_APP_OCEANBASE_DDL,
+  CHAT_SETTING_OCEANBASE_DDL,
+  CHAT_SETTING_QUICK_APP_OCEANBASE_DDL,
+  CHAT_FAVOURITE_APP_OCEANBASE_DDL,
+  CHAT_FAVOURITE_APP_TAG_OCEANBASE_DDL
+];

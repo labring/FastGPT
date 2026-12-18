@@ -2,18 +2,21 @@ import { Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DbRecordCorruptedError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
+import {
+  DbConfigurationError,
+  DbRecordCorruptedError,
+  DbUniqueConflictError
+} from '@fastgpt/dal/db/errors';
 import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
 import { parseRepoRow } from '@fastgpt/dal/db/parse';
-import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
+import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
-  assertPhase1APureOceanBaseFailClosed,
   captureAndExplainMongoQuery,
   createContractBackends,
+  createMockOceanBaseKysely,
   createMongoTestHarness,
   inspectMongoExplainResult,
-  runPhase1AHybridVerification,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
@@ -24,54 +27,116 @@ import {
   mcpKeyMongoCollection,
   type McpKeyMongoDoc
 } from '../../../../db/repos/mcpKey/mongo/schema';
+import type { Kysely } from 'kysely';
+import {
+  MCP_KEY_APP_OCEANBASE_DDL,
+  MCP_KEY_OCEANBASE_DDL,
+  McpKeyAppTableName,
+  McpKeyTableName,
+  type McpKeyDatabase
+} from '../../../../db/repos/mcpKey/oceanbase/table';
 
-describe('McpKeyRepository Phase 1A dialect, schema purity & contract guards', () => {
+describe('McpKeyRepository dialect, schema purity & OceanBase L0 SQL behavior', () => {
   afterEach(async () => {
     await closeDbRuntime();
   });
 
-  it('fails closed with DbConfigurationError under pure oceanbase dialect without fallbackMongo across all methods', async () => {
-    const repo = injectRepo(McpKeyRepoToken);
-    const id = createEntityId();
+  it('declares native OceanBase utf8mb4_bin DDLs, compiles subtable queries, and fails closed on wrong sessions', async () => {
+    await closeDbRuntime();
+    expect(MCP_KEY_OCEANBASE_DDL).toContain('CREATE TABLE IF NOT EXISTS `mcp_keys`');
+    expect(MCP_KEY_OCEANBASE_DDL).toContain('UNIQUE KEY `fg_mcp_keys_key` (`key`)');
+    expect(MCP_KEY_OCEANBASE_DDL).toContain('DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;');
+    expect(MCP_KEY_APP_OCEANBASE_DDL).toContain('CREATE TABLE IF NOT EXISTS `mcp_key_apps`');
+    expect(MCP_KEY_APP_OCEANBASE_DDL).toContain('KEY `fg_mka_app_key` (`app_id`, `mcp_key_id`)');
+    expect(MCP_KEY_APP_OCEANBASE_DDL).toContain('DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;');
 
-    await assertPhase1APureOceanBaseFailClosed({
-      invocations: [
-        () => repo.findById({ id }),
-        () => repo.findByKey({ key: 'mcp-key-value' }),
-        () => repo.listByScope({ teamId: id }),
-        () => repo.findNamesByTeamAppAndIds({ teamId: id, appId: id, ids: [id] }),
-        () => repo.countByMember({ teamId: id, tmbId: id }),
-        () =>
-          repo.create({
-            data: { name: 'Pure OB Check', teamId: id, tmbId: id }
-          }),
-        () => repo.updateById({ id, data: { name: 'Updated' } }),
-        () => repo.deleteById({ id }),
-        () => repo.deleteByMember({ teamId: id, tmbId: id }),
-        () => repo.removeAppsFromTeam({ teamId: id, appIds: [id] }),
-        () => repo.deleteByTeam({ teamId: id })
-      ],
-      expectedMessagePattern: /McpKeyRepository/
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    const appId = createEntityId();
+    const keyId = createEntityId();
+
+    const { db, queries } = createMockOceanBaseKysely((q) => {
+      if (q.sql.includes('from `mcp_keys`') && q.sql.includes('for update')) {
+        return { rows: [{ _id: keyId }] };
+      }
+      if (q.sql.startsWith('delete from')) {
+        return { rows: [], numAffectedRows: 1n };
+      }
+      return { rows: [] };
     });
+
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => db,
+      transactionRunner: async ({ execute }) => execute(db)
+    });
+
+    const repo = injectRepo(McpKeyRepoToken);
+    const created = await repo.create({
+      data: {
+        name: 'OB Mock MCP',
+        key: 'ob-mock-mcp-key',
+        teamId: teamId.toUpperCase(),
+        tmbId: tmbId.toUpperCase(),
+        apps: [{ appId: appId.toUpperCase(), toolName: 'tool_1', description: 'desc' }]
+      }
+    });
+    expect(created.teamId).toBe(teamId);
+    expect(created.apps[0]?.appId).toBe(appId);
+    expect(queries.some((q) => q.sql.includes('insert into `mcp_keys`'))).toBe(true);
+    expect(queries.some((q) => q.sql.includes('insert into `mcp_key_apps`'))).toBe(true);
+
+    expect(await repo.removeAppsFromTeam({ teamId, appIds: [appId] })).toBe(1);
+    expect(queries.some((q) => q.sql.includes('delete from `mcp_key_apps`'))).toBe(true);
+
+    // 非法 ID / 空数组短路路径在 line-1 仍必须拒绝跨方言或 log 数据源会话
+    const mongoSession = createManagedDbSession({
+      dialect: 'mongo',
+      datasource: 'main',
+      nativeTx: undefined
+    });
+    const logObSession = createManagedDbSession({
+      dialect: 'oceanbase',
+      datasource: 'log',
+      nativeTx: db
+    });
+    try {
+      await expect(repo.findById({ id: 'bad-id', tx: mongoSession.session })).rejects.toThrow(
+        DbConfigurationError
+      );
+      await expect(repo.findByKey({ key: '', tx: logObSession.session })).rejects.toThrow(
+        DbConfigurationError
+      );
+      await expect(
+        repo.removeAppsFromTeam({ teamId, appIds: [], tx: mongoSession.session })
+      ).rejects.toThrow(DbConfigurationError);
+    } finally {
+      mongoSession.dispose('aborted');
+      logObSession.dispose('aborted');
+    }
   });
 
-  it('registers only mongo backend in Phase 1A even when FASTGPT_TEST_REQUIRED_OCEANBASE=1', () => {
+  it('registers both mongo and oceanbase backends when FASTGPT_TEST_REQUIRED_OCEANBASE=1', () => {
     const backends = createContractBackends({
       mongoCollections: [mcpKeyMongoCollection],
+      oceanBaseTables: [McpKeyTableName, McpKeyAppTableName],
+      oceanBaseDdls: [MCP_KEY_OCEANBASE_DDL, MCP_KEY_APP_OCEANBASE_DDL],
       env: {
         FASTGPT_TEST_OCEANBASE_URI: 'mysql://root@127.0.0.1:2881/test',
         FASTGPT_TEST_REQUIRED_OCEANBASE: '1'
       }
     });
 
-    expect(backends.map((entry) => entry.name)).toEqual(['mongo']);
+    expect(backends.map((entry) => entry.name)).toEqual(['mongo', 'oceanbase']);
   });
 });
 
-describe('McpKeyRepository live contract (Phase 1A MongoDB)', () => {
-  // Phase 1A 显式省略 oceanBaseTables 与 oceanBaseDdls
+describe('McpKeyRepository dual-engine live contract (MongoDB + OceanBase/SeekDB)', () => {
   const backends = createContractBackends({
-    mongoCollections: [mcpKeyMongoCollection]
+    mongoCollections: [mcpKeyMongoCollection],
+    oceanBaseTables: [McpKeyTableName, McpKeyAppTableName],
+    oceanBaseDdls: [MCP_KEY_OCEANBASE_DDL, MCP_KEY_APP_OCEANBASE_DDL]
   });
 
   for (const backend of backends) {
@@ -81,7 +146,7 @@ describe('McpKeyRepository live contract (Phase 1A MongoDB)', () => {
 
       beforeAll(async () => {
         ctx = await backend.setup();
-      });
+      }, 120_000);
 
       beforeEach(async () => {
         await ctx.clearAll();
@@ -89,7 +154,7 @@ describe('McpKeyRepository live contract (Phase 1A MongoDB)', () => {
 
       afterAll(async () => {
         await backend.teardown();
-      });
+      }, 120_000);
 
       it('supports full CRUD, key generation, scoping, app removal, team cleanup & invalid-input guards', async () => {
         const teamId1 = createEntityId();
@@ -99,9 +164,6 @@ describe('McpKeyRepository live contract (Phase 1A MongoDB)', () => {
         const appId1 = createEntityId();
         const appId2 = createEntityId();
         const appId3 = createEntityId();
-        const model = getDbRuntime().bindMongoModel<McpKeyMongoDoc, Model<McpKeyMongoDoc>>(
-          mcpKeyMongoCollection
-        );
 
         // 1. 非法输入与空列表早退守卫
         expect(await repo.findById({ id: 'bad-id' })).toBeNull();
@@ -252,24 +314,43 @@ describe('McpKeyRepository live contract (Phase 1A MongoDB)', () => {
           { appId: appId2, appName: undefined, toolName: 'tool_two', description: 'desc two' }
         ]);
 
-        // 核对底层 Mongo BSON 类型：ObjectId、无 __v、保留工具子文档 _id，领域输出不暴露该字段
-        const rawDoc = await model.collection.findOne({ _id: new Types.ObjectId(created1._id) });
-        expect(rawDoc).not.toBeNull();
-        if (rawDoc === null) {
-          throw new Error('Expected raw mcp_keys document to exist');
+        if (ctx.dialect === 'mongo') {
+          // 核对底层 Mongo BSON 类型：ObjectId、无 __v、保留工具子文档 _id，领域输出不暴露该字段
+          const model = getDbRuntime().bindMongoModel<McpKeyMongoDoc, Model<McpKeyMongoDoc>>(
+            mcpKeyMongoCollection
+          );
+          const rawDoc = await model.collection.findOne({ _id: new Types.ObjectId(created1._id) });
+          expect(rawDoc).not.toBeNull();
+          if (rawDoc === null) {
+            throw new Error('Expected raw mcp_keys document to exist');
+          }
+          expect(rawDoc._id).toBeInstanceOf(Types.ObjectId);
+          expect(rawDoc.teamId).toBeInstanceOf(Types.ObjectId);
+          expect(rawDoc.tmbId).toBeInstanceOf(Types.ObjectId);
+          expect(Object.hasOwn(rawDoc, '__v')).toBe(false);
+          const rawFirstApp = rawDoc.apps?.[0];
+          expect(rawFirstApp).toBeDefined();
+          if (rawFirstApp === undefined) {
+            throw new Error('Expected first raw app subdocument to exist');
+          }
+          expect(rawFirstApp.appId).toBeInstanceOf(Types.ObjectId);
+          expect(rawFirstApp).toHaveProperty('_id', expect.any(Types.ObjectId));
+          expect(created1.apps[0]).not.toHaveProperty('_id');
+        } else {
+          const obDb = getDbRuntime('oceanbase').getOceanBaseExecutorResolver()({
+            datasource: 'main'
+          }) as Kysely<McpKeyDatabase>;
+          const childApps = await obDb
+            .selectFrom(McpKeyAppTableName)
+            .select(['app_id', 'seq', 'tool_name'])
+            .where('mcp_key_id', '=', created1._id)
+            .orderBy('seq', 'asc')
+            .execute();
+          expect(childApps).toEqual([
+            { app_id: appId1, seq: 0, tool_name: maxToolName },
+            { app_id: appId2, seq: 1, tool_name: 'tool_two' }
+          ]);
         }
-        expect(rawDoc._id).toBeInstanceOf(Types.ObjectId);
-        expect(rawDoc.teamId).toBeInstanceOf(Types.ObjectId);
-        expect(rawDoc.tmbId).toBeInstanceOf(Types.ObjectId);
-        expect(Object.hasOwn(rawDoc, '__v')).toBe(false);
-        const rawFirstApp = rawDoc.apps?.[0];
-        expect(rawFirstApp).toBeDefined();
-        if (rawFirstApp === undefined) {
-          throw new Error('Expected first raw app subdocument to exist');
-        }
-        expect(rawFirstApp.appId).toBeInstanceOf(Types.ObjectId);
-        expect(rawFirstApp).toHaveProperty('_id', expect.any(Types.ObjectId));
-        expect(created1.apps[0]).not.toHaveProperty('_id');
 
         const created2 = await repo.create({
           data: {
@@ -427,7 +508,9 @@ describe('McpKeyRepository live contract (Phase 1A MongoDB)', () => {
         expect(nonTxError).toBeInstanceOf(DbUniqueConflictError);
         if (nonTxError instanceof DbUniqueConflictError) {
           expect(nonTxError.code).toBe('DB_UNIQUE_CONFLICT');
-          expect(nonTxError.table).toBe(McpKeyCollectionName);
+          expect(nonTxError.table).toBe(
+            ctx.dialect === 'mongo' ? McpKeyCollectionName : McpKeyTableName
+          );
         }
 
         // 活跃事务内命中 E11000：中止事务并映射 DbUniqueConflictError，不复用已中止 tx
@@ -454,29 +537,54 @@ describe('McpKeyRepository live contract (Phase 1A MongoDB)', () => {
         const legacyId = createEntityId();
         const corruptedId = createEntityId();
 
-        await ctx.insertRawRow({
-          table: McpKeyCollectionName,
-          row: {
-            _id: new Types.ObjectId(legacyId),
-            name: 'Legacy Missing Fields',
-            key: 'legacy-key-1',
-            teamId: new Types.ObjectId(teamId),
-            tmbId: new Types.ObjectId(tmbId),
-            authProxy: null,
-            apps: null,
-            __v: 0
-          }
-        });
-        await ctx.insertRawRow({
-          table: McpKeyCollectionName,
-          row: {
-            _id: new Types.ObjectId(corruptedId),
-            name: 12345,
-            key: 'corrupted-key-1',
-            teamId: new Types.ObjectId(teamId),
-            tmbId: new Types.ObjectId(tmbId)
-          }
-        });
+        if (ctx.dialect === 'mongo') {
+          await ctx.insertRawRow({
+            table: McpKeyCollectionName,
+            row: {
+              _id: new Types.ObjectId(legacyId),
+              name: 'Legacy Missing Fields',
+              key: 'legacy-key-1',
+              teamId: new Types.ObjectId(teamId),
+              tmbId: new Types.ObjectId(tmbId),
+              authProxy: null,
+              apps: null,
+              __v: 0
+            }
+          });
+          await ctx.insertRawRow({
+            table: McpKeyCollectionName,
+            row: {
+              _id: new Types.ObjectId(corruptedId),
+              name: 12345,
+              key: 'corrupted-key-1',
+              teamId: new Types.ObjectId(teamId),
+              tmbId: new Types.ObjectId(tmbId)
+            }
+          });
+        } else {
+          await ctx.insertRawRow({
+            table: McpKeyTableName,
+            row: {
+              _id: legacyId,
+              name: 'Legacy Missing Fields',
+              key: 'legacy-key-1',
+              team_id: teamId,
+              tmb_id: tmbId,
+              auth_proxy: null
+            }
+          });
+          await ctx.insertRawRow({
+            table: McpKeyTableName,
+            row: {
+              _id: corruptedId,
+              name: 'Corrupted Tmb',
+              key: 'corrupted-key-1',
+              team_id: teamId,
+              tmb_id: 'corrupted-tmb-id',
+              auth_proxy: 0
+            }
+          });
+        }
 
         await expect(repo.findById({ id: corruptedId })).rejects.toBeInstanceOf(
           DbRecordCorruptedError
@@ -499,30 +607,67 @@ describe('McpKeyRepository live contract (Phase 1A MongoDB)', () => {
         ).toThrow(DbRecordCorruptedError);
 
         const legacyMissingAppsId = createEntityId();
-        await ctx.insertRawRow({
-          table: McpKeyCollectionName,
-          row: {
-            _id: new Types.ObjectId(legacyMissingAppsId),
-            name: 'Legacy Subdoc _id & null appName & missing description',
-            key: 'legacy-key-2',
-            teamId: new Types.ObjectId(teamId),
-            tmbId: new Types.ObjectId(tmbId),
-            apps: [
-              {
-                _id: new Types.ObjectId(),
-                appId: new Types.ObjectId(appId),
-                appName: null,
-                toolName: 'legacy_tool_missing_desc'
-              },
-              {
-                _id: new Types.ObjectId(),
-                appId: new Types.ObjectId(appId),
-                toolName: 'legacy_tool_null_desc',
-                description: null
-              }
-            ]
-          }
-        });
+        if (ctx.dialect === 'mongo') {
+          await ctx.insertRawRow({
+            table: McpKeyCollectionName,
+            row: {
+              _id: new Types.ObjectId(legacyMissingAppsId),
+              name: 'Legacy Subdoc _id & null appName & missing description',
+              key: 'legacy-key-2',
+              teamId: new Types.ObjectId(teamId),
+              tmbId: new Types.ObjectId(tmbId),
+              apps: [
+                {
+                  _id: new Types.ObjectId(),
+                  appId: new Types.ObjectId(appId),
+                  appName: null,
+                  toolName: 'legacy_tool_missing_desc'
+                },
+                {
+                  _id: new Types.ObjectId(),
+                  appId: new Types.ObjectId(appId),
+                  toolName: 'legacy_tool_null_desc',
+                  description: null
+                }
+              ]
+            }
+          });
+        } else {
+          await ctx.insertRawRow({
+            table: McpKeyTableName,
+            row: {
+              _id: legacyMissingAppsId,
+              name: 'Legacy Subdoc _id & null appName & missing description',
+              key: 'legacy-key-2',
+              team_id: teamId,
+              tmb_id: tmbId
+            }
+          });
+          await ctx.insertRawRow({
+            table: McpKeyAppTableName,
+            row: {
+              _id: createEntityId(),
+              mcp_key_id: legacyMissingAppsId,
+              app_id: appId,
+              seq: 0,
+              app_name: null,
+              tool_name: 'legacy_tool_missing_desc',
+              description: null
+            }
+          });
+          await ctx.insertRawRow({
+            table: McpKeyAppTableName,
+            row: {
+              _id: createEntityId(),
+              mcp_key_id: legacyMissingAppsId,
+              app_id: appId,
+              seq: 1,
+              app_name: null,
+              tool_name: 'legacy_tool_null_desc',
+              description: null
+            }
+          });
+        }
 
         await expect(repo.findById({ id: legacyMissingAppsId })).resolves.toEqual({
           _id: legacyMissingAppsId,
@@ -641,71 +786,125 @@ describe('McpKeyRepository live contract (Phase 1A MongoDB)', () => {
         const nonArrayAppsId = createEntityId();
         const validAppsId = createEntityId();
 
-        await ctx.insertRawRow({
-          table: McpKeyCollectionName,
-          row: {
-            _id: new Types.ObjectId(nullAppsId),
-            name: 'Null Apps Row',
-            key: 'null-apps-key',
-            teamId: new Types.ObjectId(teamId),
-            tmbId: new Types.ObjectId(tmbId),
-            apps: null
-          }
-        });
-        await ctx.insertRawRow({
-          table: McpKeyCollectionName,
-          row: {
-            _id: new Types.ObjectId(nonArrayAppsId),
-            name: 'Corrupted Object Apps Row',
-            key: 'non-array-apps-key',
-            teamId: new Types.ObjectId(teamId),
-            tmbId: new Types.ObjectId(tmbId),
-            apps: {
-              appId: new Types.ObjectId(targetAppId),
-              toolName: 'corrupted_object_tool',
-              description: 'non-array legacy corruption'
+        if (ctx.dialect === 'mongo') {
+          await ctx.insertRawRow({
+            table: McpKeyCollectionName,
+            row: {
+              _id: new Types.ObjectId(nullAppsId),
+              name: 'Null Apps Row',
+              key: 'null-apps-key',
+              teamId: new Types.ObjectId(teamId),
+              tmbId: new Types.ObjectId(tmbId),
+              apps: null
             }
-          }
-        });
-        await ctx.insertRawRow({
-          table: McpKeyCollectionName,
-          row: {
-            _id: new Types.ObjectId(validAppsId),
-            name: 'Valid Array Apps Row',
-            key: 'valid-array-apps-key',
-            teamId: new Types.ObjectId(teamId),
-            tmbId: new Types.ObjectId(tmbId),
-            apps: [
-              {
+          });
+          await ctx.insertRawRow({
+            table: McpKeyCollectionName,
+            row: {
+              _id: new Types.ObjectId(nonArrayAppsId),
+              name: 'Corrupted Object Apps Row',
+              key: 'non-array-apps-key',
+              teamId: new Types.ObjectId(teamId),
+              tmbId: new Types.ObjectId(tmbId),
+              apps: {
                 appId: new Types.ObjectId(targetAppId),
-                toolName: 'valid_tool',
-                description: 'valid desc'
+                toolName: 'corrupted_object_tool',
+                description: 'non-array legacy corruption'
               }
-            ]
-          }
-        });
+            }
+          });
+          await ctx.insertRawRow({
+            table: McpKeyCollectionName,
+            row: {
+              _id: new Types.ObjectId(validAppsId),
+              name: 'Valid Array Apps Row',
+              key: 'valid-array-apps-key',
+              teamId: new Types.ObjectId(teamId),
+              tmbId: new Types.ObjectId(tmbId),
+              apps: [
+                {
+                  appId: new Types.ObjectId(targetAppId),
+                  toolName: 'valid_tool',
+                  description: 'valid desc'
+                }
+              ]
+            }
+          });
+        } else {
+          await ctx.insertRawRow({
+            table: McpKeyTableName,
+            row: {
+              _id: nullAppsId,
+              name: 'Null Apps Row',
+              key: 'null-apps-key',
+              team_id: teamId,
+              tmb_id: tmbId
+            }
+          });
+          await ctx.insertRawRow({
+            table: McpKeyTableName,
+            row: {
+              _id: validAppsId,
+              name: 'Valid Array Apps Row',
+              key: 'valid-array-apps-key',
+              team_id: teamId,
+              tmb_id: tmbId
+            }
+          });
+          await ctx.insertRawRow({
+            table: McpKeyAppTableName,
+            row: {
+              _id: createEntityId(),
+              mcp_key_id: validAppsId,
+              app_id: targetAppId,
+              seq: 0,
+              tool_name: 'valid_tool',
+              description: 'valid desc'
+            }
+          });
+        }
 
         await expect(repo.removeAppsFromTeam({ teamId, appIds: [targetAppId] })).resolves.toBe(1);
         expect((await repo.findById({ id: validAppsId }))?.apps).toEqual([]);
         expect((await repo.findById({ id: nullAppsId }))?.apps).toEqual([]);
       });
 
-      it('commits with afterCommit, supports ordinary ClientSession, and rolls back active tx writes on error', async () => {
+      it('commits with afterCommit, supports ClientSession/DbSession, and rolls back active tx writes on error', async () => {
         const teamId = createEntityId();
         const tmbId = createEntityId();
         const appId1 = createEntityId();
         const appId2 = createEntityId();
-        const model = getDbRuntime().bindMongoModel<McpKeyMongoDoc, Model<McpKeyMongoDoc>>(
-          mcpKeyMongoCollection
-        );
 
-        const plainSession = await model.db.startSession();
-        try {
-          const { session: nonTxSession } = createManagedDbSession({
-            dialect: 'mongo',
-            datasource: 'main',
-            nativeTx: plainSession
-          });
+        if (ctx.dialect === 'mongo') {
+          const model = getDbRuntime().bindMongoModel<McpKeyMongoDoc, Model<McpKeyMongoDoc>>(
+            mcpKeyMongoCollection
+          );
+
+          const plainSession = await model.db.startSession();
+          try {
+            const { session: nonTxSession } = createManagedDbSession({
+              dialect: 'mongo',
+              datasource: 'main',
+              nativeTx: plainSession
+            });
+            const created = await repo.create({
+              data: {
+                name: 'Plain Session Key',
+                key: 'plain-session-key',
+                teamId,
+                tmbId,
+                apps: [
+                  { appId: appId1, toolName: 't1', description: 'd1' },
+                  { appId: appId2, toolName: 't2', description: 'd2' }
+                ]
+              },
+              tx: nonTxSession
+            });
+            expect(await repo.findById({ id: created._id, tx: nonTxSession })).toEqual(created);
+          } finally {
+            await plainSession.endSession();
+          }
+        } else {
           const created = await repo.create({
             data: {
               name: 'Plain Session Key',
@@ -716,12 +915,9 @@ describe('McpKeyRepository live contract (Phase 1A MongoDB)', () => {
                 { appId: appId1, toolName: 't1', description: 'd1' },
                 { appId: appId2, toolName: 't2', description: 'd2' }
               ]
-            },
-            tx: nonTxSession
+            }
           });
-          expect(await repo.findById({ id: created._id, tx: nonTxSession })).toEqual(created);
-        } finally {
-          await plainSession.endSession();
+          expect(await repo.findById({ id: created._id })).toEqual(created);
         }
 
         // 活跃事务提交与 afterCommit
@@ -760,7 +956,7 @@ describe('McpKeyRepository live contract (Phase 1A MongoDB)', () => {
   }
 });
 
-describe('McpKeyRepository MongoDB legacy upgrade indexes, query plans & OceanBase mixed mode', () => {
+describe('McpKeyRepository MongoDB legacy upgrade indexes and query plans', () => {
   afterEach(async () => {
     await closeDbRuntime();
   });
@@ -921,104 +1117,5 @@ describe('McpKeyRepository MongoDB legacy upgrade indexes, query plans & OceanBa
     } finally {
       await harness.close();
     }
-  });
-
-  it('routes to fallbackMongo in OceanBase hybrid mode, derives mongo tx via repos, and rejects OceanBase/log DbSessions', async () => {
-    await runPhase1AHybridVerification({
-      collections: [mcpKeyMongoCollection],
-      verify: async ({ getOceanBaseTxCalls, assertRejectsOceanBaseTx }) => {
-        const repo = injectRepo(McpKeyRepoToken);
-        const teamId = createEntityId();
-        const tmbId = createEntityId();
-        const appId = createEntityId();
-
-        // 1. 混合模式下通过 repos: [McpKeyRepoToken] 自动推导 mongo 事务方言
-        const createdInTx = await runInTransaction(
-          async (mongoTx) =>
-            repo.create({
-              data: {
-                name: 'Hybrid Mode Key',
-                key: 'hybrid-key-1',
-                teamId,
-                tmbId,
-                apps: [{ appId, toolName: 'hybrid_tool', description: 'hybrid desc' }]
-              },
-              tx: mongoTx
-            }),
-          { repos: [McpKeyRepoToken] }
-        );
-        expect(createdInTx.name).toBe('Hybrid Mode Key');
-        expect(getOceanBaseTxCalls()).toBe(0);
-
-        // 回滚验证
-        await expect(
-          runInTransaction(
-            async (mongoTx) => {
-              await repo.removeAppsFromTeam({ teamId, appIds: [appId], tx: mongoTx });
-              throw new Error('simulated hybrid rollback');
-            },
-            { repos: [McpKeyRepoToken] }
-          )
-        ).rejects.toThrow('simulated hybrid rollback');
-        expect((await repo.findByKey({ key: 'hybrid-key-1' }))?.apps).toHaveLength(1);
-        expect(getOceanBaseTxCalls()).toBe(0);
-
-        // 2. 混合模式下默认主方言事务走 oceanbase：传入所有 11 个仓储方法（含早退分支）均须 fail-closed
-        await assertRejectsOceanBaseTx((obTx) => repo.findById({ id: 'bad-id', tx: obTx }));
-        await assertRejectsOceanBaseTx((obTx) => repo.findByKey({ key: '', tx: obTx }));
-        await assertRejectsOceanBaseTx((obTx) => repo.listByScope({ teamId: 'bad-id', tx: obTx }));
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.findNamesByTeamAppAndIds({ teamId: 'bad-id', appId, ids: [], tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.countByMember({ teamId: 'bad-id', tmbId, tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.create({ data: { name: 'X', teamId, tmbId }, tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.updateById({ id: 'bad-id', data: {}, tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) => repo.deleteById({ id: 'bad-id', tx: obTx }));
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.deleteByMember({ teamId: 'bad-id', tmbId, tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.removeAppsFromTeam({ teamId: 'bad-id', appIds: [], tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) => repo.deleteByTeam({ teamId: 'bad-id', tx: obTx }));
-
-        // 3. datasource: 'log' 的 DbSession 传入 main 仓储同样 fail-closed
-        const expectRejectsLogTx = async (
-          fn: (logTx: Parameters<Parameters<typeof runInTransaction>[0]>[0]) => Promise<unknown>
-        ) => {
-          await expect(
-            runInTransaction(fn, { dialect: 'mongo', datasource: 'log' })
-          ).rejects.toThrow(/datasource mismatch/i);
-        };
-
-        await expectRejectsLogTx((logTx) => repo.findById({ id: 'bad-id', tx: logTx }));
-        await expectRejectsLogTx((logTx) => repo.findByKey({ key: '', tx: logTx }));
-        await expectRejectsLogTx((logTx) => repo.listByScope({ teamId: 'bad-id', tx: logTx }));
-        await expectRejectsLogTx((logTx) =>
-          repo.findNamesByTeamAppAndIds({ teamId: 'bad-id', appId, ids: [], tx: logTx })
-        );
-        await expectRejectsLogTx((logTx) =>
-          repo.countByMember({ teamId: 'bad-id', tmbId, tx: logTx })
-        );
-        await expectRejectsLogTx((logTx) =>
-          repo.create({ data: { name: 'X', teamId, tmbId }, tx: logTx })
-        );
-        await expectRejectsLogTx((logTx) => repo.updateById({ id: 'bad-id', data: {}, tx: logTx }));
-        await expectRejectsLogTx((logTx) => repo.deleteById({ id: 'bad-id', tx: logTx }));
-        await expectRejectsLogTx((logTx) =>
-          repo.deleteByMember({ teamId: 'bad-id', tmbId, tx: logTx })
-        );
-        await expectRejectsLogTx((logTx) =>
-          repo.removeAppsFromTeam({ teamId: 'bad-id', appIds: [], tx: logTx })
-        );
-        await expectRejectsLogTx((logTx) => repo.deleteByTeam({ teamId: 'bad-id', tx: logTx }));
-      }
-    });
   });
 });

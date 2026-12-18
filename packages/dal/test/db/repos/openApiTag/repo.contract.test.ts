@@ -13,9 +13,9 @@ import {
   MongoExplainStatsSchema,
   collectMongoWinningPlanStages,
   createContractBackends,
+  createMockOceanBaseKysely,
   createMongoTestHarness,
   isMongoIndexScanStage,
-  runPhase1AHybridVerification,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
@@ -30,8 +30,12 @@ import {
   OpenApiTagCollectionName,
   openApiTagMongoCollection
 } from '../../../../db/repos/openApiTag/mongo/schema';
+import {
+  OPEN_API_TAG_OCEANBASE_DDL,
+  OpenApiTagTableName
+} from '../../../../db/repos/openApiTag/oceanbase/table';
 
-describe('OpenApiTagRepository Phase 1A dialect, schema purity & contract backend guards', () => {
+describe('OpenApiTagRepository dialect, schema purity & OceanBase L0 SQL behavior', () => {
   afterEach(async () => {
     await closeDbRuntime();
   });
@@ -134,56 +138,177 @@ describe('OpenApiTagRepository Phase 1A dialect, schema purity & contract backen
     ).toBe(true);
   });
 
-  it('fails closed with DbConfigurationError under pure oceanbase dialect without fallbackMongo', () => {
+  it('declares native OceanBase DDL with generated sort_order, compiles Kysely queries, and fails closed on invalid runtime/session', async () => {
+    await closeDbRuntime();
+    expect(OPEN_API_TAG_OCEANBASE_DDL).toContain('CREATE TABLE IF NOT EXISTS `openapi_tags`');
+    expect(OPEN_API_TAG_OCEANBASE_DDL).toContain(
+      '`sort_order` DOUBLE GENERATED ALWAYS AS (COALESCE(`order`, 100)) STORED'
+    );
+    expect(OPEN_API_TAG_OCEANBASE_DDL).toContain(
+      'UNIQUE KEY `fg_oat_member_norm` (`team_id`, `tmb_id`, `normalized_name`)'
+    );
+    expect(OPEN_API_TAG_OCEANBASE_DDL).toContain(
+      'KEY `fg_oat_member_order` (`team_id`, `tmb_id`, `sort_order`, `create_time`, `_id`)'
+    );
+    expect(OPEN_API_TAG_OCEANBASE_DDL).toContain('DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;');
+
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    const id = createEntityId();
+    const corruptedId = createEntityId();
+    const now = new Date('2026-12-01T10:00:00.000Z');
+
+    const { db, queries } = createMockOceanBaseKysely((q) => {
+      if (q.sql.startsWith('insert into') && q.parameters[4] === 'dup norm') {
+        throw Object.assign(
+          new Error("Duplicate entry 'x' for key 'openapi_tags.fg_oat_member_norm'"),
+          { code: 'ER_DUP_ENTRY', errno: 1062 }
+        );
+      }
+      if (q.sql.includes('where `_id` = ?') && q.parameters[0] === corruptedId) {
+        return {
+          rows: [
+            {
+              _id: corruptedId,
+              team_id: teamId,
+              tmb_id: tmbId,
+              name: 'Corrupted',
+              normalized_name: 'corrupted',
+              type: 'custom',
+              order: 1,
+              create_time: now,
+              update_time: null
+            }
+          ]
+        };
+      }
+      if (q.sql.includes('order by `sort_order` asc')) {
+        return {
+          rows: [
+            {
+              _id: id,
+              team_id: teamId,
+              tmb_id: tmbId,
+              name: 'Legacy Null Order',
+              normalized_name: 'legacy null order',
+              type: 'legacy',
+              order: null,
+              create_time: now,
+              update_time: now
+            },
+            {
+              _id: corruptedId,
+              team_id: teamId,
+              tmb_id: tmbId,
+              name: 'Corrupted',
+              normalized_name: 'corrupted',
+              type: 'custom',
+              order: 1,
+              create_time: now,
+              update_time: null
+            }
+          ]
+        };
+      }
+      if (q.sql.startsWith('update `openapi_tags`')) {
+        return { rows: [], numAffectedRows: 1n, numChangedRows: 0n };
+      }
+      return { rows: [] };
+    });
+
     configureDbRuntime({
       dialect: 'oceanbase',
-      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt'
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => db
     });
 
     const repo = injectRepo(OpenApiTagRepoToken);
-    const id = createEntityId();
-    const teamId = createEntityId();
-    const tmbId = createEntityId();
+    const created = await repo.create({
+      data: {
+        _id: id.toUpperCase(),
+        teamId: teamId.toUpperCase(),
+        tmbId: tmbId.toUpperCase(),
+        name: 'VIP',
+        normalizedName: 'vip',
+        createTime: now,
+        updateTime: now
+      }
+    });
+    expect(created._id).toBe(id);
+    expect(created.teamId).toBe(teamId);
+    expect(queries[0]?.sql).toContain('insert into `openapi_tags`');
 
-    expect(() => repo.findByIdForMember({ id, teamId, tmbId })).toThrow(DbConfigurationError);
-    expect(() => repo.existsByNormalizedName({ teamId, tmbId, normalizedName: 'vip' })).toThrow(
-      /OpenApiTagRepository/
+    await expect(repo.findByIdForMember({ id: corruptedId, teamId, tmbId })).rejects.toBeInstanceOf(
+      DbRecordCorruptedError
     );
-    expect(() => repo.findFirstOrderByMember({ teamId, tmbId })).toThrow(DbConfigurationError);
-    expect(() => repo.findByMember({ teamId, tmbId })).toThrow(DbConfigurationError);
-    expect(() => repo.findByIdsForMember({ teamId, tmbId, tagIds: [id] })).toThrow(
-      DbConfigurationError
-    );
-    expect(() => repo.findExistingIdsForMember({ teamId, tmbId, tagIds: [id] })).toThrow(
-      DbConfigurationError
-    );
-    expect(() =>
-      repo.create({
-        data: { teamId, tmbId, name: 'VIP', normalizedName: 'vip' }
+
+    const list = await repo.findByMember({ teamId, tmbId });
+    expect(list).toHaveLength(1);
+    expect(list[0]?.order).toBe(DEFAULT_OPEN_API_TAG_ORDER);
+    expect(list[0]?.type).toBe('unknown');
+
+    expect(
+      await repo.updateByIdForMember({
+        id: id.toUpperCase(),
+        teamId,
+        tmbId,
+        data: { order: 100, updateTime: now }
       })
-    ).toThrow(DbConfigurationError);
-    expect(() => repo.updateByIdForMember({ id, teamId, tmbId, data: { order: 1 } })).toThrow(
-      DbConfigurationError
-    );
-    expect(() => repo.deleteByIdForMember({ id, teamId, tmbId })).toThrow(DbConfigurationError);
+    ).toEqual({ matchedCount: 1, modifiedCount: 0 });
+
+    await expect(
+      repo.create({
+        data: { teamId, tmbId, name: 'Dup', normalizedName: 'dup norm' }
+      })
+    ).rejects.toBeInstanceOf(DbUniqueConflictError);
+
+    // 非法 ID / 空数组短路路径在 line-1 仍必须拒绝跨方言或 log 数据源会话
+    const mongoSession = createManagedDbSession({
+      dialect: 'mongo',
+      datasource: 'main',
+      nativeTx: undefined
+    });
+    const logObSession = createManagedDbSession({
+      dialect: 'oceanbase',
+      datasource: 'log',
+      nativeTx: db
+    });
+    try {
+      await expect(
+        repo.findByIdForMember({ id: 'bad', teamId, tmbId, tx: mongoSession.session })
+      ).rejects.toThrow(DbConfigurationError);
+      await expect(
+        repo.findByIdsForMember({ teamId, tmbId, tagIds: [], tx: logObSession.session })
+      ).rejects.toThrow(DbConfigurationError);
+      await expect(
+        repo.deleteByIdForMember({ id: 'bad', teamId, tmbId, tx: logObSession.session })
+      ).rejects.toThrow(DbConfigurationError);
+    } finally {
+      mongoSession.dispose('aborted');
+      logObSession.dispose('aborted');
+    }
   });
 
-  it('registers only mongo backend in Phase 1A even when FASTGPT_TEST_REQUIRED_OCEANBASE=1', () => {
+  it('registers both mongo and oceanbase backends when FASTGPT_TEST_REQUIRED_OCEANBASE=1', () => {
     const backends = createContractBackends({
       mongoCollections: [openApiTagMongoCollection],
+      oceanBaseTables: [OpenApiTagTableName],
+      oceanBaseDdls: [OPEN_API_TAG_OCEANBASE_DDL],
       env: {
         FASTGPT_TEST_OCEANBASE_URI: 'mysql://root@127.0.0.1:2881/test',
         FASTGPT_TEST_REQUIRED_OCEANBASE: '1'
       }
     });
 
-    expect(backends.map((entry) => entry.name)).toEqual(['mongo']);
+    expect(backends.map((entry) => entry.name)).toEqual(['mongo', 'oceanbase']);
   });
 });
 
-describe('OpenApiTagRepository live contract (Phase 1A MongoDB)', () => {
+describe('OpenApiTagRepository dual-engine live contract (MongoDB + OceanBase/SeekDB)', () => {
   const backends = createContractBackends({
-    mongoCollections: [openApiTagMongoCollection]
+    mongoCollections: [openApiTagMongoCollection],
+    oceanBaseTables: [OpenApiTagTableName],
+    oceanBaseDdls: [OPEN_API_TAG_OCEANBASE_DDL]
   });
 
   for (const backend of backends) {
@@ -193,7 +318,7 @@ describe('OpenApiTagRepository live contract (Phase 1A MongoDB)', () => {
 
       beforeAll(async () => {
         ctx = await backend.setup();
-      });
+      }, 120_000);
 
       beforeEach(async () => {
         await ctx.clearAll();
@@ -201,7 +326,7 @@ describe('OpenApiTagRepository live contract (Phase 1A MongoDB)', () => {
 
       afterAll(async () => {
         await backend.teardown();
-      });
+      }, 120_000);
 
       it('supports full CRUD, normalizes EntityIds and Dates, sorts deterministically, and guards invalid IDs', async () => {
         const teamId = createEntityId();
@@ -424,74 +549,97 @@ describe('OpenApiTagRepository live contract (Phase 1A MongoDB)', () => {
         const normal10Id = createEntityId();
         const normal200Id = createEntityId();
 
-        await ctx.insertRawRow({
-          table: OpenApiTagCollectionName,
-          row: {
-            _id: new Types.ObjectId(nullOrderId),
-            teamId: new Types.ObjectId(teamId),
-            tmbId: new Types.ObjectId(tmbId),
-            name: 'Legacy Null Order',
-            normalizedName: 'legacy null order',
-            type: 'system',
-            order: null,
-            createTime: t2,
-            updateTime: t2
+        const insertTagRawRow = async (params: {
+          id: string;
+          tmb: string;
+          name: string;
+          normalizedName: string;
+          type: string;
+          order?: number | null;
+          createTime: Date | null;
+          updateTime: Date | null;
+        }) => {
+          if (ctx.dialect === 'mongo') {
+            await ctx.insertRawRow({
+              table: OpenApiTagCollectionName,
+              row: {
+                _id: new Types.ObjectId(params.id),
+                teamId: new Types.ObjectId(teamId),
+                tmbId: new Types.ObjectId(params.tmb),
+                name: params.name,
+                normalizedName: params.normalizedName,
+                type: params.type,
+                ...(params.order !== undefined ? { order: params.order } : {}),
+                createTime: params.createTime,
+                updateTime: params.updateTime
+              }
+            });
+            return;
           }
+          await ctx.insertRawRow({
+            table: OpenApiTagTableName,
+            row: {
+              _id: params.id,
+              team_id: teamId,
+              tmb_id: params.tmb,
+              name: params.name,
+              normalized_name: params.normalizedName,
+              type: params.type,
+              ...(params.order !== undefined ? { order: params.order } : {}),
+              create_time: params.createTime,
+              update_time: params.updateTime
+            }
+          });
+        };
+
+        await insertTagRawRow({
+          id: nullOrderId,
+          tmb: tmbId,
+          name: 'Legacy Null Order',
+          normalizedName: 'legacy null order',
+          type: 'system',
+          order: null,
+          createTime: t2,
+          updateTime: t2
         });
-        await ctx.insertRawRow({
-          table: OpenApiTagCollectionName,
-          row: {
-            _id: new Types.ObjectId(omittedOrderId),
-            teamId: new Types.ObjectId(teamId),
-            tmbId: new Types.ObjectId(tmbId),
-            name: 'Legacy Omitted Order',
-            normalizedName: 'legacy omitted order',
-            type: 'custom',
-            createTime: t3,
-            updateTime: t3
-          }
+        await insertTagRawRow({
+          id: omittedOrderId,
+          tmb: tmbId,
+          name: 'Legacy Omitted Order',
+          normalizedName: 'legacy omitted order',
+          type: 'custom',
+          createTime: t3,
+          updateTime: t3
         });
-        await ctx.insertRawRow({
-          table: OpenApiTagCollectionName,
-          row: {
-            _id: new Types.ObjectId(normal10Id),
-            teamId: new Types.ObjectId(teamId),
-            tmbId: new Types.ObjectId(tmbId),
-            name: 'Ordered 10',
-            normalizedName: 'ordered 10',
-            type: 'custom',
-            order: 10,
-            createTime: t4,
-            updateTime: t4
-          }
+        await insertTagRawRow({
+          id: normal10Id,
+          tmb: tmbId,
+          name: 'Ordered 10',
+          normalizedName: 'ordered 10',
+          type: 'custom',
+          order: 10,
+          createTime: t4,
+          updateTime: t4
         });
-        await ctx.insertRawRow({
-          table: OpenApiTagCollectionName,
-          row: {
-            _id: new Types.ObjectId(normal100EarlierId),
-            teamId: new Types.ObjectId(teamId),
-            tmbId: new Types.ObjectId(tmbId),
-            name: 'Ordered 100 Earlier',
-            normalizedName: 'ordered 100 earlier',
-            type: 'custom',
-            order: 100,
-            createTime: t1,
-            updateTime: t1
-          }
+        await insertTagRawRow({
+          id: normal100EarlierId,
+          tmb: tmbId,
+          name: 'Ordered 100 Earlier',
+          normalizedName: 'ordered 100 earlier',
+          type: 'custom',
+          order: 100,
+          createTime: t1,
+          updateTime: t1
         });
-        await ctx.insertRawRow({
-          table: OpenApiTagCollectionName,
-          row: {
-            _id: new Types.ObjectId(normal200Id),
-            teamId: new Types.ObjectId(teamId),
-            tmbId: new Types.ObjectId(tmbId),
-            name: 'Ordered 200',
-            normalizedName: 'ordered 200',
-            type: 'custom',
-            order: 200,
-            createTime: t1,
-            updateTime: t1
-          }
+        await insertTagRawRow({
+          id: normal200Id,
+          tmb: tmbId,
+          name: 'Ordered 200',
+          normalizedName: 'ordered 200',
+          type: 'custom',
+          order: 200,
+          createTime: t1,
+          updateTime: t1
         });
 
         expect((await repo.findByIdForMember({ id: nullOrderId, teamId, tmbId }))?.order).toBe(
@@ -528,33 +676,25 @@ describe('OpenApiTagRepository live contract (Phase 1A MongoDB)', () => {
         const tmb2Id = createEntityId();
         const nullOnlyId = createEntityId();
         const order200Id = createEntityId();
-        await ctx.insertRawRow({
-          table: OpenApiTagCollectionName,
-          row: {
-            _id: new Types.ObjectId(nullOnlyId),
-            teamId: new Types.ObjectId(teamId),
-            tmbId: new Types.ObjectId(tmb2Id),
-            name: 'Null Only',
-            normalizedName: 'null only',
-            type: 'system',
-            order: null,
-            createTime: t2,
-            updateTime: t2
-          }
+        await insertTagRawRow({
+          id: nullOnlyId,
+          tmb: tmb2Id,
+          name: 'Null Only',
+          normalizedName: 'null only',
+          type: 'system',
+          order: null,
+          createTime: t2,
+          updateTime: t2
         });
-        await ctx.insertRawRow({
-          table: OpenApiTagCollectionName,
-          row: {
-            _id: new Types.ObjectId(order200Id),
-            teamId: new Types.ObjectId(teamId),
-            tmbId: new Types.ObjectId(tmb2Id),
-            name: 'After Default',
-            normalizedName: 'after default',
-            type: 'custom',
-            order: 200,
-            createTime: t1,
-            updateTime: t1
-          }
+        await insertTagRawRow({
+          id: order200Id,
+          tmb: tmb2Id,
+          name: 'After Default',
+          normalizedName: 'after default',
+          type: 'custom',
+          order: 200,
+          createTime: t1,
+          updateTime: t1
         });
         expect(await repo.findFirstOrderByMember({ teamId, tmbId: tmb2Id })).toEqual({
           _id: nullOnlyId,
@@ -606,7 +746,9 @@ describe('OpenApiTagRepository live contract (Phase 1A MongoDB)', () => {
         expect(createCaught).toBeInstanceOf(DbUniqueConflictError);
         if (createCaught instanceof DbUniqueConflictError) {
           expect(createCaught.code).toBe('DB_UNIQUE_CONFLICT');
-          expect(createCaught.table).toBe(OpenApiTagCollectionName);
+          expect(createCaught.table).toBe(
+            ctx.dialect === 'mongo' ? OpenApiTagCollectionName : OpenApiTagTableName
+          );
         }
 
         // 1b. 主键 _id 重复冲突 -> DbUniqueConflictError
@@ -707,48 +849,93 @@ describe('OpenApiTagRepository live contract (Phase 1A MongoDB)', () => {
         const badOrderId = createEntityId();
         const unknownTypeTime = new Date('2026-12-01T08:00:00.000Z');
 
-        await ctx.insertRawRow({
-          table: OpenApiTagCollectionName,
-          row: {
-            _id: new Types.ObjectId(unknownTypeId),
-            teamId: new Types.ObjectId(teamId),
-            tmbId: new Types.ObjectId(tmbId),
-            name: 'Legacy Type',
-            normalizedName: 'legacy type',
-            type: 'legacy-unknown-type',
-            order: 1,
-            createTime: unknownTypeTime,
-            updateTime: unknownTypeTime
-          }
-        });
-        await ctx.insertRawRow({
-          table: OpenApiTagCollectionName,
-          row: {
-            _id: new Types.ObjectId(badDateId),
-            teamId: new Types.ObjectId(teamId),
-            tmbId: new Types.ObjectId(tmbId),
-            name: 'Bad Date',
-            normalizedName: 'bad date',
-            type: 'custom',
-            order: 2,
-            createTime: '2026-12-01T00:00:00.000Z',
-            updateTime: null
-          }
-        });
-        await ctx.insertRawRow({
-          table: OpenApiTagCollectionName,
-          row: {
-            _id: new Types.ObjectId(badOrderId),
-            teamId: new Types.ObjectId(teamId),
-            tmbId: new Types.ObjectId(tmbId),
-            name: 'Bad Order',
-            normalizedName: 'bad order',
-            type: 'custom',
-            order: 'not-a-number',
-            createTime: new Date(),
-            updateTime: new Date()
-          }
-        });
+        if (ctx.dialect === 'mongo') {
+          await ctx.insertRawRow({
+            table: OpenApiTagCollectionName,
+            row: {
+              _id: new Types.ObjectId(unknownTypeId),
+              teamId: new Types.ObjectId(teamId),
+              tmbId: new Types.ObjectId(tmbId),
+              name: 'Legacy Type',
+              normalizedName: 'legacy type',
+              type: 'legacy-unknown-type',
+              order: 1,
+              createTime: unknownTypeTime,
+              updateTime: unknownTypeTime
+            }
+          });
+          await ctx.insertRawRow({
+            table: OpenApiTagCollectionName,
+            row: {
+              _id: new Types.ObjectId(badDateId),
+              teamId: new Types.ObjectId(teamId),
+              tmbId: new Types.ObjectId(tmbId),
+              name: 'Bad Date',
+              normalizedName: 'bad date',
+              type: 'custom',
+              order: 2,
+              createTime: '2026-12-01T00:00:00.000Z',
+              updateTime: null
+            }
+          });
+          await ctx.insertRawRow({
+            table: OpenApiTagCollectionName,
+            row: {
+              _id: new Types.ObjectId(badOrderId),
+              teamId: new Types.ObjectId(teamId),
+              tmbId: new Types.ObjectId(tmbId),
+              name: 'Bad Order',
+              normalizedName: 'bad order',
+              type: 'custom',
+              order: 'not-a-number',
+              createTime: new Date(),
+              updateTime: new Date()
+            }
+          });
+        } else {
+          await ctx.insertRawRow({
+            table: OpenApiTagTableName,
+            row: {
+              _id: unknownTypeId,
+              team_id: teamId,
+              tmb_id: tmbId,
+              name: 'Legacy Type',
+              normalized_name: 'legacy type',
+              type: 'legacy-unknown-type',
+              order: 1,
+              create_time: unknownTypeTime,
+              update_time: unknownTypeTime
+            }
+          });
+          await ctx.insertRawRow({
+            table: OpenApiTagTableName,
+            row: {
+              _id: badDateId,
+              team_id: teamId,
+              tmb_id: tmbId,
+              name: 'Bad Date',
+              normalized_name: 'bad date',
+              type: 'custom',
+              order: 2,
+              create_time: null,
+              update_time: null
+            }
+          });
+          await ctx.insertRawRow({
+            table: OpenApiTagTableName,
+            row: {
+              _id: badOrderId,
+              team_id: teamId,
+              tmb_id: tmbId,
+              name: 'Corrupted Update Time',
+              normalized_name: 'corrupted update time',
+              type: 'custom',
+              order: 3,
+              create_time: unknownTypeTime,
+              update_time: null
+            }
+          });
+        }
 
         const expectedUnknownTag = {
           _id: unknownTypeId,
@@ -882,7 +1069,7 @@ describe('OpenApiTagRepository live contract (Phase 1A MongoDB)', () => {
   }
 });
 
-describe('OpenApiTagRepository MongoDB upgrade index sync, query plans & hybrid OceanBase mode', () => {
+describe('OpenApiTagRepository MongoDB upgrade index sync, query plans & bridged ClientSession', () => {
   afterEach(async () => {
     await closeDbRuntime();
   });
@@ -1179,181 +1366,5 @@ describe('OpenApiTagRepository MongoDB upgrade index sync, query plans & hybrid 
     } finally {
       await harness.close();
     }
-  });
-
-  it('routes OpenApiTagRepoToken to fallbackMongo in hybrid OceanBase mode, runs mongo tx, and rejects oceanbase tx', async () => {
-    await runPhase1AHybridVerification({
-      collections: [openApiTagMongoCollection],
-      verify: async ({ getOceanBaseTxCalls, assertRejectsOceanBaseTx }) => {
-        const repo = injectRepo(OpenApiTagRepoToken);
-        const teamId = createEntityId();
-        const tmbId = createEntityId();
-
-        // 1. 混合模式下显式 { dialect: 'mongo' } 事务提交与回滚正常执行，且不会触发 OceanBase runner
-        const committed = await runInTransaction(
-          async (mongoTx) =>
-            repo.create({
-              data: {
-                teamId,
-                tmbId,
-                name: 'Hybrid Mongo Tx',
-                normalizedName: 'hybrid mongo tx'
-              },
-              tx: mongoTx
-            }),
-          { dialect: 'mongo' }
-        );
-        expect(getOceanBaseTxCalls()).toBe(0);
-        expect(await repo.findByIdForMember({ id: committed._id, teamId, tmbId })).toEqual(
-          committed
-        );
-
-        await expect(
-          runInTransaction(
-            async (mongoTx) => {
-              await repo.create({
-                data: {
-                  teamId,
-                  tmbId,
-                  name: 'Hybrid Mongo Rollback',
-                  normalizedName: 'hybrid mongo rollback'
-                },
-                tx: mongoTx
-              });
-              throw new Error('simulated hybrid mongo abort');
-            },
-            { dialect: 'mongo' }
-          )
-        ).rejects.toThrow('simulated hybrid mongo abort');
-        expect(getOceanBaseTxCalls()).toBe(0);
-        expect(
-          await repo.existsByNormalizedName({
-            teamId,
-            tmbId,
-            normalizedName: 'hybrid mongo rollback'
-          })
-        ).toBe(false);
-
-        // 2. 混合模式下默认主事务走 oceanbase：真实 runInTransaction(obTx) 传入全部 9 个仓储方法（含非法 ID / 空数组早退分支）均必须 fail-closed
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.create({
-            data: {
-              teamId,
-              tmbId,
-              name: 'Should Reject OB Tx',
-              normalizedName: 'should reject ob tx'
-            },
-            tx: obTx
-          })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.findByIdForMember({ id: committed._id, teamId, tmbId, tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.findByIdForMember({ id: 'bad-id', teamId, tmbId, tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.existsByNormalizedName({
-            teamId,
-            tmbId,
-            normalizedName: 'hybrid mongo tx',
-            tx: obTx
-          })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.existsByNormalizedName({
-            teamId: 'bad-team',
-            tmbId,
-            normalizedName: 'x',
-            tx: obTx
-          })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.findFirstOrderByMember({ teamId, tmbId, tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.findFirstOrderByMember({ teamId: 'bad-team', tmbId, tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) => repo.findByMember({ teamId, tmbId, tx: obTx }));
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.findByMember({ teamId: 'bad-team', tmbId, tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.findByIdsForMember({ teamId, tmbId, tagIds: [committed._id], tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.findByIdsForMember({ teamId, tmbId, tagIds: [], tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.findExistingIdsForMember({ teamId, tmbId, tagIds: [committed._id], tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.findExistingIdsForMember({ teamId, tmbId, tagIds: [], tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.updateByIdForMember({
-            id: committed._id,
-            teamId,
-            tmbId,
-            data: { order: 1 },
-            tx: obTx
-          })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.updateByIdForMember({
-            id: 'bad-id',
-            teamId,
-            tmbId,
-            data: { order: 1 },
-            tx: obTx
-          })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.deleteByIdForMember({ id: committed._id, teamId, tmbId, tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.deleteByIdForMember({ id: 'bad-id', teamId, tmbId, tx: obTx })
-        );
-
-        // 3. 真实 log 数据源事务传入 main 集合仓储（含早退路径）同样必须 fail-closed
-        const expectRejectsLogTx = async (
-          fn: (logTx: Parameters<Parameters<typeof runInTransaction>[0]>[0]) => Promise<unknown>
-        ) => {
-          await expect(
-            runInTransaction(fn, { dialect: 'mongo', datasource: 'log' })
-          ).rejects.toThrow(/datasource mismatch/i);
-        };
-
-        await expectRejectsLogTx((logTx) =>
-          repo.create({
-            data: {
-              teamId,
-              tmbId,
-              name: 'Should Reject Log Tx',
-              normalizedName: 'should reject log tx'
-            },
-            tx: logTx
-          })
-        );
-        await expectRejectsLogTx((logTx) =>
-          repo.findByIdForMember({ id: 'bad-id', teamId, tmbId, tx: logTx })
-        );
-        await expectRejectsLogTx((logTx) =>
-          repo.findByIdsForMember({ teamId, tmbId, tagIds: [], tx: logTx })
-        );
-        await expectRejectsLogTx((logTx) =>
-          repo.updateByIdForMember({
-            id: 'bad-id',
-            teamId,
-            tmbId,
-            data: { order: 1 },
-            tx: logTx
-          })
-        );
-        await expectRejectsLogTx((logTx) =>
-          repo.deleteByIdForMember({ id: 'bad-id', teamId, tmbId, tx: logTx })
-        );
-      }
-    });
   });
 });
