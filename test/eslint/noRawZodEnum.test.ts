@@ -4,7 +4,6 @@ import { ESLint } from 'eslint';
 import { describe, expect, it } from 'vitest';
 import lintStagedConfig from '../../lint-staged.config.mjs';
 import { filterLintResultsByChangedLines } from '../../scripts/eslint/diff.mjs';
-import { legacyZodEnumFiles } from '../../scripts/eslint/zodEnumBaseline.mjs';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '../..');
 const eslint = new ESLint({ cwd: REPO_ROOT });
@@ -104,10 +103,6 @@ describe('fastgpt/no-raw-zod-enum ESLint gate', () => {
     ]);
     expect(newApiMessages.every((m) => m.severity === 2)).toBe(true);
 
-    expect(legacyZodEnumFiles.filter((file) => file.startsWith('projects/marketplace/'))).toEqual(
-      []
-    );
-    expect(legacyZodEnumFiles.filter((file) => file.startsWith('cli/'))).toEqual([]);
     for (const migratedFile of [
       'projects/marketplace/src/env.ts',
       'projects/marketplace/src/global/admin/type.ts'
@@ -156,8 +151,10 @@ describe('fastgpt/no-raw-zod-enum ESLint gate', () => {
     }
   });
 
-  it('enforces error across cleared main baseline while keeping pro warn and chat-source-semantics error', async () => {
-    expect(legacyZodEnumFiles).toEqual([]);
+  it('enforces error across cleared main files and all pro workspaces while preserving chat-source-semantics error and test exemptions', async () => {
+    expect(fs.existsSync(path.resolve(REPO_ROOT, 'scripts/eslint/zodEnumBaseline.mjs'))).toBe(
+      false
+    );
 
     const messages = await lintText(
       [
@@ -177,13 +174,25 @@ describe('fastgpt/no-raw-zod-enum ESLint gate', () => {
     expect(chatSourceHits).toHaveLength(1);
     expect(chatSourceHits[0].severity).toBe(2);
 
-    const proHits = (
+    for (const proFile of [
+      'pro/admin/src/demo.ts',
+      'pro/browser-sandbox/src/demo.ts',
+      'pro/license-server/src/demo.ts',
+      'pro/volume-manager/src/demo.ts'
+    ]) {
+      const proHits = (
+        await lintText("import z from 'zod';\nexport const s = z.enum(['a', 'b']);\n", proFile)
+      ).filter((m) => m.ruleId === 'fastgpt/no-raw-zod-enum');
+      expect(proHits).toHaveLength(1);
+      expect(proHits[0].severity).toBe(2);
+    }
+
+    const proTestHits = (
       await lintText(
         "import z from 'zod';\nexport const s = z.enum(['a', 'b']);\n",
-        'pro/admin/src/demo.ts'
+        'pro/admin/test/demo.test.ts'
       )
     ).filter((m) => m.ruleId === 'fastgpt/no-raw-zod-enum');
-    expect(proHits).toHaveLength(1);
-    expect(proHits[0].severity).toBe(1);
+    expect(proTestHits).toHaveLength(0);
   });
 });
