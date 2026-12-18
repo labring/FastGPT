@@ -48,6 +48,12 @@ export type ChatMongoDoc = {
   searchKey?: string;
   deleteTime?: Date | null;
   hasBeenRead?: boolean;
+  /** 当前活跃或最近一次收口的工作流运行 ID（多代次 CAS 高水位，终态保留不抹除，零存量回填）。 */
+  genRunId?: string;
+  /** 当前活跃或最近一次收口的工作流运行代次（0=preChatRound 已预锚定，>=1=Worker 已认领）。 */
+  genEpoch?: number;
+  /** 当前 `genRunId` 轮次是否已终态收口（终态置 true 防止同轮旧僵尸代次复活）。 */
+  genFinalized?: boolean;
   /** @deprecated */
   userId?: Types.ObjectId;
 };
@@ -171,6 +177,9 @@ const ChatMongoSchema = new Schema<ChatMongoDoc>(
       type: Boolean,
       default: false
     },
+    genRunId: String,
+    genEpoch: Number,
+    genFinalized: Boolean,
     /** @deprecated */
     userId: Schema.Types.ObjectId
   },

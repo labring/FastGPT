@@ -23,6 +23,8 @@ export type UsageItemMongoDoc = {
   count?: number;
   modelId?: string;
   model?: string;
+  /** 可选：工作流节点级计费幂等去重键；仅写入时赋值，存量 99% 文档缺失该字段。 */
+  dedupeKey?: string;
 };
 
 const UsageItemMongoSchema = new Schema<UsageItemMongoDoc>(
@@ -63,7 +65,8 @@ const UsageItemMongoSchema = new Schema<UsageItemMongoDoc>(
       type: String
     },
     /** @deprecated 历史 usage 保留 model，不进行批量回填。 */
-    model: String
+    model: String,
+    dedupeKey: String
   },
   {
     versionKey: false
@@ -79,6 +82,15 @@ export const usageItemMongoCollection = defineMongoCollection<UsageItemMongoDoc>
     {
       key: { time: 1 },
       options: { expireAfterSeconds: USAGE_ITEM_TTL_SECONDS }
+    },
+    // 局部唯一索引仅索引携带 string 类型 dedupeKey 的新明细，与 99% 存量无 dedupeKey 文档完全兼容。
+    {
+      key: { dedupeKey: 1 },
+      options: {
+        name: 'fg_usage_item_dedupe_u',
+        unique: true,
+        partialFilterExpression: { dedupeKey: { $type: 'string' } }
+      }
     }
   ]
 });

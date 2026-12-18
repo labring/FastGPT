@@ -4,6 +4,7 @@ import {
   workflowRealtimeMQService,
   type WorkflowRealtimeMQService
 } from '@fastgpt/dal/redis/bullmq/services/workflowRealtime';
+import { workflowRunGateStore } from '@fastgpt/dal/redis/workflow/runGate';
 import {
   assertWorkflowRunInputSizeWithinLimit,
   workflowRunPayloadStore,
@@ -90,7 +91,10 @@ export type WorkflowRunTransport = {
   /** 探测无租约（如无持久化 v1）任务在底层调度器中是否仍存活；探测异常原样上抛供调用方下轮重试。 */
   isRunAlive: (params: { runId: string; epoch: number }) => Promise<boolean>;
   subscribeStream: (options: WorkflowStreamSubscribeOptions) => Promise<WorkflowStreamSubscription>;
-  getResult: (runId: string) => Promise<WorkflowRunResultPayload | undefined>;
+  getResult: (
+    runId: string,
+    expectedEpoch?: number
+  ) => Promise<WorkflowRunResultPayload | undefined>;
   deleteInput: (runId: string) => Promise<boolean>;
 };
 
@@ -194,16 +198,24 @@ export class BullMQWorkflowRunTransport implements WorkflowRunTransport {
     return this.mqService.removePendingJob(params);
   }
 
-  isRunAlive(params: { runId: string; epoch: number }): Promise<boolean> {
-    return this.mqService.isJobAlive(params);
+  async isRunAlive(params: { runId: string; epoch: number }): Promise<boolean> {
+    if (await this.mqService.isJobAlive(params)) return true;
+    const gate = await workflowRunGateStore.getGate(params.runId).catch(() => undefined);
+    if (gate && gate.epoch > params.epoch) {
+      return this.mqService.isJobAlive({ runId: params.runId, epoch: gate.epoch });
+    }
+    if (gate?.handoffRequested) {
+      return this.mqService.isJobAlive({ runId: params.runId, epoch: gate.epoch + 1 });
+    }
+    return false;
   }
 
   subscribeStream(options: WorkflowStreamSubscribeOptions): Promise<WorkflowStreamSubscription> {
     return this.getMux().subscribe(options);
   }
 
-  getResult(runId: string): Promise<WorkflowRunResultPayload | undefined> {
-    return this.payloadStore.getResult(runId);
+  getResult(runId: string, expectedEpoch?: number): Promise<WorkflowRunResultPayload | undefined> {
+    return this.payloadStore.getResult(runId, expectedEpoch);
   }
 
   deleteInput(runId: string): Promise<boolean> {
@@ -545,6 +557,7 @@ export const startLocalFallbackWorkflowRun = ({
     }
   };
 
+  let terminalReceived = false;
   const writer = new WorkflowStreamWriter({
     runId: localInput.runId,
     epoch: localInput.epoch,
@@ -553,6 +566,9 @@ export const startLocalFallbackWorkflowRun = ({
     throttleTier2IntervalMs: 0,
     hardCapBytes: Number.POSITIVE_INFINITY,
     onLocalFrame: ({ seq, kind, payload }) => {
+      if (kind === 'terminal') {
+        terminalReceived = true;
+      }
       if (httpDetached || (!stream && kind === 'sse')) return;
       if (kind === 'terminal') {
         terminalResult = localResult;
@@ -606,6 +622,15 @@ export const startLocalFallbackWorkflowRun = ({
             error: { message: error instanceof Error ? error.message : String(error) }
           });
         } finally {
+          // 防止 executor 提前 return 且未写 terminal 帧时导致 httpDeferred 永久悬空死锁。
+          if (!terminalReceived && !httpDetached) {
+            await writer
+              .finish({
+                status: 'error',
+                error: { message: 'Workflow local executor exited without emitting terminal frame' }
+              })
+              .catch(() => undefined);
+          }
           writer.dispose();
           await Promise.resolve(releaseLocalLease?.()).catch(() => undefined);
           localResult = undefined;
@@ -757,12 +782,25 @@ export class LoopbackWorkflowRunTransport implements WorkflowRunTransport {
             const parsed = WorkflowRunResultPayloadSchema.parse(JSON.parse(JSON.stringify(result)));
             this.results.set(parsed.runId, parsed);
           }
-        }).catch((error) => {
-          void writer.finish({
-            status: 'error',
-            error: { message: error instanceof Error ? error.message : String(error) }
-          });
-        });
+        })
+          .then(
+            () => {
+              if (!state.finished) {
+                return writer.finish({
+                  status: 'error',
+                  error: {
+                    message: 'Workflow loopback executor exited without emitting terminal frame'
+                  }
+                });
+              }
+            },
+            (error) =>
+              writer.finish({
+                status: 'error',
+                error: { message: error instanceof Error ? error.message : String(error) }
+              })
+          )
+          .catch(() => undefined);
       })
     );
   }
@@ -824,7 +862,8 @@ export class LoopbackWorkflowRunTransport implements WorkflowRunTransport {
           this.runs.delete(key);
           this.results.delete(state.runId);
         }
-      }
+      },
+      getEpoch: () => options.epoch
     };
     options.onSubscription?.(handle);
     if (state) {
@@ -837,8 +876,14 @@ export class LoopbackWorkflowRunTransport implements WorkflowRunTransport {
     return handle;
   }
 
-  async getResult(runId: string): Promise<WorkflowRunResultPayload | undefined> {
-    return this.results.get(runId);
+  async getResult(
+    runId: string,
+    expectedEpoch?: number
+  ): Promise<WorkflowRunResultPayload | undefined> {
+    const result = this.results.get(runId);
+    if (!result) return undefined;
+    if (expectedEpoch !== undefined && result.epoch !== expectedEpoch) return undefined;
+    return result;
   }
 
   async deleteInput(runId: string): Promise<boolean> {

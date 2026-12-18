@@ -2,6 +2,7 @@ import { bullMQ, type BullMQBinding } from '../binding';
 import { QueueNames } from '../names';
 import {
   WORKFLOW_ENQUEUE_DEDUPLICATION_TTL_MS,
+  workflowLegacyWorkerOptions,
   workflowQueueOptions,
   workflowWorkerOptions
 } from '../options';
@@ -107,23 +108,39 @@ export type WorkflowRealtimeMQBinding = {
 export class WorkflowRealtimeMQService {
   constructor(private readonly binding: WorkflowRealtimeMQBinding = bullMQ) {}
 
-  /** 获取在线实时工作流队列（`attempts: 1`，严禁静默重放非幂等对话工作流）。 */
+  /** 获取阶段二在线实时工作流队列（`workflowRealtimeV2`，与旧版 `workflowRealtime` 物理隔离防旧消费者误接交接/stall 任务）。 */
   getQueue(): WorkflowRealtimeQueueClient {
     return this.binding.getQueue<WorkflowRealtimeJobData>(
-      QueueNames.workflowRealtime,
+      QueueNames.workflowRealtimeV2,
       workflowQueueOptions
     );
   }
 
   /**
-   * 创建在线实时工作流 Worker（默认并发 50、`maxStalledCount: 0`、`lockDuration: 120_000`）。
+   * 创建阶段二在线实时工作流 Worker（`workflowRealtimeV2`，默认并发 50、`maxStalledCount: 1`、`lockDuration: 30_000`）。
    */
   getWorker(
     processor: Processor<WorkflowRealtimeJobData>,
     opts?: Omit<WorkerOptions, 'connection'>
   ): Worker<WorkflowRealtimeJobData> {
+    return this.binding.getWorker<WorkflowRealtimeJobData>(
+      QueueNames.workflowRealtimeV2,
+      processor,
+      {
+        ...workflowWorkerOptions,
+        ...opts,
+        concurrency: opts?.concurrency ?? WORKFLOW_REALTIME_DEFAULT_CONCURRENCY
+      }
+    );
+  }
+
+  /** 滚动升级期排空旧版 `workflowRealtime` 队列的兼容 Worker（严格 `maxStalledCount: 0`）。 */
+  getLegacyDrainWorker(
+    processor: Processor<WorkflowRealtimeJobData>,
+    opts?: Omit<WorkerOptions, 'connection'>
+  ): Worker<WorkflowRealtimeJobData> {
     return this.binding.getWorker<WorkflowRealtimeJobData>(QueueNames.workflowRealtime, processor, {
-      ...workflowWorkerOptions,
+      ...workflowLegacyWorkerOptions,
       ...opts,
       concurrency: opts?.concurrency ?? WORKFLOW_REALTIME_DEFAULT_CONCURRENCY
     });

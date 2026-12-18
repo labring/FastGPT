@@ -10,6 +10,7 @@ import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { UsageItemTypeEnum, UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import {
+  buildUsageItemDedupeKey,
   buildUsageItemIncrementInput,
   createEvaluationUsage,
   pushChatItemUsage
@@ -174,6 +175,49 @@ describe('pushChatItemUsage', () => {
           cacheReadTokens: 20,
           cacheCreationTokens: 10,
           pages: undefined
+        }
+      ]
+    });
+  });
+
+  it('builds deterministic node-level dedupeKey and forwards it through pushChatItemUsage', async () => {
+    const dedupeKey = buildUsageItemDedupeKey({
+      runId: 'run-42',
+      epoch: 1,
+      scopePath: 'root/loop:iter:0',
+      nodeId: 'node-search',
+      activationIdx: 0,
+      itemIdx: 2
+    });
+    expect(dedupeKey).toBe('run-42:1:root/loop:iter:0:node-search:0:2');
+
+    await pushChatItemUsage({
+      teamId: 'team_1',
+      usageId: 'usage_3',
+      nodeUsages: [
+        {
+          moduleName: 'Dataset search',
+          totalPoints: 4.5,
+          dedupeKey
+        }
+      ]
+    });
+
+    expect(submitUsage).toHaveBeenCalledWith({
+      teamId: 'team_1',
+      usageId: 'usage_3',
+      detailMode: 'append',
+      items: [
+        {
+          moduleName: 'Dataset search',
+          amount: 4.5,
+          modelId: undefined,
+          inputTokens: undefined,
+          outputTokens: undefined,
+          cacheReadTokens: undefined,
+          cacheCreationTokens: undefined,
+          pages: undefined,
+          dedupeKey
         }
       ]
     });

@@ -369,6 +369,16 @@ describe('ChatRepository Phase 1A purity, schema & OceanBase guards', () => {
             }
           }),
         () =>
+          repo.claimGenerationEpoch({
+            data: {
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: createEntityId(),
+              chatId: 'c1',
+              genRunId: 'run-1',
+              genEpoch: 1
+            }
+          }),
+        () =>
           repo.finalizeRound({
             data: {
               sourceType: ChatSourceTypeEnum.app,
@@ -1240,6 +1250,20 @@ describe('ChatRepository live contract (Phase 1A MongoDB)', () => {
         expect(pointLookupPlan.explain.hasCollscan).toBe(false);
         expect(pointLookupPlan.explain.usesIndex('sourceType_1_appId_1_chatId_1')).toBe(true);
 
+        const genStatePlan = await captureAndExplainMongoQuery({
+          model,
+          method: 'findOne',
+          run: () =>
+            repo.findGenerationStateBySourceChatId({
+              sourceType: ChatSourceTypeEnum.workflowBuilder,
+              sourceId: appId,
+              chatId: 'missing'
+            })
+        });
+        expect(genStatePlan.explain.hasCollscan).toBe(false);
+        expect(genStatePlan.explain.hasSort).toBe(false);
+        expect(genStatePlan.explain.usesIndex('sourceType_1_appId_1_chatId_1')).toBe(true);
+
         const expiredPlan = await captureAndExplainMongoQuery({
           model,
           method: 'find',
@@ -1248,6 +1272,345 @@ describe('ChatRepository live contract (Phase 1A MongoDB)', () => {
         expect(expiredPlan.explain.hasCollscan).toBe(false);
         expect(expiredPlan.explain.hasSort).toBe(false);
         expect(expiredPlan.explain.usesIndex('fg_chats_retention_cursor')).toBe(true);
+      });
+
+      it('enforces multi-epoch generation CAS on claimGenerationEpoch, finalizeRound, updateInteractiveRound, and markRoundFailed', async () => {
+        const now = await getCurrentMongoServerTime(chatMongoCollection);
+        const teamId = createEntityId();
+        const tmbId = createEntityId();
+        const sourceId = createEntityId();
+        const chatId = 'epoch-cas-chat';
+
+        await repo.createPublishSourceChat({
+          data: {
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId,
+            chatId,
+            teamId,
+            tmbId,
+            publishSource: { type: ChatSourceEnum.online },
+            source: ChatSourceEnum.online,
+            genRunId: 'run-1',
+            now
+          }
+        });
+
+        const model = getDbRuntime().bindMongoModel<ChatMongoDoc, Model<ChatMongoDoc>>(
+          chatMongoCollection
+        );
+
+        // 1. preChatRound 预锚定 run-1（genEpoch=0, genFinalized=false）后原子认领 epoch 1；重复认领同代次必须拒绝
+        await expect(
+          repo.claimGenerationEpoch({
+            data: {
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId,
+              chatId,
+              genRunId: 'run-1',
+              genEpoch: 1
+            }
+          })
+        ).resolves.toBe(true);
+        await expect(
+          repo.claimGenerationEpoch({
+            data: {
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId,
+              chatId,
+              genRunId: 'run-1',
+              genEpoch: 1
+            }
+          })
+        ).resolves.toBe(false);
+
+        // 2. 同 run-1 单调推进至 epoch 2；旧 epoch 1 无法倒退认领也无法提交终态/失败
+        await expect(
+          repo.claimGenerationEpoch({
+            data: {
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId,
+              chatId,
+              genRunId: 'run-1',
+              genEpoch: 2
+            }
+          })
+        ).resolves.toBe(true);
+        await expect(
+          repo.claimGenerationEpoch({
+            data: {
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId,
+              chatId,
+              genRunId: 'run-1',
+              genEpoch: 1
+            }
+          })
+        ).resolves.toBe(false);
+
+        await expect(
+          repo.finalizeRound({
+            data: {
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId,
+              chatId,
+              teamId,
+              tmbId,
+              variables: { stale: true },
+              metadata: { originIp: '1.1.1.1' },
+              updateTime: now,
+              llmInputTokensDelta: 100,
+              llmOutputTokensDelta: 50,
+              errorCountDelta: 0,
+              generationGuard: { genRunId: 'run-1', genEpoch: 1 }
+            }
+          })
+        ).resolves.toBe(false);
+        await expect(
+          repo.updateInteractiveRound({
+            data: {
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId,
+              chatId,
+              variables: { staleInteractive: true },
+              updateTime: now,
+              llmInputTokensDelta: 10,
+              llmOutputTokensDelta: 10,
+              errorCountDelta: 0,
+              generationGuard: { genRunId: 'run-1', genEpoch: 1 }
+            }
+          })
+        ).resolves.toBe(false);
+        await expect(
+          repo.markRoundFailed({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId,
+            chatId,
+            updateTime: now,
+            generationGuard: { genRunId: 'run-1', genEpoch: 1 },
+            metadataPatch: { terminationStatus: 'interrupted' }
+          })
+        ).resolves.toBe(false);
+
+        const afterStale = await model.collection.findOne({ chatId });
+        expect(afterStale?.genRunId).toBe('run-1');
+        expect(afterStale?.genEpoch).toBe(2);
+        expect(afterStale?.variables).toBeUndefined();
+
+        // 3. 活跃 epoch 2 命中 CAS 并清空 genRunId/genEpoch；重复提交返回 false
+        await expect(
+          repo.finalizeRound({
+            data: {
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId,
+              chatId,
+              teamId,
+              tmbId,
+              variables: { winner: 'epoch-2' },
+              metadata: { originIp: '2.2.2.2' },
+              updateTime: now,
+              llmInputTokensDelta: 20,
+              llmOutputTokensDelta: 30,
+              errorCountDelta: 0,
+              generationGuard: { genRunId: 'run-1', genEpoch: 2 }
+            }
+          })
+        ).resolves.toBe(true);
+        await expect(
+          repo.finalizeRound({
+            data: {
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId,
+              chatId,
+              teamId,
+              tmbId,
+              variables: { duplicate: true },
+              metadata: { originIp: '3.3.3.3' },
+              updateTime: now,
+              llmInputTokensDelta: 99,
+              llmOutputTokensDelta: 99,
+              errorCountDelta: 0,
+              generationGuard: { genRunId: 'run-1', genEpoch: 2 }
+            }
+          })
+        ).resolves.toBe(false);
+
+        const afterCommit = await model.collection.findOne({ chatId });
+        // 终态保留 { genRunId, genEpoch } 高水位并置 genFinalized=true，严禁 $unset 导致同轮僵尸 epoch 1 复活
+        expect(afterCommit?.genRunId).toBe('run-1');
+        expect(afterCommit?.genEpoch).toBe(2);
+        expect(afterCommit?.genFinalized).toBe(true);
+        expect(afterCommit?.variables).toEqual({ winner: 'epoch-2' });
+        expect(afterCommit?.summary).toEqual({ llmInputTokens: 20, llmOutputTokens: 30 });
+
+        await expect(
+          repo.claimGenerationEpoch({
+            data: {
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId,
+              chatId,
+              genRunId: 'run-1',
+              genEpoch: 1
+            }
+          })
+        ).resolves.toBe(false);
+
+        // 4. 跨轮隔离：仅由 preChatRound（compareAndSetPublishSource 写入新 genRunId）合法交接下一轮；
+        //    迟到的旧轮次无法通过无序 $ne 劫持正在运行的 run-next
+        const guardSnap = await repo.findPublishSourceGuardBySourceChatId({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId,
+          chatId
+        });
+        expect(guardSnap?._id).toBeTruthy();
+        await expect(
+          repo.compareAndSetPublishSource({
+            data: {
+              id: guardSnap!._id,
+              teamId,
+              guardMode: 'none',
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId,
+              chatId,
+              tmbId,
+              publishSource: { type: ChatSourceEnum.online },
+              source: ChatSourceEnum.online,
+              genRunId: 'run-next',
+              now
+            }
+          })
+        ).resolves.toBe(true);
+        await expect(
+          repo.claimGenerationEpoch({
+            data: {
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId,
+              chatId,
+              genRunId: 'run-stale-old',
+              genEpoch: 1
+            }
+          })
+        ).resolves.toBe(false);
+        await expect(
+          repo.claimGenerationEpoch({
+            data: {
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId,
+              chatId,
+              genRunId: 'run-next',
+              genEpoch: 1
+            }
+          })
+        ).resolves.toBe(true);
+
+        // 5. markRoundFailed 支持 metadataPatch 并保留高水位置 genFinalized=true；fenceRunId 可阻断后续复活
+        await expect(
+          repo.markRoundFailed({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId,
+            chatId,
+            updateTime: now,
+            generationGuard: { genRunId: 'run-next', genEpoch: 1 },
+            metadataPatch: {
+              terminationStatus: 'interrupted',
+              terminationReason: 'stall'
+            }
+          })
+        ).resolves.toBe(true);
+        const afterFail = await model.collection.findOne({ chatId });
+        expect(afterFail?.genRunId).toBe('run-next');
+        expect(afterFail?.genEpoch).toBe(1);
+        expect(afterFail?.genFinalized).toBe(true);
+        expect(afterFail?.metadata).toMatchObject({
+          originIp: '2.2.2.2',
+          terminationStatus: 'interrupted',
+          terminationReason: 'stall'
+        });
+
+        // 6. 滚动混跑兼容：即使前一轮由旧版 Worker（未置 genFinalized=true）结束，
+        //    持活跃 Redis 租约的 Old API -> New Worker（allowUnarmedEpoch1=true）仍可合法接管新轮次，
+        //    同时对同 runId 复活仍保持严格拒绝；无 guard 收口亦无条件置 genFinalized=true
+        await model.collection.updateOne(
+          { chatId },
+          { $set: { genRunId: 'run-old-worker', genEpoch: 0, genFinalized: false } }
+        );
+        await expect(
+          repo.claimGenerationEpoch({
+            data: {
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId,
+              chatId,
+              genRunId: 'run-old-api-next',
+              genEpoch: 1,
+              allowUnarmedEpoch1: true
+            }
+          })
+        ).resolves.toBe(true);
+        await expect(
+          repo.claimGenerationEpoch({
+            data: {
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId,
+              chatId,
+              genRunId: 'run-old-api-next',
+              genEpoch: 1,
+              allowUnarmedEpoch1: true
+            }
+          })
+        ).resolves.toBe(false);
+        await expect(
+          repo.markRoundFailed({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId,
+            chatId,
+            updateTime: now
+          })
+        ).resolves.toBe(true);
+        await expect(
+          repo.findGenerationStateBySourceChatId({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId,
+            chatId
+          })
+        ).resolves.toEqual({ genRunId: 'run-old-api-next', genEpoch: 1, genFinalized: true });
+        const readGenState = (override?: Partial<{ sourceId: string; chatId: string }>) =>
+          repo.findGenerationStateBySourceChatId({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: override?.sourceId ?? sourceId,
+            chatId: override?.chatId ?? chatId
+          });
+        await expect(readGenState({ sourceId: 'invalid-id' })).resolves.toBeNull();
+        await expect(readGenState({ chatId: '' })).resolves.toBeNull();
+        // 历史缺失/null 代次字段归一为 {}；软删记录仍可被恢复探测读取以防误判归属
+        await model.collection.updateOne(
+          { chatId },
+          { $set: { genRunId: null, genEpoch: null, genFinalized: null } }
+        );
+        await expect(readGenState()).resolves.toEqual({});
+        await model.collection.updateOne(
+          { chatId },
+          {
+            $set: { genRunId: 'run-soft-deleted', genEpoch: 2, genFinalized: true, deleteTime: now }
+          }
+        );
+        await expect(readGenState()).resolves.toEqual({
+          genRunId: 'run-soft-deleted',
+          genEpoch: 2,
+          genFinalized: true
+        });
+        await model.collection.updateOne({ chatId }, { $unset: { deleteTime: 1 } });
+        await model.collection.updateOne(
+          { chatId },
+          { $set: { genRunId: 'run-unclaimed-qtimeout', genEpoch: 0, genFinalized: false } }
+        );
+        await expect(
+          repo.markRoundFailed({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId,
+            chatId,
+            updateTime: now,
+            generationGuard: { genRunId: 'run-unclaimed-qtimeout', genEpoch: 0 }
+          })
+        ).resolves.toBe(true);
       });
     });
   }
@@ -1304,6 +1667,14 @@ describe('ChatRepository Phase 1A hybrid OceanBase fallback verification', () =>
         );
         await assertRejectsOceanBaseTx((obTx) =>
           repo.findInitDetailBySourceChatId({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId,
+            chatId: 'hybrid-chat',
+            tx: obTx
+          })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.findGenerationStateBySourceChatId({
             sourceType: ChatSourceTypeEnum.app,
             sourceId,
             chatId: 'hybrid-chat',

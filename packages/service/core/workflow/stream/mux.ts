@@ -1,5 +1,6 @@
 import { getConfiguredRedisRuntime } from '@fastgpt/dal/redis/runtime';
 import { getConfiguredStreamRedisRuntime } from '@fastgpt/dal/redis/runtime/connection';
+import { MAX_WORKFLOW_RECOVERY_EPOCHS } from '@fastgpt/dal/redis/workflow/runGate';
 import {
   workflowStreamStore,
   type ParsedWorkflowStreamEntry,
@@ -100,6 +101,8 @@ export type WorkflowStreamSubscription = {
   pause: () => void;
   resume: () => void;
   unsubscribe: () => Promise<void>;
+  /** 返回当前订阅者所处代次（升代后反映最新 epoch，供非流式读取按代次隔离的 `wf:result`）。 */
+  getEpoch?: () => number;
 };
 
 type ActiveSubscriber = {
@@ -123,11 +126,15 @@ type ActiveSubscriber = {
   catchupInFlight: boolean;
   needExtraCatchupPass: boolean;
   pendingCatchupComplete: boolean;
+  catchupCompleteFired: boolean;
   catchupBoundarySeq: number;
   paused: boolean;
   pausedSince: number;
   closed: boolean;
   checkingIdle: boolean;
+  /** 已发现的更高代次目标；必须先将当前代次尾帧与 `queuedFrames` 全部排空交付后再切换，严禁丢帧。 */
+  pendingTargetEpoch?: number;
+  probingHigherEpoch: boolean;
   queuedFrames: ParsedWorkflowStreamEntry[];
   queuedBytes: number;
 };
@@ -175,6 +182,7 @@ export class WorkflowStreamMux {
   private readonly maxQueuedBytes: number;
 
   private readonly streams = new Map<string, ActiveStreamBucket>();
+  private readonly subscribersByRunId = new Map<string, Set<ActiveSubscriber>>();
   private readonly runRefCounts = new Map<string, number>();
   private readonly dirtyStreams = new Set<string>();
   private notifySubscriber: NotifySubscriberHandle | undefined;
@@ -242,7 +250,19 @@ export class WorkflowStreamMux {
     this.notifySubscriber ??= this.store.createNotifySubscriber({
       onDoorbell: (doorbell) => this.handleDoorbell(doorbell),
       onReconnect: () => {
-        for (const streamRef of this.streams.keys()) this.dirtyStreams.add(streamRef);
+        for (const [streamRef, bucket] of this.streams) {
+          this.dirtyStreams.add(streamRef);
+          for (const sub of Array.from(bucket.subscribers)) {
+            if (
+              !sub.closed &&
+              !sub.reachedTerminal &&
+              sub.epoch < MAX_WORKFLOW_RECOVERY_EPOCHS &&
+              !sub.probingHigherEpoch
+            ) {
+              void this.probeAndPromoteHigherEpoch(sub);
+            }
+          }
+        }
         this.scheduleBatchRead();
       },
       logger
@@ -250,7 +270,114 @@ export class WorkflowStreamMux {
     return this.notifySubscriber;
   }
 
+  /** 探测更高代次流是否存在（供初始追平、重连与 1s 兜底对账实现无门铃升代，严格遵守周期轮询兜底原则）。 */
+  private async detectHigherEpoch(sub: ActiveSubscriber): Promise<number | undefined> {
+    if (sub.closed || sub.reachedTerminal || sub.epoch >= MAX_WORKFLOW_RECOVERY_EPOCHS) {
+      return undefined;
+    }
+    const maxCandidate = Math.max(MAX_WORKFLOW_RECOVERY_EPOCHS, sub.pendingTargetEpoch ?? 0);
+    for (let candidate = sub.epoch + 1; candidate <= maxCandidate; candidate++) {
+      try {
+        const entries = await this.store.rangeEntries({
+          runId: sub.runId,
+          epoch: candidate,
+          start: '-',
+          end: '+',
+          count: 1
+        });
+        if (entries.length > 0) {
+          return candidate;
+        }
+      } catch (error) {
+        logger.warn('WorkflowStreamMux failed to probe higher epoch stream', {
+          runId: sub.runId,
+          fromEpoch: sub.epoch,
+          candidateEpoch: candidate,
+          error
+        });
+      }
+    }
+    return undefined;
+  }
+
+  private async probeAndPromoteHigherEpoch(sub: ActiveSubscriber): Promise<void> {
+    if (sub.closed || sub.reachedTerminal || sub.probingHigherEpoch) return;
+    sub.probingHigherEpoch = true;
+    try {
+      const nextEpoch = await this.detectHigherEpoch(sub);
+      if (nextEpoch !== undefined && nextEpoch > sub.epoch) {
+        this.requestSubscriberEpochPromotion(sub, nextEpoch);
+      }
+    } finally {
+      sub.probingHigherEpoch = false;
+    }
+  }
+
+  /**
+   * 登记代次升级请求：不立即清空旧代次未读缓冲或抛弃旧 Stream 尾帧，
+   * 而是先通过 `runCatchupStep` 将旧代次全部尾帧与 `queuedFrames` 排空交付，再切换至新代次从头追平。
+   */
+  private requestSubscriberEpochPromotion(sub: ActiveSubscriber, nextEpoch: number) {
+    if (sub.closed || sub.reachedTerminal || nextEpoch <= sub.epoch) return;
+    sub.pendingTargetEpoch = Math.max(sub.pendingTargetEpoch ?? 0, nextEpoch);
+    sub.lastActivityAt = Date.now();
+    sub.catchingUp = true;
+    sub.needExtraCatchupPass = true;
+    if (!sub.catchupInFlight && !sub.paused) {
+      void this.runCatchupStep(sub, false);
+    }
+  }
+
+  /** 在确认当前代次流尾帧与 `queuedFrames` 均已完全交付后，原子将订阅者迁入高代次 Stream 桶。 */
+  private switchSubscriberToEpoch(sub: ActiveSubscriber, nextEpoch: number) {
+    if (sub.closed || sub.reachedTerminal || nextEpoch <= sub.epoch) return;
+    const oldBucket = this.streams.get(sub.streamRef);
+    if (oldBucket) {
+      oldBucket.subscribers.delete(sub);
+      if (oldBucket.subscribers.size === 0) {
+        this.streams.delete(sub.streamRef);
+        this.dirtyStreams.delete(sub.streamRef);
+      }
+    }
+
+    const nextStreamRef = `${sub.runId}:${nextEpoch}`;
+    sub.epoch = nextEpoch;
+    sub.streamRef = nextStreamRef;
+    sub.pendingTargetEpoch =
+      sub.pendingTargetEpoch !== undefined && sub.pendingTargetEpoch > nextEpoch
+        ? sub.pendingTargetEpoch
+        : undefined;
+    sub.lastDeliveredSeq = -1;
+    sub.lastStreamId = '';
+    sub.lastActivityAt = Date.now();
+    sub.catchingUp = true;
+    sub.needExtraCatchupPass = false;
+
+    let nextBucket = this.streams.get(nextStreamRef);
+    if (!nextBucket) {
+      nextBucket = {
+        runId: sub.runId,
+        epoch: nextEpoch,
+        streamRef: nextStreamRef,
+        cursor: '0-0',
+        lastPulledSeq: -1,
+        lastReadAt: Date.now(),
+        subscribers: new Set()
+      };
+      this.streams.set(nextStreamRef, nextBucket);
+    }
+    nextBucket.subscribers.add(sub);
+  }
+
   private handleDoorbell(doorbell: WorkflowNotifyDoorbell) {
+    const runSubscribers = this.subscribersByRunId.get(doorbell.runId);
+    if (runSubscribers) {
+      for (const sub of Array.from(runSubscribers)) {
+        if (!sub.closed && !sub.reachedTerminal && doorbell.epoch > sub.epoch) {
+          this.requestSubscriberEpochPromotion(sub, doorbell.epoch);
+        }
+      }
+    }
     const streamRef = `${doorbell.runId}:${doorbell.epoch}`;
     const bucket = this.streams.get(streamRef);
     if (!bucket || (doorbell.seq <= bucket.lastPulledSeq && !doorbell.isTerminal)) return;
@@ -381,6 +508,18 @@ export class WorkflowStreamMux {
       frame: rawFrame,
       canReadModerationRecords: sub.canReadModerationRecords
     });
+    // 若已登记更高代次目标，跳过旧代次迟到的 error terminal 帧，防止旧僵尸代次打断已升代的新流观察。
+    if (
+      frame.kind === 'terminal' &&
+      frame.payload.status === 'error' &&
+      sub.pendingTargetEpoch !== undefined &&
+      sub.pendingTargetEpoch > sub.epoch
+    ) {
+      sub.lastDeliveredSeq = frame.seq;
+      sub.lastStreamId = frame.id;
+      sub.lastActivityAt = Date.now();
+      return;
+    }
     sub.lastDeliveredSeq = frame.seq;
     sub.lastStreamId = frame.id;
     sub.lastActivityAt = Date.now();
@@ -428,6 +567,9 @@ export class WorkflowStreamMux {
   private fireCatchupComplete(sub: ActiveSubscriber) {
     if (sub.closed || !sub.pendingCatchupComplete) return;
     sub.pendingCatchupComplete = false;
+    // 跨代次切换后不重复发射 `onCatchupComplete`，避免 `/resume` 等调用方重复下发 `live` 相位事件。
+    if (sub.catchupCompleteFired) return;
+    sub.catchupCompleteFired = true;
     try {
       if (sub.onCatchupComplete?.({ reachedTerminal: sub.reachedTerminal }) === false) {
         this.pauseSubscriber(sub);
@@ -458,12 +600,14 @@ export class WorkflowStreamMux {
     }
 
     if (
-      sub.catchingUp &&
+      (sub.catchingUp || sub.pendingTargetEpoch !== undefined) &&
       !sub.catchupInFlight &&
       !sub.paused &&
       !sub.closed &&
-      !sub.reachedTerminal
+      !sub.reachedTerminal &&
+      sub.queuedFrames.length === 0
     ) {
+      sub.catchingUp = true;
       void this.runCatchupStep(sub, false);
     }
   }
@@ -491,6 +635,13 @@ export class WorkflowStreamMux {
           continue;
         }
         if (
+          !sub.catchingUp &&
+          sub.epoch < MAX_WORKFLOW_RECOVERY_EPOCHS &&
+          !sub.probingHigherEpoch
+        ) {
+          void this.probeAndPromoteHigherEpoch(sub);
+        }
+        if (
           sub.catchingUp ||
           sub.checkingIdle ||
           !sub.onZombieTimeout ||
@@ -507,12 +658,17 @@ export class WorkflowStreamMux {
     if (this.dirtyStreams.size > 0) this.scheduleBatchRead();
   }
 
-  /** 观察者防假死（护栏 ③）：查租约存活 → 失租后最终 XRANGE 补拉 → 仍无终止帧则交由上层回查 DB/报错。 */
+  /** 观察者防假死（护栏 ③）：查租约存活 → 失租后最终 XRANGE 补拉与高代次探测 → 仍无终止帧则交由上层回查 DB/报错。 */
   private async checkSubscriberZombie(sub: ActiveSubscriber): Promise<void> {
     const hasPendingTerminal = () =>
       sub.closed || sub.reachedTerminal || sub.queuedFrames.some((f) => f.kind === 'terminal');
     if (sub.catchingUp || hasPendingTerminal()) return;
     try {
+      const higherEpoch = await this.detectHigherEpoch(sub);
+      if (higherEpoch !== undefined && higherEpoch > sub.epoch) {
+        this.requestSubscriberEpochPromotion(sub, higherEpoch);
+        return;
+      }
       if (sub.checkLeaseAlive && (await sub.checkLeaseAlive())) {
         sub.lastActivityAt = Date.now();
         return;
@@ -524,6 +680,11 @@ export class WorkflowStreamMux {
         return;
       }
       if (hasPendingTerminal()) return;
+      const lateHigherEpoch = await this.detectHigherEpoch(sub);
+      if (lateHigherEpoch !== undefined && lateHigherEpoch > sub.epoch) {
+        this.requestSubscriberEpochPromotion(sub, lateHigherEpoch);
+        return;
+      }
 
       sub.reachedTerminal = true;
       try {
@@ -542,15 +703,23 @@ export class WorkflowStreamMux {
   }
 
   private async catchUpSubscriberRange(sub: ActiveSubscriber): Promise<boolean> {
-    const bucket = this.streams.get(sub.streamRef);
-    while (!sub.closed && !sub.reachedTerminal && !sub.paused) {
+    const targetStreamRef = sub.streamRef;
+    const targetEpoch = sub.epoch;
+    const bucket = this.streams.get(targetStreamRef);
+    while (
+      !sub.closed &&
+      !sub.reachedTerminal &&
+      !sub.paused &&
+      sub.streamRef === targetStreamRef
+    ) {
       const entries = await this.store.rangeEntries({
         runId: sub.runId,
-        epoch: sub.epoch,
+        epoch: targetEpoch,
         start: sub.lastStreamId ? `(${sub.lastStreamId}` : '-',
         end: '+',
         count: this.readCount
       });
+      if (sub.streamRef !== targetStreamRef) return false;
       if (sub.closed || sub.reachedTerminal) return true;
       if (entries.length === 0) {
         if (sub.needExtraCatchupPass) {
@@ -561,6 +730,7 @@ export class WorkflowStreamMux {
       }
 
       for (const entry of entries) {
+        if (sub.streamRef !== targetStreamRef) return false;
         if (sub.closed || sub.reachedTerminal) return true;
         if (sub.paused) return false;
         if (bucket) {
@@ -573,9 +743,25 @@ export class WorkflowStreamMux {
             }
           }
         }
+        // 追平期间在旧代次遇到 error terminal 时先探测是否存在已启动的高代次流，防止旧僵尸代次误终止观察者。
+        if (
+          entry.kind === 'terminal' &&
+          entry.payload.status === 'error' &&
+          sub.epoch < MAX_WORKFLOW_RECOVERY_EPOCHS
+        ) {
+          const higherEpoch = await this.detectHigherEpoch(sub);
+          if (higherEpoch !== undefined && higherEpoch > sub.epoch) {
+            sub.pendingTargetEpoch =
+              sub.pendingTargetEpoch === undefined
+                ? higherEpoch
+                : Math.max(sub.pendingTargetEpoch, higherEpoch);
+            return true;
+          }
+        }
         this.deliverFrameToSubscriber(sub, entry);
       }
 
+      if (sub.streamRef !== targetStreamRef) return false;
       if (sub.closed || sub.reachedTerminal) return true;
       if (sub.paused) return false;
       if (entries.length < this.readCount) {
@@ -603,6 +789,21 @@ export class WorkflowStreamMux {
           sub.needExtraCatchupPass = false;
           continue;
         }
+        if (sub.reachedTerminal || sub.paused || sub.queuedFrames.length > 0) {
+          break;
+        }
+        // 当前代次尾帧与缓冲已完全排空交付：若存在已登记或新探测到的高代次流，零丢帧切至新代次继续追平。
+        let nextTargetEpoch =
+          sub.pendingTargetEpoch !== undefined && sub.pendingTargetEpoch > sub.epoch
+            ? sub.pendingTargetEpoch
+            : undefined;
+        if (nextTargetEpoch === undefined && sub.epoch < MAX_WORKFLOW_RECOVERY_EPOCHS) {
+          nextTargetEpoch = await this.detectHigherEpoch(sub);
+        }
+        if (nextTargetEpoch !== undefined && nextTargetEpoch > sub.epoch && !sub.closed) {
+          this.switchSubscriberToEpoch(sub, nextTargetEpoch);
+          continue;
+        }
         break;
       }
       if (sub.closed || (sub.paused && !sub.reachedTerminal)) return;
@@ -626,6 +827,14 @@ export class WorkflowStreamMux {
 
   private async removeSubscriber(sub: ActiveSubscriber): Promise<void> {
     this.clearSubscriberState(sub);
+    const runSubscribers = this.subscribersByRunId.get(sub.runId);
+    if (runSubscribers) {
+      runSubscribers.delete(sub);
+      if (runSubscribers.size === 0) {
+        this.subscribersByRunId.delete(sub.runId);
+      }
+    }
+
     const bucket = this.streams.get(sub.streamRef);
     if (!bucket || !bucket.subscribers.delete(sub)) return;
 
@@ -678,11 +887,13 @@ export class WorkflowStreamMux {
       catchupInFlight: false,
       needExtraCatchupPass: false,
       pendingCatchupComplete: false,
+      catchupCompleteFired: false,
       catchupBoundarySeq: -1,
       paused: false,
       pausedSince: 0,
       closed: false,
       checkingIdle: false,
+      probingHigherEpoch: false,
       queuedFrames: [],
       queuedBytes: 0
     };
@@ -690,7 +901,8 @@ export class WorkflowStreamMux {
     const handle: WorkflowStreamSubscription = {
       pause: () => this.pauseSubscriber(sub),
       resume: () => this.resumeSubscriber(sub),
-      unsubscribe: () => this.removeSubscriber(sub)
+      unsubscribe: () => this.removeSubscriber(sub),
+      getEpoch: () => sub.epoch
     };
 
     let bucket = this.streams.get(streamRef);
@@ -707,6 +919,12 @@ export class WorkflowStreamMux {
       this.streams.set(streamRef, bucket);
     }
     bucket.subscribers.add(sub);
+    let runSubscribers = this.subscribersByRunId.get(options.runId);
+    if (!runSubscribers) {
+      runSubscribers = new Set();
+      this.subscribersByRunId.set(options.runId, runSubscribers);
+    }
+    runSubscribers.add(sub);
     this.runRefCounts.set(options.runId, (this.runRefCounts.get(options.runId) ?? 0) + 1);
     options.onSubscription?.(handle);
 
@@ -736,6 +954,7 @@ export class WorkflowStreamMux {
       bucket.subscribers.clear();
     }
     this.streams.clear();
+    this.subscribersByRunId.clear();
     this.runRefCounts.clear();
 
     const notify = this.notifySubscriber;

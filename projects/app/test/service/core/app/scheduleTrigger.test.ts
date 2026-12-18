@@ -5,6 +5,7 @@ import type { AppRepository } from '@fastgpt/dal/db/repos/app/repo.type';
 import { bullMQ, QueueNames } from '@fastgpt/dal/redis/bullmq';
 import {
   WORKFLOW_ENQUEUE_DEDUPLICATION_TTL_MS,
+  workflowLegacyWorkerOptions,
   workflowQueueOptions,
   workflowWorkerOptions
 } from '@fastgpt/dal/redis/bullmq/options';
@@ -40,6 +41,7 @@ const mocks = vi.hoisted(() => ({
   getAppLatestVersion: vi.fn(),
   dispatchWorkFlow: vi.fn(),
   preChatRound: vi.fn(),
+  claimChatGenerationEpoch: vi.fn(),
   finalizeChatRound: vi.fn(),
   failChatRound: vi.fn(),
   releaseGenerationLease: vi.fn(),
@@ -58,6 +60,7 @@ vi.mock('@fastgpt/service/common/logger', () => {
     LogCategories: logCategory,
     getLogger: () => ({
       info: mocks.loggerInfo,
+      warn: vi.fn(),
       error: mocks.loggerError
     })
   };
@@ -73,6 +76,7 @@ vi.mock('@fastgpt/service/core/app/version/controller', () => ({
 
 vi.mock('@fastgpt/service/core/chat/saveChat', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@fastgpt/service/core/chat/saveChat')>()),
+  claimChatGenerationEpoch: mocks.claimChatGenerationEpoch,
   finalizeChatRound: mocks.finalizeChatRound,
   failChatRound: mocks.failChatRound
 }));
@@ -120,6 +124,7 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
 import { getScheduleTriggerApp, runScheduledTriggerApp } from '@/service/core/app/utils';
 import {
   initWorkflowAsyncWorker,
+  processLegacyWorkflowAsyncJob,
   processWorkflowAsyncJob
 } from '@/service/core/workflow/asyncWorker';
 
@@ -235,6 +240,7 @@ describe('scheduled trigger queue scheduling and workflowAsync worker', () => {
       shouldFinalizePreparedRound: true,
       releaseGenerationLease: mocks.releaseGenerationLease
     });
+    mocks.claimChatGenerationEpoch.mockResolvedValue(true);
     mocks.finalizeChatRound.mockResolvedValue(undefined);
     mocks.failChatRound.mockResolvedValue(undefined);
   });
@@ -251,7 +257,7 @@ describe('scheduled trigger queue scheduling and workflowAsync worker', () => {
     const expectedJobId = buildWorkflowScheduleJobId({ appId, slotTime });
     expect(expectedJobId).toBe(`workflow-schedule-${appId}-${slotTime}`);
 
-    expect(bullMQ.getQueue).toHaveBeenCalledWith(QueueNames.workflowAsync, workflowQueueOptions);
+    expect(bullMQ.getQueue).toHaveBeenCalledWith(QueueNames.workflowAsyncV2, workflowQueueOptions);
     expect(mockQueue.add).toHaveBeenCalledTimes(1);
     expectScheduleJobEnqueued({
       mockAdd: mockQueue.add,
@@ -568,6 +574,9 @@ describe('scheduled trigger queue scheduling and workflowAsync worker', () => {
       persistedResponseChatItemId = prepared.responseChatItemId;
       return prepared;
     });
+    mocks.claimChatGenerationEpoch.mockImplementationOnce((params) =>
+      actualSaveChat.claimChatGenerationEpoch(params)
+    );
     mocks.finalizeChatRound.mockImplementationOnce((params) =>
       actualSaveChat.finalizeChatRound(params)
     );
@@ -781,7 +790,7 @@ describe('scheduled trigger queue scheduling and workflowAsync worker', () => {
     expect(updateNextTimeSpy).not.toHaveBeenCalled();
   });
 
-  it('initWorkflowAsyncWorker registers QueueNames.workflowAsync with workflowWorkerOptions, default concurrency 10, and idempotent failed listener', () => {
+  it('initWorkflowAsyncWorker registers legacy workflowAsync drain worker and primary workflowAsyncV2 worker with idempotent failed listener', () => {
     const workerFirst = initWorkflowAsyncWorker();
     const workerSecond = initWorkflowAsyncWorker();
 
@@ -789,6 +798,12 @@ describe('scheduled trigger queue scheduling and workflowAsync worker', () => {
     expect(bullMQ.getWorker).toHaveBeenNthCalledWith(
       1,
       QueueNames.workflowAsync,
+      processLegacyWorkflowAsyncJob,
+      { ...workflowLegacyWorkerOptions, concurrency: WORKFLOW_ASYNC_DEFAULT_CONCURRENCY }
+    );
+    expect(bullMQ.getWorker).toHaveBeenNthCalledWith(
+      2,
+      QueueNames.workflowAsyncV2,
       processWorkflowAsyncJob,
       { ...workflowWorkerOptions, concurrency: WORKFLOW_ASYNC_DEFAULT_CONCURRENCY }
     );
@@ -797,16 +812,21 @@ describe('scheduled trigger queue scheduling and workflowAsync worker', () => {
     const offMock = vi.mocked(workerFirst.off);
     const onMock = vi.mocked(workerFirst.on);
     const [, failedHandler] = onMock.mock.calls[0];
+    // 每次 initWorkflowAsyncWorker 分别为 legacy 与 v2 队列各绑定一次幂等 failed 监听（两次调用共 4 组 off→on）
     expect(offMock.mock.calls).toEqual([
+      ['failed', failedHandler],
+      ['failed', failedHandler],
       ['failed', failedHandler],
       ['failed', failedHandler]
     ]);
     expect(onMock.mock.calls).toEqual([
       ['failed', failedHandler],
+      ['failed', failedHandler],
+      ['failed', failedHandler],
       ['failed', failedHandler]
     ]);
     expect(offMock.mock.invocationCallOrder[0]).toBeLessThan(onMock.mock.invocationCallOrder[0]);
-    expect(offMock.mock.invocationCallOrder[1]).toBeLessThan(onMock.mock.invocationCallOrder[1]);
+    expect(offMock.mock.invocationCallOrder[3]).toBeLessThan(onMock.mock.invocationCallOrder[3]);
 
     const jobError = new Error('boom');
     const failedJob = {

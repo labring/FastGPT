@@ -1,5 +1,5 @@
 import { mongo, Mongoose, Schema, Types, type Model } from 'mongoose';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
@@ -13,6 +13,7 @@ import {
   captureAndExplainMongoQuery,
   createContractBackends,
   createMongoTestHarness,
+  inspectMongoExplainResult,
   runPhase1AHybridVerification,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
@@ -57,7 +58,7 @@ describe('UsageItemRepository Phase 1A purity, schema & OceanBase guards', () =>
     await closeDbRuntime();
   });
 
-  it('preserves frozen collection name, main datasource, schema options, and exact 2 legacy indexes', () => {
+  it('preserves frozen collection name, main datasource, schema options, 2 legacy indexes, and fg_usage_item_dedupe_u partial unique index', () => {
     expect(UsageItemCollectionName).toBe('usage_items');
     expect(usageItemMongoCollection.datasource).toBe('main');
     expect(usageItemMongoCollection.schema.get('versionKey')).toBe(false);
@@ -65,14 +66,31 @@ describe('UsageItemRepository Phase 1A purity, schema & OceanBase guards', () =>
       usageItemMongoCollection.indexes.map(({ key, options }) => ({
         key,
         name: options?.name,
+        unique: options?.unique,
+        partialFilterExpression: options?.partialFilterExpression,
         expireAfterSeconds: options?.expireAfterSeconds
       }))
     ).toEqual([
-      { key: { usageId: 'hashed' }, name: undefined, expireAfterSeconds: undefined },
+      {
+        key: { usageId: 'hashed' },
+        name: undefined,
+        unique: undefined,
+        partialFilterExpression: undefined,
+        expireAfterSeconds: undefined
+      },
       {
         key: { time: 1 },
         name: undefined,
+        unique: undefined,
+        partialFilterExpression: undefined,
         expireAfterSeconds: USAGE_ITEM_TTL_SECONDS
+      },
+      {
+        key: { dedupeKey: 1 },
+        name: 'fg_usage_item_dedupe_u',
+        unique: true,
+        partialFilterExpression: { dedupeKey: { $type: 'string' } },
+        expireAfterSeconds: undefined
       }
     ]);
   });
@@ -279,9 +297,10 @@ describe('UsageItemRepository legacy upgrade & index parity', () => {
           { key: { time: 1 }, options: { expireAfterSeconds: USAGE_ITEM_TTL_SECONDS } }
         ]
       });
-      expect(syncReport.created).toEqual([]);
+      expect(syncReport.created).toHaveLength(1);
       expect(liveIndexes.map((idx) => idx.name).sort()).toEqual([
         '_id_',
+        'fg_usage_item_dedupe_u',
         'time_1',
         'usageId_hashed'
       ]);
@@ -355,7 +374,7 @@ describe('UsageItemRepository contract suite', () => {
         const usageIdsA = Array.from({ length: 501 }, () => createEntityId());
         const usageIdB = createEntityId();
 
-        const insertedCount = await repo.createMany({
+        const inserted = await repo.createMany({
           items: [
             ...usageIdsA.map((usageId, index) => ({
               teamId: teamA,
@@ -378,7 +397,7 @@ describe('UsageItemRepository contract suite', () => {
             }
           ]
         });
-        expect(insertedCount).toBe(502);
+        expect(inserted).toHaveLength(502);
 
         // Invalid IDs return empty array gracefully
         expect(await repo.listByUsageIds({ teamId: 'bad-id', usageIds: usageIdsA })).toEqual([]);
@@ -942,6 +961,187 @@ describe('UsageItemRepository contract suite', () => {
         expect(keysExplain.hasCollscan).toBe(false);
         expect(keysExplain.hasSort).toBe(false);
         expect(keysExplain.usesIndex('usageId_hashed')).toBe(true);
+
+        // 捕获 createMany 实际发出的 bulkWrite updateOne，验证新键与重复键均命中局部唯一索引 fg_usage_item_dedupe_u 且零 COLLSCAN
+        const dupKey = 'r-explain:1:root:n1:0:0';
+        const freshKey = 'r-explain:1:root:n2:0:0';
+        await repo.createMany({
+          items: [{ teamId, usageId, name: 'Seed dedupe', amount: 1, dedupeKey: dupKey }]
+        });
+        const capturedOps: { filter: Record<string, unknown>; update: Record<string, unknown> }[] =
+          [];
+        const origBulkWrite = mongoModel.collection.bulkWrite.bind(mongoModel.collection);
+        const bulkSpy = vi
+          .spyOn(mongoModel.collection, 'bulkWrite')
+          .mockImplementation((ops: any, opts?: any) => {
+            for (const op of ops) {
+              if (op?.updateOne) {
+                capturedOps.push({ filter: op.updateOne.filter, update: op.updateOne.update });
+              }
+            }
+            return origBulkWrite(ops, opts);
+          });
+        try {
+          await repo.createMany({
+            items: [
+              { teamId, usageId, name: 'Explain fresh', amount: 2, dedupeKey: freshKey },
+              { teamId, usageId, name: 'Explain dup', amount: 1, dedupeKey: dupKey }
+            ]
+          });
+        } finally {
+          bulkSpy.mockRestore();
+        }
+        expect(capturedOps).toHaveLength(2);
+        await mongoModel.deleteOne({ dedupeKey: freshKey });
+        for (const [op, expectedDocs] of [
+          [capturedOps[0], 0],
+          [capturedOps[1], 1]
+        ] as const) {
+          const inspected = inspectMongoExplainResult(
+            await mongoModel.db.db!.command({
+              explain: {
+                update: mongoModel.collection.collectionName,
+                updates: [{ q: op.filter, u: op.update, upsert: true }]
+              },
+              verbosity: 'executionStats'
+            })
+          );
+          expect([
+            inspected.hasCollscan,
+            inspected.usesIndex('fg_usage_item_dedupe_u'),
+            inspected.explain.executionStats?.totalDocsExamined
+          ]).toEqual([false, true, expectedDocs]);
+        }
+      });
+
+      it('deduplicates usage_items by dedupeKey across intra-batch, cross-batch, and concurrent transactions while returning only newly inserted subset', async () => {
+        const repo = injectRepo(UsageItemRepoToken);
+        const teamId = createEntityId();
+        const usageId = createEntityId();
+
+        // 1. 多条无 dedupeKey 的历史形态明细在 fg_usage_item_dedupe_u 局部唯一索引下互不冲突
+        const plainInserted = await repo.createMany({
+          items: [
+            { teamId, usageId, name: 'Legacy A', amount: 1 },
+            { teamId, usageId, name: 'Legacy B', amount: 2 }
+          ]
+        });
+        expect(plainInserted).toHaveLength(2);
+        expect(plainInserted.map((row) => row.inputIndex)).toEqual([0, 1]);
+
+        // 2. 同批重复 dedupeKey 首条胜出，且跨批重投混入新条目时忽略冲突不整批回滚并只返回新插子集
+        const firstBatch = await repo.createMany({
+          items: [
+            { teamId, usageId, name: 'Node 1 item 0', amount: 10, dedupeKey: 'r1:1:root:n1:0:0' },
+            {
+              teamId,
+              usageId,
+              name: 'Node 1 item 0 dup',
+              amount: 10,
+              dedupeKey: 'r1:1:root:n1:0:0'
+            },
+            { teamId, usageId, name: 'Node 1 item 1', amount: 5, dedupeKey: 'r1:1:root:n1:0:1' }
+          ]
+        });
+        expect(firstBatch).toHaveLength(2);
+        expect(
+          firstBatch.map((row) => ({
+            dedupeKey: row.dedupeKey,
+            amount: row.amount,
+            inputIndex: row.inputIndex
+          }))
+        ).toEqual([
+          { dedupeKey: 'r1:1:root:n1:0:0', amount: 10, inputIndex: 0 },
+          { dedupeKey: 'r1:1:root:n1:0:1', amount: 5, inputIndex: 2 }
+        ]);
+
+        // 事务内混合已存在 dedupeKey、全新 dedupeKey 与普通无 dedupeKey 明细：绝不因 E11000 中止事务，仅返回新插两条
+        const txBatch = await runInTransaction(
+          async (tx) =>
+            repo.createMany({
+              items: [
+                { teamId, usageId, name: 'Dup in tx', amount: 10, dedupeKey: 'r1:1:root:n1:0:0' },
+                { teamId, usageId, name: 'Fresh in tx', amount: 7, dedupeKey: 'r1:1:root:n2:0:0' },
+                { teamId, usageId, name: 'Plain in tx', amount: 3 }
+              ],
+              tx
+            }),
+          { repos: [UsageItemRepoToken] }
+        );
+        expect(txBatch).toHaveLength(2);
+        expect(
+          txBatch.map((row) => ({
+            dedupeKey: row.dedupeKey,
+            amount: row.amount,
+            inputIndex: row.inputIndex
+          }))
+        ).toEqual([
+          { dedupeKey: 'r1:1:root:n2:0:0', amount: 7, inputIndex: 1 },
+          { dedupeKey: undefined, amount: 3, inputIndex: 2 }
+        ]);
+
+        // 2b. 跨 500 条分片边界（502 条，首片与末片均混入已存在重复键）：末片新增明细的 inputIndex 与金额准确无偏移
+        const chunkUsageId = createEntityId();
+        await repo.createMany({
+          items: [
+            {
+              teamId,
+              usageId: chunkUsageId,
+              name: 'PreChunk0',
+              amount: 1,
+              dedupeKey: 'r-chunk:1:0'
+            },
+            {
+              teamId,
+              usageId: chunkUsageId,
+              name: 'PreChunk500',
+              amount: 1,
+              dedupeKey: 'r-chunk:1:500'
+            }
+          ]
+        });
+        const crossChunkItems = Array.from({ length: 502 }, (_, idx) => ({
+          teamId,
+          usageId: chunkUsageId,
+          name: `ChunkItem-${idx}`,
+          amount: idx === 501 ? 13 : 2,
+          dedupeKey: `r-chunk:1:${idx}`
+        }));
+        const crossChunkInserted = await repo.createMany({ items: crossChunkItems });
+        expect(crossChunkInserted).toHaveLength(500);
+        expect(crossChunkInserted.at(-1)).toMatchObject({
+          dedupeKey: 'r-chunk:1:501',
+          inputIndex: 501,
+          amount: 13
+        });
+        expect(crossChunkInserted.reduce((sum, row) => sum + row.amount, 0)).toBe(499 * 2 + 13);
+        expect(await repo.listByUsageIds({ teamId, usageIds: [chunkUsageId] })).toHaveLength(502);
+
+        // 3. 并发双事务同时写入相同全新 dedupeKey：冲突事务映射为 DbTransactionConflictError 重试收敛，总计仅插 1 条
+        const raceKey = 'r-race:1:root:n-race:0:0';
+        const [raceA, raceB] = await Promise.all([
+          runInTransaction(
+            (tx) =>
+              repo.createMany({
+                items: [{ teamId, usageId, name: 'Race A', amount: 9, dedupeKey: raceKey }],
+                tx
+              }),
+            { repos: [UsageItemRepoToken] }
+          ),
+          runInTransaction(
+            (tx) =>
+              repo.createMany({
+                items: [{ teamId, usageId, name: 'Race B', amount: 9, dedupeKey: raceKey }],
+                tx
+              }),
+            { repos: [UsageItemRepoToken] }
+          )
+        ]);
+        expect(raceA.length + raceB.length).toBe(1);
+
+        const allRows = await repo.listByUsageIds({ teamId, usageIds: [usageId] });
+        expect(allRows).toHaveLength(7);
+        expect(allRows.filter((row) => row.dedupeKey === raceKey)).toHaveLength(1);
       });
     });
   }

@@ -4,6 +4,7 @@ import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
 import { ChatItemResponseRepoToken } from '@fastgpt/dal/db/repos/chatItemResponse/repo';
 import { ChatSubagentItemRepoToken } from '@fastgpt/dal/db/repos/chatSubagentItem/repo';
 import { ChatCheckpointRepoToken } from '@fastgpt/dal/db/repos/chatCheckpoint/repo';
+import { ChatStepMemoRepoToken } from '@fastgpt/dal/db/repos/chatStepMemo/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import type { ChatExpiredCleanupItemDTO } from '@fastgpt/dal/db/repos/chat/repo.type';
@@ -14,6 +15,7 @@ import { getS3ToolOutputSpillSource } from '../../common/s3/sources/toolOutputSp
 import type { ChatSourceParams } from './source';
 import { assertChatAccess, type ChatAccessScope } from './auth';
 import { chatCheckpointService } from '../workflow/checkpoint/service';
+import { chatStepMemoService } from '../workflow/memo/service';
 import { buildTailInteractiveSealPatches } from './interactiveCard';
 
 /**
@@ -254,6 +256,12 @@ export async function deleteChatBatchBySource(
           chatIds: batchChatIds,
           tx
         });
+        await chatStepMemoService.deleteByChats({
+          sourceType,
+          sourceId: resolvedSourceId,
+          chatIds: batchChatIds,
+          tx
+        });
         if (batchFileItems.length > 0) {
           // 明确边界：单/批量会话附件直接按前缀批量登记 0s Outbox，不处理可复用 chatId 重建后的重放隔离，
           // 避免引入事务外 S3 列举快照与高昂删除延迟；若旧任务重放可能清理同前缀下新建附件。
@@ -325,6 +333,12 @@ export async function rebindChatId({
         chatId: oldChatId,
         tx
       });
+      await chatStepMemoService.deleteByChat({
+        sourceType,
+        sourceId: resolvedSourceId,
+        chatId: oldChatId,
+        tx
+      });
     },
     {
       repos: [
@@ -332,7 +346,8 @@ export async function rebindChatId({
         ChatItemRepoToken,
         ChatItemResponseRepoToken,
         ChatSubagentItemRepoToken,
-        ChatCheckpointRepoToken
+        ChatCheckpointRepoToken,
+        ChatStepMemoRepoToken
       ]
     }
   );
@@ -366,6 +381,11 @@ export async function deleteChatResourcesBySource({
       async (tx) => {
         await chatRepo.deleteBySource({ sourceType, sourceId: resolvedSourceId, tx });
         await chatCheckpointService.deleteBySource({
+          sourceType,
+          sourceId: resolvedSourceId,
+          tx
+        });
+        await chatStepMemoService.deleteBySource({
           sourceType,
           sourceId: resolvedSourceId,
           tx
@@ -417,6 +437,11 @@ export async function deleteChatResourcesBySource({
           tx
         });
         await chatCheckpointService.deleteBySource({
+          sourceType,
+          sourceId: resolvedSourceId,
+          tx
+        });
+        await chatStepMemoService.deleteBySource({
           sourceType,
           sourceId: resolvedSourceId,
           tx

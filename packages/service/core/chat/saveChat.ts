@@ -24,6 +24,7 @@ import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { AppChatLogRepoToken } from '@fastgpt/dal/db/repos/appChatLog/repo';
 import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
+import type { ChatGenerationEpochGuard } from '@fastgpt/dal/db/repos/chat/repo.type';
 import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
 import type { ChatCheckpointDomainDTO } from '@fastgpt/dal/db/repos/chatCheckpoint/repo.type';
 import type { PendingInterruptEntry } from '@fastgpt/global/core/workflow/checkpoint/type';
@@ -91,6 +92,10 @@ export type Props = ChatSourceParams & {
   usageId?: string;
   /** 本轮因用户主动停止而中止时为 true，同事务立即删除活跃断点并将未完成卡片置为 expired。 */
   stopped?: boolean;
+  /** 可选：多代次运行 CAS 守卫（校验 chats.genRunId 与 chats.genEpoch）；失配时整轮静默放弃并不推进统计。 */
+  generationGuard?: ChatGenerationEpochGuard;
+  /** 可选：generationGuard CAS 失配时的回调通知（供 Worker 抑制后置计费/外链回调与重复写流）。 */
+  onGenerationConflict?: () => void;
 };
 
 export type UpdateInteractiveChatProps = Props & {
@@ -413,6 +418,47 @@ type FailChatRoundParams = ChatSourceParams & {
   chatId: string;
   responseChatItemId?: string;
   error: unknown;
+  /** 可选：多代次运行 CAS 守卫；失配时不覆写已由新代次接管的聊天记录。 */
+  generationGuard?: ChatGenerationEpochGuard;
+  /** 可选：观察者防假死超时按 runId 封口本轮（置 `genFinalized: true` 阻断迟到 Stall Worker 续跑）。 */
+  fenceRunId?: string;
+  /** 可选：仅更新指定 `metadata.<key>`（如崩溃/停机中断落盘 `terminationStatus` / `terminationReason`）。 */
+  metadataPatch?: Record<string, unknown>;
+  /** 可选：硬崩红线中断时从已过审流中回收的部分回答内容（仅在占位为空时回填，不覆盖已有内容）。 */
+  partialAiValue?: AIChatItemValueItemType[];
+  /** 可选：generationGuard/fenceRunId CAS 失配时的回调通知。 */
+  onGenerationConflict?: () => void;
+};
+
+/**
+ * 原子认领会话多代次运行所有权（将 `chats.genEpoch` 单调推进至 `genEpoch`）：
+ * - 常规阶段二路径要求 `chats.genRunId === genRunId && genFinalized !== true && genEpoch < target`；
+ * - 仅在滚动升级兼容旧 API Pod（`allowUnarmedEpoch1: true`，且调用方已通过 Redis 租约 CAS 证实持锁）且 `genEpoch === 1` 时允许覆盖历史无 `genRunId` 或旧 Worker 未写 `genFinalized` 的其他 `runId`。
+ */
+export const claimChatGenerationEpoch = async ({
+  sourceType,
+  sourceId,
+  chatId,
+  genRunId,
+  genEpoch,
+  allowUnarmedEpoch1
+}: ChatSourceParams & {
+  chatId: string;
+  genRunId: string;
+  genEpoch: number;
+  allowUnarmedEpoch1?: boolean;
+}): Promise<boolean> => {
+  if (!chatId || isSkipSaveChatId(chatId)) return false;
+  return injectRepo(ChatRepoToken).claimGenerationEpoch({
+    data: {
+      sourceType,
+      sourceId: String(sourceId),
+      chatId,
+      genRunId,
+      genEpoch,
+      ...(allowUnarmedEpoch1 ? { allowUnarmedEpoch1: true } : {})
+    }
+  });
 };
 
 /**
@@ -477,9 +523,11 @@ export const finalizeChatRound = async (props: Props) => {
     aiContent
   });
   const now = new Date();
+  let casCommitted = false;
 
   await runInTransaction(
     async (tx) => {
+      casCommitted = false;
       const chat = await chatRepo.findMetadataBySourceChatId({
         ...chatSource,
         chatId,
@@ -496,6 +544,33 @@ export const finalizeChatRound = async (props: Props) => {
         systemMetadata,
         source
       });
+
+      // 先执行 chats 代次 CAS 更新：若已被新代次/新轮次接管（modifiedCount === 0），直接中止本事务，
+      // 严禁继续写入 chat_items、文件转正、断点或事务外 app_chat_logs 统计，杜绝旧僵尸代次双写。
+      const roundMatched = await chatRepo.finalizeRound({
+        data: {
+          ...chatSource,
+          chatId,
+          teamId: String(teamId),
+          tmbId: String(tmbId),
+          ...(versionId !== undefined ? { appVersionId: String(versionId) } : {}),
+          ...(variableList !== undefined ? { variableList } : {}),
+          ...(welcomeText !== undefined ? { welcomeText } : {}),
+          variables: variables || {},
+          ...(pluginInputs !== undefined ? { pluginInputs } : {}),
+          ...(outLinkUid !== undefined ? { outLinkUid } : {}),
+          metadata: metadataUpdate,
+          updateTime: now,
+          llmInputTokensDelta: runtimeChatSummary.llmInputTokens,
+          llmOutputTokensDelta: runtimeChatSummary.llmOutputTokens,
+          errorCountDelta: errorCount,
+          ...(props.generationGuard ? { generationGuard: props.generationGuard } : {})
+        },
+        tx
+      });
+      if (props.generationGuard && !roundMatched) {
+        return;
+      }
 
       // 这里不是新增 chat items，而是把 prepare 阶段创建的占位记录替换成最终内容。
       // obj 是 chat item 的角色标识，只用于查询定位，不在 finalize 阶段修改。
@@ -537,28 +612,6 @@ export const finalizeChatRound = async (props: Props) => {
         throw new Error(`Pending chat round items not found: ${chatId}`);
       }
 
-      // chat 记录在 prepare 阶段已经存在，这里补齐运行结果相关的会话级字段并释放 generating 状态。
-      await chatRepo.finalizeRound({
-        data: {
-          ...chatSource,
-          chatId,
-          teamId: String(teamId),
-          tmbId: String(tmbId),
-          ...(versionId !== undefined ? { appVersionId: String(versionId) } : {}),
-          ...(variableList !== undefined ? { variableList } : {}),
-          ...(welcomeText !== undefined ? { welcomeText } : {}),
-          variables: variables || {},
-          ...(pluginInputs !== undefined ? { pluginInputs } : {}),
-          ...(outLinkUid !== undefined ? { outLinkUid } : {}),
-          metadata: metadataUpdate,
-          updateTime: now,
-          llmInputTokensDelta: runtimeChatSummary.llmInputTokens,
-          llmOutputTokensDelta: runtimeChatSummary.llmOutputTokens,
-          errorCountDelta: errorCount
-        },
-        tx
-      });
-
       await persistChatFiles({
         contents: processedContent,
         variables,
@@ -588,9 +641,20 @@ export const finalizeChatRound = async (props: Props) => {
           appId: appSourceId
         });
       }
+      casCommitted = true;
     },
     { dialect: 'mongo' }
   );
+
+  if (props.generationGuard && !casCommitted) {
+    logger.warn('Skipped chat round finalization due to stale generation epoch CAS mismatch', {
+      ...chatSource,
+      chatId,
+      generationGuard: props.generationGuard
+    });
+    props.onGenerationConflict?.();
+    return;
+  }
 
   // App 统计日志不是主链路强依赖，失败只记录日志，不影响 chat item 和 chat 主数据保存。
   if (chatSource.sourceType === ChatSourceTypeEnum.app) {
@@ -627,14 +691,23 @@ export const failChatRound = async (params: FailChatRoundParams) => {
     const chatRepo = injectRepo(ChatRepoToken);
     const chatItemRepo = injectRepo(ChatItemRepoToken);
 
+    let casCommitted = false;
+    const hasStrictGuard = Boolean(params.generationGuard || params.fenceRunId);
     await runInTransaction(
       async (tx) => {
-        await chatRepo.markRoundFailed({
+        casCommitted = false;
+        const roundMatched = await chatRepo.markRoundFailed({
           ...chatSource,
           chatId,
           updateTime: now,
+          ...(params.generationGuard ? { generationGuard: params.generationGuard } : {}),
+          ...(params.fenceRunId ? { fenceRunId: params.fenceRunId } : {}),
+          ...(params.metadataPatch ? { metadataPatch: params.metadataPatch } : {}),
           tx
         });
+        if (hasStrictGuard && !roundMatched) {
+          return;
+        }
 
         if (responseChatItemId) {
           await chatItemRepo.setAiErrorMsg({
@@ -642,12 +715,24 @@ export const failChatRound = async (params: FailChatRoundParams) => {
             chatId,
             dataId: responseChatItemId,
             errorMsg,
+            ...(params.partialAiValue?.length ? { partialValue: params.partialAiValue } : {}),
             tx
           });
         }
+        casCommitted = true;
       },
       { repos: [ChatRepoToken, ChatItemRepoToken] }
     );
+
+    if (hasStrictGuard && !casCommitted) {
+      logger.warn('Skipped failChatRound due to stale generation epoch CAS mismatch', {
+        ...chatSource,
+        chatId,
+        generationGuard: params.generationGuard,
+        fenceRunId: params.fenceRunId
+      });
+      params.onGenerationConflict?.();
+    }
   } catch (saveError) {
     logger.error('Failed to mark chat round as error', { chatId, error: saveError });
   }
@@ -854,8 +939,34 @@ export const updateInteractiveChat = async ({
       : durationSeconds;
   }
 
+  let casCommitted = false;
   await runInTransaction(
     async (tx) => {
+      casCommitted = false;
+      // 先执行 chats 代次 CAS 更新：若失配则整笔事务直接返回，绝不覆写 chat_items、文件或断点，也绝不推进 app_chat_logs。
+      const roundMatched = await injectRepo(ChatRepoToken).updateInteractiveRound({
+        data: {
+          ...chatSource,
+          chatId,
+          ...(variables !== undefined ? { variables } : {}),
+          ...(props.source === ChatSourceEnum.test &&
+          typeof props.systemMetadata?.[APP_SANDBOX_ENABLED_CHAT_METADATA_KEY] === 'boolean'
+            ? {
+                appSandboxEnabled: props.systemMetadata[APP_SANDBOX_ENABLED_CHAT_METADATA_KEY]
+              }
+            : {}),
+          updateTime: new Date(),
+          llmInputTokensDelta: runtimeChatSummary.llmInputTokens,
+          llmOutputTokensDelta: runtimeChatSummary.llmOutputTokens,
+          errorCountDelta: errorCount,
+          ...(props.generationGuard ? { generationGuard: props.generationGuard } : {})
+        },
+        tx
+      });
+      if (props.generationGuard && !roundMatched) {
+        return;
+      }
+
       const updated = await chatItemRepo.updateInteractiveAiItem({
         id: chatItem._id,
         expectedVersion: chatItem.version,
@@ -876,25 +987,6 @@ export const updateInteractiveChat = async ({
           `Interactive chat item version conflict or deleted: ${chatItem._id} (expectedVersion=${String(chatItem.version)})`
         );
       }
-      // 更新交互式工作流节点后的 chat 会话变量与沙箱元数据。
-      await injectRepo(ChatRepoToken).updateInteractiveRound({
-        data: {
-          ...chatSource,
-          chatId,
-          ...(variables !== undefined ? { variables } : {}),
-          ...(props.source === ChatSourceEnum.test &&
-          typeof props.systemMetadata?.[APP_SANDBOX_ENABLED_CHAT_METADATA_KEY] === 'boolean'
-            ? {
-                appSandboxEnabled: props.systemMetadata[APP_SANDBOX_ENABLED_CHAT_METADATA_KEY]
-              }
-            : {}),
-          updateTime: new Date(),
-          llmInputTokensDelta: runtimeChatSummary.llmInputTokens,
-          llmOutputTokensDelta: runtimeChatSummary.llmOutputTokens,
-          errorCountDelta: errorCount
-        },
-        tx
-      });
 
       await persistChatFiles({
         contents: [userContent, aiContent],
@@ -916,9 +1008,20 @@ export const updateInteractiveChat = async ({
         stopped: props.stopped,
         tx
       });
+      casCommitted = true;
     },
     { dialect: 'mongo' }
   );
+
+  if (props.generationGuard && !casCommitted) {
+    logger.warn('Skipped interactive chat update due to stale generation epoch CAS mismatch', {
+      ...chatSource,
+      chatId,
+      generationGuard: props.generationGuard
+    });
+    props.onGenerationConflict?.();
+    return;
+  }
 
   // Push app chat data logs
   if (chatSource.sourceType !== ChatSourceTypeEnum.app) {

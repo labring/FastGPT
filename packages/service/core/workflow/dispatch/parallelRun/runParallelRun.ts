@@ -125,6 +125,9 @@ export const dispatchParallelRun = async (props: Props): Promise<Response> => {
             memoryContext: taskMemoryContext,
             variableContext: taskStateSnapshot.variableContext,
             checkpointContext: taskCheckpointContext,
+            stepMemoContext: currentWorkflowContext.stepMemoContext?.forkScope(
+              maxRetryAttempts > 0 ? `task:${index}:attempt:${attempt}` : `task:${index}`
+            ),
             runtimeControl: {
               callStack: pushWorkflowCallFrame(currentWorkflowContext.runtimeControl, {
                 kind: 'container'
@@ -151,7 +154,8 @@ export const dispatchParallelRun = async (props: Props): Promise<Response> => {
             usagePush: props.usagePush,
             response,
             name,
-            iteration: index
+            iteration: index,
+            attempt
           });
           accumulatedPoints += attemptPoints;
           props.nodeSummary.mergeNodeSummary({

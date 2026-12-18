@@ -97,9 +97,8 @@ export const getTimezoneCodeFromStr = (timeString: string | Date) => {
   return (localDate.isValid() ? localDate : dayjs()).format('Z');
 };
 
-export const getSystemTime = (timeZone: string) => {
+export const getSystemTime = (timeZone: string, nowMs = Date.now()) => {
   const timezoneDiff = getTimezoneOffset(timeZone);
-  const now = Date.now();
-  const targetTime = now + timezoneDiff * 60 * 60 * 1000;
+  const targetTime = nowMs + timezoneDiff * 60 * 60 * 1000;
   return dayjs(targetTime).format('YYYY-MM-DD HH:mm:ss dddd');
 };

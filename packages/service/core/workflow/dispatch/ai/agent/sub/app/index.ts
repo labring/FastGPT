@@ -45,6 +45,7 @@ import {
 import type { RunWorkflowProps } from '../../../../type';
 import { runtimeSummaryToNodeSummary } from '../../../../utils/summary';
 import { getOptionalToolInput } from '../../../../utils/toolInput';
+import { buildDeterministicSubagentSessionId } from '../../../../../memo/policy';
 import type { DispatchSubAppResponse, SubAppDispatchBaseProps } from '../../type';
 import {
   extractSubAgentFinalAnswer,
@@ -384,12 +385,22 @@ export const dispatchSubAgentTool = async (
     let parentRunSeq = restoredState?.parentRunSeq;
     let inputHistories: RunWorkflowProps['histories'] = [];
 
+    const deterministicSubSessionId =
+      !normalizedResumeId && parentContext.stepMemoContext
+        ? buildDeterministicSubagentSessionId({
+            runId: parentContext.stepMemoContext.runId,
+            memoKey: `${parentContext.stepMemoContext.scopePath}::subagent`,
+            callId
+          })
+        : undefined;
+
     if (isChatAgent && !isResumingChild) {
       if (subAgentScope) {
         const sessionRes = await resolveSubAgentSessionForRun({
           scope: subAgentScope,
           targetAppId,
-          resumeAgentId: normalizedResumeId
+          resumeAgentId: normalizedResumeId,
+          deterministicSubSessionId
         });
         if (!sessionRes.ok) {
           return reject(sessionRes.errorMessage, toolInput);
@@ -565,6 +576,10 @@ export const dispatchSubAgentTool = async (
             });
           } catch (error) {
             if (isDbUniqueConflictError(error)) {
+              // 跨代次续跑（epoch > 1）使用确定性 subSessionId 时，唯一键冲突说明前一代已落盘同一子 Agent 记录，幂等跳过。
+              if (deterministicSubSessionId && (parentContext.stepMemoContext?.epoch ?? 1) > 1) {
+                return;
+              }
               const conflict = reject(
                 `[Sub-agent busy] Sub-agent "${subSessionId}" completed concurrently. Retry or omit resumeAgentId to start a new sub-agent.`,
                 toolInput

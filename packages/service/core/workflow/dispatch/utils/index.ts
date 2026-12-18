@@ -28,6 +28,8 @@ import {
 } from '@fastgpt/global/core/app/tool/httpTool/utils';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { getMCPChildren, MCPClient } from '../../../app/mcp';
+import { buildUsageItemDedupeKey } from '../../../../support/wallet/usage/controller';
+import { WorkflowContext, getWorkflowResourceContext } from '../context';
 import { getSystemToolRunTimeNodeFromSystemToolset } from '../../utils';
 import type { localeType } from '@fastgpt/global/common/i18n/type';
 import type { HttpToolConfigType } from '@fastgpt/global/core/app/tool/httpTool/type';
@@ -42,7 +44,6 @@ import { getLogger, LogCategories } from '../../../../common/logger';
 
 import { getHTTPToolList } from '../../../app/http';
 import { fetchOpenAPISchemaByUrl } from '../../../app/httpTool/schema';
-import { getWorkflowResourceContext } from '../context';
 import { filterWorkflowToolList } from '../context/resource';
 import { loadWorkflowAppResource } from '../../resource/service';
 import { getSecretValue } from '../../../../common/secret/utils';
@@ -953,18 +954,55 @@ export const pushSubWorkflowUsage = ({
   usagePush,
   response,
   name,
-  iteration
+  iteration,
+  attempt
 }: {
   usagePush: (usages: ChatNodeUsageType[]) => void;
   response: DispatchFlowResponse;
   name: string;
   iteration: number;
+  attempt?: number;
 }): number => {
   const itemUsagePoint = response.flowUsages.reduce(
     (acc, usage) => acc + safePoints(usage.totalPoints),
     0
   );
-  usagePush([{ totalPoints: itemUsagePoint, moduleName: `${name}-${iteration}` }]);
+  const stepMemoContext = WorkflowContext.getStore()?.stepMemoContext;
+  if (stepMemoContext) {
+    // 阶段二开启 stepMemoContext 时直接透传子流程叶子级带确定性 dedupeKey 的明细，
+    // 彻底避免合成聚合行在 parallelRun 重试碰撞或优雅停机半途交接时锁死后续重试与 epoch=2 新节点的扣费。
+    if (response.flowUsages.length > 0) {
+      const iterScope =
+        attempt !== undefined
+          ? `${stepMemoContext.scopePath}/iter:${iteration}/att:${attempt}`
+          : `${stepMemoContext.scopePath}/iter:${iteration}`;
+      usagePush(
+        response.flowUsages.map((usage, idx) =>
+          usage.dedupeKey
+            ? usage
+            : {
+                ...usage,
+                dedupeKey: buildUsageItemDedupeKey({
+                  runId: stepMemoContext.runId,
+                  epoch: stepMemoContext.epoch,
+                  scopePath: iterScope,
+                  nodeId: 'sub',
+                  activationIdx: 0,
+                  itemIdx: idx
+                })
+              }
+        )
+      );
+    }
+    return itemUsagePoint;
+  }
+
+  usagePush([
+    {
+      totalPoints: itemUsagePoint,
+      moduleName: `${name}-${iteration}`
+    }
+  ]);
   return itemUsagePoint;
 };
 

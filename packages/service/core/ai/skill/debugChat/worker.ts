@@ -22,6 +22,7 @@ import {
 import { workflowSseEvent } from '@fastgpt/global/core/workflow/runtime/sse';
 import type { localeType } from '@fastgpt/global/common/i18n/type';
 import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
+import { getWorkflowShutdownSignal } from '../../../../common/system/abort';
 import { getLogger, LogCategories } from '../../../../common/logger';
 import { assertAuthModels } from '../../../../support/permission/model/auth';
 import { getRunningUserInfoByTmbId } from '../../../../support/user/team/utils';
@@ -57,7 +58,10 @@ export const executeSkillDebugRealtimeRun = async ({
   abortSignal,
   leaseLostSignal,
   releaseLocalLease,
-  isLocalExecution
+  isLocalExecution,
+  isRecovery,
+  ownsRunGate,
+  reusedUsageId
 }: {
   input: WorkflowSkillDebugRunInput;
   writer: WorkflowStreamWriter;
@@ -66,6 +70,9 @@ export const executeSkillDebugRealtimeRun = async ({
   leaseLostSignal?: AbortSignal;
   releaseLocalLease?: () => Promise<void> | void;
   isLocalExecution?: boolean;
+  isRecovery?: boolean;
+  ownsRunGate?: boolean;
+  reusedUsageId?: string;
 }): Promise<void> => {
   const chatSource = {
     sourceType: ChatSourceTypeEnum.skillEdit,
@@ -81,7 +88,20 @@ export const executeSkillDebugRealtimeRun = async ({
     leaseLostSignal,
     releaseLocalLease,
     isLocalExecution,
-    execute: async ({ externalStopSignal, isLeaseLost, markFinalized }) => {
+    isRecovery,
+    ownsRunGate,
+    reusedUsageId,
+    execute: async ({
+      externalStopSignal,
+      isLeaseLost,
+      markFinalized,
+      claimTerminalAuthority,
+      generationGuard,
+      stepMemoContext,
+      reusedUsageId: activeReusedUsageId,
+      onUsageIdCreated,
+      tryShutdownHandoff
+    }) => {
       const [runningUserInfo, modelHandle, newHistories] = await Promise.all([
         getRunningUserInfoByTmbId(input.tmbId, {
           verifyActiveAndCancellation: true,
@@ -140,7 +160,8 @@ export const executeSkillDebugRealtimeRun = async ({
         workflowRuntimeSummary,
         workflowSuspendResult,
         usageId: workflowUsageId,
-        stopped
+        stopped,
+        stoppedByUser
       } = await dispatchWorkFlow({
         apiVersion: 'v2',
         lang: input.requestContext.lang as localeType | undefined,
@@ -148,7 +169,7 @@ export const executeSkillDebugRealtimeRun = async ({
         requestId: input.requestContext.requestId,
         mode: 'test',
         usageSource: UsageSourceEnum.fastgpt,
-        usageId: activeCheckpoint?.usageId,
+        usageId: activeReusedUsageId ?? activeCheckpoint?.usageId,
         uid: input.uid,
         runningAppInfo: {
           sourceType: ChatSourceTypeEnum.skillEdit,
@@ -195,7 +216,11 @@ export const executeSkillDebugRealtimeRun = async ({
               ]
             }
           : {}),
-        externalStopSignal
+        runId: input.runId,
+        externalStopSignal,
+        stepMemoContext,
+        onUsageIdCreated,
+        runAnchorTime: input.enqueuedAt
       });
 
       const computedFlowResponses = (flatNodeResponses || []).map((item) => {
@@ -241,8 +266,24 @@ export const executeSkillDebugRealtimeRun = async ({
         };
       }
 
+      if (
+        stopped &&
+        !stoppedByUser &&
+        getWorkflowShutdownSignal().aborted &&
+        (await tryShutdownHandoff())
+      ) {
+        return {
+          handedOff: true,
+          terminalPayload: {
+            status: 'stopped',
+            responseChatItemId: input.responseChatItemId
+          }
+        };
+      }
+
       const shutdownFields = buildShutdownInterruptedFields({
         stopped,
+        stoppedByUser,
         workflowRuntimeSummary
       });
       const aiResponse: AIChatItemType & { dataId?: string } = {
@@ -271,16 +312,36 @@ export const executeSkillDebugRealtimeRun = async ({
         ...(shutdownFields.metadata ? { metadata: shutdownFields.metadata } : {}),
         workflowSuspendResult,
         usageId: workflowUsageId,
-        stopped
+        stopped,
+        ...(generationGuard ? { generationGuard } : {})
       };
 
-      await commitWorkerChatRound({
+      if (!(await claimTerminalAuthority())) {
+        return {
+          suppressedByGenerationConflict: true,
+          terminalPayload: {
+            status: 'stopped',
+            responseChatItemId: input.responseChatItemId
+          }
+        };
+      }
+
+      const committed = await commitWorkerChatRound({
         saveParams,
         activeCheckpoint,
         answeringInterrupt,
         shouldFinalizePreparedRound: input.shouldFinalizePreparedRound,
         markFinalized
       });
+      if (!committed) {
+        return {
+          suppressedByGenerationConflict: true,
+          terminalPayload: {
+            status: 'stopped',
+            responseChatItemId: input.responseChatItemId
+          }
+        };
+      }
 
       return {
         writeBeforeTerminal: () => {

@@ -84,7 +84,8 @@ describe('v2 chat stop skill edit target', () => {
     const lease = await tryStartChatGenerationLease({
       sourceType: ChatSourceTypeEnum.skillEdit,
       sourceId: skillId,
-      chatId
+      chatId,
+      runId: 'run-stop-target'
     });
     try {
       const res = await Call<StopV2ChatParams, any, StopV2ChatResponse>(handler, {
@@ -100,6 +101,12 @@ describe('v2 chat stop skill edit target', () => {
         success: true,
         completed: false,
         chatGenerateStatus: ChatGenerateStatusEnum.generating
+      });
+      expect(vi.mocked(setAgentRuntimeStop)).toHaveBeenCalledWith({
+        sourceType: ChatSourceTypeEnum.skillEdit,
+        sourceId: skillId,
+        chatId,
+        runId: 'run-stop-target'
       });
     } finally {
       await lease?.release();

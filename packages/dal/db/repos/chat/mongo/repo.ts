@@ -31,6 +31,9 @@ import {
   ChatAppLogRowReadSchema,
   ChatAuthCheckReadSchema,
   ChatExpiredCleanupItemReadSchema,
+  ChatFailRoundGenerationGuardSchema,
+  ChatGenerationStateReadSchema,
+  type ChatGenerationStateDTO,
   ChatHistoryListItemReadSchema,
   ChatHistoryStatusItemReadSchema,
   ChatInitDetailReadSchema,
@@ -40,6 +43,7 @@ import {
   ChatTitleStateReadSchema,
   ChatVariablesReadSchema,
   ChatWorkflowBuilderTaskSlotReadSchema,
+  ClaimChatGenerationEpochWriteSchema,
   CompareAndSetPublishSourceWriteSchema,
   CreatePublishSourceChatWriteSchema,
   DEFAULT_APP_LOG_EXPORT_BATCH_SIZE,
@@ -61,6 +65,7 @@ import {
   type ChatAppLogSort,
   type ChatAuthCheckDTO,
   type ChatExpiredCleanupItemDTO,
+  type ChatGenerationEpochGuard,
   type ChatHistoryListItemDTO,
   type ChatHistoryScope,
   type ChatHistoryStatusItemDTO,
@@ -75,6 +80,7 @@ import {
   type ChatTitleStateDTO,
   type ChatVariablesDTO,
   type ChatWorkflowBuilderTaskSlotDTO,
+  type ClaimChatGenerationEpochWriteInput,
   type CompareAndSetPublishSourceWriteInput,
   type CreatePublishSourceChatWriteInput,
   type FinalizeChatRoundWriteInput,
@@ -521,6 +527,33 @@ export class MongoChatRepository
       .lean();
 
     return doc !== null ? this.parseRow(doc, ChatPublishSourceGuardReadSchema) : null;
+  }
+
+  async findGenerationStateBySourceChatId({
+    sourceType,
+    sourceId,
+    chatId,
+    tx,
+    useReadReplica
+  }: ChatRecordScope & DbReadOptions): Promise<ChatGenerationStateDTO | null> {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const sourceFilter = this.buildSourceFilter({ sourceType, sourceId });
+    if (sourceFilter === null || chatId.length === 0) {
+      return null;
+    }
+
+    const doc = await this.model
+      .findOne(
+        {
+          ...sourceFilter,
+          chatId
+        },
+        { _id: 0, genRunId: 1, genEpoch: 1, genFinalized: 1 },
+        readOpts
+      )
+      .lean();
+
+    return doc !== null ? this.parseRow(doc, ChatGenerationStateReadSchema) : null;
   }
 
   async findVariablesBySourceChatId({
@@ -974,6 +1007,9 @@ export class MongoChatRepository
       ...(parsed.appSandboxEnabled !== undefined
         ? { metadata: { [APP_SANDBOX_ENABLED_CHAT_METADATA_KEY]: parsed.appSandboxEnabled } }
         : {}),
+      ...(parsed.genRunId !== undefined
+        ? { genRunId: parsed.genRunId, genEpoch: 0, genFinalized: false }
+        : {}),
       createTime: parsed.now,
       updateTime: parsed.now,
       hasBeenRead: false
@@ -1025,6 +1061,9 @@ export class MongoChatRepository
       hasBeenRead: false,
       ...(parsed.appSandboxEnabled !== undefined
         ? { [`metadata.${APP_SANDBOX_ENABLED_CHAT_METADATA_KEY}`]: parsed.appSandboxEnabled }
+        : {}),
+      ...(parsed.genRunId !== undefined
+        ? { genRunId: parsed.genRunId, genEpoch: 0, genFinalized: false }
         : {})
     };
 
@@ -1044,6 +1083,59 @@ export class MongoChatRepository
     return (res.matchedCount ?? 0) > 0;
   }
 
+  async claimGenerationEpoch({
+    data,
+    tx
+  }: { data: ClaimChatGenerationEpochWriteInput } & DbWriteOptions): Promise<boolean> {
+    const txOpts = this.txOpts(tx);
+    const parsed = ClaimChatGenerationEpochWriteSchema.parse(data);
+    const sourceFilter = this.buildSourceFilter({
+      sourceType: parsed.sourceType,
+      sourceId: parsed.sourceId
+    });
+    if (sourceFilter === null) {
+      return false;
+    }
+
+    const baseFilter: FilterQuery<ChatMongoDoc> = {
+      ...sourceFilter,
+      chatId: parsed.chatId
+    };
+    // 原子推进代次：
+    // 1. 常规路径：严格匹配由 preChatRound 预锚定的本轮 genRunId 且未终态收口（genFinalized != true）且 genEpoch 严格递增；
+    // 2. 滚动升级兼容（仅 allowUnarmedEpoch1 && genEpoch === 1）：调用方已通过 Redis 租约 CAS 证实持有本轮活跃锁，
+    //    允许覆盖无 genRunId 的存量会话或已由旧版 Worker（不写 genFinalized）收口的其他 runId，同时仍拦截同 runId 复活。
+    const epochBranches: FilterQuery<ChatMongoDoc>[] = [
+      {
+        genRunId: parsed.genRunId,
+        genFinalized: { $ne: true },
+        genEpoch: { $lt: parsed.genEpoch }
+      },
+      {
+        genRunId: parsed.genRunId,
+        genFinalized: { $ne: true },
+        genEpoch: null
+      }
+    ];
+    if (parsed.allowUnarmedEpoch1 && parsed.genEpoch === 1) {
+      epochBranches.push({ genRunId: null });
+      epochBranches.push({ genRunId: { $ne: parsed.genRunId } });
+    }
+
+    const res = await this.model.updateOne(
+      this.mergeFilterWithOr(baseFilter, epochBranches),
+      {
+        $set: {
+          genRunId: parsed.genRunId,
+          genEpoch: parsed.genEpoch,
+          genFinalized: false
+        }
+      },
+      txOpts
+    );
+    return (res.modifiedCount ?? 0) === 1;
+  }
+
   async finalizeRound({
     data,
     tx
@@ -1058,6 +1150,7 @@ export class MongoChatRepository
       return false;
     }
 
+    const guard = parsed.generationGuard;
     const setFields = omitUndefinedFields({
       teamId: this.oid(parsed.teamId),
       tmbId: this.oid(parsed.tmbId),
@@ -1072,13 +1165,17 @@ export class MongoChatRepository
       outLinkUid: parsed.outLinkUid,
       metadata: parsed.metadata,
       updateTime: parsed.updateTime,
-      hasBeenRead: false
+      hasBeenRead: false,
+      genFinalized: true
     });
 
     const res = await this.model.updateOne(
       {
         ...sourceFilter,
-        chatId: parsed.chatId
+        chatId: parsed.chatId,
+        ...(guard !== undefined
+          ? { genRunId: guard.genRunId, genEpoch: guard.genEpoch, genFinalized: { $ne: true } }
+          : {})
       },
       {
         $set: setFields,
@@ -1090,7 +1187,7 @@ export class MongoChatRepository
       },
       { ...txOpts, ignoreUndefined: true }
     );
-    return (res.matchedCount ?? 0) > 0;
+    return guard !== undefined ? (res.modifiedCount ?? 0) === 1 : (res.matchedCount ?? 0) > 0;
   }
 
   async updateInteractiveRound({
@@ -1107,18 +1204,23 @@ export class MongoChatRepository
       return false;
     }
 
+    const guard = parsed.generationGuard;
     const setFields = omitUndefinedFields({
       variables: parsed.variables,
       updateTime: parsed.updateTime,
       ...(parsed.appSandboxEnabled !== undefined
         ? { [`metadata.${APP_SANDBOX_ENABLED_CHAT_METADATA_KEY}`]: parsed.appSandboxEnabled }
-        : {})
+        : {}),
+      genFinalized: true
     });
 
     const res = await this.model.updateOne(
       {
         ...sourceFilter,
-        chatId: parsed.chatId
+        chatId: parsed.chatId,
+        ...(guard !== undefined
+          ? { genRunId: guard.genRunId, genEpoch: guard.genEpoch, genFinalized: { $ne: true } }
+          : {})
       },
       {
         $set: setFields,
@@ -1130,7 +1232,7 @@ export class MongoChatRepository
       },
       { ...txOpts, ignoreUndefined: true }
     );
-    return (res.matchedCount ?? 0) > 0;
+    return guard !== undefined ? (res.modifiedCount ?? 0) === 1 : (res.matchedCount ?? 0) > 0;
   }
 
   async markRoundFailed({
@@ -1138,8 +1240,16 @@ export class MongoChatRepository
     sourceId,
     chatId,
     updateTime,
+    generationGuard,
+    fenceRunId,
+    metadataPatch,
     tx
-  }: ChatRecordScope & { updateTime?: Date } & DbWriteOptions): Promise<boolean> {
+  }: ChatRecordScope & {
+    updateTime?: Date;
+    generationGuard?: ChatGenerationEpochGuard;
+    fenceRunId?: string;
+    metadataPatch?: Record<string, unknown>;
+  } & DbWriteOptions): Promise<boolean> {
     const txOpts = this.txOpts(tx);
     const sourceFilter = this.buildSourceFilter({ sourceType, sourceId });
     if (sourceFilter === null || chatId.length === 0) {
@@ -1147,21 +1257,56 @@ export class MongoChatRepository
     }
     const resolvedTime =
       updateTime !== undefined ? PersistedDateSchema.parse(updateTime) : new Date();
+    const guard =
+      generationGuard !== undefined
+        ? ChatFailRoundGenerationGuardSchema.parse(generationGuard)
+        : undefined;
+
+    const metadataSetFields: Record<string, unknown> = {};
+    if (metadataPatch !== undefined) {
+      for (const [key, value] of Object.entries(metadataPatch)) {
+        if (value === undefined) continue;
+        if (!TASK_HASH_KEY_RE.test(key)) {
+          throw new RangeError(`Invalid chat metadataPatch key: ${key}`);
+        }
+        metadataSetFields[`metadata.${key}`] = value;
+      }
+    }
+
+    const strictCas = guard !== undefined || fenceRunId !== undefined;
+    const baseFilter: FilterQuery<ChatMongoDoc> = {
+      ...sourceFilter,
+      chatId
+    };
+    const finalFilter: FilterQuery<ChatMongoDoc> =
+      guard !== undefined
+        ? {
+            ...baseFilter,
+            genRunId: guard.genRunId,
+            genEpoch: guard.genEpoch,
+            genFinalized: { $ne: true }
+          }
+        : fenceRunId !== undefined
+          ? this.mergeFilterWithOr(baseFilter, [
+              { genRunId: fenceRunId, genFinalized: { $ne: true } },
+              { genRunId: null }
+            ])
+          : baseFilter;
 
     const res = await this.model.updateOne(
-      {
-        ...sourceFilter,
-        chatId
-      },
+      finalFilter,
       {
         $set: {
           updateTime: resolvedTime,
-          hasBeenRead: false
+          hasBeenRead: false,
+          genFinalized: true,
+          ...(guard === undefined && fenceRunId !== undefined ? { genRunId: fenceRunId } : {}),
+          ...metadataSetFields
         }
       },
       txOpts
     );
-    return (res.matchedCount ?? 0) > 0;
+    return strictCas ? (res.modifiedCount ?? 0) === 1 : (res.matchedCount ?? 0) > 0;
   }
 
   async markAsRead({

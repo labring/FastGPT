@@ -117,6 +117,8 @@ const workflowRunInputCommonFields = {
   enqueuedAt: z.number().int().nonnegative(),
   shouldPersistChatRound: z.boolean(),
   shouldFinalizePreparedRound: z.boolean(),
+  /** 标记 API 侧 `preChatRound` 已在 `chats` 预写 `{ genRunId, genEpoch: 0, genFinalized: false }`（滚动升级旧 Pod 缺省）。 */
+  chatEpochArmed: z.boolean().optional(),
   shouldGenerateTitle: z.boolean().default(false),
   fixedTitle: z.string().optional(),
   hasVerifiedMember: z.boolean().optional(),
@@ -242,10 +244,17 @@ export type WorkflowRunResultPayload = z.infer<typeof WorkflowRunResultPayloadSc
 export const getWorkflowRunInputKey = (runId: string) =>
   createRedisLogicalKey({ namespace: WORKFLOW_RUN_INPUT_PREFIX, segments: [runId] });
 
-export const getWorkflowRunResultKey = (runId: string) =>
-  createRedisLogicalKey({ namespace: WORKFLOW_RUN_RESULT_PREFIX, segments: [runId] });
+export const getWorkflowRunResultKey = (runId: string, epoch?: number) =>
+  createRedisLogicalKey({
+    namespace: WORKFLOW_RUN_RESULT_PREFIX,
+    // epoch=1 保持 wf:result:{runId} 兼容滚动升级旧版 API Pod；高代次隔离至 wf:result:{runId}:e{epoch} 防旧代次覆盖。
+    segments: epoch !== undefined && epoch > 1 ? [runId, `e${epoch}`] : [runId]
+  });
 
-export type WorkflowRunPayloadRedisClient = Pick<RedisCacheAdapter, 'set' | 'get' | 'delete'>;
+export type WorkflowRunPayloadRedisClient = Pick<
+  RedisCacheAdapter,
+  'set' | 'get' | 'delete' | 'expire'
+>;
 
 export type WorkflowRunPayloadStoreOptions = {
   redis?: WorkflowRunPayloadRedisClient;
@@ -343,6 +352,14 @@ export class WorkflowRunPayloadStore {
     return parsed.data;
   }
 
+  /** 续期 `wf:input:{runId}` TTL（运行心跳期间与闸门键同步续期，防止长任务 >10min 后交接/接管读不到入参）。 */
+  async touchInput(runId: string): Promise<boolean> {
+    return this.redis.expire({
+      key: getWorkflowRunInputKey(runId),
+      ttlSeconds: Math.max(1, Math.ceil(this.inputTtlMs / 1000))
+    });
+  }
+
   /** 删除 `wf:input:{runId}`（用于排队超时取消或 Worker 读取完毕后尽早释放内存）。 */
   async deleteInput(runId: string): Promise<boolean> {
     return this.redis.delete(getWorkflowRunInputKey(runId));
@@ -361,15 +378,18 @@ export class WorkflowRunPayloadStore {
     }
 
     await this.redis.set({
-      key: getWorkflowRunResultKey(parsed.runId),
+      key: getWorkflowRunResultKey(parsed.runId, parsed.epoch),
       value: serialized,
       ttlMs: this.resultTtlMs
     });
   }
 
-  /** 读取并校验 `wf:result:{runId}`；缺失或已过期时返回 undefined。 */
-  async getResult(runId: string): Promise<WorkflowRunResultPayload | undefined> {
-    const raw = await this.redis.get(getWorkflowRunResultKey(runId));
+  /** 读取并校验 `wf:result:{runId}[:e{epoch}]`；缺失、已过期或代次不匹配时返回 undefined。 */
+  async getResult(
+    runId: string,
+    expectedEpoch?: number
+  ): Promise<WorkflowRunResultPayload | undefined> {
+    const raw = await this.redis.get(getWorkflowRunResultKey(runId, expectedEpoch));
     if (raw === null) return undefined;
 
     let decoded: unknown;
@@ -388,6 +408,9 @@ export class WorkflowRunPayloadStore {
         operation: 'workflowRunPayload.getResult',
         message: `Workflow run result payload failed schema validation: ${parsed.error.message}`
       });
+    }
+    if (expectedEpoch !== undefined && parsed.data.epoch !== expectedEpoch) {
+      return undefined;
     }
     return parsed.data;
   }

@@ -2,13 +2,16 @@ import {
   WORKFLOW_STREAM_ACTIVE_TTL_SECONDS,
   WORKFLOW_STREAM_TERMINAL_TTL_SECONDS,
   workflowStreamStore,
+  type ParsedWorkflowStreamEntry,
   type WorkflowStreamSseItem,
   type WorkflowStreamStore,
   type WorkflowStreamTerminalPayload
 } from '@fastgpt/dal/redis/workflow/stream';
+import type { AIChatItemValueItemType } from '@fastgpt/global/core/chat/type';
 import { SseResponseEventEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import { ensureStreamRedisRuntimeConfigured } from '../../../common/db/dalRuntime';
 import { getLogger, LogCategories } from '../../../common/logger';
+import { isVisibleWorkflowStreamSseItem } from '../memo/policy';
 
 const logger = getLogger(LogCategories.MODULE.WORKFLOW.STATUS);
 
@@ -43,6 +46,59 @@ const CAP_EXEMPT_EVENTS = new Set<string>([
 const isAnswerStopData = (data: string): boolean =>
   data === '[DONE]' || data.includes('"finish_reason":"stop"');
 
+/**
+ * 从已过审流帧中提取已输出给客户端的部分可见回答/思考文本，供 Worker 硬崩红线接管时保留半截输出。
+ * 所有已写入 `wf:stream:{runId}:{epoch}` 的文本增量均已经过输出审核并下发过客户端，直接回填不引入未审泄漏。
+ */
+export const extractPartialAssistantResponsesFromStreamEntries = (
+  entries: readonly ParsedWorkflowStreamEntry[]
+): AIChatItemValueItemType[] => {
+  let reasoningContent = '';
+  let textContent = '';
+
+  for (const entry of entries) {
+    if (entry.kind !== 'sse') continue;
+    for (const item of entry.payload.items) {
+      if (
+        item.event !== undefined &&
+        item.event !== SseResponseEventEnum.answer &&
+        item.event !== SseResponseEventEnum.fastAnswer
+      ) {
+        continue;
+      }
+      if (!item.data || item.data === '[DONE]') continue;
+      try {
+        const parsed: unknown = JSON.parse(item.data);
+        if (typeof parsed !== 'object' || parsed === null || !('choices' in parsed)) continue;
+        const rawChoices = (parsed as { choices?: unknown }).choices;
+        if (!Array.isArray(rawChoices)) continue;
+        for (const choice of rawChoices) {
+          if (typeof choice !== 'object' || choice === null || !('delta' in choice)) continue;
+          const delta = (choice as { delta?: unknown }).delta;
+          if (typeof delta !== 'object' || delta === null) continue;
+          const deltaRecord = delta as { content?: unknown; reasoning_content?: unknown };
+          if (typeof deltaRecord.reasoning_content === 'string') {
+            reasoningContent += deltaRecord.reasoning_content;
+          }
+          if (typeof deltaRecord.content === 'string') {
+            textContent += deltaRecord.content;
+          }
+        }
+      } catch {
+        // 忽略非 JSON 控制帧
+      }
+    }
+  }
+
+  if (!reasoningContent && !textContent) return [];
+  return [
+    {
+      ...(reasoningContent ? { reasoning: { content: reasoningContent } } : {}),
+      ...(textContent ? { text: { content: textContent } } : {})
+    }
+  ];
+};
+
 export type WorkflowStreamWriterOptions = {
   runId: string;
   epoch: number;
@@ -57,6 +113,8 @@ export type WorkflowStreamWriterOptions = {
   throttleTier2Bytes?: number;
   throttleTier2IntervalMs?: number;
   hardCapBytes?: number;
+  /** 首次向 Redis Stream 写出用户可见流帧前触发的同步前置钩子（用于原子置位 `hasEmittedVisibleStream` 闸门）。 */
+  onBeforeFirstVisibleStreamWrite?: () => Promise<void>;
   onLocalFrame?: (frame: {
     seq: number;
     kind: 'started' | 'sse' | 'terminal';
@@ -82,6 +140,7 @@ export class WorkflowStreamWriter {
   private readonly throttleTier2Bytes: number;
   private readonly throttleTier2IntervalMs: number;
   private readonly hardCapBytes: number;
+  private readonly onBeforeFirstVisibleStreamWrite?: () => Promise<void>;
   private readonly onLocalFrame?: WorkflowStreamWriterOptions['onLocalFrame'];
 
   private seq = 0;
@@ -90,6 +149,9 @@ export class WorkflowStreamWriter {
   private cumulativeBytes = 0;
   private capWarningLogged = false;
   private truncated = false;
+  private visibleStreamEmitted = false;
+  private visibleStreamHookMarked = false;
+  private visibleStreamGateFailed = false;
   private lastTtlTouchAt = 0;
   private flushTimer: ReturnType<typeof setTimeout> | undefined;
   private keepAliveTimer: ReturnType<typeof setInterval> | undefined;
@@ -112,6 +174,7 @@ export class WorkflowStreamWriter {
     throttleTier2Bytes = WORKFLOW_STREAM_THROTTLE_TIER2_BYTES,
     throttleTier2IntervalMs = WORKFLOW_STREAM_THROTTLE_TIER2_INTERVAL_MS,
     hardCapBytes = WORKFLOW_STREAM_HARD_CAP_BYTES,
+    onBeforeFirstVisibleStreamWrite,
     onLocalFrame
   }: WorkflowStreamWriterOptions) {
     this.runId = runId;
@@ -127,12 +190,18 @@ export class WorkflowStreamWriter {
     this.throttleTier2Bytes = throttleTier2Bytes;
     this.throttleTier2IntervalMs = throttleTier2IntervalMs;
     this.hardCapBytes = hardCapBytes;
+    this.onBeforeFirstVisibleStreamWrite = onBeforeFirstVisibleStreamWrite;
     this.onLocalFrame = onLocalFrame;
     if (!onLocalFrame && store === workflowStreamStore) ensureStreamRedisRuntimeConfigured();
   }
 
   getCumulativeBytes(): number {
     return this.cumulativeBytes;
+  }
+
+  /** 是否已有用户可见流帧进入本 writer 的发送链路。 */
+  hasEmittedVisibleStream(): boolean {
+    return this.visibleStreamEmitted;
   }
 
   getCurrentBatchIntervalMs(): number {
@@ -194,16 +263,46 @@ export class WorkflowStreamWriter {
     return 0;
   }
 
+  private async ensureVisibleStreamGateArmed(): Promise<void> {
+    if (this.visibleStreamHookMarked) return;
+    if (this.visibleStreamGateFailed) {
+      throw new Error(
+        `Visible stream gate previously failed (runId=${this.runId}, epoch=${this.epoch}); blocking visible output`
+      );
+    }
+    try {
+      await this.onBeforeFirstVisibleStreamWrite?.();
+      this.visibleStreamHookMarked = true;
+    } catch (error) {
+      this.visibleStreamGateFailed = true;
+      throw error;
+    }
+  }
+
   private dispatchFrame(
     kind: 'started' | 'sse' | 'terminal',
     payload: unknown,
-    ttlSeconds: number
+    ttlSeconds: number,
+    containsVisibleStream = false
   ): Promise<void> {
     const seq = this.seq++;
+    if (containsVisibleStream) {
+      this.visibleStreamEmitted = true;
+    }
     if (this.onLocalFrame) {
-      return this.enqueueWrite(async () => this.onLocalFrame?.({ seq, kind, payload }));
+      return this.enqueueWrite(async () => {
+        if (containsVisibleStream) {
+          await this.ensureVisibleStreamGateArmed();
+        }
+        this.onLocalFrame?.({ seq, kind, payload });
+      });
     }
     return this.enqueueWrite(async () => {
+      // 严守 happens-before 与 fail-closed：仅在主 Redis 确认置位 `hasEmittedVisibleStream = 1` 后才下发可见流帧；
+      // 置位失败必须阻断当前与后续所有可见流帧下发，绝不放行未置位流导致硬崩重跑拼字。
+      if (containsVisibleStream) {
+        await this.ensureVisibleStreamGateArmed();
+      }
       await this.store.appendFrameAndNotify({
         runId: this.runId,
         epoch: this.epoch,
@@ -234,7 +333,8 @@ export class WorkflowStreamWriter {
     const items = this.pendingItems;
     this.pendingItems = [];
     this.pendingBytes = 0;
-    return this.dispatchFrame('sse', { items }, this.shouldTouchActiveTtl());
+    const containsVisibleStream = items.some(isVisibleWorkflowStreamSseItem);
+    return this.dispatchFrame('sse', { items }, this.shouldTouchActiveTtl(), containsVisibleStream);
   }
 
   private appendSseItem({

@@ -1,6 +1,6 @@
 # FastGPT 工作流 BullMQ 调度改造设计方案
 
-> 状态：定稿基线（可作为阶段一 PR 1 / PR 2 与阶段二拆分开发的权威依据）
+> 状态：阶段一（PR 1 + PR 2）已合并入 `upstream/main`（`#9034`）；阶段二已定稿为单分支交付基线（多代次防重闭环 + 节点级备忘续跑 + 受控崩溃重试；商业流式渠道与对外显式续跑 API 延后）
 >
 > 关联文档：[交互断点深度重构设计](./interactive-checkpoint-refactor.md)、[对话停止架构设计](../chat/stop.md)、[工作流文件上下文设计](./workflow-file-context.md)、[工作流 Runtime 逻辑](./runtime.md)、[多库仓储架构设计](../../common/dal/multi-db-repository-architecture.md)、[Mongo 索引同步策略](../../common/mongo-index-sync-strategy.md)
 
@@ -87,7 +87,7 @@ flowchart TD
 | :--- | :--- | :--- | :--- |
 | **A 类：纯内存轻逻辑**（18 个） | `workflowStart`, `ifElseNode`, `variableUpdate`, `textEditor`, `datasetConcatNode`, `customFeedback`, `pluginInput`, `pluginOutput`, `loopRunStart`, `loopRunBreak`, `nestedStart`, `nestedEnd`, `stopTool`, `toolParams`, `emptyNode`, `globalVariable`, `comment`, `toolSet` | Worker 内 `WorkflowQueue` 原地执行 | **不写备忘**：重放时毫秒级原地重算（`variableUpdate` 对全局变量及跨节点 `outputs` 的修改随之确定性重建）。 |
 | **B1 类：昂贵且幂等的纯计算/只读节点**（4 个） | `datasetSearchNode`, `classifyQuestion`, `contentExtract`, `queryExtension`*(`@deprecated`)* | Worker 内 `WorkflowQueue` 直连执行 | **默认写入备忘**：续跑命中 `(memoKey, inputDigest)` 直接短路返回输出、跳过计费。 |
-| **B2 类：流式输出 / 有状态 Agent / 外部写副作用叶子**（8 个） | `chatNode`, `answerNode`, `agent`, `toolCall`, `httpRequest468`, `tool`, `code`, `readFiles` | Worker 内直连执行（`code`/`plugin` 走远程服务，`readFiles` 走 `worker_threads`） | **严守红线**：① `readFiles`（只读文档解析）可写备忘；② 非流式 `chatNode` 若未向用户吐出可见帧且显式允许幂等可写备忘，**已吐出可见帧的 `chatNode`/`answerNode`/`agent` 中途崩溃永不重跑**；③ `httpRequest468`/`tool`/`code` 写操作及有状态 `agent`/`toolCall` 循环默认不自动重放。 |
+| **B2 类：流式输出 / 有状态 Agent / 外部写副作用叶子**（8 个） | `chatNode`, `answerNode`, `agent`, `toolCall`, `httpRequest468`, `tool`, `code`, `readFiles` | Worker 内直连执行（`code`/`plugin` 走远程服务，`readFiles` 走 `worker_threads`） | **严守双闸门红线**：① `readFiles`（只读文档解析）及未吐流节点可写备忘；② **已成功回包完成**的外部写节点（`httpRequest468`/`tool`/MCP/`code`；`code-sandbox` 内支持任意 `httpRequest` POST 写入）完成后写入备忘并清 `inFlightNonIdempotentWrite`，以便后续节点触发续跑时直接短路跳过绝不重发；③ **已吐可见帧**（`hasEmittedVisibleStream === true`）的 `chatNode`/`answerNode`/`agent` 中途崩溃永不重跑；④ **在途未回包**的外部写节点（含 `code`）及执行中的 `agent`/`toolCall` 有状态沙箱循环（`inFlightNonIdempotentWrite === true`）中途崩溃严格不自动重放，且入参摘要漂移时 fail-closed 绝不盲目重放。 |
 | **S 类：编排容器**（6 个） | `appModule`, `pluginModule`, `loopRun`, `parallelRun`, `runApp`*(`@deprecated`)*, `loop`*(`@deprecated`)* | Worker 内 `WorkflowQueue` 递归展开执行 | 容器自身不整颗黑盒缓存，由其内部子作用域 `scopePath`（含循环下标）逐叶子自然享受备忘短路。 |
 | **C 类：人工交互门控**（2 个 + 运行时中断） | `userSelect`, `formInput`（及运行时合成中断 `paymentPause`, `agentAsk`, `workflowBuilderPreview`） | 队列静止收敛后写 `chat_checkpoints` 结束 Run Job | 沿用现有 `chat_checkpoints` 机制，与 `chat_step_memos` 物理隔离。 |
 
@@ -329,11 +329,72 @@ export const WorkflowRunInputPayloadSchema = z.object({
 
 ---
 
-## 四、阶段二详细设计：节点级备忘续跑 + 防重扣闭环 + 商业渠道接入
+## 四、阶段二详细设计：多代次防重闭环 + 节点级备忘续跑 + 受控崩溃重试（单分支交付）
 
-> **目标**：在阶段一 Run 级 MQ + 流通道稳定运行的基础上，引入**多代次续跑（`runId + epoch + 1`）**、**节点级结果备忘（`chat_step_memos`）**、**全链路 `epoch` CAS 与计费幂等（含 `pro/` 联动）**，并将 `pro/admin` 商业流式渠道迁入统一 MQ 架构。
+> **目标**：在阶段一 Run 级 MQ + 流通道稳定运行的基础上，以**主仓单分支 / 单 PR（4 个清晰 Commit）+ `pro/` 1 个极小计费防双扣配套 PR** 落地 **多代次（`epoch`）防双写与严格计费幂等 + `chat_step_memos` 节点级备忘续跑 + 停机交接/Worker 硬崩统一受控重试**。
+>
+> **零外部契约破坏**：对外 **OpenAPI 零变更**（不新增对外显式续跑 HTTP 接口）、前端 **SSE 协议零变更**、`chat_checkpoints` / `performance.ts` / 部署 `.yml`/`.yaml` **零改动**。
 
-### 4.1 节点级结果备忘仓储：`chat_step_memos`
+### 4.1 统一接管与受控重试语义（停机交接 & Worker 硬崩共用同一双闸门）
+
+#### 1. 触发原则：只重试“进程级故障”，绝不盲目重试业务报错
+
+- **普通业务失败**（模型报错、鉴权/配额不足、用户配置错、代码抛错）：保持 `attempts: 1`，直接失败结束，**不触发 Run 级重试**。
+- **进程级故障**（仅以下 2 类入口进入 `runId + epoch + 1` 接管裁决）：
+  1. **发版优雅停机超预算**：停机排空超时后主动写 `handoff` 并以 `runId + epoch + 1` 重新入队交给健康 Pod 接力；
+  2. **Worker 硬崩 / OOM / `SIGKILL`**：工作流队列放开受控 stall 接管 **`maxStalledCount: 1`**（`attempts` 维持 `1`），由 BullMQ 判 stall 后自动重投给健康 Worker 接管（最多自动接管 1 次）。
+
+#### 2. 两项轻量运行闸门（Redis 热键，仅状态跃迁时写 1 次）
+
+与 `wf:input:{runId}` 同生命周期（运行期间随心跳续期 `wf:input:{runId}` 与闸门键 TTL，防长任务超过 10 分钟读不到入参），维护两个布尔闸门（走 `createRedisLogicalKey`，如 `wf:gate:{runId}`）：
+
+- `hasEmittedVisibleStream`：首次向客户端写出可见流帧前原子置 `true`；
+- `inFlightNonIdempotentWrite`：进入外部写节点（`httpRequest468` / 外部 `tool` / MCP）或有状态沙箱循环（`agent` / `toolCall`）前置 `true`，该节点**成功落备忘后**清回 `false`。
+
+#### 3. 4 类场景最终裁决矩阵
+
+| 场景 | 停机超预算 / Worker 硬崩接管裁决 | 新代次（`epoch + 1`）行为 | 用户 / 调用方体感 |
+| :--- | :--- | :--- | :--- |
+| **1. 非流式 / 定时任务 / 流式吐字前**（`!hasEmittedVisibleStream && !inFlightNonIdempotentWrite`） | **允许自动续跑** → 推进 `epoch + 1`（主动交接经 `updateToken` CAS 接管租约；硬崩 stall 重新抢租约并推进 `chats.genEpoch` CAS）。 | A 类纯内存节点原地重算；已完成昂贵幂等节点命中 `chat_step_memos` **短路复用结果、跳过上游、不重发 SSE、不重扣费**。 | **完全无感**，拿到完整正确结果。 |
+| **2. 流式已吐出可见字后中断**（`hasEmittedVisibleStream === true`） | **拒绝重跑拼字** → 接管 Worker（或停机排空收尾）通过 `epoch` CAS 落盘 `interrupted`（保留已过审半截）→ 释放租约 → 写终止帧解锁前端。 | 不重跑。 | **不用刷新页面**，原气泡保留半截并立刻解锁（告别硬崩干卡），原地点「重新生成/重试」即可。 |
+| **3. 外部写节点**（`httpRequest468` / 外部 `tool` / MCP） | **按完成态精确区分**：已拿回包完成 → 已记备忘且清掉 `inFlightNonIdempotentWrite`；请求在途未回包 → `inFlightNonIdempotentWrite === true`，**拒跑并落 `interrupted`**。 | 后续节点触发续跑时，**已完成的外部写节点命中备忘直接短路跳过，绝不重复触发**；未回包的绝不自动重发。 | 杜绝重复下单/重复发通知，同时不阻断已完成写节点之后的流程续跑。 |
+| **4. 有状态沙箱/多轮循环**（`agent` / `toolCall`） | 执行期间置 `inFlightNonIdempotentWrite = true`，中途硬崩/超时拒跑标 `interrupted`。 | 仅整体成功完成后才可被后续步骤跨越；中途不重跑。 | 避免沙箱文件与多轮工具副作用重放错乱。 |
+
+---
+
+### 4.2 Commit 1 & 2：多代次（`epoch`）防双写、停止隔离与严格计费幂等（含 `pro/` 最小配套）
+
+#### 1. 会话与落库 `epoch` CAS 守卫（Commit 1）
+
+- **流通道天然隔离**：阶段一已采用 `wf:stream:{runId}:{epoch}` 分 Key，旧 Zombie Worker 只会写进无人订阅的旧 Stream Key 并随 TTL 过期，**阶段二流通道零改造**。
+- **`chats` 新增可选字段**：在 `packages/dal/db/repos/chat/mongo/schema.ts` 新增可选字段 `genRunId?: string`、`genEpoch?: number`（纯向后兼容只增字段，老文档为 `undefined`，零迁移停机）。
+- **CAS 守卫全覆盖**：
+  - Worker 开跑领取新代次时，原子推进 `chats.{ genRunId: runId, genEpoch: epoch }`（条件为无活跃代次或旧 `genEpoch < epoch`）；
+  - `finalizeChatRound`、`updateInteractiveChat`、`failChatRound` 均在更新条件中校验 `{ genRunId: runId, genEpoch: epoch }`；
+  - `saveChat` 事务外的 `app_chat_logs` 统计累加（`$inc`）仅在主事务 CAS 命中返回 `modifiedCount === 1` 时触发，彻底根除僵尸写者二次覆写与统计双倍累加。
+- **Stop 信号按 `runId` 隔离**：`WorkflowStopSignalCache`（`packages/dal/redis/caches/workflowStopSignal.ts`）携带/校验 `runId`，避免上一代/并发换轮的清理动作误删新一轮刚写入的停止标记。
+
+#### 2. 计费严格幂等（Commit 2，主仓 + `pro/` 最小配套 PR）
+
+- **精准幂等键**：在 `usage_items`（`packages/dal/db/repos/usageItem/mongo/schema.ts`）新增可选字段：
+  ```text
+  dedupeKey = `${runId}:${epoch}:${scopePath}:${nodeId}:${activationIdx}:${itemIdx}`
+  ```
+  - 包含 `itemIdx`：防止单个节点（如知识库检索产生查询扩展 + Embedding + ReRank 多条明细）内部碰撞吞掉第 2..N 条明细；
+  - 包含 `epoch`：确保备忘命中的节点直接跳过计费，而真实发生的跨代次重新调用不会被错误吞掉。
+- **局部唯一索引（兼容 99% 无 `dedupeKey` 存量文档）**：
+  - MongoDB 新增托管索引：
+    - 名称：`fg_usage_item_dedupe_u`（22B ≤ 63B）
+    - 键：`{ dedupeKey: 1 }`
+    - 选项：`{ unique: true, partialFilterExpression: { dedupeKey: { $type: 'string' } } }`
+  - OceanBase（后续迁移时）：普通 `UNIQUE INDEX fg_usage_item_dedupe_u (dedupe_key)`（MySQL 语义天然允许多 `NULL` 互不冲突）。
+- **批处理事务与余额防双扣（`pro/admin` 最小配套 PR）**：
+  - 改造 `UsageItemRepository` 批量插入接口：遇重复 `dedupeKey` 不整批回滚（忽略重复键冲突），精确返回**本次实际新插入的明细子集**；
+  - 联动 `pro/admin` 的 `pushUsageItemsTimer`：仅按**实际新插子集**汇总累加 `usages.totalPoints` 与扣减团队套餐余额，彻底根除多租户同事务回滚丢账与事务外余额双扣缺陷。
+
+---
+
+### 4.3 Commit 3：节点级结果备忘仓储 `chat_step_memos`
 
 遵循 `AGENTS.md`、[多库仓储架构设计](../../common/dal/multi-db-repository-architecture.md) 与现有 `chat_*` 域命名规范（对齐 `chat_checkpoints`、`chat_item_responses`、`chat_subagent_items`），新建域仓储 **`packages/dal/db/repos/chatStepMemo/`**：
 
@@ -349,7 +410,7 @@ packages/dal/db/repos/chatStepMemo/
     └── repo.ts
 ```
 
-> 说明：若阶段二落地时 `chats`/`chatitems`/`chat_checkpoints` 仍处于 Phase 1A（`mongo`-only），`chatStepMemo` 同步采用 Phase 1A `mongo`-only（随会话表一同补 Phase 1B `oceanbase/`）；若届时会话表已双库化，则同步落地 `oceanbase/`。注册时需同步更新 `packages/dal/package.json` `exports` 与 `packages/dal/db/repos/registry.ts`。
+> 说明：若阶段二落地时 `chats`/`chatitems`/`chat_checkpoints` 仍处于 Phase 1A（`mongo`-only），`chatStepMemo` 同步采用 Phase 1A `mongo`-only（随会话表一同补 Phase 1B `oceanbase/`）；若届时会话表已双库化，则同步落地 `oceanbase/`。注册时同步更新 `packages/dal/package.json` `exports` 与 `packages/dal/db/repos/registry.ts`。
 
 #### 1. 领域模型与 Schema
 
@@ -388,65 +449,32 @@ export const ChatStepMemoDomainReadSchema = z.object({
 | `fg_chat_memo_expire_ttl` | 23B | `{ expiresAt: 1 }` | `expireAfterSeconds: 0`（Mongo TTL 自动清理；OceanBase 配套定时清理）；终态后最长 24h 自动回收。 |
 | `fg_chat_memo_chat_idx` | 21B | `{ sourceType: 1, sourceId: 1, chatId: 1 }` | 覆盖会话/应用删除时的级联物理清理。 |
 
-#### 3. 精确续跑协议与两条重试红线
+---
 
-1. **续跑触发来源（显式受控，绝非暗中 stall 重投）**：
-   - **触发 A（停机交接）**：阶段一优雅停机预算到期时，对于处于 `workflowAsync` 或允许接力的长工作流，若尚未进入“已吐可见流帧不可逆段”，旧 Worker 写入 `handoff` 标记后以 **同一 `runId` + `epoch + 1`** 投递新 Job 交给健康 Pod 接力；
-   - **触发 B（显式续跑）**：用户或业务方对 `interrupted` 的长工作流发起显式续跑，以 **同一 `runId` + `epoch + 1`** 入队。
-2. **备忘写入与短路重放**：
-   - `WorkflowQueue` 为每个 `(scopePath, nodeId)` 维护确定性局部激活计数器 `activationIdx`（替代并发下不确定的全局 `stepSeq`；循环与并行子作用域已将迭代下标编码进 `scopePath`）；
-   - 符合备忘准入的节点（见 §2.2 分类表）执行完成后，异步/边界追加 1 条 `chat_step_memos` 记录（大输出复用 `packages/service/common/s3/sources/toolOutputSpill/index.ts` 的 `S3ToolOutputSpillSource`，严禁落 `chat/` 前缀）；
-   - 新代次（`epoch + 1`）启动时一次查询 `findByRunId(runId)` 载入内存 `Map<memoKey, Memo>`：
-     - 纯内存 A 类节点毫秒级原地重算；
-     - 昂贵幂等节点在执行前计算 `inputDigest`，若命中备忘且 `inputDigest` 一致：**直接短路恢复节点输出、跳过上游模型/检索调用、不重发 SSE、不重扣费**。
-3. **两条不可逾越的重试红线**：
-   - **流式可见帧红线**：只要节点已向客户端发出任何可见流帧（`hasEmittedVisibleStream === true`），即使中途崩溃也**永不自动重跑**（仅保留已过审落库片段并标 `interrupted`）；
-   - **非幂等副作用红线**：未显式声明幂等的 `httpRequest468`、外部 `tool`、MCP 写调用及有状态 `agent`/`toolCall` 沙箱循环，默认不写备忘、不自动重放。
-4. **节点详情防重**：`chat_item_responses` 与 `chat_subagent_items` 的 `response.id` 按 `(runId, memoKey)` 确定性派生，配合既有幂等写入避免跨代次续跑留下重复节点详情树。
+### 4.4 Commit 4：`WorkflowQueue` 备忘读写、安全闸门与停机/崩溃统一接管
+
+1. **确定性键与双闸门维护**：
+   - `WorkflowQueue`（`packages/service/core/workflow/dispatch/queue.ts`）为每个 `(scopePath, nodeId)` 维护确定性局部激活计数器 `activationIdx`（替代并发下不确定的全局 `stepSeq`；循环与并行子作用域已将迭代下标编码进 `scopePath`），并计算规范化入参 SHA-256 `inputDigest`；
+   - 在首次写出可见流帧前原子置位 `hasEmittedVisibleStream = true`，在进入外部写节点或有状态沙箱循环前置位 `inFlightNonIdempotentWrite = true`、节点成功落备忘后清回 `false`；
+   - Worker 运行期心跳同步续期 `wf:input:{runId}` 与 `wf:gate:{runId}` TTL，保证长任务发生停机交接或硬崩 stall 时仍可读取原始入参与最新闸门。
+2. **备忘写入与 `epoch + 1` 短路重放**：
+   - A 类纯内存节点（18 个）：不写备忘，重放时毫秒级原地重算；
+   - B1 类昂贵幂等节点（`datasetSearchNode`/`classifyQuestion`/`contentExtract`/`queryExtension`）、只读 `readFiles`、未吐流节点以及**已成功返回的外部写节点**（`httpRequest468`/`tool`/MCP/`code`）：完成后写入 `chat_step_memos`（超 64KB 复用 `packages/service/common/s3/sources/toolOutputSpill/index.ts` 的 `S3ToolOutputSpillSource`，严禁落 `chat/` 前缀）；
+   - `epoch + 1` 启动时按 `runId` 一次预加载全量备忘：命中 `(memoKey, inputDigest)` 直接**短路恢复输出、跳过上游调用、不重发 SSE、不重扣费**；若 `inputDigest` 漂移则自动失效（只读/幂等节点重新计算，外部写节点绝不盲目重放）。
+3. **节点详情防重**：
+   - `chat_item_responses` 与 `chat_subagent_items` 的 `response.id` 按 `(runId, memoKey)` 确定性派生，配合既有幂等写入避免跨代次续跑留下重复节点详情树。
+4. **队列与接管闭环**：
+   - 阶段二主队列切换为独立队列 `workflowRealtimeV2` / `workflowAsyncV2`（放开受控 stall 接管 `maxStalledCount: 1`，`attempts` 维持 `1`，普通业务报错不重投），同时保留只排空旧队列 `workflowRealtime` / `workflowAsync` 的兼容 Worker（`maxStalledCount: 0`，关闭接管），物理杜绝滚动升级期间旧版消费者误领带 `epoch`/stall 任务；
+   - 优雅停机排空超时触发主动 `handoff` 重投 `epoch + 1`，与 Worker 硬崩 stall 重投走**同一接管入口**：先检双闸门（含 24h `memoExpiresAtMs` 窗口）——若 `!hasEmittedVisibleStream && !inFlightNonIdempotentWrite` 且未超备忘窗口则推进 `epoch + 1` 自动续跑；否则命中红线，由接管侧通过 `epoch` CAS 落盘 `interrupted`（保留已过审部分）→ 释放租约 → 写终止帧解锁前端；终态发布与 `wf:gate` 清理均经 `claimTerminalIfEpochMatches` / `deleteGateIfEpochMatches` 与按 `epoch` 隔离的 `wf:result` 键强约束，阻断旧僵尸代次覆盖继任者。
 
 ---
 
-### 4.2 多代次（`epoch`）防双写与严格计费幂等（含 `pro/` 联动）
+### 4.5 明确延后项（不在阶段二本分支）
 
-阶段二因引入 `epoch + 1` 续跑，正式启用多代次防双写与防双扣闭环：
-
-#### 1. 会话与落库 `epoch` CAS 守卫
-
-- **流通道天然隔离**：阶段一已采用 `wf:stream:{runId}:{epoch}` 分 Key，旧 Zombie Worker 只会写进无人订阅的旧 Stream Key 并随 TTL 过期，**阶段二流通道零改造**。
-- **`chats` 新增可选字段**：在 `packages/dal/db/repos/chat/mongo/schema.ts` 新增可选字段 `genRunId?: string`、`genEpoch?: number`（纯向后兼容只增字段，老文档为 `undefined`，零迁移停机）。
-- **CAS 守卫全覆盖**：
-  - Worker 开跑领取新代次时，原子推进 `chats.{ genRunId: runId, genEpoch: epoch }`（条件为无活跃代次或旧 `genEpoch < epoch`）；
-  - `finalizeChatRound`、`updateInteractiveChat`、`failChatRound` 均在更新条件中校验 `{ genRunId: runId, genEpoch: epoch }`；
-  - `saveChat` 事务外的 `app_chat_logs` 统计累加（`$inc`）仅在主事务 CAS 命中返回 `modifiedCount === 1` 时触发，彻底根除僵尸写者二次覆写与统计双倍累加。
-- **Stop 信号按 `runId` 隔离**：`WorkflowStopSignalCache` 携带 `runId` 校验，避免上一代/并发换轮的清理动作误删新一轮刚写入的停止标记。
-
-#### 2. 计费严格幂等（主仓 + `pro/` 联动）
-
-- **精准幂等键**：在 `usage_items`（`packages/dal/db/repos/usageItem/mongo/schema.ts`）新增可选字段：
-  ```text
-  dedupeKey = `${runId}:${epoch}:${scopePath}:${nodeId}:${activationIdx}:${itemIdx}`
-  ```
-  - 包含 `itemIdx`：防止单个节点（如知识库检索产生查询扩展 + Embedding + ReRank 多条明细）内部碰撞吞掉第 2..N 条明细；
-  - 包含 `epoch`：确保备忘命中的节点直接跳过计费，而真实发生的跨代次重新调用不会被错误吞掉。
-- **局部唯一索引（兼容 99% 无 `dedupeKey` 存量文档）**：
-  - MongoDB 新增托管索引：
-    - 名称：`fg_usage_item_dedupe_u`（22B ≤ 63B）
-    - 键：`{ dedupeKey: 1 }`
-    - 选项：`{ unique: true, partialFilterExpression: { dedupeKey: { $type: 'string' } } }`
-  - OceanBase（后续迁移时）：普通 `UNIQUE INDEX fg_usage_item_dedupe_u (dedupe_key)`（MySQL 语义天然允许多 `NULL` 互不冲突）。
-- **批处理事务与余额防双扣（`pro/admin` 联动）**：
-  - 改造 `UsageItemRepository` 批量插入接口：遇重复 `dedupeKey` 不整批回滚（忽略重复键冲突），精确返回**本次实际新插入的明细子集**；
-  - 联动 `pro/admin` 的 `pushUsageItemsTimer`：仅按**实际新插子集**汇总累加 `usages.totalPoints` 与扣减团队套餐余额，彻底根除多租户同事务回滚丢账与事务外余额双扣缺陷。
-
----
-
-### 4.3 商业版流式渠道接入（`pro/admin` 企微 / 飞书 / 钉钉 / 公众号）
-
-- **现状问题**：`pro/admin` 中企业微信、飞书、钉钉、公众号回调目前通过裸 `void (async () => { ... })()` 在回调 HTTP 进程内脱离请求生命周期执行，发版或进程重启即静默丢消息，且企微/飞书依赖流式输出实时刷新回复/卡片。
-- **统一接入方式**：
-  1. `pro/admin` 收到平台回调后，仅完成验签、事件去重与媒体文件转存 S3；
-  2. 写入 `wf:input:{runId}`（含渠道文件 `AuthorizedFileManifest`），投递至 `QueueNames.workflowRealtime`（或独立渠道并发配置）；
-  3. 由 `pro/admin` 侧流消费者订阅阶段一已就绪的 `wf:stream:{runId}:{epoch}`（复用同一套 `WorkflowStreamMux`），实时驱动企微流式轮询缓存与飞书卡片增量更新，彻底消除发版丢消息并复用全套优雅停机与续跑能力。
+1. **`pro/admin` 商业流式渠道 MQ 化**：企业微信、飞书、钉钉、公众号回调迁入 BullMQ + `WorkflowStreamMux` 延后单列；
+2. **单节点进程内瞬时故障重试**：LLM 429 / HTTP 502 等节点级退避重试属独立节点配置需求；
+3. **前端「重试」显式续跑对外 API 与 SSE `attemptReset` 协议**：后续按产品需要另行设计，本次保持对外 OpenAPI 与前端 SSE 零变更；
+4. **画布节点幂等声明开关与 `Idempotency-Key` 暴露**：`httpRequest468` / 工具节点画布声明“允许在途重试”延后评估。
 
 ---
 
@@ -460,6 +488,7 @@ export const ChatStepMemoDomainReadSchema = z.object({
 | **`performance.ts` 并发配置（如需动态热更新）** | 若需向共享 `system_instance_configs` 增加工作流队列并发度字段，**必须分两步**：先在 N 版将 `z.strictObject` 放宽为 `z.object` 同步发布主仓与 `pro/`，再在 N+1 版写入新字段，避免旧 Pod 抛 `ZodError`。阶段一先用模块常量可完全规避此风险。 | 阶段一零兼容风险。 |
 | **`chats.genRunId` / `genEpoch` & `usage_items.dedupeKey`（阶段二）** | 均为可选新增字段，存量文档无需回填；`usage_items` 使用 `partialFilterExpression` 局部唯一索引，存量缺失文档完全兼容；需同步发版 `pro/` 配套 PR 以对齐 `UsageItemRepository` 新插子集返回值。 | 遵循 Expand-Contract；阶段二主仓与 `pro/` 联动发布。 |
 | **`chat_step_memos`（阶段二）** | 全新独立集合/表，所有索引均带 `fg_chat_memo_*` 前缀，启动期异步只增补建。 | 零破坏性，可安全回滚。 |
+| **`workflowRealtimeV2` / `workflowAsyncV2` 队列隔离、`maxStalledCount: 1` 与 `wf:gate:{runId}`（阶段二）** | 阶段二主入队与主消费切至 `workflowRealtimeV2` / `workflowAsyncV2`（`maxStalledCount: 1`），并并发挂载旧队列 `workflowRealtime` / `workflowAsync` 只排空 Worker（`maxStalledCount: 0`，关闭接管），物理隔离阶段一旧版 Pod，杜绝旧消费者忽略 `epoch`/`attemptsStarted` 误重跑交接或 stall 任务。 | **滚动升级**：无需改部署 YAML，新 Pod 同时排空旧队列并承接 V2 新任务，平滑切流零中断。**回滚至阶段一**：① 停止新版入队或先缩容流量，**保留新版消费者在线消费**直至 `workflowRealtimeV2` 与 `workflowAsyncV2` 的 `waiting` 和 `active` 均归零；② 向新版 Pod 发 `SIGTERM` 优雅退出并复核 V2 队列为空；③ 再启动旧版 Pod（旧版仅消费 v1 队列）。 |
 
 ---
 
@@ -479,12 +508,12 @@ export const ChatStepMemoDomainReadSchema = z.object({
 4. **场景 4（PR 2：排队超时 503、内存水位本机降级与 v1 断连即停）**：
    - **操作**：① 压满 `workflowRealtime` 并发使新请求排队超时；② 触发 Stream Redis 内存水位红线（共享 `50%` / 独立 `85%`）；③ v1 客户端在回答中途主动断开连接。
    - **可观测结果**：① 排队超时仍由 HTTP 接口直接向调用方返回 `503`（不静默丢流、不挂死、不漏租约）；② 内存水位触发时不返回 `503`，自动在当前 API Pod 本机直跑完成流式/非流式响应（零 `wf:input`/`wf:result`/`wf:stream`/BullMQ 写入、零帧堆积、持久化流式写入同 `token` 的 `memoryPressure` 不可续流标记、租约正常续租并在落盘后释放）；③ v1 断连后未开跑任务直接出队移除，已开跑任务在 Worker（或本机降级内存 AbortSignal）毫秒~百毫秒级中止止损，不继续烧 token。
-5. **场景 5（阶段二：长工作流交接续跑跳过已完成昂贵节点，不重扣费）**：
-   - **操作**：一条包含「知识库检索 → LLM 问题分类 → 慢速外部查询 → 最终回答」的长工作流在「慢速外部查询」期间遭遇发版超预算交接，以同一 `runId` + `epoch + 1` 由健康 Pod 接力续跑。
-   - **可观测结果**：新 Pod 命中 `chat_step_memos` 直接复用前置检索与分类结果，**不再次调用检索/分类模型**；账单明细 `usage_items` 中前置节点仅出现 1 条扣费记录，团队套餐余额精确扣减一次；即使旧 Pod 僵尸迟到尝试写库或写流，均被 `epoch` CAS 与分 Key 流彻底拦截。
-6. **场景 6（阶段二：已吐可见字流式节点中断不拼乱码）**：
-   - **操作**：`chatNode` 已向客户端输出前 50 字后 Worker 异常中断。
-   - **可观测结果**：系统严格遵守流式红线不自动重跑该节点，前端保留已过审的 50 字并明确展示中断状态，不会出现两段不同回答拼接乱码。
+5. **场景 5（阶段二：停机交接与 Worker 硬崩受控续跑，跳过已完成节点不重扣费）**：
+   - **操作**：一条包含「知识库检索 → LLM 问题分类 → 已完成 HTTP POST 写节点 → 慢速只读查询 → 最终回答」的长工作流在「慢速只读查询」（吐字前）遭遇发版超预算交接或模拟 Worker 硬崩 stall（`maxStalledCount: 1`），以同一 `runId` + `epoch + 1` 由健康 Pod 接力续跑。
+   - **可观测结果**：新 Pod 校验双闸门放行，命中 `chat_step_memos` 直接复用前置检索、分类及已完成 HTTP POST 结果（**上游与外部 POST 均 0 次重复调用**）；账单明细 `usage_items` 中前置节点仅出现 1 条扣费记录，团队套餐余额精确扣减一次；即使旧 Pod 僵尸迟到尝试写库或写流，均被 `epoch` CAS 与分 Key 流彻底拦截。
+6. **场景 6（阶段二：两条红线拦截——已吐字流式节点 & 在途外部写/沙箱中断绝不重放）**：
+   - **操作**：① `chatNode` 已向客户端输出前 50 字后 Worker 硬崩或停机超时；② `httpRequest468` POST 在途未回包或 `agent` 有状态沙箱循环执行中途 Worker 硬崩。
+   - **可观测结果**：接管侧检出 `hasEmittedVisibleStream === true` 或 `inFlightNonIdempotentWrite === true`，严格拒绝重跑，经 `epoch` CAS 落盘 `interrupted`（场景 ① 保留已过审 50 字）→ 释放租约 → 写出终止帧解锁前端（用户无需刷新页面，直接原地重试，且不出现乱码拼接或重复下单）。
 
 ---
 
@@ -527,19 +556,20 @@ export const ChatStepMemoDomainReadSchema = z.object({
 - [x] **测试验证**：
   - [x] 覆盖 `WorkflowStreamMux`（首帧追平、微批合帧、多标签页并发读、慢消费者隔离、权限裁剪、门铃丢包 1s 兜底）、租约交接、4 条护栏及全量现有对话单测。
 
-### 阶段二：节点级备忘续跑 + 防重扣闭环 + `pro/admin` 商业渠道接入
+### 阶段二（单分支 4 Commit + `pro/` 最小配套 PR）：多代次防重闭环 + 节点级备忘续跑 + 受控崩溃重试
 
-- [ ] **新增 `chat_step_memos` 域仓储**（`packages/dal/db/repos/chatStepMemo/`）：
-  - [ ] 定义 Read/Write Zod Schema、Mongo 集合与托管索引（`fg_chat_memo_run_key_u`、`fg_chat_memo_expire_ttl`、`fg_chat_memo_chat_idx`），注册 `packages/dal/package.json` exports 与 `registry.ts`。
-  - [ ] 大输出溢出复用 `S3ToolOutputSpillSource`，并接入会话/应用删除级联清理。
-- [ ] **`WorkflowQueue` 备忘读写与续跑**：
-  - [ ] 为 `(scopePath, nodeId)` 引入确定性 `activationIdx`、`inputDigest` 与 `hasEmittedVisibleStream` 守卫。
-  - [ ] 实现昂贵幂等节点备忘追加与 `epoch + 1` 短路重放（不重发 SSE、不重扣费），`chat_item_responses` / `chat_subagent_items` `response.id` 按 `memoKey` 确定性派生。
-  - [ ] 打通优雅停机超预算交接重投（仅限允许接力的未吐流段）与显式续跑入口。
-- [ ] **多代次防双写与严格计费幂等（主仓 + `pro/` 联动 PR）**：
-  - [ ] `chats` 新增可选 `genRunId` / `genEpoch`，`finalizeChatRound`、`updateInteractiveChat`、`failChatRound` 及事务外 `app_chat_logs` 累加接入 `epoch` CAS；`WorkflowStopSignalCache` 按 `runId` 隔离。
-  - [ ] `usage_items` 新增可选 `dedupeKey` 与局部唯一索引 `fg_usage_item_dedupe_u`；`UsageItemRepository` 返回实际新插子集；同步提 `pro/` PR 改造 `pushUsageItemsTimer` 仅汇总新插明细累加 `totalPoints` 并扣减套餐余额。
-- [ ] **商业版流式渠道接入（`pro/` 联动 PR）**：
-  - [ ] 将 `pro/admin` 企微、飞书、钉钉、公众号回调迁入 BullMQ + `wf:stream:{runId}:{epoch}` 流订阅，移除裸后台 async IIFE。
-- [ ] **测试验证**：
-  - [ ] 覆盖 `chatStepMemo` 仓储契约测试、备忘短路命中与 `inputDigest` 漂移失效测试、`epoch` 僵尸写者拦截测试、`usage_items` 局部唯一索引防双扣测试与 `pro/` 联动回归。
+- [x] **Commit 1 — 多代次 `epoch` 防双写与停止隔离**：
+  - [x] `chats` 新增可选 `genRunId` / `genEpoch`，Worker 领取新代次原子推进；`finalizeChatRound`、`updateInteractiveChat`、`failChatRound` 及事务外 `app_chat_logs` `$inc` 统计统一接入 `epoch` CAS。
+  - [x] `WorkflowStopSignalCache` 携带/校验 `runId`，防止跨代清理误删新一轮停止信号。
+- [x] **Commit 2 — 计费严格幂等（主仓 + `pro/` 最小配套 PR）**：
+  - [x] `usage_items` 新增可选 `dedupeKey` 与托管局部唯一索引 `fg_usage_item_dedupe_u`（`partialFilterExpression: { dedupeKey: { $type: 'string' } }`）。
+  - [x] `UsageItemRepository` 批量插入忽略重复键冲突并返回实际新插子集；同步提 `pro/` 最小 PR 改造 `pushUsageItemsTimer` 仅汇总新插明细累加 `totalPoints` 与扣减套餐余额。
+- [x] **Commit 3 — 新增 `chat_step_memos` 域仓储**（`packages/dal/db/repos/chatStepMemo/`）：
+  - [x] 定义 Read/Write Zod Schema、Mongo 集合与托管索引（`fg_chat_memo_run_key_u`、`fg_chat_memo_expire_ttl`、`fg_chat_memo_chat_idx`），注册 `packages/dal/package.json` `exports` 与 `registry.ts`。
+  - [x] 超 64KB 输出复用 `S3ToolOutputSpillSource`，并接入会话/应用删除级联清理。
+- [x] **Commit 4 — `WorkflowQueue` 备忘读写、双闸门与停机/崩溃统一接管**：
+  - [x] 引入 `(scopePath, nodeId)` 局部 `activationIdx`、入参 SHA-256 `inputDigest` 与 Redis 双闸门（`hasEmittedVisibleStream` / `inFlightNonIdempotentWrite`，随运行心跳续期 `wf:input:{runId}` 与闸门键 TTL）。
+  - [x] 实现昂贵幂等节点、只读 `readFiles`、未吐流节点与已完成外部写节点的备忘追加，以及 `epoch + 1` 短路重放（跳过上游、不重发 SSE、不重扣费、`inputDigest` 漂移安全失效）；`chat_item_responses` / `chat_subagent_items` `response.id` 按 `(runId, memoKey)` 确定性派生。
+  - [x] 工作流队列放开 `maxStalledCount: 1`（`attempts` 维持 `1`），打通停机超预算主动 `handoff` 与硬崩 stall 重投的统一接管入口（检双闸门：安全续跑，命中红线 CAS 落 `interrupted` + 释租 + 推终止帧解锁前端）。
+- [x] **6 项必测验收**：
+  - [x] 覆盖 `chatStepMemo` 契约/S3 溢出/级联清理、备忘短路命中与 `inputDigest` 漂移失效、停机交接与硬崩 stall (`maxStalledCount: 1`) 自动续跑、已吐字与在途外部写/沙箱红线拦截、`epoch` 僵尸写者 CAS 与 `usage_items` + `pro/` 防双扣，以及主仓/`pro/` `typecheck`、`pnpm typecheck:test`、`eslint` 全绿。

@@ -120,6 +120,7 @@ export const dispatchLoop = async (props: Props): Promise<Response> => {
       workflowStreamResponse: snapshot.workflowStreamResponse,
       memoryContext: loopMemory.fork(),
       checkpointContext: bodyCheckpointContext,
+      stepMemoContext: parentContext.stepMemoContext?.forkScope(`iter:${currentIterationIndex}`),
       runtimeControl: {
         callStack: pushWorkflowCallFrame(parentContext.runtimeControl, { kind: 'container' })
       },

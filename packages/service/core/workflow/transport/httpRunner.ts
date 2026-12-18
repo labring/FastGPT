@@ -3,14 +3,20 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
 import type { ChatItemProjectedDTO } from '@fastgpt/dal/db/repos/chatItem/repo.type';
 import {
+  MAX_WORKFLOW_RECOVERY_EPOCHS,
+  workflowRunGateStore
+} from '@fastgpt/dal/redis/workflow/runGate';
+import {
   assertWorkflowRunInputSizeWithinLimit,
+  workflowRunPayloadStore,
   type WorkflowRunInputPayload,
   type WorkflowRunResultPayload
 } from '@fastgpt/dal/redis/workflow/runPayload';
-import type {
-  ParsedWorkflowStreamEntry,
-  WorkflowStreamSseItem,
-  WorkflowStreamTerminalPayload
+import {
+  workflowStreamStore,
+  type ParsedWorkflowStreamEntry,
+  type WorkflowStreamSseItem,
+  type WorkflowStreamTerminalPayload
 } from '@fastgpt/dal/redis/workflow/stream';
 import {
   ChatGenerateStatusEnum,
@@ -32,6 +38,7 @@ import {
 import type { WorkflowStreamResponseContext } from '../dispatch/context/streamResponse';
 import { createClientAbortTracker } from '../dispatch/utils/clientAbort';
 import { WORKFLOW_STREAM_OBSERVER_IDLE_TIMEOUT_MS } from '../stream/mux';
+import { extractPartialAssistantResponsesFromStreamEntries } from '../stream/writer';
 import {
   isWorkflowServiceUnavailableError,
   WORKFLOW_INTERRUPTED_I18N_MESSAGE,
@@ -122,6 +129,7 @@ export const settleUnstartedPreparedRound = async ({
 }): Promise<void> => {
   if (!preparedRound?.shouldPersistChatRound || !preparedRound.shouldFinalizePreparedRound) return;
 
+  const fenceRunId = preparedRound.chatEpochArmed ? preparedRound.runId : undefined;
   if (preparedRound.activeCheckpoint && preparedRound.answeringInterrupt) {
     try {
       await rollbackUnstartedQueryInteractiveRound({
@@ -130,7 +138,8 @@ export const settleUnstartedPreparedRound = async ({
         chatId,
         responseChatItemId,
         activeCheckpoint: preparedRound.activeCheckpoint,
-        answeringInterrupt: preparedRound.answeringInterrupt
+        answeringInterrupt: preparedRound.answeringInterrupt,
+        ...(fenceRunId ? { fenceRunId } : {})
       });
       return;
     } catch (rollbackError) {
@@ -147,7 +156,14 @@ export const settleUnstartedPreparedRound = async ({
     }
   }
 
-  await failChatRound({ sourceType, sourceId, chatId, responseChatItemId, error });
+  await failChatRound({
+    sourceType,
+    sourceId,
+    chatId,
+    responseChatItemId,
+    error,
+    ...(fenceRunId ? { fenceRunId } : {})
+  });
 };
 
 /** 原 SSE 连接观察者超时（护栏 ③）收尾：未收终止帧绝不伪发 `[DONE]`，明确输出流截断或落库错误。 */
@@ -633,14 +649,15 @@ export const runWorkflowViaTransport = async ({
           hasStarted = true;
           let result: WorkflowRunResultPayload | undefined;
           let resultFetchError: unknown;
+          const terminalEpoch = subscription?.getEpoch?.() ?? epoch;
           if (frame.payload.hasResultPayload) {
             try {
-              result = await transport.getResult(runId);
+              result = await transport.getResult(runId, terminalEpoch);
             } catch (error) {
               resultFetchError = error;
               logger.warn('Failed to load workflow result payload from Redis', {
                 runId,
-                epoch,
+                epoch: terminalEpoch,
                 error
               });
             }
@@ -767,7 +784,9 @@ export const runWorkflowViaTransport = async ({
 
 /**
  * 观察者防假死超时（护栏 ③）后的权威终态裁决（四入口共用）：
- * 点查本轮 AI 记录——已定稿返回 committed，DB 查错/缺失返回 unknown（不覆写），仅确认空白占位时调用 `failChatRound`。
+ * 点查本轮 AI 记录——已定稿返回 committed，DB 查错/缺失返回 unknown（不覆写），
+ * 确认空白占位时原子封口 `wf:gate`、删除 `wf:input`、从已过审流回收半截回答并经 `fenceRunId` CAS 落盘失败，
+ * 彻底阻断迟到 Stall Worker 在前端已收到失败后于后台幽灵执行或覆写记录。
  */
 export const resolveZombieTimeoutRound = async ({
   sourceType,
@@ -775,7 +794,9 @@ export const resolveZombieTimeoutRound = async ({
   chatId,
   responseChatItemId,
   shouldPersistChatRound,
-  shouldFinalizePreparedRound
+  shouldFinalizePreparedRound,
+  runId,
+  epoch = 1
 }: {
   sourceType: ChatSourceTypeEnum;
   sourceId: string;
@@ -783,6 +804,10 @@ export const resolveZombieTimeoutRound = async ({
   responseChatItemId: string;
   shouldPersistChatRound: boolean;
   shouldFinalizePreparedRound: boolean;
+  /** 可选：当前运行 runId；提供时同步封口 `wf:gate`、删 `wf:input`、回收已过审半截流并用 `fenceRunId` 保护 DB CAS。 */
+  runId?: string;
+  /** 可选：当前观察代次（默认 1）。 */
+  epoch?: number;
 }): Promise<
   | {
       status: 'committed';
@@ -794,11 +819,17 @@ export const resolveZombieTimeoutRound = async ({
   | { status: 'failed' }
   | { status: 'unknown' }
 > => {
+  if (runId) {
+    // 无论持久化与否，一旦观察者判定超时放弃，立即原子封口闸门并删除输入载荷，阻断迟到 Stall Worker 后台幽灵执行。
+    await Promise.allSettled([
+      workflowRunGateStore.sealTerminal({ runId, reason: 'zombie_timeout' }),
+      workflowRunPayloadStore.deleteInput(runId)
+    ]);
+  }
   if (!shouldPersistChatRound) return { status: 'failed' };
 
-  let matched: ChatItemProjectedDTO | null;
-  try {
-    matched = await injectRepo(ChatItemRepoToken).findByDataId({
+  const queryAuthoritativeAiItem = async (): Promise<ChatItemProjectedDTO | null> =>
+    injectRepo(ChatItemRepoToken).findByDataId({
       sourceType,
       sourceId,
       chatId,
@@ -806,6 +837,10 @@ export const resolveZombieTimeoutRound = async ({
       obj: ChatRoleEnum.AI,
       fields: ['dataId', 'obj', 'value', 'memories', 'customFeedbacks', 'errorMsg']
     });
+
+  let matched: ChatItemProjectedDTO | null;
+  try {
+    matched = await queryAuthoritativeAiItem();
   } catch (error) {
     logger.warn('Failed to query authoritative DB state during zombie timeout recovery', {
       sourceType,
@@ -818,28 +853,57 @@ export const resolveZombieTimeoutRound = async ({
   }
   if (!matched) return { status: 'unknown' };
 
-  const value = Array.isArray(matched.value) ? matched.value : [];
-  if (value.length > 0 || Boolean(matched.errorMsg)) {
+  const toCommittedResult = (item: ChatItemProjectedDTO) => {
+    const val = Array.isArray(item.value) ? item.value : [];
     return {
-      status: 'committed',
+      status: 'committed' as const,
       aiItem: {
-        dataId: matched.dataId ?? responseChatItemId,
-        obj: ChatRoleEnum.AI,
-        value: value as HistoricalAIChatItemType['value'],
-        ...(matched.memories ? { memories: matched.memories } : {}),
-        ...(matched.customFeedbacks ? { customFeedbacks: matched.customFeedbacks } : {}),
-        ...(matched.errorMsg ? { errorMsg: matched.errorMsg } : {})
+        dataId: item.dataId ?? responseChatItemId,
+        obj: ChatRoleEnum.AI as const,
+        value: val as HistoricalAIChatItemType['value'],
+        ...(item.memories ? { memories: item.memories } : {}),
+        ...(item.customFeedbacks ? { customFeedbacks: item.customFeedbacks } : {}),
+        ...(item.errorMsg ? { errorMsg: item.errorMsg } : {})
       }
     };
+  };
+
+  const value = Array.isArray(matched.value) ? matched.value : [];
+  if (value.length > 0 || Boolean(matched.errorMsg)) {
+    return toCommittedResult(matched);
   }
 
   if (shouldFinalizePreparedRound) {
+    const partialAiValue = runId
+      ? await (async () => {
+          const allEntries: ParsedWorkflowStreamEntry[] = [];
+          const maxEpoch = Math.max(epoch, MAX_WORKFLOW_RECOVERY_EPOCHS);
+          for (let e = Math.max(1, epoch); e <= maxEpoch; e++) {
+            const entries = await workflowStreamStore
+              .rangeEntries({ runId, epoch: e, start: '-', end: '+', count: 2000 })
+              .catch(() => []);
+            allEntries.push(...entries);
+          }
+          return extractPartialAssistantResponsesFromStreamEntries(allEntries);
+        })()
+      : [];
+
+    let fencedConflict = false;
     await failChatRound({
       sourceType,
       sourceId,
       chatId,
       responseChatItemId,
-      error: new Error(WORKFLOW_INTERRUPTED_I18N_MESSAGE)
+      error: new Error(WORKFLOW_INTERRUPTED_I18N_MESSAGE),
+      ...(runId ? { fenceRunId: runId } : {}),
+      ...(partialAiValue.length > 0 ? { partialAiValue } : {}),
+      metadataPatch: {
+        terminationStatus: 'interrupted',
+        terminationReason: 'stall'
+      },
+      onGenerationConflict: () => {
+        fencedConflict = true;
+      }
     }).catch((error) => {
       logger.warn('Failed to mark orphaned prepared round failed after zombie timeout', {
         sourceType,
@@ -849,6 +913,17 @@ export const resolveZombieTimeoutRound = async ({
         error
       });
     });
+
+    // 若 CAS 失配说明 Worker 恰在最后毫秒完成了提交，复读权威 DB 记录避免误报失败。
+    if (fencedConflict) {
+      const latest = await queryAuthoritativeAiItem().catch(() => null);
+      if (latest) {
+        const latestVal = Array.isArray(latest.value) ? latest.value : [];
+        if (latestVal.length > 0 || Boolean(latest.errorMsg)) {
+          return toCommittedResult(latest);
+        }
+      }
+    }
   }
 
   return { status: 'failed' };

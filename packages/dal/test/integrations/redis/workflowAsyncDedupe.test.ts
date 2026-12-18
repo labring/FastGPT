@@ -93,7 +93,7 @@ describeWithRedis('WorkflowAsyncMQService Redis disconnect-replay deduplication'
 
     // 直接读取隔离队列事件流核对：重发 add 命中的结果已同步写入 Redis，无需固定延时等待。
     const rawEvents = await producerClient.xrange(
-      `${prefix}:${QueueNames.workflowAsync}:events`,
+      `${prefix}:${QueueNames.workflowAsyncV2}:events`,
       '-',
       '+'
     );

@@ -61,7 +61,17 @@ import { createNodeSummary, mergeWorkflowRuntimeSummary } from './utils/summary'
 import { getHandleId } from '@fastgpt/global/common/workflow/reference';
 import { callbackMap } from './constants';
 import { checkTeamAIPoints } from '../../../support/permission/teamLimit';
-import { createUsageSink } from '../../../support/wallet/usage/controller';
+import { buildUsageItemDedupeKey, createUsageSink } from '../../../support/wallet/usage/controller';
+import {
+  buildDeterministicNodeResponseId,
+  buildStepMemoKey,
+  computeNodeInputDigest,
+  isVisibleWorkflowSseEvent,
+  shouldMemoizeNode,
+  shouldTrackInFlightNonIdempotentWrite,
+  StepMemoInputDriftError
+} from '../memo/policy';
+import { resolveHttp468DigestParams } from './tools/http468';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { classifyEdgesByDFS, findSCCs, isNodeInCycle, getEdgeType } from '../utils/tarjan';
@@ -1018,18 +1028,31 @@ export class WorkflowQueue {
         this.checkpointContext.isResuming &&
         answeringPromptType !== undefined &&
         getInteractiveContinuationMode(answeringPromptType) === 'submit';
+      const workflowContext = getWorkflowContext();
+      const stepMemoContext = this.isDebugMode ? undefined : workflowContext.stepMemoContext;
+      const activationIdx = stepMemoContext ? stepMemoContext.nextActivationIndex(node.nodeId) : 0;
+      const memoKey = stepMemoContext
+        ? buildStepMemoKey({
+            scopePath: stepMemoContext.scopePath,
+            nodeId: node.nodeId,
+            activationIdx
+          })
+        : undefined;
       const nodeResponseId =
-        isSubmitResume && priorPaused?.nodeResponseId ? priorPaused.nodeResponseId : getNanoid();
-      // push run status messages
-      if (node.showStatus && !isInsideToolCall(this.runtimeControl)) {
-        getWorkflowContext().workflowStreamResponse?.(workflowSseEvent.flowNodeStatus(node.name));
-      }
+        isSubmitResume && priorPaused?.nodeResponseId
+          ? priorPaused.nodeResponseId
+          : stepMemoContext && memoKey
+            ? buildDeterministicNodeResponseId({
+                runId: stepMemoContext.runId,
+                memoKey
+              })
+            : getNanoid();
       const startTime = Date.now();
       // get node running params
       const params = getWorkflowNodeRunParams({
         node,
         runtimeNodesMap: this.runtimeNodesMap,
-        variableState: getWorkflowContext().variableContext,
+        variableState: workflowContext.variableContext,
         chatConfig: this.data.chatConfig,
         isDebugMode: this.isDebugMode,
         getReferenceGraph: () =>
@@ -1038,16 +1061,172 @@ export class WorkflowQueue {
             runtimeNodesMap: this.runtimeNodesMap
           }))
       });
+      const memoPolicyTarget = {
+        flowNodeType: node.flowNodeType,
+        ...(node.pluginId ? { pluginId: node.pluginId } : {})
+      };
+      const nodeMemoEligible = Boolean(
+        stepMemoContext &&
+        memoKey &&
+        !options.allowResumeScope &&
+        shouldMemoizeNode(memoPolicyTarget)
+      );
+      let httpPreResolveError: unknown;
+      let digestParams: Record<string, unknown> = params;
+      if (nodeMemoEligible && node.flowNodeType === FlowNodeTypeEnum.httpRequest468) {
+        try {
+          digestParams = resolveHttp468DigestParams({
+            runningAppInfo: this.data.runningAppInfo,
+            chatId: this.data.chatId,
+            responseChatItemId: this.data.responseChatItemId,
+            histories: this.data.histories,
+            runtimeNodesMap: this.runtimeNodesMap,
+            variableState: workflowContext.variableContext,
+            params
+          });
+        } catch (err) {
+          // 模板或密钥解析错误延后到节点统一 try/catch 边界处理，确保 catchError 分支照常触发且不外发 HTTP 请求。
+          httpPreResolveError = err;
+        }
+      }
+      const inputDigest =
+        nodeMemoEligible && httpPreResolveError === undefined
+          ? computeNodeInputDigest({
+              flowNodeType: node.flowNodeType,
+              nodeId: node.nodeId,
+              params: digestParams,
+              normalizeString: (raw) => workflowContext.fileContext.getIdentity(raw) ?? raw
+            })
+          : undefined;
+      const memoLookup =
+        nodeMemoEligible && stepMemoContext && memoKey && inputDigest
+          ? await stepMemoContext.lookupMemo({
+              memoKey,
+              inputDigest,
+              flowNodeType: node.flowNodeType,
+              ...(node.pluginId ? { pluginId: node.pluginId } : {})
+            })
+          : { status: 'miss' as const };
+      if (memoLookup.status === 'drift_recompute' && stepMemoContext) {
+        stepMemoContext.unmarkPersistedResponseId(nodeResponseId);
+      }
+
+      // 阶段二备忘命中短路：跳过上游调用、不发 SSE，复用原结果与原带确定性 dedupeKey 的计费明细（DB 唯一索引保零重扣并补齐容器子队列账单）。
+      if (memoLookup.status === 'hit') {
+        const restoredPayload = memoLookup.payload;
+        if (restoredPayload.usages && restoredPayload.usages.length > 0) {
+          this.usagePush(cloneDeep(restoredPayload.usages));
+        }
+        const restoredNodeSummary = createNodeSummary();
+        if (restoredPayload.nodeSummary) {
+          restoredNodeSummary.mergeNodeSummary(restoredPayload.nodeSummary);
+        }
+        const restoredNodeResponse: ChatHistoryItemResType | undefined =
+          restoredPayload.nodeResponse
+            ? {
+                ...cloneDeep(restoredPayload.nodeResponse),
+                id: nodeResponseId,
+                ...(this.data.nodeResponseParentId
+                  ? { parentId: this.data.nodeResponseParentId }
+                  : {}),
+                nodeId: node.nodeId
+              }
+            : undefined;
+        const persistedRestoredResponses = restoredNodeResponse
+          ? await workflowContext.nodeResponseSink.publish([
+              { response: restoredNodeResponse, emit: false }
+            ])
+          : [];
+        const restoredResponseForQueue = restoredNodeResponse
+          ? persistedRestoredResponses.find((item) => item.id === restoredNodeResponse.id) ||
+            restoredNodeResponse
+          : undefined;
+        const shouldDropPersisted = workflowContext.nodeResponseSink.hasOutput;
+        const restoredData = restoredPayload.data ? cloneDeep(restoredPayload.data) : undefined;
+        if (restoredData && !restoredPayload.error) {
+          node.outputs.forEach((item) => {
+            if (!item.required) return;
+            if (restoredData[item.key] !== undefined) return;
+            restoredData[item.key] = valueTypeFormat({
+              value: item.defaultValue,
+              valueType: item.valueType
+            });
+          });
+        }
+        if (stepSpan) {
+          stepSpan.setStatus({ code: SpanStatusCode.OK });
+        }
+        return {
+          node,
+          runStatus: 'run',
+          nodeResponseId,
+          result: {
+            ...(restoredData !== undefined ? { data: restoredData } : {}),
+            ...(restoredPayload.error !== undefined
+              ? { error: cloneDeep(restoredPayload.error) }
+              : {}),
+            ...(restoredPayload.skipHandleId
+              ? { [DispatchNodeResponseKeyEnum.skipHandleId]: [...restoredPayload.skipHandleId] }
+              : {}),
+            ...(restoredPayload.answerText !== undefined
+              ? { [DispatchNodeResponseKeyEnum.answerText]: restoredPayload.answerText }
+              : {}),
+            ...(restoredPayload.reasoningText !== undefined
+              ? { [DispatchNodeResponseKeyEnum.reasoningText]: restoredPayload.reasoningText }
+              : {}),
+            ...(restoredPayload.assistantResponses !== undefined
+              ? {
+                  [DispatchNodeResponseKeyEnum.assistantResponses]: cloneDeep(
+                    restoredPayload.assistantResponses
+                  )
+                }
+              : {}),
+            ...(restoredPayload.toolResponse !== undefined
+              ? {
+                  [DispatchNodeResponseKeyEnum.toolResponse]: cloneDeep(
+                    restoredPayload.toolResponse
+                  )
+                }
+              : {}),
+            ...(restoredPayload.customFeedbacks
+              ? {
+                  [DispatchNodeResponseKeyEnum.customFeedbacks]: [
+                    ...restoredPayload.customFeedbacks
+                  ]
+                }
+              : {}),
+            ...(restoredPayload.system_memories
+              ? {
+                  [DispatchNodeResponseKeyEnum.memories]: cloneDeep(restoredPayload.system_memories)
+                }
+              : {}),
+            workflowRuntimeSummary: mergeWorkflowRuntimeSummary({
+              nodeSummary: restoredNodeSummary
+            }),
+            ...(shouldDropPersisted
+              ? { [DispatchNodeResponseKeyEnum.nodeResponse]: undefined }
+              : { [DispatchNodeResponseKeyEnum.nodeResponse]: restoredResponseForQueue })
+          }
+        };
+      }
+
+      // push run status messages
+      if (node.showStatus && !isInsideToolCall(this.runtimeControl)) {
+        workflowContext.workflowStreamResponse?.(workflowSseEvent.flowNodeStatus(node.name));
+      }
       const nodeSummary = createNodeSummary();
-      const workflowContext = getWorkflowContext();
       // 为当前节点建立独立的子调度器追踪器与脱钩闸门：
       // 仅当本节点无活跃子调度器（即叶子节点）时受 1s 停止兜底保护；超时仅脱钩本节点，不影响其他并发兄弟节点。
       let nodeDetached = false;
+      let nodeEmittedVisibleStream = false;
       const nodeChildTracker = createStopChildSchedulerTracker();
       const parentStreamResponse = workflowContext.workflowStreamResponse;
       const gatedNodeStreamResponse: WorkflowResponseType | undefined = parentStreamResponse
         ? (eventParams) => {
             if (nodeDetached || this.closed) return;
+            if (!nodeEmittedVisibleStream && isVisibleWorkflowSseEvent(eventParams)) {
+              nodeEmittedVisibleStream = true;
+            }
             parentStreamResponse(eventParams);
           }
         : undefined;
@@ -1061,6 +1240,9 @@ export class WorkflowQueue {
       const nodeCheckpointContext = this.checkpointContext.forkScope(node.nodeId, {
         bypass: this.checkpointContext.isResuming && !options.allowResumeScope
       });
+      const nodeStepMemoContext = stepMemoContext?.forkScope(
+        activationIdx > 0 ? `${node.nodeId}#${activationIdx}` : node.nodeId
+      );
       // 旧实现通过节点 props 捕获预算；现在由节点 Context 保留同一时机的快照。
       // Debug 队列只控制当前层，节点启动的子流程仍按 test 模式执行。
       const nodeContext = workflowContext.getChildContext({
@@ -1072,9 +1254,13 @@ export class WorkflowQueue {
         childSchedulerTracker: nodeChildTracker,
         workflowStreamResponse: gatedNodeStreamResponse,
         nodeResponseSink: gatedNodeResponseSink,
-        checkpointContext: nodeCheckpointContext
+        checkpointContext: nodeCheckpointContext,
+        ...(nodeStepMemoContext ? { stepMemoContext: nodeStepMemoContext } : {})
       });
       const nodeUsage = { inputTokens: 0, outputTokens: 0 };
+      const nodeCapturedUsages: (ChatNodeUsageType & { dedupeKey: string })[] = [];
+      let usageItemIdx = 0;
+      const usageDedupeEpoch = stepMemoContext?.epoch ?? 1;
       // 正向选择节点业务输入，禁止入口配置、Queue 闭包和旧依赖随对象展开进入 callback。
       // 图引用仍遵循现有运行协议；Agent 准备动作是实际业务输入，必须显式保留。
       const dispatchData: ModuleDispatchProps<Record<string, any>> = {
@@ -1093,10 +1279,38 @@ export class WorkflowQueue {
         usageId: this.data.usageId,
         agentSandboxPrepareActions: this.data.agentSandboxPrepareActions,
         usagePush: (usages) => {
-          usages.forEach((item) => {
-            nodeUsage.inputTokens += item.inputTokens ?? 0;
-            nodeUsage.outputTokens += item.outputTokens ?? 0;
-          });
+          const accumulateTokens = (items: ChatNodeUsageType[]) => {
+            items.forEach((item) => {
+              nodeUsage.inputTokens += item.inputTokens ?? 0;
+              nodeUsage.outputTokens += item.outputTokens ?? 0;
+            });
+          };
+          if (stepMemoContext && memoKey) {
+            const taggedUsages = usages.map((item) => {
+              const currentItemIdx = usageItemIdx++;
+              const trimmedKey = item.dedupeKey?.trim();
+              return {
+                ...item,
+                dedupeKey:
+                  trimmedKey ||
+                  buildUsageItemDedupeKey({
+                    runId: stepMemoContext.runId,
+                    epoch: usageDedupeEpoch,
+                    scopePath: stepMemoContext.scopePath,
+                    nodeId: node.nodeId,
+                    activationIdx,
+                    itemIdx: currentItemIdx
+                  })
+              };
+            });
+            accumulateTokens(taggedUsages);
+            if (nodeMemoEligible) {
+              nodeCapturedUsages.push(...taggedUsages);
+            }
+            this.usagePush(taggedUsages);
+            return;
+          }
+          accumulateTokens(usages);
           this.usagePush(usages);
         },
         nodeSummary,
@@ -1114,6 +1328,11 @@ export class WorkflowQueue {
       // run module
       const collectedModerationRecords: NodeModerationRecordType[] = [];
       let detachedByStopGrace = false;
+      const tracksNonIdempotentWrite = Boolean(
+        stepMemoContext &&
+        memoLookup.status !== 'drift_abort' &&
+        shouldTrackInFlightNonIdempotentWrite(memoPolicyTarget)
+      );
       const dispatchRes: NodeResponseType = await (async (): Promise<NodeResponseType> => {
         if (callbackMap[node.flowNodeType]) {
           const targetEdges = this.edgeIndex.bySource.get(node.nodeId) || [];
@@ -1123,7 +1342,35 @@ export class WorkflowQueue {
             key: 'right'
           });
 
+          // 外部写/有状态循环节点跨代次入参漂移或溢出载荷缺失时 fail-closed，严禁盲目重放外部副作用。
+          if (memoLookup.status === 'drift_abort') {
+            const driftError = new StepMemoInputDriftError({
+              memoKey: memoKey!,
+              flowNodeType: node.flowNodeType
+            });
+            const errorText = getErrText(driftError);
+            let skipHandleId = targetEdges.map((item) => item.sourceHandle);
+            if (node.catchError) {
+              skipHandleId = skipHandleId.filter((item) => item !== errorHandleId);
+            }
+            return {
+              rawError: driftError,
+              error: { [NodeOutputKeyEnum.errorText]: errorText },
+              [DispatchNodeResponseKeyEnum.nodeResponse]: {
+                errorText,
+                ...(node.catchError ? { errorCaptured: true } : {})
+              },
+              [DispatchNodeResponseKeyEnum.skipHandleId]: skipHandleId
+            };
+          }
+
           try {
+            if (httpPreResolveError !== undefined) {
+              throw httpPreResolveError;
+            }
+            if (tracksNonIdempotentWrite) {
+              await stepMemoContext!.enterNonIdempotentWrite();
+            }
             const raceResult = await raceWithLeafStopGrace({
               task: async () => {
                 if (node.flowNodeType === FlowNodeTypeEnum.toolCall) {
@@ -1498,6 +1745,74 @@ export class WorkflowQueue {
             valueType: item.valueType
           });
         });
+      }
+
+      // 阶段二节点备忘追加与外部写闸门清零：仅对未停止、未挂起、未吐可见流且执行成功的应备忘节点落库；
+      // 外部写/有状态循环节点严格保证先成功落备忘再清 `inFlightNonIdempotentWrite`。
+      const canSaveMemo = Boolean(
+        nodeMemoEligible &&
+        stepMemoContext &&
+        memoKey &&
+        inputDigest &&
+        !this.closed &&
+        !detachedByStopGrace &&
+        !isStoppingNow &&
+        !this.isStopping(workflowContext) &&
+        !dispatchRes[DispatchNodeResponseKeyEnum.interactive] &&
+        !dispatchRes.rawError &&
+        !dispatchRes.error &&
+        stepStatus === 'ok' &&
+        !nodeEmittedVisibleStream
+      );
+      if (canSaveMemo) {
+        const memoSaved = await stepMemoContext!.saveMemo({
+          memoKey: memoKey!,
+          inputDigest: inputDigest!,
+          nodeResponseId,
+          payload: {
+            ...(dispatchRes.data !== undefined ? { data: dispatchRes.data } : {}),
+            ...(dispatchRes[DispatchNodeResponseKeyEnum.skipHandleId]
+              ? { skipHandleId: dispatchRes[DispatchNodeResponseKeyEnum.skipHandleId] }
+              : {}),
+            ...(dispatchRes[DispatchNodeResponseKeyEnum.answerText] !== undefined
+              ? { answerText: dispatchRes[DispatchNodeResponseKeyEnum.answerText] }
+              : {}),
+            ...(dispatchRes[DispatchNodeResponseKeyEnum.reasoningText] !== undefined
+              ? { reasoningText: dispatchRes[DispatchNodeResponseKeyEnum.reasoningText] }
+              : {}),
+            ...(dispatchRes[DispatchNodeResponseKeyEnum.assistantResponses] !== undefined
+              ? {
+                  assistantResponses: dispatchRes[DispatchNodeResponseKeyEnum.assistantResponses]
+                }
+              : {}),
+            ...(dispatchRes[DispatchNodeResponseKeyEnum.toolResponse] !== undefined
+              ? { toolResponse: dispatchRes[DispatchNodeResponseKeyEnum.toolResponse] }
+              : {}),
+            ...(dispatchRes[DispatchNodeResponseKeyEnum.customFeedbacks]
+              ? { customFeedbacks: dispatchRes[DispatchNodeResponseKeyEnum.customFeedbacks] }
+              : {}),
+            ...(dispatchRes[DispatchNodeResponseKeyEnum.memories]
+              ? { system_memories: dispatchRes[DispatchNodeResponseKeyEnum.memories] }
+              : {}),
+            ...(formatCurrentNodeResponse ? { nodeResponse: formatCurrentNodeResponse } : {}),
+            nodeSummary: {
+              ...(nodeSummary.llmInputTokens ? { llmInputTokens: nodeSummary.llmInputTokens } : {}),
+              ...(nodeSummary.llmOutputTokens
+                ? { llmOutputTokens: nodeSummary.llmOutputTokens }
+                : {}),
+              ...(nodeSummary.totalPoints ? { totalPoints: nodeSummary.totalPoints } : {}),
+              ...(nodeSummary.citeCollectionIds && nodeSummary.citeCollectionIds.length > 0
+                ? { citeCollectionIds: nodeSummary.citeCollectionIds }
+                : {}),
+              ...(nodeSummary.hasModerationBlock ? { hasModerationBlock: true } : {}),
+              ...(nodeSummary.hasToolResultModerated ? { hasToolResultModerated: true } : {})
+            },
+            ...(nodeCapturedUsages.length > 0 ? { usages: nodeCapturedUsages } : {})
+          }
+        });
+        if (tracksNonIdempotentWrite && memoSaved) {
+          await stepMemoContext!.leaveNonIdempotentWrite();
+        }
       }
 
       onWorkflowNodeEnd({

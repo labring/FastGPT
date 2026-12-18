@@ -198,6 +198,7 @@ export const runAppChatCompletionsViaTransport = async (
     enqueuedAt: Date.now(),
     shouldPersistChatRound: preparedRound.shouldPersistChatRound,
     shouldFinalizePreparedRound: preparedRound.shouldFinalizePreparedRound,
+    ...(preparedRound.chatEpochArmed ? { chatEpochArmed: true } : {}),
     shouldGenerateTitle: Boolean(preparedRound.shouldGenerateTitle),
     ...(pluginFixedTitle ? { fixedTitle: pluginFixedTitle } : {}),
     ...(hasVerifiedMember !== undefined ? { hasVerifiedMember } : {}),
@@ -493,7 +494,9 @@ export const runAppChatCompletionsViaTransport = async (
         chatId: saveChatId,
         responseChatItemId: finalResponseChatItemId,
         shouldPersistChatRound: preparedRound.shouldPersistChatRound,
-        shouldFinalizePreparedRound: preparedRound.shouldFinalizePreparedRound
+        shouldFinalizePreparedRound: preparedRound.shouldFinalizePreparedRound,
+        runId,
+        epoch
       });
 
       if (stream) {

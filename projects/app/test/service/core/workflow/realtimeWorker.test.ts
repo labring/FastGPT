@@ -44,6 +44,7 @@ type AppFindByIdResult = NonNullable<Awaited<ReturnType<AppRepository['findById'
 const mocks = vi.hoisted(() => ({
   findAppById: vi.fn<AppRepository['findById']>(),
   appOverrides: {} as Partial<AppRepository>,
+  claimChatGenerationEpoch: vi.fn(),
   getAppVersionById: vi.fn(),
   getRunningUserInfoByTmbId: vi.fn(),
   getChatItems: vi.fn(),
@@ -77,13 +78,16 @@ vi.mock('@fastgpt/service/support/user/team/utils', () => ({
 }));
 vi.mock('@fastgpt/service/core/chat/controller', () => ({ getChatItems: mocks.getChatItems }));
 vi.mock('@fastgpt/service/core/chat/generationLease', () => ({
+  CHAT_GENERATION_LEASE_RENEW_INTERVAL_MS: 10_000,
   takeoverChatGenerationLease: mocks.takeoverChatGenerationLease,
+  acquireOrTakeoverChatGenerationLeaseForRecovery: mocks.takeoverChatGenerationLease,
   getChatGenerationLeaseState: mocks.getChatGenerationLeaseState
 }));
 vi.mock('@fastgpt/service/core/workflow/dispatch', () => ({
   dispatchWorkFlow: mocks.dispatchWorkFlow
 }));
 vi.mock('@fastgpt/service/core/chat/saveChat', () => ({
+  claimChatGenerationEpoch: mocks.claimChatGenerationEpoch,
   finalizeChatRound: mocks.finalizeChatRound,
   failChatRound: mocks.failChatRound,
   updateInteractiveChat: vi.fn()
@@ -184,6 +188,7 @@ describe('realtimeWorker executeAppChatRealtimeRun', () => {
     vi.clearAllMocks();
     resetWorkflowShutdownStop();
     mocks.appOverrides.findById = mocks.findAppById;
+    mocks.claimChatGenerationEpoch.mockResolvedValue(true);
     const mockApp: Pick<AppFindByIdResult, '_id' | 'name' | 'type' | 'teamId' | 'tmbId'> = {
       _id: 'app-1',
       name: 'Test App',
@@ -209,7 +214,8 @@ describe('realtimeWorker executeAppChatRealtimeRun', () => {
     mocks.takeoverChatGenerationLease.mockResolvedValue({
       acquired: true,
       leaseValue: 'wl',
-      release: vi.fn(async () => {})
+      release: vi.fn(async () => {}),
+      handoff: vi.fn()
     });
     mocks.syncGeneratedChatTitleFromUserContent.mockResolvedValue('Generated Title');
     mocks.finalizeChatRound.mockResolvedValue(undefined);
@@ -672,5 +678,54 @@ describe('realtimeWorker executeAppChatRealtimeRun', () => {
         })
       })
     );
+  });
+
+  it('aborts superseded zombie epoch silently, unlocks deleted-chat epoch=1 with terminal error, and suppresses commit CAS conflict', async () => {
+    // 1. 高代次（epoch > 1）认领被更新代次拒绝 -> 静默让位：不执行工作流、不写终态帧、不删 wf:input
+    mocks.claimChatGenerationEpoch.mockResolvedValueOnce(false);
+    const rSupersededRejected = await runAppChat({
+      runId: 'run-epoch-superseded',
+      epoch: 2,
+      shouldGenerateTitle: false
+    });
+    expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
+    expect(mocks.finalizeChatRound).not.toHaveBeenCalled();
+    expect(workflowRunPayloadStore.deleteInput).not.toHaveBeenCalledWith('run-epoch-superseded');
+    expect(rSupersededRejected.frames).toEqual([]);
+
+    // 2. epoch=1 首次认领失败且无更高代次（如会话已删除/被新轮覆盖）-> 写终态错误帧解锁前端并清理 wf:input
+    mocks.claimChatGenerationEpoch.mockResolvedValueOnce(false);
+    const rEpoch1Deleted = await runAppChat({
+      runId: 'run-epoch1-deleted',
+      epoch: 1,
+      shouldGenerateTitle: false
+    });
+    expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
+    expect(workflowRunPayloadStore.deleteInput).toHaveBeenCalledWith('run-epoch1-deleted');
+    expect(rEpoch1Deleted.frames.some((f) => f.kind === 'terminal')).toBe(true);
+
+    // 3. 提交阶段 finalizeChatRound 命中 CAS 失配 -> 抑制 recordUsage/apiKey 计费/终态帧/deleteInput
+    mocks.dispatchWorkFlow.mockResolvedValueOnce({
+      flowUsages: [{ totalPoints: 42 }],
+      assistantResponses: [{ type: 'text', text: { content: 'stale' } }],
+      newVariables: {},
+      durationSeconds: 0.3,
+      flatNodeResponses: [],
+      stopped: false
+    });
+    mocks.finalizeChatRound.mockImplementationOnce(
+      async (params: { onGenerationConflict?: () => void }) => {
+        params.onGenerationConflict?.();
+      }
+    );
+    const rCommitConflict = await runAppChat({
+      runId: 'run-commit-conflict',
+      epoch: 1,
+      shouldGenerateTitle: false
+    });
+    expect(mocks.recordUsage).not.toHaveBeenCalled();
+    expect(mocks.updateApiKeyUsageById).not.toHaveBeenCalled();
+    expect(workflowRunPayloadStore.deleteInput).not.toHaveBeenCalledWith('run-commit-conflict');
+    expect(rCommitConflict.frames.some((f) => f.kind === 'terminal')).toBe(false);
   });
 });

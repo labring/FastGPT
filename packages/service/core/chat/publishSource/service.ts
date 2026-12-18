@@ -31,6 +31,8 @@ export const updateChatPublishSource = async (
     sourceName?: string;
     outLinkUid?: string;
     appSandboxEnabled?: boolean;
+    /** 可选：preChatRound 持租预锚定的本轮运行 ID（写入 chats `{ genRunId, genEpoch: 0, genFinalized: false }`）。 */
+    genRunId?: string;
   }
 ) => {
   const current = resolveCurrentChatPublishSource(params);
@@ -56,6 +58,7 @@ export const updateChatPublishSource = async (
     ...(name ? { sourceName: name } : {}),
     ...(params.outLinkUid !== undefined ? { outLinkUid: params.outLinkUid } : {}),
     ...(hasTestSandboxEnabled ? { appSandboxEnabled: params.appSandboxEnabled } : {}),
+    ...(params.genRunId !== undefined ? { genRunId: params.genRunId } : {}),
     now
   };
 

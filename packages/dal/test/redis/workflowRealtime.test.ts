@@ -12,6 +12,7 @@ import { QueueNames } from '@fastgpt/dal/redis/bullmq/names';
 import {
   defaultRemoveOnFail,
   WORKFLOW_ENQUEUE_DEDUPLICATION_TTL_MS,
+  workflowLegacyWorkerOptions,
   workflowQueueOptions,
   workflowRemoveOnComplete
 } from '@fastgpt/dal/redis/bullmq/options';
@@ -125,10 +126,10 @@ describe('WorkflowRealtimeMQService', () => {
   const fakeQueue = {
     add,
     getJob,
-    toKey: vi.fn((n: string) => `bull:workflowRealtime:${n}`),
+    toKey: vi.fn((n: string) => `bull:workflowRealtimeV2:${n}`),
     client: Promise.resolve({ eval: evalFn })
   };
-  const worker: Pick<Worker, 'name'> = { name: 'workflowRealtime' };
+  const worker: Pick<Worker, 'name'> = { name: 'workflowRealtimeV2' };
   const getQueueSpy = vi.fn((..._args: unknown[]) => fakeQueue);
   const getWorkerSpy = vi.fn((..._args: unknown[]) => worker);
   const binding: WorkflowRealtimeMQBinding = {
@@ -151,7 +152,7 @@ describe('WorkflowRealtimeMQService', () => {
     await expect(
       service.enqueueRun({ runId: 'run-abc', epoch: 2, kind: 'appChat' })
     ).resolves.toEqual({ id: 'job-rt-1' });
-    expect(getQueueSpy).toHaveBeenCalledWith(QueueNames.workflowRealtime, workflowQueueOptions);
+    expect(getQueueSpy).toHaveBeenCalledWith(QueueNames.workflowRealtimeV2, workflowQueueOptions);
     expect(add).toHaveBeenCalledWith(
       WORKFLOW_REALTIME_RUN_JOB_NAME,
       { runId: 'run-abc', epoch: 2, kind: 'appChat' },
@@ -162,14 +163,25 @@ describe('WorkflowRealtimeMQService', () => {
     const processor = vi.fn();
     expect(service.getWorker(processor)).toBe(worker);
     expect(getWorkerSpy).toHaveBeenCalledWith(
-      QueueNames.workflowRealtime,
+      QueueNames.workflowRealtimeV2,
       processor,
       expect.objectContaining({
         concurrency: 50,
-        maxStalledCount: 0,
-        lockDuration: 120_000,
+        maxStalledCount: 1,
+        lockDuration: 30_000,
+        stalledInterval: 10_000,
         removeOnComplete: workflowRemoveOnComplete,
         removeOnFail: defaultRemoveOnFail
+      })
+    );
+    service.getLegacyDrainWorker(processor);
+    expect(getWorkerSpy).toHaveBeenCalledWith(
+      QueueNames.workflowRealtime,
+      processor,
+      expect.objectContaining({
+        ...workflowLegacyWorkerOptions,
+        concurrency: 50,
+        maxStalledCount: 0
       })
     );
 
@@ -187,9 +199,9 @@ describe('WorkflowRealtimeMQService', () => {
     ];
     expect([keyCount, prefix, idArg, jobKey]).toEqual([
       1,
-      'bull:workflowRealtime:',
+      'bull:workflowRealtimeV2:',
       'workflow-realtime-run-1-1',
-      'bull:workflowRealtime:workflow-realtime-run-1-1'
+      'bull:workflowRealtimeV2:workflow-realtime-run-1-1'
     ]);
     expect(script).toContain('ZSCORE", prefix .. "completed"');
     expect(script).toContain(':lock');
@@ -218,7 +230,8 @@ describe('WorkflowRunPayloadStore', () => {
       kv.set(key, { value, ttlMs });
     }),
     get: vi.fn(async (key: string) => kv.get(key)?.value ?? null),
-    delete: vi.fn(async (key: string) => kv.delete(key))
+    delete: vi.fn(async (key: string) => kv.delete(key)),
+    expire: vi.fn(async ({ key }) => kv.has(key))
   };
   const store = new WorkflowRunPayloadStore({ redis: mockRedis, maxInputBytes: 8 * 1024 });
 
@@ -257,6 +270,19 @@ describe('WorkflowRunPayloadStore', () => {
       WORKFLOW_RUN_RESULT_TTL_SECONDS * 1000
     );
     await expect(store.getResult(base.runId)).resolves.toEqual(res);
+    await expect(store.getResult(base.runId, 1)).resolves.toEqual(res);
+    await expect(store.getResult(base.runId, 2)).resolves.toBeUndefined();
+
+    // epoch > 1 按代次隔离结果键，旧代次迟到写入绝不覆盖新代次结果
+    const resEpoch2 = {
+      ...res,
+      epoch: 2,
+      assistantResponses: [{ type: 'text', text: { content: 'epoch-2' } }]
+    };
+    await store.setResult(resEpoch2);
+    expect(getWorkflowRunResultKey(base.runId, 2)).toBe(`wf:result:${base.runId}:e2`);
+    await expect(store.getResult(base.runId, 2)).resolves.toEqual(resEpoch2);
+    await expect(store.getResult(base.runId, 1)).resolves.toEqual(res);
 
     const oversized = createValidAppChatInput({
       userContent: {
@@ -295,14 +321,12 @@ describe('WorkflowStreamStore and RedisCacheAdapter stream/pubsub extensions', (
     const mockAdapter: WorkflowStreamRedisClient = {
       evalScript,
       expireStream: vi.fn(async () => undefined),
-      rangeStream: vi
-        .fn()
-        .mockResolvedValue([
-          {
-            id: '1700000000000-0',
-            fields: { seq: '1', kind: 'sse', payload: '{"items":[{"event":"answer","data":"hi"}]}' }
-          }
-        ]),
+      rangeStream: vi.fn().mockResolvedValue([
+        {
+          id: '1700000000000-0',
+          fields: { seq: '1', kind: 'sse', payload: '{"items":[{"event":"answer","data":"hi"}]}' }
+        }
+      ]),
       readStreamsNonBlocking: vi.fn(
         async () =>
           new Map([
