@@ -2,6 +2,7 @@ import { sql } from 'kysely';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import z from 'zod';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { hashStr } from '@fastgpt/global/common/string/tools';
 import { OwnerPermissionVal } from '@fastgpt/global/support/permission/constant';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbConfigurationError, DbError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
@@ -23,7 +24,6 @@ import {
   parseOceanBaseIntegerColumn,
   parseOceanBaseJsonColumn,
   parseOceanBaseTinyIntBoolean,
-  sha256Hex,
   sqlBitmaskClear,
   sqlBitmaskHasAll,
   sqlBitmaskHasAny,
@@ -420,10 +420,8 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
 
   it('escapes SQL LIKE wildcards, hashes UTF-8 consistently, and enforces runtime ownership in runWithTx', async () => {
     expect(escapeSqlLike('a\\b%c_d')).toBe('a\\\\b\\%c\\_d');
-    expect(sha256Hex('QA')).not.toBe(sha256Hex('QA '));
-    expect(sha256Hex('QA ')).toBe(
-      'e590ad2e320564119e576d02c630c4d0722eb96b507f906c9349e97067be8bb4'
-    );
+    expect(hashStr('QA')).not.toBe(hashStr('QA '));
+    expect(hashStr('QA ')).toBe('e590ad2e320564119e576d02c630c4d0722eb96b507f906c9349e97067be8bb4');
 
     const mock = createMockOceanBaseKysely(() => ({ rows: [], numAffectedRows: BigInt(1) }));
     const txRunnerSpy = vi.fn(async ({ execute }) => execute(mock.db));
@@ -1383,6 +1381,29 @@ describe('@fastgpt/dal/db/oceanbase/base live OceanBase primitives', () => {
       ).rows.map((row) => row._id);
       expect(padSpaceOrderedIds).toEqual([id10, id20, id30]);
       await sql`DROP TABLE IF EXISTS \`ob_space_sort_probe\``.execute(harness.db);
+
+      // 校验 @fastgpt/global hashStr 与 OceanBase SQL SHA2(col, 256) 生成列摘要语义一致（含中文与尾空格）
+      await harness.clearAll();
+      const digestSamples = ['QA', 'QA ', '研发组', '研发组 '];
+      const digestRows = digestSamples.map((sample, idx) => ({
+        _id: createEntityId(),
+        code: `sha-${idx}`,
+        score: idx,
+        perm: 0,
+        status: sample
+      }));
+      await repo.insertItems({ rows: digestRows });
+      const digestResults = await sql<{ status: string; digest: string }>`
+        SELECT \`status\`, SHA2(\`status\`, 256) AS \`digest\`
+        FROM \`ob_helper_items\`
+        ORDER BY \`score\` ASC
+      `.execute(harness.db);
+      expect(digestResults.rows).toEqual(
+        digestSamples.map((sample) => ({
+          status: sample,
+          digest: hashStr(sample)
+        }))
+      );
     } finally {
       await harness.close();
     }

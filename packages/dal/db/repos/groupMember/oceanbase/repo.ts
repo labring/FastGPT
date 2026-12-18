@@ -1,3 +1,4 @@
+import { sql, type ExpressionBuilder, type SqlBool } from 'kysely';
 import type z from 'zod';
 import {
   createEntityId,
@@ -35,6 +36,40 @@ import {
 const GROUP_MEMBER_COLUMNS = ['_id', 'group_id', 'tmb_id', 'role'] as const;
 
 type GroupMemberSelectedRow = Pick<GroupMemberOceanBaseRow, (typeof GROUP_MEMBER_COLUMNS)[number]>;
+
+/** 前置普通等值条件并叠加二进制强转，规避 `utf8mb4_bin` `PAD SPACE` 忽略尾空格的误匹配。 */
+const buildExactRoleEqPredicate = (
+  eb: ExpressionBuilder<GroupMemberDatabase, typeof GroupMemberTableName>,
+  role: GroupMemberRoleValue
+) =>
+  eb.and([eb('role', '=', role), sql<SqlBool>`CAST(\`role\` AS BINARY) = CAST(${role} AS BINARY)`]);
+
+/** 前置普通 IN 条件并叠加二进制强转，规避 `utf8mb4_bin` `PAD SPACE` 忽略尾空格的误匹配。 */
+const buildExactRoleInPredicate = (
+  eb: ExpressionBuilder<GroupMemberDatabase, typeof GroupMemberTableName>,
+  roles: readonly GroupMemberRoleValue[]
+) =>
+  eb.and([
+    eb('role', 'in', [...roles]),
+    sql<SqlBool>`CAST(\`role\` AS BINARY) IN (${sql.join(
+      roles.map((role) => sql`CAST(${role} AS BINARY)`)
+    )})`
+  ]);
+
+/**
+ * 识别非 NULL 的未知角色（含尾空格变体如 `'owner '`）。
+ * 严禁前置普通 `role NOT IN (...)`，否则 `utf8mb4_bin` `PAD SPACE` 会先将 `'owner '` 排除。
+ */
+const buildUnsupportedRolePredicate = (
+  eb: ExpressionBuilder<GroupMemberDatabase, typeof GroupMemberTableName>,
+  knownRoles: readonly string[]
+) =>
+  eb.and([
+    eb('role', 'is not', null),
+    sql<SqlBool>`CAST(\`role\` AS BINARY) NOT IN (${sql.join(
+      knownRoles.map((role) => sql`CAST(${role} AS BINARY)`)
+    )})`
+  ]);
 
 /** `team_group_members` 的 OceanBase（Kysely + mysql2）领域仓储实现。 */
 export class OceanBaseGroupMemberRepository
@@ -195,7 +230,7 @@ export class OceanBaseGroupMemberRepository
       if (uniqueRoles.length === 0) {
         return [];
       }
-      query = query.where('role', 'in', uniqueRoles);
+      query = query.where((eb) => buildExactRoleInPredicate(eb, uniqueRoles));
     }
 
     const rows = await query.orderBy('_id', 'asc').execute();
@@ -304,8 +339,7 @@ export class OceanBaseGroupMemberRepository
       .selectFrom(GroupMemberTableName)
       .select(['_id'])
       .where('group_id', '=', normalizedGroupId)
-      .where('role', 'is not', null)
-      .where('role', 'not in', [...GROUP_MEMBER_ROLE_VALUES])
+      .where((eb) => buildUnsupportedRolePredicate(eb, GROUP_MEMBER_ROLE_VALUES))
       .limit(1)
       .executeTakeFirst();
     if (unsupportedRoleRow !== undefined) {
@@ -356,7 +390,7 @@ export class OceanBaseGroupMemberRepository
       .updateTable(GroupMemberTableName)
       .set({ role: GroupMemberRole.admin })
       .where('group_id', '=', normalizedGroupId)
-      .where('role', '=', GroupMemberRole.owner)
+      .where((eb) => buildExactRoleEqPredicate(eb, GroupMemberRole.owner))
       .where((eb) => eb.or([eb('tmb_id', 'is', null), eb('tmb_id', '!=', normalizedNewOwnerTmbId)]))
       .execute();
 

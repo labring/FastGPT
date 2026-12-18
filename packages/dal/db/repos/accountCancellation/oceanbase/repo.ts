@@ -1,4 +1,4 @@
-import type { Kysely } from 'kysely';
+import { sql, type ExpressionBuilder, type Kysely, type SqlBool } from 'kysely';
 import { createEntityId, toUniqueEntityIds } from '@fastgpt/global/common/string/entityId';
 import {
   AccountCancellationStatus,
@@ -38,6 +38,28 @@ type AccountCancellationSelectedRow = Pick<
   AccountCancellationOceanBaseRow,
   (typeof ACCOUNT_CANCELLATION_COLUMNS)[number]
 >;
+
+/** 前置索引友好的普通等值条件并叠加二进制强转，规避 `utf8mb4_bin` `PAD SPACE` 忽略尾空格的误匹配。 */
+const buildExactStatusEqPredicate = (
+  eb: ExpressionBuilder<AccountCancellationDatabase, typeof AccountCancellationTableName>,
+  status: AccountCancellationOceanBaseRow['status']
+) =>
+  eb.and([
+    eb('status', '=', status),
+    sql<SqlBool>`CAST(\`status\` AS BINARY) = CAST(${status} AS BINARY)`
+  ]);
+
+/** 前置索引友好的普通 IN 条件并叠加二进制强转，规避 `utf8mb4_bin` `PAD SPACE` 忽略尾空格的误匹配。 */
+const buildExactStatusInPredicate = (
+  eb: ExpressionBuilder<AccountCancellationDatabase, typeof AccountCancellationTableName>,
+  statuses: readonly AccountCancellationOceanBaseRow['status'][]
+) =>
+  eb.and([
+    eb('status', 'in', [...statuses]),
+    sql<SqlBool>`CAST(\`status\` AS BINARY) IN (${sql.join(
+      statuses.map((status) => sql`CAST(${status} AS BINARY)`)
+    )})`
+  ]);
 
 /** AccountCancellation 仓储的 OceanBase（Kysely + mysql2）策略实现。 */
 export class OceanBaseAccountCancellationRepository
@@ -110,7 +132,7 @@ export class OceanBaseAccountCancellationRepository
       .selectFrom(AccountCancellationTableName)
       .select(ACCOUNT_CANCELLATION_COLUMNS)
       .where('user_id', '=', normalizedUserId)
-      .where('status', 'in', [...accountCancellationActiveStatuses])
+      .where((eb) => buildExactStatusInPredicate(eb, accountCancellationActiveStatuses))
       .limit(1)
       .executeTakeFirst();
 
@@ -138,7 +160,7 @@ export class OceanBaseAccountCancellationRepository
         .selectFrom(AccountCancellationTableName)
         .select(ACCOUNT_CANCELLATION_COLUMNS)
         .where('user_id', 'in', [...batch])
-        .where('status', 'in', [...accountCancellationActiveStatuses])
+        .where((eb) => buildExactStatusInPredicate(eb, accountCancellationActiveStatuses))
         .orderBy('_id', 'asc')
         .execute();
       rows.push(...batchRows);
@@ -203,7 +225,7 @@ export class OceanBaseAccountCancellationRepository
       .deleteFrom(AccountCancellationTableName)
       .where('_id', '=', normalizedId)
       .where('user_id', '=', normalizedUserId)
-      .where('status', '=', AccountCancellationStatus.pending)
+      .where((eb) => buildExactStatusEqPredicate(eb, AccountCancellationStatus.pending))
       .executeTakeFirst();
 
     return Number(res.numDeletedRows ?? 0n) === 1;
@@ -233,7 +255,7 @@ export class OceanBaseAccountCancellationRepository
         .set({ status: AccountCancellationStatus.finalizing })
         .where('_id', '=', normalizedId)
         .where('user_id', '=', normalizedUserId)
-        .where('status', '=', AccountCancellationStatus.pending)
+        .where((eb) => buildExactStatusEqPredicate(eb, AccountCancellationStatus.pending))
         .executeTakeFirst();
 
       if (Number(updateResult.numUpdatedRows ?? 0n) !== 1) {
@@ -245,7 +267,7 @@ export class OceanBaseAccountCancellationRepository
         .select(ACCOUNT_CANCELLATION_COLUMNS)
         .where('_id', '=', normalizedId)
         .where('user_id', '=', normalizedUserId)
-        .where('status', '=', AccountCancellationStatus.finalizing)
+        .where((eb) => buildExactStatusEqPredicate(eb, AccountCancellationStatus.finalizing))
         .executeTakeFirst();
 
       return this.parseNullable(row !== undefined ? this.mapRow(row) : undefined);
@@ -255,7 +277,7 @@ export class OceanBaseAccountCancellationRepository
     return this.runWithTx({
       tx,
       executor,
-      fn: (activeExecutor) => executeClaim(activeExecutor)
+      fn: executeClaim
     });
   }
 
@@ -291,7 +313,7 @@ export class OceanBaseAccountCancellationRepository
       .updateTable(AccountCancellationTableName)
       .set({ status: parsedToStatus })
       .where('_id', '=', normalizedId)
-      .where('status', '=', parsedFromStatus);
+      .where((eb) => buildExactStatusEqPredicate(eb, parsedFromStatus));
     if (normalizedUserId !== undefined) {
       query = query.where('user_id', '=', normalizedUserId);
     }
@@ -321,7 +343,7 @@ export class OceanBaseAccountCancellationRepository
     const rows = await executor
       .selectFrom(AccountCancellationTableName)
       .select(ACCOUNT_CANCELLATION_COLUMNS)
-      .where('status', '=', AccountCancellationStatus.pending)
+      .where((eb) => buildExactStatusEqPredicate(eb, AccountCancellationStatus.pending))
       .where('requested_at', '>=', parsedFrom)
       .where('requested_at', '<', parsedTo)
       .orderBy('requested_at', 'asc')
@@ -353,7 +375,7 @@ export class OceanBaseAccountCancellationRepository
         notification_status: sqlBitmaskOr('notification_status', parsedBit)
       })
       .where('_id', '=', normalizedId)
-      .where('status', '=', AccountCancellationStatus.pending)
+      .where((eb) => buildExactStatusEqPredicate(eb, AccountCancellationStatus.pending))
       .where(sqlBitmaskHasNone('notification_status', parsedBit))
       .executeTakeFirst();
 
@@ -376,7 +398,7 @@ export class OceanBaseAccountCancellationRepository
       let query = executor
         .selectFrom(AccountCancellationTableName)
         .select(ACCOUNT_CANCELLATION_COLUMNS)
-        .where('status', '=', params.status);
+        .where((eb) => buildExactStatusEqPredicate(eb, params.status));
 
       if (requestedBefore !== undefined) {
         query = query.where('requested_at', '<', requestedBefore);

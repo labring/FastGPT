@@ -167,6 +167,24 @@ describe.each(backends)('GroupMemberRepository contract ($name)', (backend) => {
     const ownerOnly = await repo.listByTmb({ tmbId, roles: [GroupMemberRole.owner] });
     expect(ownerOnly.map((row) => row.groupId)).toEqual([groupA]);
 
+    // 历史 role: null 行在被显式 roles: ['member'] 排除的同时，仍允许 replaceByGroup 正常替换。
+    expect(
+      await runInTransaction(
+        (tx) =>
+          repo.replaceByGroup({
+            groupId: groupNullRole,
+            members: [{ tmbId, role: GroupMemberRole.member }],
+            tx
+          }),
+        { repos: [GroupMemberRepoToken] }
+      )
+    ).toBe(1);
+    expect(await repo.findByGroupAndTmb({ groupId: groupNullRole, tmbId })).toMatchObject({
+      groupId: groupNullRole,
+      tmbId,
+      role: GroupMemberRole.member
+    });
+
     expect(await repo.listByTmb({ tmbId, roles: [] })).toEqual([]);
     expect(await repo.listByTmb({ tmbId: 'invalid' })).toEqual([]);
 
@@ -305,6 +323,71 @@ describe.each(backends)('GroupMemberRepository contract ($name)', (backend) => {
     const preservedRows = await repo.listDisplayByGroupId({ groupId });
     expect(preservedRows.map((row) => `${row.tmbId}:${row.role}`).sort()).toEqual(
       [`${ownerTmbId}:${GroupMemberRole.owner}`, `${futureTmbId}:${UNKNOWN_ENUM_VALUE}`].sort()
+    );
+
+    // 尾空格角色 'owner ' 必须在 utf8mb4_bin PAD SPACE 下被精确识别为未知角色：
+    // - listByTmb({ roles: ['owner'] }) 排除
+    // - replaceByGroup 拒绝并保留原行
+    // - transferOwner 移交他人后不被降级改写为 'admin'（仍读出 UNKNOWN_ENUM_VALUE）
+    const trailingGroupId = createEntityId();
+    const trailingOwnerTmbId = createEntityId();
+    const nextOwnerTmbId = createEntityId();
+    await ctx.insertRawRow(
+      ctx.dialect === 'mongo'
+        ? {
+            table: GroupMemberCollectionName,
+            row: {
+              _id: new Types.ObjectId(),
+              groupId: new Types.ObjectId(trailingGroupId),
+              tmbId: new Types.ObjectId(trailingOwnerTmbId),
+              role: 'owner '
+            }
+          }
+        : {
+            table: GroupMemberTableName,
+            row: {
+              _id: createEntityId(),
+              group_id: trailingGroupId,
+              tmb_id: trailingOwnerTmbId,
+              role: 'owner '
+            }
+          }
+    );
+
+    expect(
+      await repo.listByTmb({ tmbId: trailingOwnerTmbId, roles: [GroupMemberRole.owner] })
+    ).toEqual([]);
+    expect(
+      (await repo.findDisplayByGroupAndTmb({ groupId: trailingGroupId, tmbId: trailingOwnerTmbId }))
+        ?.role
+    ).toBe(UNKNOWN_ENUM_VALUE);
+
+    await expect(
+      runInTransaction(
+        (tx) =>
+          repo.replaceByGroup({
+            groupId: trailingGroupId,
+            members: [{ tmbId: nextOwnerTmbId, role: GroupMemberRole.owner }],
+            tx
+          }),
+        { repos: [GroupMemberRepoToken] }
+      )
+    ).rejects.toThrow(DbError);
+    expect(
+      (await repo.findDisplayByGroupAndTmb({ groupId: trailingGroupId, tmbId: trailingOwnerTmbId }))
+        ?.role
+    ).toBe(UNKNOWN_ENUM_VALUE);
+
+    await runInTransaction(
+      (tx) => repo.transferOwner({ groupId: trailingGroupId, newOwnerTmbId: nextOwnerTmbId, tx }),
+      { repos: [GroupMemberRepoToken] }
+    );
+    const afterTrailingTransfer = await repo.listDisplayByGroupId({ groupId: trailingGroupId });
+    expect(afterTrailingTransfer.map((row) => `${row.tmbId}:${row.role}`).sort()).toEqual(
+      [
+        `${trailingOwnerTmbId}:${UNKNOWN_ENUM_VALUE}`,
+        `${nextOwnerTmbId}:${GroupMemberRole.owner}`
+      ].sort()
     );
   });
 

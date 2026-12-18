@@ -4,10 +4,11 @@ import {
   EntityIdStringSchema,
   toUniqueEntityIds
 } from '@fastgpt/global/common/string/entityId';
+import { hashStr } from '@fastgpt/global/common/string/tools';
 import { PaginationPageSizeLimit } from '@fastgpt/global/openapi/api';
 import { DefaultGroupName } from '@fastgpt/global/support/user/team/group/constant';
-import { DbTransactionConflictError, isDbUniqueConflictError } from '../../../errors';
-import { escapeSqlLike, OceanBaseRepositoryBase, sha256Hex } from '../../../oceanbase/base';
+import { DbTransactionConflictError } from '../../../errors';
+import { escapeSqlLike, OceanBaseRepositoryBase } from '../../../oceanbase/base';
 import { clampQueryLimit, clampQueryOffset, dedupeNonEmptyStrings } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbWriteOptions } from '../../../types';
@@ -45,7 +46,7 @@ const buildExactGroupNamePredicate = (
   name: string
 ) =>
   eb.and([
-    eb('name_sha256', '=', sha256Hex(name)),
+    eb('name_sha256', '=', hashStr(name)),
     sql<SqlBool>`CAST(\`name\` AS BINARY) = CAST(${name} AS BINARY)`
   ]);
 
@@ -295,9 +296,6 @@ export class OceanBaseMemberGroupRepository
           }
           continue;
         }
-        if (isDbUniqueConflictError(error)) {
-          throw error;
-        }
         throw error;
       }
     }
@@ -529,7 +527,7 @@ export class OceanBaseMemberGroupRepository
       if (escapedSearch !== undefined) {
         const searchPredicate = sql<SqlBool>`LOWER(\`name\`) LIKE CONCAT('%', LOWER(${escapedSearch}), '%')`;
         if (exactNames.length > 0) {
-          const exactNameHashes = exactNames.map(sha256Hex);
+          const exactNameHashes = exactNames.map(hashStr);
           filtered = filtered.where((eb) =>
             eb.or([
               searchPredicate,
@@ -674,7 +672,7 @@ export class OceanBaseMemberGroupRepository
     return this.runWithTx({
       tx,
       executor,
-      fn: (activeExecutor) => executeUpdate(activeExecutor)
+      fn: executeUpdate
     });
   }
 

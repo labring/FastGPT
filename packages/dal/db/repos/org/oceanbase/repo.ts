@@ -5,9 +5,9 @@ import {
   normalizeEntityId,
   toUniqueEntityIds
 } from '@fastgpt/global/common/string/entityId';
-import { getNanoid } from '@fastgpt/global/common/string/tools';
+import { getNanoid, hashStr } from '@fastgpt/global/common/string/tools';
 import { PaginationPageSizeLimit } from '@fastgpt/global/openapi/api';
-import { escapeSqlLike, OceanBaseRepositoryBase, sha256Hex } from '../../../oceanbase/base';
+import { escapeSqlLike, OceanBaseRepositoryBase } from '../../../oceanbase/base';
 import { clampQueryLimit, dedupeNonEmptyStrings, resolveEntityIdScope } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbWriteOptions } from '../../../types';
@@ -79,7 +79,7 @@ const buildExactPathIdInPredicate = (
   pathIds: readonly string[]
 ) =>
   eb.and([
-    eb('path_id_sha256', 'in', pathIds.map(sha256Hex)),
+    eb('path_id_sha256', 'in', pathIds.map(hashStr)),
     sql<SqlBool>`CAST(\`path_id\` AS BINARY) IN (${sql.join(
       pathIds.map((pathId) => sql`CAST(${pathId} AS BINARY)`)
     )})`
@@ -915,7 +915,7 @@ export class OceanBaseOrgRepository
     return this.runWithTx({
       tx,
       executor,
-      fn: (activeExecutor) => executeUpdate(activeExecutor)
+      fn: executeUpdate
     });
   }
 
@@ -960,7 +960,7 @@ export class OceanBaseOrgRepository
     return this.runWithTx({
       tx,
       executor,
-      fn: (activeExecutor) => executeUpdates(activeExecutor)
+      fn: executeUpdates
     });
   }
 

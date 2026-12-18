@@ -1,3 +1,4 @@
+import { CompiledQuery, sql, type Kysely } from 'kysely';
 import mongoose, { Schema, type ClientSession } from 'mongoose';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -6,6 +7,7 @@ import { DbConfigurationError, isDbUniqueConflictError } from '@fastgpt/dal/db/e
 import { isMongoUniqueConflictOnFields } from '@fastgpt/dal/db/mongo/errors';
 import { DEFAULT_MONGO_INSERT_CHUNK_SIZE } from '@fastgpt/dal/db/mongo/query';
 import { isOceanBaseUniqueConflictOnKey } from '@fastgpt/dal/db/oceanbase/base';
+import { getDbRuntime } from '@fastgpt/dal/db/runtime';
 import { AccountCancellationRepoToken } from '@fastgpt/dal/db/repos/accountCancellation/repo';
 import {
   AccountCancellationReadSchema,
@@ -23,11 +25,13 @@ import {
 } from '@fastgpt/dal/testing';
 import {
   AccountCancellationCollectionName,
-  accountCancellationMongoCollection
+  accountCancellationMongoCollection,
+  type AccountCancellationMongoDoc
 } from '../../../../db/repos/accountCancellation/mongo/schema';
 import {
   ACCOUNT_CANCELLATION_OCEANBASE_DDL,
-  AccountCancellationTableName
+  AccountCancellationTableName,
+  type AccountCancellationDatabase
 } from '../../../../db/repos/accountCancellation/oceanbase/table';
 
 const makeHexId = (seed: string): string => seed.repeat(24).slice(0, 24);
@@ -734,6 +738,147 @@ describe('AccountCancellationRepository contract', () => {
       } finally {
         foreignDialect.dispose('aborted');
         wrongDatasource.dispose('aborted');
+      }
+    });
+
+    it('matches status byte-exact (rejecting trailing-space "pending ") and keeps SeekDB composite index plan', async () => {
+      const repo = injectRepo(AccountCancellationRepoToken);
+      const rawId = createEntityId();
+      const rawUserId = createEntityId();
+      const requestedAt = new Date('2026-03-02T12:00:00.000Z');
+      const fromInclusive = new Date('2026-03-02T00:00:00.000Z');
+      const toExclusive = new Date('2026-03-03T00:00:00.000Z');
+
+      await ctx.insertRawRow(
+        ctx.dialect === 'mongo'
+          ? {
+              table: AccountCancellationCollectionName,
+              row: {
+                _id: new mongoose.Types.ObjectId(rawId),
+                userId: new mongoose.Types.ObjectId(rawUserId),
+                status: 'pending ',
+                requestedAt,
+                notificationStatus: 0
+              }
+            }
+          : {
+              table: AccountCancellationTableName,
+              row: {
+                _id: rawId,
+                user_id: rawUserId,
+                status: 'pending ',
+                requested_at: requestedAt,
+                notification_status: 0
+              }
+            }
+      );
+
+      const readRawRow = async (): Promise<{
+        status: string;
+        notificationStatus: number;
+      } | null> => {
+        if (ctx.dialect === 'mongo') {
+          const model = getDbRuntime('mongo').bindMongoModel<
+            AccountCancellationMongoDoc,
+            mongoose.Model<AccountCancellationMongoDoc>
+          >(accountCancellationMongoCollection);
+          const doc = await model.collection.findOne<{
+            status: string;
+            notificationStatus: number;
+          }>({ _id: new mongoose.Types.ObjectId(rawId) });
+          return doc ? { status: doc.status, notificationStatus: doc.notificationStatus } : null;
+        }
+        const obDb = getDbRuntime('oceanbase').getOceanBaseExecutorResolver()({
+          datasource: 'main'
+        }) as Kysely<AccountCancellationDatabase>;
+        const row = await obDb
+          .selectFrom(AccountCancellationTableName)
+          .select(['status', 'notification_status'])
+          .where('_id', '=', rawId)
+          .executeTakeFirst();
+        return row ? { status: row.status, notificationStatus: row.notification_status } : null;
+      };
+
+      expect(await repo.findActiveByUserId({ userId: rawUserId })).toBeNull();
+      expect(await repo.findActiveByUserIds({ userIds: [rawUserId] })).toEqual([]);
+      expect(await repo.findPendingInRequestedAtWindow({ fromInclusive, toExclusive })).toEqual([]);
+      expect(
+        await collectCandidates(
+          repo.iterateFinalizationCandidates({ status: 'pending', requestedBefore: toExclusive })
+        )
+      ).toEqual([]);
+
+      expect(await repo.claimPendingToFinalizing({ id: rawId, userId: rawUserId })).toBeNull();
+      expect(await readRawRow()).toEqual({ status: 'pending ', notificationStatus: 0 });
+
+      expect(await repo.deletePendingByIdAndUser({ id: rawId, userId: rawUserId })).toBe(false);
+      expect(await readRawRow()).toEqual({ status: 'pending ', notificationStatus: 0 });
+
+      expect(
+        await repo.updateStatusIfMatches({
+          id: rawId,
+          userId: rawUserId,
+          fromStatus: 'pending',
+          toStatus: 'finalizing'
+        })
+      ).toBe(false);
+      expect(await readRawRow()).toEqual({ status: 'pending ', notificationStatus: 0 });
+
+      expect(await repo.markPendingReminderBit({ id: rawId, bit: 1 })).toBe(false);
+      expect(await readRawRow()).toEqual({ status: 'pending ', notificationStatus: 0 });
+
+      if (ctx.dialect === 'oceanbase') {
+        const obDb = getDbRuntime('oceanbase').getOceanBaseExecutorResolver()({
+          datasource: 'main'
+        }) as Kysely<AccountCancellationDatabase>;
+        const noiseRows = Array.from({ length: 500 }, (_, idx) => ({
+          _id: createEntityId(),
+          user_id: createEntityId(),
+          status: (idx % 2 === 0 ? 'completed' : 'finalizing') as 'completed' | 'finalizing',
+          requested_at: new Date(fromInclusive.getTime() + idx * 1000),
+          notification_status: 0
+        }));
+        await obDb.insertInto(AccountCancellationTableName).values(noiseRows).execute();
+        await sql.raw(`ANALYZE TABLE \`${AccountCancellationTableName}\``).execute(obDb);
+
+        const explainPlan = async (run: () => Promise<unknown>): Promise<string> => {
+          const executor = obDb.getExecutor();
+          const executeSpy = vi.spyOn(executor, 'executeQuery');
+          const captured: CompiledQuery[] = [];
+          try {
+            await run();
+            for (const call of executeSpy.mock.calls) {
+              if (call[0] !== undefined) {
+                captured.push(call[0]);
+              }
+            }
+          } finally {
+            executeSpy.mockRestore();
+          }
+          expect(captured.length).toBeGreaterThanOrEqual(1);
+          const plans: string[] = [];
+          for (const query of captured) {
+            const explainRes = await obDb.executeQuery<Record<string, unknown>>(
+              CompiledQuery.raw(`EXPLAIN ${query.sql}`, [...query.parameters])
+            );
+            plans.push(JSON.stringify(explainRes.rows));
+          }
+          return plans.join('\n');
+        };
+
+        const windowPlan = await explainPlan(() =>
+          repo.findPendingInRequestedAtWindow({ fromInclusive, toExclusive })
+        );
+        expect(windowPlan).toContain('account_cancellation(fg_ac_status_req)');
+        expect(windowPlan).not.toContain('TABLE FULL SCAN');
+
+        const scanPlan = await explainPlan(() =>
+          collectCandidates(
+            repo.iterateFinalizationCandidates({ status: 'pending', requestedBefore: toExclusive })
+          )
+        );
+        expect(scanPlan).toContain('account_cancellation(fg_ac_status_req)');
+        expect(scanPlan).not.toContain('TABLE FULL SCAN');
       }
     });
   });
