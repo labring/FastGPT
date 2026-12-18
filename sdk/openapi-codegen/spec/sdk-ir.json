@@ -16557,7 +16557,7 @@
                               "name": "obj",
                               "schema": {
                                 "kind": "enum",
-                                "values": ["System", "Human", "AI"]
+                                "values": ["System", "Human", "AI", "unknown"]
                               },
                               "required": true
                             },
@@ -16583,6 +16583,10 @@
                         "kind": "union",
                         "variants": [
                           {
+                            "kind": "primitive",
+                            "type": "null"
+                          },
+                          {
                             "kind": "enum",
                             "values": [
                               "error",
@@ -16594,10 +16598,6 @@
                               "content_filter",
                               "function_call"
                             ]
-                          },
-                          {
-                            "kind": "primitive",
-                            "type": "null"
                           }
                         ],
                         "description": "模型完成原因"
@@ -16649,7 +16649,7 @@
                       "name": "searchMode",
                       "schema": {
                         "kind": "enum",
-                        "values": ["embedding", "fullTextRecall", "mixedRecall"],
+                        "values": ["embedding", "fullTextRecall", "mixedRecall", "unknown"],
                         "description": "搜索模式"
                       },
                       "required": false,
@@ -20238,6 +20238,52 @@
                                                 "required": true
                                               },
                                               {
+                                                "name": "subAgentRef",
+                                                "schema": {
+                                                  "kind": "object",
+                                                  "properties": [
+                                                    {
+                                                      "name": "subSessionId",
+                                                      "schema": {
+                                                        "kind": "unknown",
+                                                        "description": "子 Agent 会话 ID（同时作为 resumeAgentId 续跑凭证）"
+                                                      },
+                                                      "required": true,
+                                                      "description": "子 Agent 会话 ID（同时作为 resumeAgentId 续跑凭证）"
+                                                    },
+                                                    {
+                                                      "name": "runSeq",
+                                                      "schema": {
+                                                        "kind": "primitive",
+                                                        "type": "integer",
+                                                        "description": "本次工具调用对应的子 Agent 单调运行轮次号"
+                                                      },
+                                                      "required": true,
+                                                      "description": "本次工具调用对应的子 Agent 单调运行轮次号"
+                                                    },
+                                                    {
+                                                      "name": "status",
+                                                      "schema": {
+                                                        "kind": "enum",
+                                                        "values": [
+                                                          "completed",
+                                                          "failed",
+                                                          "stopped",
+                                                          "unknown"
+                                                        ],
+                                                        "description": "本次子 Agent 调用的运行状态"
+                                                      },
+                                                      "required": true,
+                                                      "description": "本次子 Agent 调用的运行状态"
+                                                    }
+                                                  ],
+                                                  "additionalProperties": false,
+                                                  "description": "子 Agent 工具恢复完成后回填的执行引用指针"
+                                                },
+                                                "required": false,
+                                                "description": "子 Agent 工具恢复完成后回填的执行引用指针"
+                                              },
+                                              {
                                                 "name": "content",
                                                 "schema": {
                                                   "kind": "array",
@@ -20332,52 +20378,6 @@
                                                 },
                                                 "required": false,
                                                 "description": "子工具恢复时返回给模型的结构化内容"
-                                              },
-                                              {
-                                                "name": "subAgentRef",
-                                                "schema": {
-                                                  "kind": "object",
-                                                  "properties": [
-                                                    {
-                                                      "name": "subSessionId",
-                                                      "schema": {
-                                                        "kind": "unknown",
-                                                        "description": "子 Agent 会话 ID（同时作为 resumeAgentId 续跑凭证）"
-                                                      },
-                                                      "required": true,
-                                                      "description": "子 Agent 会话 ID（同时作为 resumeAgentId 续跑凭证）"
-                                                    },
-                                                    {
-                                                      "name": "runSeq",
-                                                      "schema": {
-                                                        "kind": "primitive",
-                                                        "type": "integer",
-                                                        "description": "本次工具调用对应的子 Agent 单调运行轮次号"
-                                                      },
-                                                      "required": true,
-                                                      "description": "本次工具调用对应的子 Agent 单调运行轮次号"
-                                                    },
-                                                    {
-                                                      "name": "status",
-                                                      "schema": {
-                                                        "kind": "enum",
-                                                        "values": [
-                                                          "completed",
-                                                          "failed",
-                                                          "stopped",
-                                                          "unknown"
-                                                        ],
-                                                        "description": "本次子 Agent 调用的运行状态"
-                                                      },
-                                                      "required": true,
-                                                      "description": "本次子 Agent 调用的运行状态"
-                                                    }
-                                                  ],
-                                                  "additionalProperties": false,
-                                                  "description": "子 Agent 工具恢复完成后回填的执行引用指针"
-                                                },
-                                                "required": false,
-                                                "description": "子 Agent 工具恢复完成后回填的执行引用指针"
                                               }
                                             ],
                                             "additionalProperties": false
@@ -21540,12 +21540,13 @@
                                                               "in_progress",
                                                               "done",
                                                               "blocked",
-                                                              "skipped"
+                                                              "skipped",
+                                                              "unknown"
                                                             ],
-                                                            "description": "步骤状态：pending 待执行，in_progress 执行中，done 已完成，blocked 受阻，skipped 已跳过"
+                                                            "description": "步骤状态：pending 待执行，in_progress 执行中，done 已完成，blocked 受阻，skipped 已跳过；未知跨版本状态回退为 unknown"
                                                           },
                                                           "required": true,
-                                                          "description": "步骤状态：pending 待执行，in_progress 执行中，done 已完成，blocked 受阻，skipped 已跳过"
+                                                          "description": "步骤状态：pending 待执行，in_progress 执行中，done 已完成，blocked 受阻，skipped 已跳过；未知跨版本状态回退为 unknown"
                                                         },
                                                         {
                                                           "name": "note",
@@ -21597,7 +21598,7 @@
                                                   "name": "status",
                                                   "schema": {
                                                     "kind": "enum",
-                                                    "values": ["generating", "updating"],
+                                                    "values": ["generating", "updating", "unknown"],
                                                     "description": "计划状态：generating 生成计划中，updating 更新计划中"
                                                   },
                                                   "required": true,
@@ -24423,7 +24424,7 @@
                                                 "name": "obj",
                                                 "schema": {
                                                   "kind": "enum",
-                                                  "values": ["System", "Human", "AI"]
+                                                  "values": ["System", "Human", "AI", "unknown"]
                                                 },
                                                 "required": true
                                               },
@@ -24449,6 +24450,10 @@
                                           "kind": "union",
                                           "variants": [
                                             {
+                                              "kind": "primitive",
+                                              "type": "null"
+                                            },
+                                            {
                                               "kind": "enum",
                                               "values": [
                                                 "error",
@@ -24460,10 +24465,6 @@
                                                 "content_filter",
                                                 "function_call"
                                               ]
-                                            },
-                                            {
-                                              "kind": "primitive",
-                                              "type": "null"
                                             }
                                           ],
                                           "description": "模型完成原因"
@@ -24515,7 +24516,12 @@
                                         "name": "searchMode",
                                         "schema": {
                                           "kind": "enum",
-                                          "values": ["embedding", "fullTextRecall", "mixedRecall"],
+                                          "values": [
+                                            "embedding",
+                                            "fullTextRecall",
+                                            "mixedRecall",
+                                            "unknown"
+                                          ],
                                           "description": "搜索模式"
                                         },
                                         "required": false,
@@ -37008,7 +37014,7 @@
                                   "name": "scope",
                                   "schema": {
                                     "kind": "enum",
-                                    "values": ["system", "team"],
+                                    "values": ["system", "team", "unknown"],
                                     "description": "模型实例作用域"
                                   },
                                   "required": true,
@@ -37434,7 +37440,7 @@
                                   "name": "scope",
                                   "schema": {
                                     "kind": "enum",
-                                    "values": ["system", "team"],
+                                    "values": ["system", "team", "unknown"],
                                     "description": "模型实例作用域"
                                   },
                                   "required": true,
@@ -37704,7 +37710,7 @@
                                   "name": "scope",
                                   "schema": {
                                     "kind": "enum",
-                                    "values": ["system", "team"],
+                                    "values": ["system", "team", "unknown"],
                                     "description": "模型实例作用域"
                                   },
                                   "required": true,
@@ -37926,7 +37932,7 @@
                                   "name": "scope",
                                   "schema": {
                                     "kind": "enum",
-                                    "values": ["system", "team"],
+                                    "values": ["system", "team", "unknown"],
                                     "description": "模型实例作用域"
                                   },
                                   "required": true,
@@ -38216,7 +38222,7 @@
                                   "name": "scope",
                                   "schema": {
                                     "kind": "enum",
-                                    "values": ["system", "team"],
+                                    "values": ["system", "team", "unknown"],
                                     "description": "模型实例作用域"
                                   },
                                   "required": true,
@@ -55805,7 +55811,7 @@
                       "name": "obj",
                       "schema": {
                         "kind": "enum",
-                        "values": ["System", "Human", "AI"]
+                        "values": ["System", "Human", "AI", "unknown"]
                       },
                       "required": true
                     },
@@ -55831,6 +55837,10 @@
                 "kind": "union",
                 "variants": [
                   {
+                    "kind": "primitive",
+                    "type": "null"
+                  },
+                  {
                     "kind": "enum",
                     "values": [
                       "error",
@@ -55842,10 +55852,6 @@
                       "content_filter",
                       "function_call"
                     ]
-                  },
-                  {
-                    "kind": "primitive",
-                    "type": "null"
                   }
                 ],
                 "description": "模型完成原因"
@@ -55897,7 +55903,7 @@
               "name": "searchMode",
               "schema": {
                 "kind": "enum",
-                "values": ["embedding", "fullTextRecall", "mixedRecall"],
+                "values": ["embedding", "fullTextRecall", "mixedRecall", "unknown"],
                 "description": "搜索模式"
               },
               "required": false,
@@ -59482,6 +59488,52 @@
                                         "required": true
                                       },
                                       {
+                                        "name": "subAgentRef",
+                                        "schema": {
+                                          "kind": "object",
+                                          "properties": [
+                                            {
+                                              "name": "subSessionId",
+                                              "schema": {
+                                                "kind": "unknown",
+                                                "description": "子 Agent 会话 ID（同时作为 resumeAgentId 续跑凭证）"
+                                              },
+                                              "required": true,
+                                              "description": "子 Agent 会话 ID（同时作为 resumeAgentId 续跑凭证）"
+                                            },
+                                            {
+                                              "name": "runSeq",
+                                              "schema": {
+                                                "kind": "primitive",
+                                                "type": "integer",
+                                                "description": "本次工具调用对应的子 Agent 单调运行轮次号"
+                                              },
+                                              "required": true,
+                                              "description": "本次工具调用对应的子 Agent 单调运行轮次号"
+                                            },
+                                            {
+                                              "name": "status",
+                                              "schema": {
+                                                "kind": "enum",
+                                                "values": [
+                                                  "completed",
+                                                  "failed",
+                                                  "stopped",
+                                                  "unknown"
+                                                ],
+                                                "description": "本次子 Agent 调用的运行状态"
+                                              },
+                                              "required": true,
+                                              "description": "本次子 Agent 调用的运行状态"
+                                            }
+                                          ],
+                                          "additionalProperties": false,
+                                          "description": "子 Agent 工具恢复完成后回填的执行引用指针"
+                                        },
+                                        "required": false,
+                                        "description": "子 Agent 工具恢复完成后回填的执行引用指针"
+                                      },
+                                      {
                                         "name": "content",
                                         "schema": {
                                           "kind": "array",
@@ -59572,52 +59624,6 @@
                                         },
                                         "required": false,
                                         "description": "子工具恢复时返回给模型的结构化内容"
-                                      },
-                                      {
-                                        "name": "subAgentRef",
-                                        "schema": {
-                                          "kind": "object",
-                                          "properties": [
-                                            {
-                                              "name": "subSessionId",
-                                              "schema": {
-                                                "kind": "unknown",
-                                                "description": "子 Agent 会话 ID（同时作为 resumeAgentId 续跑凭证）"
-                                              },
-                                              "required": true,
-                                              "description": "子 Agent 会话 ID（同时作为 resumeAgentId 续跑凭证）"
-                                            },
-                                            {
-                                              "name": "runSeq",
-                                              "schema": {
-                                                "kind": "primitive",
-                                                "type": "integer",
-                                                "description": "本次工具调用对应的子 Agent 单调运行轮次号"
-                                              },
-                                              "required": true,
-                                              "description": "本次工具调用对应的子 Agent 单调运行轮次号"
-                                            },
-                                            {
-                                              "name": "status",
-                                              "schema": {
-                                                "kind": "enum",
-                                                "values": [
-                                                  "completed",
-                                                  "failed",
-                                                  "stopped",
-                                                  "unknown"
-                                                ],
-                                                "description": "本次子 Agent 调用的运行状态"
-                                              },
-                                              "required": true,
-                                              "description": "本次子 Agent 调用的运行状态"
-                                            }
-                                          ],
-                                          "additionalProperties": false,
-                                          "description": "子 Agent 工具恢复完成后回填的执行引用指针"
-                                        },
-                                        "required": false,
-                                        "description": "子 Agent 工具恢复完成后回填的执行引用指针"
                                       }
                                     ],
                                     "additionalProperties": false
@@ -60776,12 +60782,13 @@
                                                       "in_progress",
                                                       "done",
                                                       "blocked",
-                                                      "skipped"
+                                                      "skipped",
+                                                      "unknown"
                                                     ],
-                                                    "description": "步骤状态：pending 待执行，in_progress 执行中，done 已完成，blocked 受阻，skipped 已跳过"
+                                                    "description": "步骤状态：pending 待执行，in_progress 执行中，done 已完成，blocked 受阻，skipped 已跳过；未知跨版本状态回退为 unknown"
                                                   },
                                                   "required": true,
-                                                  "description": "步骤状态：pending 待执行，in_progress 执行中，done 已完成，blocked 受阻，skipped 已跳过"
+                                                  "description": "步骤状态：pending 待执行，in_progress 执行中，done 已完成，blocked 受阻，skipped 已跳过；未知跨版本状态回退为 unknown"
                                                 },
                                                 {
                                                   "name": "note",
@@ -60833,7 +60840,7 @@
                                           "name": "status",
                                           "schema": {
                                             "kind": "enum",
-                                            "values": ["generating", "updating"],
+                                            "values": ["generating", "updating", "unknown"],
                                             "description": "计划状态：generating 生成计划中，updating 更新计划中"
                                           },
                                           "required": true,
@@ -63650,7 +63657,7 @@
                                         "name": "obj",
                                         "schema": {
                                           "kind": "enum",
-                                          "values": ["System", "Human", "AI"]
+                                          "values": ["System", "Human", "AI", "unknown"]
                                         },
                                         "required": true
                                       },
@@ -63676,6 +63683,10 @@
                                   "kind": "union",
                                   "variants": [
                                     {
+                                      "kind": "primitive",
+                                      "type": "null"
+                                    },
+                                    {
                                       "kind": "enum",
                                       "values": [
                                         "error",
@@ -63687,10 +63698,6 @@
                                         "content_filter",
                                         "function_call"
                                       ]
-                                    },
-                                    {
-                                      "kind": "primitive",
-                                      "type": "null"
                                     }
                                   ],
                                   "description": "模型完成原因"
@@ -63742,7 +63749,12 @@
                                 "name": "searchMode",
                                 "schema": {
                                   "kind": "enum",
-                                  "values": ["embedding", "fullTextRecall", "mixedRecall"],
+                                  "values": [
+                                    "embedding",
+                                    "fullTextRecall",
+                                    "mixedRecall",
+                                    "unknown"
+                                  ],
                                   "description": "搜索模式"
                                 },
                                 "required": false,
@@ -76316,7 +76328,7 @@
                               "name": "scope",
                               "schema": {
                                 "kind": "enum",
-                                "values": ["system", "team"],
+                                "values": ["system", "team", "unknown"],
                                 "description": "模型实例作用域"
                               },
                               "required": true,
@@ -76742,7 +76754,7 @@
                               "name": "scope",
                               "schema": {
                                 "kind": "enum",
-                                "values": ["system", "team"],
+                                "values": ["system", "team", "unknown"],
                                 "description": "模型实例作用域"
                               },
                               "required": true,
@@ -77012,7 +77024,7 @@
                               "name": "scope",
                               "schema": {
                                 "kind": "enum",
-                                "values": ["system", "team"],
+                                "values": ["system", "team", "unknown"],
                                 "description": "模型实例作用域"
                               },
                               "required": true,
@@ -77234,7 +77246,7 @@
                               "name": "scope",
                               "schema": {
                                 "kind": "enum",
-                                "values": ["system", "team"],
+                                "values": ["system", "team", "unknown"],
                                 "description": "模型实例作用域"
                               },
                               "required": true,
@@ -77524,7 +77536,7 @@
                               "name": "scope",
                               "schema": {
                                 "kind": "enum",
-                                "values": ["system", "team"],
+                                "values": ["system", "team", "unknown"],
                                 "description": "模型实例作用域"
                               },
                               "required": true,

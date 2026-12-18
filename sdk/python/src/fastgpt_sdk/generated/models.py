@@ -1040,7 +1040,7 @@ ChatRecordsGetResponseDataResItemQuoteListItem: TypeAlias = ChatRecordsGetRespon
 
 
 class ChatRecordsGetResponseDataResItemHistoryPreviewItem(FastGPTResponseModel):
-    obj: Literal["System", "Human", "AI"]
+    obj: Literal["System", "Human", "AI", "unknown"]
     value: str
 
 
@@ -1100,12 +1100,12 @@ class ChatRecordsGetResponseDataResItem(FastGPTResponseModel):
     quote_list: list[ChatRecordsGetResponseDataResItemQuoteListItem] | None = Field(default=None, validation_alias=AliasChoices("quote_list", "quoteList"), serialization_alias="quoteList", description="知识库引用列表")
     reasoning_text: str | None = Field(default=None, validation_alias=AliasChoices("reasoning_text", "reasoningText"), serialization_alias="reasoningText", description="思考文本")
     history_preview: list[ChatRecordsGetResponseDataResItemHistoryPreviewItem] | None = Field(default=None, validation_alias=AliasChoices("history_preview", "historyPreview"), serialization_alias="historyPreview", description="上下文预览")
-    finish_reason: Literal["error", "close", "abnormal_close", "stop", "length", "tool_calls", "content_filter", "function_call"] | None = Field(default=None, validation_alias=AliasChoices("finish_reason", "finishReason"), serialization_alias="finishReason", description="模型完成原因")
+    finish_reason: None | Literal["error", "close", "abnormal_close", "stop", "length", "tool_calls", "content_filter", "function_call"] = Field(default=None, validation_alias=AliasChoices("finish_reason", "finishReason"), serialization_alias="finishReason", description="模型完成原因")
     embedding_model: str | None = Field(default=None, validation_alias=AliasChoices("embedding_model", "embeddingModel"), serialization_alias="embeddingModel", description="嵌入模型")
     embedding_tokens: float | None = Field(default=None, validation_alias=AliasChoices("embedding_tokens", "embeddingTokens"), serialization_alias="embeddingTokens", description="嵌入 token")
     similarity: float | None = Field(default=None, description="相似度")
     limit: float | None = Field(default=None, description="限制")
-    search_mode: Literal["embedding", "fullTextRecall", "mixedRecall"] | None = Field(default=None, validation_alias=AliasChoices("search_mode", "searchMode"), serialization_alias="searchMode", description="搜索模式")
+    search_mode: Literal["embedding", "fullTextRecall", "mixedRecall", "unknown"] | None = Field(default=None, validation_alias=AliasChoices("search_mode", "searchMode"), serialization_alias="searchMode", description="搜索模式")
     embedding_weight: float | None = Field(default=None, validation_alias=AliasChoices("embedding_weight", "embeddingWeight"), serialization_alias="embeddingWeight", description="嵌入权重")
     dataset_queries: list[str] | None = Field(default=None, validation_alias=AliasChoices("dataset_queries", "datasetQueries"), serialization_alias="datasetQueries", description="检索词")
     rerank_model: str | None = Field(default=None, validation_alias=AliasChoices("rerank_model", "rerankModel"), serialization_alias="rerankModel", description="重排模型")
@@ -1372,9 +1372,6 @@ class ChatRecordsListByAnchorResListItemVariant3ValueItemInputContext(FastGPTRes
     name: str | None = None
 
 
-ChatRecordsListByAnchorResListItemVariant3ValueItemToolResponsesItemContentItem: TypeAlias = ChatRecordsListByAnchorResListItemVariant3ValueItemInputContextContentVariant1ItemVariant2 | ChatRecordsListByAnchorResListItemVariant3ValueItemInputContextContentVariant1ItemVariant3
-
-
 class ChatRecordsListByAnchorResListItemVariant3ValueItemToolResponsesItemSubAgentRef(FastGPTResponseModel):
     """子 Agent 工具恢复完成后回填的执行引用指针"""
     sub_session_id: Any = Field(validation_alias=AliasChoices("sub_session_id", "subSessionId"), serialization_alias="subSessionId", description="子 Agent 会话 ID（同时作为 resumeAgentId 续跑凭证）")
@@ -1382,11 +1379,14 @@ class ChatRecordsListByAnchorResListItemVariant3ValueItemToolResponsesItemSubAge
     status: Literal["completed", "failed", "stopped", "unknown"] = Field(description="本次子 Agent 调用的运行状态")
 
 
+ChatRecordsListByAnchorResListItemVariant3ValueItemToolResponsesItemContentItem: TypeAlias = ChatRecordsListByAnchorResListItemVariant3ValueItemInputContextContentVariant1ItemVariant2 | ChatRecordsListByAnchorResListItemVariant3ValueItemInputContextContentVariant1ItemVariant3
+
+
 class ChatRecordsListByAnchorResListItemVariant3ValueItemToolResponsesItem(FastGPTResponseModel):
     id: str
     response: str
-    content: list[ChatRecordsListByAnchorResListItemVariant3ValueItemToolResponsesItemContentItem] | None = Field(default=None, description="子工具恢复时返回给模型的结构化内容")
     sub_agent_ref: ChatRecordsListByAnchorResListItemVariant3ValueItemToolResponsesItemSubAgentRef | None = Field(default=None, validation_alias=AliasChoices("sub_agent_ref", "subAgentRef"), serialization_alias="subAgentRef", description="子 Agent 工具恢复完成后回填的执行引用指针")
+    content: list[ChatRecordsListByAnchorResListItemVariant3ValueItemToolResponsesItemContentItem] | None = Field(default=None, description="子工具恢复时返回给模型的结构化内容")
 
 
 class ChatRecordsListByAnchorResListItemVariant3ValueItemToolsVariant1ItemSubAgentRef(FastGPTResponseModel):
@@ -1525,7 +1525,7 @@ class ChatRecordsListByAnchorResListItemVariant3ValueItemPlanVariant1StepsItem(F
     id: str = Field(description="步骤 ID，用于在计划更新和前端渲染中稳定定位该步骤")
     name: str = Field(description="步骤名称，简短描述该步骤要完成的事情")
     description: str | None = Field(default=None, description="步骤说明，描述执行该步骤时需要关注的目标和边界")
-    status: Literal["pending", "in_progress", "done", "blocked", "skipped"] = Field(description="步骤状态：pending 待执行，in_progress 执行中，done 已完成，blocked 受阻，skipped 已跳过")
+    status: Literal["pending", "in_progress", "done", "blocked", "skipped", "unknown"] = Field(description="步骤状态：pending 待执行，in_progress 执行中，done 已完成，blocked 受阻，skipped 已跳过；未知跨版本状态回退为 unknown")
     note: str | None = Field(default=None, description="步骤备注，记录完成结果、阻塞原因、跳过原因或当前进展")
 
 
@@ -1538,7 +1538,7 @@ class ChatRecordsListByAnchorResListItemVariant3ValueItemPlanVariant1(FastGPTRes
 
 class ChatRecordsListByAnchorResListItemVariant3ValueItemPlanStatusVariant1(FastGPTResponseModel):
     """已弃用：旧版流式计划状态占位，当前仅通过 plan 事件下发完整计划"""
-    status: Literal["generating", "updating"] = Field(description="计划状态：generating 生成计划中，updating 更新计划中")
+    status: Literal["generating", "updating", "unknown"] = Field(description="计划状态：generating 生成计划中，updating 更新计划中")
 
 
 class ChatRecordsListByAnchorResListItemVariant3ValueItemAgentPlanUpdateVariant1(FastGPTResponseModel):
@@ -2933,7 +2933,7 @@ class ModelsCatalogResDataModelsItemVariant1(FastGPTResponseModel):
     model: str = Field(description="Provider 请求使用的模型标识")
     name: str = Field(description="模型展示名称")
     provider: str = Field(description="模型提供商标识")
-    scope: Literal["system", "team"] = Field(description="模型实例作用域")
+    scope: Literal["system", "team", "unknown"] = Field(description="模型实例作用域")
     sort_order: int | None = Field(default=None, validation_alias=AliasChoices("sort_order", "sortOrder"), serialization_alias="sortOrder", description="同一作用域内的模型展示 rank，数值越小越靠前")
     tmb_id: str | None = Field(default=None, validation_alias=AliasChoices("tmb_id", "tmbId"), serialization_alias="tmbId", description="模型归属成员 ID")
     source_member: ModelsCatalogResDataModelsItemVariant1SourceMember | None = Field(default=None, validation_alias=AliasChoices("source_member", "sourceMember"), serialization_alias="sourceMember", description="创建人资料，仅成员展示请求返回")
@@ -2961,7 +2961,7 @@ class ModelsCatalogResDataModelsItemVariant2(FastGPTResponseModel):
     model: str = Field(description="Provider 请求使用的模型标识")
     name: str = Field(description="模型展示名称")
     provider: str = Field(description="模型提供商标识")
-    scope: Literal["system", "team"] = Field(description="模型实例作用域")
+    scope: Literal["system", "team", "unknown"] = Field(description="模型实例作用域")
     sort_order: int | None = Field(default=None, validation_alias=AliasChoices("sort_order", "sortOrder"), serialization_alias="sortOrder", description="同一作用域内的模型展示 rank，数值越小越靠前")
     tmb_id: str | None = Field(default=None, validation_alias=AliasChoices("tmb_id", "tmbId"), serialization_alias="tmbId", description="模型归属成员 ID")
     source_member: ModelsCatalogResDataModelsItemVariant1SourceMember | None = Field(default=None, validation_alias=AliasChoices("source_member", "sourceMember"), serialization_alias="sourceMember", description="创建人资料，仅成员展示请求返回")
@@ -2983,7 +2983,7 @@ class ModelsCatalogResDataModelsItemVariant3(FastGPTResponseModel):
     model: str = Field(description="Provider 请求使用的模型标识")
     name: str = Field(description="模型展示名称")
     provider: str = Field(description="模型提供商标识")
-    scope: Literal["system", "team"] = Field(description="模型实例作用域")
+    scope: Literal["system", "team", "unknown"] = Field(description="模型实例作用域")
     sort_order: int | None = Field(default=None, validation_alias=AliasChoices("sort_order", "sortOrder"), serialization_alias="sortOrder", description="同一作用域内的模型展示 rank，数值越小越靠前")
     tmb_id: str | None = Field(default=None, validation_alias=AliasChoices("tmb_id", "tmbId"), serialization_alias="tmbId", description="模型归属成员 ID")
     source_member: ModelsCatalogResDataModelsItemVariant1SourceMember | None = Field(default=None, validation_alias=AliasChoices("source_member", "sourceMember"), serialization_alias="sourceMember", description="创建人资料，仅成员展示请求返回")
@@ -3016,7 +3016,7 @@ class ModelsCatalogResDataModelsItemVariant4(FastGPTResponseModel):
     model: str = Field(description="Provider 请求使用的模型标识")
     name: str = Field(description="模型展示名称")
     provider: str = Field(description="模型提供商标识")
-    scope: Literal["system", "team"] = Field(description="模型实例作用域")
+    scope: Literal["system", "team", "unknown"] = Field(description="模型实例作用域")
     sort_order: int | None = Field(default=None, validation_alias=AliasChoices("sort_order", "sortOrder"), serialization_alias="sortOrder", description="同一作用域内的模型展示 rank，数值越小越靠前")
     tmb_id: str | None = Field(default=None, validation_alias=AliasChoices("tmb_id", "tmbId"), serialization_alias="tmbId", description="模型归属成员 ID")
     source_member: ModelsCatalogResDataModelsItemVariant1SourceMember | None = Field(default=None, validation_alias=AliasChoices("source_member", "sourceMember"), serialization_alias="sourceMember", description="创建人资料，仅成员展示请求返回")
@@ -3039,7 +3039,7 @@ class ModelsCatalogResDataModelsItemVariant5(FastGPTResponseModel):
     model: str = Field(description="Provider 请求使用的模型标识")
     name: str = Field(description="模型展示名称")
     provider: str = Field(description="模型提供商标识")
-    scope: Literal["system", "team"] = Field(description="模型实例作用域")
+    scope: Literal["system", "team", "unknown"] = Field(description="模型实例作用域")
     sort_order: int | None = Field(default=None, validation_alias=AliasChoices("sort_order", "sortOrder"), serialization_alias="sortOrder", description="同一作用域内的模型展示 rank，数值越小越靠前")
     tmb_id: str | None = Field(default=None, validation_alias=AliasChoices("tmb_id", "tmbId"), serialization_alias="tmbId", description="模型归属成员 ID")
     source_member: ModelsCatalogResDataModelsItemVariant1SourceMember | None = Field(default=None, validation_alias=AliasChoices("source_member", "sourceMember"), serialization_alias="sourceMember", description="创建人资料，仅成员展示请求返回")

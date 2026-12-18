@@ -2931,7 +2931,7 @@ func (u ChatQuoteItem) AsBrief() (*ChatQuoteItemBrief, bool) {
 }
 
 type ChatRecordsGetResponseDataResItemHistoryPreviewItem struct {
-	// Allowed values: "System", "Human", "AI".
+	// Allowed values: "System", "Human", "AI", "unknown".
 	Obj   string `json:"obj"`
 	Value string `json:"value"`
 }
@@ -3114,7 +3114,7 @@ type ChatRecordsGetResponseDataResItem struct {
 	// 限制
 	Limit *float64 `json:"limit,omitempty"`
 	// 搜索模式
-	// Allowed values: "embedding", "fullTextRecall", "mixedRecall".
+	// Allowed values: "embedding", "fullTextRecall", "mixedRecall", "unknown".
 	SearchMode *string `json:"searchMode,omitempty"`
 	// 嵌入权重
 	EmbeddingWeight *float64 `json:"embeddingWeight,omitempty"`
@@ -4079,6 +4079,17 @@ type ChatRecordsListByAnchorResListItemAIValueItemInputContext struct {
 	Name    *string                                                          `json:"name,omitempty"`
 }
 
+// 子 Agent 工具恢复完成后回填的执行引用指针
+type ChatRecordsListByAnchorResListItemAIValueItemToolResponsesItemSubAgentRef struct {
+	// 子 Agent 会话 ID（同时作为 resumeAgentId 续跑凭证）
+	SubSessionID any `json:"subSessionId"`
+	// 本次工具调用对应的子 Agent 单调运行轮次号
+	RunSeq int `json:"runSeq"`
+	// 本次子 Agent 调用的运行状态
+	// Allowed values: "completed", "failed", "stopped", "unknown".
+	Status string `json:"status"`
+}
+
 type ChatRecordsListByAnchorResListItemAIValueItemToolResponsesItemContentItem struct {
 	Type string  `json:"type"`
 	Key  *string `json:"key,omitempty"`
@@ -4171,24 +4182,13 @@ func (u ChatRecordsListByAnchorResListItemAIValueItemToolResponsesItemContentIte
 	return &out, true
 }
 
-// 子 Agent 工具恢复完成后回填的执行引用指针
-type ChatRecordsListByAnchorResListItemAIValueItemToolResponsesItemSubAgentRef struct {
-	// 子 Agent 会话 ID（同时作为 resumeAgentId 续跑凭证）
-	SubSessionID any `json:"subSessionId"`
-	// 本次工具调用对应的子 Agent 单调运行轮次号
-	RunSeq int `json:"runSeq"`
-	// 本次子 Agent 调用的运行状态
-	// Allowed values: "completed", "failed", "stopped", "unknown".
-	Status string `json:"status"`
-}
-
 type ChatRecordsListByAnchorResListItemAIValueItemToolResponsesItem struct {
 	ID       string `json:"id"`
 	Response string `json:"response"`
-	// 子工具恢复时返回给模型的结构化内容
-	Content []ChatRecordsListByAnchorResListItemAIValueItemToolResponsesItemContentItem `json:"content,omitempty"`
 	// 子 Agent 工具恢复完成后回填的执行引用指针
 	SubAgentRef *ChatRecordsListByAnchorResListItemAIValueItemToolResponsesItemSubAgentRef `json:"subAgentRef,omitempty"`
+	// 子工具恢复时返回给模型的结构化内容
+	Content []ChatRecordsListByAnchorResListItemAIValueItemToolResponsesItemContentItem `json:"content,omitempty"`
 }
 
 type ChatRecordsListByAnchorResListItemAIValueItemReasoning struct {
@@ -4510,8 +4510,8 @@ type ChatRecordsListByAnchorResListItemAIValueItemPlanStepsItem struct {
 	Name string `json:"name"`
 	// 步骤说明，描述执行该步骤时需要关注的目标和边界
 	Description *string `json:"description,omitempty"`
-	// 步骤状态：pending 待执行，in_progress 执行中，done 已完成，blocked 受阻，skipped 已跳过
-	// Allowed values: "pending", "in_progress", "done", "blocked", "skipped".
+	// 步骤状态：pending 待执行，in_progress 执行中，done 已完成，blocked 受阻，skipped 已跳过；未知跨版本状态回退为 unknown
+	// Allowed values: "pending", "in_progress", "done", "blocked", "skipped", "unknown".
 	Status string `json:"status"`
 	// 步骤备注，记录完成结果、阻塞原因、跳过原因或当前进展
 	Note *string `json:"note,omitempty"`
@@ -4530,7 +4530,7 @@ type ChatRecordsListByAnchorResListItemAIValueItemPlan struct {
 // Deprecated: this field is marked deprecated in the FastGPT OpenAPI spec.
 type ChatRecordsListByAnchorResListItemAIValueItemPlanStatus struct {
 	// 计划状态：generating 生成计划中，updating 更新计划中
-	// Allowed values: "generating", "updating".
+	// Allowed values: "generating", "updating", "unknown".
 	Status string `json:"status"`
 }
 
@@ -5436,7 +5436,7 @@ type ChatRecordsListByAnchorResListItemAIResponseDataItem struct {
 	// 限制
 	Limit *float64 `json:"limit,omitempty"`
 	// 搜索模式
-	// Allowed values: "embedding", "fullTextRecall", "mixedRecall".
+	// Allowed values: "embedding", "fullTextRecall", "mixedRecall", "unknown".
 	SearchMode *string `json:"searchMode,omitempty"`
 	// 嵌入权重
 	EmbeddingWeight *float64 `json:"embeddingWeight,omitempty"`
@@ -7986,7 +7986,7 @@ type ModelsCatalogResDataModelsItem struct {
 	// 模型提供商标识
 	Provider string `json:"provider"`
 	// 模型实例作用域
-	// Allowed values: "system", "team".
+	// Allowed values: "system", "team", "unknown".
 	Scope string `json:"scope"`
 	// 同一作用域内的模型展示 rank，数值越小越靠前
 	SortOrder *int `json:"sortOrder,omitempty"`
@@ -8069,7 +8069,7 @@ type ModelsCatalogResDataModelsItemLLM struct {
 	// 模型提供商标识
 	Provider string `json:"provider"`
 	// 模型实例作用域
-	// Allowed values: "system", "team".
+	// Allowed values: "system", "team", "unknown".
 	Scope string `json:"scope"`
 	// 同一作用域内的模型展示 rank，数值越小越靠前
 	SortOrder *int `json:"sortOrder,omitempty"`
@@ -8133,7 +8133,7 @@ type ModelsCatalogResDataModelsItemEmbedding struct {
 	// 模型提供商标识
 	Provider string `json:"provider"`
 	// 模型实例作用域
-	// Allowed values: "system", "team".
+	// Allowed values: "system", "team", "unknown".
 	Scope string `json:"scope"`
 	// 同一作用域内的模型展示 rank，数值越小越靠前
 	SortOrder *int `json:"sortOrder,omitempty"`
@@ -8191,7 +8191,7 @@ type ModelsCatalogResDataModelsItemRerank struct {
 	// 模型提供商标识
 	Provider string `json:"provider"`
 	// 模型实例作用域
-	// Allowed values: "system", "team".
+	// Allowed values: "system", "team", "unknown".
 	Scope string `json:"scope"`
 	// 同一作用域内的模型展示 rank，数值越小越靠前
 	SortOrder *int `json:"sortOrder,omitempty"`
@@ -8348,7 +8348,7 @@ type ModelsCatalogResDataModelsItemTTS struct {
 	// 模型提供商标识
 	Provider string `json:"provider"`
 	// 模型实例作用域
-	// Allowed values: "system", "team".
+	// Allowed values: "system", "team", "unknown".
 	Scope string `json:"scope"`
 	// 同一作用域内的模型展示 rank，数值越小越靠前
 	SortOrder *int `json:"sortOrder,omitempty"`
@@ -8496,7 +8496,7 @@ type ModelsCatalogResDataModelsItemSTT struct {
 	// 模型提供商标识
 	Provider string `json:"provider"`
 	// 模型实例作用域
-	// Allowed values: "system", "team".
+	// Allowed values: "system", "team", "unknown".
 	Scope string `json:"scope"`
 	// 同一作用域内的模型展示 rank，数值越小越靠前
 	SortOrder *int `json:"sortOrder,omitempty"`

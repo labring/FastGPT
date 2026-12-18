@@ -4414,11 +4414,12 @@ export type ChatRecordsGetResponseDataRes = Array<{
   reasoningText?: string;
   /** 上下文预览 */
   historyPreview?: Array<{
-    obj: 'System' | 'Human' | 'AI';
+    obj: 'System' | 'Human' | 'AI' | 'unknown';
     value: string;
   }>;
   /** 模型完成原因 */
   finishReason?:
+    | null
     | 'error'
     | 'close'
     | 'abnormal_close'
@@ -4426,8 +4427,7 @@ export type ChatRecordsGetResponseDataRes = Array<{
     | 'length'
     | 'tool_calls'
     | 'content_filter'
-    | 'function_call'
-    | null;
+    | 'function_call';
   /** 嵌入模型 */
   embeddingModel?: string;
   /** 嵌入 token */
@@ -4437,7 +4437,7 @@ export type ChatRecordsGetResponseDataRes = Array<{
   /** 限制 */
   limit?: number;
   /** 搜索模式 */
-  searchMode?: 'embedding' | 'fullTextRecall' | 'mixedRecall';
+  searchMode?: 'embedding' | 'fullTextRecall' | 'mixedRecall' | 'unknown';
   /** 嵌入权重 */
   embeddingWeight?: number;
   /** 检索词 */
@@ -5168,6 +5168,15 @@ export type ChatRecordsListByAnchorRes = {
           toolResponses?: Array<{
             id: string;
             response: string;
+            /** 子 Agent 工具恢复完成后回填的执行引用指针 */
+            subAgentRef?: {
+              /** 子 Agent 会话 ID（同时作为 resumeAgentId 续跑凭证） */
+              subSessionId: unknown;
+              /** 本次工具调用对应的子 Agent 单调运行轮次号 */
+              runSeq: number;
+              /** 本次子 Agent 调用的运行状态 */
+              status: 'completed' | 'failed' | 'stopped' | 'unknown';
+            };
             /** 子工具恢复时返回给模型的结构化内容 */
             content?: Array<
               | {
@@ -5184,15 +5193,6 @@ export type ChatRecordsListByAnchorRes = {
                   key?: string;
                 }
             >;
-            /** 子 Agent 工具恢复完成后回填的执行引用指针 */
-            subAgentRef?: {
-              /** 子 Agent 会话 ID（同时作为 resumeAgentId 续跑凭证） */
-              subSessionId: unknown;
-              /** 本次工具调用对应的子 Agent 单调运行轮次号 */
-              runSeq: number;
-              /** 本次子 Agent 调用的运行状态 */
-              status: 'completed' | 'failed' | 'stopped' | 'unknown';
-            };
           }>;
           /**
            * 旧版 Ask 关联字段，新消息停止写入
@@ -5405,8 +5405,8 @@ export type ChatRecordsListByAnchorRes = {
               name: string;
               /** 步骤说明，描述执行该步骤时需要关注的目标和边界 */
               description?: string | null;
-              /** 步骤状态：pending 待执行，in_progress 执行中，done 已完成，blocked 受阻，skipped 已跳过 */
-              status: 'pending' | 'in_progress' | 'done' | 'blocked' | 'skipped';
+              /** 步骤状态：pending 待执行，in_progress 执行中，done 已完成，blocked 受阻，skipped 已跳过；未知跨版本状态回退为 unknown */
+              status: 'pending' | 'in_progress' | 'done' | 'blocked' | 'skipped' | 'unknown';
               /** 步骤备注，记录完成结果、阻塞原因、跳过原因或当前进展 */
               note?: string | null;
             }>;
@@ -5417,7 +5417,7 @@ export type ChatRecordsListByAnchorRes = {
            */
           planStatus?: {
             /** 计划状态：generating 生成计划中，updating 更新计划中 */
-            status: 'generating' | 'updating';
+            status: 'generating' | 'updating' | 'unknown';
           } | null;
           agentPlanUpdate?: {
             /** update_plan 工具调用 ID */
@@ -5913,11 +5913,12 @@ export type ChatRecordsListByAnchorRes = {
           reasoningText?: string;
           /** 上下文预览 */
           historyPreview?: Array<{
-            obj: 'System' | 'Human' | 'AI';
+            obj: 'System' | 'Human' | 'AI' | 'unknown';
             value: string;
           }>;
           /** 模型完成原因 */
           finishReason?:
+            | null
             | 'error'
             | 'close'
             | 'abnormal_close'
@@ -5925,8 +5926,7 @@ export type ChatRecordsListByAnchorRes = {
             | 'length'
             | 'tool_calls'
             | 'content_filter'
-            | 'function_call'
-            | null;
+            | 'function_call';
           /** 嵌入模型 */
           embeddingModel?: string;
           /** 嵌入 token */
@@ -5936,7 +5936,7 @@ export type ChatRecordsListByAnchorRes = {
           /** 限制 */
           limit?: number;
           /** 搜索模式 */
-          searchMode?: 'embedding' | 'fullTextRecall' | 'mixedRecall';
+          searchMode?: 'embedding' | 'fullTextRecall' | 'mixedRecall' | 'unknown';
           /** 嵌入权重 */
           embeddingWeight?: number;
           /** 检索词 */
@@ -8451,7 +8451,7 @@ export type ModelsCatalogRes = {
           /** 模型提供商标识 */
           provider: string;
           /** 模型实例作用域 */
-          scope: 'system' | 'team';
+          scope: 'system' | 'team' | 'unknown';
           /** 同一作用域内的模型展示 rank，数值越小越靠前 */
           sortOrder?: number;
           /** 模型归属成员 ID */
@@ -8524,7 +8524,7 @@ export type ModelsCatalogRes = {
           /** 模型提供商标识 */
           provider: string;
           /** 模型实例作用域 */
-          scope: 'system' | 'team';
+          scope: 'system' | 'team' | 'unknown';
           /** 同一作用域内的模型展示 rank，数值越小越靠前 */
           sortOrder?: number;
           /** 模型归属成员 ID */
@@ -8572,7 +8572,7 @@ export type ModelsCatalogRes = {
           /** 模型提供商标识 */
           provider: string;
           /** 模型实例作用域 */
-          scope: 'system' | 'team';
+          scope: 'system' | 'team' | 'unknown';
           /** 同一作用域内的模型展示 rank，数值越小越靠前 */
           sortOrder?: number;
           /** 模型归属成员 ID */
@@ -8614,7 +8614,7 @@ export type ModelsCatalogRes = {
           /** 模型提供商标识 */
           provider: string;
           /** 模型实例作用域 */
-          scope: 'system' | 'team';
+          scope: 'system' | 'team' | 'unknown';
           /** 同一作用域内的模型展示 rank，数值越小越靠前 */
           sortOrder?: number;
           /** 模型归属成员 ID */
@@ -8668,7 +8668,7 @@ export type ModelsCatalogRes = {
           /** 模型提供商标识 */
           provider: string;
           /** 模型实例作用域 */
-          scope: 'system' | 'team';
+          scope: 'system' | 'team' | 'unknown';
           /** 同一作用域内的模型展示 rank，数值越小越靠前 */
           sortOrder?: number;
           /** 模型归属成员 ID */

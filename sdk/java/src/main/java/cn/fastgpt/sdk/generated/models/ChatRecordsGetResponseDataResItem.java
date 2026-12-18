@@ -655,7 +655,7 @@ public final class ChatRecordsGetResponseDataResItem {
 
   /**
    * 搜索模式
-   * Allowed values: "embedding", "fullTextRecall", "mixedRecall".
+   * Allowed values: "embedding", "fullTextRecall", "mixedRecall", "unknown".
    */
   @JsonProperty("searchMode")
   public String searchMode() {
@@ -1884,7 +1884,7 @@ public final class ChatRecordsGetResponseDataResItem {
     private ChatRecordsGetResponseDataResItemHistoryPreviewItem() {}
 
     /**
-     * Allowed values: "System", "Human", "AI".
+     * Allowed values: "System", "Human", "AI", "unknown".
      */
     @JsonProperty("obj")
     public String obj() {

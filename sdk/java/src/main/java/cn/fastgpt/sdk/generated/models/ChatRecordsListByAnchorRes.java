@@ -3212,6 +3212,62 @@ public final class ChatRecordsListByAnchorRes {
   }
 
   /**
+   * 子 Agent 工具恢复完成后回填的执行引用指针
+   */
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class ChatRecordsListByAnchorResListItemAiValueItemToolResponsesItemSubAgentRef {
+    @JsonProperty("subSessionId")
+    private Object subSessionId;
+
+    @JsonProperty("runSeq")
+    private Long runSeq;
+
+    @JsonProperty("status")
+    private String status;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private ChatRecordsListByAnchorResListItemAiValueItemToolResponsesItemSubAgentRef() {}
+
+    /**
+     * 子 Agent 会话 ID（同时作为 resumeAgentId 续跑凭证）
+     */
+    @JsonProperty("subSessionId")
+    public Object subSessionId() {
+      return subSessionId;
+    }
+
+    /**
+     * 本次工具调用对应的子 Agent 单调运行轮次号
+     */
+    @JsonProperty("runSeq")
+    public Long runSeq() {
+      return runSeq;
+    }
+
+    /**
+     * 本次子 Agent 调用的运行状态
+     * Allowed values: "completed", "failed", "stopped", "unknown".
+     */
+    @JsonProperty("status")
+    public String status() {
+      return status;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  /**
    * ChatRecordsListByAnchorResListItemAiValueItemToolResponsesItemContentItem Text variant.
    */
   @JsonIgnoreProperties(ignoreUnknown = true)
@@ -3395,62 +3451,6 @@ public final class ChatRecordsListByAnchorRes {
     }
   }
 
-  /**
-   * 子 Agent 工具恢复完成后回填的执行引用指针
-   */
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemAiValueItemToolResponsesItemSubAgentRef {
-    @JsonProperty("subSessionId")
-    private Object subSessionId;
-
-    @JsonProperty("runSeq")
-    private Long runSeq;
-
-    @JsonProperty("status")
-    private String status;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemAiValueItemToolResponsesItemSubAgentRef() {}
-
-    /**
-     * 子 Agent 会话 ID（同时作为 resumeAgentId 续跑凭证）
-     */
-    @JsonProperty("subSessionId")
-    public Object subSessionId() {
-      return subSessionId;
-    }
-
-    /**
-     * 本次工具调用对应的子 Agent 单调运行轮次号
-     */
-    @JsonProperty("runSeq")
-    public Long runSeq() {
-      return runSeq;
-    }
-
-    /**
-     * 本次子 Agent 调用的运行状态
-     * Allowed values: "completed", "failed", "stopped", "unknown".
-     */
-    @JsonProperty("status")
-    public String status() {
-      return status;
-    }
-
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
   @JsonIgnoreProperties(ignoreUnknown = true)
   public static final class ChatRecordsListByAnchorResListItemAiValueItemToolResponsesItem {
     @JsonProperty("id")
@@ -3459,11 +3459,11 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("response")
     private String response;
 
-    @JsonProperty("content")
-    private List<ChatRecordsListByAnchorResListItemAiValueItemToolResponsesItemContentItem> content;
-
     @JsonProperty("subAgentRef")
     private ChatRecordsListByAnchorResListItemAiValueItemToolResponsesItemSubAgentRef subAgentRef;
+
+    @JsonProperty("content")
+    private List<ChatRecordsListByAnchorResListItemAiValueItemToolResponsesItemContentItem> content;
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
@@ -3480,19 +3480,19 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     /**
-     * 子工具恢复时返回给模型的结构化内容
-     */
-    @JsonProperty("content")
-    public List<ChatRecordsListByAnchorResListItemAiValueItemToolResponsesItemContentItem> content() {
-      return content;
-    }
-
-    /**
      * 子 Agent 工具恢复完成后回填的执行引用指针
      */
     @JsonProperty("subAgentRef")
     public ChatRecordsListByAnchorResListItemAiValueItemToolResponsesItemSubAgentRef subAgentRef() {
       return subAgentRef;
+    }
+
+    /**
+     * 子工具恢复时返回给模型的结构化内容
+     */
+    @JsonProperty("content")
+    public List<ChatRecordsListByAnchorResListItemAiValueItemToolResponsesItemContentItem> content() {
+      return content;
     }
 
     @JsonAnySetter
@@ -5012,8 +5012,8 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     /**
-     * 步骤状态：pending 待执行，in_progress 执行中，done 已完成，blocked 受阻，skipped 已跳过
-     * Allowed values: "pending", "in_progress", "done", "blocked", "skipped".
+     * 步骤状态：pending 待执行，in_progress 执行中，done 已完成，blocked 受阻，skipped 已跳过；未知跨版本状态回退为 unknown
+     * Allowed values: "pending", "in_progress", "done", "blocked", "skipped", "unknown".
      */
     @JsonProperty("status")
     public String status() {
@@ -5109,7 +5109,7 @@ public final class ChatRecordsListByAnchorRes {
 
     /**
      * 计划状态：generating 生成计划中，updating 更新计划中
-     * Allowed values: "generating", "updating".
+     * Allowed values: "generating", "updating", "unknown".
      */
     @JsonProperty("status")
     public String status() {
@@ -9229,7 +9229,7 @@ public final class ChatRecordsListByAnchorRes {
     private ChatRecordsListByAnchorResListItemAiResponseDataItemHistoryPreviewItem() {}
 
     /**
-     * Allowed values: "System", "Human", "AI".
+     * Allowed values: "System", "Human", "AI", "unknown".
      */
     @JsonProperty("obj")
     public String obj() {
@@ -10636,7 +10636,7 @@ public final class ChatRecordsListByAnchorRes {
 
     /**
      * 搜索模式
-     * Allowed values: "embedding", "fullTextRecall", "mixedRecall".
+     * Allowed values: "embedding", "fullTextRecall", "mixedRecall", "unknown".
      */
     @JsonProperty("searchMode")
     public String searchMode() {
