@@ -7,6 +7,7 @@ import {
   toUniqueEntityIds
 } from '@fastgpt/global/common/string/entityId';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
+import { accountCancellationAnonymizedUsernameReg } from '@fastgpt/global/support/user/account/cancellation/utils';
 import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
 import {
   AdminUserStatusFilterSchema,
@@ -15,7 +16,12 @@ import {
 } from '@fastgpt/global/support/user/type';
 import { ALLOWED_AUTH_USER_STATUSES, hasStoredPassword } from '@fastgpt/global/support/user/utils';
 import { DbUniqueConflictError } from '../../../errors';
-import { OceanBaseRepositoryBase } from '../../../oceanbase/base';
+import {
+  escapeOceanBaseLikePattern,
+  OceanBaseRepositoryBase,
+  parseOceanBaseJsonColumn,
+  sqlLikeWithEscape
+} from '../../../oceanbase/base';
 import {
   clampQueryLimit,
   clampQueryOffset,
@@ -26,7 +32,6 @@ import {
 import type { DbRuntime } from '../../../runtime';
 import { runInTransaction } from '../../../transaction';
 import type { DbReadOptions, DbSession, DbWriteOptions } from '../../../types';
-import { escapeSqlLikePattern, parseJsonColumnValue } from '../../_shared/sqlLike';
 import {
   CreateUserWriteSchema,
   DEFAULT_USER_PAGE_LIMIT,
@@ -37,7 +42,6 @@ import {
   UserCancellationProfileReadSchema,
   UserContactReadSchema,
   UserDashboardBucketReadSchema,
-  UserDashboardGranularitySchema,
   UserDetailReadSchema,
   UserFastgptSemReadSchema,
   UserIdentityStatusReadSchema,
@@ -77,16 +81,10 @@ import {
   type UserTimezoneDTO,
   type UserUsernameDTO
 } from '../repo.type';
+import { AggregateRegistrationArgsSchema } from '../shared';
 import { UserTableName, type UserDatabase, type UserOceanBaseRow } from './table';
 
 const USER_ID_CURSOR_BATCH_DEFAULT = 1000;
-const ANONYMIZED_USERNAME_REGEXP = '-[a-z][a-zA-Z0-9]{7}-delete$|-deleted$|^deleted-[a-f0-9]{32}$';
-
-const AggregateRegistrationArgsSchema = z.object({
-  startTime: PersistedDateSchema,
-  timezone: z.string().trim().min(1),
-  granularity: UserDashboardGranularitySchema
-});
 
 type ParsedTimezoneMode =
   | { kind: 'fixed'; offsetMinutes: number }
@@ -196,6 +194,13 @@ export class OceanBaseUserRepository
     throw error;
   }
 
+  private mapStatusValue(row: Pick<UserOceanBaseRow, 'status' | 'status_is_null'>) {
+    if (row.status !== null) {
+      return row.status;
+    }
+    return row.status_is_null === 1 ? null : undefined;
+  }
+
   private mapContactValue(row: Pick<UserOceanBaseRow, 'contact' | 'contact_is_null'>) {
     if (row.contact !== null) {
       return row.contact;
@@ -204,7 +209,7 @@ export class OceanBaseUserRepository
   }
 
   private mapFullRow(row: UserOceanBaseRow) {
-    const parsedMeta = parseJsonColumnValue(row.meta);
+    const parsedMeta = parseOceanBaseJsonColumn(row.meta);
     const normalizedMeta = isPlainRecord(parsedMeta)
       ? {
           ...parsedMeta,
@@ -219,17 +224,17 @@ export class OceanBaseUserRepository
     return {
       _id: row._id,
       username: row.username,
-      status: row.status ?? undefined,
+      status: this.mapStatusValue(row),
       createTime: row.create_time ?? undefined,
       passwordUpdateTime: row.password_update_time ?? undefined,
-      openaiAccount: parseJsonColumnValue(row.openai_account),
+      openaiAccount: parseOceanBaseJsonColumn(row.openai_account),
       timezone: row.timezone ?? undefined,
       language: row.language ?? undefined,
       lastLoginTmbId: row.last_login_tmb_id ?? undefined,
-      fastgpt_sem: parseJsonColumnValue(row.fastgpt_sem),
+      fastgpt_sem: parseOceanBaseJsonColumn(row.fastgpt_sem),
       phonePrefix: row.phone_prefix ?? undefined,
       contact: this.mapContactValue(row),
-      tags: parseJsonColumnValue(row.tags),
+      tags: parseOceanBaseJsonColumn(row.tags),
       meta: normalizedMeta,
       avatar: row.avatar ?? undefined
     };
@@ -245,6 +250,7 @@ export class OceanBaseUserRepository
     return {
       _id: id,
       status: parsed.status ?? UserStatusEnum.active,
+      status_is_null: 0,
       username: parsed.username,
       password: parsed.password !== undefined ? hashUserPasswordForStorage(parsed.password) : null,
       password_update_time: parsed.passwordUpdateTime ?? null,
@@ -258,7 +264,8 @@ export class OceanBaseUserRepository
       phone_prefix: parsed.phonePrefix ?? null,
       contact: parsed.contact ?? null,
       contact_is_null: parsed.contact === null ? 1 : 0,
-      tags: parsed.tags !== undefined ? JSON.stringify(parsed.tags) : null,
+      // 对齐 Mongoose 数组字段默认初始化：省略 tags 时创建返回 []（注销匿名化置 NULL 后回读仍为 undefined）
+      tags: JSON.stringify(parsed.tags ?? []),
       meta: cleanedMeta !== undefined ? JSON.stringify(cleanedMeta) : null,
       wecom_license_activated:
         parsed.meta?.isActivatedWecomLicense !== undefined
@@ -323,7 +330,7 @@ export class OceanBaseUserRepository
 
     const row = await executor
       .selectFrom(UserTableName)
-      .select(['_id', 'username', 'status'])
+      .select(['_id', 'username', 'status', 'status_is_null'])
       .where('_id', '=', normalizedId)
       .executeTakeFirst();
 
@@ -332,7 +339,7 @@ export class OceanBaseUserRepository
         ? {
             _id: row._id,
             username: row.username,
-            status: row.status ?? undefined
+            status: this.mapStatusValue(row)
           }
         : undefined,
       UserIdentityStatusReadSchema
@@ -352,7 +359,7 @@ export class OceanBaseUserRepository
 
     const row = await executor
       .selectFrom(UserTableName)
-      .select(['_id', 'username', 'status', 'password_update_time'])
+      .select(['_id', 'username', 'status', 'status_is_null', 'password_update_time'])
       .where('_id', '=', normalizedId)
       .executeTakeFirst();
 
@@ -361,7 +368,7 @@ export class OceanBaseUserRepository
         ? {
             _id: row._id,
             username: row.username,
-            status: row.status ?? undefined,
+            status: this.mapStatusValue(row),
             passwordUpdateTime: row.password_update_time ?? undefined
           }
         : undefined,
@@ -382,7 +389,7 @@ export class OceanBaseUserRepository
 
     const row = await executor
       .selectFrom(UserTableName)
-      .select(['_id', 'username', 'status', 'language'])
+      .select(['_id', 'username', 'status', 'status_is_null', 'language'])
       .where('_id', '=', normalizedId)
       .executeTakeFirst();
 
@@ -391,7 +398,7 @@ export class OceanBaseUserRepository
         ? {
             _id: row._id,
             username: row.username,
-            status: row.status ?? undefined,
+            status: this.mapStatusValue(row),
             language: row.language ?? undefined
           }
         : undefined,
@@ -416,6 +423,7 @@ export class OceanBaseUserRepository
         '_id',
         'username',
         'status',
+        'status_is_null',
         'timezone',
         'contact',
         'contact_is_null',
@@ -431,11 +439,11 @@ export class OceanBaseUserRepository
         ? {
             _id: row._id,
             username: row.username,
-            status: row.status ?? undefined,
+            status: this.mapStatusValue(row),
             timezone: row.timezone ?? undefined,
             contact: this.mapContactValue(row),
             language: row.language ?? undefined,
-            tags: parseJsonColumnValue(row.tags),
+            tags: parseOceanBaseJsonColumn(row.tags),
             hasPassword: hasStoredPassword(row.password)
           }
         : undefined,
@@ -460,6 +468,7 @@ export class OceanBaseUserRepository
         '_id',
         'username',
         'status',
+        'status_is_null',
         'last_login_tmb_id',
         'language',
         'contact',
@@ -474,11 +483,11 @@ export class OceanBaseUserRepository
         ? {
             _id: row._id,
             username: row.username,
-            status: row.status ?? undefined,
+            status: this.mapStatusValue(row),
             lastLoginTmbId: row.last_login_tmb_id ?? undefined,
             language: row.language ?? undefined,
             contact: this.mapContactValue(row),
-            fastgpt_sem: parseJsonColumnValue(row.fastgpt_sem)
+            fastgpt_sem: parseOceanBaseJsonColumn(row.fastgpt_sem)
           }
         : undefined,
       UserLoginReadSchema
@@ -501,6 +510,7 @@ export class OceanBaseUserRepository
         '_id',
         'username',
         'status',
+        'status_is_null',
         'last_login_tmb_id',
         'language',
         'contact',
@@ -516,11 +526,11 @@ export class OceanBaseUserRepository
         ? {
             _id: row._id,
             username: row.username,
-            status: row.status ?? undefined,
+            status: this.mapStatusValue(row),
             lastLoginTmbId: row.last_login_tmb_id ?? undefined,
             language: row.language ?? undefined,
             contact: this.mapContactValue(row),
-            fastgpt_sem: parseJsonColumnValue(row.fastgpt_sem)
+            fastgpt_sem: parseOceanBaseJsonColumn(row.fastgpt_sem)
           }
         : undefined,
       UserLoginReadSchema
@@ -545,6 +555,7 @@ export class OceanBaseUserRepository
         '_id',
         'username',
         'status',
+        'status_is_null',
         'last_login_tmb_id',
         'language',
         'contact',
@@ -561,11 +572,11 @@ export class OceanBaseUserRepository
         ? {
             _id: row._id,
             username: row.username,
-            status: row.status ?? undefined,
+            status: this.mapStatusValue(row),
             lastLoginTmbId: row.last_login_tmb_id ?? undefined,
             language: row.language ?? undefined,
             contact: this.mapContactValue(row),
-            fastgpt_sem: parseJsonColumnValue(row.fastgpt_sem)
+            fastgpt_sem: parseOceanBaseJsonColumn(row.fastgpt_sem)
           }
         : undefined,
       UserLoginReadSchema
@@ -615,7 +626,7 @@ export class OceanBaseUserRepository
 
     const row = await executor
       .selectFrom(UserTableName)
-      .select(['_id', 'username', 'status', 'language', 'password'])
+      .select(['_id', 'username', 'status', 'status_is_null', 'language', 'password'])
       .where('_id', '=', normalizedId)
       .executeTakeFirst();
 
@@ -624,7 +635,7 @@ export class OceanBaseUserRepository
         ? {
             _id: row._id,
             username: row.username,
-            status: row.status ?? undefined,
+            status: this.mapStatusValue(row),
             language: row.language ?? undefined,
             hasPassword: hasStoredPassword(row.password)
           }
@@ -787,7 +798,7 @@ export class OceanBaseUserRepository
 
     return this.parseNullable(
       row !== undefined
-        ? { _id: row._id, fastgpt_sem: parseJsonColumnValue(row.fastgpt_sem) }
+        ? { _id: row._id, fastgpt_sem: parseOceanBaseJsonColumn(row.fastgpt_sem) }
         : undefined,
       UserFastgptSemReadSchema
     );
@@ -1035,14 +1046,14 @@ export class OceanBaseUserRepository
     for (const chunk of this.chunkBatch(uniqueIds)) {
       const rows = await executor
         .selectFrom(UserTableName)
-        .select(['_id', 'status'])
+        .select(['_id', 'status', 'status_is_null'])
         .where('_id', 'in', chunk)
         .execute();
       results.push(
         ...this.parseList(
           rows.map((row) => ({
             _id: row._id,
-            status: row.status ?? undefined
+            status: this.mapStatusValue(row)
           })),
           UserStatusReadSchema
         )
@@ -1126,7 +1137,7 @@ export class OceanBaseUserRepository
     useReadReplica
   }: { searchKey: string; ids?: readonly string[] } & DbReadOptions): Promise<string[]> {
     const executor = this.readDb({ tx, useReadReplica });
-    const likePattern = `%${escapeSqlLikePattern(searchKey.toLowerCase())}%`;
+    const likePattern = `%${escapeOceanBaseLikePattern(searchKey.toLowerCase())}%`;
 
     if (ids !== undefined) {
       const uniqueIds = toUniqueEntityIds(ids);
@@ -1140,9 +1151,11 @@ export class OceanBaseUserRepository
           .selectFrom(UserTableName)
           .select(['_id'])
           .where('_id', 'in', chunk)
-          .where(
-            () =>
-              sql<SqlBool>`(LOWER(${sql.ref('username')}) LIKE ${likePattern} ESCAPE '!' OR LOWER(${sql.ref('contact')}) LIKE ${likePattern} ESCAPE '!')`
+          .where((eb) =>
+            eb.or([
+              sqlLikeWithEscape(sql`LOWER(${sql.ref('username')})`, likePattern),
+              sqlLikeWithEscape(sql`LOWER(${sql.ref('contact')})`, likePattern)
+            ])
           )
           .execute();
         for (const item of this.parseList(rows, UserIdReadSchema)) {
@@ -1155,9 +1168,11 @@ export class OceanBaseUserRepository
     const rows = await executor
       .selectFrom(UserTableName)
       .select(['_id'])
-      .where(
-        () =>
-          sql<SqlBool>`(LOWER(${sql.ref('username')}) LIKE ${likePattern} ESCAPE '!' OR LOWER(${sql.ref('contact')}) LIKE ${likePattern} ESCAPE '!')`
+      .where((eb) =>
+        eb.or([
+          sqlLikeWithEscape(sql`LOWER(${sql.ref('username')})`, likePattern),
+          sqlLikeWithEscape(sql`LOWER(${sql.ref('contact')})`, likePattern)
+        ])
       )
       .execute();
 
@@ -1178,7 +1193,7 @@ export class OceanBaseUserRepository
     const executor = this.readDb({ tx, useReadReplica });
     const uniqueIncludedIds = toUniqueEntityIds(includedIds);
     const uniqueScopeIds = toUniqueEntityIds(scopeIds);
-    const likePattern = `%${escapeSqlLikePattern(searchKey.toLowerCase())}%`;
+    const likePattern = `%${escapeOceanBaseLikePattern(searchKey.toLowerCase())}%`;
 
     const unionMap = new Map<string, UserContactDTO>();
 
@@ -1205,9 +1220,11 @@ export class OceanBaseUserRepository
         .selectFrom(UserTableName)
         .select(['_id', 'username', 'contact', 'contact_is_null'])
         .where('_id', 'in', chunk)
-        .where(
-          () =>
-            sql<SqlBool>`(LOWER(${sql.ref('username')}) LIKE ${likePattern} ESCAPE '!' OR LOWER(${sql.ref('contact')}) LIKE ${likePattern} ESCAPE '!')`
+        .where((eb) =>
+          eb.or([
+            sqlLikeWithEscape(sql`LOWER(${sql.ref('username')})`, likePattern),
+            sqlLikeWithEscape(sql`LOWER(${sql.ref('contact')})`, likePattern)
+          ])
         )
         .execute();
       for (const row of this.parseList(
@@ -1237,21 +1254,21 @@ export class OceanBaseUserRepository
       return [];
     }
 
-    const prefixPattern = `${escapeSqlLikePattern(prefix)}%`;
+    const prefixPattern = `${escapeOceanBaseLikePattern(prefix)}%`;
     const results: UserIdentityStatusDTO[] = [];
     for (const chunk of this.chunkBatch(uniqueIds)) {
       const rows = await executor
         .selectFrom(UserTableName)
-        .select(['_id', 'username', 'status'])
+        .select(['_id', 'username', 'status', 'status_is_null'])
         .where('_id', 'in', chunk)
-        .where(() => sql<SqlBool>`${sql.ref('username')} LIKE ${prefixPattern} ESCAPE '!'`)
+        .where(() => sqlLikeWithEscape('username', prefixPattern))
         .execute();
       results.push(
         ...this.parseList(
           rows.map((row) => ({
             _id: row._id,
             username: row.username,
-            status: row.status ?? undefined
+            status: this.mapStatusValue(row)
           })),
           UserIdentityStatusReadSchema
         )
@@ -1299,7 +1316,7 @@ export class OceanBaseUserRepository
     });
     const usernameLikePattern =
       username !== undefined && username.length > 0
-        ? `%${escapeSqlLikePattern(username.toLowerCase())}%`
+        ? `%${escapeOceanBaseLikePattern(username.toLowerCase())}%`
         : undefined;
 
     const buildFilteredQuery = () => {
@@ -1308,8 +1325,8 @@ export class OceanBaseUserRepository
         query = query.where('_id', '=', normalizedUserId);
       }
       if (usernameLikePattern !== undefined) {
-        query = query.where(
-          () => sql<SqlBool>`LOWER(${sql.ref('username')}) LIKE ${usernameLikePattern} ESCAPE '!'`
+        query = query.where(() =>
+          sqlLikeWithEscape(sql`LOWER(${sql.ref('username')})`, usernameLikePattern)
         );
       }
       if (effectiveStatuses !== undefined) {
@@ -1317,7 +1334,7 @@ export class OceanBaseUserRepository
           eb.or(
             effectiveStatuses.map((statusItem) =>
               statusItem === 'cancelled'
-                ? sql<SqlBool>`REGEXP_LIKE(${sql.ref('username')}, ${ANONYMIZED_USERNAME_REGEXP}, 'c')`
+                ? sql<SqlBool>`REGEXP_LIKE(${sql.ref('username')}, ${accountCancellationAnonymizedUsernameReg.source}, 'c')`
                 : eb('status', '=', statusItem)
             )
           )
@@ -1341,6 +1358,7 @@ export class OceanBaseUserRepository
             'contact_is_null',
             'avatar',
             'status',
+            'status_is_null',
             'create_time'
           ])
           .orderBy('_id', 'desc')
@@ -1357,7 +1375,7 @@ export class OceanBaseUserRepository
           username: row.username,
           contact: this.mapContactValue(row),
           avatar: row.avatar ?? undefined,
-          status: row.status ?? undefined,
+          status: this.mapStatusValue(row),
           createTime: row.create_time ?? undefined
         })),
         UserAdminListItemReadSchema
@@ -1496,9 +1514,10 @@ export class OceanBaseUserRepository
 
     const res = await executor
       .updateTable(UserTableName)
-      .set({ status: UserStatusEnum.inactive })
+      .set({ status: UserStatusEnum.inactive, status_is_null: 0 })
       .where('_id', '=', normalizedId)
       .where('status', 'is', null)
+      .where('status_is_null', '=', 0)
       .executeTakeFirst();
 
     return Number(res.numChangedRows ?? res.numUpdatedRows ?? 0n) === 1;
@@ -1542,7 +1561,7 @@ export class OceanBaseUserRepository
       .set({
         password: hashUserPasswordForStorage(password),
         password_update_time: validPasswordTime,
-        ...(validNextStatus !== undefined ? { status: validNextStatus } : {}),
+        ...(validNextStatus !== undefined ? { status: validNextStatus, status_is_null: 0 } : {}),
         ...(language !== undefined ? { language } : {})
       })
       .where('_id', '=', normalizedId);
@@ -1558,8 +1577,12 @@ export class OceanBaseUserRepository
         (status) => status !== validExcludeStatus
       );
       if (allowedStatuses.includes(UserStatusEnum.active)) {
+        // 仅兼容字段缺失（status IS NULL 且 status_is_null = 0），显式 null 在读模型中为 'unknown' 不能走缺省放行
         query = query.where((eb) =>
-          eb.or([eb('status', 'in', allowedStatuses), eb('status', 'is', null)])
+          eb.or([
+            eb('status', 'in', allowedStatuses),
+            eb.and([eb('status', 'is', null), eb('status_is_null', '=', 0)])
+          ])
         );
       } else if (allowedStatuses.length > 0) {
         query = query.where('status', 'in', allowedStatuses);
@@ -1596,6 +1619,7 @@ export class OceanBaseUserRepository
     }
     if (parsed.status !== undefined) {
       updateValues.status = parsed.status;
+      updateValues.status_is_null = 0;
     }
     if (parsed.timezone !== undefined) {
       updateValues.timezone = parsed.timezone;
@@ -1650,7 +1674,7 @@ export class OceanBaseUserRepository
     for (const chunk of this.chunkBatch(uniqueIds)) {
       const res = await executor
         .updateTable(UserTableName)
-        .set({ status: validStatus })
+        .set({ status: validStatus, status_is_null: 0 })
         .where('_id', 'in', chunk)
         .executeTakeFirst();
       modified += Number(res.numChangedRows ?? res.numUpdatedRows ?? 0n);
@@ -1681,7 +1705,7 @@ export class OceanBaseUserRepository
         return false;
       }
 
-      const rawMeta = parseJsonColumnValue(existing.meta);
+      const rawMeta = parseOceanBaseJsonColumn(existing.meta);
       const nextMeta = isPlainRecord(rawMeta)
         ? { ...rawMeta, isActivatedWecomLicense: activated }
         : { isActivatedWecomLicense: activated };
@@ -1765,6 +1789,7 @@ export class OceanBaseUserRepository
             .updateTable(UserTableName)
             .set({
               status: UserStatusEnum.forbidden,
+              status_is_null: 0,
               username,
               password: hashUserPasswordForStorage(password),
               contact: '',

@@ -14,6 +14,7 @@ export type TeamMemberOceanBaseRow = {
   update_time: Date | null;
   last_switch_time: Date | null;
   role: string | null;
+  role_is_null: number;
 };
 
 export type TeamMemberDatabase = {
@@ -24,7 +25,8 @@ export type TeamMemberDatabase = {
  * `team_members` 表的 OceanBase（MySQL 兼容模式）原生建表 DDL。
  *
  * - 强制 `utf8mb4_bin` 确保 `name_sort_key` 与 24-hex 字典序与 MongoDB 一致；
- * - 建立 `fg_tmb_team_status_sort` 覆盖分桶分页与排序，`fg_tmb_user_team` 保障 `(user_id, team_id)` 唯一性。
+ * - 建立 `fg_tmb_team_status_sort` 覆盖分桶分页与排序，`fg_tmb_user_team` 保障 `(user_id, team_id)` 唯一性；
+ * - 提取 `role_is_null` 标量标志位，精确保留后台成员巡检中 `role: null` 与字段缺失 `undefined` 的三态契约。
  */
 export const TEAM_MEMBER_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`team_members\` (
   \`_id\` VARCHAR(24) NOT NULL,
@@ -40,6 +42,7 @@ export const TEAM_MEMBER_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`team_memb
   \`update_time\` DATETIME(3) NULL,
   \`last_switch_time\` DATETIME(3) NULL,
   \`role\` VARCHAR(32) NULL,
+  \`role_is_null\` TINYINT(1) NOT NULL DEFAULT 0,
   PRIMARY KEY (\`_id\`),
   UNIQUE KEY \`fg_tmb_user_team\` (\`user_id\`, \`team_id\`),
   KEY \`fg_tmb_team_status_sort\` (\`team_id\`, \`status\`, \`name_sort_key\`, \`_id\`),

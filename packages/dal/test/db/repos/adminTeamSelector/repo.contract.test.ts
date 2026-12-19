@@ -99,6 +99,7 @@ describe.each(backends)(
                 avatar: corruptedAvatar ? null : (avatar ?? null),
                 create_time: createTime ?? null,
                 notification_account_is_null: 0,
+                wecom_corp_id_uk: `missing:${_id}`,
                 delete_time: deleteTime ?? null
               }
             }
@@ -466,6 +467,7 @@ describe.each(backends)(
                 avatar: null,
                 create_time: new Date('2026-01-01T00:00:00.000Z'),
                 notification_account_is_null: 0,
+                wecom_corp_id_uk: `missing:${corruptPinnedId}`,
                 delete_time: null
               }
             }

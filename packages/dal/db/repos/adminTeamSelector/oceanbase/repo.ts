@@ -1,12 +1,15 @@
-import { sql, type SelectQueryBuilder, type SqlBool } from 'kysely';
+import { sql, type SelectQueryBuilder } from 'kysely';
 import { EntityIdStringSchema, normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { PaginationPageSizeLimit } from '@fastgpt/global/openapi/api';
 import { effectiveTeamMemberStatuses } from '@fastgpt/global/support/user/team/constant';
-import { OceanBaseRepositoryBase } from '../../../oceanbase/base';
+import {
+  escapeOceanBaseLikePattern,
+  OceanBaseRepositoryBase,
+  sqlLikeWithEscape
+} from '../../../oceanbase/base';
 import { clampQueryLimit, clampQueryOffset } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions } from '../../../types';
-import { escapeSqlLikePattern } from '../../_shared/sqlLike';
 import {
   AdminTeamSelectorSwitchedTeamReadSchema,
   type AdminTeamSelectorRepository,
@@ -78,8 +81,8 @@ export class OceanBaseAdminTeamSelectorRepository
       next = next.where(sql.ref(targetExcludeCol), '!=', excludeTeamId);
     }
     if (searchLikePattern !== undefined) {
-      next = next.where(
-        () => sql<SqlBool>`LOWER(${sql.ref(nameCol)}) LIKE ${searchLikePattern} ESCAPE '!'`
+      next = next.where(() =>
+        sqlLikeWithEscape(sql`LOWER(${sql.ref(nameCol)})`, searchLikePattern)
       );
     }
     return next;
@@ -124,7 +127,7 @@ export class OceanBaseAdminTeamSelectorRepository
     });
     const searchLikePattern =
       searchKey !== undefined && searchKey.length > 0
-        ? `%${escapeSqlLikePattern(searchKey.toLowerCase())}%`
+        ? `%${escapeOceanBaseLikePattern(searchKey.toLowerCase())}%`
         : undefined;
     const activeMemberStatuses = [...effectiveTeamMemberStatuses];
 
@@ -282,7 +285,7 @@ export class OceanBaseAdminTeamSelectorRepository
     });
     const searchLikePattern =
       searchKey !== undefined && searchKey.length > 0
-        ? `%${escapeSqlLikePattern(searchKey.toLowerCase())}%`
+        ? `%${escapeOceanBaseLikePattern(searchKey.toLowerCase())}%`
         : undefined;
     const activeMemberStatuses = [...effectiveTeamMemberStatuses];
 
@@ -354,7 +357,7 @@ export class OceanBaseAdminTeamSelectorRepository
     });
     const searchLikePattern =
       searchKey !== undefined && searchKey.length > 0
-        ? `%${escapeSqlLikePattern(searchKey.toLowerCase())}%`
+        ? `%${escapeOceanBaseLikePattern(searchKey.toLowerCase())}%`
         : undefined;
     const activeMemberStatuses = [...effectiveTeamMemberStatuses];
 

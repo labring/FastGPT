@@ -16,11 +16,13 @@ import {
   LEGACY_TEAM_MEMBER_WAITING_STATUS,
   type TeamMemberRepository
 } from '@fastgpt/dal/db/repos/teamMember/repo.type';
+import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
   captureAndExplainMongoQuery,
   createContractBackends,
+  createMockOceanBaseKysely,
   createMongoTestHarness,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
@@ -83,6 +85,35 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
     expect(created.status).toBe(TeamMemberStatusEnum.active);
     expect('nameSortKey' in created).toBe(false);
     expect('defaultTeam' in created).toBe(false);
+
+    // 全空格 name 即使带有效排序键也必须按 Mongoose required+trim 语义拒绝写入且零残留
+    const whitespaceUser = createEntityId();
+    await expect(
+      repo.create({
+        data: {
+          teamId,
+          userId: whitespaceUser,
+          name: '   ',
+          nameSortKey: '0:w:1:ws',
+          status: TeamMemberStatusEnum.active
+        }
+      })
+    ).rejects.toThrow(/name.*required/i);
+    expect(await repo.findIdByTeamAndUser({ teamId, userId: whitespaceUser })).toBeNull();
+    await expect(
+      repo.createMany({
+        items: [
+          {
+            teamId,
+            userId: whitespaceUser,
+            name: ' \t ',
+            nameSortKey: '0:w:1:ws',
+            status: TeamMemberStatusEnum.active
+          }
+        ]
+      })
+    ).rejects.toThrow(/name.*required/i);
+    expect(await repo.findIdByTeamAndUser({ teamId, userId: whitespaceUser })).toBeNull();
 
     // 重复 (userId, teamId) 映射为 DbUniqueConflictError
     await expect(
@@ -498,6 +529,8 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
     const adminWaitingUserId = createEntityId();
     const adminUnknownTmbId = createEntityId();
     const adminUnknownUserId = createEntityId();
+    const adminMissingRoleTmbId = createEntityId();
+    const adminMissingRoleUserId = createEntityId();
     await ctx.insertRawRow(
       ctx.dialect === 'mongo'
         ? {
@@ -519,6 +552,7 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
               user_id: adminNormalUserId,
               name: 'Admin Owner',
               role: TeamMemberRoleEnum.owner,
+              role_is_null: 0,
               status: TeamMemberStatusEnum.active
             }
           }
@@ -544,6 +578,7 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
               user_id: adminWaitingUserId,
               name: 'Legacy Waiting',
               role: 'member',
+              role_is_null: 0,
               status: LEGACY_TEAM_MEMBER_WAITING_STATUS
             }
           }
@@ -571,7 +606,33 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
               name: null,
               avatar: null,
               role: null,
+              role_is_null: 1,
               status: 'legacy_unknown_status'
+            }
+          }
+    );
+    await ctx.insertRawRow(
+      ctx.dialect === 'mongo'
+        ? {
+            table: TeamMemberCollectionName,
+            row: {
+              _id: new Types.ObjectId(adminMissingRoleTmbId),
+              teamId: new Types.ObjectId(adminInspectTeamId),
+              userId: new Types.ObjectId(adminMissingRoleUserId),
+              name: 'Missing Role',
+              status: TeamMemberStatusEnum.active
+            }
+          }
+        : {
+            table: TeamMemberTableName,
+            row: {
+              _id: adminMissingRoleTmbId,
+              team_id: adminInspectTeamId,
+              user_id: adminMissingRoleUserId,
+              name: 'Missing Role',
+              role: null,
+              role_is_null: 0,
+              status: TeamMemberStatusEnum.active
             }
           }
     );
@@ -581,7 +642,7 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
       teamId: adminInspectTeamId,
       useReadReplica: true
     });
-    expect(adminMemberships).toHaveLength(3);
+    expect(adminMemberships).toHaveLength(4);
     expect(adminMemberships).toEqual(
       expect.arrayContaining([
         {
@@ -602,12 +663,21 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
           _id: adminUnknownTmbId,
           teamId: adminInspectTeamId,
           userId: adminUnknownUserId,
-          // SQL 侧 role NULL 统一归一为 undefined（消费端为 nullish）；Mongo 存量 BSON null 原样保留
-          role: ctx.dialect === 'mongo' ? null : undefined,
+          role: null,
           status: 'legacy_unknown_status'
+        },
+        {
+          _id: adminMissingRoleTmbId,
+          teamId: adminInspectTeamId,
+          userId: adminMissingRoleUserId,
+          status: TeamMemberStatusEnum.active
         }
       ])
     );
+    const missingRoleRow = adminMemberships.find((m) => m._id === adminMissingRoleTmbId);
+    const nullRoleRow = adminMemberships.find((m) => m._id === adminUnknownTmbId);
+    expect(missingRoleRow?.role).toBeUndefined();
+    expect(nullRoleRow?.role).toBeNull();
 
     // 确认业务枚举读模型 listByTeam 保留未知 status 为 'unknown'（不折叠为 undefined 避免下游误判为缺省 active），非 enum role 降级为 undefined
     const standardList = await repo.listByTeam({ teamId: adminInspectTeamId });
@@ -617,6 +687,85 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
     expect(unknownInStandard?.role).toBeUndefined();
     expect(waitingInStandard?.role).toBeUndefined();
     expect(waitingInStandard?.status).toBe(LEGACY_TEAM_MEMBER_WAITING_STATUS);
+  });
+
+  it('deduplicates, pins, and sorts accurately across 501+ matchedUserIds and matchedTmbIds in findPage', async () => {
+    const teamId = createEntityId();
+    const totalMembers = 505;
+    const users = Array.from({ length: totalMembers }, () => createEntityId());
+    const created = await repo.createMany({
+      items: users.map((userId, idx) => ({
+        teamId,
+        userId,
+        name: idx < 10 ? `Overlap-${idx}` : `Member-${String(idx).padStart(3, '0')}`,
+        nameSortKey:
+          idx === 504
+            ? '0:a:000:pinned'
+            : idx < 10
+              ? `0:b:${String(idx).padStart(3, '0')}`
+              : `0:c:${String(idx).padStart(3, '0')}`,
+        status: idx % 2 === 0 ? TeamMemberStatusEnum.active : TeamMemberStatusEnum.forbidden
+      }))
+    });
+
+    // matchedUserIds 501 项 + matchedTmbIds 501 项 + searchKey 'overlap' 交叉重叠，且 idx=504 置顶
+    const pinned = created[504]!;
+    const matchedTmbIds = [...created.slice(0, 500).map((m) => m._id), pinned._id];
+    const matchedUserIds = [...created.slice(0, 500).map((m) => m.userId), pinned.userId];
+    const page1 = await repo.findPage({
+      teamId,
+      offset: 0,
+      pageSize: 15,
+      pinnedTmbId: pinned._id,
+      matchedTmbIds,
+      search: {
+        searchKey: 'overlap',
+        matchedUserIds
+      }
+    });
+    expect(page1.total).toBe(501);
+    expect(page1.members).toHaveLength(15);
+    expect(page1.members[0]?._id).toBe(pinned._id);
+    // 置顶项后紧跟 active 桶内的 Overlap-0/2/4/6/8（按 nameSortKey ASC 排在 Member-* 之前）
+    expect(page1.members.slice(1, 6).map((m) => m.name)).toEqual([
+      'Overlap-0',
+      'Overlap-2',
+      'Overlap-4',
+      'Overlap-6',
+      'Overlap-8'
+    ]);
+    // 不应出现重复成员
+    expect(new Set(page1.members.map((m) => m._id)).size).toBe(15);
+
+    const page2 = await repo.findPage({
+      teamId,
+      offset: 15,
+      pageSize: 15,
+      pinnedTmbId: pinned._id,
+      matchedTmbIds,
+      search: {
+        searchKey: 'overlap',
+        matchedUserIds
+      }
+    });
+    expect(page2.total).toBe(501);
+    expect(page2.members).toHaveLength(15);
+    expect(page2.members.some((m) => m._id === pinned._id)).toBe(false);
+    expect(page2.members.some((m) => page1.members.some((p) => p._id === m._id))).toBe(false);
+
+    // 仅传超 400 的 matchedUserIds（无 matchedTmbIds）且叠加关键词重叠
+    const userOnlyRes = await repo.findPage({
+      teamId,
+      statuses: [TeamMemberStatusEnum.active, TeamMemberStatusEnum.forbidden],
+      offset: 0,
+      pageSize: 5,
+      search: {
+        searchKey: 'overlap',
+        matchedUserIds
+      }
+    });
+    expect(userOnlyRes.total).toBe(501);
+    expect(userOnlyRes.members).toHaveLength(5);
   });
 
   it('paginates with pinned, waiting, malformed display fields, and usage filter', async () => {
@@ -1364,4 +1513,41 @@ describe('TeamMemberRepository MongoDB explain & index upgrade', () => {
       await harness.close();
     }
   }, 60_000);
+
+  it('bounds SQL bind params and deduplicates exact counts/pages when findPage receives 501+ matchedUserIds and matchedTmbIds', async () => {
+    const teamId = createEntityId();
+    const matchedUserIds = Array.from({ length: 501 }, () => createEntityId());
+    const matchedTmbIds = Array.from({ length: 501 }, () => createEntityId());
+    const observedParamCounts: number[] = [];
+    const mockOb = createMockOceanBaseKysely((compiled) => {
+      observedParamCounts.push(compiled.parameters.length);
+      return { rows: [] };
+    });
+
+    await closeDbRuntime();
+    try {
+      configureDbRuntime({
+        dialect: 'oceanbase',
+        mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+        oceanBaseExecutorResolver: () => mockOb.db
+      });
+      const obRepo = injectRepo(TeamMemberRepoToken);
+      const res = await obRepo.findPage({
+        teamId,
+        offset: 0,
+        pageSize: 20,
+        pinnedTmbId: matchedTmbIds[0],
+        matchedTmbIds,
+        search: {
+          searchKey: 'overlap',
+          matchedUserIds
+        }
+      });
+      expect(res).toEqual({ members: [], total: 0 });
+      expect(observedParamCounts.length).toBeGreaterThan(0);
+      expect(Math.max(...observedParamCounts)).toBeLessThanOrEqual(420);
+    } finally {
+      await closeDbRuntime();
+    }
+  });
 });
