@@ -1,5 +1,5 @@
 import { format as formatMysqlSql } from 'mysql2';
-import { sql, type SqlBool } from 'kysely';
+import { sql } from 'kysely';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import z from 'zod';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';

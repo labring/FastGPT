@@ -202,6 +202,34 @@ export const isMongoDocExpiredByProjectedNow = (
   expiredAt: Date | undefined
 ): boolean => expiredAt !== undefined && expiredAt <= extractMongoProjectedNow(rawDoc);
 
+const assertValidMongoTtlField = (field: string): string => {
+  if (!isValidMongoFieldPath(field)) {
+    throw new RangeError(`Invalid MongoDB TTL field path: ${field}`);
+  }
+  return `$${field}`;
+};
+
+/** 构造已过期的标量 BSON Date `$expr` 谓词，避免缺失、null 或非 Date 脏值被误判过期。 */
+export const buildMongoExpiredDateExpr = (field = 'expireAt') => {
+  const fieldRef = assertValidMongoTtlField(field);
+  return {
+    $and: [{ $eq: [{ $type: fieldRef }, 'date'] }, { $lte: [fieldRef, '$$NOW'] }]
+  };
+};
+
+/** 构造读路径未过期 `$expr` 谓词：排除已过期标量 Date，保留缺失/null/非 Date 脏值交由读出口 `parseList` 隔离。 */
+export const buildMongoNotExpiredDateExpr = (field = 'expireAt') => ({
+  $not: buildMongoExpiredDateExpr(field)
+});
+
+/** 构造写路径活跃标量 BSON Date `$expr` 谓词：仅命中严格未过期的 Date 文档，避免篡改损坏文档。 */
+export const buildMongoActiveDateExpr = (field = 'expireAt') => {
+  const fieldRef = assertValidMongoTtlField(field);
+  return {
+    $and: [{ $eq: [{ $type: fieldRef }, 'date'] }, { $gt: [fieldRef, '$$NOW'] }]
+  };
+};
+
 /** 将 MongoDB `.lean()` 返回的 BSON `Binary` 实例转为标准 Node.js `Buffer`（仅在 Mongo 仓储内部消解驱动类型）。 */
 export const extractMongoBsonBinary = (value: unknown): unknown => {
   if (
