@@ -6,6 +6,7 @@ import type { ESLint } from 'eslint';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   filterLintResultsByChangedLines,
+  formatRedactedDiffLintSummary,
   parseCliArgs,
   parseUnifiedDiffAddedLines,
   runDiffLint
@@ -176,18 +177,34 @@ describe('scripts/eslint/diff', () => {
     expect(parseCliArgs(['--base', 'origin/main', '--head=HEAD'])).toEqual({
       base: 'origin/main',
       head: 'HEAD',
+      gitRoot: undefined,
       staged: false,
       workingTree: false,
-      includeUntracked: true
+      includeUntracked: true,
+      redactPaths: false
+    });
+    expect(
+      parseCliArgs(['--git-root', 'pro', '--base=old', '--head', 'new', '--redact-paths'])
+    ).toEqual({
+      base: 'old',
+      head: 'new',
+      gitRoot: 'pro',
+      staged: false,
+      workingTree: false,
+      includeUntracked: true,
+      redactPaths: true
     });
     expect(parseCliArgs(['--staged', '--no-untracked'])).toEqual({
       base: undefined,
       head: undefined,
+      gitRoot: undefined,
       staged: true,
       workingTree: false,
-      includeUntracked: false
+      includeUntracked: false,
+      redactPaths: false
     });
     expect(() => parseCliArgs(['--bogus'])).toThrow(/Unknown argument/);
+    expect(() => parseCliArgs(['--git-root'])).toThrow(/Missing value for --git-root/);
     expect(() => parseCliArgs(['--staged', '--base', 'main'])).toThrow(
       /--staged cannot be combined/
     );
@@ -984,5 +1001,68 @@ describe('scripts/eslint/diff', () => {
         endLine: 6
       })
     ]);
+  });
+
+  it('lints a nested pro sub-repository against root ESLint config and formats redacted summaries without leaking paths', async () => {
+    const outerRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'fastgpt-eslint-subrepo-'));
+    tempDirs.push(outerRoot);
+    const proDir = path.join(outerRoot, 'pro');
+    fs.mkdirSync(proDir, { recursive: true });
+    runGit(['init', '-q'], proDir);
+    runGit(['config', 'user.name', 'Test'], proDir);
+    runGit(['config', 'user.email', 'test@example.com'], proDir);
+    runGit(['config', 'commit.gpgSign', 'false'], proDir);
+
+    const subRelPath = 'browser-sandbox/src/tools/secretTool.ts';
+    writeRepoFile(
+      proDir,
+      subRelPath,
+      ['export var legacyUntouched = 1;', 'export const ok = 2;', ''].join('\n')
+    );
+    runGit(['add', subRelPath], proDir);
+    runGit(['commit', '-q', '-m', 'base'], proDir);
+    const baseSha = runGit(['rev-parse', 'HEAD'], proDir);
+
+    writeRepoFile(
+      proDir,
+      subRelPath,
+      [
+        "import z from 'zod';",
+        'export var legacyUntouched = 1;',
+        "export const badMode = z.enum(['a', 'b']);",
+        ''
+      ].join('\n')
+    );
+    runGit(['add', subRelPath], proDir);
+    runGit(['commit', '-q', '-m', 'add raw enum in pro subpackage'], proDir);
+    const headSha = runGit(['rev-parse', 'HEAD'], proDir);
+
+    const result = await runDiffLint({
+      repoRoot: proDir,
+      eslintCwd: outerRoot,
+      overrideConfigFile: ROOT_ESLINT_CONFIG,
+      base: baseSha,
+      head: headSha
+    });
+
+    expect(result.checkedFiles).toHaveLength(1);
+    expect(result.errorCount).toBe(1);
+    expect(result.filteredResults[0]?.messages).toEqual([
+      expect.objectContaining({
+        ruleId: 'fastgpt/no-raw-zod-enum',
+        line: 3
+      })
+    ]);
+
+    const redacted = formatRedactedDiffLintSummary({
+      checkedCount: result.checkedFiles.length,
+      filteredResults: result.filteredResults,
+      errorCount: result.errorCount,
+      warningCount: result.warningCount
+    });
+    expect(redacted).toContain('Checked 1 changed file(s): 1 error(s) (0 fatal), 0 warning(s)');
+    expect(redacted).toContain('fastgpt/no-raw-zod-enum=1');
+    expect(redacted).not.toContain('secretTool.ts');
+    expect(redacted).not.toContain('browser-sandbox');
   });
 });

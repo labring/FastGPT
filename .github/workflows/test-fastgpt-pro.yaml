@@ -67,6 +67,7 @@ jobs:
       run_admin: ${{ steps.plan.outputs.run_admin }}
       mode_admin: ${{ steps.plan.outputs.mode_admin }}
       checks_admin: ${{ steps.plan.outputs.checks_admin }}
+      run_pro_lint_diff: ${{ steps.plan.outputs.run_pro_lint_diff }}
       base_sha: ${{ steps.base.outputs.base_sha }}
 
     steps:
@@ -197,7 +198,7 @@ jobs:
 
   test:
     needs: detect-changes
-    if: ${{ needs.detect-changes.outputs.run_admin == 'true' }}
+    if: ${{ needs.detect-changes.outputs.run_admin == 'true' || needs.detect-changes.outputs.run_pro_lint_diff == 'true' }}
     runs-on: ubuntu-latest
 
     permissions:
@@ -210,7 +211,7 @@ jobs:
             github.event.pull_request.head.sha || github.ref }}
           repository: ${{ github.event_name == 'pull_request_target' &&
             github.event.pull_request.head.repo.full_name || github.repository }}
-          fetch-depth: ${{ needs.detect-changes.outputs.mode_admin == 'incremental' && 50 || 1 }}
+          fetch-depth: ${{ (needs.detect-changes.outputs.mode_admin == 'incremental' || needs.detect-changes.outputs.run_pro_lint_diff == 'true') && 50 || 1 }}
           allow-unsafe-pr-checkout: true
           persist-credentials: false
 
@@ -219,6 +220,7 @@ jobs:
           BASE_REPO: ${{ github.repository }}
           TRUSTED_WORKFLOW_SHA: ${{ github.sha }}
           MODE_ADMIN: ${{ needs.detect-changes.outputs.mode_admin }}
+          RUN_PRO_LINT_DIFF: ${{ needs.detect-changes.outputs.run_pro_lint_diff }}
           RESOLVED_BASE: ${{ needs.detect-changes.outputs.base_sha }}
         run: |
           set -euo pipefail
@@ -231,7 +233,7 @@ jobs:
             "https://github.com/${BASE_REPO}.git" "${TRUSTED_WORKFLOW_SHA}"
           git -C "${PLANNER_DIR}" checkout -q FETCH_HEAD
 
-          if [ "${MODE_ADMIN}" = "incremental" ] && [ -n "${RESOLVED_BASE}" ] && ! git rev-parse --verify "${RESOLVED_BASE}^{commit}" >/dev/null 2>&1; then
+          if { [ "${MODE_ADMIN}" = "incremental" ] || [ "${RUN_PRO_LINT_DIFF}" = "true" ]; } && [ -n "${RESOLVED_BASE}" ] && ! git rev-parse --verify "${RESOLVED_BASE}^{commit}" >/dev/null 2>&1; then
             git fetch --no-tags --filter=blob:none --depth=50 "https://github.com/${BASE_REPO}.git" "${RESOLVED_BASE}" || true
           fi
 
@@ -239,6 +241,7 @@ jobs:
         env:
           PRO_SUBMODULE_TOKEN: ${{ secrets.PRO_SUBMODULE_TOKEN }}
           MODE_ADMIN: ${{ needs.detect-changes.outputs.mode_admin }}
+          RUN_PRO_LINT_DIFF: ${{ needs.detect-changes.outputs.run_pro_lint_diff }}
           RESOLVED_BASE: ${{ needs.detect-changes.outputs.base_sha }}
         run: |
           set -euo pipefail
@@ -250,7 +253,7 @@ jobs:
             AUTH_CFG="url.https://x-access-token:${PRO_SUBMODULE_TOKEN}@github.com/.insteadOf=https://github.com/"
             git -c "${AUTH_CFG}" submodule update --init --recursive --jobs 8 -- pro
 
-            if [ "${MODE_ADMIN}" = "incremental" ] && [ -n "${RESOLVED_BASE}" ]; then
+            if { [ "${MODE_ADMIN}" = "incremental" ] || [ "${RUN_PRO_LINT_DIFF}" = "true" ]; } && [ -n "${RESOLVED_BASE}" ]; then
               MERGE_BASE="$(git merge-base "${RESOLVED_BASE}" HEAD 2>/dev/null || printf '%s' "${RESOLVED_BASE}")"
               OLD_PRO_SHA="$(git rev-parse "${MERGE_BASE}:pro" 2>/dev/null || true)"
               NEW_PRO_SHA="$(git rev-parse HEAD:pro 2>/dev/null || true)"
@@ -318,6 +321,30 @@ jobs:
 
       - name: Install Deps
         run: pnpm install --frozen-lockfile
+
+      - name: Run Pro Diff ESLint
+        if: ${{ needs.detect-changes.outputs.run_pro_lint_diff == 'true' && needs.detect-changes.outputs.base_sha != '' }}
+        env:
+          RESOLVED_BASE: ${{ needs.detect-changes.outputs.base_sha }}
+        run: |
+          set -euo pipefail
+          MERGE_BASE="$(git merge-base "${RESOLVED_BASE}" HEAD 2>/dev/null || printf '%s' "${RESOLVED_BASE}")"
+          OLD_PRO_SHA="$(git rev-parse "${MERGE_BASE}:pro" 2>/dev/null || true)"
+          NEW_PRO_SHA="$(git rev-parse HEAD:pro 2>/dev/null || true)"
+          if [ -z "${OLD_PRO_SHA}" ] || [ -z "${NEW_PRO_SHA}" ] || [ "${OLD_PRO_SHA}" = "${NEW_PRO_SHA}" ]; then
+            echo "[pro-lint-diff] No pro submodule commit diff to lint."
+            exit 0
+          fi
+          if ! git -C pro cat-file -e "${OLD_PRO_SHA}^{commit}" 2>/dev/null; then
+            echo "::error::[pro-lint-diff] Base pro commit is unavailable for diff ESLint. Rebase onto main and retry."
+            exit 1
+          fi
+          # 兼容尚未同步 main 的旧 PR：仅在 PR 分支支持 --git-root 与 --redact-paths 时执行全 Pro 增量 ESLint。
+          if grep -q -- '--git-root' scripts/eslint/diff.mjs && grep -q -- '--redact-paths' scripts/eslint/diff.mjs; then
+            pnpm lint:diff --git-root pro --base "${OLD_PRO_SHA}" --head "${NEW_PRO_SHA}" --redact-paths
+          else
+            echo "[pro-lint-diff] Skipping on pre-migration branch without --git-root/--redact-paths support."
+          fi
 
       - name: Verify DAL & Pro Schema Guard
         if: ${{ needs.detect-changes.outputs.checks_admin == 'true' || needs.detect-changes.outputs.mode_admin == 'full' }}

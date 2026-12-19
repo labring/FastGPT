@@ -1459,6 +1459,7 @@ const isExcludedCoverageFile = (scopeName, repoRelativePath) => {
  *   globalFull: boolean;
  *   globalFullReason: string | null;
  *   runLintDiff: boolean;
+ *   runProLintDiff: boolean;
  *   runPlannerGuard: boolean;
  *   changedFileCount: number;
  *   changedFiles: string[];
@@ -1679,6 +1680,7 @@ export const computeAffectedTestPlan = ({
       globalFull: true,
       globalFullReason,
       runLintDiff: true,
+      runProLintDiff: includePro,
       runPlannerGuard: true,
       changedFileCount: normalizedChanged.length,
       changedFiles: redactProPaths ? [] : normalizedChanged,
@@ -1885,6 +1887,12 @@ export const computeAffectedTestPlan = ({
   const runLintDiff = normalizedChanged.some(
     (file) => isLintableTsFile(file) || matchesAnyPrefix(file, LINT_DIFF_CONFIG_PREFIXES)
   );
+  // 任何 pro 子包（admin/browser-sandbox/license-server/volume-manager/sso 等）TS 变更或子模块 diff 不可用时，
+  // 均触发 Pro CI 增量 ESLint 门禁，补齐非 admin 子包与非 DAL/Schema 文件的静态规则覆盖。
+  const runProLintDiff =
+    includePro &&
+    (proDiffFailed ||
+      normalizedChanged.some((file) => isLintableTsFile(file) && matchesPrefix(file, 'pro')));
   const runPlannerGuard = shouldRunPlannerGuard(normalizedChanged);
 
   return {
@@ -1892,6 +1900,7 @@ export const computeAffectedTestPlan = ({
     globalFull: false,
     globalFullReason: null,
     runLintDiff,
+    runProLintDiff,
     runPlannerGuard,
     changedFileCount: normalizedChanged.length,
     changedFiles: redactProPaths ? [] : normalizedChanged,
@@ -1911,6 +1920,7 @@ export const formatActionOutputs = (plan) => {
     run_light: String(plan.runLintDiff || plan.runPlannerGuard),
     light_needs_plan: 'false',
     run_lint_diff: plan.runLintDiff ? 'true' : 'false',
+    run_pro_lint_diff: plan.runProLintDiff ? 'true' : 'false',
     run_planner_guard: plan.runPlannerGuard ? 'true' : 'false'
   };
 

@@ -318,6 +318,34 @@ describe('affected test planner', () => {
     expect(redacted.changedFileCount).toBe(1);
     expect(redacted.globalFullReason).toBe('pro-file-changed (pro/**)');
 
+    // 4d. Pro 子包（非 admin）TS 变更仍触发 run_pro_lint_diff，不误触主仓或无 pro 变更时的 Pro diff lint
+    for (const proSubpackageFile of [
+      'pro/browser-sandbox/src/tools/schemas.ts',
+      'pro/license-server/src/env.ts',
+      'pro/volume-manager/src/env.ts',
+      'pro/sso/src/index.ts'
+    ]) {
+      const proSubPlan = computeAffectedTestPlan({
+        repoRoot: REPO_ROOT,
+        repoIndex,
+        scopes: ['admin'],
+        includePro: true,
+        changedFiles: [proSubpackageFile]
+      });
+      const proSubOutputs = formatActionOutputs(proSubPlan);
+      expect(proSubOutputs.run_pro_lint_diff).toBe('true');
+      expect(proSubOutputs.run_admin).toBe('false');
+    }
+
+    const appOnlyProPlan = computeAffectedTestPlan({
+      repoRoot: REPO_ROOT,
+      repoIndex,
+      scopes: ['admin'],
+      includePro: true,
+      changedFiles: ['projects/app/src/web/common/api/fetch.ts']
+    });
+    expect(formatActionOutputs(appOnlyProPlan).run_pro_lint_diff).toBe('false');
+
     // 5. 隐式依赖规则：修改 API 路由文件自动命中 OpenAPI contract 守卫与直读测试
     const apiChange = computeAffectedTestPlan({
       repoRoot: REPO_ROOT,

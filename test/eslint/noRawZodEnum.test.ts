@@ -16,18 +16,20 @@ const lintText = async (code: string, relativePath: string) => {
 };
 
 describe('fastgpt/no-raw-zod-enum ESLint gate', () => {
-  it('blocks raw z.enum(), zod.enum(), z.nativeEnum(), and non-inline/blank strictEnum reasons', async () => {
+  it('blocks raw z.enum(), zod.enum(), z.nativeEnum(), aliased/computed/destructured bypasses, string literal unions, and non-inline/blank strictEnum reasons', async () => {
     const messages = await lintText(
       [
-        "import z from 'zod';",
-        "import zod from 'zod';",
+        "import z, { enum as zEnum, nativeEnum as zNativeEnum, z as zAlias } from 'zod';",
+        "import * as zodNs from 'zod';",
         "import { strictEnum } from '@fastgpt/global/common/zod/enum';",
+        'const { enum: destructuredEnum } = z;',
+        'const zCopy = z;',
         "const emptyOpts = { reason: '' };",
         "const validOpts = { reason: '写路径校验' };",
         "const dynamicReason = '写路径校验';",
         'const ns = { strictEnum };',
         "export const a = z.enum(['x', 'y']);",
-        "export const b = zod.enum(['x', 'y']);",
+        "export const b = zodNs.enum(['x', 'y']);",
         "export const c = z.nativeEnum({ x: 'x' });",
         "export const d = strictEnum(['x', 'y'], { reason: '   ' });",
         "export const e = strictEnum(['x', 'y'], { reason: ` ` });",
@@ -36,19 +38,28 @@ describe('fastgpt/no-raw-zod-enum ESLint gate', () => {
         "export const h = strictEnum(['x', 'y'], { ...validOpts });",
         "export const i = strictEnum(['x', 'y'], { reason: '写路径校验', ...validOpts });",
         "export const j = strictEnum(['x', 'y'], { reason: dynamicReason });",
-        "export const k = ns.strictEnum(['x', 'y'], emptyOpts);"
+        "export const k = ns.strictEnum(['x', 'y'], emptyOpts);",
+        "export const l = zAlias.enum(['x', 'y']);",
+        "export const m = z['enum'](['x', 'y']);",
+        "export const n = zEnum(['x', 'y']);",
+        "export const o = zNativeEnum({ x: 'x' });",
+        "export const p = destructuredEnum(['x', 'y']);",
+        "export const q = zCopy['nativeEnum']({ x: 'x' });",
+        "export const r = z.union([z.literal('system'), z.literal('team')]);",
+        'export const s = zodNs.union([zodNs.literal(`a`), zodNs.literal(`b`)]);'
       ].join('\n'),
       'packages/global/core/demo/newEnum.ts'
     );
 
     const ruleHits = messages.filter((m) => m.ruleId === 'fastgpt/no-raw-zod-enum');
-    expect(ruleHits).toHaveLength(11);
+    expect(ruleHits).toHaveLength(19);
     expect(ruleHits.every((m) => m.severity === 2)).toBe(true);
   });
 
-  it('allows enum primitives with explicit fallback or inline non-empty static strictEnum reason', async () => {
+  it('allows enum primitives, numeric literal unions, heterogeneous unions, and inline non-empty static strictEnum reason', async () => {
     const messages = await lintText(
       [
+        "import z from 'zod';",
         "import { fallbackEnum, fallbackNumericEnum, optionalFallbackEnum, requiredFallbackEnum, strictEnum } from '@fastgpt/global/common/zod/enum';",
         'enum DemoNum { zero = 0, one = 1 }',
         'const extra = {};',
@@ -57,7 +68,9 @@ describe('fastgpt/no-raw-zod-enum ESLint gate', () => {
         "export const c = optionalFallbackEnum(['x', 'y']);",
         "export const d = requiredFallbackEnum(['x', 'y']);",
         "export const e = strictEnum(['x', 'y'], { reason: '写路径变更强校验' });",
-        "export const f = strictEnum(['x', 'y'], { ...extra, reason: `判别联合键` });"
+        "export const f = strictEnum(['x', 'y'], { ...extra, reason: `判别联合键` });",
+        'export const g = z.union([z.literal(0), z.literal(1)]);',
+        "export const h = z.union([z.literal('auto'), z.number()]);"
       ].join('\n'),
       'packages/global/core/demo/validEnum.ts'
     );
@@ -122,13 +135,16 @@ describe('fastgpt/no-raw-zod-enum ESLint gate', () => {
     );
     expect(testMessages.filter((m) => m.ruleId === 'fastgpt/no-raw-zod-enum')).toHaveLength(0);
 
-    // 验证仅新增单个市场 API 文件时，提交钩子、lint:diff 过滤与双轨 CI 触发入口均覆盖该路径。
+    // 验证仅新增单个市场 API 文件或 .mts/.cts 文件时，提交钩子、lint:diff 过滤与双轨 CI 触发入口均覆盖该路径。
     const newMarketplaceRoute = 'projects/marketplace/src/pages/api/demo/newRoute.ts';
-    const stagedCommands = lintStagedConfig['**/*.{ts,tsx}']([
-      path.resolve(REPO_ROOT, newMarketplaceRoute)
+    const newMtsFile = 'packages/global/core/demo/newModule.mts';
+    const stagedCommands = lintStagedConfig['**/*.{ts,tsx,mts,cts}']([
+      path.resolve(REPO_ROOT, newMarketplaceRoute),
+      path.resolve(REPO_ROOT, newMtsFile)
     ]);
     expect(stagedCommands.some((cmd: string) => cmd.includes('eslint --fix'))).toBe(true);
     expect(stagedCommands.some((cmd: string) => cmd.includes(newMarketplaceRoute))).toBe(true);
+    expect(stagedCommands.some((cmd: string) => cmd.includes(newMtsFile))).toBe(true);
 
     const rawDiffResults = await eslint.lintText(
       "import z from 'zod';\nexport const s = z.enum(['a', 'b']);\n",
