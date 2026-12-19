@@ -3,8 +3,8 @@ import { DbConfigurationError } from './errors';
 const FIXED_OFFSET_TIMEZONE_RE = /^([+-])(\d{2})(?::?(\d{2}))?$/;
 const UTC_ALIAS_TIMEZONES_LOWER = new Set(['z', 'utc', 'gmt', 'etc/utc', 'etc/gmt']);
 const DAY_SECONDS = 24 * 60 * 60;
-// 在 25 个活跃年份的有界窗口内使用 12h 探测步长（实测连续 25 年约 36ms），覆盖如 America/Boa_Vista 2000-10（7 天）等短周期夏令时切换。
-const DST_SCAN_STEP_SECONDS = 12 * 60 * 60;
+// 在 25 个活跃年份的有界窗口内使用 5 天探测步长（严格小于 America/Boa_Vista 2000-10 的 6d23h 短周期夏令时窗口，留约 47h 余量；探测次数较 12h 步长减少 10 倍，命中偏移变化后仍经 1 秒二分定位精确边界）。
+const DST_SCAN_STEP_SECONDS = 5 * DAY_SECONDS;
 const MAX_DST_SCAN_YEARS = 25;
 // 与 OceanBase DATETIME(3) 合法范围对齐：1000-01-01 00:00:00.000 至 9999-12-31 23:59:59.999。
 const MIN_DATETIME_UTC_SEC = Date.UTC(1000, 0, 1) / 1000;
@@ -277,14 +277,15 @@ const computeIanaOffsetSchedule = ({
 };
 
 /**
- * 为 MongoDB 与 OceanBase 统一构造有界时区分块与 UTC 偏移调度表（零服务端 tzdata 依赖）：
+ * 为 MongoDB 与 OceanBase 统一惰性生成有界时区分块与 UTC 偏移调度表（零服务端 tzdata 依赖）：
  * - 固定偏移直返单一分块，`transitions` 为空；
  * - IANA 时区按 `[1, 9999]` 去重排序 `activeYears` 后每 25 年切分，在当地 1 月 1 日 00:00:00 UTC 边界切块以保证
  *   `day`/`month`/`quarter` 桶零重叠、`distinct` 统计精确；
- * - 每个分块按 12h 步长 + 1 秒二分探测 DST/历史偏移切换，并将 `now ± 1d` 与当前分块 `[lowerBound, upperBound]` 取交集后合并，
+ * - 采用生成器按需推进：仅在调用方拉取下一块时才执行当前分块的 `computeIanaOffsetSchedule`（5 天步长 + 1 秒二分探测
+ *   DST/历史偏移切换），并将 `now ± 1d` 与当前分块 `[lowerBound, upperBound]` 取交集后合并，
  *   确保跨块并发新写入仍命中准确偏移，同时避免 `1970..2500` 跨世纪稀疏样本扫描空世纪。
  */
-export const buildDbTimezoneChunks = ({
+export function* buildDbTimezoneChunks({
   timezoneSpec,
   startTime,
   activeYears,
@@ -294,31 +295,29 @@ export const buildDbTimezoneChunks = ({
   startTime: Date;
   activeYears: readonly number[];
   now?: Date;
-}): DbTimezoneChunk[] => {
+}): Generator<DbTimezoneChunk, void, undefined> {
   if (timezoneSpec.kind === 'fixed') {
-    return [
-      {
-        lowerBound: startTime,
-        upperBound: null,
-        schedule: {
-          initialOffsetSeconds: timezoneSpec.offsetSeconds,
-          transitions: []
-        }
+    yield {
+      lowerBound: startTime,
+      upperBound: null,
+      schedule: {
+        initialOffsetSeconds: timezoneSpec.offsetSeconds,
+        transitions: []
       }
-    ];
+    };
+    return;
   }
 
   const normalizedYears = Array.from(
     new Set(activeYears.filter((year) => Number.isInteger(year) && year >= 1 && year <= 9999))
   ).sort((a, b) => a - b);
   if (normalizedYears.length === 0) {
-    return [];
+    return;
   }
 
   const { formatter } = timezoneSpec;
   const startTimeMs = startTime.getTime();
   const nowUtcSec = Math.floor(now.getTime() / 1000);
-  const chunks: DbTimezoneChunk[] = [];
   let prevSplitMs: number | null = null;
   let prevChunkMaxYear: number | null = null;
 
@@ -367,16 +366,14 @@ export const buildDbTimezoneChunks = ({
         intervals: mergeUtcIntervals(intervals)
       });
 
-      chunks.push({
+      yield {
         lowerBound: new Date(lowerBoundMs),
         upperBound: upperBoundMs !== null ? new Date(upperBoundMs) : null,
         schedule
-      });
+      };
     }
 
     prevSplitMs = upperBoundMs;
     prevChunkMaxYear = chunkMaxYear;
   }
-
-  return chunks;
-};
+}
