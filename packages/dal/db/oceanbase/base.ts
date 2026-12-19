@@ -326,6 +326,37 @@ export const parseOceanBaseJsonColumn = (raw: unknown): unknown => {
   return raw;
 };
 
+/** 解析 OceanBase 整数列返回值（兼容 mysql2 返回十进制字符串形式的 `INT` / `BIGINT`；超安全整数或含空白脏串原样透传交由 ReadSchema 校验）。 */
+export const parseOceanBaseIntegerColumn = (raw: unknown): unknown => {
+  if (raw === null || raw === undefined) {
+    return raw;
+  }
+  if (typeof raw === 'number') {
+    return Object.is(raw, -0) ? 0 : raw;
+  }
+  if (typeof raw === 'string' && /^-?\d+$/.test(raw)) {
+    const parsed = Number(raw);
+    if (Number.isSafeInteger(parsed)) {
+      return Object.is(parsed, -0) ? 0 : parsed;
+    }
+  }
+  return raw;
+};
+
+/** 解析 OceanBase `TINYINT(1)` 布尔列返回值（仅将 `0`/`1` 归一为布尔值，`null`/`undefined` 与其余值原样透传交由 ReadSchema 校验）。 */
+export const parseOceanBaseTinyIntBoolean = (raw: unknown): unknown => {
+  if (raw === null || raw === undefined) {
+    return raw;
+  }
+  if (raw === 0) {
+    return false;
+  }
+  if (raw === 1) {
+    return true;
+  }
+  return raw;
+};
+
 /** 解析当前上下文对应的 OceanBase Kysely 执行器（携带 `tx` 时优先走事务连接并忽略只读副本）。 */
 export const getOceanBaseExecutor = <TDatabase = Record<string, any>>({
   datasource = 'main',

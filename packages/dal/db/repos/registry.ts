@@ -34,11 +34,17 @@ import { datasetMongoCollection } from './dataset/mongo/schema';
 import { datasetCollectionMongoCollection } from './datasetCollection/mongo/schema';
 import { datasetCollectionTagMongoCollection } from './datasetCollectionTag/mongo/schema';
 import { datasetCollectionTagV2MongoCollection } from './datasetCollectionTagV2/mongo/schema';
+import {
+  DATASET_COLLECTION_TAG_V2_OCEANBASE_DDL,
+  DATASET_COLLECTION_TAG_V2_OPTION_OCEANBASE_DDL
+} from './datasetCollectionTagV2/oceanbase/table';
 import { datasetDataMongoCollection } from './datasetData/mongo/schema';
 import { datasetParseChunkMongoCollection } from './datasetParseChunk/mongo/schema';
 import { datasetQaTrainingMongoCollection } from './datasetQaTraining/mongo/schema';
 import { datasetSynonymMongoCollection } from './datasetSynonym/mongo/schema';
+import { DATASET_SYNONYM_OCEANBASE_DDL } from './datasetSynonym/oceanbase/table';
 import { datasetSynonymMappingMongoCollection } from './datasetSynonymMapping/mongo/schema';
+import { DATASET_SYNONYM_MAPPING_OCEANBASE_DDL } from './datasetSynonymMapping/oceanbase/table';
 import { evalItemMongoCollection } from './evalItem/mongo/schema';
 import { evaluationMongoCollection } from './evaluation/mongo/schema';
 import { groupMemberMongoCollection } from './groupMember/mongo/schema';
@@ -181,5 +187,9 @@ export const coreOceanBaseDdls: readonly string[] = [
   CHAT_SETTING_OCEANBASE_DDL,
   CHAT_SETTING_QUICK_APP_OCEANBASE_DDL,
   CHAT_FAVOURITE_APP_OCEANBASE_DDL,
-  CHAT_FAVOURITE_APP_TAG_OCEANBASE_DDL
+  CHAT_FAVOURITE_APP_TAG_OCEANBASE_DDL,
+  DATASET_COLLECTION_TAG_V2_OCEANBASE_DDL,
+  DATASET_COLLECTION_TAG_V2_OPTION_OCEANBASE_DDL,
+  DATASET_SYNONYM_OCEANBASE_DDL,
+  DATASET_SYNONYM_MAPPING_OCEANBASE_DDL
 ];

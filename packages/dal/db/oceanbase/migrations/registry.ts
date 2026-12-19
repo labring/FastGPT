@@ -146,5 +146,73 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   KEY \`fg_cfat_tag_hash_fav\` (\`tag_id_hash\`, \`favourite_app_id\`)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`
     ]
+  },
+  {
+    id: '20261215_0800_dataset_tags_synonyms',
+    datasource: 'main',
+    description:
+      'Create dataset_collection_tags_v2, dataset_collection_tag_v2_options, dataset_synonyms, and dataset_synonym_mappings tables (PR OB-8)',
+    up: [
+      `CREATE TABLE IF NOT EXISTS \`dataset_collection_tags_v2\` (
+  \`_id\` VARCHAR(24) NOT NULL,
+  \`team_id\` VARCHAR(24) NOT NULL,
+  \`dataset_id\` VARCHAR(24) NOT NULL,
+  \`tag\` MEDIUMTEXT NOT NULL,
+  \`tag_hash\` CHAR(64) GENERATED ALWAYS AS (SHA2(\`tag\`, 256)) STORED,
+  \`tag_type\` VARCHAR(32) NULL,
+  \`from_migration\` TINYINT(1) NULL,
+  PRIMARY KEY (\`_id\`),
+  UNIQUE KEY \`fg_ds_tag_v2_team_ds_tag_hash\` (\`team_id\`, \`dataset_id\`, \`tag_hash\`)
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
+      `CREATE TABLE IF NOT EXISTS \`dataset_collection_tag_v2_options\` (
+  \`_id\` VARCHAR(24) NOT NULL,
+  \`team_id\` VARCHAR(24) NOT NULL,
+  \`dataset_id\` VARCHAR(24) NOT NULL,
+  \`tag_id\` VARCHAR(24) NOT NULL,
+  \`position\` INT NOT NULL,
+  \`value\` MEDIUMTEXT NOT NULL,
+  \`value_hash\` CHAR(64) GENERATED ALWAYS AS (SHA2(\`value\`, 256)) STORED,
+  PRIMARY KEY (\`_id\`),
+  KEY \`fg_ds_tag_v2_opt_tag_hash\` (\`tag_id\`, \`value_hash\`),
+  KEY \`fg_ds_tag_v2_opt_tag_pos\` (\`tag_id\`, \`position\`, \`_id\`),
+  KEY \`fg_ds_tag_v2_opt_team_ds\` (\`team_id\`, \`dataset_id\`, \`tag_id\`)
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
+      `CREATE TABLE IF NOT EXISTS \`dataset_synonyms\` (
+  \`_id\` VARCHAR(24) NOT NULL,
+  \`team_id\` VARCHAR(24) NOT NULL,
+  \`dataset_id\` VARCHAR(24) NOT NULL,
+  \`file_name\` MEDIUMTEXT NULL,
+  \`size\` BIGINT NULL,
+  \`upload_time\` DATETIME(3) NULL,
+  \`uploader_id\` VARCHAR(24) NULL,
+  \`version\` INT NOT NULL,
+  \`enabled\` TINYINT(1) NULL,
+  \`empty_versions\` JSON NULL,
+  \`schema_version\` INT NULL,
+  \`update_time\` DATETIME(3) NOT NULL,
+  PRIMARY KEY (\`_id\`),
+  UNIQUE KEY \`fg_ds_synonym_team_ds\` (\`team_id\`, \`dataset_id\`)
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
+      `CREATE TABLE IF NOT EXISTS \`dataset_synonym_mappings\` (
+  \`_id\` VARCHAR(24) NOT NULL,
+  \`logical_mapping_id\` VARCHAR(24) NOT NULL,
+  \`team_id\` VARCHAR(24) NOT NULL,
+  \`dataset_id\` VARCHAR(24) NOT NULL,
+  \`synonym_file_id\` VARCHAR(24) NOT NULL,
+  \`file_version\` INT NOT NULL,
+  \`standardized_term\` VARCHAR(512) NOT NULL,
+  \`normalized_standardized_term\` VARCHAR(512) NOT NULL,
+  \`synonym_terms\` JSON NULL,
+  \`normalized_synonym_terms\` JSON NULL,
+  \`all_terms\` MEDIUMTEXT NOT NULL,
+  \`fingerprint\` VARCHAR(128) NOT NULL,
+  \`create_time\` DATETIME(3) NOT NULL,
+  \`update_time\` DATETIME(3) NOT NULL,
+  PRIMARY KEY (\`_id\`),
+  UNIQUE KEY \`fg_ds_syn_map_team_ds_ver_term\` (\`team_id\`, \`dataset_id\`, \`file_version\`, \`normalized_standardized_term\`),
+  UNIQUE KEY \`fg_ds_syn_map_team_ds_ver_lmid\` (\`team_id\`, \`dataset_id\`, \`file_version\`, \`logical_mapping_id\`),
+  KEY \`fg_ds_syn_map_team_file\` (\`team_id\`, \`synonym_file_id\`)
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`
+    ]
   }
 ];

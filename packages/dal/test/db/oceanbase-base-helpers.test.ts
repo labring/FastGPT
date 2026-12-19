@@ -19,7 +19,9 @@ import {
   MAX_OCEANBASE_INSERT_CHUNK_SIZE,
   OCEANBASE_LIKE_ESCAPE_CHAR,
   OceanBaseRepositoryBase,
+  parseOceanBaseIntegerColumn,
   parseOceanBaseJsonColumn,
+  parseOceanBaseTinyIntBoolean,
   sqlBitmaskClear,
   sqlBitmaskHasAll,
   sqlBitmaskHasAny,
@@ -1303,4 +1305,35 @@ describe('@fastgpt/dal/db/oceanbase/base live OceanBase primitives', () => {
       await harness.close();
     }
   }, 90_000);
+
+  it('decodes integer and TINYINT(1) boolean columns consistently without losing unexpected values', () => {
+    expect(parseOceanBaseIntegerColumn(null)).toBeNull();
+    expect(parseOceanBaseIntegerColumn(undefined)).toBeUndefined();
+    expect(parseOceanBaseIntegerColumn('42')).toBe(42);
+    expect(parseOceanBaseIntegerColumn('-7')).toBe(-7);
+    expect(parseOceanBaseIntegerColumn(12)).toBe(12);
+    expect(Object.is(parseOceanBaseIntegerColumn(-0), 0)).toBe(true);
+    expect(Object.is(parseOceanBaseIntegerColumn('-0'), 0)).toBe(true);
+    expect(parseOceanBaseIntegerColumn(' -7 ')).toBe(' -7 ');
+    expect(parseOceanBaseIntegerColumn('42 ')).toBe('42 ');
+    expect(parseOceanBaseIntegerColumn(' 42')).toBe(' 42');
+    expect(parseOceanBaseIntegerColumn(String(Number.MAX_SAFE_INTEGER))).toBe(
+      Number.MAX_SAFE_INTEGER
+    );
+    expect(parseOceanBaseIntegerColumn(String(Number.MIN_SAFE_INTEGER))).toBe(
+      Number.MIN_SAFE_INTEGER
+    );
+    expect(parseOceanBaseIntegerColumn('9007199254740992')).toBe('9007199254740992');
+    expect(parseOceanBaseIntegerColumn('-9007199254740992')).toBe('-9007199254740992');
+    expect(parseOceanBaseIntegerColumn('9223372036854775807')).toBe('9223372036854775807');
+    expect(parseOceanBaseIntegerColumn('12.5')).toBe('12.5');
+    expect(parseOceanBaseIntegerColumn('abc')).toBe('abc');
+
+    expect(parseOceanBaseTinyIntBoolean(null)).toBeNull();
+    expect(parseOceanBaseTinyIntBoolean(undefined)).toBeUndefined();
+    expect(parseOceanBaseTinyIntBoolean(0)).toBe(false);
+    expect(parseOceanBaseTinyIntBoolean(1)).toBe(true);
+    expect(parseOceanBaseTinyIntBoolean(2)).toBe(2);
+    expect(parseOceanBaseTinyIntBoolean('1')).toBe('1');
+  });
 });
