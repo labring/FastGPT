@@ -1524,6 +1524,19 @@ describe('ChatItemRepository behavioral contract suite', () => {
         expect(afterPatch?.value).toEqual([{ text: { content: 'wait' } }]);
         expect(afterPatch?.version).toBe(0);
 
+        // interactive: null 对越界下标必须是 no-op（不得填充 null 或追加 {}）
+        expect(
+          await repo.patchValueInteractiveEntries({
+            id: a2._id,
+            updates: [{ index: 5, interactive: null }]
+          })
+        ).toBe(true);
+        const afterOobPatch = await repo.findActiveAiForInteractiveUpdate({
+          ...chatScope,
+          dataId: 'r2'
+        });
+        expect(afterOobPatch?.value).toEqual([{ text: { content: 'wait' } }]);
+
         // updateInteractiveAiItem 仅写入传入字段，并严格校验乐观并发版本
         expect(
           await repo.updateInteractiveAiItem({
@@ -2181,6 +2194,105 @@ describe('ChatItemRepository behavioral contract suite', () => {
           expect(bigRow?.errorMsg).toBe(bigText);
           expect(bigRow?.userGoodFeedback).toBe(bigText);
 
+          // PAD SPACE: aggregateAppLogPageStats must keep 'pad-chat' and 'pad-chat ' distinct under GROUP BY.
+          const padItemA = createEntityId();
+          const padItemB = createEntityId();
+          await ctx.insertRawRow({
+            table: ChatItemTableName,
+            row: {
+              _id: padItemA,
+              team_id: teamId,
+              tmb_id: tmbId,
+              source_type: ChatSourceTypeEnum.app,
+              app_id: appId,
+              chat_id: 'pad-chat',
+              data_id: 'pad-d1',
+              obj: ChatRoleEnum.AI,
+              value: JSON.stringify([{ text: { content: 'a' } }]),
+              hide_in_ui: 0,
+              cite_collection_ids: JSON.stringify([]),
+              custom_feedbacks: JSON.stringify([]),
+              has_context_checkpoint: 0,
+              has_plan: 0,
+              has_workflow_builder_version: 0,
+              user_good_feedback_is_null: 0,
+              user_bad_feedback_is_null: 0,
+              response_data: JSON.stringify([{ totalPoints: 2 }])
+            }
+          });
+          await ctx.insertRawRow({
+            table: ChatItemTableName,
+            row: {
+              _id: padItemB,
+              team_id: teamId,
+              tmb_id: tmbId,
+              source_type: ChatSourceTypeEnum.app,
+              app_id: appId,
+              chat_id: 'pad-chat ',
+              data_id: 'pad-d2',
+              obj: ChatRoleEnum.AI,
+              value: JSON.stringify([{ text: { content: 'b' } }]),
+              hide_in_ui: 0,
+              cite_collection_ids: JSON.stringify([]),
+              custom_feedbacks: JSON.stringify([]),
+              has_context_checkpoint: 0,
+              has_plan: 0,
+              has_workflow_builder_version: 0,
+              user_good_feedback_is_null: 0,
+              user_bad_feedback_is_null: 0,
+              response_data: JSON.stringify([{ totalPoints: 9 }])
+            }
+          });
+          const padPageStats = await repo.aggregateAppLogPageStats({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: appId,
+            chatIds: ['pad-chat', 'pad-chat ']
+          });
+          expect(padPageStats.get('pad-chat')?.totalPointsFromChatItem).toBe(2);
+          expect(padPageStats.get('pad-chat ')?.totalPointsFromChatItem).toBe(9);
+
+          // patchValueInteractiveEntries with interactive: null on non-object element must remain no-op.
+          const nonObjId = createEntityId();
+          await ctx.insertRawRow({
+            table: ChatItemTableName,
+            row: {
+              _id: nonObjId,
+              team_id: teamId,
+              tmb_id: tmbId,
+              source_type: ChatSourceTypeEnum.app,
+              app_id: appId,
+              chat_id: 'non-obj-chat',
+              data_id: 'non-obj-d1',
+              obj: ChatRoleEnum.AI,
+              value: JSON.stringify(['not-an-object']),
+              hide_in_ui: 0,
+              cite_collection_ids: JSON.stringify([]),
+              custom_feedbacks: JSON.stringify([]),
+              has_context_checkpoint: 0,
+              has_plan: 0,
+              has_workflow_builder_version: 0,
+              user_good_feedback_is_null: 0,
+              user_bad_feedback_is_null: 0
+            }
+          });
+          expect(
+            await repo.patchValueInteractiveEntries({
+              id: nonObjId,
+              updates: [{ index: 0, interactive: null }]
+            })
+          ).toBe(true);
+          expect(
+            (
+              await repo.findByDataId({
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: appId,
+                chatId: 'non-obj-chat',
+                dataId: 'non-obj-d1',
+                fields: ['value']
+              })
+            )?.value
+          ).toEqual(['not-an-object']);
+
           // Case E/F: SeekDB EXPLAIN with noise rows & ANALYZE TABLE
           const obDb = getDbRuntime().getOceanBaseExecutorResolver()({
             datasource: 'main',
@@ -2216,9 +2328,41 @@ describe('ChatItemRepository behavioral contract suite', () => {
               await repo.findLatestContextCheckpoint({ ...scope, fields: ['dataId'] });
               await repo.findLatestPlan({ ...scope, fields: ['dataId'] });
               await repo.aggregateFeedbackStats(scope);
+              await repo.aggregateAppLogPageStats({
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: appId,
+                chatIds: ['pad-chat', 'pad-chat ']
+              });
+              await repo.aggregateAppLogExportStats({
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: appId,
+                chatIds: ['pad-chat', 'pad-chat '],
+                needResponseTime: true,
+                needPoints: true,
+                needFeedback: true,
+                needCustomFeedback: true,
+                needAnnotated: true
+              });
+              await repo.listWorkflowBuilderTaskReferenceItems({
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: appId,
+                chatId: 'pad-chat',
+                teamId,
+                tmbId,
+                referenceDataIds: ['pad-d1'],
+                toolFunctionNames: [],
+                taskId: '',
+                fields: ['dataId']
+              });
+              await repo.areCollectionsCitedInLatestAiItems({
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: appId,
+                chatId: 'pad-chat',
+                collectionIds: ['col-1']
+              });
             }
           });
-          expect(plans.length).toBeGreaterThanOrEqual(5);
+          expect(plans.length).toBeGreaterThanOrEqual(9);
           for (const { plan } of plans) {
             expect(plan).not.toContain('TABLE FULL SCAN');
           }

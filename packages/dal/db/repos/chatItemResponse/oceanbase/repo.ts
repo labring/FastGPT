@@ -382,7 +382,8 @@ export class OceanBaseChatItemResponseRepository
             )
           )
         )
-        .groupBy('chat_id')
+        // utf8mb4_bin 为 PAD SPACE，需附带 OCTET_LENGTH(chat_id) 防止尾空格不同的会话键被折叠
+        .groupBy(['chat_id', sql`OCTET_LENGTH(chat_id)`])
         .execute();
 
       for (const parsed of this.parseList(

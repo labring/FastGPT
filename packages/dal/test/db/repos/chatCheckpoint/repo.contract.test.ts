@@ -266,8 +266,16 @@ describe('ChatCheckpointRepository contract', () => {
           })
         ).toBe(1);
         expect(
-          await repo.deleteBySource({ sourceType: ChatSourceTypeEnum.app, sourceId: sourceA })
+          await repo.deleteByChat({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: sourceA,
+            chatId: 'c3',
+            interruptId: ''
+          })
         ).toBe(1);
+        expect(
+          await repo.deleteBySource({ sourceType: ChatSourceTypeEnum.app, sourceId: sourceA })
+        ).toBe(0);
         expect(
           await repo.findByChat({
             sourceType: ChatSourceTypeEnum.app,

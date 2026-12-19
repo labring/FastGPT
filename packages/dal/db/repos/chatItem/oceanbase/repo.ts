@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import {
   sql,
   type AliasedRawBuilder,
@@ -1930,16 +1931,24 @@ export class OceanBaseChatItemRepository
       const parsedValue = parseOceanBaseJsonColumn(existing.value);
       const nextValue: unknown[] = Array.isArray(parsedValue) ? [...parsedValue] : [];
       for (const entry of parsedUpdates) {
+        if (entry.interactive === null) {
+          // 对齐 Mongo $unset：越界下标或非对象元素均为 no-op，不得填充 null 或覆写为 {}。
+          if (entry.index >= nextValue.length || !isPlainRecord(nextValue[entry.index])) {
+            continue;
+          }
+          const current = nextValue[entry.index];
+          if (!isPlainRecord(current)) continue;
+          const obj = { ...current };
+          delete obj.interactive;
+          nextValue[entry.index] = obj;
+          continue;
+        }
         while (nextValue.length <= entry.index) {
           nextValue.push(null);
         }
         const current = nextValue[entry.index];
         const obj = isPlainRecord(current) ? { ...current } : {};
-        if (entry.interactive !== null) {
-          obj.interactive = entry.interactive;
-        } else {
-          delete obj.interactive;
-        }
+        obj.interactive = entry.interactive;
         nextValue[entry.index] = obj;
       }
 
@@ -2346,7 +2355,7 @@ export class OceanBaseChatItemRepository
           isPlainRecord(entry.workflowBuilderVersion) &&
           entry.workflowBuilderVersion.checksum === checksum
         ) {
-          if (JSON.stringify(entry.workflowBuilderVersion) !== JSON.stringify(parsedVersion)) {
+          if (!isDeepStrictEqual(entry.workflowBuilderVersion, parsedVersion)) {
             changed = true;
           }
           return {
@@ -2593,7 +2602,8 @@ export class OceanBaseChatItemRepository
             )
           )
         )
-        .groupBy('chat_id')
+        // utf8mb4_bin 为 PAD SPACE，需附带 OCTET_LENGTH(chat_id) 防止尾空格不同的会话键被折叠
+        .groupBy(['chat_id', sql`OCTET_LENGTH(chat_id)`])
         .execute();
 
       const legacyRows = await executor

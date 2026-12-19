@@ -661,13 +661,26 @@ describe('ChatRepository live contract', () => {
         });
 
         if (backend.dialect === 'oceanbase') {
-          // Case A1: NO_BACKSLASH_ESCAPES 与 PAD SPACE 尾空格精确区分
+          // Case A1: 真实 NO_BACKSLASH_ESCAPES 会话模式下验证 chatSearch 字面量转义与 PAD SPACE 尾空格区分
           const specialChatId = 'a\\b%c_d!e';
+          const decoyChatId = 'a\\bxcd!e';
           await repo.createPublishSourceChat({
             data: {
               sourceType: ChatSourceTypeEnum.app,
               sourceId,
               chatId: specialChatId,
+              teamId,
+              tmbId,
+              publishSource: { type: ChatSourceEnum.online },
+              source: ChatSourceEnum.online,
+              now
+            }
+          });
+          await repo.createPublishSourceChat({
+            data: {
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId,
+              chatId: decoyChatId,
               teamId,
               tmbId,
               publishSource: { type: ChatSourceEnum.online },
@@ -698,6 +711,144 @@ describe('ChatRepository live contract', () => {
               chatIds: ['shared-chat-id ', specialChatId]
             })
           ).toEqual([{ chatId: specialChatId, teamId, tmbId }]);
+
+          const likeFilter = {
+            appId: sourceId,
+            dateStart: new Date(now.getTime() - HOUR_MS),
+            dateEnd: new Date(now.getTime() + HOUR_MS)
+          };
+          const obDbForA1 = getObDb();
+          await obDbForA1.connection().execute(async (conn) => {
+            const origModeRow = await sql<{
+              mode: string;
+            }>`SELECT @@SESSION.sql_mode AS mode`.execute(conn);
+            const origMode = String(origModeRow.rows[0]?.mode ?? '');
+            const managed = createManagedDbSession({
+              dialect: 'oceanbase',
+              datasource: 'main',
+              nativeTx: conn
+            });
+            try {
+              await sql`SET SESSION sql_mode = CONCAT(@@SESSION.sql_mode, ',NO_BACKSLASH_ESCAPES')`.execute(
+                conn
+              );
+              const matched = await repo.listAppLogsPage({
+                filter: { ...likeFilter, chatSearch: specialChatId },
+                sort: { updateTime: -1, _id: -1 },
+                limit: 10,
+                tx: managed.session,
+                useReadReplica: false
+              });
+              expect(matched.map((r) => r.chatId)).toEqual([specialChatId]);
+              const exactTrail = await repo.listAppLogsPage({
+                filter: { ...likeFilter, searchType: 'chatId', chatSearch: `${specialChatId} ` },
+                sort: { updateTime: -1, _id: -1 },
+                limit: 10,
+                tx: managed.session,
+                useReadReplica: false
+              });
+              expect(exactTrail).toEqual([]);
+            } finally {
+              await managed.dispose('committed');
+              await sql`SET SESSION sql_mode = ${origMode}`.execute(conn);
+            }
+          });
+
+          // Case B1: tmbIds / outLinkUids > 500 互斥切片计数、分页归并、流式导出（含 '' 与 tmbIds 交集去重）
+          const sliceAppId = createEntityId();
+          const sliceTmbA = createEntityId();
+          const sliceTmbB = createEntityId();
+          await insertChatRow({
+            teamId,
+            tmbId: sliceTmbA,
+            appId: sliceAppId,
+            chatId: 'slice-null-uid',
+            updateTime: new Date(now.getTime() + 3000)
+          });
+          await obDbForA1
+            .insertInto(ChatTableName)
+            .values({
+              _id: createEntityId(),
+              team_id: teamId,
+              tmb_id: sliceTmbA,
+              app_id: sliceAppId,
+              source_type: ChatSourceTypeEnum.app,
+              chat_id: 'slice-empty-uid',
+              source: ChatSourceEnum.online,
+              title: '',
+              custom_title: null,
+              welcome_text: null,
+              publish_source_type: null,
+              publish_source_id: null,
+              out_link_uid: '',
+              top: 0,
+              create_time: null,
+              update_time: new Date(now.getTime() + 2000),
+              delete_time: null,
+              error_count: 0,
+              summary_llm_input_tokens: 0,
+              summary_llm_output_tokens: 0
+            })
+            .execute();
+          await obDbForA1
+            .insertInto(ChatTableName)
+            .values({
+              _id: createEntityId(),
+              team_id: teamId,
+              tmb_id: sliceTmbB,
+              app_id: sliceAppId,
+              source_type: ChatSourceTypeEnum.app,
+              chat_id: 'slice-hit-uid',
+              source: ChatSourceEnum.online,
+              title: '',
+              custom_title: null,
+              welcome_text: null,
+              publish_source_type: null,
+              publish_source_id: null,
+              out_link_uid: 'uid-target',
+              top: 0,
+              create_time: null,
+              update_time: new Date(now.getTime() + 1000),
+              delete_time: null,
+              error_count: 0,
+              summary_llm_input_tokens: 0,
+              summary_llm_output_tokens: 0
+            })
+            .execute();
+          const bigFilter = {
+            appId: sliceAppId,
+            dateStart: new Date(now.getTime() - HOUR_MS),
+            dateEnd: new Date(now.getTime() + HOUR_MS),
+            tmbIds: [sliceTmbA, ...Array.from({ length: 505 }, () => createEntityId())],
+            outLinkUids: ['', 'uid-target', ...Array.from({ length: 505 }, (_, i) => `u-${i}`)]
+          };
+          expect(await repo.countAppLogs({ filter: bigFilter })).toBe(3);
+          const bigPage = await repo.listAppLogsPage({
+            filter: bigFilter,
+            sort: { updateTime: -1, _id: -1 },
+            skip: 0,
+            limit: 10
+          });
+          expect(bigPage.map((r) => r.chatId)).toEqual([
+            'slice-null-uid',
+            'slice-empty-uid',
+            'slice-hit-uid'
+          ]);
+          const bigStream = repo.openAppLogExportStream({
+            filter: bigFilter,
+            needVersionName: false,
+            needVariables: false,
+            batchSize: 1
+          });
+          const bigExported: string[] = [];
+          try {
+            for await (const row of bigStream) {
+              bigExported.push(row.chatId);
+            }
+          } finally {
+            await bigStream.close();
+          }
+          expect(bigExported).toEqual(['slice-null-uid', 'slice-empty-uid', 'slice-hit-uid']);
 
           // Case C3: MEDIUMTEXT 80KB 文本与非 24-hex publishSource.id 容错
           const largeText = '长'.repeat(30_000);
@@ -1591,9 +1742,20 @@ describe('ChatRepository live contract', () => {
                 chatId: 'missing'
               });
               await repo.listExpiredForCleanup({ teamId, before: now });
+              await Array.fromAsync(repo.iteratePendingCleanups(0));
+              await repo.listTeamIdsUpdatedBefore({ before: now });
+              await repo.listHistoryStatuses({
+                scope: { sourceType: ChatSourceTypeEnum.app, sourceId: appId, teamId, tmbId },
+                chatIds: ['log-chat-0']
+              });
+              await repo.listAccessRecordsBySource({
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: appId,
+                chatIds: ['log-chat-0']
+              });
             }
           });
-          expect(plans.length).toBeGreaterThanOrEqual(4);
+          expect(plans.length).toBeGreaterThanOrEqual(8);
           for (const { plan } of plans) {
             expect(plan).not.toContain('TABLE FULL SCAN');
           }
