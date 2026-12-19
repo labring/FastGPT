@@ -12,11 +12,12 @@ import {
 } from '@fastgpt/global/support/user/audit/constants';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import {
+  compareUtf8Bin,
   DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
+  mergeSortedPartitionWindow,
   OceanBaseRepositoryBase,
   parseOceanBaseJsonColumn
 } from '../../../oceanbase/base';
-import { compareUtf8Bin, mergeSortedPartitionWindow } from '../../../oceanbase/partitionMerge';
 import {
   clampQueryLimit,
   clampQueryOffset,

@@ -249,10 +249,16 @@ describe('AppChatLogRepository Phase 1A dialect, schema purity & contract backen
       dateEnd: now,
       userIdSearch: 'u!100%_a\\b'
     });
-    const searchSql = queries.slice(preSearchCount)[0]!.sql;
-    expect(searchSql).toContain("ESCAPE '!'");
-    expect(searchSql).not.toContain("ESCAPE '\\\\'");
-    expect(queries.slice(preSearchCount)[0]!.parameters).toContain('%u!!100!%!_a\\b%');
+    const searchQuery = queries.slice(preSearchCount)[0]!;
+    expect(searchQuery.sql).toContain(
+      "LOWER(`user_id`) LIKE LOWER(CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin) ESCAPE '!'"
+    );
+    expect(searchQuery.sql).not.toContain("ESCAPE '\\\\'");
+    expect(
+      searchQuery.parameters.some(
+        (param) => Buffer.isBuffer(param) && param.toString('utf8') === '%u!!100!%!_a\\b%'
+      )
+    ).toBe(true);
   });
 
   it('registers both mongo and oceanbase backends when OceanBase DDL config is supplied', () => {
@@ -1237,6 +1243,115 @@ describe('AppChatLogRepository live contract (MongoDB + OceanBase shared mode)',
           { userId: user2498, source: ChatSourceEnum.online, count: 2 },
           { userId: user2499, source: ChatSourceEnum.online, count: 2 }
         ]);
+
+        // 默认模式写入含单反斜杠/双反斜杠及 LIKE 通配符的 user_id，
+        // 并在 OceanBase 同一连接开启 NO_BACKSLASH_ESCAPES 后核验单反斜杠命中原记录、排除双反斜杠干扰行。
+        const slashAppId = createEntityId();
+        const singleSlashUser = 'usr_a\\b_bang!_pct%_under_';
+        const doubleSlashUser = 'usr_a\\\\b_bang_pctX_underY';
+        const decoyUser = 'usr_ab_bang_pctX_underY';
+        for (const [uid, rounds] of [
+          [singleSlashUser, 2],
+          [doubleSlashUser, 1],
+          [decoyUser, 1]
+        ] as const) {
+          for (let r = 0; r < rounds; r += 1) {
+            await insertRawChatLog({
+              teamId,
+              appId: slashAppId,
+              chatId: `slash-${uid}-${r}`,
+              userId: uid,
+              source: ChatSourceEnum.online,
+              createTime: tBulk,
+              updateTime: tBulk
+            });
+          }
+        }
+        const slashSearchCases = [
+          {
+            userIdSearch: 'a\\b',
+            expected: {
+              list: [{ userId: singleSlashUser, source: ChatSourceEnum.online, count: 2 }],
+              total: 1
+            }
+          },
+          {
+            userIdSearch: 'a\\\\b',
+            expected: {
+              list: [{ userId: doubleSlashUser, source: ChatSourceEnum.online, count: 1 }],
+              total: 1
+            }
+          },
+          {
+            userIdSearch: 'bang!',
+            expected: {
+              list: [{ userId: singleSlashUser, source: ChatSourceEnum.online, count: 2 }],
+              total: 1
+            }
+          },
+          {
+            userIdSearch: 'pct%',
+            expected: {
+              list: [{ userId: singleSlashUser, source: ChatSourceEnum.online, count: 2 }],
+              total: 1
+            }
+          },
+          {
+            userIdSearch: 'under_',
+            expected: {
+              list: [{ userId: singleSlashUser, source: ChatSourceEnum.online, count: 2 }],
+              total: 1
+            }
+          }
+        ] as const;
+        for (const slashCase of slashSearchCases) {
+          expect(
+            await repo.aggregateUsers({
+              teamId,
+              appId: slashAppId,
+              dateStart: start,
+              dateEnd: end,
+              userIdSearch: slashCase.userIdSearch
+            }),
+            `userIdSearch=${slashCase.userIdSearch}`
+          ).toEqual(slashCase.expected);
+        }
+        if (backend.dialect === 'oceanbase') {
+          await runInTransaction(
+            async (logTx) => {
+              const txDb = getOceanBaseExecutor<AppChatLogsDatabase>({
+                runtime: getDbRuntime('oceanbase'),
+                datasource: 'log',
+                tx: logTx
+              });
+              const prevModeRes = await sql<{ mode: string }>`
+                SELECT @@SESSION.sql_mode AS \`mode\`
+              `.execute(txDb);
+              const prevMode = prevModeRes.rows[0]?.mode ?? '';
+              await sql`
+                SET SESSION sql_mode = CONCAT_WS(',', NULLIF(@@SESSION.sql_mode, ''), 'NO_BACKSLASH_ESCAPES')
+              `.execute(txDb);
+              try {
+                for (const slashCase of slashSearchCases) {
+                  expect(
+                    await repo.aggregateUsers({
+                      teamId,
+                      appId: slashAppId,
+                      dateStart: start,
+                      dateEnd: end,
+                      userIdSearch: slashCase.userIdSearch,
+                      tx: logTx
+                    }),
+                    `NO_BACKSLASH_ESCAPES userIdSearch=${slashCase.userIdSearch}`
+                  ).toEqual(slashCase.expected);
+                }
+              } finally {
+                await sql`SET SESSION sql_mode = ${prevMode}`.execute(txDb);
+              }
+            },
+            { dialect: 'oceanbase', datasource: 'log' }
+          );
+        }
       });
 
       it('computes total stats, chart aggregates across timespans/retention/$unionWith, and deduplicated global dashboard stats', async () => {

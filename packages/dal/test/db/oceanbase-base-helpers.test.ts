@@ -1,4 +1,5 @@
-import { sql } from 'kysely';
+import { format as formatMysqlSql } from 'mysql2';
+import { sql, type SqlBool } from 'kysely';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import z from 'zod';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -10,6 +11,7 @@ import {
   assertValidOceanBaseChunkSize,
   chunkOceanBaseByParamBudget,
   compareOceanBaseUtf8,
+  compareUtf8Bin,
   DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
   DEFAULT_OCEANBASE_MAX_BIND_PARAMS,
   escapeOceanBaseLikePattern,
@@ -18,6 +20,7 @@ import {
   MAX_OCEANBASE_BIND_PARAMS,
   MAX_OCEANBASE_INSERT_CHUNK_SIZE,
   OCEANBASE_LIKE_ESCAPE_CHAR,
+  mergeSortedPartitionWindow,
   OceanBaseRepositoryBase,
   parseOceanBaseIntegerColumn,
   parseOceanBaseJsonColumn,
@@ -27,9 +30,9 @@ import {
   sqlBitmaskHasAny,
   sqlBitmaskHasNone,
   sqlBitmaskOr,
-  sqlLikeWithEscape
+  sqlLikeWithEscape,
+  sqlOceanBaseLikePattern
 } from '@fastgpt/dal/db/oceanbase/base';
-import { compareUtf8Bin, mergeSortedPartitionWindow } from '../../db/oceanbase/partitionMerge';
 import { closeDbRuntime, configureDbRuntime, DbRuntime } from '@fastgpt/dal/db/runtime';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
@@ -700,6 +703,35 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
     expect(parseOceanBaseJsonColumn('not-json')).toBe('not-json');
     expect(parseOceanBaseJsonColumn(null)).toBeNull();
     expect(escapeOceanBaseLikePattern('a!b%c_d\\e')).toBe('a!!b!%c!_d\\e');
+
+    const { db: likeDb } = createMockOceanBaseKysely(() => ({ rows: [] }));
+    const likeQuery = likeDb
+      .selectFrom('ob_helper_items')
+      .select('_id')
+      .where(
+        sql<SqlBool>`LOWER(\`code\`) LIKE LOWER(${sqlOceanBaseLikePattern({
+          keyword: 'a!b%c_d\\e😀',
+          prefix: '%',
+          suffix: '%'
+        })}) ESCAPE '!'`
+      )
+      .compile();
+    expect(likeQuery.sql).toContain(
+      "LOWER(`code`) LIKE LOWER(CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin) ESCAPE '!'"
+    );
+    expect(likeQuery.parameters).toHaveLength(1);
+    const patternParam = likeQuery.parameters[0];
+    expect(Buffer.isBuffer(patternParam)).toBe(true);
+    if (!Buffer.isBuffer(patternParam)) {
+      throw new Error('Expected Buffer parameter from sqlOceanBaseLikePattern');
+    }
+    expect(patternParam.toString('utf8')).toBe('%a!!b!%c!_d\\e😀%');
+    // mysql2 文本协议将 Buffer 格式化为 X'...' 十六进制字面量，避免 NO_BACKSLASH_ESCAPES 下反斜杠翻倍。
+    const formatted = formatMysqlSql(likeQuery.sql, [patternParam]);
+    expect(formatted).toContain(
+      `CONVERT(X'${Buffer.from('%a!!b!%c!_d\\e😀%', 'utf8').toString('hex')}' USING utf8mb4)`
+    );
+    expect(formatted).not.toContain('\\\\');
 
     txManaged.dispose('committed');
   });

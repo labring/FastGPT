@@ -30,6 +30,7 @@ import {
 import {
   LLM_REQUEST_RECORD_OCEANBASE_DDL,
   LLMRequestRecordTableName,
+  LLMRequestRecordTeamRequestUniqueKeyName,
   type LLMRequestRecordsDatabase
 } from '../../../../db/repos/llmRequestRecord/oceanbase/table';
 import { getDbServerNow } from '../contractHelpers';
@@ -92,6 +93,93 @@ describe('LLMRequestRecordRepository Phase 1B dialect, schema purity & contract 
     });
 
     expect(backends.map((entry) => entry.name)).toEqual(['mongo', 'oceanbase']);
+  });
+
+  it('bounds expired unique-key retry and preserves PRIMARY conflict attribution without deleting rows', async () => {
+    let inserts = 0;
+    let deletes = 0;
+    const { db: primaryDb } = createMockOceanBaseKysely(async (compiled) => {
+      if (compiled.sql.startsWith('insert into `llm_request_records`')) {
+        inserts += 1;
+        throw Object.assign(
+          new Error("Duplicate entry 'dup-id' for key 'llm_request_records.PRIMARY'"),
+          {
+            errno: 1062,
+            code: 'ER_DUP_ENTRY',
+            sqlMessage: "Duplicate entry 'dup-id' for key 'llm_request_records.PRIMARY'"
+          }
+        );
+      }
+      if (compiled.sql.startsWith('delete from `llm_request_records`')) {
+        deletes += 1;
+        return { rows: [], numAffectedRows: BigInt(1) };
+      }
+      return { rows: [] };
+    });
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => primaryDb
+    });
+    const repo = injectRepo(LLMRequestRecordRepoToken);
+    const teamId = createEntityId();
+    const expiredTime = createFutureExpiredTime();
+
+    const primaryErr = await repo
+      .create({
+        data: { teamId, requestId: 'req_primary_dup', body: {}, response: {}, expiredTime }
+      })
+      .catch((error) => error);
+    expect(primaryErr).toBeInstanceOf(DbUniqueConflictError);
+    expect(primaryErr).toMatchObject({
+      table: LLMRequestRecordTableName,
+      constraint: 'PRIMARY'
+    });
+    expect(inserts).toBe(1);
+    expect(deletes).toBe(0);
+
+    // 连续命中 fg_llm_req_team_req 冲突且每次均删除了过期行时，最多重试 3 次后抛出唯一冲突。
+    await closeDbRuntime();
+    let boundedInserts = 0;
+    let boundedDeletes = 0;
+    const { db: boundedDb } = createMockOceanBaseKysely(async (compiled) => {
+      if (compiled.sql.startsWith('insert into `llm_request_records`')) {
+        boundedInserts += 1;
+        throw Object.assign(
+          new Error(
+            `Duplicate entry 'k' for key '${LLMRequestRecordTableName}.${LLMRequestRecordTeamRequestUniqueKeyName}'`
+          ),
+          {
+            errno: 1062,
+            code: 'ER_DUP_ENTRY',
+            sqlMessage: `Duplicate entry 'k' for key '${LLMRequestRecordTableName}.${LLMRequestRecordTeamRequestUniqueKeyName}'`
+          }
+        );
+      }
+      if (compiled.sql.startsWith('delete from `llm_request_records`')) {
+        boundedDeletes += 1;
+        return { rows: [], numAffectedRows: BigInt(1) };
+      }
+      return { rows: [] };
+    });
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => boundedDb
+    });
+    const boundedRepo = injectRepo(LLMRequestRecordRepoToken);
+    const boundedErr = await boundedRepo
+      .create({
+        data: { teamId, requestId: 'req_bounded_retry', body: {}, response: {}, expiredTime }
+      })
+      .catch((error) => error);
+    expect(boundedErr).toBeInstanceOf(DbUniqueConflictError);
+    expect(boundedErr).toMatchObject({
+      table: LLMRequestRecordTableName,
+      constraint: LLMRequestRecordTeamRequestUniqueKeyName
+    });
+    expect(boundedInserts).toBe(3);
+    expect(boundedDeletes).toBe(2);
   });
 });
 
@@ -601,6 +689,109 @@ describe('LLMRequestRecordRepository live contract (MongoDB + OceanBase shared m
           requestIds: ['req_expired', 'req_legacy_no_expiry', 'req_active', 'req_corrupted_expiry']
         });
         expect(batch.map((item) => item.requestId)).toEqual(['req_active', 'req_legacy_no_expiry']);
+
+        // 活跃同键与历史 expired_time IS NULL 同键在双引擎均拒绝并保留原有唯一冲突语义
+        const newExpiry = new Date(serverNow.getTime() + 2 * 60 * 60 * 1000);
+        const activeConflict = await repo
+          .create({
+            data: {
+              teamId,
+              requestId: 'req_active',
+              body: { prompt: 'overwrite-active' },
+              response: { answerText: 'no' },
+              expiredTime: newExpiry
+            }
+          })
+          .catch((error) => error);
+        expect(activeConflict).toBeInstanceOf(DbUniqueConflictError);
+        expect(
+          (await repo.findByTeamAndRequestId({ teamId, requestId: 'req_active' }))?.body
+        ).toEqual({ prompt: 'active' });
+
+        const legacyNullConflict = await repo
+          .create({
+            data: {
+              teamId,
+              requestId: 'req_legacy_no_expiry',
+              body: { prompt: 'overwrite-legacy' },
+              response: { answerText: 'no' },
+              expiredTime: newExpiry
+            }
+          })
+          .catch((error) => error);
+        expect(legacyNullConflict).toBeInstanceOf(DbUniqueConflictError);
+        expect(
+          (await repo.findByTeamAndRequestId({ teamId, requestId: 'req_legacy_no_expiry' }))?.body
+        ).toEqual({ prompt: 'legacy' });
+
+        // OceanBase 本批无后台 TTL 物理清理，验证已过期同键重建（含活跃事务回滚不丢旧状态）与约束归因
+        if (backend.dialect === 'oceanbase') {
+          expect(activeConflict).toMatchObject({
+            table: LLMRequestRecordTableName,
+            constraint: LLMRequestRecordTeamRequestUniqueKeyName
+          });
+          expect(legacyNullConflict).toMatchObject({
+            table: LLMRequestRecordTableName,
+            constraint: LLMRequestRecordTeamRequestUniqueKeyName
+          });
+
+          await expect(
+            runInTransaction(
+              async (logTx) => {
+                await repo.create({
+                  data: {
+                    teamId,
+                    requestId: 'req_expired',
+                    body: { prompt: 'recreated-rollback' },
+                    response: { answerText: 'rollback' },
+                    expiredTime: newExpiry
+                  },
+                  tx: logTx
+                });
+                expect(
+                  (
+                    await repo.findByTeamAndRequestId({
+                      teamId,
+                      requestId: 'req_expired',
+                      tx: logTx
+                    })
+                  )?.body
+                ).toEqual({ prompt: 'recreated-rollback' });
+                throw new Error('rollback expired recreate');
+              },
+              { dialect: 'oceanbase', datasource: 'log' }
+            )
+          ).rejects.toThrow('rollback expired recreate');
+          expect(
+            await repo.findByTeamAndRequestId({ teamId, requestId: 'req_expired' })
+          ).toBeNull();
+
+          await repo.create({
+            data: {
+              teamId,
+              requestId: 'req_expired',
+              body: { prompt: 'recreated' },
+              response: { answerText: 'fresh' },
+              expiredTime: newExpiry
+            }
+          });
+          const recreated = await repo.findByTeamAndRequestId({ teamId, requestId: 'req_expired' });
+          expect(recreated).toMatchObject({
+            teamId,
+            requestId: 'req_expired',
+            body: { prompt: 'recreated' },
+            response: { answerText: 'fresh' },
+            expiredTime: newExpiry
+          });
+          const rawRows = await getObLogDb()
+            .selectFrom(LLMRequestRecordTableName)
+            .select(['_id', 'body', 'expired_time'])
+            .where('team_id', '=', teamId)
+            .where('request_id', '=', 'req_expired')
+            .execute();
+          expect(rawRows).toHaveLength(1);
+          expect(rawRows[0]?._id).toBe(recreated?._id);
+        }
       });
 
       it('commits and rolls back log transactions, checks session boundaries, and rejects main DbSession', async () => {

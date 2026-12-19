@@ -882,37 +882,89 @@ describe('OpsEventRepository live contract (MongoDB + OceanBase)', () => {
         expect(byMatchedUser.total).toBe(1);
         expect(byMatchedUser.list[0]?.userId).toBe('user-alpha');
 
-        // 字面量匹配 !、%、_、\（OceanBase 下额外在 NO_BACKSLASH_ESCAPES 会话模式验证不触发 1210）
+        // 字面量匹配 !、%、_ 与单反斜杠（排除双反斜杠干扰行），覆盖 message / resource_id / source_id 三列。
+        // OceanBase 下额外在同一连接切换 NO_BACKSLASH_ESCAPES 验证列表、总数与分类统计均与默认模式/Mongo 一致。
         await seedSandbox({
           createdAt: new Date(dbNow.getTime() - 12_000),
           expireAt: futureExpireAt,
           operation: 'runtime',
           category: 'provider_5xx',
-          resourceId: 'res-like-literal',
+          resourceId: 'res-a\\b-literal',
+          sourceId: 'src-a\\b-literal',
           message: 'literal bang! pct% under_ slash\\end'
+        });
+        await seedSandbox({
+          createdAt: new Date(dbNow.getTime() - 11_500),
+          expireAt: futureExpireAt,
+          operation: 'runtime',
+          category: 'volume_error',
+          resourceId: 'res-a\\\\b-double-slash',
+          sourceId: 'src-a\\\\b-double-slash',
+          message: 'literal slash\\\\end'
         });
         await seedSandbox({
           createdAt: new Date(dbNow.getTime() - 11_000),
           expireAt: futureExpireAt,
           operation: 'runtime',
-          category: 'provider_5xx',
+          category: 'provider_4xx',
           resourceId: 'res-like-decoy',
           message: 'literal bang pctX underY slashZ end'
         });
-        // 字面量匹配 !、%、_、\，并在 OceanBase NO_BACKSLASH_ESCAPES 会话模式下验证 ESCAPE '!' 不触发 errno 1210。
-        const literalKeywords = ['bang!', 'pct%', 'under_', 'slash\\end'];
-        for (const literalKeyword of literalKeywords) {
+        const literalCases = [
+          {
+            keyword: 'bang!',
+            expectedResourceIds: ['res-a\\b-literal'],
+            expectedSummary: [{ category: 'provider_5xx', count: 1 }]
+          },
+          {
+            keyword: 'pct%',
+            expectedResourceIds: ['res-a\\b-literal'],
+            expectedSummary: [{ category: 'provider_5xx', count: 1 }]
+          },
+          {
+            keyword: 'under_',
+            expectedResourceIds: ['res-a\\b-literal'],
+            expectedSummary: [{ category: 'provider_5xx', count: 1 }]
+          },
+          {
+            keyword: 'slash\\end',
+            expectedResourceIds: ['res-a\\b-literal'],
+            expectedSummary: [{ category: 'provider_5xx', count: 1 }]
+          },
+          {
+            keyword: 'slash\\\\end',
+            expectedResourceIds: ['res-a\\\\b-double-slash'],
+            expectedSummary: [{ category: 'volume_error', count: 1 }]
+          },
+          {
+            keyword: 'res-a\\b',
+            expectedResourceIds: ['res-a\\b-literal'],
+            expectedSummary: [{ category: 'provider_5xx', count: 1 }]
+          },
+          {
+            keyword: 'src-a\\b',
+            expectedResourceIds: ['res-a\\b-literal'],
+            expectedSummary: [{ category: 'provider_5xx', count: 1 }]
+          }
+        ] as const;
+        for (const literalCase of literalCases) {
           const res = await repo.findPage({
             domain: 'sandbox',
             since,
-            keyword: literalKeyword,
+            keyword: literalCase.keyword,
             offset: 0,
             pageSize: 10
           });
+          expect(res.total, `total keyword=${literalCase.keyword}`).toBe(
+            literalCase.expectedResourceIds.length
+          );
           expect(
             res.list.map((row) => row.resourceId),
-            `keyword=${literalKeyword}`
-          ).toEqual(['res-like-literal']);
+            `list keyword=${literalCase.keyword}`
+          ).toEqual(literalCase.expectedResourceIds);
+          expect(res.summaryByCategory, `summary keyword=${literalCase.keyword}`).toEqual(
+            literalCase.expectedSummary
+          );
         }
         if (backend.dialect === 'oceanbase') {
           await runInTransaction(
@@ -930,21 +982,27 @@ describe('OpsEventRepository live contract (MongoDB + OceanBase)', () => {
                 SET SESSION sql_mode = CONCAT_WS(',', NULLIF(@@SESSION.sql_mode, ''), 'NO_BACKSLASH_ESCAPES')
               `.execute(txDb);
               try {
-                // 注：反斜杠在 Kysely mysql2 文本协议下会无条件序列化为 \\，跨 sql_mode 切换时读写编码不一致，
-                // 因此此处在 NO_BACKSLASH_ESCAPES 下验证 !、%、_ 字面量匹配且无 ESCAPE errno 1210。
-                for (const literalKeyword of ['bang!', 'pct%', 'under_']) {
+                for (const literalCase of literalCases) {
                   const res = await repo.findPage({
                     domain: 'sandbox',
                     since,
-                    keyword: literalKeyword,
+                    keyword: literalCase.keyword,
                     offset: 0,
                     pageSize: 10,
                     tx: logTx
                   });
                   expect(
+                    res.total,
+                    `NO_BACKSLASH_ESCAPES total keyword=${literalCase.keyword}`
+                  ).toBe(literalCase.expectedResourceIds.length);
+                  expect(
                     res.list.map((row) => row.resourceId),
-                    `NO_BACKSLASH_ESCAPES keyword=${literalKeyword}`
-                  ).toEqual(['res-like-literal']);
+                    `NO_BACKSLASH_ESCAPES list keyword=${literalCase.keyword}`
+                  ).toEqual(literalCase.expectedResourceIds);
+                  expect(
+                    res.summaryByCategory,
+                    `NO_BACKSLASH_ESCAPES summary keyword=${literalCase.keyword}`
+                  ).toEqual(literalCase.expectedSummary);
                 }
               } finally {
                 await sql`SET SESSION sql_mode = ${prevMode}`.execute(txDb);
