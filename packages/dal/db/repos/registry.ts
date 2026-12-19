@@ -46,7 +46,9 @@ import { DATASET_SYNONYM_OCEANBASE_DDL } from './datasetSynonym/oceanbase/table'
 import { datasetSynonymMappingMongoCollection } from './datasetSynonymMapping/mongo/schema';
 import { DATASET_SYNONYM_MAPPING_OCEANBASE_DDL } from './datasetSynonymMapping/oceanbase/table';
 import { evalItemMongoCollection } from './evalItem/mongo/schema';
+import { EVAL_ITEM_OCEANBASE_DDL } from './evalItem/oceanbase/table';
 import { evaluationMongoCollection } from './evaluation/mongo/schema';
+import { EVALUATION_OCEANBASE_DDL } from './evaluation/oceanbase/table';
 import { groupMemberMongoCollection } from './groupMember/mongo/schema';
 import { imageMongoCollection } from './image/mongo/schema';
 import { llmRequestRecordMongoCollection } from './llmRequestRecord/mongo/schema';
@@ -77,6 +79,7 @@ import { S3_TTL_OCEANBASE_DDL } from './s3Ttl/oceanbase/table';
 import { s3UploadSessionMongoCollection } from './s3UploadSession/mongo/schema';
 import { S3_UPLOAD_SESSION_OCEANBASE_DDL } from './s3UploadSession/oceanbase/table';
 import { sandboxInstanceMongoCollection } from './sandboxInstance/mongo/schema';
+import { SANDBOX_INSTANCE_OCEANBASE_DDL } from './sandboxInstance/oceanbase/table';
 import { systemInstanceConfigMongoCollection } from './systemInstanceConfig/mongo/schema';
 import { systemMigrationFailedRecordMongoCollection } from './systemMigrationFailedRecord/mongo/schema';
 import { systemMigrationStateMongoCollection } from './systemMigrationState/mongo/schema';
@@ -199,5 +202,8 @@ export const coreOceanBaseDdls: readonly string[] = [
   DATASET_COLLECTION_TAG_V2_OCEANBASE_DDL,
   DATASET_COLLECTION_TAG_V2_OPTION_OCEANBASE_DDL,
   DATASET_SYNONYM_OCEANBASE_DDL,
-  DATASET_SYNONYM_MAPPING_OCEANBASE_DDL
+  DATASET_SYNONYM_MAPPING_OCEANBASE_DDL,
+  EVAL_ITEM_OCEANBASE_DDL,
+  EVALUATION_OCEANBASE_DDL,
+  SANDBOX_INSTANCE_OCEANBASE_DDL
 ];

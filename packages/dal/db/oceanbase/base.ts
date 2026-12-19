@@ -575,11 +575,13 @@ export abstract class OceanBaseRepositoryBase<
 
   /**
    * 顺序分片批量插入（支持同域 ER 子表 `table` 覆盖与 `INSERT IGNORE` 幂等跳过），
-   * 空数组仍在首行校验 `tx` 与 `chunkSize` 防止跨库/跨方言调用逃逸。
+   * 先校验 `tx` 与 `chunkSize` 再求值惰性 `rows` 工厂或处理空数组，防止非法输入掩盖跨库/跨方言调用错误。
    */
   protected insertChunked(params: {
     table?: undefined;
-    rows: readonly InsertObject<TDatabase, TTableName>[];
+    rows:
+      | readonly InsertObject<TDatabase, TTableName>[]
+      | (() => readonly InsertObject<TDatabase, TTableName>[]);
     chunkSize?: number;
     ignore?: boolean;
     constraint?: string;
@@ -587,7 +589,9 @@ export abstract class OceanBaseRepositoryBase<
   }): Promise<number>;
   protected insertChunked<TInsertTable extends keyof TDatabase & string>(params: {
     table: TInsertTable;
-    rows: readonly InsertObject<TDatabase, TInsertTable>[];
+    rows:
+      | readonly InsertObject<TDatabase, TInsertTable>[]
+      | (() => readonly InsertObject<TDatabase, TInsertTable>[]);
     chunkSize?: number;
     ignore?: boolean;
     constraint?: string;
@@ -602,7 +606,9 @@ export abstract class OceanBaseRepositoryBase<
     tx
   }: {
     table?: TInsertTable;
-    rows: readonly InsertObject<TDatabase, TInsertTable>[];
+    rows:
+      | readonly InsertObject<TDatabase, TInsertTable>[]
+      | (() => readonly InsertObject<TDatabase, TInsertTable>[]);
     chunkSize?: number;
     ignore?: boolean;
     constraint?: string;
@@ -610,13 +616,14 @@ export abstract class OceanBaseRepositoryBase<
   }): Promise<number> {
     const executor = this.db(tx);
     assertValidOceanBaseChunkSize(chunkSize);
-    if (rows.length === 0) {
+    const resolvedRows = typeof rows === 'function' ? rows() : rows;
+    if (resolvedRows.length === 0) {
       return 0;
     }
 
     const targetTable = (table ?? this.tableName) as TInsertTable;
     let totalInserted = 0;
-    for (const chunk of this.chunkBatch(rows, chunkSize)) {
+    for (const chunk of this.chunkBatch(resolvedRows, chunkSize)) {
       const result = await this.withUniqueConflict(
         () =>
           (ignore

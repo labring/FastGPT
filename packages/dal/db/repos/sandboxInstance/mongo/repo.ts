@@ -7,7 +7,6 @@ import { EntityIdSchema } from '@fastgpt/global/common/string/entityId';
 import { replaceRegChars } from '@fastgpt/global/common/string/tools';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import {
-  expectedOperationByStatus,
   SANDBOX_PROVIDER,
   sandboxActiveStatusList,
   SandboxInstanceStatusEnum,
@@ -21,7 +20,6 @@ import {
 import type {
   SandboxImageStoredForm,
   SandboxInstanceStatusType,
-  SandboxOperationType,
   SandboxStableStatusType,
   SandboxTransitionalStatusType
 } from '@fastgpt/global/core/ai/sandbox/type';
@@ -60,10 +58,15 @@ import {
   type SandboxOrphanReconcileSnapshotDTO,
   type SandboxResourceRef,
   type SandboxSourceIdentity,
-  type SandboxStoragePatchSchema,
   type SandboxUnsetField,
   type UpdateRunningSandboxBySandboxIdInput
 } from '../repo.type';
+import {
+  assertOperationMatchesStatus,
+  getWorkspaceClaimName,
+  SandboxOpsGlobalSummaryRowSchema,
+  stripCheckpointStorage
+} from '../../_shared/sandboxInstance';
 import { sandboxInstanceMongoCollection, type SandboxInstanceMongoDoc } from './schema';
 
 const stableStatuses = new Set<string>(sandboxStableStatusList);
@@ -128,19 +131,6 @@ const SandboxArchiveCandidateRawCursorSchema = z
     })
   );
 
-const SandboxOpsGlobalSummaryRowSchema = z.object({
-  total: z.number(),
-  activeCount: z.number(),
-  running: z.number(),
-  stopped: z.number(),
-  archived: z.number(),
-  transitional: z.number(),
-  errorCount: z.number(),
-  totalArchiveSizeBytes: z.number(),
-  warmVolumeCount: z.number(),
-  outdatedImageCount: z.number()
-});
-
 const SandboxOpsTeamAggregateRowSchema = z.object({
   _id: z.string(),
   activeCount: z.number(),
@@ -151,9 +141,6 @@ const SandboxOpsTeamFacetRowSchema = z.object({
   topTeams: z.array(SandboxOpsTeamAggregateRowSchema),
   teamsAtLimit: z.array(z.object({ count: z.number() }))
 });
-
-const getWorkspaceClaimName = (storage?: SandboxResourceRef['storage']): string | undefined =>
-  storage?.volumes?.find((volume) => volume.name === SANDBOX_WORKSPACE_VOLUME_NAME)?.claimName;
 
 /**
  * 将 `storage.volumes` 在 Mongo 聚合表达式中统一归一化为数组（兼容标准数组与历史单对象形态），
@@ -253,50 +240,6 @@ const buildSandboxResourceSourceQuery = ({
   const exhaustiveCheck: never = sourceType;
   throw new Error(`Unsupported sandbox source type: ${exhaustiveCheck}`);
 };
-
-const assertOperationMatchesStatus = (
-  status: SandboxTransitionalStatusType,
-  type: SandboxOperationType
-): void => {
-  if (expectedOperationByStatus[status] !== type) {
-    throw new Error(`Status ${status} requires ${expectedOperationByStatus[status]} operation`);
-  }
-};
-
-const stripCheckpointStorage = (
-  storage: z.output<typeof SandboxStoragePatchSchema>
-): Record<string, unknown> => ({
-  ...(storage.volumes !== undefined
-    ? {
-        volumes: storage.volumes.map((volume) => ({
-          name: volume.name,
-          ...(volume.claimName !== undefined ? { claimName: volume.claimName } : {}),
-          ...(volume.mountPath !== undefined ? { mountPath: volume.mountPath } : {}),
-          ...(volume.subPath !== undefined ? { subPath: volume.subPath } : {})
-        }))
-      }
-    : {}),
-  ...(storage.mountPath !== undefined ? { mountPath: storage.mountPath } : {}),
-  ...(storage.archive !== undefined
-    ? {
-        archive: {
-          ...(storage.archive.objectKey !== undefined
-            ? { objectKey: storage.archive.objectKey }
-            : {}),
-          ...(storage.archive.generation !== undefined
-            ? { generation: storage.archive.generation }
-            : {}),
-          ...(storage.archive.format !== undefined ? { format: storage.archive.format } : {}),
-          ...(storage.archive.sizeBytes !== undefined
-            ? { sizeBytes: storage.archive.sizeBytes }
-            : {}),
-          ...(storage.archive.archivedAt !== undefined
-            ? { archivedAt: storage.archive.archivedAt }
-            : {})
-        }
-      }
-    : {})
-});
 
 /** 校验并剥离检查点补丁中的 `undefined` 键（含 `storage` 嵌套字段），防止 `$set` 将未传字段覆写为 `null` 或误触发路径冲突。 */
 const buildCheckpointSetDoc = (patch?: SandboxCheckpointPatch): Record<string, unknown> => {
@@ -863,33 +806,35 @@ export class MongoSandboxInstanceRepository
     tx
   }: UpdateRunningSandboxBySandboxIdInput & DbWriteOptions): Promise<SandboxInstanceDTO | null> {
     const txOpts = this.txOpts(tx);
-    const doc = await this.model
-      .findOneAndUpdate(
-        {
-          provider: SANDBOX_PROVIDER,
-          sandboxId,
-          status: SandboxInstanceStatusEnum.running,
-          operation: null
-        },
-        {
-          $set: {
-            sourceType,
-            sourceId,
-            userId,
-            ...(teamId !== undefined ? { teamId } : {}),
-            ...(instanceId !== undefined ? { instanceId } : {}),
-            ...(image !== undefined ? { image } : {}),
-            ...(versionId !== undefined ? { versionId } : {}),
-            ...(touchActive ? { lastActiveAt: new Date() } : {})
+    const doc = await this.withUniqueConflict(() =>
+      this.model
+        .findOneAndUpdate(
+          {
+            provider: SANDBOX_PROVIDER,
+            sandboxId,
+            status: SandboxInstanceStatusEnum.running,
+            operation: null
+          },
+          {
+            $set: {
+              sourceType,
+              sourceId,
+              userId,
+              ...(teamId !== undefined ? { teamId } : {}),
+              ...(instanceId !== undefined ? { instanceId } : {}),
+              ...(image !== undefined ? { image } : {}),
+              ...(versionId !== undefined ? { versionId } : {}),
+              ...(touchActive ? { lastActiveAt: new Date() } : {})
+            }
+          },
+          {
+            returnDocument: 'after',
+            projection: SANDBOX_INSTANCE_PROJECTION,
+            ...txOpts
           }
-        },
-        {
-          returnDocument: 'after',
-          projection: SANDBOX_INSTANCE_PROJECTION,
-          ...txOpts
-        }
-      )
-      .lean();
+        )
+        .lean()
+    );
 
     return doc ? this.parseRow(doc) : null;
   }
