@@ -16,6 +16,7 @@ import { createMongoTestHarness } from '@fastgpt/dal/testing';
 import {
   createManagedDbSession,
   onDbSessionDispose,
+  resolveValidatedTransactionRuntime,
   runInTransaction,
   unwrapNativeDbSession
 } from '@fastgpt/dal/db/transaction';
@@ -452,6 +453,44 @@ describe('@fastgpt/dal/db transaction & afterCommit', () => {
         writeDurability: 'majority'
       })
     );
+
+    // 3. resolveValidatedTransactionRuntime 仅做只读解析与兼容性校验，不开启任何空事务。
+    obRunner.mockClear();
+    mongoRunner.mockClear();
+    expect(resolveValidatedTransactionRuntime({ repos: [dualRepoToken] }).dialect).toBe(
+      'oceanbase'
+    );
+    expect(
+      resolveValidatedTransactionRuntime({
+        repos: [mongoRepoToken],
+        timeoutScope: 'commit',
+        readConsistency: 'snapshot',
+        writeDurability: 'majority'
+      }).dialect
+    ).toBe('mongo');
+    expect(() =>
+      resolveValidatedTransactionRuntime({ repos: [mongoRepoToken, dualRepoToken] })
+    ).toThrow(/Cannot mix oceanbase-capable and mongo-only/);
+    expect(() =>
+      resolveValidatedTransactionRuntime({ dialect: 'oceanbase', repos: [mongoRepoToken] })
+    ).toThrow(/Explicit transaction dialect "oceanbase" conflicts with derived dialect "mongo"/);
+    expect(() =>
+      resolveValidatedTransactionRuntime({ repos: [dualRepoToken], timeoutScope: 'commit' })
+    ).toThrow(/commit-only timeoutScope/);
+    expect(() =>
+      resolveValidatedTransactionRuntime({
+        repos: [dualRepoToken],
+        readConsistency: 'snapshot'
+      })
+    ).toThrow(/non-default consistency options/);
+    expect(() =>
+      resolveValidatedTransactionRuntime({
+        repos: [dualRepoToken],
+        writeDurability: 'majority'
+      })
+    ).toThrow(/non-default consistency options/);
+    expect(obRunner).not.toHaveBeenCalled();
+    expect(mongoRunner).not.toHaveBeenCalled();
   });
 
   it('enforces Mongo transaction timeoutMs across pre-commit operations and aborts slow writes on a real replica set', async () => {

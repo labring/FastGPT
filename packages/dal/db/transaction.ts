@@ -6,7 +6,7 @@ import {
   isDbTransactionOutcomeUnknownError,
   isDbTransientConflictError
 } from './errors';
-import { getConfiguredDbRuntime, getDbLogger, getDbRuntime } from './runtime';
+import { getConfiguredDbRuntime, getDbLogger, getDbRuntime, type DbRuntime } from './runtime';
 import type {
   DbDatasource,
   DbDialect,
@@ -256,6 +256,50 @@ export type RunInTransactionOptions = {
   retryBackoffBaseMs?: number;
 };
 
+export type TransactionCompatibilityOptions = Pick<
+  RunInTransactionOptions,
+  'repos' | 'dialect' | 'timeoutScope' | 'readConsistency' | 'writeDurability'
+>;
+
+/**
+ * 解析并校验事务选项是否与当前运行时方言兼容（无写入、不开空事务）。
+ * 供 `runInTransaction` 与外部资金操作前的预检入口共用，保证方言推导与 OceanBase 限制单一事实源。
+ */
+export const resolveValidatedTransactionRuntime = (
+  options: TransactionCompatibilityOptions = {}
+): DbRuntime => {
+  const { repos, dialect, timeoutScope, readConsistency, writeDurability } = options;
+
+  const resolvedDialect = (() => {
+    if (repos !== undefined && repos.length > 0) {
+      const derived = resolveTransactionDialect(repos);
+      if (dialect !== undefined && dialect !== derived) {
+        throw new DbConfigurationError(
+          `Explicit transaction dialect "${dialect}" conflicts with derived dialect "${derived}" for repos`
+        );
+      }
+      return derived;
+    }
+    return dialect;
+  })();
+
+  const runtime = resolvedDialect !== undefined ? getDbRuntime(resolvedDialect) : getDbRuntime();
+  if (
+    runtime.dialect === 'oceanbase' &&
+    (timeoutScope === 'commit' ||
+      (readConsistency !== undefined && readConsistency !== 'default') ||
+      (writeDurability !== undefined && writeDurability !== 'default'))
+  ) {
+    throw new DbConfigurationError(
+      timeoutScope === 'commit'
+        ? 'OceanBase transactions do not support commit-only timeoutScope in Phase 1A'
+        : `OceanBase transactions do not support non-default consistency options in Phase 1A (readConsistency=${String(readConsistency)}, writeDurability=${String(writeDurability)})`
+    );
+  }
+
+  return runtime;
+};
+
 const sleepWithJitter = (baseMs: number, attempt: number): Promise<void> => {
   if (baseMs <= 0) {
     return Promise.resolve();
@@ -303,32 +347,13 @@ export const runInTransaction = async <T>(
     );
   }
 
-  const resolvedDialect = (() => {
-    if (repos !== undefined && repos.length > 0) {
-      const derived = resolveTransactionDialect(repos);
-      if (dialect !== undefined && dialect !== derived) {
-        throw new DbConfigurationError(
-          `Explicit transaction dialect "${dialect}" conflicts with derived dialect "${derived}" for repos`
-        );
-      }
-      return derived;
-    }
-    return dialect;
-  })();
-
-  const runtime = resolvedDialect !== undefined ? getDbRuntime(resolvedDialect) : getDbRuntime();
-  if (
-    runtime.dialect === 'oceanbase' &&
-    (timeoutScope === 'commit' ||
-      (readConsistency !== undefined && readConsistency !== 'default') ||
-      (writeDurability !== undefined && writeDurability !== 'default'))
-  ) {
-    throw new DbConfigurationError(
-      timeoutScope === 'commit'
-        ? 'OceanBase transactions do not support commit-only timeoutScope in Phase 1A'
-        : `OceanBase transactions do not support non-default consistency options in Phase 1A (readConsistency=${String(readConsistency)}, writeDurability=${String(writeDurability)})`
-    );
-  }
+  const runtime = resolveValidatedTransactionRuntime({
+    dialect,
+    repos,
+    timeoutScope,
+    readConsistency,
+    writeDurability
+  });
   const effectiveDatasource = runtime.resolveEffectiveDatasource(datasource);
   const runner = runtime.getTransactionRunner();
   const logger = runtime.getLogger();
