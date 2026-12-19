@@ -7,8 +7,8 @@ import type {
   SandboxInstanceDTO,
   SandboxUnsetField
 } from '@fastgpt/dal/db/repos/sandboxInstance/repo.type';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
-import type { DbSession } from '@fastgpt/dal/db/types';
+import { resolveTransactionDialect, runInTransaction } from '@fastgpt/dal/db/transaction';
+import type { DbSession, DialectAwareRepoToken } from '@fastgpt/dal/db/types';
 import { expectedOperationByStatus } from '@fastgpt/global/core/ai/sandbox/constants';
 import type {
   SandboxEventOperation,
@@ -83,10 +83,28 @@ type SandboxLifecycleDeleteDefinition = SandboxLifecycleSteps & {
     type: 'delete';
     beforeDelete?: (context: SandboxLifecycleStepContext) => Promise<void>;
     /**
+     * 可选动态推导完成事务参与的仓储列表（默认 `[SandboxInstanceRepoToken, S3TtlRepoToken]`）。
+     * 执行器会在抢占及不可逆远端步骤前预检 `resolveTransactionDialect`，
+     * 防止混合模式下提前销毁远端容器和卷后才在完成事务阶段因方言不兼容失败。
+     */
+    getTxRepos?: (resource: SandboxInstanceDTO) => readonly DialectAwareRepoToken[];
+    /**
+     * 可选事务内前置校验钩子：在 `deleteClaimed` 前执行，用于动态裁剪 `repos` 场景的 TOCTOU 复核。
+     */
+    beforeDeleteTx?: (params: {
+      resource: SandboxInstanceDTO;
+      tx: DbSession;
+      txRepos: readonly DialectAwareRepoToken[];
+    }) => Promise<void>;
+    /**
      * 可选事务内原子钩子：与 `deleteClaimed` 处于同一个数据库事务中执行，
      * 仅允许纯数据库/Outbox 写入（严禁在事务内执行远端 I/O）。
      */
-    onDeleteTx?: (params: { resource: SandboxInstanceDTO; tx: DbSession }) => Promise<void>;
+    onDeleteTx?: (params: {
+      resource: SandboxInstanceDTO;
+      tx: DbSession;
+      txRepos: readonly DialectAwareRepoToken[];
+    }) => Promise<void>;
   };
 };
 
@@ -112,7 +130,11 @@ type RunSandboxLifecycleParams = {
 /** 执行机制共用，完成与删除各自返回明确结果；接管资格由上层统一策略决定。 */
 async function executeSandboxLifecycle<T>(
   params: Omit<RunSandboxLifecycleParams, 'definition'> & { definition: SandboxLifecycleSteps },
-  finish: (context: SandboxLifecycleStepContext) => Promise<T>
+  finish: (context: SandboxLifecycleStepContext) => Promise<T>,
+  hooks?: {
+    preflight?: (resource: SandboxInstanceDTO) => void;
+    beforeSteps?: (context: SandboxLifecycleStepContext) => void;
+  }
 ): Promise<T> {
   const { resource, lease, definition } = params;
   const operationType = expectedOperationByStatus[definition.status];
@@ -123,6 +145,7 @@ async function executeSandboxLifecycle<T>(
 
   lease.assertValid();
   assertSandboxLifecycleControllable(resource);
+  hooks?.preflight?.(resource);
   const claim = params.claim;
   const claimed =
     claim?.type === 'created'
@@ -213,6 +236,7 @@ async function executeSandboxLifecycle<T>(
         if (phaseIndex < 0) {
           throw new Error(`Unsupported ${operationType} phase: ${operation.phase}`);
         }
+        hooks?.beforeSteps?.(context);
         for (const [stepIndex, step] of definition.steps.entries()) {
           if (phaseIndex > stepIndex) continue;
           if (phaseIndex !== stepIndex || step.fromPhase !== phases[stepIndex]) {
@@ -349,33 +373,51 @@ export async function runSandboxLifecycleDeletion(
   }
 ): Promise<void> {
   const finish = params.definition.finish;
-  await executeSandboxLifecycle(params, async (context) => {
-    await finish.beforeDelete?.(context);
-    context.assertValid();
-    const { resource, operationId } = context;
-    const deleteRecord = async (tx?: DbSession) => {
-      const deletedCount = await injectRepo(SandboxInstanceRepoToken).deleteClaimed({
-        resource,
-        operationId,
-        status: params.definition.status,
-        tx
-      });
-      if (deletedCount !== 1) {
-        throw new Error('Sandbox delete operation lost ownership before record cleanup');
-      }
-    };
-    const onDeleteTx = finish.onDeleteTx;
-    if (onDeleteTx) {
-      await runInTransaction(
-        async (tx) => {
-          await deleteRecord(tx);
-          await onDeleteTx({ resource, tx });
-        },
-        { repos: [SandboxInstanceRepoToken, S3TtlRepoToken] }
-      );
-      return;
-    }
+  const onDeleteTx = finish.onDeleteTx;
+  const resolveFinishTxRepos = (target: SandboxInstanceDTO): readonly DialectAwareRepoToken[] =>
+    finish.getTxRepos ? finish.getTxRepos(target) : [SandboxInstanceRepoToken, S3TtlRepoToken];
 
-    await deleteRecord();
-  });
+  await executeSandboxLifecycle(
+    params,
+    async (context) => {
+      await finish.beforeDelete?.(context);
+      context.assertValid();
+      const { resource, operationId } = context;
+      const deleteRecord = async (tx?: DbSession) => {
+        const deletedCount = await injectRepo(SandboxInstanceRepoToken).deleteClaimed({
+          resource,
+          operationId,
+          status: params.definition.status,
+          tx
+        });
+        if (deletedCount !== 1) {
+          throw new Error('Sandbox delete operation lost ownership before record cleanup');
+        }
+      };
+      if (onDeleteTx) {
+        const txRepos = resolveFinishTxRepos(resource);
+        await runInTransaction(
+          async (tx) => {
+            await finish.beforeDeleteTx?.({ resource, tx, txRepos });
+            await deleteRecord(tx);
+            await onDeleteTx({ resource, tx, txRepos });
+          },
+          { repos: txRepos }
+        );
+        return;
+      }
+
+      await deleteRecord();
+    },
+    onDeleteTx
+      ? {
+          preflight: (target) => {
+            resolveTransactionDialect(resolveFinishTxRepos(target));
+          },
+          beforeSteps: (context) => {
+            resolveTransactionDialect(resolveFinishTxRepos(context.resource));
+          }
+        }
+      : undefined
+  );
 }

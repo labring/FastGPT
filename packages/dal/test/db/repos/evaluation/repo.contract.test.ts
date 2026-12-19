@@ -1,3 +1,4 @@
+import { CompiledQuery, sql } from 'kysely';
 import { Schema, Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -409,13 +410,24 @@ describe('EvaluationRepository dual-engine live contract (MongoDB + optional Oce
         expect(await repo.hasRunningByTeamId({ teamId: teamId1 })).toBe(false);
         expect(await repo.hasRunningByTeamId({ teamId: teamId2 })).toBe(true);
 
-        // 7. findIdsByTeamAndAppIds、findIdsBatchByTeamId、删除方法
-        expect(
-          await repo.findIdsByTeamAndAppIds({
-            teamId: teamId1,
-            appIds: [appId1, appId1.toUpperCase(), appId2]
-          })
-        ).toHaveLength(3);
+        // 7. findIdsByTeamAndAppIds（含 501 个不同 appId 且末片命中）、findIdsBatchByTeamId、删除方法
+        const extraAppIds = Array.from({ length: 499 }, () => createEntityId());
+        const tailAppId = extraAppIds[extraAppIds.length - 1]!;
+        const tailEval = await repo.create({
+          teamId: teamId1,
+          tmbId: tmbId1,
+          appId: tailAppId,
+          usageId,
+          name: 'Tail chunk eval'
+        });
+        const matchedAcrossChunks = await repo.findIdsByTeamAndAppIds({
+          teamId: teamId1,
+          appIds: [appId1, appId1.toUpperCase(), appId2, ...extraAppIds]
+        });
+        expect(matchedAcrossChunks.sort()).toEqual(
+          [eval1._id, eval2._id, eval3._id, tailEval._id].sort()
+        );
+        await repo.deleteById({ id: tailEval._id });
         expect(
           await repo.findIdsByTeamAndAppIds({
             teamId: teamId2,
@@ -730,6 +742,96 @@ describe('EvaluationRepository dual-engine live contract (MongoDB + optional Oce
           await foreignManaged.dispose();
           await logManaged.dispose();
         }
+      });
+
+      it('uses declared OceanBase indexes on core SeekDB queries without TABLE FULL SCAN', async () => {
+        if (backend.dialect !== 'oceanbase') return;
+        const obDb = getObExecutor();
+        const teamId = createEntityId();
+        const tmbId = createEntityId();
+        const appId = createEntityId();
+        const usageId = createEntityId();
+
+        const targetRows = Array.from({ length: 10 }, (_, i) => ({
+          _id: createEntityId(),
+          team_id: teamId,
+          tmb_id: tmbId,
+          app_id: appId,
+          usage_id: usageId,
+          eval_model_id: null,
+          eval_model: null,
+          name: `target-${i}`,
+          create_time: new Date(Date.UTC(2026, 4, 1, 0, 0, i)),
+          finish_time: null,
+          score: null,
+          error_message: null,
+          dispatch_pending: null,
+          dispatch_digest: null
+        }));
+        const noiseRows = Array.from({ length: 120 }, (_, i) => ({
+          _id: createEntityId(),
+          team_id: createEntityId(),
+          tmb_id: createEntityId(),
+          app_id: createEntityId(),
+          usage_id: usageId,
+          eval_model_id: null,
+          eval_model: null,
+          name: `noise-${i}`,
+          create_time: new Date(Date.UTC(2026, 4, 1, 0, 0, i % 60)),
+          finish_time: new Date(Date.UTC(2026, 4, 2)),
+          score: 0.9,
+          error_message: null,
+          dispatch_pending: null,
+          dispatch_digest: null
+        }));
+        await obDb
+          .insertInto(EvaluationTableName)
+          .values([...targetRows, ...noiseRows])
+          .execute();
+        await sql.raw(`ANALYZE TABLE \`${EvaluationTableName}\``).execute(obDb);
+
+        const captureAndExplain = async (run: () => Promise<unknown>) => {
+          const executor = obDb.getExecutor();
+          const spy = vi.spyOn(executor, 'executeQuery');
+          const captured: CompiledQuery[] = [];
+          try {
+            await run();
+            for (const call of spy.mock.calls) {
+              if (call[0] !== undefined) {
+                captured.push(call[0]);
+              }
+            }
+          } finally {
+            spy.mockRestore();
+          }
+          const plans: string[] = [];
+          for (const q of captured) {
+            if (!q.sql.trimStart().toLowerCase().startsWith('select')) continue;
+            const explainRes = await obDb.executeQuery<Record<string, unknown>>(
+              CompiledQuery.raw(`EXPLAIN ${q.sql}`, [...q.parameters])
+            );
+            plans.push(JSON.stringify(explainRes.rows));
+          }
+          return plans;
+        };
+
+        const ownerPagePlans = await captureAndExplain(() =>
+          repo.findPage({ teamId, offset: 0, limit: 5 })
+        );
+        expect(ownerPagePlans.some((p) => p.includes('fg_evals_team_create_id'))).toBe(true);
+        expect(ownerPagePlans.every((p) => !p.includes('TABLE FULL SCAN'))).toBe(true);
+
+        const memberPagePlans = await captureAndExplain(() =>
+          repo.findPage({ teamId, tmbId, offset: 0, limit: 5 })
+        );
+        expect(memberPagePlans.some((p) => p.includes('fg_evals_team_tmb_create_id'))).toBe(true);
+        expect(memberPagePlans.every((p) => !p.includes('TABLE FULL SCAN'))).toBe(true);
+
+        const batchPlans = await captureAndExplain(() =>
+          repo.findIdsBatchByTeamId({ teamId, limit: 5 })
+        );
+        expect(batchPlans.some((p) => p.includes('fg_evals_team_id'))).toBe(true);
+        expect(batchPlans.every((p) => !p.includes('TABLE FULL SCAN'))).toBe(true);
       });
     });
   }

@@ -1,10 +1,9 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   expressionBuilder,
   sql,
   type Expression,
   type ExpressionBuilder,
-  type Kysely,
   type SqlBool,
   type UpdateObject
 } from 'kysely';
@@ -14,7 +13,6 @@ import { MAX_OPS_EVENT_KEYWORD_LENGTH } from '@fastgpt/global/common/opsEvent/co
 import { createEntityId, EntityIdSchema } from '@fastgpt/global/common/string/entityId';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import {
-  expectedOperationByStatus,
   SANDBOX_PROVIDER,
   sandboxActiveStatusList,
   SandboxInstanceStatusEnum,
@@ -28,7 +26,6 @@ import {
 import type {
   SandboxImageStoredForm,
   SandboxInstanceStatusType,
-  SandboxOperationType,
   SandboxStableStatusType,
   SandboxTransitionalStatusType
 } from '@fastgpt/global/core/ai/sandbox/type';
@@ -36,16 +33,19 @@ import { SANDBOX_WORKSPACE_VOLUME_NAME } from '@fastgpt/global/core/ai/sandbox/v
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { PaginationPageSizeLimit } from '@fastgpt/global/openapi/api';
 import { DbTransactionConflictError, isDbUniqueConflictError } from '../../../errors';
-import { OceanBaseRepositoryBase } from '../../../oceanbase/base';
+import {
+  escapeOceanBaseLikePattern,
+  OceanBaseRepositoryBase,
+  parseOceanBaseJsonColumn
+} from '../../../oceanbase/base';
 import {
   clampQueryLimit,
   clampQueryOffset,
   dedupeNonEmptyStrings,
   PersistedDateSchema
 } from '../../../parse';
-import { getConfiguredDbRuntime, type DbRuntime } from '../../../runtime';
-import { runInTransaction } from '../../../transaction';
-import type { DbReadOptions, DbSession, DbWriteOptions } from '../../../types';
+import type { DbRuntime } from '../../../runtime';
+import type { DbReadOptions, DbWriteOptions } from '../../../types';
 import {
   CreateSandboxProvisioningWriteSchema,
   extractSandboxVolumeClaimNamesFromDoc,
@@ -72,10 +72,17 @@ import {
   type SandboxOrphanReconcileSnapshotDTO,
   type SandboxResourceRef,
   type SandboxSourceIdentity,
-  type SandboxStoragePatchSchema,
   type SandboxUnsetField,
   type UpdateRunningSandboxBySandboxIdInput
 } from '../repo.type';
+import {
+  assertOperationMatchesStatus,
+  assertSandboxLifecycleInvariant,
+  extractWorkspaceClaimNameFromStorage,
+  getWorkspaceClaimName,
+  SandboxOpsGlobalSummaryRowSchema,
+  stripCheckpointStorage
+} from '../../_shared/sandboxInstance';
 import {
   SandboxInstanceTableName,
   type SandboxInstanceDatabase,
@@ -108,7 +115,6 @@ const SANDBOX_SELECT_COLUMNS = [
   'limit_json',
   'storage_json',
   'team_id',
-  'image',
   'version_id',
   'operation_id',
   'operation_type',
@@ -120,6 +126,22 @@ const SANDBOX_SELECT_COLUMNS = [
   'operation_retry_after',
   'operation_error'
 ] as const;
+
+// `image` 走 CAST(... AS CHAR) 单次读取原始 JSON 文本，避免 mysql2 预解码标量（如字面量镜像名 "123"）后再被二次 JSON.parse。
+const SANDBOX_SELECT_FIELDS = [
+  ...SANDBOX_SELECT_COLUMNS,
+  sql<string | null>`CAST(image AS CHAR)`.as('image')
+] as const;
+
+type SandboxSelectRow = Omit<
+  SandboxInstanceOceanBaseRow,
+  'workspace_claim_name' | 'user_id_hash' | 'image'
+> & {
+  image: string | null;
+};
+
+const hashUserId = (userId: string): string =>
+  createHash('sha256').update(userId, 'utf8').digest('hex');
 
 const SANDBOX_ARCHIVE_CANDIDATE_COLUMNS = [
   '_id',
@@ -144,116 +166,10 @@ const SANDBOX_ORPHAN_RECONCILE_COLUMNS = [
   'storage_json'
 ] as const;
 
-const SandboxOpsGlobalSummaryRowSchema = z.object({
-  total: z.number(),
-  activeCount: z.number(),
-  running: z.number(),
-  stopped: z.number(),
-  archived: z.number(),
-  transitional: z.number(),
-  errorCount: z.number(),
-  totalArchiveSizeBytes: z.number(),
-  warmVolumeCount: z.number(),
-  outdatedImageCount: z.number()
-});
-
 const SandboxOpsTeamRowSchema = z.object({
   teamId: z.string(),
   activeCount: z.number(),
   totalCount: z.number()
-});
-
-const parseJsonColumn = (value: unknown): unknown => {
-  if (value === null || value === undefined) {
-    return undefined;
-  }
-  if (typeof value !== 'string') {
-    return value;
-  }
-  try {
-    return JSON.parse(value);
-  } catch {
-    return value;
-  }
-};
-
-const escapeSqlLikePattern = (value: string): string => value.replace(/[!%_]/g, '!$&');
-
-/**
- * 校验沙盒稳定态 / 过渡态与操作类型的生命周期状态机不变量，
- * 与 Mongo Schema pre('validate') 保持 1:1 语义一致。
- */
-export const assertSandboxLifecycleInvariant = ({
-  status,
-  operationType
-}: {
-  status: string;
-  operationType?: string;
-}): void => {
-  if (!Object.hasOwn(expectedOperationByStatus, status)) {
-    return;
-  }
-  const expectedOperation =
-    expectedOperationByStatus[status as keyof typeof expectedOperationByStatus];
-
-  if (!expectedOperation && operationType) {
-    throw new Error(`Stable status ${status} must not keep an operation`);
-  }
-  if (expectedOperation && operationType !== expectedOperation) {
-    throw new Error(`Status ${status} requires ${expectedOperation} operation`);
-  }
-};
-
-const assertOperationMatchesStatus = (
-  status: SandboxTransitionalStatusType,
-  type: SandboxOperationType
-): void => {
-  assertSandboxLifecycleInvariant({ status, operationType: type });
-};
-
-const getWorkspaceClaimName = (storage?: SandboxResourceRef['storage']): string | undefined =>
-  storage?.volumes?.find((volume) => volume.name === SANDBOX_WORKSPACE_VOLUME_NAME)?.claimName;
-
-const extractWorkspaceClaimNameFromStorage = (
-  storage?: z.output<typeof SandboxStoragePatchSchema>
-): string | null => {
-  const claim = storage?.volumes?.find(
-    (volume) => volume.name === SANDBOX_WORKSPACE_VOLUME_NAME
-  )?.claimName;
-  return typeof claim === 'string' && claim.length > 0 ? claim : null;
-};
-
-const stripCheckpointStorage = (storage: z.output<typeof SandboxStoragePatchSchema>) => ({
-  ...(storage.volumes !== undefined
-    ? {
-        volumes: storage.volumes.map((volume) => ({
-          name: volume.name,
-          ...(volume.claimName !== undefined ? { claimName: volume.claimName } : {}),
-          ...(volume.mountPath !== undefined ? { mountPath: volume.mountPath } : {}),
-          ...(volume.subPath !== undefined ? { subPath: volume.subPath } : {})
-        }))
-      }
-    : {}),
-  ...(storage.mountPath !== undefined ? { mountPath: storage.mountPath } : {}),
-  ...(storage.archive !== undefined
-    ? {
-        archive: {
-          ...(storage.archive.objectKey !== undefined
-            ? { objectKey: storage.archive.objectKey }
-            : {}),
-          ...(storage.archive.generation !== undefined
-            ? { generation: storage.archive.generation }
-            : {}),
-          ...(storage.archive.format !== undefined ? { format: storage.archive.format } : {}),
-          ...(storage.archive.sizeBytes !== undefined
-            ? { sizeBytes: storage.archive.sizeBytes }
-            : {}),
-          ...(storage.archive.archivedAt !== undefined
-            ? { archivedAt: storage.archive.archivedAt }
-            : {})
-        }
-      }
-    : {})
 });
 
 type SandboxCheckpointColumns = UpdateObject<
@@ -466,7 +382,7 @@ export class OceanBaseSandboxInstanceRepository
     });
   }
 
-  private mapRow(row: Omit<SandboxInstanceOceanBaseRow, 'workspace_claim_name'>) {
+  private mapRow(row: SandboxSelectRow) {
     return {
       _id: row._id,
       provider: row.provider,
@@ -478,10 +394,10 @@ export class OceanBaseSandboxInstanceRepository
       status: row.status,
       lastActiveAt: row.last_active_at,
       createdAt: row.created_at,
-      limit: parseJsonColumn(row.limit_json),
-      storage: parseJsonColumn(row.storage_json),
+      limit: parseOceanBaseJsonColumn(row.limit_json),
+      storage: parseOceanBaseJsonColumn(row.storage_json),
       teamId: row.team_id,
-      image: parseJsonColumn(row.image),
+      image: parseOceanBaseJsonColumn(row.image),
       versionId: row.version_id,
       operation: hasAnyOperationColumn(row)
         ? {
@@ -518,7 +434,7 @@ export class OceanBaseSandboxInstanceRepository
       status: row.status,
       instanceId: row.instance_id,
       operation: hasAnyOperationColumn(row) ? { id: row.operation_id } : undefined,
-      storage: parseJsonColumn(row.storage_json)
+      storage: parseOceanBaseJsonColumn(row.storage_json)
     };
   }
 
@@ -546,32 +462,6 @@ export class OceanBaseSandboxInstanceRepository
       return eb('_id', '=', filter.byId);
     }
     return eb.and([eb('provider', '=', filter.provider), eb('sandbox_id', '=', filter.sandboxId)]);
-  }
-
-  private async runWithTxIfUnbound<T>(
-    tx: DbSession | undefined,
-    initialExecutor: Kysely<SandboxInstanceDatabase>,
-    fn: (executor: Kysely<SandboxInstanceDatabase>) => Promise<T>
-  ): Promise<T> {
-    if (tx !== undefined) {
-      return fn(initialExecutor);
-    }
-    let hasTxRunner = false;
-    if (getConfiguredDbRuntime('oceanbase') === this.runtime) {
-      try {
-        this.runtime.getTransactionRunner();
-        hasTxRunner = true;
-      } catch {
-        hasTxRunner = false;
-      }
-    }
-    if (!hasTxRunner) {
-      return fn(initialExecutor);
-    }
-    return runInTransaction((activeTx) => fn(this.db(activeTx)), {
-      dialect: 'oceanbase',
-      datasource: 'main'
-    });
   }
 
   async createProvisioning({
@@ -695,7 +585,7 @@ export class OceanBaseSandboxInstanceRepository
     matchInstanceIdentity = false,
     tx
   }: ClaimSandboxOperationInput & DbWriteOptions): Promise<SandboxInstanceDTO | null> {
-    const initialExecutor = this.db(tx);
+    const executor = this.db(tx);
     assertOperationMatchesStatus(status, type);
     const recordFilter = this.resolveRecordFilter(resource);
     if (recordFilter === null) return null;
@@ -732,98 +622,102 @@ export class OceanBaseSandboxInstanceRepository
         : undefined;
     const workspaceWhere = buildWorkspaceClaimWhere(workspaceClaimName);
 
-    return this.runWithTxIfUnbound(tx, initialExecutor, async (db) => {
-      let query = db
-        .updateTable(SandboxInstanceTableName)
-        .set({
-          ...setColumns,
-          status,
-          operation_id: operationId,
-          operation_type: type,
-          operation_phase: nextPhase,
-          operation_previous_status: derivedPreviousStatus ?? null,
-          operation_started_at: now,
-          operation_heartbeat_at: now,
-          operation_failed_at: null,
-          operation_retry_after: null,
-          operation_error: null
-        })
-        .where((eb) => this.buildRecordWhere(eb, recordFilter));
+    return this.runWithTx({
+      tx,
+      executor,
+      fn: async (db) => {
+        let query = db
+          .updateTable(SandboxInstanceTableName)
+          .set({
+            ...setColumns,
+            status,
+            operation_id: operationId,
+            operation_type: type,
+            operation_phase: nextPhase,
+            operation_previous_status: derivedPreviousStatus ?? null,
+            operation_started_at: now,
+            operation_heartbeat_at: now,
+            operation_failed_at: null,
+            operation_retry_after: null,
+            operation_error: null
+          })
+          .where((eb) => this.buildRecordWhere(eb, recordFilter));
 
-      if (resource.status !== undefined) {
-        query = query.where('status', '=', resource.status);
-      } else {
-        query = query.where('status', 'in', [...sandboxInstanceStatusList]);
-      }
-
-      if (resource.sourceType !== undefined) {
-        query = query.where('source_type', '=', resource.sourceType);
-      } else {
-        query = query.where('source_type', 'in', [...sandboxSourceTypeList]);
-      }
-
-      if (!resource.operation?.id) {
-        query = query.where('operation_id', 'is', null);
-      } else {
-        const expectedOpId = resource.operation.id;
-        const expectedOpType =
-          resource.operation.type && resource.operation.type !== UNKNOWN_ENUM_VALUE
-            ? resource.operation.type
-            : undefined;
-        const expectedPrevStatus =
-          resource.operation.previousStatus &&
-          resource.operation.previousStatus !== UNKNOWN_ENUM_VALUE
-            ? resource.operation.previousStatus
-            : undefined;
-
-        query = query.where('operation_id', '=', expectedOpId);
-        if (expectedOpType !== undefined) {
-          query = query.where('operation_type', '=', expectedOpType);
+        if (resource.status !== undefined) {
+          query = query.where('status', '=', resource.status);
         } else {
-          query = query.where('operation_type', 'in', [...sandboxOperationTypeList]);
+          query = query.where('status', 'in', [...sandboxInstanceStatusList]);
         }
-        if (expectedPrevStatus !== undefined) {
-          query = query.where('operation_previous_status', '=', expectedPrevStatus);
+
+        if (resource.sourceType !== undefined) {
+          query = query.where('source_type', '=', resource.sourceType);
         } else {
-          query = query.where((eb) =>
-            eb.or([
-              eb('operation_previous_status', 'is', null),
-              eb('operation_previous_status', 'in', [...sandboxStableStatusList])
-            ])
-          );
+          query = query.where('source_type', 'in', [...sandboxSourceTypeList]);
         }
-      }
 
-      if (matchLastActiveAt && resource.lastActiveAt) {
-        query = query.where('last_active_at', '=', resource.lastActiveAt);
-      }
-
-      if (matchInstanceIdentity && resource.status === SandboxInstanceStatusEnum.running) {
-        if (resource.instanceId) {
-          query = query.where('instance_id', '=', resource.instanceId);
+        if (!resource.operation?.id) {
+          query = query.where('operation_id', 'is', null);
         } else {
-          query = query.where((eb) =>
-            eb.or([eb('instance_id', 'is', null), eb('instance_id', '=', '')])
-          );
+          const expectedOpId = resource.operation.id;
+          const expectedOpType =
+            resource.operation.type && resource.operation.type !== UNKNOWN_ENUM_VALUE
+              ? resource.operation.type
+              : undefined;
+          const expectedPrevStatus =
+            resource.operation.previousStatus &&
+            resource.operation.previousStatus !== UNKNOWN_ENUM_VALUE
+              ? resource.operation.previousStatus
+              : undefined;
+
+          query = query.where('operation_id', '=', expectedOpId);
+          if (expectedOpType !== undefined) {
+            query = query.where('operation_type', '=', expectedOpType);
+          } else {
+            query = query.where('operation_type', 'in', [...sandboxOperationTypeList]);
+          }
+          if (expectedPrevStatus !== undefined) {
+            query = query.where('operation_previous_status', '=', expectedPrevStatus);
+          } else {
+            query = query.where((eb) =>
+              eb.or([
+                eb('operation_previous_status', 'is', null),
+                eb('operation_previous_status', 'in', [...sandboxStableStatusList])
+              ])
+            );
+          }
         }
-        if (workspaceWhere !== undefined) {
-          query = query.where(workspaceWhere);
+
+        if (matchLastActiveAt && resource.lastActiveAt) {
+          query = query.where('last_active_at', '=', resource.lastActiveAt);
         }
+
+        if (matchInstanceIdentity && resource.status === SandboxInstanceStatusEnum.running) {
+          if (resource.instanceId) {
+            query = query.where('instance_id', '=', resource.instanceId);
+          } else {
+            query = query.where((eb) =>
+              eb.or([eb('instance_id', 'is', null), eb('instance_id', '=', '')])
+            );
+          }
+          if (workspaceWhere !== undefined) {
+            query = query.where(workspaceWhere);
+          }
+        }
+
+        const updateRes = await query.executeTakeFirst();
+        if (Number(updateRes.numUpdatedRows ?? 0n) === 0) {
+          return null;
+        }
+
+        const updatedRow = await db
+          .selectFrom(SandboxInstanceTableName)
+          .select([...SANDBOX_SELECT_FIELDS])
+          .where((eb) => this.buildRecordWhere(eb, recordFilter))
+          .limit(1)
+          .executeTakeFirst();
+
+        return updatedRow !== undefined ? this.parseRow(this.mapRow(updatedRow)) : null;
       }
-
-      const updateRes = await query.executeTakeFirst();
-      if (Number(updateRes.numUpdatedRows ?? 0n) === 0) {
-        return null;
-      }
-
-      const updatedRow = await db
-        .selectFrom(SandboxInstanceTableName)
-        .select([...SANDBOX_SELECT_COLUMNS])
-        .where((eb) => this.buildRecordWhere(eb, recordFilter))
-        .limit(1)
-        .executeTakeFirst();
-
-      return updatedRow !== undefined ? this.parseRow(this.mapRow(updatedRow)) : null;
     });
   }
 
@@ -841,34 +735,38 @@ export class OceanBaseSandboxInstanceRepository
 
     const { columns: setColumns } = buildCheckpointUpdateColumns(set);
 
-    return this.runWithTxIfUnbound(tx, executor, async (db) => {
-      const updateRes = await db
-        .updateTable(SandboxInstanceTableName)
-        .set({
-          ...setColumns,
-          operation_phase: phase,
-          operation_heartbeat_at: new Date(),
-          operation_failed_at: null,
-          operation_retry_after: null,
-          operation_error: null
-        })
-        .where((eb) => this.buildRecordWhere(eb, recordFilter))
-        .where('status', '=', status)
-        .where('operation_id', '=', operationId)
-        .executeTakeFirst();
+    return this.runWithTx({
+      tx,
+      executor,
+      fn: async (db) => {
+        const updateRes = await db
+          .updateTable(SandboxInstanceTableName)
+          .set({
+            ...setColumns,
+            operation_phase: phase,
+            operation_heartbeat_at: new Date(),
+            operation_failed_at: null,
+            operation_retry_after: null,
+            operation_error: null
+          })
+          .where((eb) => this.buildRecordWhere(eb, recordFilter))
+          .where('status', '=', status)
+          .where('operation_id', '=', operationId)
+          .executeTakeFirst();
 
-      if (Number(updateRes.numUpdatedRows ?? 0n) === 0) {
-        return null;
+        if (Number(updateRes.numUpdatedRows ?? 0n) === 0) {
+          return null;
+        }
+
+        const updatedRow = await db
+          .selectFrom(SandboxInstanceTableName)
+          .select([...SANDBOX_SELECT_FIELDS])
+          .where((eb) => this.buildRecordWhere(eb, recordFilter))
+          .limit(1)
+          .executeTakeFirst();
+
+        return updatedRow !== undefined ? this.parseRow(this.mapRow(updatedRow)) : null;
       }
-
-      const updatedRow = await db
-        .selectFrom(SandboxInstanceTableName)
-        .select([...SANDBOX_SELECT_COLUMNS])
-        .where((eb) => this.buildRecordWhere(eb, recordFilter))
-        .limit(1)
-        .executeTakeFirst();
-
-      return updatedRow !== undefined ? this.parseRow(this.mapRow(updatedRow)) : null;
     });
   }
 
@@ -951,40 +849,44 @@ export class OceanBaseSandboxInstanceRepository
     const { parsed: parsedSet, columns: setColumns } = buildCheckpointUpdateColumns(set);
     applyUnsetColumns({ columns: setColumns, parsedSet, unset });
 
-    return this.runWithTxIfUnbound(tx, executor, async (db) => {
-      const updateRes = await db
-        .updateTable(SandboxInstanceTableName)
-        .set({
-          ...setColumns,
-          status,
-          ...(touchActive ? { last_active_at: new Date() } : {}),
-          operation_id: null,
-          operation_type: null,
-          operation_phase: null,
-          operation_previous_status: null,
-          operation_started_at: null,
-          operation_heartbeat_at: null,
-          operation_failed_at: null,
-          operation_retry_after: null,
-          operation_error: null
-        })
-        .where((eb) => this.buildRecordWhere(eb, recordFilter))
-        .where('status', '=', fromStatus)
-        .where('operation_id', '=', operationId)
-        .executeTakeFirst();
+    return this.runWithTx({
+      tx,
+      executor,
+      fn: async (db) => {
+        const updateRes = await db
+          .updateTable(SandboxInstanceTableName)
+          .set({
+            ...setColumns,
+            status,
+            ...(touchActive ? { last_active_at: new Date() } : {}),
+            operation_id: null,
+            operation_type: null,
+            operation_phase: null,
+            operation_previous_status: null,
+            operation_started_at: null,
+            operation_heartbeat_at: null,
+            operation_failed_at: null,
+            operation_retry_after: null,
+            operation_error: null
+          })
+          .where((eb) => this.buildRecordWhere(eb, recordFilter))
+          .where('status', '=', fromStatus)
+          .where('operation_id', '=', operationId)
+          .executeTakeFirst();
 
-      if (Number(updateRes.numUpdatedRows ?? 0n) === 0) {
-        return null;
+        if (Number(updateRes.numUpdatedRows ?? 0n) === 0) {
+          return null;
+        }
+
+        const updatedRow = await db
+          .selectFrom(SandboxInstanceTableName)
+          .select([...SANDBOX_SELECT_FIELDS])
+          .where((eb) => this.buildRecordWhere(eb, recordFilter))
+          .limit(1)
+          .executeTakeFirst();
+
+        return updatedRow !== undefined ? this.parseRow(this.mapRow(updatedRow)) : null;
       }
-
-      const updatedRow = await db
-        .selectFrom(SandboxInstanceTableName)
-        .select([...SANDBOX_SELECT_COLUMNS])
-        .where((eb) => this.buildRecordWhere(eb, recordFilter))
-        .limit(1)
-        .executeTakeFirst();
-
-      return updatedRow !== undefined ? this.parseRow(this.mapRow(updatedRow)) : null;
     });
   }
 
@@ -1029,36 +931,41 @@ export class OceanBaseSandboxInstanceRepository
     const executor = this.db(tx);
     const workspaceWhere = buildWorkspaceClaimWhere(expectedWorkspaceClaimName);
 
-    return this.runWithTxIfUnbound(tx, executor, async (db) => {
-      let updateQuery = db
-        .updateTable(SandboxInstanceTableName)
-        .set({ last_active_at: new Date() })
-        .where('provider', '=', SANDBOX_PROVIDER)
-        .where('sandbox_id', '=', sandboxId)
-        .where('source_type', '=', sourceType)
-        .where('source_id', '=', sourceId)
-        .where('user_id', '=', userId)
-        .where('status', '=', SandboxInstanceStatusEnum.running)
-        .where('operation_id', 'is', null);
+    return this.runWithTx({
+      tx,
+      executor,
+      fn: async (db) => {
+        let updateQuery = db
+          .updateTable(SandboxInstanceTableName)
+          .set({ last_active_at: new Date() })
+          .where('provider', '=', SANDBOX_PROVIDER)
+          .where('sandbox_id', '=', sandboxId)
+          .where('source_type', '=', sourceType)
+          .where('source_id', '=', sourceId)
+          .where('user_id_hash', '=', hashUserId(userId))
+          .where('user_id', '=', userId)
+          .where('status', '=', SandboxInstanceStatusEnum.running)
+          .where('operation_id', 'is', null);
 
-      if (workspaceWhere !== undefined) {
-        updateQuery = updateQuery.where(workspaceWhere);
+        if (workspaceWhere !== undefined) {
+          updateQuery = updateQuery.where(workspaceWhere);
+        }
+
+        const updateRes = await updateQuery.executeTakeFirst();
+        if (Number(updateRes.numUpdatedRows ?? 0n) === 0) {
+          return null;
+        }
+
+        const updatedRow = await db
+          .selectFrom(SandboxInstanceTableName)
+          .select([...SANDBOX_SELECT_FIELDS])
+          .where('provider', '=', SANDBOX_PROVIDER)
+          .where('sandbox_id', '=', sandboxId)
+          .limit(1)
+          .executeTakeFirst();
+
+        return updatedRow !== undefined ? this.parseRow(this.mapRow(updatedRow)) : null;
       }
-
-      const updateRes = await updateQuery.executeTakeFirst();
-      if (Number(updateRes.numUpdatedRows ?? 0n) === 0) {
-        return null;
-      }
-
-      const updatedRow = await db
-        .selectFrom(SandboxInstanceTableName)
-        .select([...SANDBOX_SELECT_COLUMNS])
-        .where('provider', '=', SANDBOX_PROVIDER)
-        .where('sandbox_id', '=', sandboxId)
-        .limit(1)
-        .executeTakeFirst();
-
-      return updatedRow !== undefined ? this.parseRow(this.mapRow(updatedRow)) : null;
     });
   }
 
@@ -1076,38 +983,46 @@ export class OceanBaseSandboxInstanceRepository
   }: UpdateRunningSandboxBySandboxIdInput & DbWriteOptions): Promise<SandboxInstanceDTO | null> {
     const executor = this.db(tx);
 
-    return this.runWithTxIfUnbound(tx, executor, async (db) => {
-      const updateRes = await db
-        .updateTable(SandboxInstanceTableName)
-        .set({
-          source_type: sourceType,
-          source_id: sourceId,
-          user_id: userId,
-          ...(teamId !== undefined ? { team_id: teamId } : {}),
-          ...(instanceId !== undefined ? { instance_id: instanceId } : {}),
-          ...(image !== undefined ? { image: JSON.stringify(image.trim()) } : {}),
-          ...(versionId !== undefined ? { version_id: versionId } : {}),
-          ...(touchActive ? { last_active_at: new Date() } : {})
-        })
-        .where('provider', '=', SANDBOX_PROVIDER)
-        .where('sandbox_id', '=', sandboxId)
-        .where('status', '=', SandboxInstanceStatusEnum.running)
-        .where('operation_id', 'is', null)
-        .executeTakeFirst();
+    return this.runWithTx({
+      tx,
+      executor,
+      fn: async (db) => {
+        const updateRes = await this.withUniqueConflict(
+          () =>
+            db
+              .updateTable(SandboxInstanceTableName)
+              .set({
+                source_type: sourceType,
+                source_id: sourceId,
+                user_id: userId,
+                ...(teamId !== undefined ? { team_id: teamId } : {}),
+                ...(instanceId !== undefined ? { instance_id: instanceId } : {}),
+                ...(image !== undefined ? { image: JSON.stringify(image.trim()) } : {}),
+                ...(versionId !== undefined ? { version_id: versionId } : {}),
+                ...(touchActive ? { last_active_at: new Date() } : {})
+              })
+              .where('provider', '=', SANDBOX_PROVIDER)
+              .where('sandbox_id', '=', sandboxId)
+              .where('status', '=', SandboxInstanceStatusEnum.running)
+              .where('operation_id', 'is', null)
+              .executeTakeFirst(),
+          { table: SandboxInstanceTableName }
+        );
 
-      if (Number(updateRes.numUpdatedRows ?? 0n) === 0) {
-        return null;
+        if (Number(updateRes.numUpdatedRows ?? 0n) === 0) {
+          return null;
+        }
+
+        const updatedRow = await db
+          .selectFrom(SandboxInstanceTableName)
+          .select([...SANDBOX_SELECT_FIELDS])
+          .where('provider', '=', SANDBOX_PROVIDER)
+          .where('sandbox_id', '=', sandboxId)
+          .limit(1)
+          .executeTakeFirst();
+
+        return updatedRow !== undefined ? this.parseRow(this.mapRow(updatedRow)) : null;
       }
-
-      const updatedRow = await db
-        .selectFrom(SandboxInstanceTableName)
-        .select([...SANDBOX_SELECT_COLUMNS])
-        .where('provider', '=', SANDBOX_PROVIDER)
-        .where('sandbox_id', '=', sandboxId)
-        .limit(1)
-        .executeTakeFirst();
-
-      return updatedRow !== undefined ? this.parseRow(this.mapRow(updatedRow)) : null;
     });
   }
 
@@ -1140,7 +1055,7 @@ export class OceanBaseSandboxInstanceRepository
     const executor = this.readDb({ tx, useReadReplica });
     let query = executor
       .selectFrom(SandboxInstanceTableName)
-      .select([...SANDBOX_SELECT_COLUMNS])
+      .select([...SANDBOX_SELECT_FIELDS])
       .where('provider', '=', SANDBOX_PROVIDER)
       .where('sandbox_id', '=', sandboxId);
 
@@ -1168,7 +1083,7 @@ export class OceanBaseSandboxInstanceRepository
     const executor = this.readDb({ tx, useReadReplica });
     let query = executor
       .selectFrom(SandboxInstanceTableName)
-      .select([...SANDBOX_SELECT_COLUMNS])
+      .select([...SANDBOX_SELECT_FIELDS])
       .where('provider', '=', SANDBOX_PROVIDER)
       .where('sandbox_id', '=', sandboxId)
       .where('source_type', '=', sourceType)
@@ -1215,9 +1130,10 @@ export class OceanBaseSandboxInstanceRepository
     const executor = this.readDb({ tx, useReadReplica });
     let query = executor
       .selectFrom(SandboxInstanceTableName)
-      .select([...SANDBOX_SELECT_COLUMNS])
+      .select([...SANDBOX_SELECT_FIELDS])
       .where('source_type', '=', sourceType)
       .where('source_id', '=', sourceId)
+      .where('user_id_hash', '=', hashUserId(userId))
       .where('user_id', '=', userId);
 
     if (status !== undefined) {
@@ -1248,17 +1164,15 @@ export class OceanBaseSandboxInstanceRepository
       throw new Error(`Unsupported sandbox source type: ${exhaustiveCheck}`);
     }
 
-    let query = executor
+    const rows = await executor
       .selectFrom(SandboxInstanceTableName)
-      .select([...SANDBOX_SELECT_COLUMNS])
+      .select([...SANDBOX_SELECT_FIELDS])
       .where('source_type', '=', sourceType)
-      .where('source_id', '=', sourceId);
-
-    if (userId) {
-      query = query.where('user_id', '=', userId);
-    }
-
-    const rows = await query.execute();
+      .where('source_id', '=', sourceId)
+      .$if(Boolean(userId), (qb) =>
+        qb.where('user_id_hash', '=', hashUserId(userId!)).where('user_id', '=', userId!)
+      )
+      .execute();
     return this.parseList(rows.map((row) => this.mapRow(row)));
   }
 
@@ -1280,6 +1194,7 @@ export class OceanBaseSandboxInstanceRepository
           eb.and([
             eb('source_type', '=', source.sourceType),
             eb('source_id', '=', source.sourceId),
+            eb('user_id_hash', '=', hashUserId(source.userId)),
             eb('user_id', '=', source.userId)
           ]),
           eb.and([eb('provider', '=', SANDBOX_PROVIDER), eb('sandbox_id', '=', sandboxId)])
@@ -1300,7 +1215,7 @@ export class OceanBaseSandboxInstanceRepository
     const validBefore = PersistedDateSchema.parse(inactiveBefore);
     const rows = await executor
       .selectFrom(SandboxInstanceTableName)
-      .select([...SANDBOX_SELECT_COLUMNS])
+      .select([...SANDBOX_SELECT_FIELDS])
       .where('status', '=', SandboxInstanceStatusEnum.running)
       .where('last_active_at', '<', validBefore)
       .where('operation_id', 'is', null)
@@ -1455,7 +1370,7 @@ export class OceanBaseSandboxInstanceRepository
 
     const rows = await executor
       .selectFrom(SandboxInstanceTableName)
-      .select([...SANDBOX_SELECT_COLUMNS])
+      .select([...SANDBOX_SELECT_FIELDS])
       .where('status', 'in', [...statuses])
       .where((eb) =>
         eb.or([
@@ -1568,7 +1483,7 @@ export class OceanBaseSandboxInstanceRepository
         .execute();
 
       for (const row of rows) {
-        const storage = parseJsonColumn(row.storage_json);
+        const storage = parseOceanBaseJsonColumn(row.storage_json);
         for (const claimName of extractSandboxVolumeClaimNamesFromDoc({ storage })) {
           if (targetSet.has(claimName)) {
             matched.add(claimName);
@@ -1589,11 +1504,11 @@ export class OceanBaseSandboxInstanceRepository
     const uniqueSkillIds = dedupeNonEmptyStrings(skillIds);
     if (uniqueSkillIds.length === 0) return [];
 
-    const rows: Array<Omit<SandboxInstanceOceanBaseRow, 'workspace_claim_name'>> = [];
+    const rows: SandboxSelectRow[] = [];
     for (const chunk of this.chunkBatch(uniqueSkillIds)) {
       const batchRows = await executor
         .selectFrom(SandboxInstanceTableName)
-        .select([...SANDBOX_SELECT_COLUMNS])
+        .select([...SANDBOX_SELECT_FIELDS])
         .where('source_type', '=', ChatSourceTypeEnum.skillEdit)
         .where('source_id', 'in', chunk)
         .execute();
@@ -1824,7 +1739,7 @@ export class OceanBaseSandboxInstanceRepository
 
     const trimmedKeyword = keyword?.trim().slice(0, MAX_OPS_EVENT_KEYWORD_LENGTH);
     const likePattern = trimmedKeyword
-      ? `%${escapeSqlLikePattern(trimmedKeyword.toLowerCase())}%`
+      ? `%${escapeOceanBaseLikePattern(trimmedKeyword.toLowerCase())}%`
       : undefined;
     const normalizedMatchedUserIds = matchedUserIds ? dedupeNonEmptyStrings(matchedUserIds) : [];
 
@@ -1856,7 +1771,12 @@ export class OceanBaseSandboxInstanceRepository
           );
         }
         if (normalizedMatchedUserIds.length > 0) {
-          branches.push(eb('user_id', 'in', normalizedMatchedUserIds));
+          branches.push(
+            eb.and([
+              eb('user_id_hash', 'in', normalizedMatchedUserIds.map(hashUserId)),
+              eb('user_id', 'in', normalizedMatchedUserIds)
+            ])
+          );
         }
         conditions.push(eb.or(branches));
       }
@@ -1892,7 +1812,7 @@ export class OceanBaseSandboxInstanceRepository
       runSecond: () =>
         executor
           .selectFrom(SandboxInstanceTableName)
-          .select([...SANDBOX_SELECT_COLUMNS])
+          .select([...SANDBOX_SELECT_FIELDS])
           .where(buildOpsWhere)
           .orderBy('last_active_at', 'desc')
           .orderBy('_id', 'desc')

@@ -1,4 +1,5 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { CompiledQuery, sql } from 'kysely';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Model } from 'mongoose';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
@@ -21,7 +22,11 @@ import { getSandboxImageStoredForms } from '@fastgpt/global/core/ai/sandbox/imag
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { PaginationPageSizeLimit } from '@fastgpt/global/openapi/api';
 import { injectRepo } from '../../../../db/container';
-import { DbTransactionConflictError } from '../../../../db/errors';
+import {
+  DbConfigurationError,
+  DbTransactionConflictError,
+  DbUniqueConflictError
+} from '../../../../db/errors';
 import { inspectMongoIndexes } from '../../../../db/mongo/indexSync';
 import { DEFAULT_MONGO_INSERT_CHUNK_SIZE } from '../../../../db/mongo/query';
 import { getOceanBaseExecutor } from '../../../../db/oceanbase/base';
@@ -32,7 +37,7 @@ import {
   sandboxInstanceMongoCollection,
   type SandboxInstanceMongoDoc
 } from '../../../../db/repos/sandboxInstance/mongo/schema';
-import { assertSandboxLifecycleInvariant } from '../../../../db/repos/sandboxInstance/oceanbase/repo';
+import { assertSandboxLifecycleInvariant } from '../../../../db/repos/_shared/sandboxInstance';
 import {
   SANDBOX_INSTANCE_OCEANBASE_DDL,
   SandboxInstanceTableName,
@@ -76,12 +81,15 @@ describe('SandboxInstanceRepository OceanBase DDL, L0 SQL & dialect registration
     expect(SANDBOX_INSTANCE_OCEANBASE_DDL).toContain('`_id` VARCHAR(24) NOT NULL');
     expect(SANDBOX_INSTANCE_OCEANBASE_DDL).toContain('`sandbox_id` VARCHAR(191) NOT NULL');
     expect(SANDBOX_INSTANCE_OCEANBASE_DDL).toContain('`source_id` VARCHAR(191) NOT NULL');
-    expect(SANDBOX_INSTANCE_OCEANBASE_DDL).toContain('`user_id` VARCHAR(191) NOT NULL');
+    expect(SANDBOX_INSTANCE_OCEANBASE_DDL).toContain('`user_id` VARCHAR(1024) NOT NULL');
+    expect(SANDBOX_INSTANCE_OCEANBASE_DDL).toContain(
+      '`user_id_hash` CHAR(64) GENERATED ALWAYS AS (SHA2(`user_id`, 256)) STORED'
+    );
     expect(SANDBOX_INSTANCE_OCEANBASE_DDL).toContain(
       'UNIQUE KEY `fg_sb_v3_provider_sandbox` (`provider`, `sandbox_id`)'
     );
     expect(SANDBOX_INSTANCE_OCEANBASE_DDL).toContain(
-      'UNIQUE KEY `fg_sb_v3_source_unique` (`source_type`, `source_id`, `user_id`)'
+      'UNIQUE KEY `fg_sb_v3_source_unique` (`source_type`, `source_id`, `user_id_hash`)'
     );
     expect(SANDBOX_INSTANCE_OCEANBASE_DDL).toContain(
       'KEY `fg_sb_v3_ws_claim` (`workspace_claim_name`)'
@@ -166,6 +174,89 @@ describe('SandboxInstanceRepository OceanBase DDL, L0 SQL & dialect registration
         operationType: SandboxOperationTypeEnum.stop
       })
     ).toThrow('Stable status running must not keep an operation');
+  });
+
+  it('decodes CAST(image AS CHAR) once for literal JSON strings, objects, and numeric scalars without double JSON.parse', async () => {
+    const id = createEntityId();
+    const now = new Date('2026-06-01T00:00:00.000Z');
+    const makeRow = (image: string | null) => ({
+      _id: id,
+      provider: SANDBOX_PROVIDER,
+      instance_id: null,
+      sandbox_id: 'sb-image-decode',
+      source_type: ChatSourceTypeEnum.app,
+      source_id: 'app-1',
+      user_id: 'user-1',
+      status: SandboxInstanceStatusEnum.running,
+      last_active_at: now,
+      created_at: now,
+      limit_json: null,
+      storage_json: null,
+      team_id: 'team-1',
+      image,
+      version_id: null,
+      operation_id: null,
+      operation_type: null,
+      operation_phase: null,
+      operation_previous_status: null,
+      operation_started_at: null,
+      operation_heartbeat_at: null,
+      operation_failed_at: null,
+      operation_retry_after: null,
+      operation_error: null
+    });
+
+    const responses = [
+      JSON.stringify('123'),
+      JSON.stringify({ repository: 'reg/img', tag: 'v3' }),
+      '123',
+      null
+    ];
+    let idx = 0;
+    const { db, queries } = createMockOceanBaseKysely(() => ({
+      rows: [makeRow(responses[idx++] ?? null)]
+    }));
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => db
+    });
+
+    const repo = injectRepo(SandboxInstanceRepoToken);
+    expect((await repo.findBySandboxId({ sandboxId: 'sb-image-decode' }))?.image).toBe('123');
+    expect((await repo.findBySandboxId({ sandboxId: 'sb-image-decode' }))?.image).toBe(
+      'reg/img:v3'
+    );
+    expect((await repo.findBySandboxId({ sandboxId: 'sb-image-decode' }))?.image).toBeUndefined();
+    expect((await repo.findBySandboxId({ sandboxId: 'sb-image-decode' }))?.image).toBeUndefined();
+    expect(queries[0]?.sql).toContain('CAST(image AS CHAR)');
+  });
+
+  it('fails closed before issuing UPDATE or SELECT when OceanBase transactionRunner is missing', async () => {
+    const { db, queries } = createMockOceanBaseKysely(() => ({ rows: [] }));
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => db
+    });
+
+    const repo = injectRepo(SandboxInstanceRepoToken);
+    await expect(
+      repo.touchRunning({
+        sandboxId: 'sb-no-tx',
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: 'app-1',
+        userId: 'user-1'
+      })
+    ).rejects.toThrow(DbConfigurationError);
+    await expect(
+      repo.claimOperation({
+        resource: { sandboxId: 'sb-no-tx' },
+        status: SandboxInstanceStatusEnum.stopping,
+        type: SandboxOperationTypeEnum.stop
+      })
+    ).rejects.toThrow(DbConfigurationError);
+    expect(queries).toHaveLength(0);
   });
 
   it('registers both mongo and oceanbase backends when oceanBaseTables and oceanBaseDdls are configured', () => {
@@ -1711,6 +1802,262 @@ describe.each(backends)('SandboxInstanceRepository contract ($name)', (backend) 
     );
     expect(teamAggExplain.hasCollscan).toBe(false);
     expect(teamAggExplain.usesIndex('teamId_1_status_1')).toBe(true);
+  });
+
+  it('maps unique conflict on updateRunningBySandboxId without mutating either running instance', async () => {
+    const first = await seedRunning({ teamId: 'team-conflict-1' });
+    const second = await seedRunning({ teamId: 'team-conflict-1' });
+
+    await expect(
+      repo.updateRunningBySandboxId({
+        sandboxId: second.sandboxId,
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: first.sourceId,
+        userId: first.userId,
+        teamId: 'team-conflict-updated'
+      })
+    ).rejects.toBeInstanceOf(DbUniqueConflictError);
+
+    const reloadedFirst = await repo.findBySandboxId({ sandboxId: first.sandboxId });
+    const reloadedSecond = await repo.findBySandboxId({ sandboxId: second.sandboxId });
+    expect(reloadedFirst?.sourceId).toBe(first.sourceId);
+    expect(reloadedFirst?.teamId).toBe('team-conflict-1');
+    expect(reloadedSecond?.sourceId).toBe(second.sourceId);
+    expect(reloadedSecond?.teamId).toBe('team-conflict-1');
+  });
+
+  it('preserves 192/1024-char userIds, distinguishes same 191-char prefix users, and round-trips literal JSON string images', async () => {
+    const sharedPrefix = 'u'.repeat(191);
+    const user192A = `${sharedPrefix}A`;
+    const user192B = `${sharedPrefix}B`;
+    const user1024 = `${sharedPrefix}${'z'.repeat(1024 - 191)}`;
+    const sourceId = `src-long-${createEntityId()}`;
+
+    const createdA = await repo.createProvisioning({
+      data: {
+        sandboxId: `sb-u192a-${createEntityId()}`,
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId,
+        userId: user192A,
+        teamId: 'team-long-user',
+        image: '123'
+      }
+    });
+    const createdB = await repo.createProvisioning({
+      data: {
+        sandboxId: `sb-u192b-${createEntityId()}`,
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId,
+        userId: user192B,
+        teamId: 'team-long-user',
+        image: '{"repository":"literal"}'
+      }
+    });
+    const created1024 = await repo.createProvisioning({
+      data: {
+        sandboxId: `sb-u1024-${createEntityId()}`,
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId,
+        userId: user1024,
+        teamId: 'team-long-user',
+        image: 'true'
+      }
+    });
+    expect(createdA.created).toBe(true);
+    expect(createdB.created).toBe(true);
+    expect(created1024.created).toBe(true);
+
+    const foundA = await repo.findBySource({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId,
+      userId: user192A
+    });
+    const foundB = await repo.findBySource({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId,
+      userId: user192B
+    });
+    const found1024 = await repo.findBySource({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId,
+      userId: user1024
+    });
+    expect(foundA?.userId).toBe(user192A);
+    expect(foundA?.image).toBe('123');
+    expect(foundB?.userId).toBe(user192B);
+    expect(foundB?.image).toBe('{"repository":"literal"}');
+    expect(found1024?.userId).toBe(user1024);
+    expect(found1024?.image).toBe('true');
+
+    // 验证相同 191 前缀不同 userId 在重复创建时仍各自独立，而完全相同 1024 字符 userId 命中唯一键
+    const dup1024 = await repo.createProvisioning({
+      data: {
+        sandboxId: `sb-u1024-dup-${createEntityId()}`,
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId,
+        userId: user1024,
+        teamId: 'team-long-user'
+      }
+    });
+    expect(dup1024.created).toBe(false);
+    expect(dup1024.instance?._id).toBe(created1024.instance?._id);
+
+    expect(
+      await repo.existsBySandboxIdOrSource({
+        sandboxId: 'missing-sb',
+        source: { sourceType: ChatSourceTypeEnum.app, sourceId, userId: user192A }
+      })
+    ).toBe(true);
+    expect(
+      await repo.findManyBySource({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId,
+        userId: user192B
+      })
+    ).toHaveLength(1);
+    const opsMatched = await repo.findOpsInstancesPage({
+      matchedUserIds: [user1024],
+      staleErrorPolicy: TEST_STALE_POLICY,
+      offset: 0,
+      pageSize: 10,
+      now: new Date('2026-06-01T00:00:00.000Z')
+    });
+    expect(opsMatched.list.map((item) => item.userId)).toEqual([user1024]);
+
+    // 原始对象形态 image 往返一致
+    const objSandbox = await seedRunning({
+      teamId: 'team-long-user',
+      image: { repository: 'reg/obj', tag: 'v9' }
+    });
+    expect((await repo.findBySandboxId({ sandboxId: objSandbox.sandboxId }))?.image).toBe(
+      'reg/obj:v9'
+    );
+  });
+
+  it('uses declared OceanBase indexes on core SeekDB queries without TABLE FULL SCAN', async () => {
+    if (backend.dialect !== 'oceanbase') return;
+    const obDb = getObExecutor();
+    const now = new Date('2026-06-01T00:00:00.000Z');
+    const target = await seedRunning({
+      teamId: 'team-ob-explain',
+      status: SandboxInstanceStatusEnum.stopped,
+      lastActiveAt: new Date('2026-05-01T00:00:00.000Z'),
+      storage: {
+        volumes: [{ name: 'workspace', claimName: 'claim-ob-explain-1', mountPath: '/workspace' }]
+      }
+    });
+    await seedRunning({
+      teamId: 'team-ob-explain',
+      status: SandboxInstanceStatusEnum.stopping,
+      lastActiveAt: new Date('2026-05-01T00:00:00.000Z'),
+      operation: {
+        id: 'op-stale-explain',
+        type: SandboxOperationTypeEnum.stop,
+        phase: 'claimed',
+        previousStatus: SandboxInstanceStatusEnum.running,
+        startedAt: new Date('2026-05-01T00:00:00.000Z'),
+        heartbeatAt: new Date('2026-05-01T00:00:00.000Z')
+      }
+    });
+    const noiseRows = Array.from({ length: 120 }, (_, i) =>
+      toObRow({
+        provider: SANDBOX_PROVIDER,
+        sandboxId: `sb-noise-${i}-${createEntityId()}`,
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: `src-noise-${i}`,
+        userId: `user-noise-${i}`,
+        teamId: `team-noise-${i % 10}`,
+        status:
+          i % 2 === 0 ? SandboxInstanceStatusEnum.archived : SandboxInstanceStatusEnum.running,
+        lastActiveAt: new Date(Date.UTC(2026, 4, 2, 0, 0, i % 60)),
+        createdAt: now
+      })
+    );
+    await obDb.insertInto(SandboxInstanceTableName).values(noiseRows).execute();
+    await sql.raw(`ANALYZE TABLE \`${SandboxInstanceTableName}\``).execute(obDb);
+
+    const captureAndExplain = async (run: () => Promise<unknown>) => {
+      const executor = obDb.getExecutor();
+      const spy = vi.spyOn(executor, 'executeQuery');
+      const captured: CompiledQuery[] = [];
+      try {
+        await run();
+        for (const call of spy.mock.calls) {
+          if (call[0] !== undefined) {
+            captured.push(call[0]);
+          }
+        }
+      } finally {
+        spy.mockRestore();
+      }
+      const plans: string[] = [];
+      for (const q of captured) {
+        if (!q.sql.trimStart().toLowerCase().startsWith('select')) continue;
+        const explainRes = await obDb.executeQuery<Record<string, unknown>>(
+          CompiledQuery.raw(`EXPLAIN ${q.sql}`, [...q.parameters])
+        );
+        plans.push(JSON.stringify(explainRes.rows));
+      }
+      return plans;
+    };
+
+    const bySandboxPlans = await captureAndExplain(() =>
+      repo.findBySandboxId({ sandboxId: target.sandboxId })
+    );
+    expect(bySandboxPlans.some((p) => p.includes('fg_sb_v3_provider_sandbox'))).toBe(true);
+    expect(bySandboxPlans.every((p) => !p.includes('TABLE FULL SCAN'))).toBe(true);
+
+    const bySourcePlans = await captureAndExplain(() =>
+      repo.findBySource({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: target.sourceId,
+        userId: target.userId
+      })
+    );
+    expect(bySourcePlans.some((p) => p.includes('fg_sb_v3_source_unique'))).toBe(true);
+    expect(bySourcePlans.every((p) => !p.includes('TABLE FULL SCAN'))).toBe(true);
+
+    const archivePlans = await captureAndExplain(() =>
+      repo.findArchiveCandidates({
+        statuses: ['stopped'],
+        inactiveBefore: now,
+        limit: 10
+      })
+    );
+    expect(archivePlans.some((p) => p.includes('fg_sb_v3_status_active'))).toBe(true);
+    expect(archivePlans.every((p) => !p.includes('TABLE FULL SCAN'))).toBe(true);
+
+    const stalePlans = await captureAndExplain(() =>
+      repo.findStaleOperations({
+        statuses: [SandboxInstanceStatusEnum.stopping],
+        heartbeatBefore: now,
+        now
+      })
+    );
+    // 与 Mongo 计划断言对称：OR 分支下 SeekDB CBO 会在同前导列 status 的两个二级索引之间择优，均避免全表扫描。
+    expect(
+      stalePlans.some(
+        (p) => p.includes('fg_sb_v3_status_op_hb') || p.includes('fg_sb_v3_status_active')
+      )
+    ).toBe(true);
+    expect(stalePlans.every((p) => !p.includes('TABLE FULL SCAN'))).toBe(true);
+
+    const opsPagePlans = await captureAndExplain(() =>
+      repo.findOpsInstancesPage({
+        staleErrorPolicy: TEST_STALE_POLICY,
+        offset: 0,
+        pageSize: 10,
+        now
+      })
+    );
+    // 无筛选总览分页含两条 SQL：无 WHERE 的 COUNT(*) 与反向有序索引扫（SeekDB 对无过滤范围的索引序读输出 `fg_sb_v3_last_active,Reverse` + `limit(10)`，无 SORT 且非主表全扫）。
+    const opsListPlan = opsPagePlans.find((p) =>
+      p.includes('agent_sandbox_instances_v3(fg_sb_v3_last_active,Reverse)')
+    );
+    expect(opsListPlan).toBeDefined();
+    expect(opsListPlan).toContain('limit(10)');
+    expect(opsListPlan).not.toMatch(/\|SORT\s*\|/);
+    expect(opsListPlan).not.toMatch(/TABLE FULL SCAN\s*\|\s*agent_sandbox_instances_v3\s*\|/);
   });
 
   it('degrades unknown persisted enums on read, preserves truthy previousStatus, and fails closed on single-field mutations in claimOperation and archive candidate scan', async () => {

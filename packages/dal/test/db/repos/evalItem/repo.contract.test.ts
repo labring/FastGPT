@@ -1,10 +1,14 @@
 import { Schema, Types, type Model } from 'mongoose';
-import { sql } from 'kysely';
+import { CompiledQuery, sql, type Kysely } from 'kysely';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { EvaluationStatusEnum } from '@fastgpt/global/core/app/evaluation/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DbRecordCorruptedError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
+import {
+  DbConfigurationError,
+  DbRecordCorruptedError,
+  DbUniqueConflictError
+} from '@fastgpt/dal/db/errors';
 import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
 import { getOceanBaseExecutor } from '@fastgpt/dal/db/oceanbase/base';
 import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
@@ -17,8 +21,15 @@ import {
   inspectMongoExplainResult,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
-import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
+import {
+  createManagedDbSession,
+  resolveTransactionDialect,
+  runInTransaction,
+  unwrapNativeDbSession
+} from '@fastgpt/dal/db/transaction';
 import { EvalItemRepoToken } from '@fastgpt/dal/db/repos/evalItem/repo';
+import { EvaluationRepoToken } from '@fastgpt/dal/db/repos/evaluation/repo';
+import { UsageTaskRepoToken } from '@fastgpt/dal/db/repos/usageTask/repo';
 import {
   CreateEvalItemWriteSchema,
   DEFAULT_EVAL_ITEM_RETRY,
@@ -46,6 +57,10 @@ describe('EvalItemRepository OceanBase DDL, L0 SQL & dialect registration', () =
     expect(EVAL_ITEM_OCEANBASE_DDL).toContain('`_id` VARCHAR(24) NOT NULL');
     expect(EVAL_ITEM_OCEANBASE_DDL).toContain('`question` MEDIUMTEXT NOT NULL');
     expect(EVAL_ITEM_OCEANBASE_DDL).toContain('`claim_expired_at` DATETIME(3) NULL');
+    expect(EVAL_ITEM_OCEANBASE_DDL).toContain('`sort_priority` TINYINT GENERATED ALWAYS AS');
+    expect(EVAL_ITEM_OCEANBASE_DDL).toContain(
+      'KEY `fg_eval_item_eval_sort_id` (`eval_id`, `sort_priority`, `_id`)'
+    );
     expect(EVAL_ITEM_OCEANBASE_DDL).toContain(
       'KEY `fg_eval_items_eval_status_id` (`eval_id`, `status`, `_id`)'
     );
@@ -128,6 +143,23 @@ describe('EvalItemRepository OceanBase DDL, L0 SQL & dialect registration', () =
       }
     ]);
     expect(await repo.getCompletedAverageScore({ evalId })).toBe(0.85);
+  });
+
+  it('rejects mixing EvalItem (dual-engine) with UsageTask (mongo-only) in hybrid mode', () => {
+    const mockOb = createMockOceanBaseKysely(() => ({ rows: [] }));
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => mockOb.db,
+      fallbackMongo: {
+        mainWriteUrl: 'mongodb://127.0.0.1:27017/fastgpt'
+      }
+    });
+
+    expect(resolveTransactionDialect([EvalItemRepoToken, EvaluationRepoToken])).toBe('oceanbase');
+    expect(() => resolveTransactionDialect([EvalItemRepoToken, UsageTaskRepoToken])).toThrow(
+      DbConfigurationError
+    );
   });
 
   it('registers both mongo and oceanbase backends when oceanBaseTables and oceanBaseDdls are configured', () => {
@@ -1321,6 +1353,194 @@ describe('EvalItemRepository dual-engine live contract (MongoDB + optional Ocean
         expect((await repo.findById({ id: legacyNullStatusId }))?.status).toBe(
           EvaluationStatusEnum.queuing
         );
+      });
+
+      it('orders cross-page ties via sort_priority (matching Mongo $ifNull semantics) and uses indexed SeekDB plans', async () => {
+        const evalId = createEntityId();
+        const mkId = (suffix: string) => `000000000000000000000${suffix}`;
+        const ids = {
+          err1: mkId('a01'),
+          err2: mkId('a02'),
+          eval1: mkId('b01'),
+          eval2: mkId('b02'),
+          emptyErrQueue: mkId('c01'),
+          queue2: mkId('c02'),
+          done1: mkId('d01'),
+          done2: mkId('d02'),
+          other1: mkId('e01')
+        };
+
+        await insertRawCompatRow({
+          _id: ids.err2,
+          evalId,
+          question: 'Q',
+          expectedResponse: 'A',
+          status: EvaluationStatusEnum.completed,
+          errorMessage: 'boom-2'
+        });
+        await insertRawCompatRow({
+          _id: ids.err1,
+          evalId,
+          question: 'Q',
+          expectedResponse: 'A',
+          status: EvaluationStatusEnum.queuing,
+          errorMessage: 'boom-1'
+        });
+        await insertRawCompatRow({
+          _id: ids.eval2,
+          evalId,
+          question: 'Q',
+          expectedResponse: 'A',
+          status: EvaluationStatusEnum.evaluating
+        });
+        await insertRawCompatRow({
+          _id: ids.eval1,
+          evalId,
+          question: 'Q',
+          expectedResponse: 'A',
+          status: EvaluationStatusEnum.evaluating
+        });
+        await insertRawCompatRow({
+          _id: ids.emptyErrQueue,
+          evalId,
+          question: 'Q',
+          expectedResponse: 'A',
+          status: EvaluationStatusEnum.queuing,
+          errorMessage: ''
+        });
+        await insertRawCompatRow({
+          _id: ids.queue2,
+          evalId,
+          question: 'Q',
+          expectedResponse: 'A',
+          status: EvaluationStatusEnum.queuing
+        });
+        await insertRawCompatRow({
+          _id: ids.done2,
+          evalId,
+          question: 'Q',
+          expectedResponse: 'A',
+          status: EvaluationStatusEnum.completed
+        });
+        await insertRawCompatRow({
+          _id: ids.done1,
+          evalId,
+          question: 'Q',
+          expectedResponse: 'A',
+          status: EvaluationStatusEnum.completed
+        });
+        await insertRawCompatRow({
+          _id: ids.other1,
+          evalId,
+          question: 'Q',
+          expectedResponse: 'A',
+          status: 99
+        });
+
+        const expectedOrder = [
+          ids.err1,
+          ids.err2,
+          ids.emptyErrQueue,
+          ids.eval1,
+          ids.eval2,
+          ids.queue2,
+          ids.done1,
+          ids.done2,
+          ids.other1
+        ];
+        const pagedIds: string[] = [];
+        for (const offset of [0, 3, 6]) {
+          const slice = await repo.findPageByEvalId({ evalId, offset, limit: 3 });
+          expect(slice.total).toBe(expectedOrder.length);
+          pagedIds.push(...slice.list.map((item) => item._id));
+        }
+        expect(pagedIds).toEqual(expectedOrder);
+
+        if (backend.dialect === 'oceanbase') {
+          const obDb = getObExecutor();
+          const noiseRows = Array.from({ length: 120 }, (_, i) => ({
+            _id: createEntityId(),
+            eval_id: createEntityId(),
+            question: `noise-${i}`,
+            expected_response: 'A',
+            status: i % 3,
+            retry: 3
+          }));
+          await obDb.insertInto(EvalItemTableName).values(noiseRows).execute();
+          await sql.raw(`ANALYZE TABLE \`${EvalItemTableName}\``).execute(obDb);
+
+          const captureAndExplain = async (run: () => Promise<unknown>) => {
+            const executor = obDb.getExecutor();
+            const spy = vi.spyOn(executor, 'executeQuery');
+            const captured: CompiledQuery[] = [];
+            try {
+              await run();
+              for (const call of spy.mock.calls) {
+                if (call[0] !== undefined) {
+                  captured.push(call[0]);
+                }
+              }
+            } finally {
+              spy.mockRestore();
+            }
+            const plans: string[] = [];
+            for (const q of captured) {
+              if (!q.sql.trimStart().toLowerCase().startsWith('select')) continue;
+              const explainRes = await obDb.executeQuery<Record<string, unknown>>(
+                CompiledQuery.raw(`EXPLAIN ${q.sql}`, [...q.parameters])
+              );
+              plans.push(JSON.stringify(explainRes.rows));
+            }
+            return plans;
+          };
+
+          const pagePlans = await captureAndExplain(() =>
+            repo.findPageByEvalId({ evalId, offset: 0, limit: 3 })
+          );
+          expect(pagePlans.some((p) => p.includes('fg_eval_item_eval_sort_id'))).toBe(true);
+          expect(pagePlans.every((p) => !p.includes('TABLE FULL SCAN'))).toBe(true);
+
+          const exportPlans = await captureAndExplain(() =>
+            repo.findExportBatchByEvalId({ evalId, limit: 5 })
+          );
+          expect(exportPlans.some((p) => p.includes('fg_eval_items_eval_id'))).toBe(true);
+          expect(exportPlans.every((p) => !p.includes('TABLE FULL SCAN'))).toBe(true);
+
+          const claimCaptured: CompiledQuery[] = [];
+          await runInTransaction(
+            async (tx) => {
+              const txDb = unwrapNativeDbSession<Kysely<EvalItemDatabase>>(tx);
+              expect(txDb).toBeDefined();
+              if (!txDb) return;
+              const txExecutor = txDb.getExecutor();
+              const spy = vi.spyOn(txExecutor, 'executeQuery');
+              try {
+                await repo.claimNextRunnableItem({ evalId, tx });
+                for (const call of spy.mock.calls) {
+                  if (call[0] !== undefined) {
+                    claimCaptured.push(call[0]);
+                  }
+                }
+              } finally {
+                spy.mockRestore();
+              }
+            },
+            { dialect: 'oceanbase' }
+          );
+          const claimPlans: string[] = [];
+          for (const q of claimCaptured) {
+            if (!q.sql.trimStart().toLowerCase().startsWith('select')) continue;
+            const explainSql = q.sql.replace(/\s+for update(?:\s+skip locked)?\s*$/i, '');
+            const explainRes = await obDb.executeQuery<Record<string, unknown>>(
+              CompiledQuery.raw(`EXPLAIN ${explainSql}`, [...q.parameters])
+            );
+            claimPlans.push(JSON.stringify(explainRes.rows));
+          }
+          expect(claimPlans.length).toBeGreaterThan(0);
+          // 候选窗口扫描（首条 SELECT）必须命中 eval_id 前缀二级索引，后续行锁与回读按主键执行。
+          expect(claimPlans[0]).toMatch(/fg_eval_items_eval_id|fg_eval_items_eval_status_id/);
+          expect(claimPlans.every((p) => !p.includes('TABLE FULL SCAN'))).toBe(true);
+        }
       });
     });
   }

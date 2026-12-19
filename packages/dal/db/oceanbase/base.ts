@@ -357,6 +357,12 @@ export const parseOceanBaseTinyIntBoolean = (raw: unknown): unknown => {
   return raw;
 };
 
+/**
+ * 转义 OceanBase `LIKE` 子句中的通配符（配合非反斜杠 `ESCAPE '!'` 使用），
+ * 避免会话开启 `NO_BACKSLASH_ESCAPES` 时反斜杠转义失效或触发 `errno 1210`。
+ */
+export const escapeOceanBaseLikePattern = (value: string): string => value.replace(/[!%_]/g, '!$&');
+
 /** 解析当前上下文对应的 OceanBase Kysely 执行器（携带 `tx` 时优先走事务连接并忽略只读副本）。 */
 export const getOceanBaseExecutor = <TDatabase = Record<string, any>>({
   datasource = 'main',

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { sql, type ExpressionBuilder } from 'kysely';
+import { sql, type ExpressionBuilder, type Selectable } from 'kysely';
 import z from 'zod';
 import {
   createEntityId,
@@ -10,7 +10,7 @@ import {
 } from '@fastgpt/global/common/string/entityId';
 import { EvaluationStatusEnum } from '@fastgpt/global/core/app/evaluation/constants';
 import { DbRecordCorruptedError } from '../../../errors';
-import { OceanBaseRepositoryBase } from '../../../oceanbase/base';
+import { OceanBaseRepositoryBase, parseOceanBaseJsonColumn } from '../../../oceanbase/base';
 import { clampQueryLimit, clampQueryOffset } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
@@ -99,20 +99,6 @@ const EVAL_ITEM_EXPORT_COLUMNS = [
   'error_message'
 ] as const;
 
-const parseJsonColumn = (value: unknown): unknown => {
-  if (value === null || value === undefined) {
-    return undefined;
-  }
-  if (typeof value !== 'string') {
-    return value;
-  }
-  try {
-    return JSON.parse(value);
-  } catch {
-    return value;
-  }
-};
-
 /** EvalItem 仓储的 OceanBase（Kysely + mysql2）策略实现。 */
 export class OceanBaseEvalItemRepository
   extends OceanBaseRepositoryBase<
@@ -130,14 +116,16 @@ export class OceanBaseEvalItemRepository
     });
   }
 
-  private mapRow(row: Omit<EvalItemOceanBaseRow, 'claim_expired_at' | 'claim_token'>) {
+  private mapRow(
+    row: Omit<EvalItemOceanBaseRow, 'claim_expired_at' | 'claim_token' | 'sort_priority'>
+  ) {
     return {
       _id: row._id,
       evalId: row.eval_id,
       question: row.question,
       expectedResponse: row.expected_response,
       history: row.history,
-      globalVariables: parseJsonColumn(row.global_variables),
+      globalVariables: parseOceanBaseJsonColumn(row.global_variables),
       response: row.response,
       responseTime: row.response_time,
       status: row.status,
@@ -159,7 +147,7 @@ export class OceanBaseEvalItemRepository
       question: row.question,
       expectedResponse: row.expected_response,
       response: row.response,
-      globalVariables: parseJsonColumn(row.global_variables),
+      globalVariables: parseOceanBaseJsonColumn(row.global_variables),
       status: row.status,
       errorMessage: row.error_message,
       accuracy: row.accuracy,
@@ -174,7 +162,7 @@ export class OceanBaseEvalItemRepository
       _id: row._id,
       question: row.question,
       expectedResponse: row.expected_response,
-      globalVariables: parseJsonColumn(row.global_variables),
+      globalVariables: parseOceanBaseJsonColumn(row.global_variables),
       response: row.response,
       status: row.status,
       score: row.score,
@@ -202,9 +190,8 @@ export class OceanBaseEvalItemRepository
     items: readonly CreateEvalItemWriteInput[];
     tx?: DbSession;
   }): Promise<number> {
-    const executor = this.db(tx);
     if (items.length === 0) {
-      return 0;
+      return this.insertChunked({ rows: [], tx });
     }
 
     const rowsToInsert = items.map((item) => {
@@ -232,16 +219,10 @@ export class OceanBaseEvalItemRepository
       };
     });
 
-    let totalInserted = 0;
-    for (const chunk of this.chunkBatch(rowsToInsert)) {
-      const result = await this.withUniqueConflict(
-        () => executor.insertInto(EvalItemTableName).values(chunk).executeTakeFirst(),
-        { table: EvalItemTableName }
-      );
-      totalInserted += Number(result?.numInsertedOrUpdatedRows ?? 0n);
-    }
-
-    return totalInserted;
+    return this.insertChunked({
+      rows: rowsToInsert,
+      tx
+    });
   }
 
   async findById({
@@ -336,16 +317,7 @@ export class OceanBaseEvalItemRepository
           .selectFrom(EvalItemTableName)
           .select([...EVAL_ITEM_LIST_COLUMNS])
           .where('eval_id', '=', normalizedEvalId)
-          .orderBy(
-            sql`CASE
-              WHEN error_message IS NOT NULL THEN 0
-              WHEN status = ${EvaluationStatusEnum.evaluating} THEN 1
-              WHEN status = ${EvaluationStatusEnum.queuing} THEN 2
-              WHEN status = ${EvaluationStatusEnum.completed} THEN 3
-              ELSE 4
-            END`,
-            'asc'
-          )
+          .orderBy('sort_priority', 'asc')
           .orderBy('_id', 'asc')
           .limit(safeLimit)
           .offset(safeOffset)
@@ -526,7 +498,7 @@ export class OceanBaseEvalItemRepository
     // 候选窗 + 主键 FOR UPDATE SKIP LOCKED：规避 OceanBase 将 LIMIT 1 下推扫描算子误返空集的缺陷。
     const claimedOrGrace = await this.claimOneWithSkipLocked<
       string,
-      EvalItemOceanBaseRow,
+      Selectable<EvalItemOceanBaseRow>,
       | { status: 'claimed'; item: EvalItemDTO; claimToken: string }
       | { status: 'corrupted'; itemId: EntityId; claimToken: string; errorMessage: string }
       | { status: 'grace' }

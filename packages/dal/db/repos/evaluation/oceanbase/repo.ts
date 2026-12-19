@@ -6,7 +6,7 @@ import {
   toUniqueEntityIds,
   type EntityId
 } from '@fastgpt/global/common/string/entityId';
-import { OceanBaseRepositoryBase } from '../../../oceanbase/base';
+import { escapeOceanBaseLikePattern, OceanBaseRepositoryBase } from '../../../oceanbase/base';
 import { clampQueryLimit, clampQueryOffset } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
@@ -72,8 +72,6 @@ const mapTinyIntToNullableBool = (value: unknown): boolean | null | unknown => {
   if (value === 0) return false;
   return value;
 };
-
-const escapeSqlLikePattern = (value: string): string => value.replace(/[!%_]/g, '!$&');
 
 /** Evaluation 仓储的 OceanBase（Kysely + mysql2）策略实现。 */
 export class OceanBaseEvaluationRepository
@@ -284,7 +282,7 @@ export class OceanBaseEvaluationRepository
     });
     const likePattern =
       searchKey !== undefined && searchKey.length > 0
-        ? `%${escapeSqlLikePattern(searchKey.toLowerCase())}%`
+        ? `%${escapeOceanBaseLikePattern(searchKey.toLowerCase())}%`
         : undefined;
 
     const buildFilter = (

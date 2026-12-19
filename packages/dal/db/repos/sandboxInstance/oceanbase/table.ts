@@ -1,3 +1,5 @@
+import type { Generated } from 'kysely';
+
 export const SandboxInstanceTableName = 'agent_sandbox_instances_v3';
 
 export type SandboxInstanceOceanBaseRow = {
@@ -8,6 +10,7 @@ export type SandboxInstanceOceanBaseRow = {
   source_type: string;
   source_id: string;
   user_id: string;
+  user_id_hash: Generated<string>;
   status: string;
   last_active_at: Date;
   created_at: Date | null;
@@ -36,8 +39,8 @@ export type SandboxInstanceDatabase = {
  * SandboxInstance 表的 OceanBase（MySQL 兼容模式）原生建表 DDL。
  *
  * - 显式声明 `utf8mb4_bin` 保持区分大小写等值语义，托管索引以 `fg_` 命名（<= 63 ASCII 字节）；
- * - `sandbox_id`/`source_id`/`user_id`/`team_id`/`instance_id`/`version_id` 在业务与存量数据中为通用字符串
- *   （含 `workflowbuilder-*`、`edit-debug-*`、`team-default` 等），按实际边界定宽并控制组合唯一索引键长 <= 3072B；
+ * - `user_id` 放宽至 `VARCHAR(1024)` 对齐会话 API `customUid` 上限，配合定长 `user_id_hash` 生成列
+ *   （SHA-256 64 字符）承载组合唯一键 `fg_sb_v3_source_unique` 以满足键长上限并避免截断；
  * - 状态机过渡态四信号按标量 `operation_*` 列展平，支持单条原子 CAS 与超时/心跳扫描；
  * - `workspace_claim_name` 冗余标量列配合 `storage_json` 支撑多卷与单对象历史存储形态 1:1 等价匹配。
  */
@@ -48,7 +51,8 @@ export const SANDBOX_INSTANCE_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`agen
   \`sandbox_id\` VARCHAR(191) NOT NULL,
   \`source_type\` VARCHAR(64) NOT NULL,
   \`source_id\` VARCHAR(191) NOT NULL,
-  \`user_id\` VARCHAR(191) NOT NULL,
+  \`user_id\` VARCHAR(1024) NOT NULL,
+  \`user_id_hash\` CHAR(64) GENERATED ALWAYS AS (SHA2(\`user_id\`, 256)) STORED,
   \`status\` VARCHAR(64) NOT NULL,
   \`last_active_at\` DATETIME(3) NOT NULL,
   \`created_at\` DATETIME(3) NULL,
@@ -69,7 +73,7 @@ export const SANDBOX_INSTANCE_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`agen
   \`operation_error\` TEXT NULL,
   PRIMARY KEY (\`_id\`),
   UNIQUE KEY \`fg_sb_v3_provider_sandbox\` (\`provider\`, \`sandbox_id\`),
-  UNIQUE KEY \`fg_sb_v3_source_unique\` (\`source_type\`, \`source_id\`, \`user_id\`),
+  UNIQUE KEY \`fg_sb_v3_source_unique\` (\`source_type\`, \`source_id\`, \`user_id_hash\`),
   KEY \`fg_sb_v3_team_status\` (\`team_id\`, \`status\`),
   KEY \`fg_sb_v3_status_active\` (\`status\`, \`last_active_at\`),
   KEY \`fg_sb_v3_status_op_hb\` (\`status\`, \`operation_heartbeat_at\`),
