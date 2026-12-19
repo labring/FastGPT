@@ -87,6 +87,10 @@ it('registers one recovery loop and keeps vector cleanup independent', async () 
   });
   const ticks = mocks.setCron.mock.calls.map(([cron]) => cron);
   expect(ticks.some(({ time }) => time === '*/30 * * * *')).toBe(false);
+  const ttlTick = ticks.find(({ time }) => time === '*/5 * * * *');
+  expect(ttlTick).toBeDefined();
+  expect(() => ttlTick!.cb()).not.toThrow();
+  await flushAsyncTasks();
   await Promise.all(ticks.filter(({ time }) => time === '*/10 * * * *').map(({ cb }) => cb()));
   expect(mocks.vector).toHaveBeenCalledOnce();
   expect(mocks.s3).not.toHaveBeenCalled();
