@@ -2,10 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { RuntimeNodeItemType } from '@fastgpt/global/core/workflow/runtime/type';
 import { FlowNodeTypeEnum as Type } from '@fastgpt/global/core/workflow/node/constant';
 import { createWorkflowCheckpointContext } from '@fastgpt/service/core/workflow/checkpoint/context';
-import {
-  DebugCheckpointSchema,
-  ScopeCheckpointSchema
-} from '@fastgpt/global/core/workflow/checkpoint/type';
+import { ScopeCheckpointSchema } from '@fastgpt/global/core/workflow/checkpoint/type';
 import { getScheduleFailure } from '@fastgpt/service/core/workflow/transport/workerRunner';
 import {
   consumeWorkflowBudgetStep,
@@ -197,7 +194,7 @@ it.each(['删除连线', '替换节点类型', '新增选项出口'])(
   }
 );
 
-it('旧签名断点恢复后再次挂起时换用新签名', async () => {
+it.each(['旧签名', '无调度游标'])('遇到%s时提示重新运行，不执行旧卡或重放入口', async (format) => {
   const graph = {
     nodes: [plain('start'), select(), plain('end')],
     edges: [
@@ -207,16 +204,17 @@ it('旧签名断点恢复后再次挂起时换用新签名', async () => {
     ]
   };
   const first = await runGraph(structuredClone(graph));
-  const cursor = first.result.workflowSuspendResult!.scopes.root.dag!.schedule!;
-  // bea89817 的原始签名，避免用待测实现构造历史数据。
-  cursor.graph = '5a332eb6a0ec857c483717195f48578e183f33fa0b8e2758ac877795aaf66d36';
-  const again = await resume(graph, first, '退回');
-  expect(again.result.workflowSuspendResult!.scopes.root.dag!.schedule!.graph).not.toBe(
-    cursor.graph
-  );
-  graph.nodes[1].name = '再次确认';
-  const done = await resume(graph, again, '通过');
-  expect(done.responses.map((r) => r.nodeId)).toEqual(['choice', 'end']);
+  const dag = first.result.workflowSuspendResult!.scopes.root.dag!;
+  if (format === '旧签名') {
+    // bea89817 的原始签名，避免用待测实现构造历史数据。
+    dag.schedule!.graph = '5a332eb6a0ec857c483717195f48578e183f33fa0b8e2758ac877795aaf66d36';
+  } else {
+    delete dag.schedule;
+  }
+  const { result, responses } = await resume(graph, first, '通过');
+  expect(result.scheduleError?.message).toBe('common:api_error.workflow_checkpoint_plan');
+  expect(result.workflowSuspendResult).toBeUndefined();
+  expect(responses).toEqual([]);
 });
 
 it.each(['通过', '退回'])('仅在实际激活可跳过的闭环时拦截 %s', async (value) => {
@@ -280,127 +278,49 @@ it.each([2, 3])('同一出口激活旁路和闭环时先拦截，旁路不抢占
   expect(responses.map((r) => r.nodeId)).toEqual(['start', 'check']);
 });
 
-it('旧版已投递的循环出口留到本轮结束，恢复后汇合恰好一次', async () => {
-  // c370fec0f6 的 Queue 在选择出卡时已发送 edit → join。新断点删去 schedule 无法模拟这个状态。
-  const checkpoint = DebugCheckpointSchema.parse({
-    pendingInterrupts: [
-      {
-        interruptId: 'approval',
-        scopePath: 'root/choice',
-        priority: 1,
-        rootEntryNodeId: 'choice',
-        sourceNodeId: 'choice',
-        prompt: {
-          type: 'userSelect',
-          params: {
-            description: '',
-            userSelectOptions: [
-              { key: 'back', value: '退回' },
-              { key: 'pass', value: '通过' }
-            ]
-          }
-        }
-      }
+it('双人审批退回后同轮重审，发货只读取两人的最终选择', async () => {
+  const approvers = ['A', 'B'];
+  const graph = {
+    nodes: [
+      plain('start'),
+      plain('edit'),
+      ...approvers.map((nodeId) => ({ ...select(), nodeId, name: nodeId })),
+      graphNode({
+        id: 'ship',
+        type: Type.toolParams,
+        inputs: approvers.map((key) => graphReference({ key, from: [key, 'selectResult'] })),
+        outputs: approvers
+      })
     ],
-    scopes: {
-      root: {
-        dag: {
-          pausedNodes: {
-            choice: {
-              entryMode: 'mid_node',
-              consumedIncomingEdges: {
-                'edit|edit-source-right|choice|choice-target-left': 'active'
-              },
-              nodeResponseId: 'editResponse'
-            }
-          },
-          edgeStates: { 'edit|edit-source-right|join|join-target-left': 'active' },
-          nodeOutputs: [
-            { nodeId: 'start', key: 'value', value: 'start' },
-            { nodeId: 'edit', key: 'value', value: 'edit' }
-          ],
-          skipNodeQueue: []
-        }
-      }
-    }
-  });
-  const { result, responses } = await runGraph({
-    nodes: [plain('start'), plain('edit'), select(), plain('join')].map((n) => ({
-      ...n,
-      isEntry: false
-    })),
     edges: [
       link('start', 'edit'),
-      link('edit', 'choice'),
-      link('choice', 'edit', 'back'),
-      link('choice', 'join', 'pass'),
-      link('edit', 'join')
-    ],
-    overrides: {
-      query: [{ text: { content: '通过' } }],
-      checkpointContext: createWorkflowCheckpointContext({ checkpoint })
-    }
-  });
-  expect(result.scheduleError).toBeUndefined();
-  expect(responses.map((r) => r.nodeId)).toEqual(['choice', 'join']);
+      ...approvers.flatMap((id) => [
+        link('edit', id),
+        link(id, 'edit', 'back'),
+        link(id, 'ship', 'pass')
+      ])
+    ]
+  };
+  const first = await runGraph(structuredClone(graph));
+  const partial = await resume(graph, first, '通过');
+  const retry = await resume(graph, partial, '退回');
+  expect(retry.result.workflowSuspendResult?.pendingInterrupts.map((p) => p.sourceNodeId)).toEqual(
+    approvers
+  );
+  const approved = await resume(graph, retry, '通过');
+  const done = await resume(graph, approved, '通过');
+  expect(done.result.scheduleError).toBeUndefined();
+  expect(
+    [partial, retry, approved, done]
+      .flatMap((run) => run.responses)
+      .filter((r) => r.nodeId === 'ship')
+  ).toHaveLength(1);
+  expect(
+    graphValues(done.result.debugResponse.memoryNodes.find((n) => n.nodeId === 'ship')!)
+  ).toEqual({ A: '通过', B: '通过' });
 });
 
-it.each([false, true])(
-  '双人审批退回后同轮重审，发货只读取两人的最终选择，旧断点 %s',
-  async (legacy) => {
-    const approvers = ['A', 'B'];
-    const graph = {
-      nodes: [
-        plain('start'),
-        plain('edit'),
-        ...approvers.map((nodeId) => ({ ...select(), nodeId, name: nodeId })),
-        graphNode({
-          id: 'ship',
-          type: Type.toolParams,
-          inputs: approvers.map((key) => graphReference({ key, from: [key, 'selectResult'] })),
-          outputs: approvers
-        })
-      ],
-      edges: [
-        link('start', 'edit'),
-        ...approvers.flatMap((id) => [
-          link('edit', id),
-          link(id, 'edit', 'back'),
-          link(id, 'ship', 'pass')
-        ])
-      ]
-    };
-    const first = await runGraph(structuredClone(graph));
-    const partial = await resume(graph, first, '通过');
-    if (legacy) {
-      // c370fec0f6 在 A 通过、B 待答时已向外投递 A 的出口，并挂起 edit 的跳过传播。
-      const dag = partial.result.workflowSuspendResult!.scopes.root.dag!;
-      delete dag.schedule;
-      dag.edgeStates = {
-        'A|A-source-back|edit|edit-target-left': 'skipped',
-        'A|A-source-pass|ship|ship-target-left': 'active'
-      };
-      dag.skipNodeQueue = [{ id: 'edit', skippedNodeIdList: ['A'] }];
-    }
-    const retry = await resume(graph, partial, '退回');
-    expect(
-      retry.result.workflowSuspendResult?.pendingInterrupts.map((p) => p.sourceNodeId)
-    ).toEqual(approvers);
-    const approved = await resume(graph, retry, '通过');
-    const done = await resume(graph, approved, '通过');
-    expect(done.result.scheduleError).toBeUndefined();
-    expect(
-      [partial, retry, approved, done]
-        .flatMap((run) => run.responses)
-        .filter((r) => r.nodeId === 'ship')
-    ).toHaveLength(1);
-    expect(
-      graphValues(done.result.debugResponse.memoryNodes.find((n) => n.nodeId === 'ship')!)
-    ).toEqual({ A: '通过', B: '通过' });
-  }
-);
-
-it('旧断点和直接单步调试可以从循环中段进入，不重跑已消费的入口', async () => {
+it('直接单步调试可以从循环中段进入，旧调试断点不能当作新入口', async () => {
   const graph = {
     nodes: [plain('start'), plain('edit'), select(), plain('end')],
     edges: [
@@ -410,12 +330,6 @@ it('旧断点和直接单步调试可以从循环中段进入，不重跑已消�
       link('choice', 'end', 'pass')
     ]
   };
-  const first = await runGraph(structuredClone(graph));
-  for (const scope of Object.values(first.result.workflowSuspendResult!.scopes)) {
-    if (scope.dag) delete scope.dag.schedule;
-  }
-  const done = await resume(graph, first, '通过');
-  expect(done.responses.map((r) => r.nodeId)).toEqual(['choice', 'end']);
   const debug = await runGraph({
     nodes: graph.nodes.map((node) => ({ ...node, isEntry: node.nodeId === 'choice' })),
     edges: graph.edges,
@@ -423,6 +337,18 @@ it('旧断点和直接单步调试可以从循环中段进入，不重跑已消�
   });
   expect(debug.result.debugResponse.scheduleError).toBeUndefined();
   expect(debug.result.debugResponse.nodeResponses.choice.interactiveResponse).toBeDefined();
+  const stale = await runGraph({
+    nodes: debug.result.debugResponse.memoryNodes.map((n) => ({
+      ...n,
+      isEntry: n.nodeId === 'choice'
+    })),
+    edges: debug.result.debugResponse.memoryEdges,
+    overrides: { mode: 'debug', debugResumeNodeIds: ['choice'] }
+  });
+  expect(stale.result.debugResponse.scheduleError).toBe(
+    'common:api_error.workflow_checkpoint_plan'
+  );
+  expect(stale.responses).toEqual([]);
 });
 
 it.each([false, true])(
@@ -884,6 +810,19 @@ it.each([
   expect(() => compileSchedule({ nodes: ids.map(plain), entries, edges: [] })).toThrow(
     'common:api_error.workflow_' + error
   );
+});
+
+it('审批断点内同一条边重复保存相同信号，答复只消费一次', async () => {
+  const graph = {
+    nodes: [plain('start'), select(), plain('end')],
+    edges: [link('start', 'choice'), link('choice', 'end', 'pass')]
+  };
+  const first = await runGraph(structuredClone(graph));
+  const { signals } = first.result.workflowSuspendResult!.scopes.root.dag!.schedule!.frames[0];
+  signals.push(signals[0]);
+  const { result, responses } = await resume(graph, first, '通过');
+  expect(result.scheduleError).toBeUndefined();
+  expect(responses.map((r) => r.nodeId)).toEqual(['choice', 'end']);
 });
 
 it.each(['checkpoint_node', 'checkpoint_edge', 'checkpoint_plan', 'signal_conflict'])(

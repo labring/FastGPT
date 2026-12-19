@@ -356,7 +356,59 @@ export const schedulingCases = {
         assert.equal(rows.find((r) => r.nodeId === 'Join').textOutput, '汇合:');
       }
     }
-    return '挂起时依次改名和切换错误捕获，重新发布后同一聊天连续退回两次再通过，通知逐轮执行，备货不重跑，发货和跨作用域汇合仅在最后执行一次。';
+
+    // 在独立会话挂起旧卡后，增加一个未连线的出口。新消息与重试旧卡的行为必须区分。
+    const staleId = chatId + '-changed';
+    const send = (question, interruptId) =>
+      c.complete(appId, {
+        chatId: staleId,
+        question,
+        stream: true,
+        locale: 'zh-CN',
+        extra: interruptId ? { interruptId } : {}
+      });
+    success(await send('提交'));
+    const before = await c.persisted(appId, staleId);
+    const card = before.items.at(-1).value.find((v) => v.interactive).interactive;
+    assert.ok(card.interruptId);
+    const options = graph.nodes
+      .find((n) => n.nodeId === 'Select')
+      .inputs.find((input) => input.key === 'userSelectOptions');
+    options.value.push({ key: 'later', value: '稍后处理' });
+    success(
+      await c.request({
+        route: '/api/core/app/version/publish?appId=' + appId,
+        body: { ...graph, isPublish: true, versionName: 'FG-TEST approval changed' }
+      })
+    );
+    const rejected = await send('通过', card.interruptId);
+    assert.equal(rejected.done, false);
+    assert.deepEqual(
+      rejected.events.filter((e) => e.event === 'error').map((e) => e.data.message),
+      ['工作流断点已发生变化，请重新运行']
+    );
+    const failed = await c.persisted(appId, staleId);
+    assert.equal(
+      failed.items.at(-1).value.find((v) => v.interactive).interactive.status,
+      'submitted'
+    );
+    assert.equal(failed.rows.length, before.rows.length);
+    assert.equal(
+      await c.db.collection('chat_checkpoints').countDocuments({
+        teamId: new c.ObjectId(c.fixture.teamId),
+        sourceType: 'app',
+        sourceId: new c.ObjectId(appId),
+        chatId: staleId
+      }),
+      0
+    );
+    success(await send('重新提交'));
+    const restarted = await c.persisted(appId, staleId);
+    const next = restarted.items.at(-1).value.find((v) => v.interactive).interactive;
+    assert.equal(next.status, 'pending');
+    assert.notEqual(next.interruptId, card.interruptId);
+    assert.equal(restarted.rows.filter((row) => row.data.nodeId === 'Start').length, 2);
+    return '改名和切换错误捕获均可恢复。新增出口后旧卡报错，断点已清理，收到新消息才重新出卡。';
   },
   async C9(context) {
     const c = await workflowItemScenario(context);
@@ -420,25 +472,26 @@ export const schedulingCases = {
     assert.ok(cursor.scopes.root.dag.schedule);
     const changed = structuredClone(graph);
     changed.edges.pop();
-    const rejected = await run('changed', snapshot(cursor), '退回', changed);
-    assert.equal(
-      rejected.result.scheduleError?.message,
-      'common:api_error.workflow_checkpoint_plan'
-    );
-    executions(rejected.flat, [], '变图不得派发');
-    const again = await run('again', snapshot(cursor), '退回');
-    assert.equal(again.flat.find((row) => row.nodeId === 'Notify')?.textOutput, '通知:退回');
     const legacy = snapshot(cursor);
     delete legacy.scopes.root.dag.schedule;
-    for (const [name, checkpoint] of [
-      ['legacy', legacy],
-      ['current', snapshot(again.result.workflowSuspendResult)]
+    for (const [name, checkpoint, version] of [
+      ['changed', snapshot(cursor), changed],
+      ['legacy', legacy, graph]
     ]) {
-      const done = await run(name, checkpoint, '通过');
-      assert.equal(done.result.scheduleError, undefined);
-      executions(done.flat, ['Select', 'Reply'], name);
-      assert.equal(done.flat.find((row) => row.nodeId === 'Reply').textOutput, '发货:通过');
+      const rejected = await run(name, checkpoint, '退回', version);
+      assert.equal(
+        rejected.result.scheduleError?.message,
+        'common:api_error.workflow_checkpoint_plan'
+      );
+      assert.equal(rejected.result.workflowSuspendResult, undefined);
+      executions(rejected.flat, [], name);
     }
+    const again = await run('again', snapshot(cursor), '退回');
+    assert.equal(again.flat.find((row) => row.nodeId === 'Notify')?.textOutput, '通知:退回');
+    const done = await run('current', snapshot(again.result.workflowSuspendResult), '通过');
+    assert.equal(done.result.scheduleError, undefined);
+    executions(done.flat, ['Select', 'Reply'], 'current');
+    assert.equal(done.flat.find((row) => row.nodeId === 'Reply').textOutput, '发货:通过');
     // 两个选项都回到选择节点。每次答复只能激活对应分支并产生一张新卡。
     const menu = topology(
       [select(), text('Notify'), reply()],
@@ -464,7 +517,7 @@ export const schedulingCases = {
       executions(turn.flat, i ? ['Select', i === 1 ? 'Notify' : 'Reply'] : ['Start'], '返回菜单');
     }
     assert.equal(tickets.size, 3);
-    return '中段调试出卡、变图拒绝、新旧断点按轮恢复均通过。全回连菜单两次答复各执行一个分支，三张卡票据不同。';
+    return '中段调试出卡，变图与旧断点均拒绝且零执行，当前断点按轮恢复。全回连菜单两次答复各执行一个分支，三张卡票据不同。';
   },
   async C10(context) {
     const c = await workflowItemScenario(context);

@@ -1478,7 +1478,7 @@
   "api_error.workflow_missing_entry": "The workflow checkpoint entry point no longer exists.",
   "api_error.workflow_checkpoint_node": "The workflow checkpoint does not match the nodes.",
   "api_error.workflow_checkpoint_edge": "The workflow checkpoint does not match the connections.",
-  "api_error.workflow_checkpoint_plan": "The workflow checkpoint does not match the execution plan.",
+  "api_error.workflow_checkpoint_plan": "The workflow checkpoint has changed. Please run the workflow again.",
   "api_error.workflow_already_started": "The workflow has already started.",
   "api_error.workflow_signal_conflict": "A workflow connection received conflicting signals.",
   "puzzle_captcha_title": "Security verification",

@@ -1478,7 +1478,7 @@
   "api_error.workflow_missing_entry": "워크플로 체크포인트의 진입점이 없습니다.",
   "api_error.workflow_checkpoint_node": "워크플로 체크포인트가 노드와 일치하지 않습니다.",
   "api_error.workflow_checkpoint_edge": "워크플로 체크포인트가 연결과 일치하지 않습니다.",
-  "api_error.workflow_checkpoint_plan": "워크플로 체크포인트가 실행 계획과 일치하지 않습니다.",
+  "api_error.workflow_checkpoint_plan": "워크플로 체크포인트가 변경되었습니다. 워크플로를 다시 실행해 주세요.",
   "api_error.workflow_already_started": "워크플로가 이미 시작되었습니다.",
   "api_error.workflow_signal_conflict": "워크플로의 한 연결에 서로 충돌하는 신호가 도착했습니다.",
   "puzzle_captcha_title": "보안 확인",

@@ -260,7 +260,8 @@ export class WorkflowQueue {
         this.restoreDebugCarryover(debugResumeNodeIds);
       }
     } else if (priorDagCursor) {
-      this.restoreFromDagCursor(priorDagCursor);
+      this.hadPriorDagCursor = true;
+      if (this.priorSchedule) this.restoreFromDagCursor(priorDagCursor);
     }
   }
 
@@ -269,7 +270,6 @@ export class WorkflowQueue {
    * 仅对未派发的兄弟暂停节点保留 carryover，所有已派发节点全权负责重新上报自身子树中断。
    */
   private restoreFromDagCursor(priorDagCursor: DagCursor) {
-    this.hadPriorDagCursor = true;
     this.priorNodeOutputs = cloneDeep(priorDagCursor.nodeOutputs);
 
     // 1. 恢复本层先前的节点输出。
@@ -533,16 +533,13 @@ export class WorkflowQueue {
     const hasPending = () =>
       this.carryoverPausedNodes.size > 0 || this.suspendedPausedNodes.size > 0;
     try {
-      const resume = this.getResumeDispatchNodeIds();
+      // 旧断点缺少轮次和已消费的信号，不能从暂停节点重新播种。轻量 Agent 断点本身没有 DAG。
       const cursor = this.priorSchedule;
+      if (!cursor && (this.hadPriorDagCursor || this.debugResumeNodeIds?.size))
+        throw new UserError(workflowScheduleMessages.checkpointPlan);
+      const resume = this.getResumeDispatchNodeIds();
       const selected = new Set(entryIds);
-      const entries =
-        cursor?.entries ??
-        (this.hadPriorDagCursor
-          ? [...resume, ...this.carryoverPausedNodes.keys()]
-          : resume.length
-            ? resume
-            : entryIds);
+      const entries = cursor?.entries ?? (resume.length ? resume : entryIds);
       if (!cursor && !entries.length) return;
       const plan = compileSchedule({
         nodes: this.data.runtimeNodes,
@@ -565,8 +562,8 @@ export class WorkflowQueue {
       });
       this.schedule = schedule;
       schedule.start(plan, cursor, {
-        importAll: this.isDebugMode || this.hadPriorDagCursor,
-        resumed: new Set([...resume, ...this.carryoverPausedNodes.keys()])
+        debug: this.isDebugMode,
+        resumed: new Set(resume)
       });
       let iterations = 0;
       while (!this.halted && !this.isStopping() && !budget.exhausted) {

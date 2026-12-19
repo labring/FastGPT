@@ -1478,7 +1478,7 @@
   "api_error.workflow_missing_entry": "工作流断点入口不存在",
   "api_error.workflow_checkpoint_node": "工作流断点与节点不匹配",
   "api_error.workflow_checkpoint_edge": "工作流断点与连线不匹配",
-  "api_error.workflow_checkpoint_plan": "工作流断点与运行计划不匹配",
+  "api_error.workflow_checkpoint_plan": "工作流断点已发生变化，请重新运行",
   "api_error.workflow_already_started": "工作流已开始运行",
   "api_error.workflow_signal_conflict": "工作流的同一条连线收到了冲突的信号",
   "puzzle_captcha_title": "安全验证",

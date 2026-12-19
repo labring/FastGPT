@@ -287,15 +287,13 @@ export function compileSchedule({
     return { cells: cells.filter((c) => !moved.has(c)), targets, inputs, outputs };
   };
   const root = layer([...nodeMap.keys()], edges, roots, [], 0);
-  // 节点按 ID 定位。仅在比对旧游标时重建含名称和捕获配置的历史签名。
-  const signature = (format: 'control' | 'legacy' = 'control') => {
+  // 仅在断点往返时计算。节点按 ID 定位，名称和错误捕获配置不影响签名。
+  const signature = () => {
     const controls = new Set([...entries, ...edges.flatMap((e) => [e.source, e.target])]);
     const shape = [...controls].sort().map((id) => {
       const node = nodeMap.get(id)!;
       const ports = [...routes.get(id)!.ports].sort();
-      return format === 'legacy'
-        ? [id, node.name, node.flowNodeType, !!node.catchError, ports]
-        : [id, node.flowNodeType, ports];
+      return [id, node.flowNodeType, ports];
     });
     return createHash('sha256')
       .update(JSON.stringify([shape, edges.map((e) => e.id).sort(), entries.toSorted()]))

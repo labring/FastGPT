@@ -1478,7 +1478,7 @@
   "api_error.workflow_missing_entry": "İş akışı kontrol noktasının giriş noktası bulunamadı.",
   "api_error.workflow_checkpoint_node": "İş akışı kontrol noktası düğümlerle eşleşmiyor.",
   "api_error.workflow_checkpoint_edge": "İş akışı kontrol noktası bağlantılarla eşleşmiyor.",
-  "api_error.workflow_checkpoint_plan": "İş akışı kontrol noktası yürütme planıyla eşleşmiyor.",
+  "api_error.workflow_checkpoint_plan": "İş akışı kontrol noktası değişti. Lütfen iş akışını yeniden çalıştırın.",
   "api_error.workflow_already_started": "İş akışı zaten başlatıldı.",
   "api_error.workflow_signal_conflict": "Bir iş akışı bağlantısı çelişkili sinyaller aldı.",
   "puzzle_captcha_title": "Güvenlik doğrulaması",

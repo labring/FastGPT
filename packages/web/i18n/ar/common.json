@@ -1478,7 +1478,7 @@
   "api_error.workflow_missing_entry": "نقطة دخول استئناف سير العمل غير موجودة.",
   "api_error.workflow_checkpoint_node": "لا تتطابق نقطة استئناف سير العمل مع العُقد.",
   "api_error.workflow_checkpoint_edge": "لا تتطابق نقطة استئناف سير العمل مع الوصلات.",
-  "api_error.workflow_checkpoint_plan": "لا تتطابق نقطة استئناف سير العمل مع خطة التنفيذ.",
+  "api_error.workflow_checkpoint_plan": "تغيّرت نقطة استئناف سير العمل. يُرجى تشغيل سير العمل من جديد.",
   "api_error.workflow_already_started": "بدأ تنفيذ سير العمل بالفعل.",
   "api_error.workflow_signal_conflict": "تلقّت إحدى وصلات سير العمل إشارات متعارضة.",
   "puzzle_captcha_title": "التحقق الأمني",

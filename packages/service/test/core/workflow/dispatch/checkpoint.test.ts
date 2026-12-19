@@ -310,6 +310,7 @@ const runDebugStep = (
     edges: debugResponse.memoryEdges,
     overrides: {
       mode: 'debug',
+      debugSchedule: debugResponse.schedule,
       variableContext: prev.variableState,
       ...(workflowSuspendResult
         ? {
