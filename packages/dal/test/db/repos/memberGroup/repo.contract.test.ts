@@ -515,14 +515,17 @@ describe.each(backends)('MemberGroupRepository contract ($name)', (backend) => {
     expect(likeDisplayPage.list.map((item) => item._id)).toEqual([likeExactGroup._id]);
 
     if (ctx.dialect === 'oceanbase') {
-      // Kysely MysqlDialect 走 mysql2 文本协议 connection.query，会无视 sql_mode 把 JS `\` 转义为 `\\`；
-      // 因此跨模式仅断言 `!`/`%`/`_` 字面量精确匹配与通配陷阱拦截，含 `\` 样本在同会话 NO_BACKSLASH_ESCAPES 下验证不报 errno 1210。
+      // Case A1 跨模式回归：默认模式先写入含 `!`/`%`/`_`/`\` 的组名，
+      // 再于同一已借出连接开启 NO_BACKSLASH_ESCAPES（不重新初始化），断言关键词、精确名称与分页并集与 Mongo 1:1 一致。
       const noBackslashTeamId = createEntityId();
       const nbExactGroup = await repo.create({
-        data: { teamId: noBackslashTeamId, name: 'Ops!_%Team' }
+        data: { teamId: noBackslashTeamId, name: 'Ops!_%\\Team' }
       });
-      await repo.create({ data: { teamId: noBackslashTeamId, name: 'Ops!X123Team' } });
-      await repo.create({ data: { teamId: noBackslashTeamId, name: 'Ops_%Team' } });
+      await repo.create({ data: { teamId: noBackslashTeamId, name: 'Ops!X123\\Team' } });
+      await repo.create({ data: { teamId: noBackslashTeamId, name: 'Ops_%\\Team' } });
+      const nbExactOnlyGroup = await repo.create({
+        data: { teamId: noBackslashTeamId, name: 'Exact\\Only' }
+      });
 
       const obDb = getDbRuntime('oceanbase').getOceanBaseExecutorResolver()({
         datasource: 'main'
@@ -547,13 +550,19 @@ describe.each(backends)('MemberGroupRepository contract ($name)', (backend) => {
             (
               await isolatedRepo.listByTeam({
                 teamId: noBackslashTeamId,
-                searchKey: 'ops!_%team'
+                searchKey: 'ops!_%\\team'
               })
             ).map((item) => item._id)
           ).toEqual([nbExactGroup._id]);
+          expect(
+            await isolatedRepo.findIdByTeamAndName({
+              teamId: noBackslashTeamId,
+              name: 'Ops!_%\\Team'
+            })
+          ).toBe(nbExactGroup._id);
           const isolatedPage = await isolatedRepo.findDisplayPageByTeam({
             teamId: noBackslashTeamId,
-            searchKey: 'ops!_%team',
+            searchKey: 'ops!_%\\team',
             offset: 0,
             limit: 10,
             useReadReplica: false
@@ -561,24 +570,18 @@ describe.each(backends)('MemberGroupRepository contract ($name)', (backend) => {
           expect(isolatedPage.total).toBe(1);
           expect(isolatedPage.list.map((item) => item._id)).toEqual([nbExactGroup._id]);
 
-          const bsTeamId = createEntityId();
-          const bsGroup = await isolatedRepo.create({
-            data: { teamId: bsTeamId, name: 'Bs!_%\\Group' }
-          });
-          expect(
-            (await isolatedRepo.listByTeam({ teamId: bsTeamId, searchKey: 'bs!_%\\group' })).map(
-              (item) => item._id
-            )
-          ).toEqual([bsGroup._id]);
-          const bsPage = await isolatedRepo.findDisplayPageByTeam({
-            teamId: bsTeamId,
-            searchKey: 'bs!_%\\group',
+          const combinedBsPage = await isolatedRepo.findDisplayPageByTeam({
+            teamId: noBackslashTeamId,
+            searchKey: 'ops!_%\\team',
+            includeExactNames: ['Exact\\Only'],
             offset: 0,
             limit: 10,
             useReadReplica: false
           });
-          expect(bsPage.total).toBe(1);
-          expect(bsPage.list.map((item) => item._id)).toEqual([bsGroup._id]);
+          expect(combinedBsPage.total).toBe(2);
+          expect(combinedBsPage.list.map((item) => item._id).sort()).toEqual(
+            [nbExactGroup._id, nbExactOnlyGroup._id].sort()
+          );
 
           // 同一初始含 NO_BACKSLASH_ESCAPES 的连接执行 DAL 会话初始化 SQL 后：
           // 其余 sql_mode 原样保留，且含反斜杠组名无损入库/回读，原值与回读值均精确命中 findIdByTeamAndName。
@@ -1030,6 +1033,127 @@ describe.each(backends)('MemberGroupRepository contract ($name)', (backend) => {
       wrongDatasource.dispose('aborted');
     }
   });
+
+  it('round-trips ~80 KiB UTF-8 values for name and avatar across both engines', async () => {
+    const teamId = createEntityId();
+    const longName = `组-${'名'.repeat(28_000)}`;
+    const longAvatar = `https://example.com/${'a'.repeat(80 * 1024)}`;
+    expect(Buffer.byteLength(longName, 'utf8')).toBeGreaterThan(80 * 1024);
+    expect(Buffer.byteLength(longAvatar, 'utf8')).toBeGreaterThan(80 * 1024);
+
+    const created = await repo.create({
+      data: {
+        teamId,
+        name: longName,
+        avatar: longAvatar
+      }
+    });
+    const display = await repo.findDisplayById({ id: created._id, teamId });
+    expect(display).toEqual({
+      _id: created._id,
+      name: longName,
+      avatar: longAvatar
+    });
+    expect(await repo.findIdByTeamAndName({ teamId, name: longName })).toBe(created._id);
+    await expect(
+      repo.create({
+        data: { teamId, name: longName }
+      })
+    ).rejects.toBeInstanceOf(DbUniqueConflictError);
+  });
+
+  it('batches findDisplayPageByTeam includeExactNames under 2,000 SQL params with deduplicated pagination and tenant isolation', async () => {
+    const teamId = createEntityId();
+    const otherTeamId = createEntityId();
+    const exactNames = Array.from({ length: 2_501 }, (_, idx) => `ExactName-${idx}`);
+    const headName = exactNames[0]!;
+    const midExactOnlyName = exactNames[900]!;
+    const tailName = exactNames[2_500]!;
+
+    // 构造同时命中关键词与精确名称的重叠记录、仅精确命中记录（跨首/中/尾批）及跨租户同名干扰项。
+    const kw1 = await repo.create({ data: { teamId, name: 'Needle Alpha' } });
+    const exactHead = await repo.create({ data: { teamId, name: headName } });
+    const overlap = await repo.create({ data: { teamId, name: `Needle ${midExactOnlyName}` } });
+    const exactMid = await repo.create({ data: { teamId, name: midExactOnlyName } });
+    const kw2 = await repo.create({ data: { teamId, name: 'Needle Beta' } });
+    const exactTail = await repo.create({ data: { teamId, name: tailName } });
+    await repo.create({ data: { teamId: otherTeamId, name: headName } });
+    await repo.create({ data: { teamId: otherTeamId, name: tailName } });
+    await repo.create({ data: { teamId: otherTeamId, name: 'Needle Foreign' } });
+
+    const expectedIds = [
+      kw1._id,
+      exactHead._id,
+      overlap._id,
+      exactMid._id,
+      kw2._id,
+      exactTail._id
+    ].sort();
+    const queryExactNames = [...exactNames, overlap.name];
+
+    const runChecks = async () => {
+      const page1 = await repo.findDisplayPageByTeam({
+        teamId,
+        searchKey: 'needle',
+        includeExactNames: queryExactNames,
+        offset: 0,
+        limit: 2,
+        useReadReplica: false
+      });
+      const page2 = await repo.findDisplayPageByTeam({
+        teamId,
+        searchKey: 'needle',
+        includeExactNames: queryExactNames,
+        offset: 2,
+        limit: 2,
+        useReadReplica: false
+      });
+      const page3 = await repo.findDisplayPageByTeam({
+        teamId,
+        searchKey: 'needle',
+        includeExactNames: queryExactNames,
+        offset: 4,
+        limit: 2,
+        useReadReplica: false
+      });
+      const beyond = await repo.findDisplayPageByTeam({
+        teamId,
+        searchKey: 'needle',
+        includeExactNames: queryExactNames,
+        offset: 10,
+        limit: 2,
+        useReadReplica: false
+      });
+      expect(page1.total).toBe(expectedIds.length);
+      expect(page2.total).toBe(expectedIds.length);
+      expect(page3.total).toBe(expectedIds.length);
+      expect(beyond).toEqual({ total: expectedIds.length, list: [] });
+      expect([
+        ...page1.list.map((item) => item._id),
+        ...page2.list.map((item) => item._id),
+        ...page3.list.map((item) => item._id)
+      ]).toEqual(expectedIds);
+    };
+
+    if (ctx.dialect === 'oceanbase') {
+      const obDb = getDbRuntime('oceanbase').getOceanBaseExecutorResolver()({
+        datasource: 'main'
+      }) as Kysely<MemberGroupDatabase>;
+      const executeSpy = vi.spyOn(obDb.getExecutor(), 'executeQuery');
+      try {
+        await runChecks();
+        expect(executeSpy.mock.calls.length).toBeGreaterThan(0);
+        for (const call of executeSpy.mock.calls) {
+          const compiled = call[0];
+          expect(compiled?.parameters.length ?? 0).toBeLessThanOrEqual(2_000);
+        }
+      } finally {
+        executeSpy.mockRestore();
+      }
+    } else {
+      await runChecks();
+    }
+  }, 60_000);
 });
 
 describe('MemberGroupRepository MongoDB-specific indexes, explain, transaction conflict, and Phase 1A guards', () => {
@@ -1248,7 +1372,8 @@ describe('MemberGroupRepository MongoDB-specific indexes, explain, transaction c
 
   it('declares native OceanBase utf8mb4_bin DDL with fg_ index naming and registers both backends', () => {
     expect(MEMBER_GROUP_OCEANBASE_DDL).toContain('CREATE TABLE IF NOT EXISTS `team_member_groups`');
-    expect(MEMBER_GROUP_OCEANBASE_DDL).toContain('`name` TEXT NOT NULL');
+    expect(MEMBER_GROUP_OCEANBASE_DDL).toContain('`name` MEDIUMTEXT NOT NULL');
+    expect(MEMBER_GROUP_OCEANBASE_DDL).toContain('`avatar` MEDIUMTEXT NULL');
     expect(MEMBER_GROUP_OCEANBASE_DDL).toContain(
       '`name_sha256` CHAR(64) GENERATED ALWAYS AS (SHA2(`name`, 256)) STORED NOT NULL'
     );

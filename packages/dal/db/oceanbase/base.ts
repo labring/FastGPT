@@ -37,6 +37,19 @@ const OCEANBASE_DUP_KEY_TRAILING_RE =
 /** 使用非反斜杠转义符 `!` 转义 SQL `LIKE` 模式中的元字符（`!`、`%`、`_`），须与 `ESCAPE '!'` 配对使用。 */
 export const escapeSqlLike = (value: string): string => value.replace(/[!%_]/g, '!$&');
 
+/**
+ * 将 UTF-8 字符串按字节绑定（`mysql2` 文本协议输出十六进制字面量 `X'...'`）并显式转为 `utf8mb4_bin`，
+ * 规避会话开启 `NO_BACKSLASH_ESCAPES` 时字符串参数反斜杠翻倍导致的漏匹配，同时兼容前缀索引范围扫描。
+ */
+export const sqlOceanBaseUtf8Bin = (value: string): RawBuilder<string> =>
+  sql<string>`CONVERT(${Buffer.from(value, 'utf8')} USING utf8mb4) COLLATE utf8mb4_bin`;
+
+/**
+ * 将 UTF-8 字符串按字节绑定并转为 `BINARY`，用于逐字节精确比较（区分尾部空格且免疫 `NO_BACKSLASH_ESCAPES` 反斜杠翻倍）。
+ */
+export const sqlOceanBaseBinary = (value: string): RawBuilder<Buffer> =>
+  sql<Buffer>`CAST(${Buffer.from(value, 'utf8')} AS BINARY)`;
+
 export const assertValidOceanBaseChunkSize = (chunkSize: number): void => {
   if (
     !Number.isInteger(chunkSize) ||
@@ -423,6 +436,14 @@ export abstract class OceanBaseRepositoryBase<
       readSchema,
       datasource
     });
+  }
+
+  /** 判断传入会话是否指向当前方言与数据源的活跃 OceanBase 事务；非法、已销毁、跨方言或错数据源句柄会抛 `DbConfigurationError`。 */
+  protected isInActiveTransaction(tx?: DbSession): boolean {
+    return (
+      tx !== undefined &&
+      unwrapNativeDbSession(tx, { dialect: 'oceanbase', datasource: this.datasource }) !== undefined
+    );
   }
 
   protected db(tx?: DbSession): Kysely<TDatabase> {

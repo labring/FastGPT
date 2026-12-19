@@ -579,15 +579,22 @@ describe.each(backends)('OrgRepository contract ($name)', (backend) => {
           teamId: likeTeamId,
           pathPrefix: '/root/a!b_c%d\\e/'
         });
+        await repo.countByTeamAndPath({
+          teamId: likeTeamId,
+          path: '/root/a!b_c%d\\e'
+        });
         captured.push(
           ...executeSpy.mock.calls.map((call) => call[0]).filter((q) => q !== undefined)
         );
       } finally {
         executeSpy.mockRestore();
       }
-      expect(captured).toHaveLength(2);
-      for (const query of captured) {
-        expect(query.sql).toContain("ESCAPE '!'");
+      expect(captured).toHaveLength(3);
+      for (const [idx, query] of captured.entries()) {
+        if (idx < 2) {
+          expect(query.sql).toContain("ESCAPE '!'");
+        }
+        expect(query.sql).toContain('CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin');
         const explainRes = await obDb.executeQuery<Record<string, unknown>>(
           CompiledQuery.raw(`EXPLAIN ${query.sql}`, [...query.parameters])
         );
@@ -596,41 +603,65 @@ describe.each(backends)('OrgRepository contract ($name)', (backend) => {
         expect(plan).not.toContain('TABLE FULL SCAN');
       }
 
-      // 独立连接开启 NO_BACKSLASH_ESCAPES，并在 finally 中严格恢复会话 sql_mode；
-      // 注：Kysely MysqlDialect 走 mysql2 文本协议 connection.query，会无视 sql_mode 把 JS `\` 转义为 `\\`，
-      // 因此跨模式仅断言 `!`/`%`/`_` 字面量精确匹配与通配陷阱拦截，含 `\` 样本在同会话 NO_BACKSLASH_ESCAPES 下验证不报 errno 1210。
+      // Case A1 跨模式回归：默认模式先写入含 `!`/`%`/`_`/`\` 的路径与名称，
+      // 再于同一已借出连接开启 NO_BACKSLASH_ESCAPES（不重新初始化），断言全部查询语义与 Mongo 1:1 一致且前缀索引不退化。
       const noBackslashTeamId = createEntityId();
-      const [nbRoot, nbBranch, nbWildcardTrap, nbBangTrap, nbChild, nbTrailingChild] =
-        await repo.createMany({
-          items: [
-            { teamId: noBackslashTeamId, pathId: 'root', path: '', name: 'Root' },
-            { teamId: noBackslashTeamId, pathId: 'a!b_c%d', path: '/root', name: 'Nb!_%Branch' },
-            {
-              teamId: noBackslashTeamId,
-              pathId: 'a!bXc123d',
-              path: '/root/a!bXc%d',
-              name: 'Nb!X123Trap'
-            },
-            {
-              teamId: noBackslashTeamId,
-              pathId: 'ab_c%d',
-              path: '/root/ab_c%d',
-              name: 'Nb_%NoBangTrap'
-            },
-            {
-              teamId: noBackslashTeamId,
-              pathId: 'child',
-              path: '/root/a!b_c%d',
-              name: 'NbChild'
-            },
-            {
-              teamId: noBackslashTeamId,
-              pathId: 'grand',
-              path: '/root/a!b_c%d/child',
-              name: 'NbGrand'
-            }
-          ]
-        });
+      const [
+        nbRoot,
+        nbBranch,
+        nbWildcardTrap,
+        nbBangTrap,
+        nbChild,
+        nbTrailingChild,
+        nbBsBranch,
+        nbBsChild
+      ] = await repo.createMany({
+        items: [
+          { teamId: noBackslashTeamId, pathId: 'root', path: '', name: 'Root' },
+          {
+            teamId: noBackslashTeamId,
+            pathId: 'a!b_c%d\\e',
+            path: '/root',
+            name: 'Nb!_%\\Branch'
+          },
+          {
+            teamId: noBackslashTeamId,
+            pathId: 'a!bXc123d\\e',
+            path: '/root/a!bXc%d\\e',
+            name: 'Nb!X123\\Trap'
+          },
+          {
+            teamId: noBackslashTeamId,
+            pathId: 'ab_c%d\\e',
+            path: '/root/ab_c%d\\e',
+            name: 'Nb_%\\NoBangTrap'
+          },
+          {
+            teamId: noBackslashTeamId,
+            pathId: 'child',
+            path: '/root/a!b_c%d\\e',
+            name: 'NbChild'
+          },
+          {
+            teamId: noBackslashTeamId,
+            pathId: 'grand',
+            path: '/root/a!b_c%d\\e/child',
+            name: 'NbGrand'
+          },
+          {
+            teamId: noBackslashTeamId,
+            pathId: 'x\\y',
+            path: '/root',
+            name: 'Bs!_%\\Name'
+          },
+          {
+            teamId: noBackslashTeamId,
+            pathId: 'leaf',
+            path: '/root/x\\y',
+            name: 'BsLeaf'
+          }
+        ]
+      });
       expect(nbRoot).toBeDefined();
       expect(nbWildcardTrap).toBeDefined();
       expect(nbBangTrap).toBeDefined();
@@ -655,7 +686,7 @@ describe.each(backends)('OrgRepository contract ($name)', (backend) => {
             (
               await isolatedRepo.listPathsByTeamAndPathPrefix({
                 teamId: noBackslashTeamId,
-                pathPrefix: '/root/a!b_c%d'
+                pathPrefix: '/root/a!b_c%d\\e'
               })
             )
               .map((item) => item._id)
@@ -665,55 +696,64 @@ describe.each(backends)('OrgRepository contract ($name)', (backend) => {
             (
               await isolatedRepo.listPathsByTeamAndPathPrefix({
                 teamId: noBackslashTeamId,
-                pathPrefix: '/root/a!b_c%d/'
+                pathPrefix: '/root/a!b_c%d\\e/'
               })
             ).map((item) => item._id)
           ).toEqual([nbTrailingChild._id]);
           expect(
+            (
+              await isolatedRepo.listPathsByTeamAndPathPrefix({
+                teamId: noBackslashTeamId,
+                pathPrefix: '/root/x\\y'
+              })
+            ).map((item) => item._id)
+          ).toEqual([nbBsChild._id]);
+          expect(
             await isolatedRepo.existsByTeamAndPathPrefix({
               teamId: noBackslashTeamId,
-              pathPrefix: '/root/a!b_c%d'
+              pathPrefix: '/root/x\\y'
             })
           ).toBe(true);
           expect(
             await isolatedRepo.existsByTeamAndPathPrefix({
               teamId: noBackslashTeamId,
-              pathPrefix: '/root/a!b_c%d/missing'
+              pathPrefix: '/root/a!b_c%d\\e'
+            })
+          ).toBe(true);
+          expect(
+            await isolatedRepo.existsByTeamAndPathPrefix({
+              teamId: noBackslashTeamId,
+              pathPrefix: '/root/a!b_c%d\\e/missing'
             })
           ).toBe(false);
+          expect(
+            await isolatedRepo.countByTeamAndPath({
+              teamId: noBackslashTeamId,
+              path: '/root/x\\y'
+            })
+          ).toBe(1);
+          expect(
+            await isolatedRepo.listIdsByTeamAndPathIds({
+              teamId: noBackslashTeamId,
+              pathIds: ['x\\y', 'a!b_c%d\\e']
+            })
+          ).toEqual([nbBranch._id, nbBsBranch._id].sort());
           expect(
             (
               await isolatedRepo.listByTeam({
                 teamId: noBackslashTeamId,
-                searchKey: 'nb!_%branch'
+                searchKey: 'nb!_%\\branch'
               })
             ).map((item) => item._id)
           ).toEqual([nbBranch._id]);
-
-          // 同会话含 `\` 样本验证 ESCAPE '!' 不触发 mysql2 文本协议 errno 1210
-          const bsTeamId = createEntityId();
-          const bsBranch = await isolatedRepo.create({
-            data: { teamId: bsTeamId, pathId: 'x\\y', path: '/root', name: 'Bs!_%\\Name' }
-          });
-          const bsChild = await isolatedRepo.create({
-            data: { teamId: bsTeamId, pathId: 'leaf', path: '/root/x\\y', name: 'BsLeaf' }
-          });
-          expect(
-            (
-              await isolatedRepo.listPathsByTeamAndPathPrefix({
-                teamId: bsTeamId,
-                pathPrefix: '/root/x\\y'
-              })
-            ).map((item) => item._id)
-          ).toEqual([bsChild._id]);
           expect(
             (
               await isolatedRepo.listByTeam({
-                teamId: bsTeamId,
+                teamId: noBackslashTeamId,
                 searchKey: 'bs!_%\\name'
               })
             ).map((item) => item._id)
-          ).toEqual([bsBranch._id]);
+          ).toEqual([nbBsBranch._id]);
 
           // 同一初始含 NO_BACKSLASH_ESCAPES 的连接执行 DAL 会话初始化 SQL 后：
           // 其余 sql_mode 原样保留，且 pathId/path 反斜杠经 mysql2 文本协议无损往返并完成子树移动。
@@ -810,6 +850,42 @@ describe.each(backends)('OrgRepository contract ($name)', (backend) => {
         }
       });
     }
+  });
+
+  it('round-trips ~80 KiB UTF-8 values for pathId, name, and avatar across both engines', async () => {
+    const teamId = createEntityId();
+    const longPathId = `p-${'a'.repeat(80 * 1024)}`;
+    const longName = `名-${'组'.repeat(28_000)}`;
+    const longAvatar = `https://example.com/${'x'.repeat(80 * 1024)}`;
+    expect(Buffer.byteLength(longPathId, 'utf8')).toBeGreaterThan(80 * 1024);
+    expect(Buffer.byteLength(longName, 'utf8')).toBeGreaterThan(80 * 1024);
+    expect(Buffer.byteLength(longAvatar, 'utf8')).toBeGreaterThan(80 * 1024);
+
+    const created = await repo.create({
+      data: {
+        teamId,
+        pathId: longPathId,
+        path: '/root',
+        name: longName,
+        avatar: longAvatar
+      }
+    });
+    const readback = await repo.findTreeDisplayById({ id: created._id, teamId });
+    expect(readback).toEqual({
+      _id: created._id,
+      path: '/root',
+      pathId: longPathId,
+      name: longName,
+      avatar: longAvatar
+    });
+    expect(await repo.listIdsByTeamAndPathIds({ teamId, pathIds: [longPathId] })).toEqual([
+      created._id
+    ]);
+    await expect(
+      repo.create({
+        data: { teamId, pathId: longPathId, path: '/root', name: 'DupLongPathId' }
+      })
+    ).rejects.toBeInstanceOf(DbUniqueConflictError);
   });
 
   it('batches multi-team listTreeNodesByTeamPathIds under cumulative pathId budget', async () => {
@@ -1395,11 +1471,13 @@ describe('OrgRepository MongoDB explain, index upgrade & Phase 1A topology', () 
 
   it('declares native OceanBase utf8mb4_bin DDL with fg_ index naming and registers both backends', () => {
     expect(ORG_OCEANBASE_DDL).toContain('CREATE TABLE IF NOT EXISTS `team_orgs`');
-    expect(ORG_OCEANBASE_DDL).toContain('`path_id` TEXT NOT NULL');
+    expect(ORG_OCEANBASE_DDL).toContain('`path_id` MEDIUMTEXT NOT NULL');
     expect(ORG_OCEANBASE_DDL).toContain(
       '`path_id_sha256` CHAR(64) GENERATED ALWAYS AS (SHA2(`path_id`, 256)) STORED NOT NULL'
     );
     expect(ORG_OCEANBASE_DDL).toContain('`path` MEDIUMTEXT NOT NULL');
+    expect(ORG_OCEANBASE_DDL).toContain('`name` MEDIUMTEXT NOT NULL');
+    expect(ORG_OCEANBASE_DDL).toContain('`avatar` MEDIUMTEXT NULL');
     expect(ORG_OCEANBASE_DDL).toContain('`update_time` DATETIME(3) NOT NULL');
     expect(ORG_OCEANBASE_DDL).toContain(
       'UNIQUE KEY `fg_torg_team_path_id` (`team_id`, `path_id_sha256`)'

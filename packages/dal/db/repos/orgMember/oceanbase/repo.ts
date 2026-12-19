@@ -7,7 +7,6 @@ import { DbConfigurationError } from '../../../errors';
 import { OceanBaseRepositoryBase } from '../../../oceanbase/base';
 import { resolveEntityIdScope } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
-import { unwrapNativeDbSession } from '../../../transaction';
 import type { DbReadOptions, DbSession, DbWriteOptions } from '../../../types';
 import {
   CreateOrgMemberWriteSchema,
@@ -50,13 +49,6 @@ export class OceanBaseOrgMemberRepository
       orgId: row.org_id,
       tmbId: row.tmb_id
     };
-  }
-
-  private isInActiveTransaction(tx: DbSession | undefined): boolean {
-    return (
-      tx !== undefined &&
-      unwrapNativeDbSession(tx, { dialect: 'oceanbase', datasource: this.datasource }) !== undefined
-    );
   }
 
   async listOrgIdsByTeamAndTmb({

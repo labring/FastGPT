@@ -11,9 +11,8 @@ import {
   GroupMemberRoleWriteSchema
 } from '@fastgpt/global/support/permission/memberGroup/type';
 import { DbConfigurationError, DbError } from '../../../errors';
-import { OceanBaseRepositoryBase } from '../../../oceanbase/base';
+import { OceanBaseRepositoryBase, sqlOceanBaseBinary } from '../../../oceanbase/base';
 import type { DbRuntime } from '../../../runtime';
-import { unwrapNativeDbSession } from '../../../transaction';
 import type { DbReadOptions, DbSession, DbWriteOptions } from '../../../types';
 import {
   CreateGroupMemberWriteSchema,
@@ -42,7 +41,10 @@ const buildExactRoleEqPredicate = (
   eb: ExpressionBuilder<GroupMemberDatabase, typeof GroupMemberTableName>,
   role: GroupMemberRoleValue
 ) =>
-  eb.and([eb('role', '=', role), sql<SqlBool>`CAST(\`role\` AS BINARY) = CAST(${role} AS BINARY)`]);
+  eb.and([
+    eb('role', '=', role),
+    sql<SqlBool>`CAST(\`role\` AS BINARY) = ${sqlOceanBaseBinary(role)}`
+  ]);
 
 /** 前置普通 IN 条件并叠加二进制强转，规避 `utf8mb4_bin` `PAD SPACE` 忽略尾空格的误匹配。 */
 const buildExactRoleInPredicate = (
@@ -51,9 +53,7 @@ const buildExactRoleInPredicate = (
 ) =>
   eb.and([
     eb('role', 'in', [...roles]),
-    sql<SqlBool>`CAST(\`role\` AS BINARY) IN (${sql.join(
-      roles.map((role) => sql`CAST(${role} AS BINARY)`)
-    )})`
+    sql<SqlBool>`CAST(\`role\` AS BINARY) IN (${sql.join(roles.map(sqlOceanBaseBinary))})`
   ]);
 
 /**
@@ -66,9 +66,7 @@ const buildUnsupportedRolePredicate = (
 ) =>
   eb.and([
     eb('role', 'is not', null),
-    sql<SqlBool>`CAST(\`role\` AS BINARY) NOT IN (${sql.join(
-      knownRoles.map((role) => sql`CAST(${role} AS BINARY)`)
-    )})`
+    sql<SqlBool>`CAST(\`role\` AS BINARY) NOT IN (${sql.join(knownRoles.map(sqlOceanBaseBinary))})`
   ]);
 
 /** `team_group_members` 的 OceanBase（Kysely + mysql2）领域仓储实现。 */
@@ -95,13 +93,6 @@ export class OceanBaseGroupMemberRepository
       tmbId: row.tmb_id,
       role: row.role
     };
-  }
-
-  private isInActiveTransaction(tx: DbSession | undefined): boolean {
-    return (
-      tx !== undefined &&
-      unwrapNativeDbSession(tx, { dialect: 'oceanbase', datasource: this.datasource }) !== undefined
-    );
   }
 
   private async findOneByGroupAndTmbWithSchema<TSchema extends z.ZodTypeAny>({

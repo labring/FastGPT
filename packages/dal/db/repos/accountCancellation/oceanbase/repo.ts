@@ -4,7 +4,12 @@ import {
   AccountCancellationStatus,
   accountCancellationActiveStatuses
 } from '@fastgpt/global/support/user/account/cancellation/constants';
-import { OceanBaseRepositoryBase, sqlBitmaskHasNone, sqlBitmaskOr } from '../../../oceanbase/base';
+import {
+  OceanBaseRepositoryBase,
+  sqlBitmaskHasNone,
+  sqlBitmaskOr,
+  sqlOceanBaseBinary
+} from '../../../oceanbase/base';
 import { PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
@@ -46,7 +51,7 @@ const buildExactStatusEqPredicate = (
 ) =>
   eb.and([
     eb('status', '=', status),
-    sql<SqlBool>`CAST(\`status\` AS BINARY) = CAST(${status} AS BINARY)`
+    sql<SqlBool>`CAST(\`status\` AS BINARY) = ${sqlOceanBaseBinary(status)}`
   ]);
 
 /** 前置索引友好的普通 IN 条件并叠加二进制强转，规避 `utf8mb4_bin` `PAD SPACE` 忽略尾空格的误匹配。 */
@@ -56,9 +61,7 @@ const buildExactStatusInPredicate = (
 ) =>
   eb.and([
     eb('status', 'in', [...statuses]),
-    sql<SqlBool>`CAST(\`status\` AS BINARY) IN (${sql.join(
-      statuses.map((status) => sql`CAST(${status} AS BINARY)`)
-    )})`
+    sql<SqlBool>`CAST(\`status\` AS BINARY) IN (${sql.join(statuses.map(sqlOceanBaseBinary))})`
   ]);
 
 /** AccountCancellation 仓储的 OceanBase（Kysely + mysql2）策略实现。 */

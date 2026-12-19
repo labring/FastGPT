@@ -318,9 +318,9 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
       `CREATE TABLE IF NOT EXISTS \`team_member_groups\` (
   \`_id\` VARCHAR(24) NOT NULL,
   \`team_id\` VARCHAR(24) NOT NULL,
-  \`name\` TEXT NOT NULL,
+  \`name\` MEDIUMTEXT NOT NULL,
   \`name_sha256\` CHAR(64) GENERATED ALWAYS AS (SHA2(\`name\`, 256)) STORED NOT NULL,
-  \`avatar\` TEXT NULL,
+  \`avatar\` MEDIUMTEXT NULL,
   \`update_time\` DATETIME(3) NOT NULL,
   PRIMARY KEY (\`_id\`),
   UNIQUE KEY \`fg_tmg_team_name\` (\`team_id\`, \`name_sha256\`)
@@ -338,11 +338,11 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
       `CREATE TABLE IF NOT EXISTS \`team_orgs\` (
   \`_id\` VARCHAR(24) NOT NULL,
   \`team_id\` VARCHAR(24) NOT NULL,
-  \`path_id\` TEXT NOT NULL,
+  \`path_id\` MEDIUMTEXT NOT NULL,
   \`path_id_sha256\` CHAR(64) GENERATED ALWAYS AS (SHA2(\`path_id\`, 256)) STORED NOT NULL,
   \`path\` MEDIUMTEXT NOT NULL,
-  \`name\` TEXT NOT NULL,
-  \`avatar\` TEXT NULL,
+  \`name\` MEDIUMTEXT NOT NULL,
+  \`avatar\` MEDIUMTEXT NULL,
   \`description\` MEDIUMTEXT NULL,
   \`update_time\` DATETIME(3) NOT NULL,
   PRIMARY KEY (\`_id\`),

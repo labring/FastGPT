@@ -10,7 +10,9 @@ import { PaginationPageSizeLimit } from '@fastgpt/global/openapi/api';
 import {
   DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
   escapeSqlLike,
-  OceanBaseRepositoryBase
+  OceanBaseRepositoryBase,
+  sqlOceanBaseBinary,
+  sqlOceanBaseUtf8Bin
 } from '../../../oceanbase/base';
 import { clampQueryLimit, dedupeNonEmptyStrings, resolveEntityIdScope } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
@@ -65,19 +67,19 @@ const ORG_COLUMNS = [
 type OrgSelectedRow = Pick<OrgOceanBaseRow, (typeof ORG_COLUMNS)[number]>;
 
 /**
- * 构建带前缀索引 `fg_torg_team_path` 友好且字节级精确（保留尾空格）的 `path` 等值条件。
+ * 构建带前缀索引 `fg_torg_team_path` 友好且字节级精确（保留尾空格与单反斜杠）的 `path` 等值条件。
  */
 const buildExactPathPredicate = (
   eb: ExpressionBuilder<OrgDatabase, typeof OrgTableName>,
   targetPath: string
 ) =>
   eb.and([
-    eb('path', '=', targetPath),
-    sql<SqlBool>`CAST(\`path\` AS BINARY) = CAST(${targetPath} AS BINARY)`
+    sql<SqlBool>`\`path\` = ${sqlOceanBaseUtf8Bin(targetPath)}`,
+    sql<SqlBool>`CAST(\`path\` AS BINARY) = ${sqlOceanBaseBinary(targetPath)}`
   ]);
 
 /**
- * 利用 `path_id_sha256` 走 `fg_torg_team_path_id` 索引并叠加二进制强转精确匹配 `path_id` 集合（支持任意长度与尾空格区分）。
+ * 利用 `path_id_sha256` 走 `fg_torg_team_path_id` 索引并叠加二进制强转精确匹配 `path_id` 集合（支持任意长度、尾空格区分与单反斜杠无损传输）。
  */
 const buildExactPathIdInPredicate = (
   eb: ExpressionBuilder<OrgDatabase, typeof OrgTableName>,
@@ -85,26 +87,24 @@ const buildExactPathIdInPredicate = (
 ) =>
   eb.and([
     eb('path_id_sha256', 'in', pathIds.map(hashStr)),
-    sql<SqlBool>`CAST(\`path_id\` AS BINARY) IN (${sql.join(
-      pathIds.map((pathId) => sql`CAST(${pathId} AS BINARY)`)
-    )})`
+    sql<SqlBool>`CAST(\`path_id\` AS BINARY) IN (${sql.join(pathIds.map(sqlOceanBaseBinary))})`
   ]);
 
 const buildPathPrefixPredicate = (pathPrefix: string) => {
   const escapedPrefix = escapeSqlLike(pathPrefix);
   if (pathPrefix.endsWith('/')) {
     const pattern = `${escapedPrefix}%`;
-    return sql<SqlBool>`\`path\` LIKE ${pattern} ESCAPE '!'`;
+    return sql<SqlBool>`\`path\` LIKE ${sqlOceanBaseUtf8Bin(pattern)} ESCAPE '!'`;
   }
   const prefixPattern = `${escapedPrefix}%`;
   const childPrefixPattern = `${escapedPrefix}/%`;
   return (eb: ExpressionBuilder<OrgDatabase, typeof OrgTableName>) =>
     // 前置公共 LIKE 谓词让 SeekDB 命中 fg_torg_team_path(team_id, path(191)) 范围扫描，避免 OR 分支退化为扫描整个 team_id。
     eb.and([
-      sql<SqlBool>`\`path\` LIKE ${prefixPattern} ESCAPE '!'`,
+      sql<SqlBool>`\`path\` LIKE ${sqlOceanBaseUtf8Bin(prefixPattern)} ESCAPE '!'`,
       eb.or([
         buildExactPathPredicate(eb, pathPrefix),
-        sql<SqlBool>`\`path\` LIKE ${childPrefixPattern} ESCAPE '!'`
+        sql<SqlBool>`\`path\` LIKE ${sqlOceanBaseUtf8Bin(childPrefixPattern)} ESCAPE '!'`
       ])
     ]);
 };
@@ -785,7 +785,7 @@ export class OceanBaseOrgRepository
       .$if(searchKey !== undefined && searchKey.length > 0, (qb) => {
         const escapedSearch = escapeSqlLike(searchKey ?? '');
         return qb.where(
-          sql<SqlBool>`LOWER(\`name\`) LIKE CONCAT('%', LOWER(${escapedSearch}), '%') ESCAPE '!'`
+          sql<SqlBool>`LOWER(\`name\`) LIKE CONCAT('%', LOWER(${sqlOceanBaseUtf8Bin(escapedSearch)}), '%') ESCAPE '!'`
         );
       })
       .orderBy('_id', 'asc')

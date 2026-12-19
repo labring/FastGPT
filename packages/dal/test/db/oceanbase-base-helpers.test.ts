@@ -29,7 +29,9 @@ import {
   sqlBitmaskHasAny,
   sqlBitmaskHasNone,
   sqlBitmaskOr,
-  sqlLikeWithEscape
+  sqlLikeWithEscape,
+  sqlOceanBaseBinary,
+  sqlOceanBaseUtf8Bin
 } from '@fastgpt/dal/db/oceanbase/base';
 import { closeDbRuntime, configureDbRuntime, DbRuntime } from '@fastgpt/dal/db/runtime';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
@@ -317,6 +319,10 @@ class TestHelperOceanBaseRepository extends OceanBaseRepositoryBase<
       fn: (activeExecutor, activeTx) => params.fn(activeTx, activeExecutor !== undefined)
     });
   }
+
+  checkIsInActiveTransaction(tx?: DbSession): boolean {
+    return this.isInActiveTransaction(tx);
+  }
 }
 
 describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
@@ -421,6 +427,16 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
   it('escapes SQL LIKE wildcards, hashes UTF-8 consistently, and enforces runtime ownership in runWithTx', async () => {
     expect(escapeSqlLike('a!b\\c%d_e')).toBe('a!!b\\c!%d!_e');
     expect(escapeSqlLike('!%_')).toBe('!!!%!_');
+
+    const codecMock = createMockOceanBaseKysely(() => ({ rows: [] }));
+    const utf8BinCompiled = sqlOceanBaseUtf8Bin('a\\b').compile(codecMock.db);
+    expect(utf8BinCompiled.sql).toBe('CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin');
+    expect(utf8BinCompiled.parameters).toEqual([Buffer.from('a\\b', 'utf8')]);
+
+    const binaryCompiled = sqlOceanBaseBinary('a\\b ').compile(codecMock.db);
+    expect(binaryCompiled.sql).toBe('CAST(? AS BINARY)');
+    expect(binaryCompiled.parameters).toEqual([Buffer.from('a\\b ', 'utf8')]);
+
     expect(hashStr('QA')).not.toBe(hashStr('QA '));
     expect(hashStr('QA ')).toBe('e590ad2e320564119e576d02c630c4d0722eb96b507f906c9349e97067be8bb4');
 
@@ -436,6 +452,37 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
 
     const repo = new TestHelperOceanBaseRepository();
 
+    expect(repo.checkIsInActiveTransaction(undefined)).toBe(false);
+
+    const invalidTx = {} as DbSession;
+    expect(() => repo.checkIsInActiveTransaction(invalidTx)).toThrow(DbConfigurationError);
+
+    const wrongDialectTx = createManagedDbSession({
+      dialect: 'mongo',
+      datasource: 'main',
+      nativeTx: {}
+    });
+    try {
+      expect(() => repo.checkIsInActiveTransaction(wrongDialectTx.session)).toThrow(
+        DbConfigurationError
+      );
+    } finally {
+      wrongDialectTx.dispose('aborted');
+    }
+
+    const wrongDatasourceTx = createManagedDbSession({
+      dialect: 'oceanbase',
+      datasource: 'log',
+      nativeTx: mock.db
+    });
+    try {
+      expect(() => repo.checkIsInActiveTransaction(wrongDatasourceTx.session)).toThrow(
+        DbConfigurationError
+      );
+    } finally {
+      wrongDatasourceTx.dispose('aborted');
+    }
+
     // 1. 传入活跃外部 tx 时直接复用，不新开事务
     const externalManaged = createManagedDbSession({
       dialect: 'oceanbase',
@@ -443,6 +490,7 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
       nativeTx: mock.db
     });
     try {
+      expect(repo.checkIsInActiveTransaction(externalManaged.session)).toBe(true);
       const reused = await repo.runWithTxHelper({
         tx: externalManaged.session,
         fn: async (activeTx, hasExecutor) => {
@@ -456,6 +504,9 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
     } finally {
       externalManaged.dispose('committed');
     }
+    expect(() => repo.checkIsInActiveTransaction(externalManaged.session)).toThrow(
+      DbConfigurationError
+    );
 
     // 2. 未传 tx 时在当前活跃 runtime 开启隐式 OceanBase 事务
     const implicit = await repo.runWithTxHelper({
