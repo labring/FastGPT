@@ -314,6 +314,97 @@ export const chunkOceanBaseByParamBudget = <T>({
   return batches;
 };
 
+const OCEANBASE_UTC_DATETIME_RE =
+  /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,6}))?(Z|([+-])(\d{2}):?(\d{2}))?$/;
+
+/**
+ * 归一化 OceanBase 驱动返回的毫秒级 UTC 时间值（兼容 `Date` 与 `dateStrings=true` 下的 UTC/ISO 字符串）。
+ * 严格校验日历年月日与时分秒及偏移量合法性，拒绝滚动日期（如 `2026-02-30`）、`Invalid Date`、数字与空值（fail-closed 返回 `null`）。
+ */
+export const parseOceanBaseUtcDate = (raw: unknown): Date | null => {
+  if (raw instanceof Date) {
+    return Number.isNaN(raw.getTime()) ? null : raw;
+  }
+  if (typeof raw !== 'string') {
+    return null;
+  }
+  const match = OCEANBASE_UTC_DATETIME_RE.exec(raw);
+  if (match === null) {
+    return null;
+  }
+
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6]);
+  const tzSuffix = match[8];
+  const tzSign = match[9];
+  const tzHoursStr = match[10];
+  const tzMinutesStr = match[11];
+
+  if (
+    year < 1 ||
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    day > 31 ||
+    hour > 23 ||
+    minute > 59 ||
+    second > 59
+  ) {
+    return null;
+  }
+
+  // 使用 setUTCFullYear 避免 JS 对 0001..0099 年份的 1900 偏移映射，校验输入日历字段未发生进位滚动。
+  const wallUtc = new Date(0);
+  wallUtc.setUTCFullYear(year, month - 1, day);
+  wallUtc.setUTCHours(hour, minute, second, 0);
+  if (
+    wallUtc.getUTCFullYear() !== year ||
+    wallUtc.getUTCMonth() !== month - 1 ||
+    wallUtc.getUTCDate() !== day ||
+    wallUtc.getUTCHours() !== hour ||
+    wallUtc.getUTCMinutes() !== minute ||
+    wallUtc.getUTCSeconds() !== second
+  ) {
+    return null;
+  }
+
+  const hasExplicitOffset = tzSuffix !== undefined && tzSuffix !== 'Z';
+  if (hasExplicitOffset && (Number(tzHoursStr) > 23 || Number(tzMinutesStr) > 59)) {
+    return null;
+  }
+  const normalizedTz = hasExplicitOffset ? `${tzSign}${tzHoursStr}:${tzMinutesStr}` : 'Z';
+
+  const fractional = match[7] !== undefined ? `.${match[7]}` : '';
+  const normalized = `${match[1]}-${match[2]}-${match[3]}T${match[4]}:${match[5]}:${match[6]}${fractional}${normalizedTz}`;
+  const parsed = new Date(normalized);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+};
+
+/**
+ * 读取当前 OceanBase 执行器对应的服务端毫秒精度 UTC 时钟（`UTC_TIMESTAMP(3)`），用于跨节点租约与 TTL 过期判定。
+ */
+export const queryOceanBaseServerTime = async (
+  executor: Kysely<any>,
+  contextLabel?: string
+): Promise<Date> => {
+  const result = await sql<{ now_utc: unknown }>`SELECT UTC_TIMESTAMP(3) AS now_utc`.execute(
+    executor
+  );
+  const raw = result.rows[0]?.now_utc;
+  const parsed = parseOceanBaseUtcDate(raw);
+  if (parsed !== null) {
+    return parsed;
+  }
+  throw new DbError({
+    code: 'DB_OPERATION_FAILED',
+    message: `OceanBase UTC_TIMESTAMP(3) returned invalid server time${contextLabel ? ` ${contextLabel}` : ''}: ${String(raw)}`
+  });
+};
+
 /** 解析 OceanBase `JSON` 列返回值（兼容 mysql2 返回字符串或已解析对象的双态）。 */
 export const parseOceanBaseJsonColumn = (raw: unknown): unknown => {
   if (typeof raw === 'string') {
@@ -450,27 +541,7 @@ export abstract class OceanBaseRepositoryBase<
    * 读取当前 OceanBase 服务端毫秒精度 UTC 时钟（`UTC_TIMESTAMP(3)`），用于跨节点租约与 TTL 过期判定。
    */
   protected async getServerTime(tx?: DbSession): Promise<Date> {
-    const executor = this.readDb({ tx });
-    const result = await sql<{
-      now_utc: Date | string;
-    }>`SELECT UTC_TIMESTAMP(3) AS now_utc`.execute(executor);
-    const raw = result.rows[0]?.now_utc;
-    if (raw instanceof Date && !Number.isNaN(raw.getTime())) {
-      return raw;
-    }
-    if (typeof raw === 'string') {
-      // mysql2 在 timezone='Z' 下通常返回 Date；若驱动或测试桩返回无时区后缀的 UTC 时间串，显式按 Z 解析。
-      const iso = raw.includes('T') ? raw : raw.replace(' ', 'T');
-      const normalized = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(iso) ? iso : `${iso}Z`;
-      const parsed = new Date(normalized);
-      if (!Number.isNaN(parsed.getTime())) {
-        return parsed;
-      }
-    }
-    throw new DbError({
-      code: 'DB_OPERATION_FAILED',
-      message: `OceanBase UTC_TIMESTAMP(3) returned invalid server time on "${this.tableName}": ${String(raw)}`
-    });
+    return queryOceanBaseServerTime(this.readDb({ tx }), `on "${this.tableName}"`);
   }
 
   /**

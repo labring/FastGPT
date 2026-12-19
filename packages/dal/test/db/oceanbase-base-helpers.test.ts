@@ -22,6 +22,8 @@ import {
   parseOceanBaseIntegerColumn,
   parseOceanBaseJsonColumn,
   parseOceanBaseTinyIntBoolean,
+  parseOceanBaseUtcDate,
+  queryOceanBaseServerTime,
   sqlBitmaskClear,
   sqlBitmaskHasAll,
   sqlBitmaskHasAny,
@@ -849,6 +851,54 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
 
     serverTimeReply = 'not-a-date';
     await expect(repo.readServerTime()).rejects.toBeInstanceOf(DbError);
+
+    // parseOceanBaseUtcDate / queryOceanBaseServerTime 共享原语边界校验（兼容 dateStrings 与时区偏移，拒绝滚动日期）
+    expect(parseOceanBaseUtcDate(new Date('2026-12-19T06:00:00.123Z'))?.toISOString()).toBe(
+      '2026-12-19T06:00:00.123Z'
+    );
+    expect(parseOceanBaseUtcDate('2026-12-19 06:00:00.456')?.toISOString()).toBe(
+      '2026-12-19T06:00:00.456Z'
+    );
+    expect(parseOceanBaseUtcDate('2026-12-19 06:00:00')?.toISOString()).toBe(
+      '2026-12-19T06:00:00.000Z'
+    );
+    expect(parseOceanBaseUtcDate('2026-12-19T06:00:00.456789Z')?.toISOString()).toBe(
+      '2026-12-19T06:00:00.456Z'
+    );
+    expect(parseOceanBaseUtcDate('2026-12-19T14:00:00.456+08:00')?.toISOString()).toBe(
+      '2026-12-19T06:00:00.456Z'
+    );
+    expect(parseOceanBaseUtcDate('2026-12-19T14:00:00.456+0800')?.toISOString()).toBe(
+      '2026-12-19T06:00:00.456Z'
+    );
+    expect(parseOceanBaseUtcDate('2024-02-29 00:00:00.000')?.toISOString()).toBe(
+      '2024-02-29T00:00:00.000Z'
+    );
+    expect(parseOceanBaseUtcDate('0001-01-01 00:00:00.000')?.toISOString()).toBe(
+      '0001-01-01T00:00:00.000Z'
+    );
+    for (const invalid of [
+      'not-a-date',
+      '2026-02-30 00:00:00.000',
+      '2026-02-29 00:00:00.000',
+      '2026-12-19 25:00:00.000',
+      '2026-12-19T06:00:00+25:00',
+      '0000-01-01 00:00:00',
+      '2026-12-19T06:00:00.000z',
+      new Date('invalid'),
+      1766124000000,
+      null,
+      undefined
+    ]) {
+      expect(parseOceanBaseUtcDate(invalid), String(invalid)).toBeNull();
+    }
+    serverTimeReply = '2026-02-30 00:00:00.000';
+    await expect(queryOceanBaseServerTime(timeDb)).rejects.toThrow(
+      'OceanBase UTC_TIMESTAMP(3) returned invalid server time: 2026-02-30 00:00:00.000'
+    );
+    await expect(queryOceanBaseServerTime(timeDb, 'on "ob_helper_items"')).rejects.toThrow(
+      'OceanBase UTC_TIMESTAMP(3) returned invalid server time on "ob_helper_items": 2026-02-30 00:00:00.000'
+    );
 
     const foreignMongoTx = createManagedDbSession({
       dialect: 'mongo',

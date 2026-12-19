@@ -20,7 +20,7 @@ const OB_DISALLOWED_LIKE_OPS = new Set(['like', 'ilike', 'not like', 'not ilike'
 const OB_PARALLEL_UNIQUE_CONFLICT_RE = /^with.*UniqueConflict$/i;
 
 /**
- * 校验 `../oceanbase/` 根目录纯净度，禁止新建平行 `helpers.ts` / `utils.ts`（Pro 仅允许 `migrations`）。
+ * 校验 `../oceanbase/` 根目录纯净度，禁止新建平行 `helpers.ts` / `utils.ts`（Pro 仅允许 `migrations`、`ttl`）。
  */
 export const inspectOceanBaseRootDirectoryPurity = ({
   reposRoot,
@@ -36,7 +36,9 @@ export const inspectOceanBaseRootDirectoryPurity = ({
   const isProReposRoot = path.normalize(reposRoot).includes(`${path.sep}pro${path.sep}`);
   const allowedRootEntries =
     allowedOceanBaseRootEntries ??
-    (isProReposRoot ? new Set(['migrations']) : new Set(['base.ts', 'runtime.ts', 'migrations']));
+    (isProReposRoot
+      ? new Set(['migrations', 'ttl'])
+      : new Set(['base.ts', 'runtime.ts', 'migrations', 'ttl']));
   const violations: string[] = [];
   for (const entry of fs.readdirSync(oceanBaseRootDir, { withFileTypes: true })) {
     if (!allowedRootEntries.has(entry.name)) {

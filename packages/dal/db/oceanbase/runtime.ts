@@ -405,7 +405,11 @@ const COMMIT_NETWORK_UNKNOWN_CODES = [
   'ERR_SOCKET_CLOSED'
 ] as const;
 
-const isCommitNetworkUnknownError = (error: unknown): boolean =>
+/**
+ * 识别 OceanBase / mysql2 写入应答阶段（显式 `COMMIT` 或单语句自动提交 DML）的连接断开与超时错误码。
+ * 命中时服务端可能已完成提交，必须升级为 `DbTransactionOutcomeUnknownError` 且严禁自动重放。
+ */
+export const isOceanBaseCommitNetworkUnknownError = (error: unknown): boolean =>
   COMMIT_NETWORK_UNKNOWN_CODES.some((code) => hasDbErrorCode(error, code));
 
 const queryRawConnectionWithTimeout = ({
@@ -1301,7 +1305,7 @@ const createOceanBasePoolHandle = ({
         if (
           commitTimedOut ||
           isDbTransactionOutcomeUnknownError(commitError) ||
-          isCommitNetworkUnknownError(commitError)
+          isOceanBaseCommitNetworkUnknownError(commitError)
         ) {
           throw commitError instanceof DbTransactionOutcomeUnknownError
             ? commitError
