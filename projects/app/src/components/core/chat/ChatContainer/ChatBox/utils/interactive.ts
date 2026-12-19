@@ -3,6 +3,7 @@ import { ChatRoleEnum, ChatStatusEnum } from '@fastgpt/global/core/chat/constant
 import { isAgentAskInteractive } from '@fastgpt/global/core/workflow/runtime/utils';
 import { getInteractiveContinuationMode } from '@fastgpt/global/core/workflow/template/system/interactive/constants';
 import type { ClientInteractiveCard } from '@fastgpt/global/core/workflow/template/system/interactive/type';
+import type { WorkflowInterruptAnswerItem } from '@fastgpt/global/core/workflow/checkpoint/type';
 import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { resolveFormInputFileValues } from '../../../components/FormInputResult';
 import type { ChatSiteItemType } from '../type';
@@ -201,18 +202,90 @@ export const resolveInteractiveResponseChatItemId = ({
 };
 
 /**
+ * 将单条客户端交互答卷乐观写回对应的扁平交互卡片（`userSelect` / `userInput` / `paymentPause`）。
+ * 供 `PendingInterruptDock` 独立提交与 `chatTest` 冷恢复共享，保证回执状态与已填字段一致。
+ */
+export const applyClientInteractiveAnswer = (
+  card: ClientInteractiveCard,
+  payload: unknown
+): ClientInteractiveCard => {
+  if (card.type === 'userSelect') {
+    const selectedText = typeof payload === 'string' ? payload : undefined;
+    return {
+      ...card,
+      status: 'submitted' as const,
+      params: {
+        ...card.params,
+        userSelectedVal: selectedText
+          ? card.params.userSelectOptions.find((option) => option.value === selectedText)?.value
+          : card.params.userSelectedVal
+      }
+    };
+  }
+
+  if (card.type === 'userInput') {
+    const submittedData: Record<string, unknown> = (() => {
+      if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
+        return payload as Record<string, unknown>;
+      }
+      if (typeof payload === 'string') {
+        try {
+          const parsed = JSON.parse(payload);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            return parsed as Record<string, unknown>;
+          }
+        } catch {
+          return {};
+        }
+      }
+      return {};
+    })();
+
+    const updatedInputForm = card.params.inputForm.map((formItem) => ({
+      ...formItem,
+      value: Object.hasOwn(submittedData, formItem.key)
+        ? submittedData[formItem.key]
+        : formItem.value
+    }));
+
+    return {
+      ...card,
+      status: 'submitted' as const,
+      params: {
+        ...card.params,
+        inputForm: updatedInputForm
+      }
+    };
+  }
+
+  if (card.type === 'paymentPause') {
+    return {
+      ...card,
+      status: 'submitted' as const,
+      params: {
+        ...card.params
+      }
+    };
+  }
+
+  return card;
+};
+
+/**
  * 提交交互响应时同步更新本地聊天记录：
  * - query 模式保留原 AI 消息不可变与新建的 Human/AI 占位；
- * - submit 模式移除临时 Human/AI 占位，并按 `card.interruptId` 精确定位并回写已提交状态。
+ * - submit 模式移除临时 Human/AI 占位，并按 `interruptAnswers` 或 `card.interruptId` 精确定位并回写已提交状态。
  */
 export const rewriteHistoriesByInteractiveResponse = ({
   histories,
   interactiveVal,
-  interactive
+  interactive,
+  interruptAnswers
 }: {
   histories: ChatSiteItemType[];
   interactiveVal: string;
   interactive: ClientInteractiveCard;
+  interruptAnswers?: readonly WorkflowInterruptAnswerItem[];
 }): ChatSiteItemType[] => {
   const mode = getInteractiveContinuationMode(interactive.type);
 
@@ -222,6 +295,15 @@ export const rewriteHistoriesByInteractiveResponse = ({
     }
     return histories.slice(0, -2);
   })();
+
+  const answerMap = new Map<string, unknown>();
+  if (interruptAnswers && interruptAnswers.length > 0) {
+    for (const answer of interruptAnswers) {
+      answerMap.set(answer.interruptId, answer.payload);
+    }
+  } else {
+    answerMap.set(interactive.interruptId, interactiveVal);
+  }
 
   return formatHistories.map((item, i) => {
     if (i !== formatHistories.length - 1) return item;
@@ -241,71 +323,17 @@ export const rewriteHistoriesByInteractiveResponse = ({
     }
 
     const value = item.value.map((val) => {
-      if (!val.interactive || val.interactive.interruptId !== interactive.interruptId) {
+      if (!val.interactive || !answerMap.has(val.interactive.interruptId)) {
         return val;
       }
 
       const card = parseClientInteractiveCard(val.interactive);
       if (!card) return val;
 
-      if (card.type === 'userSelect') {
-        return {
-          ...val,
-          interactive: {
-            ...card,
-            status: 'submitted' as const,
-            params: {
-              ...card.params,
-              userSelectedVal: card.params.userSelectOptions.find(
-                (option) => option.value === interactiveVal
-              )?.value
-            }
-          }
-        };
-      }
-
-      if (card.type === 'userInput') {
-        const submittedData: Record<string, any> = (() => {
-          try {
-            return JSON.parse(interactiveVal);
-          } catch {
-            return {};
-          }
-        })();
-
-        // 更新 inputForm 中的 value，并同步将卡片状态标记为 submitted。
-        const updatedInputForm = card.params.inputForm.map((formItem) => ({
-          ...formItem,
-          value: submittedData[formItem.key] ?? formItem.value
-        }));
-
-        return {
-          ...val,
-          interactive: {
-            ...card,
-            status: 'submitted' as const,
-            params: {
-              ...card.params,
-              inputForm: updatedInputForm
-            }
-          }
-        };
-      }
-
-      if (card.type === 'paymentPause') {
-        return {
-          ...val,
-          interactive: {
-            ...card,
-            status: 'submitted' as const,
-            params: {
-              ...card.params
-            }
-          }
-        };
-      }
-
-      return val;
+      return {
+        ...val,
+        interactive: applyClientInteractiveAnswer(card, answerMap.get(card.interruptId))
+      };
     });
 
     return {

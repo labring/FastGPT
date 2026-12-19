@@ -10,12 +10,17 @@ import { UserError } from '@fastgpt/global/common/error/utils';
 import type { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import type {
   PendingInterruptEntry,
-  ScopeCheckpoint
+  ScopeCheckpoint,
+  WorkflowInterruptAnswerItem
 } from '@fastgpt/global/core/workflow/checkpoint/type';
 import { sortPendingInterrupts } from './context';
+import type { AnsweringInterruptInput } from './type';
+import { normalizeAndValidateInterruptAnswer } from '../../chat/interactiveCard';
 
 export const WORKFLOW_INTERRUPT_EXPIRED_ERROR =
   'Interactive prompt has expired or already been submitted';
+export const WORKFLOW_INTERRUPT_VERSION_CHANGED_ERROR =
+  'Workflow version has changed since this interactive prompt was created';
 
 export type ChatCheckpointServiceDeps = {
   checkpointRepo?: ChatCheckpointRepository;
@@ -28,12 +33,30 @@ export type ResolveChatCheckpointResult =
       kind: 'resume';
       checkpoint: ChatCheckpointDomainDTO;
       answeringInterrupt: PendingInterruptEntry;
+      answeringInterrupts: AnsweringInterruptInput[];
     };
+
+const assertCheckpointAppVersionMatches = ({
+  checkpoint,
+  expectedAppVersionId
+}: {
+  checkpoint: ChatCheckpointDomainDTO;
+  expectedAppVersionId?: string;
+}): void => {
+  if (
+    checkpoint.appVersionId &&
+    expectedAppVersionId &&
+    checkpoint.appVersionId !== expectedAppVersionId
+  ) {
+    throw new UserError(WORKFLOW_INTERRUPT_VERSION_CHANGED_ERROR);
+  }
+};
 
 /**
  * 会话交互断点控制面服务（chat_checkpoints）：
  * - 表中仅保留当前未完成的唯一活跃断点（存在即活跃，无 TTL 与 consumed 中间态）；
  * - 显式传入已失效或不匹配的 interruptId 时明确抛出 UserError，防止表单载荷静默降级为普通聊天文本；
+ * - 校验可选 appVersionId，阻止长期未交互后因画布发版导致的陈年断点漂移；
  * - 交互全部完成、用户主动停止、消息回滚或删除会话/应用时立即物理删除断点，保持数据库零运行态残留。
  */
 export class ChatCheckpointService {
@@ -56,9 +79,10 @@ export class ChatCheckpointService {
   }
 
   /**
-   * 持 Redis generationLease 后解析本次请求的权威断点：
-   * - 显式传入 interruptId 但断点不存在或不匹配：立即抛出明确 UserError；
-   * - 省略 interruptId（外部 OpenAI API 兼容）：自动命中当前会话唯一活跃断点队首。
+   * 持 Redis generationLease 后解析本次请求的权威断点（支持单中断与多中断并发提交）：
+   * - 显式传入 answers 或 interruptId 但断点不存在/不匹配/重复：立即抛出明确 UserError；
+   * - 存在 appVersionId 且与当前发布版本不一致：立即抛出版本漂移 UserError；
+   * - 省略 interruptId 与 answers（外部 OpenAI API 兼容）：自动命中当前会话唯一活跃断点队首。
    */
   async resolveForResume({
     sourceType,
@@ -66,11 +90,15 @@ export class ChatCheckpointService {
     chatId,
     teamId,
     interruptId,
+    interruptAnswers,
+    appVersionId,
     tx
   }: ChatCheckpointScope &
     DbReadOptions & {
       teamId?: string;
       interruptId?: string;
+      interruptAnswers?: readonly WorkflowInterruptAnswerItem[];
+      appVersionId?: string;
     }): Promise<ResolveChatCheckpointResult> {
     const active = await this.findByChat({
       sourceType,
@@ -80,12 +108,54 @@ export class ChatCheckpointService {
       tx
     });
     const normalizedInterruptId = interruptId?.trim() || undefined;
+    const hasExplicitAnswers = Boolean(interruptAnswers && interruptAnswers.length > 0);
 
     if (!active || active.pendingInterrupts.length === 0) {
-      if (normalizedInterruptId) {
+      if (normalizedInterruptId || hasExplicitAnswers) {
         throw new UserError(WORKFLOW_INTERRUPT_EXPIRED_ERROR);
       }
       return { kind: 'none' };
+    }
+
+    assertCheckpointAppVersionMatches({
+      checkpoint: active,
+      expectedAppVersionId: appVersionId
+    });
+
+    if (hasExplicitAnswers && interruptAnswers) {
+      const pendingById = new Map(
+        active.pendingInterrupts.map((entry) => [entry.interruptId, entry])
+      );
+      const seenIds = new Set<string>();
+      const matched: AnsweringInterruptInput[] = [];
+
+      for (const answer of interruptAnswers) {
+        const targetId = answer.interruptId.trim();
+        if (!targetId || seenIds.has(targetId)) {
+          throw new UserError(WORKFLOW_INTERRUPT_EXPIRED_ERROR);
+        }
+        const entry = pendingById.get(targetId);
+        if (!entry) {
+          throw new UserError(WORKFLOW_INTERRUPT_EXPIRED_ERROR);
+        }
+        const { normalizedPayload } = normalizeAndValidateInterruptAnswer({
+          entry,
+          payload: answer.payload
+        });
+        seenIds.add(targetId);
+        matched.push({
+          entry,
+          ...(normalizedPayload !== undefined ? { payload: normalizedPayload } : {}),
+          isStructuredAnswer: true
+        });
+      }
+
+      return {
+        kind: 'resume',
+        checkpoint: active,
+        answeringInterrupt: matched[0].entry,
+        answeringInterrupts: matched
+      };
     }
 
     const answeringInterrupt = normalizedInterruptId
@@ -99,7 +169,8 @@ export class ChatCheckpointService {
     return {
       kind: 'resume',
       checkpoint: active,
-      answeringInterrupt
+      answeringInterrupt,
+      answeringInterrupts: [{ entry: answeringInterrupt }]
     };
   }
 
@@ -111,6 +182,7 @@ export class ChatCheckpointService {
     chatId,
     aiChatItemDataId,
     usageId,
+    appVersionId,
     scopes,
     pendingInterrupts,
     tx
@@ -119,6 +191,7 @@ export class ChatCheckpointService {
       teamId: string;
       aiChatItemDataId: string;
       usageId?: string;
+      appVersionId?: string;
       scopes: Record<string, ScopeCheckpoint>;
       pendingInterrupts: PendingInterruptEntry[];
     }): Promise<ChatCheckpointDomainDTO> {
@@ -132,6 +205,7 @@ export class ChatCheckpointService {
         chatId,
         aiChatItemDataId,
         ...(usageId ? { usageId } : {}),
+        ...(appVersionId ? { appVersionId } : {}),
         scopes,
         pendingInterrupts: sortedInterrupts
       },

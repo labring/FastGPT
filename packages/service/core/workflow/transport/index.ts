@@ -63,6 +63,9 @@ export const sanitizeWorkflowRunInputForTransport = <T extends WorkflowRunInputP
       : {}),
     ...(input.answeringInterrupt !== undefined
       ? { answeringInterrupt: strip(input.answeringInterrupt) }
+      : {}),
+    ...(input.interruptAnswers !== undefined
+      ? { interruptAnswers: strip(input.interruptAnswers) }
       : {})
   };
   if (input.kind === 'appChat' || input.kind === 'appTest') {

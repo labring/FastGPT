@@ -483,6 +483,7 @@ export const useChatGenerate = ({
       history = chatRecords,
       interactive,
       interruptId,
+      interruptAnswers,
       select,
       autoTTSResponse = false,
       hideInUI = false,
@@ -513,7 +514,12 @@ export const useChatGenerate = ({
 
           text = text.trim();
 
-          if (!text && files.length === 0 && !select) {
+          if (
+            !text &&
+            files.length === 0 &&
+            !select &&
+            !(interruptAnswers && interruptAnswers.length > 0)
+          ) {
             toast({
               title: t('chat:content_empty'),
               status: 'warning'
@@ -621,7 +627,8 @@ export const useChatGenerate = ({
               ? rewriteHistoriesByInteractiveResponse({
                   histories: newChatList,
                   interactive,
-                  interactiveVal: text
+                  interactiveVal: text,
+                  interruptAnswers
                 })
               : newChatList
           );
@@ -662,6 +669,7 @@ export const useChatGenerate = ({
               responseChatItemId: responseChatId,
               interactive,
               ...(requestInterruptId ? { interruptId: requestInterruptId } : {}),
+              ...(interruptAnswers && interruptAnswers.length > 0 ? { interruptAnswers } : {}),
               controller: abortSignal,
               generatingMessage: (e) => generatingMessage({ ...e, autoTTSResponse }),
               variables: requestVariables

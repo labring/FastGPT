@@ -185,7 +185,7 @@ public final class DatasetsDataListRes {
 
     /**
      * 索引状态，字段缺失表示已索引的历史数据
-     * Allowed values: "indexing", "indexed", "error", "rebuildIndexPending", "rebuildIndexRunning", "rebuildIndexFailed", "rebuildSynonymPending", "rebuildSynonymRunning", "rebuildSynonymFailed".
+     * Allowed values: "indexing", "indexed", "error", "rebuildIndexPending", "rebuildIndexRunning", "rebuildIndexFailed", "rebuildSynonymPending", "rebuildSynonymRunning", "rebuildSynonymFailed", "unknown".
      */
     @JsonProperty("indexStatus")
     public String indexStatus() {

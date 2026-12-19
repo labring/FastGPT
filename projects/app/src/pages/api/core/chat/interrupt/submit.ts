@@ -1,0 +1,584 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { randomUUID } from 'node:crypto';
+import type { NextApiRequest, NextApiResponse } from 'next';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
+import { ChatCheckpointRepoToken } from '@fastgpt/dal/db/repos/chatCheckpoint/repo';
+import type { ChatCheckpointActiveRun } from '@fastgpt/dal/db/repos/chatCheckpoint/repo.type';
+import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
+import { UserError } from '@fastgpt/global/common/error/utils';
+import { delay } from '@fastgpt/global/common/system/utils';
+import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import {
+  ChatGenerateStatusEnum,
+  ChatSourceEnum,
+  ChatSourceTypeEnum
+} from '@fastgpt/global/core/chat/constants';
+import { ChatEntryModerationError } from '@fastgpt/global/core/chat/error';
+import type { UserChatItemType } from '@fastgpt/global/core/chat/type';
+import { isModerationBlockErrorMessage } from '@fastgpt/global/core/plugin/moderation/constants';
+import { CHAT_TEST_DRAFT_RESUME_REQUIRED_ERROR } from '@fastgpt/global/core/workflow/checkpoint/type';
+import { StreamResumeUnavailableReasonEnum } from '@fastgpt/global/core/workflow/runtime/constants';
+import { getMaxHistoryLimitFromNodes } from '@fastgpt/global/core/workflow/runtime/utils';
+import { getInteractiveContinuationMode } from '@fastgpt/global/core/workflow/template/system/interactive/constants';
+import {
+  SubmitChatInterruptBodySchema,
+  SubmitChatInterruptResponseSchema,
+  type SubmitChatInterruptResponse
+} from '@fastgpt/global/openapi/core/chat/interrupt/api';
+import { LimitTypeEnum, teamFrequencyLimit } from '@fastgpt/service/common/api/frequencyLimit';
+import { getIpFromRequest } from '@fastgpt/service/common/geo';
+import { getLocale } from '@fastgpt/service/common/middle/i18n';
+import { pushTrack } from '@fastgpt/service/common/middle/tracks/utils';
+import { jsonRes } from '@fastgpt/service/common/response';
+import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
+import { getAppLatestVersion } from '@fastgpt/service/core/app/version/controller';
+import { getChatItems } from '@fastgpt/service/core/chat/controller';
+import {
+  createGenerationLeaseReleaser,
+  getChatGenerationLeaseState
+} from '@fastgpt/service/core/chat/generationLease';
+import { normalizeAndValidateInterruptAnswer } from '@fastgpt/service/core/chat/interactiveCard';
+import { formatInterruptAnswersAsUserContent } from '@fastgpt/service/core/chat/interrupt/service';
+import { setStreamResumeUnavailableState } from '@fastgpt/service/core/chat/resume';
+import { preChatRound, type PreChatRoundResult } from '@fastgpt/service/core/chat/utils/prepare';
+import { checkEntryModeration } from '@fastgpt/service/core/plugin/moderation/entry';
+import { WORKFLOW_INTERRUPT_EXPIRED_ERROR } from '@fastgpt/service/core/workflow/checkpoint/service';
+import {
+  exportAuthorizedManifest,
+  stripPrivateFileUrlsForTransport
+} from '@fastgpt/service/core/workflow/dispatch/context/file';
+import { notifyWorkflowCommandWake } from '@fastgpt/service/core/workflow/interrupt/hotChannel';
+import {
+  getWorkflowRunTransport,
+  startLocalFallbackWorkflowRun
+} from '@fastgpt/service/core/workflow/transport';
+import { isWorkflowServiceUnavailableError } from '@fastgpt/service/core/workflow/transport/errors';
+import {
+  assertWorkflowInputWithinTransportLimit,
+  toTransportUserContent
+} from '@fastgpt/service/core/workflow/transport/httpRunner';
+import {
+  getWorkflowFileLimits,
+  prepareWorkflowFileQuery
+} from '@fastgpt/service/core/workflow/utils/fileLimits';
+import { NextAPI } from '@/service/middleware/entry';
+import { buildAppChatWorkflowRunInput } from '@/service/core/workflow/completionsTransport';
+import { getWorkflowDatasetCiteRetention } from '@/service/core/workflow/nodeResponse';
+import { ensureAppWorkflowLoopbackRegistered } from '@/service/core/workflow/realtimeWorker';
+import {
+  authChatCompletionHeaderRequest,
+  authShareChatRequest
+} from '@/service/support/permission/auth/chatCompletion';
+
+const HANDOFF_WAIT_MAX_MS = 3_000;
+const HANDOFF_WAIT_STEP_MS = 100;
+
+/**
+ * 统一提交一个或多个交互卡片答案（DB 单真相源 Durable Inbox + 热冷原子路由）：
+ * - 热路径：若当前会话正在运行且 `chat_checkpoints.activeRun` 与在途 `runId` 匹配，经格式校验、文件归属脱敏与
+ *   Entry Guard 审核后通过单文档版本 CAS 原子写入 `activeRun.queuedAnswers`，再发 0-状态 Redis 门铃唤醒在途 Worker；
+ * - 临界交接：若在途 Worker 正处于启动初始化或封口落库交接窗口，有界等待 `activeRun` 就绪或租约释放；
+ * - 冷路径：持 lease 校验断点与版本漂移后入队新 Worker，返回 `streamMode: 'attach'` 由客户端挂载 `GET /api/core/chat/resume`。
+ */
+async function handler(
+  req: NextApiRequest,
+  res: NextApiResponse
+): Promise<SubmitChatInterruptResponse | void> {
+  ensureAppWorkflowLoopbackRegistered();
+  const transport = getWorkflowRunTransport();
+  const body = parseApiInput({ req, bodySchema: SubmitChatInterruptBodySchema }).body;
+  const {
+    sourceType,
+    sourceId: requestedSourceId,
+    chatId,
+    answers,
+    outLinkAuthData,
+    customUid,
+    authProxy,
+    detail,
+    retainDatasetCite,
+    metadata
+  } = body;
+  let { variables = {} } = body;
+
+  if (sourceType !== ChatSourceTypeEnum.app) {
+    throw new UserError('Interrupt submit is only supported for app workflows');
+  }
+
+  const shareId = outLinkAuthData?.shareId;
+  const outLinkUid = outLinkAuthData?.outLinkUid;
+  const originIp = getIpFromRequest(req);
+  // 先行脱敏私有文件临时 URL，确保分享鉴权预览与后续跨进程文本副本不携带原始私有签名地址。
+  const previewSanitizedAnswers = stripPrivateFileUrlsForTransport(answers);
+  const synthesizedUserContent = formatInterruptAnswersAsUserContent(previewSanitizedAnswers);
+
+  let preparedRound: PreChatRoundResult | undefined;
+  let leaseHandedOff = false;
+  const releaseGenerationLeaseOnce = createGenerationLeaseReleaser(() =>
+    leaseHandedOff
+      ? undefined
+      : async () => {
+          if (preparedRound?.releaseGenerationLeaseIfOwned) {
+            await preparedRound.releaseGenerationLeaseIfOwned();
+          } else {
+            await preparedRound?.releaseGenerationLease?.();
+          }
+        }
+  );
+
+  try {
+    const {
+      teamId,
+      tmbId,
+      app,
+      showCite,
+      authType,
+      apiKeyType,
+      isRoot,
+      sourceName,
+      publishSource,
+      responseAllData,
+      canReadModerationRecords,
+      outLinkUserId = customUid,
+      hasVerifiedMember,
+      isAnonymousVisitor,
+      showRunningStatus
+    } = await (async () => {
+      if (shareId && outLinkUid) {
+        if (authProxy) {
+          return Promise.reject(ChatErrEnum.unAuthChat);
+        }
+        return authShareChatRequest({
+          req,
+          shareId,
+          outLinkUid,
+          chatId,
+          requestedSourceId,
+          question: synthesizedUserContent.value[0]?.text?.content || JSON.stringify(variables)
+        });
+      }
+
+      return authChatCompletionHeaderRequest({
+        req,
+        appId: requestedSourceId,
+        chatId,
+        customUid,
+        authProxy
+      });
+    })();
+
+    if (
+      !(await teamFrequencyLimit({
+        teamId,
+        type: LimitTypeEnum.chat,
+        res
+      }))
+    ) {
+      return;
+    }
+
+    pushTrack.teamChatQPM({ teamId });
+
+    const runningAppId = String(app._id);
+    const chatSource = {
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: runningAppId
+    };
+    const uid = String(outLinkUserId || tmbId);
+    const checkpointRepo = injectRepo(ChatCheckpointRepoToken);
+
+    const readStrictLeaseState = async () => {
+      try {
+        return await getChatGenerationLeaseState({
+          ...chatSource,
+          chatId,
+          fallbackOnError: false
+        });
+      } catch {
+        // 中断提交依赖生成租约判定热/冷归属：Redis 异常时严禁降级为空闲并覆写在途 activeRun。
+        throw ChatErrEnum.chatIsGenerating;
+      }
+    };
+
+    const waitForLeaseRelease = async (targetRunId: string) => {
+      const deadline = Date.now() + HANDOFF_WAIT_MAX_MS;
+      while (Date.now() < deadline) {
+        await delay(HANDOFF_WAIT_STEP_MS);
+        const nextLease = await readStrictLeaseState();
+        if (
+          nextLease.status !== ChatGenerateStatusEnum.generating ||
+          nextLease.runId !== targetRunId
+        ) {
+          return;
+        }
+      }
+    };
+
+    // 1. 热冷双模原子路由：活跃运行态优先检查 DB `chat_checkpoints.activeRun` 持久化收件箱。
+    const activeLease = await readStrictLeaseState();
+    if (activeLease.status === ChatGenerateStatusEnum.generating && activeLease.runId) {
+      let activeRun: ChatCheckpointActiveRun | undefined;
+      const initialActiveRun = await checkpointRepo.findActiveRunByChat({
+        ...chatSource,
+        chatId,
+        teamId
+      });
+      if (initialActiveRun?.runId === activeLease.runId) {
+        activeRun = initialActiveRun;
+      } else {
+        // 可能命中 Worker 冷恢复刚启动（尚未 initActiveRun）或刚封口落库交接窗口，有界等待直至明确分支。
+        const deadline = Date.now() + HANDOFF_WAIT_MAX_MS;
+        while (Date.now() < deadline) {
+          await delay(HANDOFF_WAIT_STEP_MS);
+          const [nextLease, nextActiveRun] = await Promise.all([
+            readStrictLeaseState(),
+            checkpointRepo.findActiveRunByChat({
+              ...chatSource,
+              chatId,
+              teamId
+            })
+          ]);
+          if (
+            nextLease.status !== ChatGenerateStatusEnum.generating ||
+            nextLease.runId !== activeLease.runId
+          ) {
+            break;
+          }
+          if (nextActiveRun?.runId === activeLease.runId) {
+            activeRun = nextActiveRun;
+            break;
+          }
+        }
+      }
+
+      if (activeRun) {
+        const liveById = new Map(
+          activeRun.activeInterrupts.map((entry) => [entry.interruptId, entry] as const)
+        );
+        const seenHotIds = new Set<string>();
+        const normalizedHotAnswers = answers.map((item) => {
+          const targetId = item.interruptId.trim();
+          if (!targetId || seenHotIds.has(targetId)) {
+            throw new UserError(WORKFLOW_INTERRUPT_EXPIRED_ERROR);
+          }
+          const entry = liveById.get(targetId);
+          if (!entry) {
+            throw new UserError(WORKFLOW_INTERRUPT_EXPIRED_ERROR);
+          }
+          if (getInteractiveContinuationMode(entry.prompt.type) !== 'submit') {
+            throw new UserError(
+              'Query-mode interactive prompts must be submitted via chat completions'
+            );
+          }
+          seenHotIds.add(targetId);
+          const { normalizedPayload } = normalizeAndValidateInterruptAnswer({
+            entry,
+            payload: item.payload
+          });
+          return {
+            interruptId: targetId,
+            ...(normalizedPayload !== undefined ? { payload: normalizedPayload } : {})
+          };
+        });
+
+        const hotAuthorizedFiles = exportAuthorizedManifest({
+          interruptAnswers: normalizedHotAnswers,
+          scope: { ...chatSource, uid, chatId }
+        });
+        const hotAuthorizedObjectKeys = new Set(
+          hotAuthorizedFiles
+            .filter((item) => item.sourceType === 'chatObject')
+            .map((item) => item.objectKey)
+        );
+        const sanitizedHotAnswers = stripPrivateFileUrlsForTransport(
+          normalizedHotAnswers,
+          hotAuthorizedObjectKeys
+        );
+        const hotModerationUserContent = formatInterruptAnswersAsUserContent(sanitizedHotAnswers);
+
+        try {
+          await checkEntryModeration({
+            query: hotModerationUserContent.value,
+            variables,
+            context: {
+              teamId,
+              tmbId: String(tmbId),
+              appId: runningAppId,
+              chatId,
+              requestId:
+                typeof req.headers['x-request-id'] === 'string'
+                  ? req.headers['x-request-id']
+                  : undefined
+            }
+          });
+        } catch (error) {
+          if (error instanceof UserError && isModerationBlockErrorMessage(error.message)) {
+            throw new ChatEntryModerationError(error.message);
+          }
+          throw error;
+        }
+
+        const enqueueRes = await checkpointRepo.enqueueActiveRunAnswers({
+          ...chatSource,
+          chatId,
+          runId: activeLease.runId,
+          answers: sanitizedHotAnswers
+        });
+
+        if (enqueueRes.status === 'accepted') {
+          void notifyWorkflowCommandWake(activeLease.runId);
+          return SubmitChatInterruptResponseSchema.parse({
+            runId: activeLease.runId,
+            epoch: activeLease.epoch ?? 1,
+            streamMode: 'existing',
+            acceptedInterruptIds: enqueueRes.acceptedInterruptIds
+          });
+        }
+
+        if (
+          enqueueRes.status === 'already_submitted' ||
+          enqueueRes.status === 'invalid_interrupt'
+        ) {
+          throw new UserError(WORKFLOW_INTERRUPT_EXPIRED_ERROR);
+        }
+
+        // enqueue 返回 not_running：Worker 在校验/审核期间刚完成 DB 封口，等待释租后无缝转入冷恢复。
+        await waitForLeaseRelease(activeLease.runId);
+      }
+    }
+
+    const isPlugin = app.type === AppTypeEnum.workflowTool;
+    const effectiveDetail = isPlugin ? true : Boolean(detail);
+    const { workflowRetainDatasetCite, jsonRetainDatasetCite } = getWorkflowDatasetCiteRetention({
+      requestedRetainDatasetCite: Boolean(retainDatasetCite),
+      showCite: Boolean(showCite),
+      isShare: Boolean(shareId)
+    });
+
+    const [workflowFileLimits, workflowVersion] = await Promise.all([
+      getWorkflowFileLimits({ teamId }),
+      getAppLatestVersion(app._id, app)
+    ]);
+    const { versionId, nodes, chatConfig } = workflowVersion;
+    const historyLimit = getMaxHistoryLimitFromNodes(nodes);
+
+    const [{ histories }, chatDetail] = await Promise.all([
+      getChatItems({
+        ...chatSource,
+        chatId,
+        offset: 0,
+        limit: historyLimit,
+        field: 'obj value memories nodeOutputs'
+      }),
+      injectRepo(ChatRepoToken).findInitDetailBySourceChatId({
+        ...chatSource,
+        chatId
+      })
+    ]);
+
+    // 编辑器草稿调试会话（chatTest）的未保存画布仅存于前端，热通道闭合后严禁用线上已发布版冷恢复。
+    if (
+      chatDetail?.publishSource?.type === ChatSourceEnum.test ||
+      chatDetail?.source === ChatSourceEnum.test
+    ) {
+      throw new UserError(CHAT_TEST_DRAFT_RESUME_REQUIRED_ERROR);
+    }
+
+    if (chatDetail?.variables) {
+      variables = {
+        ...chatDetail.variables,
+        ...variables
+      };
+    }
+
+    const entryVariables = variables;
+    const runtimeVariables = isPlugin ? {} : variables;
+    const source = shareId
+      ? ChatSourceEnum.share
+      : authType === 'apikey'
+        ? ChatSourceEnum.api
+        : ChatSourceEnum.online;
+
+    const {
+      query: workflowQuery,
+      maxFileAmount,
+      maxBytesPerFile
+    } = await prepareWorkflowFileQuery({
+      teamId,
+      chatConfig,
+      query: synthesizedUserContent.value,
+      limits: workflowFileLimits
+    });
+    const workflowUserQuestion: UserChatItemType = {
+      ...synthesizedUserContent,
+      value: workflowQuery
+    };
+
+    assertWorkflowInputWithinTransportLimit(
+      {
+        userContent: toTransportUserContent(workflowUserQuestion, isPlugin),
+        variables: runtimeVariables,
+        ...(isPlugin ? { pluginInputVariables: entryVariables } : {}),
+        interruptAnswers: answers,
+        ...(metadata ? { metadata } : {})
+      },
+      'chatInterruptSubmit.preCheck'
+    );
+
+    preparedRound = await preChatRound({
+      ...chatSource,
+      chatId,
+      teamId,
+      tmbId: String(tmbId),
+      source,
+      publishSource,
+      sourceName: sourceName || '',
+      outLinkUid: outLinkUserId,
+      userContent: workflowUserQuestion,
+      variables: entryVariables,
+      requestId:
+        typeof req.headers['x-request-id'] === 'string' ? req.headers['x-request-id'] : undefined,
+      interruptAnswers: answers,
+      ...(versionId ? { appVersionId: String(versionId) } : {}),
+      validateResolvedCheckpoint: ({ activeCheckpoint, answeringInterrupts }) => {
+        if (!activeCheckpoint || !answeringInterrupts || answeringInterrupts.length === 0) {
+          throw new UserError('No active interactive prompt to submit');
+        }
+        const hasNonSubmit = answeringInterrupts.some(
+          (item) => getInteractiveContinuationMode(item.entry.prompt.type) !== 'submit'
+        );
+        if (hasNonSubmit) {
+          throw new UserError(
+            'Query-mode interactive prompts must be submitted via chat completions'
+          );
+        }
+      },
+      locale: getLocale(req),
+      deferTitleGeneration: true,
+      stream: true
+    });
+
+    if (preparedRound.stopped) {
+      return SubmitChatInterruptResponseSchema.parse({
+        runId: preparedRound.runId || randomUUID(),
+        epoch: preparedRound.epoch ?? 1,
+        streamMode: 'existing',
+        acceptedInterruptIds: []
+      });
+    }
+
+    const { runId, epoch, leaseValue, acceptedInterruptIds, runInput } =
+      buildAppChatWorkflowRunInput({
+        apiVersion: 'v2',
+        req,
+        preparedRound,
+        teamId,
+        tmbId: String(tmbId),
+        uid,
+        runningAppId,
+        versionId: versionId ? String(versionId) : undefined,
+        saveChatId: preparedRound.chatId,
+        finalResponseChatItemId: preparedRound.responseChatItemId,
+        stream: true,
+        detail: effectiveDetail,
+        showCite: Boolean(showCite),
+        showRunningStatus: showRunningStatus ?? true,
+        responseAllData: Boolean(responseAllData),
+        workflowRetainDatasetCite,
+        jsonRetainDatasetCite,
+        authType,
+        apiKeyType,
+        isRoot,
+        source,
+        sourceName: sourceName || '',
+        publishSource,
+        shareId,
+        outLinkUserId,
+        hasVerifiedMember,
+        isAnonymousVisitor,
+        isPlugin,
+        shouldGenerateTitle: false,
+        originIp,
+        workflowUserQuestion,
+        newHistories: histories,
+        historyLimit,
+        maxFileAmount,
+        maxBytesPerFile,
+        runtimeVariables,
+        entryVariables,
+        metadata
+      });
+
+    const fallbackToLocal = Boolean(await transport.shouldFallbackToLocal?.());
+    if (fallbackToLocal) {
+      if (preparedRound.generationToken) {
+        await setStreamResumeUnavailableState(
+          {
+            teamId,
+            ...chatSource,
+            chatId: preparedRound.chatId
+          },
+          {
+            token: preparedRound.generationToken,
+            reason: StreamResumeUnavailableReasonEnum.memoryPressure
+          }
+        ).catch(() => undefined);
+      }
+      const releaseLease = preparedRound.releaseGenerationLease;
+      const runInRequestContext = AsyncLocalStorage.snapshot();
+      const handle = startLocalFallbackWorkflowRun({
+        input: runInput,
+        stream: false,
+        res: {},
+        canReadModerationRecords: Boolean(canReadModerationRecords),
+        runInRequestContext,
+        leaseLostSignal: preparedRound.generationLeaseLostSignal,
+        adoptLocalLease: () => {
+          if (!leaseValue || !releaseLease) return undefined;
+          leaseHandedOff = true;
+          return () => releaseLease();
+        }
+      });
+      void handle.promise.catch(() => undefined);
+    } else {
+      await transport.enqueue({ input: runInput });
+      if (leaseValue && preparedRound.handoffGenerationLease) {
+        leaseHandedOff = true;
+        preparedRound.handoffGenerationLease();
+      }
+    }
+
+    return SubmitChatInterruptResponseSchema.parse({
+      runId,
+      epoch,
+      streamMode: 'attach',
+      acceptedInterruptIds:
+        acceptedInterruptIds.length > 0
+          ? acceptedInterruptIds
+          : answers.map((item) => item.interruptId)
+    });
+  } catch (err) {
+    if (!leaseHandedOff) {
+      await releaseGenerationLeaseOnce();
+    }
+    if (isWorkflowServiceUnavailableError(err) && !res.headersSent) {
+      jsonRes(res, {
+        code: 503,
+        error: err
+      });
+      return;
+    }
+    throw err;
+  }
+}
+
+export default NextAPI(handler);
+
+export const config = {
+  api: {
+    bodyParser: {
+      sizeLimit: '10mb'
+    }
+  }
+};

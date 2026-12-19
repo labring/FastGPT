@@ -1,6 +1,7 @@
 import type { DatasetCiteItemType } from '@fastgpt/global/core/dataset/type';
 import type { AIChatItemValueItemType } from '@fastgpt/global/core/chat/type';
 import type { ClientInteractiveCard } from '@fastgpt/global/core/workflow/template/system/interactive/type';
+import { toClientInteractiveCard } from '@fastgpt/service/core/chat/interactiveCard';
 import { pick } from 'lodash-es';
 
 /* ===== 兼容性代码 ===== */
@@ -34,7 +35,7 @@ export const getChatItemValueType = (item: ChatItemValueTypeInput): ChatItemValu
 };
 /* ===== 兼容性代码 ===== */
 
-export type PublicCompletionInteractive = Pick<ClientInteractiveCard, 'type' | 'params'>;
+export type PublicCompletionInteractive = ClientInteractiveCard;
 
 const publicCompletionValueKeys = [
   'id',
@@ -82,20 +83,13 @@ export const formatCompletionResponseContent = ({
   detail: boolean;
   includeLegacyType: boolean;
 }): CompletionResponseContent => {
-  /** 仅投影公开展示字段 { type, params }，与 OpenAI/v1/v2 非流式响应及已发布 sdk/client 保持线兼容。 */
-  const formatPublicCompletionInteractive = (
-    interactive: ClientInteractiveCard
-  ): PublicCompletionInteractive => ({
-    type: interactive.type,
-    params: interactive.params
-  });
-
-  /** 只投影公开展示字段；新增恢复元数据默认不出现在非流式 API 响应中。 */
+  /** 只投影公开展示字段；复用服务端单卡投影统一保留公开元数据、派生兼容字段并剥离内部/未声明字段，无效卡按约定忽略。 */
   const publicValues = responseContent.flatMap((item): CompletionDetailValueItem[] => {
+    const publicInteractive = item.interactive
+      ? toClientInteractiveCard(item.interactive)
+      : undefined;
     if (item.hideInUI) {
-      return item.interactive
-        ? [{ interactive: formatPublicCompletionInteractive(item.interactive) }]
-        : [];
+      return publicInteractive ? [{ interactive: publicInteractive }] : [];
     }
     const value: CompletionDetailValueItem = pick(item, publicCompletionValueKeys);
     const formatPublicTool = (tool: NonNullable<AIChatItemValueItemType['tool']>) => {
@@ -114,7 +108,7 @@ export const formatCompletionResponseContent = ({
     };
     if (item.tools) value.tools = item.tools.filter((tool) => !tool.hideInUI).map(formatPublicTool);
     if (item.tool) value.tool = item.tool.hideInUI ? undefined : formatPublicTool(item.tool);
-    if (item.interactive) value.interactive = formatPublicCompletionInteractive(item.interactive);
+    if (publicInteractive) value.interactive = publicInteractive;
     // 兼容旧版文件 value；当前 AI Schema 不再声明该字段。
     if ('file' in item) value.file = item.file;
 

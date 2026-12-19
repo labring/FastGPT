@@ -25,8 +25,12 @@ import { markProfileError } from '@fastgpt/service/common/profiling';
 import { jsonRes } from '@fastgpt/service/common/response';
 import { extractCurrentTraceCarrier } from '@fastgpt/service/common/tracing/client';
 import { getChatItemResponseData } from '@fastgpt/service/core/chat/nodeResponseStorage';
+import { formatInterruptAnswersAsUserContent } from '@fastgpt/service/core/chat/interrupt/service';
 import type { PreChatRoundResult } from '@fastgpt/service/core/chat/utils/prepare';
-import { exportAuthorizedManifest } from '@fastgpt/service/core/workflow/dispatch/context/file';
+import {
+  exportAuthorizedManifest,
+  stripPrivateFileUrlsForTransport
+} from '@fastgpt/service/core/workflow/dispatch/context/file';
 import {
   createWorkflowStreamResponseContext,
   type WorkflowStreamResponseContext
@@ -51,13 +55,9 @@ import { resolveWorkflowRunAuthPolicy } from '@fastgpt/service/support/user/team
 import { formatCompletionResponseContent } from '@/service/core/chat/utils';
 import { filterWorkflowFinalResponseData } from './nodeResponse';
 
-export type RunAppChatCompletionsViaTransportParams = {
+export type BuildAppChatWorkflowRunInputParams = {
   apiVersion: 'v1' | 'v2';
   req: NextApiRequest;
-  res: NextApiResponse;
-  transport: WorkflowRunTransport;
-  /** 可选由入口层同步创建的客户端断连追踪器（`/v1` 用于捕获前置异步期断连）。 */
-  clientAbortTracker?: WorkflowClientAbortTracker;
   preparedRound: PreChatRoundResult;
   teamId: string;
   tmbId: string;
@@ -71,7 +71,6 @@ export type RunAppChatCompletionsViaTransportParams = {
   showCite: boolean;
   showRunningStatus: boolean;
   responseAllData: boolean;
-  canReadModerationRecords: boolean;
   workflowRetainDatasetCite: boolean;
   jsonRetainDatasetCite: boolean;
   authType: `${AuthUserTypeEnum}`;
@@ -86,16 +85,208 @@ export type RunAppChatCompletionsViaTransportParams = {
   isAnonymousVisitor?: boolean;
   isPlugin: boolean;
   pluginFixedTitle?: string;
+  shouldGenerateTitle?: boolean;
   originIp?: string;
   workflowUserQuestion: UserChatItemType;
   newHistories: HistoricalChatItemType[];
-  chatMessages: HistoricalChatItemType[];
+  chatMessages?: HistoricalChatItemType[];
   historyLimit: number;
   maxFileAmount: number;
   maxBytesPerFile: number;
   runtimeVariables: Record<string, unknown>;
   entryVariables: Record<string, unknown>;
   metadata?: Record<string, unknown>;
+};
+
+/** 构造已发布应用跨进程工作流运行载荷（`/completions` 与 `/interrupt/submit` 共享）。 */
+export const buildAppChatWorkflowRunInput = (
+  params: BuildAppChatWorkflowRunInputParams
+): {
+  runId: string;
+  epoch: number;
+  leaseValue?: string;
+  acceptedInterruptIds: string[];
+  runInput: WorkflowAppChatRunInput;
+} => {
+  const {
+    apiVersion,
+    req,
+    preparedRound,
+    teamId,
+    tmbId,
+    uid,
+    runningAppId,
+    versionId,
+    saveChatId,
+    finalResponseChatItemId,
+    stream,
+    detail,
+    showCite,
+    showRunningStatus,
+    responseAllData,
+    workflowRetainDatasetCite,
+    jsonRetainDatasetCite,
+    authType,
+    apiKeyType,
+    isRoot,
+    source,
+    sourceName,
+    publishSource,
+    shareId,
+    outLinkUserId,
+    hasVerifiedMember,
+    isAnonymousVisitor,
+    isPlugin,
+    pluginFixedTitle,
+    shouldGenerateTitle = Boolean(preparedRound.shouldGenerateTitle),
+    originIp,
+    workflowUserQuestion,
+    newHistories,
+    chatMessages = [],
+    historyLimit,
+    maxFileAmount,
+    maxBytesPerFile,
+    runtimeVariables,
+    entryVariables,
+    metadata
+  } = params;
+  const chatSource = { sourceType: ChatSourceTypeEnum.app, sourceId: runningAppId };
+
+  const runId = preparedRound.runId || randomUUID();
+  const epoch = preparedRound.epoch ?? 1;
+  const leaseValue = preparedRound.getGenerationLeaseValue?.();
+  const leaseRecovery = preparedRound.getGenerationLeaseRecovery?.();
+  const hasStructuredInterruptAnswers = Boolean(
+    preparedRound.answeringInterrupts?.some((item) => item.isStructuredAnswer)
+  );
+  const interruptAnswersPayload = hasStructuredInterruptAnswers
+    ? preparedRound.answeringInterrupts!.map((item) => ({
+        interruptId: item.entry.interruptId,
+        ...(item.payload !== undefined ? { payload: item.payload } : {})
+      }))
+    : undefined;
+  const authorizedFiles = exportAuthorizedManifest({
+    query: workflowUserQuestion.value,
+    histories: newHistories,
+    variables: entryVariables,
+    checkpoint: preparedRound.activeCheckpoint,
+    interruptAnswers: interruptAnswersPayload,
+    scope: { ...chatSource, uid, chatId: saveChatId }
+  });
+  const authorizedObjectKeys = new Set(
+    authorizedFiles.filter((item) => item.sourceType === 'chatObject').map((item) => item.objectKey)
+  );
+  const sanitizedInterruptAnswers = interruptAnswersPayload
+    ? stripPrivateFileUrlsForTransport(interruptAnswersPayload, authorizedObjectKeys)
+    : undefined;
+  // submit 续跑不落库新 Human 消息，跨进程文本副本直接基于已脱敏结构化答卷合成，防止文本副本残留私有文件 URL。
+  const effectiveTransportUserQuestion =
+    sanitizedInterruptAnswers && !preparedRound.shouldFinalizePreparedRound
+      ? formatInterruptAnswersAsUserContent(sanitizedInterruptAnswers)
+      : workflowUserQuestion;
+  const apiKeyId =
+    publishSource?.type === ChatSourceEnum.api && publishSource.id
+      ? String(publishSource.id)
+      : undefined;
+
+  const runInput: WorkflowAppChatRunInput = {
+    kind: 'appChat',
+    apiVersion,
+    runId,
+    epoch,
+    teamId,
+    tmbId: String(tmbId),
+    uid,
+    chatId: saveChatId,
+    responseChatItemId: finalResponseChatItemId,
+    stream,
+    enqueuedAt: Date.now(),
+    shouldPersistChatRound: preparedRound.shouldPersistChatRound,
+    shouldFinalizePreparedRound: preparedRound.shouldFinalizePreparedRound,
+    shouldGenerateTitle,
+    ...(pluginFixedTitle ? { fixedTitle: pluginFixedTitle } : {}),
+    ...(hasVerifiedMember !== undefined ? { hasVerifiedMember } : {}),
+    ...(isAnonymousVisitor !== undefined ? { isAnonymousVisitor } : {}),
+    authPolicy: resolveWorkflowRunAuthPolicy({
+      isRoot: Boolean(isRoot),
+      authType,
+      apiKeyType,
+      isAnonymousShareLink: Boolean(shareId) && !hasVerifiedMember
+    }),
+    ...(preparedRound.activeCheckpoint ? { activeCheckpoint: preparedRound.activeCheckpoint } : {}),
+    ...(preparedRound.answeringInterrupt
+      ? { answeringInterrupt: preparedRound.answeringInterrupt }
+      : {}),
+    ...(sanitizedInterruptAnswers ? { interruptAnswers: sanitizedInterruptAnswers } : {}),
+    requestContext: {
+      ...extractCurrentTraceCarrier(),
+      lang: getLocale(req),
+      ...(typeof req.headers.origin === 'string' ? { requestOrigin: req.headers.origin } : {}),
+      ...(originIp ? { originIp } : {}),
+      ...(typeof req.headers['x-request-id'] === 'string'
+        ? { requestId: req.headers['x-request-id'] }
+        : {})
+    },
+    ...(leaseValue && leaseRecovery
+      ? {
+          lease: {
+            ...chatSource,
+            chatId: saveChatId,
+            expectedValue: leaseValue,
+            recovery: leaseRecovery
+          }
+        }
+      : {}),
+    entryModerationChecked: preparedRound.entryModerationChecked ?? {
+      queryChecked: true,
+      variablesChecked: true
+    },
+    authorizedFiles,
+    maxFileAmount,
+    maxBytesPerFile,
+    userContent: toTransportUserContent(effectiveTransportUserQuestion, isPlugin),
+    ...(!preparedRound.shouldPersistChatRound
+      ? { extraMessages: newHistories }
+      : chatMessages.length > 0
+        ? { extraMessages: chatMessages }
+        : {}),
+    historyLimit,
+    appId: runningAppId,
+    ...(versionId ? { appVersionId: String(versionId) } : {}),
+    detail,
+    showCite: Boolean(showCite),
+    showRunningStatus: showRunningStatus ?? true,
+    responseAllData: Boolean(responseAllData),
+    workflowRetainDatasetCite,
+    jsonRetainDatasetCite,
+    authType,
+    source,
+    sourceName: sourceName || '',
+    ...(preparedRound.publishSource ? { publishSource: preparedRound.publishSource } : {}),
+    ...(shareId ? { shareId } : {}),
+    ...(outLinkUserId ? { outLinkUid: outLinkUserId } : {}),
+    ...(apiKeyId ? { apiKeyId } : {}),
+    variables: runtimeVariables,
+    ...(isPlugin ? { pluginInputVariables: entryVariables } : {}),
+    ...(metadata ? { metadata } : {})
+  };
+
+  return {
+    runId,
+    epoch,
+    leaseValue,
+    acceptedInterruptIds: sanitizedInterruptAnswers?.map((item) => item.interruptId) ?? [],
+    runInput
+  };
+};
+
+export type RunAppChatCompletionsViaTransportParams = BuildAppChatWorkflowRunInputParams & {
+  res: NextApiResponse;
+  transport: WorkflowRunTransport;
+  /** 可选由入口层同步创建的客户端断连追踪器（`/v1` 用于捕获前置异步期断连）。 */
+  clientAbortTracker?: WorkflowClientAbortTracker;
+  canReadModerationRecords: boolean;
+  chatMessages: HistoricalChatItemType[];
   getStreamResponseContext: () => WorkflowStreamResponseContext | undefined;
   setStreamResponseContext: (ctx: WorkflowStreamResponseContext) => void;
   setLeaseHandedOff: (handedOff: boolean) => void;
@@ -124,10 +315,7 @@ export const runAppChatCompletionsViaTransport = async (
     clientAbortTracker,
     preparedRound,
     teamId,
-    tmbId,
-    uid,
     runningAppId,
-    versionId,
     saveChatId,
     finalResponseChatItemId,
     stream,
@@ -136,30 +324,7 @@ export const runAppChatCompletionsViaTransport = async (
     showRunningStatus,
     responseAllData,
     canReadModerationRecords,
-    workflowRetainDatasetCite,
     jsonRetainDatasetCite,
-    authType,
-    apiKeyType,
-    isRoot,
-    source,
-    sourceName,
-    publishSource,
-    shareId,
-    outLinkUserId,
-    hasVerifiedMember,
-    isAnonymousVisitor,
-    isPlugin,
-    pluginFixedTitle,
-    originIp,
-    workflowUserQuestion,
-    newHistories,
-    chatMessages,
-    historyLimit,
-    maxFileAmount,
-    maxBytesPerFile,
-    runtimeVariables,
-    entryVariables,
-    metadata,
     getStreamResponseContext,
     setStreamResponseContext,
     setLeaseHandedOff,
@@ -168,102 +333,7 @@ export const runAppChatCompletionsViaTransport = async (
   } = params;
   const chatSource = { sourceType: ChatSourceTypeEnum.app, sourceId: runningAppId };
 
-  const runId = preparedRound.runId || randomUUID();
-  const epoch = preparedRound.epoch ?? 1;
-  const leaseValue = preparedRound.getGenerationLeaseValue?.();
-  const leaseRecovery = preparedRound.getGenerationLeaseRecovery?.();
-  const authorizedFiles = exportAuthorizedManifest({
-    query: workflowUserQuestion.value,
-    histories: newHistories,
-    variables: entryVariables,
-    checkpoint: preparedRound.activeCheckpoint,
-    scope: { ...chatSource, uid, chatId: saveChatId }
-  });
-  const apiKeyId =
-    publishSource?.type === ChatSourceEnum.api && publishSource.id
-      ? String(publishSource.id)
-      : undefined;
-
-  const runInput: WorkflowAppChatRunInput = {
-    kind: 'appChat',
-    apiVersion,
-    runId,
-    epoch,
-    teamId,
-    tmbId: String(tmbId),
-    uid,
-    chatId: saveChatId,
-    responseChatItemId: finalResponseChatItemId,
-    stream,
-    enqueuedAt: Date.now(),
-    shouldPersistChatRound: preparedRound.shouldPersistChatRound,
-    shouldFinalizePreparedRound: preparedRound.shouldFinalizePreparedRound,
-    shouldGenerateTitle: Boolean(preparedRound.shouldGenerateTitle),
-    ...(pluginFixedTitle ? { fixedTitle: pluginFixedTitle } : {}),
-    ...(hasVerifiedMember !== undefined ? { hasVerifiedMember } : {}),
-    ...(isAnonymousVisitor !== undefined ? { isAnonymousVisitor } : {}),
-    authPolicy: resolveWorkflowRunAuthPolicy({
-      isRoot: Boolean(isRoot),
-      authType,
-      apiKeyType,
-      isAnonymousShareLink: Boolean(shareId) && !hasVerifiedMember
-    }),
-    ...(preparedRound.activeCheckpoint ? { activeCheckpoint: preparedRound.activeCheckpoint } : {}),
-    ...(preparedRound.answeringInterrupt
-      ? { answeringInterrupt: preparedRound.answeringInterrupt }
-      : {}),
-    requestContext: {
-      ...extractCurrentTraceCarrier(),
-      lang: getLocale(req),
-      ...(typeof req.headers.origin === 'string' ? { requestOrigin: req.headers.origin } : {}),
-      ...(originIp ? { originIp } : {}),
-      ...(typeof req.headers['x-request-id'] === 'string'
-        ? { requestId: req.headers['x-request-id'] }
-        : {})
-    },
-    ...(leaseValue && leaseRecovery
-      ? {
-          lease: {
-            ...chatSource,
-            chatId: saveChatId,
-            expectedValue: leaseValue,
-            recovery: leaseRecovery
-          }
-        }
-      : {}),
-    entryModerationChecked: preparedRound.entryModerationChecked ?? {
-      queryChecked: true,
-      variablesChecked: true
-    },
-    authorizedFiles,
-    maxFileAmount,
-    maxBytesPerFile,
-    userContent: toTransportUserContent(workflowUserQuestion, isPlugin),
-    ...(!preparedRound.shouldPersistChatRound
-      ? { extraMessages: newHistories }
-      : chatMessages.length > 0
-        ? { extraMessages: chatMessages }
-        : {}),
-    historyLimit,
-    appId: runningAppId,
-    ...(versionId ? { appVersionId: String(versionId) } : {}),
-    detail,
-    showCite: Boolean(showCite),
-    showRunningStatus: showRunningStatus ?? true,
-    responseAllData: Boolean(responseAllData),
-    workflowRetainDatasetCite,
-    jsonRetainDatasetCite,
-    authType,
-    source,
-    sourceName: sourceName || '',
-    ...(preparedRound.publishSource ? { publishSource: preparedRound.publishSource } : {}),
-    ...(shareId ? { shareId } : {}),
-    ...(outLinkUserId ? { outLinkUid: outLinkUserId } : {}),
-    ...(apiKeyId ? { apiKeyId } : {}),
-    variables: runtimeVariables,
-    ...(isPlugin ? { pluginInputVariables: entryVariables } : {}),
-    ...(metadata ? { metadata } : {})
-  };
+  const { runId, leaseValue, runInput } = buildAppChatWorkflowRunInput(params);
 
   const loadFlowResponses = () =>
     detail

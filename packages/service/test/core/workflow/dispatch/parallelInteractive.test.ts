@@ -1,0 +1,859 @@
+import { describe, expect, it, vi } from 'vitest';
+import {
+  FlowNodeInputTypeEnum,
+  FlowNodeTypeEnum
+} from '@fastgpt/global/core/workflow/node/constant';
+import {
+  NodeInputKeyEnum,
+  NodeOutputKeyEnum,
+  WorkflowIOValueTypeEnum
+} from '@fastgpt/global/core/workflow/constants';
+import {
+  DispatchNodeResponseKeyEnum,
+  SseResponseEventEnum
+} from '@fastgpt/global/core/workflow/runtime/constants';
+import { mergeResumedAssistantValues } from '@fastgpt/global/core/chat/adapt';
+import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import type { RuntimeNodeItemType } from '@fastgpt/global/core/workflow/runtime/type';
+import type { RuntimeEdgeItemType } from '@fastgpt/global/core/workflow/type/edge';
+import { createWorkflowCheckpointContext } from '@fastgpt/service/core/workflow/checkpoint/context';
+import type { AnsweringInterruptInput } from '@fastgpt/service/core/workflow/checkpoint/type';
+import type {
+  PendingInterruptEntry,
+  WorkflowInterruptAnswerItem
+} from '@fastgpt/global/core/workflow/checkpoint/type';
+import { callbackMap } from '@fastgpt/service/core/workflow/dispatch/constants';
+import { getWorkflowContext } from '@fastgpt/service/core/workflow/dispatch/context';
+import {
+  createWorkflowHotInterruptController,
+  WorkflowCommandMux,
+  type WorkflowHotInterruptController
+} from '@fastgpt/service/core/workflow/interrupt/hotChannel';
+import { createInMemoryHotInterruptController } from './testUtils/inMemoryHotInterrupt';
+import {
+  graphEdge,
+  graphNode,
+  graphReference,
+  graphValues,
+  runGraph
+} from './testUtils/workflowGraph';
+
+const makeDiamondInteractiveGraph = () => {
+  const nodes: RuntimeNodeItemType[] = [
+    graphNode({
+      id: 'start',
+      name: 'Workflow Start',
+      type: FlowNodeTypeEnum.workflowStart,
+      isEntry: true,
+      outputs: [NodeOutputKeyEnum.userChatInput]
+    }),
+    graphNode({
+      id: 'formA',
+      name: 'Branch A Form',
+      type: FlowNodeTypeEnum.formInput,
+      params: {
+        [NodeInputKeyEnum.description]: 'Fill branch A',
+        [NodeInputKeyEnum.userInputForms]: [
+          {
+            type: FlowNodeInputTypeEnum.input,
+            key: 'city',
+            label: 'City',
+            required: true,
+            valueType: WorkflowIOValueTypeEnum.string
+          }
+        ]
+      },
+      outputs: [NodeOutputKeyEnum.formInputResult, 'city']
+    }),
+    graphNode({
+      id: 'selectB',
+      name: 'Branch B Select',
+      type: FlowNodeTypeEnum.userSelect,
+      params: {
+        [NodeInputKeyEnum.description]: 'Pick branch B',
+        [NodeInputKeyEnum.userSelectOptions]: [
+          { key: 'opt_yes', value: 'Approve' },
+          { key: 'opt_no', value: 'Reject' }
+        ]
+      },
+      outputs: [NodeOutputKeyEnum.selectResult]
+    }),
+    graphNode({
+      id: 'joinD',
+      name: 'Join Node',
+      type: FlowNodeTypeEnum.toolParams,
+      inputs: [
+        graphReference({ key: 'cityOut', from: ['formA', 'city'] }),
+        graphReference({ key: 'decisionOut', from: ['selectB', NodeOutputKeyEnum.selectResult] })
+      ],
+      outputs: ['cityOut', 'decisionOut']
+    })
+  ];
+
+  const edges: RuntimeEdgeItemType[] = [
+    graphEdge({ source: 'start', target: 'formA' }),
+    graphEdge({ source: 'start', target: 'selectB' }),
+    graphEdge({ source: 'formA', target: 'joinD' }),
+    graphEdge({ source: 'selectB', target: 'joinD', handle: 'opt_yes' })
+  ];
+
+  return { nodes, edges };
+};
+
+const cloneFreshGraph = (nodes: RuntimeNodeItemType[], edges: RuntimeEdgeItemType[]) => ({
+  nodes: structuredClone(nodes).map((n) => ({ ...n, isEntry: false })),
+  edges: structuredClone(edges).map((e) => ({ ...e, status: 'waiting' as const }))
+});
+
+describe('Parallel interactive workflow cold resume (Commit 1)', () => {
+  it('suspends both parallel branches with nodeName metadata and resumes both concurrently to Join node D', async () => {
+    const { nodes, edges } = makeDiamondInteractiveGraph();
+    const sseEvents: Array<{ event: SseResponseEventEnum; data: unknown }> = [];
+    const first = await runGraph({
+      nodes: structuredClone(nodes),
+      edges: structuredClone(edges),
+      overrides: {
+        workflowStreamResponse: vi.fn((payload) => {
+          sseEvents.push(payload);
+        })
+      }
+    });
+
+    const suspend = first.result.workflowSuspendResult;
+    expect(suspend).toBeDefined();
+    expect(suspend!.pendingInterrupts).toHaveLength(2);
+    expect(suspend!.clientCard.status).toBe('pending');
+
+    const formInterrupt = suspend!.pendingInterrupts.find((e) => e.sourceNodeId === 'formA')!;
+    const selectInterrupt = suspend!.pendingInterrupts.find((e) => e.sourceNodeId === 'selectB')!;
+    expect(formInterrupt.nodeName).toBe('Branch A Form');
+    expect(selectInterrupt.nodeName).toBe('Branch B Select');
+
+    const interactiveSseEvents = sseEvents.filter(
+      (evt) => evt.event === SseResponseEventEnum.interactive
+    );
+    expect(interactiveSseEvents).toHaveLength(2);
+
+    const answeringInterrupts: AnsweringInterruptInput[] = [
+      { entry: formInterrupt, payload: { city: 'Shanghai' } },
+      { entry: selectInterrupt, payload: 'Approve' }
+    ];
+    const resumeCtx = createWorkflowCheckpointContext({
+      checkpoint: {
+        scopes: JSON.parse(JSON.stringify(suspend!.scopes)),
+        pendingInterrupts: JSON.parse(JSON.stringify(suspend!.pendingInterrupts))
+      },
+      answeringInterrupts
+    });
+
+    const secondGraph = cloneFreshGraph(nodes, edges);
+    const second = await runGraph({
+      ...secondGraph,
+      overrides: {
+        variableContext: first.variableState,
+        checkpointContext: resumeCtx,
+        // Intentionally empty query text: both nodes must consume their own answerPayload directly.
+        query: [{ text: { content: '' } }]
+      }
+    });
+
+    expect(second.result.workflowSuspendResult).toBeUndefined();
+    expect(graphValues(secondGraph.nodes.find((n) => n.nodeId === 'joinD')!)).toEqual({
+      cityOut: 'Shanghai',
+      decisionOut: 'Approve'
+    });
+  });
+
+  it('allows sequential partial cold resume (Branch A first, then Branch B) before converging at Join node D', async () => {
+    const { nodes, edges } = makeDiamondInteractiveGraph();
+    const first = await runGraph({
+      nodes: structuredClone(nodes),
+      edges: structuredClone(edges)
+    });
+
+    const suspend1 = first.result.workflowSuspendResult!;
+    const formInterrupt = suspend1.pendingInterrupts.find((e) => e.sourceNodeId === 'formA')!;
+    const selectInterrupt = suspend1.pendingInterrupts.find((e) => e.sourceNodeId === 'selectB')!;
+
+    // Answer only Branch A first
+    const secondGraph = cloneFreshGraph(nodes, edges);
+    const second = await runGraph({
+      ...secondGraph,
+      overrides: {
+        variableContext: first.variableState,
+        checkpointContext: createWorkflowCheckpointContext({
+          checkpoint: {
+            scopes: JSON.parse(JSON.stringify(suspend1.scopes)),
+            pendingInterrupts: JSON.parse(JSON.stringify(suspend1.pendingInterrupts))
+          },
+          answeringInterrupts: [{ entry: formInterrupt, payload: { city: 'Beijing' } }]
+        }),
+        query: [{ text: { content: '' } }]
+      }
+    });
+
+    // Branch B should remain pending; Join D must not run yet
+    expect(second.result.workflowSuspendResult).toBeDefined();
+    expect(
+      second.result.workflowSuspendResult!.pendingInterrupts.map((e) => e.interruptId)
+    ).toEqual([selectInterrupt.interruptId]);
+    expect(second.responses.some((r) => r.nodeId === 'joinD')).toBe(false);
+
+    // Answer Branch B next -> Join D runs with both Branch A & B outputs
+    const suspend2 = second.result.workflowSuspendResult!;
+    const thirdGraph = cloneFreshGraph(nodes, edges);
+    const third = await runGraph({
+      ...thirdGraph,
+      overrides: {
+        variableContext: second.variableState,
+        checkpointContext: createWorkflowCheckpointContext({
+          checkpoint: {
+            scopes: JSON.parse(JSON.stringify(suspend2.scopes)),
+            pendingInterrupts: JSON.parse(JSON.stringify(suspend2.pendingInterrupts))
+          },
+          answeringInterrupts: [{ entry: suspend2.pendingInterrupts[0], payload: 'Approve' }]
+        }),
+        query: [{ text: { content: '' } }]
+      }
+    });
+
+    expect(third.result.workflowSuspendResult).toBeUndefined();
+    expect(graphValues(thirdGraph.nodes.find((n) => n.nodeId === 'joinD')!)).toEqual({
+      cityOut: 'Beijing',
+      decisionOut: 'Approve'
+    });
+  });
+
+  it('dedupes interactive cards by interruptId in mergeResumedAssistantValues without downgrading submitted status', () => {
+    const merged = mergeResumedAssistantValues({
+      existing: [
+        {
+          interactive: {
+            type: 'userSelect',
+            interruptId: 'int-1',
+            status: 'submitted',
+            nodeName: 'Branch A',
+            params: {
+              description: 'Pick A',
+              userSelectOptions: [{ key: 'a', value: 'A' }],
+              userSelectedVal: 'A'
+            }
+          }
+        },
+        {
+          interactive: {
+            type: 'userSelect',
+            interruptId: 'int-2',
+            status: 'pending',
+            nodeName: 'Branch B',
+            params: {
+              description: 'Pick B',
+              userSelectOptions: [{ key: 'b', value: 'B' }]
+            }
+          }
+        }
+      ],
+      incoming: [
+        {
+          interactive: {
+            type: 'userSelect',
+            interruptId: 'int-1',
+            status: 'pending',
+            params: {
+              description: 'Pick A',
+              userSelectOptions: [{ key: 'a', value: 'A' }]
+            }
+          }
+        },
+        {
+          interactive: {
+            type: 'userSelect',
+            interruptId: 'int-2',
+            status: 'pending',
+            nodeName: 'Branch B',
+            params: {
+              description: 'Pick B',
+              userSelectOptions: [{ key: 'b', value: 'B' }]
+            }
+          }
+        },
+        { text: { content: 'Done' } }
+      ]
+    });
+
+    expect(merged).toHaveLength(3);
+    expect(merged[0].interactive?.interruptId).toBe('int-1');
+    expect(merged[0].interactive?.status).toBe('submitted');
+    expect(merged[1].interactive?.interruptId).toBe('int-2');
+    expect(merged[1].interactive?.status).toBe('pending');
+    expect(merged[2].text?.content).toBe('Done');
+  });
+});
+
+describe('Parallel interactive workflow hot/cold dual-mode engine (Commit 2)', () => {
+  it('early-pushes Branch A interactive card and hot-resumes it concurrently while Branch B is still running to Join node D', async () => {
+    const { nodes } = makeDiamondInteractiveGraph();
+    // Replace selectB with a slow async node (simulating a long-running LLM branch running in parallel with Form A)
+    const slowBranchNodes: RuntimeNodeItemType[] = [
+      nodes[0],
+      nodes[1],
+      graphNode({
+        id: 'slowB',
+        name: 'Slow LLM Branch',
+        type: FlowNodeTypeEnum.toolParams,
+        params: { summary: 'branch-b-done' },
+        outputs: ['summary']
+      }),
+      graphNode({
+        id: 'joinD',
+        name: 'Join Node',
+        type: FlowNodeTypeEnum.toolParams,
+        inputs: [
+          graphReference({ key: 'cityOut', from: ['formA', 'city'] }),
+          graphReference({ key: 'summaryOut', from: ['slowB', 'summary'] })
+        ],
+        outputs: ['cityOut', 'summaryOut']
+      })
+    ];
+    const slowBranchEdges: RuntimeEdgeItemType[] = [
+      graphEdge({ source: 'start', target: 'formA' }),
+      graphEdge({ source: 'start', target: 'slowB' }),
+      graphEdge({ source: 'formA', target: 'joinD' }),
+      graphEdge({ source: 'slowB', target: 'joinD' })
+    ];
+
+    const earlyPushReady = Promise.withResolvers<void>();
+    const formAResumedSignal = Promise.withResolvers<void>();
+    const hot = createInMemoryHotInterruptController({
+      onRegisterActive: (entry) => {
+        if (entry.sourceNodeId === 'formA') {
+          earlyPushReady.resolve();
+        }
+      }
+    });
+    const slowBranchRelease = Promise.withResolvers<void>();
+    const slowBranchStarted = Promise.withResolvers<void>();
+    let formAResumedBeforeSlowFinished = false;
+    let slowFinished = false;
+
+    const origToolParams = callbackMap[FlowNodeTypeEnum.toolParams];
+    const toolParamsSpy = vi
+      .spyOn(callbackMap, FlowNodeTypeEnum.toolParams)
+      .mockImplementation(async (props) => {
+        if (props.node.nodeId === 'slowB') {
+          slowBranchStarted.resolve();
+          await slowBranchRelease.promise;
+          slowFinished = true;
+        }
+        return origToolParams(props);
+      });
+
+    const origFormInput = callbackMap[FlowNodeTypeEnum.formInput];
+    const formInputSpy = vi
+      .spyOn(callbackMap, FlowNodeTypeEnum.formInput)
+      .mockImplementation(async (props) => {
+        const res = await origFormInput(props);
+        const hasInteractive = Boolean(
+          res &&
+          typeof res === 'object' &&
+          DispatchNodeResponseKeyEnum.interactive in res &&
+          res[DispatchNodeResponseKeyEnum.interactive]
+        );
+        if (!hasInteractive && !slowFinished) {
+          formAResumedBeforeSlowFinished = true;
+          formAResumedSignal.resolve();
+        }
+        return res;
+      });
+
+    const sseEvents: Array<{ event: SseResponseEventEnum; data: any }> = [];
+    try {
+      const runPromise = runGraph({
+        nodes: slowBranchNodes,
+        edges: slowBranchEdges,
+        overrides: {
+          hotInterruptController: hot.controller,
+          workflowStreamResponse: vi.fn((payload) => {
+            sseEvents.push(payload);
+          })
+        }
+      });
+
+      await Promise.all([slowBranchStarted.promise, earlyPushReady.promise]);
+
+      const activeEntries = hot.listActive();
+      expect(activeEntries).toHaveLength(1);
+      expect(activeEntries[0].sourceNodeId).toBe('formA');
+      expect(slowFinished).toBe(false);
+
+      // Early SSE card already pushed before Slow Branch B completed!
+      const earlyInteractive = sseEvents.filter(
+        (evt) => evt.event === SseResponseEventEnum.interactive
+      );
+      expect(earlyInteractive).toHaveLength(1);
+      expect(earlyInteractive[0].data.interactive.status).toBe('pending');
+
+      // Submit Form A hot answer while Slow Branch B is STILL running
+      const submitRes = hot.submitAnswers([
+        { interruptId: activeEntries[0].interruptId, payload: { city: 'Shenzhen' } }
+      ]);
+      expect(submitRes).toEqual({
+        status: 'hot_accepted',
+        acceptedInterruptIds: [activeEntries[0].interruptId]
+      });
+
+      // Deterministic event signal: Form A executes concurrently BEFORE Slow Branch B finishes
+      await formAResumedSignal.promise;
+      expect(formAResumedBeforeSlowFinished).toBe(true);
+
+      // Now release Slow Branch B -> Join D executes in the SAME workflow run!
+      slowBranchRelease.resolve();
+      const runRes = await runPromise;
+
+      expect(runRes.result.workflowSuspendResult).toBeUndefined();
+      expect(runRes.result.hotAnsweredInterrupts).toHaveLength(1);
+      expect(graphValues(slowBranchNodes.find((n) => n.nodeId === 'joinD')!)).toEqual({
+        cityOut: 'Shenzhen',
+        summaryOut: 'branch-b-done'
+      });
+
+      // Submitted receipt card is preserved in assistantResponses AND emitted via SSE
+      const interactiveReceipts = runRes.result.assistantResponses
+        .map((item) => item.interactive)
+        .filter(Boolean);
+      expect(interactiveReceipts).toHaveLength(1);
+      expect(interactiveReceipts[0]?.status).toBe('submitted');
+
+      const submittedSse = sseEvents.filter(
+        (evt) =>
+          evt.event === SseResponseEventEnum.interactive &&
+          evt.data?.interactive?.status === 'submitted'
+      );
+      expect(submittedSse).toHaveLength(1);
+      expect(hot.getState()).toBe('CLOSING');
+    } finally {
+      toolParamsSpy.mockRestore();
+      formInputSpy.mockRestore();
+    }
+  });
+
+  it('catches a late hot answer arriving right at tryBeginClosing fence instead of dropping it into cold pause', async () => {
+    const { nodes, edges } = makeDiamondInteractiveGraph();
+    const hot = createInMemoryHotInterruptController();
+    let injectedLateAnswer = false;
+
+    const fencedController: WorkflowHotInterruptController = {
+      ...hot.controller,
+      get enabled() {
+        return hot.controller.enabled;
+      },
+      async tryBeginClosing() {
+        // Simulate an answer arriving right after last node finishes and BEFORE tryBeginClosing locks CLOSING
+        if (!injectedLateAnswer) {
+          injectedLateAnswer = true;
+          const formEntry = hot.listActive().find((e) => e.sourceNodeId === 'formA');
+          if (formEntry) {
+            hot.submitAnswers([
+              { interruptId: formEntry.interruptId, payload: { city: 'Hangzhou' } }
+            ]);
+          }
+        }
+        return hot.controller.tryBeginClosing();
+      }
+    };
+
+    const runNodes = structuredClone(nodes);
+    const runRes = await runGraph({
+      nodes: runNodes,
+      edges: structuredClone(edges),
+      overrides: {
+        hotInterruptController: fencedController
+      }
+    });
+
+    // Form A was caught by tryBeginClosing fence and completed in-run; only Select B remains suspended!
+    expect(runRes.result.hotAnsweredInterrupts?.map((a) => a.entry.sourceNodeId)).toEqual([
+      'formA'
+    ]);
+    expect(
+      runRes.result.workflowSuspendResult?.pendingInterrupts.map((e) => e.sourceNodeId)
+    ).toEqual(['selectB']);
+    expect(hot.getState()).toBe('CLOSING');
+  });
+
+  it('buffers a late sibling hot answer arriving while its parent container is executing and preserves sibling sub-interrupts', async () => {
+    const startNode = graphNode({
+      id: 'start',
+      name: 'Start',
+      type: FlowNodeTypeEnum.workflowStart,
+      isEntry: true,
+      outputs: [NodeOutputKeyEnum.userChatInput]
+    });
+    const containerNode = graphNode({
+      id: 'container1',
+      name: 'Container',
+      type: FlowNodeTypeEnum.toolParams,
+      outputs: ['done']
+    });
+    const slowSibling = graphNode({
+      id: 'slowSibling',
+      name: 'Slow Sibling',
+      type: FlowNodeTypeEnum.toolParams,
+      outputs: ['done']
+    });
+    const nodes = [startNode, containerNode, slowSibling];
+    const edges = [
+      graphEdge({ source: 'start', target: 'container1' }),
+      graphEdge({ source: 'start', target: 'slowSibling' })
+    ];
+
+    const subInt1 = {
+      interruptId: 'sub-int-1',
+      scopePath: 'root/container1/child/s1',
+      priority: 1 as const,
+      rootEntryNodeId: 'container1',
+      sourceNodeId: 's1',
+      nodeName: 'Sub 1',
+      prompt: {
+        type: 'userSelect' as const,
+        params: { description: 'Sub 1', userSelectOptions: [{ key: 'a', value: 'A' }] }
+      }
+    };
+    const subInt2 = {
+      interruptId: 'sub-int-2',
+      scopePath: 'root/container1/child/s2',
+      priority: 1 as const,
+      rootEntryNodeId: 'container1',
+      sourceNodeId: 's2',
+      nodeName: 'Sub 2',
+      prompt: {
+        type: 'userSelect' as const,
+        params: { description: 'Sub 2', userSelectOptions: [{ key: 'b', value: 'B' }] }
+      }
+    };
+
+    const bothActive = Promise.withResolvers<void>();
+    const containerSecondCallStarted = Promise.withResolvers<void>();
+    const containerSecondCallRelease = Promise.withResolvers<void>();
+    const slowStarted = Promise.withResolvers<void>();
+    const slowRelease = Promise.withResolvers<void>();
+    const registeredIds = new Set<string>();
+    const hot = createInMemoryHotInterruptController({
+      onRegisterActive: (entry) => {
+        registeredIds.add(entry.interruptId);
+        if (registeredIds.has('sub-int-1') && registeredIds.has('sub-int-2')) {
+          bothActive.resolve();
+        }
+      }
+    });
+
+    let containerCalls = 0;
+    const seenInitialPendingIds: string[][] = [];
+    const seenAnsweredIds: string[][] = [];
+    const origToolParams = callbackMap[FlowNodeTypeEnum.toolParams];
+    const spy = vi
+      .spyOn(callbackMap, FlowNodeTypeEnum.toolParams)
+      .mockImplementation(async (props) => {
+        if (props.node.nodeId === 'slowSibling') {
+          slowStarted.resolve();
+          await slowRelease.promise;
+          return origToolParams(props);
+        }
+        if (props.node.nodeId === 'container1') {
+          containerCalls += 1;
+          const ctx = getWorkflowContext().checkpointContext;
+          if (containerCalls === 1) {
+            return {
+              [DispatchNodeResponseKeyEnum.interactive]: {
+                type: 'suspended',
+                pendingInterrupts: [subInt1, subInt2]
+              }
+            } as any;
+          }
+          if (containerCalls === 2) {
+            seenInitialPendingIds.push(
+              ctx?.initialPendingInterrupts.map((e) => e.interruptId) ?? []
+            );
+            seenAnsweredIds.push(Array.from(ctx?.answeringInterrupts.keys() ?? []));
+            containerSecondCallStarted.resolve();
+            await containerSecondCallRelease.promise;
+            // 模拟容器完成 sub-int-1 后返回仍待回答的 sub-int-2
+            return {
+              [DispatchNodeResponseKeyEnum.interactive]: {
+                type: 'suspended',
+                pendingInterrupts: [subInt2]
+              }
+            } as any;
+          }
+          if (containerCalls === 3) {
+            seenAnsweredIds.push(Array.from(ctx?.answeringInterrupts.keys() ?? []));
+            return origToolParams(props);
+          }
+        }
+        return origToolParams(props);
+      });
+
+    try {
+      const runPromise = runGraph({
+        nodes,
+        edges,
+        overrides: {
+          hotInterruptController: hot.controller
+        }
+      });
+
+      await Promise.all([slowStarted.promise, bothActive.promise]);
+
+      // 先热提交 sub-int-1，唤醒 container1 执行第 2 次
+      expect(hot.submitAnswers([{ interruptId: 'sub-int-1', payload: 'A' }]).status).toBe(
+        'hot_accepted'
+      );
+      await containerSecondCallStarted.promise;
+
+      // 在 container1 第 2 次执行期间热提交兄弟 sub-int-2（应被缓冲而非静默丢弃！）
+      expect(hot.submitAnswers([{ interruptId: 'sub-int-2', payload: 'B' }]).status).toBe(
+        'hot_accepted'
+      );
+
+      // 放行 container1 第 2 次与 slowSibling，验证 container1 立即被第 3 次拉起并消费 sub-int-2
+      containerSecondCallRelease.resolve();
+      slowRelease.resolve();
+      const res = await runPromise;
+
+      expect(containerCalls).toBe(3);
+      expect(seenInitialPendingIds[0]).toContain('sub-int-2');
+      expect(seenAnsweredIds[1]).toContain('sub-int-2');
+      expect(res.result.workflowSuspendResult).toBeUndefined();
+      expect(hot.getState()).toBe('CLOSING');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('retries tryBeginClosing until CLOSING when has_pending_cmds yields an unmatched answer', async () => {
+    const { nodes, edges } = makeDiamondInteractiveGraph();
+    const hot = createInMemoryHotInterruptController();
+    let closeCalls = 0;
+
+    const fencedController: WorkflowHotInterruptController = {
+      ...hot.controller,
+      get enabled() {
+        return hot.controller.enabled;
+      },
+      async tryBeginClosing() {
+        closeCalls += 1;
+        if (closeCalls === 1) {
+          return {
+            status: 'has_pending_cmds',
+            answers: [{ interruptId: 'unknown-stale-id', payload: 'ignored' }]
+          };
+        }
+        return hot.controller.tryBeginClosing();
+      }
+    };
+
+    await runGraph({
+      nodes: structuredClone(nodes),
+      edges: structuredClone(edges),
+      overrides: {
+        hotInterruptController: fencedController
+      }
+    });
+
+    expect(closeCalls).toBe(2);
+    expect(hot.getState()).toBe('CLOSING');
+  });
+
+  it('delivers DB durable inbox answers even when Redis doorbell fails, aborts on initActiveRun/seal error, and deduplicates lost acks', async () => {
+    const carryover: PendingInterruptEntry = {
+      interruptId: 'int-carry-1',
+      scopePath: 'root/formA',
+      priority: 1,
+      rootEntryNodeId: 'formA',
+      sourceNodeId: 'formA',
+      prompt: {
+        type: 'userSelect',
+        params: { description: 'Pick', userSelectOptions: [{ key: 'k', value: 'V' }] }
+      }
+    };
+    const baseMeta = {
+      teamId: '65f000000000000000000001',
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: '65f000000000000000000002',
+      chatId: 'chat-db-hot',
+      aiChatItemDataId: 'ai-1'
+    };
+    const makeRepo = (overrides: Record<string, unknown> = {}) => ({
+      findActiveRunByChat: vi.fn(async () => null),
+      initActiveRun: vi.fn(async () => undefined),
+      registerActiveRunInterrupt: vi.fn(async () => true),
+      ackQueuedAnswers: vi.fn(async () => 0),
+      trySealActiveRun: vi.fn(async () => ({ status: 'sealed' as const })),
+      clearActiveRun: vi.fn(async () => undefined),
+      ...overrides
+    });
+    const okMux = { subscribe: vi.fn(async () => vi.fn(async () => undefined)) };
+
+    // 1) initActiveRun 失败（含应答丢失场景）：立刻按 runId 清理并向上抛出，绝不静默退化无控运行
+    const initFailRepo = makeRepo({
+      initActiveRun: vi.fn(async () => {
+        throw new Error('initActiveRun timeout');
+      })
+    });
+    await expect(
+      createWorkflowHotInterruptController({
+        ...baseMeta,
+        runId: 'run-init-fail',
+        initialActiveEntries: [carryover],
+        checkpointRepo: initFailRepo,
+        mux: okMux
+      })
+    ).rejects.toThrow('initActiveRun timeout');
+    expect(initFailRepo.clearActiveRun).toHaveBeenCalledWith({
+      sourceType: baseMeta.sourceType,
+      sourceId: baseMeta.sourceId,
+      chatId: baseMeta.chatId,
+      runId: 'run-init-fail'
+    });
+
+    // 2) Redis Pub/Sub 订阅失败时 WorkflowCommandMux 保留本地兜底定时器，结合 DB Durable Inbox 仍 100% 交付答卷
+    const fallbackMux = new WorkflowCommandMux({
+      redis: {
+        createDynamicChannelSubscriber: () => ({
+          subscribe: vi.fn(async () => {
+            throw new Error('redis pubsub down');
+          }),
+          unsubscribe: vi.fn(async () => undefined),
+          close: vi.fn(async () => undefined)
+        })
+      },
+      fallbackPollIntervalMs: 15
+    });
+    try {
+      const queued = new Map<string, WorkflowInterruptAnswerItem>();
+      let ackFailsOnce = true;
+      const durableRepo = makeRepo({
+        registerActiveRunInterrupt: vi.fn(async ({ entry }: { entry: PendingInterruptEntry }) => {
+          if (entry.sourceNodeId === 'formA') {
+            queued.set(entry.interruptId, {
+              interruptId: entry.interruptId,
+              payload: { city: 'Shenzhen' }
+            });
+          }
+          return true;
+        }),
+        findActiveRunByChat: vi.fn(async () => ({
+          runId: 'run-redis-down',
+          activeInterrupts: [],
+          consumedInterruptIds: [],
+          queuedAnswers: Array.from(queued.values()).map((item) => ({
+            ...item,
+            submittedAt: new Date()
+          }))
+        })),
+        ackQueuedAnswers: vi.fn(async ({ interruptIds }: { interruptIds: readonly string[] }) => {
+          if (ackFailsOnce) {
+            ackFailsOnce = false;
+            throw new Error('transient ack network error');
+          }
+          interruptIds.forEach((id) => queued.delete(id));
+          return interruptIds.length;
+        }),
+        trySealActiveRun: vi.fn(async () =>
+          queued.size > 0
+            ? { status: 'has_pending_answers' as const, answers: Array.from(queued.values()) }
+            : { status: 'sealed' as const }
+        )
+      });
+
+      const controller = await createWorkflowHotInterruptController({
+        ...baseMeta,
+        runId: 'run-redis-down',
+        checkpointRepo: durableRepo,
+        mux: fallbackMux
+      });
+      const { nodes, edges } = makeDiamondInteractiveGraph();
+      const { result } = await runGraph({
+        nodes: structuredClone(nodes),
+        edges: structuredClone(edges),
+        overrides: { hotInterruptController: controller }
+      });
+      expect(result.hotAnsweredInterrupts).toHaveLength(1);
+      expect(result.hotAnsweredInterrupts?.[0]?.payload).toEqual({ city: 'Shenzhen' });
+      expect(result.workflowSuspendResult?.pendingInterrupts.map((i) => i.sourceNodeId)).toEqual([
+        'selectB'
+      ]);
+      expect(queued.size).toBe(0);
+      await controller!.cleanup();
+      // 已封口后 cleanup 不重复调用 clearActiveRun
+      expect(durableRepo.clearActiveRun).not.toHaveBeenCalled();
+    } finally {
+      await fallbackMux.close();
+    }
+
+    // 3) 收口期 DB trySealActiveRun 失败时通过 fatalError 显式中止，且 cleanup 按 runId 清理未封口 activeRun
+    const sealFailRepo = makeRepo({
+      trySealActiveRun: vi.fn(async () => {
+        throw new Error('mongo seal unavailable');
+      })
+    });
+    const sealFailController = await createWorkflowHotInterruptController({
+      ...baseMeta,
+      runId: 'run-seal-fail',
+      checkpointRepo: sealFailRepo,
+      mux: okMux
+    });
+    const { nodes, edges } = makeDiamondInteractiveGraph();
+    await expect(
+      runGraph({
+        nodes: structuredClone(nodes),
+        edges: structuredClone(edges),
+        overrides: { hotInterruptController: sealFailController }
+      })
+    ).rejects.toThrow('mongo seal unavailable');
+    await sealFailController!.cleanup();
+    expect(sealFailRepo.clearActiveRun).toHaveBeenCalledWith({
+      sourceType: baseMeta.sourceType,
+      sourceId: baseMeta.sourceId,
+      chatId: baseMeta.chatId,
+      runId: 'run-seal-fail'
+    });
+  });
+
+  it('does not leak sibling query payload into a structured form branch missing its own payload', async () => {
+    const { nodes, edges } = makeDiamondInteractiveGraph();
+    const firstRun = await runGraph({
+      nodes: structuredClone(nodes),
+      edges: structuredClone(edges)
+    });
+    const suspend = firstRun.result.workflowSuspendResult!;
+    const formInterrupt = suspend.pendingInterrupts.find((item) => item.sourceNodeId === 'formA')!;
+    const selectInterrupt = suspend.pendingInterrupts.find(
+      (item) => item.sourceNodeId === 'selectB'
+    )!;
+
+    // 即使绕过入口校验在运行时缺省 formA 的 payload，结构化续跑也严禁回读共享 query 中的 city 值
+    const secondGraph = cloneFreshGraph(nodes, edges);
+    await runGraph({
+      ...secondGraph,
+      overrides: {
+        variableContext: firstRun.variableState,
+        query: [{ text: { content: JSON.stringify({ city: 'leaked-from-query' }) } }],
+        checkpointContext: createWorkflowCheckpointContext({
+          checkpoint: {
+            scopes: JSON.parse(JSON.stringify(suspend.scopes)),
+            pendingInterrupts: JSON.parse(JSON.stringify(suspend.pendingInterrupts))
+          },
+          answeringInterrupts: [
+            { entry: selectInterrupt, payload: 'Approve', isStructuredAnswer: true },
+            { entry: formInterrupt, isStructuredAnswer: true }
+          ]
+        })
+      }
+    });
+
+    const joinValues = graphValues(secondGraph.nodes.find((n) => n.nodeId === 'joinD')!);
+    expect(joinValues.decisionOut).toBe('Approve');
+    expect(joinValues.cityOut).not.toBe('leaked-from-query');
+  });
+});

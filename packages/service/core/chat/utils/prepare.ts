@@ -10,17 +10,25 @@ import {
   NO_RECORD_CHAT_ID
 } from '@fastgpt/global/core/chat/constants';
 import type { ChatSourceEnum } from '@fastgpt/global/core/chat/constants';
-import { ChatEntryModerationError } from '@fastgpt/global/core/chat/error';
+import {
+  ChatEntryModerationError,
+  ChatGeneratingConflictError
+} from '@fastgpt/global/core/chat/error';
 import type { AIChatItemType, UserChatItemType } from '@fastgpt/global/core/chat/type';
 import { isModerationBlockErrorMessage } from '@fastgpt/global/core/plugin/moderation/constants';
 import type { localeType } from '@fastgpt/global/common/i18n/type';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
 import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
+import { ChatCheckpointRepoToken } from '@fastgpt/dal/db/repos/chatCheckpoint/repo';
 import type { ChatCheckpointDomainDTO } from '@fastgpt/dal/db/repos/chatCheckpoint/repo.type';
 import type { WorkflowRunEntryModerationState } from '@fastgpt/dal/redis/workflow/runPayload';
 import type { DbSession } from '@fastgpt/dal/db/types';
-import type { PendingInterruptEntry } from '@fastgpt/global/core/workflow/checkpoint/type';
+import type {
+  PendingInterruptEntry,
+  WorkflowInterruptAnswerItem
+} from '@fastgpt/global/core/workflow/checkpoint/type';
+import type { AnsweringInterruptInput } from '../../workflow/checkpoint/type';
 import { getInteractiveContinuationMode } from '@fastgpt/global/core/workflow/template/system/interactive/constants';
 import type { InteractiveCardStatus } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
@@ -31,7 +39,7 @@ import { tryStartChatGenerationLease, type ChatGenerationLeaseRecovery } from '.
 import { createChatStopController, delAgentRuntimeStopSign } from '../stop';
 import { checkEntryModeration, markEntryModerationChecked } from '../../plugin/moderation/entry';
 import { persistChatFiles } from './persistChatFiles';
-import { buildTailInteractiveSealPatches } from '../interactiveCard';
+import { buildTailInteractiveSealPatches, formatInterruptAnswersText } from '../interactiveCard';
 import {
   WORKFLOW_INTERRUPT_EXPIRED_ERROR,
   chatCheckpointService
@@ -94,12 +102,17 @@ export type PreChatRoundParams = Omit<
   responseChatItemId?: string;
   /** 可选：客户端显式提交的目标中断 ID；过期或不匹配时抛 UserError，不静默降级。 */
   interruptId?: string;
+  /** 可选：客户端显式提交的多中断回答列表（按 interruptId 精确路由每张卡载荷）。 */
+  interruptAnswers?: WorkflowInterruptAnswerItem[];
+  /** 可选：当前发布版本 ID；若断点记录了 appVersionId 且不一致则拒绝陈年断点恢复。 */
+  appVersionId?: string;
   /** 可选：是否从持久化断点表解析活跃交互断点，默认 true；单轮无交互入口可传 false 跳过点查。 */
   resolveInteractiveCheckpoint?: boolean;
   /** 可选：持锁解析断点后、执行任何持久化消费/写入前的业务语义校验；抛错时释放租约并保留原断点。 */
   validateResolvedCheckpoint?: (resolved: {
     activeCheckpoint?: ChatCheckpointDomainDTO;
     answeringInterrupt?: PendingInterruptEntry;
+    answeringInterrupts?: AnsweringInterruptInput[];
   }) => void;
   variables?: Record<string, any>;
   requestId?: string;
@@ -149,6 +162,8 @@ export type PreChatRoundResult = {
   activeCheckpoint?: ChatCheckpointDomainDTO;
   /** 本轮正在回答的队首或指定待处理中断项（仅恢复轮次返回）。 */
   answeringInterrupt?: PendingInterruptEntry;
+  /** 本轮正在并发回答的中断列表（仅恢复轮次返回，与 answeringInterrupt 对齐）。 */
+  answeringInterrupts?: AnsweringInterruptInput[];
 };
 
 /**
@@ -507,6 +522,7 @@ export const rollbackUnstartedQueryInteractiveRound = async ({
         chatId,
         aiChatItemDataId: activeCheckpoint.aiChatItemDataId,
         usageId: activeCheckpoint.usageId,
+        appVersionId: activeCheckpoint.appVersionId,
         scopes: activeCheckpoint.scopes,
         pendingInterrupts: activeCheckpoint.pendingInterrupts,
         tx
@@ -535,7 +551,8 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
   const shouldResolveCheckpoint = params.resolveInteractiveCheckpoint ?? true;
 
   const runEntryModerationWithStop = async (
-    moderationResponseChatItemId: string
+    moderationResponseChatItemId: string,
+    answeringInterrupts?: readonly AnsweringInterruptInput[]
   ): Promise<{ stopped: boolean }> => {
     const entryStopController = await createChatStopController({
       sourceType: params.sourceType,
@@ -544,9 +561,29 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
     });
     let stopped = false;
     try {
+      // 当本轮以结构化 interruptAnswers 恢复时，确保整批全部答卷（而不仅是 messages 末条文本）均纳入入口审核。
+      const structuredAnswerText = (() => {
+        const structuredItems = answeringInterrupts?.filter((item) => item.isStructuredAnswer);
+        if (structuredItems && structuredItems.length > 0) {
+          return formatInterruptAnswersText(structuredItems);
+        }
+        if (params.interruptAnswers && params.interruptAnswers.length > 0) {
+          return formatInterruptAnswersText(params.interruptAnswers);
+        }
+        return '';
+      })();
+      const moderationQuery = (() => {
+        if (!structuredAnswerText) return params.userContent.value;
+        const alreadyCovered = params.userContent.value.some(
+          (item) => item.text?.content === structuredAnswerText
+        );
+        return alreadyCovered
+          ? params.userContent.value
+          : [...params.userContent.value, { text: { content: structuredAnswerText } }];
+      })();
       try {
         await checkEntryModeration({
-          query: params.userContent.value,
+          query: moderationQuery,
           variables: params.variables,
           signal: entryStopController.stopSignal,
           context: {
@@ -586,7 +623,10 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
   };
 
   if (!shouldPersistChatRound) {
-    if (params.interruptId?.trim()) {
+    if (
+      params.interruptId?.trim() ||
+      (params.interruptAnswers && params.interruptAnswers.length > 0)
+    ) {
       throw new UserError(WORKFLOW_INTERRUPT_EXPIRED_ERROR);
     }
     const runId = randomUUID();
@@ -617,17 +657,34 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
   const runId = randomUUID();
   const epoch = 1;
   const generationToken = randomUUID();
-  const lease = await tryStartChatGenerationLease({
-    sourceType: params.sourceType,
-    sourceId: params.sourceId,
-    chatId,
-    responseChatItemId,
-    leaseToken: generationToken,
-    runId,
-    epoch,
-    streamResumeEnabled: params.stream ?? true
-  });
+  const isExplicitInterruptResume = Boolean(
+    params.interruptId?.trim() || (params.interruptAnswers && params.interruptAnswers.length > 0)
+  );
+  let lease: Awaited<ReturnType<typeof tryStartChatGenerationLease>>;
+  try {
+    lease = await tryStartChatGenerationLease({
+      sourceType: params.sourceType,
+      sourceId: params.sourceId,
+      chatId,
+      responseChatItemId,
+      leaseToken: generationToken,
+      runId,
+      epoch,
+      streamResumeEnabled: params.stream ?? true,
+      // 显式交互恢复依赖生成租约互斥：Redis 异常时严禁降级为空句柄绕过在途运行。
+      fallbackOnError: !isExplicitInterruptResume
+    });
+  } catch (error) {
+    if (error instanceof ChatGeneratingConflictError) {
+      throw error;
+    }
+    throw ChatErrEnum.chatIsGenerating;
+  }
   if (!lease) throw ChatErrEnum.chatIsGenerating;
+  if (isExplicitInterruptResume && (!lease.getLeaseValue() || lease.leaseLostSignal.aborted)) {
+    await lease.releaseIfOwned().catch(() => undefined);
+    throw ChatErrEnum.chatIsGenerating;
+  }
 
   try {
     const resolvedCheckpoint = shouldResolveCheckpoint
@@ -636,15 +693,47 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
           sourceId: params.sourceId,
           chatId,
           teamId: params.teamId,
-          interruptId: params.interruptId
+          interruptId: params.interruptId,
+          interruptAnswers: params.interruptAnswers,
+          appVersionId: params.appVersionId
         })
       : ({ kind: 'none' } as const);
+
+    // 隐式断点恢复或命中在途 activeRun 外壳时同样必须确认持有有效租约，防止无租约重跑覆写收件箱；
+    // 无断点且无在途运行的普通新对话保留原降级可用性。
+    const hasConfirmedLease = Boolean(lease.getLeaseValue() && !lease.leaseLostSignal.aborted);
+    if (!hasConfirmedLease) {
+      if (resolvedCheckpoint.kind === 'resume') {
+        throw ChatErrEnum.chatIsGenerating;
+      }
+      if (shouldResolveCheckpoint) {
+        const activeRun = await injectRepo(ChatCheckpointRepoToken).findActiveRunByChat({
+          sourceType: params.sourceType,
+          sourceId: String(params.sourceId),
+          chatId,
+          teamId: params.teamId
+        });
+        if (activeRun) {
+          throw ChatErrEnum.chatIsGenerating;
+        }
+      }
+    }
+
+    if (resolvedCheckpoint.kind === 'resume' && resolvedCheckpoint.answeringInterrupts.length > 1) {
+      const hasQueryMode = resolvedCheckpoint.answeringInterrupts.some(
+        (item) => getInteractiveContinuationMode(item.entry.prompt.type) === 'query'
+      );
+      if (hasQueryMode) {
+        throw new UserError('Query-mode interactive prompts must be answered individually');
+      }
+    }
 
     params.validateResolvedCheckpoint?.(
       resolvedCheckpoint.kind === 'resume'
         ? {
             activeCheckpoint: resolvedCheckpoint.checkpoint,
-            answeringInterrupt: resolvedCheckpoint.answeringInterrupt
+            answeringInterrupt: resolvedCheckpoint.answeringInterrupt,
+            answeringInterrupts: resolvedCheckpoint.answeringInterrupts
           }
         : {}
     );
@@ -682,7 +771,7 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
       resolvedCheckpoint.kind === 'resume' &&
       getInteractiveContinuationMode(resolvedCheckpoint.answeringInterrupt.prompt.type) === 'submit'
     ) {
-      const { checkpoint, answeringInterrupt } = resolvedCheckpoint;
+      const { checkpoint, answeringInterrupt, answeringInterrupts } = resolvedCheckpoint;
       const previousAiItem = await injectRepo(ChatItemRepoToken).findActiveRefByDataId({
         sourceType: params.sourceType,
         sourceId: String(params.sourceId),
@@ -696,10 +785,14 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
       }
 
       // 原子将本轮租约 recovery 切为 reusePreviousAi，保持 409 冲突恢复目标与后续续租/释放 token 一致。
-      await lease.updateRecovery({ reusePreviousAi: true });
+      const recoveryUpdated = await lease.updateRecovery({ reusePreviousAi: true });
+      if (!recoveryUpdated || lease.leaseLostSignal.aborted) {
+        throw ChatErrEnum.chatIsGenerating;
+      }
 
       const { stopped: stoppedDuringEntryModeration } = await runEntryModerationWithStop(
-        previousAiItem.dataId
+        previousAiItem.dataId,
+        answeringInterrupts
       );
       if (stoppedDuringEntryModeration) {
         await closeStoppedCheckpointInTx();
@@ -737,12 +830,15 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
         shouldPersistChatRound: true,
         shouldFinalizePreparedRound: false,
         activeCheckpoint: checkpoint,
-        answeringInterrupt
+        answeringInterrupt,
+        answeringInterrupts
       };
     }
 
-    const { stopped: stoppedDuringEntryModeration } =
-      await runEntryModerationWithStop(responseChatItemId);
+    const { stopped: stoppedDuringEntryModeration } = await runEntryModerationWithStop(
+      responseChatItemId,
+      resolvedCheckpoint.kind === 'resume' ? resolvedCheckpoint.answeringInterrupts : undefined
+    );
     if (stoppedDuringEntryModeration) {
       await closeStoppedCheckpointInTx();
       await lease.release();
@@ -823,7 +919,8 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
       ...(resolvedCheckpoint.kind === 'resume'
         ? {
             activeCheckpoint: resolvedCheckpoint.checkpoint,
-            answeringInterrupt: resolvedCheckpoint.answeringInterrupt
+            answeringInterrupt: resolvedCheckpoint.answeringInterrupt,
+            answeringInterrupts: resolvedCheckpoint.answeringInterrupts
           }
         : {})
     };

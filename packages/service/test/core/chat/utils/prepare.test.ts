@@ -1,11 +1,17 @@
 import { updateChatPublishSource } from '@fastgpt/service/core/chat/publishSource/service';
 import {
+  getChatGenerationLeaseState,
   tryStartChatGenerationLease,
   getChatGenerationStatuses
 } from '@fastgpt/service/core/chat/generationLease';
-import { ChatGeneratingConflictError } from '@fastgpt/global/core/chat/error';
+import { MODERATION_BLOCKED_ERROR_MESSAGE } from '@fastgpt/global/core/plugin/moderation/constants';
+import {
+  ChatEntryModerationError,
+  ChatGeneratingConflictError
+} from '@fastgpt/global/core/chat/error';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { ChatCheckpointRepoToken } from '@fastgpt/dal/db/repos/chatCheckpoint/repo';
 import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
 import type { ChatItemRepository } from '@fastgpt/dal/db/repos/chatItem/repo.type';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
@@ -670,6 +676,95 @@ describe('prepare chat round', () => {
       } finally {
         await roundB.releaseGenerationLease?.();
       }
+    } finally {
+      acquire.mockRestore();
+    }
+  });
+
+  it('rejects explicit, implicit, and activeRun-shell resumes when lease cannot be acquired while preserving in-flight queued hot answers', async () => {
+    const chatId = 'redis-down-resume-guard';
+    const checkpointRepo = injectRepo(ChatCheckpointRepoToken);
+    const baseScope = { sourceType: ChatSourceTypeEnum.app, sourceId: testAppId, chatId };
+    const makeSelect = (id: string, node: string) => ({
+      interruptId: id,
+      scopePath: `root/${node}`,
+      priority: 1 as const,
+      rootEntryNodeId: node,
+      sourceNodeId: node,
+      prompt: {
+        type: 'userSelect' as const,
+        params: { description: id, userSelectOptions: [{ key: 'a', value: 'A' }] }
+      }
+    });
+    const [intA, intB] = [makeSelect('int-a', 'nA'), makeSelect('int-b', 'nB')];
+
+    await insertChatItemDoc({
+      appId: testAppId,
+      sourceType: ChatSourceTypeEnum.app,
+      teamId: testTeamId,
+      tmbId: testTmbId,
+      chatId,
+      obj: ChatRoleEnum.AI,
+      dataId: 'ai-running-1',
+      value: []
+    });
+    await chatCheckpointService.saveSuspendedCheckpoint({
+      teamId: testTeamId,
+      ...baseScope,
+      aiChatItemDataId: 'ai-running-1',
+      scopes: {},
+      pendingInterrupts: [intA, intB]
+    });
+    await checkpointRepo.initActiveRun({
+      teamId: testTeamId,
+      ...baseScope,
+      aiChatItemDataId: 'ai-running-1',
+      runId: 'run-1',
+      initialActiveEntries: [intB],
+      initialConsumedIds: ['int-a']
+    });
+    expect(
+      await checkpointRepo.enqueueActiveRunAnswers({
+        ...baseScope,
+        runId: 'run-1',
+        answers: [{ interruptId: 'int-b', payload: 'A' }]
+      })
+    ).toEqual({ status: 'accepted', acceptedInterruptIds: ['int-b'], runId: 'run-1' });
+
+    const acquire = vi
+      .spyOn(ChatGenerationLeaseCache.prototype, 'tryAcquire')
+      .mockRejectedValue(new Error('Redis down'));
+    try {
+      const baseParams = createPreChatRoundParams(
+        { chatId },
+        { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
+      );
+      await expect(
+        preChatRound({ ...baseParams, interruptAnswers: [{ interruptId: 'int-a', payload: 'A' }] })
+      ).rejects.toBe(ChatErrEnum.chatIsGenerating);
+      await expect(preChatRound(baseParams)).rejects.toBe(ChatErrEnum.chatIsGenerating);
+      expect(await checkpointRepo.trySealActiveRun({ ...baseScope, runId: 'run-1' })).toEqual({
+        status: 'has_pending_answers',
+        answers: [{ interruptId: 'int-b', payload: 'A' }]
+      });
+
+      const shellScope = { ...baseScope, chatId: 'redis-down-active-shell' };
+      await checkpointRepo.registerActiveRunInterrupt({
+        teamId: testTeamId,
+        ...shellScope,
+        aiChatItemDataId: 'ai-shell',
+        runId: 'run-shell',
+        entry: intA
+      });
+      await expect(
+        preChatRound(
+          createPreChatRoundParams(
+            { chatId: shellScope.chatId },
+            { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
+          )
+        )
+      ).rejects.toBe(ChatErrEnum.chatIsGenerating);
+      expect((await checkpointRepo.findActiveRunByChat(shellScope))?.runId).toBe('run-shell');
     } finally {
       acquire.mockRestore();
     }
@@ -1628,6 +1723,125 @@ describe('prepare chat round', () => {
       );
     } finally {
       await roundB.releaseGenerationLease?.();
+    }
+  });
+
+  it('moderates all structured interruptAnswers in preChatRound and keeps checkpoint intact when the second card is blocked', async () => {
+    const chatId = `chat-mod-batch-${Date.now()}`;
+    const aiDataId = 'ai-mod-batch-1';
+    await insertChatDoc({
+      teamId: testTeamId,
+      tmbId: testTmbId,
+      appId: testAppId,
+      chatId,
+      source: ChatSourceEnum.test,
+      title: 'Moderation Batch'
+    });
+    await insertChatItemDocs([
+      {
+        teamId: testTeamId,
+        tmbId: testTmbId,
+        appId: testAppId,
+        chatId,
+        dataId: aiDataId,
+        obj: ChatRoleEnum.AI,
+        value: [
+          {
+            interactive: {
+              type: 'userInput',
+              interruptId: 'int-form-1',
+              status: 'pending',
+              params: { description: 'Form 1', inputForm: [] }
+            }
+          },
+          {
+            interactive: {
+              type: 'userInput',
+              interruptId: 'int-form-2',
+              status: 'pending',
+              params: { description: 'Form 2', inputForm: [] }
+            }
+          }
+        ]
+      }
+    ]);
+    await chatCheckpointService.saveSuspendedCheckpoint({
+      teamId: testTeamId,
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: testAppId,
+      chatId,
+      aiChatItemDataId: aiDataId,
+      scopes: {},
+      pendingInterrupts: [
+        {
+          interruptId: 'int-form-1',
+          scopePath: 'root/f1',
+          priority: 1,
+          rootEntryNodeId: 'f1',
+          sourceNodeId: 'f1',
+          prompt: { type: 'userInput', params: { description: 'Form 1', inputForm: [] } }
+        },
+        {
+          interruptId: 'int-form-2',
+          scopePath: 'root/f2',
+          priority: 1,
+          rootEntryNodeId: 'f2',
+          sourceNodeId: 'f2',
+          prompt: { type: 'userInput', params: { description: 'Form 2', inputForm: [] } }
+        }
+      ]
+    });
+
+    const entryModerationMod = await import('@fastgpt/service/core/plugin/moderation/entry');
+    const moderationSpy = vi
+      .spyOn(entryModerationMod, 'checkEntryModeration')
+      .mockImplementationOnce(async ({ query }) => {
+        const joined = (query ?? []).map((item) => item.text?.content ?? '').join('\n');
+        if (joined.includes('blocked-second-card')) {
+          throw new UserError(MODERATION_BLOCKED_ERROR_MESSAGE);
+        }
+      });
+
+    try {
+      await expect(
+        preChatRound(
+          createPreChatRoundParams(
+            {
+              chatId,
+              // 模拟 chatTest / completions 仅将首卡文本放入 userContent，第二张卡内容仅在 interruptAnswers 中
+              userContent: {
+                obj: ChatRoleEnum.Human,
+                value: [{ text: { content: JSON.stringify({ note: 'safe-first-card' }) } }]
+              },
+              interruptAnswers: [
+                { interruptId: 'int-form-1', payload: { note: 'safe-first-card' } },
+                { interruptId: 'int-form-2', payload: { note: 'blocked-second-card' } }
+              ]
+            },
+            { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
+          )
+        )
+      ).rejects.toBeInstanceOf(ChatEntryModerationError);
+
+      expect(moderationSpy).toHaveBeenCalledTimes(1);
+      // 审核拦截后断点必须完好保留，且租约已释放
+      const cpAfterBlock = await chatCheckpointService.findByChat({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: testAppId,
+        chatId
+      });
+      expect(cpAfterBlock?.pendingInterrupts.map((item) => item.interruptId)).toEqual([
+        'int-form-1',
+        'int-form-2'
+      ]);
+      const leaseState = await getChatGenerationLeaseState({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: testAppId,
+        chatId
+      });
+      expect(leaseState.status).toBe(ChatGenerateStatusEnum.done);
+    } finally {
+      moderationSpy.mockRestore();
     }
   });
 });

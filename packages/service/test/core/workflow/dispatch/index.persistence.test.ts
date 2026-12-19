@@ -1076,7 +1076,12 @@ describe('runWorkflow node response persistence', () => {
           status: 'pending'
         })
       );
-      expect(result.workflowSuspendResult?.pendingInterrupts).toEqual([childInterrupt]);
+      expect(result.workflowSuspendResult?.pendingInterrupts).toEqual([
+        {
+          ...childInterrupt,
+          nodeName: 'tool_call_node'
+        }
+      ]);
     } finally {
       callbackMap[FlowNodeTypeEnum.toolCall] = originalToolCallDispatch;
     }

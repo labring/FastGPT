@@ -1575,7 +1575,7 @@
           "httpMethod": "POST",
           "path": "/v2/chat/completions",
           "summary": "发起会话 v2",
-          "description": "v2 对话接口兼容 GPT 的接口规范。\n\n**密钥使用规范**\n\n- 使用 APIKey 鉴权。调用 `chat/completions` 时，推荐在请求体传入 `body.appId`。\n- 为兼容 OpenAI SDK，也支持 `Authorization: Bearer <apiKey>-<appId>`，此时不需要传递 `body.appId`。\n- 有些 SDK 调用时，`BaseUrl` 需要添加 `v1` 路径，有些不需要，如果出现 404 情况，可补充 `v1` 重试。\n- appId 的优先级：`body.appId` , `<apiKey>-<appId>` , `apikey 关联的 appId(旧版适配)`\n\n**注意事项**\n\n- 接入方后端可传入 `customUid` 标记自己的使用者，值会传递给工作流的 `userId`；它不改变 API Key 的鉴权成员，且与 `authProxy` 互斥。最长 1024 字符，空字符串使用默认成员身份。（FastGPT 4.18.0 及以上版本支持）\n- 如需通过 `authProxy` 代理团队成员身份，需要团队所有者在创建或编辑该 key 时开启 `authProxy`；代理身份仍需要具备目标应用和会话权限。（仅适用于 FastGPT >= v4.15.0）\n- 传入的 `model`，`temperature` 等参数字段均无效，这些字段由编排决定，不会根据 API 参数改变。\n- 不会返回实际消耗 `Token` 值，如果需要，可以设置 `detail=true`，并手动计算 `responseData` 里的 `tokens` 值。\n\n**chatId 行为**\n\n- 不传入（或为空）：不使用 FastGPT 提供的上下文功能，完全通过传入的 `messages` 构建上下文。\n- 非空字符串：使用 chatId 进行对话，自动从 FastGPT 数据库取会话中的对话，并使用 `messages` 数组最后一个内容作为用户问题，其余 message 会被忽略。请自行确保 chatId 唯一，长度最多 1024 字符。\n\n**stream / detail 组合**\n\n- `detail=false, stream=false`：返回精简 JSON（仅 `choices/usage/id` 等）。\n- `detail=false, stream=true`：返回兼容 GPT 的 SSE 流，只包含答案 chunk 和结束标记。\n- `detail=true, stream=false`：在 JSON 中额外包含 `responseData`（各节点详细信息）和 `newVariables`。\n- `detail=true, stream=true`：返回多 event 的 SSE 流（`answer` / `flowNodeStatus` / `flowNodeResponse` / `workflowDuration` 等）。\n\nShare 调用沿用相同的逐条事件协议，但会先按分享配置过滤公共字段；引用、运行状态和技能引用分别受 `showCite`、`showRunningStatus`、`showSkillReferences` 控制，知识库源文件下载仍受分享下载权限控制。\n\n**交互节点**\n\n如果工作流中包含交互节点，需要设置 `detail=true`：\n\n- `stream=true`：可从 `event=interactive` 数据中获取交互节点的配置。\n- `stream=false`：可从 `choices[].message.content` 中获取包含 `interactive` 字段的元素。\n\n无论交互发生在顶层工作流、嵌套子流程、循环还是工具调用内部，服务端都会将断点运行态保存在独立的 chat_checkpoints 集合，并向客户端统一返回扁平交互卡片（不含嵌套包装和内部运行态字段）：SSE `event=interactive` 返回包含 `type`、`params`、`interruptId`、`status` 的扁平卡片；非流式响应中的 `choices[].message.content[].interactive` 仅保留展示字段 `{ type, params }`。\n\n接收到交互节点信息后，可以根据数据进行 UI 渲染并引导用户输入/选择，然后再次调用本接口继续工作流（可通过可选字段 `interruptId` 精确指定目标交互）：\n\n- 用户选择：直接将选择结果作为 user message 的 content 传入。\n- 表单输入：将输入内容以对象形式序列化为字符串，作为 user message 的 content 传入；务必确保 `chatId` 一致。\n",
+          "description": "v2 对话接口兼容 GPT 的接口规范。\n\n**密钥使用规范**\n\n- 使用 APIKey 鉴权。调用 `chat/completions` 时，推荐在请求体传入 `body.appId`。\n- 为兼容 OpenAI SDK，也支持 `Authorization: Bearer <apiKey>-<appId>`，此时不需要传递 `body.appId`。\n- 有些 SDK 调用时，`BaseUrl` 需要添加 `v1` 路径，有些不需要，如果出现 404 情况，可补充 `v1` 重试。\n- appId 的优先级：`body.appId` , `<apiKey>-<appId>` , `apikey 关联的 appId(旧版适配)`\n\n**注意事项**\n\n- 接入方后端可传入 `customUid` 标记自己的使用者，值会传递给工作流的 `userId`；它不改变 API Key 的鉴权成员，且与 `authProxy` 互斥。最长 1024 字符，空字符串使用默认成员身份。（FastGPT 4.18.0 及以上版本支持）\n- 如需通过 `authProxy` 代理团队成员身份，需要团队所有者在创建或编辑该 key 时开启 `authProxy`；代理身份仍需要具备目标应用和会话权限。（仅适用于 FastGPT >= v4.15.0）\n- 传入的 `model`，`temperature` 等参数字段均无效，这些字段由编排决定，不会根据 API 参数改变。\n- 不会返回实际消耗 `Token` 值，如果需要，可以设置 `detail=true`，并手动计算 `responseData` 里的 `tokens` 值。\n\n**chatId 行为**\n\n- 不传入（或为空）：不使用 FastGPT 提供的上下文功能，完全通过传入的 `messages` 构建上下文。\n- 非空字符串：使用 chatId 进行对话，自动从 FastGPT 数据库取会话中的对话，并使用 `messages` 数组最后一个内容作为用户问题，其余 message 会被忽略。请自行确保 chatId 唯一，长度最多 1024 字符。\n\n**stream / detail 组合**\n\n- `detail=false, stream=false`：返回精简 JSON（仅 `choices/usage/id` 等）。\n- `detail=false, stream=true`：返回兼容 GPT 的 SSE 流，只包含答案 chunk 和结束标记。\n- `detail=true, stream=false`：在 JSON 中额外包含 `responseData`（各节点详细信息）和 `newVariables`。\n- `detail=true, stream=true`：返回多 event 的 SSE 流（`answer` / `flowNodeStatus` / `flowNodeResponse` / `workflowDuration` 等）。\n\nShare 调用沿用相同的逐条事件协议，但会先按分享配置过滤公共字段；引用、运行状态和技能引用分别受 `showCite`、`showRunningStatus`、`showSkillReferences` 控制，知识库源文件下载仍受分享下载权限控制。\n\n**交互节点**\n\n如果工作流中包含交互节点，需要设置 `detail=true`：\n\n- `stream=true`：可从 `event=interactive` 数据中获取交互节点的配置。\n- `stream=false`：可从 `choices[].message.content` 中获取包含 `interactive` 字段的元素。\n\n无论交互发生在顶层工作流、嵌套子流程、循环还是工具调用内部，服务端都会将断点运行态保存在独立的 chat_checkpoints 集合，并向客户端统一返回扁平交互卡片（不含嵌套包装和内部运行态字段）：SSE `event=interactive` 与非流式 `choices[].message.content[].interactive` 均返回包含 `type`、`params`、`interruptId`、`status`（及可选 `nodeName`）的扁平卡片。\n\n接收到交互节点信息后，可以根据数据进行 UI 渲染并引导用户输入/选择，然后再次调用本接口继续工作流（可通过可选字段 `interruptId` 精确指定目标交互）：\n\n- 用户选择：直接将选择结果作为 user message 的 content 传入。\n- 表单输入：将输入内容以对象形式序列化为字符串，作为 user message 的 content 传入；务必确保 `chatId` 一致。\n",
           "requestContentType": "json",
           "responseMode": "rawJson",
           "appIdCarrier": "body",
@@ -1593,6 +1593,7 @@
             "retainDatasetCite",
             "showSkillReferences",
             "interruptId",
+            "interruptAnswers",
             "customUid",
             "authProxy"
           ],
@@ -2880,6 +2881,51 @@
                 "description": "交互断点续跑时传入的服务端中断 ID；显式传入但已过期或不匹配将被明确拒绝"
               },
               {
+                "name": "interruptAnswers",
+                "schema": {
+                  "kind": "array",
+                  "items": {
+                    "kind": "object",
+                    "properties": [
+                      {
+                        "name": "interruptId",
+                        "schema": {
+                          "kind": "primitive",
+                          "type": "string",
+                          "description": "待响应的交互中断 ID"
+                        },
+                        "required": true,
+                        "description": "待响应的交互中断 ID"
+                      },
+                      {
+                        "name": "payload",
+                        "schema": {
+                          "kind": "union",
+                          "variants": [
+                            {
+                              "kind": "primitive",
+                              "type": "string"
+                            },
+                            {
+                              "kind": "record",
+                              "valueType": {
+                                "kind": "unknown"
+                              }
+                            }
+                          ],
+                          "description": "交互答卷载荷（文本选择值或表单键值对对象；paymentPause 等继续类交互可省略）"
+                        },
+                        "required": false,
+                        "description": "交互答卷载荷（文本选择值或表单键值对对象；paymentPause 等继续类交互可省略）"
+                      }
+                    ]
+                  },
+                  "description": "多分支并行交互续跑时按 interruptId 绑定的结构化答卷列表"
+                },
+                "required": false,
+                "description": "多分支并行交互续跑时按 interruptId 绑定的结构化答卷列表"
+              },
+              {
                 "name": "customUid",
                 "schema": {
                   "kind": "primitive",
@@ -3047,10 +3093,10 @@
                                     }
                                   }
                                 ],
-                                "description": "消息内容。普通对话为字符串；detail=true 或工作流命中交互节点时，可能为按字段名区分的对象数组（如 text / interactive / tool / file / reasoning）。v1 会额外补充 type 字段，取值为 text / interactive / tool / file / reasoning；v2 不补充 type。当元素包含 interactive 字段时，仅返回扁平交互展示配置（{ type, params }），不包含任何服务端检查点运行态字段"
+                                "description": "消息内容。普通对话为字符串；detail=true 或工作流命中交互节点时，可能为按字段名区分的对象数组（如 text / interactive / tool / file / reasoning）。v1 会额外补充 type 字段，取值为 text / interactive / tool / file / reasoning；v2 不补充 type。当元素包含 interactive 字段时，返回扁平客户端交互卡片（{ type, params, interruptId, status, nodeName? }），不包含任何服务端检查点或内部关联字段"
                               },
                               "required": true,
-                              "description": "消息内容。普通对话为字符串；detail=true 或工作流命中交互节点时，可能为按字段名区分的对象数组（如 text / interactive / tool / file / reasoning）。v1 会额外补充 type 字段，取值为 text / interactive / tool / file / reasoning；v2 不补充 type。当元素包含 interactive 字段时，仅返回扁平交互展示配置（{ type, params }），不包含任何服务端检查点运行态字段"
+                              "description": "消息内容。普通对话为字符串；detail=true 或工作流命中交互节点时，可能为按字段名区分的对象数组（如 text / interactive / tool / file / reasoning）。v1 会额外补充 type 字段，取值为 text / interactive / tool / file / reasoning；v2 不补充 type。当元素包含 interactive 字段时，返回扁平客户端交互卡片（{ type, params, interruptId, status, nodeName? }），不包含任何服务端检查点或内部关联字段"
                             },
                             {
                               "name": "reasoning_content",
@@ -16216,7 +16262,8 @@
                                       "rebuildIndexFailed",
                                       "rebuildSynonymPending",
                                       "rebuildSynonymRunning",
-                                      "rebuildSynonymFailed"
+                                      "rebuildSynonymFailed",
+                                      "unknown"
                                     ],
                                     "description": "索引状态，字段缺失表示已索引的历史数据"
                                   },
@@ -16264,7 +16311,8 @@
                                                   "embedding",
                                                   "fullText",
                                                   "reRank",
-                                                  "rrf"
+                                                  "rrf",
+                                                  "unknown"
                                                 ],
                                                 "description": "评分类型"
                                               },
@@ -16435,7 +16483,8 @@
                                                   "embedding",
                                                   "fullText",
                                                   "reRank",
-                                                  "rrf"
+                                                  "rrf",
+                                                  "unknown"
                                                 ],
                                                 "description": "评分类型"
                                               },
@@ -16508,7 +16557,7 @@
                               "name": "obj",
                               "schema": {
                                 "kind": "enum",
-                                "values": ["System", "Human", "AI"]
+                                "values": ["System", "Human", "AI", "unknown"]
                               },
                               "required": true
                             },
@@ -16534,6 +16583,10 @@
                         "kind": "union",
                         "variants": [
                           {
+                            "kind": "primitive",
+                            "type": "null"
+                          },
+                          {
                             "kind": "enum",
                             "values": [
                               "error",
@@ -16545,10 +16598,6 @@
                               "content_filter",
                               "function_call"
                             ]
-                          },
-                          {
-                            "kind": "primitive",
-                            "type": "null"
                           }
                         ],
                         "description": "模型完成原因"
@@ -16600,7 +16649,7 @@
                       "name": "searchMode",
                       "schema": {
                         "kind": "enum",
-                        "values": ["embedding", "fullTextRecall", "mixedRecall"],
+                        "values": ["embedding", "fullTextRecall", "mixedRecall", "unknown"],
                         "description": "搜索模式"
                       },
                       "required": false,
@@ -16802,7 +16851,8 @@
                                       "rebuildIndexFailed",
                                       "rebuildSynonymPending",
                                       "rebuildSynonymRunning",
-                                      "rebuildSynonymFailed"
+                                      "rebuildSynonymFailed",
+                                      "unknown"
                                     ],
                                     "description": "索引状态，字段缺失表示已索引的历史数据"
                                   },
@@ -16850,7 +16900,8 @@
                                                   "embedding",
                                                   "fullText",
                                                   "reRank",
-                                                  "rrf"
+                                                  "rrf",
+                                                  "unknown"
                                                 ],
                                                 "description": "评分类型"
                                               },
@@ -17021,7 +17072,8 @@
                                                   "embedding",
                                                   "fullText",
                                                   "reRank",
-                                                  "rrf"
+                                                  "rrf",
+                                                  "unknown"
                                                 ],
                                                 "description": "评分类型"
                                               },
@@ -18598,7 +18650,8 @@
                                                 "rebuildIndexFailed",
                                                 "rebuildSynonymPending",
                                                 "rebuildSynonymRunning",
-                                                "rebuildSynonymFailed"
+                                                "rebuildSynonymFailed",
+                                                "unknown"
                                               ],
                                               "description": "索引状态，字段缺失表示已索引的历史数据"
                                             },
@@ -18646,7 +18699,8 @@
                                                             "embedding",
                                                             "fullText",
                                                             "reRank",
-                                                            "rrf"
+                                                            "rrf",
+                                                            "unknown"
                                                           ],
                                                           "description": "评分类型"
                                                         },
@@ -18817,7 +18871,8 @@
                                                             "embedding",
                                                             "fullText",
                                                             "reRank",
-                                                            "rrf"
+                                                            "rrf",
+                                                            "unknown"
                                                           ],
                                                           "description": "评分类型"
                                                         },
@@ -19179,7 +19234,8 @@
                                                 "rebuildIndexFailed",
                                                 "rebuildSynonymPending",
                                                 "rebuildSynonymRunning",
-                                                "rebuildSynonymFailed"
+                                                "rebuildSynonymFailed",
+                                                "unknown"
                                               ],
                                               "description": "索引状态，字段缺失表示已索引的历史数据"
                                             },
@@ -19227,7 +19283,8 @@
                                                             "embedding",
                                                             "fullText",
                                                             "reRank",
-                                                            "rrf"
+                                                            "rrf",
+                                                            "unknown"
                                                           ],
                                                           "description": "评分类型"
                                                         },
@@ -19398,7 +19455,8 @@
                                                             "embedding",
                                                             "fullText",
                                                             "reRank",
-                                                            "rrf"
+                                                            "rrf",
+                                                            "unknown"
                                                           ],
                                                           "description": "评分类型"
                                                         },
@@ -20180,6 +20238,52 @@
                                                 "required": true
                                               },
                                               {
+                                                "name": "subAgentRef",
+                                                "schema": {
+                                                  "kind": "object",
+                                                  "properties": [
+                                                    {
+                                                      "name": "subSessionId",
+                                                      "schema": {
+                                                        "kind": "unknown",
+                                                        "description": "子 Agent 会话 ID（同时作为 resumeAgentId 续跑凭证）"
+                                                      },
+                                                      "required": true,
+                                                      "description": "子 Agent 会话 ID（同时作为 resumeAgentId 续跑凭证）"
+                                                    },
+                                                    {
+                                                      "name": "runSeq",
+                                                      "schema": {
+                                                        "kind": "primitive",
+                                                        "type": "integer",
+                                                        "description": "本次工具调用对应的子 Agent 单调运行轮次号"
+                                                      },
+                                                      "required": true,
+                                                      "description": "本次工具调用对应的子 Agent 单调运行轮次号"
+                                                    },
+                                                    {
+                                                      "name": "status",
+                                                      "schema": {
+                                                        "kind": "enum",
+                                                        "values": [
+                                                          "completed",
+                                                          "failed",
+                                                          "stopped",
+                                                          "unknown"
+                                                        ],
+                                                        "description": "本次子 Agent 调用的运行状态"
+                                                      },
+                                                      "required": true,
+                                                      "description": "本次子 Agent 调用的运行状态"
+                                                    }
+                                                  ],
+                                                  "additionalProperties": false,
+                                                  "description": "子 Agent 工具恢复完成后回填的执行引用指针"
+                                                },
+                                                "required": false,
+                                                "description": "子 Agent 工具恢复完成后回填的执行引用指针"
+                                              },
+                                              {
                                                 "name": "content",
                                                 "schema": {
                                                   "kind": "array",
@@ -20274,52 +20378,6 @@
                                                 },
                                                 "required": false,
                                                 "description": "子工具恢复时返回给模型的结构化内容"
-                                              },
-                                              {
-                                                "name": "subAgentRef",
-                                                "schema": {
-                                                  "kind": "object",
-                                                  "properties": [
-                                                    {
-                                                      "name": "subSessionId",
-                                                      "schema": {
-                                                        "kind": "unknown",
-                                                        "description": "子 Agent 会话 ID（同时作为 resumeAgentId 续跑凭证）"
-                                                      },
-                                                      "required": true,
-                                                      "description": "子 Agent 会话 ID（同时作为 resumeAgentId 续跑凭证）"
-                                                    },
-                                                    {
-                                                      "name": "runSeq",
-                                                      "schema": {
-                                                        "kind": "primitive",
-                                                        "type": "integer",
-                                                        "description": "本次工具调用对应的子 Agent 单调运行轮次号"
-                                                      },
-                                                      "required": true,
-                                                      "description": "本次工具调用对应的子 Agent 单调运行轮次号"
-                                                    },
-                                                    {
-                                                      "name": "status",
-                                                      "schema": {
-                                                        "kind": "enum",
-                                                        "values": [
-                                                          "completed",
-                                                          "failed",
-                                                          "stopped",
-                                                          "unknown"
-                                                        ],
-                                                        "description": "本次子 Agent 调用的运行状态"
-                                                      },
-                                                      "required": true,
-                                                      "description": "本次子 Agent 调用的运行状态"
-                                                    }
-                                                  ],
-                                                  "additionalProperties": false,
-                                                  "description": "子 Agent 工具恢复完成后回填的执行引用指针"
-                                                },
-                                                "required": false,
-                                                "description": "子 Agent 工具恢复完成后回填的执行引用指针"
                                               }
                                             ],
                                             "additionalProperties": false
@@ -20806,6 +20864,16 @@
                                                   },
                                                   "required": true,
                                                   "description": "卡片展示状态"
+                                                },
+                                                {
+                                                  "name": "nodeName",
+                                                  "schema": {
+                                                    "kind": "primitive",
+                                                    "type": "string",
+                                                    "description": "产生该交互的来源节点名称"
+                                                  },
+                                                  "required": false,
+                                                  "description": "产生该交互的来源节点名称"
                                                 }
                                               ],
                                               "additionalProperties": false
@@ -21148,6 +21216,16 @@
                                                   },
                                                   "required": true,
                                                   "description": "卡片展示状态"
+                                                },
+                                                {
+                                                  "name": "nodeName",
+                                                  "schema": {
+                                                    "kind": "primitive",
+                                                    "type": "string",
+                                                    "description": "产生该交互的来源节点名称"
+                                                  },
+                                                  "required": false,
+                                                  "description": "产生该交互的来源节点名称"
                                                 }
                                               ],
                                               "additionalProperties": false
@@ -21200,6 +21278,16 @@
                                                   },
                                                   "required": true,
                                                   "description": "卡片展示状态"
+                                                },
+                                                {
+                                                  "name": "nodeName",
+                                                  "schema": {
+                                                    "kind": "primitive",
+                                                    "type": "string",
+                                                    "description": "产生该交互的来源节点名称"
+                                                  },
+                                                  "required": false,
+                                                  "description": "产生该交互的来源节点名称"
                                                 }
                                               ],
                                               "additionalProperties": false
@@ -21264,6 +21352,16 @@
                                                   },
                                                   "required": true,
                                                   "description": "卡片展示状态"
+                                                },
+                                                {
+                                                  "name": "nodeName",
+                                                  "schema": {
+                                                    "kind": "primitive",
+                                                    "type": "string",
+                                                    "description": "产生该交互的来源节点名称"
+                                                  },
+                                                  "required": false,
+                                                  "description": "产生该交互的来源节点名称"
                                                 }
                                               ],
                                               "additionalProperties": false
@@ -21328,6 +21426,16 @@
                                                   },
                                                   "required": true,
                                                   "description": "卡片展示状态"
+                                                },
+                                                {
+                                                  "name": "nodeName",
+                                                  "schema": {
+                                                    "kind": "primitive",
+                                                    "type": "string",
+                                                    "description": "产生该交互的来源节点名称"
+                                                  },
+                                                  "required": false,
+                                                  "description": "产生该交互的来源节点名称"
                                                 }
                                               ],
                                               "additionalProperties": false
@@ -21432,12 +21540,13 @@
                                                               "in_progress",
                                                               "done",
                                                               "blocked",
-                                                              "skipped"
+                                                              "skipped",
+                                                              "unknown"
                                                             ],
-                                                            "description": "步骤状态：pending 待执行，in_progress 执行中，done 已完成，blocked 受阻，skipped 已跳过"
+                                                            "description": "步骤状态：pending 待执行，in_progress 执行中，done 已完成，blocked 受阻，skipped 已跳过；未知跨版本状态回退为 unknown"
                                                           },
                                                           "required": true,
-                                                          "description": "步骤状态：pending 待执行，in_progress 执行中，done 已完成，blocked 受阻，skipped 已跳过"
+                                                          "description": "步骤状态：pending 待执行，in_progress 执行中，done 已完成，blocked 受阻，skipped 已跳过；未知跨版本状态回退为 unknown"
                                                         },
                                                         {
                                                           "name": "note",
@@ -21489,7 +21598,7 @@
                                                   "name": "status",
                                                   "schema": {
                                                     "kind": "enum",
-                                                    "values": ["generating", "updating"],
+                                                    "values": ["generating", "updating", "unknown"],
                                                     "description": "计划状态：generating 生成计划中，updating 更新计划中"
                                                   },
                                                   "required": true,
@@ -24020,7 +24129,8 @@
                                                         "rebuildIndexFailed",
                                                         "rebuildSynonymPending",
                                                         "rebuildSynonymRunning",
-                                                        "rebuildSynonymFailed"
+                                                        "rebuildSynonymFailed",
+                                                        "unknown"
                                                       ],
                                                       "description": "索引状态，字段缺失表示已索引的历史数据"
                                                     },
@@ -24068,7 +24178,8 @@
                                                                     "embedding",
                                                                     "fullText",
                                                                     "reRank",
-                                                                    "rrf"
+                                                                    "rrf",
+                                                                    "unknown"
                                                                   ],
                                                                   "description": "评分类型"
                                                                 },
@@ -24239,7 +24350,8 @@
                                                                     "embedding",
                                                                     "fullText",
                                                                     "reRank",
-                                                                    "rrf"
+                                                                    "rrf",
+                                                                    "unknown"
                                                                   ],
                                                                   "description": "评分类型"
                                                                 },
@@ -24312,7 +24424,7 @@
                                                 "name": "obj",
                                                 "schema": {
                                                   "kind": "enum",
-                                                  "values": ["System", "Human", "AI"]
+                                                  "values": ["System", "Human", "AI", "unknown"]
                                                 },
                                                 "required": true
                                               },
@@ -24338,6 +24450,10 @@
                                           "kind": "union",
                                           "variants": [
                                             {
+                                              "kind": "primitive",
+                                              "type": "null"
+                                            },
+                                            {
                                               "kind": "enum",
                                               "values": [
                                                 "error",
@@ -24349,10 +24465,6 @@
                                                 "content_filter",
                                                 "function_call"
                                               ]
-                                            },
-                                            {
-                                              "kind": "primitive",
-                                              "type": "null"
                                             }
                                           ],
                                           "description": "模型完成原因"
@@ -24404,7 +24516,12 @@
                                         "name": "searchMode",
                                         "schema": {
                                           "kind": "enum",
-                                          "values": ["embedding", "fullTextRecall", "mixedRecall"],
+                                          "values": [
+                                            "embedding",
+                                            "fullTextRecall",
+                                            "mixedRecall",
+                                            "unknown"
+                                          ],
                                           "description": "搜索模式"
                                         },
                                         "required": false,
@@ -24606,7 +24723,8 @@
                                                         "rebuildIndexFailed",
                                                         "rebuildSynonymPending",
                                                         "rebuildSynonymRunning",
-                                                        "rebuildSynonymFailed"
+                                                        "rebuildSynonymFailed",
+                                                        "unknown"
                                                       ],
                                                       "description": "索引状态，字段缺失表示已索引的历史数据"
                                                     },
@@ -24654,7 +24772,8 @@
                                                                     "embedding",
                                                                     "fullText",
                                                                     "reRank",
-                                                                    "rrf"
+                                                                    "rrf",
+                                                                    "unknown"
                                                                   ],
                                                                   "description": "评分类型"
                                                                 },
@@ -24825,7 +24944,8 @@
                                                                     "embedding",
                                                                     "fullText",
                                                                     "reRank",
-                                                                    "rrf"
+                                                                    "rrf",
+                                                                    "unknown"
                                                                   ],
                                                                   "description": "评分类型"
                                                                 },
@@ -25735,7 +25855,8 @@
                                                 "rebuildIndexFailed",
                                                 "rebuildSynonymPending",
                                                 "rebuildSynonymRunning",
-                                                "rebuildSynonymFailed"
+                                                "rebuildSynonymFailed",
+                                                "unknown"
                                               ],
                                               "description": "索引状态，字段缺失表示已索引的历史数据"
                                             },
@@ -25783,7 +25904,8 @@
                                                             "embedding",
                                                             "fullText",
                                                             "reRank",
-                                                            "rrf"
+                                                            "rrf",
+                                                            "unknown"
                                                           ],
                                                           "description": "评分类型"
                                                         },
@@ -25954,7 +26076,8 @@
                                                             "embedding",
                                                             "fullText",
                                                             "reRank",
-                                                            "rrf"
+                                                            "rrf",
+                                                            "unknown"
                                                           ],
                                                           "description": "评分类型"
                                                         },
@@ -27027,7 +27150,8 @@
                     "apiDataset",
                     "feishu",
                     "yuque",
-                    "dingtalk"
+                    "dingtalk",
+                    "unknown"
                   ],
                   "description": "数据集类型"
                 },
@@ -27769,7 +27893,7 @@
                 "name": "status",
                 "schema": {
                   "kind": "enum",
-                  "values": ["active", "syncing", "waiting", "error"],
+                  "values": ["active", "syncing", "waiting", "error", "unknown"],
                   "description": "状态"
                 },
                 "required": true,
@@ -27799,7 +27923,7 @@
                 "name": "permissionSyncStatus",
                 "schema": {
                   "kind": "enum",
-                  "values": ["active", "syncing", "waiting", "error"],
+                  "values": ["active", "syncing", "waiting", "error", "unknown"],
                   "description": "外部文件权限同步状态；仅在 permissionSync 开启时返回"
                 },
                 "required": false,
@@ -29321,7 +29445,8 @@
                             "apiDataset",
                             "feishu",
                             "yuque",
-                            "dingtalk"
+                            "dingtalk",
+                            "unknown"
                           ],
                           "description": "数据集类型"
                         },
@@ -29949,8 +30074,7 @@
                                               "required": true,
                                               "description": "标签是否为空"
                                             }
-                                          ],
-                                          "additionalProperties": false
+                                          ]
                                         },
                                         {
                                           "kind": "object",
@@ -30001,8 +30125,7 @@
                                               "required": true,
                                               "description": "标签比较值"
                                             }
-                                          ],
-                                          "additionalProperties": false
+                                          ]
                                         },
                                         {
                                           "kind": "object",
@@ -30049,8 +30172,7 @@
                                               "required": true,
                                               "description": "匹配的文本或选项"
                                             }
-                                          ],
-                                          "additionalProperties": false
+                                          ]
                                         },
                                         {
                                           "kind": "object",
@@ -30085,8 +30207,7 @@
                                               "required": true,
                                               "description": "文本或正则表达式"
                                             }
-                                          ],
-                                          "additionalProperties": false
+                                          ]
                                         },
                                         {
                                           "kind": "object",
@@ -30124,8 +30245,7 @@
                                               "required": true,
                                               "description": "匹配的选项列表"
                                             }
-                                          ],
-                                          "additionalProperties": false
+                                          ]
                                         }
                                       ]
                                     },
@@ -30164,8 +30284,7 @@
                                               "required": true,
                                               "description": "标签是否为空"
                                             }
-                                          ],
-                                          "additionalProperties": false
+                                          ]
                                         },
                                         {
                                           "kind": "object",
@@ -30216,8 +30335,7 @@
                                               "required": true,
                                               "description": "标签比较值"
                                             }
-                                          ],
-                                          "additionalProperties": false
+                                          ]
                                         },
                                         {
                                           "kind": "object",
@@ -30264,8 +30382,7 @@
                                               "required": true,
                                               "description": "匹配的文本或选项"
                                             }
-                                          ],
-                                          "additionalProperties": false
+                                          ]
                                         },
                                         {
                                           "kind": "object",
@@ -30300,8 +30417,7 @@
                                               "required": true,
                                               "description": "文本或正则表达式"
                                             }
-                                          ],
-                                          "additionalProperties": false
+                                          ]
                                         },
                                         {
                                           "kind": "object",
@@ -30339,8 +30455,7 @@
                                               "required": true,
                                               "description": "匹配的选项列表"
                                             }
-                                          ],
-                                          "additionalProperties": false
+                                          ]
                                         }
                                       ]
                                     },
@@ -30465,7 +30580,6 @@
                       "description": "混合检索中向量结果的融合权重"
                     }
                   ],
-                  "additionalProperties": false,
                   "description": "召回配置"
                 },
                 "required": false,
@@ -30816,7 +30930,8 @@
                             "rebuildIndexFailed",
                             "rebuildSynonymPending",
                             "rebuildSynonymRunning",
-                            "rebuildSynonymFailed"
+                            "rebuildSynonymFailed",
+                            "unknown"
                           ],
                           "description": "索引状态，字段缺失表示已索引的历史数据"
                         },
@@ -30857,7 +30972,7 @@
                                 "name": "type",
                                 "schema": {
                                   "kind": "enum",
-                                  "values": ["embedding", "fullText", "reRank", "rrf"],
+                                  "values": ["embedding", "fullText", "reRank", "rrf", "unknown"],
                                   "description": "评分类型"
                                 },
                                 "required": true,
@@ -33321,7 +33436,8 @@
                         "link",
                         "externalFile",
                         "apiFile",
-                        "images"
+                        "images",
+                        "unknown"
                       ],
                       "description": "集合类型"
                     },
@@ -33525,6 +33641,16 @@
                     "description": "文本哈希"
                   },
                   {
+                    "name": "parseIncomplete",
+                    "schema": {
+                      "kind": "primitive",
+                      "type": "boolean",
+                      "description": "正式分块已被部分清旧或部分转正但尚未完整落地；下轮同步必须清旧重跑"
+                    },
+                    "required": false,
+                    "description": "正式分块已被部分清旧或部分转正但尚未完整落地；下轮同步必须清旧重跑"
+                  },
+                  {
                     "name": "metadata",
                     "schema": {
                       "kind": "record",
@@ -33718,7 +33844,8 @@
                               "apiDataset",
                               "feishu",
                               "yuque",
-                              "dingtalk"
+                              "dingtalk",
+                              "unknown"
                             ],
                             "description": "数据集类型"
                           },
@@ -34500,11 +34627,9 @@
                           "deprecated": true
                         }
                       ],
-                      "additionalProperties": false,
-                      "description": "知识库"
+                      "additionalProperties": false
                     },
-                    "required": true,
-                    "description": "知识库"
+                    "required": true
                   },
                   {
                     "name": "sourceName",
@@ -34725,7 +34850,8 @@
                         "qa",
                         "auto",
                         "image",
-                        "imageParse"
+                        "imageParse",
+                        "unknown"
                       ],
                       "description": "最慢训练阶段"
                     },
@@ -34736,7 +34862,7 @@
                     "name": "slowestTrainingStatus",
                     "schema": {
                       "kind": "enum",
-                      "values": ["running", "error", "ready"],
+                      "values": ["running", "error", "ready", "unknown"],
                       "description": "最慢训练阶段状态"
                     },
                     "required": true,
@@ -35099,7 +35225,8 @@
                                 "link",
                                 "externalFile",
                                 "apiFile",
-                                "images"
+                                "images",
+                                "unknown"
                               ],
                               "description": "集合类型"
                             },
@@ -35419,7 +35546,8 @@
                                 "qa",
                                 "auto",
                                 "image",
-                                "imageParse"
+                                "imageParse",
+                                "unknown"
                               ],
                               "description": "最慢训练阶段"
                             },
@@ -35430,7 +35558,7 @@
                             "name": "slowestTrainingStatus",
                             "schema": {
                               "kind": "enum",
-                              "values": ["running", "error", "ready"],
+                              "values": ["running", "error", "ready", "unknown"],
                               "description": "最慢训练阶段状态"
                             },
                             "required": true,
@@ -36000,7 +36128,8 @@
                                 "summary",
                                 "question",
                                 "image",
-                                "custom"
+                                "custom",
+                                "unknown"
                               ],
                               "description": "索引类型, 外部接口不需要传，都 custom，其他 type 是系统自动生成的"
                             },
@@ -36048,7 +36177,8 @@
                         "rebuildIndexFailed",
                         "rebuildSynonymPending",
                         "rebuildSynonymRunning",
-                        "rebuildSynonymFailed"
+                        "rebuildSynonymFailed",
+                        "unknown"
                       ],
                       "description": "索引状态，字段缺失表示已索引的历史数据"
                     },
@@ -36308,7 +36438,8 @@
                                 "rebuildIndexFailed",
                                 "rebuildSynonymPending",
                                 "rebuildSynonymRunning",
-                                "rebuildSynonymFailed"
+                                "rebuildSynonymFailed",
+                                "unknown"
                               ],
                               "description": "索引状态，字段缺失表示已索引的历史数据"
                             },
@@ -36883,7 +37014,7 @@
                                   "name": "scope",
                                   "schema": {
                                     "kind": "enum",
-                                    "values": ["system", "team"],
+                                    "values": ["system", "team", "unknown"],
                                     "description": "模型实例作用域"
                                   },
                                   "required": true,
@@ -37309,7 +37440,7 @@
                                   "name": "scope",
                                   "schema": {
                                     "kind": "enum",
-                                    "values": ["system", "team"],
+                                    "values": ["system", "team", "unknown"],
                                     "description": "模型实例作用域"
                                   },
                                   "required": true,
@@ -37579,7 +37710,7 @@
                                   "name": "scope",
                                   "schema": {
                                     "kind": "enum",
-                                    "values": ["system", "team"],
+                                    "values": ["system", "team", "unknown"],
                                     "description": "模型实例作用域"
                                   },
                                   "required": true,
@@ -37801,7 +37932,7 @@
                                   "name": "scope",
                                   "schema": {
                                     "kind": "enum",
-                                    "values": ["system", "team"],
+                                    "values": ["system", "team", "unknown"],
                                     "description": "模型实例作用域"
                                   },
                                   "required": true,
@@ -38091,7 +38222,7 @@
                                   "name": "scope",
                                   "schema": {
                                     "kind": "enum",
-                                    "values": ["system", "team"],
+                                    "values": ["system", "team", "unknown"],
                                     "description": "模型实例作用域"
                                   },
                                   "required": true,
@@ -40866,7 +40997,7 @@
       "httpMethod": "POST",
       "path": "/v2/chat/completions",
       "summary": "发起会话 v2",
-      "description": "v2 对话接口兼容 GPT 的接口规范。\n\n**密钥使用规范**\n\n- 使用 APIKey 鉴权。调用 `chat/completions` 时，推荐在请求体传入 `body.appId`。\n- 为兼容 OpenAI SDK，也支持 `Authorization: Bearer <apiKey>-<appId>`，此时不需要传递 `body.appId`。\n- 有些 SDK 调用时，`BaseUrl` 需要添加 `v1` 路径，有些不需要，如果出现 404 情况，可补充 `v1` 重试。\n- appId 的优先级：`body.appId` , `<apiKey>-<appId>` , `apikey 关联的 appId(旧版适配)`\n\n**注意事项**\n\n- 接入方后端可传入 `customUid` 标记自己的使用者，值会传递给工作流的 `userId`；它不改变 API Key 的鉴权成员，且与 `authProxy` 互斥。最长 1024 字符，空字符串使用默认成员身份。（FastGPT 4.18.0 及以上版本支持）\n- 如需通过 `authProxy` 代理团队成员身份，需要团队所有者在创建或编辑该 key 时开启 `authProxy`；代理身份仍需要具备目标应用和会话权限。（仅适用于 FastGPT >= v4.15.0）\n- 传入的 `model`，`temperature` 等参数字段均无效，这些字段由编排决定，不会根据 API 参数改变。\n- 不会返回实际消耗 `Token` 值，如果需要，可以设置 `detail=true`，并手动计算 `responseData` 里的 `tokens` 值。\n\n**chatId 行为**\n\n- 不传入（或为空）：不使用 FastGPT 提供的上下文功能，完全通过传入的 `messages` 构建上下文。\n- 非空字符串：使用 chatId 进行对话，自动从 FastGPT 数据库取会话中的对话，并使用 `messages` 数组最后一个内容作为用户问题，其余 message 会被忽略。请自行确保 chatId 唯一，长度最多 1024 字符。\n\n**stream / detail 组合**\n\n- `detail=false, stream=false`：返回精简 JSON（仅 `choices/usage/id` 等）。\n- `detail=false, stream=true`：返回兼容 GPT 的 SSE 流，只包含答案 chunk 和结束标记。\n- `detail=true, stream=false`：在 JSON 中额外包含 `responseData`（各节点详细信息）和 `newVariables`。\n- `detail=true, stream=true`：返回多 event 的 SSE 流（`answer` / `flowNodeStatus` / `flowNodeResponse` / `workflowDuration` 等）。\n\nShare 调用沿用相同的逐条事件协议，但会先按分享配置过滤公共字段；引用、运行状态和技能引用分别受 `showCite`、`showRunningStatus`、`showSkillReferences` 控制，知识库源文件下载仍受分享下载权限控制。\n\n**交互节点**\n\n如果工作流中包含交互节点，需要设置 `detail=true`：\n\n- `stream=true`：可从 `event=interactive` 数据中获取交互节点的配置。\n- `stream=false`：可从 `choices[].message.content` 中获取包含 `interactive` 字段的元素。\n\n无论交互发生在顶层工作流、嵌套子流程、循环还是工具调用内部，服务端都会将断点运行态保存在独立的 chat_checkpoints 集合，并向客户端统一返回扁平交互卡片（不含嵌套包装和内部运行态字段）：SSE `event=interactive` 返回包含 `type`、`params`、`interruptId`、`status` 的扁平卡片；非流式响应中的 `choices[].message.content[].interactive` 仅保留展示字段 `{ type, params }`。\n\n接收到交互节点信息后，可以根据数据进行 UI 渲染并引导用户输入/选择，然后再次调用本接口继续工作流（可通过可选字段 `interruptId` 精确指定目标交互）：\n\n- 用户选择：直接将选择结果作为 user message 的 content 传入。\n- 表单输入：将输入内容以对象形式序列化为字符串，作为 user message 的 content 传入；务必确保 `chatId` 一致。\n",
+      "description": "v2 对话接口兼容 GPT 的接口规范。\n\n**密钥使用规范**\n\n- 使用 APIKey 鉴权。调用 `chat/completions` 时，推荐在请求体传入 `body.appId`。\n- 为兼容 OpenAI SDK，也支持 `Authorization: Bearer <apiKey>-<appId>`，此时不需要传递 `body.appId`。\n- 有些 SDK 调用时，`BaseUrl` 需要添加 `v1` 路径，有些不需要，如果出现 404 情况，可补充 `v1` 重试。\n- appId 的优先级：`body.appId` , `<apiKey>-<appId>` , `apikey 关联的 appId(旧版适配)`\n\n**注意事项**\n\n- 接入方后端可传入 `customUid` 标记自己的使用者，值会传递给工作流的 `userId`；它不改变 API Key 的鉴权成员，且与 `authProxy` 互斥。最长 1024 字符，空字符串使用默认成员身份。（FastGPT 4.18.0 及以上版本支持）\n- 如需通过 `authProxy` 代理团队成员身份，需要团队所有者在创建或编辑该 key 时开启 `authProxy`；代理身份仍需要具备目标应用和会话权限。（仅适用于 FastGPT >= v4.15.0）\n- 传入的 `model`，`temperature` 等参数字段均无效，这些字段由编排决定，不会根据 API 参数改变。\n- 不会返回实际消耗 `Token` 值，如果需要，可以设置 `detail=true`，并手动计算 `responseData` 里的 `tokens` 值。\n\n**chatId 行为**\n\n- 不传入（或为空）：不使用 FastGPT 提供的上下文功能，完全通过传入的 `messages` 构建上下文。\n- 非空字符串：使用 chatId 进行对话，自动从 FastGPT 数据库取会话中的对话，并使用 `messages` 数组最后一个内容作为用户问题，其余 message 会被忽略。请自行确保 chatId 唯一，长度最多 1024 字符。\n\n**stream / detail 组合**\n\n- `detail=false, stream=false`：返回精简 JSON（仅 `choices/usage/id` 等）。\n- `detail=false, stream=true`：返回兼容 GPT 的 SSE 流，只包含答案 chunk 和结束标记。\n- `detail=true, stream=false`：在 JSON 中额外包含 `responseData`（各节点详细信息）和 `newVariables`。\n- `detail=true, stream=true`：返回多 event 的 SSE 流（`answer` / `flowNodeStatus` / `flowNodeResponse` / `workflowDuration` 等）。\n\nShare 调用沿用相同的逐条事件协议，但会先按分享配置过滤公共字段；引用、运行状态和技能引用分别受 `showCite`、`showRunningStatus`、`showSkillReferences` 控制，知识库源文件下载仍受分享下载权限控制。\n\n**交互节点**\n\n如果工作流中包含交互节点，需要设置 `detail=true`：\n\n- `stream=true`：可从 `event=interactive` 数据中获取交互节点的配置。\n- `stream=false`：可从 `choices[].message.content` 中获取包含 `interactive` 字段的元素。\n\n无论交互发生在顶层工作流、嵌套子流程、循环还是工具调用内部，服务端都会将断点运行态保存在独立的 chat_checkpoints 集合，并向客户端统一返回扁平交互卡片（不含嵌套包装和内部运行态字段）：SSE `event=interactive` 与非流式 `choices[].message.content[].interactive` 均返回包含 `type`、`params`、`interruptId`、`status`（及可选 `nodeName`）的扁平卡片。\n\n接收到交互节点信息后，可以根据数据进行 UI 渲染并引导用户输入/选择，然后再次调用本接口继续工作流（可通过可选字段 `interruptId` 精确指定目标交互）：\n\n- 用户选择：直接将选择结果作为 user message 的 content 传入。\n- 表单输入：将输入内容以对象形式序列化为字符串，作为 user message 的 content 传入；务必确保 `chatId` 一致。\n",
       "requestContentType": "json",
       "responseMode": "rawJson",
       "appIdCarrier": "body",
@@ -40884,6 +41015,7 @@
         "retainDatasetCite",
         "showSkillReferences",
         "interruptId",
+        "interruptAnswers",
         "customUid",
         "authProxy"
       ],
@@ -42171,6 +42303,51 @@
             "description": "交互断点续跑时传入的服务端中断 ID；显式传入但已过期或不匹配将被明确拒绝"
           },
           {
+            "name": "interruptAnswers",
+            "schema": {
+              "kind": "array",
+              "items": {
+                "kind": "object",
+                "properties": [
+                  {
+                    "name": "interruptId",
+                    "schema": {
+                      "kind": "primitive",
+                      "type": "string",
+                      "description": "待响应的交互中断 ID"
+                    },
+                    "required": true,
+                    "description": "待响应的交互中断 ID"
+                  },
+                  {
+                    "name": "payload",
+                    "schema": {
+                      "kind": "union",
+                      "variants": [
+                        {
+                          "kind": "primitive",
+                          "type": "string"
+                        },
+                        {
+                          "kind": "record",
+                          "valueType": {
+                            "kind": "unknown"
+                          }
+                        }
+                      ],
+                      "description": "交互答卷载荷（文本选择值或表单键值对对象；paymentPause 等继续类交互可省略）"
+                    },
+                    "required": false,
+                    "description": "交互答卷载荷（文本选择值或表单键值对对象；paymentPause 等继续类交互可省略）"
+                  }
+                ]
+              },
+              "description": "多分支并行交互续跑时按 interruptId 绑定的结构化答卷列表"
+            },
+            "required": false,
+            "description": "多分支并行交互续跑时按 interruptId 绑定的结构化答卷列表"
+          },
+          {
             "name": "customUid",
             "schema": {
               "kind": "primitive",
@@ -42338,10 +42515,10 @@
                                 }
                               }
                             ],
-                            "description": "消息内容。普通对话为字符串；detail=true 或工作流命中交互节点时，可能为按字段名区分的对象数组（如 text / interactive / tool / file / reasoning）。v1 会额外补充 type 字段，取值为 text / interactive / tool / file / reasoning；v2 不补充 type。当元素包含 interactive 字段时，仅返回扁平交互展示配置（{ type, params }），不包含任何服务端检查点运行态字段"
+                            "description": "消息内容。普通对话为字符串；detail=true 或工作流命中交互节点时，可能为按字段名区分的对象数组（如 text / interactive / tool / file / reasoning）。v1 会额外补充 type 字段，取值为 text / interactive / tool / file / reasoning；v2 不补充 type。当元素包含 interactive 字段时，返回扁平客户端交互卡片（{ type, params, interruptId, status, nodeName? }），不包含任何服务端检查点或内部关联字段"
                           },
                           "required": true,
-                          "description": "消息内容。普通对话为字符串；detail=true 或工作流命中交互节点时，可能为按字段名区分的对象数组（如 text / interactive / tool / file / reasoning）。v1 会额外补充 type 字段，取值为 text / interactive / tool / file / reasoning；v2 不补充 type。当元素包含 interactive 字段时，仅返回扁平交互展示配置（{ type, params }），不包含任何服务端检查点运行态字段"
+                          "description": "消息内容。普通对话为字符串；detail=true 或工作流命中交互节点时，可能为按字段名区分的对象数组（如 text / interactive / tool / file / reasoning）。v1 会额外补充 type 字段，取值为 text / interactive / tool / file / reasoning；v2 不补充 type。当元素包含 interactive 字段时，返回扁平客户端交互卡片（{ type, params, interruptId, status, nodeName? }），不包含任何服务端检查点或内部关联字段"
                         },
                         {
                           "name": "reasoning_content",
@@ -55339,7 +55516,8 @@
                               "rebuildIndexFailed",
                               "rebuildSynonymPending",
                               "rebuildSynonymRunning",
-                              "rebuildSynonymFailed"
+                              "rebuildSynonymFailed",
+                              "unknown"
                             ],
                             "description": "索引状态，字段缺失表示已索引的历史数据"
                           },
@@ -55383,7 +55561,13 @@
                                       "name": "type",
                                       "schema": {
                                         "kind": "enum",
-                                        "values": ["embedding", "fullText", "reRank", "rrf"],
+                                        "values": [
+                                          "embedding",
+                                          "fullText",
+                                          "reRank",
+                                          "rrf",
+                                          "unknown"
+                                        ],
                                         "description": "评分类型"
                                       },
                                       "required": true,
@@ -55549,7 +55733,13 @@
                                       "name": "type",
                                       "schema": {
                                         "kind": "enum",
-                                        "values": ["embedding", "fullText", "reRank", "rrf"],
+                                        "values": [
+                                          "embedding",
+                                          "fullText",
+                                          "reRank",
+                                          "rrf",
+                                          "unknown"
+                                        ],
                                         "description": "评分类型"
                                       },
                                       "required": true,
@@ -55621,7 +55811,7 @@
                       "name": "obj",
                       "schema": {
                         "kind": "enum",
-                        "values": ["System", "Human", "AI"]
+                        "values": ["System", "Human", "AI", "unknown"]
                       },
                       "required": true
                     },
@@ -55647,6 +55837,10 @@
                 "kind": "union",
                 "variants": [
                   {
+                    "kind": "primitive",
+                    "type": "null"
+                  },
+                  {
                     "kind": "enum",
                     "values": [
                       "error",
@@ -55658,10 +55852,6 @@
                       "content_filter",
                       "function_call"
                     ]
-                  },
-                  {
-                    "kind": "primitive",
-                    "type": "null"
                   }
                 ],
                 "description": "模型完成原因"
@@ -55713,7 +55903,7 @@
               "name": "searchMode",
               "schema": {
                 "kind": "enum",
-                "values": ["embedding", "fullTextRecall", "mixedRecall"],
+                "values": ["embedding", "fullTextRecall", "mixedRecall", "unknown"],
                 "description": "搜索模式"
               },
               "required": false,
@@ -55915,7 +56105,8 @@
                               "rebuildIndexFailed",
                               "rebuildSynonymPending",
                               "rebuildSynonymRunning",
-                              "rebuildSynonymFailed"
+                              "rebuildSynonymFailed",
+                              "unknown"
                             ],
                             "description": "索引状态，字段缺失表示已索引的历史数据"
                           },
@@ -55959,7 +56150,13 @@
                                       "name": "type",
                                       "schema": {
                                         "kind": "enum",
-                                        "values": ["embedding", "fullText", "reRank", "rrf"],
+                                        "values": [
+                                          "embedding",
+                                          "fullText",
+                                          "reRank",
+                                          "rrf",
+                                          "unknown"
+                                        ],
                                         "description": "评分类型"
                                       },
                                       "required": true,
@@ -56125,7 +56322,13 @@
                                       "name": "type",
                                       "schema": {
                                         "kind": "enum",
-                                        "values": ["embedding", "fullText", "reRank", "rrf"],
+                                        "values": [
+                                          "embedding",
+                                          "fullText",
+                                          "reRank",
+                                          "rrf",
+                                          "unknown"
+                                        ],
                                         "description": "评分类型"
                                       },
                                       "required": true,
@@ -57701,7 +57904,8 @@
                                         "rebuildIndexFailed",
                                         "rebuildSynonymPending",
                                         "rebuildSynonymRunning",
-                                        "rebuildSynonymFailed"
+                                        "rebuildSynonymFailed",
+                                        "unknown"
                                       ],
                                       "description": "索引状态，字段缺失表示已索引的历史数据"
                                     },
@@ -57749,7 +57953,8 @@
                                                     "embedding",
                                                     "fullText",
                                                     "reRank",
-                                                    "rrf"
+                                                    "rrf",
+                                                    "unknown"
                                                   ],
                                                   "description": "评分类型"
                                                 },
@@ -57920,7 +58125,8 @@
                                                     "embedding",
                                                     "fullText",
                                                     "reRank",
-                                                    "rrf"
+                                                    "rrf",
+                                                    "unknown"
                                                   ],
                                                   "description": "评分类型"
                                                 },
@@ -58282,7 +58488,8 @@
                                         "rebuildIndexFailed",
                                         "rebuildSynonymPending",
                                         "rebuildSynonymRunning",
-                                        "rebuildSynonymFailed"
+                                        "rebuildSynonymFailed",
+                                        "unknown"
                                       ],
                                       "description": "索引状态，字段缺失表示已索引的历史数据"
                                     },
@@ -58330,7 +58537,8 @@
                                                     "embedding",
                                                     "fullText",
                                                     "reRank",
-                                                    "rrf"
+                                                    "rrf",
+                                                    "unknown"
                                                   ],
                                                   "description": "评分类型"
                                                 },
@@ -58501,7 +58709,8 @@
                                                     "embedding",
                                                     "fullText",
                                                     "reRank",
-                                                    "rrf"
+                                                    "rrf",
+                                                    "unknown"
                                                   ],
                                                   "description": "评分类型"
                                                 },
@@ -59279,6 +59488,52 @@
                                         "required": true
                                       },
                                       {
+                                        "name": "subAgentRef",
+                                        "schema": {
+                                          "kind": "object",
+                                          "properties": [
+                                            {
+                                              "name": "subSessionId",
+                                              "schema": {
+                                                "kind": "unknown",
+                                                "description": "子 Agent 会话 ID（同时作为 resumeAgentId 续跑凭证）"
+                                              },
+                                              "required": true,
+                                              "description": "子 Agent 会话 ID（同时作为 resumeAgentId 续跑凭证）"
+                                            },
+                                            {
+                                              "name": "runSeq",
+                                              "schema": {
+                                                "kind": "primitive",
+                                                "type": "integer",
+                                                "description": "本次工具调用对应的子 Agent 单调运行轮次号"
+                                              },
+                                              "required": true,
+                                              "description": "本次工具调用对应的子 Agent 单调运行轮次号"
+                                            },
+                                            {
+                                              "name": "status",
+                                              "schema": {
+                                                "kind": "enum",
+                                                "values": [
+                                                  "completed",
+                                                  "failed",
+                                                  "stopped",
+                                                  "unknown"
+                                                ],
+                                                "description": "本次子 Agent 调用的运行状态"
+                                              },
+                                              "required": true,
+                                              "description": "本次子 Agent 调用的运行状态"
+                                            }
+                                          ],
+                                          "additionalProperties": false,
+                                          "description": "子 Agent 工具恢复完成后回填的执行引用指针"
+                                        },
+                                        "required": false,
+                                        "description": "子 Agent 工具恢复完成后回填的执行引用指针"
+                                      },
+                                      {
                                         "name": "content",
                                         "schema": {
                                           "kind": "array",
@@ -59369,52 +59624,6 @@
                                         },
                                         "required": false,
                                         "description": "子工具恢复时返回给模型的结构化内容"
-                                      },
-                                      {
-                                        "name": "subAgentRef",
-                                        "schema": {
-                                          "kind": "object",
-                                          "properties": [
-                                            {
-                                              "name": "subSessionId",
-                                              "schema": {
-                                                "kind": "unknown",
-                                                "description": "子 Agent 会话 ID（同时作为 resumeAgentId 续跑凭证）"
-                                              },
-                                              "required": true,
-                                              "description": "子 Agent 会话 ID（同时作为 resumeAgentId 续跑凭证）"
-                                            },
-                                            {
-                                              "name": "runSeq",
-                                              "schema": {
-                                                "kind": "primitive",
-                                                "type": "integer",
-                                                "description": "本次工具调用对应的子 Agent 单调运行轮次号"
-                                              },
-                                              "required": true,
-                                              "description": "本次工具调用对应的子 Agent 单调运行轮次号"
-                                            },
-                                            {
-                                              "name": "status",
-                                              "schema": {
-                                                "kind": "enum",
-                                                "values": [
-                                                  "completed",
-                                                  "failed",
-                                                  "stopped",
-                                                  "unknown"
-                                                ],
-                                                "description": "本次子 Agent 调用的运行状态"
-                                              },
-                                              "required": true,
-                                              "description": "本次子 Agent 调用的运行状态"
-                                            }
-                                          ],
-                                          "additionalProperties": false,
-                                          "description": "子 Agent 工具恢复完成后回填的执行引用指针"
-                                        },
-                                        "required": false,
-                                        "description": "子 Agent 工具恢复完成后回填的执行引用指针"
                                       }
                                     ],
                                     "additionalProperties": false
@@ -59897,6 +60106,16 @@
                                           },
                                           "required": true,
                                           "description": "卡片展示状态"
+                                        },
+                                        {
+                                          "name": "nodeName",
+                                          "schema": {
+                                            "kind": "primitive",
+                                            "type": "string",
+                                            "description": "产生该交互的来源节点名称"
+                                          },
+                                          "required": false,
+                                          "description": "产生该交互的来源节点名称"
                                         }
                                       ],
                                       "additionalProperties": false
@@ -60239,6 +60458,16 @@
                                           },
                                           "required": true,
                                           "description": "卡片展示状态"
+                                        },
+                                        {
+                                          "name": "nodeName",
+                                          "schema": {
+                                            "kind": "primitive",
+                                            "type": "string",
+                                            "description": "产生该交互的来源节点名称"
+                                          },
+                                          "required": false,
+                                          "description": "产生该交互的来源节点名称"
                                         }
                                       ],
                                       "additionalProperties": false
@@ -60291,6 +60520,16 @@
                                           },
                                           "required": true,
                                           "description": "卡片展示状态"
+                                        },
+                                        {
+                                          "name": "nodeName",
+                                          "schema": {
+                                            "kind": "primitive",
+                                            "type": "string",
+                                            "description": "产生该交互的来源节点名称"
+                                          },
+                                          "required": false,
+                                          "description": "产生该交互的来源节点名称"
                                         }
                                       ],
                                       "additionalProperties": false
@@ -60355,6 +60594,16 @@
                                           },
                                           "required": true,
                                           "description": "卡片展示状态"
+                                        },
+                                        {
+                                          "name": "nodeName",
+                                          "schema": {
+                                            "kind": "primitive",
+                                            "type": "string",
+                                            "description": "产生该交互的来源节点名称"
+                                          },
+                                          "required": false,
+                                          "description": "产生该交互的来源节点名称"
                                         }
                                       ],
                                       "additionalProperties": false
@@ -60419,6 +60668,16 @@
                                           },
                                           "required": true,
                                           "description": "卡片展示状态"
+                                        },
+                                        {
+                                          "name": "nodeName",
+                                          "schema": {
+                                            "kind": "primitive",
+                                            "type": "string",
+                                            "description": "产生该交互的来源节点名称"
+                                          },
+                                          "required": false,
+                                          "description": "产生该交互的来源节点名称"
                                         }
                                       ],
                                       "additionalProperties": false
@@ -60523,12 +60782,13 @@
                                                       "in_progress",
                                                       "done",
                                                       "blocked",
-                                                      "skipped"
+                                                      "skipped",
+                                                      "unknown"
                                                     ],
-                                                    "description": "步骤状态：pending 待执行，in_progress 执行中，done 已完成，blocked 受阻，skipped 已跳过"
+                                                    "description": "步骤状态：pending 待执行，in_progress 执行中，done 已完成，blocked 受阻，skipped 已跳过；未知跨版本状态回退为 unknown"
                                                   },
                                                   "required": true,
-                                                  "description": "步骤状态：pending 待执行，in_progress 执行中，done 已完成，blocked 受阻，skipped 已跳过"
+                                                  "description": "步骤状态：pending 待执行，in_progress 执行中，done 已完成，blocked 受阻，skipped 已跳过；未知跨版本状态回退为 unknown"
                                                 },
                                                 {
                                                   "name": "note",
@@ -60580,7 +60840,7 @@
                                           "name": "status",
                                           "schema": {
                                             "kind": "enum",
-                                            "values": ["generating", "updating"],
+                                            "values": ["generating", "updating", "unknown"],
                                             "description": "计划状态：generating 生成计划中，updating 更新计划中"
                                           },
                                           "required": true,
@@ -63102,7 +63362,8 @@
                                                 "rebuildIndexFailed",
                                                 "rebuildSynonymPending",
                                                 "rebuildSynonymRunning",
-                                                "rebuildSynonymFailed"
+                                                "rebuildSynonymFailed",
+                                                "unknown"
                                               ],
                                               "description": "索引状态，字段缺失表示已索引的历史数据"
                                             },
@@ -63150,7 +63411,8 @@
                                                             "embedding",
                                                             "fullText",
                                                             "reRank",
-                                                            "rrf"
+                                                            "rrf",
+                                                            "unknown"
                                                           ],
                                                           "description": "评分类型"
                                                         },
@@ -63321,7 +63583,8 @@
                                                             "embedding",
                                                             "fullText",
                                                             "reRank",
-                                                            "rrf"
+                                                            "rrf",
+                                                            "unknown"
                                                           ],
                                                           "description": "评分类型"
                                                         },
@@ -63394,7 +63657,7 @@
                                         "name": "obj",
                                         "schema": {
                                           "kind": "enum",
-                                          "values": ["System", "Human", "AI"]
+                                          "values": ["System", "Human", "AI", "unknown"]
                                         },
                                         "required": true
                                       },
@@ -63420,6 +63683,10 @@
                                   "kind": "union",
                                   "variants": [
                                     {
+                                      "kind": "primitive",
+                                      "type": "null"
+                                    },
+                                    {
                                       "kind": "enum",
                                       "values": [
                                         "error",
@@ -63431,10 +63698,6 @@
                                         "content_filter",
                                         "function_call"
                                       ]
-                                    },
-                                    {
-                                      "kind": "primitive",
-                                      "type": "null"
                                     }
                                   ],
                                   "description": "模型完成原因"
@@ -63486,7 +63749,12 @@
                                 "name": "searchMode",
                                 "schema": {
                                   "kind": "enum",
-                                  "values": ["embedding", "fullTextRecall", "mixedRecall"],
+                                  "values": [
+                                    "embedding",
+                                    "fullTextRecall",
+                                    "mixedRecall",
+                                    "unknown"
+                                  ],
                                   "description": "搜索模式"
                                 },
                                 "required": false,
@@ -63688,7 +63956,8 @@
                                                 "rebuildIndexFailed",
                                                 "rebuildSynonymPending",
                                                 "rebuildSynonymRunning",
-                                                "rebuildSynonymFailed"
+                                                "rebuildSynonymFailed",
+                                                "unknown"
                                               ],
                                               "description": "索引状态，字段缺失表示已索引的历史数据"
                                             },
@@ -63736,7 +64005,8 @@
                                                             "embedding",
                                                             "fullText",
                                                             "reRank",
-                                                            "rrf"
+                                                            "rrf",
+                                                            "unknown"
                                                           ],
                                                           "description": "评分类型"
                                                         },
@@ -63907,7 +64177,8 @@
                                                             "embedding",
                                                             "fullText",
                                                             "reRank",
-                                                            "rrf"
+                                                            "rrf",
+                                                            "unknown"
                                                           ],
                                                           "description": "评分类型"
                                                         },
@@ -64817,7 +65088,8 @@
                                         "rebuildIndexFailed",
                                         "rebuildSynonymPending",
                                         "rebuildSynonymRunning",
-                                        "rebuildSynonymFailed"
+                                        "rebuildSynonymFailed",
+                                        "unknown"
                                       ],
                                       "description": "索引状态，字段缺失表示已索引的历史数据"
                                     },
@@ -64865,7 +65137,8 @@
                                                     "embedding",
                                                     "fullText",
                                                     "reRank",
-                                                    "rrf"
+                                                    "rrf",
+                                                    "unknown"
                                                   ],
                                                   "description": "评分类型"
                                                 },
@@ -65036,7 +65309,8 @@
                                                     "embedding",
                                                     "fullText",
                                                     "reRank",
-                                                    "rrf"
+                                                    "rrf",
+                                                    "unknown"
                                                   ],
                                                   "description": "评分类型"
                                                 },
@@ -67272,7 +67546,16 @@
             "name": "type",
             "schema": {
               "kind": "enum",
-              "values": ["folder", "virtual", "file", "link", "externalFile", "apiFile", "images"],
+              "values": [
+                "folder",
+                "virtual",
+                "file",
+                "link",
+                "externalFile",
+                "apiFile",
+                "images",
+                "unknown"
+              ],
               "description": "集合类型"
             },
             "required": true,
@@ -67475,6 +67758,16 @@
             "description": "文本哈希"
           },
           {
+            "name": "parseIncomplete",
+            "schema": {
+              "kind": "primitive",
+              "type": "boolean",
+              "description": "正式分块已被部分清旧或部分转正但尚未完整落地；下轮同步必须清旧重跑"
+            },
+            "required": false,
+            "description": "正式分块已被部分清旧或部分转正但尚未完整落地；下轮同步必须清旧重跑"
+          },
+          {
             "name": "metadata",
             "schema": {
               "kind": "record",
@@ -67668,7 +67961,8 @@
                       "apiDataset",
                       "feishu",
                       "yuque",
-                      "dingtalk"
+                      "dingtalk",
+                      "unknown"
                     ],
                     "description": "数据集类型"
                   },
@@ -68443,11 +68737,9 @@
                   "deprecated": true
                 }
               ],
-              "additionalProperties": false,
-              "description": "知识库"
+              "additionalProperties": false
             },
-            "required": true,
-            "description": "知识库"
+            "required": true
           },
           {
             "name": "sourceName",
@@ -68668,7 +68960,8 @@
                 "qa",
                 "auto",
                 "image",
-                "imageParse"
+                "imageParse",
+                "unknown"
               ],
               "description": "最慢训练阶段"
             },
@@ -68679,7 +68972,7 @@
             "name": "slowestTrainingStatus",
             "schema": {
               "kind": "enum",
-              "values": ["running", "error", "ready"],
+              "values": ["running", "error", "ready", "unknown"],
               "description": "最慢训练阶段状态"
             },
             "required": true,
@@ -69042,7 +69335,8 @@
                         "link",
                         "externalFile",
                         "apiFile",
-                        "images"
+                        "images",
+                        "unknown"
                       ],
                       "description": "集合类型"
                     },
@@ -69362,7 +69656,8 @@
                         "qa",
                         "auto",
                         "image",
-                        "imageParse"
+                        "imageParse",
+                        "unknown"
                       ],
                       "description": "最慢训练阶段"
                     },
@@ -69373,7 +69668,7 @@
                     "name": "slowestTrainingStatus",
                     "schema": {
                       "kind": "enum",
-                      "values": ["running", "error", "ready"],
+                      "values": ["running", "error", "ready", "unknown"],
                       "description": "最慢训练阶段状态"
                     },
                     "required": true,
@@ -70377,7 +70672,8 @@
                         "summary",
                         "question",
                         "image",
-                        "custom"
+                        "custom",
+                        "unknown"
                       ],
                       "description": "索引类型, 外部接口不需要传，都 custom，其他 type 是系统自动生成的"
                     },
@@ -70425,7 +70721,8 @@
                 "rebuildIndexFailed",
                 "rebuildSynonymPending",
                 "rebuildSynonymRunning",
-                "rebuildSynonymFailed"
+                "rebuildSynonymFailed",
+                "unknown"
               ],
               "description": "索引状态，字段缺失表示已索引的历史数据"
             },
@@ -70685,7 +70982,8 @@
                         "rebuildIndexFailed",
                         "rebuildSynonymPending",
                         "rebuildSynonymRunning",
-                        "rebuildSynonymFailed"
+                        "rebuildSynonymFailed",
+                        "unknown"
                       ],
                       "description": "索引状态，字段缺失表示已索引的历史数据"
                     },
@@ -71328,7 +71626,8 @@
                 "apiDataset",
                 "feishu",
                 "yuque",
-                "dingtalk"
+                "dingtalk",
+                "unknown"
               ],
               "description": "数据集类型"
             },
@@ -72070,7 +72369,7 @@
             "name": "status",
             "schema": {
               "kind": "enum",
-              "values": ["active", "syncing", "waiting", "error"],
+              "values": ["active", "syncing", "waiting", "error", "unknown"],
               "description": "状态"
             },
             "required": true,
@@ -72100,7 +72399,7 @@
             "name": "permissionSyncStatus",
             "schema": {
               "kind": "enum",
-              "values": ["active", "syncing", "waiting", "error"],
+              "values": ["active", "syncing", "waiting", "error", "unknown"],
               "description": "外部文件权限同步状态；仅在 permissionSync 开启时返回"
             },
             "required": false,
@@ -73622,7 +73921,8 @@
                         "apiDataset",
                         "feishu",
                         "yuque",
-                        "dingtalk"
+                        "dingtalk",
+                        "unknown"
                       ],
                       "description": "数据集类型"
                     },
@@ -74250,8 +74550,7 @@
                                           "required": true,
                                           "description": "标签是否为空"
                                         }
-                                      ],
-                                      "additionalProperties": false
+                                      ]
                                     },
                                     {
                                       "kind": "object",
@@ -74295,8 +74594,7 @@
                                           "required": true,
                                           "description": "标签比较值"
                                         }
-                                      ],
-                                      "additionalProperties": false
+                                      ]
                                     },
                                     {
                                       "kind": "object",
@@ -74343,8 +74641,7 @@
                                           "required": true,
                                           "description": "匹配的文本或选项"
                                         }
-                                      ],
-                                      "additionalProperties": false
+                                      ]
                                     },
                                     {
                                       "kind": "object",
@@ -74379,8 +74676,7 @@
                                           "required": true,
                                           "description": "文本或正则表达式"
                                         }
-                                      ],
-                                      "additionalProperties": false
+                                      ]
                                     },
                                     {
                                       "kind": "object",
@@ -74418,8 +74714,7 @@
                                           "required": true,
                                           "description": "匹配的选项列表"
                                         }
-                                      ],
-                                      "additionalProperties": false
+                                      ]
                                     }
                                   ]
                                 },
@@ -74458,8 +74753,7 @@
                                           "required": true,
                                           "description": "标签是否为空"
                                         }
-                                      ],
-                                      "additionalProperties": false
+                                      ]
                                     },
                                     {
                                       "kind": "object",
@@ -74503,8 +74797,7 @@
                                           "required": true,
                                           "description": "标签比较值"
                                         }
-                                      ],
-                                      "additionalProperties": false
+                                      ]
                                     },
                                     {
                                       "kind": "object",
@@ -74551,8 +74844,7 @@
                                           "required": true,
                                           "description": "匹配的文本或选项"
                                         }
-                                      ],
-                                      "additionalProperties": false
+                                      ]
                                     },
                                     {
                                       "kind": "object",
@@ -74587,8 +74879,7 @@
                                           "required": true,
                                           "description": "文本或正则表达式"
                                         }
-                                      ],
-                                      "additionalProperties": false
+                                      ]
                                     },
                                     {
                                       "kind": "object",
@@ -74626,8 +74917,7 @@
                                           "required": true,
                                           "description": "匹配的选项列表"
                                         }
-                                      ],
-                                      "additionalProperties": false
+                                      ]
                                     }
                                   ]
                                 },
@@ -74752,7 +75042,6 @@
                   "description": "混合检索中向量结果的融合权重"
                 }
               ],
-              "additionalProperties": false,
               "description": "召回配置"
             },
             "required": false,
@@ -75103,7 +75392,8 @@
                         "rebuildIndexFailed",
                         "rebuildSynonymPending",
                         "rebuildSynonymRunning",
-                        "rebuildSynonymFailed"
+                        "rebuildSynonymFailed",
+                        "unknown"
                       ],
                       "description": "索引状态，字段缺失表示已索引的历史数据"
                     },
@@ -75144,7 +75434,7 @@
                             "name": "type",
                             "schema": {
                               "kind": "enum",
-                              "values": ["embedding", "fullText", "reRank", "rrf"],
+                              "values": ["embedding", "fullText", "reRank", "rrf", "unknown"],
                               "description": "评分类型"
                             },
                             "required": true,
@@ -76038,7 +76328,7 @@
                               "name": "scope",
                               "schema": {
                                 "kind": "enum",
-                                "values": ["system", "team"],
+                                "values": ["system", "team", "unknown"],
                                 "description": "模型实例作用域"
                               },
                               "required": true,
@@ -76464,7 +76754,7 @@
                               "name": "scope",
                               "schema": {
                                 "kind": "enum",
-                                "values": ["system", "team"],
+                                "values": ["system", "team", "unknown"],
                                 "description": "模型实例作用域"
                               },
                               "required": true,
@@ -76734,7 +77024,7 @@
                               "name": "scope",
                               "schema": {
                                 "kind": "enum",
-                                "values": ["system", "team"],
+                                "values": ["system", "team", "unknown"],
                                 "description": "模型实例作用域"
                               },
                               "required": true,
@@ -76956,7 +77246,7 @@
                               "name": "scope",
                               "schema": {
                                 "kind": "enum",
-                                "values": ["system", "team"],
+                                "values": ["system", "team", "unknown"],
                                 "description": "模型实例作用域"
                               },
                               "required": true,
@@ -77246,7 +77536,7 @@
                               "name": "scope",
                               "schema": {
                                 "kind": "enum",
-                                "values": ["system", "team"],
+                                "values": ["system", "team", "unknown"],
                                 "description": "模型实例作用域"
                               },
                               "required": true,

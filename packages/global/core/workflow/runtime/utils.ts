@@ -246,6 +246,17 @@ export const attachClientInteractiveCard = (
   values: AIChatItemValueItemType[],
   card: PersistedInteractiveCard
 ): void => {
+  // 按 interruptId 原位去重，防止早推卡与静止收口或多轮部分续跑重复挂载同一卡片。
+  const sameInterruptIndex = values.findIndex(
+    (value) => value.interactive?.interruptId === card.interruptId
+  );
+  if (sameInterruptIndex !== -1) {
+    values[sameInterruptIndex] = {
+      ...values[sameInterruptIndex],
+      interactive: card
+    };
+    return;
+  }
   if (!card.parentToolCallId && isAskInteractive(card)) {
     const toolCallId = card.params.toolCallId;
     if (toolCallId) {

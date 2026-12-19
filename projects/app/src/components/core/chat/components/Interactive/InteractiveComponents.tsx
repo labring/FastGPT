@@ -86,12 +86,17 @@ export const FormInputComponent = React.memo(function FormInputComponent({
   interactiveParams: { description, inputForm },
   isDisabled = false,
   defaultValues = EMPTY_DEFAULT_VALUES,
+  onRegisterValidateSubmit,
   SubmitButton
 }: {
   interactiveParams: UserInputInteractive['params'];
   isDisabled?: boolean;
   defaultValues?: Record<string, any>;
-  SubmitButton: (e: {
+  /** 可选：向多卡交互面板注册当前表单的校验与取值回调，用于一键批量提交。 */
+  onRegisterValidateSubmit?: (
+    validator: (() => Promise<Record<string, unknown> | null>) | null
+  ) => void;
+  SubmitButton?: (e: {
     onSubmit: UseFormHandleSubmit<Record<string, any>>;
     isFileUploading: boolean;
     hasFileError: boolean;
@@ -127,6 +132,14 @@ export const FormInputComponent = React.memo(function FormInputComponent({
     [fieldEntries, defaultValues]
   );
 
+  const mappedDefaultValuesSignature = React.useMemo(() => {
+    try {
+      return JSON.stringify(mappedDefaultValues);
+    } catch {
+      return String(Date.now());
+    }
+  }, [mappedDefaultValues]);
+
   const { handleSubmit, control, watch, reset } = useForm({
     defaultValues: mappedDefaultValues
   });
@@ -135,10 +148,14 @@ export const FormInputComponent = React.memo(function FormInputComponent({
   const outLinkAuthData = useContextSelector(WorkflowRuntimeContext, (v) => v.outLinkAuthData);
   const formValues = watch();
   const [fileErrorKeys, setFileErrorKeys] = React.useState<Set<string>>(() => new Set());
+  const lastResetSignatureRef = React.useRef<string>(mappedDefaultValuesSignature);
 
+  // 仅当字段定义或默认值发生真实值变化时才 reset，避免父级流式刷新/兄弟卡提交重解析产生新引用而清空用户输入草稿。
   React.useEffect(() => {
+    if (lastResetSignatureRef.current === mappedDefaultValuesSignature) return;
+    lastResetSignatureRef.current = mappedDefaultValuesSignature;
     reset(mappedDefaultValues);
-  }, [mappedDefaultValues, reset]);
+  }, [mappedDefaultValues, mappedDefaultValuesSignature, reset]);
 
   const isFileUploading = React.useMemo(() => {
     if (runtimeFileUploading) return true;
@@ -215,6 +232,34 @@ export const FormInputComponent = React.memo(function FormInputComponent({
     [fieldEntries, handleSubmit]
   );
 
+  React.useEffect(() => {
+    if (!onRegisterValidateSubmit) return;
+    if (isDisabled) {
+      onRegisterValidateSubmit(null);
+      return;
+    }
+    onRegisterValidateSubmit(
+      () =>
+        new Promise<Record<string, unknown> | null>((resolve) => {
+          if (isFileUploading || fileErrorKeys.size > 0) {
+            resolve(null);
+            return;
+          }
+          void wrappedHandleSubmit(
+            (data) => resolve(data),
+            () => resolve(null)
+          )();
+        })
+    );
+    return () => onRegisterValidateSubmit(null);
+  }, [
+    fileErrorKeys.size,
+    isDisabled,
+    isFileUploading,
+    onRegisterValidateSubmit,
+    wrappedHandleSubmit
+  ]);
+
   return (
     <Box>
       <DescriptionBox description={description} />
@@ -287,7 +332,7 @@ export const FormInputComponent = React.memo(function FormInputComponent({
         })}
       </Flex>
 
-      {!isDisabled && (
+      {!isDisabled && SubmitButton && (
         <Flex justifyContent={'flex-end'} mt={4}>
           <SubmitButton
             onSubmit={wrappedHandleSubmit}

@@ -12,6 +12,7 @@ import { OutLinkChatPath } from './outLink/index';
 import { ChatRecordPath } from './record/index';
 import { ChatFilePath } from './file';
 import { ChatCompletionPath } from './completion';
+import { ChatInterruptPath } from './interrupt';
 
 export const ChatPath: OpenAPIPath = {
   // 先固定会话操作的文档顺序；后续展开保留首次插入的位置。
@@ -24,6 +25,7 @@ export const ChatPath: OpenAPIPath = {
   ...ChatFavouriteAppPath,
   ...ChatHistoryPath,
   ...ChatControllerPath,
+  ...ChatInterruptPath,
   ...ChatAgentHelperPath,
   ...ChatInputGuidePath,
   ...OutLinkChatPath,

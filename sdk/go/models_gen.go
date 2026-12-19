@@ -872,6 +872,40 @@ func FunctionMessage(name string, content string) ChatFunctionMessage {
 	return ChatFunctionMessage{Role: "function", Name: name, Content: String(content)}
 }
 
+// 交互答卷载荷（文本选择值或表单键值对对象；paymentPause 等继续类交互可省略）
+type ChatCompletionsV2ParamsInterruptAnswersItemPayload interface {
+	isChatCompletionsV2ParamsInterruptAnswersItemPayload()
+}
+
+// ChatCompletionsV2ParamsInterruptAnswersItemPayloadString wraps string as ChatCompletionsV2ParamsInterruptAnswersItemPayload.
+type ChatCompletionsV2ParamsInterruptAnswersItemPayloadString string
+
+func (ChatCompletionsV2ParamsInterruptAnswersItemPayloadString) isChatCompletionsV2ParamsInterruptAnswersItemPayload() {
+}
+
+// NewChatCompletionsV2ParamsInterruptAnswersItemPayloadString constructs a ChatCompletionsV2ParamsInterruptAnswersItemPayloadString value for ChatCompletionsV2ParamsInterruptAnswersItemPayload.
+func NewChatCompletionsV2ParamsInterruptAnswersItemPayloadString(value string) ChatCompletionsV2ParamsInterruptAnswersItemPayloadString {
+	return ChatCompletionsV2ParamsInterruptAnswersItemPayloadString(value)
+}
+
+// ChatCompletionsV2ParamsInterruptAnswersItemPayloadVariant2 wraps map[string]any as ChatCompletionsV2ParamsInterruptAnswersItemPayload.
+type ChatCompletionsV2ParamsInterruptAnswersItemPayloadVariant2 map[string]any
+
+func (ChatCompletionsV2ParamsInterruptAnswersItemPayloadVariant2) isChatCompletionsV2ParamsInterruptAnswersItemPayload() {
+}
+
+// NewChatCompletionsV2ParamsInterruptAnswersItemPayloadVariant2 constructs a ChatCompletionsV2ParamsInterruptAnswersItemPayloadVariant2 value for ChatCompletionsV2ParamsInterruptAnswersItemPayload.
+func NewChatCompletionsV2ParamsInterruptAnswersItemPayloadVariant2(value map[string]any) ChatCompletionsV2ParamsInterruptAnswersItemPayloadVariant2 {
+	return ChatCompletionsV2ParamsInterruptAnswersItemPayloadVariant2(value)
+}
+
+type ChatCompletionsV2ParamsInterruptAnswersItem struct {
+	// 待响应的交互中断 ID
+	InterruptID string `json:"interruptId"`
+	// 交互答卷载荷（文本选择值或表单键值对对象；paymentPause 等继续类交互可省略）
+	Payload Opt[ChatCompletionsV2ParamsInterruptAnswersItemPayload] `json:"payload,omitzero"`
+}
+
 // ChatCompletionsV2Params holds parameters for chat.completionsV2 (POST /v2/chat/completions).
 type ChatCompletionsV2Params struct {
 	// 应用 ID。APP API Key 忽略该字段及 SDK 后缀，以 Key 绑定应用为准；个人密钥按 body.appId > Authorization 的 key-appId 后缀解析。后缀不写入数据库
@@ -894,6 +928,8 @@ type ChatCompletionsV2Params struct {
 	ShowSkillReferences Opt[bool] `json:"showSkillReferences,omitzero"`
 	// 交互断点续跑时传入的服务端中断 ID；显式传入但已过期或不匹配将被明确拒绝
 	InterruptID Opt[string] `json:"interruptId,omitzero"`
+	// 多分支并行交互续跑时按 interruptId 绑定的结构化答卷列表
+	InterruptAnswers Opt[[]ChatCompletionsV2ParamsInterruptAnswersItem] `json:"interruptAnswers,omitzero"`
 	// API Key 调用时由接入方后端提供的使用者 ID，FastGPT 4.18.0 及以上支持，最长 1024 字符；不改变鉴权成员，与 authProxy 互斥。新会话空字符串沿用默认使用者；已有会话必须与首次使用者一致，已绑定 customUid 后漏传、传空或更换均拒绝；分享链接使用 outLinkAuthData.outLinkUid，不使用此字段
 	CustomUID Opt[string]    `json:"customUid,omitzero"`
 	AuthProxy Opt[AuthProxy] `json:"authProxy,omitzero"`
@@ -912,7 +948,7 @@ type ChatCompletionsV2ResUsage struct {
 	TotalTokens int `json:"total_tokens"`
 }
 
-// 消息内容。普通对话为字符串；detail=true 或工作流命中交互节点时，可能为按字段名区分的对象数组（如 text / interactive / tool / file / reasoning）。v1 会额外补充 type 字段，取值为 text / interactive / tool / file / reasoning；v2 不补充 type。当元素包含 interactive 字段时，仅返回扁平交互展示配置（{ type, params }），不包含任何服务端检查点运行态字段
+// 消息内容。普通对话为字符串；detail=true 或工作流命中交互节点时，可能为按字段名区分的对象数组（如 text / interactive / tool / file / reasoning）。v1 会额外补充 type 字段，取值为 text / interactive / tool / file / reasoning；v2 不补充 type。当元素包含 interactive 字段时，返回扁平客户端交互卡片（{ type, params, interruptId, status, nodeName? }），不包含任何服务端检查点或内部关联字段
 type ChatCompletionsV2ResChoicesItemMessageContent struct {
 	text    string
 	parts   []map[string]any
@@ -998,7 +1034,7 @@ type ChatCompletionsV2ResChoicesItemMessage struct {
 	// 消息角色
 	// Fixed literal value: "assistant".
 	Role string `json:"role"`
-	// 消息内容。普通对话为字符串；detail=true 或工作流命中交互节点时，可能为按字段名区分的对象数组（如 text / interactive / tool / file / reasoning）。v1 会额外补充 type 字段，取值为 text / interactive / tool / file / reasoning；v2 不补充 type。当元素包含 interactive 字段时，仅返回扁平交互展示配置（{ type, params }），不包含任何服务端检查点运行态字段
+	// 消息内容。普通对话为字符串；detail=true 或工作流命中交互节点时，可能为按字段名区分的对象数组（如 text / interactive / tool / file / reasoning）。v1 会额外补充 type 字段，取值为 text / interactive / tool / file / reasoning；v2 不补充 type。当元素包含 interactive 字段时，返回扁平客户端交互卡片（{ type, params, interruptId, status, nodeName? }），不包含任何服务端检查点或内部关联字段
 	Content ChatCompletionsV2ResChoicesItemMessageContent `json:"content"`
 	// 思考过程内容（仅推理模型有）
 	ReasoningContent *string `json:"reasoning_content,omitempty"`
@@ -2571,7 +2607,7 @@ type ChatRecordsGetResponseDataResItemModerationRecordsItem struct {
 
 type ChatQuoteItemScoreItem struct {
 	// 评分类型
-	// Allowed values: "embedding", "fullText", "reRank", "rrf".
+	// Allowed values: "embedding", "fullText", "reRank", "rrf", "unknown".
 	Type string `json:"type"`
 	// 评分值
 	Value float64 `json:"value"`
@@ -2692,7 +2728,7 @@ type ChatQuoteItemFull struct {
 	// 块索引
 	ChunkIndex float64 `json:"chunkIndex"`
 	// 索引状态，字段缺失表示已索引的历史数据
-	// Allowed values: "indexing", "indexed", "error", "rebuildIndexPending", "rebuildIndexRunning", "rebuildIndexFailed", "rebuildSynonymPending", "rebuildSynonymRunning", "rebuildSynonymFailed".
+	// Allowed values: "indexing", "indexed", "error", "rebuildIndexPending", "rebuildIndexRunning", "rebuildIndexFailed", "rebuildSynonymPending", "rebuildSynonymRunning", "rebuildSynonymFailed", "unknown".
 	IndexStatus *string `json:"indexStatus,omitempty"`
 	// 索引错误信息
 	IndexErrorMsg *string `json:"indexErrorMsg,omitempty"`
@@ -2895,7 +2931,7 @@ func (u ChatQuoteItem) AsBrief() (*ChatQuoteItemBrief, bool) {
 }
 
 type ChatRecordsGetResponseDataResItemHistoryPreviewItem struct {
-	// Allowed values: "System", "Human", "AI".
+	// Allowed values: "System", "Human", "AI", "unknown".
 	Obj   string `json:"obj"`
 	Value string `json:"value"`
 }
@@ -3078,7 +3114,7 @@ type ChatRecordsGetResponseDataResItem struct {
 	// 限制
 	Limit *float64 `json:"limit,omitempty"`
 	// 搜索模式
-	// Allowed values: "embedding", "fullTextRecall", "mixedRecall".
+	// Allowed values: "embedding", "fullTextRecall", "mixedRecall", "unknown".
 	SearchMode *string `json:"searchMode,omitempty"`
 	// 嵌入权重
 	EmbeddingWeight *float64 `json:"embeddingWeight,omitempty"`
@@ -4043,6 +4079,17 @@ type ChatRecordsListByAnchorResListItemAIValueItemInputContext struct {
 	Name    *string                                                          `json:"name,omitempty"`
 }
 
+// 子 Agent 工具恢复完成后回填的执行引用指针
+type ChatRecordsListByAnchorResListItemAIValueItemToolResponsesItemSubAgentRef struct {
+	// 子 Agent 会话 ID（同时作为 resumeAgentId 续跑凭证）
+	SubSessionID any `json:"subSessionId"`
+	// 本次工具调用对应的子 Agent 单调运行轮次号
+	RunSeq int `json:"runSeq"`
+	// 本次子 Agent 调用的运行状态
+	// Allowed values: "completed", "failed", "stopped", "unknown".
+	Status string `json:"status"`
+}
+
 type ChatRecordsListByAnchorResListItemAIValueItemToolResponsesItemContentItem struct {
 	Type string  `json:"type"`
 	Key  *string `json:"key,omitempty"`
@@ -4135,24 +4182,13 @@ func (u ChatRecordsListByAnchorResListItemAIValueItemToolResponsesItemContentIte
 	return &out, true
 }
 
-// 子 Agent 工具恢复完成后回填的执行引用指针
-type ChatRecordsListByAnchorResListItemAIValueItemToolResponsesItemSubAgentRef struct {
-	// 子 Agent 会话 ID（同时作为 resumeAgentId 续跑凭证）
-	SubSessionID any `json:"subSessionId"`
-	// 本次工具调用对应的子 Agent 单调运行轮次号
-	RunSeq int `json:"runSeq"`
-	// 本次子 Agent 调用的运行状态
-	// Allowed values: "completed", "failed", "stopped", "unknown".
-	Status string `json:"status"`
-}
-
 type ChatRecordsListByAnchorResListItemAIValueItemToolResponsesItem struct {
 	ID       string `json:"id"`
 	Response string `json:"response"`
-	// 子工具恢复时返回给模型的结构化内容
-	Content []ChatRecordsListByAnchorResListItemAIValueItemToolResponsesItemContentItem `json:"content,omitempty"`
 	// 子 Agent 工具恢复完成后回填的执行引用指针
 	SubAgentRef *ChatRecordsListByAnchorResListItemAIValueItemToolResponsesItemSubAgentRef `json:"subAgentRef,omitempty"`
+	// 子工具恢复时返回给模型的结构化内容
+	Content []ChatRecordsListByAnchorResListItemAIValueItemToolResponsesItemContentItem `json:"content,omitempty"`
 }
 
 type ChatRecordsListByAnchorResListItemAIValueItemReasoning struct {
@@ -4193,6 +4229,8 @@ type ChatRecordsListByAnchorResListItemAIValueItemInteractive struct {
 	// 卡片展示状态
 	// Allowed values: "pending", "submitted", "expired".
 	Status string `json:"status"`
+	// 产生该交互的来源节点名称
+	NodeName *string `json:"nodeName,omitempty"`
 	// RawJSON holds the original JSON payload, preserving unknown future server variants or fields.
 	RawJSON json.RawMessage `json:"-"`
 }
@@ -4246,6 +4284,8 @@ type ChatRecordsListByAnchorResListItemAIValueItemInteractiveUserSelect struct {
 	// 卡片展示状态
 	// Allowed values: "pending", "submitted", "expired".
 	Status string `json:"status"`
+	// 产生该交互的来源节点名称
+	NodeName *string `json:"nodeName,omitempty"`
 }
 
 // AsUserSelect decodes the payload as ChatRecordsListByAnchorResListItemAIValueItemInteractiveUserSelect when it matches that variant.
@@ -4325,6 +4365,8 @@ type ChatRecordsListByAnchorResListItemAIValueItemInteractiveUserInput struct {
 	// 卡片展示状态
 	// Allowed values: "pending", "submitted", "expired".
 	Status string `json:"status"`
+	// 产生该交互的来源节点名称
+	NodeName *string `json:"nodeName,omitempty"`
 }
 
 // AsUserInput decodes the payload as ChatRecordsListByAnchorResListItemAIValueItemInteractiveUserInput when it matches that variant.
@@ -4361,6 +4403,8 @@ type ChatRecordsListByAnchorResListItemAIValueItemInteractivePaymentPause struct
 	// 卡片展示状态
 	// Allowed values: "pending", "submitted", "expired".
 	Status string `json:"status"`
+	// 产生该交互的来源节点名称
+	NodeName *string `json:"nodeName,omitempty"`
 }
 
 // AsPaymentPause decodes the payload as ChatRecordsListByAnchorResListItemAIValueItemInteractivePaymentPause when it matches that variant.
@@ -4400,6 +4444,8 @@ type ChatRecordsListByAnchorResListItemAIValueItemInteractiveAgentAsk struct {
 	// 卡片展示状态
 	// Allowed values: "pending", "submitted", "expired".
 	Status string `json:"status"`
+	// 产生该交互的来源节点名称
+	NodeName *string `json:"nodeName,omitempty"`
 }
 
 // AsAgentAsk decodes the payload as ChatRecordsListByAnchorResListItemAIValueItemInteractiveAgentAsk when it matches that variant.
@@ -4432,6 +4478,8 @@ type ChatRecordsListByAnchorResListItemAIValueItemInteractiveWorkflowBuilderPrev
 	// 卡片展示状态
 	// Allowed values: "pending", "submitted", "expired".
 	Status string `json:"status"`
+	// 产生该交互的来源节点名称
+	NodeName *string `json:"nodeName,omitempty"`
 }
 
 // AsWorkflowBuilderPreview decodes the payload as ChatRecordsListByAnchorResListItemAIValueItemInteractiveWorkflowBuilderPreview when it matches that variant.
@@ -4462,8 +4510,8 @@ type ChatRecordsListByAnchorResListItemAIValueItemPlanStepsItem struct {
 	Name string `json:"name"`
 	// 步骤说明，描述执行该步骤时需要关注的目标和边界
 	Description *string `json:"description,omitempty"`
-	// 步骤状态：pending 待执行，in_progress 执行中，done 已完成，blocked 受阻，skipped 已跳过
-	// Allowed values: "pending", "in_progress", "done", "blocked", "skipped".
+	// 步骤状态：pending 待执行，in_progress 执行中，done 已完成，blocked 受阻，skipped 已跳过；未知跨版本状态回退为 unknown
+	// Allowed values: "pending", "in_progress", "done", "blocked", "skipped", "unknown".
 	Status string `json:"status"`
 	// 步骤备注，记录完成结果、阻塞原因、跳过原因或当前进展
 	Note *string `json:"note,omitempty"`
@@ -4482,7 +4530,7 @@ type ChatRecordsListByAnchorResListItemAIValueItemPlan struct {
 // Deprecated: this field is marked deprecated in the FastGPT OpenAPI spec.
 type ChatRecordsListByAnchorResListItemAIValueItemPlanStatus struct {
 	// 计划状态：generating 生成计划中，updating 更新计划中
-	// Allowed values: "generating", "updating".
+	// Allowed values: "generating", "updating", "unknown".
 	Status string `json:"status"`
 }
 
@@ -5388,7 +5436,7 @@ type ChatRecordsListByAnchorResListItemAIResponseDataItem struct {
 	// 限制
 	Limit *float64 `json:"limit,omitempty"`
 	// 搜索模式
-	// Allowed values: "embedding", "fullTextRecall", "mixedRecall".
+	// Allowed values: "embedding", "fullTextRecall", "mixedRecall", "unknown".
 	SearchMode *string `json:"searchMode,omitempty"`
 	// 嵌入权重
 	EmbeddingWeight *float64 `json:"embeddingWeight,omitempty"`
@@ -6285,7 +6333,6 @@ type DatasetsCollectionsDetailResDatasetAPIDatasetServer struct {
 	PermissionSync *bool `json:"permissionSync,omitempty"`
 }
 
-// 知识库
 type DatasetsCollectionsDetailResDataset struct {
 	// 数据集 ID
 	ID_ string `json:"_id"`
@@ -6316,7 +6363,7 @@ type DatasetsCollectionsDetailResDataset struct {
 	// 简介
 	Intro string `json:"intro"`
 	// 数据集类型
-	// Allowed values: "folder", "dataset", "websiteDataset", "externalFile", "apiDataset", "feishu", "yuque", "dingtalk".
+	// Allowed values: "folder", "dataset", "websiteDataset", "externalFile", "apiDataset", "feishu", "yuque", "dingtalk", "unknown".
 	Type string `json:"type"`
 	// 向量模型 ID
 	VectorModelID *string `json:"vectorModelId,omitempty"`
@@ -6486,7 +6533,7 @@ type DatasetsCollectionsDetailRes struct {
 	// 名称
 	Name string `json:"name"`
 	// 集合类型
-	// Allowed values: "folder", "virtual", "file", "link", "externalFile", "apiFile", "images".
+	// Allowed values: "folder", "virtual", "file", "link", "externalFile", "apiFile", "images", "unknown".
 	Type string `json:"type"`
 	// 标签。string 为标签名；新格式为 { tag, value }
 	Tags []DatasetsCollectionsDetailResTagsItem `json:"tags,omitempty"`
@@ -6518,15 +6565,16 @@ type DatasetsCollectionsDetailRes struct {
 	RawTextLength *float64 `json:"rawTextLength,omitempty"`
 	// 文本哈希
 	HashRawText *string `json:"hashRawText,omitempty"`
+	// 正式分块已被部分清旧或部分转正但尚未完整落地；下轮同步必须清旧重跑
+	ParseIncomplete *bool `json:"parseIncomplete,omitempty"`
 	// 其他元数据
 	Metadata map[string]any `json:"metadata,omitempty"`
 	// 自定义 PDF 解析
 	CustomPDFParse *bool `json:"customPdfParse,omitempty"`
 	// 训练类型
 	// Allowed values: "chunk", "qa", "imageParse", "backup", "template", "auto".
-	TrainingType *string `json:"trainingType,omitempty"`
-	// 知识库
-	Dataset DatasetsCollectionsDetailResDataset `json:"dataset"`
+	TrainingType *string                             `json:"trainingType,omitempty"`
+	Dataset      DatasetsCollectionsDetailResDataset `json:"dataset"`
 	// 来源名称
 	SourceName string `json:"sourceName"`
 	// 来源 ID
@@ -6548,10 +6596,10 @@ type DatasetsCollectionsDetailRes struct {
 	// 是否存在最终/阻塞异常
 	HasError bool `json:"hasError"`
 	// 最慢训练阶段
-	// Allowed values: "chunk", "parse", "rebuildIndex", "rebuildSynonym", "index", "qa", "auto", "image", "imageParse".
+	// Allowed values: "chunk", "parse", "rebuildIndex", "rebuildSynonym", "index", "qa", "auto", "image", "imageParse", "unknown".
 	SlowestTrainingMode *string `json:"slowestTrainingMode,omitempty"`
 	// 最慢训练阶段状态
-	// Allowed values: "running", "error", "ready".
+	// Allowed values: "running", "error", "ready", "unknown".
 	SlowestTrainingStatus string `json:"slowestTrainingStatus"`
 	// 集合因团队额度不足暂停的原因（积分不足或知识库容量不足）
 	// Allowed values: "paused_unpaid", "paused_capacity".
@@ -6645,7 +6693,7 @@ type DatasetsCollectionsListResListItem struct {
 	// 名称
 	Name string `json:"name"`
 	// 集合类型
-	// Allowed values: "folder", "virtual", "file", "link", "externalFile", "apiFile", "images".
+	// Allowed values: "folder", "virtual", "file", "link", "externalFile", "apiFile", "images", "unknown".
 	Type string `json:"type"`
 	// 创建时间
 	CreateTime string `json:"createTime"`
@@ -6684,10 +6732,10 @@ type DatasetsCollectionsListResListItem struct {
 	// 是否存在最终/阻塞异常
 	HasError bool `json:"hasError"`
 	// 最慢训练阶段
-	// Allowed values: "chunk", "parse", "rebuildIndex", "rebuildSynonym", "index", "qa", "auto", "image", "imageParse".
+	// Allowed values: "chunk", "parse", "rebuildIndex", "rebuildSynonym", "index", "qa", "auto", "image", "imageParse", "unknown".
 	SlowestTrainingMode *string `json:"slowestTrainingMode,omitempty"`
 	// 最慢训练阶段状态
-	// Allowed values: "running", "error", "ready".
+	// Allowed values: "running", "error", "ready", "unknown".
 	SlowestTrainingStatus string `json:"slowestTrainingStatus"`
 	// 集合因团队额度不足暂停的原因（积分不足或知识库容量不足）
 	// Allowed values: "paused_unpaid", "paused_capacity".
@@ -6878,7 +6926,7 @@ type DatasetsDataDetailParams struct {
 
 type DatasetsDataDetailResIndexesItem struct {
 	// 索引类型, 外部接口不需要传，都 custom，其他 type 是系统自动生成的
-	// Allowed values: "default", "imageEmbedding", "summary", "question", "image", "custom".
+	// Allowed values: "default", "imageEmbedding", "summary", "question", "image", "custom", "unknown".
 	Type string `json:"type"`
 	// 向量库里数据 ID（可选），可用于相同索引不重复创建，节省一次向量更新
 	DataID string `json:"dataId"`
@@ -6916,7 +6964,7 @@ type DatasetsDataDetailRes struct {
 	// 向量索引
 	Indexes []DatasetsDataDetailResIndexesItem `json:"indexes"`
 	// 索引状态，字段缺失表示已索引的历史数据
-	// Allowed values: "indexing", "indexed", "error", "rebuildIndexPending", "rebuildIndexRunning", "rebuildIndexFailed", "rebuildSynonymPending", "rebuildSynonymRunning", "rebuildSynonymFailed".
+	// Allowed values: "indexing", "indexed", "error", "rebuildIndexPending", "rebuildIndexRunning", "rebuildIndexFailed", "rebuildSynonymPending", "rebuildSynonymRunning", "rebuildSynonymFailed", "unknown".
 	IndexStatus *string `json:"indexStatus,omitempty"`
 	// 索引错误信息
 	IndexErrorMsg *string `json:"indexErrorMsg,omitempty"`
@@ -6964,7 +7012,7 @@ type DatasetsDataListResListItem struct {
 	// 块索引
 	ChunkIndex *float64 `json:"chunkIndex,omitempty"`
 	// 索引状态，字段缺失表示已索引的历史数据
-	// Allowed values: "indexing", "indexed", "error", "rebuildIndexPending", "rebuildIndexRunning", "rebuildIndexFailed", "rebuildSynonymPending", "rebuildSynonymRunning", "rebuildSynonymFailed".
+	// Allowed values: "indexing", "indexed", "error", "rebuildIndexPending", "rebuildIndexRunning", "rebuildIndexFailed", "rebuildSynonymPending", "rebuildSynonymRunning", "rebuildSynonymFailed", "unknown".
 	IndexStatus *string `json:"indexStatus,omitempty"`
 	// 索引错误信息
 	IndexErrorMsg *string `json:"indexErrorMsg,omitempty"`
@@ -7252,7 +7300,7 @@ type DatasetsDetailRes struct {
 	// 简介
 	Intro string `json:"intro"`
 	// 数据集类型
-	// Allowed values: "folder", "dataset", "websiteDataset", "externalFile", "apiDataset", "feishu", "yuque", "dingtalk".
+	// Allowed values: "folder", "dataset", "websiteDataset", "externalFile", "apiDataset", "feishu", "yuque", "dingtalk", "unknown".
 	Type string `json:"type"`
 	// 向量模型 ID
 	VectorModelID *string `json:"vectorModelId,omitempty"`
@@ -7299,14 +7347,14 @@ type DatasetsDetailRes struct {
 	// Deprecated: this field is marked deprecated in the FastGPT OpenAPI spec.
 	DingtalkServer *DatasetsCollectionsDetailResDatasetAPIDatasetServerDingtalkServer `json:"dingtalkServer,omitempty"`
 	// 状态
-	// Allowed values: "active", "syncing", "waiting", "error".
+	// Allowed values: "active", "syncing", "waiting", "error", "unknown".
 	Status string `json:"status"`
 	// 是否存在普通训练任务或待处理、处理中、失败的索引/同义词重建数据
 	HasTrainingTask bool `json:"hasTrainingTask"`
 	// 错误信息
 	ErrorMsg *string `json:"errorMsg,omitempty"`
 	// 外部文件权限同步状态；仅在 permissionSync 开启时返回
-	// Allowed values: "active", "syncing", "waiting", "error".
+	// Allowed values: "active", "syncing", "waiting", "error", "unknown".
 	PermissionSyncStatus *string `json:"permissionSyncStatus,omitempty"`
 	// 外部文件权限同步失败信息
 	PermissionSyncErrorMsg *string `json:"permissionSyncErrorMsg,omitempty"`
@@ -7387,7 +7435,7 @@ type DatasetsListResListItem struct {
 	// 简介
 	Intro string `json:"intro"`
 	// 数据集类型
-	// Allowed values: "folder", "dataset", "websiteDataset", "externalFile", "apiDataset", "feishu", "yuque", "dingtalk".
+	// Allowed values: "folder", "dataset", "websiteDataset", "externalFile", "apiDataset", "feishu", "yuque", "dingtalk", "unknown".
 	Type string `json:"type"`
 	// 权限对象序列化后的 JSON 结构
 	Permission DatasetsCollectionsDetailResPermission `json:"permission"`
@@ -7794,7 +7842,7 @@ type DatasetsSearchResListItem struct {
 	// 块索引
 	ChunkIndex float64 `json:"chunkIndex"`
 	// 索引状态，字段缺失表示已索引的历史数据
-	// Allowed values: "indexing", "indexed", "error", "rebuildIndexPending", "rebuildIndexRunning", "rebuildIndexFailed", "rebuildSynonymPending", "rebuildSynonymRunning", "rebuildSynonymFailed".
+	// Allowed values: "indexing", "indexed", "error", "rebuildIndexPending", "rebuildIndexRunning", "rebuildIndexFailed", "rebuildSynonymPending", "rebuildSynonymRunning", "rebuildSynonymFailed", "unknown".
 	IndexStatus *string `json:"indexStatus,omitempty"`
 	// 索引错误信息
 	IndexErrorMsg *string `json:"indexErrorMsg,omitempty"`
@@ -7938,7 +7986,7 @@ type ModelsCatalogResDataModelsItem struct {
 	// 模型提供商标识
 	Provider string `json:"provider"`
 	// 模型实例作用域
-	// Allowed values: "system", "team".
+	// Allowed values: "system", "team", "unknown".
 	Scope string `json:"scope"`
 	// 同一作用域内的模型展示 rank，数值越小越靠前
 	SortOrder *int `json:"sortOrder,omitempty"`
@@ -8021,7 +8069,7 @@ type ModelsCatalogResDataModelsItemLLM struct {
 	// 模型提供商标识
 	Provider string `json:"provider"`
 	// 模型实例作用域
-	// Allowed values: "system", "team".
+	// Allowed values: "system", "team", "unknown".
 	Scope string `json:"scope"`
 	// 同一作用域内的模型展示 rank，数值越小越靠前
 	SortOrder *int `json:"sortOrder,omitempty"`
@@ -8085,7 +8133,7 @@ type ModelsCatalogResDataModelsItemEmbedding struct {
 	// 模型提供商标识
 	Provider string `json:"provider"`
 	// 模型实例作用域
-	// Allowed values: "system", "team".
+	// Allowed values: "system", "team", "unknown".
 	Scope string `json:"scope"`
 	// 同一作用域内的模型展示 rank，数值越小越靠前
 	SortOrder *int `json:"sortOrder,omitempty"`
@@ -8143,7 +8191,7 @@ type ModelsCatalogResDataModelsItemRerank struct {
 	// 模型提供商标识
 	Provider string `json:"provider"`
 	// 模型实例作用域
-	// Allowed values: "system", "team".
+	// Allowed values: "system", "team", "unknown".
 	Scope string `json:"scope"`
 	// 同一作用域内的模型展示 rank，数值越小越靠前
 	SortOrder *int `json:"sortOrder,omitempty"`
@@ -8300,7 +8348,7 @@ type ModelsCatalogResDataModelsItemTTS struct {
 	// 模型提供商标识
 	Provider string `json:"provider"`
 	// 模型实例作用域
-	// Allowed values: "system", "team".
+	// Allowed values: "system", "team", "unknown".
 	Scope string `json:"scope"`
 	// 同一作用域内的模型展示 rank，数值越小越靠前
 	SortOrder *int `json:"sortOrder,omitempty"`
@@ -8448,7 +8496,7 @@ type ModelsCatalogResDataModelsItemSTT struct {
 	// 模型提供商标识
 	Provider string `json:"provider"`
 	// 模型实例作用域
-	// Allowed values: "system", "team".
+	// Allowed values: "system", "team", "unknown".
 	Scope string `json:"scope"`
 	// 同一作用域内的模型展示 rank，数值越小越靠前
 	SortOrder *int `json:"sortOrder,omitempty"`

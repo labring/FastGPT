@@ -54,6 +54,26 @@ export const ScopeCheckpointSchema = z.object({
 });
 export type ScopeCheckpoint = z.infer<typeof ScopeCheckpointSchema>;
 
+/** 单个交互中断的结构化答卷载荷（文本选择值或表单键值对对象）。 */
+export const WorkflowInterruptAnswerPayloadSchema = z.union([
+  z.string(),
+  z.record(z.string(), z.unknown())
+]);
+export type WorkflowInterruptAnswerPayload = z.infer<typeof WorkflowInterruptAnswerPayloadSchema>;
+
+/** 面向多中断并发提交与跨进程传输的单条答卷契约。 */
+export const WorkflowInterruptAnswerItemSchema = z.object({
+  interruptId: z.string().min(1).meta({
+    example: 'int_abc123',
+    description: '待响应的交互中断 ID'
+  }),
+  payload: WorkflowInterruptAnswerPayloadSchema.optional().meta({
+    example: { name: 'Alice' },
+    description: '交互答卷载荷（文本选择值或表单键值对对象；paymentPause 等继续类交互可省略）'
+  })
+});
+export type WorkflowInterruptAnswerItem = z.infer<typeof WorkflowInterruptAnswerItemSchema>;
+
 /** 服务端轻量中断描述项（不包含任何嵌套运行态，所有运行态均扁平存于 scopes[scopePath]）。 */
 export const PendingInterruptEntrySchema = z.object({
   interruptId: z.string().min(1),
@@ -64,6 +84,8 @@ export const PendingInterruptEntrySchema = z.object({
   /** 拥有该中断的根图入口节点 ID；priority=0 且根层多节点欠费时恢复将派发全部 pre_execute 节点。 */
   rootEntryNodeId: z.string().min(1),
   sourceNodeId: z.string().min(1),
+  /** 产生该中断的来源节点名称（供前端多卡 Tab 与定位胶囊标识归属分支）。 */
+  nodeName: z.string().optional(),
   parentToolCallId: z.string().optional(),
   prompt: InteractivePromptPayloadSchema
 });
@@ -77,3 +99,6 @@ export const DebugCheckpointSchema = z.object({
   debugResumeNodeIds: z.array(z.string()).optional()
 });
 export type DebugCheckpoint = z.infer<typeof DebugCheckpointSchema>;
+
+/** 编辑器草稿调试会话（chatTest）热通道已关闭时，拒绝在服务端用已发布版冷恢复，通知客户端回退草稿续跑。 */
+export const CHAT_TEST_DRAFT_RESUME_REQUIRED_ERROR = 'chat_test_draft_resume_required';

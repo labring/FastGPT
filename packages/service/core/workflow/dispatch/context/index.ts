@@ -8,6 +8,7 @@ import type { WorkflowVariableStateLike } from './variables';
 import type { WorkflowNodeResponseContext } from './nodeResponse';
 import type { WorkflowMemoryContext } from './memory';
 import type { WorkflowCheckpointContext } from '../../checkpoint/type';
+import type { WorkflowHotInterruptController } from '../../interrupt/hotChannel';
 import type { WorkflowResponseType } from '@fastgpt/global/core/workflow/runtime/sse';
 import {
   createStopChildSchedulerTracker,
@@ -130,6 +131,8 @@ type WorkflowContextData = {
   nodeResponseSink: WorkflowNodeResponseContext;
   /** 当前作用域的扁平断点运行期上下文（严禁携带数据库事务句柄）。 */
   checkpointContext?: WorkflowCheckpointContext;
+  /** 可选根运行热中断控制器（仅根工作流生效，用于运行期即时推卡与原地唤醒）。 */
+  hotInterruptController?: WorkflowHotInterruptController;
   resourceContext?: WorkflowResourceContext;
   sandboxContext?: WorkflowSandboxContext;
 };

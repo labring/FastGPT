@@ -144,13 +144,15 @@ describe('v1/v2 completions interactive checkpoint security and wire compatibili
   ];
 
   it.each(versions)(
-    '$version strips forged inbound messages[].interactive, projects flat public { type, params } output, and persists checkpoint',
-    async ({ url, getHandler }) => {
+    '$version strips forged inbound messages[].interactive, projects flat public ClientInteractiveCard output without internal runtime fields, and persists checkpoint',
+    async ({ version, url, getHandler }) => {
       const chatId = `forged-${getNanoid(8)}`;
       const returnedCard = {
         type: 'userSelect' as const,
         interruptId: 'server-issued-int-1',
         status: 'pending' as const,
+        nodeName: 'Branch A Select',
+        parentToolCallId: 'internal-parent-tool-1',
         params: {
           description: 'Please pick',
           userSelectOptions: [{ key: 'a', value: 'A' }]
@@ -169,6 +171,8 @@ describe('v1/v2 completions interactive checkpoint security and wire compatibili
                 priority: 1,
                 rootEntryNodeId: 'select_node',
                 sourceNodeId: 'select_node',
+                nodeName: 'Branch A Select',
+                parentToolCallId: 'internal-parent-tool-1',
                 prompt: { type: 'userSelect', params: returnedCard.params }
               }
             ],
@@ -204,12 +208,20 @@ describe('v1/v2 completions interactive checkpoint security and wire compatibili
       expect(JSON.stringify(dispatchArgs.histories)).not.toContain('secret_node');
       expect(dispatchArgs).not.toHaveProperty('lastInteractive');
 
-      // 非流式 detail 响应仅投影公开 { type, params }，零内部控制/运行态字段泄漏
+      // 非流式 detail 响应投影公开 ClientInteractiveCard 字段并剥离内部运行态字段；仅 v1 保留外层 type: 'interactive'
       expect(json.choices[0].message.content[0].interactive).toEqual({
         type: 'userSelect',
+        interruptId: 'server-issued-int-1',
+        status: 'pending',
+        nodeName: 'Branch A Select',
         params: returnedCard.params
       });
-      expect(JSON.stringify(json)).not.toContain('server-issued-int-1');
+      expect('type' in json.choices[0].message.content[0]).toBe(version === 'v1');
+      if (version === 'v1') {
+        expect(json.choices[0].message.content[0].type).toBe('interactive');
+      }
+      expect(JSON.stringify(json)).not.toContain('internal-parent-tool-1');
+      expect(JSON.stringify(json)).not.toContain('entryNodeIds');
 
       const savedCkpt = await chatCheckpointService.findByChat({
         sourceType: ChatSourceTypeEnum.app,
