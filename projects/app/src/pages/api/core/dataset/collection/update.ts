@@ -1,5 +1,10 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { DatasetCollectionTagRepoToken } from '@fastgpt/dal/db/repos/datasetCollectionTag/repo';
+import { DatasetCollectionTagV2RepoToken } from '@fastgpt/dal/db/repos/datasetCollectionTagV2/repo';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
+import { hasLegacyMongoSource } from '@fastgpt/service/common/db/dialect';
 import {
   bumpApiDatasetSyncScopeVersionInSession,
   disableApiDatasetSyncAllInSession
@@ -23,7 +28,7 @@ import { type ApiRequestProps } from '@fastgpt/next/type';
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { type DatasetCollectionSchemaType } from '@fastgpt/global/core/dataset/type';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
-import type { DbSession } from '@fastgpt/dal/db/types';
+import type { DbSession, DialectAwareRepoToken } from '@fastgpt/dal/db/types';
 import { addAuditLogs, type AuditLogInput } from '@fastgpt/service/support/user/audit/util';
 import { buildCollectionAuditResource } from '@fastgpt/global/support/user/audit/type';
 import { diffCollectionTags } from '@fastgpt/service/core/dataset/audit/utils';
@@ -176,6 +181,25 @@ async function handler(req: ApiRequestProps) {
     });
   }
 
+  // 快照标签入参并据此裁剪事务仓储声明：无标签更新不触发 DatasetCollectionTagV2RepoToken，
+  // 混合模式下仍可走伴生 Mongo；带非空标签时将双引擎仓储纳入 repos 并在回调前 fail-closed。
+  const requestedTags = tags?.map((tag) =>
+    typeof tag === 'string'
+      ? tag
+      : { ...tag, value: Array.isArray(tag.value) ? [...tag.value] : tag.value }
+  );
+  const requiresTagV2Repo = Boolean(requestedTags && requestedTags.length > 0);
+  const requiresLegacyTagRepo = Boolean(
+    requestedTags?.some((tag) => typeof tag === 'string') && hasLegacyMongoSource()
+  );
+  const txRepos: readonly DialectAwareRepoToken[] = [
+    DatasetCollectionRepoToken,
+    DatasetRepoToken,
+    ResourcePermissionRepoToken,
+    ...(requiresTagV2Repo ? [DatasetCollectionTagV2RepoToken] : []),
+    ...(requiresLegacyTagRepo ? [DatasetCollectionTagRepoToken] : [])
+  ];
+
   const {
     previousCollection,
     auditChanges,
@@ -222,12 +246,17 @@ async function handler(req: ApiRequestProps) {
         move
       });
 
-      const collectionTags = await createOrGetCollectionTags({
-        tags,
-        teamId: resourceTeamId,
-        datasetId: collection.datasetId,
-        tx
-      });
+      // TOCTOU 防护：仅在入参快照已声明 DatasetCollectionTagV2RepoToken 时调用标签仓储写入。
+      const collectionTags = requiresTagV2Repo
+        ? await createOrGetCollectionTags({
+            tags: requestedTags,
+            teamId: resourceTeamId,
+            datasetId: collection.datasetId,
+            tx
+          })
+        : requestedTags !== undefined
+          ? []
+          : undefined;
 
       if (isMove) {
         // Move：不接收 inheritPermission 参数，保持 Collection 自身的继承关系不变——
@@ -313,7 +342,7 @@ async function handler(req: ApiRequestProps) {
         })
       };
     },
-    { dialect: 'mongo', timeoutScope: 'commit' }
+    { repos: txRepos, timeoutScope: 'commit' }
   );
 
   const updatedCollectionSnapshot = {

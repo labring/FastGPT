@@ -1,10 +1,8 @@
 import type { Selectable } from 'kysely';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
-import { DbConfigurationError } from '../../../errors';
-import { OceanBaseRepositoryBase } from '../../../oceanbase/base';
+import { OceanBaseRepositoryBase, parseOceanBaseJsonColumn } from '../../../oceanbase/base';
 import { resolveEntityIdScope } from '../../../parse';
-import { getConfiguredDbRuntime, type DbRuntime } from '../../../runtime';
-import { runInTransaction } from '../../../transaction';
+import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
   ActivateDatasetSynonymVersionWriteSchema,
@@ -48,18 +46,11 @@ const decodeTinyIntBoolean = (raw: unknown): unknown => {
   return raw;
 };
 
-const decodeJsonArrayValue = (raw: unknown): unknown => {
+const decodeJsonArrayColumn = (raw: unknown): unknown => {
   if (raw === null || raw === undefined) {
     return null;
   }
-  if (typeof raw === 'string') {
-    try {
-      return JSON.parse(raw);
-    } catch {
-      return raw;
-    }
-  }
-  return raw;
+  return parseOceanBaseJsonColumn(raw);
 };
 
 /** `dataset_synonyms` 领域仓储的 OceanBase（Kysely + mysql2）策略实现。 */
@@ -95,7 +86,7 @@ export class OceanBaseDatasetSynonymRepository
         : {}),
       version: decodeIntegerValue(row.version),
       enabled: decodeTinyIntBoolean(row.enabled),
-      emptyVersions: decodeJsonArrayValue(row.empty_versions),
+      emptyVersions: decodeJsonArrayColumn(row.empty_versions),
       schemaVersion: decodeIntegerValue(row.schema_version),
       updateTime: row.update_time
     };
@@ -286,7 +277,7 @@ export class OceanBaseDatasetSynonymRepository
     versions: readonly number[];
     tx?: DbSession;
   }): Promise<boolean> {
-    const _executor = this.db(tx);
+    const executor = this.db(tx);
     const normalizedId = this.tryNormalizeId(id);
     const normalizedTeamId = this.tryNormalizeId(teamId);
     const normalizedDatasetId = this.tryNormalizeId(datasetId);
@@ -308,67 +299,55 @@ export class OceanBaseDatasetSynonymRepository
     }
     const pullSet = new Set(uniqueVersions);
 
-    const runLockedPull = async (activeTx: DbSession): Promise<boolean> => {
-      // 使用悲观行锁（skipLocked: false）序列化同词表版本的 empty_versions $pull，防止并发覆盖
-      const lockedRows = await this.selectForUpdate({
-        tx: activeTx,
-        skipLocked: false,
-        buildQuery: (db) =>
-          db
-            .selectFrom(DatasetSynonymTableName)
-            .select(['_id', 'empty_versions'])
-            .where('_id', '=', normalizedId)
-            .where('team_id', '=', normalizedTeamId)
-            .where('dataset_id', '=', normalizedDatasetId)
-            .where('version', '=', expectedVersion)
-      });
+    return this.runWithTx({
+      tx,
+      executor,
+      fn: async (txExecutor, activeTx) => {
+        // 使用悲观行锁（skipLocked: false）序列化同词表版本的 empty_versions $pull，防止并发覆盖
+        const lockedRows = await this.selectForUpdate({
+          tx: activeTx,
+          skipLocked: false,
+          buildQuery: (db) =>
+            db
+              .selectFrom(DatasetSynonymTableName)
+              .select(['_id', 'empty_versions'])
+              .where('_id', '=', normalizedId)
+              .where('team_id', '=', normalizedTeamId)
+              .where('dataset_id', '=', normalizedDatasetId)
+              .where('version', '=', expectedVersion)
+        });
 
-      const currentRow = lockedRows[0];
-      if (currentRow === undefined) {
-        return false;
+        const currentRow = lockedRows[0];
+        if (currentRow === undefined) {
+          return false;
+        }
+
+        const decoded = decodeJsonArrayColumn(currentRow.empty_versions);
+        // 兼容历史 empty_versions=NULL 或非数组脏数据：跳过清理并返回 false，与 Mongo `{ $type: 'array' }` 对齐
+        if (!Array.isArray(decoded)) {
+          return false;
+        }
+
+        const nextVersions = decoded.filter(
+          (value) => !(typeof value === 'number' && pullSet.has(value))
+        );
+        if (nextVersions.length === decoded.length) {
+          return false;
+        }
+
+        const res = await txExecutor
+          .updateTable(DatasetSynonymTableName)
+          .set({
+            empty_versions: JSON.stringify(nextVersions)
+          })
+          .where('_id', '=', normalizedId)
+          .where('team_id', '=', normalizedTeamId)
+          .where('dataset_id', '=', normalizedDatasetId)
+          .where('version', '=', expectedVersion)
+          .executeTakeFirst();
+
+        return (res.numChangedRows ?? res.numUpdatedRows ?? 0n) > 0n;
       }
-
-      const decoded = decodeJsonArrayValue(currentRow.empty_versions);
-      // 兼容历史 empty_versions=NULL 或非数组脏数据：跳过清理并返回 false，与 Mongo `{ $type: 'array' }` 对齐
-      if (!Array.isArray(decoded)) {
-        return false;
-      }
-
-      const nextVersions = decoded.filter(
-        (value) => !(typeof value === 'number' && pullSet.has(value))
-      );
-      if (nextVersions.length === decoded.length) {
-        return false;
-      }
-
-      const txExecutor = this.db(activeTx);
-      const res = await txExecutor
-        .updateTable(DatasetSynonymTableName)
-        .set({
-          empty_versions: JSON.stringify(nextVersions)
-        })
-        .where('_id', '=', normalizedId)
-        .where('team_id', '=', normalizedTeamId)
-        .where('dataset_id', '=', normalizedDatasetId)
-        .where('version', '=', expectedVersion)
-        .executeTakeFirst();
-
-      return (res.numChangedRows ?? res.numUpdatedRows ?? 0n) > 0n;
-    };
-
-    if (tx !== undefined) {
-      return runLockedPull(tx);
-    }
-
-    if (getConfiguredDbRuntime('oceanbase') !== this.runtime) {
-      throw new DbConfigurationError(
-        `Cannot open implicit OceanBase transaction for "${this.tableName}" when repository is bound to a non-active DbRuntime`
-      );
-    }
-
-    return runInTransaction((activeTx) => runLockedPull(activeTx), {
-      dialect: 'oceanbase',
-      datasource: this.datasource
     });
   }
 

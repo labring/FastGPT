@@ -1,6 +1,6 @@
 import { sql, type Selectable, type SqlBool } from 'kysely';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
-import { OceanBaseRepositoryBase } from '../../../oceanbase/base';
+import { OceanBaseRepositoryBase, parseOceanBaseJsonColumn } from '../../../oceanbase/base';
 import { clampQueryLimit, clampQueryOffset, resolveEntityIdScope } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
@@ -30,18 +30,11 @@ const decodeIntegerValue = (raw: unknown): unknown => {
   return raw;
 };
 
-const decodeJsonArrayValue = (raw: unknown): unknown => {
+const decodeJsonArrayColumn = (raw: unknown): unknown => {
   if (raw === null || raw === undefined) {
     return null;
   }
-  if (typeof raw === 'string') {
-    try {
-      return JSON.parse(raw);
-    } catch {
-      return raw;
-    }
-  }
-  return raw;
+  return parseOceanBaseJsonColumn(raw);
 };
 
 /** 构造 `utf8mb4_bin` 表下的大小写不敏感子串 `LIKE` 模式（转义 `!`、`%`、`_` 通配符）。 */
@@ -75,8 +68,8 @@ export class OceanBaseDatasetSynonymMappingRepository
       fileVersion: decodeIntegerValue(row.file_version),
       standardizedTerm: row.standardized_term,
       normalizedStandardizedTerm: row.normalized_standardized_term,
-      synonymTerms: decodeJsonArrayValue(row.synonym_terms),
-      normalizedSynonymTerms: decodeJsonArrayValue(row.normalized_synonym_terms),
+      synonymTerms: decodeJsonArrayColumn(row.synonym_terms),
+      normalizedSynonymTerms: decodeJsonArrayColumn(row.normalized_synonym_terms),
       allTerms: row.all_terms,
       fingerprint: row.fingerprint,
       createTime: row.create_time,

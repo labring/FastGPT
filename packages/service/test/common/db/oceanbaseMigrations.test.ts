@@ -76,6 +76,7 @@ describe('@fastgpt/service/common/db/oceanbaseMigrations', () => {
     expect(executedSql.some((s) => s.includes('`app_registrations`'))).toBe(true);
     expect(executedSql.some((s) => s.includes('`openapi_tags`'))).toBe(true);
     expect(executedSql.some((s) => s.includes('`dataset_collection_tags_v2`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`dataset_collection_tag_v2_options`'))).toBe(true);
     expect(executedSql.some((s) => s.includes('`dataset_synonyms`'))).toBe(true);
     expect(executedSql.some((s) => s.includes('`dataset_synonym_mappings`'))).toBe(true);
   });

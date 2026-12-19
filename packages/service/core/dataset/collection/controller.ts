@@ -10,6 +10,7 @@ import {
   TrainingModeEnum
 } from '@fastgpt/global/core/dataset/constants';
 import type {
+  CollectionTagLabelType,
   DatasetCollectionSchemaType,
   DatasetEntityType
 } from '@fastgpt/global/core/dataset/type';
@@ -21,7 +22,8 @@ import { delImgByRelatedId } from '../../../common/file/image/controller';
 import { getLogger, LogCategories } from '../../../common/logger';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { DbConfigurationError, isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
-import type { DbSession } from '@fastgpt/dal/db/types';
+import type { DbSession, DialectAwareRepoToken } from '@fastgpt/dal/db/types';
+import { hasLegacyMongoSource } from '../../../common/db/dialect';
 import { scheduleBatchVectorDeletion } from '../vectorTask/service';
 import { checkDatasetIndexLimit } from '../../../support/permission/teamLimit';
 import { createTrainingUsages } from '../../../support/wallet/usage/controller';
@@ -32,8 +34,13 @@ import { rawText2Chunks, type DatasetImportTable } from '../read';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { DatasetCollectionTagRepoToken } from '@fastgpt/dal/db/repos/datasetCollectionTag/repo';
+import { DatasetCollectionTagV2RepoToken } from '@fastgpt/dal/db/repos/datasetCollectionTagV2/repo';
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
+import { UsageRepoToken } from '@fastgpt/dal/db/repos/usage/repo';
+import { UsageItemRepoToken } from '@fastgpt/dal/db/repos/usageItem/repo';
 import { DatasetParseChunkRepoToken } from '@fastgpt/dal/db/repos/datasetParseChunk/repo';
 import type {
   DatasetCollectionBasicMetaDTO,
@@ -686,12 +693,19 @@ export const createCollectionAndInsertData = async ({
       contentType: 'text/plain; charset=UTF-8'
     });
 
+    const requestedTags = cloneCollectionTagLabels(formatCreateCollectionParams.tags);
+    const txRepos = resolveCollectionCreateTxRepos({
+      baseRepos: COLLECTION_ASYNC_STAGING_BASE_TX_REPOS,
+      tagLists: [requestedTags]
+    });
+
     let collectionId = '';
     try {
       collectionId = await runInTransaction(
         async (activeTx) => {
           const collection = await createOneCollection({
             ...formatCreateCollectionParams,
+            tags: requestedTags,
             name: createCollectionParams.name,
             trainingType,
             chunkSize: formatCreateCollectionParams.chunkSize,
@@ -717,7 +731,7 @@ export const createCollectionAndInsertData = async ({
           );
           return createdId;
         },
-        { dialect: 'mongo', timeoutScope: 'commit' }
+        { repos: txRepos, timeoutScope: 'commit' }
       );
     } catch (error) {
       if (!isDbTransactionOutcomeUnknownError(error)) {
@@ -770,9 +784,11 @@ export const createCollectionAndInsertData = async ({
     modelAuthContext
   });
 
+  const requestedTags = cloneCollectionTagLabels(formatCreateCollectionParams.tags);
   const create = async (activeTx: DbSession) => {
     const collection = await createOneCollection({
       ...formatCreateCollectionParams,
+      tags: requestedTags,
       name: createCollectionParams.name,
       trainingType,
       chunkSize,
@@ -827,7 +843,11 @@ export const createCollectionAndInsertData = async ({
   // 外层事务还能写 ACL 或其他集合，只能由拥有事务的调用方投递。
   if (tx) return create(tx);
 
-  const result = await runInTransaction(create, { dialect: 'mongo', timeoutScope: 'commit' });
+  const txRepos = resolveCollectionCreateTxRepos({
+    baseRepos: COLLECTION_CREATE_WITH_DATA_BASE_TX_REPOS,
+    tagLists: [requestedTags]
+  });
+  const result = await runInTransaction(create, { repos: txRepos, timeoutScope: 'commit' });
   if (needsParse || result.results.insertLen > 0) {
     await enqueueDatasetTrainingBatch({ teamId, collectionIds: [result.collectionId] });
   }
@@ -854,6 +874,52 @@ export type CreateOneCollectionParams = ApiCreateDatasetCollectionParams & {
   updateTime?: Date;
   tx?: DbSession;
 };
+const cloneCollectionTagLabels = (
+  tags?: readonly CollectionTagLabelType[]
+): CollectionTagLabelType[] | undefined =>
+  tags?.map((tag) =>
+    typeof tag === 'string'
+      ? tag
+      : { ...tag, value: Array.isArray(tag.value) ? [...tag.value] : tag.value }
+  );
+
+const resolveCollectionCreateTxRepos = ({
+  baseRepos,
+  tagLists
+}: {
+  baseRepos: readonly DialectAwareRepoToken[];
+  tagLists: ReadonlyArray<readonly CollectionTagLabelType[] | undefined>;
+}): readonly DialectAwareRepoToken[] => {
+  const requiresTagV2Repo = tagLists.some((tags) => Boolean(tags && tags.length > 0));
+  const requiresLegacyTagRepo =
+    hasLegacyMongoSource() &&
+    tagLists.some((tags) => Boolean(tags?.some((tag) => typeof tag === 'string')));
+  return [
+    ...baseRepos,
+    ...(requiresTagV2Repo ? [DatasetCollectionTagV2RepoToken] : []),
+    ...(requiresLegacyTagRepo ? [DatasetCollectionTagRepoToken] : [])
+  ];
+};
+
+const COLLECTION_CREATE_BASE_TX_REPOS = [
+  DatasetCollectionRepoToken,
+  DatasetRepoToken,
+  ResourcePermissionRepoToken,
+  S3TtlRepoToken
+] as const;
+
+const COLLECTION_ASYNC_STAGING_BASE_TX_REPOS = [
+  ...COLLECTION_CREATE_BASE_TX_REPOS,
+  UsageRepoToken,
+  UsageItemRepoToken
+] as const;
+
+const COLLECTION_CREATE_WITH_DATA_BASE_TX_REPOS = [
+  ...COLLECTION_ASYNC_STAGING_BASE_TX_REPOS,
+  DatasetDataRepoToken,
+  DatasetQaTrainingRepoToken
+] as const;
+
 /**
  * 批量创建集合，统一标签解析、文档构造、文件 TTL 和 ACL 初始化。
  * 同一团队/知识库/标签组合只解析一次；父目录须已创建且类型合法，目录树由上层按层提交。
@@ -878,12 +944,21 @@ export async function createCollections({
   if (collections.some(({ fileId }) => fileId && parseChunkImageKey(fileId)))
     throw new UserError('Chunk images cannot be imported as source files');
 
+  const snapshottedCollections = collections.map((item) => ({
+    ...item,
+    tags: cloneCollectionTagLabels(item.tags)
+  }));
+  const txRepos = resolveCollectionCreateTxRepos({
+    baseRepos: COLLECTION_CREATE_BASE_TX_REPOS,
+    tagLists: snapshottedCollections.map((item) => item.tags)
+  });
+
   const fn = async (activeTx: DbSession) => {
     const collectionRepo = injectRepo(DatasetCollectionRepoToken);
     // 权限复用必须读取本事务的真实来源；不能把请求或规划时的 ACL 快照直接写给新集合。
     const permissionSourceIds = [
       ...new Set(
-        collections.flatMap((item) =>
+        snapshottedCollections.flatMap((item) =>
           item.permissionSourceCollectionId ? [item.permissionSourceCollectionId] : []
         )
       )
@@ -911,7 +986,7 @@ export async function createCollections({
       parentId: string | null;
       tags: Awaited<ReturnType<typeof createOrGetCollectionTags>> | undefined;
     })[] = [];
-    for (const { permissionSourceCollectionId, ...props } of collections) {
+    for (const { permissionSourceCollectionId, ...props } of snapshottedCollections) {
       const source = permissionSourceCollectionId
         ? sources.get(permissionSourceCollectionId)
         : undefined;
@@ -931,15 +1006,19 @@ export async function createCollections({
       }
       const key = JSON.stringify([props.teamId, props.datasetId, props.tags]);
       if (!tagsByKey.has(key)) {
-        tagsByKey.set(
-          key,
-          await createOrGetCollectionTags({
-            tags: props.tags,
-            teamId: props.teamId,
-            datasetId: props.datasetId,
-            tx: activeTx
-          })
-        );
+        // TOCTOU 防护：仅在快照包含非空标签并已声明 DatasetCollectionTagV2RepoToken 时访问标签仓储。
+        const resolvedTags =
+          props.tags && props.tags.length > 0
+            ? await createOrGetCollectionTags({
+                tags: props.tags,
+                teamId: props.teamId,
+                datasetId: props.datasetId,
+                tx: activeTx
+              })
+            : props.tags !== undefined
+              ? []
+              : undefined;
+        tagsByKey.set(key, resolvedTags);
       }
       const id = props._id ?? createEntityId();
       if (permissionSourceCollectionId)
@@ -1049,7 +1128,7 @@ export async function createCollections({
     return created;
   };
 
-  return tx ? fn(tx) : runInTransaction(fn, { dialect: 'mongo', timeoutScope: 'commit' });
+  return tx ? fn(tx) : runInTransaction(fn, { repos: txRepos, timeoutScope: 'commit' });
 }
 
 /** 单条创建复用批量持久化，返回原有集合文档；外部传入的 _id 不得用于普通创建。 */
@@ -1121,6 +1200,7 @@ export const createApiFileCollectionsBatch = async ({
   const tmbId = formatCreateCollectionParams.tmbId;
   await checkDatasetIndexLimit({ teamId, insertLen: indexLimitEstimate ?? files.length });
 
+  const requestedTags = cloneCollectionTagLabels(formatCreateCollectionParams.tags);
   const create = async (writeTx: DbSession) => {
     // 预分配集合 ID，批量账单和集合在一个事务写入，避免按文件逐条往返 MongoDB。
     const ids = files.map(() => createEntityId());
@@ -1142,6 +1222,7 @@ export const createApiFileCollectionsBatch = async ({
     const collections = await createCollections({
       collections: files.map((file, index) => ({
         ...formatCreateCollectionParams,
+        tags: requestedTags,
         _id: ids[index],
         training: {
           status: 'active',
@@ -1172,7 +1253,11 @@ export const createApiFileCollectionsBatch = async ({
   };
   if (tx) return create(tx);
 
-  const result = await runInTransaction(create, { dialect: 'mongo', timeoutScope: 'commit' });
+  const txRepos = resolveCollectionCreateTxRepos({
+    baseRepos: COLLECTION_ASYNC_STAGING_BASE_TX_REPOS,
+    tagLists: [requestedTags]
+  });
+  const result = await runInTransaction(create, { repos: txRepos, timeoutScope: 'commit' });
   await enqueueDatasetTrainingBatch({
     teamId,
     collectionIds: result.collectionIds

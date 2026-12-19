@@ -61,6 +61,12 @@ import {
 } from '@fastgpt/service/core/dataset/synonym/service';
 import { countLegacyDatasetTrainingDocs } from '@test/utils/legacyDatasetTrainingFixture';
 import { serviceEnv } from '@fastgpt/service/env';
+import { DbConfigurationError } from '@fastgpt/dal/db/errors';
+import { createMongoRuntimeDeps } from '@fastgpt/dal/db/mongo/runtime';
+import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
+import { createMockOceanBaseKysely } from '@fastgpt/dal/testing';
+import * as dalTransaction from '@fastgpt/dal/db/transaction';
+import { configureDalRuntime } from '@fastgpt/service/common/db/dalRuntime';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.unmock(import('@fastgpt/service/common/mongo/sessionRun'));
@@ -159,7 +165,7 @@ describe('createDatasetSynonymMutation', () => {
   });
 
   beforeEach(async () => {
-    serviceEnv.DATASET_SYNONYM_ENABLED = true;
+    Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: true });
     vi.clearAllMocks();
     invalidateDatasetSynonymMatcherCache({ teamId: String(teamId), datasetId: String(datasetId) });
     getSystemInstanceConfig().performance.dataset.documentMaxProcess = 1;
@@ -632,4 +638,79 @@ describe('createDatasetSynonymMutation', () => {
       expect(mappings[0].synonymFileId).toBe(config?._id);
     }
   );
+
+  it('fails closed before callback in mixed OceanBase + fallback Mongo mode with zero partial writes', async () => {
+    const data = await insertDatasetDataDoc({
+      teamId,
+      tmbId,
+      datasetId,
+      collectionId,
+      q: 'original',
+      indexes: []
+    });
+    const origRunInTransaction = dalTransaction.runInTransaction;
+    const mockOb = createMockOceanBaseKysely(() => ({ rows: [] }));
+    const oceanBaseTxSpy = vi.fn(async ({ execute }) => execute(mockOb.db));
+    let callbackExecuted = false;
+
+    try {
+      await closeDbRuntime();
+      const mongoDeps = createMongoRuntimeDeps({ getMainClient: () => connectionMongo });
+      configureDbRuntime({
+        dialect: 'oceanbase',
+        mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+        oceanBaseExecutorResolver: () => mockOb.db,
+        transactionRunner: oceanBaseTxSpy,
+        fallbackMongo: {
+          mainWriteUrl: process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/fastgpt',
+          mongoModelBinder: mongoDeps.mongoModelBinder,
+          transactionRunner: mongoDeps.transactionRunner
+        }
+      });
+
+      vi.spyOn(dalTransaction, 'runInTransaction').mockImplementationOnce((callback, options) =>
+        origRunInTransaction(async (tx) => {
+          callbackExecuted = true;
+          return callback(tx);
+        }, options)
+      );
+
+      await expect(
+        createDatasetSynonymMutation({
+          req: createNextHttpContext({ url: '/api/core/dataset/synonym/upload' }).req,
+          datasetId: String(datasetId),
+          mappings: [createMapping('mixed-term', 'mixed-alias')],
+          fileName: 'mixed.csv',
+          size: 12,
+          type: DatasetSynonymMutationTypeEnum.upload
+        })
+      ).rejects.toSatisfy(
+        (error: unknown) =>
+          error instanceof DbConfigurationError &&
+          error.message.includes('Cannot mix oceanbase-capable and mongo-only repositories')
+      );
+
+      expect(callbackExecuted).toBe(false);
+      expect(oceanBaseTxSpy).not.toHaveBeenCalled();
+      expect(mockCreateTrainingUsages).not.toHaveBeenCalled();
+      expect(mockEnqueue).not.toHaveBeenCalled();
+    } finally {
+      await closeDbRuntime();
+      configureDalRuntime({ dialect: 'mongo' });
+    }
+
+    expect(
+      await datasetSynonymService.getConfig({
+        teamId: String(teamId),
+        datasetId: String(datasetId)
+      })
+    ).toBeNull();
+    expect(
+      await datasetSynonymService.countMappings({
+        teamId: String(teamId),
+        datasetId: String(datasetId)
+      })
+    ).toBe(0);
+    expect(await findDatasetDataDocById(data._id)).not.toHaveProperty('indexStatus');
+  });
 });

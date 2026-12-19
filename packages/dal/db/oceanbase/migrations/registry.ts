@@ -151,18 +151,31 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
     id: '20261215_0800_dataset_tags_synonyms',
     datasource: 'main',
     description:
-      'Create dataset_collection_tags_v2, dataset_synonyms, and dataset_synonym_mappings tables (PR OB-8)',
+      'Create dataset_collection_tags_v2, dataset_collection_tag_v2_options, dataset_synonyms, and dataset_synonym_mappings tables (PR OB-8)',
     up: [
       `CREATE TABLE IF NOT EXISTS \`dataset_collection_tags_v2\` (
   \`_id\` VARCHAR(24) NOT NULL,
   \`team_id\` VARCHAR(24) NOT NULL,
   \`dataset_id\` VARCHAR(24) NOT NULL,
-  \`tag\` VARCHAR(512) NOT NULL,
+  \`tag\` MEDIUMTEXT NOT NULL,
+  \`tag_hash\` CHAR(64) GENERATED ALWAYS AS (SHA2(\`tag\`, 256)) STORED,
   \`tag_type\` VARCHAR(32) NULL,
-  \`options\` JSON NULL,
   \`from_migration\` TINYINT(1) NULL,
   PRIMARY KEY (\`_id\`),
-  UNIQUE KEY \`fg_ds_tag_v2_team_ds_tag\` (\`team_id\`, \`dataset_id\`, \`tag\`)
+  UNIQUE KEY \`fg_ds_tag_v2_team_ds_tag_hash\` (\`team_id\`, \`dataset_id\`, \`tag_hash\`)
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
+      `CREATE TABLE IF NOT EXISTS \`dataset_collection_tag_v2_options\` (
+  \`_id\` VARCHAR(24) NOT NULL,
+  \`team_id\` VARCHAR(24) NOT NULL,
+  \`dataset_id\` VARCHAR(24) NOT NULL,
+  \`tag_id\` VARCHAR(24) NOT NULL,
+  \`position\` INT NOT NULL,
+  \`value\` MEDIUMTEXT NOT NULL,
+  \`value_hash\` CHAR(64) GENERATED ALWAYS AS (SHA2(\`value\`, 256)) STORED,
+  PRIMARY KEY (\`_id\`),
+  UNIQUE KEY \`fg_ds_tag_v2_opt_tag_hash\` (\`tag_id\`, \`value_hash\`),
+  KEY \`fg_ds_tag_v2_opt_tag_pos\` (\`tag_id\`, \`position\`, \`_id\`),
+  KEY \`fg_ds_tag_v2_opt_team_ds\` (\`team_id\`, \`dataset_id\`, \`tag_id\`)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
       `CREATE TABLE IF NOT EXISTS \`dataset_synonyms\` (
   \`_id\` VARCHAR(24) NOT NULL,
