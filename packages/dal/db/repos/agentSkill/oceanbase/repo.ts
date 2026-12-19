@@ -18,6 +18,7 @@ import {
   DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
   OceanBaseRepositoryBase,
   parseOceanBaseJsonColumn,
+  parseOceanBaseTinyIntBoolean,
   sqlCaseInsensitiveContains
 } from '../../../oceanbase/base';
 import { omitUndefinedFields, PersistedDateSchema } from '../../../parse';
@@ -223,16 +224,6 @@ const compareNullableDate = (a: Date | null, b: Date | null, dir: 1 | -1): numbe
   return dir === 1 ? aMs - bMs : bMs - aMs;
 };
 
-const mapTinyIntBoolean = (raw: number | null | undefined): boolean | number | null | undefined => {
-  if (raw === 1) {
-    return true;
-  }
-  if (raw === 0) {
-    return false;
-  }
-  return raw;
-};
-
 const dedupeStrings = (values: readonly string[]): string[] => Array.from(new Set(values));
 
 const pickObFieldValue = (
@@ -245,7 +236,7 @@ const pickObFieldValue = (
     case 'type':
       return row.type;
     case 'inheritPermission':
-      return mapTinyIntBoolean(row.inherit_permission);
+      return parseOceanBaseTinyIntBoolean(row.inherit_permission);
     case 'source':
       return row.source;
     case 'name':
@@ -301,7 +292,7 @@ export class OceanBaseAgentSkillRepository
       _id: row._id,
       parentId: row.parent_id,
       type: row.type,
-      inheritPermission: mapTinyIntBoolean(row.inherit_permission),
+      inheritPermission: parseOceanBaseTinyIntBoolean(row.inherit_permission),
       source: row.source,
       name: row.name,
       description: row.description,
@@ -749,7 +740,7 @@ export class OceanBaseAgentSkillRepository
             source: row.source,
             name: row.name,
             avatar: row.avatar ?? undefined,
-            inheritPermission: mapTinyIntBoolean(row.inherit_permission),
+            inheritPermission: parseOceanBaseTinyIntBoolean(row.inherit_permission),
             deleteTime: row.delete_time
           })
         : undefined,
@@ -843,7 +834,7 @@ export class OceanBaseAgentSkillRepository
             _id: row._id,
             parentId: row.parent_id,
             type: row.type,
-            inheritPermission: mapTinyIntBoolean(row.inherit_permission)
+            inheritPermission: parseOceanBaseTinyIntBoolean(row.inherit_permission)
           }
         : undefined,
       AgentSkillTreeLinkReadSchema
@@ -1071,7 +1062,7 @@ export class OceanBaseAgentSkillRepository
               _id: row._id,
               parentId: row.parent_id,
               type: row.type,
-              inheritPermission: mapTinyIntBoolean(row.inherit_permission)
+              inheritPermission: parseOceanBaseTinyIntBoolean(row.inherit_permission)
             },
             AgentSkillTreeLinkReadSchema
           )

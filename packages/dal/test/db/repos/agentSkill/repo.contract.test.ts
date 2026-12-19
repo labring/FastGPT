@@ -38,6 +38,7 @@ import {
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
+import { createOceanBaseExplainCapture } from '../oceanbaseExplainTestHelpers';
 import {
   AgentSkillCollectionName,
   agentSkillMongoCollection,
@@ -4063,22 +4064,15 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
       await sql`ANALYZE TABLE agent_skills`.execute(executor);
       await sql`ANALYZE TABLE agent_skill_categories`.execute(executor);
 
-      const capturedSqls: Array<{ sql: string; parameters: readonly unknown[] }> = [];
-      // 通过连接级执行器捕获真实编译 SQL 与参数，避免手写简化 SQL 与实现漂移
-      const origExecuteQuery = executor.getExecutor().executeQuery.bind(executor.getExecutor());
-      const spyExecuteQuery = vi
-        .spyOn(executor.getExecutor(), 'executeQuery')
-        .mockImplementation(async (compiledQuery, queryId) => {
-          if (compiledQuery.sql.trimStart().toLowerCase().startsWith('select')) {
-            capturedSqls.push({
-              sql: compiledQuery.sql,
-              parameters: compiledQuery.parameters
-            });
-          }
-          return origExecuteQuery(compiledQuery, queryId);
-        });
+      // 通过共享 captureNonTx 捕获执行器真实编译 SQL 与参数，避免手写简化 SQL 与实现漂移
+      const { captureNonTx } = createOceanBaseExplainCapture({
+        executor,
+        repoToken: AgentSkillRepoToken
+      });
+      const isSelectSql = (query: CompiledQuery) =>
+        query.sql.trimStart().toLowerCase().startsWith('select');
 
-      const runExplain = async (compiled: { sql: string; parameters: readonly unknown[] }) => {
+      const runExplain = async (compiled: CompiledQuery) => {
         const res = await executor.executeQuery<Record<string, unknown>>(
           CompiledQuery.raw(`EXPLAIN ${compiled.sql}`, [...compiled.parameters])
         );
@@ -4112,82 +4106,84 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
         ).toBe(true);
       };
 
-      try {
-        capturedSqls.length = 0;
-        await repo.listActive({
-          teamId,
-          source: AgentSkillSourceEnum.personal,
-          paged: true,
-          limit: 20,
-          includeTotal: false
-        });
-        const listCompiled = capturedSqls.find((q) => q.sql.includes('order by'));
-        expect(listCompiled).toBeDefined();
+      const listCompiled = (
+        await captureNonTx(() =>
+          repo.listActive({
+            teamId,
+            source: AgentSkillSourceEnum.personal,
+            paged: true,
+            limit: 20,
+            includeTotal: false
+          })
+        )
+      ).find((q) => isSelectSql(q) && q.sql.includes('order by'));
+      expect(listCompiled).toBeDefined();
 
-        capturedSqls.length = 0;
-        await repo.listActive({
-          teamId,
-          source: AgentSkillSourceEnum.personal,
-          category: AgentSkillCategoryEnum.tool,
-          paged: true,
-          limit: 20,
-          includeTotal: false
-        });
-        const listCatCompiled = capturedSqls.find((q) => q.sql.includes('exists'));
-        expect(listCatCompiled).toBeDefined();
+      const listCatCompiled = (
+        await captureNonTx(() =>
+          repo.listActive({
+            teamId,
+            source: AgentSkillSourceEnum.personal,
+            category: AgentSkillCategoryEnum.tool,
+            paged: true,
+            limit: 20,
+            includeTotal: false
+          })
+        )
+      ).find((q) => isSelectSql(q) && q.sql.includes('exists'));
+      expect(listCatCompiled).toBeDefined();
 
-        capturedSqls.length = 0;
-        await repo.findChildrenLinksByParentIds({ teamId, parentIds: [folder._id] });
-        const treeCompiled = capturedSqls[0];
-        expect(treeCompiled).toBeDefined();
+      const treeCompiled = (
+        await captureNonTx(() =>
+          repo.findChildrenLinksByParentIds({ teamId, parentIds: [folder._id] })
+        )
+      ).find(isSelectSql);
+      expect(treeCompiled).toBeDefined();
 
-        capturedSqls.length = 0;
-        await Array.fromAsync(repo.iteratePendingCreationSkills());
-        const pendingCompiled = capturedSqls[0];
-        expect(pendingCompiled).toBeDefined();
+      const pendingCompiled = (
+        await captureNonTx(() => Array.fromAsync(repo.iteratePendingCreationSkills()))
+      ).find(isSelectSql);
+      expect(pendingCompiled).toBeDefined();
 
-        capturedSqls.length = 0;
-        await repo.listActive({
-          teamId,
-          source: AgentSkillSourceEnum.personal,
-          searchKey: '研发A组',
-          paged: true,
-          limit: 20,
-          includeTotal: false
-        });
-        const listSearchCompiled = capturedSqls.find((q) => q.sql.includes('REGEXP_LIKE'));
-        expect(listSearchCompiled).toBeDefined();
+      const listSearchCompiled = (
+        await captureNonTx(() =>
+          repo.listActive({
+            teamId,
+            source: AgentSkillSourceEnum.personal,
+            searchKey: '研发A组',
+            paged: true,
+            limit: 20,
+            includeTotal: false
+          })
+        )
+      ).find((q) => isSelectSql(q) && q.sql.includes('REGEXP_LIKE'));
+      expect(listSearchCompiled).toBeDefined();
 
-        spyExecuteQuery.mockRestore();
-
-        assertPlanUsesIndex({
-          rows: await runExplain(listCompiled!),
-          expectedIndex: 'fg_as_src_team_utime',
-          label: 'listActive'
-        });
-        assertPlanUsesIndex({
-          rows: await runExplain(listSearchCompiled!),
-          expectedIndex: 'fg_as_src_team_utime',
-          label: 'listActive(searchKey)'
-        });
-        assertPlanUsesIndex({
-          rows: await runExplain(listCatCompiled!),
-          expectedIndex: 'fg_asc_cat_skill',
-          label: 'listActive(category EXISTS)'
-        });
-        assertPlanUsesIndex({
-          rows: await runExplain(treeCompiled!),
-          expectedIndex: 'fg_as_team_parent_del',
-          label: 'findChildrenLinksByParentIds'
-        });
-        assertPlanUsesIndex({
-          rows: await runExplain(pendingCompiled!),
-          expectedIndex: 'fg_as_pending_create',
-          label: 'iteratePendingCreationSkills'
-        });
-      } finally {
-        spyExecuteQuery.mockRestore();
-      }
+      assertPlanUsesIndex({
+        rows: await runExplain(listCompiled!),
+        expectedIndex: 'fg_as_src_team_utime',
+        label: 'listActive'
+      });
+      assertPlanUsesIndex({
+        rows: await runExplain(listSearchCompiled!),
+        expectedIndex: 'fg_as_src_team_utime',
+        label: 'listActive(searchKey)'
+      });
+      assertPlanUsesIndex({
+        rows: await runExplain(listCatCompiled!),
+        expectedIndex: 'fg_asc_cat_skill',
+        label: 'listActive(category EXISTS)'
+      });
+      assertPlanUsesIndex({
+        rows: await runExplain(treeCompiled!),
+        expectedIndex: 'fg_as_team_parent_del',
+        label: 'findChildrenLinksByParentIds'
+      });
+      assertPlanUsesIndex({
+        rows: await runExplain(pendingCompiled!),
+        expectedIndex: 'fg_as_pending_create',
+        label: 'iteratePendingCreationSkills'
+      });
 
       // NO_BACKSLASH_ESCAPES + utf8mb4_general_ci 会话下搜索含单反斜杠、通配符与 Unicode 大小写字符仍精确对齐 MongoDB
       const backslashTeam = createEntityId();

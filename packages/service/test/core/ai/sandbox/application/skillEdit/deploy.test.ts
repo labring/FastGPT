@@ -5,9 +5,15 @@ import type {
   AgentSkillsVersionRepository
 } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo.type';
 import type { SandboxInstanceRepository } from '@fastgpt/dal/db/repos/sandboxInstance/repo.type';
+import { createMongoRuntimeDeps } from '@fastgpt/dal/db/mongo/runtime';
+import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
 import { createManagedDbSession } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
+import { createMockOceanBaseKysely } from '@fastgpt/dal/testing';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { configureDalRuntime } from '@fastgpt/service/common/db/dalRuntime';
+import { connectionMongo } from '@fastgpt/service/common/mongo';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 
 const versionRepoOverrides = vi.hoisted(
@@ -328,5 +334,91 @@ describe('saveDeploySkillFromSandbox', () => {
     expect(message).toBe('[Sandbox] Failed to package skill for deploy');
     expect(payload.error).toBe('package failed: [502 UPSTREAM::BAD_GATEWAY]');
     expect(JSON.stringify(payload)).not.toContain('UNRECORDED_RAW_BODY_SECRET');
+  });
+
+  it('routes saveDeploySkillFromSandbox through the real OceanBase transaction router without commit-only timeoutScope error', async () => {
+    const skillId = createEntityId();
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    const storageKey = `agent-skills/${teamId}/${skillId}/version-1.tar.zst`;
+
+    const [
+      { runInTransaction: realRunInTransaction },
+      { updateCurrentVersion: realUpdateCurrentVersion }
+    ] = await Promise.all([
+      vi.importActual<typeof import('@fastgpt/dal/db/transaction')>('@fastgpt/dal/db/transaction'),
+      vi.importActual<typeof import('@fastgpt/service/core/ai/skill/manage')>(
+        '@fastgpt/service/core/ai/skill/manage'
+      )
+    ]);
+
+    const { db, queries } = createMockOceanBaseKysely(() => ({
+      rows: [],
+      numAffectedRows: 1n
+    }));
+    const obTxSpy = vi.fn(async ({ execute }) => execute(db));
+    const mongoDeps = createMongoRuntimeDeps({
+      getMainClient: () => connectionMongo
+    });
+
+    resetDalRepoOverrides(versionRepoOverrides);
+    mocks.runInTransaction.mockImplementationOnce(realRunInTransaction);
+    mocks.updateCurrentVersion.mockImplementationOnce(realUpdateCurrentVersion);
+    mocks.packageAndUploadSkillTarZstInSandbox.mockResolvedValueOnce({
+      storageInfo: { key: storageKey },
+      runtimeSkills: [
+        {
+          name: 'runtime-skill',
+          description: 'Runtime skill',
+          path: 'skills/runtime-skill/SKILL.md'
+        }
+      ]
+    });
+
+    await closeDbRuntime();
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => db,
+      transactionRunner: obTxSpy,
+      fallbackMongo: {
+        mainWriteUrl: process.env.MONGODB_URI ?? 'mongodb://127.0.0.1:27017/fastgpt',
+        mongoModelBinder: mongoDeps.mongoModelBinder,
+        transactionRunner: mongoDeps.transactionRunner
+      }
+    });
+
+    try {
+      const result = await saveDeploySkillFromSandbox({
+        skillId,
+        teamId,
+        tmbId,
+        versionName: 'v-hybrid'
+      });
+
+      expect(result).toMatchObject({
+        skillId,
+        versionName: 'v-hybrid',
+        storageKey
+      });
+      expect(obTxSpy).toHaveBeenCalledTimes(1);
+      expect(obTxSpy.mock.calls[0]?.[0]).not.toHaveProperty('timeoutScope', 'commit');
+      expect(queries.some((q) => q.sql.includes('update `agent_skills`'))).toBe(true);
+      expect(queries.some((q) => q.sql.includes('insert into `agent_skills_versions`'))).toBe(true);
+      expect(mocks.removeSkillPackageTTL).toHaveBeenCalledWith(
+        storageKey,
+        expect.objectContaining({ dialect: 'oceanbase', datasource: 'main' })
+      );
+      expect(mocks.updateRunningBySandboxId).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sandboxId: 'sandbox-1',
+          versionId: result.versionId,
+          touchActive: true
+        })
+      );
+    } finally {
+      await closeDbRuntime();
+      configureDalRuntime({ dialect: 'mongo' });
+    }
   });
 });
