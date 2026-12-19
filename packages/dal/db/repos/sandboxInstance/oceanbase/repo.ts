@@ -1586,12 +1586,13 @@ export class OceanBaseSandboxInstanceRepository
             >`SUM(CASE WHEN status IN (${transitionalStatusesSql}) AND (${isErrorExpr}) THEN 1 ELSE 0 END)`.as(
               'error_count'
             ),
+            // SeekDB 对 >= 2^32 的 JSON 整数返回 'UNSIGNED INTEGER'，漏判会让大归档字节数静默归零
             sql<string | number>`SUM(
               CASE
                 WHEN storage_json IS NOT NULL
                   AND JSON_TYPE(storage_json) = 'OBJECT'
                   AND JSON_TYPE(JSON_EXTRACT(storage_json, '$.archive')) = 'OBJECT'
-                  AND JSON_TYPE(JSON_EXTRACT(storage_json, '$.archive.sizeBytes')) IN ('INTEGER', 'DOUBLE', 'DECIMAL')
+                  AND JSON_TYPE(JSON_EXTRACT(storage_json, '$.archive.sizeBytes')) IN ('INTEGER', 'UNSIGNED INTEGER', 'DOUBLE', 'DECIMAL')
                   AND CAST(JSON_EXTRACT(storage_json, '$.archive.sizeBytes') AS DOUBLE) > 0
                 THEN CAST(JSON_EXTRACT(storage_json, '$.archive.sizeBytes') AS DOUBLE)
                 ELSE 0

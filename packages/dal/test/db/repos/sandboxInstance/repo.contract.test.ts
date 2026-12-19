@@ -1485,7 +1485,8 @@ describe.each(backends)('SandboxInstanceRepository contract ($name)', (backend) 
       lastActiveAt: new Date(now.getTime() - 30_000),
       createdAt: new Date(now.getTime() - 30_000)
     });
-    // 4. 合法 archived（sizeBytes: 1024） + 脏 archived（sizeBytes: NaN，不应污染总字节数）
+    // 4. 合法 archived（sizeBytes: 1024） + 大文件 archived（5 GiB >= 2^32） + 脏 archived（sizeBytes: NaN，不应污染总字节数）
+    const largeArchiveSizeBytes = 5_000_000_000;
     await seedRunning({
       teamId: 'team-arch',
       status: SandboxInstanceStatusEnum.archived,
@@ -1499,6 +1500,20 @@ describe.each(backends)('SandboxInstanceRepository contract ($name)', (backend) 
         }
       },
       lastActiveAt: new Date(now.getTime() - 40_000)
+    });
+    await seedRunning({
+      teamId: 'team-arch',
+      status: SandboxInstanceStatusEnum.archived,
+      storage: {
+        archive: {
+          objectKey: 'sandbox/archive-v2/large.tar.zst',
+          generation: 'g1',
+          format: 'tar.zst',
+          sizeBytes: largeArchiveSizeBytes,
+          archivedAt: new Date(now.getTime() - 45_000)
+        }
+      },
+      lastActiveAt: new Date(now.getTime() - 45_000)
     });
     const dirtyArchId = nextIdentity('dirty-arch');
     await insertRawCompatRow({
@@ -1544,14 +1559,14 @@ describe.each(backends)('SandboxInstanceRepository contract ($name)', (backend) 
       maxPerTeam: 2
     });
     expect(stats).toMatchObject({
-      total: 6,
+      total: 7,
       activeCount: 3, // 2 running + 1 stopping
       running: 2,
       stopped: 1,
-      archived: 2,
+      archived: 3,
       transitional: 1,
       errorCount: 1,
-      totalArchiveSizeBytes: 1024, // NaN 未污染总和
+      totalArchiveSizeBytes: 1024 + largeArchiveSizeBytes, // 含 >= 2^32 的大归档，且 NaN 未污染总和
       warmVolumeCount: 1,
       outdatedImageCount: 1,
       teamsAtLimitCount: 1
@@ -1623,8 +1638,8 @@ describe.each(backends)('SandboxInstanceRepository contract ($name)', (backend) 
       pageSize: 10,
       now
     });
-    expect(archivedPage.total).toBe(2);
-    expect(archivedPage.list).toHaveLength(2);
+    expect(archivedPage.total).toBe(3);
+    expect(archivedPage.list).toHaveLength(3);
     const parsedDirty = archivedPage.list.find(
       (item: SandboxInstanceDTO) => item.sandboxId === dirtyArchId.sandboxId
     );
@@ -1643,7 +1658,8 @@ describe.each(backends)('SandboxInstanceRepository contract ($name)', (backend) 
         }),
       { repos: [SandboxInstanceRepoToken] }
     );
-    expect(txStats.total).toBe(6);
+    expect(txStats.total).toBe(7);
+    expect(txStats.totalArchiveSizeBytes).toBe(1024 + largeArchiveSizeBytes);
     expect(txStats.teamsAtLimitCount).toBe(0);
   });
 
