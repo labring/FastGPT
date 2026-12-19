@@ -7,6 +7,7 @@ import {
   createAgentLoopCoreReadFileExecutor,
   normalizeAgentLoopCoreDatasetSearchResult
 } from '../../agentLoopCore/interface';
+import { createDatasetSandboxExport, datasetSandboxExportTool } from '../sub/dataset/sandboxExport';
 import { dispatchAgentDatasetSearch } from '../sub/dataset';
 import { dispatchWorkflowReadFiles } from '../../readFiles';
 import { getAgentDatasetParams, getExecuteTool } from '../sub/utils';
@@ -39,6 +40,11 @@ export const createWorkflowAgentToolProvider = ({
   // 工具可能在创建 provider 的 ALS 回调结束后才执行，显式绑定当时的完整作用域。
   const workflowContext = getWorkflowContext();
   const datasetParams = getAgentDatasetParams(context.params);
+  const exporter = createDatasetSandboxExport({
+    context,
+    datasetParams,
+    signal: workflowContext.stopSignal
+  });
   // 用户原始问题（文本部分）。Agent 生成的检索词往往已把别名改写成标准词
   // （例：问题「枕瓜排骨汤」→ 检索词「冬瓜排骨汤的做法」），同义词映射装饰需要
   // 原始问题才能把「问题原词 → 标准词」对齐到命中分块。
@@ -64,6 +70,9 @@ export const createWorkflowAgentToolProvider = ({
           userQuery: userRawQuery,
           stopSignal: workflowContext.stopSignal
         });
+        if (!result.errorMessage && result.nodeResponse?.quoteList) {
+          exporter?.record(call.id, result.response, result.nodeResponse.quoteList);
+        }
         onToolResult?.({ response: result.response, nodeSummary: result.nodeSummary });
         const usages = result.usages ?? [];
         const datasetSearchInfo = context.getSubAppInfo(SubAppIds.datasetSearch);
@@ -132,7 +141,8 @@ export const createWorkflowAgentToolProvider = ({
   };
 
   return {
-    buildRuntimeTools: () => context.completionTools,
+    buildRuntimeTools: () =>
+      exporter ? [...context.completionTools, datasetSandboxExportTool] : context.completionTools,
     getToolInfo: (name) => {
       const subApp = context.getSubApp(name);
       if (!subApp) return undefined;
@@ -144,13 +154,15 @@ export const createWorkflowAgentToolProvider = ({
         rawData: subApp
       };
     },
-    executeTool: ({ call }) =>
-      runExecuteToolWithCurrentScope({
-        callId: call.id,
-        toolId: call.function.name,
-        args: call.function.arguments ?? '',
-        isInteractiveResume: false
-      }),
+    executeTool: ({ call, messages }) =>
+      exporter && call.function.name === datasetSandboxExportTool.function.name
+        ? exporter.execute(call.function.arguments, messages)
+        : runExecuteToolWithCurrentScope({
+            callId: call.id,
+            toolId: call.function.name,
+            args: call.function.arguments ?? '',
+            isInteractiveResume: false
+          }),
     executeInteractiveTool: ({ call, toolCallId }) =>
       runExecuteToolWithCurrentScope({
         callId: toolCallId,
