@@ -1,3 +1,4 @@
+import { createWorkflowEditor } from '../../src/editor/runtime';
 import { describe, expect, it } from 'vitest';
 import {
   FlowNodeInputTypeEnum,
@@ -5,7 +6,6 @@ import {
   FlowNodeTypeEnum
 } from '@fastgpt/global/core/workflow/node/constant';
 import { NodeInputKeyEnum, WorkflowIOValueTypeEnum } from '@fastgpt/global/core/workflow/constants';
-import { createWorkflowEditor } from '@fastgpt/global/common/workflow/editor/runtime/runtime';
 import { getWorkflowReferenceItemsFromValue } from '@fastgpt/global/common/workflow/reference';
 import type { CanonicalWorkflowData } from '@fastgpt/global/core/workflow/migration/schema';
 import type { StoreEdgeItemType } from '@fastgpt/global/core/workflow/type/edge';

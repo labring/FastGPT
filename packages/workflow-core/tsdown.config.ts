@@ -13,6 +13,7 @@ export default defineConfig({
     'domain/diagnostic': 'src/domain/diagnostic.ts',
     'domain/document': 'src/domain/document.ts',
     'domain/defaults': 'src/domain/defaults.ts',
+    'editor/runtime': 'src/editor/runtime.ts',
     'edge/compiler': 'src/edge/compiler.ts',
     'edge/parser': 'src/edge/parser.ts',
     'edge/validation': 'src/edge/validation.ts',
@@ -36,6 +37,9 @@ export default defineConfig({
     'template/type': 'src/template/type.ts',
     'template/valueSchema': 'src/template/valueSchema.ts',
     validation: 'src/validation/index.ts',
+    'validation/document': 'src/validation/document.ts',
+    'validation/issues': 'src/validation/issues.ts',
+    'validation/resource': 'src/validation/resource.ts',
     'validation/model': 'src/validation/model.ts'
   },
   format: 'esm',

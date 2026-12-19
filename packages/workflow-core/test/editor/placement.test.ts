@@ -1,8 +1,8 @@
+import { createWorkflowEditor } from '../../src/editor/runtime';
 import { buildNodeTemplateContext } from '@fastgpt/global/common/workflow/editor/utils';
 import { describe, expect, it } from 'vitest';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { NodeOutputKeyEnum } from '@fastgpt/global/core/workflow/constants';
-import { createWorkflowEditor } from '@fastgpt/global/common/workflow/editor/runtime/runtime';
 import type { WorkflowRuntimePort } from '@fastgpt/global/core/workflow/editor/types';
 import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
 

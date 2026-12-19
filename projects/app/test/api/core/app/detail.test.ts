@@ -1,3 +1,4 @@
+import { answerGraph } from '#fastgpt/app/test/utils/workflowFixture';
 import handler from '@/pages/api/core/app/detail';
 import { onCreateApp } from '@/pages/api/core/app/create';
 import publishHandler from '@/pages/api/core/app/version/publish';
@@ -36,22 +37,7 @@ describe('get app detail api', () => {
       type: AppTypeEnum.workflow,
       teamId: owner.teamId,
       tmbId: owner.tmbId,
-      nodes: [
-        {
-          nodeId: 'start-1',
-          flowNodeType: 'workflowStart',
-          name: 'Start',
-          inputs: [
-            {
-              key: 'query',
-              label: 'Query',
-              renderTypeList: [FlowNodeInputTypeEnum.input]
-            }
-          ],
-          outputs: []
-        }
-      ],
-      edges: [],
+      ...answerGraph(),
       chatConfig: { welcomeText: 'hello' }
     });
     const draft = await Call<PublishAppBodyType>(publishHandler, {
@@ -92,7 +78,7 @@ describe('get app detail api', () => {
       GetAppDetailResponseType
     >(handler, { auth: owner, query: { appId, version: 'published' } });
     expect(published.code).toBe(200);
-    expect(published.data.nodes.map(({ nodeId }) => nodeId)).toEqual(['start-1']);
+    expect(published.data.nodes.map(({ nodeId }) => nodeId)).toEqual(['start', 'answer']);
     expect(published.data.chatConfig.welcomeText).toBe('hello');
   });
 
@@ -108,6 +94,7 @@ describe('get app detail api', () => {
     async ({ flowNodeType, inputKey }) => {
       const owner = await getUser(`detail-dataset-${getNanoid(6)}`);
       const embeddingModel = getModelTestDefaults().embedding;
+      if (!embeddingModel) throw new Error('Missing test embedding model');
       const datasetRepo = injectRepo(DatasetRepoToken);
       const dataset = await datasetRepo.create({
         data: {

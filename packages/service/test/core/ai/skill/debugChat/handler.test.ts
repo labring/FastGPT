@@ -3,6 +3,7 @@ import { defaultQAModels } from '@fastgpt/global/core/ai/constants';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChatRoleEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
+import { UserError } from '@fastgpt/global/common/error/utils';
 import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
 import {
   AgentSkillCreationStatusEnum,
@@ -300,6 +301,26 @@ describe('runSkillDebugChat', () => {
 
     expect(mocks.failChatRound).toHaveBeenCalledWith(expect.objectContaining({ error }));
     expect(streamContext.writeStreamError).not.toHaveBeenCalled();
+  });
+
+  it('commits a step-limited Skill run before returning a terminal error without done', async () => {
+    const message = 'common:api_error.workflow_step_limit';
+    mocks.dispatchWorkFlow.mockResolvedValueOnce({
+      flatNodeResponses: [],
+      assistantResponses: [],
+      durationSeconds: 1,
+      workflowRuntimeSummary: { errorCount: 1, errorText: message },
+      scheduleError: new UserError(message)
+    });
+    await runSkillDebugChat({ req, body, options: createTransport() });
+    expect(mocks.finalizeChatRound).toHaveBeenCalledBefore(streamContext.writeStreamError);
+    expect(mocks.failChatRound).not.toHaveBeenCalled();
+    expect(streamContext.writeStreamError).toHaveBeenCalledWith(
+      expect.objectContaining({ message })
+    );
+    expect(streamContext.responseWrite).not.toHaveBeenCalledWith(
+      workflowSseEvent.done(SseResponseEventEnum.answer)
+    );
   });
 
   it('records a failed round and writes execution errors through the injected stream', async () => {

@@ -40,6 +40,7 @@ import {
 import {
   buildShutdownInterruptedFields,
   commitWorkerChatRound,
+  getScheduleFailure,
   loadWorkerPersistedHistories,
   runRealtimeWorkerLifecycle
 } from '../../../workflow/transport/workerRunner';
@@ -140,6 +141,7 @@ export const executeSkillDebugRealtimeRun = async ({
         workflowRuntimeSummary,
         workflowSuspendResult,
         usageId: workflowUsageId,
+        scheduleError,
         stopped
       } = await dispatchWorkFlow({
         apiVersion: 'v2',
@@ -282,6 +284,8 @@ export const executeSkillDebugRealtimeRun = async ({
         markFinalized
       });
 
+      const failure = getScheduleFailure({ stopped, scheduleError }, input.responseChatItemId);
+      if (failure) return { terminalPayload: failure };
       return {
         writeBeforeTerminal: () => {
           const stopEvent = workflowSseEvent.answerStop();

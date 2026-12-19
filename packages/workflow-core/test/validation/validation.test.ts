@@ -23,7 +23,7 @@ import { applyWorkflowCommand } from '../../src/command/apply';
 import { builtinTemplateProvider } from '../template/provider';
 import { createWorkflowDocument } from '../../src/domain/document';
 import { parseNodeTemplateRef } from '../../src/template/type';
-import { validateWorkflow } from '../../src/validation/index';
+import { validateWorkflow, validateWorkflowForPublication } from '../../src/validation/index';
 import { getDefaultExecutionSourcePort } from '../../src/edge/validation';
 import { compileExecutionEdge, decompileStoreEdge } from '../../src/edge/compiler';
 import { USER_SELECT_REFERENCE_HANDLE_KEY } from '@fastgpt/global/core/workflow/template/system/interactive/userSelect';
@@ -68,6 +68,162 @@ describe('validateWorkflow', () => {
       ).toEqual([]);
     }
   );
+
+  it('checks nested text, defaults and dynamic JSON without inferring literal tuples or rewriting the graph', () => {
+    const field = { label: 'Parameters', renderTypeList: [FlowNodeInputTypeEnum.input] };
+    const doc = makeDocument({
+      inputs: [
+        {
+          ...field,
+          key: 'payload',
+          value: {
+            messages: [{ content: '{{$gone.text$}} {{$gone.text$}}' }, ['plain', 'strings']]
+          }
+        },
+        { ...field, key: 'fallback', defaultValue: { nested: ['{{$start.missing$}}'] } },
+        { ...field, key: 'override', value: 'ok', defaultValue: '{{$deleted.text$}}' },
+        {
+          ...field,
+          key: 'json',
+          renderTypeList: [FlowNodeInputTypeEnum.JSONEditor],
+          valueType: WorkflowIOValueTypeEnum.object,
+          value: '{"n":"{{$start.num$}}","bad":"{{$gone.other$}}"}'
+        }
+      ]
+    });
+    doc.nodes[0].outputs.push({
+      id: 'num-id',
+      key: 'num',
+      type: FlowNodeOutputTypeEnum.static,
+      valueType: WorkflowIOValueTypeEnum.number,
+      label: 'Number'
+    });
+    const original = structuredClone(doc);
+    expect(validateWorkflowForPublication(doc).map((d) => [d.code, d.inputKey])).toEqual(
+      ['payload', 'fallback', 'json'].map((key) => [
+        WorkflowDiagnosticCodeEnum.referenceOutputNotFound,
+        key
+      ])
+    );
+    expect(validateWorkflow(doc, { invalidReferencePolicy: 'asEmpty' })).toEqual([]);
+    expect(doc).toEqual(original);
+  });
+
+  it('validates both sides of the condition, skips literal comparisons and reports the exact row', () => {
+    const doc = makeDocument({
+      flowNodeType: FlowNodeTypeEnum.ifElseNode,
+      inputs: [
+        {
+          key: NodeInputKeyEnum.ifElseList,
+          label: 'Condition',
+          renderTypeList: [FlowNodeInputTypeEnum.custom],
+          value: [
+            {
+              condition: 'AND',
+              list: [
+                {
+                  variable: ['start', 'text'],
+                  condition: VariableConditionEnum.equalTo,
+                  value: '{{$gone.output$}}',
+                  valueType: 'input'
+                },
+                { variable: ['gone', 'text'], condition: VariableConditionEnum.isEmpty },
+                {
+                  variable: ['start', 'text'],
+                  condition: VariableConditionEnum.equalTo,
+                  value: ['start', 'number'],
+                  valueType: 'reference'
+                },
+                {
+                  variable: ['start', 'text'],
+                  condition: VariableConditionEnum.equalTo,
+                  value: ['gone', 'other'],
+                  valueType: 'reference'
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    });
+    doc.nodes[0].outputs.push(
+      {
+        id: 'old-id',
+        key: 'text',
+        label: 'Text',
+        type: FlowNodeOutputTypeEnum.static,
+        valueType: WorkflowIOValueTypeEnum.string
+      },
+      {
+        id: 'number',
+        key: 'number',
+        label: 'Number',
+        type: FlowNodeOutputTypeEnum.static,
+        valueType: WorkflowIOValueTypeEnum.number
+      }
+    );
+    expect(validateWorkflowForPublication(doc).map((d) => [d.code, d.inputKey])).toEqual([
+      [WorkflowDiagnosticCodeEnum.referenceOutputNotFound, 'ifElseList[0].list[1].variable'],
+      [WorkflowDiagnosticCodeEnum.referenceTypeMismatch, 'ifElseList[0].list[2].value'],
+      [WorkflowDiagnosticCodeEnum.referenceOutputNotFound, 'ifElseList[0].list[3].value']
+    ]);
+  });
+
+  it('checks variable update scope and interpolation but preserves literal array values', () => {
+    const doc = makeDocument({
+      flowNodeType: FlowNodeTypeEnum.variableUpdate,
+      inputs: [
+        {
+          key: NodeInputKeyEnum.updateList,
+          label: 'Updates',
+          renderTypeList: [FlowNodeInputTypeEnum.custom],
+          value: [
+            { variable: ['start', 'text'], renderType: 'input', value: ['', '{{$deleted.name$}}'] },
+            { variable: ['start', 'text'], renderType: 'reference', value: ['peer', 'text'] },
+            { variable: ['start', 'text'], renderType: 'input', value: ['', 'hello'] }
+          ]
+        }
+      ]
+    });
+    doc.nodes[0].outputs.push({
+      id: 'old-id',
+      key: 'text',
+      label: 'Text',
+      type: FlowNodeOutputTypeEnum.static,
+      valueType: WorkflowIOValueTypeEnum.string
+    });
+    doc.nodes.push({ ...doc.nodes[0], nodeId: 'peer', flowNodeType: FlowNodeTypeEnum.textEditor });
+    doc.executionEdges.push({
+      source: { kind: 'next', nodeId: 'start' },
+      target: { kind: 'target', nodeId: 'peer' }
+    });
+    expect(validateWorkflowForPublication(doc).map((d) => [d.code, d.inputKey])).toEqual([
+      [WorkflowDiagnosticCodeEnum.referenceOutputNotFound, 'updateList[0].value'],
+      [WorkflowDiagnosticCodeEnum.referenceSourceNotUpstream, 'updateList[1].value']
+    ]);
+  });
+
+  it('prevents handing an unreadable candidate to the canvas and allows debug tools only during preview', () => {
+    const doc = makeDocument({ source: 'debug:tmbId:member' });
+    expect(validateWorkflowForPublication(doc, { allowDebugTools: true })).toEqual([]);
+    expect(validateWorkflowForPublication(doc)).toEqual([
+      { code: WorkflowDiagnosticCodeEnum.debugToolNotAllowed, severity: 'error' }
+    ]);
+    doc.nodes[1].parentNodeId = 'target';
+    expect(validateWorkflowForPublication(doc)).toEqual([
+      expect.objectContaining({
+        code: WorkflowDiagnosticCodeEnum.schemaInvalid,
+        params: { reason: 'Circular workflow parent: target' }
+      })
+    ]);
+    doc.nodes[1].nodeId = ' ';
+    expect(validateWorkflowForPublication(doc)).toEqual([
+      expect.objectContaining({
+        code: WorkflowDiagnosticCodeEnum.schemaInvalid,
+        params: { reason: 'Empty workflow node id' }
+      })
+    ]);
+  });
 
   it('reports duplicate IDs, missing start, unreachable nodes and required inputs', () => {
     const broken: WorkflowDocument = structuredClone(WorkflowDocumentSchema.parse(staticWorkflow));
@@ -133,6 +289,135 @@ describe('validateWorkflow', () => {
       )
     ).toEqual([]);
     expect(withCatch).toEqual(successful);
+
+    // 仅关闭捕获，连线对象不变。下一次校验必须重新识别串行环，并按原顺序定位两条边。
+    withCatch.nodes[1].catchError = false;
+    expect(
+      validateWorkflowForPublication(withCatch)
+        .filter((issue) => issue.code === WorkflowDiagnosticCodeEnum.edgeCreatesCycle)
+        .map((issue) => issue.params?.edge)
+    ).toEqual(before.executionEdges.slice(1));
+  });
+
+  it('rejects a closed automatic branch even under an interactive menu, but allows an exit choice', () => {
+    const doc = makeDocument({
+      flowNodeType: FlowNodeTypeEnum.userSelect,
+      inputs: [
+        {
+          key: NodeInputKeyEnum.userSelectOptions,
+          label: 'Menu',
+          renderTypeList: [FlowNodeInputTypeEnum.custom],
+          value: [
+            { key: 'run', value: 'Run' },
+            { key: 'back', value: 'Menu' }
+          ]
+        }
+      ]
+    });
+    const answer = (nodeId: string) => ({
+      nodeId,
+      flowNodeType: FlowNodeTypeEnum.answerNode,
+      name: nodeId,
+      inputs: [],
+      outputs: []
+    });
+    doc.nodes[0].outputs.push({
+      key: 'text',
+      id: 'text',
+      label: 'Text',
+      type: FlowNodeOutputTypeEnum.static,
+      valueType: WorkflowIOValueTypeEnum.string
+    });
+    doc.nodes.push(
+      {
+        ...answer('decision'),
+        flowNodeType: FlowNodeTypeEnum.ifElseNode,
+        inputs: [
+          {
+            key: NodeInputKeyEnum.ifElseList,
+            label: 'Decision',
+            renderTypeList: [FlowNodeInputTypeEnum.custom],
+            value: [
+              {
+                condition: 'AND',
+                list: [{ variable: ['start', 'text'], condition: VariableConditionEnum.isEmpty }]
+              }
+            ]
+          }
+        ]
+      },
+      answer('retry'),
+      answer('notify'),
+      answer('menu')
+    );
+    const link = (
+      source: string,
+      target: string,
+      branchKey?: string
+    ): WorkflowDocument['executionEdges'][number] => ({
+      source: branchKey
+        ? { kind: 'branch', nodeId: source, branchKey }
+        : { kind: 'next', nodeId: source },
+      target: { kind: 'target', nodeId: target }
+    });
+    doc.executionEdges.push(
+      link('target', 'menu', 'back'),
+      link('menu', 'target'),
+      link('target', 'decision', 'run'),
+      link('decision', 'retry', 'IF'),
+      link('decision', 'notify', 'IF'),
+      link('retry', 'decision')
+    );
+    const issues = () => validateWorkflow(doc, { invalidReferencePolicy: 'error' });
+    expect(issues()).toEqual([]);
+    doc.executionEdges.push(link('decision', 'retry', 'ELSE'));
+    expect(issues().map(({ code, nodeId }) => [code, nodeId])).toEqual([
+      [WorkflowDiagnosticCodeEnum.deadLoop, 'decision'],
+      [WorkflowDiagnosticCodeEnum.deadLoop, 'retry']
+    ]);
+    doc.executionEdges.pop();
+    doc.executionEdges.push(link('decision', 'target', 'ELSE'));
+    expect(issues()).toEqual([]);
+  });
+
+  it('accepts repeated user selection but rejects an unknown return port', () => {
+    const doc = makeDocument({
+      flowNodeType: FlowNodeTypeEnum.userSelect,
+      inputs: [
+        {
+          key: NodeInputKeyEnum.userSelectOptions,
+          label: 'Menu',
+          renderTypeList: [FlowNodeInputTypeEnum.custom],
+          value: [
+            { key: 'back', value: 'Return {{$literal.name$}}' },
+            { key: 'again', value: 'Retry' }
+          ]
+        }
+      ]
+    });
+    for (const branchKey of ['back', 'again']) {
+      doc.executionEdges.push({
+        source: { kind: 'branch', nodeId: 'target', branchKey },
+        target: { kind: 'target', nodeId: 'target' }
+      });
+    }
+    expect(validateWorkflow(doc, { invalidReferencePolicy: 'error' })).toEqual([]);
+    doc.executionEdges[1].source = { kind: 'branch', nodeId: 'target', branchKey: 'deleted' };
+    expect(validateWorkflow(doc, { invalidReferencePolicy: 'error' })).toContainEqual(
+      expect.objectContaining({ severity: 'error' })
+    );
+  });
+
+  it('allows a menu that always waits for a submitted form before returning', () => {
+    const doc = makeDocument({ flowNodeType: FlowNodeTypeEnum.formInput });
+    doc.nodes.push({ ...doc.nodes[1], nodeId: 'reply', flowNodeType: FlowNodeTypeEnum.answerNode });
+    doc.executionEdges.push(
+      { source: { kind: 'next', nodeId: 'target' }, target: { kind: 'target', nodeId: 'reply' } },
+      { source: { kind: 'next', nodeId: 'reply' }, target: { kind: 'target', nodeId: 'target' } }
+    );
+    expect(
+      validateWorkflow(doc, { invalidReferencePolicy: 'error' }).map((issue) => issue.code)
+    ).not.toContain(WorkflowDiagnosticCodeEnum.edgeCreatesCycle);
   });
 
   it('reports incomplete variable update rows', async () => {
@@ -993,6 +1278,35 @@ describe('validateWorkflow', () => {
     expect(
       validateWorkflow(document, { invalidReferencePolicy: 'error' }).map((item) => item.code)
     ).toContain(WorkflowDiagnosticCodeEnum.branchConfigurationInvalid);
+  });
+
+  it('requires the Agent sandbox for selected skills only at final delivery', () => {
+    const document = makeDocument({
+      flowNodeType: FlowNodeTypeEnum.agent,
+      inputs: [
+        {
+          key: NodeInputKeyEnum.skills,
+          label: 'Skills',
+          renderTypeList: [FlowNodeInputTypeEnum.selectSkill],
+          value: [{ skillId: '67f4c91c79a4d61b1f116b2b' }]
+        }
+      ]
+    });
+    expect(validateWorkflow(document, { invalidReferencePolicy: 'error' })).toEqual([]);
+    expect(validateWorkflowForPublication(document)).toEqual([
+      expect.objectContaining({
+        code: WorkflowDiagnosticCodeEnum.skillSandboxRequired,
+        nodeId: 'target',
+        inputKey: NodeInputKeyEnum.skills
+      })
+    ]);
+    document.nodes[1].inputs.push({
+      key: NodeInputKeyEnum.useAgentSandbox,
+      label: 'Sandbox',
+      renderTypeList: [FlowNodeInputTypeEnum.switch],
+      value: true
+    });
+    expect(validateWorkflowForPublication(document)).toEqual([]);
   });
 
   it('requires a tool or the sandbox option on tool calls', () => {

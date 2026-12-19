@@ -20,6 +20,7 @@ import { SseResponseEventEnum } from '@fastgpt/global/core/workflow/runtime/cons
 import { workflowSseEvent } from '@fastgpt/global/core/workflow/runtime/sse';
 import type { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import type { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
+import { translateApiMessage } from '@fastgpt/service/common/i18n/request';
 import { getLocale } from '@fastgpt/service/common/middle/i18n';
 import { markProfileError } from '@fastgpt/service/common/profiling';
 import { jsonRes } from '@fastgpt/service/common/response';
@@ -325,7 +326,7 @@ export const runAppChatCompletionsViaTransport = async (
     res.json({
       ...(detail ? { responseData: feResponseData, newVariables } : {}),
       title: generatedTitle,
-      error: finalError,
+      error: typeof finalError === 'string' ? translateApiMessage(finalError, res) : finalError,
       id: saveChatId,
       model: '',
       usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 1 },

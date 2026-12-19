@@ -65,7 +65,8 @@ const PublishAppBodyCommonShape = {
   }),
   autoSave: BoolSchema.optional().meta({
     example: false,
-    description: '是否为编辑器自动保存；自动保存会覆盖当前自动保存记录'
+    description:
+      '自动保存会覆盖当前自动保存记录，即使同时传入 isPublish 也只保存草稿。手动和自动保存草稿会清理悬空连线，拒绝空白或重复的节点 ID 和循环父级关系'
   }),
   returnWorkflow: BoolSchema.optional().meta({
     example: true,

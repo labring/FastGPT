@@ -1,8 +1,6 @@
+import { hydrateWorkflowEditor } from '@fastgpt/workflow-core/src/editor/runtime';
 import { migrateWorkflowToCurrent } from '@fastgpt/global/common/workflow/migration';
-import {
-  hydrateWorkflowEditor,
-  serializeWorkflowEditor
-} from '@fastgpt/global/common/workflow/editor/protocol';
+import { serializeWorkflowEditor } from '@fastgpt/global/common/workflow/editor/protocol';
 import { createTestWorkflowDispatch } from '@fastgpt/service/test/core/workflow/dispatch/context/fixtures';
 import { describe, it, expect, vi } from 'vitest';
 import { dispatchUpdateVariable as dispatchUpdateVariableWithoutContext } from '@fastgpt/service/core/workflow/dispatch/tools/runUpdateVar';

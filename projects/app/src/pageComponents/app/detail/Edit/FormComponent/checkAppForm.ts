@@ -9,7 +9,7 @@ import {
 import {
   checkAgentResourceIssues,
   checkAgentSandboxIssues
-} from '@/web/core/workflow/check/resource';
+} from '@fastgpt/workflow-core/validation/resource';
 import type { Form2WorkflowFnType } from './type';
 
 /**

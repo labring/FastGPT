@@ -11,7 +11,8 @@ import {
   FlowNodeOutputTypeEnum,
   FlowNodeTypeEnum
 } from '@fastgpt/global/core/workflow/node/constant';
-import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
+import { answerGraph, startNode } from '#fastgpt/app/test/utils/workflowFixture';
+import { NodeInputKeyEnum, NodeOutputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import type { CreateAppBodyType } from '@fastgpt/global/openapi/core/app/common/api';
 import {
   OwnerRoleVal,
@@ -53,6 +54,24 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 type EmptyRequestParams = Record<string, never>;
 
 describe('create api', () => {
+  it('keeps an incomplete imported workflow editable without granting it a live version', async () => {
+    const {
+      members: [creator]
+    } = await getFakeUsers(1);
+    const appId = await createapi.onCreateApp({
+      name: 'Incomplete import',
+      type: AppTypeEnum.workflow,
+      teamId: creator.teamId,
+      tmbId: creator.tmbId,
+      nodes: [startNode]
+    });
+    expect((await findAppById(appId))?.publishedVersionId).toBeUndefined();
+    expect(await findOneAppVersionDoc({ appId })).toMatchObject({
+      isPublish: false,
+      nodes: [{ nodeId: 'start' }]
+    });
+  });
+
   it('initializes issues for the models in an app’s first published version', async () => {
     const {
       members: [creator]
@@ -71,12 +90,14 @@ describe('create api', () => {
       type: AppTypeEnum.workflow,
       teamId: creator.teamId,
       tmbId: creator.tmbId,
-      nodes: [],
+      ...answerGraph(),
       chatConfig: { questionGuide: { open: true, modelId: model.modelId } }
     });
-    expect((await findAppById(id))?.modelIssues).toEqual([
-      { modelId: model.modelId, status: 'upcoming_deprecation' }
-    ]);
+    const app = await findAppById(id);
+    expect(app?.publishedVersionId).toBeDefined();
+    const initial = await findOneAppVersionDoc({ appId: id, _id: app?.publishedVersionId });
+    expect(initial?.nodes[0].outputs).toMatchObject([{ key: NodeOutputKeyEnum.userChatInput }]);
+    expect(app?.modelIssues).toEqual([{ modelId: model.modelId, status: 'upcoming_deprecation' }]);
   });
 
   it('should return 200 when create app success', async () => {
@@ -158,14 +179,6 @@ describe('create api', () => {
     expect(res4.data).toBeDefined();
   });
 
-  const workflowStart = {
-    nodeId: 'start',
-    flowNodeType: FlowNodeTypeEnum.workflowStart,
-    name: 'Start',
-    inputs: [],
-    outputs: []
-  };
-
   it.each([
     {
       message: 'Circular workflow parent: loop',
@@ -180,10 +193,10 @@ describe('create api', () => {
         }
       ]
     },
-    { message: 'Duplicate workflow node id: start', nodes: [workflowStart, workflowStart] },
+    { message: 'Duplicate workflow node id: start', nodes: [startNode, startNode] },
     {
       message: 'Workflow edge references a missing node: start -> removed',
-      nodes: [workflowStart],
+      nodes: [startNode],
       edges: [
         {
           source: 'start',
@@ -221,8 +234,8 @@ describe('create api', () => {
       tags: [],
       workflow: {
         nodes: [
-          workflowStart,
-          { ...workflowStart, nodeId: 'answer', flowNodeType: FlowNodeTypeEnum.answerNode }
+          startNode,
+          { ...startNode, nodeId: 'answer', flowNodeType: FlowNodeTypeEnum.answerNode }
         ],
         edges: [
           validEdge,
@@ -813,11 +826,9 @@ describe('commercial template app creation avatar lifecycle', () => {
     const refreshAvatarSpy = vi.fn().mockImplementation(async () => {
       order.push('refreshAvatar');
     });
-    vi.mocked(getS3AvatarSource).mockImplementation(() => ({
-      ...baseAvatarSource,
-      copyAvatar: copyAvatarSpy,
-      refreshAvatar: refreshAvatarSpy
-    }));
+    vi.spyOn(baseAvatarSource, 'copyAvatar').mockImplementation(copyAvatarSpy);
+    vi.spyOn(baseAvatarSource, 'refreshAvatar').mockImplementation(refreshAvatarSpy);
+    vi.mocked(getS3AvatarSource).mockReturnValue(baseAvatarSource);
     const origRunInTransaction = dalTransaction.runInTransaction;
     let inQuotaLock = false;
     const lockSpy = vi
@@ -867,7 +878,8 @@ describe('commercial template app creation avatar lifecycle', () => {
     } finally {
       txSpy.mockRestore();
       lockSpy.mockRestore();
-      vi.mocked(getS3AvatarSource).mockImplementation(() => baseAvatarSource);
+      vi.mocked(baseAvatarSource.copyAvatar).mockRestore();
+      vi.mocked(baseAvatarSource.refreshAvatar).mockRestore();
     }
   });
 });

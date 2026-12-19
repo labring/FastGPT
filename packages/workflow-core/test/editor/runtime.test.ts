@@ -1,3 +1,4 @@
+import { createWorkflowEditor, hydrateWorkflowEditor } from '../../src/editor/runtime';
 import { describe, expect, it, vi } from 'vitest';
 import { defaultAppSelectFileConfig } from '@fastgpt/global/core/app/constants';
 import {
@@ -10,12 +11,11 @@ import {
   NodeInputKeyEnum,
   NodeOutputKeyEnum,
   VARIABLE_NODE_ID,
+  VariableInputEnum,
   WorkflowIOValueTypeEnum
 } from '@fastgpt/global/core/workflow/constants';
-import { createWorkflowEditor } from '@fastgpt/global/common/workflow/editor/runtime/runtime';
 import * as documentRules from '@fastgpt/global/common/workflow/editor/runtime/documentRules';
-import * as issueRules from '@fastgpt/global/common/workflow/editor/runtime/issueRules';
-import { hydrateWorkflowEditor } from '@fastgpt/global/common/workflow/editor/protocol';
+import * as issueRules from '../../src/editor/issueRules';
 import type {
   WorkflowChange,
   WorkflowCommand,
@@ -120,7 +120,8 @@ it('adds a batch without repeatedly copying the staged node array', () => {
 
 it('does not recopy the shared reference bucket for each consumer in a batch', () => {
   const runtime = createRuntime();
-  const referenceField = runtime.getNode('answer')!.inputs[0];
+  const referenceField = runtime.getWorkflowData().nodes.find((node) => node.nodeId === 'answer')!
+    .inputs[0];
   const sharedConsumer = getFieldIdentityKey({
     nodeId: 'consumer-0',
     key: referenceField.key,
@@ -389,7 +390,8 @@ describe('workflow start auto-fill runtime', () => {
         nodeId: 'start',
         patch: {
           outputs: editor
-            .getNode('start')!
+            .getWorkflowData()
+            .nodes.find((node) => node.nodeId === 'start')!
             .outputs.filter((output) => output.id !== NodeOutputKeyEnum.userFiles)
         }
       }).ok
@@ -666,7 +668,7 @@ describe('workflow editor runtime modules', () => {
           {
             key: 'customerName',
             label: 'Customer name',
-            type: 'input',
+            type: VariableInputEnum.input,
             description: 'Name used by the workflow'
           }
         ]
@@ -690,7 +692,12 @@ describe('workflow editor runtime modules', () => {
 
   it('invalidates a removed variable reference when the batch also changes the welcome text', () => {
     const editor = createRuntime();
-    const variable = { key: 'name', label: 'Name', type: 'input', description: '' } as const;
+    const variable = {
+      key: 'name',
+      label: 'Name',
+      type: VariableInputEnum.input,
+      description: ''
+    } as const;
     const query = {
       nodeId: 'answer',
       fieldKey: NodeInputKeyEnum.answerText,
@@ -1011,7 +1018,10 @@ describe('workflow editor runtime modules', () => {
     const query = { nodeId: 'http', fieldKey: NodeInputKeyEnum.headerSecret };
     expect(
       getInputReferences(
-        editor.getNode('http')!.inputs.find((input) => input.key === query.fieldKey)!,
+        editor
+          .getWorkflowData()
+          .nodes.find((node) => node.nodeId === 'http')!
+          .inputs.find((input) => input.key === query.fieldKey)!,
         FlowNodeTypeEnum.httpRequest468
       )
     ).toEqual([['start', 'userChatInput']]);
@@ -1613,7 +1623,7 @@ describe('workflow editor runtime modules', () => {
           {
             key: 'customerName',
             label: 'Customer name',
-            type: 'input',
+            type: VariableInputEnum.input,
             valueType: WorkflowIOValueTypeEnum.string,
             description: 'Name used by the workflow'
           }
@@ -2843,7 +2853,14 @@ describe('workflow editor runtime modules', () => {
       name: 'Source',
       flowNodeType: FlowNodeTypeEnum.workflowStart,
       inputs: [],
-      outputs: [{ key: resultKey, id: resultKey, valueType: WorkflowIOValueTypeEnum.arrayString }]
+      outputs: [
+        {
+          key: resultKey,
+          id: resultKey,
+          type: FlowNodeOutputTypeEnum.static,
+          valueType: WorkflowIOValueTypeEnum.arrayString
+        }
+      ]
     };
     const nodes = [
       start,
@@ -2860,7 +2877,12 @@ describe('workflow editor runtime modules', () => {
               ])
             ],
             outputs: [
-              { key: resultKey, id: resultKey, valueType: WorkflowIOValueTypeEnum.arrayAny }
+              {
+                key: resultKey,
+                id: resultKey,
+                type: FlowNodeOutputTypeEnum.static,
+                valueType: WorkflowIOValueTypeEnum.arrayAny
+              }
             ]
           },
           {
@@ -2939,7 +2961,7 @@ describe('workflow editor runtime modules', () => {
             {
               key: 'result',
               label: 'Result',
-              type: 'input',
+              type: VariableInputEnum.input,
               description: 'Loop result',
               valueType: WorkflowIOValueTypeEnum.object
             }
@@ -2957,7 +2979,7 @@ describe('workflow editor runtime modules', () => {
             {
               key: 'result',
               label: 'Result',
-              type: 'input',
+              type: VariableInputEnum.input,
               description: 'Loop result',
               valueType: WorkflowIOValueTypeEnum.string
             }
@@ -3131,11 +3153,11 @@ const createReasoningRuntime = ({
       return llmModelMap.byId[model]?.reasoning !== true;
     }
   );
-  const environment: WorkflowEnvironment = {
+  const environment = {
     models: [
       {
         modelId: 'reasoning-model',
-        model: 'reasoning-model',
+        legacyModel: 'reasoning-model',
         type: ModelTypeEnum.llm,
         config: {
           maxContext: 1,
@@ -3146,6 +3168,15 @@ const createReasoningRuntime = ({
       }
     ],
     sandbox: { configured: true, planSupported: true }
+  } satisfies WorkflowEnvironment;
+  const reasoningOutput: FlowNodeTemplateOutputItemType = {
+    id: NodeOutputKeyEnum.reasoningText,
+    key: NodeOutputKeyEnum.reasoningText,
+    type: FlowNodeOutputTypeEnum.static,
+    label: 'Reasoning',
+    valueType: WorkflowIOValueTypeEnum.string,
+    invalid: true,
+    invalidCondition
   };
   const editor = createWorkflowEditor(
     {
@@ -3177,17 +3208,7 @@ const createReasoningRuntime = ({
               value: modelValue
             }
           ],
-          outputs: [
-            {
-              id: NodeOutputKeyEnum.reasoningText,
-              key: NodeOutputKeyEnum.reasoningText,
-              type: FlowNodeOutputTypeEnum.static,
-              label: 'Reasoning',
-              valueType: WorkflowIOValueTypeEnum.string,
-              invalid: true,
-              invalidCondition
-            }
-          ]
+          outputs: [reasoningOutput]
         },
         {
           nodeId: 'consumer',
@@ -3373,7 +3394,7 @@ describe('workflow environment facts', () => {
           {
             key: 'customerName',
             label: 'Customer name',
-            type: 'input',
+            type: VariableInputEnum.input,
             valueType: WorkflowIOValueTypeEnum.string,
             description: 'Name used by the workflow'
           }
@@ -3783,13 +3804,14 @@ describe('workflow environment facts', () => {
       {
         ...unsupportedModel,
         modelId: 'supported-reasoning-model',
-        model: 'supported-reasoning-model',
+        legacyModel: 'supported-reasoning-model',
         config: { ...unsupportedModel.config!, reasoning: true }
       }
     ];
     const selectModel = (modelValue: string) => {
       const inputs = editor
-        .getNode('source')!
+        .getWorkflowData()
+        .nodes.find((node) => node.nodeId === 'source')!
         .inputs.map((input) =>
           input.key === NodeInputKeyEnum.aiModelId ? { ...input, value: modelValue } : input
         );
@@ -3829,7 +3851,7 @@ describe('workflow environment facts', () => {
     editor.subscribeField(fieldQuery, fieldListener);
     editor.subscribeReferenceOptions(referenceListener);
 
-    const consumer = editor.getNode('consumer')!;
+    const consumer = editor.getWorkflowData().nodes.find((node) => node.nodeId === 'consumer')!;
     editor.dispatch({
       type: 'updateNode',
       nodeId: 'consumer',
@@ -3849,12 +3871,12 @@ describe('workflow environment facts', () => {
       {
         ...unsupportedModel,
         modelId: 'supported-reasoning-model',
-        model: 'supported-reasoning-model',
+        legacyModel: 'supported-reasoning-model',
         config: { ...unsupportedModel.config!, reasoning: true }
       }
     ];
     const selectModel = (modelValue: string) => {
-      const node = editor.getNode('source')!;
+      const node = editor.getWorkflowData().nodes.find((node) => node.nodeId === 'source')!;
       return editor.dispatch({
         type: 'updateNode',
         nodeId: 'source',
@@ -4034,7 +4056,7 @@ describe('workflow environment facts', () => {
       }
     );
     const before = editor.getWorkflow();
-    environment.models = [{ modelId: 'gone', model: 'gone', type: ModelTypeEnum.llm }];
+    environment.models = [{ modelId: 'gone', legacyModel: 'gone', type: ModelTypeEnum.llm }];
 
     expect(editor.refreshIssues('all').nodeIds).toEqual([]);
     expect(editor.getWorkflow()).not.toBe(before);

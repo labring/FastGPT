@@ -1190,3 +1190,14 @@ export const applyWorkflowNodeOutputValidity = ({
 };
 
 // endregion
+
+/** 编辑与发布共同派生持久化字段，不初始化历史和订阅。 */
+export const prepareEditorDocument = (strictCanonicalData: unknown) => {
+  const initial = buildDocument(strictCanonicalData);
+  // 建立初始保存点前按真实父子关系修复存量容器清单，避免载入产生编辑记录。
+  initial.document.nodes = applyPersistedDerivedFields({
+    nodes: initial.document.nodes,
+    chatConfig: initial.document.chatConfig
+  }).nodes;
+  return initial;
+};
