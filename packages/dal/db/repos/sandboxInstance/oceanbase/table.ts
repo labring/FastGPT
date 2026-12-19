@@ -55,7 +55,7 @@ export const SANDBOX_INSTANCE_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`agen
   \`source_type\` VARCHAR(64) NOT NULL,
   \`source_id\` VARCHAR(191) NOT NULL,
   \`user_id\` VARCHAR(1024) NOT NULL,
-  \`user_id_hash\` CHAR(64) GENERATED ALWAYS AS (SHA2(\`user_id\`, 256)) STORED,
+  \`user_id_hash\` CHAR(64) GENERATED ALWAYS AS (SHA2(\`user_id\`, 256)) STORED NOT NULL,
   \`status\` VARCHAR(64) NOT NULL,
   \`last_active_at\` DATETIME(3) NOT NULL,
   \`created_at\` DATETIME(3) NULL,

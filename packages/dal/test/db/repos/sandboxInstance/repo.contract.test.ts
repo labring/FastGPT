@@ -84,7 +84,7 @@ describe('SandboxInstanceRepository OceanBase DDL, L0 SQL & dialect registration
     expect(SANDBOX_INSTANCE_OCEANBASE_DDL).toContain('`source_id` VARCHAR(191) NOT NULL');
     expect(SANDBOX_INSTANCE_OCEANBASE_DDL).toContain('`user_id` VARCHAR(1024) NOT NULL');
     expect(SANDBOX_INSTANCE_OCEANBASE_DDL).toContain(
-      '`user_id_hash` CHAR(64) GENERATED ALWAYS AS (SHA2(`user_id`, 256)) STORED'
+      '`user_id_hash` CHAR(64) GENERATED ALWAYS AS (SHA2(`user_id`, 256)) STORED NOT NULL'
     );
     expect(SANDBOX_INSTANCE_OCEANBASE_DDL).toContain(
       'UNIQUE KEY `fg_sb_v3_provider_sandbox` (`provider`, `sandbox_id`)'
@@ -1185,6 +1185,117 @@ describe.each(backends)('SandboxInstanceRepository contract ($name)', (backend) 
       matchInstanceIdentity: true
     });
     expect(claimedMultiArray?.status).toBe(SandboxInstanceStatusEnum.stopping);
+  });
+
+  it('matches workspace volume name and claimName strictly byte-for-byte across touchRunning, claimOperation, and getOpsOverviewStats', async () => {
+    const oldTime = new Date('2026-06-01T00:00:00.000Z');
+    const upperVolume = nextIdentity('ws-upper');
+    const lowerVolume = nextIdentity('ws-lower');
+    const currentImageForms = getSandboxImageStoredForms('registry.example.com:5000/team/runtime');
+
+    await insertRawCompatRow({
+      provider: SANDBOX_PROVIDER,
+      ...upperVolume,
+      sourceType: ChatSourceTypeEnum.app,
+      teamId: 'team-ws-case',
+      status: SandboxInstanceStatusEnum.running,
+      instanceId: 'remote-ws-upper',
+      image: 'Registry.Example.com:5000/team/runtime',
+      storage: {
+        volumes: [{ name: 'WORKSPACE', claimName: 'pvc-upper', mountPath: '/home/sandbox' }]
+      },
+      lastActiveAt: oldTime,
+      createdAt: oldTime
+    });
+    await insertRawCompatRow({
+      provider: SANDBOX_PROVIDER,
+      ...lowerVolume,
+      sourceType: ChatSourceTypeEnum.app,
+      teamId: 'team-ws-case',
+      status: SandboxInstanceStatusEnum.running,
+      instanceId: 'remote-ws-lower',
+      image: 'registry.example.com:5000/team/runtime ',
+      storage: {
+        volumes: [{ name: 'workspace', claimName: 'pvc-lower', mountPath: '/home/sandbox' }]
+      },
+      lastActiveAt: oldTime,
+      createdAt: oldTime
+    });
+
+    const stats = await repo.getOpsOverviewStats({
+      now: oldTime,
+      staleErrorPolicy: TEST_STALE_POLICY,
+      currentImageForms,
+      maxPerTeam: null
+    });
+    expect(stats.warmVolumeCount).toBe(1);
+    expect(stats.outdatedImageCount).toBe(2);
+
+    const outdatedPage = await repo.findOpsInstancesPage({
+      onlyOutdatedImage: true,
+      currentImageForms,
+      staleErrorPolicy: TEST_STALE_POLICY,
+      offset: 0,
+      pageSize: 10,
+      now: oldTime
+    });
+    expect(outdatedPage.list.map((item) => item.sandboxId).sort()).toEqual(
+      [upperVolume.sandboxId, lowerVolume.sandboxId].sort()
+    );
+
+    await expect(
+      repo.touchRunning({
+        ...upperVolume,
+        sourceType: ChatSourceTypeEnum.app,
+        expectedWorkspaceClaimName: 'pvc-upper'
+      })
+    ).resolves.toBeNull();
+
+    const loadedUpper = await repo.findBySandboxId({ sandboxId: upperVolume.sandboxId });
+    await expect(
+      repo.claimOperation({
+        resource: {
+          ...loadedUpper!,
+          storage: {
+            volumes: [{ name: 'workspace', claimName: 'pvc-upper' }]
+          }
+        },
+        status: SandboxInstanceStatusEnum.stopping,
+        type: SandboxOperationTypeEnum.stop,
+        matchInstanceIdentity: true
+      })
+    ).resolves.toBeNull();
+
+    await expect(
+      repo.touchRunning({
+        ...lowerVolume,
+        sourceType: ChatSourceTypeEnum.app,
+        expectedWorkspaceClaimName: 'pvc-lower '
+      })
+    ).resolves.toBeNull();
+
+    const loadedLower = await repo.findBySandboxId({ sandboxId: lowerVolume.sandboxId });
+    await expect(
+      repo.claimOperation({
+        resource: {
+          ...loadedLower!,
+          storage: {
+            volumes: [{ name: 'workspace', claimName: 'pvc-lower ' }]
+          }
+        },
+        status: SandboxInstanceStatusEnum.stopping,
+        type: SandboxOperationTypeEnum.stop,
+        matchInstanceIdentity: true
+      })
+    ).resolves.toBeNull();
+
+    const touchedLower = await repo.touchRunning({
+      ...lowerVolume,
+      sourceType: ChatSourceTypeEnum.app,
+      expectedWorkspaceClaimName: 'pvc-lower'
+    });
+    expect(touchedLower).not.toBeNull();
+    expect(touchedLower!.lastActiveAt.getTime()).toBeGreaterThan(oldTime.getTime());
   });
 
   it('keeps Mixed storage read contract symmetric with ops stats/list/detail and post-write claimOperation', async () => {

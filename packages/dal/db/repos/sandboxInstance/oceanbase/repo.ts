@@ -243,10 +243,13 @@ const applyUnsetColumns = ({
   }
 };
 
-const buildWorkspaceClaimWhere = (claimName?: string): Expression<SqlBool> | undefined => {
-  if (!claimName) {
-    return undefined;
-  }
+const buildWorkspaceVolumeExistsSql = (claimName?: string): Expression<SqlBool> => {
+  const claimComparison =
+    claimName !== undefined
+      ? sql`AND CAST(JSON_UNQUOTE(jt.vclaim_raw) AS BINARY) = CAST(${claimName} AS BINARY)`
+      : sql`AND CAST(JSON_UNQUOTE(jt.vclaim_raw) AS BINARY) != CAST('' AS BINARY)`;
+
+  // 显式以 JSON 投影并通过 CAST(... AS BINARY) 逐字节比对，避免默认 utf8mb4_general_ci 与 PAD SPACE 漂移。
   return sql<SqlBool>`(
     storage_json IS NOT NULL
     AND EXISTS (
@@ -259,16 +262,25 @@ const buildWorkspaceClaimWhere = (claimName?: string): Expression<SqlBool> | und
           ELSE JSON_ARRAY()
         END,
         '$[*]' COLUMNS(
-          vname VARCHAR(128) PATH '$.name',
+          vname_raw JSON PATH '$.name',
           vclaim_raw JSON PATH '$.claimName'
         )
       ) AS jt
-      WHERE jt.vname = ${SANDBOX_WORKSPACE_VOLUME_NAME}
+      WHERE jt.vname_raw IS NOT NULL
+        AND JSON_TYPE(jt.vname_raw) = 'STRING'
+        AND CAST(JSON_UNQUOTE(jt.vname_raw) AS BINARY) = CAST(${SANDBOX_WORKSPACE_VOLUME_NAME} AS BINARY)
         AND jt.vclaim_raw IS NOT NULL
         AND JSON_TYPE(jt.vclaim_raw) = 'STRING'
-        AND JSON_UNQUOTE(jt.vclaim_raw) = ${claimName}
+        ${claimComparison}
     )
   )`;
+};
+
+const buildWorkspaceClaimWhere = (claimName?: string): Expression<SqlBool> | undefined => {
+  if (!claimName) {
+    return undefined;
+  }
+  return buildWorkspaceVolumeExistsSql(claimName);
 };
 
 const buildSandboxOpsErrorExpr = (
@@ -325,13 +337,13 @@ const buildSandboxImageMatchSql = (
 ): Expression<SqlBool> => {
   const branches = imageForms.map((form) =>
     typeof form === 'string'
-      ? sql<SqlBool>`(image IS NOT NULL AND JSON_TYPE(image) = 'STRING' AND JSON_UNQUOTE(image) = ${form})`
+      ? sql<SqlBool>`(image IS NOT NULL AND JSON_TYPE(image) = 'STRING' AND CAST(JSON_UNQUOTE(image) AS BINARY) = CAST(${form} AS BINARY))`
       : sql<SqlBool>`(
           image IS NOT NULL
           AND JSON_TYPE(image) = 'OBJECT'
           AND JSON_TYPE(JSON_EXTRACT(image, '$.repository')) = 'STRING'
-          AND JSON_UNQUOTE(JSON_EXTRACT(image, '$.repository')) = ${form.repository}
-          AND (
+          AND CAST(JSON_UNQUOTE(JSON_EXTRACT(image, '$.repository')) AS BINARY) = CAST(${form.repository} AS BINARY)
+          AND CAST((
             CASE
               WHEN JSON_EXTRACT(image, '$.tag') IS NULL OR JSON_TYPE(JSON_EXTRACT(image, '$.tag')) = 'NULL'
                 THEN ''
@@ -339,7 +351,7 @@ const buildSandboxImageMatchSql = (
                 THEN JSON_UNQUOTE(JSON_EXTRACT(image, '$.tag'))
               ELSE '__sandbox_non_string_tag__'
             END
-          ) = ${form.tag ?? ''}
+          ) AS BINARY) = CAST(${form.tag ?? ''} AS BINARY)
         )`
   );
   // 历史对象缺失 repository 时 JSON_EXTRACT/JSON_TYPE 返回 NULL，外层 COALESCE 将 UNKNOWN 归一为 FALSE，
@@ -1587,25 +1599,7 @@ export class OceanBaseSandboxInstanceRepository
             )`.as('total_archive_size_bytes'),
             sql<string | number>`SUM(
               CASE
-                WHEN storage_json IS NOT NULL AND EXISTS (
-                  SELECT 1 FROM JSON_TABLE(
-                    CASE
-                      WHEN JSON_TYPE(JSON_EXTRACT(storage_json, '$.volumes')) = 'ARRAY'
-                        THEN JSON_EXTRACT(storage_json, '$.volumes')
-                      WHEN JSON_TYPE(JSON_EXTRACT(storage_json, '$.volumes')) = 'OBJECT'
-                        THEN JSON_ARRAY(JSON_EXTRACT(storage_json, '$.volumes'))
-                      ELSE JSON_ARRAY()
-                    END,
-                    '$[*]' COLUMNS(
-                      vname VARCHAR(128) PATH '$.name',
-                      vclaim_raw JSON PATH '$.claimName'
-                    )
-                  ) AS jt
-                  WHERE jt.vname = ${SANDBOX_WORKSPACE_VOLUME_NAME}
-                    AND jt.vclaim_raw IS NOT NULL
-                    AND JSON_TYPE(jt.vclaim_raw) = 'STRING'
-                    AND JSON_UNQUOTE(jt.vclaim_raw) != ''
-                ) THEN 1 ELSE 0
+                WHEN ${buildWorkspaceVolumeExistsSql()} THEN 1 ELSE 0
               END
             )`.as('warm_volume_count'),
             outdatedImageSelect.as('outdated_image_count')
