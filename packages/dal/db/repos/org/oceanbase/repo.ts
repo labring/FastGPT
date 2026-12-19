@@ -12,7 +12,7 @@ import {
   DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
   escapeOceanBaseLikePattern,
   OceanBaseRepositoryBase,
-  sqlLikeCaseInsensitiveWithEscape,
+  sqlCaseInsensitiveContains,
   sqlLikeWithEscape,
   sqlOceanBaseBinary,
   sqlOceanBaseUtf8Bin
@@ -773,12 +773,7 @@ export class OceanBaseOrgRepository
       .where('team_id', '=', normalizedTeamId)
       .$if(path !== undefined, (qb) => qb.where((eb) => buildExactPathPredicate(eb, path ?? '')))
       .$if(searchKey !== undefined && searchKey.length > 0, (qb) =>
-        qb.where(
-          sqlLikeCaseInsensitiveWithEscape(
-            'name',
-            `%${escapeOceanBaseLikePattern(searchKey ?? '')}%`
-          )
-        )
+        qb.where(sqlCaseInsensitiveContains('name', searchKey ?? ''))
       )
       .orderBy('_id', 'asc')
       .$if(safeLimit !== undefined, (qb) => qb.limit(safeLimit ?? 10))

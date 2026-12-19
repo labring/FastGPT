@@ -1303,7 +1303,30 @@ describe.each(backends)('OrgRepository contract ($name)', (backend) => {
 
   it('matches Unicode names identically across MongoDB and OceanBase in listByTeam', async () => {
     const teamId = createEntityId();
-    const names = ['İstanbul', 'İZMİR', 'ΑΘΗΝΑΣ', 'ΟΣ', 'FASTGPT', '广州'] as const;
+    const names = [
+      'İstanbul',
+      'İZMİR',
+      'ΑΘΗΝΑΣ',
+      'ΟΣ',
+      'café',
+      'FASTGPT',
+      '广州',
+      'Straße',
+      'Kelvin',
+      'µs',
+      'Ång',
+      'ſearch',
+      '研发A组',
+      '研发Ａ组',
+      '部门1',
+      '部门１',
+      '営業カナ',
+      '営業かな',
+      '営業ｶﾅ',
+      '分组1',
+      '分组①',
+      'Meta\\[]().*+?^$|End'
+    ] as const;
     const idByName = new Map<string, string>();
     for (const [idx, name] of names.entries()) {
       const created = await repo.create({
@@ -1315,20 +1338,40 @@ describe.each(backends)('OrgRepository contract ($name)', (backend) => {
     const assertMatches = async (targetRepo: OrgRepository) => {
       for (const name of names) {
         const expectedId = idByName.get(name)!;
-        const listed = await targetRepo.listByTeam({ teamId, searchKey: name });
+        const listed = await targetRepo.listByTeam({ teamId, searchKey: name, limit: 1 });
         expect(
           listed.map((item) => item._id),
           `org listByTeam exact Unicode search "${name}"`
         ).toEqual([expectedId]);
       }
 
-      // 希腊语末尾 sigma：搜 'ος' 应命中 'ΟΣ'
-      expect((await targetRepo.listByTeam({ teamId, searchKey: 'ος' })).map((i) => i._id)).toEqual([
-        idByName.get('ΟΣ')!
-      ]);
+      // 大小写与 Simple Case Folding 等价类正例（不含宽度/假名/圈号折叠）
+      const positiveAliases: readonly [string, readonly string[]][] = [
+        ['ος', ['ΟΣ']],
+        ['ς', ['ΑΘΗΝΑΣ', 'ΟΣ']],
+        ['σ', ['ΑΘΗΝΑΣ', 'ΟΣ']],
+        ['Σ', ['ΑΘΗΝΑΣ', 'ΟΣ']],
+        ['CAFÉ', ['café']],
+        ['STRAẞE', ['Straße']],
+        ['Kelvin', ['Kelvin']],
+        ['ΜS', ['µs']],
+        ['μs', ['µs']],
+        ['Ång', ['Ång']],
+        ['SEARCH', ['ſearch']],
+        ['研发a组', ['研发A组']],
+        ['研发ａ组', ['研发Ａ组']],
+        ['meta\\[]().*+?^$|end', ['Meta\\[]().*+?^$|End']]
+      ];
+      for (const [searchKey, expectedNames] of positiveAliases) {
+        const expectedIds = expectedNames.map((name) => idByName.get(name)!).sort();
+        expect(
+          (await targetRepo.listByTeam({ teamId, searchKey, limit: 10 })).map((i) => i._id).sort(),
+          `org listByTeam alias "${searchKey}" -> "${expectedNames.join(',')}"`
+        ).toEqual(expectedIds);
+      }
 
-      // 土耳其语带点大写 'İ' 与 ASCII 'i' 或组合序列 'i\u0307' 在两库均不匹配
-      for (const missKey of ['istanbul', 'i\u0307stanbul']) {
+      // 土耳其语带点大写 'İ' 与 ASCII 'i' 或组合序列 'i\u0307'（完整与部分前缀）以及无重音 'cafe' 在两库均不匹配
+      for (const missKey of ['istanbul', 'istan', 'i\u0307stanbul', 'i\u0307sta', 'cafe']) {
         expect(
           await targetRepo.listByTeam({ teamId, searchKey: missKey }),
           `org listByTeam miss for "${missKey}"`
@@ -1367,6 +1410,47 @@ describe.each(backends)('OrgRepository contract ($name)', (backend) => {
           await isolatedRuntime.close();
         }
       });
+
+      // 写入多租户噪声行并 ANALYZE 后验证 REGEXP_LIKE 查询仍走 fg_ 复合索引，无全表扫描。
+      const noiseOrgs = Array.from({ length: DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE }, (_, idx) => ({
+        _id: createEntityId(),
+        team_id: createEntityId(),
+        path_id: `regex-noise-${idx}`,
+        path: `/noise/${idx}`,
+        name: `RegexNoiseOrg-${idx}`,
+        avatar: null,
+        description: null,
+        update_time: new Date()
+      }));
+      await obDb.insertInto(OrgTableName).values(noiseOrgs).execute();
+      await sql.raw(`ANALYZE TABLE \`${OrgTableName}\``).execute(obDb);
+
+      const executor = obDb.getExecutor();
+      const executeSpy = vi.spyOn(executor, 'executeQuery');
+      const captured: CompiledQuery[] = [];
+      try {
+        await repo.listByTeam({ teamId, searchKey: '研发A组', limit: 10 });
+        for (const call of executeSpy.mock.calls) {
+          if (call[0] !== undefined) {
+            captured.push(call[0]);
+          }
+        }
+      } finally {
+        executeSpy.mockRestore();
+      }
+      expect(captured).toHaveLength(1);
+      expect(captured[0]!.sql).toContain('REGEXP_LIKE');
+      expect(captured[0]!.sql).not.toContain('utf8mb4_0900_as_ci');
+      const explainRes = await obDb.executeQuery<Record<string, unknown>>(
+        CompiledQuery.raw(`EXPLAIN ${captured[0]!.sql}`, [...captured[0]!.parameters])
+      );
+      const planText = JSON.stringify(explainRes.rows);
+      expect(planText, `expected fg_ index for org listByTeam: ${planText}`).toMatch(
+        /team_orgs\(fg_torg_team_/
+      );
+      expect(planText, `unexpected TABLE FULL SCAN for org listByTeam: ${planText}`).not.toContain(
+        'TABLE FULL SCAN'
+      );
     }
   }, 60_000);
 

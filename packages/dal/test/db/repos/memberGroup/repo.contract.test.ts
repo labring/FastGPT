@@ -1324,7 +1324,30 @@ describe.each(backends)('MemberGroupRepository contract ($name)', (backend) => {
 
   it('matches Unicode names identically across MongoDB and OceanBase in listByTeam and findDisplayPageByTeam', async () => {
     const teamId = createEntityId();
-    const names = ['İstanbul', 'İZMİR', 'ΑΘΗΝΑΣ', 'ΟΣ', 'FASTGPT', '广州'] as const;
+    const names = [
+      'İstanbul',
+      'İZMİR',
+      'ΑΘΗΝΑΣ',
+      'ΟΣ',
+      'café',
+      'FASTGPT',
+      '广州',
+      'Straße',
+      'Kelvin',
+      'µs',
+      'Ång',
+      'ſearch',
+      '研发A组',
+      '研发Ａ组',
+      '部门1',
+      '部门１',
+      '営業カナ',
+      '営業かな',
+      '営業ｶﾅ',
+      '分组1',
+      '分组①',
+      'Meta\\[]().*+?^$|End'
+    ] as const;
     const idByName = new Map<string, string>();
     for (const name of names) {
       const created = await repo.create({ data: { teamId, name } });
@@ -1334,7 +1357,7 @@ describe.each(backends)('MemberGroupRepository contract ($name)', (backend) => {
     const assertMatches = async (targetRepo: MemberGroupRepository) => {
       for (const name of names) {
         const expectedId = idByName.get(name)!;
-        const listed = await targetRepo.listByTeam({ teamId, searchKey: name });
+        const listed = await targetRepo.listByTeam({ teamId, searchKey: name, limit: 1 });
         expect(
           listed.map((item) => item._id),
           `listByTeam exact Unicode search "${name}"`
@@ -1344,7 +1367,7 @@ describe.each(backends)('MemberGroupRepository contract ($name)', (backend) => {
           teamId,
           searchKey: name,
           offset: 0,
-          limit: 10,
+          limit: 1,
           useReadReplica: false
         });
         expect(page.total, `findDisplayPageByTeam total for "${name}"`).toBe(1);
@@ -1354,23 +1377,71 @@ describe.each(backends)('MemberGroupRepository contract ($name)', (backend) => {
         ).toEqual([expectedId]);
       }
 
-      // 希腊语末尾 sigma：搜 'ος' 应命中 'ΟΣ'
-      const sigmaId = idByName.get('ΟΣ')!;
-      expect((await targetRepo.listByTeam({ teamId, searchKey: 'ος' })).map((i) => i._id)).toEqual([
-        sigmaId
-      ]);
-      const sigmaPage = await targetRepo.findDisplayPageByTeam({
+      // 大小写与 Simple Case Folding 等价类正例（不含宽度/假名/圈号折叠）
+      const positiveAliases: readonly [string, readonly string[]][] = [
+        ['ος', ['ΟΣ']],
+        ['ς', ['ΑΘΗΝΑΣ', 'ΟΣ']],
+        ['σ', ['ΑΘΗΝΑΣ', 'ΟΣ']],
+        ['Σ', ['ΑΘΗΝΑΣ', 'ΟΣ']],
+        ['CAFÉ', ['café']],
+        ['STRAẞE', ['Straße']],
+        ['Kelvin', ['Kelvin']],
+        ['ΜS', ['µs']],
+        ['μs', ['µs']],
+        ['Ång', ['Ång']],
+        ['SEARCH', ['ſearch']],
+        ['研发a组', ['研发A组']],
+        ['研发ａ组', ['研发Ａ组']],
+        ['meta\\[]().*+?^$|end', ['Meta\\[]().*+?^$|End']]
+      ];
+      for (const [searchKey, expectedNames] of positiveAliases) {
+        const expectedIds = expectedNames.map((name) => idByName.get(name)!).sort();
+        expect(
+          (await targetRepo.listByTeam({ teamId, searchKey, limit: 10 })).map((i) => i._id).sort(),
+          `listByTeam alias "${searchKey}" -> "${expectedNames.join(',')}"`
+        ).toEqual(expectedIds);
+        const aliasPage = await targetRepo.findDisplayPageByTeam({
+          teamId,
+          searchKey,
+          offset: 0,
+          limit: 1,
+          useReadReplica: false
+        });
+        expect(aliasPage.total, `findDisplayPageByTeam total alias "${searchKey}"`).toBe(
+          expectedIds.length
+        );
+        expect(
+          aliasPage.list.map((i) => i._id),
+          `findDisplayPageByTeam page1 alias "${searchKey}"`
+        ).toEqual([expectedIds[0]]);
+      }
+
+      // 精确名 OR 分页：搜 '研发A组' 仅命中自身，叠加 includeExactNames: ['研发Ａ组'] 后 total=2 且小页稳定不重不漏
+      const halfId = idByName.get('研发A组')!;
+      const fullId = idByName.get('研发Ａ组')!;
+      const orderedPair = [halfId, fullId].sort();
+      const orPage1 = await targetRepo.findDisplayPageByTeam({
         teamId,
-        searchKey: 'ος',
+        searchKey: '研发A组',
+        includeExactNames: ['研发Ａ组'],
         offset: 0,
-        limit: 10,
+        limit: 1,
         useReadReplica: false
       });
-      expect(sigmaPage.total).toBe(1);
-      expect(sigmaPage.list.map((i) => i._id)).toEqual([sigmaId]);
+      const orPage2 = await targetRepo.findDisplayPageByTeam({
+        teamId,
+        searchKey: '研发A组',
+        includeExactNames: ['研发Ａ组'],
+        offset: 1,
+        limit: 1,
+        useReadReplica: false
+      });
+      expect(orPage1.total).toBe(2);
+      expect(orPage2.total).toBe(2);
+      expect([orPage1.list[0]?._id, orPage2.list[0]?._id]).toEqual(orderedPair);
 
-      // 土耳其语带点大写 'İ' 与 ASCII 'i' 或组合序列 'i\u0307' 在两库均不匹配
-      for (const missKey of ['istanbul', 'i\u0307stanbul']) {
+      // 土耳其语带点大写 'İ' 与 ASCII 'i' 或组合序列 'i\u0307'（完整与部分前缀）以及无重音 'cafe' 在两库均不匹配
+      for (const missKey of ['istanbul', 'istan', 'i\u0307stanbul', 'i\u0307sta', 'cafe']) {
         expect(
           await targetRepo.listByTeam({ teamId, searchKey: missKey }),
           `listByTeam miss for "${missKey}"`
@@ -1418,6 +1489,53 @@ describe.each(backends)('MemberGroupRepository contract ($name)', (backend) => {
           await isolatedRuntime.close();
         }
       });
+
+      // 写入多租户噪声行并 ANALYZE 后验证 REGEXP_LIKE 查询仍走 fg_tmg_team_name 索引，无全表扫描。
+      const noiseRows = Array.from({ length: DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE }, (_, idx) => ({
+        _id: createEntityId(),
+        team_id: createEntityId(),
+        name: `RegexNoiseGroup-${idx}`,
+        avatar: null,
+        update_time: new Date()
+      }));
+      await obDb.insertInto(MemberGroupTableName).values(noiseRows).execute();
+      await sql.raw(`ANALYZE TABLE \`${MemberGroupTableName}\``).execute(obDb);
+
+      const executor = obDb.getExecutor();
+      const executeSpy = vi.spyOn(executor, 'executeQuery');
+      const captured: CompiledQuery[] = [];
+      try {
+        await repo.listByTeam({ teamId, searchKey: '研发A组', limit: 10 });
+        await repo.findDisplayPageByTeam({
+          teamId,
+          searchKey: '研发A组',
+          offset: 0,
+          limit: 10,
+          useReadReplica: false
+        });
+        for (const call of executeSpy.mock.calls) {
+          if (call[0] !== undefined) {
+            captured.push(call[0]);
+          }
+        }
+      } finally {
+        executeSpy.mockRestore();
+      }
+      expect(captured).toHaveLength(3);
+      for (const [idx, query] of captured.entries()) {
+        expect(query.sql).toContain('REGEXP_LIKE');
+        expect(query.sql).not.toContain('utf8mb4_0900_as_ci');
+        const explainRes = await obDb.executeQuery<Record<string, unknown>>(
+          CompiledQuery.raw(`EXPLAIN ${query.sql}`, [...query.parameters])
+        );
+        const planText = JSON.stringify(explainRes.rows);
+        expect(planText, `expected fg_tmg_team_name index for query#${idx}: ${planText}`).toContain(
+          'team_member_groups(fg_tmg_team_name)'
+        );
+        expect(planText, `unexpected TABLE FULL SCAN for query#${idx}: ${planText}`).not.toContain(
+          'TABLE FULL SCAN'
+        );
+      }
     }
   }, 60_000);
 

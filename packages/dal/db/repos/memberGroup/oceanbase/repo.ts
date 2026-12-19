@@ -9,9 +9,8 @@ import { PaginationPageSizeLimit } from '@fastgpt/global/openapi/api';
 import { DefaultGroupName } from '@fastgpt/global/support/user/team/group/constant';
 import { DbTransactionConflictError } from '../../../errors';
 import {
-  escapeOceanBaseLikePattern,
   OceanBaseRepositoryBase,
-  sqlLikeCaseInsensitiveWithEscape,
+  sqlCaseInsensitiveContains,
   sqlOceanBaseBinary
 } from '../../../oceanbase/base';
 import { clampQueryLimit, clampQueryOffset, dedupeNonEmptyStrings } from '../../../parse';
@@ -93,7 +92,7 @@ const buildExactGroupNameJsonTablePredicate = (names: readonly string[]) => {
 };
 
 const buildNameContainsSearchPredicate = (searchKey: string) =>
-  sqlLikeCaseInsensitiveWithEscape('name', `%${escapeOceanBaseLikePattern(searchKey)}%`);
+  sqlCaseInsensitiveContains('name', searchKey);
 
 const notDefaultGroupPredicate = sql<SqlBool>`CAST(\`name\` AS BINARY) != ${sqlOceanBaseBinary(DefaultGroupName)}`;
 

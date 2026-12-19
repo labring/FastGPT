@@ -28,7 +28,7 @@ import {
   sqlBitmaskHasAny,
   sqlBitmaskHasNone,
   sqlBitmaskOr,
-  sqlLikeCaseInsensitiveWithEscape,
+  sqlCaseInsensitiveContains,
   sqlLikeWithEscape,
   sqlOceanBaseBinary,
   sqlOceanBaseUtf8Bin
@@ -853,17 +853,66 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
     );
     expect(rawLikeSql.parameters).toEqual([Buffer.from('%foo%', 'utf8')]);
 
-    const ciLikeSql = mockDb
+    expect(() => sqlCaseInsensitiveContains('bad col', '')).toThrow(RangeError);
+    expect(() => sqlCaseInsensitiveContains('bad col', 'a')).toThrow(RangeError);
+
+    const emptyContainsSql = mockDb
       .selectFrom('ob_helper_items')
       .select('_id')
-      .where(
-        sqlLikeCaseInsensitiveWithEscape('code', `%${escapeOceanBaseLikePattern('İstanbul!_%\\')}%`)
-      )
+      .where(sqlCaseInsensitiveContains('code', ''))
       .compile();
-    expect(ciLikeSql.sql).toContain(
-      "(`code` COLLATE utf8mb4_0900_as_ci) LIKE CONVERT(? USING utf8mb4) COLLATE utf8mb4_0900_as_ci ESCAPE '!'"
+    expect(emptyContainsSql.sql).toContain('`code` IS NOT NULL');
+    expect(emptyContainsSql.parameters).toEqual([]);
+
+    const rawEmptyContainsSql = mockDb
+      .selectFrom('ob_helper_items')
+      .select('_id')
+      .where(sqlCaseInsensitiveContains(sql`TRIM(\`code\`)`, ''))
+      .compile();
+    expect(rawEmptyContainsSql.sql).toContain('TRIM(`code`) IS NOT NULL');
+
+    const ciContainsSql = mockDb
+      .selectFrom('ob_helper_items')
+      .select('_id')
+      .where(sqlCaseInsensitiveContains('code', 'İstanbul'))
+      .compile();
+    expect(ciContainsSql.sql).toContain(
+      "REGEXP_LIKE(`code`, CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin, 'c')"
     );
-    expect(ciLikeSql.parameters).toEqual([Buffer.from('%İstanbul!!!_!%\\%', 'utf8')]);
+    expect(ciContainsSql.sql).not.toContain('utf8mb4_0900_as_ci');
+    expect(ciContainsSql.parameters).toEqual([
+      Buffer.from('İ[Ssſ][Tt][Aa][Nn][Bb][Uu][Ll]', 'utf8')
+    ]);
+
+    const compileContainsPattern = (literal: string): string => {
+      const compiled = mockDb
+        .selectFrom('ob_helper_items')
+        .select('_id')
+        .where(sqlCaseInsensitiveContains('code', literal))
+        .compile();
+      expect(compiled.sql).toContain(
+        "REGEXP_LIKE(`code`, CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin, 'c')"
+      );
+      expect(compiled.sql).not.toContain('utf8mb4_0900_as_ci');
+      const param = compiled.parameters[0];
+      expect(Buffer.isBuffer(param)).toBe(true);
+      return (param as Buffer).toString('utf8');
+    };
+
+    expect(compileContainsPattern('i\u0307stanbul')).toBe(
+      '[Ii]\u0307[Ssſ][Tt][Aa][Nn][Bb][Uu][Ll]'
+    );
+    expect(compileContainsPattern('ΟΣ')).toBe('[Οο][Σςσ]');
+    expect(compileContainsPattern('café')).toBe('[Cc][Aa][Ff][Éé]');
+    expect(compileContainsPattern('研发A组')).toBe('研发[Aa]组');
+    expect(compileContainsPattern('研发Ａ组')).toBe('研发[Ａａ]组');
+    expect(compileContainsPattern('ßẞſKµΜμÅåÅ')).toBe(
+      '[ßẞ][ßẞ][Ssſ][KkK][µΜμ][µΜμ][µΜμ][ÅåÅ][ÅåÅ][ÅåÅ]'
+    );
+    expect(compileContainsPattern('ı1①カかｶ')).toBe('ı1①カかｶ');
+    expect(compileContainsPattern('\\^$.*+?()[]{}|\x00')).toBe(
+      '\\\\\\^\\$\\.\\*\\+\\?\\(\\)\\[\\]\\{\\}\\|\\x00'
+    );
 
     // NO-PAD UTF-8 字节序：U+FFFF (EF BF BF) < U+1F600 😀 (F0 9F 98 80)，且区分尾空格 ('a' < 'a ')
     expect('\uFFFF' < '😀').toBe(false);
