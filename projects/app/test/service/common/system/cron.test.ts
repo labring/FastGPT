@@ -1,9 +1,11 @@
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { TimerIdEnum } from '@fastgpt/service/common/system/timerLock/constants';
 import { startCron } from '@/service/common/system/cron';
 
 const mocks = vi.hoisted(() => ({
-  setCron: vi.fn<(params: { time: string; cb: () => void | Promise<void> }) => void>(),
+  setCron: vi.fn<(params: { time: string; cb: () => void | Promise<void> }) => unknown>(),
   recovery: vi.fn(),
   scheduleTriggerLock:
     vi.fn<(params: { timerId: string; lockMinuted: number }) => Promise<boolean>>(),
@@ -211,5 +213,60 @@ it('catches timer lock and scan rejections on startup and hourly ticks without u
     expect(unhandledRejections).toEqual([]);
   } finally {
     process.off('unhandledRejection', onUnhandledRejection);
+  }
+});
+
+it('destroys replaced OceanBase TTL cron tasks across repeated startCron() calls in node-cron getTasks()', async () => {
+  const nodeCronEntry = path.resolve(
+    import.meta.dirname,
+    '../../../../../../packages/service/node_modules/node-cron/dist/node-cron.js'
+  );
+  const realNodeCron = (await import(pathToFileURL(nodeCronEntry).href)).default as {
+    schedule: (
+      time: string,
+      cb: () => void
+    ) => { id: string; stop: () => void | Promise<void>; destroy: () => void | Promise<void> };
+    getTasks: () => Map<string, unknown>;
+  };
+
+  const ttlTasks: Array<{
+    id: string;
+    stop: () => void | Promise<void>;
+    destroy: () => void | Promise<void>;
+  }> = [];
+  mocks.setCron.mockImplementation(({ time, cb }) => {
+    if (time === '*/5 * * * *') {
+      const task = realNodeCron.schedule(time, () => {
+        void cb();
+      });
+      ttlTasks.push(task);
+      return task;
+    }
+    return undefined;
+  });
+
+  try {
+    startCron();
+    expect(ttlTasks).toHaveLength(1);
+    const task1Id = ttlTasks[0]!.id;
+    expect(realNodeCron.getTasks().has(task1Id)).toBe(true);
+
+    startCron();
+    expect(ttlTasks).toHaveLength(2);
+    const task2Id = ttlTasks[1]!.id;
+    expect(task2Id).not.toBe(task1Id);
+    expect(realNodeCron.getTasks().has(task1Id)).toBe(false);
+    expect(realNodeCron.getTasks().has(task2Id)).toBe(true);
+
+    startCron();
+    expect(ttlTasks).toHaveLength(3);
+    const task3Id = ttlTasks[2]!.id;
+    expect(realNodeCron.getTasks().has(task2Id)).toBe(false);
+    expect(realNodeCron.getTasks().has(task3Id)).toBe(true);
+  } finally {
+    mocks.setCron.mockReset();
+    for (const task of ttlTasks) {
+      await Promise.resolve(task.destroy()).catch(() => undefined);
+    }
   }
 });

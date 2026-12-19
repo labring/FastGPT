@@ -1603,6 +1603,197 @@ describe('OceanBase TTL batch cleanup framework (L0 unit)', () => {
     }
   });
 
+  it('classifies single-table autocommit DELETE reply-loss disconnects as outcome-unknown while preserving pre-commit cascade rollback isolation', async () => {
+    const t1 = new Date('2026-12-18T00:00:00.000Z');
+    const t2 = new Date('2026-12-18T00:01:00.000Z');
+    const now = new Date('2026-12-19T06:00:00.000Z');
+    const id1 = createEntityId();
+    const id2 = createEntityId();
+
+    const disconnectCases = [
+      {
+        label: 'ECONNRESET',
+        error: Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' })
+      },
+      {
+        label: 'PROTOCOL_CONNECTION_LOST',
+        error: Object.assign(new Error('Connection lost'), { code: 'PROTOCOL_CONNECTION_LOST' })
+      },
+      {
+        label: 'ETIMEDOUT',
+        error: Object.assign(new Error('connect ETIMEDOUT'), { code: 'ETIMEDOUT' })
+      }
+    ];
+
+    // 1. Single-table autocommit DELETE reply-loss on batch 2:
+    //    must throw DbTransactionOutcomeUnknownError preserving cause, execute DELETE once,
+    //    skip subsequent tables, and preserve only batch 1 confirmed progress.
+    for (const testCase of disconnectCases) {
+      let scanCalls = 0;
+      let deleteCalls = 0;
+      const seenAfterTable: string[] = [];
+      const { db } = createMockOceanBaseKysely((q) => {
+        if (q.sql.includes('`tbl_after_loss`')) {
+          seenAfterTable.push(q.sql);
+          return { rows: [] };
+        }
+        if (q.sql.includes('`_ttl_id`')) {
+          scanCalls += 1;
+          return {
+            rows: [
+              scanCalls === 1 ? { _ttl_id: id1, _ttl_time: t1 } : { _ttl_id: id2, _ttl_time: t2 }
+            ]
+          };
+        }
+        if (q.sql.toLowerCase().startsWith('delete')) {
+          deleteCalls += 1;
+          if (deleteCalls === 2) {
+            throw testCase.error;
+          }
+          return { rows: [], numAffectedRows: 1n };
+        }
+        return { rows: [] };
+      });
+      const runtime = createMockOceanBaseTtlRuntime({ baseDb: db });
+      try {
+        const lease = createInMemoryLeaseRunner();
+        let caught: unknown;
+        try {
+          await runOceanBaseTtlCleanup({
+            scope: 'core',
+            runtime,
+            leaseCache: lease.leaseCache,
+            now,
+            policies: [
+              {
+                id: 'core.tbl_loss',
+                table: 'tbl_loss',
+                datasource: 'main',
+                timeColumn: 'expired_time',
+                batchSize: 1,
+                maxBatchesPerRun: 5,
+                retention: { mode: 'deadline' }
+              },
+              {
+                id: 'core.tbl_after_loss',
+                table: 'tbl_after_loss',
+                datasource: 'main',
+                timeColumn: 'expired_time',
+                retention: { mode: 'deadline' }
+              }
+            ]
+          });
+        } catch (error) {
+          caught = error;
+        }
+        expect(caught, testCase.label).toBeInstanceOf(DbTransactionOutcomeUnknownError);
+        expect((caught as DbTransactionOutcomeUnknownError).cause, testCase.label).toBe(
+          testCase.error
+        );
+        expect(deleteCalls, testCase.label).toBe(2);
+        expect(seenAfterTable, testCase.label).toEqual([]);
+
+        // Verify direct policy call does not emit batch-2 progress.
+        scanCalls = 0;
+        deleteCalls = 0;
+        const progressSnapshots: OceanBaseTtlBatchProgress[] = [];
+        await expect(
+          runOceanBaseTtlPolicy({
+            runtime,
+            physicalDatasource: 'main',
+            now,
+            policy: {
+              id: 'core.tbl_loss_progress',
+              table: 'tbl_loss',
+              datasource: 'main',
+              timeColumn: 'expired_time',
+              batchSize: 1,
+              maxBatchesPerRun: 5,
+              retention: { mode: 'deadline' }
+            },
+            onBatchCommitted: (progress) => {
+              progressSnapshots.push(progress);
+            }
+          }),
+          testCase.label
+        ).rejects.toBeInstanceOf(DbTransactionOutcomeUnknownError);
+        expect(deleteCalls, testCase.label).toBe(2);
+        expect(progressSnapshots, testCase.label).toEqual([
+          {
+            cutoff: now,
+            scannedRows: 1,
+            deletedRows: 1,
+            childDeletedRows: 0,
+            batchesExecuted: 1
+          }
+        ]);
+      } finally {
+        await runtime.close();
+      }
+    }
+
+    // 2. Cascade pre-commit disconnect (raw ECONNRESET before COMMIT) rolls back deterministically
+    //    and remains isolated per-table so subsequent tables still run.
+    const preCommitError = Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' });
+    let cascadeTxAttempts = 0;
+    const { db: cascadeBaseDb } = createMockOceanBaseKysely((q) => {
+      if (q.sql.includes('`_ttl_id`') && q.sql.includes('`cascade_pre_commit`')) {
+        return { rows: [{ _ttl_id: id1, _ttl_time: t1 }] };
+      }
+      return { rows: [] };
+    });
+    const { db: cascadeTxDb } = createMockOceanBaseKysely((q) => {
+      if (q.sql.toLowerCase().includes('for update')) {
+        return { rows: [{ _id: id1 }] };
+      }
+      if (q.sql.toLowerCase().startsWith('delete')) {
+        throw preCommitError;
+      }
+      return { rows: [] };
+    });
+    const cascadeRuntime = createMockOceanBaseTtlRuntime({
+      baseDb: cascadeBaseDb,
+      transactionRunner: async ({ execute }) => {
+        cascadeTxAttempts += 1;
+        return execute(cascadeTxDb);
+      }
+    });
+    try {
+      const lease = createInMemoryLeaseRunner();
+      const report = await runOceanBaseTtlCleanup({
+        scope: 'core',
+        runtime: cascadeRuntime,
+        leaseCache: lease.leaseCache,
+        now,
+        policies: [
+          {
+            id: 'core.cascade_pre_commit',
+            table: 'cascade_pre_commit',
+            datasource: 'main',
+            timeColumn: 'expired_time',
+            childTables: [{ table: 'cascade_pre_commit_child', foreignKeyColumn: 'parent_id' }],
+            retention: { mode: 'deadline' }
+          },
+          {
+            id: 'core.after_cascade_pre_commit',
+            table: 'after_cascade_pre_commit',
+            datasource: 'main',
+            timeColumn: 'expired_time',
+            retention: { mode: 'deadline' }
+          }
+        ]
+      });
+      expect(cascadeTxAttempts).toBe(1);
+      expect(report.datasources[0]?.tables.map((t) => [t.id, t.status])).toEqual([
+        ['core.cascade_pre_commit', 'failed'],
+        ['core.after_cascade_pre_commit', 'completed']
+      ]);
+      expect(report.totalDeletedRows).toBe(0);
+    } finally {
+      await cascadeRuntime.close();
+    }
+  });
+
   it('rejects out-of-range cutoff years and sub-millisecond dynamic retentionHours', async () => {
     const { db } = createMockOceanBaseKysely(() => ({ rows: [] }));
     const runtime = createMockOceanBaseTtlRuntime({ baseDb: db });
@@ -2618,6 +2809,121 @@ describe('OceanBase TTL batch cleanup framework (L1 live SeekDB)', () => {
       await dateStringsRuntime?.close().catch(() => undefined);
       await adminPool.query(`DROP DATABASE IF EXISTS \`${dbName}\``).catch(() => undefined);
       await adminPool.end().catch(() => undefined);
+    }
+  }, 90_000);
+
+  it('aborts with DbTransactionOutcomeUnknownError on live SeekDB single-table autocommit DELETE reply-loss without replay or scanning subsequent tables', async () => {
+    if (REQUIRE_OB && LIVE_OB_URI.length === 0) {
+      throw new Error(
+        'FASTGPT_TEST_REQUIRED_OCEANBASE=1 requires a non-empty FASTGPT_TEST_OCEANBASE_URI'
+      );
+    }
+    if (LIVE_OB_URI.length === 0) {
+      return;
+    }
+
+    const ddlA = `CREATE TABLE IF NOT EXISTS \`_fg_test_ttl_loss_a\` (
+  \`_id\` VARCHAR(24) NOT NULL,
+  \`expired_time\` DATETIME(3) NOT NULL,
+  PRIMARY KEY (\`_id\`),
+  KEY \`fg_test_ttl_loss_a_exp\` (\`expired_time\`, \`_id\`)
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`;
+    const ddlB = `CREATE TABLE IF NOT EXISTS \`_fg_test_ttl_loss_b\` (
+  \`_id\` VARCHAR(24) NOT NULL,
+  \`expired_time\` DATETIME(3) NOT NULL,
+  PRIMARY KEY (\`_id\`),
+  KEY \`fg_test_ttl_loss_b_exp\` (\`expired_time\`, \`_id\`)
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`;
+
+    const harness = await createOceanBaseTestHarness({
+      uri: LIVE_OB_URI,
+      tables: ['_fg_test_ttl_loss_a', '_fg_test_ttl_loss_b'],
+      ddls: [ddlA, ddlB]
+    });
+
+    try {
+      const obDb: Kysely<any> = harness.db;
+      const expired = new Date(Date.now() - 3_600_000);
+      const disconnectErrors = [
+        Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }),
+        Object.assign(new Error('Connection lost'), { code: 'PROTOCOL_CONNECTION_LOST' }),
+        Object.assign(new Error('connect ETIMEDOUT'), { code: 'ETIMEDOUT' })
+      ];
+
+      for (const injectedError of disconnectErrors) {
+        await harness.clearAll();
+        const idA = createEntityId();
+        const idB = createEntityId();
+        await harness.insertRawRow({
+          table: '_fg_test_ttl_loss_a',
+          row: { _id: idA, expired_time: expired }
+        });
+        await harness.insertRawRow({
+          table: '_fg_test_ttl_loss_b',
+          row: { _id: idB, expired_time: expired }
+        });
+
+        const executor = obDb.getExecutor();
+        const originalExec = executor.executeQuery.bind(executor);
+        let deleteCountA = 0;
+        let tableBAccessCount = 0;
+        const spy = vi.spyOn(executor, 'executeQuery').mockImplementation(async (query) => {
+          if (query.sql.includes('`_fg_test_ttl_loss_b`')) {
+            tableBAccessCount += 1;
+          }
+          const result = await originalExec(query);
+          if (query.sql.toLowerCase().startsWith('delete from `_fg_test_ttl_loss_a`')) {
+            deleteCountA += 1;
+            // Real DELETE already committed on SeekDB; simulate lost reply before caller observes result.
+            throw injectedError;
+          }
+          return result;
+        });
+
+        let caught: unknown;
+        try {
+          const lease = createInMemoryLeaseRunner();
+          await runOceanBaseTtlCleanup({
+            scope: 'core',
+            runtime: getDbRuntime('oceanbase'),
+            leaseCache: lease.leaseCache,
+            policies: [
+              {
+                id: 'test.loss_a',
+                table: '_fg_test_ttl_loss_a',
+                datasource: 'main',
+                timeColumn: 'expired_time',
+                retention: { mode: 'deadline' }
+              },
+              {
+                id: 'test.loss_b',
+                table: '_fg_test_ttl_loss_b',
+                datasource: 'main',
+                timeColumn: 'expired_time',
+                retention: { mode: 'deadline' }
+              }
+            ]
+          });
+        } catch (error) {
+          caught = error;
+        } finally {
+          spy.mockRestore();
+        }
+
+        expect(caught, injectedError.code).toBeInstanceOf(DbTransactionOutcomeUnknownError);
+        expect((caught as DbTransactionOutcomeUnknownError).cause, injectedError.code).toBe(
+          injectedError
+        );
+        expect(deleteCountA, injectedError.code).toBe(1);
+        expect(tableBAccessCount, injectedError.code).toBe(0);
+
+        const remainingA = await obDb.selectFrom('_fg_test_ttl_loss_a').select('_id').execute();
+        const remainingB = await obDb.selectFrom('_fg_test_ttl_loss_b').select('_id').execute();
+        expect(remainingA, injectedError.code).toEqual([]);
+        expect(remainingB, injectedError.code).toEqual([{ _id: idB }]);
+      }
+    } finally {
+      await harness.close();
     }
   }, 90_000);
 });

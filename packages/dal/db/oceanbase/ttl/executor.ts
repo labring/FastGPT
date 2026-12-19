@@ -12,6 +12,7 @@ import { getDbRuntime, type DbRuntime } from '../../runtime';
 import { runInTransaction } from '../../transaction';
 import type { DbDatasource, DbLogger } from '../../types';
 import { getOceanBaseExecutor, parseOceanBaseUtcDate, queryOceanBaseServerTime } from '../base';
+import { isOceanBaseCommitNetworkUnknownError } from '../runtime';
 import {
   OceanBaseTtlError,
   resolveOceanBaseTtlExecutionLimits,
@@ -624,8 +625,12 @@ export const runOceanBaseTtlPolicy = async ({
     let batchParentDeleted = 0;
     let batchChildDeleted = 0;
 
-    const toOutcomeUnknownIfAmbiguous = (error: unknown): unknown =>
-      isDbTransactionOutcomeUnknownError(error)
+    const toOutcomeUnknownIfAmbiguous = (
+      error: unknown,
+      { includeNetworkDisconnect = false }: { includeNetworkDisconnect?: boolean } = {}
+    ): unknown =>
+      isDbTransactionOutcomeUnknownError(error) ||
+      (includeNetworkDisconnect && isOceanBaseCommitNetworkUnknownError(error))
         ? error instanceof DbTransactionOutcomeUnknownError
           ? error
           : new DbTransactionOutcomeUnknownError(error)
@@ -651,6 +656,7 @@ export const runOceanBaseTtlPolicy = async ({
             reachedBatchLimit = true;
             break;
           }
+          // 级联事务提交前的断连会触发服务端回滚，此处仅透传 COMMIT 阶段或 4012/6225 的未知结果。
           throw toOutcomeUnknownIfAmbiguous(error);
         }
       } else {
@@ -662,7 +668,8 @@ export const runOceanBaseTtlPolicy = async ({
             .executeTakeFirst();
           batchParentDeleted = Number(deleteResult?.numDeletedRows ?? 0n);
         } catch (error) {
-          throw toOutcomeUnknownIfAmbiguous(error);
+          // 单表 DELETE 为自动提交写入，应答阶段断连/超时与显式 COMMIT 同属结果未知，严禁误判失败或继续后表。
+          throw toOutcomeUnknownIfAmbiguous(error, { includeNetworkDisconnect: true });
         }
       }
     }

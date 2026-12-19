@@ -91,10 +91,27 @@ export const startCoreOceanBaseTtlCron = ({
     }
   });
 
+  // 永久停用或替换任务时必须调用 destroy()，确保 node-cron 从全局任务 Map 移除句柄及其回调。
+  const stopAndDestroyTask = (): Promise<void> | undefined => {
+    try {
+      void Promise.resolve(task?.stop?.()).catch(() => undefined);
+    } catch {
+      // 清理阶段隔离 stop 异常，确保 destroy 与 scheduler.stop() 继续执行。
+    }
+    if (typeof task?.destroy !== 'function') {
+      return undefined;
+    }
+    try {
+      return Promise.resolve(task.destroy()).catch(() => undefined);
+    } catch {
+      return undefined;
+    }
+  };
+
   const unregisterBeforeShutdown = registerBeforeDalShutdownHook(async () => {
-    task?.stop?.();
     scheduler.stop();
-    await scheduler.waitForIdle();
+    const destroyPromise = stopAndDestroyTask();
+    await Promise.all([scheduler.waitForIdle(), destroyPromise]);
   });
 
   return {
@@ -103,8 +120,8 @@ export const startCoreOceanBaseTtlCron = ({
     isRunning: scheduler.isRunning,
     stop: () => {
       unregisterBeforeShutdown();
-      task?.stop?.();
       scheduler.stop();
+      void stopAndDestroyTask();
     }
   };
 };

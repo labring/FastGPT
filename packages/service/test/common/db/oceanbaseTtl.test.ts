@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import nodeCron from 'node-cron';
 import { coreOceanBaseTtlRegistry } from '@fastgpt/dal/db/oceanbase/ttl/registry';
 import { validateOceanBaseTtlPolicies } from '@fastgpt/dal/db/oceanbase/ttl/types';
 import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
@@ -7,9 +8,10 @@ import { configureDalRuntime, registerDalRuntimeShutdown } from '../../../common
 
 const setCronMock = vi.hoisted(() => vi.fn());
 const stopMock = vi.hoisted(() => vi.fn());
+const destroyMock = vi.hoisted(() => vi.fn());
 
 vi.mock('../../../common/system/cron', () => ({
-  setCron: setCronMock.mockImplementation(() => ({ stop: stopMock }))
+  setCron: setCronMock.mockImplementation(() => ({ stop: stopMock, destroy: destroyMock }))
 }));
 
 import {
@@ -104,6 +106,71 @@ describe('@fastgpt/service/common/db/oceanbaseTtl', () => {
     expect(await handle.trigger()).toBeUndefined();
     handle.stop();
     expect(stopMock).toHaveBeenCalledOnce();
+    expect(destroyMock).toHaveBeenCalledOnce();
+  });
+
+  it('destroys stopped and shutdown TTL cron tasks so their task IDs are removed from node-cron getTasks()', async () => {
+    const createdTasks: Array<ReturnType<typeof nodeCron.schedule>> = [];
+    setCronMock.mockImplementation(({ time, cb }: { time: string; cb: () => void }) => {
+      const task = nodeCron.schedule(time, cb);
+      createdTasks.push(task);
+      return task;
+    });
+
+    const handles: Array<ReturnType<typeof startCoreOceanBaseTtlCron>> = [];
+    try {
+      for (let i = 0; i < 3; i += 1) {
+        const handle = startCoreOceanBaseTtlCron();
+        handles.push(handle);
+        const taskId = handle.task.id;
+        expect(nodeCron.getTasks().has(taskId)).toBe(true);
+        handle.stop();
+        expect(nodeCron.getTasks().has(taskId)).toBe(false);
+      }
+
+      // Shutdown hook must also destroy the active task and remove its task ID from node-cron.
+      const exitDeferred = Promise.withResolvers<number | undefined>();
+      const listeners = new Map<NodeJS.Signals, Set<(signal: NodeJS.Signals) => void>>();
+      const processRef = {
+        on: (signal: NodeJS.Signals, listener: (signal: NodeJS.Signals) => void) => {
+          const set = listeners.get(signal) ?? new Set();
+          set.add(listener);
+          listeners.set(signal, set);
+        },
+        removeListener: (signal: NodeJS.Signals, listener: (signal: NodeJS.Signals) => void) => {
+          listeners.get(signal)?.delete(listener);
+        },
+        listeners: (signal: NodeJS.Signals) => [...(listeners.get(signal) ?? [])],
+        exit: (code?: number) => {
+          exitDeferred.resolve(code);
+        }
+      };
+
+      const activeHandle = startCoreOceanBaseTtlCron();
+      handles.push(activeHandle);
+      const activeTaskId = activeHandle.task.id;
+      expect(nodeCron.getTasks().has(activeTaskId)).toBe(true);
+
+      registerDalRuntimeShutdown({
+        processRef,
+        signals: ['SIGTERM'],
+        closeBullMQRuntime: async () => undefined,
+        closeResources: []
+      });
+      for (const listener of [...(listeners.get('SIGTERM') ?? [])]) {
+        listener('SIGTERM');
+      }
+      await expect(exitDeferred.promise).resolves.toBe(0);
+      expect(nodeCron.getTasks().has(activeTaskId)).toBe(false);
+    } finally {
+      setCronMock.mockImplementation(() => ({ stop: stopMock, destroy: destroyMock }));
+      for (const handle of handles) {
+        handle.stop();
+      }
+      for (const task of createdTasks) {
+        await Promise.resolve(task.destroy()).catch(() => undefined);
+      }
+    }
   });
 
   it('rejects triggers while draining and runs task.stop + scheduler settlement before DB/Redis close on SIGTERM', async () => {
