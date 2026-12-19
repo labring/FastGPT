@@ -838,11 +838,33 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
     const ciSpecialCasesSql = mockDb
       .selectFrom('ob_helper_items')
       .select('_id')
-      .where(sqlCaseInsensitiveContains('code', 'ßKµÅＡı1①カかｶ\0'))
+      .where(sqlCaseInsensitiveContains('code', 'ßKµÅＡı1①カかｶ'))
       .compile();
     expect(ciSpecialCasesSql.parameters).toEqual([
-      Buffer.from('[ßẞ][KkK][µΜμ][ÅåÅ][Ａａ]ı1①カかｶ\\x00', 'utf8')
+      Buffer.from('[ßẞ][KkK][µΜμ][ÅåÅ][Ａａ]ı1①カかｶ', 'utf8')
     ]);
+
+    expect(() => sqlCaseInsensitiveContains('code', 'a\0b')).toThrow(RangeError);
+    expect(() => sqlCaseInsensitiveContains('code', '\0')).toThrow(/must not contain NUL byte/);
+
+    const ciLiteralBackslashZeroSql = mockDb
+      .selectFrom('ob_helper_items')
+      .select('_id')
+      .where(sqlCaseInsensitiveContains('code', 'a\\0b'))
+      .compile();
+    expect(ciLiteralBackslashZeroSql.parameters).toEqual([Buffer.from('[Aa]\\\\0[Bb]', 'utf8')]);
+
+    // Unicode 14.0.0 边界：Unicode 16/17 新增折合（ɤ/Ɤ、Ᲊ/ᲊ）与土耳其语 İ/ı 均不互折，对齐 MongoDB 8.x PCRE2
+    for (const ch of ['ɤ', 'Ɤ', 'Ᲊ', 'ᲊ', 'İ', 'ı']) {
+      const boundarySql = mockDb
+        .selectFrom('ob_helper_items')
+        .select('_id')
+        .where(sqlCaseInsensitiveContains('code', ch))
+        .compile();
+      expect(boundarySql.parameters, `Unicode 14 boundary for ${ch}`).toEqual([
+        Buffer.from(ch, 'utf8')
+      ]);
+    }
 
     const ciMetaSql = mockDb
       .selectFrom('ob_helper_items')

@@ -3010,6 +3010,11 @@ describe('AgentSkillRepository live contract (MongoDB & OceanBase)', () => {
         const skillMetaDesc = await createUnicodeSkill('plain', 'op \\[]().*+?^$| ok', 28);
         const skillSharpS = await createUnicodeSkill('Straße', 'ẞ', 29);
         const skillSpecialFold = await createUnicodeSkill('KµÅ', 'KΜÅ', 30);
+        const skillRamHornLower = await createUnicodeSkill('ram_ɤ', '', 1);
+        const skillRamHornUpper = await createUnicodeSkill('ram_Ɤ', '', 2);
+        const skillCyrillicLower = await createUnicodeSkill('cyr_Ᲊ', '', 3);
+        const skillCyrillicUpper = await createUnicodeSkill('cyr_ᲊ', '', 4);
+        const skillLiteralBackslashZero = await createUnicodeSkill('a\\0b', '', 5);
 
         const assertSearchIds = async (searchKey: string, expectedIds: string[]) => {
           const res = await repo.listActive({
@@ -3054,12 +3059,28 @@ describe('AgentSkillRepository live contract (MongoDB & OceanBase)', () => {
         await assertSearchIds('分组1', [skillHalfDigit._id]);
         await assertSearchIds('分组①', [skillCircled._id]);
         for (const metaKey of ['\\', '[', ']', '(', ')', '.', '*', '+', '?', '^', '$', '|']) {
-          await assertSearchIds(metaKey, [skillMetaName._id, skillMetaDesc._id]);
+          const expectedIds =
+            metaKey === '\\'
+              ? [skillMetaName._id, skillMetaDesc._id, skillLiteralBackslashZero._id]
+              : [skillMetaName._id, skillMetaDesc._id];
+          await assertSearchIds(metaKey, expectedIds);
         }
         await assertSearchIds('\\[]().*+?^$|', [skillMetaName._id, skillMetaDesc._id]);
         await assertSearchIds('ß', [skillSharpS._id]);
         await assertSearchIds('ẞ', [skillSharpS._id]);
         await assertSearchIds('KμÅ', [skillSpecialFold._id]);
+        await assertSearchIds('ɤ', [skillRamHornLower._id]);
+        await assertSearchIds('Ɤ', [skillRamHornUpper._id]);
+        await assertSearchIds('Ᲊ', [skillCyrillicLower._id]);
+        await assertSearchIds('ᲊ', [skillCyrillicUpper._id]);
+        await assertSearchIds('a\\0b', [skillLiteralBackslashZero._id]);
+        await expect(
+          repo.listActive({
+            teamId: unicodeTeamId,
+            searchKey: 'a\0b',
+            sort: AppListSortEnum.updateTimeDesc
+          })
+        ).rejects.toThrow(/NUL|null byte/i);
 
         const istanbulNameOnly = await repo.listActive({
           teamId: unicodeTeamId,

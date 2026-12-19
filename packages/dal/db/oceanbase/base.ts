@@ -10,6 +10,7 @@ import {
 } from 'kysely';
 import type z from 'zod';
 import { isValidEntityId, normalizeEntityId } from '@fastgpt/global/common/string/entityId';
+import { replaceRegChars } from '@fastgpt/global/common/string/tools';
 import { RepositoryBase } from '../base';
 import {
   DbConfigurationError,
@@ -231,94 +232,289 @@ const isSameClaimCursor = <TKey>(prev: TKey | undefined, next: TKey): boolean =>
  */
 export const escapeOceanBaseLikePattern = (value: string): string => value.replace(/[!%_]/g, '!$&');
 
-const ICU_REGEX_META_RE = /[\\^$.*+?()[\]{}|]/g;
-const escapeRegexLiteral = (value: string): string => value.replace(ICU_REGEX_META_RE, '\\$&');
+/**
+ * Unicode 14.0.0 Simple Case Folding（`CaseFolding.txt` 仅 `C` + `S` 状态）静态等价类表。
+ *
+ * 与 MongoDB 8.x 内置 PCRE2 `/i` 的 Unicode 14.0.0 大小写折合语义精确对齐，
+ * 避免依赖运行期 Node.js 的 ICU Unicode 版本（例如避免将 Unicode 16/17 新增折叠的
+ * `ɤ`/`Ɤ`（U+0264/U+A7CB）、`Ᲊ`/`ᲊ`（U+1C89/U+1C8A）误折合）。
+ * 全表共 1,424 个等价类 / 2,878 个码点，均不含正则字符类元字符（`]`、`\`、`-`、`^`、`[`）。
+ */
 
-let unicodeSimpleCaseFoldClassMapCache: Map<number, string> | undefined;
+/** 多成员等价类（3–4 个升序码点），共 27 组。 */
+const MULTI_MEMBER_CLASSES: readonly (readonly number[])[] = [
+  [0x004b, 0x006b, 0x212a],
+  [0x0053, 0x0073, 0x017f],
+  [0x00b5, 0x039c, 0x03bc],
+  [0x00c5, 0x00e5, 0x212b],
+  [0x01c4, 0x01c5, 0x01c6],
+  [0x01c7, 0x01c8, 0x01c9],
+  [0x01ca, 0x01cb, 0x01cc],
+  [0x01f1, 0x01f2, 0x01f3],
+  [0x0345, 0x0399, 0x03b9, 0x1fbe],
+  [0x0392, 0x03b2, 0x03d0],
+  [0x0395, 0x03b5, 0x03f5],
+  [0x0398, 0x03b8, 0x03d1, 0x03f4],
+  [0x039a, 0x03ba, 0x03f0],
+  [0x03a0, 0x03c0, 0x03d6],
+  [0x03a1, 0x03c1, 0x03f1],
+  [0x03a3, 0x03c2, 0x03c3],
+  [0x03a6, 0x03c6, 0x03d5],
+  [0x03a9, 0x03c9, 0x2126],
+  [0x0412, 0x0432, 0x1c80],
+  [0x0414, 0x0434, 0x1c81],
+  [0x041e, 0x043e, 0x1c82],
+  [0x0421, 0x0441, 0x1c83],
+  [0x0422, 0x0442, 0x1c84, 0x1c85],
+  [0x042a, 0x044a, 0x1c86],
+  [0x0462, 0x0463, 0x1c87],
+  [0x1c88, 0xa64a, 0xa64b],
+  [0x1e60, 0x1e61, 0x1e9b]
+];
+
+/** 交替相邻成对区间 `[start, count]`：`(start + 2k, start + 2k + 1)`，共 37 段。 */
+const ALTERNATING_PAIR_RANGES: readonly (readonly [number, number])[] = [
+  [0x0100, 24],
+  [0x0132, 3],
+  [0x0139, 8],
+  [0x014a, 23],
+  [0x0179, 3],
+  [0x0182, 2],
+  [0x01a0, 3],
+  [0x01b3, 2],
+  [0x01cd, 8],
+  [0x01de, 9],
+  [0x01f8, 20],
+  [0x0222, 9],
+  [0x0246, 5],
+  [0x0370, 2],
+  [0x03d8, 12],
+  [0x0464, 15],
+  [0x048a, 27],
+  [0x04c1, 7],
+  [0x04d0, 48],
+  [0x1e00, 48],
+  [0x1e62, 26],
+  [0x1ea0, 48],
+  [0x2c67, 3],
+  [0x2c80, 50],
+  [0x2ceb, 2],
+  [0xa640, 5],
+  [0xa64c, 17],
+  [0xa680, 14],
+  [0xa722, 7],
+  [0xa732, 31],
+  [0xa779, 2],
+  [0xa77e, 5],
+  [0xa790, 2],
+  [0xa796, 10],
+  [0xa7b4, 8],
+  [0xa7c7, 2],
+  [0xa7d6, 2]
+];
+
+/** 平行偏移成对区间 `[start, count, delta]`：`(start + k, start + k + delta)`，共 62 段。 */
+const PARALLEL_PAIR_RANGES: readonly (readonly [number, number, number])[] = [
+  [0x0041, 10, 32],
+  [0x004c, 7, 32],
+  [0x0054, 7, 32],
+  [0x00c0, 5, 32],
+  [0x00c6, 17, 32],
+  [0x00d8, 7, 32],
+  [0x0189, 2, 205],
+  [0x01b1, 2, 217],
+  [0x023f, 2, 10815],
+  [0x037b, 3, 130],
+  [0x0388, 3, 37],
+  [0x038e, 2, 63],
+  [0x0393, 2, 32],
+  [0x0396, 2, 32],
+  [0x039d, 3, 32],
+  [0x03a4, 2, 32],
+  [0x03a7, 2, 32],
+  [0x03aa, 2, 32],
+  [0x0400, 16, 80],
+  [0x0410, 2, 32],
+  [0x0415, 9, 32],
+  [0x041f, 2, 32],
+  [0x0423, 7, 32],
+  [0x042b, 5, 32],
+  [0x0531, 38, 48],
+  [0x10a0, 38, 7264],
+  [0x10d0, 43, 3008],
+  [0x10fd, 3, 3008],
+  [0x13a0, 80, 38864],
+  [0x13f0, 6, 8],
+  [0x1f00, 8, 8],
+  [0x1f10, 6, 8],
+  [0x1f20, 8, 8],
+  [0x1f30, 8, 8],
+  [0x1f40, 6, 8],
+  [0x1f60, 8, 8],
+  [0x1f70, 2, 74],
+  [0x1f72, 4, 86],
+  [0x1f76, 2, 100],
+  [0x1f78, 2, 128],
+  [0x1f7a, 2, 112],
+  [0x1f7c, 2, 126],
+  [0x1f80, 8, 8],
+  [0x1f90, 8, 8],
+  [0x1fa0, 8, 8],
+  [0x1fb0, 2, 8],
+  [0x1fd0, 2, 8],
+  [0x1fe0, 2, 8],
+  [0x2160, 16, 16],
+  [0x24b6, 26, 26],
+  [0x2c00, 48, 48],
+  [0xff21, 26, 32],
+  [0x10400, 40, 40],
+  [0x104b0, 36, 40],
+  [0x10570, 11, 39],
+  [0x1057c, 15, 39],
+  [0x1058c, 7, 39],
+  [0x10594, 2, 39],
+  [0x10c80, 51, 64],
+  [0x118a0, 32, 32],
+  [0x16e40, 32, 32],
+  [0x1e900, 34, 34]
+];
+
+/** 孤立二元等价对 `[a, b]`，共 92 对。 */
+const SINGLE_PAIRS: readonly (readonly [number, number])[] = [
+  [0x00df, 0x1e9e],
+  [0x00ff, 0x0178],
+  [0x0180, 0x0243],
+  [0x0181, 0x0253],
+  [0x0186, 0x0254],
+  [0x0187, 0x0188],
+  [0x018b, 0x018c],
+  [0x018e, 0x01dd],
+  [0x018f, 0x0259],
+  [0x0190, 0x025b],
+  [0x0191, 0x0192],
+  [0x0193, 0x0260],
+  [0x0194, 0x0263],
+  [0x0195, 0x01f6],
+  [0x0196, 0x0269],
+  [0x0197, 0x0268],
+  [0x0198, 0x0199],
+  [0x019a, 0x023d],
+  [0x019c, 0x026f],
+  [0x019d, 0x0272],
+  [0x019e, 0x0220],
+  [0x019f, 0x0275],
+  [0x01a6, 0x0280],
+  [0x01a7, 0x01a8],
+  [0x01a9, 0x0283],
+  [0x01ac, 0x01ad],
+  [0x01ae, 0x0288],
+  [0x01af, 0x01b0],
+  [0x01b7, 0x0292],
+  [0x01b8, 0x01b9],
+  [0x01bc, 0x01bd],
+  [0x01bf, 0x01f7],
+  [0x01f4, 0x01f5],
+  [0x023a, 0x2c65],
+  [0x023b, 0x023c],
+  [0x023e, 0x2c66],
+  [0x0241, 0x0242],
+  [0x0244, 0x0289],
+  [0x0245, 0x028c],
+  [0x0250, 0x2c6f],
+  [0x0251, 0x2c6d],
+  [0x0252, 0x2c70],
+  [0x025c, 0xa7ab],
+  [0x0261, 0xa7ac],
+  [0x0265, 0xa78d],
+  [0x0266, 0xa7aa],
+  [0x026a, 0xa7ae],
+  [0x026b, 0x2c62],
+  [0x026c, 0xa7ad],
+  [0x0271, 0x2c6e],
+  [0x027d, 0x2c64],
+  [0x0282, 0xa7c5],
+  [0x0287, 0xa7b1],
+  [0x029d, 0xa7b2],
+  [0x029e, 0xa7b0],
+  [0x0376, 0x0377],
+  [0x037f, 0x03f3],
+  [0x0386, 0x03ac],
+  [0x038c, 0x03cc],
+  [0x0391, 0x03b1],
+  [0x039b, 0x03bb],
+  [0x03cf, 0x03d7],
+  [0x03f2, 0x03f9],
+  [0x03f7, 0x03f8],
+  [0x03fa, 0x03fb],
+  [0x0413, 0x0433],
+  [0x0460, 0x0461],
+  [0x04c0, 0x04cf],
+  [0x10c7, 0x2d27],
+  [0x10cd, 0x2d2d],
+  [0x1d79, 0xa77d],
+  [0x1d7d, 0x2c63],
+  [0x1d8e, 0xa7c6],
+  [0x1f51, 0x1f59],
+  [0x1f53, 0x1f5b],
+  [0x1f55, 0x1f5d],
+  [0x1f57, 0x1f5f],
+  [0x1fb3, 0x1fbc],
+  [0x1fc3, 0x1fcc],
+  [0x1fe5, 0x1fec],
+  [0x1ff3, 0x1ffc],
+  [0x2132, 0x214e],
+  [0x2183, 0x2184],
+  [0x2c60, 0x2c61],
+  [0x2c72, 0x2c73],
+  [0x2c75, 0x2c76],
+  [0x2cf2, 0x2cf3],
+  [0xa78b, 0xa78c],
+  [0xa794, 0xa7c4],
+  [0xa7b3, 0xab53],
+  [0xa7d0, 0xa7d1],
+  [0xa7f5, 0xa7f6]
+];
+
+let foldClassMapCache: ReadonlyMap<number, string> | undefined;
 
 /**
- * 惰性构建 Unicode Planes 0–1（`U+0041..U+1FFFF`）的 Simple Case Folding 等价字符类映射。
- * 仅合并单码点 `toLowerCase()` / `toUpperCase()` 且通过 JS `/iu` 正则互匹配的码点，
- * 排除多码点展开（如 `İ -> i\u0307`）、Turkish dotless `ı` 以及非大小写折合字符（全半角数字、假名、圆圈数字等）。
+ * 惰性构建并缓存码点到升序正则等价字符类 `[...]` 的映射表。
+ * 映射结果仅由上方 Unicode 14.0.0 静态表决定，与宿主 Node.js Unicode 版本无关。
  */
-const getUnicodeSimpleCaseFoldClassMap = (): Map<number, string> => {
-  if (unicodeSimpleCaseFoldClassMapCache !== undefined) {
-    return unicodeSimpleCaseFoldClassMapCache;
+const getUnicode14SimpleCaseFoldClassMap = (): ReadonlyMap<number, string> => {
+  if (foldClassMapCache !== undefined) {
+    return foldClassMapCache;
   }
 
-  const parent = new Map<number, number>();
-  const ensure = (x: number): void => {
-    if (!parent.has(x)) {
-      parent.set(x, x);
-    }
-  };
-  const find = (x: number): number => {
-    let root = x;
-    while (parent.get(root) !== root) {
-      root = parent.get(root)!;
-    }
-    let cur = x;
-    while (cur !== root) {
-      const next = parent.get(cur)!;
-      parent.set(cur, root);
-      cur = next;
-    }
-    return root;
-  };
-  const union = (a: number, b: number): void => {
-    ensure(a);
-    ensure(b);
-    const ra = find(a);
-    const rb = find(b);
-    if (ra !== rb) {
-      parent.set(Math.max(ra, rb), Math.min(ra, rb));
-    }
-  };
-
-  for (let cp = 0x0041; cp <= 0x1ffff; cp += 1) {
-    if (cp >= 0xd800 && cp <= 0xdfff) {
-      continue;
-    }
-    const ch = String.fromCodePoint(cp);
-    const lower = ch.toLowerCase();
-    const upper = ch.toUpperCase();
-    if (lower === ch && upper === ch) {
-      continue;
-    }
-
-    const matcher = new RegExp(`^${escapeRegexLiteral(ch)}$`, 'iu');
-    for (const variant of [lower, upper]) {
-      if (variant !== ch && [...variant].length === 1 && matcher.test(variant)) {
-        union(cp, variant.codePointAt(0)!);
-      }
-    }
-  }
-
-  const groups = new Map<number, number[]>();
-  for (const cp of parent.keys()) {
-    const root = find(cp);
-    const list = groups.get(root);
-    if (list !== undefined) {
-      list.push(cp);
-    } else {
-      groups.set(root, [cp]);
-    }
-  }
-
-  const foldMap = new Map<number, string>();
-  for (const members of groups.values()) {
-    if (members.length < 2) {
-      continue;
-    }
-    members.sort((a, b) => a - b);
+  const map = new Map<number, string>();
+  const registerClass = (members: readonly number[]): void => {
     const charClass = `[${members.map((cp) => String.fromCodePoint(cp)).join('')}]`;
     for (const cp of members) {
-      foldMap.set(cp, charClass);
+      map.set(cp, charClass);
+    }
+  };
+
+  for (const members of MULTI_MEMBER_CLASSES) {
+    registerClass(members);
+  }
+  for (const [start, count] of ALTERNATING_PAIR_RANGES) {
+    for (let k = 0; k < count; k += 1) {
+      const a = start + k * 2;
+      registerClass([a, a + 1]);
     }
   }
+  for (const [start, count, delta] of PARALLEL_PAIR_RANGES) {
+    for (let k = 0; k < count; k += 1) {
+      const a = start + k;
+      registerClass([a, a + delta]);
+    }
+  }
+  for (const [a, b] of SINGLE_PAIRS) {
+    registerClass([a, b]);
+  }
 
-  unicodeSimpleCaseFoldClassMapCache = foldMap;
-  return foldMap;
+  foldClassMapCache = map;
+  return map;
 };
 
 /**
@@ -343,8 +539,10 @@ export const sqlLikeWithEscape = (
  * 构造兼容 OceanBase 4.3.3+ 与 SeekDB 的大小写不敏感子串匹配表达式（仅依赖通用排序规则 `utf8mb4_bin` 与 `REGEXP_LIKE(..., 'c')`）。
  *
  * - 不依赖 4.3.4 才引入的 `utf8mb4_0900_as_ci`，避免 4.3.3 报 `OB_ERR_UNKNOWN_COLLATION`；
- * - 使用 Unicode Simple Case Folding 字符类 + `'c'` 区分大小写二进制正则，免疫会话 `collation_connection` 与 `NO_BACKSLASH_ESCAPES`，
- *   并与 MongoDB PCRE2 `$regex /i` 对齐（区分重音、不折合全半角数字/假名/圆圈数字、不将 `İ` 展开为 `i\u0307`）；
+ * - 使用静态 Unicode 14.0.0 Simple Case Folding（`CaseFolding.txt` 仅 `C` + `S`）字符类 + `'c'` 区分大小写二进制正则，
+ *   复用 `@fastgpt/global/common/string/tools` 的 `replaceRegChars` 转义非折叠字符，免疫会话 `collation_connection`、
+ *   `NO_BACKSLASH_ESCAPES` 及宿主 Node.js Unicode 版本差异，并与 MongoDB 8.x PCRE2 `$regex /i` 对齐；
+ * - 拒绝真实 NUL 字节（`\u0000`）以对齐 MongoDB `$regex` 校验语义；字面量 `\0`（两字符）仍按 `\\0` 正常匹配；
  * - 空字面量退化为 `IS NOT NULL`，避免空正则报错并与 MongoDB `new RegExp('', 'i')` 对齐。
  */
 export const sqlCaseInsensitiveContains = (
@@ -355,20 +553,18 @@ export const sqlCaseInsensitiveContains = (
     typeof column === 'string'
       ? sql.ref(assertOceanBaseIdentifier(column, 'REGEXP_LIKE column'))
       : column;
+  if (literal.includes('\0')) {
+    throw new RangeError('OceanBase REGEXP_LIKE literal must not contain NUL byte (\\u0000)');
+  }
   if (literal.length === 0) {
     return sql<SqlBool>`${lhs} IS NOT NULL`;
   }
 
-  const foldMap = getUnicodeSimpleCaseFoldClassMap();
+  const foldMap = getUnicode14SimpleCaseFoldClassMap();
   let pattern = '';
   for (const ch of literal) {
-    const cp = ch.codePointAt(0)!;
-    if (cp === 0) {
-      pattern += '\\x00';
-      continue;
-    }
-    const foldedClass = foldMap.get(cp);
-    pattern += foldedClass !== undefined ? foldedClass : escapeRegexLiteral(ch);
+    const foldedClass = foldMap.get(ch.codePointAt(0)!);
+    pattern += foldedClass !== undefined ? foldedClass : replaceRegChars(ch);
   }
 
   const patternBytes = Buffer.from(pattern, 'utf8');
