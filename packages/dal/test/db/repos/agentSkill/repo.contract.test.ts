@@ -171,11 +171,11 @@ describe('AgentSkillRepository OceanBase DDL & L0 SQL behavior', () => {
 
     const repo = injectRepo(AgentSkillRepoToken);
 
-    // 1. listActive: category EXISTS + ESCAPE '!' LIKE + offset without limit emits MAX BIGINT limit
+    // 1. listActive: category EXISTS + sqlLikeWithEscape (lowercased Buffer) + offset without limit emits MAX_SAFE_INTEGER limit
     const active = await repo.listActive({
       teamId,
       category: AgentSkillCategoryEnum.tool,
-      searchKey: '100%_a!',
+      searchKey: '100%_A!',
       paged: true,
       offset: 2,
       includeTotal: false
@@ -184,16 +184,35 @@ describe('AgentSkillRepository OceanBase DDL & L0 SQL behavior', () => {
       AgentSkillCategoryEnum.tool,
       AgentSkillCategoryEnum.coding
     ]);
-    const listSql = queries.find((q) => q.sql.includes("ESCAPE '!'"))?.sql ?? '';
+    const listQuery = queries.find((q) => q.sql.includes("ESCAPE '!'"));
+    const listSql = listQuery?.sql ?? '';
     expect(listSql).toContain('exists (select `skill_id` from `agent_skill_categories`');
-    expect(listSql).toContain('limit 18446744073709551615 offset ?');
-    expect(listSql).toContain('CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin');
-    const likeParams = queries.find((q) => q.sql.includes("ESCAPE '!'"))?.parameters ?? [];
+    expect(listSql).toContain('limit ? offset ?');
+    expect(listSql).toContain(
+      'LOWER(`name`) LIKE CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin ESCAPE'
+    );
+    expect(listSql).toContain(
+      'LOWER(`description`) LIKE CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin ESCAPE'
+    );
+    const likeParams = listQuery?.parameters ?? [];
+    expect(likeParams).toContain(Number.MAX_SAFE_INTEGER);
+    expect(likeParams).toContain(2);
     expect(
       likeParams.some(
         (param) => Buffer.isBuffer(param) && param.toString('utf8') === '%100!%!_a!!%'
       )
     ).toBe(true);
+
+    // 1b. listActive: offset > MAX_SAFE_INTEGER short-circuits row query (zero SELECT rows SQL)
+    const beforeOverflowOffset = queries.length;
+    const overflowPage = await repo.listActive({
+      teamId,
+      paged: true,
+      offset: Number.MAX_SAFE_INTEGER + 1,
+      includeTotal: false
+    });
+    expect(overflowPage).toEqual({ list: [], total: 0 });
+    expect(queries.length).toBe(beforeOverflowOffset);
 
     // 2. findSubtree 不含 category 字段时不查 agent_skill_categories
     const queryCountBefore = queries.length;
@@ -2957,7 +2976,7 @@ describe('AgentSkillRepository live contract (MongoDB & OceanBase)', () => {
           expect(matched.list.map((i) => i._id)).toEqual([skillA._id]);
         }
 
-        // 3. listActive({ paged: true, offset: 1 }) 省略 limit 跨引擎一致
+        // 3. listActive({ paged: true, offset: 1 }) 省略 limit 跨引擎一致；超 MAX_SAFE_INTEGER offset 短路返回空列表并保留 total
         const offsetOnlyPage = await repo.listActive({
           teamId,
           paged: true,
@@ -2966,6 +2985,24 @@ describe('AgentSkillRepository live contract (MongoDB & OceanBase)', () => {
         });
         expect(offsetOnlyPage.total).toBe(3);
         expect(offsetOnlyPage.list.map((i) => i._id)).toEqual([skillB._id, skillC._id]);
+
+        const beyondSafeOffset = await repo.listActive({
+          teamId,
+          paged: true,
+          offset: Number.MAX_SAFE_INTEGER + 1,
+          sort: AppListSortEnum.updateTimeDesc
+        });
+        expect(beyondSafeOffset.total).toBe(3);
+        expect(beyondSafeOffset.list).toEqual([]);
+
+        const beyondSafeOffsetNoTotal = await repo.listActive({
+          teamId,
+          paged: true,
+          offset: Number.MAX_SAFE_INTEGER + 1,
+          includeTotal: false,
+          sort: AppListSortEnum.updateTimeDesc
+        });
+        expect(beyondSafeOffsetNoTotal).toEqual({ list: [], total: 0 });
 
         // 4. reassignOwnerByIds 同负责人转移双引擎均返回 modifiedCount = 0
         expect(
