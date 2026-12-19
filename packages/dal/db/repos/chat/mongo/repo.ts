@@ -1251,13 +1251,19 @@ export class MongoChatRepository
     chatId,
     tx
   }: ChatRecordScope & { tx: DbSession }): Promise<boolean> {
-    const readOpts = this.readOpts({ tx, forcePrimary: true });
+    const txOpts = this.txOpts(tx);
     const sourceFilter = this.buildSourceFilter({ sourceType, sourceId });
     if (sourceFilter === null || chatId.length === 0) {
       return false;
     }
-    const doc = await this.model.findOne({ ...sourceFilter, chatId }, { _id: 1 }, readOpts).lean();
-    return doc !== null;
+    // 借内部 __v 递增触发真实文档写锁与 WiredTiger WriteConflict（timestamps: false 保持 updateTime 不变），
+    // 使 runInTransaction 自动重试并串行化同会话并发反馈，与 OceanBase SELECT ... FOR UPDATE 对齐。
+    const res = await this.model.updateOne(
+      { ...sourceFilter, chatId },
+      { $inc: { __v: 1 } },
+      { ...txOpts, strict: false }
+    );
+    return (res.matchedCount ?? 0) > 0;
   }
 
   async syncFeedbackFlags({

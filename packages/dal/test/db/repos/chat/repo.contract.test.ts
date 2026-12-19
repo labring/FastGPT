@@ -532,6 +532,22 @@ describe('ChatRepository live contract', () => {
               tx: foreignManaged.session
             })
           ).rejects.toThrow(DbConfigurationError);
+          await expect(
+            repo.lockForFeedbackUpdate({
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: 'bad',
+              chatId: 'hybrid-chat',
+              tx: foreignManaged.session
+            })
+          ).rejects.toThrow(DbConfigurationError);
+          await expect(
+            repo.lockForFeedbackUpdate({
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: createEntityId(),
+              chatId: '',
+              tx: foreignManaged.session
+            })
+          ).rejects.toThrow(DbConfigurationError);
         } finally {
           await foreignManaged.dispose('aborted');
         }
@@ -2185,10 +2201,40 @@ describe('ChatRepository concurrent cleanup and feedback serialization', () => {
         expect(delStmt?.sql).toMatch(/OCTET_LENGTH/i);
       });
 
+      it('returns false from lockForFeedbackUpdate for invalid sourceId, empty chatId, or missing chat', async () => {
+        const appId = createEntityId();
+        await runInTransaction(
+          async (tx) => {
+            expect(
+              await chatRepo.lockForFeedbackUpdate({
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: 'bad',
+                chatId: 'any-chat',
+                tx
+              })
+            ).toBe(false);
+            expect(
+              await chatRepo.lockForFeedbackUpdate({
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: appId,
+                chatId: '',
+                tx
+              })
+            ).toBe(false);
+            expect(
+              await chatRepo.lockForFeedbackUpdate({
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: appId,
+                chatId: 'missing-chat',
+                tx
+              })
+            ).toBe(false);
+          },
+          { repos: [ChatRepoToken] }
+        );
+      });
+
       it('serializes concurrent double-like and concurrent unlikes on the same chat via parent row lock', async () => {
-        if (backend.dialect !== 'oceanbase') {
-          return;
-        }
         const teamId = createEntityId();
         const tmbId = createEntityId();
         const appId = createEntityId();
@@ -2332,19 +2378,59 @@ describe('ChatRepository concurrent cleanup and feedback serialization', () => {
 
         await Promise.all([runUnlike('m1'), runUnlike('m2')]);
 
-        const obDb = getDbRuntime().getOceanBaseExecutorResolver()({
-          datasource: 'main',
-          useReadReplica: false
-        }) as Kysely<ChatDatabase>;
-        const chatRow = await obDb
-          .selectFrom(ChatTableName)
-          .select(['has_good_feedback', 'has_unread_good_feedback'])
-          .where('source_type', '=', ChatSourceTypeEnum.app)
-          .where('app_id', '=', appId)
-          .where('chat_id', '=', chatId)
-          .executeTakeFirst();
-        expect(chatRow?.has_good_feedback).toBeNull();
-        expect(chatRow?.has_unread_good_feedback).toBeNull();
+        const finalStats = await chatItemRepo.aggregateFeedbackStats({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: appId,
+          chatId
+        });
+        expect(finalStats.goodFeedbackCount).toBe(0);
+        expect(finalStats.unreadGoodFeedbackCount).toBe(0);
+
+        if (backend.dialect === 'mongo') {
+          const model = getDbRuntime().bindMongoModel<ChatMongoDoc, Model<ChatMongoDoc>>(
+            chatMongoCollection
+          );
+          const chatDoc = await model.collection.findOne(
+            {
+              sourceType: ChatSourceTypeEnum.app,
+              appId: new Types.ObjectId(appId),
+              chatId
+            },
+            {
+              projection: {
+                hasGoodFeedback: 1,
+                hasUnreadGoodFeedback: 1,
+                updateTime: 1
+              }
+            }
+          );
+          expect(chatDoc?.hasGoodFeedback).toBeUndefined();
+          expect(chatDoc?.hasUnreadGoodFeedback).toBeUndefined();
+          expect(chatDoc?.updateTime?.getTime()).toBe(now.getTime());
+
+          const initDetail = await chatRepo.findInitDetailBySourceChatId({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: appId,
+            chatId
+          });
+          expect(initDetail).not.toBeNull();
+          expect(initDetail).not.toHaveProperty('__v');
+        } else {
+          const obDb = getDbRuntime().getOceanBaseExecutorResolver()({
+            datasource: 'main',
+            useReadReplica: false
+          }) as Kysely<ChatDatabase>;
+          const chatRow = await obDb
+            .selectFrom(ChatTableName)
+            .select(['has_good_feedback', 'has_unread_good_feedback', 'update_time'])
+            .where('source_type', '=', ChatSourceTypeEnum.app)
+            .where('app_id', '=', appId)
+            .where('chat_id', '=', chatId)
+            .executeTakeFirst();
+          expect(chatRow?.has_good_feedback).toBeNull();
+          expect(chatRow?.has_unread_good_feedback).toBeNull();
+          expect(chatRow?.update_time?.getTime()).toBe(now.getTime());
+        }
       });
     });
   }

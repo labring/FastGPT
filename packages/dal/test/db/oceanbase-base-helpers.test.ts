@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { format as formatMysqlSql } from 'mysql2';
 import { sql } from 'kysely';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -26,6 +27,7 @@ import {
   escapeOceanBaseLikePattern,
   extractOceanBaseDuplicateKeyName,
   getOceanBaseExecutor,
+  hashOceanBaseUtf8Sha256,
   isOceanBaseUniqueConflictOnKey,
   MAX_OCEANBASE_BIND_PARAMS,
   MAX_OCEANBASE_DELETE_BATCH_LIMIT,
@@ -47,6 +49,7 @@ import {
   sqlBinaryIn,
   sqlBinaryLikeWithEscape,
   sqlCaseInsensitiveContains,
+  sqlExactUtf8ByteLength,
   sqlIndexedBinaryEq,
   sqlLikeWithEscape,
   sqlOceanBaseBinary,
@@ -348,6 +351,20 @@ class TestHelperOceanBaseRepository extends OceanBaseRepositoryBase<
     executeBatch: (limit: number) => Promise<{ numDeletedRows?: bigint }>;
   }): Promise<number> {
     return this.deleteInBoundedBatches(params);
+  }
+
+  deletePage(params: {
+    limit: number;
+    status: string;
+    idChunkSize?: number;
+    tx?: DbSession;
+  }): Promise<number> {
+    return this.deleteManyPage({
+      limit: params.limit,
+      idChunkSize: params.idChunkSize,
+      applyScope: (eb) => eb('status', '=', params.status),
+      tx: params.tx
+    });
   }
 }
 
@@ -2540,5 +2557,108 @@ describe('@fastgpt/dal/db/oceanbase/base live OceanBase primitives', () => {
       `CAST(CONVERT(X'${expectedBytes.toString('hex')}' USING utf8mb4) AS JSON)`
     );
     expect(formatted).not.toContain('\\\\');
+  });
+
+  it('computes exact UTF-8 byte length predicates and SHA-256 digests without trailing-space folding', () => {
+    const { db } = createMockOceanBaseKysely(() => ({ rows: [] }));
+    const compileLength = (value: string) =>
+      db
+        .selectFrom('ob_helper_items')
+        .select('_id')
+        .where(sqlExactUtf8ByteLength('code', value))
+        .compile();
+
+    const ascii = compileLength('a');
+    const trailingSpace = compileLength('a ');
+    const cjk = compileLength('你好');
+    const emoji = compileLength('😀');
+
+    expect(ascii.sql).toContain('OCTET_LENGTH(`code`) = ?');
+    expect(ascii.parameters).toEqual([1]);
+    expect(trailingSpace.parameters).toEqual([2]);
+    expect('你好'.length).toBe(2);
+    expect(cjk.parameters).toEqual([6]);
+    expect('😀'.length).toBe(2);
+    expect(emoji.parameters).toEqual([4]);
+    expect(() => sqlExactUtf8ByteLength('bad col', 'a')).toThrow(RangeError);
+    expect(() => sqlExactUtf8ByteLength('code;DROP TABLE x', 'a')).toThrow(RangeError);
+
+    const expectedSha = (value: string) => createHash('sha256').update(value, 'utf8').digest('hex');
+    expect(hashOceanBaseUtf8Sha256('a')).toBe(expectedSha('a'));
+    expect(hashOceanBaseUtf8Sha256('a')).toMatch(/^[0-9a-f]{64}$/);
+    expect(hashOceanBaseUtf8Sha256('a ')).toBe(expectedSha('a '));
+    expect(hashOceanBaseUtf8Sha256('a ')).not.toBe(hashOceanBaseUtf8Sha256('a'));
+    expect(hashOceanBaseUtf8Sha256('你好😀')).toBe(expectedSha('你好😀'));
+  });
+
+  it('validates deleteManyPage limits, chunks deletes with shared scope, and re-selects after zero-row concurrent rebind', async () => {
+    const makeRepo = (handler: Parameters<typeof createMockOceanBaseKysely>[0]) => {
+      const mock = createMockOceanBaseKysely(handler);
+      const runtime = new DbRuntime({
+        dialect: 'oceanbase',
+        mainWriteUrl: 'mysql://root@127.0.0.1:2881/mock',
+        oceanBaseExecutorResolver: () => mock.db
+      });
+      return { repo: new TestHelperOceanBaseRepository(runtime), queries: mock.queries };
+    };
+
+    const { repo: guardRepo } = makeRepo(() => ({ rows: [] }));
+    for (const badLimit of [0, -1, 1.5, MAX_OCEANBASE_DELETE_BATCH_LIMIT + 1]) {
+      await expect(guardRepo.deletePage({ limit: badLimit, status: 'pending' })).rejects.toThrow(
+        RangeError
+      );
+    }
+
+    // Chunked delete keeps applyScope in both SELECT and every DELETE chunk.
+    const ids = ['id-1', 'id-2', 'id-3', 'id-4', 'id-5'];
+    const { repo: chunkRepo, queries: chunkQueries } = makeRepo((compiled) => {
+      if (/^\s*select\b/i.test(compiled.sql)) {
+        return { rows: ids.map((_id) => ({ _id })) };
+      }
+      return { rows: [], numAffectedRows: BigInt(compiled.parameters.length - 1) };
+    });
+    expect(await chunkRepo.deletePage({ limit: 5, status: 'pending', idChunkSize: 2 })).toBe(5);
+    expect(chunkQueries).toHaveLength(4);
+    expect(chunkQueries[0]!.sql).toMatch(/select\s+`_id`\s+AS\s+_id/i);
+    expect(chunkQueries[0]!.sql).toContain('`status` = ?');
+    expect(chunkQueries[0]!.parameters).toEqual(['pending', 5]);
+    for (const [idx, expectedIds] of [
+      [1, ['id-1', 'id-2']],
+      [2, ['id-3', 'id-4']],
+      [3, ['id-5']]
+    ] as const) {
+      expect(chunkQueries[idx]!.sql).toMatch(/delete\s+from\s+`ob_helper_items`/i);
+      expect(chunkQueries[idx]!.sql).toContain('`status` = ?');
+      expect(chunkQueries[idx]!.parameters).toEqual(['pending', ...expectedIds]);
+    }
+
+    // Re-select loop retries when concurrent rebind causes DELETE to affect 0 rows.
+    let selectRound = 0;
+    const { repo: retryRepo, queries: retryQueries } = makeRepo((compiled) => {
+      if (/^\s*select\b/i.test(compiled.sql)) {
+        selectRound += 1;
+        return {
+          rows:
+            selectRound === 1 ? [{ _id: 'rebound-1' }, { _id: 'rebound-2' }] : [{ _id: 'next-1' }]
+        };
+      }
+      return { rows: [], numAffectedRows: selectRound === 1 ? 0n : 1n };
+    });
+    expect(await retryRepo.deletePage({ limit: 2, status: 'pending' })).toBe(1);
+    expect(retryQueries.filter((q) => /^\s*select\b/i.test(q.sql))).toHaveLength(2);
+    expect(retryQueries.filter((q) => /^\s*delete\b/i.test(q.sql))).toHaveLength(2);
+
+    // Returns 0 when follow-up re-select finds no remaining rows in scope.
+    let emptyRound = 0;
+    const { repo: emptyRepo, queries: emptyQueries } = makeRepo((compiled) => {
+      if (/^\s*select\b/i.test(compiled.sql)) {
+        emptyRound += 1;
+        return { rows: emptyRound === 1 ? [{ _id: 'rebound-only' }] : [] };
+      }
+      return { rows: [], numAffectedRows: 0n };
+    });
+    expect(await emptyRepo.deletePage({ limit: 2, status: 'pending' })).toBe(0);
+    expect(emptyQueries.filter((q) => /^\s*select\b/i.test(q.sql))).toHaveLength(2);
+    expect(emptyQueries.filter((q) => /^\s*delete\b/i.test(q.sql))).toHaveLength(1);
   });
 });

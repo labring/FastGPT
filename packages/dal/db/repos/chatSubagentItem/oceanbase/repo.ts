@@ -3,6 +3,7 @@ import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { ChatSourceTypeSchema } from '@fastgpt/global/core/chat/schema';
 import {
   DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
+  MAX_OCEANBASE_DELETE_BATCH_LIMIT,
   OceanBaseRepositoryBase,
   parseOceanBaseIntegerColumn,
   parseOceanBaseJsonColumn,
@@ -20,8 +21,6 @@ import {
   type ChatSubagentItemDatabase,
   type ChatSubagentItemSelectableRow
 } from './table';
-
-const MAX_DELETE_BATCH_LIMIT = 10_000;
 
 const CHAT_SUBAGENT_ITEM_SELECT_COLUMNS = [
   '_id',
@@ -155,7 +154,7 @@ export class OceanBaseChatSubagentItemRepository
       if (
         !Number.isInteger(params.limit) ||
         params.limit < 1 ||
-        params.limit > MAX_DELETE_BATCH_LIMIT
+        params.limit > MAX_OCEANBASE_DELETE_BATCH_LIMIT
       ) {
         throw new RangeError('Invalid deletion page size');
       }

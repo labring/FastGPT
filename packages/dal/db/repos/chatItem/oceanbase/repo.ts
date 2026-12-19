@@ -1377,6 +1377,10 @@ export class OceanBaseChatItemRepository
         : undefined;
     const targetLimit =
       limit !== undefined && Number.isFinite(limit) && limit > 0 ? Math.trunc(limit) : undefined;
+    const INT64_MAX = 9223372036854775807n;
+    if (safeOffset !== undefined && BigInt(safeOffset) >= INT64_MAX) {
+      return [];
+    }
 
     const mappedRows = await this.selectProjectedRows(executor, fieldSpec, (qb) => {
       let q = qb
@@ -1396,8 +1400,13 @@ export class OceanBaseChatItemRepository
       if (targetLimit !== undefined) {
         q = q.limit(targetLimit);
       } else if (safeOffset !== undefined) {
-        // MySQL/SeekDB 语法不允许单独出现 OFFSET 而无 LIMIT，使用 BIGINT UNSIGNED 最大值表达无上限翻页。
-        q = q.limit(sql<number>`18446744073709551615`);
+        // SeekDB 按有符号 64 位整数计算 LIMIT + OFFSET；安全整数偏移配 MAX_SAFE_INTEGER 留足加法余量，超大偏移按 INT64_MAX 扣减。
+        if (safeOffset <= Number.MAX_SAFE_INTEGER) {
+          q = q.limit(Number.MAX_SAFE_INTEGER);
+        } else {
+          const remaining = INT64_MAX - BigInt(safeOffset);
+          q = q.limit(sql<number>`${sql.raw(remaining.toString())}`);
+        }
       }
       if (safeOffset !== undefined) q = q.offset(safeOffset);
       return q;

@@ -234,8 +234,9 @@ const parseResponseRow = (
     assignIfPresent(data, 'parentId', row.data_parent_id);
     assignIfPresent(data, 'moduleType', row.data_module_type);
     assignIfPresent(data, 'moduleName', row.data_module_name);
-    if (Array.isArray(row.data_quote_list)) {
-      data.quoteList = row.data_quote_list;
+    const quoteList = parseOceanBaseJsonColumn(row.data_quote_list);
+    if (Array.isArray(quoteList)) {
+      data.quoteList = quoteList;
     }
     assignIfPresent(data, 'toolId', row.data_tool_id);
     if (Number(row.data_tool_res_present) === 1) {
@@ -260,11 +261,15 @@ const parseResponseRow = (
     assignIfPresent(data, 'id', row.data_id);
     assignIfPresent(data, 'parentId', row.data_parent_id);
     assignIfPresent(data, 'moduleType', row.data_module_type);
-    if (Array.isArray(row.data_quote_list)) {
-      data.quoteList = row.data_quote_list;
+    const quoteList = parseOceanBaseJsonColumn(row.data_quote_list);
+    if (Array.isArray(quoteList)) {
+      data.quoteList = quoteList;
     }
     for (const field of childrenResponseFields) {
-      assignIfPresent(data, field, row[`data_${field}`]);
+      const parsedChildren = parseOceanBaseJsonColumn(row[`data_${field}`]);
+      if (Array.isArray(parsedChildren)) {
+        data[field] = parsedChildren;
+      }
     }
     return { ...base, data };
   }

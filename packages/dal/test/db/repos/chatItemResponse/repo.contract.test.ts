@@ -8,17 +8,19 @@ import {
   ChatHistoryItemResSchema,
   type ChatHistoryItemResType
 } from '@fastgpt/global/core/chat/type';
+import { childrenResponseFields } from '@fastgpt/global/core/chat/utils/mergeNode';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { sql } from 'kysely';
 import { DbConfigurationError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
 import { inspectMongoIndexes, syncMongoCollectionIndexes } from '@fastgpt/dal/db/mongo/indexSync';
-import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
+import { closeDbRuntime, DbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
   captureAndExplainMongoQuery,
   createContractBackends,
+  createMockOceanBaseKysely,
   createMongoTestHarness,
   explainCapturedOceanBaseQueries,
   inspectMongoExplainResult,
@@ -26,6 +28,7 @@ import {
 } from '@fastgpt/dal/testing';
 import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
 import { ChatItemResponseRepoToken } from '@fastgpt/dal/db/repos/chatItemResponse/repo';
+import { OceanBaseChatItemResponseRepository } from '../../../../db/repos/chatItemResponse/oceanbase/repo';
 import {
   CHAT_ITEM_RESPONSE_OCEANBASE_DDL,
   ChatItemResponseTableName,
@@ -73,6 +76,166 @@ const buildLegacyChatItemResponseSchema = () =>
 describe('ChatItemResponseRepository Phase 1A purity, schema & OceanBase guards', () => {
   afterEach(async () => {
     await closeDbRuntime();
+  });
+
+  it('normalizes JSON-string and decoded-array driver shapes in preview and quoteAuth projections without coercing string IDs', async () => {
+    const rowId = createEntityId();
+    const nonArrayRowId = createEntityId();
+    const collectionId = createEntityId();
+    const childCollectionId = createEntityId();
+    const sourceId = createEntityId();
+    const quoteList = [
+      {
+        id: '123',
+        collectionId,
+        datasetId: createEntityId(),
+        sourceId: 'src-1',
+        sourceName: 'doc.md',
+        chunkIndex: 0,
+        score: [{ type: DatasetSearchModeEnum.embedding, value: 0.9, index: 0 }]
+      }
+    ];
+    const authQuoteList = [{ id: '123', collectionId }];
+    const nestedChildren = [
+      {
+        id: '456',
+        parentId: '123',
+        moduleType: FlowNodeTypeEnum.datasetSearchNode,
+        quoteList: [{ id: '789', collectionId: childCollectionId }],
+        childrenResponses: [
+          {
+            id: '999',
+            parentId: '456',
+            moduleType: FlowNodeTypeEnum.chatNode,
+            quoteList: [{ id: '1001', collectionId: childCollectionId }]
+          }
+        ]
+      }
+    ];
+
+    const buildRepoForShape = (asJsonString: boolean, mode: 'preview' | 'quoteAuth') => {
+      const encode = (value: unknown) => (asJsonString ? JSON.stringify(value) : value);
+      const { db } = createMockOceanBaseKysely(() => {
+        if (mode === 'preview') {
+          return {
+            rows: [
+              {
+                _id: rowId,
+                chat_item_data_id: 'ai-1',
+                data_type: 'OBJECT',
+                data_id: '123',
+                data_parent_id: '456',
+                data_module_type: FlowNodeTypeEnum.chatNode,
+                data_module_name: '{"k":1}',
+                data_quote_list: encode(quoteList),
+                data_tool_id: 'true',
+                data_tool_res_present: 0,
+                data_tool_res: null,
+                data_error_text: null,
+                data_error_captured: null,
+                data_is_tool_call: null
+              },
+              {
+                _id: nonArrayRowId,
+                chat_item_data_id: 'ai-1',
+                data_type: 'OBJECT',
+                data_id: '124',
+                data_parent_id: null,
+                data_module_type: FlowNodeTypeEnum.chatNode,
+                data_module_name: 'plain',
+                data_quote_list: asJsonString ? '{}' : {},
+                data_tool_id: null,
+                data_tool_res_present: 0,
+                data_tool_res: null,
+                data_error_text: null,
+                data_error_captured: null,
+                data_is_tool_call: null
+              }
+            ]
+          };
+        }
+        const childColumns = Object.fromEntries(
+          childrenResponseFields.map((field) => [
+            `data_${field}`,
+            encode(nestedChildren.map((child) => ({ ...child, id: `${field}-${child.id}` })))
+          ])
+        );
+        return {
+          rows: [
+            {
+              _id: rowId,
+              chat_item_data_id: 'ai-1',
+              data_type: 'OBJECT',
+              data_id: '123',
+              data_parent_id: '456',
+              data_module_type: FlowNodeTypeEnum.chatNode,
+              data_quote_list: encode(authQuoteList),
+              ...childColumns
+            },
+            {
+              _id: nonArrayRowId,
+              chat_item_data_id: 'ai-1',
+              data_type: 'OBJECT',
+              data_id: '124',
+              data_parent_id: null,
+              data_module_type: FlowNodeTypeEnum.chatNode,
+              data_quote_list: asJsonString ? '{}' : {},
+              ...Object.fromEntries(
+                childrenResponseFields.map((field) => [`data_${field}`, asJsonString ? '123' : 123])
+              )
+            }
+          ]
+        };
+      });
+      const runtime = new DbRuntime({
+        dialect: 'oceanbase',
+        mainWriteUrl: 'mysql://root@127.0.0.1:2881/mock',
+        oceanBaseExecutorResolver: () => db
+      });
+      return new OceanBaseChatItemResponseRepository(runtime);
+    };
+
+    const baseQuery = {
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId,
+      chatId: 'dual-shape-chat',
+      chatItemDataIds: ['ai-1']
+    };
+    const previewDecoded = await buildRepoForShape(false, 'preview').listByChatItemDataIds({
+      ...baseQuery,
+      mode: 'preview'
+    });
+    const previewString = await buildRepoForShape(true, 'preview').listByChatItemDataIds({
+      ...baseQuery,
+      mode: 'preview'
+    });
+    expect(previewString).toEqual(previewDecoded);
+    expect(previewDecoded[0]?.data?.id).toBe('123');
+    expect(previewDecoded[0]?.data?.parentId).toBe('456');
+    expect(previewDecoded[0]?.data?.moduleName).toBe('{"k":1}');
+    expect(previewDecoded[0]?.data?.toolId).toBe('true');
+    expect(previewDecoded[0]?.data?.quoteList).toEqual(quoteList);
+    expect(previewDecoded[1]?.data).not.toHaveProperty('quoteList');
+
+    const quoteAuthDecoded = await buildRepoForShape(false, 'quoteAuth').listByChatItemDataIds({
+      ...baseQuery,
+      mode: 'quoteAuth'
+    });
+    const quoteAuthString = await buildRepoForShape(true, 'quoteAuth').listByChatItemDataIds({
+      ...baseQuery,
+      mode: 'quoteAuth'
+    });
+    expect(quoteAuthString).toEqual(quoteAuthDecoded);
+    expect(quoteAuthDecoded[0]?.data?.id).toBe('123');
+    expect(quoteAuthDecoded[0]?.data?.parentId).toBe('456');
+    expect(quoteAuthDecoded[0]?.data?.quoteList).toEqual(authQuoteList);
+    for (const field of childrenResponseFields) {
+      expect(quoteAuthDecoded[0]?.data?.[field]).toEqual(
+        nestedChildren.map((child) => ({ ...child, id: `${field}-${child.id}` }))
+      );
+      expect(quoteAuthDecoded[1]?.data).not.toHaveProperty(field);
+    }
+    expect(quoteAuthDecoded[1]?.data).not.toHaveProperty('quoteList');
   });
 
   it('preserves frozen collection name, main datasource, required sourceType without default, and exact 3 legacy indexes', () => {

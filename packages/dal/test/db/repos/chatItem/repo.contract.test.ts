@@ -2450,7 +2450,7 @@ describe('ChatItemRepository behavioral contract suite', () => {
         }
       });
 
-      it('supports unbounded pagination with positive offset and >1024-char archived dataId retry', async () => {
+      it('returns remaining rows for offset > 0 when limit is omitted', async () => {
         const repo = injectRepo(ChatItemRepoToken);
         const teamId = createEntityId();
         const tmbId = createEntityId();
@@ -2458,7 +2458,7 @@ describe('ChatItemRepository behavioral contract suite', () => {
         const scope = {
           sourceType: ChatSourceTypeEnum.app,
           sourceId: appId,
-          chatId: 'offset-limit-chat'
+          chatId: 'offset-omitted-limit-chat'
         };
 
         await repo.createMany({
@@ -2468,13 +2468,33 @@ describe('ChatItemRepository behavioral contract suite', () => {
           ]
         });
 
-        // Must-Fix 6: offset > 0 with omitted limit or limit: 0 returns remaining rows cleanly.
         const omittedLimit = await repo.listByChat({
           ...scope,
           fields: ['dataId'],
           sortDirection: 'asc',
           offset: 1
         });
+        expect(omittedLimit.map((item) => item.dataId)).toEqual(['m-2']);
+      });
+
+      it('returns remaining rows for offset > 0 when limit is 0', async () => {
+        const repo = injectRepo(ChatItemRepoToken);
+        const teamId = createEntityId();
+        const tmbId = createEntityId();
+        const appId = createEntityId();
+        const scope = {
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: appId,
+          chatId: 'offset-zero-limit-chat'
+        };
+
+        await repo.createMany({
+          items: [
+            { teamId, tmbId, ...scope, dataId: 'm-1', obj: ChatRoleEnum.Human },
+            { teamId, tmbId, ...scope, dataId: 'm-2', obj: ChatRoleEnum.AI }
+          ]
+        });
+
         const zeroLimit = await repo.listByChat({
           ...scope,
           fields: ['dataId'],
@@ -2482,10 +2502,20 @@ describe('ChatItemRepository behavioral contract suite', () => {
           offset: 1,
           limit: 0
         });
-        expect(omittedLimit.map((item) => item.dataId)).toEqual(['m-2']);
         expect(zeroLimit.map((item) => item.dataId)).toEqual(['m-2']);
+      });
 
-        // Must-Fix 4: 1024-char dataId and cancelled archive rename + retry succeed without 1406.
+      it('supports 1024-char dataId with __cancelled_ archive rename and retry without 1406', async () => {
+        const repo = injectRepo(ChatItemRepoToken);
+        const teamId = createEntityId();
+        const tmbId = createEntityId();
+        const appId = createEntityId();
+        const scope = {
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: appId,
+          chatId: 'long-data-id-retry-chat'
+        };
+
         const origDataId = 'r'.repeat(1024);
         const archivedDataId = `__cancelled_${origDataId}_abcd1234`;
         await repo.createMany({
