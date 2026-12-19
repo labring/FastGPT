@@ -1,8 +1,7 @@
-import { sql } from 'kysely';
 import { createEntityId, toUniqueEntityIds } from '@fastgpt/global/common/string/entityId';
 import { hashStr } from '@fastgpt/global/common/string/tools';
 import { isDbUniqueConflictError } from '../../../errors';
-import { OceanBaseRepositoryBase } from '../../../oceanbase/base';
+import { OceanBaseRepositoryBase, sqlCaseInsensitiveContains } from '../../../oceanbase/base';
 import { clampQueryLimit, clampQueryOffset } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
@@ -28,8 +27,7 @@ const buildCaseInsensitiveSearchCondition = (searchKey?: string) => {
   if (searchKey === undefined || searchKey.length === 0) {
     return undefined;
   }
-  const lowered = searchKey.toLowerCase();
-  return sql<boolean>`LOCATE(${lowered}, LOWER(${sql.ref('text')})) > 0`;
+  return sqlCaseInsensitiveContains('text', searchKey);
 };
 
 /** ChatInputGuide 仓储的 OceanBase（Kysely + mysql2）策略实现。 */

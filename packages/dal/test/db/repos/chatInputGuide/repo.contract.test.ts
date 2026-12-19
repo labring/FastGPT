@@ -110,6 +110,19 @@ describe('ChatInputGuideRepository OceanBase DDL & L0 SQL behavior', () => {
       total: 1,
       list: [{ _id: id1, appId, text: '' }]
     });
+    const searchCountSql = queries.find(
+      (q) => q.sql.includes('count(*)') && q.sql.includes('REGEXP_LIKE')
+    );
+    const searchListSql = queries.find(
+      (q) => q.sql.includes('select `_id`, `app_id`, `text`') && q.sql.includes('REGEXP_LIKE')
+    );
+    expect(searchCountSql?.sql).toContain(
+      "REGEXP_LIKE(`text`, CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin, 'c')"
+    );
+    expect(searchListSql?.sql).toContain(
+      "REGEXP_LIKE(`text`, CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin, 'c')"
+    );
+    expect(queries.some((q) => q.sql.includes('LOCATE(') || q.sql.includes('LOWER('))).toBe(false);
     expect(await repo.updateTextById({ id: id1, appId, data: { text: 'same' } })).toEqual({
       matchedCount: 1,
       modifiedCount: 0
@@ -434,6 +447,69 @@ describe('ChatInputGuideRepository dual-engine live contract (MongoDB + OceanBas
         expect(await repo.deleteByAppId({ appId: appId1.toUpperCase() })).toBe(5);
         expect(await repo.countByAppId({ appId: appId1 })).toBe(0);
         expect(await repo.countByAppId({ appId: appId2 })).toBe(2);
+      });
+
+      it('matches MongoDB /i Unicode 14.0.0 case folding and literal metacharacters identically across findPage and findRecentByAppId', async () => {
+        const appId = createEntityId();
+        const guides = [
+          'İstanbul guide',
+          'ΚΟΣΜΟΣ guide',
+          'London guide',
+          'a+b[1](x).?*^$\\!%_ guide'
+        ];
+        expect(
+          await repo.createManyIgnoreDuplicates({
+            data: { appId, textList: guides }
+          })
+        ).toBe(4);
+
+        const cases: ReadonlyArray<{ searchKey: string; expected: readonly string[] }> = [
+          { searchKey: 'İstanbul', expected: ['İstanbul guide'] },
+          { searchKey: 'ΚΟΣΜΟΣ', expected: ['ΚΟΣΜΟΣ guide'] },
+          { searchKey: 'London', expected: ['London guide'] },
+          // 土耳其语 İ 不得与 ASCII i 互折（SQL LOWER 会误匹配）
+          { searchKey: 'istanbul', expected: [] },
+          // 希腊语 Σ/ς/σ 同属一个 Unicode 14.0.0 简单折合等价类
+          { searchKey: 'κοσμος', expected: ['ΚΟΣΜΟΣ guide'] },
+          { searchKey: 'ΚΟΣΜΟς', expected: ['ΚΟΣΜΟΣ guide'] },
+          { searchKey: 'london', expected: ['London guide'] },
+          // 正则与 LIKE 元字符（含单反斜杠）按字面量匹配
+          { searchKey: '+', expected: ['a+b[1](x).?*^$\\!%_ guide'] },
+          { searchKey: '[1]', expected: ['a+b[1](x).?*^$\\!%_ guide'] },
+          { searchKey: '\\!%_', expected: ['a+b[1](x).?*^$\\!%_ guide'] }
+        ];
+
+        for (const testCase of cases) {
+          const page = await repo.findPage({ appId, searchKey: testCase.searchKey });
+          expect(page.total, `findPage total for "${testCase.searchKey}"`).toBe(
+            testCase.expected.length
+          );
+          expect(
+            page.list.map((item) => item.text),
+            `findPage list for "${testCase.searchKey}"`
+          ).toEqual(testCase.expected);
+
+          // limit: 1 在筛选之后生效，确保即使最新行不匹配仍能返回命中记录
+          const recent = await repo.findRecentByAppId({
+            appId,
+            searchKey: testCase.searchKey,
+            limit: 1
+          });
+          expect(
+            recent.map((item) => item.text),
+            `findRecentByAppId for "${testCase.searchKey}"`
+          ).toEqual(testCase.expected);
+        }
+
+        // 验证筛选发生在计数与分页之前
+        const pagedFiltered = await repo.findPage({
+          appId,
+          searchKey: 'guide',
+          offset: 1,
+          limit: 2
+        });
+        expect(pagedFiltered.total).toBe(4);
+        expect(pagedFiltered.list).toHaveLength(2);
       });
 
       it('handles multi-chunk batch inserts (>500) with duplicates and preserves error propagation', async () => {
@@ -911,6 +987,49 @@ describe('ChatInputGuideRepository dual-engine live contract (MongoDB + OceanBas
         });
         expect(recentPlan).toMatch(/chat_input_guides\(fg_chat_input_guide_app_id(?:,Reverse)?\)/);
         expect(recentPlan).not.toMatch(/TABLE FULL SCAN\s*\|\s*chat_input_guides/);
+
+        // 带 searchKey 时仍走 app_id 前导索引范围扫描 + REGEXP_LIKE 残差过滤
+        // （COUNT(*) 无排序要求，SeekDB 可能选择 fg_chat_input_guide_app_id 或 fg_input_guide_app_text_sha）
+        const [searchCountPlan, searchListPlan] = await captureOceanBaseExplainPlans({
+          db: obDb,
+          runtime,
+          requireNonEmpty: true,
+          run: () =>
+            repo.findPage({
+              appId: targetAppId,
+              searchKey: 'noise-guide-1',
+              offset: 0,
+              limit: 20
+            })
+        });
+        expect(searchCountPlan).toMatch(
+          /chat_input_guides\((?:fg_chat_input_guide_app_id(?:,Reverse)?|fg_input_guide_app_text_sha)\)/
+        );
+        expect(searchCountPlan).not.toMatch(/TABLE FULL SCAN\s*\|\s*chat_input_guides/);
+        expect(searchCountPlan).toContain('REGEXP_LIKE');
+
+        expect(searchListPlan).toMatch(
+          /chat_input_guides\(fg_chat_input_guide_app_id(?:,Reverse)?\)/
+        );
+        expect(searchListPlan).not.toMatch(/TABLE FULL SCAN\s*\|\s*chat_input_guides/);
+        expect(searchListPlan).toContain('REGEXP_LIKE');
+
+        const [searchRecentPlan] = await captureOceanBaseExplainPlans({
+          db: obDb,
+          runtime,
+          requireNonEmpty: true,
+          run: () =>
+            repo.findRecentByAppId({
+              appId: targetAppId,
+              searchKey: 'noise-guide-1',
+              limit: 10
+            })
+        });
+        expect(searchRecentPlan).toMatch(
+          /chat_input_guides\(fg_chat_input_guide_app_id(?:,Reverse)?\)/
+        );
+        expect(searchRecentPlan).not.toMatch(/TABLE FULL SCAN\s*\|\s*chat_input_guides/);
+        expect(searchRecentPlan).toContain('REGEXP_LIKE');
       });
     });
   }
