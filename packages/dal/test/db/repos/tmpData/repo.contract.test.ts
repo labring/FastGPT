@@ -1,3 +1,4 @@
+import { CompiledQuery, sql } from 'kysely';
 import { Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ZodError } from 'zod';
@@ -6,16 +7,19 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbRecordCorruptedError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
 import { isMongoUniqueConflictOnFields } from '@fastgpt/dal/db/mongo/errors';
 import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
-import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
+import {
+  getOceanBaseExecutor,
+  isOceanBaseUniqueConflictOnKey
+} from '@fastgpt/dal/db/oceanbase/base';
+import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
-  assertPhase1APureOceanBaseFailClosed,
   captureAndExplainMongoQuery,
   createContractBackends,
+  createMockOceanBaseKysely,
   createMongoTestHarness,
   getCurrentMongoServerTime,
   inspectMongoExplainResult,
-  runPhase1AHybridVerification,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
@@ -26,110 +30,198 @@ import {
   tmpDataMongoCollection,
   type TmpDataMongoDoc
 } from '../../../../db/repos/tmpData/mongo/schema';
+import {
+  TMP_DATA_OCEANBASE_DDL,
+  TmpDataTableName,
+  type TmpDataDatabase
+} from '../../../../db/repos/tmpData/oceanbase/table';
 
-describe('TmpDataRepository Phase 1A topology & schema guards', () => {
+const getBackendServerNow = async (ctx: ContractBackendContext): Promise<Date> => {
+  if (ctx.dialect === 'mongo') {
+    return getCurrentMongoServerTime(tmpDataMongoCollection);
+  }
+  const db = getOceanBaseExecutor<TmpDataDatabase>({ datasource: 'main' });
+  const res = await sql<{ now: Date }>`SELECT UTC_TIMESTAMP(3) AS now`.execute(db);
+  return res.rows[0].now;
+};
+
+describe('TmpDataRepository OceanBase DDL & L0 SQL behavior', () => {
   afterEach(async () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
     await closeDbRuntime();
   });
 
-  it('fails closed with DbConfigurationError under pure oceanbase dialect without fallbackMongo across all methods', async () => {
+  it('declares native OceanBase utf8mb4_bin DDL without redundant team_id/tmb_id columns & fg_ indexes', () => {
+    expect(TMP_DATA_OCEANBASE_DDL).toContain('CREATE TABLE IF NOT EXISTS `tmp_datas`');
+    expect(TMP_DATA_OCEANBASE_DDL).not.toContain('`team_id`');
+    expect(TMP_DATA_OCEANBASE_DDL).not.toContain('`tmb_id`');
+    expect(TMP_DATA_OCEANBASE_DDL).not.toContain('fg_tmp_datas_team_id');
+    expect(TMP_DATA_OCEANBASE_DDL).not.toContain('fg_tmp_datas_tmb_id');
+    expect(TMP_DATA_OCEANBASE_DDL).toContain('`data` JSON NULL');
+    expect(TMP_DATA_OCEANBASE_DDL).toContain('`expire_at` DATETIME(3) NULL');
+    expect(TMP_DATA_OCEANBASE_DDL).toContain('UNIQUE KEY `fg_tmp_datas_data_id` (`data_id`)');
+    expect(TMP_DATA_OCEANBASE_DDL).toContain('KEY `fg_tmp_datas_expire_at` (`expire_at`)');
+    expect(TMP_DATA_OCEANBASE_DDL).toContain('DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;');
+  });
+
+  it('compiles UTC_TIMESTAMP(3), JSON text dual-state, list validation, FOR UPDATE CAS & ESCAPE ! LIKE', async () => {
+    const id = createEntityId();
+    const serverNow = new Date('2026-06-01T12:00:00.000Z');
+    const expireAt = new Date('2026-06-01T12:05:00.000Z');
+    let nextUpdateAffectedRows = 1n;
+
+    const { db, queries } = createMockOceanBaseKysely((q) => {
+      if (q.sql.includes('`data_id` = CONVERT(') && q.sql.includes('for update')) {
+        const paramKey = Buffer.isBuffer(q.parameters[0])
+          ? q.parameters[0].toString('utf8')
+          : q.parameters[0];
+        if (paramKey === 'attempt:key' || paramKey === 'attempt:expired-race') {
+          return {
+            rows: [
+              {
+                _id: id,
+                data_id: paramKey,
+                data: JSON.stringify({ targetX: 42, attempts: 1 }),
+                data_is_null: 0,
+                expire_at: expireAt,
+                __db_now: serverNow
+              }
+            ]
+          };
+        }
+        return { rows: [] };
+      }
+      if (q.sql.startsWith('insert into `tmp_datas`')) {
+        return { rows: [], numAffectedRows: 1n };
+      }
+      if (q.sql.startsWith('update `tmp_datas`')) {
+        return { rows: [], numAffectedRows: nextUpdateAffectedRows, numChangedRows: 0n };
+      }
+      if (q.sql.includes('where `_id` = ?')) {
+        return {
+          rows: [
+            {
+              _id: id,
+              data_id: 'null:vs:undefined',
+              data: 'null',
+              data_is_null: 0,
+              expire_at: expireAt
+            }
+          ]
+        };
+      }
+      if (q.sql.includes('JSON_CONTAINS_PATH')) {
+        return {
+          rows: [
+            {
+              _id: id,
+              data_id: 'active:undef',
+              data: null,
+              data_is_null: 1,
+              expire_at: expireAt
+            }
+          ]
+        };
+      }
+      if (q.sql.includes('select `data_id` from `tmp_datas`')) {
+        return {
+          rows: [{ data_id: 'valid-id' }, { data_id: 123 }]
+        };
+      }
+      if (q.sql.includes('`data_id` = CONVERT(')) {
+        return {
+          rows: [
+            {
+              _id: id,
+              data_id: 'scalar:text',
+              data: JSON.stringify('plain-scalar'),
+              data_is_null: 0,
+              expire_at: expireAt
+            }
+          ]
+        };
+      }
+      if (q.sql.startsWith('delete from `tmp_datas`')) {
+        return { rows: [], numAffectedRows: 4n };
+      }
+      return { rows: [] };
+    });
+
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => db,
+      transactionRunner: async ({ execute }) => execute(db)
+    });
+
     const repo = injectRepo(TmpDataRepoToken);
 
-    await assertPhase1APureOceanBaseFailClosed({
-      invocations: [
-        () =>
-          repo.create({
-            data: { dataId: 'failclosed:create', data: { ok: true }, ttlMs: 60_000 }
-          }),
-        () =>
-          repo.createIfInactive({
-            data: { dataId: 'failclosed:createIfInactive', data: { ok: true }, ttlMs: 60_000 }
-          }),
-        () =>
-          repo.upsert({
-            data: { dataId: 'failclosed:upsert', data: { ok: true }, ttlMs: 60_000 }
-          }),
-        () =>
-          repo.updateIfActive({
-            data: { dataId: 'failclosed:updateIfActive', data: { ok: true }, ttlMs: 60_000 }
-          }),
-        () => repo.findActiveByDataId({ dataId: 'failclosed:findActiveByDataId' }),
-        () => repo.findActiveDataIds({ dataIds: ['failclosed:findActiveDataIds'] }),
-        () => repo.deleteActiveByDataId({ dataId: 'failclosed:deleteActiveByDataId' }),
-        () => repo.deleteByDataIdPrefix({ prefix: 'failclosed:' }),
-        () =>
-          repo.incrementActiveAttempts({
-            data: { dataId: 'failclosed:inc', maxAttempts: 3 }
-          })
-      ]
+    const createdNull = await repo.create({
+      data: { _id: id.toUpperCase(), dataId: 'null:vs:undefined', data: null, ttlMs: 60_000 }
     });
-  });
+    expect(createdNull._id).toBe(id);
+    expect(createdNull.data).toBeNull();
+    const insertQuery = queries.find((q) => q.sql.startsWith('insert into `tmp_datas`'));
+    expect(insertQuery?.sql).toContain('UTC_TIMESTAMP(3)');
+    expect(insertQuery?.sql).not.toContain('NOW(3)');
 
-  it('routes to fallbackMongo in OceanBase hybrid mode, derives mongo tx via repos, and rejects foreign DbSessions', async () => {
-    await runPhase1AHybridVerification({
-      collections: [tmpDataMongoCollection],
-      verify: async ({ foreignOceanBaseSession, getOceanBaseTxCalls }) => {
-        const model = getDbRuntime('mongo').bindMongoModel<TmpDataMongoDoc, Model<TmpDataMongoDoc>>(
-          tmpDataMongoCollection
-        );
-        const rawSession = await model.db.startSession();
-
-        try {
-          const repo = injectRepo(TmpDataRepoToken);
-
-          await runInTransaction(
-            async (tx) => {
-              expect(tx.dialect).toBe('mongo');
-              const created = await repo.createIfInactive({
-                data: { dataId: 'hybrid:tx:1', data: { step: 1 }, ttlMs: 60_000 },
-                tx
-              });
-              expect(created?.data).toEqual({ step: 1 });
-            },
-            {
-              repos: [TmpDataRepoToken]
-            }
-          );
-
-          expect(getOceanBaseTxCalls()).toBe(0);
-          const loaded = await repo.findActiveByDataId({ dataId: 'hybrid:tx:1' });
-          expect(loaded?.data).toEqual({ step: 1 });
-
-          await expect(
-            repo.findActiveByDataId({ dataId: '', tx: foreignOceanBaseSession })
-          ).rejects.toThrow(/dialect mismatch/i);
-
-          const foreignLogManaged = createManagedDbSession({
-            dialect: 'mongo',
-            datasource: 'log',
-            nativeTx: rawSession
-          });
-          try {
-            await expect(
-              repo.deleteByDataIdPrefix({ prefix: '', tx: foreignLogManaged.session })
-            ).rejects.toThrow(/datasource mismatch/i);
-          } finally {
-            foreignLogManaged.dispose('aborted');
-          }
-
-          const disposedManaged = createManagedDbSession({
-            dialect: 'mongo',
-            datasource: 'main',
-            nativeTx: rawSession
-          });
-          disposedManaged.dispose('aborted');
-          await expect(
-            repo.findActiveByDataId({ dataId: '', tx: disposedManaged.session })
-          ).rejects.toThrow(/Invalid or unregistered DbSession instance/i);
-        } finally {
-          await rawSession.endSession();
-        }
-      }
+    // data_is_null = 1 maps to omitted/undefined data
+    const activeUndef = await repo.findActiveByDataId({
+      dataId: 'active:undef',
+      match: { code: { op: 'exists', exists: true }, extra: { op: 'eq', value: 'v1' } }
     });
-  });
+    expect(activeUndef).toBeDefined();
+    expect(activeUndef?.data).toBeUndefined();
+    expect('data' in activeUndef!).toBe(false);
 
+    // JSON text string scalar is preserved after single JSON.parse (SELECT uses CAST(data AS CHAR))
+    const scalarText = await repo.findActiveByDataId({ dataId: 'scalar:text' });
+    expect(scalarText?.data).toBe('plain-scalar');
+    const scalarSelect = queries.find(
+      (q) => q.sql.startsWith('select ') && q.sql.includes('`data_id` = CONVERT(')
+    );
+    expect(scalarSelect?.sql).toContain('CAST(`data` AS CHAR)');
+
+    // findActiveDataIds validates rows via parseList (Warn & Skip malformed rows)
+    expect(await repo.findActiveDataIds({ dataIds: ['valid-id', 'bad-id'] })).toEqual(['valid-id']);
+
+    // updateIfActive maps numUpdatedRows -> matchedCount and numChangedRows -> modifiedCount
+    expect(
+      await repo.updateIfActive({
+        data: { dataId: 'same:val', data: { v: 1 }, ttlMs: 60_000 }
+      })
+    ).toEqual({ matchedCount: 1, modifiedCount: 0 });
+
+    // incrementActiveAttempts parses JSON text, enforces expire_at > UTC_TIMESTAMP(3) in UPDATE, and checks hit count
+    const inc = await repo.incrementActiveAttempts({
+      data: { dataId: 'attempt:key', maxAttempts: 3 }
+    });
+    expect(inc?.data).toEqual({ targetX: 42, attempts: 2 });
+    const attemptUpdateQuery = queries.find(
+      (q) => q.sql.startsWith('update `tmp_datas`') && q.sql.includes('where `_id` = ?')
+    );
+    expect(attemptUpdateQuery?.sql).toContain('`expire_at` > UTC_TIMESTAMP(3)');
+    expect(
+      queries.some((q) => q.sql.includes('for update') && !q.sql.includes('skip locked'))
+    ).toBe(true);
+
+    nextUpdateAffectedRows = 0n;
+    expect(
+      await repo.incrementActiveAttempts({
+        data: { dataId: 'attempt:expired-race', maxAttempts: 3 }
+      })
+    ).toBeNull();
+
+    // deleteByDataIdPrefix uses sqlLikeWithEscape (Buffer + CONVERT + ESCAPE '!')
+    expect(await repo.deleteByDataIdPrefix({ prefix: 'team_1%!_\\a' })).toBe(4);
+    const delPrefixQuery = queries.find((q) => q.sql.includes("ESCAPE '!'"));
+    expect(delPrefixQuery?.sql).toContain('CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin');
+    expect(delPrefixQuery?.parameters).toEqual([Buffer.from('team!_1!%!!!_\\a%', 'utf8')]);
+  });
+});
+
+describe('TmpDataRepository MongoDB index definition guard', () => {
   it('upgrades a collection with the 4 frozen legacy indexes in place with zero drift or missing indexes', async () => {
     const harness = await createMongoTestHarness({ collections: [] });
 
@@ -170,10 +262,11 @@ describe('TmpDataRepository Phase 1A topology & schema guards', () => {
   });
 });
 
-describe('TmpDataRepository live contract (Phase 1A MongoDB)', () => {
-  // Phase 1A 显式省略 oceanBaseTables 与 oceanBaseDdls
+describe('TmpDataRepository dual-engine live contract (MongoDB + optional OceanBase/SeekDB)', () => {
   const backends = createContractBackends({
-    mongoCollections: [tmpDataMongoCollection]
+    mongoCollections: [tmpDataMongoCollection],
+    oceanBaseTables: [TmpDataTableName],
+    oceanBaseDdls: [TMP_DATA_OCEANBASE_DDL]
   });
 
   for (const backend of backends) {
@@ -199,16 +292,19 @@ describe('TmpDataRepository live contract (Phase 1A MongoDB)', () => {
       });
 
       it('rejects wrong-datasource, wrong-dialect, and unregistered DbSessions before early returns', async () => {
-        const model = getDbRuntime('mongo').bindMongoModel<TmpDataMongoDoc, Model<TmpDataMongoDoc>>(
-          tmpDataMongoCollection
-        );
-        const rawSession = await model.db.startSession();
+        const rawMongoSession =
+          ctx.dialect === 'mongo'
+            ? await getDbRuntime('mongo')
+                .bindMongoModel<TmpDataMongoDoc, Model<TmpDataMongoDoc>>(tmpDataMongoCollection)
+                .db.startSession()
+            : undefined;
+        const nativeTx: unknown = rawMongoSession ?? { engine: 'oceanbase-test' };
 
         try {
           const wrongDatasourceTx = createManagedDbSession({
-            dialect: 'mongo',
+            dialect: ctx.dialect,
             datasource: 'log',
-            nativeTx: rawSession
+            nativeTx
           }).session;
 
           await expect(
@@ -248,31 +344,53 @@ describe('TmpDataRepository live contract (Phase 1A MongoDB)', () => {
             })
           ).rejects.toThrow(/datasource mismatch/i);
 
-          const oceanBaseTx = createManagedDbSession({
-            dialect: 'oceanbase',
+          const foreignDialect = ctx.dialect === 'mongo' ? 'oceanbase' : 'mongo';
+          const foreignDialectTx = createManagedDbSession({
+            dialect: foreignDialect,
             datasource: 'main',
-            nativeTx: { engine: 'oceanbase-mock' }
+            nativeTx: { engine: `${foreignDialect}-mock` }
           }).session;
           await expect(
-            repo.create({ data: { dataId: 'txguard', ttlMs: 60_000 }, tx: oceanBaseTx })
+            repo.create({ data: { dataId: 'txguard', ttlMs: 60_000 }, tx: foreignDialectTx })
           ).rejects.toThrow(/dialect mismatch/i);
           await expect(
-            repo.findActiveByDataId({ dataId: '', tx: oceanBaseTx, useReadReplica: true })
+            repo.createIfInactive({
+              data: { dataId: 'txguard', ttlMs: 60_000 },
+              tx: foreignDialectTx
+            })
           ).rejects.toThrow(/dialect mismatch/i);
           await expect(
-            repo.findActiveDataIds({ dataIds: [], tx: oceanBaseTx, useReadReplica: true })
+            repo.upsert({ data: { dataId: 'txguard', ttlMs: 60_000 }, tx: foreignDialectTx })
           ).rejects.toThrow(/dialect mismatch/i);
-          await expect(repo.deleteActiveByDataId({ dataId: '', tx: oceanBaseTx })).rejects.toThrow(
-            /dialect mismatch/i
-          );
-          await expect(repo.deleteByDataIdPrefix({ prefix: '', tx: oceanBaseTx })).rejects.toThrow(
-            /dialect mismatch/i
-          );
+          await expect(
+            repo.updateIfActive({
+              data: { dataId: 'txguard', ttlMs: 60_000 },
+              tx: foreignDialectTx
+            })
+          ).rejects.toThrow(/dialect mismatch/i);
+          await expect(
+            repo.findActiveByDataId({ dataId: '', tx: foreignDialectTx, useReadReplica: true })
+          ).rejects.toThrow(/dialect mismatch/i);
+          await expect(
+            repo.findActiveDataIds({ dataIds: [], tx: foreignDialectTx, useReadReplica: true })
+          ).rejects.toThrow(/dialect mismatch/i);
+          await expect(
+            repo.deleteActiveByDataId({ dataId: '', tx: foreignDialectTx })
+          ).rejects.toThrow(/dialect mismatch/i);
+          await expect(
+            repo.deleteByDataIdPrefix({ prefix: '', tx: foreignDialectTx })
+          ).rejects.toThrow(/dialect mismatch/i);
+          await expect(
+            repo.incrementActiveAttempts({
+              data: { dataId: 'txguard', maxAttempts: 3 },
+              tx: foreignDialectTx
+            })
+          ).rejects.toThrow(/dialect mismatch/i);
 
           const unregisteredManaged = createManagedDbSession({
-            dialect: 'mongo',
+            dialect: ctx.dialect,
             datasource: 'main',
-            nativeTx: rawSession
+            nativeTx
           });
           unregisteredManaged.dispose('aborted');
           await expect(
@@ -285,12 +403,12 @@ describe('TmpDataRepository live contract (Phase 1A MongoDB)', () => {
             })
           ).rejects.toThrow(/Invalid or unregistered DbSession instance/i);
         } finally {
-          await rawSession.endSession();
+          await rawMongoSession?.endSession();
         }
       });
 
-      it('creates, normalizes reads, and maps dataId and primary-key E11000 conflicts consistently', async () => {
-        const beforeServerNow = await getCurrentMongoServerTime(tmpDataMongoCollection);
+      it('creates, normalizes reads, and maps dataId and primary-key unique conflicts consistently', async () => {
+        const beforeServerNow = await getBackendServerNow(ctx);
         const explicitId = createEntityId();
 
         const created = await repo.create({
@@ -301,7 +419,7 @@ describe('TmpDataRepository live contract (Phase 1A MongoDB)', () => {
             ttlMs: 60_000
           }
         });
-        const afterServerNow = await getCurrentMongoServerTime(tmpDataMongoCollection);
+        const afterServerNow = await getBackendServerNow(ctx);
 
         expect(TmpDataReadSchema.parse(created)).toEqual(created);
         expect(created._id).toBe(explicitId);
@@ -323,8 +441,20 @@ describe('TmpDataRepository live contract (Phase 1A MongoDB)', () => {
           .catch((error: unknown) => error);
         expect(dataIdErr).toBeInstanceOf(DbUniqueConflictError);
         expect((dataIdErr as DbUniqueConflictError).table).toBe(TmpDataCollectionName);
-        expect(isMongoUniqueConflictOnFields({ error: dataIdErr, fields: ['dataId'] })).toBe(true);
-        expect(isMongoUniqueConflictOnFields({ error: dataIdErr, fields: ['_id'] })).toBe(false);
+        if (ctx.dialect === 'mongo') {
+          expect(isMongoUniqueConflictOnFields({ error: dataIdErr, fields: ['dataId'] })).toBe(
+            true
+          );
+          expect(isMongoUniqueConflictOnFields({ error: dataIdErr, fields: ['_id'] })).toBe(false);
+        } else {
+          expect(
+            isOceanBaseUniqueConflictOnKey({
+              error: dataIdErr,
+              table: TmpDataTableName,
+              keyNames: ['fg_tmp_datas_data_id']
+            })
+          ).toBe(true);
+        }
 
         const pkErr = await repo
           .create({
@@ -338,13 +468,30 @@ describe('TmpDataRepository live contract (Phase 1A MongoDB)', () => {
           .catch((error: unknown) => error);
         expect(pkErr).toBeInstanceOf(DbUniqueConflictError);
         expect((pkErr as DbUniqueConflictError).table).toBe(TmpDataCollectionName);
-        expect((pkErr as DbUniqueConflictError).constraint).not.toBe('dataId_1');
-        expect(isMongoUniqueConflictOnFields({ error: pkErr, fields: ['_id'] })).toBe(true);
-        expect(isMongoUniqueConflictOnFields({ error: pkErr, fields: ['dataId'] })).toBe(false);
+        if (ctx.dialect === 'mongo') {
+          expect((pkErr as DbUniqueConflictError).constraint).not.toBe('dataId_1');
+          expect(isMongoUniqueConflictOnFields({ error: pkErr, fields: ['_id'] })).toBe(true);
+          expect(isMongoUniqueConflictOnFields({ error: pkErr, fields: ['dataId'] })).toBe(false);
+        } else {
+          expect(
+            isOceanBaseUniqueConflictOnKey({
+              error: pkErr,
+              table: TmpDataTableName,
+              keyNames: ['PRIMARY']
+            })
+          ).toBe(true);
+          expect(
+            isOceanBaseUniqueConflictOnKey({
+              error: pkErr,
+              table: TmpDataTableName,
+              keyNames: ['fg_tmp_datas_data_id']
+            })
+          ).toBe(false);
+        }
       });
 
-      it('computes expireAt via MongoDB server clock even when application clock lags behind', async () => {
-        const serverNowBefore = await getCurrentMongoServerTime(tmpDataMongoCollection);
+      it('computes expireAt via DB server clock even when application clock lags behind', async () => {
+        const serverNowBefore = await getBackendServerNow(ctx);
         vi.useFakeTimers({ toFake: ['Date'] });
         vi.setSystemTime(serverNowBefore.getTime() - 40_000);
 
@@ -379,7 +526,7 @@ describe('TmpDataRepository live contract (Phase 1A MongoDB)', () => {
       });
 
       it('handles createIfInactive outside transactions without masking non-dataId errors', async () => {
-        const serverNow = await getCurrentMongoServerTime(tmpDataMongoCollection);
+        const serverNow = await getBackendServerNow(ctx);
         const expired = new Date(serverNow.getTime() - 10_000);
 
         const first = await repo.createIfInactive({
@@ -395,22 +542,86 @@ describe('TmpDataRepository live contract (Phase 1A MongoDB)', () => {
         ).toBeNull();
         expect((await repo.findActiveByDataId({ dataId: 'inactive:1' }))?.data).toEqual({ v: 1 });
 
-        // Expired record must be replaced outside transaction
-        await ctx.insertRawRow({
-          table: TmpDataCollectionName,
-          row: {
-            _id: new Types.ObjectId(),
-            dataId: 'inactive:2',
-            data: { v: 'stale' },
-            expireAt: expired
+        // Expired record must be replaced outside transaction using caller-supplied new _id
+        const staleId = createEntityId();
+        const replacementId = createEntityId();
+        await ctx.insertRawRow(
+          ctx.dialect === 'mongo'
+            ? {
+                table: TmpDataCollectionName,
+                row: {
+                  _id: new Types.ObjectId(staleId),
+                  dataId: 'inactive:2',
+                  data: { v: 'stale' },
+                  expireAt: expired
+                }
+              }
+            : {
+                table: TmpDataTableName,
+                row: {
+                  _id: staleId,
+                  data_id: 'inactive:2',
+                  data: JSON.stringify({ v: 'stale' }),
+                  expire_at: expired
+                }
+              }
+        );
+        const replaced = await repo.createIfInactive({
+          data: { _id: replacementId, dataId: 'inactive:2', data: { v: 'fresh' }, ttlMs: 60_000 }
+        });
+        expect(replaced?._id).toBe(replacementId);
+        expect(replaced?._id).not.toBe(staleId);
+        expect(replaced?.data).toEqual({ v: 'fresh' });
+        const reloadedReplaced = await repo.findActiveByDataId({ dataId: 'inactive:2' });
+        expect(reloadedReplaced?._id).toBe(replacementId);
+        expect(reloadedReplaced?.data).toEqual({ v: 'fresh' });
+
+        // Expired record replaced outside transaction with an _id already held by another row must throw DbUniqueConflictError
+        const conflictStaleId = createEntityId();
+        const occupiedId = createEntityId();
+        await repo.create({
+          data: {
+            _id: occupiedId,
+            dataId: 'inactive:occupied',
+            data: { owner: true },
+            ttlMs: 60_000
           }
         });
-        const replaced = await repo.createIfInactive({
-          data: { dataId: 'inactive:2', data: { v: 'fresh' }, ttlMs: 60_000 }
-        });
-        expect(replaced?.data).toEqual({ v: 'fresh' });
-        expect((await repo.findActiveByDataId({ dataId: 'inactive:2' }))?.data).toEqual({
-          v: 'fresh'
+        await ctx.insertRawRow(
+          ctx.dialect === 'mongo'
+            ? {
+                table: TmpDataCollectionName,
+                row: {
+                  _id: new Types.ObjectId(conflictStaleId),
+                  dataId: 'inactive:replace-conflict',
+                  data: { v: 'stale' },
+                  expireAt: expired
+                }
+              }
+            : {
+                table: TmpDataTableName,
+                row: {
+                  _id: conflictStaleId,
+                  data_id: 'inactive:replace-conflict',
+                  data: JSON.stringify({ v: 'stale' }),
+                  expire_at: expired
+                }
+              }
+        );
+        const replacePkErr = await repo
+          .createIfInactive({
+            data: {
+              _id: occupiedId,
+              dataId: 'inactive:replace-conflict',
+              data: { v: 'overwrite' },
+              ttlMs: 60_000
+            }
+          })
+          .catch((error: unknown) => error);
+        expect(replacePkErr).toBeInstanceOf(DbUniqueConflictError);
+        expect((replacePkErr as DbUniqueConflictError).table).toBe(TmpDataCollectionName);
+        expect((await repo.findActiveByDataId({ dataId: 'inactive:occupied' }))?.data).toEqual({
+          owner: true
         });
 
         // Concurrent createIfInactive on missing key: exactly one wins
@@ -436,23 +647,47 @@ describe('TmpDataRepository live contract (Phase 1A MongoDB)', () => {
           .catch((error: unknown) => error);
         expect(pkErr).toBeInstanceOf(DbUniqueConflictError);
         expect((pkErr as DbUniqueConflictError).table).toBe(TmpDataCollectionName);
-        expect(isMongoUniqueConflictOnFields({ error: pkErr, fields: ['_id'] })).toBe(true);
-        expect(isMongoUniqueConflictOnFields({ error: pkErr, fields: ['dataId'] })).toBe(false);
+        if (ctx.dialect === 'mongo') {
+          expect(isMongoUniqueConflictOnFields({ error: pkErr, fields: ['_id'] })).toBe(true);
+          expect(isMongoUniqueConflictOnFields({ error: pkErr, fields: ['dataId'] })).toBe(false);
+        } else {
+          expect(
+            isOceanBaseUniqueConflictOnKey({
+              error: pkErr,
+              table: TmpDataTableName,
+              keyNames: ['PRIMARY']
+            })
+          ).toBe(true);
+        }
       });
 
-      it('guards createIfInactive inside active replica-set transactions without E11000 transaction poisoning', async () => {
-        const serverNow = await getCurrentMongoServerTime(tmpDataMongoCollection);
+      it('guards createIfInactive inside active transactions without transaction poisoning', async () => {
+        const serverNow = await getBackendServerNow(ctx);
         const expired = new Date(serverNow.getTime() - 10_000);
 
-        await ctx.insertRawRow({
-          table: TmpDataCollectionName,
-          row: {
-            _id: new Types.ObjectId(),
-            dataId: 'tx:inactive:expired',
-            data: { old: true },
-            expireAt: expired
-          }
-        });
+        const txExpiredId = createEntityId();
+        const txRequestedNewId = createEntityId();
+        await ctx.insertRawRow(
+          ctx.dialect === 'mongo'
+            ? {
+                table: TmpDataCollectionName,
+                row: {
+                  _id: new Types.ObjectId(txExpiredId),
+                  dataId: 'tx:inactive:expired',
+                  data: { old: true },
+                  expireAt: expired
+                }
+              }
+            : {
+                table: TmpDataTableName,
+                row: {
+                  _id: txExpiredId,
+                  data_id: 'tx:inactive:expired',
+                  data: JSON.stringify({ old: true }),
+                  expire_at: expired
+                }
+              }
+        );
         await repo.upsert({
           data: { dataId: 'tx:inactive:active', data: { old: true }, ttlMs: 60_000 }
         });
@@ -467,9 +702,16 @@ describe('TmpDataRepository live contract (Phase 1A MongoDB)', () => {
             expect(activeAttempt).toBeNull();
 
             const expiredAttempt = await repo.createIfInactive({
-              data: { dataId: 'tx:inactive:expired', data: { newVal: true }, ttlMs: 60_000 },
+              data: {
+                _id: txRequestedNewId,
+                dataId: 'tx:inactive:expired',
+                data: { newVal: true },
+                ttlMs: 60_000
+              },
               tx
             });
+            // Inside an external transaction, expired replacement preserves the existing _id
+            expect(expiredAttempt?._id).toBe(txExpiredId);
             expect(expiredAttempt?.data).toEqual({ newVal: true });
 
             // Subsequent transactional operation in the SAME tx would fail with 251 if tx had poisoned
@@ -497,52 +739,66 @@ describe('TmpDataRepository live contract (Phase 1A MongoDB)', () => {
           committed: true
         });
 
-        // Active tx concurrent dataId unique conflict maps to DbTransactionConflictError so runInTransaction retries cleanly
-        const tmpDataModel = getDbRuntime('mongo').bindMongoModel<
-          TmpDataMongoDoc,
-          Model<TmpDataMongoDoc>
-        >(tmpDataMongoCollection);
-        let injectedRace = false;
-        let txAttempts = 0;
-        const retriedResult = await runInTransaction(
-          async (tx) => {
-            txAttempts += 1;
-            let spy: ReturnType<typeof vi.spyOn> | undefined;
-            if (!injectedRace) {
-              injectedRace = true;
-              // 模拟并发事务在 findOne 未见记录后抢先插入同 dataId，触发事务内 createOne 撞唯一键
-              await repo.create({
-                data: { dataId: 'tx:inactive:race-retry', data: { racer: true }, ttlMs: 60_000 }
-              });
-              const emptyProbeQuery = tmpDataModel.findOne({
-                dataId: '__never_exists_race_probe__'
-              });
-              spy = vi.spyOn(tmpDataModel, 'findOne').mockReturnValueOnce(emptyProbeQuery);
-            }
-            try {
-              return await repo.createIfInactive({
-                data: { dataId: 'tx:inactive:race-retry', data: { loser: true }, ttlMs: 60_000 },
-                tx
-              });
-            } finally {
-              spy?.mockRestore();
-            }
-          },
-          { repos: [TmpDataRepoToken] }
-        );
-        expect(txAttempts).toBe(2);
-        expect(retriedResult).toBeNull();
+        // Active tx concurrent dataId unique conflict retry (Mongo findOne probe + runInTransaction)
+        if (ctx.dialect === 'mongo') {
+          const tmpDataModel = getDbRuntime('mongo').bindMongoModel<
+            TmpDataMongoDoc,
+            Model<TmpDataMongoDoc>
+          >(tmpDataMongoCollection);
+          let injectedRace = false;
+          let txAttempts = 0;
+          const retriedResult = await runInTransaction(
+            async (tx) => {
+              txAttempts += 1;
+              let spy: ReturnType<typeof vi.spyOn> | undefined;
+              if (!injectedRace) {
+                injectedRace = true;
+                // 模拟并发事务在 findOne 未见记录后抢先插入同 dataId，触发事务内 createOne 撞唯一键
+                await repo.create({
+                  data: { dataId: 'tx:inactive:race-retry', data: { racer: true }, ttlMs: 60_000 }
+                });
+                const emptyProbeQuery = tmpDataModel.findOne({
+                  dataId: '__never_exists_race_probe__'
+                });
+                spy = vi.spyOn(tmpDataModel, 'findOne').mockReturnValueOnce(emptyProbeQuery);
+              }
+              try {
+                return await repo.createIfInactive({
+                  data: { dataId: 'tx:inactive:race-retry', data: { loser: true }, ttlMs: 60_000 },
+                  tx
+                });
+              } finally {
+                spy?.mockRestore();
+              }
+            },
+            { repos: [TmpDataRepoToken] }
+          );
+          expect(txAttempts).toBe(2);
+          expect(retriedResult).toBeNull();
+        }
 
         // Active tx probe encountering a corrupted expireAt maps to DbRecordCorruptedError via this.parseRow
-        await ctx.insertRawRow({
-          table: TmpDataCollectionName,
-          row: {
-            _id: new Types.ObjectId(),
-            dataId: 'tx:inactive:corrupted-probe',
-            data: { bad: true },
-            expireAt: 'not-a-date'
-          }
-        });
+        await ctx.insertRawRow(
+          ctx.dialect === 'mongo'
+            ? {
+                table: TmpDataCollectionName,
+                row: {
+                  _id: new Types.ObjectId(),
+                  dataId: 'tx:inactive:corrupted-probe',
+                  data: { bad: true },
+                  expireAt: 'not-a-date'
+                }
+              }
+            : {
+                table: TmpDataTableName,
+                row: {
+                  _id: createEntityId(),
+                  data_id: 'tx:inactive:corrupted-probe',
+                  data: JSON.stringify({ bad: true }),
+                  expire_at: null
+                }
+              }
+        );
         await expect(
           runInTransaction(
             async (tx) =>
@@ -578,7 +834,7 @@ describe('TmpDataRepository live contract (Phase 1A MongoDB)', () => {
       });
 
       it('supports upsert with data: null (wechat), updateIfActive, and unset on undefined data', async () => {
-        const serverNow = await getCurrentMongoServerTime(tmpDataMongoCollection);
+        const serverNow = await getBackendServerNow(ctx);
         const expired = new Date(serverNow.getTime() - 10_000);
 
         const initial = await repo.upsert({
@@ -607,15 +863,27 @@ describe('TmpDataRepository live contract (Phase 1A MongoDB)', () => {
         expect(cleared.data).toBeUndefined();
 
         // Expired record cannot be revived by updateIfActive
-        await ctx.insertRawRow({
-          table: TmpDataCollectionName,
-          row: {
-            _id: new Types.ObjectId(),
-            dataId: 'wechat:login:expired',
-            data: null,
-            expireAt: expired
-          }
-        });
+        await ctx.insertRawRow(
+          ctx.dialect === 'mongo'
+            ? {
+                table: TmpDataCollectionName,
+                row: {
+                  _id: new Types.ObjectId(),
+                  dataId: 'wechat:login:expired',
+                  data: null,
+                  expireAt: expired
+                }
+              }
+            : {
+                table: TmpDataTableName,
+                row: {
+                  _id: createEntityId(),
+                  data_id: 'wechat:login:expired',
+                  data: JSON.stringify(null),
+                  expire_at: expired
+                }
+              }
+        );
         const expiredUpdate = await repo.updateIfActive({
           data: { dataId: 'wechat:login:expired', data: { openId: 'wx-open-2' }, ttlMs: 120_000 }
         });
@@ -624,7 +892,7 @@ describe('TmpDataRepository live contract (Phase 1A MongoDB)', () => {
       });
 
       it('enforces safe match filters, findActiveDataIds limits, and deleteActiveByDataId', async () => {
-        const serverNow = await getCurrentMongoServerTime(tmpDataMongoCollection);
+        const serverNow = await getBackendServerNow(ctx);
         const expired = new Date(serverNow.getTime() - 10_000);
 
         await repo.upsert({
@@ -637,15 +905,27 @@ describe('TmpDataRepository live contract (Phase 1A MongoDB)', () => {
         await repo.upsert({
           data: { dataId: 'code:active:2', data: { code: '222222' }, ttlMs: 60_000 }
         });
-        await ctx.insertRawRow({
-          table: TmpDataCollectionName,
-          row: {
-            _id: new Types.ObjectId(),
-            dataId: 'code:expired:1',
-            data: { code: '333333' },
-            expireAt: expired
-          }
-        });
+        await ctx.insertRawRow(
+          ctx.dialect === 'mongo'
+            ? {
+                table: TmpDataCollectionName,
+                row: {
+                  _id: new Types.ObjectId(),
+                  dataId: 'code:expired:1',
+                  data: { code: '333333' },
+                  expireAt: expired
+                }
+              }
+            : {
+                table: TmpDataTableName,
+                row: {
+                  _id: createEntityId(),
+                  data_id: 'code:expired:1',
+                  data: JSON.stringify({ code: '333333' }),
+                  expire_at: expired
+                }
+              }
+        );
 
         // Operator-shaped object passed as literal eq value must NOT match string field (NoSQL injection safe)
         expect(
@@ -675,12 +955,13 @@ describe('TmpDataRepository live contract (Phase 1A MongoDB)', () => {
         await expect(
           repo.findActiveByDataId({
             dataId: 'code:active:1',
-            match: { constructor: { op: 'eq', value: 'x' } }
+            match: Object.fromEntries([['constructor', { op: 'eq' as const, value: 'x' }]])
           })
         ).rejects.toThrow(ZodError);
         await expect(
           repo.findActiveByDataId({
             dataId: 'code:active:1',
+            // @ts-expect-error 验证运行时 Zod 拦截 undefined eq value
             match: { code: { op: 'eq', value: undefined } }
           })
         ).rejects.toThrow(ZodError);
@@ -774,7 +1055,7 @@ describe('TmpDataRepository live contract (Phase 1A MongoDB)', () => {
       });
 
       it('atomically enforces maxAttempts in incrementActiveAttempts under concurrency', async () => {
-        const serverNow = await getCurrentMongoServerTime(tmpDataMongoCollection);
+        const serverNow = await getBackendServerNow(ctx);
         const expired = new Date(serverNow.getTime() - 10_000);
 
         const active = await repo.upsert({
@@ -784,15 +1065,27 @@ describe('TmpDataRepository live contract (Phase 1A MongoDB)', () => {
             ttlMs: 60_000
           }
         });
-        await ctx.insertRawRow({
-          table: TmpDataCollectionName,
-          row: {
-            _id: new Types.ObjectId(),
-            dataId: 'puzzle:login:expired',
-            data: { targetX: 42, attempts: 0 },
-            expireAt: expired
-          }
-        });
+        await ctx.insertRawRow(
+          ctx.dialect === 'mongo'
+            ? {
+                table: TmpDataCollectionName,
+                row: {
+                  _id: new Types.ObjectId(),
+                  dataId: 'puzzle:login:expired',
+                  data: { targetX: 42, attempts: 0 },
+                  expireAt: expired
+                }
+              }
+            : {
+                table: TmpDataTableName,
+                row: {
+                  _id: createEntityId(),
+                  data_id: 'puzzle:login:expired',
+                  data: JSON.stringify({ targetX: 42, attempts: 0 }),
+                  expire_at: expired
+                }
+              }
+        );
 
         expect(
           await repo.incrementActiveAttempts({
@@ -821,9 +1114,7 @@ describe('TmpDataRepository live contract (Phase 1A MongoDB)', () => {
         );
       });
 
-      it('uses indexed IXSCAN plans with explicit projections and avoids COLLSCAN on active and prefix queries', async () => {
-        const serverNow = await getCurrentMongoServerTime(tmpDataMongoCollection);
-
+      it('uses indexed plans and avoids full scans on active and prefix queries', async () => {
         for (let i = 0; i < 8; i++) {
           await repo.upsert({
             data: {
@@ -834,6 +1125,62 @@ describe('TmpDataRepository live contract (Phase 1A MongoDB)', () => {
           });
         }
 
+        if (ctx.dialect === 'oceanbase') {
+          const obDb = getOceanBaseExecutor<TmpDataDatabase>({ datasource: 'main' });
+          // Seed noise rows so optimizer chooses index plans after ANALYZE TABLE
+          const noiseRows = Array.from({ length: 120 }, (_, i) => ({
+            _id: createEntityId(),
+            data_id: `noise-tenant-${i}`,
+            data: JSON.stringify({ idx: i }),
+            expire_at: new Date(Date.now() + 60_000)
+          }));
+          await obDb.insertInto(TmpDataTableName).values(noiseRows).execute();
+          await sql.raw(`ANALYZE TABLE \`${TmpDataTableName}\``).execute(obDb);
+
+          const obExecutor = obDb.getExecutor();
+          const origExecuteQuery = obExecutor.executeQuery.bind(obExecutor);
+          const capturedQueries: Array<{ sql: string; parameters: readonly unknown[] }> = [];
+          const querySpy = vi
+            .spyOn(obExecutor, 'executeQuery')
+            .mockImplementation(async (compiled) => {
+              capturedQueries.push({ sql: compiled.sql, parameters: compiled.parameters });
+              return origExecuteQuery(compiled);
+            });
+          try {
+            expect(
+              (await repo.findActiveByDataId({ dataId: 'my_models--team-a--member-3' }))?.dataId
+            ).toBe('my_models--team-a--member-3');
+            expect(
+              await repo.findActiveDataIds({
+                dataIds: ['my_models--team-a--member-1', 'my_models--team-a--member-2']
+              })
+            ).toHaveLength(2);
+            expect(await repo.deleteByDataIdPrefix({ prefix: 'my_models--team-a--' })).toBe(8);
+          } finally {
+            querySpy.mockRestore();
+          }
+
+          for (const target of [
+            capturedQueries.find(
+              (q) => q.sql.startsWith('select ') && q.sql.includes('`data_id` = CONVERT(')
+            ),
+            capturedQueries.find((q) => q.sql.includes('`data_id` IN (')),
+            capturedQueries.find((q) => q.sql.startsWith('delete from `tmp_datas`'))
+          ]) {
+            expect(target).toBeDefined();
+            const explainRes = await obDb.executeQuery<{ 'Query Plan': string }>(
+              CompiledQuery.raw(`EXPLAIN ${target!.sql}`, [...target!.parameters])
+            );
+            const planText = explainRes.rows
+              .map((r) => r['Query Plan'] ?? Object.values(r).join(' '))
+              .join('\n');
+            expect(planText).toContain('fg_tmp_datas_data_id');
+            expect(planText).not.toContain('TABLE FULL SCAN');
+          }
+          return;
+        }
+
+        const serverNow = await getCurrentMongoServerTime(tmpDataMongoCollection);
         const model = getDbRuntime('mongo').bindMongoModel<TmpDataMongoDoc, Model<TmpDataMongoDoc>>(
           tmpDataMongoCollection
         );
@@ -887,6 +1234,81 @@ describe('TmpDataRepository live contract (Phase 1A MongoDB)', () => {
         );
         expect(ttlPlan.hasCollscan).toBe(false);
         expect(ttlPlan.usesIndex('expireAt_-1')).toBe(true);
+      });
+
+      it('finds 501 active dataIds across chunks without dropping records', async () => {
+        const total = 501;
+        const futureExpiry = new Date((await getBackendServerNow(ctx)).getTime() + 120_000);
+        const ids = Array.from({ length: total }, (_, i) => `chunk-tmp-${i}`);
+        if (ctx.dialect === 'mongo') {
+          const model = getDbRuntime('mongo').bindMongoModel<
+            TmpDataMongoDoc,
+            Model<TmpDataMongoDoc>
+          >(tmpDataMongoCollection);
+          await model.insertMany(
+            ids.map((dataId) => ({ _id: new Types.ObjectId(), dataId, expireAt: futureExpiry }))
+          );
+        } else {
+          const obDb = getOceanBaseExecutor<TmpDataDatabase>({ datasource: 'main' });
+          for (let offset = 0; offset < ids.length; offset += 250) {
+            await obDb
+              .insertInto(TmpDataTableName)
+              .values(
+                ids.slice(offset, offset + 250).map((dataId) => ({
+                  _id: createEntityId(),
+                  data_id: dataId,
+                  data: null,
+                  expire_at: futureExpiry
+                }))
+              )
+              .execute();
+          }
+        }
+
+        const found = await repo.findActiveDataIds({ dataIds: ids, limit: 600 });
+        expect(new Set(found)).toEqual(new Set(ids));
+        expect(found).toHaveLength(total);
+      });
+
+      it('round-trips JSON string scalars without double parsing across both engines', async () => {
+        const cases = [
+          { key: 'scalar:num-str', value: '123' },
+          { key: 'scalar:bool-str', value: 'true' },
+          { key: 'scalar:null-str', value: 'null' },
+          { key: 'scalar:json-str', value: '{"a":1}' },
+          { key: 'scalar:plain-str', value: 'hello' }
+        ];
+        for (const item of cases) {
+          const created = await repo.upsert({
+            data: { dataId: item.key, data: item.value, ttlMs: 60_000 }
+          });
+          expect(created.data).toBe(item.value);
+          expect(typeof created.data).toBe('string');
+
+          const loaded = await repo.findActiveByDataId({ dataId: item.key });
+          expect(loaded?.data).toBe(item.value);
+          expect(typeof loaded?.data).toBe('string');
+        }
+      });
+
+      it('enforces NO-PAD trailing-space distinction for dataId reads, lists, updates, and deletes', async () => {
+        const created = await repo.upsert({
+          data: { dataId: 'tmp-space-key', data: { v: 1 }, ttlMs: 60_000 }
+        });
+        expect(await repo.findActiveByDataId({ dataId: 'tmp-space-key ' })).toBeNull();
+        expect(await repo.findActiveDataIds({ dataIds: ['tmp-space-key '] })).toEqual([]);
+        expect(await repo.findActiveDataIds({ dataIds: ['tmp-space-key ', 'other'] })).toEqual([]);
+        expect(
+          await repo.updateIfActive({
+            data: { dataId: 'tmp-space-key ', data: { v: 2 }, ttlMs: 60_000 }
+          })
+        ).toEqual({ matchedCount: 0, modifiedCount: 0 });
+        expect(await repo.deleteActiveByDataId({ dataId: 'tmp-space-key ' })).toBe(0);
+        expect((await repo.findActiveByDataId({ dataId: 'tmp-space-key' }))?._id).toBe(created._id);
+        expect(await repo.findActiveDataIds({ dataIds: ['tmp-space-key'] })).toEqual([
+          'tmp-space-key'
+        ]);
+        expect(await repo.deleteActiveByDataId({ dataId: 'tmp-space-key' })).toBe(1);
       });
     });
   }

@@ -1,5 +1,6 @@
 import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { PasswordVerificationService } from '@fastgpt/service/support/user/account/verification/password/service';
 import type {
@@ -259,9 +260,32 @@ describe('PasswordVerificationService.withVerifiedCredentials', () => {
         key: 'test@example.com',
         match: { preLoginCode: 'ABC123' }
       },
-      expect.any(Function)
+      expect.any(Function),
+      { repos: [UserRepoToken] }
     );
     expect(handler).toHaveBeenCalledTimes(1);
+
+    consumeInTransaction.mockClear();
+    await service.withVerifiedCredentials(
+      {
+        username: 'test@example.com',
+        password: 'hashed-password',
+        code: 'ABC123',
+        purpose: 'login'
+      },
+      handler,
+      { repos: [TeamRepoToken, UserRepoToken] }
+    );
+    expect(consumeInTransaction).toHaveBeenCalledWith(
+      {
+        scene: 'login',
+        type: 'password',
+        key: 'test@example.com',
+        match: { preLoginCode: 'ABC123' }
+      },
+      expect.any(Function),
+      { repos: [UserRepoToken, TeamRepoToken] }
+    );
   });
 
   it('maps missing verification material to the original invalid-code error', async () => {

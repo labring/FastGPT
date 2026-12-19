@@ -10,7 +10,8 @@ import { NextAPI } from '@/service/middleware/entry';
 import {
   assertPasswordLoginUser,
   completePasswordLogin,
-  finishPasswordLogin
+  finishPasswordLogin,
+  PASSWORD_LOGIN_TX_REPOS
 } from '@fastgpt/service/support/user/account/login/service';
 import {
   createLoginChallenge,
@@ -83,6 +84,9 @@ async function handler(
           fastgpt_sem,
           tx
         });
+      },
+      {
+        repos: PASSWORD_LOGIN_TX_REPOS
       }
     );
 

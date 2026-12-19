@@ -3,7 +3,11 @@ import { UserError } from '@fastgpt/global/common/error/utils';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
-import { verification, VerificationMaterialError } from '../../../../tmpData/verification';
+import {
+  verification,
+  VerificationMaterialError,
+  type VerificationConsumeOptions
+} from '../../../../tmpData/verification';
 import { getPasswordLoginMinuteLimitCount } from '../../../../../common/system/constants';
 import {
   assertPasswordVerificationConsumeRateLimit,
@@ -83,13 +87,15 @@ export class PasswordVerificationService {
   /** 在同一事务内完成凭据校验、业务回调和预登录材料消费。 */
   async withVerifiedCredentials<T>(
     params: VerifyPasswordCredentialsParams,
-    handler: PasswordVerificationHandler<T>
+    handler: PasswordVerificationHandler<T>,
+    options?: VerificationConsumeOptions
   ) {
     await this.dependencies.assertConsumeFrequency({
       account: params.username,
       scene: params.purpose
     });
 
+    const repos = Array.from(new Set([UserRepoToken, ...(options?.repos ?? [])]));
     try {
       return await this.dependencies.consumeInTransaction(
         {
@@ -117,7 +123,8 @@ export class PasswordVerificationService {
           }
 
           return handler({ user, tx });
-        }
+        },
+        { repos }
       );
     } catch (error) {
       if (error instanceof VerificationMaterialError) {

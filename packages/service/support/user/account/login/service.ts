@@ -8,6 +8,14 @@ import { getUserDetail } from '../../controller';
 import { createUserLoginTeam } from '../../team/controller';
 import { assertUserCanLogin } from '../cancellation/guard';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { GroupMemberRepoToken } from '@fastgpt/dal/db/repos/groupMember/repo';
+import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
+import { OrgRepoToken } from '@fastgpt/dal/db/repos/org/repo';
+import { OrgMemberRepoToken } from '@fastgpt/dal/db/repos/orgMember/repo';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
+import { TeamSubscriptionRepoToken } from '@fastgpt/dal/db/repos/teamSubscription/repo';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import type { PasswordVerificationUser } from '../verification/password/type';
@@ -23,6 +31,23 @@ import { UserAccountRepoToken } from '@fastgpt/dal/db/repos/userAccount/repo';
 import { getPublicSessionCredentials } from '../../session/http';
 import { parseSessionDeviceInfo } from '../../session/device';
 import { isWecomExternalAccount } from '../password/service';
+
+/**
+ * 密码登录与登录二次验证回调共同触及的仓储 Token 清单。
+ * 由登录编排入口统一传给验证码消费事务，确保混合模式下在开启事务与进入回调前 fail-closed。
+ */
+export const PASSWORD_LOGIN_TX_REPOS = [
+  UserRepoToken,
+  UserAccountRepoToken,
+  TeamRepoToken,
+  TeamMemberRepoToken,
+  MemberGroupRepoToken,
+  GroupMemberRepoToken,
+  OrgRepoToken,
+  OrgMemberRepoToken,
+  ResourcePermissionRepoToken,
+  TeamSubscriptionRepoToken
+] as const;
 
 /**
  * 登录流程内部传递的用户文档类型。

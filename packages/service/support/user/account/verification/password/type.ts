@@ -7,6 +7,7 @@ import type {
 import type { DbSession } from '@fastgpt/dal/db/types';
 import type {
   VerificationConsumeContext,
+  VerificationConsumeOptions,
   VerificationConsumeParams
 } from '../../../../tmpData/verification';
 
@@ -65,6 +66,7 @@ export type PasswordVerificationDependencies = {
   }) => Promise<PasswordVerificationUser | null>;
   consumeInTransaction: <T extends VerificationType, R>(
     params: VerificationConsumeParams<T>,
-    handler: (context: VerificationConsumeContext<T>) => Promise<R>
+    handler: (context: VerificationConsumeContext<T>) => Promise<R>,
+    options?: VerificationConsumeOptions
   ) => Promise<R>;
 };

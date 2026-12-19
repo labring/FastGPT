@@ -24,6 +24,7 @@ import type { DbDatasource, DbSession } from '../types';
 
 export const DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE = 500;
 export const MAX_OCEANBASE_INSERT_CHUNK_SIZE = 5_000;
+export const MAX_OCEANBASE_DELETE_BATCH_LIMIT = 10_000;
 export const DEFAULT_OCEANBASE_CLAIM_WINDOW_SIZE = 32;
 export const DEFAULT_OCEANBASE_MAX_CLAIM_WINDOWS = 32;
 export const DEFAULT_OCEANBASE_MAX_BIND_PARAMS = 1_500;
@@ -250,6 +251,47 @@ export const sqlLikeWithEscape = (
 };
 
 /**
+ * 构造无尾空格补齐（NO-PAD）且兼容 `NO_BACKSLASH_ESCAPES` 的 OceanBase 字符串等值比较条件。
+ * - 将目标值按 UTF-8 字节以 `Buffer` 绑定为 `CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin`（文本协议零反斜杠，保留索引定位）；
+ * - 叠加 `CAST(col AS BINARY) = ?` 消除 `utf8mb4_bin` 默认 `PAD SPACE` 尾空格判等偏差。
+ */
+export const sqlExactOceanBaseStringEq = (column: string, value: string): RawBuilder<SqlBool> => {
+  const colRef = sql.ref(assertOceanBaseIdentifier(column, 'exact string column'));
+  const bytes = Buffer.from(value, 'utf8');
+  return sql<SqlBool>`(${colRef} = CONVERT(${bytes} USING utf8mb4) COLLATE utf8mb4_bin AND CAST(${colRef} AS BINARY) = ${bytes})`;
+};
+
+/**
+ * 构造无尾空格补齐（NO-PAD）且兼容 `NO_BACKSLASH_ESCAPES` 的 OceanBase 字符串 `IN` 条件。
+ * 单元素退化为等值比较；空数组返回 `1 = 0`（fail-closed）；调用方须配合 `chunkBatch` 控制每批 ≤ 500 项（≤ 1,000 绑定参数）。
+ */
+export const sqlExactOceanBaseStringIn = (
+  column: string,
+  values: readonly string[]
+): RawBuilder<SqlBool> => {
+  if (values.length === 0) {
+    return sql<SqlBool>`1 = 0`;
+  }
+  if (values.length === 1) {
+    return sqlExactOceanBaseStringEq(column, values[0]);
+  }
+  const colRef = sql.ref(assertOceanBaseIdentifier(column, 'exact string IN column'));
+  const buffers = values.map((item) => Buffer.from(item, 'utf8'));
+  const indexedValues = sql.join(
+    buffers.map((bytes) => sql`CONVERT(${bytes} USING utf8mb4) COLLATE utf8mb4_bin`)
+  );
+  const binaryValues = sql.join(buffers.map((bytes) => sql`${bytes}`));
+  return sql<SqlBool>`(${colRef} IN (${indexedValues}) AND CAST(${colRef} AS BINARY) IN (${binaryValues}))`;
+};
+
+/**
+ * 构造兼容 `NO_BACKSLASH_ESCAPES` 的 OceanBase `JSON` 字面量表达式。
+ * 通过 `Buffer` + `CONVERT(? USING utf8mb4)` 避免文本协议在 `NO_BACKSLASH_ESCAPES` 下翻倍 JSON 字符串内的 `\`。
+ */
+export const sqlOceanBaseJsonLiteral = (encodedJson: string): RawBuilder<unknown> =>
+  sql`CAST(CONVERT(${Buffer.from(encodedJson, 'utf8')} USING utf8mb4) AS JSON)`;
+
+/**
  * 按无尾空格补齐（NO-PAD）的原始 UTF-8 字节序比较两个字符串（避免 JS UTF-16 `<`/`>` 在非 BMP 字符如 `U+1F600` 与 `\uFFFF` 上反序）。
  *
  * 适用范围边界：
@@ -355,6 +397,39 @@ export const parseOceanBaseTinyIntBoolean = (raw: unknown): unknown => {
     return true;
   }
   return raw;
+};
+
+/**
+ * 构造基于数据库服务端 `UTC_TIMESTAMP(3)` 的毫秒精度增/减偏移 SQL 表达式（匹配连接池 `timezone: 'Z'`）。
+ * 使用 `SECOND` + `MICROSECOND` 组合以规避整秒与小数毫秒在部分 OceanBase/MySQL 版本的精度截断。
+ */
+export const utcTimestampOffsetExpr = (
+  offsetMs: number,
+  direction: 'add' | 'sub' = 'add'
+): RawBuilder<Date> => {
+  if (!Number.isFinite(offsetMs) || offsetMs <= 0) {
+    throw new RangeError(
+      `utcTimestampOffsetExpr offsetMs must be a positive finite number, got ${offsetMs}`
+    );
+  }
+  const seconds = Math.trunc(offsetMs / 1000);
+  const microseconds = Math.round((offsetMs - seconds * 1000) * 1000);
+  if (direction === 'sub') {
+    if (seconds === 0) {
+      return sql<Date>`DATE_SUB(UTC_TIMESTAMP(3), INTERVAL ${microseconds} MICROSECOND)`;
+    }
+    if (microseconds === 0) {
+      return sql<Date>`DATE_SUB(UTC_TIMESTAMP(3), INTERVAL ${seconds} SECOND)`;
+    }
+    return sql<Date>`DATE_SUB(DATE_SUB(UTC_TIMESTAMP(3), INTERVAL ${seconds} SECOND), INTERVAL ${microseconds} MICROSECOND)`;
+  }
+  if (seconds === 0) {
+    return sql<Date>`DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ${microseconds} MICROSECOND)`;
+  }
+  if (microseconds === 0) {
+    return sql<Date>`DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ${seconds} SECOND)`;
+  }
+  return sql<Date>`DATE_ADD(DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ${seconds} SECOND), INTERVAL ${microseconds} MICROSECOND)`;
 };
 
 /** 解析当前上下文对应的 OceanBase Kysely 执行器（携带 `tx` 时优先走事务连接并忽略只读副本）。 */

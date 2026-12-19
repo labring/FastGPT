@@ -1,0 +1,279 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { DbConfigurationError } from '@fastgpt/dal/db/errors';
+import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
+import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { ImageRepoToken } from '@fastgpt/dal/db/repos/image/repo';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
+import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
+import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { createMockOceanBaseKysely } from '@fastgpt/dal/testing';
+import { clearMemberModelsCache } from '@fastgpt/service/support/permission/model/cache';
+import { getDataId, verification } from '@fastgpt/service/support/tmpData/verification';
+import { PuzzleCaptchaService } from '@fastgpt/service/support/user/account/captcha/service';
+import { consumeLoginVerification } from '@fastgpt/service/support/user/account/login/verification/service';
+import { updatePassword } from '@fastgpt/service/support/user/account/password/service';
+import * as plusRequest from '@fastgpt/service/thirdProvider/fastgptPro/plusRequest';
+import * as accountVerificationRateLimit from '@fastgpt/service/common/rateLimit/interface/accountVerification';
+import * as userLock from '@fastgpt/service/support/user/lock';
+import * as systemConstants from '@fastgpt/service/common/system/constants';
+
+const configureMixedRuntime = (onOceanBaseQuery: (sql: string) => void = () => undefined) => {
+  const obQueries: string[] = [];
+  const obTxOptions: Array<Record<string, unknown>> = [];
+  const mongoTxEvents: string[] = [];
+  const id = createEntityId();
+  const futureExpireAt = new Date(Date.now() + 300_000);
+
+  const { db } = createMockOceanBaseKysely((q) => {
+    obQueries.push(q.sql);
+    onOceanBaseQuery(q.sql);
+    if (q.sql.startsWith('select ')) {
+      return {
+        rows: [
+          {
+            _id: id,
+            data_id: String(q.parameters[0] ?? ''),
+            data: JSON.stringify({ code: '123456' }),
+            data_is_null: 0,
+            expire_at: futureExpireAt
+          }
+        ]
+      };
+    }
+    if (q.sql.startsWith('delete from `tmp_datas`')) {
+      return { rows: [], numAffectedRows: 1n };
+    }
+    if (q.sql.startsWith('insert into `tmp_datas`') || q.sql.startsWith('update `tmp_datas`')) {
+      return { rows: [], numAffectedRows: 1n };
+    }
+    return { rows: [] };
+  });
+
+  configureDbRuntime({
+    dialect: 'oceanbase',
+    mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+    oceanBaseExecutorResolver: () => db,
+    transactionRunner: async ({ execute, timeoutScope, readConsistency, writeDurability }) => {
+      if (timeoutScope === 'commit') {
+        throw new DbConfigurationError('timeoutScope "commit" is not supported on oceanbase');
+      }
+      obTxOptions.push({ timeoutScope, readConsistency, writeDurability });
+      return execute(db);
+    },
+    fallbackMongo: {
+      mainWriteUrl: 'mongodb://127.0.0.1:27017/fastgpt',
+      transactionRunner: async ({ execute }) => {
+        mongoTxEvents.push('begin');
+        const result = await execute({ id: () => 'mock-session' });
+        mongoTxEvents.push('commit');
+        return result;
+      }
+    }
+  });
+
+  return { obQueries, obTxOptions, mongoTxEvents };
+};
+
+describe('OB-1 mixed-mode transaction routing & cache invalidation regressions', () => {
+  beforeEach(async () => {
+    await closeDbRuntime();
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    await closeDbRuntime();
+  });
+
+  it('routes verification.consumeInTransaction with empty callback to OceanBase without commit timeoutScope', async () => {
+    const { obQueries, obTxOptions, mongoTxEvents } = configureMixedRuntime();
+    const key = 'login-captcha-key';
+    const dataId = getDataId({ scene: 'login', type: 'captcha', key });
+
+    const res = await verification.consumeInTransaction(
+      {
+        scene: 'login',
+        type: 'captcha',
+        key,
+        match: { code: '123456' }
+      },
+      async () => 'consumed'
+    );
+
+    expect(res).toBe('consumed');
+    expect(obTxOptions).toHaveLength(1);
+    expect(obTxOptions[0]?.timeoutScope).toBeUndefined();
+    expect(mongoTxEvents).toHaveLength(0);
+    expect(obQueries.some((q) => q.includes('from `tmp_datas`'))).toBe(true);
+    expect(obQueries.some((q) => q.startsWith('delete from `tmp_datas`'))).toBe(true);
+    expect(dataId).toContain('verification:v1:login:captcha:');
+  });
+
+  it('fails closed before callback when verification.consumeInTransaction declares Mongo-only repos in mixed mode', async () => {
+    const { obQueries, mongoTxEvents } = configureMixedRuntime();
+    const handler = vi.fn(async () => 'should-not-run');
+
+    await expect(
+      verification.consumeInTransaction(
+        {
+          scene: 'login',
+          type: 'password',
+          key: 'user@example.com',
+          match: { preLoginCode: '123456' }
+        },
+        handler,
+        { repos: [UserRepoToken] }
+      )
+    ).rejects.toBeInstanceOf(DbConfigurationError);
+
+    expect(handler).not.toHaveBeenCalled();
+    expect(obQueries).toHaveLength(0);
+    expect(mongoTxEvents).toHaveLength(0);
+  });
+
+  it('fails closed before entering transaction or callback in consumeLoginVerification under mixed mode', async () => {
+    const { obQueries, obTxOptions, mongoTxEvents } = configureMixedRuntime();
+    vi.spyOn(systemConstants, 'FastGPTProUrl', 'get').mockReturnValue('http://127.0.0.1:3001/api');
+    vi.spyOn(plusRequest, 'GET').mockResolvedValue({ enabled: true });
+    vi.spyOn(
+      accountVerificationRateLimit,
+      'assertCodeVerificationConsumeRateLimit'
+    ).mockResolvedValue(undefined);
+    vi.spyOn(userLock, 'withUserLock').mockImplementation(async (_userId, fn) =>
+      fn({ signal: new AbortController().signal, assertValid: () => undefined })
+    );
+    const challengeId = createEntityId();
+    vi.spyOn(verification, 'get').mockResolvedValue({
+      userId: challengeId,
+      username: 'user@example.com',
+      method: 'code',
+      channel: 'email',
+      target: 'user@example.com',
+      language: 'zh-CN'
+    });
+    const handler = vi.fn(async () => 'should-not-run');
+
+    await expect(
+      consumeLoginVerification({ challenge: 'challenge-token', code: '123456' }, handler)
+    ).rejects.toBeInstanceOf(DbConfigurationError);
+
+    expect(handler).not.toHaveBeenCalled();
+    expect(obTxOptions).toHaveLength(0);
+    expect(mongoTxEvents).toHaveLength(0);
+    expect(obQueries).toHaveLength(0);
+  });
+
+  it('allows PuzzleCaptchaService.verify to issue proof on OceanBase without commit timeoutScope', async () => {
+    const { obTxOptions } = configureMixedRuntime();
+    const service = new PuzzleCaptchaService({
+      now: () => 10_000,
+      randomToken: () => 'proof-token',
+      assertConsumeFrequency: async () => undefined,
+      materials: {
+        ...verification,
+        get: vi.fn(async () => ({
+          scopeKey: 'alice',
+          angle: 90,
+          createdAt: 8_000,
+          attempts: 0
+        })) as typeof verification.get,
+        deleteIfMatch: async () => ({ deletedCount: 1 }),
+        upsert: async () => ({
+          _id: createEntityId(),
+          dataId: 'verification:v1:login:captcha:alice',
+          data: { code: 'proof-token' },
+          expireAt: new Date(Date.now() + 60_000)
+        })
+      },
+      claimAttempt: async () => ({
+        scopeKey: 'alice',
+        angle: 90,
+        createdAt: 8_000,
+        attempts: 1
+      })
+    });
+
+    const result = await service.verify({
+      purpose: 'login',
+      challengeId: 'challenge-1',
+      angle: 90,
+      track: [0, 22, 46, 70, 90].map((x, i) => ({ x, y: i % 2, t: i * 180 }))
+    });
+
+    expect(result).toEqual({ status: 'passed', captcha: 'proof-token' });
+    expect(obTxOptions).toHaveLength(1);
+    expect(obTxOptions[0]?.timeoutScope).toBeUndefined();
+  });
+
+  it('defers clearMemberModelsCache to afterCommit on Mongo transactions in mixed mode and skips on rollback', async () => {
+    const teamId = createEntityId();
+    const events: string[] = [];
+    configureMixedRuntime((sqlText) => {
+      if (sqlText.startsWith('delete from `tmp_datas`')) {
+        events.push('cache-deleted');
+      }
+    });
+
+    await runInTransaction(
+      async (tx) => {
+        events.push('mongo-write');
+        await clearMemberModelsCache({ teamId, tx });
+        events.push('before-commit');
+      },
+      { repos: [ResourcePermissionRepoToken] }
+    );
+    expect(events).toEqual(['mongo-write', 'before-commit', 'cache-deleted']);
+
+    events.length = 0;
+    await expect(
+      runInTransaction(
+        async (tx) => {
+          events.push('mongo-write');
+          await clearMemberModelsCache({ teamId, tx });
+          throw new Error('rollback-trigger');
+        },
+        { repos: [ResourcePermissionRepoToken] }
+      )
+    ).rejects.toThrow('rollback-trigger');
+    expect(events).toEqual(['mongo-write']);
+  });
+
+  it('fails closed before callback for mixed transactions spanning OB-1 and Mongo-only repos', async () => {
+    const { obQueries, mongoTxEvents } = configureMixedRuntime();
+    const callback = vi.fn(async () => undefined);
+
+    await expect(
+      updatePassword({
+        sessionId: 'sess-1',
+        userId: createEntityId(),
+        loginSessionId: 'login-1',
+        newPassword: 'new-password'
+      })
+    ).rejects.toBeInstanceOf(DbConfigurationError);
+
+    await expect(
+      runInTransaction(callback, {
+        repos: [DatasetRepoToken, ResourcePermissionRepoToken, S3TtlRepoToken, ImageRepoToken]
+      })
+    ).rejects.toBeInstanceOf(DbConfigurationError);
+
+    await expect(
+      runInTransaction(callback, {
+        repos: [
+          AgentSkillRepoToken,
+          AgentSkillsVersionRepoToken,
+          ResourcePermissionRepoToken,
+          S3TtlRepoToken,
+          ImageRepoToken
+        ]
+      })
+    ).rejects.toBeInstanceOf(DbConfigurationError);
+
+    expect(callback).not.toHaveBeenCalled();
+    expect(obQueries).toHaveLength(0);
+    expect(mongoTxEvents).toHaveLength(0);
+  });
+});
