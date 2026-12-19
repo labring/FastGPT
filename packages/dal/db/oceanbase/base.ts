@@ -372,19 +372,11 @@ export const parseOceanBaseUtcDate = (raw: unknown): Date | null => {
     return null;
   }
 
-  let normalizedTz = 'Z';
-  if (tzSuffix !== undefined) {
-    if (tzSuffix === 'Z') {
-      normalizedTz = 'Z';
-    } else {
-      const tzHours = Number(tzHoursStr);
-      const tzMinutes = Number(tzMinutesStr);
-      if (tzHours > 23 || tzMinutes > 59) {
-        return null;
-      }
-      normalizedTz = `${tzSign}${tzHoursStr}:${tzMinutesStr}`;
-    }
+  const hasExplicitOffset = tzSuffix !== undefined && tzSuffix !== 'Z';
+  if (hasExplicitOffset && (Number(tzHoursStr) > 23 || Number(tzMinutesStr) > 59)) {
+    return null;
   }
+  const normalizedTz = hasExplicitOffset ? `${tzSign}${tzHoursStr}:${tzMinutesStr}` : 'Z';
 
   const fractional = match[7] !== undefined ? `.${match[7]}` : '';
   const normalized = `${match[1]}-${match[2]}-${match[3]}T${match[4]}:${match[5]}:${match[6]}${fractional}${normalizedTz}`;

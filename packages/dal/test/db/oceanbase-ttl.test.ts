@@ -2170,6 +2170,8 @@ describe('OceanBase TTL batch cleanup framework (L1 live SeekDB)', () => {
       parsedUri.pathname = `/${dbName}`;
       if (dateStrings) {
         parsedUri.searchParams.set('dateStrings', 'true');
+      } else {
+        parsedUri.searchParams.delete('dateStrings');
       }
       return parsedUri.toString();
     };
