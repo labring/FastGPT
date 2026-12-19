@@ -2,8 +2,7 @@ import { sql, type InsertObject, type SqlBool } from 'kysely';
 import type { OpsPerfDomain } from '@fastgpt/global/common/opsPerf/constants';
 import { OpsPerfDomainWriteSchema } from '@fastgpt/global/common/opsPerf/type';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
-import { OceanBaseRepositoryBase } from '../../../oceanbase/base';
-import { parseOceanBaseJsonColumn, runInOceanBaseWriteTx } from '../../../oceanbase/helpers';
+import { OceanBaseRepositoryBase, parseOceanBaseJsonColumn } from '../../../oceanbase/base';
 import { clampQueryLimit, PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
@@ -103,30 +102,17 @@ export class OceanBaseOpsPerfEventRepository
     }
 
     // 主表与 resourceIds ER 子表同事务原子落库，避免半写产生孤儿索引行或漏检样本。
-    await runInOceanBaseWriteTx({
+    await this.runWithTx({
       tx,
-      initialDb,
-      runtime: this.runtime,
-      datasource: this.datasource,
-      tableName: this.tableName,
-      fn: async (executor) => {
-        for (const chunk of this.chunkBatch(eventRows)) {
-          await this.withUniqueConflict(() =>
-            executor
-              .insertInto(OpsPerfEventTableName)
-              .values([...chunk])
-              .execute()
-          );
-        }
+      executor: initialDb,
+      fn: async (_executor, activeTx) => {
+        await this.insertChunked({ rows: eventRows, tx: activeTx });
         if (resourceRows.length > 0) {
-          for (const chunk of this.chunkBatch(resourceRows)) {
-            await this.withUniqueConflict(() =>
-              executor
-                .insertInto(OpsPerfEventResourceTableName)
-                .values([...chunk])
-                .execute()
-            );
-          }
+          await this.insertChunked({
+            table: OpsPerfEventResourceTableName,
+            rows: resourceRows,
+            tx: activeTx
+          });
         }
       }
     });
@@ -184,6 +170,7 @@ export class OceanBaseOpsPerfEventRepository
               .whereRef('ops_perf_event_resources.event_id', '=', 'ops_perf_events._id')
               .where('ops_perf_event_resources.domain', '=', validDomain)
               .where('ops_perf_event_resources.resource_id', '=', trimmedResourceId)
+              .where('ops_perf_event_resources.create_time', '>=', validStartTime)
               .where(sql<SqlBool>`\`ops_perf_event_resources\`.\`expire_at\` > UTC_TIMESTAMP(3)`)
           )
         );

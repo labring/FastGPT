@@ -13,13 +13,10 @@ import {
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import {
   DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
-  OceanBaseRepositoryBase
-} from '../../../oceanbase/base';
-import {
-  compareUtf8Bin,
-  mergeSortedPartitionWindow,
+  OceanBaseRepositoryBase,
   parseOceanBaseJsonColumn
-} from '../../../oceanbase/helpers';
+} from '../../../oceanbase/base';
+import { compareUtf8Bin, mergeSortedPartitionWindow } from '../../../oceanbase/partitionMerge';
 import {
   clampQueryLimit,
   clampQueryOffset,

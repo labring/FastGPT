@@ -1,7 +1,7 @@
 import { sql, type SqlBool } from 'kysely';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
-import { OceanBaseRepositoryBase } from '../../../oceanbase/base';
-import { parseOceanBaseJsonColumn } from '../../../oceanbase/helpers';
+import { OceanBaseRepositoryBase, parseOceanBaseJsonColumn } from '../../../oceanbase/base';
+import { compareUtf8Bin } from '../../../oceanbase/partitionMerge';
 import { dedupeNonEmptyStrings } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
@@ -146,7 +146,7 @@ export class OceanBaseLLMRequestRecordRepository
       rows.push(...chunkRows);
     }
 
-    rows.sort((a, b) => (a.request_id < b.request_id ? -1 : a.request_id > b.request_id ? 1 : 0));
+    rows.sort((a, b) => compareUtf8Bin(a.request_id, b.request_id));
 
     return this.parseList(rows.map(toReadCandidate));
   }

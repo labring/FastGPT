@@ -10,6 +10,7 @@ import {
 import { DatasetSearchEventStagesSchema } from '@fastgpt/global/common/opsPerf/type';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { DbUniqueConflictError } from '@fastgpt/dal/db/errors';
 import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
 import { getOceanBaseExecutor } from '@fastgpt/dal/db/oceanbase/base';
 import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
@@ -167,6 +168,78 @@ describe('OpsPerfEventRepository Phase 1A dialect, schema purity & contract back
     });
 
     expect(backends.map((entry) => entry.name)).toEqual(['mongo', 'oceanbase']);
+  });
+
+  it('pushes create_time >= startTime into EXISTS subquery and attributes child-table unique conflicts to ops_perf_event_resources', async () => {
+    const startTime = new Date('2026-12-01T00:00:00.000Z');
+    const expireAt = createFutureExpireAt(startTime);
+    const { db, queries } = createMockOceanBaseKysely(async (compiled) => {
+      if (compiled.sql.includes('insert into `ops_perf_event_resources`')) {
+        throw Object.assign(new Error('Duplicate entry for key fg_ops_perf_evt_res_uq'), {
+          errno: 1062,
+          code: 'ER_DUP_ENTRY'
+        });
+      }
+      return { rows: [], numAffectedRows: BigInt(1) };
+    });
+
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => db
+    });
+
+    const repo = injectRepo(OpsPerfEventRepoToken);
+    await repo.findPage({
+      domain: 'dataset.search',
+      startTime,
+      resourceId: 'res-filter-pushdown',
+      pageNum: 1,
+      pageSize: 10
+    });
+
+    const existsQueries = queries.filter((q) => q.sql.includes('exists ('));
+    expect(existsQueries).toHaveLength(2);
+    for (const q of existsQueries) {
+      expect(q.sql).toContain('`ops_perf_event_resources`.`create_time` >= ?');
+      expect(q.parameters.filter((p) => p instanceof Date)).toHaveLength(2);
+    }
+
+    const txSession = createManagedDbSession({
+      dialect: 'oceanbase',
+      datasource: 'log',
+      nativeTx: { engine: 'ob-mock' }
+    }).session;
+    let caughtError: unknown;
+    try {
+      await repo.insertManyUnordered({
+        items: [
+          {
+            domain: 'dataset.search',
+            createTime: startTime,
+            expireAt,
+            reason: 'error',
+            status: 'error',
+            resourceIds: ['res-dup'],
+            totalMs: 12,
+            dims: {
+              searchMode: 'embedding',
+              indexScale: 's_10k',
+              usingReRank: false,
+              usingExtension: false,
+              searchEngine: 'pg'
+            },
+            stages: {},
+            detail: {}
+          }
+        ],
+        tx: txSession
+      });
+    } catch (error) {
+      caughtError = error;
+    }
+    expect(caughtError).toBeInstanceOf(DbUniqueConflictError);
+    expect((caughtError as DbUniqueConflictError).table).toBe(OpsPerfEventResourceTableName);
   });
 });
 
@@ -406,6 +479,33 @@ describe('OpsPerfEventRepository live contract (MongoDB + OceanBase shared mode)
           });
           expect(activeByRes.total).toBe(1);
           expect(activeByRes.list[0]?.reason).toBe('sample');
+
+          // 确认 EXISTS 子查询使用 fg_ops_perf_evt_res_lookup 前缀 (domain, resource_id, create_time)
+          await sql`ANALYZE TABLE \`ops_perf_events\``.execute(getObLogDb());
+          await sql`ANALYZE TABLE \`ops_perf_event_resources\``.execute(getObLogDb());
+          const explainRes = await sql<Record<string, unknown>>`
+            EXPLAIN SELECT \`_id\`
+            FROM \`ops_perf_events\`
+            WHERE \`domain\` = 'dataset.search'
+              AND \`create_time\` >= ${baseTime}
+              AND \`ops_perf_events\`.\`expire_at\` > UTC_TIMESTAMP(3)
+              AND EXISTS (
+                SELECT \`ops_perf_event_resources\`.\`_id\`
+                FROM \`ops_perf_event_resources\`
+                WHERE \`ops_perf_event_resources\`.\`event_id\` = \`ops_perf_events\`.\`_id\`
+                  AND \`ops_perf_event_resources\`.\`domain\` = 'dataset.search'
+                  AND \`ops_perf_event_resources\`.\`resource_id\` = ${ds1}
+                  AND \`ops_perf_event_resources\`.\`create_time\` >= ${baseTime}
+                  AND \`ops_perf_event_resources\`.\`expire_at\` > UTC_TIMESTAMP(3)
+              )
+            ORDER BY \`create_time\` DESC, \`_id\` DESC
+            LIMIT 10
+          `.execute(getObLogDb());
+          const explainPlanText = explainRes.rows
+            .map((row) => Object.values(row).map(String).join(' '))
+            .join('\n');
+          expect(explainPlanText).toContain('ops_perf_event_resources');
+          expect(explainPlanText).toContain('fg_ops_perf_evt_res_lookup');
         }
 
         const byReason = await repo.findPage({

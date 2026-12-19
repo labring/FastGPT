@@ -39,7 +39,7 @@ import {
   sqlOceanBaseJson,
   sqlOceanBaseUtf8Bin
 } from '@fastgpt/dal/db/oceanbase/base';
-import { compareUtf8Bin, mergeSortedPartitionWindow } from '../../db/oceanbase/helpers';
+import { compareUtf8Bin, mergeSortedPartitionWindow } from '../../db/oceanbase/partitionMerge';
 import { closeDbRuntime, configureDbRuntime, DbRuntime } from '@fastgpt/dal/db/runtime';
 import {
   buildDbTimezoneChunks,

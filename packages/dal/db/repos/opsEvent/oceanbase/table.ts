@@ -46,7 +46,7 @@ export const OPS_EVENT_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`ops_events\
   \`source_id\` VARCHAR(255) NULL,
   \`team_id\` VARCHAR(128) NULL,
   \`user_id\` VARCHAR(128) NULL,
-  \`message\` TEXT NOT NULL,
+  \`message\` MEDIUMTEXT NOT NULL,
   \`trace_id\` VARCHAR(128) NULL,
   \`detail\` JSON NULL,
   PRIMARY KEY (\`_id\`),
