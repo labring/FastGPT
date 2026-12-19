@@ -83,7 +83,7 @@ describe('identity and team mixed-mode transaction boundaries', () => {
         /TmpDataRepository/.test(error.message)
     );
 
-    // 3. updateTeam: Team (OB) 混用 MemberGroup/S3Ttl (Mongo-only)
+    // 3. updateTeam: Team (OB) & S3Ttl (OB) 混用 MemberGroup (Mongo-only)
     await expect(
       updateTeam({
         teamId: createEntityId(),
@@ -95,8 +95,7 @@ describe('identity and team mixed-mode transaction boundaries', () => {
         /Cannot mix oceanbase-capable and mongo-only repositories in a single transaction/.test(
           error.message
         ) &&
-        /MemberGroupRepository/.test(error.message) &&
-        /S3TtlRepository/.test(error.message)
+        /MemberGroupRepository/.test(error.message)
     );
 
     expect(obTxCallCount).toBe(0);

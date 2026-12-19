@@ -14,6 +14,7 @@ import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import {
   LEGACY_TEAM_MEMBER_WAITING_STATUS,
+  type CreateTeamMemberWriteInput,
   type TeamMemberRepository
 } from '@fastgpt/dal/db/repos/teamMember/repo.type';
 import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
@@ -1266,6 +1267,222 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
       foreignLogTx.dispose('committed');
     }
   });
+
+  it('preserves tri-state team member status (missing undefined vs explicit null -> unknown) across detail, summary, list, and update readback', async () => {
+    const teamId = createEntityId();
+    const missingUserId = createEntityId();
+    const missingTmbId = createEntityId();
+    const nullUserId = createEntityId();
+    const nullTmbId = createEntityId();
+
+    await ctx.insertRawRow(
+      ctx.dialect === 'mongo'
+        ? {
+            table: TeamMemberCollectionName,
+            row: {
+              _id: new Types.ObjectId(missingTmbId),
+              teamId: new Types.ObjectId(teamId),
+              userId: new Types.ObjectId(missingUserId),
+              name: 'Missing Status Member',
+              nameSortKey: '0:m:missing'
+            }
+          }
+        : {
+            table: TeamMemberTableName,
+            row: {
+              _id: missingTmbId,
+              team_id: teamId,
+              user_id: missingUserId,
+              name: 'Missing Status Member',
+              name_sort_key: '0:m:missing',
+              status: null,
+              status_is_null: 0
+            }
+          }
+    );
+    await ctx.insertRawRow(
+      ctx.dialect === 'mongo'
+        ? {
+            table: TeamMemberCollectionName,
+            row: {
+              _id: new Types.ObjectId(nullTmbId),
+              teamId: new Types.ObjectId(teamId),
+              userId: new Types.ObjectId(nullUserId),
+              name: 'Explicit Null Status Member',
+              nameSortKey: '0:e:null',
+              status: null
+            }
+          }
+        : {
+            table: TeamMemberTableName,
+            row: {
+              _id: nullTmbId,
+              team_id: teamId,
+              user_id: nullUserId,
+              name: 'Explicit Null Status Member',
+              name_sort_key: '0:e:null',
+              status: null,
+              status_is_null: 1
+            }
+          }
+    );
+
+    // 1. 详情回读
+    expect((await repo.findFirstByUser({ userId: missingUserId }))?.status).toBeUndefined();
+    expect((await repo.findFirstByUser({ userId: nullUserId }))?.status).toBe(UNKNOWN_ENUM_VALUE);
+    expect((await repo.findByTeamAndId({ teamId, id: missingTmbId }))?.status).toBeUndefined();
+    expect((await repo.findByTeamAndId({ teamId, id: nullTmbId }))?.status).toBe(
+      UNKNOWN_ENUM_VALUE
+    );
+
+    // 2. 状态摘要
+    expect(
+      (await repo.findStatusByTeamAndId({ teamId, id: missingTmbId }))?.status
+    ).toBeUndefined();
+    expect((await repo.findStatusByTeamAndId({ teamId, id: nullTmbId }))?.status).toBe(
+      UNKNOWN_ENUM_VALUE
+    );
+    expect(
+      (await repo.findStatusByTeamAndUser({ teamId, userId: missingUserId }))?.status
+    ).toBeUndefined();
+    expect((await repo.findStatusByTeamAndUser({ teamId, userId: nullUserId }))?.status).toBe(
+      UNKNOWN_ENUM_VALUE
+    );
+
+    // 3. 列表、关系摘要、同步态、分页与审计展示页
+    const listRows = await repo.listByTeam({ teamId });
+    expect(listRows.find((r) => r._id === missingTmbId)?.status).toBeUndefined();
+    expect(listRows.find((r) => r._id === nullTmbId)?.status).toBe(UNKNOWN_ENUM_VALUE);
+
+    const memberships = await repo.listMembershipsByTeamIds({ teamIds: [teamId] });
+    expect(memberships.find((r) => r._id === missingTmbId)?.status).toBeUndefined();
+    expect(memberships.find((r) => r._id === nullTmbId)?.status).toBe(UNKNOWN_ENUM_VALUE);
+
+    const syncStates = await repo.listSyncStatesByTeam({ teamId });
+    expect(syncStates.find((r) => r._id === missingTmbId)?.status).toBeUndefined();
+    expect(syncStates.find((r) => r._id === nullTmbId)?.status).toBe(UNKNOWN_ENUM_VALUE);
+
+    const page = await repo.findPage({ teamId, offset: 0, pageSize: 10 });
+    expect(page.members.find((r) => r._id === missingTmbId)?.status).toBeUndefined();
+    expect(page.members.find((r) => r._id === nullTmbId)?.status).toBe(UNKNOWN_ENUM_VALUE);
+
+    const auditPage = await repo.findUsageFilterPageByTeam({ teamId, offset: 0, pageSize: 10 });
+    expect(auditPage.list.find((r) => r._id === missingTmbId)?.status).toBeUndefined();
+    expect(auditPage.list.find((r) => r._id === nullTmbId)?.status).toBe(UNKNOWN_ENUM_VALUE);
+
+    // 4. 更新状态后回读（应将 status_is_null 归零并还原为 active）
+    expect(
+      await repo.updateStatusByTeamAndId({
+        teamId,
+        id: nullTmbId,
+        status: TeamMemberStatusEnum.active,
+        updateTime: new Date()
+      })
+    ).toBe(true);
+    expect((await repo.findFirstByUser({ userId: nullUserId }))?.status).toBe(
+      TeamMemberStatusEnum.active
+    );
+    expect((await repo.findStatusByTeamAndId({ teamId, id: nullTmbId }))?.status).toBe(
+      TeamMemberStatusEnum.active
+    );
+  });
+
+  it('streams and merges findPage accurately with >400 matchedUserIds, wide overlapping name matches, and no matchedTmbIds whitelist', async () => {
+    const teamId = createEntityId();
+    const matchedUserIds: string[] = [];
+    const itemsToCreate: CreateTeamMemberWriteInput[] = [];
+    const statuses = [
+      TeamMemberStatusEnum.active,
+      TeamMemberStatusEnum.pendingLeave,
+      TeamMemberStatusEnum.leave,
+      TeamMemberStatusEnum.forbidden
+    ] as const;
+
+    // 420 位命中 userId（前 250 位同时命中姓名 'wide'，后 170 位仅命中 userId）
+    for (let i = 0; i < 420; i += 1) {
+      const userId = createEntityId();
+      matchedUserIds.push(userId);
+      const padded = String(i).padStart(4, '0');
+      const matchesName = i < 250;
+      const name = matchesName ? `Wide Overlap ${padded}` : `Direct Only ${padded}`;
+      itemsToCreate.push({
+        teamId,
+        userId,
+        name,
+        nameSortKey: `0:${name.toLowerCase()}`,
+        status: statuses[i % statuses.length]
+      });
+    }
+    // 额外 120 位仅命中姓名 'wide'（不在 matchedUserIds 中），确保 total = 420 + 120 = 540
+    for (let i = 0; i < 120; i += 1) {
+      const padded = String(i).padStart(4, '0');
+      const name = `Wide Extra ${padded}`;
+      itemsToCreate.push({
+        teamId,
+        userId: createEntityId(),
+        name,
+        nameSortKey: `0:${name.toLowerCase()}`,
+        status: statuses[(i + 1) % statuses.length]
+      });
+    }
+    // 干扰项（均不命中）
+    for (let i = 0; i < 30; i += 1) {
+      const padded = String(i).padStart(4, '0');
+      const name = `Unrelated ${padded}`;
+      itemsToCreate.push({
+        teamId,
+        userId: createEntityId(),
+        name,
+        nameSortKey: `0:${name.toLowerCase()}`,
+        status: TeamMemberStatusEnum.active
+      });
+    }
+
+    await repo.createMany({ items: itemsToCreate });
+
+    const page1 = await repo.findPage({
+      teamId,
+      offset: 0,
+      pageSize: 20,
+      search: {
+        searchKey: 'wide',
+        matchedUserIds
+      }
+    });
+    const page2 = await repo.findPage({
+      teamId,
+      offset: 20,
+      pageSize: 20,
+      search: {
+        searchKey: 'wide',
+        matchedUserIds
+      }
+    });
+
+    const expectedRank = (status: string) => statuses.indexOf(status as (typeof statuses)[number]);
+    const expectedIds = itemsToCreate
+      .filter(
+        (item) => matchedUserIds.includes(item.userId) || item.name?.toLowerCase().includes('wide')
+      )
+      .sort((a, b) => {
+        const rankDiff = expectedRank(a.status!) - expectedRank(b.status!);
+        if (rankDiff !== 0) {
+          return rankDiff;
+        }
+        return (a.nameSortKey ?? '') < (b.nameSortKey ?? '')
+          ? -1
+          : (a.nameSortKey ?? '') > (b.nameSortKey ?? '')
+            ? 1
+            : 0;
+      });
+
+    expect(page1.total).toBe(540);
+    expect(page2.total).toBe(540);
+    expect(page1.members).toHaveLength(20);
+    expect(page2.members).toHaveLength(20);
+    expect(page1.members.map((m) => m.name)).toEqual(expectedIds.slice(0, 20).map((m) => m.name));
+    expect(page2.members.map((m) => m.name)).toEqual(expectedIds.slice(20, 40).map((m) => m.name));
+  }, 60_000);
 });
 
 describe('TeamMemberRepository MongoDB explain & index upgrade', () => {

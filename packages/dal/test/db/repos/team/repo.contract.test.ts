@@ -2,7 +2,11 @@ import { Types } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DbRecordCorruptedError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
+import {
+  DbConfigurationError,
+  DbRecordCorruptedError,
+  DbUniqueConflictError
+} from '@fastgpt/dal/db/errors';
 import { syncMongoCollectionIndexes } from '@fastgpt/dal/db/mongo/indexSync';
 import { DEFAULT_MONGO_INSERT_CHUNK_SIZE } from '@fastgpt/dal/db/mongo/query';
 import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
@@ -11,15 +15,19 @@ import {
   TeamInformTargetReadSchema,
   type TeamRepository
 } from '@fastgpt/dal/db/repos/team/repo.type';
+import { closeDbRuntime, configureDbRuntime, DbRuntime } from '@fastgpt/dal/db/runtime';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
+import type { DbTransactionRunner } from '@fastgpt/dal/db/types';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
   captureAndExplainMongoQuery,
   createContractBackends,
+  createMockOceanBaseKysely,
   createMongoTestHarness,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import { TeamCollectionName, teamMongoCollection } from '../../../../db/repos/team/mongo/schema';
+import { OceanBaseTeamRepository } from '../../../../db/repos/team/oceanbase/repo';
 import { TEAM_OCEANBASE_DDL, TeamTableName } from '../../../../db/repos/team/oceanbase/table';
 
 const backends = createContractBackends({
@@ -1293,4 +1301,52 @@ describe('TeamRepository explain, legacy index upgrade & readConcern', () => {
       await harness.close();
     }
   }, 60_000);
+
+  it('fails closed via prepareWriteTx when an OceanBase repo bound to runtime A opens an implicit tx while runtime B is active', async () => {
+    const teamId = createEntityId();
+    const mockA = createMockOceanBaseKysely(() => ({ rows: [{ _id: teamId, balance: 11 }] }));
+    const mockB = createMockOceanBaseKysely(() => ({ rows: [{ _id: teamId, balance: 19 }] }));
+    let runnerACalls = 0;
+    let runnerBCalls = 0;
+    const runnerA: DbTransactionRunner = ({ execute }) => {
+      runnerACalls += 1;
+      return execute(mockA.db);
+    };
+    const runnerB: DbTransactionRunner = ({ execute }) => {
+      runnerBCalls += 1;
+      return execute(mockB.db);
+    };
+
+    const runtimeA = new DbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt_a',
+      oceanBaseExecutorResolver: () => mockA.db,
+      transactionRunner: runnerA
+    });
+    const repoBoundToA = new OceanBaseTeamRepository(runtimeA);
+
+    await closeDbRuntime();
+    try {
+      configureDbRuntime({
+        dialect: 'oceanbase',
+        mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt_b',
+        oceanBaseExecutorResolver: () => mockB.db,
+        transactionRunner: runnerB
+      });
+
+      await expect(repoBoundToA.claimPositiveBalanceToZero({ id: teamId })).rejects.toThrow(
+        DbConfigurationError
+      );
+      await expect(repoBoundToA.claimPositiveBalanceToZero({ id: teamId })).rejects.toThrow(
+        /non-active DbRuntime/
+      );
+      expect(runnerACalls).toBe(0);
+      expect(runnerBCalls).toBe(0);
+      expect(mockA.queries).toHaveLength(0);
+      expect(mockB.queries).toHaveLength(0);
+    } finally {
+      await runtimeA.close();
+      await closeDbRuntime();
+    }
+  });
 });

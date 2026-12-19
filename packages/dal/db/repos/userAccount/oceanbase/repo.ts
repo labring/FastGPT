@@ -12,7 +12,6 @@ import {
 } from '../../../oceanbase/base';
 import { dedupeNonEmptyStrings, PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
-import { runInTransaction } from '../../../transaction';
 import type { DbReadOptions, DbSession, DbWriteOptions } from '../../../types';
 import {
   BindUserAccountWriteSchema,
@@ -286,18 +285,14 @@ export class OceanBaseUserAccountRepository
   }: {
     data: BindUserAccountWriteInput;
   } & DbWriteOptions): Promise<{ record: UserAccountDTO; inserted: boolean }> {
-    const executor = this.db(tx);
-    void executor;
+    const writeTx = this.prepareWriteTx(tx);
     const parsed = BindUserAccountWriteSchema.parse(data);
     const normalizedUserId = normalizeEntityId(parsed.userId);
     const now = new Date();
     const boundAt = parsed.boundAt ?? now;
     const externalIdHash = hashExternalId(parsed.externalId);
 
-    const executeBind = async (
-      activeTx: DbSession
-    ): Promise<{ record: UserAccountDTO; inserted: boolean }> => {
-      const db = this.db(activeTx);
+    return writeTx.run(async (db, activeTx) => {
       const locked = await this.selectForUpdate({
         tx: activeTx,
         skipLocked: false,
@@ -381,14 +376,6 @@ export class OceanBaseUserAccountRepository
         now
       });
       return { record, inserted: false };
-    };
-
-    if (tx !== undefined) {
-      return executeBind(tx);
-    }
-    return runInTransaction(executeBind, {
-      dialect: 'oceanbase',
-      datasource: this.datasource
     });
   }
 
