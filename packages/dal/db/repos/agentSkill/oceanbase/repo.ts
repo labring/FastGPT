@@ -14,9 +14,12 @@ import {
 } from '@fastgpt/global/core/ai/skill/constants';
 import { getAppListSortSpec } from '@fastgpt/global/core/app/constants';
 import {
+  compareOceanBaseUtf8,
   DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
+  escapeOceanBaseLikePattern,
   OceanBaseRepositoryBase,
-  parseOceanBaseJsonColumn
+  parseOceanBaseJsonColumn,
+  sqlLikeWithEscape
 } from '../../../oceanbase/base';
 import { omitUndefinedFields, PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
@@ -206,9 +209,6 @@ const AGENT_SKILL_FIELD_TO_OB_COLUMN: Record<
 const STREAM_BATCH_SIZE = 100;
 const LIST_ACTIVE_PARAM_BUDGET = 900;
 
-const compareUtf8Bytes = (a: string, b: string): number =>
-  Buffer.compare(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
-
 const compareNullableDate = (a: Date | null, b: Date | null, dir: 1 | -1): number => {
   const aMs = a instanceof Date ? a.getTime() : null;
   const bMs = b instanceof Date ? b.getTime() : null;
@@ -235,8 +235,6 @@ const mapTinyIntBoolean = (raw: number | null | undefined): boolean | number | n
 };
 
 const dedupeStrings = (values: readonly string[]): string[] => Array.from(new Set(values));
-
-const escapeSqlLike = (pattern: string): string => pattern.replace(/[!%_]/g, (ch) => `!${ch}`);
 
 const pickObFieldValue = (
   field: Exclude<AgentSkillField, '_id' | 'category'>,
@@ -529,7 +527,7 @@ export class OceanBaseAgentSkillRepository
   }: {
     data: CreateAgentSkillWriteInput;
   } & DbWriteOptions): Promise<AgentSkillDTO> {
-    const executor = this.db(tx);
+    const writeTx = this.prepareWriteTx(tx);
     const parsed = CreateAgentSkillWriteSchema.parse(data);
     const now = new Date();
     const id = parsed.id ?? createEntityId();
@@ -565,27 +563,24 @@ export class OceanBaseAgentSkillRepository
 
     if (categories.length === 0) {
       await this.withUniqueConflict(
-        () => executor.insertInto(AgentSkillTableName).values(mainRow).execute(),
+        () => writeTx.executor.insertInto(AgentSkillTableName).values(mainRow).execute(),
         { table: AgentSkillTableName }
       );
     } else {
-      await this.runWithTx({
-        tx,
-        fn: async (txExecutor, activeTx) => {
-          await this.withUniqueConflict(
-            () => txExecutor.insertInto(AgentSkillTableName).values(mainRow).execute(),
-            { table: AgentSkillTableName }
-          );
-          await this.insertChunked({
-            table: AgentSkillCategoryTableName,
-            rows: categories.map((category, position) => ({
-              skill_id: id,
-              category,
-              position
-            })),
-            tx: activeTx
-          });
-        }
+      await writeTx.run(async (txExecutor, activeTx) => {
+        await this.withUniqueConflict(
+          () => txExecutor.insertInto(AgentSkillTableName).values(mainRow).execute(),
+          { table: AgentSkillTableName }
+        );
+        await this.insertChunked({
+          table: AgentSkillCategoryTableName,
+          rows: categories.map((category, position) => ({
+            skill_id: id,
+            category,
+            position
+          })),
+          tx: activeTx
+        });
       });
     }
 
@@ -1603,12 +1598,12 @@ export class OceanBaseAgentSkillRepository
       }
     }
 
-    const likePattern =
-      searchKey !== undefined && searchKey.length > 0 ? `%${escapeSqlLike(searchKey)}%` : undefined;
-    // 以 UTF-8 Buffer 配合 CONVERT(? USING utf8mb4) 传递 LIKE 模式，避免 mysql2 文本协议在
-    // NO_BACKSLASH_ESCAPES 会话下将反斜杠翻倍导致单反斜杠原值漏匹配。
-    const likePatternBytes =
-      likePattern !== undefined ? Buffer.from(likePattern, 'utf8') : undefined;
+    // sqlLikeWithEscape 使用 utf8mb4_bin + Buffer + ESCAPE '!'（避免 mysql2 文本协议翻倍反斜杠），
+    // 因此先对检索词做 toLowerCase() 再与 LOWER(col) 匹配以保持大小写不敏感检索等价。
+    const lowerSearchLikePattern =
+      searchKey !== undefined && searchKey.length > 0
+        ? `%${escapeOceanBaseLikePattern(searchKey.toLowerCase())}%`
+        : undefined;
 
     const buildFilteredQuery = (overrides?: {
       ids?: readonly string[];
@@ -1696,11 +1691,11 @@ export class OceanBaseAgentSkillRepository
         }
       }
 
-      if (likePatternBytes !== undefined) {
+      if (lowerSearchLikePattern !== undefined) {
         query = query.where((eb) =>
           eb.or([
-            sql<boolean>`LOWER(${sql.ref('name')}) LIKE LOWER(CONVERT(${likePatternBytes} USING utf8mb4) COLLATE utf8mb4_bin) ESCAPE '!'`,
-            sql<boolean>`LOWER(${sql.ref('description')}) LIKE LOWER(CONVERT(${likePatternBytes} USING utf8mb4) COLLATE utf8mb4_bin) ESCAPE '!'`
+            sqlLikeWithEscape(sql`LOWER(${sql.ref('name')})`, lowerSearchLikePattern),
+            sqlLikeWithEscape(sql`LOWER(${sql.ref('description')})`, lowerSearchLikePattern)
           ])
         );
       }
@@ -1720,12 +1715,13 @@ export class OceanBaseAgentSkillRepository
         .orderBy(sortColumn, sortDirection)
         .orderBy('_id', 'desc')
         .$if(safeLimit !== undefined, (inner) =>
-          safeLimit !== undefined ? inner.limit(safeLimit).offset(safeOffset ?? 0) : inner
-        )
-        .$if(safeLimit === undefined && safeOffset !== undefined && safeOffset > 0, (inner) =>
-          safeOffset !== undefined
-            ? inner.limit(sql<number>`18446744073709551615`).offset(safeOffset)
+          safeLimit !== undefined
+            ? inner.limit(Math.min(safeLimit, Number.MAX_SAFE_INTEGER)).offset(safeOffset ?? 0)
             : inner
+        )
+        // SeekDB 按有符号 INT64 校验 LIMIT + OFFSET，传 MAX_SAFE_INTEGER 避免 UINT64_MAX 溢出（2 * MAX_SAFE_INTEGER << INT64_MAX）。
+        .$if(safeLimit === undefined && safeOffset !== undefined && safeOffset > 0, (inner) =>
+          safeOffset !== undefined ? inner.limit(Number.MAX_SAFE_INTEGER).offset(safeOffset) : inner
         );
 
     const hydrateEntries = async (
@@ -1791,6 +1787,8 @@ export class OceanBaseAgentSkillRepository
 
     const safeOffset = paged ? normalizeAgentSkillPageOffset(offset) : 0;
     const safeLimit = paged ? normalizeAgentSkillPageLimit(limit) : undefined;
+    // 超出安全整数范围的 offset 必无匹配行，提前短路避免 SQL LIMIT/OFFSET 溢出或全量扫行。
+    const isOffsetBeyondSafeRange = paged && safeOffset > Number.MAX_SAFE_INTEGER;
 
     const effectiveIdsLen = effectiveIds?.length ?? 0;
     const validTmbIdsLen = validTmbIds?.length ?? 0;
@@ -1825,6 +1823,28 @@ export class OceanBaseAgentSkillRepository
               includeRoot: parentScopeMode.includeRoot && index === 0
             }))
           : [parentScopeMode];
+
+      if (isOffsetBeyondSafeRange) {
+        if (!includeTotal) {
+          return { list: [], total: 0 };
+        }
+        let exactCount = 0;
+        for (const chunkIds of idChunks) {
+          for (const chunkTmbIds of tmbChunks) {
+            for (const chunkParentScope of parentChunks) {
+              const countRow = await buildFilteredQuery({
+                ids: chunkIds,
+                tmbIds: chunkTmbIds,
+                parentScope: chunkParentScope
+              })
+                .select((eb) => eb.fn.countAll<string>().as('count'))
+                .executeTakeFirstOrThrow();
+              exactCount += Number(countRow.count);
+            }
+          }
+        }
+        return { list: [], total: exactCount };
+      }
 
       const fetchLimit =
         paged && safeLimit !== undefined && Number.isSafeInteger(safeOffset + safeLimit)
@@ -1872,7 +1892,7 @@ export class OceanBaseAgentSkillRepository
         if (dateCmp !== 0) {
           return dateCmp;
         }
-        return compareUtf8Bytes(b.row._id, a.row._id);
+        return compareOceanBaseUtf8(b.row._id, a.row._id);
       });
 
       const pageEntries = paged
@@ -1902,6 +1922,15 @@ export class OceanBaseAgentSkillRepository
     }
 
     if (paged) {
+      if (isOffsetBeyondSafeRange) {
+        if (!includeTotal) {
+          return { list: [], total: 0 };
+        }
+        const countRow = await buildFilteredQuery()
+          .select((eb) => eb.fn.countAll<string>().as('count'))
+          .executeTakeFirstOrThrow();
+        return { list: [], total: Number(countRow.count) };
+      }
       if (!includeTotal) {
         const entries = await executeJoinedDerivedRows({ safeOffset, safeLimit });
         const list = await hydrateEntries(entries);
@@ -1939,7 +1968,7 @@ export class OceanBaseAgentSkillRepository
     teamId?: string;
     data: UpdateAgentSkillMetadataWriteInput;
   } & DbWriteOptions): Promise<AgentSkillAvatarSnapshotDTO | null> {
-    const executor = this.db(tx);
+    const writeTx = this.prepareWriteTx(tx);
     const parsed = UpdateAgentSkillMetadataWriteSchema.parse(data);
     const normalizedId = this.tryNormalizeId(id);
     if (normalizedId === null) {
@@ -1969,56 +1998,52 @@ export class OceanBaseAgentSkillRepository
       patch.avatar = parsed.avatar;
     }
 
-    return this.runWithTx({
-      tx,
-      executor,
-      fn: async (txExecutor, activeTx) => {
-        const snapshotRows = await this.selectForUpdate({
-          tx: activeTx,
-          skipLocked: false,
-          buildQuery: (db) => {
-            let query = db
-              .selectFrom(AgentSkillTableName)
-              .select(['_id', 'avatar'])
-              .where('_id', '=', normalizedId);
-            if (normalizedTeamId !== undefined) {
-              query = query.where('team_id', '=', normalizedTeamId);
-            }
-            return query.where('delete_time', 'is', null);
+    return writeTx.run(async (txExecutor, activeTx) => {
+      const snapshotRows = await this.selectForUpdate({
+        tx: activeTx,
+        skipLocked: false,
+        buildQuery: (db) => {
+          let query = db
+            .selectFrom(AgentSkillTableName)
+            .select(['_id', 'avatar'])
+            .where('_id', '=', normalizedId);
+          if (normalizedTeamId !== undefined) {
+            query = query.where('team_id', '=', normalizedTeamId);
           }
-        });
-
-        const snapshot = snapshotRows[0];
-        if (snapshot === undefined) {
-          return null;
+          return query.where('delete_time', 'is', null);
         }
+      });
 
-        let updateQuery = txExecutor
-          .updateTable(AgentSkillTableName)
-          .set(patch)
-          .where('_id', '=', normalizedId);
-        if (normalizedTeamId !== undefined) {
-          updateQuery = updateQuery.where('team_id', '=', normalizedTeamId);
-        }
-        await updateQuery.where('delete_time', 'is', null).executeTakeFirst();
-
-        if (parsed.category !== undefined) {
-          await this.replaceCategories({
-            skillId: normalizedId,
-            categories: parsed.category,
-            tx: activeTx,
-            executor: txExecutor
-          });
-        }
-
-        return this.parseNullable(
-          omitUndefinedFields({
-            _id: snapshot._id,
-            avatar: snapshot.avatar ?? undefined
-          }),
-          AgentSkillAvatarSnapshotReadSchema
-        );
+      const snapshot = snapshotRows[0];
+      if (snapshot === undefined) {
+        return null;
       }
+
+      let updateQuery = txExecutor
+        .updateTable(AgentSkillTableName)
+        .set(patch)
+        .where('_id', '=', normalizedId);
+      if (normalizedTeamId !== undefined) {
+        updateQuery = updateQuery.where('team_id', '=', normalizedTeamId);
+      }
+      await updateQuery.where('delete_time', 'is', null).executeTakeFirst();
+
+      if (parsed.category !== undefined) {
+        await this.replaceCategories({
+          skillId: normalizedId,
+          categories: parsed.category,
+          tx: activeTx,
+          executor: txExecutor
+        });
+      }
+
+      return this.parseNullable(
+        omitUndefinedFields({
+          _id: snapshot._id,
+          avatar: snapshot.avatar ?? undefined
+        }),
+        AgentSkillAvatarSnapshotReadSchema
+      );
     });
   }
 
@@ -2262,7 +2287,7 @@ export class OceanBaseAgentSkillRepository
     teamId?: string;
     updateTime?: Date;
   } & DbWriteOptions): Promise<AgentSkillScopeDTO | null> {
-    const executor = this.db(tx);
+    const writeTx = this.prepareWriteTx(tx);
     const resolvedUpdateTime =
       updateTime !== undefined ? PersistedDateSchema.parse(updateTime) : new Date();
     const normalizedId = this.tryNormalizeId(id);
@@ -2275,47 +2300,43 @@ export class OceanBaseAgentSkillRepository
       return null;
     }
 
-    return this.runWithTx({
-      tx,
-      executor,
-      fn: async (txExecutor, activeTx) => {
-        const snapshotRows = await this.selectForUpdate({
-          tx: activeTx,
-          skipLocked: false,
-          buildQuery: (db) => {
-            let query = db
-              .selectFrom(AgentSkillTableName)
-              .select(['_id', 'parent_id'])
-              .where('_id', '=', normalizedId);
-            if (normalizedTeamId !== undefined) {
-              query = query.where('team_id', '=', normalizedTeamId);
-            }
-            return query;
+    return writeTx.run(async (txExecutor, activeTx) => {
+      const snapshotRows = await this.selectForUpdate({
+        tx: activeTx,
+        skipLocked: false,
+        buildQuery: (db) => {
+          let query = db
+            .selectFrom(AgentSkillTableName)
+            .select(['_id', 'parent_id'])
+            .where('_id', '=', normalizedId);
+          if (normalizedTeamId !== undefined) {
+            query = query.where('team_id', '=', normalizedTeamId);
           }
-        });
-
-        const snapshot = snapshotRows[0];
-        if (snapshot === undefined) {
-          return null;
+          return query;
         }
+      });
 
-        let updateQuery = txExecutor
-          .updateTable(AgentSkillTableName)
-          .set({ update_time: resolvedUpdateTime })
-          .where('_id', '=', normalizedId);
-        if (normalizedTeamId !== undefined) {
-          updateQuery = updateQuery.where('team_id', '=', normalizedTeamId);
-        }
-        await updateQuery.executeTakeFirst();
-
-        return this.parseNullable(
-          {
-            _id: snapshot._id,
-            parentId: snapshot.parent_id
-          },
-          AgentSkillScopeReadSchema
-        );
+      const snapshot = snapshotRows[0];
+      if (snapshot === undefined) {
+        return null;
       }
+
+      let updateQuery = txExecutor
+        .updateTable(AgentSkillTableName)
+        .set({ update_time: resolvedUpdateTime })
+        .where('_id', '=', normalizedId);
+      if (normalizedTeamId !== undefined) {
+        updateQuery = updateQuery.where('team_id', '=', normalizedTeamId);
+      }
+      await updateQuery.executeTakeFirst();
+
+      return this.parseNullable(
+        {
+          _id: snapshot._id,
+          parentId: snapshot.parent_id
+        },
+        AgentSkillScopeReadSchema
+      );
     });
   }
 
@@ -2513,48 +2534,44 @@ export class OceanBaseAgentSkillRepository
     ids: readonly string[];
     teamId: string;
   } & DbWriteOptions): Promise<number> {
-    const executor = this.db(tx);
+    const writeTx = this.prepareWriteTx(tx);
     const normalizedTeamId = this.tryNormalizeId(teamId);
     const uniqueIds = toUniqueEntityIds(ids);
     if (normalizedTeamId === null || uniqueIds.length === 0) {
       return 0;
     }
 
-    return this.runWithTx({
-      tx,
-      executor,
-      fn: async (txExecutor, activeTx) => {
-        let deleted = 0;
-        for (const chunk of this.chunkBatch(uniqueIds)) {
-          const matchedRows = await this.selectForUpdate({
-            tx: activeTx,
-            skipLocked: false,
-            buildQuery: (db) =>
-              db
-                .selectFrom(AgentSkillTableName)
-                .select(['_id'])
-                .where('_id', 'in', chunk)
-                .where('team_id', '=', normalizedTeamId)
-          });
-          if (matchedRows.length === 0) {
-            continue;
-          }
-
-          const matchedIds = matchedRows.map((row) => row._id);
-          await txExecutor
-            .deleteFrom(AgentSkillCategoryTableName)
-            .where('skill_id', 'in', matchedIds)
-            .execute();
-
-          const res = await txExecutor
-            .deleteFrom(AgentSkillTableName)
-            .where('_id', 'in', matchedIds)
-            .where('team_id', '=', normalizedTeamId)
-            .executeTakeFirst();
-          deleted += Number(res.numDeletedRows ?? 0n);
+    return writeTx.run(async (txExecutor, activeTx) => {
+      let deleted = 0;
+      for (const chunk of this.chunkBatch(uniqueIds)) {
+        const matchedRows = await this.selectForUpdate({
+          tx: activeTx,
+          skipLocked: false,
+          buildQuery: (db) =>
+            db
+              .selectFrom(AgentSkillTableName)
+              .select(['_id'])
+              .where('_id', 'in', chunk)
+              .where('team_id', '=', normalizedTeamId)
+        });
+        if (matchedRows.length === 0) {
+          continue;
         }
-        return deleted;
+
+        const matchedIds = matchedRows.map((row) => row._id);
+        await txExecutor
+          .deleteFrom(AgentSkillCategoryTableName)
+          .where('skill_id', 'in', matchedIds)
+          .execute();
+
+        const res = await txExecutor
+          .deleteFrom(AgentSkillTableName)
+          .where('_id', 'in', matchedIds)
+          .where('team_id', '=', normalizedTeamId)
+          .executeTakeFirst();
+        deleted += Number(res.numDeletedRows ?? 0n);
       }
+      return deleted;
     });
   }
 }
