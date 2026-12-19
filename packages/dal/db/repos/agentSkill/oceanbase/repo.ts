@@ -1170,9 +1170,7 @@ export class OceanBaseAgentSkillRepository
           .where('team_id', '=', normalizedTeamId)
           .$if(!includeDeleted, (qb) => qb.where('delete_time', 'is', null))
           .executeTakeFirst();
-        return rootRow !== undefined
-          ? { row: rootRow as Partial<AgentSkillOceanBaseRow> & { _id: string }, categories: [] }
-          : undefined;
+        return rootRow !== undefined ? { row: rootRow, categories: [] } : undefined;
       }
 
       const joinedRows = await executor
@@ -1194,11 +1192,7 @@ export class OceanBaseAgentSkillRepository
         .$if(!includeDeleted, (qb) => qb.where(`${AgentSkillTableName}.delete_time`, 'is', null))
         .orderBy(`${AgentSkillCategoryTableName}.position`, 'asc')
         .execute();
-      return foldJoinedSkillRows(
-        joinedRows as Array<
-          Partial<AgentSkillOceanBaseRow> & { _id: string; category: string | null }
-        >
-      )[0];
+      return foldJoinedSkillRows(joinedRows)[0];
     };
 
     const fetchChildEntries = async (
@@ -1215,9 +1209,7 @@ export class OceanBaseAgentSkillRepository
           .$if(!includeDeleted, (qb) => qb.where('delete_time', 'is', null))
           .orderBy('_id', 'asc')
           .execute();
-        return (childRows as Array<Partial<AgentSkillOceanBaseRow> & { _id: string }>).map(
-          (row) => ({ row, categories: [] })
-        );
+        return childRows.map((row) => ({ row, categories: [] }));
       }
 
       const joinedRows = await executor
@@ -1244,11 +1236,7 @@ export class OceanBaseAgentSkillRepository
         .orderBy(`${AgentSkillTableName}._id`, 'asc')
         .orderBy(`${AgentSkillCategoryTableName}.position`, 'asc')
         .execute();
-      return foldJoinedSkillRows(
-        joinedRows as Array<
-          Partial<AgentSkillOceanBaseRow> & { _id: string; category: string | null }
-        >
-      );
+      return foldJoinedSkillRows(joinedRows);
     };
 
     const rootEntry = await fetchRootEntry();
