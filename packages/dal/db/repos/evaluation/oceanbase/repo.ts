@@ -9,6 +9,7 @@ import {
 import {
   escapeOceanBaseLikePattern,
   OceanBaseRepositoryBase,
+  parseOceanBaseTinyIntBoolean,
   sqlLikeWithEscape
 } from '../../../oceanbase/base';
 import { clampQueryLimit, clampQueryOffset } from '../../../parse';
@@ -68,15 +69,6 @@ const EVALUATION_LIST_COLUMNS = [
   'score'
 ] as const;
 
-const mapTinyIntToNullableBool = (value: unknown): boolean | null | unknown => {
-  if (value === null || value === undefined || typeof value === 'boolean') {
-    return value;
-  }
-  if (value === 1) return true;
-  if (value === 0) return false;
-  return value;
-};
-
 /** Evaluation 仓储的 OceanBase（Kysely + mysql2）策略实现。 */
 export class OceanBaseEvaluationRepository
   extends OceanBaseRepositoryBase<
@@ -108,7 +100,7 @@ export class OceanBaseEvaluationRepository
       finishTime: row.finish_time,
       score: row.score,
       errorMessage: row.error_message,
-      dispatchPending: mapTinyIntToNullableBool(row.dispatch_pending),
+      dispatchPending: parseOceanBaseTinyIntBoolean(row.dispatch_pending),
       dispatchDigest: row.dispatch_digest
     };
   }

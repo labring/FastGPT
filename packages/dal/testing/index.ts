@@ -855,28 +855,33 @@ export const captureAndExplainMongoQuery = async <TDoc>({
   };
 };
 
-/**
- * 捕获回调函数执行期间经指定 OceanBase Kysely 实例发出的全部编译后 SQL（含绑定参数），
- * 恢复原执行器后逐条执行 `EXPLAIN` 并返回 `{ sql, plan }[]`。
- */
-export const explainCapturedOceanBaseQueries = async ({
+const runCapturedOceanBaseExplains = async ({
   db,
-  run
+  explainDb = db,
+  run,
+  selectOnly = false,
+  stripForUpdate = false
 }: {
   db: Kysely<any>;
+  explainDb?: Kysely<any>;
   run: () => Promise<unknown>;
-}): Promise<Array<{ sql: string; plan: string }>> => {
+  selectOnly?: boolean;
+  stripForUpdate?: boolean;
+}): Promise<{
+  queries: CompiledQuery[];
+  entries: Array<{ sql: string; plan: string }>;
+}> => {
   const executor = db.getExecutor();
   const originalDescriptor = Object.getOwnPropertyDescriptor(executor, 'executeQuery');
-  const originalExecuteQuery = executor.executeQuery.bind(executor);
+  const originalExecuteQuery = executor.executeQuery as (...args: unknown[]) => unknown;
   const captured: CompiledQuery[] = [];
 
   Object.defineProperty(executor, 'executeQuery', {
-    value: (...args: Parameters<typeof executor.executeQuery>) => {
-      if (args[0] !== undefined) {
-        captured.push(args[0]);
+    value: function (this: unknown, compiledQuery: CompiledQuery, ...rest: unknown[]) {
+      if (compiledQuery !== undefined) {
+        captured.push(compiledQuery);
       }
-      return originalExecuteQuery(...args);
+      return originalExecuteQuery.call(this, compiledQuery, ...rest);
     },
     configurable: true,
     writable: true
@@ -893,14 +898,34 @@ export const explainCapturedOceanBaseQueries = async ({
   }
 
   const { CompiledQuery: CompiledQueryClass } = loadKyselySync();
-  const results: Array<{ sql: string; plan: string }> = [];
+  const entries: Array<{ sql: string; plan: string }> = [];
   for (const query of captured) {
-    const explainResult = await db.executeQuery<Record<string, unknown>>(
-      CompiledQueryClass.raw(`EXPLAIN ${query.sql}`, [...query.parameters])
+    if (selectOnly && !query.sql.trimStart().toLowerCase().startsWith('select')) continue;
+    const explainSql = stripForUpdate
+      ? query.sql.replace(/\s+for update(?:\s+skip locked)?\s*$/i, '')
+      : query.sql;
+    const explainResult = await explainDb.executeQuery<Record<string, unknown>>(
+      CompiledQueryClass.raw(`EXPLAIN ${explainSql}`, [...query.parameters])
     );
-    results.push({ sql: query.sql, plan: JSON.stringify(explainResult.rows) });
+    entries.push({ sql: query.sql, plan: JSON.stringify(explainResult.rows) });
   }
-  return results;
+
+  return { queries: captured, entries };
+};
+
+/**
+ * 捕获回调函数执行期间经指定 OceanBase Kysely 实例发出的全部编译后 SQL（含绑定参数），
+ * 恢复原执行器后逐条执行 `EXPLAIN` 并返回 `{ sql, plan }[]`。
+ */
+export const explainCapturedOceanBaseQueries = async ({
+  db,
+  run
+}: {
+  db: Kysely<any>;
+  run: () => Promise<unknown>;
+}): Promise<Array<{ sql: string; plan: string }>> => {
+  const { entries } = await runCapturedOceanBaseExplains({ db, run });
+  return entries;
 };
 
 /**
@@ -924,47 +949,14 @@ export const captureAndExplainOceanBaseQueries = async ({
   queries: CompiledQuery[];
   plans: string[];
 }> => {
-  const executor = db.getExecutor();
-  const hadOwn = Object.prototype.hasOwnProperty.call(executor, 'executeQuery');
-  const savedDescriptor = Object.getOwnPropertyDescriptor(executor, 'executeQuery');
-  const original = executor.executeQuery as (...args: unknown[]) => unknown;
-  const captured: CompiledQuery[] = [];
-
-  Object.defineProperty(executor, 'executeQuery', {
-    value: function (this: unknown, compiledQuery: CompiledQuery, ...rest: unknown[]) {
-      if (compiledQuery !== undefined) {
-        captured.push(compiledQuery);
-      }
-      return original.call(this, compiledQuery, ...rest);
-    },
-    configurable: true,
-    writable: true
+  const { queries, entries } = await runCapturedOceanBaseExplains({
+    db,
+    explainDb,
+    run,
+    selectOnly: true,
+    stripForUpdate
   });
-
-  try {
-    await run();
-  } finally {
-    if (hadOwn && savedDescriptor !== undefined) {
-      Object.defineProperty(executor, 'executeQuery', savedDescriptor);
-    } else {
-      Reflect.deleteProperty(executor, 'executeQuery');
-    }
-  }
-
-  const { CompiledQuery: CompiledQueryClass } = loadKyselySync();
-  const plans: string[] = [];
-  for (const query of captured) {
-    if (!query.sql.trimStart().toLowerCase().startsWith('select')) continue;
-    const explainSql = stripForUpdate
-      ? query.sql.replace(/\s+for update(?:\s+skip locked)?\s*$/i, '')
-      : query.sql;
-    const explainRes = await explainDb.executeQuery<Record<string, unknown>>(
-      CompiledQueryClass.raw(`EXPLAIN ${explainSql}`, [...query.parameters])
-    );
-    plans.push(JSON.stringify(explainRes.rows));
-  }
-
-  return { queries: captured, plans };
+  return { queries, plans: entries.map((entry) => entry.plan) };
 };
 
 /**
