@@ -14,7 +14,7 @@ Before following this guide, make sure you have read the [Model Configuration Gu
 
 ## 2. Add Custom Models (Optional)
 
-FastGPT includes built-in model presets. For additional models listed on [BullModel Model Compare](https://www.bullmodel.com/compare/), register them on the **Model Configuration** page by following [Add a Custom Model](/en/self-host/config/model/intro#add-a-custom-model).
+FastGPT includes built-in model presets. For additional models listed in the [BullModel Model Directory](https://www.bullmodel.com/models/directory/), register them on the **Model Configuration** page by following [Add a Custom Model](/en/self-host/config/model/intro#add-a-custom-model).
 
 ### Common Model IDs
 
@@ -36,6 +36,8 @@ Open the **Model Channels** page in FastGPT, click **Add Channel**, and enter:
 - **API Key**: Paste your BullModel API key
 - **Models**: Select the enabled models to route through BullModel
 
-## 4. Test and Associate
+## 4. Test the Channel and Activate Models
 
-Use the channel list test action to verify connectivity, then associate the channel under **Model Configuration** so your FastGPT workflows and agents can select those models.
+Save the channel and run the test action in the channel list to verify connectivity.
+
+Custom models created from scratch start disabled by default. After the channel test passes, open **Model Configuration** and make sure the **Active** toggle is enabled for each model, then confirm the model appears for selection in your workflow or agent (only use **Associate Existing Channel** if the model was not selected when saving the channel in Step 3).
