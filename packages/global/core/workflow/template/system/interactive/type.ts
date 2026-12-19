@@ -14,7 +14,6 @@ export const InteractiveBasicTypeSchema = z.object({
   entryNodeIds: z.array(z.string()),
   interactiveId: z.string().optional(),
   nodeResponseId: z.string().optional(),
-  schedule: ScheduleCursorSchema.optional(),
   memoryEdges: z.array(RuntimeEdgeItemTypeSchema),
   nodeOutputs: z.array(NodeOutputItemSchema),
   skipNodeQueue: z
@@ -198,6 +197,7 @@ export type InteractiveNodeResponseType = z.infer<typeof InteractiveNodeResponse
 
 export const WorkflowInteractiveResponseTypeSchema = z.intersection(
   InteractiveBasicTypeSchema.extend({
+    schedule: ScheduleCursorSchema.optional(),
     /** 4.18 每次展示一张卡，未轮到的并行交互只记录各自的提示与节点身份。 */
     pending: z
       .array(

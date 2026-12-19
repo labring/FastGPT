@@ -1,6 +1,6 @@
 import { WorkflowIOValueTypeEnum } from '../../../constants';
 import { FlowNodeInputTypeEnum } from '../../../node/constant';
-import type { InteractiveNodeResponseType } from './type';
+import type { InteractiveNodeResponseType, WorkflowInteractiveResponseType } from './type';
 
 const VALID_WORKFLOW_IO_VALUE_TYPES = new Set<unknown>(Object.values(WorkflowIOValueTypeEnum));
 
@@ -86,3 +86,27 @@ export const isReferenceOptionFormItem = (item: { type: unknown; listInputType?:
   (item.type === FlowNodeInputTypeEnum.select ||
     item.type === FlowNodeInputTypeEnum.multipleSelect) &&
   item.listInputType === FlowNodeInputTypeEnum.reference;
+
+/** 调度游标和并行待答卡只用于服务端恢复，展示时保留 4.18 原有字段。 */
+export const toDisplayInteractive = (
+  interactive: WorkflowInteractiveResponseType,
+  depth = 0
+): WorkflowInteractiveResponseType => {
+  const { schedule, pending, ...card } = interactive;
+  const { params } = card;
+  if (
+    params &&
+    typeof params === 'object' &&
+    'childrenResponse' in params &&
+    params.childrenResponse &&
+    typeof params.childrenResponse === 'object'
+  ) {
+    // 子图字段兼容历史宽松结构，沿用 extractDeepestInteractive 的最大深度。
+    card.params = {
+      ...params,
+      childrenResponse:
+        depth < 100 ? toDisplayInteractive(params.childrenResponse, depth + 1) : undefined
+    };
+  }
+  return card;
+};

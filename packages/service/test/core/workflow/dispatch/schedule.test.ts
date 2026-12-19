@@ -15,6 +15,8 @@ import { callbackMap } from '@fastgpt/service/core/workflow/dispatch/constants';
 import { compileSchedule } from '@fastgpt/service/core/workflow/dispatch/schedule/plan';
 import { WorkflowSchedule } from '@fastgpt/service/core/workflow/dispatch/schedule/signals';
 import { MCPClient } from '@fastgpt/service/core/app/mcp';
+import * as resources from '@fastgpt/service/core/workflow/resource/service';
+import * as userTeam from '@fastgpt/service/support/user/team/utils';
 import * as teamLimit from '@fastgpt/service/support/permission/teamLimit';
 import {
   graphNode,
@@ -1069,4 +1071,104 @@ it('并行展开 MCP 工具时看不到另一循环未提交的中间值', async
     'end',
     'start'
   ]);
+});
+
+it('工作流工具等待用户选择时不放行父图，恢复后仅执行一次工具输出和下游', async () => {
+  vi.spyOn(userTeam, 'getUserChatInfo').mockResolvedValue({
+    timezone: 'Asia/Shanghai',
+    externalProvider: { openaiAccount: undefined, externalWorkflowVariables: undefined }
+  });
+  const loadTool = vi.fn().mockResolvedValue({
+    appData: { _id: 'childapp', name: '子工具', teamId: 'team', tmbId: 'member' },
+    childVersion: {
+      nodes: [
+        graphNode({ id: 'input', type: Type.pluginInput }),
+        select(),
+        graphNode({
+          id: 'output',
+          type: Type.pluginOutput,
+          inputs: [graphReference({ key: 'decision', from: ['choice', 'selectResult'] })]
+        })
+      ],
+      edges: [link('input', 'choice'), link('choice', 'output', 'pass')],
+      chatConfig: { variables: [] }
+    },
+    resourceContext: {}
+  });
+  vi.spyOn(resources, 'loadChildWorkflowWithResource').mockImplementation(loadTool);
+  const start = vi.spyOn(callbackMap, Type.pluginInput);
+  const finish = vi.spyOn(callbackMap, Type.pluginOutput);
+  const downstream = vi.spyOn(callbackMap, Type.toolParams);
+  const graph = {
+    nodes: [
+      graphNode({
+        id: 'tool',
+        type: Type.pluginModule,
+        pluginId: 'childapp',
+        isEntry: true,
+        outputs: ['decision']
+      }),
+      graphNode({
+        id: 'end',
+        type: Type.toolParams,
+        inputs: [graphReference({ key: 'decision', from: ['tool', 'decision'] })]
+      })
+    ],
+    edges: [link('tool', 'end')]
+  };
+  const paused = await runGraph(structuredClone(graph));
+  expect(paused.result.workflowInteractiveResponse?.type).toBe('childrenInteractive');
+  expect(downstream).not.toHaveBeenCalled();
+  expect(finish).not.toHaveBeenCalled();
+  const done = await resume(graph, paused, '通过');
+  expect(done.result.workflowInteractiveResponse).toBeUndefined();
+  expect(done.result.workflowRuntimeSummary.errorCount).toBe(0);
+  expect(start).toHaveBeenCalledTimes(1);
+  expect(finish).toHaveBeenCalledTimes(1);
+  expect(downstream).toHaveBeenCalledTimes(1);
+  expect(downstream.mock.calls[0][0].params.decision).toBe('通过');
+});
+
+it('旧数组循环连续挂起，恢复后保留已完成轮次和本轮交互前的输出', async () => {
+  const graph = {
+    nodes: [
+      graphNode({
+        id: 'box',
+        type: Type.loop,
+        isEntry: true,
+        params: { childrenNodeIdList: ['in', 'choice', 'out'], loopInputArray: [0, 2] },
+        outputs: ['loopArray']
+      }),
+      graphNode({
+        id: 'in',
+        type: Type.nestedStart,
+        params: { loopStartInput: null, loopStartIndex: 0, loopRunMode: 'array' },
+        outputs: ['loopStartInput']
+      }),
+      select(),
+      graphNode({
+        id: 'out',
+        type: Type.nestedEnd,
+        inputs: [graphReference({ key: 'loopEndInput', from: ['in', 'loopStartInput'] })]
+      }),
+      graphNode({
+        id: 'end',
+        type: Type.toolParams,
+        inputs: [graphReference({ key: 'result', from: ['box', 'loopArray'] })]
+      })
+    ],
+    edges: [link('in', 'choice'), link('choice', 'out', 'pass'), link('box', 'end')]
+  };
+  const downstream = vi.spyOn(callbackMap, Type.toolParams);
+  const first = await runGraph(structuredClone(graph));
+  const second = await resume(graph, first, '通过');
+  expect(second.result.workflowInteractiveResponse).toMatchObject({
+    type: 'loopInteractive',
+    params: { currentIndex: 1, loopResult: [0] }
+  });
+  expect(downstream).not.toHaveBeenCalled();
+  const result = await resume(graph, second, '通过');
+  expect(result.result.workflowInteractiveResponse).toBeUndefined();
+  expect(downstream).toHaveBeenCalledTimes(1);
+  expect(downstream.mock.calls[0][0].params.result).toEqual([0, 2]);
 });

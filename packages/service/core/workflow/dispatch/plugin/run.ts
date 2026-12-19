@@ -13,6 +13,7 @@ import {
 import { DispatchNodeResponseKeyEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import {
   getWorkflowEntryNodeIds,
+  rewriteNodeOutputByHistories,
   storeEdges2RuntimeEdges
 } from '@fastgpt/global/core/workflow/runtime/utils';
 import { storeNodes2RuntimeNodes } from '@fastgpt/global/common/workflow/runtime';
@@ -177,9 +178,14 @@ export const dispatchRunPlugin = async (props: RunPluginProps): Promise<RunPlugi
       inputs: pluginInputs,
       variables: data
     });
+    // 外层断点属于工具节点，只有内层断点可以恢复工具自身的队列。
+    const interactive =
+      props.lastInteractive?.type === 'childrenInteractive'
+        ? props.lastInteractive.params.childrenResponse
+        : undefined;
     const runtimeNodes = storeNodes2RuntimeNodes(
       childWorkflowTool.nodes,
-      getWorkflowEntryNodeIds(childWorkflowTool.nodes)
+      getWorkflowEntryNodeIds(childWorkflowTool.nodes, interactive)
     ).map((node) => {
       // Update workflowTool input value
       if (node.flowNodeType === FlowNodeTypeEnum.pluginInput) {
@@ -227,11 +233,18 @@ export const dispatchRunPlugin = async (props: RunPluginProps): Promise<RunPlugi
       tmbId: childWorkflowTool.tmbId || runningAppInfo.tmbId,
       isChildApp: true
     };
+    const childMemoryContext = getWorkflowContext().memoryContext.fork(
+      props.node?.nodeId ? `node:${props.node.nodeId}` : undefined
+    );
+    const checkpointVariables = interactive
+      ? childMemoryContext.readVariableCheckpoint({ runningAppInfo: childRunningAppInfo })
+      : undefined;
     const childFileInputs = [
       ...files,
       ...getWorkflowFileVariableInputs({
         variablesConfig: childWorkflowTool.chatConfig?.variables,
-        inputVariables: {}
+        inputVariables: {},
+        checkpointVariables
       }),
       ...childWorkflowTool.nodes.flatMap((node) =>
         node.flowNodeType === FlowNodeTypeEnum.pluginInput
@@ -253,12 +266,19 @@ export const dispatchRunPlugin = async (props: RunPluginProps): Promise<RunPlugi
       runTimes,
       system_memories,
       workflowRuntimeSummary,
+      workflowInteractiveResponse,
       [DispatchNodeResponseKeyEnum.customFeedbacks]: customFeedbacks
     } = await runWithDerivedWorkflowFileContext({
       histories: props.histories,
+      query: interactive ? query : undefined,
       files: childFileInputs,
       resourceContext: workflowToolResourceContext,
-      fn: async ({ resolveInputFile, histories: childHistories, filterFiles }) => {
+      fn: async ({
+        resolveInputFile,
+        query: childQuery,
+        histories: childHistories,
+        filterFiles
+      }) => {
         const childRuntimeNodes = runtimeNodes.map((node) =>
           node.flowNodeType === FlowNodeTypeEnum.pluginInput
             ? {
@@ -283,15 +303,12 @@ export const dispatchRunPlugin = async (props: RunPluginProps): Promise<RunPlugi
           histories: childHistories,
           variablesConfig: childWorkflowTool.chatConfig?.variables ?? [],
           inputVariables: {},
+          checkpointVariables,
           externalVariables: externalProvider?.externalWorkflowVariables,
           sourceVariableState: parentVariableContext,
           resolveInputFile
         });
         const runtimeVariables = childVariableState.toRuntimeRecord();
-        const childMemoryContext = getWorkflowContext().memoryContext.fork(
-          props.node?.nodeId ? `node:${props.node.nodeId}` : undefined
-        );
-
         // 隐藏的系统工具只收紧当前 child 的响应策略，不修改 parent 或并行兄弟的 Scope。
         const childNodeResponseScope = getWorkflowContext().nodeResponseSink.getChildContext({
           workflowRuntimeSummary: createWorkflowRuntimeSummary(),
@@ -307,7 +324,7 @@ export const dispatchRunPlugin = async (props: RunPluginProps): Promise<RunPlugi
           variableContext: childVariableState,
           nodeResponseSink: childNodeResponseScope
         });
-        return runWithContext(childContext, () =>
+        const result = await runWithContext(childContext, () =>
           runWorkflow({
             ...props,
             // Rewrite stream mode
@@ -318,19 +335,35 @@ export const dispatchRunPlugin = async (props: RunPluginProps): Promise<RunPlugi
               : {}),
             runningAppInfo: childRunningAppInfo,
             histories: childHistories,
-            query: serverGetWorkflowToolRunUserQuery({
-              pluginInputs,
-              variables: {
-                ...runtimeVariables,
-                ...workflowToolVariables
-              },
-              files: filterFiles(files)
-            }).value,
+            lastInteractive: interactive,
+            query: interactive
+              ? childQuery
+              : serverGetWorkflowToolRunUserQuery({
+                  pluginInputs,
+                  variables: {
+                    ...runtimeVariables,
+                    ...workflowToolVariables
+                  },
+                  files: filterFiles(files)
+                }).value,
             chatConfig: childWorkflowTool.chatConfig ?? {},
-            runtimeNodes: childRuntimeNodes,
-            runtimeEdges: storeEdges2RuntimeEdges(childWorkflowTool.edges)
+            runtimeNodes: rewriteNodeOutputByHistories(childRuntimeNodes, interactive),
+            runtimeEdges: storeEdges2RuntimeEdges(childWorkflowTool.edges, interactive)
           })
         );
+        if (!interactive && !result.workflowInteractiveResponse) return result;
+        return {
+          ...result,
+          system_memories: {
+            ...result.system_memories,
+            ...childMemoryContext.createVariableCheckpoint({
+              runningAppInfo: childRunningAppInfo,
+              variables: result.workflowInteractiveResponse
+                ? childVariableState.toStoreRecord()
+                : undefined
+            })
+          }
+        };
       }
     });
     const runtimeSummary = getWorkflowRuntimeSummary({
@@ -413,7 +446,9 @@ export const dispatchRunPlugin = async (props: RunPluginProps): Promise<RunPlugi
       // 嵌套运行时，如果 childApp stream=false，实际上不会有任何内容输出给用户，所以不需要存储
       assistantResponses: system_forbid_stream || isToolModerationBlocked ? [] : assistantResponses,
       system_memories,
-      // responseData, // debug
+      [DispatchNodeResponseKeyEnum.interactive]: workflowInteractiveResponse
+        ? { type: 'childrenInteractive', params: { childrenResponse: workflowInteractiveResponse } }
+        : undefined,
       [DispatchNodeResponseKeyEnum.runTimes]: runTimes,
       [DispatchNodeResponseKeyEnum.nodeResponse]: {
         moduleLogo: workflowTool.avatar,

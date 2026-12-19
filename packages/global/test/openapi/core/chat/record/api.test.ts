@@ -3,6 +3,8 @@ import {
   GetRecordsV2BodyRawSchema,
   GetRecordsV2ResponseSchema
 } from '@fastgpt/global/openapi/core/chat/record/api';
+import { WorkflowInteractiveResponseTypeSchema } from '@fastgpt/global/core/workflow/template/system/interactive/type';
+import { workflowSseEvent } from '@fastgpt/global/core/workflow/runtime/sse';
 import { NodeOutputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import { ChatFileTypeEnum, ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
 import { createSchema, createDocument } from 'zod-openapi';
@@ -164,6 +166,35 @@ describe('chat record pagination contracts', () => {
     });
 
     expect(response.list).toEqual(list);
+  });
+
+  it('keeps the resume cursor and queued prompts only in stored interactions', () => {
+    const base = { entryNodeIds: ['choice'], memoryEdges: [], nodeOutputs: [] };
+    const choice = { type: 'userSelect', params: { description: '', userSelectOptions: [] } };
+    const internal = {
+      schedule: { graph: 'g', entries: ['choice'], frames: [] },
+      pending: [{ nodeId: 'other', prompt: choice }]
+    };
+    const child = { ...base, ...choice };
+    const card = { ...base, type: 'childrenInteractive', params: { childrenResponse: child } };
+    const snapshot = {
+      ...card,
+      ...internal,
+      params: { childrenResponse: { ...child, ...internal } }
+    };
+    const stored = WorkflowInteractiveResponseTypeSchema.parse(structuredClone(snapshot));
+    const response = GetRecordsV2ResponseSchema.parse({
+      list: [{ dataId: 'ai', obj: ChatRoleEnum.AI, value: [{ interactive: stored }] }],
+      total: 1,
+      hasMorePrev: false,
+      hasMoreNext: false,
+      prevCursor: null,
+      nextCursor: null
+    });
+
+    expect(response.list[0].value).toEqual([{ interactive: card }]);
+    expect(workflowSseEvent.interactive(stored).data).toEqual({ interactive: card });
+    expect(stored).toEqual(snapshot);
   });
 
   it.each([undefined, null, 42, {}])('rejects non-string interactive output keys: %j', (key) => {

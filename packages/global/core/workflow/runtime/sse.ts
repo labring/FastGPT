@@ -5,6 +5,7 @@ import type {
   ToolModuleResponseItemType
 } from '../../chat/type';
 import type { AgentPlanStatusType, AgentPlanType } from '../../ai/agent/type';
+import { toDisplayInteractive } from '../template/system/interactive/constants';
 import type { WorkflowInteractiveResponseType } from '../template/system/interactive/type';
 import type { WorkflowBuilderVersion } from '../builder/type';
 import { SseResponseEventEnum } from './constants';
@@ -252,7 +253,7 @@ export const workflowSseEvent = {
   ): WorkflowTypedSseEvent<SseResponseEventEnum.interactive> {
     return {
       event: SseResponseEventEnum.interactive,
-      data: { interactive }
+      data: { interactive: toDisplayInteractive(interactive) }
     };
   },
 

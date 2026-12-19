@@ -771,6 +771,7 @@ export const schedulingCases = {
     graph.chatConfig.variables.push({
       key: 'lines',
       label: 'Lines',
+      description: '',
       valueType: 'arrayString',
       type: 'internal',
       defaultValue: ['A', 'B']

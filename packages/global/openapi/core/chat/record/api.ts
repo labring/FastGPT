@@ -1,3 +1,8 @@
+import {
+  InteractiveBasicTypeSchema,
+  InteractiveNodeResponseTypeSchema
+} from '../../../../core/workflow/template/system/interactive/type';
+import { toDisplayInteractive } from '../../../../core/workflow/template/system/interactive/constants';
 import { ChatIdSchema } from '../../../../core/chat/schema';
 import z from 'zod';
 import { ObjectIdSchema } from '../../../../common/type/mongo';
@@ -14,6 +19,7 @@ import {
   UserChatItemSchema,
   SystemChatItemSchema,
   AIChatItemSchema,
+  AIChatItemValueSchema,
   ResponseTagItemSchema
 } from '../../../../core/chat/type';
 import { AppTTSConfigInputSchema } from '../../app/common/api';
@@ -236,11 +242,23 @@ const ChatRecordListItemShape = {
     .meta({ deprecated: true, description: '兼容旧客户端的 dataId 别名；已弃用，请使用 dataId' }),
   time: z.coerce.date().optional()
 };
+
+// 列表仅声明可展示的交互字段，子图里的私有断点与 SSE 一起剔除。
+const ChatRecordValueSchema = AIChatItemValueSchema.extend({
+  interactive: z
+    .intersection(InteractiveBasicTypeSchema, InteractiveNodeResponseTypeSchema)
+    .overwrite((card) => toDisplayInteractive(card))
+    .optional()
+});
+
 // 各角色直接扩展展示字段并保留额外元数据，让附件转换只执行一次，避免 intersection 合并原值时冲突。
 const ChatRecordListItemSchema = z.union([
   UserChatItemSchema.extend(ChatRecordListItemShape).loose(),
   SystemChatItemSchema.extend(ChatRecordListItemShape).loose(),
-  AIChatItemSchema.extend(ChatRecordListItemShape).loose()
+  AIChatItemSchema.extend({
+    ...ChatRecordListItemShape,
+    value: z.array(ChatRecordValueSchema)
+  }).loose()
 ]);
 
 export const GetRecordsV2ResponseSchema = LinkedListResponseSchema(ChatItemMiniSchema)

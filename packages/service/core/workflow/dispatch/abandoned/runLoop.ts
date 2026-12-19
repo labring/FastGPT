@@ -7,7 +7,10 @@ import { DispatchNodeResponseKeyEnum } from '@fastgpt/global/core/workflow/runti
 import { type AIChatItemValueItemType } from '@fastgpt/global/core/chat/type';
 import { cloneDeep } from 'lodash-es';
 import { type WorkflowInteractiveResponseType } from '@fastgpt/global/core/workflow/template/system/interactive/type';
-import { storeEdges2RuntimeEdges } from '@fastgpt/global/core/workflow/runtime/utils';
+import {
+  rewriteNodeOutputByHistories,
+  storeEdges2RuntimeEdges
+} from '@fastgpt/global/core/workflow/runtime/utils';
 import { getNestedEndOutputValue } from '../loop/service';
 import { getWorkflowMaxLoopTimes } from '../../constants';
 import { collectResponseFeedbacks, injectNestedStartInputs, pushSubWorkflowUsage } from '../utils';
@@ -55,8 +58,11 @@ export const dispatchLoop = async (props: Props): Promise<Response> => {
     lastInteractive?.type === 'loopInteractive' ? lastInteractive?.params : undefined;
   let lastIndex = interactiveData?.currentIndex;
 
-  // 已知问题：旧 Loop 恢复时会继续写入历史 loopResult；为保持旧流程行为暂不复制。
-  const outputValueArr = interactiveData ? interactiveData.loopResult : [];
+  // 父图只保存容器输出。恢复当前轮时，交互前的节点值来自循环体自己的断点。
+  if (interactiveData?.childrenResponse) {
+    isolatedNodes = rewriteNodeOutputByHistories(isolatedNodes, interactiveData.childrenResponse);
+  }
+  const outputValueArr = [...(interactiveData?.loopResult ?? [])];
   const assistantResponses: AIChatItemValueItemType[] = [];
   const customFeedbacks: string[] = [];
   let interactiveResponse: WorkflowInteractiveResponseType | undefined = undefined;
