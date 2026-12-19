@@ -1,4 +1,4 @@
-import { CompiledQuery, sql } from 'kysely';
+import { sql } from 'kysely';
 import { Schema, Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { UserTagsEnum, UserTagsSchema } from '@fastgpt/global/support/user/type';
@@ -13,10 +13,12 @@ import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/d
 import {
   assertLegacyMongoIndexUpgradeInPlace,
   captureAndExplainMongoQuery,
+  captureOceanBaseExplainPlans,
   createContractBackends,
   createMockOceanBaseKysely,
   createMongoTestHarness,
   inspectMongoExplainResult,
+  withOceanBaseQueryInterceptor,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
@@ -40,19 +42,30 @@ describe('AppTemplateRepository OceanBase DDL & L0 SQL behavior', () => {
 
   it('declares parent + app_template_tags OceanBase DDLs and registers dual backends', () => {
     expect(APP_TEMPLATE_OCEANBASE_DDL).toContain('CREATE TABLE IF NOT EXISTS `app_templates`');
+    expect(APP_TEMPLATE_OCEANBASE_DDL).toContain('`template_id` MEDIUMTEXT NOT NULL');
+    expect(APP_TEMPLATE_OCEANBASE_DDL).toContain(
+      '`template_id_hash` CHAR(64) GENERATED ALWAYS AS (SHA2(`template_id`, 256)) STORED NOT NULL'
+    );
+    expect(APP_TEMPLATE_OCEANBASE_DDL).toContain('`type` MEDIUMTEXT NULL');
     expect(APP_TEMPLATE_OCEANBASE_DDL).toContain('`has_tags` TINYINT(1) NOT NULL DEFAULT 0');
-    expect(APP_TEMPLATE_OCEANBASE_DDL).toContain('KEY `fg_app_tpl_template_id` (`template_id`)');
-    expect(APP_TEMPLATE_OCEANBASE_DDL).not.toContain('UNIQUE KEY `fg_app_tpl_template_id`');
+    expect(APP_TEMPLATE_OCEANBASE_DDL).toContain(
+      'KEY `fg_app_tpl_template_id_hash` (`template_id_hash`)'
+    );
+    expect(APP_TEMPLATE_OCEANBASE_DDL).not.toContain('UNIQUE KEY `fg_app_tpl_template_id_hash`');
     expect(APP_TEMPLATE_OCEANBASE_DDL).toContain('DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;');
 
     expect(APP_TEMPLATE_TAG_OCEANBASE_DDL).toContain(
       'CREATE TABLE IF NOT EXISTS `app_template_tags`'
     );
+    expect(APP_TEMPLATE_TAG_OCEANBASE_DDL).toContain('`tag` MEDIUMTEXT NOT NULL');
+    expect(APP_TEMPLATE_TAG_OCEANBASE_DDL).toContain(
+      '`tag_hash` CHAR(64) GENERATED ALWAYS AS (SHA2(`tag`, 256)) STORED NOT NULL'
+    );
     expect(APP_TEMPLATE_TAG_OCEANBASE_DDL).toContain(
       'PRIMARY KEY (`template_row_id`, `tag_order`)'
     );
     expect(APP_TEMPLATE_TAG_OCEANBASE_DDL).toContain(
-      'KEY `fg_app_tpl_tags_tag` (`tag`, `template_row_id`)'
+      'KEY `fg_app_tpl_tags_tag_hash` (`tag_hash`, `template_row_id`)'
     );
 
     const backends = createContractBackends({
@@ -71,12 +84,6 @@ describe('AppTemplateRepository OceanBase DDL & L0 SQL behavior', () => {
     const id1 = createEntityId();
 
     const { db, queries } = createMockOceanBaseKysely((q) => {
-      if (q.sql.includes('from `app_template_tags`')) {
-        if (q.sql.includes('distinct')) {
-          return { rows: [] };
-        }
-        return { rows: [{ template_row_id: id1, tag_order: 0, tag: 'agent' }] };
-      }
       if (q.sql.startsWith('select')) {
         return {
           rows: [
@@ -98,7 +105,8 @@ describe('AppTemplateRepository OceanBase DDL & L0 SQL behavior', () => {
               user_guide: null,
               is_quick_template: 0,
               sort_order: -1,
-              workflow: { nodes: [], edges: [] }
+              workflow: { nodes: [], edges: [] },
+              tag: 'agent'
             }
           ]
         };
@@ -118,7 +126,9 @@ describe('AppTemplateRepository OceanBase DDL & L0 SQL behavior', () => {
     expect(found?.tags).toEqual(['agent']);
     expect(found?.isActive).toBe(true);
     expect(found?.isQuickTemplate).toBe(false);
-    expect(queries.some((q) => q.sql.includes('from `app_template_tags`'))).toBe(true);
+    expect(queries).toHaveLength(1);
+    expect(queries[0]?.sql.toLowerCase()).toContain('left join `app_template_tags`');
+    expect(queries[0]?.sql.toLowerCase()).toContain('`template_id_hash` = ?');
 
     const foreignMongoSession = createManagedDbSession({
       dialect: 'mongo',
@@ -394,6 +404,151 @@ describe('AppTemplateRepository dual-engine live contract (MongoDB + OceanBase/S
         expect(await repo.findMetaByTemplateId({ templateId: 'community-1' })).not.toBeNull();
       });
 
+      it('minimizes empty plain objects in create workflow (1:1 with Mongoose) while preserving them in upsertByTemplateId', async () => {
+        const emptyChatConfigWorkflow = {
+          nodes: [],
+          edges: [],
+          chatConfig: {}
+        };
+        const nestedEmptyConfigWorkflow = {
+          nodes: [],
+          edges: [],
+          chatConfig: {
+            welcomeText: 'hello',
+            welcomeConfig: {},
+            fileSelectConfig: {}
+          }
+        };
+
+        const createdEmpty = await repo.create({
+          templateId: 'tpl-min-empty',
+          name: 'Min Empty',
+          type: 'advanced',
+          workflow: emptyChatConfigWorkflow
+        });
+        expect(createdEmpty.workflow).toEqual({ nodes: [], edges: [] });
+        expect(await repo.findByTemplateId({ templateId: 'tpl-min-empty' })).toMatchObject({
+          workflow: { nodes: [], edges: [] }
+        });
+
+        const createdNested = await repo.create({
+          templateId: 'tpl-min-nested',
+          name: 'Min Nested',
+          type: 'advanced',
+          workflow: nestedEmptyConfigWorkflow
+        });
+        expect(createdNested.workflow).toEqual({
+          nodes: [],
+          edges: [],
+          chatConfig: { welcomeText: 'hello' }
+        });
+        expect(await repo.findByTemplateId({ templateId: 'tpl-min-nested' })).toMatchObject({
+          workflow: {
+            nodes: [],
+            edges: [],
+            chatConfig: { welcomeText: 'hello' }
+          }
+        });
+
+        const listed = await repo.listAll({ batchSize: 10 });
+        const byId = new Map(listed.map((row) => [row.templateId, row]));
+        expect(byId.get('tpl-min-empty')?.workflow).toEqual({ nodes: [], edges: [] });
+        expect(byId.get('tpl-min-nested')?.workflow).toEqual({
+          nodes: [],
+          edges: [],
+          chatConfig: { welcomeText: 'hello' }
+        });
+
+        // upsertByTemplateId 对齐 Mongo findOneAndUpdate：更新与新建均保留空纯对象不裁剪
+        await repo.upsertByTemplateId({
+          templateId: 'tpl-min-empty',
+          workflow: emptyChatConfigWorkflow
+        });
+        expect((await repo.findByTemplateId({ templateId: 'tpl-min-empty' }))?.workflow).toEqual({
+          nodes: [],
+          edges: [],
+          chatConfig: {}
+        });
+
+        await repo.upsertByTemplateId({
+          templateId: 'tpl-min-nested',
+          workflow: nestedEmptyConfigWorkflow
+        });
+        expect((await repo.findByTemplateId({ templateId: 'tpl-min-nested' }))?.workflow).toEqual({
+          nodes: [],
+          edges: [],
+          chatConfig: {
+            welcomeText: 'hello',
+            welcomeConfig: {},
+            fileSelectConfig: {}
+          }
+        });
+
+        await repo.upsertByTemplateId({
+          templateId: 'tpl-min-upsert-insert',
+          name: 'Upsert Insert',
+          type: 'advanced',
+          workflow: nestedEmptyConfigWorkflow
+        });
+        expect(
+          (await repo.findByTemplateId({ templateId: 'tpl-min-upsert-insert' }))?.workflow
+        ).toEqual({
+          nodes: [],
+          edges: [],
+          chatConfig: {
+            welcomeText: 'hello',
+            welcomeConfig: {},
+            fileSelectConfig: {}
+          }
+        });
+
+        // 全空纯对象 workflow（{} 与 { chatConfig: {} }）在 create 后对齐 Mongoose minimize: true 返回 undefined，
+        // 而 upsertByTemplateId 更新与新建均保留原空对象。
+        const allEmptyCreated = await repo.create({
+          templateId: 'tpl-min-all-empty',
+          name: 'Min All Empty',
+          type: 'advanced',
+          workflow: {}
+        });
+        expect(allEmptyCreated.workflow).toBeUndefined();
+        expect(
+          (await repo.findByTemplateId({ templateId: 'tpl-min-all-empty' }))?.workflow
+        ).toBeUndefined();
+
+        const nestedAllEmptyCreated = await repo.create({
+          templateId: 'tpl-min-nested-all-empty',
+          name: 'Min Nested All Empty',
+          type: 'advanced',
+          workflow: { chatConfig: {} }
+        });
+        expect(nestedAllEmptyCreated.workflow).toBeUndefined();
+        expect(
+          (await repo.findByTemplateId({ templateId: 'tpl-min-nested-all-empty' }))?.workflow
+        ).toBeUndefined();
+
+        const listedAfterAllEmpty = new Map(
+          (await repo.listAll({ batchSize: 10 })).map((row) => [row.templateId, row])
+        );
+        expect(listedAfterAllEmpty.get('tpl-min-all-empty')?.workflow).toBeUndefined();
+        expect(listedAfterAllEmpty.get('tpl-min-nested-all-empty')?.workflow).toBeUndefined();
+
+        await repo.upsertByTemplateId({
+          templateId: 'tpl-min-all-empty',
+          workflow: {}
+        });
+        expect(
+          (await repo.findByTemplateId({ templateId: 'tpl-min-all-empty' }))?.workflow
+        ).toEqual({});
+
+        await repo.upsertByTemplateId({
+          templateId: 'tpl-min-nested-all-empty',
+          workflow: { chatConfig: {} }
+        });
+        expect(
+          (await repo.findByTemplateId({ templateId: 'tpl-min-nested-all-empty' }))?.workflow
+        ).toEqual({ chatConfig: {} });
+      });
+
       it('commits with afterCommit and rolls back cleanly across parent + tags tables', async () => {
         const events: string[] = [];
         await runInTransaction(
@@ -527,45 +682,34 @@ describe('AppTemplateRepository dual-engine live contract (MongoDB + OceanBase/S
 
         await parentLocked;
         const runtime = getDbRuntime();
-        const origGetResolver = runtime.getOceanBaseExecutorResolver.bind(runtime);
-        const wrappedExecutors = new WeakSet<object>();
-        const resolverSpy = vi
-          .spyOn(runtime, 'getOceanBaseExecutorResolver')
-          .mockImplementation(() => {
-            const realResolver = origGetResolver();
-            return (args) => {
-              const db = realResolver(args) as ReturnType<typeof getOceanBaseExecutor>;
-              const exec = db.getExecutor();
-              if (args.nativeTx !== undefined && !wrappedExecutors.has(exec)) {
-                wrappedExecutors.add(exec);
-                const origExec = exec.executeQuery.bind(exec);
-                exec.executeQuery = async (compiledQuery: CompiledQuery) => {
-                  const result = await origExec(compiledQuery);
-                  const lowerSql = compiledQuery.sql.toLowerCase();
-                  if (
-                    lowerSql.includes('from `app_template_tags`') &&
-                    !lowerSql.includes('for update') &&
-                    result.rows.length > 0
-                  ) {
-                    candidateSeen = true;
-                    markCandidateLoaded();
-                  }
-                  return result;
-                };
-              }
-              return db;
-            };
-          });
-
         let deletedCount = -1;
         try {
-          const deletePromise = repo.deleteByTag({ tag: 'old-cat' }).finally(() => {
-            // 若前置查询异常提前结束，立即放行避免 moverTx 挂死。
-            markCandidateLoaded();
+          await withOceanBaseQueryInterceptor({
+            runtime,
+            txOnly: true,
+            onQuery: async ({ query, execute }) => {
+              const result = await execute();
+              const lowerSql = query.sql.toLowerCase();
+              if (
+                lowerSql.includes('from `app_template_tags`') &&
+                !lowerSql.includes('for update') &&
+                result.rows.length > 0
+              ) {
+                candidateSeen = true;
+                markCandidateLoaded();
+              }
+              return result;
+            },
+            run: async () => {
+              const deletePromise = repo.deleteByTag({ tag: 'old-cat' }).finally(() => {
+                // 若前置查询异常提前结束，立即放行避免 moverTx 挂死。
+                markCandidateLoaded();
+              });
+              [, deletedCount] = await Promise.all([moverTx, deletePromise]);
+            }
           });
-          [, deletedCount] = await Promise.all([moverTx, deletePromise]);
         } finally {
-          resolverSpy.mockRestore();
+          markCandidateLoaded();
         }
 
         expect(candidateSeen).toBe(true);
@@ -576,10 +720,115 @@ describe('AppTemplateRepository dual-engine live contract (MongoDB + OceanBase/S
         expect(moverNativeTx).toBeDefined();
       });
 
-      it('distinguishes trailing-space tag/templateId literals and persists unbounded text fields', async () => {
+      it('reads parent and tags in a single SQL snapshot without tearing under concurrent upsertByTemplateId', async () => {
+        if (ctx.dialect !== 'oceanbase') {
+          return;
+        }
+        const target = await repo.create({
+          templateId: 'snapshot-tpl',
+          name: 'old',
+          tags: ['old'],
+          type: 'advanced',
+          order: 1,
+          workflow: { nodes: [], edges: [] }
+        });
+        await repo.create({
+          templateId: 'snapshot-multi-tag-tpl',
+          name: 'multi',
+          tags: ['t1', 't2', 't1'],
+          type: 'advanced',
+          order: 2,
+          workflow: { nodes: [], edges: [] }
+        });
+
+        const runtime = getDbRuntime();
+        // 1. findByTemplateId：单条 LEFT JOIN 返回后立即提交改名换标，仍不得拼出 old / [new]
+        let findQueryCount = 0;
+        let findMutated = false;
+        let findSql = '';
+        const found = await withOceanBaseQueryInterceptor({
+          runtime,
+          onQuery: async ({ query, execute }) => {
+            const lower = query.sql.toLowerCase();
+            if (lower.includes('left join `app_template_tags`')) {
+              findQueryCount += 1;
+              findSql = lower;
+            }
+            const result = await execute();
+            if (!findMutated && lower.includes('left join `app_template_tags`')) {
+              findMutated = true;
+              await repo.upsertByTemplateId({
+                templateId: target.templateId,
+                name: 'new',
+                tags: ['new']
+              });
+            }
+            return result;
+          },
+          run: () => repo.findByTemplateId({ templateId: target.templateId })
+        });
+        expect(findQueryCount).toBe(1);
+        expect(findSql).toContain('left join `app_template_tags`');
+        expect(found?.name).toBe('old');
+        expect(found?.tags).toEqual(['old']);
+        const afterFind = await repo.findByTemplateId({ templateId: target.templateId });
+        expect(afterFind?.name).toBe('new');
+        expect(afterFind?.tags).toEqual(['new']);
+
+        // 复位为 old / [old] 验证 listAll({ batchSize: 1 })
+        await repo.upsertByTemplateId({
+          templateId: target.templateId,
+          name: 'old',
+          tags: ['old']
+        });
+
+        let listJoinCount = 0;
+        let listMutated = false;
+        const listed = await withOceanBaseQueryInterceptor({
+          runtime,
+          onQuery: async ({ query, execute }) => {
+            const lower = query.sql.toLowerCase();
+            const isListJoin = lower.includes('left join `app_template_tags`');
+            if (isListJoin) {
+              listJoinCount += 1;
+            }
+            const result = await execute();
+            if (!listMutated && isListJoin) {
+              listMutated = true;
+              await repo.upsertByTemplateId({
+                templateId: target.templateId,
+                name: 'new',
+                tags: ['new']
+              });
+            }
+            return result;
+          },
+          run: () => repo.listAll({ batchSize: 1 })
+        });
+        // 共 2 条模板且 batchSize=1，加上尾批空读或恰好 2 批（2 批均命中 LIMIT 1 → 触发第 3 批空查）
+        expect(listJoinCount).toBe(3);
+        const firstInList = listed.find((row) => row.templateId === target.templateId);
+        const multiInList = listed.find((row) => row.templateId === 'snapshot-multi-tag-tpl');
+        expect(firstInList?.name).toBe('old');
+        expect(firstInList?.tags).toEqual(['old']);
+        expect(multiInList?.tags).toEqual(['t1', 't2', 't1']);
+        const afterList = await repo.listAll({ batchSize: 1 });
+        expect(afterList.find((row) => row.templateId === target.templateId)).toMatchObject({
+          name: 'new',
+          tags: ['new']
+        });
+      });
+
+      it('distinguishes trailing-space tag/templateId literals and persists unbounded identifier, tag, type, and text fields', async () => {
         const longName = '模'.repeat(513);
         const hugeAuthor = '作'.repeat(25_000);
         const hugeUrl = `https://example.com/${'a'.repeat(70_000)}`;
+        const longTemplateId256 = `tpl-${'i'.repeat(252)}`;
+        const longTag256 = `tag-${'g'.repeat(252)}`;
+        const longType129 = `type-${'t'.repeat(124)}`;
+        const hugeTemplateId = `tpl-${'标'.repeat(25_000)}`;
+        const hugeTag = `tag-${'签'.repeat(25_000)}`;
+        const hugeType = `type-${'类'.repeat(25_000)}`;
 
         const catTpl = await repo.create({
           templateId: 'tpl-space',
@@ -617,9 +866,49 @@ describe('AppTemplateRepository dual-engine live contract (MongoDB + OceanBase/S
         expect((await repo.findByTemplateId({ templateId: 'tpl-space ' }))?._id).toBe(
           spacedTpl._id
         );
+
+        // 256 字符 templateId / tag、129 字符 type 与 >64KB UTF-8 标识/标签/类型双端无损往返，并保留非唯一 templateId 与标签顺序
+        const boundaryTpl = await repo.create({
+          templateId: longTemplateId256,
+          name: 'Boundary 256',
+          tags: [longTag256, 'mid', longTag256],
+          type: longType129,
+          workflow: { nodes: [], edges: [] }
+        });
+        expect(await repo.findByTemplateId({ templateId: longTemplateId256 })).toMatchObject({
+          _id: boundaryTpl._id,
+          templateId: longTemplateId256,
+          tags: [longTag256, 'mid', longTag256],
+          type: longType129
+        });
+        const dupBoundary = await repo.create({
+          templateId: longTemplateId256,
+          name: 'Boundary 256 Dup',
+          tags: [hugeTag, longTag256],
+          type: hugeType,
+          workflow: { nodes: [], edges: [] }
+        });
+        expect(dupBoundary._id).not.toBe(boundaryTpl._id);
+
+        await repo.upsertByTemplateId({
+          templateId: hugeTemplateId,
+          name: 'Huge Identifier',
+          tags: [hugeTag, 'second', hugeTag],
+          type: hugeType,
+          workflow: { nodes: [], edges: [] }
+        });
+        expect(await repo.findByTemplateId({ templateId: hugeTemplateId })).toMatchObject({
+          templateId: hugeTemplateId,
+          tags: [hugeTag, 'second', hugeTag],
+          type: hugeType
+        });
+        expect(await repo.deleteByTag({ tag: longTag256 })).toBe(2);
+        expect(await repo.findByTemplateId({ templateId: longTemplateId256 })).toBeNull();
+        expect(await repo.deleteByTag({ tag: hugeTag })).toBe(1);
+        expect(await repo.findByTemplateId({ templateId: hugeTemplateId })).toBeNull();
       });
 
-      it('uses fg_app_tpl_tags_tag and fg_app_tpl_template_id indexes in live SeekDB EXPLAIN plans', async () => {
+      it('uses fg_app_tpl_tags_tag_hash and fg_app_tpl_template_id_hash indexes in live SeekDB EXPLAIN plans', async () => {
         if (ctx.dialect !== 'oceanbase') {
           return;
         }
@@ -649,74 +938,37 @@ describe('AppTemplateRepository dual-engine live contract (MongoDB + OceanBase/S
         await sql.raw(`ANALYZE TABLE \`${AppTemplateTableName}\``).execute(obDb);
         await sql.raw(`ANALYZE TABLE \`${AppTemplateTagTableName}\``).execute(obDb);
 
-        const executor = obDb.getExecutor();
-        const captureExplain = async (run: () => Promise<unknown>): Promise<string[]> => {
-          const spy = vi.spyOn(executor, 'executeQuery');
-          const captured: CompiledQuery[] = [];
-          try {
-            await run();
-            for (const call of spy.mock.calls) {
-              if (call[0] !== undefined) {
-                captured.push(call[0]);
-              }
-            }
-          } finally {
-            spy.mockRestore();
-          }
-          const plans: string[] = [];
-          for (const query of captured) {
-            const explain = await obDb.executeQuery<Record<string, unknown>>(
-              CompiledQuery.raw(`EXPLAIN ${query.sql}`, [...query.parameters])
-            );
-            plans.push(JSON.stringify(explain.rows));
-          }
-          return plans;
-        };
-
-        const [findPlan] = await captureExplain(() =>
-          repo.findByTemplateId({ templateId: 'noise-tpl-50' })
-        );
-        expect(findPlan).toContain('app_templates(fg_app_tpl_template_id)');
+        const runtime = getDbRuntime();
+        const [findPlan] = await captureOceanBaseExplainPlans({
+          db: obDb,
+          runtime,
+          requireNonEmpty: true,
+          run: () => repo.findByTemplateId({ templateId: 'noise-tpl-50' })
+        });
+        expect(findPlan).toContain('app_templates(fg_app_tpl_template_id_hash)');
         expect(findPlan).not.toMatch(/TABLE FULL SCAN\s*\|\s*app_templates/);
 
-        const runtime = getDbRuntime();
-        const origGetResolver = runtime.getOceanBaseExecutorResolver.bind(runtime);
-        const capturedTagQueries: CompiledQuery[] = [];
-        const wrappedTagExecutors = new WeakSet<object>();
-        const resolverSpy = vi
-          .spyOn(runtime, 'getOceanBaseExecutorResolver')
-          .mockImplementation(() => {
-            const realResolver = origGetResolver();
-            return (args) => {
-              const db = realResolver(args) as ReturnType<typeof getOceanBaseExecutor>;
-              const exec = db.getExecutor();
-              if (args.nativeTx !== undefined && !wrappedTagExecutors.has(exec)) {
-                wrappedTagExecutors.add(exec);
-                const origExec = exec.executeQuery.bind(exec);
-                exec.executeQuery = async (compiledQuery: CompiledQuery) => {
-                  if (compiledQuery.sql.toLowerCase().includes('from `app_template_tags`')) {
-                    capturedTagQueries.push(compiledQuery);
-                  }
-                  return origExec(compiledQuery);
-                };
-              }
-              return db;
-            };
-          });
-        try {
-          await repo.deleteByTag({ tag: 'no-such-tag' });
-        } finally {
-          resolverSpy.mockRestore();
-        }
-        expect(capturedTagQueries).toHaveLength(1);
-        const tagExplain = await obDb.executeQuery<Record<string, unknown>>(
-          CompiledQuery.raw(`EXPLAIN ${capturedTagQueries[0]!.sql}`, [
-            ...capturedTagQueries[0]!.parameters
-          ])
-        );
-        const tagPlanText = JSON.stringify(tagExplain.rows);
-        expect(tagPlanText).toContain('app_template_tags(fg_app_tpl_tags_tag)');
+        const [tagPlanText] = await captureOceanBaseExplainPlans({
+          db: obDb,
+          runtime,
+          txOnly: true,
+          filterSql: (q) => q.sql.toLowerCase().includes('from `app_template_tags`'),
+          requireNonEmpty: true,
+          run: () => repo.deleteByTag({ tag: 'no-such-tag' })
+        });
+        expect(tagPlanText).toContain('app_template_tags(fg_app_tpl_tags_tag_hash)');
         expect(tagPlanText).not.toMatch(/TABLE FULL SCAN\s*\|\s*app_template_tags/);
+
+        const listPlans = await captureOceanBaseExplainPlans({
+          db: obDb,
+          runtime,
+          requireNonEmpty: true,
+          run: () => repo.listAll({ batchSize: 100 })
+        });
+        // 220 条记录按 batchSize=100 应产生 3 条单句 LEFT JOIN 计划，且 LIMIT 下推到派生父表子查询
+        expect(listPlans).toHaveLength(3);
+        expect(listPlans[0]).toContain('SUBPLAN SCAN');
+        expect(listPlans[0]).toContain('limit(100)');
       });
     });
   }

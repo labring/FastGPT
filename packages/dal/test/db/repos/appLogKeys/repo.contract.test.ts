@@ -1,4 +1,4 @@
-import { CompiledQuery, sql } from 'kysely';
+import { sql } from 'kysely';
 import { Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -17,6 +17,7 @@ import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/d
 import {
   MongoExplainStatsSchema,
   assertLegacyMongoIndexUpgradeInPlace,
+  captureOceanBaseExplainPlans,
   collectMongoWinningPlanStages,
   createContractBackends,
   createMockOceanBaseKysely,
@@ -697,37 +698,22 @@ describe('AppLogKeysRepository dual-engine live contract (MongoDB + OceanBase/Se
         await obDb.insertInto(AppLogKeysTableName).values(noise).execute();
         await sql.raw(`ANALYZE TABLE \`${AppLogKeysTableName}\``).execute(obDb);
 
-        const executor = obDb.getExecutor();
-        const captureExplain = async (run: () => Promise<unknown>): Promise<string[]> => {
-          const spy = vi.spyOn(executor, 'executeQuery');
-          const captured: CompiledQuery[] = [];
-          try {
-            await run();
-            for (const call of spy.mock.calls) {
-              if (call[0] !== undefined) {
-                captured.push(call[0]);
-              }
-            }
-          } finally {
-            spy.mockRestore();
-          }
-          const plans: string[] = [];
-          for (const query of captured) {
-            const explain = await obDb.executeQuery<Record<string, unknown>>(
-              CompiledQuery.raw(`EXPLAIN ${query.sql}`, [...query.parameters])
-            );
-            plans.push(JSON.stringify(explain.rows));
-          }
-          return plans;
-        };
-
-        const [findPlan] = await captureExplain(() =>
-          repo.findByTeamAndApp({ teamId: targetTeamId, appId: targetAppId })
-        );
+        const runtime = getDbRuntime();
+        const [findPlan] = await captureOceanBaseExplainPlans({
+          db: obDb,
+          runtime,
+          requireNonEmpty: true,
+          run: () => repo.findByTeamAndApp({ teamId: targetTeamId, appId: targetAppId })
+        });
         expect(findPlan).toContain('app_log_keys(fg_app_log_keys_team_app)');
         expect(findPlan).not.toMatch(/TABLE FULL SCAN\s*\|\s*app_log_keys/);
 
-        const [deletePlan] = await captureExplain(() => repo.deleteByAppId({ appId: targetAppId }));
+        const [deletePlan] = await captureOceanBaseExplainPlans({
+          db: obDb,
+          runtime,
+          requireNonEmpty: true,
+          run: () => repo.deleteByAppId({ appId: targetAppId })
+        });
         expect(deletePlan).toContain('app_log_keys(fg_app_log_keys_app_id)');
         expect(deletePlan).not.toMatch(/TABLE FULL SCAN\s*\|\s*app_log_keys/);
       });

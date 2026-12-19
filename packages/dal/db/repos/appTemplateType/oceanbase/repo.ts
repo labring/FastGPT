@@ -1,9 +1,8 @@
-import { createHash } from 'node:crypto';
-import { sql, type SqlBool } from 'kysely';
 import z from 'zod';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { hashStr } from '@fastgpt/global/common/string/tools';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
-import { OceanBaseRepositoryBase } from '../../../oceanbase/base';
+import { OceanBaseRepositoryBase, sqlOceanBaseBinaryEquals } from '../../../oceanbase/base';
 import { clampQueryLimit } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import {
@@ -25,12 +24,6 @@ import {
 const AppTemplateTypeRawOrderReadSchema = AppTemplateTypeReadSchema.extend({
   typeOrder: optionalNullToUndefined(z.number())
 });
-
-const hashTypeId = (typeId: string): string =>
-  createHash('sha256').update(typeId, 'utf8').digest('hex');
-
-const exactTypeIdEquals = (typeId: string) =>
-  sql<SqlBool>`CAST(${sql.ref('type_id')} AS BINARY) = CAST(${typeId} AS BINARY)`;
 
 /** AppTemplateType 仓储的 OceanBase（Kysely + mysql2）策略实现。 */
 export class OceanBaseAppTemplateTypeRepository
@@ -135,8 +128,8 @@ export class OceanBaseAppTemplateTypeRepository
     const row = await executor
       .selectFrom(AppTemplateTypeTableName)
       .select(['_id', 'type_id', 'type_name', 'type_order'])
-      .where('type_id_hash', '=', hashTypeId(input.typeId))
-      .where(exactTypeIdEquals(input.typeId))
+      .where('type_id_hash', '=', hashStr(input.typeId))
+      .where(sqlOceanBaseBinaryEquals('type_id', input.typeId))
       .limit(1)
       .executeTakeFirst();
 
@@ -144,61 +137,55 @@ export class OceanBaseAppTemplateTypeRepository
   }
 
   async upsert(input: UpsertAppTemplateTypeInput): Promise<AppTemplateTypeRecord> {
-    const _executor = this.db(input.tx);
-    const { tx, ...payload } = input;
+    const writeTx = this.prepareWriteTx(input.tx);
+    const { tx: _tx, ...payload } = input;
     const parsed = UpsertAppTemplateTypeWriteSchema.parse(payload);
 
-    return this.runWithTx({
-      tx,
-      fn: async (executor, activeTx) => {
-        // 未显式传 typeOrder 时仅在首次插入初始化为 0，避免系统启动初始化覆盖管理员排序。
-        await this.upsertRow({
-          values: {
-            _id: createEntityId(),
-            type_id: parsed.typeId,
-            type_name: parsed.typeName,
-            type_order: parsed.typeOrder ?? 0
-          },
-          update: {
-            type_name: parsed.typeName,
-            ...(parsed.typeOrder !== undefined ? { type_order: parsed.typeOrder } : {})
-          },
-          tx: activeTx
-        });
+    return writeTx.run(async (executor, activeTx) => {
+      // 未显式传 typeOrder 时仅在首次插入初始化为 0，避免系统启动初始化覆盖管理员排序。
+      await this.upsertRow({
+        values: {
+          _id: createEntityId(),
+          type_id: parsed.typeId,
+          type_name: parsed.typeName,
+          type_order: parsed.typeOrder ?? 0
+        },
+        update: {
+          type_name: parsed.typeName,
+          ...(parsed.typeOrder !== undefined ? { type_order: parsed.typeOrder } : {})
+        },
+        tx: activeTx
+      });
 
-        const saved = await executor
-          .selectFrom(AppTemplateTypeTableName)
-          .select(['_id', 'type_id', 'type_name', 'type_order'])
-          .where('type_id_hash', '=', hashTypeId(parsed.typeId))
-          .where(exactTypeIdEquals(parsed.typeId))
-          .limit(1)
-          .executeTakeFirstOrThrow();
+      const saved = await executor
+        .selectFrom(AppTemplateTypeTableName)
+        .select(['_id', 'type_id', 'type_name', 'type_order'])
+        .where('type_id_hash', '=', hashStr(parsed.typeId))
+        .where(sqlOceanBaseBinaryEquals('type_id', parsed.typeId))
+        .limit(1)
+        .executeTakeFirstOrThrow();
 
-        return this.parseRow(this.mapRow(saved));
-      }
+      return this.parseRow(this.mapRow(saved));
     });
   }
 
   async updateOrders(input: UpdateAppTemplateTypeOrdersInput): Promise<void> {
-    const _executor = this.db(input.tx);
-    const { tx, ...payload } = input;
+    const writeTx = this.prepareWriteTx(input.tx);
+    const { tx: _tx, ...payload } = input;
     const parsed = UpdateAppTemplateTypeOrdersWriteSchema.parse(payload);
     if (parsed.types.length === 0) {
       return;
     }
 
-    await this.runWithTx({
-      tx,
-      fn: async (executor) => {
-        for (const chunk of this.chunkBatch(parsed.types)) {
-          for (const item of chunk) {
-            await executor
-              .updateTable(AppTemplateTypeTableName)
-              .set({ type_order: item.typeOrder })
-              .where('type_id_hash', '=', hashTypeId(item.typeId))
-              .where(exactTypeIdEquals(item.typeId))
-              .executeTakeFirst();
-          }
+    await writeTx.run(async (executor) => {
+      for (const chunk of this.chunkBatch(parsed.types)) {
+        for (const item of chunk) {
+          await executor
+            .updateTable(AppTemplateTypeTableName)
+            .set({ type_order: item.typeOrder })
+            .where('type_id_hash', '=', hashStr(item.typeId))
+            .where(sqlOceanBaseBinaryEquals('type_id', item.typeId))
+            .executeTakeFirst();
         }
       }
     });
@@ -210,8 +197,8 @@ export class OceanBaseAppTemplateTypeRepository
     const executor = this.db(input.tx);
     const result = await executor
       .deleteFrom(AppTemplateTypeTableName)
-      .where('type_id_hash', '=', hashTypeId(input.typeId))
-      .where(exactTypeIdEquals(input.typeId))
+      .where('type_id_hash', '=', hashStr(input.typeId))
+      .where(sqlOceanBaseBinaryEquals('type_id', input.typeId))
       .executeTakeFirst();
 
     return Number(result.numDeletedRows ?? 0n);

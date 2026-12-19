@@ -57,7 +57,7 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
       `CREATE TABLE IF NOT EXISTS \`app_template_types\` (
   \`_id\` VARCHAR(24) NOT NULL,
-  \`type_id\` VARCHAR(128) NOT NULL,
+  \`type_id\` MEDIUMTEXT NOT NULL,
   \`type_id_hash\` CHAR(64) GENERATED ALWAYS AS (SHA2(\`type_id\`, 256)) STORED NOT NULL,
   \`type_name\` MEDIUMTEXT NOT NULL,
   \`type_order\` DOUBLE NULL,
@@ -67,13 +67,14 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
       `CREATE TABLE IF NOT EXISTS \`app_templates\` (
   \`_id\` VARCHAR(24) NOT NULL,
-  \`template_id\` VARCHAR(255) NOT NULL,
+  \`template_id\` MEDIUMTEXT NOT NULL,
+  \`template_id_hash\` CHAR(64) GENERATED ALWAYS AS (SHA2(\`template_id\`, 256)) STORED NOT NULL,
   \`name\` MEDIUMTEXT NULL,
   \`intro\` MEDIUMTEXT NULL,
   \`avatar\` MEDIUMTEXT NULL,
   \`author\` MEDIUMTEXT NULL,
   \`has_tags\` TINYINT(1) NOT NULL DEFAULT 0,
-  \`type\` VARCHAR(128) NULL,
+  \`type\` MEDIUMTEXT NULL,
   \`is_active\` TINYINT(1) NULL,
   \`is_promoted\` TINYINT(1) NULL,
   \`promote_tags\` JSON NULL,
@@ -85,14 +86,15 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   \`sort_order\` DOUBLE NULL,
   \`workflow\` JSON NULL,
   PRIMARY KEY (\`_id\`),
-  KEY \`fg_app_tpl_template_id\` (\`template_id\`)
+  KEY \`fg_app_tpl_template_id_hash\` (\`template_id_hash\`)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
       `CREATE TABLE IF NOT EXISTS \`app_template_tags\` (
   \`template_row_id\` VARCHAR(24) NOT NULL,
   \`tag_order\` INT NOT NULL,
-  \`tag\` VARCHAR(255) NOT NULL,
+  \`tag\` MEDIUMTEXT NOT NULL,
+  \`tag_hash\` CHAR(64) GENERATED ALWAYS AS (SHA2(\`tag\`, 256)) STORED NOT NULL,
   PRIMARY KEY (\`template_row_id\`, \`tag_order\`),
-  KEY \`fg_app_tpl_tags_tag\` (\`tag\`, \`template_row_id\`)
+  KEY \`fg_app_tpl_tags_tag_hash\` (\`tag_hash\`, \`template_row_id\`)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
       `CREATE TABLE IF NOT EXISTS \`chat_input_guides\` (
   \`_id\` VARCHAR(24) NOT NULL,
@@ -123,6 +125,7 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   \`allow_anonymous\` TINYINT(1) NULL,
   \`limit_config\` JSON NULL,
   \`app\` JSON NULL,
+  \`app_last_reported_at\` DATETIME(3) NULL,
   \`immediate_response\` MEDIUMTEXT NULL,
   \`default_response\` MEDIUMTEXT NULL,
   \`response_detail\` TINYINT(1) NULL,

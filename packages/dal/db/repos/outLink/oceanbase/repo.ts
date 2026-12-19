@@ -13,7 +13,14 @@ import {
   type WechatConnectionErrorType
 } from '@fastgpt/global/support/outLink/type';
 import { DbUniqueConflictError } from '../../../errors';
-import { OceanBaseRepositoryBase, parseOceanBaseJsonColumn } from '../../../oceanbase/base';
+import {
+  isOceanBasePlainObject,
+  minimizeOceanBasePlainObjectForCreate,
+  OceanBaseRepositoryBase,
+  parseOceanBaseJsonColumn,
+  sqlOceanBaseBinaryEquals,
+  sqlOceanBaseBinaryNotEquals
+} from '../../../oceanbase/base';
 import { dedupeNonEmptyStrings, PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbWriteOptions } from '../../../types';
@@ -77,6 +84,7 @@ const OUT_LINK_FULL_COLUMNS = [
   'allow_anonymous',
   'limit_config',
   'app',
+  'app_last_reported_at',
   'immediate_response',
   'default_response',
   'response_detail',
@@ -98,55 +106,39 @@ const OutLinkHookUrlReadSchema = z.object({
 const NonEmptyStringWriteSchema = z.string().min(1);
 const WECOM_EMPTY_BOT_ID_KEY = 'wecom_empty';
 
-// utf8mb4_bin 仍遵循 PAD SPACE 忽略尾随空格，配合索引列筛选后叠加字节级精确比较。
-const exactBinaryEquals = (
-  column:
-    | 'share_id'
-    | 'wechat_token'
-    | 'wechat_base_url'
-    | 'wechat_login_time'
-    | 'wechat_sync_buf'
-    | 'wechat_qr_attempt_id'
-    | 'wechat_binding_id',
-  value: string
-): RawBuilder<SqlBool> =>
-  sql<SqlBool>`CAST(${sql.ref(column)} AS BINARY) = CAST(${value} AS BINARY)`;
-
-const exactBinaryNotEquals = (
-  column: 'wechat_token' | 'wechat_binding_id',
-  value: string
-): RawBuilder<SqlBool> =>
-  sql<SqlBool>`CAST(${sql.ref(column)} AS BINARY) != CAST(${value} AS BINARY)`;
-
-/** 严格判断普通对象（排除 `Date`/`RegExp`/`Buffer` 等内建对象，避免误删叶子值）。 */
-const isPlainObject = (value: unknown): value is Record<string, unknown> => {
-  if (typeof value !== 'object' || value === null) {
-    return false;
+/**
+ * 提取 `app.connectionStatusMeta.lastReportedAt` 中显式写入的有效 `Date`，
+ * 仅在侧列持久化真实 `Date` 写入，避免回读时将用户显式传入的 ISO 字符串误转换为 `Date`。
+ */
+const extractAppLastReportedAt = (app: unknown): Date | null => {
+  if (!isOceanBasePlainObject(app) || !isOceanBasePlainObject(app.connectionStatusMeta)) {
+    return null;
   }
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
+  const rawLastReportedAt = app.connectionStatusMeta.lastReportedAt;
+  return rawLastReportedAt instanceof Date && Number.isFinite(rawLastReportedAt.getTime())
+    ? rawLastReportedAt
+    : null;
 };
 
-/** 对齐 Mongoose `minimize: true` 创建语义：递归省略 `undefined` 与空纯对象。 */
-const minimizeAppConfigForCreate = (value: unknown): Record<string, unknown> | undefined => {
-  if (!isPlainObject(value)) {
-    return undefined;
-  }
-  const result: Record<string, unknown> = {};
-  for (const [key, entry] of Object.entries(value)) {
-    if (entry === undefined) {
-      continue;
-    }
-    if (isPlainObject(entry)) {
-      const nested = minimizeAppConfigForCreate(entry);
-      if (nested !== undefined) {
-        result[key] = nested;
+/**
+ * 解析 `app` JSON 列并按 `app_last_reported_at` 侧列无损还原 `connectionStatusMeta.lastReportedAt` 的 `Date` 类型。
+ */
+const parseAppColumn = (rawApp: unknown, appLastReportedAt: Date | null): unknown => {
+  const parsed = parseOceanBaseJsonColumn(rawApp);
+  if (
+    appLastReportedAt !== null &&
+    isOceanBasePlainObject(parsed) &&
+    isOceanBasePlainObject(parsed.connectionStatusMeta)
+  ) {
+    return {
+      ...parsed,
+      connectionStatusMeta: {
+        ...parsed.connectionStatusMeta,
+        lastReportedAt: appLastReportedAt
       }
-      continue;
-    }
-    result[key] = entry;
+    };
   }
-  return Object.keys(result).length > 0 ? result : undefined;
+  return parsed;
 };
 
 const parseLimitColumn = (value: unknown): unknown => {
@@ -314,6 +306,7 @@ export class OceanBaseOutLinkRepository
       | 'allow_anonymous'
       | 'limit_config'
       | 'app'
+      | 'app_last_reported_at'
       | 'immediate_response'
       | 'default_response'
       | 'response_detail'
@@ -340,7 +333,7 @@ export class OceanBaseOutLinkRepository
       isShowBrand: toNullableBoolean(row.is_show_brand),
       allowAnonymous: toNullableBoolean(row.allow_anonymous),
       limit: parseLimitColumn(row.limit_config),
-      app: parseOceanBaseJsonColumn(row.app),
+      app: parseAppColumn(row.app, row.app_last_reported_at),
       immediateResponse: row.immediate_response,
       defaultResponse: row.default_response,
       responseDetail: toNullableBoolean(row.response_detail),
@@ -463,7 +456,7 @@ export class OceanBaseOutLinkRepository
       .selectFrom(OutLinkTableName)
       .select(OUT_LINK_FULL_COLUMNS)
       .where('share_id', '=', shareId)
-      .where(exactBinaryEquals('share_id', shareId))
+      .where(sqlOceanBaseBinaryEquals('share_id', shareId))
       .where('type', '=', type)
       .limit(1)
       .executeTakeFirst();
@@ -493,7 +486,7 @@ export class OceanBaseOutLinkRepository
         'show_skill_references'
       ])
       .where('share_id', '=', shareId)
-      .where(exactBinaryEquals('share_id', shareId))
+      .where(sqlOceanBaseBinaryEquals('share_id', shareId))
       .where('type', '=', PublishChannelEnum.share)
       .limit(1)
       .executeTakeFirst();
@@ -530,7 +523,7 @@ export class OceanBaseOutLinkRepository
       .selectFrom(OutLinkTableName)
       .select(['_id', 'limit_config'])
       .where('share_id', '=', shareId)
-      .where(exactBinaryEquals('share_id', shareId))
+      .where(sqlOceanBaseBinaryEquals('share_id', shareId))
       .limit(1)
       .executeTakeFirst();
 
@@ -795,7 +788,7 @@ export class OceanBaseOutLinkRepository
     const id = parsed._id ?? createEntityId();
     // 与 Mongoose Schema 默认值对齐：新建省略 limit 时持久化 { QPM: 1000, maxUsagePoints: -1 }，并按 minimize 规则剔除空对象。
     const limitPayload = buildLimitWritePayload(parsed.limit ?? {});
-    const normalizedApp = minimizeAppConfigForCreate(parsed.app);
+    const normalizedApp = minimizeOceanBasePlainObjectForCreate(parsed.app);
     const wecomBotId = buildWecomBotIdKey({ id, type: parsed.type, app: normalizedApp });
     const wechatCols = extractWechatHotColumns({ type: parsed.type, app: normalizedApp });
 
@@ -825,6 +818,7 @@ export class OceanBaseOutLinkRepository
                 parsed.allowAnonymous !== undefined ? (parsed.allowAnonymous ? 1 : 0) : null,
               limit_config: JSON.stringify(limitPayload),
               app: normalizedApp !== undefined ? JSON.stringify(normalizedApp) : null,
+              app_last_reported_at: extractAppLastReportedAt(normalizedApp),
               immediate_response: parsed.immediateResponse ?? null,
               default_response: parsed.defaultResponse ?? null,
               response_detail: null,
@@ -875,7 +869,7 @@ export class OceanBaseOutLinkRepository
     teamId: string;
     data: UpdateOutLinkWriteInput;
   } & DbWriteOptions): Promise<OutLinkShareIdDTO | null> {
-    const executor = this.db(tx);
+    const writeTx = this.prepareWriteTx(tx);
     const parsed = UpdateOutLinkWriteSchema.parse(data);
     const normalizedId = this.tryNormalizeId(id);
     const normalizedTeamId = this.tryNormalizeId(teamId);
@@ -908,6 +902,7 @@ export class OceanBaseOutLinkRepository
     if (parsed.app !== undefined) {
       if (parsed.app === null) {
         updateFields.app = null;
+        updateFields.app_last_reported_at = null;
         updateFields.wecom_bot_id = sql<string>`CASE WHEN ${sql.ref('type')} = ${PublishChannelEnum.wecomWebsocket} THEN ${WECOM_EMPTY_BOT_ID_KEY} ELSE CONCAT('other:', ${sql.ref('_id')}) END`;
         updateFields.wechat_status = null;
         updateFields.wechat_token = null;
@@ -918,6 +913,7 @@ export class OceanBaseOutLinkRepository
         updateFields.wechat_sync_buf = null;
       } else {
         updateFields.app = sqlJsonLiteral(parsed.app);
+        updateFields.app_last_reported_at = extractAppLastReportedAt(parsed.app);
         const botId = extractStringField(parsed.app, 'botId');
         const wecomKey = botId !== null ? `wecom:${botId}` : WECOM_EMPTY_BOT_ID_KEY;
         updateFields.wecom_bot_id = sql<string>`CASE WHEN ${sql.ref('type')} = ${PublishChannelEnum.wecomWebsocket} THEN ${wecomKey} ELSE CONCAT('other:', ${sql.ref('_id')}) END`;
@@ -952,39 +948,36 @@ export class OceanBaseOutLinkRepository
 
     if (Object.keys(updateFields).length === 0) {
       return this.readShareId({
-        executor,
+        executor: writeTx.executor,
         id: normalizedId,
         teamId: normalizedTeamId
       });
     }
 
-    return this.runWithTx({
-      tx,
-      fn: async (txExecutor) => {
-        try {
-          const res = await this.withUniqueConflict(
-            () =>
-              txExecutor
-                .updateTable(OutLinkTableName)
-                .set(updateFields)
-                .where('_id', '=', normalizedId)
-                .where('team_id', '=', normalizedTeamId)
-                .executeTakeFirst(),
-            { table: OutLinkTableName }
-          );
-          if (Number(res.numUpdatedRows ?? 0n) === 0) {
-            return null;
-          }
-        } catch (error) {
-          this.rethrowMappedUniqueConflict(error);
+    return writeTx.run(async (txExecutor) => {
+      try {
+        const res = await this.withUniqueConflict(
+          () =>
+            txExecutor
+              .updateTable(OutLinkTableName)
+              .set(updateFields)
+              .where('_id', '=', normalizedId)
+              .where('team_id', '=', normalizedTeamId)
+              .executeTakeFirst(),
+          { table: OutLinkTableName }
+        );
+        if (Number(res.numUpdatedRows ?? 0n) === 0) {
+          return null;
         }
-
-        return this.readShareId({
-          executor: txExecutor,
-          id: normalizedId,
-          teamId: normalizedTeamId
-        });
+      } catch (error) {
+        this.rethrowMappedUniqueConflict(error);
       }
+
+      return this.readShareId({
+        executor: txExecutor,
+        id: normalizedId,
+        teamId: normalizedTeamId
+      });
     });
   }
 
@@ -998,7 +991,7 @@ export class OceanBaseOutLinkRepository
     teamId: string;
     data: UpdateMcpOutLinkWriteInput;
   } & DbWriteOptions): Promise<OutLinkShareIdDTO | null> {
-    const executor = this.db(tx);
+    const writeTx = this.prepareWriteTx(tx);
     const parsed = UpdateMcpOutLinkWriteSchema.parse(data);
     const normalizedId = this.tryNormalizeId(id);
     const normalizedTeamId = this.tryNormalizeId(teamId);
@@ -1033,38 +1026,35 @@ export class OceanBaseOutLinkRepository
 
     if (Object.keys(updateFields).length === 0) {
       return this.readShareId({
-        executor,
+        executor: writeTx.executor,
         id: normalizedId,
         teamId: normalizedTeamId,
         type: PublishChannelEnum.mcp
       });
     }
 
-    return this.runWithTx({
-      tx,
-      fn: async (txExecutor) => {
-        const res = await this.withUniqueConflict(
-          () =>
-            txExecutor
-              .updateTable(OutLinkTableName)
-              .set(updateFields)
-              .where('_id', '=', normalizedId)
-              .where('team_id', '=', normalizedTeamId)
-              .where('type', '=', PublishChannelEnum.mcp)
-              .executeTakeFirst(),
-          { table: OutLinkTableName }
-        );
-        if (Number(res.numUpdatedRows ?? 0n) === 0) {
-          return null;
-        }
-
-        return this.readShareId({
-          executor: txExecutor,
-          id: normalizedId,
-          teamId: normalizedTeamId,
-          type: PublishChannelEnum.mcp
-        });
+    return writeTx.run(async (txExecutor) => {
+      const res = await this.withUniqueConflict(
+        () =>
+          txExecutor
+            .updateTable(OutLinkTableName)
+            .set(updateFields)
+            .where('_id', '=', normalizedId)
+            .where('team_id', '=', normalizedTeamId)
+            .where('type', '=', PublishChannelEnum.mcp)
+            .executeTakeFirst(),
+        { table: OutLinkTableName }
+      );
+      if (Number(res.numUpdatedRows ?? 0n) === 0) {
+        return null;
       }
+
+      return this.readShareId({
+        executor: txExecutor,
+        id: normalizedId,
+        teamId: normalizedTeamId,
+        type: PublishChannelEnum.mcp
+      });
     });
   }
 
@@ -1072,69 +1062,66 @@ export class OceanBaseOutLinkRepository
     data,
     tx
   }: { data: UpsertPlaygroundOutLinkWriteInput } & DbWriteOptions): Promise<void> {
-    const _executor = this.db(tx);
+    const writeTx = this.prepareWriteTx(tx);
     const parsed = UpsertPlaygroundOutLinkWriteSchema.parse(data);
 
-    await this.runWithTx({
-      tx,
-      fn: async (executor, activeTx) => {
-        const lockedRows = await this.selectForUpdate({
-          tx: activeTx,
-          skipLocked: false,
-          buildQuery: (db) =>
-            db
-              .selectFrom(OutLinkTableName)
-              .select('_id')
-              .where('app_id', '=', parsed.appId)
-              .where('type', '=', PublishChannelEnum.playground)
-              .orderBy('_id', 'asc')
-        });
+    await writeTx.run(async (executor, activeTx) => {
+      const lockedRows = await this.selectForUpdate({
+        tx: activeTx,
+        skipLocked: false,
+        buildQuery: (db) =>
+          db
+            .selectFrom(OutLinkTableName)
+            .select('_id')
+            .where('app_id', '=', parsed.appId)
+            .where('type', '=', PublishChannelEnum.playground)
+            .orderBy('_id', 'asc')
+      });
 
-        const showFields = {
-          show_running_status: parsed.showRunningStatus ? 1 : 0,
-          show_skill_references: parsed.showSkillReferences ? 1 : 0,
-          show_cite: parsed.showCite ? 1 : 0,
-          show_full_text: parsed.showFullText ? 1 : 0,
-          can_download_source: parsed.canDownloadSource ? 1 : 0,
-          show_whole_response: parsed.showWholeResponse ? 1 : 0
-        };
+      const showFields = {
+        show_running_status: parsed.showRunningStatus ? 1 : 0,
+        show_skill_references: parsed.showSkillReferences ? 1 : 0,
+        show_cite: parsed.showCite ? 1 : 0,
+        show_full_text: parsed.showFullText ? 1 : 0,
+        can_download_source: parsed.canDownloadSource ? 1 : 0,
+        show_whole_response: parsed.showWholeResponse ? 1 : 0
+      };
 
-        const existing = lockedRows[0];
-        if (existing !== undefined) {
-          await executor
-            .updateTable(OutLinkTableName)
-            .set(showFields)
-            .where('_id', '=', existing._id)
-            .executeTakeFirst();
-          return;
-        }
-
-        const newId = createEntityId();
-        await this.withUniqueConflict(
-          () =>
-            executor
-              .insertInto(OutLinkTableName)
-              .values({
-                _id: newId,
-                share_id: `playground-${parsed.appId}`,
-                team_id: parsed.teamId,
-                tmb_id: parsed.tmbId,
-                app_id: parsed.appId,
-                type: PublishChannelEnum.playground,
-                name: 'Playground Chat',
-                usage_points: 0,
-                limit_config: JSON.stringify(buildLimitWritePayload({})),
-                wecom_bot_id: buildWecomBotIdKey({
-                  id: newId,
-                  type: PublishChannelEnum.playground,
-                  app: null
-                }),
-                ...showFields
-              })
-              .execute(),
-          { table: OutLinkTableName }
-        );
+      const existing = lockedRows[0];
+      if (existing !== undefined) {
+        await executor
+          .updateTable(OutLinkTableName)
+          .set(showFields)
+          .where('_id', '=', existing._id)
+          .executeTakeFirst();
+        return;
       }
+
+      const newId = createEntityId();
+      await this.withUniqueConflict(
+        () =>
+          executor
+            .insertInto(OutLinkTableName)
+            .values({
+              _id: newId,
+              share_id: `playground-${parsed.appId}`,
+              team_id: parsed.teamId,
+              tmb_id: parsed.tmbId,
+              app_id: parsed.appId,
+              type: PublishChannelEnum.playground,
+              name: 'Playground Chat',
+              usage_points: 0,
+              limit_config: JSON.stringify(buildLimitWritePayload({})),
+              wecom_bot_id: buildWecomBotIdKey({
+                id: newId,
+                type: PublishChannelEnum.playground,
+                app: null
+              }),
+              ...showFields
+            })
+            .execute(),
+        { table: OutLinkTableName }
+      );
     });
   }
 
@@ -1158,7 +1145,7 @@ export class OceanBaseOutLinkRepository
         last_time: parsedTime
       })
       .where('share_id', '=', shareId)
-      .where(exactBinaryEquals('share_id', shareId))
+      .where(sqlOceanBaseBinaryEquals('share_id', shareId))
       // share_id 为普通索引，限制单行以对齐 Mongo updateOne 语义。
       .limit(1)
       .executeTakeFirst();
@@ -1387,11 +1374,11 @@ export class OceanBaseOutLinkRepository
       .where('team_id', '=', normalizedTeamId)
       .where('type', '=', PublishChannelEnum.wechat)
       .where('wechat_qr_attempt_id', '=', parsed.attemptId)
-      .where(exactBinaryEquals('wechat_qr_attempt_id', parsed.attemptId))
+      .where(sqlOceanBaseBinaryEquals('wechat_qr_attempt_id', parsed.attemptId))
       .where((eb) =>
         eb.or([
           eb('wechat_binding_id', 'is', null),
-          exactBinaryNotEquals('wechat_binding_id', parsed.attemptId)
+          sqlOceanBaseBinaryNotEquals('wechat_binding_id', parsed.attemptId)
         ])
       )
       .executeTakeFirst();
@@ -1407,9 +1394,9 @@ export class OceanBaseOutLinkRepository
       .where('team_id', '=', normalizedTeamId)
       .where('type', '=', PublishChannelEnum.wechat)
       .where('wechat_qr_attempt_id', '=', parsed.attemptId)
-      .where(exactBinaryEquals('wechat_qr_attempt_id', parsed.attemptId))
+      .where(sqlOceanBaseBinaryEquals('wechat_qr_attempt_id', parsed.attemptId))
       .where('wechat_binding_id', '=', parsed.attemptId)
-      .where(exactBinaryEquals('wechat_binding_id', parsed.attemptId))
+      .where(sqlOceanBaseBinaryEquals('wechat_binding_id', parsed.attemptId))
       .limit(1)
       .executeTakeFirst();
 
@@ -1475,11 +1462,11 @@ export class OceanBaseOutLinkRepository
         'wechat_sync_buf'
       ])
       .where('share_id', '=', shareId)
-      .where(exactBinaryEquals('share_id', shareId))
+      .where(sqlOceanBaseBinaryEquals('share_id', shareId))
       .where('type', '=', PublishChannelEnum.wechat)
       .where('wechat_status', '=', 'online')
       .where('wechat_token', 'is not', null)
-      .where(exactBinaryNotEquals('wechat_token', ''))
+      .where(sqlOceanBaseBinaryNotEquals('wechat_token', ''))
       .limit(1)
       .executeTakeFirst();
 
@@ -1518,11 +1505,11 @@ export class OceanBaseOutLinkRepository
       .selectFrom(OutLinkTableName)
       .select('_id')
       .where('share_id', '=', shareId)
-      .where(exactBinaryEquals('share_id', shareId))
+      .where(sqlOceanBaseBinaryEquals('share_id', shareId))
       .where('type', '=', PublishChannelEnum.wechat)
       .where('wechat_status', '=', 'online')
       .where('wechat_token', 'is not', null)
-      .where(exactBinaryNotEquals('wechat_token', ''))
+      .where(sqlOceanBaseBinaryNotEquals('wechat_token', ''))
       .limit(1)
       .executeTakeFirst();
 
@@ -1540,7 +1527,7 @@ export class OceanBaseOutLinkRepository
         .where('type', '=', PublishChannelEnum.wechat)
         .where('wechat_status', '=', 'online')
         .where('wechat_token', 'is not', null)
-        .where(exactBinaryNotEquals('wechat_token', ''))
+        .where(sqlOceanBaseBinaryNotEquals('wechat_token', ''))
         .orderBy('_id', 'asc')
         .limit(ONLINE_WECHAT_SCAN_BATCH_SIZE);
 
@@ -1589,29 +1576,29 @@ export class OceanBaseOutLinkRepository
       .selectFrom(OutLinkTableName)
       .select('_id')
       .where('share_id', '=', shareId)
-      .where(exactBinaryEquals('share_id', shareId))
+      .where(sqlOceanBaseBinaryEquals('share_id', shareId))
       .where('type', '=', PublishChannelEnum.wechat)
       .where('wechat_status', '=', 'online')
       .where('wechat_token', '=', parsedBinding.token)
-      .where(exactBinaryEquals('wechat_token', parsedBinding.token))
+      .where(sqlOceanBaseBinaryEquals('wechat_token', parsedBinding.token))
       .where((eb) =>
         eb.and([
           parsedBinding.baseUrl !== undefined
             ? eb.and([
                 eb('wechat_base_url', '=', parsedBinding.baseUrl),
-                exactBinaryEquals('wechat_base_url', parsedBinding.baseUrl)
+                sqlOceanBaseBinaryEquals('wechat_base_url', parsedBinding.baseUrl)
               ])
             : eb('wechat_base_url', 'is', null),
           parsedBinding.loginTime !== undefined
             ? eb.and([
                 eb('wechat_login_time', '=', parsedBinding.loginTime),
-                exactBinaryEquals('wechat_login_time', parsedBinding.loginTime)
+                sqlOceanBaseBinaryEquals('wechat_login_time', parsedBinding.loginTime)
               ])
             : eb('wechat_login_time', 'is', null),
           expectedSyncBuf !== undefined
             ? eb.and([
                 eb('wechat_sync_buf', '=', expectedSyncBuf),
-                exactBinaryEquals('wechat_sync_buf', expectedSyncBuf)
+                sqlOceanBaseBinaryEquals('wechat_sync_buf', expectedSyncBuf)
               ])
             : eb('wechat_sync_buf', 'is', null)
         ])
@@ -1651,29 +1638,29 @@ export class OceanBaseOutLinkRepository
         })
       })
       .where('share_id', '=', shareId)
-      .where(exactBinaryEquals('share_id', shareId))
+      .where(sqlOceanBaseBinaryEquals('share_id', shareId))
       .where('type', '=', PublishChannelEnum.wechat)
       .where('wechat_status', '=', 'online')
       .where('wechat_token', '=', parsedBinding.token)
-      .where(exactBinaryEquals('wechat_token', parsedBinding.token))
+      .where(sqlOceanBaseBinaryEquals('wechat_token', parsedBinding.token))
       .where((eb) =>
         eb.and([
           parsedBinding.baseUrl !== undefined
             ? eb.and([
                 eb('wechat_base_url', '=', parsedBinding.baseUrl),
-                exactBinaryEquals('wechat_base_url', parsedBinding.baseUrl)
+                sqlOceanBaseBinaryEquals('wechat_base_url', parsedBinding.baseUrl)
               ])
             : eb('wechat_base_url', 'is', null),
           parsedBinding.loginTime !== undefined
             ? eb.and([
                 eb('wechat_login_time', '=', parsedBinding.loginTime),
-                exactBinaryEquals('wechat_login_time', parsedBinding.loginTime)
+                sqlOceanBaseBinaryEquals('wechat_login_time', parsedBinding.loginTime)
               ])
             : eb('wechat_login_time', 'is', null),
           expectedSyncBuf !== undefined
             ? eb.and([
                 eb('wechat_sync_buf', '=', expectedSyncBuf),
-                exactBinaryEquals('wechat_sync_buf', expectedSyncBuf)
+                sqlOceanBaseBinaryEquals('wechat_sync_buf', expectedSyncBuf)
               ])
             : eb('wechat_sync_buf', 'is', null)
         ])
@@ -1714,23 +1701,23 @@ export class OceanBaseOutLinkRepository
         })
       })
       .where('share_id', '=', shareId)
-      .where(exactBinaryEquals('share_id', shareId))
+      .where(sqlOceanBaseBinaryEquals('share_id', shareId))
       .where('type', '=', PublishChannelEnum.wechat)
       .where('wechat_status', '=', 'online')
       .where('wechat_token', '=', parsedBinding.token)
-      .where(exactBinaryEquals('wechat_token', parsedBinding.token))
+      .where(sqlOceanBaseBinaryEquals('wechat_token', parsedBinding.token))
       .where((eb) =>
         eb.and([
           parsedBinding.baseUrl !== undefined
             ? eb.and([
                 eb('wechat_base_url', '=', parsedBinding.baseUrl),
-                exactBinaryEquals('wechat_base_url', parsedBinding.baseUrl)
+                sqlOceanBaseBinaryEquals('wechat_base_url', parsedBinding.baseUrl)
               ])
             : eb('wechat_base_url', 'is', null),
           parsedBinding.loginTime !== undefined
             ? eb.and([
                 eb('wechat_login_time', '=', parsedBinding.loginTime),
-                exactBinaryEquals('wechat_login_time', parsedBinding.loginTime)
+                sqlOceanBaseBinaryEquals('wechat_login_time', parsedBinding.loginTime)
               ])
             : eb('wechat_login_time', 'is', null)
         ])

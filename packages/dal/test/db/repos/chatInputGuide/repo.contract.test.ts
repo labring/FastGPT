@@ -1,4 +1,4 @@
-import { CompiledQuery, sql } from 'kysely';
+import { sql } from 'kysely';
 import { Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -17,6 +17,7 @@ import { coreOceanBaseDdls } from '@fastgpt/dal/db/repos/registry';
 import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
+  captureOceanBaseExplainPlans,
   createContractBackends,
   createMockOceanBaseKysely,
   createMongoTestHarness,
@@ -889,43 +890,25 @@ describe('ChatInputGuideRepository dual-engine live contract (MongoDB + OceanBas
         await obDb.insertInto(ChatInputGuideTableName).values(noise).execute();
         await sql.raw(`ANALYZE TABLE \`${ChatInputGuideTableName}\``).execute(obDb);
 
-        const executor = obDb.getExecutor();
-        const captureExplain = async (run: () => Promise<unknown>): Promise<string[]> => {
-          const spy = vi.spyOn(executor, 'executeQuery');
-          const captured: CompiledQuery[] = [];
-          try {
-            await run();
-            for (const call of spy.mock.calls) {
-              if (call[0] !== undefined) {
-                captured.push(call[0]);
-              }
-            }
-          } finally {
-            spy.mockRestore();
-          }
-          expect(captured.length).toBeGreaterThan(0);
-          const plans: string[] = [];
-          for (const query of captured) {
-            const explain = await obDb.executeQuery<Record<string, unknown>>(
-              CompiledQuery.raw(`EXPLAIN ${query.sql}`, [...query.parameters])
-            );
-            plans.push(JSON.stringify(explain.rows));
-          }
-          return plans;
-        };
-
-        const pagePlans = await captureExplain(() =>
-          repo.findPage({ appId: targetAppId, offset: 0, limit: 20 })
-        );
+        const runtime = getDbRuntime();
+        const pagePlans = await captureOceanBaseExplainPlans({
+          db: obDb,
+          runtime,
+          requireNonEmpty: true,
+          run: () => repo.findPage({ appId: targetAppId, offset: 0, limit: 20 })
+        });
         expect(pagePlans).toHaveLength(2);
         for (const plan of pagePlans) {
           expect(plan).toMatch(/chat_input_guides\(fg_chat_input_guide_app_id(?:,Reverse)?\)/);
           expect(plan).not.toMatch(/TABLE FULL SCAN\s*\|\s*chat_input_guides/);
         }
 
-        const [recentPlan] = await captureExplain(() =>
-          repo.findRecentByAppId({ appId: targetAppId, limit: 10 })
-        );
+        const [recentPlan] = await captureOceanBaseExplainPlans({
+          db: obDb,
+          runtime,
+          requireNonEmpty: true,
+          run: () => repo.findRecentByAppId({ appId: targetAppId, limit: 10 })
+        });
         expect(recentPlan).toMatch(/chat_input_guides\(fg_chat_input_guide_app_id(?:,Reverse)?\)/);
         expect(recentPlan).not.toMatch(/TABLE FULL SCAN\s*\|\s*chat_input_guides/);
       });

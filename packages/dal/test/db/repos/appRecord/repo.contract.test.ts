@@ -1,4 +1,4 @@
-import { CompiledQuery, sql } from 'kysely';
+import { sql } from 'kysely';
 import { Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -15,6 +15,7 @@ import { coreOceanBaseDdls } from '@fastgpt/dal/db/repos/registry';
 import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
   MongoExplainStatsSchema,
+  captureOceanBaseExplainPlans,
   collectMongoWinningPlanStages,
   createContractBackends,
   createMockOceanBaseKysely,
@@ -826,26 +827,14 @@ describe('AppRecordRepository dual-engine live contract (MongoDB + OceanBase/See
         await obDb.insertInto(AppRecordTableName).values(noise).execute();
         await sql.raw(`ANALYZE TABLE \`${AppRecordTableName}\``).execute(obDb);
 
-        const executor = obDb.getExecutor();
-        const spy = vi.spyOn(executor, 'executeQuery');
-        const captured: CompiledQuery[] = [];
-        try {
-          await repo.findRecentByMember({ tmbId: targetTmbId, limit: 20 });
-          for (const call of spy.mock.calls) {
-            if (call[0] !== undefined) {
-              captured.push(call[0]);
-            }
-          }
-        } finally {
-          spy.mockRestore();
-        }
-        expect(captured).toHaveLength(1);
-        const explain = await obDb.executeQuery<Record<string, unknown>>(
-          CompiledQuery.raw(`EXPLAIN ${captured[0]!.sql}`, [...captured[0]!.parameters])
-        );
-        const planText = JSON.stringify(explain.rows);
-        expect(planText).toMatch(/app_records\(fg_app_records_tmb_last(?:,Reverse)?\)/);
-        expect(planText).not.toMatch(/TABLE FULL SCAN\s*\|\s*app_records/);
+        const plans = await captureOceanBaseExplainPlans({
+          db: obDb,
+          run: () => repo.findRecentByMember({ tmbId: targetTmbId, limit: 20 }),
+          requireNonEmpty: true
+        });
+        expect(plans).toHaveLength(1);
+        expect(plans[0]).toMatch(/app_records\(fg_app_records_tmb_last(?:,Reverse)?\)/);
+        expect(plans[0]).not.toMatch(/TABLE FULL SCAN\s*\|\s*app_records/);
       });
     });
   }

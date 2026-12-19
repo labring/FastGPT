@@ -22,6 +22,7 @@ export type OutLinkOceanBaseRow = {
   allow_anonymous: number | null;
   limit_config: ColumnType<unknown, string | null, string | null>;
   app: ColumnType<unknown, string | null, string | null>;
+  app_last_reported_at: Date | null;
   immediate_response: string | null;
   default_response: string | null;
   response_detail: number | null;
@@ -72,6 +73,7 @@ export const OUT_LINK_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`outlinks\` (
   \`allow_anonymous\` TINYINT(1) NULL,
   \`limit_config\` JSON NULL,
   \`app\` JSON NULL,
+  \`app_last_reported_at\` DATETIME(3) NULL,
   \`immediate_response\` MEDIUMTEXT NULL,
   \`default_response\` MEDIUMTEXT NULL,
   \`response_detail\` TINYINT(1) NULL,

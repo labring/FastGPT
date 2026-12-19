@@ -1,6 +1,12 @@
-import { sql, type Selectable, type SqlBool } from 'kysely';
+import type { Selectable } from 'kysely';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
-import { OceanBaseRepositoryBase, parseOceanBaseJsonColumn } from '../../../oceanbase/base';
+import { hashStr } from '@fastgpt/global/common/string/tools';
+import {
+  minimizeOceanBasePlainObjectForCreate,
+  OceanBaseRepositoryBase,
+  parseOceanBaseJsonColumn,
+  sqlOceanBaseBinaryEquals
+} from '../../../oceanbase/base';
 import { clampQueryLimit } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
@@ -50,13 +56,33 @@ const APP_TEMPLATE_FULL_COLUMNS = [
   'workflow'
 ] as const;
 
+const APP_TEMPLATE_DERIVED_COLUMNS = [
+  'p._id',
+  'p.template_id',
+  'p.name',
+  'p.intro',
+  'p.avatar',
+  'p.author',
+  'p.has_tags',
+  'p.type',
+  'p.is_active',
+  'p.is_promoted',
+  'p.promote_tags',
+  'p.hide_tags',
+  'p.recommend_text',
+  'p.experience_url',
+  'p.user_guide',
+  'p.is_quick_template',
+  'p.sort_order',
+  'p.workflow'
+] as const;
+
+type AppTemplateParentRow = Omit<Selectable<AppTemplateOceanBaseRow>, 'template_id_hash'>;
+type AppTemplateJoinedRow = AppTemplateParentRow & { tag: string | null };
+
 const APP_TEMPLATE_TAG_DELETE_BATCH_SIZE = 500;
 const DEFAULT_APP_TEMPLATE_ORDER = -1;
 const EMPTY_JSON_ARRAY = '[]';
-
-// utf8mb4_bin 仍遵循 PAD SPACE 忽略尾随空格，配合索引列等值筛选后叠加字节级精确比较。
-const exactBinaryEquals = (column: 'template_id' | 'tag', value: string) =>
-  sql<SqlBool>`CAST(${sql.ref(column)} AS BINARY) = CAST(${value} AS BINARY)`;
 
 const toNullableBoolean = (value: number | boolean | null): boolean | null =>
   value === null ? null : Boolean(value);
@@ -119,10 +145,7 @@ export class OceanBaseAppTemplateRepository
     });
   }
 
-  private mapRow(
-    row: Selectable<AppTemplateOceanBaseRow>,
-    tagsByRowId: ReadonlyMap<string, string[]>
-  ) {
+  private mapRow(row: AppTemplateParentRow, tags: string[]) {
     return {
       _id: row._id,
       templateId: row.template_id,
@@ -130,7 +153,7 @@ export class OceanBaseAppTemplateRepository
       intro: row.intro,
       avatar: row.avatar,
       author: row.author,
-      tags: Boolean(row.has_tags) ? (tagsByRowId.get(row._id) ?? []) : undefined,
+      tags: Boolean(row.has_tags) ? tags : undefined,
       type: row.type,
       isActive: toNullableBoolean(row.is_active),
       isPromoted: toNullableBoolean(row.is_promoted),
@@ -156,41 +179,27 @@ export class OceanBaseAppTemplateRepository
     };
   }
 
-  private async loadTagsMap({
-    executor,
-    rowIds
-  }: {
-    executor: ReturnType<OceanBaseAppTemplateRepository['readDb']>;
-    rowIds: readonly string[];
-  }): Promise<Map<string, string[]>> {
-    const tagsByRowId = new Map<string, string[]>();
-    if (rowIds.length === 0) {
-      return tagsByRowId;
-    }
+  /** 将单条 LEFT JOIN 快照返回行按父 `_id` 折叠，保留 `has_tags`（缺失 vs `[]`）与 `tag_order` 顺序。 */
+  private foldJoinedRows(joinedRows: readonly AppTemplateJoinedRow[]): Array<{
+    parent: AppTemplateParentRow;
+    tags: string[];
+  }> {
+    const grouped: Array<{ parent: AppTemplateParentRow; tags: string[] }> = [];
+    const byId = new Map<string, { parent: AppTemplateParentRow; tags: string[] }>();
 
-    for (const chunk of this.chunkBatch(rowIds)) {
-      if (chunk.length === 0) {
-        continue;
+    for (const row of joinedRows) {
+      let entry = byId.get(row._id);
+      if (entry === undefined) {
+        entry = { parent: row, tags: [] };
+        byId.set(row._id, entry);
+        grouped.push(entry);
       }
-      const tagRows = await executor
-        .selectFrom(AppTemplateTagTableName)
-        .select(['template_row_id', 'tag'])
-        .where('template_row_id', 'in', chunk)
-        .orderBy('template_row_id', 'asc')
-        .orderBy('tag_order', 'asc')
-        .execute();
-
-      for (const tagRow of tagRows) {
-        const list = tagsByRowId.get(tagRow.template_row_id);
-        if (list === undefined) {
-          tagsByRowId.set(tagRow.template_row_id, [tagRow.tag]);
-        } else {
-          list.push(tagRow.tag);
-        }
+      if (row.tag !== null) {
+        entry.tags.push(row.tag);
       }
     }
 
-    return tagsByRowId;
+    return grouped;
   }
 
   private async replaceChildTags({
@@ -237,28 +246,39 @@ export class OceanBaseAppTemplateRepository
     let lastId: string | undefined;
 
     while (true) {
-      let query = executor
-        .selectFrom(AppTemplateTableName)
-        .select(APP_TEMPLATE_FULL_COLUMNS)
-        .orderBy('_id', 'asc')
-        .limit(batchSize);
+      // 先在子查询按父表主键限量分批，再在同一 SQL 快照 LEFT JOIN 子表标签，避免跨版本撕裂或截断尾行标签。
+      const joinedRows = await executor
+        .selectFrom((eb) => {
+          let parentQuery = eb
+            .selectFrom(AppTemplateTableName)
+            .select(APP_TEMPLATE_FULL_COLUMNS)
+            .orderBy('_id', 'asc')
+            .limit(batchSize);
 
-      if (lastId !== undefined) {
-        query = query.where('_id', '>', lastId);
-      }
+          if (lastId !== undefined) {
+            parentQuery = parentQuery.where('_id', '>', lastId);
+          }
 
-      const rows = await query.execute();
-      if (rows.length === 0) {
+          return parentQuery.as('p');
+        })
+        .leftJoin(AppTemplateTagTableName, `${AppTemplateTagTableName}.template_row_id`, 'p._id')
+        .select([...APP_TEMPLATE_DERIVED_COLUMNS, `${AppTemplateTagTableName}.tag`])
+        .orderBy('p._id', 'asc')
+        .orderBy(`${AppTemplateTagTableName}.tag_order`, 'asc')
+        .execute();
+
+      if (joinedRows.length === 0) {
         break;
       }
 
-      lastId = rows[rows.length - 1]?._id;
-      const taggedRowIds = rows.filter((row) => Boolean(row.has_tags)).map((row) => row._id);
-      const tagsByRowId = await this.loadTagsMap({ executor, rowIds: taggedRowIds });
+      const grouped = this.foldJoinedRows(joinedRows);
+      lastId = grouped[grouped.length - 1]?.parent._id;
 
-      collected.push(...this.parseList(rows.map((row) => this.mapRow(row, tagsByRowId))));
+      collected.push(
+        ...this.parseList(grouped.map(({ parent, tags }) => this.mapRow(parent, tags)))
+      );
 
-      if (rows.length < batchSize) {
+      if (grouped.length < batchSize) {
         break;
       }
     }
@@ -336,23 +356,30 @@ export class OceanBaseAppTemplateRepository
       tx: input.tx,
       useReadReplica: input.useReadReplica
     });
-    const row = await executor
-      .selectFrom(AppTemplateTableName)
-      .select(APP_TEMPLATE_FULL_COLUMNS)
-      .where('template_id', '=', input.templateId)
-      .where(exactBinaryEquals('template_id', input.templateId))
-      .limit(1)
-      .executeTakeFirst();
+    const templateIdHash = hashStr(input.templateId);
+    // 先在子查询定位单条父行，再在同一 SQL 快照 LEFT JOIN 标签，杜绝改名换标并发导致的旧名+新标撕裂读。
+    const joinedRows = await executor
+      .selectFrom((eb) =>
+        eb
+          .selectFrom(AppTemplateTableName)
+          .select(APP_TEMPLATE_FULL_COLUMNS)
+          .where('template_id_hash', '=', templateIdHash)
+          .where(sqlOceanBaseBinaryEquals('template_id', input.templateId))
+          .limit(1)
+          .as('p')
+      )
+      .leftJoin(AppTemplateTagTableName, `${AppTemplateTagTableName}.template_row_id`, 'p._id')
+      .select([...APP_TEMPLATE_DERIVED_COLUMNS, `${AppTemplateTagTableName}.tag`])
+      .orderBy('p._id', 'asc')
+      .orderBy(`${AppTemplateTagTableName}.tag_order`, 'asc')
+      .execute();
 
-    if (row === undefined) {
+    const first = this.foldJoinedRows(joinedRows)[0];
+    if (first === undefined) {
       return null;
     }
 
-    const tagsByRowId = Boolean(row.has_tags)
-      ? await this.loadTagsMap({ executor, rowIds: [row._id] })
-      : new Map<string, string[]>();
-
-    return this.parseNullable(this.mapRow(row, tagsByRowId));
+    return this.parseNullable(this.mapRow(first.parent, first.tags));
   }
 
   async findMetaByTemplateId(
@@ -365,8 +392,8 @@ export class OceanBaseAppTemplateRepository
     const row = await executor
       .selectFrom(AppTemplateTableName)
       .select(['_id', 'template_id', 'name', 'avatar'])
-      .where('template_id', '=', input.templateId)
-      .where(exactBinaryEquals('template_id', input.templateId))
+      .where('template_id_hash', '=', hashStr(input.templateId))
+      .where(sqlOceanBaseBinaryEquals('template_id', input.templateId))
       .limit(1)
       .executeTakeFirst();
 
@@ -377,282 +404,274 @@ export class OceanBaseAppTemplateRepository
   }
 
   async create(input: CreateAppTemplateInput): Promise<AppTemplateRecord> {
-    const _executor = this.db(input.tx);
-    const { tx, ...payload } = input;
+    const writeTx = this.prepareWriteTx(input.tx);
+    const { tx: _tx, ...payload } = input;
     const parsed = CreateAppTemplateWriteSchema.parse(payload);
     const id = createEntityId();
     const order = parsed.order ?? DEFAULT_APP_TEMPLATE_ORDER;
     const promoteTags = parsed.promoteTags ?? [];
     const hideTags = parsed.hideTags ?? [];
     const hasTags = parsed.tags !== undefined ? 1 : 0;
+    // 与 Mongoose Schema 默认 minimize: true 创建语义对齐，仅在 create 路径剔除空纯对象（全空时落库 NULL、读出 undefined）
+    const normalizedWorkflow = minimizeOceanBasePlainObjectForCreate(parsed.workflow);
 
-    return this.runWithTx({
-      tx,
-      fn: async (executor, activeTx) => {
-        await this.withUniqueConflict(
-          () =>
-            executor
-              .insertInto(AppTemplateTableName)
-              .values({
-                _id: id,
-                template_id: parsed.templateId,
-                name: parsed.name,
-                intro: parsed.intro ?? null,
-                avatar: parsed.avatar ?? null,
-                author: parsed.author ?? null,
-                has_tags: hasTags,
-                type: parsed.type,
-                is_active: parsed.isActive !== undefined ? (parsed.isActive ? 1 : 0) : null,
-                is_promoted: parsed.isPromoted !== undefined ? (parsed.isPromoted ? 1 : 0) : null,
-                promote_tags: JSON.stringify(promoteTags),
-                hide_tags: JSON.stringify(hideTags),
-                recommend_text: parsed.recommendText ?? null,
-                experience_url: parsed.experienceUrl ?? null,
-                user_guide:
-                  parsed.userGuide !== undefined ? JSON.stringify(parsed.userGuide) : null,
-                is_quick_template:
-                  parsed.isQuickTemplate !== undefined ? (parsed.isQuickTemplate ? 1 : 0) : null,
-                sort_order: order,
-                workflow: JSON.stringify(parsed.workflow)
-              })
-              .execute(),
-          { table: AppTemplateTableName }
-        );
+    return writeTx.run(async (executor, activeTx) => {
+      await this.withUniqueConflict(
+        () =>
+          executor
+            .insertInto(AppTemplateTableName)
+            .values({
+              _id: id,
+              template_id: parsed.templateId,
+              name: parsed.name,
+              intro: parsed.intro ?? null,
+              avatar: parsed.avatar ?? null,
+              author: parsed.author ?? null,
+              has_tags: hasTags,
+              type: parsed.type,
+              is_active: parsed.isActive !== undefined ? (parsed.isActive ? 1 : 0) : null,
+              is_promoted: parsed.isPromoted !== undefined ? (parsed.isPromoted ? 1 : 0) : null,
+              promote_tags: JSON.stringify(promoteTags),
+              hide_tags: JSON.stringify(hideTags),
+              recommend_text: parsed.recommendText ?? null,
+              experience_url: parsed.experienceUrl ?? null,
+              user_guide: parsed.userGuide !== undefined ? JSON.stringify(parsed.userGuide) : null,
+              is_quick_template:
+                parsed.isQuickTemplate !== undefined ? (parsed.isQuickTemplate ? 1 : 0) : null,
+              sort_order: order,
+              workflow: normalizedWorkflow !== undefined ? JSON.stringify(normalizedWorkflow) : null
+            })
+            .execute(),
+        { table: AppTemplateTableName }
+      );
 
-        if (parsed.tags !== undefined && parsed.tags.length > 0) {
-          await this.insertChunked({
-            table: AppTemplateTagTableName,
-            rows: parsed.tags.map((tag, index) => ({
-              template_row_id: id,
-              tag_order: index,
-              tag
-            })),
-            tx: activeTx
-          });
-        }
-
-        return this.parseRow({
-          _id: id,
-          templateId: parsed.templateId,
-          name: parsed.name,
-          intro: parsed.intro,
-          avatar: parsed.avatar,
-          tags: parsed.tags,
-          type: parsed.type,
-          author: parsed.author,
-          isActive: parsed.isActive,
-          isPromoted: parsed.isPromoted,
-          promoteTags,
-          hideTags,
-          recommendText: parsed.recommendText,
-          experienceUrl: parsed.experienceUrl,
-          userGuide: parsed.userGuide,
-          isQuickTemplate: parsed.isQuickTemplate,
-          order,
-          workflow: parsed.workflow
+      if (parsed.tags !== undefined && parsed.tags.length > 0) {
+        await this.insertChunked({
+          table: AppTemplateTagTableName,
+          rows: parsed.tags.map((tag, index) => ({
+            template_row_id: id,
+            tag_order: index,
+            tag
+          })),
+          tx: activeTx
         });
       }
+
+      return this.parseRow({
+        _id: id,
+        templateId: parsed.templateId,
+        name: parsed.name,
+        intro: parsed.intro,
+        avatar: parsed.avatar,
+        tags: parsed.tags,
+        type: parsed.type,
+        author: parsed.author,
+        isActive: parsed.isActive,
+        isPromoted: parsed.isPromoted,
+        promoteTags,
+        hideTags,
+        recommendText: parsed.recommendText,
+        experienceUrl: parsed.experienceUrl,
+        userGuide: parsed.userGuide,
+        isQuickTemplate: parsed.isQuickTemplate,
+        order,
+        workflow: normalizedWorkflow
+      });
     });
   }
 
   async upsertByTemplateId(input: UpsertAppTemplateInput): Promise<AppTemplateMetaRecord | null> {
-    const _executor = this.db(input.tx);
-    const { tx, ...payload } = input;
+    const writeTx = this.prepareWriteTx(input.tx);
+    const { tx: _tx, ...payload } = input;
     const parsed = UpsertAppTemplateWriteSchema.parse(payload);
     const { columns: unsetColumns, unsetTags } = buildUnsetColumnPatch(parsed.unsetFields);
     const hasUnset = (field: AppTemplateUnsettableField) =>
       parsed.unsetFields?.includes(field) ?? false;
 
-    return this.runWithTx({
-      tx,
-      fn: async (executor, activeTx) => {
-        const lockedRows = await this.selectForUpdate({
-          tx: activeTx,
-          skipLocked: false,
-          buildQuery: (db) =>
-            db
-              .selectFrom(AppTemplateTableName)
-              .select(['_id', 'template_id', 'name', 'avatar'])
-              .where('template_id', '=', parsed.templateId)
-              .where(exactBinaryEquals('template_id', parsed.templateId))
-              .orderBy('_id', 'asc')
-              .limit(1)
-        });
-        const existing = lockedRows[0];
+    return writeTx.run(async (executor, activeTx) => {
+      const lockedRows = await this.selectForUpdate({
+        tx: activeTx,
+        skipLocked: false,
+        buildQuery: (db) =>
+          db
+            .selectFrom(AppTemplateTableName)
+            .select(['_id', 'template_id', 'name', 'avatar'])
+            .where('template_id_hash', '=', hashStr(parsed.templateId))
+            .where(sqlOceanBaseBinaryEquals('template_id', parsed.templateId))
+            .orderBy('_id', 'asc')
+            .limit(1)
+      });
+      const existing = lockedRows[0];
 
-        if (existing !== undefined) {
-          const updateSet: Record<string, unknown> = { ...unsetColumns };
-          if (!hasUnset('name') && parsed.name !== undefined) updateSet.name = parsed.name;
-          if (!hasUnset('intro') && parsed.intro !== undefined) updateSet.intro = parsed.intro;
-          if (!hasUnset('avatar') && parsed.avatar !== undefined) updateSet.avatar = parsed.avatar;
-          if (!hasUnset('author') && parsed.author !== undefined) updateSet.author = parsed.author;
-          if (!hasUnset('type') && parsed.type !== undefined) updateSet.type = parsed.type;
-          if (parsed.isActive !== undefined) updateSet.is_active = parsed.isActive ? 1 : 0;
-          if (parsed.isPromoted !== undefined) updateSet.is_promoted = parsed.isPromoted ? 1 : 0;
-          if (parsed.promoteTags !== undefined) {
-            updateSet.promote_tags = JSON.stringify(parsed.promoteTags);
+      if (existing !== undefined) {
+        const updateSet: Record<string, unknown> = { ...unsetColumns };
+        if (!hasUnset('name') && parsed.name !== undefined) updateSet.name = parsed.name;
+        if (!hasUnset('intro') && parsed.intro !== undefined) updateSet.intro = parsed.intro;
+        if (!hasUnset('avatar') && parsed.avatar !== undefined) updateSet.avatar = parsed.avatar;
+        if (!hasUnset('author') && parsed.author !== undefined) updateSet.author = parsed.author;
+        if (!hasUnset('type') && parsed.type !== undefined) updateSet.type = parsed.type;
+        if (parsed.isActive !== undefined) updateSet.is_active = parsed.isActive ? 1 : 0;
+        if (parsed.isPromoted !== undefined) updateSet.is_promoted = parsed.isPromoted ? 1 : 0;
+        if (parsed.promoteTags !== undefined) {
+          updateSet.promote_tags = JSON.stringify(parsed.promoteTags);
+        }
+        if (parsed.hideTags !== undefined) {
+          updateSet.hide_tags = JSON.stringify(parsed.hideTags);
+        }
+        if (parsed.recommendText !== undefined) updateSet.recommend_text = parsed.recommendText;
+        if (parsed.experienceUrl !== undefined) updateSet.experience_url = parsed.experienceUrl;
+        if (!hasUnset('userGuide')) {
+          if (parsed.userGuide === null) {
+            updateSet.user_guide = null;
+          } else if (parsed.userGuide !== undefined) {
+            updateSet.user_guide = JSON.stringify(parsed.userGuide);
           }
-          if (parsed.hideTags !== undefined) {
-            updateSet.hide_tags = JSON.stringify(parsed.hideTags);
-          }
-          if (parsed.recommendText !== undefined) updateSet.recommend_text = parsed.recommendText;
-          if (parsed.experienceUrl !== undefined) updateSet.experience_url = parsed.experienceUrl;
-          if (!hasUnset('userGuide')) {
-            if (parsed.userGuide === null) {
-              updateSet.user_guide = null;
-            } else if (parsed.userGuide !== undefined) {
-              updateSet.user_guide = JSON.stringify(parsed.userGuide);
-            }
-          }
-          if (parsed.isQuickTemplate !== undefined) {
-            updateSet.is_quick_template = parsed.isQuickTemplate ? 1 : 0;
-          }
-          if (parsed.order !== undefined) updateSet.sort_order = parsed.order;
-          if (!hasUnset('workflow') && parsed.workflow !== undefined) {
-            updateSet.workflow = JSON.stringify(parsed.workflow);
-          }
-
-          const shouldUpdateTags = !unsetTags && parsed.tags !== undefined;
-          if (shouldUpdateTags) {
-            updateSet.has_tags = 1;
-          }
-
-          if (Object.keys(updateSet).length > 0) {
-            await executor
-              .updateTable(AppTemplateTableName)
-              .set(updateSet)
-              .where('_id', '=', existing._id)
-              .executeTakeFirst();
-          }
-
-          if (unsetTags) {
-            await this.replaceChildTags({ templateRowId: existing._id, tx: activeTx });
-          } else if (shouldUpdateTags) {
-            await this.replaceChildTags({
-              templateRowId: existing._id,
-              tags: parsed.tags,
-              tx: activeTx
-            });
-          }
-
-          return this.parseRow(this.mapMetaRow(existing), AppTemplateMetaReadSchema);
+        }
+        if (parsed.isQuickTemplate !== undefined) {
+          updateSet.is_quick_template = parsed.isQuickTemplate ? 1 : 0;
+        }
+        if (parsed.order !== undefined) updateSet.sort_order = parsed.order;
+        if (!hasUnset('workflow') && parsed.workflow !== undefined) {
+          updateSet.workflow = JSON.stringify(parsed.workflow);
         }
 
-        const newId = createEntityId();
-        const shouldInsertTags = !unsetTags && parsed.tags !== undefined;
-        // 与 Mongoose Schema 默认值保持一致：首次插入默认 promoteTags=[]、hideTags=[]、order=-1。
-        await this.withUniqueConflict(
-          () =>
-            executor
-              .insertInto(AppTemplateTableName)
-              .values({
-                _id: newId,
-                template_id: parsed.templateId,
-                name: !hasUnset('name') ? (parsed.name ?? null) : null,
-                intro: !hasUnset('intro') ? (parsed.intro ?? null) : null,
-                avatar: !hasUnset('avatar') ? (parsed.avatar ?? null) : null,
-                author: !hasUnset('author') ? (parsed.author ?? null) : null,
-                has_tags: shouldInsertTags ? 1 : 0,
-                type: !hasUnset('type') ? (parsed.type ?? null) : null,
-                is_active: parsed.isActive !== undefined ? (parsed.isActive ? 1 : 0) : null,
-                is_promoted: parsed.isPromoted !== undefined ? (parsed.isPromoted ? 1 : 0) : null,
-                promote_tags: JSON.stringify(parsed.promoteTags ?? []),
-                hide_tags: JSON.stringify(parsed.hideTags ?? []),
-                recommend_text: parsed.recommendText ?? null,
-                experience_url: parsed.experienceUrl ?? null,
-                user_guide:
-                  !hasUnset('userGuide') &&
-                  parsed.userGuide !== undefined &&
-                  parsed.userGuide !== null
-                    ? JSON.stringify(parsed.userGuide)
-                    : null,
-                is_quick_template:
-                  parsed.isQuickTemplate !== undefined ? (parsed.isQuickTemplate ? 1 : 0) : null,
-                sort_order: parsed.order ?? DEFAULT_APP_TEMPLATE_ORDER,
-                workflow:
-                  !hasUnset('workflow') && parsed.workflow !== undefined
-                    ? JSON.stringify(parsed.workflow)
-                    : null
-              })
-              .execute(),
-          { table: AppTemplateTableName }
-        );
+        const shouldUpdateTags = !unsetTags && parsed.tags !== undefined;
+        if (shouldUpdateTags) {
+          updateSet.has_tags = 1;
+        }
 
-        if (shouldInsertTags && parsed.tags !== undefined && parsed.tags.length > 0) {
-          await this.insertChunked({
-            table: AppTemplateTagTableName,
-            rows: parsed.tags.map((tag, index) => ({
-              template_row_id: newId,
-              tag_order: index,
-              tag
-            })),
+        if (Object.keys(updateSet).length > 0) {
+          await executor
+            .updateTable(AppTemplateTableName)
+            .set(updateSet)
+            .where('_id', '=', existing._id)
+            .executeTakeFirst();
+        }
+
+        if (unsetTags) {
+          await this.replaceChildTags({ templateRowId: existing._id, tx: activeTx });
+        } else if (shouldUpdateTags) {
+          await this.replaceChildTags({
+            templateRowId: existing._id,
+            tags: parsed.tags,
             tx: activeTx
           });
         }
 
-        return null;
+        return this.parseRow(this.mapMetaRow(existing), AppTemplateMetaReadSchema);
       }
+
+      const newId = createEntityId();
+      const shouldInsertTags = !unsetTags && parsed.tags !== undefined;
+      // 与 Mongoose Schema 默认值保持一致：首次插入默认 promoteTags=[]、hideTags=[]、order=-1。
+      await this.withUniqueConflict(
+        () =>
+          executor
+            .insertInto(AppTemplateTableName)
+            .values({
+              _id: newId,
+              template_id: parsed.templateId,
+              name: !hasUnset('name') ? (parsed.name ?? null) : null,
+              intro: !hasUnset('intro') ? (parsed.intro ?? null) : null,
+              avatar: !hasUnset('avatar') ? (parsed.avatar ?? null) : null,
+              author: !hasUnset('author') ? (parsed.author ?? null) : null,
+              has_tags: shouldInsertTags ? 1 : 0,
+              type: !hasUnset('type') ? (parsed.type ?? null) : null,
+              is_active: parsed.isActive !== undefined ? (parsed.isActive ? 1 : 0) : null,
+              is_promoted: parsed.isPromoted !== undefined ? (parsed.isPromoted ? 1 : 0) : null,
+              promote_tags: JSON.stringify(parsed.promoteTags ?? []),
+              hide_tags: JSON.stringify(parsed.hideTags ?? []),
+              recommend_text: parsed.recommendText ?? null,
+              experience_url: parsed.experienceUrl ?? null,
+              user_guide:
+                !hasUnset('userGuide') &&
+                parsed.userGuide !== undefined &&
+                parsed.userGuide !== null
+                  ? JSON.stringify(parsed.userGuide)
+                  : null,
+              is_quick_template:
+                parsed.isQuickTemplate !== undefined ? (parsed.isQuickTemplate ? 1 : 0) : null,
+              sort_order: parsed.order ?? DEFAULT_APP_TEMPLATE_ORDER,
+              workflow:
+                !hasUnset('workflow') && parsed.workflow !== undefined
+                  ? JSON.stringify(parsed.workflow)
+                  : null
+            })
+            .execute(),
+        { table: AppTemplateTableName }
+      );
+
+      if (shouldInsertTags && parsed.tags !== undefined && parsed.tags.length > 0) {
+        await this.insertChunked({
+          table: AppTemplateTagTableName,
+          rows: parsed.tags.map((tag, index) => ({
+            template_row_id: newId,
+            tag_order: index,
+            tag
+          })),
+          tx: activeTx
+        });
+      }
+
+      return null;
     });
   }
 
   async updateOrders(input: UpdateAppTemplateOrdersInput): Promise<void> {
-    const _executor = this.db(input.tx);
-    const { tx, ...payload } = input;
+    const writeTx = this.prepareWriteTx(input.tx);
+    const { tx: _tx, ...payload } = input;
     const parsed = UpdateAppTemplateOrdersWriteSchema.parse(payload);
     if (parsed.items.length === 0) {
       return;
     }
 
-    await this.runWithTx({
-      tx,
-      fn: async (executor, activeTx) => {
-        for (const chunk of this.chunkBatch(parsed.items)) {
-          for (const item of chunk) {
-            const { columns: unsetColumns, unsetTags } = buildUnsetColumnPatch(item.unsetFields);
-            // template_id 对齐 Mongo 普通非唯一索引，不能依赖 ON DUPLICATE KEY UPDATE。
-            const lockedRows = await this.selectForUpdate({
-              tx: activeTx,
-              skipLocked: false,
-              buildQuery: (db) =>
-                db
-                  .selectFrom(AppTemplateTableName)
-                  .select('_id')
-                  .where('template_id', '=', item.templateId)
-                  .where(exactBinaryEquals('template_id', item.templateId))
-                  .orderBy('_id', 'asc')
-                  .limit(1)
-            });
-            const existing = lockedRows[0];
+    await writeTx.run(async (executor, activeTx) => {
+      for (const chunk of this.chunkBatch(parsed.items)) {
+        for (const item of chunk) {
+          const { columns: unsetColumns, unsetTags } = buildUnsetColumnPatch(item.unsetFields);
+          // template_id 对齐 Mongo 普通非唯一索引，不能依赖 ON DUPLICATE KEY UPDATE。
+          const lockedRows = await this.selectForUpdate({
+            tx: activeTx,
+            skipLocked: false,
+            buildQuery: (db) =>
+              db
+                .selectFrom(AppTemplateTableName)
+                .select('_id')
+                .where('template_id_hash', '=', hashStr(item.templateId))
+                .where(sqlOceanBaseBinaryEquals('template_id', item.templateId))
+                .orderBy('_id', 'asc')
+                .limit(1)
+          });
+          const existing = lockedRows[0];
 
-            if (existing !== undefined) {
-              await executor
-                .updateTable(AppTemplateTableName)
-                .set({
-                  sort_order: item.order,
-                  ...unsetColumns
-                })
-                .where('_id', '=', existing._id)
-                .executeTakeFirst();
-              if (unsetTags) {
-                await this.replaceChildTags({ templateRowId: existing._id, tx: activeTx });
-              }
-            } else {
-              await this.withUniqueConflict(
-                () =>
-                  executor
-                    .insertInto(AppTemplateTableName)
-                    .values({
-                      _id: createEntityId(),
-                      template_id: item.templateId,
-                      has_tags: 0,
-                      promote_tags: EMPTY_JSON_ARRAY,
-                      hide_tags: EMPTY_JSON_ARRAY,
-                      sort_order: item.order
-                    })
-                    .execute(),
-                { table: AppTemplateTableName }
-              );
+          if (existing !== undefined) {
+            await executor
+              .updateTable(AppTemplateTableName)
+              .set({
+                sort_order: item.order,
+                ...unsetColumns
+              })
+              .where('_id', '=', existing._id)
+              .executeTakeFirst();
+            if (unsetTags) {
+              await this.replaceChildTags({ templateRowId: existing._id, tx: activeTx });
             }
+          } else {
+            await this.withUniqueConflict(
+              () =>
+                executor
+                  .insertInto(AppTemplateTableName)
+                  .values({
+                    _id: createEntityId(),
+                    template_id: item.templateId,
+                    has_tags: 0,
+                    promote_tags: EMPTY_JSON_ARRAY,
+                    hide_tags: EMPTY_JSON_ARRAY,
+                    sort_order: item.order
+                  })
+                  .execute(),
+              { table: AppTemplateTableName }
+            );
           }
         }
       }
@@ -660,64 +679,61 @@ export class OceanBaseAppTemplateRepository
   }
 
   async updateQuickTemplateFlags(input: UpdateQuickAppTemplatesInput): Promise<void> {
-    const _executor = this.db(input.tx);
-    const { tx, ...payload } = input;
+    const writeTx = this.prepareWriteTx(input.tx);
+    const { tx: _tx, ...payload } = input;
     const parsed = UpdateQuickAppTemplatesWriteSchema.parse(payload);
     if (parsed.updates.length === 0) {
       return;
     }
 
-    await this.runWithTx({
-      tx,
-      fn: async (executor, activeTx) => {
-        for (const chunk of this.chunkBatch(parsed.updates)) {
-          for (const item of chunk) {
-            const { columns: unsetColumns, unsetTags } = buildUnsetColumnPatch(item.unsetFields);
-            const isQuickFlag = item.isQuickTemplate ? 1 : 0;
-            const lockedRows = await this.selectForUpdate({
-              tx: activeTx,
-              skipLocked: false,
-              buildQuery: (db) =>
-                db
-                  .selectFrom(AppTemplateTableName)
-                  .select('_id')
-                  .where('template_id', '=', item.templateId)
-                  .where(exactBinaryEquals('template_id', item.templateId))
-                  .orderBy('_id', 'asc')
-                  .limit(1)
-            });
-            const existing = lockedRows[0];
+    await writeTx.run(async (executor, activeTx) => {
+      for (const chunk of this.chunkBatch(parsed.updates)) {
+        for (const item of chunk) {
+          const { columns: unsetColumns, unsetTags } = buildUnsetColumnPatch(item.unsetFields);
+          const isQuickFlag = item.isQuickTemplate ? 1 : 0;
+          const lockedRows = await this.selectForUpdate({
+            tx: activeTx,
+            skipLocked: false,
+            buildQuery: (db) =>
+              db
+                .selectFrom(AppTemplateTableName)
+                .select('_id')
+                .where('template_id_hash', '=', hashStr(item.templateId))
+                .where(sqlOceanBaseBinaryEquals('template_id', item.templateId))
+                .orderBy('_id', 'asc')
+                .limit(1)
+          });
+          const existing = lockedRows[0];
 
-            if (existing !== undefined) {
-              await executor
-                .updateTable(AppTemplateTableName)
-                .set({
-                  is_quick_template: isQuickFlag,
-                  ...unsetColumns
-                })
-                .where('_id', '=', existing._id)
-                .executeTakeFirst();
-              if (unsetTags) {
-                await this.replaceChildTags({ templateRowId: existing._id, tx: activeTx });
-              }
-            } else if (item.upsert) {
-              await this.withUniqueConflict(
-                () =>
-                  executor
-                    .insertInto(AppTemplateTableName)
-                    .values({
-                      _id: createEntityId(),
-                      template_id: item.templateId,
-                      has_tags: 0,
-                      promote_tags: EMPTY_JSON_ARRAY,
-                      hide_tags: EMPTY_JSON_ARRAY,
-                      sort_order: DEFAULT_APP_TEMPLATE_ORDER,
-                      is_quick_template: isQuickFlag
-                    })
-                    .execute(),
-                { table: AppTemplateTableName }
-              );
+          if (existing !== undefined) {
+            await executor
+              .updateTable(AppTemplateTableName)
+              .set({
+                is_quick_template: isQuickFlag,
+                ...unsetColumns
+              })
+              .where('_id', '=', existing._id)
+              .executeTakeFirst();
+            if (unsetTags) {
+              await this.replaceChildTags({ templateRowId: existing._id, tx: activeTx });
             }
+          } else if (item.upsert) {
+            await this.withUniqueConflict(
+              () =>
+                executor
+                  .insertInto(AppTemplateTableName)
+                  .values({
+                    _id: createEntityId(),
+                    template_id: item.templateId,
+                    has_tags: 0,
+                    promote_tags: EMPTY_JSON_ARRAY,
+                    hide_tags: EMPTY_JSON_ARRAY,
+                    sort_order: DEFAULT_APP_TEMPLATE_ORDER,
+                    is_quick_template: isQuickFlag
+                  })
+                  .execute(),
+              { table: AppTemplateTableName }
+            );
           }
         }
       }
@@ -727,120 +743,116 @@ export class OceanBaseAppTemplateRepository
   async deleteByTemplateId(
     input: Parameters<AppTemplateRepository['deleteByTemplateId']>[0]
   ): Promise<AppTemplateMetaRecord | null> {
-    const _executor = this.db(input.tx);
-    return this.runWithTx({
-      tx: input.tx,
-      fn: async (executor, activeTx) => {
-        const lockedRows = await this.selectForUpdate({
+    const writeTx = this.prepareWriteTx(input.tx);
+    return writeTx.run(async (executor, activeTx) => {
+      const lockedRows = await this.selectForUpdate({
+        tx: activeTx,
+        skipLocked: false,
+        buildQuery: (db) =>
+          db
+            .selectFrom(AppTemplateTableName)
+            .select(['_id', 'template_id', 'name', 'avatar'])
+            .where('template_id_hash', '=', hashStr(input.templateId))
+            .where(sqlOceanBaseBinaryEquals('template_id', input.templateId))
+            .orderBy('_id', 'asc')
+            .limit(1)
+      });
+      const existing = lockedRows[0];
+      if (existing === undefined) {
+        return null;
+      }
+
+      await executor
+        .deleteFrom(AppTemplateTagTableName)
+        .where('template_row_id', '=', existing._id)
+        .execute();
+      await executor.deleteFrom(AppTemplateTableName).where('_id', '=', existing._id).execute();
+
+      return this.parseRow(this.mapMetaRow(existing), AppTemplateMetaReadSchema);
+    });
+  }
+
+  async deleteByTag(input: Parameters<AppTemplateRepository['deleteByTag']>[0]): Promise<number> {
+    const writeTx = this.prepareWriteTx(input.tx);
+    return writeTx.run(async (executor, activeTx) => {
+      let totalDeleted = 0;
+      let lastCandidateRowId: string | undefined;
+
+      const tagHash = hashStr(input.tag);
+
+      while (true) {
+        let candidateQuery = executor
+          .selectFrom(AppTemplateTagTableName)
+          .select('template_row_id')
+          .distinct()
+          .where('tag_hash', '=', tagHash)
+          .where(sqlOceanBaseBinaryEquals('tag', input.tag))
+          .orderBy('template_row_id', 'asc')
+          .limit(APP_TEMPLATE_TAG_DELETE_BATCH_SIZE);
+
+        if (lastCandidateRowId !== undefined) {
+          candidateQuery = candidateQuery.where('template_row_id', '>', lastCandidateRowId);
+        }
+
+        const tagRows = await candidateQuery.execute();
+        if (tagRows.length === 0) {
+          break;
+        }
+
+        const candidateRowIds = tagRows.map((row) => row.template_row_id);
+        lastCandidateRowId = candidateRowIds[candidateRowIds.length - 1];
+
+        // 与编辑/删除路径保持一致锁序：先锁主表行，再在锁内复核子表仍命中目标标签，避免并发移出分类的模板被误删。
+        const lockedParents = await this.selectForUpdate({
           tx: activeTx,
           skipLocked: false,
           buildQuery: (db) =>
             db
               .selectFrom(AppTemplateTableName)
-              .select(['_id', 'template_id', 'name', 'avatar'])
-              .where('template_id', '=', input.templateId)
-              .where(exactBinaryEquals('template_id', input.templateId))
+              .select(['_id', 'has_tags'])
+              .where('_id', 'in', candidateRowIds)
               .orderBy('_id', 'asc')
-              .limit(1)
         });
-        const existing = lockedRows[0];
-        if (existing === undefined) {
-          return null;
-        }
+        const lockedParentIds = lockedParents
+          .filter((row) => Boolean(row.has_tags))
+          .map((row) => row._id);
 
-        await executor
-          .deleteFrom(AppTemplateTagTableName)
-          .where('template_row_id', '=', existing._id)
-          .execute();
-        await executor.deleteFrom(AppTemplateTableName).where('_id', '=', existing._id).execute();
-
-        return this.parseRow(this.mapMetaRow(existing), AppTemplateMetaReadSchema);
-      }
-    });
-  }
-
-  async deleteByTag(input: Parameters<AppTemplateRepository['deleteByTag']>[0]): Promise<number> {
-    const _executor = this.db(input.tx);
-    return this.runWithTx({
-      tx: input.tx,
-      fn: async (executor, activeTx) => {
-        let totalDeleted = 0;
-        let lastCandidateRowId: string | undefined;
-
-        while (true) {
-          let candidateQuery = executor
-            .selectFrom(AppTemplateTagTableName)
-            .select('template_row_id')
-            .distinct()
-            .where('tag', '=', input.tag)
-            .where(exactBinaryEquals('tag', input.tag))
-            .orderBy('template_row_id', 'asc')
-            .limit(APP_TEMPLATE_TAG_DELETE_BATCH_SIZE);
-
-          if (lastCandidateRowId !== undefined) {
-            candidateQuery = candidateQuery.where('template_row_id', '>', lastCandidateRowId);
-          }
-
-          const tagRows = await candidateQuery.execute();
-          if (tagRows.length === 0) {
-            break;
-          }
-
-          const candidateRowIds = tagRows.map((row) => row.template_row_id);
-          lastCandidateRowId = candidateRowIds[candidateRowIds.length - 1];
-
-          // 与编辑/删除路径保持一致锁序：先锁主表行，再在锁内复核子表仍命中目标标签，避免并发移出分类的模板被误删。
-          const lockedParents = await this.selectForUpdate({
+        if (lockedParentIds.length > 0) {
+          const verifiedTagRows = await this.selectForUpdate({
             tx: activeTx,
             skipLocked: false,
             buildQuery: (db) =>
               db
-                .selectFrom(AppTemplateTableName)
-                .select(['_id', 'has_tags'])
-                .where('_id', 'in', candidateRowIds)
-                .orderBy('_id', 'asc')
+                .selectFrom(AppTemplateTagTableName)
+                .select('template_row_id')
+                .distinct()
+                .where('template_row_id', 'in', lockedParentIds)
+                .where('tag_hash', '=', tagHash)
+                .where(sqlOceanBaseBinaryEquals('tag', input.tag))
           });
-          const lockedParentIds = lockedParents
-            .filter((row) => Boolean(row.has_tags))
-            .map((row) => row._id);
+          const verifiedIds = verifiedTagRows.map((row) => row.template_row_id);
 
-          if (lockedParentIds.length > 0) {
-            const verifiedTagRows = await this.selectForUpdate({
-              tx: activeTx,
-              skipLocked: false,
-              buildQuery: (db) =>
-                db
-                  .selectFrom(AppTemplateTagTableName)
-                  .select('template_row_id')
-                  .distinct()
-                  .where('template_row_id', 'in', lockedParentIds)
-                  .where('tag', '=', input.tag)
-                  .where(exactBinaryEquals('tag', input.tag))
-            });
-            const verifiedIds = verifiedTagRows.map((row) => row.template_row_id);
+          if (verifiedIds.length > 0) {
+            await executor
+              .deleteFrom(AppTemplateTagTableName)
+              .where('template_row_id', 'in', verifiedIds)
+              .execute();
 
-            if (verifiedIds.length > 0) {
-              await executor
-                .deleteFrom(AppTemplateTagTableName)
-                .where('template_row_id', 'in', verifiedIds)
-                .execute();
+            const deleteRes = await executor
+              .deleteFrom(AppTemplateTableName)
+              .where('_id', 'in', verifiedIds)
+              .executeTakeFirst();
 
-              const deleteRes = await executor
-                .deleteFrom(AppTemplateTableName)
-                .where('_id', 'in', verifiedIds)
-                .executeTakeFirst();
-
-              totalDeleted += Number(deleteRes.numDeletedRows ?? 0n);
-            }
-          }
-
-          if (tagRows.length < APP_TEMPLATE_TAG_DELETE_BATCH_SIZE) {
-            break;
+            totalDeleted += Number(deleteRes.numDeletedRows ?? 0n);
           }
         }
 
-        return totalDeleted;
+        if (tagRows.length < APP_TEMPLATE_TAG_DELETE_BATCH_SIZE) {
+          break;
+        }
       }
+
+      return totalDeleted;
     });
   }
 }

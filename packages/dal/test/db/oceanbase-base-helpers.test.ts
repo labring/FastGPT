@@ -14,9 +14,11 @@ import {
   DEFAULT_OCEANBASE_MAX_BIND_PARAMS,
   escapeOceanBaseLikePattern,
   extractOceanBaseDuplicateKeyName,
+  isOceanBasePlainObject,
   isOceanBaseUniqueConflictOnKey,
   MAX_OCEANBASE_BIND_PARAMS,
   MAX_OCEANBASE_INSERT_CHUNK_SIZE,
+  minimizeOceanBasePlainObjectForCreate,
   OCEANBASE_LIKE_ESCAPE_CHAR,
   OceanBaseRepositoryBase,
   parseOceanBaseJsonColumn,
@@ -25,7 +27,9 @@ import {
   sqlBitmaskHasAny,
   sqlBitmaskHasNone,
   sqlBitmaskOr,
-  sqlLikeWithEscape
+  sqlLikeWithEscape,
+  sqlOceanBaseBinaryEquals,
+  sqlOceanBaseBinaryNotEquals
 } from '@fastgpt/dal/db/oceanbase/base';
 import { closeDbRuntime, configureDbRuntime, DbRuntime } from '@fastgpt/dal/db/runtime';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
@@ -917,6 +921,72 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
     } finally {
       externalObTx.dispose('committed');
     }
+  });
+
+  it('validates and compiles OceanBase binary comparison helpers safely', () => {
+    expect(() => sqlOceanBaseBinaryEquals('   ', 'abc')).toThrow(RangeError);
+    expect(() => sqlOceanBaseBinaryEquals('a..b', 'abc')).toThrow(RangeError);
+    expect(() => sqlOceanBaseBinaryNotEquals('.col', 'abc')).toThrow(RangeError);
+
+    const { db } = createMockOceanBaseKysely(() => ({ rows: [] }));
+    const eqSql = db
+      .selectFrom('ob_helper_items')
+      .select('_id')
+      .where(sqlOceanBaseBinaryEquals('code', 'abc '))
+      .compile();
+    expect(eqSql.sql).toContain('CAST(`code` AS BINARY) = CAST(? AS BINARY)');
+    expect(eqSql.parameters).toEqual(['abc ']);
+
+    const neqSql = db
+      .selectFrom('ob_helper_items')
+      .select('_id')
+      .where(sqlOceanBaseBinaryNotEquals('t.code', ''))
+      .compile();
+    expect(neqSql.sql).toContain('CAST(`t`.`code` AS BINARY) != CAST(? AS BINARY)');
+    expect(neqSql.parameters).toEqual(['']);
+  });
+
+  it('minimizes plain objects for create while preserving arrays and built-in non-plain objects', () => {
+    const nullProtoObj = Object.create(null) as Record<string, unknown>;
+    nullProtoObj.kept = 'ok';
+    nullProtoObj.empty = Object.create(null);
+
+    const sampleDate = new Date('2026-12-19T00:00:00.000Z');
+    const sampleRegex = /abc/i;
+    const sampleBuffer = Buffer.from('hi');
+
+    expect(isOceanBasePlainObject({})).toBe(true);
+    expect(isOceanBasePlainObject(nullProtoObj)).toBe(true);
+    expect(isOceanBasePlainObject([])).toBe(false);
+    expect(isOceanBasePlainObject(sampleDate)).toBe(false);
+    expect(isOceanBasePlainObject(sampleRegex)).toBe(false);
+    expect(isOceanBasePlainObject(sampleBuffer)).toBe(false);
+    expect(isOceanBasePlainObject(null)).toBe(false);
+
+    expect(minimizeOceanBasePlainObjectForCreate({})).toBeUndefined();
+    expect(minimizeOceanBasePlainObjectForCreate({ a: {}, b: { c: undefined } })).toBeUndefined();
+    expect(minimizeOceanBasePlainObjectForCreate(sampleDate)).toBeUndefined();
+    expect(
+      minimizeOceanBasePlainObjectForCreate({
+        nodes: [],
+        edges: [],
+        chatConfig: { welcomeText: 'hello', welcomeConfig: {}, fileSelectConfig: {} },
+        dropped: undefined,
+        empty: {},
+        createdAt: sampleDate,
+        pattern: sampleRegex,
+        raw: sampleBuffer,
+        nullProto: nullProtoObj
+      })
+    ).toEqual({
+      nodes: [],
+      edges: [],
+      chatConfig: { welcomeText: 'hello' },
+      createdAt: sampleDate,
+      pattern: sampleRegex,
+      raw: sampleBuffer,
+      nullProto: { kept: 'ok' }
+    });
   });
 });
 

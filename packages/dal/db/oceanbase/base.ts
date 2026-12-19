@@ -205,6 +205,23 @@ export const sqlBitmaskClear = (column: string, mask: number): RawBuilder<number
   return sql<number>`(COALESCE(${sql.ref(validColumn)}, 0) & ~CAST(${validMask} AS UNSIGNED))`;
 };
 
+/**
+ * SQL 字节级精确相等比较（规避 `utf8mb4_bin` 在 PAD SPACE 规则下忽略尾随空格）。
+ * 业务侧仍需配合索引列或哈希列候选等值条件以确保命中索引。
+ */
+export const sqlOceanBaseBinaryEquals = (column: string, value: string): RawBuilder<SqlBool> => {
+  const validColumn = assertOceanBaseIdentifier(column, 'binary comparison');
+  return sql<SqlBool>`CAST(${sql.ref(validColumn)} AS BINARY) = CAST(${value} AS BINARY)`;
+};
+
+/**
+ * SQL 字节级精确不等比较（规避 `utf8mb4_bin` 在 PAD SPACE 规则下忽略尾随空格）。
+ */
+export const sqlOceanBaseBinaryNotEquals = (column: string, value: string): RawBuilder<SqlBool> => {
+  const validColumn = assertOceanBaseIdentifier(column, 'binary comparison');
+  return sql<SqlBool>`CAST(${sql.ref(validColumn)} AS BINARY) != CAST(${value} AS BINARY)`;
+};
+
 const assertValidUpsertUpdateObject = (update: unknown): void => {
   if (typeof update !== 'object' || update === null || Array.isArray(update)) {
     throw new RangeError('upsertRow update payload must be a plain non-empty object');
@@ -312,6 +329,42 @@ export const chunkOceanBaseByParamBudget = <T>({
     batches.push(currentBatch);
   }
   return batches;
+};
+
+/** 严格判断普通对象（仅匹配 `Object.prototype` 或 `null` 原型，排除数组及 `Date`/`RegExp`/`Buffer` 等内建对象）。 */
+export const isOceanBasePlainObject = (value: unknown): value is Record<string, unknown> => {
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+};
+
+/**
+ * 对齐 Mongoose `minimize: true` 创建语义：递归省略 `undefined` 与空纯对象，
+ * 同时完整保留数组及 `Date`/`RegExp`/`Buffer` 等非纯对象叶子值。
+ */
+export const minimizeOceanBasePlainObjectForCreate = (
+  value: unknown
+): Record<string, unknown> | undefined => {
+  if (!isOceanBasePlainObject(value)) {
+    return undefined;
+  }
+  const result: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(value)) {
+    if (entry === undefined) {
+      continue;
+    }
+    if (isOceanBasePlainObject(entry)) {
+      const nested = minimizeOceanBasePlainObjectForCreate(entry);
+      if (nested !== undefined) {
+        result[key] = nested;
+      }
+      continue;
+    }
+    result[key] = entry;
+  }
+  return Object.keys(result).length > 0 ? result : undefined;
 };
 
 /** 解析 OceanBase `JSON` 列返回值（兼容 mysql2 返回字符串或已解析对象的双态）。 */

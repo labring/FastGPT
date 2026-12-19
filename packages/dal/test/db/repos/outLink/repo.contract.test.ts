@@ -1,10 +1,14 @@
-import { CompiledQuery, sql } from 'kysely';
+import { sql } from 'kysely';
 import { mongo, Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import z from 'zod';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
-import { WechatConnectionErrorSchema } from '@fastgpt/global/support/outLink/type';
+import {
+  WechatConnectionErrorSchema,
+  WecomWebSocketAppSchema
+} from '@fastgpt/global/support/outLink/type';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import {
   DbConfigurationError,
@@ -28,6 +32,7 @@ import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transa
 import {
   assertLegacyMongoIndexUpgradeInPlace,
   captureAndExplainMongoQuery,
+  captureOceanBaseExplainPlans,
   createContractBackends,
   createMockOceanBaseKysely,
   createMongoTestHarness,
@@ -723,9 +728,24 @@ describe('OutLinkRepository dual-engine live contract (MongoDB + OceanBase/SeekD
         expect(await repo.deleteById({ id: shareWithNullApp._id, teamId: teamId1 })).toBe(1);
 
         // 限额按字段更新，空补丁和未传字段均保留原值；设置新 expiredTime 验证 ISO Date 往返，无 tx 非法 appId 必须 fail-closed
-        await expect(
-          repo.countByAppAndType({ appId: 'bad-id', type: PublishChannelEnum.share })
-        ).rejects.toThrow();
+        const invalidAppIdErr = await repo
+          .countByAppAndType({ appId: 'bad-id', type: PublishChannelEnum.share })
+          .catch((error: unknown) => error);
+        if (ctx.dialect === 'mongo') {
+          expect(invalidAppIdErr).toBeInstanceOf(Error);
+          expect((invalidAppIdErr as Error).name).toBe('BSONError');
+          expect((invalidAppIdErr as Error).message).toMatch(/24 character hex string/i);
+        } else {
+          expect(invalidAppIdErr).toBeInstanceOf(z.ZodError);
+          const zodErr = invalidAppIdErr as z.ZodError;
+          expect(
+            zodErr.issues.some((issue) =>
+              issue.path.length > 0
+                ? issue.path.includes('appId')
+                : /entityid|24.*hex|invalid/i.test(issue.message)
+            )
+          ).toBe(true);
+        }
 
         const target = { id: shareLink._id, teamId: teamId1 };
         const renewedExpiry = new Date('2029-05-01T12:34:56.789Z');
@@ -2493,19 +2513,13 @@ describe('OutLinkRepository dual-engine live contract (MongoDB + OceanBase/SeekD
             }
           }
         });
-        const expectedCreatedApp = {
+        const expectedApp = {
           keep: 1,
           connectionStatusMeta: { lastReportedAt: reportedAt }
         };
-        const expectedReadApp = {
-          keep: 1,
-          connectionStatusMeta: {
-            lastReportedAt: ctx.dialect === 'mongo' ? reportedAt : reportedAt.toISOString()
-          }
-        };
-        expect(partialApp.app).toEqual(expectedCreatedApp);
+        expect(partialApp.app).toEqual(expectedApp);
         expect((await repo.findByIdInTeam({ id: partialApp._id, teamId }))?.app).toEqual(
-          expectedReadApp
+          expectedApp
         );
 
         // 局部更新省略 app 保留已有配置；显式 null 清空
@@ -2515,7 +2529,7 @@ describe('OutLinkRepository dual-engine live contract (MongoDB + OceanBase/SeekD
           data: { name: 'Partial Renamed' }
         });
         expect((await repo.findByIdInTeam({ id: partialApp._id, teamId }))?.app).toEqual(
-          expectedReadApp
+          expectedApp
         );
         await repo.updateById({
           id: partialApp._id,
@@ -2529,6 +2543,112 @@ describe('OutLinkRepository dual-engine live contract (MongoDB + OceanBase/SeekD
           data: { app: {} }
         });
         expect((await repo.findByIdInTeam({ id: partialApp._id, teamId }))?.app).toEqual({});
+
+        // 合法企微配置 lastReportedAt（Date）在创建、更新、详情与列表回读均保持 Date 并通过 WecomWebSocketAppSchema；显式 ISO 字符串仍保持字符串
+        const wecomReportedAtCreate = new Date('2026-12-19T00:00:00.456Z');
+        const wecomReportedAtUpdate = new Date('2026-12-19T00:00:00.789Z');
+        const wecomAppCreate = {
+          botId: 'wecom-date-bot',
+          secret: 'sec-1',
+          revision: 1,
+          connectionStatus: 'online' as const,
+          connectionStatusMeta: {
+            lastReportedAt: wecomReportedAtCreate,
+            errorCode: 'NETWORK_ERROR' as const
+          }
+        };
+        const wecomCreated = await repo.create({
+          data: {
+            shareId: 'wecom-date-share',
+            teamId,
+            tmbId,
+            appId,
+            type: PublishChannelEnum.wecomWebsocket,
+            name: 'Wecom Date',
+            app: wecomAppCreate
+          }
+        });
+        expect(WecomWebSocketAppSchema.parse(wecomCreated.app)).toEqual(wecomAppCreate);
+        const wecomDetail1 = await repo.findByIdInTeam({ id: wecomCreated._id, teamId });
+        const wecomByShare1 = await repo.findByShareIdAndType({
+          shareId: 'wecom-date-share',
+          type: PublishChannelEnum.wecomWebsocket
+        });
+        const wecomList1 = await repo.listByAppAndType({
+          appId,
+          type: PublishChannelEnum.wecomWebsocket
+        });
+        for (const doc of [
+          wecomDetail1,
+          wecomByShare1,
+          wecomList1.find((d) => d._id === wecomCreated._id)
+        ]) {
+          const parsed = WecomWebSocketAppSchema.parse(doc?.app);
+          expect(parsed.connectionStatusMeta?.lastReportedAt).toBeInstanceOf(Date);
+          expect(parsed.connectionStatusMeta?.lastReportedAt.toISOString()).toBe(
+            wecomReportedAtCreate.toISOString()
+          );
+        }
+
+        const wecomAppUpdate = {
+          ...wecomAppCreate,
+          revision: 2,
+          connectionStatusMeta: { lastReportedAt: wecomReportedAtUpdate }
+        };
+        await repo.updateById({
+          id: wecomCreated._id,
+          teamId,
+          data: { app: wecomAppUpdate }
+        });
+        const wecomDetail2 = await repo.findByIdInTeam({ id: wecomCreated._id, teamId });
+        const wecomList2 = await repo.listByAppAndType({
+          appId,
+          type: PublishChannelEnum.wecomWebsocket
+        });
+        for (const doc of [wecomDetail2, wecomList2.find((d) => d._id === wecomCreated._id)]) {
+          const parsed = WecomWebSocketAppSchema.parse(doc?.app);
+          expect(parsed.connectionStatusMeta?.lastReportedAt).toBeInstanceOf(Date);
+          expect(parsed.connectionStatusMeta?.lastReportedAt.toISOString()).toBe(
+            wecomReportedAtUpdate.toISOString()
+          );
+        }
+
+        // 负例：显式写入 ISO 字符串的 lastReportedAt 必须原样保留为字符串，不被全局隐式转 Date
+        const isoLiteral = '2026-12-19T01:02:03.456Z';
+        const stringDateLink = await repo.create({
+          data: {
+            shareId: 'app-iso-string-literal',
+            teamId,
+            tmbId,
+            appId,
+            type: PublishChannelEnum.share,
+            name: 'String Date',
+            app: { connectionStatusMeta: { lastReportedAt: isoLiteral } }
+          }
+        });
+        expect(stringDateLink.app).toEqual({
+          connectionStatusMeta: { lastReportedAt: isoLiteral }
+        });
+        expect((await repo.findByIdInTeam({ id: stringDateLink._id, teamId }))?.app).toEqual({
+          connectionStatusMeta: { lastReportedAt: isoLiteral }
+        });
+        // 将原 Date 字段覆盖为 ISO 字符串时，也必须清掉侧列避免回读重新变为 Date
+        await repo.updateById({
+          id: wecomCreated._id,
+          teamId,
+          data: {
+            app: {
+              ...wecomAppCreate,
+              revision: 3,
+              connectionStatusMeta: { lastReportedAt: isoLiteral }
+            }
+          }
+        });
+        expect((await repo.findByIdInTeam({ id: wecomCreated._id, teamId }))?.app).toEqual({
+          ...wecomAppCreate,
+          revision: 3,
+          connectionStatusMeta: { lastReportedAt: isoLiteral }
+        });
 
         // 4. 微信全空格 token 与尾随空格 attemptId 精确比较
         const wsTokenLink = await repo.create({
@@ -2601,66 +2721,64 @@ describe('OutLinkRepository dual-engine live contract (MongoDB + OceanBase/SeekD
         await obDb.insertInto(OutLinkTableName).values(noiseRows).execute();
         await sql.raw(`ANALYZE TABLE \`${OutLinkTableName}\``).execute(obDb);
 
-        const executor = obDb.getExecutor();
-        const captureExplain = async (run: () => Promise<unknown>): Promise<string[]> => {
-          const spy = vi.spyOn(executor, 'executeQuery');
-          const captured: CompiledQuery[] = [];
-          try {
-            await run();
-            for (const call of spy.mock.calls) {
-              if (call[0] !== undefined) {
-                captured.push(call[0]);
-              }
-            }
-          } finally {
-            spy.mockRestore();
-          }
-          expect(captured.length).toBeGreaterThan(0);
-          const plans: string[] = [];
-          for (const query of captured) {
-            const explain = await obDb.executeQuery<Record<string, unknown>>(
-              CompiledQuery.raw(`EXPLAIN ${query.sql}`, [...query.parameters])
-            );
-            plans.push(JSON.stringify(explain.rows));
-          }
-          return plans;
-        };
-
-        const [bySharePlan] = await captureExplain(() =>
-          repo.findByShareIdAndType({ shareId: 'noise-share-5', type: PublishChannelEnum.share })
-        );
+        const runtime = getDbRuntime();
+        const [bySharePlan] = await captureOceanBaseExplainPlans({
+          db: obDb,
+          runtime,
+          requireNonEmpty: true,
+          run: () =>
+            repo.findByShareIdAndType({ shareId: 'noise-share-5', type: PublishChannelEnum.share })
+        });
         expect(bySharePlan).toContain('outlinks(fg_outlinks_share_id)');
         expect(bySharePlan).not.toMatch(/TABLE FULL SCAN\s*\|\s*outlinks/);
 
-        const [refsPlan] = await captureExplain(() =>
-          repo.findPublishSourceRefsByShareIds({ shareIds: ['noise-share-5', 'noise-share-6'] })
-        );
+        const [refsPlan] = await captureOceanBaseExplainPlans({
+          db: obDb,
+          runtime,
+          requireNonEmpty: true,
+          run: () =>
+            repo.findPublishSourceRefsByShareIds({ shareIds: ['noise-share-5', 'noise-share-6'] })
+        });
         expect(refsPlan).toContain('outlinks(fg_outlinks_share_id)');
         expect(refsPlan).not.toMatch(/TABLE FULL SCAN\s*\|\s*outlinks/);
 
-        const [incPlan] = await captureExplain(() =>
-          repo.incrementUsagePointsByShareId({ shareId: 'noise-share-5', delta: 1 })
-        );
+        const [incPlan] = await captureOceanBaseExplainPlans({
+          db: obDb,
+          runtime,
+          requireNonEmpty: true,
+          run: () => repo.incrementUsagePointsByShareId({ shareId: 'noise-share-5', delta: 1 })
+        });
         expect(incPlan).toContain('outlinks(fg_outlinks_share_id)');
         expect(incPlan).not.toMatch(/TABLE FULL SCAN\s*\|\s*outlinks/);
 
-        const [appTypePlan] = await captureExplain(() =>
-          repo.listByAppAndType({ appId: targetAppId, type: PublishChannelEnum.share })
-        );
+        const [appTypePlan] = await captureOceanBaseExplainPlans({
+          db: obDb,
+          runtime,
+          requireNonEmpty: true,
+          run: () => repo.listByAppAndType({ appId: targetAppId, type: PublishChannelEnum.share })
+        });
         expect(appTypePlan).toMatch(
           /outlinks\((?:fg_outlinks_app_type|fg_outlinks_team_app_type)(?:,Reverse)?\)/
         );
         expect(appTypePlan).not.toMatch(/TABLE FULL SCAN\s*\|\s*outlinks/);
 
-        const [ownerPlan] = await captureExplain(() =>
-          repo.findOwnerTransferCandidates({ teamId: targetTeamId, tmbId: targetTmbId })
-        );
+        const [ownerPlan] = await captureOceanBaseExplainPlans({
+          db: obDb,
+          runtime,
+          requireNonEmpty: true,
+          run: () => repo.findOwnerTransferCandidates({ teamId: targetTeamId, tmbId: targetTmbId })
+        });
         expect(ownerPlan).toContain('outlinks(fg_outlinks_team_tmb_app)');
         expect(ownerPlan).not.toMatch(/TABLE FULL SCAN\s*\|\s*outlinks/);
 
-        const [wechatScanPlan] = await captureExplain(async () => {
-          for await (const _ of repo.iterateOnlineWechatShareIds()) {
-            break;
+        const [wechatScanPlan] = await captureOceanBaseExplainPlans({
+          db: obDb,
+          runtime,
+          requireNonEmpty: true,
+          run: async () => {
+            for await (const _ of repo.iterateOnlineWechatShareIds()) {
+              break;
+            }
           }
         });
         expect(wechatScanPlan).toContain('outlinks(fg_outlinks_wechat_online)');

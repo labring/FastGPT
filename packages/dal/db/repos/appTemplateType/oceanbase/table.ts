@@ -21,7 +21,7 @@ export type AppTemplateTypeDatabase = {
  */
 export const APP_TEMPLATE_TYPE_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`app_template_types\` (
   \`_id\` VARCHAR(24) NOT NULL,
-  \`type_id\` VARCHAR(128) NOT NULL,
+  \`type_id\` MEDIUMTEXT NOT NULL,
   \`type_id_hash\` CHAR(64) GENERATED ALWAYS AS (SHA2(\`type_id\`, 256)) STORED NOT NULL,
   \`type_name\` MEDIUMTEXT NOT NULL,
   \`type_order\` DOUBLE NULL,

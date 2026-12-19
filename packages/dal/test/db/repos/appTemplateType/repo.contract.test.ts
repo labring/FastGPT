@@ -1,4 +1,4 @@
-import { CompiledQuery, sql } from 'kysely';
+import { sql } from 'kysely';
 import { Schema, Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -11,6 +11,7 @@ import { coreOceanBaseDdls } from '@fastgpt/dal/db/repos/registry';
 import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
+  captureOceanBaseExplainPlans,
   createContractBackends,
   createMockOceanBaseKysely,
   createMongoTestHarness,
@@ -37,6 +38,7 @@ describe('AppTemplateTypeRepository OceanBase DDL & L0 SQL behavior', () => {
     expect(APP_TEMPLATE_TYPE_OCEANBASE_DDL).toContain(
       'CREATE TABLE IF NOT EXISTS `app_template_types`'
     );
+    expect(APP_TEMPLATE_TYPE_OCEANBASE_DDL).toContain('`type_id` MEDIUMTEXT NOT NULL');
     expect(APP_TEMPLATE_TYPE_OCEANBASE_DDL).toContain(
       '`type_id_hash` CHAR(64) GENERATED ALWAYS AS (SHA2(`type_id`, 256)) STORED NOT NULL'
     );
@@ -283,9 +285,11 @@ describe('AppTemplateTypeRepository dual-engine live contract (MongoDB + OceanBa
         expect(await repo.findByTypeId({ typeId: 'rollback-type' })).toBeNull();
       });
 
-      it('distinguishes trailing-space typeId literals and persists unbounded typeName', async () => {
+      it('distinguishes trailing-space typeId literals and persists unbounded typeId and typeName', async () => {
         const longName = '类'.repeat(256);
         const hugeName = 'A'.repeat(70_000);
+        const longTypeId129 = `type-${'x'.repeat(124)}`;
+        const hugeTypeId = `type-${'标'.repeat(25_000)}`;
         const base = await repo.upsert({ typeId: 'cat', typeName: longName, typeOrder: 1 });
         const spaced = await repo.upsert({ typeId: 'cat ', typeName: hugeName, typeOrder: 2 });
 
@@ -300,6 +304,23 @@ describe('AppTemplateTypeRepository dual-engine live contract (MongoDB + OceanBa
         expect(await repo.deleteByTypeId({ typeId: 'cat ' })).toBe(1);
         expect(await repo.findByTypeId({ typeId: 'cat ' })).toBeNull();
         expect((await repo.findByTypeId({ typeId: 'cat' }))?.typeName).toBe(longName);
+
+        // 129 字符与 >64KB UTF-8 typeId 双端无损往返
+        await repo.upsert({ typeId: longTypeId129, typeName: 'Len 129', typeOrder: 3 });
+        expect(await repo.findByTypeId({ typeId: longTypeId129 })).toMatchObject({
+          typeId: longTypeId129,
+          typeName: 'Len 129',
+          typeOrder: 3
+        });
+        await repo.upsert({ typeId: hugeTypeId, typeName: 'Huge TypeId', typeOrder: 4 });
+        expect(await repo.findByTypeId({ typeId: hugeTypeId })).toMatchObject({
+          typeId: hugeTypeId,
+          typeName: 'Huge TypeId',
+          typeOrder: 4
+        });
+        expect(await repo.deleteByTypeId({ typeId: longTypeId129 })).toBe(1);
+        expect(await repo.deleteByTypeId({ typeId: hugeTypeId })).toBe(1);
+        expect(await repo.findByTypeId({ typeId: hugeTypeId })).toBeNull();
       });
 
       it('uses fg_app_tpl_types_type_id_hash index in live SeekDB EXPLAIN plans', async () => {
@@ -316,39 +337,22 @@ describe('AppTemplateTypeRepository dual-engine live contract (MongoDB + OceanBa
         await obDb.insertInto(AppTemplateTypeTableName).values(noise).execute();
         await sql.raw(`ANALYZE TABLE \`${AppTemplateTypeTableName}\``).execute(obDb);
 
-        const executor = obDb.getExecutor();
-        const captureExplain = async (run: () => Promise<unknown>): Promise<string[]> => {
-          const spy = vi.spyOn(executor, 'executeQuery');
-          const captured: CompiledQuery[] = [];
-          try {
-            await run();
-            for (const call of spy.mock.calls) {
-              if (call[0] !== undefined) {
-                captured.push(call[0]);
-              }
-            }
-          } finally {
-            spy.mockRestore();
-          }
-          const plans: string[] = [];
-          for (const query of captured) {
-            const explain = await obDb.executeQuery<Record<string, unknown>>(
-              CompiledQuery.raw(`EXPLAIN ${query.sql}`, [...query.parameters])
-            );
-            plans.push(JSON.stringify(explain.rows));
-          }
-          return plans;
-        };
-
-        const [findPlan] = await captureExplain(() =>
-          repo.findByTypeId({ typeId: 'noise-type-50' })
-        );
+        const runtime = getDbRuntime();
+        const [findPlan] = await captureOceanBaseExplainPlans({
+          db: obDb,
+          runtime,
+          requireNonEmpty: true,
+          run: () => repo.findByTypeId({ typeId: 'noise-type-50' })
+        });
         expect(findPlan).toContain('app_template_types(fg_app_tpl_types_type_id_hash)');
         expect(findPlan).not.toMatch(/TABLE FULL SCAN\s*\|\s*app_template_types/);
 
-        const [deletePlan] = await captureExplain(() =>
-          repo.deleteByTypeId({ typeId: 'noise-type-50' })
-        );
+        const [deletePlan] = await captureOceanBaseExplainPlans({
+          db: obDb,
+          runtime,
+          requireNonEmpty: true,
+          run: () => repo.deleteByTypeId({ typeId: 'noise-type-50' })
+        });
         expect(deletePlan).toContain('app_template_types(fg_app_tpl_types_type_id_hash)');
         expect(deletePlan).not.toMatch(/TABLE FULL SCAN\s*\|\s*app_template_types/);
       });

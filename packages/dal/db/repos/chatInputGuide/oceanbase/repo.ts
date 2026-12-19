@@ -1,6 +1,6 @@
-import { createHash } from 'node:crypto';
 import { sql } from 'kysely';
 import { createEntityId, toUniqueEntityIds } from '@fastgpt/global/common/string/entityId';
+import { hashStr } from '@fastgpt/global/common/string/tools';
 import { isDbUniqueConflictError } from '../../../errors';
 import { OceanBaseRepositoryBase } from '../../../oceanbase/base';
 import { clampQueryLimit, clampQueryOffset } from '../../../parse';
@@ -205,7 +205,7 @@ export class OceanBaseChatInputGuideRepository
     // 禁用 INSERT IGNORE（会把 1406/1366 等严格模式错误降级为静默截断并写入错误哈希）；
     // 先按 (app_id, text_sha256) 预过滤再严格批量插入，并发撞 1062 时退回逐行仅跳过唯一冲突。
     for (const chunk of this.chunkBatch(uniqueTexts)) {
-      const hashes = chunk.map((text) => createHash('sha256').update(text, 'utf8').digest('hex'));
+      const hashes = chunk.map((text) => hashStr(text));
       const existingRows = await executor
         .selectFrom(ChatInputGuideTableName)
         .select('text_sha256')
