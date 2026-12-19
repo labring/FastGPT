@@ -60,7 +60,12 @@ describe('TmpDataRepository OceanBase DDL & L0 SQL behavior', () => {
     expect(TMP_DATA_OCEANBASE_DDL).not.toContain('fg_tmp_datas_tmb_id');
     expect(TMP_DATA_OCEANBASE_DDL).toContain('`data` JSON NULL');
     expect(TMP_DATA_OCEANBASE_DDL).toContain('`expire_at` DATETIME(3) NULL');
-    expect(TMP_DATA_OCEANBASE_DDL).toContain('UNIQUE KEY `fg_tmp_datas_data_id` (`data_id`)');
+    expect(TMP_DATA_OCEANBASE_DDL).toContain(
+      '`data_id_len` INT UNSIGNED GENERATED ALWAYS AS (LENGTH(`data_id`)) STORED NOT NULL'
+    );
+    expect(TMP_DATA_OCEANBASE_DDL).toContain(
+      'UNIQUE KEY `fg_tmp_datas_data_id` (`data_id`, `data_id_len`)'
+    );
     expect(TMP_DATA_OCEANBASE_DDL).toContain('KEY `fg_tmp_datas_expire_at` (`expire_at`)');
     expect(TMP_DATA_OCEANBASE_DDL).toContain('DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;');
   });
@@ -1291,7 +1296,7 @@ describe('TmpDataRepository dual-engine live contract (MongoDB + optional OceanB
         }
       });
 
-      it('enforces NO-PAD trailing-space distinction for dataId reads, lists, updates, and deletes', async () => {
+      it('enforces NO-PAD trailing-space distinction for dataId reads, lists, updates, deletes, createIfInactive, and upsert', async () => {
         const created = await repo.upsert({
           data: { dataId: 'tmp-space-key', data: { v: 1 }, ttlMs: 60_000 }
         });
@@ -1304,10 +1309,53 @@ describe('TmpDataRepository dual-engine live contract (MongoDB + optional OceanB
           })
         ).toEqual({ matchedCount: 0, modifiedCount: 0 });
         expect(await repo.deleteActiveByDataId({ dataId: 'tmp-space-key ' })).toBe(0);
-        expect((await repo.findActiveByDataId({ dataId: 'tmp-space-key' }))?._id).toBe(created._id);
-        expect(await repo.findActiveDataIds({ dataIds: ['tmp-space-key'] })).toEqual([
-          'tmp-space-key'
-        ]);
+
+        // createIfInactive 与 upsert 对尾空格不同的 dataId 均独立共存，完全重复时保持互斥/原地更新
+        const createdSpaced = await repo.createIfInactive({
+          data: { dataId: 'tmp-space-key ', data: { v: 2 }, ttlMs: 60_000 }
+        });
+        expect(createdSpaced).not.toBeNull();
+        expect(createdSpaced?.dataId).toBe('tmp-space-key ');
+        expect(createdSpaced?._id).not.toBe(created._id);
+        expect(
+          await repo.createIfInactive({
+            data: { dataId: 'tmp-space-key ', data: { v: 3 }, ttlMs: 60_000 }
+          })
+        ).toBeNull();
+
+        const upsertedSpaced = await repo.upsert({
+          data: { dataId: 'tmp-space-key ', data: { v: 4 }, ttlMs: 60_000 }
+        });
+        expect(upsertedSpaced._id).toBe(createdSpaced?._id);
+        expect(upsertedSpaced.data).toEqual({ v: 4 });
+
+        const upsertedDoubleSpaced = await repo.upsert({
+          data: { dataId: 'tmp-space-key  ', data: { v: 5 }, ttlMs: 60_000 }
+        });
+        expect(upsertedDoubleSpaced._id).not.toBe(created._id);
+        expect(upsertedDoubleSpaced._id).not.toBe(createdSpaced?._id);
+        expect(upsertedDoubleSpaced.dataId).toBe('tmp-space-key  ');
+
+        expect((await repo.findActiveByDataId({ dataId: 'tmp-space-key' }))?.data).toEqual({
+          v: 1
+        });
+        expect((await repo.findActiveByDataId({ dataId: 'tmp-space-key ' }))?.data).toEqual({
+          v: 4
+        });
+        expect((await repo.findActiveByDataId({ dataId: 'tmp-space-key  ' }))?.data).toEqual({
+          v: 5
+        });
+        expect(
+          (
+            await repo.findActiveDataIds({
+              dataIds: ['tmp-space-key', 'tmp-space-key ', 'tmp-space-key  ']
+            })
+          ).sort()
+        ).toEqual(['tmp-space-key', 'tmp-space-key ', 'tmp-space-key  '].sort());
+
+        expect(await repo.deleteActiveByDataId({ dataId: 'tmp-space-key ' })).toBe(1);
+        expect(await repo.deleteActiveByDataId({ dataId: 'tmp-space-key  ' })).toBe(1);
+        expect(await repo.findActiveByDataId({ dataId: 'tmp-space-key' })).not.toBeNull();
         expect(await repo.deleteActiveByDataId({ dataId: 'tmp-space-key' })).toBe(1);
       });
     });

@@ -44,7 +44,9 @@ export class OceanBaseCountLimitRepository
     });
   }
 
-  private mapRow(row: CountLimitOceanBaseRow) {
+  private mapRow(
+    row: Pick<CountLimitOceanBaseRow, '_id' | 'type' | 'key' | 'count' | 'create_time'>
+  ) {
     return {
       _id: row._id,
       type: row.type,
@@ -91,7 +93,9 @@ export class OceanBaseCountLimitRepository
       .selectFrom(CountLimitTableName)
       .select(['_id', 'type', 'key', 'count', 'create_time'])
       .where(sqlExactOceanBaseStringEq('type', type))
-      .where(sqlExactOceanBaseStringEq('key', key));
+      .where('type_len', '=', Buffer.byteLength(type, 'utf8'))
+      .where(sqlExactOceanBaseStringEq('key', key))
+      .where('key_len', '=', Buffer.byteLength(key, 'utf8'));
 
     if (validTtlMs !== undefined) {
       // TTL 过滤下推 SQL；保留 create_time / count 为 NULL 的损坏行以维持 fail-fast 契约。
@@ -132,7 +136,11 @@ export class OceanBaseCountLimitRepository
       query = query.where('create_time', '>', utcTimestampOffsetExpr(validTtlMs, 'sub'));
     }
 
-    const rows = await query.orderBy('type', 'asc').orderBy('_id', 'asc').execute();
+    // 按 UTF-8 字节序排序以对齐 MongoDB 对同前缀尾空格及控制字符（如 'a' < 'a\x01' < 'a '）的排序语义。
+    const rows = await query
+      .orderBy(sql`CAST(\`type\` AS BINARY)`, 'asc')
+      .orderBy('_id', 'asc')
+      .execute();
 
     return this.parseList(rows.map((row) => this.mapRow(row)));
   }
@@ -166,7 +174,9 @@ export class OceanBaseCountLimitRepository
               sql<Date>`UTC_TIMESTAMP(3)`.as('__db_now')
             ])
             .where(sqlExactOceanBaseStringEq('type', parsed.type))
+            .where('type_len', '=', Buffer.byteLength(parsed.type, 'utf8'))
             .where(sqlExactOceanBaseStringEq('key', parsed.key))
+            .where('key_len', '=', Buffer.byteLength(parsed.key, 'utf8'))
       });
 
       const existing = lockedRows[0];

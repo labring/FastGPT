@@ -47,7 +47,12 @@ describe('TimerLockRepository OceanBase DDL & L0 SQL behavior', () => {
     expect(TIMER_LOCK_OCEANBASE_DDL).toContain('`timer_id` VARCHAR(512) NOT NULL');
     expect(TIMER_LOCK_OCEANBASE_DDL).toContain('`expired_time` DATETIME(3) NULL');
     expect(TIMER_LOCK_OCEANBASE_DDL).toContain('`owner_token` VARCHAR(128) NULL');
-    expect(TIMER_LOCK_OCEANBASE_DDL).toContain('UNIQUE KEY `fg_timer_locks_timer_id` (`timer_id`)');
+    expect(TIMER_LOCK_OCEANBASE_DDL).toContain(
+      '`timer_id_len` INT UNSIGNED GENERATED ALWAYS AS (LENGTH(`timer_id`)) STORED NOT NULL'
+    );
+    expect(TIMER_LOCK_OCEANBASE_DDL).toContain(
+      'UNIQUE KEY `fg_timer_locks_timer_id` (`timer_id`, `timer_id_len`)'
+    );
     expect(TIMER_LOCK_OCEANBASE_DDL).toContain(
       'KEY `fg_timer_locks_expired_time` (`expired_time`)'
     );
@@ -847,32 +852,49 @@ describe('TimerLockRepository dual-engine live contract (MongoDB + optional Ocea
                 }
               }
         );
-        if (ctx.dialect === 'oceanbase') {
-          // OceanBase utf8mb4_bin 唯一键本身为 PAD SPACE，插入 'exp-exact ' 冲突返回 null，但不得覆写原 'exp-exact' 行
-          expect(
-            await repo.tryAcquire({
-              data: { timerId: 'exp-exact ', ttlMs: 60_000, ownerToken: 'other' }
-            })
-          ).toBeNull();
-          expect((await repo.findById({ id: expiredId }))?.ownerToken).toBe('old');
+        // 双引擎一致：唯一键按字节长度区分尾空格，'exp-exact' 与 'exp-exact ' 可共存且互不覆写，完全重复仍返回 null
+        const spacedLock = await repo.tryAcquire({
+          data: { timerId: 'exp-exact ', ttlMs: 60_000, ownerToken: 'other' }
+        });
+        expect(spacedLock).not.toBeNull();
+        expect(spacedLock?.timerId).toBe('exp-exact ');
+        expect(spacedLock?._id).not.toBe(expiredId);
+        expect(
+          await repo.tryAcquire({
+            data: { timerId: 'exp-exact ', ttlMs: 60_000, ownerToken: 'dup' }
+          })
+        ).toBeNull();
+        expect((await repo.findById({ id: expiredId }))?.ownerToken).toBe('old');
+        expect((await repo.findByTimerId({ timerId: 'exp-exact ' }))?._id).toBe(spacedLock?._id);
 
-          // 同连接开启 NO_BACKSLASH_ESCAPES 后，含单反斜杠的 timerId / ownerToken 仍可精确查询与释放
+        if (ctx.dialect === 'oceanbase') {
+          // 同连接开启 NO_BACKSLASH_ESCAPES 后，含单反斜杠的 timerId / ownerToken 仍可精确查询与释放，并在归还连接池前恢复原 sql_mode
           const bsLock = await repo.tryAcquire({
             data: { timerId: 'bs\\lock', ttlMs: 60_000, ownerToken: 'tok\\1' }
           });
           expect(bsLock).not.toBeNull();
           await runInTransaction(async (tx) => {
             const db = getOceanBaseExecutor<TimerLockDatabase>({ datasource: 'main', tx });
-            await sql`SET SESSION sql_mode = CONCAT(@@SESSION.sql_mode, ',NO_BACKSLASH_ESCAPES')`.execute(
-              db
-            );
-            expect((await repo.findByTimerId({ timerId: 'bs\\lock', tx }))?._id).toBe(bsLock?._id);
-            expect(
-              await repo.releaseByOwner({ timerId: 'bs\\lock', ownerToken: 'tok\\1 ', tx })
-            ).toBe(0);
-            expect(
-              await repo.releaseByOwner({ timerId: 'bs\\lock', ownerToken: 'tok\\1', tx })
-            ).toBe(1);
+            const modeResult = await sql<{
+              sqlMode: string;
+            }>`SELECT @@SESSION.sql_mode AS sqlMode`.execute(db);
+            const originalSqlMode = modeResult.rows[0]?.sqlMode ?? '';
+            try {
+              await sql`SET SESSION sql_mode = CONCAT(@@SESSION.sql_mode, ',NO_BACKSLASH_ESCAPES')`.execute(
+                db
+              );
+              expect((await repo.findByTimerId({ timerId: 'bs\\lock', tx }))?._id).toBe(
+                bsLock?._id
+              );
+              expect(
+                await repo.releaseByOwner({ timerId: 'bs\\lock', ownerToken: 'tok\\1 ', tx })
+              ).toBe(0);
+              expect(
+                await repo.releaseByOwner({ timerId: 'bs\\lock', ownerToken: 'tok\\1', tx })
+              ).toBe(1);
+            } finally {
+              await sql`SET SESSION sql_mode = ${originalSqlMode}`.execute(db);
+            }
           });
         }
       });

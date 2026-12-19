@@ -192,6 +192,7 @@ export class OceanBaseTmpDataRepository
             .selectFrom(TmpDataTableName)
             .select(['_id', 'expire_at', sql<Date>`UTC_TIMESTAMP(3)`.as('__db_now')])
             .where(sqlExactOceanBaseStringEq('data_id', parsed.dataId))
+            .where('data_id_len', '=', Buffer.byteLength(parsed.dataId, 'utf8'))
       });
 
       const existing = lockedRows[0];
@@ -293,6 +294,7 @@ export class OceanBaseTmpDataRepository
               .selectFrom(TmpDataTableName)
               .select(['_id'])
               .where(sqlExactOceanBaseStringEq('data_id', parsed.dataId))
+              .where('data_id_len', '=', Buffer.byteLength(parsed.dataId, 'utf8'))
         });
 
         const existing = lockedRows[0];
@@ -365,6 +367,7 @@ export class OceanBaseTmpDataRepository
         expire_at: utcTimestampOffsetExpr(parsed.ttlMs, 'add')
       })
       .where(sqlExactOceanBaseStringEq('data_id', parsed.dataId))
+      .where('data_id_len', '=', Buffer.byteLength(parsed.dataId, 'utf8'))
       .where('expire_at', '>', sql<Date>`UTC_TIMESTAMP(3)`)
       .executeTakeFirst();
 
@@ -403,6 +406,7 @@ export class OceanBaseTmpDataRepository
         'expire_at'
       ])
       .where(sqlExactOceanBaseStringEq('data_id', dataId))
+      .where('data_id_len', '=', Buffer.byteLength(dataId, 'utf8'))
       .where('expire_at', '>', sql<Date>`UTC_TIMESTAMP(3)`);
 
     for (const condition of buildJsonMatchConditions(parsedMatch)) {
@@ -476,6 +480,7 @@ export class OceanBaseTmpDataRepository
     const result = await executor
       .deleteFrom(TmpDataTableName)
       .where(sqlExactOceanBaseStringEq('data_id', dataId))
+      .where('data_id_len', '=', Buffer.byteLength(dataId, 'utf8'))
       .where('expire_at', '>', sql<Date>`UTC_TIMESTAMP(3)`)
       .$if(matchConditions.length > 0, (qb) => qb.where((eb) => eb.and(matchConditions)))
       .executeTakeFirst();
@@ -522,6 +527,7 @@ export class OceanBaseTmpDataRepository
               sql<Date>`UTC_TIMESTAMP(3)`.as('__db_now')
             ])
             .where(sqlExactOceanBaseStringEq('data_id', parsed.dataId))
+            .where('data_id_len', '=', Buffer.byteLength(parsed.dataId, 'utf8'))
       });
 
       const existing = lockedRows[0];

@@ -43,7 +43,9 @@ export class OceanBaseTimerLockRepository
     });
   }
 
-  private mapRow(row: TimerLockOceanBaseRow) {
+  private mapRow(
+    row: Pick<TimerLockOceanBaseRow, '_id' | 'timer_id' | 'expired_time' | 'owner_token'>
+  ) {
     return {
       _id: row._id,
       timerId: row.timer_id,
@@ -84,6 +86,7 @@ export class OceanBaseTimerLockRepository
       .selectFrom(TimerLockTableName)
       .select(['_id', 'timer_id', 'expired_time', 'owner_token'])
       .where(sqlExactOceanBaseStringEq('timer_id', timerId))
+      .where('timer_id_len', '=', Buffer.byteLength(timerId, 'utf8'))
       .executeTakeFirst();
 
     return this.parseNullable(row !== undefined ? this.mapRow(row) : undefined);
@@ -110,6 +113,7 @@ export class OceanBaseTimerLockRepository
         owner_token: ownerToken
       })
       .where(sqlExactOceanBaseStringEq('timer_id', parsed.timerId))
+      .where('timer_id_len', '=', Buffer.byteLength(parsed.timerId, 'utf8'))
       .where((eb) =>
         eb.or([
           eb('expired_time', 'is', null),
@@ -126,6 +130,7 @@ export class OceanBaseTimerLockRepository
         .selectFrom(TimerLockTableName)
         .select(['_id', 'timer_id', 'expired_time', 'owner_token'])
         .where(sqlExactOceanBaseStringEq('timer_id', parsed.timerId))
+        .where('timer_id_len', '=', Buffer.byteLength(parsed.timerId, 'utf8'))
         .where(sqlExactOceanBaseStringEq('owner_token', ownerToken))
         .where('expired_time', '>', sql<Date>`UTC_TIMESTAMP(3)`)
         .executeTakeFirst();
@@ -141,6 +146,7 @@ export class OceanBaseTimerLockRepository
         .selectFrom(TimerLockTableName)
         .select(['_id'])
         .where(sqlExactOceanBaseStringEq('timer_id', parsed.timerId))
+        .where('timer_id_len', '=', Buffer.byteLength(parsed.timerId, 'utf8'))
         .executeTakeFirst();
       if (existing !== undefined) {
         return null;
@@ -206,6 +212,7 @@ export class OceanBaseTimerLockRepository
     const result = await executor
       .deleteFrom(TimerLockTableName)
       .where(sqlExactOceanBaseStringEq('timer_id', timerId))
+      .where('timer_id_len', '=', Buffer.byteLength(timerId, 'utf8'))
       .where(sqlExactOceanBaseStringEq('owner_token', ownerToken))
       .executeTakeFirst();
 
@@ -221,6 +228,7 @@ export class OceanBaseTimerLockRepository
     const result = await executor
       .deleteFrom(TimerLockTableName)
       .where(sqlExactOceanBaseStringEq('timer_id', timerId))
+      .where('timer_id_len', '=', Buffer.byteLength(timerId, 'utf8'))
       .executeTakeFirst();
 
     return Number(result.numDeletedRows ?? 0n);

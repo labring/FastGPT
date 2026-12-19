@@ -116,7 +116,13 @@ describe('CountLimitRepository OceanBase DDL & L0 SQL behavior', () => {
     expect(COUNT_LIMIT_OCEANBASE_DDL).toContain('`count` DOUBLE NULL');
     expect(COUNT_LIMIT_OCEANBASE_DDL).toContain('`create_time` DATETIME(3) NULL');
     expect(COUNT_LIMIT_OCEANBASE_DDL).toContain(
-      'UNIQUE KEY `fg_count_limits_type_key` (`type`, `key`)'
+      '`type_len` INT UNSIGNED GENERATED ALWAYS AS (LENGTH(`type`)) STORED NOT NULL'
+    );
+    expect(COUNT_LIMIT_OCEANBASE_DDL).toContain(
+      '`key_len` INT UNSIGNED GENERATED ALWAYS AS (LENGTH(`key`)) STORED NOT NULL'
+    );
+    expect(COUNT_LIMIT_OCEANBASE_DDL).toContain(
+      'UNIQUE KEY `fg_count_limits_type_key` (`type`, `type_len`, `key`, `key_len`)'
     );
     expect(COUNT_LIMIT_OCEANBASE_DDL).toContain('KEY `fg_count_limits_key` (`key`, `type`, `_id`)');
     expect(COUNT_LIMIT_OCEANBASE_DDL).toContain(
@@ -1599,7 +1605,7 @@ describe('CountLimitRepository dual-engine live contract (MongoDB + optional Oce
         }
       });
 
-      it('enforces NO-PAD trailing-space distinction for type and key reads and deletes', async () => {
+      it('enforces NO-PAD trailing-space distinction for type and key coexistence, tryIncrement, deletes, and findByKey ordering', async () => {
         const created = await repo.tryIncrement({
           data: { type: 'login', key: 'user-space', delta: 1, maxCount: 5, ttlMs: 60_000 }
         });
@@ -1608,10 +1614,47 @@ describe('CountLimitRepository dual-engine live contract (MongoDB + optional Oce
         expect(await repo.findByTypeAndKey({ type: 'login', key: 'user-space ' })).toBeNull();
         expect(await repo.findByKey({ key: 'user-space ' })).toEqual([]);
         expect(await repo.deleteByKey({ key: 'user-space ' })).toBe(0);
-        expect((await repo.findByTypeAndKey({ type: 'login', key: 'user-space' }))?._id).toBe(
-          created?._id
+
+        // type 与 key 任一分量尾空格不同均须独立建行并各自递增，不触发唯一键碰撞或互相污染
+        const spacedType = await repo.tryIncrement({
+          data: { type: 'login ', key: 'user-space', delta: 1, maxCount: 5, ttlMs: 60_000 }
+        });
+        const spacedKey = await repo.tryIncrement({
+          data: { type: 'login', key: 'user-space ', delta: 1, maxCount: 5, ttlMs: 60_000 }
+        });
+        const bothSpaced = await repo.tryIncrement({
+          data: { type: 'login ', key: 'user-space ', delta: 1, maxCount: 5, ttlMs: 60_000 }
+        });
+        expect(spacedType?._id).not.toBe(created?._id);
+        expect(spacedKey?._id).not.toBe(created?._id);
+        expect(bothSpaced?._id).not.toBe(spacedType?._id);
+        expect(bothSpaced?._id).not.toBe(spacedKey?._id);
+
+        const spacedKeyAgain = await repo.tryIncrement({
+          data: { type: 'login', key: 'user-space ', delta: 2, maxCount: 5, ttlMs: 60_000 }
+        });
+        expect(spacedKeyAgain?._id).toBe(spacedKey?._id);
+        expect(spacedKeyAgain?.count).toBe(3);
+        expect((await repo.findByTypeAndKey({ type: 'login', key: 'user-space' }))?.count).toBe(1);
+        expect((await repo.findByTypeAndKey({ type: 'login ', key: 'user-space' }))?.count).toBe(1);
+        expect((await repo.findByTypeAndKey({ type: 'login ', key: 'user-space ' }))?.count).toBe(
+          1
         );
-        expect(await repo.deleteByKey({ key: 'user-space' })).toBe(1);
+
+        // findByKey 同前缀含尾空格与控制字符时，双引擎均按 UTF-8 字节序升序排列
+        const sortKey = 'sort-prefix-key';
+        for (const type of ['a!', 'a  ', 'a\t', 'a ', 'a\x01', 'a']) {
+          const row = await repo.tryIncrement({
+            data: { type, key: sortKey, delta: 1, maxCount: 5, ttlMs: 60_000 }
+          });
+          expect(row).not.toBeNull();
+        }
+        const sortedRows = await repo.findByKey({ key: sortKey });
+        expect(sortedRows.map((row) => row.type)).toEqual(['a', 'a\x01', 'a\t', 'a ', 'a  ', 'a!']);
+
+        expect(await repo.deleteByKey({ key: 'user-space ' })).toBe(2);
+        expect(await repo.deleteByKey({ key: 'user-space' })).toBe(2);
+        expect(await repo.deleteByKey({ key: sortKey })).toBe(6);
       });
     });
   }
