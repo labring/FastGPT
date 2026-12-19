@@ -6,7 +6,10 @@ import {
   escapeOceanBaseLikePattern,
   OceanBaseRepositoryBase,
   parseOceanBaseJsonColumn,
+  sqlExactOceanBaseStringEq,
+  sqlExactOceanBaseStringIn,
   sqlLikeWithEscape,
+  sqlOceanBaseJsonLiteral,
   utcTimestampOffsetExpr
 } from '../../../oceanbase/base';
 import { PersistedDateSchema, clampQueryLimit, dedupeNonEmptyStrings } from '../../../parse';
@@ -83,7 +86,7 @@ const buildJsonMatchConditions = (match?: TmpDataDataMatch): RawBuilder<SqlBool>
         );
       } else {
         conditions.push(
-          sql<SqlBool>`JSON_EXTRACT(\`data\`, ${jsonPath}) = CAST(${encodedValue} AS JSON)`
+          sql<SqlBool>`JSON_EXTRACT(\`data\`, ${jsonPath}) = ${sqlOceanBaseJsonLiteral(encodedValue)}`
         );
       }
     }
@@ -188,7 +191,7 @@ export class OceanBaseTmpDataRepository
           db
             .selectFrom(TmpDataTableName)
             .select(['_id', 'expire_at', sql<Date>`UTC_TIMESTAMP(3)`.as('__db_now')])
-            .where('data_id', '=', parsed.dataId)
+            .where(sqlExactOceanBaseStringEq('data_id', parsed.dataId))
       });
 
       const existing = lockedRows[0];
@@ -286,7 +289,10 @@ export class OceanBaseTmpDataRepository
           tx: activeTx,
           skipLocked: false,
           buildQuery: (db) =>
-            db.selectFrom(TmpDataTableName).select(['_id']).where('data_id', '=', parsed.dataId)
+            db
+              .selectFrom(TmpDataTableName)
+              .select(['_id'])
+              .where(sqlExactOceanBaseStringEq('data_id', parsed.dataId))
         });
 
         const existing = lockedRows[0];
@@ -358,7 +364,7 @@ export class OceanBaseTmpDataRepository
         data: serializeTmpData(parsed.data),
         expire_at: utcTimestampOffsetExpr(parsed.ttlMs, 'add')
       })
-      .where('data_id', '=', parsed.dataId)
+      .where(sqlExactOceanBaseStringEq('data_id', parsed.dataId))
       .where('expire_at', '>', sql<Date>`UTC_TIMESTAMP(3)`)
       .executeTakeFirst();
 
@@ -396,7 +402,7 @@ export class OceanBaseTmpDataRepository
         sql<number>`(\`data\` IS NULL)`.as('data_is_null'),
         'expire_at'
       ])
-      .where('data_id', '=', dataId)
+      .where(sqlExactOceanBaseStringEq('data_id', dataId))
       .where('expire_at', '>', sql<Date>`UTC_TIMESTAMP(3)`);
 
     for (const condition of buildJsonMatchConditions(parsedMatch)) {
@@ -440,9 +446,7 @@ export class OceanBaseTmpDataRepository
         .selectFrom(TmpDataTableName)
         .select(['data_id'])
         .where('expire_at', '>', sql<Date>`UTC_TIMESTAMP(3)`)
-        .where((eb) =>
-          chunk.length === 1 ? eb('data_id', '=', chunk[0]) : eb('data_id', 'in', chunk)
-        )
+        .where(sqlExactOceanBaseStringIn('data_id', chunk))
         .limit(remaining)
         .execute();
       for (const row of this.parseList(rows, TmpDataDataIdRowSchema)) {
@@ -471,7 +475,7 @@ export class OceanBaseTmpDataRepository
     const matchConditions = buildJsonMatchConditions(parsedMatch);
     const result = await executor
       .deleteFrom(TmpDataTableName)
-      .where('data_id', '=', dataId)
+      .where(sqlExactOceanBaseStringEq('data_id', dataId))
       .where('expire_at', '>', sql<Date>`UTC_TIMESTAMP(3)`)
       .$if(matchConditions.length > 0, (qb) => qb.where((eb) => eb.and(matchConditions)))
       .executeTakeFirst();
@@ -517,7 +521,7 @@ export class OceanBaseTmpDataRepository
               'expire_at',
               sql<Date>`UTC_TIMESTAMP(3)`.as('__db_now')
             ])
-            .where('data_id', '=', parsed.dataId)
+            .where(sqlExactOceanBaseStringEq('data_id', parsed.dataId))
       });
 
       const existing = lockedRows[0];

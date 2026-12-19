@@ -72,13 +72,16 @@ describe('TmpDataRepository OceanBase DDL & L0 SQL behavior', () => {
     let nextUpdateAffectedRows = 1n;
 
     const { db, queries } = createMockOceanBaseKysely((q) => {
-      if (q.sql.includes('where `data_id` = ?') && q.sql.includes('for update')) {
-        if (q.parameters[0] === 'attempt:key' || q.parameters[0] === 'attempt:expired-race') {
+      if (q.sql.includes('`data_id` = CONVERT(') && q.sql.includes('for update')) {
+        const paramKey = Buffer.isBuffer(q.parameters[0])
+          ? q.parameters[0].toString('utf8')
+          : q.parameters[0];
+        if (paramKey === 'attempt:key' || paramKey === 'attempt:expired-race') {
           return {
             rows: [
               {
                 _id: id,
-                data_id: q.parameters[0],
+                data_id: paramKey,
                 data: JSON.stringify({ targetX: 42, attempts: 1 }),
                 data_is_null: 0,
                 expire_at: expireAt,
@@ -126,7 +129,7 @@ describe('TmpDataRepository OceanBase DDL & L0 SQL behavior', () => {
           rows: [{ data_id: 'valid-id' }, { data_id: 123 }]
         };
       }
-      if (q.sql.includes('where `data_id` = ?')) {
+      if (q.sql.includes('`data_id` = CONVERT(')) {
         return {
           rows: [
             {
@@ -175,7 +178,9 @@ describe('TmpDataRepository OceanBase DDL & L0 SQL behavior', () => {
     // JSON text string scalar is preserved after single JSON.parse (SELECT uses CAST(data AS CHAR))
     const scalarText = await repo.findActiveByDataId({ dataId: 'scalar:text' });
     expect(scalarText?.data).toBe('plain-scalar');
-    const scalarSelect = queries.find((q) => q.sql.includes('where `data_id` = ?'));
+    const scalarSelect = queries.find(
+      (q) => q.sql.startsWith('select ') && q.sql.includes('`data_id` = CONVERT(')
+    );
     expect(scalarSelect?.sql).toContain('CAST(`data` AS CHAR)');
 
     // findActiveDataIds validates rows via parseList (Warn & Skip malformed rows)
@@ -1156,8 +1161,10 @@ describe('TmpDataRepository dual-engine live contract (MongoDB + optional OceanB
           }
 
           for (const target of [
-            capturedQueries.find((q) => q.sql.includes('where `data_id` = ?')),
-            capturedQueries.find((q) => q.sql.includes('`data_id` in')),
+            capturedQueries.find(
+              (q) => q.sql.startsWith('select ') && q.sql.includes('`data_id` = CONVERT(')
+            ),
+            capturedQueries.find((q) => q.sql.includes('`data_id` IN (')),
             capturedQueries.find((q) => q.sql.startsWith('delete from `tmp_datas`'))
           ]) {
             expect(target).toBeDefined();
@@ -1282,6 +1289,26 @@ describe('TmpDataRepository dual-engine live contract (MongoDB + optional OceanB
           expect(loaded?.data).toBe(item.value);
           expect(typeof loaded?.data).toBe('string');
         }
+      });
+
+      it('enforces NO-PAD trailing-space distinction for dataId reads, lists, updates, and deletes', async () => {
+        const created = await repo.upsert({
+          data: { dataId: 'tmp-space-key', data: { v: 1 }, ttlMs: 60_000 }
+        });
+        expect(await repo.findActiveByDataId({ dataId: 'tmp-space-key ' })).toBeNull();
+        expect(await repo.findActiveDataIds({ dataIds: ['tmp-space-key '] })).toEqual([]);
+        expect(await repo.findActiveDataIds({ dataIds: ['tmp-space-key ', 'other'] })).toEqual([]);
+        expect(
+          await repo.updateIfActive({
+            data: { dataId: 'tmp-space-key ', data: { v: 2 }, ttlMs: 60_000 }
+          })
+        ).toEqual({ matchedCount: 0, modifiedCount: 0 });
+        expect(await repo.deleteActiveByDataId({ dataId: 'tmp-space-key ' })).toBe(0);
+        expect((await repo.findActiveByDataId({ dataId: 'tmp-space-key' }))?._id).toBe(created._id);
+        expect(await repo.findActiveDataIds({ dataIds: ['tmp-space-key'] })).toEqual([
+          'tmp-space-key'
+        ]);
+        expect(await repo.deleteActiveByDataId({ dataId: 'tmp-space-key' })).toBe(1);
       });
     });
   }
