@@ -171,7 +171,7 @@ describe('AgentSkillRepository OceanBase DDL & L0 SQL behavior', () => {
 
     const repo = injectRepo(AgentSkillRepoToken);
 
-    // 1. listActive: category EXISTS + sqlCaseInsensitiveLikeWithEscape (original-case Buffer + utf8mb4_0900_as_ci) + offset without limit emits MAX_SAFE_INTEGER limit
+    // 1. listActive: category EXISTS + sqlCaseInsensitiveContains (utf8mb4_bin + REGEXP_LIKE 'c', zero utf8mb4_0900_as_ci) + offset without limit emits MAX_SAFE_INTEGER limit
     const active = await repo.listActive({
       teamId,
       category: AgentSkillCategoryEnum.tool,
@@ -184,23 +184,22 @@ describe('AgentSkillRepository OceanBase DDL & L0 SQL behavior', () => {
       AgentSkillCategoryEnum.tool,
       AgentSkillCategoryEnum.coding
     ]);
-    const listQuery = queries.find((q) => q.sql.includes("ESCAPE '!'"));
+    const listQuery = queries.find((q) => q.sql.includes('REGEXP_LIKE'));
     const listSql = listQuery?.sql ?? '';
     expect(listSql).toContain('exists (select `skill_id` from `agent_skill_categories`');
     expect(listSql).toContain('limit ? offset ?');
     expect(listSql).toContain(
-      '(`name` COLLATE utf8mb4_0900_as_ci) LIKE CONVERT(? USING utf8mb4) COLLATE utf8mb4_0900_as_ci ESCAPE'
+      "REGEXP_LIKE(`name`, CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin, 'c')"
     );
     expect(listSql).toContain(
-      '(`description` COLLATE utf8mb4_0900_as_ci) LIKE CONVERT(? USING utf8mb4) COLLATE utf8mb4_0900_as_ci ESCAPE'
+      "REGEXP_LIKE(`description`, CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin, 'c')"
     );
+    expect(listSql).not.toContain('utf8mb4_0900_as_ci');
     const likeParams = listQuery?.parameters ?? [];
     expect(likeParams).toContain(Number.MAX_SAFE_INTEGER);
     expect(likeParams).toContain(2);
     expect(
-      likeParams.some(
-        (param) => Buffer.isBuffer(param) && param.toString('utf8') === '%100!%!_A!!%'
-      )
+      likeParams.some((param) => Buffer.isBuffer(param) && param.toString('utf8') === '100%_[Aa]!')
     ).toBe(true);
 
     // 1b. listActive: offset > MAX_SAFE_INTEGER short-circuits row query (zero SELECT rows SQL)
@@ -2976,52 +2975,91 @@ describe('AgentSkillRepository live contract (MongoDB & OceanBase)', () => {
           expect(matched.list.map((i) => i._id)).toEqual([skillA._id]);
         }
 
-        // 2b. Unicode 大小写不敏感检索双端对齐（U+0130 `İstanbul` 不得与 `i\u0307stanbul` 或 `istanbul` 折叠）
+        // 2b. Unicode 大小写不敏感检索双端对齐（兼容 4.3.3 utf8mb4_bin + REGEXP_LIKE 'c'；覆盖 U+0130/组合点、希腊字母、重音、全半角、假名、圆圈数字、正则元字符及 name/description）
         const unicodeTeamId = createEntityId();
-        const skillIstanbulName = await repo.create({
-          data: {
-            source: AgentSkillSourceEnum.personal,
-            name: 'İstanbul',
-            description: '',
-            teamId: unicodeTeamId,
-            tmbId,
-            createTime: new Date('2026-06-10T00:00:00Z'),
-            updateTime: new Date('2026-06-10T00:00:00Z')
-          }
-        });
-        const skillIstanbulDesc = await repo.create({
-          data: {
-            source: AgentSkillSourceEnum.personal,
-            name: 'plain',
-            description: 'İstanbul',
-            teamId: unicodeTeamId,
-            tmbId,
-            createTime: new Date('2026-06-11T00:00:00Z'),
-            updateTime: new Date('2026-06-11T00:00:00Z')
-          }
-        });
-        const skillGreek = await repo.create({
-          data: {
-            source: AgentSkillSourceEnum.personal,
-            name: 'ΟΣ',
-            description: 'ΟΣ',
-            teamId: unicodeTeamId,
-            tmbId,
-            createTime: new Date('2026-06-12T00:00:00Z'),
-            updateTime: new Date('2026-06-12T00:00:00Z')
-          }
-        });
+        const createUnicodeSkill = (name: string, description: string, day: number) =>
+          repo.create({
+            data: {
+              source: AgentSkillSourceEnum.personal,
+              name,
+              description,
+              teamId: unicodeTeamId,
+              tmbId,
+              createTime: new Date(`2026-06-${String(day).padStart(2, '0')}T00:00:00Z`),
+              updateTime: new Date(`2026-06-${String(day).padStart(2, '0')}T00:00:00Z`)
+            }
+          });
+        const skillIstanbulName = await createUnicodeSkill('İstanbul', '', 10);
+        const skillIstanbulDesc = await createUnicodeSkill('plain', 'İstanbul', 11);
+        const skillCombiningName = await createUnicodeSkill('i\u0307stanbul', '', 12);
+        const skillCombiningDesc = await createUnicodeSkill('plain', 'pre i\u0307stanbul post', 13);
+        const skillAsciiIstanbul = await createUnicodeSkill('istanbul', 'istanbul', 14);
+        const skillGreek = await createUnicodeSkill('ΟΣ', 'ΟΣ', 15);
+        const skillCafeName = await createUnicodeSkill('café', '', 16);
+        const skillCafeDesc = await createUnicodeSkill('plain', 'CAFÉ', 17);
+        const skillCafePlain = await createUnicodeSkill('cafe', 'cafe', 18);
+        const skillHalfAlpha = await createUnicodeSkill('研发A组', '研发A组', 19);
+        const skillFullAlpha = await createUnicodeSkill('研发Ａ组', '研发Ａ组', 20);
+        const skillHalfDigit = await createUnicodeSkill('部门1', '分组1', 21);
+        const skillFullDigit = await createUnicodeSkill('部门１', '部门１', 22);
+        const skillKata = await createUnicodeSkill('営業カナ', '営業カナ', 23);
+        const skillHira = await createUnicodeSkill('営業かな', '営業かな', 24);
+        const skillHalfKata = await createUnicodeSkill('営業ｶﾅ', '営業ｶﾅ', 25);
+        const skillCircled = await createUnicodeSkill('分组①', '分组①', 26);
+        const skillMetaName = await createUnicodeSkill('op \\[]().*+?^$| ok', '', 27);
+        const skillMetaDesc = await createUnicodeSkill('plain', 'op \\[]().*+?^$| ok', 28);
+        const skillSharpS = await createUnicodeSkill('Straße', 'ẞ', 29);
+        const skillSpecialFold = await createUnicodeSkill('KµÅ', 'KΜÅ', 30);
 
-        const istanbulAll = await repo.listActive({
-          teamId: unicodeTeamId,
-          searchKey: 'İstanbul',
-          sort: AppListSortEnum.updateTimeDesc
-        });
-        expect(istanbulAll.total).toBe(2);
-        expect(istanbulAll.list.map((item) => item._id)).toEqual([
+        const assertSearchIds = async (searchKey: string, expectedIds: string[]) => {
+          const res = await repo.listActive({
+            teamId: unicodeTeamId,
+            searchKey,
+            sort: AppListSortEnum.updateTimeDesc
+          });
+          expect(res.total, `searchKey=${JSON.stringify(searchKey)} total`).toBe(
+            expectedIds.length
+          );
+          expect(
+            res.list.map((item) => item._id).sort(),
+            `searchKey=${JSON.stringify(searchKey)} ids`
+          ).toEqual([...expectedIds].sort());
+        };
+
+        await assertSearchIds('İstanbul', [skillIstanbulName._id, skillIstanbulDesc._id]);
+        await assertSearchIds('stan', [
+          skillIstanbulName._id,
           skillIstanbulDesc._id,
-          skillIstanbulName._id
+          skillCombiningName._id,
+          skillCombiningDesc._id,
+          skillAsciiIstanbul._id
         ]);
+        await assertSearchIds('i\u0307stanbul', [skillCombiningName._id, skillCombiningDesc._id]);
+        await assertSearchIds('\u0307stan', [skillCombiningName._id, skillCombiningDesc._id]);
+        await assertSearchIds('istanbul', [skillAsciiIstanbul._id]);
+        await assertSearchIds('ος', [skillGreek._id]);
+        await assertSearchIds('ΟΣ', [skillGreek._id]);
+        await assertSearchIds('café', [skillCafeName._id, skillCafeDesc._id]);
+        await assertSearchIds('CAFÉ', [skillCafeName._id, skillCafeDesc._id]);
+        await assertSearchIds('cafe', [skillCafePlain._id]);
+        await assertSearchIds('研发A组', [skillHalfAlpha._id]);
+        await assertSearchIds('研发a组', [skillHalfAlpha._id]);
+        await assertSearchIds('研发Ａ组', [skillFullAlpha._id]);
+        await assertSearchIds('研发ａ组', [skillFullAlpha._id]);
+        await assertSearchIds('部门1', [skillHalfDigit._id]);
+        await assertSearchIds('部门１', [skillFullDigit._id]);
+        await assertSearchIds('営業カナ', [skillKata._id]);
+        await assertSearchIds('営業かな', [skillHira._id]);
+        await assertSearchIds('営業ｶﾅ', [skillHalfKata._id]);
+        await assertSearchIds('分组1', [skillHalfDigit._id]);
+        await assertSearchIds('分组①', [skillCircled._id]);
+        for (const metaKey of ['\\', '[', ']', '(', ')', '.', '*', '+', '?', '^', '$', '|']) {
+          await assertSearchIds(metaKey, [skillMetaName._id, skillMetaDesc._id]);
+        }
+        await assertSearchIds('\\[]().*+?^$|', [skillMetaName._id, skillMetaDesc._id]);
+        await assertSearchIds('ß', [skillSharpS._id]);
+        await assertSearchIds('ẞ', [skillSharpS._id]);
+        await assertSearchIds('KμÅ', [skillSpecialFold._id]);
 
         const istanbulNameOnly = await repo.listActive({
           teamId: unicodeTeamId,
@@ -3038,24 +3076,6 @@ describe('AgentSkillRepository live contract (MongoDB & OceanBase)', () => {
         });
         expect(istanbulDescOnly.total).toBe(1);
         expect(istanbulDescOnly.list.map((item) => item._id)).toEqual([skillIstanbulDesc._id]);
-
-        for (const nonMatchingKey of ['i\u0307stanbul', 'istanbul']) {
-          const miss = await repo.listActive({
-            teamId: unicodeTeamId,
-            searchKey: nonMatchingKey
-          });
-          expect(miss.total).toBe(0);
-          expect(miss.list).toEqual([]);
-        }
-
-        for (const greekKey of ['ος', 'ΟΣ']) {
-          const hit = await repo.listActive({
-            teamId: unicodeTeamId,
-            searchKey: greekKey
-          });
-          expect(hit.total).toBe(1);
-          expect(hit.list.map((item) => item._id)).toEqual([skillGreek._id]);
-        }
 
         // 3. listActive({ paged: true, offset: 1 }) 省略 limit 跨引擎一致；超 MAX_SAFE_INTEGER offset 短路返回空列表并保留 total
         const offsetOnlyPage = await repo.listActive({
@@ -4105,12 +4125,29 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
         const pendingCompiled = capturedSqls[0];
         expect(pendingCompiled).toBeDefined();
 
+        capturedSqls.length = 0;
+        await repo.listActive({
+          teamId,
+          source: AgentSkillSourceEnum.personal,
+          searchKey: '研发A组',
+          paged: true,
+          limit: 20,
+          includeTotal: false
+        });
+        const listSearchCompiled = capturedSqls.find((q) => q.sql.includes('REGEXP_LIKE'));
+        expect(listSearchCompiled).toBeDefined();
+
         spyExecuteQuery.mockRestore();
 
         assertPlanUsesIndex({
           rows: await runExplain(listCompiled!),
           expectedIndex: 'fg_as_src_team_utime',
           label: 'listActive'
+        });
+        assertPlanUsesIndex({
+          rows: await runExplain(listSearchCompiled!),
+          expectedIndex: 'fg_as_src_team_utime',
+          label: 'listActive(searchKey)'
         });
         assertPlanUsesIndex({
           rows: await runExplain(listCatCompiled!),
@@ -4169,11 +4206,128 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
           tmbId
         }
       });
+      const obCombining = await repo.create({
+        data: {
+          source: AgentSkillSourceEnum.personal,
+          name: 'i\u0307stanbul',
+          description: 'pre i\u0307stanbul',
+          teamId: backslashTeam,
+          tmbId
+        }
+      });
+      const obAsciiIstanbul = await repo.create({
+        data: {
+          source: AgentSkillSourceEnum.personal,
+          name: 'istanbul',
+          description: '',
+          teamId: backslashTeam,
+          tmbId
+        }
+      });
       const obGreek = await repo.create({
         data: {
           source: AgentSkillSourceEnum.personal,
           name: 'ΟΣ',
           description: 'ΟΣ',
+          teamId: backslashTeam,
+          tmbId
+        }
+      });
+      const obCafe = await repo.create({
+        data: {
+          source: AgentSkillSourceEnum.personal,
+          name: 'café',
+          description: 'CAFÉ',
+          teamId: backslashTeam,
+          tmbId
+        }
+      });
+      const obCafePlain = await repo.create({
+        data: {
+          source: AgentSkillSourceEnum.personal,
+          name: 'cafe',
+          description: '',
+          teamId: backslashTeam,
+          tmbId
+        }
+      });
+      const obHalfAlpha = await repo.create({
+        data: {
+          source: AgentSkillSourceEnum.personal,
+          name: '研发A组',
+          description: '',
+          teamId: backslashTeam,
+          tmbId
+        }
+      });
+      const obFullAlpha = await repo.create({
+        data: {
+          source: AgentSkillSourceEnum.personal,
+          name: '研发Ａ组',
+          description: '',
+          teamId: backslashTeam,
+          tmbId
+        }
+      });
+      const obHalfDigit = await repo.create({
+        data: {
+          source: AgentSkillSourceEnum.personal,
+          name: '部门1',
+          description: '分组1',
+          teamId: backslashTeam,
+          tmbId
+        }
+      });
+      const obFullDigit = await repo.create({
+        data: {
+          source: AgentSkillSourceEnum.personal,
+          name: '部门１',
+          description: '',
+          teamId: backslashTeam,
+          tmbId
+        }
+      });
+      const obKata = await repo.create({
+        data: {
+          source: AgentSkillSourceEnum.personal,
+          name: '営業カナ',
+          description: '',
+          teamId: backslashTeam,
+          tmbId
+        }
+      });
+      const obHira = await repo.create({
+        data: {
+          source: AgentSkillSourceEnum.personal,
+          name: '営業かな',
+          description: '',
+          teamId: backslashTeam,
+          tmbId
+        }
+      });
+      const obHalfKata = await repo.create({
+        data: {
+          source: AgentSkillSourceEnum.personal,
+          name: '営業ｶﾅ',
+          description: '',
+          teamId: backslashTeam,
+          tmbId
+        }
+      });
+      const obCircled = await repo.create({
+        data: {
+          source: AgentSkillSourceEnum.personal,
+          name: '分组①',
+          description: '',
+          teamId: backslashTeam,
+          tmbId
+        }
+      });
+      const obMetaDesc = await repo.create({
+        data: {
+          source: AgentSkillSourceEnum.personal,
+          name: 'plain-meta',
+          description: 'k\\[]().*+?^$|v',
           teamId: backslashTeam,
           tmbId
         }
@@ -4197,54 +4351,41 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
             datasource: 'main',
             nativeTx: trx
           });
-          const hitBackslash = await repo.listActive({
-            teamId: backslashTeam,
-            searchKey: 'A\\B',
-            tx: txSession
-          });
-          expect(hitBackslash.list.map((r) => r._id)).toEqual([backslashSkill._id]);
-
-          const hitWildcard = await repo.listActive({
-            teamId: backslashTeam,
-            searchKey: '100%_!',
-            tx: txSession
-          });
-          expect(hitWildcard.list.map((r) => r._id)).toEqual([backslashSkill._id]);
-
-          const hitDesc = await repo.listActive({
-            teamId: backslashTeam,
-            searchKey: 'c\\d',
-            tx: txSession
-          });
-          expect(hitDesc.list.map((r) => r._id)).toEqual([backslashSkill._id]);
-
-          const hitIstanbul = await repo.listActive({
-            teamId: backslashTeam,
-            searchKey: 'İstanbul',
-            tx: txSession
-          });
-          expect(hitIstanbul.total).toBe(2);
-          expect(hitIstanbul.list.map((r) => r._id).sort()).toEqual(
-            [obIstanbulName._id, obIstanbulDesc._id].sort()
-          );
-
-          for (const nonMatchingKey of ['i\u0307stanbul', 'istanbul']) {
-            const miss = await repo.listActive({
+          const assertObSessionSearch = async (searchKey: string, expectedIds: string[]) => {
+            const res = await repo.listActive({
               teamId: backslashTeam,
-              searchKey: nonMatchingKey,
+              searchKey,
               tx: txSession
             });
-            expect(miss.total).toBe(0);
-            expect(miss.list).toEqual([]);
-          }
+            expect(res.total, `session searchKey=${JSON.stringify(searchKey)} total`).toBe(
+              expectedIds.length
+            );
+            expect(
+              res.list.map((r) => r._id).sort(),
+              `session searchKey=${JSON.stringify(searchKey)} ids`
+            ).toEqual([...expectedIds].sort());
+          };
 
-          const hitGreekLower = await repo.listActive({
-            teamId: backslashTeam,
-            searchKey: 'ος',
-            tx: txSession
-          });
-          expect(hitGreekLower.total).toBe(1);
-          expect(hitGreekLower.list.map((r) => r._id)).toEqual([obGreek._id]);
+          await assertObSessionSearch('A\\B', [backslashSkill._id]);
+          await assertObSessionSearch('100%_!', [backslashSkill._id]);
+          await assertObSessionSearch('c\\d', [backslashSkill._id]);
+          await assertObSessionSearch('İstanbul', [obIstanbulName._id, obIstanbulDesc._id]);
+          await assertObSessionSearch('i\u0307stanbul', [obCombining._id]);
+          await assertObSessionSearch('\u0307stan', [obCombining._id]);
+          await assertObSessionSearch('istanbul', [obAsciiIstanbul._id]);
+          await assertObSessionSearch('ος', [obGreek._id]);
+          await assertObSessionSearch('CAFÉ', [obCafe._id]);
+          await assertObSessionSearch('cafe', [obCafePlain._id]);
+          await assertObSessionSearch('研发a组', [obHalfAlpha._id]);
+          await assertObSessionSearch('研发Ａ组', [obFullAlpha._id]);
+          await assertObSessionSearch('部门1', [obHalfDigit._id]);
+          await assertObSessionSearch('部门１', [obFullDigit._id]);
+          await assertObSessionSearch('営業カナ', [obKata._id]);
+          await assertObSessionSearch('営業かな', [obHira._id]);
+          await assertObSessionSearch('営業ｶﾅ', [obHalfKata._id]);
+          await assertObSessionSearch('分组1', [obHalfDigit._id]);
+          await assertObSessionSearch('分组①', [obCircled._id]);
+          await assertObSessionSearch('\\[]().*+?^$|', [obMetaDesc._id]);
         } finally {
           await sql`SET SESSION sql_mode = ${origMode}`.execute(trx);
           if (origCollation) {

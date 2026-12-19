@@ -231,18 +231,94 @@ const isSameClaimCursor = <TKey>(prev: TKey | undefined, next: TKey): boolean =>
  */
 export const escapeOceanBaseLikePattern = (value: string): string => value.replace(/[!%_]/g, '!$&');
 
-const buildSqlLikeWithEscape = (
-  column: string | RawBuilder<unknown>,
-  pattern: string,
-  caseInsensitive: boolean
-): RawBuilder<SqlBool> => {
-  const lhs =
-    typeof column === 'string' ? sql.ref(assertOceanBaseIdentifier(column, 'LIKE column')) : column;
-  const patternBytes = Buffer.from(pattern, 'utf8');
-  if (caseInsensitive) {
-    return sql<SqlBool>`(${lhs} COLLATE utf8mb4_0900_as_ci) LIKE CONVERT(${patternBytes} USING utf8mb4) COLLATE utf8mb4_0900_as_ci ESCAPE '!'`;
+const ICU_REGEX_META_RE = /[\\^$.*+?()[\]{}|]/g;
+const escapeRegexLiteral = (value: string): string => value.replace(ICU_REGEX_META_RE, '\\$&');
+
+let unicodeSimpleCaseFoldClassMapCache: Map<number, string> | undefined;
+
+/**
+ * 惰性构建 Unicode Planes 0–1（`U+0041..U+1FFFF`）的 Simple Case Folding 等价字符类映射。
+ * 仅合并单码点 `toLowerCase()` / `toUpperCase()` 且通过 JS `/iu` 正则互匹配的码点，
+ * 排除多码点展开（如 `İ -> i\u0307`）、Turkish dotless `ı` 以及非大小写折合字符（全半角数字、假名、圆圈数字等）。
+ */
+const getUnicodeSimpleCaseFoldClassMap = (): Map<number, string> => {
+  if (unicodeSimpleCaseFoldClassMapCache !== undefined) {
+    return unicodeSimpleCaseFoldClassMapCache;
   }
-  return sql<SqlBool>`${lhs} LIKE CONVERT(${patternBytes} USING utf8mb4) COLLATE utf8mb4_bin ESCAPE '!'`;
+
+  const parent = new Map<number, number>();
+  const ensure = (x: number): void => {
+    if (!parent.has(x)) {
+      parent.set(x, x);
+    }
+  };
+  const find = (x: number): number => {
+    let root = x;
+    while (parent.get(root) !== root) {
+      root = parent.get(root)!;
+    }
+    let cur = x;
+    while (cur !== root) {
+      const next = parent.get(cur)!;
+      parent.set(cur, root);
+      cur = next;
+    }
+    return root;
+  };
+  const union = (a: number, b: number): void => {
+    ensure(a);
+    ensure(b);
+    const ra = find(a);
+    const rb = find(b);
+    if (ra !== rb) {
+      parent.set(Math.max(ra, rb), Math.min(ra, rb));
+    }
+  };
+
+  for (let cp = 0x0041; cp <= 0x1ffff; cp += 1) {
+    if (cp >= 0xd800 && cp <= 0xdfff) {
+      continue;
+    }
+    const ch = String.fromCodePoint(cp);
+    const lower = ch.toLowerCase();
+    const upper = ch.toUpperCase();
+    if (lower === ch && upper === ch) {
+      continue;
+    }
+
+    const matcher = new RegExp(`^${escapeRegexLiteral(ch)}$`, 'iu');
+    for (const variant of [lower, upper]) {
+      if (variant !== ch && [...variant].length === 1 && matcher.test(variant)) {
+        union(cp, variant.codePointAt(0)!);
+      }
+    }
+  }
+
+  const groups = new Map<number, number[]>();
+  for (const cp of parent.keys()) {
+    const root = find(cp);
+    const list = groups.get(root);
+    if (list !== undefined) {
+      list.push(cp);
+    } else {
+      groups.set(root, [cp]);
+    }
+  }
+
+  const foldMap = new Map<number, string>();
+  for (const members of groups.values()) {
+    if (members.length < 2) {
+      continue;
+    }
+    members.sort((a, b) => a - b);
+    const charClass = `[${members.map((cp) => String.fromCodePoint(cp)).join('')}]`;
+    for (const cp of members) {
+      foldMap.set(cp, charClass);
+    }
+  }
+
+  unicodeSimpleCaseFoldClassMapCache = foldMap;
+  return foldMap;
 };
 
 /**
@@ -256,20 +332,48 @@ const buildSqlLikeWithEscape = (
 export const sqlLikeWithEscape = (
   column: string | RawBuilder<unknown>,
   pattern: string
-): RawBuilder<SqlBool> => buildSqlLikeWithEscape(column, pattern, false);
+): RawBuilder<SqlBool> => {
+  const lhs =
+    typeof column === 'string' ? sql.ref(assertOceanBaseIdentifier(column, 'LIKE column')) : column;
+  const patternBytes = Buffer.from(pattern, 'utf8');
+  return sql<SqlBool>`${lhs} LIKE CONVERT(${patternBytes} USING utf8mb4) COLLATE utf8mb4_bin ESCAPE '!'`;
+};
 
 /**
- * 构造显式带非反斜杠 `ESCAPE '!'` 的 OceanBase 大小写不敏感 `LIKE` 条件表达式（支持列名字符串或自定义 Kysely `RawBuilder` 左侧表达式）。
+ * 构造兼容 OceanBase 4.3.3+ 与 SeekDB 的大小写不敏感子串匹配表达式（仅依赖通用排序规则 `utf8mb4_bin` 与 `REGEXP_LIKE(..., 'c')`）。
  *
- * 两侧统一使用 `utf8mb4_0900_as_ci`（区分重音、不区分大小写、NO_PAD），并保留 `Buffer` + `CONVERT` + `ESCAPE '!'`：
- * - 免疫会话排序规则与 `NO_BACKSLASH_ESCAPES`，且避免 JS `toLowerCase()` 对 `İstanbul`（U+0130）等字符的展开差异；
- * - 与 MongoDB PCRE2 `/i` 对齐（`İstanbul`/`İstanbul`=1、`İstanbul`/`istanbul`=0、`İstanbul`/`i\u0307stanbul`=0、`ΟΣ`/`ος`=1、`café`/`CAFÉ`=1、`café`/`cafe`=0）。
- * 调用方需先使用 `escapeOceanBaseLikePattern` 转义原始检索词后再拼接通配符，切勿在 JS 侧预调 `toLowerCase()`。
+ * - 不依赖 4.3.4 才引入的 `utf8mb4_0900_as_ci`，避免 4.3.3 报 `OB_ERR_UNKNOWN_COLLATION`；
+ * - 使用 Unicode Simple Case Folding 字符类 + `'c'` 区分大小写二进制正则，免疫会话 `collation_connection` 与 `NO_BACKSLASH_ESCAPES`，
+ *   并与 MongoDB PCRE2 `$regex /i` 对齐（区分重音、不折合全半角数字/假名/圆圈数字、不将 `İ` 展开为 `i\u0307`）；
+ * - 空字面量退化为 `IS NOT NULL`，避免空正则报错并与 MongoDB `new RegExp('', 'i')` 对齐。
  */
-export const sqlCaseInsensitiveLikeWithEscape = (
+export const sqlCaseInsensitiveContains = (
   column: string | RawBuilder<unknown>,
-  pattern: string
-): RawBuilder<SqlBool> => buildSqlLikeWithEscape(column, pattern, true);
+  literal: string
+): RawBuilder<SqlBool> => {
+  const lhs =
+    typeof column === 'string'
+      ? sql.ref(assertOceanBaseIdentifier(column, 'REGEXP_LIKE column'))
+      : column;
+  if (literal.length === 0) {
+    return sql<SqlBool>`${lhs} IS NOT NULL`;
+  }
+
+  const foldMap = getUnicodeSimpleCaseFoldClassMap();
+  let pattern = '';
+  for (const ch of literal) {
+    const cp = ch.codePointAt(0)!;
+    if (cp === 0) {
+      pattern += '\\x00';
+      continue;
+    }
+    const foldedClass = foldMap.get(cp);
+    pattern += foldedClass !== undefined ? foldedClass : escapeRegexLiteral(ch);
+  }
+
+  const patternBytes = Buffer.from(pattern, 'utf8');
+  return sql<SqlBool>`REGEXP_LIKE(${lhs}, CONVERT(${patternBytes} USING utf8mb4) COLLATE utf8mb4_bin, 'c')`;
+};
 
 /**
  * 按无尾空格补齐（NO-PAD）的原始 UTF-8 字节序比较两个字符串（避免 JS UTF-16 `<`/`>` 在非 BMP 字符如 `U+1F600` 与 `\uFFFF` 上反序）。
