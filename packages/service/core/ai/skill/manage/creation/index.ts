@@ -128,8 +128,7 @@ export async function completePendingSkillCreation(data: AgentSkillCreateJobData
         await removeSkillPackageTTL(storageInfo.key, tx);
       },
       {
-        repos: [AgentSkillRepoToken, AgentSkillsVersionRepoToken, S3TtlRepoToken],
-        timeoutScope: 'commit'
+        repos: [AgentSkillRepoToken, AgentSkillsVersionRepoToken, S3TtlRepoToken]
       }
     );
   } catch (error) {
