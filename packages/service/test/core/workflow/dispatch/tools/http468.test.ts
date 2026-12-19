@@ -111,6 +111,67 @@ describe('dispatchHttp468Request empty keys', () => {
   );
 });
 
+describe('dispatchHttp468Request JSON body variables', () => {
+  beforeEach(() => {
+    axiosMock.mockReset();
+    axiosMock.mockResolvedValue({ data: {} });
+    isInternalAddressMock.mockReset();
+    isInternalAddressMock.mockResolvedValue(false);
+  });
+
+  it.each([
+    '{"raw": {{profile}}, "text": "Profile: {{profile}}"}',
+    '{"text": "Profile: {{profile}}", "raw": {{profile}}}',
+    `{raw: {{profile}}, /* " */ text: 'Profile: {{profile}}'}`,
+    `{text: 'Profile: {{profile}}', // "\n raw: {{profile}}}`
+  ])('sends a variable used inside and outside quotes: %s', async (httpJsonBody) => {
+    const profile = { name: `O'Brien said "hello"\non C:\\tmp` };
+    const props = buildProps(ContentTypes.json);
+    props.variableContext = { toRuntimeRecord: () => ({ profile }) };
+    props.params[NodeInputKeyEnum.httpJsonBody] = httpJsonBody;
+
+    await dispatchHttp468Request(props);
+
+    expect(axiosMock.mock.calls[0][0].data).toEqual({
+      raw: profile,
+      text: `Profile: ${JSON.stringify(profile)}`
+    });
+  });
+
+  it.each([`note: '5"',`, '/* " */', '// "\u2028'])(
+    'keeps repeated raw values outside JSON5 strings and comments: %s',
+    async (separator) => {
+      const props = buildProps(ContentTypes.json);
+      props.params[NodeInputKeyEnum.httpJsonBody] = `{a: {{missing}}, ${separator} b: {{missing}}}`;
+
+      await dispatchHttp468Request(props);
+
+      expect(axiosMock.mock.calls[0][0].data).toMatchObject({ a: null, b: null });
+    }
+  );
+
+  it('keeps literal opening braces before a raw node reference', async () => {
+    const props = buildProps(ContentTypes.json);
+    props.params[NodeInputKeyEnum.httpJsonBody] = '{prefix: "{{", value: {{$node.missing$}}}';
+
+    await dispatchHttp468Request(props);
+
+    expect(axiosMock.mock.calls[0][0].data).toEqual({ prefix: '{{', value: null });
+  });
+
+  it('keeps serialized text consistent after recursive substitution', async () => {
+    const props = buildProps(ContentTypes.json);
+    const variables = { profile: { name: '{{name}}' }, name: 'A"B' };
+    props.variableContext = { toRuntimeRecord: () => variables };
+    props.params[NodeInputKeyEnum.httpJsonBody] = '{raw: {{profile}}, text: "{{profile}}"}';
+
+    await dispatchHttp468Request(props);
+
+    const raw = { name: variables.name };
+    expect(axiosMock.mock.calls[0][0].data).toEqual({ raw, text: JSON.stringify(raw) });
+  });
+});
+
 describe('dispatchHttp468Request error body', () => {
   beforeEach(() => {
     axiosMock.mockReset();
