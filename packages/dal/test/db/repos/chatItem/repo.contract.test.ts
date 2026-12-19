@@ -4,22 +4,27 @@ import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { ChatRoleEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DbUniqueConflictError } from '@fastgpt/dal/db/errors';
+import { sql } from 'kysely';
+import { DbConfigurationError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
 import { inspectMongoIndexes, syncMongoCollectionIndexes } from '@fastgpt/dal/db/mongo/indexSync';
 import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
-  assertPhase1APureOceanBaseFailClosed,
   captureAndExplainMongoQuery,
   createContractBackends,
   createMongoTestHarness,
+  explainCapturedOceanBaseQueries,
   inspectMongoExplainResult,
-  runPhase1AHybridVerification,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
 import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
+import {
+  CHAT_ITEM_OCEANBASE_DDL,
+  ChatItemTableName,
+  type ChatItemDatabase
+} from '../../../../db/repos/chatItem/oceanbase/table';
 import {
   CHAT_ITEM_CHUNK_SIZE,
   ChatItemAppLogExportStatsRowSchema,
@@ -445,245 +450,6 @@ describe('ChatItemRepository Phase 1A purity, schema & OceanBase guards', () => 
     ).toEqual({
       userGoodFeedback: null,
       userBadFeedback: ''
-    });
-  });
-
-  it('fails closed in pure OceanBase mode across all repository methods including early-return inputs', async () => {
-    const repo = injectRepo(ChatItemRepoToken);
-    const scope = {
-      sourceType: ChatSourceTypeEnum.app,
-      sourceId: 'invalid-id'
-    };
-    const chatScope = { ...scope, chatId: '' };
-
-    await assertPhase1APureOceanBaseFailClosed({
-      invocations: [
-        () => repo.createMany({ items: [] }),
-        () => repo.softDeleteByDataIds({ ...chatScope, dataIds: [] }),
-        () => repo.deleteBySource({ ...scope, chatIds: [] }),
-        () => repo.reassignChatId({ ...scope, fromChatId: '', toChatId: '' }),
-        () => repo.findExistingDataId({ ...chatScope, dataIds: [] }),
-        () => repo.findActiveRefByDataId({ ...chatScope, dataId: '', obj: ChatRoleEnum.AI }),
-        () => repo.findTimeByDataId({ ...chatScope, dataId: '' }),
-        () => repo.findAiInlineResponseByDataId({ ...chatScope, dataId: '' }),
-        () => repo.findAiUserFeedbackByDataId({ ...chatScope, dataId: '' }),
-        () => repo.findLogPushItemById({ id: 'invalid-id' }),
-        () => repo.findActiveAiForInteractiveUpdate({ ...chatScope, dataId: '' }),
-        () => repo.findLatestActiveInteractiveTail({ ...chatScope }),
-        () =>
-          repo.findActiveValueByScope({
-            ...chatScope,
-            teamId: 'invalid-id',
-            tmbId: 'invalid-id',
-            dataId: '',
-            obj: ChatRoleEnum.AI
-          }),
-        () => repo.countByChat({ ...chatScope }),
-        () => repo.findByDataId({ ...chatScope, dataId: '' }),
-        () => repo.findLatestContextCheckpoint({ ...chatScope }),
-        () => repo.findLatestPlan({ ...chatScope, fields: ['dataId'] }),
-        () => repo.listByChat({ ...chatScope, fields: ['dataId'], sortDirection: 'asc' }),
-        () =>
-          repo.findPairedIdByDataIdAndRole({
-            ...chatScope,
-            dataId: '',
-            obj: ChatRoleEnum.AI,
-            direction: 'after',
-            anchorId: 'invalid-id'
-          }),
-        () =>
-          repo.existsInIdDirection({
-            ...chatScope,
-            direction: 'before',
-            anchorId: 'invalid-id'
-          }),
-        () => repo.listByDataIds({ ...chatScope, dataIds: [], fields: ['dataId'] }),
-        () =>
-          repo.listWorkflowBuilderTaskReferenceItems({
-            ...chatScope,
-            teamId: 'invalid-id',
-            tmbId: 'invalid-id',
-            referenceDataIds: [],
-            toolFunctionNames: [],
-            taskId: '',
-            fields: ['dataId']
-          }),
-        () =>
-          repo.finalizePreparedItem({
-            ...chatScope,
-            dataId: '',
-            obj: ChatRoleEnum.AI,
-            data: {}
-          }),
-        () => repo.setAiErrorMsg({ ...chatScope, dataId: '', errorMsg: 'err' }),
-        () =>
-          repo.updateInteractiveAiItem({
-            id: 'invalid-id',
-            expectedVersion: 0,
-            data: { value: [], durationSeconds: 1 }
-          }),
-        () => repo.patchValueInteractiveEntries({ id: 'invalid-id', updates: [] }),
-        () =>
-          repo.updateInteractiveCardStatus({
-            ...chatScope,
-            aiChatItemDataId: '',
-            interruptIds: [],
-            fromStatus: 'pending',
-            toStatus: 'submitted'
-          }),
-        () =>
-          repo.updateAdminFeedback({
-            ...chatScope,
-            dataId: '',
-            adminFeedback: { datasetId: 'd', collectionId: 'c', feedbackDataId: 'f', q: 'q' }
-          }),
-        () => repo.updateUserFeedback({ ...chatScope, dataId: '' }),
-        () => repo.updateFeedbackReadStatus({ ...chatScope, dataId: '', isRead: true }),
-        () => repo.removeCustomFeedbackAtIndex({ ...chatScope, dataId: '', index: 0 }),
-        () =>
-          repo.listActiveWorkflowBuilderVersionItems({
-            ...chatScope,
-            tmbId: 'invalid-id'
-          }),
-        () =>
-          repo.prependWorkflowBuilderVersionIfAbsent({
-            ...chatScope,
-            tmbId: 'invalid-id',
-            dataId: '',
-            version: makeWorkflowBuilderVersion(1)
-          }),
-        () =>
-          repo.commitWorkflowBuilderVersionApplied({
-            id: 'invalid-id',
-            checksum: 'chk-1',
-            appliedVersion: {
-              ...makeWorkflowBuilderVersion(1),
-              appliedAt: '2026-12-01T00:01:00.000Z'
-            }
-          }),
-        () => repo.listFeedbackDataIds({ ...chatScope, feedbackType: 'good' }),
-        () => repo.aggregateFeedbackStats({ ...chatScope }),
-        () => repo.areCollectionsCitedInLatestAiItems({ ...chatScope, collectionIds: [] }),
-        () => repo.aggregateAppLogPageStats({ ...scope, chatIds: [] }),
-        () =>
-          repo.aggregateAppLogExportStats({
-            ...scope,
-            chatIds: [],
-            needResponseTime: false,
-            needPoints: false,
-            needFeedback: false,
-            needCustomFeedback: false,
-            needAnnotated: false
-          })
-      ],
-      expectedMessagePattern: /ChatItemRepository/
-    });
-  });
-
-  it('routes Mongo-only transactions cleanly in Phase 1A hybrid mode and rejects OceanBase transactions', async () => {
-    const teamId = createEntityId();
-    const tmbId = createEntityId();
-    const sourceId = createEntityId();
-
-    await runPhase1AHybridVerification({
-      collections: [chatItemMongoCollection],
-      verify: async ({ getOceanBaseTxCalls, assertRejectsOceanBaseTx }) => {
-        const repo = injectRepo(ChatItemRepoToken);
-
-        await runInTransaction(
-          async (tx) => {
-            const created = await repo.createMany({
-              items: [
-                {
-                  teamId,
-                  tmbId,
-                  sourceType: ChatSourceTypeEnum.app,
-                  sourceId,
-                  chatId: 'hybrid-chat',
-                  dataId: 'round-1',
-                  obj: ChatRoleEnum.Human,
-                  value: [{ text: { content: 'hello' } }]
-                },
-                {
-                  teamId,
-                  tmbId,
-                  sourceType: ChatSourceTypeEnum.app,
-                  sourceId,
-                  chatId: 'hybrid-chat',
-                  dataId: 'round-1',
-                  obj: ChatRoleEnum.AI,
-                  value: [{ text: { content: 'world' } }]
-                }
-              ],
-              tx
-            });
-            expect(created).toHaveLength(2);
-
-            const inTxCount = await repo.countByChat({
-              sourceType: ChatSourceTypeEnum.app,
-              sourceId,
-              chatId: 'hybrid-chat',
-              tx
-            });
-            expect(inTxCount).toBe(2);
-
-            // 事务内传 useReadReplica: true 时仍应安全走事务内读路径而不报 readConcern 冲突
-            const pageStatsInTx = await repo.aggregateAppLogPageStats({
-              sourceType: ChatSourceTypeEnum.app,
-              sourceId,
-              chatIds: ['hybrid-chat'],
-              useReadReplica: true,
-              tx
-            });
-            expect(pageStatsInTx.get('hybrid-chat')?.messageCount).toBe(2);
-          },
-          { repos: [ChatItemRepoToken] }
-        );
-        expect(getOceanBaseTxCalls()).toBe(0);
-
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.createMany({
-            items: [
-              {
-                teamId,
-                tmbId,
-                sourceType: ChatSourceTypeEnum.app,
-                sourceId,
-                chatId: 'hybrid-chat',
-                dataId: 'round-2',
-                obj: ChatRoleEnum.Human
-              }
-            ],
-            tx: obTx
-          })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.listByChat({
-            sourceType: ChatSourceTypeEnum.app,
-            sourceId,
-            chatId: 'hybrid-chat',
-            fields: ['dataId'],
-            sortDirection: 'asc',
-            tx: obTx
-          })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.aggregateFeedbackStats({
-            sourceType: ChatSourceTypeEnum.app,
-            sourceId,
-            chatId: 'hybrid-chat',
-            tx: obTx
-          })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.deleteBySource({
-            sourceType: ChatSourceTypeEnum.app,
-            sourceId,
-            chatIds: ['hybrid-chat'],
-            tx: obTx
-          })
-        );
-      }
     });
   });
 });
@@ -1257,7 +1023,9 @@ describe('ChatItemRepository legacy upgrade, physical BSON & index explain parit
 
 describe('ChatItemRepository behavioral contract suite', () => {
   const contractBackends = createContractBackends({
-    mongoCollections: [chatItemMongoCollection]
+    mongoCollections: [chatItemMongoCollection],
+    oceanBaseTables: [ChatItemTableName],
+    oceanBaseDdls: [CHAT_ITEM_OCEANBASE_DDL]
   });
 
   for (const backend of contractBackends) {
@@ -1274,6 +1042,45 @@ describe('ChatItemRepository behavioral contract suite', () => {
 
       afterAll(async () => {
         await backend.teardown();
+      });
+
+      it('rejects foreign-dialect transactions even on early-return inputs', async () => {
+        const repo = injectRepo(ChatItemRepoToken);
+        const scope = { sourceType: ChatSourceTypeEnum.app, sourceId: 'invalid-id' };
+        const chatScope = { ...scope, chatId: '' };
+        const foreignDialect = backend.dialect === 'oceanbase' ? 'mongo' : 'oceanbase';
+        const foreignManaged = createManagedDbSession({
+          dialect: foreignDialect,
+          datasource: 'main',
+          nativeTx: {}
+        });
+        try {
+          await expect(repo.createMany({ items: [], tx: foreignManaged.session })).rejects.toThrow(
+            DbConfigurationError
+          );
+          await expect(
+            repo.softDeleteByDataIds({ ...chatScope, dataIds: [], tx: foreignManaged.session })
+          ).rejects.toThrow(DbConfigurationError);
+          await expect(
+            repo.deleteBySource({ ...scope, chatIds: [], tx: foreignManaged.session })
+          ).rejects.toThrow(DbConfigurationError);
+          await expect(
+            repo.listByChat({
+              ...chatScope,
+              fields: ['dataId'],
+              sortDirection: 'asc',
+              tx: foreignManaged.session
+            })
+          ).rejects.toThrow(DbConfigurationError);
+          await expect(
+            repo.aggregateFeedbackStats({ ...chatScope, tx: foreignManaged.session })
+          ).rejects.toThrow(DbConfigurationError);
+          await expect(
+            repo.aggregateAppLogPageStats({ ...scope, chatIds: [], tx: foreignManaged.session })
+          ).rejects.toThrow(DbConfigurationError);
+        } finally {
+          await foreignManaged.dispose('aborted');
+        }
       });
       it('handles CRUD, chunked writes/deletes/reads (> CHUNK_SIZE), soft delete, and reassignChatId', async () => {
         const repo = injectRepo(ChatItemRepoToken);
@@ -1473,20 +1280,37 @@ describe('ChatItemRepository behavioral contract suite', () => {
 
         // 注入一条未知 obj 的脏行后，listByChat 必须 Warn & Skip 仅隔离该脏行；
         // 在带 limit（如 pageSize + 1 探针）的分页读取中，必须沿原始尾文档 _id 补齐剩余有效记录。
-        const badRowId = new Types.ObjectId();
-        await ctx.insertRawRow({
-          table: ChatItemCollectionName,
-          row: {
-            _id: badRowId,
-            teamId: new Types.ObjectId(teamId),
-            tmbId: new Types.ObjectId(tmbId),
-            appId: new Types.ObjectId(appId),
-            chatId: chatScope.chatId,
-            dataId: 'bad-role-row',
-            obj: 'FutureUnknownRole',
-            value: [{ text: { content: 'bad' } }]
-          }
-        });
+        const badRowId = createEntityId();
+        if (backend.dialect === 'mongo') {
+          await ctx.insertRawRow({
+            table: ChatItemCollectionName,
+            row: {
+              _id: new Types.ObjectId(badRowId),
+              teamId: new Types.ObjectId(teamId),
+              tmbId: new Types.ObjectId(tmbId),
+              appId: new Types.ObjectId(appId),
+              chatId: chatScope.chatId,
+              dataId: 'bad-role-row',
+              obj: 'FutureUnknownRole',
+              value: [{ text: { content: 'bad' } }]
+            }
+          });
+        } else {
+          await ctx.insertRawRow({
+            table: ChatItemTableName,
+            row: {
+              _id: badRowId,
+              team_id: teamId,
+              tmb_id: tmbId,
+              source_type: ChatSourceTypeEnum.app,
+              app_id: appId,
+              chat_id: chatScope.chatId,
+              data_id: 'bad-role-row',
+              obj: 'FutureUnknownRole',
+              value: JSON.stringify([{ text: { content: 'bad' } }])
+            }
+          });
+        }
         const filteredRows = await repo.listByChat({
           ...chatScope,
           fields: ['dataId', 'obj', 'value'],
@@ -1580,9 +1404,20 @@ describe('ChatItemRepository behavioral contract suite', () => {
           })
         ).toBe(true);
 
-        await getDbRuntime()
-          .bindMongoModel<ChatItemMongoDoc, Model<ChatItemMongoDoc>>(chatItemMongoCollection)
-          .deleteMany({ _id: { $in: [badRowId, new Types.ObjectId(tailHuman._id)] } });
+        if (backend.dialect === 'mongo') {
+          await getDbRuntime()
+            .bindMongoModel<ChatItemMongoDoc, Model<ChatItemMongoDoc>>(chatItemMongoCollection)
+            .deleteMany({ _id: { $in: [badRowId, new Types.ObjectId(tailHuman._id)] } });
+        } else {
+          const obDb = getDbRuntime().getOceanBaseExecutorResolver()({
+            datasource: 'main',
+            useReadReplica: false
+          }) as import('kysely').Kysely<ChatItemDatabase>;
+          await obDb
+            .deleteFrom(ChatItemTableName)
+            .where('_id', 'in', [String(badRowId), tailHuman._id])
+            .execute();
+        }
 
         // 配对锚点与方向存在性
         expect(
@@ -1688,6 +1523,19 @@ describe('ChatItemRepository behavioral contract suite', () => {
         });
         expect(afterPatch?.value).toEqual([{ text: { content: 'wait' } }]);
         expect(afterPatch?.version).toBe(0);
+
+        // interactive: null 对越界下标必须是 no-op（不得填充 null 或追加 {}）
+        expect(
+          await repo.patchValueInteractiveEntries({
+            id: a2._id,
+            updates: [{ index: 5, interactive: null }]
+          })
+        ).toBe(true);
+        const afterOobPatch = await repo.findActiveAiForInteractiveUpdate({
+          ...chatScope,
+          dataId: 'r2'
+        });
+        expect(afterOobPatch?.value).toEqual([{ text: { content: 'wait' } }]);
 
         // updateInteractiveAiItem 仅写入传入字段，并严格校验乐观并发版本
         expect(
@@ -1933,21 +1781,40 @@ describe('ChatItemRepository behavioral contract suite', () => {
         expect(a2._id).toBeTruthy();
 
         // 8. 历史聚合口径 1:1 对齐：正常内联积分累加，字符串脏值沿基线 $add 抛错（不静默归零）
-        await ctx.insertRawRow({
-          table: ChatItemCollectionName,
-          row: {
-            teamId: new Types.ObjectId(teamId),
-            tmbId: new Types.ObjectId(tmbId),
-            sourceType: ChatSourceTypeEnum.app,
-            appId: new Types.ObjectId(appId),
-            chatId: 'chat-points-ok',
-            dataId: 'pts-1',
-            obj: ChatRoleEnum.AI,
-            value: [],
-            responseData: [{ totalPoints: 2.5 }, { totalPoints: null }],
-            deleteTime: null
-          }
-        });
+        if (backend.dialect === 'mongo') {
+          await ctx.insertRawRow({
+            table: ChatItemCollectionName,
+            row: {
+              teamId: new Types.ObjectId(teamId),
+              tmbId: new Types.ObjectId(tmbId),
+              sourceType: ChatSourceTypeEnum.app,
+              appId: new Types.ObjectId(appId),
+              chatId: 'chat-points-ok',
+              dataId: 'pts-1',
+              obj: ChatRoleEnum.AI,
+              value: [],
+              responseData: [{ totalPoints: 2.5 }, { totalPoints: null }],
+              deleteTime: null
+            }
+          });
+        } else {
+          await ctx.insertRawRow({
+            table: ChatItemTableName,
+            row: {
+              _id: createEntityId(),
+              team_id: teamId,
+              tmb_id: tmbId,
+              source_type: ChatSourceTypeEnum.app,
+              app_id: appId,
+              chat_id: 'chat-points-ok',
+              data_id: 'pts-1',
+              obj: ChatRoleEnum.AI,
+              value: '[]',
+              response_data: JSON.stringify([{ totalPoints: 2.5 }, { totalPoints: null }]),
+              delete_time: null
+            }
+          });
+        }
         const okPointsStats = await repo.aggregateAppLogPageStats({
           sourceType: ChatSourceTypeEnum.app,
           sourceId: appId,
@@ -1955,21 +1822,40 @@ describe('ChatItemRepository behavioral contract suite', () => {
         });
         expect(okPointsStats.get('chat-points-ok')?.totalPointsFromChatItem).toBe(2.5);
 
-        await ctx.insertRawRow({
-          table: ChatItemCollectionName,
-          row: {
-            teamId: new Types.ObjectId(teamId),
-            tmbId: new Types.ObjectId(tmbId),
-            sourceType: ChatSourceTypeEnum.app,
-            appId: new Types.ObjectId(appId),
-            chatId: 'chat-points-bad',
-            dataId: 'pts-bad',
-            obj: ChatRoleEnum.AI,
-            value: [],
-            responseData: [{ totalPoints: 'not-a-number' }],
-            deleteTime: null
-          }
-        });
+        if (backend.dialect === 'mongo') {
+          await ctx.insertRawRow({
+            table: ChatItemCollectionName,
+            row: {
+              teamId: new Types.ObjectId(teamId),
+              tmbId: new Types.ObjectId(tmbId),
+              sourceType: ChatSourceTypeEnum.app,
+              appId: new Types.ObjectId(appId),
+              chatId: 'chat-points-bad',
+              dataId: 'pts-bad',
+              obj: ChatRoleEnum.AI,
+              value: [],
+              responseData: [{ totalPoints: 'not-a-number' }],
+              deleteTime: null
+            }
+          });
+        } else {
+          await ctx.insertRawRow({
+            table: ChatItemTableName,
+            row: {
+              _id: createEntityId(),
+              team_id: teamId,
+              tmb_id: tmbId,
+              source_type: ChatSourceTypeEnum.app,
+              app_id: appId,
+              chat_id: 'chat-points-bad',
+              data_id: 'pts-bad',
+              obj: ChatRoleEnum.AI,
+              value: '[]',
+              response_data: JSON.stringify([{ totalPoints: 'not-a-number' }]),
+              delete_time: null
+            }
+          });
+        }
         await expect(
           repo.aggregateAppLogPageStats({
             sourceType: ChatSourceTypeEnum.app,
@@ -2124,44 +2010,64 @@ describe('ChatItemRepository behavioral contract suite', () => {
           chatId: 'chat-inline-quote'
         };
 
-        await ctx.insertRawRow({
-          table: ChatItemCollectionName,
-          row: {
-            _id: new Types.ObjectId(createEntityId()),
-            teamId: new Types.ObjectId(teamId),
-            tmbId: new Types.ObjectId(tmbId),
-            sourceType: ChatSourceTypeEnum.app,
-            appId: new Types.ObjectId(appId),
-            chatId: chatScope.chatId,
-            dataId: 'ai-inline-1',
-            obj: ChatRoleEnum.AI,
-            value: [],
-            responseData: [
-              null,
-              'corrupt-entry',
+        const inlineResponseData = [
+          null,
+          'corrupt-entry',
+          {
+            id: 'chat-1',
+            moduleType: 'chatNode',
+            historyPreview: [{ obj: 'Human', value: 'very heavy history' }]
+          },
+          {
+            id: 'search-1',
+            moduleType: 'datasetSearchNode',
+            toolRes: { raw: 'heavy tool output' },
+            quoteList: [{ id: 'q1', collectionId: 'col1', q: 'heavy quote text' }],
+            retrievalResults: [{ id: 'r1', collectionId: 'col1', q: 'heavy retrieval' }],
+            pluginDetail: [
               {
-                id: 'chat-1',
-                moduleType: 'chatNode',
-                historyPreview: [{ obj: 'Human', value: 'very heavy history' }]
-              },
-              {
-                id: 'search-1',
+                id: 'nested-1',
                 moduleType: 'datasetSearchNode',
-                toolRes: { raw: 'heavy tool output' },
-                quoteList: [{ id: 'q1', collectionId: 'col1', q: 'heavy quote text' }],
-                retrievalResults: [{ id: 'r1', collectionId: 'col1', q: 'heavy retrieval' }],
-                pluginDetail: [
-                  {
-                    id: 'nested-1',
-                    moduleType: 'datasetSearchNode',
-                    quoteList: [{ id: 'q2', collectionId: 'col1' }]
-                  }
-                ]
+                quoteList: [{ id: 'q2', collectionId: 'col1' }]
               }
-            ],
-            time: new Date()
+            ]
           }
-        });
+        ];
+        if (backend.dialect === 'mongo') {
+          await ctx.insertRawRow({
+            table: ChatItemCollectionName,
+            row: {
+              _id: new Types.ObjectId(createEntityId()),
+              teamId: new Types.ObjectId(teamId),
+              tmbId: new Types.ObjectId(tmbId),
+              sourceType: ChatSourceTypeEnum.app,
+              appId: new Types.ObjectId(appId),
+              chatId: chatScope.chatId,
+              dataId: 'ai-inline-1',
+              obj: ChatRoleEnum.AI,
+              value: [],
+              responseData: inlineResponseData,
+              time: new Date()
+            }
+          });
+        } else {
+          await ctx.insertRawRow({
+            table: ChatItemTableName,
+            row: {
+              _id: createEntityId(),
+              team_id: teamId,
+              tmb_id: tmbId,
+              source_type: ChatSourceTypeEnum.app,
+              app_id: appId,
+              chat_id: chatScope.chatId,
+              data_id: 'ai-inline-1',
+              obj: ChatRoleEnum.AI,
+              value: '[]',
+              response_data: JSON.stringify(inlineResponseData),
+              time: new Date()
+            }
+          });
+        }
 
         const fullDoc = await repo.findAiInlineResponseByDataId({
           ...chatScope,
@@ -2258,6 +2164,209 @@ describe('ChatItemRepository behavioral contract suite', () => {
             chatId: 'tx-commit'
           })
         ).toBe(1);
+
+        if (backend.dialect === 'oceanbase') {
+          // Case C3: 80KB UTF-8 text in MEDIUMTEXT columns (errorMsg / feedbacks)
+          const bigText = '中'.repeat(28_000);
+          await repo.createMany({
+            items: [
+              {
+                teamId,
+                tmbId,
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: appId,
+                chatId: 'c3-big',
+                dataId: 'big-1',
+                obj: ChatRoleEnum.AI,
+                errorMsg: bigText,
+                userGoodFeedback: bigText,
+                userBadFeedback: bigText
+              }
+            ]
+          });
+          const bigRow = await repo.findByDataId({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: appId,
+            chatId: 'c3-big',
+            dataId: 'big-1',
+            fields: ['errorMsg', 'userGoodFeedback', 'userBadFeedback']
+          });
+          expect(bigRow?.errorMsg).toBe(bigText);
+          expect(bigRow?.userGoodFeedback).toBe(bigText);
+
+          // PAD SPACE: aggregateAppLogPageStats must keep 'pad-chat' and 'pad-chat ' distinct under GROUP BY.
+          const padItemA = createEntityId();
+          const padItemB = createEntityId();
+          await ctx.insertRawRow({
+            table: ChatItemTableName,
+            row: {
+              _id: padItemA,
+              team_id: teamId,
+              tmb_id: tmbId,
+              source_type: ChatSourceTypeEnum.app,
+              app_id: appId,
+              chat_id: 'pad-chat',
+              data_id: 'pad-d1',
+              obj: ChatRoleEnum.AI,
+              value: JSON.stringify([{ text: { content: 'a' } }]),
+              hide_in_ui: 0,
+              cite_collection_ids: JSON.stringify([]),
+              custom_feedbacks: JSON.stringify([]),
+              has_context_checkpoint: 0,
+              has_plan: 0,
+              has_workflow_builder_version: 0,
+              user_good_feedback_is_null: 0,
+              user_bad_feedback_is_null: 0,
+              response_data: JSON.stringify([{ totalPoints: 2 }])
+            }
+          });
+          await ctx.insertRawRow({
+            table: ChatItemTableName,
+            row: {
+              _id: padItemB,
+              team_id: teamId,
+              tmb_id: tmbId,
+              source_type: ChatSourceTypeEnum.app,
+              app_id: appId,
+              chat_id: 'pad-chat ',
+              data_id: 'pad-d2',
+              obj: ChatRoleEnum.AI,
+              value: JSON.stringify([{ text: { content: 'b' } }]),
+              hide_in_ui: 0,
+              cite_collection_ids: JSON.stringify([]),
+              custom_feedbacks: JSON.stringify([]),
+              has_context_checkpoint: 0,
+              has_plan: 0,
+              has_workflow_builder_version: 0,
+              user_good_feedback_is_null: 0,
+              user_bad_feedback_is_null: 0,
+              response_data: JSON.stringify([{ totalPoints: 9 }])
+            }
+          });
+          const padPageStats = await repo.aggregateAppLogPageStats({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: appId,
+            chatIds: ['pad-chat', 'pad-chat ']
+          });
+          expect(padPageStats.get('pad-chat')?.totalPointsFromChatItem).toBe(2);
+          expect(padPageStats.get('pad-chat ')?.totalPointsFromChatItem).toBe(9);
+
+          // patchValueInteractiveEntries with interactive: null on non-object element must remain no-op.
+          const nonObjId = createEntityId();
+          await ctx.insertRawRow({
+            table: ChatItemTableName,
+            row: {
+              _id: nonObjId,
+              team_id: teamId,
+              tmb_id: tmbId,
+              source_type: ChatSourceTypeEnum.app,
+              app_id: appId,
+              chat_id: 'non-obj-chat',
+              data_id: 'non-obj-d1',
+              obj: ChatRoleEnum.AI,
+              value: JSON.stringify(['not-an-object']),
+              hide_in_ui: 0,
+              cite_collection_ids: JSON.stringify([]),
+              custom_feedbacks: JSON.stringify([]),
+              has_context_checkpoint: 0,
+              has_plan: 0,
+              has_workflow_builder_version: 0,
+              user_good_feedback_is_null: 0,
+              user_bad_feedback_is_null: 0
+            }
+          });
+          expect(
+            await repo.patchValueInteractiveEntries({
+              id: nonObjId,
+              updates: [{ index: 0, interactive: null }]
+            })
+          ).toBe(true);
+          expect(
+            (
+              await repo.findByDataId({
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: appId,
+                chatId: 'non-obj-chat',
+                dataId: 'non-obj-d1',
+                fields: ['value']
+              })
+            )?.value
+          ).toEqual(['not-an-object']);
+
+          // Case E/F: SeekDB EXPLAIN with noise rows & ANALYZE TABLE
+          const obDb = getDbRuntime().getOceanBaseExecutorResolver()({
+            datasource: 'main',
+            useReadReplica: false
+          }) as import('kysely').Kysely<ChatItemDatabase>;
+          await repo.createMany({
+            items: Array.from({ length: 60 }, (_, i) => ({
+              teamId: createEntityId(),
+              tmbId: createEntityId(),
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: createEntityId(),
+              chatId: `noise-${i}`,
+              dataId: `d-${i}`,
+              obj: ChatRoleEnum.AI
+            }))
+          });
+          await sql`ANALYZE TABLE chatitems`.execute(obDb);
+          const scope = {
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: appId,
+            chatId: 'tx-commit'
+          };
+          const plans = await explainCapturedOceanBaseQueries({
+            db: obDb,
+            run: async () => {
+              await repo.findByDataId({ ...scope, dataId: 'd-ok', fields: ['dataId'] });
+              await repo.listByChat({
+                ...scope,
+                fields: ['dataId'],
+                sortDirection: 'desc',
+                limit: 20
+              });
+              await repo.findLatestContextCheckpoint({ ...scope, fields: ['dataId'] });
+              await repo.findLatestPlan({ ...scope, fields: ['dataId'] });
+              await repo.aggregateFeedbackStats(scope);
+              await repo.aggregateAppLogPageStats({
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: appId,
+                chatIds: ['pad-chat', 'pad-chat ']
+              });
+              await repo.aggregateAppLogExportStats({
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: appId,
+                chatIds: ['pad-chat', 'pad-chat '],
+                needResponseTime: true,
+                needPoints: true,
+                needFeedback: true,
+                needCustomFeedback: true,
+                needAnnotated: true
+              });
+              await repo.listWorkflowBuilderTaskReferenceItems({
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: appId,
+                chatId: 'pad-chat',
+                teamId,
+                tmbId,
+                referenceDataIds: ['pad-d1'],
+                toolFunctionNames: [],
+                taskId: '',
+                fields: ['dataId']
+              });
+              await repo.areCollectionsCitedInLatestAiItems({
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: appId,
+                chatId: 'pad-chat',
+                collectionIds: ['col-1']
+              });
+            }
+          });
+          expect(plans.length).toBeGreaterThanOrEqual(9);
+          for (const { plan } of plans) {
+            expect(plan).not.toContain('TABLE FULL SCAN');
+          }
+        }
       });
     });
   }

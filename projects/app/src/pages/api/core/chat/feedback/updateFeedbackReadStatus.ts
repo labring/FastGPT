@@ -1,4 +1,5 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
 import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { NextAPI } from '@/service/middleware/entry';
@@ -51,7 +52,7 @@ async function handler(req: ApiRequestProps): Promise<UpdateFeedbackReadStatusRe
         tx
       });
     },
-    { dialect: 'mongo', timeoutScope: 'commit' }
+    { repos: [ChatItemRepoToken, ChatRepoToken] }
   );
 
   return UpdateFeedbackReadStatusResponseSchema.parse({ success: true });
