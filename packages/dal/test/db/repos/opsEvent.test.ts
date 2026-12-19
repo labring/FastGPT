@@ -1266,6 +1266,148 @@ describe('OpsEventRepository live contract (MongoDB + OceanBase)', () => {
         ]);
       });
 
+      it('preserves NO-PAD userId semantics across chunked matchedUserIds and whitespace-only users without double counting', async () => {
+        const dbNow = await getDbServerNow();
+        const since = new Date(dbNow.getTime() - 10 * 60_000);
+        const teamId = createEntityId();
+
+        const createdU1 = await repo.create({
+          data: {
+            domain: 'sandbox',
+            createdAt: new Date(dbNow.getTime() - 4000),
+            level: 'error',
+            operation: 'provision',
+            category: 'pod_ready_timeout',
+            teamId,
+            userId: 'u1',
+            message: 'np u1'
+          }
+        });
+        const createdU1Space = await repo.create({
+          data: {
+            domain: 'sandbox',
+            createdAt: new Date(dbNow.getTime() - 3000),
+            level: 'error',
+            operation: 'provision',
+            category: 'pod_ready_timeout',
+            teamId,
+            userId: 'u1 ',
+            message: 'np u1 space'
+          }
+        });
+        const createdBlank = await repo.create({
+          data: {
+            domain: 'sandbox',
+            createdAt: new Date(dbNow.getTime() - 2000),
+            level: 'warn',
+            operation: 'runtime',
+            category: 'quota_exceeded',
+            teamId,
+            userId: ' ',
+            message: 'np blank'
+          }
+        });
+        const createdTab = await repo.create({
+          data: {
+            domain: 'sandbox',
+            createdAt: new Date(dbNow.getTime() - 1000),
+            level: 'warn',
+            operation: 'runtime',
+            category: 'volume_error',
+            teamId,
+            userId: '\t',
+            message: 'np tab'
+          }
+        });
+
+        // 1. 单块查询仅传 'u1' 时，不得误命中 'u1 '。
+        const onlyU1 = await repo.findPage({
+          domain: 'sandbox',
+          since,
+          teamId,
+          matchedUserIds: ['u1'],
+          offset: 0,
+          pageSize: 10
+        });
+        expect(onlyU1.total).toBe(1);
+        expect(onlyU1.list.map((item) => item._id)).toEqual([createdU1._id]);
+
+        // 2. 跨 500 分片拆分 'u1'（chunk 0）与 'u1 '（chunk 1），total 与 summaryByCategory 不得重复计数。
+        const matchedUserIds = [
+          'u1',
+          ' ',
+          ...Array.from({ length: 500 }, (_, idx) => `ops-pad-dummy-${idx}`),
+          'u1 ',
+          '\t'
+        ];
+        const page = await repo.findPage({
+          domain: 'sandbox',
+          since,
+          teamId,
+          matchedUserIds,
+          offset: 0,
+          pageSize: 10
+        });
+        expect(page.total).toBe(4);
+        expect(page.list.map((item) => item._id)).toEqual([
+          createdTab._id,
+          createdBlank._id,
+          createdU1Space._id,
+          createdU1._id
+        ]);
+        expect(page.summaryByCategory).toEqual([
+          { category: 'pod_ready_timeout', count: 2 },
+          { category: 'quota_exceeded', count: 1 },
+          { category: 'volume_error', count: 1 }
+        ]);
+
+        // 3. OceanBase EXPLAIN 确认 CAST(user_id AS BINARY) IN (...) 仍走 fg_ops_evt_dom_ct_id 索引。
+        if (backend.dialect === 'oceanbase') {
+          const obDb = getOceanBaseExecutor<OpsEventsDatabase>({
+            runtime: getDbRuntime('oceanbase'),
+            datasource: 'log'
+          });
+          const noiseRows = Array.from({ length: 120 }, (_, idx) => ({
+            _id: createEntityId(),
+            schema_version: 1,
+            domain: 'sandbox',
+            created_at: new Date(dbNow.getTime() - 20 * 60_000 - idx * 1000),
+            expire_at: new Date(dbNow.getTime() + RETENTION_MS),
+            level: 'error',
+            operation: 'provision',
+            category: 'pod_ready_timeout',
+            resource_type: null,
+            resource_id: null,
+            source_type: null,
+            source_id: null,
+            team_id: createEntityId(),
+            user_id: `noise-user-${idx}`,
+            message: `noise-${idx}`,
+            trace_id: null,
+            detail: '{}'
+          }));
+          await obDb.insertInto(OpsEventTableName).values(noiseRows).execute();
+          await sql`ANALYZE TABLE \`ops_events\``.execute(obDb);
+
+          const explainRes = await sql`
+            EXPLAIN SELECT \`_id\`, \`created_at\`
+            FROM \`ops_events\`
+            WHERE \`domain\` = 'sandbox'
+              AND \`created_at\` >= ${since}
+              AND \`expire_at\` > UTC_TIMESTAMP(3)
+              AND \`team_id\` = ${teamId}
+              AND CAST(\`user_id\` AS BINARY) IN (${Buffer.from('u1', 'utf8')}, ${Buffer.from('u1 ', 'utf8')})
+            ORDER BY \`created_at\` DESC, \`_id\` DESC
+            LIMIT 10
+          `.execute(obDb);
+          const explainText = explainRes.rows
+            .map((row) => String(Object.values(row ?? {}).join(' ')))
+            .join('\n');
+          expect(explainText).toContain('fg_ops_evt_dom_ct_id');
+          expect(explainText).not.toContain('TABLE FULL SCAN');
+        }
+      });
+
       it('lists recent events by resourceId with domain isolation, createdAt DESC + _id DESC order, and default limit 20', async () => {
         const dbNow = await getDbServerNow();
         const futureExpireAt = new Date(dbNow.getTime() + RETENTION_MS);

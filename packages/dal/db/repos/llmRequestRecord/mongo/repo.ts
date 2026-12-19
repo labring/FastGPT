@@ -1,6 +1,10 @@
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { MongoRepositoryBase } from '../../../mongo/base';
-import { buildEqOrInFilter, isMongoDocExpiredByProjectedNow } from '../../../mongo/query';
+import {
+  buildEqOrInFilter,
+  buildMongoExpiredDateExpr,
+  isMongoDocExpiredByProjectedNow
+} from '../../../mongo/query';
 import { dedupeNonEmptyStrings } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
@@ -60,12 +64,7 @@ export class MongoLLMRequestRecordRepository
           teamId: teamOid,
           requestId: parsed.requestId,
           // 用 $expr 内的 $type 严格限定标量 BSON Date，避免缺失、null、字符串或数组脏值被误删。
-          $expr: {
-            $and: [
-              { $eq: [{ $type: '$expiredTime' }, 'date'] },
-              { $lte: ['$expiredTime', '$$NOW'] }
-            ]
-          }
+          $expr: buildMongoExpiredDateExpr('expiredTime')
         },
         txOpts
       );

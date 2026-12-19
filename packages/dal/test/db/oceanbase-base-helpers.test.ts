@@ -34,6 +34,8 @@ import {
   sqlBitmaskHasAny,
   sqlBitmaskHasNone,
   sqlBitmaskOr,
+  sqlBinaryEq,
+  sqlBinaryIn,
   sqlCaseInsensitiveContains,
   sqlLikeWithEscape,
   sqlOceanBaseBinary,
@@ -1617,6 +1619,51 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
     expect(deepPage[19]?.score).toBe(181);
     expect(deepFetchedCounts.even).toBe(550);
     expect(deepFetchedCounts.odd).toBe(550);
+
+    // 非正或非有限/非安全整数 batchSize 必须 fail-closed 抛 RangeError（含空分片与 zero limit）
+    for (const badBatchSize of [
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      0,
+      -5,
+      1.5,
+      Number.MAX_SAFE_INTEGER + 1
+    ]) {
+      await expect(
+        mergeSortedPartitionWindow<string, WindowItem>({
+          partitions: [],
+          offset: 0,
+          limit: 0,
+          batchSize: badBatchSize,
+          compare,
+          fetchBatch: async () => []
+        })
+      ).rejects.toThrow(RangeError);
+    }
+  });
+
+  it('compiles NO-PAD binary predicates with UTF-8 Buffer parameters and fails closed on invalid inputs', () => {
+    const { db: mockDb } = createMockOceanBaseKysely(() => ({ rows: [] }));
+    const eqQuery = mockDb
+      .selectFrom('ob_helper_items')
+      .select('_id')
+      .where(sqlBinaryEq('code', 'u1 \\'))
+      .compile();
+    expect(eqQuery.sql).toContain('CAST(`code` AS BINARY) = ?');
+    expect(eqQuery.parameters).toEqual([Buffer.from('u1 \\', 'utf8')]);
+
+    const inQuery = mockDb
+      .selectFrom('ob_helper_items')
+      .select('_id')
+      .where(sqlBinaryIn('code', ['u1', 'u1 ']))
+      .compile();
+    expect(inQuery.sql).toContain('CAST(`code` AS BINARY) IN (?, ?)');
+    expect(inQuery.parameters).toEqual([Buffer.from('u1', 'utf8'), Buffer.from('u1 ', 'utf8')]);
+
+    expect(() => sqlBinaryIn('code', [])).toThrow(RangeError);
+    expect(() => sqlBinaryEq('bad col; DROP TABLE x', 'u1')).toThrow(RangeError);
+    expect(() => sqlBinaryIn('bad col; DROP TABLE x', ['u1'])).toThrow(RangeError);
   });
 });
 
@@ -1998,6 +2045,53 @@ describe('@fastgpt/dal/db/oceanbase/base live OceanBase primitives', () => {
         )
       ).rows.map((row) => row._id);
       expect(padSpaceOrderedIds).toEqual([id10, id20, id30]);
+
+      // 验证 sqlBinaryEq / sqlBinaryIn 在默认与 NO_BACKSLASH_ESCAPES 下精确区分尾空格与反斜杠
+      const spaceIdEmpty = createEntityId();
+      const spaceIdBlank = createEntityId();
+      const spaceIdTab = createEntityId();
+      const slashId = createEntityId();
+      await sql`DELETE FROM \`ob_space_sort_probe\``.execute(harness.db);
+      for (const item of [
+        { _id: id10, code: 'u1' },
+        { _id: id20, code: 'u1 ' },
+        { _id: spaceIdEmpty, code: '' },
+        { _id: spaceIdBlank, code: ' ' },
+        { _id: spaceIdTab, code: '\t' },
+        { _id: slashId, code: 'a\\b' }
+      ]) {
+        await sql`INSERT INTO \`ob_space_sort_probe\` (\`_id\`, \`code\`) VALUES (${item._id}, ${item.code})`.execute(
+          harness.db
+        );
+      }
+      expect(
+        (
+          await sql<{
+            _id: string;
+          }>`SELECT \`_id\` FROM \`ob_space_sort_probe\` WHERE ${sqlBinaryEq('code', 'u1 ')}`.execute(
+            harness.db
+          )
+        ).rows.map((row) => row._id)
+      ).toEqual([id20]);
+      expect(
+        (
+          await sql<{
+            _id: string;
+          }>`SELECT \`_id\` FROM \`ob_space_sort_probe\` WHERE ${sqlBinaryIn('code', ['u1', ' ', '\t', 'a\\b'])} ORDER BY \`_id\` ASC`.execute(
+            harness.db
+          )
+        ).rows.map((row) => row._id)
+      ).toEqual([id10, spaceIdBlank, spaceIdTab, slashId].sort());
+      expect(
+        (
+          await sql<{
+            _id: string;
+          }>`SELECT \`_id\` FROM \`ob_space_sort_probe\` WHERE OCTET_LENGTH(\`code\`) > 0 ORDER BY CAST(\`code\` AS BINARY) ASC`.execute(
+            harness.db
+          )
+        ).rows.map((row) => row._id)
+      ).toEqual([spaceIdTab, spaceIdBlank, slashId, id10, id20]);
+
       await sql`DROP TABLE IF EXISTS \`ob_space_sort_probe\``.execute(harness.db);
 
       // 校验 @fastgpt/global hashStr 与 OceanBase SQL SHA2(col, 256) 生成列摘要语义一致（含中文与尾空格）

@@ -34,7 +34,7 @@ export type AppChatLogsDatabase = {
 /**
  * `app_chat_logs` 表 OceanBase DDL（数据源 `log`）：
  * - 显式提取 `publish_source_type` 与 `publish_source_id` 支撑渠道归因聚合与过滤；
- * - `chat_id` 保留 `VARCHAR(1024)`、`user_id` 使用 `TEXT NOT NULL` 配合 `user_id(191)` 前缀索引，
+ * - `chat_id` 保留 `VARCHAR(1024)`、`user_id` 使用 `MEDIUMTEXT NOT NULL` 配合 `user_id(191)` 前缀索引，
  *   兼容任意长度外链用户身份（>255 字符）并保持索引键长上限；
  * - 通过可空 `active_chat_key` + `fg_acl_active_chat_uq` 为 `(team_id, app_id, chat_id)` 15 分钟滑动窗口首写提供互斥点；
  * - 指标列使用可空 `DOUBLE` 兼顾浮点积分/耗时及历史空值行读取契约。
@@ -44,7 +44,7 @@ export const APP_CHAT_LOG_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`app_chat
   \`team_id\` VARCHAR(24) NOT NULL,
   \`app_id\` VARCHAR(24) NOT NULL,
   \`chat_id\` VARCHAR(1024) NOT NULL,
-  \`user_id\` TEXT NOT NULL,
+  \`user_id\` MEDIUMTEXT NOT NULL,
   \`active_chat_key\` VARCHAR(64) NULL,
   \`publish_source_type\` VARCHAR(64) NULL,
   \`publish_source_id\` VARCHAR(24) NULL,

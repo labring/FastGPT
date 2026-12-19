@@ -12,11 +12,14 @@ import {
 } from '@fastgpt/global/support/user/audit/constants';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import {
+  chunkOceanBaseByParamBudget,
   compareOceanBaseUtf8,
   DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
+  DEFAULT_OCEANBASE_MAX_BIND_PARAMS,
   mergeSortedPartitionWindow,
   OceanBaseRepositoryBase,
-  parseOceanBaseJsonColumn
+  parseOceanBaseJsonColumn,
+  sqlBinaryIn
 } from '../../../oceanbase/base';
 import {
   clampQueryLimit,
@@ -187,6 +190,12 @@ type ValidatedTeamFilter = {
   allowedSystemEvents: string[];
 };
 
+type AuditQueryPartition = {
+  tmbIdsChunk?: readonly string[];
+  eventsChunk?: readonly string[];
+  useBinaryEventIn?: boolean;
+};
+
 const validateAdminFilter = ({
   dateStart,
   dateEnd,
@@ -321,11 +330,11 @@ export class OceanBaseTeamAuditRepository
   private buildAdminBaseQuery({
     db,
     filter,
-    tmbIdsChunk
+    partition
   }: {
     db: Kysely<TeamAuditsDatabase>;
     filter: ValidatedAdminFilter;
-    tmbIdsChunk?: readonly string[];
+    partition: AuditQueryPartition;
   }) {
     let query = db.selectFrom(TeamAuditTableName).where('event', 'in', filter.validEvents);
     if (filter.validDateStart !== undefined) {
@@ -334,8 +343,8 @@ export class OceanBaseTeamAuditRepository
     if (filter.validDateEnd !== undefined) {
       query = query.where('timestamp', '<=', filter.validDateEnd);
     }
-    if (tmbIdsChunk !== undefined) {
-      query = query.where('tmb_id', 'in', [...tmbIdsChunk]);
+    if (partition.tmbIdsChunk !== undefined) {
+      query = query.where('tmb_id', 'in', [...partition.tmbIdsChunk]);
     } else {
       query = query.where('tmb_id', 'is not', null);
     }
@@ -345,51 +354,126 @@ export class OceanBaseTeamAuditRepository
   private buildTeamBaseQuery({
     db,
     filter,
-    tmbIdsChunk
+    partition
   }: {
     db: Kysely<TeamAuditsDatabase>;
     filter: ValidatedTeamFilter;
-    tmbIdsChunk?: readonly string[];
+    partition: AuditQueryPartition;
   }) {
     let query = db
       .selectFrom(TeamAuditTableName)
       .where('team_id', '=', filter.normalizedTeamId)
       .where('timestamp', '>=', filter.validDateStart)
       .where('timestamp', '<=', filter.validDateEnd);
-    if (filter.dedupedAllowedEvents !== undefined) {
-      query = query.where('event', 'in', filter.dedupedAllowedEvents);
+    if (partition.eventsChunk !== undefined) {
+      query = partition.useBinaryEventIn
+        ? query.where(sqlBinaryIn('event', partition.eventsChunk))
+        : query.where('event', 'in', [...partition.eventsChunk]);
     } else {
       query = query.where('event', 'not in', [...ADMIN_AUDIT_EVENT_VALUES]);
     }
-    if (tmbIdsChunk !== undefined) {
-      return query.where('tmb_id', 'in', [...tmbIdsChunk]);
+    if (partition.tmbIdsChunk !== undefined) {
+      return query.where('tmb_id', 'in', [...partition.tmbIdsChunk]);
     }
-    if (filter.allowedSystemEvents.length === 0) {
+    const allowedSystemEvents =
+      partition.eventsChunk !== undefined
+        ? partition.eventsChunk.filter((event) => TEAM_SYSTEM_AUDIT_EVENT_SET.has(event))
+        : filter.allowedSystemEvents;
+    if (allowedSystemEvents.length === 0) {
       return query.where('tmb_id', 'is not', null);
     }
     return query.where((eb) =>
       eb.or([
         eb('tmb_id', 'is not', null),
-        eb.and([eb('scope', '=', 'system'), eb('event', 'in', filter.allowedSystemEvents)])
+        eb.and([eb('scope', '=', 'system'), eb('event', 'in', allowedSystemEvents)])
       ])
     );
   }
 
-  private resolveTmbIdChunks(
-    validTmbIds?: readonly string[]
-  ): Array<readonly string[] | undefined> {
-    return validTmbIds !== undefined ? this.chunkBatch(validTmbIds) : [undefined];
+  private resolveAdminPartitions(filter: ValidatedAdminFilter): AuditQueryPartition[] {
+    if (filter.validTmbIds === undefined) {
+      return [{}];
+    }
+    const fixedParams =
+      (filter.validDateStart !== undefined ? 1 : 0) +
+      (filter.validDateEnd !== undefined ? 1 : 0) +
+      filter.validEvents.length;
+    const maxTmbChunk = Math.min(
+      DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
+      Math.max(1, DEFAULT_OCEANBASE_MAX_BIND_PARAMS - fixedParams)
+    );
+    return chunkOceanBaseByParamBudget({
+      items: filter.validTmbIds,
+      estimateParams: () => 1,
+      maxParams: maxTmbChunk
+    }).map((tmbIdsChunk) => ({ tmbIdsChunk }));
   }
 
-  private async countTmbChunks(
-    tmbIdChunks: readonly (readonly string[] | undefined)[],
+  private resolveTeamPartitions(filter: ValidatedTeamFilter): AuditQueryPartition[] {
+    const fixedParams =
+      3 + (filter.validTmbIds === undefined ? 1 + TeamSystemAuditEventList.length : 0);
+
+    if (filter.dedupedAllowedEvents === undefined) {
+      if (filter.validTmbIds === undefined) {
+        return [{}];
+      }
+      const maxTmbChunk = Math.min(
+        DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
+        Math.max(
+          1,
+          DEFAULT_OCEANBASE_MAX_BIND_PARAMS - fixedParams - ADMIN_AUDIT_EVENT_VALUES.length
+        )
+      );
+      return chunkOceanBaseByParamBudget({
+        items: filter.validTmbIds,
+        estimateParams: () => 1,
+        maxParams: maxTmbChunk
+      }).map((tmbIdsChunk) => ({ tmbIdsChunk }));
+    }
+
+    const tmbIdChunks: Array<readonly string[] | undefined> =
+      filter.validTmbIds !== undefined
+        ? chunkOceanBaseByParamBudget({
+            items: filter.validTmbIds,
+            estimateParams: () => 1,
+            maxParams: DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE
+          })
+        : [undefined];
+
+    // 联合预算 tmbIds 与 caller 传入的 events，避免两者叠加突破单条 SQL 参数上限；
+    // events 跨片时切到 NO-PAD 字节序 IN，防止 PAD SPACE 尾空格碰撞导致跨片重复计数。
+    const partitions: AuditQueryPartition[] = [];
+    for (const tmbIdsChunk of tmbIdChunks) {
+      const remainingEventBudget = Math.max(
+        1,
+        DEFAULT_OCEANBASE_MAX_BIND_PARAMS - fixedParams - (tmbIdsChunk?.length ?? 0)
+      );
+      const eventsChunks = chunkOceanBaseByParamBudget({
+        items: filter.dedupedAllowedEvents,
+        estimateParams: () => 1,
+        maxParams: remainingEventBudget
+      });
+      const useBinaryEventIn = eventsChunks.length > 1;
+      for (const eventsChunk of eventsChunks) {
+        partitions.push({
+          ...(tmbIdsChunk !== undefined ? { tmbIdsChunk } : {}),
+          eventsChunk,
+          ...(useBinaryEventIn ? { useBinaryEventIn: true } : {})
+        });
+      }
+    }
+    return partitions;
+  }
+
+  private async countAuditPartitions(
+    partitions: readonly AuditQueryPartition[],
     buildBaseQuery: (
-      tmbIdsChunk: readonly string[] | undefined
+      partition: AuditQueryPartition
     ) => ReturnType<OceanBaseTeamAuditRepository['buildAdminBaseQuery']>
   ): Promise<number> {
     let total = 0;
-    for (const chunk of tmbIdChunks) {
-      const row = await buildBaseQuery(chunk)
+    for (const partition of partitions) {
+      const row = await buildBaseQuery(partition)
         .select(sql<string>`COUNT(*)`.as('total'))
         .executeTakeFirst();
       total += Number(row?.total ?? 0);
@@ -398,25 +482,22 @@ export class OceanBaseTeamAuditRepository
   }
 
   private async mergeChunkedAuditKeys({
-    tmbIdChunks,
+    partitions,
     offset,
     limit,
     sortByTimestamp,
     buildBaseQuery
   }: {
-    tmbIdChunks: readonly (readonly string[] | undefined)[];
+    partitions: readonly AuditQueryPartition[];
     offset: number;
     limit: number;
     sortByTimestamp: boolean;
     buildBaseQuery: (
-      tmbIdsChunk: readonly string[] | undefined
+      partition: AuditQueryPartition
     ) => ReturnType<OceanBaseTeamAuditRepository['buildAdminBaseQuery']>;
   }): Promise<Array<{ _id: string; timestamp?: Date }>> {
-    return mergeSortedPartitionWindow<
-      readonly string[] | undefined,
-      { _id: string; timestamp?: Date }
-    >({
-      partitions: tmbIdChunks,
+    return mergeSortedPartitionWindow<AuditQueryPartition, { _id: string; timestamp?: Date }>({
+      partitions,
       offset,
       limit,
       batchSize: Math.min(DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE, Math.max(offset + limit, 20)),
@@ -450,10 +531,10 @@ export class OceanBaseTeamAuditRepository
     });
   }
 
-  private async findPageAcrossTmbChunks({
+  private async findPageAcrossPartitions({
     db,
     tx,
-    tmbIdChunks,
+    partitions,
     offset,
     limit,
     sortByTimestamp,
@@ -461,20 +542,20 @@ export class OceanBaseTeamAuditRepository
   }: {
     db: Kysely<TeamAuditsDatabase>;
     tx?: DbSession;
-    tmbIdChunks: readonly (readonly string[] | undefined)[];
+    partitions: readonly AuditQueryPartition[];
     offset: number;
     limit: number;
     sortByTimestamp: boolean;
     buildBaseQuery: (
-      tmbIdsChunk: readonly string[] | undefined
+      partition: AuditQueryPartition
     ) => ReturnType<OceanBaseTeamAuditRepository['buildAdminBaseQuery']>;
   }): Promise<{ total: number; rows: SelectedTeamAuditRow[] }> {
-    if (tmbIdChunks.length === 1) {
-      const singleChunk = tmbIdChunks[0];
+    if (partitions.length === 1) {
+      const singlePartition = partitions[0]!;
       const [totalRow, rows] = await this.runReadPair({
         tx,
         runFirst: () =>
-          buildBaseQuery(singleChunk)
+          buildBaseQuery(singlePartition)
             .select(sql<string>`COUNT(*)`.as('total'))
             .executeTakeFirst(),
         runSecond: () => {
@@ -489,7 +570,7 @@ export class OceanBaseTeamAuditRepository
             'metadata'
           ] as const;
           if (sortByTimestamp) {
-            return buildBaseQuery(singleChunk)
+            return buildBaseQuery(singlePartition)
               .select(columns)
               .orderBy('timestamp', 'desc')
               .orderBy('_id', 'desc')
@@ -497,7 +578,7 @@ export class OceanBaseTeamAuditRepository
               .offset(offset)
               .execute();
           }
-          return buildBaseQuery(singleChunk)
+          return buildBaseQuery(singlePartition)
             .select(columns)
             .orderBy('_id', 'desc')
             .limit(limit)
@@ -511,13 +592,13 @@ export class OceanBaseTeamAuditRepository
       };
     }
 
-    const total = await this.countTmbChunks(tmbIdChunks, buildBaseQuery);
+    const total = await this.countAuditPartitions(partitions, buildBaseQuery);
     if (total === 0 || offset >= total) {
       return { total, rows: [] };
     }
 
     const keyRows = await this.mergeChunkedAuditKeys({
-      tmbIdChunks,
+      partitions,
       offset,
       limit,
       sortByTimestamp,
@@ -530,19 +611,19 @@ export class OceanBaseTeamAuditRepository
     return { total, rows };
   }
 
-  private async findLogIdsAcrossTmbChunks({
-    tmbIdChunks,
+  private async findLogIdsAcrossPartitions({
+    partitions,
     limit,
     buildBaseQuery
   }: {
-    tmbIdChunks: readonly (readonly string[] | undefined)[];
+    partitions: readonly AuditQueryPartition[];
     limit: number;
     buildBaseQuery: (
-      tmbIdsChunk: readonly string[] | undefined
+      partition: AuditQueryPartition
     ) => ReturnType<OceanBaseTeamAuditRepository['buildAdminBaseQuery']>;
   }): Promise<string[]> {
-    if (tmbIdChunks.length === 1) {
-      const rows = await buildBaseQuery(tmbIdChunks[0])
+    if (partitions.length === 1) {
+      const rows = await buildBaseQuery(partitions[0]!)
         .select('_id')
         .orderBy('timestamp', 'desc')
         .orderBy('_id', 'desc')
@@ -552,7 +633,7 @@ export class OceanBaseTeamAuditRepository
     }
 
     const keyRows = await this.mergeChunkedAuditKeys({
-      tmbIdChunks,
+      partitions,
       offset: 0,
       limit,
       sortByTimestamp: true,
@@ -688,14 +769,14 @@ export class OceanBaseTeamAuditRepository
       maxLimit: MAX_TEAM_AUDIT_PAGE_LIMIT
     });
     const hasDateFilter = dateStart !== undefined || dateEnd !== undefined;
-    const { total, rows } = await this.findPageAcrossTmbChunks({
+    const { total, rows } = await this.findPageAcrossPartitions({
       db,
       tx,
-      tmbIdChunks: this.resolveTmbIdChunks(filter.validTmbIds),
+      partitions: this.resolveAdminPartitions(filter),
       offset: safeOffset,
       limit: safeLimit,
       sortByTimestamp: hasDateFilter,
-      buildBaseQuery: (tmbIdsChunk) => this.buildAdminBaseQuery({ db, filter, tmbIdsChunk })
+      buildBaseQuery: (partition) => this.buildAdminBaseQuery({ db, filter, partition })
     });
 
     return {
@@ -721,8 +802,8 @@ export class OceanBaseTeamAuditRepository
       return 0;
     }
 
-    return this.countTmbChunks(this.resolveTmbIdChunks(filter.validTmbIds), (tmbIdsChunk) =>
-      this.buildAdminBaseQuery({ db, filter, tmbIdsChunk })
+    return this.countAuditPartitions(this.resolveAdminPartitions(filter), (partition) =>
+      this.buildAdminBaseQuery({ db, filter, partition })
     );
   }
 
@@ -749,10 +830,10 @@ export class OceanBaseTeamAuditRepository
       defaultLimit: MAX_TEAM_AUDIT_EXPORT_ID_LIMIT,
       maxLimit: MAX_TEAM_AUDIT_EXPORT_ID_LIMIT
     });
-    return this.findLogIdsAcrossTmbChunks({
-      tmbIdChunks: this.resolveTmbIdChunks(filter.validTmbIds),
+    return this.findLogIdsAcrossPartitions({
+      partitions: this.resolveAdminPartitions(filter),
       limit: safeLimit,
-      buildBaseQuery: (tmbIdsChunk) => this.buildAdminBaseQuery({ db, filter, tmbIdsChunk })
+      buildBaseQuery: (partition) => this.buildAdminBaseQuery({ db, filter, partition })
     });
   }
 
@@ -839,14 +920,14 @@ export class OceanBaseTeamAuditRepository
       defaultLimit: DEFAULT_TEAM_AUDIT_PAGE_LIMIT,
       maxLimit: MAX_TEAM_AUDIT_PAGE_LIMIT
     });
-    const { total, rows } = await this.findPageAcrossTmbChunks({
+    const { total, rows } = await this.findPageAcrossPartitions({
       db,
       tx,
-      tmbIdChunks: this.resolveTmbIdChunks(filter.validTmbIds),
+      partitions: this.resolveTeamPartitions(filter),
       offset: safeOffset,
       limit: safeLimit,
       sortByTimestamp: true,
-      buildBaseQuery: (tmbIdsChunk) => this.buildTeamBaseQuery({ db, filter, tmbIdsChunk })
+      buildBaseQuery: (partition) => this.buildTeamBaseQuery({ db, filter, partition })
     });
 
     return {
@@ -873,8 +954,8 @@ export class OceanBaseTeamAuditRepository
       return 0;
     }
 
-    return this.countTmbChunks(this.resolveTmbIdChunks(filter.validTmbIds), (tmbIdsChunk) =>
-      this.buildTeamBaseQuery({ db, filter, tmbIdsChunk })
+    return this.countAuditPartitions(this.resolveTeamPartitions(filter), (partition) =>
+      this.buildTeamBaseQuery({ db, filter, partition })
     );
   }
 
@@ -902,10 +983,10 @@ export class OceanBaseTeamAuditRepository
       defaultLimit: MAX_TEAM_AUDIT_EXPORT_ID_LIMIT,
       maxLimit: MAX_TEAM_AUDIT_EXPORT_ID_LIMIT
     });
-    return this.findLogIdsAcrossTmbChunks({
-      tmbIdChunks: this.resolveTmbIdChunks(filter.validTmbIds),
+    return this.findLogIdsAcrossPartitions({
+      partitions: this.resolveTeamPartitions(filter),
       limit: safeLimit,
-      buildBaseQuery: (tmbIdsChunk) => this.buildTeamBaseQuery({ db, filter, tmbIdsChunk })
+      buildBaseQuery: (partition) => this.buildTeamBaseQuery({ db, filter, partition })
     });
   }
 

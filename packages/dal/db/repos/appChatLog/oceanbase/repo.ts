@@ -11,6 +11,8 @@ import {
   escapeOceanBaseLikePattern,
   mergeSortedPartitionWindow,
   OceanBaseRepositoryBase,
+  sqlBinaryEq,
+  sqlBinaryIn,
   sqlLikeWithEscape
 } from '../../../oceanbase/base';
 import { clampQueryLimit, clampQueryOffset, dedupeNonEmptyStrings } from '../../../parse';
@@ -477,7 +479,8 @@ export class OceanBaseAppChatLogRepository
       .where('app_id', '=', normalizedAppId)
       .where('update_time', '>=', dateStart)
       .where('update_time', '<=', dateEnd)
-      .where('user_id', '>', '');
+      // utf8mb4_bin 为 PAD SPACE 语义，user_id > '' 会漏掉纯空格 ' '，改用 OCTET_LENGTH 对齐 Mongo NO-PAD。
+      .where(sql<SqlBool>`OCTET_LENGTH(\`user_id\`) > 0`);
 
     if (sources !== undefined) {
       query = query.where(buildSourcePredicateSql(sources));
@@ -485,11 +488,11 @@ export class OceanBaseAppChatLogRepository
 
     if (partition === undefined) {
       if (likeSql !== undefined && singleChunk !== undefined) {
-        query = query.where((eb) => eb.or([likeSql, eb('user_id', 'in', [...singleChunk])]));
+        query = query.where((eb) => eb.or([likeSql, sqlBinaryIn('user_id', singleChunk)]));
       } else if (likeSql !== undefined) {
         query = query.where(likeSql);
       } else if (singleChunk !== undefined) {
-        query = query.where('user_id', 'in', [...singleChunk]);
+        query = query.where(sqlBinaryIn('user_id', singleChunk));
       }
     } else if (partition.kind === 'search') {
       query = query.where(likeSql!);
@@ -497,12 +500,12 @@ export class OceanBaseAppChatLogRepository
       if (likeSql !== undefined) {
         query = query.where(sql<SqlBool>`NOT (${likeSql})`);
       }
-      query = query.where('user_id', 'in', [...partition.chunk]);
+      query = query.where(sqlBinaryIn('user_id', partition.chunk));
     }
 
     return query
       .select(['user_id', rawSourceExpr.as('raw_source'), sql<string>`COUNT(*)`.as('cnt')])
-      .groupBy(['user_id', rawSourceExpr]);
+      .groupBy(['user_id', sql`CAST(\`user_id\` AS BINARY)`, rawSourceExpr]);
   }
 
   private async updateRoundMetricsById({
@@ -605,6 +608,7 @@ export class OceanBaseAppChatLogRepository
           .where('team_id', '=', normalizedTeamId)
           .where('app_id', '=', normalizedAppId)
           .where('user_id', '=', parsed.userId)
+          .where(sqlBinaryEq('user_id', parsed.userId))
           .where('create_time', '<', now)
           .limit(1)
           .executeTakeFirst();
@@ -814,7 +818,7 @@ export class OceanBaseAppChatLogRepository
             .selectFrom(groupedBase.as('grouped_users'))
             .select(['user_id', 'raw_source', 'cnt'])
             .orderBy('cnt', 'desc')
-            .orderBy('user_id', 'asc')
+            .orderBy(sql`CAST(\`user_id\` AS BINARY)`, 'asc')
             .orderBy('raw_source', 'asc')
             .limit(safeLimit)
             .offset(safeOffset)
@@ -871,7 +875,7 @@ export class OceanBaseAppChatLogRepository
           .selectFrom(buildGroupedPartition(partition).as('grouped_users'))
           .select(['user_id', 'raw_source', 'cnt'])
           .orderBy('cnt', 'desc')
-          .orderBy('user_id', 'asc')
+          .orderBy(sql`CAST(\`user_id\` AS BINARY)`, 'asc')
           .orderBy('raw_source', 'asc')
           .limit(batchLimit)
           .offset(fetchedCount)
@@ -914,10 +918,10 @@ export class OceanBaseAppChatLogRepository
       runFirst: () =>
         db
           .selectFrom(AppChatLogTableName)
-          .select(sql<string>`COUNT(DISTINCT \`user_id\`)`.as('totalUsers'))
+          .select(sql<string>`COUNT(DISTINCT CAST(\`user_id\` AS BINARY))`.as('totalUsers'))
           .where('team_id', '=', normalizedTeamId)
           .where('app_id', '=', normalizedAppId)
-          .where('user_id', '>', '')
+          .where(sql<SqlBool>`OCTET_LENGTH(\`user_id\`) > 0`)
           .executeTakeFirst(),
       runSecond: () =>
         db
@@ -1070,22 +1074,22 @@ export class OceanBaseAppChatLogRepository
         FROM (
           SELECT
             \`bucket_ts\`,
-            \`user_id\`,
+            \`user_id_bin\`,
             MAX(CASE WHEN \`is_first_chat\` = 1 THEN 1 ELSE 0 END) AS \`is_new\`
           FROM (
             SELECT
               ${userBucketExpr} AS \`bucket_ts\`,
-              \`user_id\`,
+              CAST(\`user_id\` AS BINARY) AS \`user_id_bin\`,
               \`is_first_chat\`
             FROM \`app_chat_logs\`
             WHERE \`team_id\` = ${normalizedTeamId}
               AND \`app_id\` = ${normalizedAppId}
               AND \`update_time\` >= ${parsedArgs.dateStart}
               AND \`update_time\` <= ${parsedArgs.dateEnd}
-              AND \`user_id\` > ''
+              AND OCTET_LENGTH(\`user_id\`) > 0
               ${sourceCondition}
           ) \`user_base\`
-          GROUP BY \`bucket_ts\`, \`user_id\`
+          GROUP BY \`bucket_ts\`, \`user_id_bin\`
         ) \`user_deduped\`
         GROUP BY \`bucket_ts\`
       `.execute(db);
@@ -1111,13 +1115,13 @@ export class OceanBaseAppChatLogRepository
           SELECT DISTINCT
             ${sourceBucketExpr} AS \`bucket_ts\`,
             ${normSourceExpr} AS \`norm_source\`,
-            \`user_id\`
+            CAST(\`user_id\` AS BINARY) AS \`user_id_bin\`
           FROM \`app_chat_logs\`
           WHERE \`team_id\` = ${normalizedTeamId}
             AND \`app_id\` = ${normalizedAppId}
             AND \`update_time\` >= ${parsedArgs.dateStart}
             AND \`update_time\` <= ${parsedArgs.dateEnd}
-            AND \`user_id\` > ''
+            AND OCTET_LENGTH(\`user_id\`) > 0
             ${sourceCondition}
         ) \`source_deduped\`
         GROUP BY \`bucket_ts\`, \`norm_source\`
@@ -1144,12 +1148,12 @@ export class OceanBaseAppChatLogRepository
           COUNT(*) AS \`retainedCount\`
         FROM (
           SELECT DISTINCT
-            \`user_id\`,
+            CAST(\`user_id\` AS BINARY) AS \`user_id_bin\`,
             ${firstDayExpr} AS \`first_day\`
           FROM \`app_chat_logs\`
           WHERE \`team_id\` = ${normalizedTeamId}
             AND \`app_id\` = ${normalizedAppId}
-            AND \`user_id\` > ''
+            AND OCTET_LENGTH(\`user_id\`) > 0
             AND \`is_first_chat\` = 1
             AND \`create_time\` >= ${parsedArgs.dateStart}
             AND \`create_time\` <= ${parsedArgs.dateEnd}
@@ -1157,17 +1161,17 @@ export class OceanBaseAppChatLogRepository
         ) \`first_cohort\`
         INNER JOIN (
           SELECT DISTINCT
-            \`user_id\`,
+            CAST(\`user_id\` AS BINARY) AS \`user_id_bin\`,
             ${activeDayExpr} AS \`active_day\`
           FROM \`app_chat_logs\`
           WHERE \`team_id\` = ${normalizedTeamId}
             AND \`app_id\` = ${normalizedAppId}
-            AND \`user_id\` > ''
+            AND OCTET_LENGTH(\`user_id\`) > 0
             AND \`update_time\` >= ${parsedArgs.dateStart}
             AND \`update_time\` <= ${parsedArgs.dateEnd}
             ${sourceCondition}
         ) \`active_cohort\`
-          ON \`active_cohort\`.\`user_id\` = \`first_cohort\`.\`user_id\`
+          ON \`active_cohort\`.\`user_id_bin\` = \`first_cohort\`.\`user_id_bin\`
          AND \`active_cohort\`.\`active_day\` = (\`first_cohort\`.\`first_day\` + ${parsedArgs.retentionOffsetMilliseconds})
         GROUP BY \`first_cohort\`.\`first_day\`
       `.execute(db);
