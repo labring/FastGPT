@@ -3,6 +3,11 @@ import { Schema, Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { UserTagsEnum, UserTagsSchema } from '@fastgpt/global/support/user/type';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import {
+  FlowNodeInputTypeEnum,
+  FlowNodeTypeEnum
+} from '@fastgpt/global/core/workflow/node/constant';
+import { WorkflowTemplateBasicTypeSchema } from '@fastgpt/global/core/workflow/type';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbConfigurationError, DbRecordCorruptedError } from '@fastgpt/dal/db/errors';
 import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
@@ -23,6 +28,7 @@ import {
 } from '@fastgpt/dal/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { AppTemplateRepoToken } from '@fastgpt/dal/db/repos/appTemplate/repo';
+import { CreateAppTemplateWriteSchema } from '@fastgpt/dal/db/repos/appTemplate/repo.type';
 import {
   AppTemplateCollectionName,
   appTemplateMongoCollection,
@@ -504,11 +510,16 @@ describe('AppTemplateRepository dual-engine live contract (MongoDB + OceanBase/S
 
         // 全空纯对象 workflow（{} 与 { chatConfig: {} }）在 create 后对齐 Mongoose minimize: true 返回 undefined，
         // 而 upsertByTemplateId 更新与新建均保留原空对象。
+        const allEmptyWorkflow = CreateAppTemplateWriteSchema.shape.workflow.parse({});
+        const nestedAllEmptyWorkflow = CreateAppTemplateWriteSchema.shape.workflow.parse({
+          chatConfig: {}
+        });
+
         const allEmptyCreated = await repo.create({
           templateId: 'tpl-min-all-empty',
           name: 'Min All Empty',
           type: 'advanced',
-          workflow: {}
+          workflow: allEmptyWorkflow
         });
         expect(allEmptyCreated.workflow).toBeUndefined();
         expect(
@@ -519,7 +530,7 @@ describe('AppTemplateRepository dual-engine live contract (MongoDB + OceanBase/S
           templateId: 'tpl-min-nested-all-empty',
           name: 'Min Nested All Empty',
           type: 'advanced',
-          workflow: { chatConfig: {} }
+          workflow: nestedAllEmptyWorkflow
         });
         expect(nestedAllEmptyCreated.workflow).toBeUndefined();
         expect(
@@ -534,7 +545,7 @@ describe('AppTemplateRepository dual-engine live contract (MongoDB + OceanBase/S
 
         await repo.upsertByTemplateId({
           templateId: 'tpl-min-all-empty',
-          workflow: {}
+          workflow: allEmptyWorkflow
         });
         expect(
           (await repo.findByTemplateId({ templateId: 'tpl-min-all-empty' }))?.workflow
@@ -542,11 +553,110 @@ describe('AppTemplateRepository dual-engine live contract (MongoDB + OceanBase/S
 
         await repo.upsertByTemplateId({
           templateId: 'tpl-min-nested-all-empty',
-          workflow: { chatConfig: {} }
+          workflow: nestedAllEmptyWorkflow
         });
         expect(
           (await repo.findByTemplateId({ templateId: 'tpl-min-nested-all-empty' }))?.workflow
         ).toEqual({ chatConfig: {} });
+
+        // 数组嵌套空纯对象：使用通过 WorkflowTemplateBasicTypeSchema.parse 的代码节点覆盖三组样本，
+        // create（返回值 / findByTemplateId / listAll）省略元素内部空对象属性并保留直接空对象元素，
+        // upsertByTemplateId 更新则原样保留。
+        const buildCodeNodeWorkflow = (value: unknown) =>
+          WorkflowTemplateBasicTypeSchema.parse({
+            nodes: [
+              {
+                nodeId: 'code-1',
+                name: 'Code',
+                flowNodeType: FlowNodeTypeEnum.code,
+                inputs: [
+                  {
+                    key: 'customInput',
+                    label: 'Custom Input',
+                    renderTypeList: [FlowNodeInputTypeEnum.input],
+                    value
+                  }
+                ],
+                outputs: []
+              }
+            ],
+            edges: []
+          });
+
+        const arrayCases = [
+          {
+            templateId: 'tpl-min-node-empty-obj',
+            inputValue: {},
+            expectCreateHasValue: false,
+            expectedCreateValue: undefined,
+            expectedUpsertValue: {}
+          },
+          {
+            templateId: 'tpl-min-node-array-nested-empty',
+            inputValue: [{ key: 1, nested: {} }],
+            expectCreateHasValue: true,
+            expectedCreateValue: [{ key: 1 }],
+            expectedUpsertValue: [{ key: 1, nested: {} }]
+          },
+          {
+            templateId: 'tpl-min-node-array-direct-empty',
+            inputValue: [{}],
+            expectCreateHasValue: true,
+            expectedCreateValue: [{}],
+            expectedUpsertValue: [{}]
+          }
+        ] as const;
+
+        const assertInputValue = (
+          workflow: unknown,
+          expectHasValue: boolean,
+          expectedValue: unknown
+        ) => {
+          const input = (workflow as { nodes: Array<{ inputs: Array<Record<string, unknown>> }> })
+            .nodes[0]?.inputs[0];
+          expect(input).toBeDefined();
+          expect(Object.hasOwn(input!, 'value')).toBe(expectHasValue);
+          if (expectHasValue) {
+            expect(input?.value).toEqual(expectedValue);
+          }
+        };
+
+        for (const item of arrayCases) {
+          const workflow = buildCodeNodeWorkflow(item.inputValue);
+          const created = await repo.create({
+            templateId: item.templateId,
+            name: item.templateId,
+            type: 'advanced',
+            workflow
+          });
+          assertInputValue(created.workflow, item.expectCreateHasValue, item.expectedCreateValue);
+          assertInputValue(
+            (await repo.findByTemplateId({ templateId: item.templateId }))?.workflow,
+            item.expectCreateHasValue,
+            item.expectedCreateValue
+          );
+        }
+
+        const listedAfterArrayCases = new Map(
+          (await repo.listAll({ batchSize: 10 })).map((row) => [row.templateId, row])
+        );
+        for (const item of arrayCases) {
+          assertInputValue(
+            listedAfterArrayCases.get(item.templateId)?.workflow,
+            item.expectCreateHasValue,
+            item.expectedCreateValue
+          );
+
+          await repo.upsertByTemplateId({
+            templateId: item.templateId,
+            workflow: buildCodeNodeWorkflow(item.inputValue)
+          });
+          assertInputValue(
+            (await repo.findByTemplateId({ templateId: item.templateId }))?.workflow,
+            true,
+            item.expectedUpsertValue
+          );
+        }
       });
 
       it('commits with afterCommit and rolls back cleanly across parent + tags tables', async () => {

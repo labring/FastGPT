@@ -341,8 +341,9 @@ export const isOceanBasePlainObject = (value: unknown): value is Record<string, 
 };
 
 /**
- * 对齐 Mongoose `minimize: true` 创建语义：递归省略 `undefined` 与空纯对象，
- * 同时完整保留数组及 `Date`/`RegExp`/`Buffer` 等非纯对象叶子值。
+ * 对齐 Mongoose `minimize: true` 创建语义：递归省略对象属性中的 `undefined` 与空纯对象，
+ * 并递归遍历数组（保留数组顺序、长度、空数组 `[]` 与直接作为数组元素的空纯对象 `{}`，
+ * 仅裁剪元素对象内部属性），同时完整保留 `Date`/`RegExp`/`Buffer` 等非纯对象叶子值。
  */
 export const minimizeOceanBasePlainObjectForCreate = (
   value: unknown
@@ -350,9 +351,24 @@ export const minimizeOceanBasePlainObjectForCreate = (
   if (!isOceanBasePlainObject(value)) {
     return undefined;
   }
+  const minimizeArray = (items: unknown[]): unknown[] =>
+    items.map((item) => {
+      if (Array.isArray(item)) {
+        return minimizeArray(item);
+      }
+      if (isOceanBasePlainObject(item)) {
+        // Mongoose minimize 保留直接位于数组内的空纯对象元素（如 `[{}]`），仅递归省略其内部的空对象属性。
+        return minimizeOceanBasePlainObjectForCreate(item) ?? {};
+      }
+      return item;
+    });
   const result: Record<string, unknown> = {};
   for (const [key, entry] of Object.entries(value)) {
     if (entry === undefined) {
+      continue;
+    }
+    if (Array.isArray(entry)) {
+      result[key] = minimizeArray(entry);
       continue;
     }
     if (isOceanBasePlainObject(entry)) {

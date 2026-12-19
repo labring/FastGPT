@@ -987,6 +987,33 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
       raw: sampleBuffer,
       nullProto: { kept: 'ok' }
     });
+
+    // 递归遍历数组：保留顺序、长度、空数组与直接空对象元素，裁剪元素内部空对象属性。
+    expect(
+      minimizeOceanBasePlainObjectForCreate({
+        nodes: [
+          {
+            inputs: [
+              { key: 'a', value: {} },
+              { key: 'b', value: [{ key: 1, nested: {} }] },
+              { key: 'c', value: [{}] }
+            ]
+          }
+        ],
+        matrix: [[{ a: 1, empty: {} }, {}]],
+        emptyNested: [{ nested: {} }],
+        leaves: [sampleDate, sampleRegex, sampleBuffer, null, 'str', 0, false]
+      })
+    ).toEqual({
+      nodes: [
+        {
+          inputs: [{ key: 'a' }, { key: 'b', value: [{ key: 1 }] }, { key: 'c', value: [{}] }]
+        }
+      ],
+      matrix: [[{ a: 1 }, {}]],
+      emptyNested: [{}],
+      leaves: [sampleDate, sampleRegex, sampleBuffer, null, 'str', 0, false]
+    });
   });
 });
 
