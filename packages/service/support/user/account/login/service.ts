@@ -8,6 +8,14 @@ import { getUserDetail } from '../../controller';
 import { createUserLoginTeam } from '../../team/controller';
 import { assertUserCanLogin } from '../cancellation/guard';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { GroupMemberRepoToken } from '@fastgpt/dal/db/repos/groupMember/repo';
+import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
+import { OrgRepoToken } from '@fastgpt/dal/db/repos/org/repo';
+import { OrgMemberRepoToken } from '@fastgpt/dal/db/repos/orgMember/repo';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
+import { TeamSubscriptionRepoToken } from '@fastgpt/dal/db/repos/teamSubscription/repo';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import type { PasswordVerificationUser } from '../verification/password/type';
@@ -31,6 +39,23 @@ import { isWecomExternalAccount } from '../password/service';
  * 避免调用方误以为这里能读到密码散列。
  */
 export type PasswordLoginUser = Omit<PasswordVerificationUser, 'password'>;
+
+/**
+ * 完整密码登录事务（含 `assertPasswordLoginUser`、`getUserDetail`、`createUserLoginTeam`、`getTmbPermission` 与用户回写）
+ * 实际通过 `tx` 访问的全部仓储；供 `loginByPassword` 与二次验证 `verify` 共享声明，确保混合模式在回调前 fail-closed。
+ */
+export const COMPLETE_PASSWORD_LOGIN_TX_REPOS = [
+  UserRepoToken,
+  UserAccountRepoToken,
+  TeamRepoToken,
+  TeamMemberRepoToken,
+  MemberGroupRepoToken,
+  GroupMemberRepoToken,
+  OrgRepoToken,
+  OrgMemberRepoToken,
+  ResourcePermissionRepoToken,
+  TeamSubscriptionRepoToken
+] as const;
 
 /**
  * 校验密码登录用户是否可以继续进入普通登录或二次验证阶段。

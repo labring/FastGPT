@@ -1,6 +1,13 @@
+import { DbConfigurationError } from '@fastgpt/dal/db/errors';
+import { createMongoRuntimeDeps } from '@fastgpt/dal/db/mongo/runtime';
+import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
 import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
+import { UserAccountRepoToken } from '@fastgpt/dal/db/repos/userAccount/repo';
+import * as dalTransaction from '@fastgpt/dal/db/transaction';
+import { createMockOceanBaseKysely } from '@fastgpt/dal/testing';
+import { configureDalRuntime } from '@fastgpt/service/common/db/dalRuntime';
 import { PasswordVerificationService } from '@fastgpt/service/support/user/account/verification/password/service';
 import type {
   PasswordVerificationDependencies,
@@ -259,9 +266,96 @@ describe('PasswordVerificationService.withVerifiedCredentials', () => {
         key: 'test@example.com',
         match: { preLoginCode: 'ABC123' }
       },
-      expect.any(Function)
+      expect.any(Function),
+      { repos: [UserRepoToken] }
     );
     expect(handler).toHaveBeenCalledTimes(1);
+  });
+
+  it('merges and deduplicates extra repos with UserRepoToken when forwarding options', async () => {
+    const consumeInTransaction = vi.fn(async (_params, handler) =>
+      handler({ material: { preLoginCode: 'ABC123' }, tx: createMockTx() })
+    );
+    const service = new PasswordVerificationService(
+      createDependencies({
+        findUserByCredentials: vi.fn(async () => createMockUser()),
+        consumeInTransaction
+      })
+    );
+
+    await service.withVerifiedCredentials(
+      {
+        username: 'test@example.com',
+        password: 'hashed-password',
+        code: 'ABC123',
+        purpose: 'login'
+      },
+      async () => 'ok',
+      { repos: [UserRepoToken, UserAccountRepoToken] }
+    );
+
+    expect(consumeInTransaction).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'password', key: 'test@example.com' }),
+      expect.any(Function),
+      { repos: [UserRepoToken, UserAccountRepoToken] }
+    );
+  });
+
+  it('fails closed before callback in hybrid mode with default adapters', async () => {
+    const service = new PasswordVerificationService();
+    const handler = vi.fn(async () => 'unreachable');
+    const origRunInTransaction = dalTransaction.runInTransaction;
+    let callbackExecuted = false;
+    vi.spyOn(dalTransaction, 'runInTransaction').mockImplementation((callback, options) =>
+      origRunInTransaction(async (tx) => {
+        callbackExecuted = true;
+        return callback(tx);
+      }, options)
+    );
+
+    const mockOb = createMockOceanBaseKysely(() => ({ rows: [] }));
+    const oceanBaseTxSpy = vi.fn(async ({ execute }) => execute(mockOb.db));
+    const mongoStartSessionSpy = vi.spyOn(connectionMongo, 'startSession');
+
+    try {
+      await closeDbRuntime();
+      const mongoDeps = createMongoRuntimeDeps({ getMainClient: () => connectionMongo });
+      configureDbRuntime({
+        dialect: 'oceanbase',
+        mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+        oceanBaseExecutorResolver: () => mockOb.db,
+        transactionRunner: oceanBaseTxSpy,
+        fallbackMongo: {
+          mainWriteUrl: process.env.MONGODB_URI ?? 'mongodb://127.0.0.1:27017/fastgpt',
+          mongoModelBinder: mongoDeps.mongoModelBinder,
+          transactionRunner: mongoDeps.transactionRunner
+        }
+      });
+
+      const attempt = service.withVerifiedCredentials(
+        {
+          username: 'hybrid@example.com',
+          password: 'hashed-password',
+          code: 'ABC123',
+          purpose: 'login'
+        },
+        handler,
+        { repos: [UserAccountRepoToken] }
+      );
+      await expect(attempt).rejects.toThrow(DbConfigurationError);
+      await expect(attempt).rejects.toThrow(
+        'Cannot mix oceanbase-capable and mongo-only repositories'
+      );
+      expect(callbackExecuted).toBe(false);
+      expect(handler).not.toHaveBeenCalled();
+      expect(oceanBaseTxSpy).not.toHaveBeenCalled();
+      expect(mongoStartSessionSpy).not.toHaveBeenCalled();
+      expect(mockOb.queries).toHaveLength(0);
+    } finally {
+      vi.restoreAllMocks();
+      await closeDbRuntime();
+      configureDalRuntime({ dialect: 'mongo' });
+    }
   });
 
   it('maps missing verification material to the original invalid-code error', async () => {

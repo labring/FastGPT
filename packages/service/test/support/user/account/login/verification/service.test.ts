@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DbConfigurationError } from '@fastgpt/dal/db/errors';
+import { createMongoRuntimeDeps } from '@fastgpt/dal/db/mongo/runtime';
+import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
+import * as dalTransaction from '@fastgpt/dal/db/transaction';
 import { getMongoServerTime } from '@fastgpt/dal/db/testing';
+import { createMockOceanBaseKysely } from '@fastgpt/dal/testing';
+import { configureDalRuntime } from '@fastgpt/service/common/db/dalRuntime';
 import { hashStr } from '@fastgpt/global/common/string/tools';
 import { connectionMongo } from '@fastgpt/service/common/mongo';
 import { clearTmpDataCollection, getTmpDataCollection } from '@test/utils/tmpDataFixture';
@@ -9,6 +15,7 @@ import {
   getDataId,
   verification
 } from '@fastgpt/service/support/tmpData/verification';
+import { COMPLETE_PASSWORD_LOGIN_TX_REPOS } from '@fastgpt/service/support/user/account/login/service';
 import {
   consumeLoginVerification,
   createLoginChallenge,
@@ -307,5 +314,91 @@ describe('login verification service', () => {
     });
 
     await expect(resolveLoginVerification({ username: 'user@example.com' })).rejects.toThrow();
+  });
+
+  it('fails closed before callback in hybrid mode when COMPLETE_PASSWORD_LOGIN_TX_REPOS are declared', async () => {
+    mocks.getProConfig.mockResolvedValue({ enabled: true });
+    const challenge = await createLoginChallenge({
+      userId: '507f1f77bcf86cd799439011',
+      username: 'hybrid-verify@example.com',
+      channel: 'email',
+      target: 'hybrid-verify@example.com',
+      language: 'zh-CN'
+    });
+    const challengeHash = hashStr(challenge.challenge);
+    await verification.upsert({
+      scene: 'login',
+      type: 'code',
+      key: getCodeVerificationKey({ account: challengeHash, code: '123456' }),
+      data: { code: '123456', issueId: 'hybrid-issue' },
+      ttlPreset: 'medium'
+    });
+
+    const origRunInTransaction = dalTransaction.runInTransaction;
+    let callbackExecuted = false;
+    vi.spyOn(dalTransaction, 'runInTransaction').mockImplementation((callback, options) =>
+      origRunInTransaction(async (tx) => {
+        callbackExecuted = true;
+        return callback(tx);
+      }, options)
+    );
+
+    const mockOb = createMockOceanBaseKysely(() => ({ rows: [] }));
+    const oceanBaseTxSpy = vi.fn(async ({ execute }) => execute(mockOb.db));
+    const mongoStartSessionSpy = vi.spyOn(connectionMongo, 'startSession');
+    const handler = vi.fn(async () => 'unreachable');
+
+    try {
+      await closeDbRuntime();
+      const mongoDeps = createMongoRuntimeDeps({ getMainClient: () => connectionMongo });
+      configureDbRuntime({
+        dialect: 'oceanbase',
+        mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+        oceanBaseExecutorResolver: () => mockOb.db,
+        transactionRunner: oceanBaseTxSpy,
+        fallbackMongo: {
+          mainWriteUrl: process.env.MONGODB_URI ?? 'mongodb://127.0.0.1:27017/fastgpt',
+          mongoModelBinder: mongoDeps.mongoModelBinder,
+          transactionRunner: mongoDeps.transactionRunner
+        }
+      });
+
+      const attempt = consumeLoginVerification(
+        {
+          challenge: challenge.challenge,
+          code: '123456',
+          repos: COMPLETE_PASSWORD_LOGIN_TX_REPOS
+        },
+        handler
+      );
+      await expect(attempt).rejects.toThrow(DbConfigurationError);
+      await expect(attempt).rejects.toThrow(
+        'Cannot mix oceanbase-capable and mongo-only repositories'
+      );
+      expect(callbackExecuted).toBe(false);
+      expect(handler).not.toHaveBeenCalled();
+      expect(oceanBaseTxSpy).not.toHaveBeenCalled();
+      expect(mongoStartSessionSpy).not.toHaveBeenCalled();
+      expect(mockOb.queries).toHaveLength(0);
+    } finally {
+      vi.restoreAllMocks();
+      await closeDbRuntime();
+      configureDalRuntime({ dialect: 'mongo' });
+    }
+
+    await expect(
+      getTmpDataCollection().countDocuments({
+        dataId: getDataId({ scene: 'login', type: 'loginChallenge', key: challengeHash })
+      })
+    ).resolves.toBe(1);
+    await expect(
+      getTmpDataCollection().countDocuments({
+        dataId: getDataId({
+          scene: 'login',
+          type: 'code',
+          key: getCodeVerificationKey({ account: challengeHash, code: '123456' })
+        })
+      })
+    ).resolves.toBe(1);
   });
 });
