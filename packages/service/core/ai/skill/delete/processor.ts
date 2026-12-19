@@ -95,12 +95,14 @@ export const agentSkillDeleteProcessor: Processor<AgentSkillDeleteJobData> = asy
   try {
     const skillRepo = injectRepo(AgentSkillRepoToken);
     // 后台清理仅消费 _id/type/avatar，隔离 name 等无关历史脏字段；
+    // 显式传 maxDepth: null 以完整收敛存量超深树（仍保留按层批查与 visited 防环），避免误消费残缺子树或卡死重试；
     // 真实空结果才视为目标不存在并正常返回，读取/校验异常交回外层 catch 触发队列重试，避免误把损坏当完成。
     const skills = await skillRepo.findSubtree({
       teamId,
       skillId,
       fields: ['_id', 'type', 'avatar'],
-      includeDeleted: true
+      includeDeleted: true,
+      maxDepth: null
     });
 
     if (skills.length === 0) {

@@ -29,6 +29,42 @@ export const assertValidAgentSkillDeleteBatchSize = (batchSize: number): void =>
 export const normalizeAgentSkillPageOffset = (offset: number | undefined): number =>
   offset !== undefined && Number.isFinite(offset) && offset > 0 ? Math.trunc(offset) : 0;
 
+/** 校验 `findSubtree` 的 `maxDepth`：`null` 表示仅依赖防环的无限深度（限后台清理），非空须为非负整数。 */
+export const assertValidAgentSkillSubtreeMaxDepth = (maxDepth: number | null): void => {
+  if (maxDepth !== null && (!Number.isInteger(maxDepth) || maxDepth < 0)) {
+    throw new RangeError(`maxDepth must be a non-negative integer or null, got ${maxDepth}`);
+  }
+};
+
+/**
+ * 按统一顺序还原节点及其全部后代：
+ * 先追加当前父节点的全部直接子节点（由双端按 `_id` 升序查询传入），再按序深度展开各子节点。
+ */
+export const collectOrderedSubtreeNodes = <T extends { _id: string }>({
+  root,
+  childrenByParent
+}: {
+  root: T;
+  childrenByParent: ReadonlyMap<string, readonly T[]>;
+}): T[] => {
+  const ordered: T[] = [root];
+  const stack: string[] = [root._id];
+  while (stack.length > 0) {
+    const parentId = stack.pop()!;
+    const children = childrenByParent.get(parentId);
+    if (!children || children.length === 0) {
+      continue;
+    }
+    for (const child of children) {
+      ordered.push(child);
+    }
+    for (let index = children.length - 1; index >= 0; index -= 1) {
+      stack.push(children[index]._id);
+    }
+  }
+  return ordered;
+};
+
 /**
  * 归一 `listActive` 分页上限：先做整数截断再判断是否限量。
  * 与 MongoDB 语义一致（`0` / `0.5` 截断为 `0` 均表示不限量，返回 `undefined`）。

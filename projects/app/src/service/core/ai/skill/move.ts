@@ -19,7 +19,9 @@ import { authSkill, authSkillNode } from '@fastgpt/service/support/permission/sk
 import { authUserPer } from '@fastgpt/service/support/permission/user/auth';
 import { updateParentFoldersUpdateTime } from '@fastgpt/service/core/ai/skill/manage';
 import { agentSkillTreePermissionAdapter } from '@fastgpt/service/core/ai/skill/manage/permissionAdapter';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { resolveTransactionDialect, runInTransaction } from '@fastgpt/dal/db/transaction';
+import type { DialectAwareRepoToken } from '@fastgpt/dal/db/types';
+import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { checkMoveFolderDepth } from '@fastgpt/service/common/parentFolder/depth';
 import { syncCollaborators } from '@fastgpt/service/support/permission/inheritPermission';
 import { resourcePermissionService } from '@fastgpt/service/support/permission/resourcePermissionService';
@@ -59,11 +61,14 @@ const logSkillMove = ({
 export const moveSkill = async ({
   req,
   skillId,
-  parentId: rawParentId
+  parentId: rawParentId,
+  extraTxRepos
 }: {
   req: ApiRequestProps;
   skillId: string;
   parentId: ParentIdType;
+  /** 组合请求（如同时移动与改头像）后续事务依赖的额外仓储 Token，用于在首次写入前统一拦截混合方言冲突。 */
+  extraTxRepos?: readonly DialectAwareRepoToken[];
 }) => {
   const parentId = rawParentId || null;
   const { teamId, tmbId, skill } = await authSkill({
@@ -126,10 +131,19 @@ export const moveSkill = async ({
   });
 
   const inheritsPermission = shouldInheritResourcePermission(skill.inheritPermission);
+  const expectedParentId = skill.parentId ?? null;
+  const moveRepos: readonly DialectAwareRepoToken[] = inheritsPermission
+    ? [AgentSkillRepoToken, ResourcePermissionRepoToken]
+    : [AgentSkillRepoToken];
+
+  if (extraTxRepos !== undefined && extraTxRepos.length > 0) {
+    // 组合请求在首次写入前统一核验全部参与仓储方言，避免移动先提交后再于后续更新阶段失败。
+    resolveTransactionDialect([...moveRepos, ...extraTxRepos]);
+  }
 
   await runInTransaction(
     async (tx) => {
-      // 事务内复核继承态，防止预读快照与事务执行之间 inheritPermission 被并发切换引发权限错配或越界访问未声明仓储（TOCTOU）。
+      // 事务内复核继承态与原父目录，并在 moveById 中带 CAS 条件防并发窗口（TOCTOU）。
       const latestSkill = await agentSkillRepo.findTreeLinkById({
         id: skillId,
         teamId,
@@ -138,18 +152,27 @@ export const moveSkill = async ({
       if (!latestSkill) {
         throw SkillErrEnum.unExist;
       }
-      if (shouldInheritResourcePermission(latestSkill.inheritPermission) !== inheritsPermission) {
-        throw new UserError('Skill permission inheritance state changed during move, please retry');
+      if (
+        shouldInheritResourcePermission(latestSkill.inheritPermission) !== inheritsPermission ||
+        (latestSkill.parentId ?? null) !== expectedParentId
+      ) {
+        throw new UserError(i18nT('common:error.inheritPermissionError'));
       }
 
       // 非继承态，仅改parentId 即可。
       if (!inheritsPermission) {
-        await agentSkillRepo.moveById({
+        const moved = await agentSkillRepo.moveById({
           id: skillId,
+          teamId,
           parentId,
+          expectedParentId,
+          expectedInheritPermission: false,
           updateTime: new Date(),
           tx
         });
+        if (!moved) {
+          throw new UserError(i18nT('common:error.inheritPermissionError'));
+        }
         return;
       }
 
@@ -190,21 +213,27 @@ export const moveSkill = async ({
         newParentCollaborators: newResourceClbs,
         tx
       });
-      await agentSkillRepo.moveById({
+      const moved = await agentSkillRepo.moveById({
         id: skillId,
+        teamId,
         parentId,
         inheritPermission: true,
+        expectedParentId,
+        expectedInheritPermission: true,
         updateTime: new Date(),
         tx
       });
+      if (!moved) {
+        throw new UserError(i18nT('common:error.inheritPermissionError'));
+      }
     },
     inheritsPermission
       ? {
-          repos: [AgentSkillRepoToken, ResourcePermissionRepoToken],
+          repos: moveRepos,
           timeoutScope: 'commit'
         }
       : {
-          repos: [AgentSkillRepoToken]
+          repos: moveRepos
         }
   );
 
