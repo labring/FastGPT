@@ -195,7 +195,6 @@ type ValidatedTeamFilter = {
 type AuditQueryPartition = {
   tmbIdsChunk?: readonly string[];
   eventsChunk?: readonly string[];
-  useBinaryEventIn?: boolean;
 };
 
 const validateAdminFilter = ({
@@ -368,9 +367,9 @@ export class OceanBaseTeamAuditRepository
       .where('timestamp', '>=', filter.validDateStart)
       .where('timestamp', '<=', filter.validDateEnd);
     if (partition.eventsChunk !== undefined) {
-      query = partition.useBinaryEventIn
-        ? query.where(sqlBinaryIn('event', partition.eventsChunk))
-        : query.where('event', 'in', [...partition.eventsChunk]);
+      // 调用方传入的 events 始终走 NO-PAD 字节序 IN，防止 PAD SPACE 下尾空格变体（如 'ADMIN_LOGIN '）
+      // 绕过 JS 管理员事件过滤泄露日志，或跨分片重复计数。
+      query = query.where(sqlBinaryIn('event', partition.eventsChunk));
     } else {
       query = query.where('event', 'not in', [...ADMIN_AUDIT_EVENT_VALUES]);
     }
@@ -445,8 +444,7 @@ export class OceanBaseTeamAuditRepository
           })
         : [undefined];
 
-    // 联合预算 tmbIds 与 caller 传入的 events，避免两者叠加突破单条 SQL 参数上限；
-    // events 跨片时切到 NO-PAD 字节序 IN，防止 PAD SPACE 尾空格碰撞导致跨片重复计数。
+    // 联合预算 tmbIds 与 caller 传入的 events，避免两者叠加突破单条 SQL 参数上限。
     const partitions: AuditQueryPartition[] = [];
     for (const tmbIdsChunk of tmbIdChunks) {
       const remainingEventBudget = Math.max(
@@ -458,12 +456,10 @@ export class OceanBaseTeamAuditRepository
         estimateParams: () => 1,
         maxParams: remainingEventBudget
       });
-      const useBinaryEventIn = eventsChunks.length > 1;
       for (const eventsChunk of eventsChunks) {
         partitions.push({
           ...(tmbIdsChunk !== undefined ? { tmbIdsChunk } : {}),
-          eventsChunk,
-          ...(useBinaryEventIn ? { useBinaryEventIn: true } : {})
+          eventsChunk
         });
       }
     }

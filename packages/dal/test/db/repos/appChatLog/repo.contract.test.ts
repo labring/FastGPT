@@ -11,7 +11,7 @@ import {
   isDbUniqueConflictError
 } from '@fastgpt/dal/db/errors';
 import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
-import { getOceanBaseExecutor } from '@fastgpt/dal/db/oceanbase/base';
+import { getOceanBaseExecutor, sqlIndexedBinaryEq } from '@fastgpt/dal/db/oceanbase/base';
 import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
@@ -1584,8 +1584,7 @@ describe('AppChatLogRepository live contract (MongoDB + OceanBase shared mode)',
             FROM \`app_chat_logs\`
             WHERE \`team_id\` = ${teamId}
               AND \`app_id\` = ${appId}
-              AND \`user_id\` = ${'u1 '}
-              AND CAST(\`user_id\` AS BINARY) = ${Buffer.from('u1 ', 'utf8')}
+              AND ${sqlIndexedBinaryEq('user_id', 'u1 ')}
               AND \`create_time\` < ${day2}
             LIMIT 1
           `.execute(obDb);
@@ -1863,8 +1862,7 @@ describe('AppChatLogRepository live contract (MongoDB + OceanBase shared mode)',
             FROM \`app_chat_logs\`
             WHERE \`team_id\` = ${teamId}
               AND \`app_id\` = ${appId}
-              AND \`chat_id\` = ${'c1 '}
-              AND CAST(\`chat_id\` AS BINARY) = ${Buffer.from('c1 ', 'utf8')}
+              AND ${sqlIndexedBinaryEq('chat_id', 'c1 ')}
               AND \`active_chat_key\` IS NULL
               AND \`update_time\` >= ${t0}
             ORDER BY \`update_time\` DESC, \`_id\` DESC
@@ -1881,8 +1879,7 @@ describe('AppChatLogRepository live contract (MongoDB + OceanBase shared mode)',
             SET \`good_feedback_count\` = COALESCE(\`good_feedback_count\`, 0) + 1
             WHERE \`team_id\` = ${teamId}
               AND \`app_id\` = ${appId}
-              AND \`chat_id\` = ${'c1 '}
-              AND CAST(\`chat_id\` AS BINARY) = ${Buffer.from('c1 ', 'utf8')}
+              AND ${sqlIndexedBinaryEq('chat_id', 'c1 ')}
             ORDER BY \`create_time\` DESC, \`_id\` DESC
             LIMIT 1
           `.execute(obDb);
@@ -1897,8 +1894,7 @@ describe('AppChatLogRepository live contract (MongoDB + OceanBase shared mode)',
             SET \`chat_item_count\` = COALESCE(\`chat_item_count\`, 0) + 1
             WHERE \`team_id\` = ${teamId}
               AND \`app_id\` = ${appId}
-              AND \`chat_id\` = ${'c1 '}
-              AND CAST(\`chat_id\` AS BINARY) = ${Buffer.from('c1 ', 'utf8')}
+              AND ${sqlIndexedBinaryEq('chat_id', 'c1 ')}
               AND \`update_time\` >= ${t0}
             ORDER BY \`update_time\` DESC, \`_id\` DESC
             LIMIT 1
@@ -1908,6 +1904,202 @@ describe('AppChatLogRepository live contract (MongoDB + OceanBase shared mode)',
             .join('\n');
           expect(explainMetricsText).toContain('fg_acl_chat_ut');
           expect(explainMetricsText).not.toContain('TABLE FULL SCAN');
+
+          // NO_BACKSLASH_ESCAPES 下验证含反斜杠的 chat_id / user_id 在首聊判定、历史槽位复用、指标与反馈更新中均精确匹配。
+          // 沿用仓库现有约定：先在默认 sql_mode 下写入含单/双反斜杠基线行，再切到 NO_BACKSLASH_ESCAPES 执行查询与更新
+          // （Kysely MysqlDialect 走 mysql2 文本协议，写路径的 NO_BACKSLASH_ESCAPES 逃逸由独立基础设施议题跟进）。
+          const slashAppId = createEntityId();
+          const legacySlashId = createEntityId();
+          await obDb
+            .insertInto(AppChatLogTableName)
+            .values([
+              {
+                _id: legacySlashId,
+                team_id: teamId,
+                app_id: slashAppId,
+                chat_id: 'chat\\legacy',
+                user_id: 'user\\legacy',
+                active_chat_key: null,
+                publish_source_type: ChatSourceEnum.api,
+                publish_source_id: null,
+                source: ChatSourceEnum.api,
+                source_name: null,
+                create_time: t0,
+                update_time: t0,
+                chat_item_count: 1,
+                error_count: 0,
+                total_points: 2,
+                total_input_tokens: 0,
+                total_output_tokens: 0,
+                good_feedback_count: 0,
+                bad_feedback_count: 0,
+                total_response_time: 0,
+                is_first_chat: 1
+              },
+              {
+                _id: createEntityId(),
+                team_id: teamId,
+                app_id: slashAppId,
+                chat_id: 'chat\\\\legacy',
+                user_id: 'user\\\\legacy',
+                active_chat_key: null,
+                publish_source_type: ChatSourceEnum.api,
+                publish_source_id: null,
+                source: ChatSourceEnum.api,
+                source_name: null,
+                create_time: t0,
+                update_time: t0,
+                chat_item_count: 1,
+                error_count: 0,
+                total_points: 100,
+                total_input_tokens: 0,
+                total_output_tokens: 0,
+                good_feedback_count: 0,
+                bad_feedback_count: 0,
+                total_response_time: 0,
+                is_first_chat: 1
+              }
+            ])
+            .execute();
+          await repo.recordChatRound({
+            data: {
+              teamId,
+              appId: slashAppId,
+              chatId: 'chat\\a',
+              userId: 'user\\b',
+              source: ChatSourceEnum.api,
+              now: t0,
+              totalPointsDelta: 1
+            }
+          });
+
+          await runInTransaction(
+            async (tx) => {
+              const txDb = getOceanBaseExecutor<AppChatLogsDatabase>({
+                runtime: getDbRuntime('oceanbase'),
+                datasource: 'log',
+                tx
+              });
+              const prevModeRes = await sql<{ mode: string }>`
+                SELECT @@SESSION.sql_mode AS \`mode\`
+              `.execute(txDb);
+              const prevMode = prevModeRes.rows[0]?.mode ?? '';
+              await sql`
+                SET SESSION sql_mode = CONCAT_WS(',', NULLIF(@@SESSION.sql_mode, ''), 'NO_BACKSLASH_ESCAPES')
+              `.execute(txDb);
+              try {
+                await repo.recordChatRound({
+                  data: {
+                    teamId,
+                    appId: slashAppId,
+                    chatId: 'chat-other',
+                    userId: 'user\\b',
+                    source: ChatSourceEnum.api,
+                    now: t1,
+                    totalPointsDelta: 1
+                  },
+                  tx
+                });
+                await repo.recordChatRound({
+                  data: {
+                    teamId,
+                    appId: slashAppId,
+                    chatId: 'chat\\legacy',
+                    userId: 'user\\legacy',
+                    source: ChatSourceEnum.api,
+                    now: t1,
+                    totalPointsDelta: 7
+                  },
+                  tx
+                });
+
+                expect(
+                  await repo.incrementActiveBucketMetrics({
+                    data: {
+                      teamId,
+                      appId: slashAppId,
+                      chatId: 'chat\\a',
+                      now: t2,
+                      totalPointsDelta: 4
+                    },
+                    tx
+                  })
+                ).toBe(true);
+                expect(
+                  await repo.incrementActiveBucketMetrics({
+                    data: {
+                      teamId,
+                      appId: slashAppId,
+                      chatId: 'chat\\\\a',
+                      now: t2,
+                      totalPointsDelta: 4
+                    },
+                    tx
+                  })
+                ).toBe(false);
+                expect(
+                  await repo.incrementLatestFeedback({
+                    data: {
+                      teamId,
+                      appId: slashAppId,
+                      chatId: 'chat\\a',
+                      goodFeedbackDelta: 1,
+                      badFeedbackDelta: 0
+                    },
+                    tx
+                  })
+                ).toBe(true);
+                expect(
+                  await repo.incrementLatestFeedback({
+                    data: {
+                      teamId,
+                      appId: slashAppId,
+                      chatId: 'chat\\\\a',
+                      goodFeedbackDelta: 1,
+                      badFeedbackDelta: 0
+                    },
+                    tx
+                  })
+                ).toBe(false);
+
+                const slashRows = await txDb
+                  .selectFrom(AppChatLogTableName)
+                  .select([
+                    '_id',
+                    'chat_id',
+                    'is_first_chat',
+                    'chat_item_count',
+                    'total_points',
+                    'good_feedback_count'
+                  ])
+                  .where('team_id', '=', teamId)
+                  .where('app_id', '=', slashAppId)
+                  .execute();
+                const byChat = new Map(slashRows.map((row) => [row.chat_id, row]));
+                expect(byChat.get('chat\\a')).toMatchObject({
+                  is_first_chat: 1,
+                  chat_item_count: 2,
+                  total_points: 5,
+                  good_feedback_count: 1
+                });
+                expect(byChat.get('chat-other')).toMatchObject({
+                  is_first_chat: 0
+                });
+                expect(byChat.get('chat\\legacy')).toMatchObject({
+                  _id: legacySlashId,
+                  chat_item_count: 2,
+                  total_points: 9
+                });
+                expect(byChat.get('chat\\\\legacy')).toMatchObject({
+                  chat_item_count: 1,
+                  total_points: 100
+                });
+              } finally {
+                await sql`SET SESSION sql_mode = ${prevMode}`.execute(txDb);
+              }
+            },
+            { dialect: 'oceanbase', datasource: 'log' }
+          );
         }
       });
 

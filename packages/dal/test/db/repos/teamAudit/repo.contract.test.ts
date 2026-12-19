@@ -1,4 +1,4 @@
-import { sql } from 'kysely';
+import { CompiledQuery, sql } from 'kysely';
 import { Mongoose, Schema, Types, type Model } from 'mongoose';
 import {
   afterAll,
@@ -1275,6 +1275,87 @@ describe('TeamAuditRepository live contract (MongoDB + OceanBase shared mode)', 
         expect(widePage.list.map((row) => row._id)).toEqual([systemLog._id, loginLog._id]);
       });
 
+      it('rejects single-chunk trailing-space event variants including ADMIN_LOGIN and LOGIN', async () => {
+        const teamId = createEntityId();
+        const tmbId = createEntityId();
+        const dateStart = new Date('2026-10-03T00:00:00.000Z');
+        const dateEnd = new Date('2026-10-04T00:00:00.000Z');
+        await repo.create({
+          data: {
+            teamId,
+            tmbId,
+            timestamp: new Date('2026-10-03T08:00:00.000Z'),
+            event: AdminAuditEventEnum.ADMIN_LOGIN
+          }
+        });
+        const loginLog = await repo.create({
+          data: {
+            teamId,
+            tmbId,
+            timestamp: new Date('2026-10-03T09:00:00.000Z'),
+            event: AuditEventEnum.LOGIN
+          }
+        });
+
+        const invokeTeamQuery = <T>(
+          method: 'countTeamLogs' | 'findTeamLogIds' | 'findTeamPage',
+          params: Record<string, unknown>
+        ): Promise<T> => {
+          const fn: unknown = Reflect.get(repo, method);
+          if (typeof fn !== 'function') {
+            throw new TypeError(`Expected repository method ${method}`);
+          }
+          return Reflect.apply(fn, repo, [params]);
+        };
+
+        // 单分片传入 'ADMIN_LOGIN ' 或 'LOGIN ' 不得借 PAD SPACE 泄露管理员日志或误命中 'LOGIN'。
+        for (const paddedEvent of [
+          `${AdminAuditEventEnum.ADMIN_LOGIN} `,
+          `${AuditEventEnum.LOGIN} `
+        ]) {
+          expect(
+            await invokeTeamQuery<number>('countTeamLogs', {
+              teamId,
+              dateStart,
+              dateEnd,
+              events: [paddedEvent]
+            })
+          ).toBe(0);
+          expect(
+            await invokeTeamQuery<string[]>('findTeamLogIds', {
+              teamId,
+              dateStart,
+              dateEnd,
+              events: [paddedEvent]
+            })
+          ).toEqual([]);
+          expect(
+            await invokeTeamQuery<{ total: number; list: Array<{ _id: string }> }>('findTeamPage', {
+              teamId,
+              dateStart,
+              dateEnd,
+              events: [paddedEvent],
+              offset: 0,
+              limit: 10
+            })
+          ).toEqual({ total: 0, list: [] });
+        }
+
+        const mixedPage = await invokeTeamQuery<{ total: number; list: Array<{ _id: string }> }>(
+          'findTeamPage',
+          {
+            teamId,
+            dateStart,
+            dateEnd,
+            events: [AuditEventEnum.LOGIN, `${AdminAuditEventEnum.ADMIN_LOGIN} `],
+            offset: 0,
+            limit: 10
+          }
+        );
+        expect(mixedPage.total).toBe(1);
+        expect(mixedPage.list.map((row) => row._id)).toEqual([loginLog._id]);
+      });
+
       it('normalizes legacy resources, null metadata, unrecognized events, and skips corrupted rows in lists', async () => {
         const teamId = createEntityId();
         const tmbId = createEntityId();
@@ -2530,6 +2611,174 @@ describe('TeamAuditRepository separate log database, legacy index upgrade, expla
           tx: foreignMongoSession
         })
       ).rejects.toThrow(DbConfigurationError);
+    } finally {
+      await harness.close();
+    }
+  }, 90_000);
+
+  it('uses expected SeekDB indexes in EXPLAIN for core team, admin, and archive audit queries', async () => {
+    const uri = process.env.FASTGPT_TEST_OCEANBASE_URI;
+    if (uri === undefined || uri.trim().length === 0) {
+      if (process.env.FASTGPT_TEST_REQUIRED_OCEANBASE === '1') {
+        throw new Error(
+          'FASTGPT_TEST_REQUIRED_OCEANBASE=1 requires FASTGPT_TEST_OCEANBASE_URI for teamAudit EXPLAIN test'
+        );
+      }
+      return;
+    }
+
+    const harness = await createOceanBaseTestHarness({
+      uri,
+      tables: [TeamAuditTableName],
+      ddls: [TEAM_AUDIT_OCEANBASE_DDL]
+    });
+
+    try {
+      const obLogDb = getOceanBaseExecutor<TeamAuditsDatabase>({
+        runtime: getDbRuntime('oceanbase'),
+        datasource: 'log'
+      });
+      const repo = injectRepo(TeamAuditRepoToken);
+      const targetTeamId = createEntityId();
+      const targetTmbId = createEntityId();
+      const baseTime = new Date('2026-10-10T12:00:00.000Z');
+      const dateStart = new Date('2026-10-10T11:00:00.000Z');
+      const dateEnd = new Date('2026-10-10T13:00:00.000Z');
+
+      await obLogDb
+        .insertInto(TeamAuditTableName)
+        .values([
+          {
+            _id: createEntityId(),
+            team_id: targetTeamId,
+            tmb_id: targetTmbId,
+            scope: null,
+            timestamp: baseTime,
+            event: AuditEventEnum.LOGIN,
+            resources: null,
+            metadata: '{}'
+          },
+          {
+            _id: createEntityId(),
+            team_id: SYSTEM_ADMIN_AUDIT_TEAM_ID,
+            tmb_id: targetTmbId,
+            scope: null,
+            timestamp: baseTime,
+            event: AdminAuditEventEnum.ADMIN_LOGIN,
+            resources: null,
+            metadata: '{}'
+          },
+          ...Array.from({ length: 120 }, (_, idx) => ({
+            _id: createEntityId(),
+            team_id: createEntityId(),
+            tmb_id: createEntityId(),
+            scope: null,
+            timestamp: new Date(baseTime.getTime() - (idx + 10) * 3_600_000),
+            event: idx % 2 === 0 ? AuditEventEnum.CREATE_APP : AuditEventEnum.DELETE_APP,
+            resources: null,
+            metadata: '{}'
+          }))
+        ])
+        .execute();
+
+      await sql`ANALYZE TABLE \`operationlogs\``.execute(obLogDb);
+
+      const explainQuery = async (query: CompiledQuery): Promise<string> => {
+        const res = await obLogDb.executeQuery<Record<string, unknown>>(
+          CompiledQuery.raw(`EXPLAIN ${query.sql}`, [...query.parameters])
+        );
+        return res.rows
+          .map((row) =>
+            Object.values(row ?? {})
+              .map(String)
+              .join(' ')
+          )
+          .join('\n');
+      };
+
+      const executeSpy = vi.spyOn(obLogDb.getExecutor(), 'executeQuery');
+      try {
+        await repo.findTeamPage({
+          teamId: targetTeamId,
+          dateStart,
+          dateEnd,
+          offset: 0,
+          limit: 10
+        });
+        const teamPageQuery = executeSpy.mock.calls
+          .map(([query]) => query)
+          .find(
+            (query) =>
+              query.sql.toLowerCase().includes('order by') &&
+              query.sql.toLowerCase().includes('limit')
+          );
+        expect(teamPageQuery).toBeDefined();
+        const teamPagePlan = await explainQuery(teamPageQuery!);
+        expect(teamPagePlan).toContain('fg_op_log_team_ts_id');
+        expect(teamPagePlan).not.toContain('TABLE FULL SCAN');
+
+        executeSpy.mockClear();
+        await repo.findTeamPage({
+          teamId: targetTeamId,
+          dateStart,
+          dateEnd,
+          tmbIds: [targetTmbId],
+          events: [AuditEventEnum.LOGIN],
+          offset: 0,
+          limit: 10
+        });
+        const teamFilteredQuery = executeSpy.mock.calls
+          .map(([query]) => query)
+          .find(
+            (query) =>
+              query.sql.toLowerCase().includes('order by') &&
+              query.sql.toLowerCase().includes('limit')
+          );
+        expect(teamFilteredQuery).toBeDefined();
+        const teamFilteredPlan = await explainQuery(teamFilteredQuery!);
+        expect(teamFilteredPlan).toMatch(/fg_op_log_team_ts_id|fg_op_log_team_tmb_evt/);
+        expect(teamFilteredPlan).not.toContain('TABLE FULL SCAN');
+
+        executeSpy.mockClear();
+        await repo.findAdminPage({
+          dateStart,
+          dateEnd,
+          events: [AdminAuditEventEnum.ADMIN_LOGIN],
+          offset: 0,
+          limit: 10
+        });
+        const adminPageQuery = executeSpy.mock.calls
+          .map(([query]) => query)
+          .find(
+            (query) =>
+              query.sql.toLowerCase().includes('order by') &&
+              query.sql.toLowerCase().includes('limit')
+          );
+        expect(adminPageQuery).toBeDefined();
+        const adminPagePlan = await explainQuery(adminPageQuery!);
+        expect(adminPagePlan).toMatch(/fg_op_log_evt_id|fg_op_log_ts_team/);
+        expect(adminPagePlan).not.toContain('TABLE FULL SCAN');
+
+        executeSpy.mockClear();
+        await repo.findTeamArchivePage({
+          teamId: targetTeamId,
+          cutoffDate: dateEnd,
+          limit: 10
+        });
+        const archiveQuery = executeSpy.mock.calls
+          .map(([query]) => query)
+          .find(
+            (query) =>
+              query.sql.toLowerCase().includes('order by') &&
+              query.sql.toLowerCase().includes('limit')
+          );
+        expect(archiveQuery).toBeDefined();
+        const archivePlan = await explainQuery(archiveQuery!);
+        expect(archivePlan).toContain('fg_op_log_team_ts_id');
+        expect(archivePlan).not.toContain('TABLE FULL SCAN');
+      } finally {
+        executeSpy.mockRestore();
+      }
     } finally {
       await harness.close();
     }

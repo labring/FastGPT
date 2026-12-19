@@ -348,7 +348,7 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   \`domain\` VARCHAR(64) NOT NULL,
   \`create_time\` DATETIME(3) NOT NULL,
   \`expire_at\` DATETIME(3) NOT NULL,
-  \`resource_id\` VARCHAR(128) NOT NULL,
+  \`resource_id\` VARBINARY(512) NOT NULL,
   PRIMARY KEY (\`_id\`),
   UNIQUE KEY \`fg_ops_perf_evt_res_uq\` (\`event_id\`, \`resource_id\`),
   KEY \`fg_ops_perf_evt_res_lookup\` (\`domain\`, \`resource_id\`, \`create_time\`, \`event_id\`),

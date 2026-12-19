@@ -95,7 +95,7 @@ export class OceanBaseOpsPerfEventRepository
             domain: item.domain,
             create_time: item.createTime,
             expire_at: item.expireAt,
-            resource_id: resId
+            resource_id: Buffer.from(resId, 'utf8')
           });
         }
       }
@@ -165,7 +165,11 @@ export class OceanBaseOpsPerfEventRepository
               .select('ops_perf_event_resources._id')
               .whereRef('ops_perf_event_resources.event_id', '=', 'ops_perf_events._id')
               .where('ops_perf_event_resources.domain', '=', validDomain)
-              .where('ops_perf_event_resources.resource_id', '=', trimmedResourceId)
+              .where(
+                'ops_perf_event_resources.resource_id',
+                '=',
+                Buffer.from(trimmedResourceId, 'utf8')
+              )
               .where('ops_perf_event_resources.create_time', '>=', validStartTime)
               .where(sql<SqlBool>`\`ops_perf_event_resources\`.\`expire_at\` > UTC_TIMESTAMP(3)`)
           )
