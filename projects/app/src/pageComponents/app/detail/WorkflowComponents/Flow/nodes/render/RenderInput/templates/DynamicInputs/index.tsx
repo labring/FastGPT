@@ -7,7 +7,7 @@ import {
   type FlowNodeInputItemType,
   type ReferenceValueType
 } from '@fastgpt/global/core/workflow/type/io';
-import { getInputComponentProps } from '@/web/core/workflow/utils';
+import { getInputComponentProps } from '@/global/core/workflow/materializeNode';
 import { ReferSelector, useLazyReferenceList } from '../Reference';
 import MyIconButton from '@fastgpt/web/components/common/Icon/button';
 import { useToast } from '@fastgpt/web/hooks/useToast';

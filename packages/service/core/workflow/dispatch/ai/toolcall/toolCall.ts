@@ -24,6 +24,7 @@ import { getDispatchModerationContext } from '../../utils/runtime';
 import {
   createWorkflowToolSchedulerScope,
   getWorkflowContext,
+  consumeWorkflowBudgetStep,
   getWorkflowFileContext
 } from '../../context';
 
@@ -166,6 +167,7 @@ export const runToolCall = async (props: DispatchToolModuleProps): Promise<Respo
     checkIsStopping,
     stopSignal,
     leafStopGraceMs: runtimeControl.leafStopGraceMs,
+    consumeStep: () => consumeWorkflowBudgetStep(workflowContext.runtimeControl),
     enterChildScheduler: workflowContext.childSchedulerTracker?.enter,
     runInToolSchedulerScope: createWorkflowToolSchedulerScope(workflowContext),
     toolRuntime: {

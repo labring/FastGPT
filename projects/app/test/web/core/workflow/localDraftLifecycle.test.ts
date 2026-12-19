@@ -1,8 +1,8 @@
+import { hydrateWorkflowEditor } from '@fastgpt/workflow-core/editor/runtime';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { JSDOM } from 'jsdom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { hydrateWorkflowEditor } from '@fastgpt/global/common/workflow/editor/protocol';
 import { AppContext, type TabEnum } from '@/pageComponents/app/detail/context';
 import { defaultApp } from '@/web/core/app/constants';
 import { AppPermission } from '@fastgpt/global/support/permission/app/controller';
@@ -137,15 +137,11 @@ describe('workflow draft lifecycle', () => {
         reloadApp: () => undefined
       };
       const render = async (isSaved: boolean) => {
-        await act(async () =>
-          root.render(
-            React.createElement(
-              AppContext.Provider,
-              { value: appContext },
-              React.createElement(Probe, { isSaved })
-            )
-          )
-        );
+        const context: React.ComponentProps<typeof AppContext.Provider> = {
+          value: appContext,
+          children: React.createElement(Probe, { isSaved })
+        };
+        await act(async () => root.render(React.createElement(AppContext.Provider, context)));
       };
       await render(true);
       expect(readWorkflowLocalDraft(scope)).toEqual(initialDraft);

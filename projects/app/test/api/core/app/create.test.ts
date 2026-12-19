@@ -11,6 +11,7 @@ import {
   FlowNodeOutputTypeEnum,
   FlowNodeTypeEnum
 } from '@fastgpt/global/core/workflow/node/constant';
+import { startNode } from '#fastgpt/app/test/utils/workflowFixture';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import type { CreateAppBodyType } from '@fastgpt/global/openapi/core/app/common/api';
 import {
@@ -41,6 +42,24 @@ import { describe, expect, it, vi } from 'vitest';
 type EmptyRequestParams = Record<string, never>;
 
 describe('create api', () => {
+  it('keeps an incomplete imported workflow editable without granting it a live version', async () => {
+    const {
+      members: [creator]
+    } = await getFakeUsers(1);
+    const appId = await createapi.onCreateApp({
+      name: 'Incomplete import',
+      type: AppTypeEnum.workflow,
+      teamId: creator.teamId,
+      tmbId: creator.tmbId,
+      nodes: [startNode]
+    });
+    expect((await MongoApp.findById(appId))?.publishedVersionId).toBeUndefined();
+    expect(await MongoAppVersion.findOne({ appId })).toMatchObject({
+      isPublish: false,
+      nodes: [{ nodeId: 'start' }]
+    });
+  });
+
   it('should return 200 when create app success', async () => {
     const users = await getFakeUsers(2);
     await MongoResourcePermission.findOneAndUpdate(
@@ -120,14 +139,6 @@ describe('create api', () => {
     expect(res4.data).toBeDefined();
   });
 
-  const workflowStart = {
-    nodeId: 'start',
-    flowNodeType: FlowNodeTypeEnum.workflowStart,
-    name: 'Start',
-    inputs: [],
-    outputs: []
-  };
-
   it.each([
     {
       message: 'Circular workflow parent: loop',
@@ -142,10 +153,10 @@ describe('create api', () => {
         }
       ]
     },
-    { message: 'Duplicate workflow node id: start', nodes: [workflowStart, workflowStart] },
+    { message: 'Duplicate workflow node id: start', nodes: [startNode, startNode] },
     {
       message: 'Workflow edge references a missing node: start -> removed',
-      nodes: [workflowStart],
+      nodes: [startNode],
       edges: [
         {
           source: 'start',
@@ -183,8 +194,8 @@ describe('create api', () => {
       tags: [],
       workflow: {
         nodes: [
-          workflowStart,
-          { ...workflowStart, nodeId: 'answer', flowNodeType: FlowNodeTypeEnum.answerNode }
+          startNode,
+          { ...startNode, nodeId: 'answer', flowNodeType: FlowNodeTypeEnum.answerNode }
         ],
         edges: [
           validEdge,
@@ -824,7 +835,8 @@ describe('commercial template app creation avatar lifecycle', () => {
     } finally {
       sessionRunSpy.mockRestore();
       lockSpy.mockRestore();
-      vi.mocked(getS3AvatarSource).mockImplementation(() => baseAvatarSource);
+      vi.mocked(baseAvatarSource.copyAvatar).mockRestore();
+      vi.mocked(baseAvatarSource.refreshAvatar).mockRestore();
     }
   });
 });

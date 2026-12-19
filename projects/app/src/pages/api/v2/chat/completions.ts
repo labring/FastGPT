@@ -1,3 +1,4 @@
+import { translateApiMessage } from '@fastgpt/service/common/i18n/request';
 import { assertChatPublishSource } from '@fastgpt/service/core/chat/publishSource/utils';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { sseErrRes, jsonRes } from '@fastgpt/service/common/response';
@@ -409,7 +410,8 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       customFeedbacks,
       workflowRuntimeSummary,
       flatNodeResponses,
-      stopped
+      stopped,
+      scheduleError
     } = await dispatchWorkFlow({
       apiVersion: 'v2',
       res,
@@ -528,6 +530,12 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     });
 
     if (stream) {
+      // 调度错误只发送错误终帧。已提交的轮次不能再次进入失败落库路径。
+      if (!stopped && scheduleError) {
+        titleSender.close();
+        streamResponseContext.writeStreamError(scheduleError);
+        return;
+      }
       if (!stopped) {
         await titleSender.send();
       }
@@ -552,7 +560,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       res.json({
         ...(detail ? { responseData: feResponseData, newVariables } : {}),
         title: generatedTitle,
-        error: finalError,
+        error: typeof finalError === 'string' ? translateApiMessage(finalError, res) : finalError,
         id: saveChatId,
         model: '',
         usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 1 },

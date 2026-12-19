@@ -1,4 +1,5 @@
 import type { AgentLoopPause } from '../../../domain/result';
+import { workflowScheduleMessages } from '../../../../../../workflow/dispatch/schedule/messages';
 import type { AgentAskInteractive, AgentPlanType } from '@fastgpt/global/core/ai/agent/type';
 import type {
   ChatCompletionMessageParam,
@@ -51,6 +52,7 @@ import {
 
 type RunAgentCallProps<TChildrenResponse = unknown> = {
   maxRunAgentTimes: number;
+  consumeStep?: () => boolean;
   lang?: localeType;
   completionPolicy?: AgentLoopCompletionPolicy;
   getCheckpointContext?: () => Promise<string>;
@@ -240,6 +242,7 @@ export const onCompressContext = async ({
  */
 export const runAgentLoop = async <TChildrenResponse = unknown>({
   maxRunAgentTimes,
+  consumeStep,
   lang,
   completionPolicy,
   getCheckpointContext,
@@ -542,6 +545,10 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
     let consecutiveSameToolRequestTimes = 0;
     while (runTimes < maxRunAgentTimes) {
       if (isStopping()) {
+        break;
+      }
+      if (consumeStep && !consumeStep()) {
+        requestError = new Error(workflowScheduleMessages.stepLimit);
         break;
       }
       let stopAgentLoop = false;
@@ -993,6 +1000,10 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
         break;
       }
       if (toolCalls.length > 0) {
+        if (runTimes >= maxRunAgentTimes) {
+          requestError = new Error(`Agent loop reached max run times: ${maxRunAgentTimes}`);
+          break;
+        }
         continue;
       }
 

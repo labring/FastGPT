@@ -1,7 +1,7 @@
+import { hydrateWorkflowEditor } from '@fastgpt/workflow-core/editor/runtime';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { createInstance, type TFunction } from 'i18next';
 import { useUserModelStore } from '@/web/core/ai/model/useUserModelStore';
-import { hydrateWorkflowEditor } from '@fastgpt/global/common/workflow/editor/protocol';
 import {
   NodeInputKeyEnum,
   NodeOutputKeyEnum,
@@ -26,10 +26,7 @@ import { ensureModelCatalog } from '@/web/core/ai/model/modelData';
 import { getWorkflowModelCheckData } from '@/web/core/workflow/modelData';
 import { hydrateRuntime, serializeRuntime } from '@/web/core/workflow/editor/codec';
 import { runWorkflowTest } from '@/pageComponents/app/detail/Workflow/runWorkflowTest';
-import {
-  dedupeWorkflowIssueMessages,
-  serializeWorkflowAndCheckData
-} from '@/web/core/workflow/editor/session/workflowPersistence';
+import { serializeWorkflowAndCheckData } from '@/web/core/workflow/editor/session/workflowPersistence';
 
 vi.mock('@/web/core/ai/model/modelData', () => ({ ensureModelCatalog: vi.fn() }));
 vi.mock('@/web/core/workflow/modelData', () => ({ getWorkflowModelCheckData: vi.fn() }));
@@ -398,7 +395,7 @@ describe('serializeWorkflowAndCheckData', () => {
       required: false,
       renderType: FlowNodeInputTypeEnum.reference,
       value: ['deleted', 'result'],
-      canSave: true
+      canSave: false
     },
     {
       required: true,
@@ -410,7 +407,7 @@ describe('serializeWorkflowAndCheckData', () => {
       required: true,
       renderType: FlowNodeInputTypeEnum.textarea,
       value: 'Keep this text {{$deleted.result$}}',
-      canSave: true
+      canSave: false
     }
   ])(
     'validates the remaining input after a stale reference (required: $required, type: $renderType)',
@@ -624,29 +621,38 @@ describe('serializeWorkflowAndCheckData', () => {
     }
   );
 
-  it('lets the Core policy decide ordinary references while keeping other runtime errors', async () => {
+  it('reports a stale reference once alongside a separate empty field', async () => {
     const gate = createGate();
     const runtime = gate.runtimeRef.current;
-    vi.spyOn(runtime, 'refreshIssues').mockReturnValue({ nodeIds: [] });
-    vi.spyOn(runtime, 'getWorkflowIssues').mockReturnValue({
-      issues: [
-        {
-          ...invalidAnswerReference,
-          message: 'Answer cites an invalid Variable'
-        },
-        { ...invalidAnswerReference, code: 'user_select_empty', message: 'Different issue' }
-      ],
-      chatConfigIssues: []
-    });
-
+    const [input] = runtime.getWorkflowData().nodes[1].inputs;
+    expect(
+      runtime.dispatch({
+        type: 'updateNode',
+        nodeId: 'answer',
+        patch: {
+          inputs: [
+            {
+              ...input,
+              selectedType: FlowNodeInputTypeEnum.reference,
+              renderTypeList: [FlowNodeInputTypeEnum.reference],
+              value: ['deleted', 'text']
+            },
+            { ...input, key: 'details', label: 'Details', value: '' }
+          ]
+        }
+      }).ok
+    ).toBe(true);
     expect(await serializeWorkflowAndCheckData(gate)).toBeUndefined();
-    const description = gate.toast.mock.calls[0][0].description as string;
-    expect(description).toBe('common:core.workflow.check.user_select_empty');
+    expect(gate.focusIssueNode).toHaveBeenCalledWith('answer');
+    const messages = gate.toast.mock.calls[0][0].description.split('\n');
+    expect(messages).toHaveLength(2);
+    expect(messages.join(' ')).toContain('common:core.workflow.check.invalid_reference');
+    expect(messages.join(' ')).toContain('common:core.workflow.check.required_input_empty');
   });
 
   it.each(['duplicate-input', 'duplicate-output'])('blocks core IO errors: %s', async (kind) => {
     const gate = createGate();
-    const input = gate.runtimeRef.current.getNode('answer')!.inputs[0];
+    const [input] = gate.runtimeRef.current.getWorkflowData().nodes[1].inputs;
     gate.runtimeRef.current.dispatch({
       type: 'updateNode',
       nodeId: 'answer',
@@ -734,70 +740,5 @@ describe('serializeWorkflowAndCheckData', () => {
       status: 'error',
       title: 'common:model_catalog_load_failed'
     });
-  });
-});
-
-describe('dedupeWorkflowIssueMessages', () => {
-  it('keeps distinct Core field messages covered by one runtime summary', () => {
-    const formIssue = {
-      nodeId: 'form',
-      level: 'error',
-      code: 'required_input_empty',
-      inputKey: NodeInputKeyEnum.userInputForms
-    } as const;
-
-    expect(
-      dedupeWorkflowIssueMessages({
-        core: [
-          { issue: { ...formIssue, params: { inputName: 'City' } }, message: 'City is required' },
-          { issue: { ...formIssue, params: { inputName: 'Tags' } }, message: 'Tags is required' }
-        ],
-        runtime: [{ issue: formIssue, message: 'Form options are required' }]
-      })
-    ).toEqual(['City is required', 'Tags is required']);
-  });
-
-  it('keeps the Core message when only the display params differ', () => {
-    expect(
-      dedupeWorkflowIssueMessages({
-        core: [
-          {
-            issue: { ...invalidAnswerReference, params: { inputName: 'Answer' } },
-            message: '「Answer」core message'
-          }
-        ],
-        runtime: [
-          {
-            issue: { ...invalidAnswerReference, params: { inputNameKey: 'common:Answer' } },
-            message: 'runtime message'
-          }
-        ]
-      })
-    ).toEqual(['「Answer」core message']);
-  });
-
-  it('keeps runtime issues with a distinct field location or code', () => {
-    const formReferenceIssue = {
-      ...invalidAnswerReference,
-      inputKey: NodeInputKeyEnum.userInputForms
-    };
-
-    expect(
-      dedupeWorkflowIssueMessages({
-        core: [
-          {
-            issue: { ...formReferenceIssue, params: { fieldKey: 'first', inputName: 'First' } },
-            message: 'first'
-          }
-        ],
-        runtime: [
-          {
-            issue: { ...formReferenceIssue, params: { fieldKey: 'second', inputName: 'Second' } },
-            message: 'second'
-          },
-          { issue: { ...formReferenceIssue, code: 'user_select_empty' }, message: 'third' }
-        ]
-      })
-    ).toEqual(['first', 'second', 'third']);
   });
 });

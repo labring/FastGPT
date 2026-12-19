@@ -204,6 +204,7 @@ export const runFastAgentMainLoop = async <TChildrenResponse = unknown>({
 
   const result = await runAgentLoop({
     maxRunAgentTimes: runtime.maxRunAgentTimes ?? 100,
+    consumeStep: runtime.consumeStep,
     lang: runtime.lang,
     completionPolicy: runtime.completionPolicy,
     getCheckpointContext: runtime.getCheckpointContext,

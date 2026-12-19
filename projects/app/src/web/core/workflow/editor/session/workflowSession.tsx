@@ -7,6 +7,7 @@
  * overlay/patchViewData 是正式的 renderer view 通道：debug 结果、搜索高亮与教程元信息
  * 按节点合并进画布投影，不进 Runtime Document，也不参与 undo/redo。
  */
+import { hydrateWorkflowEditor } from '@fastgpt/workflow-core/editor/runtime';
 import React, {
   useCallback,
   useEffect,
@@ -29,10 +30,7 @@ import { AppChatConfigTypeSchema } from '@fastgpt/global/core/app/type';
 import type { AppChatConfigType } from '@fastgpt/global/core/app/type';
 import type { AppVersionSchemaType } from '@fastgpt/global/core/app/version/type';
 import { LoopRunBreakNode } from '@fastgpt/global/core/workflow/template/system/loopRun/loopRunBreak';
-import {
-  hydrateWorkflowEditor,
-  type StoreWorkflow
-} from '@fastgpt/global/common/workflow/editor/protocol';
+import { type StoreWorkflow } from '@fastgpt/global/common/workflow/editor/protocol';
 import type {
   WorkflowEnvironment,
   WorkflowEnvironmentModel,
@@ -375,11 +373,13 @@ export const WorkflowSessionProvider = ({
     AppContext,
     ({ appDetail }) => appDetail._id === appId && appDetail.permission?.hasWritePer
   );
+  const appType = useContextSelector(AppContext, ({ appDetail }) =>
+    appDetail._id === appId ? appDetail.type : undefined
+  );
   const showSandbox = feConfigs?.show_agent_sandbox;
   const enableSandbox = !teamPlanStatus?.standard || !!teamPlanStatus?.standard?.enableSandbox;
 
-  // appId intentionally rotates the session identity when switching apps.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- 切换应用时必须重新生成编辑会话 ID
   const editorSessionId = useMemo(() => getNanoid(12), [appId]);
   const editorModelUriPrefix = useMemo(
     () => getWorkflowEditorPathPrefix({ appId, sessionId: editorSessionId }),
@@ -643,6 +643,7 @@ export const WorkflowSessionProvider = ({
     serializeWorkflowAndCheckData({
       runtimeRef,
       appId,
+      appType,
       pendingSaveRevisionRef: pendingSaveRevision,
       hideTip,
       toast,

@@ -1,3 +1,4 @@
+import { ChatRoleEnum } from '../../../../../packages/global/core/chat/constants';
 import { expect, type Locator, type Page, type TestInfo } from '@playwright/test';
 import {
   NodeInputKeyEnum,
@@ -5,7 +6,6 @@ import {
   WorkflowIOValueTypeEnum
 } from '../../../../../packages/global/core/workflow/constants';
 import { FlowNodeInputTypeEnum } from '../../../../../packages/global/core/workflow/node/constant';
-import { ChatRoleEnum } from '../../../../../packages/global/core/chat/constants';
 import { type WorkflowDebugResponse } from '../../../../../packages/global/openapi/core/workflow/api';
 import {
   UserSelectNode,
@@ -227,7 +227,7 @@ test(`[${caseId}/C6] 同一步的选择和表单分别续跑`, async ({ app, req
         isEntry: previous.entryNodeIds.includes(node.nodeId)
       })),
       edges: previous.memoryEdges,
-      skipNodeQueue: previous.skipNodeQueue,
+      debugCheckpoint: previous.debugCheckpoint,
       usageId: previous.usageId,
       ...(answer && {
         query: [{ text: { content: answer.text } }],
@@ -239,8 +239,9 @@ test(`[${caseId}/C6] 同一步的选择和表单分别续跑`, async ({ app, req
                 interactive: {
                   ...previous.nodeResponses[answer.id].interactiveResponse,
                   entryNodeIds: [answer.id],
-                  memoryEdges: [],
-                  nodeOutputs: []
+                  memoryEdges: previous.memoryEdges,
+                  nodeOutputs: [],
+                  schedule: previous.debugCheckpoint?.schedule
                 }
               }
             ]
@@ -253,15 +254,18 @@ test(`[${caseId}/C6] 同一步的选择和表单分别续跑`, async ({ app, req
     edges: graph.edges.map((edge) => ({ ...edge, status: 'waiting' }))
   });
   const paused = await step(started);
-  expect(paused.entryNodeIds.toSorted()).toEqual(['Choice', 'Form']);
+  expect([...paused.entryNodeIds].sort()).toEqual(['Choice', 'Form']);
   expect(paused.memoryEdges.map(({ status }) => status)).toEqual(['active', 'active']);
   expect(paused.nodeResponses.Choice.interactiveResponse?.type).toBe('userSelect');
   expect(paused.nodeResponses.Form.interactiveResponse?.type).toBe('userInput');
+  expect(paused.debugCheckpoint?.schedule).toBeDefined();
   const selected = await step(paused, { id: 'Choice', text: 'One' });
   expect(selected.nodeResponses.Choice.response?.userSelectResult).toBe('One');
   expect(selected.nodeResponses.Form.interactiveResponse?.type).toBe('userInput');
+  expect(selected.debugCheckpoint?.schedule).toBeDefined();
   expect(selected.entryNodeIds).toEqual(['Form']);
   const completed = await step(selected, { id: 'Form', text: JSON.stringify({ answer: 'Done' }) });
+  expect(completed.debugCheckpoint).toBeUndefined();
   expect(completed.nodeResponses.Form.response?.formInputResult).toEqual({ answer: 'Done' });
   expect(completed.entryNodeIds).toEqual([]);
   await attachJson({

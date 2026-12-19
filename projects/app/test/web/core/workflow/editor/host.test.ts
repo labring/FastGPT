@@ -1,3 +1,4 @@
+import { hydrateWorkflowEditor } from '@fastgpt/workflow-core/editor/runtime';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { JSDOM } from 'jsdom';
@@ -9,7 +10,6 @@ import { defaultApp } from '@/web/core/app/constants';
 import type { AppChatConfigType, AppDetailType } from '@fastgpt/global/core/app/type';
 import { AppPermission } from '@fastgpt/global/support/permission/app/controller';
 import { materializeWorkflow, serializeRuntime } from '@/web/core/workflow/editor/codec';
-import { hydrateWorkflowEditor } from '@fastgpt/global/common/workflow/editor/protocol';
 import {
   getWorkflowModelCheckData,
   peekWorkflowEnvironmentModels
@@ -119,10 +119,17 @@ type TestHost = {
 
 describe('workflow renderer overlays', () => {
   it('keeps equal patches as a no-op', () => {
-    const current = { node: { searchedText: 'answer', debugResult: { ok: true } } };
+    const current = {
+      node: { searchedText: 'answer', debugResult: { status: 'success' as const } }
+    };
     const result = mergeViewOverlayPatches({
       current,
-      patches: [{ nodeId: 'node', values: { searchedText: 'answer', debugResult: { ok: true } } }]
+      patches: [
+        {
+          nodeId: 'node',
+          values: { searchedText: 'answer', debugResult: { status: 'success' as const } }
+        }
+      ]
     });
 
     expect(result.changed).toBe(false);
@@ -134,7 +141,7 @@ describe('workflow renderer overlays', () => {
     vi.stubGlobal('window', dom.window);
     vi.stubGlobal('document', dom.window.document);
     vi.stubGlobal('navigator', dom.window.navigator);
-    globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     const renders: Record<string, number> = { first: 0, second: 0 };
     const snapshots: Record<string, unknown[]> = { first: [], second: [] };
     let patchViewData: ReturnType<typeof useWorkflowOverlayActions> | undefined;
@@ -212,6 +219,7 @@ describe('workflow save request coordination', () => {
       ...scope,
       contentRevision: 2,
       data: {
+        referenceSnapshots: [],
         nodes: [
           {
             nodeId: 'latest',
@@ -305,33 +313,29 @@ const renderHost = async ({
       reloadAppLatestVersion: () => undefined,
       reloadApp: () => undefined
     };
-    return root.render(
-      React.createElement(
-        AppContext.Provider,
-        { value: contextValue },
-        React.createElement(
-          ReactFlowProvider,
-          null,
-          React.createElement(
-            WorkflowSessionProvider,
-            {
-              runtime,
-              appId: 'app-a',
-              appDetailChatConfig: chatConfig,
-              onChatConfigChange: (nextChatConfig: AppChatConfigType) => {
-                appDetail.current.chatConfig = nextChatConfig;
-              }
-            },
-            React.createElement(
-              React.Fragment,
-              null,
-              React.createElement(Observer, { onRead: onObserve }),
-              additionalChildren
-            )
-          )
-        )
+    const session: React.ComponentProps<typeof WorkflowSessionProvider> = {
+      runtime,
+      appId: 'app-a',
+      appDetailChatConfig: chatConfig,
+      onChatConfigChange: (nextChatConfig) => {
+        appDetail.current.chatConfig = nextChatConfig;
+      },
+      children: React.createElement(
+        React.Fragment,
+        null,
+        React.createElement(Observer, { onRead: onObserve }),
+        additionalChildren
       )
-    );
+    };
+    const context: React.ComponentProps<typeof AppContext.Provider> = {
+      value: contextValue,
+      children: React.createElement(
+        ReactFlowProvider,
+        null,
+        React.createElement(WorkflowSessionProvider, session)
+      )
+    };
+    return root.render(React.createElement(AppContext.Provider, context));
   };
 
   await act(async () => render(initialRuntime));
@@ -420,7 +424,7 @@ describe('WorkflowSessionProvider version history', () => {
     vi.stubGlobal('navigator', dom.window.navigator);
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-09-20T10:00:00+08:00'));
-    globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   });
 
   afterEach(() => {
@@ -1430,7 +1434,12 @@ describe('WorkflowSessionProvider version history', () => {
 
       try {
         await act(async () => {
-          readHost().initRuntime({ nodes: [appNode, personalNode], edges: [], chatConfig: {} });
+          readHost().initRuntime({
+            nodes: [appNode, personalNode],
+            edges: [],
+            chatConfig: {},
+            referenceSnapshots: []
+          });
         });
         const issueCodes = (nodeId: string) =>
           readHost()

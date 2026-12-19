@@ -68,6 +68,13 @@ describe('runWorkflow depth recovery', () => {
         const result = await runWorkflowWithoutContext(data);
         expect(result.workflowRuntimeSummary).toBe(summary);
         expect(result.workflowRuntimeSummary.llmInputTokens).toBe(0);
+        expect(result.workflowRuntimeSummary.errorCount).toBe(1);
+        expect(result.workflowRuntimeSummary.errorText).toBe(
+          'common:api_error.workflow_depth_limit'
+        );
+        expect(result.toolResponse).toEqual({
+          error: 'common:api_error.workflow_depth_limit'
+        });
         expect(entry.workflowRuntimeSummary.llmInputTokens).toBe(99);
         expect(runtimeControl.workflowDispatchDeep).toBe(20);
       }

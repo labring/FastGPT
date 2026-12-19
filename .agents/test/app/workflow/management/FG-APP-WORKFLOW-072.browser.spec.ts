@@ -136,22 +136,36 @@ test(`[${caseId}/C1] 快照裁剪、省略继承和显式清空`, async ({ app, 
   }
 });
 
-test(`[${caseId}/C2] 正式版本及团队云端恢复快照`, async ({ app, request, page }, info) => {
+test(`[${caseId}/C2] 拒绝发布失效引用并保留可恢复的草稿快照`, async ({
+  app,
+  request,
+  page
+}, info) => {
   const appId = app._id;
   const versionName = 'Snapshot history ' + appId.slice(-8);
+  await save({ request, appId, data: { ...connected, isPublish: true } });
+  const published = await get<AppDetail>({ request, route: 'detail', params: { appId } });
+  expect(published.publishedVersionId).toBeDefined();
+  const rejected = await request.post(publishPath, {
+    params: { appId },
+    headers: webHeaders,
+    data: { ...deleted, referenceSnapshots: [missing], isPublish: true, versionName }
+  });
+  expect(rejected.status()).toBe(400);
+  const rejection = await rejected.json();
+  expect(rejection.code).toBe(400);
+  expect(rejection.message).toBeTruthy();
+  expect(rejection.message).not.toMatch(/common:|{{/);
   await save({
     request,
     appId,
     data: {
       ...deleted,
       referenceSnapshots: [missing],
-      isPublish: true,
+      isPublish: false,
       versionName
     }
   });
-  const published = await get<AppDetail>({ request, route: 'detail', params: { appId } });
-  expect(published.publishedVersionId).toMatch(/^[a-f\d]{24}$/);
-  const versionId = published.publishedVersionId!;
   await save({ request, appId, data: { ...deleted, referenceSnapshots: [] } });
   const draft = await get<AppDetail>({ request, route: 'detail', params: { appId } });
   const listed = await responseData<{
@@ -162,9 +176,13 @@ test(`[${caseId}/C2] 正式版本及团队云端恢复快照`, async ({ app, req
       headers: webHeaders
     })
   );
-  expect(listed.list.find((version) => version._id === versionId)).toMatchObject({
+  expect(draft.publishedVersionId).toBe(published.publishedVersionId);
+  const savedVersion = listed.list.find((version) => version.versionName === versionName);
+  expect(savedVersion?._id).toMatch(/^[a-f\d]{24}$/);
+  const versionId = savedVersion!._id;
+  expect(savedVersion).toMatchObject({
     versionName,
-    isPublish: true
+    isPublish: false
   });
   const live = await get<WorkflowGraph>({ request, route: 'version/latest', params: { appId } });
   const historical = await get<WorkflowGraph>({
@@ -173,10 +191,10 @@ test(`[${caseId}/C2] 正式版本及团队云端恢复快照`, async ({ app, req
     params: { appId, versionId }
   });
   expect(draft.referenceSnapshots).toEqual([]);
-  for (const version of [live, historical]) {
-    expect(version.referenceSnapshots).toEqual([missing]);
-    expect(consumerValue(version)).toBe(referenceValue);
-  }
+  expect(live.nodes.some((node) => node.nodeId === 'Source')).toBe(true);
+  expect(historical.referenceSnapshots).toEqual([missing]);
+  expect(consumerValue(historical)).toBe(referenceValue);
+  expect(listed.list.filter((v) => v.versionName === versionName)).toHaveLength(1);
   await openEditor(page, appId);
   await page
     .locator('button')
@@ -191,7 +209,7 @@ test(`[${caseId}/C2] 正式版本及团队云端恢复快照`, async ({ app, req
   expect(consumerValue(exported)).toBe(referenceValue);
   const stillDraft = await get<AppDetail>({ request, route: 'detail', params: { appId } });
   expect(stillDraft.referenceSnapshots).toEqual([]);
-  expect(stillDraft.publishedVersionId).toBe(versionId);
+  expect(stillDraft.publishedVersionId).toBe(published.publishedVersionId);
   await attachJson({
     testInfo: info,
     name: 'live-history-draft-roundtrip',
@@ -311,7 +329,7 @@ test.describe('旧知识库整项筛选引用', () => {
     page,
     request
   }, info) => {
-    expect(readFilter(app)).toEqual({ outputId: sourceId, value: ['Code', sourceKey] });
+    expect(readFilter(app)).toEqual({ outputId: sourceId, value: ['Code', sourceId] });
     await openEditor(page, app._id);
     const editor = workflowEditor(page, info);
     const exported = readFilter(await editor.exportGraph());
@@ -459,11 +477,11 @@ test.describe('工作流复制', () => {
       });
       expect(copy.teamId).toBe(app.teamId);
       expect(copy.type).toBe('advanced');
-      expect(copy.publishedVersionId).toMatch(/^[a-f\d]{24}$/);
+      expect(copy.publishedVersionId).toBeUndefined();
       expect(copy.publishedVersionId).not.toBe(original.publishedVersionId);
       expect(original.publishedVersionId).toBe(app.publishedVersionId);
       expectVersionGraph(copy, true);
-      expectVersionGraph(liveCopy, true);
+      expect(liveCopy.nodes).toHaveLength(0);
       expectVersionGraph(original, true);
       expectVersionGraph(liveOriginal, false);
       await attachJson({
@@ -534,7 +552,7 @@ test.describe('简易应用转换', () => {
         expect(source.type).toBe(createNew ? 'simple' : 'advanced');
         expect(source.publishedVersionId).toBe(app.publishedVersionId);
         if (createNew) {
-          expect(converted.publishedVersionId).toMatch(/^[a-f\d]{24}$/);
+          expect(converted.publishedVersionId).toBeUndefined();
           expect(converted.publishedVersionId).not.toBe(source.publishedVersionId);
           expectVersionGraph(source, true);
           expectVersionGraph(
@@ -543,7 +561,8 @@ test.describe('简易应用转换', () => {
           );
         }
         expectVersionGraph(converted, true);
-        expectVersionGraph(liveConverted, createNew);
+        if (createNew) expect(liveConverted.nodes).toHaveLength(0);
+        else expectVersionGraph(liveConverted, false);
         await attachJson({
           testInfo: info,
           name: 'converted-and-source',
@@ -562,7 +581,7 @@ test.describe('简易应用转换', () => {
   }
 });
 
-test(`[${caseId}/C7] CLI 往返保留快照且正式运行将失效引用视为空`, async ({
+test(`[${caseId}/C7] CLI 保留草稿快照，主动清空失效引用后才能发布`, async ({
   app,
   request,
   baseURL
@@ -628,7 +647,7 @@ test(`[${caseId}/C7] CLI 往返保留快照且正式运行将失效引用视为�
           return {
             ...input,
             value:
-              "function main({ data1, data2, flag, current }) { return { result: data1 === '' && data2 === '' && flag === true && current === '固定文本 Source' ? 'empty' : 'unexpected input' }; }"
+              "function main({ data1, data2, flag, current }) { return { result: data1 === 'fixed' && data2 === 'fixed' && flag === true && current === '固定文本 Source' ? 'repaired' : 'unexpected input' }; }"
           };
         }
         return input;
@@ -712,7 +731,7 @@ test(`[${caseId}/C7] CLI 往返保留快照且正式运行将失效引用视为�
       throw new Error(message);
     }
   };
-  const readReferences = ({ nodes }: WorkflowGraph) => ({
+  const readReferences = ({ nodes }: Pick<WorkflowGraph, 'nodes'>) => ({
     historical: nodes
       .find(({ nodeId }) => nodeId === 'Text')
       ?.inputs.find(({ key }) => key === NodeInputKeyEnum.textareaInput)?.value,
@@ -761,7 +780,12 @@ test(`[${caseId}/C7] CLI 往返保留快照且正式运行将失效引用视为�
       inSync: true,
       summary: { referenceSnapshotsChanged: false }
     });
-    const released = await command('publish');
+    await expect(command('publish')).rejects.toThrow(
+      /WORKFLOW_REFERENCE_(OUTPUT_NOT_FOUND|TYPE_MISMATCH)/
+    );
+    const unchanged = await get<AppDetail>({ request, route: 'detail', params: { appId } });
+    expect(unchanged.publishedVersionId).toBe(app.publishedVersionId);
+    expect(readReferences(unchanged)).toEqual(expectedReferences);
     await writeFile(workflowPath, JSON.stringify({ ...edited, referenceSnapshots: [] }));
     const cleared = await command('diff');
     expect(cleared.result?.data).toMatchObject({
@@ -775,7 +799,7 @@ test(`[${caseId}/C7] CLI 往返保留快照且正式运行将失效引用视为�
         pulled,
         saved,
         inherited,
-        released,
+        publishedVersionId: unchanged.publishedVersionId,
         cleared,
         draftReferences: readReferences(draft),
         draftSnapshots: draft.referenceSnapshots
@@ -784,13 +808,30 @@ test(`[${caseId}/C7] CLI 往返保留快照且正式运行将失效引用视为�
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+  // 主动清空已删除输出和类型不匹配的两个可选引用，保留有效的布尔值及新 ID。
+  for (const node of graph.nodes.slice(2, 4)) {
+    const text = node.inputs.find((input) => input.key === NodeInputKeyEnum.textareaInput)!;
+    text.selectedType = FlowNodeInputTypeEnum.textarea;
+    text.renderTypeList = [FlowNodeInputTypeEnum.textarea];
+    text.value = 'fixed';
+  }
+  await save({
+    request,
+    appId,
+    data: {
+      ...graph,
+      isPublish: true,
+      referenceSnapshots: [],
+      chatConfig: { ...graph.chatConfig, welcomeText }
+    }
+  });
   const published = await get<WorkflowGraph>({
     request,
     route: 'version/latest',
     params: { appId }
   });
-  expect(readReferences(published)).toEqual(expectedReferences);
-  expect(published.referenceSnapshots).toEqual([missing]);
+  expect(readReferences(published)).toEqual({ historical: 'fixed', current: liveReference });
+  expect(published.referenceSnapshots).toEqual([]);
   expect(published.chatConfig.welcomeText).toBe(welcomeText);
 
   const response = await request.post('/api/v2/chat/completions', {
@@ -799,7 +840,7 @@ test(`[${caseId}/C7] CLI 往返保留快照且正式运行将失效引用视为�
   });
   expect(response.status()).toBe(200);
   const completion = await response.json();
-  expect(completion.choices[0].message.content.trim()).toBe('empty');
+  expect(completion.choices[0].message.content.trim()).toBe('repaired');
   await attachJson({
     testInfo: info,
     name: 'published-optional-reference',

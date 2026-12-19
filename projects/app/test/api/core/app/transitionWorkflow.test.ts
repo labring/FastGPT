@@ -71,7 +71,7 @@ describe('Transition workflow', () => {
       targetHandle: 'answer-1-target-left'
     };
     await MongoAppVersion.updateOne(
-      { appId: sourceAppId, isPublish: true },
+      { appId: sourceAppId, isPublish: false },
       {
         nodes: [
           { nodeId: 'start-1', flowNodeType: 'workflowStart', inputs: [], outputs: [] },
@@ -120,7 +120,7 @@ describe('Transition workflow', () => {
     const sourceAppId = createResult.data!;
     const copiedResources = [{ type: 'skill' as const, id: 'copied-skill' }];
     await MongoAppVersion.updateOne(
-      { appId: sourceAppId, isPublish: true },
+      { appId: sourceAppId, isPublish: false },
       {
         nodes: createHistoricalModules(skillId),
         referenceSnapshots: [

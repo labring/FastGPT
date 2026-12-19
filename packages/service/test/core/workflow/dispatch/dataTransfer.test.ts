@@ -52,7 +52,7 @@ type DataCase = {
   params?: Record<string, unknown>;
   expectedData: Record<string, unknown>;
   handle?: string;
-  prepare?: (props: Partial<RunWorkflowProps>) => void;
+  reply?: string;
 };
 
 const cases: DataCase[] = [
@@ -118,10 +118,7 @@ const cases: DataCase[] = [
     type: FlowNodeTypeEnum.userSelect,
     params: { userSelectOptions: [{ key: 'yes', value: 'yes' }] },
     expectedData: { selectResult: 'yes' },
-    prepare: (props) => {
-      props.query = [{ text: { content: 'yes' } }];
-      props.lastInteractive = { type: 'userSelect', params: {} } as any;
-    }
+    reply: 'yes'
   },
   {
     type: FlowNodeTypeEnum.formInput,
@@ -131,10 +128,7 @@ const cases: DataCase[] = [
       flag: false,
       [NodeOutputKeyEnum.formInputResult]: { value: 0, flag: false }
     },
-    prepare: (props) => {
-      props.query = [{ text: { content: '{"value":0,"flag":false}' } }];
-      props.lastInteractive = { type: 'userInput', params: {} } as any;
-    }
+    reply: '{"value":0,"flag":false}'
   },
   {
     type: FlowNodeTypeEnum.nestedStart,
@@ -329,7 +323,7 @@ describe('registered node data transfer', () => {
 
   it.each(cases)(
     '$type: actual node output is readable by a downstream node',
-    async ({ type, params = {}, expectedData, prepare, handle }) => {
+    async ({ type, params = {}, expectedData, reply, handle }) => {
       const keys = Object.keys(expectedData);
       const source = graphNode({
         id: 'source',
@@ -345,11 +339,19 @@ describe('registered node data transfer', () => {
         outputs: keys
       });
       const overrides: Partial<RunWorkflowProps> = {};
-      prepare?.(overrides);
-      if (overrides.lastInteractive) overrides.lastInteractive.entryNodeIds = ['source'];
+      const edges = [graphEdge({ source: 'source', target: 'target', handle })];
+      if (reply !== undefined) {
+        const first = await runGraph({
+          nodes: structuredClone([source, target]),
+          edges: structuredClone(edges)
+        });
+        expect(first.result.workflowInteractiveResponse?.entryNodeIds).toEqual(['source']);
+        overrides.lastInteractive = first.result.workflowInteractiveResponse;
+        overrides.query = [{ text: { content: reply } }];
+      }
       const { result: workflow, responses } = await runGraph({
         nodes: [source, target],
-        edges: [graphEdge({ source: 'source', target: 'target', handle })],
+        edges,
         overrides
       });
       expect(graphValues(target)).toEqual(expectedData);

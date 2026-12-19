@@ -223,7 +223,9 @@ export async function workflowService(context, c) {
     'packages/service/core/workflow/dispatch/context/resource.ts'
   );
   const { extractAppResources } = load('packages/service/core/app/resource/utils.ts');
-  const { runWithContext } = load('packages/service/core/workflow/dispatch/context/index.ts');
+  const { runWithContext, getWorkflowBudget } = load(
+    'packages/service/core/workflow/dispatch/context/index.ts'
+  );
   const { prepareWorkflowFileContext } = load(
     'packages/service/core/workflow/dispatch/context/file.ts'
   );
@@ -262,16 +264,19 @@ export async function workflowService(context, c) {
       },
       runningUserInfo: await getRunningUserInfoByTmbId(tmbId),
       chatId,
-      responseChatItemId: c.run + '-response',
+      responseChatItemId: chatId + '-response',
       histories: [],
       query: [{ type: 'text', text: { content: c.run } }],
       variables: {},
       chatConfig: graph.chatConfig,
-      runtimeNodes: runtime.storeNodes2RuntimeNodes(
-        graph.nodes,
-        runtime.getWorkflowEntryNodeIds(graph.nodes)
+      runtimeNodes: runtime.rewriteNodeOutputByHistories(
+        runtime.storeNodes2RuntimeNodes(
+          graph.nodes,
+          runtime.getWorkflowEntryNodeIds(graph.nodes, extra.lastInteractive)
+        ),
+        extra.lastInteractive
       ),
-      runtimeEdges: runtime.storeEdges2RuntimeEdges(graph.edges),
+      runtimeEdges: runtime.storeEdges2RuntimeEdges(graph.edges, extra.lastInteractive),
       stream: false,
       nodeResponseWriteConfig: { persistToDb: true, retainInMemory: true },
       maxFileAmount: 10,
@@ -286,11 +291,11 @@ export async function workflowService(context, c) {
     };
   }
   /** 直接内核变体仍构建完整真实文件/变量与 DB writer；可调整非 HTTP 的预算和深度。 */
-  async function run({ appId, graph, chatId, control = {}, observe, execute }) {
-    const data = await props({ appId, graph, chatId });
+  async function run({ appId, graph, chatId, control = {}, observe, execute, extra }) {
+    const data = await props({ appId, graph, chatId, extra });
     const prepared = await prepareWorkflowFileContext({
       query: data.query,
-      histories: [],
+      histories: data.histories,
       scope: { sourceType: 'app', sourceId: appId, uid: data.uid, chatId },
       maxFileAmount: data.maxFileAmount,
       maxBytesPerFile: data.maxBytesPerFile
@@ -303,7 +308,7 @@ export async function workflowService(context, c) {
     let parent;
     const events = [];
     const workflowStreamResponse = (event) => {
-      events.push({ ...event, parentBudget: parent?.runtimeControl.maxRunTimes });
+      events.push({ ...event, parentBudget: parent?.runtimeControl.budget.remainingSteps });
       observe?.(event, parent);
     };
     const sink = createWorkflowEntryNodeResponseSink({
@@ -317,11 +322,11 @@ export async function workflowService(context, c) {
     });
     const runtimeControl = {
       mode: 'chat',
-      maxRunTimes: 30,
-      workflowDispatchDeep: 0,
-      isToolCall: false,
-      ...control
+      maxRunTimes: control.maxRunTimes ?? 30,
+      workflowDispatchDeep: control.workflowDispatchDeep ?? 0,
+      isToolCall: false
     };
+    getWorkflowBudget(runtimeControl).remainingOperations = control.remainingOperations;
     try {
       const result = await runWithContext(
         {

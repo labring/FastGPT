@@ -37,20 +37,3 @@ export const createEdge = ({
   sourceHandle: sourceHandle || `${source}-source-right`,
   targetHandle: targetHandle || `${target}-target-left`
 });
-
-export const setEdgeStatus = ({
-  edges,
-  source,
-  target,
-  status
-}: {
-  edges: RuntimeEdgeItemType[];
-  source: string;
-  target: string;
-  status: 'active' | 'waiting' | 'skipped';
-}) => {
-  const edge = edges.find((e) => e.source === source && e.target === target);
-  if (edge) {
-    edge.status = status;
-  }
-};

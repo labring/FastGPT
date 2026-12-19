@@ -1,3 +1,4 @@
+import { getWorkflowDraftEdges } from '@fastgpt/global/common/workflow/connection';
 import type { AppChatConfigType } from '@fastgpt/global/core/app/type';
 import type { StoreEdgeItemType } from '@fastgpt/global/core/workflow/type/edge';
 import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
@@ -145,7 +146,7 @@ export const saveWorkflowLocalDraft = ({
       tmbId,
       savedAt: Date.now(),
       restoreAfterLogin,
-      data
+      data: { ...data, edges: getWorkflowDraftEdges(data) }
     };
 
     window.localStorage.setItem(getDraftKey(draft), JSON.stringify(draft));

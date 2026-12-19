@@ -1,3 +1,4 @@
+import { UserError } from '@fastgpt/global/common/error/utils';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import type { NextApiRequest } from 'next';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -169,6 +170,34 @@ describe.each([
     expect(mocks.releaseGenerationLease).toHaveBeenCalledOnce();
     expectCallOrder(
       mocks.responseWrite.mock.invocationCallOrder.at(-1)!,
+      mocks.flushResume.mock.invocationCallOrder[0],
+      mocks.releaseGenerationLease.mock.invocationCallOrder[0],
+      response.end.mock.invocationCallOrder[0]
+    );
+  });
+
+  it('saves a partial answer once and only reports a schedule failure to the stream', async () => {
+    const scheduleError = new UserError('common:api_error.workflow_step_limit');
+    mocks.dispatchWorkFlow.mockResolvedValueOnce({
+      flowUsages: [],
+      assistantResponses: [{ text: { content: 'partial' } }],
+      newVariables: {},
+      durationSeconds: 1,
+      flatNodeResponses: [],
+      workflowRuntimeSummary: { errorCount: 1, errorText: scheduleError.message },
+      scheduleError
+    });
+    const { response, result } = runRequest();
+    await result;
+    expect(mocks.finalizeChatRound).toHaveBeenCalledOnce();
+    expect(mocks.failChatRound).not.toHaveBeenCalled();
+    expect(mocks.writeStreamError).toHaveBeenCalledWith(scheduleError);
+    expect(mocks.responseWrite).not.toHaveBeenCalledWith(
+      expect.objectContaining({ data: '[DONE]' })
+    );
+    expectCallOrder(
+      mocks.finalizeChatRound.mock.invocationCallOrder[0],
+      mocks.writeStreamError.mock.invocationCallOrder[0],
       mocks.flushResume.mock.invocationCallOrder[0],
       mocks.releaseGenerationLease.mock.invocationCallOrder[0],
       response.end.mock.invocationCallOrder[0]

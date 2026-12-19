@@ -1,3 +1,4 @@
+import { hydrateWorkflowEditor } from '@fastgpt/workflow-core/editor/runtime';
 import {
   DatasetTagFilterLogicEnum,
   DatasetTagFilterValueModeEnum,
@@ -13,7 +14,6 @@ import { compileStoreWorkflow } from '@fastgpt/workflow-core/store/compile';
 import { decompileStoreWorkflow } from '@fastgpt/workflow-core/store/decompile';
 import type { TFunction } from 'i18next';
 import { describe, expect, it, vi } from 'vitest';
-import { hydrateWorkflowEditor } from '@fastgpt/global/common/workflow/editor/protocol';
 import {
   NodeInputKeyEnum,
   NodeOutputKeyEnum,
@@ -217,8 +217,12 @@ describe('workflow editor codec', () => {
     });
     expect(runtime.getNode('old')).toBeUndefined();
     expect(runtime.getNode('old-config')).toBeUndefined();
-    expect(runtime.getNode('first')?.outputs[0].invalidCondition).toBe(firstCondition);
-    expect(runtime.getNode('second')?.outputs[0].invalidCondition).toBe(secondCondition);
+    expect(runtime.getNode('first')?.outputs[0]).toMatchObject({
+      invalidCondition: firstCondition
+    });
+    expect(runtime.getNode('second')?.outputs[0]).toMatchObject({
+      invalidCondition: secondCondition
+    });
     runtime.dispose();
   });
 
@@ -1051,12 +1055,15 @@ describe('workflow-core reference boundary', () => {
       workflow.nodes = workflow.nodes.slice(0, 2);
       workflow.edges = [];
       workflow.nodes[0].outputs[0].id = kind === 'existing' ? 'stable-output-id' : 'new-start-id';
-      workflow.nodes[0].outputs.push({
-        id: 'other-id',
-        key: 'stable-output-id',
-        type: FlowNodeOutputTypeEnum.static,
-        valueType: WorkflowIOValueTypeEnum.string
-      });
+      workflow.nodes[0].outputs = [
+        ...workflow.nodes[0].outputs,
+        {
+          id: 'other-id',
+          key: 'stable-output-id',
+          type: FlowNodeOutputTypeEnum.static,
+          valueType: WorkflowIOValueTypeEnum.string
+        }
+      ];
       workflow.nodes[1].inputs[0].value = ['start', 'stable-output-id'];
       const referenceSnapshots =
         kind === 'existing'

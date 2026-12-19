@@ -160,6 +160,29 @@ describe('v1 chat completions profile status', () => {
     ]);
   });
 
+  it('closes the stream with one translated error and no success frame on a scheduling failure', async () => {
+    const { UserError } = await import('@fastgpt/global/common/error/utils');
+    const errorText = 'common:api_error.workflow_step_limit';
+    workflowMocks.dispatchWorkFlow.mockResolvedValue({
+      flowUsages: [],
+      assistantResponses: [{ type: 'text', text: { content: 'partial' } }],
+      newVariables: {},
+      durationSeconds: 1,
+      flatNodeResponses: [],
+      workflowRuntimeSummary: { errorCount: 1, errorText },
+      scheduleError: new UserError(errorText)
+    });
+    const { req, res } = createHttpObjects();
+    const writeSpy = vi.spyOn(res, 'write');
+    await handler(req, res);
+    const stream = writeSpy.mock.calls.map(([chunk]) => String(chunk)).join('');
+    expect(stream.match(/event: error/g)).toHaveLength(1);
+    expect(stream).toContain('The workflow reached its step limit. Check the loop logic.');
+    expect(stream).not.toContain('[DONE]');
+    expect(res.writableEnded).toBe(true);
+    expect(getProfilePayloads()).toEqual([expect.objectContaining({ ok: false })]);
+  });
+
   it.each([
     { stream: false, errorText: 'node failed' },
     { stream: true, errorText: 'node failed' },

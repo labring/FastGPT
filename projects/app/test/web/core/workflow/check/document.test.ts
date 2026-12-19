@@ -10,26 +10,23 @@ import {
   FlowNodeInputTypeEnum,
   FlowNodeOutputTypeEnum
 } from '@fastgpt/global/core/workflow/node/constant';
-import { createWorkflowCheckDocument } from '@/web/core/workflow/check/document';
+import { createWorkflowCheckDocument } from '@fastgpt/workflow-core/validation/document';
 import { NodeOutputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 
 describe('createWorkflowCheckDocument', () => {
   const makeNodes = (): Node<FlowNodeItemType>[] =>
-    ['start', 'target', 'other'].map(
-      (id) =>
-        ({
-          id,
-          position: { x: 0, y: 0 },
-          data: {
-            nodeId: id,
-            name: id,
-            flowNodeType:
-              id === 'start' ? FlowNodeTypeEnum.workflowStart : FlowNodeTypeEnum.textEditor,
-            inputs: [],
-            outputs: []
-          }
-        }) as Node<FlowNodeItemType>
-    );
+    ['start', 'target', 'other'].map((id) => ({
+      id,
+      position: { x: 0, y: 0 },
+      data: {
+        id,
+        nodeId: id,
+        name: id,
+        flowNodeType: id === 'start' ? FlowNodeTypeEnum.workflowStart : FlowNodeTypeEnum.textEditor,
+        inputs: [],
+        outputs: []
+      }
+    }));
 
   it('preserves invalid references and resource markers without serializing UI functions or mutating the graph', () => {
     const nodes = makeNodes();
@@ -61,9 +58,8 @@ describe('createWorkflowCheckDocument', () => {
     const { document, diagnostics } = createWorkflowCheckDocument({
       nodes: makeNodes(),
       edges: [
-        { id: 'default', source: 'start', target: 'target' },
+        { source: 'start', target: 'target' },
         {
-          id: 'right',
           source: 'target',
           target: 'other',
           sourceHandle: 'target-source-right',

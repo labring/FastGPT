@@ -1,3 +1,4 @@
+import { answerGraph } from '#fastgpt/app/test/utils/workflowFixture';
 import handler from '@/pages/api/core/app/detail';
 import { onCreateApp } from '@/pages/api/core/app/create';
 import publishHandler from '@/pages/api/core/app/version/publish';
@@ -34,22 +35,7 @@ describe('get app detail api', () => {
       type: AppTypeEnum.workflow,
       teamId: owner.teamId,
       tmbId: owner.tmbId,
-      nodes: [
-        {
-          nodeId: 'start-1',
-          flowNodeType: 'workflowStart',
-          name: 'Start',
-          inputs: [
-            {
-              key: 'query',
-              label: 'Query',
-              renderTypeList: [FlowNodeInputTypeEnum.input]
-            }
-          ],
-          outputs: []
-        }
-      ],
-      edges: [],
+      ...answerGraph(),
       chatConfig: { welcomeText: 'hello' }
     });
 
@@ -63,7 +49,7 @@ describe('get app detail api', () => {
     );
 
     expect(res.code).toBe(200);
-    expect(res.data.nodes.map((node) => node.nodeId)).toEqual(['start-1']);
+    expect(res.data.nodes.map((node) => node.nodeId)).toEqual(['start', 'answer']);
     expect(res.data).not.toHaveProperty('modules');
   });
 
@@ -79,6 +65,7 @@ describe('get app detail api', () => {
     async ({ flowNodeType, inputKey }) => {
       const owner = await getUser(`detail-dataset-${getNanoid(6)}`);
       const embeddingModel = getModelTestDefaults().embedding;
+      if (!embeddingModel) throw new Error('Missing test embedding model');
       const dataset = await MongoDataset.create({
         name: 'Dataset before rename',
         avatar: '/icon/old-dataset.svg',

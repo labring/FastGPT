@@ -1,3 +1,4 @@
+import { createWorkflowEditor } from '../../src/editor/runtime';
 import { describe, expect, it, vi } from 'vitest';
 import {
   FlowNodeTypeEnum,
@@ -8,7 +9,6 @@ import {
   NodeOutputKeyEnum,
   WorkflowIOValueTypeEnum
 } from '@fastgpt/global/core/workflow/constants';
-import { createWorkflowEditor } from '@fastgpt/global/common/workflow/editor/runtime/runtime';
 import type { WorkflowRuntimePort } from '@fastgpt/global/core/workflow/editor/types';
 import type { FlowNodeInputItemType } from '@fastgpt/global/core/workflow/type/io';
 import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';

@@ -107,7 +107,14 @@ export async function openWorkflowApp(page: Page, appId: string) {
     await page.addLocatorHandler(
       unblockedPage.getByRole('dialog').filter({ hasText: guideText }),
       async (dialog) => {
-        await dialog.getByRole('button', { name: '知道了', exact: true }).click();
+        // 公告可能在命中引导与点击之间到达。引导被遮住时交还控制，让弹窗处理器先执行。
+        try {
+          await dialog
+            .getByRole('button', { name: '知道了', exact: true })
+            .click({ timeout: 2000 });
+        } catch (error) {
+          if (await dialog.isVisible()) throw error;
+        }
       }
     );
   }
@@ -151,13 +158,17 @@ export function workflowEditor(page: Page, testInfo: TestInfo) {
   async function exportGraph() {
     const menu = page.getByRole('button', { name: 'Expand', exact: true });
     const downloadOption = page.getByText('导出为 JSON', { exact: true });
-    // 连续导出时先离开上次的二级菜单，等关闭后再重新进入。
-    await page.mouse.move(1, 1);
-    await expect(menu).toHaveAttribute('aria-expanded', 'false');
-    await expect(downloadOption).toHaveCount(0);
+    // 下载不会自动收起悬浮菜单，离开后再操作画布或进行下一次导出。
+    const closeMenu = async () => {
+      await page.mouse.move(1, 1);
+      await expect(menu).toHaveAttribute('aria-expanded', 'false');
+      await expect(downloadOption).toHaveCount(0);
+    };
+    await closeMenu();
     await menu.hover();
     await page.getByText('导出配置', { exact: true }).hover();
     const [download] = await Promise.all([page.waitForEvent('download'), downloadOption.click()]);
+    await closeMenu();
     const file = await download.path();
     if (!file) throw new Error('导出 JSON 未产生文件');
     const parsed: unknown = JSON.parse((await readFile(file, 'utf8')).replace(/^\uFEFF/, ''));

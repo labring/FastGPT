@@ -1,3 +1,4 @@
+import { prepareWorkflowPublication } from '@/global/core/workflow/publish';
 import { NextAPI } from '@/service/middleware/entry';
 import type { ParentIdType } from '@fastgpt/global/common/parentFolder/type';
 import { parseParentIdInMongo } from '@fastgpt/global/common/parentFolder/utils';
@@ -283,7 +284,9 @@ export const onCreateApp = async ({
           isRoot,
           modelHandle
         });
-        return { workflow, resources };
+        // 空白画布及不完整的导入保留为可编辑草稿，不生成线上版本。
+        const isPublish = !prepareWorkflowPublication(workflow, type);
+        return { workflow, resources, isPublish };
       })();
 
   const templateAvatar =
@@ -372,22 +375,23 @@ export const onCreateApp = async ({
                 versionName: name,
                 username,
                 avatar: userAvatar,
-                isPublish: true,
+                isPublish: preparedVersion.isPublish,
                 resources: preparedVersion.resources
               }
             ],
             { session: txSession, ordered: true }
           );
-          await MongoApp.updateOne(
-            { _id: appId },
-            {
-              $set: {
-                publishedVersionId: version._id,
-                'pluginData.nodeVersion': version._id
-              }
-            },
-            { session: txSession }
-          );
+          if (preparedVersion.isPublish)
+            await MongoApp.updateOne(
+              { _id: appId },
+              {
+                $set: {
+                  publishedVersionId: version._id,
+                  'pluginData.nodeVersion': version._id
+                }
+              },
+              { session: txSession }
+            );
         }
 
         await createResourceDefaultCollaborators({

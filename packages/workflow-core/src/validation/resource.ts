@@ -1,24 +1,37 @@
 import { WorkflowCheckIssueCodeEnum } from '@fastgpt/global/core/workflow/diagnostic/constants';
 import { PluginStatusEnum } from '@fastgpt/global/core/plugin/type';
-import {
-  FlowNodeInputTypeEnum,
-  FlowNodeTypeEnum
-} from '@fastgpt/global/core/workflow/node/constant';
-import { NodeInputKeyEnum, WorkflowIOValueTypeEnum } from '@fastgpt/global/core/workflow/constants';
-import { getSelectedInputRenderType } from '@fastgpt/global/common/workflow/reference';
+import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import { isToolInputValueConfigured } from '@fastgpt/global/core/app/formEdit/utils';
 import {
+  getWorkflowPluginDataIssue,
   getAbnormalWorkflowAgentTools,
   getAgentDatasetResourceSource,
   getWorkflowResourceIssues,
-  getWorkflowSandboxIssue,
-  isWorkflowToolSetUnconfigured
-} from '@fastgpt/global/common/workflow/resourceRules';
-import { type FlowNodeItemType } from '@fastgpt/global/core/workflow/type/node';
-import type { WorkflowBindingRequirement } from '@fastgpt/workflow-core/binding/type';
-import type { WorkflowRuleIssue } from '../type';
+  getWorkflowSandboxIssue
+} from './resourceRules';
+import type {
+  FlowNodeItemType,
+  StoreNodeItemType,
+  WorkflowCheckIssue
+} from '@fastgpt/global/core/workflow/type/node';
 import { type SelectedToolItemType } from '@fastgpt/global/core/app/formEdit/type';
-import { resolvePluginDataErrorIssueCode } from './error';
+type WorkflowRuleIssue = Pick<WorkflowCheckIssue, 'code' | 'inputKey' | 'params'> & {
+  messageCode?: WorkflowCheckIssueCodeEnum;
+};
+
+/** pluginData.error 可能是 statusText 或 getErrText 翻译后的 message，需两种都识别。 */
+export const resolvePluginDataErrorIssueCode = (
+  error: string
+):
+  | WorkflowCheckIssueCodeEnum.resourceNoPermission
+  | WorkflowCheckIssueCodeEnum.toolMissing
+  | WorkflowCheckIssueCodeEnum.toolLoadFailed => {
+  const issue = getWorkflowPluginDataIssue(error);
+  if (issue === 'no_permission') return WorkflowCheckIssueCodeEnum.resourceNoPermission;
+  if (issue === 'missing') return WorkflowCheckIssueCodeEnum.toolMissing;
+  return WorkflowCheckIssueCodeEnum.toolLoadFailed;
+};
 
 export type WorkflowSandboxCheckData = {
   showSandbox?: boolean;
@@ -102,44 +115,33 @@ export const checkAgentResourceIssues = ({
       messageCode: WorkflowCheckIssueCodeEnum.agentSkillAbnormal
     }
   ]) {
-    for (const item of items) {
-      for (const issue of getWorkflowResourceIssues([item])) {
-        issues.push({
-          code:
-            issue === 'no_permission'
-              ? WorkflowCheckIssueCodeEnum.resourceNoPermission
-              : WorkflowCheckIssueCodeEnum.resourceMissing,
-          inputKey,
-          params: { resourceKind },
-          messageCode
-        });
-      }
+    for (const issue of getWorkflowResourceIssues(items)) {
+      issues.push({
+        code:
+          issue === 'no_permission'
+            ? WorkflowCheckIssueCodeEnum.resourceNoPermission
+            : WorkflowCheckIssueCodeEnum.resourceMissing,
+        inputKey,
+        params: { resourceKind },
+        messageCode
+      });
     }
   }
   return issues;
 };
 
-/** 展示当前节点的资源状态与外部绑定缺项；bindings 已按节点分组，不重跑模型、普通输入、图或 ACL 校验。 */
+/** 仅根据当前环境和资源快照补充诊断，静态配置由 Core 检查。 */
 export const checkWorkflowNodeResourceRules = ({
   data,
-  bindings,
   sandbox,
   checkAgentResources = true
 }: {
-  data: FlowNodeItemType;
-  bindings: WorkflowBindingRequirement[];
+  data: StoreNodeItemType & Pick<FlowNodeItemType, 'status'>;
   sandbox?: WorkflowSandboxCheckData;
   checkAgentResources?: boolean;
 }): WorkflowRuleIssue[] => {
   const issues: WorkflowRuleIssue[] = [];
   const inputs = new Map(data.inputs.map((input) => [input.key, input]));
-  if (
-    data.flowNodeType === FlowNodeTypeEnum.toolSet &&
-    !data.pluginId &&
-    isWorkflowToolSetUnconfigured(data.toolConfig)
-  ) {
-    issues.push({ code: WorkflowCheckIssueCodeEnum.toolSetNotConfigured });
-  }
   if ((data.status ?? data.pluginData?.status) === PluginStatusEnum.Offline) {
     issues.push({ code: WorkflowCheckIssueCodeEnum.toolOffline });
   } else if (data.pluginData?.error) {
@@ -178,9 +180,7 @@ export const checkWorkflowNodeResourceRules = ({
     const tools = inputs.get(NodeInputKeyEnum.selectedTools)?.value;
     issues.push(
       ...checkAgentResourceIssues({
-        selectedTools: Array.isArray(tools)
-          ? tools.filter((tool) => tool && typeof tool === 'object')
-          : [],
+        selectedTools: Array.isArray(tools) ? tools : [],
         skills: Array.isArray(skills) ? skills : [],
         datasets: Array.isArray(datasetSource.value) ? datasetSource.value : [],
         datasetInputKey: datasetSource.inputKey
@@ -196,33 +196,19 @@ export const checkWorkflowNodeResourceRules = ({
   if (
     checkAgentResources &&
     sandbox &&
+    // 未开启沙盒却选择技能由静态输入规则报告，这里只检查已开启的环境能力。
+    inputs.get(NodeInputKeyEnum.useAgentSandbox)?.value &&
     (isAgentNode || data.flowNodeType === FlowNodeTypeEnum.toolCall)
   ) {
     const skills = inputs.get(NodeInputKeyEnum.skills)?.value;
     issues.push(
       ...checkAgentSandboxIssues({
         ...sandbox,
-        useAgentSandbox: Boolean(inputs.get(NodeInputKeyEnum.useAgentSandbox)?.value),
+        useAgentSandbox: true,
         hasSkills: isAgentNode && Array.isArray(skills) && skills.length > 0
       })
     );
   }
 
-  // Core 允许生成时暂不绑定外部资源；Web 运行/发布沿用可见必填资源必须已选择的规则。
-  for (const binding of bindings) {
-    if (binding.status !== 'missing' || !binding.resourceKind || binding.resourceKind === 'model')
-      continue;
-    const input = inputs.get(binding.inputKey);
-    if (!input?.required || !input.valueType || input.valueType === WorkflowIOValueTypeEnum.boolean)
-      continue;
-    const renderType = getSelectedInputRenderType(input);
-    if (renderType === FlowNodeInputTypeEnum.hidden || renderType === FlowNodeInputTypeEnum.off)
-      continue;
-    issues.push({
-      code: WorkflowCheckIssueCodeEnum.requiredInputEmpty,
-      inputKey: input.key,
-      input
-    });
-  }
   return issues;
 };

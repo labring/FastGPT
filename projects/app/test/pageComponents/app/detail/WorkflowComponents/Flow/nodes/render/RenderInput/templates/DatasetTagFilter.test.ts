@@ -1,5 +1,5 @@
+import { createWorkflowEditor } from '@fastgpt/workflow-core/editor/runtime';
 import { describe, expect, it, vi } from 'vitest';
-import { createWorkflowEditor } from '@fastgpt/global/common/workflow/editor/runtime/runtime';
 import type { WorkflowRuntimePort } from '@fastgpt/global/core/workflow/editor/types';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import {

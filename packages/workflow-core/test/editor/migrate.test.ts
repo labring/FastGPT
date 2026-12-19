@@ -1,3 +1,4 @@
+import { createWorkflowEditor } from '../../src/editor/runtime';
 import { describe, expect, it } from 'vitest';
 import {
   FlowNodeInputTypeEnum,
@@ -15,7 +16,6 @@ import {
   migrateWorkflowToCurrent
 } from '@fastgpt/global/common/workflow/migration';
 import { migrateStoreWorkflow } from '@fastgpt/global/common/workflow/editor/protocol';
-import { createWorkflowEditor } from '@fastgpt/global/common/workflow/editor/runtime/runtime';
 import { migrateLegacyWorkflowStructureData } from '@fastgpt/global/core/workflow/migration/legacy/structure';
 
 describe('workflow migration V1 detection', () => {

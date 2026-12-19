@@ -3,6 +3,7 @@ import {
   ModelTypeEnum
 } from '@fastgpt/global/core/ai/constants';
 import type { LLMModelDataType } from '@fastgpt/global/core/ai/model/schema';
+import type { countGptMessagesTokens } from '@fastgpt/service/common/string/tiktoken/index';
 import type { AgentPlanType } from '@fastgpt/global/core/ai/agent/type';
 import type { ChatCompletionTool } from '@fastgpt/global/core/ai/llm/type';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -17,7 +18,7 @@ const {
   createLLMResponseMock: vi.fn(),
   compressRequestMessagesMock: vi.fn(),
   compressToolResponseMock: vi.fn(),
-  countGptMessagesTokensMock: vi.fn(async () => 100)
+  countGptMessagesTokensMock: vi.fn<typeof countGptMessagesTokens>(async () => 100)
 }));
 
 vi.mock('@fastgpt/service/core/ai/llm/request', () => ({
@@ -200,6 +201,7 @@ describe('runAgentLoop with mocked createLLMResponse', () => {
     ]);
 
     const result = await runAgentLoop({
+      teamId: 'team-1',
       maxRunAgentTimes: 5,
       body: {
         model: modelData,
@@ -264,6 +266,7 @@ describe('runAgentLoop with mocked createLLMResponse', () => {
     ]);
 
     await runAgentLoop({
+      teamId: 'team-1',
       maxRunAgentTimes: 5,
       body: {
         model: modelData,
@@ -319,6 +322,7 @@ describe('runAgentLoop with mocked createLLMResponse', () => {
     ]);
 
     const result = await runAgentLoop({
+      teamId: 'team-1',
       maxRunAgentTimes: 5,
       body: {
         model: modelData,
@@ -349,7 +353,7 @@ describe('runAgentLoop with mocked createLLMResponse', () => {
 
   it('applies local context checkpoint compression even without usage', async () => {
     const contextCheckpoint = '<context_checkpoint>local structured history</context_checkpoint>';
-    const usagePush = vi.fn();
+    const onLLMRequestEnd = vi.fn();
     const onAfterCompressContext = vi.fn();
 
     compressRequestMessagesMock.mockImplementation(async () => ({
@@ -368,6 +372,7 @@ describe('runAgentLoop with mocked createLLMResponse', () => {
     ]);
 
     const result = await runAgentLoop({
+      teamId: 'team-1',
       maxRunAgentTimes: 5,
       body: {
         model: modelData,
@@ -380,7 +385,7 @@ describe('runAgentLoop with mocked createLLMResponse', () => {
         ],
         tools: []
       },
-      usagePush,
+      onLLMRequestEnd,
       isAborted: () => false,
       onRunTool: vi.fn(),
       onRunInteractiveTool: vi.fn(),
@@ -400,7 +405,10 @@ describe('runAgentLoop with mocked createLLMResponse', () => {
         contextCheckpoint
       })
     );
-    expect(usagePush).not.toHaveBeenCalledWith([undefined]);
+    expect(onLLMRequestEnd).toHaveBeenCalledTimes(1);
+    expect(onLLMRequestEnd).toHaveBeenCalledWith(
+      expect.objectContaining({ usage: expect.any(Object) })
+    );
   });
 
   it('reuses request message tokens and counts only appended messages between turns', async () => {
@@ -430,6 +438,7 @@ describe('runAgentLoop with mocked createLLMResponse', () => {
     ]);
 
     await runAgentLoop({
+      teamId: 'team-1',
       maxRunAgentTimes: 5,
       body: {
         model: modelData,
@@ -442,7 +451,6 @@ describe('runAgentLoop with mocked createLLMResponse', () => {
         ],
         tools: [searchTool]
       },
-      usagePush: vi.fn(),
       isAborted: () => false,
       onRunTool,
       onRunInteractiveTool: vi.fn()
@@ -485,6 +493,7 @@ describe('runAgentLoop with mocked createLLMResponse', () => {
     ]);
 
     const result = await runAgentLoop({
+      teamId: 'team-1',
       maxRunAgentTimes: 5,
       body: {
         model: modelData,
@@ -567,6 +576,7 @@ describe('runAgentLoop with mocked createLLMResponse', () => {
     ]);
 
     await runAgentLoop({
+      teamId: 'team-1',
       maxRunAgentTimes: 6,
       body: {
         model: modelData,
@@ -617,6 +627,7 @@ describe('runAgentLoop with mocked createLLMResponse', () => {
     ]);
 
     await runAgentLoop({
+      teamId: 'team-1',
       maxRunAgentTimes: 10,
       body: {
         model: modelData,
@@ -673,6 +684,7 @@ describe('runAgentLoop with mocked createLLMResponse', () => {
     ]);
 
     await runAgentLoop({
+      teamId: 'team-1',
       maxRunAgentTimes: 10,
       batchToolSize: 2,
       body: {
@@ -720,6 +732,7 @@ describe('runAgentLoop with mocked createLLMResponse', () => {
     ]);
 
     await runAgentLoop({
+      teamId: 'team-1',
       maxRunAgentTimes: 10,
       body: {
         model: modelData,
@@ -773,6 +786,7 @@ describe('runAgentLoop with mocked createLLMResponse', () => {
     ]);
 
     const result = await runAgentLoop({
+      teamId: 'team-1',
       maxRunAgentTimes: 5,
       body: {
         model: modelData,
@@ -785,7 +799,6 @@ describe('runAgentLoop with mocked createLLMResponse', () => {
         ],
         tools: [searchTool]
       },
-      usagePush: vi.fn(),
       isAborted: () => false,
       onRunTool,
       onRunInteractiveTool: vi.fn()
@@ -829,6 +842,7 @@ describe('runAgentLoop with mocked createLLMResponse', () => {
     ]);
 
     const result = await runAgentLoop({
+      teamId: 'team-1',
       maxRunAgentTimes: 5,
       body: {
         model: modelData,
@@ -877,6 +891,7 @@ describe('runAgentLoop with mocked createLLMResponse', () => {
     ]);
 
     const result = await runAgentLoop({
+      teamId: 'team-1',
       maxRunAgentTimes: 5,
       body: {
         model: modelData,
@@ -889,7 +904,6 @@ describe('runAgentLoop with mocked createLLMResponse', () => {
         ],
         tools: [searchTool]
       },
-      usagePush: vi.fn(),
       isAborted: () => false,
       onRunTool,
       onRunInteractiveTool: vi.fn()
@@ -929,6 +943,7 @@ describe('runAgentLoop with mocked createLLMResponse', () => {
     ]);
 
     const result = await runAgentLoop({
+      teamId: 'team-1',
       maxRunAgentTimes: 5,
       body: {
         model: modelData,
@@ -941,7 +956,6 @@ describe('runAgentLoop with mocked createLLMResponse', () => {
         ],
         tools: [searchTool]
       },
-      usagePush: vi.fn(),
       isAborted: () => false,
       onRunTool,
       onRunInteractiveTool: vi.fn()
@@ -984,6 +998,7 @@ describe('runAgentLoop with mocked createLLMResponse', () => {
     ]);
 
     await runAgentLoop({
+      teamId: 'team-1',
       maxRunAgentTimes: 5,
       body: {
         model: modelData,
@@ -1244,6 +1259,7 @@ describe('runAgentLoop with mocked createLLMResponse', () => {
     ]);
 
     const result = await runAgentLoop({
+      teamId: 'team-1',
       maxRunAgentTimes: 5,
       body: {
         model: modelData,
@@ -1324,6 +1340,7 @@ describe('runAgentLoop with mocked createLLMResponse', () => {
 
     try {
       await runAgentLoop({
+        teamId: 'team-1',
         maxRunAgentTimes: 5,
         body: {
           model: modelData,
@@ -1389,6 +1406,7 @@ describe('runAgentLoop with mocked createLLMResponse', () => {
     ]);
 
     await runAgentLoop({
+      teamId: 'team-1',
       maxRunAgentTimes: 5,
       body: {
         model: modelData,
@@ -1446,6 +1464,7 @@ describe('runAgentLoop with mocked createLLMResponse', () => {
     ]);
 
     const result = await runAgentLoop({
+      teamId: 'team-1',
       maxRunAgentTimes: 5,
       batchToolSize: 2,
       body: {
@@ -1506,6 +1525,7 @@ describe('runAgentLoop with mocked createLLMResponse', () => {
     ]);
 
     const result = await runAgentLoop({
+      teamId: 'team-1',
       maxRunAgentTimes: 5,
       body: {
         model: modelData,
@@ -1547,6 +1567,7 @@ describe('runAgentLoop with mocked createLLMResponse', () => {
     ]);
 
     const result = await runAgentLoop({
+      teamId: 'team-1',
       maxRunAgentTimes: 5,
       body: {
         model: modelData,
@@ -1585,5 +1606,47 @@ describe('runAgentLoop with mocked createLLMResponse', () => {
       tool_call_id: 'call_search',
       content: 'Tool error: network failed'
     });
+  });
+  it('aborts with budget error when consumeStep returns false and reports error when maxRunAgentTimes is reached', async () => {
+    const consumeStep = vi.fn().mockReturnValueOnce(true).mockReturnValueOnce(false);
+    mockCreateLLMResponseQueue(createLLMResponseMock, [
+      toolCall({ id: 'call_1', name: 'search', args: { q: 'a' } }),
+      text({ requestId: 'req_never', content: 'never' })
+    ]);
+    const budgetRes = await runAgentLoop({
+      teamId: 'team-1',
+      maxRunAgentTimes: 5,
+      consumeStep,
+      body: {
+        model: modelData,
+        stream: true,
+        messages: [{ role: ChatCompletionRequestMessageRoleEnum.User, content: 'go' }],
+        tools: [searchTool]
+      },
+      isAborted: () => false,
+      onRunTool: vi.fn(async () => ({ response: 'ok', assistantMessages: [], usages: [] })),
+      onRunInteractiveTool: vi.fn()
+    });
+    expect(createLLMResponseMock).toHaveBeenCalledTimes(1);
+    expect(budgetRes.error?.message).toBe('common:api_error.workflow_step_limit');
+
+    createLLMResponseMock.mockClear();
+    mockCreateLLMResponseQueue(createLLMResponseMock, [
+      toolCall({ id: 'call_max_1', name: 'search', args: { q: '1' } })
+    ]);
+    const maxRunRes = await runAgentLoop({
+      teamId: 'team-1',
+      maxRunAgentTimes: 1,
+      body: {
+        model: modelData,
+        stream: true,
+        messages: [{ role: ChatCompletionRequestMessageRoleEnum.User, content: 'loop' }],
+        tools: [searchTool]
+      },
+      isAborted: () => false,
+      onRunTool: vi.fn(async () => ({ response: 'ok', assistantMessages: [], usages: [] })),
+      onRunInteractiveTool: vi.fn()
+    });
+    expect(maxRunRes.error?.message).toBe('Agent loop reached max run times: 1');
   });
 });

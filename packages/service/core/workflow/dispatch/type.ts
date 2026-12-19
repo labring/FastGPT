@@ -1,3 +1,5 @@
+import type { UserError } from '@fastgpt/global/common/error/utils';
+import type { ScheduleCursor } from '@fastgpt/global/core/workflow/checkpoint/type';
 import type {
   AIChatItemValueItemType,
   ChatHistoryItemResType,
@@ -21,7 +23,7 @@ export type RunWorkflowProps = WorkflowDispatchProps & {
   apiVersion?: 'v1' | 'v2';
   runtimeNodes: RuntimeNodeItemType[];
   runtimeEdges: RuntimeEdgeItemType[];
-  defaultSkipNodeQueue?: WorkflowDebugResponse['skipNodeQueue'];
+  debugSchedule?: ScheduleCursor;
   concatUsage?: (points: number) => any;
 };
 
@@ -41,6 +43,8 @@ export type RunWorkflowProps = WorkflowDispatchProps & {
 export type WorkflowRuntimeSummaryType = WorkflowRuntimeSummaryFields;
 
 export type WorkflowDebugResponse = {
+  schedule?: ScheduleCursor;
+  scheduleError?: string;
   memoryEdges: RuntimeEdgeItemType[];
   memoryNodes: RuntimeNodeItemType[];
   entryNodeIds: string[]; // Next step entry nodes
@@ -53,9 +57,10 @@ export type WorkflowDebugResponse = {
       interactiveResponse?: InteractiveNodeResponseType;
     }
   >;
-  skipNodeQueue?: { id: string; skippedNodeIdList: string[] }[]; // Cache
 };
 export type DispatchFlowResponse = {
+  /** 当前调度器主动拒绝执行时可直接展示的错误，不从子节点错误摘要推断。 */
+  scheduleError?: UserError;
   flowUsages: ChatNodeUsageType[];
   debugResponse: WorkflowDebugResponse;
   workflowInteractiveResponse?: WorkflowInteractiveResponseType;

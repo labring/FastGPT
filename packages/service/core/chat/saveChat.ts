@@ -1038,8 +1038,10 @@ export const updateInteractiveChat = async ({
       chatItem.value.pop();
     }
 
-    // 将最新的 interactive 赋值给最后一条消息（最后一条必然是带交互的消息）
-    chatItem.value[chatItem.value.length - 1].interactive = interactive;
+    // 欠费卡已移除，不能把旧断点挂到前一条消息上，或在空回复上回写。
+    if (finalInteractive.type !== 'paymentPause') {
+      chatItem.value[chatItem.value.length - 1].interactive = interactive;
+    }
   }
 
   // Update current items

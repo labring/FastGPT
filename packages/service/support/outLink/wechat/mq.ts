@@ -22,7 +22,7 @@ import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import { setCron } from '../../../common/system/cron';
 import { TimerIdEnum } from '../../../common/system/timerLock/constants';
 import { checkTimerLock } from '../../../common/system/timerLock/utils';
-import { wechatOutlinkProvider } from './provider';
+import type { WechatOutlinkProvider } from './provider';
 import { getWechatBindingKey, isActiveWechatConnection } from './utils';
 
 const logger = getLogger(LogCategories.MODULE.OUTLINK.WECHAT);
@@ -221,7 +221,10 @@ async function pollImpl(job: Job<WechatPollJobData>, signal: AbortSignal): Promi
 }
 
 /* ============ Reply Worker ============ */
-async function processWechatReplyJob(job: Job<WechatReplyJobData>): Promise<void> {
+async function processWechatReplyJob(
+  job: Job<WechatReplyJobData>,
+  wechatOutlinkProvider: WechatOutlinkProvider
+): Promise<void> {
   try {
     await wechatOutlinkProvider(job.data);
   } catch (error) {
@@ -280,7 +283,7 @@ async function continuePolling(shareId: string, result: PollResult | 'failed') {
 /**
  * 初始化微信轮询 / 回复 Worker
  */
-export const initWechatPollWorker = async () => {
+export const initWechatPollWorker = async (provider: WechatOutlinkProvider) => {
   const pollWorker = wechatMQService.getPollWorker(processWechatPollJob, {
     // poll job 主要阻塞在 getUpdates 长轮询 I/O（~30s），不吃 CPU
     concurrency: WECHAT_WORKER_CONCURRENCY,
@@ -307,7 +310,7 @@ export const initWechatPollWorker = async () => {
     await continuePolling(shareId, 'failed');
   });
 
-  wechatMQService.getReplyWorker(processWechatReplyJob, {
+  wechatMQService.getReplyWorker((job) => processWechatReplyJob(job, provider), {
     concurrency: WECHAT_WORKER_CONCURRENCY,
     lockDuration: REPLY_LOCK_MS,
     stalledInterval: 60_000,

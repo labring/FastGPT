@@ -1,16 +1,8 @@
-import { NodeInputKeyEnum } from '../../../../core/workflow/constants';
-import {
-  getWorkflowReferenceItemsFromValue,
-  mapWorkflowInputReferenceValues,
-  workflowInputUsesSecretValues
-} from '../../reference';
+import { getWorkflowInputReferences, workflowInputUsesSecretValues } from '../../reference';
 import type { FlowNodeTypeEnum } from '../../../../core/workflow/node/constant';
-import { isNestedParentNodeType } from '../../../../core/workflow/node/constant';
-import { isReferenceOptionFormItem } from '../../../../core/workflow/template/system/interactive/constants';
 import type {
   FlowNodeInputItemType,
-  FlowNodeOutputItemType,
-  ReferenceItemValueType
+  FlowNodeOutputItemType
 } from '../../../../core/workflow/type/io';
 import type {
   WorkflowCommandError,
@@ -106,52 +98,13 @@ export const getError = (
   message
 });
 
-/** 每个动态选项字段保留一个引用组，缺省值也参与必填校验。 */
-export const getFormOptionReferenceGroups = (value: unknown): unknown[] =>
-  Array.isArray(value)
-    ? value.flatMap((item: unknown) =>
-        isObject(item) &&
-        isReferenceOptionFormItem({ type: item.type, listInputType: item.listInputType })
-          ? [item.listReference]
-          : []
-      )
-    : [];
-
-/** 子节点清单仅在容器系统字段中具有结构语义。 */
-export const isContainerChildListInput = (
-  input: FlowNodeInputItemType,
-  flowNodeType?: FlowNodeTypeEnum
-) =>
-  input.key === NodeInputKeyEnum.childrenNodeIdList &&
-  input.canEdit !== true &&
-  flowNodeType !== undefined &&
-  isNestedParentNodeType(flowNodeType);
-
-/** 按节点与字段语义提取引用。容器清单和表单手填选项里的字符串数组是普通数据。 */
-export const getInputReferences = (
-  input: FlowNodeInputItemType,
-  flowNodeType: FlowNodeTypeEnum | undefined
-): ReferenceItemValueType[] => {
-  if (isContainerChildListInput(input, flowNodeType)) return [];
-
-  const references: ReferenceItemValueType[] = [];
-  const includeSecretReferences = workflowInputUsesSecretValues(input, flowNodeType);
-  mapWorkflowInputReferenceValues({
+/** 编辑器建立引用索引时，显式凭据引用也需要关联到上游节点。 */
+export const getInputReferences = (input: FlowNodeInputItemType, flowNodeType?: FlowNodeTypeEnum) =>
+  getWorkflowInputReferences({
     input,
     flowNodeType,
-    value: input.value ?? input.defaultValue,
-    mapValue: (value, includeCanonicalReferences) => {
-      references.push(
-        ...getWorkflowReferenceItemsFromValue(value, {
-          includeCanonicalReferences,
-          includeSecretReferences
-        })
-      );
-      return value;
-    }
+    includeSecretReferences: workflowInputUsesSecretValues(input, flowNodeType)
   });
-  return references;
-};
 
 // endregion
 

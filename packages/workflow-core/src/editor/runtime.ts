@@ -1,4 +1,6 @@
-import type { CanonicalWorkflowData } from '../../../../core/workflow/migration/schema';
+import { migrateStoreWorkflow } from '@fastgpt/global/common/workflow/editor/protocol';
+import type { z } from 'zod';
+import type { CanonicalWorkflowDataSchema } from '@fastgpt/global/core/workflow/migration/schema';
 import type {
   WorkflowChange,
   WorkflowAffectedRecords,
@@ -11,8 +13,8 @@ import type {
   WorkflowRuntimePort,
   WorkflowRuntimeOptions,
   WorkflowSavepoint
-} from '../../../../core/workflow/editor/types';
-import { VARIABLE_NODE_ID } from '../../../../core/workflow/constants';
+} from '@fastgpt/global/core/workflow/editor/types';
+import { VARIABLE_NODE_ID } from '@fastgpt/global/core/workflow/constants';
 import {
   addFieldIdentity,
   cloneValue,
@@ -20,36 +22,36 @@ import {
   getError,
   isObject,
   valuesEqual
-} from './kernel';
-import { createDocumentModule } from './documentModule';
+} from '@fastgpt/global/common/workflow/editor/runtime/kernel';
+import { createDocumentModule } from '@fastgpt/global/common/workflow/editor/runtime/documentModule';
 import {
   applyWorkflowNodeOutputValidity,
-  applyPersistedDerivedFields,
-  buildDocument,
+  prepareEditorDocument,
   commitNodeRecordUpdate,
   documentContentsEqual,
   documentToCanonical,
-  resolveStructureChanged
-} from './documentRules';
-import { buildWorkflowLLMModelMap } from '../utils';
-import { createNodeViewModule } from './nodeViewModule';
-import { createReferenceModule } from './referenceModule';
+  resolveStructureChanged,
+  restoreRuntimeNodeOutputValidity
+} from '@fastgpt/global/common/workflow/editor/runtime/documentRules';
+import { buildWorkflowLLMModelMap } from '@fastgpt/global/common/workflow/editor/utils';
+import { createNodeViewModule } from '@fastgpt/global/common/workflow/editor/runtime/nodeViewModule';
+import { createReferenceModule } from '@fastgpt/global/common/workflow/editor/runtime/referenceModule';
 import { createIssueModule } from './issueModule';
-import { createSnapshotModule } from './snapshotModule';
-import { createSubscriptionModule } from './subscriptionModule';
+import { createSnapshotModule } from '@fastgpt/global/common/workflow/editor/runtime/snapshotModule';
+import { createSubscriptionModule } from '@fastgpt/global/common/workflow/editor/runtime/subscriptionModule';
 import {
   createHistoryModule,
   createGeometryHistoryEntry,
   createHistoryEntry,
   collectViewChanges
-} from './historyModule';
+} from '@fastgpt/global/common/workflow/editor/runtime/historyModule';
 import type {
   GeometryCommand,
   MutationMeta,
   NodeRecord,
   RuntimeDocument,
   TransactionContext
-} from './types';
+} from '@fastgpt/global/common/workflow/editor/runtime/types';
 
 /**
  * Runtime Core：只负责事务编排、revision/transaction 身份、原子提交、单次派生、
@@ -111,9 +113,9 @@ const isWorkflowCommand = (value: unknown): value is WorkflowCommand =>
 
 // endregion
 
-/** 从 strict canonical fixture 创建 Workflow Runtime Port；editor 特性通过 options 注入。 */
+/** 从已经迁移的工作流创建编辑器。 */
 export const createWorkflowEditor = (
-  strictCanonicalData: CanonicalWorkflowData,
+  strictCanonicalData: z.input<typeof CanonicalWorkflowDataSchema>,
   options: WorkflowRuntimeOptions = {}
 ): WorkflowRuntimePort => {
   const getRuntimeEnvironment = () => {
@@ -156,12 +158,7 @@ export const createWorkflowEditor = (
   };
 
   // 入站边界只组装一次：语义记录归 Document，位置与折叠归 Node View。
-  const initial = buildDocument(strictCanonicalData);
-  // 建立初始保存点前按真实父子关系修复存量容器清单，避免载入产生编辑记录。
-  initial.document.nodes = applyPersistedDerivedFields({
-    nodes: initial.document.nodes,
-    chatConfig: initial.document.chatConfig
-  }).nodes;
+  const initial = prepareEditorDocument(strictCanonicalData);
   initial.document.nodes = applyRuntimeOutputValidity(initial.document.nodes).nodes;
   // 固定依赖顺序：Document -> NodeView -> Reference -> Issue -> History。
   const document = createDocumentModule(initial, {
@@ -172,7 +169,6 @@ export const createWorkflowEditor = (
   const reference = createReferenceModule(document);
   const issue = createIssueModule({
     document,
-    reference,
     getEnvironment: getRuntimeEnvironment
   });
   const history = createHistoryModule();
@@ -846,4 +842,36 @@ export const createWorkflowEditor = (
 
   // endregion
   return port;
+};
+
+/** 从 StoreWorkflow 创建 fresh Runtime；迁移校验后恢复内存态输出回调，不改持久化形状。 */
+export const hydrateWorkflowEditor = (
+  input: unknown,
+  options?: WorkflowRuntimeOptions
+): WorkflowRuntimePort => {
+  const inputNodes =
+    typeof input === 'object' && input !== null && 'nodes' in input && Array.isArray(input.nodes)
+      ? input.nodes
+      : [];
+  const inputNodesById = new Map<string, unknown>();
+  inputNodes.forEach((node) => {
+    if (
+      typeof node === 'object' &&
+      node !== null &&
+      'nodeId' in node &&
+      typeof node.nodeId === 'string'
+    ) {
+      inputNodesById.set(node.nodeId, node);
+    }
+  });
+  const workflow = migrateStoreWorkflow(input);
+  return createWorkflowEditor(
+    {
+      ...workflow,
+      nodes: workflow.nodes.map((node) =>
+        restoreRuntimeNodeOutputValidity({ node, rawNode: inputNodesById.get(node.nodeId) })
+      )
+    },
+    options
+  );
 };

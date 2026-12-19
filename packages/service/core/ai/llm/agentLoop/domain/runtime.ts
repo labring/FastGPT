@@ -57,6 +57,7 @@ export type AgentLoopRuntime<TChildrenResponse = unknown> = {
   lang?: localeType;
   systemTools?: AgentLoopSystemTools;
   maxRunAgentTimes?: number;
+  consumeStep?: () => boolean;
   completionPolicy?: AgentLoopCompletionPolicy;
   /** 真正压缩时读取业务恢复入口，结果随 checkpoint 固化。 */
   getCheckpointContext?: () => Promise<string>;

@@ -1,6 +1,12 @@
 import handler from '@/pages/api/core/app/list';
 import handlerV2 from '@/pages/api/core/app/listV2';
-import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import { answerGraph, startEdge, startNode } from '#fastgpt/app/test/utils/workflowFixture';
+import { NodeInputKeyEnum, WorkflowIOValueTypeEnum } from '@fastgpt/global/core/workflow/constants';
+import {
+  FlowNodeInputTypeEnum,
+  FlowNodeOutputTypeEnum,
+  FlowNodeTypeEnum
+} from '@fastgpt/global/core/workflow/node/constant';
 import { AppListSortEnum, AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import {
   ReadPermissionVal,
@@ -264,19 +270,35 @@ describe('POST /api/core/app/list', () => {
 
   it('reads hasInteractiveNode from published version nodes', async () => {
     const owner = await getUser(`app-list-interactive-${getNanoid(6)}`);
-    const startNode = {
-      nodeId: 'start-1',
-      flowNodeType: FlowNodeTypeEnum.workflowStart,
-      name: 'Start',
-      inputs: [],
-      outputs: []
-    };
     const formInputNode = {
       nodeId: 'form-1',
       flowNodeType: FlowNodeTypeEnum.formInput,
       name: 'Form',
-      inputs: [],
-      outputs: []
+      inputs: [
+        {
+          key: NodeInputKeyEnum.userInputForms,
+          label: 'Form fields',
+          renderTypeList: [FlowNodeInputTypeEnum.custom],
+          value: [
+            {
+              key: 'city',
+              label: 'City',
+              type: FlowNodeInputTypeEnum.input,
+              valueType: WorkflowIOValueTypeEnum.string,
+              required: true
+            }
+          ]
+        }
+      ],
+      outputs: [
+        {
+          id: 'city',
+          key: 'city',
+          label: 'City',
+          type: FlowNodeOutputTypeEnum.static,
+          valueType: WorkflowIOValueTypeEnum.string
+        }
+      ]
     };
     const interactiveAppId = await onCreateApp({
       name: 'interactive app',
@@ -284,7 +306,8 @@ describe('POST /api/core/app/list', () => {
       type: AppTypeEnum.workflow,
       teamId: owner.teamId,
       tmbId: owner.tmbId,
-      nodes: [startNode, formInputNode]
+      nodes: [startNode, formInputNode],
+      edges: [startEdge(formInputNode.nodeId)]
     });
     const leftoverModulesAppId = await onCreateApp({
       name: 'leftover modules app',
@@ -292,7 +315,7 @@ describe('POST /api/core/app/list', () => {
       type: AppTypeEnum.workflow,
       teamId: owner.teamId,
       tmbId: owner.tmbId,
-      nodes: [startNode]
+      ...answerGraph()
     });
     await MongoApp.collection.updateOne(
       { _id: new Types.ObjectId(leftoverModulesAppId) },
@@ -975,7 +998,7 @@ describe('POST /api/core/app/list', () => {
   });
   it('omits related app counts when disabled or unspecified', async () => {
     const user = await getUser(`app-list-count-disabled-${getNanoid(6)}`);
-    const app = await MongoApp.create({
+    await MongoApp.create({
       name: 'App without requested count',
       type: AppTypeEnum.workflow,
       teamId: user.teamId,

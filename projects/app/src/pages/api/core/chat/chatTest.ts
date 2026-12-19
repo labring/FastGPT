@@ -267,7 +267,9 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       newVariables,
       durationSeconds,
       customFeedbacks,
-      workflowRuntimeSummary
+      workflowRuntimeSummary,
+      scheduleError,
+      stopped
     } = await dispatchWorkFlow({
       apiVersion: 'v2',
       res,
@@ -349,6 +351,10 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       await finalizeChatRound(params);
     }
 
+    if (!stopped && scheduleError) {
+      streamResponseContext.writeStreamError(scheduleError);
+      return;
+    }
     streamResponseContext.responseWrite(workflowSseEvent.answerStop());
     streamResponseContext.responseWrite(workflowSseEvent.done(SseResponseEventEnum.answer));
   } catch (err: any) {

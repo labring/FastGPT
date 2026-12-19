@@ -1,14 +1,23 @@
-import { FlowNodeTypeEnum } from '../../../../core/workflow/node/constant';
-import type { WorkflowCheckIssue } from '../../../../core/workflow/type/node';
-import { getWorkflowIssueIdentity } from '../utils';
+import { NodeOutputKeyEnum } from '@fastgpt/global/core/workflow/constants';
+import { getHandleId } from '@fastgpt/global/common/workflow/reference';
+import { isWorkflowEntry, getReachableNodeIds } from '../validation/index';
+import type { WorkflowCheckIssue } from '@fastgpt/global/core/workflow/type/node';
+import { getWorkflowIssueIdentity } from '@fastgpt/global/common/workflow/editor/utils';
 import type {
   WorkflowConfigIssue,
   WorkflowEnvironment,
   WorkflowIssueScope
-} from '../../../../core/workflow/editor/types';
-import { addFieldIdentity, valuesEqual } from './kernel';
-import { collectConfigIssues, collectNodeIssues, type IssueRuleInput } from './issueRules';
-import type { DocumentReadApi, MutationMeta, ReferenceReadApi } from './types';
+} from '@fastgpt/global/core/workflow/editor/types';
+import {
+  addFieldIdentity,
+  valuesEqual
+} from '@fastgpt/global/common/workflow/editor/runtime/kernel';
+import { collectConfigIssues, collectNodeIssues } from './issueRules';
+import { createWorkflowCheckDocument } from '../validation/document';
+import type {
+  DocumentReadApi,
+  MutationMeta
+} from '@fastgpt/global/common/workflow/editor/runtime/types';
 
 /**
  * Issue module：拥有 issue 派生结果与可达节点集合。
@@ -24,11 +33,9 @@ const UNKNOWN_ENVIRONMENT: WorkflowEnvironment = {
 /** Create the Workflow Issue module. */
 export const createIssueModule = ({
   document,
-  reference,
   getEnvironment
 }: {
   document: DocumentReadApi;
-  reference: ReferenceReadApi;
   /**
    * editor 注入的同步环境事实来源。每轮派生调用一次且不做缓存，
    * 因此实现必须同步且便宜；缺省时本轮不判定任何环境规则。
@@ -58,72 +65,33 @@ export const createIssueModule = ({
   };
   const readEnvironment = () => getEnvironment?.() ?? UNKNOWN_ENVIRONMENT;
 
-  const calculateReachableNodeIds = () => {
-    const graphIndex = document.getGraphIndex();
-    const isSourceEdgeValid = document.isSourceEdgeValid;
-    const nextReachableNodeIds = new Set<string>();
-    const visitReachable = (nodeId: string) => {
-      if (nextReachableNodeIds.has(nodeId)) return;
-      nextReachableNodeIds.add(nodeId);
-      (graphIndex.bySource.get(nodeId) ?? [])
-        .filter(isSourceEdgeValid)
-        .forEach((edge) => visitReachable(edge.data.target));
-    };
-    document.getDocument().nodes.forEach((node) => {
-      if (
-        node.data.flowNodeType === FlowNodeTypeEnum.workflowStart ||
-        node.data.flowNodeType === FlowNodeTypeEnum.pluginInput ||
-        node.data.flowNodeType === FlowNodeTypeEnum.nestedStart ||
-        node.data.flowNodeType === FlowNodeTypeEnum.loopRunStart
-      ) {
-        visitReachable(node.data.nodeId);
-      }
-    });
-    return nextReachableNodeIds;
-  };
-
   /** 结构变更只刷新受影响的可达性闭包；未触碰节点继续复用旧结果。 */
-  const updateReachableNodeIds = (affectedNodeIds: ReadonlySet<string>) => {
-    if (affectedNodeIds.size === 0) return;
+  const updateReachableNodeIds = (affectedNodeIds?: ReadonlySet<string>) => {
+    if (affectedNodeIds?.size === 0) return;
     const graphIndex = document.getGraphIndex();
     const isSourceEdgeValid = document.isSourceEdgeValid;
-    const nextReachableNodeIds = new Set(reachableNodeIds);
-    affectedNodeIds.forEach((nodeId) => nextReachableNodeIds.delete(nodeId));
-    const queue: string[] = [];
-    const queued = new Set<string>();
-    const enqueue = (nodeId: string) => {
-      if (queued.has(nodeId)) return;
-      queued.add(nodeId);
-      queue.push(nodeId);
-    };
-
-    document.getDocument().nodes.forEach((node) => {
-      const nodeId = node.data.nodeId;
-      const isStart =
-        node.data.flowNodeType === FlowNodeTypeEnum.workflowStart ||
-        node.data.flowNodeType === FlowNodeTypeEnum.pluginInput ||
-        node.data.flowNodeType === FlowNodeTypeEnum.nestedStart ||
-        node.data.flowNodeType === FlowNodeTypeEnum.loopRunStart;
-      if (isStart) enqueue(nodeId);
-      if (!affectedNodeIds.has(nodeId)) return;
-      const hasReachableOutsideSource = (graphIndex.byTarget.get(nodeId) ?? []).some(
-        (edge) =>
-          !affectedNodeIds.has(edge.data.source) &&
-          nextReachableNodeIds.has(edge.data.source) &&
-          isSourceEdgeValid(edge)
-      );
-      if (hasReachableOutsideSource) enqueue(nodeId);
-    });
-
-    let queueIndex = 0;
-    while (queueIndex < queue.length) {
-      const nodeId = queue[queueIndex++];
-      nextReachableNodeIds.add(nodeId);
-      (graphIndex.bySource.get(nodeId) ?? [])
-        .filter(isSourceEdgeValid)
-        .forEach((edge) => enqueue(edge.data.target));
+    const nextReachableNodeIds = new Set(affectedNodeIds ? reachableNodeIds : []);
+    affectedNodeIds?.forEach((nodeId) => nextReachableNodeIds.delete(nodeId));
+    const starts: string[] = [];
+    for (const { data } of document.getDocument().nodes) {
+      const nodeId = data.nodeId;
+      if (affectedNodeIds && !affectedNodeIds.has(nodeId)) continue;
+      if (
+        isWorkflowEntry(data) ||
+        (graphIndex.byTarget.get(nodeId) ?? []).some(
+          (edge) => nextReachableNodeIds.has(edge.data.source) && isSourceEdgeValid(edge)
+        )
+      )
+        starts.push(nodeId);
     }
-    reachableNodeIds = nextReachableNodeIds;
+    reachableNodeIds = getReachableNodeIds({
+      starts,
+      getTargets: (nodeId) =>
+        (graphIndex.bySource.get(nodeId) ?? [])
+          .filter(isSourceEdgeValid)
+          .map((edge) => edge.data.target),
+      reachable: nextReachableNodeIds
+    });
   };
 
   // endregion
@@ -157,24 +125,44 @@ export const createIssueModule = ({
     const nextIssues = onlyNodeIds
       ? new Map(issuesByNode)
       : new Map<string, WorkflowCheckIssue[]>();
-    if (!onlyNodeIds) reachableNodeIds = calculateReachableNodeIds();
-    const ruleInput: IssueRuleInput = {
-      document,
-      reference,
+    if (!onlyNodeIds) updateReachableNodeIds();
+    const { document: checked } = createWorkflowCheckDocument({
+      nodes: current.nodes,
+      // 编辑中的普通连线可能还没有标准 handle。按引用图的有效边计算可见性，
+      // 保留条件、异常和工具出口。正式发布仍由完整连线规则校验原始端口。
+      edges: current.edges.filter(document.isSourceEdgeValid).map(({ data }) => {
+        const { source, target, sourceHandle, targetHandle } = data;
+        const tool = targetHandle === NodeOutputKeyEnum.selectedTools;
+        const prefix = getHandleId({ nodeId: source, type: 'source', key: '' });
+        const isCatch =
+          sourceHandle === getHandleId({ nodeId: source, type: 'source_catch', key: 'right' });
+        return {
+          source,
+          target,
+          sourceHandle:
+            tool || isCatch || sourceHandle?.startsWith(prefix) ? sourceHandle : undefined,
+          targetHandle: tool ? targetHandle : undefined
+        };
+      }),
+      chatConfig: current.chatConfig,
+      onlyNodeIds
+    });
+    const environment = readEnvironment();
+    const ruleInput = {
+      document: checked,
       reachableNodeIds,
-      environment: readEnvironment()
+      environment,
+      graph: document.getGraphIndex(),
+      isSourceEdgeValid: document.isSourceEdgeValid
     };
 
-    current.nodes
-      .filter((node) => !onlyNodeIds || onlyNodeIds.has(node.data.nodeId))
+    checked.nodes
+      .filter((node) => !onlyNodeIds || onlyNodeIds.has(node.nodeId))
       .forEach((node) => {
         const issues = dedupeIssues(collectNodeIssues(ruleInput, node));
         // 内容未变的节点沿用旧数组身份，节点 snapshot 缓存才不会整表失效。
-        const previous = issuesByNode.get(node.data.nodeId);
-        nextIssues.set(
-          node.data.nodeId,
-          previous && valuesEqual(previous, issues) ? previous : issues
-        );
+        const previous = issuesByNode.get(node.nodeId);
+        nextIssues.set(node.nodeId, previous && valuesEqual(previous, issues) ? previous : issues);
       });
     onlyNodeIds?.forEach((nodeId) => {
       if (document.getNodeById(nodeId)) return;

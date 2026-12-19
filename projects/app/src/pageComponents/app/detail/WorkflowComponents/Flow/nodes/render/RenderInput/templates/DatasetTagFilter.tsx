@@ -35,7 +35,7 @@ import { useNodeWorkflowDocument } from '../../useWorkflowDocument';
 import {
   datasetSearchUsesLegacyFilter,
   upgradeLegacyDatasetSearchInputs
-} from '@/web/core/workflow/datasetSearchNodeUpgrade';
+} from '@/global/core/workflow/datasetFilter';
 
 const DatasetTagFilterRender = ({ item, nodeId }: RenderInputProps) => {
   const { t } = useTranslation();

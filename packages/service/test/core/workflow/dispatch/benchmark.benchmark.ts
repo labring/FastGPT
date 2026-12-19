@@ -1,3 +1,4 @@
+import { compileSchedule } from '@fastgpt/service/core/workflow/dispatch/schedule/plan';
 import { describe, it, expect } from 'vitest';
 import { WorkflowQueue } from '@fastgpt/service/core/workflow/dispatch/queue';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
@@ -5,7 +6,7 @@ import type { RuntimeNodeItemType } from '@fastgpt/global/core/workflow/runtime/
 import type { RuntimeEdgeItemType } from '@fastgpt/global/core/workflow/type/edge';
 
 /**
- * 性能测试：buildEdgeIndex 和 buildNodeEdgeGroupsMap
+ * 性能测试：buildEdgeIndex 和 compileSchedule
  *
  * 测试目标：
  * 1. 测试不同规模工作流的性能表现
@@ -125,11 +126,8 @@ function generateComplexWorkflow(nodeCount: number) {
       if (layer === 0) {
         edges.push(createEdge('start', nodeId));
       } else {
-        const prevLayerStart =
-          nodeCounter -
-          nodesInLayer -
-          Math.min(layerSize, nodeCount - (nodeCounter - nodesInLayer));
-        const prevLayerEnd = nodeCounter - nodesInLayer;
+        const prevLayerStart = (layer - 1) * layerSize + 1;
+        const prevLayerEnd = layer * layerSize + 1;
 
         // 每个节点连接到上一层的 1-2 个节点
         const connectCount = Math.min(2, prevLayerEnd - prevLayerStart);
@@ -186,7 +184,7 @@ function measurePerformance(
 describe('Workflow Performance Benchmark', () => {
   describe('buildEdgeIndex 性能测试', () => {
     it('小规模工作流 (10 节点)', () => {
-      const { nodes, edges } = generateLinearWorkflow(10);
+      const { edges } = generateLinearWorkflow(10);
       const result = measurePerformance(
         'buildEdgeIndex - 10 nodes',
         () => WorkflowQueue.buildEdgeIndex({ runtimeEdges: edges }),
@@ -202,7 +200,7 @@ describe('Workflow Performance Benchmark', () => {
     });
 
     it('中等规模工作流 (100 节点)', () => {
-      const { nodes, edges } = generateLinearWorkflow(100);
+      const { edges } = generateLinearWorkflow(100);
       const result = measurePerformance(
         'buildEdgeIndex - 100 nodes',
         () => WorkflowQueue.buildEdgeIndex({ runtimeEdges: edges }),
@@ -218,7 +216,7 @@ describe('Workflow Performance Benchmark', () => {
     });
 
     it('大规模工作流 (1000 节点)', () => {
-      const { nodes, edges } = generateLinearWorkflow(1000);
+      const { edges } = generateLinearWorkflow(1000);
       const result = measurePerformance(
         'buildEdgeIndex - 1000 nodes',
         () => WorkflowQueue.buildEdgeIndex({ runtimeEdges: edges }),
@@ -234,22 +232,17 @@ describe('Workflow Performance Benchmark', () => {
     });
   });
 
-  describe('buildNodeEdgeGroupsMap 性能测试', () => {
+  describe('compileSchedule 性能测试', () => {
     it('小规模线性工作流 (10 节点)', () => {
       const { nodes, edges } = generateLinearWorkflow(10);
-      const edgeIndex = WorkflowQueue.buildEdgeIndex({ runtimeEdges: edges });
 
       const result = measurePerformance(
-        'buildNodeEdgeGroupsMap - 10 nodes linear',
-        () =>
-          WorkflowQueue.buildNodeEdgeGroupsMap({
-            runtimeNodes: nodes,
-            edgeIndex
-          }),
+        'compileSchedule - 10 nodes linear',
+        () => compileSchedule({ nodes, edges, entries: ['start'] }),
         100
       );
 
-      console.log(`\n[buildNodeEdgeGroupsMap - 10 nodes linear]`);
+      console.log(`\n[compileSchedule - 10 nodes linear]`);
       console.log(`  平均耗时: ${result.avg.toFixed(3)}ms`);
       console.log(`  最小耗时: ${result.min.toFixed(3)}ms`);
       console.log(`  最大耗时: ${result.max.toFixed(3)}ms`);
@@ -259,19 +252,14 @@ describe('Workflow Performance Benchmark', () => {
 
     it('中等规模线性工作流 (100 节点)', () => {
       const { nodes, edges } = generateLinearWorkflow(100);
-      const edgeIndex = WorkflowQueue.buildEdgeIndex({ runtimeEdges: edges });
 
       const result = measurePerformance(
-        'buildNodeEdgeGroupsMap - 100 nodes linear',
-        () =>
-          WorkflowQueue.buildNodeEdgeGroupsMap({
-            runtimeNodes: nodes,
-            edgeIndex
-          }),
+        'compileSchedule - 100 nodes linear',
+        () => compileSchedule({ nodes, edges, entries: ['start'] }),
         10
       );
 
-      console.log(`\n[buildNodeEdgeGroupsMap - 100 nodes linear]`);
+      console.log(`\n[compileSchedule - 100 nodes linear]`);
       console.log(`  平均耗时: ${result.avg.toFixed(3)}ms`);
       console.log(`  最小耗时: ${result.min.toFixed(3)}ms`);
       console.log(`  最大耗时: ${result.max.toFixed(3)}ms`);
@@ -281,17 +269,12 @@ describe('Workflow Performance Benchmark', () => {
 
     it('小规模分支工作流 (深度5, 每层2分支)', () => {
       const { nodes, edges } = generateBranchWorkflow(5, 2);
-      const edgeIndex = WorkflowQueue.buildEdgeIndex({ runtimeEdges: edges });
 
       console.log(`\n[分支工作流] 节点数: ${nodes.length}, 边数: ${edges.length}`);
 
       const result = measurePerformance(
-        'buildNodeEdgeGroupsMap - branch workflow',
-        () =>
-          WorkflowQueue.buildNodeEdgeGroupsMap({
-            runtimeNodes: nodes,
-            edgeIndex
-          }),
+        'compileSchedule - branch workflow',
+        () => compileSchedule({ nodes, edges, entries: ['start'] }),
         10
       );
 
@@ -304,17 +287,12 @@ describe('Workflow Performance Benchmark', () => {
 
     it('循环工作流 (50 节点, 5 个循环)', () => {
       const { nodes, edges } = generateCyclicWorkflow(50, 5);
-      const edgeIndex = WorkflowQueue.buildEdgeIndex({ runtimeEdges: edges });
 
       console.log(`\n[循环工作流] 节点数: ${nodes.length}, 边数: ${edges.length}`);
 
       const result = measurePerformance(
-        'buildNodeEdgeGroupsMap - cyclic workflow',
-        () =>
-          WorkflowQueue.buildNodeEdgeGroupsMap({
-            runtimeNodes: nodes,
-            edgeIndex
-          }),
+        'compileSchedule - cyclic workflow',
+        () => compileSchedule({ nodes, edges, entries: ['start'] }),
         10
       );
 
@@ -327,17 +305,12 @@ describe('Workflow Performance Benchmark', () => {
 
     it('复杂工作流 (100 节点, 混合结构)', () => {
       const { nodes, edges } = generateComplexWorkflow(100);
-      const edgeIndex = WorkflowQueue.buildEdgeIndex({ runtimeEdges: edges });
 
       console.log(`\n[复杂工作流] 节点数: ${nodes.length}, 边数: ${edges.length}`);
 
       const result = measurePerformance(
-        'buildNodeEdgeGroupsMap - complex workflow',
-        () =>
-          WorkflowQueue.buildNodeEdgeGroupsMap({
-            runtimeNodes: nodes,
-            edgeIndex
-          }),
+        'compileSchedule - complex workflow',
+        () => compileSchedule({ nodes, edges, entries: ['start'] }),
         10
       );
 
@@ -356,11 +329,7 @@ describe('Workflow Performance Benchmark', () => {
       const result = measurePerformance(
         'Complete workflow - 10 nodes',
         () => {
-          const edgeIndex = WorkflowQueue.buildEdgeIndex({ runtimeEdges: edges });
-          WorkflowQueue.buildNodeEdgeGroupsMap({
-            runtimeNodes: nodes,
-            edgeIndex
-          });
+          compileSchedule({ nodes, edges, entries: ['start'] });
         },
         100
       );
@@ -379,11 +348,7 @@ describe('Workflow Performance Benchmark', () => {
       const result = measurePerformance(
         'Complete workflow - 100 nodes',
         () => {
-          const edgeIndex = WorkflowQueue.buildEdgeIndex({ runtimeEdges: edges });
-          WorkflowQueue.buildNodeEdgeGroupsMap({
-            runtimeNodes: nodes,
-            edgeIndex
-          });
+          compileSchedule({ nodes, edges, entries: ['start'] });
         },
         10
       );
@@ -402,11 +367,7 @@ describe('Workflow Performance Benchmark', () => {
       const result = measurePerformance(
         'Complete workflow - complex 100 nodes',
         () => {
-          const edgeIndex = WorkflowQueue.buildEdgeIndex({ runtimeEdges: edges });
-          WorkflowQueue.buildNodeEdgeGroupsMap({
-            runtimeNodes: nodes,
-            edgeIndex
-          });
+          compileSchedule({ nodes, edges, entries: ['start'] });
         },
         10
       );
@@ -434,11 +395,7 @@ describe('Workflow Performance Benchmark', () => {
         const result = measurePerformance(
           `Scale ${scale}`,
           () => {
-            const edgeIndex = WorkflowQueue.buildEdgeIndex({ runtimeEdges: edges });
-            WorkflowQueue.buildNodeEdgeGroupsMap({
-              runtimeNodes: nodes,
-              edgeIndex
-            });
+            compileSchedule({ nodes, edges, entries: ['start'] });
           },
           30,
           5
@@ -472,11 +429,8 @@ describe('Workflow Performance Benchmark', () => {
       const initialMemory = process.memoryUsage().heapUsed;
 
       // 执行构建
-      const edgeIndex = WorkflowQueue.buildEdgeIndex({ runtimeEdges: edges });
-      const nodeEdgeGroupsMap = WorkflowQueue.buildNodeEdgeGroupsMap({
-        runtimeNodes: nodes,
-        edgeIndex
-      });
+
+      compileSchedule({ nodes, edges, entries: ['start'] });
 
       // 记录最终内存
       const finalMemory = process.memoryUsage().heapUsed;

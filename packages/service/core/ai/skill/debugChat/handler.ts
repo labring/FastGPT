@@ -236,7 +236,9 @@ export async function runSkillDebugChat({
       system_memories,
       durationSeconds,
       customFeedbacks,
-      workflowRuntimeSummary
+      workflowRuntimeSummary,
+      scheduleError,
+      stopped
     } = await dispatchWorkFlow({
       apiVersion: 'v2',
       res: options.workflowResponse,
@@ -353,6 +355,10 @@ export async function runSkillDebugChat({
     }
     roundState.finalized = true;
 
+    if (!stopped && scheduleError) {
+      streamResponseContext.writeStreamError(scheduleError);
+      return;
+    }
     streamResponseContext.responseWrite(workflowSseEvent.answerStop());
     streamResponseContext.responseWrite(workflowSseEvent.done(SseResponseEventEnum.answer));
   } catch (err: any) {

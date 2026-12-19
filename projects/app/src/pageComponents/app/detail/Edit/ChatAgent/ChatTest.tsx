@@ -43,7 +43,7 @@ import { AppContext } from '../../context';
 import { useChatTest } from '../../useChatTest';
 import type { Form2WorkflowFnType } from '../FormComponent/type';
 import { loadGeneratedTools } from './utils';
-import { checkAgentSandboxIssues } from '@/web/core/workflow/check/resource';
+import { checkAgentSandboxIssues } from '@fastgpt/workflow-core/validation/resource';
 import { WorkflowCheckIssueCodeEnum } from '@fastgpt/global/core/workflow/diagnostic/constants';
 
 type Props = {

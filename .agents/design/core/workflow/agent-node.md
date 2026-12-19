@@ -78,7 +78,7 @@
 
 ## 4. 统一资源与沙盒校验
 
-规则位置：`projects/app/src/web/core/workflow/check/resource.ts`。
+表单、编辑器和发布共用[资源检查](../../../../packages/workflow-core/src/validation/resource.ts)。
 
 - `checkAgentResourceIssues` 检查 Agent 内嵌工具、技能与知识库。工具状态实时计算；技能和知识库使用服务端详情的资源异常标记。
 - `checkAgentSandboxIssues` 检查技能对沙盒的依赖、系统沙盒开关和团队套餐能力。

@@ -47,7 +47,7 @@ const createProps = (nodes: RunWorkflowProps['runtimeNodes']): RunWorkflowProps 
 });
 
 describe('runWorkflow runtimeControl', () => {
-  it('队列扣减本层预算，慢节点启动子流程时仍继承节点开始执行时的快照', async () => {
+  it('并行分支和嵌套流程共享剩余步数，runTimes 统计不重复扣减', async () => {
     const fileContext = await createTestWorkflowFileContext();
     const runtimeControl = createTestRuntimeControl({ mode: 'chat', maxRunTimes: 11 });
     const start = createNode('start', FlowNodeTypeEnum.textEditor);
@@ -78,16 +78,16 @@ describe('runWorkflow runtimeControl', () => {
         if (node.nodeId === 'slow') {
           startSlow();
           await gate;
-          observed.slow = context.runtimeControl.maxRunTimes;
+          observed.slow = context.runtimeControl.budget!.remainingSteps;
           const child = context.getChildContext();
-          observed.child = child.runtimeControl.maxRunTimes;
-          child.runtimeControl.maxRunTimes = 1;
-          observed.afterChild = context.runtimeControl.maxRunTimes;
+          observed.child = child.runtimeControl.budget!.remainingSteps;
+          expect(child.runtimeControl.budget).toBe(context.runtimeControl.budget);
+          observed.afterChild = context.runtimeControl.budget!.remainingSteps;
         } else if (node.nodeId === 'fast') {
           await slowStarted;
           return { runTimes: 4 };
         } else if (node.nodeId === 'next') {
-          observed.next = context.runtimeControl.maxRunTimes;
+          observed.next = context.runtimeControl.budget!.remainingSteps;
           releaseSlow();
         }
         return {};
@@ -100,8 +100,11 @@ describe('runWorkflow runtimeControl', () => {
           expect(result.runTimes).toBe(7);
         }
       );
-      expect(observed).toEqual({ next: 6, slow: 10, child: 10, afterChild: 10 });
-      expect(runtimeControl).toMatchObject({ maxRunTimes: 4, workflowDispatchDeep: 0 });
+      expect(observed).toEqual({ next: 7, slow: 7, child: 7, afterChild: 7 });
+      expect(runtimeControl).toMatchObject({
+        budget: { remainingSteps: 7 },
+        workflowDispatchDeep: 0
+      });
       expect(props).not.toHaveProperty('maxRunTimes');
     } finally {
       releaseSlow();
@@ -109,7 +112,7 @@ describe('runWorkflow runtimeControl', () => {
     }
   });
 
-  it('Debug 只执行当前阶段，节点的子流程继承 test 模式并独立计算预算和深度', async () => {
+  it('Debug 只执行当前阶段，节点的子流程继承 test 模式并共享预算，独立计算深度', async () => {
     const fileContext = await createTestWorkflowFileContext();
     const runtimeControl = createTestRuntimeControl({ mode: 'debug', maxRunTimes: 10 });
     const parent = createNode('parent', FlowNodeTypeEnum.textEditor);
@@ -156,10 +159,14 @@ describe('runWorkflow runtimeControl', () => {
         ['test', 2],
         ['test', 2]
       ]);
-      expect(childControl).toMatchObject({ mode: 'test', maxRunTimes: 8, workflowDispatchDeep: 1 });
+      expect(childControl).toMatchObject({
+        mode: 'test',
+        budget: { remainingSteps: 7 },
+        workflowDispatchDeep: 1
+      });
       expect(runtimeControl).toMatchObject({
         mode: 'debug',
-        maxRunTimes: 7,
+        budget: { remainingSteps: 7 },
         workflowDispatchDeep: 0
       });
       for (const keys of nodeKeys) {
@@ -185,8 +192,79 @@ describe('runWorkflow runtimeControl', () => {
       );
       expect(callback).not.toHaveBeenCalled();
       expect(result.runTimes).toBe(0);
-      expect(runtimeControl.maxRunTimes).toBe(0);
-      expect(runtimeControl.workflowDispatchDeep).toBe(0);
+      expect(result.workflowRuntimeSummary.errorCount).toBe(1);
+      expect(result.workflowRuntimeSummary.errorText).toBe('common:api_error.workflow_step_limit');
+
+      // 运行中仅够执行 1 个节点，第 2 个节点因共享预算耗尽被阻断且上报错误
+      const oneStepControl = createTestRuntimeControl({ maxRunTimes: 1 });
+      const first = createNode('first', FlowNodeTypeEnum.textEditor);
+      const second = createNode('second', FlowNodeTypeEnum.textEditor);
+      first.isEntry = true;
+      const twoNodeProps = createProps([first, second]);
+      twoNodeProps.runtimeEdges = [createEdge({ source: 'first', target: 'second' })];
+      const partialRes = await runWithTestWorkflowContext(
+        {
+          fileContext,
+          runtimeControl: oneStepControl,
+          checkIsStopping: () => false,
+          mcpClientMemory: {}
+        },
+        () => runWorkflow(twoNodeProps)
+      );
+      expect(callback).toHaveBeenCalledTimes(1);
+      expect(oneStepControl.budget!.remainingSteps).toBe(0);
+      expect(partialRes.workflowRuntimeSummary.errorCount).toBe(1);
+      expect(partialRes.workflowRuntimeSummary.errorText).toBe(
+        'common:api_error.workflow_step_limit'
+      );
+      // 并发就绪分支争抢最后 1 步：仅允许 1 个节点执行，另一并发节点立即耗尽不触发回调
+      callback.mockClear();
+      const raceControl = createTestRuntimeControl({ maxRunTimes: 1 });
+      const b1 = createNode('b1', FlowNodeTypeEnum.textEditor);
+      const b2 = createNode('b2', FlowNodeTypeEnum.textEditor);
+      b1.isEntry = true;
+      b2.isEntry = true;
+      const raceRes = await runWithTestWorkflowContext(
+        {
+          fileContext,
+          runtimeControl: raceControl,
+          checkIsStopping: () => false,
+          mcpClientMemory: {}
+        },
+        () => runWorkflow(createProps([b1, b2]))
+      );
+      expect(callback).toHaveBeenCalledTimes(1);
+      expect(raceControl.budget!.remainingSteps).toBe(0);
+      expect(raceRes.workflowRuntimeSummary.errorCount).toBe(1);
+
+      // 跳过不扣业务步数，active 和 skipped 汇合后仍可用最后一步。
+      callback.mockClear();
+      const skipControl = createTestRuntimeControl({ maxRunTimes: 2 });
+      const src = createNode('src', FlowNodeTypeEnum.textEditor);
+      const skipped = createNode('skipped', FlowNodeTypeEnum.textEditor);
+      const afterSkip = createNode('after-skip', FlowNodeTypeEnum.textEditor);
+      src.isEntry = true;
+      const skipEdge = createEdge({ source: 'src', target: 'skipped', sourceHandle: 'h_skip' });
+      const activeEdge = createEdge({ source: 'src', target: 'after-skip', sourceHandle: 'h_run' });
+      const joinFromSkip = createEdge({ source: 'skipped', target: 'after-skip' });
+      const skipProps = createProps([src, skipped, afterSkip]);
+      skipProps.runtimeEdges = [skipEdge, activeEdge, joinFromSkip];
+      callback.mockImplementationOnce(async () => ({ skipHandleId: [skipEdge.sourceHandle] }));
+      const mixedRes = await runWithTestWorkflowContext(
+        {
+          fileContext,
+          runtimeControl: skipControl,
+          checkIsStopping: () => false,
+          mcpClientMemory: {}
+        },
+        () => runWorkflow(skipProps)
+      );
+      expect(callback.mock.calls.map(([props]) => props.node.nodeId)).toEqual([
+        'src',
+        'after-skip'
+      ]);
+      expect(skipControl.budget!.remainingSteps).toBe(0);
+      expect(mixedRes.workflowRuntimeSummary.errorCount).toBe(0);
     } finally {
       callback.mockRestore();
     }

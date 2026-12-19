@@ -1,3 +1,4 @@
+import { ScheduleCursorSchema } from '../../../checkpoint/type';
 import { WorkflowBuilderPreviewInteractiveSchema } from '../../../builder/type';
 import { NodeOutputItemSchema } from '../../../runtime/type';
 import { FlowNodeInputTypeEnum } from '../../../../../core/workflow/node/constant';
@@ -13,6 +14,7 @@ export const InteractiveBasicTypeSchema = z.object({
   entryNodeIds: z.array(z.string()),
   interactiveId: z.string().optional(),
   nodeResponseId: z.string().optional(),
+  schedule: ScheduleCursorSchema.optional(),
   memoryEdges: z.array(RuntimeEdgeItemTypeSchema),
   nodeOutputs: z.array(NodeOutputItemSchema),
   skipNodeQueue: z
@@ -195,7 +197,18 @@ export const InteractiveNodeResponseTypeSchema = z.discriminatedUnion('type', [
 export type InteractiveNodeResponseType = z.infer<typeof InteractiveNodeResponseTypeSchema>;
 
 export const WorkflowInteractiveResponseTypeSchema = z.intersection(
-  InteractiveBasicTypeSchema,
+  InteractiveBasicTypeSchema.extend({
+    /** 4.18 每次展示一张卡，未轮到的并行交互只记录各自的提示与节点身份。 */
+    pending: z
+      .array(
+        z.object({
+          nodeId: z.string(),
+          nodeResponseId: z.string().optional(),
+          prompt: InteractiveNodeResponseTypeSchema
+        })
+      )
+      .optional()
+  }),
   InteractiveNodeResponseTypeSchema
 );
 export type WorkflowInteractiveResponseType = z.infer<typeof WorkflowInteractiveResponseTypeSchema>;

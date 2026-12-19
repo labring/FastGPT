@@ -1,7 +1,7 @@
+import { hydrateWorkflowEditor } from '../../src/editor/runtime';
 import { describe, it, expect } from 'vitest';
 import { migrateWorkflowToCurrent } from '@fastgpt/global/common/workflow/migration';
 import {
-  hydrateWorkflowEditor,
   serializeWorkflowEditor,
   migrateStoreWorkflow
 } from '@fastgpt/global/common/workflow/editor/protocol';

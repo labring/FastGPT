@@ -233,24 +233,12 @@ export const getLastInteractiveValue = (
         : lastValue.interactive;
     }
 
-    if (isChildInteractive(lastValue.interactive.type)) {
-      return lastValue.interactive;
-    }
-
-    // Check is user select
+    // 子工作流仍需用外层游标恢复，但是否已经提交由最内层交互决定。
     if (
-      lastValue.interactive.type === 'userSelect' &&
-      !lastValue.interactive?.params?.userSelectedVal
+      (finalInteractive.type === 'userSelect' && !finalInteractive.params.userSelectedVal) ||
+      (finalInteractive.type === 'userInput' && !finalInteractive.params.submitted) ||
+      (finalInteractive.type === 'paymentPause' && !finalInteractive.params.continue)
     ) {
-      return lastValue.interactive;
-    }
-
-    // Check is user input
-    if (lastValue.interactive.type === 'userInput' && !lastValue.interactive?.params?.submitted) {
-      return lastValue.interactive;
-    }
-
-    if (lastValue.interactive.type === 'paymentPause' && !lastValue.interactive.params.continue) {
       return lastValue.interactive;
     }
   }
@@ -262,7 +250,7 @@ export const storeEdges2RuntimeEdges = (
   edges: StoreEdgeItemType[],
   lastInteractive?: WorkflowInteractiveResponseType
 ): RuntimeEdgeItemType[] => {
-  if (lastInteractive) {
+  if (lastInteractive && !lastInteractive.schedule) {
     const memoryEdges = lastInteractive.memoryEdges || [];
     if (memoryEdges && memoryEdges.length > 0) {
       const runtimeEdges = memoryEdges.map((edge) => ({ ...edge }));
@@ -300,15 +288,15 @@ export const getWorkflowEntryNodeIds = (
     }
   }
 
-  const entryList = [FlowNodeTypeEnum.workflowStart, FlowNodeTypeEnum.pluginInput];
-  return nodes
-    .filter(
-      (node) =>
-        entryList.includes(node.flowNodeType as any) ||
-        (!nodes.some((item) => entryList.includes(item.flowNodeType as any)) &&
-          node.flowNodeType === FlowNodeTypeEnum.tool)
-    )
-    .map((item) => item.nodeId);
+  const entries = nodes.filter(
+    (node) =>
+      node.flowNodeType === FlowNodeTypeEnum.workflowStart ||
+      node.flowNodeType === FlowNodeTypeEnum.pluginInput
+  );
+  // 无显式入口的旧工具仍以 tool 为入口。局部执行和断点由调用方提供入口，不走整图推导。
+  return (
+    entries.length ? entries : nodes.filter((node) => node.flowNodeType === FlowNodeTypeEnum.tool)
+  ).map((node) => node.nodeId);
 };
 
 export const filterWorkflowEdges = (edges: RuntimeEdgeItemType[]) => {

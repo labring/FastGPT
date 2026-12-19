@@ -1,3 +1,9 @@
+import {
+  modelInput,
+  questionInput,
+  startEdge,
+  startNode
+} from '#fastgpt/app/test/utils/workflowFixture';
 import { getCachedSystemModelHandle } from '@fastgpt/service/core/ai/model/catalog/cache';
 
 import handler from '@/pages/api/core/ai/skill/listV2';
@@ -405,33 +411,49 @@ describe('POST /api/core/ai/skill/listV2', () => {
       }
     ]);
 
-    const createSkillNode = (skill: { _id: unknown; name: string }): StoreNodeItemType =>
-      ({
-        nodeId: `node-${String(skill._id)}`,
-        name: 'Agent',
-        flowNodeType: FlowNodeTypeEnum.agent,
-        inputs: [
-          {
-            key: NodeInputKeyEnum.skills,
-            label: 'Skills',
-            renderTypeList: [FlowNodeInputTypeEnum.selectSkill],
-            valueType: WorkflowIOValueTypeEnum.arrayObject,
-            value: [
-              {
-                skillId: String(skill._id),
-                name: skill.name
-              }
-            ]
-          }
-        ],
-        outputs: []
-      }) as StoreNodeItemType;
+    const createSkillNode = (skill: { _id: unknown; name: string }): StoreNodeItemType => ({
+      nodeId: `node-${String(skill._id)}`,
+      name: 'Agent',
+      flowNodeType: FlowNodeTypeEnum.agent,
+      inputs: [
+        questionInput(NodeInputKeyEnum.userChatInput),
+        {
+          key: NodeInputKeyEnum.useAgentSandbox,
+          label: 'Sandbox',
+          renderTypeList: [FlowNodeInputTypeEnum.switch],
+          valueType: WorkflowIOValueTypeEnum.boolean,
+          value: true
+        },
+        {
+          key: NodeInputKeyEnum.skills,
+          label: 'Skills',
+          renderTypeList: [FlowNodeInputTypeEnum.selectSkill],
+          valueType: WorkflowIOValueTypeEnum.arrayObject,
+          value: [
+            {
+              skillId: String(skill._id),
+              name: skill.name
+            }
+          ]
+        }
+      ],
+      outputs: []
+    });
+
+    const skillGraph = (node: StoreNodeItemType) => ({
+      nodes: [node, startNode],
+      edges: [startEdge(node.nodeId)]
+    });
+    const publishedGraph = (skill: { _id: unknown; name: string }) => {
+      const node = createSkillNode(skill);
+      node.inputs.push(modelInput());
+      return skillGraph(node);
+    };
 
     const appId = await onCreateApp({
       name: 'Skill Ref App',
       type: AppTypeEnum.chatAgent,
-      nodes: [createSkillNode(publishedSkill)],
-      edges: [],
+      ...publishedGraph(publishedSkill),
       chatConfig: {},
       teamId: user.teamId,
       tmbId: user.tmbId
@@ -455,8 +477,7 @@ describe('POST /api/core/ai/skill/listV2', () => {
       auth: user,
       query: { appId },
       body: {
-        nodes: [draftNode],
-        edges: [],
+        ...skillGraph(draftNode),
         chatConfig: {},
         isPublish: false,
         versionName: 'draft'
@@ -497,8 +518,7 @@ describe('POST /api/core/ai/skill/listV2', () => {
       auth: user,
       query: { appId },
       body: {
-        nodes: [invalidDraftNode],
-        edges: [],
+        ...skillGraph(invalidDraftNode),
         chatConfig: {},
         isPublish: false,
         versionName: 'invalid model draft'
@@ -525,8 +545,7 @@ describe('POST /api/core/ai/skill/listV2', () => {
       auth: user,
       query: { appId },
       body: {
-        nodes: [invalidDraftNode],
-        edges: [],
+        ...skillGraph(invalidDraftNode),
         chatConfig: {},
         isPublish: true,
         versionName: 'invalid model publish'
@@ -555,8 +574,7 @@ describe('POST /api/core/ai/skill/listV2', () => {
       auth: user,
       query: { appId },
       body: {
-        nodes: [createSkillNode(draftSkill)],
-        edges: [],
+        ...publishedGraph(draftSkill),
         chatConfig: {},
         isPublish: true,
         versionName: 'publish draft'

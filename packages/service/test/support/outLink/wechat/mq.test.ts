@@ -3,6 +3,7 @@ import { bullMQ } from '@fastgpt/dal/redis/bullmq';
 import { TimerIdEnum } from '@fastgpt/service/common/system/timerLock/constants';
 
 const mocks = vi.hoisted(() => ({
+  wechatOutlinkProvider: vi.fn(),
   getWorker: vi.fn(),
   getQueue: vi.fn(),
   getUpdates: vi.fn(),
@@ -24,10 +25,6 @@ vi.mock('@fastgpt/service/support/outLink/schema', () => ({
     exists: mocks.exists,
     updateOne: mocks.updateOne
   }
-}));
-
-vi.mock('@fastgpt/service/support/outLink/wechat/provider', () => ({
-  wechatOutlinkProvider: vi.fn()
 }));
 
 vi.mock('@fastgpt/service/common/system/cron', () => ({
@@ -128,12 +125,12 @@ describe('Wechat polling worker and reconcile cron', () => {
   afterEach(() => vi.restoreAllMocks());
 
   const getPollProcessor = async () => {
-    await initWechatPollWorker();
+    await initWechatPollWorker(mocks.wechatOutlinkProvider);
     return workers[0]?.processor;
   };
 
   it('initializes both poll and reply workers without scanning channels on startup', async () => {
-    await initWechatPollWorker();
+    await initWechatPollWorker(mocks.wechatOutlinkProvider);
     expect(mocks.getWorker).toHaveBeenCalledTimes(2);
     for (const queueName of ['wechatPoll', 'wechatReply']) {
       expect(mocks.getWorker).toHaveBeenCalledWith(

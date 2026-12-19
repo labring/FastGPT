@@ -26,7 +26,8 @@ type InteractiveBasicType = {
   entryNodeIds: string[];                    // 入口节点ID列表
   memoryEdges: RuntimeEdgeItemType[];        // 需要记忆的边
   nodeOutputs: NodeOutputItemType[];         // 节点输出
-  skipNodeQueue?: Array;                     // 跳过的节点队列
+  schedule?: ScheduleCursor;                // 调度层、轮次、已完成节点和未消费信号
+  pending?: PendingInteractive[];             // 同轮其他待答交互
   usageId?: string;                          // 用量记录ID
 };
 
@@ -440,7 +441,9 @@ return {
 
 ### 4. Skip 节点队列
 
-交互节点触发时,系统会保存 `skipNodeQueue` 以便恢复时跳过已处理的节点。
+交互暂停时，将调度游标写入当前交互的 `schedule` 字段。多个分支同时等待时，欠费优先，同级按节点 ID 出卡，其他待答节点保存在 `pending`。回答只传给当前卡片对应的节点。每轮结束后未消费的信号随游标恢复，避免重复执行已完成节点。
+
+画布单步调试通过 `debugCheckpoint.schedule` 回传游标。旧交互缺少游标或图结构变化时需要重新运行，详见[调度与恢复](./runtime.md)。
 
 ### 5. 工具调用支持
 

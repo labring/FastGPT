@@ -1,13 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import type { FlowNodeItemType } from '@fastgpt/global/core/workflow/type/node';
-import { checkWorkflowNodeResourceRules } from '../../../../../src/web/core/workflow/check/resource';
+import { checkWorkflowBeforeRunOrPublish } from '../../../../../src/web/core/workflow/check/check';
 
-const getResourceIssues = (data: FlowNodeItemType) =>
-  checkWorkflowNodeResourceRules({
-    data,
-    bindings: []
-  });
+const getResourceIssues = (data: Omit<FlowNodeItemType, 'id'>) =>
+  checkWorkflowBeforeRunOrPublish({
+    nodes: [{ id: data.nodeId, position: { x: 0, y: 0 }, data: { ...data, id: data.nodeId } }],
+    edges: []
+  }).issueMap[data.nodeId]?.map(({ code }) => ({ code })) ?? [];
 
 describe('workflow node-local toolset checks', () => {
   it.each(['mcpToolSet', 'httpToolSet'] as const)('warns for an empty local %s', (toolSetKey) => {

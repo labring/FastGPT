@@ -1,3 +1,4 @@
+import type { DebugCheckpoint } from '@fastgpt/global/core/workflow/checkpoint/type';
 // 工作流调试功能层
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
@@ -37,11 +38,11 @@ export type DebugDataType = {
   runtimeNodes: RuntimeNodeItemType[];
   runtimeEdges: RuntimeEdgeItemType[];
   entryNodeIds: string[];
-  skipNodeQueue?: WorkflowDebugResponse['skipNodeQueue'];
 
   variables: Record<string, any>;
   history?: ChatItemMiniType[];
   query?: UserChatItemValueItemType[];
+  debugCheckpoint?: DebugCheckpoint;
   workflowInteractiveResponse?: WorkflowInteractiveResponseType;
   usageId?: string;
   /** 调试会话内文件上传与调试运行共用的 chatId */
@@ -120,7 +121,6 @@ export const createWorkflowDebugData = ({
     entryNodeIds: runtimeNodes
       .filter((node) => node.nodeId === entryNodeId)
       .map((node) => node.nodeId),
-    skipNodeQueue: [],
     variables,
     query,
     history,
@@ -138,16 +138,16 @@ export const createNextWorkflowDebugData = ({
     memoryNodes: DebugDataType['runtimeNodes'];
     memoryEdges: DebugDataType['runtimeEdges'];
     entryNodeIds: DebugDataType['entryNodeIds'];
-    skipNodeQueue?: DebugDataType['skipNodeQueue'];
     newVariables: DebugDataType['variables'];
+    debugCheckpoint?: DebugCheckpoint;
     usageId?: DebugDataType['usageId'];
   };
 }): DebugDataType => ({
   runtimeNodes: response.memoryNodes,
   runtimeEdges: response.memoryEdges,
   entryNodeIds: response.entryNodeIds,
-  skipNodeQueue: response.skipNodeQueue,
   variables: response.newVariables,
+  debugCheckpoint: response.debugCheckpoint,
   usageId: response.usageId,
   chatId: debugData.chatId
 });
@@ -254,14 +254,13 @@ export const WorkflowDebugProvider = ({ children }: { children: React.ReactNode 
           memoryNodes,
           // 服务端返回的下一步 entry，与本步 entryNodeIds 区分
           entryNodeIds: nextEntryNodeIds,
-          skipNodeQueue,
           nodeResponses,
           newVariables,
-          usageId
+          usageId,
+          debugCheckpoint
         } = await postWorkflowDebug({
           nodes: runtimeNodes,
           edges: debugData.runtimeEdges,
-          skipNodeQueue: debugData.skipNodeQueue,
           variables: {
             appId,
             cTime: formatTime2YMDHMW(new Date()),
@@ -271,6 +270,7 @@ export const WorkflowDebugProvider = ({ children }: { children: React.ReactNode 
           history: debugData.history,
           appId,
           chatConfig: appDetail.chatConfig,
+          debugCheckpoint: debugData.debugCheckpoint,
           usageId: debugData.usageId,
           chatId: debugData.chatId
         });
@@ -286,8 +286,8 @@ export const WorkflowDebugProvider = ({ children }: { children: React.ReactNode 
               memoryNodes,
               memoryEdges,
               entryNodeIds: nextEntryNodeIds,
-              skipNodeQueue,
               newVariables,
+              debugCheckpoint,
               usageId
             }
           })

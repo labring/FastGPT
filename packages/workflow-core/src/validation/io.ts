@@ -1,4 +1,6 @@
 import { WorkflowDiagnosticCodeEnum } from '@fastgpt/global/core/workflow/diagnostic/constants';
+import { getWorkflowSandboxIssue } from './resourceRules';
+import { getDuplicateWorkflowPortKeys } from '@fastgpt/global/common/workflow/connection';
 import { NodeInputKeyEnum, WorkflowIOValueTypeEnum } from '@fastgpt/global/core/workflow/constants';
 import {
   FlowNodeInputTypeEnum,
@@ -9,6 +11,7 @@ import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node'
 import type { WorkflowDocument } from '@fastgpt/global/core/workflow/type/document';
 import {
   getSelectedInputRenderType,
+  getWorkflowInputReferences,
   nodeInputIsReference
 } from '@fastgpt/global/common/workflow/reference';
 import {
@@ -28,6 +31,7 @@ import {
   isSecretValueConfigured
 } from '@fastgpt/global/common/secret/utils';
 import { normalizeToolInputValue } from '@fastgpt/global/core/app/tool/systemTool/codec';
+import { isToolParamInput } from '@fastgpt/global/common/workflow/editor/utils';
 import { getWorkflowInputReferenceDiagnostics } from '../reference/validation';
 import {
   getWorkflowInputValueForValidation,
@@ -38,20 +42,42 @@ import {
  * 按 Web 的默认值、输入方式及工具生成策略校验必填项；保留 Core 的 IO 唯一性、类型和 Schema 检查。
  * 流程开始的用户问题由运行时提供，保留历史输入声明但跳过其静态输入检查。
  * JSON 编辑器和标签过滤复用运行时转换；动态表达式延后校验，密钥按存储结构校验。
- * 只读取文档，归一化输入时不改写调用方配置；远端资源绑定继续由绑定诊断及调用方校验。
+ * 不修改文档。最终交付检查必填绑定是否已填写，实时可用性由调用环境校验。
  * 工具激活由 Web 运行/发布前检查，生成阶段允许暂不配置密钥。
  */
 export const validateNodeIO = ({
   document,
   node,
-  diagnostics
+  diagnostics,
+  strictReferences = true,
+  requireBindings = false
 }: {
   document: WorkflowDocument;
   node: StoreNodeItemType;
   diagnostics: WorkflowDiagnostic[];
+  strictReferences?: boolean;
+  requireBindings?: boolean;
 }) => {
   // 注释只属于编辑器，输入没有运行时渲染方式，也不参与工作流执行校验。
   if (node.flowNodeType === FlowNodeTypeEnum.comment) return;
+
+  if (requireBindings && node.flowNodeType === FlowNodeTypeEnum.agent) {
+    const skills = node.inputs.find((input) => input.key === NodeInputKeyEnum.skills)?.value;
+    const issue = getWorkflowSandboxIssue({
+      hasSkills: Array.isArray(skills) && skills.length > 0,
+      useSandbox: Boolean(
+        node.inputs.find((input) => input.key === NodeInputKeyEnum.useAgentSandbox)?.value
+      )
+    });
+    if (issue === 'skills_unavailable') {
+      diagnostics.push({
+        code: WorkflowDiagnosticCodeEnum.skillSandboxRequired,
+        severity: 'error',
+        nodeId: node.nodeId,
+        inputKey: NodeInputKeyEnum.skills
+      });
+    }
+  }
 
   const isToolNode = document.executionEdges.some(
     (edge) => edge.target.kind === 'selectedTools' && edge.target.nodeId === node.nodeId
@@ -63,7 +89,9 @@ export const validateNodeIO = ({
 
   /** 单引用的空占位符也算未填写；数组引用只在整个列表为空时触发必填错误。 */
   const isReferenceValueMissing = (value: unknown, isArrayType: boolean) => {
-    if (!Array.isArray(value) || value.length === 0) return true;
+    // 已填的非法格式交由引用检查报告，避免被必填错误掩盖。
+    if (!Array.isArray(value)) return !hasConfiguredValue(value);
+    if (value.length === 0) return true;
     if (isArrayType) return false;
     if (value.length === 2 && !Array.isArray(value[0])) {
       return typeof value[0] !== 'string' || !value[0] || !value[1];
@@ -71,18 +99,15 @@ export const validateNodeIO = ({
     return false;
   };
 
-  const inputKeys = new Set<string>();
+  for (const inputKey of getDuplicateWorkflowPortKeys(node.inputs)) {
+    diagnostics.push({
+      code: WorkflowDiagnosticCodeEnum.inputKeyDuplicated,
+      severity: 'error',
+      nodeId: node.nodeId,
+      inputKey
+    });
+  }
   for (const input of node.inputs) {
-    if (inputKeys.has(input.key)) {
-      diagnostics.push({
-        code: WorkflowDiagnosticCodeEnum.inputKeyDuplicated,
-        severity: 'error',
-        nodeId: node.nodeId,
-        inputKey: input.key
-      });
-    }
-    inputKeys.add(input.key);
-
     // 流程开始不提供用户问题的配置界面，输入来自运行时 query 或调用参数。
     // 旧节点可能保留占位、失效引用或调试值；兼容这些存量值，不按普通输入预检。
     if (
@@ -144,7 +169,8 @@ export const validateNodeIO = ({
       nodeInputIsReference(normalizedInput)
     )
       continue;
-    const defaultPolicy = getInputAutomationMeta(node.flowNodeType, input.key)?.defaultPolicy;
+    const meta = getInputAutomationMeta(node.flowNodeType, input.key);
+    const defaultPolicy = meta?.defaultPolicy;
     const isExternalBinding =
       defaultPolicy === 'userRequired' || defaultPolicy === 'remoteValidated';
     const storedValue = input.value ?? input.defaultValue;
@@ -173,6 +199,31 @@ export const validateNodeIO = ({
       flowNodeType: node.flowNodeType,
       value: storedValue
     });
+    // 结构化密钥、表单选项、条件和更新项有专用的类型校验。纯文本允许插入任意可见输出。
+    const checkedSeparately =
+      (isToolNode &&
+        node.flowNodeType === FlowNodeTypeEnum.httpRequest468 &&
+        isToolParamInput(input)) ||
+      (node.flowNodeType === FlowNodeTypeEnum.formInput &&
+        input.key === NodeInputKeyEnum.userInputForms) ||
+      (node.flowNodeType === FlowNodeTypeEnum.ifElseNode &&
+        input.key === NodeInputKeyEnum.ifElseList) ||
+      (node.flowNodeType === FlowNodeTypeEnum.variableUpdate &&
+        input.key === NodeInputKeyEnum.updateList);
+    if (strictReferences && !isReference && !skipNodeRequiredCheck && !checkedSeparately) {
+      const refs = getWorkflowInputReferences({
+        input: normalizedInput,
+        flowNodeType: node.flowNodeType
+      });
+      if (refs.length)
+        diagnostics.push(
+          ...getWorkflowInputReferenceDiagnostics({
+            document,
+            nodeId: node.nodeId,
+            input: { ...input, value: refs, valueType: undefined }
+          })
+        );
+    }
     const isMissingValue = (() => {
       if (secretValue) return !isSecretValueConfigured(secretValue);
       return isReference
@@ -201,7 +252,10 @@ export const validateNodeIO = ({
       ![NodeInputKeyEnum.code, NodeInputKeyEnum.codeType, NodeInputKeyEnum.addInputParam].includes(
         input.key as NodeInputKeyEnum
       ) &&
-      (!input.key || !input.label || isReferenceValueMissing(input.value, false))
+      (!input.key ||
+        !input.label ||
+        !Array.isArray(input.value) ||
+        isReferenceValueMissing(input.value, false))
     ) {
       diagnostics.push({
         code: WorkflowDiagnosticCodeEnum.codeInputIncomplete,
@@ -215,7 +269,8 @@ export const validateNodeIO = ({
     if (
       !skipGenericRequiredCheck &&
       input.required === true &&
-      !isExternalBinding &&
+      (!isExternalBinding ||
+        (requireBindings && meta?.resourceKind && meta.resourceKind !== 'model')) &&
       isMissingValue
     ) {
       diagnostics.push({
@@ -288,16 +343,12 @@ export const validateNodeIO = ({
     }
   }
 
-  const outputKeys = new Set<string>();
-  for (const output of node.outputs) {
-    if (outputKeys.has(output.key)) {
-      diagnostics.push({
-        code: WorkflowDiagnosticCodeEnum.outputKeyDuplicated,
-        severity: 'error',
-        nodeId: node.nodeId,
-        params: { outputKey: output.key }
-      });
-    }
-    outputKeys.add(output.key);
+  for (const outputKey of getDuplicateWorkflowPortKeys(node.outputs)) {
+    diagnostics.push({
+      code: WorkflowDiagnosticCodeEnum.outputKeyDuplicated,
+      severity: 'error',
+      nodeId: node.nodeId,
+      params: { outputKey }
+    });
   }
 };

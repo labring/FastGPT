@@ -216,7 +216,26 @@ describe('WorkflowSyncService', () => {
     expect(remote.workflow.referenceSnapshots).toEqual([]);
   });
 
-  it('preserves stale optional references through save, publish and local execution', async () => {
+  it('saves an unfinished graph without dangling edges and protects the draft from illegal edits', async () => {
+    const { dir, client, sync, remote } = await createSyncedServices();
+    const file = join(dir, 'workflow.json');
+    const local = JSON.parse(await readFile(file, 'utf8'));
+    local.executionEdges[0].target.nodeId = 'deleted';
+    await writeFile(file, JSON.stringify(local));
+    await sync.save({ client, dir, dryRun: true });
+    expect(remote.saveCount).toBe(0);
+    await sync.save({ client, dir });
+    expect(remote.workflow.edges).toEqual([]);
+    expect(remote.workflow.nodes).toHaveLength(local.nodes.length);
+    expect(JSON.parse(await readFile(file, 'utf8'))).toEqual(local);
+    await expect(sync.publish({ client, dir })).rejects.toThrow(/Workflow validation failed/);
+    local.nodes.push(local.nodes[0]);
+    await writeFile(file, JSON.stringify(local));
+    await expect(sync.save({ client, dir })).rejects.toThrow(/Duplicate workflow node id/);
+    expect(remote.saveCount).toBe(1);
+  });
+
+  it('preserves stale optional references for drafts and local execution but rejects publication', async () => {
     const { dir, client, local, sync, remote, debugRequests } = await createSyncedServices();
     const snapshots: NonNullable<WorkflowTemplateBasicType['referenceSnapshots']> = [
       { reference: ['deleted', 'output'], sourceLabel: 'Deleted node' }
@@ -243,13 +262,16 @@ describe('WorkflowSyncService', () => {
     const onDisk = JSON.parse(await readFile(join(dir, 'workflow.json'), 'utf8'));
     expect(onDisk.referenceSnapshots).toEqual(snapshots);
 
-    for (const write of [sync.save, sync.publish]) {
-      await write({ client, dir });
-      const savedPrompt = remote.workflow.nodes
-        .find(({ nodeId }) => nodeId === 'chat')
-        ?.inputs.find(({ key }) => key === NodeInputKeyEnum.aiSystemPrompt);
-      expect(savedPrompt?.value).toEqual(snapshots[0].reference);
-      expect(remote.workflow.referenceSnapshots).toEqual(snapshots);
+    await sync.save({ client, dir });
+    const savedPrompt = remote.workflow.nodes
+      .find(({ nodeId }) => nodeId === 'chat')
+      ?.inputs.find(({ key }) => key === NodeInputKeyEnum.aiSystemPrompt);
+    expect(savedPrompt?.value).toEqual(snapshots[0].reference);
+    expect(remote.workflow.referenceSnapshots).toEqual(snapshots);
+    for (const dryRun of [true, false]) {
+      await expect(sync.publish({ client, dir, dryRun })).rejects.toThrow(
+        /Workflow validation failed/
+      );
     }
 
     await sync.debug({ client, dir, query: 'Hello' });

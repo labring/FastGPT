@@ -115,7 +115,7 @@ await runNodeCase('FG-APP-WORKFLOW-060', {
             })),
             edges: data.memoryEdges,
             usageId: data.usageId,
-            skipNodeQueue: data.skipNodeQueue
+            debugCheckpoint: data.debugCheckpoint
           };
         }
         assert.ok(verified, '真实条件节点必须消费更新后的普通值和密码明文');

@@ -1,6 +1,7 @@
 import z from 'zod';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { ObjectIdSchema } from '@fastgpt/global/common/type/mongo';
+import { assertWorkflowDocumentStructure } from '@fastgpt/global/common/workflow/connection';
 import { compactWorkflowReferenceSnapshots } from '@fastgpt/global/common/workflow/editor/runtime/documentRules';
 import { storeNodes2RuntimeNodes } from '@fastgpt/global/common/workflow/runtime';
 import { AppTypeList, type AppTypeEnum } from '@fastgpt/global/core/app/constants';
@@ -35,7 +36,10 @@ import { compileStoreWorkflow } from '@fastgpt/workflow-core/store/compile';
 import { decompileStoreWorkflow } from '@fastgpt/workflow-core/store/decompile';
 import { createTranslator } from '@fastgpt/workflow-core/template/i18n';
 import { createWorkflowTemplateBundleProvider } from '@fastgpt/workflow-core/template/provider';
-import { validateWorkflow } from '@fastgpt/workflow-core/validation';
+import {
+  validateWorkflow,
+  validateWorkflowForPublication
+} from '@fastgpt/workflow-core/validation';
 import type { FileIoAdapter } from '../../infra/fs/file-io';
 import type { FastGptHttpClient } from '../../infra/http/fastgpt-http-client';
 import type { WorkflowTemplateLoader } from '../../infra/workflow/template-loader';
@@ -800,13 +804,16 @@ export function createWorkflowSyncService(deps: WorkflowSyncServiceDeps): Workfl
       withWorkflowErrorMapping(async () => {
         const appId = await resolveAppId({ explicitAppId, dir });
         const document = await readWorkflowDocument({ fileIo, dir });
-        const diagnostics = validateWorkflow(document, { invalidReferencePolicy: 'asEmpty' });
-        if (diagnostics.some((item) => item.severity === 'error')) {
-          throw new WorkflowValidationError(diagnostics);
-        }
-
+        // 草稿只要求可重新打开。跳过已删除端点的连线，保留本地文件和未完成的配置。
+        const nodeIds = new Set(document.nodes.map((node) => node.nodeId));
+        const compiled = compileStoreWorkflow({
+          ...document,
+          executionEdges: document.executionEdges.filter(
+            ({ source, target }) => nodeIds.has(source.nodeId) && nodeIds.has(target.nodeId)
+          )
+        });
+        assertWorkflowDocumentStructure(compiled);
         const localChecksum = await getWorkflowChecksum(document);
-        const compiled = compileStoreWorkflow(document);
         const localContentChecksum = await getRemoteBaselineChecksum(
           decompileStoreWorkflow({
             workflow: WorkflowTemplateBasicTypeSchema.parse(compiled),
@@ -888,7 +895,7 @@ export function createWorkflowSyncService(deps: WorkflowSyncServiceDeps): Workfl
       withWorkflowErrorMapping(async () => {
         const appId = await resolveAppId({ explicitAppId, dir });
         const document = await readWorkflowDocument({ fileIo, dir });
-        const diagnostics = validateWorkflow(document, { invalidReferencePolicy: 'asEmpty' });
+        const diagnostics = validateWorkflowForPublication(document);
         if (diagnostics.some((item) => item.severity === 'error')) {
           throw new WorkflowValidationError(diagnostics);
         }

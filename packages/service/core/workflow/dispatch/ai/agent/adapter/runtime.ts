@@ -20,6 +20,7 @@ import { getDispatchModerationContext } from '../../../utils/runtime';
 import {
   createWorkflowToolSchedulerScope,
   getWorkflowContext,
+  consumeWorkflowBudgetStep,
   getWorkflowFileContext
 } from '../../../context';
 
@@ -165,6 +166,7 @@ export const createWorkflowAgentLoopRuntime = ({
       checkIsStopping: workflowContext.checkIsStopping,
       stopSignal: workflowContext.stopSignal,
       leafStopGraceMs: workflowContext.runtimeControl.leafStopGraceMs,
+      consumeStep: () => consumeWorkflowBudgetStep(workflowContext.runtimeControl),
       enterChildScheduler: workflowContext.childSchedulerTracker?.enter,
       runInToolSchedulerScope: createWorkflowToolSchedulerScope(workflowContext),
       toolRuntime: {

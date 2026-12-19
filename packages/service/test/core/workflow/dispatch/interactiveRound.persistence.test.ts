@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest';
+import type { WorkflowInteractiveResponseType } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import { graphNode, graphEdge, runGraph } from './testUtils/workflowGraph';
 import {
   FlowNodeTypeEnum,
@@ -158,4 +159,63 @@ it.each([false, true])(
   },
   // 三轮交互均执行真实 Mongo 读写，为冷启动和并发套件留出余量。
   40_000
+);
+
+it.each(['childrenInteractive', 'paymentPause'] as const)(
+  'consumes an incompatible 4.18 %s once without replaying the graph',
+  async (type) => {
+    const source = {
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: '67e0d5535c02d1d5cdede721',
+      chatId: `legacy-${type}`,
+      teamId: '654a4107c32f3bf5f998452f',
+      tmbId: '65ab7007462ada7dbb899948'
+    };
+    const state = { entryNodeIds: ['wait'], memoryEdges: [], nodeOutputs: [] };
+    const legacy: WorkflowInteractiveResponseType =
+      type === 'paymentPause'
+        ? { ...state, type, params: { description: 'chat:balance_not_enough_pause' } }
+        : {
+            ...state,
+            type,
+            params: {
+              childrenResponse: {
+                ...state,
+                type: 'userSelect',
+                params: { userSelectOptions: [{ key: 'ok', value: 'OK' }] }
+              }
+            }
+          };
+    await MongoChatItem.create({
+      ...source,
+      appId: source.sourceId,
+      obj: ChatRoleEnum.AI,
+      dataId: 'waiting',
+      value: [{ interactive: legacy }]
+    });
+    const read = async () =>
+      getLastInteractiveValue(
+        (await getChatItems({ ...source, offset: 0, limit: 20, field: 'obj value' })).histories
+      );
+    const interactive = await read();
+    expect(interactive?.type).toBe(type);
+    const { result, responses } = await runGraph({
+      nodes: [graphNode({ id: 'wait', type: FlowNodeTypeEnum.answerNode, isEntry: true })],
+      edges: [],
+      overrides: { lastInteractive: interactive }
+    });
+    expect(result.scheduleError?.message).toBe('common:api_error.workflow_checkpoint_plan');
+    expect(responses).toHaveLength(0);
+    await updateInteractiveChat({
+      ...source,
+      source: 'test',
+      interactive: interactive!,
+      nodes: [],
+      durationSeconds: 1,
+      userContent: { obj: ChatRoleEnum.Human, value: [{ text: { content: 'OK' } }] },
+      aiContent: { obj: ChatRoleEnum.AI, value: result.assistantResponses },
+      workflowRuntimeSummary: result.workflowRuntimeSummary
+    });
+    expect(await read()).toBeUndefined();
+  }
 );

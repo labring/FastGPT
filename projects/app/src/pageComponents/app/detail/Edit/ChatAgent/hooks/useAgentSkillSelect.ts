@@ -3,7 +3,7 @@ import { useDisclosure } from '@chakra-ui/react';
 import { useTranslation } from 'next-i18next';
 import type { SelectedAgentSkillItemType } from '@fastgpt/global/core/app/formEdit/type';
 import { useToast } from '@fastgpt/web/hooks/useToast';
-import { checkAgentSandboxIssues } from '@/web/core/workflow/check/resource';
+import { checkAgentSandboxIssues } from '@fastgpt/workflow-core/validation/resource';
 import { WorkflowCheckIssueCodeEnum } from '@fastgpt/global/core/workflow/diagnostic/constants';
 import { useUserStore } from '@/web/support/user/useUserStore';
 import { useConfirm } from '@fastgpt/web/hooks/useConfirm';

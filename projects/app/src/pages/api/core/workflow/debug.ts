@@ -1,3 +1,4 @@
+import { UserError } from '@fastgpt/global/common/error/utils';
 import { createWorkflowResourceContext } from '@fastgpt/service/core/workflow/dispatch/context/resource';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
@@ -30,7 +31,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse): Promise<Workf
   const {
     nodes = [],
     edges = [],
-    skipNodeQueue,
+    debugCheckpoint,
     variables = {},
     appId,
     query = [],
@@ -109,7 +110,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse): Promise<Workf
     responseChatItemId,
     runtimeNodes: nodes,
     runtimeEdges: edges,
-    defaultSkipNodeQueue: skipNodeQueue,
+    debugSchedule: debugCheckpoint?.schedule,
     lastInteractive: interactive,
     variables,
     query: workflowQuery,
@@ -124,6 +125,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse): Promise<Workf
     },
     resourceContext
   });
+  if (debugResponse?.scheduleError) throw new UserError(debugResponse.scheduleError);
   const nodeResponses = composeDebugNodeResponseMap({
     detailTree: getWorkflowFinalResponseData({
       flatNodeResponses,
@@ -134,6 +136,8 @@ async function handler(req: NextApiRequest, res: NextApiResponse): Promise<Workf
 
   return WorkflowDebugResponseSchema.parse({
     ...debugResponse!,
+    skipNodeQueue: [],
+    ...(debugResponse?.schedule ? { debugCheckpoint: { schedule: debugResponse.schedule } } : {}),
     nodeResponses,
     newVariables,
     usageId: newUsageId
