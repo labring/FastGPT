@@ -478,16 +478,6 @@ const assertExecutionEdgeRules = ({
   return compiled;
 };
 
-/** 单独检查已有边时读取当前文档，避免复用编辑前的拓扑。 */
-export const assertExecutionEdge = (document: WorkflowDocument, edge: WorkflowExecutionEdge) => {
-  const check = createExecutionEdgeValidator({
-    edges: document.executionEdges,
-    getNodeById: (nodeId) => document.nodes.find((node) => node.nodeId === nodeId),
-    checkDuplicate: false
-  });
-  check(edge);
-};
-
 /** 命令写入前复用相同判定，只把拒绝结果转换为领域异常。 */
 export const assertExecutionConnection = ({
   document,

@@ -1,3 +1,4 @@
+import { hydrateWorkflowEditor } from '@fastgpt/workflow-core/editor/runtime';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { JSDOM } from 'jsdom';
@@ -9,7 +10,6 @@ import { defaultApp } from '@/web/core/app/constants';
 import type { AppChatConfigType, AppDetailType } from '@fastgpt/global/core/app/type';
 import { AppPermission } from '@fastgpt/global/support/permission/app/controller';
 import { materializeWorkflow } from '@/web/core/workflow/editor/codec';
-import { hydrateWorkflowEditor } from '@fastgpt/global/common/workflow/editor/protocol';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import type { AppVersionSchemaType } from '@fastgpt/global/core/app/version/type';
 import {

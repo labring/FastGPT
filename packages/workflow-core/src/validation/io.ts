@@ -1,5 +1,5 @@
 import { WorkflowDiagnosticCodeEnum } from '@fastgpt/global/core/workflow/diagnostic/constants';
-import { getWorkflowSandboxIssue } from '@fastgpt/global/common/workflow/resourceRules';
+import { getWorkflowSandboxIssue } from './resourceRules';
 import { getDuplicateWorkflowPortKeys } from '@fastgpt/global/common/workflow/connection';
 import { NodeInputKeyEnum, WorkflowIOValueTypeEnum } from '@fastgpt/global/core/workflow/constants';
 import {
@@ -89,7 +89,9 @@ export const validateNodeIO = ({
 
   /** 单引用的空占位符也算未填写；数组引用只在整个列表为空时触发必填错误。 */
   const isReferenceValueMissing = (value: unknown, isArrayType: boolean) => {
-    if (!Array.isArray(value) || value.length === 0) return true;
+    // 已填的非法格式交由引用检查报告，避免被必填错误掩盖。
+    if (!Array.isArray(value)) return !hasConfiguredValue(value);
+    if (value.length === 0) return true;
     if (isArrayType) return false;
     if (value.length === 2 && !Array.isArray(value[0])) {
       return typeof value[0] !== 'string' || !value[0] || !value[1];
@@ -250,7 +252,10 @@ export const validateNodeIO = ({
       ![NodeInputKeyEnum.code, NodeInputKeyEnum.codeType, NodeInputKeyEnum.addInputParam].includes(
         input.key as NodeInputKeyEnum
       ) &&
-      (!input.key || !input.label || isReferenceValueMissing(input.value, false))
+      (!input.key ||
+        !input.label ||
+        !Array.isArray(input.value) ||
+        isReferenceValueMissing(input.value, false))
     ) {
       diagnostics.push({
         code: WorkflowDiagnosticCodeEnum.codeInputIncomplete,

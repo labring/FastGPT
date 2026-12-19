@@ -10,7 +10,7 @@ import {
   FlowNodeInputTypeEnum,
   FlowNodeOutputTypeEnum
 } from '@fastgpt/global/core/workflow/node/constant';
-import { createWorkflowCheckDocument } from '@/global/core/workflow/document';
+import { createWorkflowCheckDocument } from '@fastgpt/workflow-core/validation/document';
 import { NodeOutputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 
 describe('createWorkflowCheckDocument', () => {

@@ -74,7 +74,7 @@ export const checkWorkflowModels = ({
     // 非空引用由引用校验负责。空引用不能回退到旧模型名。
     const value = isReference ? undefined : getModelReferenceValue({ modelId, model });
     if (isWorkflowModelExpression(value)) return;
-    const usesDefault = isEmptyModelValue(value);
+    const usesDefault = isEmptyModelValue(value) || (Array.isArray(value) && value.length === 0);
     if (usesDefault && !defaultWhenEmpty) {
       diagnostics.push({
         code: WorkflowDiagnosticCodeEnum.modelRequired,

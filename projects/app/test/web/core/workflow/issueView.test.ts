@@ -1,3 +1,4 @@
+import { createWorkflowEditor } from '@fastgpt/workflow-core/editor/runtime';
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -5,7 +6,6 @@ import { createInstance, type TFunction } from 'i18next';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { WorkflowIssueCode } from '@fastgpt/global/core/workflow/editor/issueCode';
-import { createWorkflowEditor } from '@fastgpt/global/common/workflow/editor/runtime/runtime';
 import {
   FlowNodeInputTypeEnum,
   FlowNodeTypeEnum

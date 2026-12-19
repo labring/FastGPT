@@ -6,22 +6,27 @@ import {
 import type { WorkflowModelCheckData } from '@fastgpt/global/core/workflow/model/type';
 import type { FlowNodeItemType, WorkflowCheckIssue } from '@fastgpt/global/core/workflow/type/node';
 import type { AppChatConfigType } from '@fastgpt/global/core/app/type';
-import { moduleTemplatesFlat } from '@fastgpt/global/core/workflow/template/constants';
-import { validateWorkflowForPublication } from '@fastgpt/workflow-core/validation';
 import { checkWorkflowModels } from '@fastgpt/workflow-core/validation/model';
 import type { WorkflowDiagnostic } from '@fastgpt/workflow-core/domain/diagnostic';
 import type { Edge, Node } from '@xyflow/react';
 import type { TFunction } from 'next-i18next';
-import { createWorkflowCheckDocument } from '@/global/core/workflow/document';
+import { moduleTemplatesFlat } from '@fastgpt/global/core/workflow/template/constants';
+import {
+  createWorkflowCheckDocument,
+  validateWorkflowSnapshot
+} from '@fastgpt/workflow-core/validation/document';
 import { formatWorkflowDiagnostic } from './diagnostic';
-import { checkWorkflowNodeResourceRules, type WorkflowSandboxCheckData } from './resource';
+import {
+  checkWorkflowNodeResourceRules,
+  type WorkflowSandboxCheckData
+} from '@fastgpt/workflow-core/validation/resource';
 import { formatWorkflowRuleIssue } from './message';
 
 type WorkflowCheckNodeIssueMap = Record<string, WorkflowCheckIssue[]>;
 
 type WorkflowCheckInput = {
   nodes: Node<FlowNodeItemType, string | undefined>[];
-  edges: Edge[] | Parameters<typeof createWorkflowCheckDocument>[0]['edges'];
+  edges: Edge[] | Parameters<typeof validateWorkflowSnapshot>[0]['edges'];
   modelData?: WorkflowModelCheckData;
   sandbox?: WorkflowSandboxCheckData;
   resourceNodes?: Pick<FlowNodeItemType, 'nodeId' | 'inputs'>[];
@@ -50,16 +55,11 @@ const checkWorkflow = ({
   appType,
   chatConfig
 }: WorkflowCheckInput) => {
-  const projected = createWorkflowCheckDocument({ nodes, edges, chatConfig, appType });
-  const { document } = projected;
-  const diagnostics = [
-    ...projected.diagnostics,
-    // 画布调试复用该入口，正式发布由 Session 对最终序列化结果检查调试工具。
-    ...validateWorkflowForPublication(document, {
-      modelCheck: { modelData, templates: moduleTemplatesFlat },
-      allowDebugTools: true
-    })
-  ];
+  // 画布调试也走该入口。正式发布时 Session 还会检查最终序列化的调试工具。
+  const { document, diagnostics } = validateWorkflowSnapshot(
+    { nodes, edges, chatConfig, appType },
+    { modelData, allowDebugTools: true }
+  );
   const nodeMap = new Map(nodes.map(({ data }) => [data.nodeId, data]));
   const resourceInputs = new Map(resourceNodes?.map((node) => [node.nodeId, node.inputs]));
   const issueEntries = new Map<string, { issue: WorkflowCheckIssue; order: number }[]>();

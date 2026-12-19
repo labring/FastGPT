@@ -1,3 +1,4 @@
+import { createWorkflowEditor } from '@fastgpt/workflow-core/editor/runtime';
 import { checkWorkflowBeforeRunOrPublish } from '@/web/core/workflow/check/check';
 import { WorkflowDiagnosticCodeEnum } from '@fastgpt/global/core/workflow/diagnostic/constants';
 import handler from '@/pages/api/core/app/version/publish';
@@ -28,7 +29,6 @@ import {
   FlowNodeOutputTypeEnum,
   FlowNodeTypeEnum
 } from '@fastgpt/global/core/workflow/node/constant';
-import { createWorkflowEditor } from '@fastgpt/global/common/workflow/editor/runtime/runtime';
 import { migrateWorkflowToCurrent } from '@fastgpt/global/common/workflow/migration';
 import { storeNodes2RuntimeNodes } from '@fastgpt/global/common/workflow/runtime';
 import {

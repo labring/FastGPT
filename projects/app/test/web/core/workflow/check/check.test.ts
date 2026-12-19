@@ -5,7 +5,7 @@ import {
 import { describe, it, expect, vi } from 'vitest';
 import * as workflowValidation from '@fastgpt/workflow-core/validation';
 import * as workflowModelValidation from '@fastgpt/workflow-core/validation/model';
-import { createWorkflowCheckDocument } from '@/global/core/workflow/document';
+import { createWorkflowCheckDocument } from '@fastgpt/workflow-core/validation/document';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import commonZh from '@fastgpt/web/i18n/zh-CN/common.json';
 import type { TFunction } from 'next-i18next';
@@ -2607,7 +2607,7 @@ describe('Core validation and Web extension contract', () => {
     });
   });
 
-  it('keeps resource status exclusively in Web and reports a plugin error once', () => {
+  it('keeps resource status separate from static diagnostics and reports a plugin error once', () => {
     const graph = makeGraph();
     graph.nodes[1].data.pluginData = { error: WorkflowCheckIssueCodeEnum.resourceNoPermission };
     const result = checkWorkflowBeforeRunOrPublish({ ...graph, t });

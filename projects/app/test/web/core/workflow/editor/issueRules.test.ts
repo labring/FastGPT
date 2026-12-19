@@ -3,6 +3,8 @@
  *
  * 集中验证有特殊规则的默认模板、诊断的最小场景和一份完整工作流。
  */
+import { checkWorkflowBeforeRunOrPublish } from '@/web/core/workflow/check/check';
+import { createWorkflowEditor } from '@fastgpt/workflow-core/editor/runtime';
 import { describe, expect, it } from 'vitest';
 import type { Edge, Node } from '@xyflow/react';
 import type {
@@ -25,7 +27,6 @@ import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { getHandleId } from '@fastgpt/global/common/workflow/reference';
 import { getExecutionBranchKeys } from '@fastgpt/workflow-core/edge/validation';
 import { moduleTemplatesFlat } from '@fastgpt/global/core/workflow/template/constants';
-import { createWorkflowEditor } from '@fastgpt/global/common/workflow/editor/runtime/runtime';
 import { migrateStoreWorkflow } from '@fastgpt/global/common/workflow/editor/protocol';
 import type { WorkflowEnvironment } from '@fastgpt/global/core/workflow/editor/types';
 import { nodeTemplate2FlowNode } from '@/web/core/workflow/utils';
@@ -266,7 +267,6 @@ const EXPECTED_ISSUES: Record<string, { nodes: string[]; config?: string[] }> = 
     nodes: [
       'classify|classify_question_empty|agents',
       'classify|model_required|modelId',
-      'classify|required_input_empty|modelId',
       'classify|required_input_empty|userChatInput'
     ]
   },
@@ -274,7 +274,6 @@ const EXPECTED_ISSUES: Record<string, { nodes: string[]; config?: string[] }> = 
     nodes: [
       'classify|classify_question_value_empty|agents',
       'classify|model_required|modelId',
-      'classify|required_input_empty|modelId',
       'classify|required_input_empty|userChatInput'
     ]
   },
@@ -284,8 +283,7 @@ const EXPECTED_ISSUES: Record<string, { nodes: string[]; config?: string[] }> = 
     nodes: [
       'extract|context_extract_empty|extractKeys',
       'extract|model_required|modelId',
-      'extract|required_input_empty|content',
-      'extract|required_input_empty|modelId'
+      'extract|required_input_empty|content'
     ]
   },
   'code:tool_call_empty': {
@@ -1238,6 +1236,32 @@ describe('workflow issue rules', () => {
     setValue({ canonical, nodeId: 'agent', key: NodeInputKeyEnum.useAgentSandbox, value: false });
     const result = runRuntime(canonical);
     expect(result.nodes).toContain('agent|sandbox_skill_unavailable|skills');
+  });
+  it('distinguishes a malformed dataset query reference from an empty query in both views', () => {
+    const graph = connectedNode(DatasetSearchModule, 'search');
+    const canonical = migrateStoreWorkflow({ ...uiWorkflow2StoreWorkflow(graph), chatConfig: {} });
+    const key = NodeInputKeyEnum.datasetSearchInput;
+    const query = inputOf({ canonical, nodeId: 'search', key });
+    query.selectedType = FlowNodeInputTypeEnum.reference;
+    query.required = true;
+    for (const [value, code] of [
+      ['old text', 'invalid_reference'],
+      ['', 'required_input_empty']
+    ] as const) {
+      query.value = value;
+      const nodes = canonical.nodes.map((data) => ({
+        id: data.nodeId,
+        position: { x: 0, y: 0 },
+        data: { ...data, id: data.nodeId }
+      }));
+      const { issueMap } = checkWorkflowBeforeRunOrPublish({ nodes, edges: canonical.edges });
+      expect(
+        issueMap.search.filter((issue) => issue.inputKey === key).map((issue) => issue.code)
+      ).toEqual([code]);
+      expect([...runRuntime(canonical).nodes].filter((issue) => issue.endsWith('|' + key))).toEqual(
+        ['search|' + code + '|' + key]
+      );
+    }
   });
   it('checks an inactive sequential tool and an empty model reference', () => {
     const store = uiWorkflow2StoreWorkflow({

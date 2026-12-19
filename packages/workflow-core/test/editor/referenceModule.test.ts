@@ -1,3 +1,4 @@
+import { createWorkflowEditor } from '../../src/editor/runtime';
 import { describe, expect, it, vi } from 'vitest';
 import {
   FlowNodeInputTypeEnum,
@@ -9,7 +10,6 @@ import {
   NodeOutputKeyEnum,
   WorkflowIOValueTypeEnum
 } from '@fastgpt/global/core/workflow/constants';
-import { createWorkflowEditor } from '@fastgpt/global/common/workflow/editor/runtime/runtime';
 import { SystemToolSecretInputTypeEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
 import { isWorkflowErrorBranchReachable } from '@fastgpt/global/common/workflow/reference';
 import * as workflowReference from '@fastgpt/global/common/workflow/reference';
@@ -410,7 +410,9 @@ describe('workflow reference reachability', () => {
       'invalid_reference_type'
     );
 
-    const interpolation = editor.getNode('interpolation')!;
+    const interpolation = editor
+      .getWorkflowData()
+      .nodes.find((node) => node.nodeId === 'interpolation')!;
     editor.dispatch({
       type: 'updateNode',
       nodeId: 'interpolation',
@@ -497,7 +499,7 @@ describe('workflow reference reachability', () => {
     const repeatedReferences = editor
       .getField({ nodeId: 'update', fieldKey: NodeInputKeyEnum.updateList })
       ?.references.filter(
-        (reference) => reference.reference[0] === 'source' && reference.reference[1] === 'count'
+        (reference) => reference.reference?.[0] === 'source' && reference.reference[1] === 'count'
       );
     expect(repeatedReferences?.map(({ code }) => code)).toContain('invalid_reference_type');
     expect(repeatedReferences?.map(({ code }) => code)).toContain('valid');

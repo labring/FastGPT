@@ -12,19 +12,23 @@ FastGPT 工作流系统是一个基于 Node.js/TypeScript 的可视化工作流�
 
 ```mermaid
 flowchart TD
-  Web[画布与编辑会话] --> App[应用内共享的模板补全与文档投影]
+  Web[画布与编辑会话] --> App[应用共享模板补全]
   API[新建与发布 API] --> App
-  Web --> Core[workflow-core 发布静态检查]
+  Web --> Editor[workflow-core 编辑器增量诊断]
+  Editor --> Rules[workflow-core 节点与资源规则]
+  Web --> Core[workflow-core 发布检查]
+  Core --> Rules
   App --> Core
   AI[Pro AI 候选交付] --> Core
   CLI[CLI 发布与预检] --> Core
-  Core --> Global[global 引用规则、出口和强连通分量]
+  Rules --> Global[global 文档操作、引用、出口和强连通分量]
+  Core --> Global
   Queue[服务端运行队列] --> Plan[运行计划]
   Plan --> Global
 ```
 
-- [应用层](../../../../projects/app/src/global/core/workflow/)将存储快照或画布数据投影为检查文档。发布接口重新校验请求，资源授权、版本写入及线上指针切换由服务端负责。
-- [工作流核心](../../../../packages/workflow-core/src/validation/index.ts)提供文档校验和最终交付检查。AI 中间稿、草稿保存、正式发布和存量执行的边界见[保存、发布与存量执行](./runtime.md#保存发布与存量执行)。
+- [应用层](../../../../projects/app/src/global/core/workflow/)负责模板补全，向核心模块传入模型目录、资源状态等环境事实。发布接口重新校验请求，资源授权、版本写入及线上指针切换由服务端负责。
+- [工作流核心](../../../../packages/workflow-core/src/validation/index.ts)负责[快照投影](../../../../packages/workflow-core/src/validation/document.ts)、文档校验和最终交付检查。[编辑器](../../../../packages/workflow-core/src/editor/runtime.ts)在这里装配，复用节点、模型和资源规则。`global` 不依赖 `workflow-core`。AI 中间稿、草稿保存、正式发布和存量执行的边界见[保存、发布与存量执行](./runtime.md#保存发布与存量执行)。
 - [共享出口规则](../../../../packages/global/common/workflow/routes.ts)只依赖节点和连线声明。[发布检查](../../../../packages/workflow-core/src/validation/cycles.ts)扫描全部分支，[运行计划](../../../../packages/service/core/workflow/dispatch/schedule/plan.ts)按本次入口和实际激活信号处理。
 
 ### 2. 执行引擎核心 (dispatch/index.ts)

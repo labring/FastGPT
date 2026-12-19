@@ -1,19 +1,19 @@
-import { getAgentToolRuntimeStatus } from '../../core/app/formEdit/utils';
-import { isToolNotExistError } from '../../core/app/utils';
-import { AppErrEnum } from '../error/code/app';
-import { PluginErrEnum } from '../error/code/plugin';
-import { ERROR_RESPONSE } from '../error/errorCode';
-import { NodeInputKeyEnum } from '../../core/workflow/constants';
+import { getAgentToolRuntimeStatus } from '@fastgpt/global/core/app/formEdit/utils';
+import { isToolNotExistError } from '@fastgpt/global/core/app/utils';
+import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
+import { PluginErrEnum } from '@fastgpt/global/common/error/code/plugin';
+import { ERROR_RESPONSE } from '@fastgpt/global/common/error/errorCode';
+import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import {
   HttpToolSetNodeConfigSchema,
   McpToolSetNodeConfigSchema
-} from '../../core/workflow/type/node';
-import type { SelectedToolItemType } from '../../core/app/formEdit/type';
+} from '@fastgpt/global/core/workflow/type/node';
+import type { SelectedToolItemType } from '@fastgpt/global/core/app/formEdit/type';
 
 /** 共享检查的事实分类；调用方负责映射到各自已有的 Issue 与表单文案契约。 */
-export type WorkflowSandboxIssue = 'skills_unavailable' | 'not_configured' | 'plan_not_supported';
-export type WorkflowResourceIssue = 'no_permission' | 'missing';
-export type WorkflowPluginDataIssue = 'no_permission' | 'missing' | 'load_failed';
+type WorkflowSandboxIssue = 'skills_unavailable' | 'not_configured' | 'plan_not_supported';
+type WorkflowResourceIssue = 'no_permission' | 'missing';
+type WorkflowPluginDataIssue = 'no_permission' | 'missing' | 'load_failed';
 
 /** 将插件错误状态和翻译后的消息统一分类；调用方负责映射到各自的公开错误码。 */
 export const getWorkflowPluginDataIssue = (error: string): WorkflowPluginDataIssue => {

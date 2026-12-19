@@ -11,7 +11,7 @@ import { type PluginStatusType, PluginStatusEnum } from '@fastgpt/global/core/pl
 import appErrList from '@fastgpt/global/common/error/code/app';
 import pluginErrList from '@fastgpt/global/common/error/code/plugin';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
-import { resolvePluginDataErrorIssueCode } from './error';
+import { resolvePluginDataErrorIssueCode } from '@fastgpt/workflow-core/validation/resource';
 import type { WorkflowRuleIssue } from '@/web/core/workflow/type';
 
 type WorkflowCheckMessageParams = { inputName?: string; model?: string; nodeName?: string };

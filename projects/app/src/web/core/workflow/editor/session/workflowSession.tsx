@@ -7,6 +7,7 @@
  * overlay/patchViewData 是正式的 renderer view 通道：debug 结果、搜索高亮与教程元信息
  * 按节点合并进画布投影，不进 Runtime Document，也不参与 undo/redo。
  */
+import { hydrateWorkflowEditor } from '@fastgpt/workflow-core/editor/runtime';
 import React, {
   useCallback,
   useEffect,
@@ -31,10 +32,7 @@ import type { AppChatConfigType } from '@fastgpt/global/core/app/type';
 import type { AppVersionSchemaType } from '@fastgpt/global/core/app/version/type';
 import { LoopRunBreakNode } from '@fastgpt/global/core/workflow/template/system/loopRun/loopRunBreak';
 import { hasDebugToolInNodes } from '@fastgpt/global/core/app/utils';
-import {
-  hydrateWorkflowEditor,
-  type StoreWorkflow
-} from '@fastgpt/global/common/workflow/editor/protocol';
+import { type StoreWorkflow } from '@fastgpt/global/common/workflow/editor/protocol';
 import type {
   WorkflowEnvironment,
   WorkflowEnvironmentModel,

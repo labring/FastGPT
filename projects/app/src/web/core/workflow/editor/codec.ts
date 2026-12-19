@@ -1,10 +1,10 @@
+import { hydrateWorkflowEditor } from '@fastgpt/workflow-core/editor/runtime';
 import { materializeCanonicalWorkflow } from '@/global/core/workflow/materialize';
 import { checkExecutionConnection } from '@fastgpt/workflow-core/edge/validation';
 import type { AppChatConfigType } from '@fastgpt/global/core/app/type';
 import { NodeInputKeyEnum, NodeOutputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import type { TFunction } from 'i18next';
 import {
-  hydrateWorkflowEditor,
   migrateStoreWorkflow,
   serializeWorkflowEditor,
   type StoreWorkflow

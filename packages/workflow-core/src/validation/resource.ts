@@ -5,15 +5,34 @@ import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import { isToolInputValueConfigured } from '@fastgpt/global/core/app/formEdit/utils';
 import { isTeamPluginSource } from '@fastgpt/global/core/app/tool/utils';
 import {
+  getWorkflowPluginDataIssue,
   getAbnormalWorkflowAgentTools,
   getAgentDatasetResourceSource,
   getWorkflowResourceIssues,
   getWorkflowSandboxIssue
-} from '@fastgpt/global/common/workflow/resourceRules';
-import { type FlowNodeItemType } from '@fastgpt/global/core/workflow/type/node';
-import type { WorkflowRuleIssue } from '../type';
+} from './resourceRules';
+import type {
+  FlowNodeItemType,
+  StoreNodeItemType,
+  WorkflowCheckIssue
+} from '@fastgpt/global/core/workflow/type/node';
 import { type SelectedToolItemType } from '@fastgpt/global/core/app/formEdit/type';
-import { resolvePluginDataErrorIssueCode } from './error';
+type WorkflowRuleIssue = Pick<WorkflowCheckIssue, 'code' | 'inputKey' | 'params'> & {
+  messageCode?: WorkflowCheckIssueCodeEnum;
+};
+
+/** pluginData.error 可能是 statusText 或 getErrText 翻译后的 message，需两种都识别。 */
+export const resolvePluginDataErrorIssueCode = (
+  error: string
+):
+  | WorkflowCheckIssueCodeEnum.resourceNoPermission
+  | WorkflowCheckIssueCodeEnum.toolMissing
+  | WorkflowCheckIssueCodeEnum.toolLoadFailed => {
+  const issue = getWorkflowPluginDataIssue(error);
+  if (issue === 'no_permission') return WorkflowCheckIssueCodeEnum.resourceNoPermission;
+  if (issue === 'missing') return WorkflowCheckIssueCodeEnum.toolMissing;
+  return WorkflowCheckIssueCodeEnum.toolLoadFailed;
+};
 
 export type WorkflowSandboxCheckData = {
   showSandbox?: boolean;
@@ -97,18 +116,16 @@ export const checkAgentResourceIssues = ({
       messageCode: WorkflowCheckIssueCodeEnum.agentSkillAbnormal
     }
   ]) {
-    for (const item of items) {
-      for (const issue of getWorkflowResourceIssues([item])) {
-        issues.push({
-          code:
-            issue === 'no_permission'
-              ? WorkflowCheckIssueCodeEnum.resourceNoPermission
-              : WorkflowCheckIssueCodeEnum.resourceMissing,
-          inputKey,
-          params: { resourceKind },
-          messageCode
-        });
-      }
+    for (const issue of getWorkflowResourceIssues(items)) {
+      issues.push({
+        code:
+          issue === 'no_permission'
+            ? WorkflowCheckIssueCodeEnum.resourceNoPermission
+            : WorkflowCheckIssueCodeEnum.resourceMissing,
+        inputKey,
+        params: { resourceKind },
+        messageCode
+      });
     }
   }
   return issues;
@@ -120,7 +137,7 @@ export const checkWorkflowNodeResourceRules = ({
   sandbox,
   checkAgentResources = true
 }: {
-  data: FlowNodeItemType;
+  data: StoreNodeItemType & Pick<FlowNodeItemType, 'status'>;
   sandbox?: WorkflowSandboxCheckData;
   checkAgentResources?: boolean;
 }): WorkflowRuleIssue[] => {
@@ -174,9 +191,7 @@ export const checkWorkflowNodeResourceRules = ({
     const tools = inputs.get(NodeInputKeyEnum.selectedTools)?.value;
     issues.push(
       ...checkAgentResourceIssues({
-        selectedTools: Array.isArray(tools)
-          ? tools.filter((tool) => tool && typeof tool === 'object')
-          : [],
+        selectedTools: Array.isArray(tools) ? tools : [],
         skills: Array.isArray(skills) ? skills : [],
         datasets: Array.isArray(datasetSource.value) ? datasetSource.value : [],
         datasetInputKey: datasetSource.inputKey
@@ -192,13 +207,15 @@ export const checkWorkflowNodeResourceRules = ({
   if (
     checkAgentResources &&
     sandbox &&
+    // 未开启沙盒却选择技能由静态输入规则报告，这里只检查已开启的环境能力。
+    inputs.get(NodeInputKeyEnum.useAgentSandbox)?.value &&
     (isAgentNode || data.flowNodeType === FlowNodeTypeEnum.toolCall)
   ) {
     const skills = inputs.get(NodeInputKeyEnum.skills)?.value;
     issues.push(
       ...checkAgentSandboxIssues({
         ...sandbox,
-        useAgentSandbox: Boolean(inputs.get(NodeInputKeyEnum.useAgentSandbox)?.value),
+        useAgentSandbox: true,
         hasSkills: isAgentNode && Array.isArray(skills) && skills.length > 0
       })
     );

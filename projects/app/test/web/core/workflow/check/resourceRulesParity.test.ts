@@ -9,9 +9,9 @@ import type { FlowNodeItemType } from '@fastgpt/global/core/workflow/type/node';
 import {
   checkAgentResourceIssues,
   checkAgentSandboxIssues,
-  checkWorkflowNodeResourceRules
-} from '../../../../../src/web/core/workflow/check/resource';
-import { resolvePluginDataErrorIssueCode } from '../../../../../src/web/core/workflow/check/error';
+  checkWorkflowNodeResourceRules,
+  resolvePluginDataErrorIssueCode
+} from '@fastgpt/workflow-core/validation/resource';
 
 describe('shared workflow resource rules', () => {
   it('keeps sandbox defaults and disabled states on the existing form issue contract', () => {
