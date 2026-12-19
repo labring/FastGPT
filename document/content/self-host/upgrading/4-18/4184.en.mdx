@@ -1,6 +1,6 @@
 ---
 title: V4.18.4
-description: FastGPT V4.18.4 release notes adding value clearing in the Variable Update node, improving chat publish source backfill throughput, and fixing Dataset indexing migration timeouts, concurrent legacy loop isolation, legacy V2 Workflow migration, and Agent version prompt overwrites.
+description: FastGPT V4.18.4 release notes adding value clearing in the Variable Update node, improving Workflow scheduling, publishing checks, and chat publish source backfill throughput, and fixing Dataset indexing migration timeouts, concurrent legacy loop isolation, legacy V2 Workflow migration, and Agent version prompt overwrites.
 upgradeTags:
   - In dev
 ---
@@ -10,8 +10,11 @@ upgradeTags:
 ### Compatibility
 
 - **Numeric Clear in the Variable Update node**: Upgrade all Workflow execution instances before publishing Workflows that use the numeric Clear operator (`numberOperator: "clear"`). Before rolling back to an older executor, restore compatible Workflow versions first.
+- **Workflows paused before the upgrade must be run again.** Users who respond to an old prompt will see a message asking them to start a new run. The system won't restart it automatically. After the upgrade, renaming a node preserves the checkpoint. Republishing after changing connections or choices may require a new run, even if a new choice has no outgoing connection.
 
 ## Upgrade guide
+
+Before upgrading or rolling back, let users finish any sessions waiting for a selection or form submission. During a rolling upgrade, route each session to the same service version that paused it. If you use Pro, upgrade or roll back the matching Pro version at the same time. The scheduler update requires no migration of existing Workflow data.
 
 ### Image updates
 
@@ -22,6 +25,8 @@ upgradeTags:
 ## ⚙️ Improvements
 
 1. **[System & operations]** Improved throughput for the chat and log publish source backfill migration (`20261104_backfill_chat_publish_source`) and deduplicated unchanged failed-record snapshot writes in the migration runner: switched to single-pass range reads, async prefetch pipelining, a bounded outlink cache, and sharded concurrent writes while keeping seamless checkpoint resumption from V4.18.3.
+2. **[Workflows & Agents]** When parallel branches join, the Workflow waits for every upstream branch to finish or be skipped. Notifications inside a loop can run on each iteration. A node that joins branches outside the loop reads only the final iteration's output. To keep earlier results, collect them in a variable inside the loop.
+3. **[Workflows & Agents]** The editor and the publishing API now apply the same Workflow checks. You can save an incomplete draft. Before publishing again, fix automatic loops with no exit, unreachable upstream dependencies, and any inputs that point to missing variables, including optional inputs. Menus can still return to a previous step when each iteration waits for a user selection.
 
 ## 🐛 Bug fixes
 
