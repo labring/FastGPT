@@ -581,26 +581,53 @@ describe('LLMRequestRecordRepository live contract (MongoDB + OceanBase shared m
       it('filters expired records inline via DB server clock while preserving legacy missing-expiredTime rows and corrupted error semantics', async () => {
         const teamId = createEntityId();
         const serverNow = await fetchDbServerNow();
+        const expiredRowId = createEntityId();
+        const expiredRowTime = new Date(serverNow.getTime() - 1_500);
+        const corruptedRowId = createEntityId();
+        const fetchRawRequestRows = async (
+          requestId: string
+        ): Promise<Array<{ _id: string; expiredTime: unknown }>> => {
+          if (backend.dialect === 'mongo') {
+            const model = getDbRuntime().bindMongoModel<
+              LLMRequestRecordMongoDoc,
+              Model<LLMRequestRecordMongoDoc>
+            >(llmRequestRecordMongoCollection);
+            const docs = await model.collection
+              .find({
+                teamId: new Types.ObjectId(teamId),
+                requestId
+              })
+              .toArray();
+            return docs.map((doc) => ({ _id: String(doc._id), expiredTime: doc.expiredTime }));
+          }
+          const rows = await getObLogDb()
+            .selectFrom(LLMRequestRecordTableName)
+            .select(['_id', 'expired_time'])
+            .where('team_id', '=', teamId)
+            .where('request_id', '=', requestId)
+            .execute();
+          return rows.map((row) => ({ _id: row._id, expiredTime: row.expired_time }));
+        };
 
         await ctx.insertRawRow({
           table: LLMRequestRecordCollectionName,
           row:
             backend.dialect === 'mongo'
               ? {
-                  _id: new Types.ObjectId(),
+                  _id: new Types.ObjectId(expiredRowId),
                   teamId: new Types.ObjectId(teamId),
                   requestId: 'req_expired',
                   body: { prompt: 'expired' },
                   response: { answerText: 'expired' },
-                  expiredTime: new Date(serverNow.getTime() - 1_500)
+                  expiredTime: expiredRowTime
                 }
               : {
-                  _id: createEntityId(),
+                  _id: expiredRowId,
                   team_id: teamId,
                   request_id: 'req_expired',
                   body: JSON.stringify({ prompt: 'expired' }),
                   response: JSON.stringify({ answerText: 'expired' }),
-                  expired_time: new Date(serverNow.getTime() - 1_500)
+                  expired_time: expiredRowTime
                 }
         });
         await ctx.insertRawRow({
@@ -650,7 +677,7 @@ describe('LLMRequestRecordRepository live contract (MongoDB + OceanBase shared m
           await ctx.insertRawRow({
             table: LLMRequestRecordCollectionName,
             row: {
-              _id: new Types.ObjectId(),
+              _id: new Types.ObjectId(corruptedRowId),
               teamId: new Types.ObjectId(teamId),
               requestId: 'req_corrupted_expiry',
               body: { prompt: 'bad' },
@@ -662,7 +689,7 @@ describe('LLMRequestRecordRepository live contract (MongoDB + OceanBase shared m
           await ctx.insertRawRow({
             table: LLMRequestRecordCollectionName,
             row: {
-              _id: createEntityId(),
+              _id: corruptedRowId,
               team_id: teamId,
               request_id: 'req_corrupted_expiry',
               body: JSON.stringify({ prompt: 'bad' }),
@@ -724,7 +751,126 @@ describe('LLMRequestRecordRepository live contract (MongoDB + OceanBase shared m
           (await repo.findByTeamAndRequestId({ teamId, requestId: 'req_legacy_no_expiry' }))?.body
         ).toEqual({ prompt: 'legacy' });
 
-        // OceanBase 本批无后台 TTL 物理清理，验证已过期同键重建（含活跃事务回滚不丢旧状态）与约束归因
+        // 损坏日期或非法载荷行在 create 冲突时同样不得被删除或覆盖
+        await expect(
+          repo.create({
+            data: {
+              teamId,
+              requestId: 'req_corrupted_expiry',
+              body: { prompt: 'overwrite-corrupted' },
+              response: { answerText: 'no' },
+              expiredTime: newExpiry
+            }
+          })
+        ).rejects.toBeInstanceOf(DbUniqueConflictError);
+        expect((await fetchRawRequestRows('req_corrupted_expiry')).map((row) => row._id)).toEqual([
+          corruptedRowId
+        ]);
+
+        // Mongo 额外校验字符串/数组包装的历史脏 expiredTime 在事务内外均不被误删
+        if (backend.dialect === 'mongo') {
+          const corruptedArrayRowId = createEntityId();
+          const corruptedArrayValue = [new Date(serverNow.getTime() - 1_500)];
+          await ctx.insertRawRow({
+            table: LLMRequestRecordCollectionName,
+            row: {
+              _id: new Types.ObjectId(corruptedArrayRowId),
+              teamId: new Types.ObjectId(teamId),
+              requestId: 'req_corrupted_array_expiry',
+              body: { prompt: 'bad-array' },
+              response: { answerText: 'bad-array' },
+              expiredTime: corruptedArrayValue
+            }
+          });
+          await expect(
+            repo.create({
+              data: {
+                teamId,
+                requestId: 'req_corrupted_array_expiry',
+                body: { prompt: 'overwrite-array' },
+                response: { answerText: 'no' },
+                expiredTime: newExpiry
+              }
+            })
+          ).rejects.toBeInstanceOf(DbUniqueConflictError);
+          await expect(
+            runInTransaction(
+              async (logTx) => {
+                await repo.create({
+                  data: {
+                    teamId,
+                    requestId: 'req_corrupted_array_expiry',
+                    body: { prompt: 'overwrite-array-tx' },
+                    response: { answerText: 'no' },
+                    expiredTime: newExpiry
+                  },
+                  tx: logTx
+                });
+              },
+              { repos: [LLMRequestRecordRepoToken], datasource: 'log' }
+            )
+          ).rejects.toBeInstanceOf(DbUniqueConflictError);
+          expect(await fetchRawRequestRows('req_corrupted_array_expiry')).toEqual([
+            { _id: corruptedArrayRowId, expiredTime: corruptedArrayValue }
+          ]);
+        }
+
+        // 双引擎验证已过期同键重建（含活跃事务回滚不丢旧过期行）及读回新载荷
+        await expect(
+          runInTransaction(
+            async (logTx) => {
+              await repo.create({
+                data: {
+                  teamId,
+                  requestId: 'req_expired',
+                  body: { prompt: 'recreated-rollback' },
+                  response: { answerText: 'rollback' },
+                  expiredTime: newExpiry
+                },
+                tx: logTx
+              });
+              expect(
+                (
+                  await repo.findByTeamAndRequestId({
+                    teamId,
+                    requestId: 'req_expired',
+                    tx: logTx
+                  })
+                )?.body
+              ).toEqual({ prompt: 'recreated-rollback' });
+              throw new Error('rollback expired recreate');
+            },
+            { repos: [LLMRequestRecordRepoToken], datasource: 'log' }
+          )
+        ).rejects.toThrow('rollback expired recreate');
+        expect(await repo.findByTeamAndRequestId({ teamId, requestId: 'req_expired' })).toBeNull();
+        expect(await fetchRawRequestRows('req_expired')).toEqual([
+          { _id: expiredRowId, expiredTime: expiredRowTime }
+        ]);
+
+        await repo.create({
+          data: {
+            teamId,
+            requestId: 'req_expired',
+            body: { prompt: 'recreated' },
+            response: { answerText: 'fresh' },
+            expiredTime: newExpiry
+          }
+        });
+        const recreated = await repo.findByTeamAndRequestId({ teamId, requestId: 'req_expired' });
+        expect(recreated).toMatchObject({
+          teamId,
+          requestId: 'req_expired',
+          body: { prompt: 'recreated' },
+          response: { answerText: 'fresh' },
+          expiredTime: newExpiry
+        });
+        expect(recreated?._id).not.toBe(expiredRowId);
+        expect(await fetchRawRequestRows('req_expired')).toEqual([
+          { _id: recreated?._id, expiredTime: newExpiry }
+        ]);
+
+        // OceanBase 物理约束归因保留在方言分支
         if (backend.dialect === 'oceanbase') {
           expect(activeConflict).toMatchObject({
             table: LLMRequestRecordTableName,
@@ -734,63 +880,6 @@ describe('LLMRequestRecordRepository live contract (MongoDB + OceanBase shared m
             table: LLMRequestRecordTableName,
             constraint: LLMRequestRecordTeamRequestUniqueKeyName
           });
-
-          await expect(
-            runInTransaction(
-              async (logTx) => {
-                await repo.create({
-                  data: {
-                    teamId,
-                    requestId: 'req_expired',
-                    body: { prompt: 'recreated-rollback' },
-                    response: { answerText: 'rollback' },
-                    expiredTime: newExpiry
-                  },
-                  tx: logTx
-                });
-                expect(
-                  (
-                    await repo.findByTeamAndRequestId({
-                      teamId,
-                      requestId: 'req_expired',
-                      tx: logTx
-                    })
-                  )?.body
-                ).toEqual({ prompt: 'recreated-rollback' });
-                throw new Error('rollback expired recreate');
-              },
-              { dialect: 'oceanbase', datasource: 'log' }
-            )
-          ).rejects.toThrow('rollback expired recreate');
-          expect(
-            await repo.findByTeamAndRequestId({ teamId, requestId: 'req_expired' })
-          ).toBeNull();
-
-          await repo.create({
-            data: {
-              teamId,
-              requestId: 'req_expired',
-              body: { prompt: 'recreated' },
-              response: { answerText: 'fresh' },
-              expiredTime: newExpiry
-            }
-          });
-          const recreated = await repo.findByTeamAndRequestId({ teamId, requestId: 'req_expired' });
-          expect(recreated).toMatchObject({
-            teamId,
-            requestId: 'req_expired',
-            body: { prompt: 'recreated' },
-            response: { answerText: 'fresh' },
-            expiredTime: newExpiry
-          });
-          const rawRows = await getObLogDb()
-            .selectFrom(LLMRequestRecordTableName)
-            .select(['_id', 'body', 'expired_time'])
-            .where('team_id', '=', teamId)
-            .where('request_id', '=', 'req_expired')
-            .execute();
-          expect(rawRows).toHaveLength(1);
-          expect(rawRows[0]?._id).toBe(recreated?._id);
         }
       });
 
@@ -1146,6 +1235,30 @@ describe('LLMRequestRecordRepository separate log database, legacy index upgrade
         response: { answerText: 'ok' },
         createdAt: legacyCreatedAt
       });
+
+      // 2b. 命中历史单列 requestId_1 唯一冲突时（即使对方文档已过期），不得误删其他团队的占位行
+      const legacyExpiredId = createEntityId();
+      const legacyExpiredTeamId = createEntityId();
+      await collection.insertOne({
+        _id: new Types.ObjectId(legacyExpiredId),
+        teamId: new Types.ObjectId(legacyExpiredTeamId),
+        requestId: 'legacy_expired_unique_req',
+        body: { prompt: 'other-team-expired' },
+        response: { answerText: 'ok' },
+        expiredTime: new Date(dbNow.getTime() - 2_000)
+      });
+      await expect(
+        repo.create({
+          data: {
+            teamId: createEntityId(),
+            requestId: 'legacy_expired_unique_req',
+            body: { prompt: 'should-fail' },
+            response: { answerText: 'no' },
+            expiredTime: createFutureExpiredTime(dbNow, 24)
+          }
+        })
+      ).rejects.toBeInstanceOf(DbUniqueConflictError);
+      expect(await collection.findOne({ _id: new Types.ObjectId(legacyExpiredId) })).not.toBeNull();
 
       // 3. 写入多团队样本，捕获真实仓储 Query 验证 explain('executionStats') 全部命中 teamId_1_requestId_1 且零内存 SORT
       const targetTeamId = createEntityId();
