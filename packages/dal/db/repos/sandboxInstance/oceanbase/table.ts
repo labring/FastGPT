@@ -70,7 +70,7 @@ export const SANDBOX_INSTANCE_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`agen
   \`operation_heartbeat_at\` DATETIME(3) NULL,
   \`operation_failed_at\` DATETIME(3) NULL,
   \`operation_retry_after\` DATETIME(3) NULL,
-  \`operation_error\` TEXT NULL,
+  \`operation_error\` MEDIUMTEXT NULL,
   PRIMARY KEY (\`_id\`),
   UNIQUE KEY \`fg_sb_v3_provider_sandbox\` (\`provider\`, \`sandbox_id\`),
   UNIQUE KEY \`fg_sb_v3_source_unique\` (\`source_type\`, \`source_id\`, \`user_id_hash\`),

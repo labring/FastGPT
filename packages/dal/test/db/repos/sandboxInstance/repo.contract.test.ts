@@ -1,9 +1,10 @@
-import { CompiledQuery, sql } from 'kysely';
+import { sql } from 'kysely';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Model } from 'mongoose';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
   captureAndExplainMongoQuery,
+  captureAndExplainOceanBaseQueries,
   createContractBackends,
   createMockOceanBaseKysely,
   createMongoTestHarness,
@@ -1976,64 +1977,46 @@ describe.each(backends)('SandboxInstanceRepository contract ($name)', (backend) 
     await obDb.insertInto(SandboxInstanceTableName).values(noiseRows).execute();
     await sql.raw(`ANALYZE TABLE \`${SandboxInstanceTableName}\``).execute(obDb);
 
-    const captureAndExplain = async (run: () => Promise<unknown>) => {
-      const executor = obDb.getExecutor();
-      const spy = vi.spyOn(executor, 'executeQuery');
-      const captured: CompiledQuery[] = [];
-      try {
-        await run();
-        for (const call of spy.mock.calls) {
-          if (call[0] !== undefined) {
-            captured.push(call[0]);
-          }
-        }
-      } finally {
-        spy.mockRestore();
-      }
-      const plans: string[] = [];
-      for (const q of captured) {
-        if (!q.sql.trimStart().toLowerCase().startsWith('select')) continue;
-        const explainRes = await obDb.executeQuery<Record<string, unknown>>(
-          CompiledQuery.raw(`EXPLAIN ${q.sql}`, [...q.parameters])
-        );
-        plans.push(JSON.stringify(explainRes.rows));
-      }
-      return plans;
-    };
-
-    const bySandboxPlans = await captureAndExplain(() =>
-      repo.findBySandboxId({ sandboxId: target.sandboxId })
-    );
+    const { plans: bySandboxPlans } = await captureAndExplainOceanBaseQueries({
+      db: obDb,
+      run: () => repo.findBySandboxId({ sandboxId: target.sandboxId })
+    });
     expect(bySandboxPlans.some((p) => p.includes('fg_sb_v3_provider_sandbox'))).toBe(true);
     expect(bySandboxPlans.every((p) => !p.includes('TABLE FULL SCAN'))).toBe(true);
 
-    const bySourcePlans = await captureAndExplain(() =>
-      repo.findBySource({
-        sourceType: ChatSourceTypeEnum.app,
-        sourceId: target.sourceId,
-        userId: target.userId
-      })
-    );
+    const { plans: bySourcePlans } = await captureAndExplainOceanBaseQueries({
+      db: obDb,
+      run: () =>
+        repo.findBySource({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: target.sourceId,
+          userId: target.userId
+        })
+    });
     expect(bySourcePlans.some((p) => p.includes('fg_sb_v3_source_unique'))).toBe(true);
     expect(bySourcePlans.every((p) => !p.includes('TABLE FULL SCAN'))).toBe(true);
 
-    const archivePlans = await captureAndExplain(() =>
-      repo.findArchiveCandidates({
-        statuses: ['stopped'],
-        inactiveBefore: now,
-        limit: 10
-      })
-    );
+    const { plans: archivePlans } = await captureAndExplainOceanBaseQueries({
+      db: obDb,
+      run: () =>
+        repo.findArchiveCandidates({
+          statuses: ['stopped'],
+          inactiveBefore: now,
+          limit: 10
+        })
+    });
     expect(archivePlans.some((p) => p.includes('fg_sb_v3_status_active'))).toBe(true);
     expect(archivePlans.every((p) => !p.includes('TABLE FULL SCAN'))).toBe(true);
 
-    const stalePlans = await captureAndExplain(() =>
-      repo.findStaleOperations({
-        statuses: [SandboxInstanceStatusEnum.stopping],
-        heartbeatBefore: now,
-        now
-      })
-    );
+    const { plans: stalePlans } = await captureAndExplainOceanBaseQueries({
+      db: obDb,
+      run: () =>
+        repo.findStaleOperations({
+          statuses: [SandboxInstanceStatusEnum.stopping],
+          heartbeatBefore: now,
+          now
+        })
+    });
     // 与 Mongo 计划断言对称：OR 分支下 SeekDB CBO 会在同前导列 status 的两个二级索引之间择优，均避免全表扫描。
     expect(
       stalePlans.some(
@@ -2042,14 +2025,16 @@ describe.each(backends)('SandboxInstanceRepository contract ($name)', (backend) 
     ).toBe(true);
     expect(stalePlans.every((p) => !p.includes('TABLE FULL SCAN'))).toBe(true);
 
-    const opsPagePlans = await captureAndExplain(() =>
-      repo.findOpsInstancesPage({
-        staleErrorPolicy: TEST_STALE_POLICY,
-        offset: 0,
-        pageSize: 10,
-        now
-      })
-    );
+    const { plans: opsPagePlans } = await captureAndExplainOceanBaseQueries({
+      db: obDb,
+      run: () =>
+        repo.findOpsInstancesPage({
+          staleErrorPolicy: TEST_STALE_POLICY,
+          offset: 0,
+          pageSize: 10,
+          now
+        })
+    });
     // 无筛选总览分页含两条 SQL：无 WHERE 的 COUNT(*) 与反向有序索引扫（SeekDB 对无过滤范围的索引序读输出 `fg_sb_v3_last_active,Reverse` + `limit(10)`，无 SORT 且非主表全扫）。
     const opsListPlan = opsPagePlans.find((p) =>
       p.includes('agent_sandbox_instances_v3(fg_sb_v3_last_active,Reverse)')
@@ -2058,6 +2043,184 @@ describe.each(backends)('SandboxInstanceRepository contract ($name)', (backend) 
     expect(opsListPlan).toContain('limit(10)');
     expect(opsListPlan).not.toMatch(/\|SORT\s*\|/);
     expect(opsListPlan).not.toMatch(/TABLE FULL SCAN\s*\|\s*agent_sandbox_instances_v3\s*\|/);
+  });
+
+  it('counts and lists empty legacy image object {} as outdated, bounds matchedUserIds parameters, preserves NO_BACKSLASH_ESCAPES LIKE, and roundtrips >64KiB operation_error', async () => {
+    const now = new Date('2026-06-01T00:00:00.000Z');
+    const currentImageForms = getSandboxImageStoredForms('registry.example.com:5000/team/runtime');
+
+    // 1. 脏对象 image = {} 缺失 repository：总览计数与 onlyOutdatedImage 列表在双库均必须计为旧镜像
+    const emptyObjId = nextIdentity('empty-img-obj');
+    await insertRawCompatRow({
+      provider: SANDBOX_PROVIDER,
+      ...emptyObjId,
+      sourceType: ChatSourceTypeEnum.app,
+      teamId: 'team-dirty-image',
+      status: SandboxInstanceStatusEnum.running,
+      lastActiveAt: now,
+      createdAt: now,
+      image: {}
+    });
+    const matchedCurrentId = nextIdentity('current-img-obj');
+    await insertRawCompatRow({
+      provider: SANDBOX_PROVIDER,
+      ...matchedCurrentId,
+      sourceType: ChatSourceTypeEnum.app,
+      teamId: 'team-dirty-image',
+      status: SandboxInstanceStatusEnum.running,
+      lastActiveAt: now,
+      createdAt: now,
+      image: { repository: 'registry.example.com:5000/team/runtime' }
+    });
+    const dirtyStats = await repo.getOpsOverviewStats({
+      now,
+      staleErrorPolicy: TEST_STALE_POLICY,
+      currentImageForms,
+      maxPerTeam: null
+    });
+    expect(dirtyStats.outdatedImageCount).toBe(1);
+    const dirtyOutdatedPage = await repo.findOpsInstancesPage({
+      onlyOutdatedImage: true,
+      currentImageForms,
+      staleErrorPolicy: TEST_STALE_POLICY,
+      offset: 0,
+      pageSize: 10,
+      now
+    });
+    expect(dirtyOutdatedPage.total).toBe(1);
+    expect(dirtyOutdatedPage.list.map((item) => item.sandboxId)).toEqual([emptyObjId.sandboxId]);
+
+    // 2. keyword + 1,001 个不同 matchedUserIds（含反斜杠、大小写区分及 keyword/userId 重叠去重）
+    const slashUser = 'user\\slash_CaseA';
+    const otherCaseUser = 'user\\slash_casea';
+    const kwAndUser = await seedRunning({
+      teamId: 'team-bounded-in',
+      userId: slashUser,
+      sourceId: 'kw-hit-source',
+      lastActiveAt: new Date('2026-06-01T02:00:00.000Z')
+    });
+    const kwOnly = await seedRunning({
+      teamId: 'team-bounded-in',
+      userId: 'unrelated-user',
+      sourceId: 'kw-hit-source',
+      lastActiveAt: new Date('2026-06-01T03:00:00.000Z')
+    });
+    await seedRunning({
+      teamId: 'team-bounded-in',
+      userId: otherCaseUser,
+      sourceId: 'other-source',
+      lastActiveAt: new Date('2026-06-01T04:00:00.000Z')
+    });
+    const matchedUserIds = [
+      slashUser,
+      ...Array.from({ length: 1_000 }, (_, i) => `bulk-matched-user-${i}`)
+    ];
+    const lastUserTarget = await seedRunning({
+      teamId: 'team-bounded-in',
+      userId: 'bulk-matched-user-999',
+      sourceId: 'tail-source',
+      lastActiveAt: new Date('2026-06-01T01:00:00.000Z')
+    });
+    let maxParams = 0;
+    const obExecutor = backend.dialect === 'oceanbase' ? getObExecutor().getExecutor() : undefined;
+    const spy = obExecutor ? vi.spyOn(obExecutor, 'executeQuery') : undefined;
+    let boundedPage: { total: number; list: SandboxInstanceDTO[] };
+    try {
+      boundedPage = await repo.findOpsInstancesPage({
+        keyword: 'kw-hit-source',
+        matchedUserIds,
+        staleErrorPolicy: TEST_STALE_POLICY,
+        offset: 0,
+        pageSize: 10,
+        now
+      });
+      if (spy) {
+        for (const call of spy.mock.calls) {
+          maxParams = Math.max(maxParams, call[0]?.parameters.length ?? 0);
+        }
+      }
+    } finally {
+      spy?.mockRestore();
+    }
+    expect(boundedPage.total).toBe(3);
+    expect(boundedPage.list.map((item) => item.sandboxId)).toEqual([
+      kwOnly.sandboxId,
+      kwAndUser.sandboxId,
+      lastUserTarget.sandboxId
+    ]);
+    if (backend.dialect === 'oceanbase') {
+      expect(maxParams).toBeGreaterThan(0);
+      expect(maxParams).toBeLessThanOrEqual(2_000);
+    }
+
+    // 3. NO_BACKSLASH_ESCAPES 会话下在同一连接验证 PVC 常量 LIKE ESCAPE '!' 与含反斜杠 JSON_TABLE userId 匹配
+    if (backend.dialect === 'oceanbase') {
+      const claimRow = await seedRunning({
+        teamId: 'team-no-backslash',
+        storage: {
+          volumes: [{ name: 'workspace', claimName: ['pvc-escape-arr'], mountPath: '/workspace' }]
+        }
+      });
+      const obDb = getObExecutor();
+      await obDb.connection().execute(async (conn) => {
+        const prevModeRow = await sql<{ mode: string }>`SELECT @@SESSION.sql_mode AS mode`.execute(
+          conn
+        );
+        const prevMode = prevModeRow.rows[0]?.mode ?? '';
+        const session = createManagedDbSession({
+          dialect: 'oceanbase',
+          datasource: 'main',
+          nativeTx: conn
+        });
+        try {
+          await sql
+            .raw("SET SESSION sql_mode = CONCAT(@@SESSION.sql_mode, ',NO_BACKSLASH_ESCAPES')")
+            .execute(conn);
+          const foundClaims = await repo.findExistingVolumeClaimNames({
+            claimNames: ['pvc-escape-arr'],
+            tx: session.session
+          });
+          expect(foundClaims).toContain('pvc-escape-arr');
+          expect(claimRow.sandboxId).toBeTruthy();
+
+          const slashPage = await repo.findOpsInstancesPage({
+            matchedUserIds: [slashUser],
+            staleErrorPolicy: TEST_STALE_POLICY,
+            offset: 0,
+            pageSize: 10,
+            now,
+            tx: session.session
+          });
+          expect(slashPage.total).toBe(1);
+          expect(slashPage.list[0]?.sandboxId).toBe(kwAndUser.sandboxId);
+        } finally {
+          session.dispose('aborted');
+          await sql`SET SESSION sql_mode = ${prevMode}`.execute(conn);
+        }
+      });
+    }
+
+    // 4. operation_error > 64 KiB（70,000 字节）经 markOperationFailed 写入与回读无截断
+    const longErr = '中'.repeat(24_000); // 72,000 UTF-8 字节 > TEXT 65,535 上限
+    const errResource = await seedRunning({ teamId: 'team-long-err' });
+    const claimedForErr = await repo.claimOperation({
+      resource: errResource,
+      status: SandboxInstanceStatusEnum.stopping,
+      type: SandboxOperationTypeEnum.stop
+    });
+    expect(claimedForErr?.operation?.id).toBeDefined();
+    expect(
+      await repo.markOperationFailed({
+        resource: claimedForErr!,
+        operationId: claimedForErr!.operation!.id,
+        status: SandboxInstanceStatusEnum.stopping,
+        error: longErr,
+        retryAfter: new Date('2026-06-01T05:00:00.000Z')
+      })
+    ).toBe(true);
+    const reloadedErr = await repo.findBySandboxId({ sandboxId: errResource.sandboxId });
+    expect(reloadedErr?.operation?.error).toBe(longErr);
+    expect(Buffer.byteLength(reloadedErr?.operation?.error ?? '', 'utf8')).toBe(72_000);
   });
 
   it('degrades unknown persisted enums on read, preserves truthy previousStatus, and fails closed on single-field mutations in claimOperation and archive candidate scan', async () => {

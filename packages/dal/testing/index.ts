@@ -899,6 +899,70 @@ export const explainCapturedOceanBaseQueries = async ({
 };
 
 /**
+ * 拦截 Kysely 执行器真实发出的 SQL 查询，筛选 SELECT 语句并在指定库上按原始参数回放 `EXPLAIN`，
+ * 防止契约测试手抄伪造 SQL 导致执行计划断言失真。
+ *
+ * - 显式事务内验证时可传 `db: txDb, explainDb: obDb, stripForUpdate: true`；
+ * - 始终返回捕获到的全部编译查询与对应 SELECT 的 JSON 序列化执行计划，便于同时核验投影列与索引命中。
+ */
+export const captureAndExplainOceanBaseQueries = async ({
+  db,
+  explainDb = db,
+  run,
+  stripForUpdate = false
+}: {
+  db: Kysely<any>;
+  explainDb?: Kysely<any>;
+  run: () => Promise<unknown>;
+  stripForUpdate?: boolean;
+}): Promise<{
+  queries: CompiledQuery[];
+  plans: string[];
+}> => {
+  const executor = db.getExecutor();
+  const hadOwn = Object.prototype.hasOwnProperty.call(executor, 'executeQuery');
+  const savedDescriptor = Object.getOwnPropertyDescriptor(executor, 'executeQuery');
+  const original = executor.executeQuery as (...args: unknown[]) => unknown;
+  const captured: CompiledQuery[] = [];
+
+  Object.defineProperty(executor, 'executeQuery', {
+    value: function (this: unknown, compiledQuery: CompiledQuery, ...rest: unknown[]) {
+      if (compiledQuery !== undefined) {
+        captured.push(compiledQuery);
+      }
+      return original.call(this, compiledQuery, ...rest);
+    },
+    configurable: true,
+    writable: true
+  });
+
+  try {
+    await run();
+  } finally {
+    if (hadOwn && savedDescriptor !== undefined) {
+      Object.defineProperty(executor, 'executeQuery', savedDescriptor);
+    } else {
+      Reflect.deleteProperty(executor, 'executeQuery');
+    }
+  }
+
+  const { CompiledQuery: CompiledQueryClass } = loadKyselySync();
+  const plans: string[] = [];
+  for (const query of captured) {
+    if (!query.sql.trimStart().toLowerCase().startsWith('select')) continue;
+    const explainSql = stripForUpdate
+      ? query.sql.replace(/\s+for update(?:\s+skip locked)?\s*$/i, '')
+      : query.sql;
+    const explainRes = await explainDb.executeQuery<Record<string, unknown>>(
+      CompiledQueryClass.raw(`EXPLAIN ${explainSql}`, [...query.parameters])
+    );
+    plans.push(JSON.stringify(explainRes.rows));
+  }
+
+  return { queries: captured, plans };
+};
+
+/**
  * 在真实 Mongo 集合上验证存量旧索引原地升级兼容性：
  * 清空非 `_id_` 索引 → 写入历史存量索引 → 执行 `syncMongoCollectionIndexes` →
  * 校验零错误/零漂移告警、全部存量索引名原样保留、且新增托管索引已就绪。

@@ -1,4 +1,4 @@
-import { CompiledQuery, sql } from 'kysely';
+import { sql } from 'kysely';
 import { Schema, Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -10,6 +10,7 @@ import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/d
 import {
   assertLegacyMongoIndexUpgradeInPlace,
   captureAndExplainMongoQuery,
+  captureAndExplainOceanBaseQueries,
   createContractBackends,
   createMockOceanBaseKysely,
   createMongoTestHarness,
@@ -790,46 +791,24 @@ describe('EvaluationRepository dual-engine live contract (MongoDB + optional Oce
           .execute();
         await sql.raw(`ANALYZE TABLE \`${EvaluationTableName}\``).execute(obDb);
 
-        const captureAndExplain = async (run: () => Promise<unknown>) => {
-          const executor = obDb.getExecutor();
-          const spy = vi.spyOn(executor, 'executeQuery');
-          const captured: CompiledQuery[] = [];
-          try {
-            await run();
-            for (const call of spy.mock.calls) {
-              if (call[0] !== undefined) {
-                captured.push(call[0]);
-              }
-            }
-          } finally {
-            spy.mockRestore();
-          }
-          const plans: string[] = [];
-          for (const q of captured) {
-            if (!q.sql.trimStart().toLowerCase().startsWith('select')) continue;
-            const explainRes = await obDb.executeQuery<Record<string, unknown>>(
-              CompiledQuery.raw(`EXPLAIN ${q.sql}`, [...q.parameters])
-            );
-            plans.push(JSON.stringify(explainRes.rows));
-          }
-          return plans;
-        };
-
-        const ownerPagePlans = await captureAndExplain(() =>
-          repo.findPage({ teamId, offset: 0, limit: 5 })
-        );
+        const { plans: ownerPagePlans } = await captureAndExplainOceanBaseQueries({
+          db: obDb,
+          run: () => repo.findPage({ teamId, offset: 0, limit: 5 })
+        });
         expect(ownerPagePlans.some((p) => p.includes('fg_evals_team_create_id'))).toBe(true);
         expect(ownerPagePlans.every((p) => !p.includes('TABLE FULL SCAN'))).toBe(true);
 
-        const memberPagePlans = await captureAndExplain(() =>
-          repo.findPage({ teamId, tmbId, offset: 0, limit: 5 })
-        );
+        const { plans: memberPagePlans } = await captureAndExplainOceanBaseQueries({
+          db: obDb,
+          run: () => repo.findPage({ teamId, tmbId, offset: 0, limit: 5 })
+        });
         expect(memberPagePlans.some((p) => p.includes('fg_evals_team_tmb_create_id'))).toBe(true);
         expect(memberPagePlans.every((p) => !p.includes('TABLE FULL SCAN'))).toBe(true);
 
-        const batchPlans = await captureAndExplain(() =>
-          repo.findIdsBatchByTeamId({ teamId, limit: 5 })
-        );
+        const { plans: batchPlans } = await captureAndExplainOceanBaseQueries({
+          db: obDb,
+          run: () => repo.findIdsBatchByTeamId({ teamId, limit: 5 })
+        });
         expect(batchPlans.some((p) => p.includes('fg_evals_team_id'))).toBe(true);
         expect(batchPlans.every((p) => !p.includes('TABLE FULL SCAN'))).toBe(true);
       });

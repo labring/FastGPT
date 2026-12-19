@@ -341,7 +341,9 @@ const buildSandboxImageMatchSql = (
           ) = ${form.tag ?? ''}
         )`
   );
-  return sql<SqlBool>`(${sql.join(branches, sql` OR `)})`;
+  // 历史对象缺失 repository 时 JSON_EXTRACT/JSON_TYPE 返回 NULL，外层 COALESCE 将 UNKNOWN 归一为 FALSE，
+  // 确保 NOT (...) 与 Mongo/展示层一致，将 image = {} 等不完整对象计为旧镜像。
+  return sql<SqlBool>`COALESCE((${sql.join(branches, sql` OR `)}), FALSE)`;
 };
 
 const hasAnyOperationColumn = (row: {
@@ -1462,7 +1464,7 @@ export class OceanBaseSandboxInstanceRepository
     const matched = new Set<string>();
 
     for (const chunk of this.chunkBatch(uniqueClaimNames)) {
-      const chunkJson = JSON.stringify(chunk);
+      const chunkJsonBytes = Buffer.from(JSON.stringify(chunk), 'utf8');
       const rows = await executor
         .selectFrom(SandboxInstanceTableName)
         .select('storage_json')
@@ -1472,10 +1474,10 @@ export class OceanBaseSandboxInstanceRepository
             eb.and([
               eb('storage_json', 'is not', null),
               eb.or([
-                sql<SqlBool>`JSON_OVERLAPS(JSON_EXTRACT(storage_json, '$**.claimName'), CAST(${chunkJson} AS JSON))`,
-                sql<SqlBool>`JSON_OVERLAPS(JSON_EXTRACT(storage_json, '$**.claimName[*]'), CAST(${chunkJson} AS JSON))`,
-                sql<SqlBool>`CAST(storage_json AS CHAR) LIKE '%"claimName": [%'`,
-                sql<SqlBool>`CAST(storage_json AS CHAR) LIKE '%"claimName":[%'`
+                sql<SqlBool>`JSON_OVERLAPS(JSON_EXTRACT(storage_json, '$**.claimName'), CAST(CONVERT(${chunkJsonBytes} USING utf8mb4) AS JSON))`,
+                sql<SqlBool>`JSON_OVERLAPS(JSON_EXTRACT(storage_json, '$**.claimName[*]'), CAST(CONVERT(${chunkJsonBytes} USING utf8mb4) AS JSON))`,
+                sql<SqlBool>`CAST(storage_json AS CHAR) LIKE '%"claimName": [%' ESCAPE '!'`,
+                sql<SqlBool>`CAST(storage_json AS CHAR) LIKE '%"claimName":[%' ESCAPE '!'`
               ])
             ])
           ])
@@ -1771,11 +1773,24 @@ export class OceanBaseSandboxInstanceRepository
           );
         }
         if (normalizedMatchedUserIds.length > 0) {
+          // 单参数 JSON_TABLE EXISTS 替代无界双 IN，避免宽查询触发 SeekDB 占位符/内存上限；
+          // Buffer + CONVERT(? USING utf8mb4) 避免 mysql2 文本协议在 NO_BACKSLASH_ESCAPES 下翻倍反斜杠。
+          const matchedUsersJsonBytes = Buffer.from(
+            JSON.stringify(normalizedMatchedUserIds.map((u) => ({ h: hashUserId(u), u }))),
+            'utf8'
+          );
           branches.push(
-            eb.and([
-              eb('user_id_hash', 'in', normalizedMatchedUserIds.map(hashUserId)),
-              eb('user_id', 'in', normalizedMatchedUserIds)
-            ])
+            sql<SqlBool>`EXISTS (
+              SELECT 1 FROM JSON_TABLE(
+                CONVERT(${matchedUsersJsonBytes} USING utf8mb4),
+                '$[*]' COLUMNS (
+                  h CHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin PATH '$.h',
+                  u MEDIUMTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin PATH '$.u'
+                )
+              ) AS matched_users
+              WHERE matched_users.h = user_id_hash
+                AND CAST(matched_users.u AS BINARY) = CAST(user_id AS BINARY)
+            )`
           );
         }
         conditions.push(eb.or(branches));

@@ -127,6 +127,8 @@ type RunSandboxLifecycleParams = {
   eventOperation?: SandboxEventOperation;
 };
 
+const SANDBOX_ADVANCE_TX_REPOS = [SandboxInstanceRepoToken, S3TtlRepoToken] as const;
+
 /** 执行机制共用，完成与删除各自返回明确结果；接管资格由上层统一策略决定。 */
 async function executeSandboxLifecycle<T>(
   params: Omit<RunSandboxLifecycleParams, 'definition'> & { definition: SandboxLifecycleSteps },
@@ -143,8 +145,40 @@ async function executeSandboxLifecycle<T>(
   const stages: Record<string, number> = {};
   let activeStage: SandboxDiagnosticStage | undefined;
 
+  const phases = [
+    definition.steps[0]?.fromPhase ?? resource.operation?.phase,
+    ...definition.steps.map((step) => step.toPhase)
+  ];
+  const resolvePhaseIndex = (phase: string): number =>
+    definition.steps[0] ? phases.indexOf(phase) : phase === phases[0] ? 0 : 0;
+  const assertPendingStepsTxSupported = (startIndex: number) => {
+    if (definition.steps.slice(startIndex).some((step) => step.onAdvanceTx !== undefined)) {
+      resolveTransactionDialect(SANDBOX_ADVANCE_TX_REPOS);
+    }
+  };
+  const preflightPendingStepsTx = (target: SandboxInstanceDTO) => {
+    if (target.status === definition.status && target.operation?.type === operationType) {
+      const existingIndex = resolvePhaseIndex(target.operation.phase);
+      if (existingIndex >= 0) {
+        assertPendingStepsTxSupported(existingIndex);
+      }
+      return;
+    }
+    if (params.claim?.type === 'claim' && params.claim.initialPhase) {
+      const initialIndex = resolvePhaseIndex(params.claim.initialPhase);
+      if (initialIndex >= 0) {
+        assertPendingStepsTxSupported(initialIndex);
+      }
+      return;
+    }
+    assertPendingStepsTxSupported(0);
+  };
+
   lease.assertValid();
   assertSandboxLifecycleControllable(resource);
+  // 抢占前仅预检尚未执行的 onAdvanceTx 步骤依赖，避免混合模式下先改状态、启容器和上传后再失败，
+  // 同时不阻断已越过 archiveUploaded 且后续无事务步骤的恢复清理。
+  preflightPendingStepsTx(resource);
   hooks?.preflight?.(resource);
   const claim = params.claim;
   const claimed =
@@ -228,18 +262,19 @@ async function executeSandboxLifecycle<T>(
         phase: operation.phase
       },
       async () => {
-        const phases = [
+        const effectivePhases = [
           definition.steps[0]?.fromPhase ?? operation.phase,
           ...definition.steps.map((step) => step.toPhase)
         ];
-        let phaseIndex = phases.indexOf(operation.phase);
+        let phaseIndex = effectivePhases.indexOf(operation.phase);
         if (phaseIndex < 0) {
           throw new Error(`Unsupported ${operationType} phase: ${operation.phase}`);
         }
+        assertPendingStepsTxSupported(phaseIndex);
         hooks?.beforeSteps?.(context);
         for (const [stepIndex, step] of definition.steps.entries()) {
           if (phaseIndex > stepIndex) continue;
-          if (phaseIndex !== stepIndex || step.fromPhase !== phases[stepIndex]) {
+          if (phaseIndex !== stepIndex || step.fromPhase !== effectivePhases[stepIndex]) {
             throw new Error(
               `Unsupported ${operationType} phase transition: ${context.resource.operation?.phase} -> ${step.toPhase}`
             );
@@ -274,7 +309,7 @@ async function executeSandboxLifecycle<T>(
                   await onAdvanceTx({ previousResource, advancedResource: next, tx });
                   return next;
                 },
-                { repos: [SandboxInstanceRepoToken, S3TtlRepoToken] }
+                { repos: SANDBOX_ADVANCE_TX_REPOS }
               )
             : await advance();
           context.resource = advanced;
@@ -375,7 +410,7 @@ export async function runSandboxLifecycleDeletion(
   const finish = params.definition.finish;
   const onDeleteTx = finish.onDeleteTx;
   const resolveFinishTxRepos = (target: SandboxInstanceDTO): readonly DialectAwareRepoToken[] =>
-    finish.getTxRepos ? finish.getTxRepos(target) : [SandboxInstanceRepoToken, S3TtlRepoToken];
+    finish.getTxRepos ? finish.getTxRepos(target) : SANDBOX_ADVANCE_TX_REPOS;
 
   await executeSandboxLifecycle(
     params,

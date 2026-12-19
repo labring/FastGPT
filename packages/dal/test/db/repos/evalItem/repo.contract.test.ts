@@ -1,5 +1,5 @@
 import { Schema, Types, type Model } from 'mongoose';
-import { CompiledQuery, sql, type Kysely } from 'kysely';
+import { sql, type Kysely } from 'kysely';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { EvaluationStatusEnum } from '@fastgpt/global/core/app/evaluation/constants';
@@ -15,6 +15,7 @@ import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/d
 import {
   assertLegacyMongoIndexUpgradeInPlace,
   captureAndExplainMongoQuery,
+  captureAndExplainOceanBaseQueries,
   createContractBackends,
   createMockOceanBaseKysely,
   createMongoTestHarness,
@@ -1475,77 +1476,53 @@ describe('EvalItemRepository dual-engine live contract (MongoDB + optional Ocean
           await obDb.insertInto(EvalItemTableName).values(noiseRows).execute();
           await sql.raw(`ANALYZE TABLE \`${EvalItemTableName}\``).execute(obDb);
 
-          const captureAndExplain = async (run: () => Promise<unknown>) => {
-            const executor = obDb.getExecutor();
-            const spy = vi.spyOn(executor, 'executeQuery');
-            const captured: CompiledQuery[] = [];
-            try {
-              await run();
-              for (const call of spy.mock.calls) {
-                if (call[0] !== undefined) {
-                  captured.push(call[0]);
-                }
-              }
-            } finally {
-              spy.mockRestore();
-            }
-            const plans: string[] = [];
-            for (const q of captured) {
-              if (!q.sql.trimStart().toLowerCase().startsWith('select')) continue;
-              const explainRes = await obDb.executeQuery<Record<string, unknown>>(
-                CompiledQuery.raw(`EXPLAIN ${q.sql}`, [...q.parameters])
-              );
-              plans.push(JSON.stringify(explainRes.rows));
-            }
-            return plans;
-          };
-
-          const pagePlans = await captureAndExplain(() =>
-            repo.findPageByEvalId({ evalId, offset: 0, limit: 3 })
-          );
+          const { plans: pagePlans } = await captureAndExplainOceanBaseQueries({
+            db: obDb,
+            run: () => repo.findPageByEvalId({ evalId, offset: 0, limit: 3 })
+          });
           expect(pagePlans.some((p) => p.includes('fg_eval_item_eval_sort_id'))).toBe(true);
           expect(pagePlans.every((p) => !p.includes('TABLE FULL SCAN'))).toBe(true);
 
-          const exportPlans = await captureAndExplain(() =>
-            repo.findExportBatchByEvalId({ evalId, limit: 5 })
-          );
+          const { plans: exportPlans } = await captureAndExplainOceanBaseQueries({
+            db: obDb,
+            run: () => repo.findExportBatchByEvalId({ evalId, limit: 5 })
+          });
           expect(exportPlans.some((p) => p.includes('fg_eval_items_eval_id'))).toBe(true);
           expect(exportPlans.every((p) => !p.includes('TABLE FULL SCAN'))).toBe(true);
 
-          const claimCaptured: CompiledQuery[] = [];
+          let claimCapture: { queries: { sql: string }[]; plans: string[] } = {
+            queries: [],
+            plans: []
+          };
           await runInTransaction(
             async (tx) => {
               const txDb = unwrapNativeDbSession<Kysely<EvalItemDatabase>>(tx);
               expect(txDb).toBeDefined();
               if (!txDb) return;
-              const txExecutor = txDb.getExecutor();
-              const spy = vi.spyOn(txExecutor, 'executeQuery');
-              try {
-                await repo.claimNextRunnableItem({ evalId, tx });
-                for (const call of spy.mock.calls) {
-                  if (call[0] !== undefined) {
-                    claimCaptured.push(call[0]);
-                  }
-                }
-              } finally {
-                spy.mockRestore();
-              }
+              claimCapture = await captureAndExplainOceanBaseQueries({
+                db: txDb,
+                explainDb: obDb,
+                stripForUpdate: true,
+                run: () => repo.claimNextRunnableItem({ evalId, tx })
+              });
             },
             { dialect: 'oceanbase' }
           );
-          const claimPlans: string[] = [];
-          for (const q of claimCaptured) {
-            if (!q.sql.trimStart().toLowerCase().startsWith('select')) continue;
-            const explainSql = q.sql.replace(/\s+for update(?:\s+skip locked)?\s*$/i, '');
-            const explainRes = await obDb.executeQuery<Record<string, unknown>>(
-              CompiledQuery.raw(`EXPLAIN ${explainSql}`, [...q.parameters])
-            );
-            claimPlans.push(JSON.stringify(explainRes.rows));
-          }
+          const { queries: claimQueries, plans: claimPlans } = claimCapture;
           expect(claimPlans.length).toBeGreaterThan(0);
           // 候选窗口扫描（首条 SELECT）必须命中 eval_id 前缀二级索引，后续行锁与回读按主键执行。
           expect(claimPlans[0]).toMatch(/fg_eval_items_eval_id|fg_eval_items_eval_status_id/);
           expect(claimPlans.every((p) => !p.includes('TABLE FULL SCAN'))).toBe(true);
+          // 锁读必须收窄为 _id / status / claim_expired_at，避免重复拉取大字段。
+          const lockSql = claimQueries.find((q) => /for update\s+skip locked/i.test(q.sql))?.sql;
+          expect(lockSql).toBeDefined();
+          expect(lockSql).toContain('`_id`');
+          expect(lockSql).toContain('`status`');
+          expect(lockSql).toContain('`claim_expired_at`');
+          expect(lockSql).not.toContain('`question`');
+          expect(lockSql).not.toContain('`expected_response`');
+          expect(lockSql).not.toContain('`history`');
+          expect(lockSql).not.toContain('`global_variables`');
         }
       });
     });

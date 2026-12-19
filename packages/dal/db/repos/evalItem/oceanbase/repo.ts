@@ -190,41 +190,35 @@ export class OceanBaseEvalItemRepository
     items: readonly CreateEvalItemWriteInput[];
     tx?: DbSession;
   }): Promise<number> {
-    // 首行先经 insertChunked([], tx) 执行 DbRuntime.assertOpen 与 tx 方言/数据源校验，
-    // 防止非法 item 先抛 ZodError 掩盖外方言事务（与 Mongo 首行 this.txOpts(tx) 对称，且无需给基类新增冗余 executor 参数）。
-    await this.insertChunked({ rows: [], tx });
-    if (items.length === 0) {
-      return 0;
-    }
-
-    const rowsToInsert = items.map((item) => {
-      const parsed = CreateEvalItemWriteSchema.parse(item);
-      return {
-        _id: this.normalizeId(parsed._id ?? createEntityId()),
-        eval_id: this.normalizeId(parsed.evalId),
-        question: parsed.question,
-        expected_response: parsed.expectedResponse,
-        history: parsed.history ?? null,
-        global_variables:
-          parsed.globalVariables !== undefined ? JSON.stringify(parsed.globalVariables) : null,
-        response: parsed.response ?? null,
-        response_time: parsed.responseTime ?? null,
-        status: parsed.status ?? EvaluationStatusEnum.queuing,
-        retry: parsed.retry ?? DEFAULT_EVAL_ITEM_RETRY,
-        finish_time: parsed.finishTime ?? null,
-        accuracy: parsed.accuracy ?? null,
-        relevance: parsed.relevance ?? null,
-        semantic_accuracy: parsed.semanticAccuracy ?? null,
-        score: parsed.score ?? null,
-        error_message: parsed.errorMessage ?? null,
-        claim_expired_at: null,
-        claim_token: null
-      };
-    });
-
+    // 通过惰性 rows 工厂确保 insertChunked 先执行 DbRuntime.assertOpen 与 tx 方言/数据源校验，
+    // 再解析 items，保留非法输入叠加外方言 tx 时的 DbConfigurationError 优先级且免除空批占位调用。
     return this.insertChunked({
-      rows: rowsToInsert,
-      tx
+      tx,
+      rows: () =>
+        items.map((item) => {
+          const parsed = CreateEvalItemWriteSchema.parse(item);
+          return {
+            _id: this.normalizeId(parsed._id ?? createEntityId()),
+            eval_id: this.normalizeId(parsed.evalId),
+            question: parsed.question,
+            expected_response: parsed.expectedResponse,
+            history: parsed.history ?? null,
+            global_variables:
+              parsed.globalVariables !== undefined ? JSON.stringify(parsed.globalVariables) : null,
+            response: parsed.response ?? null,
+            response_time: parsed.responseTime ?? null,
+            status: parsed.status ?? EvaluationStatusEnum.queuing,
+            retry: parsed.retry ?? DEFAULT_EVAL_ITEM_RETRY,
+            finish_time: parsed.finishTime ?? null,
+            accuracy: parsed.accuracy ?? null,
+            relevance: parsed.relevance ?? null,
+            semantic_accuracy: parsed.semanticAccuracy ?? null,
+            score: parsed.score ?? null,
+            error_message: parsed.errorMessage ?? null,
+            claim_expired_at: null,
+            claim_token: null
+          };
+        })
     });
   }
 
@@ -501,7 +495,7 @@ export class OceanBaseEvalItemRepository
     // 候选窗 + 主键 FOR UPDATE SKIP LOCKED：规避 OceanBase 将 LIMIT 1 下推扫描算子误返空集的缺陷。
     const claimedOrGrace = await this.claimOneWithSkipLocked<
       string,
-      Selectable<EvalItemOceanBaseRow>,
+      Pick<Selectable<EvalItemOceanBaseRow>, '_id' | 'status' | 'claim_expired_at'>,
       | { status: 'claimed'; item: EvalItemDTO; claimToken: string }
       | { status: 'corrupted'; itemId: EntityId; claimToken: string; errorMessage: string }
       | { status: 'grace' }
@@ -534,7 +528,7 @@ export class OceanBaseEvalItemRepository
       lockCandidate: (db, candidateId) =>
         db
           .selectFrom(EvalItemTableName)
-          .selectAll()
+          .select(['_id', 'status', 'claim_expired_at'])
           .where('_id', '=', candidateId)
           .where('eval_id', '=', normalizedEvalId)
           .where('retry', '>', 0)

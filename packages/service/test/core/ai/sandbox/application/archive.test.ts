@@ -4,6 +4,9 @@ import type {
   SandboxInstanceDTO,
   SandboxInstanceRepository
 } from '@fastgpt/dal/db/repos/sandboxInstance/repo.type';
+import { DbConfigurationError } from '@fastgpt/dal/db/errors';
+import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
+import { createMockOceanBaseKysely } from '@fastgpt/dal/testing';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { SandboxLifecycleStateError } from '@fastgpt/service/core/ai/sandbox/application/lifecycle/error';
@@ -1403,5 +1406,133 @@ describe('sandbox archive lifecycle', () => {
     expect(mocks.claimSandboxOperation).not.toHaveBeenCalled();
     expect(mocks.createRuntimeOpenSandboxClient).not.toHaveBeenCalled();
     expect(mocks.markSandboxOperationFailed).not.toHaveBeenCalled();
+  });
+
+  it('fails closed before claiming or remote upload in hybrid mode for initial/empty/claimed cold archive, while allowing resume past archiveUploaded', async () => {
+    const mockOb = createMockOceanBaseKysely(() => ({ rows: [] }));
+    const obTxSpy = vi.fn(async ({ execute }: any) => execute(mockOb.db));
+    const mongoTxSpy = vi.fn(async ({ execute }: any) => execute(undefined));
+
+    try {
+      await closeDbRuntime();
+      configureDbRuntime({
+        dialect: 'oceanbase',
+        mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+        oceanBaseExecutorResolver: () => mockOb.db,
+        transactionRunner: obTxSpy,
+        fallbackMongo: {
+          mainWriteUrl: 'mongodb://127.0.0.1:27017/fastgpt',
+          transactionRunner: mongoTxSpy
+        }
+      });
+
+      // 1. 初次冷归档（running / stopped）：抢占、容器连接与上传前即 fail-closed 拒绝
+      for (const initialStatus of ['running', 'stopped'] as const) {
+        const result = await archiveSandboxResourceWithinLease({
+          resource: createResource(initialStatus),
+          lease: lease as any
+        });
+        expect(result.status).toBe('failed');
+        if (result.status === 'failed') {
+          expect(result.cause).toBeInstanceOf(DbConfigurationError);
+        }
+        expect(mocks.claimSandboxOperation).not.toHaveBeenCalled();
+        expect(mocks.createRuntimeOpenSandboxClient).not.toHaveBeenCalled();
+        expect(mocks.uploadArchiveStream).not.toHaveBeenCalled();
+        expect(mocks.markSandboxOperationFailed).not.toHaveBeenCalled();
+      }
+
+      // 2. 空目录归档：step 0 仍挂 onAdvanceTx（且可能清理旧归档），抢占前即拒绝
+      mocks.uploadArchiveStream.mockResolvedValueOnce({
+        objectKey: 'sandbox/sandbox-1/empty.tar.zst',
+        generation: 'empty',
+        format: 'tar.zst',
+        sizeBytes: 0,
+        archivedAt: new Date('2026-07-02T00:00:00.000Z')
+      });
+      const emptyResult = await archiveSandboxResourceWithinLease({
+        resource: createResource('stopped', { storage: { mountPath: '/home/sandbox' } }),
+        lease: lease as any
+      });
+      expect(emptyResult.status).toBe('failed');
+      if (emptyResult.status === 'failed') {
+        expect(emptyResult.cause).toBeInstanceOf(DbConfigurationError);
+      }
+      expect(mocks.claimSandboxOperation).not.toHaveBeenCalled();
+      expect(mocks.createRuntimeOpenSandboxClient).not.toHaveBeenCalled();
+      expect(mocks.uploadArchiveStream).not.toHaveBeenCalled();
+
+      // 3. archiving + phase='claimed' 恢复：仍需执行含 onAdvanceTx 的上传步骤，抢占前即拒绝
+      const claimedPhaseStale = createResource('archiving', {
+        operation: {
+          id: 'op-stale-claimed',
+          type: 'archive',
+          phase: 'claimed',
+          startedAt: new Date('2026-07-01T00:00:00.000Z'),
+          heartbeatAt: new Date('2026-07-01T00:00:00.000Z')
+        }
+      });
+      const staleClaimedResult = await archiveSandboxResourceWithinLease({
+        resource: claimedPhaseStale,
+        lease: lease as any
+      });
+      expect(staleClaimedResult.status).toBe('failed');
+      if (staleClaimedResult.status === 'failed') {
+        expect(staleClaimedResult.cause).toBeInstanceOf(DbConfigurationError);
+      }
+      expect(mocks.claimSandboxOperation).not.toHaveBeenCalled();
+      expect(mocks.createRuntimeOpenSandboxClient).not.toHaveBeenCalled();
+      expect(mocks.uploadArchiveStream).not.toHaveBeenCalled();
+
+      // 4. 已越过 archiveUploaded 的恢复：后续无 onAdvanceTx 事务步骤，不得阻断容器/卷清理与完成
+      const pastUploaded = createResource('archiving', {
+        storage: {
+          archive: defaultArchive,
+          volumes: [
+            {
+              name: 'workspace',
+              claimName: 'fastgpt-session-sandbox-1-old',
+              mountPath: '/home/sandbox'
+            }
+          ],
+          mountPath: '/home/sandbox'
+        },
+        operation: {
+          id: 'op-past-uploaded',
+          type: 'archive',
+          phase: 'archiveUploaded',
+          startedAt: new Date('2026-07-01T00:00:00.000Z'),
+          heartbeatAt: new Date('2026-07-01T00:00:00.000Z')
+        }
+      });
+      const remoteClient = createRuntimeSandbox('fastgpt-session-sandbox-1-old');
+      mocks.createOpenSandboxResourceClient.mockReturnValueOnce(remoteClient);
+      mocks.claimSandboxOperation.mockResolvedValueOnce(pastUploaded);
+      mocks.advanceSandboxOperation.mockImplementation(async ({ phase }: { phase: string }) => ({
+        ...pastUploaded,
+        operation: { ...pastUploaded.operation, phase }
+      }));
+      mocks.completeSandboxOperation.mockResolvedValueOnce({
+        ...pastUploaded,
+        status: 'archived',
+        operation: undefined
+      });
+      const resumeResult = await archiveSandboxResourceWithinLease({
+        resource: pastUploaded,
+        lease: lease as any
+      });
+      expect(resumeResult.status).toBe('success');
+      expect(mocks.claimSandboxOperation).toHaveBeenCalledTimes(1);
+      expect(remoteClient.delete).toHaveBeenCalledTimes(1);
+      expect(mocks.deleteSessionVolume).toHaveBeenCalledTimes(1);
+      expect(obTxSpy).not.toHaveBeenCalled();
+      expect(mongoTxSpy).not.toHaveBeenCalled();
+    } finally {
+      await closeDbRuntime();
+      configureDbRuntime({
+        dialect: 'mongo',
+        mainWriteUrl: 'mongodb://127.0.0.1:27017/fastgpt'
+      });
+    }
   });
 });
