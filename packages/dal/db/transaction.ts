@@ -259,53 +259,26 @@ export type RunInTransactionOptions = {
   retryBackoffBaseMs?: number;
 };
 
-const sleepWithJitter = (baseMs: number, attempt: number): Promise<void> => {
-  if (baseMs <= 0) {
-    return Promise.resolve();
-  }
-  const cappedMs = Math.min(baseMs * 2 ** (attempt - 1), 200);
-  const jitteredMs = Math.max(1, Math.round(cappedMs * (0.5 + Math.random() * 0.5)));
-  return new Promise((resolve) => {
-    setTimeout(resolve, jitteredMs);
-  });
-};
+export type TransactionCompatibilityOptions = Pick<
+  RunInTransactionOptions,
+  'repos' | 'dialect' | 'timeoutScope' | 'readConsistency' | 'writeDurability' | 'runtime'
+>;
 
 /**
- * 在显式事务上下文中执行数据库编排逻辑。
- *
- * - 当 `datasource === 'log'` 且 `logMode === 'shared'`（默认回退复用主库）时，底层复用 `main` 连接池，
- *   但会话逻辑数据源仍标记为 `'log'`，防止业务把 `'main'` 与 `'log'` 仓储误混入同一事务；
- * - 命中 `DbTransactionOutcomeUnknownError`（如 OceanBase 6225 / 4012、Mongo `UnknownTransactionCommitResult`）
- *   时拒绝盲目重试，保留原始 cause 向上抛出；
- * - 命中确定已回滚的并发冲突时自动重跑（默认最多 3 次），并在每轮退出或驱动重试时销毁旧 `DbSession` 句柄与回调队列。
+ * 解析并校验事务选项是否与当前运行时方言兼容（无写入、不开空事务）。
+ * 供 `runInTransaction` 与外部资金操作前的预检入口共用，保证方言推导与 OceanBase 限制单一事实源。
  */
-export const runInTransaction = async <T>(
-  fn: (tx: DbSession) => Promise<T>,
-  options: RunInTransactionOptions = {}
-): Promise<T> => {
+export const resolveValidatedTransactionRuntime = (
+  options: TransactionCompatibilityOptions = {}
+): DbRuntime => {
   const {
-    datasource = 'main',
-    dialect,
     repos,
-    maxConflictRetries = DEFAULT_MAX_CONFLICT_RETRIES,
-    timeoutMs = DEFAULT_TRANSACTION_TIMEOUT_MS,
+    dialect,
     timeoutScope,
     readConsistency,
     writeDurability,
-    runtime: explicitRuntime,
-    retryBackoffBaseMs = DEFAULT_CONFLICT_RETRY_BACKOFF_BASE_MS
+    runtime: explicitRuntime
   } = options;
-
-  if (!Number.isInteger(maxConflictRetries) || maxConflictRetries < 0) {
-    throw new DbConfigurationError(
-      `Invalid maxConflictRetries: expected non-negative integer, received ${String(maxConflictRetries)}`
-    );
-  }
-  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
-    throw new DbConfigurationError(
-      `Invalid timeoutMs: expected positive finite number, received ${String(timeoutMs)}`
-    );
-  }
 
   const runtime = (() => {
     // 显式传入 runtime 时直接以其方言校验 dialect 与 repos，绝不读取全局 DbRuntime 配置。
@@ -356,6 +329,66 @@ export const runInTransaction = async <T>(
         : `OceanBase transactions do not support non-default consistency options in Phase 1A (readConsistency=${String(readConsistency)}, writeDurability=${String(writeDurability)})`
     );
   }
+
+  return runtime;
+};
+
+const sleepWithJitter = (baseMs: number, attempt: number): Promise<void> => {
+  if (baseMs <= 0) {
+    return Promise.resolve();
+  }
+  const cappedMs = Math.min(baseMs * 2 ** (attempt - 1), 200);
+  const jitteredMs = Math.max(1, Math.round(cappedMs * (0.5 + Math.random() * 0.5)));
+  return new Promise((resolve) => {
+    setTimeout(resolve, jitteredMs);
+  });
+};
+
+/**
+ * 在显式事务上下文中执行数据库编排逻辑。
+ *
+ * - 当 `datasource === 'log'` 且 `logMode === 'shared'`（默认回退复用主库）时，底层复用 `main` 连接池，
+ *   但会话逻辑数据源仍标记为 `'log'`，防止业务把 `'main'` 与 `'log'` 仓储误混入同一事务；
+ * - 命中 `DbTransactionOutcomeUnknownError`（如 OceanBase 6225 / 4012、Mongo `UnknownTransactionCommitResult`）
+ *   时拒绝盲目重试，保留原始 cause 向上抛出；
+ * - 命中确定已回滚的并发冲突时自动重跑（默认最多 3 次），并在每轮退出或驱动重试时销毁旧 `DbSession` 句柄与回调队列。
+ */
+export const runInTransaction = async <T>(
+  fn: (tx: DbSession) => Promise<T>,
+  options: RunInTransactionOptions = {}
+): Promise<T> => {
+  const {
+    datasource = 'main',
+    dialect,
+    repos,
+    maxConflictRetries = DEFAULT_MAX_CONFLICT_RETRIES,
+    timeoutMs = DEFAULT_TRANSACTION_TIMEOUT_MS,
+    timeoutScope,
+    readConsistency,
+    writeDurability,
+    runtime: explicitRuntime,
+    retryBackoffBaseMs = DEFAULT_CONFLICT_RETRY_BACKOFF_BASE_MS
+  } = options;
+
+  if (!Number.isInteger(maxConflictRetries) || maxConflictRetries < 0) {
+    throw new DbConfigurationError(
+      `Invalid maxConflictRetries: expected non-negative integer, received ${String(maxConflictRetries)}`
+    );
+  }
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    throw new DbConfigurationError(
+      `Invalid timeoutMs: expected positive finite number, received ${String(timeoutMs)}`
+    );
+  }
+
+  const runtime = resolveValidatedTransactionRuntime({
+    dialect,
+    repos,
+    timeoutScope,
+    readConsistency,
+    writeDurability,
+    runtime: explicitRuntime
+  });
   const effectiveDatasource = runtime.resolveEffectiveDatasource(datasource);
   const runner = runtime.getTransactionRunner();
   const logger = runtime.getLogger();
