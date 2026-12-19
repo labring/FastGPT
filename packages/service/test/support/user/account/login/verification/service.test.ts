@@ -1,13 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DbConfigurationError } from '@fastgpt/dal/db/errors';
-import { createMongoRuntimeDeps } from '@fastgpt/dal/db/mongo/runtime';
-import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
-import * as dalTransaction from '@fastgpt/dal/db/transaction';
 import { getMongoServerTime } from '@fastgpt/dal/db/testing';
-import { createMockOceanBaseKysely } from '@fastgpt/dal/testing';
-import { configureDalRuntime } from '@fastgpt/service/common/db/dalRuntime';
 import { hashStr } from '@fastgpt/global/common/string/tools';
 import { connectionMongo } from '@fastgpt/service/common/mongo';
+import { withHybridOceanBaseMongoRuntime } from '@test/utils/hybridOceanBaseMongoFixture';
 import { clearTmpDataCollection, getTmpDataCollection } from '@test/utils/tmpDataFixture';
 import { SystemConfigsTypeEnum } from '@fastgpt/global/common/system/config/constants';
 import {
@@ -334,57 +330,29 @@ describe('login verification service', () => {
       ttlPreset: 'medium'
     });
 
-    const origRunInTransaction = dalTransaction.runInTransaction;
-    let callbackExecuted = false;
-    vi.spyOn(dalTransaction, 'runInTransaction').mockImplementation((callback, options) =>
-      origRunInTransaction(async (tx) => {
-        callbackExecuted = true;
-        return callback(tx);
-      }, options)
-    );
-
-    const mockOb = createMockOceanBaseKysely(() => ({ rows: [] }));
-    const oceanBaseTxSpy = vi.fn(async ({ execute }) => execute(mockOb.db));
-    const mongoStartSessionSpy = vi.spyOn(connectionMongo, 'startSession');
     const handler = vi.fn(async () => 'unreachable');
 
-    try {
-      await closeDbRuntime();
-      const mongoDeps = createMongoRuntimeDeps({ getMainClient: () => connectionMongo });
-      configureDbRuntime({
-        dialect: 'oceanbase',
-        mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
-        oceanBaseExecutorResolver: () => mockOb.db,
-        transactionRunner: oceanBaseTxSpy,
-        fallbackMongo: {
-          mainWriteUrl: process.env.MONGODB_URI ?? 'mongodb://127.0.0.1:27017/fastgpt',
-          mongoModelBinder: mongoDeps.mongoModelBinder,
-          transactionRunner: mongoDeps.transactionRunner
-        }
-      });
-
-      const attempt = consumeLoginVerification(
-        {
-          challenge: challenge.challenge,
-          code: '123456',
-          repos: COMPLETE_PASSWORD_LOGIN_TX_REPOS
-        },
-        handler
-      );
-      await expect(attempt).rejects.toThrow(DbConfigurationError);
-      await expect(attempt).rejects.toThrow(
-        'Cannot mix oceanbase-capable and mongo-only repositories'
-      );
-      expect(callbackExecuted).toBe(false);
-      expect(handler).not.toHaveBeenCalled();
-      expect(oceanBaseTxSpy).not.toHaveBeenCalled();
-      expect(mongoStartSessionSpy).not.toHaveBeenCalled();
-      expect(mockOb.queries).toHaveLength(0);
-    } finally {
-      vi.restoreAllMocks();
-      await closeDbRuntime();
-      configureDalRuntime({ dialect: 'mongo' });
-    }
+    await withHybridOceanBaseMongoRuntime(
+      async ({ mockOb, oceanBaseTxSpy, mongoStartSessionSpy, hasCallbackExecuted }) => {
+        const attempt = consumeLoginVerification(
+          {
+            challenge: challenge.challenge,
+            code: '123456',
+            repos: COMPLETE_PASSWORD_LOGIN_TX_REPOS
+          },
+          handler
+        );
+        await expect(attempt).rejects.toThrow(DbConfigurationError);
+        await expect(attempt).rejects.toThrow(
+          'Cannot mix oceanbase-capable and mongo-only repositories'
+        );
+        expect(hasCallbackExecuted()).toBe(false);
+        expect(handler).not.toHaveBeenCalled();
+        expect(oceanBaseTxSpy).not.toHaveBeenCalled();
+        expect(mongoStartSessionSpy).not.toHaveBeenCalled();
+        expect(mockOb.queries).toHaveLength(0);
+      }
+    );
 
     await expect(
       getTmpDataCollection().countDocuments({

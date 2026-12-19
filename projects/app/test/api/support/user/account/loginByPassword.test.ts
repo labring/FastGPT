@@ -7,11 +7,7 @@ import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { DefaultGroupName } from '@fastgpt/global/support/user/team/group/constant';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbConfigurationError } from '@fastgpt/dal/db/errors';
-import { createMongoRuntimeDeps } from '@fastgpt/dal/db/mongo/runtime';
-import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
-import * as dalTransaction from '@fastgpt/dal/db/transaction';
-import { createMockOceanBaseKysely } from '@fastgpt/dal/testing';
-import { configureDalRuntime } from '@fastgpt/service/common/db/dalRuntime';
+import { withHybridOceanBaseMongoRuntime } from '@test/utils/hybridOceanBaseMongoFixture';
 import { AccountCancellationRepoToken } from '@fastgpt/dal/db/repos/accountCancellation/repo';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
@@ -1103,67 +1099,41 @@ describe('loginByPassword API', () => {
     });
     await saveLoginCode(username);
 
-    const origRunInTransaction = dalTransaction.runInTransaction;
-    let callbackExecuted = false;
-    vi.spyOn(dalTransaction, 'runInTransaction').mockImplementation((callback, options) =>
-      origRunInTransaction(async (tx) => {
-        callbackExecuted = true;
-        return callback(tx);
-      }, options)
-    );
-
-    const mockOb = createMockOceanBaseKysely((query) => {
-      const lower = query.sql.toLowerCase();
-      if (lower.startsWith('select') && lower.includes('from `users`')) {
-        return { rows: [{ _id: String(hybridUser._id), username: hybridUser.username }] };
-      }
-      return { rows: [] };
-    });
-    const oceanBaseTxSpy = vi.fn(async ({ execute }) => execute(mockOb.db));
-    const mongoStartSessionSpy = vi.spyOn(connectionMongo, 'startSession');
-
-    try {
-      await closeDbRuntime();
-      const mongoDeps = createMongoRuntimeDeps({ getMainClient: () => connectionMongo });
-      configureDbRuntime({
-        dialect: 'oceanbase',
-        mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
-        oceanBaseExecutorResolver: () => mockOb.db,
-        transactionRunner: oceanBaseTxSpy,
-        fallbackMongo: {
-          mainWriteUrl: process.env.MONGODB_URI ?? 'mongodb://127.0.0.1:27017/fastgpt',
-          mongoModelBinder: mongoDeps.mongoModelBinder,
-          transactionRunner: mongoDeps.transactionRunner
-        }
-      });
-
-      const res = await Call<LoginByPasswordBodyType, Record<string, never>, any>(
-        loginApi.default,
-        {
-          body: {
-            username: hybridUser.username,
-            password: 'testpassword',
-            code: '123456',
-            language: 'en'
+    await withHybridOceanBaseMongoRuntime(
+      async ({ mockOb, oceanBaseTxSpy, mongoStartSessionSpy, hasCallbackExecuted }) => {
+        const res = await Call<LoginByPasswordBodyType, Record<string, never>, any>(
+          loginApi.default,
+          {
+            body: {
+              username: hybridUser.username,
+              password: 'testpassword',
+              code: '123456',
+              language: 'en'
+            }
           }
-        }
-      );
+        );
 
-      expect(res.code).toBe(500);
-      expect(res.error).toBeInstanceOf(DbConfigurationError);
-      expect(String(res.error.message)).toContain(
-        'Cannot mix oceanbase-capable and mongo-only repositories'
-      );
-      expect(callbackExecuted).toBe(false);
-      expect(oceanBaseTxSpy).not.toHaveBeenCalled();
-      expect(mongoStartSessionSpy).not.toHaveBeenCalled();
-      expect(mockOb.queries.every((q) => q.sql.toLowerCase().startsWith('select'))).toBe(true);
-      expect(setCookie).not.toHaveBeenCalled();
-    } finally {
-      vi.restoreAllMocks();
-      await closeDbRuntime();
-      configureDalRuntime({ dialect: 'mongo' });
-    }
+        expect(res.code).toBe(500);
+        expect(res.error).toBeInstanceOf(DbConfigurationError);
+        expect(String(res.error.message)).toContain(
+          'Cannot mix oceanbase-capable and mongo-only repositories'
+        );
+        expect(hasCallbackExecuted()).toBe(false);
+        expect(oceanBaseTxSpy).not.toHaveBeenCalled();
+        expect(mongoStartSessionSpy).not.toHaveBeenCalled();
+        expect(mockOb.queries.every((q) => q.sql.toLowerCase().startsWith('select'))).toBe(true);
+        expect(setCookie).not.toHaveBeenCalled();
+      },
+      {
+        onQuery: (query) => {
+          const lower = query.sql.toLowerCase();
+          if (lower.startsWith('select') && lower.includes('from `users`')) {
+            return { rows: [{ _id: String(hybridUser._id), username: hybridUser.username }] };
+          }
+          return { rows: [] };
+        }
+      }
+    );
 
     await expect(
       getTmpDataCollection().findOne({
