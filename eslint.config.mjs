@@ -129,9 +129,9 @@ const DAL_DB_SHARED_SYNTAX_REDLINES = [
   },
   {
     selector:
-      'ExpressionStatement > CallExpression[callee.object.type="ThisExpression"][callee.property.name=/^(txOpts|readOpts|db|readDb)$/], ExpressionStatement > UnaryExpression[operator="void"] > CallExpression[callee.object.type="ThisExpression"][callee.property.name=/^(txOpts|readOpts|db|readDb)$/]',
+      'ExpressionStatement > CallExpression[callee.object.type="ThisExpression"][callee.property.name=/^(txOpts|readOpts|db|readDb|prepareWriteTx)$/], ExpressionStatement > UnaryExpression[operator="void"] > CallExpression[callee.object.type="ThisExpression"][callee.property.name=/^(txOpts|readOpts|db|readDb|prepareWriteTx)$/]',
     message:
-      '禁止丢弃 this.txOpts / this.readOpts / this.db / this.readDb 的返回值，请用局部变量接收并在当前方法透传给底层调用。'
+      '禁止丢弃 this.txOpts / this.readOpts / this.db / this.readDb / this.prepareWriteTx 的返回值，请用局部变量接收并在当前方法透传给底层调用。'
   }
 ];
 

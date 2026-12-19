@@ -221,7 +221,7 @@ export class OceanBaseChatSettingRepository
     data,
     tx
   }: { data: CreateChatSettingWriteInput } & DbWriteOptions): Promise<ChatSettingDTO> {
-    const executor = this.db(tx);
+    const writeTx = this.prepareWriteTx(tx);
     const parsed = CreateChatSettingWriteSchema.parse(data);
     const id = parsed._id ?? createEntityId();
 
@@ -247,23 +247,20 @@ export class OceanBaseChatSettingRepository
     };
 
     if (parsed.quickAppIds.length === 0) {
-      await insertParent(executor);
+      await insertParent(writeTx.executor);
     } else {
-      await this.runWithTx({
-        tx,
-        fn: async (exec, activeTx) => {
-          await insertParent(exec);
-          await this.insertChunked({
-            table: ChatSettingQuickAppTableName,
-            rows: parsed.quickAppIds.map((appId, seq) => ({
-              _id: createEntityId(),
-              setting_id: id,
-              app_id: appId,
-              seq
-            })),
-            tx: activeTx
-          });
-        }
+      await writeTx.run(async (exec, activeTx) => {
+        await insertParent(exec);
+        await this.insertChunked({
+          table: ChatSettingQuickAppTableName,
+          rows: parsed.quickAppIds.map((appId, seq) => ({
+            _id: createEntityId(),
+            setting_id: id,
+            app_id: appId,
+            seq
+          })),
+          tx: activeTx
+        });
       });
     }
 
@@ -291,7 +288,7 @@ export class OceanBaseChatSettingRepository
     matchedCount: number;
     modifiedCount: number;
   }> {
-    const executor = this.db(tx);
+    const writeTx = this.prepareWriteTx(tx);
     const parsed = UpdateChatSettingWriteSchema.parse(data);
     const normalizedTeamId = this.tryNormalizeId(teamId);
     if (normalizedTeamId === null) {
@@ -319,7 +316,7 @@ export class OceanBaseChatSettingRepository
     }
 
     if (parsed.quickAppIds === undefined) {
-      const res = await executor
+      const res = await writeTx.executor
         .updateTable(ChatSettingTableName)
         .set(updateFields)
         .where('team_id', '=', normalizedTeamId)
@@ -332,59 +329,56 @@ export class OceanBaseChatSettingRepository
     }
 
     const nextQuickAppIds = parsed.quickAppIds;
-    return this.runWithTx({
-      tx,
-      fn: async (exec, activeTx) => {
-        const existingParent = await exec
-          .selectFrom(ChatSettingTableName)
-          .select('_id')
-          .where('team_id', '=', normalizedTeamId)
-          .limit(1)
-          .forUpdate()
-          .executeTakeFirst();
-        if (existingParent === undefined) {
-          return { matchedCount: 0, modifiedCount: 0 };
-        }
-
-        let scalarChanged = false;
-        if (hasScalarUpdate) {
-          const updateRes = await exec
-            .updateTable(ChatSettingTableName)
-            .set(updateFields)
-            .where('_id', '=', existingParent._id)
-            .executeTakeFirst();
-          scalarChanged = Number(updateRes.numChangedRows ?? 0n) > 0;
-        }
-
-        const existingQuickApps = await this.fetchQuickAppIds(exec, existingParent._id);
-        const quickAppsChanged =
-          existingQuickApps.length !== nextQuickAppIds.length ||
-          existingQuickApps.some((appId, index) => appId !== nextQuickAppIds[index]);
-
-        if (quickAppsChanged) {
-          await exec
-            .deleteFrom(ChatSettingQuickAppTableName)
-            .where('setting_id', '=', existingParent._id)
-            .execute();
-          if (nextQuickAppIds.length > 0) {
-            await this.insertChunked({
-              table: ChatSettingQuickAppTableName,
-              rows: nextQuickAppIds.map((appId, seq) => ({
-                _id: createEntityId(),
-                setting_id: existingParent._id,
-                app_id: appId,
-                seq
-              })),
-              tx: activeTx
-            });
-          }
-        }
-
-        return {
-          matchedCount: 1,
-          modifiedCount: scalarChanged || quickAppsChanged ? 1 : 0
-        };
+    return writeTx.run(async (exec, activeTx) => {
+      const existingParent = await exec
+        .selectFrom(ChatSettingTableName)
+        .select('_id')
+        .where('team_id', '=', normalizedTeamId)
+        .limit(1)
+        .forUpdate()
+        .executeTakeFirst();
+      if (existingParent === undefined) {
+        return { matchedCount: 0, modifiedCount: 0 };
       }
+
+      let scalarChanged = false;
+      if (hasScalarUpdate) {
+        const updateRes = await exec
+          .updateTable(ChatSettingTableName)
+          .set(updateFields)
+          .where('_id', '=', existingParent._id)
+          .executeTakeFirst();
+        scalarChanged = Number(updateRes.numChangedRows ?? 0n) > 0;
+      }
+
+      const existingQuickApps = await this.fetchQuickAppIds(exec, existingParent._id);
+      const quickAppsChanged =
+        existingQuickApps.length !== nextQuickAppIds.length ||
+        existingQuickApps.some((appId, index) => appId !== nextQuickAppIds[index]);
+
+      if (quickAppsChanged) {
+        await exec
+          .deleteFrom(ChatSettingQuickAppTableName)
+          .where('setting_id', '=', existingParent._id)
+          .execute();
+        if (nextQuickAppIds.length > 0) {
+          await this.insertChunked({
+            table: ChatSettingQuickAppTableName,
+            rows: nextQuickAppIds.map((appId, seq) => ({
+              _id: createEntityId(),
+              setting_id: existingParent._id,
+              app_id: appId,
+              seq
+            })),
+            tx: activeTx
+          });
+        }
+      }
+
+      return {
+        matchedCount: 1,
+        modifiedCount: scalarChanged || quickAppsChanged ? 1 : 0
+      };
     });
   }
 
@@ -393,104 +387,98 @@ export class OceanBaseChatSettingRepository
     appIds,
     tx
   }: { teamId: string; appIds: readonly string[] } & DbWriteOptions): Promise<number> {
-    const _executor = this.db(tx);
+    const writeTx = this.prepareWriteTx(tx);
     const normalizedTeamId = this.tryNormalizeId(teamId);
     const uniqueAppIds = toUniqueEntityIds(appIds);
     if (normalizedTeamId === null || uniqueAppIds.length === 0) {
       return 0;
     }
 
-    return this.runWithTx({
-      tx,
-      fn: async (exec) => {
-        // 1:1 对齐 MongoDB 按分片调用 updateMany 的 modifiedCount 累加语义
-        let modified = 0;
+    return writeTx.run(async (exec) => {
+      // 1:1 对齐 MongoDB 按分片调用 updateMany 的 modifiedCount 累加语义
+      let modified = 0;
 
-        for (const appChunk of this.chunkBatch(uniqueAppIds)) {
-          const matchedSettings = await exec
-            .selectFrom(ChatSettingTableName)
-            .select('_id')
-            .where('team_id', '=', normalizedTeamId)
-            .where((eb) =>
-              eb.exists(
-                eb
-                  .selectFrom(ChatSettingQuickAppTableName)
-                  .select('_id')
-                  .whereRef(
-                    `${ChatSettingQuickAppTableName}.setting_id`,
-                    '=',
-                    `${ChatSettingTableName}._id`
-                  )
-                  .where(`${ChatSettingQuickAppTableName}.app_id`, 'in', appChunk)
-              )
+      for (const appChunk of this.chunkBatch(uniqueAppIds)) {
+        const matchedSettings = await exec
+          .selectFrom(ChatSettingTableName)
+          .select('_id')
+          .where('team_id', '=', normalizedTeamId)
+          .where((eb) =>
+            eb.exists(
+              eb
+                .selectFrom(ChatSettingQuickAppTableName)
+                .select('_id')
+                .whereRef(
+                  `${ChatSettingQuickAppTableName}.setting_id`,
+                  '=',
+                  `${ChatSettingTableName}._id`
+                )
+                .where(`${ChatSettingQuickAppTableName}.app_id`, 'in', appChunk)
             )
-            .forUpdate()
-            .execute();
+          )
+          .forUpdate()
+          .execute();
 
-          if (matchedSettings.length === 0) {
-            continue;
-          }
-
-          const settingIds = matchedSettings.map((row) => row._id);
-          for (const settingChunk of this.chunkBatch(settingIds)) {
-            await exec
-              .deleteFrom(ChatSettingQuickAppTableName)
-              .where('setting_id', 'in', settingChunk)
-              .where('app_id', 'in', appChunk)
-              .execute();
-          }
-          modified += settingIds.length;
+        if (matchedSettings.length === 0) {
+          continue;
         }
 
-        return modified;
+        const settingIds = matchedSettings.map((row) => row._id);
+        for (const settingChunk of this.chunkBatch(settingIds)) {
+          await exec
+            .deleteFrom(ChatSettingQuickAppTableName)
+            .where('setting_id', 'in', settingChunk)
+            .where('app_id', 'in', appChunk)
+            .execute();
+        }
+        modified += settingIds.length;
       }
+
+      return modified;
     });
   }
 
   async deleteByTeam({ teamId, tx }: { teamId: string } & DbWriteOptions): Promise<number> {
-    const _executor = this.db(tx);
+    const writeTx = this.prepareWriteTx(tx);
     const normalizedTeamId = this.tryNormalizeId(teamId);
     if (normalizedTeamId === null) {
       return 0;
     }
 
-    return this.runWithTx({
-      tx,
-      fn: async (exec) => {
-        let deleted = 0;
-        const batchSize = DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE;
+    return writeTx.run(async (exec) => {
+      let deleted = 0;
+      const batchSize = DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE;
 
-        while (true) {
-          const rows = await exec
-            .selectFrom(ChatSettingTableName)
-            .select('_id')
-            .where('team_id', '=', normalizedTeamId)
-            .limit(batchSize)
-            .forUpdate()
-            .execute();
+      while (true) {
+        const rows = await exec
+          .selectFrom(ChatSettingTableName)
+          .select('_id')
+          .where('team_id', '=', normalizedTeamId)
+          .limit(batchSize)
+          .forUpdate()
+          .execute();
 
-          if (rows.length === 0) {
-            break;
-          }
-
-          const settingIds = rows.map((row) => row._id);
-          await exec
-            .deleteFrom(ChatSettingQuickAppTableName)
-            .where('setting_id', 'in', settingIds)
-            .execute();
-          const res = await exec
-            .deleteFrom(ChatSettingTableName)
-            .where('_id', 'in', settingIds)
-            .executeTakeFirst();
-          deleted += Number(res.numDeletedRows ?? 0n);
-
-          if (rows.length < batchSize) {
-            break;
-          }
+        if (rows.length === 0) {
+          break;
         }
 
-        return deleted;
+        const settingIds = rows.map((row) => row._id);
+        await exec
+          .deleteFrom(ChatSettingQuickAppTableName)
+          .where('setting_id', 'in', settingIds)
+          .execute();
+        const res = await exec
+          .deleteFrom(ChatSettingTableName)
+          .where('_id', 'in', settingIds)
+          .executeTakeFirst();
+        deleted += Number(res.numDeletedRows ?? 0n);
+
+        if (rows.length < batchSize) {
+          break;
+        }
       }
+
+      return deleted;
     });
   }
 }

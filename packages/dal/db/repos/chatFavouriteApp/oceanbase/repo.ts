@@ -221,7 +221,7 @@ export class OceanBaseChatFavouriteAppRepository
     teamId: string;
     items: readonly UpsertChatFavouriteAppItemWriteInput[];
   } & DbWriteOptions): Promise<number> {
-    const _executor = this.db(tx);
+    const writeTx = this.prepareWriteTx(tx);
     const parsedItems = items.map((item) => UpsertChatFavouriteAppItemWriteSchema.parse(item));
     const normalizedTeamId = this.tryNormalizeId(teamId);
     if (normalizedTeamId === null || parsedItems.length === 0) {
@@ -233,57 +233,54 @@ export class OceanBaseChatFavouriteAppRepository
       dedupedByAppId.set(item.appId, item);
     }
 
-    return this.runWithTx({
-      tx,
-      fn: async (exec) => {
-        let upsertedOrModified = 0;
+    return writeTx.run(async (exec) => {
+      let upsertedOrModified = 0;
 
-        for (const chunk of this.chunkBatch(Array.from(dedupedByAppId.values()))) {
-          const chunkAppIds = chunk.map((item) => item.appId);
-          const existingRows = await exec
-            .selectFrom(ChatFavouriteAppTableName)
-            .select(['app_id', 'order'])
-            .where('team_id', '=', normalizedTeamId)
-            .where('app_id', 'in', chunkAppIds)
-            .forUpdate()
-            .execute();
+      for (const chunk of this.chunkBatch(Array.from(dedupedByAppId.values()))) {
+        const chunkAppIds = chunk.map((item) => item.appId);
+        const existingRows = await exec
+          .selectFrom(ChatFavouriteAppTableName)
+          .select(['app_id', 'order'])
+          .where('team_id', '=', normalizedTeamId)
+          .where('app_id', 'in', chunkAppIds)
+          .forUpdate()
+          .execute();
 
-          const existingOrderByAppId = new Map<string, number | null>();
-          for (const row of existingRows) {
-            existingOrderByAppId.set(row.app_id, row.order);
-          }
-
-          let chunkCount = 0;
-          for (const item of chunk) {
-            if (!existingOrderByAppId.has(item.appId)) {
-              chunkCount += 1;
-            } else if (existingOrderByAppId.get(item.appId) !== item.order) {
-              chunkCount += 1;
-            }
-          }
-
-          await this.withUniqueConflict(() =>
-            exec
-              .insertInto(ChatFavouriteAppTableName)
-              .values(
-                chunk.map((item) => ({
-                  _id: createEntityId(),
-                  team_id: normalizedTeamId,
-                  app_id: item.appId,
-                  order: item.order
-                }))
-              )
-              .onDuplicateKeyUpdate({
-                order: sql`VALUES(\`order\`)`
-              })
-              .execute()
-          );
-
-          upsertedOrModified += chunkCount;
+        const existingOrderByAppId = new Map<string, number | null>();
+        for (const row of existingRows) {
+          existingOrderByAppId.set(row.app_id, row.order);
         }
 
-        return upsertedOrModified;
+        let chunkCount = 0;
+        for (const item of chunk) {
+          if (!existingOrderByAppId.has(item.appId)) {
+            chunkCount += 1;
+          } else if (existingOrderByAppId.get(item.appId) !== item.order) {
+            chunkCount += 1;
+          }
+        }
+
+        await this.withUniqueConflict(() =>
+          exec
+            .insertInto(ChatFavouriteAppTableName)
+            .values(
+              chunk.map((item) => ({
+                _id: createEntityId(),
+                team_id: normalizedTeamId,
+                app_id: item.appId,
+                order: item.order
+              }))
+            )
+            .onDuplicateKeyUpdate({
+              order: sql`VALUES(\`order\`)`
+            })
+            .execute()
+        );
+
+        upsertedOrModified += chunkCount;
       }
+
+      return upsertedOrModified;
     });
   }
 
@@ -295,28 +292,25 @@ export class OceanBaseChatFavouriteAppRepository
     teamId: string;
     items: readonly ReorderChatFavouriteAppItemWriteInput[];
   } & DbWriteOptions): Promise<number> {
-    const _executor = this.db(tx);
+    const writeTx = this.prepareWriteTx(tx);
     const parsedItems = items.map((item) => ReorderChatFavouriteAppItemWriteSchema.parse(item));
     const normalizedTeamId = this.tryNormalizeId(teamId);
     if (normalizedTeamId === null || parsedItems.length === 0) {
       return 0;
     }
 
-    return this.runWithTx({
-      tx,
-      fn: async (exec) => {
-        let modified = 0;
-        for (const item of parsedItems) {
-          const res = await exec
-            .updateTable(ChatFavouriteAppTableName)
-            .set({ order: item.order })
-            .where('team_id', '=', normalizedTeamId)
-            .where('_id', '=', item.id)
-            .executeTakeFirst();
-          modified += Number(res.numChangedRows ?? res.numUpdatedRows ?? 0n);
-        }
-        return modified;
+    return writeTx.run(async (exec) => {
+      let modified = 0;
+      for (const item of parsedItems) {
+        const res = await exec
+          .updateTable(ChatFavouriteAppTableName)
+          .set({ order: item.order })
+          .where('team_id', '=', normalizedTeamId)
+          .where('_id', '=', item.id)
+          .executeTakeFirst();
+        modified += Number(res.numChangedRows ?? res.numUpdatedRows ?? 0n);
       }
+      return modified;
     });
   }
 
@@ -328,70 +322,67 @@ export class OceanBaseChatFavouriteAppRepository
     teamId: string;
     items: readonly UpdateChatFavouriteAppTagsItemWriteInput[];
   } & DbWriteOptions): Promise<number> {
-    const _executor = this.db(tx);
+    const writeTx = this.prepareWriteTx(tx);
     const parsedItems = items.map((item) => UpdateChatFavouriteAppTagsItemWriteSchema.parse(item));
     const normalizedTeamId = this.tryNormalizeId(teamId);
     if (normalizedTeamId === null || parsedItems.length === 0) {
       return 0;
     }
 
-    return this.runWithTx({
-      tx,
-      fn: async (exec, activeTx) => {
-        let modified = 0;
+    return writeTx.run(async (exec, activeTx) => {
+      let modified = 0;
 
-        for (const item of parsedItems) {
-          const parent = await exec
-            .selectFrom(ChatFavouriteAppTableName)
-            .select('_id')
-            .where('team_id', '=', normalizedTeamId)
-            .where('_id', '=', item.id)
-            .limit(1)
-            .forUpdate()
-            .executeTakeFirst();
-          if (parent === undefined) {
-            continue;
-          }
-
-          const existingTags = await exec
-            .selectFrom(ChatFavouriteAppTagTableName)
-            .select('tag_id')
-            .where('favourite_app_id', '=', item.id)
-            .orderBy('seq', 'asc')
-            .orderBy('_id', 'asc')
-            .execute();
-
-          const tagsChanged =
-            existingTags.length !== item.tags.length ||
-            existingTags.some((row, index) => row.tag_id !== item.tags[index]);
-
-          if (!tagsChanged) {
-            continue;
-          }
-
-          await exec
-            .deleteFrom(ChatFavouriteAppTagTableName)
-            .where('favourite_app_id', '=', item.id)
-            .execute();
-
-          if (item.tags.length > 0) {
-            await this.insertChunked({
-              table: ChatFavouriteAppTagTableName,
-              rows: item.tags.map((tagId, seq) => ({
-                _id: createEntityId(),
-                favourite_app_id: item.id,
-                tag_id: tagId,
-                seq
-              })),
-              tx: activeTx
-            });
-          }
-
-          modified += 1;
+      for (const item of parsedItems) {
+        const parent = await exec
+          .selectFrom(ChatFavouriteAppTableName)
+          .select('_id')
+          .where('team_id', '=', normalizedTeamId)
+          .where('_id', '=', item.id)
+          .limit(1)
+          .forUpdate()
+          .executeTakeFirst();
+        if (parent === undefined) {
+          continue;
         }
 
-        return modified;
+        const existingTags = await exec
+          .selectFrom(ChatFavouriteAppTagTableName)
+          .select('tag_id')
+          .where('favourite_app_id', '=', item.id)
+          .orderBy('seq', 'asc')
+          .orderBy('_id', 'asc')
+          .execute();
+
+        const tagsChanged =
+          existingTags.length !== item.tags.length ||
+          existingTags.some((row, index) => row.tag_id !== item.tags[index]);
+
+        if (!tagsChanged) {
+          continue;
+        }
+
+        await exec
+          .deleteFrom(ChatFavouriteAppTagTableName)
+          .where('favourite_app_id', '=', item.id)
+          .execute();
+
+        if (item.tags.length > 0) {
+          await this.insertChunked({
+            table: ChatFavouriteAppTagTableName,
+            rows: item.tags.map((tagId, seq) => ({
+              _id: createEntityId(),
+              favourite_app_id: item.id,
+              tag_id: tagId,
+              seq
+            })),
+            tx: activeTx
+          });
+        }
+
+        modified += 1;
       }
+
+      return modified;
     });
   }
 
@@ -400,60 +391,57 @@ export class OceanBaseChatFavouriteAppRepository
     tagIds,
     tx
   }: { teamId: string; tagIds: readonly string[] } & DbWriteOptions): Promise<number> {
-    const _executor = this.db(tx);
+    const writeTx = this.prepareWriteTx(tx);
     const normalizedTeamId = this.tryNormalizeId(teamId);
     const uniqueTagIds = dedupeNonEmptyStrings(tagIds);
     if (normalizedTeamId === null || uniqueTagIds.length === 0) {
       return 0;
     }
 
-    return this.runWithTx({
-      tx,
-      fn: async (exec) => {
-        // 1:1 对齐 MongoDB 按分片调用 updateMany 的 modifiedCount 累加语义
-        let modified = 0;
+    return writeTx.run(async (exec) => {
+      // 1:1 对齐 MongoDB 按分片调用 updateMany 的 modifiedCount 累加语义
+      let modified = 0;
 
-        for (const tagChunk of this.chunkBatch(uniqueTagIds)) {
-          const tagHashes = tagChunk.map(hashTagId);
-          const matchedParents = await exec
-            .selectFrom(ChatFavouriteAppTableName)
-            .select('_id')
-            .where('team_id', '=', normalizedTeamId)
-            .where((eb) =>
-              eb.exists(
-                eb
-                  .selectFrom(ChatFavouriteAppTagTableName)
-                  .select('_id')
-                  .whereRef(
-                    `${ChatFavouriteAppTagTableName}.favourite_app_id`,
-                    '=',
-                    `${ChatFavouriteAppTableName}._id`
-                  )
-                  .where(`${ChatFavouriteAppTagTableName}.tag_id_hash`, 'in', tagHashes)
-                  .where(`${ChatFavouriteAppTagTableName}.tag_id`, 'in', tagChunk)
-              )
+      for (const tagChunk of this.chunkBatch(uniqueTagIds)) {
+        const tagHashes = tagChunk.map(hashTagId);
+        const matchedParents = await exec
+          .selectFrom(ChatFavouriteAppTableName)
+          .select('_id')
+          .where('team_id', '=', normalizedTeamId)
+          .where((eb) =>
+            eb.exists(
+              eb
+                .selectFrom(ChatFavouriteAppTagTableName)
+                .select('_id')
+                .whereRef(
+                  `${ChatFavouriteAppTagTableName}.favourite_app_id`,
+                  '=',
+                  `${ChatFavouriteAppTableName}._id`
+                )
+                .where(`${ChatFavouriteAppTagTableName}.tag_id_hash`, 'in', tagHashes)
+                .where(`${ChatFavouriteAppTagTableName}.tag_id`, 'in', tagChunk)
             )
-            .forUpdate()
-            .execute();
+          )
+          .forUpdate()
+          .execute();
 
-          if (matchedParents.length === 0) {
-            continue;
-          }
-
-          const parentIds = matchedParents.map((row) => row._id);
-          for (const parentChunk of this.chunkBatch(parentIds)) {
-            await exec
-              .deleteFrom(ChatFavouriteAppTagTableName)
-              .where('favourite_app_id', 'in', parentChunk)
-              .where('tag_id_hash', 'in', tagHashes)
-              .where('tag_id', 'in', tagChunk)
-              .execute();
-          }
-          modified += parentIds.length;
+        if (matchedParents.length === 0) {
+          continue;
         }
 
-        return modified;
+        const parentIds = matchedParents.map((row) => row._id);
+        for (const parentChunk of this.chunkBatch(parentIds)) {
+          await exec
+            .deleteFrom(ChatFavouriteAppTagTableName)
+            .where('favourite_app_id', 'in', parentChunk)
+            .where('tag_id_hash', 'in', tagHashes)
+            .where('tag_id', 'in', tagChunk)
+            .execute();
+        }
+        modified += parentIds.length;
       }
+
+      return modified;
     });
   }
 
@@ -462,39 +450,36 @@ export class OceanBaseChatFavouriteAppRepository
     teamId,
     tx
   }: { id: string; teamId: string } & DbWriteOptions): Promise<number> {
-    const _executor = this.db(tx);
+    const writeTx = this.prepareWriteTx(tx);
     const normalizedId = this.tryNormalizeId(id);
     const normalizedTeamId = this.tryNormalizeId(teamId);
     if (normalizedId === null || normalizedTeamId === null) {
       return 0;
     }
 
-    return this.runWithTx({
-      tx,
-      fn: async (exec) => {
-        const existing = await exec
-          .selectFrom(ChatFavouriteAppTableName)
-          .select('_id')
-          .where('_id', '=', normalizedId)
-          .where('team_id', '=', normalizedTeamId)
-          .limit(1)
-          .forUpdate()
-          .executeTakeFirst();
-        if (existing === undefined) {
-          return 0;
-        }
-
-        await exec
-          .deleteFrom(ChatFavouriteAppTagTableName)
-          .where('favourite_app_id', '=', normalizedId)
-          .execute();
-        const res = await exec
-          .deleteFrom(ChatFavouriteAppTableName)
-          .where('_id', '=', normalizedId)
-          .where('team_id', '=', normalizedTeamId)
-          .executeTakeFirst();
-        return Number(res.numDeletedRows ?? 0n);
+    return writeTx.run(async (exec) => {
+      const existing = await exec
+        .selectFrom(ChatFavouriteAppTableName)
+        .select('_id')
+        .where('_id', '=', normalizedId)
+        .where('team_id', '=', normalizedTeamId)
+        .limit(1)
+        .forUpdate()
+        .executeTakeFirst();
+      if (existing === undefined) {
+        return 0;
       }
+
+      await exec
+        .deleteFrom(ChatFavouriteAppTagTableName)
+        .where('favourite_app_id', '=', normalizedId)
+        .execute();
+      const res = await exec
+        .deleteFrom(ChatFavouriteAppTableName)
+        .where('_id', '=', normalizedId)
+        .where('team_id', '=', normalizedTeamId)
+        .executeTakeFirst();
+      return Number(res.numDeletedRows ?? 0n);
     });
   }
 
@@ -503,61 +488,56 @@ export class OceanBaseChatFavouriteAppRepository
     appIds,
     tx
   }: { teamId: string; appIds: readonly string[] } & DbWriteOptions): Promise<number> {
-    const _executor = this.db(tx);
+    const writeTx = this.prepareWriteTx(tx);
     const normalizedTeamId = this.tryNormalizeId(teamId);
     const validAppIds = toUniqueEntityIds(appIds);
     if (normalizedTeamId === null || validAppIds.length === 0) {
       return 0;
     }
 
-    return this.runWithTx({
-      tx,
-      fn: async (exec) => {
-        let deleted = 0;
-        for (const appChunk of this.chunkBatch(validAppIds)) {
-          deleted += await this.deleteFavouriteAppsInBatches({
-            executor: exec,
-            selectBatchIds: async (batchSize) => {
-              const rows = await exec
-                .selectFrom(ChatFavouriteAppTableName)
-                .select('_id')
-                .where('team_id', '=', normalizedTeamId)
-                .where('app_id', 'in', appChunk)
-                .limit(batchSize)
-                .forUpdate()
-                .execute();
-              return rows.map((row) => row._id);
-            }
-          });
-        }
-        return deleted;
-      }
-    });
-  }
-
-  async deleteByTeam({ teamId, tx }: { teamId: string } & DbWriteOptions): Promise<number> {
-    const _executor = this.db(tx);
-    const normalizedTeamId = this.tryNormalizeId(teamId);
-    if (normalizedTeamId === null) {
-      return 0;
-    }
-
-    return this.runWithTx({
-      tx,
-      fn: (exec) =>
-        this.deleteFavouriteAppsInBatches({
+    return writeTx.run(async (exec) => {
+      let deleted = 0;
+      for (const appChunk of this.chunkBatch(validAppIds)) {
+        deleted += await this.deleteFavouriteAppsInBatches({
           executor: exec,
           selectBatchIds: async (batchSize) => {
             const rows = await exec
               .selectFrom(ChatFavouriteAppTableName)
               .select('_id')
               .where('team_id', '=', normalizedTeamId)
+              .where('app_id', 'in', appChunk)
               .limit(batchSize)
               .forUpdate()
               .execute();
             return rows.map((row) => row._id);
           }
-        })
+        });
+      }
+      return deleted;
     });
+  }
+
+  async deleteByTeam({ teamId, tx }: { teamId: string } & DbWriteOptions): Promise<number> {
+    const writeTx = this.prepareWriteTx(tx);
+    const normalizedTeamId = this.tryNormalizeId(teamId);
+    if (normalizedTeamId === null) {
+      return 0;
+    }
+
+    return writeTx.run((exec) =>
+      this.deleteFavouriteAppsInBatches({
+        executor: exec,
+        selectBatchIds: async (batchSize) => {
+          const rows = await exec
+            .selectFrom(ChatFavouriteAppTableName)
+            .select('_id')
+            .where('team_id', '=', normalizedTeamId)
+            .limit(batchSize)
+            .forUpdate()
+            .execute();
+          return rows.map((row) => row._id);
+        }
+      })
+    );
   }
 }

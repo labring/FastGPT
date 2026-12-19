@@ -1286,6 +1286,18 @@ describe('@fastgpt/dal repository export & Vitest alias boundary', () => {
         ruleId: 'fastgpt/no-parallel-tx-session'
       },
       {
+        name: 'oceanbase/repo.ts discarding this.prepareWriteTx(tx) return value',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/oceanbase/repo.ts'),
+        code: 'export class Demo {\n  prepareWriteTx!: (tx?: unknown) => { executor: unknown; run: <T>(fn: (e: unknown) => Promise<T>) => Promise<T> };\n  run(tx?: unknown) {\n    this.prepareWriteTx(tx);\n  }\n}\n',
+        ruleId: 'no-restricted-syntax'
+      },
+      {
+        name: 'oceanbase/repo.ts running Promise.all with writeTx.executor from this.prepareWriteTx(tx)',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/oceanbase/repo.ts'),
+        code: 'declare const write: (exec: unknown) => Promise<void>;\nexport class Demo {\n  prepareWriteTx!: (tx?: unknown) => { executor: unknown; run: <T>(fn: (e: unknown) => Promise<T>) => Promise<T> };\n  run(tx?: unknown) {\n    const writeTx = this.prepareWriteTx(tx);\n    return Promise.all([write(writeTx.executor), write(writeTx.executor)]);\n  }\n}\n',
+        ruleId: 'fastgpt/no-parallel-tx-session'
+      },
+      {
         name: 'test swallowing createIndexes() error',
         filePath: path.join(REPO_ROOT, 'packages/dal/test/db/demo.test.ts'),
         code: 'declare const model: { createIndexes: () => Promise<void> };\nexport const run = () => model.createIndexes().catch(() => undefined);\n',
@@ -1399,6 +1411,11 @@ describe('@fastgpt/dal repository export & Vitest alias boundary', () => {
         name: 'Pro schema guard test importing @fastgpt/dal/testing/schemaGuard',
         filePath: path.join(REPO_ROOT, 'pro/admin/test/dal/db/schema-drift-guard.test.ts'),
         code: "import { verifyMongoCollectionsIndexSync } from '@fastgpt/dal/testing/schemaGuard';\nexport const run = () => verifyMongoCollectionsIndexSync;\n"
+      },
+      {
+        name: 'oceanbase/repo.ts using this.prepareWriteTx(tx) with early return and sequential run',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/oceanbase/repo.ts'),
+        code: 'declare const write: (exec: unknown) => Promise<number>;\nexport class Demo {\n  prepareWriteTx!: (tx?: unknown) => { executor: unknown; run: <T>(fn: (e: unknown) => Promise<T>) => Promise<T> };\n  run(id: string | null, tx?: unknown) {\n    const writeTx = this.prepareWriteTx(tx);\n    if (!id) return Promise.resolve(0);\n    return writeTx.run((exec) => write(exec));\n  }\n}\n'
       },
       {
         name: 'clean Pro _shared contract with Zod and PersistedDateSchema',

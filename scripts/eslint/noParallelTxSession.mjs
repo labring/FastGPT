@@ -33,7 +33,7 @@ const PROMISE_COMBINATOR_METHODS = new Set(['all', 'allSettled', 'race', 'any'])
 const NON_SETTLING_COMBINATOR_METHODS = new Set(['race', 'any']);
 const BATCH_COMBINATOR_NAMES = new Set(['batchRun', 'batchRunSettled']);
 const TX_WRAPPER_NAMES = new Set(['mongoSessionRun', 'runInTransaction', 'withTransaction']);
-const DAL_TX_FACTORY_METHODS = new Set(['txOpts', 'readOpts', 'db', 'readDb']);
+const DAL_TX_FACTORY_METHODS = new Set(['txOpts', 'readOpts', 'db', 'readDb', 'prepareWriteTx']);
 const SESSION_BRIDGE_HELPERS = new Set([
   'bridgeClientSessionToDbSession',
   'bridgeDbSessionToClientSession',
@@ -602,7 +602,10 @@ const collectTxOrigins = (root, scope, ts, opts) => {
       ) {
         const methodName = node.expression.name.text;
         for (const arg of node.arguments) {
-          if ((methodName === 'txOpts' || methodName === 'db') && !isNullOrUndefinedExpr(arg, ts)) {
+          if (
+            (methodName === 'txOpts' || methodName === 'db' || methodName === 'prepareWriteTx') &&
+            !isNullOrUndefinedExpr(arg, ts)
+          ) {
             if (ts.isIdentifier(arg) && shadowed.has(arg.text)) continue;
             const before = origins.size;
             visit(arg, shadowed);

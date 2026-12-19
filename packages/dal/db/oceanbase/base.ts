@@ -443,6 +443,31 @@ export abstract class OceanBaseRepositoryBase<
   }
 
   /**
+   * 先绑定写执行器、再按需开启事务（用于含非法 ID / 空数组早退或单表/多表双分支的写方法）：
+   * - 首行调用即通过 `this.db(tx)` 校验运行时未关闭、方言/数据源一致及执行器解析器就绪；
+   * - 外传 `tx !== undefined` 时，`executor` 与 `run(...)` 复用本次已绑定的同一事务执行器（全程仅解析一次，杜绝误传非事务执行器）；
+   * - 未传 `tx` 时，早退分支或仅用 `executor` 的单表快路径不开事务，仅在调用 `run(...)` 时才按需开启隐式事务并由 `this.db(activeTx)` 解析事务连接。
+   */
+  protected prepareWriteTx(tx?: DbSession): {
+    executor: Kysely<TDatabase>;
+    run: <T>(
+      fn: (activeExecutor: Kysely<TDatabase>, activeTx: DbSession) => Promise<T>
+    ) => Promise<T>;
+  } {
+    const boundExecutor = this.db(tx);
+    return {
+      executor: boundExecutor,
+      run: <T>(fn: (activeExecutor: Kysely<TDatabase>, activeTx: DbSession) => Promise<T>) => {
+        if (tx !== undefined) {
+          this.assertRuntimeOpen(`execute OceanBase transaction on "${this.tableName}"`);
+          return fn(boundExecutor, tx);
+        }
+        return this.runWithTx({ fn });
+      }
+    };
+  }
+
+  /**
    * 复用外部事务或按当前仓储绑定 `datasource` 自动开启 OceanBase 事务：
    * - `tx !== undefined` 时始终由 `this.db(tx)` 唯一解析事务连接，避免外部误传非事务执行器导致父子写入分裂到不同连接；
    * - `tx === undefined` 时校验运行时未关闭且当前仓储归属活跃 `oceanbase` Runtime 后再开启事务，

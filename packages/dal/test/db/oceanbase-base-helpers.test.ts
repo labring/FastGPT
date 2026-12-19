@@ -286,8 +286,8 @@ class TestHelperOceanBaseRepository extends OceanBaseRepositoryBase<
       activeTx: DbSession
     ) => Promise<T>
   ): Promise<T> {
-    const _executor = this.db(tx);
-    return this.runWithTx({ tx, fn });
+    const writeTx = this.prepareWriteTx(tx);
+    return writeTx.run(fn);
   }
 
   readServerTime(tx?: DbSession): Promise<Date> {
@@ -824,7 +824,7 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
       chunkOceanBaseByParamBudget({ items: [1], estimateParams: () => 0, maxParams: 10 })
     ).toThrow(RangeError);
 
-    // getServerTime 兼容 Date、UTC 字符串，并对非法返回值 fail-closed；runWithTx 即使外部传 executor 仍校验 tx
+    // getServerTime 兼容 Date、UTC 字符串，并对非法返回值 fail-closed；异方言会话在回调前被拒绝
     let serverTimeReply: unknown = new Date('2026-12-19T05:00:00.123Z');
     const { db: timeDb } = createMockOceanBaseKysely((compiled) => {
       if (compiled.sql.includes('UTC_TIMESTAMP(3)')) {
@@ -858,7 +858,10 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
     ).rejects.toBeInstanceOf(DbConfigurationError);
     foreignMongoTx.dispose('aborted');
 
-    // 首行 this.db(tx) 对照：未注册执行器解析器时，非法 ID 早退方法仍须立即抛 DbConfigurationError；正常配置时早退返回 0 且不开启事务
+    // 首行 prepareWriteTx(tx) 对照：
+    // 1) 未注册执行器解析器时，非法 ID 早退方法仍立即抛 DbConfigurationError；
+    // 2) 正常配置下非法 ID 早退返回 0 且不开事务、零 SQL；
+    // 3) 外传有效 tx 执行完整查询时，执行器解析器全程仅调用 1 次（无重复 this.db(tx) 解析）且不开新事务。
     await closeDbRuntime();
     configureDbRuntime({
       dialect: 'oceanbase',
@@ -870,20 +873,50 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
     );
 
     await closeDbRuntime();
+    let resolverCalls = 0;
     let txRunnerCalls = 0;
+    const executedSqls: string[] = [];
+    const { db: countingDb } = createMockOceanBaseKysely(async (compiled) => {
+      executedSqls.push(compiled.sql);
+      return { rows: [] };
+    });
     configureDbRuntime({
       dialect: 'oceanbase',
       mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
-      oceanBaseExecutorResolver: ({ nativeTx }) =>
-        (nativeTx as typeof timeDb | undefined) ?? timeDb,
+      oceanBaseExecutorResolver: ({ nativeTx }) => {
+        resolverCalls += 1;
+        return (nativeTx as typeof countingDb | undefined) ?? countingDb;
+      },
       transactionRunner: async ({ execute }) => {
         txRunnerCalls += 1;
-        return execute(timeDb);
+        return execute(countingDb);
       }
     });
     const configuredFavRepo = injectRepo(ChatFavouriteAppRepoToken);
     expect(await configuredFavRepo.deleteByTeam({ teamId: 'bad' })).toBe(0);
+    expect(resolverCalls).toBe(1);
     expect(txRunnerCalls).toBe(0);
+    expect(executedSqls).toEqual([]);
+
+    resolverCalls = 0;
+    const externalObTx = createManagedDbSession({
+      dialect: 'oceanbase',
+      datasource: 'main',
+      nativeTx: countingDb
+    });
+    try {
+      expect(
+        await configuredFavRepo.deleteByTeam({
+          teamId: createEntityId(),
+          tx: externalObTx.session
+        })
+      ).toBe(0);
+      expect(resolverCalls).toBe(1);
+      expect(txRunnerCalls).toBe(0);
+      expect(executedSqls).toHaveLength(1);
+    } finally {
+      externalObTx.dispose('committed');
+    }
   });
 });
 

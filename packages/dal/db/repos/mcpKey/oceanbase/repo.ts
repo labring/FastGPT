@@ -313,7 +313,7 @@ export class OceanBaseMcpKeyRepository
   }
 
   async create({ data, tx }: { data: CreateMcpKeyWriteInput; tx?: DbSession }): Promise<McpKeyDTO> {
-    const executor = this.db(tx);
+    const writeTx = this.prepareWriteTx(tx);
     const parsed = CreateMcpKeyWriteSchema.parse(data);
     const id = createEntityId();
     const key = parsed.key ?? getNanoid(24);
@@ -335,26 +335,23 @@ export class OceanBaseMcpKeyRepository
     };
 
     if (parsed.apps.length === 0) {
-      await insertParent(executor);
+      await insertParent(writeTx.executor);
     } else {
-      await this.runWithTx({
-        tx,
-        fn: async (exec, activeTx) => {
-          await insertParent(exec);
-          await this.insertChunked({
-            table: McpKeyAppTableName,
-            rows: parsed.apps.map((app, seq) => ({
-              _id: createEntityId(),
-              mcp_key_id: id,
-              app_id: app.appId,
-              seq,
-              app_name: app.appName ?? null,
-              tool_name: app.toolName,
-              description: app.description
-            })),
-            tx: activeTx
-          });
-        }
+      await writeTx.run(async (exec, activeTx) => {
+        await insertParent(exec);
+        await this.insertChunked({
+          table: McpKeyAppTableName,
+          rows: parsed.apps.map((app, seq) => ({
+            _id: createEntityId(),
+            mcp_key_id: id,
+            app_id: app.appId,
+            seq,
+            app_name: app.appName ?? null,
+            tool_name: app.toolName,
+            description: app.description
+          })),
+          tx: activeTx
+        });
       });
     }
 
@@ -380,7 +377,7 @@ export class OceanBaseMcpKeyRepository
     data: UpdateMcpKeyWriteInput;
     tx?: DbSession;
   }): Promise<{ matchedCount: number; modifiedCount: number }> {
-    const executor = this.db(tx);
+    const writeTx = this.prepareWriteTx(tx);
     const parsed = UpdateMcpKeyWriteSchema.parse(data);
     const normalizedId = this.tryNormalizeId(id);
     if (normalizedId === null) {
@@ -403,7 +400,7 @@ export class OceanBaseMcpKeyRepository
     }
 
     if (parsed.apps === undefined) {
-      let query = executor
+      let query = writeTx.executor
         .updateTable(McpKeyTableName)
         .set(updateFields)
         .where('_id', '=', normalizedId);
@@ -418,76 +415,70 @@ export class OceanBaseMcpKeyRepository
     }
 
     const nextApps = parsed.apps;
-    return this.runWithTx({
-      tx,
-      fn: async (exec, activeTx) => {
-        let lockQuery = exec
-          .selectFrom(McpKeyTableName)
-          .select('_id')
+    return writeTx.run(async (exec, activeTx) => {
+      let lockQuery = exec
+        .selectFrom(McpKeyTableName)
+        .select('_id')
+        .where('_id', '=', normalizedId);
+      if (normalizedTeamId !== undefined) {
+        lockQuery = lockQuery.where('team_id', '=', normalizedTeamId);
+      }
+      const existingParent = await lockQuery.limit(1).forUpdate().executeTakeFirst();
+      if (existingParent === undefined) {
+        return { matchedCount: 0, modifiedCount: 0 };
+      }
+
+      let scalarChanged = false;
+      if (hasScalarUpdate) {
+        let updateQuery = exec
+          .updateTable(McpKeyTableName)
+          .set(updateFields)
           .where('_id', '=', normalizedId);
         if (normalizedTeamId !== undefined) {
-          lockQuery = lockQuery.where('team_id', '=', normalizedTeamId);
+          updateQuery = updateQuery.where('team_id', '=', normalizedTeamId);
         }
-        const existingParent = await lockQuery.limit(1).forUpdate().executeTakeFirst();
-        if (existingParent === undefined) {
-          return { matchedCount: 0, modifiedCount: 0 };
-        }
+        const updateRes = await updateQuery.executeTakeFirst();
+        scalarChanged = Number(updateRes.numChangedRows ?? 0n) > 0;
+      }
 
-        let scalarChanged = false;
-        if (hasScalarUpdate) {
-          let updateQuery = exec
-            .updateTable(McpKeyTableName)
-            .set(updateFields)
-            .where('_id', '=', normalizedId);
-          if (normalizedTeamId !== undefined) {
-            updateQuery = updateQuery.where('team_id', '=', normalizedTeamId);
-          }
-          const updateRes = await updateQuery.executeTakeFirst();
-          scalarChanged = Number(updateRes.numChangedRows ?? 0n) > 0;
-        }
-
-        let appsChanged = false;
-        if (nextApps.length > 0) {
-          // 1:1 对齐 MongoDB 整数组替换：子文档每次重新生成 _id，因此非空 apps 总是产生 modifiedCount=1
+      let appsChanged = false;
+      if (nextApps.length > 0) {
+        // 1:1 对齐 MongoDB 整数组替换：子文档每次重新生成 _id，因此非空 apps 总是产生 modifiedCount=1
+        await exec.deleteFrom(McpKeyAppTableName).where('mcp_key_id', '=', normalizedId).execute();
+        await this.insertChunked({
+          table: McpKeyAppTableName,
+          rows: nextApps.map((app, seq) => ({
+            _id: createEntityId(),
+            mcp_key_id: normalizedId,
+            app_id: app.appId,
+            seq,
+            app_name: app.appName ?? null,
+            tool_name: app.toolName,
+            description: app.description
+          })),
+          tx: activeTx
+        });
+        appsChanged = true;
+      } else {
+        const existingApp = await exec
+          .selectFrom(McpKeyAppTableName)
+          .select('_id')
+          .where('mcp_key_id', '=', normalizedId)
+          .limit(1)
+          .executeTakeFirst();
+        if (existingApp !== undefined) {
           await exec
             .deleteFrom(McpKeyAppTableName)
             .where('mcp_key_id', '=', normalizedId)
             .execute();
-          await this.insertChunked({
-            table: McpKeyAppTableName,
-            rows: nextApps.map((app, seq) => ({
-              _id: createEntityId(),
-              mcp_key_id: normalizedId,
-              app_id: app.appId,
-              seq,
-              app_name: app.appName ?? null,
-              tool_name: app.toolName,
-              description: app.description
-            })),
-            tx: activeTx
-          });
           appsChanged = true;
-        } else {
-          const existingApp = await exec
-            .selectFrom(McpKeyAppTableName)
-            .select('_id')
-            .where('mcp_key_id', '=', normalizedId)
-            .limit(1)
-            .executeTakeFirst();
-          if (existingApp !== undefined) {
-            await exec
-              .deleteFrom(McpKeyAppTableName)
-              .where('mcp_key_id', '=', normalizedId)
-              .execute();
-            appsChanged = true;
-          }
         }
-
-        return {
-          matchedCount: 1,
-          modifiedCount: scalarChanged || appsChanged ? 1 : 0
-        };
       }
+
+      return {
+        matchedCount: 1,
+        modifiedCount: scalarChanged || appsChanged ? 1 : 0
+      };
     });
   }
 
@@ -500,7 +491,7 @@ export class OceanBaseMcpKeyRepository
     teamId?: string;
     tx?: DbSession;
   }): Promise<number> {
-    const _executor = this.db(tx);
+    const writeTx = this.prepareWriteTx(tx);
     const normalizedId = this.tryNormalizeId(id);
     if (normalizedId === null) {
       return 0;
@@ -510,29 +501,26 @@ export class OceanBaseMcpKeyRepository
       return 0;
     }
 
-    return this.runWithTx({
-      tx,
-      fn: async (exec) => {
-        let checkQuery = exec
-          .selectFrom(McpKeyTableName)
-          .select('_id')
-          .where('_id', '=', normalizedId);
-        if (normalizedTeamId !== undefined) {
-          checkQuery = checkQuery.where('team_id', '=', normalizedTeamId);
-        }
-        const existing = await checkQuery.limit(1).forUpdate().executeTakeFirst();
-        if (existing === undefined) {
-          return 0;
-        }
-
-        await exec.deleteFrom(McpKeyAppTableName).where('mcp_key_id', '=', normalizedId).execute();
-        let deleteQuery = exec.deleteFrom(McpKeyTableName).where('_id', '=', normalizedId);
-        if (normalizedTeamId !== undefined) {
-          deleteQuery = deleteQuery.where('team_id', '=', normalizedTeamId);
-        }
-        const res = await deleteQuery.executeTakeFirst();
-        return Number(res.numDeletedRows ?? 0n);
+    return writeTx.run(async (exec) => {
+      let checkQuery = exec
+        .selectFrom(McpKeyTableName)
+        .select('_id')
+        .where('_id', '=', normalizedId);
+      if (normalizedTeamId !== undefined) {
+        checkQuery = checkQuery.where('team_id', '=', normalizedTeamId);
       }
+      const existing = await checkQuery.limit(1).forUpdate().executeTakeFirst();
+      if (existing === undefined) {
+        return 0;
+      }
+
+      await exec.deleteFrom(McpKeyAppTableName).where('mcp_key_id', '=', normalizedId).execute();
+      let deleteQuery = exec.deleteFrom(McpKeyTableName).where('_id', '=', normalizedId);
+      if (normalizedTeamId !== undefined) {
+        deleteQuery = deleteQuery.where('team_id', '=', normalizedTeamId);
+      }
+      const res = await deleteQuery.executeTakeFirst();
+      return Number(res.numDeletedRows ?? 0n);
     });
   }
 
@@ -545,31 +533,29 @@ export class OceanBaseMcpKeyRepository
     tmbId: string;
     tx?: DbSession;
   }): Promise<number> {
-    const _executor = this.db(tx);
+    const writeTx = this.prepareWriteTx(tx);
     const normalizedTeamId = this.tryNormalizeId(teamId);
     const normalizedTmbId = this.tryNormalizeId(tmbId);
     if (normalizedTeamId === null || normalizedTmbId === null) {
       return 0;
     }
 
-    return this.runWithTx({
-      tx,
-      fn: (exec) =>
-        this.deleteKeysInBatches({
-          executor: exec,
-          selectBatchIds: async (batchSize) => {
-            const rows = await exec
-              .selectFrom(McpKeyTableName)
-              .select('_id')
-              .where('team_id', '=', normalizedTeamId)
-              .where('tmb_id', '=', normalizedTmbId)
-              .limit(batchSize)
-              .forUpdate()
-              .execute();
-            return rows.map((row) => row._id);
-          }
-        })
-    });
+    return writeTx.run((exec) =>
+      this.deleteKeysInBatches({
+        executor: exec,
+        selectBatchIds: async (batchSize) => {
+          const rows = await exec
+            .selectFrom(McpKeyTableName)
+            .select('_id')
+            .where('team_id', '=', normalizedTeamId)
+            .where('tmb_id', '=', normalizedTmbId)
+            .limit(batchSize)
+            .forUpdate()
+            .execute();
+          return rows.map((row) => row._id);
+        }
+      })
+    );
   }
 
   async removeAppsFromTeam({
@@ -581,80 +567,75 @@ export class OceanBaseMcpKeyRepository
     appIds: readonly string[];
     tx?: DbSession;
   }): Promise<number> {
-    const _executor = this.db(tx);
+    const writeTx = this.prepareWriteTx(tx);
     const normalizedTeamId = this.tryNormalizeId(teamId);
     const validAppIds = toUniqueEntityIds(appIds);
     if (normalizedTeamId === null || validAppIds.length === 0) {
       return 0;
     }
 
-    return this.runWithTx({
-      tx,
-      fn: async (exec) => {
-        const modifiedKeyIds = new Set<string>();
+    return writeTx.run(async (exec) => {
+      const modifiedKeyIds = new Set<string>();
 
-        for (const appChunk of this.chunkBatch(validAppIds)) {
-          const matchedKeys = await exec
-            .selectFrom(McpKeyTableName)
-            .select('_id')
-            .where('team_id', '=', normalizedTeamId)
-            .where((eb) =>
-              eb.exists(
-                eb
-                  .selectFrom(McpKeyAppTableName)
-                  .select('_id')
-                  .whereRef(`${McpKeyAppTableName}.mcp_key_id`, '=', `${McpKeyTableName}._id`)
-                  .where(`${McpKeyAppTableName}.app_id`, 'in', appChunk)
-              )
+      for (const appChunk of this.chunkBatch(validAppIds)) {
+        const matchedKeys = await exec
+          .selectFrom(McpKeyTableName)
+          .select('_id')
+          .where('team_id', '=', normalizedTeamId)
+          .where((eb) =>
+            eb.exists(
+              eb
+                .selectFrom(McpKeyAppTableName)
+                .select('_id')
+                .whereRef(`${McpKeyAppTableName}.mcp_key_id`, '=', `${McpKeyTableName}._id`)
+                .where(`${McpKeyAppTableName}.app_id`, 'in', appChunk)
             )
-            .forUpdate()
-            .execute();
+          )
+          .forUpdate()
+          .execute();
 
-          if (matchedKeys.length === 0) {
-            continue;
-          }
-
-          const keyIds = matchedKeys.map((row) => row._id);
-          for (const keyChunk of this.chunkBatch(keyIds)) {
-            await exec
-              .deleteFrom(McpKeyAppTableName)
-              .where('mcp_key_id', 'in', keyChunk)
-              .where('app_id', 'in', appChunk)
-              .execute();
-          }
-          for (const keyId of keyIds) {
-            modifiedKeyIds.add(keyId);
-          }
+        if (matchedKeys.length === 0) {
+          continue;
         }
 
-        return modifiedKeyIds.size;
+        const keyIds = matchedKeys.map((row) => row._id);
+        for (const keyChunk of this.chunkBatch(keyIds)) {
+          await exec
+            .deleteFrom(McpKeyAppTableName)
+            .where('mcp_key_id', 'in', keyChunk)
+            .where('app_id', 'in', appChunk)
+            .execute();
+        }
+        for (const keyId of keyIds) {
+          modifiedKeyIds.add(keyId);
+        }
       }
+
+      return modifiedKeyIds.size;
     });
   }
 
   async deleteByTeam({ teamId, tx }: { teamId: string; tx?: DbSession }): Promise<number> {
-    const _executor = this.db(tx);
+    const writeTx = this.prepareWriteTx(tx);
     const normalizedTeamId = this.tryNormalizeId(teamId);
     if (normalizedTeamId === null) {
       return 0;
     }
 
-    return this.runWithTx({
-      tx,
-      fn: (exec) =>
-        this.deleteKeysInBatches({
-          executor: exec,
-          selectBatchIds: async (batchSize) => {
-            const rows = await exec
-              .selectFrom(McpKeyTableName)
-              .select('_id')
-              .where('team_id', '=', normalizedTeamId)
-              .limit(batchSize)
-              .forUpdate()
-              .execute();
-            return rows.map((row) => row._id);
-          }
-        })
-    });
+    return writeTx.run((exec) =>
+      this.deleteKeysInBatches({
+        executor: exec,
+        selectBatchIds: async (batchSize) => {
+          const rows = await exec
+            .selectFrom(McpKeyTableName)
+            .select('_id')
+            .where('team_id', '=', normalizedTeamId)
+            .limit(batchSize)
+            .forUpdate()
+            .execute();
+          return rows.map((row) => row._id);
+        }
+      })
+    );
   }
 }
