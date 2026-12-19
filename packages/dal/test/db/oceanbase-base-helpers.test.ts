@@ -855,6 +855,8 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
 
     expect(() => sqlCaseInsensitiveContains('bad col', '')).toThrow(RangeError);
     expect(() => sqlCaseInsensitiveContains('bad col', 'a')).toThrow(RangeError);
+    expect(() => sqlCaseInsensitiveContains('code', 'a\0b')).toThrow(RangeError);
+    expect(() => sqlCaseInsensitiveContains('code', '\0')).toThrow(RangeError);
 
     const emptyContainsSql = mockDb
       .selectFrom('ob_helper_items')
@@ -903,15 +905,18 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
       '[Ii]\u0307[Ssſ][Tt][Aa][Nn][Bb][Uu][Ll]'
     );
     expect(compileContainsPattern('ΟΣ')).toBe('[Οο][Σςσ]');
+    expect(compileContainsPattern('Σσς')).toBe('[Σςσ][Σςσ][Σςσ]');
     expect(compileContainsPattern('café')).toBe('[Cc][Aa][Ff][Éé]');
     expect(compileContainsPattern('研发A组')).toBe('研发[Aa]组');
     expect(compileContainsPattern('研发Ａ组')).toBe('研发[Ａａ]组');
     expect(compileContainsPattern('ßẞſKµΜμÅåÅ')).toBe(
       '[ßẞ][ßẞ][Ssſ][KkK][µΜμ][µΜμ][µΜμ][ÅåÅ][ÅåÅ][ÅåÅ]'
     );
-    expect(compileContainsPattern('ı1①カかｶ')).toBe('ı1①カかｶ');
-    expect(compileContainsPattern('\\^$.*+?()[]{}|\x00')).toBe(
-      '\\\\\\^\\$\\.\\*\\+\\?\\(\\)\\[\\]\\{\\}\\|\\x00'
+    // Unicode 14.0.0 边界：Unicode 15+ 新增的折叠对（ɤ/Ɤ、Ᲊ/ᲊ）与 İ/ı 不得互折，保持单字符字面量。
+    expect(compileContainsPattern('ɤꟋᲉᲊİı1①カかｶ')).toBe('ɤꟋᲉᲊİı1①カかｶ');
+    expect(compileContainsPattern('a\\0b')).toBe('[Aa]\\\\0[Bb]');
+    expect(compileContainsPattern('\\^$.*+?()[]{}|')).toBe(
+      '\\\\\\^\\$\\.\\*\\+\\?\\(\\)\\[\\]\\{\\}\\|'
     );
 
     // NO-PAD UTF-8 字节序：U+FFFF (EF BF BF) < U+1F600 😀 (F0 9F 98 80)，且区分尾空格 ('a' < 'a ')

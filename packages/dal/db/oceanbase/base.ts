@@ -10,6 +10,7 @@ import {
 } from 'kysely';
 import type z from 'zod';
 import { isValidEntityId, normalizeEntityId } from '@fastgpt/global/common/string/entityId';
+import { replaceRegChars } from '@fastgpt/global/common/string/tools';
 import { RepositoryBase } from '../base';
 import {
   DbConfigurationError,
@@ -262,103 +263,284 @@ export const sqlLikeWithEscape = (
   return sql<SqlBool>`${lhs} LIKE CONVERT(${patternBytes} USING utf8mb4) COLLATE utf8mb4_bin ESCAPE '!'`;
 };
 
-const OCEANBASE_REGEX_META_RE = /[\\^$.*+?()[\]{}|]/g;
-const escapeOceanBaseRegexMeta = (value: string): string =>
-  value.replace(OCEANBASE_REGEX_META_RE, '\\$&');
-
-let unicodeSimpleCaseFoldClassMapCache: Map<number, string> | undefined;
-
 /**
- * 惰性构建 Unicode Planes 0–1 的 Simple Case Folding 等价类字符集映射（进程级单例）。
+ * Unicode 14.0.0 `CaseFolding.txt`（仅 `C` 通用与 `S` 简单折叠状态，共 1,424 个等价类 / 2,878 个码点）静态映射表。
  *
- * - 扫描 `0x0041..0x1FFFF`（跳过 UTF-16 代理项 `0xD800..0xDFFF`），仅以单码点 `toLowerCase()`/`toUpperCase()` 结果建边，
- *   并用 `RegExp('^...$', 'iu')` 二次核验，排除土耳其语 `İ`/`ı` 这类非 Simple Case Folding 映射；
- * - 通过 Union-Find 合并多成员等价类（如 `A`/`a` → `[Aa]`、`Σ`/`σ`/`ς` → `[Σςσ]`、`ß`/`ẞ` → `[ßẞ]`、
- *   `S`/`s`/`ſ` → `[Ssſ]`、`K`/`k`/`K` → `[KkK]`、`µ`/`Μ`/`μ` → `[µΜμ]`、`Å`/`å`/`Å` → `[ÅåÅ]`、`Ａ`/`ａ` → `[Ａａ]`）；
- * - 宽度、假名与圈号字符（如 `1`/`１`/`①`、`カ`/`か`/`ｶ`）以及 `İ`/`ı` 保持单字符字面量，不扩大匹配范围。
+ * - 与 MongoDB 8.x 随附的 PCRE2 UCD 14.0.0 `/i` 语义保持一致，不随 Node.js 运行时 ICU/Unicode 版本漂移；
+ * - 全量 2,878 个码点均已验证不含正则字符类元字符（`]`、`\`、`-`、`^`、`[`）、NUL 或 UTF-16 代理项；
+ * - 零运行时 `0x0041..0x1FFFF` 全量扫描、零 `RegExp(..., 'iu')`、零并查集，按紧凑静态表惰性展开并进程级缓存。
+ *
+ * 由官方 `CaseFolding-14.0.0.txt` 确定性生成：请勿手工增删单个字符。
  */
-const getUnicodeSimpleCaseFoldClassMap = (): Map<number, string> => {
-  if (unicodeSimpleCaseFoldClassMapCache !== undefined) {
-    return unicodeSimpleCaseFoldClassMapCache;
-  }
+const UNICODE14_MULTI_MEMBER_CLASSES: readonly (readonly number[])[] = [
+  [0x004b, 0x006b, 0x212a],
+  [0x0053, 0x0073, 0x017f],
+  [0x00b5, 0x039c, 0x03bc],
+  [0x00c5, 0x00e5, 0x212b],
+  [0x01c4, 0x01c5, 0x01c6],
+  [0x01c7, 0x01c8, 0x01c9],
+  [0x01ca, 0x01cb, 0x01cc],
+  [0x01f1, 0x01f2, 0x01f3],
+  [0x0345, 0x0399, 0x03b9, 0x1fbe],
+  [0x0392, 0x03b2, 0x03d0],
+  [0x0395, 0x03b5, 0x03f5],
+  [0x0398, 0x03b8, 0x03d1, 0x03f4],
+  [0x039a, 0x03ba, 0x03f0],
+  [0x03a0, 0x03c0, 0x03d6],
+  [0x03a1, 0x03c1, 0x03f1],
+  [0x03a3, 0x03c2, 0x03c3],
+  [0x03a6, 0x03c6, 0x03d5],
+  [0x03a9, 0x03c9, 0x2126],
+  [0x0412, 0x0432, 0x1c80],
+  [0x0414, 0x0434, 0x1c81],
+  [0x041e, 0x043e, 0x1c82],
+  [0x0421, 0x0441, 0x1c83],
+  [0x0422, 0x0442, 0x1c84, 0x1c85],
+  [0x042a, 0x044a, 0x1c86],
+  [0x0462, 0x0463, 0x1c87],
+  [0x1c88, 0xa64a, 0xa64b],
+  [0x1e60, 0x1e61, 0x1e9b]
+];
 
-  const parent = new Map<number, number>();
-  const find = (node: number): number => {
-    let root = node;
-    while (parent.get(root) !== root) {
-      root = parent.get(root)!;
-    }
-    let current = node;
-    while (parent.get(current) !== root) {
-      const next = parent.get(current)!;
-      parent.set(current, root);
-      current = next;
-    }
-    return root;
-  };
-  const union = (left: number, right: number): void => {
-    if (!parent.has(left)) {
-      parent.set(left, left);
-    }
-    if (!parent.has(right)) {
-      parent.set(right, right);
-    }
-    const leftRoot = find(left);
-    const rightRoot = find(right);
-    if (leftRoot !== rightRoot) {
-      parent.set(leftRoot, rightRoot);
-    }
-  };
+/** 交替成对区间 `[start, count]`：表示 `(start + 2*i, start + 2*i + 1)`。 */
+const UNICODE14_ALTERNATING_PAIR_RANGES: readonly (readonly [number, number])[] = [
+  [0x0100, 24],
+  [0x0132, 3],
+  [0x0139, 8],
+  [0x014a, 23],
+  [0x0179, 3],
+  [0x0182, 2],
+  [0x01a0, 3],
+  [0x01b3, 2],
+  [0x01cd, 8],
+  [0x01de, 9],
+  [0x01f8, 20],
+  [0x0222, 9],
+  [0x0246, 5],
+  [0x0370, 2],
+  [0x03d8, 12],
+  [0x0464, 15],
+  [0x048a, 27],
+  [0x04c1, 7],
+  [0x04d0, 48],
+  [0x1e00, 48],
+  [0x1e62, 26],
+  [0x1ea0, 48],
+  [0x2c67, 3],
+  [0x2c80, 50],
+  [0x2ceb, 2],
+  [0xa640, 5],
+  [0xa64c, 17],
+  [0xa680, 14],
+  [0xa722, 7],
+  [0xa732, 31],
+  [0xa779, 2],
+  [0xa77e, 5],
+  [0xa790, 2],
+  [0xa796, 10],
+  [0xa7b4, 8],
+  [0xa7c7, 2],
+  [0xa7d6, 2]
+];
 
-  for (let cp = 0x0041; cp <= 0x1ffff; cp += 1) {
-    if (cp >= 0xd800 && cp <= 0xdfff) {
-      continue;
-    }
-    const ch = String.fromCodePoint(cp);
-    const lower = ch.toLowerCase();
-    const upper = ch.toUpperCase();
-    if (lower === ch && upper === ch) {
-      continue;
-    }
-    const foldCheck = new RegExp(`^${escapeOceanBaseRegexMeta(ch)}$`, 'iu');
-    for (const variant of [lower, upper]) {
-      if (variant === ch) {
-        continue;
-      }
-      const variantCp = variant.codePointAt(0);
-      if (variantCp === undefined || String.fromCodePoint(variantCp) !== variant) {
-        continue;
-      }
-      if (foldCheck.test(variant)) {
-        union(cp, variantCp);
-      }
-    }
-  }
+/** 平行偏移区间 `[start, count, delta]`：表示 `(start + i, start + i + delta)`。 */
+const UNICODE14_PARALLEL_PAIR_RANGES: readonly (readonly [number, number, number])[] = [
+  [0x0041, 10, 0x0020],
+  [0x004c, 7, 0x0020],
+  [0x0054, 7, 0x0020],
+  [0x00c0, 5, 0x0020],
+  [0x00c6, 17, 0x0020],
+  [0x00d8, 7, 0x0020],
+  [0x0189, 2, 0x00cd],
+  [0x01b1, 2, 0x00d9],
+  [0x023f, 2, 0x2a3f],
+  [0x037b, 3, 0x0082],
+  [0x0388, 3, 0x0025],
+  [0x038e, 2, 0x003f],
+  [0x0393, 2, 0x0020],
+  [0x0396, 2, 0x0020],
+  [0x039d, 3, 0x0020],
+  [0x03a4, 2, 0x0020],
+  [0x03a7, 2, 0x0020],
+  [0x03aa, 2, 0x0020],
+  [0x0400, 16, 0x0050],
+  [0x0410, 2, 0x0020],
+  [0x0415, 9, 0x0020],
+  [0x041f, 2, 0x0020],
+  [0x0423, 7, 0x0020],
+  [0x042b, 5, 0x0020],
+  [0x0531, 38, 0x0030],
+  [0x10a0, 38, 0x1c60],
+  [0x10d0, 43, 0x0bc0],
+  [0x10fd, 3, 0x0bc0],
+  [0x13a0, 80, 0x97d0],
+  [0x13f0, 6, 0x0008],
+  [0x1f00, 8, 0x0008],
+  [0x1f10, 6, 0x0008],
+  [0x1f20, 8, 0x0008],
+  [0x1f30, 8, 0x0008],
+  [0x1f40, 6, 0x0008],
+  [0x1f60, 8, 0x0008],
+  [0x1f70, 2, 0x004a],
+  [0x1f72, 4, 0x0056],
+  [0x1f76, 2, 0x0064],
+  [0x1f78, 2, 0x0080],
+  [0x1f7a, 2, 0x0070],
+  [0x1f7c, 2, 0x007e],
+  [0x1f80, 8, 0x0008],
+  [0x1f90, 8, 0x0008],
+  [0x1fa0, 8, 0x0008],
+  [0x1fb0, 2, 0x0008],
+  [0x1fd0, 2, 0x0008],
+  [0x1fe0, 2, 0x0008],
+  [0x2160, 16, 0x0010],
+  [0x24b6, 26, 0x001a],
+  [0x2c00, 48, 0x0030],
+  [0xff21, 26, 0x0020],
+  [0x10400, 40, 0x0028],
+  [0x104b0, 36, 0x0028],
+  [0x10570, 11, 0x0027],
+  [0x1057c, 15, 0x0027],
+  [0x1058c, 7, 0x0027],
+  [0x10594, 2, 0x0027],
+  [0x10c80, 51, 0x0040],
+  [0x118a0, 32, 0x0020],
+  [0x16e40, 32, 0x0020],
+  [0x1e900, 34, 0x0022]
+];
 
-  const groups = new Map<number, number[]>();
-  for (const cp of parent.keys()) {
-    const root = find(cp);
-    const members = groups.get(root);
-    if (members !== undefined) {
-      members.push(cp);
-    } else {
-      groups.set(root, [cp]);
-    }
+/** 零散双成员等价对 `[left, right]`（升序排列）。 */
+const UNICODE14_SINGLE_PAIRS: readonly (readonly [number, number])[] = [
+  [0x00df, 0x1e9e],
+  [0x00ff, 0x0178],
+  [0x0180, 0x0243],
+  [0x0181, 0x0253],
+  [0x0186, 0x0254],
+  [0x0187, 0x0188],
+  [0x018b, 0x018c],
+  [0x018e, 0x01dd],
+  [0x018f, 0x0259],
+  [0x0190, 0x025b],
+  [0x0191, 0x0192],
+  [0x0193, 0x0260],
+  [0x0194, 0x0263],
+  [0x0195, 0x01f6],
+  [0x0196, 0x0269],
+  [0x0197, 0x0268],
+  [0x0198, 0x0199],
+  [0x019a, 0x023d],
+  [0x019c, 0x026f],
+  [0x019d, 0x0272],
+  [0x019e, 0x0220],
+  [0x019f, 0x0275],
+  [0x01a6, 0x0280],
+  [0x01a7, 0x01a8],
+  [0x01a9, 0x0283],
+  [0x01ac, 0x01ad],
+  [0x01ae, 0x0288],
+  [0x01af, 0x01b0],
+  [0x01b7, 0x0292],
+  [0x01b8, 0x01b9],
+  [0x01bc, 0x01bd],
+  [0x01bf, 0x01f7],
+  [0x01f4, 0x01f5],
+  [0x023a, 0x2c65],
+  [0x023b, 0x023c],
+  [0x023e, 0x2c66],
+  [0x0241, 0x0242],
+  [0x0244, 0x0289],
+  [0x0245, 0x028c],
+  [0x0250, 0x2c6f],
+  [0x0251, 0x2c6d],
+  [0x0252, 0x2c70],
+  [0x025c, 0xa7ab],
+  [0x0261, 0xa7ac],
+  [0x0265, 0xa78d],
+  [0x0266, 0xa7aa],
+  [0x026a, 0xa7ae],
+  [0x026b, 0x2c62],
+  [0x026c, 0xa7ad],
+  [0x0271, 0x2c6e],
+  [0x027d, 0x2c64],
+  [0x0282, 0xa7c5],
+  [0x0287, 0xa7b1],
+  [0x029d, 0xa7b2],
+  [0x029e, 0xa7b0],
+  [0x0376, 0x0377],
+  [0x037f, 0x03f3],
+  [0x0386, 0x03ac],
+  [0x038c, 0x03cc],
+  [0x0391, 0x03b1],
+  [0x039b, 0x03bb],
+  [0x03cf, 0x03d7],
+  [0x03f2, 0x03f9],
+  [0x03f7, 0x03f8],
+  [0x03fa, 0x03fb],
+  [0x0413, 0x0433],
+  [0x0460, 0x0461],
+  [0x04c0, 0x04cf],
+  [0x10c7, 0x2d27],
+  [0x10cd, 0x2d2d],
+  [0x1d79, 0xa77d],
+  [0x1d7d, 0x2c63],
+  [0x1d8e, 0xa7c6],
+  [0x1f51, 0x1f59],
+  [0x1f53, 0x1f5b],
+  [0x1f55, 0x1f5d],
+  [0x1f57, 0x1f5f],
+  [0x1fb3, 0x1fbc],
+  [0x1fc3, 0x1fcc],
+  [0x1fe5, 0x1fec],
+  [0x1ff3, 0x1ffc],
+  [0x2132, 0x214e],
+  [0x2183, 0x2184],
+  [0x2c60, 0x2c61],
+  [0x2c72, 0x2c73],
+  [0x2c75, 0x2c76],
+  [0x2cf2, 0x2cf3],
+  [0xa78b, 0xa78c],
+  [0xa794, 0xa7c4],
+  [0xa7b3, 0xab53],
+  [0xa7d0, 0xa7d1],
+  [0xa7f5, 0xa7f6]
+];
+
+let unicode14SimpleCaseFoldClassMapCache: ReadonlyMap<number, string> | undefined;
+
+/** 惰性构建并缓存 Unicode 14.0.0 Simple Case Folding 等价类字符集映射（码点 → 升序 `[...]` 字符类）。 */
+const getUnicode14SimpleCaseFoldClassMap = (): ReadonlyMap<number, string> => {
+  if (unicode14SimpleCaseFoldClassMapCache !== undefined) {
+    return unicode14SimpleCaseFoldClassMapCache;
   }
 
   const classMap = new Map<number, string>();
-  for (const members of groups.values()) {
-    if (members.length < 2) {
-      continue;
-    }
-    members.sort((a, b) => a - b);
+  const registerClass = (members: readonly number[]): void => {
     const charClass = `[${members.map((codePoint) => String.fromCodePoint(codePoint)).join('')}]`;
     for (const codePoint of members) {
       classMap.set(codePoint, charClass);
     }
+  };
+
+  for (const members of UNICODE14_MULTI_MEMBER_CLASSES) {
+    registerClass(members);
+  }
+  for (const [start, count] of UNICODE14_ALTERNATING_PAIR_RANGES) {
+    for (let i = 0; i < count; i += 1) {
+      const base = start + i * 2;
+      registerClass([base, base + 1]);
+    }
+  }
+  for (const [start, count, delta] of UNICODE14_PARALLEL_PAIR_RANGES) {
+    for (let i = 0; i < count; i += 1) {
+      const base = start + i;
+      registerClass([base, base + delta]);
+    }
+  }
+  for (const [left, right] of UNICODE14_SINGLE_PAIRS) {
+    registerClass([left, right]);
   }
 
-  unicodeSimpleCaseFoldClassMapCache = classMap;
+  unicode14SimpleCaseFoldClassMapCache = classMap;
   return classMap;
 };
 
@@ -366,9 +548,11 @@ const getUnicodeSimpleCaseFoldClassMap = (): Map<number, string> => {
  * 构造兼容 OceanBase CE 4.3+ / SeekDB 的忽略大小写字面量子串匹配条件（等价 MongoDB 转义字面量 `new RegExp(escaped, 'i')`）。
  *
  * - 不依赖 OceanBase CE 4.3.3 未注册且在 SeekDB 中会折叠全半角/假名/圈号的 `utf8mb4_0900_as_ci`；
- * - 统一使用 `REGEXP_LIKE(lhs, CONVERT(X'...' USING utf8mb4) COLLATE utf8mb4_bin, 'c')`：
- *   显式 `utf8mb4_bin` + `'c'` 消除会话 `utf8mb4_general_ci` 引发的 `ERROR 1267` 与组合字符 `i\u0307` 对 `İ` 的误匹配，
- *   并通过 `Buffer` 十六进制绑定免疫 `NO_BACKSLASH_ESCAPES` 下的反斜杠翻倍；
+ * - 映射表固定为 Unicode 14.0.0 `CaseFolding.txt`（仅 `C` + `S` 状态），与 MongoDB 8.x PCRE2 UCD 14.0.0 `/i` 一致，
+ *   不随 Node.js 运行时 ICU/Unicode 版本漂移（如 `ɤ`/`Ɤ`、`Ᲊ`/`ᲊ`、`İ`/`ı` 不互折）；
+ * - 对实际 NUL 字节（`\u0000`）抛 `RangeError`，对齐 MongoDB PCRE2 拒绝含 NUL 正则的语义，同时保留字面量 `\\0`（反斜杠 + `0`）；
+ * - 统一复用 `replaceRegChars` 仅转义非折叠字面量字符，再经 `sqlOceanBaseUtf8Bin` 按 `Buffer` 十六进制绑定并显式指定
+ *   `utf8mb4_bin` + `'c'`，消除会话 `utf8mb4_general_ci` `ERROR 1267`、`NO_BACKSLASH_ESCAPES` 反斜杠翻倍及组合字符 `i\u0307` 误匹配；
  * - 空串直接编译为 `${lhs} IS NOT NULL`，避免空正则报错并对齐 MongoDB `new RegExp('', 'i')` 语义。
  */
 export const sqlCaseInsensitiveContains = (
@@ -379,25 +563,27 @@ export const sqlCaseInsensitiveContains = (
     typeof column === 'string'
       ? sql.ref(assertOceanBaseIdentifier(column, 'REGEXP_LIKE column'))
       : column;
+  // MongoDB PCRE2 拒绝模式串中的真实 NUL 字节；普通字面量 '\\0'（反斜杠 + 字符 '0'）不受影响。
+  if (literal.includes('\0')) {
+    throw new RangeError('OceanBase REGEXP_LIKE literal must not contain NUL byte (\\u0000)');
+  }
   if (literal.length === 0) {
     return sql<SqlBool>`${lhs} IS NOT NULL`;
   }
 
-  const foldMap = getUnicodeSimpleCaseFoldClassMap();
+  const foldMap = getUnicode14SimpleCaseFoldClassMap();
   let pattern = '';
   for (const ch of literal) {
     const cp = ch.codePointAt(0);
-    if (cp === 0) {
-      pattern += '\\x00';
-    } else if (cp !== undefined && foldMap.has(cp)) {
-      pattern += foldMap.get(cp)!;
+    const foldClass = cp !== undefined ? foldMap.get(cp) : undefined;
+    if (foldClass !== undefined) {
+      pattern += foldClass;
     } else {
-      pattern += escapeOceanBaseRegexMeta(ch);
+      pattern += replaceRegChars(ch);
     }
   }
 
-  const patternBytes = Buffer.from(pattern, 'utf8');
-  return sql<SqlBool>`REGEXP_LIKE(${lhs}, CONVERT(${patternBytes} USING utf8mb4) COLLATE utf8mb4_bin, 'c')`;
+  return sql<SqlBool>`REGEXP_LIKE(${lhs}, ${sqlOceanBaseUtf8Bin(pattern)}, 'c')`;
 };
 
 /**

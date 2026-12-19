@@ -1346,7 +1346,12 @@ describe.each(backends)('MemberGroupRepository contract ($name)', (backend) => {
       '営業ｶﾅ',
       '分组1',
       '分组①',
-      'Meta\\[]().*+?^$|End'
+      'Meta\\[]().*+?^$|End',
+      'ram_ɤ',
+      'ram_Ɤ',
+      'cyr_Ᲊ',
+      'cyr_ᲊ',
+      'a\\0b'
     ] as const;
     const idByName = new Map<string, string>();
     for (const name of names) {
@@ -1392,7 +1397,14 @@ describe.each(backends)('MemberGroupRepository contract ($name)', (backend) => {
         ['SEARCH', ['ſearch']],
         ['研发a组', ['研发A组']],
         ['研发ａ组', ['研发Ａ组']],
-        ['meta\\[]().*+?^$|end', ['Meta\\[]().*+?^$|End']]
+        ['meta\\[]().*+?^$|end', ['Meta\\[]().*+?^$|End']],
+        // Unicode 14.0.0 边界：单字符查询互不折叠，仅命中各自记录（total=1）
+        ['ɤ', ['ram_ɤ']],
+        ['Ɤ', ['ram_Ɤ']],
+        ['Ᲊ', ['cyr_Ᲊ']],
+        ['ᲊ', ['cyr_ᲊ']],
+        // 字面量 '\\0'（反斜杠 + '0'）保持普通文本匹配，不误匹配无关记录
+        ['a\\0b', ['a\\0b']]
       ];
       for (const [searchKey, expectedNames] of positiveAliases) {
         const expectedIds = expectedNames.map((name) => idByName.get(name)!).sort();
@@ -1456,6 +1468,20 @@ describe.each(backends)('MemberGroupRepository contract ($name)', (backend) => {
         expect(missPage.total, `findDisplayPageByTeam total miss for "${missKey}"`).toBe(0);
         expect(missPage.list, `findDisplayPageByTeam list miss for "${missKey}"`).toEqual([]);
       }
+
+      // 真实 NUL 字节在 MongoDB PCRE2 与 OceanBase REGEXP_LIKE 均拒绝（与字面量 '\\0' 区分）
+      await expect(targetRepo.listByTeam({ teamId, searchKey: 'a\0b' })).rejects.toThrow(
+        ctx.dialect === 'oceanbase' ? RangeError : /null|nul/i
+      );
+      await expect(
+        targetRepo.findDisplayPageByTeam({
+          teamId,
+          searchKey: 'a\0b',
+          offset: 0,
+          limit: 10,
+          useReadReplica: false
+        })
+      ).rejects.toThrow(ctx.dialect === 'oceanbase' ? RangeError : /null|nul/i);
     };
 
     await assertMatches(repo);
