@@ -728,6 +728,18 @@ export const sqlBinaryEq = (column: string, value: string): RawBuilder<SqlBool> 
 };
 
 /**
+ * 构造可命中 B-Tree/前缀索引且无尾空格补齐（NO-PAD）的精确字节序等值谓词，对齐 MongoDB 字符串等值语义。
+ * - 左侧 `col = CONVERT(X'...' USING utf8mb4) COLLATE utf8mb4_bin` 以 UTF-8 `Buffer` 绑定（`mysql2` 输出十六进制字面量，
+ *   规避 `NO_BACKSLASH_ESCAPES` 反斜杠翻倍导致恒不匹配），且可被优化器常量折叠以命中索引/前缀索引；
+ * - 右侧 `CAST(col AS BINARY) = X'...'` 按原始字节精确比较，排除 `utf8mb4_bin` `PAD SPACE` 尾随空格误命中。
+ */
+export const sqlIndexedBinaryEq = (column: string, value: string): RawBuilder<SqlBool> => {
+  const colRef = sql.ref(assertOceanBaseIdentifier(column, 'indexed BINARY equality column'));
+  const valueBytes = Buffer.from(value, 'utf8');
+  return sql<SqlBool>`(${colRef} = CONVERT(${valueBytes} USING utf8mb4) COLLATE utf8mb4_bin AND CAST(${colRef} AS BINARY) = ${valueBytes})`;
+};
+
+/**
  * 构造无尾空格补齐（NO-PAD）的精确字节序 `IN` 谓词，对齐 MongoDB `$in` 语义。
  * 绑定值以 UTF-8 `Buffer` 传入（单值仅占 1 个参数，规避 `NO_BACKSLASH_ESCAPES` 反斜杠翻倍），
  * 避免跨分片 `IN` 在 `PAD SPACE` 下重复命中 `'u1'` 与 `'u1 '`；调用方须保证 `values` 非空。

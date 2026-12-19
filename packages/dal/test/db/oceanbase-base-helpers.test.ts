@@ -18,6 +18,7 @@ import {
   DEFAULT_OCEANBASE_MAX_BIND_PARAMS,
   escapeOceanBaseLikePattern,
   extractOceanBaseDuplicateKeyName,
+  getOceanBaseExecutor,
   isOceanBaseUniqueConflictOnKey,
   MAX_OCEANBASE_BIND_PARAMS,
   MAX_OCEANBASE_INSERT_CHUNK_SIZE,
@@ -37,6 +38,7 @@ import {
   sqlBinaryEq,
   sqlBinaryIn,
   sqlCaseInsensitiveContains,
+  sqlIndexedBinaryEq,
   sqlLikeWithEscape,
   sqlOceanBaseBinary,
   sqlOceanBaseExactSha256Match,
@@ -2077,6 +2079,50 @@ describe('@fastgpt/dal/db/oceanbase/base live OceanBase primitives', () => {
         (
           await sql<{
             _id: string;
+          }>`SELECT \`_id\` FROM \`ob_space_sort_probe\` WHERE ${sqlIndexedBinaryEq('code', 'u1 ')}`.execute(
+            harness.db
+          )
+        ).rows.map((row) => row._id)
+      ).toEqual([id20]);
+      expect(
+        (
+          await sql<{
+            _id: string;
+          }>`SELECT \`_id\` FROM \`ob_space_sort_probe\` WHERE ${sqlIndexedBinaryEq('code', 'a\\b')}`.execute(
+            harness.db
+          )
+        ).rows.map((row) => row._id)
+      ).toEqual([slashId]);
+      await runInTransaction(
+        async (tx) => {
+          const txDb = getOceanBaseExecutor({ datasource: 'main', tx });
+          const prevModeRes = await sql<{ mode: string }>`
+            SELECT @@SESSION.sql_mode AS \`mode\`
+          `.execute(txDb);
+          const prevMode = prevModeRes.rows[0]?.mode ?? '';
+          await sql`
+            SET SESSION sql_mode = CONCAT_WS(',', NULLIF(@@SESSION.sql_mode, ''), 'NO_BACKSLASH_ESCAPES')
+          `.execute(txDb);
+          try {
+            expect(
+              (
+                await sql<{
+                  _id: string;
+                }>`SELECT \`_id\` FROM \`ob_space_sort_probe\` WHERE ${sqlIndexedBinaryEq('code', 'a\\b')}`.execute(
+                  txDb
+                )
+              ).rows.map((row) => row._id)
+            ).toEqual([slashId]);
+          } finally {
+            await sql`SET SESSION sql_mode = ${prevMode}`.execute(txDb);
+          }
+        },
+        { dialect: 'oceanbase', datasource: 'main' }
+      );
+      expect(
+        (
+          await sql<{
+            _id: string;
           }>`SELECT \`_id\` FROM \`ob_space_sort_probe\` WHERE ${sqlBinaryIn('code', ['u1', ' ', '\t', 'a\\b'])} ORDER BY \`_id\` ASC`.execute(
             harness.db
           )
@@ -2197,5 +2243,34 @@ describe('@fastgpt/dal/db/oceanbase/base live OceanBase primitives', () => {
         value
       })
     ).toThrow(RangeError);
+  });
+
+  it('compiles sqlIndexedBinaryEq with Buffer parameters, rejects invalid identifiers, and avoids backslashes', () => {
+    expect(() => sqlIndexedBinaryEq('bad col', 'v1')).toThrow(RangeError);
+    expect(() => sqlIndexedBinaryEq('', 'v1')).toThrow(RangeError);
+
+    const { db } = createMockOceanBaseKysely(() => ({ rows: [] }));
+    const compiled = db
+      .selectFrom('ob_helper_items')
+      .select('_id')
+      .where(sqlIndexedBinaryEq('code', 'chat\\a '))
+      .compile();
+
+    expect(compiled.sql).toContain(
+      '(`code` = CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin AND CAST(`code` AS BINARY) = ?)'
+    );
+    expect(compiled.parameters).toHaveLength(2);
+    const expectedBytes = Buffer.from('chat\\a ', 'utf8');
+    expect(compiled.parameters).toEqual([expectedBytes, expectedBytes]);
+    const [leftParam, rightParam] = compiled.parameters;
+    if (!Buffer.isBuffer(leftParam) || !Buffer.isBuffer(rightParam)) {
+      throw new Error('Expected Buffer parameters from sqlIndexedBinaryEq');
+    }
+
+    const formatted = formatMysqlSql(compiled.sql, [leftParam, rightParam]);
+    const hex = expectedBytes.toString('hex');
+    expect(formatted).toContain(`CONVERT(X'${hex}' USING utf8mb4) COLLATE utf8mb4_bin`);
+    expect(formatted).toContain(`CAST(\`code\` AS BINARY) = X'${hex}'`);
+    expect(formatted).not.toContain('\\\\');
   });
 });

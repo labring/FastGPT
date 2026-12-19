@@ -11,8 +11,8 @@ import {
   escapeOceanBaseLikePattern,
   mergeSortedPartitionWindow,
   OceanBaseRepositoryBase,
-  sqlBinaryEq,
   sqlBinaryIn,
+  sqlIndexedBinaryEq,
   sqlLikeWithEscape
 } from '../../../oceanbase/base';
 import { clampQueryLimit, clampQueryOffset, dedupeNonEmptyStrings } from '../../../parse';
@@ -577,14 +577,13 @@ export class OceanBaseAppChatLogRepository
             .where('_id', '=', slotRow._id)
             .execute();
         } else {
-          // 仅回查无槽位的历史行（active_chat_key IS NULL），并叠 sqlBinaryEq 防止 PAD SPACE 误命中尾空格变体。
+          // 仅回查无槽位的历史行（active_chat_key IS NULL），使用 sqlIndexedBinaryEq 命中前缀索引并规避 PAD SPACE 与反斜杠转义失真。
           const activeLegacyRows = await executor
             .selectFrom(AppChatLogTableName)
             .select('_id')
             .where('team_id', '=', normalizedTeamId)
             .where('app_id', '=', normalizedAppId)
-            .where('chat_id', '=', parsed.chatId)
-            .where(sqlBinaryEq('chat_id', parsed.chatId))
+            .where(sqlIndexedBinaryEq('chat_id', parsed.chatId))
             .where('active_chat_key', 'is', null)
             .where('update_time', '>=', windowStart)
             .orderBy('update_time', 'desc')
@@ -610,8 +609,7 @@ export class OceanBaseAppChatLogRepository
           .select('_id')
           .where('team_id', '=', normalizedTeamId)
           .where('app_id', '=', normalizedAppId)
-          .where('user_id', '=', parsed.userId)
-          .where(sqlBinaryEq('user_id', parsed.userId))
+          .where(sqlIndexedBinaryEq('user_id', parsed.userId))
           .where('create_time', '<', now)
           .limit(1)
           .executeTakeFirst();
@@ -686,8 +684,7 @@ export class OceanBaseAppChatLogRepository
         \`update_time\` = ${now}
       WHERE \`team_id\` = ${normalizedTeamId}
         AND \`app_id\` = ${normalizedAppId}
-        AND \`chat_id\` = ${parsed.chatId}
-        AND ${sqlBinaryEq('chat_id', parsed.chatId)}
+        AND ${sqlIndexedBinaryEq('chat_id', parsed.chatId)}
         AND \`update_time\` >= ${windowStart}
       ORDER BY \`update_time\` DESC, \`_id\` DESC
       LIMIT 1
@@ -716,8 +713,7 @@ export class OceanBaseAppChatLogRepository
         \`bad_feedback_count\` = COALESCE(\`bad_feedback_count\`, 0) + ${parsed.badFeedbackDelta}
       WHERE \`team_id\` = ${normalizedTeamId}
         AND \`app_id\` = ${normalizedAppId}
-        AND \`chat_id\` = ${parsed.chatId}
-        AND ${sqlBinaryEq('chat_id', parsed.chatId)}
+        AND ${sqlIndexedBinaryEq('chat_id', parsed.chatId)}
       ORDER BY \`create_time\` DESC, \`_id\` DESC
       LIMIT 1
     `.execute(db);

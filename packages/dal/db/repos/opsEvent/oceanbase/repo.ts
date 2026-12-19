@@ -24,7 +24,9 @@ import {
   mergeSortedPartitionWindow,
   OceanBaseRepositoryBase,
   parseOceanBaseJsonColumn,
+  sqlBinaryEq,
   sqlBinaryIn,
+  sqlIndexedBinaryEq,
   sqlLikeWithEscape
 } from '../../../oceanbase/base';
 import {
@@ -226,10 +228,10 @@ export class OceanBaseOpsEventRepository
       query = query.where('operation', '=', validOperation);
     }
     if (trimmedTeamId !== undefined && trimmedTeamId.length > 0) {
-      query = query.where('team_id', '=', trimmedTeamId);
+      query = query.where(sqlBinaryEq('team_id', trimmedTeamId));
     }
     if (trimmedResourceId !== undefined && trimmedResourceId.length > 0) {
-      query = query.where('resource_id', '=', trimmedResourceId);
+      query = query.where(sqlIndexedBinaryEq('resource_id', trimmedResourceId));
     }
 
     if (partition === undefined) {
@@ -615,7 +617,7 @@ export class OceanBaseOpsEventRepository
         'detail'
       ])
       .where('domain', '=', validDomain)
-      .where('resource_id', '=', trimmedResourceId)
+      .where(sqlIndexedBinaryEq('resource_id', trimmedResourceId))
       .where(opsEventNotExpiredSql())
       .orderBy('created_at', 'desc')
       .orderBy('_id', 'desc')

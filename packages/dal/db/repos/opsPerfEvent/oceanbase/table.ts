@@ -28,7 +28,7 @@ export type OpsPerfEventResourceRow = {
   domain: string;
   create_time: Date;
   expire_at: Date;
-  resource_id: string;
+  resource_id: ColumnType<Buffer, Buffer, Buffer>;
 };
 
 export type OpsPerfEventsDatabase = {
@@ -68,6 +68,8 @@ export const OPS_PERF_EVENT_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`ops_pe
 
 /**
  * `ops_perf_event_resources` ER 子表 OceanBase DDL（数据源 `log`，按 4-Signal 原则拆出 `resourceIds` 多值数组）：
+ * - `resource_id` 使用 `VARBINARY(512)` 保存原始 UTF-8 字节（覆盖 `VARCHAR(128)` utf8mb4 满字节容量），
+ *   避免 `utf8mb4_bin` `PAD SPACE` 导致 `['ds1', 'ds1 ']` 唯一键 `1062` 冲突及查询语义漂移，同时规避反斜杠转义失真；
  * - 替代 Mongo multikey 索引 `{ domain: 1, resourceIds: 1, createTime: -1, _id: -1 }`，支撑 `EXISTS` 零重复行数检索；
  * - 独立冗余 `expire_at` 及其索引 `fg_ops_perf_evt_res_expire`，确保父子表按同 TTL 策略清理。
  */
@@ -77,7 +79,7 @@ export const OPS_PERF_EVENT_RESOURCE_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS
   \`domain\` VARCHAR(64) NOT NULL,
   \`create_time\` DATETIME(3) NOT NULL,
   \`expire_at\` DATETIME(3) NOT NULL,
-  \`resource_id\` VARCHAR(128) NOT NULL,
+  \`resource_id\` VARBINARY(512) NOT NULL,
   PRIMARY KEY (\`_id\`),
   UNIQUE KEY \`fg_ops_perf_evt_res_uq\` (\`event_id\`, \`resource_id\`),
   KEY \`fg_ops_perf_evt_res_lookup\` (\`domain\`, \`resource_id\`, \`create_time\`, \`event_id\`),

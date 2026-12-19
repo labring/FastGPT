@@ -1,4 +1,4 @@
-import { sql } from 'kysely';
+import { CompiledQuery, sql } from 'kysely';
 import { Mongoose, Schema, Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -1968,6 +1968,164 @@ describe('OpsPerfBucketRepository separate log database, legacy index upgrade, e
           tx: foreignMongoSession
         })
       ).rejects.toThrow(/dialect mismatch/i);
+    } finally {
+      await harness.close();
+    }
+  }, 90_000);
+
+  it('uses expected SeekDB indexes in EXPLAIN for core bucket lookup and merge lock queries', async () => {
+    const uri = process.env.FASTGPT_TEST_OCEANBASE_URI;
+    if (uri === undefined || uri.trim().length === 0) {
+      if (process.env.FASTGPT_TEST_REQUIRED_OCEANBASE === '1') {
+        throw new Error(
+          'FASTGPT_TEST_REQUIRED_OCEANBASE=1 requires FASTGPT_TEST_OCEANBASE_URI for opsPerfBucket EXPLAIN test'
+        );
+      }
+      return;
+    }
+
+    const harness = await createOceanBaseTestHarness({
+      uri,
+      tables: [OpsPerfBucketTableName],
+      ddls: [OPS_PERF_BUCKET_OCEANBASE_DDL]
+    });
+
+    try {
+      const obLogDb = getOceanBaseExecutor<OpsPerfBucketsDatabase>({
+        runtime: getDbRuntime('oceanbase'),
+        datasource: 'log'
+      });
+      const repo = injectRepo(OpsPerfBucketRepoToken);
+      const baseHour = alignToUtcHour(new Date());
+      const expireAt = createFutureExpireAt(baseHour);
+
+      await obLogDb
+        .insertInto(OpsPerfBucketTableName)
+        .values(
+          Array.from({ length: 120 }, (_, idx) => {
+            const domain =
+              idx % 4 === 0
+                ? 'dataset.search'
+                : idx % 4 === 1
+                  ? 'dataset.embedding'
+                  : idx % 4 === 2
+                    ? 'dataset.rerank'
+                    : 'dataset.queryExtension';
+            const granularity = idx % 2 === 0 ? '1h' : '1d';
+            return {
+              _id: createEntityId(),
+              schema_version: 1,
+              domain,
+              granularity,
+              bucket_time: new Date(baseHour.getTime() - idx * 3_600_000),
+              expire_at: expireAt,
+              dim_key: `noise-dim-${idx}`,
+              dim_search_mode: idx % 3 === 0 ? 'embedding' : 'mixedRecall',
+              dim_index_scale: idx % 5 === 0 ? 's_10k' : 'm_100k',
+              dims: JSON.stringify({
+                searchMode: idx % 3 === 0 ? 'embedding' : 'mixedRecall',
+                indexScale: idx % 5 === 0 ? 's_10k' : 'm_100k'
+              }),
+              total: JSON.stringify({ count: 1, errorCount: 0, sumMs: 10, maxMs: 10, hist: {} }),
+              stages: JSON.stringify({}),
+              metrics: JSON.stringify({})
+            };
+          })
+        )
+        .execute();
+
+      await sql`ANALYZE TABLE \`ops_perf_buckets\``.execute(obLogDb);
+
+      const explainQuery = async (query: CompiledQuery): Promise<string> => {
+        const res = await obLogDb.executeQuery<Record<string, unknown>>(
+          CompiledQuery.raw(`EXPLAIN ${query.sql}`, [...query.parameters])
+        );
+        return res.rows
+          .map((row) =>
+            Object.values(row ?? {})
+              .map(String)
+              .join(' ')
+          )
+          .join('\n');
+      };
+
+      const startTime = new Date(baseHour.getTime() - 2 * 3_600_000);
+      const executor = obLogDb.getExecutor();
+      const executeSpy = vi.spyOn(executor, 'executeQuery');
+      try {
+        await repo.findByDomainSince({
+          domain: 'dataset.search',
+          granularity: '1h',
+          startTime
+        });
+        const rangeQuery = executeSpy.mock.calls
+          .map(([query]) => query)
+          .find((query) => query.sql.toLowerCase().includes('from `ops_perf_buckets`'));
+        expect(rangeQuery).toBeDefined();
+        const rangePlan = await explainQuery(rangeQuery!);
+        expect(rangePlan).toContain('fg_ops_perf_bkt_dom_g_bt');
+        expect(rangePlan).not.toContain('TABLE FULL SCAN');
+
+        executeSpy.mockClear();
+        await repo.findByDomainSince({
+          domain: 'dataset.search',
+          granularity: '1h',
+          startTime,
+          searchMode: 'embedding',
+          indexScale: 's_10k'
+        });
+        const dimsQuery = executeSpy.mock.calls
+          .map(([query]) => query)
+          .find((query) => query.sql.includes('`dim_search_mode` = ?'));
+        expect(dimsQuery).toBeDefined();
+        const dimsPlan = await explainQuery(dimsQuery!);
+        expect(dimsPlan).toMatch(/fg_ops_perf_bkt_dom_dims|fg_ops_perf_bkt_dom_g_bt/);
+        expect(dimsPlan).not.toContain('TABLE FULL SCAN');
+      } finally {
+        executeSpy.mockRestore();
+      }
+
+      const txExplainTarget = {
+        domain: 'dataset.search' as const,
+        granularity: '1h' as const,
+        bucketTime: baseHour,
+        expireAt,
+        dimKey: 'explain-lock-dim',
+        dims: {
+          searchMode: 'embedding' as const,
+          indexScale: 's_10k' as const,
+          usingReRank: false,
+          usingExtension: false,
+          searchEngine: 'pg' as const
+        },
+        total: { count: 1, errorCount: 0, sumMs: 12, maxMs: 12, hist: {} },
+        stages: {},
+        metrics: {}
+      };
+      let capturedLockQuery: CompiledQuery | undefined;
+      await runInTransaction(
+        async (tx) => {
+          const txDb = getOceanBaseExecutor<OpsPerfBucketsDatabase>({
+            runtime: getDbRuntime('oceanbase'),
+            datasource: 'log',
+            tx
+          });
+          const txSpy = vi.spyOn(txDb.getExecutor(), 'executeQuery');
+          try {
+            await repo.mergeBucketIncrements({ items: [txExplainTarget], tx });
+            capturedLockQuery = txSpy.mock.calls
+              .map(([query]) => query)
+              .find((query) => query.sql.toLowerCase().includes('for update'));
+          } finally {
+            txSpy.mockRestore();
+          }
+        },
+        { dialect: 'oceanbase', datasource: 'log' }
+      );
+      expect(capturedLockQuery).toBeDefined();
+      const lockPlan = await explainQuery(capturedLockQuery!);
+      expect(lockPlan).toContain('fg_ops_perf_bkt_uq');
+      expect(lockPlan).not.toContain('TABLE FULL SCAN');
     } finally {
       await harness.close();
     }

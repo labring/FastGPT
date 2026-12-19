@@ -1,4 +1,4 @@
-import { sql } from 'kysely';
+import { CompiledQuery, sql } from 'kysely';
 import type { Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -16,7 +16,7 @@ import {
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
-import { getOceanBaseExecutor } from '@fastgpt/dal/db/oceanbase/base';
+import { getOceanBaseExecutor, sqlBinaryEq } from '@fastgpt/dal/db/oceanbase/base';
 import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
@@ -1395,7 +1395,7 @@ describe('OpsEventRepository live contract (MongoDB + OceanBase)', () => {
             WHERE \`domain\` = 'sandbox'
               AND \`created_at\` >= ${since}
               AND \`expire_at\` > UTC_TIMESTAMP(3)
-              AND \`team_id\` = ${teamId}
+              AND ${sqlBinaryEq('team_id', teamId)}
               AND CAST(\`user_id\` AS BINARY) IN (${Buffer.from('u1', 'utf8')}, ${Buffer.from('u1 ', 'utf8')})
             ORDER BY \`created_at\` DESC, \`_id\` DESC
             LIMIT 10
@@ -1463,6 +1463,247 @@ describe('OpsEventRepository live contract (MongoDB + OceanBase)', () => {
         expect(await repo.listRecentByResource({ domain: 'sandbox', resourceId: '   ' })).toEqual(
           []
         );
+      });
+
+      it('enforces NO-PAD and NO_BACKSLASH_ESCAPES exact matching for teamId and resourceId while keeping fg_ops_evt_dom_res_ct_id in EXPLAIN', async () => {
+        const dbNow = await getDbServerNow();
+        const since = new Date(dbNow.getTime() - 60_000);
+        const exactTeam = 'team-np';
+        const exactTeamSpace = 'team-np ';
+        const exactTeamSlash = 'team\\np';
+        const doubleTeamSlash = 'team\\\\np';
+        const exactRes = 'res-np';
+        const exactResSpace = 'res-np ';
+        const exactResSlash = 'res\\np';
+        const doubleResSlash = 'res\\\\np';
+
+        const createdExact = await repo.create({
+          data: {
+            domain: 'sandbox',
+            createdAt: new Date(dbNow.getTime() - 4_000),
+            level: 'error',
+            operation: 'provision',
+            category: 'pod_ready_timeout',
+            teamId: exactTeam,
+            resourceId: exactRes,
+            message: 'exact'
+          }
+        });
+        await repo.create({
+          data: {
+            domain: 'sandbox',
+            createdAt: new Date(dbNow.getTime() - 3_000),
+            level: 'error',
+            operation: 'provision',
+            category: 'pod_ready_timeout',
+            teamId: exactTeamSpace,
+            resourceId: exactResSpace,
+            message: 'trailing-space'
+          }
+        });
+        const createdSlash = await repo.create({
+          data: {
+            domain: 'sandbox',
+            createdAt: new Date(dbNow.getTime() - 2_000),
+            level: 'error',
+            operation: 'provision',
+            category: 'pod_ready_timeout',
+            teamId: exactTeamSlash,
+            resourceId: exactResSlash,
+            message: 'single-slash'
+          }
+        });
+        await repo.create({
+          data: {
+            domain: 'sandbox',
+            createdAt: new Date(dbNow.getTime() - 1_000),
+            level: 'error',
+            operation: 'provision',
+            category: 'pod_ready_timeout',
+            teamId: doubleTeamSlash,
+            resourceId: doubleResSlash,
+            message: 'double-slash'
+          }
+        });
+
+        // 尾空格过滤与 MongoDB trim 后精确等值一致：命中 'team-np'/'res-np'，排除 'team-np '/'res-np '。
+        for (const teamQuery of [exactTeam, exactTeamSpace]) {
+          const teamPage = await repo.findPage({
+            domain: 'sandbox',
+            since,
+            teamId: teamQuery,
+            offset: 0,
+            pageSize: 10
+          });
+          expect(teamPage.total).toBe(1);
+          expect(teamPage.list.map((item) => item._id)).toEqual([createdExact._id]);
+        }
+        for (const resQuery of [exactRes, exactResSpace]) {
+          const resPage = await repo.findPage({
+            domain: 'sandbox',
+            since,
+            resourceId: resQuery,
+            offset: 0,
+            pageSize: 10
+          });
+          expect(resPage.total).toBe(1);
+          expect(resPage.list.map((item) => item._id)).toEqual([createdExact._id]);
+          const recent = await repo.listRecentByResource({
+            domain: 'sandbox',
+            resourceId: resQuery,
+            limit: 10
+          });
+          expect(recent.map((item) => item._id)).toEqual([createdExact._id]);
+        }
+
+        const slashPage = await repo.findPage({
+          domain: 'sandbox',
+          since,
+          teamId: exactTeamSlash,
+          resourceId: exactResSlash,
+          offset: 0,
+          pageSize: 10
+        });
+        expect(slashPage.total).toBe(1);
+        expect(slashPage.list.map((item) => item._id)).toEqual([createdSlash._id]);
+        expect(
+          (
+            await repo.listRecentByResource({
+              domain: 'sandbox',
+              resourceId: exactResSlash,
+              limit: 10
+            })
+          ).map((item) => item._id)
+        ).toEqual([createdSlash._id]);
+
+        if (backend.dialect === 'oceanbase') {
+          const obDb = getOceanBaseExecutor<OpsEventsDatabase>({
+            runtime: getDbRuntime('oceanbase'),
+            datasource: 'log'
+          });
+          await runInTransaction(
+            async (tx) => {
+              const txDb = getOceanBaseExecutor<OpsEventsDatabase>({
+                runtime: getDbRuntime('oceanbase'),
+                datasource: 'log',
+                tx
+              });
+              const prevModeRes = await sql<{ mode: string }>`
+                SELECT @@SESSION.sql_mode AS \`mode\`
+              `.execute(txDb);
+              const prevMode = prevModeRes.rows[0]?.mode ?? '';
+              await sql`
+                SET SESSION sql_mode = CONCAT_WS(',', NULLIF(@@SESSION.sql_mode, ''), 'NO_BACKSLASH_ESCAPES')
+              `.execute(txDb);
+              try {
+                const modePage = await repo.findPage({
+                  domain: 'sandbox',
+                  since,
+                  teamId: exactTeamSlash,
+                  resourceId: exactResSlash,
+                  offset: 0,
+                  pageSize: 10,
+                  tx
+                });
+                expect(modePage.total).toBe(1);
+                expect(modePage.list.map((item) => item._id)).toEqual([createdSlash._id]);
+
+                const modeRecent = await repo.listRecentByResource({
+                  domain: 'sandbox',
+                  resourceId: exactResSlash,
+                  limit: 10,
+                  tx
+                });
+                expect(modeRecent.map((item) => item._id)).toEqual([createdSlash._id]);
+              } finally {
+                await sql`SET SESSION sql_mode = ${prevMode}`.execute(txDb);
+              }
+            },
+            { dialect: 'oceanbase', datasource: 'log' }
+          );
+
+          await obDb
+            .insertInto(OpsEventTableName)
+            .values(
+              Array.from({ length: 120 }, (_, idx) => ({
+                _id: createEntityId(),
+                schema_version: 1,
+                domain: 'sandbox',
+                created_at: new Date(dbNow.getTime() - (idx + 20) * 1_000),
+                expire_at: new Date(dbNow.getTime() + RETENTION_MS),
+                level: 'error',
+                operation: 'provision',
+                category: 'pod_ready_timeout',
+                resource_type: 'sandbox',
+                resource_id: `res-noise-${idx}`,
+                source_type: null,
+                source_id: null,
+                team_id: `team-noise-${idx}`,
+                user_id: null,
+                message: `noise-${idx}`,
+                trace_id: null,
+                detail: '{}'
+              }))
+            )
+            .execute();
+          await sql`ANALYZE TABLE \`ops_events\``.execute(obDb);
+
+          const executeSpy = vi.spyOn(obDb.getExecutor(), 'executeQuery');
+          try {
+            await repo.listRecentByResource({
+              domain: 'sandbox',
+              resourceId: exactResSlash,
+              limit: 10
+            });
+            const recentQuery = executeSpy.mock.calls
+              .map(([query]) => query)
+              .find((query) => query.sql.toLowerCase().includes('from `ops_events`'));
+            expect(recentQuery).toBeDefined();
+            const recentExplain = await obDb.executeQuery<Record<string, unknown>>(
+              CompiledQuery.raw(`EXPLAIN ${recentQuery!.sql}`, [...recentQuery!.parameters])
+            );
+            const recentPlan = recentExplain.rows
+              .map((row) =>
+                Object.values(row ?? {})
+                  .map(String)
+                  .join(' ')
+              )
+              .join('\n');
+            expect(recentPlan).toContain('fg_ops_evt_dom_res_ct_id');
+            expect(recentPlan).not.toContain('TABLE FULL SCAN');
+
+            executeSpy.mockClear();
+            await repo.findPage({
+              domain: 'sandbox',
+              since,
+              resourceId: exactResSlash,
+              offset: 0,
+              pageSize: 10
+            });
+            const pageQuery = executeSpy.mock.calls
+              .map(([query]) => query)
+              .find(
+                (query) =>
+                  query.sql.toLowerCase().includes('order by') &&
+                  query.sql.toLowerCase().includes('limit')
+              );
+            expect(pageQuery).toBeDefined();
+            const pageExplain = await obDb.executeQuery<Record<string, unknown>>(
+              CompiledQuery.raw(`EXPLAIN ${pageQuery!.sql}`, [...pageQuery!.parameters])
+            );
+            const pagePlan = pageExplain.rows
+              .map((row) =>
+                Object.values(row ?? {})
+                  .map(String)
+                  .join(' ')
+              )
+              .join('\n');
+            expect(pagePlan).toContain('fg_ops_evt_dom_res_ct_id');
+            expect(pagePlan).not.toContain('TABLE FULL SCAN');
+          } finally {
+            executeSpy.mockRestore();
+          }
+        }
       });
     });
   }

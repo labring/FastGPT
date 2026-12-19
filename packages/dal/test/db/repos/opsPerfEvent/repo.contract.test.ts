@@ -379,7 +379,9 @@ describe('OpsPerfEventRepository live contract (MongoDB + OceanBase shared mode)
             .select(['resource_id'])
             .where('event_id', '=', withTeamRaw!._id)
             .execute();
-          expect(childRows.map((row) => row.resource_id).sort()).toEqual([ds1, ds2].sort());
+          expect(childRows.map((row) => row.resource_id.toString('utf8')).sort()).toEqual(
+            [ds1, ds2].sort()
+          );
 
           const withoutTeamRaw = await getObLogDb()
             .selectFrom(OpsPerfEventTableName)
@@ -489,7 +491,7 @@ describe('OpsPerfEventRepository live contract (MongoDB + OceanBase shared mode)
               domain: 'dataset.search',
               create_time: expiredCreateTime,
               expire_at: expiredAt,
-              resource_id: ds1
+              resource_id: Buffer.from(ds1, 'utf8')
             })
             .execute();
         }
@@ -1287,7 +1289,7 @@ describe('OpsPerfEventRepository live contract (MongoDB + OceanBase shared mode)
           const resCountRow = await getObLogDb()
             .selectFrom(OpsPerfEventResourceTableName)
             .select(sql<string>`COUNT(*)`.as('cnt'))
-            .where('resource_id', '=', 'rb-res-1')
+            .where('resource_id', '=', Buffer.from('rb-res-1', 'utf8'))
             .executeTakeFirst();
           expect(Number(resCountRow?.cnt ?? 0)).toBe(0);
         }
@@ -1313,6 +1315,189 @@ describe('OpsPerfEventRepository live contract (MongoDB + OceanBase shared mode)
           },
           { datasource: 'main' }
         );
+      });
+
+      it('stores trailing-space and backslash resourceIds without 1062 collision and matches exact bytes in findPage and EXPLAIN', async () => {
+        const now = await getDbServerNow();
+        const startTime = new Date(now.getTime() - 60_000);
+        const expireAt = createFutureExpireAt(now);
+        const baseItem = {
+          domain: 'dataset.search' as const,
+          createTime: now,
+          expireAt,
+          reason: 'sample' as const,
+          status: 'ok' as const,
+          totalMs: 12,
+          dims: {
+            searchMode: 'embedding' as const,
+            indexScale: 's_10k' as const,
+            usingReRank: false,
+            usingExtension: false,
+            searchEngine: 'pg' as const
+          },
+          stages: {},
+          detail: {}
+        };
+
+        await repo.insertManyUnordered({
+          items: [
+            {
+              ...baseItem,
+              createTime: new Date(now.getTime() - 3_000),
+              resourceIds: ['ds1', 'ds1 ', 'ds\\1']
+            },
+            {
+              ...baseItem,
+              createTime: new Date(now.getTime() - 2_000),
+              resourceIds: ['ds1 ']
+            },
+            {
+              ...baseItem,
+              createTime: new Date(now.getTime() - 1_000),
+              resourceIds: ['ds\\\\1']
+            }
+          ]
+        });
+
+        // 查询 'ds1' 必须精确排除仅包含 'ds1 ' 的记录。
+        const exactDs1 = await repo.findPage({
+          domain: 'dataset.search',
+          startTime,
+          resourceId: 'ds1',
+          pageNum: 1,
+          pageSize: 10
+        });
+        expect(exactDs1.total).toBe(1);
+        expect(exactDs1.list[0]?.resourceIds).toEqual(['ds1', 'ds1 ', 'ds\\1']);
+
+        // 查询 'ds\\1' 必须精确命中单反斜杠记录，排除双反斜杠 'ds\\\\1'。
+        const exactSlash = await repo.findPage({
+          domain: 'dataset.search',
+          startTime,
+          resourceId: 'ds\\1',
+          pageNum: 1,
+          pageSize: 10
+        });
+        expect(exactSlash.total).toBe(1);
+        expect(exactSlash.list[0]?.resourceIds).toEqual(['ds1', 'ds1 ', 'ds\\1']);
+
+        if (backend.dialect === 'oceanbase') {
+          const obLogDb = getObLogDb();
+          await runInTransaction(
+            async (tx) => {
+              const txDb = getOceanBaseExecutor<OpsPerfEventsDatabase>({
+                runtime: getDbRuntime('oceanbase'),
+                datasource: 'log',
+                tx
+              });
+              const prevModeRes = await sql<{ mode: string }>`
+                SELECT @@SESSION.sql_mode AS \`mode\`
+              `.execute(txDb);
+              const prevMode = prevModeRes.rows[0]?.mode ?? '';
+              await sql`
+                SET SESSION sql_mode = CONCAT_WS(',', NULLIF(@@SESSION.sql_mode, ''), 'NO_BACKSLASH_ESCAPES')
+              `.execute(txDb);
+              try {
+                const slashInMode = await repo.findPage({
+                  domain: 'dataset.search',
+                  startTime,
+                  resourceId: 'ds\\1',
+                  pageNum: 1,
+                  pageSize: 10,
+                  tx
+                });
+                expect(slashInMode.total).toBe(1);
+                expect(slashInMode.list[0]?.resourceIds).toEqual(['ds1', 'ds1 ', 'ds\\1']);
+              } finally {
+                await sql`SET SESSION sql_mode = ${prevMode}`.execute(txDb);
+              }
+            },
+            { dialect: 'oceanbase', datasource: 'log' }
+          );
+
+          // 补齐多域名噪声并 ANALYZE 后验证实际仓储 SQL 命中 fg_ops_perf_evt_res_lookup。
+          const noiseEvents = Array.from({ length: 120 }, (_, idx) => {
+            const eventId = createEntityId();
+            const noiseTime = new Date(now.getTime() - (idx + 10) * 1_000);
+            return { eventId, noiseTime, noiseRes: `noise-res-${idx}` };
+          });
+          await obLogDb
+            .insertInto(OpsPerfEventTableName)
+            .values(
+              noiseEvents.map((row) => ({
+                _id: row.eventId,
+                schema_version: 1,
+                domain: 'dataset.search',
+                create_time: row.noiseTime,
+                expire_at: expireAt,
+                reason: 'sample',
+                status: 'ok',
+                error_code: null,
+                team_id: null,
+                resource_ids: JSON.stringify([row.noiseRes]),
+                total_ms: 10,
+                dim_search_mode: 'embedding',
+                dim_index_scale: 's_10k',
+                dims: JSON.stringify({}),
+                stages: JSON.stringify({}),
+                detail: JSON.stringify({})
+              }))
+            )
+            .execute();
+          await obLogDb
+            .insertInto(OpsPerfEventResourceTableName)
+            .values(
+              noiseEvents.map((row) => ({
+                _id: createEntityId(),
+                event_id: row.eventId,
+                domain: 'dataset.search',
+                create_time: row.noiseTime,
+                expire_at: expireAt,
+                resource_id: Buffer.from(row.noiseRes, 'utf8')
+              }))
+            )
+            .execute();
+          await sql`ANALYZE TABLE \`ops_perf_events\``.execute(obLogDb);
+          await sql`ANALYZE TABLE \`ops_perf_event_resources\``.execute(obLogDb);
+
+          const executeSpy = vi.spyOn(obLogDb.getExecutor(), 'executeQuery');
+          let capturedPageQuery: CompiledQuery | undefined;
+          try {
+            const res = await repo.findPage({
+              domain: 'dataset.search',
+              startTime: new Date(now.getTime() - 200 * 1_000),
+              resourceId: 'ds\\1',
+              pageNum: 1,
+              pageSize: 10
+            });
+            expect(res.total).toBe(1);
+            capturedPageQuery = executeSpy.mock.calls
+              .map(([query]) => query)
+              .find(
+                (query) =>
+                  query.sql.toLowerCase().includes('select') &&
+                  query.sql.includes('ops_perf_event_resources') &&
+                  query.sql.toLowerCase().includes('order by')
+              );
+          } finally {
+            executeSpy.mockRestore();
+          }
+          expect(capturedPageQuery).toBeDefined();
+          const explainRes = await obLogDb.executeQuery<Record<string, unknown>>(
+            CompiledQuery.raw(`EXPLAIN ${capturedPageQuery!.sql}`, [
+              ...capturedPageQuery!.parameters
+            ])
+          );
+          const planText = explainRes.rows
+            .map((row) =>
+              Object.values(row ?? {})
+                .map(String)
+                .join(' ')
+            )
+            .join('\n');
+          expect(planText).toContain('fg_ops_perf_evt_res_lookup');
+          expect(planText).not.toContain('TABLE FULL SCAN');
+        }
       });
     });
   }
