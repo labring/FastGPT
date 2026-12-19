@@ -24,6 +24,7 @@ import { ChatSourceReadSchema, ChatSourceTypeSchema } from '@fastgpt/global/core
 import {
   DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
   OceanBaseRepositoryBase,
+  compareOceanBaseUtf8,
   escapeOceanBaseLikePattern,
   parseOceanBaseIntegerColumn,
   parseOceanBaseJsonColumn,
@@ -162,6 +163,83 @@ const applyPublishSourceFilter = <T extends WhereInterface<ChatDatabase, typeof 
       uniqueSources.map((s) => sql`${s}`)
     )})`
   ) as T;
+};
+
+const MAX_APP_LOG_USER_SLICE_SIZE = 500;
+
+type AppLogUserFilterSlice =
+  | { kind: 'all' }
+  | { kind: 'combined'; tmbIds: readonly string[]; outLinkUids: readonly string[] }
+  | { kind: 'tmbIds'; ids: readonly string[]; outLinkNullOnly: boolean }
+  | { kind: 'outLinkUids'; uids: readonly string[] };
+
+const compareAppLogRows = (
+  a: { update_time: Date | null; _id: string },
+  b: { update_time: Date | null; _id: string },
+  sort: ChatAppLogSort
+): number => {
+  const updateDir = sort.updateTime === 1 ? 1 : -1;
+  const idDir = sort._id === 1 ? 1 : -1;
+  const ta = a.update_time instanceof Date ? a.update_time.getTime() : 0;
+  const tb = b.update_time instanceof Date ? b.update_time.getTime() : 0;
+  if (ta !== tb) {
+    return (ta < tb ? -1 : 1) * updateDir;
+  }
+  return compareOceanBaseUtf8(a._id, b._id) * idDir;
+};
+
+const APP_LOG_PAGE_SELECT_COLS = [
+  '_id',
+  'chat_id',
+  'title',
+  'custom_title',
+  'source',
+  'source_name',
+  'publish_source_type',
+  'publish_source_id',
+  'update_time',
+  'create_time',
+  'error_count',
+  'out_link_uid',
+  'tmb_id',
+  'app_version_id',
+  'metadata'
+] as const;
+
+/**
+ * 将 `tmbIds` / `outLinkUids` 拆分为互斥且单条 SQL 绑定参数 ≤ 1,000 的切片（Case B1）。
+ * 当两者同时非空且 `outLinkUids` 含空串 `''` 时，`tmbIds` 分支仅匹配 `out_link_uid IS NULL`，
+ * 将 `''` 独占归入对应 `outLinkUids` 切片，确保各切片严格互斥、计数与归并无重复。
+ */
+const buildAppLogUserFilterSlices = (
+  validTmbIds: readonly string[],
+  outLinkUids: readonly string[]
+): AppLogUserFilterSlice[] => {
+  if (validTmbIds.length === 0 && outLinkUids.length === 0) {
+    return [{ kind: 'all' }];
+  }
+  if (
+    validTmbIds.length <= MAX_APP_LOG_USER_SLICE_SIZE &&
+    outLinkUids.length <= MAX_APP_LOG_USER_SLICE_SIZE
+  ) {
+    return [{ kind: 'combined', tmbIds: validTmbIds, outLinkUids }];
+  }
+  const hasEmptyOutLink = validTmbIds.length > 0 && outLinkUids.includes('');
+  const slices: AppLogUserFilterSlice[] = [];
+  for (let i = 0; i < validTmbIds.length; i += MAX_APP_LOG_USER_SLICE_SIZE) {
+    slices.push({
+      kind: 'tmbIds',
+      ids: validTmbIds.slice(i, i + MAX_APP_LOG_USER_SLICE_SIZE),
+      outLinkNullOnly: hasEmptyOutLink
+    });
+  }
+  for (let i = 0; i < outLinkUids.length; i += MAX_APP_LOG_USER_SLICE_SIZE) {
+    slices.push({
+      kind: 'outLinkUids',
+      uids: outLinkUids.slice(i, i + MAX_APP_LOG_USER_SLICE_SIZE)
+    });
+  }
+  return slices;
 };
 
 /** Chat 仓储的 OceanBase（Kysely）策略实现（物理表名保持 `chats`）。 */
@@ -348,9 +426,38 @@ export class OceanBaseChatRepository
     return { appId, teamId: normalizedTeamId, tmbId: normalizedTmbId, chatId };
   }
 
+  private resolveAppLogUserSlices(filter: ChatAppLogFilter): AppLogUserFilterSlice[] | null {
+    if (
+      isUnselectedLogUserFilter(
+        filter.tmbIds ? [...filter.tmbIds] : undefined,
+        filter.outLinkUids ? [...filter.outLinkUids] : undefined
+      )
+    ) {
+      return null;
+    }
+    if (!filter.tmbIds?.length && !filter.outLinkUids?.length) {
+      return [{ kind: 'all' }];
+    }
+    const validTmbIds = filter.tmbIds?.length
+      ? Array.from(
+          new Set(
+            filter.tmbIds
+              .map((id) => this.tryNormalizeId(id))
+              .filter((id): id is string => id !== null)
+          )
+        )
+      : [];
+    const outLinkUids = filter.outLinkUids?.length ? Array.from(new Set(filter.outLinkUids)) : [];
+    if (validTmbIds.length === 0 && outLinkUids.length === 0) {
+      return null;
+    }
+    return buildAppLogUserFilterSlices(validTmbIds, outLinkUids);
+  }
+
   private applyAppLogFilter<O>(
     baseQuery: SelectQueryBuilder<ChatDatabase, typeof ChatTableName, O>,
-    filter: ChatAppLogFilter
+    filter: ChatAppLogFilter,
+    userSlice: AppLogUserFilterSlice = { kind: 'all' }
   ): SelectQueryBuilder<ChatDatabase, typeof ChatTableName, O> | null {
     const appId = this.tryNormalizeId(filter.appId);
     if (appId === null) {
@@ -363,15 +470,6 @@ export class OceanBaseChatRepository
       errorFilter: filter.errorFilter,
       searchType: filter.searchType
     });
-
-    if (
-      isUnselectedLogUserFilter(
-        filter.tmbIds ? [...filter.tmbIds] : undefined,
-        filter.outLinkUids ? [...filter.outLinkUids] : undefined
-      )
-    ) {
-      return null;
-    }
 
     let q = baseQuery
       .where('source_type', '=', ChatSourceTypeEnum.app)
@@ -400,34 +498,37 @@ export class OceanBaseChatRepository
       q = q.where(parsedFilter.feedbackType === 'good' ? goodCol : badCol, '=', 1);
     }
 
-    if (filter.tmbIds?.length || filter.outLinkUids?.length) {
-      const validTmbIds = filter.tmbIds?.length
-        ? Array.from(
-            new Set(
-              filter.tmbIds
-                .map((id) => this.tryNormalizeId(id))
-                .filter((id): id is string => id !== null)
-            )
+    if (userSlice.kind === 'tmbIds') {
+      q = q
+        .where('tmb_id', 'in', [...userSlice.ids])
+        .where((eb: ExpressionBuilder<ChatDatabase, typeof ChatTableName>) =>
+          userSlice.outLinkNullOnly
+            ? eb('out_link_uid', 'is', null)
+            : eb.or([eb('out_link_uid', 'is', null), sql<SqlBool>`OCTET_LENGTH(out_link_uid) = 0`])
+        );
+    } else if (userSlice.kind === 'outLinkUids') {
+      q = q.where((eb: ExpressionBuilder<ChatDatabase, typeof ChatTableName>) =>
+        eb.or(
+          userSlice.uids.map((uid) =>
+            eb.and([eb('out_link_uid', '=', uid), exactUtf8ByteLength('out_link_uid', uid)])
           )
-        : [];
-      const outLinkUids = filter.outLinkUids?.length ? Array.from(new Set(filter.outLinkUids)) : [];
-      if (validTmbIds.length === 0 && outLinkUids.length === 0) {
-        return null;
-      }
+        )
+      );
+    } else if (userSlice.kind === 'combined') {
       q = q.where((eb: ExpressionBuilder<ChatDatabase, typeof ChatTableName>) => {
         const branches: ExpressionWrapper<ChatDatabase, typeof ChatTableName, SqlBool>[] = [];
-        if (validTmbIds.length > 0) {
+        if (userSlice.tmbIds.length > 0) {
           branches.push(
             eb.and([
-              eb('tmb_id', 'in', validTmbIds),
+              eb('tmb_id', 'in', [...userSlice.tmbIds]),
               eb.or([eb('out_link_uid', 'is', null), sql<SqlBool>`OCTET_LENGTH(out_link_uid) = 0`])
             ])
           );
         }
-        if (outLinkUids.length > 0) {
+        if (userSlice.outLinkUids.length > 0) {
           branches.push(
             eb.or(
-              outLinkUids.map((uid) =>
+              userSlice.outLinkUids.map((uid) =>
                 eb.and([eb('out_link_uid', '=', uid), exactUtf8ByteLength('out_link_uid', uid)])
               )
             )
@@ -1269,28 +1370,32 @@ export class OceanBaseChatRepository
         nextMetadata[APP_SANDBOX_ENABLED_CHAT_METADATA_KEY] = parsed.appSandboxEnabled;
       }
 
-      await exec
-        .updateTable(ChatTableName)
-        .set({
-          source_type: parsed.sourceType,
-          app_id: this.normalizeId(parsed.sourceId),
-          chat_id: parsed.chatId,
-          team_id: teamId,
-          tmb_id: this.normalizeId(parsed.tmbId),
-          publish_source_type: parsed.publishSource.type,
-          publish_source_id:
-            parsed.publishSource.id !== undefined
-              ? this.normalizeId(parsed.publishSource.id)
-              : null,
-          source: parsed.source,
-          source_name: parsed.sourceName ?? null,
-          out_link_uid: parsed.outLinkUid ?? null,
-          update_time: parsed.now,
-          has_been_read: 0,
-          metadata: JSON.stringify(nextMetadata)
-        })
-        .where('_id', '=', existing._id)
-        .executeTakeFirst();
+      await this.withUniqueConflict(
+        () =>
+          exec
+            .updateTable(ChatTableName)
+            .set({
+              source_type: parsed.sourceType,
+              app_id: this.normalizeId(parsed.sourceId),
+              chat_id: parsed.chatId,
+              team_id: teamId,
+              tmb_id: this.normalizeId(parsed.tmbId),
+              publish_source_type: parsed.publishSource.type,
+              publish_source_id:
+                parsed.publishSource.id !== undefined
+                  ? this.normalizeId(parsed.publishSource.id)
+                  : null,
+              source: parsed.source,
+              source_name: parsed.sourceName ?? null,
+              out_link_uid: parsed.outLinkUid ?? null,
+              update_time: parsed.now,
+              has_been_read: 0,
+              metadata: JSON.stringify(nextMetadata)
+            })
+            .where('_id', '=', existing._id)
+            .executeTakeFirst(),
+        { constraint: UNIQUE_CHAT_KEY }
+      );
       return true;
     });
   }
@@ -1822,8 +1927,8 @@ export class OceanBaseChatRepository
     limit?: number;
   } & DbReadOptions): Promise<ChatAppLogRowDTO[]> {
     const executor = this.readDb({ tx, useReadReplica });
-    const filtered = this.applyAppLogFilter(executor.selectFrom(ChatTableName), filter);
-    if (filtered === null) {
+    const slices = this.resolveAppLogUserSlices(filter);
+    if (slices === null) {
       return [];
     }
 
@@ -1832,32 +1937,64 @@ export class OceanBaseChatRepository
       defaultLimit: DEFAULT_APP_LOG_PAGE_LIMIT,
       maxLimit: MAX_APP_LOG_PAGE_LIMIT
     });
-
     const updateDir = sort.updateTime === 1 ? 'asc' : 'desc';
     const idDir = sort._id === 1 ? 'asc' : 'desc';
-    const rows = await filtered
-      .select([
-        '_id',
-        'chat_id',
-        'title',
-        'custom_title',
-        'source',
-        'source_name',
-        'publish_source_type',
-        'publish_source_id',
-        'update_time',
-        'create_time',
-        'error_count',
-        'out_link_uid',
-        'tmb_id',
-        'app_version_id',
-        'metadata'
-      ])
-      .orderBy('update_time', updateDir)
-      .orderBy('_id', idDir)
-      .limit(safeLimit)
-      .offset(safeSkip)
-      .execute();
+
+    let rows: Array<{
+      _id: string;
+      chat_id: string;
+      title: string | null;
+      custom_title: string | null;
+      source: string;
+      source_name: string | null;
+      publish_source_type: string | null;
+      publish_source_id: string | null;
+      update_time: Date | null;
+      create_time: Date | null;
+      error_count: number;
+      out_link_uid: string | null;
+      tmb_id: string;
+      app_version_id: string | null;
+      metadata: unknown;
+    }> = [];
+
+    if (slices.length === 1) {
+      const filtered = this.applyAppLogFilter(
+        executor.selectFrom(ChatTableName),
+        filter,
+        slices[0]
+      );
+      if (filtered === null) {
+        return [];
+      }
+      rows = await filtered
+        .select(APP_LOG_PAGE_SELECT_COLS)
+        .orderBy('update_time', updateDir)
+        .orderBy('_id', idDir)
+        .limit(safeLimit)
+        .offset(safeSkip)
+        .execute();
+    } else {
+      const keepCount = safeSkip + safeLimit;
+      for (const slice of slices) {
+        const filtered = this.applyAppLogFilter(executor.selectFrom(ChatTableName), filter, slice);
+        if (filtered === null) {
+          return [];
+        }
+        const sliceRows = await filtered
+          .select(APP_LOG_PAGE_SELECT_COLS)
+          .orderBy('update_time', updateDir)
+          .orderBy('_id', idDir)
+          .limit(keepCount)
+          .execute();
+        rows.push(...sliceRows);
+        rows.sort((a, b) => compareAppLogRows(a, b, sort));
+        if (rows.length > keepCount) {
+          rows.length = keepCount;
+        }
+      }
+      rows = rows.slice(safeSkip, keepCount);
+    }
 
     return this.parseList(
       rows.map((row) => {
@@ -1889,15 +2026,23 @@ export class OceanBaseChatRepository
     useReadReplica = true
   }: { filter: ChatAppLogFilter } & DbReadOptions): Promise<number> {
     const executor = this.readDb({ tx, useReadReplica });
-    const filtered = this.applyAppLogFilter(executor.selectFrom(ChatTableName), filter);
-    if (filtered === null) {
+    const slices = this.resolveAppLogUserSlices(filter);
+    if (slices === null) {
       return 0;
     }
 
-    const row = await filtered
-      .select((eb) => eb.fn.countAll<number | string>().as('cnt'))
-      .executeTakeFirst();
-    return Number(row?.cnt ?? 0);
+    let total = 0;
+    for (const slice of slices) {
+      const filtered = this.applyAppLogFilter(executor.selectFrom(ChatTableName), filter, slice);
+      if (filtered === null) {
+        return 0;
+      }
+      const row = await filtered
+        .select((eb) => eb.fn.countAll<number | string>().as('cnt'))
+        .executeTakeFirst();
+      total += Number(row?.cnt ?? 0);
+    }
+    return total;
   }
 
   openAppLogExportStream({
@@ -1916,8 +2061,12 @@ export class OceanBaseChatRepository
     batchSize?: number;
   } & DbReadOptions): ChatAppLogExportStream {
     const executor = this.readDb({ tx, useReadReplica });
-    const check = this.applyAppLogFilter(executor.selectFrom(ChatTableName), filter);
-    if (check === null) {
+    const slices = this.resolveAppLogUserSlices(filter);
+    const check =
+      slices !== null
+        ? this.applyAppLogFilter(executor.selectFrom(ChatTableName), filter, slices[0])
+        : null;
+    if (slices === null || check === null) {
       return {
         async *[Symbol.asyncIterator]() {
           return;
@@ -1959,22 +2108,111 @@ export class OceanBaseChatRepository
       closed = true;
     };
     const applyAppLogFilterRef = (
-      base: SelectQueryBuilder<ChatDatabase, typeof ChatTableName, Record<string, never>>
-    ) => this.applyAppLogFilter(base, filter);
+      base: SelectQueryBuilder<ChatDatabase, typeof ChatTableName, Record<string, never>>,
+      slice: AppLogUserFilterSlice
+    ) => this.applyAppLogFilter(base, filter, slice);
     const parseList = (rows: readonly unknown[]) =>
       this.parseList(rows, ChatAppLogExportRowReadSchema);
+    const toExportRow = (row: Record<string, unknown>) => ({
+      _id: row._id,
+      chatId: row.chat_id,
+      title: row.title,
+      customTitle: row.custom_title,
+      source: row.source,
+      sourceName: row.source_name,
+      publishSource: buildPublishSourceDto(
+        row.publish_source_type as string | null,
+        row.publish_source_id as string | null
+      ),
+      updateTime: row.update_time,
+      createTime: row.create_time,
+      errorCount: parseOceanBaseIntegerColumn(row.error_count),
+      outLinkUid: row.out_link_uid,
+      tmbId: row.tmb_id,
+      ...(needVersionName ? { appVersionId: row.app_version_id } : {}),
+      ...(needVariables ? { variables: parseOceanBaseJsonColumn(row.variables) } : {}),
+      metadata: parseOceanBaseJsonColumn(row.metadata)
+    });
 
     return {
       async *[Symbol.asyncIterator]() {
         let emitted = 0;
-        let lastCursor: { updateTime: Date; _id: string } | undefined;
 
         try {
-          while (!closed && emitted < safeLimit) {
+          if (slices.length === 1) {
+            let lastCursor: { updateTime: Date; _id: string } | undefined;
+            while (!closed && emitted < safeLimit) {
+              const pageLimit = Math.min(safeBatchSize, safeLimit - emitted);
+              const cursor = lastCursor;
+              const filtered = applyAppLogFilterRef(executor.selectFrom(ChatTableName), slices[0]!);
+              if (filtered === null) break;
+              const rows = (await filtered
+                .$if(cursor !== undefined, (qb) =>
+                  qb.where((eb) =>
+                    eb.or([
+                      eb('update_time', '<', cursor!.updateTime),
+                      eb.and([
+                        eb('update_time', '=', cursor!.updateTime),
+                        eb('_id', '<', cursor!._id)
+                      ])
+                    ])
+                  )
+                )
+                .select(selectCols)
+                .orderBy('update_time', 'desc')
+                .orderBy('_id', 'desc')
+                .limit(pageLimit)
+                .execute()) as Record<string, unknown>[];
+              if (rows.length === 0) break;
+
+              const lastRaw = rows[rows.length - 1]!;
+              lastCursor = {
+                updateTime: lastRaw.update_time as Date,
+                _id: String(lastRaw._id)
+              };
+
+              for (const row of rows) {
+                if (closed || emitted >= safeLimit) break;
+                const parsed = parseList([toExportRow(row)]);
+                if (parsed[0] !== undefined) {
+                  emitted += 1;
+                  yield parsed[0];
+                }
+              }
+
+              if (rows.length < pageLimit) break;
+            }
+            return;
+          }
+
+          // 多切片（tmbIds / outLinkUids > 500）互斥按 (update_time desc, _id desc) k-路归并，保障单条 SQL 参数有界且顺序严格一致。
+          type SliceState = {
+            slice: AppLogUserFilterSlice;
+            cursor: { updateTime: Date; _id: string } | undefined;
+            buffer: Record<string, unknown>[];
+            idx: number;
+            exhausted: boolean;
+          };
+          const states: SliceState[] = slices.map((slice) => ({
+            slice,
+            cursor: undefined,
+            buffer: [],
+            idx: 0,
+            exhausted: false
+          }));
+          const refill = async (state: SliceState) => {
+            if (state.exhausted || state.idx < state.buffer.length) return;
             const pageLimit = Math.min(safeBatchSize, safeLimit - emitted);
-            const cursor = lastCursor;
-            const filtered = applyAppLogFilterRef(executor.selectFrom(ChatTableName));
-            if (filtered === null) break;
+            if (pageLimit <= 0) {
+              state.exhausted = true;
+              return;
+            }
+            const cursor = state.cursor;
+            const filtered = applyAppLogFilterRef(executor.selectFrom(ChatTableName), state.slice);
+            if (filtered === null) {
+              state.exhausted = true;
+              return;
+            }
             const rows = (await filtered
               .$if(cursor !== undefined, (qb) =>
                 qb.where((eb) =>
@@ -1992,45 +2230,56 @@ export class OceanBaseChatRepository
               .orderBy('_id', 'desc')
               .limit(pageLimit)
               .execute()) as Record<string, unknown>[];
-            if (rows.length === 0) break;
-
+            state.buffer = rows;
+            state.idx = 0;
+            if (rows.length === 0) {
+              state.exhausted = true;
+              return;
+            }
             const lastRaw = rows[rows.length - 1]!;
-            lastCursor = {
+            state.cursor = {
               updateTime: lastRaw.update_time as Date,
               _id: String(lastRaw._id)
             };
+            if (rows.length < pageLimit) {
+              state.exhausted = true;
+            }
+          };
 
-            for (const row of rows) {
-              if (closed || emitted >= safeLimit) break;
-              const parsed = parseList([
-                {
-                  _id: row._id,
-                  chatId: row.chat_id,
-                  title: row.title,
-                  customTitle: row.custom_title,
-                  source: row.source,
-                  sourceName: row.source_name,
-                  publishSource: buildPublishSourceDto(
-                    row.publish_source_type as string | null,
-                    row.publish_source_id as string | null
-                  ),
-                  updateTime: row.update_time,
-                  createTime: row.create_time,
-                  errorCount: parseOceanBaseIntegerColumn(row.error_count),
-                  outLinkUid: row.out_link_uid,
-                  tmbId: row.tmb_id,
-                  ...(needVersionName ? { appVersionId: row.app_version_id } : {}),
-                  ...(needVariables ? { variables: parseOceanBaseJsonColumn(row.variables) } : {}),
-                  metadata: parseOceanBaseJsonColumn(row.metadata)
-                }
-              ]);
-              if (parsed[0] !== undefined) {
-                emitted += 1;
-                yield parsed[0];
+          while (!closed && emitted < safeLimit) {
+            let bestState: SliceState | undefined;
+            for (const state of states) {
+              if (state.idx >= state.buffer.length && !state.exhausted) {
+                await refill(state);
+              }
+              if (state.idx >= state.buffer.length) continue;
+              const candidate = state.buffer[state.idx]!;
+              if (bestState === undefined) {
+                bestState = state;
+                continue;
+              }
+              const bestRow = bestState.buffer[bestState.idx]!;
+              if (
+                compareAppLogRows(
+                  {
+                    update_time: candidate.update_time as Date | null,
+                    _id: String(candidate._id)
+                  },
+                  { update_time: bestRow.update_time as Date | null, _id: String(bestRow._id) },
+                  { updateTime: -1, _id: -1 }
+                ) < 0
+              ) {
+                bestState = state;
               }
             }
-
-            if (rows.length < pageLimit) break;
+            if (bestState === undefined) break;
+            const raw = bestState.buffer[bestState.idx]!;
+            bestState.idx += 1;
+            const parsed = parseList([toExportRow(raw)]);
+            if (parsed[0] !== undefined) {
+              emitted += 1;
+              yield parsed[0];
+            }
           }
         } finally {
           await close();

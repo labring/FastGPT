@@ -2144,7 +2144,48 @@ describe('ChatItemResponseRepository contract suite', () => {
             datasource: 'main',
             useReadReplica: false
           }) as import('kysely').Kysely<ChatItemResponseDatabase>;
-          // Case C4: replay path must not silently truncate oversized rows (use raw SQL insert path rejection check).
+          // Case C4: replay path must strictly reject oversized rows (1406) rather than silently truncating.
+          await expect(
+            repo.createMany({
+              ignoreDuplicateIds: true,
+              items: [
+                {
+                  ...base,
+                  teamId,
+                  chatId: 'replay-oversize',
+                  chatItemDataId: 'x'.repeat(1025),
+                  data: makeNodeResponse({ id: 'oversize-1', totalPoints: 1 })
+                }
+              ]
+            })
+          ).rejects.toThrow(/Data too long|1406/i);
+
+          // PAD SPACE: sumPointsByChatIds must keep 'pad-chat' and 'pad-chat ' distinct under GROUP BY.
+          await repo.createMany({
+            items: [
+              {
+                ...base,
+                teamId,
+                chatId: 'pad-chat',
+                chatItemDataId: 'ai-pad-1',
+                data: makeNodeResponse({ id: 'pad-r1', totalPoints: 3 })
+              },
+              {
+                ...base,
+                teamId,
+                chatId: 'pad-chat ',
+                chatItemDataId: 'ai-pad-2',
+                data: makeNodeResponse({ id: 'pad-r2', totalPoints: 7 })
+              }
+            ]
+          });
+          const padPoints = await repo.sumPointsByChatIds({
+            ...base,
+            chatIds: ['pad-chat', 'pad-chat ']
+          });
+          expect(padPoints.get('pad-chat')).toBe(3);
+          expect(padPoints.get('pad-chat ')).toBe(7);
+
           const noiseRows = Array.from({ length: 60 }, (_, i) => ({
             teamId: createEntityId(),
             sourceType: ChatSourceTypeEnum.app,

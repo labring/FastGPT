@@ -288,7 +288,7 @@ export class OceanBaseChatCheckpointRepository
       return 0;
     }
 
-    if (interruptId === undefined) {
+    if (!interruptId) {
       let query = writeTx.executor
         .deleteFrom(ChatCheckpointTableName)
         .where('source_type', '=', validSourceType)
