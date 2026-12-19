@@ -24,11 +24,11 @@ import { resumePendingSkillCreationJobs } from '@fastgpt/service/core/ai/skill/m
 import { resumeAllWechatPolling } from '@fastgpt/service/support/outLink/wechat/mq';
 import {
   startCoreOceanBaseTtlCron,
-  type CoreOceanBaseTtlCronHandle
+  type OceanBaseTtlCronHandle
 } from '@fastgpt/service/common/db/oceanbaseTtl';
 
 const logger = getLogger(LogCategories.SYSTEM);
-let activeOceanBaseTtlCron: CoreOceanBaseTtlCronHandle | undefined;
+let activeOceanBaseTtlCron: OceanBaseTtlCronHandle | undefined;
 // Clear tmp upload files every ten minutes
 const setClearTmpUploadFilesCron = () => {
   // Clear tmp upload files every ten minutes

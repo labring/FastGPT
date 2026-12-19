@@ -4,8 +4,19 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { TimerIdEnum } from '@fastgpt/service/common/system/timerLock/constants';
 import { startCron } from '@/service/common/system/cron';
 
+type CronTaskStub = {
+  id?: string;
+  stop: () => void | Promise<void>;
+  destroy: () => void | Promise<void>;
+};
+
+const createCronTaskStub = (): CronTaskStub => ({
+  stop: vi.fn(),
+  destroy: vi.fn().mockResolvedValue(undefined)
+});
+
 const mocks = vi.hoisted(() => ({
-  setCron: vi.fn<(params: { time: string; cb: () => void | Promise<void> }) => unknown>(),
+  setCron: vi.fn<(params: { time: string; cb: () => void | Promise<void> }) => CronTaskStub>(),
   recovery: vi.fn(),
   scheduleTriggerLock:
     vi.fn<(params: { timerId: string; lockMinuted: number }) => Promise<boolean>>(),
@@ -59,6 +70,7 @@ const flushAsyncTasks = () => new Promise<void>((resolve) => setImmediate(resolv
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.setCron.mockImplementation(() => createCronTaskStub());
   mocks.scheduleTriggerLock.mockResolvedValue(false);
   mocks.getScheduleTriggerApp.mockResolvedValue(undefined);
   mocks.s3.mockResolvedValue(undefined);
@@ -242,7 +254,7 @@ it('destroys replaced OceanBase TTL cron tasks across repeated startCron() calls
       ttlTasks.push(task);
       return task;
     }
-    return undefined;
+    return createCronTaskStub();
   });
 
   try {

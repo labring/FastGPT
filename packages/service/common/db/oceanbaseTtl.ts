@@ -32,7 +32,12 @@ export type StartCoreOceanBaseTtlCronOptions = Omit<RunCoreOceanBaseTtlCleanupOp
   onError?: (error: unknown) => void;
 };
 
-export type CoreOceanBaseTtlCronHandle = {
+export type RegisterOceanBaseTtlCronOptions = {
+  scheduler: OceanBaseTtlScheduler;
+  cronExpression?: string;
+};
+
+export type OceanBaseTtlCronHandle = {
   task: ReturnType<typeof setCron>;
   trigger: OceanBaseTtlScheduler['trigger'];
   stop: () => void;
@@ -64,26 +69,16 @@ export const runCoreOceanBaseTtlCleanup = async (
 };
 
 /**
- * 注册主应用 OceanBase TTL 后台定时分批清理任务（默认每 5 分钟触发，带进程内防重入与分布式 Lease 防重）。
+ * 将 OceanBase TTL 调度器注册为 `node-cron` 定时任务，并接入优雅停机排空闭环。
  *
- * - Mongo 模式或空注册表下每次触发均为零 I/O 短路；
- * - 返回的 `stop()` 同时停止 cron 调度并中止当前在途批次。
+ * - 统一收口主仓与 Pro 的 `setCron` 登记、Stage A 停机等待及永久停用时的原生 `task.destroy()` 清理；
+ * - `setCron` 始终向 `node-cron` 4.6.0 传入函数回调，返回的内联任务 `destroy()` 内部已调用 `stop()` 并移除全局任务 Map 句柄；
+ * - 在同一处隔离 `destroy()` 的同步抛错与异步拒绝，确保清理异常不阻断 `scheduler.stop()` 与其他停机钩子。
  */
-export const startCoreOceanBaseTtlCron = ({
-  cronExpression = DEFAULT_OCEANBASE_TTL_CRON,
-  logger: explicitLogger,
-  policies,
-  ...options
-}: StartCoreOceanBaseTtlCronOptions = {}): CoreOceanBaseTtlCronHandle => {
-  const logger = explicitLogger ?? getLogger(LogCategories.INFRA.OCEANBASE);
-  const scheduler = createOceanBaseTtlScheduler({
-    ...options,
-    scope: 'core',
-    policies: policies ?? coreOceanBaseTtlRegistry,
-    logger,
-    shouldSkip: isProcessDraining
-  });
-
+export const registerOceanBaseTtlCron = ({
+  scheduler,
+  cronExpression = DEFAULT_OCEANBASE_TTL_CRON
+}: RegisterOceanBaseTtlCronOptions): OceanBaseTtlCronHandle => {
   const task = setCron({
     time: cronExpression,
     cb: () => {
@@ -91,16 +86,8 @@ export const startCoreOceanBaseTtlCron = ({
     }
   });
 
-  // 永久停用或替换任务时必须调用 destroy()，确保 node-cron 从全局任务 Map 移除句柄及其回调。
-  const stopAndDestroyTask = (): Promise<void> | undefined => {
-    try {
-      void Promise.resolve(task?.stop?.()).catch(() => undefined);
-    } catch {
-      // 清理阶段隔离 stop 异常，确保 destroy 与 scheduler.stop() 继续执行。
-    }
-    if (typeof task?.destroy !== 'function') {
-      return undefined;
-    }
+  // 永久停用或替换任务时直接调用原生 destroy()，内部会先 stop() 并从 node-cron 全局任务 Map 移除句柄。
+  const destroyTask = (): Promise<void> | undefined => {
     try {
       return Promise.resolve(task.destroy()).catch(() => undefined);
     } catch {
@@ -110,8 +97,7 @@ export const startCoreOceanBaseTtlCron = ({
 
   const unregisterBeforeShutdown = registerBeforeDalShutdownHook(async () => {
     scheduler.stop();
-    const destroyPromise = stopAndDestroyTask();
-    await Promise.all([scheduler.waitForIdle(), destroyPromise]);
+    await Promise.all([scheduler.waitForIdle(), destroyTask()]);
   });
 
   return {
@@ -121,7 +107,31 @@ export const startCoreOceanBaseTtlCron = ({
     stop: () => {
       unregisterBeforeShutdown();
       scheduler.stop();
-      void stopAndDestroyTask();
+      void destroyTask();
     }
   };
+};
+
+/**
+ * 注册主应用 OceanBase TTL 后台定时分批清理任务（默认每 5 分钟触发，带进程内防重入与分布式 Lease 防重）。
+ *
+ * - Mongo 模式或空注册表下每次触发均为零 I/O 短路；
+ * - 返回的 `stop()` 同时停止并销毁 cron 任务、中止当前在途批次并注销停机钩子。
+ */
+export const startCoreOceanBaseTtlCron = ({
+  cronExpression = DEFAULT_OCEANBASE_TTL_CRON,
+  logger: explicitLogger,
+  policies,
+  ...options
+}: StartCoreOceanBaseTtlCronOptions = {}): OceanBaseTtlCronHandle => {
+  const logger = explicitLogger ?? getLogger(LogCategories.INFRA.OCEANBASE);
+  const scheduler = createOceanBaseTtlScheduler({
+    ...options,
+    scope: 'core',
+    policies: policies ?? coreOceanBaseTtlRegistry,
+    logger,
+    shouldSkip: isProcessDraining
+  });
+
+  return registerOceanBaseTtlCron({ scheduler, cronExpression });
 };

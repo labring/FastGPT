@@ -106,6 +106,21 @@ const createInMemoryLeaseRunner = (opts?: {
   };
 };
 
+const assertTransactionOutcomeUnknown = ({
+  caught,
+  expectedCause,
+  label
+}: {
+  caught: unknown;
+  expectedCause: unknown;
+  label?: string;
+}): void => {
+  expect(caught, label).toBeInstanceOf(DbTransactionOutcomeUnknownError);
+  if (caught instanceof DbTransactionOutcomeUnknownError) {
+    expect(caught.cause, label).toBe(expectedCause);
+  }
+};
+
 describe('OceanBase TTL batch cleanup framework (L0 unit)', () => {
   afterEach(async () => {
     vi.restoreAllMocks();
@@ -940,10 +955,11 @@ describe('OceanBase TTL batch cleanup framework (L0 unit)', () => {
         }
 
         expect(unknownCase.getTxAttempts(), testCase.label).toBe(1);
-        expect(caught, testCase.label).toBeInstanceOf(DbTransactionOutcomeUnknownError);
-        expect((caught as DbTransactionOutcomeUnknownError).cause, testCase.label).toBe(
-          testCase.expectedCause
-        );
+        assertTransactionOutcomeUnknown({
+          caught,
+          expectedCause: testCase.expectedCause,
+          label: testCase.label
+        });
         expect(
           unknownCase.seenSql.some((q) => q.includes('`after_unknown`')),
           testCase.label
@@ -1686,10 +1702,11 @@ describe('OceanBase TTL batch cleanup framework (L0 unit)', () => {
         } catch (error) {
           caught = error;
         }
-        expect(caught, testCase.label).toBeInstanceOf(DbTransactionOutcomeUnknownError);
-        expect((caught as DbTransactionOutcomeUnknownError).cause, testCase.label).toBe(
-          testCase.error
-        );
+        assertTransactionOutcomeUnknown({
+          caught,
+          expectedCause: testCase.error,
+          label: testCase.label
+        });
         expect(deleteCalls, testCase.label).toBe(2);
         expect(seenAfterTable, testCase.label).toEqual([]);
 
@@ -2910,10 +2927,11 @@ describe('OceanBase TTL batch cleanup framework (L1 live SeekDB)', () => {
           spy.mockRestore();
         }
 
-        expect(caught, injectedError.code).toBeInstanceOf(DbTransactionOutcomeUnknownError);
-        expect((caught as DbTransactionOutcomeUnknownError).cause, injectedError.code).toBe(
-          injectedError
-        );
+        assertTransactionOutcomeUnknown({
+          caught,
+          expectedCause: injectedError,
+          label: injectedError.code
+        });
         expect(deleteCountA, injectedError.code).toBe(1);
         expect(tableBAccessCount, injectedError.code).toBe(0);
 

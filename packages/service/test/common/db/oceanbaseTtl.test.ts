@@ -4,6 +4,7 @@ import { coreOceanBaseTtlRegistry } from '@fastgpt/dal/db/oceanbase/ttl/registry
 import { validateOceanBaseTtlPolicies } from '@fastgpt/dal/db/oceanbase/ttl/types';
 import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
 import { createMockOceanBaseKysely } from '@fastgpt/dal/testing';
+import { createProcessMock } from '@test/utils/processMock';
 import { configureDalRuntime, registerDalRuntimeShutdown } from '../../../common/db/dalRuntime';
 
 const setCronMock = vi.hoisted(() => vi.fn());
@@ -16,6 +17,7 @@ vi.mock('../../../common/system/cron', () => ({
 
 import {
   DEFAULT_OCEANBASE_TTL_CRON,
+  registerOceanBaseTtlCron,
   runCoreOceanBaseTtlCleanup,
   startCoreOceanBaseTtlCron
 } from '../../../common/db/oceanbaseTtl';
@@ -23,6 +25,9 @@ import {
 describe('@fastgpt/service/common/db/oceanbaseTtl', () => {
   beforeEach(async () => {
     vi.clearAllMocks();
+    setCronMock.mockImplementation(() => ({ stop: stopMock, destroy: destroyMock }));
+    stopMock.mockImplementation(() => undefined);
+    destroyMock.mockImplementation(() => undefined);
     await closeDbRuntime();
   });
 
@@ -105,8 +110,49 @@ describe('@fastgpt/service/common/db/oceanbaseTtl', () => {
 
     expect(await handle.trigger()).toBeUndefined();
     handle.stop();
-    expect(stopMock).toHaveBeenCalledOnce();
     expect(destroyMock).toHaveBeenCalledOnce();
+    expect(stopMock).not.toHaveBeenCalled();
+  });
+
+  it('isolates sync throw and async rejection from task.destroy() without blocking stop or shutdown', async () => {
+    const syncWaitForIdle = vi.fn().mockResolvedValue(undefined);
+    const syncScheduler = {
+      trigger: vi.fn().mockResolvedValue(undefined),
+      stop: vi.fn(),
+      waitForIdle: syncWaitForIdle,
+      isRunning: () => false
+    };
+    destroyMock.mockImplementationOnce(() => {
+      throw new Error('sync destroy boom');
+    });
+    const syncHandle = registerOceanBaseTtlCron({ scheduler: syncScheduler });
+    expect(() => syncHandle.stop()).not.toThrow();
+    expect(syncScheduler.stop).toHaveBeenCalledOnce();
+
+    const asyncWaitForIdle = vi.fn().mockResolvedValue(undefined);
+    const asyncScheduler = {
+      trigger: vi.fn().mockResolvedValue(undefined),
+      stop: vi.fn(),
+      waitForIdle: asyncWaitForIdle,
+      isRunning: () => false
+    };
+    const processMock = createProcessMock();
+    destroyMock.mockImplementationOnce(() => Promise.reject(new Error('async destroy boom')));
+    const asyncHandle = registerOceanBaseTtlCron({ scheduler: asyncScheduler });
+    try {
+      registerDalRuntimeShutdown({
+        processRef: processMock.processRef,
+        signals: ['SIGTERM'],
+        closeBullMQRuntime: async () => undefined,
+        closeResources: []
+      });
+      processMock.emit('SIGTERM');
+      await expect(processMock.exited).resolves.toBe(0);
+      expect(asyncScheduler.stop).toHaveBeenCalledOnce();
+      expect(asyncWaitForIdle).toHaveBeenCalledOnce();
+    } finally {
+      asyncHandle.stop();
+    }
   });
 
   it('destroys stopped and shutdown TTL cron tasks so their task IDs are removed from node-cron getTasks()', async () => {
@@ -129,22 +175,7 @@ describe('@fastgpt/service/common/db/oceanbaseTtl', () => {
       }
 
       // Shutdown hook must also destroy the active task and remove its task ID from node-cron.
-      const exitDeferred = Promise.withResolvers<number | undefined>();
-      const listeners = new Map<NodeJS.Signals, Set<(signal: NodeJS.Signals) => void>>();
-      const processRef = {
-        on: (signal: NodeJS.Signals, listener: (signal: NodeJS.Signals) => void) => {
-          const set = listeners.get(signal) ?? new Set();
-          set.add(listener);
-          listeners.set(signal, set);
-        },
-        removeListener: (signal: NodeJS.Signals, listener: (signal: NodeJS.Signals) => void) => {
-          listeners.get(signal)?.delete(listener);
-        },
-        listeners: (signal: NodeJS.Signals) => [...(listeners.get(signal) ?? [])],
-        exit: (code?: number) => {
-          exitDeferred.resolve(code);
-        }
-      };
+      const processMock = createProcessMock();
 
       const activeHandle = startCoreOceanBaseTtlCron();
       handles.push(activeHandle);
@@ -152,15 +183,13 @@ describe('@fastgpt/service/common/db/oceanbaseTtl', () => {
       expect(nodeCron.getTasks().has(activeTaskId)).toBe(true);
 
       registerDalRuntimeShutdown({
-        processRef,
+        processRef: processMock.processRef,
         signals: ['SIGTERM'],
         closeBullMQRuntime: async () => undefined,
         closeResources: []
       });
-      for (const listener of [...(listeners.get('SIGTERM') ?? [])]) {
-        listener('SIGTERM');
-      }
-      await expect(exitDeferred.promise).resolves.toBe(0);
+      processMock.emit('SIGTERM');
+      await expect(processMock.exited).resolves.toBe(0);
       expect(nodeCron.getTasks().has(activeTaskId)).toBe(false);
     } finally {
       setCronMock.mockImplementation(() => ({ stop: stopMock, destroy: destroyMock }));
@@ -173,24 +202,9 @@ describe('@fastgpt/service/common/db/oceanbaseTtl', () => {
     }
   });
 
-  it('rejects triggers while draining and runs task.stop + scheduler settlement before DB/Redis close on SIGTERM', async () => {
+  it('rejects triggers while draining and runs task.destroy + scheduler settlement before DB/Redis close on SIGTERM', async () => {
     const events: string[] = [];
-    const exitDeferred = Promise.withResolvers<number | undefined>();
-    const listeners = new Map<NodeJS.Signals, Set<(signal: NodeJS.Signals) => void>>();
-    const processRef = {
-      on: (signal: NodeJS.Signals, listener: (signal: NodeJS.Signals) => void) => {
-        const set = listeners.get(signal) ?? new Set();
-        set.add(listener);
-        listeners.set(signal, set);
-      },
-      removeListener: (signal: NodeJS.Signals, listener: (signal: NodeJS.Signals) => void) => {
-        listeners.get(signal)?.delete(listener);
-      },
-      listeners: (signal: NodeJS.Signals) => [...(listeners.get(signal) ?? [])],
-      exit: (code?: number) => {
-        exitDeferred.resolve(code);
-      }
-    };
+    const processMock = createProcessMock();
 
     const { db } = createMockOceanBaseKysely((query) =>
       query.sql.includes('UTC_TIMESTAMP')
@@ -223,8 +237,8 @@ describe('@fastgpt/service/common/db/oceanbaseTtl', () => {
       }
     };
 
-    stopMock.mockImplementation(() => {
-      events.push('task_stop');
+    destroyMock.mockImplementation(() => {
+      events.push('task_destroy');
     });
     const handle = startCoreOceanBaseTtlCron({
       policies: [
@@ -242,7 +256,7 @@ describe('@fastgpt/service/common/db/oceanbaseTtl', () => {
 
     try {
       registerDalRuntimeShutdown({
-        processRef,
+        processRef: processMock.processRef,
         signals: ['SIGTERM'],
         closeBullMQRuntime: async () => undefined,
         closeResources: [
@@ -255,45 +269,28 @@ describe('@fastgpt/service/common/db/oceanbaseTtl', () => {
       const runPromise = handle.trigger();
       await leaseEntered.promise;
 
-      for (const listener of [...(listeners.get('SIGTERM') ?? [])]) {
-        listener('SIGTERM');
-      }
+      processMock.emit('SIGTERM');
 
       // Draining rejects new triggers immediately.
       expect(await handle.trigger()).toBeUndefined();
       expect(leaseCalls).toBe(1);
-      expect(events).toEqual(['task_stop']);
+      expect(events).toEqual(['task_destroy']);
 
       // Release in-flight lease so Stage A finishes before Stage B closes DB/Redis.
       releaseLease.resolve();
       await runPromise;
-      await expect(exitDeferred.promise).resolves.toBe(0);
-      expect(events).toEqual(['task_stop', 'db_redis_close']);
+      await expect(processMock.exited).resolves.toBe(0);
+      expect(events).toEqual(['task_destroy', 'db_redis_close']);
 
-      // Manual handle.stop() unregisters hook cleanly so a later SIGTERM does not call task_stop again.
+      // Manual handle.stop() unregisters hook cleanly so a later SIGTERM does not call task_destroy again.
       handle.stop();
       events.length = 0;
-      const secondExit = Promise.withResolvers<number | undefined>();
-      const secondListeners = new Map<NodeJS.Signals, Set<(signal: NodeJS.Signals) => void>>();
-      const secondProcessRef = {
-        on: (signal: NodeJS.Signals, listener: (signal: NodeJS.Signals) => void) => {
-          const set = secondListeners.get(signal) ?? new Set();
-          set.add(listener);
-          secondListeners.set(signal, set);
-        },
-        removeListener: (signal: NodeJS.Signals, listener: (signal: NodeJS.Signals) => void) => {
-          secondListeners.get(signal)?.delete(listener);
-        },
-        listeners: (signal: NodeJS.Signals) => [...(secondListeners.get(signal) ?? [])],
-        exit: (code?: number) => {
-          secondExit.resolve(code);
-        }
-      };
+      const secondProcessMock = createProcessMock();
       handle2 = startCoreOceanBaseTtlCron();
       handle2.stop();
       events.length = 0;
       registerDalRuntimeShutdown({
-        processRef: secondProcessRef,
+        processRef: secondProcessMock.processRef,
         signals: ['SIGTERM'],
         closeBullMQRuntime: async () => undefined,
         closeResources: [
@@ -302,10 +299,8 @@ describe('@fastgpt/service/common/db/oceanbaseTtl', () => {
           }
         ]
       });
-      for (const listener of [...(secondListeners.get('SIGTERM') ?? [])]) {
-        listener('SIGTERM');
-      }
-      await expect(secondExit.promise).resolves.toBe(0);
+      secondProcessMock.emit('SIGTERM');
+      await expect(secondProcessMock.exited).resolves.toBe(0);
       expect(events).toEqual(['db_redis_close_2']);
     } finally {
       releaseLease.resolve();
