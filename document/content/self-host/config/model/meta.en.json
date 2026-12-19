@@ -1,4 +1,11 @@
 {
   "title": "Model Configuration",
-  "pages": ["intro", "tokenDance", "siliconCloud", "minimax", "voyage"]
+  "pages": [
+    "intro",
+    "tokenDance",
+    "siliconCloud",
+    "minimax",
+    "voyage",
+    "bullmodel"
+  ]
 }

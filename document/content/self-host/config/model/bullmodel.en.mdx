@@ -1,0 +1,43 @@
+---
+title: BullModel Integration Example
+description: Configure an OpenAI-compatible BullModel channel in a self-hosted FastGPT deployment.
+---
+
+[BullModel](https://www.bullmodel.com/) is an OpenAI-compatible multi-provider AI API gateway that lets self-hosted FastGPT deployments route requests across Claude, GPT, Gemini, DeepSeek, Qwen, and Grok models using one API key.
+
+Before following this guide, make sure you have read the [Model Configuration Guide](/en/self-host/config/model/intro).
+
+## 1. Get an API Key
+
+1. Sign in to the [BullModel Console](https://www.bullmodel.com/console/sign-in).
+2. Create an API key and store it securely.
+
+## 2. Add Custom Models (Optional)
+
+FastGPT includes built-in model presets. For additional models listed in the [BullModel Model Directory](https://www.bullmodel.com/models/directory/), register them on the **Model Configuration** page by following [Add a Custom Model](/en/self-host/config/model/intro#add-a-custom-model).
+
+### Common Model IDs
+
+| Model ID | Description |
+| --- | --- |
+| `claude-sonnet-4.6` | Anthropic Claude Sonnet 4.6 for coding and reasoning |
+| `gpt-5.4` | OpenAI GPT-5.4 general reasoning and tool calling |
+| `deepseek-v4.1-flash` | DeepSeek high-throughput chat and code model |
+| `gemini-4-hydrogen` | Google Gemini long-context multimodal model |
+| `qwen4-max` | Qwen flagship model for structured outputs |
+
+## 3. Add a Model Channel
+
+Open the **Model Channels** page in FastGPT, click **Add Channel**, and enter:
+
+- **Name**: `BullModel` (or any label you prefer)
+- **Protocol type**: Select **OpenAI**
+- **Proxy URL**: `https://api.bullmodel.com/v1`
+- **API Key**: Paste your BullModel API key
+- **Models**: Select the enabled models to route through BullModel
+
+## 4. Test the Channel and Activate Models
+
+Save the channel and run the test action in the channel list to verify connectivity.
+
+Custom models created from scratch start disabled by default. After the channel test passes, open **Model Configuration** and make sure the **Active** toggle is enabled for each model, then confirm the model appears for selection in your workflow or agent (only use **Associate Existing Channel** if the model was not selected when saving the channel in Step 3).
