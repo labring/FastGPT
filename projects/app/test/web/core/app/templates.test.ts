@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
-import { getEmptyAppsTemplate } from '@/web/core/app/templates';
+import { getEmptyAppsTemplate, parsePluginFromCurlString } from '@/web/core/app/templates';
 
 describe('getEmptyAppsTemplate', () => {
   it('创建空应用时按当前语言初始化节点标题和描述', () => {
-    const templates = getEmptyAppsTemplate(((key: string) => `translated:${key}`) as any);
+    const templates = getEmptyAppsTemplate((key: string) => `translated:${key}`);
     const nodes = [
       ...templates[AppTypeEnum.simple].nodes,
       ...templates[AppTypeEnum.workflow].nodes,
@@ -12,10 +12,16 @@ describe('getEmptyAppsTemplate', () => {
     ];
 
     expect(nodes.every((node) => node.name.startsWith('translated:'))).toBe(true);
-    expect(templates[AppTypeEnum.workflowTool].nodes[0]).toMatchObject({
-      nodeId: 'pluginInput',
-      name: 'translated:workflow:template.plugin_start'
-    });
+    expect(templates[AppTypeEnum.simple].nodes[0].name).toBe(
+      'translated:workflow:template.workflow_start'
+    );
+    expect(templates[AppTypeEnum.workflow].nodes[0].name).toBe(
+      'translated:workflow:template.workflow_start'
+    );
+    expect(templates[AppTypeEnum.workflowTool].nodes).toMatchObject([
+      { nodeId: 'pluginInput', name: 'translated:workflow:plugin_input' },
+      { nodeId: 'pluginOutput', name: 'translated:workflow:template.plugin_output' }
+    ]);
     expect(nodes.filter((node) => node.intro).map((node) => node.intro)).toEqual([
       'translated:common:core.module.template.ai_chat_intro',
       'translated:workflow:intro_plugin_input',
@@ -32,4 +38,10 @@ describe('getEmptyAppsTemplate', () => {
       questionGuide: { open: false }
     });
   });
+});
+
+it('从 cURL 创建插件时保留当前输入和输出节点的翻译键', () => {
+  const { nodes } = parsePluginFromCurlString("curl https://example.com -d '{}'");
+  expect(nodes[0].name).toBe('workflow:plugin_input');
+  expect(nodes[1].name).toBe('workflow:template.plugin_output');
 });

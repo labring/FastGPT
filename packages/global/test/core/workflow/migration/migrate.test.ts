@@ -55,6 +55,37 @@ describe('workflow migration V1 detection', () => {
 });
 
 describe('legacy workflow structure migration', () => {
+  it.each([
+    [FlowNodeTypeEnum.pluginInput, 'workflow:template.plugin_start', 'workflow:plugin_input'],
+    [
+      FlowNodeTypeEnum.pluginOutput,
+      'common:core.module.template.self_output',
+      'workflow:template.plugin_output'
+    ],
+    [
+      FlowNodeTypeEnum.workflowStart,
+      'common:core.module.template.work_start',
+      'workflow:template.workflow_start'
+    ],
+    [FlowNodeTypeEnum.pluginInput, 'My input', 'My input'],
+    [FlowNodeTypeEnum.workflowStart, '流程开始', '流程开始'],
+    [
+      FlowNodeTypeEnum.answerNode,
+      'workflow:template.plugin_start',
+      'workflow:template.plugin_start'
+    ]
+  ])('normalizes the name of %s only for its legacy key %s', (flowNodeType, name, expected) => {
+    const input = {
+      nodes: [{ nodeId: 'node', flowNodeType, name, inputs: [], outputs: [] }],
+      edges: []
+    };
+    const migrated = migrateWorkflowToCurrent(input);
+
+    expect(migrated.nodes[0].name).toBe(expected);
+    expect(migrateWorkflowForEditor(input).nodes[0].name).toBe(expected);
+    expect(migrateWorkflowToCurrent(migrated)).toEqual(migrated);
+  });
+
   it('repairs node identity, type, inputs, outputs, and empty-node fallback', () => {
     const { nodes } = migrateLegacyWorkflowStructureData({
       nodes: [
