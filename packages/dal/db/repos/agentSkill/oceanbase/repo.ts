@@ -1,4 +1,4 @@
-import { sql, type Kysely } from 'kysely';
+import { sql, type Kysely, type SelectQueryBuilder } from 'kysely';
 import z from 'zod';
 import { defaultSubtreeMaxDepth } from '@fastgpt/global/common/parentFolder/subtree';
 import {
@@ -23,6 +23,8 @@ import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbSession, DbWriteOptions } from '../../../types';
 import {
   assertValidAgentSkillDeleteBatchSize,
+  assertValidAgentSkillSubtreeMaxDepth,
+  collectOrderedSubtreeNodes,
   DEFAULT_AGENT_SKILL_DELETE_BATCH_SIZE,
   normalizeAgentSkillPageLimit,
   normalizeAgentSkillPageOffset
@@ -106,6 +108,75 @@ const AGENT_SKILL_FULL_COLUMNS = [
   ...AGENT_SKILL_BASE_COLUMNS,
   'current_runtime_skills_json'
 ] as const;
+
+const AGENT_SKILL_BASE_QUALIFIED_COLUMNS = [
+  'agent_skills._id',
+  'agent_skills.parent_id',
+  'agent_skills.type',
+  'agent_skills.inherit_permission',
+  'agent_skills.source',
+  'agent_skills.name',
+  'agent_skills.description',
+  'agent_skills.avatar',
+  'agent_skills.team_id',
+  'agent_skills.tmb_id',
+  'agent_skills.create_time',
+  'agent_skills.update_time',
+  'agent_skills.delete_time',
+  'agent_skills.current_version_id',
+  'agent_skills.creation_status',
+  'agent_skills.creation_error'
+] as const;
+
+const AGENT_SKILL_FULL_QUALIFIED_COLUMNS = [
+  ...AGENT_SKILL_BASE_QUALIFIED_COLUMNS,
+  'agent_skills.current_runtime_skills_json'
+] as const;
+
+const AGENT_SKILL_BASE_DERIVED_COLUMNS = [
+  's._id',
+  's.parent_id',
+  's.type',
+  's.inherit_permission',
+  's.source',
+  's.name',
+  's.description',
+  's.avatar',
+  's.team_id',
+  's.tmb_id',
+  's.create_time',
+  's.update_time',
+  's.delete_time',
+  's.current_version_id',
+  's.creation_status',
+  's.creation_error'
+] as const;
+
+const AGENT_SKILL_FULL_DERIVED_COLUMNS = [
+  ...AGENT_SKILL_BASE_DERIVED_COLUMNS,
+  's.current_runtime_skills_json'
+] as const;
+
+const foldJoinedSkillRows = <TRow extends { _id: string; category: string | null }>(
+  joinedRows: readonly TRow[]
+): Array<{ row: Omit<TRow, 'category'>; categories: string[] }> => {
+  const byId = new Map<string, { row: Omit<TRow, 'category'>; categories: string[] }>();
+  for (const joined of joinedRows) {
+    const existing = byId.get(joined._id);
+    if (existing !== undefined) {
+      if (joined.category !== null && joined.category !== undefined) {
+        existing.categories.push(joined.category);
+      }
+      continue;
+    }
+    const { category, ...row } = joined;
+    byId.set(joined._id, {
+      row,
+      categories: category !== null && category !== undefined ? [category] : []
+    });
+  }
+  return Array.from(byId.values());
+};
 
 type AgentSkillBaseRow = Pick<AgentSkillOceanBaseRow, (typeof AGENT_SKILL_BASE_COLUMNS)[number]>;
 type AgentSkillFullRow = Pick<AgentSkillOceanBaseRow, (typeof AGENT_SKILL_FULL_COLUMNS)[number]>;
@@ -608,39 +679,48 @@ export class OceanBaseAgentSkillRepository
 
     let baseQuery = executor
       .selectFrom(AgentSkillTableName)
-      .where('_id', '=', normalizedId)
-      .where('delete_time', 'is', null);
+      .leftJoin(
+        AgentSkillCategoryTableName,
+        `${AgentSkillCategoryTableName}.skill_id`,
+        `${AgentSkillTableName}._id`
+      )
+      .where(`${AgentSkillTableName}._id`, '=', normalizedId)
+      .where(`${AgentSkillTableName}.delete_time`, 'is', null);
 
     if (teamScope.hasFilter) {
       baseQuery = teamScope.allowSystem
         ? baseQuery.where((eb) =>
             eb.or([
-              eb('team_id', '=', teamScope.teamId),
-              eb('source', '=', AgentSkillSourceEnum.system)
+              eb(`${AgentSkillTableName}.team_id`, '=', teamScope.teamId),
+              eb(`${AgentSkillTableName}.source`, '=', AgentSkillSourceEnum.system)
             ])
           )
-        : baseQuery.where('team_id', '=', teamScope.teamId);
+        : baseQuery.where(`${AgentSkillTableName}.team_id`, '=', teamScope.teamId);
     }
 
+    // 单条 LEFT JOIN 读取主表与分类子表，避免并发 updateMetadataById（改名 + 换分类）造成跨版本撕裂。
     if (includeRuntimeSkills) {
-      const row = await baseQuery.select(AGENT_SKILL_FULL_COLUMNS).executeTakeFirst();
-      if (row === undefined) {
+      const joinedRows = await baseQuery
+        .select([...AGENT_SKILL_FULL_QUALIFIED_COLUMNS, `${AgentSkillCategoryTableName}.category`])
+        .orderBy(`${AgentSkillCategoryTableName}.position`, 'asc')
+        .execute();
+      const first = foldJoinedSkillRows(joinedRows)[0];
+      if (first === undefined) {
         return null;
       }
-      const categoryMap = await this.loadCategoryMap({ executor, skillIds: [row._id] });
-      return this.parseNullable(
-        this.mapFullRow(row, categoryMap.get(row._id) ?? []),
-        AgentSkillReadSchema
-      );
+      return this.parseNullable(this.mapFullRow(first.row, first.categories), AgentSkillReadSchema);
     }
 
-    const row = await baseQuery.select(AGENT_SKILL_BASE_COLUMNS).executeTakeFirst();
-    if (row === undefined) {
+    const joinedRows = await baseQuery
+      .select([...AGENT_SKILL_BASE_QUALIFIED_COLUMNS, `${AgentSkillCategoryTableName}.category`])
+      .orderBy(`${AgentSkillCategoryTableName}.position`, 'asc')
+      .execute();
+    const first = foldJoinedSkillRows(joinedRows)[0];
+    if (first === undefined) {
       return null;
     }
-    const categoryMap = await this.loadCategoryMap({ executor, skillIds: [row._id] });
     return this.parseNullable(
-      this.mapBaseRow(row, categoryMap.get(row._id) ?? []),
+      this.mapBaseRow(first.row, first.categories),
       AgentSkillListItemReadSchema
     );
   }
@@ -1054,6 +1134,7 @@ export class OceanBaseAgentSkillRepository
       skillId: string;
       fields: readonly [TField, ...TField[]];
       includeDeleted?: boolean;
+      maxDepth?: number | null;
     } & DbReadOptions
   ): Promise<Array<Pick<AgentSkillDTO, '_id' | TField>>>;
   findSubtree(
@@ -1062,6 +1143,7 @@ export class OceanBaseAgentSkillRepository
       skillId: string;
       fields?: undefined;
       includeDeleted?: boolean;
+      maxDepth?: number | null;
     } & DbReadOptions
   ): Promise<AgentSkillDTO[]>;
   findSubtree(
@@ -1070,6 +1152,7 @@ export class OceanBaseAgentSkillRepository
       skillId: string;
       fields?: readonly AgentSkillField[];
       includeDeleted?: boolean;
+      maxDepth?: number | null;
     } & DbReadOptions
   ): Promise<Array<Partial<AgentSkillDTO> & { _id: string }>>;
   async findSubtree({
@@ -1077,6 +1160,7 @@ export class OceanBaseAgentSkillRepository
     skillId,
     fields,
     includeDeleted = false,
+    maxDepth = defaultSubtreeMaxDepth,
     tx,
     useReadReplica
   }: {
@@ -1084,8 +1168,10 @@ export class OceanBaseAgentSkillRepository
     skillId: string;
     fields?: readonly AgentSkillField[];
     includeDeleted?: boolean;
+    maxDepth?: number | null;
   } & DbReadOptions): Promise<Array<Partial<AgentSkillDTO> & { _id: string }>> {
     const executor = this.readDb({ tx, useReadReplica });
+    assertValidAgentSkillSubtreeMaxDepth(maxDepth);
     const normalizedTeamId = this.tryNormalizeId(teamId);
     const normalizedRootId = this.tryNormalizeId(skillId);
     if (normalizedTeamId === null || normalizedRootId === null) {
@@ -1152,10 +1238,8 @@ export class OceanBaseAgentSkillRepository
           if (parentId === null || visited.has(childRow._id)) {
             continue;
           }
-          if (depth > defaultSubtreeMaxDepth) {
-            throw new Error(
-              `Agent skill subtree exceeded maximum depth (${defaultSubtreeMaxDepth})`
-            );
+          if (maxDepth !== null && depth > maxDepth) {
+            throw new Error(`Agent skill subtree exceeded maximum depth (${maxDepth})`);
           }
           const parsedChild = this.parseRow(mapNodePayload(childRow), nonCategorySchema);
           visited.add(parsedChild._id);
@@ -1171,22 +1255,7 @@ export class OceanBaseAgentSkillRepository
       frontier = nextFrontier;
     }
 
-    // 迭代还原与 Mongo 递归版本一致的输出顺序（先追加当前父节点的全部直接子节点，再按序展开各子节点）。
-    const collectedNodes: Array<Partial<AgentSkillDTO> & { _id: string }> = [parsedRoot];
-    const stack: string[] = [parsedRoot._id];
-    while (stack.length > 0) {
-      const parentId = stack.pop()!;
-      const children = childrenByParent.get(parentId);
-      if (!children || children.length === 0) {
-        continue;
-      }
-      for (const child of children) {
-        collectedNodes.push(child);
-      }
-      for (let index = children.length - 1; index >= 0; index -= 1) {
-        stack.push(children[index]._id);
-      }
-    }
+    const collectedNodes = collectOrderedSubtreeNodes({ root: parsedRoot, childrenByParent });
 
     if (!needsCategory) {
       return collectedNodes;
@@ -1366,11 +1435,13 @@ export class OceanBaseAgentSkillRepository
       }
 
       const parsedRows = this.parseList(
-        rawRows.map((row) => ({
-          _id: row._id,
-          teamId: row.team_id,
-          tmbId: row.tmb_id
-        })),
+        rawRows.map((row) =>
+          omitUndefinedFields({
+            _id: row._id,
+            teamId: row.team_id ?? undefined,
+            tmbId: row.tmb_id ?? undefined
+          })
+        ),
         AgentSkillScopeReadSchema
       );
       for (const parsed of parsedRows) {
@@ -1526,6 +1597,10 @@ export class OceanBaseAgentSkillRepository
 
     const likePattern =
       searchKey !== undefined && searchKey.length > 0 ? `%${escapeSqlLike(searchKey)}%` : undefined;
+    // 以 UTF-8 Buffer 配合 CONVERT(? USING utf8mb4) 传递 LIKE 模式，避免 mysql2 文本协议在
+    // NO_BACKSLASH_ESCAPES 会话下将反斜杠翻倍导致单反斜杠原值漏匹配。
+    const likePatternBytes =
+      likePattern !== undefined ? Buffer.from(likePattern, 'utf8') : undefined;
 
     const buildFilteredQuery = (overrides?: {
       ids?: readonly string[];
@@ -1613,11 +1688,11 @@ export class OceanBaseAgentSkillRepository
         }
       }
 
-      if (likePattern !== undefined) {
+      if (likePatternBytes !== undefined) {
         query = query.where((eb) =>
           eb.or([
-            sql<boolean>`LOWER(${sql.ref('name')}) LIKE LOWER(${likePattern}) ESCAPE '!'`,
-            sql<boolean>`LOWER(${sql.ref('description')}) LIKE LOWER(${likePattern}) ESCAPE '!'`
+            sql<boolean>`LOWER(${sql.ref('name')}) LIKE LOWER(CONVERT(${likePatternBytes} USING utf8mb4) COLLATE utf8mb4_bin) ESCAPE '!'`,
+            sql<boolean>`LOWER(${sql.ref('description')}) LIKE LOWER(CONVERT(${likePatternBytes} USING utf8mb4) COLLATE utf8mb4_bin) ESCAPE '!'`
           ])
         );
       }
@@ -1629,50 +1704,75 @@ export class OceanBaseAgentSkillRepository
     const sortColumn = sortField === 'createTime' ? 'create_time' : 'update_time';
     const sortDirection = sortDir === 1 ? ('asc' as const) : ('desc' as const);
 
-    const buildRowsQuery = ({
+    const applyRowsPagination = <TRow>(
+      qb: SelectQueryBuilder<AgentSkillDatabase, typeof AgentSkillTableName, TRow>,
+      { safeOffset, safeLimit }: { safeOffset?: number; safeLimit?: number }
+    ): SelectQueryBuilder<AgentSkillDatabase, typeof AgentSkillTableName, TRow> =>
+      qb
+        .orderBy(sortColumn, sortDirection)
+        .orderBy('_id', 'desc')
+        .$if(safeLimit !== undefined, (inner) =>
+          safeLimit !== undefined ? inner.limit(safeLimit).offset(safeOffset ?? 0) : inner
+        )
+        .$if(safeLimit === undefined && safeOffset !== undefined && safeOffset > 0, (inner) =>
+          safeOffset !== undefined
+            ? inner.limit(sql<number>`18446744073709551615`).offset(safeOffset)
+            : inner
+        );
+
+    const hydrateEntries = async (
+      entries: readonly { row: AgentSkillBaseRow | AgentSkillFullRow; categories: string[] }[]
+    ): Promise<AgentSkillListItemDTO[]> => {
+      if (entries.length === 0) {
+        return [];
+      }
+      if (includeRuntimeSkills) {
+        const mapped = entries.map(({ row, categories }) =>
+          this.mapFullRow(row as AgentSkillFullRow, categories)
+        );
+        return this.parseList(mapped, AgentSkillListItemReadSchema);
+      }
+      const mapped = entries.map(({ row, categories }) => this.mapBaseRow(row, categories));
+      return this.parseList(mapped, AgentSkillListItemReadSchema);
+    };
+
+    const executeJoinedDerivedRows = async ({
       safeOffset,
       safeLimit
     }: {
       safeOffset?: number;
       safeLimit?: number;
-    }) =>
-      (includeRuntimeSkills
-        ? buildFilteredQuery().select(AGENT_SKILL_FULL_COLUMNS)
-        : buildFilteredQuery().select(AGENT_SKILL_BASE_COLUMNS)
-      )
-        .orderBy(sortColumn, sortDirection)
-        .orderBy('_id', 'desc')
-        .$if(safeLimit !== undefined, (qb) =>
-          safeLimit !== undefined ? qb.limit(safeLimit).offset(safeOffset ?? 0) : qb
-        )
-        .$if(safeLimit === undefined && safeOffset !== undefined && safeOffset > 0, (qb) =>
-          safeOffset !== undefined
-            ? qb.limit(sql<number>`18446744073709551615`).offset(safeOffset)
-            : qb
-        );
-
-    const hydrateList = async (
-      rows: readonly (AgentSkillBaseRow | AgentSkillFullRow)[]
-    ): Promise<AgentSkillListItemDTO[]> => {
-      if (rows.length === 0) {
-        return [];
-      }
-      const categoryMap = await this.loadCategoryMap({
-        executor,
-        skillIds: rows.map((row) => row._id)
-      });
-
+    }): Promise<Array<{ row: AgentSkillBaseRow | AgentSkillFullRow; categories: string[] }>> => {
       if (includeRuntimeSkills) {
-        const mapped = (rows as readonly AgentSkillFullRow[]).map((row) =>
-          this.mapFullRow(row, categoryMap.get(row._id) ?? [])
-        );
-        return this.parseList(mapped, AgentSkillListItemReadSchema);
+        const joinedRows = await executor
+          .selectFrom(
+            applyRowsPagination(buildFilteredQuery().select(AGENT_SKILL_FULL_COLUMNS), {
+              safeOffset,
+              safeLimit
+            }).as('s')
+          )
+          .leftJoin(AgentSkillCategoryTableName, `${AgentSkillCategoryTableName}.skill_id`, 's._id')
+          .select([...AGENT_SKILL_FULL_DERIVED_COLUMNS, `${AgentSkillCategoryTableName}.category`])
+          .orderBy(sql.ref(`s.${sortColumn}`), sortDirection)
+          .orderBy('s._id', 'desc')
+          .orderBy(`${AgentSkillCategoryTableName}.position`, 'asc')
+          .execute();
+        return foldJoinedSkillRows(joinedRows);
       }
-
-      const mapped = (rows as readonly AgentSkillBaseRow[]).map((row) =>
-        this.mapBaseRow(row, categoryMap.get(row._id) ?? [])
-      );
-      return this.parseList(mapped, AgentSkillListItemReadSchema);
+      const joinedRows = await executor
+        .selectFrom(
+          applyRowsPagination(buildFilteredQuery().select(AGENT_SKILL_BASE_COLUMNS), {
+            safeOffset,
+            safeLimit
+          }).as('s')
+        )
+        .leftJoin(AgentSkillCategoryTableName, `${AgentSkillCategoryTableName}.skill_id`, 's._id')
+        .select([...AGENT_SKILL_BASE_DERIVED_COLUMNS, `${AgentSkillCategoryTableName}.category`])
+        .orderBy(sql.ref(`s.${sortColumn}`), sortDirection)
+        .orderBy('s._id', 'desc')
+        .orderBy(`${AgentSkillCategoryTableName}.position`, 'asc')
+        .execute();
+      return foldJoinedSkillRows(joinedRows);
     };
 
     const safeOffset = paged ? normalizeAgentSkillPageOffset(offset) : 0;
@@ -1786,33 +1886,63 @@ export class OceanBaseAgentSkillRepository
         };
       }
 
-      const rowById = new Map<string, AgentSkillBaseRow | AgentSkillFullRow>();
+      const entryById = new Map<
+        string,
+        { row: AgentSkillBaseRow | AgentSkillFullRow; categories: string[] }
+      >();
       for (const chunk of this.chunkBatch(pageIds)) {
-        const fetchedRows = includeRuntimeSkills
-          ? await executor
-              .selectFrom(AgentSkillTableName)
-              .select(AGENT_SKILL_FULL_COLUMNS)
-              .where('_id', 'in', chunk)
-              .where('delete_time', 'is', null)
-              .execute()
-          : await executor
-              .selectFrom(AgentSkillTableName)
-              .select(AGENT_SKILL_BASE_COLUMNS)
-              .where('_id', 'in', chunk)
-              .where('delete_time', 'is', null)
-              .execute();
-        for (const row of fetchedRows) {
-          rowById.set(row._id, row);
+        const folded = includeRuntimeSkills
+          ? foldJoinedSkillRows(
+              await executor
+                .selectFrom(AgentSkillTableName)
+                .leftJoin(
+                  AgentSkillCategoryTableName,
+                  `${AgentSkillCategoryTableName}.skill_id`,
+                  `${AgentSkillTableName}._id`
+                )
+                .select([
+                  ...AGENT_SKILL_FULL_QUALIFIED_COLUMNS,
+                  `${AgentSkillCategoryTableName}.category`
+                ])
+                .where(`${AgentSkillTableName}._id`, 'in', chunk)
+                .where(`${AgentSkillTableName}.delete_time`, 'is', null)
+                .orderBy(`${AgentSkillTableName}._id`, 'asc')
+                .orderBy(`${AgentSkillCategoryTableName}.position`, 'asc')
+                .execute()
+            )
+          : foldJoinedSkillRows(
+              await executor
+                .selectFrom(AgentSkillTableName)
+                .leftJoin(
+                  AgentSkillCategoryTableName,
+                  `${AgentSkillCategoryTableName}.skill_id`,
+                  `${AgentSkillTableName}._id`
+                )
+                .select([
+                  ...AGENT_SKILL_BASE_QUALIFIED_COLUMNS,
+                  `${AgentSkillCategoryTableName}.category`
+                ])
+                .where(`${AgentSkillTableName}._id`, 'in', chunk)
+                .where(`${AgentSkillTableName}.delete_time`, 'is', null)
+                .orderBy(`${AgentSkillTableName}._id`, 'asc')
+                .orderBy(`${AgentSkillCategoryTableName}.position`, 'asc')
+                .execute()
+            );
+        for (const entry of folded) {
+          entryById.set(entry.row._id, entry);
         }
       }
-      const orderedRows: Array<AgentSkillBaseRow | AgentSkillFullRow> = [];
+      const orderedEntries: Array<{
+        row: AgentSkillBaseRow | AgentSkillFullRow;
+        categories: string[];
+      }> = [];
       for (const id of pageIds) {
-        const row = rowById.get(id);
-        if (row !== undefined) {
-          orderedRows.push(row);
+        const entry = entryById.get(id);
+        if (entry !== undefined) {
+          orderedEntries.push(entry);
         }
       }
-      const list = await hydrateList(orderedRows);
+      const list = await hydrateEntries(orderedEntries);
       return {
         list,
         total:
@@ -1826,29 +1956,29 @@ export class OceanBaseAgentSkillRepository
 
     if (paged) {
       if (!includeTotal) {
-        const rows = await buildRowsQuery({ safeOffset, safeLimit }).execute();
-        const list = await hydrateList(rows);
+        const entries = await executeJoinedDerivedRows({ safeOffset, safeLimit });
+        const list = await hydrateEntries(entries);
         return { list, total: list.length };
       }
 
-      const [countRow, rows] = await this.runReadPair({
+      const [countRow, entries] = await this.runReadPair({
         tx,
         runFirst: () =>
           buildFilteredQuery()
             .select((eb) => eb.fn.countAll<string>().as('count'))
             .executeTakeFirstOrThrow(),
-        runSecond: () => buildRowsQuery({ safeOffset, safeLimit }).execute()
+        runSecond: () => executeJoinedDerivedRows({ safeOffset, safeLimit })
       });
 
-      const list = await hydrateList(rows);
+      const list = await hydrateEntries(entries);
       return {
         list,
         total: Number(countRow.count)
       };
     }
 
-    const rows = await buildRowsQuery({}).execute();
-    const list = await hydrateList(rows);
+    const entries = await executeJoinedDerivedRows({});
+    const list = await hydrateEntries(entries);
     return { list, total: list.length };
   }
 
@@ -2073,6 +2203,8 @@ export class OceanBaseAgentSkillRepository
     teamId,
     parentId,
     inheritPermission,
+    expectedParentId,
+    expectedInheritPermission,
     updateTime,
     tx
   }: {
@@ -2080,6 +2212,8 @@ export class OceanBaseAgentSkillRepository
     teamId?: string;
     parentId: string | null;
     inheritPermission?: boolean;
+    expectedParentId?: string | null;
+    expectedInheritPermission?: boolean;
     updateTime?: Date;
   } & DbWriteOptions): Promise<boolean> {
     const executor = this.db(tx);
@@ -2092,6 +2226,16 @@ export class OceanBaseAgentSkillRepository
 
     const normalizedTeamId = teamId !== undefined ? this.tryNormalizeId(teamId) : undefined;
     if (normalizedTeamId === null) {
+      return false;
+    }
+
+    const normalizedExpectedParentId =
+      expectedParentId === undefined
+        ? undefined
+        : expectedParentId === null
+          ? null
+          : this.tryNormalizeId(expectedParentId);
+    if (normalizedExpectedParentId === null && expectedParentId !== null) {
       return false;
     }
 
@@ -2110,6 +2254,18 @@ export class OceanBaseAgentSkillRepository
       .where('_id', '=', normalizedId);
     if (normalizedTeamId !== undefined) {
       query = query.where('team_id', '=', normalizedTeamId);
+    }
+    if (normalizedExpectedParentId === null) {
+      query = query.where('parent_id', 'is', null);
+    } else if (normalizedExpectedParentId !== undefined) {
+      query = query.where('parent_id', '=', normalizedExpectedParentId);
+    }
+    if (expectedInheritPermission === true) {
+      query = query.where((eb) =>
+        eb.or([eb('inherit_permission', '=', 1), eb('inherit_permission', 'is', null)])
+      );
+    } else if (expectedInheritPermission === false) {
+      query = query.where('inherit_permission', '=', 0);
     }
     const res = await query.executeTakeFirst();
 
@@ -2365,21 +2521,25 @@ export class OceanBaseAgentSkillRepository
     }
 
     let modified = 0;
+    let lastId: string | undefined;
     for (;;) {
-      const rows = await executor
+      let selectQuery = executor
         .selectFrom(AgentSkillTableName)
         .select(['_id'])
         .where('team_id', '=', normalizedTeamId)
-        .where('delete_time', 'is', null)
-        .orderBy('_id', 'asc')
-        .limit(batchSize)
-        .execute();
+        .where('delete_time', 'is', null);
+      if (lastId !== undefined) {
+        selectQuery = selectQuery.where('_id', '>', lastId);
+      }
+      const rows = await selectQuery.orderBy('_id', 'asc').limit(batchSize).execute();
 
       if (rows.length === 0) {
         break;
       }
 
       const ids = rows.map((row) => this.parseRow({ _id: row._id }, AgentSkillIdReadSchema)._id);
+      // 推进有界游标，防止首批候选被并发抢先软删导致零命中时误判队列已空。
+      lastId = rows[rows.length - 1]._id;
       const res = await executor
         .updateTable(AgentSkillTableName)
         .set({ delete_time: resolvedDeleteTime })
@@ -2388,10 +2548,9 @@ export class OceanBaseAgentSkillRepository
         .where('delete_time', 'is', null)
         .executeTakeFirst();
 
-      const batchModified = Number(res.numUpdatedRows ?? 0n);
-      modified += batchModified;
+      modified += Number(res.numUpdatedRows ?? 0n);
 
-      if (rows.length < batchSize || batchModified === 0) {
+      if (rows.length < batchSize) {
         break;
       }
     }

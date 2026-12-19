@@ -347,9 +347,11 @@ export type AgentSkillRepository = {
   ) => Promise<AgentSkillTreeLinkDTO[]>;
 
   /**
-   * 按原递归顺序返回指定节点及其全部后代（防环、事务串行）。
+   * 按层批查并按统一顺序返回指定节点及其全部后代（直接子节点按 `_id` 升序，防环、事务串行）。
    * 显式传入 `fields` 时仅投影并解析 `_id` 与指定字段，隔离未消费的历史脏字段；
    * 省略 `fields` 时返回完整 `AgentSkillDTO`。
+   * `maxDepth` 默认 `defaultSubtreeMaxDepth`（20），超限抛错且绝不返回残缺子树；
+   * 仅后台删除清理等需收敛存量超深树的场景显式传入 `null`（仍保留按层批查与 `visited` 防环）。
    */
   findSubtree: {
     <TField extends AgentSkillField>(
@@ -358,6 +360,7 @@ export type AgentSkillRepository = {
         skillId: string;
         fields: readonly [TField, ...TField[]];
         includeDeleted?: boolean;
+        maxDepth?: number | null;
       } & DbReadOptions
     ): Promise<Array<Pick<AgentSkillDTO, '_id' | TField>>>;
     (
@@ -366,6 +369,7 @@ export type AgentSkillRepository = {
         skillId: string;
         fields?: undefined;
         includeDeleted?: boolean;
+        maxDepth?: number | null;
       } & DbReadOptions
     ): Promise<AgentSkillDTO[]>;
     (
@@ -374,6 +378,7 @@ export type AgentSkillRepository = {
         skillId: string;
         fields?: readonly AgentSkillField[];
         includeDeleted?: boolean;
+        maxDepth?: number | null;
       } & DbReadOptions
     ): Promise<Array<Partial<AgentSkillDTO> & { _id: string }>>;
   };
@@ -442,6 +447,10 @@ export type AgentSkillRepository = {
       teamId?: string;
       parentId: string | null;
       inheritPermission?: boolean;
+      /** 可选 CAS 条件：仅当当前 `parentId` 匹配时才移动（`null` 表示根节点）。 */
+      expectedParentId?: string | null;
+      /** 可选 CAS 条件：仅当当前 `inheritPermission` 语义一致时才移动（`true` 兼容历史缺省/`null`）。 */
+      expectedInheritPermission?: boolean;
       updateTime?: Date;
     } & DbWriteOptions
   ) => Promise<boolean>;

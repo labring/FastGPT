@@ -1,10 +1,12 @@
 import createHandler from '@/pages/api/core/ai/skill/create';
 import publishHandler from '@/pages/api/core/app/version/publish';
+import resumeInheritHandler from '@/pages/api/core/ai/skill/resumeInheritPermission';
 import updateHandler from '@/pages/api/core/ai/skill/update';
 import { createMongoRuntimeDeps } from '@fastgpt/dal/db/mongo/runtime';
 import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import { createMockOceanBaseKysely } from '@fastgpt/dal/testing';
 import { connectionMongo } from '@fastgpt/service/common/mongo';
+import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
@@ -44,7 +46,9 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
     tmbId,
     name = 'Hybrid Skill',
     type = AgentSkillTypeEnum.skill,
-    txInheritPermission
+    parentId = null,
+    txInheritPermission,
+    flipOnMoveUpdate = false
   }: {
     inheritPermission?: boolean;
     skillId?: string;
@@ -52,8 +56,11 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
     tmbId?: string;
     name?: string;
     type?: AgentSkillTypeEnum;
+    parentId?: string | null;
     /** 若传入，模拟事务内复核时 inherit_permission 被并发切换。 */
     txInheritPermission?: boolean;
+    /** 若为 true，模拟复核 SELECT 之后、moveById UPDATE 之前发生并发翻转（CAS 命中 0 行）。 */
+    flipOnMoveUpdate?: boolean;
   } = {}) => {
     let inTx = false;
     const { db, queries } = createMockOceanBaseKysely((q) => {
@@ -67,7 +74,7 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
           rows: [
             {
               _id: skillId,
-              parent_id: null,
+              parent_id: parentId,
               type,
               inherit_permission: effectiveInherit ? 1 : 0,
               source: AgentSkillSourceEnum.personal,
@@ -89,6 +96,9 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
       }
       if (q.sql.includes('from `agent_skill_categories`')) {
         return { rows: [] };
+      }
+      if (flipOnMoveUpdate && q.sql.startsWith('update `agent_skills` set `parent_id`')) {
+        return { rows: [], numAffectedRows: 0n };
       }
       return { rows: [], numAffectedRows: 1n };
     });
@@ -294,7 +304,7 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
     );
     expect(inheritMock.obTxSpy).not.toHaveBeenCalled();
 
-    // 3. TOCTOU：预读非继承态但事务内复核变为继承态时拒绝写入 parent_id
+    // 3. TOCTOU：预读非继承态但事务内复核变为继承态时拒绝写入 parent_id，且返回静态 i18n 文案
     const toctouMock = await enableHybridRuntime({
       skillId: String(independentSkill._id),
       teamId,
@@ -307,9 +317,174 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
       body: { skillId: String(independentSkill._id), parentId: null }
     });
     expect(toctouRes.code).not.toBe(200);
-    expect(String(toctouRes.error)).toContain('permission inheritance state changed');
+    expect(toctouRes.error).toMatchObject({
+      name: 'UserError',
+      message: i18nT('common:error.inheritPermissionError')
+    });
     expect(
       toctouMock.queries.some((q) => q.sql.startsWith('update `agent_skills` set `parent_id`'))
     ).toBe(false);
+
+    // 4. CAS：复核 SELECT 之后、moveById UPDATE 之前发生并发翻转，条件更新命中 0 行并中止移动
+    const casMock = await enableHybridRuntime({
+      skillId: String(independentSkill._id),
+      teamId,
+      tmbId,
+      inheritPermission: false,
+      flipOnMoveUpdate: true
+    });
+    const casRes = await Call(updateHandler, {
+      auth: owner,
+      body: { skillId: String(independentSkill._id), parentId: null }
+    });
+    expect(casRes.code).not.toBe(200);
+    expect(casRes.error).toMatchObject({
+      name: 'UserError',
+      message: i18nT('common:error.inheritPermissionError')
+    });
+    const casUpdate = casMock.queries.find((q) =>
+      q.sql.startsWith('update `agent_skills` set `parent_id`')
+    );
+    expect(casUpdate).toBeDefined();
+    expect(casUpdate?.sql).toContain('`parent_id` is null');
+    expect(casUpdate?.sql).toContain('`inherit_permission` = ?');
+    expect(casUpdate?.parameters).toContain(0);
+  });
+
+  it('handles rename-only, move+rename, and preflight-rejects move+avatar in hybrid mode', async () => {
+    const { owner } = await getFakeUsers(0);
+    const teamId = String(owner.teamId);
+    const tmbId = String(owner.tmbId);
+    const independentSkill = await insertAgentSkillDoc({
+      teamId,
+      tmbId,
+      name: 'Rename Hybrid Skill',
+      type: AgentSkillTypeEnum.skill,
+      source: AgentSkillSourceEnum.personal
+    });
+    await updateOneAgentSkillDoc({
+      filter: { _id: independentSkill._id },
+      update: { inheritPermission: false }
+    });
+    await insertResourcePermissionDocs([
+      {
+        resourceType: PerResourceTypeEnum.agentSkill,
+        teamId,
+        resourceId: String(independentSkill._id),
+        tmbId,
+        permission: OwnerRoleVal
+      }
+    ]);
+
+    // 1. 仅改名不声明 S3TtlRepoToken，直接在 OceanBase 成功
+    const renameMock = await enableHybridRuntime({
+      skillId: String(independentSkill._id),
+      teamId,
+      tmbId,
+      inheritPermission: false
+    });
+    const renameRes = await Call(updateHandler, {
+      auth: owner,
+      body: { skillId: String(independentSkill._id), name: 'Renamed On OB' }
+    });
+    expect(renameRes.code, JSON.stringify(renameRes)).toBe(200);
+    expect(renameMock.obTxSpy).toHaveBeenCalledTimes(1);
+    expect(
+      renameMock.queries.some((q) => q.sql.startsWith('update `agent_skills` set `update_time`'))
+    ).toBe(true);
+
+    // 2. 非继承移动 + 改名均只依赖 OceanBase 仓储，两步均可成功
+    const moveRenameMock = await enableHybridRuntime({
+      skillId: String(independentSkill._id),
+      teamId,
+      tmbId,
+      inheritPermission: false
+    });
+    const moveRenameRes = await Call(updateHandler, {
+      auth: owner,
+      body: { skillId: String(independentSkill._id), parentId: null, name: 'Moved And Renamed' }
+    });
+    expect(moveRenameRes.code, JSON.stringify(moveRenameRes)).toBe(200);
+    expect(moveRenameMock.obTxSpy).toHaveBeenCalledTimes(2);
+    expect(
+      moveRenameMock.queries.some((q) => q.sql.startsWith('update `agent_skills` set `parent_id`'))
+    ).toBe(true);
+    expect(
+      moveRenameMock.queries.some((q) =>
+        q.sql.startsWith('update `agent_skills` set `update_time`')
+      )
+    ).toBe(true);
+
+    // 3. 移动 + 头像（含空串清空语义）在首次写入前 fail-closed，父目录不被提前提交修改
+    for (const avatar of ['/api/system/img/avatar/new.png', '']) {
+      const moveAvatarMock = await enableHybridRuntime({
+        skillId: String(independentSkill._id),
+        teamId,
+        tmbId,
+        inheritPermission: false
+      });
+      const moveAvatarRes = await Call(updateHandler, {
+        auth: owner,
+        body: {
+          skillId: String(independentSkill._id),
+          parentId: null,
+          name: 'Should Not Move',
+          avatar
+        }
+      });
+      expect(moveAvatarRes.code).not.toBe(200);
+      expect(String(moveAvatarRes.error)).toMatch(
+        /Cannot mix oceanbase-capable and mongo-only repositories/
+      );
+      expect(moveAvatarMock.obTxSpy).not.toHaveBeenCalled();
+      expect(
+        moveAvatarMock.queries.some((q) =>
+          q.sql.startsWith('update `agent_skills` set `parent_id`')
+        )
+      ).toBe(false);
+    }
+  });
+
+  it('fails closed before callback on non-root resumeInheritPermission and succeeds for root skill in hybrid mode', async () => {
+    const { owner } = await getFakeUsers(0);
+    const teamId = String(owner.teamId);
+    const tmbId = String(owner.tmbId);
+    const parentId = createEntityId();
+    const childId = createEntityId();
+
+    const childMock = await enableHybridRuntime({
+      skillId: childId,
+      teamId,
+      tmbId,
+      parentId,
+      inheritPermission: false
+    });
+    const childRes = await Call(resumeInheritHandler, {
+      auth: owner,
+      query: { skillId: childId }
+    });
+    expect(childRes.code).not.toBe(200);
+    expect(String(childRes.error)).toMatch(
+      /Cannot mix oceanbase-capable and mongo-only repositories/
+    );
+    expect(childMock.obTxSpy).not.toHaveBeenCalled();
+
+    const rootMock = await enableHybridRuntime({
+      skillId: childId,
+      teamId,
+      tmbId,
+      parentId: null,
+      inheritPermission: false
+    });
+    const rootRes = await Call(resumeInheritHandler, {
+      auth: owner,
+      query: { skillId: childId }
+    });
+    expect(rootRes.code, JSON.stringify(rootRes)).toBe(200);
+    expect(
+      rootMock.queries.some((q) =>
+        q.sql.startsWith('update `agent_skills` set `inherit_permission`')
+      )
+    ).toBe(true);
   });
 });

@@ -1,3 +1,4 @@
+import { defaultSubtreeMaxDepth } from '@fastgpt/global/common/parentFolder/subtree';
 import { buildEqOrInFilter, markedDeletionRoots } from '../../../mongo/query';
 import type { FilterQuery, Types } from 'mongoose';
 import z from 'zod';
@@ -20,6 +21,8 @@ import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbWriteOptions } from '../../../types';
 import {
   assertValidAgentSkillDeleteBatchSize,
+  assertValidAgentSkillSubtreeMaxDepth,
+  collectOrderedSubtreeNodes,
   DEFAULT_AGENT_SKILL_DELETE_BATCH_SIZE,
   normalizeAgentSkillPageLimit,
   normalizeAgentSkillPageOffset
@@ -665,8 +668,8 @@ export class MongoAgentSkillRepository
   }
 
   /**
-   * 保持与原递归 `findSkillAndAllChildren` 一致的遍历顺序（先追加当前层直接子节点，再按序递归展开各子节点），
-   * 串行执行以兼容活跃事务会话，同时用 `visited` 阻断异常环路，并按调用方实际投影收窄解析边界。
+   * 按层批查并按统一顺序返回指定节点及其全部后代（直接子节点按 `_id` 升序，防环、事务串行），
+   * 并按调用方实际投影收窄解析边界；`maxDepth` 默认 `defaultSubtreeMaxDepth`（20），超限抛错不返回残缺结果。
    */
   findSubtree<TField extends AgentSkillField>(
     params: {
@@ -674,6 +677,7 @@ export class MongoAgentSkillRepository
       skillId: string;
       fields: readonly [TField, ...TField[]];
       includeDeleted?: boolean;
+      maxDepth?: number | null;
     } & DbReadOptions
   ): Promise<Array<Pick<AgentSkillDTO, '_id' | TField>>>;
   findSubtree(
@@ -682,6 +686,7 @@ export class MongoAgentSkillRepository
       skillId: string;
       fields?: undefined;
       includeDeleted?: boolean;
+      maxDepth?: number | null;
     } & DbReadOptions
   ): Promise<AgentSkillDTO[]>;
   findSubtree(
@@ -690,6 +695,7 @@ export class MongoAgentSkillRepository
       skillId: string;
       fields?: readonly AgentSkillField[];
       includeDeleted?: boolean;
+      maxDepth?: number | null;
     } & DbReadOptions
   ): Promise<Array<Partial<AgentSkillDTO> & { _id: string }>>;
   async findSubtree({
@@ -697,6 +703,7 @@ export class MongoAgentSkillRepository
     skillId,
     fields,
     includeDeleted = false,
+    maxDepth = defaultSubtreeMaxDepth,
     tx,
     useReadReplica
   }: {
@@ -704,8 +711,10 @@ export class MongoAgentSkillRepository
     skillId: string;
     fields?: readonly AgentSkillField[];
     includeDeleted?: boolean;
+    maxDepth?: number | null;
   } & DbReadOptions): Promise<Array<Partial<AgentSkillDTO> & { _id: string }>> {
     const readOpts = this.readOpts({ tx, useReadReplica });
+    assertValidAgentSkillSubtreeMaxDepth(maxDepth);
     const teamOid = this.tryOid(teamId);
     const rootOid = this.tryOid(skillId);
     if (teamOid === null || rootOid === null) {
@@ -713,6 +722,8 @@ export class MongoAgentSkillRepository
     }
 
     const { projection, readSchema } = this.resolveSubtreeProjection(fields);
+    const childProjection =
+      projection.parentId === 1 ? projection : { ...projection, parentId: 1 as const };
     const deleteFilter: FilterQuery<AgentSkillMongoDoc> = includeDeleted
       ? {}
       : { deleteTime: null };
@@ -725,40 +736,59 @@ export class MongoAgentSkillRepository
     }
 
     const root = this.parseRow(rootDoc, readSchema);
-    const result: Array<Partial<AgentSkillDTO> & { _id: string }> = [root];
     const visited = new Set<string>([root._id]);
+    const childrenByParent = new Map<string, Array<Partial<AgentSkillDTO> & { _id: string }>>();
 
-    const collectChildren = async (parentOid: Types.ObjectId): Promise<void> => {
-      const childDocs = await this.model
-        .find(
-          {
-            teamId: teamOid,
-            parentId: parentOid,
-            ...deleteFilter
-          },
-          projection,
-          readOpts
-        )
-        .lean();
+    // 与 OceanBase 对齐：按层分批 $in 查询并按 _id 升序排列兄弟节点，防环且超限时 Fail-Fast 不返回残缺结果。
+    let frontier: Types.ObjectId[] = [rootOid];
+    let depth = 0;
+    while (frontier.length > 0) {
+      depth += 1;
+      const nextFrontier: Types.ObjectId[] = [];
+      for (const chunk of this.chunkBatch(frontier)) {
+        const childDocs = await this.model
+          .find(
+            {
+              teamId: teamOid,
+              parentId: buildEqOrInFilter(chunk),
+              ...deleteFilter
+            },
+            childProjection,
+            readOpts
+          )
+          .sort({ _id: 1 })
+          .lean();
 
-      const freshChildren: Array<Partial<AgentSkillDTO> & { _id: string }> = [];
-      for (const doc of childDocs) {
-        const parsed = this.parseRow(doc, readSchema);
-        if (visited.has(parsed._id)) {
-          continue;
+        for (const doc of childDocs) {
+          const rawParentId = doc.parentId;
+          const parentId =
+            rawParentId !== undefined && rawParentId !== null ? String(rawParentId) : null;
+          const rawId =
+            doc._id !== undefined && doc._id !== null ? String(doc._id).toLowerCase() : undefined;
+          if (parentId === null || (rawId !== undefined && visited.has(rawId))) {
+            continue;
+          }
+          if (maxDepth !== null && depth > maxDepth) {
+            throw new Error(`Agent skill subtree exceeded maximum depth (${maxDepth})`);
+          }
+          const parsed = this.parseRow(doc, readSchema);
+          if (visited.has(parsed._id)) {
+            continue;
+          }
+          visited.add(parsed._id);
+          const siblings = childrenByParent.get(parentId);
+          if (siblings !== undefined) {
+            siblings.push(parsed);
+          } else {
+            childrenByParent.set(parentId, [parsed]);
+          }
+          nextFrontier.push(this.oid(parsed._id));
         }
-        visited.add(parsed._id);
-        result.push(parsed);
-        freshChildren.push(parsed);
       }
+      frontier = nextFrontier;
+    }
 
-      for (const child of freshChildren) {
-        await collectChildren(this.oid(child._id));
-      }
-    };
-
-    await collectChildren(rootOid);
-    return result;
+    return collectOrderedSubtreeNodes({ root, childrenByParent });
   }
 
   async listActivePersonalFolders({
@@ -1298,6 +1328,8 @@ export class MongoAgentSkillRepository
     teamId,
     parentId,
     inheritPermission,
+    expectedParentId,
+    expectedInheritPermission,
     updateTime,
     tx
   }: {
@@ -1305,6 +1337,8 @@ export class MongoAgentSkillRepository
     teamId?: string;
     parentId: string | null;
     inheritPermission?: boolean;
+    expectedParentId?: string | null;
+    expectedInheritPermission?: boolean;
     updateTime?: Date;
   } & DbWriteOptions): Promise<boolean> {
     const txOpts = this.txOpts(tx);
@@ -1320,12 +1354,30 @@ export class MongoAgentSkillRepository
       return false;
     }
 
+    const expectedParentOid =
+      expectedParentId === undefined
+        ? undefined
+        : expectedParentId === null
+          ? null
+          : this.tryOid(expectedParentId);
+    if (expectedParentOid === null && expectedParentId !== null) {
+      return false;
+    }
+
     const parentOid = parentId !== null ? this.oid(EntityIdStringSchema.parse(parentId)) : null;
+    const filter: FilterQuery<AgentSkillMongoDoc> = {
+      _id: idOid,
+      ...(teamOid !== undefined ? { teamId: teamOid } : {}),
+      ...(expectedParentOid !== undefined ? { parentId: expectedParentOid } : {}),
+      ...(expectedInheritPermission !== undefined
+        ? {
+            // 与 nullishToDefault(z.boolean(), true) 读语义对称：缺失或 null 视为 true。
+            inheritPermission: expectedInheritPermission ? { $in: [true, null] } : false
+          }
+        : {})
+    };
     const res = await this.model.updateOne(
-      {
-        _id: idOid,
-        ...(teamOid !== undefined ? { teamId: teamOid } : {})
-      },
+      filter,
       {
         $set: {
           parentId: parentOid,
