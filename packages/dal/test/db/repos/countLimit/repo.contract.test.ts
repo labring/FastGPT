@@ -1,4 +1,4 @@
-import { sql } from 'kysely';
+import { CompiledQuery, sql } from 'kysely';
 import { Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -253,6 +253,27 @@ describe('CountLimitRepository OceanBase DDL & L0 SQL behavior', () => {
       expect(dupErr.table).toBe(CountLimitTableName);
     }
 
+    expect(await repo.findByTypeAndKey({ type: 'notice:raw', key: 'k1' })).toBeNull();
+    const rawLookupQuery = queries.find(
+      (q) =>
+        q.sql.startsWith('select ') &&
+        q.sql.includes('where `type` = ?') &&
+        !q.sql.includes('for update')
+    );
+    expect(rawLookupQuery?.sql).not.toContain('UTC_TIMESTAMP(3)');
+
+    expect(
+      await repo.findByTypeAndKey({ type: 'notice:ttl', key: 'k1', ttlMs: 30_000 })
+    ).toBeNull();
+    const ttlLookupQuery = queries.filter(
+      (q) =>
+        q.sql.startsWith('select ') &&
+        q.sql.includes('where `type` = ?') &&
+        !q.sql.includes('for update')
+    )[1];
+    expect(ttlLookupQuery?.sql).toContain('UTC_TIMESTAMP(3)');
+    expect(ttlLookupQuery?.sql).toContain('DATE_SUB');
+
     expect(await repo.deleteExpiredBefore({ ttlMs: 30_000, limit: 10 })).toBe(2);
     const cleanupQuery = queries.find((q) =>
       q.sql.includes('order by `create_time` asc, `_id` asc limit ?')
@@ -285,6 +306,139 @@ describe('CountLimitRepository dual-engine live contract (MongoDB + optional Oce
       afterAll(async () => {
         await backend.teardown();
       });
+
+      it('rejects foreign-dialect and wrong-datasource DbSession on line 1 before early returns', async () => {
+        const foreignDialect = ctx.dialect === 'mongo' ? 'oceanbase' : 'mongo';
+        const foreignTx = createManagedDbSession({
+          dialect: foreignDialect,
+          datasource: 'main',
+          nativeTx: { engine: `${foreignDialect}-mock` }
+        });
+        const wrongDsTx = createManagedDbSession({
+          dialect: ctx.dialect,
+          datasource: 'log',
+          nativeTx: { engine: 'wrong-ds' }
+        });
+        try {
+          for (const [label, tx, pattern] of [
+            ['foreign', foreignTx.session, /dialect mismatch/i],
+            ['wrong-ds', wrongDsTx.session, /datasource mismatch/i]
+          ] as const) {
+            await expect(repo.findById({ id: 'invalid-id', tx }), label).rejects.toThrow(pattern);
+            await expect(repo.findByTypeAndKey({ type: '', key: '', tx }), label).rejects.toThrow(
+              pattern
+            );
+            await expect(repo.findByKey({ key: '', tx }), label).rejects.toThrow(pattern);
+            await expect(
+              repo.tryIncrement({
+                data: { type: 't', key: 'k', delta: 1, maxCount: 0, ttlMs: 60_000 },
+                tx
+              }),
+              label
+            ).rejects.toThrow(pattern);
+            await expect(repo.deleteByKey({ key: '', tx }), label).rejects.toThrow(pattern);
+            await expect(repo.deleteExpiredBefore({ limit: 0, tx }), label).rejects.toThrow(
+              pattern
+            );
+          }
+        } finally {
+          foreignTx.dispose('aborted');
+          wrongDsTx.dispose('aborted');
+        }
+      });
+
+      if (backend.name.includes('OceanBase')) {
+        it('uses indexed EXPLAIN plans for OceanBase countLimit queries and cleanup', async () => {
+          const obDb = getOceanBaseExecutor<CountLimitDatabase>({ datasource: 'main' });
+          const now = await getBackendServerNow(ctx);
+          const rows = Array.from({ length: 120 }, (_, i) => ({
+            _id: createEntityId(),
+            type: `type-${i % 5}`,
+            key: `key-${i}`,
+            count: i + 1,
+            create_time: new Date(now.getTime() - (120 - i) * 100)
+          }));
+          rows.push({
+            _id: createEntityId(),
+            type: 'target-type',
+            key: 'target-key',
+            count: 2,
+            create_time: now
+          });
+          await obDb.insertInto(CountLimitTableName).values(rows).execute();
+          await sql.raw(`ANALYZE TABLE \`${CountLimitTableName}\``).execute(obDb);
+
+          const obExecutor = obDb.getExecutor();
+          const origExecuteQuery = obExecutor.executeQuery.bind(obExecutor);
+          const capturedQueries: Array<{ sql: string; parameters: readonly unknown[] }> = [];
+          const querySpy = vi
+            .spyOn(obExecutor, 'executeQuery')
+            .mockImplementation(async (compiled) => {
+              capturedQueries.push({ sql: compiled.sql, parameters: compiled.parameters });
+              return origExecuteQuery(compiled);
+            });
+          try {
+            expect(
+              (
+                await repo.findByTypeAndKey({
+                  type: 'target-type',
+                  key: 'target-key',
+                  ttlMs: 60_000
+                })
+              )?.count
+            ).toBe(2);
+            expect(await repo.findByKey({ key: 'target-key', ttlMs: 60_000 })).toHaveLength(1);
+            expect(
+              await repo.deleteExpiredBefore({ before: new Date(now.getTime() - 6_000), limit: 10 })
+            ).toBe(10);
+          } finally {
+            querySpy.mockRestore();
+          }
+
+          const byTypeKeyQ = capturedQueries.find(
+            (q) => q.sql.includes('where `type` = ?') && q.sql.includes('`key` = ?')
+          );
+          const byKeyQ = capturedQueries.find(
+            (q) => q.sql.includes('where `key` = ?') && !q.sql.includes('`type` = ?')
+          );
+          const cleanupQ = capturedQueries.find((q) =>
+            q.sql.includes('order by `create_time` asc, `_id` asc limit ?')
+          );
+          expect(byTypeKeyQ).toBeDefined();
+          expect(byKeyQ).toBeDefined();
+          expect(cleanupQ).toBeDefined();
+
+          const byTypeKeyPlan = JSON.stringify(
+            (
+              await obDb.executeQuery(
+                CompiledQuery.raw(`EXPLAIN ${byTypeKeyQ!.sql}`, [...byTypeKeyQ!.parameters])
+              )
+            ).rows
+          );
+          expect(byTypeKeyPlan).toContain('fg_count_limits_type_key');
+          expect(byTypeKeyPlan).not.toContain('TABLE FULL SCAN');
+
+          const byKeyPlan = JSON.stringify(
+            (
+              await obDb.executeQuery(
+                CompiledQuery.raw(`EXPLAIN ${byKeyQ!.sql}`, [...byKeyQ!.parameters])
+              )
+            ).rows
+          );
+          expect(byKeyPlan).toContain('fg_count_limits_key');
+          expect(byKeyPlan).not.toContain('TABLE FULL SCAN');
+
+          const cleanupPlan = JSON.stringify(
+            (
+              await obDb.executeQuery(
+                CompiledQuery.raw(`EXPLAIN ${cleanupQ!.sql}`, [...cleanupQ!.parameters])
+              )
+            ).rows
+          );
+          expect(cleanupPlan).toContain('fg_count_limits_create_time');
+          expect(cleanupPlan).not.toContain('TABLE FULL SCAN');
+        });
+      }
 
       it('handles CRUD lookups, ID normalization, server-clock ttlMs filtering, legacy whitespace key read/delete, and strict write validation', async () => {
         const serverBefore = await getBackendServerNow(ctx);

@@ -20,7 +20,10 @@ import {
 } from '@fastgpt/service/support/user/account/login/verification/service';
 import { assertUserPasswordAvailable } from '@fastgpt/service/support/user/account/password/service';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
+import { UserAccountRepoToken } from '@fastgpt/dal/db/repos/userAccount/repo';
 import { withUserLock } from '@fastgpt/service/support/user/lock';
 
 type LoginByPasswordHandlerResponse =
@@ -83,6 +86,9 @@ async function handler(
           fastgpt_sem,
           tx
         });
+      },
+      {
+        repos: [UserRepoToken, UserAccountRepoToken, TeamRepoToken, TeamMemberRepoToken]
       }
     );
 

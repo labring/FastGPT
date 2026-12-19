@@ -1,6 +1,6 @@
 import { sql, type SqlBool } from 'kysely';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
-import { OceanBaseRepositoryBase } from '../../../oceanbase/base';
+import { OceanBaseRepositoryBase, parseOceanBaseJsonColumn } from '../../../oceanbase/base';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
@@ -65,7 +65,7 @@ export class OceanBaseImageRepository
       binary: row.binary,
       createTime: row.create_time,
       expiredTime: row.expired_time,
-      metadata: row.metadata
+      metadata: parseOceanBaseJsonColumn(row.metadata)
     };
   }
 
@@ -92,33 +92,23 @@ export class OceanBaseImageRepository
 
     let query = executor
       .selectFrom(ImageTableName)
-      .select([
-        '_id',
-        'team_id',
-        'related_id',
-        'create_time',
-        'expired_time',
-        'binary',
-        'metadata',
-        sql<Date>`UTC_TIMESTAMP(3)`.as('__db_now')
-      ])
-      .where('_id', '=', normalizedId);
+      .select(['_id', 'team_id', 'related_id', 'create_time', 'expired_time', 'binary', 'metadata'])
+      .where('_id', '=', normalizedId)
+      // 过期判定下推 SQL；保留永久图片（expired_time IS NULL）与 binary IS NULL 损坏行以维持 fail-fast 契约。
+      .where((eb) =>
+        eb.or([
+          eb('expired_time', 'is', null),
+          eb('expired_time', '>', sql<Date>`UTC_TIMESTAMP(3)`),
+          eb('binary', 'is', null)
+        ])
+      );
 
     if (normalizedTeamId !== undefined) {
       query = query.where('team_id', '=', normalizedTeamId);
     }
 
     const row = await query.executeTakeFirst();
-    const parsed = this.parseNullable(row !== undefined ? this.mapRow(row) : undefined);
-    if (
-      parsed !== null &&
-      row !== undefined &&
-      parsed.expiredTime !== undefined &&
-      parsed.expiredTime.getTime() <= row.__db_now.getTime()
-    ) {
-      return null;
-    }
-    return parsed;
+    return this.parseNullable(row !== undefined ? this.mapRow(row) : undefined);
   }
 
   async create({

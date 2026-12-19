@@ -69,15 +69,11 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
       `CREATE TABLE IF NOT EXISTS \`tmp_datas\` (
   \`_id\` VARCHAR(24) NOT NULL,
   \`data_id\` VARCHAR(512) NOT NULL,
-  \`team_id\` VARCHAR(128) NULL,
-  \`tmb_id\` VARCHAR(128) NULL,
   \`data\` JSON NULL,
   \`expire_at\` DATETIME(3) NULL,
   PRIMARY KEY (\`_id\`),
   UNIQUE KEY \`fg_tmp_datas_data_id\` (\`data_id\`),
-  KEY \`fg_tmp_datas_expire_at\` (\`expire_at\`),
-  KEY \`fg_tmp_datas_team_id\` (\`team_id\`),
-  KEY \`fg_tmp_datas_tmb_id\` (\`tmb_id\`)
+  KEY \`fg_tmp_datas_expire_at\` (\`expire_at\`)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
       `CREATE TABLE IF NOT EXISTS \`images\` (
   \`_id\` VARCHAR(24) NOT NULL,

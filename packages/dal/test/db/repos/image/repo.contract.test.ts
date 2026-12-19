@@ -1,4 +1,4 @@
-import { sql } from 'kysely';
+import { CompiledQuery, sql } from 'kysely';
 import { Mongoose, Schema, Types } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -17,7 +17,7 @@ import {
   isMongoIndexScanStage,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { ImageRepoToken } from '@fastgpt/dal/db/repos/image/repo';
 import {
   ImageCollectionName,
@@ -83,20 +83,8 @@ describe('ImageRepository OceanBase DDL & L0 SQL behavior', () => {
     const { db: readDb } = createMockOceanBaseKysely((q) => {
       readQueries.push(q.sql);
       if (q.parameters[0] === expiredId) {
-        return {
-          rows: [
-            {
-              _id: expiredId,
-              team_id: teamId,
-              related_id: null,
-              create_time: now,
-              expired_time: new Date('2026-06-01T11:59:00.000Z'),
-              binary: Buffer.from('old'),
-              metadata: null,
-              __db_now: now
-            }
-          ]
-        };
+        // SQL WHERE 已下推过期过滤，模拟数据库过滤掉已过期且 binary 非空的记录
+        return { rows: [] };
       }
       if (q.parameters[0] === corruptedId) {
         return {
@@ -123,8 +111,7 @@ describe('ImageRepository OceanBase DDL & L0 SQL behavior', () => {
             create_time: now,
             expired_time: new Date('2026-06-01T13:00:00.000Z'),
             binary: Buffer.from('ok'),
-            metadata: { mime: null, relatedId: 'rel-1' },
-            __db_now: now
+            metadata: JSON.stringify({ mime: null, relatedId: 'rel-1' })
           }
         ]
       };
@@ -157,7 +144,9 @@ describe('ImageRepository OceanBase DDL & L0 SQL behavior', () => {
       useReadReplica: true
     });
     expect(loaded?.metadata).toEqual({ mime: undefined, relatedId: 'rel-1' });
-    expect(readQueries[0]).toContain('UTC_TIMESTAMP(3)');
+    expect(readQueries[0]).toContain('`expired_time` > UTC_TIMESTAMP(3)');
+    expect(readQueries[0]).toContain('`expired_time` is null');
+    expect(readQueries[0]).not.toContain('__db_now');
     expect(readQueries[0]).not.toContain('NOW(3)');
 
     expect(await repo.findById({ id: expiredId, teamId, useReadReplica: true })).toBeNull();
@@ -207,6 +196,196 @@ describe('ImageRepository dual-engine live contract (MongoDB + optional OceanBas
       afterAll(async () => {
         await backend.teardown();
       });
+
+      it('rejects foreign-dialect and wrong-datasource DbSession on line 1 before early returns', async () => {
+        const foreignDialect = ctx.dialect === 'mongo' ? 'oceanbase' : 'mongo';
+        const foreignTx = createManagedDbSession({
+          dialect: foreignDialect,
+          datasource: 'main',
+          nativeTx: { engine: `${foreignDialect}-mock` }
+        });
+        const wrongDsTx = createManagedDbSession({
+          dialect: ctx.dialect,
+          datasource: 'log',
+          nativeTx: { engine: 'wrong-ds' }
+        });
+        try {
+          for (const [label, tx, pattern] of [
+            ['foreign', foreignTx.session, /dialect mismatch/i],
+            ['wrong-ds', wrongDsTx.session, /datasource mismatch/i]
+          ] as const) {
+            await expect(repo.findById({ id: 'invalid-id', tx }), label).rejects.toThrow(pattern);
+            await expect(
+              repo.create({
+                data: { teamId: createEntityId(), binary: Buffer.from('x') },
+                tx
+              }),
+              label
+            ).rejects.toThrow(pattern);
+            await expect(repo.deleteById({ id: 'invalid-id', tx }), label).rejects.toThrow(pattern);
+            await expect(
+              repo.deleteByRelatedIds({ teamId: createEntityId(), relatedIds: [], tx }),
+              label
+            ).rejects.toThrow(pattern);
+            await expect(repo.deleteByTeam({ teamId: 'invalid-team', tx }), label).rejects.toThrow(
+              pattern
+            );
+          }
+        } finally {
+          foreignTx.dispose('aborted');
+          wrongDsTx.dispose('aborted');
+        }
+      });
+
+      it('deletes 501 relatedIds across chunks without dropping records', async () => {
+        const teamId = createEntityId();
+        const total = 501;
+        const relatedIds = Array.from({ length: total }, (_, i) => `chunk-img-rel-${i}`);
+        const now = await getBackendServerNow(ctx);
+        const keepId = createEntityId();
+
+        if (ctx.dialect === 'mongo') {
+          await Promise.all(
+            relatedIds.map((relatedId) =>
+              ctx.insertRawRow({
+                table: ImageCollectionName,
+                row: {
+                  _id: new Types.ObjectId(),
+                  teamId: new Types.ObjectId(teamId),
+                  binary: Buffer.from('x'),
+                  createTime: now,
+                  metadata: { relatedId }
+                }
+              })
+            )
+          );
+        } else {
+          const obDb = getOceanBaseExecutor<ImageDatabase>({ datasource: 'main' });
+          for (let offset = 0; offset < relatedIds.length; offset += 250) {
+            await obDb
+              .insertInto(ImageTableName)
+              .values(
+                relatedIds.slice(offset, offset + 250).map((relatedId) => ({
+                  _id: createEntityId(),
+                  team_id: teamId,
+                  related_id: relatedId,
+                  create_time: now,
+                  expired_time: null,
+                  binary: Buffer.from('x'),
+                  metadata: JSON.stringify({ relatedId })
+                }))
+              )
+              .execute();
+          }
+        }
+        await repo.create({
+          data: {
+            _id: keepId,
+            teamId,
+            binary: Buffer.from('keep'),
+            metadata: { relatedId: 'keep-rel' }
+          }
+        });
+
+        expect(await repo.deleteByRelatedIds({ teamId, relatedIds })).toBe(total);
+        expect((await repo.findById({ id: keepId, teamId }))?._id).toBe(keepId);
+      });
+
+      if (backend.name.includes('OceanBase')) {
+        it('uses indexed EXPLAIN plans for OceanBase image lookup and deletion queries', async () => {
+          const obDb = getOceanBaseExecutor<ImageDatabase>({ datasource: 'main' });
+          const now = await getBackendServerNow(ctx);
+          const targetTeamId = createEntityId();
+          const targetId = createEntityId();
+          const noiseRows: Array<{
+            _id: string;
+            team_id: string;
+            related_id: string;
+            create_time: Date;
+            expired_time: Date | null;
+            binary: Buffer;
+            metadata: string;
+          }> = Array.from({ length: 120 }, (_, i) => ({
+            _id: createEntityId(),
+            team_id: i % 3 === 0 ? targetTeamId : createEntityId(),
+            related_id: `noise-rel-${i}`,
+            create_time: now,
+            expired_time: null,
+            binary: Buffer.from('img'),
+            metadata: JSON.stringify({ relatedId: `noise-rel-${i}` })
+          }));
+          noiseRows.push({
+            _id: targetId,
+            team_id: targetTeamId,
+            related_id: 'target-rel',
+            create_time: now,
+            expired_time: new Date(now.getTime() + 60_000),
+            binary: Buffer.from('target'),
+            metadata: JSON.stringify({ relatedId: 'target-rel' })
+          });
+          await obDb.insertInto(ImageTableName).values(noiseRows).execute();
+          await sql.raw(`ANALYZE TABLE \`${ImageTableName}\``).execute(obDb);
+
+          const obExecutor = obDb.getExecutor();
+          const origExecuteQuery = obExecutor.executeQuery.bind(obExecutor);
+          const capturedQueries: Array<{ sql: string; parameters: readonly unknown[] }> = [];
+          const querySpy = vi
+            .spyOn(obExecutor, 'executeQuery')
+            .mockImplementation(async (compiled) => {
+              capturedQueries.push({ sql: compiled.sql, parameters: compiled.parameters });
+              return origExecuteQuery(compiled);
+            });
+          try {
+            expect((await repo.findById({ id: targetId, teamId: targetTeamId }))?._id).toBe(
+              targetId
+            );
+            expect(
+              await repo.deleteByRelatedIds({ teamId: targetTeamId, relatedIds: ['target-rel'] })
+            ).toBe(1);
+            expect(await repo.deleteByTeam({ teamId: targetTeamId })).toBeGreaterThan(0);
+          } finally {
+            querySpy.mockRestore();
+          }
+
+          const findQ = capturedQueries.find((q) => q.sql.startsWith('select '));
+          const delRelatedQ = capturedQueries.find((q) => q.sql.includes('`related_id` = ?'));
+          const delTeamQ = capturedQueries.find(
+            (q) => q.sql.startsWith('delete from `images`') && !q.sql.includes('related_id')
+          );
+          expect(findQ).toBeDefined();
+          expect(delRelatedQ).toBeDefined();
+          expect(delTeamQ).toBeDefined();
+
+          const findPlan = JSON.stringify(
+            (
+              await obDb.executeQuery(
+                CompiledQuery.raw(`EXPLAIN ${findQ!.sql}`, [...findQ!.parameters])
+              )
+            ).rows
+          );
+          expect(findPlan).not.toContain('TABLE FULL SCAN');
+
+          const delRelatedPlan = JSON.stringify(
+            (
+              await obDb.executeQuery(
+                CompiledQuery.raw(`EXPLAIN ${delRelatedQ!.sql}`, [...delRelatedQ!.parameters])
+              )
+            ).rows
+          );
+          expect(delRelatedPlan).toContain('fg_images_team_related');
+          expect(delRelatedPlan).not.toContain('TABLE FULL SCAN');
+
+          const delTeamPlan = JSON.stringify(
+            (
+              await obDb.executeQuery(
+                CompiledQuery.raw(`EXPLAIN ${delTeamQ!.sql}`, [...delTeamQ!.parameters])
+              )
+            ).rows
+          );
+          expect(delTeamPlan).toContain('fg_images_team_related');
+          expect(delTeamPlan).not.toContain('TABLE FULL SCAN');
+        });
+      }
 
       it('normalizes IDs, binary subarrays (no slab leak), BSON Binary reads, optional Dates, and legacy metadata nulls', async () => {
         const id = createEntityId();

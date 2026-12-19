@@ -1,11 +1,15 @@
 import { sql, type RawBuilder, type SqlBool } from 'kysely';
 import z from 'zod';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
-import { DbConfigurationError, DbTransactionConflictError } from '../../../errors';
-import { OceanBaseRepositoryBase } from '../../../oceanbase/base';
+import { DbTransactionConflictError } from '../../../errors';
+import {
+  escapeOceanBaseLikePattern,
+  OceanBaseRepositoryBase,
+  parseOceanBaseJsonColumn,
+  sqlLikeWithEscape
+} from '../../../oceanbase/base';
 import { PersistedDateSchema, clampQueryLimit, dedupeNonEmptyStrings } from '../../../parse';
-import { getConfiguredDbRuntime, type DbRuntime } from '../../../runtime';
-import { runInTransaction } from '../../../transaction';
+import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
   CreateTmpDataWriteSchema,
@@ -26,12 +30,15 @@ import {
 import { TmpDataTableName, type TmpDataDatabase } from './table';
 
 const MAX_UPSERT_ATTEMPTS = 5;
-const MAX_SCALAR_ID_LENGTH = 128;
 const DATA_ID_UNIQUE_KEY = 'fg_tmp_datas_data_id';
 
 const TmpDataActiveProbeRowSchema = z.object({
   _id: z.unknown(),
   expire_at: PersistedDateSchema
+});
+
+const TmpDataDataIdRowSchema = z.object({
+  data_id: z.string()
 });
 
 type TmpDataSelectedRow = {
@@ -54,25 +61,12 @@ const futureUtcExpr = (ttlMs: number): RawBuilder<Date> => {
   return sql<Date>`DATE_ADD(DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ${seconds} SECOND), INTERVAL ${microseconds} MICROSECOND)`;
 };
 
-const escapeSqlLikeLiteral = (value: string): string => value.replace(/[\\%_]/g, '\\$&');
-
 const serializeTmpData = (data: unknown): unknown => {
   if (data === undefined) {
     return null;
   }
   const encoded = JSON.stringify(data);
   return encoded !== undefined ? encoded : null;
-};
-
-const extractScalarId = (data: unknown, key: 'teamId' | 'tmbId'): string | null => {
-  if (typeof data !== 'object' || data === null || Array.isArray(data)) {
-    return null;
-  }
-  const value = Reflect.get(data, key);
-  if (typeof value !== 'string' || value.length === 0 || value.length > MAX_SCALAR_ID_LENGTH) {
-    return null;
-  }
-  return value;
 };
 
 const buildJsonMatchConditions = (match?: TmpDataDataMatch): RawBuilder<SqlBool>[] => {
@@ -131,37 +125,9 @@ export class OceanBaseTmpDataRepository
     return {
       _id: row._id,
       dataId: row.data_id,
-      ...(hasData ? { data: row.data } : {}),
+      ...(hasData ? { data: parseOceanBaseJsonColumn(row.data) } : {}),
       expireAt: row.expire_at
     };
-  }
-
-  private async runInTmpDataTx<T>({
-    tx,
-    initialExecutor,
-    run
-  }: {
-    tx?: DbSession;
-    initialExecutor?: ReturnType<OceanBaseTmpDataRepository['db']>;
-    run: (
-      activeTx: DbSession,
-      executor: ReturnType<OceanBaseTmpDataRepository['db']>
-    ) => Promise<T>;
-  }): Promise<T> {
-    if (tx !== undefined) {
-      const executor = initialExecutor ?? this.db(tx);
-      return run(tx, executor);
-    }
-    this.assertRuntimeOpen(`run transaction on "${this.tableName}"`);
-    if (getConfiguredDbRuntime('oceanbase') !== this.runtime) {
-      throw new DbConfigurationError(
-        `Cannot open implicit OceanBase transaction for "${this.tableName}" when repository is bound to a non-active DbRuntime`
-      );
-    }
-    return runInTransaction((activeTx) => run(activeTx, this.db(activeTx)), {
-      dialect: 'oceanbase',
-      datasource: this.datasource
-    });
   }
 
   private async selectById({
@@ -202,8 +168,6 @@ export class OceanBaseTmpDataRepository
           .values({
             _id: id,
             data_id: parsed.dataId,
-            team_id: extractScalarId(parsed.data, 'teamId'),
-            tmb_id: extractScalarId(parsed.data, 'tmbId'),
             data: serializeTmpData(parsed.data),
             expire_at: futureUtcExpr(parsed.ttlMs)
           })
@@ -222,82 +186,88 @@ export class OceanBaseTmpDataRepository
     data: CreateTmpDataWriteInput;
     tx?: DbSession;
   }): Promise<TmpDataDTO | null> {
-    const initialExecutor = tx !== undefined ? this.db(tx) : undefined;
-    if (tx === undefined) {
-      this.assertRuntimeOpen(`createIfInactive on "${this.tableName}"`);
-    }
+    const writeTx = this.prepareWriteTx(tx);
     const parsed = CreateTmpDataWriteSchema.parse(data);
     const id = parsed._id !== undefined ? this.normalizeId(parsed._id) : createEntityId();
 
-    return this.runInTmpDataTx({
-      tx,
-      initialExecutor,
-      run: async (activeTx, activeExecutor) => {
-        const lockedRows = await this.selectForUpdate({
-          tx: activeTx,
-          skipLocked: false,
-          buildQuery: (db) =>
-            db
-              .selectFrom(TmpDataTableName)
-              .select(['_id', 'expire_at', sql<Date>`UTC_TIMESTAMP(3)`.as('__db_now')])
-              .where('data_id', '=', parsed.dataId)
-        });
+    return writeTx.run(async (activeExecutor, activeTx) => {
+      const lockedRows = await this.selectForUpdate({
+        tx: activeTx,
+        skipLocked: false,
+        buildQuery: (db) =>
+          db
+            .selectFrom(TmpDataTableName)
+            .select(['_id', 'expire_at', sql<Date>`UTC_TIMESTAMP(3)`.as('__db_now')])
+            .where('data_id', '=', parsed.dataId)
+      });
 
-        const existing = lockedRows[0];
-        if (existing !== undefined) {
-          const { expire_at: expireAt } = this.parseRow(existing, TmpDataActiveProbeRowSchema);
-          if (expireAt.getTime() > existing.__db_now.getTime()) {
-            return null;
-          }
+      const existing = lockedRows[0];
+      if (existing !== undefined) {
+        const { expire_at: expireAt } = this.parseRow(existing, TmpDataActiveProbeRowSchema);
+        if (expireAt.getTime() > existing.__db_now.getTime()) {
+          return null;
+        }
 
-          await activeExecutor
+        if (tx !== undefined) {
+          // 外部事务内对齐 Mongo CAS 语义：原地覆盖并保留原 _id，避免触发主键替换副作用。
+          const updateRes = await activeExecutor
             .updateTable(TmpDataTableName)
             .set({
-              team_id: extractScalarId(parsed.data, 'teamId'),
-              tmb_id: extractScalarId(parsed.data, 'tmbId'),
               data: serializeTmpData(parsed.data),
               expire_at: futureUtcExpr(parsed.ttlMs)
             })
             .where('_id', '=', existing._id)
-            .execute();
+            .where('expire_at', '<=', sql<Date>`UTC_TIMESTAMP(3)`)
+            .executeTakeFirst();
+          if (Number(updateRes.numUpdatedRows ?? 0n) === 0) {
+            return null;
+          }
 
           const updated = await this.selectById({ id: existing._id, executor: activeExecutor });
           return this.parseNullable(updated !== undefined ? this.mapRow(updated) : undefined);
         }
 
-        try {
-          await this.withUniqueConflict(
-            () =>
-              activeExecutor
-                .insertInto(TmpDataTableName)
-                .values({
-                  _id: id,
-                  data_id: parsed.dataId,
-                  team_id: extractScalarId(parsed.data, 'teamId'),
-                  tmb_id: extractScalarId(parsed.data, 'tmbId'),
-                  data: serializeTmpData(parsed.data),
-                  expire_at: futureUtcExpr(parsed.ttlMs)
-                })
-                .execute(),
-            { table: TmpDataTableName }
-          );
-        } catch (error) {
-          if (
-            this.isUniqueConflictOnKey({
-              error,
-              table: TmpDataTableName,
-              keyNames: [DATA_ID_UNIQUE_KEY]
-            })
-          ) {
-            // 空槽并发插入竞争时说明已有并发方抢先创建活跃记录，返回 null。
-            return null;
-          }
-          throw error;
+        // 无外部事务时对齐 Mongo 替换语义：删除过期旧行并按调用方新 _id 插入（主键冲突抛 DbUniqueConflictError 并回滚删除）。
+        const deleteRes = await activeExecutor
+          .deleteFrom(TmpDataTableName)
+          .where('_id', '=', existing._id)
+          .where('expire_at', '<=', sql<Date>`UTC_TIMESTAMP(3)`)
+          .executeTakeFirst();
+        if (Number(deleteRes.numDeletedRows ?? 0n) === 0) {
+          return null;
         }
-
-        const created = await this.selectById({ id, executor: activeExecutor });
-        return this.parseNullable(created !== undefined ? this.mapRow(created) : undefined);
       }
+
+      try {
+        await this.withUniqueConflict(
+          () =>
+            activeExecutor
+              .insertInto(TmpDataTableName)
+              .values({
+                _id: id,
+                data_id: parsed.dataId,
+                data: serializeTmpData(parsed.data),
+                expire_at: futureUtcExpr(parsed.ttlMs)
+              })
+              .execute(),
+          { table: TmpDataTableName }
+        );
+      } catch (error) {
+        if (
+          this.isUniqueConflictOnKey({
+            error,
+            table: TmpDataTableName,
+            keyNames: [DATA_ID_UNIQUE_KEY]
+          })
+        ) {
+          // 空槽并发插入竞争时说明已有并发方抢先创建活跃记录，返回 null。
+          return null;
+        }
+        throw error;
+      }
+
+      const created = await this.selectById({ id, executor: activeExecutor });
+      return this.parseNullable(created !== undefined ? this.mapRow(created) : undefined);
     });
   }
 
@@ -308,80 +278,69 @@ export class OceanBaseTmpDataRepository
     data: CreateTmpDataWriteInput;
     tx?: DbSession;
   }): Promise<TmpDataDTO> {
-    const initialExecutor = tx !== undefined ? this.db(tx) : undefined;
-    if (tx === undefined) {
-      this.assertRuntimeOpen(`upsert on "${this.tableName}"`);
-    }
+    const writeTx = this.prepareWriteTx(tx);
     const parsed = CreateTmpDataWriteSchema.parse(data);
     const id = parsed._id !== undefined ? this.normalizeId(parsed._id) : createEntityId();
 
-    return this.runInTmpDataTx({
-      tx,
-      initialExecutor,
-      run: async (activeTx, activeExecutor) => {
-        for (let attempt = 0; attempt < MAX_UPSERT_ATTEMPTS; attempt += 1) {
-          const lockedRows = await this.selectForUpdate({
-            tx: activeTx,
-            skipLocked: false,
-            buildQuery: (db) =>
-              db.selectFrom(TmpDataTableName).select(['_id']).where('data_id', '=', parsed.dataId)
-          });
+    return writeTx.run(async (activeExecutor, activeTx) => {
+      for (let attempt = 0; attempt < MAX_UPSERT_ATTEMPTS; attempt += 1) {
+        const lockedRows = await this.selectForUpdate({
+          tx: activeTx,
+          skipLocked: false,
+          buildQuery: (db) =>
+            db.selectFrom(TmpDataTableName).select(['_id']).where('data_id', '=', parsed.dataId)
+        });
 
-          const existing = lockedRows[0];
-          if (existing !== undefined) {
-            await activeExecutor
-              .updateTable(TmpDataTableName)
-              .set({
-                team_id: extractScalarId(parsed.data, 'teamId'),
-                tmb_id: extractScalarId(parsed.data, 'tmbId'),
-                data: serializeTmpData(parsed.data),
-                expire_at: futureUtcExpr(parsed.ttlMs)
-              })
-              .where('_id', '=', existing._id)
-              .execute();
+        const existing = lockedRows[0];
+        if (existing !== undefined) {
+          await activeExecutor
+            .updateTable(TmpDataTableName)
+            .set({
+              data: serializeTmpData(parsed.data),
+              expire_at: futureUtcExpr(parsed.ttlMs)
+            })
+            .where('_id', '=', existing._id)
+            .execute();
 
-            const updated = await this.selectById({ id: existing._id, executor: activeExecutor });
-            return this.parseRow(updated !== undefined ? this.mapRow(updated) : undefined);
-          }
-
-          try {
-            await this.withUniqueConflict(
-              () =>
-                activeExecutor
-                  .insertInto(TmpDataTableName)
-                  .values({
-                    _id: id,
-                    data_id: parsed.dataId,
-                    team_id: extractScalarId(parsed.data, 'teamId'),
-                    tmb_id: extractScalarId(parsed.data, 'tmbId'),
-                    data: serializeTmpData(parsed.data),
-                    expire_at: futureUtcExpr(parsed.ttlMs)
-                  })
-                  .execute(),
-              { table: TmpDataTableName }
-            );
-
-            const created = await this.selectById({ id, executor: activeExecutor });
-            return this.parseRow(created !== undefined ? this.mapRow(created) : undefined);
-          } catch (error) {
-            if (
-              this.isUniqueConflictOnKey({
-                error,
-                table: TmpDataTableName,
-                keyNames: [DATA_ID_UNIQUE_KEY]
-              })
-            ) {
-              continue;
-            }
-            throw error;
-          }
+          const updated = await this.selectById({ id: existing._id, executor: activeExecutor });
+          return this.parseRow(updated !== undefined ? this.mapRow(updated) : undefined);
         }
 
-        throw new DbTransactionConflictError(
-          undefined,
-          'TmpData concurrent upsert exceeded retry attempts'
-        );
+        try {
+          await this.withUniqueConflict(
+            () =>
+              activeExecutor
+                .insertInto(TmpDataTableName)
+                .values({
+                  _id: id,
+                  data_id: parsed.dataId,
+                  data: serializeTmpData(parsed.data),
+                  expire_at: futureUtcExpr(parsed.ttlMs)
+                })
+                .execute(),
+            { table: TmpDataTableName }
+          );
+
+          const created = await this.selectById({ id, executor: activeExecutor });
+          return this.parseRow(created !== undefined ? this.mapRow(created) : undefined);
+        } catch (error) {
+          if (
+            this.isUniqueConflictOnKey({
+              error,
+              table: TmpDataTableName,
+              keyNames: [DATA_ID_UNIQUE_KEY]
+            })
+          ) {
+            continue;
+          }
+          throw error;
+        }
       }
+
+      throw new DbTransactionConflictError(
+        undefined,
+        'TmpData concurrent upsert exceeded retry attempts'
+      );
     });
   }
 
@@ -398,8 +357,6 @@ export class OceanBaseTmpDataRepository
     const result = await executor
       .updateTable(TmpDataTableName)
       .set({
-        team_id: extractScalarId(parsed.data, 'teamId'),
-        tmb_id: extractScalarId(parsed.data, 'tmbId'),
         data: serializeTmpData(parsed.data),
         expire_at: futureUtcExpr(parsed.ttlMs)
       })
@@ -490,7 +447,7 @@ export class OceanBaseTmpDataRepository
         )
         .limit(remaining)
         .execute();
-      for (const row of rows) {
+      for (const row of this.parseList(rows, TmpDataDataIdRowSchema)) {
         result.push(row.data_id);
       }
     }
@@ -531,7 +488,7 @@ export class OceanBaseTmpDataRepository
 
     const result = await executor
       .deleteFrom(TmpDataTableName)
-      .where('data_id', 'like', `${escapeSqlLikeLiteral(prefix)}%`)
+      .where(sqlLikeWithEscape('data_id', `${escapeOceanBaseLikePattern(prefix)}%`))
       .executeTakeFirst();
 
     return Number(result.numDeletedRows ?? 0n);
@@ -544,78 +501,74 @@ export class OceanBaseTmpDataRepository
     data: IncrementTmpDataAttemptsWriteInput;
     tx?: DbSession;
   }): Promise<TmpDataDTO | null> {
-    const initialExecutor = tx !== undefined ? this.db(tx) : undefined;
-    if (tx === undefined) {
-      this.assertRuntimeOpen(`incrementActiveAttempts on "${this.tableName}"`);
-    }
+    const writeTx = this.prepareWriteTx(tx);
     const parsed = IncrementTmpDataAttemptsWriteSchema.parse(data);
 
-    return this.runInTmpDataTx({
-      tx,
-      initialExecutor,
-      run: async (activeTx, activeExecutor) => {
-        const lockedRows = await this.selectForUpdate({
-          tx: activeTx,
-          skipLocked: false,
-          buildQuery: (db) =>
-            db
-              .selectFrom(TmpDataTableName)
-              .select([
-                '_id',
-                'data_id',
-                'data',
-                sql<number>`(\`data\` IS NULL)`.as('data_is_null'),
-                'expire_at',
-                sql<Date>`UTC_TIMESTAMP(3)`.as('__db_now')
-              ])
-              .where('data_id', '=', parsed.dataId)
-        });
+    return writeTx.run(async (activeExecutor, activeTx) => {
+      const lockedRows = await this.selectForUpdate({
+        tx: activeTx,
+        skipLocked: false,
+        buildQuery: (db) =>
+          db
+            .selectFrom(TmpDataTableName)
+            .select([
+              '_id',
+              'data_id',
+              'data',
+              sql<number>`(\`data\` IS NULL)`.as('data_is_null'),
+              'expire_at',
+              sql<Date>`UTC_TIMESTAMP(3)`.as('__db_now')
+            ])
+            .where('data_id', '=', parsed.dataId)
+      });
 
-        const existing = lockedRows[0];
-        if (existing === undefined) {
-          return null;
-        }
-        if (
-          !(existing.expire_at instanceof Date) ||
-          existing.expire_at.getTime() <= existing.__db_now.getTime()
-        ) {
-          return null;
-        }
-        if (
-          Number(existing.data_is_null) === 1 ||
-          typeof existing.data !== 'object' ||
-          existing.data === null ||
-          Array.isArray(existing.data)
-        ) {
-          return null;
-        }
-
-        const attempts = Reflect.get(existing.data, 'attempts');
-        if (
-          typeof attempts !== 'number' ||
-          !Number.isFinite(attempts) ||
-          attempts >= parsed.maxAttempts
-        ) {
-          return null;
-        }
-
-        const nextEntries = Object.entries(existing.data).filter(([key]) => key !== 'attempts');
-        nextEntries.push(['attempts', attempts + 1]);
-        const nextData = Object.fromEntries(nextEntries);
-
-        await activeExecutor
-          .updateTable(TmpDataTableName)
-          .set({ data: serializeTmpData(nextData) })
-          .where('_id', '=', existing._id)
-          .execute();
-
-        return this.parseRow({
-          _id: existing._id,
-          dataId: existing.data_id,
-          data: nextData,
-          expireAt: existing.expire_at
-        });
+      const existing = lockedRows[0];
+      if (existing === undefined) {
+        return null;
       }
+      if (
+        !(existing.expire_at instanceof Date) ||
+        existing.expire_at.getTime() <= existing.__db_now.getTime()
+      ) {
+        return null;
+      }
+      if (Number(existing.data_is_null) === 1) {
+        return null;
+      }
+      const parsedData = parseOceanBaseJsonColumn(existing.data);
+      if (typeof parsedData !== 'object' || parsedData === null || Array.isArray(parsedData)) {
+        return null;
+      }
+
+      const attempts = Reflect.get(parsedData, 'attempts');
+      if (
+        typeof attempts !== 'number' ||
+        !Number.isFinite(attempts) ||
+        attempts >= parsed.maxAttempts
+      ) {
+        return null;
+      }
+
+      const nextEntries = Object.entries(parsedData).filter(([key]) => key !== 'attempts');
+      nextEntries.push(['attempts', attempts + 1]);
+      const nextData = Object.fromEntries(nextEntries);
+
+      const updateRes = await activeExecutor
+        .updateTable(TmpDataTableName)
+        .set({ data: serializeTmpData(nextData) })
+        .where('_id', '=', existing._id)
+        .where('expire_at', '>', sql<Date>`UTC_TIMESTAMP(3)`)
+        .executeTakeFirst();
+      if (Number(updateRes.numUpdatedRows ?? 0n) !== 1) {
+        return null;
+      }
+
+      return this.parseRow({
+        _id: existing._id,
+        dataId: existing.data_id,
+        data: nextData,
+        expireAt: existing.expire_at
+      });
     });
   }
 }
