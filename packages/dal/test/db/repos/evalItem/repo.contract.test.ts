@@ -1133,6 +1133,12 @@ describe('EvalItemRepository dual-engine live contract (MongoDB + optional Ocean
                 ? /DbSession dialect mismatch/i
                 : /datasource mismatch/i;
             await expect(repo.createMany({ items: [], tx: badTx })).rejects.toThrow(pattern);
+            await expect(
+              repo.createMany({
+                items: [{ evalId: 'bad-id', question: 'Q', expectedResponse: 'A' }],
+                tx: badTx
+              })
+            ).rejects.toThrow(pattern);
             await expect(repo.findById({ id: 'bad-id', tx: badTx })).rejects.toThrow(pattern);
             await expect(repo.findEvalIdById({ id: 'bad-id', tx: badTx })).rejects.toThrow(pattern);
             await expect(repo.findPageByEvalId({ evalId: 'bad-id', tx: badTx })).rejects.toThrow(

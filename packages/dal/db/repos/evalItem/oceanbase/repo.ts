@@ -190,8 +190,11 @@ export class OceanBaseEvalItemRepository
     items: readonly CreateEvalItemWriteInput[];
     tx?: DbSession;
   }): Promise<number> {
+    // 首行先经 insertChunked([], tx) 执行 DbRuntime.assertOpen 与 tx 方言/数据源校验，
+    // 防止非法 item 先抛 ZodError 掩盖外方言事务（与 Mongo 首行 this.txOpts(tx) 对称，且无需给基类新增冗余 executor 参数）。
+    await this.insertChunked({ rows: [], tx });
     if (items.length === 0) {
-      return this.insertChunked({ rows: [], tx });
+      return 0;
     }
 
     const rowsToInsert = items.map((item) => {
