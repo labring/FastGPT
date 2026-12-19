@@ -27,7 +27,7 @@ export type OutLinkOceanBaseRow = {
   response_detail: number | null;
   show_node_status: number | null;
   show_raw_source: number | null;
-  wecom_bot_id: string | null;
+  wecom_bot_id: string;
   wechat_status: string | null;
   wechat_token: string | null;
   wechat_base_url: string | null;
@@ -46,8 +46,9 @@ export type OutLinkDatabase = {
  *
  * 建模依据：
  * - 多态渠道凭据 `app` 与访问限制 `limit_config` 保留 JSON 列；
- * - 企微智能机器人长连接 `botId` 抽离为可空物理列 `wecom_bot_id`（仅 `type = 'wecom_websocket'` 填充），
- *   利用 SQL `UNIQUE KEY` 天然允许多个 `NULL` 的特性精确复刻 Mongo 局部唯一索引语义；
+ * - 企微智能机器人长连接 `botId` 抽离为非空确定性区分键 `wecom_bot_id`
+ *   （非 `wecom_websocket` 填 `other:<_id>`、长连接缺失 `botId` 填 `wecom_empty`、实际值填 `wecom:<botId>`），
+ *   避免 SQL `UNIQUE KEY` 的 `NULL != NULL` 放过重复空值，精确复刻 Mongo 局部唯一索引语义；
  * - 微信轮询与 CAS 状态热字段抽离为物理列 `wechat_*` 支撑在线轮询覆盖索引扫描与无 JSON 解析 CAS 更新。
  */
 export const OUT_LINK_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`outlinks\` (
@@ -75,7 +76,7 @@ export const OUT_LINK_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`outlinks\` (
   \`response_detail\` TINYINT(1) NULL,
   \`show_node_status\` TINYINT(1) NULL,
   \`show_raw_source\` TINYINT(1) NULL,
-  \`wecom_bot_id\` VARCHAR(256) NULL,
+  \`wecom_bot_id\` VARCHAR(512) NOT NULL,
   \`wechat_status\` VARCHAR(32) NULL,
   \`wechat_token\` VARCHAR(512) NULL,
   \`wechat_base_url\` VARCHAR(512) NULL,

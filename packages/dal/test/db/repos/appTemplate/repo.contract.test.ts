@@ -1,15 +1,13 @@
+import { sql } from 'kysely';
 import { Schema, Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { UserTagsEnum, UserTagsSchema } from '@fastgpt/global/support/user/type';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import {
-  DbConfigurationError,
-  DbRecordCorruptedError,
-  DbUniqueConflictError
-} from '@fastgpt/dal/db/errors';
+import { DbConfigurationError, DbRecordCorruptedError } from '@fastgpt/dal/db/errors';
 import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
 import { unwrapMongoSession } from '@fastgpt/dal/db/mongo/session';
+import { getOceanBaseExecutor } from '@fastgpt/dal/db/oceanbase/base';
 import { coreOceanBaseDdls } from '@fastgpt/dal/db/repos/registry';
 import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
@@ -43,9 +41,8 @@ describe('AppTemplateRepository OceanBase DDL & L0 SQL behavior', () => {
   it('declares parent + app_template_tags OceanBase DDLs and registers dual backends', () => {
     expect(APP_TEMPLATE_OCEANBASE_DDL).toContain('CREATE TABLE IF NOT EXISTS `app_templates`');
     expect(APP_TEMPLATE_OCEANBASE_DDL).toContain('`has_tags` TINYINT(1) NOT NULL DEFAULT 0');
-    expect(APP_TEMPLATE_OCEANBASE_DDL).toContain(
-      'UNIQUE KEY `fg_app_tpl_template_id` (`template_id`)'
-    );
+    expect(APP_TEMPLATE_OCEANBASE_DDL).toContain('KEY `fg_app_tpl_template_id` (`template_id`)');
+    expect(APP_TEMPLATE_OCEANBASE_DDL).not.toContain('UNIQUE KEY `fg_app_tpl_template_id`');
     expect(APP_TEMPLATE_OCEANBASE_DDL).toContain('DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;');
 
     expect(APP_TEMPLATE_TAG_OCEANBASE_DDL).toContain(
@@ -245,6 +242,13 @@ describe('AppTemplateRepository dual-engine live contract (MongoDB + OceanBase/S
         });
         expect(noTags.order).toBe(-1);
         expect(noTags.tags).toBeUndefined();
+        expect(noTags.promoteTags).toEqual([]);
+        expect(noTags.hideTags).toEqual([]);
+        expect(await repo.findByTemplateId({ templateId: 'tpl-no-tags' })).toMatchObject({
+          order: -1,
+          promoteTags: [],
+          hideTags: []
+        });
 
         const emptyTags = await repo.create({
           templateId: 'tpl-empty-tags',
@@ -268,16 +272,28 @@ describe('AppTemplateRepository dual-engine live contract (MongoDB + OceanBase/S
         });
         expect(withTags.tags).toEqual(['writing', 'coding', 'writing']);
 
-        if (ctx.dialect !== 'mongo') {
-          await expect(
-            repo.create({
-              templateId: 'tpl-with-tags',
-              name: 'Duplicate',
-              type: 'advanced',
-              workflow: { nodes: [], edges: [] }
-            })
-          ).rejects.toBeInstanceOf(DbUniqueConflictError);
-        }
+        const duplicateCreated = await repo.create({
+          templateId: 'tpl-with-tags',
+          name: 'Duplicate',
+          type: 'advanced',
+          workflow: { nodes: [], edges: [] }
+        });
+        expect(duplicateCreated._id).not.toBe(withTags._id);
+        expect(duplicateCreated.templateId).toBe('tpl-with-tags');
+        expect(duplicateCreated.promoteTags).toEqual([]);
+        expect(duplicateCreated.hideTags).toEqual([]);
+        expect(duplicateCreated.order).toBe(-1);
+        expect(await repo.deleteByTemplateId({ templateId: 'tpl-with-tags' })).not.toBeNull();
+        expect(await repo.deleteByTemplateId({ templateId: 'tpl-with-tags' })).not.toBeNull();
+        const restoredWithTags = await repo.create({
+          templateId: 'tpl-with-tags',
+          name: 'With Tags',
+          tags: ['writing', 'coding', 'writing'],
+          type: 'advanced',
+          order: 1,
+          workflow: { nodes: [], edges: [] }
+        });
+        expect(restoredWithTags.tags).toEqual(['writing', 'coding', 'writing']);
 
         const listed = await repo.listAll({ batchSize: 1 });
         expect(listed.map((r) => r.templateId)).toEqual([
@@ -297,6 +313,15 @@ describe('AppTemplateRepository dual-engine live contract (MongoDB + OceanBase/S
           unsetFields: ['name', 'workflow', 'tags']
         });
         expect(firstUpsertMeta).toBeNull();
+        const firstUpsertDoc = await repo.findByTemplateId({ templateId: 'community-1' });
+        expect(firstUpsertDoc).toMatchObject({
+          templateId: 'community-1',
+          isActive: true,
+          order: -1,
+          promoteTags: [],
+          hideTags: []
+        });
+        expect(firstUpsertDoc?.tags).toBeUndefined();
 
         const beforeMeta = await repo.upsertByTemplateId({
           templateId: 'tpl-empty-tags',
@@ -346,9 +371,19 @@ describe('AppTemplateRepository dual-engine live contract (MongoDB + OceanBase/S
           true
         );
         expect(await repo.findByTemplateId({ templateId: 'non-existent-no-upsert' })).toBeNull();
-        expect(
-          (await repo.findByTemplateId({ templateId: 'community-quick-upsert' }))?.isQuickTemplate
-        ).toBe(true);
+        expect(await repo.findByTemplateId({ templateId: 'community-quick-upsert' })).toMatchObject(
+          {
+            isQuickTemplate: true,
+            order: -1,
+            promoteTags: [],
+            hideTags: []
+          }
+        );
+        expect(await repo.findByTemplateId({ templateId: 'community-order-only' })).toMatchObject({
+          order: -10,
+          promoteTags: [],
+          hideTags: []
+        });
 
         const deletedMeta = await repo.deleteByTemplateId({ templateId: 'tpl-no-tags' });
         expect(deletedMeta?._id).toBe(noTags._id);
@@ -404,6 +439,93 @@ describe('AppTemplateRepository dual-engine live contract (MongoDB + OceanBase/S
 
         expect((await repo.findByTemplateId({ templateId: 'tx-tpl' }))?.tags).toEqual(['tx-tag']);
         expect(await repo.findByTemplateId({ templateId: 'tx-rollback' })).toBeNull();
+      });
+
+      it('does not overwrite historical null defaults on partial updates', async () => {
+        const legacyId = createEntityId();
+        await ctx.insertRawRow(
+          ctx.dialect === 'mongo'
+            ? {
+                table: AppTemplateCollectionName,
+                row: {
+                  _id: new Types.ObjectId(legacyId),
+                  templateId: 'legacy-null-defaults',
+                  name: 'Legacy',
+                  type: 'advanced',
+                  promoteTags: null,
+                  hideTags: null,
+                  order: null
+                }
+              }
+            : {
+                table: AppTemplateTableName,
+                row: {
+                  _id: legacyId,
+                  template_id: 'legacy-null-defaults',
+                  name: 'Legacy',
+                  type: 'advanced',
+                  has_tags: 0,
+                  promote_tags: null,
+                  hide_tags: null,
+                  sort_order: null
+                }
+              }
+        );
+
+        await repo.upsertByTemplateId({
+          templateId: 'legacy-null-defaults',
+          isActive: false
+        });
+        const afterPartial = await repo.findByTemplateId({ templateId: 'legacy-null-defaults' });
+        expect(afterPartial?.isActive).toBe(false);
+        expect(afterPartial?.promoteTags).toBeUndefined();
+        expect(afterPartial?.hideTags).toBeUndefined();
+        expect(afterPartial?.order).toBeUndefined();
+      });
+
+      it('locks parent row and re-verifies tag before deleting in deleteByTag (prevents concurrent mis-delete)', async () => {
+        if (ctx.dialect !== 'oceanbase') {
+          return;
+        }
+        const target = await repo.create({
+          templateId: 'concurrent-move-tpl',
+          name: 'Move Me',
+          tags: ['old-cat'],
+          type: 'advanced',
+          workflow: { nodes: [], edges: [] }
+        });
+
+        let markParentLocked!: () => void;
+        const parentLocked = new Promise<void>((resolve) => {
+          markParentLocked = resolve;
+        });
+
+        const moverTx = runInTransaction(
+          async (tx) => {
+            const obExecutor = getOceanBaseExecutor({ runtime: getDbRuntime(), tx });
+            await sql`SELECT \`_id\` FROM \`app_templates\` WHERE \`_id\` = ${target._id} FOR UPDATE`.execute(
+              obExecutor
+            );
+            markParentLocked();
+            // 等待 deleteByTag 完成候选子表查询并阻塞在主表 FOR UPDATE 锁上，再移出分类提交。
+            await new Promise((resolve) => setTimeout(resolve, 150));
+            await repo.upsertByTemplateId({
+              templateId: target.templateId,
+              tags: ['new-cat'],
+              tx
+            });
+          },
+          { repos: [AppTemplateRepoToken] }
+        );
+
+        await parentLocked;
+        const deletePromise = repo.deleteByTag({ tag: 'old-cat' });
+        const [, deletedCount] = await Promise.all([moverTx, deletePromise]);
+
+        expect(deletedCount).toBe(0);
+        const survived = await repo.findByTemplateId({ templateId: target.templateId });
+        expect(survived).not.toBeNull();
+        expect(survived?.tags).toEqual(['new-cat']);
       });
     });
   }

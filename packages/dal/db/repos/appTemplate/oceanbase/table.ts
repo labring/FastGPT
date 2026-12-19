@@ -60,7 +60,7 @@ export const APP_TEMPLATE_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`app_temp
   \`sort_order\` DOUBLE NULL,
   \`workflow\` JSON NULL,
   PRIMARY KEY (\`_id\`),
-  UNIQUE KEY \`fg_app_tpl_template_id\` (\`template_id\`)
+  KEY \`fg_app_tpl_template_id\` (\`template_id\`)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`;
 
 /**

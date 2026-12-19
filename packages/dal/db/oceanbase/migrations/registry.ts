@@ -84,7 +84,7 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   \`sort_order\` DOUBLE NULL,
   \`workflow\` JSON NULL,
   PRIMARY KEY (\`_id\`),
-  UNIQUE KEY \`fg_app_tpl_template_id\` (\`template_id\`)
+  KEY \`fg_app_tpl_template_id\` (\`template_id\`)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
       `CREATE TABLE IF NOT EXISTS \`app_template_tags\` (
   \`template_row_id\` VARCHAR(24) NOT NULL,
@@ -127,7 +127,7 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   \`response_detail\` TINYINT(1) NULL,
   \`show_node_status\` TINYINT(1) NULL,
   \`show_raw_source\` TINYINT(1) NULL,
-  \`wecom_bot_id\` VARCHAR(256) NULL,
+  \`wecom_bot_id\` VARCHAR(512) NOT NULL,
   \`wechat_status\` VARCHAR(32) NULL,
   \`wechat_token\` VARCHAR(512) NULL,
   \`wechat_base_url\` VARCHAR(512) NULL,

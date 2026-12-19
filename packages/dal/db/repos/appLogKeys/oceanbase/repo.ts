@@ -1,5 +1,5 @@
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
-import { OceanBaseRepositoryBase } from '../../../oceanbase/base';
+import { OceanBaseRepositoryBase, parseOceanBaseJsonColumn } from '../../../oceanbase/base';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
@@ -58,19 +58,10 @@ export class OceanBaseAppLogKeysRepository
       return null;
     }
 
-    let rawLogKeys: unknown = row.log_keys;
-    if (typeof row.log_keys === 'string') {
-      try {
-        rawLogKeys = JSON.parse(row.log_keys);
-      } catch {
-        rawLogKeys = row.log_keys;
-      }
-    }
-
     return this.parseNullable({
       teamId: row.team_id,
       appId: row.app_id,
-      logKeys: rawLogKeys
+      logKeys: parseOceanBaseJsonColumn(row.log_keys)
     });
   }
 

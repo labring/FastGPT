@@ -56,6 +56,10 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
 
 vi.mock('@fastgpt/service/common/s3/sources/avatar', () => ({
   getS3AvatarSource: () => ({
+    extractManagedKey: (avatar?: string | null) =>
+      typeof avatar === 'string' && avatar.startsWith('/api/system/img/avatar/')
+        ? avatar.slice('/api/system/img/'.length)
+        : null,
     refreshAvatar: mocks.refreshAvatar,
     deleteAvatar: mocks.deleteAvatar
   })

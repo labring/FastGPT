@@ -13,11 +13,10 @@ import {
   type WechatConnectionErrorType
 } from '@fastgpt/global/support/outLink/type';
 import { DbUniqueConflictError } from '../../../errors';
-import { OceanBaseRepositoryBase } from '../../../oceanbase/base';
+import { OceanBaseRepositoryBase, parseOceanBaseJsonColumn } from '../../../oceanbase/base';
 import { dedupeNonEmptyStrings, PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
-import { runInTransaction } from '../../../transaction';
-import type { DbReadOptions, DbSession, DbWriteOptions } from '../../../types';
+import type { DbReadOptions, DbWriteOptions } from '../../../types';
 import {
   ConfirmWechatBindingWriteSchema,
   CreateOutLinkWriteSchema,
@@ -97,20 +96,10 @@ const OutLinkHookUrlReadSchema = z.object({
 });
 
 const NonEmptyStringWriteSchema = z.string().min(1);
-
-const parseJsonColumn = (value: unknown): unknown => {
-  if (typeof value !== 'string') {
-    return value;
-  }
-  try {
-    return JSON.parse(value);
-  } catch {
-    return value;
-  }
-};
+const WECOM_EMPTY_BOT_ID_KEY = 'wecom_empty';
 
 const parseLimitColumn = (value: unknown): unknown => {
-  const parsed = parseJsonColumn(value);
+  const parsed = parseOceanBaseJsonColumn(value);
   if (!isPlainRecord(parsed)) {
     return parsed;
   }
@@ -142,12 +131,20 @@ const extractStringField = (obj: unknown, key: string): string | null => {
   return typeof value === 'string' ? value : null;
 };
 
-const extractWecomBotId = ({ type, app }: { type: string; app: unknown }): string | null => {
+const buildWecomBotIdKey = ({
+  id,
+  type,
+  app
+}: {
+  id: string;
+  type: string;
+  app: unknown;
+}): string => {
   if (type !== PublishChannelEnum.wecomWebsocket) {
-    return null;
+    return `other:${id}`;
   }
   const botId = extractStringField(app, 'botId');
-  return botId !== null && botId.length > 0 ? botId : null;
+  return botId !== null ? `wecom:${botId}` : WECOM_EMPTY_BOT_ID_KEY;
 };
 
 const extractWechatHotColumns = ({ type, app }: { type: string; app: unknown }) => {
@@ -292,7 +289,7 @@ export class OceanBaseOutLinkRepository
       isShowBrand: toNullableBoolean(row.is_show_brand),
       allowAnonymous: toNullableBoolean(row.allow_anonymous),
       limit: parseLimitColumn(row.limit_config),
-      app: parseJsonColumn(row.app),
+      app: parseOceanBaseJsonColumn(row.app),
       immediateResponse: row.immediate_response,
       defaultResponse: row.default_response,
       responseDetail: toNullableBoolean(row.response_detail),
@@ -374,15 +371,6 @@ export class OceanBaseOutLinkRepository
       entries,
       removePaths
     });
-  }
-
-  private withAtomicTx<T>(
-    tx: DbSession | undefined,
-    fn: (session: DbSession) => Promise<T>
-  ): Promise<T> {
-    return tx !== undefined
-      ? fn(tx)
-      : runInTransaction(fn, { dialect: this.runtime.dialect, datasource: this.datasource });
   }
 
   async findByIdInTeam({
@@ -746,8 +734,9 @@ export class OceanBaseOutLinkRepository
     const executor = this.db(tx);
     const parsed = CreateOutLinkWriteSchema.parse(data);
     const id = parsed._id ?? createEntityId();
-    const limitPayload = parsed.limit !== undefined ? buildLimitWritePayload(parsed.limit) : null;
-    const wecomBotId = extractWecomBotId({ type: parsed.type, app: parsed.app });
+    // 与 Mongoose Schema 默认值对齐：新建省略 limit 时持久化 { QPM: 1000, maxUsagePoints: -1 }。
+    const limitPayload = buildLimitWritePayload(parsed.limit ?? {});
+    const wecomBotId = buildWecomBotIdKey({ id, type: parsed.type, app: parsed.app });
     const wechatCols = extractWechatHotColumns({ type: parsed.type, app: parsed.app });
 
     try {
@@ -774,7 +763,7 @@ export class OceanBaseOutLinkRepository
               is_show_brand: parsed.isShowBrand !== undefined ? (parsed.isShowBrand ? 1 : 0) : null,
               allow_anonymous:
                 parsed.allowAnonymous !== undefined ? (parsed.allowAnonymous ? 1 : 0) : null,
-              limit_config: limitPayload !== null ? JSON.stringify(limitPayload) : null,
+              limit_config: JSON.stringify(limitPayload),
               app:
                 parsed.app !== undefined
                   ? parsed.app === null
@@ -814,7 +803,7 @@ export class OceanBaseOutLinkRepository
       showWholeResponse: parsed.showWholeResponse,
       isShowBrand: parsed.isShowBrand,
       allowAnonymous: parsed.allowAnonymous,
-      limit: limitPayload ?? undefined,
+      limit: limitPayload,
       app: parsed.app,
       immediateResponse: parsed.immediateResponse,
       defaultResponse: parsed.defaultResponse
@@ -864,7 +853,7 @@ export class OceanBaseOutLinkRepository
     if (parsed.app !== undefined) {
       if (parsed.app === null) {
         updateFields.app = null;
-        updateFields.wecom_bot_id = null;
+        updateFields.wecom_bot_id = sql<string>`CASE WHEN ${sql.ref('type')} = ${PublishChannelEnum.wecomWebsocket} THEN ${WECOM_EMPTY_BOT_ID_KEY} ELSE CONCAT('other:', ${sql.ref('_id')}) END`;
         updateFields.wechat_status = null;
         updateFields.wechat_token = null;
         updateFields.wechat_base_url = null;
@@ -875,12 +864,8 @@ export class OceanBaseOutLinkRepository
       } else {
         updateFields.app = sqlJsonLiteral(parsed.app);
         const botId = extractStringField(parsed.app, 'botId');
-        updateFields.wecom_bot_id =
-          botId !== null && botId.length > 0
-            ? sql<
-                string | null
-              >`CASE WHEN ${sql.ref('type')} = ${PublishChannelEnum.wecomWebsocket} THEN ${botId} ELSE NULL END`
-            : null;
+        const wecomKey = botId !== null ? `wecom:${botId}` : WECOM_EMPTY_BOT_ID_KEY;
+        updateFields.wecom_bot_id = sql<string>`CASE WHEN ${sql.ref('type')} = ${PublishChannelEnum.wecomWebsocket} THEN ${wecomKey} ELSE CONCAT('other:', ${sql.ref('_id')}) END`;
         updateFields.wechat_status = buildWechatColumnCase(
           extractStringField(parsed.app, 'status')
         );
@@ -918,27 +903,33 @@ export class OceanBaseOutLinkRepository
       });
     }
 
-    return this.withAtomicTx(tx, async (activeTx) => {
-      const txExecutor = this.db(activeTx);
-      try {
-        const res = await this.withUniqueConflict(
-          () =>
-            txExecutor
-              .updateTable(OutLinkTableName)
-              .set(updateFields)
-              .where('_id', '=', normalizedId)
-              .where('team_id', '=', normalizedTeamId)
-              .executeTakeFirst(),
-          { table: OutLinkTableName }
-        );
-        if (Number(res.numUpdatedRows ?? 0n) === 0) {
-          return null;
+    return this.runWithTx({
+      tx,
+      fn: async (txExecutor) => {
+        try {
+          const res = await this.withUniqueConflict(
+            () =>
+              txExecutor
+                .updateTable(OutLinkTableName)
+                .set(updateFields)
+                .where('_id', '=', normalizedId)
+                .where('team_id', '=', normalizedTeamId)
+                .executeTakeFirst(),
+            { table: OutLinkTableName }
+          );
+          if (Number(res.numUpdatedRows ?? 0n) === 0) {
+            return null;
+          }
+        } catch (error) {
+          this.rethrowMappedUniqueConflict(error);
         }
-      } catch (error) {
-        this.rethrowMappedUniqueConflict(error);
-      }
 
-      return this.readShareId({ executor: txExecutor, id: normalizedId, teamId: normalizedTeamId });
+        return this.readShareId({
+          executor: txExecutor,
+          id: normalizedId,
+          teamId: normalizedTeamId
+        });
+      }
     });
   }
 
@@ -994,29 +985,31 @@ export class OceanBaseOutLinkRepository
       });
     }
 
-    return this.withAtomicTx(tx, async (activeTx) => {
-      const txExecutor = this.db(activeTx);
-      const res = await this.withUniqueConflict(
-        () =>
-          txExecutor
-            .updateTable(OutLinkTableName)
-            .set(updateFields)
-            .where('_id', '=', normalizedId)
-            .where('team_id', '=', normalizedTeamId)
-            .where('type', '=', PublishChannelEnum.mcp)
-            .executeTakeFirst(),
-        { table: OutLinkTableName }
-      );
-      if (Number(res.numUpdatedRows ?? 0n) === 0) {
-        return null;
-      }
+    return this.runWithTx({
+      tx,
+      fn: async (txExecutor) => {
+        const res = await this.withUniqueConflict(
+          () =>
+            txExecutor
+              .updateTable(OutLinkTableName)
+              .set(updateFields)
+              .where('_id', '=', normalizedId)
+              .where('team_id', '=', normalizedTeamId)
+              .where('type', '=', PublishChannelEnum.mcp)
+              .executeTakeFirst(),
+          { table: OutLinkTableName }
+        );
+        if (Number(res.numUpdatedRows ?? 0n) === 0) {
+          return null;
+        }
 
-      return this.readShareId({
-        executor: txExecutor,
-        id: normalizedId,
-        teamId: normalizedTeamId,
-        type: PublishChannelEnum.mcp
-      });
+        return this.readShareId({
+          executor: txExecutor,
+          id: normalizedId,
+          teamId: normalizedTeamId,
+          type: PublishChannelEnum.mcp
+        });
+      }
     });
   }
 
@@ -1027,57 +1020,66 @@ export class OceanBaseOutLinkRepository
     const _executor = this.db(tx);
     const parsed = UpsertPlaygroundOutLinkWriteSchema.parse(data);
 
-    await this.withAtomicTx(tx, async (activeTx) => {
-      const executor = this.db(activeTx);
-      const lockedRows = await this.selectForUpdate({
-        tx: activeTx,
-        skipLocked: false,
-        buildQuery: (db) =>
-          db
-            .selectFrom(OutLinkTableName)
-            .select('_id')
-            .where('app_id', '=', parsed.appId)
-            .where('type', '=', PublishChannelEnum.playground)
-            .orderBy('_id', 'asc')
-      });
+    await this.runWithTx({
+      tx,
+      fn: async (executor, activeTx) => {
+        const lockedRows = await this.selectForUpdate({
+          tx: activeTx,
+          skipLocked: false,
+          buildQuery: (db) =>
+            db
+              .selectFrom(OutLinkTableName)
+              .select('_id')
+              .where('app_id', '=', parsed.appId)
+              .where('type', '=', PublishChannelEnum.playground)
+              .orderBy('_id', 'asc')
+        });
 
-      const showFields = {
-        show_running_status: parsed.showRunningStatus ? 1 : 0,
-        show_skill_references: parsed.showSkillReferences ? 1 : 0,
-        show_cite: parsed.showCite ? 1 : 0,
-        show_full_text: parsed.showFullText ? 1 : 0,
-        can_download_source: parsed.canDownloadSource ? 1 : 0,
-        show_whole_response: parsed.showWholeResponse ? 1 : 0
-      };
+        const showFields = {
+          show_running_status: parsed.showRunningStatus ? 1 : 0,
+          show_skill_references: parsed.showSkillReferences ? 1 : 0,
+          show_cite: parsed.showCite ? 1 : 0,
+          show_full_text: parsed.showFullText ? 1 : 0,
+          can_download_source: parsed.canDownloadSource ? 1 : 0,
+          show_whole_response: parsed.showWholeResponse ? 1 : 0
+        };
 
-      const existing = lockedRows[0];
-      if (existing !== undefined) {
-        await executor
-          .updateTable(OutLinkTableName)
-          .set(showFields)
-          .where('_id', '=', existing._id)
-          .executeTakeFirst();
-        return;
+        const existing = lockedRows[0];
+        if (existing !== undefined) {
+          await executor
+            .updateTable(OutLinkTableName)
+            .set(showFields)
+            .where('_id', '=', existing._id)
+            .executeTakeFirst();
+          return;
+        }
+
+        const newId = createEntityId();
+        await this.withUniqueConflict(
+          () =>
+            executor
+              .insertInto(OutLinkTableName)
+              .values({
+                _id: newId,
+                share_id: `playground-${parsed.appId}`,
+                team_id: parsed.teamId,
+                tmb_id: parsed.tmbId,
+                app_id: parsed.appId,
+                type: PublishChannelEnum.playground,
+                name: 'Playground Chat',
+                usage_points: 0,
+                limit_config: JSON.stringify(buildLimitWritePayload({})),
+                wecom_bot_id: buildWecomBotIdKey({
+                  id: newId,
+                  type: PublishChannelEnum.playground,
+                  app: null
+                }),
+                ...showFields
+              })
+              .execute(),
+          { table: OutLinkTableName }
+        );
       }
-
-      await this.withUniqueConflict(
-        () =>
-          executor
-            .insertInto(OutLinkTableName)
-            .values({
-              _id: createEntityId(),
-              share_id: `playground-${parsed.appId}`,
-              team_id: parsed.teamId,
-              tmb_id: parsed.tmbId,
-              app_id: parsed.appId,
-              type: PublishChannelEnum.playground,
-              name: 'Playground Chat',
-              usage_points: 0,
-              ...showFields
-            })
-            .execute(),
-        { table: OutLinkTableName }
-      );
     });
   }
 
@@ -1101,6 +1103,8 @@ export class OceanBaseOutLinkRepository
         last_time: parsedTime
       })
       .where('share_id', '=', shareId)
+      // share_id 为普通索引，限制单行以对齐 Mongo updateOne 语义。
+      .limit(1)
       .executeTakeFirst();
 
     return Number(result.numUpdatedRows ?? 0n) === 1;
@@ -1591,6 +1595,7 @@ export class OceanBaseOutLinkRepository
             : eb('wechat_sync_buf', 'is', null)
         ])
       )
+      .limit(1)
       .executeTakeFirst();
 
     return Number(result.numUpdatedRows ?? 0n) > 0;
@@ -1639,6 +1644,7 @@ export class OceanBaseOutLinkRepository
             : eb('wechat_login_time', 'is', null)
         ])
       )
+      .limit(1)
       .executeTakeFirst();
 
     return Number(result.numChangedRows ?? result.numUpdatedRows ?? 0n) > 0;

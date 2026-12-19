@@ -4,8 +4,6 @@ import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import { OceanBaseRepositoryBase } from '../../../oceanbase/base';
 import { clampQueryLimit } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
-import { runInTransaction } from '../../../transaction';
-import type { DbSession } from '../../../types';
 import {
   AppTemplateTypeReadSchema,
   MAX_APP_TEMPLATE_TYPE_LIST_LIMIT,
@@ -50,15 +48,6 @@ export class OceanBaseAppTemplateTypeRepository
       typeName: row.type_name,
       typeOrder: row.type_order
     };
-  }
-
-  private withAtomicTx<T>(
-    tx: DbSession | undefined,
-    fn: (session: DbSession) => Promise<T>
-  ): Promise<T> {
-    return tx !== undefined
-      ? fn(tx)
-      : runInTransaction(fn, { dialect: this.runtime.dialect, datasource: this.datasource });
   }
 
   async list(
@@ -148,31 +137,33 @@ export class OceanBaseAppTemplateTypeRepository
     const { tx, ...payload } = input;
     const parsed = UpsertAppTemplateTypeWriteSchema.parse(payload);
 
-    return this.withAtomicTx(tx, async (activeTx) => {
-      // 未显式传 typeOrder 时仅在首次插入初始化为 0，避免系统启动初始化覆盖管理员排序。
-      await this.upsertRow({
-        values: {
-          _id: createEntityId(),
-          type_id: parsed.typeId,
-          type_name: parsed.typeName,
-          type_order: parsed.typeOrder ?? 0
-        },
-        update: {
-          type_name: parsed.typeName,
-          ...(parsed.typeOrder !== undefined ? { type_order: parsed.typeOrder } : {})
-        },
-        tx: activeTx
-      });
+    return this.runWithTx({
+      tx,
+      fn: async (executor, activeTx) => {
+        // 未显式传 typeOrder 时仅在首次插入初始化为 0，避免系统启动初始化覆盖管理员排序。
+        await this.upsertRow({
+          values: {
+            _id: createEntityId(),
+            type_id: parsed.typeId,
+            type_name: parsed.typeName,
+            type_order: parsed.typeOrder ?? 0
+          },
+          update: {
+            type_name: parsed.typeName,
+            ...(parsed.typeOrder !== undefined ? { type_order: parsed.typeOrder } : {})
+          },
+          tx: activeTx
+        });
 
-      const executor = this.db(activeTx);
-      const saved = await executor
-        .selectFrom(AppTemplateTypeTableName)
-        .select(['_id', 'type_id', 'type_name', 'type_order'])
-        .where('type_id', '=', parsed.typeId)
-        .limit(1)
-        .executeTakeFirstOrThrow();
+        const saved = await executor
+          .selectFrom(AppTemplateTypeTableName)
+          .select(['_id', 'type_id', 'type_name', 'type_order'])
+          .where('type_id', '=', parsed.typeId)
+          .limit(1)
+          .executeTakeFirstOrThrow();
 
-      return this.parseRow(this.mapRow(saved));
+        return this.parseRow(this.mapRow(saved));
+      }
     });
   }
 
@@ -184,15 +175,17 @@ export class OceanBaseAppTemplateTypeRepository
       return;
     }
 
-    await this.withAtomicTx(tx, async (activeTx) => {
-      const executor = this.db(activeTx);
-      for (const chunk of this.chunkBatch(parsed.types)) {
-        for (const item of chunk) {
-          await executor
-            .updateTable(AppTemplateTypeTableName)
-            .set({ type_order: item.typeOrder })
-            .where('type_id', '=', item.typeId)
-            .executeTakeFirst();
+    await this.runWithTx({
+      tx,
+      fn: async (executor) => {
+        for (const chunk of this.chunkBatch(parsed.types)) {
+          for (const item of chunk) {
+            await executor
+              .updateTable(AppTemplateTypeTableName)
+              .set({ type_order: item.typeOrder })
+              .where('type_id', '=', item.typeId)
+              .executeTakeFirst();
+          }
         }
       }
     });

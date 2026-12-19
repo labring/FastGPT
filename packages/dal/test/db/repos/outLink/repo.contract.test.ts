@@ -191,7 +191,7 @@ describe('OutLinkRepository OceanBase DDL & L0 SQL behavior', () => {
   it('declares OceanBase DDL with partial wecom_bot_id unique + wechat polling indexes and registers dual backends', () => {
     expect(OUT_LINK_OCEANBASE_DDL).toContain('CREATE TABLE IF NOT EXISTS `outlinks`');
     expect(OUT_LINK_OCEANBASE_DDL).toContain('`limit_config` JSON NULL');
-    expect(OUT_LINK_OCEANBASE_DDL).toContain('`wecom_bot_id` VARCHAR(256) NULL');
+    expect(OUT_LINK_OCEANBASE_DDL).toContain('`wecom_bot_id` VARCHAR(512) NOT NULL');
     expect(OUT_LINK_OCEANBASE_DDL).toContain(
       'UNIQUE KEY `fg_outlinks_wecom_bot_id` (`wecom_bot_id`)'
     );
@@ -216,7 +216,7 @@ describe('OutLinkRepository OceanBase DDL & L0 SQL behavior', () => {
     const id = createEntityId();
 
     const { db, queries } = createMockOceanBaseKysely((q) => {
-      if (q.sql.startsWith('insert into') && q.parameters.includes('dup_bot_1')) {
+      if (q.sql.startsWith('insert into') && q.parameters.includes('wecom:dup_bot_1')) {
         throw Object.assign(
           new Error("Duplicate entry 'dup_bot_1' for key 'fg_outlinks_wecom_bot_id'"),
           {
@@ -521,6 +521,17 @@ describe('OutLinkRepository dual-engine live contract (MongoDB + OceanBase/SeekD
           }
         });
 
+        expect(minimalLink.limit).toEqual({
+          QPM: OUT_LINK_DEFAULT_QPM,
+          maxUsagePoints: OUT_LINK_DEFAULT_MAX_USAGE_POINTS
+        });
+        expect(await repo.findByIdInTeam({ id: minimalLink._id, teamId: teamId1 })).toMatchObject({
+          limit: {
+            QPM: OUT_LINK_DEFAULT_QPM,
+            maxUsagePoints: OUT_LINK_DEFAULT_MAX_USAGE_POINTS
+          }
+        });
+
         if (ctx.dialect === 'mongo') {
           const model = getDbRuntime().bindMongoModel<OutLinkMongoDoc, Model<OutLinkMongoDoc>>(
             outLinkMongoCollection
@@ -664,6 +675,7 @@ describe('OutLinkRepository dual-engine live contract (MongoDB + OceanBase/SeekD
           }
         });
         expect(shareWithNullApp.app).toBeUndefined();
+
         if (ctx.dialect === 'mongo') {
           const model = getDbRuntime().bindMongoModel<OutLinkMongoDoc, Model<OutLinkMongoDoc>>(
             outLinkMongoCollection
@@ -694,6 +706,7 @@ describe('OutLinkRepository dual-engine live contract (MongoDB + OceanBase/SeekD
         expect(
           (await repo.findByIdInTeam({ id: minimalLink._id, teamId: teamId1 }))?.app
         ).toBeUndefined();
+
         if (ctx.dialect === 'mongo') {
           const model = getDbRuntime().bindMongoModel<OutLinkMongoDoc, Model<OutLinkMongoDoc>>(
             outLinkMongoCollection
@@ -798,6 +811,10 @@ describe('OutLinkRepository dual-engine live contract (MongoDB + OceanBase/SeekD
         expect(playgroundFull?.tmbId).toBe(tmbId1);
         expect(playgroundFull?.name).toBe('Playground Chat');
         expect(playgroundFull?.usagePoints).toBe(3.5);
+        expect(playgroundFull?.limit).toEqual({
+          QPM: OUT_LINK_DEFAULT_QPM,
+          maxUsagePoints: OUT_LINK_DEFAULT_MAX_USAGE_POINTS
+        });
         expect(playgroundFull?.showRunningStatus).toBe(true);
         expect(playgroundFull?.showWholeResponse).toBe(true);
         expect(
@@ -839,6 +856,38 @@ describe('OutLinkRepository dual-engine live contract (MongoDB + OceanBase/SeekD
         const afterUsage = await repo.findByIdInTeam({ id: shareLink._id, teamId: teamId1 });
         expect(afterUsage?.usagePoints).toBe(12.5);
         expect(afterUsage?.lastTime).toEqual(usedAt);
+
+        // 6.1 重复 shareId 时单行条件更新仅命中 1 行（对齐 Mongo updateOne）
+        const dupA = await repo.create({
+          data: {
+            shareId: 'dup-share-inc',
+            teamId: teamId1,
+            tmbId: tmbId1,
+            appId: appId1,
+            type: PublishChannelEnum.share,
+            name: 'Dup Inc A'
+          }
+        });
+        const dupB = await repo.create({
+          data: {
+            shareId: 'dup-share-inc',
+            teamId: teamId1,
+            tmbId: tmbId1,
+            appId: appId1,
+            type: PublishChannelEnum.share,
+            name: 'Dup Inc B'
+          }
+        });
+        expect(
+          await repo.incrementUsagePointsByShareId({ shareId: 'dup-share-inc', delta: 5 })
+        ).toBe(true);
+        const dupPoints = [
+          (await repo.findByIdInTeam({ id: dupA._id, teamId: teamId1 }))?.usagePoints,
+          (await repo.findByIdInTeam({ id: dupB._id, teamId: teamId1 }))?.usagePoints
+        ].sort((a, b) => (a ?? 0) - (b ?? 0));
+        expect(dupPoints).toEqual([0, 5]);
+        expect(await repo.deleteById({ id: dupA._id, teamId: teamId1 })).toBe(1);
+        expect(await repo.deleteById({ id: dupB._id, teamId: teamId1 })).toBe(1);
 
         // 7. 删除租户隔离：deleteById / deleteByTeamAndApps / deleteByTeam
         expect(await repo.deleteById({ id: shareLink._id, teamId: teamId2 })).toBe(0);
@@ -1048,6 +1097,101 @@ describe('OutLinkRepository dual-engine live contract (MongoDB + OceanBase/SeekD
           }
         });
         expect(reboundAfterNull.shareId).toBe('ws-bot-rebound-2');
+
+        // 两条 wecom_websocket 依次清空 app（缺失/null botId）时第二条必须冲突，避免 NULL != NULL 漏拦截
+        const clearToNullConflict = await repo
+          .updateById({
+            id: botB._id,
+            teamId: teamId2,
+            data: { name: 'Should Not Clear', app: null }
+          })
+          .catch((error: unknown) => error);
+        expect(clearToNullConflict).toBeInstanceOf(DbUniqueConflictError);
+        expect(clearToNullConflict).toMatchObject({
+          table: OutLinkCollectionName,
+          constraint: OUT_LINK_WECOM_BOT_ID_UNIQUE_CONSTRAINT
+        });
+        const stillIntactBotB = await repo.findByIdInTeam({ id: botB._id, teamId: teamId2 });
+        expect(stillIntactBotB?.name).toBe('WeCom WS Bot B');
+        expect(stillIntactBotB?.app).toEqual({ botId: 'aib_unique_002', secret: 'sec_b' });
+
+        // 创建阶段同样拦截重复缺失/null botId；但允许空串 '' 与 null 并存（对齐 Mongo），且两条空串互相冲突
+        const createNullConflict = await repo
+          .create({
+            data: {
+              shareId: 'ws-bot-null-dup',
+              teamId: teamId1,
+              tmbId: tmbId1,
+              appId: appId1,
+              type: PublishChannelEnum.wecomWebsocket,
+              name: 'Null Bot Dup',
+              app: null
+            }
+          })
+          .catch((error: unknown) => error);
+        expect(createNullConflict).toBeInstanceOf(DbUniqueConflictError);
+        expect(createNullConflict).toMatchObject({
+          table: OutLinkCollectionName,
+          constraint: OUT_LINK_WECOM_BOT_ID_UNIQUE_CONSTRAINT
+        });
+
+        await repo.create({
+          data: {
+            shareId: 'ws-bot-empty-str-1',
+            teamId: teamId1,
+            tmbId: tmbId1,
+            appId: appId1,
+            type: PublishChannelEnum.wecomWebsocket,
+            name: 'Empty String Bot 1',
+            app: { botId: '' }
+          }
+        });
+        const emptyStrConflict = await repo
+          .create({
+            data: {
+              shareId: 'ws-bot-empty-str-2',
+              teamId: teamId2,
+              tmbId: tmbId2,
+              appId: appId2,
+              type: PublishChannelEnum.wecomWebsocket,
+              name: 'Empty String Bot 2',
+              app: { botId: '' }
+            }
+          })
+          .catch((error: unknown) => error);
+        expect(emptyStrConflict).toBeInstanceOf(DbUniqueConflictError);
+        expect(emptyStrConflict).toMatchObject({
+          table: OutLinkCollectionName,
+          constraint: OUT_LINK_WECOM_BOT_ID_UNIQUE_CONSTRAINT
+        });
+
+        // 非 wecom_websocket 渠道允许多个 app: null
+        const nonWsNullA = await repo.create({
+          data: {
+            shareId: 'share-null-app-a',
+            teamId: teamId1,
+            tmbId: tmbId1,
+            appId: appId1,
+            type: PublishChannelEnum.share,
+            name: 'Share Null A',
+            app: null
+          }
+        });
+        const nonWsNullB = await repo.create({
+          data: {
+            shareId: 'share-null-app-b',
+            teamId: teamId2,
+            tmbId: tmbId2,
+            appId: appId2,
+            type: PublishChannelEnum.share,
+            name: 'Share Null B',
+            app: null
+          }
+        });
+        expect(nonWsNullA.shareId).toBe('share-null-app-a');
+        expect(nonWsNullB.shareId).toBe('share-null-app-b');
+        await repo.updateById({ id: legacyWecom._id, teamId: teamId2, data: { app: null } });
+        await repo.updateById({ id: nonWsNullA._id, teamId: teamId1, data: { app: null } });
       });
 
       it('normalizes legacy numeric/null rows while preserving runtime absence semantics, and fails fast on authoritative reads', async () => {
@@ -1127,7 +1271,8 @@ describe('OutLinkRepository dual-engine live contract (MongoDB + OceanBase/SeekD
                   }),
                   response_detail: 1,
                   show_node_status: 0,
-                  show_raw_source: 1
+                  show_raw_source: 1,
+                  wecom_bot_id: `other:${legacyId}`
                 }
               }
         );
@@ -1197,7 +1342,8 @@ describe('OutLinkRepository dual-engine live contract (MongoDB + OceanBase/SeekD
                   limit_config: JSON.stringify({
                     QPM: null,
                     maxUsagePoints: null
-                  })
+                  }),
+                  wecom_bot_id: `other:${legacyNullLimitId}`
                 }
               }
         );
@@ -1234,7 +1380,8 @@ describe('OutLinkRepository dual-engine live contract (MongoDB + OceanBase/SeekD
                   limit_config: JSON.stringify({
                     QPM: 0,
                     maxUsagePoints: 0
-                  })
+                  }),
+                  wecom_bot_id: `other:${explicitFalseId}`
                 }
               }
         );
@@ -1298,7 +1445,8 @@ describe('OutLinkRepository dual-engine live contract (MongoDB + OceanBase/SeekD
                   app_id: appId,
                   type: PublishChannelEnum.playground,
                   name: 'Legacy Playground',
-                  show_cite: 0
+                  show_cite: 0,
+                  wecom_bot_id: `other:${playgroundLegacyId}`
                 }
               }
         );
@@ -1335,7 +1483,8 @@ describe('OutLinkRepository dual-engine live contract (MongoDB + OceanBase/SeekD
                   app_id: appId,
                   tmb_id: tmbId,
                   type: 'legacy_custom_channel',
-                  name: 'Unknown Channel'
+                  name: 'Unknown Channel',
+                  wecom_bot_id: `other:${unknownTypeId}`
                 }
               }
         );
@@ -1411,7 +1560,8 @@ describe('OutLinkRepository dual-engine live contract (MongoDB + OceanBase/SeekD
                   app_id: appId,
                   tmb_id: tmbId,
                   type: PublishChannelEnum.share,
-                  name: 'Corrupt Ref'
+                  name: 'Corrupt Ref',
+                  wecom_bot_id: `other:${corruptRefId}`
                 }
               }
         );
@@ -1444,7 +1594,8 @@ describe('OutLinkRepository dual-engine live contract (MongoDB + OceanBase/SeekD
                   tmb_id: otherTmbId,
                   app_id: 'broken-app-id',
                   type: PublishChannelEnum.share,
-                  name: 'Broken Transfer Row'
+                  name: 'Broken Transfer Row',
+                  wecom_bot_id: `other:${corruptTransferId}`
                 }
               }
         );
@@ -1477,7 +1628,8 @@ describe('OutLinkRepository dual-engine live contract (MongoDB + OceanBase/SeekD
                   tmb_id: tmbId,
                   app_id: listAppId,
                   type: PublishChannelEnum.dingtalk,
-                  name: 'Healthy'
+                  name: 'Healthy',
+                  wecom_bot_id: `other:${healthyListId}`
                 }
               }
         );
@@ -1504,7 +1656,8 @@ describe('OutLinkRepository dual-engine live contract (MongoDB + OceanBase/SeekD
                   tmb_id: tmbId,
                   app_id: listAppId,
                   type: PublishChannelEnum.dingtalk,
-                  name: 'Corrupted Empty ShareId'
+                  name: 'Corrupted Empty ShareId',
+                  wecom_bot_id: `other:${corruptListId}`
                 }
               }
         );
@@ -1513,6 +1666,74 @@ describe('OutLinkRepository dual-engine live contract (MongoDB + OceanBase/SeekD
           type: PublishChannelEnum.dingtalk
         });
         expect(listRows.map((row) => row._id)).toEqual([healthyListId]);
+      });
+
+      it('updates only one matching row for duplicate shareId in WeChat cursor and polling error CAS', async () => {
+        const teamId = createEntityId();
+        const tmbId = createEntityId();
+        const appId = createEntityId();
+        const sharedApp = {
+          status: 'online',
+          token: 'wx-dup-tok',
+          baseUrl: 'https://ilink.example.com',
+          loginTime: '2026-12-19T00:00:00.000Z',
+          syncBuf: 'buf-0'
+        };
+        const rowA = await repo.create({
+          data: {
+            shareId: 'wx-dup-share',
+            teamId,
+            tmbId,
+            appId,
+            type: PublishChannelEnum.wechat,
+            name: 'WX Dup A',
+            app: sharedApp
+          }
+        });
+        const rowB = await repo.create({
+          data: {
+            shareId: 'wx-dup-share',
+            teamId,
+            tmbId,
+            appId,
+            type: PublishChannelEnum.wechat,
+            name: 'WX Dup B',
+            app: sharedApp
+          }
+        });
+
+        const binding = {
+          token: 'wx-dup-tok',
+          baseUrl: 'https://ilink.example.com',
+          loginTime: '2026-12-19T00:00:00.000Z'
+        };
+        expect(
+          await repo.advanceWechatSyncBuf({
+            shareId: 'wx-dup-share',
+            binding,
+            expectedSyncBuf: 'buf-0',
+            nextSyncBuf: 'buf-1'
+          })
+        ).toBe(true);
+
+        const afterCursor = [
+          await repo.findByIdInTeam({ id: rowA._id, teamId }),
+          await repo.findByIdInTeam({ id: rowB._id, teamId })
+        ].map((item) => (item?.app as { syncBuf?: string } | undefined)?.syncBuf);
+        expect(afterCursor.sort()).toEqual(['buf-0', 'buf-1']);
+
+        expect(
+          await repo.markWechatPollingError({
+            shareId: 'wx-dup-share',
+            binding,
+            lastError: 'session_expired'
+          })
+        ).toBe(true);
+        const afterErr = [
+          await repo.findByIdInTeam({ id: rowA._id, teamId }),
+          await repo.findByIdInTeam({ id: rowB._id, teamId })
+        ].map((item) => (item?.app as { status?: string } | undefined)?.status);
+        expect(afterErr.sort()).toEqual(['error', 'online']);
       });
 
       it('executes WeChat QR login/binding/logout and polling cursor/error CAS state transitions symmetrically', async () => {
@@ -1680,7 +1901,8 @@ describe('OutLinkRepository dual-engine live contract (MongoDB + OceanBase/SeekD
                   name: 'Empty Token',
                   wechat_status: 'online',
                   wechat_token: '',
-                  app: JSON.stringify({ status: 'online', token: '' })
+                  app: JSON.stringify({ status: 'online', token: '' }),
+                  wecom_bot_id: `other:${createEntityId()}`
                 }
               }
         );
@@ -1711,7 +1933,8 @@ describe('OutLinkRepository dual-engine live contract (MongoDB + OceanBase/SeekD
                   name: 'Array Token',
                   wechat_status: 'online',
                   wechat_token: null,
-                  app: JSON.stringify({ status: 'online', token: ['tok-in-array'] })
+                  app: JSON.stringify({ status: 'online', token: ['tok-in-array'] }),
+                  wecom_bot_id: `other:${createEntityId()}`
                 }
               }
         );
@@ -1742,7 +1965,8 @@ describe('OutLinkRepository dual-engine live contract (MongoDB + OceanBase/SeekD
                   name: 'Missing Optional Fields',
                   wechat_status: 'online',
                   wechat_token: 'tok-minimal',
-                  app: JSON.stringify({ status: 'online', token: 'tok-minimal' })
+                  app: JSON.stringify({ status: 'online', token: 'tok-minimal' }),
+                  wecom_bot_id: `other:${createEntityId()}`
                 }
               }
         );
@@ -1881,7 +2105,8 @@ describe('OutLinkRepository dual-engine live contract (MongoDB + OceanBase/SeekD
                   app_id: appId,
                   type: PublishChannelEnum.wechat,
                   name: 'Legacy Null App Logout',
-                  app: null
+                  app: null,
+                  wecom_bot_id: `other:${nullAppWechatId}`
                 }
               }
         );
@@ -1978,7 +2203,8 @@ describe('OutLinkRepository dual-engine live contract (MongoDB + OceanBase/SeekD
             tmb_id: String(row.tmbId),
             app_id: String(row.appId),
             type: String(row.type),
-            name: String(row.name)
+            name: String(row.name),
+            wecom_bot_id: `other:${String(row._id)}`
           }));
           for (let offset = 0; offset < obRows.length; offset += 250) {
             const chunk = obRows.slice(offset, offset + 250);
