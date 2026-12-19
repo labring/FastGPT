@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { coreOceanBaseDdls } from '@fastgpt/dal/db/repos/registry';
+import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
@@ -59,7 +60,22 @@ import { countChatItemDocs } from '@test/utils/chatItemFixture';
 import { spyOnRunInTransaction } from '@test/utils/dalTransactionSpy';
 import { countDatasetDataDocs, insertDatasetDataDocs } from '@test/utils/datasetDataFixture';
 
-const s3TtlDdls = coreOceanBaseDdls.filter((ddl) => ddl.includes('s3_ttls'));
+const hybridObTables = [
+  's3_ttls',
+  'chats',
+  'chatitems',
+  'chat_item_responses',
+  'chat_checkpoints',
+  'chat_subagent_items'
+] as const;
+const hybridObDdls = hybridObTables.map((table) => {
+  const tableHeader = new RegExp(`CREATE TABLE IF NOT EXISTS \`${table}\`\\s*\\(`);
+  const matched = coreOceanBaseDdls.find((ddl) => tableHeader.test(ddl));
+  if (!matched) {
+    throw new Error(`Missing OceanBase DDL for table: ${table}`);
+  }
+  return matched;
+});
 let sharedObHarness: OceanBaseTestHarness | undefined;
 let sharedObUrl: string | undefined;
 
@@ -118,8 +134,8 @@ describe('PR OB-2 S3-TTL production transaction boundary', () => {
     if (!obUri) return;
     sharedObHarness = await createOceanBaseTestHarness({
       uri: obUri,
-      tables: ['s3_ttls'],
-      ddls: s3TtlDdls
+      tables: [...hybridObTables],
+      ddls: hybridObDdls
     });
     const row = await sharedObHarness.db
       .selectNoFrom((eb) => eb.fn<string>('DATABASE', []).as('db'))
@@ -583,115 +599,147 @@ describe('PR OB-2 S3-TTL production transaction boundary', () => {
       durationSeconds: 1
     };
 
-    await withHybridOceanBaseMongoRuntime(async () => {
-      const textChatId = createEntityId();
-      const textDataId = createEntityId();
+    const runChatRound = async ({
+      chatId,
+      dataId,
+      value
+    }: {
+      chatId: string;
+      dataId: string;
+      value: Parameters<typeof preChatRound>[0]['userContent']['value'];
+    }) => {
+      const start = txCalls.length;
+      const userContent = {
+        dataId,
+        obj: ChatRoleEnum.Human as const,
+        value
+      };
       const prepared = await preChatRound({
         ...baseChatArgs,
-        chatId: textChatId,
-        responseChatItemId: textDataId,
-        userContent: {
-          dataId: textDataId,
-          obj: ChatRoleEnum.Human,
-          value: [{ text: { content: 'hello' } }]
-        }
+        chatId,
+        responseChatItemId: dataId,
+        userContent
       });
       try {
         await finalizeChatRound({
           ...baseChatArgs,
           chatId: prepared.chatId,
-          userContent: {
-            dataId: textDataId,
-            obj: ChatRoleEnum.Human,
-            value: [{ text: { content: 'hello' } }]
-          },
+          userContent,
           aiContent: {
             ...baseChatArgs.aiContent,
-            dataId: textDataId
+            dataId
           }
         });
         await prepared.titleGeneration;
       } finally {
         await prepared.releaseGenerationLease?.();
       }
-      expect(await countChatItemDocs({ chatId: textChatId })).toBe(2);
-      expect(txCalls.every((call) => !call.repos.includes(S3TtlRepoToken))).toBe(true);
+      return txCalls.slice(start);
+    };
 
-      const fileChatId = createEntityId();
-      const fileDataId = createEntityId();
-      await expect(
-        preChatRound({
-          ...baseChatArgs,
-          chatId: fileChatId,
-          responseChatItemId: fileDataId,
-          userContent: {
-            dataId: fileDataId,
-            obj: ChatRoleEnum.Human,
-            value: [
-              {
-                file: {
-                  type: ChatFileTypeEnum.file,
-                  name: 'attachment.txt',
-                  url: '',
-                  key: chatFileKey
-                }
-              }
-            ]
-          }
-        })
-      ).rejects.toThrow(DbConfigurationError);
-      expect(await countChatItemDocs({ chatId: fileChatId })).toBe(0);
-      expect(txCalls.at(-1)?.repos).toContain(S3TtlRepoToken);
-    });
+    const assertChatRoundTxCalls = (
+      calls: typeof txCalls,
+      { expectS3Ttl }: { expectS3Ttl: boolean }
+    ) => {
+      expect(calls).toHaveLength(2);
+      calls.forEach((call) => {
+        expect(call.options).not.toHaveProperty('dialect');
+        expect(call.callbackRan).toBe(true);
+        if (expectS3Ttl) {
+          expect(call.repos).toContain(S3TtlRepoToken);
+        } else {
+          expect(call.repos).not.toContain(S3TtlRepoToken);
+        }
+      });
+    };
 
-    const mongoFileChatId = createEntityId();
-    const mongoFileDataId = createEntityId();
-    const preparedMongo = await preChatRound({
-      ...baseChatArgs,
-      chatId: mongoFileChatId,
-      responseChatItemId: mongoFileDataId,
-      userContent: {
-        dataId: mongoFileDataId,
-        obj: ChatRoleEnum.Human,
-        value: [
-          {
-            file: {
-              type: ChatFileTypeEnum.file,
-              name: 'attachment.txt',
-              url: '',
-              key: chatFileKey
-            }
-          }
-        ]
-      }
-    });
-    try {
-      await finalizeChatRound({
-        ...baseChatArgs,
-        chatId: preparedMongo.chatId,
-        userContent: {
-          dataId: mongoFileDataId,
-          obj: ChatRoleEnum.Human,
+    // 真实 SeekDB 混合模式下：PR OB-16 已将 chat 域 5 表全部接入 OceanBase，
+    // preChatRound/finalizeChatRound 声明的全部仓储（含可选 S3TtlRepoToken）均属纯 OceanBase 事务，
+    // 文本与附件轮次均直接路由 OceanBase 原子提交且 Mongo 零写入。
+    // 默认 CI 无 SeekDB 时不进入占位 127.0.0.1:2881 连接，改由下方纯 Mongo 分支校验事务声明与 TTL 清除。
+    if (sharedObUrl) {
+      const obChatFileKey = `chat/${appId}/ob-attachment.txt`;
+      await withHybridOceanBaseMongoRuntime(async () => {
+        await injectRepo(S3TtlRepoToken).create({
+          minioKey: obChatFileKey,
+          bucketName: S3Buckets.private,
+          expiredTime: new Date(Date.now() + 60_000)
+        });
+
+        const obTextChatId = createEntityId();
+        const obTextTxCalls = await runChatRound({
+          chatId: obTextChatId,
+          dataId: createEntityId(),
+          value: [{ text: { content: 'hello' } }]
+        });
+        assertChatRoundTxCalls(obTextTxCalls, { expectS3Ttl: false });
+        expect(
+          await injectRepo(ChatItemRepoToken).countByChat({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: appId,
+            chatId: obTextChatId
+          })
+        ).toBe(2);
+        expect(await countChatItemDocs({ chatId: obTextChatId })).toBe(0);
+
+        const obFileChatId = createEntityId();
+        const obFileTxCalls = await runChatRound({
+          chatId: obFileChatId,
+          dataId: createEntityId(),
           value: [
             {
               file: {
                 type: ChatFileTypeEnum.file,
-                name: 'attachment.txt',
+                name: 'ob-attachment.txt',
                 url: '',
-                key: chatFileKey
+                key: obChatFileKey
               }
             }
           ]
-        },
-        aiContent: {
-          ...baseChatArgs.aiContent,
-          dataId: mongoFileDataId
-        }
+        });
+        assertChatRoundTxCalls(obFileTxCalls, { expectS3Ttl: true });
+        expect(
+          await injectRepo(ChatItemRepoToken).countByChat({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: appId,
+            chatId: obFileChatId
+          })
+        ).toBe(2);
+        expect(await countChatItemDocs({ chatId: obFileChatId })).toBe(0);
+        await expect(
+          injectRepo(S3TtlRepoToken).findPendingKeys({
+            bucketName: S3Buckets.private,
+            keys: [obChatFileKey]
+          })
+        ).resolves.toEqual([]);
       });
-      await preparedMongo.titleGeneration;
-    } finally {
-      await preparedMongo.releaseGenerationLease?.();
     }
+
+    const mongoTextChatId = createEntityId();
+    const mongoTextTxCalls = await runChatRound({
+      chatId: mongoTextChatId,
+      dataId: createEntityId(),
+      value: [{ text: { content: 'hello' } }]
+    });
+    assertChatRoundTxCalls(mongoTextTxCalls, { expectS3Ttl: false });
+    expect(await countChatItemDocs({ chatId: mongoTextChatId })).toBe(2);
+
+    const mongoFileChatId = createEntityId();
+    const mongoFileTxCalls = await runChatRound({
+      chatId: mongoFileChatId,
+      dataId: createEntityId(),
+      value: [
+        {
+          file: {
+            type: ChatFileTypeEnum.file,
+            name: 'attachment.txt',
+            url: '',
+            key: chatFileKey
+          }
+        }
+      ]
+    });
+    assertChatRoundTxCalls(mongoFileTxCalls, { expectS3Ttl: true });
     expect(await countChatItemDocs({ chatId: mongoFileChatId })).toBe(2);
     await expect(
       injectRepo(S3TtlRepoToken).findPendingKeys({
