@@ -55,6 +55,7 @@ import { MCP_KEY_APP_OCEANBASE_DDL, MCP_KEY_OCEANBASE_DDL } from './mcpKey/ocean
 import { memberGroupMongoCollection } from './memberGroup/mongo/schema';
 import { modelStatusProbeRecordMongoCollection } from './modelStatusProbeRecord/mongo/schema';
 import { moderationRecordMongoCollection } from './moderationRecord/mongo/schema';
+import { MODERATION_RECORD_OCEANBASE_DDL } from './moderationRecord/oceanbase/table';
 import { openApiMongoCollection } from './openApi/mongo/schema';
 import { OPEN_API_KEY_TAG_OCEANBASE_DDL, OPEN_API_OCEANBASE_DDL } from './openApi/oceanbase/table';
 import { openApiTagMongoCollection } from './openApiTag/mongo/schema';
@@ -68,10 +69,13 @@ import { outLinkMongoCollection } from './outLink/mongo/schema';
 import { pluginToolSecretMongoCollection } from './pluginToolSecret/mongo/schema';
 import { resourcePermissionMongoCollection } from './resourcePermission/mongo/schema';
 import { s3DownloadAliasMongoCollection } from './s3DownloadAlias/mongo/schema';
+import { S3_DOWNLOAD_ALIAS_OCEANBASE_DDL } from './s3DownloadAlias/oceanbase/table';
 import { usageTaskMongoCollection } from './usageTask/mongo/schema';
 import { vectorTaskMongoCollection } from './vectorTask/mongo/schema';
 import { s3TtlMongoCollection } from './s3Ttl/mongo/schema';
+import { S3_TTL_OCEANBASE_DDL } from './s3Ttl/oceanbase/table';
 import { s3UploadSessionMongoCollection } from './s3UploadSession/mongo/schema';
+import { S3_UPLOAD_SESSION_OCEANBASE_DDL } from './s3UploadSession/oceanbase/table';
 import { sandboxInstanceMongoCollection } from './sandboxInstance/mongo/schema';
 import { systemInstanceConfigMongoCollection } from './systemInstanceConfig/mongo/schema';
 import { systemMigrationFailedRecordMongoCollection } from './systemMigrationFailedRecord/mongo/schema';
@@ -179,6 +183,10 @@ export const coreMongoCollections: readonly MongoCollectionDefinition<unknown>[]
 /** 开源主仓已迁入 `@fastgpt/dal` 的 OceanBase 原生建表 DDL 列表（供测试环境初始化使用）。 */
 export const coreOceanBaseDdls: readonly string[] = [
   APP_REGISTRATION_OCEANBASE_DDL,
+  S3_DOWNLOAD_ALIAS_OCEANBASE_DDL,
+  S3_UPLOAD_SESSION_OCEANBASE_DDL,
+  S3_TTL_OCEANBASE_DDL,
+  MODERATION_RECORD_OCEANBASE_DDL,
   OPEN_API_TAG_OCEANBASE_DDL,
   OPEN_API_OCEANBASE_DDL,
   OPEN_API_KEY_TAG_OCEANBASE_DDL,

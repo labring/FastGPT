@@ -1,5 +1,7 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
+import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { NextAPI } from '@/service/middleware/entry';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import {
@@ -22,18 +24,22 @@ import {
 import { TeamDatasetCreatePermissionVal } from '@fastgpt/global/support/permission/user/constant';
 import { pushTrack } from '@fastgpt/service/common/middle/tracks/utils';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import type { DialectAwareRepoToken } from '@fastgpt/dal/db/types';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
 
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { S3PrivateBucket } from '@fastgpt/service/common/s3/buckets/private';
-import { getS3AvatarSource } from '@fastgpt/service/common/s3/sources/avatar';
+import { getS3AvatarSource, S3AvatarSource } from '@fastgpt/service/common/s3/sources/avatar';
 import { isAuthorizedTempFileS3Key } from '@fastgpt/service/common/s3/sources/temp/key';
 import { getFileS3Key } from '@fastgpt/service/common/s3/utils';
 import { checkCreateResourceParent } from '@fastgpt/service/common/parentFolder/depth';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
-import { createCollectionAndInsertData } from '@fastgpt/service/core/dataset/collection/controller';
+import {
+  createCollectionAndInsertData,
+  resolveCreateCollectionAndInsertTxRepos
+} from '@fastgpt/service/core/dataset/collection/controller';
 import { buildDatasetModelFields } from '@fastgpt/service/core/dataset/model';
 import { enqueueDatasetTrainingBatch } from '@fastgpt/service/core/dataset/training/runtime';
 import { createResourceDefaultCollaborators } from '@fastgpt/service/support/permission/controller';
@@ -156,6 +162,20 @@ async function handler(req: ApiRequestProps): Promise<CreateDatasetWithFilesResp
     async (lease) => {
       await checkTeamDatasetLimit(teamId);
 
+      const repos: DialectAwareRepoToken[] = [
+        ...new Set<DialectAwareRepoToken>([
+          DatasetRepoToken,
+          ResourcePermissionRepoToken,
+          ...preparedFiles.flatMap((file) =>
+            resolveCreateCollectionAndInsertTxRepos({
+              datasetId,
+              fileId: file.newKey
+            })
+          ),
+          ...(S3AvatarSource.extractManagedKey(avatar) ? [S3TtlRepoToken] : [])
+        ])
+      ];
+
       return runInTransaction(
         async (tx) => {
           // 1. Create dataset
@@ -235,7 +255,7 @@ async function handler(req: ApiRequestProps): Promise<CreateDatasetWithFilesResp
             createdCollections: collections
           };
         },
-        { dialect: 'mongo', timeoutScope: 'commit' }
+        { repos, timeoutScope: 'commit' }
       );
     }
   );

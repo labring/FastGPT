@@ -18,6 +18,12 @@ import {
   UpdateDomainConfigResponseSchema,
   type UpdateDomainConfigResponse
 } from '@fastgpt/global/openapi/admin/system/instanceConfig/api';
+import { DbConfigurationError } from '@fastgpt/dal/db/errors';
+import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
+import { SystemInstanceConfigRepoToken } from '@fastgpt/dal/db/repos/systemInstanceConfig/repo';
+import { closeDbRuntime } from '@fastgpt/dal/db/runtime';
+import { configureDalRuntime } from '@fastgpt/service/common/db/dalRuntime';
+import { spyOnRunInTransaction } from '@test/utils/dalTransactionSpy';
 
 vi.hoisted(() => vi.resetModules());
 vi.unmock('@fastgpt/service/common/mongo/sessionRun');
@@ -210,6 +216,58 @@ describe('instance config update API', () => {
 
     expect(await findOneSystemInstanceConfigDoc({ domain: 'site' })).toBeNull();
     expect(mocks.initSystemConfig).not.toHaveBeenCalled();
+  });
+
+  it('declares both SystemInstanceConfigRepoToken and S3TtlRepoToken and rejects before callback in hybrid runtime even when only site.name changes', async () => {
+    await seedSystemInstanceConfigDocs({
+      domain: 'site',
+      revision: 2,
+      overrides: { name: 'Initial site name' }
+    });
+
+    const txSpy = spyOnRunInTransaction();
+    const obUri = process.env.FASTGPT_TEST_OCEANBASE_URI?.trim();
+    await closeDbRuntime();
+    try {
+      configureDalRuntime(
+        obUri
+          ? {
+              dialect: 'oceanbase',
+              mainWriteUrl: obUri,
+              requireLegacyMongo: true
+            }
+          : {
+              dialect: 'oceanbase',
+              mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt_hybrid_boundary',
+              requireLegacyMongo: true,
+              transactionRunner: async ({ execute }) => execute({ engine: 'oceanbase-hybrid' })
+            }
+      );
+
+      await expect(
+        callUpdate({
+          body: {
+            items: [{ domain: 'site', expectedRevision: 2, overrides: { name: 'Hybrid rename' } }]
+          }
+        })
+      ).rejects.toThrow(DbConfigurationError);
+
+      expect(txSpy.calls).toHaveLength(1);
+      expect(txSpy.calls[0]?.repos).toEqual([SystemInstanceConfigRepoToken, S3TtlRepoToken]);
+      expect(txSpy.calls[0]?.callbackRan).toBe(false);
+      expect(txSpy.calls[0]?.error).toBeInstanceOf(DbConfigurationError);
+      expect(mocks.syncSiteAvatarLifecycle).not.toHaveBeenCalled();
+      expect(mocks.initSystemConfig).not.toHaveBeenCalled();
+    } finally {
+      txSpy.restore();
+      await closeDbRuntime();
+      configureDalRuntime({ dialect: 'mongo' });
+    }
+
+    expect(await findOneSystemInstanceConfigDoc({ domain: 'site' })).toMatchObject({
+      revision: 2,
+      overrides: { name: 'Initial site name' }
+    });
   });
 
   it('awaits initSystemConfig before returning so immediate getInitData reads the refreshed snapshot', async () => {

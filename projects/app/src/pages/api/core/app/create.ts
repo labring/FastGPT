@@ -27,8 +27,9 @@ import {
 } from '@fastgpt/service/common/file/image/controller';
 import { pushTrack } from '@fastgpt/service/common/middle/tracks/utils';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
-import type { DbSession } from '@fastgpt/dal/db/types';
-import { getS3AvatarSource } from '@fastgpt/service/common/s3/sources/avatar';
+import type { DbSession, DialectAwareRepoToken } from '@fastgpt/dal/db/types';
+import { isValidEntityId } from '@fastgpt/global/common/string/entityId';
+import { getS3AvatarSource, S3AvatarSource } from '@fastgpt/service/common/s3/sources/avatar';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
 import {
   beforeUpdateAppFormat,
@@ -37,9 +38,13 @@ import {
 } from '@fastgpt/service/core/app/controller';
 import { extractAppResourcesWithToolModels } from '@fastgpt/service/core/app/resource/service';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { AIModelRepoToken } from '@fastgpt/dal/db/repos/aiModel/repo';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { AppTemplateRepoToken } from '@fastgpt/dal/db/repos/appTemplate/repo';
 import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
+import { ImageRepoToken } from '@fastgpt/dal/db/repos/image/repo';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
+import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { isPluginSystemTemplate } from '@fastgpt/service/core/app/templates/service';
 import {
@@ -335,6 +340,22 @@ export const onCreateApp = async ({
         appCheckType
       });
 
+      const isManagedS3Avatar = Boolean(S3AvatarSource.extractManagedKey(preparedAvatar));
+      const maybeCopyLegacyAvatar = (() => {
+        if (!shouldCopyAvatar || !preparedAvatar || isManagedS3Avatar) return false;
+        const segments = preparedAvatar.split('/');
+        const filename = segments[segments.length - 1];
+        const imageId = filename?.split('.')[0];
+        return Boolean(imageId && isValidEntityId(imageId));
+      })();
+      const repos: DialectAwareRepoToken[] = [
+        AppRepoToken,
+        ResourcePermissionRepoToken,
+        ...(preparedVersion ? [AppVersionRepoToken, AIModelRepoToken] : []),
+        ...(maybeCopyLegacyAvatar ? [ImageRepoToken] : []),
+        ...(isManagedS3Avatar ? [S3TtlRepoToken] : [])
+      ];
+
       return runInTransaction(
         async (tx) => {
           const ancestorIds = isFolder
@@ -421,7 +442,7 @@ export const onCreateApp = async ({
 
           return { app: createdApp, resolvedAvatar: finalAvatar };
         },
-        { dialect: 'mongo', timeoutScope: 'commit' }
+        { repos, timeoutScope: 'commit' }
       );
     }
   );

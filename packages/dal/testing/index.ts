@@ -851,6 +851,54 @@ export const captureAndExplainMongoQuery = async <TDoc>({
 };
 
 /**
+ * 捕获回调函数执行期间经指定 OceanBase Kysely 实例发出的全部编译后 SQL（含绑定参数），
+ * 恢复原执行器后逐条执行 `EXPLAIN` 并返回 `{ sql, plan }[]`。
+ */
+export const explainCapturedOceanBaseQueries = async ({
+  db,
+  run
+}: {
+  db: Kysely<any>;
+  run: () => Promise<unknown>;
+}): Promise<Array<{ sql: string; plan: string }>> => {
+  const executor = db.getExecutor();
+  const originalDescriptor = Object.getOwnPropertyDescriptor(executor, 'executeQuery');
+  const originalExecuteQuery = executor.executeQuery.bind(executor);
+  const captured: CompiledQuery[] = [];
+
+  Object.defineProperty(executor, 'executeQuery', {
+    value: (...args: Parameters<typeof executor.executeQuery>) => {
+      if (args[0] !== undefined) {
+        captured.push(args[0]);
+      }
+      return originalExecuteQuery(...args);
+    },
+    configurable: true,
+    writable: true
+  });
+
+  try {
+    await run();
+  } finally {
+    if (originalDescriptor !== undefined) {
+      Object.defineProperty(executor, 'executeQuery', originalDescriptor);
+    } else {
+      Reflect.deleteProperty(executor, 'executeQuery');
+    }
+  }
+
+  const { CompiledQuery: CompiledQueryClass } = loadKyselySync();
+  const results: Array<{ sql: string; plan: string }> = [];
+  for (const query of captured) {
+    const explainResult = await db.executeQuery<Record<string, unknown>>(
+      CompiledQueryClass.raw(`EXPLAIN ${query.sql}`, [...query.parameters])
+    );
+    results.push({ sql: query.sql, plan: JSON.stringify(explainResult.rows) });
+  }
+  return results;
+};
+
+/**
  * 在真实 Mongo 集合上验证存量旧索引原地升级兼容性：
  * 清空非 `_id_` 索引 → 写入历史存量索引 → 执行 `syncMongoCollectionIndexes` →
  * 校验零错误/零漂移告警、全部存量索引名原样保留、且新增托管索引已就绪。

@@ -4,8 +4,10 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
+import { UsageTaskRepoToken } from '@fastgpt/dal/db/repos/usageTask/repo';
 import { lockDatasetCollectionForChunkWrite } from '@fastgpt/service/core/dataset/training/orchestration';
 import { persistChunkImageReferences } from '@fastgpt/service/core/dataset/data/inlineImages/entity';
+import { getChunkImageReferences } from '@fastgpt/service/core/dataset/data/inlineImages/utils';
 import { insertDatasetDataVector } from '@fastgpt/service/common/vectorDB/controller';
 import {
   registerVectorWrite,
@@ -800,6 +802,7 @@ export class DatasetDataIndexOperation {
       throw new Error('同义词配置已变化，请重试索引更新');
     }
 
+    const hasIndexS3Ttl = getChunkImageReferences([{ indexes: [{ text: trimText }] }]).size > 0;
     await runInTransaction(
       async (tx) => {
         await lockDatasetCollectionForChunkWrite({
@@ -850,7 +853,8 @@ export class DatasetDataIndexOperation {
           VectorTaskRepoToken,
           DatasetDataRepoToken,
           DatasetCollectionRepoToken,
-          S3TtlRepoToken
+          ...(recordUsage ? [UsageTaskRepoToken] : []),
+          ...(hasIndexS3Ttl ? [S3TtlRepoToken] : [])
         ],
         timeoutScope: 'commit'
       }

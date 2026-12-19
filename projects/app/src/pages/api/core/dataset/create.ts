@@ -1,5 +1,7 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
+import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { NextAPI } from '@/service/middleware/entry';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import {
@@ -14,12 +16,13 @@ import {
 import { TeamDatasetCreatePermissionVal } from '@fastgpt/global/support/permission/user/constant';
 import { pushTrack } from '@fastgpt/service/common/middle/tracks/utils';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import type { DialectAwareRepoToken } from '@fastgpt/dal/db/types';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
 import { buildDatasetModelFields } from '@fastgpt/service/core/dataset/model';
 
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 import type { ApiRequestProps } from '@fastgpt/next/type';
-import { getS3AvatarSource } from '@fastgpt/service/common/s3/sources/avatar';
+import { getS3AvatarSource, S3AvatarSource } from '@fastgpt/service/common/s3/sources/avatar';
 import { getFolderAncestorIdsFromParentId } from '@fastgpt/service/common/parentFolder/ancestorIds';
 import { checkCreateResourceParent } from '@fastgpt/service/common/parentFolder/depth';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
@@ -120,6 +123,12 @@ async function handler(req: ApiRequestProps): Promise<CreateDatasetResponse> {
         await checkTeamDatasetLimit(teamId);
       }
 
+      const repos: DialectAwareRepoToken[] = [
+        DatasetRepoToken,
+        ResourcePermissionRepoToken,
+        ...(S3AvatarSource.extractManagedKey(avatar) ? [S3TtlRepoToken] : [])
+      ];
+
       return runInTransaction(
         async (tx) => {
           const ancestorIds = isFolder
@@ -174,7 +183,7 @@ async function handler(req: ApiRequestProps): Promise<CreateDatasetResponse> {
 
           return dataset._id;
         },
-        { dialect: 'mongo', timeoutScope: 'commit' }
+        { repos, timeoutScope: 'commit' }
       );
     }
   );

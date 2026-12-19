@@ -23,7 +23,6 @@ import { getLogger, LogCategories } from '../../../common/logger';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { DbConfigurationError, isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import type { DbSession, DialectAwareRepoToken } from '@fastgpt/dal/db/types';
-import { hasLegacyMongoSource } from '../../../common/db/dialect';
 import { scheduleBatchVectorDeletion } from '../vectorTask/service';
 import { checkDatasetIndexLimit } from '../../../support/permission/teamLimit';
 import { createTrainingUsages } from '../../../support/wallet/usage/controller';
@@ -31,16 +30,19 @@ import { getTeamModelHandle } from '../../ai/model/catalog/service';
 import type { ModelHandle } from '../../ai/model/catalog/handle';
 import { getDatasetModelReference } from '../model';
 import { rawText2Chunks, type DatasetImportTable } from '../read';
+import { hasLegacyMongoSource } from '../../../common/db/dialect';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { DatasetCollectionTagRepoToken } from '@fastgpt/dal/db/repos/datasetCollectionTag/repo';
 import { DatasetCollectionTagV2RepoToken } from '@fastgpt/dal/db/repos/datasetCollectionTagV2/repo';
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
+import { ImageRepoToken } from '@fastgpt/dal/db/repos/image/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { UsageRepoToken } from '@fastgpt/dal/db/repos/usage/repo';
 import { UsageItemRepoToken } from '@fastgpt/dal/db/repos/usageItem/repo';
+import { VectorTaskRepoToken } from '@fastgpt/dal/db/repos/vectorTask/repo';
 import { DatasetParseChunkRepoToken } from '@fastgpt/dal/db/repos/datasetParseChunk/repo';
 import type {
   DatasetCollectionBasicMetaDTO,
@@ -68,7 +70,11 @@ import type {
 import { getS3DatasetSource } from '../../../common/s3/sources/dataset';
 import { isAuthorizedDatasetFileS3Key } from '../../../common/s3/sources/dataset/key';
 import { isS3ObjectKey, removeS3TTL, scheduleS3Deletion } from '../../../common/s3/utils';
-import { getChunkImageCleanupPrefixes, parseChunkImageKey } from '../data/inlineImages/utils';
+import {
+  getChunkImageCleanupPrefixes,
+  getChunkImageReferences,
+  parseChunkImageKey
+} from '../data/inlineImages/utils';
 import {
   createCollectionPermissionsBatch,
   deleteCollectionPermissions,
@@ -78,8 +84,11 @@ import {
 import {
   appendDatasetIndexTraining,
   appendDatasetQaTraining,
-  ensureDatasetCollectionTraining
+  ensureDatasetCollectionTraining,
+  resolveAppendDatasetIndexTrainingTxRepos
 } from '../training/orchestration';
+import { serviceEnv } from '../../../env';
+import { getDatasetSynonymTransformContext } from '../synonym/service';
 import { getDeletableParseRawTextS3Key } from '../training/mongo/progress';
 import { enqueueDatasetTrainingBatch } from '../training/runtime';
 import { getDatasetImageIndexCapability } from '../utils';
@@ -99,6 +108,63 @@ export const API_FILE_FILE_BATCH_SIZE = 200;
  * 须明显小于调用方的 HTTP 超时，否则客户端先断连、服务端事务仍会提交。
  */
 export const API_FILE_FILE_COMMIT_TIMEOUT_MS = 5 * 60 * 1000;
+
+const resolveCreateCollectionsTxRepos = (
+  collections: ReadonlyArray<Pick<CreateOneCollectionParams, 'datasetId' | 'fileId' | 'tags'>>
+): DialectAwareRepoToken[] => {
+  const hasTags = collections.some((item) => Boolean(item.tags?.length));
+  const hasLegacyStringTags =
+    hasLegacyMongoSource() &&
+    collections.some((item) => item.tags?.some((tag) => typeof tag === 'string'));
+  const hasAuthorizedS3File = collections.some(
+    ({ fileId, datasetId }) =>
+      Boolean(fileId) &&
+      isS3ObjectKey(fileId, 'dataset') &&
+      isAuthorizedDatasetFileS3Key({ key: fileId, datasetId })
+  );
+
+  return [
+    DatasetCollectionRepoToken,
+    DatasetRepoToken,
+    ResourcePermissionRepoToken,
+    ...(hasTags ? [DatasetCollectionTagV2RepoToken] : []),
+    ...(hasLegacyStringTags ? [DatasetCollectionTagRepoToken] : []),
+    ...(hasAuthorizedS3File ? [S3TtlRepoToken] : [])
+  ];
+};
+
+const dedupeTxRepos = (repos: readonly DialectAwareRepoToken[]): DialectAwareRepoToken[] => [
+  ...new Set(repos)
+];
+
+/** 供同事务建库 + 写集合入口预声明 collection/training/S3-TTL 仓储依赖。 */
+export const resolveCreateCollectionAndInsertTxRepos = ({
+  datasetId,
+  fileId,
+  tags,
+  hasDataS3Ttl = false,
+  trainingMode
+}: {
+  datasetId: string;
+  fileId?: string;
+  tags?: CreateOneCollectionParams['tags'];
+  hasDataS3Ttl?: boolean;
+  trainingMode?: TrainingModeEnum;
+}): DialectAwareRepoToken[] => {
+  const trainingRepos: DialectAwareRepoToken[] = trainingMode
+    ? trainingMode === TrainingModeEnum.qa
+      ? [UsageRepoToken, UsageItemRepoToken, DatasetQaTrainingRepoToken]
+      : resolveAppendDatasetIndexTrainingTxRepos({
+          hasWork: true,
+          hasS3Ttl: false
+        })
+    : [UsageRepoToken, UsageItemRepoToken];
+  return dedupeTxRepos([
+    ...resolveCreateCollectionsTxRepos([{ datasetId, fileId, tags }]),
+    ...trainingRepos,
+    ...(hasDataS3Ttl ? [S3TtlRepoToken] : [])
+  ]);
+};
 
 export type BulkInsertCollectionDoc = {
   /** 调用方预生成的实体 ID，以便同轮后续节点直接引用。 */
@@ -147,17 +213,18 @@ export const bulkInsertFolderCollections = async ({
     const batch = docs.slice(i, i + API_FILE_FOLDER_BATCH_SIZE);
 
     try {
+      const batchCollections = batch.map((doc) => ({
+        ...doc,
+        _id: doc._id,
+        teamId,
+        tmbId,
+        datasetId,
+        parentId: doc.parentId ?? null,
+        apiFileParentId: doc.apiFileParentId ?? undefined
+      }));
       const insertBatch = async (writeTx: DbSession) => {
         await createCollections({
-          collections: batch.map((doc) => ({
-            ...doc,
-            _id: doc._id,
-            teamId,
-            tmbId,
-            datasetId,
-            parentId: doc.parentId ?? null,
-            apiFileParentId: doc.apiFileParentId ?? undefined
-          })),
+          collections: batchCollections,
           tx: writeTx
         });
       };
@@ -165,7 +232,10 @@ export const bulkInsertFolderCollections = async ({
       if (externalTx) {
         await insertBatch(externalTx);
       } else {
-        await runInTransaction(insertBatch, { dialect: 'mongo', timeoutScope: 'commit' });
+        await runInTransaction(insertBatch, {
+          repos: resolveCreateCollectionsTxRepos(batchCollections),
+          timeoutScope: 'commit'
+        });
       }
       successApiFileIds.push(...batch.map((doc) => doc.apiFileId));
     } catch (error) {
@@ -694,10 +764,6 @@ export const createCollectionAndInsertData = async ({
     });
 
     const requestedTags = cloneCollectionTagLabels(formatCreateCollectionParams.tags);
-    const txRepos = resolveCollectionCreateTxRepos({
-      baseRepos: COLLECTION_ASYNC_STAGING_BASE_TX_REPOS,
-      tagLists: [requestedTags]
-    });
 
     let collectionId = '';
     try {
@@ -731,7 +797,15 @@ export const createCollectionAndInsertData = async ({
           );
           return createdId;
         },
-        { repos: txRepos, timeoutScope: 'commit' }
+        {
+          repos: resolveCreateCollectionAndInsertTxRepos({
+            datasetId,
+            fileId: formatCreateCollectionParams.fileId,
+            tags: requestedTags,
+            hasDataS3Ttl: true
+          }),
+          timeoutScope: 'commit'
+        }
       );
     } catch (error) {
       if (!isDbTransactionOutcomeUnknownError(error)) {
@@ -785,6 +859,15 @@ export const createCollectionAndInsertData = async ({
   });
 
   const requestedTags = cloneCollectionTagLabels(formatCreateCollectionParams.tags);
+  // 自启事务与外传 tx 路径均在进入事务前预读同义词版本，避免在事务回调内读取同义词仓储。
+  const preloadedSynonymVersion =
+    !needsParse &&
+    trainingMode !== TrainingModeEnum.qa &&
+    formattedData.length > 0 &&
+    serviceEnv.DATASET_SYNONYM_ENABLED
+      ? (await getDatasetSynonymTransformContext({ teamId, datasetId: String(dataset._id) }))
+          ?.version
+      : undefined;
   const create = async (activeTx: DbSession) => {
     const collection = await createOneCollection({
       ...formatCreateCollectionParams,
@@ -828,7 +911,10 @@ export const createCollectionAndInsertData = async ({
           indexStatus,
           agentModel: agentModelData,
           vlmModel: vlmModelData,
-          supportImageEmbedding: isImageEmbeddingModel(embeddingModelData)
+          supportImageEmbedding: isImageEmbeddingModel(embeddingModelData),
+          ...(preloadedSynonymVersion !== undefined
+            ? { synonymVersion: preloadedSynonymVersion }
+            : {})
         },
         activeTx
       );
@@ -843,11 +929,22 @@ export const createCollectionAndInsertData = async ({
   // 外层事务还能写 ACL 或其他集合，只能由拥有事务的调用方投递。
   if (tx) return create(tx);
 
-  const txRepos = resolveCollectionCreateTxRepos({
-    baseRepos: COLLECTION_CREATE_WITH_DATA_BASE_TX_REPOS,
-    tagLists: [requestedTags]
+  const hasDataS3Ttl =
+    !needsParse &&
+    (getChunkImageReferences(formattedData).size > 0 ||
+      formattedData.some(
+        (item) => Boolean(item.imageId) && isS3ObjectKey(item.imageId, 'dataset')
+      ));
+  const result = await runInTransaction(create, {
+    repos: resolveCreateCollectionAndInsertTxRepos({
+      datasetId: String(dataset._id),
+      fileId: formatCreateCollectionParams.fileId,
+      tags: requestedTags,
+      hasDataS3Ttl,
+      ...(needsParse ? {} : { trainingMode })
+    }),
+    timeoutScope: 'commit'
   });
-  const result = await runInTransaction(create, { repos: txRepos, timeoutScope: 'commit' });
   if (needsParse || result.results.insertLen > 0) {
     await enqueueDatasetTrainingBatch({ teamId, collectionIds: [result.collectionId] });
   }
@@ -906,21 +1003,14 @@ export const resolveCollectionCreateTxRepos = ({
 const COLLECTION_CREATE_BASE_TX_REPOS = [
   DatasetCollectionRepoToken,
   DatasetRepoToken,
-  ResourcePermissionRepoToken,
-  S3TtlRepoToken
+  ResourcePermissionRepoToken
 ] as const;
 
-/** 异步入队/批量创建 API 文件集合事务的基础仓储依赖（不含动态标签仓储）。 */
+/** 异步入队/批量创建 API 文件集合事务的基础仓储依赖（不含动态标签与 S3-TTL 仓储）。 */
 export const COLLECTION_ASYNC_STAGING_BASE_TX_REPOS = [
   ...COLLECTION_CREATE_BASE_TX_REPOS,
   UsageRepoToken,
   UsageItemRepoToken
-] as const;
-
-const COLLECTION_CREATE_WITH_DATA_BASE_TX_REPOS = [
-  ...COLLECTION_ASYNC_STAGING_BASE_TX_REPOS,
-  DatasetDataRepoToken,
-  DatasetQaTrainingRepoToken
 ] as const;
 
 /**
@@ -951,10 +1041,6 @@ export async function createCollections({
     ...item,
     tags: cloneCollectionTagLabels(item.tags)
   }));
-  const txRepos = resolveCollectionCreateTxRepos({
-    baseRepos: COLLECTION_CREATE_BASE_TX_REPOS,
-    tagLists: snapshottedCollections.map((item) => item.tags)
-  });
 
   const fn = async (activeTx: DbSession) => {
     const collectionRepo = injectRepo(DatasetCollectionRepoToken);
@@ -1131,7 +1217,12 @@ export async function createCollections({
     return created;
   };
 
-  return tx ? fn(tx) : runInTransaction(fn, { repos: txRepos, timeoutScope: 'commit' });
+  return tx
+    ? fn(tx)
+    : runInTransaction(fn, {
+        repos: resolveCreateCollectionsTxRepos(snapshottedCollections),
+        timeoutScope: 'commit'
+      });
 }
 
 /** 单条创建复用批量持久化，返回原有集合文档；外部传入的 _id 不得用于普通创建。 */
@@ -1256,11 +1347,20 @@ export const createApiFileCollectionsBatch = async ({
   };
   if (tx) return create(tx);
 
-  const txRepos = resolveCollectionCreateTxRepos({
-    baseRepos: COLLECTION_ASYNC_STAGING_BASE_TX_REPOS,
-    tagLists: [requestedTags]
+  const result = await runInTransaction(create, {
+    repos: dedupeTxRepos([
+      ...resolveCreateCollectionsTxRepos(
+        files.map(() => ({
+          datasetId: String(dataset._id),
+          fileId: formatCreateCollectionParams.fileId,
+          tags: requestedTags
+        }))
+      ),
+      UsageRepoToken,
+      UsageItemRepoToken
+    ]),
+    timeoutScope: 'commit'
   });
-  const result = await runInTransaction(create, { repos: txRepos, timeoutScope: 'commit' });
   await enqueueDatasetTrainingBatch({
     teamId,
     collectionIds: result.collectionIds
@@ -1471,7 +1571,20 @@ export async function cleanupDeletedCollections({ teamId, datasetId }: DatasetDe
         await repo.deleteByIds({ teamId, collectionIds, markedOnly: true, tx });
         return false;
       },
-      { dialect: 'mongo', timeoutScope: 'commit' }
+      {
+        repos: [
+          DatasetCollectionRepoToken,
+          DatasetDataRepoToken,
+          VectorTaskRepoToken,
+          DatasetQaTrainingRepoToken,
+          DatasetParseChunkRepoToken,
+          ImageRepoToken,
+          DatasetRepoToken,
+          ResourcePermissionRepoToken,
+          S3TtlRepoToken
+        ],
+        timeoutScope: 'commit'
+      }
     );
     if (done) return;
   }

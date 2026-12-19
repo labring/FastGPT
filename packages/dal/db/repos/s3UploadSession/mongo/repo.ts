@@ -193,24 +193,33 @@ export class MongoS3UploadSessionRepository
       leaseMs
     });
 
+    // 与读路径统一使用服务端 $$NOW 校验 expiresAt，防止 TTL 后台尚未清理的已过期会话通过完成权占用复活。
+    const activeExpiresExpr = {
+      $and: [{ $eq: [{ $type: '$expiresAt' }, 'date'] }, { $gt: ['$expiresAt', '$$NOW'] }]
+    };
     const filter =
       parsed.leaseMs !== undefined
         ? {
             tokenHash: parsed.tokenHash,
             $expr: {
-              $or: [
-                { $eq: ['$multipart.status', 'active'] },
+              $and: [
+                activeExpiresExpr,
                 {
-                  $and: [
-                    { $eq: ['$multipart.status', 'completing'] },
+                  $or: [
+                    { $eq: ['$multipart.status', 'active'] },
                     {
-                      $or: [
-                        // 历史缺失、null 或非 Date 的异常 completingAt 在传入 leaseMs 时允许自愈回收。
-                        { $ne: [{ $type: '$multipart.completingAt' }, 'date'] },
+                      $and: [
+                        { $eq: ['$multipart.status', 'completing'] },
                         {
-                          $lte: [
-                            '$multipart.completingAt',
-                            { $subtract: ['$$NOW', parsed.leaseMs] }
+                          $or: [
+                            // 历史缺失、null 或非 Date 的异常 completingAt 在传入 leaseMs 时允许自愈回收。
+                            { $ne: [{ $type: '$multipart.completingAt' }, 'date'] },
+                            {
+                              $lte: [
+                                '$multipart.completingAt',
+                                { $subtract: ['$$NOW', parsed.leaseMs] }
+                              ]
+                            }
                           ]
                         }
                       ]
@@ -220,7 +229,11 @@ export class MongoS3UploadSessionRepository
               ]
             }
           }
-        : { tokenHash: parsed.tokenHash, 'multipart.status': 'active' };
+        : {
+            tokenHash: parsed.tokenHash,
+            'multipart.status': 'active',
+            $expr: activeExpiresExpr
+          };
 
     // 使用聚合更新管道写入数据库服务端 $$NOW 与 $literal fencing token，
     // 消除多实例宿主机时钟偏差并防止以 `$` 开头的 token 被解析为字段路径。

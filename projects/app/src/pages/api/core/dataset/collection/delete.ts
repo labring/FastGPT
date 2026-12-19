@@ -1,5 +1,7 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { findCollectionAndChild } from '@fastgpt/service/core/dataset/collection/utils';
 import { delCollection } from '@fastgpt/service/core/dataset/collection/controller';
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
@@ -226,7 +228,10 @@ async function handler(req: ApiRequestProps) {
         }
       }
     },
-    { dialect: 'mongo', timeoutScope: 'commit' }
+    {
+      repos: [DatasetCollectionRepoToken, DatasetRepoToken, S3TtlRepoToken],
+      timeoutScope: 'commit'
+    }
   );
 
   // 仅记录实际删除的显式选中项；隐式删除的后代不展开，避免大型目录生成过大的日志。
