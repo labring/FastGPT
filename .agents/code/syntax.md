@@ -255,12 +255,12 @@ export const UpdateConfigSchema = z.object({
 
 ### Zod 枚举变更与历史兼容
 
-- **禁止裸写 `z.enum()` 和已废弃的 `z.nativeEnum()`，统一使用 `@fastgpt/global/common/zod/enum` 的语义化原语**（由 ESLint 规则 `fastgpt/no-raw-zod-enum` 门禁校验）：
+- **按边界语义选用 `@fastgpt/global/common/zod/enum` 的 5 个原语**（裸写法与 `strictEnum` 内联 `reason` 已由 ESLint 拦截）：
   - **`fallbackEnum(Enum, fallback?)`**：读路径 / 持久化 / 响应 / 配置的必有值字符串枚举首选。不传 `fallback` 时默认在 Schema 输出层扩展 `'unknown'` 并 `.catch('unknown')`；仅在无副作用的安全默认值（如 `'auto'`、`'offline'`、`'desc'`）才显式传 `fallback`。禁止用 `.default()` 替代 `.catch()`（`.default()` 仅处理 `undefined`，无法兜底历史非法值）。
   - **`fallbackNumericEnum(NumEnum, fallback)`**：确需必有数值的数字枚举使用，显式传入安全数字枚举成员；严禁将数字枚举回退为字符串 `'unknown'`。
   - **`optionalFallbackEnum(Enum)`**：可选/可降级字段（含字符串枚举、数字枚举、查询筛选参数、前端本地缓存），缺失值与无法识别的旧值统一回退为 `undefined`，避免缺失值被虚构为 `'unknown'`；若必有值原语需要可选语义，应在外层再调 `.optional()`（`fallbackEnum(E).optional()`）。
   - **`requiredFallbackEnum(Enum, fallback?)`**：必填但需兼容未知旧字符串的字段，缺失/`null`/空串/非字符串仍校验失败（保留 OpenAPI `required: true` 与合法 `enum` 列表），仅对非空未知字符串降级。
-  - **`strictEnum(Enum, { reason })`**：仅用于不可静默降级的架构或安全边界——写路径变更/权限/计费入参（配合 `parseApiInput` 返回 400）、`z.discriminatedUnion` 判别键、底层协议强校验、启动期 ENV 强校验，必须填写非空 `reason`。
+  - **`strictEnum(Enum, { reason })`**：仅用于不可静默降级的架构或安全边界——写路径变更/权限/计费入参（配合 `parseApiInput` 返回 400）、`z.discriminatedUnion` 判别键、底层协议强校验、启动期 ENV 强校验。
 - **保持高频核心 TS `enum` 纯净，在读边界派生兜底并在业务入口收窄**：不要为兼容旧值直接向高频核心 TS `enum`（如工作流节点/应用类型等）塞入 `'unknown'` 成员污染内部引擎与字典映射表；通过 `fallbackEnum` 在读边界产出 `E | 'unknown'` 或 `E | undefined`，由 TypeScript 强制业务消费入口先显式处理未知分支，收窄为纯净 `E` 后再传入核心逻辑。
 - **单一可信源、读写分离与业务显式处理**：跨文件复用的业务枚举应在所属域集中定义共享 Read Schema（兜底）与按需 Write Schema（`strictEnum`），不因兼容历史读取放宽写路径约束。业务侧严禁将未知值映射为“确认”“管理员”“放行”等有效业务动作：展示/列表保留同条记录其余可读内容并禁用依赖类型的操作；统计/图表/导出归入未知分组或统一口径过滤；权限/计费/执行引擎一律 fail-closed。
 - **特殊结构兜底位置与回归验证**：`.catch()` 放在最小字段或子结构上，避免单点脏值炸穿整条记录或整页列表；`z.discriminatedUnion` 判别键保持 `strictEnum`，历史不兼容分支在 union 整体或外层数组容错过滤；`z.record(keyEnum, value)` 不直接对键枚举加 `.catch()`（防多未知键覆盖），改用 `z.partialRecord` 并在外层清洗。回归验证须同时覆盖合法值原语义、旧/未知值降级及业务兜底分支。

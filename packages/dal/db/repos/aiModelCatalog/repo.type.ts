@@ -67,7 +67,9 @@ export const PendingModelIssueScanSchema = z.object({
     .array(
       z.object({
         modelId: EntityIdStringSchema,
-        modelScope: z.union([z.literal('system'), z.literal('team')]),
+        modelScope: strictEnum(['system', 'team'], {
+          reason: '投递前验证模型归属作用域，仅允许 system 或 team'
+        }),
         revision: IssueScanRevisionSchema,
         initialStatus: strictEnum(teamModelImpactStatuses, { reason: '投递前验证扫描起始状态' }),
         nextStatus: strictEnum([...modelIssueStatuses, 'active'], { reason: '投递前验证扫描终态' })

@@ -250,14 +250,25 @@ z.string().nullish().meta({ description: '...' })
 
 ### 枚举字段
 
+按读写边界从 `@fastgpt/global/common/zod/enum` 选用原语（详见 [Zod 枚举变更与历史兼容](../../code/syntax.md#zod-枚举变更与历史兼容)）：
+
 ```typescript
+import { fallbackEnum, strictEnum } from '@fastgpt/global/common/zod/enum';
 import { DatasetTypeEnum } from '../../../core/dataset/constants';
 
-// TypeScript enum — 使用 z.enum
-z.enum(DatasetTypeEnum).meta({
+// 读/响应契约：未知旧值降级为 'unknown'，不炸穿列表与详情
+export const DatasetTypeReadSchema = fallbackEnum(DatasetTypeEnum).meta({
   example: DatasetTypeEnum.dataset,
   description: '知识库类型'
-})
+});
+
+// 写/筛选入参契约：显式强校验并说明原因，非法值由 parseApiInput 返回 400
+export const DatasetTypeWriteSchema = strictEnum(DatasetTypeEnum, {
+  reason: '创建知识库写路径入参强校验，拒绝未知类型落库'
+}).meta({
+  example: DatasetTypeEnum.dataset,
+  description: '知识库类型'
+});
 ```
 
 ### 嵌套对象
