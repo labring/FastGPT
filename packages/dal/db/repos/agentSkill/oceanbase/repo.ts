@@ -16,10 +16,9 @@ import { getAppListSortSpec } from '@fastgpt/global/core/app/constants';
 import {
   compareOceanBaseUtf8,
   DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
-  escapeOceanBaseLikePattern,
   OceanBaseRepositoryBase,
   parseOceanBaseJsonColumn,
-  sqlCaseInsensitiveLikeWithEscape
+  sqlCaseInsensitiveContains
 } from '../../../oceanbase/base';
 import { omitUndefinedFields, PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
@@ -1598,11 +1597,8 @@ export class OceanBaseAgentSkillRepository
       }
     }
 
-    // 保留原始检索词（不在 JS 侧做 toLowerCase() 避免 U+0130 展开成 i\u0307），由 sqlCaseInsensitiveLikeWithEscape 在库侧以 utf8mb4_0900_as_ci 对称匹配。
-    const searchLikePattern =
-      searchKey !== undefined && searchKey.length > 0
-        ? `%${escapeOceanBaseLikePattern(searchKey)}%`
-        : undefined;
+    // 保留原始检索词（不在 JS 侧做 toLowerCase() 避免 U+0130 展开成 i\u0307），由 sqlCaseInsensitiveContains 以 utf8mb4_bin + REGEXP_LIKE(..., 'c') 兼容 OceanBase 4.3.3+ 并与 MongoDB /i 对齐。
+    const hasSearchKey = searchKey !== undefined && searchKey.length > 0;
 
     const buildFilteredQuery = (overrides?: {
       ids?: readonly string[];
@@ -1690,11 +1686,11 @@ export class OceanBaseAgentSkillRepository
         }
       }
 
-      if (searchLikePattern !== undefined) {
+      if (hasSearchKey) {
         query = query.where((eb) =>
           eb.or([
-            sqlCaseInsensitiveLikeWithEscape('name', searchLikePattern),
-            sqlCaseInsensitiveLikeWithEscape('description', searchLikePattern)
+            sqlCaseInsensitiveContains('name', searchKey),
+            sqlCaseInsensitiveContains('description', searchKey)
           ])
         );
       }
