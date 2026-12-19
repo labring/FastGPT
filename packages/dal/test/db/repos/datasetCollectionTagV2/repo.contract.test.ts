@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { CompiledQuery, sql } from 'kysely';
+import { sql } from 'kysely';
 import { Schema, Types, type Model } from 'mongoose';
 import { ZodError } from 'zod';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -27,7 +27,6 @@ import {
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
-import type { DbSession } from '@fastgpt/dal/db/types';
 import { DatasetCollectionTagV2RepoToken } from '@fastgpt/dal/db/repos/datasetCollectionTagV2/repo';
 import {
   DatasetCollectionTagV2ReadSchema,
@@ -46,6 +45,7 @@ import {
   DatasetCollectionTagV2TableName,
   type DatasetCollectionTagV2Database
 } from '../../../../db/repos/datasetCollectionTagV2/oceanbase/table';
+import { createOceanBaseExplainCapture } from '../oceanbaseExplainTestHelpers';
 
 const sha256 = (value: string): string => createHash('sha256').update(value, 'utf8').digest('hex');
 
@@ -1525,73 +1525,10 @@ describe.each(
       await sql.raw(`ANALYZE TABLE \`${DatasetCollectionTagV2TableName}\``).execute(executor);
       await sql.raw(`ANALYZE TABLE \`${DatasetCollectionTagV2OptionTableName}\``).execute(executor);
 
-      const explainQueries = async (
-        captured: readonly CompiledQuery[]
-      ): Promise<Array<{ sql: string; plan: string }>> => {
-        const results: Array<{ sql: string; plan: string }> = [];
-        for (const query of captured) {
-          if (/^\s*insert\b/i.test(query.sql)) {
-            continue;
-          }
-          const explainRes = await executor.executeQuery<Record<string, unknown>>(
-            CompiledQuery.raw(`EXPLAIN ${query.sql}`, [...query.parameters])
-          );
-          const plan = explainRes.rows.map((row) => String(row['Query Plan'] ?? '')).join('\n');
-          results.push({ sql: query.sql, plan });
-        }
-        return results;
-      };
-
-      const captureNonTx = async (run: () => Promise<unknown>): Promise<CompiledQuery[]> => {
-        const executeSpy = vi.spyOn(executor.getExecutor(), 'executeQuery');
-        const captured: CompiledQuery[] = [];
-        try {
-          await run();
-          for (const call of executeSpy.mock.calls) {
-            if (call[0] !== undefined) {
-              captured.push(call[0]);
-            }
-          }
-        } finally {
-          executeSpy.mockRestore();
-        }
-        return captured;
-      };
-
-      class RollbackCaptureSentinel extends Error {}
-      const captureRolledBackTx = async (
-        run: (tx: DbSession) => Promise<unknown>
-      ): Promise<CompiledQuery[]> => {
-        const captured: CompiledQuery[] = [];
-        try {
-          await runInTransaction(
-            async (tx) => {
-              const txDb = getOceanBaseExecutor<DatasetCollectionTagV2Database>({
-                datasource: 'main',
-                tx
-              });
-              const executeSpy = vi.spyOn(txDb.getExecutor(), 'executeQuery');
-              try {
-                await run(tx);
-                for (const call of executeSpy.mock.calls) {
-                  if (call[0] !== undefined) {
-                    captured.push(call[0]);
-                  }
-                }
-              } finally {
-                executeSpy.mockRestore();
-              }
-              throw new RollbackCaptureSentinel('rollback explain capture');
-            },
-            { repos: [DatasetCollectionTagV2RepoToken] }
-          );
-        } catch (error) {
-          if (!(error instanceof RollbackCaptureSentinel)) {
-            throw error;
-          }
-        }
-        return captured;
-      };
+      const { captureNonTx, captureRolledBackTx, explainQueries } = createOceanBaseExplainCapture({
+        executor,
+        repoToken: DatasetCollectionTagV2RepoToken
+      });
 
       const leftJoinReads: Array<{ name: string; run: () => Promise<unknown> }> = [
         { name: 'listByDataset', run: () => repo.listByDataset({ teamId, datasetId }) },

@@ -1,4 +1,4 @@
-import { CompiledQuery, sql } from 'kysely';
+import { sql } from 'kysely';
 import { Types } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
@@ -10,7 +10,6 @@ import {
   getOceanBaseExecutor
 } from '@fastgpt/dal/db/oceanbase/base';
 import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
-import type { DbSession } from '@fastgpt/dal/db/types';
 import {
   createContractBackends,
   createMockOceanBaseKysely,
@@ -34,6 +33,7 @@ import {
   DatasetSynonymMappingTableName,
   type DatasetSynonymMappingDatabase
 } from '../../../../db/repos/datasetSynonymMapping/oceanbase/table';
+import { createOceanBaseExplainCapture } from '../oceanbaseExplainTestHelpers';
 
 const READ_PROJECTION_KEYS = [
   '_id',
@@ -899,222 +899,161 @@ describe.each(contractBackends)(
       ).rejects.toThrow(DbConfigurationError);
     });
 
-    it('verifies SeekDB EXPLAIN plans for all dataset_synonym_mappings queries after ANALYZE TABLE', async () => {
-      if (ctx.dialect !== 'oceanbase') {
-        return;
-      }
+    it.runIf(backend.dialect === 'oceanbase')(
+      'verifies SeekDB EXPLAIN plans for all dataset_synonym_mappings queries after ANALYZE TABLE',
+      async () => {
+        const repo = injectRepo(DatasetSynonymMappingRepoToken);
+        const teamId = createEntityId();
+        const datasetId = createEntityId();
+        const synonymFileId = createEntityId();
+        await repo.createMany({
+          items: [
+            makeMappingItem({
+              teamId,
+              datasetId,
+              synonymFileId,
+              fileVersion: 1,
+              index: 1,
+              standardizedTerm: 'OldTerm'
+            }),
+            makeMappingItem({
+              teamId,
+              datasetId,
+              synonymFileId,
+              fileVersion: 2,
+              index: 2,
+              standardizedTerm: 'TargetTerm',
+              synonymTerms: ['TargetAlias']
+            })
+          ]
+        });
 
-      const repo = injectRepo(DatasetSynonymMappingRepoToken);
-      const teamId = createEntityId();
-      const datasetId = createEntityId();
-      const synonymFileId = createEntityId();
-      await repo.createMany({
-        items: [
-          makeMappingItem({
-            teamId,
-            datasetId,
-            synonymFileId,
-            fileVersion: 1,
-            index: 1,
-            standardizedTerm: 'OldTerm'
-          }),
-          makeMappingItem({
-            teamId,
-            datasetId,
-            synonymFileId,
-            fileVersion: 2,
-            index: 2,
-            standardizedTerm: 'TargetTerm',
-            synonymTerms: ['TargetAlias']
-          })
-        ]
-      });
-
-      const executor = getOceanBaseExecutor<DatasetSynonymMappingDatabase>({
-        datasource: 'main',
-        useReadReplica: false
-      });
-      const now = new Date('2026-05-01T00:00:00.000Z');
-      const noiseRows = [];
-      for (let t = 0; t < 20; t += 1) {
-        const noiseTeamId = createEntityId();
-        for (let d = 0; d < 4; d += 1) {
-          const noiseDatasetId = createEntityId();
-          const noiseFileId = createEntityId();
-          for (let i = 0; i < 10; i += 1) {
-            const std = `Noise_t${t}_d${d}_i${i}`;
-            noiseRows.push({
-              _id: createEntityId(),
-              logical_mapping_id: createEntityId(),
-              team_id: noiseTeamId,
-              dataset_id: noiseDatasetId,
-              synonym_file_id: noiseFileId,
-              file_version: 2,
-              standardized_term: std,
-              normalized_standardized_term: std.toLowerCase(),
-              synonym_terms: JSON.stringify([`alias-${i}`]),
-              normalized_synonym_terms: JSON.stringify([`alias-${i}`]),
-              all_terms: `${std} alias-${i}`,
-              fingerprint: `fp-${t}-${d}-${i}`,
-              create_time: now,
-              update_time: now
-            });
-          }
-        }
-      }
-      for (let i = 0; i < noiseRows.length; i += DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE) {
-        await executor
-          .insertInto(DatasetSynonymMappingTableName)
-          .values(noiseRows.slice(i, i + DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE))
-          .execute();
-      }
-      await sql.raw(`ANALYZE TABLE \`${DatasetSynonymMappingTableName}\``).execute(executor);
-
-      const explainQueries = async (
-        captured: readonly CompiledQuery[]
-      ): Promise<Array<{ sql: string; plan: string }>> => {
-        const results: Array<{ sql: string; plan: string }> = [];
-        for (const query of captured) {
-          if (/^\s*insert\b/i.test(query.sql)) {
-            continue;
-          }
-          const explainRes = await executor.executeQuery<Record<string, unknown>>(
-            CompiledQuery.raw(`EXPLAIN ${query.sql}`, [...query.parameters])
-          );
-          const plan = explainRes.rows.map((row) => String(row['Query Plan'] ?? '')).join('\n');
-          results.push({ sql: query.sql, plan });
-        }
-        return results;
-      };
-
-      const captureNonTx = async (run: () => Promise<unknown>): Promise<CompiledQuery[]> => {
-        const executeSpy = vi.spyOn(executor.getExecutor(), 'executeQuery');
-        const captured: CompiledQuery[] = [];
-        try {
-          await run();
-          for (const call of executeSpy.mock.calls) {
-            if (call[0] !== undefined) {
-              captured.push(call[0]);
+        const executor = getOceanBaseExecutor<DatasetSynonymMappingDatabase>({
+          datasource: 'main',
+          useReadReplica: false
+        });
+        const now = new Date('2026-05-01T00:00:00.000Z');
+        const noiseRows = [];
+        for (let t = 0; t < 20; t += 1) {
+          const noiseTeamId = createEntityId();
+          for (let d = 0; d < 4; d += 1) {
+            const noiseDatasetId = createEntityId();
+            const noiseFileId = createEntityId();
+            for (let i = 0; i < 10; i += 1) {
+              const std = `Noise_t${t}_d${d}_i${i}`;
+              noiseRows.push({
+                _id: createEntityId(),
+                logical_mapping_id: createEntityId(),
+                team_id: noiseTeamId,
+                dataset_id: noiseDatasetId,
+                synonym_file_id: noiseFileId,
+                file_version: 2,
+                standardized_term: std,
+                normalized_standardized_term: std.toLowerCase(),
+                synonym_terms: JSON.stringify([`alias-${i}`]),
+                normalized_synonym_terms: JSON.stringify([`alias-${i}`]),
+                all_terms: `${std} alias-${i}`,
+                fingerprint: `fp-${t}-${d}-${i}`,
+                create_time: now,
+                update_time: now
+              });
             }
           }
-        } finally {
-          executeSpy.mockRestore();
         }
-        return captured;
-      };
+        for (let i = 0; i < noiseRows.length; i += DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE) {
+          await executor
+            .insertInto(DatasetSynonymMappingTableName)
+            .values(noiseRows.slice(i, i + DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE))
+            .execute();
+        }
+        await sql.raw(`ANALYZE TABLE \`${DatasetSynonymMappingTableName}\``).execute(executor);
 
-      class RollbackCaptureSentinel extends Error {}
-      const captureRolledBackTx = async (
-        run: (tx: DbSession) => Promise<unknown>
-      ): Promise<CompiledQuery[]> => {
-        const captured: CompiledQuery[] = [];
-        try {
-          await runInTransaction(
-            async (tx) => {
-              const txDb = getOceanBaseExecutor<DatasetSynonymMappingDatabase>({
-                datasource: 'main',
-                tx
-              });
-              const executeSpy = vi.spyOn(txDb.getExecutor(), 'executeQuery');
-              try {
-                await run(tx);
-                for (const call of executeSpy.mock.calls) {
-                  if (call[0] !== undefined) {
-                    captured.push(call[0]);
-                  }
-                }
-              } finally {
-                executeSpy.mockRestore();
-              }
-              throw new RollbackCaptureSentinel('rollback explain capture');
-            },
-            { repos: [DatasetSynonymMappingRepoToken] }
-          );
-        } catch (error) {
-          if (!(error instanceof RollbackCaptureSentinel)) {
-            throw error;
+        const { captureNonTx, captureRolledBackTx, explainQueries } = createOceanBaseExplainCapture(
+          {
+            executor,
+            repoToken: DatasetSynonymMappingRepoToken
           }
+        );
+
+        const listExplain = await explainQueries(
+          await captureNonTx(() => repo.listByVersion({ teamId, datasetId, fileVersion: 2 }))
+        );
+        expect(listExplain).toHaveLength(1);
+        expect(listExplain[0]?.plan, listExplain[0]?.sql).not.toContain('TABLE FULL SCAN');
+        expect(listExplain[0]?.plan, listExplain[0]?.sql).toContain(
+          DATASET_SYNONYM_MAPPING_TEAM_DATASET_VER_TERM_KEY
+        );
+
+        const searchNoTermExplain = await explainQueries(
+          await captureNonTx(() => repo.searchPage({ teamId, datasetId, fileVersion: 2 }))
+        );
+        expect(searchNoTermExplain).toHaveLength(2);
+        for (const entry of searchNoTermExplain) {
+          expect(entry.plan, entry.sql).not.toContain('TABLE FULL SCAN');
+          expect(entry.plan, entry.sql).toMatch(/fg_ds_syn_map_team_ds_ver_(term|lmid)/);
         }
-        return captured;
-      };
 
-      const listExplain = await explainQueries(
-        await captureNonTx(() => repo.listByVersion({ teamId, datasetId, fileVersion: 2 }))
-      );
-      expect(listExplain).toHaveLength(1);
-      expect(listExplain[0]?.plan, listExplain[0]?.sql).not.toContain('TABLE FULL SCAN');
-      expect(listExplain[0]?.plan, listExplain[0]?.sql).toContain(
-        DATASET_SYNONYM_MAPPING_TEAM_DATASET_VER_TERM_KEY
-      );
+        const searchWithTermExplain = await explainQueries(
+          await captureNonTx(() =>
+            repo.searchPage({ teamId, datasetId, fileVersion: 2, search: 'target' })
+          )
+        );
+        expect(searchWithTermExplain).toHaveLength(2);
+        for (const entry of searchWithTermExplain) {
+          expect(entry.plan, entry.sql).not.toContain('TABLE FULL SCAN');
+          expect(entry.plan, entry.sql).toMatch(/fg_ds_syn_map_team_ds_ver_(term|lmid)/);
+        }
 
-      const searchNoTermExplain = await explainQueries(
-        await captureNonTx(() => repo.searchPage({ teamId, datasetId, fileVersion: 2 }))
-      );
-      expect(searchNoTermExplain).toHaveLength(2);
-      for (const entry of searchNoTermExplain) {
-        expect(entry.plan, entry.sql).not.toContain('TABLE FULL SCAN');
-        expect(entry.plan, entry.sql).toMatch(/fg_ds_syn_map_team_ds_ver_(term|lmid)/);
-      }
+        const countWithVersionExplain = await explainQueries(
+          await captureNonTx(() => repo.count({ teamId, datasetId, fileVersion: 2 }))
+        );
+        expect(countWithVersionExplain).toHaveLength(1);
+        expect(countWithVersionExplain[0]?.plan, countWithVersionExplain[0]?.sql).not.toContain(
+          'TABLE FULL SCAN'
+        );
+        expect(countWithVersionExplain[0]?.plan, countWithVersionExplain[0]?.sql).toMatch(
+          /fg_ds_syn_map_team_ds_ver_(term|lmid)/
+        );
 
-      const searchWithTermExplain = await explainQueries(
-        await captureNonTx(() =>
-          repo.searchPage({ teamId, datasetId, fileVersion: 2, search: 'target' })
-        )
-      );
-      expect(searchWithTermExplain).toHaveLength(2);
-      for (const entry of searchWithTermExplain) {
-        expect(entry.plan, entry.sql).not.toContain('TABLE FULL SCAN');
-        expect(entry.plan, entry.sql).toMatch(/fg_ds_syn_map_team_ds_ver_(term|lmid)/);
-      }
+        const countAllVersionsExplain = await explainQueries(
+          await captureNonTx(() => repo.count({ teamId, datasetId }))
+        );
+        expect(countAllVersionsExplain).toHaveLength(1);
+        expect(countAllVersionsExplain[0]?.plan, countAllVersionsExplain[0]?.sql).not.toContain(
+          'TABLE FULL SCAN'
+        );
+        expect(countAllVersionsExplain[0]?.plan, countAllVersionsExplain[0]?.sql).toMatch(
+          /fg_ds_syn_map_team_ds_ver_(term|lmid)/
+        );
 
-      const countWithVersionExplain = await explainQueries(
-        await captureNonTx(() => repo.count({ teamId, datasetId, fileVersion: 2 }))
-      );
-      expect(countWithVersionExplain).toHaveLength(1);
-      expect(countWithVersionExplain[0]?.plan, countWithVersionExplain[0]?.sql).not.toContain(
-        'TABLE FULL SCAN'
-      );
-      expect(countWithVersionExplain[0]?.plan, countWithVersionExplain[0]?.sql).toMatch(
-        /fg_ds_syn_map_team_ds_ver_(term|lmid)/
-      );
+        const deleteBelowExplain = await explainQueries(
+          await captureRolledBackTx((tx) =>
+            repo.deleteBelowVersion({ teamId, datasetId, beforeVersion: 2, tx })
+          )
+        );
+        expect(deleteBelowExplain).toHaveLength(1);
+        expect(deleteBelowExplain[0]?.plan, deleteBelowExplain[0]?.sql).not.toContain(
+          'TABLE FULL SCAN'
+        );
+        expect(deleteBelowExplain[0]?.plan, deleteBelowExplain[0]?.sql).toMatch(
+          /fg_ds_syn_map_team_ds_ver_(term|lmid)/
+        );
 
-      const countAllVersionsExplain = await explainQueries(
-        await captureNonTx(() => repo.count({ teamId, datasetId }))
-      );
-      expect(countAllVersionsExplain).toHaveLength(1);
-      expect(countAllVersionsExplain[0]?.plan, countAllVersionsExplain[0]?.sql).not.toContain(
-        'TABLE FULL SCAN'
-      );
-      expect(countAllVersionsExplain[0]?.plan, countAllVersionsExplain[0]?.sql).toMatch(
-        /fg_ds_syn_map_team_ds_ver_(term|lmid)/
-      );
-
-      const deleteBelowExplain = await explainQueries(
-        await captureRolledBackTx((tx) =>
-          repo.deleteBelowVersion({ teamId, datasetId, beforeVersion: 2, tx })
-        )
-      );
-      expect(deleteBelowExplain).toHaveLength(1);
-      expect(deleteBelowExplain[0]?.plan, deleteBelowExplain[0]?.sql).not.toContain(
-        'TABLE FULL SCAN'
-      );
-      expect(deleteBelowExplain[0]?.plan, deleteBelowExplain[0]?.sql).toMatch(
-        /fg_ds_syn_map_team_ds_ver_(term|lmid)/
-      );
-
-      const deleteByDsExplain = await explainQueries(
-        await captureRolledBackTx((tx) =>
-          repo.deleteByDatasets({ teamId, datasetIds: [datasetId], tx })
-        )
-      );
-      expect(deleteByDsExplain).toHaveLength(1);
-      expect(deleteByDsExplain[0]?.plan, deleteByDsExplain[0]?.sql).not.toContain(
-        'TABLE FULL SCAN'
-      );
-      expect(deleteByDsExplain[0]?.plan, deleteByDsExplain[0]?.sql).toMatch(
-        /fg_ds_syn_map_team_ds_ver_(term|lmid)/
-      );
-    }, 60_000);
+        const deleteByDsExplain = await explainQueries(
+          await captureRolledBackTx((tx) =>
+            repo.deleteByDatasets({ teamId, datasetIds: [datasetId], tx })
+          )
+        );
+        expect(deleteByDsExplain).toHaveLength(1);
+        expect(deleteByDsExplain[0]?.plan, deleteByDsExplain[0]?.sql).not.toContain(
+          'TABLE FULL SCAN'
+        );
+        expect(deleteByDsExplain[0]?.plan, deleteByDsExplain[0]?.sql).toMatch(
+          /fg_ds_syn_map_team_ds_ver_(term|lmid)/
+        );
+      },
+      60_000
+    );
   }
 );
 

@@ -1,4 +1,4 @@
-import { CompiledQuery, sql } from 'kysely';
+import { sql } from 'kysely';
 import { Types } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
@@ -13,7 +13,6 @@ import {
   getOceanBaseExecutor
 } from '@fastgpt/dal/db/oceanbase/base';
 import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
-import type { DbSession } from '@fastgpt/dal/db/types';
 import {
   createContractBackends,
   createMockOceanBaseKysely,
@@ -36,6 +35,7 @@ import {
   DatasetSynonymTableName,
   type DatasetSynonymDatabase
 } from '../../../../db/repos/datasetSynonym/oceanbase/table';
+import { createOceanBaseExplainCapture } from '../oceanbaseExplainTestHelpers';
 
 const READ_PROJECTION_KEYS = [
   '_id',
@@ -939,196 +939,135 @@ describe.each(contractBackends)(
       );
     });
 
-    it('verifies SeekDB EXPLAIN plans for all dataset_synonyms queries after ANALYZE TABLE', async () => {
-      if (ctx.dialect !== 'oceanbase') {
-        return;
-      }
-
-      const repo = injectRepo(DatasetSynonymRepoToken);
-      const teamId = createEntityId();
-      const datasetId = createEntityId();
-      const target = await repo.create({
-        data: {
-          teamId,
-          datasetId,
-          fileName: 'explain.csv',
-          size: 128,
-          emptyVersions: [1, 2]
-        }
-      });
-
-      const executor = getOceanBaseExecutor<DatasetSynonymDatabase>({
-        datasource: 'main',
-        useReadReplica: false
-      });
-      const now = new Date('2026-05-01T00:00:00.000Z');
-      const noiseRows = Array.from({ length: 300 }, (_, idx) => ({
-        _id: createEntityId(),
-        team_id: createEntityId(),
-        dataset_id: createEntityId(),
-        file_name: `noise-${idx}.csv`,
-        size: idx,
-        upload_time: now,
-        uploader_id: null,
-        version: 1,
-        enabled: 1,
-        empty_versions: '[]',
-        schema_version: DatasetSynonymSchemaVersion,
-        update_time: now
-      }));
-      await executor.insertInto(DatasetSynonymTableName).values(noiseRows).execute();
-      await sql.raw(`ANALYZE TABLE \`${DatasetSynonymTableName}\``).execute(executor);
-
-      const explainQueries = async (
-        captured: readonly CompiledQuery[]
-      ): Promise<Array<{ sql: string; plan: string }>> => {
-        const results: Array<{ sql: string; plan: string }> = [];
-        for (const query of captured) {
-          if (/^\s*insert\b/i.test(query.sql)) {
-            continue;
-          }
-          const explainRes = await executor.executeQuery<Record<string, unknown>>(
-            CompiledQuery.raw(`EXPLAIN ${query.sql}`, [...query.parameters])
-          );
-          const plan = explainRes.rows.map((row) => String(row['Query Plan'] ?? '')).join('\n');
-          results.push({ sql: query.sql, plan });
-        }
-        return results;
-      };
-
-      const captureNonTx = async (run: () => Promise<unknown>): Promise<CompiledQuery[]> => {
-        const executeSpy = vi.spyOn(executor.getExecutor(), 'executeQuery');
-        const captured: CompiledQuery[] = [];
-        try {
-          await run();
-          for (const call of executeSpy.mock.calls) {
-            if (call[0] !== undefined) {
-              captured.push(call[0]);
-            }
-          }
-        } finally {
-          executeSpy.mockRestore();
-        }
-        return captured;
-      };
-
-      class RollbackCaptureSentinel extends Error {}
-      const captureRolledBackTx = async (
-        run: (tx: DbSession) => Promise<unknown>
-      ): Promise<CompiledQuery[]> => {
-        const captured: CompiledQuery[] = [];
-        try {
-          await runInTransaction(
-            async (tx) => {
-              const txDb = getOceanBaseExecutor<DatasetSynonymDatabase>({
-                datasource: 'main',
-                tx
-              });
-              const executeSpy = vi.spyOn(txDb.getExecutor(), 'executeQuery');
-              try {
-                await run(tx);
-                for (const call of executeSpy.mock.calls) {
-                  if (call[0] !== undefined) {
-                    captured.push(call[0]);
-                  }
-                }
-              } finally {
-                executeSpy.mockRestore();
-              }
-              throw new RollbackCaptureSentinel('rollback explain capture');
-            },
-            { repos: [DatasetSynonymRepoToken] }
-          );
-        } catch (error) {
-          if (!(error instanceof RollbackCaptureSentinel)) {
-            throw error;
-          }
-        }
-        return captured;
-      };
-
-      const findByIdExplain = await explainQueries(
-        await captureNonTx(() => repo.findById({ id: target._id }))
-      );
-      expect(findByIdExplain).toHaveLength(1);
-      expect(findByIdExplain[0]?.plan, findByIdExplain[0]?.sql).not.toContain('TABLE FULL SCAN');
-
-      const findByTeamDsExplain = await explainQueries(
-        await captureNonTx(() => repo.findByTeamAndDataset({ teamId, datasetId }))
-      );
-      expect(findByTeamDsExplain).toHaveLength(1);
-      expect(findByTeamDsExplain[0]?.plan, findByTeamDsExplain[0]?.sql).not.toContain(
-        'TABLE FULL SCAN'
-      );
-      expect(findByTeamDsExplain[0]?.plan, findByTeamDsExplain[0]?.sql).toContain(
-        DATASET_SYNONYM_TEAM_DATASET_KEY
-      );
-
-      const activateExplain = await explainQueries(
-        await captureRolledBackTx((tx) =>
-          repo.activateVersion({
-            data: {
-              id: target._id,
-              teamId,
-              datasetId,
-              expectedVersion: 1,
-              version: 2,
-              fileName: 'explain-v2.csv'
-            },
-            tx
-          })
-        )
-      );
-      expect(activateExplain).toHaveLength(1);
-      expect(activateExplain[0]?.plan, activateExplain[0]?.sql).not.toContain('TABLE FULL SCAN');
-
-      const disableExplain = await explainQueries(
-        await captureRolledBackTx((tx) =>
-          repo.disableVersion({
-            data: {
-              id: target._id,
-              teamId,
-              datasetId,
-              expectedVersion: 1,
-              version: 2
-            },
-            tx
-          })
-        )
-      );
-      expect(disableExplain).toHaveLength(1);
-      expect(disableExplain[0]?.plan, disableExplain[0]?.sql).not.toContain('TABLE FULL SCAN');
-
-      const pullExplain = await explainQueries(
-        await captureRolledBackTx((tx) =>
-          repo.pullEmptyVersions({
-            id: target._id,
+    it.runIf(backend.dialect === 'oceanbase')(
+      'verifies SeekDB EXPLAIN plans for all dataset_synonyms queries after ANALYZE TABLE',
+      async () => {
+        const repo = injectRepo(DatasetSynonymRepoToken);
+        const teamId = createEntityId();
+        const datasetId = createEntityId();
+        const target = await repo.create({
+          data: {
             teamId,
             datasetId,
-            expectedVersion: 1,
-            versions: [1],
-            tx
-          })
-        )
-      );
-      expect(pullExplain).toHaveLength(2);
-      for (const entry of pullExplain) {
-        expect(entry.plan, entry.sql).not.toContain('TABLE FULL SCAN');
-      }
+            fileName: 'explain.csv',
+            size: 128,
+            emptyVersions: [1, 2]
+          }
+        });
 
-      const deleteByDsExplain = await explainQueries(
-        await captureRolledBackTx((tx) =>
-          repo.deleteByDatasets({ teamId, datasetIds: [datasetId], tx })
-        )
-      );
-      expect(deleteByDsExplain).toHaveLength(1);
-      expect(deleteByDsExplain[0]?.plan, deleteByDsExplain[0]?.sql).not.toContain(
-        'TABLE FULL SCAN'
-      );
-      expect(deleteByDsExplain[0]?.plan, deleteByDsExplain[0]?.sql).toContain(
-        DATASET_SYNONYM_TEAM_DATASET_KEY
-      );
-    }, 60_000);
+        const executor = getOceanBaseExecutor<DatasetSynonymDatabase>({
+          datasource: 'main',
+          useReadReplica: false
+        });
+        const now = new Date('2026-05-01T00:00:00.000Z');
+        const noiseRows = Array.from({ length: 300 }, (_, idx) => ({
+          _id: createEntityId(),
+          team_id: createEntityId(),
+          dataset_id: createEntityId(),
+          file_name: `noise-${idx}.csv`,
+          size: idx,
+          upload_time: now,
+          uploader_id: null,
+          version: 1,
+          enabled: 1,
+          empty_versions: '[]',
+          schema_version: DatasetSynonymSchemaVersion,
+          update_time: now
+        }));
+        await executor.insertInto(DatasetSynonymTableName).values(noiseRows).execute();
+        await sql.raw(`ANALYZE TABLE \`${DatasetSynonymTableName}\``).execute(executor);
+
+        const { captureNonTx, captureRolledBackTx, explainQueries } = createOceanBaseExplainCapture(
+          {
+            executor,
+            repoToken: DatasetSynonymRepoToken
+          }
+        );
+
+        const findByIdExplain = await explainQueries(
+          await captureNonTx(() => repo.findById({ id: target._id }))
+        );
+        expect(findByIdExplain).toHaveLength(1);
+        expect(findByIdExplain[0]?.plan, findByIdExplain[0]?.sql).not.toContain('TABLE FULL SCAN');
+
+        const findByTeamDsExplain = await explainQueries(
+          await captureNonTx(() => repo.findByTeamAndDataset({ teamId, datasetId }))
+        );
+        expect(findByTeamDsExplain).toHaveLength(1);
+        expect(findByTeamDsExplain[0]?.plan, findByTeamDsExplain[0]?.sql).not.toContain(
+          'TABLE FULL SCAN'
+        );
+        expect(findByTeamDsExplain[0]?.plan, findByTeamDsExplain[0]?.sql).toContain(
+          DATASET_SYNONYM_TEAM_DATASET_KEY
+        );
+
+        const activateExplain = await explainQueries(
+          await captureRolledBackTx((tx) =>
+            repo.activateVersion({
+              data: {
+                id: target._id,
+                teamId,
+                datasetId,
+                expectedVersion: 1,
+                version: 2,
+                fileName: 'explain-v2.csv'
+              },
+              tx
+            })
+          )
+        );
+        expect(activateExplain).toHaveLength(1);
+        expect(activateExplain[0]?.plan, activateExplain[0]?.sql).not.toContain('TABLE FULL SCAN');
+
+        const disableExplain = await explainQueries(
+          await captureRolledBackTx((tx) =>
+            repo.disableVersion({
+              data: {
+                id: target._id,
+                teamId,
+                datasetId,
+                expectedVersion: 1,
+                version: 2
+              },
+              tx
+            })
+          )
+        );
+        expect(disableExplain).toHaveLength(1);
+        expect(disableExplain[0]?.plan, disableExplain[0]?.sql).not.toContain('TABLE FULL SCAN');
+
+        const pullExplain = await explainQueries(
+          await captureRolledBackTx((tx) =>
+            repo.pullEmptyVersions({
+              id: target._id,
+              teamId,
+              datasetId,
+              expectedVersion: 1,
+              versions: [1],
+              tx
+            })
+          )
+        );
+        expect(pullExplain).toHaveLength(2);
+        for (const entry of pullExplain) {
+          expect(entry.plan, entry.sql).not.toContain('TABLE FULL SCAN');
+        }
+
+        const deleteByDsExplain = await explainQueries(
+          await captureRolledBackTx((tx) =>
+            repo.deleteByDatasets({ teamId, datasetIds: [datasetId], tx })
+          )
+        );
+        expect(deleteByDsExplain).toHaveLength(1);
+        expect(deleteByDsExplain[0]?.plan, deleteByDsExplain[0]?.sql).not.toContain(
+          'TABLE FULL SCAN'
+        );
+        expect(deleteByDsExplain[0]?.plan, deleteByDsExplain[0]?.sql).toContain(
+          DATASET_SYNONYM_TEAM_DATASET_KEY
+        );
+      },
+      60_000
+    );
   }
 );
 
