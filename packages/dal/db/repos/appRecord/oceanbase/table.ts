@@ -24,7 +24,7 @@ export const APP_RECORD_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`app_record
   \`app_id\` VARCHAR(24) NOT NULL,
   \`last_used_time\` DATETIME(3) NULL,
   PRIMARY KEY (\`_id\`),
-  KEY \`fg_app_records_tmb_last\` (\`tmb_id\`, \`last_used_time\` DESC),
+  KEY \`fg_app_records_tmb_last\` (\`tmb_id\`, \`last_used_time\`, \`_id\`),
   UNIQUE KEY \`fg_app_records_tmb_app\` (\`tmb_id\`, \`app_id\`),
   KEY \`fg_app_records_team_app\` (\`team_id\`, \`app_id\`)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`;

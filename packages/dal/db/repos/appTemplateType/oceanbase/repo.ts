@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { sql, type SqlBool } from 'kysely';
 import z from 'zod';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
@@ -24,6 +26,12 @@ const AppTemplateTypeRawOrderReadSchema = AppTemplateTypeReadSchema.extend({
   typeOrder: optionalNullToUndefined(z.number())
 });
 
+const hashTypeId = (typeId: string): string =>
+  createHash('sha256').update(typeId, 'utf8').digest('hex');
+
+const exactTypeIdEquals = (typeId: string) =>
+  sql<SqlBool>`CAST(${sql.ref('type_id')} AS BINARY) = CAST(${typeId} AS BINARY)`;
+
 /** AppTemplateType 仓储的 OceanBase（Kysely + mysql2）策略实现。 */
 export class OceanBaseAppTemplateTypeRepository
   extends OceanBaseRepositoryBase<
@@ -41,7 +49,9 @@ export class OceanBaseAppTemplateTypeRepository
     });
   }
 
-  private mapRow(row: AppTemplateTypeOceanBaseRow) {
+  private mapRow(
+    row: Pick<AppTemplateTypeOceanBaseRow, '_id' | 'type_id' | 'type_name' | 'type_order'>
+  ) {
     return {
       _id: row._id,
       typeId: row.type_id,
@@ -125,7 +135,8 @@ export class OceanBaseAppTemplateTypeRepository
     const row = await executor
       .selectFrom(AppTemplateTypeTableName)
       .select(['_id', 'type_id', 'type_name', 'type_order'])
-      .where('type_id', '=', input.typeId)
+      .where('type_id_hash', '=', hashTypeId(input.typeId))
+      .where(exactTypeIdEquals(input.typeId))
       .limit(1)
       .executeTakeFirst();
 
@@ -158,7 +169,8 @@ export class OceanBaseAppTemplateTypeRepository
         const saved = await executor
           .selectFrom(AppTemplateTypeTableName)
           .select(['_id', 'type_id', 'type_name', 'type_order'])
-          .where('type_id', '=', parsed.typeId)
+          .where('type_id_hash', '=', hashTypeId(parsed.typeId))
+          .where(exactTypeIdEquals(parsed.typeId))
           .limit(1)
           .executeTakeFirstOrThrow();
 
@@ -183,7 +195,8 @@ export class OceanBaseAppTemplateTypeRepository
             await executor
               .updateTable(AppTemplateTypeTableName)
               .set({ type_order: item.typeOrder })
-              .where('type_id', '=', item.typeId)
+              .where('type_id_hash', '=', hashTypeId(item.typeId))
+              .where(exactTypeIdEquals(item.typeId))
               .executeTakeFirst();
           }
         }
@@ -197,7 +210,8 @@ export class OceanBaseAppTemplateTypeRepository
     const executor = this.db(input.tx);
     const result = await executor
       .deleteFrom(AppTemplateTypeTableName)
-      .where('type_id', '=', input.typeId)
+      .where('type_id_hash', '=', hashTypeId(input.typeId))
+      .where(exactTypeIdEquals(input.typeId))
       .executeTakeFirst();
 
     return Number(result.numDeletedRows ?? 0n);

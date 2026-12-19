@@ -1,4 +1,4 @@
-import { sql } from 'kysely';
+import { CompiledQuery, sql } from 'kysely';
 import { Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -47,7 +47,7 @@ describe('AppRecordRepository OceanBase DDL & L0 SQL behavior', () => {
     expect(APP_RECORD_OCEANBASE_DDL).toContain('CREATE TABLE IF NOT EXISTS `app_records`');
     expect(APP_RECORD_OCEANBASE_DDL).toContain('`last_used_time` DATETIME(3) NULL');
     expect(APP_RECORD_OCEANBASE_DDL).toContain(
-      'KEY `fg_app_records_tmb_last` (`tmb_id`, `last_used_time` DESC)'
+      'KEY `fg_app_records_tmb_last` (`tmb_id`, `last_used_time`, `_id`)'
     );
     expect(APP_RECORD_OCEANBASE_DDL).toContain(
       'UNIQUE KEY `fg_app_records_tmb_app` (`tmb_id`, `app_id`)'
@@ -736,6 +736,117 @@ describe('AppRecordRepository dual-engine live contract (MongoDB + OceanBase/See
           committedAppId
         ]);
       });
+
+      it('breaks equal lastUsedTime and NULL ties deterministically by _id DESC across limit boundary', async () => {
+        const tmbId = createEntityId();
+        const teamId = createEntityId();
+        const sameTime = new Date('2026-12-10T12:00:00.123Z');
+        const newerTime = new Date('2026-12-10T12:00:00.124Z');
+        const ids = [
+          '000000000000000000000001',
+          '000000000000000000000002',
+          '000000000000000000000003',
+          '000000000000000000000004',
+          '000000000000000000000005',
+          '000000000000000000000006'
+        ];
+        const rows = [
+          { _id: ids[0]!, appId: createEntityId(), lastUsedTime: null },
+          { _id: ids[1]!, appId: createEntityId(), lastUsedTime: null },
+          { _id: ids[2]!, appId: createEntityId(), lastUsedTime: sameTime },
+          { _id: ids[3]!, appId: createEntityId(), lastUsedTime: sameTime },
+          { _id: ids[4]!, appId: createEntityId(), lastUsedTime: sameTime },
+          { _id: ids[5]!, appId: createEntityId(), lastUsedTime: newerTime }
+        ];
+
+        if (ctx.dialect === 'mongo') {
+          const model = getDbRuntime().bindMongoModel<AppRecordMongoDoc, Model<AppRecordMongoDoc>>(
+            appRecordMongoCollection
+          );
+          await model.collection.insertMany(
+            rows.map((r) => ({
+              _id: new Types.ObjectId(r._id),
+              tmbId: new Types.ObjectId(tmbId),
+              teamId: new Types.ObjectId(teamId),
+              appId: new Types.ObjectId(r.appId),
+              lastUsedTime: r.lastUsedTime
+            }))
+          );
+        } else {
+          const obDb = getOceanBaseExecutor({ runtime: getDbRuntime() });
+          await obDb
+            .insertInto(AppRecordTableName)
+            .values(
+              rows.map((r) => ({
+                _id: r._id,
+                tmb_id: tmbId,
+                team_id: teamId,
+                app_id: r.appId,
+                last_used_time: r.lastUsedTime
+              }))
+            )
+            .execute();
+        }
+
+        expect((await repo.findRecentByMember({ tmbId, limit: 3 })).map((r) => r.appId)).toEqual([
+          rows[5]!.appId,
+          rows[4]!.appId,
+          rows[3]!.appId
+        ]);
+        expect((await repo.findRecentByMember({ tmbId, limit: 5 })).map((r) => r.appId)).toEqual([
+          rows[5]!.appId,
+          rows[4]!.appId,
+          rows[3]!.appId,
+          rows[2]!.appId,
+          rows[1]!.appId
+        ]);
+        expect((await repo.findRecentByMember({ tmbId, limit: 10 })).map((r) => r.appId)).toEqual([
+          rows[5]!.appId,
+          rows[4]!.appId,
+          rows[3]!.appId,
+          rows[2]!.appId,
+          rows[1]!.appId,
+          rows[0]!.appId
+        ]);
+      });
+
+      it('uses fg_app_records_tmb_last index in live SeekDB EXPLAIN plans', async () => {
+        if (ctx.dialect !== 'oceanbase') {
+          return;
+        }
+        const obDb = getOceanBaseExecutor({ runtime: getDbRuntime() });
+        const targetTmbId = createEntityId();
+        const noise = Array.from({ length: 240 }, (_, i) => ({
+          _id: createEntityId(),
+          tmb_id: i < 30 ? targetTmbId : createEntityId(),
+          team_id: createEntityId(),
+          app_id: createEntityId(),
+          last_used_time: new Date(Date.UTC(2026, 11, 1, 0, 0, i))
+        }));
+        await obDb.insertInto(AppRecordTableName).values(noise).execute();
+        await sql.raw(`ANALYZE TABLE \`${AppRecordTableName}\``).execute(obDb);
+
+        const executor = obDb.getExecutor();
+        const spy = vi.spyOn(executor, 'executeQuery');
+        const captured: CompiledQuery[] = [];
+        try {
+          await repo.findRecentByMember({ tmbId: targetTmbId, limit: 20 });
+          for (const call of spy.mock.calls) {
+            if (call[0] !== undefined) {
+              captured.push(call[0]);
+            }
+          }
+        } finally {
+          spy.mockRestore();
+        }
+        expect(captured).toHaveLength(1);
+        const explain = await obDb.executeQuery<Record<string, unknown>>(
+          CompiledQuery.raw(`EXPLAIN ${captured[0]!.sql}`, [...captured[0]!.parameters])
+        );
+        const planText = JSON.stringify(explain.rows);
+        expect(planText).toMatch(/app_records\(fg_app_records_tmb_last(?:,Reverse)?\)/);
+        expect(planText).not.toMatch(/TABLE FULL SCAN\s*\|\s*app_records/);
+      });
     });
   }
 });
@@ -777,14 +888,14 @@ describe('AppRecordRepository MongoDB legacy upgrade indexes, query plans & Ocea
 
       const beforeIndexes = await collection.indexes();
 
-      // 2. 使用新版 appRecordMongoCollection 执行只增同步与检查：零错误、零漂移、零新建、原索引完全冻结不变
+      // 2. 使用新版 appRecordMongoCollection 执行只增同步与检查：原 3 条索引完全冻结不变，仅补建 fg_app_records_tmb_last 支撑 _id DESC 决胜排序
       const syncReport = await syncMongoCollectionIndexes({
         client: harness.client,
         collections: [appRecordMongoCollection]
       });
       expect(syncReport.errors).toEqual([]);
       expect(syncReport.optionDriftWarnings).toEqual([]);
-      expect(syncReport.created).toEqual([]);
+      expect(syncReport.created.map((item) => item.indexName)).toEqual(['fg_app_records_tmb_last']);
       expect(syncReport.skippedExisting.map((item) => item.matchedLiveName).sort()).toEqual([
         'teamId_1_appId_1',
         'tmbId_1_appId_1',
@@ -800,7 +911,9 @@ describe('AppRecordRepository MongoDB legacy upgrade indexes, query plans & Ocea
       expect(inspect.extraManagedIndexes).toEqual([]);
 
       const afterIndexes = await collection.indexes();
-      expect(afterIndexes).toEqual(beforeIndexes);
+      expect(afterIndexes.filter((idx) => idx.name !== 'fg_app_records_tmb_last')).toEqual(
+        beforeIndexes
+      );
 
       const repo = injectRepo(AppRecordRepoToken);
       expect(await repo.findRecentByMember({ tmbId: legacyTmbId })).toEqual([
@@ -848,7 +961,7 @@ describe('AppRecordRepository MongoDB legacy upgrade indexes, query plans & Ocea
 
       const model = harness.getModel(appRecordMongoCollection);
 
-      // 3a. findRecentByMember -> IXSCAN on tmbId_1_lastUsedTime_-1, zero SORT
+      // 3a. findRecentByMember -> IXSCAN on fg_app_records_tmb_last, zero SORT
       const findSpy = vi.spyOn(model, 'find');
       let capturedRecentQuery: ReturnType<typeof model.find> | undefined;
       try {
@@ -864,7 +977,7 @@ describe('AppRecordRepository MongoDB legacy upgrade indexes, query plans & Ocea
       if (capturedRecentQuery === undefined) {
         throw new Error('Expected model.find to return a Query');
       }
-      expect(capturedRecentQuery.getOptions().sort).toEqual({ lastUsedTime: -1 });
+      expect(capturedRecentQuery.getOptions().sort).toEqual({ lastUsedTime: -1, _id: -1 });
       expect(capturedRecentQuery.projection()).toEqual({
         _id: 0,
         appId: 1
@@ -878,7 +991,7 @@ describe('AppRecordRepository MongoDB legacy upgrade indexes, query plans & Ocea
         recentStages.some((stage) => stage.stage === 'SORT' || stage.stage === 'COLLSCAN')
       ).toBe(false);
       expect(
-        recentStages.some((stage) => isMongoIndexScanStage(stage, 'tmbId_1_lastUsedTime_-1'))
+        recentStages.some((stage) => isMongoIndexScanStage(stage, 'fg_app_records_tmb_last'))
       ).toBe(true);
 
       // 3b. deleteByMemberAndApp -> IXSCAN on tmbId_1_appId_1

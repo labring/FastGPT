@@ -1,4 +1,4 @@
-import { sql } from 'kysely';
+import { CompiledQuery, sql } from 'kysely';
 import { Schema, Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { UserTagsEnum, UserTagsSchema } from '@fastgpt/global/support/user/type';
@@ -499,16 +499,23 @@ describe('AppTemplateRepository dual-engine live contract (MongoDB + OceanBase/S
         const parentLocked = new Promise<void>((resolve) => {
           markParentLocked = resolve;
         });
+        let markCandidateLoaded!: () => void;
+        const candidateLoaded = new Promise<void>((resolve) => {
+          markCandidateLoaded = resolve;
+        });
+        let candidateSeen = false;
+        let moverNativeTx: unknown;
 
         const moverTx = runInTransaction(
           async (tx) => {
+            moverNativeTx = tx;
             const obExecutor = getOceanBaseExecutor({ runtime: getDbRuntime(), tx });
             await sql`SELECT \`_id\` FROM \`app_templates\` WHERE \`_id\` = ${target._id} FOR UPDATE`.execute(
               obExecutor
             );
             markParentLocked();
-            // 等待 deleteByTag 完成候选子表查询并阻塞在主表 FOR UPDATE 锁上，再移出分类提交。
-            await new Promise((resolve) => setTimeout(resolve, 150));
+            // 确定性屏障：等 deleteByTag 的候选子表查询真实返回后，再移出分类并提交释放父锁。
+            await candidateLoaded;
             await repo.upsertByTemplateId({
               templateId: target.templateId,
               tags: ['new-cat'],
@@ -519,13 +526,197 @@ describe('AppTemplateRepository dual-engine live contract (MongoDB + OceanBase/S
         );
 
         await parentLocked;
-        const deletePromise = repo.deleteByTag({ tag: 'old-cat' });
-        const [, deletedCount] = await Promise.all([moverTx, deletePromise]);
+        const runtime = getDbRuntime();
+        const origGetResolver = runtime.getOceanBaseExecutorResolver.bind(runtime);
+        const wrappedExecutors = new WeakSet<object>();
+        const resolverSpy = vi
+          .spyOn(runtime, 'getOceanBaseExecutorResolver')
+          .mockImplementation(() => {
+            const realResolver = origGetResolver();
+            return (args) => {
+              const db = realResolver(args) as ReturnType<typeof getOceanBaseExecutor>;
+              const exec = db.getExecutor();
+              if (args.nativeTx !== undefined && !wrappedExecutors.has(exec)) {
+                wrappedExecutors.add(exec);
+                const origExec = exec.executeQuery.bind(exec);
+                exec.executeQuery = async (compiledQuery: CompiledQuery) => {
+                  const result = await origExec(compiledQuery);
+                  const lowerSql = compiledQuery.sql.toLowerCase();
+                  if (
+                    lowerSql.includes('from `app_template_tags`') &&
+                    !lowerSql.includes('for update') &&
+                    result.rows.length > 0
+                  ) {
+                    candidateSeen = true;
+                    markCandidateLoaded();
+                  }
+                  return result;
+                };
+              }
+              return db;
+            };
+          });
 
+        let deletedCount = -1;
+        try {
+          const deletePromise = repo.deleteByTag({ tag: 'old-cat' }).finally(() => {
+            // 若前置查询异常提前结束，立即放行避免 moverTx 挂死。
+            markCandidateLoaded();
+          });
+          [, deletedCount] = await Promise.all([moverTx, deletePromise]);
+        } finally {
+          resolverSpy.mockRestore();
+        }
+
+        expect(candidateSeen).toBe(true);
         expect(deletedCount).toBe(0);
         const survived = await repo.findByTemplateId({ templateId: target.templateId });
         expect(survived).not.toBeNull();
         expect(survived?.tags).toEqual(['new-cat']);
+        expect(moverNativeTx).toBeDefined();
+      });
+
+      it('distinguishes trailing-space tag/templateId literals and persists unbounded text fields', async () => {
+        const longName = '模'.repeat(513);
+        const hugeAuthor = '作'.repeat(25_000);
+        const hugeUrl = `https://example.com/${'a'.repeat(70_000)}`;
+
+        const catTpl = await repo.create({
+          templateId: 'tpl-space',
+          name: longName,
+          author: hugeAuthor,
+          avatar: hugeUrl,
+          experienceUrl: hugeUrl,
+          tags: ['cat'],
+          type: 'advanced',
+          workflow: { nodes: [], edges: [] }
+        });
+        const spacedTpl = await repo.create({
+          templateId: 'tpl-space ',
+          name: 'Spaced TemplateId',
+          tags: ['other'],
+          type: 'advanced',
+          workflow: { nodes: [], edges: [] }
+        });
+
+        expect((await repo.findByTemplateId({ templateId: 'tpl-space' }))?.name).toBe(longName);
+        expect((await repo.findByTemplateId({ templateId: 'tpl-space' }))?.author).toBe(hugeAuthor);
+        expect((await repo.findByTemplateId({ templateId: 'tpl-space' }))?.avatar).toBe(hugeUrl);
+        expect((await repo.findByTemplateId({ templateId: 'tpl-space' }))?.experienceUrl).toBe(
+          hugeUrl
+        );
+        expect((await repo.findByTemplateId({ templateId: 'tpl-space ' }))?._id).toBe(
+          spacedTpl._id
+        );
+        expect((await repo.findByTemplateId({ templateId: 'tpl-space' }))?._id).toBe(catTpl._id);
+
+        expect(await repo.deleteByTag({ tag: 'cat ' })).toBe(0);
+        expect((await repo.findByTemplateId({ templateId: 'tpl-space' }))?._id).toBe(catTpl._id);
+        expect(await repo.deleteByTag({ tag: 'cat' })).toBe(1);
+        expect(await repo.findByTemplateId({ templateId: 'tpl-space' })).toBeNull();
+        expect((await repo.findByTemplateId({ templateId: 'tpl-space ' }))?._id).toBe(
+          spacedTpl._id
+        );
+      });
+
+      it('uses fg_app_tpl_tags_tag and fg_app_tpl_template_id indexes in live SeekDB EXPLAIN plans', async () => {
+        if (ctx.dialect !== 'oceanbase') {
+          return;
+        }
+        const obDb = getOceanBaseExecutor({ runtime: getDbRuntime() });
+        const noiseParents = Array.from({ length: 220 }, (_, i) => ({
+          _id: createEntityId(),
+          template_id: `noise-tpl-${i}`,
+          name: `Noise ${i}`,
+          has_tags: 1,
+          type: 'advanced',
+          promote_tags: '[]',
+          hide_tags: '[]',
+          sort_order: i,
+          workflow: '{}'
+        }));
+        await obDb.insertInto(AppTemplateTableName).values(noiseParents).execute();
+        await obDb
+          .insertInto(AppTemplateTagTableName)
+          .values(
+            noiseParents.map((p, i) => ({
+              template_row_id: p._id,
+              tag_order: 0,
+              tag: i % 10 === 0 ? 'target-tag' : `noise-tag-${i}`
+            }))
+          )
+          .execute();
+        await sql.raw(`ANALYZE TABLE \`${AppTemplateTableName}\``).execute(obDb);
+        await sql.raw(`ANALYZE TABLE \`${AppTemplateTagTableName}\``).execute(obDb);
+
+        const executor = obDb.getExecutor();
+        const captureExplain = async (run: () => Promise<unknown>): Promise<string[]> => {
+          const spy = vi.spyOn(executor, 'executeQuery');
+          const captured: CompiledQuery[] = [];
+          try {
+            await run();
+            for (const call of spy.mock.calls) {
+              if (call[0] !== undefined) {
+                captured.push(call[0]);
+              }
+            }
+          } finally {
+            spy.mockRestore();
+          }
+          const plans: string[] = [];
+          for (const query of captured) {
+            const explain = await obDb.executeQuery<Record<string, unknown>>(
+              CompiledQuery.raw(`EXPLAIN ${query.sql}`, [...query.parameters])
+            );
+            plans.push(JSON.stringify(explain.rows));
+          }
+          return plans;
+        };
+
+        const [findPlan] = await captureExplain(() =>
+          repo.findByTemplateId({ templateId: 'noise-tpl-50' })
+        );
+        expect(findPlan).toContain('app_templates(fg_app_tpl_template_id)');
+        expect(findPlan).not.toMatch(/TABLE FULL SCAN\s*\|\s*app_templates/);
+
+        const runtime = getDbRuntime();
+        const origGetResolver = runtime.getOceanBaseExecutorResolver.bind(runtime);
+        const capturedTagQueries: CompiledQuery[] = [];
+        const wrappedTagExecutors = new WeakSet<object>();
+        const resolverSpy = vi
+          .spyOn(runtime, 'getOceanBaseExecutorResolver')
+          .mockImplementation(() => {
+            const realResolver = origGetResolver();
+            return (args) => {
+              const db = realResolver(args) as ReturnType<typeof getOceanBaseExecutor>;
+              const exec = db.getExecutor();
+              if (args.nativeTx !== undefined && !wrappedTagExecutors.has(exec)) {
+                wrappedTagExecutors.add(exec);
+                const origExec = exec.executeQuery.bind(exec);
+                exec.executeQuery = async (compiledQuery: CompiledQuery) => {
+                  if (compiledQuery.sql.toLowerCase().includes('from `app_template_tags`')) {
+                    capturedTagQueries.push(compiledQuery);
+                  }
+                  return origExec(compiledQuery);
+                };
+              }
+              return db;
+            };
+          });
+        try {
+          await repo.deleteByTag({ tag: 'no-such-tag' });
+        } finally {
+          resolverSpy.mockRestore();
+        }
+        expect(capturedTagQueries).toHaveLength(1);
+        const tagExplain = await obDb.executeQuery<Record<string, unknown>>(
+          CompiledQuery.raw(`EXPLAIN ${capturedTagQueries[0]!.sql}`, [
+            ...capturedTagQueries[0]!.parameters
+          ])
+        );
+        const tagPlanText = JSON.stringify(tagExplain.rows);
+        expect(tagPlanText).toContain('app_template_tags(fg_app_tpl_tags_tag)');
+        expect(tagPlanText).not.toMatch(/TABLE FULL SCAN\s*\|\s*app_template_tags/);
       });
     });
   }

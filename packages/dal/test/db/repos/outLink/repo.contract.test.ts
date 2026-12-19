@@ -1,4 +1,4 @@
-import { sql } from 'kysely';
+import { CompiledQuery, sql } from 'kysely';
 import { mongo, Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -191,9 +191,13 @@ describe('OutLinkRepository OceanBase DDL & L0 SQL behavior', () => {
   it('declares OceanBase DDL with partial wecom_bot_id unique + wechat polling indexes and registers dual backends', () => {
     expect(OUT_LINK_OCEANBASE_DDL).toContain('CREATE TABLE IF NOT EXISTS `outlinks`');
     expect(OUT_LINK_OCEANBASE_DDL).toContain('`limit_config` JSON NULL');
+    expect(OUT_LINK_OCEANBASE_DDL).toContain('`name` MEDIUMTEXT NULL');
     expect(OUT_LINK_OCEANBASE_DDL).toContain('`wecom_bot_id` VARCHAR(512) NOT NULL');
     expect(OUT_LINK_OCEANBASE_DDL).toContain(
-      'UNIQUE KEY `fg_outlinks_wecom_bot_id` (`wecom_bot_id`)'
+      '`wecom_bot_id_hash` CHAR(64) GENERATED ALWAYS AS (SHA2(`wecom_bot_id`, 256)) STORED NOT NULL'
+    );
+    expect(OUT_LINK_OCEANBASE_DDL).toContain(
+      'UNIQUE KEY `fg_outlinks_wecom_bot_hash` (`wecom_bot_id_hash`)'
     );
     expect(OUT_LINK_OCEANBASE_DDL).toContain(
       'KEY `fg_outlinks_wechat_online` (`type`, `wechat_status`, `_id`)'
@@ -218,7 +222,7 @@ describe('OutLinkRepository OceanBase DDL & L0 SQL behavior', () => {
     const { db, queries } = createMockOceanBaseKysely((q) => {
       if (q.sql.startsWith('insert into') && q.parameters.includes('wecom:dup_bot_1')) {
         throw Object.assign(
-          new Error("Duplicate entry 'dup_bot_1' for key 'fg_outlinks_wecom_bot_id'"),
+          new Error("Duplicate entry 'dup_bot_1' for key 'fg_outlinks_wecom_bot_hash'"),
           {
             code: 'ER_DUP_ENTRY',
             errno: 1062
@@ -2357,6 +2361,294 @@ describe('OutLinkRepository dual-engine live contract (MongoDB + OceanBase/SeekD
         const afterRollback = await repo.findByIdInTeam({ id: createdId, teamId });
         expect(afterRollback?.name).toBe('Committed Name');
         expect(afterRollback?.tmbId).toBe(tmbId1);
+      });
+
+      it('distinguishes trailing-space shareId/wecom botId, persists unbounded name, and minimizes empty app on create', async () => {
+        const teamId = createEntityId();
+        const tmbId = createEntityId();
+        const appId = createEntityId();
+        const longName513 = 'C'.repeat(513);
+        const hugeName = '渠'.repeat(25_000);
+
+        // 1. 尾随空格 shareId 精确匹配与计量隔离
+        const normal = await repo.create({
+          data: {
+            shareId: 'normal',
+            teamId,
+            tmbId,
+            appId,
+            type: PublishChannelEnum.share,
+            name: longName513
+          }
+        });
+        expect(normal.name).toBe(longName513);
+        expect((await repo.findByIdInTeam({ id: normal._id, teamId }))?.name).toBe(longName513);
+
+        expect(
+          await repo.findByShareIdAndType({ shareId: 'normal ', type: PublishChannelEnum.share })
+        ).toBeNull();
+        expect(await repo.findPublicShareMetaByShareId({ shareId: 'normal ' })).toBeNull();
+        expect(await repo.findHookUrlByShareId({ shareId: 'normal ' })).toBeNull();
+        expect(await repo.findPublishSourceRefsByShareIds({ shareIds: ['normal '] })).toEqual([]);
+        expect(await repo.incrementUsagePointsByShareId({ shareId: 'normal ', delta: 3 })).toBe(
+          false
+        );
+        expect((await repo.findByIdInTeam({ id: normal._id, teamId }))?.usagePoints).toBe(0);
+
+        const spaced = await repo.create({
+          data: {
+            shareId: 'normal ',
+            teamId,
+            tmbId,
+            appId,
+            type: PublishChannelEnum.share,
+            name: hugeName
+          }
+        });
+        expect((await repo.findByIdInTeam({ id: spaced._id, teamId }))?.name).toBe(hugeName);
+        expect(await repo.incrementUsagePointsByShareId({ shareId: 'normal ', delta: 7 })).toBe(
+          true
+        );
+        expect((await repo.findByIdInTeam({ id: normal._id, teamId }))?.usagePoints).toBe(0);
+        expect((await repo.findByIdInTeam({ id: spaced._id, teamId }))?.usagePoints).toBe(7);
+
+        // 2. 企微 botId 尾随空格唯一键独立性
+        const botBase = await repo.create({
+          data: {
+            shareId: 'wecom-bot-base',
+            teamId,
+            tmbId,
+            appId,
+            type: PublishChannelEnum.wecomWebsocket,
+            name: 'Bot Base',
+            app: { botId: 'bot', secret: 's1' }
+          }
+        });
+        const botSpaced = await repo.create({
+          data: {
+            shareId: 'wecom-bot-spaced',
+            teamId,
+            tmbId,
+            appId,
+            type: PublishChannelEnum.wecomWebsocket,
+            name: 'Bot Spaced',
+            app: { botId: 'bot ', secret: 's2' }
+          }
+        });
+        expect(botBase._id).not.toBe(botSpaced._id);
+        await expect(
+          repo.create({
+            data: {
+              shareId: 'wecom-bot-spaced-dup',
+              teamId,
+              tmbId,
+              appId,
+              type: PublishChannelEnum.wecomWebsocket,
+              name: 'Bot Spaced Dup',
+              app: { botId: 'bot ', secret: 's3' }
+            }
+          })
+        ).rejects.toMatchObject({
+          table: OutLinkTableName,
+          constraint: OUT_LINK_WECOM_BOT_ID_UNIQUE_CONSTRAINT
+        });
+
+        // 3. 创建空对象 app 对齐 Mongoose minimize: true，且局部更新保留省略/显式 null/{}/已有配置区别
+        const emptyObjCases: Array<{ label: string; app: Record<string, unknown> | null }> = [
+          { label: 'empty-obj', app: {} },
+          { label: 'undef-prop', app: { foo: undefined } },
+          { label: 'nested-empty', app: { nested: {} } },
+          { label: 'explicit-null', app: null }
+        ];
+        for (const item of emptyObjCases) {
+          const created = await repo.create({
+            data: {
+              shareId: `app-${item.label}`,
+              teamId,
+              tmbId,
+              appId,
+              type: PublishChannelEnum.share,
+              name: item.label,
+              app: item.app
+            }
+          });
+          expect(created.app).toBeUndefined();
+          expect((await repo.findByIdInTeam({ id: created._id, teamId }))?.app).toBeUndefined();
+        }
+
+        const partialApp = await repo.create({
+          data: {
+            shareId: 'app-partial',
+            teamId,
+            tmbId,
+            appId,
+            type: PublishChannelEnum.share,
+            name: 'Partial',
+            app: { keep: 1, dropEmpty: {}, dropUndef: undefined }
+          }
+        });
+        expect(partialApp.app).toEqual({ keep: 1 });
+        expect((await repo.findByIdInTeam({ id: partialApp._id, teamId }))?.app).toEqual({
+          keep: 1
+        });
+
+        // 局部更新省略 app 保留已有配置；显式 null 清空
+        await repo.updateById({
+          id: partialApp._id,
+          teamId,
+          data: { name: 'Partial Renamed' }
+        });
+        expect((await repo.findByIdInTeam({ id: partialApp._id, teamId }))?.app).toEqual({
+          keep: 1
+        });
+        await repo.updateById({
+          id: partialApp._id,
+          teamId,
+          data: { app: null }
+        });
+        expect((await repo.findByIdInTeam({ id: partialApp._id, teamId }))?.app).toBeUndefined();
+        await repo.updateById({
+          id: partialApp._id,
+          teamId,
+          data: { app: {} }
+        });
+        expect((await repo.findByIdInTeam({ id: partialApp._id, teamId }))?.app).toEqual({});
+
+        // 4. 微信全空格 token 与尾随空格 attemptId 精确比较
+        const wsTokenLink = await repo.create({
+          data: {
+            shareId: 'wx-space-token',
+            teamId,
+            tmbId,
+            appId,
+            type: PublishChannelEnum.wechat,
+            name: 'Space Token',
+            app: { status: 'online', token: '   ', baseUrl: 'https://ilink.example.com' }
+          }
+        });
+        expect(await repo.existsActiveWechatByShareId({ shareId: 'wx-space-token' })).toBe(true);
+        expect(
+          await repo.existsWechatCursorBinding({
+            shareId: 'wx-space-token',
+            binding: { token: '   ', baseUrl: 'https://ilink.example.com' }
+          })
+        ).toBe(true);
+        expect(
+          await repo.existsWechatCursorBinding({
+            shareId: 'wx-space-token',
+            binding: { token: ' ', baseUrl: 'https://ilink.example.com' }
+          })
+        ).toBe(false);
+        expect(
+          await repo.setWechatQrAttempt({ id: wsTokenLink._id, teamId, attemptId: 'att' })
+        ).toBe(true);
+        expect(
+          await repo.confirmWechatBinding({
+            id: wsTokenLink._id,
+            teamId,
+            data: {
+              attemptId: 'att ',
+              token: 'tok-1',
+              baseUrl: 'https://ilink.example.com',
+              accountId: 'acc',
+              loginTime: '2026-12-19T00:00:00.000Z'
+            }
+          })
+        ).toBe('expired');
+      });
+
+      it('uses fg_outlinks indexes in live SeekDB EXPLAIN plans even with exact CAST AS BINARY predicates', async () => {
+        if (ctx.dialect !== 'oceanbase') {
+          return;
+        }
+        const obDb = getOceanBaseExecutor({ runtime: getDbRuntime() });
+        const targetTeamId = createEntityId();
+        const targetTmbId = createEntityId();
+        const targetAppId = createEntityId();
+        const noiseRows = Array.from({ length: 240 }, (_, i) => {
+          const id = createEntityId();
+          const isWechat = i % 10 === 0;
+          return {
+            _id: id,
+            share_id: `noise-share-${i}`,
+            team_id: i < 20 ? targetTeamId : createEntityId(),
+            tmb_id: i < 20 ? targetTmbId : createEntityId(),
+            app_id: i < 20 ? targetAppId : createEntityId(),
+            type: isWechat ? PublishChannelEnum.wechat : PublishChannelEnum.share,
+            name: `Noise ${i}`,
+            usage_points: 0,
+            wecom_bot_id: `other:${id}`,
+            wechat_status: isWechat ? 'online' : null,
+            wechat_token: isWechat ? `wx-tok-${i}` : null
+          };
+        });
+        await obDb.insertInto(OutLinkTableName).values(noiseRows).execute();
+        await sql.raw(`ANALYZE TABLE \`${OutLinkTableName}\``).execute(obDb);
+
+        const executor = obDb.getExecutor();
+        const captureExplain = async (run: () => Promise<unknown>): Promise<string[]> => {
+          const spy = vi.spyOn(executor, 'executeQuery');
+          const captured: CompiledQuery[] = [];
+          try {
+            await run();
+            for (const call of spy.mock.calls) {
+              if (call[0] !== undefined) {
+                captured.push(call[0]);
+              }
+            }
+          } finally {
+            spy.mockRestore();
+          }
+          expect(captured.length).toBeGreaterThan(0);
+          const plans: string[] = [];
+          for (const query of captured) {
+            const explain = await obDb.executeQuery<Record<string, unknown>>(
+              CompiledQuery.raw(`EXPLAIN ${query.sql}`, [...query.parameters])
+            );
+            plans.push(JSON.stringify(explain.rows));
+          }
+          return plans;
+        };
+
+        const [bySharePlan] = await captureExplain(() =>
+          repo.findByShareIdAndType({ shareId: 'noise-share-5', type: PublishChannelEnum.share })
+        );
+        expect(bySharePlan).toContain('outlinks(fg_outlinks_share_id)');
+        expect(bySharePlan).not.toMatch(/TABLE FULL SCAN\s*\|\s*outlinks/);
+
+        const [refsPlan] = await captureExplain(() =>
+          repo.findPublishSourceRefsByShareIds({ shareIds: ['noise-share-5', 'noise-share-6'] })
+        );
+        expect(refsPlan).toContain('outlinks(fg_outlinks_share_id)');
+        expect(refsPlan).not.toMatch(/TABLE FULL SCAN\s*\|\s*outlinks/);
+
+        const [incPlan] = await captureExplain(() =>
+          repo.incrementUsagePointsByShareId({ shareId: 'noise-share-5', delta: 1 })
+        );
+        expect(incPlan).toContain('outlinks(fg_outlinks_share_id)');
+        expect(incPlan).not.toMatch(/TABLE FULL SCAN\s*\|\s*outlinks/);
+
+        const [appTypePlan] = await captureExplain(() =>
+          repo.listByAppAndType({ appId: targetAppId, type: PublishChannelEnum.share })
+        );
+        expect(appTypePlan).toMatch(
+          /outlinks\((?:fg_outlinks_app_type|fg_outlinks_team_app_type)(?:,Reverse)?\)/
+        );
+        expect(appTypePlan).not.toMatch(/TABLE FULL SCAN\s*\|\s*outlinks/);
+
+        const [ownerPlan] = await captureExplain(() =>
+          repo.findOwnerTransferCandidates({ teamId: targetTeamId, tmbId: targetTmbId })
+        );
+        expect(ownerPlan).toContain('outlinks(fg_outlinks_team_tmb_app)');
+        expect(ownerPlan).not.toMatch(/TABLE FULL SCAN\s*\|\s*outlinks/);
+
+        const [wechatScanPlan] = await captureExplain(async () => {
+          for await (const _ of repo.iterateOnlineWechatShareIds()) {
+            break;
+          }
+        });
+        expect(wechatScanPlan).toContain('outlinks(fg_outlinks_wechat_online)');
+        expect(wechatScanPlan).not.toMatch(/TABLE FULL SCAN\s*\|\s*outlinks/);
       });
     });
   }

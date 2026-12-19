@@ -1,3 +1,4 @@
+import { CompiledQuery, sql } from 'kysely';
 import { Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -10,6 +11,7 @@ import {
 } from '@fastgpt/dal/db/errors';
 import { DEFAULT_MONGO_INSERT_CHUNK_SIZE } from '@fastgpt/dal/db/mongo/query';
 import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
+import { getOceanBaseExecutor } from '@fastgpt/dal/db/oceanbase/base';
 import { parseRepoRow } from '@fastgpt/dal/db/parse';
 import { coreOceanBaseDdls } from '@fastgpt/dal/db/repos/registry';
 import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
@@ -871,6 +873,61 @@ describe('ChatInputGuideRepository dual-engine live contract (MongoDB + OceanBas
         } finally {
           idInsertSpy.mockRestore();
         }
+      });
+
+      it('uses fg_chat_input_guide_app_id index in live SeekDB EXPLAIN plans', async () => {
+        if (ctx.dialect !== 'oceanbase') {
+          return;
+        }
+        const obDb = getOceanBaseExecutor({ runtime: getDbRuntime() });
+        const targetAppId = createEntityId();
+        const noise = Array.from({ length: 240 }, (_, i) => ({
+          _id: createEntityId(),
+          app_id: i < 40 ? targetAppId : createEntityId(),
+          text: `noise-guide-${i}`
+        }));
+        await obDb.insertInto(ChatInputGuideTableName).values(noise).execute();
+        await sql.raw(`ANALYZE TABLE \`${ChatInputGuideTableName}\``).execute(obDb);
+
+        const executor = obDb.getExecutor();
+        const captureExplain = async (run: () => Promise<unknown>): Promise<string[]> => {
+          const spy = vi.spyOn(executor, 'executeQuery');
+          const captured: CompiledQuery[] = [];
+          try {
+            await run();
+            for (const call of spy.mock.calls) {
+              if (call[0] !== undefined) {
+                captured.push(call[0]);
+              }
+            }
+          } finally {
+            spy.mockRestore();
+          }
+          expect(captured.length).toBeGreaterThan(0);
+          const plans: string[] = [];
+          for (const query of captured) {
+            const explain = await obDb.executeQuery<Record<string, unknown>>(
+              CompiledQuery.raw(`EXPLAIN ${query.sql}`, [...query.parameters])
+            );
+            plans.push(JSON.stringify(explain.rows));
+          }
+          return plans;
+        };
+
+        const pagePlans = await captureExplain(() =>
+          repo.findPage({ appId: targetAppId, offset: 0, limit: 20 })
+        );
+        expect(pagePlans).toHaveLength(2);
+        for (const plan of pagePlans) {
+          expect(plan).toMatch(/chat_input_guides\(fg_chat_input_guide_app_id(?:,Reverse)?\)/);
+          expect(plan).not.toMatch(/TABLE FULL SCAN\s*\|\s*chat_input_guides/);
+        }
+
+        const [recentPlan] = await captureExplain(() =>
+          repo.findRecentByAppId({ appId: targetAppId, limit: 10 })
+        );
+        expect(recentPlan).toMatch(/chat_input_guides\(fg_chat_input_guide_app_id(?:,Reverse)?\)/);
+        expect(recentPlan).not.toMatch(/TABLE FULL SCAN\s*\|\s*chat_input_guides/);
       });
     });
   }

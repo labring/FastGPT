@@ -1,4 +1,4 @@
-import { sql } from 'kysely';
+import { CompiledQuery, sql } from 'kysely';
 import { Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -679,6 +679,57 @@ describe('AppLogKeysRepository dual-engine live contract (MongoDB + OceanBase/Se
           logKeys: [{ key: AppLogKeysEnum.USER, enable: true }]
         });
         expect(await repo.findByTeamAndApp({ teamId, appId: rolledBackAppId })).toBeNull();
+      });
+
+      it('uses fg_app_log_keys indexes in live SeekDB EXPLAIN plans', async () => {
+        if (ctx.dialect !== 'oceanbase') {
+          return;
+        }
+        const obDb = getOceanBaseExecutor({ runtime: getDbRuntime() });
+        const targetTeamId = createEntityId();
+        const targetAppId = createEntityId();
+        const noise = Array.from({ length: 220 }, (_, i) => ({
+          _id: createEntityId(),
+          team_id: i === 5 ? targetTeamId : createEntityId(),
+          app_id: i === 5 ? targetAppId : createEntityId(),
+          log_keys: '[]'
+        }));
+        await obDb.insertInto(AppLogKeysTableName).values(noise).execute();
+        await sql.raw(`ANALYZE TABLE \`${AppLogKeysTableName}\``).execute(obDb);
+
+        const executor = obDb.getExecutor();
+        const captureExplain = async (run: () => Promise<unknown>): Promise<string[]> => {
+          const spy = vi.spyOn(executor, 'executeQuery');
+          const captured: CompiledQuery[] = [];
+          try {
+            await run();
+            for (const call of spy.mock.calls) {
+              if (call[0] !== undefined) {
+                captured.push(call[0]);
+              }
+            }
+          } finally {
+            spy.mockRestore();
+          }
+          const plans: string[] = [];
+          for (const query of captured) {
+            const explain = await obDb.executeQuery<Record<string, unknown>>(
+              CompiledQuery.raw(`EXPLAIN ${query.sql}`, [...query.parameters])
+            );
+            plans.push(JSON.stringify(explain.rows));
+          }
+          return plans;
+        };
+
+        const [findPlan] = await captureExplain(() =>
+          repo.findByTeamAndApp({ teamId: targetTeamId, appId: targetAppId })
+        );
+        expect(findPlan).toContain('app_log_keys(fg_app_log_keys_team_app)');
+        expect(findPlan).not.toMatch(/TABLE FULL SCAN\s*\|\s*app_log_keys/);
+
+        const [deletePlan] = await captureExplain(() => repo.deleteByAppId({ appId: targetAppId }));
+        expect(deletePlan).toContain('app_log_keys(fg_app_log_keys_app_id)');
+        expect(deletePlan).not.toMatch(/TABLE FULL SCAN\s*\|\s*app_log_keys/);
       });
     });
   }

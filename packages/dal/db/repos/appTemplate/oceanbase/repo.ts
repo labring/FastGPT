@@ -1,4 +1,4 @@
-import type { Selectable } from 'kysely';
+import { sql, type Selectable, type SqlBool } from 'kysely';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { OceanBaseRepositoryBase, parseOceanBaseJsonColumn } from '../../../oceanbase/base';
 import { clampQueryLimit } from '../../../parse';
@@ -53,6 +53,10 @@ const APP_TEMPLATE_FULL_COLUMNS = [
 const APP_TEMPLATE_TAG_DELETE_BATCH_SIZE = 500;
 const DEFAULT_APP_TEMPLATE_ORDER = -1;
 const EMPTY_JSON_ARRAY = '[]';
+
+// utf8mb4_bin 仍遵循 PAD SPACE 忽略尾随空格，配合索引列等值筛选后叠加字节级精确比较。
+const exactBinaryEquals = (column: 'template_id' | 'tag', value: string) =>
+  sql<SqlBool>`CAST(${sql.ref(column)} AS BINARY) = CAST(${value} AS BINARY)`;
 
 const toNullableBoolean = (value: number | boolean | null): boolean | null =>
   value === null ? null : Boolean(value);
@@ -336,6 +340,7 @@ export class OceanBaseAppTemplateRepository
       .selectFrom(AppTemplateTableName)
       .select(APP_TEMPLATE_FULL_COLUMNS)
       .where('template_id', '=', input.templateId)
+      .where(exactBinaryEquals('template_id', input.templateId))
       .limit(1)
       .executeTakeFirst();
 
@@ -361,6 +366,7 @@ export class OceanBaseAppTemplateRepository
       .selectFrom(AppTemplateTableName)
       .select(['_id', 'template_id', 'name', 'avatar'])
       .where('template_id', '=', input.templateId)
+      .where(exactBinaryEquals('template_id', input.templateId))
       .limit(1)
       .executeTakeFirst();
 
@@ -468,6 +474,7 @@ export class OceanBaseAppTemplateRepository
               .selectFrom(AppTemplateTableName)
               .select(['_id', 'template_id', 'name', 'avatar'])
               .where('template_id', '=', parsed.templateId)
+              .where(exactBinaryEquals('template_id', parsed.templateId))
               .orderBy('_id', 'asc')
               .limit(1)
         });
@@ -611,6 +618,7 @@ export class OceanBaseAppTemplateRepository
                   .selectFrom(AppTemplateTableName)
                   .select('_id')
                   .where('template_id', '=', item.templateId)
+                  .where(exactBinaryEquals('template_id', item.templateId))
                   .orderBy('_id', 'asc')
                   .limit(1)
             });
@@ -674,6 +682,7 @@ export class OceanBaseAppTemplateRepository
                   .selectFrom(AppTemplateTableName)
                   .select('_id')
                   .where('template_id', '=', item.templateId)
+                  .where(exactBinaryEquals('template_id', item.templateId))
                   .orderBy('_id', 'asc')
                   .limit(1)
             });
@@ -730,6 +739,7 @@ export class OceanBaseAppTemplateRepository
               .selectFrom(AppTemplateTableName)
               .select(['_id', 'template_id', 'name', 'avatar'])
               .where('template_id', '=', input.templateId)
+              .where(exactBinaryEquals('template_id', input.templateId))
               .orderBy('_id', 'asc')
               .limit(1)
         });
@@ -763,6 +773,7 @@ export class OceanBaseAppTemplateRepository
             .select('template_row_id')
             .distinct()
             .where('tag', '=', input.tag)
+            .where(exactBinaryEquals('tag', input.tag))
             .orderBy('template_row_id', 'asc')
             .limit(APP_TEMPLATE_TAG_DELETE_BATCH_SIZE);
 
@@ -804,6 +815,7 @@ export class OceanBaseAppTemplateRepository
                   .distinct()
                   .where('template_row_id', 'in', lockedParentIds)
                   .where('tag', '=', input.tag)
+                  .where(exactBinaryEquals('tag', input.tag))
             });
             const verifiedIds = verifiedTagRows.map((row) => row.template_row_id);
 

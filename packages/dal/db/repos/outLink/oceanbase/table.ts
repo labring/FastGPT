@@ -1,4 +1,4 @@
-import type { ColumnType } from 'kysely';
+import type { ColumnType, GeneratedAlways } from 'kysely';
 
 export const OutLinkTableName = 'outlinks';
 
@@ -28,6 +28,7 @@ export type OutLinkOceanBaseRow = {
   show_node_status: number | null;
   show_raw_source: number | null;
   wecom_bot_id: string;
+  wecom_bot_id_hash: GeneratedAlways<string>;
   wechat_status: string | null;
   wechat_token: string | null;
   wechat_base_url: string | null;
@@ -58,7 +59,7 @@ export const OUT_LINK_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`outlinks\` (
   \`tmb_id\` VARCHAR(24) NOT NULL,
   \`app_id\` VARCHAR(24) NOT NULL,
   \`type\` VARCHAR(64) NOT NULL,
-  \`name\` VARCHAR(512) NULL,
+  \`name\` MEDIUMTEXT NULL,
   \`usage_points\` DOUBLE NULL,
   \`last_time\` DATETIME(3) NULL,
   \`show_running_status\` TINYINT(1) NULL,
@@ -77,9 +78,10 @@ export const OUT_LINK_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`outlinks\` (
   \`show_node_status\` TINYINT(1) NULL,
   \`show_raw_source\` TINYINT(1) NULL,
   \`wecom_bot_id\` VARCHAR(512) NOT NULL,
+  \`wecom_bot_id_hash\` CHAR(64) GENERATED ALWAYS AS (SHA2(\`wecom_bot_id\`, 256)) STORED NOT NULL,
   \`wechat_status\` VARCHAR(32) NULL,
-  \`wechat_token\` VARCHAR(512) NULL,
-  \`wechat_base_url\` VARCHAR(512) NULL,
+  \`wechat_token\` MEDIUMTEXT NULL,
+  \`wechat_base_url\` MEDIUMTEXT NULL,
   \`wechat_login_time\` VARCHAR(64) NULL,
   \`wechat_binding_id\` VARCHAR(128) NULL,
   \`wechat_qr_attempt_id\` VARCHAR(128) NULL,
@@ -89,6 +91,6 @@ export const OUT_LINK_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`outlinks\` (
   KEY \`fg_outlinks_team_tmb_app\` (\`team_id\`, \`tmb_id\`, \`app_id\`),
   KEY \`fg_outlinks_team_app_type\` (\`team_id\`, \`app_id\`, \`type\`),
   KEY \`fg_outlinks_app_type\` (\`app_id\`, \`type\`, \`_id\`),
-  UNIQUE KEY \`fg_outlinks_wecom_bot_id\` (\`wecom_bot_id\`),
+  UNIQUE KEY \`fg_outlinks_wecom_bot_hash\` (\`wecom_bot_id_hash\`),
   KEY \`fg_outlinks_wechat_online\` (\`type\`, \`wechat_status\`, \`_id\`)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`;

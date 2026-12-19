@@ -85,8 +85,9 @@ export class OceanBaseAppRecordRepository
       .selectFrom(AppRecordTableName)
       .select('app_id')
       .where('tmb_id', '=', normalizedTmbId)
-      // 对齐联合索引 fg_app_records_tmb_last (tmb_id, last_used_time DESC)，NULL 值自然排在有效时间之后。
+      // 对齐联合索引 fg_app_records_tmb_last (tmb_id, last_used_time, _id)，以 _id DESC 作为同值确定性决胜副键，NULL 时间排在末尾。
       .orderBy('last_used_time', 'desc')
+      .orderBy('_id', 'desc')
       .limit(normalizedLimit)
       .execute();
 
