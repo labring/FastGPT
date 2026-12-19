@@ -45,7 +45,8 @@ import {
 const backends = createContractBackends({
   mongoCollections: [orgMongoCollection],
   oceanBaseTables: [OrgTableName],
-  oceanBaseDdls: coreOceanBaseDdls
+  // 全量注册表幂等建表由 schema-drift-guard.test.ts 覆盖，单域契约仅建本表避免共享 SeekDB 启动超时。
+  oceanBaseDdls: [ORG_OCEANBASE_DDL]
 });
 
 describe.each(backends)('OrgRepository contract ($name)', (backend) => {

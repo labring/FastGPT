@@ -1,4 +1,4 @@
-import { CompiledQuery, sql, type Kysely } from 'kysely';
+import { sql, type Kysely } from 'kysely';
 import mongoose, { Schema, type ClientSession } from 'mongoose';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -33,6 +33,7 @@ import {
   AccountCancellationTableName,
   type AccountCancellationDatabase
 } from '../../../../db/repos/accountCancellation/oceanbase/table';
+import { createOceanBaseExplainCapture } from '../oceanbaseExplainTestHelpers';
 
 const makeHexId = (seed: string): string => seed.repeat(24).slice(0, 24);
 const USER_A = makeHexId('a');
@@ -207,7 +208,8 @@ describe('AccountCancellationRepository contract', () => {
   const backends = createContractBackends({
     mongoCollections: [accountCancellationMongoCollection],
     oceanBaseTables: [AccountCancellationTableName],
-    oceanBaseDdls: coreOceanBaseDdls
+    // 全量注册表幂等建表由 schema-drift-guard.test.ts 覆盖，单域契约仅建本表避免共享 SeekDB 启动超时。
+    oceanBaseDdls: [ACCOUNT_CANCELLATION_OCEANBASE_DDL]
   });
 
   describe.each(backends)('$name backend', (backend) => {
@@ -838,47 +840,67 @@ describe('AccountCancellationRepository contract', () => {
           requested_at: new Date(fromInclusive.getTime() + idx * 1000),
           notification_status: 0
         }));
+        const finalizingUserId = noiseRows.find((row) => row.status === 'finalizing')!.user_id;
         await obDb.insertInto(AccountCancellationTableName).values(noiseRows).execute();
         await sql.raw(`ANALYZE TABLE \`${AccountCancellationTableName}\``).execute(obDb);
 
-        const explainPlan = async (run: () => Promise<unknown>): Promise<string> => {
-          const executor = obDb.getExecutor();
-          const executeSpy = vi.spyOn(executor, 'executeQuery');
-          const captured: CompiledQuery[] = [];
-          try {
-            await run();
-            for (const call of executeSpy.mock.calls) {
-              if (call[0] !== undefined) {
-                captured.push(call[0]);
-              }
-            }
-          } finally {
-            executeSpy.mockRestore();
-          }
-          expect(captured.length).toBeGreaterThanOrEqual(1);
-          const plans: string[] = [];
-          for (const query of captured) {
-            const explainRes = await obDb.executeQuery<Record<string, unknown>>(
-              CompiledQuery.raw(`EXPLAIN ${query.sql}`, [...query.parameters])
-            );
-            plans.push(JSON.stringify(explainRes.rows));
-          }
-          return plans.join('\n');
-        };
+        const { captureNonTx, explainQueries } =
+          createOceanBaseExplainCapture<AccountCancellationDatabase>({
+            executor: obDb,
+            repoToken: AccountCancellationRepoToken
+          });
 
-        const windowPlan = await explainPlan(() =>
+        const windowCaptured = await captureNonTx(() =>
           repo.findPendingInRequestedAtWindow({ fromInclusive, toExclusive })
         );
-        expect(windowPlan).toContain('account_cancellation(fg_ac_status_req)');
-        expect(windowPlan).not.toContain('TABLE FULL SCAN');
-
-        const scanPlan = await explainPlan(() =>
-          collectCandidates(
-            repo.iterateFinalizationCandidates({ status: 'pending', requestedBefore: toExclusive })
-          )
+        expect(windowCaptured).toHaveLength(1);
+        const [windowPlan] = await explainQueries(windowCaptured);
+        expect(windowPlan?.plan, windowPlan?.sql).toContain(
+          'account_cancellation(fg_ac_status_req)'
         );
-        expect(scanPlan).toContain('account_cancellation(fg_ac_status_req)');
-        expect(scanPlan).not.toContain('TABLE FULL SCAN');
+        expect(windowPlan?.plan, windowPlan?.sql).not.toContain('TABLE FULL SCAN');
+
+        // FINALIZATION_SCAN_BATCH_SIZE = 100，250 条 'finalizing' 行会真实触发 3 页查询并覆盖第 2 页游标 OR 分支。
+        let scannedCount = 0;
+        const scanCaptured = await captureNonTx(async () => {
+          const rows = await collectCandidates(
+            repo.iterateFinalizationCandidates({ status: 'finalizing' })
+          );
+          scannedCount = rows.length;
+        });
+        expect(scannedCount).toBe(250);
+        expect(scanCaptured.length).toBeGreaterThanOrEqual(2);
+        expect(scanCaptured.some((query) => /\bor\b/i.test(query.sql))).toBe(true);
+        const scanPlans = await explainQueries(scanCaptured);
+        expect(scanPlans).toHaveLength(scanCaptured.length);
+        for (const entry of scanPlans) {
+          expect(entry.plan, entry.sql).toContain('account_cancellation(fg_ac_status_req)');
+          expect(entry.plan, entry.sql).not.toContain('TABLE FULL SCAN');
+        }
+
+        const userIndexCases: Array<{ name: string; run: () => Promise<unknown> }> = [
+          {
+            name: 'findByUserId',
+            run: () => repo.findByUserId({ userId: finalizingUserId })
+          },
+          {
+            name: 'findActiveByUserId',
+            run: () => repo.findActiveByUserId({ userId: finalizingUserId })
+          },
+          {
+            name: 'findActiveByUserIds',
+            run: () => repo.findActiveByUserIds({ userIds: [rawUserId, finalizingUserId] })
+          }
+        ];
+        for (const target of userIndexCases) {
+          const captured = await captureNonTx(target.run);
+          expect(captured, target.name).toHaveLength(1);
+          const [explain] = await explainQueries(captured);
+          expect(explain?.plan, `${target.name}: ${explain?.sql}`).toContain(
+            'account_cancellation(fg_ac_user_id)'
+          );
+          expect(explain?.plan, `${target.name}: ${explain?.sql}`).not.toContain('TABLE FULL SCAN');
+        }
       }
     });
   });

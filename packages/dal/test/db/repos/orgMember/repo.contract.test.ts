@@ -1,3 +1,4 @@
+import { sql, type Kysely } from 'kysely';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { injectRepo } from '@fastgpt/dal/db/container';
@@ -8,6 +9,7 @@ import { isOceanBaseUniqueConflictOnKey } from '@fastgpt/dal/db/oceanbase/base';
 import { OrgMemberRepoToken } from '@fastgpt/dal/db/repos/orgMember/repo';
 import type { OrgMemberRepository } from '@fastgpt/dal/db/repos/orgMember/repo.type';
 import { coreMongoCollections, coreOceanBaseDdls } from '@fastgpt/dal/db/repos/registry';
+import { getDbRuntime } from '@fastgpt/dal/db/runtime';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
@@ -22,13 +24,16 @@ import {
 } from '../../../../db/repos/orgMember/mongo/schema';
 import {
   ORG_MEMBER_OCEANBASE_DDL,
-  OrgMemberTableName
+  OrgMemberTableName,
+  type OrgMemberDatabase
 } from '../../../../db/repos/orgMember/oceanbase/table';
+import { createOceanBaseExplainCapture } from '../oceanbaseExplainTestHelpers';
 
 const backends = createContractBackends({
   mongoCollections: [orgMemberMongoCollection],
   oceanBaseTables: [OrgMemberTableName],
-  oceanBaseDdls: coreOceanBaseDdls
+  // 全量注册表幂等建表由 schema-drift-guard.test.ts 覆盖，单域契约仅建本表避免共享 SeekDB 启动超时。
+  oceanBaseDdls: [ORG_MEMBER_OCEANBASE_DDL]
 });
 
 describe.each(backends)('OrgMemberRepository contract ($name)', (backend) => {
@@ -292,6 +297,97 @@ describe.each(backends)('OrgMemberRepository contract ($name)', (backend) => {
     } finally {
       foreignDialect.dispose('aborted');
       wrongDatasource.dispose('aborted');
+    }
+  });
+
+  it('uses declared OceanBase fg_tom_* indexes without TABLE FULL SCAN', async () => {
+    if (ctx.dialect !== 'oceanbase') {
+      return;
+    }
+
+    const obDb = getDbRuntime('oceanbase').getOceanBaseExecutorResolver()({
+      datasource: 'main'
+    }) as Kysely<OrgMemberDatabase>;
+
+    // 10 个团队 × 每团队 10 个组织 × 每组织 5 名不同成员（从每团队 20 名成员中轮转选取，共 500 行）。
+    const teamIds = Array.from({ length: 10 }, () => createEntityId());
+    const noiseRows: Array<{ _id: string; team_id: string; org_id: string; tmb_id: string }> = [];
+    let targetTeamId = '';
+    let targetOrgId = '';
+    let targetTmbId = '';
+
+    for (const [teamIdx, tid] of teamIds.entries()) {
+      const orgIds = Array.from({ length: 10 }, () => createEntityId());
+      const tmbIds = Array.from({ length: 20 }, () => createEntityId());
+      if (teamIdx === 0) {
+        targetTeamId = tid;
+        targetOrgId = orgIds[0]!;
+        targetTmbId = tmbIds[0]!;
+      }
+      for (const [orgIdx, oid] of orgIds.entries()) {
+        for (let memberIdx = 0; memberIdx < 5; memberIdx += 1) {
+          noiseRows.push({
+            _id: createEntityId(),
+            team_id: tid,
+            org_id: oid,
+            tmb_id: tmbIds[(orgIdx * 3 + memberIdx) % tmbIds.length]!
+          });
+        }
+      }
+    }
+
+    await obDb.insertInto(OrgMemberTableName).values(noiseRows).execute();
+    await sql.raw(`ANALYZE TABLE \`${OrgMemberTableName}\``).execute(obDb);
+
+    const { captureNonTx, explainQueries } = createOceanBaseExplainCapture<OrgMemberDatabase>({
+      executor: obDb,
+      repoToken: OrgMemberRepoToken
+    });
+
+    const cases: Array<{ name: string; expectedIndex: string; run: () => Promise<unknown> }> = [
+      {
+        name: 'listOrgIdsByTeamAndTmb',
+        expectedIndex: 'team_org_members(fg_tom_team_tmb)',
+        run: () => repo.listOrgIdsByTeamAndTmb({ teamId: targetTeamId, tmbId: targetTmbId })
+      },
+      {
+        name: 'listByTmbs',
+        expectedIndex: 'team_org_members(fg_tom_team_tmb)',
+        run: () => repo.listByTmbs({ teamId: targetTeamId, tmbIds: [targetTmbId] })
+      },
+      {
+        name: 'listByOrgIds',
+        expectedIndex: 'team_org_members(fg_tom_team_org_tmb)',
+        run: () => repo.listByOrgIds({ teamId: targetTeamId, orgIds: [targetOrgId] })
+      },
+      {
+        name: 'listTmbIdsByTeamAndOrgIds',
+        expectedIndex: 'team_org_members(fg_tom_team_org_tmb)',
+        run: () => repo.listTmbIdsByTeamAndOrgIds({ teamId: targetTeamId, orgIds: [targetOrgId] })
+      },
+      {
+        name: 'existsByTeamOrgAndTmb',
+        expectedIndex: 'team_org_members(fg_tom_team_org_tmb)',
+        run: () =>
+          repo.existsByTeamOrgAndTmb({
+            teamId: targetTeamId,
+            orgId: targetOrgId,
+            tmbId: targetTmbId
+          })
+      },
+      {
+        name: 'countByTeamAndOrg',
+        expectedIndex: 'team_org_members(fg_tom_team_org_tmb)',
+        run: () => repo.countByTeamAndOrg({ teamId: targetTeamId, orgId: targetOrgId })
+      }
+    ];
+
+    for (const target of cases) {
+      const captured = await captureNonTx(target.run);
+      expect(captured, target.name).toHaveLength(1);
+      const [explain] = await explainQueries(captured);
+      expect(explain?.plan, `${target.name}: ${explain?.sql}`).toContain(target.expectedIndex);
+      expect(explain?.plan, `${target.name}: ${explain?.sql}`).not.toContain('TABLE FULL SCAN');
     }
   });
 });

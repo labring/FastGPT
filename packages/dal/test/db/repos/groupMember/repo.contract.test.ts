@@ -1,3 +1,4 @@
+import { sql, type Kysely } from 'kysely';
 import { Types } from 'mongoose';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
@@ -14,7 +15,7 @@ import {
   type GroupMemberRepository
 } from '@fastgpt/dal/db/repos/groupMember/repo.type';
 import { coreMongoCollections, coreOceanBaseDdls } from '@fastgpt/dal/db/repos/registry';
-import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
+import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
@@ -30,13 +31,16 @@ import {
 } from '../../../../db/repos/groupMember/mongo/schema';
 import {
   GROUP_MEMBER_OCEANBASE_DDL,
-  GroupMemberTableName
+  GroupMemberTableName,
+  type GroupMemberDatabase
 } from '../../../../db/repos/groupMember/oceanbase/table';
+import { createOceanBaseExplainCapture } from '../oceanbaseExplainTestHelpers';
 
 const backends = createContractBackends({
   mongoCollections: [groupMemberMongoCollection],
   oceanBaseTables: [GroupMemberTableName],
-  oceanBaseDdls: coreOceanBaseDdls
+  // 全量注册表幂等建表由 schema-drift-guard.test.ts 覆盖，单域契约仅建本表避免共享 SeekDB 启动超时。
+  oceanBaseDdls: [GROUP_MEMBER_OCEANBASE_DDL]
 });
 
 describe.each(backends)('GroupMemberRepository contract ($name)', (backend) => {
@@ -611,6 +615,68 @@ describe.each(backends)('GroupMemberRepository contract ($name)', (backend) => {
     } finally {
       foreignDialect.dispose('aborted');
       wrongDatasource.dispose('aborted');
+    }
+  });
+
+  it('uses declared OceanBase fg_tgm_* indexes without TABLE FULL SCAN', async () => {
+    if (ctx.dialect !== 'oceanbase') {
+      return;
+    }
+
+    const obDb = getDbRuntime('oceanbase').getOceanBaseExecutorResolver()({
+      datasource: 'main'
+    }) as Kysely<GroupMemberDatabase>;
+
+    // 50 个群组 × 每组 10 名不同成员（共 500 行，每个 tmb 均分散在 10 个不同群组），提供贴近生产的选择度分布。
+    const groupIds = Array.from({ length: 50 }, () => createEntityId());
+    const tmbIds = Array.from({ length: 50 }, () => createEntityId());
+    const noiseRows = groupIds.flatMap((gid, groupIdx) =>
+      Array.from({ length: 10 }, (_, memberIdx) => ({
+        _id: createEntityId(),
+        group_id: gid,
+        tmb_id: tmbIds[(groupIdx * 7 + memberIdx) % tmbIds.length]!,
+        role: memberIdx === 0 ? GroupMemberRole.owner : GroupMemberRole.member
+      }))
+    );
+    await obDb.insertInto(GroupMemberTableName).values(noiseRows).execute();
+    await sql.raw(`ANALYZE TABLE \`${GroupMemberTableName}\``).execute(obDb);
+
+    const targetGroupId = groupIds[0]!;
+    const targetTmbId = tmbIds[0]!;
+    const { captureNonTx, explainQueries } = createOceanBaseExplainCapture<GroupMemberDatabase>({
+      executor: obDb,
+      repoToken: GroupMemberRepoToken
+    });
+
+    const cases: Array<{ name: string; expectedIndex: string; run: () => Promise<unknown> }> = [
+      {
+        name: 'listByTmb',
+        expectedIndex: 'team_group_members(fg_tgm_tmb_id)',
+        run: () => repo.listByTmb({ tmbId: targetTmbId })
+      },
+      {
+        name: 'findByGroupAndTmb',
+        expectedIndex: 'team_group_members(fg_tgm_group_tmb)',
+        run: () => repo.findByGroupAndTmb({ groupId: targetGroupId, tmbId: targetTmbId })
+      },
+      {
+        name: 'listByGroupIds',
+        expectedIndex: 'team_group_members(fg_tgm_group_id)',
+        run: () => repo.listByGroupIds({ groupIds: [targetGroupId] })
+      },
+      {
+        name: 'listDisplayByGroupId',
+        expectedIndex: 'team_group_members(fg_tgm_group_id)',
+        run: () => repo.listDisplayByGroupId({ groupId: targetGroupId })
+      }
+    ];
+
+    for (const target of cases) {
+      const captured = await captureNonTx(target.run);
+      expect(captured, target.name).toHaveLength(1);
+      const [explain] = await explainQueries(captured);
+      expect(explain?.plan, `${target.name}: ${explain?.sql}`).toContain(target.expectedIndex);
+      expect(explain?.plan, `${target.name}: ${explain?.sql}`).not.toContain('TABLE FULL SCAN');
     }
   });
 });

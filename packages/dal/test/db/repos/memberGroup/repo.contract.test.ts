@@ -36,7 +36,10 @@ import {
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import { groupMemberMongoCollection } from '../../../../db/repos/groupMember/mongo/schema';
-import { GroupMemberTableName } from '../../../../db/repos/groupMember/oceanbase/table';
+import {
+  GROUP_MEMBER_OCEANBASE_DDL,
+  GroupMemberTableName
+} from '../../../../db/repos/groupMember/oceanbase/table';
 import {
   MemberGroupCollectionName,
   memberGroupMongoCollection
@@ -51,7 +54,8 @@ import {
 const backends = createContractBackends({
   mongoCollections: [memberGroupMongoCollection, groupMemberMongoCollection],
   oceanBaseTables: [MemberGroupTableName, GroupMemberTableName],
-  oceanBaseDdls: coreOceanBaseDdls
+  // 全量注册表幂等建表由 schema-drift-guard.test.ts 覆盖，单域契约仅建本域所需表避免共享 SeekDB 启动超时。
+  oceanBaseDdls: [MEMBER_GROUP_OCEANBASE_DDL, GROUP_MEMBER_OCEANBASE_DDL]
 });
 
 describe.each(backends)('MemberGroupRepository contract ($name)', (backend) => {
