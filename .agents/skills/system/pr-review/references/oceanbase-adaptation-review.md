@@ -30,7 +30,7 @@ Phase 1B 并行接入多个领域仓储，防止各 PR 各自造轮子或架构�
    - 审查时必须用 `rg` 对照 `packages/dal/db/oceanbase/base.ts` 与已合入标杆仓储（如 `openApi/oceanbase/`、`openApiTag/oceanbase/`），拦截重复实现的 `parseJson*`、`escapeLike*`、`runWith*Tx`、`with*UniqueConflict` 等同构辅助函数，要求统一收口到 `base.ts` 后复用。
 2. **反过度抽象与风格收敛（`T0-2`）**
    - 严禁在单个 OB 适配 PR 内自研通用 Filter-to-SQL 翻译器、动态字段映射框架或多余的中间抽象基类；要求平铺直白的 Kysely 查询 + 显式 `SELECT_COLUMNS` + 私有 `mapRow` 映射。
-   - 核验 `runWithTx` 等调用不保留绕过 `this.db(tx)` 校验的冗余旁路参数。
+   - 核验写事务统一使用 `const writeTx = this.prepareWriteTx(tx)` 与 `writeTx.run(fn)`（向子表透传 `activeTx`），不保留绕过 `this.db(tx)` 校验的冗余旁路参数。
 3. **单 PR 改动面克制**
    - OB 适配 PR 只允许包含目标域 OB 实现、`repo.ts` 挂载、注册表与版本化迁移登记、契约测试与必要的 `{ dialect: 'mongo' }` 方言收尾；严禁顺带修改无关业务逻辑、重构未涉及的 `mongo/` 实现或随意改动 `repo.type.ts` 契约（存量 Mongo 业务缺陷应记录并另开 PR）。
 

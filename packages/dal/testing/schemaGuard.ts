@@ -19,6 +19,12 @@ import {
   type MongoIndexSyncReport
 } from '../db/mongo/indexSync';
 import { createMongoTestHarness, createOceanBaseTestHarness } from './index';
+import {
+  inspectOceanBaseDdlCompliance,
+  inspectOceanBaseDomainDirectoryPurity,
+  inspectOceanBaseRepoRedlines,
+  inspectOceanBaseRootDirectoryPurity
+} from './oceanbaseGuard';
 
 /** 动态发现 `db/repos/` 下所有仓储域目录（含嵌套子仓储），跳过 `_catalog`/`_shared`/`mongo`/`oceanbase`。 */
 export const discoverDalRepoDomains = (reposRoot: string, prefix = ''): string[] => {
@@ -808,7 +814,8 @@ export const inspectOceanBaseCoverage = ({
   oceanBaseMigrations,
   legacyMongoOnlyRepos = new Set<string>(),
   cqrsReadViewRepos = new Set<string>(),
-  pendingOceanBaseRepos = new Set<string>()
+  pendingOceanBaseRepos = new Set<string>(),
+  allowedOceanBaseRootEntries
 }: {
   reposRoot: string;
   oceanBaseDdls: readonly string[];
@@ -816,8 +823,11 @@ export const inspectOceanBaseCoverage = ({
   legacyMongoOnlyRepos?: ReadonlySet<string>;
   cqrsReadViewRepos?: ReadonlySet<string>;
   pendingOceanBaseRepos?: ReadonlySet<string>;
+  allowedOceanBaseRootEntries?: ReadonlySet<string>;
 }): OceanBaseCoverageReport => {
-  const violations: string[] = [];
+  const violations: string[] = [
+    ...inspectOceanBaseRootDirectoryPurity({ reposRoot, allowedOceanBaseRootEntries })
+  ];
   const repoDomains = discoverDalRepoDomains(reposRoot);
   const domainSet = new Set(repoDomains);
 
@@ -830,6 +840,9 @@ export const inspectOceanBaseCoverage = ({
       );
       continue;
     }
+    violations.push(
+      ...inspectOceanBaseDdlCompliance(ddl, `Exported oceanBaseDdls (${tables.join(', ')})`)
+    );
     for (const tableName of tables) {
       if (registeredDdlTables.has(tableName)) {
         violations.push(`Duplicate OceanBase DDL table "${tableName}" in exported oceanBaseDdls`);
@@ -844,7 +857,16 @@ export const inspectOceanBaseCoverage = ({
   const migrationIdsByTable = new Map<string, string[]>();
   for (const migration of oceanBaseMigrations) {
     for (const statement of migration.up) {
-      for (const tableName of extractOceanBaseCreateTableNames(statement)) {
+      const createdTables = extractOceanBaseCreateTableNames(statement);
+      if (createdTables.length > 0) {
+        violations.push(
+          ...inspectOceanBaseDdlCompliance(
+            statement,
+            `OceanBase migration "${migration.id}" (${createdTables.join(', ')})`
+          )
+        );
+      }
+      for (const tableName of createdTables) {
         let dsSet = migrationDatasourcesByTable.get(tableName);
         if (dsSet === undefined) {
           dsSet = new Set<DbDatasource>();
@@ -900,12 +922,26 @@ export const inspectOceanBaseCoverage = ({
   for (const domain of repoDomains) {
     const repoPath = path.join(reposRoot, domain, 'repo.ts');
     const mongoSchemaPath = path.join(reposRoot, domain, 'mongo/schema.ts');
-    const obTablePath = path.join(reposRoot, domain, 'oceanbase/table.ts');
-    const obRepoPath = path.join(reposRoot, domain, 'oceanbase/repo.ts');
+    const obDirPath = path.join(reposRoot, domain, 'oceanbase');
+    const obTablePath = path.join(obDirPath, 'table.ts');
+    const obRepoPath = path.join(obDirPath, 'repo.ts');
 
     const hasObTableFile = fs.existsSync(obTablePath);
     const hasObRepoFile = fs.existsSync(obRepoPath);
     const hasObProvider = hasOceanBaseProviderInRepoFile(repoPath);
+
+    if (!legacyMongoOnlyRepos.has(domain)) {
+      violations.push(
+        ...inspectOceanBaseDomainDirectoryPurity({
+          obDirPath,
+          domain,
+          isCqrsReadView: cqrsReadViewRepos.has(domain)
+        })
+      );
+      if (hasObRepoFile) {
+        violations.push(...inspectOceanBaseRepoRedlines(obRepoPath, domain));
+      }
+    }
 
     if (legacyMongoOnlyRepos.has(domain)) {
       matchedLegacyRepos.push(domain);

@@ -13,6 +13,7 @@ import { isValidEntityId, normalizeEntityId } from '@fastgpt/global/common/strin
 import { RepositoryBase } from '../base';
 import {
   DbConfigurationError,
+  DbError,
   DbUniqueConflictError,
   isDbUniqueConflictError,
   withUniqueConflict as wrapUniqueConflict
@@ -25,6 +26,9 @@ export const DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE = 500;
 export const MAX_OCEANBASE_INSERT_CHUNK_SIZE = 5_000;
 export const DEFAULT_OCEANBASE_CLAIM_WINDOW_SIZE = 32;
 export const DEFAULT_OCEANBASE_MAX_CLAIM_WINDOWS = 32;
+export const DEFAULT_OCEANBASE_MAX_BIND_PARAMS = 1_500;
+export const MAX_OCEANBASE_BIND_PARAMS = 10_000;
+export const OCEANBASE_LIKE_ESCAPE_CHAR = '!' as const;
 
 const MAX_ERROR_CAUSE_DEPTH = 5;
 const OCEANBASE_DUP_KEY_TRAILING_RE =
@@ -146,15 +150,18 @@ export const isOceanBaseUniqueConflictOnKey = ({
 
 const OCEANBASE_IDENTIFIER_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)?$/;
 
-const assertBitmaskColumn = (column: string): string => {
+const assertOceanBaseIdentifier = (column: string, contextLabel: string): string => {
   const trimmed = column.trim();
   if (!OCEANBASE_IDENTIFIER_PATTERN.test(trimmed)) {
     throw new RangeError(
-      `OceanBase SQL bitmask column must be a valid identifier ("col" or "table.col"), got "${column}"`
+      `OceanBase SQL ${contextLabel} must be a valid identifier ("col" or "table.col"), got "${column}"`
     );
   }
   return trimmed;
 };
+
+const assertBitmaskColumn = (column: string): string =>
+  assertOceanBaseIdentifier(column, 'bitmask column');
 
 const assertBitmaskValue = (mask: number): number => {
   if (!Number.isSafeInteger(mask) || mask < 0) {
@@ -216,6 +223,95 @@ const isSameClaimCursor = <TKey>(prev: TKey | undefined, next: TKey): boolean =>
     return prev.getTime() === next.getTime();
   }
   return Object.is(prev, next);
+};
+
+/**
+ * 转义 OceanBase `LIKE` 模式中的通配符与非反斜杠转义符（`!`、`%`、`_`），配合 `ESCAPE '!'` 使用。
+ * 不使用反斜杠作为转义符，避免 `NO_BACKSLASH_ESCAPES` 会话与 `mysql2` 文本协议组合触发 `errno 1210`。
+ */
+export const escapeOceanBaseLikePattern = (value: string): string => value.replace(/[!%_]/g, '!$&');
+
+/**
+ * 构造显式带非反斜杠 `ESCAPE '!'` 的 OceanBase `LIKE` 条件表达式（支持列名字符串或自定义 Kysely `RawBuilder` 左侧表达式）。
+ *
+ * 将模式串按 UTF-8 字节以 `Buffer` 绑定并经 `CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin` 还原：
+ * - `mysql2` 文本协议将 `Buffer` 序列化为十六进制字面量 `X'...'`，零反斜杠字符，避免开启 `NO_BACKSLASH_ESCAPES` 时单反斜杠被翻倍为 `\\` 误匹配另一条记录；
+ * - SeekDB 优化器可将常量 `CONVERT(X'...' USING utf8mb4) COLLATE utf8mb4_bin` 折叠为前缀索引 `TABLE RANGE SCAN`。
+ * 调用方需先使用 `escapeOceanBaseLikePattern` 转义字面量片段后再拼接通配符（如 `${escapeOceanBaseLikePattern(prefix)}%`）。
+ */
+export const sqlLikeWithEscape = (
+  column: string | RawBuilder<unknown>,
+  pattern: string
+): RawBuilder<SqlBool> => {
+  const lhs =
+    typeof column === 'string' ? sql.ref(assertOceanBaseIdentifier(column, 'LIKE column')) : column;
+  const patternBytes = Buffer.from(pattern, 'utf8');
+  return sql<SqlBool>`${lhs} LIKE CONVERT(${patternBytes} USING utf8mb4) COLLATE utf8mb4_bin ESCAPE '!'`;
+};
+
+/**
+ * 按无尾空格补齐（NO-PAD）的原始 UTF-8 字节序比较两个字符串（避免 JS UTF-16 `<`/`>` 在非 BMP 字符如 `U+1F600` 与 `\uFFFF` 上反序）。
+ *
+ * 适用范围边界：
+ * - 与 MongoDB 二进制 UTF-8 顺序及 OceanBase `ORDER BY CAST(col AS BINARY)` 一致；
+ * - 对**无尾随 ASCII 空格**的排序键（如 24-hex `EntityId`、trim 后标识符、规范化路径）与 OceanBase `utf8mb4_bin` 一致；
+ * - 注意 OceanBase / MySQL `utf8mb4_bin` 具备 `PAD SPACE` 语义（`'a'` 与 `'a '` 判等并落入副键 `_id` 决胜），而本函数判定 `'a' < 'a '`；
+ *   若跨分片归并的列可能含尾随空格，SQL 侧需以 `ORDER BY CAST(col AS BINARY), _id` 对齐，或仅对规范化无尾空格键使用本函数。
+ */
+export const compareOceanBaseUtf8 = (left: string, right: string): number => {
+  if (left === right) {
+    return 0;
+  }
+  return Buffer.compare(Buffer.from(left, 'utf8'), Buffer.from(right, 'utf8'));
+};
+
+/**
+ * 按单条 SQL 累计绑定参数预算切分批次，防止多分支 `OR × IN` 或 `CAST(... AS BINARY)` 乘积突破
+ * SeekDB 租户内存上限（`errno 4013`）或协议 65,535 占位符上限。
+ *
+ * - 若单个条目自身参数成本大于 `maxParams`，该条目独立成批（由上层按需再拆内部维度）；
+ * - `maxParams` 或 `estimateParams` 返回非法值时 fail-closed 抛 `RangeError`。
+ */
+export const chunkOceanBaseByParamBudget = <T>({
+  items,
+  estimateParams,
+  maxParams = DEFAULT_OCEANBASE_MAX_BIND_PARAMS
+}: {
+  items: readonly T[];
+  estimateParams: (item: T) => number;
+  maxParams?: number;
+}): T[][] => {
+  if (!Number.isInteger(maxParams) || maxParams < 1 || maxParams > MAX_OCEANBASE_BIND_PARAMS) {
+    throw new RangeError(
+      `maxParams must be an integer between 1 and ${MAX_OCEANBASE_BIND_PARAMS}, got ${maxParams}`
+    );
+  }
+  if (items.length === 0) {
+    return [];
+  }
+
+  const batches: T[][] = [];
+  let currentBatch: T[] = [];
+  let currentParams = 0;
+
+  for (const item of items) {
+    const cost = estimateParams(item);
+    if (!Number.isInteger(cost) || cost < 1) {
+      throw new RangeError(`estimateParams must return a positive integer, got ${cost}`);
+    }
+    if (currentBatch.length > 0 && currentParams + cost > maxParams) {
+      batches.push(currentBatch);
+      currentBatch = [item];
+      currentParams = cost;
+    } else {
+      currentBatch.push(item);
+      currentParams += cost;
+    }
+  }
+  if (currentBatch.length > 0) {
+    batches.push(currentBatch);
+  }
+  return batches;
 };
 
 /** 解析 OceanBase `JSON` 列返回值（兼容 mysql2 返回字符串或已解析对象的双态）。 */
@@ -320,34 +416,63 @@ export abstract class OceanBaseRepositoryBase<
   }
 
   /**
-   * 复用外部事务或按当前仓储绑定 `datasource` 自动开启 OceanBase 事务：
-   * - `tx !== undefined` 时复用已校验的执行器（或通过 `this.db(tx)` 校验方言/数据源）；
-   * - `tx === undefined` 时校验运行时未关闭且当前仓储归属活跃 `oceanbase` Runtime 后再开启事务，
-   *   避免过期孤立实例混用其他生命周期的事务句柄。
+   * 读取当前 OceanBase 服务端毫秒精度 UTC 时钟（`UTC_TIMESTAMP(3)`），用于跨节点租约与 TTL 过期判定。
    */
-  protected async runWithTx<T>({
-    tx,
-    executor,
-    fn
-  }: {
-    tx?: DbSession;
-    executor?: Kysely<TDatabase>;
-    fn: (activeExecutor: Kysely<TDatabase>, activeTx: DbSession) => Promise<T>;
-  }): Promise<T> {
-    if (tx !== undefined) {
-      const boundExecutor = executor ?? this.db(tx);
-      return fn(boundExecutor, tx);
+  protected async getServerTime(tx?: DbSession): Promise<Date> {
+    const executor = this.readDb({ tx });
+    const result = await sql<{
+      now_utc: Date | string;
+    }>`SELECT UTC_TIMESTAMP(3) AS now_utc`.execute(executor);
+    const raw = result.rows[0]?.now_utc;
+    if (raw instanceof Date && !Number.isNaN(raw.getTime())) {
+      return raw;
     }
-    this.assertRuntimeOpen(`execute OceanBase transaction on "${this.tableName}"`);
-    if (getConfiguredDbRuntime('oceanbase') !== this.runtime) {
-      throw new DbConfigurationError(
-        `Cannot open implicit OceanBase transaction for "${this.tableName}" when repository is bound to a non-active DbRuntime`
-      );
+    if (typeof raw === 'string') {
+      // mysql2 在 timezone='Z' 下通常返回 Date；若驱动或测试桩返回无时区后缀的 UTC 时间串，显式按 Z 解析。
+      const iso = raw.includes('T') ? raw : raw.replace(' ', 'T');
+      const normalized = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(iso) ? iso : `${iso}Z`;
+      const parsed = new Date(normalized);
+      if (!Number.isNaN(parsed.getTime())) {
+        return parsed;
+      }
     }
-    return runInTransaction((activeTx) => fn(this.db(activeTx), activeTx), {
-      dialect: 'oceanbase',
-      datasource: this.datasource
+    throw new DbError({
+      code: 'DB_OPERATION_FAILED',
+      message: `OceanBase UTC_TIMESTAMP(3) returned invalid server time on "${this.tableName}": ${String(raw)}`
     });
+  }
+
+  /**
+   * 唯一的 OceanBase 写事务入口（先绑定执行器、再按需开启事务）：
+   * - 首行调用即通过 `this.db(tx)` 校验运行时未关闭、方言/数据源一致及执行器解析器就绪；
+   * - 外传 `tx !== undefined` 时，`executor` 与 `run(...)` 复用本次已绑定的同一事务执行器（全程仅解析一次，杜绝父子写入分裂到不同连接）；
+   * - 未传 `tx` 时，早退分支或仅用 `executor` 的单表快路径不开事务，仅在调用 `run(...)` 时校验活跃 Runtime 并开启隐式事务。
+   */
+  protected prepareWriteTx(tx?: DbSession): {
+    executor: Kysely<TDatabase>;
+    run: <T>(
+      fn: (activeExecutor: Kysely<TDatabase>, activeTx: DbSession) => Promise<T>
+    ) => Promise<T>;
+  } {
+    const boundExecutor = this.db(tx);
+    return {
+      executor: boundExecutor,
+      run: <T>(fn: (activeExecutor: Kysely<TDatabase>, activeTx: DbSession) => Promise<T>) => {
+        this.assertRuntimeOpen(`execute OceanBase transaction on "${this.tableName}"`);
+        if (tx !== undefined) {
+          return fn(boundExecutor, tx);
+        }
+        if (getConfiguredDbRuntime('oceanbase') !== this.runtime) {
+          throw new DbConfigurationError(
+            `Cannot open implicit OceanBase transaction for "${this.tableName}" when repository is bound to a non-active DbRuntime`
+          );
+        }
+        return runInTransaction((activeTx) => fn(this.db(activeTx), activeTx), {
+          dialect: 'oceanbase',
+          datasource: this.datasource
+        });
+      }
+    };
   }
 
   protected normalizeId(id: string): string {

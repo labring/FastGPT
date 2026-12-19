@@ -3,20 +3,29 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import z from 'zod';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { OwnerPermissionVal } from '@fastgpt/global/support/permission/constant';
-import { DbConfigurationError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DbConfigurationError, DbError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
+import { ChatFavouriteAppRepoToken } from '@fastgpt/dal/db/repos/chatFavouriteApp/repo';
 import {
   assertValidOceanBaseChunkSize,
+  chunkOceanBaseByParamBudget,
+  compareOceanBaseUtf8,
   DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
+  DEFAULT_OCEANBASE_MAX_BIND_PARAMS,
+  escapeOceanBaseLikePattern,
   extractOceanBaseDuplicateKeyName,
   isOceanBaseUniqueConflictOnKey,
+  MAX_OCEANBASE_BIND_PARAMS,
   MAX_OCEANBASE_INSERT_CHUNK_SIZE,
+  OCEANBASE_LIKE_ESCAPE_CHAR,
   OceanBaseRepositoryBase,
   parseOceanBaseJsonColumn,
   sqlBitmaskClear,
   sqlBitmaskHasAll,
   sqlBitmaskHasAny,
   sqlBitmaskHasNone,
-  sqlBitmaskOr
+  sqlBitmaskOr,
+  sqlLikeWithEscape
 } from '@fastgpt/dal/db/oceanbase/base';
 import { closeDbRuntime, configureDbRuntime, DbRuntime } from '@fastgpt/dal/db/runtime';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
@@ -270,15 +279,29 @@ class TestHelperOceanBaseRepository extends OceanBaseRepositoryBase<
       .execute();
   }
 
-  runInDomainTx<T>(
+  async runInDomainTx<T>(
     tx: DbSession | undefined,
     fn: (
       executor: ReturnType<TestHelperOceanBaseRepository['db']>,
       activeTx: DbSession
     ) => Promise<T>
   ): Promise<T> {
-    const executor = this.db(tx);
-    return this.runWithTx({ tx, executor, fn });
+    const writeTx = this.prepareWriteTx(tx);
+    return writeTx.run(fn);
+  }
+
+  readServerTime(tx?: DbSession): Promise<Date> {
+    return this.getServerTime(tx);
+  }
+
+  findByCodePrefix(prefix: string, tx?: DbSession): Promise<HelperRow[]> {
+    const executor = this.readDb({ tx });
+    return executor
+      .selectFrom('ob_helper_items')
+      .selectAll()
+      .where(sqlLikeWithEscape('code', `${escapeOceanBaseLikePattern(prefix)}%`))
+      .orderBy('_id', 'asc')
+      .execute();
   }
 }
 
@@ -651,7 +674,7 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
       detachedRepo.claimNextPending({ worker: 'w2', windowSize: 0 })
     ).rejects.toBeInstanceOf(DbConfigurationError);
 
-    // 5. runWithTx 复用外部 tx 或开启隐式事务，拒绝非激活 Runtime，parseOceanBaseJsonColumn 兼容双态
+    // 5. prepareWriteTx 复用外部 tx 或开启隐式事务，拒绝非激活 Runtime，parseOceanBaseJsonColumn 兼容双态
     const reused = await repo.runInDomainTx(txManaged.session, async (_exec, activeTx) => {
       expect(activeTx).toBe(txManaged.session);
       return 'reused-tx';
@@ -723,6 +746,177 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
       .set({ perm: sqlBitmaskClear('perm', 0b100) })
       .compile();
     expect(clearSql.sql).toContain('(COALESCE(`perm`, 0) & ~CAST(? AS UNSIGNED))');
+  });
+
+  it('escapes LIKE patterns without backslashes, compares UTF-8 byte order, chunks by param budget, and reads server time safely', async () => {
+    expect(OCEANBASE_LIKE_ESCAPE_CHAR).toBe('!');
+    expect(escapeOceanBaseLikePattern('a!b%c_d\\e')).toBe('a!!b!%c!_d\\e');
+    expect(() => sqlLikeWithEscape('bad col', 'a%')).toThrow(RangeError);
+
+    const { db: mockDb } = createMockOceanBaseKysely(() => ({ rows: [] }));
+    const likeSql = mockDb
+      .selectFrom('ob_helper_items')
+      .select('_id')
+      .where(sqlLikeWithEscape('code', `${escapeOceanBaseLikePattern('100%_!\\')}%`))
+      .compile();
+    expect(likeSql.sql).toContain(
+      "`code` LIKE CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin ESCAPE '!'"
+    );
+    expect(likeSql.parameters).toEqual([Buffer.from('100!%!_!!\\%', 'utf8')]);
+
+    const rawLikeSql = mockDb
+      .selectFrom('ob_helper_items')
+      .select('_id')
+      .where(sqlLikeWithEscape(sql`LOWER(\`code\`)`, '%foo%'))
+      .compile();
+    expect(rawLikeSql.sql).toContain(
+      "LOWER(`code`) LIKE CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin ESCAPE '!'"
+    );
+    expect(rawLikeSql.parameters).toEqual([Buffer.from('%foo%', 'utf8')]);
+
+    // NO-PAD UTF-8 字节序：U+FFFF (EF BF BF) < U+1F600 😀 (F0 9F 98 80)，且区分尾空格 ('a' < 'a ')
+    expect('\uFFFF' < '😀').toBe(false);
+    expect(compareOceanBaseUtf8('\uFFFF', '😀')).toBeLessThan(0);
+    expect(compareOceanBaseUtf8('😀', '\uFFFF')).toBeGreaterThan(0);
+    expect(compareOceanBaseUtf8('a', 'a ')).toBeLessThan(0);
+    expect(compareOceanBaseUtf8('same', 'same')).toBe(0);
+    expect(['😀', 'b', 'a ', 'a', '\uFFFF'].sort(compareOceanBaseUtf8)).toEqual([
+      'a',
+      'a ',
+      'b',
+      '\uFFFF',
+      '😀'
+    ]);
+
+    // 按绑定参数预算切批（防 OR × IN 乘积触发租户 OOM）
+    expect(DEFAULT_OCEANBASE_MAX_BIND_PARAMS).toBe(1500);
+    expect(MAX_OCEANBASE_BIND_PARAMS).toBe(10000);
+    expect(
+      chunkOceanBaseByParamBudget({
+        items: [],
+        estimateParams: () => 1
+      })
+    ).toEqual([]);
+    expect(
+      chunkOceanBaseByParamBudget({
+        items: [
+          { id: 'a', cost: 4 },
+          { id: 'b', cost: 6 },
+          { id: 'c', cost: 5 },
+          { id: 'd', cost: 12 },
+          { id: 'e', cost: 3 }
+        ],
+        estimateParams: (item) => item.cost,
+        maxParams: 10
+      }).map((batch) => batch.map((x) => x.id))
+    ).toEqual([['a', 'b'], ['c'], ['d'], ['e']]);
+    expect(() =>
+      chunkOceanBaseByParamBudget({ items: [1], estimateParams: () => 1, maxParams: 0 })
+    ).toThrow(RangeError);
+    expect(() =>
+      chunkOceanBaseByParamBudget({
+        items: [1],
+        estimateParams: () => 1,
+        maxParams: MAX_OCEANBASE_BIND_PARAMS + 1
+      })
+    ).toThrow(RangeError);
+    expect(() =>
+      chunkOceanBaseByParamBudget({ items: [1], estimateParams: () => 0, maxParams: 10 })
+    ).toThrow(RangeError);
+
+    // getServerTime 兼容 Date、UTC 字符串，并对非法返回值 fail-closed；异方言会话在回调前被拒绝
+    let serverTimeReply: unknown = new Date('2026-12-19T05:00:00.123Z');
+    const { db: timeDb } = createMockOceanBaseKysely((compiled) => {
+      if (compiled.sql.includes('UTC_TIMESTAMP(3)')) {
+        return { rows: [{ now_utc: serverTimeReply }] };
+      }
+      return { rows: [] };
+    });
+    const runtime = configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: ({ nativeTx }) =>
+        (nativeTx as typeof timeDb | undefined) ?? timeDb,
+      transactionRunner: async ({ execute }) => execute(timeDb)
+    });
+    const repo = new TestHelperOceanBaseRepository(runtime);
+    expect((await repo.readServerTime()).toISOString()).toBe('2026-12-19T05:00:00.123Z');
+
+    serverTimeReply = '2026-12-19 05:00:00.456';
+    expect((await repo.readServerTime()).toISOString()).toBe('2026-12-19T05:00:00.456Z');
+
+    serverTimeReply = 'not-a-date';
+    await expect(repo.readServerTime()).rejects.toBeInstanceOf(DbError);
+
+    const foreignMongoTx = createManagedDbSession({
+      dialect: 'mongo',
+      datasource: 'main',
+      nativeTx: {}
+    });
+    await expect(
+      repo.runInDomainTx(foreignMongoTx.session, async () => 'nope')
+    ).rejects.toBeInstanceOf(DbConfigurationError);
+    foreignMongoTx.dispose('aborted');
+
+    // 首行 prepareWriteTx(tx) 对照：
+    // 1) 未注册执行器解析器时，非法 ID 早退方法仍立即抛 DbConfigurationError；
+    // 2) 正常配置下非法 ID 早退返回 0 且不开事务、零 SQL；
+    // 3) 外传有效 tx 执行完整查询时，执行器解析器全程仅调用 1 次（无重复 this.db(tx) 解析）且不开新事务。
+    await closeDbRuntime();
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt'
+    });
+    const unconfiguredFavRepo = injectRepo(ChatFavouriteAppRepoToken);
+    await expect(unconfiguredFavRepo.deleteByTeam({ teamId: 'bad' })).rejects.toBeInstanceOf(
+      DbConfigurationError
+    );
+
+    await closeDbRuntime();
+    let resolverCalls = 0;
+    let txRunnerCalls = 0;
+    const executedSqls: string[] = [];
+    const { db: countingDb } = createMockOceanBaseKysely(async (compiled) => {
+      executedSqls.push(compiled.sql);
+      return { rows: [] };
+    });
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: ({ nativeTx }) => {
+        resolverCalls += 1;
+        return (nativeTx as typeof countingDb | undefined) ?? countingDb;
+      },
+      transactionRunner: async ({ execute }) => {
+        txRunnerCalls += 1;
+        return execute(countingDb);
+      }
+    });
+    const configuredFavRepo = injectRepo(ChatFavouriteAppRepoToken);
+    expect(await configuredFavRepo.deleteByTeam({ teamId: 'bad' })).toBe(0);
+    expect(resolverCalls).toBe(1);
+    expect(txRunnerCalls).toBe(0);
+    expect(executedSqls).toEqual([]);
+
+    resolverCalls = 0;
+    const externalObTx = createManagedDbSession({
+      dialect: 'oceanbase',
+      datasource: 'main',
+      nativeTx: countingDb
+    });
+    try {
+      expect(
+        await configuredFavRepo.deleteByTeam({
+          teamId: createEntityId(),
+          tx: externalObTx.session
+        })
+      ).toBe(0);
+      expect(resolverCalls).toBe(1);
+      expect(txRunnerCalls).toBe(0);
+      expect(executedSqls).toHaveLength(1);
+    } finally {
+      externalObTx.dispose('committed');
+    }
   });
 });
 
@@ -938,6 +1132,173 @@ describe('@fastgpt/dal/db/oceanbase/base live OceanBase primitives', () => {
       await repo.updateBitmask(idOwner, 'clear', 0b100);
       expect(Number((await repo.findById(idOwner))?.perm)).toBe(OwnerPermissionVal - 0b100);
       expect(sortedBitIds).toHaveLength(5);
+
+      // 5. 实库验证 prepareWriteTx 父子同事务原子回滚（exec 与 activeTx 唯一绑定同一事务连接，回滚后父子均剩 0 行）
+      await harness.clearAll();
+      const rollbackParentId = createEntityId();
+      await expect(
+        runInTransaction(
+          async (tx) => {
+            await repo.runInDomainTx(tx, async (exec, activeTx) => {
+              await exec
+                .insertInto('ob_helper_items')
+                .values({
+                  _id: rollbackParentId,
+                  code: 'tx-rollback-parent',
+                  score: 1,
+                  perm: 0,
+                  status: 'pending'
+                })
+                .execute();
+              await repo.insertChildTags({
+                rows: [{ parent_id: rollbackParentId, tag: 'tx-rollback-child' }],
+                tx: activeTx
+              });
+              throw new Error('force-tx-rollback');
+            });
+          },
+          { dialect: 'oceanbase' }
+        )
+      ).rejects.toThrow('force-tx-rollback');
+      expect(await repo.findById(rollbackParentId)).toBeUndefined();
+      const leftoverChildTags = await harness.db
+        .selectFrom('ob_helper_item_tags')
+        .selectAll()
+        .where('parent_id', '=', rollbackParentId)
+        .execute();
+      expect(leftoverChildTags).toEqual([]);
+
+      // 6. 实库验证 sqlLikeWithEscape 在默认与 NO_BACKSLASH_ESCAPES 下对同一组单/双反斜杠记录均精确命中单反斜杠记录
+      await harness.clearAll();
+      const singleBackslashHitId = createEntityId();
+      const doubleBackslashOtherId = createEntityId();
+      const wildcardMissId = createEntityId();
+      const bmpMaxId = createEntityId();
+      const emojiId = createEntityId();
+      const noiseRows: HelperRow[] = Array.from({ length: 120 }, (_, idx) => ({
+        _id: createEntityId(),
+        code: `noise-row-${String(idx).padStart(4, '0')}`,
+        score: idx,
+        perm: 0,
+        status: 'done'
+      }));
+      await repo.insertItems({
+        rows: [
+          ...noiseRows,
+          { _id: singleBackslashHitId, code: 'a!100%_\\b1', score: 1, perm: 0, status: 'done' },
+          {
+            _id: doubleBackslashOtherId,
+            code: 'a!100%_\\\\b2',
+            score: 2,
+            perm: 0,
+            status: 'done'
+          },
+          { _id: wildcardMissId, code: 'a!100XY\\b3', score: 3, perm: 0, status: 'done' },
+          { _id: bmpMaxId, code: 'z-\uFFFF', score: 4, perm: 0, status: 'done' },
+          { _id: emojiId, code: 'z-😀', score: 5, perm: 0, status: 'done' }
+        ]
+      });
+      await sql`ANALYZE TABLE \`ob_helper_items\``.execute(harness.db);
+
+      const serverNow = await repo.readServerTime();
+      expect(serverNow).toBeInstanceOf(Date);
+      expect(Number.isNaN(serverNow.getTime())).toBe(false);
+
+      // 默认 sql_mode 下命中单反斜杠记录（排除双反斜杠与通配符误匹配）
+      const likeMatchedDefault = await repo.findByCodePrefix('a!100%_\\b');
+      expect(likeMatchedDefault.map((row) => row._id)).toEqual([singleBackslashHitId]);
+
+      // 在同一事务连接切换为 NO_BACKSLASH_ESCAPES 后，仍精确命中同一条单反斜杠记录而非双反斜杠记录
+      const likeMatchedInStrictMode = await runInTransaction(
+        async (tx) => {
+          let originalMode = '';
+          await repo.runInDomainTx(tx, async (exec) => {
+            const modeRes = await sql<{ mode: string }>`SELECT @@SESSION.sql_mode AS mode`.execute(
+              exec
+            );
+            originalMode = modeRes.rows[0]?.mode ?? '';
+            await sql`SET SESSION sql_mode = CONCAT(@@SESSION.sql_mode, ',NO_BACKSLASH_ESCAPES')`.execute(
+              exec
+            );
+          });
+          try {
+            return await repo.findByCodePrefix('a!100%_\\b', tx);
+          } finally {
+            await repo.runInDomainTx(tx, async (exec) => {
+              await sql`SET SESSION sql_mode = ${originalMode}`.execute(exec);
+            });
+          }
+        },
+        { dialect: 'oceanbase' }
+      );
+      expect(likeMatchedInStrictMode.map((row) => row._id)).toEqual([singleBackslashHitId]);
+
+      // 验证 CONVERT(X'...' USING utf8mb4) COLLATE utf8mb4_bin 仍被 SeekDB 折叠命中索引前缀扫描
+      const likeExplain = await sql<{
+        'Query Plan'?: string;
+      }>`EXPLAIN SELECT \`_id\` FROM \`ob_helper_items\` WHERE ${sqlLikeWithEscape('code', `${escapeOceanBaseLikePattern('a!100%_\\b')}%`)}`.execute(
+        harness.db
+      );
+      const explainPlanText = likeExplain.rows
+        .map((row) => String(Object.values(row).join(' ')))
+        .join('\n');
+      expect(explainPlanText).toContain('fg_ob0_items_code');
+      expect(explainPlanText).not.toContain('TABLE FULL SCAN');
+
+      // 7. UTF-8 序与尾空格 PAD SPACE 边界实库对照
+      const dbOrderedCodes = (
+        await sql<{
+          code: string;
+        }>`SELECT \`code\` FROM \`ob_helper_items\` WHERE \`_id\` IN (${bmpMaxId}, ${emojiId}) ORDER BY \`code\` ASC`.execute(
+          harness.db
+        )
+      ).rows.map((row) => row.code);
+      expect(dbOrderedCodes).toEqual(['z-\uFFFF', 'z-😀']);
+      expect([...dbOrderedCodes].reverse().sort(compareOceanBaseUtf8)).toEqual(dbOrderedCodes);
+
+      // 含尾空格键对照：utf8mb4_bin PAD SPACE 将 'a' / 'a ' / 'a  ' 视为相等并按副键 _id 排，而 CAST(... AS BINARY) 与 compareOceanBaseUtf8 按无补齐字节序排
+      const id10 = '670000000000000000000010';
+      const id20 = '670000000000000000000020';
+      const id30 = '670000000000000000000030';
+      const spaceInputs = [
+        { _id: id10, code: 'a  ' },
+        { _id: id20, code: 'a ' },
+        { _id: id30, code: 'a' }
+      ] as const;
+      await harness.clearAll();
+      await sql`CREATE TABLE IF NOT EXISTS \`ob_space_sort_probe\` (\`_id\` VARCHAR(24) NOT NULL, \`code\` VARCHAR(32) NOT NULL, PRIMARY KEY (\`_id\`)) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin`.execute(
+        harness.db
+      );
+      await sql`DELETE FROM \`ob_space_sort_probe\``.execute(harness.db);
+      for (const item of spaceInputs) {
+        await sql`INSERT INTO \`ob_space_sort_probe\` (\`_id\`, \`code\`) VALUES (${item._id}, ${item.code})`.execute(
+          harness.db
+        );
+      }
+      const binaryOrderedIds = (
+        await sql<{
+          _id: string;
+        }>`SELECT \`_id\` FROM \`ob_space_sort_probe\` ORDER BY CAST(\`code\` AS BINARY) ASC, \`_id\` ASC`.execute(
+          harness.db
+        )
+      ).rows.map((row) => row._id);
+      const jsUtf8OrderedIds = [...spaceInputs]
+        .sort(
+          (left, right) =>
+            compareOceanBaseUtf8(left.code, right.code) || compareOceanBaseUtf8(left._id, right._id)
+        )
+        .map((row) => row._id);
+      expect(jsUtf8OrderedIds).toEqual([id30, id20, id10]);
+      expect(binaryOrderedIds).toEqual(jsUtf8OrderedIds);
+      const padSpaceOrderedIds = (
+        await sql<{
+          _id: string;
+        }>`SELECT \`_id\` FROM \`ob_space_sort_probe\` ORDER BY \`code\` ASC, \`_id\` ASC`.execute(
+          harness.db
+        )
+      ).rows.map((row) => row._id);
+      expect(padSpaceOrderedIds).toEqual([id10, id20, id30]);
+      await sql`DROP TABLE IF EXISTS \`ob_space_sort_probe\``.execute(harness.db);
     } finally {
       await harness.close();
     }

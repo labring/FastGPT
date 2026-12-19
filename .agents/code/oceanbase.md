@@ -38,7 +38,10 @@ Phase 1B 并行接入几十个领域仓储，**架构一致性优先于局部个
 | 能力分类 | 唯一基类/模块原语（`packages/dal/db/oceanbase/base.ts`） | 典型误区（禁止） |
 | --- | --- | --- |
 | 执行器与会话校验 | `this.readDb({ tx, useReadReplica })` / `this.db(tx)` | 延迟到 ID 校验或空数组早退之后才调 `readDb`/`db` |
-| 隐式/显式写事务 | `this.runWithTx({ tx, fn })` | 在 `pro/` 或单域另写 `runWithOceanBaseTx` 且漏透传 `activeTx` |
+| 隐式/显式写事务 | `const writeTx = this.prepareWriteTx(tx)` + `writeTx.executor` / `writeTx.run(fn)`（回调接收 `(exec, activeTx)` 透传子表） | 在 `pro/` 或单域另写 `runWithOceanBaseTx` 且漏透传 `activeTx`，或外传独立 `executor` 绕过 `this.db(tx)` |
+| 非反斜杠 `LIKE` 转义 | `escapeOceanBaseLikePattern(v)` / `sqlLikeWithEscape(col, pattern)` | 裸 `LIKE`、反斜杠 `ESCAPE` 或在域仓储手写 `sql\`... LIKE ...\`` |
+| 数据库服务端时钟 | `this.getServerTime(tx)` | 用 `new Date()` 或本地时钟做跨节点租约/TTL 判定 |
+| UTF-8 序与参数预算分批 | `compareOceanBaseUtf8(a, b)` / `chunkOceanBaseByParamBudget({ items, estimateParams })` | 跨分片归并用 JS `<`/`>` 排序或仅按外层分支数切批导致参数爆炸 |
 | ID 规范化 | `this.tryNormalizeId(id)` / `this.normalizeId(id)` / `this.normalizeIds(ids)` | 手写正则或未转小写直接拼 SQL |
 | JSON 列双态解析 | `parseOceanBaseJsonColumn(raw)` | 各域重复手写 `typeof raw === 'string' ? JSON.parse(...)` |
 | 唯一冲突归因 | `this.withUniqueConflict(fn, { table, constraint })` / `this.isUniqueConflictOnKey(...)` | 另写 `withXxxUniqueConflict` 覆盖驱动证据，或解析用户键值文本 |
@@ -94,10 +97,8 @@ OceanBase / MySQL 开启 `NO_BACKSLASH_ESCAPES` 时存在两层独立问题：
 //    直接绑定含 `\` 的字符串在 NO_BACKSLASH_ESCAPES 下也会因文本协议翻倍 `\\` 而漏匹配单反斜杠记录
 sql`${sql.ref('path')} LIKE ${`${escapeWithBackslash(prefix)}%`} ESCAPE '\\'`
 
-// ✅ 正确：使用非反斜杠 ESCAPE '!' 转义通配符，并通过 Buffer + CONVERT(? USING utf8mb4) 无损传输原值
-const escaped = prefix.replace(/[!%_]/g, '!$&');
-const patternBytes = Buffer.from(`${escaped}%`, 'utf8');
-sql<SqlBool>`${sql.ref('path')} LIKE CONVERT(${patternBytes} USING utf8mb4) COLLATE utf8mb4_bin ESCAPE '!'`
+// ✅ 正确：统一复用 base.ts 的 escapeOceanBaseLikePattern + sqlLikeWithEscape（内部采用 Buffer + CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin ESCAPE '!'）
+sqlLikeWithEscape('path', `${escapeOceanBaseLikePattern(prefix)}%`)
 ```
 
 ### 4.3 多分支 `OR × IN` 按单条 SQL 总绑定参数预算切批

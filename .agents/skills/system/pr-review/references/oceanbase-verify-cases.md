@@ -11,7 +11,7 @@
 | 编号 | 用例名称 | 触发信号（Diff 扫描） | 历史漏审根因 | 审核 / 实测做法与通过红线 |
 | --- | --- | --- | --- | --- |
 | **T0-1** | 平行 `helpers.ts` 与原语重复造轮子禁令 | 新增 `**/oceanbase/**` 中除 `table.ts`、`repo.ts`、`migrations/*` 外的源码文件；或在单域 / `pro/` 内新定义 `parseJson*`、`escapeLike*`、`runWith*Tx`、`with*UniqueConflict` | 商业版 OB PR 在 `pro/admin/src/dal/db/oceanbase/helpers.ts` 复制平行助手并覆盖唯一冲突 `constraint` 语义 | 用 `rg` 对照 `packages/dal/db/oceanbase/base.ts`；凡在单域或 `pro/` 另建平行 helper 文件、重复实现基类已有原语或篡改 `DbUniqueConflictError` 归因语义，**直接 `FAIL`（`needs_changes`）**。 |
-| **T0-2** | 架构收敛与改动面纯净度 | 所有 OB PR 常驻必查 | 防止并行 OB PR 各自发明 mini-ORM、夹带业务修改或遗留冗余旁路 | 核对 diff：① 无自造查询 DSL / 通用 Filter 翻译器 / 多余抽象基类；② 无零生产调用方的预测性仓储方法；③ 未在 OB 适配 PR 顺带改动无关业务规则、`mongo/` 行为或未涉及的 `repo.type.ts`；④ `runWithTx` 等调用不绕过 `this.db(tx)` 校验。违反任一项判 `FAIL`。 |
+| **T0-2** | 架构收敛与改动面纯净度 | 所有 OB PR 常驻必查 | 防止并行 OB PR 各自发明 mini-ORM、夹带业务修改或遗留冗余旁路 | 核对 diff：① 无自造查询 DSL / 通用 Filter 翻译器 / 多余抽象基类；② 无零生产调用方的预测性仓储方法；③ 未在 OB 适配 PR 顺带改动无关业务规则、`mongo/` 行为或未涉及的 `repo.type.ts`；④ 写事务统一走 `prepareWriteTx(tx)` / `writeTx.run(fn)` 且不绕过 `this.db(tx)` 校验。违反任一项判 `FAIL`。 |
 
 ---
 
