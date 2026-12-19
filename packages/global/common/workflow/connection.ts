@@ -14,6 +14,19 @@ import { getHandleId } from './reference';
 export const getWorkflowBranchInputKey = (nodeType: FlowNodeTypeEnum) =>
   workflowBranchInputKeys.get(nodeType);
 
+/** 模板按 key 合并端口，运行时还按 ID 解析输出引用。合并前后都必须能唯一定位。 */
+export const getDuplicateWorkflowPortKeys = (ports: readonly { key: string; id?: string }[]) => {
+  const duplicates: string[] = [];
+  const keys = new Set<string>();
+  const ids = new Set<string>();
+  for (const { key, id } of ports) {
+    if (keys.has(key) || (id !== undefined && ids.has(id))) duplicates.push(key);
+    keys.add(key);
+    if (id !== undefined) ids.add(id);
+  }
+  return duplicates;
+};
+
 const legacySourceDirections = ['left', 'top', 'bottom'];
 const legacyTargetDirections = ['right', 'top', 'bottom'];
 

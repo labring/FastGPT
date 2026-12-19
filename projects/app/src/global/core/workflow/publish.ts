@@ -5,6 +5,7 @@ import { WorkflowIssueCode } from '@fastgpt/global/core/workflow/editor/issueCod
 import type { WorkflowRuntimePort } from '@fastgpt/global/core/workflow/editor/types';
 import type { CanonicalWorkflowData } from '@fastgpt/global/core/workflow/migration/schema';
 import { hydrateWorkflowEditor } from '@fastgpt/global/common/workflow/editor/protocol';
+import { getDuplicateWorkflowPortKeys } from '@fastgpt/global/common/workflow/connection';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { validateWorkflowForPublication } from '@fastgpt/workflow-core/validation';
 import { createWorkflowCheckDocument } from './document';
@@ -23,9 +24,13 @@ export const getPublishEditorErrors = (runtime: WorkflowRuntimePort) => {
   );
 };
 
-/** 在已通过基础结构检查的写入快照上复现编辑器检查。只把旧引用迁移写回，模板字段不写入数据库。 */
+/** 先检查模板合并会覆盖的原始端口，校验通过后用同一份输入输出发布。 */
 export function prepareWorkflowPublication(workflow: CanonicalWorkflowData, type: AppTypeEnum) {
   if (type === AppTypeEnum.mcpToolSet || type === AppTypeEnum.httpToolSet) return;
+  for (const { inputs, outputs } of workflow.nodes) {
+    if (getDuplicateWorkflowPortKeys(inputs).length || getDuplicateWorkflowPortKeys(outputs).length)
+      return i18nT('common:api_error.workflow_invalid_structure');
+  }
   const runtime = hydrateWorkflowEditor(materializeCanonicalWorkflow(workflow));
   try {
     const errors = getPublishEditorErrors(runtime);
@@ -60,6 +65,15 @@ export function prepareWorkflowPublication(workflow: CanonicalWorkflowData, type
       return i18nT('common:api_error.workflow_invalid_reference');
     if (issues.some((issue) => issue.severity === 'error') || errors.length)
       return i18nT('common:core.workflow.Check Failed');
+
+    // 仅提交本轮校验的可执行端口，保留原节点的版本、展示信息和工具配置。
+    const checked = new Map(nodes.map((node) => [node.nodeId, node]));
+    for (const node of workflow.nodes) {
+      const data = checked.get(node.nodeId);
+      if (!data) return i18nT('common:api_error.workflow_invalid_structure');
+      node.inputs = data.inputs;
+      node.outputs = data.outputs;
+    }
   } finally {
     runtime.dispose();
   }

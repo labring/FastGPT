@@ -83,7 +83,7 @@ function normalizeLegacyReferences(workflow: CanonicalWorkflowData) {
   workflow.nodes.forEach(normalizeNodeReferences);
 }
 
-/** 入参是本次写入或编辑器载入的独立副本。只原地迁移无歧义的旧引用，模板字段仅用于校验及显示。 */
+/** 入参是本次写入或编辑器载入的独立副本。只原地迁移无歧义的旧引用。返回的端口供编辑和发布校验使用。 */
 export const materializeCanonicalWorkflow = (
   workflow: CanonicalWorkflowData,
   translate: (key: string) => string = (key) => key

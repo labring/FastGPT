@@ -23,7 +23,6 @@ import {
   VariableInputEnum,
   WorkflowIOValueTypeEnum
 } from '@fastgpt/global/core/workflow/constants';
-import type { SelectedToolItemType } from '@fastgpt/global/core/app/formEdit/type';
 import {
   FlowNodeInputTypeEnum,
   FlowNodeOutputTypeEnum,
@@ -32,6 +31,13 @@ import {
 import { createWorkflowEditor } from '@fastgpt/global/common/workflow/editor/runtime/runtime';
 import { migrateWorkflowToCurrent } from '@fastgpt/global/common/workflow/migration';
 import { storeNodes2RuntimeNodes } from '@fastgpt/global/common/workflow/runtime';
+import {
+  getWorkflowEntryNodeIds,
+  storeEdges2RuntimeEdges
+} from '@fastgpt/global/core/workflow/runtime/utils';
+import { USER_SELECT_DEFAULT_OPTIONS } from '@fastgpt/global/core/workflow/template/system/interactive/userSelect';
+import { WorkflowStart } from '@fastgpt/global/core/workflow/template/system/workflowStart';
+import { runGraph } from '@fastgpt/service/test/core/workflow/dispatch/testUtils/workflowGraph';
 import type {
   GetAppVersionDetailQueryType,
   GetAppVersionDetailResponseType,
@@ -76,56 +82,13 @@ import { Call } from '@test/utils/request';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getHTTPToolSetRuntimeNode } from '@fastgpt/global/core/app/tool/httpTool/utils';
 import { getMCPToolSetRuntimeNode } from '@fastgpt/global/core/app/tool/mcpTool/utils';
-
-const startNode = {
-  nodeId: 'start',
-  name: 'Start',
-  flowNodeType: FlowNodeTypeEnum.workflowStart,
-  inputs: [],
-  outputs: []
-};
-const startEdge = (target: string) => ({
-  source: 'start',
-  target,
-  sourceHandle: 'start-source-right',
-  targetHandle: target + '-target-left'
-});
-const modelInput = () => ({
-  key: NodeInputKeyEnum.aiModelId,
-  label: 'Model',
-  renderTypeList: [FlowNodeInputTypeEnum.settingLLMModel],
-  value: getModelTestDefaults().llm!.modelId
-});
-const questionInput = (key: NodeInputKeyEnum) => ({
-  key,
-  label: 'Question',
-  renderTypeList: [FlowNodeInputTypeEnum.reference],
-  selectedType: FlowNodeInputTypeEnum.reference,
-  value:
-    key === NodeInputKeyEnum.datasetSearchInput
-      ? [['start', NodeOutputKeyEnum.userChatInput]]
-      : ['start', NodeOutputKeyEnum.userChatInput]
-});
-const answerGraph = () => ({
-  nodes: [
-    startNode,
-    {
-      nodeId: 'answer',
-      name: 'Answer',
-      flowNodeType: FlowNodeTypeEnum.answerNode,
-      inputs: [
-        {
-          key: NodeInputKeyEnum.answerText,
-          label: 'Answer',
-          renderTypeList: [FlowNodeInputTypeEnum.textarea],
-          value: 'OK'
-        }
-      ],
-      outputs: []
-    }
-  ],
-  edges: [startEdge('answer')]
-});
+import {
+  answerGraph,
+  modelInput,
+  questionInput,
+  startEdge,
+  startNode
+} from '#fastgpt/app/test/utils/workflowFixture';
 
 describe('workflow publication boundary', () => {
   const setupDraft = async () => {
@@ -145,6 +108,90 @@ describe('workflow publication boundary', () => {
       });
     return { app, appId, save };
   };
+
+  const runPublished = async (appId: string) => {
+    const workflow = await getAppLatestVersion(appId);
+    return runGraph({
+      nodes: storeNodes2RuntimeNodes(workflow.nodes, getWorkflowEntryNodeIds(workflow.nodes)),
+      edges: storeEdges2RuntimeEdges(workflow.edges),
+      overrides: { query: [{ text: { content: 'hello' } }], chatConfig: workflow.chatConfig }
+    });
+  };
+
+  it('runs the same static output that resolved a text reference at publication', async () => {
+    const { appId, save } = await setupDraft();
+    const graph = answerGraph();
+    graph.nodes[1].inputs[0].value = 'answer:{{$start.userChatInput$}}';
+    expect((await save({ ...graph, isPublish: true })).code).toBe(200);
+    const { result } = await runPublished(appId);
+    expect(result.assistantResponses).toEqual([{ text: { content: '\nanswer:hello' } }]);
+  });
+
+  it('persists the same template options that the editor validated and suspends with a usable card', async () => {
+    const { appId, save } = await setupDraft();
+    const graph = {
+      nodes: [
+        startNode,
+        { ...startNode, nodeId: 'select', flowNodeType: FlowNodeTypeEnum.userSelect }
+      ],
+      edges: [startEdge('select')]
+    };
+    const draft = await save({ ...graph, autoSave: true, returnWorkflow: true });
+    expect(draft.data?.workflow?.nodes[1].inputs).toEqual([]);
+    const live = (await save({ ...graph, isPublish: true })).data?.versionId;
+    expect(live).toBeDefined();
+    const emptyOptions = {
+      key: NodeInputKeyEnum.userSelectOptions,
+      label: 'Options',
+      renderTypeList: [FlowNodeInputTypeEnum.custom],
+      value: []
+    };
+    const invalid = await save({
+      ...graph,
+      nodes: [startNode, { ...graph.nodes[1], inputs: [emptyOptions] }],
+      isPublish: true
+    });
+    expect(invalid.error).toMatchObject({ name: 'UserConfigError' });
+    expect(String((await findAppById(appId))?.publishedVersionId)).toBe(live);
+    const { result } = await runPublished(appId);
+    expect(result.workflowSuspendResult?.pendingInterrupts).toMatchObject([
+      {
+        sourceNodeId: 'select',
+        prompt: { params: { userSelectOptions: USER_SELECT_DEFAULT_OPTIONS } }
+      }
+    ]);
+  });
+
+  it.each(['inputs', 'outputs'] as const)(
+    'rejects duplicate %s before template lookup can hide them',
+    async (field) => {
+      const { appId, save } = await setupDraft();
+      const graph = answerGraph();
+      const live = (await save({ ...graph, isPublish: true })).data?.versionId;
+      expect(live).toBeDefined();
+      const [start, reply] = graph.nodes;
+      const nodes =
+        field === 'inputs'
+          ? [
+              start,
+              {
+                ...reply,
+                inputs: [...reply.inputs, { ...reply.inputs[0], value: '{{$gone.answer$}}' }]
+              }
+            ]
+          : [
+              {
+                ...start,
+                outputs: [...WorkflowStart.outputs, { ...WorkflowStart.outputs[0], id: 'another' }]
+              },
+              reply
+            ];
+      expect((await save({ ...graph, nodes, isPublish: true })).error).toMatchObject({
+        name: 'UserConfigError'
+      });
+      expect(String((await findAppById(appId))?.publishedVersionId)).toBe(live);
+    }
+  );
 
   it.each([
     {
@@ -542,7 +589,9 @@ describe('publish legacy Agent tool configuration', () => {
     });
     expect(result.code, JSON.stringify(result)).toBe(200);
     const workflow = await getAppLatestVersion(String(app._id));
-    expect(workflow.nodes[0].inputs[0].value).toEqual([
+    expect(
+      workflow.nodes[0].inputs.find(({ key }) => key === NodeInputKeyEnum.selectedTools)?.value
+    ).toEqual([
       {
         id: String(toolApp._id),
         inputs: [{ key: 'constructor', mode: 'manual' }],
@@ -560,11 +609,17 @@ describe('publish legacy Agent tool configuration', () => {
       query: { appId: String(app._id), versionId: workflow.versionId! }
     });
     expect(loaded.code, JSON.stringify(loaded)).toBe(200);
-    const tools = loaded.data.nodes[0].inputs[0].value as SelectedToolItemType[];
+    const tools = loaded.data.nodes[0].inputs.find(
+      ({ key }) => key === NodeInputKeyEnum.selectedTools
+    )?.value;
+    expect(tools).toMatchObject([
+      {
+        inputs: expect.arrayContaining([
+          expect.objectContaining({ key: 'constructor', value: 'fixed constructor value' })
+        ])
+      }
+    ]);
     expect(tools[0].pluginData?.error).toBeUndefined();
-    expect(tools[0].inputs.find(({ key }) => key === 'constructor')?.value).toBe(
-      'fixed constructor value'
-    );
     const editor = hydrateRuntime({
       input: loaded.data,
       t: ((key: string) => key) as TFunction

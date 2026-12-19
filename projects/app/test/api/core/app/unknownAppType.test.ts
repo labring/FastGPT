@@ -1,3 +1,4 @@
+import { answerGraph } from '#fastgpt/app/test/utils/workflowFixture';
 import { describe, expect, it } from 'vitest';
 import updateHandler from '@/pages/api/core/app/update';
 import listV2Handler from '@/pages/api/core/app/listV2';
@@ -119,16 +120,7 @@ describe('unknown app.type read degradation and write fail-closed boundaries', (
       type: AppTypeEnum.workflow,
       teamId: owner.teamId,
       tmbId: owner.tmbId,
-      nodes: [
-        {
-          nodeId: 'start-1',
-          flowNodeType: FlowNodeTypeEnum.workflowStart,
-          name: 'Start',
-          inputs: [],
-          outputs: []
-        }
-      ],
-      edges: [],
+      ...answerGraph(),
       chatConfig: { welcomeText: 'hello' }
     });
 
@@ -187,16 +179,7 @@ describe('unknown app.type read degradation and write fail-closed boundaries', (
       auth: owner,
       query: { appId },
       body: {
-        nodes: [
-          {
-            nodeId: 'start-1',
-            flowNodeType: FlowNodeTypeEnum.workflowStart,
-            name: 'Start',
-            inputs: [],
-            outputs: []
-          }
-        ],
-        edges: [],
+        ...answerGraph(),
         chatConfig: {
           ttsConfig: { type: 'future_tts' }
         }
@@ -215,31 +198,20 @@ describe('unknown app.type read degradation and write fail-closed boundaries', (
 
   it('preserves persisted future ttsConfig.type on auto-save/publish when editor only edits other fields and echoes none', async () => {
     const { owner } = await getFakeUsers(1);
-    const workflowNodes = [
-      {
-        nodeId: 'start-1',
-        flowNodeType: FlowNodeTypeEnum.workflowStart,
-        name: 'Start',
-        inputs: [],
-        outputs: []
-      }
-    ];
     const appId = await onCreateApp({
       name: 'Future TTS AutoSave App',
       intro: '',
       type: AppTypeEnum.workflow,
       teamId: owner.teamId,
       tmbId: owner.tmbId,
-      nodes: workflowNodes,
-      edges: [],
+      ...answerGraph(),
       chatConfig: { welcomeText: 'hello' }
     });
 
     const autoSaveDraft = await createAppVersionDoc({
       appId,
       tmbId: owner.tmbId,
-      nodes: workflowNodes,
-      edges: [],
+      ...answerGraph(),
       isAutoSave: true,
       isPublish: false,
       versionName: 'app:auto_save',
@@ -273,8 +245,7 @@ describe('unknown app.type read degradation and write fail-closed boundaries', (
         auth: owner,
         query: { appId },
         body: {
-          nodes: workflowNodes,
-          edges: [],
+          ...answerGraph(),
           sourceVersionId: detailRes.data.versionId,
           chatConfig: {
             ...detailRes.data.chatConfig,
@@ -314,8 +285,7 @@ describe('unknown app.type read degradation and write fail-closed boundaries', (
       auth: owner,
       query: { appId },
       body: {
-        nodes: workflowNodes,
-        edges: [],
+        ...answerGraph(),
         sourceVersionId: detailRes.data.versionId,
         chatConfig: {
           ...detailRes.data.chatConfig,
@@ -345,8 +315,7 @@ describe('unknown app.type read degradation and write fail-closed boundaries', (
       auth: owner,
       query: { appId },
       body: {
-        nodes: workflowNodes,
-        edges: [],
+        ...answerGraph(),
         sourceVersionId: detailRes.data.versionId,
         chatConfig: {
           welcomeText: 'hello web tts',
@@ -363,15 +332,6 @@ describe('unknown app.type read degradation and write fail-closed boundaries', (
 
   it('uses loaded sourceVersionId for DB-3/DB-4 published-vs-draft divergence and rejects ambiguous legacy saves', async () => {
     const { owner } = await getFakeUsers(1);
-    const workflowNodes = [
-      {
-        nodeId: 'start-1',
-        flowNodeType: FlowNodeTypeEnum.workflowStart,
-        name: 'Start',
-        inputs: [],
-        outputs: []
-      }
-    ];
 
     // === DB-3：正式版 none + 较新草稿 future_tts(draft-only) ===
     const appIdDb3 = await onCreateApp({
@@ -380,8 +340,7 @@ describe('unknown app.type read degradation and write fail-closed boundaries', (
       type: AppTypeEnum.workflow,
       teamId: owner.teamId,
       tmbId: owner.tmbId,
-      nodes: workflowNodes,
-      edges: [],
+      ...answerGraph(),
       chatConfig: { welcomeText: 'pub-v1', ttsConfig: { type: 'none' } }
     });
     const db3PublishedV1 = await findOneAppVersionDoc({ appId: appIdDb3, isPublish: true });
@@ -390,8 +349,7 @@ describe('unknown app.type read degradation and write fail-closed boundaries', (
     const db3Draft = await createAppVersionDoc({
       appId: appIdDb3,
       tmbId: owner.tmbId,
-      nodes: workflowNodes,
-      edges: [],
+      ...answerGraph(),
       isAutoSave: true,
       isPublish: false,
       versionName: 'app:auto_save',
@@ -420,8 +378,7 @@ describe('unknown app.type read degradation and write fail-closed boundaries', (
       auth: owner,
       query: { appId: appIdDb3 },
       body: {
-        nodes: workflowNodes,
-        edges: [],
+        ...answerGraph(),
         chatConfig: { welcomeText: 'ambiguous-save', ttsConfig: { type: 'none' } },
         autoSave: false,
         isPublish: true,
@@ -437,8 +394,7 @@ describe('unknown app.type read degradation and write fail-closed boundaries', (
       auth: owner,
       query: { appId: appIdDb3 },
       body: {
-        nodes: workflowNodes,
-        edges: [],
+        ...answerGraph(),
         sourceVersionId: createEntityId(),
         chatConfig: { welcomeText: 'foreign-source', ttsConfig: { type: 'none' } },
         autoSave: false,
@@ -459,8 +415,7 @@ describe('unknown app.type read degradation and write fail-closed boundaries', (
       auth: owner,
       query: { appId: appIdDb3 },
       body: {
-        nodes: workflowNodes,
-        edges: [],
+        ...answerGraph(),
         sourceVersionId: db3Detail.data.versionId,
         chatConfig: {
           ...db3Detail.data.chatConfig,
@@ -498,8 +453,7 @@ describe('unknown app.type read degradation and write fail-closed boundaries', (
       type: AppTypeEnum.workflow,
       teamId: owner.teamId,
       tmbId: owner.tmbId,
-      nodes: workflowNodes,
-      edges: [],
+      ...answerGraph(),
       chatConfig: { welcomeText: 'pub-v1' }
     });
     await updateManyAppVersionDocs(
@@ -525,8 +479,7 @@ describe('unknown app.type read degradation and write fail-closed boundaries', (
       auth: owner,
       query: { appId: appIdDb4 },
       body: {
-        nodes: workflowNodes,
-        edges: [],
+        ...answerGraph(),
         chatConfig: {
           welcomeText: 'pub-v1-legacy-client',
           welcomeConfig: { welcomeText: 'pub-v1-legacy-client' },
@@ -551,8 +504,7 @@ describe('unknown app.type read degradation and write fail-closed boundaries', (
     const db4Draft = await createAppVersionDoc({
       appId: appIdDb4,
       tmbId: owner.tmbId,
-      nodes: workflowNodes,
-      edges: [],
+      ...answerGraph(),
       isAutoSave: true,
       isPublish: false,
       versionName: 'app:auto_save',
@@ -583,8 +535,7 @@ describe('unknown app.type read degradation and write fail-closed boundaries', (
       auth: owner,
       query: { appId: appIdDb4 },
       body: {
-        nodes: workflowNodes,
-        edges: [],
+        ...answerGraph(),
         chatConfig: { welcomeText: 'db4-ambiguous', ttsConfig: { type: 'none' } },
         autoSave: false,
         isPublish: true,
@@ -603,8 +554,7 @@ describe('unknown app.type read degradation and write fail-closed boundaries', (
       auth: owner,
       query: { appId: appIdDb4 },
       body: {
-        nodes: workflowNodes,
-        edges: [],
+        ...answerGraph(),
         sourceVersionId: db4Detail.data.versionId,
         chatConfig: {
           ...db4Detail.data.chatConfig,
@@ -635,23 +585,13 @@ describe('unknown app.type read degradation and write fail-closed boundaries', (
 
   it('returns versionId without returnWorkflow so consecutive web -> none publishes do not restore V1 future_tts', async () => {
     const { owner } = await getFakeUsers(1);
-    const workflowNodes = [
-      {
-        nodeId: 'start-1',
-        flowNodeType: FlowNodeTypeEnum.workflowStart,
-        name: 'Start',
-        inputs: [],
-        outputs: []
-      }
-    ];
     const appId = await onCreateApp({
       name: 'Consecutive Publish VersionId App',
       intro: '',
       type: AppTypeEnum.workflow,
       teamId: owner.teamId,
       tmbId: owner.tmbId,
-      nodes: workflowNodes,
-      edges: [],
+      ...answerGraph(),
       chatConfig: { welcomeText: 'v1' }
     });
     await updateManyAppVersionDocs(
@@ -687,8 +627,7 @@ describe('unknown app.type read degradation and write fail-closed boundaries', (
       auth: owner,
       query: { appId },
       body: {
-        nodes: workflowNodes,
-        edges: [],
+        ...answerGraph(),
         sourceVersionId: v1Id,
         chatConfig: {
           welcomeText: 'v2-web',
@@ -713,8 +652,7 @@ describe('unknown app.type read degradation and write fail-closed boundaries', (
       auth: owner,
       query: { appId },
       body: {
-        nodes: workflowNodes,
-        edges: [],
+        ...answerGraph(),
         sourceVersionId: v2Id,
         chatConfig: {
           welcomeText: 'v3-none',

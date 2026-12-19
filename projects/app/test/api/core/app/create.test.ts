@@ -11,7 +11,8 @@ import {
   FlowNodeOutputTypeEnum,
   FlowNodeTypeEnum
 } from '@fastgpt/global/core/workflow/node/constant';
-import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
+import { answerGraph, startNode } from '#fastgpt/app/test/utils/workflowFixture';
+import { NodeInputKeyEnum, NodeOutputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import type { CreateAppBodyType } from '@fastgpt/global/openapi/core/app/common/api';
 import {
   OwnerRoleVal,
@@ -62,7 +63,7 @@ describe('create api', () => {
       type: AppTypeEnum.workflow,
       teamId: creator.teamId,
       tmbId: creator.tmbId,
-      nodes: [workflowStart]
+      nodes: [startNode]
     });
     expect((await findAppById(appId))?.publishedVersionId).toBeUndefined();
     expect(await findOneAppVersionDoc({ appId })).toMatchObject({
@@ -89,35 +90,14 @@ describe('create api', () => {
       type: AppTypeEnum.workflow,
       teamId: creator.teamId,
       tmbId: creator.tmbId,
-      nodes: [
-        workflowStart,
-        {
-          ...workflowStart,
-          nodeId: 'answer',
-          flowNodeType: FlowNodeTypeEnum.answerNode,
-          inputs: [
-            {
-              key: NodeInputKeyEnum.answerText,
-              label: 'Answer',
-              renderTypeList: [FlowNodeInputTypeEnum.textarea],
-              value: 'OK'
-            }
-          ]
-        }
-      ],
-      edges: [
-        {
-          source: 'start',
-          target: 'answer',
-          sourceHandle: 'start-source-right',
-          targetHandle: 'answer-target-left'
-        }
-      ],
+      ...answerGraph(),
       chatConfig: { questionGuide: { open: true, modelId: model.modelId } }
     });
-    expect((await findAppById(id))?.modelIssues).toEqual([
-      { modelId: model.modelId, status: 'upcoming_deprecation' }
-    ]);
+    const app = await findAppById(id);
+    expect(app?.publishedVersionId).toBeDefined();
+    const initial = await findOneAppVersionDoc({ appId: id, _id: app?.publishedVersionId });
+    expect(initial?.nodes[0].outputs).toMatchObject([{ key: NodeOutputKeyEnum.userChatInput }]);
+    expect(app?.modelIssues).toEqual([{ modelId: model.modelId, status: 'upcoming_deprecation' }]);
   });
 
   it('should return 200 when create app success', async () => {
@@ -199,14 +179,6 @@ describe('create api', () => {
     expect(res4.data).toBeDefined();
   });
 
-  const workflowStart = {
-    nodeId: 'start',
-    flowNodeType: FlowNodeTypeEnum.workflowStart,
-    name: 'Start',
-    inputs: [],
-    outputs: []
-  };
-
   it.each([
     {
       message: 'Circular workflow parent: loop',
@@ -221,10 +193,10 @@ describe('create api', () => {
         }
       ]
     },
-    { message: 'Duplicate workflow node id: start', nodes: [workflowStart, workflowStart] },
+    { message: 'Duplicate workflow node id: start', nodes: [startNode, startNode] },
     {
       message: 'Workflow edge references a missing node: start -> removed',
-      nodes: [workflowStart],
+      nodes: [startNode],
       edges: [
         {
           source: 'start',
@@ -262,8 +234,8 @@ describe('create api', () => {
       tags: [],
       workflow: {
         nodes: [
-          workflowStart,
-          { ...workflowStart, nodeId: 'answer', flowNodeType: FlowNodeTypeEnum.answerNode }
+          startNode,
+          { ...startNode, nodeId: 'answer', flowNodeType: FlowNodeTypeEnum.answerNode }
         ],
         edges: [
           validEdge,

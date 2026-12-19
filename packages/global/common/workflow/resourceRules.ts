@@ -40,17 +40,17 @@ export const getWorkflowPluginDataIssue = (error: string): WorkflowPluginDataIss
   return 'load_failed';
 };
 
-/** Agent 有技能时，沙盒缺省、关闭、未配置或套餐不支持都映射为技能不可用。 */
+/** 离线检查只判断技能与沙箱开关的组合。发布环境提供配置和套餐状态后再检查可用性。 */
 export const getWorkflowSandboxIssue = ({
   useSandbox,
   hasSkills,
-  configured,
-  planSupported
+  configured = true,
+  planSupported = true
 }: {
   useSandbox: boolean;
   hasSkills: boolean;
-  configured: boolean;
-  planSupported: boolean;
+  configured?: boolean;
+  planSupported?: boolean;
 }): WorkflowSandboxIssue | undefined => {
   if (hasSkills && (!useSandbox || !configured || !planSupported)) return 'skills_unavailable';
   if (!useSandbox) return undefined;

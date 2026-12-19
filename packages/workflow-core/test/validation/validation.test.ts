@@ -1272,6 +1272,35 @@ describe('validateWorkflow', () => {
     ).toContain(WorkflowDiagnosticCodeEnum.branchConfigurationInvalid);
   });
 
+  it('requires the Agent sandbox for selected skills only at final delivery', () => {
+    const document = makeDocument({
+      flowNodeType: FlowNodeTypeEnum.agent,
+      inputs: [
+        {
+          key: NodeInputKeyEnum.skills,
+          label: 'Skills',
+          renderTypeList: [FlowNodeInputTypeEnum.selectSkill],
+          value: [{ skillId: '67f4c91c79a4d61b1f116b2b' }]
+        }
+      ]
+    });
+    expect(validateWorkflow(document, { invalidReferencePolicy: 'error' })).toEqual([]);
+    expect(validateWorkflowForPublication(document)).toEqual([
+      expect.objectContaining({
+        code: WorkflowDiagnosticCodeEnum.skillSandboxRequired,
+        nodeId: 'target',
+        inputKey: NodeInputKeyEnum.skills
+      })
+    ]);
+    document.nodes[1].inputs.push({
+      key: NodeInputKeyEnum.useAgentSandbox,
+      label: 'Sandbox',
+      renderTypeList: [FlowNodeInputTypeEnum.switch],
+      value: true
+    });
+    expect(validateWorkflowForPublication(document)).toEqual([]);
+  });
+
   it('requires a tool or the sandbox option on tool calls', () => {
     const document = makeDocument({ flowNodeType: FlowNodeTypeEnum.toolCall });
     expect(

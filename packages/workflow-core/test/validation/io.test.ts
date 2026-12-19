@@ -984,6 +984,20 @@ describe('validateNodeIO', () => {
     ]);
   });
 
+  it('rejects different output keys sharing one runtime reference ID', () => {
+    const node = makeNode({
+      outputs: ['answer', 'reasoning'].map((key) => ({
+        id: 'same-id',
+        key,
+        label: key,
+        type: FlowNodeOutputTypeEnum.static
+      }))
+    });
+    expect(check(node)).toMatchObject([
+      { code: WorkflowDiagnosticCodeEnum.outputKeyDuplicated, params: { outputKey: 'reasoning' } }
+    ]);
+  });
+
   it('preserves unique IO keys and invalid input-mode diagnostics', () => {
     const node = makeNode({
       inputs: [

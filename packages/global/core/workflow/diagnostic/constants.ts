@@ -108,6 +108,7 @@ export enum WorkflowDiagnosticCodeEnum {
   normalTargetHasToolEdges = 'WORKFLOW_NORMAL_TARGET_HAS_TOOL_EDGES',
   toolEdgeNodeInvalid = 'WORKFLOW_TOOL_EDGE_NODE_INVALID',
   toolInputConfigurationMissing = 'WORKFLOW_TOOL_INPUT_CONFIGURATION_MISSING',
+  skillSandboxRequired = 'WORKFLOW_SKILL_SANDBOX_REQUIRED',
   toolRequired = 'WORKFLOW_TOOL_REQUIRED',
   toolSetNotConfigured = 'WORKFLOW_TOOL_SET_NOT_CONFIGURED',
   uniqueNodeCloneForbidden = 'WORKFLOW_UNIQUE_NODE_CLONE_FORBIDDEN',

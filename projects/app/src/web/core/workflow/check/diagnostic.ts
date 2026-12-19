@@ -15,6 +15,8 @@ import type { WorkflowRuleIssue } from '../type';
 import { formatWorkflowRuleIssue, getWorkflowInputName, translateDynamicKey } from './message';
 
 const legacyIssueCodes: Partial<Record<WorkflowDiagnosticCodeEnum, WorkflowCheckIssueCodeEnum>> = {
+  [WorkflowDiagnosticCodeEnum.skillSandboxRequired]:
+    WorkflowCheckIssueCodeEnum.sandboxSkillUnavailable,
   [WorkflowDiagnosticCodeEnum.requiredInputMissing]: WorkflowCheckIssueCodeEnum.requiredInputEmpty,
   [WorkflowDiagnosticCodeEnum.extractFieldsRequired]:
     WorkflowCheckIssueCodeEnum.contextExtractEmpty,

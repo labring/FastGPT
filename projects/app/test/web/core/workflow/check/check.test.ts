@@ -335,6 +335,7 @@ describe('checkWorkflowNodeIssues', () => {
         ]
       ],
       [NodeInputKeyEnum.skills, [{ skillId: 'skill-id' }]],
+      [NodeInputKeyEnum.useAgentSandbox, true],
       [NodeInputKeyEnum.datasetSelectList, [{ datasetId: 'dataset-id' }]]
     ]);
     const agent = makeNode('agent', FlowNodeTypeEnum.agent, {
@@ -519,7 +520,16 @@ describe('checkWorkflowNodeIssues', () => {
       }),
       expect.objectContaining({ code: WorkflowCheckIssueCodeEnum.sandboxSkillUnavailable })
     ]);
-    expect(checkWorkflowBeforeRunOrPublish(args).issueMap.agent).toEqual(expected);
+    const { issueMap, diagnostics } = checkWorkflowBeforeRunOrPublish(args);
+    expect(diagnostics).toContainEqual(
+      expect.objectContaining({ code: WorkflowDiagnosticCodeEnum.skillSandboxRequired })
+    );
+    expect(issueMap.agent).toEqual(expected);
+    expect(
+      issueMap.agent.filter(
+        (issue) => issue.code === WorkflowCheckIssueCodeEnum.sandboxSkillUnavailable
+      )
+    ).toHaveLength(1);
     expect(checkWorkflowNodeIssues(args).agent).toEqual(expected);
   });
 

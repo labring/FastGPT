@@ -1,4 +1,6 @@
 import { WorkflowDiagnosticCodeEnum } from '@fastgpt/global/core/workflow/diagnostic/constants';
+import { getWorkflowSandboxIssue } from '@fastgpt/global/common/workflow/resourceRules';
+import { getDuplicateWorkflowPortKeys } from '@fastgpt/global/common/workflow/connection';
 import { NodeInputKeyEnum, WorkflowIOValueTypeEnum } from '@fastgpt/global/core/workflow/constants';
 import {
   FlowNodeInputTypeEnum,
@@ -59,6 +61,24 @@ export const validateNodeIO = ({
   // 注释只属于编辑器，输入没有运行时渲染方式，也不参与工作流执行校验。
   if (node.flowNodeType === FlowNodeTypeEnum.comment) return;
 
+  if (requireBindings && node.flowNodeType === FlowNodeTypeEnum.agent) {
+    const skills = node.inputs.find((input) => input.key === NodeInputKeyEnum.skills)?.value;
+    const issue = getWorkflowSandboxIssue({
+      hasSkills: Array.isArray(skills) && skills.length > 0,
+      useSandbox: Boolean(
+        node.inputs.find((input) => input.key === NodeInputKeyEnum.useAgentSandbox)?.value
+      )
+    });
+    if (issue === 'skills_unavailable') {
+      diagnostics.push({
+        code: WorkflowDiagnosticCodeEnum.skillSandboxRequired,
+        severity: 'error',
+        nodeId: node.nodeId,
+        inputKey: NodeInputKeyEnum.skills
+      });
+    }
+  }
+
   const isToolNode = document.executionEdges.some(
     (edge) => edge.target.kind === 'selectedTools' && edge.target.nodeId === node.nodeId
   );
@@ -77,18 +97,15 @@ export const validateNodeIO = ({
     return false;
   };
 
-  const inputKeys = new Set<string>();
+  for (const inputKey of getDuplicateWorkflowPortKeys(node.inputs)) {
+    diagnostics.push({
+      code: WorkflowDiagnosticCodeEnum.inputKeyDuplicated,
+      severity: 'error',
+      nodeId: node.nodeId,
+      inputKey
+    });
+  }
   for (const input of node.inputs) {
-    if (inputKeys.has(input.key)) {
-      diagnostics.push({
-        code: WorkflowDiagnosticCodeEnum.inputKeyDuplicated,
-        severity: 'error',
-        nodeId: node.nodeId,
-        inputKey: input.key
-      });
-    }
-    inputKeys.add(input.key);
-
     // 流程开始不提供用户问题的配置界面，输入来自运行时 query 或调用参数。
     // 旧节点可能保留占位、失效引用或调试值；兼容这些存量值，不按普通输入预检。
     if (
@@ -321,16 +338,12 @@ export const validateNodeIO = ({
     }
   }
 
-  const outputKeys = new Set<string>();
-  for (const output of node.outputs) {
-    if (outputKeys.has(output.key)) {
-      diagnostics.push({
-        code: WorkflowDiagnosticCodeEnum.outputKeyDuplicated,
-        severity: 'error',
-        nodeId: node.nodeId,
-        params: { outputKey: output.key }
-      });
-    }
-    outputKeys.add(output.key);
+  for (const outputKey of getDuplicateWorkflowPortKeys(node.outputs)) {
+    diagnostics.push({
+      code: WorkflowDiagnosticCodeEnum.outputKeyDuplicated,
+      severity: 'error',
+      nodeId: node.nodeId,
+      params: { outputKey }
+    });
   }
 };
