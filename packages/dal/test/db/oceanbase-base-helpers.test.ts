@@ -8,6 +8,8 @@ import { DbConfigurationError, DbError, DbUniqueConflictError } from '@fastgpt/d
 import { ChatFavouriteAppRepoToken } from '@fastgpt/dal/db/repos/chatFavouriteApp/repo';
 import {
   assertValidOceanBaseChunkSize,
+  buildOceanBaseFixedOffsetDatetimeSql,
+  buildOceanBaseTimezoneChunks,
   chunkOceanBaseByParamBudget,
   compareOceanBaseUtf8,
   DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
@@ -22,6 +24,7 @@ import {
   parseOceanBaseIntegerColumn,
   parseOceanBaseJsonColumn,
   parseOceanBaseTinyIntBoolean,
+  parseOceanBaseTimezoneSpec,
   sqlBitmaskClear,
   sqlBitmaskHasAll,
   sqlBitmaskHasAny,
@@ -919,6 +922,187 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
     } finally {
       externalObTx.dispose('committed');
     }
+  });
+
+  it('parses OceanBase timezone specs strictly and builds bounded DST chunks without CONVERT_TZ', () => {
+    // 非法输入与越界偏移 fail-closed 抛 DbConfigurationError
+    for (const badTz of [
+      '',
+      '   ',
+      'Invalid/NonExistentZone',
+      'Mock/NullBucket',
+      '+25:00',
+      '+08:60',
+      '-24:00',
+      '+08:00:00'
+    ]) {
+      expect(() => parseOceanBaseTimezoneSpec(badTz)).toThrow(DbConfigurationError);
+    }
+
+    // UTC 别名统一归零
+    for (const alias of ['Z', 'z', 'UTC', 'utc', 'GMT', 'gmt', 'Etc/UTC', 'Etc/GMT']) {
+      expect(parseOceanBaseTimezoneSpec(alias)).toEqual({
+        kind: 'fixed',
+        canonicalTimezone: 'UTC',
+        offsetSeconds: 0
+      });
+    }
+
+    // 固定偏移格式归一化
+    expect(parseOceanBaseTimezoneSpec('+08:00')).toEqual({
+      kind: 'fixed',
+      canonicalTimezone: '+08:00',
+      offsetSeconds: 28_800
+    });
+    expect(parseOceanBaseTimezoneSpec('+0800')).toEqual({
+      kind: 'fixed',
+      canonicalTimezone: '+08:00',
+      offsetSeconds: 28_800
+    });
+    expect(parseOceanBaseTimezoneSpec('-05')).toEqual({
+      kind: 'fixed',
+      canonicalTimezone: '-05:00',
+      offsetSeconds: -18_000
+    });
+    expect(parseOceanBaseTimezoneSpec('+05:30')).toEqual({
+      kind: 'fixed',
+      canonicalTimezone: '+05:30',
+      offsetSeconds: 19_800
+    });
+    expect(parseOceanBaseTimezoneSpec('-00:00')).toEqual({
+      kind: 'fixed',
+      canonicalTimezone: '+00:00',
+      offsetSeconds: 0
+    });
+
+    // IANA 大小写归一化
+    const nySpec = parseOceanBaseTimezoneSpec('america/new_york');
+    expect(nySpec.kind).toBe('iana');
+    expect(nySpec.canonicalTimezone).toBe('America/New_York');
+    const shanghaiSpec = parseOceanBaseTimezoneSpec('asia/shanghai');
+    expect(shanghaiSpec.kind).toBe('iana');
+    expect(shanghaiSpec.canonicalTimezone).toBe('Asia/Shanghai');
+
+    // 固定偏移 SQL 编译
+    const { db } = createMockOceanBaseKysely(() => ({ rows: [] }));
+    const compileExpr = (expr: ReturnType<typeof buildOceanBaseFixedOffsetDatetimeSql>) =>
+      db.selectFrom('ob_helper_items').select(expr.as('local_dt')).compile();
+
+    expect(() => buildOceanBaseFixedOffsetDatetimeSql('create_time', 1.5)).toThrow(RangeError);
+    expect(() => buildOceanBaseFixedOffsetDatetimeSql('bad col', 60)).toThrow(RangeError);
+
+    const zeroSql = compileExpr(buildOceanBaseFixedOffsetDatetimeSql('create_time', 0));
+    expect(zeroSql.sql).toBe('select `create_time` as `local_dt` from `ob_helper_items`');
+    expect(zeroSql.parameters).toEqual([]);
+
+    const minSql = compileExpr(buildOceanBaseFixedOffsetDatetimeSql('create_time', 28_800));
+    expect(minSql.sql).toContain('TIMESTAMPADD(MINUTE, ?, `create_time`)');
+    expect(minSql.parameters).toEqual([480]);
+
+    const secSql = compileExpr(buildOceanBaseFixedOffsetDatetimeSql('create_time', 3_630));
+    expect(secSql.sql).toContain('TIMESTAMPADD(SECOND, ?, `create_time`)');
+    expect(secSql.parameters).toEqual([3_630]);
+
+    // 固定偏移分块与空活跃年份短路
+    const fixedChunks = buildOceanBaseTimezoneChunks({
+      timezoneSpec: parseOceanBaseTimezoneSpec('+08:00'),
+      startTime: new Date('2026-01-01T00:00:00.000Z'),
+      activeYears: []
+    });
+    expect(fixedChunks).toHaveLength(1);
+    expect(fixedChunks[0]?.upperBound).toBeNull();
+    expect(compileExpr(fixedChunks[0]!.buildLocalDatetimeSql('create_time')).sql).toContain(
+      'TIMESTAMPADD(MINUTE, ?, `create_time`)'
+    );
+
+    expect(
+      buildOceanBaseTimezoneChunks({
+        timezoneSpec: nySpec,
+        startTime: new Date('2026-01-01T00:00:00.000Z'),
+        activeYears: [0, -1, 10_000, Number.NaN]
+      })
+    ).toEqual([]);
+
+    // 无 DST 切换年份的 IANA 时区（2026 Asia/Shanghai）直出 TIMESTAMPADD，无 CASE WHEN
+    const shanghaiChunks = buildOceanBaseTimezoneChunks({
+      timezoneSpec: shanghaiSpec,
+      startTime: new Date('2026-01-01T00:00:00.000Z'),
+      activeYears: [2026],
+      now: new Date('2026-12-19T12:00:00.000Z')
+    });
+    expect(shanghaiChunks).toHaveLength(1);
+    const shanghaiSql = compileExpr(shanghaiChunks[0]!.buildLocalDatetimeSql('create_time'));
+    expect(shanghaiSql.sql).toContain('TIMESTAMPADD(MINUTE, ?, `create_time`)');
+    expect(shanghaiSql.sql).not.toContain('CASE');
+    expect(shanghaiSql.parameters).toEqual([480]);
+
+    // America/New_York 2026 精确命中夏/冬令时切换秒边界
+    const ny2026Chunks = buildOceanBaseTimezoneChunks({
+      timezoneSpec: nySpec,
+      startTime: new Date('2026-01-01T00:00:00.000Z'),
+      activeYears: [2026],
+      now: new Date('2026-12-19T12:00:00.000Z')
+    });
+    expect(ny2026Chunks).toHaveLength(1);
+    const ny2026Sql = compileExpr(ny2026Chunks[0]!.buildLocalDatetimeSql('create_time'));
+    expect(ny2026Sql.sql).toContain('TIMESTAMPADD(MINUTE, CASE WHEN');
+    expect(ny2026Sql.parameters).toEqual([
+      new Date('2026-03-08T07:00:00.000Z'),
+      -300,
+      new Date('2026-11-01T06:00:00.000Z'),
+      -240,
+      -300
+    ]);
+
+    // 历史非整分钟偏移切换（Africa/Monrovia 1972-01-07）自动切换为 SECOND 单位
+    const monroviaChunks = buildOceanBaseTimezoneChunks({
+      timezoneSpec: parseOceanBaseTimezoneSpec('Africa/Monrovia'),
+      startTime: new Date('1972-01-01T00:00:00.000Z'),
+      activeYears: [1972],
+      now: new Date('1972-06-01T00:00:00.000Z')
+    });
+    expect(monroviaChunks).toHaveLength(1);
+    const monroviaSql = compileExpr(monroviaChunks[0]!.buildLocalDatetimeSql('create_time'));
+    expect(monroviaSql.sql).toContain('TIMESTAMPADD(SECOND, CASE WHEN');
+    expect(monroviaSql.parameters).toContain(-2_670);
+
+    // 极值稀疏跨度 [1970, 2026, 2500] 保持有界 CASE WHEN 且覆盖 now ± 1d
+    const startedAt = Date.now();
+    const sparseChunks = buildOceanBaseTimezoneChunks({
+      timezoneSpec: nySpec,
+      startTime: new Date('1970-01-01T00:00:00.000Z'),
+      activeYears: [2500, 1970, 2026, 2026],
+      now: new Date('2026-12-19T12:00:00.000Z')
+    });
+    expect(Date.now() - startedAt).toBeLessThan(1_000);
+    expect(sparseChunks).toHaveLength(1);
+    const sparseSql = compileExpr(sparseChunks[0]!.buildLocalDatetimeSql('create_time'));
+    const whenCount = (sparseSql.sql.match(/WHEN /g) ?? []).length;
+    expect(whenCount).toBeGreaterThanOrEqual(4);
+    expect(whenCount).toBeLessThanOrEqual(10);
+
+    // 活跃年份停留在 2025 而 now 位于 2026-07（EDT）时，最终分块仍覆盖 now ± 1d
+    const staleYearChunks = buildOceanBaseTimezoneChunks({
+      timezoneSpec: nySpec,
+      startTime: new Date('2025-01-01T00:00:00.000Z'),
+      activeYears: [2025],
+      now: new Date('2026-07-01T00:00:00.000Z')
+    });
+    const staleYearSql = compileExpr(staleYearChunks[0]!.buildLocalDatetimeSql('create_time'));
+    expect(staleYearSql.parameters.at(-1)).toBe(-240);
+
+    // 超过 25 个活跃年份时在当地 1 月 1 日 00:00:00 UTC 精确切块，保证跨块零重叠
+    const manyYears = Array.from({ length: 26 }, (_, idx) => 2001 + idx);
+    const splitChunks = buildOceanBaseTimezoneChunks({
+      timezoneSpec: nySpec,
+      startTime: new Date('2001-01-01T00:00:00.000Z'),
+      activeYears: manyYears,
+      now: new Date('2026-12-19T12:00:00.000Z')
+    });
+    expect(splitChunks).toHaveLength(2);
+    expect(splitChunks[0]?.upperBound?.toISOString()).toBe('2026-01-01T05:00:00.000Z');
+    expect(splitChunks[1]?.lowerBound.toISOString()).toBe('2026-01-01T05:00:00.000Z');
+    expect(splitChunks[1]?.upperBound).toBeNull();
   });
 });
 
