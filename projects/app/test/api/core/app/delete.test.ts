@@ -74,6 +74,7 @@ import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import { createMockOceanBaseKysely } from '@fastgpt/dal/db/testing';
 import { configureDalRuntime } from '@fastgpt/service/common/db/dalRuntime';
+import { createHybridAuthReadOnlyMockExecutor } from '#fastgpt/app/test/utils/hybridAuthOceanBaseFixture';
 
 type AppDeleteQueueAdd = (
   name: Parameters<Queue<AppDeleteJobData>['add']>[0],
@@ -556,34 +557,8 @@ describe('App Delete API Integration', () => {
           ? { rows: [] }
           : { rows: [], numAffectedRows: BigInt(1) }
       );
-      // 鉴权预读独立于 obTxSpy 的 mockOb：严格仅放行 4 张鉴权表的只读查询，任何意外 SQL 或写入均立即抛错。
-      const authReadMockOb = createMockOceanBaseKysely((query) => {
-        const normalizedSql = query.sql.trim().toLowerCase();
-        if (!normalizedSql.startsWith('select')) {
-          throw new Error(`Unexpected OceanBase write during hybrid reject test: ${query.sql}`);
-        }
-        if (normalizedSql.includes('`account_cancellation`')) {
-          return { rows: [] };
-        }
-        if (normalizedSql.includes('`team_group_members`')) {
-          return { rows: [] };
-        }
-        if (normalizedSql.includes('`team_member_groups`')) {
-          return {
-            rows: [
-              {
-                _id: defaultGroup._id,
-                team_id: defaultGroup.teamId,
-                name: defaultGroup.name
-              }
-            ]
-          };
-        }
-        if (normalizedSql.includes('`team_org_members`')) {
-          return { rows: [] };
-        }
-        throw new Error(`Unexpected OceanBase read during hybrid reject test: ${query.sql}`);
-      });
+      // 鉴权预读独立于 obTxSpy 的 mockOb，复用共享只读鉴权夹具严格限定 4 张鉴权表 SELECT。
+      const authReadMockOb = createHybridAuthReadOnlyMockExecutor(defaultGroup);
       const obTxSpy = vi.fn(async ({ execute }) => execute(mockOb.db));
       const mongoStartSessionSpy = vi.spyOn(connectionMongo, 'startSession');
 

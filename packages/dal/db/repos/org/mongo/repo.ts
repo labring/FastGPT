@@ -109,12 +109,30 @@ const ORG_UPDATE_BEFORE_PROJECTION = {
 const MAX_OR_BRANCHES_PER_QUERY = 100;
 
 /**
- * 构造区分大小写的路径段前缀正则（匹配完全相等或后续紧跟 `/`），
- * 使 MongoDB 在 `{ teamId: 1, path: 1 }` 索引上走范围 IXSCAN，同时避免误匹配如 `/root/abc` 与 `/root/abc_extra` 这类相似兄弟前缀。
+ * 构造区分大小写的路径段前缀过滤条件（匹配完全相等或后续紧跟 `/`），
+ * 基于二进制码点序范围（ASCII `'/'` = `0x2F`，紧邻后继 `'0'` = `0x30`），
+ * 避免整段路径进入正则导致超长前缀触发 MongoDB 51091，同时命中 `{ teamId: 1, path: 1 }` 索引范围扫描。
  */
-const buildPathPrefixRegex = (pathPrefix: string): RegExp => {
-  const escaped = replaceRegChars(pathPrefix);
-  return pathPrefix.endsWith('/') ? new RegExp(`^${escaped}`) : new RegExp(`^${escaped}(?:/|$)`);
+const buildPathPrefixFilter = (pathPrefix: string): FilterQuery<OrgMongoDoc> => {
+  if (pathPrefix.endsWith('/')) {
+    return {
+      path: {
+        $gte: pathPrefix,
+        $lt: `${pathPrefix.slice(0, -1)}0`
+      }
+    };
+  }
+  return {
+    $or: [
+      { path: pathPrefix },
+      {
+        path: {
+          $gte: `${pathPrefix}/`,
+          $lt: `${pathPrefix}0`
+        }
+      }
+    ]
+  };
 };
 
 /** `team_orgs` 的 MongoDB 领域仓储实现（Phase 1A Mongo 先行收口）。 */
@@ -319,7 +337,7 @@ export class MongoOrgRepository
 
     const docs = await this.model
       .find(
-        { teamId: teamOid, path: buildPathPrefixRegex(pathPrefix) },
+        { teamId: teamOid, ...buildPathPrefixFilter(pathPrefix) },
         ORG_PATH_PROJECTION,
         readOpts
       )
@@ -358,7 +376,7 @@ export class MongoOrgRepository
 
     const doc = await this.model
       .findOne(
-        { teamId: teamOid, path: buildPathPrefixRegex(pathPrefix) },
+        { teamId: teamOid, ...buildPathPrefixFilter(pathPrefix) },
         ORG_ID_PROJECTION,
         readOpts
       )

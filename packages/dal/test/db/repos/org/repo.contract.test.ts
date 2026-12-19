@@ -889,6 +889,73 @@ describe.each(backends)('OrgRepository contract ($name)', (backend) => {
     ).rejects.toBeInstanceOf(DbUniqueConflictError);
   });
 
+  it('matches 84,001-byte path prefixes identically across both engines with segment boundary fidelity', async () => {
+    const teamId = createEntityId();
+    const otherTeamId = createEntityId();
+    const longPrefix = `/${'p'.repeat(84_000)}`;
+    expect(Buffer.byteLength(longPrefix, 'utf8')).toBe(84_001);
+
+    const [
+      selfNode,
+      childNode,
+      grandChildNode,
+      siblingExtra,
+      siblingZero,
+      siblingDot,
+      siblingSpace
+    ] = await repo.createMany({
+      items: [
+        { teamId, pathId: 'self', path: longPrefix, name: 'LongSelf' },
+        { teamId, pathId: 'child', path: `${longPrefix}/child`, name: 'LongChild' },
+        { teamId, pathId: 'grand', path: `${longPrefix}/child/leaf`, name: 'LongGrand' },
+        { teamId, pathId: 'extra', path: `${longPrefix}_extra`, name: 'LongSiblingExtra' },
+        { teamId, pathId: 'zero', path: `${longPrefix}0`, name: 'LongSiblingZero' },
+        { teamId, pathId: 'dot', path: `${longPrefix}.`, name: 'LongSiblingDot' },
+        { teamId, pathId: 'space', path: `${longPrefix} `, name: 'LongSiblingSpace' }
+      ]
+    });
+    await repo.create({
+      data: { teamId: otherTeamId, pathId: 'foreign', path: longPrefix, name: 'ForeignLongSelf' }
+    });
+
+    const matchedSelfAndChildren = await repo.listPathsByTeamAndPathPrefix({
+      teamId,
+      pathPrefix: longPrefix
+    });
+    expect(matchedSelfAndChildren.map((item) => item._id).sort()).toEqual(
+      [selfNode._id, childNode._id, grandChildNode._id].sort()
+    );
+    expect(matchedSelfAndChildren.some((item) => item._id === siblingExtra._id)).toBe(false);
+    expect(matchedSelfAndChildren.some((item) => item._id === siblingZero._id)).toBe(false);
+    expect(matchedSelfAndChildren.some((item) => item._id === siblingDot._id)).toBe(false);
+    expect(matchedSelfAndChildren.some((item) => item._id === siblingSpace._id)).toBe(false);
+    expect(await repo.existsByTeamAndPathPrefix({ teamId, pathPrefix: longPrefix })).toBe(true);
+
+    const matchedChildrenOnly = await repo.listPathsByTeamAndPathPrefix({
+      teamId,
+      pathPrefix: `${longPrefix}/`
+    });
+    expect(matchedChildrenOnly.map((item) => item._id).sort()).toEqual(
+      [childNode._id, grandChildNode._id].sort()
+    );
+    expect(await repo.existsByTeamAndPathPrefix({ teamId, pathPrefix: `${longPrefix}/` })).toBe(
+      true
+    );
+
+    expect(
+      await repo.listPathsByTeamAndPathPrefix({ teamId, pathPrefix: `${longPrefix}/missing` })
+    ).toEqual([]);
+    expect(
+      await repo.existsByTeamAndPathPrefix({ teamId, pathPrefix: `${longPrefix}/missing` })
+    ).toBe(false);
+    expect(
+      await repo.listPathsByTeamAndPathPrefix({ teamId, pathPrefix: `${longPrefix}0/child` })
+    ).toEqual([]);
+    expect(
+      await repo.existsByTeamAndPathPrefix({ teamId, pathPrefix: `${longPrefix}0/child` })
+    ).toBe(false);
+  });
+
   it('batches multi-team listTreeNodesByTeamPathIds under cumulative pathId budget', async () => {
     const teamIds = [createEntityId(), createEntityId(), createEntityId()] as const;
     const perTeamPathIds = 250;
@@ -1599,6 +1666,33 @@ describe('OrgRepository MongoDB explain, index upgrade & Phase 1A topology', () 
       expect(prefixExplain.explain.usesIndex('teamId_1_path_1')).toBe(true);
       expect(prefixExplain.explain.hasCollscan).toBe(false);
       expect(prefixExplain.explain.hasSort).toBe(false);
+
+      const existsPrefixExplain = await captureAndExplainMongoQuery({
+        model,
+        method: 'findOne',
+        run: () => repo.existsByTeamAndPathPrefix({ teamId, pathPrefix: '/root/a' })
+      });
+      expect(existsPrefixExplain.explain.usesIndex('teamId_1_path_1')).toBe(true);
+      expect(existsPrefixExplain.explain.hasCollscan).toBe(false);
+
+      const slashPrefixExplain = await captureAndExplainMongoQuery({
+        model,
+        method: 'find',
+        run: () => repo.listPathsByTeamAndPathPrefix({ teamId, pathPrefix: '/root/a/' })
+      });
+      expect(slashPrefixExplain.explain.usesIndex('teamId_1_path_1')).toBe(true);
+      expect(slashPrefixExplain.explain.hasCollscan).toBe(false);
+      expect(slashPrefixExplain.explain.hasSort).toBe(false);
+
+      const longPrefix = `/${'p'.repeat(84_000)}`;
+      const longPrefixExplain = await captureAndExplainMongoQuery({
+        model,
+        method: 'find',
+        run: () => repo.listPathsByTeamAndPathPrefix({ teamId, pathPrefix: longPrefix })
+      });
+      expect(longPrefixExplain.explain.usesIndex('teamId_1_path_1')).toBe(true);
+      expect(longPrefixExplain.explain.hasCollscan).toBe(false);
+      expect(longPrefixExplain.explain.hasSort).toBe(false);
 
       const rootExplain = await captureAndExplainMongoQuery({
         model,

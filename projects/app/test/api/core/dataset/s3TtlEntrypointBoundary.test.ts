@@ -16,7 +16,6 @@ import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
-import { coreOceanBaseDdls } from '@fastgpt/dal/db/repos/registry';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { closeDbRuntime, getConfiguredDbRuntime } from '@fastgpt/dal/db/runtime';
@@ -43,6 +42,12 @@ import { getFakeUsers } from '@test/datas/users';
 import { countAppDocs, findAppById } from '@test/utils/appFixture';
 import { spyOnRunInTransaction } from '@test/utils/dalTransactionSpy';
 import { findDatasetDataDocById, insertDatasetDataDocs } from '@test/utils/datasetDataFixture';
+import {
+  createHybridAuthReadOnlyMockExecutor,
+  ensureHybridAuthDefaultGroup,
+  HYBRID_AUTH_OCEANBASE_TABLES,
+  selectCoreOceanBaseDdls
+} from '#fastgpt/app/test/utils/hybridAuthOceanBaseFixture';
 import { Call } from '@test/utils/request';
 import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 
@@ -50,7 +55,8 @@ vi.mock('@fastgpt/service/common/string/tiktoken', () => ({
   countPromptTokens: vi.fn().mockResolvedValue(10)
 }));
 
-const s3TtlDdls = coreOceanBaseDdls.filter((ddl) => ddl.includes('s3_ttls'));
+const s3TtlHybridTables = ['s3_ttls', ...HYBRID_AUTH_OCEANBASE_TABLES] as const;
+const s3TtlHybridDdls = selectCoreOceanBaseDdls(s3TtlHybridTables);
 let sharedObHarness: OceanBaseTestHarness | undefined;
 let sharedObUrl: string | undefined;
 
@@ -59,7 +65,13 @@ const restoreMongoRuntime = async () => {
   configureDalRuntime({ dialect: 'mongo' });
 };
 
-const withHybridOceanBaseMongoRuntime = async (fn: () => Promise<void>) => {
+const withHybridOceanBaseMongoRuntime = async (
+  fn: () => Promise<void>,
+  options?: { authTeamId?: string }
+) => {
+  const authTeamId = options?.authTeamId;
+  const mockDefaultGroup =
+    !sharedObUrl && authTeamId ? await ensureHybridAuthDefaultGroup(authTeamId) : undefined;
   await closeDbRuntime();
   try {
     if (sharedObUrl) {
@@ -68,11 +80,16 @@ const withHybridOceanBaseMongoRuntime = async (fn: () => Promise<void>) => {
         mainWriteUrl: sharedObUrl,
         requireLegacyMongo: true
       });
+      if (authTeamId) {
+        await ensureHybridAuthDefaultGroup(authTeamId);
+      }
     } else {
+      const authReadMockOb = createHybridAuthReadOnlyMockExecutor(mockDefaultGroup);
       configureDalRuntime({
         dialect: 'oceanbase',
         mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt_hybrid_boundary',
         requireLegacyMongo: true,
+        oceanBaseExecutorResolver: () => authReadMockOb.db,
         transactionRunner: async ({ execute }) => execute({ engine: 'oceanbase-hybrid' })
       });
     }
@@ -88,8 +105,8 @@ describe('symmetric app/dataset/training S3-TTL transaction boundary', () => {
     if (!obUri) return;
     sharedObHarness = await createOceanBaseTestHarness({
       uri: obUri,
-      tables: ['s3_ttls'],
-      ddls: s3TtlDdls
+      tables: [...s3TtlHybridTables],
+      ddls: s3TtlHybridDdls
     });
     const row = await sharedObHarness.db
       .selectNoFrom((eb) => eb.fn<string>('DATABASE', []).as('db'))
@@ -133,55 +150,60 @@ describe('symmetric app/dataset/training S3-TTL transaction boundary', () => {
     const managedAvatarUrl = `/api/system/img/${managedAvatarKey}`;
 
     let createdDatasetId = '';
-    await withHybridOceanBaseMongoRuntime(async () => {
-      const staticOk = await Call(datasetCreateHandler, {
-        auth: owner,
-        body: {
-          name: 'static-dataset',
-          type: DatasetTypeEnum.dataset,
-          avatar: '/icon/logo.svg',
-          intro: ''
-        }
-      });
-      expect(staticOk.code).toBe(200);
-      createdDatasetId = String(staticOk.data);
-      expect(txCalls.at(-1)?.repos).not.toContain(S3TtlRepoToken);
+    await withHybridOceanBaseMongoRuntime(
+      async () => {
+        const staticOk = await Call(datasetCreateHandler, {
+          auth: owner,
+          body: {
+            name: 'static-dataset',
+            type: DatasetTypeEnum.dataset,
+            avatar: '/icon/logo.svg',
+            intro: ''
+          }
+        });
+        expect(staticOk.code).toBe(200);
+        createdDatasetId = String(staticOk.data);
+        expect(txCalls.at(-1)?.repos).not.toContain(S3TtlRepoToken);
 
-      const failCallIndex = txCalls.length;
-      const s3CreateFail = await Call(datasetCreateHandler, {
-        auth: owner,
-        body: {
-          name: 's3-avatar-dataset',
-          type: DatasetTypeEnum.dataset,
-          avatar: managedAvatarUrl,
-          intro: ''
-        }
-      });
-      expect(s3CreateFail.code).toBe(500);
-      const s3CreateTx = txCalls.slice(failCallIndex).find((c) => c.repos.includes(S3TtlRepoToken));
-      expect(s3CreateTx).toBeDefined();
-      expect(s3CreateTx!.callbackRan).toBe(false);
-      expect(await injectRepo(DatasetRepoToken).count({ teamId: String(owner.teamId) })).toBe(1);
+        const failCallIndex = txCalls.length;
+        const s3CreateFail = await Call(datasetCreateHandler, {
+          auth: owner,
+          body: {
+            name: 's3-avatar-dataset',
+            type: DatasetTypeEnum.dataset,
+            avatar: managedAvatarUrl,
+            intro: ''
+          }
+        });
+        expect(s3CreateFail.code).toBe(500);
+        const s3CreateTx = txCalls
+          .slice(failCallIndex)
+          .find((c) => c.repos.includes(S3TtlRepoToken));
+        expect(s3CreateTx).toBeDefined();
+        expect(s3CreateTx!.callbackRan).toBe(false);
+        expect(await injectRepo(DatasetRepoToken).count({ teamId: String(owner.teamId) })).toBe(1);
 
-      const updateFailCallIndex = txCalls.length;
-      const updateFail = await Call(datasetUpdateHandler, {
-        auth: owner,
-        body: { id: createdDatasetId, name: 'should-not-write' }
-      });
-      expect(updateFail.code).toBe(500);
-      const updateTx = txCalls.slice(updateFailCallIndex);
-      expect(updateTx).toHaveLength(1);
-      expect(updateTx[0]?.repos).toEqual([
-        DatasetRepoToken,
-        DatasetCollectionRepoToken,
-        ResourcePermissionRepoToken,
-        S3TtlRepoToken
-      ]);
-      expect(updateTx[0]?.callbackRan).toBe(false);
-      expect((await injectRepo(DatasetRepoToken).findById({ id: createdDatasetId }))?.name).toBe(
-        'static-dataset'
-      );
-    });
+        const updateFailCallIndex = txCalls.length;
+        const updateFail = await Call(datasetUpdateHandler, {
+          auth: owner,
+          body: { id: createdDatasetId, name: 'should-not-write' }
+        });
+        expect(updateFail.code).toBe(500);
+        const updateTx = txCalls.slice(updateFailCallIndex);
+        expect(updateTx).toHaveLength(1);
+        expect(updateTx[0]?.repos).toEqual([
+          DatasetRepoToken,
+          DatasetCollectionRepoToken,
+          ResourcePermissionRepoToken,
+          S3TtlRepoToken
+        ]);
+        expect(updateTx[0]?.callbackRan).toBe(false);
+        expect((await injectRepo(DatasetRepoToken).findById({ id: createdDatasetId }))?.name).toBe(
+          'static-dataset'
+        );
+      },
+      { authTeamId: String(owner.teamId) }
+    );
 
     const baseAvatarSource = getS3AvatarSource();
     const avatarSourceMock = vi.mocked(getS3AvatarSource);
@@ -230,49 +252,54 @@ describe('symmetric app/dataset/training S3-TTL transaction boundary', () => {
     const managedAvatarUrl = `/api/system/img/${managedAvatarKey}`;
     let createdAppId = '';
 
-    await withHybridOceanBaseMongoRuntime(async () => {
-      const staticOk = await Call(appCreateHandler, {
-        auth: owner,
-        body: {
-          name: 'hybrid-static-app',
-          type: AppTypeEnum.simple,
-          avatar: '/icon/logo.svg',
-          nodes: []
-        }
-      });
-      expect(staticOk.code).toBe(200);
-      createdAppId = String(staticOk.data);
-      expect(txCalls.at(-1)?.repos).not.toContain(S3TtlRepoToken);
+    await withHybridOceanBaseMongoRuntime(
+      async () => {
+        const staticOk = await Call(appCreateHandler, {
+          auth: owner,
+          body: {
+            name: 'hybrid-static-app',
+            type: AppTypeEnum.simple,
+            avatar: '/icon/logo.svg',
+            nodes: []
+          }
+        });
+        expect(staticOk.code).toBe(200);
+        createdAppId = String(staticOk.data);
+        expect(txCalls.at(-1)?.repos).not.toContain(S3TtlRepoToken);
 
-      const failCallIndex = txCalls.length;
-      const s3CreateFail = await Call(appCreateHandler, {
-        auth: owner,
-        body: {
-          name: 'hybrid-s3-app',
-          type: AppTypeEnum.simple,
-          avatar: managedAvatarUrl,
-          nodes: []
-        }
-      });
-      expect(s3CreateFail.code).toBe(500);
-      const s3CreateTx = txCalls.slice(failCallIndex).find((c) => c.repos.includes(S3TtlRepoToken));
-      expect(s3CreateTx).toBeDefined();
-      expect(s3CreateTx!.callbackRan).toBe(false);
-      expect(await countAppDocs({ name: 'hybrid-s3-app' })).toBe(0);
+        const failCallIndex = txCalls.length;
+        const s3CreateFail = await Call(appCreateHandler, {
+          auth: owner,
+          body: {
+            name: 'hybrid-s3-app',
+            type: AppTypeEnum.simple,
+            avatar: managedAvatarUrl,
+            nodes: []
+          }
+        });
+        expect(s3CreateFail.code).toBe(500);
+        const s3CreateTx = txCalls
+          .slice(failCallIndex)
+          .find((c) => c.repos.includes(S3TtlRepoToken));
+        expect(s3CreateTx).toBeDefined();
+        expect(s3CreateTx!.callbackRan).toBe(false);
+        expect(await countAppDocs({ name: 'hybrid-s3-app' })).toBe(0);
 
-      const updateFailCallIndex = txCalls.length;
-      const updateFail = await Call(appUpdateHandler, {
-        auth: owner,
-        query: { appId: createdAppId },
-        body: { name: 'should-not-write', avatar: '' }
-      });
-      expect(updateFail.code).toBe(500);
-      const updateTx = txCalls.slice(updateFailCallIndex);
-      expect(updateTx).toHaveLength(1);
-      expect(updateTx[0]?.repos).toEqual([AppRepoToken, S3TtlRepoToken]);
-      expect(updateTx[0]?.callbackRan).toBe(false);
-      expect((await findAppById(createdAppId))?.name).toBe('hybrid-static-app');
-    });
+        const updateFailCallIndex = txCalls.length;
+        const updateFail = await Call(appUpdateHandler, {
+          auth: owner,
+          query: { appId: createdAppId },
+          body: { name: 'should-not-write', avatar: '' }
+        });
+        expect(updateFail.code).toBe(500);
+        const updateTx = txCalls.slice(updateFailCallIndex);
+        expect(updateTx).toHaveLength(1);
+        expect(updateTx[0]?.repos).toEqual([AppRepoToken, S3TtlRepoToken]);
+        expect(updateTx[0]?.callbackRan).toBe(false);
+        expect((await findAppById(createdAppId))?.name).toBe('hybrid-static-app');
+      },
+      { authTeamId: String(owner.teamId) }
+    );
 
     const baseAvatarSource = getS3AvatarSource();
     const avatarSourceMock = vi.mocked(getS3AvatarSource);
