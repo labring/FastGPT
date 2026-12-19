@@ -59,6 +59,31 @@ describe('fastgpt/no-raw-zod-enum ESLint gate', () => {
     expect(ruleHits.every((m) => m.severity === 2)).toBe(true);
   });
 
+  it('resolves dynamic import, named default import, require, and hoisted imports regardless of declaration order while respecting local shadowing', async () => {
+    const messages = await lintText(
+      [
+        "export const hoistedCall = () => lateZ.enum(['a', 'b']);",
+        'export async function dynamicLoad() {',
+        "  const { z } = await import('zod');",
+        "  const { union, literal } = await import('zod');",
+        "  const reqZ = require('zod').default;",
+        "  return [z.enum(['a', 'b']), union([literal('x'), literal('y')]), reqZ.enum(['a', 'b'])];",
+        '}',
+        "export const namedDefaultCall = () => defaultZ.enum(['a', 'b']);",
+        'export const shadowedParam = (',
+        '  lateZ: { enum: (v: string[]) => string[] },',
+        '  defaultZ: { enum: (v: string[]) => string[] }',
+        ") => [lateZ.enum(['a', 'b']), defaultZ.enum(['a', 'b'])];",
+        "import lateZ, { default as defaultZ } from 'zod';"
+      ].join('\n'),
+      'packages/global/core/demo/orderIndependent.ts'
+    );
+
+    const ruleHits = messages.filter((m) => m.ruleId === 'fastgpt/no-raw-zod-enum');
+    expect(ruleHits.map((m) => m.line)).toEqual([1, 6, 6, 6, 8]);
+    expect(ruleHits.every((m) => m.severity === 2)).toBe(true);
+  });
+
   it('allows enum primitives, numeric/heterogeneous unions, lexically shadowed locals, and inline non-empty static strictEnum reason', async () => {
     const messages = await lintText(
       [
