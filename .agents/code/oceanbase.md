@@ -55,7 +55,7 @@ Phase 1B 并行接入几十个领域仓储，**架构一致性优先于局部个
 1. **四信号拆表法则**：仅当字段需进 `WHERE`/`ORDER BY`/`JOIN`、需高频局部原子更新/CAS、数组随运行无上限增长，或需跨行聚合统计时才提炼为独立列/ER 子表；其余静态配置与嵌套元信息一律使用 OceanBase 原生 `JSON` 列，严禁按 JSON 层数机械拆表。
 2. **字符集、主键与列宽红线**：
    - 每张表强制以 `DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;` 结尾，严禁使用 `_ci` 排序规则。
-   - 主键统一 `\`_id\` VARCHAR(24) NOT NULL`；纯 24-hex 外键用 `VARCHAR(24)`，历史上允许写入非 24-hex 标识的列（如 `'root'`、模型/插件 key、外部 ID）按业务真实上界定宽（`VARCHAR(64)` / `VARCHAR(128)`）。
+   - 实体主表及带独立 `_id` 的子表主键统一 `\`_id\` VARCHAR(24) NOT NULL`（严禁改用 `BIGINT AUTO_INCREMENT`），纯关联 ER 子表（如 `openapi_key_tags`）允许使用复合自然主键（如 `PRIMARY KEY (\`key_id\`, \`tag_id\`)`）；纯 24-hex 外键用 `VARCHAR(24)`，历史上允许写入非 24-hex 标识的列（如 `'root'`、模型/插件 key、外部 ID）按业务真实上界定宽（`VARCHAR(64)` / `VARCHAR(128)`）。
    - 时间列统一 `DATETIME(3)`（毫秒精度，配合连接池 `timezone: 'Z'`），严禁无精度的 `DATETIME` 或 `TIMESTAMP`。
    - 业务 Schema 未设长度上限的通用消息、日志、堆栈或正文列，初始 DDL 直接选用 `MEDIUMTEXT`（16MB），严禁使用 `TEXT`（64KB UTF-8 仅约 21K 汉字）。
 3. **索引与唯一键哨兵**：
@@ -77,23 +77,27 @@ Phase 1B 并行接入几十个领域仓储，**架构一致性优先于局部个
 if (ids.length === 0) return [];
 const executor = this.readDb({ tx, useReadReplica });
 
-// ✅ 正确：首行解析执行器，再做规范化与短路
+// ✅ 正确：首行解析执行器，再按参数契约处理空数组（空集合必无匹配的批量 ID 短路返回空；表示「不筛选」的可选过滤数组如 tags: [] 按 Mongo 契约继续查询）
 const executor = this.readDb({ tx, useReadReplica });
 const normalizedIds = toUniqueEntityIds(ids);
 if (normalizedIds.length === 0) return [];
 ```
 
-### 4.2 `LIKE` 查询必须显式使用非反斜杠 `ESCAPE '!'`
+### 4.2 `LIKE` 查询必须区分模式转义（`ESCAPE '!'`）与参数传输
 
-OceanBase / MySQL 开启 `NO_BACKSLASH_ESCAPES` 时，默认反斜杠转义失效；且 `mysql2` 文本协议会把参数中的 `\` 序列化为 `'\\'`，连显式 `ESCAPE '\\'` 也会触发 **`errno 1210 Invalid argument`**。
+OceanBase / MySQL 开启 `NO_BACKSLASH_ESCAPES` 时存在两层独立问题：
+1. **模式转义层**：默认反斜杠转义失效，且 `mysql2` 文本协议下连 `ESCAPE '\\'` / `ESCAPE ${'\\'}` 都会触发 **`errno 1210 Invalid argument`**——必须使用非反斜杠单字符静态字面量 `ESCAPE '!'` 并转义 `!`、`%`、`_`。
+2. **文本协议参数传输层**：当前执行器（`packages/dal/db/oceanbase/runtime.ts`）经 `mysql2` 文本协议（`connection.query`）绑定字符串参数时会把 `\` 序列化为 `'\\'`；一旦服务端会话开启 `NO_BACKSLASH_ESCAPES`，这两个反斜杠会被原样保留，导致查询单反斜杠原值（如 `a\b`）漏匹配。将模式以 `Buffer` 绑定为 `CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin`（`mysql2` 输出十六进制字面量 `X'...'`，零反斜杠且被 SeekDB 常量折叠命中前缀索引 `TABLE RANGE SCAN`）可在任意 `sql_mode` 下无损保留原值。
 
 ```typescript
-// ❌ 错误：裸 LIKE 或反斜杠 ESCAPE，在 NO_BACKSLASH_ESCAPES 会话中漏转义或报 errno 1210
+// ❌ 错误：裸 LIKE 或反斜杠 ESCAPE，在 NO_BACKSLASH_ESCAPES 会话中漏转义或报 errno 1210；
+//    直接绑定含 `\` 的字符串在 NO_BACKSLASH_ESCAPES 下也会因文本协议翻倍 `\\` 而漏匹配单反斜杠记录
 sql`${sql.ref('path')} LIKE ${`${escapeWithBackslash(prefix)}%`} ESCAPE '\\'`
 
-// ✅ 正确：统一使用非反斜杠单字符转义符 '!'（先转义 !，再转义 % 和 _）
+// ✅ 正确：使用非反斜杠 ESCAPE '!' 转义通配符，并通过 Buffer + CONVERT(? USING utf8mb4) 无损传输原值
 const escaped = prefix.replace(/[!%_]/g, '!$&');
-sql<SqlBool>`${sql.ref('path')} LIKE ${`${escaped}%`} ESCAPE '!'`
+const patternBytes = Buffer.from(`${escaped}%`, 'utf8');
+sql<SqlBool>`${sql.ref('path')} LIKE CONVERT(${patternBytes} USING utf8mb4) COLLATE utf8mb4_bin ESCAPE '!'`
 ```
 
 ### 4.3 多分支 `OR × IN` 按单条 SQL 总绑定参数预算切批
@@ -107,16 +111,23 @@ for (const pathChunk of this.chunkBatch(paths, 50)) {
 // ✅ 正确：按单条 SQL 累计绑定参数预算（建议 ≤ 1,000–2,000）动态切批，或对多维组合做双层预算切分
 ```
 
-### 4.4 ER 父子拆表：无事务先父后子防撕裂 + 子表冲突传 `{ table }`
+### 4.4 ER 父子拆表：同一快照防撕裂 + 子表冲突传 `{ table }`
+
+非事务读取 ER 聚合根必须返回**同一已提交版本（单一快照）**：
+- 严禁无事务 `Promise.all` / `runReadPair` 并行读父子表（与 `create()` 并发会拼出 `{ ...parent, children: [] }`）；
+- 即使「先查父表、再查子表」，在 `READ COMMITTED` 下也只能防住并发创建：若按子表条件（如标签 A）选中父行后，并发事务提交「改名 + 换标 B」，第二次读子表仍会拼出「旧名 + 标签 B」跨版本撕裂态（结果甚至不再满足原筛选 A）。对存在并发父子联动更新的聚合，**首选单条 `LEFT JOIN` / 单条快照 SQL**（参考标杆 `packages/dal/db/repos/openApi/oceanbase/repo.ts` 与 `repo.contract.test.ts` 的并发换标用例）；仅对子表只增不改或无联动更新语义的场景，才可使用「先父后子」两步顺序读。
 
 ```typescript
-// ❌ 错误：无事务并发读父子表，与 create() 并发时可能拼出 { ...parent, children: [] } 撕裂态
+// ❌ 错误：无事务并发读父子表，或对支持并发改名+换标的聚合拆成两条无事务查询导致跨版本拼接
 const [parent, children] = await Promise.all([queryParent(), queryChildren()]);
 
-// ✅ 正确：先查父表，命中后再查子表（READ COMMITTED 下父行可见则同事务初始子行必已提交可见）
-const parent = await queryParent();
-if (!parent) return null;
-const children = await queryChildren(parent._id);
+// ✅ 正确：单条 LEFT JOIN 在同一 SQL 快照内取齐父子行（标杆写法，见 openApi/oceanbase/repo.ts）
+const joinedRows = await executor
+  .selectFrom(ParentTableName)
+  .leftJoin(ChildTableName, `${ChildTableName}.parent_id`, `${ParentTableName}._id`)
+  .select([...PARENT_SELECT_COLUMNS, `${ChildTableName}.tag_id`])
+  .where(`${ParentTableName}.team_id`, '=', normalizedTeamId)
+  .execute();
 
 // ✅ 写入 ER 子表时显式传 { table: ChildTableName }，确保驱动未带表名时准确归因到子表
 await this.withUniqueConflict(() => executor.insertInto(ChildTableName).values(rows).execute(), {
@@ -126,7 +137,7 @@ await this.withUniqueConflict(() => executor.insertInto(ChildTableName).values(r
 
 ### 4.5 慎用 `INSERT IGNORE`、UTF-8 归并序、TTL 自愈与有界动态 SQL
 
-- **幂等去重**：对含可变长业务列的表禁止直接用 `INSERT IGNORE`（会把 `1406 Data too long` 降级为静默截断），改用 `ON DUPLICATE KEY UPDATE <immutable_col> = <immutable_col>` 仅吸收唯一键冲突。
+- **幂等去重**：对含可变长业务列的表禁止直接用 `INSERT IGNORE`（含调用基类 `this.insertChunked({ ..., ignore: true })`，会把 `1406 Data too long` 降级为静默截断），改用 `ON DUPLICATE KEY UPDATE <immutable_col> = <immutable_col>` 仅吸收唯一键冲突。
 - **跨分片内存归并**：比较字符串排序键统一用 UTF-8 字节序（`Buffer.compare(Buffer.from(a), Buffer.from(b))`），严禁 JS UTF-16 `<` / `>`（会导致 4 字节 Emoji `😀` 与 BMP 高码点 `\uFFFF` 顺序偏离 `utf8mb4_bin`）。
 - **TTL 过期表**：所有读与抢占 SQL 内联过期过滤（优先服务端时间 `UTC_TIMESTAMP(3)` / `NOW(3)`）；写路径命中 `1062` 后若因碰撞行瞬间过期未查到活跃行，须清理过期占位行并做有限次（2–3 次）重试，不得裸抛 `DbUniqueConflictError`。
 - **动态分段 SQL（如 IANA DST）**：探测跨度须设安全年份上限与粗粒度步长（如 7–14 天），禁止 12h 密步长无界循环阻塞事件循环；无上界查询的偏移表至少覆盖 `max(maxTime, now + 1d)`。
