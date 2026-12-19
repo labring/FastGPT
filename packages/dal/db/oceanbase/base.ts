@@ -244,8 +244,22 @@ const isSameClaimCursor = <TKey>(prev: TKey | undefined, next: TKey): boolean =>
  */
 export const escapeOceanBaseLikePattern = (value: string): string => value.replace(/[!%_]/g, '!$&');
 
+const buildSqlLikeWithEscape = (
+  column: string | RawBuilder<unknown>,
+  pattern: string,
+  caseInsensitive: boolean
+): RawBuilder<SqlBool> => {
+  const lhs =
+    typeof column === 'string' ? sql.ref(assertOceanBaseIdentifier(column, 'LIKE column')) : column;
+  const patternBytes = Buffer.from(pattern, 'utf8');
+  if (caseInsensitive) {
+    return sql<SqlBool>`(${lhs} COLLATE utf8mb4_0900_as_ci) LIKE CONVERT(${patternBytes} USING utf8mb4) COLLATE utf8mb4_0900_as_ci ESCAPE '!'`;
+  }
+  return sql<SqlBool>`${lhs} LIKE CONVERT(${patternBytes} USING utf8mb4) COLLATE utf8mb4_bin ESCAPE '!'`;
+};
+
 /**
- * 构造显式带非反斜杠 `ESCAPE '!'` 的 OceanBase `LIKE` 条件表达式（支持列名字符串或自定义 Kysely `RawBuilder` 左侧表达式）。
+ * 构造显式带非反斜杠 `ESCAPE '!'` 的 OceanBase 区分大小写 `LIKE` 条件表达式（支持列名字符串或自定义 Kysely `RawBuilder` 左侧表达式）。
  *
  * 将模式串按 UTF-8 字节以 `Buffer` 绑定并经 `CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin` 还原：
  * - `mysql2` 文本协议将 `Buffer` 序列化为十六进制字面量 `X'...'`，零反斜杠字符，避免开启 `NO_BACKSLASH_ESCAPES` 时单反斜杠被翻倍为 `\\` 误匹配另一条记录；
@@ -255,12 +269,20 @@ export const escapeOceanBaseLikePattern = (value: string): string => value.repla
 export const sqlLikeWithEscape = (
   column: string | RawBuilder<unknown>,
   pattern: string
-): RawBuilder<SqlBool> => {
-  const lhs =
-    typeof column === 'string' ? sql.ref(assertOceanBaseIdentifier(column, 'LIKE column')) : column;
-  const patternBytes = Buffer.from(pattern, 'utf8');
-  return sql<SqlBool>`${lhs} LIKE CONVERT(${patternBytes} USING utf8mb4) COLLATE utf8mb4_bin ESCAPE '!'`;
-};
+): RawBuilder<SqlBool> => buildSqlLikeWithEscape(column, pattern, false);
+
+/**
+ * 构造显式带非反斜杠 `ESCAPE '!'` 的 OceanBase 忽略大小写 `LIKE` 条件表达式（与 `sqlLikeWithEscape` 共用无损 `Buffer` 绑定）。
+ *
+ * 对左右两侧统一指定 `COLLATE utf8mb4_0900_as_ci`：
+ * - 避免 JS `toLowerCase()` 与 SQL `LOWER()` 在 Unicode 大小写映射上分叉（如 `İstanbul`、`İZMİR`、`ΑΘΗΝΑΣ`、`ΟΣ`），对齐 MongoDB 忽略大小写字面量正则语义；
+ * - 显式指定双侧校对规则，免疫会话 `utf8mb4_general_ci` 引发的 `ERROR 1267`。
+ * 调用方需先使用 `escapeOceanBaseLikePattern` 转义字面量片段后再拼接通配符（如 `%${escapeOceanBaseLikePattern(searchKey)}%`）。
+ */
+export const sqlLikeCaseInsensitiveWithEscape = (
+  column: string | RawBuilder<unknown>,
+  pattern: string
+): RawBuilder<SqlBool> => buildSqlLikeWithEscape(column, pattern, true);
 
 /**
  * 按无尾空格补齐（NO-PAD）的原始 UTF-8 字节序比较两个字符串（避免 JS UTF-16 `<`/`>` 在非 BMP 字符如 `U+1F600` 与 `\uFFFF` 上反序）。

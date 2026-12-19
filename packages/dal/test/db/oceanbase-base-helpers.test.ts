@@ -28,6 +28,7 @@ import {
   sqlBitmaskHasAny,
   sqlBitmaskHasNone,
   sqlBitmaskOr,
+  sqlLikeCaseInsensitiveWithEscape,
   sqlLikeWithEscape,
   sqlOceanBaseBinary,
   sqlOceanBaseUtf8Bin
@@ -851,6 +852,18 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
       "LOWER(`code`) LIKE CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin ESCAPE '!'"
     );
     expect(rawLikeSql.parameters).toEqual([Buffer.from('%foo%', 'utf8')]);
+
+    const ciLikeSql = mockDb
+      .selectFrom('ob_helper_items')
+      .select('_id')
+      .where(
+        sqlLikeCaseInsensitiveWithEscape('code', `%${escapeOceanBaseLikePattern('İstanbul!_%\\')}%`)
+      )
+      .compile();
+    expect(ciLikeSql.sql).toContain(
+      "(`code` COLLATE utf8mb4_0900_as_ci) LIKE CONVERT(? USING utf8mb4) COLLATE utf8mb4_0900_as_ci ESCAPE '!'"
+    );
+    expect(ciLikeSql.parameters).toEqual([Buffer.from('%İstanbul!!!_!%\\%', 'utf8')]);
 
     // NO-PAD UTF-8 字节序：U+FFFF (EF BF BF) < U+1F600 😀 (F0 9F 98 80)，且区分尾空格 ('a' < 'a ')
     expect('\uFFFF' < '😀').toBe(false);

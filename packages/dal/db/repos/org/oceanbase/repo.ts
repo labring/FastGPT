@@ -8,9 +8,11 @@ import {
 import { getNanoid, hashStr } from '@fastgpt/global/common/string/tools';
 import { PaginationPageSizeLimit } from '@fastgpt/global/openapi/api';
 import {
+  chunkOceanBaseByParamBudget,
   DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
   escapeOceanBaseLikePattern,
   OceanBaseRepositoryBase,
+  sqlLikeCaseInsensitiveWithEscape,
   sqlLikeWithEscape,
   sqlOceanBaseBinary,
   sqlOceanBaseUtf8Bin
@@ -706,25 +708,13 @@ export class OceanBaseOrgRepository
     }
 
     // 同时约束 OR 分支数与累计 pathId 数量，确保单条 SQL 绑定参数不超过 MAX_OR_PATH_IDS_PER_QUERY * 2 + MAX_OR_BRANCHES_PER_QUERY（1,100），防止 SeekDB errno 4013 租户 OOM。
-    const clauseBatches: Array<Array<{ teamId: string; pathIds: readonly string[] }>> = [];
-    let currentBatch: Array<{ teamId: string; pathIds: readonly string[] }> = [];
-    let currentPathIdCount = 0;
-    for (const clause of orClauses) {
-      if (
-        currentBatch.length > 0 &&
-        (currentBatch.length >= MAX_OR_BRANCHES_PER_QUERY ||
-          currentPathIdCount + clause.pathIds.length > MAX_OR_PATH_IDS_PER_QUERY)
-      ) {
-        clauseBatches.push(currentBatch);
-        currentBatch = [];
-        currentPathIdCount = 0;
-      }
-      currentBatch.push(clause);
-      currentPathIdCount += clause.pathIds.length;
-    }
-    if (currentBatch.length > 0) {
-      clauseBatches.push(currentBatch);
-    }
+    const clauseBatches = this.chunkBatch(orClauses, MAX_OR_BRANCHES_PER_QUERY).flatMap((items) =>
+      chunkOceanBaseByParamBudget({
+        items,
+        estimateParams: (clause) => 2 * clause.pathIds.length,
+        maxParams: 2 * MAX_OR_PATH_IDS_PER_QUERY
+      })
+    );
 
     const results: OrgTreeNodeDTO[] = [];
     for (const clauseBatch of clauseBatches) {
@@ -784,9 +774,9 @@ export class OceanBaseOrgRepository
       .$if(path !== undefined, (qb) => qb.where((eb) => buildExactPathPredicate(eb, path ?? '')))
       .$if(searchKey !== undefined && searchKey.length > 0, (qb) =>
         qb.where(
-          sqlLikeWithEscape(
-            sql`LOWER(\`name\`)`,
-            `%${escapeOceanBaseLikePattern((searchKey ?? '').toLowerCase())}%`
+          sqlLikeCaseInsensitiveWithEscape(
+            'name',
+            `%${escapeOceanBaseLikePattern(searchKey ?? '')}%`
           )
         )
       )

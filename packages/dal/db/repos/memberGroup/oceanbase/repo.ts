@@ -11,7 +11,7 @@ import { DbTransactionConflictError } from '../../../errors';
 import {
   escapeOceanBaseLikePattern,
   OceanBaseRepositoryBase,
-  sqlLikeWithEscape,
+  sqlLikeCaseInsensitiveWithEscape,
   sqlOceanBaseBinary
 } from '../../../oceanbase/base';
 import { clampQueryLimit, clampQueryOffset, dedupeNonEmptyStrings } from '../../../parse';
@@ -93,10 +93,7 @@ const buildExactGroupNameJsonTablePredicate = (names: readonly string[]) => {
 };
 
 const buildNameContainsSearchPredicate = (searchKey: string) =>
-  sqlLikeWithEscape(
-    sql`LOWER(\`name\`)`,
-    `%${escapeOceanBaseLikePattern(searchKey.toLowerCase())}%`
-  );
+  sqlLikeCaseInsensitiveWithEscape('name', `%${escapeOceanBaseLikePattern(searchKey)}%`);
 
 const notDefaultGroupPredicate = sql<SqlBool>`CAST(\`name\` AS BINARY) != ${sqlOceanBaseBinary(DefaultGroupName)}`;
 

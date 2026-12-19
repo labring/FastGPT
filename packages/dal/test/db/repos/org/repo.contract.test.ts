@@ -1301,6 +1301,75 @@ describe.each(backends)('OrgRepository contract ($name)', (backend) => {
     expect(await repo.countByTeamAndPath({ teamId, path: '/root/batch' })).toBe(total);
   });
 
+  it('matches Unicode names identically across MongoDB and OceanBase in listByTeam', async () => {
+    const teamId = createEntityId();
+    const names = ['İstanbul', 'İZMİR', 'ΑΘΗΝΑΣ', 'ΟΣ', 'FASTGPT', '广州'] as const;
+    const idByName = new Map<string, string>();
+    for (const [idx, name] of names.entries()) {
+      const created = await repo.create({
+        data: { teamId, pathId: `unicode-${idx}`, path: '/root', name }
+      });
+      idByName.set(name, created._id);
+    }
+
+    const assertMatches = async (targetRepo: OrgRepository) => {
+      for (const name of names) {
+        const expectedId = idByName.get(name)!;
+        const listed = await targetRepo.listByTeam({ teamId, searchKey: name });
+        expect(
+          listed.map((item) => item._id),
+          `org listByTeam exact Unicode search "${name}"`
+        ).toEqual([expectedId]);
+      }
+
+      // 希腊语末尾 sigma：搜 'ος' 应命中 'ΟΣ'
+      expect((await targetRepo.listByTeam({ teamId, searchKey: 'ος' })).map((i) => i._id)).toEqual([
+        idByName.get('ΟΣ')!
+      ]);
+
+      // 土耳其语带点大写 'İ' 与 ASCII 'i' 或组合序列 'i\u0307' 在两库均不匹配
+      for (const missKey of ['istanbul', 'i\u0307stanbul']) {
+        expect(
+          await targetRepo.listByTeam({ teamId, searchKey: missKey }),
+          `org listByTeam miss for "${missKey}"`
+        ).toEqual([]);
+      }
+    };
+
+    await assertMatches(repo);
+
+    if (ctx.dialect === 'oceanbase') {
+      const obDb = getDbRuntime('oceanbase').getOceanBaseExecutorResolver()({
+        datasource: 'main'
+      }) as Kysely<OrgDatabase>;
+      await obDb.connection().execute(async (conn) => {
+        const sessionVars = await sql<{ mode: string; cc: string }>`
+          SELECT @@SESSION.sql_mode AS mode, @@SESSION.collation_connection AS cc
+        `.execute(conn);
+        const originalMode = sessionVars.rows[0]?.mode ?? '';
+        const originalCollation = sessionVars.rows[0]?.cc ?? 'utf8mb4_bin';
+        const noBackslashMode = originalMode
+          ? `${originalMode},NO_BACKSLASH_ESCAPES`
+          : 'NO_BACKSLASH_ESCAPES';
+        const isolatedRuntime = new DbRuntime({
+          dialect: 'oceanbase',
+          mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+          oceanBaseExecutorResolver: () => conn
+        });
+        const isolatedRepo = new OceanBaseOrgRepository(isolatedRuntime);
+        try {
+          await sql`SET SESSION sql_mode = ${noBackslashMode}`.execute(conn);
+          await sql`SET SESSION collation_connection = 'utf8mb4_general_ci'`.execute(conn);
+          await assertMatches(isolatedRepo);
+        } finally {
+          await sql`SET SESSION sql_mode = ${originalMode}`.execute(conn);
+          await sql`SET SESSION collation_connection = ${originalCollation}`.execute(conn);
+          await isolatedRuntime.close();
+        }
+      });
+    }
+  }, 60_000);
+
   it('rejects foreign dialect and wrong-datasource DbSession even on early-return inputs', async () => {
     const teamId = createEntityId();
     const foreignDialect = createManagedDbSession({

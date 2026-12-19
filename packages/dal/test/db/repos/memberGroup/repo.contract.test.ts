@@ -1322,6 +1322,105 @@ describe.each(backends)('MemberGroupRepository contract ($name)', (backend) => {
     }
   }, 60_000);
 
+  it('matches Unicode names identically across MongoDB and OceanBase in listByTeam and findDisplayPageByTeam', async () => {
+    const teamId = createEntityId();
+    const names = ['İstanbul', 'İZMİR', 'ΑΘΗΝΑΣ', 'ΟΣ', 'FASTGPT', '广州'] as const;
+    const idByName = new Map<string, string>();
+    for (const name of names) {
+      const created = await repo.create({ data: { teamId, name } });
+      idByName.set(name, created._id);
+    }
+
+    const assertMatches = async (targetRepo: MemberGroupRepository) => {
+      for (const name of names) {
+        const expectedId = idByName.get(name)!;
+        const listed = await targetRepo.listByTeam({ teamId, searchKey: name });
+        expect(
+          listed.map((item) => item._id),
+          `listByTeam exact Unicode search "${name}"`
+        ).toEqual([expectedId]);
+
+        const page = await targetRepo.findDisplayPageByTeam({
+          teamId,
+          searchKey: name,
+          offset: 0,
+          limit: 10,
+          useReadReplica: false
+        });
+        expect(page.total, `findDisplayPageByTeam total for "${name}"`).toBe(1);
+        expect(
+          page.list.map((item) => item._id),
+          `findDisplayPageByTeam list for "${name}"`
+        ).toEqual([expectedId]);
+      }
+
+      // 希腊语末尾 sigma：搜 'ος' 应命中 'ΟΣ'
+      const sigmaId = idByName.get('ΟΣ')!;
+      expect((await targetRepo.listByTeam({ teamId, searchKey: 'ος' })).map((i) => i._id)).toEqual([
+        sigmaId
+      ]);
+      const sigmaPage = await targetRepo.findDisplayPageByTeam({
+        teamId,
+        searchKey: 'ος',
+        offset: 0,
+        limit: 10,
+        useReadReplica: false
+      });
+      expect(sigmaPage.total).toBe(1);
+      expect(sigmaPage.list.map((i) => i._id)).toEqual([sigmaId]);
+
+      // 土耳其语带点大写 'İ' 与 ASCII 'i' 或组合序列 'i\u0307' 在两库均不匹配
+      for (const missKey of ['istanbul', 'i\u0307stanbul']) {
+        expect(
+          await targetRepo.listByTeam({ teamId, searchKey: missKey }),
+          `listByTeam miss for "${missKey}"`
+        ).toEqual([]);
+        const missPage = await targetRepo.findDisplayPageByTeam({
+          teamId,
+          searchKey: missKey,
+          offset: 0,
+          limit: 10,
+          useReadReplica: false
+        });
+        expect(missPage.total, `findDisplayPageByTeam total miss for "${missKey}"`).toBe(0);
+        expect(missPage.list, `findDisplayPageByTeam list miss for "${missKey}"`).toEqual([]);
+      }
+    };
+
+    await assertMatches(repo);
+
+    if (ctx.dialect === 'oceanbase') {
+      const obDb = getDbRuntime('oceanbase').getOceanBaseExecutorResolver()({
+        datasource: 'main'
+      }) as Kysely<MemberGroupDatabase>;
+      await obDb.connection().execute(async (conn) => {
+        const sessionVars = await sql<{ mode: string; cc: string }>`
+          SELECT @@SESSION.sql_mode AS mode, @@SESSION.collation_connection AS cc
+        `.execute(conn);
+        const originalMode = sessionVars.rows[0]?.mode ?? '';
+        const originalCollation = sessionVars.rows[0]?.cc ?? 'utf8mb4_bin';
+        const noBackslashMode = originalMode
+          ? `${originalMode},NO_BACKSLASH_ESCAPES`
+          : 'NO_BACKSLASH_ESCAPES';
+        const isolatedRuntime = new DbRuntime({
+          dialect: 'oceanbase',
+          mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+          oceanBaseExecutorResolver: () => conn
+        });
+        const isolatedRepo = new OceanBaseMemberGroupRepository(isolatedRuntime);
+        try {
+          await sql`SET SESSION sql_mode = ${noBackslashMode}`.execute(conn);
+          await sql`SET SESSION collation_connection = 'utf8mb4_general_ci'`.execute(conn);
+          await assertMatches(isolatedRepo);
+        } finally {
+          await sql`SET SESSION sql_mode = ${originalMode}`.execute(conn);
+          await sql`SET SESSION collation_connection = ${originalCollation}`.execute(conn);
+          await isolatedRuntime.close();
+        }
+      });
+    }
+  }, 60_000);
+
   it('keeps findDisplayPageByTeam page snapshots consistent under concurrent renames (in-budget and over-budget)', async () => {
     const insertWithId = async (id: string, teamId: string, name: string) => {
       await ctx.insertRawRow(
