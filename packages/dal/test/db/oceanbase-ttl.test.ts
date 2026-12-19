@@ -8,7 +8,10 @@ import { defineRepoToken } from '@fastgpt/dal/db/container';
 import {
   buildSafeDbErrorLogFields,
   DbConfigurationError,
-  DbTransactionOutcomeUnknownError
+  DbError,
+  DbTransactionOutcomeUnknownError,
+  isDbTransactionOutcomeUnknownError,
+  isDbTransientConflictError
 } from '@fastgpt/dal/db/errors';
 import { OpenApiTagRepoToken } from '@fastgpt/dal/db/repos/openApiTag/repo';
 import { runInTransaction, unwrapNativeDbSession } from '@fastgpt/dal/db/transaction';
@@ -1247,11 +1250,8 @@ describe('OceanBase TTL batch cleanup framework (L0 unit)', () => {
           return report;
         });
 
-        await vi.advanceTimersByTimeAsync(39);
-        expect(pauseSettled).toBe(false);
-        expect(selectCount).toBe(1);
-
-        await vi.advanceTimersByTimeAsync(1);
+        // 剩余预算（40ms）<= batchPauseMs（5000ms）时直接收尾，避免无意义空等占用 Redis 租约。
+        await vi.advanceTimersByTimeAsync(0);
         const pauseReport = await pausePromise;
         expect(pauseSettled).toBe(true);
         expect(pauseReport.status).toBe('capped');
@@ -1450,6 +1450,287 @@ describe('OceanBase TTL batch cleanup framework (L0 unit)', () => {
     } finally {
       await unknownRuntime.close();
     }
+  });
+
+  it('isolates read-only SELECT errno 4012 as DB_TIMEOUT while aborting on write-path commit ambiguity', async () => {
+    const now = new Date('2026-12-19T06:00:00.000Z');
+    const expiredTime = new Date('2026-12-18T00:00:00.000Z');
+    const id1 = createEntityId();
+
+    // 1. Direct readOceanBaseServerUtcNow errno 4012 -> DbError(DB_TIMEOUT), NOT outcome-unknown.
+    const { db: clockTimeoutDb } = createMockOceanBaseKysely(() => {
+      throw Object.assign(new Error('Timeout'), { errno: 4012, sqlState: 'HY000' });
+    });
+    let clockError: unknown;
+    try {
+      await readOceanBaseServerUtcNow(clockTimeoutDb);
+    } catch (error) {
+      clockError = error;
+    }
+    expect(clockError).toBeInstanceOf(DbError);
+    expect(clockError).not.toBeInstanceOf(DbTransactionOutcomeUnknownError);
+    expect((clockError as DbError).code).toBe('DB_TIMEOUT');
+    expect(isDbTransactionOutcomeUnknownError(clockError)).toBe(false);
+    expect(isDbTransientConflictError(clockError)).toBe(false);
+    expect(buildSafeDbErrorLogFields(clockError)).toMatchObject({
+      errorCode: 'DB_TIMEOUT',
+      dbErrno: 4012,
+      sqlState: 'HY000'
+    });
+
+    // 1b. Raw 6225 (even nested under 4012) must NEVER be downgraded to DB_TIMEOUT.
+    for (const rawAmbiguous of [
+      Object.assign(new Error('OB_TRANS_UNKNOWN'), { errno: 6225 }),
+      Object.assign(new Error('Timeout'), {
+        errno: 4012,
+        cause: Object.assign(new Error('OB_TRANS_UNKNOWN'), { errno: 6225 })
+      })
+    ]) {
+      const { db: ambiguousClockDb } = createMockOceanBaseKysely(() => {
+        throw rawAmbiguous;
+      });
+      await expect(readOceanBaseServerUtcNow(ambiguousClockDb)).rejects.toBe(rawAmbiguous);
+    }
+
+    // 2. Table 1 selectExpiredBatch throws raw { errno: 4012 } -> Table 1 failed, Table 2 completes normally.
+    const errorLogs: Array<{ msg: string; meta?: Record<string, unknown> }> = [];
+    const { db: readTimeoutDb } = createMockOceanBaseKysely((q) => {
+      if (q.sql.includes('`tbl_timeout`')) {
+        throw Object.assign(new Error('OB query timeout'), {
+          errno: 4012,
+          sql: `SELECT _id FROM tbl_timeout WHERE _id = '${id1}'`
+        });
+      }
+      return { rows: [] };
+    });
+    const readTimeoutRuntime = createMockOceanBaseTtlRuntime({ baseDb: readTimeoutDb });
+    try {
+      const lease = createInMemoryLeaseRunner();
+      const report = await runOceanBaseTtlCleanup({
+        scope: 'core',
+        runtime: readTimeoutRuntime,
+        leaseCache: lease.leaseCache,
+        now,
+        logger: {
+          debug: () => undefined,
+          info: () => undefined,
+          warn: () => undefined,
+          error: (msg, meta) => {
+            errorLogs.push({ msg, meta });
+          }
+        },
+        policies: [
+          {
+            id: 'core.tbl_timeout',
+            table: 'tbl_timeout',
+            datasource: 'main',
+            timeColumn: 'expired_time',
+            retention: { mode: 'deadline' }
+          },
+          {
+            id: 'core.tbl_ok',
+            table: 'tbl_ok',
+            datasource: 'main',
+            timeColumn: 'expired_time',
+            retention: { mode: 'deadline' }
+          }
+        ]
+      });
+
+      expect(report.datasources[0]?.tables).toHaveLength(2);
+      expect(report.datasources[0]?.tables[0]).toMatchObject({
+        id: 'core.tbl_timeout',
+        status: 'failed'
+      });
+      expect(report.datasources[0]?.tables[1]).toMatchObject({
+        id: 'core.tbl_ok',
+        status: 'completed'
+      });
+      expect(errorLogs[0]?.meta).toMatchObject({
+        policyId: 'core.tbl_timeout',
+        errorCode: 'DB_TIMEOUT',
+        dbErrno: 4012
+      });
+      expect(JSON.stringify(errorLogs)).not.toContain(id1);
+    } finally {
+      await readTimeoutRuntime.close();
+    }
+
+    // 3. Parent-only single-statement DELETE throwing raw { errno: 4012 } IS commit-ambiguous and aborts the sweep.
+    const seenTables: string[] = [];
+    const { db: writeUnknownDb } = createMockOceanBaseKysely((q) => {
+      if (q.sql.includes('`tbl_after`')) {
+        seenTables.push('tbl_after');
+      }
+      if (q.sql.includes('`_ttl_id`')) {
+        return { rows: [{ _ttl_id: id1, _ttl_time: expiredTime }] };
+      }
+      if (q.sql.toLowerCase().startsWith('delete')) {
+        throw Object.assign(new Error('Commit timeout'), { errno: 4012 });
+      }
+      return { rows: [] };
+    });
+    const writeUnknownRuntime = createMockOceanBaseTtlRuntime({ baseDb: writeUnknownDb });
+    try {
+      const lease = createInMemoryLeaseRunner();
+      await expect(
+        runOceanBaseTtlCleanup({
+          scope: 'core',
+          runtime: writeUnknownRuntime,
+          leaseCache: lease.leaseCache,
+          now,
+          policies: [
+            {
+              id: 'core.tbl_write_unknown',
+              table: 'tbl_write_unknown',
+              datasource: 'main',
+              timeColumn: 'expired_time',
+              retention: { mode: 'deadline' }
+            },
+            {
+              id: 'core.tbl_after',
+              table: 'tbl_after',
+              datasource: 'main',
+              timeColumn: 'expired_time',
+              retention: { mode: 'deadline' }
+            }
+          ]
+        })
+      ).rejects.toBeInstanceOf(DbTransactionOutcomeUnknownError);
+      expect(seenTables).toEqual([]);
+    } finally {
+      await writeUnknownRuntime.close();
+    }
+  });
+
+  it('rejects out-of-range cutoff years and sub-millisecond dynamic retentionHours', async () => {
+    const { db } = createMockOceanBaseKysely(() => ({ rows: [] }));
+    const runtime = createMockOceanBaseTtlRuntime({ baseDb: db });
+    try {
+      await expect(
+        runOceanBaseTtlPolicy({
+          runtime,
+          physicalDatasource: 'main',
+          now: new Date('0999-12-31T23:59:59.000Z'),
+          policy: {
+            id: 'core.year_low',
+            table: 'tbl_year',
+            datasource: 'main',
+            timeColumn: 'expired_time',
+            retention: { mode: 'deadline' }
+          }
+        })
+      ).rejects.toMatchObject({ reason: 'invalid_policy' });
+
+      await expect(
+        runOceanBaseTtlPolicy({
+          runtime,
+          physicalDatasource: 'main',
+          now: new Date('+010000-01-01T00:00:00.000Z'),
+          policy: {
+            id: 'core.year_high',
+            table: 'tbl_year',
+            datasource: 'main',
+            timeColumn: 'expired_time',
+            retention: { mode: 'deadline' }
+          }
+        })
+      ).rejects.toMatchObject({ reason: 'invalid_policy' });
+
+      // Subtracting a huge retentionMs pushes UTC year below 1000.
+      await expect(
+        runOceanBaseTtlPolicy({
+          runtime,
+          physicalDatasource: 'main',
+          now: new Date('1000-01-01T00:00:00.000Z'),
+          policy: {
+            id: 'core.year_underflow',
+            table: 'tbl_year',
+            datasource: 'main',
+            timeColumn: 'create_time',
+            retention: { mode: 'fixed_retention', retentionMs: 1_000 }
+          }
+        })
+      ).rejects.toMatchObject({ reason: 'invalid_policy' });
+
+      await expect(
+        runOceanBaseTtlPolicy({
+          runtime,
+          physicalDatasource: 'main',
+          now: new Date('2026-12-19T06:00:00.000Z'),
+          policy: {
+            id: 'core.tiny_hours',
+            table: 'tbl_year',
+            datasource: 'main',
+            timeColumn: 'create_time',
+            retention: {
+              mode: 'dynamic_retention_hours',
+              resolveRetentionHours: () => 1e-12
+            }
+          }
+        })
+      ).rejects.toMatchObject({ reason: 'invalid_policy' });
+    } finally {
+      await runtime.close();
+    }
+  });
+
+  it('silently short-circuits scheduler trigger on closing runtime or shouldSkip and waits for idle', async () => {
+    const { db } = createMockOceanBaseKysely(() => ({ rows: [] }));
+    const loggerError = vi.fn();
+    let releaseClose!: () => void;
+    const closeGate = new Promise<void>((resolve) => {
+      releaseClose = resolve;
+    });
+    const closingRuntime = new DbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => db,
+      logger: {
+        debug: () => undefined,
+        info: () => undefined,
+        warn: () => undefined,
+        error: loggerError
+      },
+      closeHandler: async () => {
+        await closeGate;
+      }
+    });
+
+    const withLease = vi.fn();
+    let skipping = true;
+    const scheduler = createOceanBaseTtlScheduler({
+      scope: 'core',
+      runtime: closingRuntime,
+      policies: [
+        {
+          id: 'core.closing_tbl',
+          table: 'closing_tbl',
+          datasource: 'main',
+          timeColumn: 'expired_time',
+          retention: { mode: 'deadline' }
+        }
+      ],
+      leaseCache: { withLease },
+      shouldSkip: () => skipping
+    });
+
+    // 1. shouldSkip === true -> silent undefined.
+    expect(await scheduler.trigger()).toBeUndefined();
+    expect(withLease).not.toHaveBeenCalled();
+    expect(loggerError).not.toHaveBeenCalled();
+
+    // 2. runtime.getState() === 'closing' -> silent undefined with zero error logs.
+    skipping = false;
+    const closePromise = closingRuntime.close();
+    expect(closingRuntime.getState()).toBe('closing');
+    expect(await scheduler.trigger()).toBeUndefined();
+    expect(withLease).not.toHaveBeenCalled();
+    expect(loggerError).not.toHaveBeenCalled();
+
+    releaseClose();
+    await closePromise;
+    await scheduler.waitForIdle();
   });
 });
 

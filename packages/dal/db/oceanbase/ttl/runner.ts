@@ -8,7 +8,6 @@ import {
   buildSafeDbErrorLogFields,
   DbConfigurationError,
   DbTransactionOutcomeUnknownError,
-  isDbTransactionOutcomeUnknownError,
   type SafeDbErrorLogFields
 } from '../../errors';
 import { getConfiguredDbRuntime, getDbRuntime, type DbRuntime } from '../../runtime';
@@ -56,11 +55,15 @@ export type RunOceanBaseTtlCleanupOptions = OceanBaseTtlLockOptions & {
 
 export type OceanBaseTtlSchedulerOptions = Omit<RunOceanBaseTtlCleanupOptions, 'signal'> & {
   onError?: (error: unknown) => void;
+  /** 可选跳过判定（如进程进入优雅停机排水态 `isProcessDraining` 时拒绝新触发）。 */
+  shouldSkip?: () => boolean;
 };
 
 export type OceanBaseTtlScheduler = {
   trigger: () => Promise<OceanBaseTtlRunReport | undefined>;
   stop: () => void;
+  /** 等待当前在途清理批次完全收尾并释放租约（停机钩子调用，绝不 reject）。 */
+  waitForIdle: () => Promise<void>;
   isRunning: () => boolean;
 };
 
@@ -276,11 +279,10 @@ export const runOceanBaseTtlCleanup = async ({
               ) {
                 throw error;
               }
-              // 提交结果未知必须穿透单表隔离并保留 cause，严禁误报为普通 failed 或触发重放。
-              if (isDbTransactionOutcomeUnknownError(error)) {
-                throw error instanceof DbTransactionOutcomeUnknownError
-                  ? error
-                  : new DbTransactionOutcomeUnknownError(error);
+              // 仅穿透写路径/事务层明确标记为提交结果未知的 DbTransactionOutcomeUnknownError，
+              // 避免非事务只读 SELECT 的原始 errno 4012（ob_query_timeout）破坏单表故障隔离。
+              if (error instanceof DbTransactionOutcomeUnknownError) {
+                throw error;
               }
 
               const errorFields = buildSafeTtlErrorLogFields(error);
@@ -377,6 +379,7 @@ export const runOceanBaseTtlCleanup = async ({
  */
 export const createOceanBaseTtlScheduler = ({
   onError,
+  shouldSkip,
   ...runOptions
 }: OceanBaseTtlSchedulerOptions): OceanBaseTtlScheduler => {
   let stopped = false;
@@ -384,12 +387,12 @@ export const createOceanBaseTtlScheduler = ({
   let activeController: AbortController | undefined;
 
   const trigger = async (): Promise<OceanBaseTtlRunReport | undefined> => {
-    if (stopped || inFlight !== undefined) {
+    if (stopped || inFlight !== undefined || shouldSkip?.()) {
       return undefined;
     }
 
     const runtime = runOptions.runtime ?? getConfiguredDbRuntime();
-    if (runtime === undefined || runtime.dialect !== 'oceanbase') {
+    if (runtime === undefined || runtime.dialect !== 'oceanbase' || runtime.getState() !== 'open') {
       return undefined;
     }
 
@@ -431,9 +434,16 @@ export const createOceanBaseTtlScheduler = ({
     activeController?.abort();
   };
 
+  const waitForIdle = async (): Promise<void> => {
+    while (inFlight !== undefined) {
+      await inFlight;
+    }
+  };
+
   return {
     trigger,
     stop,
+    waitForIdle,
     isRunning: () => inFlight !== undefined
   };
 };

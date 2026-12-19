@@ -22,9 +22,13 @@ import { recoverDatasetDeleteJobs } from '@fastgpt/service/core/dataset/delete';
 import { resumeMarkedSkillDeleteJobs } from '@fastgpt/service/core/ai/skill/delete';
 import { resumePendingSkillCreationJobs } from '@fastgpt/service/core/ai/skill/manage/creation';
 import { resumeAllWechatPolling } from '@fastgpt/service/support/outLink/wechat/mq';
-import { startCoreOceanBaseTtlCron } from '@fastgpt/service/common/db/oceanbaseTtl';
+import {
+  startCoreOceanBaseTtlCron,
+  type CoreOceanBaseTtlCronHandle
+} from '@fastgpt/service/common/db/oceanbaseTtl';
 
 const logger = getLogger(LogCategories.SYSTEM);
+let activeOceanBaseTtlCron: CoreOceanBaseTtlCronHandle | undefined;
 // Clear tmp upload files every ten minutes
 const setClearTmpUploadFilesCron = () => {
   // Clear tmp upload files every ten minutes
@@ -131,7 +135,8 @@ export const startCron = () => {
   clearInvalidDataCron();
   scheduleTriggerAppCron();
   setVectorCleanupCron();
-  startCoreOceanBaseTtlCron();
+  activeOceanBaseTtlCron?.stop();
+  activeOceanBaseTtlCron = startCoreOceanBaseTtlCron();
   sandboxCronJob();
   modelStatusProbeCron();
   startMqRecovery({

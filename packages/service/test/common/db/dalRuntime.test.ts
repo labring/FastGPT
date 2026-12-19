@@ -975,4 +975,67 @@ server.listen(0, '127.0.0.1', () => {
       await closeStreamRedisRuntime();
     }
   });
+
+  it('invokes pre-shutdown hooks in Stage A before Stage B, logs hook errors without blocking, and supports idempotent unregister', async () => {
+    const { registerBeforeDalShutdownHook, registerDalRuntimeShutdown } = await loadDalRuntime();
+    const { processRef, emit, exited } = createProcessMock();
+    const logger = { info: vi.fn(), error: vi.fn() };
+    const events: string[] = [];
+    const hookGate = Promise.withResolvers<void>();
+    const hookError = new Error('hook failed');
+
+    const unregisterAsync = registerBeforeDalShutdownHook(async () => {
+      events.push('hook_async_start');
+      await hookGate.promise;
+      events.push('hook_async_done');
+    });
+    const unregisterFail = registerBeforeDalShutdownHook(() => {
+      events.push('hook_sync_throw');
+      throw hookError;
+    });
+    const unregisterRemoved = registerBeforeDalShutdownHook(() => {
+      events.push('hook_removed');
+    });
+    unregisterRemoved();
+    unregisterRemoved();
+
+    registerDalRuntimeShutdown({
+      processRef,
+      logger,
+      signals: ['SIGTERM'],
+      closeBullMQRuntime: async () => {
+        events.push('bullmq_close');
+      },
+      closeResources: [
+        async () => {
+          events.push('db_redis_close');
+        }
+      ]
+    });
+
+    try {
+      emit('SIGTERM');
+      expect(events).toEqual(['hook_async_start', 'hook_sync_throw']);
+      await flushAsync();
+      // Stage B must not start while async pre-shutdown hook is still running.
+      expect(events).toEqual(['hook_async_start', 'hook_sync_throw']);
+
+      hookGate.resolve();
+      await expect(exited).resolves.toBe(0);
+      expect(events).toEqual([
+        'hook_async_start',
+        'hook_sync_throw',
+        'hook_async_done',
+        'bullmq_close',
+        'db_redis_close'
+      ]);
+      expect(logger.error).toHaveBeenCalledWith(
+        'Pre-shutdown hook failed after process shutdown signal',
+        { signal: 'SIGTERM', error: hookError }
+      );
+    } finally {
+      unregisterAsync();
+      unregisterFail();
+    }
+  });
 });

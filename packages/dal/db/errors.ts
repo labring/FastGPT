@@ -4,6 +4,7 @@ export type DbErrorCode =
   | 'DB_UNIQUE_CONFLICT'
   | 'DB_TRANSACTION_CONFLICT'
   | 'DB_TRANSACTION_TIMEOUT'
+  | 'DB_TIMEOUT'
   | 'DB_TRANSACTION_OUTCOME_UNKNOWN'
   | 'DB_RECORD_CORRUPTED'
   | 'DB_OPERATION_FAILED';
@@ -394,9 +395,15 @@ export const withUniqueConflict = async <T>({
  * - OceanBase 内部错误 `6225`（Transaction result is unknown）及复用错误码 `4012`；
  * - MongoDB `UnknownTransactionCommitResult`；
  * - 已封装的 `DbTransactionOutcomeUnknownError` 或携带明确提交结果未知文案的驱动错误。
+ *
+ * 非事务只读查询超时（`DbError` 且 `code === 'DB_TIMEOUT'`）与提交前已确定回滚的 `DbTransactionTimeoutError`
+ * 均返回 `false`，避免将确定未产生写副作用的 `ob_query_timeout`（4012）误判为提交结果未知。
  */
 export const isDbTransactionOutcomeUnknownError = (error: unknown): boolean => {
-  if (error instanceof DbTransactionTimeoutError) {
+  if (
+    error instanceof DbTransactionTimeoutError ||
+    (error instanceof DbError && error.code === 'DB_TIMEOUT')
+  ) {
     return false;
   }
   if (error instanceof DbTransactionOutcomeUnknownError) {
@@ -420,7 +427,11 @@ export const isDbTransactionOutcomeUnknownError = (error: unknown): boolean => {
  * `UnknownTransactionCommitResult`）一律返回 `false`，防止对可能已提交的事务盲目重放。
  */
 export const isDbTransientConflictError = (error: unknown): boolean => {
-  if (error instanceof DbTransactionTimeoutError || isDbTransactionOutcomeUnknownError(error)) {
+  if (
+    error instanceof DbTransactionTimeoutError ||
+    (error instanceof DbError && error.code === 'DB_TIMEOUT') ||
+    isDbTransactionOutcomeUnknownError(error)
+  ) {
     return false;
   }
   if (error instanceof DbTransactionConflictError) {

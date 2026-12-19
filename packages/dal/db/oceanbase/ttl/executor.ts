@@ -1,7 +1,13 @@
 import { sql, type Kysely } from 'kysely';
 import z from 'zod';
 import type { RedisLeaseContext } from '../../../redis/caches/lease';
-import { DbConfigurationError, DbError, hasDbErrorCode } from '../../errors';
+import {
+  DbConfigurationError,
+  DbError,
+  DbTransactionOutcomeUnknownError,
+  hasDbErrorCode,
+  isDbTransactionOutcomeUnknownError
+} from '../../errors';
 import { getDbRuntime, type DbRuntime } from '../../runtime';
 import { runInTransaction } from '../../transaction';
 import type { DbDatasource, DbLogger } from '../../types';
@@ -131,11 +137,39 @@ const readPrimitiveColumnValue = (
   return null;
 };
 
+/**
+ * 将非事务只读 `SELECT` 命中的 OceanBase `4012`（`ob_query_timeout`）显式包装为确定的 `DB_TIMEOUT`，
+ * 保留原始 `cause` 供脱敏日志提取 `dbErrno`，同时避免被误判为事务提交结果未知（`6225` 不改判）。
+ */
+const wrapReadOnlyQueryTimeout = ({
+  error,
+  message
+}: {
+  error: unknown;
+  message: string;
+}): DbError | undefined => {
+  if (
+    !(error instanceof DbTransactionOutcomeUnknownError) &&
+    hasDbErrorCode(error, 4012) &&
+    !hasDbErrorCode(error, 6225)
+  ) {
+    return new DbError({ code: 'DB_TIMEOUT', message, cause: error });
+  }
+  return undefined;
+};
+
 /** 读取 OceanBase 服务端 `UTC_TIMESTAMP(3)`，保证多实例过期判定共用同一权威时钟。 */
 export const readOceanBaseServerUtcNow = async (db: DynamicDb): Promise<Date> => {
   try {
     return await queryOceanBaseServerTime(db);
   } catch (error) {
+    const timeoutError = wrapReadOnlyQueryTimeout({
+      error,
+      message: 'OceanBase TTL read-only UTC_TIMESTAMP(3) query timed out'
+    });
+    if (timeoutError !== undefined) {
+      throw timeoutError;
+    }
     if (error instanceof DbError && error.code === 'DB_OPERATION_FAILED') {
       throw new OceanBaseTtlError({
         reason: 'execution_failed',
@@ -182,13 +216,20 @@ const resolvePolicyCutoff = async ({
     policy: OceanBaseTtlPolicy;
   }): Date => {
     const cutoff = new Date(cutoffMs);
-    if (!Number.isFinite(cutoffMs) || Number.isNaN(cutoff.getTime())) {
+    const utcYear = cutoff.getUTCFullYear();
+    // OceanBase/MySQL `DATETIME(3)` 合法年份区间为 [1000, 9999]。
+    if (
+      !Number.isFinite(cutoffMs) ||
+      Number.isNaN(cutoff.getTime()) ||
+      utcYear < 1000 ||
+      utcYear > 9999
+    ) {
       throw new OceanBaseTtlError({
         reason: 'invalid_policy',
         policyId: targetPolicy.id,
         table: targetPolicy.table,
         datasource: targetPolicy.datasource,
-        message: `Computed invalid cutoff for OceanBase TTL policy "${targetPolicy.id}"`
+        message: `Computed invalid cutoff for OceanBase TTL policy "${targetPolicy.id}" (UTC year must be within [1000, 9999])`
       });
     }
     return cutoff;
@@ -232,13 +273,13 @@ const resolvePolicyCutoff = async ({
       }
 
       const retentionMs = Math.round(effectiveHours * MS_PER_HOUR);
-      if (!Number.isSafeInteger(retentionMs) || retentionMs < 0) {
+      if (!Number.isSafeInteger(retentionMs) || retentionMs < 1) {
         throw new OceanBaseTtlError({
           reason: 'invalid_policy',
           policyId: policy.id,
           table: policy.table,
           datasource: policy.datasource,
-          message: `Dynamic retentionHours overflows safe millisecond range for OceanBase TTL policy "${policy.id}"`
+          message: `Dynamic retentionHours must produce a safe integer retentionMs >= 1 for OceanBase TTL policy "${policy.id}"`
         });
       }
       const referenceTime = await getReferenceTime();
@@ -272,7 +313,19 @@ const selectExpiredBatch = async ({
       ? sql`SELECT ${idRef} AS \`_ttl_id\`, ${timeRef} AS \`_ttl_time\` FROM ${tableRef} WHERE ${timeRef} <= ${cutoff} ORDER BY ${timeRef} ASC, ${idRef} ASC LIMIT ${batchSize}`
       : sql`SELECT ${idRef} AS \`_ttl_id\`, ${timeRef} AS \`_ttl_time\` FROM ${tableRef} WHERE ${timeRef} >= ${cursor.time} AND ${timeRef} <= ${cutoff} AND (${timeRef} > ${cursor.time} OR ${idRef} > ${cursor.id}) ORDER BY ${timeRef} ASC, ${idRef} ASC LIMIT ${batchSize}`;
 
-  const result = await query.execute(db);
+  let result: Awaited<ReturnType<typeof query.execute>>;
+  try {
+    result = await query.execute(db);
+  } catch (error) {
+    const timeoutError = wrapReadOnlyQueryTimeout({
+      error,
+      message: `OceanBase TTL read-only batch select timed out for table "${policy.table}"`
+    });
+    if (timeoutError !== undefined) {
+      throw timeoutError;
+    }
+    throw error;
+  }
   const parsedRows: Array<{ id: string; time: Date }> = [];
 
   for (const rawRow of result.rows) {
@@ -571,6 +624,13 @@ export const runOceanBaseTtlPolicy = async ({
     let batchParentDeleted = 0;
     let batchChildDeleted = 0;
 
+    const toOutcomeUnknownIfAmbiguous = (error: unknown): unknown =>
+      isDbTransactionOutcomeUnknownError(error)
+        ? error instanceof DbTransactionOutcomeUnknownError
+          ? error
+          : new DbTransactionOutcomeUnknownError(error)
+        : error;
+
     if (candidateIds.length > 0) {
       if (policy.childTables !== undefined && policy.childTables.length > 0) {
         try {
@@ -591,15 +651,19 @@ export const runOceanBaseTtlPolicy = async ({
             reachedBatchLimit = true;
             break;
           }
-          throw error;
+          throw toOutcomeUnknownIfAmbiguous(error);
         }
       } else {
-        const deleteResult = await db
-          .deleteFrom(policy.table)
-          .where(idColumn, 'in', candidateIds)
-          .where(policy.timeColumn, '<=', cutoff)
-          .executeTakeFirst();
-        batchParentDeleted = Number(deleteResult?.numDeletedRows ?? 0n);
+        try {
+          const deleteResult = await db
+            .deleteFrom(policy.table)
+            .where(idColumn, 'in', candidateIds)
+            .where(policy.timeColumn, '<=', cutoff)
+            .executeTakeFirst();
+          batchParentDeleted = Number(deleteResult?.numDeletedRows ?? 0n);
+        } catch (error) {
+          throw toOutcomeUnknownIfAmbiguous(error);
+        }
       }
     }
 
@@ -632,21 +696,25 @@ export const runOceanBaseTtlPolicy = async ({
     }
     cursor = nextCursor;
 
-    // 下一批前再次校验批数、取消信号与剩余预算，避免达上限后做无意义的限流等待。
+    // 下一批前再次校验批数、取消信号与剩余预算；剩余时间不足一次限流等待时直接收尾，避免空等占租约。
     const remainingMs = maxDurationMs - (Date.now() - startedAt);
-    if (batchesExecuted >= maxBatchesPerRun || Boolean(signal?.aborted) || remainingMs <= 0) {
+    if (
+      batchesExecuted >= maxBatchesPerRun ||
+      Boolean(signal?.aborted) ||
+      remainingMs <= 0 ||
+      (batchPauseMs > 0 && remainingMs <= batchPauseMs)
+    ) {
       reachedBatchLimit = true;
       break;
     }
 
     if (batchPauseMs > 0) {
-      const sleepMs = Math.min(batchPauseMs, remainingMs);
       const aborted = await sleepWithAbort({
-        ms: sleepMs,
+        ms: batchPauseMs,
         signals: [signal, lease?.signal]
       });
       lease?.assertValid();
-      if (aborted || sleepMs < batchPauseMs || isBudgetOrSignalStopped()) {
+      if (aborted || isBudgetOrSignalStopped()) {
         reachedBatchLimit = true;
         break;
       }

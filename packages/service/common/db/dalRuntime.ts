@@ -101,9 +101,12 @@ type DalShutdownRegistration = {
   unregister: () => void;
 };
 
+type BeforeDalShutdownHook = () => Promise<void> | void;
+
 type DalShutdownContext = {
   registration?: DalShutdownRegistration;
   draining?: boolean;
+  beforeShutdownHooks?: Set<BeforeDalShutdownHook>;
 };
 
 const DAL_SHUTDOWN_CONTEXT_SYMBOL = Symbol.for('@fastgpt/service/dal-runtime-shutdown');
@@ -269,6 +272,20 @@ const getDalShutdownContext = (): DalShutdownContext => {
 export const isProcessDraining = (): boolean => Boolean(getDalShutdownContext().draining);
 
 /**
+ * 注册在收到停机信号（Stage A）时、关闭 BullMQ/Redis/数据库之前执行的清理钩子
+ * （如停止 cron 并等待在途 OceanBase TTL 批次释放租约）。返回幂等注销函数。
+ */
+export const registerBeforeDalShutdownHook = (hook: BeforeDalShutdownHook): (() => void) => {
+  const context = getDalShutdownContext();
+  const hooks = context.beforeShutdownHooks ?? new Set<BeforeDalShutdownHook>();
+  context.beforeShutdownHooks = hooks;
+  hooks.add(hook);
+  return () => {
+    hooks.delete(hook);
+  };
+};
+
+/**
  * 临时接管 `process.exit`：只记录宿主框架请求的退出码而不立即退出，
  * 由统一出口在 DAL 资源释放完成后执行真正的退出。
  */
@@ -417,6 +434,46 @@ export const registerDalRuntimeShutdown = ({
     };
     const workflowDrainPromise = startWorkflowDrain();
 
+    // 阶段 A2：在信号同一 tick 同步触发停机前钩子（如停 cron、中止 TTL 调度器），
+    // 并有界等待在途任务收尾后再关闭 Redis/DB；单个钩子异常仅记日志，不阻塞关停。
+    const startBeforeShutdownHooks = (): Promise<void> => {
+      const hooks = [...(context.beforeShutdownHooks ?? [])];
+      if (hooks.length === 0) {
+        return Promise.resolve();
+      }
+      const hookPromises = hooks.map((hook) => {
+        try {
+          return Promise.resolve(hook()).catch((error) => {
+            logger.error('Pre-shutdown hook failed after process shutdown signal', {
+              signal,
+              error
+            });
+          });
+        } catch (error) {
+          logger.error('Pre-shutdown hook failed after process shutdown signal', {
+            signal,
+            error
+          });
+          return Promise.resolve();
+        }
+      });
+      const timeoutMs =
+        Number.isFinite(hostDrainTimeoutMs) && hostDrainTimeoutMs > 0 ? hostDrainTimeoutMs : -1;
+      return waitWithDeadline({
+        promise: Promise.all(hookPromises).then(() => true),
+        timeoutMs,
+        onTimeout: () => false
+      }).then((completed) => {
+        if (!completed) {
+          logger.error('Timed out waiting for pre-shutdown hooks after process shutdown signal', {
+            signal,
+            hostDrainTimeoutMs
+          });
+        }
+      });
+    };
+    const beforeShutdownPromise = startBeforeShutdownHooks();
+
     shutdownPromise = (async () => {
       let exitCode = 1;
       try {
@@ -451,7 +508,7 @@ export const registerDalRuntimeShutdown = ({
               })()
             : Promise.resolve();
 
-        await Promise.all([workflowDrainPromise, hostDrainPromise]);
+        await Promise.all([workflowDrainPromise, hostDrainPromise, beforeShutdownPromise]);
 
         // 2. 阶段 B1 + B2 共享同一段 `closeTimeoutMs` 总截止时间：
         // B1 最多占用总关闭预算的一半，防止 B1 卡死耗尽整段预算而挤占 B2 的底层连接释放；

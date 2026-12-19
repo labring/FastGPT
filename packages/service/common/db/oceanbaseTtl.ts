@@ -15,6 +15,7 @@ import { getConfiguredDbRuntime, type DbRuntime } from '@fastgpt/dal/db/runtime'
 import type { DbLogger } from '@fastgpt/dal/db/types';
 import { getLogger, LogCategories } from '../logger';
 import { setCron } from '../system/cron';
+import { isProcessDraining, registerBeforeDalShutdownHook } from './dalRuntime';
 
 export const DEFAULT_OCEANBASE_TTL_CRON = '*/5 * * * *';
 
@@ -79,7 +80,8 @@ export const startCoreOceanBaseTtlCron = ({
     ...options,
     scope: 'core',
     policies: policies ?? coreOceanBaseTtlRegistry,
-    logger
+    logger,
+    shouldSkip: isProcessDraining
   });
 
   const task = setCron({
@@ -89,11 +91,18 @@ export const startCoreOceanBaseTtlCron = ({
     }
   });
 
+  const unregisterBeforeShutdown = registerBeforeDalShutdownHook(async () => {
+    task?.stop?.();
+    scheduler.stop();
+    await scheduler.waitForIdle();
+  });
+
   return {
     task,
     trigger: scheduler.trigger,
     isRunning: scheduler.isRunning,
     stop: () => {
+      unregisterBeforeShutdown();
       task?.stop?.();
       scheduler.stop();
     }
