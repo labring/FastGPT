@@ -330,41 +330,6 @@ export class OceanBaseAgentSkillRepository
     );
   }
 
-  private async loadCategoryMap({
-    executor,
-    skillIds
-  }: {
-    executor: Kysely<AgentSkillDatabase>;
-    skillIds: readonly string[];
-  }): Promise<Map<string, string[]>> {
-    const uniqueIds = dedupeStrings(skillIds);
-    const map = new Map<string, string[]>();
-    if (uniqueIds.length === 0) {
-      return map;
-    }
-
-    for (const chunk of this.chunkBatch(uniqueIds)) {
-      const rows = await executor
-        .selectFrom(AgentSkillCategoryTableName)
-        .select(['skill_id', 'category'])
-        .where('skill_id', 'in', chunk)
-        .orderBy('skill_id', 'asc')
-        .orderBy('position', 'asc')
-        .execute();
-
-      for (const row of rows) {
-        const list = map.get(row.skill_id);
-        if (list !== undefined) {
-          list.push(row.category);
-        } else {
-          map.set(row.skill_id, [row.category]);
-        }
-      }
-    }
-
-    return map;
-  }
-
   private async replaceCategories({
     skillId,
     categories,
@@ -421,8 +386,7 @@ export class OceanBaseAgentSkillRepository
     needsCategory: boolean;
     requestedNonCategoryFields: Exclude<AgentSkillField, '_id' | 'category'>[];
     selectColumns: (keyof AgentSkillOceanBaseRow)[];
-    nonCategorySchema: z.ZodType<Partial<AgentSkillDTO> & { _id: string }>;
-    finalSchema: z.ZodType<Partial<AgentSkillDTO> & { _id: string }>;
+    rowSchema: z.ZodType<Partial<AgentSkillDTO> & { _id: string }>;
   } {
     const useAllFields = fields === undefined || fields.length === 0;
     if (useAllFields) {
@@ -433,8 +397,7 @@ export class OceanBaseAgentSkillRepository
             field !== '_id' && field !== 'category'
         ),
         selectColumns: [...AGENT_SKILL_FULL_COLUMNS],
-        nonCategorySchema: AgentSkillReadSchema.omit({ category: true }),
-        finalSchema: AgentSkillReadSchema
+        rowSchema: AgentSkillReadSchema
       };
     }
 
@@ -442,7 +405,6 @@ export class OceanBaseAgentSkillRepository
     const seenCols = new Set<keyof AgentSkillOceanBaseRow>(['_id']);
     const selectColumns: (keyof AgentSkillOceanBaseRow)[] = ['_id'];
     const requestedNonCategoryFields: Exclude<AgentSkillField, '_id' | 'category'>[] = [];
-    const nonCategoryPickMask: { _id: true } & { [K in AgentSkillField]?: true } = { _id: true };
     const finalPickMask: { _id: true } & { [K in AgentSkillField]?: true } = { _id: true };
 
     for (const field of fields) {
@@ -457,7 +419,6 @@ export class OceanBaseAgentSkillRepository
         needsCategory = true;
         continue;
       }
-      nonCategoryPickMask[field] = true;
       if (!requestedNonCategoryFields.includes(field)) {
         requestedNonCategoryFields.push(field);
       }
@@ -472,8 +433,7 @@ export class OceanBaseAgentSkillRepository
       needsCategory,
       requestedNonCategoryFields,
       selectColumns,
-      nonCategorySchema: AgentSkillReadSchema.pick(nonCategoryPickMask),
-      finalSchema: AgentSkillReadSchema.pick(finalPickMask)
+      rowSchema: AgentSkillReadSchema.pick(finalPickMask)
     };
   }
 
@@ -1178,20 +1138,18 @@ export class OceanBaseAgentSkillRepository
       return [];
     }
 
-    const {
-      needsCategory,
-      requestedNonCategoryFields,
-      selectColumns,
-      nonCategorySchema,
-      finalSchema
-    } = this.resolveSubtreeSpec(fields);
+    const { needsCategory, requestedNonCategoryFields, selectColumns, rowSchema } =
+      this.resolveSubtreeSpec(fields);
 
-    const mapNodePayload = (row: Partial<AgentSkillOceanBaseRow>) => {
+    const mapNodePayload = (row: Partial<AgentSkillOceanBaseRow>, categories: string[]) => {
       const mapped: { [key: string]: unknown; _id: unknown } = {
         _id: row._id
       };
       for (const field of requestedNonCategoryFields) {
         mapped[field] = pickObFieldValue(field, row);
+      }
+      if (needsCategory) {
+        mapped.category = categories;
       }
       return omitUndefinedFields(mapped);
     };
@@ -1200,19 +1158,108 @@ export class OceanBaseAgentSkillRepository
       ? selectColumns
       : [...selectColumns, 'parent_id'];
 
-    const rootRow = await executor
-      .selectFrom(AgentSkillTableName)
-      .select(selectColumns)
-      .where('_id', '=', normalizedRootId)
-      .where('team_id', '=', normalizedTeamId)
-      .$if(!includeDeleted, (qb) => qb.where('delete_time', 'is', null))
-      .executeTakeFirst();
+    // 需要 category 时在根节点与各层批次查询中直接 LEFT JOIN 分类子表，避免并发 updateMetadataById 造成主表与分类跨版本撕裂。
+    const fetchRootEntry = async (): Promise<
+      { row: Partial<AgentSkillOceanBaseRow> & { _id: string }; categories: string[] } | undefined
+    > => {
+      if (!needsCategory) {
+        const rootRow = await executor
+          .selectFrom(AgentSkillTableName)
+          .select(selectColumns)
+          .where('_id', '=', normalizedRootId)
+          .where('team_id', '=', normalizedTeamId)
+          .$if(!includeDeleted, (qb) => qb.where('delete_time', 'is', null))
+          .executeTakeFirst();
+        return rootRow !== undefined
+          ? { row: rootRow as Partial<AgentSkillOceanBaseRow> & { _id: string }, categories: [] }
+          : undefined;
+      }
 
-    if (rootRow === undefined) {
+      const joinedRows = await executor
+        .selectFrom(AgentSkillTableName)
+        .leftJoin(
+          AgentSkillCategoryTableName,
+          `${AgentSkillCategoryTableName}.skill_id`,
+          `${AgentSkillTableName}._id`
+        )
+        .select([
+          `${AgentSkillTableName}._id`,
+          ...selectColumns
+            .filter((col): col is Exclude<keyof AgentSkillOceanBaseRow, '_id'> => col !== '_id')
+            .map((col) => `${AgentSkillTableName}.${col}` as const),
+          `${AgentSkillCategoryTableName}.category`
+        ])
+        .where(`${AgentSkillTableName}._id`, '=', normalizedRootId)
+        .where(`${AgentSkillTableName}.team_id`, '=', normalizedTeamId)
+        .$if(!includeDeleted, (qb) => qb.where(`${AgentSkillTableName}.delete_time`, 'is', null))
+        .orderBy(`${AgentSkillCategoryTableName}.position`, 'asc')
+        .execute();
+      return foldJoinedSkillRows(
+        joinedRows as Array<
+          Partial<AgentSkillOceanBaseRow> & { _id: string; category: string | null }
+        >
+      )[0];
+    };
+
+    const fetchChildEntries = async (
+      chunk: string[]
+    ): Promise<
+      Array<{ row: Partial<AgentSkillOceanBaseRow> & { _id: string }; categories: string[] }>
+    > => {
+      if (!needsCategory) {
+        const childRows = await executor
+          .selectFrom(AgentSkillTableName)
+          .select(queryColumns)
+          .where('team_id', '=', normalizedTeamId)
+          .where('parent_id', 'in', chunk)
+          .$if(!includeDeleted, (qb) => qb.where('delete_time', 'is', null))
+          .orderBy('_id', 'asc')
+          .execute();
+        return (childRows as Array<Partial<AgentSkillOceanBaseRow> & { _id: string }>).map(
+          (row) => ({ row, categories: [] })
+        );
+      }
+
+      const joinedRows = await executor
+        .selectFrom(AgentSkillTableName)
+        .leftJoin(
+          AgentSkillCategoryTableName,
+          `${AgentSkillCategoryTableName}.skill_id`,
+          `${AgentSkillTableName}._id`
+        )
+        .select([
+          `${AgentSkillTableName}._id`,
+          `${AgentSkillTableName}.parent_id`,
+          ...queryColumns
+            .filter(
+              (col): col is Exclude<keyof AgentSkillOceanBaseRow, '_id' | 'parent_id'> =>
+                col !== '_id' && col !== 'parent_id'
+            )
+            .map((col) => `${AgentSkillTableName}.${col}` as const),
+          `${AgentSkillCategoryTableName}.category`
+        ])
+        .where(`${AgentSkillTableName}.team_id`, '=', normalizedTeamId)
+        .where(`${AgentSkillTableName}.parent_id`, 'in', chunk)
+        .$if(!includeDeleted, (qb) => qb.where(`${AgentSkillTableName}.delete_time`, 'is', null))
+        .orderBy(`${AgentSkillTableName}._id`, 'asc')
+        .orderBy(`${AgentSkillCategoryTableName}.position`, 'asc')
+        .execute();
+      return foldJoinedSkillRows(
+        joinedRows as Array<
+          Partial<AgentSkillOceanBaseRow> & { _id: string; category: string | null }
+        >
+      );
+    };
+
+    const rootEntry = await fetchRootEntry();
+    if (rootEntry === undefined) {
       return [];
     }
 
-    const parsedRoot = this.parseRow(mapNodePayload(rootRow), nonCategorySchema);
+    const parsedRoot = this.parseRow(
+      mapNodePayload(rootEntry.row, rootEntry.categories),
+      rowSchema
+    );
     const visited = new Set<string>([parsedRoot._id]);
     const childrenByParent = new Map<string, Array<Partial<AgentSkillDTO> & { _id: string }>>();
 
@@ -1223,25 +1270,17 @@ export class OceanBaseAgentSkillRepository
       depth += 1;
       const nextFrontier: string[] = [];
       for (const chunk of this.chunkBatch(frontier)) {
-        let query = executor
-          .selectFrom(AgentSkillTableName)
-          .select(queryColumns)
-          .where('team_id', '=', normalizedTeamId)
-          .where('parent_id', 'in', chunk);
-        if (!includeDeleted) {
-          query = query.where('delete_time', 'is', null);
-        }
-        const childRows = await query.orderBy('_id', 'asc').execute();
+        const childEntries = await fetchChildEntries(chunk);
 
-        for (const childRow of childRows) {
+        for (const { row: childRow, categories } of childEntries) {
           const parentId = childRow.parent_id;
-          if (parentId === null || visited.has(childRow._id)) {
+          if (parentId === null || parentId === undefined || visited.has(childRow._id)) {
             continue;
           }
           if (maxDepth !== null && depth > maxDepth) {
             throw new Error(`Agent skill subtree exceeded maximum depth (${maxDepth})`);
           }
-          const parsedChild = this.parseRow(mapNodePayload(childRow), nonCategorySchema);
+          const parsedChild = this.parseRow(mapNodePayload(childRow, categories), rowSchema);
           visited.add(parsedChild._id);
           const siblings = childrenByParent.get(parentId);
           if (siblings !== undefined) {
@@ -1255,26 +1294,7 @@ export class OceanBaseAgentSkillRepository
       frontier = nextFrontier;
     }
 
-    const collectedNodes = collectOrderedSubtreeNodes({ root: parsedRoot, childrenByParent });
-
-    if (!needsCategory) {
-      return collectedNodes;
-    }
-
-    const categoryMap = await this.loadCategoryMap({
-      executor,
-      skillIds: collectedNodes.map((node) => node._id)
-    });
-
-    return collectedNodes.map((node) =>
-      this.parseRow(
-        {
-          ...node,
-          category: categoryMap.get(node._id) ?? []
-        },
-        finalSchema
-      )
-    );
+    return collectOrderedSubtreeNodes({ root: parsedRoot, childrenByParent });
   }
 
   async listActivePersonalFolders({
@@ -1738,15 +1758,21 @@ export class OceanBaseAgentSkillRepository
 
     const executeJoinedDerivedRows = async ({
       safeOffset,
-      safeLimit
+      safeLimit,
+      overrides
     }: {
       safeOffset?: number;
       safeLimit?: number;
+      overrides?: {
+        ids?: readonly string[];
+        tmbIds?: readonly string[];
+        parentScope?: typeof parentScopeMode;
+      };
     }): Promise<Array<{ row: AgentSkillBaseRow | AgentSkillFullRow; categories: string[] }>> => {
       if (includeRuntimeSkills) {
         const joinedRows = await executor
           .selectFrom(
-            applyRowsPagination(buildFilteredQuery().select(AGENT_SKILL_FULL_COLUMNS), {
+            applyRowsPagination(buildFilteredQuery(overrides).select(AGENT_SKILL_FULL_COLUMNS), {
               safeOffset,
               safeLimit
             }).as('s')
@@ -1761,7 +1787,7 @@ export class OceanBaseAgentSkillRepository
       }
       const joinedRows = await executor
         .selectFrom(
-          applyRowsPagination(buildFilteredQuery().select(AGENT_SKILL_BASE_COLUMNS), {
+          applyRowsPagination(buildFilteredQuery(overrides).select(AGENT_SKILL_BASE_COLUMNS), {
             safeOffset,
             safeLimit
           }).as('s')
@@ -1816,7 +1842,10 @@ export class OceanBaseAgentSkillRepository
         paged && safeLimit !== undefined && Number.isSafeInteger(safeOffset + safeLimit)
           ? safeOffset + safeLimit
           : undefined;
-      const mergedById = new Map<string, { _id: string; sortValue: Date | null }>();
+      const mergedById = new Map<
+        string,
+        { row: AgentSkillBaseRow | AgentSkillFullRow; categories: string[] }
+      >();
       let exactCount = 0;
 
       for (const chunkIds of idChunks) {
@@ -1834,41 +1863,28 @@ export class OceanBaseAgentSkillRepository
               exactCount += Number(countRow.count);
             }
 
-            if (sortField === 'createTime') {
-              const chunkRows = await buildFilteredQuery(overrides)
-                .select(['_id', 'create_time'])
-                .orderBy('create_time', sortDirection)
-                .orderBy('_id', 'desc')
-                .$if(fetchLimit !== undefined, (qb) =>
-                  fetchLimit !== undefined ? qb.limit(fetchLimit) : qb
-                )
-                .execute();
-              for (const row of chunkRows) {
-                mergedById.set(row._id, { _id: row._id, sortValue: row.create_time });
-              }
-            } else {
-              const chunkRows = await buildFilteredQuery(overrides)
-                .select(['_id', 'update_time'])
-                .orderBy('update_time', sortDirection)
-                .orderBy('_id', 'desc')
-                .$if(fetchLimit !== undefined, (qb) =>
-                  fetchLimit !== undefined ? qb.limit(fetchLimit) : qb
-                )
-                .execute();
-              for (const row of chunkRows) {
-                mergedById.set(row._id, { _id: row._id, sortValue: row.update_time });
-              }
+            // 分片同样复用过滤 + 排序 + 限量派生表与外层 LEFT JOIN 单条 SQL，
+            // 确保跨分片每条记录均来自单一已提交版本且严格命中全部筛选条件。
+            const chunkEntries = await executeJoinedDerivedRows({
+              safeOffset: 0,
+              safeLimit: fetchLimit,
+              overrides
+            });
+            for (const entry of chunkEntries) {
+              mergedById.set(entry.row._id, entry);
             }
           }
         }
       }
 
       const sortedEntries = Array.from(mergedById.values()).sort((a, b) => {
-        const dateCmp = compareNullableDate(a.sortValue, b.sortValue, sortDir);
+        const aSort = sortField === 'createTime' ? a.row.create_time : a.row.update_time;
+        const bSort = sortField === 'createTime' ? b.row.create_time : b.row.update_time;
+        const dateCmp = compareNullableDate(aSort, bSort, sortDir);
         if (dateCmp !== 0) {
           return dateCmp;
         }
-        return compareUtf8Bytes(b._id, a._id);
+        return compareUtf8Bytes(b.row._id, a.row._id);
       });
 
       const pageEntries = paged
@@ -1877,8 +1893,7 @@ export class OceanBaseAgentSkillRepository
             safeLimit === undefined ? undefined : safeOffset + safeLimit
           )
         : sortedEntries;
-      const pageIds = pageEntries.map((entry) => entry._id);
-      if (pageIds.length === 0) {
+      if (pageEntries.length === 0) {
         return {
           list: [],
           total:
@@ -1886,63 +1901,7 @@ export class OceanBaseAgentSkillRepository
         };
       }
 
-      const entryById = new Map<
-        string,
-        { row: AgentSkillBaseRow | AgentSkillFullRow; categories: string[] }
-      >();
-      for (const chunk of this.chunkBatch(pageIds)) {
-        const folded = includeRuntimeSkills
-          ? foldJoinedSkillRows(
-              await executor
-                .selectFrom(AgentSkillTableName)
-                .leftJoin(
-                  AgentSkillCategoryTableName,
-                  `${AgentSkillCategoryTableName}.skill_id`,
-                  `${AgentSkillTableName}._id`
-                )
-                .select([
-                  ...AGENT_SKILL_FULL_QUALIFIED_COLUMNS,
-                  `${AgentSkillCategoryTableName}.category`
-                ])
-                .where(`${AgentSkillTableName}._id`, 'in', chunk)
-                .where(`${AgentSkillTableName}.delete_time`, 'is', null)
-                .orderBy(`${AgentSkillTableName}._id`, 'asc')
-                .orderBy(`${AgentSkillCategoryTableName}.position`, 'asc')
-                .execute()
-            )
-          : foldJoinedSkillRows(
-              await executor
-                .selectFrom(AgentSkillTableName)
-                .leftJoin(
-                  AgentSkillCategoryTableName,
-                  `${AgentSkillCategoryTableName}.skill_id`,
-                  `${AgentSkillTableName}._id`
-                )
-                .select([
-                  ...AGENT_SKILL_BASE_QUALIFIED_COLUMNS,
-                  `${AgentSkillCategoryTableName}.category`
-                ])
-                .where(`${AgentSkillTableName}._id`, 'in', chunk)
-                .where(`${AgentSkillTableName}.delete_time`, 'is', null)
-                .orderBy(`${AgentSkillTableName}._id`, 'asc')
-                .orderBy(`${AgentSkillCategoryTableName}.position`, 'asc')
-                .execute()
-            );
-        for (const entry of folded) {
-          entryById.set(entry.row._id, entry);
-        }
-      }
-      const orderedEntries: Array<{
-        row: AgentSkillBaseRow | AgentSkillFullRow;
-        categories: string[];
-      }> = [];
-      for (const id of pageIds) {
-        const entry = entryById.get(id);
-        if (entry !== undefined) {
-          orderedEntries.push(entry);
-        }
-      }
-      const list = await hydrateEntries(orderedEntries);
+      const list = await hydrateEntries(pageEntries);
       return {
         list,
         total:
