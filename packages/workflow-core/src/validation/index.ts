@@ -23,7 +23,7 @@ import {
   type WorkflowDocument
 } from '@fastgpt/global/core/workflow/type/document';
 import { WorkflowCommandError, type WorkflowDiagnostic } from '../domain/diagnostic';
-import { assertExecutionEdge } from '../edge/validation';
+import { createExecutionEdgeValidator } from '../edge/validation';
 import type { ConditionListItemType } from '@fastgpt/global/core/workflow/template/system/ifElse/type';
 import { VariableConditionEnum } from '@fastgpt/global/core/workflow/template/system/ifElse/constant';
 import { assertParentAssignment } from '../nesting/service';
@@ -510,20 +510,21 @@ export const validateWorkflow = (
     invalidReferencePolicy
   });
   const diagnostics: WorkflowDiagnostic[] = [];
-  const nodeIds = new Set<string>();
+  const nodesById = new Map<string, StoreNodeItemType>();
   for (const node of document.nodes) {
-    if (nodeIds.has(node.nodeId)) {
+    if (nodesById.has(node.nodeId)) {
       diagnostics.push({
         code: WorkflowDiagnosticCodeEnum.nodeIdDuplicated,
         severity: 'error',
         nodeId: node.nodeId
       });
+      continue;
     }
-    nodeIds.add(node.nodeId);
+    nodesById.set(node.nodeId, node);
   }
 
   // AI 候选尚未经过画布建图，先复用草稿的节点身份和父链约束。语义边由下方逐条诊断。
-  if (nodeIds.size === document.nodes.length) {
+  if (nodesById.size === document.nodes.length) {
     try {
       assertWorkflowDocumentStructure({ nodes: document.nodes, edges: [] });
     } catch (error) {
@@ -540,27 +541,23 @@ export const validateWorkflow = (
   }
 
   for (const node of document.nodes) {
-    if (node.parentNodeId && !nodeIds.has(node.parentNodeId)) {
+    if (node.parentNodeId && !nodesById.has(node.parentNodeId)) {
       diagnostics.push({
         code: WorkflowDiagnosticCodeEnum.parentNodeNotFound,
         severity: 'error',
         nodeId: node.nodeId,
         params: { parentNodeId: node.parentNodeId }
       });
-    }
-    if (node.parentNodeId) {
-      const parent = document.nodes.find((item) => item.nodeId === node.parentNodeId);
-      if (parent) {
-        try {
-          assertParentAssignment({
-            document,
-            node,
-            parentNodeId: node.parentNodeId,
-            allowSystemChild: isNestedChildSystemNodeType(node.flowNodeType)
-          });
-        } catch (error) {
-          if (error instanceof WorkflowCommandError) diagnostics.push(...error.diagnostics);
-        }
+    } else if (node.parentNodeId) {
+      try {
+        assertParentAssignment({
+          document,
+          node,
+          parentNodeId: node.parentNodeId,
+          allowSystemChild: isNestedChildSystemNodeType(node.flowNodeType)
+        });
+      } catch (error) {
+        if (error instanceof WorkflowCommandError) diagnostics.push(...error.diagnostics);
       }
     } else if (
       node.flowNodeType === FlowNodeTypeEnum.loopRunBreak ||
@@ -605,6 +602,11 @@ export const validateWorkflow = (
     });
   }
 
+  const checkEdge = createExecutionEdgeValidator({
+    edges: document.executionEdges,
+    getNodeById: (id) => nodesById.get(id),
+    checkDuplicate: false // 已有边按下方的 edgeKeys 判重，不能与自身比较。
+  });
   const edgeKeys = new Set<string>();
   const serialCycles: WorkflowDocument['executionEdges'] = [];
   const validEdges: WorkflowDocument['executionEdges'] = [];
@@ -619,7 +621,7 @@ export const validateWorkflow = (
     }
     edgeKeys.add(edgeKey);
     try {
-      assertExecutionEdge(document, edge);
+      checkEdge(edge);
       validEdges.push(edge);
     } catch (error) {
       if (error instanceof WorkflowCommandError) {
@@ -646,7 +648,7 @@ export const validateWorkflow = (
     }
   }
 
-  if (nodeIds.size === document.nodes.length) {
+  if (nodesById.size === document.nodes.length) {
     for (const nodeId of findAutomaticLoops(document.nodes, [...validEdges, ...serialCycles])) {
       diagnostics.push({ code: WorkflowDiagnosticCodeEnum.deadLoop, severity: 'error', nodeId });
     }

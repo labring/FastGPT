@@ -4,7 +4,7 @@ import { WorkflowDiagnosticCodeEnum } from '@fastgpt/global/core/workflow/diagno
 import { WorkflowIssueCode } from '@fastgpt/global/core/workflow/editor/issueCode';
 import type { WorkflowRuntimePort } from '@fastgpt/global/core/workflow/editor/types';
 import type { CanonicalWorkflowData } from '@fastgpt/global/core/workflow/migration/schema';
-import { hydrateWorkflowEditor } from '@fastgpt/global/common/workflow/editor/protocol';
+import { createWorkflowEditor } from '@fastgpt/global/common/workflow/editor/runtime/runtime';
 import { getDuplicateWorkflowPortKeys } from '@fastgpt/global/common/workflow/connection';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { validateWorkflowForPublication } from '@fastgpt/workflow-core/validation';
@@ -31,7 +31,8 @@ export function prepareWorkflowPublication(workflow: CanonicalWorkflowData, type
     if (getDuplicateWorkflowPortKeys(inputs).length || getDuplicateWorkflowPortKeys(outputs).length)
       return i18nT('common:api_error.workflow_invalid_structure');
   }
-  const runtime = hydrateWorkflowEditor(materializeCanonicalWorkflow(workflow));
+  // 模板补全已经迁移到当前格式，直接派生编辑器字段和诊断，避免重复迁移。
+  const runtime = createWorkflowEditor(materializeCanonicalWorkflow(workflow));
   try {
     const errors = getPublishEditorErrors(runtime);
     const { nodes, edges, chatConfig } = runtime.getWorkflowData();

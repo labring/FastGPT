@@ -289,6 +289,14 @@ describe('validateWorkflow', () => {
       )
     ).toEqual([]);
     expect(withCatch).toEqual(successful);
+
+    // 仅关闭捕获，连线对象不变。下一次校验必须重新识别串行环，并按原顺序定位两条边。
+    withCatch.nodes[1].catchError = false;
+    expect(
+      validateWorkflowForPublication(withCatch)
+        .filter((issue) => issue.code === WorkflowDiagnosticCodeEnum.edgeCreatesCycle)
+        .map((issue) => issue.params?.edge)
+    ).toEqual(before.executionEdges.slice(1));
   });
 
   it('rejects a closed automatic branch even under an interactive menu, but allows an exit choice', () => {
