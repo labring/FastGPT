@@ -1023,11 +1023,13 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
     expect(secSql.parameters).toEqual([3_630]);
 
     // 固定偏移分块与空活跃年份短路
-    const fixedChunks = buildOceanBaseTimezoneChunks({
-      timezoneSpec: parseDbTimezoneSpec('+08:00'),
-      startTime: new Date('2026-01-01T00:00:00.000Z'),
-      activeYears: []
-    });
+    const fixedChunks = Array.from(
+      buildOceanBaseTimezoneChunks({
+        timezoneSpec: parseDbTimezoneSpec('+08:00'),
+        startTime: new Date('2026-01-01T00:00:00.000Z'),
+        activeYears: []
+      })
+    );
     expect(fixedChunks).toHaveLength(1);
     expect(fixedChunks[0]?.upperBound).toBeNull();
     expect(compileExpr(fixedChunks[0]!.buildLocalDatetimeSql('create_time')).sql).toContain(
@@ -1035,20 +1037,24 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
     );
 
     expect(
-      buildOceanBaseTimezoneChunks({
-        timezoneSpec: nySpec,
-        startTime: new Date('2026-01-01T00:00:00.000Z'),
-        activeYears: [0, -1, 10_000, Number.NaN]
-      })
+      Array.from(
+        buildOceanBaseTimezoneChunks({
+          timezoneSpec: nySpec,
+          startTime: new Date('2026-01-01T00:00:00.000Z'),
+          activeYears: [0, -1, 10_000, Number.NaN]
+        })
+      )
     ).toEqual([]);
 
     // 无 DST 切换年份的 IANA 时区（2026 Asia/Shanghai）直出 TIMESTAMPADD，无 CASE WHEN
-    const shanghaiChunks = buildOceanBaseTimezoneChunks({
-      timezoneSpec: shanghaiSpec,
-      startTime: new Date('2026-01-01T00:00:00.000Z'),
-      activeYears: [2026],
-      now: new Date('2026-12-19T12:00:00.000Z')
-    });
+    const shanghaiChunks = Array.from(
+      buildOceanBaseTimezoneChunks({
+        timezoneSpec: shanghaiSpec,
+        startTime: new Date('2026-01-01T00:00:00.000Z'),
+        activeYears: [2026],
+        now: new Date('2026-12-19T12:00:00.000Z')
+      })
+    );
     expect(shanghaiChunks).toHaveLength(1);
     const shanghaiSql = compileExpr(shanghaiChunks[0]!.buildLocalDatetimeSql('create_time'));
     expect(shanghaiSql.sql).toContain('TIMESTAMPADD(MINUTE, ?, `create_time`)');
@@ -1056,12 +1062,14 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
     expect(shanghaiSql.parameters).toEqual([480]);
 
     // America/New_York 2026 精确命中夏/冬令时切换秒边界
-    const ny2026Chunks = buildOceanBaseTimezoneChunks({
-      timezoneSpec: nySpec,
-      startTime: new Date('2026-01-01T00:00:00.000Z'),
-      activeYears: [2026],
-      now: new Date('2026-12-19T12:00:00.000Z')
-    });
+    const ny2026Chunks = Array.from(
+      buildOceanBaseTimezoneChunks({
+        timezoneSpec: nySpec,
+        startTime: new Date('2026-01-01T00:00:00.000Z'),
+        activeYears: [2026],
+        now: new Date('2026-12-19T12:00:00.000Z')
+      })
+    );
     expect(ny2026Chunks).toHaveLength(1);
     const ny2026Sql = compileExpr(ny2026Chunks[0]!.buildLocalDatetimeSql('create_time'));
     expect(ny2026Sql.sql).toContain('TIMESTAMPADD(MINUTE, CASE WHEN');
@@ -1073,14 +1081,16 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
       -300
     ]);
 
-    // 短周期夏令时切换（America/Boa_Vista 2000-10-08 切 -180m、2000-10-15 切回 -240m）两边界均须捕获
+    // 短周期夏令时切换（America/Boa_Vista 2000-10-08 切 -180m、2000-10-15 切回 -240m，持续 6d23h）在 5 天步长下两边界仍须精确捕获
     const boaVistaSpec = parseDbTimezoneSpec('America/Boa_Vista');
-    const boaVistaChunks = buildDbTimezoneChunks({
-      timezoneSpec: boaVistaSpec,
-      startTime: new Date('2000-01-01T00:00:00.000Z'),
-      activeYears: [2000],
-      now: new Date('2000-06-01T00:00:00.000Z')
-    });
+    const boaVistaChunks = Array.from(
+      buildDbTimezoneChunks({
+        timezoneSpec: boaVistaSpec,
+        startTime: new Date('2000-01-01T00:00:00.000Z'),
+        activeYears: [2000],
+        now: new Date('2000-06-01T00:00:00.000Z')
+      })
+    );
     expect(boaVistaChunks).toHaveLength(1);
     const boaVistaSchedule = boaVistaChunks[0]!.schedule;
     expect(
@@ -1098,12 +1108,14 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
     ).toBe(-180);
 
     // 历史非整分钟偏移切换（Africa/Monrovia 1972-01-07）自动切换为 SECOND 单位
-    const monroviaChunks = buildOceanBaseTimezoneChunks({
-      timezoneSpec: parseDbTimezoneSpec('Africa/Monrovia'),
-      startTime: new Date('1972-01-01T00:00:00.000Z'),
-      activeYears: [1972],
-      now: new Date('1972-06-01T00:00:00.000Z')
-    });
+    const monroviaChunks = Array.from(
+      buildOceanBaseTimezoneChunks({
+        timezoneSpec: parseDbTimezoneSpec('Africa/Monrovia'),
+        startTime: new Date('1972-01-01T00:00:00.000Z'),
+        activeYears: [1972],
+        now: new Date('1972-06-01T00:00:00.000Z')
+      })
+    );
     expect(monroviaChunks).toHaveLength(1);
     const monroviaSql = compileExpr(monroviaChunks[0]!.buildLocalDatetimeSql('create_time'));
     expect(monroviaSql.sql).toContain('TIMESTAMPADD(SECOND, CASE WHEN');
@@ -1111,12 +1123,14 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
 
     // 极值稀疏跨度 [1970, 2026, 2500] 保持有界 CASE WHEN 且覆盖 now ± 1d
     const startedAt = Date.now();
-    const sparseChunks = buildOceanBaseTimezoneChunks({
-      timezoneSpec: nySpec,
-      startTime: new Date('1970-01-01T00:00:00.000Z'),
-      activeYears: [2500, 1970, 2026, 2026],
-      now: new Date('2026-12-19T12:00:00.000Z')
-    });
+    const sparseChunks = Array.from(
+      buildOceanBaseTimezoneChunks({
+        timezoneSpec: nySpec,
+        startTime: new Date('1970-01-01T00:00:00.000Z'),
+        activeYears: [2500, 1970, 2026, 2026],
+        now: new Date('2026-12-19T12:00:00.000Z')
+      })
+    );
     expect(Date.now() - startedAt).toBeLessThan(1_000);
     expect(sparseChunks).toHaveLength(1);
     const sparseSql = compileExpr(sparseChunks[0]!.buildLocalDatetimeSql('create_time'));
@@ -1125,12 +1139,14 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
     expect(whenCount).toBeLessThanOrEqual(10);
 
     // 活跃年份停留在 2025 而 now 位于 2026-07（EDT）时，最终分块仍覆盖 now ± 1d
-    const staleYearChunks = buildOceanBaseTimezoneChunks({
-      timezoneSpec: nySpec,
-      startTime: new Date('2025-01-01T00:00:00.000Z'),
-      activeYears: [2025],
-      now: new Date('2026-07-01T00:00:00.000Z')
-    });
+    const staleYearChunks = Array.from(
+      buildOceanBaseTimezoneChunks({
+        timezoneSpec: nySpec,
+        startTime: new Date('2025-01-01T00:00:00.000Z'),
+        activeYears: [2025],
+        now: new Date('2026-07-01T00:00:00.000Z')
+      })
+    );
     const staleYearSql = compileExpr(staleYearChunks[0]!.buildLocalDatetimeSql('create_time'));
     expect(staleYearSql.parameters.at(-1)).toBe(-240);
 
@@ -1139,12 +1155,14 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
     const crossChunkYears = [...Array.from({ length: 24 }, (_, idx) => 2002 + idx), 2030, 2500];
     const crossChunkNow = new Date('2026-06-30T16:30:00.000Z');
     const crossChunkNowPlus12h = new Date('2026-07-01T04:30:00.000Z');
-    const crossChunks = buildDbTimezoneChunks({
-      timezoneSpec: nySpec,
-      startTime: new Date('2002-01-01T00:00:00.000Z'),
-      activeYears: crossChunkYears,
-      now: crossChunkNow
-    });
+    const crossChunks = Array.from(
+      buildDbTimezoneChunks({
+        timezoneSpec: nySpec,
+        startTime: new Date('2002-01-01T00:00:00.000Z'),
+        activeYears: crossChunkYears,
+        now: crossChunkNow
+      })
+    );
     expect(crossChunks).toHaveLength(2);
     expect(crossChunks[0]?.upperBound?.toISOString()).toBe('2031-01-01T05:00:00.000Z');
     expect(resolveScheduleOffsetSeconds(crossChunks[0]!.schedule, crossChunkNowPlus12h) / 60).toBe(
@@ -1153,16 +1171,85 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
 
     // 超过 25 个活跃年份时在当地 1 月 1 日 00:00:00 UTC 精确切块，保证跨块零重叠
     const manyYears = Array.from({ length: 26 }, (_, idx) => 2001 + idx);
-    const splitChunks = buildOceanBaseTimezoneChunks({
-      timezoneSpec: nySpec,
-      startTime: new Date('2001-01-01T00:00:00.000Z'),
-      activeYears: manyYears,
-      now: new Date('2026-12-19T12:00:00.000Z')
-    });
+    const splitChunks = Array.from(
+      buildOceanBaseTimezoneChunks({
+        timezoneSpec: nySpec,
+        startTime: new Date('2001-01-01T00:00:00.000Z'),
+        activeYears: manyYears,
+        now: new Date('2026-12-19T12:00:00.000Z')
+      })
+    );
     expect(splitChunks).toHaveLength(2);
     expect(splitChunks[0]?.upperBound?.toISOString()).toBe('2026-01-01T05:00:00.000Z');
     expect(splitChunks[1]?.lowerBound.toISOString()).toBe('2026-01-01T05:00:00.000Z');
     expect(splitChunks[1]?.upperBound).toBeNull();
+  });
+
+  it('generates timezone chunks lazily so pulling chunk 1 never probes later 25-year windows', () => {
+    const nySpec = parseDbTimezoneSpec('America/New_York');
+    if (nySpec.kind !== 'iana') {
+      throw new Error('Expected IANA timezone spec for America/New_York');
+    }
+
+    const activeYears = Array.from({ length: 531 }, (_, i) => 1970 + i);
+    const startTime = new Date('1970-01-01T00:00:00Z');
+    const now = new Date('2026-06-30T16:30:00Z');
+
+    const probedYears: number[] = [];
+    const formatSpy = vi.spyOn(nySpec.formatter, 'formatToParts').mockImplementation(function (
+      this: Intl.DateTimeFormat,
+      date
+    ) {
+      if (date instanceof Date) {
+        probedYears.push(date.getUTCFullYear());
+      } else if (typeof date === 'number') {
+        probedYears.push(new Date(date).getUTCFullYear());
+      }
+      return Intl.DateTimeFormat.prototype.formatToParts.call(this, date);
+    });
+
+    const assertLazyPair = (
+      createIter: () => Generator<{ lowerBound: Date; upperBound: Date | null }, void, undefined>
+    ) => {
+      probedYears.length = 0;
+      const iter = createIter();
+      expect(probedYears).toHaveLength(0);
+
+      const first = iter.next();
+      expect(first.done).toBe(false);
+      expect(first.value?.lowerBound.toISOString()).toBe('1970-01-01T00:00:00.000Z');
+      expect(first.value?.upperBound?.toISOString()).toBe('1995-01-01T05:00:00.000Z');
+      expect(probedYears.length).toBeGreaterThan(0);
+      expect(Math.max(...probedYears)).toBeLessThanOrEqual(1995);
+
+      probedYears.length = 0;
+      const second = iter.next();
+      expect(second.done).toBe(false);
+      expect(second.value?.lowerBound.toISOString()).toBe('1995-01-01T05:00:00.000Z');
+      expect(second.value?.upperBound?.toISOString()).toBe('2020-01-01T05:00:00.000Z');
+      expect(probedYears.length).toBeGreaterThan(0);
+      expect(Math.min(...probedYears)).toBeGreaterThanOrEqual(1994);
+      expect(Math.max(...probedYears)).toBeLessThanOrEqual(2020);
+    };
+
+    assertLazyPair(() =>
+      buildDbTimezoneChunks({
+        timezoneSpec: nySpec,
+        startTime,
+        activeYears,
+        now
+      })
+    );
+    assertLazyPair(() =>
+      buildOceanBaseTimezoneChunks({
+        timezoneSpec: nySpec,
+        startTime,
+        activeYears,
+        now
+      })
+    );
+
+    expect(formatSpy).toHaveBeenCalled();
   });
 });
 

@@ -226,10 +226,10 @@ const buildOffsetScheduleDatetimeSql = (
 };
 
 /**
- * 复用 `@fastgpt/dal/db/timezone` 的统一分块与 UTC 偏移调度表，将其映射为 OceanBase 本地时间 SQL 表达式
+ * 复用 `@fastgpt/dal/db/timezone` 的惰性分块生成器与 UTC 偏移调度表，按需将其映射为 OceanBase 本地时间 SQL 表达式
  * （零 `CONVERT_TZ` 依赖，兼容 SeekDB；固定偏移与无切换分块直出 `TIMESTAMPADD` 或原列引用）。
  */
-export const buildOceanBaseTimezoneChunks = ({
+export function* buildOceanBaseTimezoneChunks({
   timezoneSpec,
   startTime,
   activeYears,
@@ -239,12 +239,15 @@ export const buildOceanBaseTimezoneChunks = ({
   startTime: Date;
   activeYears: readonly number[];
   now?: Date;
-}): OceanBaseTimezoneChunk[] =>
-  buildDbTimezoneChunks({ timezoneSpec, startTime, activeYears, now }).map((chunk) => ({
-    lowerBound: chunk.lowerBound,
-    upperBound: chunk.upperBound,
-    buildLocalDatetimeSql: (column) => buildOffsetScheduleDatetimeSql(column, chunk.schedule)
-  }));
+}): Generator<OceanBaseTimezoneChunk, void, undefined> {
+  for (const chunk of buildDbTimezoneChunks({ timezoneSpec, startTime, activeYears, now })) {
+    yield {
+      lowerBound: chunk.lowerBound,
+      upperBound: chunk.upperBound,
+      buildLocalDatetimeSql: (column) => buildOffsetScheduleDatetimeSql(column, chunk.schedule)
+    };
+  }
+}
 
 const assertBitmaskColumn = (column: string): string =>
   assertOceanBaseIdentifier(column, 'bitmask column');
