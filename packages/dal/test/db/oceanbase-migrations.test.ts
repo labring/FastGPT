@@ -868,7 +868,35 @@ describe('@fastgpt/dal OceanBase versioned DDL migrator (L0)', () => {
       ])
     );
 
-    // 2. 目录纯净度（禁域内/Pro 平行 helpers.ts）与 repo.ts AST 红线（裸 LIKE / 反斜杠 ESCAPE / 平行 with*UniqueConflict）
+    // 匿名普通索引、匿名唯一索引与列级行内 UNIQUE 均必须被拦截（保留 PRIMARY KEY 例外）
+    for (const anonClause of [
+      'KEY (`code`)',
+      'INDEX (`code`)',
+      'UNIQUE KEY (`code`)',
+      'UNIQUE (`code`)'
+    ]) {
+      const anonDdl = `CREATE TABLE IF NOT EXISTS \`anon_idx\` (
+  \`_id\` VARCHAR(24) NOT NULL,
+  \`code\` VARCHAR(64) NOT NULL,
+  PRIMARY KEY (\`_id\`),
+  ${anonClause}
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`;
+      expect(inspectOceanBaseDdlCompliance(anonDdl, 'anon')).toEqual([
+        expect.stringContaining('anonymous index declaration')
+      ]);
+    }
+    for (const inlineConstraint of ['UNIQUE', 'UNIQUE KEY']) {
+      const inlineUniqueDdl = `CREATE TABLE IF NOT EXISTS \`anon_inline\` (
+  \`_id\` VARCHAR(24) NOT NULL,
+  \`code\` VARCHAR(64) NOT NULL ${inlineConstraint},
+  PRIMARY KEY (\`_id\`)
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`;
+      expect(inspectOceanBaseDdlCompliance(inlineUniqueDdl, 'inline-unique')).toEqual([
+        expect.stringContaining('inline anonymous UNIQUE')
+      ]);
+    }
+
+    // 2. 目录纯净度（禁域内/Pro 平行 helpers.ts）与 repo.ts AST 红线（逐谓词 LIKE / 回调表达式构造器 / 覆写 withUniqueConflict）
     const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'fg-ob-redlines-'));
     try {
       const reposRoot = path.join(tmpRoot, 'pro/admin/src/dal/db/repos');
@@ -897,7 +925,7 @@ describe('@fastgpt/dal OceanBase versioned DDL migrator (L0)', () => {
         path.join(domainDir, 'oceanbase/table.ts'),
         `export const SAMPLE_DDL = ${JSON.stringify(SAMPLE_DDL)};\n`
       );
-      // 合法 repo.ts（使用 ESCAPE '!' 与基类 withUniqueConflict）
+      // 合法 repo.ts（使用 CONVERT+ESCAPE '!'、字符串字面量 'like'、反引号 `like` 及正常调用 this.withUniqueConflict）
       const cleanRepoPath = path.join(domainDir, 'oceanbase/repo.ts');
       fs.writeFileSync(
         cleanRepoPath,
@@ -905,13 +933,40 @@ describe('@fastgpt/dal OceanBase versioned DDL migrator (L0)', () => {
           "import { sql } from 'kysely';",
           'export class SampleObRepo extends OceanBaseRepositoryBase {',
           "  constructor() { super({ tableName: 'sample_domains' }); }",
-          "  search(p: string) { return sql`name LIKE ${p} ESCAPE '!'`; }",
+          "  search(p: Buffer) { return sql`name LIKE CONVERT(${p} USING utf8mb4) COLLATE utf8mb4_bin ESCAPE '!' AND kind = 'like' AND \`like\` = 1`; }",
+          '  insertSafe(fn: () => Promise<void>) { return this.withUniqueConflict(fn); }',
           '}'
         ].join('\n')
       );
       expect(inspectOceanBaseRepoRedlines(cleanRepoPath, 'sampleDomain')).toEqual([]);
 
-      // 注入平行 helpers.ts（Pro 根 + 域内）及 4 类违禁 SQL / 平行包装
+      // 逐条验证每一类独立反例（避免相互掩盖）
+      const writeTempRepo = (body: string): string[] => {
+        fs.writeFileSync(cleanRepoPath, body);
+        return inspectOceanBaseRepoRedlines(cleanRepoPath, 'sampleDomain');
+      };
+      expect(
+        writeTempRepo(
+          "import { sql } from 'kysely';\nexport const q = (p: string) => sql`name LIKE ${p} OR code LIKE ${p} ESCAPE '!'`;\n"
+        )
+      ).toEqual([expect.stringContaining("without explicit non-backslash ESCAPE '!'")]);
+      expect(
+        writeTempRepo(
+          "export const q = (db: any, p: string) => db.selectFrom('t').where((e: any) => e('name', 'like', p));\n"
+        )
+      ).toEqual([expect.stringContaining('uses Kysely "like" without non-backslash ESCAPE')]);
+      expect(
+        writeTempRepo(
+          'export class R { private withChildUniqueConflict = async <T>(fn: () => Promise<T>) => fn(); }\n'
+        )
+      ).toEqual([expect.stringContaining('redefines "withChildUniqueConflict"')]);
+      expect(
+        writeTempRepo(
+          'export class R { protected override withUniqueConflict<T>(fn: () => Promise<T>) { return fn(); } }\n'
+        )
+      ).toEqual([expect.stringContaining('redefines "withUniqueConflict"')]);
+
+      // 注入平行 helpers.ts（Pro 根 + 域内）及组合违禁场景经 inspectOceanBaseCoverage 统一上报
       fs.writeFileSync(path.join(obRoot, 'helpers.ts'), 'export const bad = 1;\n');
       fs.writeFileSync(path.join(domainDir, 'oceanbase/helpers.ts'), 'export const bad = 2;\n');
       fs.writeFileSync(
@@ -946,9 +1001,10 @@ describe('@fastgpt/dal OceanBase versioned DDL migrator (L0)', () => {
           expect.stringContaining('Disallowed entry "helpers.ts"'),
           expect.stringContaining('oceanbase/ contains disallowed entry "helpers.ts"'),
           expect.stringContaining('uses Kysely "like" without non-backslash ESCAPE'),
-          expect.stringContaining('backslash or dynamic ESCAPE'),
+          expect.stringContaining('backslash or invalid ESCAPE'),
+          expect.stringContaining('dynamic ESCAPE'),
           expect.stringContaining("without explicit non-backslash ESCAPE '!'"),
-          expect.stringContaining('defines parallel "withSampleUniqueConflict"')
+          expect.stringContaining('redefines "withSampleUniqueConflict"')
         ])
       );
     } finally {

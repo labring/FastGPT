@@ -189,12 +189,45 @@ const OB_CI_COLLATE_RE = /\bCOLLATE\s*=?\s*[A-Za-z0-9_]+_ci\b/i;
 const OB_NON_MS_DATETIME_RE = /\bDATETIME\b(?!\s*\(\s*3\s*\))/i;
 const OB_TIMESTAMP_COL_RE = /(?<!CURRENT_)(?<!UTC_)\bTIMESTAMP\b/i;
 const OB_MANAGED_KEY_RE =
-  /(?:^|[,(\n])\s*(?:(?:UNIQUE|FULLTEXT)\s+)?(?:KEY|INDEX)\s+(?:`([^`]+)`|([A-Za-z_][A-Za-z0-9_$]*))\s*\(/gim;
+  /(?:^|[,(\n])\s*(?:(?:(UNIQUE|FULLTEXT)\s+(?:(?:KEY|INDEX)\b)?)|(?<!\bPRIMARY\s)(?<!\bFOREIGN\s)\b(?:KEY|INDEX)\b)\s*(?:`([^`]+)`|([A-Za-z_][A-Za-z0-9_$]*))?\s*\(/gim;
+const OB_INLINE_COLUMN_UNIQUE_RE =
+  /\bUNIQUE\b(?!\s*(?:(?:KEY|INDEX)\b\s*)?(?:(?:`[^`]+`|[A-Za-z_][A-Za-z0-9_$]*)\s*)?\()/gi;
 const OB_MANAGED_INDEX_NAME_RE = /^fg_[A-Za-z0-9_]+$/;
 const OB_MAX_INDEX_NAME_BYTES = 63;
 const OB_DISALLOWED_LIKE_OPS = new Set(['like', 'ilike', 'not like', 'not ilike']);
-const OB_KYSELY_PREDICATE_CALLEES = new Set(['where', 'orWhere', 'having', 'orHaving', 'eb']);
-const OB_PARALLEL_UNIQUE_CONFLICT_RE = /^with.+UniqueConflict$/i;
+const OB_KYSELY_DIRECT_PREDICATE_CALLEES = new Set(['where', 'orWhere', 'having', 'orHaving']);
+const OB_KYSELY_EB_CALLBACK_CALLEES = new Set([
+  'where',
+  'orWhere',
+  'having',
+  'orHaving',
+  'and',
+  'or',
+  'on',
+  'orOn'
+]);
+const OB_PARALLEL_UNIQUE_CONFLICT_RE = /^with.*UniqueConflict$/i;
+const OB_LIKE_CLAUSE_BOUNDARY_WORDS = new Set([
+  'AND',
+  'OR',
+  'XOR',
+  'WHEN',
+  'THEN',
+  'ELSE',
+  'END',
+  'GROUP',
+  'ORDER',
+  'LIMIT',
+  'HAVING',
+  'UNION',
+  'WHERE',
+  'SET',
+  'VALUES',
+  'LIKE',
+  'ILIKE',
+  'NOT',
+  'ON'
+]);
 
 /** 从 SQL 文本（忽略注释）提取所有 `CREATE TABLE IF NOT EXISTS` 的物理表名。 */
 export const extractOceanBaseCreateTableNames = (sqlText: string): string[] => {
@@ -219,9 +252,6 @@ export const extractOceanBaseCreateTableNames = (sqlText: string): string[] => {
  */
 export const inspectOceanBaseDdlCompliance = (ddl: string, contextLabel: string): string[] => {
   const violations: string[] = [];
-  const withoutComments = ddl.replace(SQL_COMMENT_OR_QUOTED_RE, (segment) =>
-    segment.startsWith("'") || segment.startsWith('`') ? segment : ' '
-  );
   // 去除所有注释、字符串字面量与反引号标识符，仅保留 SQL 关键字与列类型，避免列名为 `timestamp` 等误报。
   const sqlKeywordsOnly = ddl.replace(SQL_COMMENT_OR_QUOTED_RE, ' ');
 
@@ -242,9 +272,17 @@ export const inspectOceanBaseDdlCompliance = (ddl: string, contextLabel: string)
     violations.push(`${contextLabel} must use DATETIME(3) instead of TIMESTAMP column type`);
   }
 
-  for (const match of withoutComments.matchAll(OB_MANAGED_KEY_RE)) {
-    const keyName = match[1] ?? match[2];
+  // 去除注释与单引号字面量，保留反引号表/索引名用于识别命名与匿名索引声明。
+  const withoutCommentsAndStrings = ddl.replace(SQL_COMMENT_OR_QUOTED_RE, (segment) =>
+    segment.startsWith('`') ? segment : ' '
+  );
+  for (const match of withoutCommentsAndStrings.matchAll(OB_MANAGED_KEY_RE)) {
+    const keyName = match[2] ?? match[3];
     if (keyName === undefined || keyName.length === 0) {
+      const declSnippet = match[0].replace(/\s+/g, ' ').trim();
+      violations.push(
+        `${contextLabel} contains anonymous index declaration "${declSnippet}"; every non-PRIMARY index must explicitly declare "fg_<table_short>_<purpose>[_vN]"`
+      );
       continue;
     }
     if (!OB_MANAGED_INDEX_NAME_RE.test(keyName)) {
@@ -254,6 +292,117 @@ export const inspectOceanBaseDdlCompliance = (ddl: string, contextLabel: string)
     } else if (Buffer.byteLength(keyName, 'utf8') > OB_MAX_INDEX_NAME_BYTES) {
       violations.push(
         `${contextLabel} index "${keyName}" exceeds ${OB_MAX_INDEX_NAME_BYTES} ASCII bytes`
+      );
+    }
+  }
+  if (OB_INLINE_COLUMN_UNIQUE_RE.test(withoutCommentsAndStrings)) {
+    violations.push(
+      `${contextLabel} contains inline anonymous UNIQUE column constraint; declare an explicit UNIQUE KEY \`fg_<table_short>_<purpose>\` (...)`
+    );
+  }
+  OB_INLINE_COLUMN_UNIQUE_RE.lastIndex = 0;
+
+  return violations;
+};
+
+type SqlTemplateToken =
+  | { kind: 'word'; upper: string }
+  | { kind: 'string'; value: string }
+  | { kind: 'expr' }
+  | { kind: 'ident' }
+  | { kind: 'punct'; value: string };
+
+const unquoteSqlSingleString = (quoted: string): string => {
+  const inner = quoted.slice(1, -1);
+  return inner.replace(/''/g, "'");
+};
+
+/** 将 Kysely `sql\`...\`` 骨架切分为词法单元（跳过注释、反引号标识符并区分单引号字符串字面量与 SQL 关键字）。 */
+const tokenizeSqlTemplateSkeleton = (skeleton: string): SqlTemplateToken[] => {
+  const tokens: SqlTemplateToken[] = [];
+  // 显式优先匹配单反斜杠字面量 `'\\'`（例如 JS 模板 `ESCAPE '\\'` 的熟化文本为 `ESCAPE '\'`），防止反斜杠吞掉闭合单引号。
+  const tokenRe =
+    /\/\*[\s\S]*?\*\/|--[^\n]*|'\\'|'(?:[^'\\]|\\.|'')*'|`(?:[^`]|``)*`|__EXPR__|[A-Za-z_][A-Za-z0-9_]*|[(),;]/g;
+  for (const match of skeleton.matchAll(tokenRe)) {
+    const text = match[0];
+    if (text.startsWith('/*') || text.startsWith('--')) {
+      continue;
+    }
+    if (text.startsWith("'")) {
+      tokens.push({ kind: 'string', value: unquoteSqlSingleString(text) });
+    } else if (text.startsWith('`')) {
+      tokens.push({ kind: 'ident' });
+    } else if (text === '__EXPR__') {
+      tokens.push({ kind: 'expr' });
+    } else if (text.length === 1 && '(),;'.includes(text)) {
+      tokens.push({ kind: 'punct', value: text });
+    } else {
+      tokens.push({ kind: 'word', upper: text.toUpperCase() });
+    }
+  }
+  return tokens;
+};
+
+/** 逐个核查单条 `sql\`...\`` 模板中的每一个 `LIKE` 谓词，防止后续 `ESCAPE` 掩盖前序裸 `LIKE` 或字符串 `'like'` 误报。 */
+const inspectSqlTemplateLikePredicates = (skeleton: string, domain: string): string[] => {
+  const tokens = tokenizeSqlTemplateSkeleton(skeleton);
+  const violations: string[] = [];
+
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i]!;
+    if (token.kind !== 'word' || (token.upper !== 'LIKE' && token.upper !== 'ILIKE')) {
+      continue;
+    }
+    // 扫描当前 LIKE 谓词右操作数直至同层逻辑/子句边界（跳过函数调用括号内的子表达式，如 CONVERT(...)）。
+    let depth = 0;
+    let escapeTokenIdx = -1;
+    for (let j = i + 1; j < tokens.length; j += 1) {
+      const cur = tokens[j]!;
+      if (cur.kind === 'punct') {
+        if (cur.value === '(') {
+          depth += 1;
+          continue;
+        }
+        if (cur.value === ')') {
+          if (depth === 0) {
+            break;
+          }
+          depth -= 1;
+          continue;
+        }
+        if (depth === 0 && (cur.value === ',' || cur.value === ';')) {
+          break;
+        }
+      }
+      if (depth === 0 && cur.kind === 'word') {
+        if (cur.upper === 'ESCAPE') {
+          escapeTokenIdx = j;
+          break;
+        }
+        if (OB_LIKE_CLAUSE_BOUNDARY_WORDS.has(cur.upper)) {
+          break;
+        }
+      }
+    }
+
+    if (escapeTokenIdx === -1) {
+      violations.push(
+        `Repo "${domain}" oceanbase/repo.ts uses SQL ${token.upper} without explicit non-backslash ESCAPE '!'; use sqlLikeWithEscape + escapeOceanBaseLikePattern`
+      );
+      continue;
+    }
+    const escapeArg = tokens[escapeTokenIdx + 1];
+    if (escapeArg === undefined || escapeArg.kind === 'expr') {
+      violations.push(
+        `Repo "${domain}" oceanbase/repo.ts uses dynamic ESCAPE in SQL ${token.upper} (breaks under NO_BACKSLASH_ESCAPES with errno 1210); use sqlLikeWithEscape / ESCAPE '!'`
+      );
+    } else if (
+      escapeArg.kind !== 'string' ||
+      escapeArg.value.length !== 1 ||
+      escapeArg.value.includes('\\')
+    ) {
+      violations.push(
+        `Repo "${domain}" oceanbase/repo.ts uses backslash or invalid ESCAPE in SQL ${token.upper} (breaks under NO_BACKSLASH_ESCAPES with errno 1210); use sqlLikeWithEscape / ESCAPE '!'`
       );
     }
   }
@@ -278,11 +427,37 @@ const getSqlTaggedTemplateSkeleton = (node: ts.TaggedTemplateExpression): string
   return parts.join('');
 };
 
+const getCallbackExpressionBuilderParamMap = (node: ts.CallExpression): Map<ts.Node, string> => {
+  const calleeName = ts.isIdentifier(node.expression)
+    ? node.expression.text
+    : ts.isPropertyAccessExpression(node.expression)
+      ? node.expression.name.text
+      : undefined;
+  const paramMap = new Map<ts.Node, string>();
+  if (calleeName === undefined || !OB_KYSELY_EB_CALLBACK_CALLEES.has(calleeName)) {
+    return paramMap;
+  }
+  for (const arg of node.arguments) {
+    const unwrapped = unwrapTypeAssertions(arg);
+    if (
+      unwrapped !== undefined &&
+      (ts.isArrowFunction(unwrapped) || ts.isFunctionExpression(unwrapped)) &&
+      unwrapped.parameters.length >= 1
+    ) {
+      const firstParam = unwrapped.parameters[0]!;
+      if (ts.isIdentifier(firstParam.name)) {
+        paramMap.set(arg, firstParam.name.text);
+      }
+    }
+  }
+  return paramMap;
+};
+
 /**
- * 静态扫描 `oceanbase/repo.ts` 的 SQL 与防发散红线（AST 解析，忽略注释）：
- * - 禁止裸 `LIKE`（Kysely `.where(col, 'like', ...)` 或无 `ESCAPE` 的 `sql\`... LIKE ...\``）；
+ * 静态扫描 `oceanbase/repo.ts` 的 SQL 与防发散红线（AST 解析，忽略注释与字符串字面量）：
+ * - 禁止裸 `LIKE`（Kysely `.where(col, 'like', ...)`、任意回调表达式构造器 `e('col', 'like', ...)` 或逐谓词缺 `ESCAPE` 的 `sql\`... LIKE ...\``）；
  * - 禁止反斜杠或动态参数 `ESCAPE`（会与 `NO_BACKSLASH_ESCAPES` + `mysql2` 冲突触发 `errno 1210`，统一使用 `sqlLikeWithEscape` / `ESCAPE '!'`）；
- * - 禁止在域内定义平行 `with*UniqueConflict` 包装覆写基类唯一冲突归因。
+ * - 禁止在域内定义平行 `with*UniqueConflict` 包装或覆写 `withUniqueConflict`（覆盖函数、方法、类字段与变量声明）。
  */
 export const inspectOceanBaseRepoRedlines = (obRepoPath: string, domain: string): string[] => {
   if (!fs.existsSync(obRepoPath)) {
@@ -291,14 +466,17 @@ export const inspectOceanBaseRepoRedlines = (obRepoPath: string, domain: string)
   const sourceFile = parseTsSourceFile(obRepoPath);
   const violations: string[] = [];
 
-  const visit = (node: ts.Node): void => {
+  const visit = (node: ts.Node, ebParamNames: ReadonlySet<string>): void => {
     if (ts.isCallExpression(node) && node.arguments.length >= 3) {
-      const calleeName = ts.isIdentifier(node.expression)
-        ? node.expression.text
-        : ts.isPropertyAccessExpression(node.expression)
-          ? node.expression.name.text
-          : undefined;
-      if (calleeName !== undefined && OB_KYSELY_PREDICATE_CALLEES.has(calleeName)) {
+      const directMethodName = ts.isPropertyAccessExpression(node.expression)
+        ? node.expression.name.text
+        : undefined;
+      const identCallee = ts.isIdentifier(node.expression) ? node.expression.text : undefined;
+      const isKyselyLikeCall =
+        (directMethodName !== undefined &&
+          OB_KYSELY_DIRECT_PREDICATE_CALLEES.has(directMethodName)) ||
+        (identCallee !== undefined && (identCallee === 'eb' || ebParamNames.has(identCallee)));
+      if (isKyselyLikeCall) {
         const opLiteral = extractStaticStringLiteral(node.arguments[1]!)?.trim().toLowerCase();
         if (opLiteral !== undefined && OB_DISALLOWED_LIKE_OPS.has(opLiteral)) {
           violations.push(
@@ -310,27 +488,21 @@ export const inspectOceanBaseRepoRedlines = (obRepoPath: string, domain: string)
 
     if (ts.isTaggedTemplateExpression(node)) {
       const skeleton = getSqlTaggedTemplateSkeleton(node);
-      if (skeleton !== undefined && /\bLIKE\b/i.test(skeleton)) {
-        if (/\bESCAPE\s*(?:'[^']*\\[^']*'|__EXPR__)/i.test(skeleton)) {
-          violations.push(
-            `Repo "${domain}" oceanbase/repo.ts uses backslash or dynamic ESCAPE in SQL LIKE (breaks under NO_BACKSLASH_ESCAPES with errno 1210); use sqlLikeWithEscape / ESCAPE '!'`
-          );
-        } else if (!/\bESCAPE\s*'[^'\\]'/i.test(skeleton)) {
-          violations.push(
-            `Repo "${domain}" oceanbase/repo.ts uses SQL LIKE without explicit non-backslash ESCAPE '!'; use sqlLikeWithEscape + escapeOceanBaseLikePattern`
-          );
-        }
+      if (skeleton !== undefined) {
+        violations.push(...inspectSqlTemplateLikePredicates(skeleton, domain));
       }
     }
 
     if (
-      (ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node)) &&
+      (ts.isFunctionDeclaration(node) ||
+        ts.isMethodDeclaration(node) ||
+        ts.isPropertyDeclaration(node)) &&
       node.name !== undefined &&
       ts.isIdentifier(node.name) &&
       OB_PARALLEL_UNIQUE_CONFLICT_RE.test(node.name.text)
     ) {
       violations.push(
-        `Repo "${domain}" oceanbase/repo.ts defines parallel "${node.name.text}"; reuse OceanBaseRepositoryBase.withUniqueConflict(..., { table, constraint })`
+        `Repo "${domain}" oceanbase/repo.ts redefines "${node.name.text}"; reuse OceanBaseRepositoryBase.withUniqueConflict(..., { table, constraint })`
       );
     }
 
@@ -340,14 +512,22 @@ export const inspectOceanBaseRepoRedlines = (obRepoPath: string, domain: string)
       OB_PARALLEL_UNIQUE_CONFLICT_RE.test(node.name.text)
     ) {
       violations.push(
-        `Repo "${domain}" oceanbase/repo.ts defines parallel "${node.name.text}"; reuse OceanBaseRepositoryBase.withUniqueConflict(..., { table, constraint })`
+        `Repo "${domain}" oceanbase/repo.ts redefines "${node.name.text}"; reuse OceanBaseRepositoryBase.withUniqueConflict(..., { table, constraint })`
       );
     }
 
-    ts.forEachChild(node, visit);
+    const callbackParamMap = ts.isCallExpression(node)
+      ? getCallbackExpressionBuilderParamMap(node)
+      : undefined;
+    ts.forEachChild(node, (child) => {
+      const addedParam = callbackParamMap?.get(child);
+      const childEbParams =
+        addedParam !== undefined ? new Set([...ebParamNames, addedParam]) : ebParamNames;
+      visit(child, childEbParams);
+    });
   };
 
-  visit(sourceFile);
+  visit(sourceFile, new Set<string>());
   return violations;
 };
 

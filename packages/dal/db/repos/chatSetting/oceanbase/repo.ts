@@ -251,7 +251,6 @@ export class OceanBaseChatSettingRepository
     } else {
       await this.runWithTx({
         tx,
-        executor,
         fn: async (exec, activeTx) => {
           await insertParent(exec);
           await this.insertChunked({
@@ -335,7 +334,6 @@ export class OceanBaseChatSettingRepository
     const nextQuickAppIds = parsed.quickAppIds;
     return this.runWithTx({
       tx,
-      executor,
       fn: async (exec, activeTx) => {
         const existingParent = await exec
           .selectFrom(ChatSettingTableName)
@@ -395,7 +393,7 @@ export class OceanBaseChatSettingRepository
     appIds,
     tx
   }: { teamId: string; appIds: readonly string[] } & DbWriteOptions): Promise<number> {
-    const executor = this.db(tx);
+    this.assertDbSession(tx);
     const normalizedTeamId = this.tryNormalizeId(teamId);
     const uniqueAppIds = toUniqueEntityIds(appIds);
     if (normalizedTeamId === null || uniqueAppIds.length === 0) {
@@ -404,7 +402,6 @@ export class OceanBaseChatSettingRepository
 
     return this.runWithTx({
       tx,
-      executor,
       fn: async (exec) => {
         // 1:1 对齐 MongoDB 按分片调用 updateMany 的 modifiedCount 累加语义
         let modified = 0;
@@ -451,7 +448,7 @@ export class OceanBaseChatSettingRepository
   }
 
   async deleteByTeam({ teamId, tx }: { teamId: string } & DbWriteOptions): Promise<number> {
-    const executor = this.db(tx);
+    this.assertDbSession(tx);
     const normalizedTeamId = this.tryNormalizeId(teamId);
     if (normalizedTeamId === null) {
       return 0;
@@ -459,7 +456,6 @@ export class OceanBaseChatSettingRepository
 
     return this.runWithTx({
       tx,
-      executor,
       fn: async (exec) => {
         let deleted = 0;
         const batchSize = DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE;

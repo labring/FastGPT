@@ -571,7 +571,6 @@ export class OceanBaseOpenApiRepository
     } else {
       await this.runWithTx({
         tx,
-        executor,
         fn: async (exec, activeTx) => {
           await insertParent(exec);
           await this.insertChunked({
@@ -651,7 +650,6 @@ export class OceanBaseOpenApiRepository
     const uniqueTagIds = toUniqueEntityIds(parsed.tagIds);
     return this.runWithTx({
       tx,
-      executor,
       fn: async (exec, activeTx) => {
         const existing = await exec
           .selectFrom(OpenApiTableName)
@@ -814,7 +812,7 @@ export class OceanBaseOpenApiRepository
     teamId,
     tx
   }: { id: string; teamId: string } & DbWriteOptions): Promise<number> {
-    const executor = this.db(tx);
+    this.assertDbSession(tx);
     const normalizedId = this.tryNormalizeId(id);
     const normalizedTeamId = this.tryNormalizeId(teamId);
     if (normalizedId === null || normalizedTeamId === null) {
@@ -823,7 +821,6 @@ export class OceanBaseOpenApiRepository
 
     return this.runWithTx({
       tx,
-      executor,
       fn: async (exec) => {
         const target = await exec
           .selectFrom(OpenApiTableName)
@@ -849,7 +846,7 @@ export class OceanBaseOpenApiRepository
   }
 
   async deleteByTeam({ teamId, tx }: { teamId: string } & DbWriteOptions): Promise<number> {
-    const executor = this.db(tx);
+    this.assertDbSession(tx);
     const normalizedTeamId = this.tryNormalizeId(teamId);
     if (normalizedTeamId === null) {
       return 0;
@@ -857,7 +854,6 @@ export class OceanBaseOpenApiRepository
 
     return this.runWithTx({
       tx,
-      executor,
       fn: (exec) =>
         this.deleteKeysInBatches({
           executor: exec,
@@ -880,7 +876,7 @@ export class OceanBaseOpenApiRepository
     appIds,
     tx
   }: { teamId: string; appIds: readonly string[] } & DbWriteOptions): Promise<number> {
-    const executor = this.db(tx);
+    this.assertDbSession(tx);
     const normalizedTeamId = this.tryNormalizeId(teamId);
     const validAppIds = toUniqueEntityIds(appIds);
     if (normalizedTeamId === null || validAppIds.length === 0) {
@@ -889,7 +885,6 @@ export class OceanBaseOpenApiRepository
 
     return this.runWithTx({
       tx,
-      executor,
       fn: async (exec) => {
         let deleted = 0;
         for (const appChunk of this.chunkBatch(validAppIds)) {
@@ -992,7 +987,7 @@ export class OceanBaseOpenApiRepository
     tagId,
     tx
   }: { teamId: string; tmbId: string; tagId: string } & DbWriteOptions): Promise<number> {
-    const executor = this.db(tx);
+    this.assertDbSession(tx);
     const normalizedTeamId = this.tryNormalizeId(teamId);
     const normalizedTmbId = this.tryNormalizeId(tmbId);
     const normalizedTagId = this.tryNormalizeId(tagId);
@@ -1002,7 +997,6 @@ export class OceanBaseOpenApiRepository
 
     return this.runWithTx({
       tx,
-      executor,
       fn: async (exec) => {
         let modified = 0;
         const batchSize = DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE;
@@ -1049,7 +1043,7 @@ export class OceanBaseOpenApiRepository
     pairs,
     tx
   }: { pairs: readonly OpenApiTeamMemberPair[] } & DbWriteOptions): Promise<number> {
-    const executor = this.db(tx);
+    this.assertDbSession(tx);
     const validPairs = this.buildValidMemberPairs(pairs);
     if (validPairs.length === 0) {
       return 0;
@@ -1057,7 +1051,6 @@ export class OceanBaseOpenApiRepository
 
     return this.runWithTx({
       tx,
-      executor,
       fn: async (exec) => {
         let deleted = 0;
         for (const batch of this.chunkBatch(validPairs)) {

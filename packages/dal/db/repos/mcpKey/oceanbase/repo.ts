@@ -339,7 +339,6 @@ export class OceanBaseMcpKeyRepository
     } else {
       await this.runWithTx({
         tx,
-        executor,
         fn: async (exec, activeTx) => {
           await insertParent(exec);
           await this.insertChunked({
@@ -421,7 +420,6 @@ export class OceanBaseMcpKeyRepository
     const nextApps = parsed.apps;
     return this.runWithTx({
       tx,
-      executor,
       fn: async (exec, activeTx) => {
         let lockQuery = exec
           .selectFrom(McpKeyTableName)
@@ -502,7 +500,7 @@ export class OceanBaseMcpKeyRepository
     teamId?: string;
     tx?: DbSession;
   }): Promise<number> {
-    const executor = this.db(tx);
+    this.assertDbSession(tx);
     const normalizedId = this.tryNormalizeId(id);
     if (normalizedId === null) {
       return 0;
@@ -514,7 +512,6 @@ export class OceanBaseMcpKeyRepository
 
     return this.runWithTx({
       tx,
-      executor,
       fn: async (exec) => {
         let checkQuery = exec
           .selectFrom(McpKeyTableName)
@@ -548,7 +545,7 @@ export class OceanBaseMcpKeyRepository
     tmbId: string;
     tx?: DbSession;
   }): Promise<number> {
-    const executor = this.db(tx);
+    this.assertDbSession(tx);
     const normalizedTeamId = this.tryNormalizeId(teamId);
     const normalizedTmbId = this.tryNormalizeId(tmbId);
     if (normalizedTeamId === null || normalizedTmbId === null) {
@@ -557,7 +554,6 @@ export class OceanBaseMcpKeyRepository
 
     return this.runWithTx({
       tx,
-      executor,
       fn: (exec) =>
         this.deleteKeysInBatches({
           executor: exec,
@@ -585,7 +581,7 @@ export class OceanBaseMcpKeyRepository
     appIds: readonly string[];
     tx?: DbSession;
   }): Promise<number> {
-    const executor = this.db(tx);
+    this.assertDbSession(tx);
     const normalizedTeamId = this.tryNormalizeId(teamId);
     const validAppIds = toUniqueEntityIds(appIds);
     if (normalizedTeamId === null || validAppIds.length === 0) {
@@ -594,7 +590,6 @@ export class OceanBaseMcpKeyRepository
 
     return this.runWithTx({
       tx,
-      executor,
       fn: async (exec) => {
         const modifiedKeyIds = new Set<string>();
 
@@ -638,7 +633,7 @@ export class OceanBaseMcpKeyRepository
   }
 
   async deleteByTeam({ teamId, tx }: { teamId: string; tx?: DbSession }): Promise<number> {
-    const executor = this.db(tx);
+    this.assertDbSession(tx);
     const normalizedTeamId = this.tryNormalizeId(teamId);
     if (normalizedTeamId === null) {
       return 0;
@@ -646,7 +641,6 @@ export class OceanBaseMcpKeyRepository
 
     return this.runWithTx({
       tx,
-      executor,
       fn: (exec) =>
         this.deleteKeysInBatches({
           executor: exec,

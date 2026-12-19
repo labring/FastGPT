@@ -233,6 +233,10 @@ export const escapeOceanBaseLikePattern = (value: string): string => value.repla
 
 /**
  * 构造显式带非反斜杠 `ESCAPE '!'` 的 OceanBase `LIKE` 条件表达式（支持列名字符串或自定义 Kysely `RawBuilder` 左侧表达式）。
+ *
+ * 将模式串按 UTF-8 字节以 `Buffer` 绑定并经 `CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin` 还原：
+ * - `mysql2` 文本协议将 `Buffer` 序列化为十六进制字面量 `X'...'`，零反斜杠字符，避免开启 `NO_BACKSLASH_ESCAPES` 时单反斜杠被翻倍为 `\\` 误匹配另一条记录；
+ * - SeekDB 优化器可将常量 `CONVERT(X'...' USING utf8mb4) COLLATE utf8mb4_bin` 折叠为前缀索引 `TABLE RANGE SCAN`。
  * 调用方需先使用 `escapeOceanBaseLikePattern` 转义字面量片段后再拼接通配符（如 `${escapeOceanBaseLikePattern(prefix)}%`）。
  */
 export const sqlLikeWithEscape = (
@@ -241,12 +245,18 @@ export const sqlLikeWithEscape = (
 ): RawBuilder<SqlBool> => {
   const lhs =
     typeof column === 'string' ? sql.ref(assertOceanBaseIdentifier(column, 'LIKE column')) : column;
-  return sql<SqlBool>`${lhs} LIKE ${pattern} ESCAPE '!'`;
+  const patternBytes = Buffer.from(pattern, 'utf8');
+  return sql<SqlBool>`${lhs} LIKE CONVERT(${patternBytes} USING utf8mb4) COLLATE utf8mb4_bin ESCAPE '!'`;
 };
 
 /**
- * 按 UTF-8 字节序比较两个字符串（与 OceanBase `utf8mb4_bin` 排序规则 100% 等价），
- * 用于跨分片查询的内存归并排序，避免 JS UTF-16 `<`/`>` 在非 BMP 字符（如 4 字节 Emoji 与 `\uFFFF`）上偏离数据库顺序。
+ * 按无尾空格补齐（NO-PAD）的原始 UTF-8 字节序比较两个字符串（避免 JS UTF-16 `<`/`>` 在非 BMP 字符如 `U+1F600` 与 `\uFFFF` 上反序）。
+ *
+ * 适用范围边界：
+ * - 与 MongoDB 二进制 UTF-8 顺序及 OceanBase `ORDER BY CAST(col AS BINARY)` 一致；
+ * - 对**无尾随 ASCII 空格**的排序键（如 24-hex `EntityId`、trim 后标识符、规范化路径）与 OceanBase `utf8mb4_bin` 一致；
+ * - 注意 OceanBase / MySQL `utf8mb4_bin` 具备 `PAD SPACE` 语义（`'a'` 与 `'a '` 判等并落入副键 `_id` 决胜），而本函数判定 `'a' < 'a '`；
+ *   若跨分片归并的列可能含尾随空格，SQL 侧需以 `ORDER BY CAST(col AS BINARY), _id` 对齐，或仅对规范化无尾空格键使用本函数。
  */
 export const compareOceanBaseUtf8 = (left: string, right: string): number => {
   if (left === right) {
@@ -433,23 +443,29 @@ export abstract class OceanBaseRepositoryBase<
   }
 
   /**
+   * 校验运行时未关闭且 `tx` 方言/数据源合法（用于调用 `runWithTx` 前存在非法 ID/空数组早退分支的方法首行，
+   * 避免提前开启隐式事务，也无需丢弃 `this.db(tx)` 返回值）。
+   */
+  protected assertDbSession(tx?: DbSession): void {
+    this.assertRuntimeOpen(`execute write on OceanBase table "${this.tableName}"`);
+    unwrapNativeDbSession(tx, { dialect: 'oceanbase', datasource: this.datasource });
+  }
+
+  /**
    * 复用外部事务或按当前仓储绑定 `datasource` 自动开启 OceanBase 事务：
-   * - `tx !== undefined` 时始终经 `this.db(tx)` 校验运行时未关闭及方言/数据源一致，避免绕过校验；
+   * - `tx !== undefined` 时始终由 `this.db(tx)` 唯一解析事务连接，避免外部误传非事务执行器导致父子写入分裂到不同连接；
    * - `tx === undefined` 时校验运行时未关闭且当前仓储归属活跃 `oceanbase` Runtime 后再开启事务，
    *   避免过期孤立实例混用其他生命周期的事务句柄。
    */
   protected async runWithTx<T>({
     tx,
-    executor,
     fn
   }: {
     tx?: DbSession;
-    executor?: Kysely<TDatabase>;
     fn: (activeExecutor: Kysely<TDatabase>, activeTx: DbSession) => Promise<T>;
   }): Promise<T> {
     if (tx !== undefined) {
-      const validatedExecutor = this.db(tx);
-      return fn(executor ?? validatedExecutor, tx);
+      return fn(this.db(tx), tx);
     }
     this.assertRuntimeOpen(`execute OceanBase transaction on "${this.tableName}"`);
     if (getConfiguredDbRuntime('oceanbase') !== this.runtime) {

@@ -221,7 +221,7 @@ export class OceanBaseChatFavouriteAppRepository
     teamId: string;
     items: readonly UpsertChatFavouriteAppItemWriteInput[];
   } & DbWriteOptions): Promise<number> {
-    const executor = this.db(tx);
+    this.assertDbSession(tx);
     const parsedItems = items.map((item) => UpsertChatFavouriteAppItemWriteSchema.parse(item));
     const normalizedTeamId = this.tryNormalizeId(teamId);
     if (normalizedTeamId === null || parsedItems.length === 0) {
@@ -235,7 +235,6 @@ export class OceanBaseChatFavouriteAppRepository
 
     return this.runWithTx({
       tx,
-      executor,
       fn: async (exec) => {
         let upsertedOrModified = 0;
 
@@ -296,7 +295,7 @@ export class OceanBaseChatFavouriteAppRepository
     teamId: string;
     items: readonly ReorderChatFavouriteAppItemWriteInput[];
   } & DbWriteOptions): Promise<number> {
-    const executor = this.db(tx);
+    this.assertDbSession(tx);
     const parsedItems = items.map((item) => ReorderChatFavouriteAppItemWriteSchema.parse(item));
     const normalizedTeamId = this.tryNormalizeId(teamId);
     if (normalizedTeamId === null || parsedItems.length === 0) {
@@ -305,7 +304,6 @@ export class OceanBaseChatFavouriteAppRepository
 
     return this.runWithTx({
       tx,
-      executor,
       fn: async (exec) => {
         let modified = 0;
         for (const item of parsedItems) {
@@ -330,7 +328,7 @@ export class OceanBaseChatFavouriteAppRepository
     teamId: string;
     items: readonly UpdateChatFavouriteAppTagsItemWriteInput[];
   } & DbWriteOptions): Promise<number> {
-    const executor = this.db(tx);
+    this.assertDbSession(tx);
     const parsedItems = items.map((item) => UpdateChatFavouriteAppTagsItemWriteSchema.parse(item));
     const normalizedTeamId = this.tryNormalizeId(teamId);
     if (normalizedTeamId === null || parsedItems.length === 0) {
@@ -339,7 +337,6 @@ export class OceanBaseChatFavouriteAppRepository
 
     return this.runWithTx({
       tx,
-      executor,
       fn: async (exec, activeTx) => {
         let modified = 0;
 
@@ -403,7 +400,7 @@ export class OceanBaseChatFavouriteAppRepository
     tagIds,
     tx
   }: { teamId: string; tagIds: readonly string[] } & DbWriteOptions): Promise<number> {
-    const executor = this.db(tx);
+    this.assertDbSession(tx);
     const normalizedTeamId = this.tryNormalizeId(teamId);
     const uniqueTagIds = dedupeNonEmptyStrings(tagIds);
     if (normalizedTeamId === null || uniqueTagIds.length === 0) {
@@ -412,7 +409,6 @@ export class OceanBaseChatFavouriteAppRepository
 
     return this.runWithTx({
       tx,
-      executor,
       fn: async (exec) => {
         // 1:1 对齐 MongoDB 按分片调用 updateMany 的 modifiedCount 累加语义
         let modified = 0;
@@ -466,7 +462,7 @@ export class OceanBaseChatFavouriteAppRepository
     teamId,
     tx
   }: { id: string; teamId: string } & DbWriteOptions): Promise<number> {
-    const executor = this.db(tx);
+    this.assertDbSession(tx);
     const normalizedId = this.tryNormalizeId(id);
     const normalizedTeamId = this.tryNormalizeId(teamId);
     if (normalizedId === null || normalizedTeamId === null) {
@@ -475,7 +471,6 @@ export class OceanBaseChatFavouriteAppRepository
 
     return this.runWithTx({
       tx,
-      executor,
       fn: async (exec) => {
         const existing = await exec
           .selectFrom(ChatFavouriteAppTableName)
@@ -508,7 +503,7 @@ export class OceanBaseChatFavouriteAppRepository
     appIds,
     tx
   }: { teamId: string; appIds: readonly string[] } & DbWriteOptions): Promise<number> {
-    const executor = this.db(tx);
+    this.assertDbSession(tx);
     const normalizedTeamId = this.tryNormalizeId(teamId);
     const validAppIds = toUniqueEntityIds(appIds);
     if (normalizedTeamId === null || validAppIds.length === 0) {
@@ -517,7 +512,6 @@ export class OceanBaseChatFavouriteAppRepository
 
     return this.runWithTx({
       tx,
-      executor,
       fn: async (exec) => {
         let deleted = 0;
         for (const appChunk of this.chunkBatch(validAppIds)) {
@@ -542,7 +536,7 @@ export class OceanBaseChatFavouriteAppRepository
   }
 
   async deleteByTeam({ teamId, tx }: { teamId: string } & DbWriteOptions): Promise<number> {
-    const executor = this.db(tx);
+    this.assertDbSession(tx);
     const normalizedTeamId = this.tryNormalizeId(teamId);
     if (normalizedTeamId === null) {
       return 0;
@@ -550,7 +544,6 @@ export class OceanBaseChatFavouriteAppRepository
 
     return this.runWithTx({
       tx,
-      executor,
       fn: (exec) =>
         this.deleteFavouriteAppsInBatches({
           executor: exec,
