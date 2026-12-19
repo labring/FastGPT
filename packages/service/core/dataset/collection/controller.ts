@@ -874,7 +874,8 @@ export type CreateOneCollectionParams = ApiCreateDatasetCollectionParams & {
   updateTime?: Date;
   tx?: DbSession;
 };
-const cloneCollectionTagLabels = (
+/** 深拷贝集合标签入参快照，避免事务外预检与事务内写入读取到可变数组或对象引用。 */
+export const cloneCollectionTagLabels = (
   tags?: readonly CollectionTagLabelType[]
 ): CollectionTagLabelType[] | undefined =>
   tags?.map((tag) =>
@@ -883,7 +884,8 @@ const cloneCollectionTagLabels = (
       : { ...tag, value: Array.isArray(tag.value) ? [...tag.value] : tag.value }
   );
 
-const resolveCollectionCreateTxRepos = ({
+/** 基于标签入参快照解析事务依赖的仓储 Token（含 V2 与受开关门控的旧版标签仓储）。 */
+export const resolveCollectionCreateTxRepos = ({
   baseRepos,
   tagLists
 }: {
@@ -908,7 +910,8 @@ const COLLECTION_CREATE_BASE_TX_REPOS = [
   S3TtlRepoToken
 ] as const;
 
-const COLLECTION_ASYNC_STAGING_BASE_TX_REPOS = [
+/** 异步入队/批量创建 API 文件集合事务的基础仓储依赖（不含动态标签仓储）。 */
+export const COLLECTION_ASYNC_STAGING_BASE_TX_REPOS = [
   ...COLLECTION_CREATE_BASE_TX_REPOS,
   UsageRepoToken,
   UsageItemRepoToken

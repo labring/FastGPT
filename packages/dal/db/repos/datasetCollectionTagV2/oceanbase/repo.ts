@@ -4,7 +4,8 @@ import { createEntityId, toUniqueEntityIds } from '@fastgpt/global/common/string
 import { DatasetCollectionTagTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import {
   DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
-  OceanBaseRepositoryBase
+  OceanBaseRepositoryBase,
+  parseOceanBaseTinyIntBoolean
 } from '../../../oceanbase/base';
 import { dedupeNonEmptyStrings } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
@@ -49,25 +50,32 @@ import {
 /** `OR` 与双 `IN` 组合查询单边列表上限，确保累计参数量低于 500 占位符预算。 */
 const MAX_COMBINED_FILTER_LIST_SIZE = 240;
 
-const hashUtf8Sha256 = (value: string): string =>
-  createHash('sha256').update(value, 'utf8').digest('hex');
+const TAG_V2_PARENT_SELECT_COLUMNS = [
+  `${DatasetCollectionTagV2TableName}._id`,
+  `${DatasetCollectionTagV2TableName}.team_id`,
+  `${DatasetCollectionTagV2TableName}.dataset_id`,
+  `${DatasetCollectionTagV2TableName}.tag`,
+  `${DatasetCollectionTagV2TableName}.tag_type`,
+  `${DatasetCollectionTagV2TableName}.from_migration`
+] as const;
 
-const decodeTinyIntBoolean = (raw: unknown): unknown => {
-  if (raw === null || raw === undefined) {
-    return null;
-  }
-  if (raw === 0) {
-    return false;
-  }
-  if (raw === 1) {
-    return true;
-  }
-  return raw;
+const TAG_V2_DERIVED_SELECT_COLUMNS = [
+  'p._id',
+  'p.team_id',
+  'p.dataset_id',
+  'p.tag',
+  'p.tag_type',
+  'p.from_migration'
+] as const;
+
+type TagV2ParentSelectedRow = Omit<Selectable<DatasetCollectionTagV2OceanBaseRow>, 'tag_hash'>;
+
+type TagV2JoinedRow = TagV2ParentSelectedRow & {
+  option_value: string | null;
 };
 
-/** 保留首次出现顺序去重字符串选项（允许空字符串等原始值原样保留以对齐子表唯一索引）。 */
-const dedupeOptionsPreserveOrder = (options: readonly string[]): string[] =>
-  Array.from(new Set(options));
+const hashUtf8Sha256 = (value: string): string =>
+  createHash('sha256').update(value, 'utf8').digest('hex');
 
 const buildOptionInsertRows = ({
   teamId,
@@ -108,7 +116,7 @@ export class OceanBaseDatasetCollectionTagV2Repository
     });
   }
 
-  private mapRow(row: Selectable<DatasetCollectionTagV2OceanBaseRow>, options: readonly string[]) {
+  private mapRow(row: TagV2ParentSelectedRow, options: readonly string[]) {
     return {
       _id: row._id,
       teamId: row.team_id,
@@ -116,42 +124,30 @@ export class OceanBaseDatasetCollectionTagV2Repository
       tag: row.tag,
       tagType: row.tag_type,
       options: [...options],
-      fromMigration: decodeTinyIntBoolean(row.from_migration)
+      fromMigration: parseOceanBaseTinyIntBoolean(row.from_migration)
     };
   }
 
-  /**
-   * 仅在父表查询命中后按 `tag_id` 顺序读取选项子表，避免无事务并行读取产生父子撕裂态。
-   */
-  private async loadOptionsByTagIds({
-    executor,
-    tagIds
-  }: {
-    executor: Kysely<DatasetCollectionTagV2Database>;
-    tagIds: readonly string[];
-  }): Promise<Map<string, string[]>> {
-    const optionsByTagId = new Map<string, string[]>();
-    if (tagIds.length === 0) {
-      return optionsByTagId;
-    }
+  /** 将单条 `LEFT JOIN` 快照行按父行 `_id` 聚合并保持 SQL 排序（支持保留重复选项与原序）。 */
+  private collectJoinedRows(
+    joinedRows: readonly TagV2JoinedRow[]
+  ): Array<ReturnType<OceanBaseDatasetCollectionTagV2Repository['mapRow']>> {
+    const grouped: Array<{ parent: TagV2ParentSelectedRow; options: string[] }> = [];
+    const byId = new Map<string, { parent: TagV2ParentSelectedRow; options: string[] }>();
 
-    for (const idChunk of this.chunkBatch(tagIds)) {
-      const optionRows = await executor
-        .selectFrom(DatasetCollectionTagV2OptionTableName)
-        .select(['tag_id', 'value'])
-        .where('tag_id', 'in', idChunk)
-        .orderBy('tag_id', 'asc')
-        .orderBy('position', 'asc')
-        .orderBy('_id', 'asc')
-        .execute();
-      for (const optionRow of optionRows) {
-        const list = optionsByTagId.get(optionRow.tag_id) ?? [];
-        list.push(optionRow.value);
-        optionsByTagId.set(optionRow.tag_id, list);
+    for (const row of joinedRows) {
+      let entry = byId.get(row._id);
+      if (entry === undefined) {
+        entry = { parent: row, options: [] };
+        byId.set(row._id, entry);
+        grouped.push(entry);
+      }
+      if (row.option_value !== null) {
+        entry.options.push(row.option_value);
       }
     }
 
-    return optionsByTagId;
+    return grouped.map(({ parent, options }) => this.mapRow(parent, options));
   }
 
   private resolveByIdsScope({
@@ -187,19 +183,25 @@ export class OceanBaseDatasetCollectionTagV2Repository
       return null;
     }
 
-    const row = await executor
+    const joinedRows = await executor
       .selectFrom(DatasetCollectionTagV2TableName)
-      .selectAll()
-      .where('_id', '=', normalizedId)
-      .where('team_id', '=', normalizedTeamId)
-      .where('dataset_id', '=', normalizedDatasetId)
-      .executeTakeFirst();
-    if (row === undefined) {
-      return null;
-    }
+      .leftJoin(
+        DatasetCollectionTagV2OptionTableName,
+        `${DatasetCollectionTagV2OptionTableName}.tag_id`,
+        `${DatasetCollectionTagV2TableName}._id`
+      )
+      .select([
+        ...TAG_V2_PARENT_SELECT_COLUMNS,
+        `${DatasetCollectionTagV2OptionTableName}.value as option_value`
+      ])
+      .where(`${DatasetCollectionTagV2TableName}._id`, '=', normalizedId)
+      .where(`${DatasetCollectionTagV2TableName}.team_id`, '=', normalizedTeamId)
+      .where(`${DatasetCollectionTagV2TableName}.dataset_id`, '=', normalizedDatasetId)
+      .orderBy(`${DatasetCollectionTagV2OptionTableName}.position`, 'asc')
+      .orderBy(`${DatasetCollectionTagV2OptionTableName}._id`, 'asc')
+      .execute();
 
-    const optionsByTagId = await this.loadOptionsByTagIds({ executor, tagIds: [row._id] });
-    return this.parseNullable(this.mapRow(row, optionsByTagId.get(row._id) ?? []));
+    return this.parseNullable(this.collectJoinedRows(joinedRows)[0]);
   }
 
   async findByName({
@@ -218,26 +220,37 @@ export class OceanBaseDatasetCollectionTagV2Repository
     }
 
     const normalizedExcludeId = excludeId !== undefined ? this.tryNormalizeId(excludeId) : null;
-    let query = executor
-      .selectFrom(DatasetCollectionTagV2TableName)
-      .selectAll()
-      .where('team_id', '=', normalizedTeamId)
-      .where('dataset_id', '=', normalizedDatasetId)
-      .where('tag_hash', '=', hashUtf8Sha256(tag))
-      // 叠加原值精确匹配，防止极端哈希碰撞误命中其他标签名。
-      .where('tag', '=', tag);
+    const joinedRows = await executor
+      .selectFrom((eb) => {
+        let parentQuery = eb
+          .selectFrom(DatasetCollectionTagV2TableName)
+          .select(TAG_V2_PARENT_SELECT_COLUMNS)
+          .where('team_id', '=', normalizedTeamId)
+          .where('dataset_id', '=', normalizedDatasetId)
+          .where('tag_hash', '=', hashUtf8Sha256(tag))
+          // 叠加原值精确匹配，防止极端哈希碰撞误命中其他标签名。
+          .where('tag', '=', tag);
 
-    if (normalizedExcludeId !== null) {
-      query = query.where('_id', '!=', normalizedExcludeId);
-    }
+        if (normalizedExcludeId !== null) {
+          parentQuery = parentQuery.where('_id', '!=', normalizedExcludeId);
+        }
 
-    const row = await query.limit(1).executeTakeFirst();
-    if (row === undefined) {
-      return null;
-    }
+        return parentQuery.limit(1).as('p');
+      })
+      .leftJoin(
+        DatasetCollectionTagV2OptionTableName,
+        `${DatasetCollectionTagV2OptionTableName}.tag_id`,
+        'p._id'
+      )
+      .select([
+        ...TAG_V2_DERIVED_SELECT_COLUMNS,
+        `${DatasetCollectionTagV2OptionTableName}.value as option_value`
+      ])
+      .orderBy(`${DatasetCollectionTagV2OptionTableName}.position`, 'asc')
+      .orderBy(`${DatasetCollectionTagV2OptionTableName}._id`, 'asc')
+      .execute();
 
-    const optionsByTagId = await this.loadOptionsByTagIds({ executor, tagIds: [row._id] });
-    return this.parseNullable(this.mapRow(row, optionsByTagId.get(row._id) ?? []));
+    return this.parseNullable(this.collectJoinedRows(joinedRows)[0]);
   }
 
   async findMigrationCarrier({
@@ -253,20 +266,31 @@ export class OceanBaseDatasetCollectionTagV2Repository
       return null;
     }
 
-    const row = await executor
-      .selectFrom(DatasetCollectionTagV2TableName)
-      .selectAll()
-      .where('team_id', '=', normalizedTeamId)
-      .where('dataset_id', '=', normalizedDatasetId)
-      .where('from_migration', '=', 1)
-      .limit(1)
-      .executeTakeFirst();
-    if (row === undefined) {
-      return null;
-    }
+    const joinedRows = await executor
+      .selectFrom((eb) =>
+        eb
+          .selectFrom(DatasetCollectionTagV2TableName)
+          .select(TAG_V2_PARENT_SELECT_COLUMNS)
+          .where('team_id', '=', normalizedTeamId)
+          .where('dataset_id', '=', normalizedDatasetId)
+          .where('from_migration', '=', 1)
+          .limit(1)
+          .as('p')
+      )
+      .leftJoin(
+        DatasetCollectionTagV2OptionTableName,
+        `${DatasetCollectionTagV2OptionTableName}.tag_id`,
+        'p._id'
+      )
+      .select([
+        ...TAG_V2_DERIVED_SELECT_COLUMNS,
+        `${DatasetCollectionTagV2OptionTableName}.value as option_value`
+      ])
+      .orderBy(`${DatasetCollectionTagV2OptionTableName}.position`, 'asc')
+      .orderBy(`${DatasetCollectionTagV2OptionTableName}._id`, 'asc')
+      .execute();
 
-    const optionsByTagId = await this.loadOptionsByTagIds({ executor, tagIds: [row._id] });
-    return this.parseNullable(this.mapRow(row, optionsByTagId.get(row._id) ?? []));
+    return this.parseNullable(this.collectJoinedRows(joinedRows)[0]);
   }
 
   async listByDataset({
@@ -282,22 +306,25 @@ export class OceanBaseDatasetCollectionTagV2Repository
       return [];
     }
 
-    const rows = await executor
+    const joinedRows = await executor
       .selectFrom(DatasetCollectionTagV2TableName)
-      .selectAll()
-      .where('team_id', '=', normalizedTeamId)
-      .where('dataset_id', '=', normalizedDatasetId)
-      .orderBy('_id', 'asc')
+      .leftJoin(
+        DatasetCollectionTagV2OptionTableName,
+        `${DatasetCollectionTagV2OptionTableName}.tag_id`,
+        `${DatasetCollectionTagV2TableName}._id`
+      )
+      .select([
+        ...TAG_V2_PARENT_SELECT_COLUMNS,
+        `${DatasetCollectionTagV2OptionTableName}.value as option_value`
+      ])
+      .where(`${DatasetCollectionTagV2TableName}.team_id`, '=', normalizedTeamId)
+      .where(`${DatasetCollectionTagV2TableName}.dataset_id`, '=', normalizedDatasetId)
+      .orderBy(`${DatasetCollectionTagV2TableName}._id`, 'asc')
+      .orderBy(`${DatasetCollectionTagV2OptionTableName}.position`, 'asc')
+      .orderBy(`${DatasetCollectionTagV2OptionTableName}._id`, 'asc')
       .execute();
-    if (rows.length === 0) {
-      return [];
-    }
 
-    const optionsByTagId = await this.loadOptionsByTagIds({
-      executor,
-      tagIds: rows.map((row) => row._id)
-    });
-    return this.parseList(rows.map((row) => this.mapRow(row, optionsByTagId.get(row._id) ?? [])));
+    return this.parseList(this.collectJoinedRows(joinedRows));
   }
 
   async findByNames({
@@ -317,31 +344,32 @@ export class OceanBaseDatasetCollectionTagV2Repository
 
     const uniqueTagSet = new Set(uniqueTags);
     const tagHashes = Array.from(new Set(uniqueTags.map(hashUtf8Sha256)));
-    const rows: Selectable<DatasetCollectionTagV2OceanBaseRow>[] = [];
+    const mappedRows: Array<ReturnType<OceanBaseDatasetCollectionTagV2Repository['mapRow']>> = [];
     for (const hashChunk of this.chunkBatch(tagHashes)) {
-      const chunkRows = await executor
+      const joinedRows = await executor
         .selectFrom(DatasetCollectionTagV2TableName)
-        .selectAll()
-        .where('team_id', '=', normalizedTeamId)
-        .where('dataset_id', '=', normalizedDatasetId)
-        .where('tag_hash', 'in', hashChunk)
+        .leftJoin(
+          DatasetCollectionTagV2OptionTableName,
+          `${DatasetCollectionTagV2OptionTableName}.tag_id`,
+          `${DatasetCollectionTagV2TableName}._id`
+        )
+        .select([
+          ...TAG_V2_PARENT_SELECT_COLUMNS,
+          `${DatasetCollectionTagV2OptionTableName}.value as option_value`
+        ])
+        .where(`${DatasetCollectionTagV2TableName}.team_id`, '=', normalizedTeamId)
+        .where(`${DatasetCollectionTagV2TableName}.dataset_id`, '=', normalizedDatasetId)
+        .where(`${DatasetCollectionTagV2TableName}.tag_hash`, 'in', hashChunk)
+        .orderBy(`${DatasetCollectionTagV2TableName}._id`, 'asc')
+        .orderBy(`${DatasetCollectionTagV2OptionTableName}.position`, 'asc')
+        .orderBy(`${DatasetCollectionTagV2OptionTableName}._id`, 'asc')
         .execute();
-      for (const row of chunkRows) {
-        // 回表过滤原值，避免哈希碰撞误返回同哈希不同名标签。
-        if (uniqueTagSet.has(row.tag)) {
-          rows.push(row);
-        }
-      }
-    }
-    if (rows.length === 0) {
-      return [];
+      // 回表过滤原值，避免哈希碰撞误返回同哈希不同名标签。
+      const exactRows = joinedRows.filter((row) => uniqueTagSet.has(row.tag));
+      mappedRows.push(...this.collectJoinedRows(exactRows));
     }
 
-    const optionsByTagId = await this.loadOptionsByTagIds({
-      executor,
-      tagIds: rows.map((row) => row._id)
-    });
-    return this.parseList(rows.map((row) => this.mapRow(row, optionsByTagId.get(row._id) ?? [])));
+    return this.parseList(mappedRows);
   }
 
   async findByIds({
@@ -358,30 +386,36 @@ export class OceanBaseDatasetCollectionTagV2Repository
       return [];
     }
 
-    const rows: Selectable<DatasetCollectionTagV2OceanBaseRow>[] = [];
+    const mappedRows: Array<ReturnType<OceanBaseDatasetCollectionTagV2Repository['mapRow']>> = [];
     for (const idChunk of this.chunkBatch(scope.validIds)) {
       let query = executor
         .selectFrom(DatasetCollectionTagV2TableName)
-        .selectAll()
-        .where('_id', 'in', idChunk)
-        .where('team_id', '=', scope.teamId)
-        .where('dataset_id', '=', scope.datasetId);
+        .leftJoin(
+          DatasetCollectionTagV2OptionTableName,
+          `${DatasetCollectionTagV2OptionTableName}.tag_id`,
+          `${DatasetCollectionTagV2TableName}._id`
+        )
+        .select([
+          ...TAG_V2_PARENT_SELECT_COLUMNS,
+          `${DatasetCollectionTagV2OptionTableName}.value as option_value`
+        ])
+        .where(`${DatasetCollectionTagV2TableName}._id`, 'in', idChunk)
+        .where(`${DatasetCollectionTagV2TableName}.team_id`, '=', scope.teamId)
+        .where(`${DatasetCollectionTagV2TableName}.dataset_id`, '=', scope.datasetId);
 
       if (tagType) {
-        query = query.where('tag_type', '=', tagType);
+        query = query.where(`${DatasetCollectionTagV2TableName}.tag_type`, '=', tagType);
       }
 
-      rows.push(...(await query.execute()));
-    }
-    if (rows.length === 0) {
-      return [];
+      const joinedRows = await query
+        .orderBy(`${DatasetCollectionTagV2TableName}._id`, 'asc')
+        .orderBy(`${DatasetCollectionTagV2OptionTableName}.position`, 'asc')
+        .orderBy(`${DatasetCollectionTagV2OptionTableName}._id`, 'asc')
+        .execute();
+      mappedRows.push(...this.collectJoinedRows(joinedRows));
     }
 
-    const optionsByTagId = await this.loadOptionsByTagIds({
-      executor,
-      tagIds: rows.map((row) => row._id)
-    });
-    return this.parseList(rows.map((row) => this.mapRow(row, optionsByTagId.get(row._id) ?? [])));
+    return this.parseList(mappedRows);
   }
 
   async findTypesByIds({
@@ -580,7 +614,7 @@ export class OceanBaseDatasetCollectionTagV2Repository
         datasetId: row.dataset_id,
         tag: row.tag,
         tagType: row.tag_type,
-        fromMigration: decodeTinyIntBoolean(row.from_migration)
+        fromMigration: parseOceanBaseTinyIntBoolean(row.from_migration)
       })),
       DatasetCollectionTagV2FilterReadSchema
     );
@@ -591,7 +625,7 @@ export class OceanBaseDatasetCollectionTagV2Repository
     const parsed = DatasetCollectionTagV2CreateSchema.parse(input);
     const id = createEntityId();
     const tagType = parsed.tagType ?? DatasetCollectionTagTypeEnum.string;
-    const options = dedupeOptionsPreserveOrder(parsed.options ?? []);
+    const options = parsed.options ?? [];
     const fromMigration = parsed.fromMigration ?? false;
 
     const insertParentAndOptions = async (
@@ -686,7 +720,7 @@ export class OceanBaseDatasetCollectionTagV2Repository
         tag_type: item.tagType ?? DatasetCollectionTagTypeEnum.string,
         from_migration: item.fromMigration ? 1 : 0
       });
-      const options = dedupeOptionsPreserveOrder(item.options ?? []);
+      const options = item.options ?? [];
       for (const optionRow of buildOptionInsertRows({
         teamId: item.teamId,
         datasetId: item.datasetId,
@@ -749,7 +783,7 @@ export class OceanBaseDatasetCollectionTagV2Repository
       return Number(res.numUpdatedRows ?? 0n) > 0;
     }
 
-    const nextOptions = dedupeOptionsPreserveOrder(parsed.options);
+    const nextOptions = parsed.options;
     return this.runWithTx({
       tx: input.tx,
       executor,

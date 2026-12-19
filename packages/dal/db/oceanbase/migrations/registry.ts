@@ -173,7 +173,7 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   \`value\` MEDIUMTEXT NOT NULL,
   \`value_hash\` CHAR(64) GENERATED ALWAYS AS (SHA2(\`value\`, 256)) STORED,
   PRIMARY KEY (\`_id\`),
-  UNIQUE KEY \`fg_ds_tag_v2_opt_tag_hash\` (\`tag_id\`, \`value_hash\`),
+  KEY \`fg_ds_tag_v2_opt_tag_hash\` (\`tag_id\`, \`value_hash\`),
   KEY \`fg_ds_tag_v2_opt_tag_pos\` (\`tag_id\`, \`position\`, \`_id\`),
   KEY \`fg_ds_tag_v2_opt_team_ds\` (\`team_id\`, \`dataset_id\`, \`tag_id\`)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
@@ -181,7 +181,7 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   \`_id\` VARCHAR(24) NOT NULL,
   \`team_id\` VARCHAR(24) NOT NULL,
   \`dataset_id\` VARCHAR(24) NOT NULL,
-  \`file_name\` VARCHAR(512) NULL,
+  \`file_name\` MEDIUMTEXT NULL,
   \`size\` BIGINT NULL,
   \`upload_time\` DATETIME(3) NULL,
   \`uploader_id\` VARCHAR(24) NULL,

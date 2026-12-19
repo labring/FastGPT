@@ -51,8 +51,9 @@ export const DATASET_COLLECTION_TAG_V2_OCEANBASE_DDL = `CREATE TABLE IF NOT EXIS
 /**
  * `dataset_collection_tag_v2_options` 选项子表的 OceanBase 原生建表 DDL。
  *
- * 迁出无界累加的标签预设选项，以明文 `MEDIUMTEXT` 逐行存储避免单行 JSON 膨胀与标量二次解码，
- * 通过生成列 `value_hash`（SHA-256）唯一索引与 `(tag_id, position, _id)` 索引维护去重、保序与增量追加。
+ * 迁出无界累加的标签预设选项，以明文 `MEDIUMTEXT` 逐行存储避免单行 JSON 膨胀与标量二次解码；
+ * 整组写入保留重复选项与原序，通过普通索引 `value_hash`（SHA-256）支撑 `addOptions` 在父行锁内增量查重，
+ * 并由 `(tag_id, position, _id)` 索引维护保序读取。
  */
 export const DATASET_COLLECTION_TAG_V2_OPTION_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`dataset_collection_tag_v2_options\` (
   \`_id\` VARCHAR(24) NOT NULL,
@@ -63,7 +64,7 @@ export const DATASET_COLLECTION_TAG_V2_OPTION_OCEANBASE_DDL = `CREATE TABLE IF N
   \`value\` MEDIUMTEXT NOT NULL,
   \`value_hash\` CHAR(64) GENERATED ALWAYS AS (SHA2(\`value\`, 256)) STORED,
   PRIMARY KEY (\`_id\`),
-  UNIQUE KEY \`fg_ds_tag_v2_opt_tag_hash\` (\`tag_id\`, \`value_hash\`),
+  KEY \`fg_ds_tag_v2_opt_tag_hash\` (\`tag_id\`, \`value_hash\`),
   KEY \`fg_ds_tag_v2_opt_tag_pos\` (\`tag_id\`, \`position\`, \`_id\`),
   KEY \`fg_ds_tag_v2_opt_team_ds\` (\`team_id\`, \`dataset_id\`, \`tag_id\`)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`;

@@ -66,6 +66,7 @@ describe('DatasetSynonymRepository OceanBase DDL & L0 SQL behavior', () => {
     expect(DATASET_SYNONYM_OCEANBASE_DDL).toContain(
       'CREATE TABLE IF NOT EXISTS `dataset_synonyms`'
     );
+    expect(DATASET_SYNONYM_OCEANBASE_DDL).toContain('`file_name` MEDIUMTEXT NULL');
     expect(DATASET_SYNONYM_OCEANBASE_DDL).toContain('`size` BIGINT NULL');
     expect(DATASET_SYNONYM_OCEANBASE_DDL).toContain('`upload_time` DATETIME(3) NULL');
     expect(DATASET_SYNONYM_OCEANBASE_DDL).toContain('`update_time` DATETIME(3) NOT NULL');
@@ -469,6 +470,40 @@ describe.each(contractBackends)(
         uploaderId: uploader2,
         emptyVersions: [1, 2]
       });
+
+      // 合法 multipart 长文件名（>512 字符）经 create 与 activateVersion 无损往返
+      const longFileDatasetId = createEntityId();
+      const longFileNameCreate = `${'x'.repeat(509)}.csv`;
+      const longFileNameActivate = `${'y'.repeat(509)}.csv`;
+      const longFileConfig = await repo.create({
+        data: {
+          teamId,
+          datasetId: longFileDatasetId,
+          fileName: longFileNameCreate,
+          size: 12,
+          uploaderId: uploader1,
+          version: 1,
+          enabled: true,
+          emptyVersions: []
+        }
+      });
+      expect(longFileConfig.fileName).toBe(longFileNameCreate);
+      expect((await repo.findById({ id: longFileConfig._id }))?.fileName).toBe(longFileNameCreate);
+      await expect(
+        repo.activateVersion({
+          data: {
+            id: longFileConfig._id,
+            teamId,
+            datasetId: longFileDatasetId,
+            expectedVersion: 1,
+            version: 2,
+            fileName: longFileNameActivate
+          }
+        })
+      ).resolves.toBe(true);
+      expect((await repo.findById({ id: longFileConfig._id }))?.fileName).toBe(
+        longFileNameActivate
+      );
 
       // pullEmptyVersions 幂等移除指定空版本
       await expect(

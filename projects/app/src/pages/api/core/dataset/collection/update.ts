@@ -1,10 +1,11 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
-import { DatasetCollectionTagRepoToken } from '@fastgpt/dal/db/repos/datasetCollectionTag/repo';
-import { DatasetCollectionTagV2RepoToken } from '@fastgpt/dal/db/repos/datasetCollectionTagV2/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
-import { hasLegacyMongoSource } from '@fastgpt/service/common/db/dialect';
+import {
+  cloneCollectionTagLabels,
+  resolveCollectionCreateTxRepos
+} from '@fastgpt/service/core/dataset/collection/controller';
 import {
   bumpApiDatasetSyncScopeVersionInSession,
   disableApiDatasetSyncAllInSession
@@ -28,7 +29,7 @@ import { type ApiRequestProps } from '@fastgpt/next/type';
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { type DatasetCollectionSchemaType } from '@fastgpt/global/core/dataset/type';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
-import type { DbSession, DialectAwareRepoToken } from '@fastgpt/dal/db/types';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import { addAuditLogs, type AuditLogInput } from '@fastgpt/service/support/user/audit/util';
 import { buildCollectionAuditResource } from '@fastgpt/global/support/user/audit/type';
 import { diffCollectionTags } from '@fastgpt/service/core/dataset/audit/utils';
@@ -183,22 +184,12 @@ async function handler(req: ApiRequestProps) {
 
   // 快照标签入参并据此裁剪事务仓储声明：无标签更新不触发 DatasetCollectionTagV2RepoToken，
   // 混合模式下仍可走伴生 Mongo；带非空标签时将双引擎仓储纳入 repos 并在回调前 fail-closed。
-  const requestedTags = tags?.map((tag) =>
-    typeof tag === 'string'
-      ? tag
-      : { ...tag, value: Array.isArray(tag.value) ? [...tag.value] : tag.value }
-  );
+  const requestedTags = cloneCollectionTagLabels(tags);
   const requiresTagV2Repo = Boolean(requestedTags && requestedTags.length > 0);
-  const requiresLegacyTagRepo = Boolean(
-    requestedTags?.some((tag) => typeof tag === 'string') && hasLegacyMongoSource()
-  );
-  const txRepos: readonly DialectAwareRepoToken[] = [
-    DatasetCollectionRepoToken,
-    DatasetRepoToken,
-    ResourcePermissionRepoToken,
-    ...(requiresTagV2Repo ? [DatasetCollectionTagV2RepoToken] : []),
-    ...(requiresLegacyTagRepo ? [DatasetCollectionTagRepoToken] : [])
-  ];
+  const txRepos = resolveCollectionCreateTxRepos({
+    baseRepos: [DatasetCollectionRepoToken, DatasetRepoToken, ResourcePermissionRepoToken],
+    tagLists: [requestedTags]
+  });
 
   const {
     previousCollection,

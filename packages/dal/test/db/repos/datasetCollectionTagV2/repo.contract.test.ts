@@ -76,7 +76,10 @@ describe('DatasetCollectionTagV2Repository OceanBase DDL & L0 SQL behavior', () 
       '`value_hash` CHAR(64) GENERATED ALWAYS AS (SHA2(`value`, 256)) STORED'
     );
     expect(DATASET_COLLECTION_TAG_V2_OPTION_OCEANBASE_DDL).toContain(
-      `UNIQUE KEY \`${DATASET_COLLECTION_TAG_V2_OPTION_TAG_HASH_KEY}\` (\`tag_id\`, \`value_hash\`)`
+      'KEY `fg_ds_tag_v2_opt_tag_hash` (`tag_id`, `value_hash`)'
+    );
+    expect(DATASET_COLLECTION_TAG_V2_OPTION_OCEANBASE_DDL).not.toContain(
+      `UNIQUE KEY \`${DATASET_COLLECTION_TAG_V2_OPTION_TAG_HASH_KEY}\``
     );
     expect(DATASET_COLLECTION_TAG_V2_OPTION_OCEANBASE_DDL).toContain(
       'KEY `fg_ds_tag_v2_opt_tag_pos` (`tag_id`, `position`, `_id`)'
@@ -134,6 +137,12 @@ describe('DatasetCollectionTagV2Repository OceanBase DDL & L0 SQL behavior', () 
           });
         }
         return { rows: [], numAffectedRows: BigInt(q.parameters.length / 6) };
+      }
+      if (q.sql.startsWith('update `dataset_collection_tags_v2`')) {
+        return { rows: [], numAffectedRows: 1n };
+      }
+      if (q.sql.startsWith('delete from `dataset_collection_tag_v2_options`')) {
+        return { rows: [], numAffectedRows: 0n };
       }
       if (q.sql.includes('from `dataset_collection_tag_v2_options`')) {
         if (q.sql.includes('max(`position`)')) {
@@ -208,7 +217,8 @@ describe('DatasetCollectionTagV2Repository OceanBase DDL & L0 SQL behavior', () 
               dataset_id: datasetId,
               tag: 'security',
               tag_type: 'string',
-              from_migration: 0
+              from_migration: 0,
+              option_value: null
             },
             {
               _id: corruptedId,
@@ -216,12 +226,13 @@ describe('DatasetCollectionTagV2Repository OceanBase DDL & L0 SQL behavior', () 
               dataset_id: datasetId,
               tag: collidingTag,
               tag_type: 'string',
-              from_migration: 0
+              from_migration: 0,
+              option_value: null
             }
           ]
         };
       }
-      if (q.sql.includes('where `_id` = ?')) {
+      if (q.sql.includes('where `dataset_collection_tags_v2`.`_id` = ?')) {
         if (q.parameters[0] === corruptedId) {
           return {
             rows: [
@@ -231,7 +242,8 @@ describe('DatasetCollectionTagV2Repository OceanBase DDL & L0 SQL behavior', () 
                 dataset_id: datasetId,
                 tag: 'bad-row',
                 tag_type: 'string',
-                from_migration: 99
+                from_migration: 99,
+                option_value: null
               }
             ]
           };
@@ -244,12 +256,13 @@ describe('DatasetCollectionTagV2Repository OceanBase DDL & L0 SQL behavior', () 
               dataset_id: datasetId,
               tag: 'security',
               tag_type: null,
-              from_migration: null
+              from_migration: null,
+              option_value: null
             }
           ]
         };
       }
-      if (q.sql.includes('order by `_id` asc')) {
+      if (q.sql.includes('left join `dataset_collection_tag_v2_options`')) {
         return {
           rows: [
             {
@@ -258,7 +271,8 @@ describe('DatasetCollectionTagV2Repository OceanBase DDL & L0 SQL behavior', () 
               dataset_id: datasetId,
               tag: 'security',
               tag_type: 'string',
-              from_migration: 1
+              from_migration: 1,
+              option_value: null
             },
             {
               _id: corruptedId,
@@ -266,7 +280,8 @@ describe('DatasetCollectionTagV2Repository OceanBase DDL & L0 SQL behavior', () 
               dataset_id: datasetId,
               tag: 'bad-row',
               tag_type: 'string',
-              from_migration: 99
+              from_migration: 99,
+              option_value: null
             }
           ]
         };
@@ -372,15 +387,17 @@ describe('DatasetCollectionTagV2Repository OceanBase DDL & L0 SQL behavior', () 
       expect(entry.parameters.length).toBeLessThanOrEqual(500);
     }
 
-    // 单行 Fail-Fast vs 列表 Warn & Skip，且严格先父表后子表顺序查询
+    // 单行 Fail-Fast vs 列表 Warn & Skip，且使用单条 LEFT JOIN 快照查询（不含 select *）
     await expect(repo.findById({ id: corruptedId, teamId, datasetId })).rejects.toBeInstanceOf(
       DbRecordCorruptedError
     );
     const queriesBeforeList = queries.length;
     const listed = await repo.listByDataset({ teamId, datasetId });
     const listQueries = queries.slice(queriesBeforeList);
+    expect(listQueries).toHaveLength(1);
     expect(listQueries[0]?.sql).toContain('from `dataset_collection_tags_v2`');
-    expect(listQueries[1]?.sql).toContain('from `dataset_collection_tag_v2_options`');
+    expect(listQueries[0]?.sql).toContain('left join `dataset_collection_tag_v2_options`');
+    expect(listQueries[0]?.sql).not.toContain('select *');
     expect(listed).toEqual([
       {
         _id: validId,
@@ -438,6 +455,45 @@ describe('DatasetCollectionTagV2Repository OceanBase DDL & L0 SQL behavior', () 
         .slice(queriesBeforeCreate)
         .some((entry) => entry.sql.includes(DatasetCollectionTagV2OptionTableName))
     ).toBe(false);
+
+    // 整组写入保留重复选项与原序（create / createMany / updateById），仅 addOptions 去重追加
+    const dupOptionsInput = ['A', 'A', 'B'];
+    const dupInsertStart = storedOptions.length;
+    const dupCreated = await repo.create({
+      teamId,
+      datasetId,
+      tag: 'dup-options-create',
+      tagType: DatasetCollectionTagTypeEnum.array,
+      options: dupOptionsInput
+    });
+    expect(dupCreated.options).toEqual(dupOptionsInput);
+    expect(storedOptions.slice(dupInsertStart).map((row) => row.value)).toEqual(dupOptionsInput);
+
+    const dupManyStart = storedOptions.length;
+    await repo.createMany({
+      items: [
+        {
+          teamId,
+          datasetId,
+          tag: 'dup-options-create-many',
+          tagType: DatasetCollectionTagTypeEnum.array,
+          options: dupOptionsInput
+        }
+      ]
+    });
+    expect(storedOptions.slice(dupManyStart).map((row) => row.value)).toEqual(dupOptionsInput);
+
+    const dupUpdateStart = storedOptions.length;
+    await expect(
+      repo.updateById({
+        id: validId,
+        teamId,
+        datasetId,
+        tag: 'security',
+        options: dupOptionsInput
+      })
+    ).resolves.toBe(true);
+    expect(storedOptions.slice(dupUpdateStart).map((row) => row.value)).toEqual(dupOptionsInput);
 
     // 唯一索引冲突映射保留服务端表名与 constraint
     let uniqueErr: unknown;
@@ -1298,6 +1354,96 @@ describe.each(
       ...batch2
     ]);
 
+    // 整组写入（create / createMany / updateById）保留重复选项与原序，再 addOptions 仅对新增值去重
+    const duplicateInput = ['A', 'A', 'B'];
+    const dupCreated = await repo.create({
+      teamId,
+      datasetId,
+      tag: 'dup-opt-create',
+      tagType: DatasetCollectionTagTypeEnum.array,
+      options: duplicateInput
+    });
+    expect(dupCreated.options).toEqual(duplicateInput);
+    expect((await repo.findById({ id: dupCreated._id, teamId, datasetId }))?.options).toEqual(
+      duplicateInput
+    );
+    await repo.addOptions({
+      id: dupCreated._id,
+      teamId,
+      datasetId,
+      options: ['B', 'C']
+    });
+    expect((await repo.findById({ id: dupCreated._id, teamId, datasetId }))?.options).toEqual([
+      'A',
+      'A',
+      'B',
+      'C'
+    ]);
+    await repo.addOptions({
+      id: dupCreated._id,
+      teamId,
+      datasetId,
+      options: ['A', 'D']
+    });
+    expect((await repo.findById({ id: dupCreated._id, teamId, datasetId }))?.options).toEqual([
+      'A',
+      'A',
+      'B',
+      'C',
+      'D'
+    ]);
+
+    await repo.createMany({
+      items: [
+        {
+          teamId,
+          datasetId,
+          tag: 'dup-opt-many',
+          tagType: DatasetCollectionTagTypeEnum.array,
+          options: duplicateInput
+        }
+      ]
+    });
+    const dupMany = await repo.findByName({ teamId, datasetId, tag: 'dup-opt-many' });
+    expect(dupMany?.options).toEqual(duplicateInput);
+    await repo.addOptions({
+      id: dupMany!._id,
+      teamId,
+      datasetId,
+      options: ['B', 'C']
+    });
+    expect((await repo.findByName({ teamId, datasetId, tag: 'dup-opt-many' }))?.options).toEqual([
+      'A',
+      'A',
+      'B',
+      'C'
+    ]);
+
+    expect(
+      await repo.updateById({
+        id: bulkTag._id,
+        teamId,
+        datasetId,
+        tag: 'bulk-options',
+        options: duplicateInput
+      })
+    ).toBe(true);
+    expect((await repo.findById({ id: bulkTag._id, teamId, datasetId }))?.options).toEqual(
+      duplicateInput
+    );
+    await repo.addOptions({
+      id: bulkTag._id,
+      teamId,
+      datasetId,
+      options: ['B', 'C']
+    });
+    expect((await repo.findById({ id: bulkTag._id, teamId, datasetId }))?.options).toEqual([
+      'A',
+      'A',
+      'B',
+      'C'
+    ]);
+
     // 整组替换并校验删除不残留子表行
     expect(
       await repo.updateById({
@@ -1322,14 +1468,25 @@ describe.each(
       const planText = (rows: unknown[]) =>
         rows.map((row) => String((row as Record<string, unknown>)['Query Plan'] ?? '')).join('\n');
 
+      const listByDatasetPlan = planText(
+        (
+          await sql`EXPLAIN SELECT \`dataset_collection_tags_v2\`.\`_id\`, \`dataset_collection_tags_v2\`.\`team_id\`, \`dataset_collection_tags_v2\`.\`dataset_id\`, \`dataset_collection_tags_v2\`.\`tag\`, \`dataset_collection_tags_v2\`.\`tag_type\`, \`dataset_collection_tags_v2\`.\`from_migration\`, \`dataset_collection_tag_v2_options\`.\`value\` AS \`option_value\` FROM \`dataset_collection_tags_v2\` LEFT JOIN \`dataset_collection_tag_v2_options\` ON \`dataset_collection_tag_v2_options\`.\`tag_id\` = \`dataset_collection_tags_v2\`.\`_id\` WHERE \`dataset_collection_tags_v2\`.\`team_id\` = ${teamId} AND \`dataset_collection_tags_v2\`.\`dataset_id\` = ${datasetId} ORDER BY \`dataset_collection_tags_v2\`.\`_id\` ASC, \`dataset_collection_tag_v2_options\`.\`position\` ASC, \`dataset_collection_tag_v2_options\`.\`_id\` ASC`.execute(
+            executor
+          )
+        ).rows
+      );
+      expect(listByDatasetPlan).toContain(DATASET_COLLECTION_TAG_V2_TEAM_DATASET_TAG_KEY);
+      expect(listByDatasetPlan).toContain('fg_ds_tag_v2_opt_tag_pos');
+
       const findByNamePlan = planText(
         (
-          await sql`EXPLAIN SELECT * FROM \`dataset_collection_tags_v2\` WHERE \`team_id\` = ${teamId} AND \`dataset_id\` = ${datasetId} AND \`tag_hash\` = ${sha256(prefix512A)} AND \`tag\` = ${prefix512A}`.execute(
+          await sql`EXPLAIN SELECT \`p\`.\`_id\`, \`p\`.\`team_id\`, \`p\`.\`dataset_id\`, \`p\`.\`tag\`, \`p\`.\`tag_type\`, \`p\`.\`from_migration\`, \`dataset_collection_tag_v2_options\`.\`value\` AS \`option_value\` FROM (SELECT \`dataset_collection_tags_v2\`.\`_id\`, \`dataset_collection_tags_v2\`.\`team_id\`, \`dataset_collection_tags_v2\`.\`dataset_id\`, \`dataset_collection_tags_v2\`.\`tag\`, \`dataset_collection_tags_v2\`.\`tag_type\`, \`dataset_collection_tags_v2\`.\`from_migration\` FROM \`dataset_collection_tags_v2\` WHERE \`team_id\` = ${teamId} AND \`dataset_id\` = ${datasetId} AND \`tag_hash\` = ${sha256(prefix512A)} AND \`tag\` = ${prefix512A} LIMIT 1) AS \`p\` LEFT JOIN \`dataset_collection_tag_v2_options\` ON \`dataset_collection_tag_v2_options\`.\`tag_id\` = \`p\`.\`_id\` ORDER BY \`dataset_collection_tag_v2_options\`.\`position\` ASC, \`dataset_collection_tag_v2_options\`.\`_id\` ASC`.execute(
             executor
           )
         ).rows
       );
       expect(findByNamePlan).toContain(DATASET_COLLECTION_TAG_V2_TEAM_DATASET_TAG_KEY);
+      expect(findByNamePlan).toContain('fg_ds_tag_v2_opt_tag_pos');
 
       const loadOptionsPlan = planText(
         (

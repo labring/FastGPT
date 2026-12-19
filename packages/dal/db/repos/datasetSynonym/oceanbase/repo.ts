@@ -1,6 +1,11 @@
 import type { Selectable } from 'kysely';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
-import { OceanBaseRepositoryBase, parseOceanBaseJsonColumn } from '../../../oceanbase/base';
+import {
+  OceanBaseRepositoryBase,
+  parseOceanBaseIntegerColumn,
+  parseOceanBaseJsonColumn,
+  parseOceanBaseTinyIntBoolean
+} from '../../../oceanbase/base';
 import { resolveEntityIdScope } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
@@ -23,35 +28,20 @@ import {
   type DatasetSynonymOceanBaseRow
 } from './table';
 
-const decodeIntegerValue = (raw: unknown): unknown => {
-  if (raw === null || raw === undefined) {
-    return null;
-  }
-  if (typeof raw === 'string' && /^-?\d+$/.test(raw.trim())) {
-    return Number(raw.trim());
-  }
-  return raw;
-};
-
-const decodeTinyIntBoolean = (raw: unknown): unknown => {
-  if (raw === null || raw === undefined) {
-    return null;
-  }
-  if (raw === 0) {
-    return false;
-  }
-  if (raw === 1) {
-    return true;
-  }
-  return raw;
-};
-
-const decodeJsonArrayColumn = (raw: unknown): unknown => {
-  if (raw === null || raw === undefined) {
-    return null;
-  }
-  return parseOceanBaseJsonColumn(raw);
-};
+const DATASET_SYNONYM_SELECT_COLUMNS = [
+  '_id',
+  'team_id',
+  'dataset_id',
+  'file_name',
+  'size',
+  'upload_time',
+  'uploader_id',
+  'version',
+  'enabled',
+  'empty_versions',
+  'schema_version',
+  'update_time'
+] as const;
 
 /** `dataset_synonyms` 领域仓储的 OceanBase（Kysely + mysql2）策略实现。 */
 export class OceanBaseDatasetSynonymRepository
@@ -71,7 +61,7 @@ export class OceanBaseDatasetSynonymRepository
   }
 
   private mapRow(row: Selectable<DatasetSynonymOceanBaseRow>) {
-    const size = decodeIntegerValue(row.size);
+    const size = parseOceanBaseIntegerColumn(row.size);
     return {
       _id: row._id,
       teamId: row.team_id,
@@ -84,10 +74,10 @@ export class OceanBaseDatasetSynonymRepository
       ...(row.uploader_id !== null && row.uploader_id !== undefined
         ? { uploaderId: row.uploader_id }
         : {}),
-      version: decodeIntegerValue(row.version),
-      enabled: decodeTinyIntBoolean(row.enabled),
-      emptyVersions: decodeJsonArrayColumn(row.empty_versions),
-      schemaVersion: decodeIntegerValue(row.schema_version),
+      version: parseOceanBaseIntegerColumn(row.version),
+      enabled: parseOceanBaseTinyIntBoolean(row.enabled),
+      emptyVersions: parseOceanBaseJsonColumn(row.empty_versions),
+      schemaVersion: parseOceanBaseIntegerColumn(row.schema_version),
       updateTime: row.update_time
     };
   }
@@ -109,7 +99,7 @@ export class OceanBaseDatasetSynonymRepository
 
     const row = await executor
       .selectFrom(DatasetSynonymTableName)
-      .selectAll()
+      .select(DATASET_SYNONYM_SELECT_COLUMNS)
       .where('_id', '=', normalizedId)
       .executeTakeFirst();
 
@@ -136,7 +126,7 @@ export class OceanBaseDatasetSynonymRepository
 
     const row = await executor
       .selectFrom(DatasetSynonymTableName)
-      .selectAll()
+      .select(DATASET_SYNONYM_SELECT_COLUMNS)
       .where('team_id', '=', normalizedTeamId)
       .where('dataset_id', '=', normalizedDatasetId)
       .executeTakeFirst();
@@ -322,7 +312,7 @@ export class OceanBaseDatasetSynonymRepository
           return false;
         }
 
-        const decoded = decodeJsonArrayColumn(currentRow.empty_versions);
+        const decoded = parseOceanBaseJsonColumn(currentRow.empty_versions);
         // 兼容历史 empty_versions=NULL 或非数组脏数据：跳过清理并返回 false，与 Mongo `{ $type: 'array' }` 对齐
         if (!Array.isArray(decoded)) {
           return false;

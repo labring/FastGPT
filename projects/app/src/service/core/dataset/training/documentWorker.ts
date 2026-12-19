@@ -11,7 +11,10 @@ import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
 import { DatasetParseChunkRepoToken } from '@fastgpt/dal/db/repos/datasetParseChunk/repo';
-import type { DbSession } from '@fastgpt/dal/db/types';
+import { DatasetQaTrainingRepoToken } from '@fastgpt/dal/db/repos/datasetQaTraining/repo';
+import { DatasetSynonymRepoToken } from '@fastgpt/dal/db/repos/datasetSynonym/repo';
+import { DatasetSynonymMappingRepoToken } from '@fastgpt/dal/db/repos/datasetSynonymMapping/repo';
+import type { DbSession, DialectAwareRepoToken } from '@fastgpt/dal/db/types';
 import {
   datasetTrainingMQService,
   type DatasetTrainingJobData
@@ -167,6 +170,15 @@ export const reconcileDatasetTraining = async (collectionId: string): Promise<vo
   });
   if (!dataset) return;
 
+  // 事务前快照同义词开关，使 runnable 判定、repos 声明与回调内清理共用同一值，防 TOCTOU 漂移。
+  const synonymEnabled = serviceEnv.DATASET_SYNONYM_ENABLED;
+  const reconcileTxRepos: readonly DialectAwareRepoToken[] = [
+    DatasetCollectionRepoToken,
+    DatasetDataRepoToken,
+    DatasetQaTrainingRepoToken,
+    ...(synonymEnabled ? [DatasetSynonymRepoToken, DatasetSynonymMappingRepoToken] : [])
+  ];
+
   const hasRunnableWork = async (tx?: DbSession) =>
     Boolean(
       (await datasetQaTrainingService.exists({
@@ -181,7 +193,7 @@ export const reconcileDatasetTraining = async (collectionId: string): Promise<vo
         datasetId: String(scope.datasetId),
         collectionId: String(scope.collectionId),
         mode: 'runnable',
-        synonymEnabled: serviceEnv.DATASET_SYNONYM_ENABLED,
+        synonymEnabled,
         useReadReplica: false,
         tx
       }))
@@ -204,14 +216,17 @@ export const reconcileDatasetTraining = async (collectionId: string): Promise<vo
         }
         await settleDatasetTrainingRoundAfterWrite(scope, tx);
         // 最后一块提交后进程中断时，对账仍可回收旧词表，包括只剩其他错误项的轮次。
-        await cleanupUnusedDatasetSynonymMappings({
-          teamId: String(scope.teamId),
-          datasetId: String(scope.datasetId),
-          tx
-        });
+        // TOCTOU 防护：仅在开关快照为真且已声明同义词两仓时执行清理。
+        if (synonymEnabled) {
+          await cleanupUnusedDatasetSynonymMappings({
+            teamId: String(scope.teamId),
+            datasetId: String(scope.datasetId),
+            tx
+          });
+        }
         return false;
       },
-      { dialect: 'mongo', timeoutScope: 'commit' }
+      { repos: reconcileTxRepos, timeoutScope: 'commit' }
     ));
 
   if (shouldEnqueue) {

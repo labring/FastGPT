@@ -31,7 +31,7 @@ export const DATASET_SYNONYM_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`datas
   \`_id\` VARCHAR(24) NOT NULL,
   \`team_id\` VARCHAR(24) NOT NULL,
   \`dataset_id\` VARCHAR(24) NOT NULL,
-  \`file_name\` VARCHAR(512) NULL,
+  \`file_name\` MEDIUMTEXT NULL,
   \`size\` BIGINT NULL,
   \`upload_time\` DATETIME(3) NULL,
   \`uploader_id\` VARCHAR(24) NULL,

@@ -19,7 +19,9 @@ import {
   MAX_OCEANBASE_INSERT_CHUNK_SIZE,
   OCEANBASE_LIKE_ESCAPE_CHAR,
   OceanBaseRepositoryBase,
+  parseOceanBaseIntegerColumn,
   parseOceanBaseJsonColumn,
+  parseOceanBaseTinyIntBoolean,
   sqlBitmaskClear,
   sqlBitmaskHasAll,
   sqlBitmaskHasAny,
@@ -1303,4 +1305,21 @@ describe('@fastgpt/dal/db/oceanbase/base live OceanBase primitives', () => {
       await harness.close();
     }
   }, 90_000);
+
+  it('decodes integer and TINYINT(1) boolean columns consistently without losing unexpected values', () => {
+    expect(parseOceanBaseIntegerColumn(null)).toBeNull();
+    expect(parseOceanBaseIntegerColumn(undefined)).toBeNull();
+    expect(parseOceanBaseIntegerColumn('42')).toBe(42);
+    expect(parseOceanBaseIntegerColumn(' -7 ')).toBe(-7);
+    expect(parseOceanBaseIntegerColumn(12)).toBe(12);
+    expect(parseOceanBaseIntegerColumn('12.5')).toBe('12.5');
+    expect(parseOceanBaseIntegerColumn('abc')).toBe('abc');
+
+    expect(parseOceanBaseTinyIntBoolean(null)).toBeNull();
+    expect(parseOceanBaseTinyIntBoolean(undefined)).toBeNull();
+    expect(parseOceanBaseTinyIntBoolean(0)).toBe(false);
+    expect(parseOceanBaseTinyIntBoolean(1)).toBe(true);
+    expect(parseOceanBaseTinyIntBoolean(2)).toBe(2);
+    expect(parseOceanBaseTinyIntBoolean('1')).toBe('1');
+  });
 });

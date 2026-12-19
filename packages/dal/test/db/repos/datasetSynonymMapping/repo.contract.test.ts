@@ -1,10 +1,14 @@
+import { sql } from 'kysely';
 import { Types } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbConfigurationError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
 import { inspectMongoIndexes, syncMongoCollectionIndexes } from '@fastgpt/dal/db/mongo/indexSync';
 import { MAX_MONGO_INSERT_CHUNK_SIZE } from '@fastgpt/dal/db/mongo/query';
-import { DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE } from '@fastgpt/dal/db/oceanbase/base';
+import {
+  DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
+  getOceanBaseExecutor
+} from '@fastgpt/dal/db/oceanbase/base';
 import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
   createContractBackends,
@@ -218,16 +222,18 @@ describe('DatasetSynonymMappingRepository OceanBase DDL & L0 SQL behavior', () =
     );
     expect(queries.filter((entry) => entry.sql.startsWith('insert into'))).toHaveLength(2);
 
-    // searchPage 通配符转义 + LOWER(...) LIKE ? ESCAPE '!' + Warn & Skip
+    // searchPage 通配符转义 + Buffer/CONVERT utf8mb4_bin ESCAPE '!' + Warn & Skip
     const page = await repo.searchPage({
       teamId,
       datasetId,
       fileVersion: 1,
       search: 'A!%b_C'
     });
-    const listQuery = queries.find((entry) => entry.sql.includes("LIKE ? ESCAPE '!'"));
-    expect(listQuery?.sql).toContain("LOWER(`all_terms`) LIKE ? ESCAPE '!'");
-    expect(listQuery?.parameters).toContain('%a!!!%b!_c%');
+    const listQuery = queries.find((entry) => entry.sql.includes("ESCAPE '!'"));
+    expect(listQuery?.sql).toContain(
+      "LOWER(`all_terms`) LIKE CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin ESCAPE '!'"
+    );
+    expect(listQuery?.parameters).toContainEqual(Buffer.from('%a!!!%b!_c%', 'utf8'));
     expect(page.total).toBe(2);
     expect(page.list).toHaveLength(1);
     expect(page.list[0]).toMatchObject({
@@ -607,6 +613,88 @@ describe.each(contractBackends)(
         ]
       });
       expect(v2Count).toBe(1);
+    });
+
+    it('matches literal backslash, %, _, and ! in searchPage including under OceanBase NO_BACKSLASH_ESCAPES', async () => {
+      const repo = injectRepo(DatasetSynonymMappingRepoToken);
+      const teamId = createEntityId();
+      const datasetId = createEntityId();
+      const synonymFileId = createEntityId();
+      const specialTerms = ['a\\b', '100%sure', 'foo_bar', 'bang!val'];
+
+      await repo.createMany({
+        items: [
+          ...specialTerms.map((term, idx) =>
+            makeMappingItem({
+              teamId,
+              datasetId,
+              synonymFileId,
+              fileVersion: 1,
+              index: idx + 1,
+              standardizedTerm: term,
+              synonymTerms: [`alias-${idx}`]
+            })
+          ),
+          makeMappingItem({
+            teamId,
+            datasetId,
+            synonymFileId,
+            fileVersion: 1,
+            index: 99,
+            standardizedTerm: 'axxb',
+            synonymTerms: ['100ZZsure', 'fooXbar', 'bangXval']
+          })
+        ]
+      });
+
+      const assertMatches = async () => {
+        for (const term of specialTerms) {
+          const result = await repo.searchPage({
+            teamId,
+            datasetId,
+            fileVersion: 1,
+            search: term.toUpperCase()
+          });
+          expect(result.total).toBe(1);
+          expect(result.list.map((item) => item.standardizedTerm)).toEqual([term]);
+        }
+      };
+
+      await assertMatches();
+
+      if (ctx.dialect === 'oceanbase') {
+        const executor = getOceanBaseExecutor({ datasource: 'main', useReadReplica: false });
+        await executor.transaction().execute(async (trx) => {
+          const modeRes = await sql<{ mode: string }>`SELECT @@SESSION.sql_mode AS mode`.execute(
+            trx
+          );
+          const originalMode = modeRes.rows[0]?.mode ?? '';
+          await sql`SET SESSION sql_mode = CONCAT(@@SESSION.sql_mode, ',NO_BACKSLASH_ESCAPES')`.execute(
+            trx
+          );
+          const session = createManagedDbSession({
+            dialect: 'oceanbase',
+            datasource: 'main',
+            nativeTx: trx
+          });
+          try {
+            for (const term of specialTerms) {
+              const result = await repo.searchPage({
+                teamId,
+                datasetId,
+                fileVersion: 1,
+                search: term.toUpperCase(),
+                tx: session.session
+              });
+              expect(result.total).toBe(1);
+              expect(result.list.map((item) => item.standardizedTerm)).toEqual([term]);
+            }
+          } finally {
+            await sql`SET SESSION sql_mode = ${originalMode}`.execute(trx);
+            session.dispose('committed');
+          }
+        });
+      }
     });
 
     it('warns and skips corrupted list rows while normalizing legacy nullable array fields', async () => {

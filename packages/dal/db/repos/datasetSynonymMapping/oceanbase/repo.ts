@@ -1,6 +1,10 @@
 import { sql, type Selectable, type SqlBool } from 'kysely';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
-import { OceanBaseRepositoryBase, parseOceanBaseJsonColumn } from '../../../oceanbase/base';
+import {
+  OceanBaseRepositoryBase,
+  parseOceanBaseIntegerColumn,
+  parseOceanBaseJsonColumn
+} from '../../../oceanbase/base';
 import { clampQueryLimit, clampQueryOffset, resolveEntityIdScope } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
@@ -20,22 +24,22 @@ import {
   type DatasetSynonymMappingOceanBaseRow
 } from './table';
 
-const decodeIntegerValue = (raw: unknown): unknown => {
-  if (raw === null || raw === undefined) {
-    return null;
-  }
-  if (typeof raw === 'string' && /^-?\d+$/.test(raw.trim())) {
-    return Number(raw.trim());
-  }
-  return raw;
-};
-
-const decodeJsonArrayColumn = (raw: unknown): unknown => {
-  if (raw === null || raw === undefined) {
-    return null;
-  }
-  return parseOceanBaseJsonColumn(raw);
-};
+const DATASET_SYNONYM_MAPPING_SELECT_COLUMNS = [
+  '_id',
+  'logical_mapping_id',
+  'team_id',
+  'dataset_id',
+  'synonym_file_id',
+  'file_version',
+  'standardized_term',
+  'normalized_standardized_term',
+  'synonym_terms',
+  'normalized_synonym_terms',
+  'all_terms',
+  'fingerprint',
+  'create_time',
+  'update_time'
+] as const;
 
 /** 构造 `utf8mb4_bin` 表下的大小写不敏感子串 `LIKE` 模式（转义 `!`、`%`、`_` 通配符）。 */
 const buildCaseInsensitiveLikePattern = (search: string): string =>
@@ -65,11 +69,11 @@ export class OceanBaseDatasetSynonymMappingRepository
       teamId: row.team_id,
       datasetId: row.dataset_id,
       synonymFileId: row.synonym_file_id,
-      fileVersion: decodeIntegerValue(row.file_version),
+      fileVersion: parseOceanBaseIntegerColumn(row.file_version),
       standardizedTerm: row.standardized_term,
       normalizedStandardizedTerm: row.normalized_standardized_term,
-      synonymTerms: decodeJsonArrayColumn(row.synonym_terms),
-      normalizedSynonymTerms: decodeJsonArrayColumn(row.normalized_synonym_terms),
+      synonymTerms: parseOceanBaseJsonColumn(row.synonym_terms),
+      normalizedSynonymTerms: parseOceanBaseJsonColumn(row.normalized_synonym_terms),
       allTerms: row.all_terms,
       fingerprint: row.fingerprint,
       createTime: row.create_time,
@@ -104,7 +108,7 @@ export class OceanBaseDatasetSynonymMappingRepository
 
     const rows = await executor
       .selectFrom(DatasetSynonymMappingTableName)
-      .selectAll()
+      .select(DATASET_SYNONYM_MAPPING_SELECT_COLUMNS)
       .where('team_id', '=', normalizedTeamId)
       .where('dataset_id', '=', normalizedDatasetId)
       .where('file_version', '=', fileVersion)
@@ -159,9 +163,10 @@ export class OceanBaseDatasetSynonymMappingRepository
         .where('dataset_id', '=', normalizedDatasetId)
         .where('file_version', '=', fileVersion);
       if (likePattern !== undefined) {
-        // 表使用 utf8mb4_bin，显式 LOWER(...) LIKE ? ESCAPE '!' 对齐 MongoDB 不区分大小写且转义正则/通配符的模糊匹配
+        // 表使用 utf8mb4_bin，通过 Buffer + CONVERT(? USING utf8mb4) 与 ESCAPE '!' 避免 NO_BACKSLASH_ESCAPES 下反斜杠翻倍漏匹配或 errno 1210。
+        const patternBytes = Buffer.from(likePattern, 'utf8');
         query = query.where(
-          sql<SqlBool>`LOWER(${sql.ref('all_terms')}) LIKE ${likePattern} ESCAPE '!'`
+          sql<SqlBool>`LOWER(${sql.ref('all_terms')}) LIKE CONVERT(${patternBytes} USING utf8mb4) COLLATE utf8mb4_bin ESCAPE '!'`
         );
       }
       return query;
@@ -175,7 +180,7 @@ export class OceanBaseDatasetSynonymMappingRepository
           .executeTakeFirstOrThrow(),
       runSecond: () =>
         buildFilteredBase()
-          .selectAll()
+          .select(DATASET_SYNONYM_MAPPING_SELECT_COLUMNS)
           .orderBy('normalized_standardized_term', 'asc')
           .limit(normalizedLimit)
           .offset(normalizedOffset)
