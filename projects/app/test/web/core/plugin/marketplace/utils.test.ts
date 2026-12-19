@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { PluginStatusEnum } from '@fastgpt/global/core/plugin/type';
 import {
+  buildMarketplaceDisplayTools,
   comparePluginVersion,
   getBatchUpdateFailures,
   getInstallErrorReason,
@@ -375,6 +376,69 @@ describe('marketplace install failure helpers', () => {
       successCount: 0,
       failedCount: 2,
       firstReason: '下载超时'
+    });
+  });
+
+  it('forwards engines/compatible/latestVersion and suppresses update flag when incompatible', () => {
+    const cards = buildMarketplaceDisplayTools({
+      tools: [
+        {
+          type: 'tool',
+          id: 'tool-new',
+          toolId: 'tool-new',
+          pluginId: 'tool-new',
+          version: '2.0.0',
+          etag: 'e2',
+          isToolset: false,
+          hasSecret: false,
+          name: { en: 'New Tool', 'zh-CN': '新工具' },
+          description: { en: 'Desc', 'zh-CN': '简介' },
+          icon: 'icon.svg',
+          downloadCount: 10,
+          downloadUrl: 'https://cdn.example.com/tool-new.pkg',
+          engines: { pluginServer: '>=1.5.0' },
+          compatible: false,
+          latestVersion: '2.0.0'
+        }
+      ],
+      allTags: [],
+      language: 'zh-CN',
+      systemInstalledPlugins: {
+        ids: new Set(['tool-new']),
+        map: new Map([
+          [
+            'tool-new',
+            {
+              id: 'tool-new',
+              systemToolId: 'systemTool-tool-new',
+              type: 'tool',
+              status: PluginStatusEnum.Normal,
+              version: '1.0.0',
+              etag: 'e1'
+            }
+          ]
+        ]),
+        allMap: new Map(),
+        list: [
+          {
+            id: 'tool-new',
+            systemToolId: 'systemTool-tool-new',
+            type: 'tool',
+            status: PluginStatusEnum.Normal,
+            version: '1.0.0',
+            etag: 'e1'
+          }
+        ]
+      }
+    });
+
+    expect(cards).toHaveLength(1);
+    expect(cards[0]).toMatchObject({
+      id: 'tool-new',
+      compatible: false,
+      engines: { pluginServer: '>=1.5.0' },
+      latestVersion: '2.0.0',
+      update: false
     });
   });
 });

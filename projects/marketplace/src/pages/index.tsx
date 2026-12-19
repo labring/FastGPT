@@ -277,8 +277,11 @@ const ToolkitMarketplaceContent = ({
         }),
         version: tool.version,
         source: tool.source,
+        engines: tool.engines,
+        compatible: tool.compatible,
+        latestVersion: tool.latestVersion,
         downloadCount: tool.downloadCount,
-        type: tool.type ?? activeTab
+        type: tool.type === 'tool' || tool.type === 'moderation' ? tool.type : activeTab
       };
     });
   }, [activeTab, tools, i18n.language, toolTags]);

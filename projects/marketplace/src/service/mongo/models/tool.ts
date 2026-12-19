@@ -11,6 +11,7 @@ import {
   MarketplacePkgSourceSchema
 } from '@fastgpt/global/openapi/core/plugin/marketplace/api';
 import { I18nStringSchema } from '@fastgpt/global/common/i18n/type';
+import { PluginEnginesSchema } from '@fastgpt/global/sdk/fastgpt-plugin';
 import { MarketplaceRevisionCleanupZodSchema } from './revisionCleanup';
 
 export const MarketplacePendingCleanupRevisionZodSchema = MarketplaceRevisionCleanupZodSchema.pick({
@@ -35,6 +36,7 @@ export const MarketplaceToolIndexZodSchema = z.object({
   source: MarketplacePkgSourceSchema.optional(),
   filename: z.string().optional(),
   publishId: z.string().optional(),
+  engines: PluginEnginesSchema.optional(),
   createTime: z.coerce.date(),
   updateTime: z.coerce.date()
 });
@@ -79,6 +81,13 @@ const marketplaceToolSchema = new Schema(
     source: { type: String, required: true, default: MarketplaceOfficialSource },
     filename: { type: String },
     publishId: { type: String },
+    engines: {
+      type: {
+        pluginServer: { type: String }
+      },
+      _id: false,
+      default: undefined
+    },
     // 覆盖提交时与活跃字段切换在同一单文档原子写内暂存被替换旧 revision，
     // 防止写后丢应答导致旧版本遗漏持久化回收记录；提升入队列后立即清空该字段。
     pendingCleanupRevisions: { type: [pendingCleanupRevisionSchema], default: undefined },

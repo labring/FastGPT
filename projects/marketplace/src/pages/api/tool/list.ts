@@ -1,6 +1,6 @@
+import { resolveMarketplaceClientCompatibility } from '@/service/plugin/compatibility';
 import { getToolList } from '@/service/tool/data';
-import type { PaginationProps, PaginationResponse } from '@fastgpt/global/openapi/api';
-import { type ToolListItemType } from '@fastgpt/global/sdk/fastgpt-plugin';
+import type { PaginationProps } from '@fastgpt/global/openapi/api';
 import { parsePaginationRequest } from '@fastgpt/service/common/api/pagination';
 import type { ApiRequestProps, ApiResponseType } from '@fastgpt/next/type';
 import { NextAPI } from '@/service/middleware/entry';
@@ -8,7 +8,9 @@ import { getPkgdownloadURL } from '@/service/s3';
 import {
   GetMarketplaceToolsBodySchema,
   MarketplaceOfficialSource,
-  type MarketplaceSourceFilterType
+  MarketplaceToolsResponseSchema,
+  type MarketplaceSourceFilterType,
+  type MarketplaceToolsResponseType
 } from '@fastgpt/global/openapi/core/plugin/marketplace/api';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 
@@ -19,16 +21,6 @@ export type ToolListBody = PaginationProps<{
   source?: MarketplaceSourceFilterType;
   type?: 'tool' | 'moderation';
 }>;
-
-export type ToolListItem = Omit<ToolListItemType, 'type'> & {
-  type?: 'tool' | 'moderation';
-  downloadCount: number;
-  downloadUrl: string;
-  toolId: string;
-  source?: string;
-};
-
-export type ToolListResponse = PaginationResponse<ToolListItem>;
 
 const getToolTags = (item: { tags?: readonly string[] | null }): readonly string[] =>
   Array.isArray(item.tags) ? item.tags : [];
@@ -47,15 +39,16 @@ const matchSource = (itemSource: string | undefined, source: MarketplaceSourceFi
 async function handler(
   req: ApiRequestProps<ToolListBody, ToolListQuery>,
   res: ApiResponseType<any>
-): Promise<ToolListResponse> {
+): Promise<MarketplaceToolsResponseType> {
   const { body } = parseApiInput({
     req,
     bodySchema: GetMarketplaceToolsBodySchema
   });
   const { pageSize, offset } = parsePaginationRequest(req);
   const { searchKey, tags, source, type = 'tool' } = body;
+  const client = resolveMarketplaceClientCompatibility(req);
 
-  const data = await getToolList({ type });
+  const data = await getToolList({ type, client });
   const filteredData = data.filter((item) => {
     if (item.parentId) {
       return false;
@@ -74,7 +67,7 @@ async function handler(
     return true;
   });
 
-  return {
+  return MarketplaceToolsResponseSchema.parse({
     list: filteredData.slice(offset, offset + pageSize).map((item) => ({
       ...item,
       hasSecret: hasSecretSchemaProperties(item.secretSchema),
@@ -82,7 +75,7 @@ async function handler(
       downloadUrl: item.downloadUrl || getPkgdownloadURL(item.toolId)
     })),
     total: filteredData.length
-  };
+  });
 }
 
 export default NextAPI(handler);

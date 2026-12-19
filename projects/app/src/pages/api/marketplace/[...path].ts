@@ -3,9 +3,11 @@ import type { NextApiRequest, NextApiResponse } from 'next';
 import { jsonRes } from '@fastgpt/service/common/response';
 import { Readable } from 'stream';
 import { finished, pipeline } from 'node:stream/promises';
+import { MARKETPLACE_PLUGIN_VERSION_HEADER } from '@fastgpt/global/openapi/core/plugin/marketplace/api';
 import { authSystemAdmin, authUserPer } from '@fastgpt/service/support/permission/user/auth';
 import { buildSameOriginUrl } from '@fastgpt/service/common/security/network';
 import { serviceEnv } from '@fastgpt/service/env';
+import { getPluginServerVersion } from '@fastgpt/service/thirdProvider/fastgptPlugin/version';
 import { createProxyClientAbortGuard } from '@/service/common/proxy';
 
 /** 转发市场响应并等待流结束，避免统一入口抢先写入默认 JSON 或覆盖上游状态码。 */
@@ -16,7 +18,8 @@ async function handler(req: NextApiRequest, res: NextApiResponse): Promise<void>
     const { path = [], ...query } = req.query as any;
     const pathSegments = Array.isArray(path) ? path : [path];
 
-    if (pathSegments[0] === 'api' && pathSegments[1] === 'admin') {
+    const isAdminPath = pathSegments[0] === 'api' && pathSegments[1] === 'admin';
+    if (isAdminPath) {
       await authSystemAdmin({ req });
     } else {
       await authUserPer({ req, authToken: true });
@@ -45,9 +48,28 @@ async function handler(req: NextApiRequest, res: NextApiResponse): Promise<void>
 
     const headers: Record<string, string> = {};
     for (const [key, value] of Object.entries(req.headers)) {
-      if (key === 'cookie' || key === 'host' || key === 'origin' || key === 'connection') continue;
+      const lowerKey = key.toLowerCase();
+      if (
+        lowerKey === 'cookie' ||
+        lowerKey === 'host' ||
+        lowerKey === 'origin' ||
+        lowerKey === 'connection' ||
+        lowerKey === MARKETPLACE_PLUGIN_VERSION_HEADER
+      ) {
+        continue;
+      }
       if (value) {
         headers[key] = Array.isArray(value) ? value.join(', ') : value;
+      }
+    }
+
+    if (!isAdminPath) {
+      const pluginServerVersion = await getPluginServerVersion();
+      if (abortGuard.isClientAborted() || res.writableEnded || res.destroyed) {
+        return;
+      }
+      if (pluginServerVersion) {
+        headers[MARKETPLACE_PLUGIN_VERSION_HEADER] = pluginServerVersion;
       }
     }
 

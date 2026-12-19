@@ -348,4 +348,27 @@ describe('uploadMarketplacePkg', () => {
     );
     expect(s3Mocks.uploadPkgToS3).not.toHaveBeenCalled();
   });
+
+  it('rejects pkg with invalid engines.pluginServer semver range', async () => {
+    sdkMocks.parsePkg.mockResolvedValue([
+      {
+        info: {
+          ...createToolInfo(),
+          engines: { pluginServer: 'not-a-valid-range' }
+        },
+        files: {}
+      },
+      null
+    ]);
+
+    const { uploadMarketplacePkg } = await import('../../../src/service/tool/upload');
+    const { MarketplaceHttpError } = await import('../../../src/service/middleware/entry');
+
+    await expect(uploadMarketplacePkg({ buffer: Buffer.from('pkg') })).rejects.toMatchObject({
+      name: MarketplaceHttpError.name,
+      statusCode: 400
+    });
+    expect(s3Mocks.uploadPkgToS3).not.toHaveBeenCalled();
+    expect(repoMocks.publishToolVersion).not.toHaveBeenCalled();
+  });
 });

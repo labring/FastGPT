@@ -183,6 +183,7 @@ const VersionsTable = ({
             <Tr>
               <Th textTransform={'none'}>{t('marketplace:admin_version_number_col')}</Th>
               <Th textTransform={'none'}>{t('marketplace:admin_source_col')}</Th>
+              <Th textTransform={'none'}>{t('marketplace:admin_version_plugin_server_col')}</Th>
               <Th textTransform={'none'}>ETag</Th>
               <Th textTransform={'none'}>{t('marketplace:admin_version_updated_col')}</Th>
               <Th textTransform={'none'} isNumeric>
@@ -220,6 +221,15 @@ const VersionsTable = ({
                     >
                       {ver.source}
                     </MyTag>
+                  </Td>
+                  <Td whiteSpace={'nowrap'}>
+                    {ver.engines?.pluginServer ? (
+                      <Code fontSize={'xs'}>{ver.engines.pluginServer}</Code>
+                    ) : (
+                      <Text fontSize={'xs'} color={'myGray.400'}>
+                        *
+                      </Text>
+                    )}
                   </Td>
                   <Td maxW={'180px'}>
                     <Flex alignItems={'center'} gap={1}>
@@ -871,6 +881,24 @@ const PluginDetailDrawer = ({
                                 <Text color={'myGray.800'} fontWeight={'medium'}>
                                   {author || '-'}
                                 </Text>
+                              </Flex>
+                              <Flex
+                                justifyContent={'space-between'}
+                                gap={2}
+                                alignItems={'center'}
+                              >
+                                <Text color={'myGray.500'} flexShrink={0}>
+                                  {t('marketplace:admin_detail_plugin_server_engines')}
+                                </Text>
+                                {manifest?.engines?.pluginServer ||
+                                activeVersionMeta?.engines?.pluginServer ? (
+                                  <Code fontSize={'xs'}>
+                                    {manifest?.engines?.pluginServer ||
+                                      activeVersionMeta?.engines?.pluginServer}
+                                  </Code>
+                                ) : (
+                                  <Text color={'myGray.400'}>*</Text>
+                                )}
                               </Flex>
                               {activeType === 'moderation' && (
                                 <Flex

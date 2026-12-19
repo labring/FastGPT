@@ -1,6 +1,7 @@
 import { Box, Button, Flex, HStack } from '@chakra-ui/react';
 import Avatar from '../../../common/Avatar';
 import MyBox from '../../../common/MyBox';
+import MyTooltip from '../../../common/MyTooltip';
 import React, { useMemo, useRef, useState, useEffect } from 'react';
 import { useTranslation } from 'next-i18next';
 import MyIcon from '../../../common/Icon';
@@ -10,11 +11,13 @@ import type { PluginTextType } from '@fastgpt/global/core/plugin/type';
 import DebugToolTag from './DebugToolTag';
 import SystemToolTag from './SystemToolTag';
 import { normalizeToolCardTags } from './utils';
+import { getIncompatibleVersionTip } from './ToolDetail/compatibility';
+import type { ToolCompatibilityFields } from './ToolDetail/types';
 import { isTeamPluginSource } from '@fastgpt/global/core/app/tool/utils';
 
 const marketplaceOfficialSource = 'official';
 
-export type ToolCardItemType = {
+export type ToolCardItemType = ToolCompatibilityFields & {
   id: string;
   name: PluginTextType;
   description?: PluginTextType;
@@ -85,6 +88,12 @@ const ToolCard = ({
       ? Math.min(visibleTags.count, displayTags.length)
       : displayTags.length;
   const isMarketplaceVariant = variant === 'marketplace';
+  const isIncompatible = mode !== 'marketplace' && item.compatible === false;
+  const incompatibleTip = getIncompatibleVersionTip({
+    isIncompatible,
+    requiredRange: item.engines?.pluginServer,
+    t
+  });
   const showOfficialBadge =
     isMarketplaceVariant && (!item.source || item.source === marketplaceOfficialSource);
   const shouldShowRegistrySourceBadge =
@@ -269,7 +278,25 @@ const ToolCard = ({
           </Box>
         )}
         {item.isDebug && <DebugToolTag />}
-        {item.update && mode === 'admin' && !item.isDebug && (
+        {isIncompatible && (
+          <MyTooltip label={incompatibleTip}>
+            <Box
+              px={2}
+              py={0.5}
+              borderRadius={'6px'}
+              bg={'orange.50'}
+              color={'orange.700'}
+              border={'1px solid'}
+              borderColor={'orange.200'}
+              fontSize={'11px'}
+              fontWeight={'medium'}
+              flexShrink={0}
+            >
+              {t('app:toolkit_incompatible_badge')}
+            </Box>
+          </MyTooltip>
+        )}
+        {item.update && !isIncompatible && mode === 'admin' && !item.isDebug && (
           <Flex
             alignItems="center"
             flexShrink={0}
@@ -438,31 +465,33 @@ const ToolCard = ({
               {t('common:Download')}
             </Button>
           ) : showActionButton ? (
-            <Button
-              className="install-button"
-              size={'sm'}
-              variant={item.installed ? 'primaryOutline' : 'primary'}
-              onClick={async (e) => {
-                e.stopPropagation();
-                if (item.installed) {
-                  // delete
-                  if (onDelete) {
-                    return onDelete();
+            <MyTooltip label={!item.installed ? incompatibleTip : undefined}>
+              <Button
+                className="install-button"
+                size={'sm'}
+                variant={item.installed ? 'primaryOutline' : 'primary'}
+                onClick={async (e) => {
+                  e.stopPropagation();
+                  if (item.installed) {
+                    // delete
+                    if (onDelete) {
+                      return onDelete();
+                    }
+                  } else if (!isIncompatible) {
+                    return onInstall?.();
                   }
-                } else {
-                  return onInstall?.();
-                }
-              }}
-              isLoading={isInstallingOrDeleting}
-              {...(!isInstallingOrDeleting ? { display: 'none' } : {})}
-              isDisabled={isUpdating}
-            >
-              {item.installed ? t('app:toolkit_uninstall') : t('app:toolkit_install')}
-            </Button>
+                }}
+                isLoading={isInstallingOrDeleting}
+                {...(!isInstallingOrDeleting && !isIncompatible ? { display: 'none' } : {})}
+                isDisabled={isUpdating || (!item.installed && isIncompatible)}
+              >
+                {item.installed ? t('app:toolkit_uninstall') : t('app:toolkit_install')}
+              </Button>
+            </MyTooltip>
           ) : null}
 
           {/* Update button for admin mode when update is available */}
-          {item.update && mode === 'admin' && onUpdate && (
+          {item.update && !isIncompatible && mode === 'admin' && onUpdate && (
             <Button
               className="update-button"
               size={'sm'}

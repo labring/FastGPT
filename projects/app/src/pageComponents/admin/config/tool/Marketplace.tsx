@@ -807,6 +807,8 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
           update: true,
           version: marketplaceTool?.version,
           etag: marketplaceTool?.etag,
+          engines: marketplaceTool?.engines,
+          compatible: marketplaceTool?.compatible,
           downloadCount: 0,
           type: installedPlugin.type ?? marketplaceTool?.type
         };

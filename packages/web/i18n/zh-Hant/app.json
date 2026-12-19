@@ -667,5 +667,9 @@
   "chat_agent_config_ready": "配置已生成",
   "chat_agent_config_apply": "套用配置",
   "chat_agent_config_applied": "配置套用成功",
-  "chat_agent_config_expired": "配置已過期"
+  "chat_agent_config_expired": "配置已過期",
+  "toolkit_incompatible_badge": "需升級服務",
+  "toolkit_incompatible_version_tip": "需要升級外掛服務至 {{version}}",
+  "toolkit_plugin_server_requirement": "外掛服務要求",
+  "toolkit_newer_version_requires_upgrade": "最新版本 v{{version}} 需要升級外掛服務"
 }

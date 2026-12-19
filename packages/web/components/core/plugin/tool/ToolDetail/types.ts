@@ -7,18 +7,25 @@ import type {
   JSONSchemaOutputType
 } from '@fastgpt/global/core/app/jsonschema';
 import type { localeType } from '@fastgpt/global/common/i18n/type';
+import type { PluginEnginesType } from '@fastgpt/global/sdk/fastgpt-plugin';
 import type {
   FlowNodeInputItemType,
   FlowNodeOutputItemType,
   InputConfigType
 } from '@fastgpt/global/core/workflow/type/io';
 
-export type ToolDetailVersionType = {
+export type ToolCompatibilityFields = {
+  engines?: PluginEnginesType;
+  compatible?: boolean;
+  latestVersion?: string;
+};
+
+export type ToolDetailVersionType = ToolCompatibilityFields & {
   version: string;
   versionDescription?: PluginTextType;
 };
 
-export type ToolDetailExtendedType = {
+export type ToolDetailExtendedType = ToolCompatibilityFields & {
   type?: MarketplacePluginTypeRead;
   pluginId: string;
   id?: string;
@@ -48,6 +55,7 @@ export type ToolDetailExtendedType = {
   readmeUrl?: string;
   readmeUrls?: Partial<Record<localeType, string>>;
   userGuide?: string | null;
+  isLatestVersion?: boolean;
   versionList: {
     inputs: FlowNodeInputItemType[];
     outputs: FlowNodeOutputItemType[];

@@ -32,6 +32,11 @@ import {
   type ToolDetailFetchResponse,
   type ToolDetailVersionType
 } from './ToolDetail';
+import {
+  buildToolVersionMenuItems,
+  getIncompatibleVersionTip,
+  hasIncompatibleLatestVersion
+} from './ToolDetail/compatibility';
 
 type ViewMode = 'list' | 'detail';
 
@@ -116,8 +121,11 @@ const BatchUpdateDrawer: React.FC<BatchUpdateDrawerProps> = ({
     toolVersionsResult?.toolId === selectedToolForDetail?.id
       ? (toolVersionsResult?.versions ?? [])
       : [];
+  const defaultCompatibleVersion =
+    toolVersions.find((item) => item.compatible !== false)?.version ?? toolVersions[0]?.version;
   const activeVersion =
-    selectedVersion ?? toolVersions[0]?.version ?? selectedToolForDetail?.version;
+    selectedVersion ?? defaultCompatibleVersion ?? selectedToolForDetail?.version;
+  const activeVersionMeta = toolVersions.find((item) => item.version === activeVersion);
   const isSelectedToolUpdating = selectedToolForDetail
     ? (singleUpdatingToolIds?.has(selectedToolForDetail.id) ?? false)
     : false;
@@ -137,6 +145,20 @@ const BatchUpdateDrawer: React.FC<BatchUpdateDrawerProps> = ({
     tags: selectedToolForDetail?.tags ?? undefined,
     onFetchDetail,
     autoFetch: isDetailView
+  });
+
+  const isActiveVersionIncompatible =
+    parentTool?.compatible === false || activeVersionMeta?.compatible === false;
+  const activeRequiredServerRange =
+    parentTool?.engines?.pluginServer ?? activeVersionMeta?.engines?.pluginServer;
+  const activeIncompatibleTip = getIncompatibleVersionTip({
+    isIncompatible: isActiveVersionIncompatible,
+    requiredRange: activeRequiredServerRange,
+    t
+  });
+  const showIncompatibleLatestVersionTip = hasIncompatibleLatestVersion({
+    latestVersion: parentTool?.latestVersion,
+    versions: toolVersions
   });
 
   const handleClose = useCallback(() => {
@@ -278,11 +300,12 @@ const BatchUpdateDrawer: React.FC<BatchUpdateDrawerProps> = ({
                   }
                   menuList={[
                     {
-                      children: toolVersions.map((item) => ({
-                        label: item.version,
-                        isActive: item.version === activeVersion,
-                        onClick: () => setSelectedVersion(item.version)
-                      }))
+                      children: buildToolVersionMenuItems({
+                        versions: toolVersions,
+                        activeVersion,
+                        t,
+                        onSelect: (version) => setSelectedVersion(version)
+                      })
                     }
                   ]}
                 />
@@ -445,18 +468,24 @@ const BatchUpdateDrawer: React.FC<BatchUpdateDrawerProps> = ({
               isToolSet={isToolSet}
               subTools={subTools}
               readmeContent={readmeContent}
+              showNewerVersionUpgradeTip={showIncompatibleLatestVersionTip}
               actions={
                 <Flex gap={2}>
-                  <Button
-                    flex="1 1 0"
-                    minW={0}
-                    variant="primary"
-                    isLoading={isUpdatingSingle || isSelectedToolUpdating || loadingDetail}
-                    isDisabled={isSelectedToolDeleting}
-                    onClick={handleUpdateSingle}
-                  >
-                    {t('app:custom_plugin_update')}
-                  </Button>
+                  <MyTooltip label={activeIncompatibleTip}>
+                    <Button
+                      flex="1 1 0"
+                      minW={0}
+                      variant="primary"
+                      isLoading={isUpdatingSingle || isSelectedToolUpdating || loadingDetail}
+                      isDisabled={isSelectedToolDeleting || isActiveVersionIncompatible}
+                      onClick={async () => {
+                        if (isActiveVersionIncompatible) return;
+                        await handleUpdateSingle();
+                      }}
+                    >
+                      {t('app:custom_plugin_update')}
+                    </Button>
+                  </MyTooltip>
                   <Button
                     flex="0 0 62px"
                     minW={0}

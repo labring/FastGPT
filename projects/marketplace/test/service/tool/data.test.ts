@@ -1,8 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const repoMocks = vi.hoisted(() => ({
-  listToolVersionIndexes: vi.fn(),
-  listToolManifests: vi.fn(),
+  listToolIndexes: vi.fn(),
+  listCachedToolIndexes: vi.fn(),
+  getToolManifest: vi.fn(),
   invalidateToolCache: vi.fn()
 }));
 
@@ -33,26 +34,53 @@ vi.mock('../../../src/service/plugin/repo', () => ({
 
 vi.mock('../../../src/service/downloadCount', () => downloadMocks);
 
+const createIndex = ({
+  pluginId = 'tool-a',
+  version = '1.0.0',
+  etag = `etag-${version}`,
+  type = 'tool' as const,
+  engines
+}: {
+  pluginId?: string;
+  version?: string;
+  etag?: string;
+  type?: 'tool' | 'moderation';
+  engines?: { pluginServer?: string };
+} = {}) => ({
+  type,
+  pluginId,
+  version,
+  etag,
+  source: 'official',
+  ...(engines ? { engines } : {}),
+  createTime: new Date('2024-01-01T00:00:00.000Z'),
+  updateTime: new Date('2024-01-02T00:00:00.000Z')
+});
+
 const createManifest = ({
   pluginId = 'tool-a',
   version = '1.0.0',
   etag = `etag-${version}`,
-  children = []
+  children = [],
+  engines
 }: {
   pluginId?: string;
   version?: string;
   etag?: string;
   children?: Array<Record<string, unknown>>;
+  engines?: { pluginServer?: string };
 } = {}) => ({
   type: 'tool',
   pluginId,
   version,
   etag,
+  ...(engines ? { engines } : {}),
   tool: {
     type: 'tool',
     pluginId,
     version,
     etag,
+    ...(engines ? { engines } : {}),
     name: { en: pluginId },
     description: { en: `${pluginId} description` },
     icon: 'icon.svg',
@@ -76,37 +104,84 @@ const createManifest = ({
 
 describe('marketplace tool data service', () => {
   beforeEach(() => {
-    repoMocks.listToolVersionIndexes.mockReset();
-    repoMocks.listToolManifests.mockReset();
+    repoMocks.listToolIndexes.mockReset();
+    repoMocks.listCachedToolIndexes.mockReset();
+    repoMocks.getToolManifest.mockReset();
     repoMocks.invalidateToolCache.mockReset();
     downloadMocks.getDownloadCounts.mockReset();
-    Reflect.deleteProperty(globalThis, 'toolListData');
-    Reflect.deleteProperty(globalThis, 'expire');
+    downloadMocks.getDownloadCounts.mockResolvedValue(new Map());
   });
 
-  afterEach(() => {
-    Reflect.deleteProperty(globalThis, 'toolListData');
-    Reflect.deleteProperty(globalThis, 'expire');
-  });
-
-  it('sorts version list by plugin id and descending version', async () => {
-    repoMocks.listToolVersionIndexes.mockResolvedValue([
-      { type: 'tool', pluginId: 'tool-b', version: '1.0.0', etag: 'b1' },
-      { type: 'tool', pluginId: 'tool-a', version: '1.0.0', etag: 'a1' },
-      { type: 'tool', pluginId: 'tool-a', version: '2.0.0', etag: 'a2' }
+  it('sorts version list and filters compatibility by client mode', async () => {
+    repoMocks.listToolIndexes.mockResolvedValue([
+      createIndex({ pluginId: 'tool-a', version: '1.0.0', etag: 'a1' }),
+      createIndex({
+        pluginId: 'tool-a',
+        version: '2.0.0',
+        etag: 'a2',
+        engines: { pluginServer: '>=1.4.0' }
+      })
     ]);
 
     const { getToolVersionList } = await import('../../../src/service/tool/data');
-    await expect(getToolVersionList('tool-a')).resolves.toEqual([
-      { toolId: 'tool-a', version: '2.0.0', etag: 'a2', type: 'tool' },
-      { toolId: 'tool-a', version: '1.0.0', etag: 'a1', type: 'tool' },
-      { toolId: 'tool-b', version: '1.0.0', etag: 'b1', type: 'tool' }
+
+    await expect(
+      getToolVersionList({
+        toolId: 'tool-a',
+        client: { mode: 'legacy', serverVersion: '1.3.2' }
+      })
+    ).resolves.toEqual([
+      { toolId: 'tool-a', version: '1.0.0', etag: 'a1', type: 'tool', compatible: true }
     ]);
-    expect(repoMocks.listToolVersionIndexes).toHaveBeenCalledWith('tool-a');
+
+    await expect(
+      getToolVersionList({
+        toolId: 'tool-a',
+        client: { mode: 'versioned', serverVersion: '1.3.2' }
+      })
+    ).resolves.toEqual([
+      {
+        toolId: 'tool-a',
+        version: '2.0.0',
+        etag: 'a2',
+        type: 'tool',
+        engines: { pluginServer: '>=1.4.0' },
+        compatible: false
+      },
+      { toolId: 'tool-a', version: '1.0.0', etag: 'a1', type: 'tool', compatible: true }
+    ]);
   });
 
-  it('maps repo manifests into parent and child marketplace tools', async () => {
-    repoMocks.listToolManifests.mockResolvedValue([
+  it('returns only highest compatible versions when listing all versions without toolId', async () => {
+    repoMocks.listCachedToolIndexes.mockResolvedValue([
+      createIndex({ pluginId: 'tool-a', version: '1.0.0', etag: 'a1' }),
+      createIndex({
+        pluginId: 'tool-a',
+        version: '2.0.0',
+        etag: 'a2',
+        engines: { pluginServer: '>=1.4.0' }
+      }),
+      createIndex({
+        pluginId: 'tool-new',
+        version: '1.0.0',
+        etag: 'n1',
+        engines: { pluginServer: '>=1.4.0' }
+      })
+    ]);
+
+    const { getToolVersionList } = await import('../../../src/service/tool/data');
+
+    await expect(
+      getToolVersionList({ client: { mode: 'versioned', serverVersion: '1.3.2' } })
+    ).resolves.toEqual([
+      { toolId: 'tool-a', version: '1.0.0', etag: 'a1', type: 'tool', compatible: true }
+    ]);
+  });
+
+  it('maps repo manifests into parent and child marketplace tools with compatibility metadata', async () => {
+    const idx = createIndex({ version: '1.0.0' });
+    repoMocks.listCachedToolIndexes.mockResolvedValue([idx]);
+    repoMocks.getToolManifest.mockResolvedValue(
       createManifest({
         children: [
           {
@@ -118,7 +193,7 @@ describe('marketplace tool data service', () => {
           }
         ]
       })
-    ]);
+    );
     downloadMocks.getDownloadCounts.mockResolvedValue(
       new Map([['tool-a', { type: 'tool', downloadCount: 7 }]])
     );
@@ -133,14 +208,12 @@ describe('marketplace tool data service', () => {
         id: 'tool-a',
         version: '1.0.0',
         isLatestVersion: true,
+        compatible: true,
+        latestVersion: '1.0.0',
         isToolset: true,
         source: 'official',
         downloadCount: 7,
-        downloadUrl: 'https://cdn.example.com/tool-a/1.0.0.pkg',
-        readmeUrls: {
-          en: 'https://cdn.example.com/tool-a/README.en.md',
-          'zh-CN': 'https://cdn.example.com/tool-a/README.zh-CN.md'
-        }
+        downloadUrl: 'https://cdn.example.com/tool-a/1.0.0.pkg'
       },
       {
         pluginId: 'tool-a/child',
@@ -148,71 +221,256 @@ describe('marketplace tool data service', () => {
         id: 'tool-a/child',
         parentId: 'tool-a',
         version: '1.0.0',
-        author: 'FastGPT',
-        tags: ['search'],
-        source: 'official',
-        downloadCount: 0,
-        downloadUrl: 'https://cdn.example.com/tool-a/1.0.0.pkg',
-        readmeUrls: {
-          en: 'https://cdn.example.com/tool-a/README.en.md',
-          'zh-CN': 'https://cdn.example.com/tool-a/README.zh-CN.md'
-        }
+        compatible: true,
+        downloadCount: 0
       }
     ]);
-    expect(repoMocks.listToolManifests).toHaveBeenCalledWith({ latestOnly: true });
   });
 
-  it('uses cache for unfiltered list calls', async () => {
-    repoMocks.listToolManifests.mockResolvedValue([createManifest()]);
-    downloadMocks.getDownloadCounts.mockResolvedValue(new Map());
+  it('hides incompatible plugins for legacy clients and keeps them disabled for versioned clients', async () => {
+    const newOnlyIdx = createIndex({
+      pluginId: 'tool-new',
+      version: '1.0.0',
+      engines: { pluginServer: '>=1.4.0' }
+    });
+    const mixedOldIdx = createIndex({ pluginId: 'tool-mixed', version: '1.0.0' });
+    const mixedNewIdx = createIndex({
+      pluginId: 'tool-mixed',
+      version: '2.0.0',
+      engines: { pluginServer: '>=1.4.0' }
+    });
+
+    repoMocks.listCachedToolIndexes.mockResolvedValue([newOnlyIdx, mixedOldIdx, mixedNewIdx]);
+    repoMocks.getToolManifest.mockImplementation(async (index: { pluginId: string; version: string; engines?: { pluginServer?: string } }) =>
+      createManifest({
+        pluginId: index.pluginId,
+        version: index.version,
+        engines: index.engines
+      })
+    );
 
     const { getToolList } = await import('../../../src/service/tool/data');
 
-    const first = await getToolList();
-    const second = await getToolList();
+    const legacyList = await getToolList({
+      client: { mode: 'legacy', serverVersion: '1.3.2' }
+    });
+    expect(legacyList.map((i) => `${i.toolId}@${i.version}:${i.compatible}`)).toEqual([
+      'tool-mixed@1.0.0:true'
+    ]);
 
-    expect(first).toBe(second);
-    expect(repoMocks.listToolManifests).toHaveBeenCalledTimes(1);
+    const versionedList = await getToolList({
+      client: { mode: 'versioned', serverVersion: '1.3.2' }
+    });
+    expect(
+      versionedList.map((i) => ({
+        id: i.toolId,
+        version: i.version,
+        compatible: i.compatible,
+        isLatestVersion: i.isLatestVersion,
+        latestVersion: i.latestVersion
+      }))
+    ).toEqual([
+      {
+        id: 'tool-mixed',
+        version: '1.0.0',
+        compatible: true,
+        isLatestVersion: false,
+        latestVersion: '2.0.0'
+      },
+      {
+        id: 'tool-new',
+        version: '1.0.0',
+        compatible: false,
+        isLatestVersion: true,
+        latestVersion: '1.0.0'
+      }
+    ]);
   });
 
-  it('bypasses cache for explicit tool and version lookup', async () => {
-    repoMocks.listToolManifests.mockResolvedValue([createManifest({ version: '2.0.0' })]);
-    downloadMocks.getDownloadCounts.mockResolvedValue(new Map());
+  it('falls back to incompatible version in getToolDetails when child only exists in newer version for versioned clients', async () => {
+    const v1 = createIndex({ pluginId: 'suite', version: '1.0.0' });
+    const v2 = createIndex({
+      pluginId: 'suite',
+      version: '2.0.0',
+      engines: { pluginServer: '>=1.4.0' }
+    });
+    repoMocks.listToolIndexes.mockResolvedValue([v1, v2]);
+    repoMocks.getToolManifest.mockImplementation(async (index: { version: string; engines?: { pluginServer?: string } }) =>
+      createManifest({
+        pluginId: 'suite',
+        version: index.version,
+        engines: index.engines,
+        children:
+          index.version === '2.0.0'
+            ? [
+                {
+                  id: 'newChild',
+                  name: { en: 'New Child' },
+                  description: { en: 'Only in v2' },
+                  inputSchema: {},
+                  outputSchema: {}
+                }
+              ]
+            : []
+      })
+    );
+
+    const { getToolDetails } = await import('../../../src/service/tool/data');
+
+    const legacyDetail = await getToolDetails({
+      toolId: 'suite/newChild',
+      client: { mode: 'legacy', serverVersion: '1.3.2' }
+    });
+    expect(legacyDetail.tools).toEqual([]);
+
+    const versionedDetail = await getToolDetails({
+      toolId: 'suite/newChild',
+      client: { mode: 'versioned', serverVersion: '1.3.2' }
+    });
+    expect(versionedDetail.tools).toHaveLength(1);
+    expect(versionedDetail.tools[0]).toMatchObject({
+      toolId: 'suite/newChild',
+      version: '2.0.0',
+      compatible: false,
+      engines: { pluginServer: '>=1.4.0' }
+    });
+  });
+
+  it('can surface incompatible version in legacy mode when includeIncompatibleInLegacy is true', async () => {
+    const indexV2 = createIndex({
+      pluginId: 'tool-a',
+      version: '2.0.0',
+      engines: { pluginServer: '>=1.4.0' }
+    });
+    repoMocks.listToolIndexes.mockResolvedValue([indexV2]);
+    repoMocks.getToolManifest.mockResolvedValue(
+      createManifest({
+        pluginId: 'tool-a',
+        version: '2.0.0',
+        engines: { pluginServer: '>=1.4.0' }
+      })
+    );
 
     const { getToolList } = await import('../../../src/service/tool/data');
-    await getToolList({ toolId: 'tool-a', version: '2.0.0' });
-    await getToolList({ toolId: 'tool-a', version: '2.0.0' });
-
-    expect(repoMocks.listToolManifests).toHaveBeenCalledTimes(2);
-    expect(repoMocks.listToolManifests).toHaveBeenCalledWith({
+    const hidden = await getToolList({
       toolId: 'tool-a',
       version: '2.0.0',
-      latestOnly: false
+      client: { mode: 'legacy', serverVersion: '1.3.2' }
     });
-  });
+    expect(hidden).toEqual([]);
 
-  it('keeps latestOnly enabled when filtering by toolId without version', async () => {
-    repoMocks.listToolManifests.mockResolvedValue([createManifest({ version: '2.0.0' })]);
-    downloadMocks.getDownloadCounts.mockResolvedValue(new Map());
-
-    const { getToolList } = await import('../../../src/service/tool/data');
-    await getToolList({ toolId: 'tool-a' });
-
-    expect(repoMocks.listToolManifests).toHaveBeenCalledWith({
+    const exposed = await getToolList({
       toolId: 'tool-a',
-      latestOnly: true
+      version: '2.0.0',
+      client: { mode: 'legacy', serverVersion: '1.3.2' },
+      includeIncompatibleInLegacy: true
+    });
+    expect(exposed).toHaveLength(1);
+    const exposedWithoutVersion = await getToolList({
+      toolId: 'tool-a',
+      client: { mode: 'legacy', serverVersion: '1.3.2' },
+      includeIncompatibleInLegacy: true
+    });
+    expect(exposedWithoutVersion).toHaveLength(1);
+    expect(exposedWithoutVersion[0]).toMatchObject({
+      toolId: 'tool-a',
+      version: '2.0.0',
+      compatible: false
     });
   });
 
-  it('refreshes list and invalidates manifest cache', async () => {
-    global.toolListData = [createManifest().tool as any];
-    global.expire = new Date(Date.now() + 10000);
+  it('only falls back to the global latest incompatible version when querying a missing child tool', async () => {
+    const indexV3 = createIndex({
+      pluginId: 'toolset-a',
+      version: '3.0.0',
+      engines: { pluginServer: '>=2.0.0' }
+    });
+    const indexV2 = createIndex({
+      pluginId: 'toolset-a',
+      version: '2.0.0',
+      engines: { pluginServer: '>=1.5.0' }
+    });
+    const indexV1 = createIndex({
+      pluginId: 'toolset-a',
+      version: '1.0.0',
+      engines: { pluginServer: '>=1.0.0' }
+    });
+    repoMocks.listToolIndexes.mockResolvedValue([indexV3, indexV2, indexV1]);
+    repoMocks.getToolManifest.mockImplementation(async (index: { version: string }) => {
+      if (index.version === '1.0.0') {
+        return createManifest({
+          pluginId: 'toolset-a',
+          version: '1.0.0',
+          engines: { pluginServer: '>=1.0.0' },
+          tool: {
+            pluginId: 'toolset-a',
+            toolId: 'toolset-a',
+            name: { en: 'Toolset A' },
+            description: { en: 'v1' },
+            icon: 'icon.svg',
+            author: 'FastGPT',
+            tags: ['search'],
+            children: []
+          }
+        });
+      }
+      if (index.version === '2.0.0') {
+        return createManifest({
+          pluginId: 'toolset-a',
+          version: '2.0.0',
+          engines: { pluginServer: '>=1.5.0' },
+          tool: {
+            pluginId: 'toolset-a',
+            toolId: 'toolset-a',
+            name: { en: 'Toolset A' },
+            description: { en: 'v2' },
+            icon: 'icon.svg',
+            author: 'FastGPT',
+            tags: ['search'],
+            children: [
+              {
+                id: 'only-in-v2',
+                name: { en: 'Only in v2' },
+                description: { en: 'v2 child' },
+                icon: 'icon.svg'
+              }
+            ]
+          }
+        });
+      }
+      return createManifest({
+        pluginId: 'toolset-a',
+        version: '3.0.0',
+        engines: { pluginServer: '>=2.0.0' },
+        tool: {
+          pluginId: 'toolset-a',
+          toolId: 'toolset-a',
+          name: { en: 'Toolset A' },
+          description: { en: 'v3' },
+          icon: 'icon.svg',
+          author: 'FastGPT',
+          tags: ['search'],
+          children: []
+        }
+      });
+    });
 
+    const { getToolDetails } = await import('../../../src/service/tool/data');
+    const result = await getToolDetails({
+      toolId: 'toolset-a/only-in-v2',
+      client: { mode: 'versioned', serverVersion: '1.3.2' }
+    });
+
+    expect(result.tools).toEqual([]);
+    expect(repoMocks.getToolManifest).toHaveBeenCalledTimes(2);
+    expect(
+      repoMocks.getToolManifest.mock.calls.map(([index]) => (index as { version: string }).version)
+    ).toEqual(['1.0.0', '3.0.0']);
+  });
+
+  it('refreshes list by invalidating repo cache', async () => {
     const { refreshToolList } = await import('../../../src/service/tool/data');
     await refreshToolList();
-
-    expect(global.toolListData).toEqual([]);
-    expect(global.expire.getTime()).toBe(0);
-    expect(repoMocks.invalidateToolCache).toHaveBeenCalled();
+    expect(repoMocks.invalidateToolCache).toHaveBeenCalledTimes(1);
   });
 });

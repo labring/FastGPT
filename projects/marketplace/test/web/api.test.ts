@@ -39,7 +39,10 @@ describe('marketplace web api', () => {
         searchKey: 'weather',
         tags: ['tools']
       }),
-      headers: { 'Content-Type': 'application/json' }
+      headers: {
+        'Content-Type': 'application/json',
+        'x-fastgpt-plugin-version': '*'
+      }
     });
   });
 
@@ -53,7 +56,7 @@ describe('marketplace web api', () => {
 
     expect(fetchMock).toHaveBeenCalledWith(
       'api/tool/detail?toolId=tool%2Fset+child&version=1.2.3-beta',
-      { method: 'GET' }
+      { method: 'GET', headers: { 'x-fastgpt-plugin-version': '*' } }
     );
   });
 
@@ -62,7 +65,10 @@ describe('marketplace web api', () => {
 
     await getMarketplaceToolDetail({ toolId: 'tool-a' });
 
-    expect(fetchMock).toHaveBeenCalledWith('api/tool/detail?toolId=tool-a', { method: 'GET' });
+    expect(fetchMock).toHaveBeenCalledWith('api/tool/detail?toolId=tool-a', {
+      method: 'GET',
+      headers: { 'x-fastgpt-plugin-version': '*' }
+    });
   });
 
   it('fetches versions with optional toolId', async () => {
@@ -71,7 +77,10 @@ describe('marketplace web api', () => {
 
     await expect(getMarketplaceToolVersions('tool-a')).resolves.toBe(versions);
 
-    expect(fetchMock).toHaveBeenCalledWith('api/tool/versions?toolId=tool-a', { method: 'GET' });
+    expect(fetchMock).toHaveBeenCalledWith('api/tool/versions?toolId=tool-a', {
+      method: 'GET',
+      headers: { 'x-fastgpt-plugin-version': '*' }
+    });
   });
 
   it('fetches all versions when toolId is not provided', async () => {
@@ -79,7 +88,10 @@ describe('marketplace web api', () => {
 
     await getMarketplaceToolVersions();
 
-    expect(fetchMock).toHaveBeenCalledWith('api/tool/versions', { method: 'GET' });
+    expect(fetchMock).toHaveBeenCalledWith('api/tool/versions', {
+      method: 'GET',
+      headers: { 'x-fastgpt-plugin-version': '*' }
+    });
   });
 
   it('fetches download URL for the selected version', async () => {
@@ -90,7 +102,8 @@ describe('marketplace web api', () => {
     );
 
     expect(fetchMock).toHaveBeenCalledWith('api/tool/getDownloadUrl?toolId=tool-a&version=1.0.1', {
-      method: 'GET'
+      method: 'GET',
+      headers: { 'x-fastgpt-plugin-version': '*' }
     });
   });
 
@@ -100,6 +113,9 @@ describe('marketplace web api', () => {
 
     await expect(getToolTags()).resolves.toBe(tags);
 
-    expect(fetchMock).toHaveBeenCalledWith('api/tool/tags', { method: 'GET' });
+    expect(fetchMock).toHaveBeenCalledWith('api/tool/tags', {
+      method: 'GET',
+      headers: { 'x-fastgpt-plugin-version': '*' }
+    });
   });
 });
