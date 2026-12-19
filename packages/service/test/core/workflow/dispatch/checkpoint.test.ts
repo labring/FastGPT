@@ -1258,6 +1258,63 @@ describe('WorkflowCheckpoint runtime integration', () => {
     });
   });
 
+  it('末端 Agent 轻量断点恢复到新增的审批循环，答复只消费一次且不重跑开始节点', async () => {
+    mockCreateLLMResponseQueue(mocks.llm, [
+      toolCall({ id: 'format', name: 'ask_user', args: makeAskArgs('Format?', ['MD', 'JSON']) }),
+      ({ body }) => text({ content: String(body.messages.find((m) => m.role === 'tool')?.content) })
+    ]);
+    const nodes = [
+      makeWorkflowStart('start', { isEntry: true, withInput: true }),
+      makeAgentNode({ id: 'writer', isEntry: false })
+    ];
+    const edges = [graphEdge({ source: 'start', target: 'writer' })];
+    const first = await runGraph({
+      ...structuredClone({ nodes, edges }),
+      overrides: { query: [{ text: { content: 'go' } }] }
+    });
+    expect(first.result.workflowSuspendResult?.pendingInterrupts[0].prompt.type).toBe('agentAsk');
+    expect(first.result.workflowSuspendResult?.scopes.root?.dag).toBeUndefined();
+
+    // 旧版只有 Agent 票据。重新发布后从该票据进入循环，下一次挂起应已保存正常调度游标。
+    nodes.push(
+      makeSelectNode('review', [
+        ['again', '修改'],
+        ['pass', '通过']
+      ]),
+      makeAnswerNode('end', '已通过')
+    );
+    edges.push(
+      graphEdge({ source: 'writer', target: 'review' }),
+      graphEdge({ source: 'review', target: 'writer', handle: 'again' }),
+      graphEdge({ source: 'review', target: 'end', handle: 'pass' })
+    );
+    const review = await resumeGraph(nodes, edges, first, JSON.stringify({ answers: ['JSON'] }));
+    expect(review.result.scheduleError).toBeUndefined();
+    expect(
+      review.result.workflowSuspendResult?.pendingInterrupts.map((entry) => entry.sourceNodeId)
+    ).toEqual(['review']);
+    expect(review.result.workflowSuspendResult?.scopes.root.dag?.schedule).toBeDefined();
+    expect(review.responses.some((r) => r.nodeId === 'start')).toBe(false);
+    // 审批未结束时输出只保存在游标，不能提前泄露给父图。
+    expect(
+      graphValues(review.fresh.nodes.find((n) => n.nodeId === 'writer')!).answerText
+    ).toBeUndefined();
+    expect(review.result.workflowSuspendResult?.scopes.root.dag?.nodeOutputs).toContainEqual(
+      expect.objectContaining({
+        nodeId: 'writer',
+        key: NodeOutputKeyEnum.answerText,
+        value: expect.stringContaining('回答：JSON')
+      })
+    );
+    const done = await resumeGraph(nodes, edges, review, '通过');
+    expect(done.responses.map((r) => r.nodeId)).toEqual(['review', 'end']);
+    expect(graphValues(done.fresh.nodes.find((n) => n.nodeId === 'writer')!).answerText).toContain(
+      '回答：JSON'
+    );
+    expect(done.result.workflowSuspendResult).toBeUndefined();
+    expect(mocks.llm).toHaveBeenCalledTimes(2);
+  });
+
   it('omits root.dag for workflowStart -> terminal Agent agentAsk, but preserves root.dag when upstream nodes ran', async () => {
     mockCreateLLMResponseQueue(mocks.llm, [
       toolCall({

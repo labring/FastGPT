@@ -42,7 +42,7 @@ const plain = (id: string) =>
   });
 const link = (source: string, target: string, handle?: string) =>
   graphEdge({ source, target, handle });
-const select = () =>
+const select = (extraOptions: { key: string; value: string }[] = []) =>
   graphNode({
     id: 'choice',
     type: Type.userSelect,
@@ -50,7 +50,8 @@ const select = () =>
     params: {
       userSelectOptions: [
         { key: 'back', value: '退回' },
-        { key: 'pass', value: '通过' }
+        { key: 'pass', value: '通过' },
+        ...extraOptions
       ]
     }
   });
@@ -168,6 +169,31 @@ it.each(['name', 'catchError'])(
     const done = await resume(graph, first, '通过');
     expect(done.result.scheduleError).toBeUndefined();
     expect(done.responses.map((r) => r.nodeId)).toEqual(['choice', 'op', 'caught']);
+  }
+);
+
+it.each(['删除连线', '替换节点类型', '新增选项出口'])(
+  '挂起后%s，拒绝按已失效的控制结构派发答复',
+  async (change) => {
+    const graph = {
+      nodes: [plain('start'), select(), plain('end')],
+      edges: [link('start', 'choice'), link('choice', 'end', 'pass')]
+    };
+    const first = await runGraph(structuredClone(graph));
+    if (change === '删除连线') graph.edges.pop();
+    if (change === '替换节点类型') graph.nodes[2] = graphNode({ id: 'end', type: Type.code });
+    if (change === '新增选项出口') {
+      graph.nodes[1] = select([{ key: 'later', value: '稍后处理' }]);
+    }
+    const { result, responses } = await resume(graph, first, '通过');
+    expect(result.workflowRuntimeSummary.errorText).toBe(
+      'common:api_error.workflow_checkpoint_plan'
+    );
+    expect(getScheduleFailure(result, 'reply')).toMatchObject({
+      status: 'error',
+      error: { message: 'common:api_error.workflow_checkpoint_plan', isUserError: true }
+    });
+    expect(responses).toEqual([]);
   }
 );
 
@@ -399,6 +425,82 @@ it('旧断点和直接单步调试可以从循环中段进入，不重跑已消�
   expect(debug.result.debugResponse.nodeResponses.choice.interactiveResponse).toBeDefined();
 });
 
+it.each([false, true])(
+  '同一轮两个回边来源只对各自的直接消费者可见，反序连线 %s',
+  async (reverse) => {
+    // 两个消费者共同触发两个生产者。第一轮各自回连，第二轮同时退出。
+    const consumers = ['left', 'right'];
+    const producers = ['a', 'b'];
+    const calls = vi.spyOn(callbackMap, Type.toolParams);
+    const seen = new Set<string>();
+    vi.spyOn(callbackMap, Type.code).mockImplementation(async ({ node }) => {
+      const id = node.nodeId;
+      const again = !seen.has(id);
+      seen.add(id);
+      return {
+        data: { value: id },
+        responseData: {},
+        skipHandleId: [id + '-source-' + (again ? 'exit' : 'back')]
+      };
+    });
+    const nodes = [
+      plain('start'),
+      ...consumers.map((id) =>
+        graphNode({
+          id,
+          type: Type.toolParams,
+          inputs: producers.map((key) => graphReference({ key, from: [key, 'value'] })),
+          outputs: producers
+        })
+      ),
+      ...producers.map((id) => graphNode({ id, type: Type.code, outputs: ['value'] })),
+      plain('end')
+    ];
+    const edges = consumers.flatMap((id, i) => [
+      link('start', id),
+      ...producers.map((target) => link(id, target)),
+      link(producers[i], id, 'back'),
+      link(producers[i], 'end', 'exit')
+    ]);
+    const { result, responses } = await runGraph({
+      nodes,
+      edges: reverse ? edges.reverse() : edges
+    });
+    expect(result.scheduleError).toBeUndefined();
+    for (const [index, id] of consumers.entries()) {
+      const runs = calls.mock.calls.filter(([props]) => props.node.nodeId === id);
+      expect(runs).toHaveLength(2);
+      for (const [i, key] of producers.entries()) {
+        expect(runs[0][0].params[key]).toBeUndefined();
+        expect(runs[1][0].params[key]).toBe(i === index ? key : undefined);
+      }
+    }
+    expect(responses.filter((r) => r.nodeId === 'end')).toHaveLength(1);
+  }
+);
+
+it('只有虚拟入口的菜单可以回连，未激活的孤立环不出卡也不阻塞收尾', async () => {
+  const graph = {
+    nodes: [{ ...select(), isEntry: true }, plain('end'), { ...select(), nodeId: 'unused' }],
+    edges: [
+      link('choice', 'choice', 'back'),
+      link('choice', 'end', 'pass'),
+      link('unused', 'unused', 'back')
+    ]
+  };
+  const first = await runGraph(structuredClone(graph));
+  const again = await resume(graph, first, '退回');
+  for (const turn of [first, again]) {
+    expect(turn.result.workflowSuspendResult?.pendingInterrupts.map((x) => x.sourceNodeId)).toEqual(
+      ['choice']
+    );
+  }
+  const done = await resume(graph, again, '通过');
+  expect(done.result.scheduleError).toBeUndefined();
+  expect(done.responses.map((r) => r.nodeId)).toEqual(['choice', 'end']);
+  expect(done.result.workflowSuspendResult).toBeUndefined();
+});
+
 it('回边直接消费者读取本次选择，最终出口只读取最后一轮', async () => {
   const graph = {
     nodes: [
@@ -466,17 +568,6 @@ it('同口回连与通知逐轮执行，父层只汇合末轮且不读取上一�
   };
   const first = await runGraph(structuredClone(graph));
   const choiceCalls = vi.spyOn(callbackMap, Type.userSelect);
-  const changed = structuredClone(graph);
-  changed.edges.pop();
-  const mismatch = await resume(changed, first, '退回');
-  expect(mismatch.result.workflowRuntimeSummary.errorText).toBe(
-    'common:api_error.workflow_checkpoint_plan'
-  );
-  expect(getScheduleFailure(mismatch.result, 'reply')).toMatchObject({
-    status: 'error',
-    error: { message: 'common:api_error.workflow_checkpoint_plan', isUserError: true }
-  });
-  expect(mismatch.responses).toEqual([]);
   const retry1 = await resume(graph, first, '退回');
   const retry2 = await resume(graph, retry1, '退回');
   const done = await resume(graph, retry2, '通过');
@@ -511,12 +602,25 @@ it.each([
   expect(result.workflowInteractiveResponse?.interruptId).toBe(pending[0].interruptId);
 });
 
-it('失败向依赖后继传播，旁路独立完成，active 不能覆盖失败', async () => {
+it.each([
+  { route: '直接汇合', via: [], edges: [link('bad', 'join')] },
+  {
+    route: '经审批循环',
+    via: [select()],
+    edges: [link('bad', 'choice'), link('choice', 'choice', 'back'), link('choice', 'join', 'pass')]
+  },
+  {
+    route: '经无条件闭环',
+    via: [plain('choice')],
+    edges: [link('bad', 'choice'), link('choice', 'choice'), link('choice', 'join')]
+  }
+])('上游失败$route，旁路独立完成，active 不能覆盖失败', async ({ via, edges }) => {
   vi.spyOn(callbackMap, Type.code).mockRejectedValue(new Error('fixture failure'));
   const { result, responses } = await runGraph({
     nodes: [
       plain('start'),
       graphNode({ id: 'bad', type: Type.code }),
+      ...via,
       plain('side'),
       plain('join'),
       plain('end')
@@ -524,11 +628,13 @@ it('失败向依赖后继传播，旁路独立完成，active 不能覆盖失败
     edges: [
       link('start', 'bad'),
       link('start', 'side'),
-      link('bad', 'join'),
+      ...edges,
       link('side', 'join'),
       link('join', 'end')
     ]
   });
+  expect(result.scheduleError).toBeUndefined();
+  expect(result.workflowSuspendResult).toBeUndefined();
   expect(result.workflowRuntimeSummary.errorText).toBe('fixture failure');
   expect(responses.map((r) => r.nodeId).sort()).toEqual(['bad', 'side', 'start']);
 });
@@ -608,6 +714,33 @@ it('调度额度仅够注入入口信号时，不扣未派发节点的业务步�
   });
   expect(result.workflowRuntimeSummary.errorText).toBe('common:api_error.workflow_operation_limit');
   expect(budget.remainingSteps).toBe(1);
+  expect(responses).toEqual([]);
+});
+
+it('单步调试没有选中入口时，不派发孤立节点或生成游标', async () => {
+  const { result, responses } = await runGraph({
+    nodes: [plain('orphan')],
+    edges: [],
+    overrides: { mode: 'debug' }
+  });
+  expect(result.scheduleError).toBeUndefined();
+  expect(result.debugResponse.entryNodeIds).toEqual([]);
+  expect(result.debugResponse.schedule).toBeUndefined();
+  expect(responses).toEqual([]);
+});
+
+it('单步调试遇到确定性闭环，返回可展示的错误并清空下一步和游标', async () => {
+  const { result, responses } = await runGraph({
+    nodes: [plain('start'), plain('loop')],
+    edges: [link('start', 'loop'), link('loop', 'loop')],
+    overrides: { mode: 'debug' }
+  });
+  expect(result.debugResponse).toMatchObject({
+    scheduleError: 'common:api_error.workflow_dead_loop',
+    entryNodeIds: [],
+    nodeResponses: {}
+  });
+  expect(result.debugResponse.schedule).toBeUndefined();
   expect(responses).toEqual([]);
 });
 
@@ -753,22 +886,38 @@ it.each([
   );
 });
 
-it.each(['checkpoint_node', 'checkpoint_edge', 'signal_conflict'])('拒绝异常断点 %s', (error) => {
+it.each(['checkpoint_node', 'checkpoint_edge', 'checkpoint_plan', 'signal_conflict'])(
+  '审批恢复时拒绝异常断点 %s，不重放入口或执行后续节点',
+  async (error) => {
+    const graph = {
+      nodes: [plain('start'), select(), plain('end')],
+      edges: [link('start', 'choice'), link('choice', 'end', 'pass')]
+    };
+    const first = await runGraph(structuredClone(graph));
+    const cursor = first.result.workflowSuspendResult!.scopes.root.dag!.schedule!;
+    const root = cursor.frames[0];
+    const [edgeId] = root.signals[0];
+    if (error === 'checkpoint_node') root.done.push('missing');
+    if (error === 'checkpoint_edge') root.signals.push(['missing', 'active']);
+    if (error === 'checkpoint_plan') cursor.frames = [];
+    if (error === 'signal_conflict') root.signals.push([edgeId, 'skipped']);
+
+    const { result, responses } = await resume(graph, first, '通过');
+    expect(result.scheduleError?.message).toBe('common:api_error.workflow_' + error);
+    if (error === 'signal_conflict') expect(result.scheduleError).toMatchObject({ edgeId });
+    expect(responses).toEqual([]);
+    expect(result.workflowSuspendResult).toBeUndefined();
+  }
+);
+
+it('重复启动同一个调度实例被拒绝，原入口仍只派发一次', () => {
   const entries = ['start'];
   const plan = compileSchedule({ entries, nodes: [plain('start')], edges: [] });
-  const make = () =>
-    new WorkflowSchedule(
-      entries,
-      { remainingSteps: 10, remainingOperations: 100 },
-      () => undefined
-    );
-  const schedule = make();
+  const schedule = new WorkflowSchedule(entries, { remainingSteps: 1 }, () => undefined);
   schedule.start(plan);
-  const cursor = schedule.snapshot();
-  const root = cursor.frames[0];
-  if (error === 'checkpoint_node') root.done.push('missing');
-  else root.signals.push([error === 'checkpoint_edge' ? 'missing' : root.signals[0][0], 'skipped']);
-  expect(() => make().start(plan, cursor)).toThrow('common:api_error.workflow_' + error);
+  expect(() => schedule.start(plan)).toThrow('common:api_error.workflow_already_started');
+  expect(schedule.next()?.cell.id).toBe('start');
+  expect(schedule.next()).toBeUndefined();
 });
 
 it.each([128, 129])('逐层切断双向链形成 %i 层嵌套，最多允许 128 层', (n) => {
@@ -830,6 +979,68 @@ it('24 条支路最多同时执行 10 个节点，全部完成后只汇合一次
   expect(responses.at(-1)?.nodeId).toBe('end');
 });
 
+const toolSet = () =>
+  graphNode({
+    id: 'mcp-set',
+    type: Type.toolSet,
+    toolConfig: {
+      mcpToolSet: {
+        url: 'https://mcp.example.com',
+        headerSecret: {},
+        toolList: [{ name: 'search', description: 'Search' }]
+      }
+    }
+  });
+const toolLink = () => ({
+  ...link('call', 'mcp-set'),
+  sourceHandle: 'selectedTools',
+  targetHandle: 'selectedTools'
+});
+
+it.each(['停止后返回', '队列结束后返回'])(
+  'MCP 发现期间停止，%s 不再调用工具或下游',
+  async (phase) => {
+    const controller = new AbortController();
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    vi.spyOn(MCPClient.prototype, 'getTools').mockImplementation(async () => {
+      started.resolve();
+      await release.promise;
+      return [
+        { name: 'search', description: 'Search', inputSchema: { type: 'object', properties: {} } }
+      ];
+    });
+    const call = vi.spyOn(callbackMap, Type.toolCall).mockResolvedValue({});
+    const after = vi.spyOn(callbackMap, Type.toolParams);
+    const late = phase === '队列结束后返回';
+    const work = runGraph({
+      nodes: [
+        graphNode({ id: 'call', type: Type.toolCall, isEntry: true }),
+        toolSet(),
+        plain('end')
+      ],
+      edges: [toolLink(), link('call', 'end')],
+      overrides: {
+        stopSignal: controller.signal,
+        runtimeControl: { leafStopGraceMs: late ? 0 : 1000 }
+      }
+    });
+    await started.promise;
+    controller.abort();
+    if (!late) release.resolve();
+    const { result, responses } = await work;
+    const count = responses.length;
+    if (late) release.resolve();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(result.scheduleError).toBeUndefined();
+    expect(result.workflowSuspendResult).toBeUndefined();
+    if (late) expect(responses).toMatchObject([{ nodeId: 'call', finishReason: 'close' }]);
+    expect(responses).toHaveLength(count);
+    expect(call).not.toHaveBeenCalled();
+    expect(after).not.toHaveBeenCalled();
+  }
+);
+
 it('并行展开 MCP 工具时看不到另一循环未提交的中间值', async () => {
   const discovery = vi
     .spyOn(MCPClient.prototype, 'getTools')
@@ -858,17 +1069,7 @@ it('并行展开 MCP 工具时看不到另一循环未提交的中间值', async
       graphNode({ id, type: Type.code, outputs: ['value'] })
     ),
     graphNode({ id: 'call', type: Type.toolCall }),
-    graphNode({
-      id: 'mcp-set',
-      type: Type.toolSet,
-      toolConfig: {
-        mcpToolSet: {
-          url: 'https://mcp.example.com',
-          headerSecret: {},
-          toolList: [{ name: 'search', description: 'Search' }]
-        }
-      }
-    }),
+    toolSet(),
     plain('end')
   ];
   const edges = [
@@ -878,7 +1079,7 @@ it('并行展开 MCP 工具时看不到另一循环未提交的中间值', async
     link('decision', 'end', 'done'),
     link('start', 'delay'),
     link('delay', 'call'),
-    { ...link('call', 'mcp-set'), sourceHandle: 'selectedTools', targetHandle: 'selectedTools' }
+    toolLink()
   ];
   const { result, responses } = await runGraph({ nodes, edges });
   expect(result.scheduleError).toBeUndefined();
