@@ -617,13 +617,34 @@ describe('OceanBase TTL batch cleanup framework (L0 unit)', () => {
     expect(await scheduler.trigger()).toBeUndefined();
   });
 
-  it('rejects non-Date server UTC_TIMESTAMP(3) payload', async () => {
-    const { db } = createMockOceanBaseKysely(() => ({
-      rows: [{ now_utc: '2026-12-19T06:00:00.000Z' }]
-    }));
-    await expect(readOceanBaseServerUtcNow(db)).rejects.toMatchObject({
-      reason: 'execution_failed'
-    });
+  it('normalizes valid UTC timestamp strings from UTC_TIMESTAMP(3) and rejects invalid payloads', async () => {
+    for (const [raw, expectedIso] of [
+      ['2026-12-19 06:00:00.456', '2026-12-19T06:00:00.456Z'],
+      ['2026-12-19T06:00:00.000Z', '2026-12-19T06:00:00.000Z'],
+      ['2026-12-19 06:00:00', '2026-12-19T06:00:00.000Z'],
+      [new Date('2026-12-19T06:00:00.789Z'), '2026-12-19T06:00:00.789Z']
+    ] as const) {
+      const { db } = createMockOceanBaseKysely(() => ({
+        rows: [{ now_utc: raw }]
+      }));
+      expect((await readOceanBaseServerUtcNow(db)).toISOString(), String(raw)).toBe(expectedIso);
+    }
+
+    for (const invalid of [
+      'not-a-date',
+      1766124000000,
+      null,
+      new Date('invalid'),
+      '2026-02-30 00:00:00.000',
+      '2026-02-29 00:00:00.000'
+    ]) {
+      const { db } = createMockOceanBaseKysely(() => ({
+        rows: [{ now_utc: invalid }]
+      }));
+      await expect(readOceanBaseServerUtcNow(db), String(invalid)).rejects.toMatchObject({
+        reason: 'execution_failed'
+      });
+    }
   });
 
   it('merges and validates runtime TTL limits via resolveOceanBaseTtlExecutionLimits', () => {
@@ -2127,6 +2148,192 @@ describe('OceanBase TTL batch cleanup framework (L1 live SeekDB)', () => {
       await closeDbRuntime().catch(() => undefined);
       await adminPool.query(`DROP DATABASE IF EXISTS \`${dbNameA}\``).catch(() => undefined);
       await adminPool.query(`DROP DATABASE IF EXISTS \`${dbNameB}\``).catch(() => undefined);
+      await adminPool.end().catch(() => undefined);
+    }
+  }, 90_000);
+
+  it('produces identical cross-batch millisecond cleanup results on default and dateStrings=true SeekDB connections', async () => {
+    if (REQUIRE_OB && LIVE_OB_URI.length === 0) {
+      throw new Error(
+        'FASTGPT_TEST_REQUIRED_OCEANBASE=1 requires a non-empty FASTGPT_TEST_OCEANBASE_URI'
+      );
+    }
+    if (LIVE_OB_URI.length === 0) {
+      return;
+    }
+
+    const { createPool } = await import('mysql2');
+    const dbName = buildWorkerIsolatedDatabaseName('fg_ob_ttl_datestr');
+    const adminPool = createPool({ uri: LIVE_OB_URI, connectionLimit: 2 }).promise();
+    const buildDbUrl = (dateStrings: boolean): string => {
+      const parsedUri = new URL(LIVE_OB_URI);
+      parsedUri.pathname = `/${dbName}`;
+      if (dateStrings) {
+        parsedUri.searchParams.set('dateStrings', 'true');
+      }
+      return parsedUri.toString();
+    };
+
+    const ddl = `CREATE TABLE IF NOT EXISTS \`_fg_test_ttl_datestr\` (
+  \`_id\` VARCHAR(24) NOT NULL,
+  \`expired_time\` DATETIME(3) NOT NULL,
+  PRIMARY KEY (\`_id\`),
+  KEY \`fg_test_ttl_datestr_exp\` (\`expired_time\`, \`_id\`)
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`;
+
+    const policy: OceanBaseTtlPolicy = {
+      id: 'test.datestrings_parity',
+      table: '_fg_test_ttl_datestr',
+      datasource: 'main',
+      timeColumn: 'expired_time',
+      retention: { mode: 'deadline' },
+      batchSize: 3,
+      maxBatchesPerRun: 10
+    };
+
+    let defaultRuntime: DbRuntime | undefined;
+    let dateStringsRuntime: DbRuntime | undefined;
+
+    try {
+      await adminPool.query(
+        `CREATE DATABASE IF NOT EXISTS \`${dbName}\` DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin`
+      );
+
+      const defaultUrl = buildDbUrl(false);
+      const dateStringsUrl = buildDbUrl(true);
+      defaultRuntime = new DbRuntime({
+        dialect: 'oceanbase',
+        mainWriteUrl: defaultUrl,
+        ...createOceanBaseRuntimeDeps({ mainWriteUrl: defaultUrl })
+      });
+      dateStringsRuntime = new DbRuntime({
+        dialect: 'oceanbase',
+        mainWriteUrl: dateStringsUrl,
+        ...createOceanBaseRuntimeDeps({ mainWriteUrl: dateStringsUrl })
+      });
+
+      const defaultDb = getOceanBaseExecutor({ datasource: 'main', runtime: defaultRuntime });
+      const dateStringsDb = getOceanBaseExecutor({
+        datasource: 'main',
+        runtime: dateStringsRuntime
+      });
+      await sql.raw(ddl).execute(defaultDb);
+
+      // Confirm driver behavior differs: Date on default pool, string on dateStrings=true pool.
+      const defaultRawClock = (
+        await sql<{ now_utc: unknown }>`SELECT UTC_TIMESTAMP(3) AS now_utc`.execute(defaultDb)
+      ).rows[0]?.now_utc;
+      const dateStringsRawClock = (
+        await sql<{ now_utc: unknown }>`SELECT UTC_TIMESTAMP(3) AS now_utc`.execute(dateStringsDb)
+      ).rows[0]?.now_utc;
+      expect(defaultRawClock).toBeInstanceOf(Date);
+      expect(typeof dateStringsRawClock).toBe('string');
+
+      const runScenario = async ({
+        targetRuntime,
+        cutoff,
+        omitNow,
+        freshIds
+      }: {
+        targetRuntime: DbRuntime;
+        cutoff: Date;
+        omitNow: boolean;
+        freshIds: readonly string[];
+      }): Promise<{
+        status: string;
+        deletedRows: number;
+        batchesExecuted: number;
+        remainingIds: string[];
+      }> => {
+        const writeDb = getOceanBaseExecutor({ datasource: 'main', runtime: defaultRuntime });
+        await writeDb.deleteFrom('_fg_test_ttl_datestr').execute();
+
+        const cutoffMs = cutoff.getTime();
+        const expiredBefore = new Date(cutoffMs - (omitNow ? 60_000 : 1));
+        const expiredAt = new Date(cutoffMs - (omitNow ? 30_000 : 0));
+        const freshAfter = new Date(cutoffMs + (omitNow ? 60_000 : 1));
+
+        const rowsToInsert = [
+          { _id: createEntityId(), expired_time: expiredBefore },
+          { _id: createEntityId(), expired_time: expiredBefore },
+          { _id: createEntityId(), expired_time: expiredAt },
+          { _id: createEntityId(), expired_time: expiredAt },
+          { _id: createEntityId(), expired_time: expiredAt },
+          { _id: createEntityId(), expired_time: expiredAt },
+          { _id: createEntityId(), expired_time: expiredAt },
+          ...freshIds.map((id) => ({ _id: id, expired_time: freshAfter }))
+        ];
+        await writeDb.insertInto('_fg_test_ttl_datestr').values(rowsToInsert).execute();
+
+        const report = await runOceanBaseTtlPolicy({
+          runtime: targetRuntime,
+          policy,
+          physicalDatasource: 'main',
+          ...(omitNow ? {} : { now: cutoff })
+        });
+        const remaining = await writeDb
+          .selectFrom('_fg_test_ttl_datestr')
+          .select('_id')
+          .orderBy('_id', 'asc')
+          .execute();
+        const remainingIds = remaining.map((row) => String(row._id));
+        expect(remainingIds).toEqual(freshIds);
+
+        return {
+          status: report.status,
+          deletedRows: report.deletedRows,
+          batchesExecuted: report.batchesExecuted,
+          remainingIds
+        };
+      };
+
+      const fixedCutoff = new Date('2026-12-19T06:00:00.456Z');
+      const explicitFreshIds = [createEntityId(), createEntityId(), createEntityId()].sort();
+      const explicitDefault = await runScenario({
+        targetRuntime: defaultRuntime,
+        cutoff: fixedCutoff,
+        omitNow: false,
+        freshIds: explicitFreshIds
+      });
+      const explicitDateStrings = await runScenario({
+        targetRuntime: dateStringsRuntime,
+        cutoff: fixedCutoff,
+        omitNow: false,
+        freshIds: explicitFreshIds
+      });
+      expect(explicitDefault).toEqual({
+        status: 'completed',
+        deletedRows: 7,
+        batchesExecuted: 3,
+        remainingIds: explicitFreshIds
+      });
+      expect(explicitDateStrings).toEqual(explicitDefault);
+
+      const serverClockBase = await readOceanBaseServerUtcNow(defaultDb);
+      const serverFreshIds = [createEntityId(), createEntityId(), createEntityId()].sort();
+      const serverDefault = await runScenario({
+        targetRuntime: defaultRuntime,
+        cutoff: serverClockBase,
+        omitNow: true,
+        freshIds: serverFreshIds
+      });
+      const serverDateStrings = await runScenario({
+        targetRuntime: dateStringsRuntime,
+        cutoff: serverClockBase,
+        omitNow: true,
+        freshIds: serverFreshIds
+      });
+      expect(serverDefault).toEqual({
+        status: 'completed',
+        deletedRows: 7,
+        batchesExecuted: 3,
+        remainingIds: serverFreshIds
+      });
+      expect(serverDateStrings).toEqual(serverDefault);
+    } finally {
+      await defaultRuntime?.close().catch(() => undefined);
+      await dateStringsRuntime?.close().catch(() => undefined);
+      await adminPool.query(`DROP DATABASE IF EXISTS \`${dbName}\``).catch(() => undefined);
       await adminPool.end().catch(() => undefined);
     }
   }, 90_000);

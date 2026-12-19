@@ -1,12 +1,11 @@
 import { sql, type Kysely } from 'kysely';
 import z from 'zod';
 import type { RedisLeaseContext } from '../../../redis/caches/lease';
-import { DbConfigurationError, hasDbErrorCode } from '../../errors';
-import { PersistedDateSchema } from '../../parse';
+import { DbConfigurationError, DbError, hasDbErrorCode } from '../../errors';
 import { getDbRuntime, type DbRuntime } from '../../runtime';
 import { runInTransaction } from '../../transaction';
 import type { DbDatasource, DbLogger } from '../../types';
-import { getOceanBaseExecutor } from '../base';
+import { getOceanBaseExecutor, parseOceanBaseUtcDate, queryOceanBaseServerTime } from '../base';
 import {
   OceanBaseTtlError,
   resolveOceanBaseTtlExecutionLimits,
@@ -35,13 +34,21 @@ export type OceanBaseTtlBatchProgress = {
   batchesExecuted: number;
 };
 
-const ServerUtcNowRowSchema = z.object({
-  now_utc: PersistedDateSchema
+const OceanBaseUtcDateSchema = z.unknown().transform((raw, ctx): Date => {
+  const parsed = parseOceanBaseUtcDate(raw);
+  if (parsed === null) {
+    ctx.addIssue({
+      code: 'custom',
+      message: 'Expected valid OceanBase Date or UTC timestamp string'
+    });
+    return z.NEVER;
+  }
+  return parsed;
 });
 
 const TtlCursorRowSchema = z.object({
   _ttl_id: z.string().min(1),
-  _ttl_time: PersistedDateSchema
+  _ttl_time: OceanBaseUtcDateSchema
 });
 
 type TtlCursor = {
@@ -126,16 +133,18 @@ const readPrimitiveColumnValue = (
 
 /** 读取 OceanBase 服务端 `UTC_TIMESTAMP(3)`，保证多实例过期判定共用同一权威时钟。 */
 export const readOceanBaseServerUtcNow = async (db: DynamicDb): Promise<Date> => {
-  const result = await sql`SELECT UTC_TIMESTAMP(3) AS now_utc`.execute(db);
-  const parsed = ServerUtcNowRowSchema.safeParse(result.rows[0]);
-  if (!parsed.success) {
-    throw new OceanBaseTtlError({
-      reason: 'execution_failed',
-      message: 'Failed to read OceanBase server UTC_TIMESTAMP(3)',
-      cause: parsed.error
-    });
+  try {
+    return await queryOceanBaseServerTime(db);
+  } catch (error) {
+    if (error instanceof DbError && error.code === 'DB_OPERATION_FAILED') {
+      throw new OceanBaseTtlError({
+        reason: 'execution_failed',
+        message: 'Failed to read OceanBase server UTC_TIMESTAMP(3)',
+        cause: error
+      });
+    }
+    throw error;
   }
-  return parsed.data.now_utc;
 };
 
 const resolvePolicyCutoff = async ({
