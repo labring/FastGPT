@@ -11,6 +11,7 @@ import {
   isOceanBaseUniqueConflictOnKey,
   MAX_OCEANBASE_INSERT_CHUNK_SIZE,
   OceanBaseRepositoryBase,
+  parseOceanBaseJsonColumn,
   sqlBitmaskClear,
   sqlBitmaskHasAll,
   sqlBitmaskHasAny,
@@ -267,6 +268,17 @@ class TestHelperOceanBaseRepository extends OceanBaseRepositoryBase<
       })
       .where('_id', '=', id)
       .execute();
+  }
+
+  runInDomainTx<T>(
+    tx: DbSession | undefined,
+    fn: (
+      executor: ReturnType<TestHelperOceanBaseRepository['db']>,
+      activeTx: DbSession
+    ) => Promise<T>
+  ): Promise<T> {
+    const executor = this.db(tx);
+    return this.runWithTx({ tx, executor, fn });
   }
 }
 
@@ -638,6 +650,29 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
     await expect(
       detachedRepo.claimNextPending({ worker: 'w2', windowSize: 0 })
     ).rejects.toBeInstanceOf(DbConfigurationError);
+
+    // 5. runWithTx 复用外部 tx 或开启隐式事务，拒绝非激活 Runtime，parseOceanBaseJsonColumn 兼容双态
+    const reused = await repo.runInDomainTx(txManaged.session, async (_exec, activeTx) => {
+      expect(activeTx).toBe(txManaged.session);
+      return 'reused-tx';
+    });
+    expect(reused).toBe('reused-tx');
+
+    const implicit = await repo.runInDomainTx(undefined, async (_exec, activeTx) => {
+      expect(activeTx.dialect).toBe('oceanbase');
+      expect(activeTx.datasource).toBe('main');
+      return 'implicit-tx';
+    });
+    expect(implicit).toBe('implicit-tx');
+
+    await expect(
+      detachedRepo.runInDomainTx(undefined, async () => 'unreachable')
+    ).rejects.toBeInstanceOf(DbConfigurationError);
+
+    expect(parseOceanBaseJsonColumn('{"a":1}')).toEqual({ a: 1 });
+    expect(parseOceanBaseJsonColumn({ a: 1 })).toEqual({ a: 1 });
+    expect(parseOceanBaseJsonColumn('not-json')).toBe('not-json');
+    expect(parseOceanBaseJsonColumn(null)).toBeNull();
 
     txManaged.dispose('committed');
   });

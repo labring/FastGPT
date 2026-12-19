@@ -42,14 +42,14 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
 const { bridgeClientSessionToDbSession, mongoSessionRun } =
   await import('@fastgpt/service/common/mongo/sessionRun');
 
-describe('OpenApiTagService (MongoDB integration & session bridge)', () => {
+describe('OpenApiTagService (MongoDB integration, session bridge, and OceanBase routing)', () => {
   afterEach(async () => {
     resetDalRepoOverrides(openApiRepoOverrides);
     await closeDbRuntime();
     configureDalRuntime({ dialect: 'mongo' });
   });
 
-  it('bridges mongoSessionRun via bridgeClientSessionToDbSession and handles mixed OceanBase mode', async () => {
+  it('bridges mongoSessionRun, routes Phase 1B OceanBase transactions, and rejects cross-dialect tx', async () => {
     const teamId = createEntityId();
     const tmbId = createEntityId();
 
@@ -80,9 +80,74 @@ describe('OpenApiTagService (MongoDB integration & session bridge)', () => {
     expect(listed).toHaveLength(1);
     expect(listed[0]?.keyCount).toBe(1);
 
-    // 2. 切换至混合模式（主 oceanbase + 伴生 fallbackMongo），验证默认无 tx 时编排层自动开启 { repos } 事务，解绑失败回滚且不触发 OB runner
+    // 2. 默认 MongoDB 模式下，deleteOpenApiTag 无外部 tx 时在编排层自动开启 { repos } 事务，解绑失败回滚
+    openApiRepoOverrides.unbindTagFromPersonalKeys = async () => {
+      throw new Error('simulated unbind failure');
+    };
+    try {
+      await expect(
+        deleteOpenApiTag({
+          teamId,
+          tmbId,
+          tagId: created._id
+        })
+      ).rejects.toThrow('simulated unbind failure');
+    } finally {
+      resetDalRepoOverrides(openApiRepoOverrides);
+    }
+
+    // 回滚后标签与绑定均保留
+    expect((await listOpenApiTags({ teamId, tmbId, withKeyCount: true }))[0]?.keyCount).toBe(1);
+
+    // 显式传入 { dialect: 'mongo' } 事务的外部异常回滚同样生效
+    await expect(
+      runInTransaction(
+        async (mongoTx) => {
+          await deleteOpenApiTag({
+            teamId,
+            tmbId,
+            tagId: created._id,
+            tx: mongoTx
+          });
+          throw new Error('rollback delete & unbind');
+        },
+        { dialect: 'mongo' }
+      )
+    ).rejects.toThrow('rollback delete & unbind');
+
+    expect((await listOpenApiTags({ teamId, tmbId, withKeyCount: true }))[0]?.keyCount).toBe(1);
+
+    // 3. 活跃事务内并发/重复名映射为 CommonErrEnum.invalidParams，正常删除完成原子解绑
+    await expect(
+      runInTransaction(
+        async (mongoTx) =>
+          openApiTagService.createTag({
+            teamId,
+            tmbId,
+            name: ' bridged tag ',
+            tx: mongoTx
+          }),
+        { dialect: 'mongo' }
+      )
+    ).rejects.toBe(CommonErrEnum.invalidParams);
+
+    await deleteOpenApiTag({
+      teamId,
+      tmbId,
+      tagId: created._id
+    });
+
+    expect(await openApiTagService.listTags({ teamId, tmbId })).toEqual([]);
+    const keyAfterDelete = await findOneOpenApiDoc({ name: 'bridged key' });
+    expect(keyAfterDelete?.tagIds ?? []).toHaveLength(0);
+
+    // 4. 切换至混合模式（主 oceanbase + 伴生 fallbackMongo）：Phase 1B 双引擎仓储自动路由 OceanBase 事务，外方言 Mongo tx fail-closed
     await closeDbRuntime();
-    const mockOb = createMockOceanBaseKysely(() => ({ rows: [], numAffectedRows: BigInt(1) }));
+    const mockOb = createMockOceanBaseKysely((query) =>
+      query.sql.toLowerCase().startsWith('select')
+        ? { rows: [] }
+        : { rows: [], numAffectedRows: BigInt(1) }
+    );
     const obTxSpy = vi.fn(async ({ execute }) => execute(mockOb.db));
     configureDalRuntime({
       dialect: 'oceanbase',
@@ -106,106 +171,81 @@ describe('OpenApiTagService (MongoDB integration & session bridge)', () => {
     } finally {
       resetDalRepoOverrides(openApiRepoOverrides);
     }
-    expect(obTxSpy).not.toHaveBeenCalled();
+    expect(obTxSpy).toHaveBeenCalledTimes(1);
+    expect(mockOb.queries.some((q) => q.sql.includes('openapi_tags'))).toBe(true);
 
-    // 回滚后标签与绑定均保留
-    expect((await listOpenApiTags({ teamId, tmbId, withKeyCount: true }))[0]?.keyCount).toBe(1);
+    await expect(
+      deleteOpenApiTag({
+        teamId,
+        tmbId,
+        tagId: created._id
+      })
+    ).resolves.toBeUndefined();
+    expect(obTxSpy).toHaveBeenCalledTimes(2);
+    expect(mockOb.queries.some((q) => q.sql.includes('openapi_key_tags'))).toBe(true);
 
-    // 显式传入 { dialect: 'mongo' } 事务的外部异常回滚同样生效
-    await expect(
-      runInTransaction(
-        async (mongoTx) => {
-          await deleteOpenApiTag({
-            teamId,
-            tmbId,
-            tagId: created._id,
-            tx: mongoTx
-          });
-          throw new Error('rollback delete & unbind');
-        },
-        { dialect: 'mongo' }
-      )
-    ).rejects.toThrow('rollback delete & unbind');
-
-    expect((await listOpenApiTags({ teamId, tmbId, withKeyCount: true }))[0]?.keyCount).toBe(1);
-
-    // 3. 混合模式下传入 OceanBase tx 给 OpenApiTagService 与 OpenApiRepository 即使遇空输入/非法 ID 也必须 fail-closed
-    await expect(
-      runInTransaction(async (obTx) =>
-        openApiTagService.createTag({
-          teamId,
-          tmbId,
-          name: 'Wrong Dialect',
-          tx: obTx
-        })
-      )
-    ).rejects.toThrow(DbConfigurationError);
-    await expect(
-      runInTransaction(async (obTx) =>
-        openApiTagService.validateTags({
-          teamId,
-          tmbId,
-          tags: [],
-          tx: obTx
-        })
-      )
-    ).rejects.toThrow(DbConfigurationError);
-    await expect(
-      runInTransaction(async (obTx) =>
-        openApiTagService.getTagMap({
-          teamId,
-          tmbId,
-          tagIds: [],
-          tx: obTx
-        })
-      )
-    ).rejects.toThrow(DbConfigurationError);
-    const openApiRepo = injectRepo(OpenApiRepoToken);
-    await expect(
-      runInTransaction(async (obTx) =>
-        openApiRepo.countPersonalKeysByTagIds({
-          teamId: 'bad',
-          tmbId: 'bad',
-          tagIds: [],
-          tx: obTx
-        })
-      )
-    ).rejects.toThrow(DbConfigurationError);
-    await expect(
-      runInTransaction(async (obTx) =>
-        openApiRepo.unbindTagFromPersonalKeys({
-          teamId: 'bad',
-          tmbId: 'bad',
-          tagId: 'bad',
-          tx: obTx
-        })
-      )
-    ).rejects.toThrow(DbConfigurationError);
-    expect(obTxSpy).toHaveBeenCalledTimes(5);
-
-    // 4. 活跃事务内并发/重复名映射为 CommonErrEnum.invalidParams
+    // 混合模式下传入外方言 Mongo tx 给已接入 OceanBase 的 OpenApiTagService 与 OpenApiRepository 即使遇空输入/非法 ID 也必须 fail-closed
     await expect(
       runInTransaction(
         async (mongoTx) =>
           openApiTagService.createTag({
             teamId,
             tmbId,
-            name: ' bridged tag ',
+            name: 'Wrong Dialect',
             tx: mongoTx
           }),
         { dialect: 'mongo' }
       )
-    ).rejects.toBe(CommonErrEnum.invalidParams);
-
-    await deleteOpenApiTag({
-      teamId,
-      tmbId,
-      tagId: created._id
-    });
-    expect(obTxSpy).toHaveBeenCalledTimes(5);
-
-    expect(await openApiTagService.listTags({ teamId, tmbId })).toEqual([]);
-    const keyAfterDelete = await findOneOpenApiDoc({ name: 'bridged key' });
-    expect(keyAfterDelete?.tagIds ?? []).toHaveLength(0);
+    ).rejects.toThrow(DbConfigurationError);
+    await expect(
+      runInTransaction(
+        async (mongoTx) =>
+          openApiTagService.validateTags({
+            teamId,
+            tmbId,
+            tags: [],
+            tx: mongoTx
+          }),
+        { dialect: 'mongo' }
+      )
+    ).rejects.toThrow(DbConfigurationError);
+    await expect(
+      runInTransaction(
+        async (mongoTx) =>
+          openApiTagService.getTagMap({
+            teamId,
+            tmbId,
+            tagIds: [],
+            tx: mongoTx
+          }),
+        { dialect: 'mongo' }
+      )
+    ).rejects.toThrow(DbConfigurationError);
+    const openApiRepo = injectRepo(OpenApiRepoToken);
+    await expect(
+      runInTransaction(
+        async (mongoTx) =>
+          openApiRepo.countPersonalKeysByTagIds({
+            teamId: 'bad',
+            tmbId: 'bad',
+            tagIds: [],
+            tx: mongoTx
+          }),
+        { dialect: 'mongo' }
+      )
+    ).rejects.toThrow(DbConfigurationError);
+    await expect(
+      runInTransaction(
+        async (mongoTx) =>
+          openApiRepo.unbindTagFromPersonalKeys({
+            teamId: 'bad',
+            tmbId: 'bad',
+            tagId: 'bad',
+            tx: mongoTx
+          }),
+        { dialect: 'mongo' }
+      )
+    ).rejects.toThrow(DbConfigurationError);
+    expect(obTxSpy).toHaveBeenCalledTimes(2);
   });
 });
