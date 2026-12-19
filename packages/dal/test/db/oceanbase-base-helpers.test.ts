@@ -674,7 +674,7 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
       detachedRepo.claimNextPending({ worker: 'w2', windowSize: 0 })
     ).rejects.toBeInstanceOf(DbConfigurationError);
 
-    // 5. runWithTx 复用外部 tx 或开启隐式事务，拒绝非激活 Runtime，parseOceanBaseJsonColumn 兼容双态
+    // 5. prepareWriteTx 复用外部 tx 或开启隐式事务，拒绝非激活 Runtime，parseOceanBaseJsonColumn 兼容双态
     const reused = await repo.runInDomainTx(txManaged.session, async (_exec, activeTx) => {
       expect(activeTx).toBe(txManaged.session);
       return 'reused-tx';
@@ -1133,7 +1133,7 @@ describe('@fastgpt/dal/db/oceanbase/base live OceanBase primitives', () => {
       expect(Number((await repo.findById(idOwner))?.perm)).toBe(OwnerPermissionVal - 0b100);
       expect(sortedBitIds).toHaveLength(5);
 
-      // 5. 实库验证 runWithTx 父子同事务原子回滚（exec 与 activeTx 唯一绑定同一事务连接，回滚后父子均剩 0 行）
+      // 5. 实库验证 prepareWriteTx 父子同事务原子回滚（exec 与 activeTx 唯一绑定同一事务连接，回滚后父子均剩 0 行）
       await harness.clearAll();
       const rollbackParentId = createEntityId();
       await expect(

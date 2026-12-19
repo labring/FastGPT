@@ -946,13 +946,14 @@ describe('@fastgpt/dal OceanBase versioned DDL migrator (L0)', () => {
         path.join(domainDir, 'oceanbase/table.ts'),
         `export const SAMPLE_DDL = ${JSON.stringify(SAMPLE_DDL)};\n`
       );
-      // 合法 repo.ts（使用 CONVERT+ESCAPE '!'、字符串字面量 'like'、反引号 `like` 及正常调用 this.withUniqueConflict）
+      // 合法 repo.ts（通过 sqlLikeWithEscape 构造 LIKE、保留字符串 'like' 与反引号 `like` 及正常调用 this.withUniqueConflict）
       const cleanRepoPath = path.join(domainDir, 'oceanbase/repo.ts');
       const cleanRepoSource = [
         "import { sql } from 'kysely';",
+        "import { escapeOceanBaseLikePattern, sqlLikeWithEscape } from '@fastgpt/dal/db/oceanbase/base';",
         'export class SampleObRepo extends OceanBaseRepositoryBase {',
         "  constructor() { super({ tableName: 'sample_domains' }); }",
-        "  search(p: Buffer) { return sql`name LIKE CONVERT(${p} USING utf8mb4) COLLATE utf8mb4_bin ESCAPE '!' AND kind = 'like' AND \\`like\\` = 1`; }",
+        "  search(p: string) { return [sqlLikeWithEscape('name', `${escapeOceanBaseLikePattern(p)}%`), sql`kind = 'like' AND \\`like\\` = 1 /* LIKE */ -- ILIKE`]; }",
         '  insertSafe(fn: () => Promise<void>) { return this.withUniqueConflict(fn); }',
         '}'
       ].join('\n');
@@ -969,11 +970,17 @@ describe('@fastgpt/dal OceanBase versioned DDL migrator (L0)', () => {
         fs.writeFileSync(cleanRepoPath, body);
         return inspectOceanBaseRepoRedlines(cleanRepoPath, 'sampleDomain');
       };
-      expect(
-        writeTempRepo(
-          "import { sql } from 'kysely';\nexport const q = (p: string) => sql`name LIKE ${p} OR code LIKE ${p} ESCAPE '!'`;\n"
-        )
-      ).toEqual([expect.stringContaining("without explicit non-backslash ESCAPE '!'")]);
+      for (const badRawSqlLike of [
+        "import { sql } from 'kysely';\nexport const q = (p: string) => sql`name LIKE ${p}`;\n",
+        "import { sql } from 'kysely';\nexport const q = (p: string) => sql`name LIKE ${p} ESCAPE '!'`;\n",
+        "import { sql } from 'kysely';\nexport const q = (p: string) => sql`name LIKE ${p} ESCAPE '\\\\'`;\n",
+        "import { sql } from 'kysely';\nexport const q = (p: string) => sql`a = '\\\\' AND name LIKE ${p} AND b = 'x'`;\n",
+        "import { sql } from 'kysely';\nexport const q = (p: string) => sql`name ILIKE ${p}`;\n"
+      ]) {
+        expect(writeTempRepo(badRawSqlLike)).toEqual([
+          expect.stringContaining('hand-writes SQL LIKE/ILIKE')
+        ]);
+      }
       for (const badKyselyLike of [
         "export const q = (db: any, p: string) => db.selectFrom('t').where((e: any) => e('name', 'like', p));\n",
         "export const q = (db: any) => db.selectFrom('t').innerJoin('rules', (j: any) => j.on('t.name', 'like', 'abc%'));\n",
@@ -1011,9 +1018,7 @@ describe('@fastgpt/dal OceanBase versioned DDL migrator (L0)', () => {
           'export class SampleObRepo extends OceanBaseRepositoryBase {',
           "  constructor() { super({ tableName: 'sample_domains' }); }",
           "  bad1(db: any) { return db.selectFrom('t').where('name', 'like', '%a%'); }",
-          "  bad2(p: string) { return sql`name LIKE ${p} ESCAPE '\\\\'`; }",
-          '  bad3(p: string) { return sql`name LIKE ${p}`; }',
-          '  bad4(p: string, esc: string) { return sql`name LIKE ${p} ESCAPE ${esc}`; }',
+          '  bad2(p: string) { return sql`name LIKE ${p}`; }',
           '}'
         ].join('\n')
       );
@@ -1035,9 +1040,7 @@ describe('@fastgpt/dal OceanBase versioned DDL migrator (L0)', () => {
           expect.stringContaining('Disallowed entry "helpers.ts"'),
           expect.stringContaining('oceanbase/ contains disallowed entry "helpers.ts"'),
           expect.stringContaining('uses Kysely "like" without non-backslash ESCAPE'),
-          expect.stringContaining('backslash or invalid ESCAPE'),
-          expect.stringContaining('dynamic ESCAPE'),
-          expect.stringContaining("without explicit non-backslash ESCAPE '!'"),
+          expect.stringContaining('hand-writes SQL LIKE/ILIKE'),
           expect.stringContaining('redefines "withSampleUniqueConflict"')
         ])
       );
