@@ -240,6 +240,19 @@ describe('AppChatLogRepository Phase 1A dialect, schema purity & contract backen
     for (const q of dashQueries) {
       expect(q.sql.toUpperCase()).not.toContain('CONVERT_TZ');
     }
+
+    const preSearchCount = queries.length;
+    await repo.aggregateUsers({
+      teamId,
+      appId,
+      dateStart: now,
+      dateEnd: now,
+      userIdSearch: 'u!100%_a\\b'
+    });
+    const searchSql = queries.slice(preSearchCount)[0]!.sql;
+    expect(searchSql).toContain("ESCAPE '!'");
+    expect(searchSql).not.toContain("ESCAPE '\\\\'");
+    expect(queries.slice(preSearchCount)[0]!.parameters).toContain('%u!!100!%!_a\\b%');
   });
 
   it('registers both mongo and oceanbase backends when OceanBase DDL config is supplied', () => {

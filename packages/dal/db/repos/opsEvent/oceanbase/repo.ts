@@ -19,6 +19,7 @@ import {
 import { PaginationPageSizeLimit } from '@fastgpt/global/openapi/api';
 import {
   DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
+  escapeOceanBaseLikePattern,
   OceanBaseRepositoryBase,
   parseOceanBaseJsonColumn
 } from '../../../oceanbase/base';
@@ -59,8 +60,6 @@ const KNOWN_SPECIFIC_SANDBOX_ERROR_CATEGORIES = SandboxErrorCategoryValues.filte
 
 const opsEventNotExpiredSql = (): RawBuilder<SqlBool> =>
   sql<SqlBool>`\`expire_at\` > UTC_TIMESTAMP(3)`;
-
-const escapeSqlLikePattern = (keyword: string): string => keyword.replace(/[\\%_]/g, '\\$&');
 
 type SelectedOpsEventRow = {
   _id: string;
@@ -391,11 +390,11 @@ export class OceanBaseOpsEventRepository
     // 显式 IS NOT NULL 守卫可空列，防止 SQL 三值逻辑下 NOT(keywordMatchSql) 对 NULL 列评估为 UNKNOWN 漏行。
     const keywordMatchSql = hasKeyword
       ? (() => {
-          const likePattern = `%${escapeSqlLikePattern(trimmedKeyword)}%`;
+          const likePattern = `%${escapeOceanBaseLikePattern(trimmedKeyword)}%`;
           return sql<SqlBool>`(
-            (\`resource_id\` IS NOT NULL AND LOWER(\`resource_id\`) LIKE LOWER(${likePattern}) ESCAPE '\\\\')
-            OR (\`source_id\` IS NOT NULL AND LOWER(\`source_id\`) LIKE LOWER(${likePattern}) ESCAPE '\\\\')
-            OR LOWER(\`message\`) LIKE LOWER(${likePattern}) ESCAPE '\\\\'
+            (\`resource_id\` IS NOT NULL AND LOWER(\`resource_id\`) LIKE LOWER(${likePattern}) ESCAPE '!')
+            OR (\`source_id\` IS NOT NULL AND LOWER(\`source_id\`) LIKE LOWER(${likePattern}) ESCAPE '!')
+            OR LOWER(\`message\`) LIKE LOWER(${likePattern}) ESCAPE '!'
           )`;
         })()
       : undefined;

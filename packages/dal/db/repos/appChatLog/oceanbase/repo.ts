@@ -7,6 +7,7 @@ import { ChatSourceReadSchema } from '@fastgpt/global/core/chat/schema';
 import { isDbUniqueConflictError } from '../../../errors';
 import {
   DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
+  escapeOceanBaseLikePattern,
   OceanBaseRepositoryBase
 } from '../../../oceanbase/base';
 import { compareUtf8Bin, mergeSortedPartitionWindow } from '../../../oceanbase/partitionMerge';
@@ -68,8 +69,6 @@ const buildActiveChatKey = ({
   createHash('sha256')
     .update(JSON.stringify([teamId, appId, chatId]))
     .digest('hex');
-
-const escapeSqlLikePattern = (keyword: string): string => keyword.replace(/[\\%_]/g, '\\$&');
 
 const buildNormalizedSourceSql = (): RawBuilder<string> => {
   const knownLiterals = sql.join(KNOWN_CHAT_SOURCE_VALUES.map((value) => sql.lit(value)));
@@ -666,8 +665,8 @@ export class OceanBaseAppChatLogRepository
 
     const likeSql = hasSearch
       ? (() => {
-          const likePattern = `%${escapeSqlLikePattern(trimmedSearch)}%`;
-          return sql<SqlBool>`LOWER(\`user_id\`) LIKE LOWER(${likePattern}) ESCAPE '\\\\'`;
+          const likePattern = `%${escapeOceanBaseLikePattern(trimmedSearch)}%`;
+          return sql<SqlBool>`LOWER(\`user_id\`) LIKE LOWER(${likePattern}) ESCAPE '!'`;
         })()
       : undefined;
     const userIdChunks =

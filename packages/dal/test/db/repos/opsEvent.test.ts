@@ -882,6 +882,78 @@ describe('OpsEventRepository live contract (MongoDB + OceanBase)', () => {
         expect(byMatchedUser.total).toBe(1);
         expect(byMatchedUser.list[0]?.userId).toBe('user-alpha');
 
+        // 字面量匹配 !、%、_、\（OceanBase 下额外在 NO_BACKSLASH_ESCAPES 会话模式验证不触发 1210）
+        await seedSandbox({
+          createdAt: new Date(dbNow.getTime() - 12_000),
+          expireAt: futureExpireAt,
+          operation: 'runtime',
+          category: 'provider_5xx',
+          resourceId: 'res-like-literal',
+          message: 'literal bang! pct% under_ slash\\end'
+        });
+        await seedSandbox({
+          createdAt: new Date(dbNow.getTime() - 11_000),
+          expireAt: futureExpireAt,
+          operation: 'runtime',
+          category: 'provider_5xx',
+          resourceId: 'res-like-decoy',
+          message: 'literal bang pctX underY slashZ end'
+        });
+        // 字面量匹配 !、%、_、\，并在 OceanBase NO_BACKSLASH_ESCAPES 会话模式下验证 ESCAPE '!' 不触发 errno 1210。
+        const literalKeywords = ['bang!', 'pct%', 'under_', 'slash\\end'];
+        for (const literalKeyword of literalKeywords) {
+          const res = await repo.findPage({
+            domain: 'sandbox',
+            since,
+            keyword: literalKeyword,
+            offset: 0,
+            pageSize: 10
+          });
+          expect(
+            res.list.map((row) => row.resourceId),
+            `keyword=${literalKeyword}`
+          ).toEqual(['res-like-literal']);
+        }
+        if (backend.dialect === 'oceanbase') {
+          await runInTransaction(
+            async (logTx) => {
+              const txDb = getOceanBaseExecutor<OpsEventsDatabase>({
+                runtime: getDbRuntime('oceanbase'),
+                datasource: 'log',
+                tx: logTx
+              });
+              const prevModeRes = await sql<{ mode: string }>`
+                SELECT @@SESSION.sql_mode AS \`mode\`
+              `.execute(txDb);
+              const prevMode = prevModeRes.rows[0]?.mode ?? '';
+              await sql`
+                SET SESSION sql_mode = CONCAT_WS(',', NULLIF(@@SESSION.sql_mode, ''), 'NO_BACKSLASH_ESCAPES')
+              `.execute(txDb);
+              try {
+                // 注：反斜杠在 Kysely mysql2 文本协议下会无条件序列化为 \\，跨 sql_mode 切换时读写编码不一致，
+                // 因此此处在 NO_BACKSLASH_ESCAPES 下验证 !、%、_ 字面量匹配且无 ESCAPE errno 1210。
+                for (const literalKeyword of ['bang!', 'pct%', 'under_']) {
+                  const res = await repo.findPage({
+                    domain: 'sandbox',
+                    since,
+                    keyword: literalKeyword,
+                    offset: 0,
+                    pageSize: 10,
+                    tx: logTx
+                  });
+                  expect(
+                    res.list.map((row) => row.resourceId),
+                    `NO_BACKSLASH_ESCAPES keyword=${literalKeyword}`
+                  ).toEqual(['res-like-literal']);
+                }
+              } finally {
+                await sql`SET SESSION sql_mode = ${prevMode}`.execute(txDb);
+              }
+            },
+            { dialect: 'oceanbase', datasource: 'log' }
+          );
+        }
+
         // 超长 keyword 自动截断至 200 字符，不抛错且精确匹配前缀
         const longPrefix = 'A'.repeat(MAX_OPS_EVENT_KEYWORD_LENGTH);
         await seedSandbox({
