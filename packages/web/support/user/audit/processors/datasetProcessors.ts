@@ -219,7 +219,9 @@ export const processDatasetConfigUpdateSpecific = (
       }
       if (
         itemKey === datasetConfigAuditItemLabelMap[DatasetConfigAuditItemEnum.AGENT_MODEL] ||
-        itemKey === datasetConfigAuditItemLabelMap[DatasetConfigAuditItemEnum.VLM_MODEL]
+        itemKey === datasetConfigAuditItemLabelMap[DatasetConfigAuditItemEnum.VLM_MODEL] ||
+        itemKey === datasetConfigAuditItemLabelMap[DatasetConfigAuditItemEnum.AUDIO_MODEL] ||
+        itemKey === datasetConfigAuditItemLabelMap[DatasetConfigAuditItemEnum.VIDEO_MODEL]
       ) {
         return 'model';
       }

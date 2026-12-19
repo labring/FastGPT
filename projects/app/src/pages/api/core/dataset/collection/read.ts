@@ -99,7 +99,9 @@ async function handler(req: ApiRequestProps): Promise<ReadCollectionSourceRespon
 
   const sourceUrl = await (async () => {
     if (
-      collection.type === DatasetCollectionTypeEnum.file &&
+      (collection.type === DatasetCollectionTypeEnum.file ||
+        collection.type === DatasetCollectionTypeEnum.audio ||
+        collection.type === DatasetCollectionTypeEnum.video) &&
       collection.fileId &&
       isS3ObjectKey(collection.fileId, 'dataset') &&
       // fileId 必须属于集合所属 dataset，避免外库文件被签发下载直链。

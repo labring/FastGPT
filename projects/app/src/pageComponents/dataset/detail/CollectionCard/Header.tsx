@@ -319,6 +319,48 @@ const Header = ({
                                 }
                               })
                             )
+                          },
+                          {
+                            label: (
+                              <Flex>
+                                <MyIcon name={'core/dataset/audioCollection'} mr={2} w={'20px'} />
+                                {t('dataset:core.dataset.Audio collection')}
+                              </Flex>
+                            ),
+                            disabled:
+                              !datasetDetail.audioModel?.modelId ||
+                              datasetDetail.audioModel.isActive === false,
+                            disabledTip: t('dataset:please_config_audio_model_first'),
+                            onClick: blockMissingIndexModel(() =>
+                              router.replace({
+                                query: {
+                                  ...router.query,
+                                  currentTab: TabEnum.import,
+                                  source: ImportDataSourceEnum.audioDataset
+                                }
+                              })
+                            )
+                          },
+                          {
+                            label: (
+                              <Flex>
+                                <MyIcon name={'core/dataset/videoCollection'} mr={2} w={'20px'} />
+                                {t('dataset:core.dataset.Video collection')}
+                              </Flex>
+                            ),
+                            disabled:
+                              !datasetDetail.videoModel?.modelId ||
+                              datasetDetail.videoModel.isActive === false,
+                            disabledTip: t('dataset:please_config_video_model_first'),
+                            onClick: blockMissingIndexModel(() =>
+                              router.replace({
+                                query: {
+                                  ...router.query,
+                                  currentTab: TabEnum.import,
+                                  source: ImportDataSourceEnum.videoDataset
+                                }
+                              })
+                            )
                           }
                         ]
                       : []),

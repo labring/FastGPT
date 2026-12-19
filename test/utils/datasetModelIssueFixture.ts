@@ -6,7 +6,16 @@ export const getDatasetRawCollection = () => connectionMongo.connection.collecti
 export const findDatasetRawDoc = async (id: string | Types.ObjectId) => {
   const row = await getDatasetRawCollection().findOne({ _id: new Types.ObjectId(id) });
   if (row === null) return null;
-  const { _id, agentModelId, vlmModelId, vectorModelId, modelIssues, ...fields } = row;
+  const {
+    _id,
+    agentModelId,
+    vlmModelId,
+    audioModelId,
+    videoModelId,
+    vectorModelId,
+    modelIssues,
+    ...fields
+  } = row;
   const normalizeSlot = (value: unknown) =>
     value instanceof Types.ObjectId ? value.toHexString() : value;
   return {
@@ -15,6 +24,8 @@ export const findDatasetRawDoc = async (id: string | Types.ObjectId) => {
     _id: _id.toHexString(),
     agentModelId: normalizeSlot(agentModelId),
     vlmModelId: normalizeSlot(vlmModelId),
+    audioModelId: normalizeSlot(audioModelId),
+    videoModelId: normalizeSlot(videoModelId),
     vectorModelId: normalizeSlot(vectorModelId)
   };
 };

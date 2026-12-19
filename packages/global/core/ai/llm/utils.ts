@@ -2,10 +2,14 @@ import type { ReasoningEffort } from './type';
 import type { LLMModelDataType, ReasoningEffortLevel } from '../model/schema';
 import { ChatCompletionRequestMessageRoleEnum, REASONING_EFFORT_LEVELS } from '../constants';
 
+const MEDIA_CITE_BLOCK_REGEX =
+  /(?:^|\r?\n)[ \t]*```media-cite[ \t]*(?:\r?\n[\s\S]*?(?:\r?\n[ \t]*```[ \t]*|$)|$)/gi;
+
 export const removeDatasetCiteText = (text: string, retainDatasetCite: boolean) => {
   return retainDatasetCite
     ? text.replace(/[\[【]id[\]】]\(CITE\)/g, '')
     : text
+        .replace(MEDIA_CITE_BLOCK_REGEX, '')
         .replace(/[\[【]([a-f0-9]{24})[\]】](?:\([^\)]*\)?)?/g, '')
         .replace(/[\[【]id[\]】]\(CITE\)/g, '');
 };

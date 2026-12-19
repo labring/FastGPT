@@ -72,7 +72,8 @@ const QuoteList = React.memo(function QuoteList({
           ...item,
           q: currentFilterItem?.q || '',
           a: currentFilterItem?.a || '',
-          imagePreivewUrl: currentFilterItem?.imagePreivewUrl
+          imagePreivewUrl: currentFilterItem?.imagePreivewUrl,
+          metadata: item.metadata ?? currentFilterItem?.metadata
         };
       }
 

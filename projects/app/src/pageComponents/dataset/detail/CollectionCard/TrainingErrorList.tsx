@@ -1,5 +1,6 @@
 import { FixedTableContainer } from '@fastgpt/web/components/common/FixedTable';
 import { Box, Button, Flex, Table, Tbody, Td, Th, Thead, Tr } from '@chakra-ui/react';
+import type { DatasetCollectionTypeRead } from '@fastgpt/global/core/dataset/type';
 import type {
   GetDatasetTrainingErrorBody,
   GetTrainingDataDetailResponse,
@@ -30,7 +31,7 @@ import {
   updateTrainingData
 } from '@/web/core/dataset/api/training';
 import { formatTrainingStageText } from '@/web/core/dataset/trainingStatus';
-import { isKnownTrainingMode } from '@fastgpt/global/core/dataset/utils';
+import { isKnownTrainingMode, isMediaCollectionType } from '@fastgpt/global/core/dataset/utils';
 import TrainingErrorEditView from './TrainingErrorEditView';
 import {
   canEditTrainingErrorItem,
@@ -39,7 +40,7 @@ import {
 } from './trainingErrorUtils';
 
 export type TrainingErrorScope =
-  | { type: 'collection'; collectionId: string }
+  | { type: 'collection'; collectionId: string; collectionType?: DatasetCollectionTypeRead }
   | { type: 'dataset'; datasetId: string };
 
 type TrainingErrorListItem = TrainingErrorItemType | TrainingErrorGroupType;
@@ -91,6 +92,7 @@ const TrainingStageText = ({ item }: { item: TrainingErrorItemType }) => {
 
 const ActionButtons = ({
   item,
+  isMediaCollection = false,
   isRetryLoading,
   isEditLoading,
   isDeleteLoading,
@@ -99,6 +101,7 @@ const ActionButtons = ({
   onDelete
 }: {
   item: TrainingErrorItemType;
+  isMediaCollection?: boolean;
   isRetryLoading: boolean;
   isEditLoading: boolean;
   isDeleteLoading: boolean;
@@ -113,19 +116,21 @@ const ActionButtons = ({
     <Flex alignItems={'center'} justifyContent={'center'} w={'100px'} gap={1}>
       {canOperate && (
         <>
-          <MyIconButton
-            as="button"
-            aria-label={t('dataset:dataset.ReTrain')}
-            tip={t('dataset:dataset.ReTrain')}
-            icon={'common/confirm/restoreTip'}
-            w={7}
-            h={7}
-            hoverBg="primary.50"
-            isLoading={isRetryLoading}
-            aria-disabled={isRetryLoading}
-            onClick={() => onRetry(item)}
-          />
-          {canEditTrainingErrorItem(item.mode) && (
+          {!isMediaCollection && (
+            <MyIconButton
+              as="button"
+              aria-label={t('dataset:dataset.ReTrain')}
+              tip={t('dataset:dataset.ReTrain')}
+              icon={'common/confirm/restoreTip'}
+              w={7}
+              h={7}
+              hoverBg="primary.50"
+              isLoading={isRetryLoading}
+              aria-disabled={isRetryLoading}
+              onClick={() => onRetry(item)}
+            />
+          )}
+          {!isMediaCollection && canEditTrainingErrorItem(item.mode) && (
             <MyIconButton
               as="button"
               aria-label={t('dataset:dataset.Edit_Chunk')}
@@ -141,8 +146,8 @@ const ActionButtons = ({
           )}
           <MyIconButton
             as="button"
-            aria-label={t('dataset:dataset.Delete_Chunk')}
-            tip={t('dataset:dataset.Delete_Chunk')}
+            aria-label={isMediaCollection ? t('common:Delete') : t('dataset:dataset.Delete_Chunk')}
+            tip={isMediaCollection ? t('common:Delete') : t('dataset:dataset.Delete_Chunk')}
             icon={'delete'}
             w={7}
             h={7}
@@ -182,6 +187,13 @@ const TrainingErrorList = ({
       title: t('dataset:training.delete_rebuild_data_title'),
       content: t('dataset:training.delete_rebuild_data_content')
     });
+  const {
+    openConfirm: openMediaRebuildCancelConfirm,
+    ConfirmModal: MediaRebuildCancelConfirmModal
+  } = useConfirm({
+    title: t('dataset:training.cancel_media_rebuild_title'),
+    content: t('dataset:training.cancel_media_rebuild_content')
+  });
   const [editChunk, setEditChunk] = useState<GetTrainingDataDetailResponse>();
   const collectionScrollRef = useRef<HTMLDivElement>(null);
   const collectionAutoFillOffsetRef = useRef<number>();
@@ -422,13 +434,16 @@ const TrainingErrorList = ({
     const collectionId = getItemCollectionId(item);
     return getData({ collectionId, dataId: String(item._id) });
   };
-  const handleDeleteItem = (item: TrainingErrorItemType) => {
+  const handleDeleteItem = (item: TrainingErrorItemType, isMediaCollection = false) => {
     if (!isKnownTrainingMode(item.mode)) return;
     if (!checkPermission(permission.hasManagePer)) return;
 
     const collectionId = getItemCollectionId(item);
     const onDelete = () => deleteData({ collectionId, dataId: String(item._id) });
     if (isRebuildTrainingMode(item.mode)) {
+      if (isMediaCollection) {
+        return openMediaRebuildCancelConfirm({ onConfirm: onDelete })();
+      }
       return openRebuildDeleteConfirm({ onConfirm: onDelete })();
     }
     return onDelete();
@@ -643,12 +658,15 @@ const TrainingErrorList = ({
                     <Td w={'124px'} p={3}>
                       <ActionButtons
                         item={item}
+                        isMediaCollection={isMediaCollectionType(scope.collectionType)}
                         isRetryLoading={updateLoading}
                         isEditLoading={getDataLoading}
                         isDeleteLoading={deleteLoading}
                         onRetry={handleRetryItem}
                         onEdit={handleEditItem}
-                        onDelete={handleDeleteItem}
+                        onDelete={(target) =>
+                          handleDeleteItem(target, isMediaCollectionType(scope.collectionType))
+                        }
                       />
                     </Td>
                   </Tr>
@@ -717,12 +735,18 @@ const TrainingErrorList = ({
                             <Box flexShrink={0}>
                               <ActionButtons
                                 item={item}
+                                isMediaCollection={isMediaCollectionType(group.collection.type)}
                                 isRetryLoading={updateLoading}
                                 isEditLoading={getDataLoading}
                                 isDeleteLoading={deleteLoading}
                                 onRetry={handleRetryItem}
                                 onEdit={handleEditItem}
-                                onDelete={handleDeleteItem}
+                                onDelete={(target) =>
+                                  handleDeleteItem(
+                                    target,
+                                    isMediaCollectionType(group.collection.type)
+                                  )
+                                }
                               />
                             </Box>
                           </Flex>
@@ -760,6 +784,7 @@ const TrainingErrorList = ({
       )}
 
       <RebuildDeleteConfirmModal />
+      <MediaRebuildCancelConfirmModal />
       {showFooter && (
         <Flex justifyContent={'flex-end'} gap={3} mt={6} flexShrink={0}>
           <Button variant={'whiteBase'} onClick={onClose}>

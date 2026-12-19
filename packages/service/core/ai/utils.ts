@@ -201,10 +201,114 @@ const findIncompleteDatasetCiteStart = (text: string, maxCiteBufferLength: numbe
 };
 
 /**
- * 流式知识库引用（`[objectId](CITE)`）过滤器，供普通流与 prompt 工具流在可见正文阶段共用。
- * 每次先过滤并输出已确定的普通文本与完整引用，仅暂存末尾仍可能构成引用的候选片段直至确认或流结束。
+ * 关闭引用展示时，流式剥离 ` ```media-cite ... ``` ` 代码块，避免原始 ID 块泄露到纯文本出口。
+ */
+const createMediaCiteStreamFilter = () => {
+  const mediaCiteFencePrefix = '```media-cite';
+  const maxMediaCiteBufferLength = 4096;
+  let mediaCiteBuffer = '';
+
+  const feed = ({
+    text,
+    retainDatasetCite,
+    isStreamEnd
+  }: {
+    text: string;
+    retainDatasetCite: boolean;
+    isStreamEnd: boolean;
+  }): string => {
+    if (retainDatasetCite) {
+      return text;
+    }
+    if (!mediaCiteBuffer && !text.includes('`')) {
+      return text;
+    }
+
+    const buf = mediaCiteBuffer + text;
+    mediaCiteBuffer = '';
+
+    if (isStreamEnd) {
+      return removeDatasetCiteText(buf, false);
+    }
+
+    let out = '';
+    let pos = 0;
+
+    while (pos < buf.length) {
+      const tickIdx = buf.indexOf('`', pos);
+      if (tickIdx === -1) {
+        out += buf.slice(pos);
+        break;
+      }
+
+      out += buf.slice(pos, tickIdx);
+      const rest = buf.slice(tickIdx);
+      const lowerRest = rest.toLowerCase();
+
+      // 可能是尚未完整的 ```media-cite 起始围栏前缀，暂存等待后续分片。
+      if (rest.length < mediaCiteFencePrefix.length && mediaCiteFencePrefix.startsWith(lowerRest)) {
+        mediaCiteBuffer = rest;
+        break;
+      }
+
+      if (lowerRest.startsWith(mediaCiteFencePrefix)) {
+        const afterPrefix = rest.slice(mediaCiteFencePrefix.length);
+        const newlineIdx = afterPrefix.indexOf('\n');
+        if (newlineIdx === -1) {
+          if (/^[ \t\r]*$/.test(afterPrefix)) {
+            mediaCiteBuffer = rest;
+            break;
+          }
+          out += rest.slice(0, mediaCiteFencePrefix.length);
+          pos = tickIdx + mediaCiteFencePrefix.length;
+          continue;
+        }
+
+        const headerTrailing = afterPrefix.slice(0, newlineIdx);
+        if (!/^[ \t\r]*$/.test(headerTrailing)) {
+          out += rest.slice(0, mediaCiteFencePrefix.length);
+          pos = tickIdx + mediaCiteFencePrefix.length;
+          continue;
+        }
+
+        const bodyStart = mediaCiteFencePrefix.length + newlineIdx + 1;
+        const body = rest.slice(bodyStart);
+        const closeMatch = body.match(/(?:^|\r?\n)[ \t]*```[ \t]*(?=\r?\n|$)/);
+        if (!closeMatch || closeMatch.index === undefined) {
+          if (rest.length >= maxMediaCiteBufferLength) {
+            out += rest;
+            break;
+          }
+          mediaCiteBuffer = rest;
+          break;
+        }
+
+        if (out.endsWith('\r\n')) {
+          out = out.slice(0, -2);
+        } else if (out.endsWith('\n')) {
+          out = out.slice(0, -1);
+        }
+        pos = tickIdx + bodyStart + closeMatch.index + closeMatch[0].length;
+        continue;
+      }
+
+      out += '`';
+      pos = tickIdx + 1;
+    }
+
+    return out;
+  };
+
+  return { feed };
+};
+
+/**
+ * 流式知识库引用（` ```media-cite ... ``` ` 与 `[objectId](CITE)`）统一过滤器，
+ * 供普通流（`parseLLMStreamResponse`）与 prompt 工具流（`stream.ts`）在可见正文阶段共用。
+ * 每次先剥离媒体引用围栏，再过滤行内引用，仅暂存末尾仍可能构成引用的候选片段直至确认或流结束。
  */
 export const createDatasetCiteStreamFilter = () => {
+  const mediaCiteFilter = createMediaCiteStreamFilter();
   let citeBuffer = '';
   const maxCiteBufferLength = 32; // [Object](CITE)总长度为32
 
@@ -221,7 +325,13 @@ export const createDatasetCiteStreamFilter = () => {
       return text;
     }
 
-    const combined = citeBuffer + text;
+    const mediaStripped = mediaCiteFilter.feed({
+      text,
+      retainDatasetCite,
+      isStreamEnd
+    });
+
+    const combined = citeBuffer + mediaStripped;
     if (isStreamEnd) {
       citeBuffer = ''; // 清空缓冲区，避免重复输出
       return removeDatasetCiteText(combined, false);
@@ -369,6 +479,8 @@ export const assertModelAvailable = ({
   model,
   type,
   vision = false,
+  audio = false,
+  video = false,
   isServerDefault = false
 }: {
   model?:
@@ -382,6 +494,8 @@ export const assertModelAvailable = ({
       };
   type?: `${ModelTypeEnum}`;
   vision?: boolean;
+  audio?: boolean;
+  video?: boolean;
   isServerDefault?: boolean;
 }) => {
   const createError = (displayMessage?: string) =>
@@ -400,6 +514,18 @@ export const assertModelAvailable = ({
   if (
     vision &&
     !(model.type === ModelTypeEnum.llm && 'vision' in model.config && model.config.vision)
+  ) {
+    throw createError(`Model type mismatch: ${name}`);
+  }
+  if (
+    audio &&
+    !(model.type === ModelTypeEnum.llm && 'audio' in model.config && model.config.audio)
+  ) {
+    throw createError(`Model type mismatch: ${name}`);
+  }
+  if (
+    video &&
+    !(model.type === ModelTypeEnum.llm && 'video' in model.config && model.config.video)
   ) {
     throw createError(`Model type mismatch: ${name}`);
   }

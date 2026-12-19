@@ -401,7 +401,7 @@ export type DatasetCollectionCleanupTargetDTO = z.infer<
   typeof DatasetCollectionCleanupTargetReadSchema
 >;
 
-/** 召回反查来源展示窄 Read Schema（对齐 `datasetCollectionSelectField`）。 */
+/** 召回反查来源展示窄 Read Schema（对齐 `datasetCollectionSelectField`，未知或缺失集合类型单独降级为 undefined，避免整条召回来源被丢弃）。 */
 export const DatasetCollectionRecallSourceReadSchema = DatasetCollectionReadSchema.pick({
   _id: true,
   name: true,
@@ -410,6 +410,8 @@ export const DatasetCollectionRecallSourceReadSchema = DatasetCollectionReadSche
   apiFileId: true,
   externalFileId: true,
   externalFileUrl: true
+}).extend({
+  type: optionalFallbackEnum(DatasetCollectionTypeEnum)
 });
 export type DatasetCollectionRecallSourceDTO = z.infer<
   typeof DatasetCollectionRecallSourceReadSchema

@@ -695,6 +695,27 @@ describe('parseLLMStreamResponse', () => {
             '【资料】[docs](https://example.com)[0123456789abcdef01234567](CITE)[67e517e74767063e882d6861](CITE) end',
           responseContent: '【资料】[docs](https://example.com) end'
         }
+      },
+      {
+        // streamed ```media-cite``` block split across chunks
+        data: [
+          { content: '第一段\n`' },
+          { content: '``media-ci' },
+          { content: 'te\n67e517e74767063e882d6861\n`' },
+          { content: '``\n第二段' }
+        ],
+        correct: {
+          content: '第一段\n```media-cite\n67e517e74767063e882d6861\n```\n第二段',
+          responseContent: '第一段\n\n第二段'
+        }
+      },
+      {
+        // normal ts code block should pass through untouched
+        data: [{ content: '示例：\n```ts\nconst a = 1;\n```' }],
+        correct: {
+          content: '示例：\n```ts\nconst a = 1;\n```',
+          responseContent: '示例：\n```ts\nconst a = 1;\n```'
+        }
       }
     ];
 

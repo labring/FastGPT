@@ -25,6 +25,7 @@ import {
   DatasetSearchModeReadSchema,
   type SearchDataResponseQuoteListItemType
 } from '@fastgpt/global/core/dataset/type';
+import { parseDatasetDataMediaMeta } from '@fastgpt/global/core/dataset/utils';
 import {
   AgentPlanNodeStatusReadSchema,
   DispatchHistoryPreviewListReadSchema
@@ -87,17 +88,22 @@ const getResponseId = (response: ChatHistoryItemResType) => response.id || getNa
 
 const getParentId = (response: ChatHistoryItemResType) => response.parentId;
 
-const slimQuoteItem = (quote: SearchDataResponseQuoteListItemType) => ({
-  id: quote.id,
-  chunkIndex: quote.chunkIndex,
-  datasetId: quote.datasetId,
-  collectionId: quote.collectionId,
-  sourceId: quote.sourceId,
-  sourceName: quote.sourceName,
-  score: quote.score,
-  // 召回排名是调用方对比召回/重排的必备字段，必须随快照一起落库。
-  ...(quote.retrievalRank !== undefined ? { retrievalRank: quote.retrievalRank } : {})
-});
+const slimQuoteItem = (quote: SearchDataResponseQuoteListItemType) => {
+  const mediaMeta = parseDatasetDataMediaMeta(quote.metadata);
+  return {
+    id: quote.id,
+    chunkIndex: quote.chunkIndex,
+    datasetId: quote.datasetId,
+    collectionId: quote.collectionId,
+    ...(quote.collectionType ? { collectionType: quote.collectionType } : {}),
+    sourceId: quote.sourceId,
+    sourceName: quote.sourceName,
+    score: quote.score,
+    ...(mediaMeta ? { metadata: mediaMeta } : {}),
+    // 召回排名是调用方对比召回/重排的必备字段，必须随快照一起落库。
+    ...(quote.retrievalRank !== undefined ? { retrievalRank: quote.retrievalRank } : {})
+  };
+};
 
 /**
  * 数据集搜索节点可能携带完整 quote q/a 文本，体积很大且详情展示只需要来源元信息。
@@ -348,16 +354,20 @@ const normalizeReadQuoteItem = (
     | ChatItemResponsePreviewQuoteItem
     | ChatItemResponseQuoteAuthQuoteItem
     | SearchDataResponseQuoteListItemType
-): SearchDataResponseQuoteListItemType => ({
-  ...quote,
-  id: quote.id ?? '',
-  datasetId: 'datasetId' in quote ? (quote.datasetId ?? '') : '',
-  collectionId: quote.collectionId ?? '',
-  sourceName: 'sourceName' in quote ? (quote.sourceName ?? '') : '',
-  chunkIndex: 'chunkIndex' in quote ? (quote.chunkIndex ?? 0) : 0,
-  // 保留现行评分数组与历史数值评分（如 0.9），仅在缺失或已降级为 undefined 时兜底空数组。
-  score: 'score' in quote ? (quote.score ?? []) : []
-});
+): SearchDataResponseQuoteListItemType => {
+  const mediaMeta = 'metadata' in quote ? parseDatasetDataMediaMeta(quote.metadata) : undefined;
+  return {
+    ...quote,
+    id: quote.id ?? '',
+    datasetId: 'datasetId' in quote ? (quote.datasetId ?? '') : '',
+    collectionId: quote.collectionId ?? '',
+    sourceName: 'sourceName' in quote ? (quote.sourceName ?? '') : '',
+    chunkIndex: 'chunkIndex' in quote ? (quote.chunkIndex ?? 0) : 0,
+    ...(mediaMeta ? { metadata: mediaMeta } : { metadata: undefined }),
+    // 保留现行评分数组与历史数值评分（如 0.9），仅在缺失或已降级为 undefined 时兜底空数组。
+    score: 'score' in quote ? (quote.score ?? []) : []
+  };
+};
 
 /**
  * 将 `mode: 'preview'` 窄投影读出的节点响应转换为聊天列表预览消费的 `ChatHistoryItemResType`：

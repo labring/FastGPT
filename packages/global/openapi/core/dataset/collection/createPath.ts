@@ -13,6 +13,7 @@ import {
   CreateCollectionWithResultResponseSchema,
   CreateImageCollectionMultipartSchema,
   CreateLinkCollectionBodySchema,
+  CreateMediaCollectionByFileIdBodySchema,
   CreateTemplateCollectionMultipartSchema,
   CreateTextCollectionBodySchema,
   ReTrainingCollectionBodySchema,
@@ -94,6 +95,34 @@ export const DatasetCollectionCreatePath: OpenAPIPath = {
       responses: {
         200: {
           description: '成功返回集合 ID 及数据插入结果'
+        }
+      }
+    }
+  },
+
+  /* ============================================================
+   * 通过已上传的音视频文件 ID 创建媒体集合
+   * ============================================================ */
+  '/core/dataset/collection/create/media': {
+    post: {
+      summary: '通过音视频文件 ID 创建媒体集合',
+      description: '使用已上传至 S3 的音频或视频对象键创建媒体集合并入队后台多模态解析（仅商业版）',
+      tags: [DevApiTagsMap.datasetCollectionCrteate],
+      requestBody: {
+        content: {
+          'application/json': {
+            schema: CreateMediaCollectionByFileIdBodySchema
+          }
+        }
+      },
+      responses: {
+        200: {
+          description: '成功返回集合 ID 及数据插入结果',
+          content: {
+            'application/json': {
+              schema: CreateCollectionWithResultResponseSchema
+            }
+          }
         }
       }
     }

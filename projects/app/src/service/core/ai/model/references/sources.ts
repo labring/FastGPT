@@ -1,3 +1,4 @@
+import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { ReplaceableModelTypeSchema } from '@fastgpt/global/core/ai/model/issue';
 import type { ModelHandle } from '@fastgpt/service/core/ai/model/catalog/handle';
 import { findDeletedModelSummaries } from '@fastgpt/service/core/ai/model/deleted';
@@ -23,7 +24,24 @@ export const readTeamModelReplacementSources = async ({
   });
 
   return [
-    ...models,
+    ...models.map((model) => ({
+      modelId: model.modelId,
+      name: model.name,
+      provider: model.provider,
+      avatar: model.avatar,
+      scope: model.scope,
+      type: model.type,
+      isActive: model.isActive,
+      isUpcomingDeprecation: model.isUpcomingDeprecation,
+      testMode: model.testMode,
+      ...(model.type === ModelTypeEnum.llm
+        ? {
+            vision: Boolean(model.config.vision),
+            audio: Boolean(model.config.audio),
+            video: Boolean(model.config.video)
+          }
+        : {})
+    })),
     ...deleted.map(({ _id, name, provider, scope, type }) => ({
       modelId: _id,
       name,
@@ -33,7 +51,10 @@ export const readTeamModelReplacementSources = async ({
       type,
       isActive: false,
       isUpcomingDeprecation: false,
-      testMode: undefined
+      testMode: undefined,
+      vision: undefined,
+      audio: undefined,
+      video: undefined
     }))
   ].flatMap(
     ({
@@ -45,7 +66,10 @@ export const readTeamModelReplacementSources = async ({
       scope,
       isActive,
       isUpcomingDeprecation,
-      testMode
+      testMode,
+      vision,
+      audio,
+      video
     }) => {
       const modelType = ReplaceableModelTypeSchema.parse(type);
       if (!modelType) return [];
@@ -59,7 +83,10 @@ export const readTeamModelReplacementSources = async ({
           type: modelType,
           isActive: isActive === true,
           isUpcomingDeprecation,
-          testMode
+          testMode,
+          ...(vision !== undefined ? { vision } : {}),
+          ...(audio !== undefined ? { audio } : {}),
+          ...(video !== undefined ? { video } : {})
         }
       ];
     }

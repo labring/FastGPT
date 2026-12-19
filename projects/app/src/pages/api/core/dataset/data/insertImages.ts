@@ -13,9 +13,11 @@ import { authDatasetCollection } from '@fastgpt/service/support/permission/datas
 import { getAuthorizedModelIds } from '@fastgpt/service/support/permission/model/auth';
 import { addDays } from 'date-fns';
 
+import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { datasetImageCollectionFileType } from '@fastgpt/global/common/file/constants';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { DatasetDataIndexStageEnum } from '@fastgpt/global/core/dataset/data/constants';
+import { isMediaCollectionType } from '@fastgpt/global/core/dataset/utils';
 import {
   InsertImagesBodySchema,
   InsertImagesResponseSchema,
@@ -60,6 +62,10 @@ async function handler(req: ApiRequestProps): Promise<InsertImagesResponse> {
       authToken: true,
       authApiKey: true
     });
+    // 音视频集合分块严格来自多模态时间轴解析，不支持追加无时间轴图片分块。
+    if (isMediaCollectionType(collection.type)) {
+      return Promise.reject(CommonErrEnum.invalidParams);
+    }
     await assertDatasetCollectionWritableDuringSync({
       teamId,
       datasetId: String(collection.datasetId),

@@ -27,6 +27,7 @@ import { getAIChatDisplayGroups } from '../utils/agentAsk';
 import ChatErrorCard from './ChatErrorCard';
 import { shouldShowChatItemInlineError } from '../utils/error';
 import { toChatAuthApiTarget } from '@/web/core/chat/utils';
+import { buildMediaQuoteMap } from '@fastgpt/global/core/dataset/mediaCitation';
 import { ChatBoxContentMaxWidth } from '../constants';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 
@@ -108,6 +109,10 @@ const ChatItem = (props: Props) => {
       sourceQuoteList.map((item) => (item.id ? normalizeEntityId(item.id) : '')).filter(Boolean)
     );
   }, [statisticalChatItem.totalQuoteList]);
+  const mediaQuoteMap = useMemoEnhance(
+    () => buildMediaQuoteMap(statisticalChatItem.totalQuoteList),
+    [statisticalChatItem.totalQuoteList]
+  );
   const { errorText } = statisticalChatItem;
   const inlineErrorInfo = useMemo(() => {
     if (!chat.errorMsg && !errorText) return;
@@ -329,6 +334,7 @@ const ChatItem = (props: Props) => {
               questionGuides={questionGuides}
               enableSandbox={enableSandbox}
               allowedCitationIds={allowedCitationIds}
+              mediaQuoteMap={mediaQuoteMap}
               onOpenCiteModal={onOpenCiteModal}
               chatControllerProps={{
                 ...props,

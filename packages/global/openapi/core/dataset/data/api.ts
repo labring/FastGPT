@@ -64,10 +64,17 @@ export type GetDatasetDataDetailResponse = z.infer<typeof GetDatasetDataDetailRe
  * ============================================================================ */
 export const UpdateDatasetDataBodySchema = UpdateDatasetDataPropsSchema.omit({
   metadata: true
-}).meta({
-  description:
-    '更新分块正文；q/a 中新增的 Base64 图片会转存（每条数据 q+a 最多 3 张内联图，单图解码上限 10MB），已有图片地址保持原样'
-});
+})
+  .extend({
+    title: z.string().max(200).optional().meta({
+      example: '管理员入口调整',
+      description: '音视频分块章节标题（仅媒体集合生效，时间区间不可修改）'
+    })
+  })
+  .meta({
+    description:
+      '更新分块正文；q/a 中新增的 Base64 图片会转存（每条数据 q+a 最多 3 张内联图，单图解码上限 10MB），已有图片地址保持原样'
+  });
 export type UpdateDatasetDataBody = z.infer<typeof UpdateDatasetDataBodySchema>;
 export const UpdateDatasetDataResponseSchema = z.object({
   q: z.string().optional().meta({
@@ -77,6 +84,9 @@ export const UpdateDatasetDataResponseSchema = z.object({
   a: z.string().optional().meta({
     example: 'FastGPT 是一个 AI Agent 构建平台',
     description: '展示态回答/补充文本，内部 S3 图片会替换为签名访问地址'
+  }),
+  metadata: z.record(z.string(), z.any()).optional().meta({
+    description: '更新后的自定义元数据（如音视频章节标题）'
   })
 });
 export type UpdateDatasetDataResponse = z.infer<typeof UpdateDatasetDataResponseSchema>;
@@ -326,7 +336,8 @@ export const GetDataListItemSchema = z.object({
     description: '索引状态，字段缺失表示已索引的历史数据'
   }),
   indexErrorMsg: z.string().optional().meta({ description: '索引错误信息' }),
-  updated: z.boolean().optional().meta({ description: '是否已更新' })
+  updated: z.boolean().optional().meta({ description: '是否已更新' }),
+  metadata: z.record(z.string(), z.any()).optional().meta({ description: '自定义元数据' })
 });
 
 export const GetDatasetDataListBodySchema = createPaginationSchema({

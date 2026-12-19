@@ -2098,4 +2098,119 @@ describe('DatasetCollectionRepository Mongo index upgrade, explain plans & Phase
       }
     });
   }, 60_000);
+
+  it('preserves recall sources in findRecallSourcesByIds when collection type is valid, missing, null, or unknown', async () => {
+    const harness = await createMongoTestHarness({
+      collections: [datasetCollectionMongoCollection]
+    });
+    try {
+      const repo = injectRepo(DatasetCollectionRepoToken);
+      const model = harness.client.model(DatasetColCollectionName);
+      const teamOid = new Types.ObjectId();
+      const tmbOid = new Types.ObjectId();
+      const datasetOid = new Types.ObjectId();
+
+      const fileId = new Types.ObjectId();
+      const audioId = new Types.ObjectId();
+      const videoId = new Types.ObjectId();
+      const missingTypeId = new Types.ObjectId();
+      const nullTypeId = new Types.ObjectId();
+      const unknownTypeId = new Types.ObjectId();
+
+      await model.collection.insertMany([
+        {
+          _id: fileId,
+          teamId: teamOid,
+          tmbId: tmbOid,
+          datasetId: datasetOid,
+          type: DatasetCollectionTypeEnum.file,
+          name: 'doc.pdf',
+          nameSortKey: '0:d:1:doc.pdf'
+        },
+        {
+          _id: audioId,
+          teamId: teamOid,
+          tmbId: tmbOid,
+          datasetId: datasetOid,
+          type: DatasetCollectionTypeEnum.audio,
+          name: 'meeting.mp3',
+          nameSortKey: '0:m:1:meeting.mp3',
+          fileId: 'dataset/audio.mp3'
+        },
+        {
+          _id: videoId,
+          teamId: teamOid,
+          tmbId: tmbOid,
+          datasetId: datasetOid,
+          type: DatasetCollectionTypeEnum.video,
+          name: 'demo.mp4',
+          nameSortKey: '0:d:1:demo.mp4',
+          fileId: 'dataset/video.mp4'
+        },
+        {
+          _id: missingTypeId,
+          teamId: teamOid,
+          tmbId: tmbOid,
+          datasetId: datasetOid,
+          name: 'legacy-missing-type.txt',
+          nameSortKey: '0:l:1:legacy-missing-type.txt'
+        },
+        {
+          _id: nullTypeId,
+          teamId: teamOid,
+          tmbId: tmbOid,
+          datasetId: datasetOid,
+          type: null,
+          name: 'legacy-null-type.txt',
+          nameSortKey: '0:l:1:legacy-null-type.txt'
+        },
+        {
+          _id: unknownTypeId,
+          teamId: teamOid,
+          tmbId: tmbOid,
+          datasetId: datasetOid,
+          type: 'future_collection_type',
+          name: 'future-type.bin',
+          nameSortKey: '0:f:1:future-type.bin'
+        }
+      ]);
+
+      const rows = await repo.findRecallSourcesByIds({
+        ids: [
+          fileId.toHexString(),
+          audioId.toHexString(),
+          videoId.toHexString(),
+          missingTypeId.toHexString(),
+          nullTypeId.toHexString(),
+          unknownTypeId.toHexString()
+        ],
+        useReadReplica: false
+      });
+
+      expect(rows).toHaveLength(6);
+      const byId = new Map(rows.map((row) => [row._id, row]));
+      expect(byId.get(fileId.toHexString())).toMatchObject({
+        name: 'doc.pdf',
+        type: DatasetCollectionTypeEnum.file
+      });
+      expect(byId.get(audioId.toHexString())).toMatchObject({
+        name: 'meeting.mp3',
+        type: DatasetCollectionTypeEnum.audio,
+        fileId: 'dataset/audio.mp3'
+      });
+      expect(byId.get(videoId.toHexString())).toMatchObject({
+        name: 'demo.mp4',
+        type: DatasetCollectionTypeEnum.video,
+        fileId: 'dataset/video.mp4'
+      });
+      expect(byId.get(missingTypeId.toHexString())?.name).toBe('legacy-missing-type.txt');
+      expect(byId.get(missingTypeId.toHexString())?.type).toBeUndefined();
+      expect(byId.get(nullTypeId.toHexString())?.name).toBe('legacy-null-type.txt');
+      expect(byId.get(nullTypeId.toHexString())?.type).toBeUndefined();
+      expect(byId.get(unknownTypeId.toHexString())?.name).toBe('future-type.bin');
+      expect(byId.get(unknownTypeId.toHexString())?.type).toBeUndefined();
+    } finally {
+      await harness.close();
+    }
+  }, 60_000);
 });

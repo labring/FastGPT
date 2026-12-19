@@ -1,5 +1,5 @@
 import { findDatasetRawDoc } from '@test/utils/datasetModelIssueFixture';
-import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
+import { getTestInstanceConfig, setTestLicenseActive } from '@test/utils/instanceConfigSnapshot';
 
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import updateHandler from '@/pages/api/core/dataset/update';
@@ -2032,5 +2032,48 @@ describe('configured move depth', () => {
     expect(String((await injectRepo(DatasetRepoToken).findById({ id: leaf._id }))?.parentId)).toBe(
       targets.at(-1)
     );
+  });
+
+  it('blocks binding audio/video models on community edition while still allowing explicit clearing', async () => {
+    const { owner } = await getFakeUsers(1);
+    const dataset = await createDatasetWithOwnerSnapshot({
+      teamId: owner.teamId,
+      tmbId: owner.tmbId,
+      name: 'community-media-guard',
+      type: DatasetTypeEnum.dataset
+    });
+    const llmId = getModelTestDefaults().llm!.modelId;
+    await connectionMongo.connection
+      .collection('datasets')
+      .updateOne(
+        { _id: new Types.ObjectId(dataset._id) },
+        { $set: { audioModelId: llmId, videoModelId: llmId } }
+      );
+
+    setTestLicenseActive(false);
+    try {
+      const bindAudio = await Call(updateHandler, {
+        auth: owner,
+        body: { id: String(dataset._id), audioModelId: llmId }
+      });
+      expect(bindAudio.error).toBe(CommonErrEnum.unAuthFile);
+
+      const bindVideo = await Call(updateHandler, {
+        auth: owner,
+        body: { id: String(dataset._id), videoModelId: llmId }
+      });
+      expect(bindVideo.error).toBe(CommonErrEnum.unAuthFile);
+
+      const clearBoth = await Call(updateHandler, {
+        auth: owner,
+        body: { id: String(dataset._id), audioModelId: null, videoModelId: '' }
+      });
+      expect(clearBoth.code).toBe(200);
+      const updated = await injectRepo(DatasetRepoToken).findById({ id: dataset._id });
+      expect(updated?.audioModelId).toBeUndefined();
+      expect(updated?.videoModelId).toBeUndefined();
+    } finally {
+      setTestLicenseActive(true);
+    }
   });
 });

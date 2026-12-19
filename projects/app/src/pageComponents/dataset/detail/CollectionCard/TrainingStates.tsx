@@ -10,6 +10,7 @@ import {
   DatasetCollectionDataProcessModeEnum,
   TrainingModeEnum
 } from '@fastgpt/global/core/dataset/constants';
+import type { DatasetCollectionTypeRead } from '@fastgpt/global/core/dataset/type';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import { TrainingProcess } from '@/web/core/dataset/constants';
 import type { GetCollectionTrainingDetailResponseType } from '@fastgpt/global/openapi/core/dataset/collection/api';
@@ -242,11 +243,13 @@ const ProgressView = ({
 
 const TrainingStates = ({
   collectionId,
+  collectionType,
   permission,
   defaultTab = 'states',
   onClose
 }: {
   collectionId: string;
+  collectionType?: DatasetCollectionTypeRead;
   permission: Permission;
   defaultTab?: 'states' | 'errors';
   onClose: () => void;
@@ -350,7 +353,7 @@ const TrainingStates = ({
         })()}
       {tab === 'errors' && (
         <TrainingErrorList
-          scope={{ type: 'collection', collectionId }}
+          scope={{ type: 'collection', collectionId, collectionType }}
           permission={permission}
           onRefresh={handleRefreshTrainingDetail}
           onClose={onClose}

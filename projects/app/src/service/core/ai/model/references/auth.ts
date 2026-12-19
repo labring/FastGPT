@@ -170,6 +170,12 @@ export const prepareTeamModelReplacement = async (
     affectsDatasets: targetTypes.has(ModelTypeEnum.llm) || targetTypes.has(ModelTypeEnum.embedding),
     needsVisionPreflight: targets.some(
       (target) => target.type === ModelTypeEnum.llm && !target.config.vision
+    ),
+    needsAudioPreflight: targets.some(
+      (target) => target.type === ModelTypeEnum.llm && !target.config.audio
+    ),
+    needsVideoPreflight: targets.some(
+      (target) => target.type === ModelTypeEnum.llm && !target.config.video
     )
   };
 };

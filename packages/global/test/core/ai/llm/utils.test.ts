@@ -42,6 +42,11 @@ describe('removeDatasetCiteText', () => {
       const text = '[id](CITE) start [id](CITE) middle 【id】(CITE) end';
       expect(removeDatasetCiteText(text, true)).toBe(' start  middle  end');
     });
+
+    it('should keep media-cite blocks when retainDatasetCite is true', () => {
+      const text = '段落内容\n\n```media-cite\n507f1f77bcf86cd799439011\n```\n\n后续内容';
+      expect(removeDatasetCiteText(text, true)).toBe(text);
+    });
   });
 
   describe('when retainDatasetCite is false', () => {
@@ -78,6 +83,12 @@ describe('removeDatasetCiteText', () => {
     it('should handle mixed bracket styles', () => {
       const text = '[507f1f77bcf86cd799439011] and 【607f1f77bcf86cd799439012】';
       expect(removeDatasetCiteText(text, false)).toBe(' and ');
+    });
+
+    it('should remove media-cite fenced blocks when retainDatasetCite is false', () => {
+      const text =
+        '第一段[507f1f77bcf86cd799439011](CITE)。\n\n```media-cite\n507f1f77bcf86cd799439011\n607f1f77bcf86cd799439012\n```\n\n第二段';
+      expect(removeDatasetCiteText(text, false)).toBe('第一段。\n\n\n第二段');
     });
   });
 

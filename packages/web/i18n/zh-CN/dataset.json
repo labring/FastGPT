@@ -317,6 +317,8 @@
   "training.delete_rebuild_data_title": "删除重建数据？",
   "training.delete_rebuild_data_content": "删除此重建任务会同时删除原始数据及其全部索引，无法恢复。确认删除吗？",
   "training.unknown_status_not_editable": "不支持操作未知状态的训练任务",
+  "training.cancel_media_rebuild_title": "取消重建任务？",
+  "training.cancel_media_rebuild_content": "取消此重建任务仅移除失败的训练任务，原有音视频分块将被保留。确认取消吗？",
   "process.Synonym_Rebuild": "同义词重建",
   "data_index_status_synonym_pending": "同义词待重建",
   "data_index_status_synonym_running": "同义词重建中",
@@ -333,5 +335,15 @@
   "sync_new_children": "目录同步",
   "sync_new_children_tip": "开启后，手动或定时同步时将自动拉取该目录下的新增文件与子目录；关闭后不再拉取该目录新增内容，已导入的文件仍会正常更新",
   "sync_children_enabled_next_sync_tip": "已开启目录同步，将在下次手动或定时同步时拉取该目录的新增内容",
-  "sync_children_paused_tip": "已关闭目录同步，已导入的文件仍会正常更新"
+  "sync_children_paused_tip": "已关闭目录同步，已导入的文件仍会正常更新",
+  "audio_model": "音频理解模型",
+  "audio_model_tip": "用于解析本知识库上传的音频文件。",
+  "video_model": "视频理解模型",
+  "video_model_tip": "用于解析本知识库上传的视频文件。",
+  "core.dataset.Audio collection": "音频数据集",
+  "core.dataset.Video collection": "视频数据集",
+  "please_config_audio_model_first": "请先配置音频理解模型",
+  "please_config_video_model_first": "请先配置视频理解模型",
+  "confirm_import_audios": "确认导入（{{num}} 个音频）",
+  "confirm_import_videos": "确认导入（{{num}} 个视频）"
 }

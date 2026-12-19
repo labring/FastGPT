@@ -43,7 +43,19 @@ const ModelImpactItemSchema = z.object({
   type: ReplaceableModelTypeSchema.meta({ example: 'llm', description: '模型类型' }),
   name: z.string().optional().meta({ example: 'GPT-4o', description: '模型名称' }),
   appCount: IntSchema.meta({ example: 3, description: '受影响的已发布应用去重数量' }),
-  datasetCount: IntSchema.meta({ example: 2, description: '受影响的知识库去重数量' })
+  datasetCount: IntSchema.meta({ example: 2, description: '受影响的知识库去重数量' }),
+  requiresVision: z
+    .boolean()
+    .optional()
+    .meta({ description: '是否存在知识库图片理解槽位（vlmModelId）引用该模型' }),
+  requiresAudio: z
+    .boolean()
+    .optional()
+    .meta({ description: '是否存在知识库音频理解槽位（audioModelId）引用该模型' }),
+  requiresVideo: z
+    .boolean()
+    .optional()
+    .meta({ description: '是否存在知识库视频理解槽位（videoModelId）引用该模型' })
 });
 
 const TeamModelImpactItemSchema = ModelImpactItemSchema.required({
@@ -70,6 +82,18 @@ export const ModelImpactSummaryResponseSchema = z.object({
   embeddingDatasetCount: IntSchema.meta({
     example: 2,
     description: '索引模型受影响的知识库数量，仅统计 vectorModelId'
+  }),
+  vlmDatasetCount: IntSchema.optional().meta({
+    example: 1,
+    description: '图片理解模型受影响的知识库数量，仅统计 vlmModelId'
+  }),
+  audioDatasetCount: IntSchema.optional().meta({
+    example: 1,
+    description: '音频理解模型受影响的知识库数量，仅统计 audioModelId'
+  }),
+  videoDatasetCount: IntSchema.optional().meta({
+    example: 1,
+    description: '视频理解模型受影响的知识库数量，仅统计 videoModelId'
   })
 });
 export type ModelImpactSummaryResponse = z.infer<typeof ModelImpactSummaryResponseSchema>;
@@ -123,7 +147,10 @@ const ModelReferenceSourceSchema = z.object({
     .boolean()
     .optional()
     .meta({ example: false, description: '模型是否即将下架' }),
-  testMode: z.boolean().optional().meta({ example: false, description: '模型是否处于测试模式' })
+  testMode: z.boolean().optional().meta({ example: false, description: '模型是否处于测试模式' }),
+  vision: z.boolean().optional().meta({ example: false, description: 'LLM 是否支持图片理解' }),
+  audio: z.boolean().optional().meta({ example: false, description: 'LLM 是否支持音频理解' }),
+  video: z.boolean().optional().meta({ example: false, description: 'LLM 是否支持视频理解' })
 });
 export const ModelReferenceSourcesResponseSchema = z.object({
   models: z

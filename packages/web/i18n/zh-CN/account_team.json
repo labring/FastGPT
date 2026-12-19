@@ -695,5 +695,7 @@
   "audit_detail_deprecation_run_index": "执行轮次：第 {{round}} 轮",
   "audit_detail_deprecation_retry_round": "重发来源轮次：第 {{sourceRound}} 轮 → 新轮次：第 {{round}} 轮",
   "audit_detail_deprecation_terminate_result": "终止轮次：{{terminatedCount}}，跳过轮次：{{skippedCount}}",
-  "audit_deprecation_channel_sms": "短信"
+  "audit_deprecation_channel_sms": "短信",
+  "dataset_config_item_audioModel": "音频理解模型",
+  "dataset_config_item_videoModel": "视频理解模型"
 }

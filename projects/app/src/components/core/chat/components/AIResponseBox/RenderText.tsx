@@ -1,5 +1,6 @@
 import Markdown from '@/components/Markdown';
 import type { MarkdownActionProps } from '@/components/Markdown/type';
+import type { MediaCitationQuoteItem } from '@fastgpt/global/core/dataset/mediaCitation';
 import {
   ChatItemContext,
   type OnOpenCiteModalProps
@@ -10,7 +11,7 @@ import { useCreation } from 'ahooks';
 import React, { useMemo } from 'react';
 import { useContextSelector } from 'use-context-selector';
 import styles from '../../ChatContainer/ChatBox/components/AIChatBubble/index.module.scss';
-import { toChatAuthApiTarget } from '@/web/core/chat/utils';
+import { canAccessChatMediaSource, toChatAuthApiTarget } from '@/web/core/chat/utils';
 
 const RenderText = React.memo(function RenderText({
   showAnimation,
@@ -18,6 +19,7 @@ const RenderText = React.memo(function RenderText({
   chatItemDataId,
   onOpenCiteModal,
   allowedCitationIds,
+  mediaQuoteMap,
   isDisabled,
   autoPreviewHtmlCodeBlock = true,
   onSendQuestion,
@@ -29,6 +31,7 @@ const RenderText = React.memo(function RenderText({
   chatItemDataId: string;
   onOpenCiteModal?: (e?: OnOpenCiteModalProps) => void;
   allowedCitationIds?: Set<string>;
+  mediaQuoteMap?: ReadonlyMap<string, MediaCitationQuoteItem>;
   isDisabled?: boolean;
   autoPreviewHtmlCodeBlock?: boolean;
 } & MarkdownActionProps) {
@@ -36,6 +39,7 @@ const RenderText = React.memo(function RenderText({
   const chatId = useContextSelector(WorkflowRuntimeContext, (v) => v.chatId);
   const outLinkAuthData = useContextSelector(WorkflowRuntimeContext, (v) => v.outLinkAuthData);
   const isShowCite = useContextSelector(ChatItemContext, (v) => v.isShowCite);
+  const canDownloadSource = useContextSelector(ChatItemContext, (v) => v.canDownloadSource);
 
   const source = useMemo(() => {
     if (!text) return '';
@@ -55,6 +59,20 @@ const RenderText = React.memo(function RenderText({
     };
   }, [sourceTarget, chatId, chatItemDataId, outLinkAuthData]);
 
+  const canDownloadMediaSource = useMemo(
+    () =>
+      Boolean(
+        isShowCite &&
+        canAccessChatMediaSource({
+          canDownloadSource,
+          chatId,
+          chatItemDataId,
+          chatAuthTarget: chatAuthData
+        })
+      ),
+    [canDownloadSource, chatAuthData, chatId, chatItemDataId, isShowCite]
+  );
+
   return (
     <Markdown
       className={styles.markdown}
@@ -62,6 +80,8 @@ const RenderText = React.memo(function RenderText({
       showAnimation={showAnimation}
       chatAuthData={chatAuthData}
       allowedCitationIds={allowedCitationIds}
+      mediaQuoteMap={mediaQuoteMap}
+      canDownloadMediaSource={canDownloadMediaSource}
       onOpenCiteModal={onOpenCiteModal}
       isDisabled={isDisabled}
       autoPreviewHtmlCodeBlock={autoPreviewHtmlCodeBlock}

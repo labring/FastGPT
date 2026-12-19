@@ -337,6 +337,8 @@
   "training.delete_rebuild_data_title": "هل تريد حذف بيانات إعادة البناء؟",
   "training.delete_rebuild_data_content": "حذف مهمة إعادة البناء هذه يحذف أيضًا البيانات الأصلية وجميع فهارسها بشكل دائم. هل تريد المتابعة؟",
   "training.unknown_status_not_editable": "لا يمكن تنفيذ عمليات على مهام التدريب ذات الحالة غير المعروفة",
+  "training.cancel_media_rebuild_title": "إلغاء مهمة إعادة البناء؟",
+  "training.cancel_media_rebuild_content": "إلغاء مهمة إعادة البناء هذه يزيل مهمة التدريب الفاشلة فقط ويحتفظ بمقاطع الصوت والفيديو الأصلية. هل تريد المتابعة؟",
   "process.Synonym_Rebuild": "إعادة بناء المرادفات",
   "data_index_status_synonym_pending": "إعادة بناء المرادفات بانتظار التنفيذ",
   "data_index_status_synonym_running": "جارٍ إعادة بناء المرادفات",
@@ -353,5 +355,15 @@
   "sync_new_children": "مزامنة المجلد",
   "sync_new_children_tip": "عند التفعيل، ستسحب المزامنة اليدوية والمجدولة تلقائيًا الملفات والمجلدات الفرعية الجديدة ضمن هذا المجلد؛ وعند التعطيل، لن تُسحب العناصر الجديدة في هذا المجلد، بينما تستمر الملفات الحالية في التحديث",
   "sync_children_enabled_next_sync_tip": "تم تفعيل مزامنة المجلد. ستُسحب العناصر الجديدة في هذا المجلد في المزامنة اليدوية أو المجدولة التالية.",
-  "sync_children_paused_tip": "تم تعطيل مزامنة المجلد؛ ستستمر الملفات الحالية في التحديث"
+  "sync_children_paused_tip": "تم تعطيل مزامنة المجلد؛ ستستمر الملفات الحالية في التحديث",
+  "audio_model": "نموذج فهم الصوت",
+  "audio_model_tip": "يُستخدم لتحليل الملفات الصوتية المرفوعة إلى قاعدة المعرفة هذه.",
+  "video_model": "نموذج فهم الفيديو",
+  "video_model_tip": "يُستخدم لتحليل ملفات الفيديو المرفوعة إلى قاعدة المعرفة هذه.",
+  "core.dataset.Audio collection": "مجموعة الصوت",
+  "core.dataset.Video collection": "مجموعة الفيديو",
+  "please_config_audio_model_first": "يرجى تهيئة نموذج فهم الصوت أولاً",
+  "please_config_video_model_first": "يرجى تهيئة نموذج فهم الفيديو أولاً",
+  "confirm_import_audios": "تأكيد الاستيراد ({{num}} ملفات صوتية)",
+  "confirm_import_videos": "تأكيد الاستيراد ({{num}} ملفات فيديو)"
 }

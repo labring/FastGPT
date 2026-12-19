@@ -1,7 +1,7 @@
 import z from 'zod';
 import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
-import { strictEnum } from '@fastgpt/global/common/zod/enum';
+import { optionalFallbackEnum, strictEnum } from '@fastgpt/global/common/zod/enum';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { ChatIdSchema, ChatSourceTypeSchema } from '@fastgpt/global/core/chat/schema';
 import { ChatHistoryItemResSchema } from '@fastgpt/global/core/chat/type';
@@ -9,6 +9,7 @@ import type {
   ChildrenResponseField,
   NodeResponseIncrementNumberField
 } from '@fastgpt/global/core/chat/utils/mergeNode';
+import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import {
   DatasetSearchModeReadSchema,
   DatasetSearchModeWriteSchema,
@@ -61,11 +62,13 @@ const ChatItemResponseQuoteEntityIdSchema = z
 const chatItemResponsePreviewQuoteShape = {
   id: ChatItemResponseQuoteEntityIdSchema,
   collectionId: ChatItemResponseQuoteEntityIdSchema,
+  collectionType: optionalFallbackEnum(DatasetCollectionTypeEnum),
   datasetId: z.string().optional().catch(undefined),
   sourceId: z.string().optional().catch(undefined),
   sourceName: z.string().optional().catch(undefined),
   chunkIndex: z.number().optional().catch(undefined),
-  score: SearchDataResponseQuoteScoreSchema.optional().catch(undefined)
+  score: SearchDataResponseQuoteScoreSchema.optional().catch(undefined),
+  metadata: z.record(z.string(), z.unknown()).optional().catch(undefined)
 };
 
 const ChatItemResponsePreviewQuoteItemSchema = z

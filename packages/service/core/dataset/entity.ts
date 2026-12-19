@@ -107,7 +107,7 @@ const toExpectedSlotState = (
   return { kind: 'entityId', value: fallbackValue.toHexString() };
 };
 
-/** 仅在模型引用与读取的快照一致时写回已修改的文本、图片模型字段。 */
+/** 仅在模型引用与读取的快照一致时写回已修改的文本、图片、音频、视频模型字段。 */
 export const updateDatasetLanguageModelReferences = async ({
   teamId,
   expected,
@@ -117,9 +117,17 @@ export const updateDatasetLanguageModelReferences = async ({
 }: {
   teamId: string;
   expected: DatasetModelReferenceRow;
-  next: { agentModelId?: string; vlmModelId?: string };
+  next: {
+    agentModelId?: string;
+    vlmModelId?: string;
+    audioModelId?: string;
+    videoModelId?: string;
+  };
   computeModelIssues: (
-    dataset: Pick<DatasetModelReferenceRow, 'agentModelId' | 'vlmModelId' | 'vectorModelId'>
+    dataset: Pick<
+      DatasetModelReferenceRow,
+      'agentModelId' | 'vlmModelId' | 'audioModelId' | 'videoModelId' | 'vectorModelId'
+    >
   ) => DatasetModelIssue[];
   tx?: DbSession;
 }) =>
@@ -129,12 +137,16 @@ export const updateDatasetLanguageModelReferences = async ({
     expected: {
       agentModelId: toExpectedSlotState(expected.agentModelIdCas, expected.agentModelId),
       vlmModelId: toExpectedSlotState(expected.vlmModelIdCas, expected.vlmModelId),
+      audioModelId: toExpectedSlotState(expected.audioModelIdCas, expected.audioModelId),
+      videoModelId: toExpectedSlotState(expected.videoModelIdCas, expected.videoModelId),
       vectorModelId: toExpectedSlotState(expected.vectorModelIdCas, expected.vectorModelId)
     },
     next,
     modelIssues: computeModelIssues({
       agentModelId: next.agentModelId ?? expected.agentModelId,
       vlmModelId: next.vlmModelId ?? expected.vlmModelId,
+      audioModelId: next.audioModelId ?? expected.audioModelId,
+      videoModelId: next.videoModelId ?? expected.videoModelId,
       vectorModelId: expected.vectorModelId
     }),
     tx

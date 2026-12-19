@@ -11,7 +11,9 @@ import {
   isKnownDatasetCollectionType,
   isKnownDatasetType,
   isKnownTrainingMode,
-  predictDataLimitLength
+  isMediaCollectionType,
+  predictDataLimitLength,
+  resolveQuoteMediaType
 } from '@fastgpt/global/core/dataset/utils';
 import {
   DatasetCollectionTagTypeEnum,
@@ -40,6 +42,43 @@ describe('getCollectionIcon', () => {
   it('should return images icon when type is images', () => {
     const result = getCollectionIcon({ type: DatasetCollectionTypeEnum.images });
     expect(result).toBe('core/dataset/imageFill');
+  });
+
+  it('should return audio and video icons for media collection types', () => {
+    expect(getCollectionIcon({ type: DatasetCollectionTypeEnum.audio })).toBe('file/fill/audio');
+    expect(getCollectionIcon({ type: DatasetCollectionTypeEnum.video })).toBe('file/fill/video');
+    expect(isMediaCollectionType(DatasetCollectionTypeEnum.audio)).toBe(true);
+    expect(isMediaCollectionType(DatasetCollectionTypeEnum.video)).toBe(true);
+    expect(isMediaCollectionType(DatasetCollectionTypeEnum.file)).toBe(false);
+  });
+
+  it('resolves quote media type from collectionType or fallback icon when media metadata exists', () => {
+    expect(
+      resolveQuoteMediaType({
+        collectionType: DatasetCollectionTypeEnum.audio,
+        sourceName: 'clip.bin',
+        hasMediaMeta: false
+      })
+    ).toBe('audio');
+    expect(
+      resolveQuoteMediaType({
+        collectionType: DatasetCollectionTypeEnum.video,
+        sourceName: 'clip.bin',
+        hasMediaMeta: false
+      })
+    ).toBe('video');
+    expect(
+      resolveQuoteMediaType({
+        sourceName: 'demo.mp4',
+        hasMediaMeta: true
+      })
+    ).toBe('video');
+    expect(
+      resolveQuoteMediaType({
+        sourceName: 'demo.mp4',
+        hasMediaMeta: false
+      })
+    ).toBeUndefined();
   });
 
   it('should call getSourceNameIcon for file type with name', () => {

@@ -12,6 +12,7 @@ const ExternalFileCollection = dynamic(() => import('./diffSource/ExternalFile')
 const APIDatasetCollection = dynamic(() => import('./diffSource/APIDataset'));
 const ReTraining = dynamic(() => import('./diffSource/ReTraining'));
 const ImageDataset = dynamic(() => import('./diffSource/ImageDataset'));
+const MediaDataset = dynamic(() => import('./diffSource/MediaDataset'));
 
 const ImportDataset = () => {
   const importSource = useContextSelector(DatasetImportContext, (v) => v.importSource);
@@ -24,13 +25,18 @@ const ImportDataset = () => {
     if (importSource === ImportDataSourceEnum.externalFile) return ExternalFileCollection;
     if (importSource === ImportDataSourceEnum.apiDataset) return APIDatasetCollection;
     if (importSource === ImportDataSourceEnum.imageDataset) return ImageDataset;
+    if (
+      importSource === ImportDataSourceEnum.audioDataset ||
+      importSource === ImportDataSourceEnum.videoDataset
+    )
+      return MediaDataset;
     return null;
   }, [importSource]);
 
   return ImportComponent ? (
     // 抵消页面左右留白，再将留白放进滚动区：内容位置不变，滚动条贴页面边缘。
     <Box flex={'1 0 0'} minH={0} mx={[-2, -9]} px={[2, 9]} overflow={'auto'}>
-      <ImportComponent />
+      <ImportComponent key={importSource} />
     </Box>
   ) : null;
 };

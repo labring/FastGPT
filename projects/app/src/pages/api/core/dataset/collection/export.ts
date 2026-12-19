@@ -2,7 +2,9 @@ import { DatasetAuditEventEnum } from '@fastgpt/global/core/dataset/audit/consta
 import { NextAPI } from '@/service/middleware/entry';
 import { authChatTargetCrud } from '@fastgpt/service/core/chat/auth';
 import { authCollectionInChat } from '@/service/support/permission/auth/chat';
+import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
+import { isMediaCollectionType } from '@fastgpt/global/core/dataset/utils';
 import { AuthUserTypeEnum, ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
 import {
   assertMemberRateLimit,
@@ -87,6 +89,10 @@ async function handler(req: ApiRequestProps, res: NextApiResponse) {
       chatTime
     };
   })();
+
+  if (isMediaCollectionType(collection.type)) {
+    return Promise.reject(CommonErrEnum.invalidParams);
+  }
 
   const shouldAuditExport =
     !('chatItemDataId' in parseBody) &&

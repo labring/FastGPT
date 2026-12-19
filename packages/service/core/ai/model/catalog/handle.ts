@@ -279,6 +279,8 @@ export const createModelHandle = (input: ModelSnapshot) => {
     options?: {
       type?: T;
       vision?: boolean;
+      audio?: boolean;
+      video?: boolean;
       optional?: O;
       fallbackToDefault?: F;
       authorizedIds?: ReadonlySet<string>;
@@ -295,7 +297,13 @@ export const createModelHandle = (input: ModelSnapshot) => {
         throw new UserConfigError(ModelErrEnum.unConfigured);
       }
       const model = resolve(reference);
-      assertModelAvailable({ model, type: options?.type, vision: options?.vision });
+      assertModelAvailable({
+        model,
+        type: options?.type,
+        vision: options?.vision,
+        audio: options?.audio,
+        video: options?.video
+      });
       if (options?.authorizedIds && !options.authorizedIds.has(model!.modelId)) {
         throw new UserError(ModelErrEnum.unAuthModel);
       }
@@ -327,13 +335,15 @@ export const createModelHandle = (input: ModelSnapshot) => {
     /** 展示/编辑允许停用项；返回副本供草稿临时覆盖配置，不暴露共享对象。 */
     findModelData: <T extends `${ModelTypeEnum}` = `${ModelTypeEnum}`>(
       reference: ModelReferenceType,
-      options?: { type?: T; vision?: boolean }
+      options?: { type?: T; vision?: boolean; audio?: boolean; video?: boolean }
     ): ModelByType[T] | undefined => {
       const model = resolve(reference);
       if (
         !model ||
         (options?.type && model.type !== options.type) ||
-        (options?.vision && !(model.type === ModelTypeEnum.llm && model.config.vision))
+        (options?.vision && !(model.type === ModelTypeEnum.llm && model.config.vision)) ||
+        (options?.audio && !(model.type === ModelTypeEnum.llm && model.config.audio)) ||
+        (options?.video && !(model.type === ModelTypeEnum.llm && model.config.video))
       )
         return;
       return cloneDeep(model) as ModelByType[T];

@@ -1481,5 +1481,14 @@
   "puzzle_captcha_load_failed": "تعذّر تحميل الصورة. اختر «صورة جديدة».",
   "model.cache_read_price": "قراءة الذاكرة المؤقتة",
   "model.cache_creation_price": "إنشاء الذاكرة المؤقتة",
-  "core.dataset.error.permissionSyncManaged": "صلاحيات ملفات مجموعة البيانات هذه تُدار من مكتبة الملفات الخارجية عبر API ولا يمكن تعديلها هنا"
+  "core.dataset.error.permissionSyncManaged": "صلاحيات ملفات مجموعة البيانات هذه تُدار من مكتبة الملفات الخارجية عبر API ولا يمكن تعديلها هنا",
+  "dataset_data_input_title": "العنوان",
+  "dataset_data_input_title_placeholder": "أدخل عنوان المقطع",
+  "media_playback_retry": "إعادة المحاولة",
+  "media_playback_unsupported": "لا يدعم هذا المتصفح تشغيل هذا التنسيق مباشرةً، يرجى فتح الملف الأصلي.",
+  "media_current_segment": "المقطع الحالي: {{title}}",
+  "media_playback_speed": "السرعة",
+  "media_play": "تشغيل",
+  "media_pause": "إيقاف مؤقت",
+  "media_segments": "المقاطع"
 }

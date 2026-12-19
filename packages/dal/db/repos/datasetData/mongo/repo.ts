@@ -158,7 +158,8 @@ const DATASET_DATA_QUOTE_ITEM_PROJECTION = {
   imageId: 1,
   history: 1,
   updateTime: 1,
-  chunkIndex: 1
+  chunkIndex: 1,
+  metadata: 1
 } as const;
 
 const DATASET_DATA_LIST_ITEM_PROJECTION = {
@@ -170,6 +171,7 @@ const DATASET_DATA_LIST_ITEM_PROJECTION = {
   a: 1,
   chunkIndex: 1,
   imageId: 1,
+  metadata: 1,
   indexStatus: 1,
   indexError: 1,
   indexErrorMsg: 1
@@ -2664,6 +2666,7 @@ export class MongoDatasetDataRepository
     id,
     q,
     a,
+    metadata,
     history,
     replaceAllIndexes,
     nextIndexes,
@@ -2679,6 +2682,7 @@ export class MongoDatasetDataRepository
     id: string;
     q: string;
     a: string;
+    metadata?: Record<string, unknown>;
     history?: readonly DatasetDataHistoryWriteInput[];
     replaceAllIndexes: boolean;
     nextIndexes: readonly DatasetDataIndexItemWriteInput[];
@@ -2712,6 +2716,7 @@ export class MongoDatasetDataRepository
 
     const pipelineSet: Record<string, unknown> = {
       ...(parsedHistory !== undefined ? { history: { $literal: parsedHistory } } : {}),
+      ...(metadata !== undefined ? { metadata: { $literal: metadata } } : {}),
       q: { $literal: q },
       a: { $literal: a },
       indexes: replaceAllIndexes

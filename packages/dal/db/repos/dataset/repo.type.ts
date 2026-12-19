@@ -191,6 +191,8 @@ export const DatasetReadSchema = z.object({
   agentModelId: optionalNullToUndefined(z.string()),
   vlmModel: optionalNullToUndefined(z.string()),
   vlmModelId: optionalNullToUndefined(z.string()),
+  audioModelId: optionalNullToUndefined(z.string()),
+  videoModelId: optionalNullToUndefined(z.string()),
   websiteConfig: tolerantLegacyObjectField(DatasetWebsiteConfigReadSchema),
   websiteRebuildPending: optionalNullToUndefined(z.boolean()),
   chunkSettings: optionalNullToUndefined(DatasetChunkSettingsReadSchema),
@@ -332,6 +334,8 @@ export const DatasetListItemReadSchema = DatasetReadSchema.pick({
   vectorModelId: true,
   agentModelId: true,
   vlmModelId: true,
+  audioModelId: true,
+  videoModelId: true,
   vectorModel: true,
   agentModel: true,
   vlmModel: true,
@@ -469,6 +473,8 @@ export const DatasetPermissionUpdateLockReadSchema = DatasetReadSchema.pick({
   type: true,
   agentModelId: true,
   vlmModelId: true,
+  audioModelId: true,
+  videoModelId: true,
   vectorModelId: true,
   collectionPermissionEnabled: true,
   apiDatasetServer: true
@@ -522,7 +528,9 @@ export const DatasetEmbeddingSwitchReadSchema = DatasetReadSchema.pick({
   vectorModelId: true,
   vectorModel: true,
   vlmModelId: true,
-  vlmModel: true
+  vlmModel: true,
+  audioModelId: true,
+  videoModelId: true
 });
 export type DatasetEmbeddingSwitchDTO = z.infer<typeof DatasetEmbeddingSwitchReadSchema>;
 
@@ -578,9 +586,13 @@ export type DatasetModelReferenceSlotRowDTO = {
   vectorModelId?: string;
   agentModelId?: string;
   vlmModelId?: string;
+  audioModelId?: string;
+  videoModelId?: string;
   vectorModelIdCas: DatasetModelSlotExpectedState;
   agentModelIdCas: DatasetModelSlotExpectedState;
   vlmModelIdCas: DatasetModelSlotExpectedState;
+  audioModelIdCas: DatasetModelSlotExpectedState;
+  videoModelIdCas: DatasetModelSlotExpectedState;
 };
 
 /** 模型批量替换流式扫描与重试重读行 DTO。 */
@@ -638,6 +650,8 @@ export const CreateDatasetWriteSchema = z.object({
   vectorModelId: z.string().optional(),
   agentModelId: z.string().optional(),
   vlmModelId: z.string().optional(),
+  audioModelId: z.string().optional(),
+  videoModelId: z.string().optional(),
   modelIssues: DatasetModelIssueListWriteSchema.optional(),
   vectorModel: z.string().optional(),
   agentModel: z.string().optional(),
@@ -670,6 +684,10 @@ export const UpdateDatasetConfigWriteSchema = z.object({
   agentModelId: z.string().optional(),
   vlmModelId: z.string().optional(),
   clearVlmModel: z.boolean().optional(),
+  audioModelId: z.string().optional(),
+  clearAudioModel: z.boolean().optional(),
+  videoModelId: z.string().optional(),
+  clearVideoModel: z.boolean().optional(),
   modelIssues: DatasetModelIssueListWriteSchema.optional(),
   websiteConfig: DatasetWebsiteConfigWriteSchema.optional(),
   chunkSettings: ChunkSettingsSchema.optional(),
@@ -1016,7 +1034,7 @@ export type DatasetRepository = {
     params: { teamId: string; datasetId: string } & DbReadOptions
   ) => Promise<DatasetModelReplacementRowDTO | null>;
 
-  /** 基于精确 CAS 预期态原子更新活跃非目录知识库的文本/视觉模型 ID。 */
+  /** 基于精确 CAS 预期态原子更新活跃非目录知识库的文本/视觉/音视频模型 ID。 */
   updateLanguageModelReferences: (
     params: {
       teamId: string;
@@ -1024,9 +1042,16 @@ export type DatasetRepository = {
       expected: {
         agentModelId: DatasetModelSlotExpectedState;
         vlmModelId: DatasetModelSlotExpectedState;
+        audioModelId?: DatasetModelSlotExpectedState;
+        videoModelId?: DatasetModelSlotExpectedState;
         vectorModelId?: DatasetModelSlotExpectedState;
       };
-      next: { agentModelId?: string; vlmModelId?: string };
+      next: {
+        agentModelId?: string;
+        vlmModelId?: string;
+        audioModelId?: string;
+        videoModelId?: string;
+      };
       modelIssues?: DatasetModelIssueWriteInput[];
     } & DbWriteOptions
   ) => Promise<boolean>;

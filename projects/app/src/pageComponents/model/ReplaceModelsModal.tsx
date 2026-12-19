@@ -122,22 +122,36 @@ type Submission =
 
 const gridColumns = 'minmax(0, 5fr) minmax(0, 7fr)';
 
+const modelMatchesRequiredCapabilities = (
+  model: ModelReferenceSourcesResponse['models'][number],
+  impact?: ModelImpactItem
+) => {
+  if (!impact || model.type !== ModelTypeEnum.llm) return true;
+  if (impact.requiresVision && !model.vision) return false;
+  if (impact.requiresAudio && !model.audio) return false;
+  if (impact.requiresVideo && !model.video) return false;
+  return true;
+};
+
 const getTargetOptions = ({
   models,
   source,
-  selectedSources
+  selectedSources,
+  impact
 }: {
   models: ModelReferenceSourcesResponse['models'];
   source: ModelReferenceSourcesResponse['models'][number];
   selectedSources: ReadonlySet<string>;
+  impact?: ModelImpactItem;
 }) =>
   models
     .filter(
-      ({ type, modelId, isActive }) =>
-        isActive &&
-        type === source.type &&
-        modelId !== source.modelId &&
-        !selectedSources.has(modelId)
+      (model) =>
+        model.isActive &&
+        model.type === source.type &&
+        model.modelId !== source.modelId &&
+        !selectedSources.has(model.modelId) &&
+        modelMatchesRequiredCapabilities(model, impact)
     )
     .map(({ name, modelId }) => ({ label: name, value: modelId }));
 
@@ -240,15 +254,18 @@ export default function ReplaceModelsModal({
           const targetModelId =
             activeTab === 'disabled' ? disabledTargets[modelId] : upcomingTargets[modelId];
           const target = targetModelId ? modelsById.get(targetModelId) : undefined;
+          const impact = impactById.get(modelId);
           return [
             {
               id: modelId,
               sourceModelId: modelId,
               targetModelId:
                 status === expectedStatus &&
-                target?.isActive !== false &&
-                (activeTab !== 'upcoming' || !target?.isUpcomingDeprecation)
-                  ? target?.modelId
+                target &&
+                target.isActive !== false &&
+                (activeTab !== 'upcoming' || !target.isUpcomingDeprecation) &&
+                modelMatchesRequiredCapabilities(target, impact)
+                  ? target.modelId
                   : undefined
             }
           ];
@@ -261,8 +278,11 @@ export default function ReplaceModelsModal({
     const replacements = rows.flatMap(({ sourceModelId, targetModelId }) => {
       if (!sourceModelId || !targetModelId) return [];
       const sourceType = modelsById.get(sourceModelId)?.type;
+      const target = modelsById.get(targetModelId);
+      const impact = impactById.get(sourceModelId);
       if (!sourceType || sourceType === UNKNOWN_ENUM_VALUE) return [];
-      if (modelsById.get(targetModelId)?.type === UNKNOWN_ENUM_VALUE) return [];
+      if (!target || target.type === UNKNOWN_ENUM_VALUE) return [];
+      if (!modelMatchesRequiredCapabilities(target, impact)) return [];
       return [{ sourceModelId, targetModelId }];
     });
     return ReplaceModelReferencesBodySchema.safeParse({
@@ -450,6 +470,9 @@ export default function ReplaceModelsModal({
                     fontWeight="normal"
                     color={targetModelId ? 'myGray.900' : 'myGray.500'}
                     modelType={source.type}
+                    vision={Boolean(count?.requiresVision)}
+                    audio={Boolean(count?.requiresAudio)}
+                    video={Boolean(count?.requiresVideo)}
                     requireTtsVoice={source.type === ModelTypeEnum.tts}
                     isDisabled={
                       submitting ||
@@ -457,7 +480,12 @@ export default function ReplaceModelsModal({
                       selectedTargets.has(sourceModelId)
                     }
                     canBeUnset={Boolean(targetModelId)}
-                    list={getTargetOptions({ models: targetModels, source, selectedSources })}
+                    list={getTargetOptions({
+                      models: targetModels,
+                      source,
+                      selectedSources,
+                      impact: count
+                    })}
                     aria-label={targetPlaceholder}
                     placeholder={targetPlaceholder}
                     value={targetModelId}
@@ -540,30 +568,47 @@ export default function ReplaceModelsModal({
                 <Flex minW={0} align="center" gap={2}>
                   <Box minW={0} flex={1}>
                     {source && source.type !== UNKNOWN_ENUM_VALUE ? (
-                      <AIModelSelector
-                        h="40px"
-                        fontWeight="normal"
-                        color={targetModelId ? 'myGray.900' : 'myGray.500'}
-                        modelType={source.type}
-                        requireTtsVoice={source.type === ModelTypeEnum.tts}
-                        isDisabled={submitting}
-                        canBeUnset={Boolean(targetModelId)}
-                        list={getTargetOptions({
-                          models: sources.models,
-                          source,
-                          selectedSources: selectedAllSources
-                        })}
-                        aria-label={targetPlaceholder}
-                        placeholder={targetPlaceholder}
-                        value={targetModelId}
-                        onChange={(modelId) =>
-                          setAllRows((current) =>
-                            current.map((row) =>
-                              row.id === id ? { ...row, targetModelId: modelId } : row
-                            )
-                          )
-                        }
-                      />
+                      (() => {
+                        const rowImpact = sourceModelId ? impactById.get(sourceModelId) : undefined;
+                        const selectedTarget = targetModelId
+                          ? modelsById.get(targetModelId)
+                          : undefined;
+                        const effectiveTargetId =
+                          selectedTarget &&
+                          modelMatchesRequiredCapabilities(selectedTarget, rowImpact)
+                            ? targetModelId
+                            : undefined;
+                        return (
+                          <AIModelSelector
+                            h="40px"
+                            fontWeight="normal"
+                            color={effectiveTargetId ? 'myGray.900' : 'myGray.500'}
+                            modelType={source.type}
+                            vision={Boolean(rowImpact?.requiresVision)}
+                            audio={Boolean(rowImpact?.requiresAudio)}
+                            video={Boolean(rowImpact?.requiresVideo)}
+                            requireTtsVoice={source.type === ModelTypeEnum.tts}
+                            isDisabled={submitting}
+                            canBeUnset={Boolean(effectiveTargetId)}
+                            list={getTargetOptions({
+                              models: sources.models,
+                              source,
+                              selectedSources: selectedAllSources,
+                              impact: rowImpact
+                            })}
+                            aria-label={targetPlaceholder}
+                            placeholder={targetPlaceholder}
+                            value={effectiveTargetId}
+                            onChange={(modelId) =>
+                              setAllRows((current) =>
+                                current.map((row) =>
+                                  row.id === id ? { ...row, targetModelId: modelId } : row
+                                )
+                              )
+                            }
+                          />
+                        );
+                      })()
                     ) : (
                       <Button
                         w="full"

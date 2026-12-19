@@ -133,6 +133,26 @@ describe('processDatasetConfigUpdateSpecific', () => {
       newValueSource: 'literal',
       expectedOld: 'GPT-4o',
       expectedNew: 'common:UnKnow'
+    },
+    {
+      changeItem: 'account_team:dataset_config_item_audioModel',
+      expectedItem: '音频理解模型',
+      oldValue: 'common:UnKnow',
+      newValue: 'Qwen-Audio',
+      oldValueSource: 'fallback',
+      newValueSource: 'literal',
+      expectedOld: '未知',
+      expectedNew: 'Qwen-Audio'
+    },
+    {
+      changeItem: 'account_team:dataset_config_item_videoModel',
+      expectedItem: '视频理解模型',
+      oldValue: 'common:UnKnow',
+      newValue: '-',
+      oldValueSource: 'fallback',
+      newValueSource: 'literal',
+      expectedOld: '未知',
+      expectedNew: '-'
     }
   ])(
     'translates semantic system values for $changeItem ($oldValue -> $newValue)',

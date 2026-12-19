@@ -26,7 +26,9 @@ export const buildSearchResultItem = ({
   collection: Pick<
     DatasetCollectionSchemaType,
     'name' | 'fileId' | 'rawLink' | 'apiFileId' | 'externalFileId' | 'externalFileUrl'
-  >;
+  > & {
+    type?: DatasetCollectionSchemaType['type'];
+  };
   score: SearchDataResponseItemType['score'];
   includeIndexes?: boolean;
 }): SearchDataResponseItemType => {
@@ -57,6 +59,7 @@ export const buildSearchResultItem = ({
     ...(data.metadata ? { metadata: data.metadata } : {}),
     datasetId: String(data.datasetId),
     collectionId: String(data.collectionId),
+    ...(collection.type ? { collectionType: collection.type } : {}),
     ...getCollectionSourceData(collection),
     score
   };

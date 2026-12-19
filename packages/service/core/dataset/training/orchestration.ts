@@ -658,7 +658,10 @@ export const switchDatasetEmbeddingModel = async ({
   supportsImageEmbedding: boolean;
   expectedModelId?: string;
   computeModelIssues: (
-    dataset: Pick<DatasetSchemaType, 'agentModelId' | 'vlmModelId' | 'vectorModelId'>
+    dataset: Pick<
+      DatasetSchemaType,
+      'agentModelId' | 'vlmModelId' | 'audioModelId' | 'videoModelId' | 'vectorModelId'
+    >
   ) => DatasetModelIssue[];
 }) => {
   return runInTransaction(
@@ -700,6 +703,8 @@ export const switchDatasetEmbeddingModel = async ({
             : computeModelIssues({
                 agentModelId: dataset.agentModelId,
                 vlmModelId: dataset.vlmModelId,
+                audioModelId: dataset.audioModelId,
+                videoModelId: dataset.videoModelId,
                 vectorModelId
               }),
         tx

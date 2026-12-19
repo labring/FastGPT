@@ -79,12 +79,19 @@ const getFileExtension = (name: string) => {
   return dotIndex >= 0 ? filename.slice(dotIndex + 1).toLowerCase() : '';
 };
 
+type FileIconName = (typeof fileIconByExtension)[keyof typeof fileIconByExtension];
+
 /**
  * 根据文件名最后一个扩展名选择图标。
  *
  * 只读取 URL pathname，避免查询参数或文件名正文中的 `.doc` 等片段抢先命中错误图标。
  */
-export const getFileIcon = (name = '', defaultImg = 'file/fill/file') => {
+export function getFileIcon(name?: string): FileIconName | 'file/fill/file';
+export function getFileIcon<T extends string>(
+  name: string | undefined,
+  defaultImg: T
+): FileIconName | T;
+export function getFileIcon(name = '', defaultImg = 'file/fill/file') {
   const extension = getFileExtension(name);
   return fileIconByExtension[extension as keyof typeof fileIconByExtension] ?? defaultImg;
-};
+}

@@ -1,6 +1,7 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { NextAPI } from '@/service/middleware/entry';
+import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import {
   CreateDatasetBodySchema,
@@ -14,6 +15,7 @@ import {
 import { TeamDatasetCreatePermissionVal } from '@fastgpt/global/support/permission/user/constant';
 import { pushTrack } from '@fastgpt/service/common/middle/tracks/utils';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { isProVersion } from '@fastgpt/service/common/system/constants';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
 import { buildDatasetModelFields } from '@fastgpt/service/core/dataset/model';
 
@@ -48,6 +50,8 @@ async function handler(req: ApiRequestProps): Promise<CreateDatasetResponse> {
     agentModel,
     vlmModelId,
     vlmModel,
+    audioModelId,
+    videoModelId,
     apiDatasetServer,
     sangforFileParseConfig,
     inheritPermission
@@ -108,6 +112,25 @@ async function handler(req: ApiRequestProps): Promise<CreateDatasetResponse> {
       );
     return modelHandle.getDefaultModelData('datasetImageLLM', { authorizedIds });
   })();
+  // 音频/视频理解模型仅商业版通用知识库可用且默认为空，仅显式传入非空 ID 时校验商业版、库类型、能力与权限。
+  const hasAudioModelInput = typeof audioModelId === 'string' && audioModelId.length > 0;
+  const hasVideoModelInput = typeof videoModelId === 'string' && videoModelId.length > 0;
+  if (hasAudioModelInput || hasVideoModelInput) {
+    if (!isProVersion()) {
+      return Promise.reject(CommonErrEnum.unAuthFile);
+    }
+    if (type !== DatasetTypeEnum.dataset) {
+      return Promise.reject(CommonErrEnum.invalidParams);
+    }
+  }
+  const audioModelStore = modelHandle.getModelData(
+    { modelId: audioModelId },
+    { type: 'llm', audio: true, optional: true, authorizedIds }
+  );
+  const videoModelStore = modelHandle.getModelData(
+    { modelId: videoModelId },
+    { type: 'llm', video: true, optional: true, authorizedIds }
+  );
 
   const isFolder = type === DatasetTypeEnum.folder;
   const datasetId = await withTeamResourceQuotaLock(
@@ -146,6 +169,8 @@ async function handler(req: ApiRequestProps): Promise<CreateDatasetResponse> {
                 agent: agentModelStore,
                 embedding: vectorModelStore,
                 vlm: vlmModelStore,
+                audio: audioModelStore,
+                video: videoModelStore,
                 isFolder
               }),
               avatar,

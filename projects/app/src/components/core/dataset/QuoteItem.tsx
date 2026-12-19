@@ -13,12 +13,20 @@ import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import dynamic from 'next/dynamic';
 import MyBox from '@fastgpt/web/components/common/MyBox';
 import { SearchScoreTypeEnum, SearchScoreTypeMap } from '@fastgpt/global/core/dataset/constants';
+import {
+  parseDatasetDataMediaMeta,
+  resolveQuoteMediaType,
+  splitMediaChunkText
+} from '@fastgpt/global/core/dataset/utils';
 import type { ReadCollectionSourceBodyType } from '@fastgpt/global/openapi/core/dataset/collection/api';
 import Markdown from '@/components/Markdown';
 
 const InputDataModal = dynamic(
   () => import('@/pageComponents/dataset/detail/components/InputDataModal')
 );
+const MediaSegmentPlayer = dynamic(() => import('@/components/core/dataset/MediaSegmentPlayer'), {
+  ssr: false
+});
 
 export type ScoreItemType = {
   type: SearchScoreTypeEnum;
@@ -90,13 +98,15 @@ const QuoteItem = ({
   appId,
   skillId,
   sourceType,
-  outLinkAuthData,
-  ...RawSourceBoxProps
+  chatId,
+  chatItemDataId,
+  outLinkAuthData
 }: {
-  quoteItem: SearchDataResponseQuoteItemType & {
+  quoteItem: Omit<SearchDataResponseQuoteItemType, 'metadata'> & {
     q: string;
     a?: string;
     imagePreivewUrl?: string;
+    metadata?: Record<string, any>;
   };
   canDownloadSource?: boolean;
   canEditData?: boolean;
@@ -109,11 +119,42 @@ const QuoteItem = ({
     return formatScore(quoteItem.score);
   }, [quoteItem.score]);
 
+  const mediaMeta = useMemo(
+    () => parseDatasetDataMediaMeta(quoteItem.metadata),
+    [quoteItem.metadata]
+  );
+  const mediaType = useMemo(
+    () =>
+      resolveQuoteMediaType({
+        collectionType: quoteItem.collectionType,
+        sourceId: quoteItem.sourceId,
+        sourceName: quoteItem.sourceName,
+        hasMediaMeta: Boolean(mediaMeta)
+      }),
+    [mediaMeta, quoteItem.collectionType, quoteItem.sourceId, quoteItem.sourceName]
+  );
+
+  const mediaParsed = useMemo(
+    () => (mediaType && mediaMeta ? splitMediaChunkText(quoteItem.q, mediaMeta) : undefined),
+    [mediaMeta, mediaType, quoteItem.q]
+  );
+  const mediaTitle = mediaParsed?.title || mediaMeta?.title;
+  const mediaContent = mediaParsed?.content || quoteItem.q;
+
+  const mediaSourceAuth = useMemo(
+    () => ({
+      ...getChatAuthTargetInput({ appId, skillId, sourceType, outLinkAuthData }),
+      chatId,
+      chatItemDataId
+    }),
+    [appId, chatId, chatItemDataId, outLinkAuthData, skillId, sourceType]
+  );
+
   return (
     <>
       <MyBox
         position={'relative'}
-        overflow={'hidden'}
+        overflow={mediaType ? 'visible' : 'hidden'}
         fontSize={'sm'}
         whiteSpace={'pre-wrap'}
         wordBreak={'break-all'}
@@ -193,7 +234,42 @@ const QuoteItem = ({
         </Flex>
 
         <Box flex={'1 0 0'}>
-          <Markdown source={quoteItem.q} />
+          {mediaType && mediaMeta && (
+            <Box mb={3}>
+              <MediaSegmentPlayer
+                mediaType={mediaType}
+                mode={'slice'}
+                collectionId={quoteItem.collectionId}
+                sourceAuth={mediaSourceAuth}
+                canDownloadSource={canDownloadSource !== false}
+                startSeconds={mediaMeta.startSeconds}
+                endSeconds={mediaMeta.endSeconds}
+                startTime={mediaMeta.startTime}
+                endTime={mediaMeta.endTime}
+                title={mediaMeta.title}
+                hideHeader
+                lazyLoad
+              />
+            </Box>
+          )}
+          {mediaType && mediaMeta ? (
+            <>
+              {mediaTitle && (
+                <Box
+                  fontSize={'14px'}
+                  fontWeight={'600'}
+                  lineHeight={'20px'}
+                  color={'#111824'}
+                  mb={'4px'}
+                >
+                  {mediaTitle}
+                </Box>
+              )}
+              <Markdown source={mediaContent} />
+            </>
+          ) : (
+            <Markdown source={quoteItem.q} />
+          )}
           <Markdown source={quoteItem.a} />
         </Box>
 
@@ -214,11 +290,13 @@ const QuoteItem = ({
           <RawSourceBox
             fontWeight={'bold'}
             color={'black'}
+            collectionType={quoteItem.collectionType}
             collectionId={quoteItem.collectionId}
             rawSourceName={quoteItem.sourceName}
             rawSourceId={quoteItem.sourceId}
             canView={canDownloadSource}
-            {...RawSourceBoxProps}
+            chatId={chatId}
+            chatItemDataId={chatItemDataId}
             {...getChatAuthTargetInput({ appId, skillId, sourceType, outLinkAuthData })}
           />
           <Box flex={1} />

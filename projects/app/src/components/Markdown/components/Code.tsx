@@ -9,6 +9,7 @@ const IframeCodeBlock = dynamic(() => import('./Iframe'), { ssr: false });
 const IframeHtmlCodeBlock = dynamic(() => import('./IframeHtml'), { ssr: false });
 const VideoBlock = dynamic(() => import('./Video'), { ssr: false });
 const AudioBlock = dynamic(() => import('./Audio'), { ssr: false });
+const MediaCiteBlock = dynamic(() => import('./MediaCiteBlock'), { ssr: false });
 const ChatGuide = dynamic(() => import('./Guide'), { ssr: false });
 const QuestionGuide = dynamic(() => import('./QuestionGuide'), { ssr: false });
 const QuickReplies = dynamic(() => import('./QuickReplies'), { ssr: false });
@@ -74,6 +75,9 @@ export const Code = (e: any) => {
   }
   if (codeType === CodeClassNameEnum.audio) {
     return <AudioBlock code={strChildren} />;
+  }
+  if (codeType === CodeClassNameEnum.mediaCite) {
+    return <MediaCiteBlock code={strChildren} />;
   }
   if (codeType === CodeClassNameEnum.quickReplies) {
     return <QuickReplies text={strChildren} onQuickReplyClick={onQuickReplyClick} />;
