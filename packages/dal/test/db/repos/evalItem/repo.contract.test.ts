@@ -963,6 +963,143 @@ describe('EvalItemRepository dual-engine live contract (MongoDB + optional Ocean
         expect((await repo.findById({ id: zeroRetryId }))?.retry).toBe(0);
       });
 
+      it('supports lease durations exceeding SeekDB INT32 microsecond interval on claim, legacy grace, and renew', async () => {
+        const longLeaseMs = 3_600_000;
+        const boundaryLeaseMs = 2_147_484;
+        const skewToleranceMs = 60_000;
+
+        const readRawLease = async (id: string) => {
+          if (ctx.dialect === 'mongo') {
+            const doc = await getMongoModel().collection.findOne({ _id: new Types.ObjectId(id) });
+            return {
+              claimExpiredAt: doc?.claimExpiredAt,
+              claimToken: doc?.claimToken
+            };
+          }
+          const row = await getObExecutor()
+            .selectFrom(EvalItemTableName)
+            .select(['claim_expired_at', 'claim_token'])
+            .where('_id', '=', id)
+            .executeTakeFirst();
+          return {
+            claimExpiredAt: row?.claim_expired_at,
+            claimToken: row?.claim_token
+          };
+        };
+
+        const expectLeaseAround = (
+          claimExpiredAt: Date | null | undefined,
+          { beforeMs, afterMs, leaseMs }: { beforeMs: number; afterMs: number; leaseMs: number }
+        ) => {
+          expect(claimExpiredAt).toBeInstanceOf(Date);
+          if (!(claimExpiredAt instanceof Date)) {
+            throw new Error('Expected claimExpiredAt to be a Date');
+          }
+          const expiryMs = claimExpiredAt.getTime();
+          expect(expiryMs).toBeGreaterThanOrEqual(beforeMs + leaseMs - skewToleranceMs);
+          expect(expiryMs).toBeLessThanOrEqual(afterMs + leaseMs + skewToleranceMs);
+        };
+
+        // 1. 常规抢占分支（1 小时 > 2_147_484 ms INT32 微秒溢出阈值）
+        const claimEvalId = createEntityId();
+        await repo.createMany({
+          items: [{ evalId: claimEvalId, question: 'Long lease claim Q', expectedResponse: 'A' }]
+        });
+        const claimBefore = Date.now();
+        const claimed = await repo.claimNextRunnableItem({
+          evalId: claimEvalId,
+          leaseMs: longLeaseMs
+        });
+        const claimAfter = Date.now();
+        expect(claimed.status).toBe('claimed');
+        if (claimed.status !== 'claimed') {
+          throw new Error('Expected long-lease claimNextRunnableItem to succeed');
+        }
+        const claimedRaw = await readRawLease(claimed.item._id);
+        expectLeaseAround(claimedRaw.claimExpiredAt, {
+          beforeMs: claimBefore,
+          afterMs: claimAfter,
+          leaseMs: longLeaseMs
+        });
+
+        // 2. 遗留无 claimExpiredAt 的 evaluating 宽限期分支
+        const graceEvalId = createEntityId();
+        const graceItemId = createEntityId();
+        await insertRawCompatRow({
+          _id: graceItemId,
+          evalId: graceEvalId,
+          question: 'Long lease grace Q',
+          expectedResponse: 'A',
+          status: EvaluationStatusEnum.evaluating,
+          retry: 2,
+          claimExpiredAt: null,
+          claimToken: null
+        });
+        const graceBefore = Date.now();
+        const graceResult = await repo.claimNextRunnableItem({
+          evalId: graceEvalId,
+          leaseMs: longLeaseMs
+        });
+        const graceAfter = Date.now();
+        expect(graceResult.status).toBe('leased');
+        if (graceResult.status !== 'leased') {
+          throw new Error('Expected long-lease legacy grace path to return leased');
+        }
+        expect(graceResult.retryAfterMs).toBeGreaterThanOrEqual(longLeaseMs - skewToleranceMs);
+        const graceRaw = await readRawLease(graceItemId);
+        expect(graceRaw.claimToken ?? null).toBeNull();
+        expectLeaseAround(graceRaw.claimExpiredAt, {
+          beforeMs: graceBefore,
+          afterMs: graceAfter,
+          leaseMs: longLeaseMs
+        });
+
+        // 3. renewItemLease 分支（先以短租约抢占，再续租至 1 小时及 INT32 溢出边界值）
+        const renewEvalId = createEntityId();
+        await repo.createMany({
+          items: [{ evalId: renewEvalId, question: 'Long lease renew Q', expectedResponse: 'A' }]
+        });
+        const renewClaim = await repo.claimNextRunnableItem({
+          evalId: renewEvalId,
+          leaseMs: 60_000
+        });
+        expect(renewClaim.status).toBe('claimed');
+        if (renewClaim.status !== 'claimed') {
+          throw new Error('Expected short-lease claim before renew to succeed');
+        }
+        const renewBefore = Date.now();
+        expect(
+          await repo.renewItemLease({
+            id: renewClaim.item._id,
+            claimToken: renewClaim.claimToken,
+            leaseMs: longLeaseMs
+          })
+        ).toBe(true);
+        const renewAfter = Date.now();
+        const renewedRaw = await readRawLease(renewClaim.item._id);
+        expectLeaseAround(renewedRaw.claimExpiredAt, {
+          beforeMs: renewBefore,
+          afterMs: renewAfter,
+          leaseMs: longLeaseMs
+        });
+
+        const boundaryBefore = Date.now();
+        expect(
+          await repo.renewItemLease({
+            id: renewClaim.item._id,
+            claimToken: renewClaim.claimToken,
+            leaseMs: boundaryLeaseMs
+          })
+        ).toBe(true);
+        const boundaryAfter = Date.now();
+        const boundaryRaw = await readRawLease(renewClaim.item._id);
+        expectLeaseAround(boundaryRaw.claimExpiredAt, {
+          beforeMs: boundaryBefore,
+          afterMs: boundaryAfter,
+          leaseMs: boundaryLeaseMs
+        });
+      });
+
       it('normalizes legacy null/missing optional fields and skips corrupted rows in batch export', async () => {
         const evalId = createEntityId();
         const minimalId = createEntityId();

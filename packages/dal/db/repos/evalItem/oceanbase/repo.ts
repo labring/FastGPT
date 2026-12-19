@@ -99,6 +99,17 @@ const EVAL_ITEM_EXPORT_COLUMNS = [
   'error_message'
 ] as const;
 
+/**
+ * 将正整数毫秒租期拆分为整秒与余数微秒。
+ * SeekDB 对 `INTERVAL ? MICROSECOND` 按有符号 INT32（约 35.8 分钟）检查，
+ * 直接传微秒会在 `leaseMs >= 2_147_484` 时触发 errno 1690 溢出。
+ */
+const buildLeaseExpirySql = (leaseMs: number) => {
+  const leaseSeconds = Math.floor(leaseMs / 1000);
+  const remMicros = (leaseMs % 1000) * 1000;
+  return sql<Date>`DATE_ADD(DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ${leaseSeconds} SECOND), INTERVAL ${remMicros} MICROSECOND)`;
+};
+
 /** EvalItem 仓储的 OceanBase（Kysely + mysql2）策略实现。 */
 export class OceanBaseEvalItemRepository
   extends OceanBaseRepositoryBase<
@@ -490,7 +501,6 @@ export class OceanBaseEvalItemRepository
     }
 
     const claimToken = randomUUID();
-    const leaseMicros = Math.trunc(leaseMs) * 1000;
 
     // 候选窗 + 主键 FOR UPDATE SKIP LOCKED：规避 OceanBase 将 LIMIT 1 下推扫描算子误返空集的缺陷。
     const claimedOrGrace = await this.claimOneWithSkipLocked<
@@ -554,7 +564,7 @@ export class OceanBaseEvalItemRepository
           await txDb
             .updateTable(EvalItemTableName)
             .set({
-              claim_expired_at: sql<Date>`DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ${leaseMicros} MICROSECOND)`,
+              claim_expired_at: buildLeaseExpirySql(leaseMs),
               claim_token: null
             })
             .where('_id', '=', lockedRow._id)
@@ -566,7 +576,7 @@ export class OceanBaseEvalItemRepository
           .updateTable(EvalItemTableName)
           .set({
             status: EvaluationStatusEnum.evaluating,
-            claim_expired_at: sql<Date>`DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ${leaseMicros} MICROSECOND)`,
+            claim_expired_at: buildLeaseExpirySql(leaseMs),
             claim_token: claimToken
           })
           .where('_id', '=', lockedRow._id)
@@ -637,12 +647,11 @@ export class OceanBaseEvalItemRepository
   }: RenewEvalItemLeaseWriteInput & { tx?: DbSession }): Promise<boolean> {
     const executor = this.db(tx);
     const parsed = RenewEvalItemLeaseWriteSchema.parse(input);
-    const leaseMicros = Math.trunc(parsed.leaseMs) * 1000;
 
     const res = await executor
       .updateTable(EvalItemTableName)
       .set({
-        claim_expired_at: sql<Date>`DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ${leaseMicros} MICROSECOND)`
+        claim_expired_at: buildLeaseExpirySql(parsed.leaseMs)
       })
       .where((eb) =>
         this.buildActiveClaimWhere(eb, {
