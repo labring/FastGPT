@@ -1,10 +1,15 @@
+import { createHash } from 'node:crypto';
 import {
   createEntityId,
   normalizeEntityId,
   toUniqueEntityIds
 } from '@fastgpt/global/common/string/entityId';
 import { DbTransactionConflictError, DbUniqueConflictError } from '../../../errors';
-import { OceanBaseRepositoryBase } from '../../../oceanbase/base';
+import {
+  chunkOceanBaseByParamBudget,
+  DEFAULT_OCEANBASE_MAX_BIND_PARAMS,
+  OceanBaseRepositoryBase
+} from '../../../oceanbase/base';
 import { dedupeNonEmptyStrings, PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import { runInTransaction } from '../../../transaction';
@@ -20,10 +25,34 @@ import {
   USER_ACCOUNT_IDENTITY_INDEX_NAME,
   UserAccountTableName,
   type UserAccountDatabase,
-  type UserAccountOceanBaseRow
+  type UserAccountInsertRow
 } from './table';
 
+const USER_ACCOUNT_SELECT_COLUMNS = [
+  '_id',
+  'user_id',
+  'type',
+  'external_id',
+  'raw_username',
+  'bound_at',
+  'last_login_at',
+  'update_time'
+] as const;
+
+type UserAccountSelectedRow = {
+  _id: string;
+  user_id: string;
+  type: string;
+  external_id: string;
+  raw_username: string | null;
+  bound_at: Date;
+  last_login_at: Date | null;
+  update_time: Date;
+};
+
 const makeIdentityKey = (type: string, externalId: string) => `${type}\0${externalId}`;
+const hashExternalId = (externalId: string): string =>
+  createHash('sha256').update(externalId, 'utf8').digest('hex');
 
 /** `user_external_accounts` 领域仓储的 OceanBase（Kysely + mysql2）实现。 */
 export class OceanBaseUserAccountRepository
@@ -42,7 +71,7 @@ export class OceanBaseUserAccountRepository
     });
   }
 
-  private mapRow(row: UserAccountOceanBaseRow) {
+  private mapRow(row: UserAccountSelectedRow) {
     return {
       _id: row._id,
       userId: row.user_id,
@@ -86,12 +115,17 @@ export class OceanBaseUserAccountRepository
 
     const row = await executor
       .selectFrom(UserAccountTableName)
-      .selectAll()
+      .select(USER_ACCOUNT_SELECT_COLUMNS)
       .where('type', '=', normalizedType)
-      .where('external_id', '=', normalizedExternalId)
+      .where('external_id_hash', '=', hashExternalId(normalizedExternalId))
       .executeTakeFirst();
 
-    return this.parseNullable(row !== undefined ? this.mapRow(row) : undefined);
+    // 生成列哈希命中后按 JS 精确字节比对，彻底规避 hash 碰撞与 utf8mb4_bin PAD SPACE 尾空格误匹配
+    if (row === undefined || row.external_id !== normalizedExternalId) {
+      return null;
+    }
+
+    return this.parseNullable(this.mapRow(row));
   }
 
   async findByIdentities({
@@ -114,15 +148,22 @@ export class OceanBaseUserAccountRepository
       return [];
     }
 
+    const exactIdSet = new Set(uniqueExternalIds);
+    const uniqueHashes = Array.from(new Set(uniqueExternalIds.map(hashExternalId)));
     const results: UserAccountDTO[] = [];
-    for (const chunk of this.chunkBatch(uniqueExternalIds)) {
+    for (const hashChunk of chunkOceanBaseByParamBudget({
+      items: uniqueHashes,
+      estimateParams: () => 1,
+      maxParams: DEFAULT_OCEANBASE_MAX_BIND_PARAMS - 1
+    })) {
       const rows = await executor
         .selectFrom(UserAccountTableName)
-        .selectAll()
+        .select(USER_ACCOUNT_SELECT_COLUMNS)
         .where('type', '=', normalizedType)
-        .where('external_id', 'in', chunk)
+        .where('external_id_hash', 'in', hashChunk)
         .execute();
-      results.push(...this.parseList(rows.map((row) => this.mapRow(row))));
+      const exactRows = rows.filter((row) => exactIdSet.has(row.external_id));
+      results.push(...this.parseList(exactRows.map((row) => this.mapRow(row))));
     }
     return results;
   }
@@ -144,7 +185,7 @@ export class OceanBaseUserAccountRepository
 
     let query = executor
       .selectFrom(UserAccountTableName)
-      .selectAll()
+      .select(USER_ACCOUNT_SELECT_COLUMNS)
       .where('user_id', '=', normalizedUserId);
 
     if (type !== undefined) {
@@ -186,7 +227,7 @@ export class OceanBaseUserAccountRepository
     for (const chunk of this.chunkBatch(uniqueUserIds)) {
       let query = executor
         .selectFrom(UserAccountTableName)
-        .selectAll()
+        .select(USER_ACCOUNT_SELECT_COLUMNS)
         .where('user_id', 'in', chunk);
 
       if (normalizedType !== undefined) {
@@ -211,7 +252,7 @@ export class OceanBaseUserAccountRepository
     now
   }: {
     tx: DbSession;
-    existing: UserAccountOceanBaseRow;
+    existing: UserAccountSelectedRow;
     rawUsername?: string;
     lastLoginAt?: Date;
     now: Date;
@@ -251,6 +292,7 @@ export class OceanBaseUserAccountRepository
     const normalizedUserId = normalizeEntityId(parsed.userId);
     const now = new Date();
     const boundAt = parsed.boundAt ?? now;
+    const externalIdHash = hashExternalId(parsed.externalId);
 
     const executeBind = async (
       activeTx: DbSession
@@ -262,13 +304,16 @@ export class OceanBaseUserAccountRepository
         buildQuery: (q) =>
           q
             .selectFrom(UserAccountTableName)
-            .selectAll()
+            .select(USER_ACCOUNT_SELECT_COLUMNS)
             .where('type', '=', parsed.type)
-            .where('external_id', '=', parsed.externalId)
+            .where('external_id_hash', '=', externalIdHash)
       });
 
       const existing = locked[0];
       if (existing !== undefined) {
+        if (existing.external_id !== parsed.externalId) {
+          throw this.buildCrossUserConflictError(parsed.type, parsed.externalId);
+        }
         if (existing.user_id !== normalizedUserId) {
           throw this.buildCrossUserConflictError(parsed.type, parsed.externalId);
         }
@@ -282,7 +327,7 @@ export class OceanBaseUserAccountRepository
         return { record, inserted: false };
       }
 
-      const newRow: UserAccountOceanBaseRow = {
+      const newRow: UserAccountInsertRow = {
         _id: createEntityId(),
         user_id: normalizedUserId,
         type: parsed.type,
@@ -294,7 +339,7 @@ export class OceanBaseUserAccountRepository
       };
 
       // 用 ON DUPLICATE KEY UPDATE（空操作）替代 INSERT IGNORE：既避开 1062 中止事务，
-      // 又保持严格模式使超长 external_id/raw_username（1406）及 NOT NULL 错误显式报错而非静默截断。
+      // 又保持严格模式使 NOT NULL / 超限错误显式报错而非静默截断。
       // 无条件回查 FOR UPDATE 并比对 _id，避免不同 MySQL/OceanBase 版本对 no-op affectedRows（0/1）的差异。
       await db
         .insertInto(UserAccountTableName)
@@ -310,9 +355,9 @@ export class OceanBaseUserAccountRepository
         buildQuery: (q) =>
           q
             .selectFrom(UserAccountTableName)
-            .selectAll()
+            .select(USER_ACCOUNT_SELECT_COLUMNS)
             .where('type', '=', parsed.type)
-            .where('external_id', '=', parsed.externalId)
+            .where('external_id_hash', '=', externalIdHash)
       });
       const persisted = persistedRows[0];
       if (persisted === undefined) {
@@ -324,7 +369,7 @@ export class OceanBaseUserAccountRepository
       if (persisted._id === newRow._id) {
         return { record: this.parseRow(this.mapRow(persisted)), inserted: true };
       }
-      if (persisted.user_id !== normalizedUserId) {
+      if (persisted.external_id !== parsed.externalId || persisted.user_id !== normalizedUserId) {
         throw this.buildCrossUserConflictError(parsed.type, parsed.externalId);
       }
 
@@ -392,21 +437,26 @@ export class OceanBaseUserAccountRepository
       dedupedByKey.set(key, { ...parsed, userId: normalizedUserId });
     }
 
-    const externalIdsByType = new Map<string, string[]>();
+    const hashesByType = new Map<string, string[]>();
     for (const item of dedupedByKey.values()) {
-      const list = externalIdsByType.get(item.type) ?? [];
-      list.push(item.externalId);
-      externalIdsByType.set(item.type, list);
+      const list = hashesByType.get(item.type) ?? [];
+      list.push(hashExternalId(item.externalId));
+      hashesByType.set(item.type, list);
     }
 
     const existingOwnerByKey = new Map<string, string>();
-    for (const [type, externalIds] of externalIdsByType.entries()) {
-      for (const chunk of this.chunkBatch(externalIds)) {
+    for (const [type, hashes] of hashesByType.entries()) {
+      const uniqueHashes = Array.from(new Set(hashes));
+      for (const hashChunk of chunkOceanBaseByParamBudget({
+        items: uniqueHashes,
+        estimateParams: () => 1,
+        maxParams: DEFAULT_OCEANBASE_MAX_BIND_PARAMS - 1
+      })) {
         const rows = await executor
           .selectFrom(UserAccountTableName)
           .select(['type', 'external_id', 'user_id'])
           .where('type', '=', type)
-          .where('external_id', 'in', chunk)
+          .where('external_id_hash', 'in', hashChunk)
           .execute();
         for (const row of rows) {
           existingOwnerByKey.set(makeIdentityKey(row.type, row.external_id), row.user_id);
@@ -417,7 +467,7 @@ export class OceanBaseUserAccountRepository
     const now = new Date();
     const toInsert: Array<{
       item: NormalizedBindItem;
-      row: UserAccountOceanBaseRow;
+      row: UserAccountInsertRow;
     }> = [];
     let existingCount = duplicateWithinBatch;
 
@@ -452,7 +502,7 @@ export class OceanBaseUserAccountRepository
 
     let boundCount = 0;
     for (const chunk of this.chunkBatch(toInsert)) {
-      // 避免 INSERT IGNORE 静默截断超长 external_id/raw_username；ON DUPLICATE KEY 空操作保持 1406 严格报错且不中止事务。
+      // 避免 INSERT IGNORE 静默截断；ON DUPLICATE KEY 空操作保持严格报错且不中止事务。
       // 无条件按 _id 回查归属（活跃事务下走 FOR UPDATE 当前读），避免 SeekDB/OB 对 no-op affectedRows 返回 1 误计。
       await executor
         .insertInto(UserAccountTableName)
@@ -462,14 +512,15 @@ export class OceanBaseUserAccountRepository
         })
         .executeTakeFirst();
 
-      const insertedByType = new Map<string, string[]>();
+      const insertedHashesByType = new Map<string, string[]>();
       for (const entry of chunk) {
-        const list = insertedByType.get(entry.item.type) ?? [];
-        list.push(entry.item.externalId);
-        insertedByType.set(entry.item.type, list);
+        const list = insertedHashesByType.get(entry.item.type) ?? [];
+        list.push(hashExternalId(entry.item.externalId));
+        insertedHashesByType.set(entry.item.type, list);
       }
       const ownerLookup = new Map<string, { id: string; userId: string }>();
-      for (const [type, externalIds] of insertedByType.entries()) {
+      for (const [type, hashes] of insertedHashesByType.entries()) {
+        const uniqueHashes = Array.from(new Set(hashes));
         const currentRows =
           tx !== undefined
             ? await this.selectForUpdate({
@@ -480,13 +531,13 @@ export class OceanBaseUserAccountRepository
                     .selectFrom(UserAccountTableName)
                     .select(['_id', 'type', 'external_id', 'user_id'])
                     .where('type', '=', type)
-                    .where('external_id', 'in', externalIds)
+                    .where('external_id_hash', 'in', uniqueHashes)
               })
             : await executor
                 .selectFrom(UserAccountTableName)
                 .select(['_id', 'type', 'external_id', 'user_id'])
                 .where('type', '=', type)
-                .where('external_id', 'in', externalIds)
+                .where('external_id_hash', 'in', uniqueHashes)
                 .execute();
         for (const row of currentRows) {
           ownerLookup.set(makeIdentityKey(row.type, row.external_id), {
@@ -542,6 +593,18 @@ export class OceanBaseUserAccountRepository
       return false;
     }
 
+    const externalIdHash = hashExternalId(normalizedExternalId);
+    const existing = await executor
+      .selectFrom(UserAccountTableName)
+      .select(['_id', 'external_id'])
+      .where('type', '=', normalizedType)
+      .where('external_id_hash', '=', externalIdHash)
+      .where('user_id', '=', normalizedUserId)
+      .executeTakeFirst();
+    if (existing === undefined || existing.external_id !== normalizedExternalId) {
+      return false;
+    }
+
     const now = lastLoginAt !== undefined ? PersistedDateSchema.parse(lastLoginAt) : new Date();
     const res = await executor
       .updateTable(UserAccountTableName)
@@ -549,8 +612,7 @@ export class OceanBaseUserAccountRepository
         last_login_at: now,
         update_time: now
       })
-      .where('type', '=', normalizedType)
-      .where('external_id', '=', normalizedExternalId)
+      .where('_id', '=', existing._id)
       .where('user_id', '=', normalizedUserId)
       .executeTakeFirst();
 

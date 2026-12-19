@@ -31,7 +31,6 @@ import {
   UserCancellationProfileReadSchema,
   UserContactReadSchema,
   UserDashboardBucketReadSchema,
-  UserDashboardGranularitySchema,
   UserDetailReadSchema,
   UserFastgptSemReadSchema,
   UserIdentityStatusReadSchema,
@@ -71,6 +70,7 @@ import {
   type UserTimezoneDTO,
   type UserUsernameDTO
 } from '../repo.type';
+import { AggregateRegistrationArgsSchema } from '../shared';
 import { userMongoCollection, type UserMongoDoc } from './schema';
 
 const USER_ID_PROJECTION = { _id: 1 } as const;
@@ -136,12 +136,6 @@ const USER_ADMIN_LIST_PROJECTION = {
 
 const USER_ID_CURSOR_BATCH_DEFAULT = 1000;
 const USER_ID_CURSOR_BATCH_MAX = 2000;
-
-const AggregateRegistrationArgsSchema = z.object({
-  startTime: PersistedDateSchema,
-  timezone: z.string().trim().min(1),
-  granularity: UserDashboardGranularitySchema
-});
 
 const toHasPasswordDoc = (doc: { password?: unknown } & Record<string, unknown>) => {
   const { password, ...rest } = doc;

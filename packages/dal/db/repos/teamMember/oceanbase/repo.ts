@@ -1,4 +1,5 @@
-import { sql, type SelectQueryBuilder, type SqlBool } from 'kysely';
+import { sql, type SelectQueryBuilder } from 'kysely';
+import z from 'zod';
 import {
   createEntityId,
   EntityIdStringSchema,
@@ -11,12 +12,17 @@ import {
   TeamMemberStatusEnum
 } from '@fastgpt/global/support/user/team/constant';
 import { getRandomUserAvatar } from '@fastgpt/global/support/user/utils';
-import { OceanBaseRepositoryBase } from '../../../oceanbase/base';
+import {
+  chunkOceanBaseByParamBudget,
+  compareOceanBaseUtf8,
+  escapeOceanBaseLikePattern,
+  OceanBaseRepositoryBase,
+  sqlLikeWithEscape
+} from '../../../oceanbase/base';
 import { clampQueryLimit, clampQueryOffset, PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import { runInTransaction } from '../../../transaction';
 import type { DbReadOptions, DbSession, DbWriteOptions } from '../../../types';
-import { escapeSqlLikePattern } from '../../_shared/sqlLike';
 import {
   CreateTeamMemberWriteSchema,
   ORDERED_TEAM_MEMBER_STATUSES,
@@ -68,9 +74,27 @@ import {
   type TeamMemberUserAvatarDTO,
   type TeamMemberUserIdDTO
 } from '../repo.type';
+import { normalizeStatusesFilter } from '../shared';
 import { TeamMemberTableName, type TeamMemberDatabase, type TeamMemberOceanBaseRow } from './table';
 
 const MAX_USAGE_FILTER_PAGE_SIZE = 1000;
+const TEAM_MEMBER_ID_FILTER_CHUNK_SIZE = 400;
+const TEAM_MEMBER_SELECT_COLUMNS = [
+  '_id',
+  'team_id',
+  'user_id',
+  'avatar',
+  'name',
+  'name_sort_key',
+  'is_set_member_name',
+  'status',
+  'forbidden_before_pending_leave',
+  'create_time',
+  'update_time',
+  'last_switch_time',
+  'role',
+  'role_is_null'
+] as const;
 const USAGE_FILTER_STATUS_ORDER = [
   TeamMemberStatusEnum.active,
   TeamMemberStatusEnum.pendingLeave,
@@ -78,21 +102,18 @@ const USAGE_FILTER_STATUS_ORDER = [
   TeamMemberStatusEnum.forbidden
 ] as const;
 
-const normalizeStatusesFilter = ({
-  status,
-  statuses
-}: {
-  status?: TeamMemberStoredStatus;
-  statuses?: readonly TeamMemberStoredStatus[];
-}): TeamMemberStoredStatus[] | undefined => {
-  if (statuses !== undefined) {
-    const unique = Array.from(new Set(statuses));
-    const orderIndex = new Map<string, number>(
-      ORDERED_TEAM_MEMBER_STATUSES.map((item, index) => [item, index])
-    );
-    return unique.sort((a, b) => (orderIndex.get(a) ?? 99) - (orderIndex.get(b) ?? 99));
+/** 对齐 MySQL/OceanBase `utf8mb4_bin`（NULL 最前 + PAD SPACE 尾空格判等）。 */
+const compareNullablePadSpaceUtf8 = (left: string | null, right: string | null): number => {
+  if (left === right) {
+    return 0;
   }
-  return status !== undefined ? [status] : undefined;
+  if (left === null) {
+    return -1;
+  }
+  if (right === null) {
+    return 1;
+  }
+  return compareOceanBaseUtf8(left.replace(/ +$/, ''), right.replace(/ +$/, ''));
 };
 
 /** `team_members` 领域仓储的 OceanBase（Kysely + mysql2）实现。 */
@@ -126,6 +147,15 @@ export class OceanBaseTeamMemberRepository
     return Promise.all(tasks.map((task) => task()));
   }
 
+  private mapRawRoleValue(
+    row: Pick<TeamMemberOceanBaseRow, 'role' | 'role_is_null'>
+  ): string | null | undefined {
+    if (row.role !== null) {
+      return row.role;
+    }
+    return row.role_is_null === 1 ? null : undefined;
+  }
+
   private mapRow(row: TeamMemberOceanBaseRow) {
     return {
       _id: row._id,
@@ -148,12 +178,23 @@ export class OceanBaseTeamMemberRepository
 
   private buildCreateRow(input: CreateTeamMemberWriteInput): TeamMemberOceanBaseRow {
     const parsed = CreateTeamMemberWriteSchema.parse(input);
+    const normalizedName = parsed.name !== undefined ? parsed.name.trim() : 'Member';
+    // 对齐 Mongoose Schema `name: { required: true, trim: true }`：全空格或空串即使带排序键也必须拒绝落库
+    if (normalizedName.length === 0) {
+      throw new z.ZodError([
+        {
+          code: 'custom',
+          path: ['name'],
+          message: 'Team member name is required'
+        }
+      ]);
+    }
     return {
       _id: parsed._id !== undefined ? normalizeEntityId(parsed._id) : createEntityId(),
       team_id: normalizeEntityId(parsed.teamId),
       user_id: normalizeEntityId(parsed.userId),
       avatar: parsed.avatar ?? getRandomUserAvatar(),
-      name: parsed.name !== undefined ? parsed.name.trim() : 'Member',
+      name: normalizedName,
       name_sort_key: parsed.nameSortKey ?? '0:m:1:member',
       is_set_member_name: (parsed.isSetMemberName ?? false) ? 1 : 0,
       status: parsed.status ?? null,
@@ -166,7 +207,8 @@ export class OceanBaseTeamMemberRepository
       create_time: parsed.createTime ?? new Date(),
       update_time: parsed.updateTime ?? null,
       last_switch_time: parsed.lastSwitchTime ?? null,
-      role: parsed.role ?? null
+      role: parsed.role ?? null,
+      role_is_null: 0
     };
   }
 
@@ -576,7 +618,7 @@ export class OceanBaseTeamMemberRepository
 
     const row = await executor
       .selectFrom(TeamMemberTableName)
-      .selectAll()
+      .select(TEAM_MEMBER_SELECT_COLUMNS)
       .where('user_id', '=', normalizedUserId)
       .limit(1)
       .executeTakeFirst();
@@ -1380,7 +1422,10 @@ export class OceanBaseTeamMemberRepository
 
     const results: TeamMemberDTO[] = [];
     for (const chunk of this.chunkBatch(uniqueIds)) {
-      let query = executor.selectFrom(TeamMemberTableName).selectAll().where('_id', 'in', chunk);
+      let query = executor
+        .selectFrom(TeamMemberTableName)
+        .select(TEAM_MEMBER_SELECT_COLUMNS)
+        .where('_id', 'in', chunk);
       if (normalizedTeamId !== undefined) {
         query = query.where('team_id', '=', normalizedTeamId);
       }
@@ -1698,7 +1743,7 @@ export class OceanBaseTeamMemberRepository
 
     const rows = await executor
       .selectFrom(TeamMemberTableName)
-      .select(['_id', 'team_id', 'user_id', 'role', 'status'])
+      .select(['_id', 'team_id', 'user_id', 'role', 'role_is_null', 'status'])
       .where('team_id', '=', normalizedTeamId)
       .execute();
 
@@ -1707,7 +1752,7 @@ export class OceanBaseTeamMemberRepository
         _id: r._id,
         teamId: r.team_id,
         userId: r.user_id,
-        role: r.role ?? undefined,
+        role: this.mapRawRoleValue(r),
         status: r.status ?? undefined
       })),
       TeamMemberAdminMembershipReadSchema
@@ -2039,14 +2084,14 @@ export class OceanBaseTeamMemberRepository
     }
 
     const uniqueUserIds = toUniqueEntityIds(userIds);
-    const likePattern = `%${escapeSqlLikePattern(searchKey.toLowerCase())}%`;
+    const likePattern = `%${escapeOceanBaseLikePattern(searchKey.toLowerCase())}%`;
 
     if (uniqueUserIds.length === 0) {
       const rows = await executor
         .selectFrom(TeamMemberTableName)
         .select(['_id'])
         .where('team_id', '=', normalizedTeamId)
-        .where(() => sql<SqlBool>`LOWER(${sql.ref('name')}) LIKE ${likePattern} ESCAPE '!'`)
+        .where(() => sqlLikeWithEscape(sql`LOWER(${sql.ref('name')})`, likePattern))
         .execute();
       return this.parseList(rows, TeamMemberIdReadSchema).map((item) => item._id);
     }
@@ -2058,7 +2103,7 @@ export class OceanBaseTeamMemberRepository
         .where('team_id', '=', normalizedTeamId)
         .where((eb) =>
           eb.or([
-            sql<SqlBool>`LOWER(${sql.ref('name')}) LIKE ${likePattern} ESCAPE '!'`,
+            sqlLikeWithEscape(sql`LOWER(${sql.ref('name')})`, likePattern),
             eb('user_id', 'in', uniqueUserIds)
           ])
         )
@@ -2071,7 +2116,7 @@ export class OceanBaseTeamMemberRepository
       .selectFrom(TeamMemberTableName)
       .select(['_id'])
       .where('team_id', '=', normalizedTeamId)
-      .where(() => sql<SqlBool>`LOWER(${sql.ref('name')}) LIKE ${likePattern} ESCAPE '!'`)
+      .where(() => sqlLikeWithEscape(sql`LOWER(${sql.ref('name')})`, likePattern))
       .execute();
     for (const item of this.parseList(nameRows, TeamMemberIdReadSchema)) {
       matchedIds.add(item._id);
@@ -2319,9 +2364,10 @@ export class OceanBaseTeamMemberRepository
         : undefined;
 
     const matchedUserIds = search !== undefined ? toUniqueEntityIds(search.matchedUserIds) : [];
+    const matchedUserIdSet = new Set(matchedUserIds);
     const searchLikePattern =
       search?.searchKey !== undefined
-        ? `%${escapeSqlLikePattern(search.searchKey.toLowerCase())}%`
+        ? `%${escapeOceanBaseLikePattern(search.searchKey.toLowerCase())}%`
         : undefined;
 
     const applySharedFilters = <O>(
@@ -2335,14 +2381,14 @@ export class OceanBaseTeamMemberRepository
         query = query.where((eb) =>
           eb.or([
             eb('user_id', 'in', matchedUserIds),
-            sql<SqlBool>`LOWER(${sql.ref('name')}) LIKE ${searchLikePattern} ESCAPE '!'`
+            sqlLikeWithEscape(sql`LOWER(${sql.ref('name')})`, searchLikePattern)
           ])
         );
       } else if (matchedUserIds.length > 0) {
         query = query.where('user_id', 'in', matchedUserIds);
       } else if (searchLikePattern !== undefined) {
-        query = query.where(
-          () => sql<SqlBool>`LOWER(${sql.ref('name')}) LIKE ${searchLikePattern} ESCAPE '!'`
+        query = query.where(() =>
+          sqlLikeWithEscape(sql`LOWER(${sql.ref('name')})`, searchLikePattern)
         );
       }
       return query;
@@ -2405,19 +2451,40 @@ export class OceanBaseTeamMemberRepository
         TeamMemberListItemReadSchema
       );
 
+    // 置顶成员按主键单查，并在 JS 复核 matchedUserIds（避免向置顶探测注入无界 IN 参数）
     let pinnedMember: TeamMemberListItemDTO | null = null;
     if (canMatchPinned && normalizedPinnedId !== undefined) {
-      const rawPinned = await applySharedFilters(
-        selectListColumns(executor.selectFrom(TeamMemberTableName))
-      )
+      const rawPinned = await selectListColumns(executor.selectFrom(TeamMemberTableName))
+        .where('team_id', '=', normalizedTeamId)
         .where('_id', '=', normalizedPinnedId)
+        .$if(normalizedExcludeUserId !== undefined, (qb) =>
+          qb.where('user_id', '!=', normalizedExcludeUserId ?? '')
+        )
         .$if(effectiveStatuses !== undefined && effectiveStatuses.length > 0, (qb) =>
           qb.where('status', 'in', effectiveStatuses ?? [])
         )
         .executeTakeFirst();
-      pinnedMember = this.parseNullable(
-        rawPinned !== undefined
-          ? {
+      if (rawPinned !== undefined) {
+        let matchesSearch = true;
+        if (matchedUserIds.length > 0 || searchLikePattern !== undefined) {
+          const matchedByUserId = matchedUserIdSet.has(rawPinned.user_id);
+          if (matchedByUserId) {
+            matchesSearch = true;
+          } else if (searchLikePattern !== undefined) {
+            const nameHit = await executor
+              .selectFrom(TeamMemberTableName)
+              .select(['_id'])
+              .where('_id', '=', rawPinned._id)
+              .where(() => sqlLikeWithEscape(sql`LOWER(${sql.ref('name')})`, searchLikePattern))
+              .executeTakeFirst();
+            matchesSearch = nameHit !== undefined;
+          } else {
+            matchesSearch = false;
+          }
+        }
+        if (matchesSearch) {
+          pinnedMember = this.parseNullable(
+            {
               _id: rawPinned._id,
               teamId: rawPinned.team_id,
               userId: rawPinned.user_id,
@@ -2431,10 +2498,11 @@ export class OceanBaseTeamMemberRepository
               avatar: rawPinned.avatar ?? undefined,
               createTime: rawPinned.create_time ?? undefined,
               updateTime: rawPinned.update_time ?? undefined
-            }
-          : undefined,
-        TeamMemberListItemReadSchema
-      );
+            },
+            TeamMemberListItemReadSchema
+          );
+        }
+      }
     }
 
     const pinnedIdHex = pinnedMember?._id;
@@ -2457,6 +2525,153 @@ export class OceanBaseTeamMemberRepository
           total: pinnedMember !== null ? 1 : 0
         };
       }
+    }
+
+    // 任意一侧或合并 ID 参数超出预算时，改用按参数预算分批 + 精确去重 + 全局桶序排序分页，
+    // 防止 userIds × matchedTmbIds 在 COUNT/分页 SQL 中膨胀为上千甚至上万绑定参数。
+    if (
+      matchedUserIds.length + (remainingIdsSubset?.length ?? 0) >
+      TEAM_MEMBER_ID_FILTER_CHUNK_SIZE
+    ) {
+      type PageCandidate = {
+        _id: string;
+        status: string | null;
+        name_sort_key: string | null;
+      };
+      const matchedById = new Map<string, PageCandidate>();
+
+      const applyBaseBounds = <O>(
+        qb: SelectQueryBuilder<TeamMemberDatabase, typeof TeamMemberTableName, O>
+      ) => {
+        let q = qb.where('team_id', '=', normalizedTeamId);
+        if (normalizedExcludeUserId !== undefined) {
+          q = q.where('user_id', '!=', normalizedExcludeUserId);
+        }
+        if (pinnedIdHex !== undefined && remainingIdsSubset === undefined) {
+          q = q.where('_id', '!=', pinnedIdHex);
+        }
+        if (effectiveStatuses !== undefined && effectiveStatuses.length > 0) {
+          q = q.where('status', 'in', effectiveStatuses);
+        }
+        return q;
+      };
+
+      if (remainingIdsSubset !== undefined) {
+        for (const idChunk of chunkOceanBaseByParamBudget({
+          items: remainingIdsSubset,
+          estimateParams: () => 1,
+          maxParams: TEAM_MEMBER_ID_FILTER_CHUNK_SIZE
+        })) {
+          if (matchedUserIds.length === 0 && searchLikePattern === undefined) {
+            const rows = await applyBaseBounds(executor.selectFrom(TeamMemberTableName))
+              .select(['_id', 'status', 'name_sort_key'])
+              .where('_id', 'in', idChunk)
+              .execute();
+            for (const row of rows) {
+              matchedById.set(row._id, row);
+            }
+          } else {
+            if (matchedUserIds.length > 0) {
+              const rows = await applyBaseBounds(executor.selectFrom(TeamMemberTableName))
+                .select(['_id', 'user_id', 'status', 'name_sort_key'])
+                .where('_id', 'in', idChunk)
+                .execute();
+              for (const row of rows) {
+                if (matchedUserIdSet.has(row.user_id)) {
+                  matchedById.set(row._id, {
+                    _id: row._id,
+                    status: row.status,
+                    name_sort_key: row.name_sort_key
+                  });
+                }
+              }
+            }
+            if (searchLikePattern !== undefined) {
+              const nameRows = await applyBaseBounds(executor.selectFrom(TeamMemberTableName))
+                .select(['_id', 'status', 'name_sort_key'])
+                .where('_id', 'in', idChunk)
+                .where(() => sqlLikeWithEscape(sql`LOWER(${sql.ref('name')})`, searchLikePattern))
+                .execute();
+              for (const row of nameRows) {
+                matchedById.set(row._id, row);
+              }
+            }
+          }
+        }
+      } else {
+        for (const userChunk of chunkOceanBaseByParamBudget({
+          items: matchedUserIds,
+          estimateParams: () => 1,
+          maxParams: TEAM_MEMBER_ID_FILTER_CHUNK_SIZE
+        })) {
+          const rows = await applyBaseBounds(executor.selectFrom(TeamMemberTableName))
+            .select(['_id', 'status', 'name_sort_key'])
+            .where('user_id', 'in', userChunk)
+            .execute();
+          for (const row of rows) {
+            matchedById.set(row._id, row);
+          }
+        }
+        if (searchLikePattern !== undefined) {
+          const nameRows = await applyBaseBounds(executor.selectFrom(TeamMemberTableName))
+            .select(['_id', 'status', 'name_sort_key'])
+            .where(() => sqlLikeWithEscape(sql`LOWER(${sql.ref('name')})`, searchLikePattern))
+            .execute();
+          for (const row of nameRows) {
+            matchedById.set(row._id, row);
+          }
+        }
+      }
+
+      const rankOrderList =
+        effectiveStatuses !== undefined ? effectiveStatuses : ORDERED_TEAM_MEMBER_STATUSES;
+      const statusRankMap = new Map<string, number>(
+        rankOrderList.map((item, index) => [item, index])
+      );
+      const otherRank = rankOrderList.length;
+
+      const sortedCandidates = Array.from(matchedById.values()).sort((a, b) => {
+        const rankDiff =
+          (a.status !== null ? (statusRankMap.get(a.status) ?? otherRank) : otherRank) -
+          (b.status !== null ? (statusRankMap.get(b.status) ?? otherRank) : otherRank);
+        if (rankDiff !== 0) {
+          return rankDiff;
+        }
+        const sortKeyDiff = compareNullablePadSpaceUtf8(a.name_sort_key, b.name_sort_key);
+        if (sortKeyDiff !== 0) {
+          return sortKeyDiff;
+        }
+        return compareOceanBaseUtf8(a._id, b._id);
+      });
+
+      const pageCandidates =
+        remainingLimit > 0
+          ? sortedCandidates.slice(remainingOffset, remainingOffset + remainingLimit)
+          : [];
+
+      const fetchedById = new Map<string, TeamMemberListItemDTO>();
+      for (const pageIdChunk of chunkOceanBaseByParamBudget({
+        items: pageCandidates.map((item) => item._id),
+        estimateParams: () => 1,
+        maxParams: TEAM_MEMBER_ID_FILTER_CHUNK_SIZE
+      })) {
+        const pageRows = await selectListColumns(executor.selectFrom(TeamMemberTableName))
+          .where('team_id', '=', normalizedTeamId)
+          .where('_id', 'in', pageIdChunk)
+          .execute();
+        for (const dto of mapListRows(pageRows)) {
+          fetchedById.set(dto._id, dto);
+        }
+      }
+
+      const orderedPageMembers = pageCandidates
+        .map((item) => fetchedById.get(item._id))
+        .filter((item): item is TeamMemberListItemDTO => item !== undefined);
+
+      return {
+        members: [...pinnedPrefix, ...orderedPageMembers],
+        total: sortedCandidates.length + (pinnedMember !== null ? 1 : 0)
+      };
     }
 
     const applyRemainingFilters = <O>(
@@ -2563,16 +2778,14 @@ export class OceanBaseTeamMemberRepository
       maxLimit: MAX_USAGE_FILTER_PAGE_SIZE
     });
     const likePattern =
-      searchKey.length > 0 ? `%${escapeSqlLikePattern(searchKey.toLowerCase())}%` : undefined;
+      searchKey.length > 0 ? `%${escapeOceanBaseLikePattern(searchKey.toLowerCase())}%` : undefined;
 
     const applyBaseWhere = <O>(
       qb: SelectQueryBuilder<TeamMemberDatabase, typeof TeamMemberTableName, O>
     ): SelectQueryBuilder<TeamMemberDatabase, typeof TeamMemberTableName, O> => {
       let query = qb.where('team_id', '=', normalizedTeamId);
       if (likePattern !== undefined) {
-        query = query.where(
-          () => sql<SqlBool>`LOWER(${sql.ref('name')}) LIKE ${likePattern} ESCAPE '!'`
-        );
+        query = query.where(() => sqlLikeWithEscape(sql`LOWER(${sql.ref('name')})`, likePattern));
       }
       return query;
     };
@@ -2680,7 +2893,7 @@ export class OceanBaseTeamMemberRepository
         buildQuery: (db) =>
           db
             .selectFrom(TeamMemberTableName)
-            .selectAll()
+            .select(TEAM_MEMBER_SELECT_COLUMNS)
             .where('user_id', '=', normalizedUserId)
             .where('team_id', '=', normalizedTeamId)
       });
@@ -2693,7 +2906,7 @@ export class OceanBaseTeamMemberRepository
           .set({
             status: TeamMemberStatusEnum.active,
             last_switch_time: validLastSwitchTime,
-            ...(isOwner ? { role: TeamMemberRoleEnum.owner } : {})
+            ...(isOwner ? { role: TeamMemberRoleEnum.owner, role_is_null: 0 } : {})
           })
           .where('_id', '=', existing._id)
           .execute();
@@ -2711,19 +2924,20 @@ export class OceanBaseTeamMemberRepository
             status: TeamMemberStatusEnum.active,
             last_switch_time: validLastSwitchTime,
             create_time: new Date(),
+            role_is_null: 0,
             ...(isOwner ? { role: TeamMemberRoleEnum.owner } : {})
           },
           update: {
             status: TeamMemberStatusEnum.active,
             last_switch_time: validLastSwitchTime,
-            ...(isOwner ? { role: TeamMemberRoleEnum.owner } : {})
+            ...(isOwner ? { role: TeamMemberRoleEnum.owner, role_is_null: 0 } : {})
           }
         });
       }
 
       const saved = await db
         .selectFrom(TeamMemberTableName)
-        .selectAll()
+        .select(TEAM_MEMBER_SELECT_COLUMNS)
         .where('user_id', '=', normalizedUserId)
         .where('team_id', '=', normalizedTeamId)
         .executeTakeFirstOrThrow();
@@ -2798,7 +3012,8 @@ export class OceanBaseTeamMemberRepository
           name,
           name_sort_key: nameSortKey,
           is_set_member_name: isSetMemberName ? 1 : 0,
-          create_time: new Date()
+          create_time: new Date(),
+          role_is_null: 0
         },
         update: {
           status: TeamMemberStatusEnum.active,
@@ -3265,7 +3480,7 @@ export class OceanBaseTeamMemberRepository
 
     const newOwnerRes = await executor
       .updateTable(TeamMemberTableName)
-      .set({ role: TeamMemberRoleEnum.owner, update_time: validUpdateTime })
+      .set({ role: TeamMemberRoleEnum.owner, role_is_null: 0, update_time: validUpdateTime })
       .where('user_id', '=', normalizedNewOwnerId)
       .where('team_id', '=', normalizedTeamId)
       .where('status', '=', TeamMemberStatusEnum.active)
@@ -3277,7 +3492,7 @@ export class OceanBaseTeamMemberRepository
 
     const oldOwnerRes = await executor
       .updateTable(TeamMemberTableName)
-      .set({ role: null, update_time: validUpdateTime })
+      .set({ role: null, role_is_null: 0, update_time: validUpdateTime })
       .where('team_id', '=', normalizedTeamId)
       .where('user_id', '=', normalizedOldOwnerId)
       .where('status', '=', TeamMemberStatusEnum.active)

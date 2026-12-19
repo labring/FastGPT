@@ -32,8 +32,13 @@ describe('UserAccountRepository OceanBase DDL definition', () => {
     expect(USER_ACCOUNT_OCEANBASE_DDL).toContain(
       'CREATE TABLE IF NOT EXISTS `user_external_accounts`'
     );
+    expect(USER_ACCOUNT_OCEANBASE_DDL).toContain('`external_id` MEDIUMTEXT NOT NULL');
     expect(USER_ACCOUNT_OCEANBASE_DDL).toContain(
-      'UNIQUE KEY `fg_user_acct_identity_uq` (`type`, `external_id`)'
+      '`external_id_hash` CHAR(64) GENERATED ALWAYS AS (SHA2(`external_id`, 256)) STORED'
+    );
+    expect(USER_ACCOUNT_OCEANBASE_DDL).toContain('`raw_username` MEDIUMTEXT NULL');
+    expect(USER_ACCOUNT_OCEANBASE_DDL).toContain(
+      'UNIQUE KEY `fg_user_acct_identity_uq` (`type`, `external_id_hash`)'
     );
     expect(USER_ACCOUNT_OCEANBASE_DDL).toContain(
       'KEY `fg_user_acct_user_type_idx` (`user_id`, `type`)'
@@ -450,34 +455,107 @@ describe('UserAccountRepository live contract (MongoDB + OceanBase)', () => {
         });
         expect(bulkManyRes).toEqual({ boundCount: 505, existingCount: 0 });
 
-        // OceanBase 严格模式：>255 字符 externalId / rawUsername 必须显式报错，绝不静默截断为错误记录
-        if (ctx.dialect === 'oceanbase') {
-          const tooLongId = 'x'.repeat(256);
-          await expect(
-            repo.bind({ data: { userId: raceUserA, type: 'sso', externalId: tooLongId } })
-          ).rejects.toThrow();
-          await expect(
-            repo.bulkBind({
-              items: [{ userId: raceUserA, type: 'sso', externalId: tooLongId }]
-            })
-          ).rejects.toThrow();
-          await expect(
-            repo.bind({
-              data: {
+        // 双引擎对齐：256 与 1024 字符 SSO externalId / rawUsername 均无损往返存储、精确命中与跨用户冲突拦截
+        const long256Id = 'x'.repeat(256);
+        const long256Username = 'u'.repeat(256);
+        const long1024Id = 'y'.repeat(1024);
+        const long1024Username = 'v'.repeat(1024);
+        const boundLong256 = await repo.bind({
+          data: {
+            userId: raceUserA,
+            type: 'sso',
+            externalId: long256Id,
+            rawUsername: long256Username
+          }
+        });
+        expect(boundLong256.externalId).toBe(long256Id);
+        expect(boundLong256.rawUsername).toBe(long256Username);
+        expect(
+          (await repo.findByIdentity({ type: 'sso', externalId: long256Id }))?.rawUsername
+        ).toBe(long256Username);
+        expect(
+          await repo.findByIdentity({ type: 'sso', externalId: long256Id.slice(0, 255) })
+        ).toBeNull();
+        expect(
+          await repo.findByIdentities({
+            type: 'sso',
+            externalIds: [long256Id, long256Id.slice(0, 255)]
+          })
+        ).toHaveLength(1);
+        await expect(
+          repo.bind({
+            data: { userId: raceUserB, type: 'sso', externalId: long256Id }
+          })
+        ).rejects.toSatisfy(
+          (err: unknown) =>
+            err instanceof DbUniqueConflictError &&
+            err.table ===
+              (ctx.dialect === 'oceanbase' ? UserAccountTableName : UserAccountCollectionName) &&
+            err.constraint === USER_ACCOUNT_IDENTITY_INDEX_NAME
+        );
+        expect(
+          await repo.bulkBind({
+            items: [
+              { userId: raceUserA, type: 'sso', externalId: long256Id },
+              {
                 userId: raceUserA,
                 type: 'sso',
-                externalId: 'valid-id-long-username',
-                rawUsername: 'u'.repeat(256)
+                externalId: long1024Id,
+                rawUsername: long1024Username
               }
-            })
-          ).rejects.toThrow();
-          expect(
-            await repo.findByIdentity({ type: 'sso', externalId: 'valid-id-long-username' })
-          ).toBeNull();
-          expect(
-            await repo.findByIdentity({ type: 'sso', externalId: tooLongId.slice(0, 255) })
-          ).toBeNull();
-        }
+            ]
+          })
+        ).toEqual({ boundCount: 1, existingCount: 1 });
+        expect(
+          (await repo.findByIdentity({ type: 'sso', externalId: long1024Id }))?.rawUsername
+        ).toBe(long1024Username);
+        expect(
+          await repo.touchLastLogin({
+            type: 'sso',
+            externalId: long1024Id,
+            userId: raceUserA
+          })
+        ).toBe(true);
+
+        // 非法超长 type（>64）与空 externalId/rawUsername 精确抛出 Zod 校验错误且零残留
+        await expect(
+          repo.bind({
+            data: {
+              userId: raceUserA,
+              type: 't'.repeat(65),
+              externalId: 'rejected-overlong-type'
+            }
+          })
+        ).rejects.toMatchObject({
+          issues: [expect.objectContaining({ code: 'too_big', path: ['type'] })]
+        });
+        await expect(
+          repo.bind({
+            data: { userId: raceUserA, type: 'sso', externalId: '   ' }
+          })
+        ).rejects.toMatchObject({
+          issues: [expect.objectContaining({ code: 'too_small', path: ['externalId'] })]
+        });
+        await expect(
+          repo.bulkBind({
+            items: [
+              {
+                userId: raceUserA,
+                type: 'sso',
+                externalId: 'rejected-empty-raw-username',
+                rawUsername: ''
+              }
+            ]
+          })
+        ).rejects.toMatchObject({
+          issues: [expect.objectContaining({ code: 'too_small', path: ['rawUsername'] })]
+        });
+        expect(
+          await repo.findByIdentity({ type: 'sso', externalId: 'rejected-empty-raw-username' })
+        ).toBeNull();
+        expect(
+          await repo.findByIdentity({ type: 't'.repeat(65), externalId: 'rejected-overlong-type' })
+        ).toBeNull();
       });
 
       it('uses fg_ indexes with zero COLLSCAN and zero blocking SORT across all read paths', async () => {

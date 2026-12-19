@@ -99,14 +99,20 @@ describe.each(backends)('TeamRepository contract ($name)', (backend) => {
       }
     });
 
-    // 多条缺少 meta.wecom.corpId 的团队可并存；非空重复 corpId 抛出 DbUniqueConflictError
+    // 多条缺少 meta.wecom.corpId 的团队可并存，且省略 / 空 {} externalWorkflowVariables 保持省略；
+    // 显式 null 与非空重复 corpId 均映射为 DbUniqueConflictError(meta.wecom.corpId)
     const noWecomTeamA = await repo.create({
       data: { name: 'Plain Team A', ownerId }
     });
     const noWecomTeamB = await repo.create({
-      data: { name: 'Plain Team B', ownerId }
+      data: { name: 'Plain Team B', ownerId, externalWorkflowVariables: {} }
     });
     expect(noWecomTeamA._id).not.toBe(noWecomTeamB._id);
+    expect(Object.hasOwn(noWecomTeamA, 'externalWorkflowVariables')).toBe(false);
+    expect(Object.hasOwn(noWecomTeamB, 'externalWorkflowVariables')).toBe(false);
+    expect(
+      Object.hasOwn((await repo.findById({ id: noWecomTeamA._id }))!, 'externalWorkflowVariables')
+    ).toBe(false);
 
     await expect(
       repo.create({
@@ -116,7 +122,54 @@ describe.each(backends)('TeamRepository contract ($name)', (backend) => {
           meta: { wecom: { corpId: 'ww-corp-alpha' } }
         }
       })
-    ).rejects.toThrow(DbUniqueConflictError);
+    ).rejects.toSatisfy(
+      (err: unknown) =>
+        err instanceof DbUniqueConflictError && err.constraint === 'meta.wecom.corpId'
+    );
+
+    const nullCorpTeam = await repo.create({
+      data: {
+        name: 'Null Corp Team',
+        ownerId,
+        meta: { wecom: { corpId: null } }
+      }
+    });
+    await expect(
+      repo.create({
+        data: {
+          name: 'Dup Null Corp Team',
+          ownerId,
+          meta: { wecom: { corpId: null } }
+        }
+      })
+    ).rejects.toSatisfy(
+      (err: unknown) =>
+        err instanceof DbUniqueConflictError && err.constraint === 'meta.wecom.corpId'
+    );
+
+    // 清理后释放显式 null 唯一键哨兵
+    expect(await repo.clearSensitiveFieldsById({ id: nullCorpTeam._id })).toBe(true);
+    const reacquiredNullCorpTeam = await repo.create({
+      data: {
+        name: 'Reacquired Null Corp Team',
+        ownerId,
+        meta: { wecom: { corpId: null } }
+      }
+    });
+    expect(reacquiredNullCorpTeam._id).not.toBe(nullCorpTeam._id);
+
+    // 尾空格区分（免疫 utf8mb4_bin PAD SPACE 误撞）
+    const corpTrim = await repo.create({
+      data: { name: 'Corp Trim', ownerId, meta: { wecom: { corpId: 'ww-corp-space' } } }
+    });
+    const corpTrailSpace = await repo.create({
+      data: { name: 'Corp Trail Space', ownerId, meta: { wecom: { corpId: 'ww-corp-space ' } } }
+    });
+    expect(corpTrim._id).not.toBe(corpTrailSpace._id);
+    expect((await repo.findByWecomCorpId({ corpId: 'ww-corp-space' }))?._id).toBe(corpTrim._id);
+    expect((await repo.findByWecomCorpId({ corpId: 'ww-corp-space ' }))?._id).toBe(
+      corpTrailSpace._id
+    );
 
     expect(await repo.existsById({ id: teamId.toUpperCase() })).toBe(true);
     expect(await repo.existsById({ id: createEntityId() })).toBe(false);
@@ -263,6 +316,7 @@ describe.each(backends)('TeamRepository contract ($name)', (backend) => {
               owner_id: ownerId,
               balance: 1200,
               notification_account_is_null: 0,
+              wecom_corp_id_uk: `missing:${corruptedDeletedTeamId}`,
               delete_time: new Date('2026-04-02T00:00:00.000Z')
             }
           }
@@ -300,7 +354,8 @@ describe.each(backends)('TeamRepository contract ($name)', (backend) => {
                 baseUrl: 'https://dirty.example.invalid/v1'
               }),
               external_workflow_variables: JSON.stringify({ ENV: 'dirty' }),
-              notification_account_is_null: 0
+              notification_account_is_null: 0,
+              wecom_corp_id_uk: `missing:${dirtyTeamId}`
             }
           }
     );
@@ -337,7 +392,8 @@ describe.each(backends)('TeamRepository contract ($name)', (backend) => {
                 baseUrl: 'https://missing-name.example.invalid/v1'
               }),
               external_workflow_variables: JSON.stringify({ ENV: 'legacy' }),
-              notification_account_is_null: 0
+              notification_account_is_null: 0,
+              wecom_corp_id_uk: `missing:${missingNameProviderTeamId}`
             }
           }
     );
@@ -378,7 +434,8 @@ describe.each(backends)('TeamRepository contract ($name)', (backend) => {
               name: 'Null Notify Team',
               owner_id: ownerId,
               notification_account: null,
-              notification_account_is_null: 1
+              notification_account_is_null: 1,
+              wecom_corp_id_uk: `missing:${nullNotifyTeamId}`
             }
           }
     );
@@ -399,7 +456,8 @@ describe.each(backends)('TeamRepository contract ($name)', (backend) => {
               name: 'Omitted Notify Team',
               owner_id: ownerId,
               notification_account: null,
-              notification_account_is_null: 0
+              notification_account_is_null: 0,
+              wecom_corp_id_uk: `missing:${omittedNotifyTeamId}`
             }
           }
     );
@@ -580,7 +638,8 @@ describe.each(backends)('TeamRepository contract ($name)', (backend) => {
                     name: index === 502 ? null : `Bulk Team ${index}`,
                     avatar: null,
                     owner_id: ownerId,
-                    notification_account_is_null: 0
+                    notification_account_is_null: 0,
+                    wecom_corp_id_uk: `missing:${id}`
                   }
                 }
           );
@@ -923,7 +982,8 @@ describe.each(backends)('TeamRepository contract ($name)', (backend) => {
               _id: missing1,
               name: null,
               owner_id: ownerId,
-              notification_account_is_null: 0
+              notification_account_is_null: 0,
+              wecom_corp_id_uk: `missing:${missing1}`
             }
           }
     );
@@ -944,7 +1004,8 @@ describe.each(backends)('TeamRepository contract ($name)', (backend) => {
               name: null,
               owner_id: ownerId,
               notification_account: 'missing-name@example.com',
-              notification_account_is_null: 0
+              notification_account_is_null: 0,
+              wecom_corp_id_uk: `missing:${missing2}`
             }
           }
     );

@@ -1,5 +1,5 @@
-import { sql, type SqlBool } from 'kysely';
-import z from 'zod';
+import { createHash } from 'node:crypto';
+import { sql } from 'kysely';
 import {
   createEntityId,
   normalizeEntityId,
@@ -7,7 +7,12 @@ import {
 } from '@fastgpt/global/common/string/entityId';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { DbUniqueConflictError } from '../../../errors';
-import { OceanBaseRepositoryBase } from '../../../oceanbase/base';
+import {
+  escapeOceanBaseLikePattern,
+  OceanBaseRepositoryBase,
+  parseOceanBaseJsonColumn,
+  sqlLikeWithEscape
+} from '../../../oceanbase/base';
 import {
   clampQueryLimit,
   clampQueryOffset,
@@ -17,7 +22,6 @@ import {
 import type { DbRuntime } from '../../../runtime';
 import { runInTransaction } from '../../../transaction';
 import type { DbReadOptions, DbSession, DbWriteOptions } from '../../../types';
-import { escapeSqlLikePattern, parseJsonColumnValue } from '../../_shared/sqlLike';
 import {
   CreateTeamWriteSchema,
   DEFAULT_TEAM_PAGE_LIMIT,
@@ -52,11 +56,37 @@ import {
   type UpdateTeamProfileWriteInput,
   type UpdateTeamSettingsWriteInput
 } from '../repo.type';
+import { NonNegativeIntDeltaSchema, PositiveIntDeltaSchema } from '../shared';
 import { TeamTableName, type TeamDatabase, type TeamOceanBaseRow } from './table';
 
 const TEAM_ID_CURSOR_LIMIT_MAX = 2000;
-const PositiveIntDeltaSchema = z.number().int().positive();
-const NonNegativeIntDeltaSchema = z.number().int().nonnegative();
+const WECOM_CORP_ID_NULL_KEY = 'null:' as const;
+
+const TEAM_SELECT_COLUMNS = [
+  '_id',
+  'name',
+  'owner_id',
+  'avatar',
+  'create_time',
+  'balance',
+  'last_export_dataset_time',
+  'last_website_sync_time',
+  'openai_account',
+  'external_workflow_variables',
+  'notification_account',
+  'notification_account_is_null',
+  'meta',
+  'wecom_corp_id',
+  'wecom_corp_id_uk',
+  'wecom_permanent_code',
+  'wecom_license_capacity',
+  'wecom_license_pending_capacity',
+  'delete_time'
+] as const;
+
+const buildWecomCorpIdMissingKey = (teamId: string): string => `missing:${teamId}`;
+const buildWecomCorpIdValueKey = (corpId: string): string =>
+  `val:${createHash('sha256').update(corpId, 'utf8').digest('hex')}`;
 
 const toNullableFiniteNumber = (raw: number | string | null): number | undefined => {
   if (raw === null) {
@@ -106,7 +136,7 @@ export class OceanBaseTeamRepository
   }
 
   private mapMeta(row: TeamOceanBaseRow): unknown {
-    const rawMeta = parseJsonColumnValue(row.meta);
+    const rawMeta = parseOceanBaseJsonColumn(row.meta);
     const hasScalarWecom =
       row.wecom_corp_id !== null ||
       row.wecom_permanent_code !== null ||
@@ -149,8 +179,8 @@ export class OceanBaseTeamRepository
       avatar: row.avatar ?? undefined,
       createTime: row.create_time ?? undefined,
       balance: toNullableFiniteNumber(row.balance),
-      openaiAccount: parseJsonColumnValue(row.openai_account),
-      externalWorkflowVariables: parseJsonColumnValue(row.external_workflow_variables),
+      openaiAccount: parseOceanBaseJsonColumn(row.openai_account),
+      externalWorkflowVariables: parseOceanBaseJsonColumn(row.external_workflow_variables),
       notificationAccount: this.mapNotificationAccount(row),
       meta: this.mapMeta(row),
       deleteTime: row.delete_time ?? undefined
@@ -197,8 +227,16 @@ export class OceanBaseTeamRepository
     const rawWecom =
       parsed.meta !== undefined && isPlainRecord(parsed.meta.wecom) ? parsed.meta.wecom : undefined;
 
+    const hasExplicitNullCorpId =
+      rawWecom !== undefined && Object.hasOwn(rawWecom, 'corpId') && rawWecom.corpId === null;
     const wecomCorpId =
       rawWecom !== undefined && typeof rawWecom.corpId === 'string' ? rawWecom.corpId : null;
+    const wecomCorpIdUk =
+      wecomCorpId !== null
+        ? buildWecomCorpIdValueKey(wecomCorpId)
+        : hasExplicitNullCorpId
+          ? WECOM_CORP_ID_NULL_KEY
+          : buildWecomCorpIdMissingKey(id);
     const wecomPermanentCode =
       rawWecom !== undefined && typeof rawWecom.permanentCode === 'string'
         ? rawWecom.permanentCode
@@ -229,11 +267,17 @@ export class OceanBaseTeamRepository
         parsed.openaiAccount !== undefined
           ? JSON.stringify(omitUndefinedFields(parsed.openaiAccount))
           : null,
-      external_workflow_variables: JSON.stringify(parsed.externalWorkflowVariables ?? {}),
+      // 对齐 Mongoose 默认 minimize: true 语义：省略或空 {} 不落库返回，避免与 Mongo create().toObject() 出现多余空对象差异
+      external_workflow_variables:
+        parsed.externalWorkflowVariables !== undefined &&
+        Object.keys(parsed.externalWorkflowVariables).length > 0
+          ? JSON.stringify(parsed.externalWorkflowVariables)
+          : null,
       notification_account: parsed.notificationAccount ?? null,
       notification_account_is_null: 0,
       meta: parsed.meta !== undefined ? JSON.stringify(parsed.meta) : null,
       wecom_corp_id: wecomCorpId,
+      wecom_corp_id_uk: wecomCorpIdUk,
       wecom_permanent_code: wecomPermanentCode,
       wecom_license_capacity: wecomLicenseCapacity,
       wecom_license_pending_capacity: wecomLicensePendingCapacity,
@@ -302,7 +346,7 @@ export class OceanBaseTeamRepository
 
     const row = await executor
       .selectFrom(TeamTableName)
-      .selectAll()
+      .select(TEAM_SELECT_COLUMNS)
       .where('_id', '=', normalizedId)
       .executeTakeFirst();
 
@@ -349,12 +393,16 @@ export class OceanBaseTeamRepository
 
     const row = await executor
       .selectFrom(TeamTableName)
-      .selectAll()
-      .where('wecom_corp_id', '=', corpId)
+      .select(TEAM_SELECT_COLUMNS)
+      .where('wecom_corp_id_uk', '=', buildWecomCorpIdValueKey(corpId))
       .limit(1)
       .executeTakeFirst();
 
-    return this.parseNullable(row !== undefined ? this.mapFullRow(row) : undefined, TeamReadSchema);
+    if (row === undefined || row.wecom_corp_id !== corpId) {
+      return null;
+    }
+
+    return this.parseNullable(this.mapFullRow(row), TeamReadSchema);
   }
 
   async findNameById({
@@ -566,10 +614,8 @@ export class OceanBaseTeamRepository
       );
 
     if (searchKey !== undefined && searchKey.length > 0) {
-      const likePattern = `%${escapeSqlLikePattern(searchKey.toLowerCase())}%`;
-      query = query.where(
-        () => sql<SqlBool>`LOWER(${sql.ref('name')}) LIKE ${likePattern} ESCAPE '!'`
-      );
+      const likePattern = `%${escapeOceanBaseLikePattern(searchKey.toLowerCase())}%`;
+      query = query.where(() => sqlLikeWithEscape(sql`LOWER(${sql.ref('name')})`, likePattern));
     }
 
     const row = await query.executeTakeFirst();
@@ -603,8 +649,8 @@ export class OceanBaseTeamRepository
         ? {
             _id: row._id,
             name: row.name ?? undefined,
-            openaiAccount: parseJsonColumnValue(row.openai_account),
-            externalWorkflowVariables: parseJsonColumnValue(row.external_workflow_variables)
+            openaiAccount: parseOceanBaseJsonColumn(row.openai_account),
+            externalWorkflowVariables: parseOceanBaseJsonColumn(row.external_workflow_variables)
           }
         : undefined,
       TeamExternalProviderReadSchema
@@ -720,7 +766,7 @@ export class OceanBaseTeamRepository
 
     const row = await executor
       .selectFrom(TeamTableName)
-      .selectAll()
+      .select(TEAM_SELECT_COLUMNS)
       .where('owner_id', '=', normalizedOwnerId)
       .orderBy('create_time', 'asc')
       .orderBy('_id', 'asc')
@@ -811,10 +857,8 @@ export class OceanBaseTeamRepository
       .where('delete_time', 'is', null);
 
     if (searchKey !== undefined && searchKey.length > 0) {
-      const likePattern = `%${escapeSqlLikePattern(searchKey.toLowerCase())}%`;
-      query = query.where(
-        () => sql<SqlBool>`LOWER(${sql.ref('name')}) LIKE ${likePattern} ESCAPE '!'`
-      );
+      const likePattern = `%${escapeOceanBaseLikePattern(searchKey.toLowerCase())}%`;
+      query = query.where(() => sqlLikeWithEscape(sql`LOWER(${sql.ref('name')})`, likePattern));
     }
 
     const row = await query.executeTakeFirstOrThrow();
@@ -901,7 +945,7 @@ export class OceanBaseTeamRepository
     for (const chunk of this.chunkBatch(uniqueIds)) {
       const rows = await executor
         .selectFrom(TeamTableName)
-        .selectAll()
+        .select(TEAM_SELECT_COLUMNS)
         .where('_id', 'in', chunk)
         .execute();
       results.push(
@@ -1116,7 +1160,7 @@ export class OceanBaseTeamRepository
     });
     const nameLikePattern =
       teamName !== undefined && teamName.length > 0
-        ? `%${escapeSqlLikePattern(teamName.toLowerCase())}%`
+        ? `%${escapeOceanBaseLikePattern(teamName.toLowerCase())}%`
         : undefined;
 
     const buildFilteredQuery = () => {
@@ -1125,8 +1169,8 @@ export class OceanBaseTeamRepository
         query = query.where('_id', '=', normalizedTeamId);
       }
       if (nameLikePattern !== undefined) {
-        query = query.where(
-          () => sql<SqlBool>`LOWER(${sql.ref('name')}) LIKE ${nameLikePattern} ESCAPE '!'`
+        query = query.where(() =>
+          sqlLikeWithEscape(sql`LOWER(${sql.ref('name')})`, nameLikePattern)
         );
       }
       return query;
@@ -1254,7 +1298,7 @@ export class OceanBaseTeamRepository
       }
 
       if (parsed.externalWorkflowVariable !== undefined) {
-        const currentVarsRaw = parseJsonColumnValue(existing.external_workflow_variables);
+        const currentVarsRaw = parseOceanBaseJsonColumn(existing.external_workflow_variables);
         const nextVars: Record<string, unknown> = isPlainRecord(currentVarsRaw)
           ? { ...currentVarsRaw }
           : {};
@@ -1448,6 +1492,7 @@ export class OceanBaseTeamRepository
         external_workflow_variables: null,
         meta: null,
         wecom_corp_id: null,
+        wecom_corp_id_uk: buildWecomCorpIdMissingKey(normalizedId),
         wecom_permanent_code: null,
         wecom_license_capacity: null,
         wecom_license_pending_capacity: null

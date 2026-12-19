@@ -105,6 +105,13 @@ describe.each(backends)('UserRepository contract ($name)', (backend) => {
     });
     const emptyPasswordStatus: UserStatusEnum = emptyPasswordUser.status;
     expect(emptyPasswordStatus).toBe(UserStatusEnum.active);
+    // 对齐 Mongoose 数组字段默认初始化：省略 tags 时创建与回读均为 []
+    expect(emptyPasswordUser.tags).toEqual([]);
+    expect((await repo.findDetailById({ id: emptyPasswordUser._id }))?.tags).toEqual([]);
+    const createdBatch = await repo.createMany({
+      items: [{ username: 'batch-default-tags@example.com', password: passwordInput }]
+    });
+    expect(createdBatch[0]?.tags).toEqual([]);
     expect((await repo.findIdentityStatusById({ id: emptyPasswordUser._id }))?.status).toBe(
       UserStatusEnum.active
     );
@@ -196,6 +203,7 @@ describe.each(backends)('UserRepository contract ($name)', (backend) => {
           _id: legacyId,
           username: 'legacy-no-status',
           status: null,
+          status_is_null: 0,
           language: 'ja-JP',
           create_time: new Date('2026-12-01T00:00:00.000Z'),
           contact_is_null: 0
@@ -207,6 +215,7 @@ describe.each(backends)('UserRepository contract ($name)', (backend) => {
           _id: nullContactId,
           username: 'null-contact@example.com',
           status: UserStatusEnum.active,
+          status_is_null: 0,
           contact: null,
           contact_is_null: 1,
           create_time: new Date('2026-12-02T00:00:00.000Z')
@@ -218,6 +227,7 @@ describe.each(backends)('UserRepository contract ($name)', (backend) => {
           _id: dirtyId,
           username: 'dirty-tags@example.com',
           status: 'legacy_unknown_status',
+          status_is_null: 0,
           tags: JSON.stringify(['wecom', 'unknown_tag', 42]),
           fastgpt_sem: JSON.stringify({ visitor_id: 'v-ok', extraBad: 123 }),
           contact: null,
@@ -299,7 +309,38 @@ describe.each(backends)('UserRepository contract ($name)', (backend) => {
     ]);
     expect(Object.hasOwn(dirtyAdminPage.list[0]!, 'createTime')).toBe(false);
 
-    // 原子补齐缺失 status 为 inactive
+    // 原子补齐缺失 status 为 inactive（显式 null 与未知枚举不可被当作缺失补齐）
+    const nullStatusLegacyId = createEntityId();
+    await ctx.insertRawRow(
+      ctx.dialect === 'mongo'
+        ? {
+            table: UserCollectionName,
+            row: {
+              _id: new Types.ObjectId(nullStatusLegacyId),
+              username: 'legacy-null-status',
+              status: null
+            }
+          }
+        : {
+            table: UserTableName,
+            row: {
+              _id: nullStatusLegacyId,
+              username: 'legacy-null-status',
+              status: null,
+              status_is_null: 1,
+              contact_is_null: 0
+            }
+          }
+    );
+    expect((await repo.findIdentityStatusById({ id: legacyId }))?.status).toBeUndefined();
+    expect((await repo.findIdentityStatusById({ id: nullStatusLegacyId }))?.status).toBe(
+      UNKNOWN_ENUM_VALUE
+    );
+    expect(await repo.markInactiveIfStatusMissing({ id: nullStatusLegacyId })).toBe(false);
+    expect((await repo.findIdentityStatusById({ id: nullStatusLegacyId }))?.status).toBe(
+      UNKNOWN_ENUM_VALUE
+    );
+    expect(await repo.markInactiveIfStatusMissing({ id: dirtyId })).toBe(false);
     expect(await repo.markInactiveIfStatusMissing({ id: legacyId })).toBe(true);
     expect(await repo.markInactiveIfStatusMissing({ id: legacyId })).toBe(false);
     expect((await repo.findIdentityStatusById({ id: legacyId }))?.status).toBe(
@@ -428,6 +469,7 @@ describe.each(backends)('UserRepository contract ($name)', (backend) => {
               username: 'guard-unknown-status@example.com',
               password: hashUserPasswordForStorage(psw1),
               status: 'future_locked',
+              status_is_null: 0,
               contact_is_null: 0
             }
           }
@@ -449,6 +491,32 @@ describe.each(backends)('UserRepository contract ($name)', (backend) => {
               username: 'guard-missing-status@example.com',
               password: hashUserPasswordForStorage(psw1),
               status: null,
+              status_is_null: 0,
+              contact_is_null: 0
+            }
+          }
+    );
+
+    const nullStatusId = createEntityId();
+    await ctx.insertRawRow(
+      ctx.dialect === 'mongo'
+        ? {
+            table: UserCollectionName,
+            row: {
+              _id: new Types.ObjectId(nullStatusId),
+              username: 'guard-null-status@example.com',
+              password: hashUserPasswordForStorage(psw1),
+              status: null
+            }
+          }
+        : {
+            table: UserTableName,
+            row: {
+              _id: nullStatusId,
+              username: 'guard-null-status@example.com',
+              password: hashUserPasswordForStorage(psw1),
+              status: null,
+              status_is_null: 1,
               contact_is_null: 0
             }
           }
@@ -469,6 +537,19 @@ describe.each(backends)('UserRepository contract ($name)', (backend) => {
 
     expect(
       await repo.updatePasswordWithStatusGuard({
+        id: nullStatusId,
+        password: psw2,
+        passwordUpdateTime: new Date(),
+        excludeStatus: UserStatusEnum.forbidden,
+        nextStatus: UserStatusEnum.active
+      })
+    ).toBe(false);
+    expect((await repo.findIdentityStatusById({ id: nullStatusId }))?.status).toBe(
+      UNKNOWN_ENUM_VALUE
+    );
+
+    expect(
+      await repo.updatePasswordWithStatusGuard({
         id: missingStatusId,
         password: psw2,
         passwordUpdateTime: new Date(),
@@ -481,17 +562,7 @@ describe.each(backends)('UserRepository contract ($name)', (backend) => {
     );
 
     if (ctx.dialect === 'mongo') {
-      const nullStatusId = createEntityId();
       const arrayStatusId = createEntityId();
-      await ctx.insertRawRow({
-        table: UserCollectionName,
-        row: {
-          _id: new Types.ObjectId(nullStatusId),
-          username: 'guard-null-status@example.com',
-          password: hashUserPasswordForStorage(psw1),
-          status: null
-        }
-      });
       await ctx.insertRawRow({
         table: UserCollectionName,
         row: {
@@ -501,19 +572,6 @@ describe.each(backends)('UserRepository contract ($name)', (backend) => {
           status: [UserStatusEnum.active, UserStatusEnum.inactive]
         }
       });
-
-      expect(
-        await repo.updatePasswordWithStatusGuard({
-          id: nullStatusId,
-          password: psw2,
-          passwordUpdateTime: new Date(),
-          excludeStatus: UserStatusEnum.forbidden,
-          nextStatus: UserStatusEnum.active
-        })
-      ).toBe(false);
-      expect((await repo.findIdentityStatusById({ id: nullStatusId }))?.status).toBe(
-        UNKNOWN_ENUM_VALUE
-      );
 
       expect(
         await repo.updatePasswordWithStatusGuard({
@@ -561,6 +619,7 @@ describe.each(backends)('UserRepository contract ($name)', (backend) => {
       })
     ).toBe(true);
     const afterAnonDetail = await repo.findDetailById({ id: anonUser._id });
+    expect(afterAnonDetail?.tags).toBeUndefined();
     expect(afterAnonDetail).toMatchObject({
       _id: anonUser._id,
       username: 'cancel-me@example.com-abcd1234-delete',

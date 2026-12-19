@@ -1,5 +1,4 @@
 import type { FilterQuery } from 'mongoose';
-import z from 'zod';
 import { replaceRegChars } from '@fastgpt/global/common/string/tools';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { DbUniqueConflictError } from '../../../errors';
@@ -48,6 +47,7 @@ import {
   type UpdateTeamProfileWriteInput,
   type UpdateTeamSettingsWriteInput
 } from '../repo.type';
+import { NonNegativeIntDeltaSchema, PositiveIntDeltaSchema } from '../shared';
 import { teamMongoCollection, type TeamMongoDoc } from './schema';
 
 const TEAM_ID_PROJECTION = { _id: 1 } as const;
@@ -85,8 +85,6 @@ const ACTIVE_TEAM_FILTER: FilterQuery<TeamMongoDoc> = {
 };
 
 const TEAM_WECOM_NUMERIC_FIELDS = ['licenseCapacity', 'licensePendingCapacity'] as const;
-const PositiveIntDeltaSchema = z.number().int().positive();
-const NonNegativeIntDeltaSchema = z.number().int().nonnegative();
 
 const normalizeTeamDoc = (doc: unknown): unknown => {
   const topNormalized = normalizeMongoNumericFields(doc, ['balance']);
