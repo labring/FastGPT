@@ -1224,7 +1224,7 @@ describe.each(backends)('MemberGroupRepository contract ($name)', (backend) => {
           expect(compiled.parameters.length).toBeLessThanOrEqual(5);
         }
 
-        // 校验无精确名、预算内（400）与超预算（2,501）三条分页 SELECT 均命中 fg_tmg_team_name 索引。
+        // 校验无精确名、预算内（400）与超预算（2,506）三组 COUNT(*) 与分页 SELECT 均命中 fg_tmg_team_name 索引。
         executeSpy.mockClear();
         await repo.findDisplayPageByTeam({
           teamId,
@@ -1239,67 +1239,84 @@ describe.each(backends)('MemberGroupRepository contract ($name)', (backend) => {
         for (const [label, calls] of [
           ['noExact', noExactCalls],
           ['budget400', budgetCalls],
-          ['overBudget2501', overBudgetCalls]
+          ['overBudget2506', overBudgetCalls]
         ] as const) {
+          const countQuery = calls.find((item) => item.sql.toLowerCase().includes('count(*)'));
           const selectQuery = calls.find((item) =>
             item.sql.toLowerCase().includes('select `_id`, `name`, `avatar`')
           );
+          expect(countQuery, `missing COUNT(*) SQL for ${label}`).toBeDefined();
           expect(selectQuery, `missing SELECT SQL for ${label}`).toBeDefined();
-          const explainRes = await obDb.executeQuery<Record<string, unknown>>(
-            CompiledQuery.raw(`EXPLAIN ${selectQuery!.sql}`, [...selectQuery!.parameters])
-          );
-          const planText = JSON.stringify(explainRes.rows);
-          expect(planText, `expected fg_tmg_team_name index for ${label}: ${planText}`).toContain(
-            'team_member_groups(fg_tmg_team_name)'
-          );
-          expect(planText, `unexpected TABLE FULL SCAN for ${label}: ${planText}`).not.toContain(
-            'TABLE FULL SCAN'
-          );
+          for (const [kind, query] of [
+            ['COUNT', countQuery!],
+            ['SELECT', selectQuery!]
+          ] as const) {
+            const explainRes = await obDb.executeQuery<Record<string, unknown>>(
+              CompiledQuery.raw(`EXPLAIN ${query.sql}`, [...query.parameters])
+            );
+            const planText = JSON.stringify(explainRes.rows);
+            expect(
+              planText,
+              `expected fg_tmg_team_name index for ${label}/${kind}: ${planText}`
+            ).toContain('team_member_groups(fg_tmg_team_name)');
+            expect(
+              planText,
+              `unexpected TABLE FULL SCAN for ${label}/${kind}: ${planText}`
+            ).not.toContain('TABLE FULL SCAN');
+          }
         }
       } finally {
         executeSpy.mockRestore();
       }
 
-      // NO_BACKSLASH_ESCAPES 会话下验证超预算（401）JSON_TABLE 精确匹配无损命中反斜杠与双引号组名。
-      await obDb.connection().execute(async (conn) => {
-        const modeRow = await sql<{ mode: string }>`SELECT @@SESSION.sql_mode AS mode`.execute(
-          conn
-        );
-        const originalMode = modeRow.rows[0]?.mode ?? '';
-        const noBackslashMode = originalMode
-          ? `${originalMode},NO_BACKSLASH_ESCAPES`
-          : 'NO_BACKSLASH_ESCAPES';
-        const isolatedRuntime = new DbRuntime({
-          dialect: 'oceanbase',
-          mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
-          oceanBaseExecutorResolver: () => conn
-        });
-        const isolatedRepo = new OceanBaseMemberGroupRepository(isolatedRuntime);
-        try {
-          await sql`SET SESSION sql_mode = ${noBackslashMode}`.execute(conn);
-          const page = await isolatedRepo.findDisplayPageByTeam({
-            teamId,
-            searchKey: 'nomatch-nb-json-table',
-            includeExactNames: overBudgetMinNames,
-            offset: 0,
-            limit: 20,
-            useReadReplica: false
+      // NO_BACKSLASH_ESCAPES + utf8mb4_general_ci 会话下验证超预算（401）JSON_TABLE 精确匹配无损命中且不触发 ERROR 1267。
+      const lowerCaseMismatch = await repo.create({ data: { teamId, name: 'exacttail ' } });
+      try {
+        await obDb.connection().execute(async (conn) => {
+          const sessionVars = await sql<{ mode: string; cc: string }>`
+            SELECT @@SESSION.sql_mode AS mode, @@SESSION.collation_connection AS cc
+          `.execute(conn);
+          const originalMode = sessionVars.rows[0]?.mode ?? '';
+          const originalCollation = sessionVars.rows[0]?.cc ?? 'utf8mb4_bin';
+          const noBackslashMode = originalMode
+            ? `${originalMode},NO_BACKSLASH_ESCAPES`
+            : 'NO_BACKSLASH_ESCAPES';
+          const isolatedRuntime = new DbRuntime({
+            dialect: 'oceanbase',
+            mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+            oceanBaseExecutorResolver: () => conn
           });
-          expect(page.total).toBe(5);
-          expect(page.list.map((item) => item._id)).toEqual(
-            [
-              exactHead._id,
-              exactTrailing._id,
-              exactBackslash._id,
-              exactQuote._id,
-              exactEmoji._id
-            ].sort()
-          );
-        } finally {
-          await sql`SET SESSION sql_mode = ${originalMode}`.execute(conn);
-          await isolatedRuntime.close();
-        }
-      });
+          const isolatedRepo = new OceanBaseMemberGroupRepository(isolatedRuntime);
+          try {
+            await sql`SET SESSION sql_mode = ${noBackslashMode}`.execute(conn);
+            await sql`SET SESSION collation_connection = 'utf8mb4_general_ci'`.execute(conn);
+            const page = await isolatedRepo.findDisplayPageByTeam({
+              teamId,
+              searchKey: 'nomatch-nb-json-table',
+              includeExactNames: overBudgetMinNames,
+              offset: 0,
+              limit: 20,
+              useReadReplica: false
+            });
+            expect(page.total).toBe(5);
+            expect(page.list.map((item) => item._id)).toEqual(
+              [
+                exactHead._id,
+                exactTrailing._id,
+                exactBackslash._id,
+                exactQuote._id,
+                exactEmoji._id
+              ].sort()
+            );
+          } finally {
+            await sql`SET SESSION sql_mode = ${originalMode}`.execute(conn);
+            await sql`SET SESSION collation_connection = ${originalCollation}`.execute(conn);
+            await isolatedRuntime.close();
+          }
+        });
+      } finally {
+        await repo.deleteById({ id: lowerCaseMismatch._id, teamId });
+      }
     } else {
       await runChecks();
     }
@@ -1441,12 +1458,12 @@ describe.each(backends)('MemberGroupRepository contract ($name)', (backend) => {
         testName: `skip-row-${variant.label}`,
         includeExactNames: [DefaultGroupName, ...variant.extras],
         setupAndQuery: async ({ teamId }) => {
-          const prefix = createEntityId().slice(0, 22);
-          const a1Id = `${prefix}01`;
-          const a2Id = `${prefix}02`;
-          const dId = `${prefix}03`;
-          const bId = `${prefix}04`;
-          const cId = `${prefix}05`;
+          const sortedIds = Array.from({ length: 5 }, () => createEntityId()).sort();
+          const a1Id = sortedIds[0]!;
+          const a2Id = sortedIds[1]!;
+          const dId = sortedIds[2]!;
+          const bId = sortedIds[3]!;
+          const cId = sortedIds[4]!;
           await insertWithId(a1Id, teamId, 'Default group 1');
           await insertWithId(a2Id, teamId, 'Default group 2');
           await insertWithId(dId, teamId, DefaultGroupName);

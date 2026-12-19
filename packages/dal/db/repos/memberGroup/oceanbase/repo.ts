@@ -71,7 +71,8 @@ const buildExactGroupNameInPredicate = (
  * 超预算精确名称集合匹配（`names.length > EXACT_NAME_BATCH_SIZE`）：
  * 以单条 `JSON_TABLE` 载荷 `EXISTS` 谓词参与 `COUNT(*)` / `SELECT`，无论集合规模多大仅绑定 1 个 JSON 字节参数
  * （叠加 `team_id`、`searchKey`、`limit`/`offset` 最多 5 个参数），并通过 `Buffer` 传输与 `CAST(... AS BINARY)`
- * 免疫 `NO_BACKSLASH_ESCAPES` 且严格区分尾部空格、大小写与非 BMP 字符。
+ * 免疫 `NO_BACKSLASH_ESCAPES` 且严格区分尾部空格、大小写与非 BMP 字符；
+ * 显式声明 `CHARACTER SET utf8mb4 COLLATE utf8mb4_bin` 以免默认 `utf8mb4_general_ci` 会话/库触发 `ERROR 1267`。
  */
 const buildExactGroupNameJsonTablePredicate = (names: readonly string[]) => {
   const payloadBytes = Buffer.from(
@@ -82,7 +83,7 @@ const buildExactGroupNameJsonTablePredicate = (names: readonly string[]) => {
     SELECT 1 FROM JSON_TABLE(
       CAST(CONVERT(${payloadBytes} USING utf8mb4) AS JSON),
       '$[*]' COLUMNS (
-        h CHAR(64) PATH '$.h',
+        h CHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin PATH '$.h',
         n LONGTEXT PATH '$.n'
       )
     ) AS jt
