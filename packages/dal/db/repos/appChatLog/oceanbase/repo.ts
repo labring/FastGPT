@@ -577,12 +577,15 @@ export class OceanBaseAppChatLogRepository
             .where('_id', '=', slotRow._id)
             .execute();
         } else {
+          // 仅回查无槽位的历史行（active_chat_key IS NULL），并叠 sqlBinaryEq 防止 PAD SPACE 误命中尾空格变体。
           const activeLegacyRows = await executor
             .selectFrom(AppChatLogTableName)
             .select('_id')
             .where('team_id', '=', normalizedTeamId)
             .where('app_id', '=', normalizedAppId)
             .where('chat_id', '=', parsed.chatId)
+            .where(sqlBinaryEq('chat_id', parsed.chatId))
+            .where('active_chat_key', 'is', null)
             .where('update_time', '>=', windowStart)
             .orderBy('update_time', 'desc')
             .orderBy('_id', 'desc')
@@ -684,6 +687,7 @@ export class OceanBaseAppChatLogRepository
       WHERE \`team_id\` = ${normalizedTeamId}
         AND \`app_id\` = ${normalizedAppId}
         AND \`chat_id\` = ${parsed.chatId}
+        AND ${sqlBinaryEq('chat_id', parsed.chatId)}
         AND \`update_time\` >= ${windowStart}
       ORDER BY \`update_time\` DESC, \`_id\` DESC
       LIMIT 1
@@ -713,6 +717,7 @@ export class OceanBaseAppChatLogRepository
       WHERE \`team_id\` = ${normalizedTeamId}
         AND \`app_id\` = ${normalizedAppId}
         AND \`chat_id\` = ${parsed.chatId}
+        AND ${sqlBinaryEq('chat_id', parsed.chatId)}
       ORDER BY \`create_time\` DESC, \`_id\` DESC
       LIMIT 1
     `.execute(db);
@@ -1331,7 +1336,8 @@ export class OceanBaseAppChatLogRepository
         SELECT
           \`bucket_date\` AS \`bucketDate\`,
           COALESCE(SUM(COALESCE(\`chat_item_count\`, 0)), 0) AS \`totalChatItemCount\`,
-          COUNT(DISTINCT CONCAT(\`app_id\`, ':', \`chat_id\`)) AS \`chatCount\`
+          -- 转为二进制字节串去重，避免 utf8mb4_bin PAD SPACE 将 "c1" 与 "c1 " 合并为同一会话。
+          COUNT(DISTINCT CAST(CONCAT(\`app_id\`, ':', \`chat_id\`) AS BINARY)) AS \`chatCount\`
         FROM (
           SELECT
             ${bucketDateSql} AS \`bucket_date\`,
