@@ -2007,7 +2007,7 @@ describe('AppVersionRepository MongoDB legacy upgrade, bidirectional compat, exp
           tmbId,
           isPublish: true,
           versionName: longName,
-          chatConfig: {},
+          chatConfig: { welcomeText: 'ok', unknownExtraField: 'should-be-stripped' },
           resources: [
             { type: 'model', id: longModelId },
             { type: 'model', id: 'm1' },
@@ -2017,7 +2017,12 @@ describe('AppVersionRepository MongoDB legacy upgrade, bidirectional compat, exp
       });
       const loadedEdge = await repo.findByIdAndAppId({ id: createdEdge._id, appId });
       expect(loadedEdge?.versionName).toBe(longName);
-      expect(loadedEdge?.chatConfig).toEqual({ variables: [], entryPoints: [] });
+      // 对齐 Mongoose chatConfigType（strict: true）：剥离未声明键并补齐 variables/entryPoints 空数组
+      expect(loadedEdge?.chatConfig).toEqual({
+        welcomeText: 'ok',
+        variables: [],
+        entryPoints: []
+      });
       // 验证原始 SQL 写入空对象 `{}` 在读出口保持原样不被虚构空数组
       const rawEmptyCfgId = createEntityId();
       await obDb
@@ -2223,6 +2228,108 @@ describe('AppVersionRepository MongoDB legacy upgrade, bidirectional compat, exp
         repo.findPageByAppId({ appId, isPublish: true, offset: 0, limit: 10 })
       );
       expect(pagePlans.every((plan) => plan.includes('fg_av_app_pub_time_id'))).toBe(true);
+
+      // upsertAutoSave 必须通过 auto_save_app_id 命中唯一索引 fg_av_autosave_uniq 单行加锁
+      const autoSaveQueries: CompiledQuery[] = [];
+      await obDb.transaction().execute(async (trx) => {
+        const txExec = trx.getExecutor();
+        const autoSaveSpy = vi.spyOn(txExec, 'executeQuery');
+        const { session: txSession } = createManagedDbSession({
+          dialect: 'oceanbase',
+          datasource: 'main',
+          nativeTx: trx
+        });
+        try {
+          await repo.upsertAutoSave({
+            data: {
+              appId,
+              tmbId,
+              nodes: [],
+              edges: [],
+              resources: [{ type: 'model', id: 'm1' }]
+            },
+            tx: txSession
+          });
+          for (const call of autoSaveSpy.mock.calls) {
+            if (call[0] !== undefined) {
+              autoSaveQueries.push(call[0]);
+            }
+          }
+        } finally {
+          autoSaveSpy.mockRestore();
+        }
+      });
+      const autoSaveLookup = autoSaveQueries.find(
+        (query) =>
+          query.sql.toLowerCase().startsWith('select') &&
+          query.sql.includes('auto_save_app_id') &&
+          query.sql.toLowerCase().includes('for update')
+      );
+      expect(autoSaveLookup).toBeDefined();
+      const autoSavePlan = JSON.stringify(
+        (
+          await obDb.executeQuery<Record<string, unknown>>(
+            CompiledQuery.raw(`EXPLAIN ${autoSaveLookup!.sql}`, [...autoSaveLookup!.parameters])
+          )
+        ).rows
+      );
+      expect(autoSavePlan).toContain('fg_av_autosave_uniq');
+
+      const matcherPlans = await explainCaptured(() =>
+        repo.findResourcesByIdsAndResourceMatchers({
+          ids: [createdEdge._id],
+          matchers: [{ type: 'model', ids: ['m1'] }]
+        })
+      );
+      expect(matcherPlans[0]).toMatch(/fg_avr_type_rid_ver|fg_avr_ver_type/);
+
+      const latestWorkflowPlans = await explainCaptured(() =>
+        repo.findLatestPublishedWorkflowsByAppIds({ appIds: [appId] })
+      );
+      expect(latestWorkflowPlans[0]).toContain('fg_av_app_pub_time_id');
+
+      const namesPlans = await explainCaptured(() => repo.listNonAutoSaveNamesByAppId({ appId }));
+      expect(namesPlans[0]).toContain('fg_av_app_time_id');
+
+      const existsAfterPlans = await explainCaptured(() =>
+        repo.existsPublishedAfterId({ appId, afterId: createdEdge._id })
+      );
+      expect(existsAfterPlans[0]).toContain('fg_av_app_pub_time_id');
+
+      const deleteQueries: CompiledQuery[] = [];
+      await obDb.transaction().execute(async (trx) => {
+        const txExec = trx.getExecutor();
+        const delSpy = vi.spyOn(txExec, 'executeQuery');
+        const { session: txSession } = createManagedDbSession({
+          dialect: 'oceanbase',
+          datasource: 'main',
+          nativeTx: trx
+        });
+        try {
+          await repo.deleteByAppId({ appId: createEntityId(), tx: txSession });
+          for (const call of delSpy.mock.calls) {
+            if (call[0] !== undefined) {
+              deleteQueries.push(call[0]);
+            }
+          }
+        } finally {
+          delSpy.mockRestore();
+        }
+      });
+      expect(deleteQueries.length).toBeGreaterThan(0);
+      const deletePlans: string[] = [];
+      for (const query of deleteQueries) {
+        const result = await obDb.executeQuery<Record<string, unknown>>(
+          CompiledQuery.raw(`EXPLAIN ${query.sql}`, [...query.parameters])
+        );
+        deletePlans.push(JSON.stringify(result.rows));
+      }
+      expect(deletePlans.some((plan) => plan.includes('fg_avr_app_ver'))).toBe(true);
+      expect(
+        deletePlans.some(
+          (plan) => plan.includes('fg_av_app_time_id') || plan.includes('fg_av_app_pub_time_id')
+        )
+      ).toBe(true);
     } finally {
       await harness.close();
     }

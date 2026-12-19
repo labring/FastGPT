@@ -103,17 +103,38 @@ const sha256Hex = (value: string): string =>
 const toBinaryUtf8Expr = (value: string) =>
   sql`CONVERT(${Buffer.from(value, 'utf8')} USING utf8mb4) COLLATE utf8mb4_bin`;
 
-/** 对齐 Mongoose `chatConfigType` 写入默认值：传入对象时补齐缺失的 `variables` / `entryPoints` 空数组（读出口仍保持原样）。 */
+const CHAT_CONFIG_ALLOWED_KEYS = [
+  'welcomeText',
+  'welcomeConfig',
+  'variables',
+  'questionGuide',
+  'ttsConfig',
+  'whisperConfig',
+  'scheduledTriggerConfig',
+  'chatInputGuide',
+  'fileSelectConfig',
+  'entryPoints',
+  'instruction',
+  'autoExecute'
+] as const;
+
+/** 对齐 Mongoose `chatConfigType`（`strict: true`）：写入时仅保留 12 个声明键并补齐缺失的 `variables` / `entryPoints` 空数组（读出口仍保持原样）。 */
 const normalizeChatConfigForWrite = (
   chatConfig: Record<string, unknown> | undefined
 ): Record<string, unknown> | undefined => {
   if (chatConfig === undefined) {
     return undefined;
   }
+  const normalized: Record<string, unknown> = {};
+  for (const key of CHAT_CONFIG_ALLOWED_KEYS) {
+    if (Object.hasOwn(chatConfig, key) && chatConfig[key] !== undefined) {
+      normalized[key] = chatConfig[key];
+    }
+  }
   return {
-    ...chatConfig,
-    variables: chatConfig.variables !== undefined ? chatConfig.variables : [],
-    entryPoints: chatConfig.entryPoints !== undefined ? chatConfig.entryPoints : []
+    ...normalized,
+    variables: normalized.variables !== undefined ? normalized.variables : [],
+    entryPoints: normalized.entryPoints !== undefined ? normalized.entryPoints : []
   };
 };
 
@@ -564,12 +585,11 @@ export class OceanBaseAppVersionRepository
         return this.parseRow(mapWorkflowRow(updatedRow), AppVersionWorkflowReadSchema);
       };
 
+      // 命中 fg_av_autosave_uniq 唯一索引单行加锁，避免扫过应用全部历史版本。
       const existing = await exec
         .selectFrom(AppVersionTableName)
         .select('_id')
-        .where('app_id', '=', parsed.appId)
-        .where('is_auto_save', '=', 1)
-        .orderBy('_id', 'asc')
+        .where('auto_save_app_id', '=', parsed.appId)
         .limit(1)
         .forUpdate()
         .executeTakeFirst();
@@ -618,9 +638,7 @@ export class OceanBaseAppVersionRepository
         const winner = await exec
           .selectFrom(AppVersionTableName)
           .select('_id')
-          .where('app_id', '=', parsed.appId)
-          .where('is_auto_save', '=', 1)
-          .orderBy('_id', 'asc')
+          .where('auto_save_app_id', '=', parsed.appId)
           .limit(1)
           .forUpdate()
           .executeTakeFirstOrThrow();
@@ -1013,7 +1031,7 @@ export class OceanBaseAppVersionRepository
             .selectFrom(AppVersionTableName)
             .select([
               ...APP_VERSION_WORKFLOW_COLUMNS,
-              sql<string>`ROW_NUMBER() OVER (PARTITION BY ${sql.ref('app_id')} ORDER BY ${sql.ref('time')} DESC, ${sql.ref('_id')} DESC)`.as(
+              sql<number>`ROW_NUMBER() OVER (PARTITION BY ${sql.ref('app_id')} ORDER BY ${sql.ref('time')} DESC, ${sql.ref('_id')} DESC)`.as(
                 'rn'
               )
             ])
@@ -1030,7 +1048,7 @@ export class OceanBaseAppVersionRepository
           'ranked.reference_snapshots',
           'ranked.resources'
         ])
-        .where('ranked.rn', '=', '1')
+        .where('ranked.rn', '=', 1)
         .execute();
 
       for (const parsed of this.parseList(rows.map(mapWorkflowRow), AppVersionWorkflowReadSchema)) {

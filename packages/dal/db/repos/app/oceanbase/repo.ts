@@ -24,12 +24,7 @@ import {
   parseOceanBaseTinyIntBoolean,
   sqlLikeWithEscape
 } from '../../../oceanbase/base';
-import {
-  clampQueryLimit,
-  clampQueryOffset,
-  dedupeNonEmptyStrings,
-  resolveEntityIdScope
-} from '../../../parse';
+import { clampQueryLimit, clampQueryOffset, resolveEntityIdScope } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbSession, DbWriteOptions } from '../../../types';
 import {
@@ -550,6 +545,35 @@ const areDatesEqual = (left: unknown, right: unknown): boolean => {
   return Object.is(left, right);
 };
 
+/** 忽略 JSON 对象键序比较 `modelIssues`，避免 OceanBase JSON 规范化重排导致 CAS `modified` 误判。 */
+const areModelIssueListsEqual = (
+  prevRaw: unknown,
+  nextIssues: readonly AppModelIssue[]
+): boolean => {
+  if (prevRaw === null || prevRaw === undefined) {
+    return nextIssues.length === 0;
+  }
+  if (!Array.isArray(prevRaw) || prevRaw.length !== nextIssues.length) {
+    return false;
+  }
+  for (let i = 0; i < nextIssues.length; i++) {
+    const prev = prevRaw[i];
+    const next = nextIssues[i];
+    if (!isPlainRecord(prev)) {
+      return false;
+    }
+    if (
+      prev.modelId !== next.modelId ||
+      prev.status !== next.status ||
+      (prev.modelType ?? undefined) !== (next.modelType ?? undefined) ||
+      Object.keys(prev).some((key) => key !== 'modelId' && key !== 'status' && key !== 'modelType')
+    ) {
+      return false;
+    }
+  }
+  return true;
+};
+
 const compareNullableDates = (
   left: Date | null | undefined,
   right: Date | null | undefined,
@@ -990,7 +1014,7 @@ export class OceanBaseAppRepository
   }: {
     executor: Kysely<AppDatabase>;
     appId: string;
-    modelIssues: readonly AppModelIssue[];
+    modelIssues: ReadonlyArray<{ modelId: string; status: string; modelType?: string }>;
     activeTx: DbSession;
   }): Promise<void> {
     await executor.deleteFrom(AppModelIssueTableName).where('app_id', '=', appId).execute();
@@ -3039,22 +3063,30 @@ export class OceanBaseAppRepository
       return q;
     };
 
+    const safeLimit = Number.isFinite(limit) ? Math.max(0, Math.trunc(limit)) : 0;
+    if (safeLimit === 0) {
+      return [];
+    }
+
     if (existingModelIds === undefined) {
       const rows = await applyBaseFilter(
         executor.selectFrom(AppTableName).select(MODEL_ISSUE_SCAN_COLUMNS)
       )
         .orderBy('_id', 'asc')
-        .limit(limit)
+        .limit(safeLimit)
         .execute();
       return rows.map((row) => AppModelIssueScanReadSchema.parse(mapModelIssueScanRow(row)));
     }
 
-    const uniqueModelIds = dedupeNonEmptyStrings(existingModelIds);
+    // 与 Mongo 一致保留空字符串 ''，避免将 [''] 静默短路或丢弃混合数组中的 ''。
+    const uniqueModelIds = [...new Set(existingModelIds)];
     if (uniqueModelIds.length === 0) {
       return [];
     }
 
-    if (uniqueModelIds.length <= LARGE_IN_CHUNK_SIZE) {
+    // 无论规模大小均在单条带租户/状态/游标谓词的 EXISTS 快照查询内过滤，避免跨租户无界拉取与父子读撕裂。
+    const byId = new Map<string, Parameters<typeof mapModelIssueScanRow>[0]>();
+    for (const modelChunk of this.chunkBatch(uniqueModelIds, LARGE_IN_CHUNK_SIZE)) {
       const rows = await applyBaseFilter(
         executor.selectFrom(AppTableName).select(MODEL_ISSUE_SCAN_COLUMNS)
       )
@@ -3065,57 +3097,30 @@ export class OceanBaseAppRepository
               .selectFrom(AppModelIssueTableName)
               .select(sql<number>`1`.as('matched'))
               .whereRef(`${AppModelIssueTableName}.app_id`, '=', `${AppTableName}._id`)
-              .where(`${AppModelIssueTableName}.model_id_hash`, 'in', uniqueModelIds.map(sha256Hex))
+              .where(`${AppModelIssueTableName}.model_id_hash`, 'in', modelChunk.map(sha256Hex))
               .where(
                 sql<boolean>`${sql.ref(`${AppModelIssueTableName}.model_id`)} IN (${sql.join(
-                  uniqueModelIds.map(toBinaryUtf8Expr)
+                  modelChunk.map(toBinaryUtf8Expr)
                 )})`
               )
           )
         )
         .orderBy('_id', 'asc')
-        .limit(limit)
+        .limit(safeLimit)
         .execute();
-      return rows.map((row) => AppModelIssueScanReadSchema.parse(mapModelIssueScanRow(row)));
-    }
-
-    // 大规模 existingModelIds 先分片命中 app_id 集合，再按 _id 升序截取 limit，确保单条 SQL 参数有界。
-    const matchedAppIds = new Set<string>();
-    for (const modelChunk of this.chunkBatch(uniqueModelIds, LARGE_IN_CHUNK_SIZE)) {
-      const idRows = await executor
-        .selectFrom(AppModelIssueTableName)
-        .select('app_id')
-        .where('model_id_hash', 'in', modelChunk.map(sha256Hex))
-        .where(
-          sql<boolean>`${sql.ref('model_id')} IN (${sql.join(modelChunk.map(toBinaryUtf8Expr))})`
-        )
-        .execute();
-      for (const row of idRows) {
-        matchedAppIds.add(row.app_id);
+      for (const row of rows) {
+        if (!byId.has(row._id)) {
+          byId.set(row._id, row);
+        }
       }
     }
-    if (matchedAppIds.size === 0) {
+    if (byId.size === 0) {
       return [];
     }
 
-    const candidates: Array<Parameters<typeof mapModelIssueScanRow>[0]> = [];
-    for (const appIdChunk of this.chunkBatch(
-      [...matchedAppIds],
-      DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE
-    )) {
-      const rows = await applyBaseFilter(
-        executor.selectFrom(AppTableName).select(MODEL_ISSUE_SCAN_COLUMNS)
-      )
-        .where('_id', 'in', appIdChunk)
-        .where('has_model_issues', '=', 1)
-        .execute();
-      for (const row of rows) {
-        candidates.push(row);
-      }
-    }
-    candidates.sort((left, right) => compareOceanBaseUtf8(left._id, right._id));
-    return candidates
-      .slice(0, Math.max(0, limit))
+    return [...byId.values()]
+      .sort((left, right) => compareOceanBaseUtf8(left._id, right._id))
+      .slice(0, safeLimit)
       .map((row) => AppModelIssueScanReadSchema.parse(mapModelIssueScanRow(row)));
   }
 
@@ -3222,10 +3227,25 @@ export class OceanBaseAppRepository
         .limit(1)
         .execute();
 
+      // 仅向 app_model_issues 索引子表投影具备合法字符串 modelId/status 的条目，主表 JSON 仍原样保留历史脏项。
+      const indexableIssues: Array<{ modelId: string; status: string; modelType?: string }> = [];
+      for (const item of nextIssues) {
+        if (
+          isPlainRecord(item) &&
+          typeof item.modelId === 'string' &&
+          typeof item.status === 'string'
+        ) {
+          indexableIssues.push({
+            modelId: item.modelId,
+            status: item.status,
+            ...(typeof item.modelType === 'string' ? { modelType: item.modelType } : {})
+          });
+        }
+      }
       await this.replaceModelIssueRows({
         executor: exec,
         appId: normalizedId,
-        modelIssues: nextIssues as AppModelIssue[],
+        modelIssues: indexableIssues,
         activeTx
       });
       return true;
@@ -3949,22 +3969,14 @@ export class OceanBaseAppRepository
         ? prevPluginData.nodeVersion
         : undefined;
       const prevIssuesRaw = parseOceanBaseJsonColumn(locked.model_issues_json);
-      const prevIssuesJson =
-        prevIssuesRaw === null || prevIssuesRaw === undefined
-          ? null
-          : JSON.stringify(prevIssuesRaw);
-      const nextIssuesJson =
-        modelIssues === undefined
-          ? prevIssuesJson
-          : modelIssues.length > 0
-            ? JSON.stringify(modelIssues)
-            : null;
+      const issuesChanged =
+        modelIssues !== undefined && !areModelIssueListsEqual(prevIssuesRaw, modelIssues);
       const modified =
         locked.published_version_id !== normalizedNewVersionId ||
         locked.update_time_is_null !== 0 ||
         !areDatesEqual(locked.update_time, updateTime) ||
         prevNodeVersion !== normalizedNewVersionId ||
-        prevIssuesJson !== nextIssuesJson;
+        issuesChanged;
 
       await exec
         .updateTable(AppTableName)
@@ -4035,20 +4047,12 @@ export class OceanBaseAppRepository
       }
 
       const prevIssuesRaw = parseOceanBaseJsonColumn(locked.model_issues_json);
-      const prevIssuesJson =
-        prevIssuesRaw === null || prevIssuesRaw === undefined
-          ? null
-          : JSON.stringify(prevIssuesRaw);
-      const nextIssuesJson =
-        modelIssues === undefined
-          ? prevIssuesJson
-          : modelIssues.length > 0
-            ? JSON.stringify(modelIssues)
-            : null;
+      const issuesChanged =
+        modelIssues !== undefined && !areModelIssueListsEqual(prevIssuesRaw, modelIssues);
       const modified =
         locked.update_time_is_null !== 0 ||
         !areDatesEqual(locked.update_time, nextUpdateTime) ||
-        prevIssuesJson !== nextIssuesJson;
+        issuesChanged;
 
       await exec
         .updateTable(AppTableName)

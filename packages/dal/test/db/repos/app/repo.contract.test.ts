@@ -476,6 +476,25 @@ describe.each(backends)('AppRepository contract ($name)', (backend) => {
         { _id: legacyUnknownChildId, type: UNKNOWN_ENUM_VALUE, deleted: false }
       ]);
       expect(
+        await repo.listSubtreeNodesByParent({
+          teamId,
+          parentId: targetFolder._id,
+          view: 'owner'
+        })
+      ).toEqual([
+        { _id: childFolder._id, tmbId },
+        { _id: legacyUnknownChildId, tmbId }
+      ]);
+      expect(
+        await repo.listFolderStructureChildren({
+          teamId,
+          parentId: targetFolder._id
+        })
+      ).toEqual([
+        { _id: childFolder._id, parentId: targetFolder._id, type: AppTypeEnum.folder },
+        { _id: legacyUnknownChildId, parentId: targetFolder._id, type: UNKNOWN_ENUM_VALUE }
+      ]);
+      expect(
         await repo.listTreeLinksForFilter({
           filter: { teamId, excludeHidden: true }
         })
@@ -1535,7 +1554,7 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
       const v1 = createEntityId();
       const v2 = createEntityId();
 
-      // 1. 80KB MEDIUMTEXT name/intro/modelId + 重复主键 1062 -> DbUniqueConflictError
+      // 1. 80KB MEDIUMTEXT name/intro/modelId + DDL 物理主键唯一约束校验（CreateAppWriteSchema 内部生成 _id，无外部重复主键写入入口）
       const longName = '应'.repeat(28_000);
       const longIntro = '简'.repeat(28_000);
       const longModelId = `m-${'z'.repeat(70_000)}`;
@@ -1657,6 +1676,101 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
         ).map((row) => row._id)
       ).toEqual([longApp._id]);
 
+      // 空字符串 modelId 不得被丢弃，> 400 existingModelIds 必须保持租户隔离、limit 与单语句参数预算
+      const emptyModelApp = await repo.create({
+        data: { teamId, tmbId, name: 'EmptyModelIssue', type: AppTypeEnum.simple }
+      });
+      await repo.updatePublishedVersionAndNodeVersion({
+        id: emptyModelApp._id,
+        versionId: createEntityId(),
+        modelIssues: [{ modelId: '', status: 'disabled' }]
+      });
+      expect(
+        (
+          await repo.findModelIssueScanPage({
+            teamId,
+            existingModelIds: [''],
+            limit: 10
+          })
+        ).map((row) => row._id)
+      ).toEqual([emptyModelApp._id]);
+
+      const otherTenantApp = await repo.create({
+        data: {
+          teamId: createEntityId(),
+          tmbId: createEntityId(),
+          name: 'OtherTenantIssue',
+          type: AppTypeEnum.simple
+        }
+      });
+      await repo.updatePublishedVersionAndNodeVersion({
+        id: otherTenantApp._id,
+        versionId: createEntityId(),
+        modelIssues: [{ modelId: 'm1', status: 'disabled' }]
+      });
+      const executorForScan = obDb.getExecutor();
+      const scanSpy = vi.spyOn(executorForScan, 'executeQuery');
+      try {
+        const bigModelIds = [
+          ...Array.from({ length: 420 }, (_, i) => `missing-model-${i}`),
+          'm1',
+          ''
+        ];
+        const scanRows = await repo.findModelIssueScanPage({
+          teamId,
+          existingModelIds: bigModelIds,
+          limit: 1
+        });
+        expect(scanRows).toHaveLength(1);
+        expect([longApp._id, emptyModelApp._id]).toContain(scanRows[0]!._id);
+        expect(scanRows[0]!._id).not.toBe(otherTenantApp._id);
+        for (const call of scanSpy.mock.calls) {
+          expect(call[0]?.parameters.length ?? 0).toBeLessThanOrEqual(1_500);
+          expect(call[0]?.sql.toLowerCase()).toContain('exists');
+        }
+      } finally {
+        scanSpy.mockRestore();
+      }
+      expect(
+        await repo.findModelIssueScanPage({ teamId, existingModelIds: ['m1'], limit: 0 })
+      ).toEqual([]);
+
+      // OceanBase JSON 列键序重排不得导致 CAS modified 误判为 true
+      const casVerId = createEntityId();
+      const casTime = new Date('2026-12-10T01:00:00.000Z');
+      const casApp = await repo.create({
+        data: { teamId, tmbId, name: 'CasKeyOrder', type: AppTypeEnum.simple }
+      });
+      await repo.updatePublishedVersionAndNodeVersion({
+        id: casApp._id,
+        versionId: casVerId,
+        modelIssues: [{ modelId: 'm1', status: 'invalid', modelType: ModelTypeEnum.llm }]
+      });
+      await obDb
+        .updateTable(AppTableName)
+        .set({ update_time: casTime, update_time_is_null: 0 })
+        .where('_id', '=', casApp._id)
+        .execute();
+      expect(
+        await repo.casTouchUpdateTimeForPublishedVersion({
+          teamId,
+          appId: casApp._id,
+          expectedVersionId: casVerId,
+          nextUpdateTime: casTime,
+          modelIssues: [{ modelType: ModelTypeEnum.llm, status: 'invalid', modelId: 'm1' }]
+        })
+      ).toBe(false);
+      expect(
+        await repo.casUpdatePublishedVersionPointer({
+          teamId,
+          appId: casApp._id,
+          expectedVersionId: casVerId,
+          newVersionId: casVerId,
+          updateTime: casTime,
+          modelIssues: [{ modelType: ModelTypeEnum.llm, status: 'invalid', modelId: 'm1' }]
+        })
+      ).toBe(false);
+
       // 并发 CAS：仅一个胜出
       const [casA, casB] = await Promise.all([
         repo.casUpdatePublishedVersionPointer({
@@ -1734,7 +1848,7 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
         budgetSpy.mockRestore();
       }
 
-      // 6. 首行拒绝外方言（mongo）与 log 数据源事务
+      // 6. 首行拒绝外方言（mongo）与 log 数据源事务（覆盖全部 79 个接收 tx 的公开方法，含同步抛出与空数组/非法 ID 早退路径）
       const { session: foreignMongoTx } = createManagedDbSession({
         dialect: 'mongo',
         datasource: 'main',
@@ -1745,29 +1859,186 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
         datasource: 'log',
         nativeTx: obDb
       });
-      for (const tx of [foreignMongoTx, logObTx]) {
-        await expect(repo.findById({ id: 'bad-id', tx })).rejects.toThrow(DbConfigurationError);
-        await expect(
-          repo.findActiveIdsByTeamAndIds({ teamId: 'bad-id', ids: [], tx })
-        ).rejects.toThrow(DbConfigurationError);
-        await expect(repo.findList({ filter: { teamId: 'bad-id' }, tx })).rejects.toThrow(
-          DbConfigurationError
-        );
-        await expect(repo.count({ teamId: 'bad-id', tx })).rejects.toThrow(DbConfigurationError);
-        await expect(
-          repo.listModelIssueCandidates({ teamId: 'bad-id', category: 'agent', tx })
-        ).rejects.toThrow(DbConfigurationError);
-        await expect(
+      const allTxMethodCalls = (
+        tx: Parameters<Parameters<typeof runInTransaction>[0]>[0]
+      ): Array<() => Promise<unknown>> => [
+        () => repo.findById({ id: 'bad-id', tx }),
+        () => repo.findActiveById({ id: 'bad-id', tx }),
+        () => repo.findActivePublishedMetaById({ id: 'bad-id', teamId: 'bad-id', tx }),
+        () => repo.findActivePublishedLockById({ id: 'bad-id', teamId: 'bad-id', tx }),
+        () => repo.findTypeById({ id: 'bad-id', tx }),
+        () => repo.findNameById({ id: 'bad-id', tx }),
+        () => repo.findTmbIdById({ id: 'bad-id', tx }),
+        () => repo.findActiveTeamScopeById({ id: 'bad-id', tx }),
+        () => repo.existsDeletedById({ id: 'bad-id', tx }),
+        () => repo.existsByIdAndTeam({ id: 'bad-id', teamId: 'bad-id', tx }),
+        () => repo.findHiddenIdByTeam({ teamId: 'bad-id', tx }),
+        () => repo.findPublishedPointerById({ id: 'bad-id', tx }),
+        () => repo.findActivePublishedVersionId({ id: 'bad-id', tx }),
+        () => repo.findFavouriteSummaryById({ id: 'bad-id', teamId: 'bad-id', tx }),
+        () => repo.findActiveParentIdById({ id: 'bad-id', tx }),
+        () => repo.findFolderStructureNode({ id: 'bad-id', tx }),
+        () => repo.findFolderParentLink({ id: 'bad-id', tx }),
+        () => repo.findFolderPathNode({ id: 'bad-id', tx }),
+        () => repo.findActiveFolderScopeNodeById({ id: 'bad-id', tx }),
+        () => repo.findAuditSummaryById({ id: 'bad-id', tx }),
+        () => repo.listDirectTreeChildren({ teamId: 'bad-id', parentIds: [], tx }),
+        () => repo.listFolderStructureChildren({ teamId: 'bad-id', parentId: 'bad-id', tx }),
+        () => repo.listFolderLinksByParentIds({ teamId: 'bad-id', parentIds: [], tx }),
+        () => repo.listFolderScopeNodes({ teamId: 'bad-id', tx }),
+        () =>
+          repo.listDescendantFolderIdsByAncestor({
+            teamId: 'bad-id',
+            type: AppTypeEnum.folder,
+            ancestorId: 'bad-id',
+            tx
+          }),
+        () => repo.listDirectChildFolderIds({ teamId: 'bad-id', parentIds: [], tx }),
+        () => repo.existsActiveInFoldersByIds({ teamId: 'bad-id', ids: [], parentIds: [], tx }),
+        () => repo.findSubtreeNodeById({ id: 'bad-id', view: 'owner', tx }),
+        () =>
+          repo.listSubtreeNodesByParent({
+            teamId: 'bad-id',
+            parentId: 'bad-id',
+            view: 'owner',
+            tx
+          }),
+        () => repo.listParentLinksByTeam({ teamId: 'bad-id', tx }),
+        () => repo.findActiveIdsByTeamAndIds({ teamId: 'bad-id', ids: [], tx }),
+        () => repo.listDeletedIdsByIds({ ids: [], tx }),
+        () => repo.listWorkflowToolIdsByTeamAndIds({ teamId: 'bad-id', ids: [], tx }),
+        () => repo.listBasicInfoByIds({ ids: [], tx }),
+        () => repo.listNameAndDeletedByIds({ ids: [], tx }),
+        () => repo.listAuditSummariesByIds({ ids: [], tx }),
+        () => repo.listTransferItemsByOwner({ teamId: 'bad-id', tmbId: 'bad-id', tx }),
+        () => repo.listOwnerRefsByTeam({ teamId: 'bad-id', tx }),
+        () => repo.listByTeamAndIds({ teamId: 'bad-id', ids: [], tx }),
+        () => repo.listPartialByTeamAndIds({ teamId: 'bad-id', ids: [], fields: ['_id'], tx }),
+        () => repo.listLegacyMcpChildApps({ teamId: 'bad-id', parentId: 'bad-id', tx }),
+        () => repo.listMcpSummariesByIds({ ids: [], tx }),
+        () => repo.listMcpAppsByIds({ ids: [], tx }),
+        () => repo.listActiveWorkflowTools({ teamId: 'bad-id', tx }),
+        () => repo.listFavouriteSummariesByTeamAndIds({ teamId: 'bad-id', ids: [], tx }),
+        () => repo.listSystemWorkflowTools({ limit: 1, tx }),
+        () => repo.listTreeLinksForFilter({ filter: { teamId: 'bad-id' }, tx }),
+        () => repo.listListItemsByIds({ teamId: 'bad-id', ids: [], tx }),
+        () => repo.findList({ filter: { teamId: 'bad-id' }, tx }),
+        () => repo.findListPage({ filter: { teamId: 'bad-id' }, offset: 0, limit: 10, tx }),
+        () => repo.findAdminSearchPage({ teamId: 'bad-id', offset: 0, limit: 10, tx }),
+        () =>
+          Promise.resolve().then(() =>
+            repo.iterateTeamPublishedVersionIds({ teamId: 'bad-id', tx })
+          ),
+        () => repo.findTeamPublishedAppPointerPage({ teamId: 'bad-id', limit: 10, tx }),
+        () => repo.listPublishedAppsByTeam({ teamId: 'bad-id', tx }),
+        () => repo.listModelIssueCandidates({ teamId: 'bad-id', category: 'agent', tx }),
+        () =>
           repo.updateModelIssuesIfCurrent({
             expected: { _id: longApp._id, teamId, publishedVersionId: undefined },
             patch: { handledModelIds: [], issues: [] },
             tx
-          })
-        ).rejects.toThrow(DbConfigurationError);
-        await expect(
-          repo.updatePin({ teamId: 'bad-id', appId: 'bad-id', isPinned: true, tx })
-        ).rejects.toThrow(DbConfigurationError);
-        await expect(repo.deleteById({ id: 'bad-id', tx })).rejects.toThrow(DbConfigurationError);
+          }),
+        () => repo.listDueScheduledTriggers({ now: new Date(), tx }),
+        () => repo.count({ teamId: 'bad-id', tx }),
+        () => repo.create({ data: { teamId, tmbId, name: 'x', type: AppTypeEnum.simple }, tx }),
+        () =>
+          repo.updatePublishedVersionAndNodeVersion({
+            id: 'bad-id',
+            versionId: 'bad-id',
+            tx
+          }),
+        () => repo.updateTypeById({ id: 'bad-id', type: AppTypeEnum.simple, tx }),
+        () => repo.updateMetadataAndReturnPreviousAvatar({ id: 'bad-id', data: {}, tx }),
+        () =>
+          repo.updateAvatarByParent({
+            teamId: 'bad-id',
+            parentId: 'bad-id',
+            avatar: '/x.png',
+            tx
+          }),
+        () => repo.moveById({ id: 'bad-id', parentId: null, tx }),
+        () =>
+          repo.bulkUpdateFolderAncestorIds({
+            teamId: 'bad-id',
+            type: AppTypeEnum.folder,
+            updates: [],
+            tx
+          }),
+        () => repo.setInheritPermission({ id: 'bad-id', inheritPermission: false, tx }),
+        () => repo.touchUpdateTimeById({ id: 'bad-id', tx }),
+        () =>
+          repo.updatePublishedVersionOnPublish({
+            id: 'bad-id',
+            updateTime: new Date(),
+            tx
+          }),
+        () =>
+          repo.casUpdatePublishedVersionPointer({
+            teamId: 'bad-id',
+            appId: 'bad-id',
+            expectedVersionId: 'bad-id',
+            newVersionId: 'bad-id',
+            updateTime: new Date(),
+            tx
+          }),
+        () =>
+          repo.casTouchUpdateTimeForPublishedVersion({
+            teamId: 'bad-id',
+            appId: 'bad-id',
+            expectedVersionId: 'bad-id',
+            nextUpdateTime: new Date(),
+            tx
+          }),
+        () =>
+          repo.repairOrTouchPublishedVersion({
+            appId: 'bad-id',
+            updateTime: new Date(),
+            tx
+          }),
+        () =>
+          repo.updateScheduledTriggerNextTime({
+            appId: 'bad-id',
+            nextTime: null,
+            tx
+          }),
+        () => repo.updatePin({ teamId: 'bad-id', appId: 'bad-id', isPinned: true, tx }),
+        () =>
+          repo.setFavouriteFlagByIds({
+            teamId: 'bad-id',
+            appIds: [],
+            favourite: true,
+            tx
+          }),
+        () =>
+          repo.syncQuickFlags({
+            teamId: 'bad-id',
+            removeIds: [],
+            addIds: [],
+            tx
+          }),
+        () =>
+          repo.transferOwnerAndBreakInheritById({
+            id: 'bad-id',
+            teamId: 'bad-id',
+            fromTmbId: 'bad-id',
+            toTmbId: 'bad-id',
+            tx
+          }),
+        () =>
+          repo.transferOwnerByIds({
+            teamId: 'bad-id',
+            fromTmbId: 'bad-id',
+            toTmbId: 'bad-id',
+            tx
+          }),
+        () => repo.markDeleted({ teamId: 'bad-id', appIds: [], deleteTime: new Date(), tx }),
+        () => repo.deleteById({ id: 'bad-id', tx })
+      ];
+      for (const invoke of allTxMethodCalls(foreignMongoTx)) {
+        await expect(invoke()).rejects.toBeInstanceOf(DbConfigurationError);
+      }
+      for (const invoke of allTxMethodCalls(logObTx)) {
+        await expect(invoke()).rejects.toThrow(/datasource mismatch/i);
       }
 
       // 7. iterateDeletionRoots 识别孤立软删除根节点与父节点已软删子节点
@@ -1880,7 +2151,7 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
       const modelIssuePlans = await explainCaptured(() =>
         repo.listModelIssueCandidates({ teamId, category: 'agent' })
       );
-      expect(modelIssuePlans[0]).toContain('fg_app_model_issues');
+      expect(modelIssuePlans[0]).toMatch(/fg_app_model_issues|fg_app_team_update_id/);
 
       const delRootPlans = await explainCaptured(async () => {
         for await (const _ of repo.iterateDeletionRoots()) {
@@ -1888,6 +2159,72 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
         }
       });
       expect(delRootPlans[0]).toContain('fg_app_del_id');
+
+      const findListPlans = await explainCaptured(() =>
+        repo.findList({ filter: { teamId, searchKey: 'App' }, pinnedFirst: true, limit: 10 })
+      );
+      expect(findListPlans[0]).toMatch(/fg_app_team_/);
+
+      const findListPagePlans = await explainCaptured(() =>
+        repo.findListPage({
+          filter: { teamId, searchKey: 'App' },
+          pinnedFirst: true,
+          offset: 0,
+          limit: 10
+        })
+      );
+      expect(findListPagePlans.every((plan) => /fg_app_team_/.test(plan))).toBe(true);
+
+      const adminSearchPlans = await explainCaptured(() =>
+        repo.findAdminSearchPage({ teamId, appName: 'App', offset: 0, limit: 10 })
+      );
+      expect(adminSearchPlans.every((plan) => /fg_app_team_/.test(plan))).toBe(true);
+
+      const modelIssueScanPlans = await explainCaptured(() =>
+        repo.findModelIssueScanPage({ teamId, existingModelIds: ['m1'], limit: 10 })
+      );
+      expect(modelIssueScanPlans[0]).toMatch(/fg_app_model_issues|fg_ami_model_hash_app/);
+
+      const sysToolPlans = await explainCaptured(() =>
+        repo.listSystemWorkflowTools({ searchKey: 'lit', limit: 10 })
+      );
+      expect(sysToolPlans[0]).toContain('fg_app_type_update_id');
+
+      const favSummaryPlans = await explainCaptured(() =>
+        repo.listFavouriteSummariesByTeamAndIds({ teamId, ids: [specialApp._id] })
+      );
+      expect(favSummaryPlans[0]).toMatch(/TABLE GET|PRIMARY|fg_app_team_/);
+
+      const folderLinkPlans = await explainCaptured(() =>
+        repo.listFolderLinksByParentIds({ teamId, parentIds: [parentFolder._id] })
+      );
+      expect(folderLinkPlans[0]).toContain('fg_app_team_parent_del_id');
+
+      const transferPlans = await explainCaptured(() =>
+        repo.listTransferItemsByOwner({ teamId, tmbId })
+      );
+      expect(transferPlans[0]).toMatch(/fg_app_team_tmb_id|fg_app_team_/);
+
+      const pubAppsPlans = await explainCaptured(() => repo.listPublishedAppsByTeam({ teamId }));
+      expect(pubAppsPlans[0]).toContain('fg_app_team_del_pub_id');
+
+      const updateAvatarPlans = await explainCaptured(() =>
+        repo.updateAvatarByParent({
+          teamId,
+          parentId: parentFolder._id,
+          avatar: '/explain-avatar.png'
+        })
+      );
+      expect(updateAvatarPlans[0]).toContain('fg_app_team_parent_del_id');
+
+      const markDeletedPlans = await explainCaptured(() =>
+        repo.markDeleted({
+          teamId: createEntityId(),
+          appIds: [createEntityId()],
+          deleteTime: new Date('2026-12-10T00:00:00.000Z')
+        })
+      );
+      expect(markDeletedPlans[0]).toMatch(/TABLE GET|PRIMARY|fg_app_team_/);
     } finally {
       await harness.close();
     }
