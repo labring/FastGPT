@@ -145,8 +145,8 @@ export class MongoAppRecordRepository
     const docs = await this.model
       .find({ tmbId: tmbOid }, RECENT_APP_RECORD_PROJECTION, {
         ...readOpts,
-        // 对齐存量索引 { tmbId: 1, lastUsedTime: -1 }，避免引入索引外排序键导致内存 SORT。
-        sort: { lastUsedTime: -1 },
+        // 以 _id DESC 作为同毫秒/NULL 时间的确定性决胜副键，保持存量冻结索引不改名。
+        sort: { lastUsedTime: -1, _id: -1 },
         limit: normalizedLimit
       })
       .lean();

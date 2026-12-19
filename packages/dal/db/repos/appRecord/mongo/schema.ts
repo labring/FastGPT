@@ -43,6 +43,11 @@ export const appRecordMongoCollection = defineMongoCollection<AppRecordMongoDoc>
   indexes: [
     // 原样保留存量现行索引键名与选项，零重建兼容既有 Mongo 集群
     { key: { tmbId: 1, lastUsedTime: -1 } }, // 查询用户最近使用的应用
+    // 新增覆盖 _id DESC 决胜副键，消除 findRecentByMember 确定性排序的内存 SORT（存量索引原地冻结）
+    {
+      key: { tmbId: 1, lastUsedTime: -1, _id: -1 },
+      options: { name: 'fg_app_records_tmb_last' }
+    },
     {
       key: { tmbId: 1, appId: 1 },
       options: { unique: true }

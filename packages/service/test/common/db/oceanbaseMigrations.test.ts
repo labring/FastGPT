@@ -51,9 +51,12 @@ describe('@fastgpt/service/common/db/oceanbaseMigrations', () => {
       }
     });
 
-    const expectedAppliedIds = coreOceanBaseDdlMigrations.map((migration) => migration.id);
-    expect(expectedAppliedIds).toContain('20261208_0001_app_registrations');
-    expect(expectedAppliedIds).toContain('20261215_0600_openapi_mcp_chat_pref');
+    const expectedMainMigrationIds = coreOceanBaseDdlMigrations
+      .filter((migration) => migration.datasource === 'main')
+      .map((migration) => migration.id);
+    expect(expectedMainMigrationIds).toContain('20261208_0001_app_registrations');
+    expect(expectedMainMigrationIds).toContain('20261215_0500_app_aux_outlinks');
+    expect(expectedMainMigrationIds).toContain('20261215_0600_openapi_mcp_chat_pref');
 
     expect(report).toEqual({
       scope: 'core',
@@ -61,7 +64,7 @@ describe('@fastgpt/service/common/db/oceanbaseMigrations', () => {
       datasources: [
         {
           datasource: 'main',
-          applied: expectedAppliedIds,
+          applied: expectedMainMigrationIds,
           reapplied: [],
           skippedApplied: [],
           skippedUnknownFutureIds: []
@@ -71,6 +74,13 @@ describe('@fastgpt/service/common/db/oceanbaseMigrations', () => {
     expect(acquiredKeys).toEqual(['ob-ddl-migration:core:main']);
     expect(executedSql.some((s) => s.includes('`_fg_migrations`'))).toBe(true);
     expect(executedSql.some((s) => s.includes('`app_registrations`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`app_records`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`app_log_keys`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`app_template_types`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`app_templates`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`app_template_tags`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`chat_input_guides`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`outlinks`'))).toBe(true);
     expect(executedSql.some((s) => s.includes('`openapi_tags`'))).toBe(true);
   });
 });

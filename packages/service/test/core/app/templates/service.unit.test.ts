@@ -22,8 +22,14 @@ const mocks = vi.hoisted(() => ({
   loggerWarn: vi.fn<(...args: unknown[]) => void>()
 }));
 
+const MANAGED_AVATAR_PREFIX = '/api/system/img/';
+
 vi.mock('@fastgpt/service/common/s3/sources/avatar', () => ({
   getS3AvatarSource: () => ({
+    extractManagedKey: (avatar?: string | null) =>
+      typeof avatar === 'string' && avatar.startsWith(`${MANAGED_AVATAR_PREFIX}avatar/`)
+        ? avatar.slice(MANAGED_AVATAR_PREFIX.length)
+        : null,
     refreshAvatar: mocks.refreshAvatar,
     deleteAvatar: mocks.deleteAvatar
   })
@@ -168,7 +174,7 @@ describe('AppTemplateData constructor DI & afterCommit unit behavior', () => {
       workflow: { nodes: [], edges: [] }
     });
 
-    expect(capturedRepos).toEqual([AppTemplateRepoToken, S3TtlRepoToken]);
+    expect(capturedRepos).toEqual([AppTemplateRepoToken]);
     expect(appTemplateRepo.create).toHaveBeenCalledWith(
       expect.objectContaining({
         templateId: expect.stringMatching(/^commercial-/),
@@ -351,10 +357,96 @@ describe('AppTemplateData constructor DI & afterCommit unit behavior', () => {
     await data.delete('community-github');
     expect(mocks.deleteAvatar).toHaveBeenCalledTimes(1);
     expect(capturedReposList).toEqual([
+      [AppTemplateRepoToken],
+      [AppTemplateRepoToken],
+      [AppTemplateRepoToken],
+      [AppTemplateRepoToken],
+      [AppTemplateRepoToken]
+    ]);
+  });
+
+  it('declares S3TtlRepoToken for managed S3 avatars and upgrades on TOCTOU race during update/delete', async () => {
+    const { appTemplateRepo, appTemplateTypeRepo } = createRepoStubs();
+    const managedAvatar = '/api/system/img/avatar/team-1/logo.png';
+    const capturedReposList: Array<readonly RepoToken<object>[]> = [];
+
+    const data = new AppTemplateData({
+      appTemplateRepo,
+      appTemplateTypeRepo,
+      runTx: async (fn, repos) => {
+        capturedReposList.push(repos);
+        const { session, flushAfterCommit } = createMockSession();
+        await fn(session);
+        await flushAfterCommit();
+      }
+    });
+
+    // 1. 商业模板创建携带托管 S3 头像时显式声明 S3TtlRepoToken
+    await data.create({
+      name: 'Managed Create',
+      intro: '',
+      avatar: managedAvatar,
+      tags: [],
+      type: AppTypeEnum.workflow,
+      workflow: { nodes: [], edges: [] }
+    });
+
+    // 2. update 预读为非托管头像，但事务内 upsert 返回托管旧头像 -> 回滚并补齐 S3TtlRepoToken 重试一次
+    vi.mocked(appTemplateRepo.findMetaByTemplateId).mockResolvedValueOnce({
+      _id: '000000000000000000000001',
+      templateId: 'commercial-toctou',
+      avatar: '/static.png'
+    });
+    vi.mocked(appTemplateRepo.upsertByTemplateId)
+      .mockResolvedValueOnce({
+        _id: '000000000000000000000001',
+        templateId: 'commercial-toctou',
+        name: 'Race Name',
+        avatar: managedAvatar
+      })
+      .mockResolvedValueOnce({
+        _id: '000000000000000000000001',
+        templateId: 'commercial-toctou',
+        name: 'Race Name',
+        avatar: managedAvatar
+      });
+
+    const updateRes = await data.update({ templateId: 'commercial-toctou', avatar: '' });
+    expect(updateRes).toEqual({ name: 'Race Name' });
+    expect(appTemplateRepo.upsertByTemplateId).toHaveBeenCalledTimes(2);
+    // 1 次来自上面的 data.create，1 次来自 TOCTOU 回滚补齐 S3TtlRepoToken 后的重试。
+    expect(mocks.refreshAvatar).toHaveBeenCalledTimes(2);
+
+    // 3. delete 预读为非托管头像，但事务内删除返回托管头像 -> 回滚并补齐 S3TtlRepoToken 重试一次
+    vi.mocked(appTemplateRepo.findMetaByTemplateId).mockResolvedValueOnce({
+      _id: '000000000000000000000001',
+      templateId: 'commercial-del-toctou',
+      avatar: '/static.png'
+    });
+    vi.mocked(appTemplateRepo.deleteByTemplateId)
+      .mockResolvedValueOnce({
+        _id: '000000000000000000000001',
+        templateId: 'commercial-del-toctou',
+        name: 'Del Race',
+        avatar: managedAvatar
+      })
+      .mockResolvedValueOnce({
+        _id: '000000000000000000000001',
+        templateId: 'commercial-del-toctou',
+        name: 'Del Race',
+        avatar: managedAvatar
+      });
+
+    const deleteRes = await data.delete('commercial-del-toctou');
+    expect(deleteRes).toEqual({ name: 'Del Race' });
+    expect(appTemplateRepo.deleteByTemplateId).toHaveBeenCalledTimes(2);
+    expect(mocks.deleteAvatar).toHaveBeenCalledTimes(1);
+
+    expect(capturedReposList).toEqual([
       [AppTemplateRepoToken, S3TtlRepoToken],
+      [AppTemplateRepoToken],
       [AppTemplateRepoToken, S3TtlRepoToken],
-      [AppTemplateRepoToken, S3TtlRepoToken],
-      [AppTemplateRepoToken, S3TtlRepoToken],
+      [AppTemplateRepoToken],
       [AppTemplateRepoToken, S3TtlRepoToken]
     ]);
   });

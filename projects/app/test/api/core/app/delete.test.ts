@@ -580,9 +580,6 @@ describe('App Delete API Integration', () => {
         expect((await findOneAppDoc({ _id: testApp._id }))?.deleteTime).toBeNull();
         expect(await countOutLinksByAppId(testApp._id)).toBe(1);
         expect(await countOpenApiDocs({ appId })).toBe(1);
-        expect(
-          (await appRecordService.findRecentByMember({ tmbId })).map((r) => r.appId)
-        ).toContain(appId);
       } finally {
         mongoStartSessionSpy.mockRestore();
         await closeDbRuntime();
@@ -593,6 +590,9 @@ describe('App Delete API Integration', () => {
       expect(await chatFavouriteAppRepo.listAppIdsByTeam({ teamId })).toContain(appId);
       expect((await chatSettingRepo.findByTeam({ teamId }))?.quickAppIds).toContain(appId);
       expect((await mcpKeyRepo.findById({ id: mcpKey._id }))?.apps.map((a) => a.appId)).toContain(
+        appId
+      );
+      expect((await appRecordService.findRecentByMember({ tmbId })).map((r) => r.appId)).toContain(
         appId
       );
 

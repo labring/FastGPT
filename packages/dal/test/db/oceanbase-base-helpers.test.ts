@@ -14,9 +14,11 @@ import {
   DEFAULT_OCEANBASE_MAX_BIND_PARAMS,
   escapeOceanBaseLikePattern,
   extractOceanBaseDuplicateKeyName,
+  isOceanBasePlainObject,
   isOceanBaseUniqueConflictOnKey,
   MAX_OCEANBASE_BIND_PARAMS,
   MAX_OCEANBASE_INSERT_CHUNK_SIZE,
+  minimizeOceanBasePlainObjectForCreate,
   OCEANBASE_LIKE_ESCAPE_CHAR,
   OceanBaseRepositoryBase,
   parseOceanBaseJsonColumn,
@@ -25,7 +27,10 @@ import {
   sqlBitmaskHasAny,
   sqlBitmaskHasNone,
   sqlBitmaskOr,
-  sqlLikeWithEscape
+  sqlCaseInsensitiveContains,
+  sqlLikeWithEscape,
+  sqlOceanBaseBinaryEquals,
+  sqlOceanBaseBinaryNotEquals
 } from '@fastgpt/dal/db/oceanbase/base';
 import { closeDbRuntime, configureDbRuntime, DbRuntime } from '@fastgpt/dal/db/runtime';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
@@ -774,6 +779,104 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
     );
     expect(rawLikeSql.parameters).toEqual([Buffer.from('%foo%', 'utf8')]);
 
+    // 大小写不敏感子串匹配：仅依赖 utf8mb4_bin + REGEXP_LIKE(..., 'c')，不使用 utf8mb4_0900_as_ci，并以 Unicode Simple Case Folding 字符类对齐 MongoDB /i
+    expect(() => sqlCaseInsensitiveContains('bad col', 'a')).toThrow(RangeError);
+    expect(() => sqlCaseInsensitiveContains('bad col', '')).toThrow(RangeError);
+
+    const emptyContainsSql = mockDb
+      .selectFrom('ob_helper_items')
+      .select('_id')
+      .where(sqlCaseInsensitiveContains('code', ''))
+      .compile();
+    expect(emptyContainsSql.sql).toContain('`code` IS NOT NULL');
+    expect(emptyContainsSql.parameters).toEqual([]);
+
+    const ciContainsSql = mockDb
+      .selectFrom('ob_helper_items')
+      .select('_id')
+      .where(sqlCaseInsensitiveContains('code', 'İstanbul'))
+      .compile();
+    expect(ciContainsSql.sql).toContain(
+      "REGEXP_LIKE(`code`, CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin, 'c')"
+    );
+    expect(ciContainsSql.sql).not.toContain('utf8mb4_0900_as_ci');
+    expect(ciContainsSql.parameters).toEqual([
+      Buffer.from('İ[Ssſ][Tt][Aa][Nn][Bb][Uu][Ll]', 'utf8')
+    ]);
+
+    const ciCombiningSql = mockDb
+      .selectFrom('ob_helper_items')
+      .select('_id')
+      .where(sqlCaseInsensitiveContains(sql.ref('code'), 'i\u0307stanbul'))
+      .compile();
+    expect(ciCombiningSql.sql).toContain(
+      "REGEXP_LIKE(`code`, CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin, 'c')"
+    );
+    expect(ciCombiningSql.parameters).toEqual([
+      Buffer.from('[Ii]\u0307[Ssſ][Tt][Aa][Nn][Bb][Uu][Ll]', 'utf8')
+    ]);
+
+    const ciGreekSql = mockDb
+      .selectFrom('ob_helper_items')
+      .select('_id')
+      .where(sqlCaseInsensitiveContains('code', 'ΟΣ'))
+      .compile();
+    expect(ciGreekSql.parameters).toEqual([Buffer.from('[Οο][Σςσ]', 'utf8')]);
+
+    const ciCafeSql = mockDb
+      .selectFrom('ob_helper_items')
+      .select('_id')
+      .where(sqlCaseInsensitiveContains('code', 'café'))
+      .compile();
+    expect(ciCafeSql.parameters).toEqual([Buffer.from('[Cc][Aa][Ff][Éé]', 'utf8')]);
+
+    const ciCjkAsciiSql = mockDb
+      .selectFrom('ob_helper_items')
+      .select('_id')
+      .where(sqlCaseInsensitiveContains('code', '研发A组'))
+      .compile();
+    expect(ciCjkAsciiSql.parameters).toEqual([Buffer.from('研发[Aa]组', 'utf8')]);
+
+    const ciSpecialCasesSql = mockDb
+      .selectFrom('ob_helper_items')
+      .select('_id')
+      .where(sqlCaseInsensitiveContains('code', 'ßKµÅＡı1①カかｶ'))
+      .compile();
+    expect(ciSpecialCasesSql.parameters).toEqual([
+      Buffer.from('[ßẞ][KkK][µΜμ][ÅåÅ][Ａａ]ı1①カかｶ', 'utf8')
+    ]);
+
+    expect(() => sqlCaseInsensitiveContains('code', 'a\0b')).toThrow(RangeError);
+    expect(() => sqlCaseInsensitiveContains('code', '\0')).toThrow(/must not contain NUL byte/);
+
+    const ciLiteralBackslashZeroSql = mockDb
+      .selectFrom('ob_helper_items')
+      .select('_id')
+      .where(sqlCaseInsensitiveContains('code', 'a\\0b'))
+      .compile();
+    expect(ciLiteralBackslashZeroSql.parameters).toEqual([Buffer.from('[Aa]\\\\0[Bb]', 'utf8')]);
+
+    // Unicode 14.0.0 边界：Unicode 16/17 新增折合（ɤ/Ɤ、Ᲊ/ᲊ）与土耳其语 İ/ı 均不互折，对齐 MongoDB 8.x PCRE2
+    for (const ch of ['ɤ', 'Ɤ', 'Ᲊ', 'ᲊ', 'İ', 'ı']) {
+      const boundarySql = mockDb
+        .selectFrom('ob_helper_items')
+        .select('_id')
+        .where(sqlCaseInsensitiveContains('code', ch))
+        .compile();
+      expect(boundarySql.parameters, `Unicode 14 boundary for ${ch}`).toEqual([
+        Buffer.from(ch, 'utf8')
+      ]);
+    }
+
+    const ciMetaSql = mockDb
+      .selectFrom('ob_helper_items')
+      .select('_id')
+      .where(sqlCaseInsensitiveContains('code', '\\^$.*+?()[]{}|'))
+      .compile();
+    expect(ciMetaSql.parameters).toEqual([
+      Buffer.from('\\\\\\^\\$\\.\\*\\+\\?\\(\\)\\[\\]\\{\\}\\|', 'utf8')
+    ]);
+
     // NO-PAD UTF-8 字节序：U+FFFF (EF BF BF) < U+1F600 😀 (F0 9F 98 80)，且区分尾空格 ('a' < 'a ')
     expect('\uFFFF' < '😀').toBe(false);
     expect(compareOceanBaseUtf8('\uFFFF', '😀')).toBeLessThan(0);
@@ -917,6 +1020,99 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
     } finally {
       externalObTx.dispose('committed');
     }
+  });
+
+  it('validates and compiles OceanBase binary comparison helpers safely', () => {
+    expect(() => sqlOceanBaseBinaryEquals('   ', 'abc')).toThrow(RangeError);
+    expect(() => sqlOceanBaseBinaryEquals('a..b', 'abc')).toThrow(RangeError);
+    expect(() => sqlOceanBaseBinaryNotEquals('.col', 'abc')).toThrow(RangeError);
+
+    const { db } = createMockOceanBaseKysely(() => ({ rows: [] }));
+    const eqSql = db
+      .selectFrom('ob_helper_items')
+      .select('_id')
+      .where(sqlOceanBaseBinaryEquals('code', 'abc '))
+      .compile();
+    expect(eqSql.sql).toContain('CAST(`code` AS BINARY) = CAST(? AS BINARY)');
+    expect(eqSql.parameters).toEqual(['abc ']);
+
+    const neqSql = db
+      .selectFrom('ob_helper_items')
+      .select('_id')
+      .where(sqlOceanBaseBinaryNotEquals('t.code', ''))
+      .compile();
+    expect(neqSql.sql).toContain('CAST(`t`.`code` AS BINARY) != CAST(? AS BINARY)');
+    expect(neqSql.parameters).toEqual(['']);
+  });
+
+  it('minimizes plain objects for create while preserving arrays and built-in non-plain objects', () => {
+    const nullProtoObj = Object.create(null) as Record<string, unknown>;
+    nullProtoObj.kept = 'ok';
+    nullProtoObj.empty = Object.create(null);
+
+    const sampleDate = new Date('2026-12-19T00:00:00.000Z');
+    const sampleRegex = /abc/i;
+    const sampleBuffer = Buffer.from('hi');
+
+    expect(isOceanBasePlainObject({})).toBe(true);
+    expect(isOceanBasePlainObject(nullProtoObj)).toBe(true);
+    expect(isOceanBasePlainObject([])).toBe(false);
+    expect(isOceanBasePlainObject(sampleDate)).toBe(false);
+    expect(isOceanBasePlainObject(sampleRegex)).toBe(false);
+    expect(isOceanBasePlainObject(sampleBuffer)).toBe(false);
+    expect(isOceanBasePlainObject(null)).toBe(false);
+
+    expect(minimizeOceanBasePlainObjectForCreate({})).toBeUndefined();
+    expect(minimizeOceanBasePlainObjectForCreate({ a: {}, b: { c: undefined } })).toBeUndefined();
+    expect(minimizeOceanBasePlainObjectForCreate(sampleDate)).toBeUndefined();
+    expect(
+      minimizeOceanBasePlainObjectForCreate({
+        nodes: [],
+        edges: [],
+        chatConfig: { welcomeText: 'hello', welcomeConfig: {}, fileSelectConfig: {} },
+        dropped: undefined,
+        empty: {},
+        createdAt: sampleDate,
+        pattern: sampleRegex,
+        raw: sampleBuffer,
+        nullProto: nullProtoObj
+      })
+    ).toEqual({
+      nodes: [],
+      edges: [],
+      chatConfig: { welcomeText: 'hello' },
+      createdAt: sampleDate,
+      pattern: sampleRegex,
+      raw: sampleBuffer,
+      nullProto: { kept: 'ok' }
+    });
+
+    // 递归遍历数组：保留顺序、长度、空数组与直接空对象元素，裁剪元素内部空对象属性。
+    expect(
+      minimizeOceanBasePlainObjectForCreate({
+        nodes: [
+          {
+            inputs: [
+              { key: 'a', value: {} },
+              { key: 'b', value: [{ key: 1, nested: {} }] },
+              { key: 'c', value: [{}] }
+            ]
+          }
+        ],
+        matrix: [[{ a: 1, empty: {} }, {}]],
+        emptyNested: [{ nested: {} }],
+        leaves: [sampleDate, sampleRegex, sampleBuffer, null, 'str', 0, false]
+      })
+    ).toEqual({
+      nodes: [
+        {
+          inputs: [{ key: 'a' }, { key: 'b', value: [{ key: 1 }] }, { key: 'c', value: [{}] }]
+        }
+      ],
+      matrix: [[{ a: 1 }, {}]],
+      emptyNested: [{}],
+      leaves: [sampleDate, sampleRegex, sampleBuffer, null, 'str', 0, false]
+    });
   });
 });
 
@@ -1299,6 +1495,93 @@ describe('@fastgpt/dal/db/oceanbase/base live OceanBase primitives', () => {
       ).rows.map((row) => row._id);
       expect(padSpaceOrderedIds).toEqual([id10, id20, id30]);
       await sql`DROP TABLE IF EXISTS \`ob_space_sort_probe\``.execute(harness.db);
+
+      // 8. 实库验证 sqlCaseInsensitiveContains 在 NO_BACKSLASH_ESCAPES + utf8mb4_general_ci 下兼容 4.3.3 排序规则与 Unicode Simple Case Folding
+      await harness.clearAll();
+      const ciSamples = [
+        { _id: createEntityId(), code: 'İstanbul' },
+        { _id: createEntityId(), code: 'i\u0307stanbul' },
+        { _id: createEntityId(), code: 'istanbul' },
+        { _id: createEntityId(), code: 'ΟΣ' },
+        { _id: createEntityId(), code: 'café' },
+        { _id: createEntityId(), code: 'cafe' },
+        { _id: createEntityId(), code: '研发A组' },
+        { _id: createEntityId(), code: '研发Ａ组' },
+        { _id: createEntityId(), code: '部门1' },
+        { _id: createEntityId(), code: '部门１' },
+        { _id: createEntityId(), code: '営業カナ' },
+        { _id: createEntityId(), code: '営業かな' },
+        { _id: createEntityId(), code: '営業ｶﾅ' },
+        { _id: createEntityId(), code: '分组1' },
+        { _id: createEntityId(), code: '分组①' },
+        { _id: createEntityId(), code: 'meta\\[]().*+?^$|end' }
+      ];
+      await repo.insertItems({
+        rows: ciSamples.map((s, idx) => ({
+          ...s,
+          score: idx,
+          perm: 0,
+          status: 'done'
+        }))
+      });
+      await runInTransaction(
+        async (tx) => {
+          let origMode = '';
+          let origCollation = '';
+          await repo.runInDomainTx(tx, async (exec) => {
+            origMode =
+              (await sql<{ mode: string }>`SELECT @@SESSION.sql_mode AS mode`.execute(exec)).rows[0]
+                ?.mode ?? '';
+            origCollation =
+              (
+                await sql<{
+                  collation: string;
+                }>`SELECT @@SESSION.collation_connection AS collation`.execute(exec)
+              ).rows[0]?.collation ?? '';
+            await sql`SET SESSION sql_mode = ${origMode ? `${origMode},NO_BACKSLASH_ESCAPES` : 'NO_BACKSLASH_ESCAPES'}`.execute(
+              exec
+            );
+            await sql`SET SESSION collation_connection = 'utf8mb4_general_ci'`.execute(exec);
+          });
+          try {
+            const runContains = async (literal: string) =>
+              repo.runInDomainTx(tx, async (exec) => {
+                const rows = await exec
+                  .selectFrom('ob_helper_items')
+                  .select(['_id', 'code'])
+                  .where(sqlCaseInsensitiveContains('code', literal))
+                  .execute();
+                return rows.map((r) => r.code).sort();
+              });
+            expect(await runContains('')).toHaveLength(ciSamples.length);
+            expect(await runContains('İstanbul')).toEqual(['İstanbul']);
+            expect(await runContains('i\u0307stanbul')).toEqual(['i\u0307stanbul']);
+            expect(await runContains('\u0307stan')).toEqual(['i\u0307stanbul']);
+            expect(await runContains('istanbul')).toEqual(['istanbul']);
+            expect(await runContains('ος')).toEqual(['ΟΣ']);
+            expect(await runContains('CAFÉ')).toEqual(['café']);
+            expect(await runContains('cafe')).toEqual(['cafe']);
+            expect(await runContains('研发a组')).toEqual(['研发A组']);
+            expect(await runContains('研发ａ组')).toEqual(['研发Ａ组']);
+            expect(await runContains('部门1')).toEqual(['部门1']);
+            expect(await runContains('部门１')).toEqual(['部门１']);
+            expect(await runContains('営業カナ')).toEqual(['営業カナ']);
+            expect(await runContains('営業かな')).toEqual(['営業かな']);
+            expect(await runContains('営業ｶﾅ')).toEqual(['営業ｶﾅ']);
+            expect(await runContains('分组1')).toEqual(['分组1']);
+            expect(await runContains('分组①')).toEqual(['分组①']);
+            expect(await runContains('\\[]().*+?^$|')).toEqual(['meta\\[]().*+?^$|end']);
+          } finally {
+            await repo.runInDomainTx(tx, async (exec) => {
+              await sql`SET SESSION sql_mode = ${origMode}`.execute(exec);
+              if (origCollation) {
+                await sql`SET SESSION collation_connection = ${origCollation}`.execute(exec);
+              }
+            });
+          }
+        },
+        { dialect: 'oceanbase' }
+      );
     } finally {
       await harness.close();
     }
