@@ -184,6 +184,17 @@ export const verifyOceanBaseDdlMigrationsIdempotent = async ({
 const CREATE_TABLE_RE =
   /\bCREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+(?:(?:`[^`]+`|[A-Za-z_][A-Za-z0-9_$]*)\s*\.\s*)?(?:`([^`]+)`|([A-Za-z_][A-Za-z0-9_$]*))/gi;
 const SQL_COMMENT_OR_QUOTED_RE = /'(?:[^'\\]|\\.|'')*'|`(?:[^`]|``)*`|\/\*[\s\S]*?\*\/|--[^\n]*/g;
+const OB_CHARSET_COLLATE_RE = /\bDEFAULT\s+CHARSET\s*=\s*utf8mb4\s+COLLATE\s*=\s*utf8mb4_bin\b/i;
+const OB_CI_COLLATE_RE = /\bCOLLATE\s*=?\s*[A-Za-z0-9_]+_ci\b/i;
+const OB_NON_MS_DATETIME_RE = /\bDATETIME\b(?!\s*\(\s*3\s*\))/i;
+const OB_TIMESTAMP_COL_RE = /(?<!CURRENT_)(?<!UTC_)\bTIMESTAMP\b/i;
+const OB_MANAGED_KEY_RE =
+  /(?:^|[,(\n])\s*(?:(?:UNIQUE|FULLTEXT)\s+)?(?:KEY|INDEX)\s+(?:`([^`]+)`|([A-Za-z_][A-Za-z0-9_$]*))\s*\(/gim;
+const OB_MANAGED_INDEX_NAME_RE = /^fg_[A-Za-z0-9_]+$/;
+const OB_MAX_INDEX_NAME_BYTES = 63;
+const OB_DISALLOWED_LIKE_OPS = new Set(['like', 'ilike', 'not like', 'not ilike']);
+const OB_KYSELY_PREDICATE_CALLEES = new Set(['where', 'orWhere', 'having', 'orHaving', 'eb']);
+const OB_PARALLEL_UNIQUE_CONFLICT_RE = /^with.+UniqueConflict$/i;
 
 /** 从 SQL 文本（忽略注释）提取所有 `CREATE TABLE IF NOT EXISTS` 的物理表名。 */
 export const extractOceanBaseCreateTableNames = (sqlText: string): string[] => {
@@ -198,6 +209,146 @@ export const extractOceanBaseCreateTableNames = (sqlText: string): string[] => {
     }
   }
   return tableNames;
+};
+
+/**
+ * 校验单条 OceanBase `CREATE TABLE IF NOT EXISTS` DDL 的静态硬红线：
+ * - 强制 `DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin`，禁止任何 `_ci` 排序规则；
+ * - 禁止无毫秒精度的 `DATETIME`（必须 `DATETIME(3)`）与 `TIMESTAMP` 列类型；
+ * - 除 `PRIMARY KEY` 外，所有托管索引必须以 `fg_` 命名且 UTF-8 长度 ≤ 63 字节。
+ */
+export const inspectOceanBaseDdlCompliance = (ddl: string, contextLabel: string): string[] => {
+  const violations: string[] = [];
+  const withoutComments = ddl.replace(SQL_COMMENT_OR_QUOTED_RE, (segment) =>
+    segment.startsWith("'") || segment.startsWith('`') ? segment : ' '
+  );
+  // 去除所有注释、字符串字面量与反引号标识符，仅保留 SQL 关键字与列类型，避免列名为 `timestamp` 等误报。
+  const sqlKeywordsOnly = ddl.replace(SQL_COMMENT_OR_QUOTED_RE, ' ');
+
+  if (!OB_CHARSET_COLLATE_RE.test(sqlKeywordsOnly)) {
+    violations.push(`${contextLabel} must declare "DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin"`);
+  }
+  if (OB_CI_COLLATE_RE.test(sqlKeywordsOnly)) {
+    violations.push(
+      `${contextLabel} must not use case-insensitive (_ci) collation; use COLLATE=utf8mb4_bin`
+    );
+  }
+  if (OB_NON_MS_DATETIME_RE.test(sqlKeywordsOnly)) {
+    violations.push(
+      `${contextLabel} must use DATETIME(3) millisecond precision instead of DATETIME`
+    );
+  }
+  if (OB_TIMESTAMP_COL_RE.test(sqlKeywordsOnly)) {
+    violations.push(`${contextLabel} must use DATETIME(3) instead of TIMESTAMP column type`);
+  }
+
+  for (const match of withoutComments.matchAll(OB_MANAGED_KEY_RE)) {
+    const keyName = match[1] ?? match[2];
+    if (keyName === undefined || keyName.length === 0) {
+      continue;
+    }
+    if (!OB_MANAGED_INDEX_NAME_RE.test(keyName)) {
+      violations.push(
+        `${contextLabel} index "${keyName}" must follow managed naming "fg_<table_short>_<purpose>[_vN]"`
+      );
+    } else if (Buffer.byteLength(keyName, 'utf8') > OB_MAX_INDEX_NAME_BYTES) {
+      violations.push(
+        `${contextLabel} index "${keyName}" exceeds ${OB_MAX_INDEX_NAME_BYTES} ASCII bytes`
+      );
+    }
+  }
+
+  return violations;
+};
+
+const getSqlTaggedTemplateSkeleton = (node: ts.TaggedTemplateExpression): string | undefined => {
+  const isSqlTag =
+    (ts.isIdentifier(node.tag) && node.tag.text === 'sql') ||
+    (ts.isPropertyAccessExpression(node.tag) && node.tag.name.text === 'sql');
+  if (!isSqlTag) {
+    return undefined;
+  }
+  if (ts.isNoSubstitutionTemplateLiteral(node.template)) {
+    return node.template.text;
+  }
+  const parts = [node.template.head.text];
+  for (const span of node.template.templateSpans) {
+    parts.push('__EXPR__', span.literal.text);
+  }
+  return parts.join('');
+};
+
+/**
+ * 静态扫描 `oceanbase/repo.ts` 的 SQL 与防发散红线（AST 解析，忽略注释）：
+ * - 禁止裸 `LIKE`（Kysely `.where(col, 'like', ...)` 或无 `ESCAPE` 的 `sql\`... LIKE ...\``）；
+ * - 禁止反斜杠或动态参数 `ESCAPE`（会与 `NO_BACKSLASH_ESCAPES` + `mysql2` 冲突触发 `errno 1210`，统一使用 `sqlLikeWithEscape` / `ESCAPE '!'`）；
+ * - 禁止在域内定义平行 `with*UniqueConflict` 包装覆写基类唯一冲突归因。
+ */
+export const inspectOceanBaseRepoRedlines = (obRepoPath: string, domain: string): string[] => {
+  if (!fs.existsSync(obRepoPath)) {
+    return [];
+  }
+  const sourceFile = parseTsSourceFile(obRepoPath);
+  const violations: string[] = [];
+
+  const visit = (node: ts.Node): void => {
+    if (ts.isCallExpression(node) && node.arguments.length >= 3) {
+      const calleeName = ts.isIdentifier(node.expression)
+        ? node.expression.text
+        : ts.isPropertyAccessExpression(node.expression)
+          ? node.expression.name.text
+          : undefined;
+      if (calleeName !== undefined && OB_KYSELY_PREDICATE_CALLEES.has(calleeName)) {
+        const opLiteral = extractStaticStringLiteral(node.arguments[1]!)?.trim().toLowerCase();
+        if (opLiteral !== undefined && OB_DISALLOWED_LIKE_OPS.has(opLiteral)) {
+          violations.push(
+            `Repo "${domain}" oceanbase/repo.ts uses Kysely "${opLiteral}" without non-backslash ESCAPE; use sqlLikeWithEscape + escapeOceanBaseLikePattern from @fastgpt/dal/db/oceanbase/base`
+          );
+        }
+      }
+    }
+
+    if (ts.isTaggedTemplateExpression(node)) {
+      const skeleton = getSqlTaggedTemplateSkeleton(node);
+      if (skeleton !== undefined && /\bLIKE\b/i.test(skeleton)) {
+        if (/\bESCAPE\s*(?:'[^']*\\[^']*'|__EXPR__)/i.test(skeleton)) {
+          violations.push(
+            `Repo "${domain}" oceanbase/repo.ts uses backslash or dynamic ESCAPE in SQL LIKE (breaks under NO_BACKSLASH_ESCAPES with errno 1210); use sqlLikeWithEscape / ESCAPE '!'`
+          );
+        } else if (!/\bESCAPE\s*'[^'\\]'/i.test(skeleton)) {
+          violations.push(
+            `Repo "${domain}" oceanbase/repo.ts uses SQL LIKE without explicit non-backslash ESCAPE '!'; use sqlLikeWithEscape + escapeOceanBaseLikePattern`
+          );
+        }
+      }
+    }
+
+    if (
+      (ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node)) &&
+      node.name !== undefined &&
+      ts.isIdentifier(node.name) &&
+      OB_PARALLEL_UNIQUE_CONFLICT_RE.test(node.name.text)
+    ) {
+      violations.push(
+        `Repo "${domain}" oceanbase/repo.ts defines parallel "${node.name.text}"; reuse OceanBaseRepositoryBase.withUniqueConflict(..., { table, constraint })`
+      );
+    }
+
+    if (
+      ts.isVariableDeclaration(node) &&
+      ts.isIdentifier(node.name) &&
+      OB_PARALLEL_UNIQUE_CONFLICT_RE.test(node.name.text)
+    ) {
+      violations.push(
+        `Repo "${domain}" oceanbase/repo.ts defines parallel "${node.name.text}"; reuse OceanBaseRepositoryBase.withUniqueConflict(..., { table, constraint })`
+      );
+    }
+
+    ts.forEachChild(node, visit);
+  };
+
+  visit(sourceFile);
+  return violations;
 };
 
 const parseTsSourceFile = (filePath: string): ts.SourceFile =>
@@ -808,7 +959,8 @@ export const inspectOceanBaseCoverage = ({
   oceanBaseMigrations,
   legacyMongoOnlyRepos = new Set<string>(),
   cqrsReadViewRepos = new Set<string>(),
-  pendingOceanBaseRepos = new Set<string>()
+  pendingOceanBaseRepos = new Set<string>(),
+  allowedOceanBaseRootEntries
 }: {
   reposRoot: string;
   oceanBaseDdls: readonly string[];
@@ -816,10 +968,27 @@ export const inspectOceanBaseCoverage = ({
   legacyMongoOnlyRepos?: ReadonlySet<string>;
   cqrsReadViewRepos?: ReadonlySet<string>;
   pendingOceanBaseRepos?: ReadonlySet<string>;
+  allowedOceanBaseRootEntries?: ReadonlySet<string>;
 }): OceanBaseCoverageReport => {
   const violations: string[] = [];
   const repoDomains = discoverDalRepoDomains(reposRoot);
   const domainSet = new Set(repoDomains);
+
+  // 架构纯净度守卫：禁止在 `../oceanbase/` 根目录新建平行 `helpers.ts` / `utils.ts`（Pro 仅允许 `migrations`）。
+  const oceanBaseRootDir = path.resolve(reposRoot, '../oceanbase');
+  if (fs.existsSync(oceanBaseRootDir)) {
+    const isProReposRoot = path.normalize(reposRoot).includes(`${path.sep}pro${path.sep}`);
+    const allowedRootEntries =
+      allowedOceanBaseRootEntries ??
+      (isProReposRoot ? new Set(['migrations']) : new Set(['base.ts', 'runtime.ts', 'migrations']));
+    for (const entry of fs.readdirSync(oceanBaseRootDir, { withFileTypes: true })) {
+      if (!allowedRootEntries.has(entry.name)) {
+        violations.push(
+          `Disallowed entry "${entry.name}" in "${path.relative(path.resolve(reposRoot, '../..'), oceanBaseRootDir)}"; promote shared OceanBase primitives to packages/dal/db/oceanbase/base.ts`
+        );
+      }
+    }
+  }
 
   const registeredDdlTables = new Set<string>();
   for (const ddl of oceanBaseDdls) {
@@ -830,6 +999,9 @@ export const inspectOceanBaseCoverage = ({
       );
       continue;
     }
+    violations.push(
+      ...inspectOceanBaseDdlCompliance(ddl, `Exported oceanBaseDdls (${tables.join(', ')})`)
+    );
     for (const tableName of tables) {
       if (registeredDdlTables.has(tableName)) {
         violations.push(`Duplicate OceanBase DDL table "${tableName}" in exported oceanBaseDdls`);
@@ -844,7 +1016,16 @@ export const inspectOceanBaseCoverage = ({
   const migrationIdsByTable = new Map<string, string[]>();
   for (const migration of oceanBaseMigrations) {
     for (const statement of migration.up) {
-      for (const tableName of extractOceanBaseCreateTableNames(statement)) {
+      const createdTables = extractOceanBaseCreateTableNames(statement);
+      if (createdTables.length > 0) {
+        violations.push(
+          ...inspectOceanBaseDdlCompliance(
+            statement,
+            `OceanBase migration "${migration.id}" (${createdTables.join(', ')})`
+          )
+        );
+      }
+      for (const tableName of createdTables) {
         let dsSet = migrationDatasourcesByTable.get(tableName);
         if (dsSet === undefined) {
           dsSet = new Set<DbDatasource>();
@@ -900,12 +1081,31 @@ export const inspectOceanBaseCoverage = ({
   for (const domain of repoDomains) {
     const repoPath = path.join(reposRoot, domain, 'repo.ts');
     const mongoSchemaPath = path.join(reposRoot, domain, 'mongo/schema.ts');
-    const obTablePath = path.join(reposRoot, domain, 'oceanbase/table.ts');
-    const obRepoPath = path.join(reposRoot, domain, 'oceanbase/repo.ts');
+    const obDirPath = path.join(reposRoot, domain, 'oceanbase');
+    const obTablePath = path.join(obDirPath, 'table.ts');
+    const obRepoPath = path.join(obDirPath, 'repo.ts');
 
     const hasObTableFile = fs.existsSync(obTablePath);
     const hasObRepoFile = fs.existsSync(obRepoPath);
     const hasObProvider = hasOceanBaseProviderInRepoFile(repoPath);
+
+    // 域目录纯净度守卫：物理表域仅允许 `table.ts` + `repo.ts`，CQRS 只读视图仅允许 `repo.ts`，禁止域内平行 `helpers.ts`/`utils.ts`。
+    if (fs.existsSync(obDirPath) && !legacyMongoOnlyRepos.has(domain)) {
+      const allowedDomainFiles = cqrsReadViewRepos.has(domain)
+        ? new Set(['repo.ts'])
+        : new Set(['table.ts', 'repo.ts']);
+      for (const entry of fs.readdirSync(obDirPath, { withFileTypes: true })) {
+        if (!entry.isFile() || !allowedDomainFiles.has(entry.name)) {
+          violations.push(
+            `Repo "${domain}" oceanbase/ contains disallowed entry "${entry.name}"; only ${[...allowedDomainFiles].join(' / ')} permitted (promote shared helpers to packages/dal/db/oceanbase/base.ts)`
+          );
+        }
+      }
+    }
+
+    if (hasObRepoFile && !legacyMongoOnlyRepos.has(domain)) {
+      violations.push(...inspectOceanBaseRepoRedlines(obRepoPath, domain));
+    }
 
     if (legacyMongoOnlyRepos.has(domain)) {
       matchedLegacyRepos.push(domain);

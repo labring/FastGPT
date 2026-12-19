@@ -3,20 +3,27 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import z from 'zod';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { OwnerPermissionVal } from '@fastgpt/global/support/permission/constant';
-import { DbConfigurationError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
+import { DbConfigurationError, DbError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
 import {
   assertValidOceanBaseChunkSize,
+  chunkOceanBaseByParamBudget,
+  compareOceanBaseUtf8,
   DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
+  DEFAULT_OCEANBASE_MAX_BIND_PARAMS,
+  escapeOceanBaseLikePattern,
   extractOceanBaseDuplicateKeyName,
   isOceanBaseUniqueConflictOnKey,
+  MAX_OCEANBASE_BIND_PARAMS,
   MAX_OCEANBASE_INSERT_CHUNK_SIZE,
+  OCEANBASE_LIKE_ESCAPE_CHAR,
   OceanBaseRepositoryBase,
   parseOceanBaseJsonColumn,
   sqlBitmaskClear,
   sqlBitmaskHasAll,
   sqlBitmaskHasAny,
   sqlBitmaskHasNone,
-  sqlBitmaskOr
+  sqlBitmaskOr,
+  sqlLikeWithEscape
 } from '@fastgpt/dal/db/oceanbase/base';
 import { closeDbRuntime, configureDbRuntime, DbRuntime } from '@fastgpt/dal/db/runtime';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
@@ -279,6 +286,31 @@ class TestHelperOceanBaseRepository extends OceanBaseRepositoryBase<
   ): Promise<T> {
     const executor = this.db(tx);
     return this.runWithTx({ tx, executor, fn });
+  }
+
+  runWithExplicitExecutor<T>(
+    tx: DbSession | undefined,
+    fn: (
+      activeExecutor: ReturnType<TestHelperOceanBaseRepository['db']>,
+      activeTx: DbSession
+    ) => Promise<T>
+  ): Promise<T> {
+    const validExecutor = this.db();
+    return this.runWithTx({ tx, executor: validExecutor, fn });
+  }
+
+  readServerTime(tx?: DbSession): Promise<Date> {
+    return this.getServerTime(tx);
+  }
+
+  findByCodePrefix(prefix: string, tx?: DbSession): Promise<HelperRow[]> {
+    const executor = this.readDb({ tx });
+    return executor
+      .selectFrom('ob_helper_items')
+      .selectAll()
+      .where(sqlLikeWithEscape('code', `${escapeOceanBaseLikePattern(prefix)}%`))
+      .orderBy('_id', 'asc')
+      .execute();
   }
 }
 
@@ -724,6 +756,110 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
       .compile();
     expect(clearSql.sql).toContain('(COALESCE(`perm`, 0) & ~CAST(? AS UNSIGNED))');
   });
+
+  it('escapes LIKE patterns without backslashes, compares UTF-8 byte order, chunks by param budget, and reads server time safely', async () => {
+    expect(OCEANBASE_LIKE_ESCAPE_CHAR).toBe('!');
+    expect(escapeOceanBaseLikePattern('a!b%c_d\\e')).toBe('a!!b!%c!_d\\e');
+    expect(() => sqlLikeWithEscape('bad col', 'a%')).toThrow(RangeError);
+
+    const { db: mockDb } = createMockOceanBaseKysely(() => ({ rows: [] }));
+    const likeSql = mockDb
+      .selectFrom('ob_helper_items')
+      .select('_id')
+      .where(sqlLikeWithEscape('code', `${escapeOceanBaseLikePattern('100%_!\\')}%`))
+      .compile();
+    expect(likeSql.sql).toContain("`code` LIKE ? ESCAPE '!'");
+    expect(likeSql.parameters).toEqual(['100!%!_!!\\%']);
+
+    const rawLikeSql = mockDb
+      .selectFrom('ob_helper_items')
+      .select('_id')
+      .where(sqlLikeWithEscape(sql`LOWER(\`code\`)`, '%foo%'))
+      .compile();
+    expect(rawLikeSql.sql).toContain("LOWER(`code`) LIKE ? ESCAPE '!'");
+
+    // UTF-8 字节序：U+FFFF (EF BF BF) < U+1F600 😀 (F0 9F 98 80)，与 JS UTF-16 (<) 相反
+    expect('\uFFFF' < '😀').toBe(false);
+    expect(compareOceanBaseUtf8('\uFFFF', '😀')).toBeLessThan(0);
+    expect(compareOceanBaseUtf8('😀', '\uFFFF')).toBeGreaterThan(0);
+    expect(compareOceanBaseUtf8('same', 'same')).toBe(0);
+    expect(['😀', 'b', 'a', '\uFFFF'].sort(compareOceanBaseUtf8)).toEqual([
+      'a',
+      'b',
+      '\uFFFF',
+      '😀'
+    ]);
+
+    // 按绑定参数预算切批（防 OR × IN 乘积触发租户 OOM）
+    expect(DEFAULT_OCEANBASE_MAX_BIND_PARAMS).toBe(1500);
+    expect(MAX_OCEANBASE_BIND_PARAMS).toBe(10000);
+    expect(
+      chunkOceanBaseByParamBudget({
+        items: [],
+        estimateParams: () => 1
+      })
+    ).toEqual([]);
+    expect(
+      chunkOceanBaseByParamBudget({
+        items: [
+          { id: 'a', cost: 4 },
+          { id: 'b', cost: 6 },
+          { id: 'c', cost: 5 },
+          { id: 'd', cost: 12 },
+          { id: 'e', cost: 3 }
+        ],
+        estimateParams: (item) => item.cost,
+        maxParams: 10
+      }).map((batch) => batch.map((x) => x.id))
+    ).toEqual([['a', 'b'], ['c'], ['d'], ['e']]);
+    expect(() =>
+      chunkOceanBaseByParamBudget({ items: [1], estimateParams: () => 1, maxParams: 0 })
+    ).toThrow(RangeError);
+    expect(() =>
+      chunkOceanBaseByParamBudget({
+        items: [1],
+        estimateParams: () => 1,
+        maxParams: MAX_OCEANBASE_BIND_PARAMS + 1
+      })
+    ).toThrow(RangeError);
+    expect(() =>
+      chunkOceanBaseByParamBudget({ items: [1], estimateParams: () => 0, maxParams: 10 })
+    ).toThrow(RangeError);
+
+    // getServerTime 兼容 Date、UTC 字符串，并对非法返回值 fail-closed；runWithTx 即使外部传 executor 仍校验 tx
+    let serverTimeReply: unknown = new Date('2026-12-19T05:00:00.123Z');
+    const { db: timeDb } = createMockOceanBaseKysely((compiled) => {
+      if (compiled.sql.includes('UTC_TIMESTAMP(3)')) {
+        return { rows: [{ now_utc: serverTimeReply }] };
+      }
+      return { rows: [] };
+    });
+    const runtime = configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: ({ nativeTx }) =>
+        (nativeTx as typeof timeDb | undefined) ?? timeDb,
+      transactionRunner: async ({ execute }) => execute(timeDb)
+    });
+    const repo = new TestHelperOceanBaseRepository(runtime);
+    expect((await repo.readServerTime()).toISOString()).toBe('2026-12-19T05:00:00.123Z');
+
+    serverTimeReply = '2026-12-19 05:00:00.456';
+    expect((await repo.readServerTime()).toISOString()).toBe('2026-12-19T05:00:00.456Z');
+
+    serverTimeReply = 'not-a-date';
+    await expect(repo.readServerTime()).rejects.toBeInstanceOf(DbError);
+
+    const foreignMongoTx = createManagedDbSession({
+      dialect: 'mongo',
+      datasource: 'main',
+      nativeTx: {}
+    });
+    await expect(
+      repo.runWithExplicitExecutor(foreignMongoTx.session, async () => 'nope')
+    ).rejects.toBeInstanceOf(DbConfigurationError);
+    foreignMongoTx.dispose('aborted');
+  });
 });
 
 const LIVE_OB_URI = process.env.FASTGPT_TEST_OCEANBASE_URI?.trim() ?? '';
@@ -938,6 +1074,68 @@ describe('@fastgpt/dal/db/oceanbase/base live OceanBase primitives', () => {
       await repo.updateBitmask(idOwner, 'clear', 0b100);
       expect(Number((await repo.findById(idOwner))?.perm)).toBe(OwnerPermissionVal - 0b100);
       expect(sortedBitIds).toHaveLength(5);
+
+      // 5. 实库验证 sqlLikeWithEscape 在默认与 NO_BACKSLASH_ESCAPES 会话中均精确转义 !/%/_/\ 且零 errno 1210、getServerTime 毫秒精度与 UTF-8 序一致
+      await harness.clearAll();
+      const specialHitId = createEntityId();
+      const specialMissId = createEntityId();
+      const strictHitId = createEntityId();
+      const strictMissId = createEntityId();
+      const bmpMaxId = createEntityId();
+      const emojiId = createEntityId();
+      await repo.insertItems({
+        rows: [
+          { _id: specialHitId, code: 'p!100%_\\hit', score: 1, perm: 0, status: 'done' },
+          { _id: specialMissId, code: 'p!100XY\\miss', score: 2, perm: 0, status: 'done' },
+          { _id: strictHitId, code: 's!100%_hit', score: 3, perm: 0, status: 'done' },
+          { _id: strictMissId, code: 's!100XYmiss', score: 4, perm: 0, status: 'done' },
+          { _id: bmpMaxId, code: 'z-\uFFFF', score: 5, perm: 0, status: 'done' },
+          { _id: emojiId, code: 'z-😀', score: 6, perm: 0, status: 'done' }
+        ]
+      });
+
+      const serverNow = await repo.readServerTime();
+      expect(serverNow).toBeInstanceOf(Date);
+      expect(Number.isNaN(serverNow.getTime())).toBe(false);
+
+      // 默认 sql_mode 下同时验证 !、%、_ 与字面反斜杠 \ 均精确匹配
+      const likeMatchedDefault = await repo.findByCodePrefix('p!100%_\\');
+      expect(likeMatchedDefault.map((row) => row._id)).toEqual([specialHitId]);
+
+      // 在事务独占连接上显式开启 NO_BACKSLASH_ESCAPES，验证 ESCAPE '!' 零 errno 1210 且通配符仍严格转义
+      const likeMatchedInStrictMode = await runInTransaction(
+        async (tx) => {
+          let originalMode = '';
+          await repo.runInDomainTx(tx, async (exec) => {
+            const modeRes = await sql<{ mode: string }>`SELECT @@SESSION.sql_mode AS mode`.execute(
+              exec
+            );
+            originalMode = modeRes.rows[0]?.mode ?? '';
+            await sql`SET SESSION sql_mode = CONCAT(@@SESSION.sql_mode, ',NO_BACKSLASH_ESCAPES')`.execute(
+              exec
+            );
+          });
+          try {
+            return await repo.findByCodePrefix('s!100%_', tx);
+          } finally {
+            await repo.runInDomainTx(tx, async (exec) => {
+              await sql`SET SESSION sql_mode = ${originalMode}`.execute(exec);
+            });
+          }
+        },
+        { dialect: 'oceanbase' }
+      );
+      expect(likeMatchedInStrictMode.map((row) => row._id)).toEqual([strictHitId]);
+
+      const dbOrderedCodes = (
+        await sql<{
+          code: string;
+        }>`SELECT \`code\` FROM \`ob_helper_items\` WHERE \`_id\` IN (${bmpMaxId}, ${emojiId}) ORDER BY \`code\` ASC`.execute(
+          harness.db
+        )
+      ).rows.map((row) => row.code);
+      expect(dbOrderedCodes).toEqual(['z-\uFFFF', 'z-😀']);
+      expect([...dbOrderedCodes].reverse().sort(compareOceanBaseUtf8)).toEqual(dbOrderedCodes);
     } finally {
       await harness.close();
     }
