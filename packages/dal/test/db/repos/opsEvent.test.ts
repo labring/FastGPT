@@ -605,6 +605,36 @@ describe('OpsEventRepository live contract (MongoDB + OceanBase)', () => {
           ...fullInput,
           schemaVersion: 1
         });
+
+        // 验证无长度上限的通用 message 列可无损写入并读取超过 64KB（TEXT 上限）的内容（含 ASCII 与多字节 CJK）。
+        const dbNow = await getDbServerNow();
+        const futureExpireAt = new Date(dbNow.getTime() + RETENTION_MS);
+        const longAsciiMessage = 'A'.repeat(70_000);
+        const longCjkMessage = '栈'.repeat(25_000);
+        const createdLongAscii = await seedSandbox({
+          createdAt: dbNow,
+          expireAt: futureExpireAt,
+          resourceId: 'res-mediumtext-ascii',
+          message: longAsciiMessage
+        });
+        const createdLongCjk = await seedSandbox({
+          createdAt: new Date(dbNow.getTime() + 1_000),
+          expireAt: futureExpireAt,
+          resourceId: 'res-mediumtext-cjk',
+          message: longCjkMessage
+        });
+        expect(createdLongAscii.message).toBe(longAsciiMessage);
+        expect(createdLongCjk.message).toBe(longCjkMessage);
+        const readBackAscii = await repo.listRecentByResource({
+          domain: 'sandbox',
+          resourceId: 'res-mediumtext-ascii'
+        });
+        const readBackCjk = await repo.listRecentByResource({
+          domain: 'sandbox',
+          resourceId: 'res-mediumtext-cjk'
+        });
+        expect(readBackAscii[0]?.message).toBe(longAsciiMessage);
+        expect(readBackCjk[0]?.message).toBe(longCjkMessage);
       });
 
       it('counts recent events with domain isolation, rolling-upgrade unknown enums, and secondaryPreferred read preference', async () => {

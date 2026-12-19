@@ -29,7 +29,7 @@ import {
   sqlBitmaskOr,
   sqlLikeWithEscape
 } from '@fastgpt/dal/db/oceanbase/base';
-import { compareUtf8Bin, mergeSortedPartitionWindow } from '../../db/oceanbase/helpers';
+import { compareUtf8Bin, mergeSortedPartitionWindow } from '../../db/oceanbase/partitionMerge';
 import { closeDbRuntime, configureDbRuntime, DbRuntime } from '@fastgpt/dal/db/runtime';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';

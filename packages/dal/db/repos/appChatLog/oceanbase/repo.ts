@@ -9,11 +9,7 @@ import {
   DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
   OceanBaseRepositoryBase
 } from '../../../oceanbase/base';
-import {
-  compareUtf8Bin,
-  mergeSortedPartitionWindow,
-  runInOceanBaseWriteTx
-} from '../../../oceanbase/helpers';
+import { compareUtf8Bin, mergeSortedPartitionWindow } from '../../../oceanbase/partitionMerge';
 import { clampQueryLimit, clampQueryOffset, dedupeNonEmptyStrings } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbWriteOptions } from '../../../types';
@@ -86,7 +82,10 @@ const buildSourcePredicateSql = (sources: readonly string[]): RawBuilder<boolean
   return sql<boolean>`(${sourceExpr}) IN (${sourceVals})`;
 };
 
-const DST_SCAN_STEP_SECONDS = 12 * 60 * 60;
+const DST_SCAN_STEP_SECONDS = 7 * 24 * 60 * 60;
+const MIN_DST_SCAN_UTC_SEC = Date.UTC(1970, 0, 1) / 1000;
+const MAX_DST_SCAN_FUTURE_SECONDS = 20 * 366 * 24 * 60 * 60;
+const MAX_DST_SCAN_SPAN_SECONDS = 50 * 366 * 24 * 60 * 60;
 
 type OffsetTransition = {
   boundary: Date;
@@ -224,17 +223,32 @@ const computeIanaOffsetSchedule = ({
 }): OffsetSchedule => {
   const startSec = Math.floor(minTime.getTime() / 1000);
   const endSec = Math.floor(maxTime.getTime() / 1000);
-  const initialOffsetSeconds = getUtcOffsetSecondsAt(formatter, startSec);
+  const nowPlus1dSec = Math.floor(Date.now() / 1000) + 24 * 60 * 60;
+  const maxAllowedEndSec = nowPlus1dSec + MAX_DST_SCAN_FUTURE_SECONDS;
+  const scanEndSec = Math.min(Math.max(endSec, nowPlus1dSec), maxAllowedEndSec);
+  const scanStartSec = Math.max(
+    startSec,
+    MIN_DST_SCAN_UTC_SEC,
+    scanEndSec - MAX_DST_SCAN_SPAN_SECONDS
+  );
+  if (scanStartSec > scanEndSec) {
+    return {
+      initialOffsetSeconds: getUtcOffsetSecondsAt(formatter, Math.min(startSec, maxAllowedEndSec)),
+      transitions: []
+    };
+  }
+
+  const initialOffsetSeconds = getUtcOffsetSecondsAt(formatter, scanStartSec);
   const transitions: OffsetTransition[] = [];
 
-  if (endSec <= startSec) {
+  if (scanEndSec <= scanStartSec) {
     return { initialOffsetSeconds, transitions };
   }
 
-  let prevSec = startSec;
+  let prevSec = scanStartSec;
   let prevOffset = initialOffsetSeconds;
-  for (let curSec = startSec + DST_SCAN_STEP_SECONDS; ; curSec += DST_SCAN_STEP_SECONDS) {
-    const probeSec = Math.min(curSec, endSec);
+  for (let curSec = scanStartSec + DST_SCAN_STEP_SECONDS; ; curSec += DST_SCAN_STEP_SECONDS) {
+    const probeSec = Math.min(curSec, scanEndSec);
     const probeOffset = getUtcOffsetSecondsAt(formatter, probeSec);
     if (probeOffset !== prevOffset) {
       const boundarySec = findExactTransitionUtcSec({
@@ -249,7 +263,7 @@ const computeIanaOffsetSchedule = ({
       });
       prevOffset = probeOffset;
     }
-    if (probeSec >= endSec) {
+    if (probeSec >= scanEndSec) {
       break;
     }
     prevSec = probeSec;
@@ -421,12 +435,9 @@ export class OceanBaseAppChatLogRepository
 
     // 借助可空唯一槽位 active_chat_key 串行化同一会话 15 分钟滑动窗首写竞争：
     // 窗口过期时同事务置空旧槽位再插入新桶，并发首写命中唯一冲突后回查锁行即可合并增量。
-    await runInOceanBaseWriteTx({
+    await this.runWithTx({
       tx,
-      initialDb,
-      runtime: this.runtime,
-      datasource: this.datasource,
-      tableName: this.tableName,
+      executor: initialDb,
       fn: async (executor) => {
         for (let attempt = 0; attempt < MAX_ACTIVE_CHAT_SLOT_ATTEMPTS; attempt += 1) {
           const slotRows = await executor
@@ -1144,10 +1155,12 @@ export class OceanBaseAppChatLogRepository
         return [];
       }
 
+      // 覆盖至 max(maxTime, now + 1d)，避免两次查询之间跨越 DST 切换的新写入落入旧偏移 ELSE 分支。
+      const upperTime = new Date(Math.max(maxTime.getTime(), Date.now() + 24 * 60 * 60 * 1000));
       schedule = computeIanaOffsetSchedule({
         formatter: timezoneSpec.formatter,
         minTime,
-        maxTime
+        maxTime: upperTime
       });
     }
 

@@ -4,8 +4,7 @@ import { TrackEnum } from '@fastgpt/global/common/middle/tracks/constants';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { DbUniqueConflictError, isDbUniqueConflictError } from '../../../errors';
-import { OceanBaseRepositoryBase } from '../../../oceanbase/base';
-import { parseOceanBaseJsonColumn, runInOceanBaseWriteTx } from '../../../oceanbase/helpers';
+import { OceanBaseRepositoryBase, parseOceanBaseJsonColumn } from '../../../oceanbase/base';
 import { PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
@@ -408,12 +407,9 @@ export class OceanBaseTrackRepository
     const parsedItems = FlushTrackCountBatchWriteSchema.parse(items);
     const buckets = aggregateTrackCountBuckets(parsedItems);
 
-    await runInOceanBaseWriteTx({
+    await this.runWithTx({
       tx,
-      initialDb,
-      runtime: this.runtime,
-      datasource: this.datasource,
-      tableName: this.tableName,
+      executor: initialDb,
       fn: async (executor) => {
         for (const bucket of buckets) {
           const descriptor = this.buildBucketDescriptor(bucket);

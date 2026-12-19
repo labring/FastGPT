@@ -255,6 +255,74 @@ describe('AppChatLogRepository Phase 1A dialect, schema purity & contract backen
 
     expect(backends.map((entry) => entry.name)).toEqual(['mongo', 'oceanbase']);
   });
+
+  it('bounds IANA DST scan on extreme date spans and extends upper bound to max(maxTime, now + 1d)', async () => {
+    const mockNowMs = Date.parse('2026-03-07T18:00:00.000Z');
+    const dateNowSpy = vi.spyOn(Date, 'now').mockReturnValue(mockNowMs);
+    let boundsToReturn = {
+      minCreateTime: new Date('1970-01-01T00:00:00.000Z'),
+      maxCreateTime: new Date('2470-01-01T00:00:00.000Z')
+    };
+
+    const { db, queries } = createMockOceanBaseKysely(async (compiled) => {
+      if (compiled.sql.includes('MIN(`create_time`)')) {
+        return { rows: [boundsToReturn] };
+      }
+      return { rows: [] };
+    });
+
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => db
+    });
+
+    try {
+      const repo = injectRepo(AppChatLogRepoToken);
+
+      // 1. 500 年跨度脏日期必须受窗口上限约束并快速完成，不得阻塞事件循环或膨胀 CASE WHEN
+      const startedAt = performance.now();
+      expect(
+        await repo.getDashboardChatFormStats({
+          startTime: new Date('1970-01-01T00:00:00.000Z'),
+          timezone: 'America/New_York',
+          granularity: 'day'
+        })
+      ).toEqual([]);
+      const elapsedMs = performance.now() - startedAt;
+      expect(elapsedMs).toBeLessThan(200);
+
+      const wideAggQuery = queries.at(-1)!;
+      const whenCount = (wideAggQuery.sql.match(/\bWHEN\b/g) ?? []).length;
+      expect(whenCount).toBeGreaterThan(0);
+      expect(whenCount).toBeLessThanOrEqual(120);
+
+      // 2. maxTime 位于 DST 切换前但 now + 1d 跨越切换边界时，偏移表须覆盖切换点，
+      //    防止两次查询间的新写入落入旧偏移 ELSE 分支（America/New_York: 2026-03-08T07:00:00.000Z, -18000 -> -14400）。
+      boundsToReturn = {
+        minCreateTime: new Date('2026-03-07T20:00:00.000Z'),
+        maxCreateTime: new Date('2026-03-07T20:00:00.000Z')
+      };
+      expect(
+        await repo.getDashboardChatFormStats({
+          startTime: new Date('2026-03-07T00:00:00.000Z'),
+          timezone: 'America/New_York',
+          granularity: 'day'
+        })
+      ).toEqual([]);
+
+      const dstAggQuery = queries.at(-1)!;
+      expect(
+        dstAggQuery.parameters.some(
+          (param) => param instanceof Date && param.toISOString() === '2026-03-08T07:00:00.000Z'
+        )
+      ).toBe(true);
+      expect(dstAggQuery.parameters).toContain(-18000);
+      expect(dstAggQuery.parameters).toContain(-14400);
+    } finally {
+      dateNowSpy.mockRestore();
+    }
+  });
 });
 
 describe('AppChatLogRepository live contract (MongoDB + OceanBase shared mode)', () => {
@@ -1830,6 +1898,42 @@ describe('AppChatLogRepository live contract (MongoDB + OceanBase shared mode)',
           { date: new Date('2026-11-01T00:00:00.000Z'), totalChatItemCount: 17, chatCount: 5 },
           { date: new Date('2026-11-02T00:00:00.000Z'), totalChatItemCount: 19, chatCount: 3 }
         ]);
+      });
+
+      it('completes getDashboardChatFormStats quickly on a 500-year dirty date span', async () => {
+        const teamId = createEntityId();
+        const appId = createEntityId();
+        await insertRawChatLog({
+          teamId,
+          appId,
+          chatId: 'span-1970',
+          userId: 'u-span-1',
+          source: ChatSourceEnum.online,
+          createTime: new Date('1970-01-01T00:00:00.000Z'),
+          updateTime: new Date('1970-01-01T00:00:00.000Z'),
+          chatItemCount: 1
+        });
+        await insertRawChatLog({
+          teamId,
+          appId,
+          chatId: 'span-2470',
+          userId: 'u-span-2',
+          source: ChatSourceEnum.online,
+          createTime: new Date('2470-01-01T00:00:00.000Z'),
+          updateTime: new Date('2470-01-01T00:00:00.000Z'),
+          chatItemCount: 2
+        });
+
+        const startedAt = performance.now();
+        const buckets = await repo.getDashboardChatFormStats({
+          startTime: new Date('1970-01-01T00:00:00.000Z'),
+          timezone: 'America/New_York',
+          granularity: 'day'
+        });
+        const elapsedMs = performance.now() - startedAt;
+
+        expect(elapsedMs).toBeLessThan(200);
+        expect(buckets.reduce((sum, item) => sum + item.totalChatItemCount, 0)).toBe(3);
       });
 
       it('computes retention without row buffering and handles cross-boundary isFirstChat inside active log tx', async () => {

@@ -275,6 +275,39 @@ describe('LLMRequestRecordRepository live contract (MongoDB + OceanBase shared m
           await repo.findByTeamAndRequestIds({ teamId: teamId1, requestIds: ['', ''] })
         ).toEqual([]);
 
+        // 跨分片排序验证：utf8mb4_bin 下 \uFF01 (EF BC 81) 排在非 BMP \u{1F600} (F0 9F 98 80) 之前，
+        // 与 JS UTF-16 码元顺序（\uD83D\uDE00 < \uFF01）相反；构造 >500 个请求 ID 确保两者落入不同分片。
+        const nonBmpId = 'ord_\u{1F600}';
+        const fullWidthId = 'ord_\uFF01';
+        await repo.create({
+          data: {
+            teamId: teamId1,
+            requestId: nonBmpId,
+            body: { order: 'non-bmp' },
+            response: { ok: true },
+            expiredTime: expiredAt
+          }
+        });
+        await repo.create({
+          data: {
+            teamId: teamId1,
+            requestId: fullWidthId,
+            body: { order: 'full-width' },
+            response: { ok: true },
+            expiredTime: expiredAt
+          }
+        });
+        const crossChunkIds = [
+          nonBmpId,
+          ...Array.from({ length: 500 }, (_, idx) => `ord_pad_${idx}`),
+          fullWidthId
+        ];
+        const orderedCrossChunk = await repo.findByTeamAndRequestIds({
+          teamId: teamId1,
+          requestIds: crossChunkIds
+        });
+        expect(orderedCrossChunk.map((item) => item.requestId)).toEqual([fullWidthId, nonBmpId]);
+
         // 写契约严格校验非法 teamId / 空 requestId / 非法日期 / 非对象载荷
         await expect(
           repo.create({

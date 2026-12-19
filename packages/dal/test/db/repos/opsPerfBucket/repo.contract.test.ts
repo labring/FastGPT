@@ -42,6 +42,7 @@ import {
 import {
   OPS_PERF_BUCKET_OCEANBASE_DDL,
   OpsPerfBucketTableName,
+  OpsPerfBucketUniqueKeyName,
   type OpsPerfBucketsDatabase
 } from '../../../../db/repos/opsPerfBucket/oceanbase/table';
 import { getDbServerNow as getSharedDbServerNow, parseJsonIfStr } from '../contractHelpers';
@@ -198,6 +199,72 @@ describe('OpsPerfBucketRepository Phase 1A dialect, schema purity & contract bac
         ]
       })
     ).rejects.toBeInstanceOf(DbTransactionOutcomeUnknownError);
+  });
+
+  it('deletes an expired colliding bucket and retries insert after 1062 when lock-read misses', async () => {
+    let lockReads = 0;
+    let expiredDeletes = 0;
+    let inserts = 0;
+
+    const { db } = createMockOceanBaseKysely(async (compiled) => {
+      if (compiled.sql.startsWith('select ') && compiled.sql.includes('for update')) {
+        lockReads += 1;
+        return { rows: [] };
+      }
+      if (compiled.sql.startsWith('delete from `ops_perf_buckets`')) {
+        expiredDeletes += 1;
+        return { rows: [], numAffectedRows: BigInt(expiredDeletes === 2 ? 1 : 0) };
+      }
+      if (compiled.sql.startsWith('insert into `ops_perf_buckets`')) {
+        inserts += 1;
+        if (inserts === 1) {
+          throw Object.assign(
+            new Error(
+              `Duplicate entry 'x' for key 'ops_perf_buckets.${OpsPerfBucketUniqueKeyName}'`
+            ),
+            {
+              errno: 1062,
+              code: 'ER_DUP_ENTRY'
+            }
+          );
+        }
+        return { rows: [], numAffectedRows: BigInt(1) };
+      }
+      return { rows: [] };
+    });
+
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => db
+    });
+
+    const repo = injectRepo(OpsPerfBucketRepoToken);
+    const now = new Date('2026-11-01T00:00:00.000Z');
+    const txSession = createManagedDbSession({
+      dialect: 'oceanbase',
+      datasource: 'log',
+      nativeTx: { engine: 'ob-mock' }
+    }).session;
+
+    await repo.mergeBucketIncrements({
+      items: [
+        {
+          domain: 'dataset.embedding',
+          granularity: '1h',
+          bucketTime: now,
+          expireAt: new Date(now.getTime() + 3600_000),
+          dimKey: 'model=expire-between-conflict-and-lock',
+          dims: { model: 'expire-between-conflict-and-lock' },
+          total: { count: 1, errorCount: 0, sumMs: 10, maxMs: 10 }
+        }
+      ],
+      tx: txSession
+    });
+
+    expect(lockReads).toBe(2);
+    expect(expiredDeletes).toBe(2);
+    expect(inserts).toBe(2);
   });
 });
 
