@@ -18,12 +18,13 @@ import {
 } from '@fastgpt/global/core/ai/sandbox/type';
 import { PaginationPageSizeLimit } from '@fastgpt/global/openapi/api';
 import {
+  compareUtf8Bin,
   DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
-  escapeOceanBaseLikePattern,
+  mergeSortedPartitionWindow,
   OceanBaseRepositoryBase,
-  parseOceanBaseJsonColumn
+  parseOceanBaseJsonColumn,
+  sqlOceanBaseLikePattern
 } from '../../../oceanbase/base';
-import { compareUtf8Bin, mergeSortedPartitionWindow } from '../../../oceanbase/partitionMerge';
 import {
   clampQueryLimit,
   clampQueryOffset,
@@ -390,11 +391,15 @@ export class OceanBaseOpsEventRepository
     // 显式 IS NOT NULL 守卫可空列，防止 SQL 三值逻辑下 NOT(keywordMatchSql) 对 NULL 列评估为 UNKNOWN 漏行。
     const keywordMatchSql = hasKeyword
       ? (() => {
-          const likePattern = `%${escapeOceanBaseLikePattern(trimmedKeyword)}%`;
+          const likePatternSql = sqlOceanBaseLikePattern({
+            keyword: trimmedKeyword,
+            prefix: '%',
+            suffix: '%'
+          });
           return sql<SqlBool>`(
-            (\`resource_id\` IS NOT NULL AND LOWER(\`resource_id\`) LIKE LOWER(${likePattern}) ESCAPE '!')
-            OR (\`source_id\` IS NOT NULL AND LOWER(\`source_id\`) LIKE LOWER(${likePattern}) ESCAPE '!')
-            OR LOWER(\`message\`) LIKE LOWER(${likePattern}) ESCAPE '!'
+            (\`resource_id\` IS NOT NULL AND LOWER(\`resource_id\`) LIKE LOWER(${likePatternSql}) ESCAPE '!')
+            OR (\`source_id\` IS NOT NULL AND LOWER(\`source_id\`) LIKE LOWER(${likePatternSql}) ESCAPE '!')
+            OR LOWER(\`message\`) LIKE LOWER(${likePatternSql}) ESCAPE '!'
           )`;
         })()
       : undefined;

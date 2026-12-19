@@ -6,11 +6,12 @@ import { ChatSourceEnum } from '@fastgpt/global/core/chat/constants';
 import { ChatSourceReadSchema } from '@fastgpt/global/core/chat/schema';
 import { isDbUniqueConflictError } from '../../../errors';
 import {
+  compareUtf8Bin,
   DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
-  escapeOceanBaseLikePattern,
-  OceanBaseRepositoryBase
+  mergeSortedPartitionWindow,
+  OceanBaseRepositoryBase,
+  sqlOceanBaseLikePattern
 } from '../../../oceanbase/base';
-import { compareUtf8Bin, mergeSortedPartitionWindow } from '../../../oceanbase/partitionMerge';
 import { clampQueryLimit, clampQueryOffset, dedupeNonEmptyStrings } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbWriteOptions } from '../../../types';
@@ -782,8 +783,12 @@ export class OceanBaseAppChatLogRepository
 
     const likeSql = hasSearch
       ? (() => {
-          const likePattern = `%${escapeOceanBaseLikePattern(trimmedSearch)}%`;
-          return sql<SqlBool>`LOWER(\`user_id\`) LIKE LOWER(${likePattern}) ESCAPE '!'`;
+          const likePatternSql = sqlOceanBaseLikePattern({
+            keyword: trimmedSearch,
+            prefix: '%',
+            suffix: '%'
+          });
+          return sql<SqlBool>`LOWER(\`user_id\`) LIKE LOWER(${likePatternSql}) ESCAPE '!'`;
         })()
       : undefined;
     const userIdChunks =

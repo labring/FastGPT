@@ -1,6 +1,7 @@
 import type { ColumnType } from 'kysely';
 
 export const LLMRequestRecordTableName = 'llm_request_records';
+export const LLMRequestRecordTeamRequestUniqueKeyName = 'fg_llm_req_team_req';
 export const LLMRequestRecordExpiredTimeIndexName = 'fg_llm_req_expired_time';
 
 export type LLMRequestRecordRow = {

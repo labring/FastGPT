@@ -1,7 +1,11 @@
 import { sql, type SqlBool } from 'kysely';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
-import { OceanBaseRepositoryBase, parseOceanBaseJsonColumn } from '../../../oceanbase/base';
-import { compareUtf8Bin } from '../../../oceanbase/partitionMerge';
+import { isDbUniqueConflictError } from '../../../errors';
+import {
+  compareUtf8Bin,
+  OceanBaseRepositoryBase,
+  parseOceanBaseJsonColumn
+} from '../../../oceanbase/base';
 import { dedupeNonEmptyStrings } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
@@ -12,7 +16,13 @@ import {
   type LLMRequestRecordDTO,
   type LLMRequestRecordRepository
 } from '../repo.type';
-import { LLMRequestRecordTableName, type LLMRequestRecordsDatabase } from './table';
+import {
+  LLMRequestRecordTableName,
+  LLMRequestRecordTeamRequestUniqueKeyName,
+  type LLMRequestRecordsDatabase
+} from './table';
+
+const MAX_LLM_REQUEST_CREATE_ATTEMPTS = 3;
 
 type SelectedLLMRequestRecordRow = {
   _id: string;
@@ -61,21 +71,54 @@ export class OceanBaseLLMRequestRecordRepository
   }): Promise<void> {
     const db = this.db(tx);
     const parsed = CreateLLMRequestRecordWriteSchema.parse(data);
+    const normalizedTeamId = this.normalizeId(parsed.teamId);
+    const serializedBody = JSON.stringify(parsed.body);
+    const serializedResponse = JSON.stringify(parsed.response);
 
     // 显式省略 created_at，与 Mongo 侧新记录口径对齐。
-    await this.withUniqueConflict(() =>
-      db
-        .insertInto(LLMRequestRecordTableName)
-        .values({
-          _id: createEntityId(),
-          team_id: this.normalizeId(parsed.teamId),
-          request_id: parsed.requestId,
-          body: JSON.stringify(parsed.body),
-          response: JSON.stringify(parsed.response),
-          expired_time: parsed.expiredTime
-        })
-        .execute()
-    );
+    // 命中 fg_llm_req_team_req 冲突时，若占位行已过服务端 UTC_TIMESTAMP(3) 且尚未物理清理，
+    // 在同一执行器/事务内精确删除过期行并有限重试；活跃行、历史 NULL 到期行及 PRIMARY 冲突原样上抛。
+    for (let attempt = 0; attempt < MAX_LLM_REQUEST_CREATE_ATTEMPTS; attempt += 1) {
+      try {
+        await this.withUniqueConflict(() =>
+          db
+            .insertInto(LLMRequestRecordTableName)
+            .values({
+              _id: createEntityId(),
+              team_id: normalizedTeamId,
+              request_id: parsed.requestId,
+              body: serializedBody,
+              response: serializedResponse,
+              expired_time: parsed.expiredTime
+            })
+            .execute()
+        );
+        return;
+      } catch (error) {
+        if (
+          attempt + 1 < MAX_LLM_REQUEST_CREATE_ATTEMPTS &&
+          isDbUniqueConflictError(error) &&
+          this.isUniqueConflictOnKey({
+            error,
+            table: LLMRequestRecordTableName,
+            keyNames: [LLMRequestRecordTeamRequestUniqueKeyName]
+          })
+        ) {
+          const deleteResult = await db
+            .deleteFrom(LLMRequestRecordTableName)
+            .where('team_id', '=', normalizedTeamId)
+            .where('request_id', '=', parsed.requestId)
+            .where('expired_time', 'is not', null)
+            .where(sql<SqlBool>`\`expired_time\` <= UTC_TIMESTAMP(3)`)
+            .executeTakeFirst();
+          // 仅在确实删除过期占位行时重试，防止活跃行或历史 NULL 到期行引发无效循环。
+          if (Number(deleteResult?.numDeletedRows ?? 0n) > 0) {
+            continue;
+          }
+        }
+        throw error;
+      }
+    }
   }
 
   async findByTeamAndRequestId({
