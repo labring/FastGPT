@@ -699,6 +699,7 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
     expect(parseOceanBaseJsonColumn({ a: 1 })).toEqual({ a: 1 });
     expect(parseOceanBaseJsonColumn('not-json')).toBe('not-json');
     expect(parseOceanBaseJsonColumn(null)).toBeNull();
+    expect(escapeOceanBaseLikePattern('a!b%c_d\\e')).toBe('a!!b!%c!_d\\e');
 
     txManaged.dispose('committed');
   });
