@@ -2476,6 +2476,7 @@ describe('OutLinkRepository dual-engine live contract (MongoDB + OceanBase/SeekD
           expect((await repo.findByIdInTeam({ id: created._id, teamId }))?.app).toBeUndefined();
         }
 
+        const reportedAt = new Date('2026-12-19T00:00:00.000Z');
         const partialApp = await repo.create({
           data: {
             shareId: 'app-partial',
@@ -2484,13 +2485,28 @@ describe('OutLinkRepository dual-engine live contract (MongoDB + OceanBase/SeekD
             appId,
             type: PublishChannelEnum.share,
             name: 'Partial',
-            app: { keep: 1, dropEmpty: {}, dropUndef: undefined }
+            app: {
+              keep: 1,
+              dropEmpty: {},
+              dropUndef: undefined,
+              connectionStatusMeta: { lastReportedAt: reportedAt }
+            }
           }
         });
-        expect(partialApp.app).toEqual({ keep: 1 });
-        expect((await repo.findByIdInTeam({ id: partialApp._id, teamId }))?.app).toEqual({
-          keep: 1
-        });
+        const expectedCreatedApp = {
+          keep: 1,
+          connectionStatusMeta: { lastReportedAt: reportedAt }
+        };
+        const expectedReadApp = {
+          keep: 1,
+          connectionStatusMeta: {
+            lastReportedAt: ctx.dialect === 'mongo' ? reportedAt : reportedAt.toISOString()
+          }
+        };
+        expect(partialApp.app).toEqual(expectedCreatedApp);
+        expect((await repo.findByIdInTeam({ id: partialApp._id, teamId }))?.app).toEqual(
+          expectedReadApp
+        );
 
         // 局部更新省略 app 保留已有配置；显式 null 清空
         await repo.updateById({
@@ -2498,9 +2514,9 @@ describe('OutLinkRepository dual-engine live contract (MongoDB + OceanBase/SeekD
           teamId,
           data: { name: 'Partial Renamed' }
         });
-        expect((await repo.findByIdInTeam({ id: partialApp._id, teamId }))?.app).toEqual({
-          keep: 1
-        });
+        expect((await repo.findByIdInTeam({ id: partialApp._id, teamId }))?.app).toEqual(
+          expectedReadApp
+        );
         await repo.updateById({
           id: partialApp._id,
           teamId,

@@ -118,9 +118,18 @@ const exactBinaryNotEquals = (
 ): RawBuilder<SqlBool> =>
   sql<SqlBool>`CAST(${sql.ref(column)} AS BINARY) != CAST(${value} AS BINARY)`;
 
+/** 严格判断普通对象（排除 `Date`/`RegExp`/`Buffer` 等内建对象，避免误删叶子值）。 */
+const isPlainObject = (value: unknown): value is Record<string, unknown> => {
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+};
+
 /** 对齐 Mongoose `minimize: true` 创建语义：递归省略 `undefined` 与空纯对象。 */
 const minimizeAppConfigForCreate = (value: unknown): Record<string, unknown> | undefined => {
-  if (!isPlainRecord(value)) {
+  if (!isPlainObject(value)) {
     return undefined;
   }
   const result: Record<string, unknown> = {};
@@ -128,7 +137,7 @@ const minimizeAppConfigForCreate = (value: unknown): Record<string, unknown> | u
     if (entry === undefined) {
       continue;
     }
-    if (isPlainRecord(entry)) {
+    if (isPlainObject(entry)) {
       const nested = minimizeAppConfigForCreate(entry);
       if (nested !== undefined) {
         result[key] = nested;
