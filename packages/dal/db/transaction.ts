@@ -1,12 +1,13 @@
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import {
+  buildSafeDbErrorLogFields,
   DbConfigurationError,
   DbTransactionConflictError,
   DbTransactionOutcomeUnknownError,
   isDbTransactionOutcomeUnknownError,
   isDbTransientConflictError
 } from './errors';
-import { getConfiguredDbRuntime, getDbLogger, getDbRuntime } from './runtime';
+import { getConfiguredDbRuntime, getDbLogger, getDbRuntime, type DbRuntime } from './runtime';
 import type {
   DbDatasource,
   DbDialect,
@@ -252,6 +253,8 @@ export type RunInTransactionOptions = {
   readConsistency?: DbTransactionReadConsistency;
   /** 可选事务写持久性级别（Phase 1A 仅 MongoDB 支持 `'majority'`；路由到 OceanBase 时 fail-closed 抛 `DbConfigurationError`）。 */
   writeDurability?: DbTransactionWriteDurability;
+  /** 可选显式数据库运行时（供持有独立 `DbRuntime` 的后台任务复用同一实例执行事务）。 */
+  runtime?: DbRuntime;
   /** 可选冲突重试退避基准毫秒数（OceanBase 冲突重试默认 10ms 指数抖动退避，避免锁活锁）。 */
   retryBackoffBaseMs?: number;
 };
@@ -289,6 +292,7 @@ export const runInTransaction = async <T>(
     timeoutScope,
     readConsistency,
     writeDurability,
+    runtime: explicitRuntime,
     retryBackoffBaseMs = DEFAULT_CONFLICT_RETRY_BACKOFF_BASE_MS
   } = options;
 
@@ -316,7 +320,18 @@ export const runInTransaction = async <T>(
     return dialect;
   })();
 
-  const runtime = resolvedDialect !== undefined ? getDbRuntime(resolvedDialect) : getDbRuntime();
+  const runtime = (() => {
+    if (explicitRuntime !== undefined) {
+      explicitRuntime.assertOpen('run transaction');
+      if (resolvedDialect !== undefined && explicitRuntime.dialect !== resolvedDialect) {
+        throw new DbConfigurationError(
+          `Explicit runtime dialect "${explicitRuntime.dialect}" conflicts with transaction dialect "${resolvedDialect}"`
+        );
+      }
+      return explicitRuntime;
+    }
+    return resolvedDialect !== undefined ? getDbRuntime(resolvedDialect) : getDbRuntime();
+  })();
   if (
     runtime.dialect === 'oceanbase' &&
     (timeoutScope === 'commit' ||
@@ -371,7 +386,7 @@ export const runInTransaction = async <T>(
         logger.error('Database transaction outcome is unknown; refusing to retry', {
           dialect: runtime.dialect,
           datasource,
-          error: outcomeError
+          ...buildSafeDbErrorLogFields(outcomeError)
         });
         throw outcomeError;
       }
@@ -390,7 +405,7 @@ export const runInTransaction = async <T>(
           dialect: runtime.dialect,
           datasource,
           conflictRetries,
-          error
+          ...buildSafeDbErrorLogFields(error)
         });
         if (runtime.dialect === 'oceanbase') {
           await sleepWithJitter(retryBackoffBaseMs, conflictRetries);
@@ -401,7 +416,7 @@ export const runInTransaction = async <T>(
       logger.warn('Database transaction failed', {
         dialect: runtime.dialect,
         datasource,
-        error
+        ...buildSafeDbErrorLogFields(error)
       });
       throw error;
     }

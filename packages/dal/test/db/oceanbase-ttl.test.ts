@@ -1,27 +1,44 @@
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { CompiledQuery, sql, type Kysely, type QueryResult } from 'kysely';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import {
+  buildSafeDbErrorLogFields,
+  DbConfigurationError,
+  DbTransactionOutcomeUnknownError
+} from '@fastgpt/dal/db/errors';
+import { runInTransaction, unwrapNativeDbSession } from '@fastgpt/dal/db/transaction';
 import {
   DEFAULT_OCEANBASE_TTL_LEASE_TTL_MS,
   OceanBaseTtlError,
   OceanBaseTtlScopeSchema,
   createOceanBaseTtlRegistry,
+  resolveOceanBaseTtlExecutionLimits,
   validateOceanBaseTtlPolicies,
   validateOceanBaseTtlPolicy,
   type OceanBaseTtlPolicy
 } from '@fastgpt/dal/db/oceanbase/ttl/types';
 import {
   readOceanBaseServerUtcNow,
-  runOceanBaseTtlPolicy
+  runOceanBaseTtlPolicy,
+  type OceanBaseTtlBatchProgress
 } from '@fastgpt/dal/db/oceanbase/ttl/executor';
 import {
   createOceanBaseTtlScheduler,
   runOceanBaseTtlCleanup
 } from '@fastgpt/dal/db/oceanbase/ttl/runner';
 import { coreOceanBaseTtlRegistry } from '@fastgpt/dal/db/oceanbase/ttl/registry';
-import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
+import { closeDbRuntime, configureDbRuntime, DbRuntime } from '@fastgpt/dal/db/runtime';
+import { createOceanBaseRuntimeDeps } from '@fastgpt/dal/db/oceanbase/runtime';
+import type { DbLogger } from '@fastgpt/dal/db/types';
 import { RedisLeaseLostError, RedisLeaseUnavailableError } from '@fastgpt/dal/redis/caches/lease';
-import { createMockOceanBaseKysely, createOceanBaseTestHarness } from '@fastgpt/dal/testing';
+import {
+  buildWorkerIsolatedDatabaseName,
+  createMockOceanBaseKysely,
+  createOceanBaseTestHarness
+} from '@fastgpt/dal/testing';
 
 const LIVE_OB_URI = process.env.FASTGPT_TEST_OCEANBASE_URI?.trim() ?? '';
 const REQUIRE_OB = process.env.FASTGPT_TEST_REQUIRED_OCEANBASE === '1';
@@ -70,12 +87,15 @@ describe('OceanBase TTL batch cleanup framework (L0 unit)', () => {
     await closeDbRuntime();
   });
 
-  it('validates OceanBaseTtlScopeSchema strictly and ships an empty core registry in WP 2.3a', () => {
+  it('validates OceanBaseTtlScopeSchema strictly and verifies core registry entries and ownership', () => {
     expect(OceanBaseTtlScopeSchema.parse('core')).toBe('core');
     expect(OceanBaseTtlScopeSchema.parse('pro')).toBe('pro');
     expect(OceanBaseTtlScopeSchema.safeParse('invalid').success).toBe(false);
-    expect(coreOceanBaseTtlRegistry.size).toBe(0);
-    expect(coreOceanBaseTtlRegistry.snapshot()).toEqual([]);
+    const corePolicies = coreOceanBaseTtlRegistry.snapshot();
+    expect(() => validateOceanBaseTtlPolicies(corePolicies)).not.toThrow();
+    for (const policy of corePolicies) {
+      expect(policy.id.startsWith('core.')).toBe(true);
+    }
   });
 
   it('validates TTL policies strictly and prevents duplicate/partial registry mutations', () => {
@@ -207,7 +227,7 @@ describe('OceanBase TTL batch cleanup framework (L0 unit)', () => {
 
     const report = await runOceanBaseTtlCleanup({
       scope: 'core',
-      policies: coreOceanBaseTtlRegistry,
+      policies: createOceanBaseTtlRegistry([]),
       leaseCache: lease.leaseCache
     });
 
@@ -582,6 +602,702 @@ describe('OceanBase TTL batch cleanup framework (L0 unit)', () => {
     await expect(readOceanBaseServerUtcNow(db)).rejects.toMatchObject({
       reason: 'execution_failed'
     });
+  });
+
+  it('merges and validates runtime TTL limits via resolveOceanBaseTtlExecutionLimits', () => {
+    const basePolicy: OceanBaseTtlPolicy = {
+      id: 'core.limit_test',
+      table: 'limit_test',
+      datasource: 'main',
+      timeColumn: 'expired_time',
+      retention: { mode: 'deadline' }
+    };
+
+    expect(
+      resolveOceanBaseTtlExecutionLimits({
+        policy: { ...basePolicy, batchSize: 10 },
+        defaults: { batchSize: 20, maxBatchesPerRun: 3, maxDurationMs: 500, batchPauseMs: 5 }
+      })
+    ).toEqual({
+      batchSize: 10,
+      maxBatchesPerRun: 3,
+      maxDurationMs: 500,
+      batchPauseMs: 5
+    });
+
+    for (const invalidDefaults of [
+      { batchSize: 5_001 },
+      { batchSize: 0 },
+      { maxBatchesPerRun: 0 },
+      { maxDurationMs: 0 },
+      { batchPauseMs: -1 }
+    ]) {
+      expect(() =>
+        resolveOceanBaseTtlExecutionLimits({
+          policy: basePolicy,
+          defaults: invalidDefaults
+        })
+      ).toThrowError(
+        expect.objectContaining({
+          name: 'OceanBaseTtlError',
+          reason: 'invalid_policy'
+        })
+      );
+    }
+  });
+
+  it('sanitizes database error log fields and scheduler default error logging', async () => {
+    const secretId = createEntityId();
+    const rawSql = `DELETE FROM \`child\` WHERE \`parent_id\` IN ('${secretId}')`;
+    const cyclicDriverErr: Error & {
+      code: string;
+      errno: number;
+      sqlState: string;
+      sql: string;
+      sqlMessage: string;
+      cause?: unknown;
+    } = Object.assign(new Error(`Table missing for ${secretId}`), {
+      code: 'ER_NO_SUCH_TABLE',
+      errno: 1146,
+      sqlState: '42S02',
+      sql: rawSql,
+      sqlMessage: `Table 'fastgpt.child' doesn't exist (${secretId})`
+    });
+    cyclicDriverErr.cause = cyclicDriverErr;
+
+    const driverFields = buildSafeDbErrorLogFields(cyclicDriverErr);
+    expect(driverFields).toEqual({
+      errorName: 'Error',
+      errorCode: 'ER_NO_SUCH_TABLE',
+      dbErrno: 1146,
+      dbCode: 'ER_NO_SUCH_TABLE',
+      sqlState: '42S02',
+      errorSummary: 'Error ER_NO_SUCH_TABLE errno=1146 sqlState=42S02'
+    });
+    expect(JSON.stringify(driverFields)).not.toContain(secretId);
+    expect(JSON.stringify(driverFields)).not.toContain('DELETE FROM');
+
+    const wrapped = new OceanBaseTtlError({
+      reason: 'execution_failed',
+      policyId: 'core.sample',
+      table: 'sample',
+      datasource: 'main',
+      message: 'Failed to read OceanBase server UTC_TIMESTAMP(3)',
+      cause: cyclicDriverErr
+    });
+    const wrappedFields = buildSafeDbErrorLogFields(wrapped);
+    expect(wrappedFields).toEqual({
+      errorName: 'OceanBaseTtlError',
+      errorCode: 'DB_OPERATION_FAILED',
+      dbErrno: 1146,
+      dbCode: 'ER_NO_SUCH_TABLE',
+      sqlState: '42S02',
+      errorSummary: 'Failed to read OceanBase server UTC_TIMESTAMP(3)'
+    });
+    expect(JSON.stringify(wrappedFields)).not.toContain(secretId);
+
+    const primitiveFields = buildSafeDbErrorLogFields(`secret-token-${secretId}`);
+    expect(primitiveFields).toEqual({
+      errorName: 'string',
+      errorSummary: 'Non-error value thrown'
+    });
+    expect(JSON.stringify(primitiveFields)).not.toContain(secretId);
+
+    const errorLogs: Array<{ msg: string; meta?: Record<string, unknown> }> = [];
+    const { db } = createMockOceanBaseKysely(() => ({ rows: [] }));
+    const runtime = new DbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => db,
+      logger: {
+        info: () => undefined,
+        warn: () => undefined,
+        error: (msg, meta) => {
+          errorLogs.push({ msg, meta });
+        }
+      }
+    });
+    try {
+      const scheduler = createOceanBaseTtlScheduler({
+        scope: 'core',
+        runtime,
+        policies: [
+          {
+            id: 'core.scheduler_err',
+            table: 'scheduler_err',
+            datasource: 'main',
+            timeColumn: 'expired_time',
+            retention: { mode: 'deadline' }
+          }
+        ],
+        leaseCache: {
+          withLease: async () => {
+            throw cyclicDriverErr;
+          }
+        }
+      });
+      expect(await scheduler.trigger()).toBeUndefined();
+      expect(errorLogs).toHaveLength(1);
+      expect(errorLogs[0]?.msg).toBe('Scheduled OceanBase TTL cleanup run failed');
+      expect(JSON.stringify(errorLogs[0]?.meta)).not.toContain(secretId);
+      expect(JSON.stringify(errorLogs[0]?.meta)).not.toContain('DELETE FROM');
+    } finally {
+      await runtime.close();
+    }
+  });
+
+  it('routes cascade deletes through DAL runInTransaction, retries conflicts, and penetrates unknown commit outcomes without replay', async () => {
+    const parentId = createEntityId();
+    const expiredTime = new Date('2026-12-18T00:00:00.000Z');
+    const now = new Date('2026-12-19T06:00:00.000Z');
+    const cascadePolicies: OceanBaseTtlPolicy[] = [
+      {
+        id: 'core.cascade_tx',
+        table: 'cascade_parent',
+        datasource: 'main',
+        timeColumn: 'expired_time',
+        retention: { mode: 'deadline' },
+        childTables: [{ table: 'cascade_child', foreignKeyColumn: 'parent_id' }],
+        batchSize: 10
+      },
+      {
+        id: 'core.after_unknown',
+        table: 'after_unknown',
+        datasource: 'main',
+        timeColumn: 'expired_time',
+        retention: { mode: 'deadline' }
+      }
+    ];
+
+    const createCascadeRuntime = ({
+      txBehavior
+    }: {
+      txBehavior: (attempt: number, execute: (tx: Kysely<any>) => Promise<any>) => Promise<any>;
+    }) => {
+      const seenSql: string[] = [];
+      const seenTxDatasources: string[] = [];
+      let txAttempts = 0;
+      const { db: baseDb } = createMockOceanBaseKysely((q) => {
+        seenSql.push(q.sql);
+        if (q.sql.includes('`_ttl_id`') && q.sql.includes('`cascade_parent`')) {
+          return { rows: [{ _ttl_id: parentId, _ttl_time: expiredTime }] };
+        }
+        return { rows: [] };
+      });
+      const { db: txDb } = createMockOceanBaseKysely((q) => {
+        seenSql.push(`TX:${q.sql}`);
+        if (q.sql.toLowerCase().includes('for update')) {
+          return { rows: [{ _id: parentId }] };
+        }
+        return { rows: [], numAffectedRows: 1n };
+      });
+
+      const runtime = new DbRuntime({
+        dialect: 'oceanbase',
+        mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+        oceanBaseExecutorResolver: ({ nativeTx }) =>
+          nativeTx !== undefined ? (nativeTx as Kysely<any>) : baseDb,
+        transactionRunner: async ({ datasource, execute }) => {
+          txAttempts += 1;
+          seenTxDatasources.push(datasource);
+          return txBehavior(txAttempts, execute);
+        }
+      });
+
+      return {
+        runtime,
+        txDb,
+        seenSql,
+        seenTxDatasources,
+        getTxAttempts: () => txAttempts
+      };
+    };
+
+    // 1. Deterministic rollback conflict (1213 deadlock) is retried by DAL runInTransaction.
+    const retryCase = createCascadeRuntime({
+      txBehavior: async (attempt, execute) => {
+        const result = await execute(retryCase.txDb);
+        if (attempt === 1) {
+          throw Object.assign(new Error('Deadlock found'), {
+            errno: 1213,
+            code: 'ER_LOCK_DEADLOCK'
+          });
+        }
+        return result;
+      }
+    });
+    try {
+      const lease = createInMemoryLeaseRunner();
+      const report = await runOceanBaseTtlCleanup({
+        scope: 'core',
+        policies: [cascadePolicies[0]],
+        runtime: retryCase.runtime,
+        leaseCache: lease.leaseCache,
+        now
+      });
+      expect(retryCase.getTxAttempts()).toBe(2);
+      expect(retryCase.seenTxDatasources).toEqual(['main', 'main']);
+      expect(report.datasources[0]?.tables[0]).toMatchObject({
+        status: 'completed',
+        deletedRows: 1,
+        childDeletedRows: 1,
+        batchesExecuted: 1
+      });
+    } finally {
+      await retryCase.runtime.close();
+    }
+
+    // 2. OceanBase 6225 and COMMIT ECONNRESET must NOT be retried and must penetrate single-table catch with original cause.
+    const raw6225 = Object.assign(new Error('Transaction result is unknown'), {
+      errno: 6225,
+      sql: `DELETE FROM cascade_parent WHERE _id = '${parentId}'`
+    });
+    const rawEconnreset = Object.assign(new Error('read ECONNRESET'), {
+      code: 'ECONNRESET',
+      sql: `COMMIT /* ${parentId} */`
+    });
+
+    for (const testCase of [
+      { label: 'raw 6225', thrown: raw6225, expectedCause: raw6225 },
+      {
+        label: 'COMMIT ECONNRESET wrapped as DbTransactionOutcomeUnknownError',
+        thrown: new DbTransactionOutcomeUnknownError(rawEconnreset),
+        expectedCause: rawEconnreset
+      }
+    ]) {
+      const logs: Array<{ msg: string; meta?: Record<string, unknown> }> = [];
+      const unknownCase = createCascadeRuntime({
+        txBehavior: async (_attempt, execute) => {
+          await execute(unknownCase.txDb);
+          throw testCase.thrown;
+        }
+      });
+      try {
+        const lease = createInMemoryLeaseRunner();
+        let caught: unknown;
+        try {
+          await runOceanBaseTtlCleanup({
+            scope: 'core',
+            policies: cascadePolicies,
+            runtime: unknownCase.runtime,
+            leaseCache: lease.leaseCache,
+            now,
+            logger: {
+              info: () => undefined,
+              warn: (msg, meta) => {
+                logs.push({ msg, meta });
+              },
+              error: (msg, meta) => {
+                logs.push({ msg, meta });
+              }
+            }
+          });
+        } catch (error) {
+          caught = error;
+        }
+
+        expect(unknownCase.getTxAttempts(), testCase.label).toBe(1);
+        expect(caught, testCase.label).toBeInstanceOf(DbTransactionOutcomeUnknownError);
+        expect((caught as DbTransactionOutcomeUnknownError).cause, testCase.label).toBe(
+          testCase.expectedCause
+        );
+        expect(
+          unknownCase.seenSql.some((q) => q.includes('`after_unknown`')),
+          testCase.label
+        ).toBe(false);
+        expect(JSON.stringify(logs), testCase.label).not.toContain(parentId);
+      } finally {
+        await unknownCase.runtime.close();
+      }
+    }
+
+    // 3. Explicit options.runtime in runInTransaction rejects dialect mismatch and closed runtime.
+    const explicitTxRuntime = new DbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      transactionRunner: async ({ execute }) => execute({ explicit: true })
+    });
+    try {
+      const value = await runInTransaction(
+        async (tx) => {
+          expect(tx.dialect).toBe('oceanbase');
+          expect(unwrapNativeDbSession(tx, { dialect: 'oceanbase' })).toEqual({ explicit: true });
+          return 'explicit-ok';
+        },
+        { dialect: 'oceanbase', runtime: explicitTxRuntime }
+      );
+      expect(value).toBe('explicit-ok');
+      await expect(
+        runInTransaction(async () => 'mismatch', {
+          dialect: 'mongo',
+          runtime: explicitTxRuntime
+        })
+      ).rejects.toThrow(DbConfigurationError);
+    } finally {
+      await explicitTxRuntime.close();
+    }
+    await expect(
+      runInTransaction(async () => 'closed', {
+        dialect: 'oceanbase',
+        runtime: explicitTxRuntime
+      })
+    ).rejects.toThrow(DbConfigurationError);
+  });
+
+  it('aborts in-flight single-table and cascade operations on signal abort, slow retention hook, and clamps batchPauseMs', async () => {
+    const expiredTime = new Date('2026-12-18T00:00:00.000Z');
+    const now = new Date('2026-12-19T06:00:00.000Z');
+    const id1 = createEntityId();
+
+    // (a) Single-table: abort while SELECT is in flight -> 0 DELETE, status: 'capped'.
+    const singleController = new AbortController();
+    const singleSql: string[] = [];
+    const { db: singleDb } = createMockOceanBaseKysely((q) => {
+      singleSql.push(q.sql);
+      if (q.sql.includes('`_ttl_id`')) {
+        singleController.abort();
+        return { rows: [{ _ttl_id: id1, _ttl_time: expiredTime }] };
+      }
+      return { rows: [], numAffectedRows: 1n };
+    });
+    const singleReport = await runOceanBaseTtlPolicy({
+      db: singleDb,
+      policy: {
+        id: 'core.single_abort',
+        table: 'single_abort',
+        datasource: 'main',
+        timeColumn: 'expired_time',
+        retention: { mode: 'deadline' }
+      },
+      physicalDatasource: 'main',
+      now,
+      signal: singleController.signal
+    });
+    expect(singleReport.status).toBe('capped');
+    expect(singleReport.reachedBatchLimit).toBe(true);
+    expect(singleReport.deletedRows).toBe(0);
+    expect(singleReport.batchesExecuted).toBe(0);
+    expect(singleSql.some((q) => q.toLowerCase().startsWith('delete from'))).toBe(false);
+
+    // (b) Cascade: abort while SELECT ... FOR UPDATE is in flight -> 0 child/parent DELETE, full rollback, 0 retries.
+    const cascadeController = new AbortController();
+    const cascadeSql: string[] = [];
+    let txAttempts = 0;
+    let rolledBack = false;
+    const { db: cascadeBaseDb } = createMockOceanBaseKysely((q) => {
+      cascadeSql.push(q.sql);
+      if (q.sql.includes('`_ttl_id`')) {
+        return { rows: [{ _ttl_id: id1, _ttl_time: expiredTime }] };
+      }
+      return { rows: [] };
+    });
+    const { db: cascadeTxDb } = createMockOceanBaseKysely((q) => {
+      cascadeSql.push(q.sql);
+      if (q.sql.toLowerCase().includes('for update')) {
+        cascadeController.abort();
+        return { rows: [{ _id: id1 }] };
+      }
+      return { rows: [], numAffectedRows: 1n };
+    });
+    const cascadeRuntime = new DbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: ({ nativeTx }) =>
+        nativeTx !== undefined ? (nativeTx as Kysely<any>) : cascadeBaseDb,
+      transactionRunner: async ({ execute }) => {
+        txAttempts += 1;
+        try {
+          return await execute(cascadeTxDb);
+        } catch (error) {
+          rolledBack = true;
+          throw error;
+        }
+      }
+    });
+    try {
+      const cascadeReport = await runOceanBaseTtlPolicy({
+        db: cascadeBaseDb,
+        runtime: cascadeRuntime,
+        policy: {
+          id: 'core.cascade_abort',
+          table: 'cascade_abort_parent',
+          datasource: 'main',
+          timeColumn: 'expired_time',
+          retention: { mode: 'deadline' },
+          childTables: [{ table: 'cascade_abort_child', foreignKeyColumn: 'parent_id' }]
+        },
+        physicalDatasource: 'main',
+        now,
+        signal: cascadeController.signal
+      });
+      expect(cascadeReport.status).toBe('capped');
+      expect(cascadeReport.reachedBatchLimit).toBe(true);
+      expect(cascadeReport.deletedRows).toBe(0);
+      expect(cascadeReport.childDeletedRows).toBe(0);
+      expect(cascadeReport.batchesExecuted).toBe(0);
+      expect(txAttempts).toBe(1);
+      expect(rolledBack).toBe(true);
+      expect(cascadeSql.some((q) => q.toLowerCase().startsWith('delete from'))).toBe(false);
+    } finally {
+      await cascadeRuntime.close();
+    }
+
+    // (c) maxDurationMs: 10 with 50ms resolveRetentionHours() -> 0 UTC_TIMESTAMP, 0 SELECT, 0 DELETE, status: 'capped'.
+    const slowHookSql: string[] = [];
+    const { db: slowHookDb } = createMockOceanBaseKysely((q) => {
+      slowHookSql.push(q.sql);
+      return { rows: [] };
+    });
+    const slowHookReport = await runOceanBaseTtlPolicy({
+      db: slowHookDb,
+      policy: {
+        id: 'core.slow_hook',
+        table: 'slow_hook',
+        datasource: 'main',
+        timeColumn: 'create_time',
+        maxDurationMs: 10,
+        retention: {
+          mode: 'dynamic_retention_hours',
+          resolveRetentionHours: async () => {
+            await new Promise((resolve) => setTimeout(resolve, 50));
+            return 24;
+          }
+        }
+      },
+      physicalDatasource: 'main'
+    });
+    expect(slowHookReport.status).toBe('capped');
+    expect(slowHookReport.reachedBatchLimit).toBe(true);
+    expect(slowHookReport.cutoff).toBeNull();
+    expect(slowHookReport.batchesExecuted).toBe(0);
+    expect(slowHookSql).toEqual([]);
+
+    // (d) batchPauseMs clamped to remaining maxDurationMs.
+    const { db: pauseDb } = createMockOceanBaseKysely((q) => {
+      if (q.sql.includes('`_ttl_id`')) {
+        return { rows: [{ _ttl_id: id1, _ttl_time: expiredTime }] };
+      }
+      return { rows: [], numAffectedRows: 1n };
+    });
+    const pauseStart = Date.now();
+    const pauseReport = await runOceanBaseTtlPolicy({
+      db: pauseDb,
+      policy: {
+        id: 'core.pause_clamp',
+        table: 'pause_clamp',
+        datasource: 'main',
+        timeColumn: 'expired_time',
+        batchSize: 1,
+        maxBatchesPerRun: 5,
+        maxDurationMs: 40,
+        batchPauseMs: 5_000,
+        retention: { mode: 'deadline' }
+      },
+      physicalDatasource: 'main',
+      now
+    });
+    const elapsedMs = Date.now() - pauseStart;
+    expect(pauseReport.status).toBe('capped');
+    expect(pauseReport.reachedBatchLimit).toBe(true);
+    expect(pauseReport.batchesExecuted).toBe(1);
+    expect(elapsedMs).toBeLessThan(1_000);
+  });
+
+  it('preserves confirmed batch progress on later-batch failure for both single-table and cascade cleanup, excluding unknown commits', async () => {
+    const t1 = new Date('2026-12-18T00:00:00.000Z');
+    const now = new Date('2026-12-19T06:00:00.000Z');
+    const id1 = createEntityId();
+    const secretInFail = createEntityId();
+
+    // 1. Single-table: batch 1 commits (1 row), batch 2 scan fails.
+    let singleScanCalls = 0;
+    const { db: singleDb } = createMockOceanBaseKysely((q) => {
+      if (q.sql.includes('`_ttl_id`')) {
+        singleScanCalls += 1;
+        if (singleScanCalls === 1) {
+          return { rows: [{ _ttl_id: id1, _ttl_time: t1 }] };
+        }
+        throw Object.assign(new Error(`scan failed ${secretInFail}`), {
+          errno: 2013,
+          code: 'PROTOCOL_CONNECTION_LOST',
+          sql: `SELECT * FROM single_tbl WHERE id = '${secretInFail}'`
+        });
+      }
+      return { rows: [], numAffectedRows: 1n };
+    });
+    const singleRuntime = new DbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => singleDb
+    });
+    try {
+      const lease = createInMemoryLeaseRunner();
+      const report = await runOceanBaseTtlCleanup({
+        scope: 'core',
+        runtime: singleRuntime,
+        leaseCache: lease.leaseCache,
+        now,
+        policies: [
+          {
+            id: 'core.single_partial',
+            table: 'single_tbl',
+            datasource: 'main',
+            timeColumn: 'expired_time',
+            batchSize: 1,
+            maxBatchesPerRun: 5,
+            retention: { mode: 'deadline' }
+          }
+        ]
+      });
+      const tableReport = report.datasources[0]?.tables[0];
+      expect(tableReport).toMatchObject({
+        status: 'failed',
+        scannedRows: 1,
+        deletedRows: 1,
+        childDeletedRows: 0,
+        batchesExecuted: 1
+      });
+      expect(tableReport?.cutoff?.toISOString()).toBe(now.toISOString());
+      expect(tableReport?.errorMessage).toContain('PROTOCOL_CONNECTION_LOST');
+      expect(tableReport?.errorMessage).not.toContain(secretInFail);
+      expect(report.totalDeletedRows).toBe(1);
+      expect(report.totalChildDeletedRows).toBe(0);
+    } finally {
+      await singleRuntime.close();
+    }
+
+    // 2. Cascade: batch 1 commits (1 parent, 3 children), batch 2 scan fails.
+    let cascadeScanCalls = 0;
+    const { db: cascadeBaseDb } = createMockOceanBaseKysely((q) => {
+      if (q.sql.includes('`_ttl_id`')) {
+        cascadeScanCalls += 1;
+        if (cascadeScanCalls === 1) {
+          return { rows: [{ _ttl_id: id1, _ttl_time: t1 }] };
+        }
+        throw new Error(`second scan failed ${secretInFail}`);
+      }
+      return { rows: [] };
+    });
+    const { db: cascadeTxDb } = createMockOceanBaseKysely((q) => {
+      if (q.sql.toLowerCase().includes('for update')) {
+        return { rows: [{ _id: id1 }] };
+      }
+      if (q.sql.includes('`cascade_child`')) {
+        return { rows: [], numAffectedRows: 3n };
+      }
+      return { rows: [], numAffectedRows: 1n };
+    });
+    const cascadeRuntime = new DbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: ({ nativeTx }) =>
+        nativeTx !== undefined ? (nativeTx as Kysely<any>) : cascadeBaseDb,
+      transactionRunner: async ({ execute }) => execute(cascadeTxDb)
+    });
+    try {
+      const lease = createInMemoryLeaseRunner();
+      const report = await runOceanBaseTtlCleanup({
+        scope: 'core',
+        runtime: cascadeRuntime,
+        leaseCache: lease.leaseCache,
+        now,
+        policies: [
+          {
+            id: 'core.cascade_partial',
+            table: 'cascade_parent',
+            datasource: 'main',
+            timeColumn: 'expired_time',
+            childTables: [{ table: 'cascade_child', foreignKeyColumn: 'parent_id' }],
+            batchSize: 1,
+            maxBatchesPerRun: 5,
+            retention: { mode: 'deadline' }
+          }
+        ]
+      });
+      const tableReport = report.datasources[0]?.tables[0];
+      expect(tableReport).toMatchObject({
+        status: 'failed',
+        scannedRows: 1,
+        deletedRows: 1,
+        childDeletedRows: 3,
+        batchesExecuted: 1
+      });
+      expect(tableReport?.cutoff?.toISOString()).toBe(now.toISOString());
+      expect(tableReport?.errorMessage).not.toContain(secretInFail);
+      expect(report.totalDeletedRows).toBe(1);
+      expect(report.totalChildDeletedRows).toBe(3);
+    } finally {
+      await cascadeRuntime.close();
+    }
+
+    // 3. Unknown-commit batch 2 MUST NOT be counted in onBatchCommitted.
+    let unknownScanCalls = 0;
+    let unknownTxCalls = 0;
+    const progressSnapshots: OceanBaseTtlBatchProgress[] = [];
+    const { db: unknownBaseDb } = createMockOceanBaseKysely((q) => {
+      if (q.sql.includes('`_ttl_id`')) {
+        unknownScanCalls += 1;
+        return { rows: [{ _ttl_id: createEntityId(), _ttl_time: t1 }] };
+      }
+      return { rows: [] };
+    });
+    const { db: unknownTxDb } = createMockOceanBaseKysely((q) => {
+      if (q.sql.toLowerCase().includes('for update')) {
+        return { rows: [{ _id: id1 }] };
+      }
+      return { rows: [], numAffectedRows: 1n };
+    });
+    const unknownRuntime = new DbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: ({ nativeTx }) =>
+        nativeTx !== undefined ? (nativeTx as Kysely<any>) : unknownBaseDb,
+      transactionRunner: async ({ execute }) => {
+        unknownTxCalls += 1;
+        const res = await execute(unknownTxDb);
+        if (unknownTxCalls === 2) {
+          throw Object.assign(new Error('OB_TRANS_UNKNOWN'), { errno: 6225 });
+        }
+        return res;
+      }
+    });
+    try {
+      await expect(
+        runOceanBaseTtlPolicy({
+          db: unknownBaseDb,
+          runtime: unknownRuntime,
+          policy: {
+            id: 'core.unknown_batch2',
+            table: 'cascade_parent',
+            datasource: 'main',
+            timeColumn: 'expired_time',
+            childTables: [{ table: 'cascade_child', foreignKeyColumn: 'parent_id' }],
+            batchSize: 1,
+            maxBatchesPerRun: 5,
+            retention: { mode: 'deadline' }
+          },
+          physicalDatasource: 'main',
+          now,
+          onBatchCommitted: (progress) => {
+            progressSnapshots.push(progress);
+          }
+        })
+      ).rejects.toBeInstanceOf(DbTransactionOutcomeUnknownError);
+
+      expect(unknownScanCalls).toBe(2);
+      expect(unknownTxCalls).toBe(2);
+      expect(progressSnapshots).toEqual([
+        {
+          cutoff: now,
+          scannedRows: 1,
+          deletedRows: 1,
+          childDeletedRows: 1,
+          batchesExecuted: 1
+        }
+      ]);
+    } finally {
+      await unknownRuntime.close();
+    }
   });
 });
 
@@ -995,6 +1711,173 @@ describe('OceanBase TTL batch cleanup framework (L1 live SeekDB)', () => {
       ]);
     } finally {
       await harness.close();
+    }
+  }, 90_000);
+
+  it('rolls back cascade delete on missing second child table (1146) without leaking error.sql or bound IDs into OTel logs', async () => {
+    if (REQUIRE_OB && LIVE_OB_URI.length === 0) {
+      throw new Error(
+        'FASTGPT_TEST_REQUIRED_OCEANBASE=1 requires a non-empty FASTGPT_TEST_OCEANBASE_URI'
+      );
+    }
+    if (LIVE_OB_URI.length === 0) {
+      return;
+    }
+
+    // Load the real OTel sink and LogTape from sdk/otel without adding workspace deps to @fastgpt/dal.
+    const sdkOtelRoot = path.resolve(import.meta.dirname, '../../../../sdk/otel');
+    const sdkRequire = createRequire(path.join(sdkOtelRoot, 'package.json'));
+    const logtapePath = sdkRequire.resolve('@logtape/logtape').replace(/\.cjs$/, '.js');
+    const otelEntryPath = path.join(sdkOtelRoot, 'dist/logger-entry.mjs');
+    const logtapeMod = (await import(pathToFileURL(logtapePath).href)) as {
+      configure: (config: Record<string, unknown>) => Promise<void>;
+      dispose: () => Promise<void>;
+      getLogger: (category: string[]) => {
+        debug: (message: string, properties?: Record<string, unknown>) => void;
+        info: (message: string, properties?: Record<string, unknown>) => void;
+        warn: (message: string, properties?: Record<string, unknown>) => void;
+        error: (message: string, properties?: Record<string, unknown>) => void;
+      };
+    };
+    const otelMod = (await import(pathToFileURL(otelEntryPath).href)) as {
+      getOpenTelemetrySink: (options: {
+        loggerProvider: {
+          getLogger: () => { emit: (record: unknown) => void };
+        };
+      }) => unknown;
+    };
+
+    const otelRecords: unknown[] = [];
+    const otelSink = otelMod.getOpenTelemetrySink({
+      loggerProvider: {
+        getLogger: () => ({
+          emit: (record: unknown) => {
+            otelRecords.push(record);
+          }
+        })
+      }
+    });
+    await logtapeMod.configure({
+      sinks: { otel: otelSink },
+      loggers: [{ category: [], lowestLevel: 'trace', sinks: ['otel'] }]
+    });
+    const otelLogtapeLogger = logtapeMod.getLogger(['fastgpt', 'dal', 'ttl-test']);
+    const dbLogger: DbLogger = {
+      debug: (msg, meta) => otelLogtapeLogger.debug(msg, meta),
+      info: (msg, meta) => otelLogtapeLogger.info(msg, meta),
+      warn: (msg, meta) => otelLogtapeLogger.warn(msg, meta),
+      error: (msg, meta) => otelLogtapeLogger.error(msg, meta)
+    };
+
+    const { createPool } = await import('mysql2');
+    const dbName = buildWorkerIsolatedDatabaseName('fg_ob_ttl_log');
+    const adminPool = createPool({ uri: LIVE_OB_URI, connectionLimit: 2 }).promise();
+    const parsedUri = new URL(LIVE_OB_URI);
+    parsedUri.pathname = `/${dbName}`;
+    const dbUrl = parsedUri.toString();
+    let runtime: DbRuntime | undefined;
+
+    try {
+      await adminPool.query(
+        `CREATE DATABASE IF NOT EXISTS \`${dbName}\` DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin`
+      );
+      const deps = createOceanBaseRuntimeDeps({ mainWriteUrl: dbUrl });
+      runtime = configureDbRuntime({
+        dialect: 'oceanbase',
+        mainWriteUrl: dbUrl,
+        logger: dbLogger,
+        ...deps
+      });
+
+      const obDb = deps.oceanBaseExecutorResolver({ datasource: 'main' }) as Kysely<any>;
+      await sql
+        .raw(
+          `CREATE TABLE IF NOT EXISTS \`_fg_test_ttl_log_parent\` (
+        \`_id\` VARCHAR(24) NOT NULL,
+        \`expired_time\` DATETIME(3) NOT NULL,
+        PRIMARY KEY (\`_id\`),
+        KEY \`fg_test_ttl_log_parent_exp\` (\`expired_time\`, \`_id\`)
+      ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`
+        )
+        .execute(obDb);
+      await sql
+        .raw(
+          `CREATE TABLE IF NOT EXISTS \`_fg_test_ttl_log_child_ok\` (
+        \`_id\` VARCHAR(24) NOT NULL,
+        \`parent_id\` VARCHAR(24) NOT NULL,
+        PRIMARY KEY (\`_id\`),
+        KEY \`fg_test_ttl_log_child_ok_pid\` (\`parent_id\`)
+      ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`
+        )
+        .execute(obDb);
+
+      const secretParentId = createEntityId();
+      const childId = createEntityId();
+      await obDb
+        .insertInto('_fg_test_ttl_log_parent')
+        .values({ _id: secretParentId, expired_time: new Date(Date.now() - 3_600_000) })
+        .execute();
+      await obDb
+        .insertInto('_fg_test_ttl_log_child_ok')
+        .values({ _id: childId, parent_id: secretParentId })
+        .execute();
+
+      const lease = createInMemoryLeaseRunner();
+      const report = await runOceanBaseTtlCleanup({
+        scope: 'core',
+        runtime,
+        logger: dbLogger,
+        leaseCache: lease.leaseCache,
+        policies: [
+          {
+            id: 'core.ttl_otel_redaction',
+            table: '_fg_test_ttl_log_parent',
+            datasource: 'main',
+            timeColumn: 'expired_time',
+            retention: { mode: 'deadline' },
+            childTables: [
+              { table: '_fg_test_ttl_log_child_ok', foreignKeyColumn: 'parent_id' },
+              { table: '_fg_test_ttl_log_child_missing', foreignKeyColumn: 'parent_id' }
+            ]
+          }
+        ]
+      });
+
+      const tableReport = report.datasources[0]?.tables[0];
+      expect(tableReport).toMatchObject({
+        status: 'failed',
+        scannedRows: 0,
+        deletedRows: 0,
+        childDeletedRows: 0,
+        batchesExecuted: 0
+      });
+      expect(tableReport?.errorMessage).toContain('ER_NO_SUCH_TABLE');
+      expect(tableReport?.errorMessage).not.toContain(secretParentId);
+      expect(tableReport?.errorMessage).not.toContain('DELETE FROM');
+
+      // Both parent and first child must survive due to atomic rollback.
+      const remainingParents = await obDb
+        .selectFrom('_fg_test_ttl_log_parent')
+        .select('_id')
+        .execute();
+      const remainingChildren = await obDb
+        .selectFrom('_fg_test_ttl_log_child_ok')
+        .select('_id')
+        .execute();
+      expect(remainingParents).toEqual([{ _id: secretParentId }]);
+      expect(remainingChildren).toEqual([{ _id: childId }]);
+
+      const serializedOtel = JSON.stringify(otelRecords);
+      expect(otelRecords.length).toBeGreaterThanOrEqual(1);
+      expect(serializedOtel).toContain('ER_NO_SUCH_TABLE');
+      expect(serializedOtel).toContain('1146');
+      expect(serializedOtel).not.toContain(secretParentId);
+      expect(serializedOtel).not.toContain('DELETE FROM');
+    } finally {
+      await closeDbRuntime();
+      await adminPool.query(`DROP DATABASE IF EXISTS \`${dbName}\``).catch(() => undefined);
+      await adminPool.end().catch(() => undefined);
+      await logtapeMod.dispose();
     }
   }, 90_000);
 });

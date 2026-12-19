@@ -1,15 +1,15 @@
 import { sql, type Kysely } from 'kysely';
 import z from 'zod';
 import type { RedisLeaseContext } from '../../../redis/caches/lease';
+import { hasDbErrorCode } from '../../errors';
 import { PersistedDateSchema } from '../../parse';
+import type { DbRuntime } from '../../runtime';
+import { runInTransaction } from '../../transaction';
 import type { DbDatasource, DbLogger } from '../../types';
+import { getOceanBaseExecutor } from '../base';
 import {
-  DEFAULT_OCEANBASE_TTL_BATCH_PAUSE_MS,
-  DEFAULT_OCEANBASE_TTL_BATCH_SIZE,
-  DEFAULT_OCEANBASE_TTL_MAX_BATCHES_PER_RUN,
-  DEFAULT_OCEANBASE_TTL_MAX_DURATION_MS,
-  MAX_OCEANBASE_TTL_BATCH_SIZE,
   OceanBaseTtlError,
+  resolveOceanBaseTtlExecutionLimits,
   validateOceanBaseTtlPolicy,
   type OceanBaseTtlChildTable,
   type OceanBaseTtlPolicy,
@@ -18,7 +18,22 @@ import {
 } from './types';
 
 const MS_PER_HOUR = 3_600_000;
-const MAX_ERROR_CAUSE_DEPTH = 4;
+
+/** 内部批处理中止哨兵：用于在事务内触发干净回滚且不被 `runInTransaction` 误判为可重试冲突。 */
+class OceanBaseTtlBatchAbortedError extends Error {
+  constructor() {
+    super('OceanBase TTL batch aborted before completion');
+    this.name = 'OceanBaseTtlBatchAbortedError';
+  }
+}
+
+export type OceanBaseTtlBatchProgress = {
+  cutoff: Date;
+  scannedRows: number;
+  deletedRows: number;
+  childDeletedRows: number;
+  batchesExecuted: number;
+};
 
 const ServerUtcNowRowSchema = z.object({
   now_utc: PersistedDateSchema
@@ -40,65 +55,16 @@ export type RunOceanBaseTtlPolicyOptions = {
   db: DynamicDb;
   policy: OceanBaseTtlPolicy;
   physicalDatasource: DbDatasource;
+  /** 可选显式运行时，确保级联事务 `runInTransaction` 与调用方使用同一 `DbRuntime`。 */
+  runtime?: DbRuntime;
   /** 可选基准时间；缺省读取 OceanBase 服务端 `UTC_TIMESTAMP(3)` 防多节点时钟漂移。 */
   now?: Date;
   defaults?: OceanBaseTtlRunDefaults;
   lease?: Pick<RedisLeaseContext, 'signal' | 'assertValid'>;
   signal?: AbortSignal;
   logger?: Pick<DbLogger, 'info' | 'warn' | 'error'>;
-};
-
-const isOceanBaseTableNotFoundError = (error: unknown): boolean => {
-  const visited = new Set<unknown>();
-  let current: unknown = error;
-
-  for (let depth = 0; depth < MAX_ERROR_CAUSE_DEPTH; depth += 1) {
-    if (
-      current === null ||
-      current === undefined ||
-      typeof current !== 'object' ||
-      visited.has(current)
-    ) {
-      return false;
-    }
-    visited.add(current);
-
-    if ('code' in current && current.code === 'ER_NO_SUCH_TABLE') {
-      return true;
-    }
-    if ('errno' in current && current.errno === 1146) {
-      return true;
-    }
-    current = 'cause' in current ? current.cause : undefined;
-  }
-
-  return false;
-};
-
-const assertValidRuntimeLimit = ({
-  value,
-  label,
-  min,
-  max,
-  policy
-}: {
-  value: number;
-  label: string;
-  min: number;
-  max?: number;
-  policy: OceanBaseTtlPolicy;
-}): number => {
-  if (!Number.isSafeInteger(value) || value < min || (max !== undefined && value > max)) {
-    const rangeDesc = max !== undefined ? `[${min}, ${max}]` : `>= ${min}`;
-    throw new OceanBaseTtlError({
-      reason: 'invalid_policy',
-      policyId: policy.id,
-      table: policy.table,
-      datasource: policy.datasource,
-      message: `OceanBase TTL ${label} must be an integer ${rangeDesc}, received ${String(value)}`
-    });
-  }
-  return value;
+  /** 每批确认提交后的进度回调（失败、中止或提交结果未知的批次绝不触发）。 */
+  onBatchCommitted?: (progress: OceanBaseTtlBatchProgress) => void;
 };
 
 const sleepWithAbort = ({
@@ -176,11 +142,13 @@ export const readOceanBaseServerUtcNow = async (db: DynamicDb): Promise<Date> =>
 const resolvePolicyCutoff = async ({
   db,
   policy,
-  now
+  now,
+  assertCanContinue
 }: {
   db: DynamicDb;
   policy: OceanBaseTtlPolicy;
   now?: Date;
+  assertCanContinue: () => void;
 }): Promise<Date | null> => {
   const getReferenceTime = async (): Promise<Date> => {
     if (now !== undefined) {
@@ -233,6 +201,7 @@ const resolvePolicyCutoff = async ({
     }
     case 'dynamic_retention_hours': {
       const rawHours = await policy.retention.resolveRetentionHours();
+      assertCanContinue();
       const effectiveHours =
         rawHours === undefined ? policy.retention.defaultRetentionHours : rawHours;
 
@@ -320,89 +289,107 @@ const selectExpiredBatch = async ({
 };
 
 const deleteBatchWithChildren = async ({
-  db,
   policy,
+  physicalDatasource,
+  runtime,
   idColumn,
   candidateIds,
   cutoff,
   childTables,
-  lease
+  assertBatchCanContinue
 }: {
-  db: DynamicDb;
   policy: OceanBaseTtlPolicy;
+  physicalDatasource: DbDatasource;
+  runtime?: DbRuntime;
   idColumn: string;
   candidateIds: readonly string[];
   cutoff: Date;
   childTables: readonly OceanBaseTtlChildTable[];
-  lease?: Pick<RedisLeaseContext, 'signal' | 'assertValid'>;
+  assertBatchCanContinue: () => void;
 }): Promise<{ parentDeleted: number; childDeleted: number }> => {
   const parentSelectColumns = Array.from(
     new Set([idColumn, ...childTables.map((child) => child.parentColumn ?? idColumn)])
   );
 
-  // 短事务内先加行锁并复核 timeColumn <= cutoff，防止误删并发续期父行及其关联子行。
-  return db.transaction().execute(async (trx) => {
-    lease?.assertValid();
+  // 通过 DAL 事务入口执行短事务：确定回滚冲突自动重试，提交结果未知原样上抛且不重放；
+  // 事务内先加行锁并复核 timeColumn <= cutoff，防止误删并发续期父行及其关联子行。
+  return runInTransaction(
+    async (tx) => {
+      assertBatchCanContinue();
+      const trx = getOceanBaseExecutor({
+        datasource: physicalDatasource,
+        tx,
+        runtime
+      });
 
-    const lockedRows = await trx
-      .selectFrom(policy.table)
-      .select(parentSelectColumns)
-      .where(idColumn, 'in', [...candidateIds])
-      .where(policy.timeColumn, '<=', cutoff)
-      .orderBy(idColumn, 'asc')
-      .forUpdate()
-      .execute();
+      const lockedRows = await trx
+        .selectFrom(policy.table)
+        .select(parentSelectColumns)
+        .where(idColumn, 'in', [...candidateIds])
+        .where(policy.timeColumn, '<=', cutoff)
+        .orderBy(idColumn, 'asc')
+        .forUpdate()
+        .execute();
 
-    if (lockedRows.length === 0) {
-      return { parentDeleted: 0, childDeleted: 0 };
-    }
+      // 锁读返回后立即复核取消信号、预算与租约，触发中止时抛非冲突错误整批回滚。
+      assertBatchCanContinue();
 
-    // 统一以携带有效主键的父行集合作为子表与父表删除的权威来源，防止异常行导致只删子表不删父表。
-    const validLockedRows: Array<{ row: unknown; id: string | number | bigint }> = [];
-    for (const row of lockedRows) {
-      const idValue = readPrimitiveColumnValue(row, idColumn);
-      if (idValue !== null) {
-        validLockedRows.push({ row, id: idValue });
+      if (lockedRows.length === 0) {
+        return { parentDeleted: 0, childDeleted: 0 };
       }
-    }
-    if (validLockedRows.length === 0) {
-      return { parentDeleted: 0, childDeleted: 0 };
-    }
 
-    const lockedIds = validLockedRows.map((entry) => entry.id);
-    let childDeleted = 0;
-    for (const child of childTables) {
-      lease?.assertValid();
-      const parentColumn = child.parentColumn ?? idColumn;
-      const seenKeys = new Set<string | number | bigint>();
-      for (const { row } of validLockedRows) {
-        const keyValue = readPrimitiveColumnValue(row, parentColumn);
-        if (keyValue !== null) {
-          seenKeys.add(keyValue);
+      // 统一以携带有效主键的父行集合作为子表与父表删除的权威来源，防止异常行导致只删子表不删父表。
+      const validLockedRows: Array<{ row: unknown; id: string | number | bigint }> = [];
+      for (const row of lockedRows) {
+        const idValue = readPrimitiveColumnValue(row, idColumn);
+        if (idValue !== null) {
+          validLockedRows.push({ row, id: idValue });
         }
       }
-      if (seenKeys.size === 0) {
-        continue;
+      if (validLockedRows.length === 0) {
+        return { parentDeleted: 0, childDeleted: 0 };
       }
 
-      const childDeleteResult = await trx
-        .deleteFrom(child.table)
-        .where(child.foreignKeyColumn, 'in', Array.from(seenKeys))
+      const lockedIds = validLockedRows.map((entry) => entry.id);
+      let childDeleted = 0;
+      for (const child of childTables) {
+        assertBatchCanContinue();
+        const parentColumn = child.parentColumn ?? idColumn;
+        const seenKeys = new Set<string | number | bigint>();
+        for (const { row } of validLockedRows) {
+          const keyValue = readPrimitiveColumnValue(row, parentColumn);
+          if (keyValue !== null) {
+            seenKeys.add(keyValue);
+          }
+        }
+        if (seenKeys.size === 0) {
+          continue;
+        }
+
+        const childDeleteResult = await trx
+          .deleteFrom(child.table)
+          .where(child.foreignKeyColumn, 'in', Array.from(seenKeys))
+          .executeTakeFirst();
+        childDeleted += Number(childDeleteResult?.numDeletedRows ?? 0n);
+      }
+
+      assertBatchCanContinue();
+      const parentDeleteResult = await trx
+        .deleteFrom(policy.table)
+        .where(idColumn, 'in', lockedIds)
         .executeTakeFirst();
-      childDeleted += Number(childDeleteResult?.numDeletedRows ?? 0n);
+
+      return {
+        parentDeleted: Number(parentDeleteResult?.numDeletedRows ?? 0n),
+        childDeleted
+      };
+    },
+    {
+      dialect: 'oceanbase',
+      datasource: physicalDatasource,
+      ...(runtime !== undefined ? { runtime } : {})
     }
-
-    lease?.assertValid();
-    const parentDeleteResult = await trx
-      .deleteFrom(policy.table)
-      .where(idColumn, 'in', lockedIds)
-      .executeTakeFirst();
-
-    return {
-      parentDeleted: Number(parentDeleteResult?.numDeletedRows ?? 0n),
-      childDeleted
-    };
-  });
+  );
 };
 
 /**
@@ -416,47 +403,64 @@ export const runOceanBaseTtlPolicy = async ({
   db,
   policy,
   physicalDatasource,
+  runtime,
   now,
   defaults,
   lease,
   signal,
-  logger
+  logger,
+  onBatchCommitted
 }: RunOceanBaseTtlPolicyOptions): Promise<OceanBaseTtlTableRunReport> => {
   validateOceanBaseTtlPolicy(policy);
 
   const startedAt = Date.now();
   const idColumn = policy.idColumn ?? '_id';
-  const batchSize = assertValidRuntimeLimit({
-    value: policy.batchSize ?? defaults?.batchSize ?? DEFAULT_OCEANBASE_TTL_BATCH_SIZE,
-    label: 'batchSize',
-    min: 1,
-    max: MAX_OCEANBASE_TTL_BATCH_SIZE,
-    policy
-  });
-  const maxBatchesPerRun = assertValidRuntimeLimit({
-    value:
-      policy.maxBatchesPerRun ??
-      defaults?.maxBatchesPerRun ??
-      DEFAULT_OCEANBASE_TTL_MAX_BATCHES_PER_RUN,
-    label: 'maxBatchesPerRun',
-    min: 1,
-    policy
-  });
-  const maxDurationMs = assertValidRuntimeLimit({
-    value: policy.maxDurationMs ?? defaults?.maxDurationMs ?? DEFAULT_OCEANBASE_TTL_MAX_DURATION_MS,
-    label: 'maxDurationMs',
-    min: 1,
-    policy
-  });
-  const batchPauseMs = assertValidRuntimeLimit({
-    value: policy.batchPauseMs ?? defaults?.batchPauseMs ?? DEFAULT_OCEANBASE_TTL_BATCH_PAUSE_MS,
-    label: 'batchPauseMs',
-    min: 0,
-    policy
+  const { batchSize, maxBatchesPerRun, maxDurationMs, batchPauseMs } =
+    resolveOceanBaseTtlExecutionLimits({ policy, defaults });
+
+  const isBudgetOrSignalStopped = (): boolean =>
+    Boolean(signal?.aborted) || Date.now() - startedAt >= maxDurationMs;
+  const assertBatchCanContinue = (): void => {
+    lease?.assertValid();
+    if (isBudgetOrSignalStopped()) {
+      throw new OceanBaseTtlBatchAbortedError();
+    }
+  };
+  const buildCappedEmptyReport = (cutoff: Date | null): OceanBaseTtlTableRunReport => ({
+    id: policy.id,
+    table: policy.table,
+    datasource: policy.datasource,
+    physicalDatasource,
+    status: 'capped',
+    cutoff,
+    scannedRows: 0,
+    deletedRows: 0,
+    childDeletedRows: 0,
+    batchesExecuted: 0,
+    reachedBatchLimit: true,
+    durationMs: Date.now() - startedAt
   });
 
   lease?.assertValid();
-  const cutoff = await resolvePolicyCutoff({ db, policy, now });
+  if (isBudgetOrSignalStopped()) {
+    return buildCappedEmptyReport(null);
+  }
+
+  let cutoff: Date | null;
+  try {
+    cutoff = await resolvePolicyCutoff({
+      db,
+      policy,
+      now,
+      assertCanContinue: assertBatchCanContinue
+    });
+  } catch (error) {
+    if (error instanceof OceanBaseTtlBatchAbortedError) {
+      return buildCappedEmptyReport(null);
+    }
+    throw error;
+  }
+
   if (cutoff === null) {
     return {
       id: policy.id,
@@ -474,6 +478,11 @@ export const runOceanBaseTtlPolicy = async ({
     };
   }
 
+  lease?.assertValid();
+  if (isBudgetOrSignalStopped()) {
+    return buildCappedEmptyReport(cutoff);
+  }
+
   let cursor: TtlCursor | undefined;
   let scannedRows = 0;
   let deletedRows = 0;
@@ -483,14 +492,7 @@ export const runOceanBaseTtlPolicy = async ({
 
   while (true) {
     lease?.assertValid();
-    if (signal?.aborted) {
-      reachedBatchLimit = true;
-      break;
-    }
-    if (
-      batchesExecuted >= maxBatchesPerRun ||
-      (batchesExecuted > 0 && Date.now() - startedAt >= maxDurationMs)
-    ) {
+    if (isBudgetOrSignalStopped() || batchesExecuted >= maxBatchesPerRun) {
       reachedBatchLimit = true;
       break;
     }
@@ -506,7 +508,10 @@ export const runOceanBaseTtlPolicy = async ({
         batchSize
       });
     } catch (error) {
-      if (batchesExecuted === 0 && isOceanBaseTableNotFoundError(error)) {
+      if (
+        batchesExecuted === 0 &&
+        (hasDbErrorCode(error, 'ER_NO_SUCH_TABLE') || hasDbErrorCode(error, 1146))
+      ) {
         logger?.warn('Skipping OceanBase TTL cleanup because table does not exist yet', {
           policyId: policy.id,
           table: policy.table,
@@ -530,38 +535,66 @@ export const runOceanBaseTtlPolicy = async ({
       throw error;
     }
 
+    // 扫描返回后立即复核租约、取消信号与预算，避免在途取消后继续发出物理 DELETE。
+    lease?.assertValid();
+    if (isBudgetOrSignalStopped()) {
+      reachedBatchLimit = true;
+      break;
+    }
+
     if (rows.length === 0) {
       break;
     }
 
-    scannedRows += rows.length;
     const candidateIds = Array.from(new Set(rows.map((row) => row.id)));
+    let batchParentDeleted = 0;
+    let batchChildDeleted = 0;
 
-    lease?.assertValid();
     if (candidateIds.length > 0) {
       if (policy.childTables !== undefined && policy.childTables.length > 0) {
-        const deleted = await deleteBatchWithChildren({
-          db,
-          policy,
-          idColumn,
-          candidateIds,
-          cutoff,
-          childTables: policy.childTables,
-          lease
-        });
-        deletedRows += deleted.parentDeleted;
-        childDeletedRows += deleted.childDeleted;
+        try {
+          const deleted = await deleteBatchWithChildren({
+            policy,
+            physicalDatasource,
+            runtime,
+            idColumn,
+            candidateIds,
+            cutoff,
+            childTables: policy.childTables,
+            assertBatchCanContinue
+          });
+          batchParentDeleted = deleted.parentDeleted;
+          batchChildDeleted = deleted.childDeleted;
+        } catch (error) {
+          if (error instanceof OceanBaseTtlBatchAbortedError) {
+            reachedBatchLimit = true;
+            break;
+          }
+          throw error;
+        }
       } else {
         const deleteResult = await db
           .deleteFrom(policy.table)
           .where(idColumn, 'in', candidateIds)
           .where(policy.timeColumn, '<=', cutoff)
           .executeTakeFirst();
-        deletedRows += Number(deleteResult?.numDeletedRows ?? 0n);
+        batchParentDeleted = Number(deleteResult?.numDeletedRows ?? 0n);
       }
     }
 
+    // 仅在当前批确认提交成功后累加进度并通知上层，确保失败/中止/未知提交绝不虚增已确认统计。
+    scannedRows += rows.length;
+    deletedRows += batchParentDeleted;
+    childDeletedRows += batchChildDeleted;
     batchesExecuted += 1;
+    onBatchCommitted?.({
+      cutoff,
+      scannedRows,
+      deletedRows,
+      childDeletedRows,
+      batchesExecuted
+    });
+
     const lastRow = rows[rows.length - 1];
     if (rows.length < batchSize || lastRow === undefined) {
       break;
@@ -578,19 +611,21 @@ export const runOceanBaseTtlPolicy = async ({
     }
     cursor = nextCursor;
 
-    // 下一批前再次校验批数与时长预算，避免达上限后做无意义的限流等待。
-    if (batchesExecuted >= maxBatchesPerRun || Date.now() - startedAt >= maxDurationMs) {
+    // 下一批前再次校验批数、取消信号与剩余预算，避免达上限后做无意义的限流等待。
+    const remainingMs = maxDurationMs - (Date.now() - startedAt);
+    if (batchesExecuted >= maxBatchesPerRun || Boolean(signal?.aborted) || remainingMs <= 0) {
       reachedBatchLimit = true;
       break;
     }
 
     if (batchPauseMs > 0) {
+      const sleepMs = Math.min(batchPauseMs, remainingMs);
       const aborted = await sleepWithAbort({
-        ms: batchPauseMs,
+        ms: sleepMs,
         signals: [signal, lease?.signal]
       });
-      if (aborted) {
-        lease?.assertValid();
+      lease?.assertValid();
+      if (aborted || sleepMs < batchPauseMs || isBudgetOrSignalStopped()) {
         reachedBatchLimit = true;
         break;
       }

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { coreOceanBaseTtlRegistry } from '@fastgpt/dal/db/oceanbase/ttl/registry';
+import { validateOceanBaseTtlPolicies } from '@fastgpt/dal/db/oceanbase/ttl/types';
 import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
 import { createMockOceanBaseKysely } from '@fastgpt/dal/testing';
 import { configureDalRuntime } from '../../../common/db/dalRuntime';
@@ -72,7 +73,11 @@ describe('@fastgpt/service/common/db/oceanbaseTtl', () => {
       }
     });
 
-    expect(coreOceanBaseTtlRegistry.size).toBe(0);
+    const corePolicies = coreOceanBaseTtlRegistry.snapshot();
+    expect(() => validateOceanBaseTtlPolicies(corePolicies)).not.toThrow();
+    for (const policy of corePolicies) {
+      expect(policy.id.startsWith('core.')).toBe(true);
+    }
     expect(acquiredKeys).toEqual(['ob-ttl-cleanup:core:main']);
     expect(report).toMatchObject({
       scope: 'core',

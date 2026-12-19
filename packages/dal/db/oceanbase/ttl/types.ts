@@ -116,6 +116,13 @@ export type OceanBaseTtlRunDefaults = {
   readonly batchPauseMs?: number;
 };
 
+export type OceanBaseTtlExecutionLimits = {
+  batchSize: number;
+  maxBatchesPerRun: number;
+  maxDurationMs: number;
+  batchPauseMs: number;
+};
+
 export type OceanBaseTtlTableRunStatus =
   | 'completed'
   | 'capped'
@@ -199,6 +206,67 @@ const assertSafeIntegerRange = ({
       message: `OceanBase TTL policy "${policy.id}" requires ${label} to be an integer ${rangeDesc}, received ${String(value)}`
     });
   }
+};
+
+/** 归并策略配置、运行默认值与框架默认常量，并共用同一套整数范围校验。 */
+export const resolveOceanBaseTtlExecutionLimits = ({
+  policy,
+  defaults
+}: {
+  policy: Pick<
+    OceanBaseTtlPolicy,
+    | 'id'
+    | 'table'
+    | 'datasource'
+    | 'batchSize'
+    | 'maxBatchesPerRun'
+    | 'maxDurationMs'
+    | 'batchPauseMs'
+  >;
+  defaults?: OceanBaseTtlRunDefaults;
+}): OceanBaseTtlExecutionLimits => {
+  const batchSize = policy.batchSize ?? defaults?.batchSize ?? DEFAULT_OCEANBASE_TTL_BATCH_SIZE;
+  const maxBatchesPerRun =
+    policy.maxBatchesPerRun ??
+    defaults?.maxBatchesPerRun ??
+    DEFAULT_OCEANBASE_TTL_MAX_BATCHES_PER_RUN;
+  const maxDurationMs =
+    policy.maxDurationMs ?? defaults?.maxDurationMs ?? DEFAULT_OCEANBASE_TTL_MAX_DURATION_MS;
+  const batchPauseMs =
+    policy.batchPauseMs ?? defaults?.batchPauseMs ?? DEFAULT_OCEANBASE_TTL_BATCH_PAUSE_MS;
+
+  assertSafeIntegerRange({
+    value: batchSize,
+    label: 'batchSize',
+    min: 1,
+    max: MAX_OCEANBASE_TTL_BATCH_SIZE,
+    policy
+  });
+  assertSafeIntegerRange({
+    value: maxBatchesPerRun,
+    label: 'maxBatchesPerRun',
+    min: 1,
+    policy
+  });
+  assertSafeIntegerRange({
+    value: maxDurationMs,
+    label: 'maxDurationMs',
+    min: 1,
+    policy
+  });
+  assertSafeIntegerRange({
+    value: batchPauseMs,
+    label: 'batchPauseMs',
+    min: 0,
+    policy
+  });
+
+  return {
+    batchSize,
+    maxBatchesPerRun,
+    maxDurationMs,
+    batchPauseMs
+  };
 };
 
 const cloneAndFreezePolicy = (policy: OceanBaseTtlPolicy): OceanBaseTtlPolicy => {
@@ -334,39 +402,7 @@ export const validateOceanBaseTtlPolicy = (policy: OceanBaseTtlPolicy): void => 
     }
   }
 
-  if (policy.batchSize !== undefined) {
-    assertSafeIntegerRange({
-      value: policy.batchSize,
-      label: 'batchSize',
-      min: 1,
-      max: MAX_OCEANBASE_TTL_BATCH_SIZE,
-      policy
-    });
-  }
-  if (policy.maxBatchesPerRun !== undefined) {
-    assertSafeIntegerRange({
-      value: policy.maxBatchesPerRun,
-      label: 'maxBatchesPerRun',
-      min: 1,
-      policy
-    });
-  }
-  if (policy.maxDurationMs !== undefined) {
-    assertSafeIntegerRange({
-      value: policy.maxDurationMs,
-      label: 'maxDurationMs',
-      min: 1,
-      policy
-    });
-  }
-  if (policy.batchPauseMs !== undefined) {
-    assertSafeIntegerRange({
-      value: policy.batchPauseMs,
-      label: 'batchPauseMs',
-      min: 0,
-      policy
-    });
-  }
+  resolveOceanBaseTtlExecutionLimits({ policy });
 };
 
 /** 校验策略列表中每条策略合法且 `id` 全局唯一。 */

@@ -131,6 +131,117 @@ export class DbRecordCorruptedError extends DbError {
 
 export const isDbError = (error: unknown): error is DbError => error instanceof DbError;
 
+const MAX_ERROR_CAUSE_DEPTH = 3;
+const SAFE_ERROR_TOKEN_RE = /^[A-Za-z0-9_.-]{1,64}$/;
+const SAFE_SQL_STATE_RE = /^[A-Za-z0-9]{1,10}$/;
+
+const walkErrorChain = (error: unknown): object[] => {
+  const nodes: object[] = [];
+  const visited = new Set<object>();
+  let current: unknown = error;
+
+  for (let depth = 0; depth <= MAX_ERROR_CAUSE_DEPTH; depth += 1) {
+    if (current === null || current === undefined || typeof current !== 'object') {
+      break;
+    }
+    if (visited.has(current)) {
+      break;
+    }
+    visited.add(current);
+    nodes.push(current);
+    current = (current as { cause?: unknown }).cause;
+  }
+
+  return nodes;
+};
+
+export type SafeDbErrorLogFields = {
+  errorName: string;
+  errorCode?: string | number;
+  dbErrno?: number;
+  dbCode?: string;
+  sqlState?: string;
+  errorSummary: string;
+};
+
+/**
+ * 提取可安全写入结构化日志与 OTel 的脱敏数据库错误字段。
+ *
+ * 绝不导出原始 `Error` 实例、`cause`、`stack`、`sql` 或驱动 `message`/`sqlMessage`
+ * （`mysql2` 会将展开后的绑定参数挂在 `error.sql`，OTel sink 会递归序列化 `cause`）。
+ */
+export const buildSafeDbErrorLogFields = (error: unknown): SafeDbErrorLogFields => {
+  if (error === null || error === undefined || typeof error !== 'object') {
+    return {
+      errorName: typeof error,
+      errorSummary: 'Non-error value thrown'
+    };
+  }
+
+  const rawName = error instanceof Error ? error.name : undefined;
+  const errorName = rawName !== undefined && SAFE_ERROR_TOKEN_RE.test(rawName) ? rawName : 'Error';
+
+  let errorCode: string | number | undefined;
+  if (error instanceof DbError) {
+    errorCode = error.code;
+  } else {
+    const rawTopCode = (error as { code?: unknown }).code;
+    if (typeof rawTopCode === 'number' && Number.isFinite(rawTopCode)) {
+      errorCode = rawTopCode;
+    } else if (typeof rawTopCode === 'string' && SAFE_ERROR_TOKEN_RE.test(rawTopCode)) {
+      errorCode = rawTopCode;
+    }
+  }
+
+  let dbErrno: number | undefined;
+  let dbCode: string | undefined;
+  let sqlState: string | undefined;
+
+  for (const node of walkErrorChain(error)) {
+    const record = node as Record<string, unknown>;
+    if (
+      dbErrno === undefined &&
+      typeof record.errno === 'number' &&
+      Number.isFinite(record.errno)
+    ) {
+      dbErrno = record.errno;
+    }
+    if (dbCode === undefined && !(node instanceof DbError)) {
+      const rawCode = record.code;
+      if (typeof rawCode === 'string' && SAFE_ERROR_TOKEN_RE.test(rawCode)) {
+        dbCode = rawCode;
+      }
+    }
+    if (sqlState === undefined) {
+      const rawSqlState = record.sqlState;
+      if (typeof rawSqlState === 'string' && SAFE_SQL_STATE_RE.test(rawSqlState)) {
+        sqlState = rawSqlState;
+      }
+    }
+  }
+
+  const errorSummary =
+    error instanceof DbError
+      ? error.message
+      : [
+          errorName,
+          dbCode ?? (errorCode !== undefined ? String(errorCode) : undefined),
+          dbErrno !== undefined ? `errno=${dbErrno}` : undefined,
+          sqlState !== undefined ? `sqlState=${sqlState}` : undefined
+        ]
+          .filter((part): part is string => part !== undefined)
+          .join(' ') || errorName;
+
+  return {
+    errorName,
+    ...(errorCode !== undefined ? { errorCode } : {}),
+    ...(dbErrno !== undefined ? { dbErrno } : {}),
+    ...(dbCode !== undefined ? { dbCode } : {}),
+    ...(sqlState !== undefined ? { sqlState } : {}),
+    errorSummary
+  };
+};
+
 const getRawErrorIdentifiers = (
   error: unknown
 ): { codes: Array<string | number>; messages: string[]; cause?: unknown } => {

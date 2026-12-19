@@ -4,11 +4,17 @@ import {
   RedisLeaseUnavailableError,
   type WithLeaseOptions
 } from '../../../redis/caches/lease';
-import { DbConfigurationError } from '../../errors';
+import {
+  buildSafeDbErrorLogFields,
+  DbConfigurationError,
+  DbTransactionOutcomeUnknownError,
+  isDbTransactionOutcomeUnknownError,
+  type SafeDbErrorLogFields
+} from '../../errors';
 import { getConfiguredDbRuntime, getDbRuntime, type DbRuntime } from '../../runtime';
 import type { DbDatasource, DbLogger } from '../../types';
 import { getOceanBaseExecutor } from '../base';
-import { runOceanBaseTtlPolicy } from './executor';
+import { runOceanBaseTtlPolicy, type OceanBaseTtlBatchProgress } from './executor';
 import {
   buildOceanBaseTtlLeaseKey,
   DEFAULT_OCEANBASE_TTL_LEASE_TTL_MS,
@@ -127,8 +133,18 @@ const resolveActiveOceanBaseRuntime = (explicitRuntime?: DbRuntime): DbRuntime =
   return runtime;
 };
 
-const formatErrorMessage = (error: unknown): string =>
-  error instanceof Error ? error.message : String(error);
+const buildSafeTtlErrorLogFields = (
+  error: unknown
+): SafeDbErrorLogFields & { errorReason?: OceanBaseTtlError['reason'] } => {
+  const base = buildSafeDbErrorLogFields(error);
+  if (error instanceof OceanBaseTtlError) {
+    return {
+      ...base,
+      errorReason: error.reason
+    };
+  }
+  return base;
+};
 
 /**
  * 分布式互斥执行指定作用域（`core` / `pro`）的 OceanBase TTL 分批清理：
@@ -225,17 +241,22 @@ export const runOceanBaseTtlCleanup = async ({
             }
             lease.assertValid();
             const tableStartedAt = Date.now();
+            let confirmedProgress: OceanBaseTtlBatchProgress | undefined;
 
             try {
               const tableReport = await runOceanBaseTtlPolicy({
                 db,
                 policy,
                 physicalDatasource,
+                runtime,
                 now,
                 defaults,
                 lease,
                 signal,
-                logger
+                logger,
+                onBatchCommitted: (progress) => {
+                  confirmedProgress = progress;
+                }
               });
               tableReports.push(tableReport);
               dsDeleted += tableReport.deletedRows;
@@ -262,14 +283,31 @@ export const runOceanBaseTtlCleanup = async ({
               ) {
                 throw error;
               }
+              // 提交结果未知必须穿透单表隔离并保留 cause，严禁误报为普通 failed 或触发重放。
+              if (isDbTransactionOutcomeUnknownError(error)) {
+                throw error instanceof DbTransactionOutcomeUnknownError
+                  ? error
+                  : new DbTransactionOutcomeUnknownError(error);
+              }
 
-              const errorMessage = formatErrorMessage(error);
+              const errorFields = buildSafeTtlErrorLogFields(error);
+              const committedScannedRows = confirmedProgress?.scannedRows ?? 0;
+              const committedDeletedRows = confirmedProgress?.deletedRows ?? 0;
+              const committedChildDeletedRows = confirmedProgress?.childDeletedRows ?? 0;
+              const committedBatchesExecuted = confirmedProgress?.batchesExecuted ?? 0;
+
+              dsDeleted += committedDeletedRows;
+              dsChildDeleted += committedChildDeletedRows;
+
               logger.error('OceanBase TTL cleanup failed for table', {
                 scope: parsedScope,
                 datasource: physicalDatasource,
                 policyId: policy.id,
                 table: policy.table,
-                error
+                batchesExecuted: committedBatchesExecuted,
+                deletedRows: committedDeletedRows,
+                childDeletedRows: committedChildDeletedRows,
+                ...errorFields
               });
               tableReports.push({
                 id: policy.id,
@@ -277,14 +315,14 @@ export const runOceanBaseTtlCleanup = async ({
                 datasource: policy.datasource,
                 physicalDatasource,
                 status: 'failed',
-                cutoff: null,
-                scannedRows: 0,
-                deletedRows: 0,
-                childDeletedRows: 0,
-                batchesExecuted: 0,
+                cutoff: confirmedProgress?.cutoff ?? null,
+                scannedRows: committedScannedRows,
+                deletedRows: committedDeletedRows,
+                childDeletedRows: committedChildDeletedRows,
+                batchesExecuted: committedBatchesExecuted,
                 reachedBatchLimit: false,
                 durationMs: Date.now() - tableStartedAt,
-                errorMessage
+                errorMessage: errorFields.errorSummary
               });
             }
           }
@@ -377,7 +415,7 @@ export const createOceanBaseTtlScheduler = ({
           const logger = runOptions.logger ?? runtime.getLogger();
           logger.error('Scheduled OceanBase TTL cleanup run failed', {
             scope: runOptions.scope,
-            error
+            ...buildSafeTtlErrorLogFields(error)
           });
         }
         return undefined;
