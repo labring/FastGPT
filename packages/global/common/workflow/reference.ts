@@ -434,10 +434,7 @@ export const mapWorkflowInputReferenceValues = ({
 };
 
 /** 子节点清单仅在容器系统字段中具有结构语义。 */
-export const isContainerChildListInput = (
-  input: FlowNodeInputItemType,
-  flowNodeType?: FlowNodeTypeEnum
-) =>
+const isContainerChildListInput = (input: FlowNodeInputItemType, flowNodeType?: FlowNodeTypeEnum) =>
   input.key === NodeInputKeyEnum.childrenNodeIdList &&
   input.canEdit !== true &&
   flowNodeType !== undefined &&

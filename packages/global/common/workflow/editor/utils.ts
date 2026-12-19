@@ -27,7 +27,7 @@ import { areWorkflowNodesInSameScope } from '../reference';
 import type { LLMModelDataType } from '../../../core/ai/model/schema';
 import type { WorkflowEnvironmentModel } from '../../../core/workflow/editor/types';
 
-export type WorkflowInputNameSource = {
+type WorkflowInputNameSource = {
   key: string;
   label?: string;
   debugLabel?: string;

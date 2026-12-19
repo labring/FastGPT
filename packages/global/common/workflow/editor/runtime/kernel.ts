@@ -1,6 +1,5 @@
 import { getWorkflowInputReferences, workflowInputUsesSecretValues } from '../../reference';
 import type { FlowNodeTypeEnum } from '../../../../core/workflow/node/constant';
-import { isReferenceOptionFormItem } from '../../../../core/workflow/template/system/interactive/constants';
 import type {
   FlowNodeInputItemType,
   FlowNodeOutputItemType
@@ -98,17 +97,6 @@ export const getError = (
   code,
   message
 });
-
-/** 每个动态选项字段保留一个引用组，缺省值也参与必填校验。 */
-export const getFormOptionReferenceGroups = (value: unknown): unknown[] =>
-  Array.isArray(value)
-    ? value.flatMap((item: unknown) =>
-        isObject(item) &&
-        isReferenceOptionFormItem({ type: item.type, listInputType: item.listInputType })
-          ? [item.listReference]
-          : []
-      )
-    : [];
 
 /** 编辑器建立引用索引时，显式凭据引用也需要关联到上游节点。 */
 export const getInputReferences = (input: FlowNodeInputItemType, flowNodeType?: FlowNodeTypeEnum) =>
