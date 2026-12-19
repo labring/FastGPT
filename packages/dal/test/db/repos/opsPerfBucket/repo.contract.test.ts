@@ -24,6 +24,7 @@ import {
   createMockOceanBaseKysely,
   createMongoTestHarness,
   createOceanBaseTestHarness,
+  explainCapturedOceanBaseQueries,
   getMongoServerTime,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
@@ -2036,54 +2037,38 @@ describe('OpsPerfBucketRepository separate log database, legacy index upgrade, e
 
       await sql`ANALYZE TABLE \`ops_perf_buckets\``.execute(obLogDb);
 
-      const explainQuery = async (query: CompiledQuery): Promise<string> => {
-        const res = await obLogDb.executeQuery<Record<string, unknown>>(
-          CompiledQuery.raw(`EXPLAIN ${query.sql}`, [...query.parameters])
-        );
-        return res.rows
-          .map((row) =>
-            Object.values(row ?? {})
-              .map(String)
-              .join(' ')
-          )
-          .join('\n');
-      };
-
       const startTime = new Date(baseHour.getTime() - 2 * 3_600_000);
-      const executor = obLogDb.getExecutor();
-      const executeSpy = vi.spyOn(executor, 'executeQuery');
-      try {
-        await repo.findByDomainSince({
-          domain: 'dataset.search',
-          granularity: '1h',
-          startTime
-        });
-        const rangeQuery = executeSpy.mock.calls
-          .map(([query]) => query)
-          .find((query) => query.sql.toLowerCase().includes('from `ops_perf_buckets`'));
-        expect(rangeQuery).toBeDefined();
-        const rangePlan = await explainQuery(rangeQuery!);
-        expect(rangePlan).toContain('fg_ops_perf_bkt_dom_g_bt');
-        expect(rangePlan).not.toContain('TABLE FULL SCAN');
+      const rangePlans = await explainCapturedOceanBaseQueries({
+        db: obLogDb,
+        run: () =>
+          repo.findByDomainSince({
+            domain: 'dataset.search',
+            granularity: '1h',
+            startTime
+          })
+      });
+      const rangePlan = rangePlans.find((item) =>
+        item.sql.toLowerCase().includes('from `ops_perf_buckets`')
+      );
+      expect(rangePlan).toBeDefined();
+      expect(rangePlan!.plan).toContain('fg_ops_perf_bkt_dom_g_bt');
+      expect(rangePlan!.plan).not.toContain('TABLE FULL SCAN');
 
-        executeSpy.mockClear();
-        await repo.findByDomainSince({
-          domain: 'dataset.search',
-          granularity: '1h',
-          startTime,
-          searchMode: 'embedding',
-          indexScale: 's_10k'
-        });
-        const dimsQuery = executeSpy.mock.calls
-          .map(([query]) => query)
-          .find((query) => query.sql.includes('`dim_search_mode` = ?'));
-        expect(dimsQuery).toBeDefined();
-        const dimsPlan = await explainQuery(dimsQuery!);
-        expect(dimsPlan).toMatch(/fg_ops_perf_bkt_dom_dims|fg_ops_perf_bkt_dom_g_bt/);
-        expect(dimsPlan).not.toContain('TABLE FULL SCAN');
-      } finally {
-        executeSpy.mockRestore();
-      }
+      const dimsPlans = await explainCapturedOceanBaseQueries({
+        db: obLogDb,
+        run: () =>
+          repo.findByDomainSince({
+            domain: 'dataset.search',
+            granularity: '1h',
+            startTime,
+            searchMode: 'embedding',
+            indexScale: 's_10k'
+          })
+      });
+      const dimsPlan = dimsPlans.find((item) => item.sql.includes('`dim_search_mode` = ?'));
+      expect(dimsPlan).toBeDefined();
+      expect(dimsPlan!.plan).toMatch(/fg_ops_perf_bkt_dom_dims|fg_ops_perf_bkt_dom_g_bt/);
+      expect(dimsPlan!.plan).not.toContain('TABLE FULL SCAN');
 
       const txExplainTarget = {
         domain: 'dataset.search' as const,
@@ -2123,7 +2108,10 @@ describe('OpsPerfBucketRepository separate log database, legacy index upgrade, e
         { dialect: 'oceanbase', datasource: 'log' }
       );
       expect(capturedLockQuery).toBeDefined();
-      const lockPlan = await explainQuery(capturedLockQuery!);
+      const lockExplainRes = await obLogDb.executeQuery<Record<string, unknown>>(
+        CompiledQuery.raw(`EXPLAIN ${capturedLockQuery!.sql}`, [...capturedLockQuery!.parameters])
+      );
+      const lockPlan = JSON.stringify(lockExplainRes.rows);
       expect(lockPlan).toContain('fg_ops_perf_bkt_uq');
       expect(lockPlan).not.toContain('TABLE FULL SCAN');
     } finally {

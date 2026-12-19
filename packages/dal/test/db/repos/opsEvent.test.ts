@@ -1,4 +1,4 @@
-import { CompiledQuery, sql } from 'kysely';
+import { sql } from 'kysely';
 import type { Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -25,6 +25,7 @@ import {
   createMockOceanBaseKysely,
   createMongoTestHarness,
   createOceanBaseTestHarness,
+  explainCapturedOceanBaseQueries,
   getMongoServerTime,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
@@ -1648,61 +1649,41 @@ describe('OpsEventRepository live contract (MongoDB + OceanBase)', () => {
             .execute();
           await sql`ANALYZE TABLE \`ops_events\``.execute(obDb);
 
-          const executeSpy = vi.spyOn(obDb.getExecutor(), 'executeQuery');
-          try {
-            await repo.listRecentByResource({
-              domain: 'sandbox',
-              resourceId: exactResSlash,
-              limit: 10
-            });
-            const recentQuery = executeSpy.mock.calls
-              .map(([query]) => query)
-              .find((query) => query.sql.toLowerCase().includes('from `ops_events`'));
-            expect(recentQuery).toBeDefined();
-            const recentExplain = await obDb.executeQuery<Record<string, unknown>>(
-              CompiledQuery.raw(`EXPLAIN ${recentQuery!.sql}`, [...recentQuery!.parameters])
-            );
-            const recentPlan = recentExplain.rows
-              .map((row) =>
-                Object.values(row ?? {})
-                  .map(String)
-                  .join(' ')
-              )
-              .join('\n');
-            expect(recentPlan).toContain('fg_ops_evt_dom_res_ct_id');
-            expect(recentPlan).not.toContain('TABLE FULL SCAN');
+          const recentPlans = await explainCapturedOceanBaseQueries({
+            db: obDb,
+            run: () =>
+              repo.listRecentByResource({
+                domain: 'sandbox',
+                resourceId: exactResSlash,
+                limit: 10
+              })
+          });
+          const recentPlan = recentPlans.find((item) =>
+            item.sql.toLowerCase().includes('from `ops_events`')
+          );
+          expect(recentPlan).toBeDefined();
+          expect(recentPlan!.plan).toContain('fg_ops_evt_dom_res_ct_id');
+          expect(recentPlan!.plan).not.toContain('TABLE FULL SCAN');
 
-            executeSpy.mockClear();
-            await repo.findPage({
-              domain: 'sandbox',
-              since,
-              resourceId: exactResSlash,
-              offset: 0,
-              pageSize: 10
-            });
-            const pageQuery = executeSpy.mock.calls
-              .map(([query]) => query)
-              .find(
-                (query) =>
-                  query.sql.toLowerCase().includes('order by') &&
-                  query.sql.toLowerCase().includes('limit')
-              );
-            expect(pageQuery).toBeDefined();
-            const pageExplain = await obDb.executeQuery<Record<string, unknown>>(
-              CompiledQuery.raw(`EXPLAIN ${pageQuery!.sql}`, [...pageQuery!.parameters])
-            );
-            const pagePlan = pageExplain.rows
-              .map((row) =>
-                Object.values(row ?? {})
-                  .map(String)
-                  .join(' ')
-              )
-              .join('\n');
-            expect(pagePlan).toContain('fg_ops_evt_dom_res_ct_id');
-            expect(pagePlan).not.toContain('TABLE FULL SCAN');
-          } finally {
-            executeSpy.mockRestore();
-          }
+          const pagePlans = await explainCapturedOceanBaseQueries({
+            db: obDb,
+            run: () =>
+              repo.findPage({
+                domain: 'sandbox',
+                since,
+                resourceId: exactResSlash,
+                offset: 0,
+                pageSize: 10
+              })
+          });
+          const pagePlan = pagePlans.find(
+            (item) =>
+              item.sql.toLowerCase().includes('order by') &&
+              item.sql.toLowerCase().includes('limit')
+          );
+          expect(pagePlan).toBeDefined();
+          expect(pagePlan!.plan).toContain('fg_ops_evt_dom_res_ct_id');
+          expect(pagePlan!.plan).not.toContain('TABLE FULL SCAN');
         }
       });
     });

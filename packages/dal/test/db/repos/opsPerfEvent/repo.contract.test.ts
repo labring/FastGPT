@@ -1,4 +1,4 @@
-import { CompiledQuery, sql } from 'kysely';
+import { sql } from 'kysely';
 import { Mongoose, Schema, Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -21,6 +21,7 @@ import {
   createMockOceanBaseKysely,
   createMongoTestHarness,
   createOceanBaseTestHarness,
+  explainCapturedOceanBaseQueries,
   getMongoServerTime,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
@@ -504,49 +505,36 @@ describe('OpsPerfEventRepository live contract (MongoDB + OceanBase shared mode)
         });
         expect(activeDomainPage.total).toBe(3);
 
-        let activeByRes: Awaited<ReturnType<typeof repo.findPage>>;
+        let activeByRes: Awaited<ReturnType<typeof repo.findPage>> | undefined;
         if (backend.dialect === 'oceanbase') {
           const obLogDb = getObLogDb();
-          const executor = obLogDb.getExecutor();
-          const executeSpy = vi.spyOn(executor, 'executeQuery');
-          let capturedPageQuery: CompiledQuery | undefined;
-          try {
-            activeByRes = await repo.findPage({
-              domain: 'dataset.search',
-              startTime: baseTime,
-              resourceId: ds1,
-              searchMode: 'embedding',
-              indexScale: 'm_100k',
-              pageNum: 1,
-              pageSize: 10
-            });
-            capturedPageQuery = executeSpy.mock.calls
-              .map(([query]) => query)
-              .find(
-                (query) =>
-                  query.sql.toLowerCase().includes('select') &&
-                  query.sql.includes('ops_perf_event_resources') &&
-                  query.sql.toLowerCase().includes('order by') &&
-                  query.sql.toLowerCase().includes('limit')
-              );
-          } finally {
-            executeSpy.mockRestore();
-          }
-          expect(capturedPageQuery).toBeDefined();
-
           // 直接对仓储实际编译的分页 SQL 执行 EXPLAIN，确认 EXISTS 子查询命中 fg_ops_perf_evt_res_lookup 前缀。
           await sql`ANALYZE TABLE \`ops_perf_events\``.execute(obLogDb);
           await sql`ANALYZE TABLE \`ops_perf_event_resources\``.execute(obLogDb);
-          const explainRes = await obLogDb.executeQuery<Record<string, unknown>>(
-            CompiledQuery.raw(`EXPLAIN ${capturedPageQuery!.sql}`, [
-              ...capturedPageQuery!.parameters
-            ])
+          const queryPlans = await explainCapturedOceanBaseQueries({
+            db: obLogDb,
+            run: async () => {
+              activeByRes = await repo.findPage({
+                domain: 'dataset.search',
+                startTime: baseTime,
+                resourceId: ds1,
+                searchMode: 'embedding',
+                indexScale: 'm_100k',
+                pageNum: 1,
+                pageSize: 10
+              });
+            }
+          });
+          const pagePlan = queryPlans.find(
+            (item) =>
+              item.sql.toLowerCase().includes('select') &&
+              item.sql.includes('ops_perf_event_resources') &&
+              item.sql.toLowerCase().includes('order by') &&
+              item.sql.toLowerCase().includes('limit')
           );
-          const explainPlanText = explainRes.rows
-            .map((row) => Object.values(row).map(String).join(' '))
-            .join('\n');
-          expect(explainPlanText).toContain('ops_perf_event_resources');
-          expect(explainPlanText).toContain('fg_ops_perf_evt_res_lookup');
+          expect(pagePlan).toBeDefined();
+          expect(pagePlan!.plan).toContain('ops_perf_event_resources');
+          expect(pagePlan!.plan).toContain('fg_ops_perf_evt_res_lookup');
         } else {
           activeByRes = await repo.findPage({
             domain: 'dataset.search',
@@ -558,8 +546,8 @@ describe('OpsPerfEventRepository live contract (MongoDB + OceanBase shared mode)
             pageSize: 10
           });
         }
-        expect(activeByRes.total).toBe(1);
-        expect(activeByRes.list[0]?.reason).toBe('sample');
+        expect(activeByRes?.total).toBe(1);
+        expect(activeByRes?.list[0]?.reason).toBe('sample');
 
         const byReason = await repo.findPage({
           domain: 'dataset.search',
@@ -1460,43 +1448,28 @@ describe('OpsPerfEventRepository live contract (MongoDB + OceanBase shared mode)
           await sql`ANALYZE TABLE \`ops_perf_events\``.execute(obLogDb);
           await sql`ANALYZE TABLE \`ops_perf_event_resources\``.execute(obLogDb);
 
-          const executeSpy = vi.spyOn(obLogDb.getExecutor(), 'executeQuery');
-          let capturedPageQuery: CompiledQuery | undefined;
-          try {
-            const res = await repo.findPage({
-              domain: 'dataset.search',
-              startTime: new Date(now.getTime() - 200 * 1_000),
-              resourceId: 'ds\\1',
-              pageNum: 1,
-              pageSize: 10
-            });
-            expect(res.total).toBe(1);
-            capturedPageQuery = executeSpy.mock.calls
-              .map(([query]) => query)
-              .find(
-                (query) =>
-                  query.sql.toLowerCase().includes('select') &&
-                  query.sql.includes('ops_perf_event_resources') &&
-                  query.sql.toLowerCase().includes('order by')
-              );
-          } finally {
-            executeSpy.mockRestore();
-          }
-          expect(capturedPageQuery).toBeDefined();
-          const explainRes = await obLogDb.executeQuery<Record<string, unknown>>(
-            CompiledQuery.raw(`EXPLAIN ${capturedPageQuery!.sql}`, [
-              ...capturedPageQuery!.parameters
-            ])
+          const queryPlans = await explainCapturedOceanBaseQueries({
+            db: obLogDb,
+            run: async () => {
+              const res = await repo.findPage({
+                domain: 'dataset.search',
+                startTime: new Date(now.getTime() - 200 * 1_000),
+                resourceId: 'ds\\1',
+                pageNum: 1,
+                pageSize: 10
+              });
+              expect(res.total).toBe(1);
+            }
+          });
+          const pagePlan = queryPlans.find(
+            (item) =>
+              item.sql.toLowerCase().includes('select') &&
+              item.sql.includes('ops_perf_event_resources') &&
+              item.sql.toLowerCase().includes('order by')
           );
-          const planText = explainRes.rows
-            .map((row) =>
-              Object.values(row ?? {})
-                .map(String)
-                .join(' ')
-            )
-            .join('\n');
-          expect(planText).toContain('fg_ops_perf_evt_res_lookup');
-          expect(planText).not.toContain('TABLE FULL SCAN');
+          expect(pagePlan).toBeDefined();
+          expect(pagePlan!.plan).toContain('fg_ops_perf_evt_res_lookup');
+          expect(pagePlan!.plan).not.toContain('TABLE FULL SCAN');
         }
       });
     });
