@@ -56,7 +56,8 @@ function isInclude(value: any, target: any) {
   } else if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
     // any 类型的变量也提供「包含/不包含」，运行时可能拿到数字、布尔等非字符串值；
     // 与 startWith/endWith 一样先转成字符串再匹配，直接返回 false 会让「不包含」恒真。
-    return String(value).includes(target);
+    if (target === undefined || target === null) return false;
+    return String(value).includes(String(target));
   } else {
     return false;
   }
@@ -72,6 +73,8 @@ function checkCondition(condition: VariableConditionEnum, inputValue: any, value
   // null/undefined 仍视为不匹配。
   const getInputText = () =>
     inputValue === undefined || inputValue === null ? undefined : String(inputValue).trim();
+  // 右侧引用变量缺失时是 undefined/null；直接传给字符串方法会被当成字面量 "undefined"/"null" 匹配文本。
+  const getTargetText = () => (value === undefined || value === null ? undefined : String(value));
 
   const operations: Record<VariableConditionEnum, () => boolean> = {
     [VariableConditionEnum.isEmpty]: () => isEmpty(inputValue),
@@ -91,8 +94,18 @@ function checkCondition(condition: VariableConditionEnum, inputValue: any, value
     [VariableConditionEnum.notInclude]: () => !isInclude(inputValue, value),
 
     // string
-    [VariableConditionEnum.startWith]: () => getInputText()?.startsWith(value) ?? false,
-    [VariableConditionEnum.endWith]: () => getInputText()?.endsWith(value) ?? false,
+    [VariableConditionEnum.startWith]: () => {
+      const inputText = getInputText();
+      const targetText = getTargetText();
+      return (
+        inputText !== undefined && targetText !== undefined && inputText.startsWith(targetText)
+      );
+    },
+    [VariableConditionEnum.endWith]: () => {
+      const inputText = getInputText();
+      const targetText = getTargetText();
+      return inputText !== undefined && targetText !== undefined && inputText.endsWith(targetText);
+    },
     [VariableConditionEnum.reg]: () => {
       // 与「开始为/结束为」一致：any 类型变量运行时可能是数字、布尔等非字符串值，按文本匹配；
       // 右侧选择引用变量时，正则本身也可能不是字符串，直接调用 startsWith 会抛 TypeError。
