@@ -1,5 +1,7 @@
+import { createHash } from 'node:crypto';
 import { sql } from 'kysely';
 import { createEntityId, toUniqueEntityIds } from '@fastgpt/global/common/string/entityId';
+import { isDbUniqueConflictError } from '../../../errors';
 import { OceanBaseRepositoryBase } from '../../../oceanbase/base';
 import { clampQueryLimit, clampQueryOffset } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
@@ -184,21 +186,72 @@ export class OceanBaseChatInputGuideRepository
     data: CreateChatInputGuidesWriteInput;
     tx?: DbSession;
   }): Promise<number> {
-    const _executor = this.db(tx);
+    const executor = this.db(tx);
     const parsed = CreateChatInputGuidesWriteSchema.parse(data);
     const uniqueTexts = Array.from(new Set(parsed.textList));
+    if (uniqueTexts.length === 0) {
+      return 0;
+    }
 
-    // 事务内外统一通过 INSERT IGNORE + 生成列 fg_input_guide_app_text_sha 幂等跳过重复，返回实际新插入行数；
-    // 空数组仍直接进入 insertChunked，以保证首行校验 tx 方言/数据源与运行时状态。
-    return this.insertChunked({
-      rows: uniqueTexts.map((text) => ({
-        _id: createEntityId(),
-        app_id: parsed.appId,
-        text
-      })),
-      ignore: true,
-      tx
-    });
+    const isGuideTextDuplicateError = (error: unknown): boolean =>
+      isDbUniqueConflictError(error) &&
+      this.isUniqueConflictOnKey({
+        error,
+        table: ChatInputGuideTableName,
+        keyNames: ['fg_input_guide_app_text_sha']
+      });
+
+    let totalInserted = 0;
+    // 禁用 INSERT IGNORE（会把 1406/1366 等严格模式错误降级为静默截断并写入错误哈希）；
+    // 先按 (app_id, text_sha256) 预过滤再严格批量插入，并发撞 1062 时退回逐行仅跳过唯一冲突。
+    for (const chunk of this.chunkBatch(uniqueTexts)) {
+      const hashes = chunk.map((text) => createHash('sha256').update(text, 'utf8').digest('hex'));
+      const existingRows = await executor
+        .selectFrom(ChatInputGuideTableName)
+        .select('text_sha256')
+        .where('app_id', '=', parsed.appId)
+        .where('text_sha256', 'in', hashes)
+        .execute();
+      const existingHashes = new Set(existingRows.map((row) => row.text_sha256));
+      const rows = chunk
+        .filter((_, index) => !existingHashes.has(hashes[index]))
+        .map((text) => ({
+          _id: createEntityId(),
+          app_id: parsed.appId,
+          text
+        }));
+      if (rows.length === 0) {
+        continue;
+      }
+
+      try {
+        const result = await this.withUniqueConflict(
+          () => executor.insertInto(ChatInputGuideTableName).values(rows).executeTakeFirst(),
+          { table: ChatInputGuideTableName }
+        );
+        totalInserted += Number(result?.numInsertedOrUpdatedRows ?? 0n);
+      } catch (error) {
+        if (!isGuideTextDuplicateError(error)) {
+          throw error;
+        }
+        // 单条批量 INSERT 撞 1062 会整体回滚该语句（不中止外层事务），逐行严格插入精确统计新增行数。
+        for (const row of rows) {
+          try {
+            const singleRes = await this.withUniqueConflict(
+              () => executor.insertInto(ChatInputGuideTableName).values(row).executeTakeFirst(),
+              { table: ChatInputGuideTableName }
+            );
+            totalInserted += Number(singleRes?.numInsertedOrUpdatedRows ?? 0n);
+          } catch (rowError) {
+            if (!isGuideTextDuplicateError(rowError)) {
+              throw rowError;
+            }
+          }
+        }
+      }
+    }
+
+    return totalInserted;
   }
 
   async updateTextById({

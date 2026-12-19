@@ -76,7 +76,7 @@ describe('ChatInputGuideRepository OceanBase DDL & L0 SQL behavior', () => {
       if (q.sql.includes('count(*)')) {
         return { rows: [{ count: '1' }] };
       }
-      if (q.sql.startsWith('insert ignore')) {
+      if (q.sql.startsWith('insert into')) {
         return { rows: [], numAffectedRows: 1n };
       }
       if (q.sql.startsWith('update')) {
@@ -100,7 +100,9 @@ describe('ChatInputGuideRepository OceanBase DDL & L0 SQL behavior', () => {
         data: { appId: appId.toUpperCase(), textList: ['a', 'a'] }
       })
     ).toBe(1);
-    expect(queries[0].sql).toContain('insert ignore into `chat_input_guides`');
+    expect(queries[0].sql).toContain('select `text_sha256` from `chat_input_guides`');
+    expect(queries[1].sql).toContain('insert into `chat_input_guides`');
+    expect(queries[1].sql).not.toContain('insert ignore');
     expect(await repo.findPage({ appId, searchKey: 'A%B' })).toEqual({
       total: 1,
       list: [{ _id: id1, appId, text: '' }]
@@ -172,6 +174,59 @@ describe('ChatInputGuideRepository OceanBase DDL & L0 SQL behavior', () => {
     );
     await closeDbRuntime();
     await expect(cachedRepo.countByAppId({ appId })).rejects.toThrow(DbConfigurationError);
+  });
+
+  it('retries row-by-row strictly on concurrent 1062 and propagates non-1062 errors without INSERT IGNORE', async () => {
+    const appId = createEntityId();
+    let batchAttempted = false;
+    const { db, queries } = createMockOceanBaseKysely((q) => {
+      if (q.sql.startsWith('select')) {
+        return { rows: [] };
+      }
+      if (q.sql.startsWith('insert into')) {
+        if (!batchAttempted && q.parameters.includes('dup') && q.parameters.includes('fresh')) {
+          batchAttempted = true;
+          throw Object.assign(
+            new Error("Duplicate entry 'hash' for key 'fg_input_guide_app_text_sha'"),
+            { code: 'ER_DUP_ENTRY', errno: 1062 }
+          );
+        }
+        if (q.parameters.includes('dup')) {
+          throw Object.assign(
+            new Error("Duplicate entry 'hash' for key 'fg_input_guide_app_text_sha'"),
+            { code: 'ER_DUP_ENTRY', errno: 1062 }
+          );
+        }
+        if (q.parameters.includes('too-long')) {
+          throw Object.assign(new Error("Data too long for column 'text' at row 1"), {
+            code: 'ER_DATA_TOO_LONG',
+            errno: 1406
+          });
+        }
+        return { rows: [], numAffectedRows: 1n };
+      }
+      return { rows: [] };
+    });
+
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => db
+    });
+
+    const repo = injectRepo(ChatInputGuideRepoToken);
+    expect(
+      await repo.createManyIgnoreDuplicates({
+        data: { appId, textList: ['dup', 'fresh'] }
+      })
+    ).toBe(1);
+    expect(queries.some((q) => q.sql.includes('insert ignore'))).toBe(false);
+
+    await expect(
+      repo.createManyIgnoreDuplicates({
+        data: { appId, textList: ['too-long'] }
+      })
+    ).rejects.toThrow(/Data too long/);
   });
 });
 
