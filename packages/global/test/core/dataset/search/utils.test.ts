@@ -1,6 +1,13 @@
 import { describe, it, expect } from 'vitest';
+import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
+import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
+import { UserError } from '@fastgpt/global/common/error/utils';
 import {
+  assertSearchEmbeddingModelLimit,
   datasetSearchResultConcat,
+  hasMultipleDatasetEmbeddingModels,
+  isAutoRerankAuthFallbackError,
+  MAX_SEARCH_EMBEDDING_MODEL_GROUPS,
   normalizeRerankCandidateNum,
   rerankCandidateNumRange
 } from '@fastgpt/global/core/dataset/search/utils';
@@ -12,7 +19,7 @@ describe('datasetSearchResultConcat', () => {
   const createSearchItem = (
     id: string,
     q: string,
-    scores: { type: `${SearchScoreTypeEnum}`; value: number; index: number }[] = []
+    scores: SearchDataResponseItemType['score'] = []
   ): SearchDataResponseItemType => ({
     id,
     datasetId: 'dataset1',
@@ -789,5 +796,83 @@ describe('normalizeRerankCandidateNum', () => {
 
   it.each([10, 11, 55, 100])('preserves a valid integer %s', (value) => {
     expect(normalizeRerankCandidateNum(value)).toBe(value);
+  });
+});
+
+describe('hasMultipleDatasetEmbeddingModels', () => {
+  it('returns false for empty, single, same-model, or error-only extra datasets', () => {
+    expect(hasMultipleDatasetEmbeddingModels(undefined)).toBe(false);
+    expect(hasMultipleDatasetEmbeddingModels([])).toBe(false);
+    expect(hasMultipleDatasetEmbeddingModels([{ vectorModel: { modelId: 'm1' } }])).toBe(false);
+    expect(
+      hasMultipleDatasetEmbeddingModels([
+        { vectorModel: { modelId: 'm1' } },
+        { vectorModel: { modelId: 'm1' } }
+      ])
+    ).toBe(false);
+    expect(
+      hasMultipleDatasetEmbeddingModels([
+        { vectorModel: { modelId: 'm1' } },
+        { error: 'deleted', vectorModel: { modelId: 'm2' } }
+      ])
+    ).toBe(false);
+  });
+
+  it('returns true when at least two valid datasets use distinct embedding models (including model name fallback)', () => {
+    expect(
+      hasMultipleDatasetEmbeddingModels([
+        { vectorModel: { modelId: 'm1' } },
+        { vectorModel: { modelId: 'm2' } }
+      ])
+    ).toBe(true);
+    expect(
+      hasMultipleDatasetEmbeddingModels([
+        { vectorModel: { model: 'bge-m3' } },
+        { vectorModel: { model: 'text-embedding-3-small' } }
+      ])
+    ).toBe(true);
+    expect(
+      hasMultipleDatasetEmbeddingModels([
+        { vectorModel: { model: 'bge-m3' } },
+        { vectorModel: { model: 'bge-m3' } }
+      ])
+    ).toBe(false);
+  });
+});
+
+describe('assertSearchEmbeddingModelLimit', () => {
+  it('allows up to MAX_SEARCH_EMBEDDING_MODEL_GROUPS and throws UserConfigError when exceeded', () => {
+    expect(MAX_SEARCH_EMBEDDING_MODEL_GROUPS).toBe(10);
+    expect(() => assertSearchEmbeddingModelLimit(10)).not.toThrow();
+    expect(() => assertSearchEmbeddingModelLimit(11)).toThrowError(
+      expect.objectContaining({
+        name: 'UserConfigError',
+        displayMessage: 'dataset:search_embedding_models_exceed_limit'
+      })
+    );
+  });
+});
+
+describe('isAutoRerankAuthFallbackError', () => {
+  it.each([
+    new UserError(ModelErrEnum.unAuthModel),
+    TeamErrEnum.unAuthTeam,
+    ModelErrEnum.unAuthModel,
+    { statusText: TeamErrEnum.unAuthTeam },
+    { statusText: ModelErrEnum.unAuthModel },
+    { message: TeamErrEnum.unAuthTeam },
+    { message: ModelErrEnum.unAuthModel }
+  ])('returns true for auth fallback error: %o', (error) => {
+    expect(isAutoRerankAuthFallbackError(error)).toBe(true);
+  });
+
+  it.each([
+    new Error('Redis connection lost'),
+    { statusText: 'internal_error', message: 'timeout' },
+    'unknownError',
+    null,
+    undefined
+  ])('returns false for infrastructure or unrelated error: %o', (error) => {
+    expect(isAutoRerankAuthFallbackError(error)).toBe(false);
   });
 });

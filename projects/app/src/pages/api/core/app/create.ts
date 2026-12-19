@@ -290,6 +290,7 @@ export const onCreateApp = async ({
             chatConfig: workflow.chatConfig,
             teamId,
             tmbId,
+            isRoot,
             modelHandle,
             onToolDetailError: 'ignore',
             normalizeToolModelConfig: true

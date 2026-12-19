@@ -141,7 +141,6 @@
   "custom_plugin_user_guide_label": "دليل المستخدم",
   "custom_plugin_user_guide_placeholder": "استخدم صيغة Markdown",
   "dataset": "مجموعة البيانات",
-  "dataset.Select_dataset_model_tip": "يمكن اختيار مجموعات البيانات التي تستخدم نموذج التضمين نفسه فقط",
   "dataset.Missing_index_model": "نموذج التضمين مفقود",
   "dataset.Missing_index_model_select_tip": "لا يتوفر نموذج التضمين لهذه المجموعة، ولا يمكن اختيارها",
   "dataset.Configure_index_model_first": "اضبط نموذج التضمين أولًا",

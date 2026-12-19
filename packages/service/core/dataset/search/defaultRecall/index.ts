@@ -1,12 +1,28 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import {
   DatasetSearchModeEnum,
   DatasetSearchModeMap
 } from '@fastgpt/global/core/dataset/constants';
 import type { SearchDataResponseItemType } from '@fastgpt/global/core/dataset/type';
-import type { SearchDatasetDataProps, SearchDatasetDataResponse } from '../type';
+import type {
+  DatasetSearchEmbeddingUsage,
+  SearchDatasetDataProps,
+  SearchDatasetDataResponse
+} from '../type';
 import { formatDatasetDataValues } from '../../data/controller';
+import {
+  aggregateEmbeddingUsages,
+  buildNativeRecallGroupSpecs,
+  runRecallGroups,
+  type RecallGroup,
+  type RecallGroupOutput
+} from './groups';
+import { embeddingRecall } from './embeddingRecall';
+import { fullTextRecall } from './fullTextRecall';
 import { getImageCaptionQueries } from './imageCaption';
-import { multiQueryRecall } from './multiQueryRecall';
+import { multiQueryRecall, resolveCollectionFilterScope } from './multiQueryRecall';
 import { reRankSearchResults } from './rerank';
 import {
   concatWeightedRecallLists,
@@ -22,19 +38,15 @@ import {
 } from '../../../../common/opsPerf/datasetSearch';
 
 /**
- * 执行默认知识库召回主流程。
+ * 执行默认知识库召回主流程（统一三阶段多源检索底座）。
  *
- * 这条链路可以按“补充 query -> 多路召回 -> 分组融合 -> 精排/过滤 -> 输出格式化”理解：
- * 1. 输入阶段：`textQueries` 是已经完成 query extension 的文本问题；`imageQueries` 是图片
- *    URL 或 FastGPT 内部对象 key。图片会先尝试生成 caption，把图片补成一条可搜索的文本 query。
- * 2. 召回阶段：文本 query 与图片 caption 走 embedding/full-text 召回；原始图片在 embedding
- *    模型支持图片时额外走图片向量召回。任一图片处理失败只丢弃该图片路径，不影响其他 query。
- * 3. 融合阶段：先分别合并“用户文本”“图片 caption”“图片向量”三类结果，再按图文混合权重合成
- *    最终候选集；这样文本搜索保持主导，图片结果作为视觉补充，纯图片搜索则由图片结果主导。
- * 4. 精排与过滤阶段：rerank 只作用于用户文本召回，避免文本 rerank 误伤视觉相似结果；最终统一做
- *    去重、相似度阈值过滤和条数/token 预算裁剪。
- * 5. 输出阶段：只在返回前把 chunk 内容里的内部图片 key 替换为预览 URL，避免动态 URL 干扰中间去重
- *    和召回融合。
+ * 1. Stage 1（共享前置）：`textQueries` 已完成 query extension；此处统一生成一次 `imageCaptionQueries` 共享给全部分组。
+ * 2. Stage 2（分组并行召回）：`fullTextRecall` 合并为 1 组；`embedding` / `mixedRecall` 按 Embedding 模型分组并行召回
+ *    （有界并发 + 联动 `stopSignal` / Fail-Fast），同模型多库共享 1 次向量化与 1 次召回。
+ * 3. Stage 3（统一融合与精排）：
+ *    - 单组时直通单组结果，100% 保持原排序、阈值过滤与计费语义；
+ *    - 跨组时复用 `concatWeightedRecallLists`（等权 RRF）合并各组候选，再执行统一 Rerank；未成功重排时禁止按异构裸余弦分做阈值过滤；
+ *    - 同义词装饰与私有 S3 图片短链签发限定在原生 `nativeDatasetIds`，方便后续外部知识库分块自动跳过。
  */
 export async function searchDatasetData(
   props: SearchDatasetDataProps
@@ -54,10 +66,12 @@ export async function searchDatasetData(
     searchMode: inputSearchMode = DatasetSearchModeEnum.embedding,
     embeddingWeight = 0.5,
     usingReRank: inputUsingReRank = false,
+    isAutoReRank = false,
     rerankModel,
     rerankWeight = 0.5,
     rerankCandidateNum,
     datasetIds = [],
+    datasetModels,
     collectionFilterMatch,
     metadataFilterEnabled,
     readableCollectionIdList,
@@ -70,15 +84,18 @@ export async function searchDatasetData(
   const usingReRank = inputUsingReRank && !!reRankQuery && !!rerankModel;
   const buildAbortedSearchResponse = ({
     embeddingTokens = 0,
+    embeddingUsages = [],
     reRankInputTokens = 0,
     imageCaptionResult
   }: {
     embeddingTokens?: number;
+    embeddingUsages?: DatasetSearchEmbeddingUsage[];
     reRankInputTokens?: number;
     imageCaptionResult?: SearchDatasetDataResponse['imageCaptionResult'];
   } = {}): SearchDatasetDataResponse => ({
     searchRes: [],
     embeddingTokens,
+    embeddingUsages,
     reRankInputTokens,
     searchMode,
     limit: maxTokens,
@@ -91,8 +108,7 @@ export async function searchDatasetData(
     return buildAbortedSearchResponse();
   }
 
-  // Step 1: 图片先尝试转成文本描述。caption 会作为普通文本 query 参与后续召回，
-  // 这样即使 embedding 模型不支持图片，也能通过 VLM 描述获得一条文本检索路径。
+  // Stage 1: 图片先尝试转成文本描述，全请求只生成一次并共享给所有分组。
   const runImageCaption = () =>
     getImageCaptionQueries({
       vlmModel,
@@ -127,50 +143,286 @@ export async function searchDatasetData(
     return buildAbortedSearchResponse({ imageCaptionResult });
   }
 
-  // Step 2: 根据搜索模式决定两条召回链路各自取多少候选。
-  // embedding/full-text/mixed 三种模式最终都走同一个 multiQueryRecall，便于统一过滤集合范围。
+  // Stage 2: 按搜索模式与 Embedding 模型构造召回分组并行执行；
+  // - 单组（单模型或 fullTextRecall）：直通 multiQueryRecall，100% 保持原执行路径与排序语义；
+  // - 跨组（>=2 种不同 Embedding 模型）：在分组外共享执行 1 次集合过滤与（mixedRecall 下）1 次全局全文召回，
+  //   各模型组仅并行执行向量召回，按库维度过滤可读集合以提前短路空组，跨组等权 RRF 合并后再与全局全文按权重融合。
   const { embeddingLimit, fullTextLimit } = countRecallLimit(searchMode);
-  const {
-    textEmbeddingRecallResults,
-    imageCaptionEmbeddingRecallResults,
-    imageVectorRecallResults,
-    textFullTextRecallResults,
-    imageCaptionFullTextRecallResults,
-    tokens: embeddingTokens
-  } = await multiQueryRecall({
-    teamId,
+  const nativeGroupSpecs = buildNativeRecallGroupSpecs({
+    searchMode,
     datasetIds,
     model,
-    imageQueries,
-    collectionFilterMatch,
-    metadataFilterEnabled,
-    readableCollectionIdList,
-    embeddingLimit,
-    fullTextLimit,
-    textQueries,
-    imageCaptionQueries: imageCaptionQueries.queries,
-    stopSignal
+    datasetModels
   });
-  if (stopSignal?.aborted) {
-    return buildAbortedSearchResponse({ embeddingTokens, imageCaptionResult });
+  const isMultiGroup = nativeGroupSpecs.length >= 2;
+  const nativeDatasetIds = Array.from(new Set(nativeGroupSpecs.flatMap((spec) => spec.datasetIds)));
+
+  let groupOutputs: RecallGroupOutput[] = [];
+  let globalFullTextResult: {
+    textFullTextRecallResults: SearchDataResponseItemType[];
+    imageCaptionFullTextRecallResults: SearchDataResponseItemType[];
+  } = {
+    textFullTextRecallResults: [],
+    imageCaptionFullTextRecallResults: []
+  };
+
+  if (nativeGroupSpecs.length === 1) {
+    const spec = nativeGroupSpecs[0];
+    const recallGroups: RecallGroup[] = [
+      {
+        id: spec.id,
+        isNative: true,
+        datasetIds: spec.datasetIds,
+        execute: async ({ stopSignal: groupStopSignal }) => {
+          const {
+            textEmbeddingRecallResults,
+            imageCaptionEmbeddingRecallResults,
+            imageVectorRecallResults,
+            textFullTextRecallResults,
+            imageCaptionFullTextRecallResults,
+            tokens
+          } = await multiQueryRecall({
+            teamId,
+            datasetIds: spec.datasetIds,
+            model: spec.model,
+            imageQueries,
+            collectionFilterMatch,
+            metadataFilterEnabled,
+            readableCollectionIdList,
+            embeddingLimit,
+            fullTextLimit,
+            textQueries,
+            imageCaptionQueries: imageCaptionQueries.queries,
+            stopSignal: groupStopSignal
+          });
+
+          return {
+            textResults: concatWeightedRecallLists([
+              { weight: embeddingWeight, list: textEmbeddingRecallResults },
+              { weight: 1 - embeddingWeight, list: textFullTextRecallResults }
+            ]),
+            imageCaptionResults: concatWeightedRecallLists([
+              { weight: embeddingWeight, list: imageCaptionEmbeddingRecallResults },
+              { weight: 1 - embeddingWeight, list: imageCaptionFullTextRecallResults }
+            ]),
+            imageVectorResults: imageVectorRecallResults,
+            ...(tokens > 0 ? { embeddingUsage: { model: spec.model, inputTokens: tokens } } : {})
+          };
+        }
+      }
+    ];
+    groupOutputs = await runRecallGroups({
+      groups: recallGroups,
+      stopSignal
+    });
+  } else if (isMultiGroup) {
+    const { forbidCollectionIdList, filterCollectionIdList, aborted } =
+      await resolveCollectionFilterScope({
+        teamId,
+        datasetIds: nativeDatasetIds,
+        collectionFilterMatch,
+        metadataFilterEnabled,
+        readableCollectionIdList,
+        stopSignal
+      });
+    if (aborted || stopSignal?.aborted) {
+      return buildAbortedSearchResponse({ imageCaptionResult });
+    }
+
+    if (!filterCollectionIdList || filterCollectionIdList.length > 0) {
+      let collectionsByDatasetId: Map<string, string[]> | undefined;
+      if (filterCollectionIdList && filterCollectionIdList.length > 0) {
+        const collectionDatasetPairs = await injectRepo(
+          DatasetCollectionRepoToken
+        ).listIdAndDatasetByIds({
+          teamId: String(teamId),
+          collectionIds: filterCollectionIdList.map(String),
+          useReadReplica: true
+        });
+        if (stopSignal?.aborted) {
+          return buildAbortedSearchResponse({ imageCaptionResult });
+        }
+        collectionsByDatasetId = new Map<string, string[]>();
+        for (const item of collectionDatasetPairs) {
+          const dsKey = normalizeEntityId(String(item.datasetId));
+          const list = collectionsByDatasetId.get(dsKey);
+          if (list) {
+            list.push(String(item._id));
+          } else {
+            collectionsByDatasetId.set(dsKey, [String(item._id)]);
+          }
+        }
+      }
+
+      const recallGroups: RecallGroup[] = nativeGroupSpecs.map((spec) => ({
+        id: spec.id,
+        isNative: true,
+        datasetIds: spec.datasetIds,
+        execute: async ({ stopSignal: groupStopSignal }) => {
+          const groupFilterCollectionIdList = filterCollectionIdList
+            ? Array.from(
+                new Set(
+                  spec.datasetIds.flatMap(
+                    (dsId) => collectionsByDatasetId?.get(normalizeEntityId(dsId)) ?? []
+                  )
+                )
+              )
+            : undefined;
+          // 该模型分组下无任何可读/匹配集合时提前短路，避免触发无效 Embedding API 扣费。
+          if (groupFilterCollectionIdList && groupFilterCollectionIdList.length === 0) {
+            return {
+              textResults: [],
+              imageCaptionResults: [],
+              imageVectorResults: []
+            };
+          }
+
+          const {
+            tokens,
+            textEmbeddingRecallResults,
+            imageCaptionEmbeddingRecallResults,
+            imageVectorRecallResults
+          } = await embeddingRecall({
+            teamId,
+            datasetIds: spec.datasetIds,
+            model: spec.model,
+            imageQueries,
+            textQueries,
+            imageCaptionQueries: imageCaptionQueries.queries,
+            limit: embeddingLimit,
+            forbidCollectionIdList,
+            filterCollectionIdList: groupFilterCollectionIdList,
+            stopSignal: groupStopSignal
+          });
+
+          return {
+            textResults: textEmbeddingRecallResults,
+            imageCaptionResults: imageCaptionEmbeddingRecallResults,
+            imageVectorResults: imageVectorRecallResults,
+            ...(tokens > 0 ? { embeddingUsage: { model: spec.model, inputTokens: tokens } } : {})
+          };
+        }
+      }));
+
+      // 共享同一层取消域与首错记录：任意向量分组或全局全文出现首个非取消失败时，
+      // 立即同步记录 firstStage2Error 并中止全部其余向量分组与全局全文分支，等待全部 settle 后抛出首错。
+      const stage2AbortController = new AbortController();
+      const onStage2ExternalAbort = () => stage2AbortController.abort(stopSignal?.reason);
+      if (stopSignal?.aborted) {
+        stage2AbortController.abort(stopSignal.reason);
+      } else {
+        stopSignal?.addEventListener('abort', onStage2ExternalAbort, { once: true });
+      }
+      let hasStage2Error = false;
+      let firstStage2Error: unknown;
+      const recordStage2Error = (error: unknown) => {
+        if (stopSignal?.aborted) {
+          return;
+        }
+        if (!hasStage2Error) {
+          hasStage2Error = true;
+          firstStage2Error = error;
+          stage2AbortController.abort(error);
+        }
+      };
+
+      const runFullText =
+        fullTextLimit > 0
+          ? async () => {
+              try {
+                return await fullTextRecall({
+                  teamId,
+                  datasetIds: nativeDatasetIds,
+                  queryGroups: [
+                    { source: 'text', queries: textQueries },
+                    { source: 'imageCaption', queries: imageCaptionQueries.queries }
+                  ],
+                  limit: fullTextLimit,
+                  filterCollectionIdList,
+                  forbidCollectionIdList,
+                  stopSignal: stage2AbortController.signal
+                });
+              } catch (error) {
+                recordStage2Error(error);
+                return globalFullTextResult;
+              }
+            }
+          : async () => globalFullTextResult;
+
+      try {
+        const [groupsResult, fullTextResult] = await Promise.allSettled([
+          runRecallGroups({
+            groups: recallGroups,
+            stopSignal,
+            abortController: stage2AbortController,
+            onError: recordStage2Error
+          }),
+          runFullText()
+        ]);
+        if (groupsResult.status === 'fulfilled') {
+          groupOutputs = groupsResult.value;
+        } else {
+          recordStage2Error(groupsResult.reason);
+        }
+        if (fullTextResult.status === 'fulfilled') {
+          globalFullTextResult = fullTextResult.value;
+        } else {
+          recordStage2Error(fullTextResult.reason);
+        }
+      } finally {
+        stopSignal?.removeEventListener('abort', onStage2ExternalAbort);
+      }
+
+      if (hasStage2Error) {
+        throw firstStage2Error;
+      }
+    }
   }
 
-  // Step 3: 先在同一语义来源内融合。
-  // 用户文本召回由 text embedding 与 text full-text 融合；图片描述同理，
-  // 原始图片向量召回先独立保留，后面再和 caption 召回合并。
-  const textRecallResults = concatWeightedRecallLists([
-    { weight: embeddingWeight, list: textEmbeddingRecallResults },
-    { weight: 1 - embeddingWeight, list: textFullTextRecallResults }
-  ]).map((item, index) => ({
+  const { embeddingUsages, embeddingTokens } = aggregateEmbeddingUsages(groupOutputs);
+  if (stopSignal?.aborted) {
+    return buildAbortedSearchResponse({ embeddingTokens, embeddingUsages, imageCaptionResult });
+  }
+
+  // Stage 3: 单组直通（零回归），跨组先等权 RRF 合并向量召回，再在 mixedRecall 下与单次全局全文按权重融合。
+  const mergedTextEmbeddingResults = isMultiGroup
+    ? concatWeightedRecallLists(
+        groupOutputs.map((output) => ({ weight: 1, list: output.textResults }))
+      )
+    : (groupOutputs[0]?.textResults ?? []);
+  const mergedTextRecallResults =
+    isMultiGroup && fullTextLimit > 0
+      ? concatWeightedRecallLists([
+          { weight: embeddingWeight, list: mergedTextEmbeddingResults },
+          { weight: 1 - embeddingWeight, list: globalFullTextResult.textFullTextRecallResults }
+        ])
+      : mergedTextEmbeddingResults;
+  const textRecallResults = mergedTextRecallResults.map((item, index) => ({
     ...item,
     // 记录候选在“重排前文本召回序列”中的位置（0 起步）。重排会改变顺序，调用方需要
     // 该字段对比召回与重排；retrievalResults 快照与最终 quoteList 都复用这里的对象。
     retrievalRank: index
   }));
-  const imageCaptionRecallResults = concatWeightedRecallLists([
-    { weight: embeddingWeight, list: imageCaptionEmbeddingRecallResults },
-    { weight: 1 - embeddingWeight, list: imageCaptionFullTextRecallResults }
-  ]);
+  const mergedImageCaptionEmbeddingResults = isMultiGroup
+    ? concatWeightedRecallLists(
+        groupOutputs.map((output) => ({ weight: 1, list: output.imageCaptionResults }))
+      )
+    : (groupOutputs[0]?.imageCaptionResults ?? []);
+  const imageCaptionRecallResults =
+    isMultiGroup && fullTextLimit > 0
+      ? concatWeightedRecallLists([
+          { weight: embeddingWeight, list: mergedImageCaptionEmbeddingResults },
+          {
+            weight: 1 - embeddingWeight,
+            list: globalFullTextResult.imageCaptionFullTextRecallResults
+          }
+        ])
+      : mergedImageCaptionEmbeddingResults;
+  const imageVectorRecallResults = isMultiGroup
+    ? concatWeightedRecallLists(
+        groupOutputs.map((output) => ({ weight: 1, list: output.imageVectorResults }))
+      )
+    : (groupOutputs[0]?.imageVectorResults ?? []);
 
   // 重排前取快照：保存 textRecallResults，即重排前的文本召回候选集，
   // 仅用于日志详情对比召回与重排。仅重排开启时产出，避免未开启重排时切了切片又没人用。
@@ -198,6 +450,7 @@ export async function searchDatasetData(
   if (stopSignal?.aborted) {
     return buildAbortedSearchResponse({
       embeddingTokens,
+      embeddingUsages,
       reRankInputTokens,
       imageCaptionResult
     });
@@ -240,8 +493,10 @@ export async function searchDatasetData(
         filterSearchResultsByScore({
           data: filterSameDataResults,
           usingReRank: finalUsingReRank,
+          isAutoReRank,
           searchMode,
-          similarity
+          similarity,
+          disableEmbeddingSimilarityFilter: isMultiGroup
         });
 
       // topk 优先且不计 token；截断发生在同义词装饰和图片签名前，避免处理未入选结果。
@@ -255,17 +510,20 @@ export async function searchDatasetData(
           usingSimilarityFilter: false
         };
       }
-      // 同义词只装饰最终入选结果：被前面过滤掉的候选不会产生 alias 查询。
+      // 同义词只装饰最终入选的原生分块：按 nativeDatasetIds 隔离，后续外部库分块自动跳过。
       // 问题侧映射只扫「用户原始问题」（rawQueries）：textQueries 已过 query extension，
       // 扩展模型生成的同义词和「原词出现在分块正文或用户问题里」的装饰语义无关，
       // 带进来会让模型看到用户没提过的术语对应关系。未传 rawQueries 的旧入口回退到
       // textQueries，保持原行为。
-      const decoratedFinal = await attachSynonymMappingsToSearchResults({
-        teamId,
-        datasetIds,
-        results: filteredResults,
-        queries: rawQueries.length > 0 ? rawQueries : textQueries
-      });
+      const decoratedFinal =
+        nativeDatasetIds.length > 0
+          ? await attachSynonymMappingsToSearchResults({
+              teamId,
+              datasetIds: nativeDatasetIds,
+              results: filteredResults,
+              queries: rawQueries.length > 0 ? rawQueries : textQueries
+            })
+          : filteredResults;
       if (stopSignal?.aborted) {
         return {
           finalResult: [] as SearchDataResponseItemType[],
@@ -274,12 +532,14 @@ export async function searchDatasetData(
       }
       // Step 8: 返回前一次收集最终结果中的 q、a、imageId，并批量签发唯一 dataset 对象 key。
       // 最终输出不暴露仅供格式化使用的 imageId。
-      // 白名单绑定本次召回授权的 datasetIds：结果里内嵌的外库图片 key 不签发短链，
-      // 避免检索输出成为跨库预览签名的旁路。
-      const formattedValues = await formatDatasetDataValues(
-        decoratedFinal.map(({ q, a, imageId }) => ({ q, a, imageId })),
-        { datasetIds }
-      );
+      // 白名单绑定本次召回授权的原生 nativeDatasetIds：外库与非原生图片 key 不签发短链。
+      const formattedValues =
+        nativeDatasetIds.length > 0
+          ? await formatDatasetDataValues(
+              decoratedFinal.map(({ q, a, imageId }) => ({ q, a, imageId })),
+              { datasetIds: nativeDatasetIds }
+            )
+          : decoratedFinal.map(({ q, a }) => ({ q, a }));
       const formatted = decoratedFinal.map((item, index) => {
         const result = { ...item };
         delete result.imageId;
@@ -296,6 +556,7 @@ export async function searchDatasetData(
   if (stopSignal?.aborted) {
     return buildAbortedSearchResponse({
       embeddingTokens,
+      embeddingUsages,
       reRankInputTokens,
       imageCaptionResult
     });
@@ -304,6 +565,7 @@ export async function searchDatasetData(
   return {
     searchRes: finalResult,
     embeddingTokens,
+    embeddingUsages,
     reRankInputTokens,
     searchMode,
     limit: maxTokens,

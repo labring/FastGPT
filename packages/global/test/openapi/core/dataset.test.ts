@@ -230,6 +230,38 @@ describe('structured dataset search OpenAPI', () => {
     }
   );
 
+  it.each([
+    { enabled: false, modelId: 'rerank-model' },
+    { enabled: false, weight: 0.5 },
+    { enabled: false, candidateNum: 20 }
+  ])('rejects rerank parameters when rerank.enabled is false: %j', (rerank) => {
+    expect(
+      SearchDatasetBodySchema.safeParse({
+        scope: { datasetIds: [objectId] },
+        query: { text: 'question' },
+        rerank
+      }).success
+    ).toBe(false);
+  });
+
+  it('strips unknown extension fields on both rerank union branches without rejecting', () => {
+    const disabledParsed = SearchDatasetBodySchema.parse({
+      scope: { datasetIds: [objectId] },
+      query: { text: 'question' },
+      rerank: { enabled: false, extraField: 'x' }
+    });
+    expect(disabledParsed.rerank).toEqual({ enabled: false });
+    expect(disabledParsed.rerank).not.toHaveProperty('extraField');
+
+    const enabledParsed = SearchDatasetBodySchema.parse({
+      scope: { datasetIds: [objectId] },
+      query: { text: 'question' },
+      rerank: { enabled: true, extraField: 'x' }
+    });
+    expect(enabledParsed.rerank).toEqual({ enabled: true, weight: 0.5 });
+    expect(enabledParsed.rerank).not.toHaveProperty('extraField');
+  });
+
   it('rejects unknown search/tag write enums, preserves defaults, and degrades searchMode on read', () => {
     // Search body defaults, strips unknown forward-compat fields on touched objects, and strictly rejects invalid enums
     const defaultedSearch = SearchDatasetBodySchema.parse({
@@ -375,7 +407,6 @@ describe('structured dataset search OpenAPI', () => {
         },
         retrieval: { properties: { mode: { default: 'embedding' } } },
         rerank: {
-          default: { enabled: false },
           oneOf: expect.arrayContaining([
             expect.objectContaining({
               properties: expect.objectContaining({
@@ -403,6 +434,7 @@ describe('structured dataset search OpenAPI', () => {
       }
     });
     expect(SearchDatasetBodySchema.safeParse(media.example).success).toBe(true);
+    expect(media.schema).not.toHaveProperty(['properties', 'rerank', 'default']);
     expect(media.schema).not.toHaveProperty([
       'properties',
       'result',

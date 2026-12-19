@@ -79,10 +79,18 @@ describe('reverse invoke OpenAPI contracts', () => {
       scope: { datasetIds: ['507f1f77bcf86cd799439011'] },
       query: { text: 'FastGPT' },
       retrieval: { mode: 'embedding', embeddingWeight: 0.5 },
-      rerank: { enabled: false },
       queryExtension: { enabled: false },
       result: { topk: 20, similarity: 0 }
     });
+    expect(parsed.rerank).toBeUndefined();
+
+    expect(
+      InvokeDatasetSearchBodySchema.parse({
+        scope: { datasetIds: ['507f1f77bcf86cd799439011'] },
+        query: { text: 'FastGPT' },
+        rerank: { enabled: false }
+      }).rerank
+    ).toEqual({ enabled: false });
 
     // Phase 1 intentionally rejects imageKeys in invoke dataset search
     expect(

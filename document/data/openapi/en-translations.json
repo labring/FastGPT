@@ -2497,6 +2497,10 @@
       "zh": "是否可用",
       "en": "Whether the resource is available"
     },
+    "5dd65703942e6eab4438cadd7fa30e6fc4c7d0129b9ed9a349f16210c0173f9a": {
+      "zh": "重排配置。省略时单模型默认不重排，跨多索引模型联合检索（非全文检索且含文本查询）将自动使用有权调用的默认重排模型融合；显式传入 enabled=false 时一律关闭重排（包括自动重排），仅走 RRF 融合且不产生重排计费；关闭时不能传模型或权重",
+      "en": "Rerank configuration. When omitted, single-embedding searches disable rerank by default, while cross-embedding multi-dataset searches (non-fullText with a text query) automatically use the accessible default rerank model for fusion. Explicitly passing `enabled=false` disables rerank (including automatic rerank), using RRF fusion only with zero rerank billing. Do not pass model or weight when disabled."
+    },
     "5e3ae76d109bc97188ed73680d05307372e29004ca8548e9d61b3b932e9f5048": {
       "zh": "工具节点是否由模型工具调用调度；false 表示工作流直接执行，缺省兼容历史响应",
       "en": "Whether the tool node was invoked by model tool-calling (`false` indicates direct workflow execution)"
@@ -2652,6 +2656,10 @@
     "673c3a0d795ae4ffdac020854100ae3b975870087a027cef899633b1fadb2c39": {
       "zh": "剩余训练数量",
       "en": "Remaining processing tasks"
+    },
+    "67d6ccc6f331fa013db289505af92fb3214c013fb650f40f1a12e4eda205d587": {
+      "zh": "当前身份在无应用发布快照时是否有权使用系统全局默认重排模型（与服务端自动重排口径一致，不回退到次选重排模型）",
+      "en": "Whether the current identity has permission to use the global default rerank model without a published app snapshot (consistent with server-side automatic rerank without falling back to a secondary rerank model)"
     },
     "67eedf0dfc44050b756c4b26adb9416d0d7b00235f40a95f5c68854f0833249e": {
       "zh": "标记会话已读",
@@ -3057,6 +3065,10 @@
       "zh": "模型原始工具参数 JSON 字符串，保存及恢复时不重新序列化",
       "en": "Raw JSON string of tool arguments from the model, preserved verbatim without re-serialization"
     },
+    "7e9f21572d9390bf8553bbc851766490dc33f02fdfd6a12277da70786a3b6b2b": {
+      "zh": "沿用检索分数阈值语义；仅在显式开启重排或单索引模型语义检索时生效，跨模型自动重排或 RRF 降级时跳过阈值过滤，是否生效以 usingSimilarityFilter 为准",
+      "en": "Score threshold semantics; applies only when rerank is explicitly enabled or during single-embedding semantic search, and is skipped during cross-embedding automatic rerank or RRF fallback (see `usingSimilarityFilter` for effective behavior)"
+    },
     "7f58a298d49444e3859556b34c376d1e6a67f5c6a75f3a1da58c338b7c4bb174": {
       "zh": "语音播报速度",
       "en": "TTS playback speed"
@@ -3401,10 +3413,6 @@
       "zh": "成功返回短效一次性下载凭证",
       "en": "Successfully returned short-lived single-use download ticket"
     },
-    "92ef704ddeff963ac60c983dd0fe49919dfee0dfd54c80d5eafbed8a0e42eedc": {
-      "zh": "使用 API Key 或登录态联合检索多个可读知识库。向量召回要求有效 embedding 模型一致；结果按集合权限过滤。result.topk 与 result.maxTokens 二选一；都不传时默认 topk=20，不设置 token 预算。topk 返回排序后的前 1–100 条，不做 token 过滤；maxTokens 按完整数据块 token 预算截断，无业务上限。为兼容同时传入两种预算的请求，HTTP 入口优先保留 topk 并忽略 maxTokens。响应 meta 只包含实际执行信息。",
-      "en": "Search across one or more readable datasets using an API Key or login session. Vector recall requires matching active embedding models across target datasets, and results respect collection-level permissions. Choose either `result.topk` (returns top 1–100 items without token truncation) or `result.maxTokens` (truncates on complete chunks with no fixed cap); defaults to `topk=20` when omitted, and prioritizes `topk` if both are sent. Response `meta` reports effective execution parameters."
-    },
     "92f9653bd37d10a99cdcd71a297373165e3a94655693f715b5f4d7735c612de5": {
       "zh": "Agent 计划节点状态",
       "en": "Agent plan node status"
@@ -3668,6 +3676,10 @@
     "a175de6c8c8e18b2e68730b5cad0fefc8cf64d08c16be29821fdc794635f9895": {
       "zh": "变量展示名称",
       "en": "Variable display label"
+    },
+    "a19d16082631af7a7fc923404ec4fa9d6d84dba8f412d5c49c2b5a77cc67faca": {
+      "zh": "使用 API Key 或登录态联合检索多个可读知识库，支持不同 embedding 模型的知识库联合检索（单次检索最多支持 10 种不同的索引模型）；结果按集合权限过滤。跨多索引模型联合检索（非全文检索且含文本查询）在省略 rerank 时自动使用有权调用的默认重排模型融合（无可用默认模型或无权限时优雅降级为 RRF），显式传入 rerank.enabled=false 时关闭自动重排仅走 RRF 融合且不产生重排计费。result.topk 与 result.maxTokens 二选一；都不传时默认 topk=20，不设置 token 预算。topk 返回排序后的前 1–100 条，不做 token 过滤；maxTokens 按完整数据块 token 预算截断，无业务上限。为兼容同时传入两种预算的请求，HTTP 入口优先保留 topk 并忽略 maxTokens。响应 meta 只包含实际执行信息。",
+      "en": "Search across one or more readable datasets using an API Key or login session. Supports joint search across datasets with different embedding models (up to 10 distinct embedding models per request), and results respect collection-level permissions. For cross-embedding multi-dataset searches (non-fullText with a text query), omitting `rerank` automatically uses the accessible default rerank model for fusion (gracefully falling back to RRF if unavailable or unauthorized), while explicitly passing `rerank.enabled=false` disables automatic rerank and uses RRF fusion only with zero rerank billing. Choose either `result.topk` (returns top 1–100 items without token truncation) or `result.maxTokens` (truncates on complete chunks with no fixed cap); defaults to `topk=20` when omitted, and prioritizes `topk` if both are sent. Response `meta` reports effective execution parameters."
     },
     "a1c69c87a6538184c736d9ce54fd82704597213aeaa46e6e8b7baa4b9032faae": {
       "zh": "更新变量结果",
@@ -4068,6 +4080,10 @@
     "b447b097d756445588de287f282a878d18f5d9e907aee326a076785db4d4d8fd": {
       "zh": "本次响应的工具调用原始顺序，含交互工具",
       "en": "Original tool call ordering for this response, including interactive tools"
+    },
+    "b482e7798a7f51e050e117633188c716347d59ccb5aa6036fbe1c3145f899682": {
+      "zh": "显式关闭重排（跨多索引模型联合检索时也会关闭自动重排，仅走 RRF 融合且不扣重排费）",
+      "en": "Explicitly disable rerank (also disables automatic rerank for cross-embedding multi-dataset searches, using RRF fusion only with zero rerank billing)"
     },
     "b499351cf4504e4bfc4cf03b7de21ecc95b5ebce348778535d96e80fa45fae2a": {
       "zh": "抓取指定 URL 内容创建集合并触发训练",
@@ -5128,6 +5144,10 @@
     "f45c79ebb331beb82c687e6925e4eef8dde17107b2dc409b80a8bf560fb747e6": {
       "zh": "初始化应用或 Skill 调试会话",
       "en": "Initialize Chat Session"
+    },
+    "f49680a95caf104d98bc59af5c9393197ad4b796170700b46ebeb105b9cbb77b": {
+      "zh": "目标知识库 ID，最多 100 个；服务端去重，逐个校验读取权限；支持不同索引模型的知识库联合检索，单次检索最多支持 10 种不同的索引模型",
+      "en": "Target dataset IDs (up to 100); deduplicated server-side with per-dataset read permission checks. Supports joint search across datasets using different embedding models (up to 10 distinct embedding models per request)"
     },
     "f4e93bf74d971c176c7660829bc6a11a9ca392bb873a0cbd384e71329ba6a1cf": {
       "zh": "选项配置方式（input 手动输入 / reference 变量引用）",

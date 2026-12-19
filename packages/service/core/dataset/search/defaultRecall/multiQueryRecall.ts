@@ -17,6 +17,86 @@ const emptyMultiQueryRecallResult = () => ({
 });
 
 /**
+ * 统一计算本轮召回的禁用集合与有效过滤集合（权限可读集合 ∩ metadata 过滤集合），并上报集合过滤性能埋点。
+ * 单模型分组由 `multiQueryRecall` 调用；多模型分组由外层管道共享执行 1 次，避免按模型重复查库。
+ */
+export const resolveCollectionFilterScope = async ({
+  teamId,
+  datasetIds,
+  collectionFilterMatch,
+  metadataFilterEnabled,
+  readableCollectionIdList,
+  stopSignal
+}: {
+  teamId: string;
+  datasetIds: string[];
+  collectionFilterMatch?: string;
+  metadataFilterEnabled: boolean;
+  readableCollectionIdList?: string[];
+  stopSignal?: AbortSignal;
+}): Promise<{
+  forbidCollectionIdList: string[];
+  filterCollectionIdList?: string[];
+  aborted: boolean;
+}> => {
+  if (stopSignal?.aborted) {
+    return {
+      forbidCollectionIdList: [],
+      filterCollectionIdList: undefined,
+      aborted: true
+    };
+  }
+
+  const [forbidCollectionIdList, metadataFilterCollectionIdList] = await trackDatasetSearchStage(
+    'filter',
+    () =>
+      Promise.all([
+        getForbidCollectionIdList({
+          teamId,
+          datasetIds
+        }),
+        filterCollectionByMetadata({
+          teamId,
+          datasetIds,
+          collectionFilterMatch,
+          metadataFilterEnabled
+        })
+      ])
+  );
+
+  if (stopSignal?.aborted) {
+    return {
+      forbidCollectionIdList: [],
+      filterCollectionIdList: undefined,
+      aborted: true
+    };
+  }
+
+  // 权限可读集合 ∩ 用户 metadata 过滤集合 → 有效过滤集合（AND 语义）。
+  // 两者均未定义 → 不设 collectionId 过滤（undefined）；交集为空 → 直接返回空结果（跳过向量召回）。
+  let filterCollectionIdList: string[] | undefined;
+  if (readableCollectionIdList && metadataFilterCollectionIdList) {
+    const readableSet = new Set(readableCollectionIdList);
+    filterCollectionIdList = metadataFilterCollectionIdList.filter((id) => readableSet.has(id));
+  } else {
+    filterCollectionIdList = readableCollectionIdList ?? metadataFilterCollectionIdList;
+  }
+
+  recordDatasetSearchFilterPerf({
+    hasMetadataFilter: Boolean(collectionFilterMatch && metadataFilterEnabled),
+    hasPermissionFilter: readableCollectionIdList !== undefined,
+    filterCollectionCount: filterCollectionIdList?.length,
+    forbidCollectionCount: forbidCollectionIdList.length
+  });
+
+  return {
+    forbidCollectionIdList,
+    filterCollectionIdList,
+    aborted: false
+  };
+};
+
+/**
  * 默认召回的并行调度层。
  * 这里先统一计算 forbid collection 与 metadata filter，再把同一份 collection 约束
  * 下发给 embedding/full-text 两条召回链路，保证两种召回方式看到的集合范围一致。
@@ -48,49 +128,17 @@ export const multiQueryRecall = async ({
   imageCaptionQueries: string[];
   stopSignal?: AbortSignal;
 }) => {
-  if (stopSignal?.aborted) {
-    return emptyMultiQueryRecallResult();
-  }
+  const { forbidCollectionIdList, filterCollectionIdList, aborted } =
+    await resolveCollectionFilterScope({
+      teamId,
+      datasetIds,
+      collectionFilterMatch,
+      metadataFilterEnabled,
+      readableCollectionIdList,
+      stopSignal
+    });
 
-  const [forbidCollectionIdList, metadataFilterCollectionIdList] = await trackDatasetSearchStage(
-    'filter',
-    () =>
-      Promise.all([
-        getForbidCollectionIdList({
-          teamId,
-          datasetIds
-        }),
-        filterCollectionByMetadata({
-          teamId,
-          datasetIds,
-          collectionFilterMatch,
-          metadataFilterEnabled
-        })
-      ])
-  );
-
-  if (stopSignal?.aborted) {
-    return emptyMultiQueryRecallResult();
-  }
-
-  // 权限可读集合 ∩ 用户 metadata 过滤集合 → 有效过滤集合（AND 语义）。
-  // 两者均未定义 → 不设 collectionId 过滤（undefined）；交集为空 → 直接返回空结果（跳过向量召回）。
-  let filterCollectionIdList: string[] | undefined;
-  if (readableCollectionIdList && metadataFilterCollectionIdList) {
-    const readableSet = new Set(readableCollectionIdList);
-    filterCollectionIdList = metadataFilterCollectionIdList.filter((id) => readableSet.has(id));
-  } else {
-    filterCollectionIdList = readableCollectionIdList ?? metadataFilterCollectionIdList;
-  }
-
-  recordDatasetSearchFilterPerf({
-    hasMetadataFilter: Boolean(collectionFilterMatch && metadataFilterEnabled),
-    hasPermissionFilter: readableCollectionIdList !== undefined,
-    filterCollectionCount: filterCollectionIdList?.length,
-    forbidCollectionCount: forbidCollectionIdList.length
-  });
-
-  if (filterCollectionIdList && filterCollectionIdList.length === 0) {
+  if (aborted || (filterCollectionIdList && filterCollectionIdList.length === 0)) {
     return emptyMultiQueryRecallResult();
   }
 
