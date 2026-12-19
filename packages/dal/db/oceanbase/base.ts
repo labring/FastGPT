@@ -250,6 +250,31 @@ export const sqlLikeWithEscape = (
 };
 
 /**
+ * 构造无尾空格补齐（NO-PAD）的精确字节序等值谓词，对齐 MongoDB 字符串等值语义。
+ * OceanBase / MySQL `utf8mb4_bin` 为 `PAD SPACE` 语义（`'u1' = 'u1 '`、`' ' = ''`）；
+ * 绑定值以 UTF-8 `Buffer` 传入（`mysql2` 输出十六进制字面量 `X'...'`，规避 `NO_BACKSLASH_ESCAPES` 反斜杠翻倍），
+ * 左侧列经 `CAST(col AS BINARY)` 按原始字节精确比较。
+ */
+export const sqlBinaryEq = (column: string, value: string): RawBuilder<SqlBool> => {
+  const colRef = sql.ref(assertOceanBaseIdentifier(column, 'BINARY equality column'));
+  return sql<SqlBool>`CAST(${colRef} AS BINARY) = ${Buffer.from(value, 'utf8')}`;
+};
+
+/**
+ * 构造无尾空格补齐（NO-PAD）的精确字节序 `IN` 谓词，对齐 MongoDB `$in` 语义。
+ * 绑定值以 UTF-8 `Buffer` 传入（单值仅占 1 个参数，规避 `NO_BACKSLASH_ESCAPES` 反斜杠翻倍），
+ * 避免跨分片 `IN` 在 `PAD SPACE` 下重复命中 `'u1'` 与 `'u1 '`；调用方须保证 `values` 非空。
+ */
+export const sqlBinaryIn = (column: string, values: readonly string[]): RawBuilder<SqlBool> => {
+  const colRef = sql.ref(assertOceanBaseIdentifier(column, 'BINARY IN column'));
+  if (values.length === 0) {
+    throw new RangeError('sqlBinaryIn values must be non-empty');
+  }
+  const valueParams = sql.join(values.map((value) => sql`${Buffer.from(value, 'utf8')}`));
+  return sql<SqlBool>`CAST(${colRef} AS BINARY) IN (${valueParams})`;
+};
+
+/**
  * 按无尾空格补齐（NO-PAD）的原始 UTF-8 字节序比较两个字符串（避免 JS UTF-16 `<`/`>` 在非 BMP 字符如 `U+1F600` 与 `\uFFFF` 上反序）。
  *
  * 适用范围边界：
@@ -385,11 +410,16 @@ export const mergeSortedPartitionWindow = async <TPartition, TItem>({
 }): Promise<TItem[]> => {
   const safeOffset = Number.isFinite(offset) && offset > 0 ? Math.trunc(offset) : 0;
   const safeLimit = Number.isFinite(limit) ? Math.trunc(limit) : 0;
+  if (!Number.isSafeInteger(batchSize) || batchSize <= 0) {
+    throw new RangeError(
+      `mergeSortedPartitionWindow batchSize must be a positive safe integer, got ${batchSize}`
+    );
+  }
   if (partitions.length === 0 || safeLimit <= 0) {
     return [];
   }
 
-  const safeBatchSize = Math.max(1, Math.trunc(batchSize));
+  const safeBatchSize = batchSize;
 
   type StreamState = {
     partition: TPartition;

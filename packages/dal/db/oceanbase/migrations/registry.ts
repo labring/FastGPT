@@ -359,7 +359,7 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   \`team_id\` VARCHAR(24) NOT NULL,
   \`app_id\` VARCHAR(24) NOT NULL,
   \`chat_id\` VARCHAR(1024) NOT NULL,
-  \`user_id\` TEXT NOT NULL,
+  \`user_id\` MEDIUMTEXT NOT NULL,
   \`active_chat_key\` VARCHAR(64) NULL,
   \`publish_source_type\` VARCHAR(64) NULL,
   \`publish_source_id\` VARCHAR(24) NULL,

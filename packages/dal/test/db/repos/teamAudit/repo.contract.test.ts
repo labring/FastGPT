@@ -1104,6 +1104,109 @@ describe('TeamAuditRepository live contract (MongoDB + OceanBase shared mode)', 
         );
       });
 
+      it('budgets combined tmbIds and large events arrays within parameter limits without cross-chunk double counting', async () => {
+        const teamId = createEntityId();
+        const tmbId = createEntityId();
+        const dateStart = new Date('2026-10-01T00:00:00.000Z');
+        const dateEnd = new Date('2026-10-02T00:00:00.000Z');
+        const loginLog = await repo.create({
+          data: {
+            teamId,
+            tmbId,
+            timestamp: new Date('2026-10-01T08:00:00.000Z'),
+            event: AuditEventEnum.LOGIN
+          }
+        });
+        const systemLog = await repo.create({
+          data: {
+            teamId,
+            scope: 'system',
+            timestamp: new Date('2026-10-01T09:00:00.000Z'),
+            event: AuditEventEnum.SYNC_PENDING_LEAVE_TEAM_MEMBER
+          }
+        });
+
+        // 构造 >1,500 组合参数（520 tmbIds + 1,100 events，含历史/自定义事件字符串），并在跨分片位置放置 'LOGIN' 与 'LOGIN '。
+        // TeamAuditFilterParams.events 在编译期收窄为已知枚举联合；此处通过 Reflect.apply 模拟跨版本/运行时传入超预算事件列表。
+        const invokeTeamQuery = <T>(
+          method: 'countTeamLogs' | 'findTeamLogIds' | 'findTeamPage',
+          params: Record<string, unknown>
+        ): Promise<T> => {
+          const fn: unknown = Reflect.get(repo, method);
+          if (typeof fn !== 'function') {
+            throw new TypeError(`Expected repository method ${method}`);
+          }
+          return Reflect.apply(fn, repo, [params]);
+        };
+        const tmbIds = [tmbId, ...Array.from({ length: 519 }, () => createEntityId())];
+        const events = [
+          AuditEventEnum.LOGIN,
+          ...Array.from({ length: 1098 }, (_, idx) => `CUSTOM_EVT_${idx}`),
+          `${AuditEventEnum.LOGIN} `
+        ];
+        expect(
+          await invokeTeamQuery<number>('countTeamLogs', {
+            teamId,
+            dateStart,
+            dateEnd,
+            tmbIds,
+            events
+          })
+        ).toBe(1);
+        expect(
+          await invokeTeamQuery<string[]>('findTeamLogIds', {
+            teamId,
+            dateStart,
+            dateEnd,
+            tmbIds,
+            events
+          })
+        ).toEqual([loginLog._id]);
+        const teamPage = await invokeTeamQuery<{ total: number; list: Array<{ _id: string }> }>(
+          'findTeamPage',
+          {
+            teamId,
+            dateStart,
+            dateEnd,
+            tmbIds,
+            events,
+            offset: 0,
+            limit: 10
+          }
+        );
+        expect(teamPage.total).toBe(1);
+        expect(teamPage.list.map((row) => row._id)).toEqual([loginLog._id]);
+
+        // 无 tmbIds 时同时包含成员日志与 system 日志，且总参数仍受预算控制。
+        const wideEvents = [
+          AuditEventEnum.LOGIN,
+          AuditEventEnum.SYNC_PENDING_LEAVE_TEAM_MEMBER,
+          ...Array.from({ length: 1600 }, (_, idx) => `WIDE_EVT_${idx}`),
+          `${AuditEventEnum.LOGIN} `
+        ];
+        expect(
+          await invokeTeamQuery<number>('countTeamLogs', {
+            teamId,
+            dateStart,
+            dateEnd,
+            events: wideEvents
+          })
+        ).toBe(2);
+        const widePage = await invokeTeamQuery<{ total: number; list: Array<{ _id: string }> }>(
+          'findTeamPage',
+          {
+            teamId,
+            dateStart,
+            dateEnd,
+            events: wideEvents,
+            offset: 0,
+            limit: 10
+          }
+        );
+        expect(widePage.total).toBe(2);
+        expect(widePage.list.map((row) => row._id)).toEqual([systemLog._id, loginLog._id]);
+      });
+
       it('normalizes legacy resources, null metadata, unrecognized events, and skips corrupted rows in lists', async () => {
         const teamId = createEntityId();
         const tmbId = createEntityId();

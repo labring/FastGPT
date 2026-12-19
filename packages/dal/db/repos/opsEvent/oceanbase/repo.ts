@@ -24,6 +24,7 @@ import {
   mergeSortedPartitionWindow,
   OceanBaseRepositoryBase,
   parseOceanBaseJsonColumn,
+  sqlBinaryIn,
   sqlLikeWithEscape
 } from '../../../oceanbase/base';
 import {
@@ -233,13 +234,11 @@ export class OceanBaseOpsEventRepository
 
     if (partition === undefined) {
       if (keywordMatchSql !== undefined && singleChunk !== undefined) {
-        query = query.where((eb) =>
-          eb.or([keywordMatchSql, eb('user_id', 'in', [...singleChunk])])
-        );
+        query = query.where((eb) => eb.or([keywordMatchSql, sqlBinaryIn('user_id', singleChunk)]));
       } else if (keywordMatchSql !== undefined) {
         query = query.where(keywordMatchSql);
       } else if (singleChunk !== undefined) {
-        query = query.where('user_id', 'in', [...singleChunk]);
+        query = query.where(sqlBinaryIn('user_id', singleChunk));
       }
     } else if (partition.kind === 'keyword') {
       query = query.where(keywordMatchSql!);
@@ -247,7 +246,7 @@ export class OceanBaseOpsEventRepository
       if (keywordMatchSql !== undefined) {
         query = query.where(sql<SqlBool>`NOT (${keywordMatchSql})`);
       }
-      query = query.where('user_id', 'in', [...partition.chunk]);
+      query = query.where(sqlBinaryIn('user_id', partition.chunk));
     }
 
     if (withCategoryFilter && categoryFilter !== undefined) {

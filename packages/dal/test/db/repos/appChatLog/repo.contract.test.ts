@@ -1354,6 +1354,249 @@ describe('AppChatLogRepository live contract (MongoDB + OceanBase shared mode)',
         }
       });
 
+      it('preserves NO-PAD userId semantics for whitespace-only users, trailing-space collisions across chunks, total/chart stats, and OceanBase MEDIUMTEXT column', async () => {
+        const teamId = createEntityId();
+        const appId = createEntityId();
+        const day1 = new Date('2026-11-10T10:00:00.000Z');
+        const day2 = new Date('2026-11-11T10:00:00.000Z');
+
+        // 1. 写入 'u1'、'u1 '、纯空格 ' '、制表符 '\t'（经仓储写入）及历史遗留空串 ''（直写底层库）；
+        // 'u1 ' 的首聊判定不得被先写入的 'u1' 误命中。
+        for (const entry of [
+          { chatId: 'np-u1-a', userId: 'u1', now: day1 },
+          { chatId: 'np-u1-sp-a', userId: 'u1 ', now: new Date(day1.getTime() + 1000) },
+          { chatId: 'np-blank-a', userId: ' ', now: new Date(day1.getTime() + 2000) },
+          { chatId: 'np-tab-a', userId: '\t', now: new Date(day1.getTime() + 3000) },
+          // 次日仅 'u1 ' 与 ' ' 再次活跃，用于校验留存按 NO-PAD 精确匹配。
+          { chatId: 'np-u1-sp-b', userId: 'u1 ', now: day2 },
+          { chatId: 'np-blank-b', userId: ' ', now: new Date(day2.getTime() + 1000) }
+        ]) {
+          await repo.recordChatRound({
+            data: {
+              teamId,
+              appId,
+              chatId: entry.chatId,
+              userId: entry.userId,
+              source: ChatSourceEnum.api,
+              now: entry.now
+            }
+          });
+        }
+        const emptyUserTs = new Date(day1.getTime() + 4000);
+        if (backend.dialect === 'mongo') {
+          const model = getDbRuntime().bindMongoModel<
+            AppChatLogMongoDoc,
+            Model<AppChatLogMongoDoc>
+          >(appChatLogMongoCollection);
+          await model.collection.insertOne({
+            _id: new Types.ObjectId(),
+            teamId: new Types.ObjectId(teamId),
+            appId: new Types.ObjectId(appId),
+            chatId: 'np-empty-a',
+            userId: '',
+            source: ChatSourceEnum.api,
+            publishSource: { type: ChatSourceEnum.api },
+            createTime: emptyUserTs,
+            updateTime: emptyUserTs,
+            chatItemCount: 1,
+            errorCount: 0,
+            totalPoints: 0,
+            totalInputTokens: 0,
+            totalOutputTokens: 0,
+            goodFeedbackCount: 0,
+            badFeedbackCount: 0,
+            totalResponseTime: 0,
+            isFirstChat: true
+          });
+        } else {
+          await getObLogDb()
+            .insertInto(AppChatLogTableName)
+            .values({
+              _id: createEntityId(),
+              team_id: teamId,
+              app_id: appId,
+              chat_id: 'np-empty-a',
+              user_id: '',
+              active_chat_key: null,
+              publish_source_type: ChatSourceEnum.api,
+              publish_source_id: null,
+              source: ChatSourceEnum.api,
+              source_name: null,
+              create_time: emptyUserTs,
+              update_time: emptyUserTs,
+              chat_item_count: 1,
+              error_count: 0,
+              total_points: 0,
+              total_input_tokens: 0,
+              total_output_tokens: 0,
+              good_feedback_count: 0,
+              bad_feedback_count: 0,
+              total_response_time: 0,
+              is_first_chat: 1
+            })
+            .execute();
+        }
+
+        const dateStart = new Date('2026-11-10T00:00:00.000Z');
+        const dateEnd = new Date('2026-11-12T00:00:00.000Z');
+
+        // 2. aggregateUsers 全量：4 个非空用户（'\t' < ' ' < 'u1' < 'u1 ' 按 count desc、UTF-8 字节序 asc），排除 ''。
+        const allUsers = await repo.aggregateUsers({ teamId, appId, dateStart, dateEnd });
+        expect(allUsers.total).toBe(4);
+        expect(allUsers.list).toEqual([
+          { userId: ' ', source: ChatSourceEnum.api, count: 2 },
+          { userId: 'u1 ', source: ChatSourceEnum.api, count: 2 },
+          { userId: '\t', source: ChatSourceEnum.api, count: 1 },
+          { userId: 'u1', source: ChatSourceEnum.api, count: 1 }
+        ]);
+
+        // 3. matchedUserIds 跨 500 分片边界拆分 'u1'（chunk 0）与 'u1 '（chunk 1），不得重复命中或重复计数。
+        const matchedUserIds = [
+          'u1',
+          ' ',
+          ...Array.from({ length: 500 }, (_, idx) => `pad-dummy-${idx}`),
+          'u1 ',
+          '\t'
+        ];
+        const chunkPage1 = await repo.aggregateUsers({
+          teamId,
+          appId,
+          dateStart,
+          dateEnd,
+          matchedUserIds,
+          offset: 0,
+          limit: 2
+        });
+        const chunkPage2 = await repo.aggregateUsers({
+          teamId,
+          appId,
+          dateStart,
+          dateEnd,
+          matchedUserIds,
+          offset: 2,
+          limit: 2
+        });
+        expect(chunkPage1.total).toBe(4);
+        expect(chunkPage2.total).toBe(4);
+        expect([...chunkPage1.list, ...chunkPage2.list]).toEqual(allUsers.list);
+
+        // 4. getTotalStats 与 getChartAggregates 同样按 NO-PAD 统计 4 个非空用户及独立首聊/留存。
+        const totals = await repo.getTotalStats({ teamId, appId });
+        expect(totals.totalUsers).toBe(4);
+        expect(totals.totalChats).toBe(7);
+
+        const charts = await repo.getChartAggregates({
+          teamId,
+          appId,
+          dateStart,
+          dateEnd,
+          offsetMilliseconds: 0,
+          retentionOffsetMilliseconds: DAY_MS,
+          userTimespan: AppLogTimespanEnum.day,
+          sourceTimespan: AppLogTimespanEnum.day
+        });
+        const sortedUserCounts = [...charts.userCounts].sort((a, b) => a.timestamp - b.timestamp);
+        expect(sortedUserCounts).toEqual([
+          { timestamp: Date.parse('2026-11-10T00:00:00.000Z'), userCount: 4, newUserCount: 4 },
+          { timestamp: Date.parse('2026-11-11T00:00:00.000Z'), userCount: 2, newUserCount: 0 }
+        ]);
+        const sortedSourceCounts = [...charts.sourceCounts].sort(
+          (a, b) => a.timestamp - b.timestamp
+        );
+        expect(sortedSourceCounts).toEqual([
+          {
+            timestamp: Date.parse('2026-11-10T00:00:00.000Z'),
+            source: ChatSourceEnum.api,
+            count: 4
+          },
+          {
+            timestamp: Date.parse('2026-11-11T00:00:00.000Z'),
+            source: ChatSourceEnum.api,
+            count: 2
+          }
+        ]);
+        expect(charts.retentionCounts).toEqual([
+          { timestamp: Date.parse('2026-11-10T00:00:00.000Z'), retainedCount: 2 }
+        ]);
+
+        // 5. OceanBase 核验 MEDIUMTEXT 列宽与核心索引 EXPLAIN 无回归。
+        if (backend.dialect === 'oceanbase') {
+          const obDb = getOceanBaseExecutor<AppChatLogsDatabase>({
+            runtime: getDbRuntime('oceanbase'),
+            datasource: 'log'
+          });
+          const colInfo = await sql<{ DATA_TYPE: string }>`
+            SELECT \`DATA_TYPE\` FROM \`INFORMATION_SCHEMA\`.\`COLUMNS\`
+            WHERE \`TABLE_SCHEMA\` = DATABASE()
+              AND \`TABLE_NAME\` = ${AppChatLogTableName}
+              AND \`COLUMN_NAME\` = 'user_id'
+          `.execute(obDb);
+          expect(colInfo.rows[0]?.DATA_TYPE?.toLowerCase()).toBe('mediumtext');
+
+          // 写入足够多其他租户噪声行并 ANALYZE，校验 aggregateUsers / getTotalStats / recordChatRound 先前记录查询走索引。
+          const noiseTeamId = createEntityId();
+          const noiseAppId = createEntityId();
+          const noiseRows = Array.from({ length: 120 }, (_, idx) => ({
+            _id: createEntityId(),
+            team_id: noiseTeamId,
+            app_id: noiseAppId,
+            chat_id: `noise-chat-${idx}`,
+            user_id: `noise-user-${idx}`,
+            active_chat_key: null,
+            publish_source_type: ChatSourceEnum.api,
+            publish_source_id: null,
+            source: ChatSourceEnum.api,
+            source_name: null,
+            create_time: day1,
+            update_time: day1,
+            chat_item_count: 1,
+            error_count: 0,
+            total_points: 0,
+            total_input_tokens: 0,
+            total_output_tokens: 0,
+            good_feedback_count: 0,
+            bad_feedback_count: 0,
+            total_response_time: 0,
+            is_first_chat: 1
+          }));
+          await obDb.insertInto(AppChatLogTableName).values(noiseRows).execute();
+          await sql`ANALYZE TABLE \`app_chat_logs\``.execute(obDb);
+
+          const explainAgg = await sql`
+            EXPLAIN SELECT \`user_id\`, COALESCE(\`publish_source_type\`, \`source\`) AS \`raw_source\`, COUNT(*) AS \`cnt\`
+            FROM \`app_chat_logs\`
+            WHERE \`team_id\` = ${teamId}
+              AND \`app_id\` = ${appId}
+              AND \`update_time\` >= ${dateStart}
+              AND \`update_time\` <= ${dateEnd}
+              AND OCTET_LENGTH(\`user_id\`) > 0
+              AND CAST(\`user_id\` AS BINARY) IN (${Buffer.from('u1', 'utf8')}, ${Buffer.from('u1 ', 'utf8')})
+            GROUP BY \`user_id\`, CAST(\`user_id\` AS BINARY), COALESCE(\`publish_source_type\`, \`source\`)
+          `.execute(obDb);
+          const explainAggText = explainAgg.rows
+            .map((row) => String(Object.values(row ?? {}).join(' ')))
+            .join('\n');
+          expect(explainAggText).toContain('fg_acl_team_app_ut_usr');
+          expect(explainAggText).not.toContain('TABLE FULL SCAN');
+
+          const explainPrior = await sql`
+            EXPLAIN SELECT \`_id\`
+            FROM \`app_chat_logs\`
+            WHERE \`team_id\` = ${teamId}
+              AND \`app_id\` = ${appId}
+              AND \`user_id\` = ${'u1 '}
+              AND CAST(\`user_id\` AS BINARY) = ${Buffer.from('u1 ', 'utf8')}
+              AND \`create_time\` < ${day2}
+            LIMIT 1
+          `.execute(obDb);
+          const explainPriorText = explainPrior.rows
+            .map((row) => String(Object.values(row ?? {}).join(' ')))
+            .join('\n');
+          expect(explainPriorText).toContain('fg_acl_usr_ct');
+          expect(explainPriorText).not.toContain('TABLE FULL SCAN');
+        }
+      });
+
       it('computes total stats, chart aggregates across timespans/retention/$unionWith, and deduplicated global dashboard stats', async () => {
         const teamId = createEntityId();
         const appA = createEntityId();
