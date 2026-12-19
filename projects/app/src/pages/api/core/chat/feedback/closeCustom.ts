@@ -31,10 +31,19 @@ async function handler(req: ApiRequestProps): Promise<CloseCustomFeedbackRespons
     outLinkAuthData
   });
   const resolvedSourceId = authRes.sourceId;
+  const chatRepo = injectRepo(ChatRepoToken);
   const chatItemRepo = injectRepo(ChatItemRepoToken);
 
   await runInTransaction(
     async (tx) => {
+      // 统一按父会话行锁串行化同会话并发反馈。
+      await chatRepo.lockForFeedbackUpdate({
+        sourceType,
+        sourceId: resolvedSourceId,
+        chatId,
+        tx
+      });
+
       // 同一轮 Human/AI 共用 dataId，由仓储方法固定限定 AI 并单次原子移除目标下标元素及空洞。
       await chatItemRepo.removeCustomFeedbackAtIndex({
         sourceType,

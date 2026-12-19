@@ -1,4 +1,4 @@
-import type { ColumnType, Selectable } from 'kysely';
+import type { ColumnType, Generated, Selectable } from 'kysely';
 
 export const ChatItemTableName = 'chatitems';
 
@@ -11,6 +11,7 @@ export type ChatItemOceanBaseRow = {
   app_id: string;
   chat_id: string;
   data_id: string;
+  data_id_hash: Generated<string>;
   time: Date | null;
   hide_in_ui: number | null;
   obj: string;
@@ -45,6 +46,7 @@ export type ChatItemDatabase = {
  *
  * - 提取 `has_context_checkpoint` / `has_plan` / `has_workflow_builder_version` 派生索引列，替代 Mongo `$elemMatch`；
  * - 显式携带 `user_*_feedback_is_null` 哨兵列以无损保留 `undefined` / `null` / `string` 三态反馈语义；
+ * - `data_id` 采用 `MEDIUMTEXT` + 生成列 `data_id_hash`（SHA-256），兼容无上限 `responseChatItemId` 及取消归档前后缀拼接 ID 并维持复合索引命中；
  * - `error_msg` / `user_good_feedback` / `user_bad_feedback` 使用 `MEDIUMTEXT`（规避 `TEXT` 64KB 截断）；
  * - `version INT NULL` 对齐 Mongoose `__v` 乐观并发锁（历史缺失记录为 `NULL`，新建为 `0`）；
  * - 历史物理列名 `app_id` 对应领域契约 `sourceId`；统一 `utf8mb4_bin` 与 `fg_` 索引命名。
@@ -57,7 +59,8 @@ export const CHAT_ITEM_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`chatitems\`
   \`source_type\` VARCHAR(32) NOT NULL,
   \`app_id\` VARCHAR(24) NOT NULL,
   \`chat_id\` VARCHAR(1024) NOT NULL,
-  \`data_id\` VARCHAR(1024) NOT NULL,
+  \`data_id\` MEDIUMTEXT NOT NULL,
+  \`data_id_hash\` CHAR(64) GENERATED ALWAYS AS (SHA2(\`data_id\`, 256)) STORED NOT NULL,
   \`time\` DATETIME(3) NULL,
   \`hide_in_ui\` TINYINT(1) NULL DEFAULT 0,
   \`obj\` VARCHAR(32) NOT NULL,
@@ -80,7 +83,7 @@ export const CHAT_ITEM_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`chatitems\`
   \`has_workflow_builder_version\` TINYINT(1) NOT NULL DEFAULT 0,
   \`response_data\` JSON NULL,
   PRIMARY KEY (\`_id\`),
-  KEY \`fg_ci_src_chat_data\` (\`source_type\`, \`app_id\`, \`chat_id\`, \`data_id\`, \`_id\`),
+  KEY \`fg_ci_src_chat_data\` (\`source_type\`, \`app_id\`, \`chat_id\`, \`data_id_hash\`, \`_id\`),
   KEY \`fg_ci_src_chat_del_id\` (\`source_type\`, \`app_id\`, \`chat_id\`, \`delete_time\`, \`_id\`),
   KEY \`fg_ci_src_chat_obj_id\` (\`source_type\`, \`app_id\`, \`chat_id\`, \`obj\`, \`_id\`),
   KEY \`fg_ci_src_chat_ckpt_id\` (\`source_type\`, \`app_id\`, \`chat_id\`, \`obj\`, \`has_context_checkpoint\`, \`_id\`),

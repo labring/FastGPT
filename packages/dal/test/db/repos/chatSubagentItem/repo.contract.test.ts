@@ -757,6 +757,24 @@ describe('ChatSubagentItemRepository contract', () => {
           for (const { plan } of plans) {
             expect(plan).not.toContain('TABLE FULL SCAN');
           }
+
+          // Must-Fix 9: paged deleteBySource must reuse root_chat_id scope predicate on DELETE statement.
+          const delScope = makeScope({ rootChatId: 'paged-del-scope' });
+          await repo.insertRun({ run: makeRun({ ...delScope, runSeq: 1 }) });
+          const delPlans = await explainCapturedOceanBaseQueries({
+            db: obDb,
+            run: async () => {
+              await repo.deleteBySource({
+                sourceType: delScope.rootSourceType,
+                sourceId: delScope.rootSourceId,
+                chatIds: ['paged-del-scope'],
+                limit: 10
+              });
+            }
+          });
+          const deleteStmt = delPlans.find((p) => /^\s*delete\b/i.test(p.sql));
+          expect(deleteStmt?.sql).toMatch(/root_chat_id/i);
+          expect(deleteStmt?.sql).toMatch(/OCTET_LENGTH/i);
         }
       });
     });

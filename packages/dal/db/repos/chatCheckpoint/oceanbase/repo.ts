@@ -1,4 +1,3 @@
-import { sql, type SqlBool } from 'kysely';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import type { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { ChatSourceTypeSchema } from '@fastgpt/global/core/chat/schema';
@@ -10,7 +9,8 @@ import {
 import {
   DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
   OceanBaseRepositoryBase,
-  parseOceanBaseJsonColumn
+  parseOceanBaseJsonColumn,
+  sqlExactUtf8ByteLength
 } from '../../../oceanbase/base';
 import { PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
@@ -29,7 +29,6 @@ import {
   type ChatCheckpointSelectableRow
 } from './table';
 
-const MAX_DELETE_BATCH_LIMIT = 10_000;
 const UPSERT_MAX_ATTEMPTS = 3;
 const CHAT_UNIQUE_KEY = 'fg_chat_ckpt_chat_u';
 
@@ -47,10 +46,7 @@ const CHAT_CHECKPOINT_SELECT_COLUMNS = [
   'updated_at'
 ] as const;
 
-const exactUtf8ByteLength = (column: string, value: string) =>
-  sql<SqlBool>`OCTET_LENGTH(${sql.ref(column)}) = ${Buffer.byteLength(value, 'utf8')}`;
-
-const mapRow = (row: ChatCheckpointSelectableRow) => ({
+const mapRow = (row: Omit<ChatCheckpointSelectableRow, 'chat_id_byte_len'>) => ({
   _id: row._id,
   teamId: row.team_id,
   sourceType: row.source_type,
@@ -119,7 +115,7 @@ export class OceanBaseChatCheckpointRepository
       .where('source_type', '=', validSourceType)
       .where('source_id', '=', normalizedSourceId)
       .where('chat_id', '=', chatId)
-      .where(exactUtf8ByteLength('chat_id', chatId));
+      .where(sqlExactUtf8ByteLength('chat_id', chatId));
 
     if (teamId !== undefined) {
       const normalizedTeamId = this.tryNormalizeId(teamId);
@@ -161,7 +157,7 @@ export class OceanBaseChatCheckpointRepository
             .where('source_type', '=', parsed.sourceType)
             .where('source_id', '=', sourceId)
             .where('chat_id', '=', parsed.chatId)
-            .where(exactUtf8ByteLength('chat_id', parsed.chatId))
+            .where(sqlExactUtf8ByteLength('chat_id', parsed.chatId))
             .forUpdate()
             .executeTakeFirst();
 
@@ -294,11 +290,11 @@ export class OceanBaseChatCheckpointRepository
         .where('source_type', '=', validSourceType)
         .where('source_id', '=', normalizedSourceId)
         .where('chat_id', '=', chatId)
-        .where(exactUtf8ByteLength('chat_id', chatId));
+        .where(sqlExactUtf8ByteLength('chat_id', chatId));
       if (aiChatItemDataId) {
         query = query
           .where('ai_chat_item_data_id', '=', aiChatItemDataId)
-          .where(exactUtf8ByteLength('ai_chat_item_data_id', aiChatItemDataId));
+          .where(sqlExactUtf8ByteLength('ai_chat_item_data_id', aiChatItemDataId));
       }
       const res = await query.executeTakeFirst();
       return Number(res.numDeletedRows ?? 0n);
@@ -311,11 +307,11 @@ export class OceanBaseChatCheckpointRepository
         .where('source_type', '=', validSourceType)
         .where('source_id', '=', normalizedSourceId)
         .where('chat_id', '=', chatId)
-        .where(exactUtf8ByteLength('chat_id', chatId));
+        .where(sqlExactUtf8ByteLength('chat_id', chatId));
       if (aiChatItemDataId) {
         selectQuery = selectQuery
           .where('ai_chat_item_data_id', '=', aiChatItemDataId)
-          .where(exactUtf8ByteLength('ai_chat_item_data_id', aiChatItemDataId));
+          .where(sqlExactUtf8ByteLength('ai_chat_item_data_id', aiChatItemDataId));
       }
       const existing = await selectQuery.forUpdate().executeTakeFirst();
       if (
@@ -359,7 +355,7 @@ export class OceanBaseChatCheckpointRepository
         .where((eb) =>
           eb.or(
             chunk.map((chatId) =>
-              eb.and([eb('chat_id', '=', chatId), exactUtf8ByteLength('chat_id', chatId)])
+              eb.and([eb('chat_id', '=', chatId), sqlExactUtf8ByteLength('chat_id', chatId)])
             )
           )
         )
@@ -387,38 +383,15 @@ export class OceanBaseChatCheckpointRepository
     }
 
     if (limit !== undefined) {
-      if (!Number.isInteger(limit) || limit < 1 || limit > MAX_DELETE_BATCH_LIMIT) {
-        throw new RangeError('Invalid deletion page size');
-      }
-      while (true) {
-        const rows = await executor
-          .selectFrom(ChatCheckpointTableName)
-          .select('_id')
-          .where('source_type', '=', validSourceType)
-          .where('source_id', '=', normalizedSourceId)
-          .orderBy('_id', 'asc')
-          .limit(limit)
-          .execute();
-        if (rows.length === 0) {
-          return 0;
-        }
-        let deleted = 0;
-        for (const idChunk of this.chunkBatch(
-          rows.map((row) => row._id),
-          DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE
-        )) {
-          const res = await executor
-            .deleteFrom(ChatCheckpointTableName)
-            .where('source_type', '=', validSourceType)
-            .where('source_id', '=', normalizedSourceId)
-            .where('_id', 'in', idChunk)
-            .executeTakeFirst();
-          deleted += Number(res.numDeletedRows ?? 0n);
-        }
-        if (deleted > 0) {
-          return deleted;
-        }
-      }
+      return this.deleteManyPage({
+        limit,
+        applyScope: (eb) =>
+          eb.and([
+            eb('source_type', '=', validSourceType),
+            eb('source_id', '=', normalizedSourceId)
+          ]),
+        tx
+      });
     }
 
     const res = await executor

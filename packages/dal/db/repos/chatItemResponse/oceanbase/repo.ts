@@ -1,14 +1,24 @@
-import { sql, type InsertObject, type Kysely, type SqlBool } from 'kysely';
+import {
+  sql,
+  type Expression,
+  type InsertObject,
+  type Kysely,
+  type SelectQueryBuilder,
+  type SqlBool
+} from 'kysely';
 import type z from 'zod';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { ChatSourceTypeSchema } from '@fastgpt/global/core/chat/schema';
+import { childrenResponseFields } from '@fastgpt/global/core/chat/utils/mergeNode';
 import { isDbUniqueConflictError } from '../../../errors';
 import {
-  DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
+  MAX_OCEANBASE_DELETE_BATCH_LIMIT,
   OceanBaseRepositoryBase,
   compareOceanBaseUtf8,
-  parseOceanBaseJsonColumn
+  hashOceanBaseUtf8Sha256,
+  parseOceanBaseJsonColumn,
+  sqlExactUtf8ByteLength
 } from '../../../oceanbase/base';
 import { dedupeNonEmptyStrings } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
@@ -32,43 +42,236 @@ import {
 } from '../repo.type';
 import { ChatItemResponseTableName, type ChatItemResponseDatabase } from './table';
 
-const MAX_DELETE_BATCH_LIMIT = 10_000;
 const REPLAY_BULK_MAX_ATTEMPTS = 3;
-
-const exactUtf8ByteLength = (column: string, value: string) =>
-  sql<SqlBool>`OCTET_LENGTH(${sql.ref(column)}) = ${Buffer.byteLength(value, 'utf8')}`;
 
 const extractFiniteTotalPoints = (data: Record<string, unknown>): number => {
   const raw = data.totalPoints;
   return typeof raw === 'number' && Number.isFinite(raw) ? raw : 0;
 };
 
-const projectPreviewResponseData = (data: unknown): unknown => {
-  if (!isPlainRecord(data) || !isPlainRecord(data.toolRes)) {
-    return data;
+/**
+ * 仅用于 `toolRes` 为嵌套二维及以上数组时的递归兜底裁剪：
+ * 顶层对象和一维数组已由 SQL `JSON_TABLE` 剥离 `result` 等大字段；
+ * 保留空对象 `{}` 与数组内嵌套数组结构，丢弃标量元素，严格对齐 Mongo `'data.toolRes.citeLinks': 1`。
+ */
+const projectPreviewToolResNested = (value: unknown): unknown => {
+  if (Array.isArray(value)) {
+    const projected: unknown[] = [];
+    for (const item of value) {
+      if (Array.isArray(item)) {
+        projected.push(projectPreviewToolResNested(item));
+      } else if (isPlainRecord(item)) {
+        projected.push(Object.hasOwn(item, 'citeLinks') ? { citeLinks: item.citeLinks } : {});
+      }
+    }
+    return projected;
   }
-  const { citeLinks } = data.toolRes;
-  if (citeLinks === undefined) {
-    const rest = { ...data };
-    delete rest.toolRes;
-    return rest;
+  if (isPlainRecord(value)) {
+    return Object.hasOwn(value, 'citeLinks') ? { citeLinks: value.citeLinks } : {};
   }
-  return {
-    ...data,
-    toolRes: { citeLinks }
-  };
+  return undefined;
+};
+
+const PREVIEW_QUOTE_LIST_SQL = sql<unknown>`CASE
+  WHEN JSON_TYPE(JSON_EXTRACT(chat_item_responses.data, '$.quoteList')) = 'ARRAY' THEN
+    COALESCE((
+      SELECT JSON_ARRAYAGG(sub.proj)
+      FROM (
+        SELECT
+          jt.ord,
+          JSON_OBJECT(
+            'id', jt.id,
+            'collectionId', jt.collection_id,
+            'datasetId', jt.dataset_id,
+            'sourceId', jt.source_id,
+            'sourceName', jt.source_name,
+            'chunkIndex', jt.chunk_index,
+            'score', jt.score
+          ) AS proj
+        FROM JSON_TABLE(
+          JSON_EXTRACT(chat_item_responses.data, '$.quoteList'),
+          '$[*]' COLUMNS (
+            ord FOR ORDINALITY,
+            el JSON PATH '$',
+            id JSON PATH '$.id',
+            collection_id JSON PATH '$.collectionId',
+            dataset_id JSON PATH '$.datasetId',
+            source_id JSON PATH '$.sourceId',
+            source_name JSON PATH '$.sourceName',
+            chunk_index JSON PATH '$.chunkIndex',
+            score JSON PATH '$.score'
+          )
+        ) jt
+        WHERE JSON_TYPE(jt.el) = 'OBJECT'
+        ORDER BY jt.ord
+      ) sub
+    ), JSON_ARRAY())
+  ELSE NULL
+END`.as('data_quote_list');
+
+const PREVIEW_TOOL_RES_PRESENT_SQL = sql<number | string>`CASE
+  WHEN JSON_TYPE(JSON_EXTRACT(chat_item_responses.data, '$.toolRes')) IN ('OBJECT', 'ARRAY') THEN 1
+  ELSE 0
+END`.as('data_tool_res_present');
+
+const PREVIEW_TOOL_RES_SQL = sql<unknown>`CASE
+  WHEN JSON_TYPE(JSON_EXTRACT(chat_item_responses.data, '$.toolRes')) = 'OBJECT' THEN
+    CASE
+      WHEN JSON_CONTAINS_PATH(chat_item_responses.data, 'one', '$.toolRes.citeLinks') = 1
+        THEN JSON_OBJECT('citeLinks', JSON_EXTRACT(chat_item_responses.data, '$.toolRes.citeLinks'))
+      ELSE JSON_OBJECT()
+    END
+  WHEN JSON_TYPE(JSON_EXTRACT(chat_item_responses.data, '$.toolRes')) = 'ARRAY' THEN
+    COALESCE((
+      SELECT JSON_ARRAYAGG(sub.proj)
+      FROM (
+        SELECT
+          jt.ord,
+          CASE
+            WHEN JSON_TYPE(jt.el) = 'OBJECT' THEN
+              CASE
+                WHEN JSON_CONTAINS_PATH(jt.el, 'one', '$.citeLinks') = 1
+                  THEN JSON_OBJECT('citeLinks', JSON_EXTRACT(jt.el, '$.citeLinks'))
+                ELSE JSON_OBJECT()
+              END
+            ELSE jt.el
+          END AS proj
+        FROM JSON_TABLE(
+          JSON_EXTRACT(chat_item_responses.data, '$.toolRes'),
+          '$[*]' COLUMNS (
+            ord FOR ORDINALITY,
+            el JSON PATH '$'
+          )
+        ) jt
+        WHERE JSON_TYPE(jt.el) IN ('OBJECT', 'ARRAY')
+        ORDER BY jt.ord
+      ) sub
+    ), JSON_ARRAY())
+  ELSE NULL
+END`.as('data_tool_res');
+
+const QUOTE_AUTH_QUOTE_LIST_SQL = sql<unknown>`CASE
+  WHEN JSON_TYPE(JSON_EXTRACT(chat_item_responses.data, '$.quoteList')) = 'ARRAY' THEN
+    COALESCE((
+      SELECT JSON_ARRAYAGG(sub.proj)
+      FROM (
+        SELECT
+          jt.ord,
+          JSON_OBJECT(
+            'id', jt.id,
+            'collectionId', jt.collection_id
+          ) AS proj
+        FROM JSON_TABLE(
+          JSON_EXTRACT(chat_item_responses.data, '$.quoteList'),
+          '$[*]' COLUMNS (
+            ord FOR ORDINALITY,
+            el JSON PATH '$',
+            id JSON PATH '$.id',
+            collection_id JSON PATH '$.collectionId'
+          )
+        ) jt
+        WHERE JSON_TYPE(jt.el) = 'OBJECT'
+        ORDER BY jt.ord
+      ) sub
+    ), JSON_ARRAY())
+  ELSE NULL
+END`.as('data_quote_list');
+
+const FULL_SELECT_COLUMNS = ['_id', 'chat_item_data_id', 'data'] as const;
+
+const PREVIEW_SELECT_COLUMNS = [
+  '_id',
+  'chat_item_data_id',
+  sql<string | null>`JSON_TYPE(chat_item_responses.data)`.as('data_type'),
+  sql<unknown>`JSON_EXTRACT(chat_item_responses.data, '$.id')`.as('data_id'),
+  sql<unknown>`JSON_EXTRACT(chat_item_responses.data, '$.parentId')`.as('data_parent_id'),
+  sql<unknown>`JSON_EXTRACT(chat_item_responses.data, '$.moduleType')`.as('data_module_type'),
+  sql<unknown>`JSON_EXTRACT(chat_item_responses.data, '$.moduleName')`.as('data_module_name'),
+  PREVIEW_QUOTE_LIST_SQL,
+  sql<unknown>`JSON_EXTRACT(chat_item_responses.data, '$.toolId')`.as('data_tool_id'),
+  PREVIEW_TOOL_RES_PRESENT_SQL,
+  PREVIEW_TOOL_RES_SQL,
+  sql<unknown>`JSON_EXTRACT(chat_item_responses.data, '$.errorText')`.as('data_error_text'),
+  sql<unknown>`JSON_EXTRACT(chat_item_responses.data, '$.errorCaptured')`.as('data_error_captured'),
+  sql<unknown>`JSON_EXTRACT(chat_item_responses.data, '$.isToolCall')`.as('data_is_tool_call')
+] as const;
+
+const QUOTE_AUTH_SELECT_COLUMNS = [
+  '_id',
+  'chat_item_data_id',
+  sql<string | null>`JSON_TYPE(chat_item_responses.data)`.as('data_type'),
+  sql<unknown>`JSON_EXTRACT(chat_item_responses.data, '$.id')`.as('data_id'),
+  sql<unknown>`JSON_EXTRACT(chat_item_responses.data, '$.parentId')`.as('data_parent_id'),
+  sql<unknown>`JSON_EXTRACT(chat_item_responses.data, '$.moduleType')`.as('data_module_type'),
+  QUOTE_AUTH_QUOTE_LIST_SQL,
+  ...childrenResponseFields.map((field) =>
+    sql<unknown>`JSON_EXTRACT(chat_item_responses.data, ${`$.${field}`})`.as(`data_${field}`)
+  )
+] as const;
+
+const assignIfPresent = (target: Record<string, unknown>, key: string, value: unknown): void => {
+  if (value !== null && value !== undefined) {
+    target[key] = value;
+  }
 };
 
 const parseResponseRow = (
-  row: { _id: string; chat_item_data_id: string; data: unknown },
+  row: Readonly<Record<string, unknown>>,
   mode?: ChatItemResponseReadMode
 ) => {
-  const rawData = parseOceanBaseJsonColumn(row.data);
-  return {
+  const base = {
     _id: row._id,
-    chatItemDataId: row.chat_item_data_id,
-    // 与 Mongo CHAT_ITEM_RESPONSE_PREVIEW_PROJECTION（仅投影 data.toolRes.citeLinks）对齐，避免泄露 toolRes.result 等大字段
-    data: mode === 'preview' ? projectPreviewResponseData(rawData) : rawData
+    chatItemDataId: row.chat_item_data_id
+  };
+
+  if (mode === 'preview') {
+    if (row.data_type !== 'OBJECT') {
+      return base;
+    }
+    const data: Record<string, unknown> = {};
+    // mysql2 已按 MYSQL_TYPE_JSON 解码标量，不可再过 parseOceanBaseJsonColumn，防 '123' 被误转为数字。
+    assignIfPresent(data, 'id', row.data_id);
+    assignIfPresent(data, 'parentId', row.data_parent_id);
+    assignIfPresent(data, 'moduleType', row.data_module_type);
+    assignIfPresent(data, 'moduleName', row.data_module_name);
+    if (Array.isArray(row.data_quote_list)) {
+      data.quoteList = row.data_quote_list;
+    }
+    assignIfPresent(data, 'toolId', row.data_tool_id);
+    if (Number(row.data_tool_res_present) === 1) {
+      const projectedToolRes = projectPreviewToolResNested(
+        parseOceanBaseJsonColumn(row.data_tool_res)
+      );
+      if (projectedToolRes !== undefined) {
+        data.toolRes = projectedToolRes;
+      }
+    }
+    assignIfPresent(data, 'errorText', row.data_error_text);
+    assignIfPresent(data, 'errorCaptured', row.data_error_captured);
+    assignIfPresent(data, 'isToolCall', row.data_is_tool_call);
+    return { ...base, data };
+  }
+
+  if (mode === 'quoteAuth') {
+    if (row.data_type !== 'OBJECT') {
+      return base;
+    }
+    const data: Record<string, unknown> = {};
+    assignIfPresent(data, 'id', row.data_id);
+    assignIfPresent(data, 'parentId', row.data_parent_id);
+    assignIfPresent(data, 'moduleType', row.data_module_type);
+    if (Array.isArray(row.data_quote_list)) {
+      data.quoteList = row.data_quote_list;
+    }
+    for (const field of childrenResponseFields) {
+      assignIfPresent(data, field, row[`data_${field}`]);
+    }
+    return { ...base, data };
+  }
+
+  return {
+    ...base,
+    data: parseOceanBaseJsonColumn(row.data)
   };
 };
 
@@ -282,21 +485,35 @@ export class OceanBaseChatItemResponseRepository
       return [];
     }
 
+    const executeSelect = async (
+      qb: SelectQueryBuilder<ChatItemResponseDatabase, typeof ChatItemResponseTableName, object>
+    ): Promise<Readonly<Record<string, unknown>>[]> => {
+      if (resolvedMode === 'preview') {
+        return await qb.select(PREVIEW_SELECT_COLUMNS).execute();
+      }
+      if (resolvedMode === 'quoteAuth') {
+        return await qb.select(QUOTE_AUTH_SELECT_COLUMNS).execute();
+      }
+      return await qb.select(FULL_SELECT_COLUMNS).execute();
+    };
+
     const fetchByMode = async <T extends { _id: string }>(
       readSchema: z.ZodType<T>
     ): Promise<T[]> => {
       if (uniqueDataIds.length === 1) {
-        const rows = await executor
-          .selectFrom(ChatItemResponseTableName)
-          .select(['_id', 'chat_item_data_id', 'data'])
-          .where('source_type', '=', validSourceType)
-          .where('app_id', '=', appId)
-          .where('chat_id', '=', chatId)
-          .where(exactUtf8ByteLength('chat_id', chatId))
-          .where('chat_item_data_id', '=', uniqueDataIds[0]!)
-          .where(exactUtf8ByteLength('chat_item_data_id', uniqueDataIds[0]!))
-          .orderBy('_id', 'asc')
-          .execute();
+        const singleDataId = uniqueDataIds[0]!;
+        const rows = await executeSelect(
+          executor
+            .selectFrom(ChatItemResponseTableName)
+            .where('source_type', '=', validSourceType)
+            .where('app_id', '=', appId)
+            .where('chat_id', '=', chatId)
+            .where(sqlExactUtf8ByteLength('chat_id', chatId))
+            .where('chat_item_data_id_hash', '=', hashOceanBaseUtf8Sha256(singleDataId))
+            .where('chat_item_data_id', '=', singleDataId)
+            .where(sqlExactUtf8ByteLength('chat_item_data_id', singleDataId))
+            .orderBy('_id', 'asc')
+        );
         return this.parseList(
           rows.map((row) => parseResponseRow(row, resolvedMode)),
           readSchema
@@ -304,25 +521,26 @@ export class OceanBaseChatItemResponseRepository
       }
 
       const collected: T[] = [];
-      for (const chunk of this.chunkBatch(uniqueDataIds, CHAT_ITEM_RESPONSE_WRITE_CHUNK_SIZE)) {
-        const rows = await executor
-          .selectFrom(ChatItemResponseTableName)
-          .select(['_id', 'chat_item_data_id', 'data'])
-          .where('source_type', '=', validSourceType)
-          .where('app_id', '=', appId)
-          .where('chat_id', '=', chatId)
-          .where(exactUtf8ByteLength('chat_id', chatId))
-          .where((eb) =>
-            eb.or(
-              chunk.map((dataId) =>
-                eb.and([
-                  eb('chat_item_data_id', '=', dataId),
-                  exactUtf8ByteLength('chat_item_data_id', dataId)
-                ])
+      for (const chunk of this.chunkBatch(uniqueDataIds, 400)) {
+        const rows = await executeSelect(
+          executor
+            .selectFrom(ChatItemResponseTableName)
+            .where('source_type', '=', validSourceType)
+            .where('app_id', '=', appId)
+            .where('chat_id', '=', chatId)
+            .where(sqlExactUtf8ByteLength('chat_id', chatId))
+            .where((eb) =>
+              eb.or(
+                chunk.map((dataId) =>
+                  eb.and([
+                    eb('chat_item_data_id_hash', '=', hashOceanBaseUtf8Sha256(dataId)),
+                    eb('chat_item_data_id', '=', dataId),
+                    sqlExactUtf8ByteLength('chat_item_data_id', dataId)
+                  ])
+                )
               )
             )
-          )
-          .execute();
+        );
         collected.push(
           ...this.parseList(
             rows.map((row) => parseResponseRow(row, resolvedMode)),
@@ -378,7 +596,7 @@ export class OceanBaseChatItemResponseRepository
         .where((eb) =>
           eb.or(
             chunk.map((chatId) =>
-              eb.and([eb('chat_id', '=', chatId), exactUtf8ByteLength('chat_id', chatId)])
+              eb.and([eb('chat_id', '=', chatId), sqlExactUtf8ByteLength('chat_id', chatId)])
             )
           )
         )
@@ -418,11 +636,12 @@ export class OceanBaseChatItemResponseRepository
     }
 
     if (limit !== undefined) {
-      if (!Number.isInteger(limit) || limit < 1 || limit > MAX_DELETE_BATCH_LIMIT) {
-        throw new RangeError('Invalid deletion page size');
-      }
       const uniqueChatIds = chatIds !== undefined ? Array.from(new Set(chatIds)) : undefined;
       if (uniqueChatIds !== undefined && uniqueChatIds.length === 0) {
+        // 仍先复用基类范围校验，避免非法 limit 在空数组早退时被吞掉。
+        if (!Number.isInteger(limit) || limit < 1 || limit > MAX_OCEANBASE_DELETE_BATCH_LIMIT) {
+          throw new RangeError('Invalid deletion page size');
+        }
         return 0;
       }
 
@@ -432,51 +651,37 @@ export class OceanBaseChatItemResponseRepository
           : [undefined];
       let deletedTotal = 0;
       for (const chunk of chunks) {
-        while (deletedTotal < limit) {
-          const remaining = limit - deletedTotal;
-          let selectQuery = executor
-            .selectFrom(ChatItemResponseTableName)
-            .select('_id')
-            .where('source_type', '=', validSourceType)
-            .where('app_id', '=', appId);
-          if (chunk !== undefined) {
-            selectQuery =
-              chunk.length === 1
-                ? selectQuery
-                    .where('chat_id', '=', chunk[0]!)
-                    .where(exactUtf8ByteLength('chat_id', chunk[0]!))
-                : selectQuery.where((eb) =>
-                    eb.or(
+        const deleted = await this.deleteManyPage({
+          limit: limit - deletedTotal,
+          applyScope: (eb) => {
+            const conds: Expression<SqlBool>[] = [
+              eb('source_type', '=', validSourceType),
+              eb('app_id', '=', appId)
+            ];
+            if (chunk !== undefined) {
+              conds.push(
+                chunk.length === 1
+                  ? eb.and([
+                      eb('chat_id', '=', chunk[0]!),
+                      sqlExactUtf8ByteLength('chat_id', chunk[0]!)
+                    ])
+                  : eb.or(
                       chunk.map((chatId) =>
-                        eb.and([eb('chat_id', '=', chatId), exactUtf8ByteLength('chat_id', chatId)])
+                        eb.and([
+                          eb('chat_id', '=', chatId),
+                          sqlExactUtf8ByteLength('chat_id', chatId)
+                        ])
                       )
                     )
-                  );
-          }
-          const rows = await selectQuery.orderBy('_id', 'asc').limit(remaining).execute();
-          if (rows.length === 0) {
-            break;
-          }
-          let deleted = 0;
-          for (const idChunk of this.chunkBatch(
-            rows.map((row) => row._id),
-            DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE
-          )) {
-            const res = await executor
-              .deleteFrom(ChatItemResponseTableName)
-              .where('source_type', '=', validSourceType)
-              .where('app_id', '=', appId)
-              .where('_id', 'in', idChunk)
-              .executeTakeFirst();
-            deleted += Number(res.numDeletedRows ?? 0n);
-          }
-          if (deleted > 0) {
-            deletedTotal += deleted;
-            if (deletedTotal >= limit || chunks.length === 1 || rows.length === remaining) {
-              return deletedTotal;
+              );
             }
-            break;
-          }
+            return eb.and(conds);
+          },
+          tx
+        });
+        deletedTotal += deleted;
+        if (deletedTotal >= limit || (chunks.length === 1 && deleted > 0)) {
+          return deletedTotal;
         }
       }
       return deletedTotal;
@@ -505,7 +710,7 @@ export class OceanBaseChatItemResponseRepository
         .where((eb) =>
           eb.or(
             chunk.map((chatId) =>
-              eb.and([eb('chat_id', '=', chatId), exactUtf8ByteLength('chat_id', chatId)])
+              eb.and([eb('chat_id', '=', chatId), sqlExactUtf8ByteLength('chat_id', chatId)])
             )
           )
         )
@@ -540,7 +745,7 @@ export class OceanBaseChatItemResponseRepository
       .where('source_type', '=', validSourceType)
       .where('app_id', '=', appId)
       .where('chat_id', '=', oldChatId)
-      .where(exactUtf8ByteLength('chat_id', oldChatId))
+      .where(sqlExactUtf8ByteLength('chat_id', oldChatId))
       .executeTakeFirst();
     return Number(res.numChangedRows ?? res.numUpdatedRows ?? 0n);
   }

@@ -37,6 +37,7 @@ import {
   ChatItemResponsePreviewItemReadSchema,
   ChatItemResponseReadSchema,
   CreateChatItemResponseWriteSchema,
+  type ChatItemResponsePreviewItemDTO,
   type CreateChatItemResponseWriteInput
 } from '@fastgpt/dal/db/repos/chatItemResponse/repo.type';
 import {
@@ -2144,21 +2145,55 @@ describe('ChatItemResponseRepository contract suite', () => {
             datasource: 'main',
             useReadReplica: false
           }) as import('kysely').Kysely<ChatItemResponseDatabase>;
-          // Case C4: replay path must strictly reject oversized rows (1406) rather than silently truncating.
-          await expect(
-            repo.createMany({
-              ignoreDuplicateIds: true,
-              items: [
-                {
-                  ...base,
-                  teamId,
-                  chatId: 'replay-oversize',
-                  chatItemDataId: 'x'.repeat(1025),
-                  data: makeNodeResponse({ id: 'oversize-1', totalPoints: 1 })
-                }
-              ]
-            })
-          ).rejects.toThrow(/Data too long|1406/i);
+          // Case C4: replay path must strictly reject oversized rows (1406) rather than silently truncating via INSERT IGNORE.
+          const realParse = CreateChatItemResponseWriteSchema.parse.bind(
+            CreateChatItemResponseWriteSchema
+          );
+          const parseSpy = vi
+            .spyOn(CreateChatItemResponseWriteSchema, 'parse')
+            .mockImplementationOnce((input) => ({
+              ...realParse(input),
+              chatId: 'x'.repeat(1025)
+            }));
+          try {
+            await expect(
+              repo.createMany({
+                ignoreDuplicateIds: true,
+                items: [
+                  {
+                    ...base,
+                    teamId,
+                    chatId: 'replay-oversize',
+                    chatItemDataId: 'oversize-chat-id-check',
+                    data: makeNodeResponse({ id: 'oversize-1', totalPoints: 1 })
+                  }
+                ]
+              })
+            ).rejects.toThrow(/Data too long|1406/i);
+          } finally {
+            parseSpy.mockRestore();
+          }
+
+          // Must-Fix 4: >1024 chars chatItemDataId round-trips without 1406 truncation.
+          const longChatItemDataId = `__cancelled_${'d'.repeat(1024)}_abcd1234`;
+          await repo.createMany({
+            items: [
+              {
+                ...base,
+                teamId,
+                chatId: 'long-data-id-chat',
+                chatItemDataId: longChatItemDataId,
+                data: makeNodeResponse({ id: 'long-d-1', totalPoints: 2 })
+              }
+            ]
+          });
+          const longRows = await repo.listByChatItemDataIds({
+            ...base,
+            chatId: 'long-data-id-chat',
+            chatItemDataIds: [longChatItemDataId]
+          });
+          expect(longRows.map((row) => row.chatItemDataId)).toEqual([longChatItemDataId]);
+          expect(await repo.deleteBySource({ ...base, chatIds: ['long-data-id-chat'] })).toBe(1);
 
           // PAD SPACE: sumPointsByChatIds must keep 'pad-chat' and 'pad-chat ' distinct under GROUP BY.
           await repo.createMany({
@@ -2252,6 +2287,180 @@ describe('ChatItemResponseRepository contract suite', () => {
           });
           expect(replayInserted).toBe(2);
         }
+      });
+
+      it('aligns preview toolRes three-state projection and avoids full data SQL select on OceanBase', async () => {
+        const repo = injectRepo(ChatItemResponseRepoToken);
+        const teamId = createEntityId();
+        const sourceId = createEntityId();
+        const base = {
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId,
+          chatId: 'preview-toolres-chat'
+        };
+        const cite = [{ name: 'Ref', url: 'https://example.com' }];
+        const idStr = createEntityId();
+        const idEmptyObj = createEntityId();
+        const idNullLinks = createEntityId();
+        const idArr = createEntityId();
+        const idNonObjData = createEntityId();
+        const idNumStr = createEntityId();
+
+        await repo.createMany({
+          items: [
+            {
+              _id: idStr,
+              ...base,
+              teamId,
+              chatItemDataId: 'ai-tr',
+              data: makeNodeResponse({
+                id: 'tr-str',
+                moduleName: 'str-node',
+                toolRes: 'secret-full-text' as any,
+                historyPreview: [{ obj: 'Human' as any, value: 'heavy' }]
+              })
+            },
+            {
+              _id: idEmptyObj,
+              ...base,
+              teamId,
+              chatItemDataId: 'ai-tr',
+              data: makeNodeResponse({
+                id: 'tr-obj',
+                moduleName: 'obj-node',
+                toolRes: { result: 'secret-obj-output' } as any
+              })
+            },
+            {
+              _id: idNullLinks,
+              ...base,
+              teamId,
+              chatItemDataId: 'ai-tr',
+              data: makeNodeResponse({
+                id: 'tr-null-links',
+                toolRes: { result: 'secret', citeLinks: null } as any
+              })
+            },
+            {
+              _id: idArr,
+              ...base,
+              teamId,
+              chatItemDataId: 'ai-tr',
+              data: makeNodeResponse({
+                id: 'tr-arr',
+                toolRes: [
+                  { result: 'secret-1', citeLinks: cite },
+                  { result: 'secret-2' },
+                  'scalar-dropped',
+                  null,
+                  [{ result: 'secret-nested', citeLinks: cite }]
+                ] as any
+              })
+            },
+            {
+              _id: idNumStr,
+              ...base,
+              teamId,
+              chatItemDataId: 'ai-tr',
+              data: makeNodeResponse({
+                id: '123',
+                moduleName: '{"k":1}',
+                toolId: 'true',
+                quoteList: [{ id: 'q-1', collectionId: 'col-1', q: 'heavy-q', score: 0.5 } as any]
+              })
+            }
+          ]
+        });
+        if (backend.dialect === 'mongo') {
+          await ctx.insertRawRow({
+            table: ChatItemResponseCollectionName,
+            row: {
+              _id: new Types.ObjectId(idNonObjData),
+              teamId: new Types.ObjectId(teamId),
+              sourceType: ChatSourceTypeEnum.app,
+              appId: new Types.ObjectId(sourceId),
+              chatId: base.chatId,
+              chatItemDataId: 'ai-tr',
+              data: 'not-an-object',
+              time: new Date()
+            }
+          });
+        } else {
+          await ctx.insertRawRow({
+            table: ChatItemResponseTableName,
+            row: {
+              _id: idNonObjData,
+              team_id: teamId,
+              source_type: ChatSourceTypeEnum.app,
+              app_id: sourceId,
+              chat_id: base.chatId,
+              chat_item_data_id: 'ai-tr',
+              total_points: 0,
+              data: JSON.stringify('not-an-object'),
+              time: new Date()
+            }
+          });
+        }
+
+        const capturedSqls: string[] = [];
+        let previewRows: ChatItemResponsePreviewItemDTO[] = [];
+        if (backend.dialect === 'oceanbase') {
+          const obDb = getDbRuntime().getOceanBaseExecutorResolver()({
+            datasource: 'main',
+            useReadReplica: false
+          }) as import('kysely').Kysely<ChatItemResponseDatabase>;
+          const plans = await explainCapturedOceanBaseQueries({
+            db: obDb,
+            run: async () => {
+              previewRows = await repo.listByChatItemDataIds({
+                ...base,
+                chatItemDataIds: ['ai-tr'],
+                mode: 'preview'
+              });
+              await repo.listByChatItemDataIds({
+                ...base,
+                chatItemDataIds: ['ai-tr'],
+                mode: 'quoteAuth'
+              });
+            }
+          });
+          capturedSqls.push(...plans.map((p) => p.sql));
+          expect(capturedSqls.length).toBeGreaterThanOrEqual(2);
+          for (const stmt of capturedSqls) {
+            expect(stmt).not.toMatch(
+              /select\s+`?_id`?,\s*`?chat_item_data_id`?,\s*`?data`?\s+from/i
+            );
+          }
+        } else {
+          previewRows = await repo.listByChatItemDataIds({
+            ...base,
+            chatItemDataIds: ['ai-tr'],
+            mode: 'preview'
+          });
+        }
+
+        const byId = new Map(previewRows.map((row) => [row._id, row]));
+        // String toolRes -> omitted
+        expect(byId.get(idStr)?.data).not.toHaveProperty('toolRes');
+        expect(byId.get(idStr)?.data).not.toHaveProperty('historyPreview');
+        // Object toolRes without citeLinks -> preserved as {}
+        expect(byId.get(idEmptyObj)?.data).toHaveProperty('toolRes', {});
+        // Object toolRes with citeLinks: null -> preserved
+        expect(byId.get(idNullLinks)?.data?.toolRes).toEqual({ citeLinks: null });
+        // Array toolRes -> only citeLinks / {} / nested arrays, scalars dropped, result stripped
+        expect(byId.get(idArr)?.data?.toolRes).toEqual([
+          { citeLinks: cite },
+          {},
+          [{ citeLinks: cite }]
+        ]);
+        // Non-object data -> omitted
+        expect(byId.get(idNonObjData)).toBeDefined();
+        expect(byId.get(idNonObjData)).not.toHaveProperty('data');
+        // Scalar JSON strings not double-parsed
+        expect(byId.get(idNumStr)?.data?.id).toBe('123');
+        expect(byId.get(idNumStr)?.data?.moduleName).toBe('{"k":1}');
+        expect(byId.get(idNumStr)?.data?.toolId).toBe('true');
+        expect(byId.get(idNumStr)?.data?.quoteList?.[0]).not.toHaveProperty('q');
       });
     });
   }

@@ -23,7 +23,7 @@ import {
   PersistedDateSchema
 } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
-import type { DbReadOptions, DbWriteOptions } from '../../../types';
+import type { DbReadOptions, DbSession, DbWriteOptions } from '../../../types';
 import {
   CHAT_CHUNK_SIZE,
   ChatAccessRecordReadSchema,
@@ -784,9 +784,15 @@ export class MongoChatRepository
         ...(endCreateTime !== undefined ? { $lte: endCreateTime } : {})
       };
     }
-    if (startUpdateTime !== undefined || endUpdateTime !== undefined) {
+    const effectiveStartUpdateTime =
+      scope.minUpdateTime !== undefined && startUpdateTime !== undefined
+        ? scope.minUpdateTime > startUpdateTime
+          ? scope.minUpdateTime
+          : startUpdateTime
+        : (startUpdateTime ?? scope.minUpdateTime);
+    if (effectiveStartUpdateTime !== undefined || endUpdateTime !== undefined) {
       filter.updateTime = {
-        ...(startUpdateTime !== undefined ? { $gte: startUpdateTime } : {}),
+        ...(effectiveStartUpdateTime !== undefined ? { $gte: effectiveStartUpdateTime } : {}),
         ...(endUpdateTime !== undefined ? { $lte: endUpdateTime } : {})
       };
     }
@@ -796,7 +802,7 @@ export class MongoChatRepository
       runFirst: () =>
         this.model
           .find(filter, CHAT_HISTORY_LIST_PROJECTION, readOpts)
-          .sort({ top: -1, updateTime: -1 })
+          .sort({ top: -1, updateTime: -1, _id: -1 })
           .skip(safeOffset)
           .limit(safeLimit)
           .lean(),
@@ -1040,13 +1046,15 @@ export class MongoChatRepository
       ...(parsed.outLinkUid === undefined ? { outLinkUid: '' } : {})
     };
 
-    const res = await this.model.updateOne(
-      filter,
-      {
-        $set: setFields,
-        ...(Object.keys(unsetFields).length > 0 ? { $unset: unsetFields } : {})
-      },
-      { ...txOpts, ignoreUndefined: true }
+    const res = await this.withUniqueConflict(() =>
+      this.model.updateOne(
+        filter,
+        {
+          $set: setFields,
+          ...(Object.keys(unsetFields).length > 0 ? { $unset: unsetFields } : {})
+        },
+        { ...txOpts, ignoreUndefined: true }
+      )
     );
     return (res.matchedCount ?? 0) > 0;
   }
@@ -1085,7 +1093,8 @@ export class MongoChatRepository
     const res = await this.model.updateOne(
       {
         ...sourceFilter,
-        chatId: parsed.chatId
+        chatId: parsed.chatId,
+        cleanupId: { $exists: false }
       },
       {
         $set: setFields,
@@ -1125,7 +1134,8 @@ export class MongoChatRepository
     const res = await this.model.updateOne(
       {
         ...sourceFilter,
-        chatId: parsed.chatId
+        chatId: parsed.chatId,
+        cleanupId: { $exists: false }
       },
       {
         $set: setFields,
@@ -1158,7 +1168,8 @@ export class MongoChatRepository
     const res = await this.model.updateOne(
       {
         ...sourceFilter,
-        chatId
+        chatId,
+        cleanupId: { $exists: false }
       },
       {
         $set: {
@@ -1232,6 +1243,21 @@ export class MongoChatRepository
       txOpts
     );
     return (res.matchedCount ?? 0) > 0 && (res.modifiedCount ?? 0) > 0;
+  }
+
+  async lockForFeedbackUpdate({
+    sourceType,
+    sourceId,
+    chatId,
+    tx
+  }: ChatRecordScope & { tx: DbSession }): Promise<boolean> {
+    const readOpts = this.readOpts({ tx, forcePrimary: true });
+    const sourceFilter = this.buildSourceFilter({ sourceType, sourceId });
+    if (sourceFilter === null || chatId.length === 0) {
+      return false;
+    }
+    const doc = await this.model.findOne({ ...sourceFilter, chatId }, { _id: 1 }, readOpts).lean();
+    return doc !== null;
   }
 
   async syncFeedbackFlags({

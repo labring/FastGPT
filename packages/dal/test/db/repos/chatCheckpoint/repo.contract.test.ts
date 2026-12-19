@@ -215,6 +215,133 @@ describe('ChatCheckpointRepository contract', () => {
         const scope = { sourceType: ChatSourceTypeEnum.app, sourceId, chatId: longChatId };
         expect(await repo.findByChat({ ...scope, teamId: createEntityId() })).toBeNull();
         expect(await repo.findByChat({ ...scope, teamId })).toEqual(second);
+
+        // Must-Fix 4: >1024 chars aiChatItemDataId stored via raw driver (legacy/MEDIUMTEXT) round-trips without truncation.
+        const archiveDataId = `__cancelled_${'z'.repeat(1024)}_abcd1234`;
+        const archiveRowId = createEntityId();
+        if (backend.dialect === 'mongo') {
+          await ctx.insertRawRow({
+            table: ChatCheckpointCollectionName,
+            row: {
+              _id: new Types.ObjectId(archiveRowId),
+              teamId: new Types.ObjectId(teamId),
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: new Types.ObjectId(sourceId),
+              chatId: 'archive-data-id-chat',
+              aiChatItemDataId: archiveDataId,
+              scopes: sampleScopes(),
+              pendingInterrupts: [sampleInterrupt()],
+              createdAt: t2,
+              updatedAt: t2
+            }
+          });
+        } else {
+          await ctx.insertRawRow({
+            table: ChatCheckpointTableName,
+            row: {
+              _id: archiveRowId,
+              team_id: teamId,
+              source_type: ChatSourceTypeEnum.app,
+              source_id: sourceId,
+              chat_id: 'archive-data-id-chat',
+              ai_chat_item_data_id: archiveDataId,
+              scopes: JSON.stringify(sampleScopes()),
+              pending_interrupts: JSON.stringify([sampleInterrupt()]),
+              created_at: t2,
+              updated_at: t2
+            }
+          });
+        }
+        expect(
+          (
+            await repo.findByChat({
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId,
+              chatId: 'archive-data-id-chat'
+            })
+          )?.aiChatItemDataId
+        ).toBe(archiveDataId);
+        expect(
+          await repo.deleteByChat({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId,
+            chatId: 'archive-data-id-chat',
+            aiChatItemDataId: archiveDataId
+          })
+        ).toBe(1);
+
+        // Must-Fix 5: trailing space chatIds remain distinct across unique upsert, read, update, and delete.
+        const padA = await seedCheckpoint({
+          teamId,
+          sourceId,
+          chatId: 'a',
+          aiChatItemDataId: 'ai-no-space',
+          now: T1
+        });
+        const padB = await seedCheckpoint({
+          teamId,
+          sourceId,
+          chatId: 'a ',
+          aiChatItemDataId: 'ai-with-space',
+          now: T1
+        });
+        expect(padB._id).not.toBe(padA._id);
+        expect(
+          (
+            await repo.findByChat({
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId,
+              chatId: 'a'
+            })
+          )?.aiChatItemDataId
+        ).toBe('ai-no-space');
+        expect(
+          (
+            await repo.findByChat({
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId,
+              chatId: 'a '
+            })
+          )?.aiChatItemDataId
+        ).toBe('ai-with-space');
+        const padAUpdated = await seedCheckpoint({
+          teamId,
+          sourceId,
+          chatId: 'a',
+          aiChatItemDataId: 'ai-no-space-v2',
+          now: t2
+        });
+        expect(padAUpdated._id).toBe(padA._id);
+        expect(
+          (
+            await repo.findByChat({
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId,
+              chatId: 'a '
+            })
+          )?.aiChatItemDataId
+        ).toBe('ai-with-space');
+        expect(
+          await repo.deleteByChat({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId,
+            chatId: 'a'
+          })
+        ).toBe(1);
+        expect(
+          await repo.findByChat({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId,
+            chatId: 'a '
+          })
+        ).not.toBeNull();
+        expect(
+          await repo.deleteByChat({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId,
+            chatId: 'a '
+          })
+        ).toBe(1);
       });
 
       it('deletes by chat, chats, and source accurately', async () => {

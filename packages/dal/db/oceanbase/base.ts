@@ -1,5 +1,8 @@
+import { createHash } from 'node:crypto';
 import {
+  expressionBuilder,
   sql,
+  type Expression,
   type ExpressionBuilder,
   type GeneratedAlways,
   type InsertObject,
@@ -35,6 +38,7 @@ export const DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE = 500;
 export const MAX_OCEANBASE_INSERT_CHUNK_SIZE = 5_000;
 export const DEFAULT_OCEANBASE_NON_TX_DELETE_BATCH_SIZE = 500;
 export const MAX_OCEANBASE_DELETE_BATCH_LIMIT = 10_000;
+export const DEFAULT_OCEANBASE_DELETE_ID_CHUNK_SIZE = 400;
 export const DEFAULT_OCEANBASE_CLAIM_WINDOW_SIZE = 32;
 export const DEFAULT_OCEANBASE_MAX_CLAIM_WINDOWS = 32;
 export const DEFAULT_OCEANBASE_MAX_BIND_PARAMS = 1_500;
@@ -788,6 +792,16 @@ export const compareOceanBaseUtf8 = (left: string, right: string): number => {
 };
 
 /**
+ * 校验 `utf8mb4_bin`（`PAD SPACE` 语义）列的原始 UTF-8 字节长度，避免 `'a'` 与 `'a '` 被 SQL 等值判等折叠。
+ */
+export const sqlExactUtf8ByteLength = (column: string, value: string): RawBuilder<SqlBool> =>
+  sql<SqlBool>`OCTET_LENGTH(${sql.ref(assertOceanBaseIdentifier(column, 'UTF-8 length column'))}) = ${Buffer.byteLength(value, 'utf8')}`;
+
+/** 计算字符串的 UTF-8 SHA-256 小写十六进制摘要（与 ddl 生成列 `SHA2(col, 256)` 逐字节对齐）。 */
+export const hashOceanBaseUtf8Sha256 = (value: string): string =>
+  createHash('sha256').update(value, 'utf8').digest('hex');
+
+/**
  * 按单条 SQL 累计绑定参数预算切分批次，防止多分支 `OR × IN` 或 `CAST(... AS BINARY)` 乘积突破
  * SeekDB 租户内存上限（`errno 4013`）或协议 65,535 占位符上限。
  *
@@ -1513,6 +1527,61 @@ export abstract class OceanBaseRepositoryBase<
       }
       if (affected < limit) {
         return totalDeleted;
+      }
+    }
+  }
+
+  /**
+   * 按 `_id` 升序分批选页删除，并在 `DELETE` 语句上强制复用同一作用域谓词 `applyScope`
+   * （对齐 `MongoRepositoryBase.deleteManyPage`，防止选页与删除之间并发改绑导致按旧 `_id` 误删）。
+   * 单批 `_id IN (...)` 默认按 `400` 切分，为外层 `applyScope` 预留绑定参数预算（<= 1,500）。
+   */
+  protected async deleteManyPage({
+    limit,
+    applyScope,
+    idChunkSize = DEFAULT_OCEANBASE_DELETE_ID_CHUNK_SIZE,
+    tx
+  }: {
+    limit: number;
+    applyScope: (eb: ExpressionBuilder<TDatabase, TTableName>) => Expression<SqlBool>;
+    idChunkSize?: number;
+    tx?: DbSession;
+  }): Promise<number> {
+    const executor = this.db(tx);
+    if (!Number.isInteger(limit) || limit < 1 || limit > MAX_OCEANBASE_DELETE_BATCH_LIMIT) {
+      throw new RangeError('Invalid deletion page size');
+    }
+    assertValidOceanBaseChunkSize(idChunkSize);
+
+    const tableRef = sql.table(this.tableName);
+    const scopeExpr = applyScope(expressionBuilder<TDatabase, TTableName>());
+
+    while (true) {
+      const selectRes = await sql<{ _id: string }>`
+        SELECT ${sql.ref('_id')} AS _id
+        FROM ${tableRef}
+        WHERE ${scopeExpr}
+        ORDER BY ${sql.ref('_id')} ASC
+        LIMIT ${limit}
+      `.execute(executor);
+      if (selectRes.rows.length === 0) {
+        return 0;
+      }
+
+      let deleted = 0;
+      for (const idChunk of this.chunkBatch(
+        selectRes.rows.map((row) => row._id),
+        idChunkSize
+      )) {
+        const deleteRes = await sql`
+          DELETE FROM ${tableRef}
+          WHERE ${scopeExpr}
+            AND ${sql.ref('_id')} IN (${sql.join(idChunk)})
+        `.execute(executor);
+        deleted += Number(deleteRes.numAffectedRows ?? 0n);
+      }
+      if (deleted > 0) {
+        return deleted;
       }
     }
   }

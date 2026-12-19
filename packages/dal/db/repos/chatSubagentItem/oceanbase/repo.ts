@@ -1,11 +1,12 @@
-import { sql, type SqlBool } from 'kysely';
+import { type Expression, type SqlBool } from 'kysely';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { ChatSourceTypeSchema } from '@fastgpt/global/core/chat/schema';
 import {
   DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
   OceanBaseRepositoryBase,
   parseOceanBaseIntegerColumn,
-  parseOceanBaseJsonColumn
+  parseOceanBaseJsonColumn,
+  sqlExactUtf8ByteLength
 } from '../../../oceanbase/base';
 import type { DbRuntime } from '../../../runtime';
 import {
@@ -38,9 +39,6 @@ const CHAT_SUBAGENT_ITEM_SELECT_COLUMNS = [
   'input',
   'steps'
 ] as const;
-
-const exactUtf8ByteLength = (column: string, value: string) =>
-  sql<SqlBool>`OCTET_LENGTH(${sql.ref(column)}) = ${Buffer.byteLength(value, 'utf8')}`;
 
 const mapRow = (row: ChatSubagentItemSelectableRow) => ({
   _id: row._id,
@@ -131,7 +129,7 @@ export class OceanBaseChatSubagentItemRepository
       .where('root_source_type', '=', validSourceType)
       .where('root_source_id', '=', rootSourceId)
       .where('root_chat_id', '=', params.rootChatId)
-      .where(exactUtf8ByteLength('root_chat_id', params.rootChatId));
+      .where(sqlExactUtf8ByteLength('root_chat_id', params.rootChatId));
 
     if (params.runSeq !== undefined) {
       const row = await query.where('run_seq', '=', params.runSeq).executeTakeFirst();
@@ -167,59 +165,42 @@ export class OceanBaseChatSubagentItemRepository
         return 0;
       }
 
-      // 事务外可能被并发任务抢先删完整页；只有选页本身为空才表示当前分片已清空，并按 500 上限分片控制参数预算。
+      // 事务外可能被并发任务抢先删完整页或改绑 chatId；复用 deleteManyPage 保证 SELECT 与 DELETE 共用同一范围谓词。
       const chunks: Array<string[] | undefined> =
         uniqueChatIds !== undefined ? this.chunkBatch(uniqueChatIds, 500) : [undefined];
       let deletedTotal = 0;
       for (const chunk of chunks) {
-        while (deletedTotal < params.limit) {
-          const remaining = params.limit - deletedTotal;
-          let selectQuery = executor
-            .selectFrom(ChatSubagentItemTableName)
-            .select('_id')
-            .where('root_source_type', '=', validSourceType)
-            .where('root_source_id', '=', rootSourceId);
-          if (chunk !== undefined) {
-            selectQuery =
-              chunk.length === 1
-                ? selectQuery
-                    .where('root_chat_id', '=', chunk[0]!)
-                    .where(exactUtf8ByteLength('root_chat_id', chunk[0]!))
-                : selectQuery.where((eb) =>
-                    eb.or(
+        const deleted = await this.deleteManyPage({
+          limit: params.limit - deletedTotal,
+          applyScope: (eb) => {
+            const conds: Expression<SqlBool>[] = [
+              eb('root_source_type', '=', validSourceType),
+              eb('root_source_id', '=', rootSourceId)
+            ];
+            if (chunk !== undefined) {
+              conds.push(
+                chunk.length === 1
+                  ? eb.and([
+                      eb('root_chat_id', '=', chunk[0]!),
+                      sqlExactUtf8ByteLength('root_chat_id', chunk[0]!)
+                    ])
+                  : eb.or(
                       chunk.map((chatId) =>
                         eb.and([
                           eb('root_chat_id', '=', chatId),
-                          exactUtf8ByteLength('root_chat_id', chatId)
+                          sqlExactUtf8ByteLength('root_chat_id', chatId)
                         ])
                       )
                     )
-                  );
-          }
-          const rows = await selectQuery.orderBy('_id', 'asc').limit(remaining).execute();
-          if (rows.length === 0) {
-            break;
-          }
-          let deleted = 0;
-          for (const idChunk of this.chunkBatch(
-            rows.map((row) => row._id),
-            DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE
-          )) {
-            const res = await executor
-              .deleteFrom(ChatSubagentItemTableName)
-              .where('root_source_type', '=', validSourceType)
-              .where('root_source_id', '=', rootSourceId)
-              .where('_id', 'in', idChunk)
-              .executeTakeFirst();
-            deleted += Number(res.numDeletedRows ?? 0n);
-          }
-          if (deleted > 0) {
-            deletedTotal += deleted;
-            if (deletedTotal >= params.limit || chunks.length === 1 || rows.length === remaining) {
-              return deletedTotal;
+              );
             }
-            break;
-          }
+            return eb.and(conds);
+          },
+          tx: params.tx
+        });
+        deletedTotal += deleted;
+        if (deletedTotal >= params.limit || (chunks.length === 1 && deleted > 0)) {
+          return deletedTotal;
         }
       }
       return deletedTotal;
@@ -248,7 +229,10 @@ export class OceanBaseChatSubagentItemRepository
         .where((eb) =>
           eb.or(
             chunk.map((chatId) =>
-              eb.and([eb('root_chat_id', '=', chatId), exactUtf8ByteLength('root_chat_id', chatId)])
+              eb.and([
+                eb('root_chat_id', '=', chatId),
+                sqlExactUtf8ByteLength('root_chat_id', chatId)
+              ])
             )
           )
         )
@@ -279,7 +263,7 @@ export class OceanBaseChatSubagentItemRepository
       .where('root_source_type', '=', validSourceType)
       .where('root_source_id', '=', rootSourceId)
       .where('root_chat_id', '=', params.oldChatId)
-      .where(exactUtf8ByteLength('root_chat_id', params.oldChatId))
+      .where(sqlExactUtf8ByteLength('root_chat_id', params.oldChatId))
       .executeTakeFirst();
     return Number(res.numChangedRows ?? res.numUpdatedRows ?? 0n);
   }

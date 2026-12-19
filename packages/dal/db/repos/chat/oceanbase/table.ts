@@ -1,10 +1,11 @@
-import type { ColumnType, Selectable } from 'kysely';
+import type { ColumnType, Generated, Selectable } from 'kysely';
 
 export const ChatTableName = 'chats';
 
 export type ChatOceanBaseRow = {
   _id: string;
   chat_id: string;
+  chat_id_byte_len: Generated<number>;
   team_id: string;
   tmb_id: string;
   source_type: string;
@@ -47,7 +48,8 @@ export type ChatDatabase = {
  * 会话主表 OceanBase（4.3+ / SeekDB MySQL 兼容模式）原生建表 DDL（物理名保持 `chats`）。
  *
  * - 提取 `publish_source_type` / `publish_source_id`（`VARCHAR(128)` 兼容历史非 24-hex ID）与 `summary_llm_*_tokens` 原子累加列；
- * - 唯一索引 `fg_chats_src_app_chat_u` 三列全部 `NOT NULL`，杜绝 SQL `NULL != NULL` 漏洞；
+ * - 唯一索引 `fg_chats_src_app_chat_u` 包含生成列 `chat_id_byte_len`（全部 `NOT NULL`），在 `utf8mb4_bin` `PAD SPACE` 下严格区分尾空格并杜绝 SQL `NULL != NULL` 漏洞；
+ * - `out_link_uid` 扩展至 `VARCHAR(1024)` 对齐 `customUid` 公开上限；
  * - `has_been_read` 允许 `NULL` 且无默认值，精确区分历史缺失（`undefined`）与新建显式 `false`（`0`）；
  * - `title` / `custom_title` / `source_name` / `welcome_text` 采用 `MEDIUMTEXT` 防止无上限文本 64KB 截断；
  * - 历史物理列名 `app_id` 对应领域契约 `sourceId`；统一 `utf8mb4_bin` 与 `fg_` 索引命名。
@@ -55,6 +57,7 @@ export type ChatDatabase = {
 export const CHAT_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`chats\` (
   \`_id\` VARCHAR(24) NOT NULL,
   \`chat_id\` VARCHAR(1024) NOT NULL,
+  \`chat_id_byte_len\` INT GENERATED ALWAYS AS (OCTET_LENGTH(\`chat_id\`)) STORED NOT NULL,
   \`team_id\` VARCHAR(24) NOT NULL,
   \`tmb_id\` VARCHAR(24) NOT NULL,
   \`source_type\` VARCHAR(32) NOT NULL,
@@ -69,7 +72,7 @@ export const CHAT_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`chats\` (
   \`publish_source_id\` VARCHAR(128) NULL,
   \`source\` VARCHAR(64) NOT NULL,
   \`source_name\` MEDIUMTEXT NULL,
-  \`out_link_uid\` VARCHAR(512) NULL,
+  \`out_link_uid\` VARCHAR(1024) NULL,
   \`variable_list\` JSON NULL,
   \`welcome_text\` MEDIUMTEXT NULL,
   \`variables\` JSON NULL,
@@ -86,7 +89,7 @@ export const CHAT_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`chats\` (
   \`delete_time\` DATETIME(3) NULL,
   \`has_been_read\` TINYINT(1) NULL,
   PRIMARY KEY (\`_id\`),
-  UNIQUE KEY \`fg_chats_src_app_chat_u\` (\`source_type\`, \`app_id\`, \`chat_id\`),
+  UNIQUE KEY \`fg_chats_src_app_chat_u\` (\`source_type\`, \`app_id\`, \`chat_id\`, \`chat_id_byte_len\`),
   KEY \`fg_chats_pending_cleanup\` (\`cleanup_id\`, \`delete_time\`),
   KEY \`fg_chats_src_cleanup\` (\`source_type\`, \`app_id\`, \`cleanup_id\`),
   KEY \`fg_chats_utime_team\` (\`update_time\`, \`team_id\`),

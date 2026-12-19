@@ -2,7 +2,11 @@ import { Mongoose, Schema, Types, type Model } from 'mongoose';
 import { sql, type Kysely } from 'kysely';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
-import { ChatSourceEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import {
+  ChatRoleEnum,
+  ChatSourceEnum,
+  ChatSourceTypeEnum
+} from '@fastgpt/global/core/chat/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import {
   DbConfigurationError,
@@ -23,6 +27,7 @@ import {
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
+import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
 import {
   CHAT_CHUNK_SIZE,
   ChatAccessRecordReadSchema,
@@ -44,6 +49,11 @@ import {
   ChatTableName,
   type ChatDatabase
 } from '../../../../db/repos/chat/oceanbase/table';
+import { chatItemMongoCollection } from '../../../../db/repos/chatItem/mongo/schema';
+import {
+  CHAT_ITEM_OCEANBASE_DDL,
+  ChatItemTableName
+} from '../../../../db/repos/chatItem/oceanbase/table';
 
 const HOUR_MS = 60 * 60 * 1000;
 
@@ -200,7 +210,8 @@ describe('ChatRepository Phase 1A purity, schema & OceanBase guards', () => {
         .filter(
           (index) =>
             index.options?.name !== 'fg_chats_retention_cursor' &&
-            index.options?.name !== 'fg_chats_pending_cleanup'
+            index.options?.name !== 'fg_chats_pending_cleanup' &&
+            index.options?.name !== 'fg_chats_history_page'
         )
         .map(({ key, options }) => ({
           key,
@@ -337,8 +348,16 @@ describe('ChatRepository Phase 1A purity, schema & OceanBase guards', () => {
         collection: chatMongoCollection,
         legacyIndexes: LEGACY_CHAT_INDEXES
       });
-      expect(report.created).toHaveLength(2);
-      expect(liveIndexes).toHaveLength(19);
+      expect(report.created).toHaveLength(3);
+      expect(liveIndexes).toHaveLength(20);
+      expect(liveIndexes.find((index) => index.name === 'fg_chats_history_page')?.key).toEqual({
+        tmbId: 1,
+        appId: 1,
+        deleteTime: 1,
+        top: -1,
+        updateTime: -1,
+        _id: -1
+      });
       expect(liveIndexes.find((index) => index.name === 'fg_chats_pending_cleanup')).toMatchObject({
         key: { cleanupId: 1 },
         partialFilterExpression: { cleanupId: { $exists: true } }
@@ -1676,9 +1695,7 @@ describe('ChatRepository live contract', () => {
           });
           expect(historyPlan.explain.hasCollscan).toBe(false);
           expect(historyPlan.explain.hasSort).toBe(false);
-          expect(
-            historyPlan.explain.usesIndex('tmbId_1_appId_1_deleteTime_1_top_-1_updateTime_-1')
-          ).toBe(true);
+          expect(historyPlan.explain.usesIndex('fg_chats_history_page')).toBe(true);
 
           const pointLookupPlan = await captureAndExplainMongoQuery({
             model,
@@ -1760,6 +1777,574 @@ describe('ChatRepository live contract', () => {
             expect(plan).not.toContain('TABLE FULL SCAN');
           }
         }
+      });
+
+      it('supports 1024-char outLinkUid, trailing-space chatId uniqueness, history intersection/tie-break, and CAS unique conflict parity', async () => {
+        const teamId = createEntityId();
+        const tmbId = createEntityId();
+        const appId = createEntityId();
+        const now = new Date('2026-10-01T12:00:00.000Z');
+
+        // Must-Fix 4: 1024-char outLinkUid round-trip on both Mongo and OceanBase.
+        const maxUid = 'u'.repeat(1024);
+        await repo.createPublishSourceChat({
+          data: {
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: appId,
+            chatId: 'max-uid-chat',
+            teamId,
+            tmbId,
+            publishSource: { type: ChatSourceEnum.share, id: createEntityId() },
+            source: ChatSourceEnum.share,
+            outLinkUid: maxUid,
+            now
+          }
+        });
+        const maxUidDetail = await repo.findInitDetailBySourceChatId({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: appId,
+          chatId: 'max-uid-chat'
+        });
+        expect(maxUidDetail?.outLinkUid).toBe(maxUid);
+
+        // Must-Fix 5: 'a' and 'a ' stay distinct under unique constraint, lookup, update, and delete.
+        await repo.createPublishSourceChat({
+          data: {
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: appId,
+            chatId: 'a',
+            teamId,
+            tmbId,
+            publishSource: { type: ChatSourceEnum.online },
+            source: ChatSourceEnum.online,
+            now
+          }
+        });
+        await repo.createPublishSourceChat({
+          data: {
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: appId,
+            chatId: 'a ',
+            teamId,
+            tmbId,
+            publishSource: { type: ChatSourceEnum.online },
+            source: ChatSourceEnum.online,
+            now
+          }
+        });
+        expect(
+          await repo.updateGeneratedTitle({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: appId,
+            chatId: 'a',
+            title: 'plain-a'
+          })
+        ).toBe(true);
+        expect(
+          (
+            await repo.findTitleStateBySourceChatId({
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: appId,
+              chatId: 'a'
+            })
+          )?.title
+        ).toBe('plain-a');
+        expect(
+          (
+            await repo.findTitleStateBySourceChatId({
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: appId,
+              chatId: 'a '
+            })
+          )?.title ?? ''
+        ).toBe('');
+        expect(
+          await repo.deleteBySource({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: appId,
+            chatIds: ['a']
+          })
+        ).toBe(1);
+        expect(
+          await repo.findTitleStateBySourceChatId({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: appId,
+            chatId: 'a '
+          })
+        ).not.toBeNull();
+        expect(
+          await repo.deleteBySource({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: appId,
+            chatIds: ['a ']
+          })
+        ).toBe(1);
+
+        // Must-Fix 7a: listHistoryPage intersects scope.minUpdateTime with start/endUpdateTime.
+        const minTime = new Date('2026-10-10T00:00:00.000Z');
+        const olderTime = new Date('2026-10-05T00:00:00.000Z');
+        const insideTime = new Date('2026-10-15T00:00:00.000Z');
+        const tieIds = [
+          '000000000000000000000001',
+          '000000000000000000000002',
+          '000000000000000000000003'
+        ].map((suffix) => `${appId.slice(0, 12)}${suffix.slice(12)}`);
+        await insertChatRow({
+          id: tieIds[0],
+          teamId,
+          tmbId,
+          appId,
+          sourceType: ChatSourceTypeEnum.app,
+          chatId: 'hist-older',
+          source: ChatSourceEnum.online,
+          top: false,
+          createTime: olderTime,
+          updateTime: olderTime,
+          deleteTime: null
+        });
+        await insertChatRow({
+          id: tieIds[1],
+          teamId,
+          tmbId,
+          appId,
+          sourceType: ChatSourceTypeEnum.app,
+          chatId: 'hist-tie-low',
+          source: ChatSourceEnum.online,
+          top: false,
+          createTime: insideTime,
+          updateTime: insideTime,
+          deleteTime: null
+        });
+        await insertChatRow({
+          id: tieIds[2],
+          teamId,
+          tmbId,
+          appId,
+          sourceType: ChatSourceTypeEnum.app,
+          chatId: 'hist-tie-high',
+          source: ChatSourceEnum.online,
+          top: false,
+          createTime: insideTime,
+          updateTime: insideTime,
+          deleteTime: null
+        });
+
+        const earlierEnd = await repo.listHistoryPage({
+          scope: {
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: appId,
+            teamId,
+            tmbId,
+            minUpdateTime: minTime
+          },
+          startUpdateTime: new Date('2026-10-01T00:00:00.000Z'),
+          endUpdateTime: new Date('2026-10-08T00:00:00.000Z')
+        });
+        expect(earlierEnd).toEqual({ list: [], total: 0 });
+
+        // Must-Fix 7b: same-ms updateTime tie-breaking uses _id DESC on both engines.
+        const tiePage = await repo.listHistoryPage({
+          scope: {
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: appId,
+            teamId,
+            tmbId,
+            minUpdateTime: minTime
+          },
+          offset: 0,
+          limit: 2
+        });
+        expect(tiePage.total).toBe(2);
+        expect(tiePage.list.map((item) => item.chatId)).toEqual(['hist-tie-high', 'hist-tie-low']);
+
+        // Must-Fix 7c: compareAndSetPublishSource maps target collision to DbUniqueConflictError on both engines.
+        const guard = await repo.findPublishSourceGuardBySourceChatId({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: appId,
+          chatId: 'hist-tie-low'
+        });
+        await expect(
+          repo.compareAndSetPublishSource({
+            data: {
+              id: guard!._id,
+              teamId,
+              guardMode: 'none',
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: appId,
+              chatId: 'hist-tie-high',
+              tmbId,
+              publishSource: { type: ChatSourceEnum.online },
+              source: ChatSourceEnum.online,
+              now
+            }
+          })
+        ).rejects.toBeInstanceOf(DbUniqueConflictError);
+      });
+    });
+  }
+});
+
+describe('ChatRepository concurrent cleanup and feedback serialization', () => {
+  const backends = createContractBackends({
+    mongoCollections: [chatMongoCollection, chatItemMongoCollection],
+    oceanBaseTables: [ChatTableName, ChatItemTableName],
+    oceanBaseDdls: [CHAT_OCEANBASE_DDL, CHAT_ITEM_OCEANBASE_DDL]
+  });
+
+  for (const backend of backends) {
+    describe(`[${backend.name}]`, () => {
+      let ctx!: ContractBackendContext;
+      const chatRepo = injectRepo(ChatRepoToken);
+      const chatItemRepo = injectRepo(ChatItemRepoToken);
+
+      beforeAll(async () => {
+        ctx = await backend.setup();
+      });
+      beforeEach(async () => {
+        await ctx.clearAll();
+      });
+      afterAll(async () => {
+        await backend.teardown();
+      });
+
+      it('serializes cleanup confirmation against concurrent continuation and rebind deletes', async () => {
+        if (backend.dialect !== 'oceanbase') {
+          return;
+        }
+        const teamId = createEntityId();
+        const tmbId = createEntityId();
+        const appId = createEntityId();
+        const oldTime = new Date('2026-01-01T00:00:00.000Z');
+        const cutoff = new Date('2026-06-01T00:00:00.000Z');
+        const newTime = new Date('2026-10-01T00:00:00.000Z');
+
+        // Case A: cleanup holds FOR UPDATE first -> concurrent finalizeRound blocks until delete commits and returns false.
+        await chatRepo.createPublishSourceChat({
+          data: {
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: appId,
+            chatId: 'race-clean-first',
+            teamId,
+            tmbId,
+            publishSource: { type: ChatSourceEnum.online },
+            source: ChatSourceEnum.online,
+            now: oldTime
+          }
+        });
+        const [candA] = await chatRepo.listExpiredForCleanup({ teamId, before: cutoff });
+        let lockedA!: () => void;
+        let releaseA!: () => void;
+        const aLocked = new Promise<void>((resolve) => {
+          lockedA = resolve;
+        });
+        const aRelease = new Promise<void>((resolve) => {
+          releaseA = resolve;
+        });
+
+        const txCleanup = runInTransaction(
+          async (tx) => {
+            const confirmed = await chatRepo.confirmExpiredForCleanup({
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: appId,
+              teamId,
+              before: cutoff,
+              candidates: [candA!],
+              tx
+            });
+            expect(confirmed).toHaveLength(1);
+            lockedA();
+            await aRelease;
+            await chatRepo.deleteBySource({
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: appId,
+              chatIds: ['race-clean-first'],
+              scope: { teamId },
+              tx
+            });
+          },
+          { repos: [ChatRepoToken] }
+        );
+
+        await aLocked;
+        let bFinished = false;
+        const txContinue = runInTransaction(
+          async (tx) => {
+            const updated = await chatRepo.finalizeRound({
+              data: {
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: appId,
+                chatId: 'race-clean-first',
+                teamId,
+                tmbId,
+                variables: {},
+                metadata: {},
+                updateTime: newTime,
+                llmInputTokensDelta: 1,
+                llmOutputTokensDelta: 1,
+                errorCountDelta: 0
+              },
+              tx
+            });
+            bFinished = true;
+            return updated;
+          },
+          { repos: [ChatRepoToken] }
+        );
+
+        // Give txContinue time to attempt the UPDATE and verify it is blocked by FOR UPDATE.
+        await new Promise((resolve) => setTimeout(resolve, 120));
+        expect(bFinished).toBe(false);
+        releaseA();
+        await txCleanup;
+        expect(await txContinue).toBe(false);
+
+        // Case B: continuation updates first -> cleanup wakes up after commit, sees new update_time, skips row.
+        await chatRepo.createPublishSourceChat({
+          data: {
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: appId,
+            chatId: 'race-cont-first',
+            teamId,
+            tmbId,
+            publishSource: { type: ChatSourceEnum.online },
+            source: ChatSourceEnum.online,
+            now: oldTime
+          }
+        });
+        const [candB] = await chatRepo.listExpiredForCleanup({ teamId, before: cutoff });
+        let lockedB!: () => void;
+        let releaseB!: () => void;
+        const bLocked = new Promise<void>((resolve) => {
+          lockedB = resolve;
+        });
+        const bRelease = new Promise<void>((resolve) => {
+          releaseB = resolve;
+        });
+
+        const txContFirst = runInTransaction(
+          async (tx) => {
+            const ok = await chatRepo.finalizeRound({
+              data: {
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: appId,
+                chatId: 'race-cont-first',
+                teamId,
+                tmbId,
+                variables: {},
+                metadata: {},
+                updateTime: newTime,
+                llmInputTokensDelta: 1,
+                llmOutputTokensDelta: 1,
+                errorCountDelta: 0
+              },
+              tx
+            });
+            expect(ok).toBe(true);
+            lockedB();
+            await bRelease;
+          },
+          { repos: [ChatRepoToken] }
+        );
+        await bLocked;
+        const confirmAfterCont = runInTransaction(
+          (tx) =>
+            chatRepo.confirmExpiredForCleanup({
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: appId,
+              teamId,
+              before: cutoff,
+              candidates: [candB!],
+              tx
+            }),
+          { repos: [ChatRepoToken] }
+        );
+        await new Promise((resolve) => setTimeout(resolve, 120));
+        releaseB();
+        await txContFirst;
+        expect(await confirmAfterCont).toEqual([]);
+
+        // Case C: paged deleteBySource re-applies chat_id predicate on DELETE (verified via SQL capture).
+        const obDb = getDbRuntime().getOceanBaseExecutorResolver()({
+          datasource: 'main',
+          useReadReplica: false
+        }) as Kysely<ChatDatabase>;
+        const delPlans = await explainCapturedOceanBaseQueries({
+          db: obDb,
+          run: async () => {
+            await chatRepo.deleteBySource({
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: appId,
+              chatIds: ['race-cont-first'],
+              scope: { teamId },
+              limit: 10
+            });
+          }
+        });
+        const delStmt = delPlans.find((p) => /^\s*delete\b/i.test(p.sql));
+        expect(delStmt?.sql).toMatch(/chat_id/i);
+        expect(delStmt?.sql).toMatch(/OCTET_LENGTH/i);
+      });
+
+      it('serializes concurrent double-like and concurrent unlikes on the same chat via parent row lock', async () => {
+        if (backend.dialect !== 'oceanbase') {
+          return;
+        }
+        const teamId = createEntityId();
+        const tmbId = createEntityId();
+        const appId = createEntityId();
+        const chatId = 'fb-race-chat';
+        const now = new Date('2026-10-01T12:00:00.000Z');
+
+        await chatRepo.createPublishSourceChat({
+          data: {
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: appId,
+            chatId,
+            teamId,
+            tmbId,
+            publishSource: { type: ChatSourceEnum.online },
+            source: ChatSourceEnum.online,
+            now
+          }
+        });
+        await chatItemRepo.createMany({
+          items: [
+            {
+              teamId,
+              tmbId,
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: appId,
+              chatId,
+              dataId: 'm1',
+              obj: ChatRoleEnum.AI
+            },
+            {
+              teamId,
+              tmbId,
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: appId,
+              chatId,
+              dataId: 'm2',
+              obj: ChatRoleEnum.AI
+            }
+          ]
+        });
+
+        // (a) Concurrent double-like on m1 -> dispatched goodFeedbackDelta sums to +1 (not +2).
+        const dispatchedDeltas: number[] = [];
+        const runLike = (dataId: string) =>
+          runInTransaction(
+            async (tx) => {
+              await chatRepo.lockForFeedbackUpdate({
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: appId,
+                chatId,
+                tx
+              });
+              const prev = await chatItemRepo.findAiUserFeedbackByDataId({
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: appId,
+                chatId,
+                dataId,
+                tx
+              });
+              await chatItemRepo.updateUserFeedback({
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: appId,
+                chatId,
+                dataId,
+                userGoodFeedback: 'great',
+                tx
+              });
+              const stats = await chatItemRepo.aggregateFeedbackStats({
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: appId,
+                chatId,
+                tx
+              });
+              await chatRepo.syncFeedbackFlags({
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: appId,
+                chatId,
+                flags: {
+                  hasGoodFeedback: stats.goodFeedbackCount > 0,
+                  hasBadFeedback: stats.badFeedbackCount > 0,
+                  hasUnreadGoodFeedback: stats.unreadGoodFeedbackCount > 0,
+                  hasUnreadBadFeedback: stats.unreadBadFeedbackCount > 0
+                },
+                tx
+              });
+              const delta = 1 - Number(!!prev?.userGoodFeedback);
+              if (delta !== 0) {
+                tx.afterCommit(() => {
+                  dispatchedDeltas.push(delta);
+                });
+              }
+            },
+            { repos: [ChatItemRepoToken, ChatRepoToken] }
+          );
+
+        await Promise.all([runLike('m1'), runLike('m1')]);
+        expect(dispatchedDeltas.reduce((sum, v) => sum + v, 0)).toBe(1);
+
+        // Like m2 too so both m1 and m2 are liked and unread.
+        await runLike('m2');
+
+        // (b) Concurrent unlikes on m1 and m2 -> final flags must both be cleared (null).
+        const runUnlike = (dataId: string) =>
+          runInTransaction(
+            async (tx) => {
+              await chatRepo.lockForFeedbackUpdate({
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: appId,
+                chatId,
+                tx
+              });
+              await chatItemRepo.updateUserFeedback({
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: appId,
+                chatId,
+                dataId,
+                userGoodFeedback: undefined,
+                tx
+              });
+              const stats = await chatItemRepo.aggregateFeedbackStats({
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: appId,
+                chatId,
+                tx
+              });
+              await chatRepo.syncFeedbackFlags({
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: appId,
+                chatId,
+                flags: {
+                  hasGoodFeedback: stats.goodFeedbackCount > 0,
+                  hasBadFeedback: stats.badFeedbackCount > 0,
+                  hasUnreadGoodFeedback: stats.unreadGoodFeedbackCount > 0,
+                  hasUnreadBadFeedback: stats.unreadBadFeedbackCount > 0
+                },
+                tx
+              });
+            },
+            { repos: [ChatItemRepoToken, ChatRepoToken] }
+          );
+
+        await Promise.all([runUnlike('m1'), runUnlike('m2')]);
+
+        const obDb = getDbRuntime().getOceanBaseExecutorResolver()({
+          datasource: 'main',
+          useReadReplica: false
+        }) as Kysely<ChatDatabase>;
+        const chatRow = await obDb
+          .selectFrom(ChatTableName)
+          .select(['has_good_feedback', 'has_unread_good_feedback'])
+          .where('source_type', '=', ChatSourceTypeEnum.app)
+          .where('app_id', '=', appId)
+          .where('chat_id', '=', chatId)
+          .executeTakeFirst();
+        expect(chatRow?.has_good_feedback).toBeNull();
+        expect(chatRow?.has_unread_good_feedback).toBeNull();
       });
     });
   }

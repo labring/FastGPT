@@ -43,10 +43,19 @@ async function handler(req: ApiRequestProps): Promise<UpdateUserFeedbackResponse
     outLinkAuthData
   });
   const resolvedSourceId = authRes.sourceId;
+  const chatRepo = injectRepo(ChatRepoToken);
   const chatItemRepo = injectRepo(ChatItemRepoToken);
 
   await runInTransaction(
     async (tx) => {
+      // 统一按「父会话行锁 → 读旧反馈 → 更新消息 → 聚合统计 → 回写标记」串行化同会话并发反馈。
+      await chatRepo.lockForFeedbackUpdate({
+        sourceType,
+        sourceId: resolvedSourceId,
+        chatId,
+        tx
+      });
+
       // 发生写冲突时必须从新事务重新读取，不能重复使用请求开始时的点赞状态。
       const chatItem = await chatItemRepo.findAiUserFeedbackByDataId({
         sourceType,

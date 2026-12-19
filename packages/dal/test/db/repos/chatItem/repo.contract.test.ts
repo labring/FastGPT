@@ -2449,6 +2449,72 @@ describe('ChatItemRepository behavioral contract suite', () => {
           }
         }
       });
+
+      it('supports unbounded pagination with positive offset and >1024-char archived dataId retry', async () => {
+        const repo = injectRepo(ChatItemRepoToken);
+        const teamId = createEntityId();
+        const tmbId = createEntityId();
+        const appId = createEntityId();
+        const scope = {
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: appId,
+          chatId: 'offset-limit-chat'
+        };
+
+        await repo.createMany({
+          items: [
+            { teamId, tmbId, ...scope, dataId: 'm-1', obj: ChatRoleEnum.Human },
+            { teamId, tmbId, ...scope, dataId: 'm-2', obj: ChatRoleEnum.AI }
+          ]
+        });
+
+        // Must-Fix 6: offset > 0 with omitted limit or limit: 0 returns remaining rows cleanly.
+        const omittedLimit = await repo.listByChat({
+          ...scope,
+          fields: ['dataId'],
+          sortDirection: 'asc',
+          offset: 1
+        });
+        const zeroLimit = await repo.listByChat({
+          ...scope,
+          fields: ['dataId'],
+          sortDirection: 'asc',
+          offset: 1,
+          limit: 0
+        });
+        expect(omittedLimit.map((item) => item.dataId)).toEqual(['m-2']);
+        expect(zeroLimit.map((item) => item.dataId)).toEqual(['m-2']);
+
+        // Must-Fix 4: 1024-char dataId and cancelled archive rename + retry succeed without 1406.
+        const origDataId = 'r'.repeat(1024);
+        const archivedDataId = `__cancelled_${origDataId}_abcd1234`;
+        await repo.createMany({
+          items: [{ teamId, tmbId, ...scope, dataId: origDataId, obj: ChatRoleEnum.AI }]
+        });
+        await repo.finalizePreparedItem({
+          ...scope,
+          dataId: origDataId,
+          obj: ChatRoleEnum.AI,
+          data: { dataId: archivedDataId }
+        });
+        expect(await repo.softDeleteByDataIds({ ...scope, dataIds: [archivedDataId] })).toBe(1);
+        expect(
+          await repo.findExistingDataId({ ...scope, dataIds: [origDataId], obj: ChatRoleEnum.AI })
+        ).toBeNull();
+        expect(
+          await repo.findExistingDataId({
+            ...scope,
+            dataIds: [archivedDataId],
+            obj: ChatRoleEnum.AI
+          })
+        ).toBe(archivedDataId);
+        await repo.createMany({
+          items: [{ teamId, tmbId, ...scope, dataId: origDataId, obj: ChatRoleEnum.AI }]
+        });
+        expect(
+          (await repo.findByDataId({ ...scope, dataId: origDataId, fields: ['dataId'] }))?.dataId
+        ).toBe(origDataId);
+      });
     });
   }
 });

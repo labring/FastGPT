@@ -31,10 +31,19 @@ async function handler(req: ApiRequestProps): Promise<UpdateFeedbackReadStatusRe
     outLinkAuthData
   });
   const resolvedSourceId = authRes.sourceId;
+  const chatRepo = injectRepo(ChatRepoToken);
   const chatItemRepo = injectRepo(ChatItemRepoToken);
 
   await runInTransaction(
     async (tx) => {
+      // 统一按父会话行锁串行化同会话并发反馈。
+      await chatRepo.lockForFeedbackUpdate({
+        sourceType,
+        sourceId: resolvedSourceId,
+        chatId,
+        tx
+      });
+
       await chatItemRepo.updateFeedbackReadStatus({
         sourceType,
         sourceId: resolvedSourceId,
