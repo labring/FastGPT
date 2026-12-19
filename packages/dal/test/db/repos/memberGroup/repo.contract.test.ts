@@ -25,7 +25,7 @@ import {
   type MemberGroupRepository
 } from '@fastgpt/dal/db/repos/memberGroup/repo.type';
 import { coreMongoCollections, coreOceanBaseDdls } from '@fastgpt/dal/db/repos/registry';
-import { getDbRuntime } from '@fastgpt/dal/db/runtime';
+import { DbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
@@ -40,6 +40,7 @@ import {
   MemberGroupCollectionName,
   memberGroupMongoCollection
 } from '../../../../db/repos/memberGroup/mongo/schema';
+import { OceanBaseMemberGroupRepository } from '../../../../db/repos/memberGroup/oceanbase/repo';
 import {
   MEMBER_GROUP_OCEANBASE_DDL,
   MemberGroupTableName,
@@ -488,6 +489,101 @@ describe.each(backends)('MemberGroupRepository contract ($name)', (backend) => {
       limit: 10
     });
     expect(regexMatched.map((item) => item._id)).toEqual([specialGroup._id]);
+
+    // listByTeam / findDisplayPageByTeam：LIKE 元字符 `!` / `%` / `_` / `\` 精确字面量转义与 NO_BACKSLASH_ESCAPES 会话兼容
+    const likeTeamId = createEntityId();
+    const likeExactGroup = await repo.create({
+      data: { teamId: likeTeamId, name: 'Ops!_%\\Team' }
+    });
+    await repo.create({ data: { teamId: likeTeamId, name: 'Ops!X123\\Team' } });
+    await repo.create({ data: { teamId: likeTeamId, name: 'Ops_%\\Team' } });
+
+    expect(
+      (await repo.listByTeam({ teamId: likeTeamId, searchKey: 'ops!_%\\team' })).map(
+        (item) => item._id
+      )
+    ).toEqual([likeExactGroup._id]);
+    const likeDisplayPage = await repo.findDisplayPageByTeam({
+      teamId: likeTeamId,
+      searchKey: 'ops!_%\\team',
+      offset: 0,
+      limit: 10,
+      useReadReplica: false
+    });
+    expect(likeDisplayPage.total).toBe(1);
+    expect(likeDisplayPage.list.map((item) => item._id)).toEqual([likeExactGroup._id]);
+
+    if (ctx.dialect === 'oceanbase') {
+      // Kysely MysqlDialect 走 mysql2 文本协议 connection.query，会无视 sql_mode 把 JS `\` 转义为 `\\`；
+      // 因此跨模式仅断言 `!`/`%`/`_` 字面量精确匹配与通配陷阱拦截，含 `\` 样本在同会话 NO_BACKSLASH_ESCAPES 下验证不报 errno 1210。
+      const noBackslashTeamId = createEntityId();
+      const nbExactGroup = await repo.create({
+        data: { teamId: noBackslashTeamId, name: 'Ops!_%Team' }
+      });
+      await repo.create({ data: { teamId: noBackslashTeamId, name: 'Ops!X123Team' } });
+      await repo.create({ data: { teamId: noBackslashTeamId, name: 'Ops_%Team' } });
+
+      const obDb = getDbRuntime('oceanbase').getOceanBaseExecutorResolver()({
+        datasource: 'main'
+      }) as Kysely<MemberGroupDatabase>;
+      await obDb.connection().execute(async (conn) => {
+        const modeRow = await sql<{ mode: string }>`SELECT @@SESSION.sql_mode AS mode`.execute(
+          conn
+        );
+        const originalMode = modeRow.rows[0]?.mode ?? '';
+        const noBackslashMode = originalMode
+          ? `${originalMode},NO_BACKSLASH_ESCAPES`
+          : 'NO_BACKSLASH_ESCAPES';
+        const isolatedRuntime = new DbRuntime({
+          dialect: 'oceanbase',
+          mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+          oceanBaseExecutorResolver: () => conn
+        });
+        const isolatedRepo = new OceanBaseMemberGroupRepository(isolatedRuntime);
+        try {
+          await sql`SET SESSION sql_mode = ${noBackslashMode}`.execute(conn);
+          expect(
+            (
+              await isolatedRepo.listByTeam({
+                teamId: noBackslashTeamId,
+                searchKey: 'ops!_%team'
+              })
+            ).map((item) => item._id)
+          ).toEqual([nbExactGroup._id]);
+          const isolatedPage = await isolatedRepo.findDisplayPageByTeam({
+            teamId: noBackslashTeamId,
+            searchKey: 'ops!_%team',
+            offset: 0,
+            limit: 10,
+            useReadReplica: false
+          });
+          expect(isolatedPage.total).toBe(1);
+          expect(isolatedPage.list.map((item) => item._id)).toEqual([nbExactGroup._id]);
+
+          const bsTeamId = createEntityId();
+          const bsGroup = await isolatedRepo.create({
+            data: { teamId: bsTeamId, name: 'Bs!_%\\Group' }
+          });
+          expect(
+            (await isolatedRepo.listByTeam({ teamId: bsTeamId, searchKey: 'bs!_%\\group' })).map(
+              (item) => item._id
+            )
+          ).toEqual([bsGroup._id]);
+          const bsPage = await isolatedRepo.findDisplayPageByTeam({
+            teamId: bsTeamId,
+            searchKey: 'bs!_%\\group',
+            offset: 0,
+            limit: 10,
+            useReadReplica: false
+          });
+          expect(bsPage.total).toBe(1);
+          expect(bsPage.list.map((item) => item._id)).toEqual([bsGroup._id]);
+        } finally {
+          await sql`SET SESSION sql_mode = ${originalMode}`.execute(conn);
+          await isolatedRuntime.close();
+        }
+      });
+    }
 
     const limited = await repo.listByTeam({ teamId: teamA, limit: 5 });
     expect(limited).toHaveLength(5);

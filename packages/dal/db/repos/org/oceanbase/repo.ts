@@ -7,7 +7,11 @@ import {
 } from '@fastgpt/global/common/string/entityId';
 import { getNanoid, hashStr } from '@fastgpt/global/common/string/tools';
 import { PaginationPageSizeLimit } from '@fastgpt/global/openapi/api';
-import { escapeSqlLike, OceanBaseRepositoryBase } from '../../../oceanbase/base';
+import {
+  DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
+  escapeSqlLike,
+  OceanBaseRepositoryBase
+} from '../../../oceanbase/base';
 import { clampQueryLimit, dedupeNonEmptyStrings, resolveEntityIdScope } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbWriteOptions } from '../../../types';
@@ -45,6 +49,7 @@ import {
 import { OrgTableName, type OrgDatabase, type OrgOceanBaseRow } from './table';
 
 const MAX_OR_BRANCHES_PER_QUERY = 100;
+const MAX_OR_PATH_IDS_PER_QUERY = DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE;
 
 const ORG_COLUMNS = [
   '_id',
@@ -88,15 +93,19 @@ const buildExactPathIdInPredicate = (
 const buildPathPrefixPredicate = (pathPrefix: string) => {
   const escapedPrefix = escapeSqlLike(pathPrefix);
   if (pathPrefix.endsWith('/')) {
-    return (eb: ExpressionBuilder<OrgDatabase, typeof OrgTableName>) =>
-      eb('path', 'like', `${escapedPrefix}%`);
+    const pattern = `${escapedPrefix}%`;
+    return sql<SqlBool>`\`path\` LIKE ${pattern} ESCAPE '!'`;
   }
-  const escapedChildPrefix = `${escapedPrefix}/`;
+  const prefixPattern = `${escapedPrefix}%`;
+  const childPrefixPattern = `${escapedPrefix}/%`;
   return (eb: ExpressionBuilder<OrgDatabase, typeof OrgTableName>) =>
     // 前置公共 LIKE 谓词让 SeekDB 命中 fg_torg_team_path(team_id, path(191)) 范围扫描，避免 OR 分支退化为扫描整个 team_id。
     eb.and([
-      eb('path', 'like', `${escapedPrefix}%`),
-      eb.or([buildExactPathPredicate(eb, pathPrefix), eb('path', 'like', `${escapedChildPrefix}%`)])
+      sql<SqlBool>`\`path\` LIKE ${prefixPattern} ESCAPE '!'`,
+      eb.or([
+        buildExactPathPredicate(eb, pathPrefix),
+        sql<SqlBool>`\`path\` LIKE ${childPrefixPattern} ESCAPE '!'`
+      ])
     ]);
 };
 
@@ -668,7 +677,7 @@ export class OceanBaseOrgRepository
     if (pathIdsByTeam.size === 1) {
       const [[singleTeamId, pathIdSet]] = Array.from(pathIdsByTeam.entries());
       const results: OrgTreeNodeDTO[] = [];
-      for (const pathChunk of this.chunkBatch(Array.from(pathIdSet))) {
+      for (const pathChunk of this.chunkBatch(Array.from(pathIdSet), MAX_OR_PATH_IDS_PER_QUERY)) {
         const rows = await executor
           .selectFrom(OrgTableName)
           .select(['_id', 'team_id', 'path_id', 'path', 'name'])
@@ -688,7 +697,7 @@ export class OceanBaseOrgRepository
 
     const orClauses: Array<{ teamId: string; pathIds: readonly string[] }> = [];
     for (const [normalizedTeamId, pathIdSet] of pathIdsByTeam.entries()) {
-      for (const pathChunk of this.chunkBatch(Array.from(pathIdSet))) {
+      for (const pathChunk of this.chunkBatch(Array.from(pathIdSet), MAX_OR_PATH_IDS_PER_QUERY)) {
         orClauses.push({
           teamId: normalizedTeamId,
           pathIds: pathChunk
@@ -696,8 +705,29 @@ export class OceanBaseOrgRepository
       }
     }
 
+    // 同时约束 OR 分支数与累计 pathId 数量，确保单条 SQL 绑定参数不超过 MAX_OR_PATH_IDS_PER_QUERY * 2 + MAX_OR_BRANCHES_PER_QUERY（1,100），防止 SeekDB errno 4013 租户 OOM。
+    const clauseBatches: Array<Array<{ teamId: string; pathIds: readonly string[] }>> = [];
+    let currentBatch: Array<{ teamId: string; pathIds: readonly string[] }> = [];
+    let currentPathIdCount = 0;
+    for (const clause of orClauses) {
+      if (
+        currentBatch.length > 0 &&
+        (currentBatch.length >= MAX_OR_BRANCHES_PER_QUERY ||
+          currentPathIdCount + clause.pathIds.length > MAX_OR_PATH_IDS_PER_QUERY)
+      ) {
+        clauseBatches.push(currentBatch);
+        currentBatch = [];
+        currentPathIdCount = 0;
+      }
+      currentBatch.push(clause);
+      currentPathIdCount += clause.pathIds.length;
+    }
+    if (currentBatch.length > 0) {
+      clauseBatches.push(currentBatch);
+    }
+
     const results: OrgTreeNodeDTO[] = [];
-    for (const clauseBatch of this.chunkBatch(orClauses, MAX_OR_BRANCHES_PER_QUERY)) {
+    for (const clauseBatch of clauseBatches) {
       const rows = await executor
         .selectFrom(OrgTableName)
         .select(['_id', 'team_id', 'path_id', 'path', 'name'])
@@ -755,7 +785,7 @@ export class OceanBaseOrgRepository
       .$if(searchKey !== undefined && searchKey.length > 0, (qb) => {
         const escapedSearch = escapeSqlLike(searchKey ?? '');
         return qb.where(
-          sql<SqlBool>`LOWER(\`name\`) LIKE CONCAT('%', LOWER(${escapedSearch}), '%')`
+          sql<SqlBool>`LOWER(\`name\`) LIKE CONCAT('%', LOWER(${escapedSearch}), '%') ESCAPE '!'`
         );
       })
       .orderBy('_id', 'asc')

@@ -24,6 +24,7 @@ import {
   parseOceanBaseIntegerColumn,
   parseOceanBaseJsonColumn,
   parseOceanBaseTinyIntBoolean,
+  SQL_LIKE_ESCAPE_CHAR,
   sqlBitmaskClear,
   sqlBitmaskHasAll,
   sqlBitmaskHasAny,
@@ -419,7 +420,9 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
   });
 
   it('escapes SQL LIKE wildcards, hashes UTF-8 consistently, and enforces runtime ownership in runWithTx', async () => {
-    expect(escapeSqlLike('a\\b%c_d')).toBe('a\\\\b\\%c\\_d');
+    expect(SQL_LIKE_ESCAPE_CHAR).toBe('!');
+    expect(escapeSqlLike('a!b\\c%d_e')).toBe('a!!b\\c!%d!_e');
+    expect(escapeSqlLike('!%_')).toBe('!!!%!_');
     expect(hashStr('QA')).not.toBe(hashStr('QA '));
     expect(hashStr('QA ')).toBe('e590ad2e320564119e576d02c630c4d0722eb96b507f906c9349e97067be8bb4');
 

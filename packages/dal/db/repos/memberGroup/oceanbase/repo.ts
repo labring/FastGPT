@@ -477,7 +477,7 @@ export class OceanBaseMemberGroupRepository
       .$if(searchKey !== undefined && searchKey.length > 0, (qb) => {
         const escapedSearch = escapeSqlLike(searchKey ?? '');
         return qb.where(
-          sql<SqlBool>`LOWER(\`name\`) LIKE CONCAT('%', LOWER(${escapedSearch}), '%')`
+          sql<SqlBool>`LOWER(\`name\`) LIKE CONCAT('%', LOWER(${escapedSearch}), '%') ESCAPE '!'`
         );
       })
       .orderBy('update_time', 'desc')
@@ -525,7 +525,7 @@ export class OceanBaseMemberGroupRepository
     ) => {
       let filtered = baseQuery.where('team_id', '=', normalizedTeamId);
       if (escapedSearch !== undefined) {
-        const searchPredicate = sql<SqlBool>`LOWER(\`name\`) LIKE CONCAT('%', LOWER(${escapedSearch}), '%')`;
+        const searchPredicate = sql<SqlBool>`LOWER(\`name\`) LIKE CONCAT('%', LOWER(${escapedSearch}), '%') ESCAPE '!'`;
         if (exactNames.length > 0) {
           const exactNameHashes = exactNames.map(hashStr);
           filtered = filtered.where((eb) =>
