@@ -1,4 +1,4 @@
-import { CompiledQuery, sql, type Kysely } from 'kysely';
+import { sql, type Kysely } from 'kysely';
 import { Schema, Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
@@ -22,6 +22,7 @@ import {
   createContractBackends,
   createMockOceanBaseKysely,
   createMongoTestHarness,
+  explainCapturedOceanBaseQueries,
   getCurrentMongoServerTime,
   type ContractBackendContext,
   type MongoTestHarness
@@ -480,38 +481,24 @@ describe.each(
       );
       await sql.raw(`ANALYZE TABLE \`${TeamDiscountCouponTableName}\``).execute(obDb);
 
-      const explainCaptured = async (run: () => Promise<unknown>): Promise<string[]> => {
-        const executor = obDb.getExecutor();
-        const spy = vi.spyOn(executor, 'executeQuery');
-        const captured: CompiledQuery[] = [];
-        try {
-          await run();
-          for (const call of spy.mock.calls) {
-            if (call[0] !== undefined) {
-              captured.push(call[0]);
-            }
-          }
-        } finally {
-          spy.mockRestore();
-        }
-        expect(captured.length).toBeGreaterThanOrEqual(1);
-        const plans: string[] = [];
-        for (const q of captured) {
-          const res = await obDb.executeQuery<Record<string, unknown>>(
-            CompiledQuery.raw(`EXPLAIN ${q.sql}`, [...q.parameters])
-          );
-          plans.push(JSON.stringify(res.rows));
-        }
-        return plans;
-      };
+      const explain = (run: () => Promise<unknown>) =>
+        explainCapturedOceanBaseQueries({ db: obDb, run }).then((res) => res.map((r) => r.plan));
 
-      const [findPlan] = await explainCaptured(() =>
-        repo.findById({ id: targetId, teamId: targetTeam })
-      );
+      const [findPlan] = await explain(() => repo.findById({ id: targetId, teamId: targetTeam }));
       expect(findPlan).toContain('TABLE GET');
-      const [listPlan] = await explainCaptured(() => repo.listByTeam({ teamId: targetTeam }));
+      const [listPlan] = await explain(() => repo.listByTeam({ teamId: targetTeam }));
       expect(listPlan).toContain('fg_tdc_team_create_id');
-      const [deletePlan] = await explainCaptured(() => repo.deleteByTeam({ teamId: targetTeam }));
+      const [redeemPlan] = await explain(() =>
+        repo.redeemIfActive({ id: targetId, teamId: targetTeam })
+      );
+      expect(redeemPlan).toContain('TABLE');
+      expect(redeemPlan).not.toContain('TABLE FULL SCAN');
+      const [releasePlan] = await explain(() =>
+        repo.releaseUsedById({ id: targetId, teamId: targetTeam })
+      );
+      expect(releasePlan).toContain('TABLE');
+      expect(releasePlan).not.toContain('TABLE FULL SCAN');
+      const [deletePlan] = await explain(() => repo.deleteByTeam({ teamId: targetTeam }));
       expect(deletePlan).toContain('fg_tdc_team_create_id');
     }
   });

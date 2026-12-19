@@ -8,7 +8,10 @@ import {
 import { StandardSubLevelEnum, SubTypeEnum } from '@fastgpt/global/support/wallet/sub/constants';
 import { DbError } from '../../../errors';
 import {
+  chunkOceanBaseByParamBudget,
+  compareOceanBaseUtf8,
   DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
+  DEFAULT_OCEANBASE_MAX_BIND_PARAMS,
   OceanBaseRepositoryBase,
   sqlBitmaskClear,
   sqlBitmaskHasAny,
@@ -61,8 +64,60 @@ import {
 const TeamIdAggregateRowSchema = z.object({ _id: EntityIdSchema });
 const FiniteDeltaSchema = z.number().finite();
 
+/** 订阅完整 DTO 显式投影列（排除仅用于唯一约束的内部哨兵列 `standard_sub_level`）。 */
+const TEAM_SUBSCRIPTION_SELECT_COLUMNS = [
+  '_id',
+  'team_id',
+  'type',
+  'start_time',
+  'expired_time',
+  'current_mode',
+  'next_mode',
+  'current_sub_level',
+  'next_sub_level',
+  'max_team_member',
+  'max_app',
+  'max_dataset',
+  'requests_per_minute',
+  'chat_history_store_duration',
+  'max_dataset_size',
+  'website_sync_per_dataset',
+  'app_registration_count',
+  'audit_log_store_duration',
+  'ticket_response_time',
+  'custom_domain',
+  'max_upload_file_size',
+  'max_upload_file_count',
+  'can_hide_share_brand_override',
+  'enable_sandbox',
+  'total_points',
+  'surplus_points',
+  'current_extra_dataset_size',
+  'explicit_null_mask'
+] as const;
+
+type TeamSubscriptionSelectedRow = Pick<
+  TeamSubscriptionOceanBaseRow,
+  (typeof TEAM_SUBSCRIPTION_SELECT_COLUMNS)[number]
+>;
+
 const STANDARD_SUB_LEVEL_UNIQUE_KEY = 'fg_tsub_team_std_level';
 const EXPIRED_DELETE_BATCH_SIZE = 500;
+const MAX_EARLIEST_DEDUCT_RETRIES = 16;
+
+/** 与 OceanBase `ORDER BY expired_time ASC, _id ASC`（NULLS FIRST）保持完全等价的候选比较器。 */
+const compareEarliestPointCandidate = (
+  left: { _id: string; expired_time: Date | null },
+  right: { _id: string; expired_time: Date | null }
+): number => {
+  if (left.expired_time === null && right.expired_time !== null) return -1;
+  if (left.expired_time !== null && right.expired_time === null) return 1;
+  if (left.expired_time !== null && right.expired_time !== null) {
+    const timeDiff = left.expired_time.getTime() - right.expired_time.getTime();
+    if (timeDiff !== 0) return timeDiff;
+  }
+  return compareOceanBaseUtf8(left._id, right._id);
+};
 
 const NULL_MASK_BITS = {
   startTime: 1 << 0,
@@ -325,7 +380,7 @@ export class OceanBaseTeamSubscriptionRepository
     });
   }
 
-  private mapFullRow(row: TeamSubscriptionOceanBaseRow) {
+  private mapFullRow(row: TeamSubscriptionSelectedRow) {
     const mask = Number(row.explicit_null_mask ?? 0);
     return {
       _id: row._id,
@@ -406,7 +461,7 @@ export class OceanBaseTeamSubscriptionRepository
 
     const row = await executor
       .selectFrom(TeamSubscriptionTableName)
-      .selectAll()
+      .select(TEAM_SUBSCRIPTION_SELECT_COLUMNS)
       .where('_id', '=', normalizedId)
       .limit(1)
       .executeTakeFirst();
@@ -435,7 +490,7 @@ export class OceanBaseTeamSubscriptionRepository
 
     let query = executor
       .selectFrom(TeamSubscriptionTableName)
-      .selectAll()
+      .select(TEAM_SUBSCRIPTION_SELECT_COLUMNS)
       .where('team_id', '=', normalizedTeamId)
       .where('type', '=', SubTypeEnum.standard)
       .where('current_sub_level', '=', validLevel);
@@ -509,14 +564,14 @@ export class OceanBaseTeamSubscriptionRepository
       validSort !== undefined
         ? await executor
             .selectFrom(TeamSubscriptionTableName)
-            .selectAll()
+            .select(TEAM_SUBSCRIPTION_SELECT_COLUMNS)
             .where(buildFilter)
             .orderBy('expired_time', validSort)
             .orderBy('_id', validSort === 'asc' ? 'asc' : 'desc')
             .execute()
         : await executor
             .selectFrom(TeamSubscriptionTableName)
-            .selectAll()
+            .select(TEAM_SUBSCRIPTION_SELECT_COLUMNS)
             .where(buildFilter)
             .execute();
 
@@ -599,7 +654,7 @@ export class OceanBaseTeamSubscriptionRepository
           .executeTakeFirstOrThrow(),
       runSecond: () =>
         buildFilteredQuery()
-          .selectAll()
+          .select(TEAM_SUBSCRIPTION_SELECT_COLUMNS)
           .orderBy('start_time', 'desc')
           .orderBy('_id', 'desc')
           .limit(safeLimit)
@@ -682,7 +737,7 @@ export class OceanBaseTeamSubscriptionRepository
 
     const rows = await executor
       .selectFrom(TeamSubscriptionTableName)
-      .selectAll()
+      .select(TEAM_SUBSCRIPTION_SELECT_COLUMNS)
       .where('type', '=', SubTypeEnum.standard)
       .where((eb) =>
         eb.or([
@@ -1092,37 +1147,108 @@ export class OceanBaseTeamSubscriptionRepository
 
     const validStandardIds = toUniqueEntityIds(standardPlanIds);
 
-    let query = executor
-      .updateTable(TeamSubscriptionTableName)
-      .set({
-        surplus_points: sql`${sql.ref('surplus_points')} + ${validDelta}`,
-        explicit_null_mask: sqlBitmaskClear('explicit_null_mask', NULL_MASK_BITS.surplusPoints)
-      })
-      .where('team_id', '=', normalizedTeamId)
-      .where('surplus_points', 'is not', null)
-      .where('surplus_points', '>=', 0);
+    const maxIdsPerQuery = Math.min(
+      DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
+      Math.max(1, DEFAULT_OCEANBASE_MAX_BIND_PARAMS - 32)
+    );
 
-    if (validStandardIds.length === 0) {
-      query = query.where('type', '=', SubTypeEnum.extraPoints);
-    } else {
-      const idChunks = this.chunkBatch(validStandardIds, DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE);
-      query = query.where((eb) =>
-        eb.or([
-          eb('type', '=', SubTypeEnum.extraPoints),
-          ...idChunks.map((chunk) =>
-            eb.and([eb('type', '=', SubTypeEnum.standard), eb('_id', 'in', chunk)])
-          )
-        ])
-      );
+    if (validStandardIds.length <= maxIdsPerQuery) {
+      let query = executor
+        .updateTable(TeamSubscriptionTableName)
+        .set({
+          surplus_points: sql`${sql.ref('surplus_points')} + ${validDelta}`,
+          explicit_null_mask: sqlBitmaskClear('explicit_null_mask', NULL_MASK_BITS.surplusPoints)
+        })
+        .where('team_id', '=', normalizedTeamId)
+        .where('surplus_points', 'is not', null)
+        .where('surplus_points', '>=', 0);
+
+      if (validStandardIds.length === 0) {
+        query = query.where('type', '=', SubTypeEnum.extraPoints);
+      } else {
+        query = query.where((eb) =>
+          eb.or([
+            eb('type', '=', SubTypeEnum.extraPoints),
+            eb.and([eb('type', '=', SubTypeEnum.standard), eb('_id', 'in', validStandardIds)])
+          ])
+        );
+      }
+
+      const res = await query
+        .orderBy('expired_time', 'asc')
+        .orderBy('_id', 'asc')
+        .limit(1)
+        .executeTakeFirst();
+
+      return Number(res?.numUpdatedRows ?? 0n) > 0;
     }
 
-    const res = await query
-      .orderBy('expired_time', 'asc')
-      .orderBy('_id', 'asc')
-      .limit(1)
-      .executeTakeFirst();
+    // 大集合 ID 超过单条语句参数预算：按预算分片选出全局最早候选，再仅对单行做原子 CAS 扣减，严禁每片各自扣减。
+    const idChunks = chunkOceanBaseByParamBudget({
+      items: validStandardIds,
+      estimateParams: () => 1,
+      maxParams: maxIdsPerQuery
+    });
 
-    return Number(res?.numUpdatedRows ?? 0n) > 0;
+    for (let attempt = 0; attempt < MAX_EARLIEST_DEDUCT_RETRIES; attempt += 1) {
+      let winner = await executor
+        .selectFrom(TeamSubscriptionTableName)
+        .select(['_id', 'expired_time'])
+        .where('team_id', '=', normalizedTeamId)
+        .where('type', '=', SubTypeEnum.extraPoints)
+        .where('surplus_points', 'is not', null)
+        .where('surplus_points', '>=', 0)
+        .orderBy('expired_time', 'asc')
+        .orderBy('_id', 'asc')
+        .limit(1)
+        .executeTakeFirst();
+
+      for (const chunk of idChunks) {
+        const candidate = await executor
+          .selectFrom(TeamSubscriptionTableName)
+          .select(['_id', 'expired_time'])
+          .where('team_id', '=', normalizedTeamId)
+          .where('type', '=', SubTypeEnum.standard)
+          .where('_id', 'in', chunk)
+          .where('surplus_points', 'is not', null)
+          .where('surplus_points', '>=', 0)
+          .orderBy('expired_time', 'asc')
+          .orderBy('_id', 'asc')
+          .limit(1)
+          .executeTakeFirst();
+        if (
+          candidate !== undefined &&
+          (winner === undefined || compareEarliestPointCandidate(candidate, winner) < 0)
+        ) {
+          winner = candidate;
+        }
+      }
+
+      if (winner === undefined) {
+        return false;
+      }
+
+      const res = await executor
+        .updateTable(TeamSubscriptionTableName)
+        .set({
+          surplus_points: sql`${sql.ref('surplus_points')} + ${validDelta}`,
+          explicit_null_mask: sqlBitmaskClear('explicit_null_mask', NULL_MASK_BITS.surplusPoints)
+        })
+        .where('_id', '=', winner._id)
+        .where('team_id', '=', normalizedTeamId)
+        .where('surplus_points', 'is not', null)
+        .where('surplus_points', '>=', 0)
+        .executeTakeFirst();
+
+      if (Number(res?.numUpdatedRows ?? 0n) > 0) {
+        return true;
+      }
+    }
+
+    throw new DbError({
+      code: 'DB_OPERATION_FAILED',
+      message: `Exceeded retry budget (${MAX_EARLIEST_DEDUCT_RETRIES}) updating earliest available points in "${this.tableName}" (teamId=${normalizedTeamId})`
+    });
   }
 
   async incrementStandardPlanPoints({

@@ -853,25 +853,31 @@ export const captureAndExplainMongoQuery = async <TDoc>({
 /**
  * 捕获回调函数执行期间经指定 OceanBase Kysely 实例发出的全部编译后 SQL（含绑定参数），
  * 恢复原执行器后逐条执行 `EXPLAIN` 并返回 `{ sql, plan }[]`。
+ * 传 `includeTransactions: true` 时在原型层捕获事务执行器发出的 SQL（用于 `runInTransaction` 内部）。
  */
 export const explainCapturedOceanBaseQueries = async ({
   db,
-  run
+  run,
+  includeTransactions = false
 }: {
   db: Kysely<any>;
   run: () => Promise<unknown>;
+  includeTransactions?: boolean;
 }): Promise<Array<{ sql: string; plan: string }>> => {
   const executor = db.getExecutor();
-  const originalDescriptor = Object.getOwnPropertyDescriptor(executor, 'executeQuery');
-  const originalExecuteQuery = executor.executeQuery.bind(executor);
+  const target: object = includeTransactions
+    ? (Object.getPrototypeOf(executor) as object)
+    : executor;
+  const originalDescriptor = Object.getOwnPropertyDescriptor(target, 'executeQuery');
+  const originalExecuteQuery = executor.executeQuery;
   const captured: CompiledQuery[] = [];
 
-  Object.defineProperty(executor, 'executeQuery', {
-    value: (...args: Parameters<typeof executor.executeQuery>) => {
+  Object.defineProperty(target, 'executeQuery', {
+    value: function (this: typeof executor, ...args: Parameters<typeof executor.executeQuery>) {
       if (args[0] !== undefined) {
         captured.push(args[0]);
       }
-      return originalExecuteQuery(...args);
+      return originalExecuteQuery.apply(this, args);
     },
     configurable: true,
     writable: true
@@ -881,9 +887,9 @@ export const explainCapturedOceanBaseQueries = async ({
     await run();
   } finally {
     if (originalDescriptor !== undefined) {
-      Object.defineProperty(executor, 'executeQuery', originalDescriptor);
+      Object.defineProperty(target, 'executeQuery', originalDescriptor);
     } else {
-      Reflect.deleteProperty(executor, 'executeQuery');
+      Reflect.deleteProperty(target, 'executeQuery');
     }
   }
 

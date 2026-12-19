@@ -1,4 +1,4 @@
-import { CompiledQuery, sql, type Kysely } from 'kysely';
+import { sql, type Kysely } from 'kysely';
 import { Schema, Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
@@ -29,6 +29,7 @@ import {
   createContractBackends,
   createMockOceanBaseKysely,
   createMongoTestHarness,
+  explainCapturedOceanBaseQueries,
   inspectMongoExplainResult,
   type ContractBackendContext,
   type MongoTestHarness
@@ -1368,32 +1369,10 @@ describe.each(
         }
       });
       await sql.raw(`ANALYZE TABLE \`${TeamSubscriptionTableName}\``).execute(obDb);
-      const explainCaptured = async (run: () => Promise<unknown>): Promise<string[]> => {
-        const executor = obDb.getExecutor();
-        const spy = vi.spyOn(executor, 'executeQuery');
-        const captured: CompiledQuery[] = [];
-        try {
-          await run();
-          for (const call of spy.mock.calls) {
-            if (call[0] !== undefined) {
-              captured.push(call[0]);
-            }
-          }
-        } finally {
-          spy.mockRestore();
-        }
-        expect(captured.length).toBeGreaterThanOrEqual(1);
-        const plans: string[] = [];
-        for (const q of captured) {
-          const res = await obDb.executeQuery<Record<string, unknown>>(
-            CompiledQuery.raw(`EXPLAIN ${q.sql}`, [...q.parameters])
-          );
-          plans.push(JSON.stringify(res.rows));
-        }
-        return plans;
-      };
+      const explain = (run: () => Promise<unknown>) =>
+        explainCapturedOceanBaseQueries({ db: obDb, run }).then((res) => res.map((r) => r.plan));
 
-      const [byLevelPlan] = await explainCaptured(() =>
+      const [byLevelPlan] = await explain(() =>
         repo.findByTeamAndStandardLevel({
           teamId: explainTeam,
           level: StandardSubLevelEnum.basic
@@ -1401,15 +1380,15 @@ describe.each(
       );
       expect(byLevelPlan).toContain('fg_tsub_team_');
       expect(byLevelPlan).not.toContain('TABLE FULL SCAN');
-      const [teamListPlan] = await explainCaptured(() => repo.listByTeam({ teamId: explainTeam }));
+      const [teamListPlan] = await explain(() => repo.listByTeam({ teamId: explainTeam }));
       expect(teamListPlan).toContain('fg_tsub_team_');
       expect(teamListPlan).not.toContain('TABLE FULL SCAN');
-      const pagePlans = await explainCaptured(() =>
+      const pagePlans = await explain(() =>
         repo.findAdminPage({ teamId: explainTeam, offset: 0, limit: 10 })
       );
       expect(pagePlans.some((p) => p.includes('fg_tsub_team_'))).toBe(true);
       expect(pagePlans.every((p) => !p.includes('TABLE FULL SCAN'))).toBe(true);
-      const [freeExpPlan] = await explainCaptured(() =>
+      const [freeExpPlan] = await explain(() =>
         repo.listFreePlansExpiringBetween({
           minExpiredTime: new Date(now),
           maxExpiredTime: futureExp
@@ -1417,7 +1396,7 @@ describe.each(
       );
       expect(freeExpPlan).toContain('fg_tsub_type_exp_lvl');
       expect(freeExpPlan).not.toContain('TABLE FULL SCAN');
-      const [deductPlan] = await explainCaptured(() =>
+      const [deductPlan] = await explain(() =>
         repo.incrementEarliestAvailablePoints({
           teamId: explainTeam,
           standardPlanIds: [explainId],
@@ -1426,6 +1405,117 @@ describe.each(
       );
       expect(deductPlan).toContain('fg_tsub_team_');
       expect(deductPlan).not.toContain('TABLE FULL SCAN');
+
+      // 覆盖两条 LIMIT 清理写路径 EXPLAIN
+      const expiredCutoff = new Date(now - 60_000);
+      const [delTypesPlan] = await explain(() =>
+        repo.deleteExpiredByTypes({ types: [SubTypeEnum.extraPoints], before: expiredCutoff })
+      );
+      expect(delTypesPlan).toContain('fg_tsub_type_exp_lvl');
+      expect(delTypesPlan).not.toContain('TABLE FULL SCAN');
+      const [delStdLevelsPlan] = await explain(() =>
+        repo.deleteExpiredStandardByLevels({
+          levels: [StandardSubLevelEnum.basic],
+          before: expiredCutoff
+        })
+      );
+      expect(delStdLevelsPlan).toContain('fg_tsub_type_exp_lvl');
+      expect(delStdLevelsPlan).not.toContain('TABLE FULL SCAN');
+
+      // 5,001 个 standardPlanIds 按预算分片选择全局最早单行扣减（单语句绑定参数 <= 1,500，绝不每片扣一次）
+      const largeTeam = createEntityId();
+      const stdEarly = await repo.create({
+        data: {
+          teamId: largeTeam,
+          type: SubTypeEnum.standard,
+          currentSubLevel: StandardSubLevelEnum.basic,
+          startTime: new Date(now - 10_000),
+          expiredTime: new Date(now + 1000 * 3600),
+          totalPoints: 100,
+          surplusPoints: 100
+        }
+      });
+      const stdLater = await repo.create({
+        data: {
+          teamId: largeTeam,
+          type: SubTypeEnum.standard,
+          currentSubLevel: StandardSubLevelEnum.advanced,
+          startTime: new Date(now - 10_000),
+          expiredTime: new Date(now + 2000 * 3600),
+          totalPoints: 100,
+          surplusPoints: 100
+        }
+      });
+      const extraLater = await repo.create({
+        data: {
+          teamId: largeTeam,
+          type: SubTypeEnum.extraPoints,
+          startTime: new Date(now - 10_000),
+          expiredTime: new Date(now + 3000 * 3600),
+          totalPoints: 50,
+          surplusPoints: 50
+        }
+      });
+      const hugeIds = [
+        ...Array.from({ length: 2_500 }, () => createEntityId()),
+        stdLater._id,
+        ...Array.from({ length: 2_499 }, () => createEntityId()),
+        stdEarly._id
+      ];
+      expect(hugeIds).toHaveLength(5_001);
+
+      const executor = obDb.getExecutor();
+      const querySpy = vi.spyOn(executor, 'executeQuery');
+      let maxBoundParams = 0;
+      try {
+        expect(
+          await repo.incrementEarliestAvailablePoints({
+            teamId: largeTeam,
+            standardPlanIds: hugeIds,
+            delta: -15
+          })
+        ).toBe(true);
+        for (const call of querySpy.mock.calls) {
+          const count = call[0]?.parameters.length ?? 0;
+          if (count > maxBoundParams) maxBoundParams = count;
+        }
+      } finally {
+        querySpy.mockRestore();
+      }
+      expect(maxBoundParams).toBeLessThanOrEqual(1_500);
+      expect((await repo.findById({ id: stdEarly._id }))?.surplusPoints).toBe(85);
+      expect((await repo.findById({ id: stdLater._id }))?.surplusPoints).toBe(100);
+      expect((await repo.findById({ id: extraLater._id }))?.surplusPoints).toBe(50);
+
+      // delta: 0 在大集合分片路径同样返回 true
+      expect(
+        await repo.incrementEarliestAvailablePoints({
+          teamId: largeTeam,
+          standardPlanIds: hugeIds,
+          delta: 0
+        })
+      ).toBe(true);
+
+      // 更早到期的 extraPoints 优先于全部 5,001 个 standardPlanIds
+      const extraEarliest = await repo.create({
+        data: {
+          teamId: largeTeam,
+          type: SubTypeEnum.extraPoints,
+          startTime: new Date(now - 10_000),
+          expiredTime: new Date(now + 100 * 3600),
+          totalPoints: 30,
+          surplusPoints: 30
+        }
+      });
+      expect(
+        await repo.incrementEarliestAvailablePoints({
+          teamId: largeTeam,
+          standardPlanIds: hugeIds,
+          delta: -5
+        })
+      ).toBe(true);
+      expect((await repo.findById({ id: extraEarliest._id }))?.surplusPoints).toBe(25);
+      expect((await repo.findById({ id: stdEarly._id }))?.surplusPoints).toBe(85);
     }
   });
 

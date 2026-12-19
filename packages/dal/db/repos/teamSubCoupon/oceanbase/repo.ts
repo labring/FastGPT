@@ -1,4 +1,4 @@
-import { sql, type InsertObject } from 'kysely';
+import { sql } from 'kysely';
 import type z from 'zod';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import {
@@ -27,6 +27,27 @@ import {
 } from './table';
 
 const DEFAULT_SUB_COUPON_EXPIRE_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** 兑换码详情显式投影列（排除内部 `explicit_null_mask`）。 */
+const TEAM_SUB_COUPON_SELECT_COLUMNS = [
+  '_id',
+  'coupon_key',
+  'type',
+  'price',
+  'paid_amount',
+  'transaction_id',
+  'description',
+  'subscriptions_json',
+  'created_at',
+  'redeemed_at',
+  'redeemed_team_id',
+  'expired_at'
+] as const;
+
+type TeamSubCouponSelectedRow = Pick<
+  TeamSubCouponOceanBaseRow,
+  (typeof TEAM_SUB_COUPON_SELECT_COLUMNS)[number]
+>;
 
 /** 区分缺失 `redeemedAt`（bit=0）与历史显式 `null`（bit=1）：列表排除显式 null，核销兼容 null。 */
 const TEAM_SUB_COUPON_NULL_MASK_BITS = {
@@ -64,7 +85,7 @@ export class OceanBaseTeamSubCouponRepository
     });
   }
 
-  private mapRow(row: TeamSubCouponOceanBaseRow) {
+  private mapRow(row: TeamSubCouponSelectedRow) {
     return {
       _id: row._id,
       key: row.coupon_key,
@@ -93,7 +114,7 @@ export class OceanBaseTeamSubCouponRepository
 
     const row = await executor
       .selectFrom(TeamSubCouponTableName)
-      .selectAll()
+      .select(TEAM_SUB_COUPON_SELECT_COLUMNS)
       .where('coupon_key', '=', key)
       .limit(1)
       .executeTakeFirst();
@@ -132,44 +153,38 @@ export class OceanBaseTeamSubCouponRepository
     items,
     tx
   }: { items: readonly CreateTeamSubCouponWriteInput[] } & DbWriteOptions): Promise<number> {
-    // 首行先校验并绑定会话执行器，确保外方言 tx + 非法非空载荷仍先抛 DbConfigurationError。
-    const executor = this.db(tx);
-    if (items.length === 0) {
-      void executor;
-      return 0;
-    }
-
-    const now = new Date();
-    const rows: InsertObject<TeamSubCouponDatabase, typeof TeamSubCouponTableName>[] = items.map(
-      (item) => {
-        const parsed = CreateTeamSubCouponWriteSchema.parse(item);
-        const createdAt = parsed.createdAt ?? now;
-        const expiredAt =
-          parsed.expiredAt ?? new Date(now.getTime() + DEFAULT_SUB_COUPON_EXPIRE_MS);
-
-        return {
-          _id: parsed._id ?? createEntityId(),
-          coupon_key: parsed.key,
-          type: parsed.type,
-          price: parsed.price ?? null,
-          paid_amount: parsed.paidAmount ?? null,
-          transaction_id: parsed.transactionId ?? null,
-          description: parsed.description ?? null,
-          subscriptions_json: JSON.stringify(parsed.subscriptions.map(buildSubDoc)),
-          created_at: createdAt,
-          redeemed_at: parsed.redeemedAt ?? null,
-          redeemed_team_id: parsed.redeemedTeamId ?? null,
-          expired_at: expiredAt,
-          explicit_null_mask: 0
-        };
-      }
-    );
-
-    void executor;
+    // 由 insertChunked 首行绑定唯一执行器后再惰性校验构行，确保外方言 tx 优先拒绝且仅解析会话一次。
     return this.insertChunked({
-      rows,
+      tx,
       constraint: 'fg_tsc_key',
-      tx
+      rows: () => {
+        if (items.length === 0) {
+          return [];
+        }
+        const now = new Date();
+        return items.map((item) => {
+          const parsed = CreateTeamSubCouponWriteSchema.parse(item);
+          const createdAt = parsed.createdAt ?? now;
+          const expiredAt =
+            parsed.expiredAt ?? new Date(now.getTime() + DEFAULT_SUB_COUPON_EXPIRE_MS);
+
+          return {
+            _id: parsed._id ?? createEntityId(),
+            coupon_key: parsed.key,
+            type: parsed.type,
+            price: parsed.price ?? null,
+            paid_amount: parsed.paidAmount ?? null,
+            transaction_id: parsed.transactionId ?? null,
+            description: parsed.description ?? null,
+            subscriptions_json: JSON.stringify(parsed.subscriptions.map(buildSubDoc)),
+            created_at: createdAt,
+            redeemed_at: parsed.redeemedAt ?? null,
+            redeemed_team_id: parsed.redeemedTeamId ?? null,
+            expired_at: expiredAt,
+            explicit_null_mask: 0
+          };
+        });
+      }
     });
   }
 

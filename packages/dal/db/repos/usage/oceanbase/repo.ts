@@ -15,8 +15,10 @@ import {
 import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { DbError } from '../../../errors';
 import {
+  chunkOceanBaseByParamBudget,
   compareOceanBaseUtf8,
   DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
+  DEFAULT_OCEANBASE_MAX_BIND_PARAMS,
   escapeOceanBaseLikePattern,
   OceanBaseRepositoryBase,
   parseOceanBaseJsonColumn,
@@ -82,6 +84,49 @@ type ResolvedTeamSqlFilter = {
 type ParsedTimezoneMode =
   | { kind: 'fixed'; offsetMinutes: number }
   | { kind: 'iana'; timezone: string };
+
+/** 领域视图显式投影列（排除未消费的 `created_at`、`training_collection_id`、`version`、`explicit_null_mask`）。 */
+const USAGE_DOMAIN_SELECT_COLUMNS = [
+  '_id',
+  'team_id',
+  'tmb_id',
+  'source',
+  'app_name',
+  'total_points',
+  'time',
+  'app_id',
+  'skill_id',
+  'dataset_id',
+  'list_json'
+] as const;
+
+type UsageDomainSelectedRow = Pick<UsageOceanBaseRow, (typeof USAGE_DOMAIN_SELECT_COLUMNS)[number]>;
+
+/** 按单条语句参数预算拆分 `tmbIds`，确保每次 SQL 绑定参数严格受控（避免 OR×IN 突破 B1 上限）。 */
+const splitTeamFilterByTmbBudget = (
+  filter: ResolvedTeamSqlFilter,
+  extraBoundParams: number
+): ResolvedTeamSqlFilter[] => {
+  if (filter.tmbIds === undefined || filter.tmbIds.length <= 1) {
+    return [filter];
+  }
+  const overheadParams =
+    4 + // team_id, time>=, time<=, 可选 cursor
+    (filter.sources?.length ?? 0) +
+    (filter.appNamePattern !== undefined ? 1 : 0) +
+    extraBoundParams +
+    4;
+  const maxTmbIdsPerQuery = Math.min(
+    DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
+    Math.max(1, DEFAULT_OCEANBASE_MAX_BIND_PARAMS - overheadParams)
+  );
+  const chunks = chunkOceanBaseByParamBudget({
+    items: filter.tmbIds,
+    estimateParams: () => 1,
+    maxParams: maxTmbIdsPerQuery
+  });
+  return chunks.map((tmbIds) => ({ ...filter, tmbIds }));
+};
 
 /** 与 Mongo `usage/mongo/schema.ts` 的 `USAGE_TTL_SECONDS` 保持 360 天等价。 */
 const USAGE_TTL_SECONDS = 360 * 24 * 60 * 60;
@@ -197,7 +242,7 @@ export class OceanBaseUsageRepository
     });
   }
 
-  private mapDomainRow(row: UsageOceanBaseRow) {
+  private mapDomainRow(row: UsageDomainSelectedRow) {
     return {
       _id: row._id,
       teamId: row.team_id,
@@ -288,16 +333,10 @@ export class OceanBaseUsageRepository
     }
 
     if (filter.tmbIds !== undefined) {
-      if (filter.tmbIds.length === 1) {
-        q = q.where('tmb_id', '=', filter.tmbIds[0]!);
-      } else {
-        const chunks = this.chunkBatch(filter.tmbIds, DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE);
-        q = q.where((eb) =>
-          chunks.length === 1
-            ? eb('tmb_id', 'in', chunks[0]!)
-            : eb.or(chunks.map((chunk) => eb('tmb_id', 'in', chunk)))
-        );
-      }
+      q =
+        filter.tmbIds.length === 1
+          ? q.where('tmb_id', '=', filter.tmbIds[0]!)
+          : q.where('tmb_id', 'in', filter.tmbIds);
     }
 
     if (filter.sources !== undefined) {
@@ -517,41 +556,45 @@ export class OceanBaseUsageRepository
     items,
     tx
   }: { items: readonly CreateUsageWriteInput[] } & DbWriteOptions): Promise<string[]> {
-    // 首行先校验并绑定会话执行器，确保外方言 tx + 非法非空载荷仍先抛 DbConfigurationError。
-    const executor = this.db(tx);
-    if (items.length === 0) {
-      void executor;
-      return [];
-    }
+    let ids: string[] = [];
+    // 由 insertChunked 首行绑定唯一执行器后再惰性校验构行，确保外方言 tx 优先拒绝且仅解析会话一次。
+    await this.insertChunked({
+      tx,
+      rows: () => {
+        if (items.length === 0) {
+          return [];
+        }
+        const now = new Date();
+        const builtRows: InsertObject<UsageDatabase, typeof UsageTableName>[] = items.map(
+          (item) => {
+            const parsed = CreateUsageWriteSchema.parse(item);
+            const id = parsed._id ?? createEntityId();
+            const docTime = parsed.time ?? now;
 
-    const now = new Date();
-    const rows: InsertObject<UsageDatabase, typeof UsageTableName>[] = items.map((item) => {
-      const parsed = CreateUsageWriteSchema.parse(item);
-      const id = parsed._id ?? createEntityId();
-      const docTime = parsed.time ?? now;
-
-      return {
-        _id: id,
-        team_id: parsed.teamId,
-        tmb_id: parsed.tmbId,
-        source: parsed.source,
-        app_name: parsed.appName,
-        total_points: parsed.totalPoints,
-        time: docTime,
-        created_at: docTime,
-        app_id: parsed.appId ?? null,
-        skill_id: parsed.skillId ?? null,
-        dataset_id: parsed.datasetId ?? null,
-        training_collection_id: parsed.trainingCollectionId ?? null,
-        list_json: null,
-        version: 0,
-        explicit_null_mask: 0
-      };
+            return {
+              _id: id,
+              team_id: parsed.teamId,
+              tmb_id: parsed.tmbId,
+              source: parsed.source,
+              app_name: parsed.appName,
+              total_points: parsed.totalPoints,
+              time: docTime,
+              created_at: docTime,
+              app_id: parsed.appId ?? null,
+              skill_id: parsed.skillId ?? null,
+              dataset_id: parsed.datasetId ?? null,
+              training_collection_id: parsed.trainingCollectionId ?? null,
+              list_json: null,
+              version: 0,
+              explicit_null_mask: 0
+            };
+          }
+        );
+        ids = builtRows.map((row) => String(row._id));
+        return builtRows;
+      }
     });
-
-    void executor;
-    await this.insertChunked({ rows, tx });
-    return rows.map((row) => String(row._id));
+    return ids;
   }
 
   async claimTrainingBill({
@@ -704,23 +747,112 @@ export class OceanBaseUsageRepository
       maxLimit: MAX_USAGE_PAGE_LIMIT
     });
 
-    const [countRow, rows] = await this.runReadPair({
-      tx,
-      runFirst: () =>
-        this.applyTeamWhere(executor.selectFrom(UsageTableName), filter)
-          .select((eb) => eb.fn.countAll<string>().as('count'))
-          .executeTakeFirstOrThrow(),
-      runSecond: () =>
-        this.applyTeamWhere(executor.selectFrom(UsageTableName), filter)
-          .selectAll()
+    const filterChunks = splitTeamFilterByTmbBudget(filter, 2);
+    const fetchMergedPageRows = async (): Promise<UsageDomainSelectedRow[]> => {
+      if (filterChunks.length === 1) {
+        return this.applyTeamWhere(executor.selectFrom(UsageTableName), filterChunks[0]!)
+          .select(USAGE_DOMAIN_SELECT_COLUMNS)
           .orderBy('_id', 'desc')
           .limit(safeLimit)
           .offset(safeOffset)
-          .execute()
+          .execute();
+      }
+
+      // 分片彼此不相交（tmbIds 已去重）；按 _id DESC 做有界 k 路游标归并，保持全局分页顺序且控制单语句参数量与内存。
+      const batchSize = safeOffset === 0 ? safeLimit : Math.min(Math.max(safeLimit, 50), 500);
+      const states = filterChunks.map((chunkFilter) => ({
+        filter: chunkFilter,
+        cursor: undefined as string | undefined,
+        buffer: [] as UsageDomainSelectedRow[],
+        index: 0,
+        exhausted: false
+      }));
+      const refill = async (state: (typeof states)[number]): Promise<void> => {
+        if (state.exhausted || state.index < state.buffer.length) {
+          return;
+        }
+        const batch = await this.applyTeamWhere(
+          executor.selectFrom(UsageTableName),
+          state.filter,
+          state.cursor
+        )
+          .select(USAGE_DOMAIN_SELECT_COLUMNS)
+          .orderBy('_id', 'desc')
+          .limit(batchSize)
+          .execute();
+        state.buffer = batch;
+        state.index = 0;
+        if (batch.length < batchSize) {
+          state.exhausted = true;
+        } else {
+          state.cursor = batch[batch.length - 1]!._id;
+        }
+      };
+
+      for (const state of states) {
+        await refill(state);
+      }
+
+      let skipped = 0;
+      const pageRows: UsageDomainSelectedRow[] = [];
+      while (pageRows.length < safeLimit) {
+        let bestState: (typeof states)[number] | undefined;
+        let bestRow: UsageDomainSelectedRow | undefined;
+        for (const state of states) {
+          const candidate = state.buffer[state.index];
+          if (candidate === undefined) {
+            continue;
+          }
+          if (bestRow === undefined || compareOceanBaseUtf8(candidate._id, bestRow._id) > 0) {
+            bestState = state;
+            bestRow = candidate;
+          }
+        }
+        if (bestState === undefined || bestRow === undefined) {
+          break;
+        }
+        bestState.index += 1;
+        if (skipped < safeOffset) {
+          skipped += 1;
+        } else {
+          pageRows.push(bestRow);
+        }
+        if (bestState.index >= bestState.buffer.length && !bestState.exhausted) {
+          await refill(bestState);
+        }
+      }
+      return pageRows;
+    };
+
+    const [totalCount, rows] = await this.runReadPair({
+      tx,
+      runFirst: async () => {
+        if (filterChunks.length === 1) {
+          const countRow = await this.applyTeamWhere(
+            executor.selectFrom(UsageTableName),
+            filterChunks[0]!
+          )
+            .select((eb) => eb.fn.countAll<string>().as('count'))
+            .executeTakeFirstOrThrow();
+          return Number(countRow.count);
+        }
+        let sum = 0;
+        for (const chunkFilter of filterChunks) {
+          const countRow = await this.applyTeamWhere(
+            executor.selectFrom(UsageTableName),
+            chunkFilter
+          )
+            .select((eb) => eb.fn.countAll<string>().as('count'))
+            .executeTakeFirstOrThrow();
+          sum += Number(countRow.count);
+        }
+        return sum;
+      },
+      runSecond: fetchMergedPageRows
     });
 
     return {
-      total: Number(countRow.count),
+      total: totalCount,
       list: this.parseList(rows.map((row) => this.mapDomainRow(row)))
     };
   }
@@ -759,15 +891,25 @@ export class OceanBaseUsageRepository
       maxLimit: MAX_USAGE_EXPORT_BATCH_LIMIT
     });
 
-    const rawRows = await this.applyTeamWhere(
-      executor.selectFrom(UsageTableName),
-      filter,
-      validCursor
-    )
-      .select(['_id', 'tmb_id', 'source', 'app_name', 'time', 'total_points'])
-      .orderBy('_id', 'desc')
-      .limit(safeLimit + 1)
-      .execute();
+    const filterChunks = splitTeamFilterByTmbBudget(filter, 1);
+    const fetchChunk = (chunkFilter: ResolvedTeamSqlFilter) =>
+      this.applyTeamWhere(executor.selectFrom(UsageTableName), chunkFilter, validCursor)
+        .select(['_id', 'tmb_id', 'source', 'app_name', 'time', 'total_points'])
+        .orderBy('_id', 'desc')
+        .limit(safeLimit + 1)
+        .execute();
+
+    let rawRows: Awaited<ReturnType<typeof fetchChunk>>;
+    if (filterChunks.length === 1) {
+      rawRows = await fetchChunk(filterChunks[0]!);
+    } else {
+      const merged: Awaited<ReturnType<typeof fetchChunk>> = [];
+      for (const chunkFilter of filterChunks) {
+        merged.push(...(await fetchChunk(chunkFilter)));
+      }
+      merged.sort((a, b) => compareOceanBaseUtf8(b._id, a._id));
+      rawRows = merged.slice(0, safeLimit + 1);
+    }
 
     const hasMore = rawRows.length > safeLimit;
     const pageRows = hasMore ? rawRows.slice(0, safeLimit) : rawRows;
@@ -820,12 +962,39 @@ export class OceanBaseUsageRepository
       return [];
     }
 
-    return this.aggregatePointsByBucket({
-      executor,
-      applyWhere: (query) => this.applyTeamWhere(query, filter),
-      timezone: parsedArgs.timezone,
-      granularity: parsedArgs.granularity
-    });
+    const filterChunks = splitTeamFilterByTmbBudget(filter, 4);
+    if (filterChunks.length === 1) {
+      return this.aggregatePointsByBucket({
+        executor,
+        applyWhere: (query) => this.applyTeamWhere(query, filterChunks[0]!),
+        timezone: parsedArgs.timezone,
+        granularity: parsedArgs.granularity
+      });
+    }
+
+    // tmbIds 已去重且分片互不相交，按桶累加总积分即可精确还原全局趋势。
+    const mergedBuckets = new Map<number, { date: Date; totalPoints: number }>();
+    for (const chunkFilter of filterChunks) {
+      const chunkBuckets = await this.aggregatePointsByBucket({
+        executor,
+        applyWhere: (query) => this.applyTeamWhere(query, chunkFilter),
+        timezone: parsedArgs.timezone,
+        granularity: parsedArgs.granularity
+      });
+      for (const bucket of chunkBuckets) {
+        const key = bucket.date.getTime();
+        const existing = mergedBuckets.get(key);
+        if (existing !== undefined) {
+          existing.totalPoints += bucket.totalPoints;
+        } else {
+          mergedBuckets.set(key, { date: bucket.date, totalPoints: bucket.totalPoints });
+        }
+      }
+    }
+    return this.parseList(
+      Array.from(mergedBuckets.values()).sort((a, b) => a.date.getTime() - b.date.getTime()),
+      UsagePointsBucketReadSchema
+    );
   }
 
   async aggregateAdminCostPoints({

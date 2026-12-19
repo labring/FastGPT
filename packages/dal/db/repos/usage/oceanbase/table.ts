@@ -33,7 +33,7 @@ export const USAGE_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`usages\` (
   \`team_id\` VARCHAR(24) NOT NULL,
   \`tmb_id\` VARCHAR(24) NOT NULL,
   \`source\` VARCHAR(64) NULL,
-  \`app_name\` VARCHAR(512) NULL,
+  \`app_name\` MEDIUMTEXT NULL,
   \`total_points\` DOUBLE NULL,
   \`time\` DATETIME(3) NOT NULL,
   \`created_at\` DATETIME(3) NULL,

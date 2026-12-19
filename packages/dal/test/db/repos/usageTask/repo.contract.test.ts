@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { CompiledQuery, sql, type Kysely } from 'kysely';
+import type { CompiledQuery } from 'kysely';
+import { sql, type Kysely } from 'kysely';
 import { Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ZodError } from 'zod';
@@ -21,6 +22,7 @@ import {
   createContractBackends,
   createMockOceanBaseKysely,
   createMongoTestHarness,
+  explainCapturedOceanBaseQueries,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import {
@@ -625,49 +627,111 @@ describe('UsageTaskRepository dual-engine contract suite', () => {
           { repos: [UsageTaskRepoToken] }
         );
 
-        // 真实 SeekDB EXPLAIN 验证
+        // 真实 SeekDB EXPLAIN 验证（含读写与过期复用）
         await sql.raw(`ANALYZE TABLE \`${UsageTaskTableName}\``).execute(obDb);
-        const explainCaptured = async (run: () => Promise<unknown>): Promise<string[]> => {
-          const executorProto = Object.getPrototypeOf(obDb.getExecutor()) as {
-            executeQuery: (compiled: CompiledQuery) => Promise<unknown>;
-          };
-          const spy = vi.spyOn(executorProto, 'executeQuery');
-          const captured: CompiledQuery[] = [];
-          try {
-            await run();
-            for (const call of spy.mock.calls) {
-              if (call[0] !== undefined) {
-                captured.push(call[0]);
-              }
-            }
-          } finally {
-            spy.mockRestore();
-          }
-          expect(captured.length).toBeGreaterThanOrEqual(1);
-          const plans: string[] = [];
-          for (const q of captured) {
-            const res = await obDb.executeQuery<Record<string, unknown>>(
-              CompiledQuery.raw(`EXPLAIN ${q.sql}`, [...q.parameters])
-            );
-            plans.push(JSON.stringify(res.rows));
-          }
-          return plans;
-        };
+        const explain = (run: () => Promise<unknown>) =>
+          explainCapturedOceanBaseQueries({ db: obDb, includeTransactions: true, run }).then(
+            (res) => res.map((r) => r.plan)
+          );
 
-        const [pendingTeamsPlan] = await explainCaptured(async () => {
+        const [pendingTeamsPlan] = await explain(async () => {
           for await (const _ of repo.pendingTeams()) {
             break;
           }
         });
         expect(pendingTeamsPlan).toContain('fg_usage_task_status_team');
+        // 过期键复用 register（insert ignore -> update reset）先在事务外提交，避免池连接更新不可见
+        const reusableEvent = makeAppendEvent({ teamId: expiredTeam });
+        expect(await repo.register(reusableEvent)).toBe(true);
+        await runInTransaction((tx) => repo.settle(expiredTeam, [reusableEvent], tx), {
+          repos: [UsageTaskRepoToken]
+        });
+        await obDb
+          .updateTable(UsageTaskTableName)
+          .set({ expires_at: new Date(Date.now() - 60_000) })
+          .where('_id', '=', reusableEvent.eventId)
+          .execute();
+        const blockEvent = makeAppendEvent({ teamId: expiredTeam });
+        expect(await repo.register(blockEvent)).toBe(true);
+
         await runInTransaction(
           async (tx) => {
-            const [hasPendingPlan] = await explainCaptured(() => repo.hasPending(expiredTeam, tx));
+            const [hasPendingPlan] = await explain(() => repo.hasPending(expiredTeam, tx));
             expect(hasPendingPlan).toContain('fg_usage_task_team_status_ctime');
-            const [readBatchPlan] = await explainCaptured(() =>
-              repo.readBatch(expiredTeam, 10, tx)
-            );
+            const [readBatchPlan] = await explain(() => repo.readBatch(expiredTeam, 10, tx));
             expect(readBatchPlan).toContain('fg_usage_task_team_status_ctime');
+
+            const registerReusePlans = await explain(() => repo.register(reusableEvent, tx));
+            expect(registerReusePlans.length).toBeGreaterThanOrEqual(2);
+            expect(registerReusePlans.every((p) => !p.includes('TABLE FULL SCAN'))).toBe(true);
+
+            // block / settle 写路径 EXPLAIN（均走主键/范围定位）
+            const settlePlans = await explain(() => repo.settle(expiredTeam, [reusableEvent], tx));
+            expect(settlePlans.length).toBeGreaterThanOrEqual(1);
+            expect(settlePlans.every((p) => !p.includes('TABLE FULL SCAN'))).toBe(true);
+
+            const blockPlans = await explain(() =>
+              repo.block(expiredTeam, [blockEvent.eventId], 'explain-reason', tx)
+            );
+            expect(blockPlans.length).toBeGreaterThanOrEqual(1);
+            expect(blockPlans.every((p) => !p.includes('TABLE FULL SCAN'))).toBe(true);
+          },
+          { repos: [UsageTaskRepoToken] }
+        );
+
+        // 81,921 字节 reason 写后回读无截断
+        const longReasonTeam = createEntityId();
+        const longReasonEvent = makeAppendEvent({ teamId: longReasonTeam });
+        const longReason = '因'.repeat(27_307);
+        await runInTransaction(
+          async (tx) => {
+            await repo.register(longReasonEvent, tx);
+            await repo.block(longReasonTeam, [longReasonEvent.eventId], longReason, tx);
+          },
+          { repos: [UsageTaskRepoToken] }
+        );
+        const blockedRow = await obDb
+          .selectFrom(UsageTaskTableName)
+          .select('reason')
+          .where('_id', '=', longReasonEvent.eventId)
+          .executeTakeFirstOrThrow();
+        expect(blockedRow.reason).toBe(longReason);
+
+        // 长文本结算回归：register → readBatch → settle 全链路无 ER_DATA_TOO_LONG
+        const longPayloadTeam = createEntityId();
+        const longPayloadEvent: StoredUsage = {
+          eventId: createEntityId(),
+          teamId: longPayloadTeam,
+          occurredAt: new Date(),
+          detailMode: 'create',
+          usage: {
+            tmbId: createEntityId(),
+            source: UsageSourceEnum.fastgpt,
+            appName: '用'.repeat(27_307),
+            totalPoints: 2,
+            list: [
+              {
+                moduleName: '明'.repeat(27_307),
+                amount: 2,
+                itemType: UsageItemTypeEnum.training_vector,
+                modelId: `model-${'a'.repeat(250)}`,
+                model: `display-${'b'.repeat(248)}`
+              }
+            ]
+          }
+        };
+        await runInTransaction(
+          async (tx) => {
+            expect(await repo.register(longPayloadEvent, tx)).toBe(true);
+            const batch = await repo.readBatch(longPayloadTeam, 10, tx);
+            expect(batch.events).toHaveLength(1);
+            expect(batch.invalid).toEqual([]);
+            expect(batch.events[0]?.detailMode).toBe('create');
+            if (batch.events[0]?.detailMode === 'create') {
+              expect(batch.events[0].usage.appName.length).toBe(27_307);
+              expect(batch.events[0].usage.list?.[0]?.moduleName.length).toBe(27_307);
+            }
+            await repo.settle(longPayloadTeam, batch.events, tx);
           },
           { repos: [UsageTaskRepoToken] }
         );

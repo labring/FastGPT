@@ -1,4 +1,4 @@
-import { CompiledQuery, sql, type Kysely } from 'kysely';
+import { sql, type Kysely } from 'kysely';
 import { mongo, Mongoose, Schema, Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -14,6 +14,7 @@ import {
   createContractBackends,
   createMockOceanBaseKysely,
   createMongoTestHarness,
+  explainCapturedOceanBaseQueries,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
@@ -1354,6 +1355,51 @@ describe('UsageItemRepository contract suite', () => {
           } finally {
             foreignManaged.dispose('aborted');
           }
+
+          // 5. 81,921 字节 name 及 256 字符 modelId/model 写后回读无截断
+          const longName = '明'.repeat(27_307);
+          const longModelId = `model-${'a'.repeat(250)}`;
+          const longModel = `display-${'b'.repeat(248)}`;
+          const longUsageId = createEntityId();
+          await repo.createMany({
+            items: [
+              {
+                teamId,
+                usageId: longUsageId,
+                name: longName,
+                amount: 1.25,
+                itemType: UsageItemTypeEnum.training_vector,
+                modelId: longModelId,
+                model: longModel
+              }
+            ]
+          });
+          const [longRow] = await repo.listByUsageIds({ teamId, usageIds: [longUsageId] });
+          expect(longRow?.name).toBe(longName);
+          expect(longRow?.modelId).toBe(longModelId);
+          expect(longRow?.model).toBe(longModel);
+
+          // 6. 验证 createMany 空与非空调用均仅解析一次执行器
+          const activeRuntime = getDbRuntime('oceanbase');
+          const resolveSpy = vi.spyOn(activeRuntime, 'getOceanBaseExecutorResolver');
+          try {
+            await repo.createMany({ items: [] });
+            expect(resolveSpy).toHaveBeenCalledTimes(1);
+            resolveSpy.mockClear();
+            await repo.createMany({
+              items: [
+                {
+                  teamId,
+                  usageId: longUsageId,
+                  name: 'Single Resolve',
+                  amount: 1
+                }
+              ]
+            });
+            expect(resolveSpy).toHaveBeenCalledTimes(1);
+          } finally {
+            resolveSpy.mockRestore();
+          }
         }
       });
 
@@ -1408,39 +1454,31 @@ describe('UsageItemRepository contract suite', () => {
           });
           await sql.raw(`ANALYZE TABLE \`${UsageItemTableName}\``).execute(obDb);
 
-          const explainCaptured = async (run: () => Promise<unknown>): Promise<string[]> => {
-            const executor = obDb.getExecutor();
-            const spy = vi.spyOn(executor, 'executeQuery');
-            const captured: CompiledQuery[] = [];
-            try {
-              await run();
-              for (const call of spy.mock.calls) {
-                if (call[0] !== undefined) {
-                  captured.push(call[0]);
-                }
-              }
-            } finally {
-              spy.mockRestore();
-            }
-            expect(captured.length).toBeGreaterThanOrEqual(1);
-            const plans: string[] = [];
-            for (const q of captured) {
-              const res = await obDb.executeQuery<Record<string, unknown>>(
-                CompiledQuery.raw(`EXPLAIN ${q.sql}`, [...q.parameters])
-              );
-              plans.push(JSON.stringify(res.rows));
-            }
-            return plans;
-          };
+          const explain = (run: () => Promise<unknown>) =>
+            explainCapturedOceanBaseQueries({ db: obDb, run }).then((res) =>
+              res.map((r) => r.plan)
+            );
 
-          const [listPlan] = await explainCaptured(() =>
+          const [listPlan] = await explain(() =>
             repo.listByUsageIds({ teamId, usageIds: [usageId] })
           );
           expect(listPlan).toContain('fg_usage_items_usage_id');
-          const [keysPlan] = await explainCaptured(() =>
+          const [keysPlan] = await explain(() =>
             repo.listTrainingKeysByUsageId({ teamId, usageId })
           );
           expect(keysPlan).toContain('fg_usage_items_usage_id');
+          const incPlans = await explain(() =>
+            repo.incrementOne({
+              data: {
+                teamId,
+                usageId,
+                itemType: UsageItemTypeEnum.training_vector,
+                amountDelta: 0.5
+              }
+            })
+          );
+          expect(incPlans.length).toBeGreaterThanOrEqual(1);
+          expect(incPlans.every((p) => p.includes('fg_usage_items_usage_id'))).toBe(true);
         }
       });
     });

@@ -34,7 +34,7 @@ export const USAGE_TASK_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`usage_task
   \`settled_at\` DATETIME(3) NULL,
   \`expires_at\` DATETIME(3) NULL,
   \`blocked_at\` DATETIME(3) NULL,
-  \`reason\` TEXT NULL,
+  \`reason\` MEDIUMTEXT NULL,
   PRIMARY KEY (\`_id\`),
   KEY \`fg_usage_task_team_status_ctime\` (\`team_id\`, \`status\`, \`created_at\`, \`_id\`),
   KEY \`fg_usage_task_status_team\` (\`status\`, \`team_id\`),

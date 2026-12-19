@@ -1,4 +1,4 @@
-import { CompiledQuery, sql, type Kysely } from 'kysely';
+import { sql, type Kysely } from 'kysely';
 import { Mongoose, Schema, Types, type Model, type PipelineStage } from 'mongoose';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -21,6 +21,7 @@ import {
   createContractBackends,
   createMockOceanBaseKysely,
   createMongoTestHarness,
+  explainCapturedOceanBaseQueries,
   inspectMongoExplainResult,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
@@ -1901,32 +1902,10 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
       });
       await sql.raw(`ANALYZE TABLE \`${UsageTableName}\``).execute(obDb);
 
-      const explainCaptured = async (run: () => Promise<unknown>): Promise<string[]> => {
-        const executor = obDb.getExecutor();
-        const spy = vi.spyOn(executor, 'executeQuery');
-        const captured: CompiledQuery[] = [];
-        try {
-          await run();
-          for (const call of spy.mock.calls) {
-            if (call[0] !== undefined) {
-              captured.push(call[0]);
-            }
-          }
-        } finally {
-          spy.mockRestore();
-        }
-        expect(captured.length).toBeGreaterThanOrEqual(1);
-        const plans: string[] = [];
-        for (const q of captured) {
-          const res = await obDb.executeQuery<Record<string, unknown>>(
-            CompiledQuery.raw(`EXPLAIN ${q.sql}`, [...q.parameters])
-          );
-          plans.push(JSON.stringify(res.rows));
-        }
-        return plans;
-      };
+      const explain = (run: () => Promise<unknown>) =>
+        explainCapturedOceanBaseQueries({ db: obDb, run }).then((res) => res.map((r) => r.plan));
 
-      const pagePlans = await explainCaptured(() =>
+      const pagePlans = await explain(() =>
         repo.findTeamPage({
           teamId,
           scope: { kind: 'self', tmbId: tmbA },
@@ -1935,8 +1914,9 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
           dateEnd: dayEnd
         })
       );
+      expect(pagePlans.length).toBe(2);
       expect(pagePlans.every((p) => p.includes('fg_usages_team_'))).toBe(true);
-      const [exportPlan] = await explainCaptured(() =>
+      const [exportPlan] = await explain(() =>
         repo.findTeamExportPage({
           teamId,
           scope: { kind: 'self', tmbId: tmbA },
@@ -1947,12 +1927,24 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
         })
       );
       expect(exportPlan).toContain('fg_usages_team_');
-      const [ownerPlan] = await explainCaptured(() =>
+      const [ownerPlan] = await explain(() =>
         repo.listOwnersByIds({ usageIds: [id1.toHexString()] })
       );
       expect(ownerPlan).toContain('TABLE');
       expect(ownerPlan).not.toContain('TABLE FULL SCAN');
-      const [aggPlan] = await explainCaptured(() =>
+      const [teamDashPlan] = await explain(() =>
+        repo.aggregateTeamDashboardPoints({
+          teamId,
+          scope: { kind: 'self', tmbId: tmbA },
+          sources: [UsageSourceEnum.api],
+          dateStart: dayStart,
+          dateEnd: dayEnd,
+          timezone: 'UTC',
+          granularity: 'day'
+        })
+      );
+      expect(teamDashPlan).toContain('fg_usages_team_');
+      const [aggPlan] = await explain(() =>
         repo.aggregateAdminCostPoints({
           startTime: dayStart,
           timezone: 'UTC',
@@ -1960,6 +1952,25 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
         })
       );
       expect(aggPlan).toContain('fg_usages_time_id');
+      const [claimPlan] = await explain(() =>
+        repo.claimTrainingBill({
+          teamId,
+          usageId: id1.toHexString(),
+          datasetId: createEntityId(),
+          trainingCollectionId: createEntityId()
+        })
+      );
+      expect(claimPlan).toContain('TABLE');
+      expect(claimPlan).not.toContain('TABLE FULL SCAN');
+      const incPlans = await explain(() =>
+        repo.incrementPoints({
+          teamId,
+          usageId: id1.toHexString(),
+          totalPointsDelta: 0
+        })
+      );
+      expect(incPlans.length).toBeGreaterThanOrEqual(1);
+      expect(incPlans.every((p) => !p.includes('TABLE FULL SCAN'))).toBe(true);
     }
   });
 
@@ -2734,6 +2745,142 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
       ).rejects.toThrow(DbConfigurationError);
     } finally {
       foreignManaged.dispose('aborted');
+    }
+
+    // 27,307 汉字（81,921 字节）appName 写后回读无截断
+    const longAppName = '用'.repeat(27_307);
+    const longCreated = await repo.create({
+      data: {
+        teamId,
+        tmbId,
+        source: UsageSourceEnum.fastgpt,
+        appName: longAppName,
+        totalPoints: 1.5,
+        time: recentTime
+      }
+    });
+    const longPage = await repo.findTeamPage({
+      teamId,
+      scope: { kind: 'self', tmbId },
+      dateStart: new Date(recentTime.getTime() - 1000),
+      dateEnd: new Date(recentTime.getTime() + 1000)
+    });
+    expect(longPage.list.find((row) => row._id === longCreated._id)?.appName).toBe(longAppName);
+
+    // 5,001 个成员 ID 严格按单语句参数预算分片（<= 1,500），保持全局计数、分页、游标导出与分桶聚合等价
+    const largeTeamId = createEntityId();
+    const memberIds = Array.from({ length: 5_001 }, () => createEntityId());
+    const t0 = new Date(recentTime.getTime() - 2 * DAY_MS);
+    const t1 = new Date(recentTime.getTime() - DAY_MS);
+    const largeRows = [
+      { _id: '690000000000000000000001', tmbId: memberIds[0]!, totalPoints: 10, time: t0 },
+      { _id: '690000000000000000000002', tmbId: memberIds[1_234]!, totalPoints: 20, time: t0 },
+      { _id: '690000000000000000000003', tmbId: memberIds[2_500]!, totalPoints: 30, time: t1 },
+      { _id: '690000000000000000000004', tmbId: memberIds[5_000]!, totalPoints: 40, time: t1 }
+    ];
+    await repo.createMany({
+      items: largeRows.map((row) => ({
+        _id: row._id,
+        teamId: largeTeamId,
+        tmbId: row.tmbId,
+        source: UsageSourceEnum.fastgpt,
+        appName: 'Large Team',
+        totalPoints: row.totalPoints,
+        time: row.time
+      }))
+    });
+
+    const captureMaxParams = async (fn: () => Promise<unknown>): Promise<number> => {
+      const executor = getOceanBaseDb().getExecutor();
+      const spy = vi.spyOn(executor, 'executeQuery');
+      let maxParams = 0;
+      try {
+        await fn();
+        for (const call of spy.mock.calls) {
+          const count = call[0]?.parameters.length ?? 0;
+          if (count > maxParams) maxParams = count;
+        }
+      } finally {
+        spy.mockRestore();
+      }
+      return maxParams;
+    };
+
+    const largeFilter = {
+      teamId: largeTeamId,
+      scope: { kind: 'members' as const, ids: memberIds },
+      dateStart: new Date(t0.getTime() - 1000),
+      dateEnd: new Date(t1.getTime() + 1000)
+    };
+    const page1Max = await captureMaxParams(async () => {
+      const page1 = await repo.findTeamPage({ ...largeFilter, offset: 0, limit: 2 });
+      expect(page1.total).toBe(4);
+      expect(page1.list.map((r) => r._id)).toEqual([
+        '690000000000000000000004',
+        '690000000000000000000003'
+      ]);
+      const page2 = await repo.findTeamPage({ ...largeFilter, offset: 2, limit: 2 });
+      expect(page2.total).toBe(4);
+      expect(page2.list.map((r) => r._id)).toEqual([
+        '690000000000000000000002',
+        '690000000000000000000001'
+      ]);
+    });
+    expect(page1Max).toBeLessThanOrEqual(1_500);
+
+    const exportMax = await captureMaxParams(async () => {
+      const exp1 = await repo.findTeamExportPage({ ...largeFilter, limit: 2 });
+      expect(exp1.items.map((r) => r._id)).toEqual([
+        '690000000000000000000004',
+        '690000000000000000000003'
+      ]);
+      expect(exp1.nextCursor).toBe('690000000000000000000003');
+      const exp2 = await repo.findTeamExportPage({
+        ...largeFilter,
+        cursor: exp1.nextCursor,
+        limit: 2
+      });
+      expect(exp2.items.map((r) => r._id)).toEqual([
+        '690000000000000000000002',
+        '690000000000000000000001'
+      ]);
+      expect(exp2.nextCursor).toBeUndefined();
+    });
+    expect(exportMax).toBeLessThanOrEqual(1_500);
+
+    const aggMax = await captureMaxParams(async () => {
+      const buckets = await repo.aggregateTeamDashboardPoints({
+        ...largeFilter,
+        timezone: 'UTC',
+        granularity: 'day'
+      });
+      expect(buckets.reduce((sum, b) => sum + b.totalPoints, 0)).toBe(100);
+      expect(buckets.length).toBeGreaterThanOrEqual(2);
+    });
+    expect(aggMax).toBeLessThanOrEqual(1_500);
+
+    // 验证 createMany 空与非空调用均仅解析一次执行器（无首行校验后丢弃执行器）
+    const activeRuntime = getDbRuntime('oceanbase');
+    const resolveSpy = vi.spyOn(activeRuntime, 'getOceanBaseExecutorResolver');
+    try {
+      await repo.createMany({ items: [] });
+      expect(resolveSpy).toHaveBeenCalledTimes(1);
+      resolveSpy.mockClear();
+      await repo.createMany({
+        items: [
+          {
+            teamId: largeTeamId,
+            tmbId: memberIds[0]!,
+            source: UsageSourceEnum.fastgpt,
+            appName: 'Single Resolve',
+            totalPoints: 1,
+            time: recentTime
+          }
+        ]
+      });
+      expect(resolveSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      resolveSpy.mockRestore();
     }
   });
 });

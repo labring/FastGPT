@@ -28,6 +28,30 @@ import { UsageItemTableName, type UsageItemDatabase, type UsageItemOceanBaseRow 
 
 type ParsedIncrementUsageItem = z.output<typeof IncrementUsageItemWriteSchema>;
 
+/** 明细领域视图显式投影列。 */
+const USAGE_ITEM_SELECT_COLUMNS = [
+  '_id',
+  'team_id',
+  'usage_id',
+  'name',
+  'amount',
+  'item_type',
+  'time',
+  'input_tokens',
+  'output_tokens',
+  'total_tokens',
+  'cache_read_tokens',
+  'cache_creation_tokens',
+  'chars_length',
+  'duration',
+  'pages',
+  'count',
+  'model_id',
+  'model'
+] as const;
+
+type UsageItemSelectedRow = Pick<UsageItemOceanBaseRow, (typeof USAGE_ITEM_SELECT_COLUMNS)[number]>;
+
 /** 与 Mongo `usageItem/mongo/schema.ts` 的 `USAGE_ITEM_TTL_SECONDS` 保持 360 天等价。 */
 const USAGE_ITEM_TTL_SECONDS = 360 * 24 * 60 * 60;
 
@@ -97,7 +121,7 @@ export class OceanBaseUsageItemRepository
     });
   }
 
-  private mapRow(row: UsageItemOceanBaseRow) {
+  private mapRow(row: UsageItemSelectedRow) {
     return {
       _id: row._id,
       teamId: row.team_id,
@@ -210,43 +234,42 @@ export class OceanBaseUsageItemRepository
     items,
     tx
   }: { items: readonly CreateUsageItemWriteInput[] } & DbWriteOptions): Promise<number> {
-    // 首行先校验并绑定会话执行器，确保外方言 tx + 非法非空载荷仍先抛 DbConfigurationError。
-    const executor = this.db(tx);
-    if (items.length === 0) {
-      void executor;
-      return 0;
-    }
+    // 由 insertChunked 首行绑定唯一执行器后再惰性校验构行，确保外方言 tx 优先拒绝且仅解析会话一次。
+    return this.insertChunked({
+      tx,
+      rows: () => {
+        if (items.length === 0) {
+          return [];
+        }
+        const now = new Date();
+        return items.map((item) => {
+          const parsed = CreateUsageItemWriteSchema.parse(item);
+          const cacheReadTokens = getUsedCacheTokens(parsed.cacheReadTokens);
+          const cacheCreationTokens = getUsedCacheTokens(parsed.cacheCreationTokens);
 
-    const now = new Date();
-    const rows: InsertObject<UsageItemDatabase, typeof UsageItemTableName>[] = items.map((item) => {
-      const parsed = CreateUsageItemWriteSchema.parse(item);
-      const cacheReadTokens = getUsedCacheTokens(parsed.cacheReadTokens);
-      const cacheCreationTokens = getUsedCacheTokens(parsed.cacheCreationTokens);
-
-      return {
-        _id: parsed._id ?? createEntityId(),
-        team_id: parsed.teamId,
-        usage_id: parsed.usageId,
-        name: parsed.name,
-        amount: parsed.amount,
-        item_type: parsed.itemType ?? null,
-        time: parsed.time ?? now,
-        input_tokens: parsed.inputTokens ?? null,
-        output_tokens: parsed.outputTokens ?? null,
-        total_tokens: parsed.totalTokens ?? null,
-        cache_read_tokens: cacheReadTokens ?? null,
-        cache_creation_tokens: cacheCreationTokens ?? null,
-        chars_length: parsed.charsLength ?? null,
-        duration: parsed.duration ?? null,
-        pages: parsed.pages ?? null,
-        count: parsed.count ?? null,
-        model_id: parsed.modelId ?? null,
-        model: parsed.model ?? null
-      };
+          return {
+            _id: parsed._id ?? createEntityId(),
+            team_id: parsed.teamId,
+            usage_id: parsed.usageId,
+            name: parsed.name,
+            amount: parsed.amount,
+            item_type: parsed.itemType ?? null,
+            time: parsed.time ?? now,
+            input_tokens: parsed.inputTokens ?? null,
+            output_tokens: parsed.outputTokens ?? null,
+            total_tokens: parsed.totalTokens ?? null,
+            cache_read_tokens: cacheReadTokens ?? null,
+            cache_creation_tokens: cacheCreationTokens ?? null,
+            chars_length: parsed.charsLength ?? null,
+            duration: parsed.duration ?? null,
+            pages: parsed.pages ?? null,
+            count: parsed.count ?? null,
+            model_id: parsed.modelId ?? null,
+            model: parsed.model ?? null
+          };
+        });
+      }
     });
-
-    void executor;
-    return this.insertChunked({ rows, tx });
   }
 
   async listByUsageIds({
@@ -267,11 +290,11 @@ export class OceanBaseUsageItemRepository
       return [];
     }
 
-    const allRows: UsageItemOceanBaseRow[] = [];
+    const allRows: UsageItemSelectedRow[] = [];
     for (const chunk of this.chunkBatch(uniqueUsageIds, DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE)) {
       const rows = await executor
         .selectFrom(UsageItemTableName)
-        .selectAll()
+        .select(USAGE_ITEM_SELECT_COLUMNS)
         .where('team_id', '=', normalizedTeamId)
         .where('usage_id', 'in', chunk)
         .where(notExpiredUsageItemPredicate())

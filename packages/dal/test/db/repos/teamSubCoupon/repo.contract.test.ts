@@ -1,4 +1,4 @@
-import { CompiledQuery, sql, type Kysely } from 'kysely';
+import { sql, type Kysely } from 'kysely';
 import { Schema, Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
@@ -28,6 +28,7 @@ import {
   createContractBackends,
   createMockOceanBaseKysely,
   createMongoTestHarness,
+  explainCapturedOceanBaseQueries,
   getCurrentMongoServerTime,
   type ContractBackendContext,
   type MongoTestHarness
@@ -746,45 +747,63 @@ describe.each(
       });
       await sql.raw(`ANALYZE TABLE \`${TeamSubCouponTableName}\``).execute(obDb);
 
-      const explainCaptured = async (run: () => Promise<unknown>): Promise<string[]> => {
-        const executor = obDb.getExecutor();
-        const spy = vi.spyOn(executor, 'executeQuery');
-        const captured: CompiledQuery[] = [];
-        try {
-          await run();
-          for (const call of spy.mock.calls) {
-            if (call[0] !== undefined) {
-              captured.push(call[0]);
-            }
-          }
-        } finally {
-          spy.mockRestore();
-        }
-        expect(captured.length).toBeGreaterThanOrEqual(1);
-        const plans: string[] = [];
-        for (const q of captured) {
-          const res = await obDb.executeQuery<Record<string, unknown>>(
-            CompiledQuery.raw(`EXPLAIN ${q.sql}`, [...q.parameters])
-          );
-          plans.push(JSON.stringify(res.rows));
-        }
-        return plans;
-      };
+      const explain = (run: () => Promise<unknown>) =>
+        explainCapturedOceanBaseQueries({ db: obDb, run }).then((res) => res.map((r) => r.plan));
 
-      const [byKeyPlan] = await explainCaptured(() =>
-        repo.findByKey({ key: 'explain-ob-coupon-1' })
-      );
+      const [byKeyPlan] = await explain(() => repo.findByKey({ key: 'explain-ob-coupon-1' }));
       expect(byKeyPlan).toContain('fg_tsc_key');
-      const [activePlan] = await explainCaptured(() => repo.listActive());
+      const [activePlan] = await explain(() => repo.listActive());
       expect(activePlan).toContain('fg_tsc_redeemed_expired_id');
-      const [redeemPlan] = await explainCaptured(() =>
+      const [redeemPlan] = await explain(() =>
         repo.markRedeemedByKey({ key: 'explain-ob-coupon-1', teamId: createEntityId() })
       );
       expect(redeemPlan).toContain('fg_tsc_key');
-      const [disablePlan] = await explainCaptured(() =>
+      const [disablePlan] = await explain(() =>
         repo.disableByKeys({ keys: ['explain-ob-coupon-2'] })
       );
       expect(disablePlan).toContain('fg_tsc_key');
+
+      // 81,921 字节 description 及 129 字符 transactionId 写后回读无截断
+      const longCouponKey = `long-desc-${createEntityId()}`;
+      const longDescription = '券'.repeat(27_307);
+      const longTxId = `tx-${'9'.repeat(126)}`;
+      await repo.createMany({
+        items: [
+          {
+            key: longCouponKey,
+            type: CouponTypeEnum.activity,
+            transactionId: longTxId,
+            description: longDescription,
+            expiredAt: future,
+            subscriptions: [{ type: SubTypeEnum.extraPoints, durationDay: 7, totalPoints: 10 }]
+          }
+        ]
+      });
+      const loadedLongCoupon = await repo.findByKey({ key: longCouponKey });
+      expect(loadedLongCoupon?.description).toBe(longDescription);
+      expect(loadedLongCoupon?.transactionId).toBe(longTxId);
+
+      // 验证 createMany 空与非空调用均仅解析一次执行器
+      const activeRuntime = getDbRuntime('oceanbase');
+      const resolveSpy = vi.spyOn(activeRuntime, 'getOceanBaseExecutorResolver');
+      try {
+        await repo.createMany({ items: [] });
+        expect(resolveSpy).toHaveBeenCalledTimes(1);
+        resolveSpy.mockClear();
+        await repo.createMany({
+          items: [
+            {
+              key: `single-resolve-${createEntityId()}`,
+              type: CouponTypeEnum.activity,
+              expiredAt: future,
+              subscriptions: [{ type: SubTypeEnum.extraPoints, durationDay: 7, totalPoints: 10 }]
+            }
+          ]
+        });
+        expect(resolveSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        resolveSpy.mockRestore();
+      }
     }
   });
 });

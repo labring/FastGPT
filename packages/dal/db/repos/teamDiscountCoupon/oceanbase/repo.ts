@@ -15,6 +15,22 @@ import {
   type TeamDiscountCouponOceanBaseRow
 } from './table';
 
+/** 折扣券显式投影列。 */
+const TEAM_DISCOUNT_COUPON_SELECT_COLUMNS = [
+  '_id',
+  'team_id',
+  'type',
+  'start_time',
+  'expired_time',
+  'used_at',
+  'create_time'
+] as const;
+
+type TeamDiscountCouponSelectedRow = Pick<
+  TeamDiscountCouponOceanBaseRow,
+  (typeof TEAM_DISCOUNT_COUPON_SELECT_COLUMNS)[number]
+>;
+
 const KNOWN_DISCOUNT_COUPON_TYPES: string[] = Object.values(DiscountCouponTypeEnum);
 
 /** TeamDiscountCoupon 仓储的 OceanBase（Kysely + mysql2）策略实现。 */
@@ -34,7 +50,7 @@ export class OceanBaseTeamDiscountCouponRepository
     });
   }
 
-  private mapRow(row: TeamDiscountCouponOceanBaseRow) {
+  private mapRow(row: TeamDiscountCouponSelectedRow) {
     return {
       _id: row._id,
       teamId: row.team_id,
@@ -64,7 +80,7 @@ export class OceanBaseTeamDiscountCouponRepository
 
     let query = executor
       .selectFrom(TeamDiscountCouponTableName)
-      .selectAll()
+      .select(TEAM_DISCOUNT_COUPON_SELECT_COLUMNS)
       .where('_id', '=', normalizedId);
 
     if (normalizedTeamId !== undefined) {
@@ -88,7 +104,7 @@ export class OceanBaseTeamDiscountCouponRepository
 
     const rows = await executor
       .selectFrom(TeamDiscountCouponTableName)
-      .selectAll()
+      .select(TEAM_DISCOUNT_COUPON_SELECT_COLUMNS)
       .where('team_id', '=', normalizedTeamId)
       .orderBy('create_time', 'desc')
       .orderBy('_id', 'desc')

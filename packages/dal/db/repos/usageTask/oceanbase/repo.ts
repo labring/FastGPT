@@ -5,7 +5,8 @@ import { EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import {
   DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
-  OceanBaseRepositoryBase
+  OceanBaseRepositoryBase,
+  parseOceanBaseJsonColumn
 } from '../../../oceanbase/base';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
@@ -53,15 +54,9 @@ const canonicalJsonStringify = (value: unknown): string => {
 };
 
 const decodeTaskPayload = (raw: unknown): { serialized: string; hydrated: unknown } | undefined => {
-  let parsed = raw;
-  if (typeof parsed === 'string') {
-    try {
-      parsed = JSON.parse(parsed);
-    } catch {
-      return undefined;
-    }
-  }
-  if (parsed === null || parsed === undefined) {
+  const parsed = parseOceanBaseJsonColumn(raw);
+  // parseOceanBaseJsonColumn 对损坏 JSON 字符串原样透传；非对象载荷统一隔离进 invalid。
+  if (parsed === null || parsed === undefined || typeof parsed !== 'object') {
     return undefined;
   }
 

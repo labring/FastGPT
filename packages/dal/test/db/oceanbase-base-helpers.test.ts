@@ -29,7 +29,12 @@ import {
   sqlBitmaskOr,
   sqlLikeWithEscape
 } from '@fastgpt/dal/db/oceanbase/base';
-import { closeDbRuntime, configureDbRuntime, DbRuntime } from '@fastgpt/dal/db/runtime';
+import {
+  closeDbRuntime,
+  configureDbRuntime,
+  DbRuntime,
+  getDbRuntime
+} from '@fastgpt/dal/db/runtime';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { createMockOceanBaseKysely, createOceanBaseTestHarness } from '@fastgpt/dal/testing';
@@ -97,7 +102,7 @@ class TestHelperOceanBaseRepository extends OceanBaseRepositoryBase<
   }
 
   insertItems(params: {
-    rows: readonly HelperRow[];
+    rows: readonly HelperRow[] | (() => readonly HelperRow[]);
     chunkSize?: number;
     ignore?: boolean;
     constraint?: string;
@@ -504,6 +509,36 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
     await repo.insertItems({ rows, chunkSize: 2, ignore: true });
     expect(queries[0]?.sql).toContain('insert ignore into `ob_helper_items`');
     expect(queries[1]?.sql).toContain('insert ignore into `ob_helper_items`');
+
+    // 惰性 rows 工厂：外方言 tx 在构行前被拒绝且执行器只解析一次（独立 mock 执行器不污染后续 queries 断言）
+    const foreignManaged = createManagedDbSession({
+      dialect: 'mongo',
+      datasource: 'main',
+      nativeTx: {}
+    });
+    const lazyFactory = vi.fn(() => rows);
+    try {
+      await expect(
+        repo.insertItems({ rows: lazyFactory, tx: foreignManaged.session })
+      ).rejects.toThrow(DbConfigurationError);
+      expect(lazyFactory).not.toHaveBeenCalled();
+    } finally {
+      foreignManaged.dispose('aborted');
+    }
+    const activeRuntime = getDbRuntime('oceanbase');
+    const origResolver = activeRuntime.getOceanBaseExecutorResolver();
+    const resolveSpy = vi.spyOn(activeRuntime, 'getOceanBaseExecutorResolver');
+    const singleMock = createMockOceanBaseKysely(() => ({ rows: [], numAffectedRows: 1n }));
+    resolveSpy.mockReturnValue(() => singleMock.db);
+    try {
+      await repo.insertItems({ rows: lazyFactory });
+      expect(lazyFactory).toHaveBeenCalledTimes(1);
+      expect(resolveSpy).toHaveBeenCalledTimes(1);
+      expect(singleMock.queries).toHaveLength(1);
+    } finally {
+      resolveSpy.mockReturnValue(origResolver);
+      resolveSpy.mockRestore();
+    }
 
     await repo.insertChildTags({
       rows: [{ parent_id: rows[0]!._id, tag: 't1' }]
