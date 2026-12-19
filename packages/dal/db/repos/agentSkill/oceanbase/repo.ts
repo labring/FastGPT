@@ -19,7 +19,7 @@ import {
   escapeOceanBaseLikePattern,
   OceanBaseRepositoryBase,
   parseOceanBaseJsonColumn,
-  sqlLikeWithEscape
+  sqlCaseInsensitiveLikeWithEscape
 } from '../../../oceanbase/base';
 import { omitUndefinedFields, PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
@@ -1598,11 +1598,10 @@ export class OceanBaseAgentSkillRepository
       }
     }
 
-    // sqlLikeWithEscape 使用 utf8mb4_bin + Buffer + ESCAPE '!'（避免 mysql2 文本协议翻倍反斜杠），
-    // 因此先对检索词做 toLowerCase() 再与 LOWER(col) 匹配以保持大小写不敏感检索等价。
-    const lowerSearchLikePattern =
+    // 保留原始检索词（不在 JS 侧做 toLowerCase() 避免 U+0130 展开成 i\u0307），由 sqlCaseInsensitiveLikeWithEscape 在库侧以 utf8mb4_0900_as_ci 对称匹配。
+    const searchLikePattern =
       searchKey !== undefined && searchKey.length > 0
-        ? `%${escapeOceanBaseLikePattern(searchKey.toLowerCase())}%`
+        ? `%${escapeOceanBaseLikePattern(searchKey)}%`
         : undefined;
 
     const buildFilteredQuery = (overrides?: {
@@ -1691,11 +1690,11 @@ export class OceanBaseAgentSkillRepository
         }
       }
 
-      if (lowerSearchLikePattern !== undefined) {
+      if (searchLikePattern !== undefined) {
         query = query.where((eb) =>
           eb.or([
-            sqlLikeWithEscape(sql`LOWER(${sql.ref('name')})`, lowerSearchLikePattern),
-            sqlLikeWithEscape(sql`LOWER(${sql.ref('description')})`, lowerSearchLikePattern)
+            sqlCaseInsensitiveLikeWithEscape('name', searchLikePattern),
+            sqlCaseInsensitiveLikeWithEscape('description', searchLikePattern)
           ])
         );
       }
