@@ -82,9 +82,13 @@ const buildSourcePredicateSql = (sources: readonly string[]): RawBuilder<boolean
 };
 
 const DST_SCAN_STEP_SECONDS = 7 * 24 * 60 * 60;
-const MIN_DST_SCAN_UTC_SEC = Date.UTC(1970, 0, 1) / 1000;
-const MAX_DST_SCAN_FUTURE_SECONDS = 20 * 366 * 24 * 60 * 60;
-const MAX_DST_SCAN_SPAN_SECONDS = 50 * 366 * 24 * 60 * 60;
+const DAY_SECONDS = 24 * 60 * 60;
+const MIN_DATETIME_YEAR = 1000;
+const MAX_DATETIME_YEAR = 9999;
+const MAX_DST_SCAN_YEARS = 50;
+// OceanBase DATETIME(3) 合法范围：1000-01-01 00:00:00.000 至 9999-12-31 23:59:59.999。
+const MIN_DATETIME_UTC_SEC = Date.UTC(MIN_DATETIME_YEAR, 0, 1) / 1000;
+const MAX_DATETIME_UTC_SEC = Date.UTC(MAX_DATETIME_YEAR, 11, 31, 23, 59, 59) / 1000;
 
 type OffsetTransition = {
   boundary: Date;
@@ -94,6 +98,12 @@ type OffsetTransition = {
 type OffsetSchedule = {
   initialOffsetSeconds: number;
   transitions: OffsetTransition[];
+};
+
+type DashboardQueryChunk = {
+  lowerBound: Date;
+  upperBound: Date | null;
+  schedule: OffsetSchedule;
 };
 
 const buildShiftedDatetimeSql = ({
@@ -148,12 +158,14 @@ const buildChartBucketTimestampSql = ({
   return sql<number>`((TIMESTAMPDIFF(SECOND, '1970-01-01 00:00:00', ${bucketStartStr}) * 1000) - ${safeOffsetMs})`;
 };
 
-const toValidDateOrNull = (value: unknown): Date | null => {
-  if (value === null || value === undefined) {
-    return null;
+const getLocalYearAt = (formatter: Intl.DateTimeFormat, utcSeconds: number): number => {
+  const parts = formatter.formatToParts(new Date(utcSeconds * 1000));
+  for (const part of parts) {
+    if (part.type === 'year') {
+      return Number(part.value);
+    }
   }
-  const date = value instanceof Date ? value : typeof value === 'string' ? new Date(value) : null;
-  return date !== null && !Number.isNaN(date.getTime()) ? date : null;
+  return new Date(utcSeconds * 1000).getUTCFullYear();
 };
 
 const getUtcOffsetSecondsAt = (formatter: Intl.DateTimeFormat, utcSeconds: number): number => {
@@ -211,64 +223,169 @@ const findExactTransitionUtcSec = ({
   return hi;
 };
 
-const computeIanaOffsetSchedule = ({
+const findLocalYearStartUtcSec = (formatter: Intl.DateTimeFormat, targetYear: number): number => {
+  const yearStartUtcSec = Date.UTC(targetYear, 0, 1) / 1000;
+  let lo = Math.max(MIN_DATETIME_UTC_SEC, yearStartUtcSec - DAY_SECONDS);
+  let hi = Math.min(MAX_DATETIME_UTC_SEC, yearStartUtcSec + DAY_SECONDS);
+  if (getLocalYearAt(formatter, lo) >= targetYear) {
+    return lo;
+  }
+  if (getLocalYearAt(formatter, hi) < targetYear) {
+    return hi;
+  }
+  while (lo + 1 < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (getLocalYearAt(formatter, mid) >= targetYear) {
+      hi = mid;
+    } else {
+      lo = mid;
+    }
+  }
+  return hi;
+};
+
+const buildYearInterval = (year: number): [number, number] => [
+  Math.max(MIN_DATETIME_UTC_SEC, Date.UTC(year, 0, 1) / 1000 - DAY_SECONDS),
+  Math.min(MAX_DATETIME_UTC_SEC, Date.UTC(year + 1, 0, 1) / 1000 + DAY_SECONDS)
+];
+
+const mergeIntervals = (intervals: ReadonlyArray<[number, number]>): Array<[number, number]> => {
+  if (intervals.length === 0) {
+    return [];
+  }
+  const sorted = [...intervals].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const merged: Array<[number, number]> = [[sorted[0]![0], sorted[0]![1]]];
+  for (let i = 1; i < sorted.length; i++) {
+    const [start, end] = sorted[i]!;
+    const last = merged[merged.length - 1]!;
+    if (start <= last[1]) {
+      if (end > last[1]) {
+        last[1] = end;
+      }
+    } else {
+      merged.push([start, end]);
+    }
+  }
+  return merged;
+};
+
+const computeIanaOffsetScheduleForIntervals = ({
   formatter,
-  minTime,
-  maxTime
+  intervals
 }: {
   formatter: Intl.DateTimeFormat;
-  minTime: Date;
-  maxTime: Date;
+  intervals: ReadonlyArray<[number, number]>;
 }): OffsetSchedule => {
-  const startSec = Math.floor(minTime.getTime() / 1000);
-  const endSec = Math.floor(maxTime.getTime() / 1000);
-  const nowPlus1dSec = Math.floor(Date.now() / 1000) + 24 * 60 * 60;
-  const maxAllowedEndSec = nowPlus1dSec + MAX_DST_SCAN_FUTURE_SECONDS;
-  const scanEndSec = Math.min(Math.max(endSec, nowPlus1dSec), maxAllowedEndSec);
-  const scanStartSec = Math.max(
-    startSec,
-    MIN_DST_SCAN_UTC_SEC,
-    scanEndSec - MAX_DST_SCAN_SPAN_SECONDS
-  );
-  if (scanStartSec > scanEndSec) {
-    return {
-      initialOffsetSeconds: getUtcOffsetSecondsAt(formatter, Math.min(startSec, maxAllowedEndSec)),
-      transitions: []
-    };
-  }
-
-  const initialOffsetSeconds = getUtcOffsetSecondsAt(formatter, scanStartSec);
+  const firstStart = intervals[0]![0];
+  const initialOffsetSeconds = getUtcOffsetSecondsAt(formatter, firstStart);
   const transitions: OffsetTransition[] = [];
+  let currentOffset = initialOffsetSeconds;
 
-  if (scanEndSec <= scanStartSec) {
-    return { initialOffsetSeconds, transitions };
-  }
+  for (let i = 0; i < intervals.length; i++) {
+    const [intervalStart, intervalEnd] = intervals[i]!;
+    // 跳过无数据的跨世纪空白后，在下一个有数据区间起点补一条合成切换点，避免前段夏/冬令时偏移或历史标准偏移外推污染后续区间。
+    if (i > 0) {
+      const intervalStartOffset = getUtcOffsetSecondsAt(formatter, intervalStart);
+      if (intervalStartOffset !== currentOffset) {
+        transitions.push({
+          boundary: new Date(intervalStart * 1000),
+          offsetSeconds: intervalStartOffset
+        });
+        currentOffset = intervalStartOffset;
+      }
+    }
 
-  let prevSec = scanStartSec;
-  let prevOffset = initialOffsetSeconds;
-  for (let curSec = scanStartSec + DST_SCAN_STEP_SECONDS; ; curSec += DST_SCAN_STEP_SECONDS) {
-    const probeSec = Math.min(curSec, scanEndSec);
-    const probeOffset = getUtcOffsetSecondsAt(formatter, probeSec);
-    if (probeOffset !== prevOffset) {
-      const boundarySec = findExactTransitionUtcSec({
-        formatter,
-        loSec: prevSec,
-        hiSec: probeSec,
-        loOffsetSeconds: prevOffset
-      });
-      transitions.push({
-        boundary: new Date(boundarySec * 1000),
-        offsetSeconds: probeOffset
-      });
-      prevOffset = probeOffset;
+    if (intervalEnd <= intervalStart) {
+      continue;
     }
-    if (probeSec >= scanEndSec) {
-      break;
+
+    let prevSec = intervalStart;
+    for (let curSec = intervalStart + DST_SCAN_STEP_SECONDS; ; curSec += DST_SCAN_STEP_SECONDS) {
+      const probeSec = Math.min(curSec, intervalEnd);
+      const probeOffset = getUtcOffsetSecondsAt(formatter, probeSec);
+      if (probeOffset !== currentOffset) {
+        const boundarySec = findExactTransitionUtcSec({
+          formatter,
+          loSec: prevSec,
+          hiSec: probeSec,
+          loOffsetSeconds: currentOffset
+        });
+        transitions.push({
+          boundary: new Date(boundarySec * 1000),
+          offsetSeconds: probeOffset
+        });
+        currentOffset = probeOffset;
+      }
+      if (probeSec >= intervalEnd) {
+        break;
+      }
+      prevSec = probeSec;
     }
-    prevSec = probeSec;
   }
 
   return { initialOffsetSeconds, transitions };
+};
+
+const buildIanaDashboardChunks = ({
+  formatter,
+  startTime,
+  activeYears
+}: {
+  formatter: Intl.DateTimeFormat;
+  startTime: Date;
+  activeYears: readonly number[];
+}): DashboardQueryChunk[] => {
+  const chunks: DashboardQueryChunk[] = [];
+  const startTimeMs = startTime.getTime();
+  let prevSplitMs: number | null = null;
+  let prevChunkMaxYear: number | null = null;
+
+  for (let offset = 0; offset < activeYears.length; offset += MAX_DST_SCAN_YEARS) {
+    const chunkYears = activeYears.slice(offset, offset + MAX_DST_SCAN_YEARS);
+    const isFinalChunk = offset + MAX_DST_SCAN_YEARS >= activeYears.length;
+    const chunkMinYear = chunkYears[0]!;
+    const chunkMaxYear = chunkYears[chunkYears.length - 1]!;
+
+    // 在当地 1 月 1 日 00:00:00 对应的 UTC 时刻切分分块，保证 day/month/quarter 桶零重叠、COUNT(DISTINCT) 零重复计数；
+    // 最后一个分块保持开上界，避免查询期间落在 now 附近的新写入被截断。
+    const splitYear = isFinalChunk ? null : chunkMaxYear + 1;
+    const splitBoundarySec =
+      splitYear !== null ? findLocalYearStartUtcSec(formatter, splitYear) : null;
+    const upperBoundMs = splitBoundarySec !== null ? splitBoundarySec * 1000 : null;
+    const lowerBoundMs = prevSplitMs !== null ? Math.max(startTimeMs, prevSplitMs) : startTimeMs;
+
+    const prevSplitSec = prevSplitMs !== null ? Math.floor(prevSplitMs / 1000) : null;
+    const currentSplitYear = prevChunkMaxYear !== null ? prevChunkMaxYear + 1 : null;
+
+    if (upperBoundMs === null || upperBoundMs > lowerBoundMs) {
+      const intervals = chunkYears.map(buildYearInterval);
+      // 若相邻分块间存在空白年份，前一块末尾 UTC 年在 ±1d 内的越界行（如 +09:00 下的 12-31 晚）
+      // 会按当地年份落入当前块，需补齐分界点至 splitYear-01-02 的短区间确保偏移精确覆盖。
+      if (currentSplitYear !== null && prevSplitSec !== null && chunkMinYear > currentSplitYear) {
+        const boundaryPadEndSec = Math.min(
+          MAX_DATETIME_UTC_SEC,
+          Date.UTC(currentSplitYear, 0, 1) / 1000 + DAY_SECONDS
+        );
+        if (boundaryPadEndSec >= prevSplitSec) {
+          intervals.unshift([prevSplitSec, boundaryPadEndSec]);
+        }
+      }
+
+      chunks.push({
+        lowerBound: new Date(lowerBoundMs),
+        upperBound: upperBoundMs !== null ? new Date(upperBoundMs) : null,
+        schedule: computeIanaOffsetScheduleForIntervals({
+          formatter,
+          intervals: mergeIntervals(intervals)
+        })
+      });
+    }
+
+    prevSplitMs = upperBoundMs;
+    prevChunkMaxYear = chunkMaxYear;
+  }
+
+  return chunks;
 };
 
 const shiftCreateTimeBySecondsSql = (offsetSeconds: number): RawBuilder<unknown> =>
@@ -1132,76 +1249,113 @@ export class OceanBaseAppChatLogRepository
     });
     const { timezoneSpec } = parsedArgs;
 
-    let schedule: OffsetSchedule;
+    let chunks: DashboardQueryChunk[];
     if (timezoneSpec.kind === 'fixed') {
-      schedule = {
-        initialOffsetSeconds: timezoneSpec.offsetSeconds,
-        transitions: []
-      };
+      chunks = [
+        {
+          lowerBound: parsedArgs.startTime,
+          upperBound: null,
+          schedule: {
+            initialOffsetSeconds: timezoneSpec.offsetSeconds,
+            transitions: []
+          }
+        }
+      ];
     } else {
-      const boundsRow = await db
-        .selectFrom(AppChatLogTableName)
-        .select([
-          sql<unknown>`MIN(\`create_time\`)`.as('minCreateTime'),
-          sql<unknown>`MAX(\`create_time\`)`.as('maxCreateTime')
-        ])
-        .where('create_time', '>=', parsedArgs.startTime)
-        .executeTakeFirst();
+      const yearResult = await sql<{ utcYear: number | string | null }>`
+        SELECT DISTINCT YEAR(\`create_time\`) AS \`utcYear\`
+        FROM \`app_chat_logs\`
+        WHERE \`create_time\` >= ${parsedArgs.startTime}
+        ORDER BY \`utcYear\` ASC
+      `.execute(db);
 
-      const minTime = toValidDateOrNull(boundsRow?.minCreateTime);
-      const maxTime = toValidDateOrNull(boundsRow?.maxCreateTime);
-      if (minTime === null || maxTime === null) {
+      const activeYearSet = new Set(
+        yearResult.rows
+          .map((row) =>
+            row.utcYear === null || row.utcYear === undefined || row.utcYear === ''
+              ? Number.NaN
+              : Number(row.utcYear)
+          )
+          .filter(
+            (year) =>
+              Number.isInteger(year) && year >= MIN_DATETIME_YEAR && year <= MAX_DATETIME_YEAR
+          )
+      );
+
+      if (activeYearSet.size === 0) {
         return [];
       }
 
-      // 覆盖至 max(maxTime, now + 1d)，避免两次查询之间跨越 DST 切换的新写入落入旧偏移 ELSE 分支。
-      const upperTime = new Date(Math.max(maxTime.getTime(), Date.now() + 24 * 60 * 60 * 1000));
-      schedule = computeIanaOffsetSchedule({
+      // 并入 now 与 now + 1d 所在 UTC 年份，确保两次查询之间跨越 DST 边界的新写入始终有精确偏移覆盖。
+      const nowMs = Date.now();
+      for (const year of [
+        new Date(nowMs).getUTCFullYear(),
+        new Date(nowMs + DAY_SECONDS * 1000).getUTCFullYear()
+      ]) {
+        if (year >= MIN_DATETIME_YEAR && year <= MAX_DATETIME_YEAR) {
+          activeYearSet.add(year);
+        }
+      }
+
+      const activeYears = Array.from(activeYearSet).sort((a, b) => a - b);
+      chunks = buildIanaDashboardChunks({
         formatter: timezoneSpec.formatter,
-        minTime,
-        maxTime: upperTime
+        startTime: parsedArgs.startTime,
+        activeYears
       });
     }
 
-    const bucketDateSql = buildDashboardBucketDateSql({
-      schedule,
-      granularity: parsedArgs.granularity
-    });
+    const mapped: Array<{
+      date: Date;
+      totalChatItemCount: number;
+      chatCount: number;
+    }> = [];
 
-    const result = await sql<{
-      bucketDate: string | null;
-      totalChatItemCount: string;
-      chatCount: string;
-    }>`
-      SELECT
-        \`bucket_date\` AS \`bucketDate\`,
-        COALESCE(SUM(COALESCE(\`chat_item_count\`, 0)), 0) AS \`totalChatItemCount\`,
-        COUNT(DISTINCT CONCAT(\`app_id\`, ':', \`chat_id\`)) AS \`chatCount\`
-      FROM (
+    for (const chunk of chunks) {
+      const bucketDateSql = buildDashboardBucketDateSql({
+        schedule: chunk.schedule,
+        granularity: parsedArgs.granularity
+      });
+      const whereClause =
+        chunk.upperBound === null
+          ? sql`\`create_time\` >= ${chunk.lowerBound}`
+          : sql`\`create_time\` >= ${chunk.lowerBound} AND \`create_time\` < ${chunk.upperBound}`;
+
+      const result = await sql<{
+        bucketDate: string | null;
+        totalChatItemCount: string;
+        chatCount: string;
+      }>`
         SELECT
-          ${bucketDateSql} AS \`bucket_date\`,
-          \`chat_item_count\`,
-          \`app_id\`,
-          \`chat_id\`
-        FROM \`app_chat_logs\`
-        WHERE \`create_time\` >= ${parsedArgs.startTime}
-      ) \`dashboard_base\`
-      GROUP BY \`bucket_date\`
-      ORDER BY \`bucket_date\` ASC
-    `.execute(db);
+          \`bucket_date\` AS \`bucketDate\`,
+          COALESCE(SUM(COALESCE(\`chat_item_count\`, 0)), 0) AS \`totalChatItemCount\`,
+          COUNT(DISTINCT CONCAT(\`app_id\`, ':', \`chat_id\`)) AS \`chatCount\`
+        FROM (
+          SELECT
+            ${bucketDateSql} AS \`bucket_date\`,
+            \`chat_item_count\`,
+            \`app_id\`,
+            \`chat_id\`
+          FROM \`app_chat_logs\`
+          WHERE ${whereClause}
+        ) \`dashboard_base\`
+        GROUP BY \`bucket_date\`
+        ORDER BY \`bucket_date\` ASC
+      `.execute(db);
 
-    const mapped = result.rows.map((row) => {
-      if (row.bucketDate === null) {
-        throw new RangeError(
-          `Failed to compute dashboard bucket date for time zone: ${parsedArgs.timezone}`
-        );
+      for (const row of result.rows) {
+        if (row.bucketDate === null) {
+          throw new RangeError(
+            `Failed to compute dashboard bucket date for time zone: ${parsedArgs.timezone}`
+          );
+        }
+        mapped.push({
+          date: new Date(`${row.bucketDate}T00:00:00.000Z`),
+          totalChatItemCount: Number(row.totalChatItemCount),
+          chatCount: Number(row.chatCount)
+        });
       }
-      return {
-        date: new Date(`${row.bucketDate}T00:00:00.000Z`),
-        totalChatItemCount: Number(row.totalChatItemCount),
-        chatCount: Number(row.chatCount)
-      };
-    });
+    }
 
     return this.parseList(mapped, AppChatLogDashboardBucketReadSchema);
   }

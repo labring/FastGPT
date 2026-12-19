@@ -1,4 +1,4 @@
-import { sql } from 'kysely';
+import { CompiledQuery, sql } from 'kysely';
 import { Mongoose, Schema, Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -468,39 +468,45 @@ describe('OpsPerfEventRepository live contract (MongoDB + OceanBase shared mode)
             })
             .execute();
 
-          const activeByRes = await repo.findPage({
-            domain: 'dataset.search',
-            startTime: baseTime,
-            resourceId: ds1,
-            searchMode: 'embedding',
-            indexScale: 'm_100k',
-            pageNum: 1,
-            pageSize: 10
-          });
+          const obLogDb = getObLogDb();
+          const executor = obLogDb.getExecutor();
+          const executeSpy = vi.spyOn(executor, 'executeQuery');
+          let activeByRes: Awaited<ReturnType<typeof repo.findPage>>;
+          let capturedPageQuery: CompiledQuery | undefined;
+          try {
+            activeByRes = await repo.findPage({
+              domain: 'dataset.search',
+              startTime: baseTime,
+              resourceId: ds1,
+              searchMode: 'embedding',
+              indexScale: 'm_100k',
+              pageNum: 1,
+              pageSize: 10
+            });
+            capturedPageQuery = executeSpy.mock.calls
+              .map(([query]) => query)
+              .find(
+                (query) =>
+                  query.sql.toLowerCase().includes('select') &&
+                  query.sql.includes('ops_perf_event_resources') &&
+                  query.sql.toLowerCase().includes('order by') &&
+                  query.sql.toLowerCase().includes('limit')
+              );
+          } finally {
+            executeSpy.mockRestore();
+          }
           expect(activeByRes.total).toBe(1);
           expect(activeByRes.list[0]?.reason).toBe('sample');
+          expect(capturedPageQuery).toBeDefined();
 
-          // 确认 EXISTS 子查询使用 fg_ops_perf_evt_res_lookup 前缀 (domain, resource_id, create_time)
-          await sql`ANALYZE TABLE \`ops_perf_events\``.execute(getObLogDb());
-          await sql`ANALYZE TABLE \`ops_perf_event_resources\``.execute(getObLogDb());
-          const explainRes = await sql<Record<string, unknown>>`
-            EXPLAIN SELECT \`_id\`
-            FROM \`ops_perf_events\`
-            WHERE \`domain\` = 'dataset.search'
-              AND \`create_time\` >= ${baseTime}
-              AND \`ops_perf_events\`.\`expire_at\` > UTC_TIMESTAMP(3)
-              AND EXISTS (
-                SELECT \`ops_perf_event_resources\`.\`_id\`
-                FROM \`ops_perf_event_resources\`
-                WHERE \`ops_perf_event_resources\`.\`event_id\` = \`ops_perf_events\`.\`_id\`
-                  AND \`ops_perf_event_resources\`.\`domain\` = 'dataset.search'
-                  AND \`ops_perf_event_resources\`.\`resource_id\` = ${ds1}
-                  AND \`ops_perf_event_resources\`.\`create_time\` >= ${baseTime}
-                  AND \`ops_perf_event_resources\`.\`expire_at\` > UTC_TIMESTAMP(3)
-              )
-            ORDER BY \`create_time\` DESC, \`_id\` DESC
-            LIMIT 10
-          `.execute(getObLogDb());
+          // 直接对仓储实际编译的分页 SQL 执行 EXPLAIN，确认 EXISTS 子查询命中 fg_ops_perf_evt_res_lookup 前缀。
+          await sql`ANALYZE TABLE \`ops_perf_events\``.execute(obLogDb);
+          await sql`ANALYZE TABLE \`ops_perf_event_resources\``.execute(obLogDb);
+          const explainRes = await obLogDb.executeQuery<Record<string, unknown>>(
+            CompiledQuery.raw(`EXPLAIN ${capturedPageQuery!.sql}`, [
+              ...capturedPageQuery!.parameters
+            ])
+          );
           const explainPlanText = explainRes.rows
             .map((row) => Object.values(row).map(String).join(' '))
             .join('\n');
