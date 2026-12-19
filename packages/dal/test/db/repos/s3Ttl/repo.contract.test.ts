@@ -2173,14 +2173,14 @@ describe('PR OB-2 hybrid mode real-Token transaction verification', () => {
     });
 
     try {
-      const accountCallback = vi.fn(async () => 'should-not-run');
+      const accountCallback = vi.fn(async (tx) => tx.dialect);
       await expect(
         runInTransaction(accountCallback, {
           datasource: 'main',
           repos: [TeamMemberRepoToken, UserRepoToken, S3TtlRepoToken]
         })
-      ).rejects.toThrow(DbConfigurationError);
-      expect(accountCallback).not.toHaveBeenCalled();
+      ).resolves.toBe('oceanbase');
+      expect(accountCallback).toHaveBeenCalledTimes(1);
 
       const reTrainingCallback = vi.fn(async () => 'should-not-run');
       await expect(

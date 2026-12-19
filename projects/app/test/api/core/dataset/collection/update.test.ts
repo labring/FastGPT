@@ -37,7 +37,7 @@ import { countTeamAuditDocs, findTeamAuditDocs } from '@test/utils/teamAuditFixt
 import { DbConfigurationError, DbTransactionConflictError } from '@fastgpt/dal/db/errors';
 import { createMongoRuntimeDeps } from '@fastgpt/dal/db/mongo/runtime';
 import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
-import { createMockOceanBaseKysely } from '@fastgpt/dal/testing';
+import { createMockOwnerAuthOceanBaseExecutor } from '#fastgpt/app/test/utils/hybridOwnerAuthOceanBaseFixture';
 import * as dalTransaction from '@fastgpt/dal/db/transaction';
 import { configureDalRuntime } from '@fastgpt/service/common/db/dalRuntime';
 import { parseHeaderCert } from '@fastgpt/service/support/permission/auth/common';
@@ -928,7 +928,7 @@ describe('update collection syncChildren', () => {
   it('fails closed before callback for tagless and tagged updates in mixed mode when ResourcePermissionRepoToken is OB-capable', async () => {
     const { owner, file } = await fixture();
     const origRunInTransaction = dalTransaction.runInTransaction;
-    const mockOb = createMockOceanBaseKysely(() => ({ rows: [] }));
+    const mockOb = createMockOwnerAuthOceanBaseExecutor(owner);
     const oceanBaseTxSpy = vi.fn(async ({ execute }) => execute(mockOb.db));
 
     try {

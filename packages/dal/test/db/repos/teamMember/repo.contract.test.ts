@@ -1413,16 +1413,25 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
         status: statuses[i % statuses.length]
       });
     }
-    // 额外 120 位仅命中姓名 'wide'（不在 matchedUserIds 中），确保 total = 420 + 120 = 540
-    for (let i = 0; i < 120; i += 1) {
+    // 额外 520 位仅命中姓名 'wide'（不在 matchedUserIds 中），确保姓名扫描突破 500 条续批且 total = 420 + 520 = 940；
+    // 使用高字节前缀 + 随机 16 位 hex + 递增序号保证跨用例无主键冲突，且末位记录严格落在续批区间并排入第 1 页。
+    const continuationIdPrefix = `ff${createEntityId().slice(0, 16)}`;
+    const buildOrderedId = (seq: number) =>
+      `${continuationIdPrefix}${seq.toString(16).padStart(6, '0')}`;
+    const continuationName = 'Wide Continuation 0000';
+    for (let i = 0; i < 520; i += 1) {
       const padded = String(i).padStart(4, '0');
-      const name = `Wide Extra ${padded}`;
+      const isContinuationTarget = i === 519;
+      const name = isContinuationTarget ? continuationName : `Wide Extra ${padded}`;
       itemsToCreate.push({
+        _id: buildOrderedId(1000 + i),
         teamId,
         userId: createEntityId(),
         name,
-        nameSortKey: `0:${name.toLowerCase()}`,
-        status: statuses[(i + 1) % statuses.length]
+        nameSortKey: isContinuationTarget ? '0:000:wide-continuation' : `0:${name.toLowerCase()}`,
+        status: isContinuationTarget
+          ? TeamMemberStatusEnum.active
+          : statuses[(i + 1) % statuses.length]
       });
     }
     // 干扰项（均不命中）
@@ -1476,10 +1485,11 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
             : 0;
       });
 
-    expect(page1.total).toBe(540);
-    expect(page2.total).toBe(540);
+    expect(page1.total).toBe(940);
+    expect(page2.total).toBe(940);
     expect(page1.members).toHaveLength(20);
     expect(page2.members).toHaveLength(20);
+    expect(page1.members[0]?.name).toBe(continuationName);
     expect(page1.members.map((m) => m.name)).toEqual(expectedIds.slice(0, 20).map((m) => m.name));
     expect(page2.members.map((m) => m.name)).toEqual(expectedIds.slice(20, 40).map((m) => m.name));
   }, 60_000);
