@@ -39,13 +39,11 @@ const LEGACY_MONGO_ONLY_REPOS = new Set(['datasetCollectionTag']);
 const PENDING_OCEANBASE_REPOS = new Set([
   'aiModel',
   'aiModelCatalog',
-  'app',
   'appChatLog',
   'appLogKeys',
   'appRecord',
   'appTemplate',
   'appTemplateType',
-  'appVersion',
   'chat',
   'chatCheckpoint',
   'chatInputGuide',

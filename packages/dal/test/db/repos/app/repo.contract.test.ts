@@ -1,24 +1,24 @@
+import { CompiledQuery, sql, type Kysely } from 'kysely';
 import { mongo, Types, type Model } from 'mongoose';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
+import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { AppListSortEnum, AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DbRecordCorruptedError } from '@fastgpt/dal/db/errors';
+import { DbConfigurationError, DbRecordCorruptedError } from '@fastgpt/dal/db/errors';
 import { MAX_MONGO_INSERT_CHUNK_SIZE } from '@fastgpt/dal/db/mongo/query';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import type { AppRepository } from '@fastgpt/dal/db/repos/app/repo.type';
 import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
 import { getDbRuntime } from '../../../../db/runtime';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
-  assertPhase1APureOceanBaseFailClosed,
   captureAndExplainMongoQuery,
   createContractBackends,
   createMongoTestHarness,
   inspectMongoExplainResult,
-  runPhase1AHybridVerification,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import {
@@ -26,9 +26,20 @@ import {
   appMongoCollection,
   type AppMongoDoc
 } from '../../../../db/repos/app/mongo/schema';
+import {
+  APP_ANCESTOR_OCEANBASE_DDL,
+  APP_MODEL_ISSUE_OCEANBASE_DDL,
+  APP_OCEANBASE_DDL,
+  AppAncestorTableName,
+  AppModelIssueTableName,
+  AppTableName,
+  type AppDatabase
+} from '../../../../db/repos/app/oceanbase/table';
 
 const backends = createContractBackends({
-  mongoCollections: [appMongoCollection]
+  mongoCollections: [appMongoCollection],
+  oceanBaseTables: [AppTableName, AppAncestorTableName, AppModelIssueTableName],
+  oceanBaseDdls: [APP_OCEANBASE_DDL, APP_ANCESTOR_OCEANBASE_DDL, APP_MODEL_ISSUE_OCEANBASE_DDL]
 });
 
 describe.each(backends)('AppRepository contract ($name)', (backend) => {
@@ -77,23 +88,44 @@ describe.each(backends)('AppRepository contract ($name)', (backend) => {
 
     // raw 存量文档缺省 avatar / updateTime / createTime / inheritPermission 且 chatConfig.entryPoints 为 Array 时，读边界不得捏造默认值
     const rawMinimalId = new Types.ObjectId();
-    await ctx.insertRawRow({
-      table: AppCollectionName,
-      row: {
-        _id: rawMinimalId,
-        teamId: new Types.ObjectId(teamId),
-        tmbId: new Types.ObjectId(tmbId),
-        type: AppTypeEnum.workflow,
-        name: 'Minimal Legacy App',
-        intro: null,
-        chatConfig: {
-          entryPoints: [{ id: 'ep1', name: 'Entry One' }],
-          customField: 'keep-me'
-        },
-        modules: [{ nodeId: 'n1' }],
-        edges: []
-      }
-    });
+    if (backend.name === 'mongo') {
+      await ctx.insertRawRow({
+        table: AppCollectionName,
+        row: {
+          _id: rawMinimalId,
+          teamId: new Types.ObjectId(teamId),
+          tmbId: new Types.ObjectId(tmbId),
+          type: AppTypeEnum.workflow,
+          name: 'Minimal Legacy App',
+          intro: null,
+          chatConfig: {
+            entryPoints: [{ id: 'ep1', name: 'Entry One' }],
+            customField: 'keep-me'
+          },
+          modules: [{ nodeId: 'n1' }],
+          edges: []
+        }
+      });
+    } else {
+      await ctx.insertRawRow({
+        table: AppTableName,
+        row: {
+          _id: rawMinimalId.toHexString(),
+          team_id: teamId,
+          tmb_id: tmbId,
+          type: AppTypeEnum.workflow,
+          name: 'Minimal Legacy App',
+          intro: null,
+          intro_is_null: 1,
+          chat_config_json: JSON.stringify({
+            entryPoints: [{ id: 'ep1', name: 'Entry One' }],
+            customField: 'keep-me'
+          }),
+          modules_json: JSON.stringify([{ nodeId: 'n1' }]),
+          edges_json: '[]'
+        }
+      });
+    }
 
     const loadedMinimal = await repo.findById({ id: rawMinimalId.toHexString().toUpperCase() });
     expect(loadedMinimal).not.toBeNull();
@@ -170,38 +202,40 @@ describe.each(backends)('AppRepository contract ($name)', (backend) => {
       type: AppTypeEnum.simple,
       publishedVersionId: versionId
     });
-    const dirtyMcpSummaryId = new Types.ObjectId();
-    await ctx.insertRawRow({
-      table: AppCollectionName,
-      row: {
-        _id: dirtyMcpSummaryId,
-        teamId: 'corrupted-team',
-        tmbId: 'corrupted-tmb',
-        type: AppTypeEnum.workflowTool,
-        name: 'Dirty MCP App',
-        intro: null,
-        publishedVersionId: new Types.ObjectId(versionId)
-      }
-    });
-    expect(await repo.findFavouriteSummaryById({ id: dirtyMcpSummaryId.toHexString() })).toEqual({
-      _id: dirtyMcpSummaryId.toHexString(),
-      name: 'Dirty MCP App',
-      avatar: undefined,
-      intro: ''
-    });
-    expect(
-      await repo.listMcpSummariesByIds({
-        ids: [dirtyMcpSummaryId.toHexString()],
-        types: [AppTypeEnum.workflowTool]
-      })
-    ).toEqual([
-      {
+    if (backend.name === 'mongo') {
+      const dirtyMcpSummaryId = new Types.ObjectId();
+      await ctx.insertRawRow({
+        table: AppCollectionName,
+        row: {
+          _id: dirtyMcpSummaryId,
+          teamId: 'corrupted-team',
+          tmbId: 'corrupted-tmb',
+          type: AppTypeEnum.workflowTool,
+          name: 'Dirty MCP App',
+          intro: null,
+          publishedVersionId: new Types.ObjectId(versionId)
+        }
+      });
+      expect(await repo.findFavouriteSummaryById({ id: dirtyMcpSummaryId.toHexString() })).toEqual({
         _id: dirtyMcpSummaryId.toHexString(),
         name: 'Dirty MCP App',
-        intro: '',
-        publishedVersionId: versionId
-      }
-    ]);
+        avatar: undefined,
+        intro: ''
+      });
+      expect(
+        await repo.listMcpSummariesByIds({
+          ids: [dirtyMcpSummaryId.toHexString()],
+          types: [AppTypeEnum.workflowTool]
+        })
+      ).toEqual([
+        {
+          _id: dirtyMcpSummaryId.toHexString(),
+          name: 'Dirty MCP App',
+          intro: '',
+          publishedVersionId: versionId
+        }
+      ]);
+    }
   });
 
   it('supports directory hierarchy, subtree views, moveById, ancestorIds rewrite, and strict corrupted subtree handling', async () => {
@@ -330,90 +364,127 @@ describe.each(backends)('AppRepository contract ($name)', (backend) => {
     expect(
       await repo.listSubtreeNodesByParent({ teamId, parentId: targetFolder._id, view: 'owner' })
     ).toEqual([{ _id: childFolder._id, tmbId }]);
-    const legacyUnknownChildId = new Types.ObjectId();
-    const legacyDeletedStringChildId = new Types.ObjectId();
-    await ctx.insertRawRow({
-      table: AppCollectionName,
-      row: {
-        _id: legacyUnknownChildId,
-        teamId: new Types.ObjectId(teamId),
-        parentId: new Types.ObjectId(targetFolder._id),
-        type: 'legacy-app-type',
-        name: 'Legacy Unknown Child',
-        deleteTime: null
-      }
-    });
-    await ctx.insertRawRow({
-      table: AppCollectionName,
-      row: {
-        _id: legacyDeletedStringChildId,
-        teamId: new Types.ObjectId(teamId),
-        parentId: new Types.ObjectId(targetFolder._id),
-        type: AppTypeEnum.simple,
-        name: 'Legacy String DeleteTime Child',
-        deleteTime: '2026-01-01T00:00:00.000Z'
-      }
-    });
-    expect(
-      await repo.listSubtreeNodesByParent({
-        teamId,
-        parentId: targetFolder._id,
-        view: 'referenceSource'
-      })
-    ).toEqual([
-      { _id: childFolder._id, type: AppTypeEnum.folder, deleted: false },
-      { _id: legacyUnknownChildId.toHexString(), type: UNKNOWN_ENUM_VALUE, deleted: false },
-      { _id: legacyDeletedStringChildId.toHexString(), type: AppTypeEnum.simple, deleted: true }
-    ]);
-    expect(
-      await repo.listSubtreeNodesByParent({
-        teamId,
-        parentId: targetFolder._id,
-        view: 'owner'
-      })
-    ).toEqual([
-      { _id: childFolder._id, tmbId },
-      { _id: legacyUnknownChildId.toHexString(), tmbId: undefined },
-      { _id: legacyDeletedStringChildId.toHexString(), tmbId: undefined }
-    ]);
-    expect(await repo.listFolderStructureChildren({ teamId, parentId: targetFolder._id })).toEqual([
-      { _id: childFolder._id, parentId: targetFolder._id, type: AppTypeEnum.folder },
-      {
+    if (backend.name === 'mongo') {
+      const legacyUnknownChildId = new Types.ObjectId();
+      const legacyDeletedStringChildId = new Types.ObjectId();
+      await ctx.insertRawRow({
+        table: AppCollectionName,
+        row: {
+          _id: legacyUnknownChildId,
+          teamId: new Types.ObjectId(teamId),
+          parentId: new Types.ObjectId(targetFolder._id),
+          type: 'legacy-app-type',
+          name: 'Legacy Unknown Child',
+          deleteTime: null
+        }
+      });
+      await ctx.insertRawRow({
+        table: AppCollectionName,
+        row: {
+          _id: legacyDeletedStringChildId,
+          teamId: new Types.ObjectId(teamId),
+          parentId: new Types.ObjectId(targetFolder._id),
+          type: AppTypeEnum.simple,
+          name: 'Legacy String DeleteTime Child',
+          deleteTime: '2026-01-01T00:00:00.000Z'
+        }
+      });
+      expect(
+        await repo.listSubtreeNodesByParent({
+          teamId,
+          parentId: targetFolder._id,
+          view: 'referenceSource'
+        })
+      ).toEqual([
+        { _id: childFolder._id, type: AppTypeEnum.folder, deleted: false },
+        { _id: legacyUnknownChildId.toHexString(), type: UNKNOWN_ENUM_VALUE, deleted: false },
+        { _id: legacyDeletedStringChildId.toHexString(), type: AppTypeEnum.simple, deleted: true }
+      ]);
+      expect(
+        await repo.listSubtreeNodesByParent({
+          teamId,
+          parentId: targetFolder._id,
+          view: 'owner'
+        })
+      ).toEqual([
+        { _id: childFolder._id, tmbId },
+        { _id: legacyUnknownChildId.toHexString(), tmbId: undefined },
+        { _id: legacyDeletedStringChildId.toHexString(), tmbId: undefined }
+      ]);
+      expect(
+        await repo.listFolderStructureChildren({ teamId, parentId: targetFolder._id })
+      ).toEqual([
+        { _id: childFolder._id, parentId: targetFolder._id, type: AppTypeEnum.folder },
+        {
+          _id: legacyUnknownChildId.toHexString(),
+          parentId: targetFolder._id,
+          type: UNKNOWN_ENUM_VALUE
+        },
+        {
+          _id: legacyDeletedStringChildId.toHexString(),
+          parentId: targetFolder._id,
+          type: AppTypeEnum.simple
+        }
+      ]);
+      expect(
+        await repo.listTreeLinksForFilter({
+          filter: { teamId, excludeHidden: true }
+        })
+      ).toContainEqual({
         _id: legacyUnknownChildId.toHexString(),
         parentId: targetFolder._id,
         type: UNKNOWN_ENUM_VALUE
-      },
-      {
-        _id: legacyDeletedStringChildId.toHexString(),
-        parentId: targetFolder._id,
-        type: AppTypeEnum.simple
-      }
-    ]);
-    expect(
-      await repo.listTreeLinksForFilter({
-        filter: { teamId, excludeHidden: true }
-      })
-    ).toContainEqual({
-      _id: legacyUnknownChildId.toHexString(),
-      parentId: targetFolder._id,
-      type: UNKNOWN_ENUM_VALUE
-    });
+      });
 
-    await ctx.insertRawRow({
-      table: AppCollectionName,
-      row: {
-        _id: new Types.ObjectId(),
-        teamId: new Types.ObjectId(teamId),
-        parentId: new Types.ObjectId(targetFolder._id),
-        inheritPermission: 'not-a-bool',
-        name: 'Corrupted Child InheritPermission',
-        type: AppTypeEnum.simple,
-        deleteTime: null
-      }
-    });
-    await expect(
-      repo.listDirectTreeChildren({ teamId, parentIds: [targetFolder._id] })
-    ).rejects.toBeInstanceOf(DbRecordCorruptedError);
+      await ctx.insertRawRow({
+        table: AppCollectionName,
+        row: {
+          _id: new Types.ObjectId(),
+          teamId: new Types.ObjectId(teamId),
+          parentId: new Types.ObjectId(targetFolder._id),
+          inheritPermission: 'not-a-bool',
+          name: 'Corrupted Child InheritPermission',
+          type: AppTypeEnum.simple,
+          deleteTime: null
+        }
+      });
+      await expect(
+        repo.listDirectTreeChildren({ teamId, parentIds: [targetFolder._id] })
+      ).rejects.toBeInstanceOf(DbRecordCorruptedError);
+    } else {
+      const legacyUnknownChildId = createEntityId();
+      await ctx.insertRawRow({
+        table: AppTableName,
+        row: {
+          _id: legacyUnknownChildId,
+          team_id: teamId,
+          tmb_id: tmbId,
+          parent_id: targetFolder._id,
+          type: 'legacy-app-type',
+          name: 'Legacy Unknown Child',
+          delete_time: null
+        }
+      });
+      expect(
+        await repo.listSubtreeNodesByParent({
+          teamId,
+          parentId: targetFolder._id,
+          view: 'referenceSource'
+        })
+      ).toEqual([
+        { _id: childFolder._id, type: AppTypeEnum.folder, deleted: false },
+        { _id: legacyUnknownChildId, type: UNKNOWN_ENUM_VALUE, deleted: false }
+      ]);
+      expect(
+        await repo.listTreeLinksForFilter({
+          filter: { teamId, excludeHidden: true }
+        })
+      ).toContainEqual({
+        _id: legacyUnknownChildId,
+        parentId: targetFolder._id,
+        type: UNKNOWN_ENUM_VALUE
+      });
+    }
   });
 
   it('enforces 3-state parentScope, unlimited findList, pinnedFirst ordering, regex search escaping, and tolerant list/audit reads', async () => {
@@ -585,81 +656,121 @@ describe.each(backends)('AppRepository contract ($name)', (backend) => {
     expect(rootPage.list.some((item) => item._id === hiddenApp._id)).toBe(false);
 
     // 审计及名称+删除态窄视图在存在未知类型/非 Date 删除标记时容错降级
-    const unknownTypeId = new Types.ObjectId();
-    const legacyAuditStringDeleteId = new Types.ObjectId();
-    await ctx.insertRawRow({
-      table: AppCollectionName,
-      row: {
-        _id: unknownTypeId,
-        teamId: new Types.ObjectId(teamId),
-        tmbId: new Types.ObjectId(tmbId),
-        type: 'future_app_type',
+    if (backend.name === 'mongo') {
+      const unknownTypeId = new Types.ObjectId();
+      const legacyAuditStringDeleteId = new Types.ObjectId();
+      await ctx.insertRawRow({
+        table: AppCollectionName,
+        row: {
+          _id: unknownTypeId,
+          teamId: new Types.ObjectId(teamId),
+          tmbId: new Types.ObjectId(tmbId),
+          type: 'future_app_type',
+          name: 'Future App',
+          deleteTime: null
+        }
+      });
+      await ctx.insertRawRow({
+        table: AppCollectionName,
+        row: {
+          _id: legacyAuditStringDeleteId,
+          teamId: new Types.ObjectId(teamId),
+          tmbId: new Types.ObjectId(tmbId),
+          type: AppTypeEnum.simple,
+          name: 'Legacy String Deleted Audit',
+          deleteTime: '2026-01-01T00:00:00.000Z'
+        }
+      });
+      const auditRows = await repo.listAuditSummariesByIds({
+        teamId,
+        ids: [
+          unknownTypeId.toHexString(),
+          legacyAuditStringDeleteId.toHexString(),
+          rootPinnedLater._id
+        ]
+      });
+      expect(auditRows.find((r) => r._id === unknownTypeId.toHexString())).toMatchObject({
+        _id: unknownTypeId.toHexString(),
         name: 'Future App',
-        deleteTime: null
-      }
-    });
-    await ctx.insertRawRow({
-      table: AppCollectionName,
-      row: {
-        _id: legacyAuditStringDeleteId,
-        teamId: new Types.ObjectId(teamId),
-        tmbId: new Types.ObjectId(tmbId),
-        type: AppTypeEnum.simple,
-        name: 'Legacy String Deleted Audit',
-        deleteTime: '2026-01-01T00:00:00.000Z'
-      }
-    });
-    const auditRows = await repo.listAuditSummariesByIds({
-      teamId,
-      ids: [
-        unknownTypeId.toHexString(),
-        legacyAuditStringDeleteId.toHexString(),
-        rootPinnedLater._id
-      ]
-    });
-    expect(auditRows.find((r) => r._id === unknownTypeId.toHexString())).toMatchObject({
-      _id: unknownTypeId.toHexString(),
-      name: 'Future App',
-      deleted: false
-    });
-    expect(auditRows.find((r) => r._id === legacyAuditStringDeleteId.toHexString())).toMatchObject({
-      _id: legacyAuditStringDeleteId.toHexString(),
-      name: 'Legacy String Deleted Audit',
-      deleted: true
-    });
-    expect(
-      await repo.listNameAndDeletedByIds({
-        ids: [unknownTypeId.toHexString(), legacyAuditStringDeleteId.toHexString()]
-      })
-    ).toEqual([
-      { _id: unknownTypeId.toHexString(), name: 'Future App', deleted: false },
-      {
+        deleted: false
+      });
+      expect(
+        auditRows.find((r) => r._id === legacyAuditStringDeleteId.toHexString())
+      ).toMatchObject({
         _id: legacyAuditStringDeleteId.toHexString(),
         name: 'Legacy String Deleted Audit',
         deleted: true
-      }
-    ]);
+      });
+      expect(
+        await repo.listNameAndDeletedByIds({
+          ids: [unknownTypeId.toHexString(), legacyAuditStringDeleteId.toHexString()]
+        })
+      ).toEqual([
+        { _id: unknownTypeId.toHexString(), name: 'Future App', deleted: false },
+        {
+          _id: legacyAuditStringDeleteId.toHexString(),
+          name: 'Legacy String Deleted Audit',
+          deleted: true
+        }
+      ]);
 
-    // 未知 app.type 在列表读边界安全降级为 unknown 保留可读字段，但在鉴权/写/执行主读边界 fail-closed。
-    const pageWithUnknown = await repo.findListPage({
-      filter: {
+      // 未知 app.type 在列表读边界安全降级为 unknown 保留可读字段，但在鉴权/写/执行主读边界 fail-closed。
+      const pageWithUnknown = await repo.findListPage({
+        filter: {
+          teamId,
+          appIds: [unknownTypeId.toHexString(), rootPinnedLater._id]
+        },
+        offset: 0,
+        limit: 10
+      });
+      expect(pageWithUnknown.total).toBe(2);
+      expect(
+        pageWithUnknown.list.find((item) => item._id === unknownTypeId.toHexString())
+      ).toMatchObject({
+        _id: unknownTypeId.toHexString(),
+        name: 'Future App',
+        type: UNKNOWN_ENUM_VALUE
+      });
+      await expect(repo.findActiveById({ id: unknownTypeId.toHexString() })).rejects.toBeInstanceOf(
+        DbRecordCorruptedError
+      );
+    } else {
+      const unknownTypeId = createEntityId();
+      await ctx.insertRawRow({
+        table: AppTableName,
+        row: {
+          _id: unknownTypeId,
+          team_id: teamId,
+          tmb_id: tmbId,
+          type: 'future_app_type',
+          name: 'Future App',
+          delete_time: null
+        }
+      });
+      const auditRows = await repo.listAuditSummariesByIds({
         teamId,
-        appIds: [unknownTypeId.toHexString(), rootPinnedLater._id]
-      },
-      offset: 0,
-      limit: 10
-    });
-    expect(pageWithUnknown.total).toBe(2);
-    expect(
-      pageWithUnknown.list.find((item) => item._id === unknownTypeId.toHexString())
-    ).toMatchObject({
-      _id: unknownTypeId.toHexString(),
-      name: 'Future App',
-      type: UNKNOWN_ENUM_VALUE
-    });
-    await expect(repo.findActiveById({ id: unknownTypeId.toHexString() })).rejects.toBeInstanceOf(
-      DbRecordCorruptedError
-    );
+        ids: [unknownTypeId, rootPinnedLater._id]
+      });
+      expect(auditRows.find((r) => r._id === unknownTypeId)).toMatchObject({
+        _id: unknownTypeId,
+        name: 'Future App',
+        deleted: false
+      });
+      const pageWithUnknown = await repo.findListPage({
+        filter: { teamId, appIds: [unknownTypeId, rootPinnedLater._id] },
+        offset: 0,
+        limit: 10
+      });
+      expect(pageWithUnknown.total).toBe(2);
+      expect(pageWithUnknown.list.find((item) => item._id === unknownTypeId)).toMatchObject({
+        _id: unknownTypeId,
+        name: 'Future App',
+        type: UNKNOWN_ENUM_VALUE
+      });
+      await expect(repo.findActiveById({ id: unknownTypeId })).rejects.toBeInstanceOf(
+        DbRecordCorruptedError
+      );
+    }
   });
 
   it('handles published pointer CAS, scheduled trigger raw config CAS, pin/favourite/quick/transfer/delete mutations, and oversized chunked reads', async () => {
@@ -735,24 +846,45 @@ describe.each(backends)('AppRepository contract ($name)', (backend) => {
     // scheduledTrigger 原始配置保留（如数值 timezone）+ CAS 回写/摘除
     const badScheduleId = new Types.ObjectId();
     const dueTime = new Date('2026-12-01T00:00:00.000Z');
-    await ctx.insertRawRow({
-      table: AppCollectionName,
-      row: {
-        _id: badScheduleId,
-        teamId: new Types.ObjectId(teamId),
-        tmbId: new Types.ObjectId(owner1),
-        type: AppTypeEnum.workflow,
-        name: 'Bad Cron App',
-        publishedVersionId: new Types.ObjectId(v1),
-        scheduledTriggerConfig: {
-          cronString: '0 * * * *',
-          timezone: 123,
-          defaultPrompt: 'hi'
-        },
-        scheduledTriggerNextTime: dueTime,
-        deleteTime: null
-      }
-    });
+    if (backend.name === 'mongo') {
+      await ctx.insertRawRow({
+        table: AppCollectionName,
+        row: {
+          _id: badScheduleId,
+          teamId: new Types.ObjectId(teamId),
+          tmbId: new Types.ObjectId(owner1),
+          type: AppTypeEnum.workflow,
+          name: 'Bad Cron App',
+          publishedVersionId: new Types.ObjectId(v1),
+          scheduledTriggerConfig: {
+            cronString: '0 * * * *',
+            timezone: 123,
+            defaultPrompt: 'hi'
+          },
+          scheduledTriggerNextTime: dueTime,
+          deleteTime: null
+        }
+      });
+    } else {
+      await ctx.insertRawRow({
+        table: AppTableName,
+        row: {
+          _id: badScheduleId.toHexString(),
+          team_id: teamId,
+          tmb_id: owner1,
+          type: AppTypeEnum.workflow,
+          name: 'Bad Cron App',
+          published_version_id: v1,
+          scheduled_trigger_config_json: JSON.stringify({
+            cronString: '0 * * * *',
+            timezone: 123,
+            defaultPrompt: 'hi'
+          }),
+          scheduled_trigger_next_time: dueTime,
+          delete_time: null
+        }
+      });
+    }
 
     const dueList = await repo.listDueScheduledTriggers({
       now: new Date('2026-12-02T00:00:00.000Z')
@@ -873,6 +1005,86 @@ describe.each(backends)('AppRepository contract ($name)', (backend) => {
   });
 
   it('preserves null updateTime, 3-state intro, raw system-tool whitespace search, and narrow tolerant control views', async () => {
+    if (backend.name !== 'mongo') {
+      const teamId = createEntityId();
+      const ownerId = createEntityId();
+      const versionId = createEntityId();
+      const nullUpdateTimeId = createEntityId();
+      const omittedUpdateTimeId = createEntityId();
+      await ctx.insertRawRow({
+        table: AppTableName,
+        row: {
+          _id: nullUpdateTimeId,
+          team_id: teamId,
+          tmb_id: ownerId,
+          type: AppTypeEnum.simple,
+          name: 'Null UpdateTime App',
+          intro: null,
+          intro_is_null: 1,
+          published_version_id: versionId,
+          update_time: null,
+          update_time_is_null: 1,
+          delete_time: null
+        }
+      });
+      await ctx.insertRawRow({
+        table: AppTableName,
+        row: {
+          _id: omittedUpdateTimeId,
+          team_id: teamId,
+          tmb_id: ownerId,
+          type: AppTypeEnum.simple,
+          name: 'Omitted UpdateTime And Intro App',
+          intro: null,
+          intro_is_null: 0,
+          update_time: null,
+          update_time_is_null: 0,
+          delete_time: null
+        }
+      });
+      expect((await repo.findById({ id: nullUpdateTimeId }))?.updateTime).toBeNull();
+      expect((await repo.findById({ id: omittedUpdateTimeId }))?.updateTime).toBeUndefined();
+      const listRows = await repo.findList({ filter: { teamId } });
+      expect(listRows.find((r) => r._id === nullUpdateTimeId)?.updateTime).toBeNull();
+      expect(
+        Object.prototype.hasOwnProperty.call(
+          listRows.find((r) => r._id === omittedUpdateTimeId),
+          'updateTime'
+        )
+      ).toBe(false);
+
+      const createdNullIntro = await repo.create({
+        data: {
+          teamId,
+          tmbId: ownerId,
+          name: 'Folder Null Intro',
+          type: AppTypeEnum.folder,
+          intro: null
+        }
+      });
+      const createdDefaultIntro = await repo.create({
+        data: { teamId, tmbId: ownerId, name: 'Folder Default Intro', type: AppTypeEnum.folder }
+      });
+      const adminPage = await repo.findAdminSearchPage({ teamId, offset: 0, limit: 20 });
+      expect(adminPage.list.find((item) => item._id === createdNullIntro._id)?.intro).toBeNull();
+      expect(adminPage.list.find((item) => item._id === createdDefaultIntro._id)?.intro).toBe('');
+      expect(
+        Object.prototype.hasOwnProperty.call(
+          adminPage.list.find((item) => item._id === omittedUpdateTimeId),
+          'intro'
+        )
+      ).toBe(false);
+
+      const spaceTool = await repo.create({
+        data: { teamId, tmbId: ownerId, name: 'Alpha Beta', type: AppTypeEnum.workflowTool }
+      });
+      await repo.create({
+        data: { teamId, tmbId: ownerId, name: 'Other', type: AppTypeEnum.workflowTool }
+      });
+      const spaceHits = await repo.listSystemWorkflowTools({ searchKey: ' ', limit: 20 });
+      expect(spaceHits.map((item) => item._id)).toEqual([spaceTool._id]);
+      return;
+    }
     const teamId = createEntityId();
     const ownerId = createEntityId();
     const versionId = createEntityId();
@@ -1299,74 +1511,385 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
     }
   }, 60_000);
 
-  it('fails closed in pure OceanBase mode and routes hybrid fallbackMongo while rejecting foreign OceanBase tx on first line', async () => {
-    const teamId = createEntityId();
-    const appId = createEntityId();
-
-    await assertPhase1APureOceanBaseFailClosed({
-      invocations: [
-        () => injectRepo(AppRepoToken).findById({ id: appId }),
-        () => injectRepo(AppRepoToken).count({ teamId }),
-        () =>
-          injectRepo(AppRepoToken).markDeleted({
-            teamId,
-            appIds: [appId],
-            deleteTime: new Date()
-          })
-      ],
-      expectedMessagePattern: /OceanBase AppRepository is not yet implemented/
-    });
-
-    await runPhase1AHybridVerification({
-      collections: [appMongoCollection],
-      verify: async ({ assertRejectsOceanBaseTx }) => {
-        const repo = injectRepo(AppRepoToken);
-        const tmbId = createEntityId();
-        const created = await runInTransaction(
-          (tx) =>
-            repo.create({
-              data: { teamId, tmbId, name: 'Hybrid App', type: AppTypeEnum.simple },
-              tx
-            }),
-          { repos: [AppRepoToken] }
-        );
-        expect(created.name).toBe('Hybrid App');
-
-        // 首行 readOpts/txOpts 必须立即拒绝外方言 OceanBase tx
-        await assertRejectsOceanBaseTx((obTx) => repo.findById({ id: 'invalid', tx: obTx }));
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.findActiveIdsByTeamAndIds({ teamId: 'invalid', ids: [], tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.findList({
-            filter: { teamId: 'invalid' },
-            tx: obTx
-          })
-        );
-        await assertRejectsOceanBaseTx((obTx) => repo.count({ teamId: 'invalid', tx: obTx }));
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.listModelIssueCandidates({ teamId: 'invalid', category: 'agent', tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.updateModelIssuesIfCurrent({
-            expected: { _id: appId, teamId, publishedVersionId: undefined },
-            patch: { handledModelIds: [], issues: [] },
-            tx: obTx
-          })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.updatePin({ teamId: 'invalid', appId: 'invalid', isPinned: true, tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) => repo.deleteById({ id: 'invalid', tx: obTx }));
-        await assertRejectsOceanBaseTx(async (obTx) => {
-          for await (const _ of repo.iterateTeamPublishedVersionIds({
-            teamId: 'invalid',
-            tx: obTx
-          })) {
-            // unreachable
-          }
-        });
+  it('verifies OceanBase adversarial cases (NO_BACKSLASH_ESCAPES LIKE, 80KB text, large IN budget, CAS/modelIssues, parent-child rollback, duplicate PK, foreign tx, and SeekDB EXPLAIN)', async () => {
+    const obUri = process.env.FASTGPT_TEST_OCEANBASE_URI?.trim();
+    if (!obUri) {
+      if (process.env.FASTGPT_TEST_REQUIRED_OCEANBASE === '1') {
+        throw new Error('FASTGPT_TEST_OCEANBASE_URI is required');
       }
+      return;
+    }
+
+    const { createOceanBaseTestHarness } = await import('@fastgpt/dal/testing');
+    const harness = await createOceanBaseTestHarness({
+      uri: obUri,
+      tables: [AppTableName, AppAncestorTableName, AppModelIssueTableName],
+      ddls: [APP_OCEANBASE_DDL, APP_ANCESTOR_OCEANBASE_DDL, APP_MODEL_ISSUE_OCEANBASE_DDL]
     });
-  }, 60_000);
+    const repo = injectRepo(AppRepoToken);
+    const obDb = harness.db as Kysely<AppDatabase>;
+
+    try {
+      const teamId = createEntityId();
+      const tmbId = createEntityId();
+      const v1 = createEntityId();
+      const v2 = createEntityId();
+
+      // 1. 80KB MEDIUMTEXT name/intro/modelId + 重复主键 1062 -> DbUniqueConflictError
+      const longName = '应'.repeat(28_000);
+      const longIntro = '简'.repeat(28_000);
+      const longModelId = `m-${'z'.repeat(70_000)}`;
+      const longApp = await repo.create({
+        data: { teamId, tmbId, name: longName, intro: longIntro, type: AppTypeEnum.simple }
+      });
+      expect((await repo.findById({ id: longApp._id }))?.name).toBe(longName);
+      expect((await repo.findById({ id: longApp._id }))?.intro).toBe(longIntro);
+
+      await expect(
+        obDb
+          .insertInto(AppTableName)
+          .values({
+            _id: longApp._id,
+            team_id: teamId,
+            tmb_id: tmbId,
+            type: AppTypeEnum.simple,
+            name: 'dup',
+            intro_is_null: 0,
+            update_time_is_null: 0
+          })
+          .execute()
+      ).rejects.toThrow(/Duplicate entry/i);
+
+      // 2. NO_BACKSLASH_ESCAPES 会话下 LIKE 特殊字符（%、_、!、单反斜杠 \）无损精确匹配（通过单连接池确保同会话）
+      const specialApp = await repo.create({
+        data: {
+          teamId,
+          tmbId,
+          name: 'App_100%!\\Literal',
+          intro: 'desc_100%!\\end',
+          type: AppTypeEnum.workflowTool
+        }
+      });
+      await repo.create({
+        data: { teamId, tmbId, name: 'AppX100abcLiteral', type: AppTypeEnum.workflowTool }
+      });
+      const dbNameRow = await obDb
+        .selectNoFrom((eb) => eb.fn<string>('DATABASE', []).as('db'))
+        .executeTakeFirstOrThrow();
+      const singleConnUrl = new URL(obUri);
+      singleConnUrl.pathname = `/${dbNameRow.db}`;
+      const { createOceanBaseRuntimeDeps } = await import('@fastgpt/dal/db/oceanbase/runtime');
+      const { DbRuntime } = await import('@fastgpt/dal/db/runtime');
+      const { OceanBaseAppRepository } = await import('../../../../db/repos/app/oceanbase/repo');
+      const noBackslashDeps = createOceanBaseRuntimeDeps({
+        mainWriteUrl: singleConnUrl.toString(),
+        maxConnections: 1
+      });
+      const noBackslashRuntime = new DbRuntime({
+        dialect: 'oceanbase',
+        mainWriteUrl: singleConnUrl.toString(),
+        ...noBackslashDeps
+      });
+      try {
+        const singleExec = noBackslashRuntime.getOceanBaseExecutorResolver()({
+          datasource: 'main',
+          useReadReplica: false
+        }) as Kysely<AppDatabase>;
+        await sql`SET SESSION sql_mode = CONCAT(@@SESSION.sql_mode, ',NO_BACKSLASH_ESCAPES')`.execute(
+          singleExec
+        );
+        const modeRow = await sql<{ m: string }>`SELECT @@SESSION.sql_mode AS m`.execute(
+          singleExec
+        );
+        expect(modeRow.rows[0]?.m).toContain('NO_BACKSLASH_ESCAPES');
+        const noBackslashRepo = new OceanBaseAppRepository(noBackslashRuntime);
+        const specialHits = await noBackslashRepo.findList({
+          filter: { teamId, searchKey: '100%!\\lit' }
+        });
+        expect(specialHits.map((item) => item._id)).toEqual([specialApp._id]);
+        const favHits = await noBackslashRepo.listFavouriteSummariesByTeamAndIds({
+          teamId,
+          ids: [specialApp._id, longApp._id],
+          nameSearch: '_100%!\\'
+        });
+        expect(favHits.map((item) => item._id)).toEqual([specialApp._id]);
+        const sysHits = await noBackslashRepo.listSystemWorkflowTools({
+          searchKey: '100%!\\lit',
+          limit: 10
+        });
+        expect(sysHits.map((item) => item._id)).toEqual([specialApp._id]);
+      } finally {
+        await noBackslashRuntime.close();
+      }
+
+      // 3. modelIssues CAS + existingModelIds + PAD SPACE 尾空格精度 + 80KB model_id
+      await repo.updatePublishedVersionAndNodeVersion({
+        id: longApp._id,
+        versionId: v1,
+        modelIssues: [
+          { modelId: 'm1', status: 'disabled' },
+          { modelId: longModelId, status: 'invalid', modelType: ModelTypeEnum.llm }
+        ]
+      });
+      expect(
+        await repo.findModelIssueScanPage({
+          teamId,
+          existingModelIds: ['m1 '],
+          limit: 10
+        })
+      ).toEqual([]);
+      expect(
+        (
+          await repo.findModelIssueScanPage({
+            teamId,
+            existingModelIds: ['m1'],
+            limit: 10
+          })
+        ).map((row) => row._id)
+      ).toEqual([longApp._id]);
+      expect(
+        (
+          await repo.findModelIssueScanPage({
+            teamId,
+            existingModelIds: [longModelId],
+            limit: 10
+          })
+        ).map((row) => row._id)
+      ).toEqual([longApp._id]);
+
+      // 并发 CAS：仅一个胜出
+      const [casA, casB] = await Promise.all([
+        repo.casUpdatePublishedVersionPointer({
+          teamId,
+          appId: longApp._id,
+          expectedVersionId: v1,
+          newVersionId: v2,
+          updateTime: new Date('2026-12-10T00:00:00.000Z')
+        }),
+        repo.casUpdatePublishedVersionPointer({
+          teamId,
+          appId: longApp._id,
+          expectedVersionId: v1,
+          newVersionId: createEntityId(),
+          updateTime: new Date('2026-12-10T00:00:01.000Z')
+        })
+      ]);
+      expect([casA, casB].filter(Boolean)).toHaveLength(1);
+
+      // 4. 父子表回滚原子性（apps + app_ancestors + app_model_issues）与 deleteById 级联清理
+      const parentFolder = await repo.create({
+        data: { teamId, tmbId, name: 'F1', type: AppTypeEnum.folder, ancestorIds: [] }
+      });
+      let rolledBackFolderId = '';
+      await expect(
+        runInTransaction(
+          async (tx) => {
+            const child = await repo.create({
+              data: {
+                teamId,
+                tmbId,
+                name: 'F2-rb',
+                type: AppTypeEnum.folder,
+                parentId: parentFolder._id,
+                ancestorIds: [parentFolder._id]
+              },
+              tx
+            });
+            rolledBackFolderId = child._id;
+            throw new Error('rollback app + ancestors');
+          },
+          { repos: [AppRepoToken] }
+        )
+      ).rejects.toThrow('rollback app + ancestors');
+      expect(await repo.findById({ id: rolledBackFolderId })).toBeNull();
+      expect(
+        await repo.listDescendantFolderIdsByAncestor({
+          teamId,
+          type: AppTypeEnum.folder,
+          ancestorId: parentFolder._id
+        })
+      ).toEqual([]);
+
+      // 5. 大规模 appIds (> 1,200) 列表过滤走分片预算路径，结果准确且单条 SQL <= 1,500 参数
+      const executor = obDb.getExecutor();
+      const budgetSpy = vi.spyOn(executor, 'executeQuery');
+      try {
+        const bigIds = [
+          specialApp._id,
+          ...Array.from({ length: 1_300 }, () => createEntityId()),
+          longApp._id
+        ];
+        const pageRes = await repo.findListPage({
+          filter: { teamId, appIds: bigIds },
+          pinnedFirst: true,
+          offset: 0,
+          limit: 10
+        });
+        expect(pageRes.total).toBe(2);
+        expect(pageRes.list.map((i) => i._id).sort()).toEqual([longApp._id, specialApp._id].sort());
+        for (const call of budgetSpy.mock.calls) {
+          expect(call[0]?.parameters.length ?? 0).toBeLessThanOrEqual(1_500);
+        }
+      } finally {
+        budgetSpy.mockRestore();
+      }
+
+      // 6. 首行拒绝外方言（mongo）与 log 数据源事务
+      const { session: foreignMongoTx } = createManagedDbSession({
+        dialect: 'mongo',
+        datasource: 'main',
+        nativeTx: {}
+      });
+      const { session: logObTx } = createManagedDbSession({
+        dialect: 'oceanbase',
+        datasource: 'log',
+        nativeTx: obDb
+      });
+      for (const tx of [foreignMongoTx, logObTx]) {
+        await expect(repo.findById({ id: 'bad-id', tx })).rejects.toThrow(DbConfigurationError);
+        await expect(
+          repo.findActiveIdsByTeamAndIds({ teamId: 'bad-id', ids: [], tx })
+        ).rejects.toThrow(DbConfigurationError);
+        await expect(repo.findList({ filter: { teamId: 'bad-id' }, tx })).rejects.toThrow(
+          DbConfigurationError
+        );
+        await expect(repo.count({ teamId: 'bad-id', tx })).rejects.toThrow(DbConfigurationError);
+        await expect(
+          repo.listModelIssueCandidates({ teamId: 'bad-id', category: 'agent', tx })
+        ).rejects.toThrow(DbConfigurationError);
+        await expect(
+          repo.updateModelIssuesIfCurrent({
+            expected: { _id: longApp._id, teamId, publishedVersionId: undefined },
+            patch: { handledModelIds: [], issues: [] },
+            tx
+          })
+        ).rejects.toThrow(DbConfigurationError);
+        await expect(
+          repo.updatePin({ teamId: 'bad-id', appId: 'bad-id', isPinned: true, tx })
+        ).rejects.toThrow(DbConfigurationError);
+        await expect(repo.deleteById({ id: 'bad-id', tx })).rejects.toThrow(DbConfigurationError);
+      }
+
+      // 7. iterateDeletionRoots 识别孤立软删除根节点与父节点已软删子节点
+      const deletedParent = await repo.create({
+        data: { teamId, tmbId, name: 'DelParent', type: AppTypeEnum.folder, ancestorIds: [] }
+      });
+      const deletedChild = await repo.create({
+        data: {
+          teamId,
+          tmbId,
+          name: 'DelChild',
+          type: AppTypeEnum.simple,
+          parentId: deletedParent._id
+        }
+      });
+      await repo.markDeleted({
+        teamId,
+        appIds: [deletedParent._id, deletedChild._id],
+        deleteTime: new Date('2026-12-09T00:00:00.000Z')
+      });
+      const roots: string[] = [];
+      for await (const root of repo.iterateDeletionRoots()) {
+        roots.push(root._id);
+      }
+      expect(roots).toEqual([deletedParent._id]);
+
+      // 8. deleteById 级联清理 app_ancestors / app_model_issues
+      expect(await repo.deleteById({ id: longApp._id })).toBe(true);
+      const orphanIssues = await obDb
+        .selectFrom(AppModelIssueTableName)
+        .select('app_id')
+        .where('app_id', '=', longApp._id)
+        .execute();
+      expect(orphanIssues).toEqual([]);
+
+      // 9. 灌入多租户噪声行 + ANALYZE TABLE，捕获真实编译 SQL 验证 SeekDB EXPLAIN 索引命中
+      const noiseApps = Array.from({ length: 120 }, (_, i) => ({
+        _id: createEntityId(),
+        parent_id: null,
+        ancestor_ids: i % 3 === 0 ? JSON.stringify([parentFolder._id]) : null,
+        team_id: createEntityId(),
+        tmb_id: tmbId,
+        name: `noise-${i}`,
+        type: i % 3 === 0 ? AppTypeEnum.folder : AppTypeEnum.simple,
+        intro_is_null: 0,
+        update_time: new Date(Date.UTC(2026, 11, 1, 0, 0, i)),
+        update_time_is_null: 0,
+        create_time: new Date(Date.UTC(2026, 11, 1, 0, 0, i)),
+        published_version_id: createEntityId(),
+        scheduled_trigger_config_json:
+          i === 0
+            ? JSON.stringify({ cronString: '0 * * * *', timezone: 'UTC', defaultPrompt: '' })
+            : null,
+        scheduled_trigger_next_time: i === 0 ? new Date('2026-12-01T00:00:00.000Z') : null,
+        delete_time: null
+      }));
+      await obDb.insertInto(AppTableName).values(noiseApps).execute();
+      await sql.raw(`ANALYZE TABLE \`${AppTableName}\``).execute(obDb);
+      await sql.raw(`ANALYZE TABLE \`${AppAncestorTableName}\``).execute(obDb);
+      await sql.raw(`ANALYZE TABLE \`${AppModelIssueTableName}\``).execute(obDb);
+
+      const explainCaptured = async (run: () => Promise<unknown>): Promise<string[]> => {
+        const spy = vi.spyOn(executor, 'executeQuery');
+        const queries: CompiledQuery[] = [];
+        try {
+          await run();
+          for (const call of spy.mock.calls) {
+            if (call[0] !== undefined) {
+              queries.push(call[0]);
+            }
+          }
+        } finally {
+          spy.mockRestore();
+        }
+        expect(queries.length).toBeGreaterThan(0);
+        const plans: string[] = [];
+        for (const query of queries) {
+          const result = await obDb.executeQuery<Record<string, unknown>>(
+            CompiledQuery.raw(`EXPLAIN ${query.sql}`, [...query.parameters])
+          );
+          plans.push(JSON.stringify(result.rows));
+        }
+        return plans;
+      };
+
+      const treePlans = await explainCaptured(() =>
+        repo.listDirectTreeChildren({ teamId, parentIds: [parentFolder._id] })
+      );
+      expect(treePlans[0]).toContain('fg_app_team_parent_del_id');
+
+      const ancPlans = await explainCaptured(() =>
+        repo.listDescendantFolderIdsByAncestor({
+          teamId,
+          type: AppTypeEnum.folder,
+          ancestorId: parentFolder._id
+        })
+      );
+      expect(ancPlans[0]).toContain('fg_app_anc_team_type_anc');
+
+      const pubPtrPlans = await explainCaptured(() =>
+        repo.findTeamPublishedAppPointerPage({ teamId, limit: 10 })
+      );
+      expect(pubPtrPlans[0]).toContain('fg_app_team_del_pub_id');
+
+      const schedPlans = await explainCaptured(() =>
+        repo.listDueScheduledTriggers({ now: new Date('2026-12-02T00:00:00.000Z') })
+      );
+      expect(schedPlans[0]).toContain('fg_app_sched_due');
+
+      const modelIssuePlans = await explainCaptured(() =>
+        repo.listModelIssueCandidates({ teamId, category: 'agent' })
+      );
+      expect(modelIssuePlans[0]).toContain('fg_app_model_issues');
+
+      const delRootPlans = await explainCaptured(async () => {
+        for await (const _ of repo.iterateDeletionRoots()) {
+          // drain
+        }
+      });
+      expect(delRootPlans[0]).toContain('fg_app_del_id');
+    } finally {
+      await harness.close();
+    }
+  }, 120_000);
 });

@@ -1,3 +1,4 @@
+import { CompiledQuery, sql, type Kysely } from 'kysely';
 import { Schema, Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -5,18 +6,20 @@ import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import type { StoreEdgeItemType } from '@fastgpt/global/core/workflow/type/edge';
 import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DbRecordCorruptedError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
+import {
+  DbConfigurationError,
+  DbRecordCorruptedError,
+  DbUniqueConflictError
+} from '@fastgpt/dal/db/errors';
 import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
 import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
-  assertPhase1APureOceanBaseFailClosed,
   captureAndExplainMongoQuery,
   createContractBackends,
   createMongoTestHarness,
   inspectMongoExplainResult,
-  runPhase1AHybridVerification,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
@@ -32,6 +35,13 @@ import {
   appVersionMongoCollection,
   type AppVersionMongoDoc
 } from '../../../../db/repos/appVersion/mongo/schema';
+import {
+  APP_VERSION_OCEANBASE_DDL,
+  APP_VERSION_RESOURCE_OCEANBASE_DDL,
+  AppVersionResourceTableName,
+  AppVersionTableName,
+  type AppVersionDatabase
+} from '../../../../db/repos/appVersion/oceanbase/table';
 
 const makeNode = (nodeId: string, name = nodeId): StoreNodeItemType => ({
   nodeId,
@@ -48,78 +58,31 @@ const makeEdge = (source: string, target: string): StoreEdgeItemType => ({
   targetHandle: `${target}-target-left`
 });
 
-describe('AppVersionRepository Phase 1A dialect, schema purity & contract guards', () => {
+describe('AppVersionRepository Phase 1B dual-engine registration & guards', () => {
   afterEach(async () => {
     await closeDbRuntime();
   });
 
-  it('fails closed with DbConfigurationError under pure oceanbase dialect without fallbackMongo across all 24 methods', async () => {
-    const repo = injectRepo(AppVersionRepoToken);
-    const id = createEntityId();
-
-    await assertPhase1APureOceanBaseFailClosed({
-      invocations: [
-        () => repo.create({ data: { appId: id, tmbId: id } }),
-        () =>
-          repo.createDerivedPublishedVersion({
-            data: { sourceVersionId: id, appId: id, tmbId: id, nodes: [], resources: [] }
-          }),
-        () =>
-          repo.upsertAutoSave({
-            data: { appId: id, tmbId: id, nodes: [], edges: [], resources: [] }
-          }),
-        () => repo.findByIdAndAppId({ id, appId: id }),
-        () => repo.findLatestByAppId({ appId: id }),
-        () => repo.findLatestPublishedByAppId({ appId: id }),
-        () => repo.findIdByIdAndAppId({ id, appId: id }),
-        () => repo.findLatestPublishedIdByAppId({ appId: id }),
-        () => repo.existsPublishedAfterId({ appId: id, afterId: id }),
-        () => repo.findPageByAppId({ appId: id }),
-        () => repo.findNamesByIds({ ids: [id] }),
-        () => repo.listNonAutoSaveNamesByAppId({ appId: id }),
-        () => repo.findNodesByIds({ ids: [id] }),
-        () => repo.findWorkflowsByIds({ ids: [id] }),
-        () => repo.findLatestPublishedWorkflowsByAppIds({ appIds: [id] }),
-        () => repo.findWorkflowByIdAndAppId({ id, appId: id }),
-        () => repo.findResourcesByIdAndAppId({ id, appId: id }),
-        () => repo.findModelResourcesByIds({ ids: [id] }),
-        () => repo.iterateModelResourcesByIds({ ids: [id] }),
-        () =>
-          repo.findResourcesByIdsAndResourceMatchers({
-            ids: [id],
-            matchers: [{ type: 'model', ids: ['m1'] }]
-          }),
-        () => repo.updateVersionNameByIdAndAppId({ id, appId: id, versionName: 'v1' }),
-        () => repo.updateResourcesByIdAndAppId({ id, appId: id, resources: [] }),
-        () =>
-          repo.updateNodesAndResourcesByIdAndAppId({
-            id,
-            appId: id,
-            data: { nodes: [], resources: [] }
-          }),
-        () => repo.deleteByAppId({ appId: id })
-      ],
-      expectedMessagePattern: /AppVersionRepository/
-    });
-  });
-
-  it('registers only mongo backend in Phase 1A even when FASTGPT_TEST_REQUIRED_OCEANBASE=1', () => {
+  it('registers both mongo and oceanbase backends when FASTGPT_TEST_REQUIRED_OCEANBASE=1', () => {
     const backends = createContractBackends({
       mongoCollections: [appVersionMongoCollection],
+      oceanBaseTables: [AppVersionTableName, AppVersionResourceTableName],
+      oceanBaseDdls: [APP_VERSION_OCEANBASE_DDL, APP_VERSION_RESOURCE_OCEANBASE_DDL],
       env: {
         FASTGPT_TEST_OCEANBASE_URI: 'mysql://root@127.0.0.1:2881/test',
         FASTGPT_TEST_REQUIRED_OCEANBASE: '1'
       }
     });
 
-    expect(backends.map((entry) => entry.name)).toEqual(['mongo']);
+    expect(backends.map((entry) => entry.name)).toEqual(['mongo', 'oceanbase']);
   });
 });
 
-describe('AppVersionRepository live contract (Phase 1A MongoDB)', () => {
-  // Phase 1A 显式省略 oceanBaseTables 与 oceanBaseDdls
+describe('AppVersionRepository live contract (dual-engine MongoDB + OceanBase)', () => {
   const backends = createContractBackends({
-    mongoCollections: [appVersionMongoCollection]
+    mongoCollections: [appVersionMongoCollection],
+    oceanBaseTables: [AppVersionTableName, AppVersionResourceTableName],
+    oceanBaseDdls: [APP_VERSION_OCEANBASE_DDL, APP_VERSION_RESOURCE_OCEANBASE_DDL]
   });
 
   for (const backend of backends) {
@@ -144,9 +107,12 @@ describe('AppVersionRepository live contract (Phase 1A MongoDB)', () => {
         const appId2 = createEntityId();
         const tmbId1 = createEntityId();
         const tmbId2 = createEntityId();
-        const model = getDbRuntime().bindMongoModel<AppVersionMongoDoc, Model<AppVersionMongoDoc>>(
-          appVersionMongoCollection
-        );
+        const model =
+          backend.name === 'mongo'
+            ? getDbRuntime().bindMongoModel<AppVersionMongoDoc, Model<AppVersionMongoDoc>>(
+                appVersionMongoCollection
+              )
+            : undefined;
 
         // 1. 非法 ID 与空数组早退守卫
         expect(await repo.findByIdAndAppId({ id: 'bad-id', appId: appId1 })).toBeNull();
@@ -512,22 +478,45 @@ describe('AppVersionRepository live contract (Phase 1A MongoDB)', () => {
           })
         ).rejects.toBeInstanceOf(DbUniqueConflictError);
 
-        // 核对底层 BSON 物理存储：_id/appId 为 ObjectId，tmbId 为 string，minimize:false 保留空对象，无 __v
-        const rawV1 = await model.collection.findOne({ _id: new Types.ObjectId(preassignedId) });
-        expect(rawV1).not.toBeNull();
-        expect(rawV1?._id).toBeInstanceOf(Types.ObjectId);
-        expect(rawV1?.appId).toBeInstanceOf(Types.ObjectId);
-        expect(typeof rawV1?.tmbId).toBe('string');
-        expect(rawV1?.tmbId).toBe(tmbId1);
-        expect(rawV1?.time).toBeInstanceOf(Date);
-        expect(rawV1?.nodes).toEqual([{ ...makeNode('start-1'), debugResult: {} }]);
-        expect(rawV1?.chatConfig).toMatchObject({
-          welcomeText: 'hello',
-          questionGuide: { open: true },
-          variables: [],
-          entryPoints: []
-        });
-        expect(Object.hasOwn(rawV1 ?? {}, '__v')).toBe(false);
+        // 核对底层存储：Mongo 验证 BSON 类型与 minimize:false，OceanBase 验证主子表落库
+        if (model !== undefined) {
+          const rawV1 = await model.collection.findOne({ _id: new Types.ObjectId(preassignedId) });
+          expect(rawV1).not.toBeNull();
+          expect(rawV1?._id).toBeInstanceOf(Types.ObjectId);
+          expect(rawV1?.appId).toBeInstanceOf(Types.ObjectId);
+          expect(typeof rawV1?.tmbId).toBe('string');
+          expect(rawV1?.tmbId).toBe(tmbId1);
+          expect(rawV1?.time).toBeInstanceOf(Date);
+          expect(rawV1?.nodes).toEqual([{ ...makeNode('start-1'), debugResult: {} }]);
+          expect(rawV1?.chatConfig).toMatchObject({
+            welcomeText: 'hello',
+            questionGuide: { open: true },
+            variables: [],
+            entryPoints: []
+          });
+          expect(Object.hasOwn(rawV1 ?? {}, '__v')).toBe(false);
+        } else {
+          const obDb = getDbRuntime().getOceanBaseExecutorResolver()({
+            datasource: 'main',
+            useReadReplica: false
+          }) as Kysely<AppVersionDatabase>;
+          const rawParent = await obDb
+            .selectFrom(AppVersionTableName)
+            .select(['_id', 'tmb_id', 'chat_config'])
+            .where('_id', '=', preassignedId)
+            .executeTakeFirstOrThrow();
+          expect(rawParent.tmb_id).toBe(tmbId1);
+          const rawResRows = await obDb
+            .selectFrom(AppVersionResourceTableName)
+            .select(['resource_type', 'resource_id'])
+            .where('version_id', '=', preassignedId)
+            .orderBy('seq', 'asc')
+            .execute();
+          expect(rawResRows).toEqual([
+            { resource_type: 'model', resource_id: 'MODEL-UPPER-1' },
+            { resource_type: 'dataset', resource_id: 'ds-1' }
+          ]);
+        }
 
         // 4. upsertAutoSave（首次创建 + 二次更新省略 versionName 时保留原名称 + 显式传入时覆盖）
         const autoTime1 = new Date('2026-06-01T11:00:00.000Z');
@@ -862,26 +851,80 @@ describe('AppVersionRepository live contract (Phase 1A MongoDB)', () => {
       it('chunks >500 ids across all batch read methods without truncation', async () => {
         const tmbId = createEntityId();
         const appIds = Array.from({ length: 505 }, () => createEntityId());
-        const docs = appIds.map((appId, idx) => ({
-          _id: new Types.ObjectId(),
-          appId: new Types.ObjectId(appId),
-          tmbId,
-          time: new Date(Date.UTC(2026, 5, 1, 0, 0, idx)),
-          nodes: [makeNode(`n-${idx}`)],
-          edges: [],
-          isPublish: true,
-          versionName: `v-${idx}`,
-          resources: [
-            { type: 'model', id: 'chunk-model' },
-            { type: 'dataset', id: 'chunk-dataset' }
-          ]
-        }));
+        const versionIds = Array.from({ length: 505 }, () => createEntityId());
 
-        const model = getDbRuntime().bindMongoModel<AppVersionMongoDoc, Model<AppVersionMongoDoc>>(
-          appVersionMongoCollection
-        );
-        await model.collection.insertMany(docs);
-        const versionIds = docs.map((doc) => doc._id.toHexString());
+        if (backend.name === 'mongo') {
+          const docs = appIds.map((appId, idx) => ({
+            _id: new Types.ObjectId(versionIds[idx]),
+            appId: new Types.ObjectId(appId),
+            tmbId,
+            time: new Date(Date.UTC(2026, 5, 1, 0, 0, idx)),
+            nodes: [makeNode(`n-${idx}`)],
+            edges: [],
+            isPublish: true,
+            versionName: `v-${idx}`,
+            resources: [
+              { type: 'model', id: 'chunk-model' },
+              { type: 'dataset', id: 'chunk-dataset' }
+            ]
+          }));
+          const model = getDbRuntime().bindMongoModel<
+            AppVersionMongoDoc,
+            Model<AppVersionMongoDoc>
+          >(appVersionMongoCollection);
+          await model.collection.insertMany(docs);
+        } else {
+          const obDb = getDbRuntime().getOceanBaseExecutorResolver()({
+            datasource: 'main',
+            useReadReplica: false
+          }) as Kysely<AppVersionDatabase>;
+          const parentRows = appIds.map((appId, idx) => ({
+            _id: versionIds[idx]!,
+            app_id: appId,
+            tmb_id: tmbId,
+            time: new Date(Date.UTC(2026, 5, 1, 0, 0, idx)),
+            nodes: JSON.stringify([makeNode(`n-${idx}`)]),
+            edges: '[]',
+            reference_snapshots: null,
+            chat_config: null,
+            is_publish: 1,
+            is_auto_save: null,
+            version_name: `v-${idx}`,
+            resources: JSON.stringify([
+              { type: 'model', id: 'chunk-model' },
+              { type: 'dataset', id: 'chunk-dataset' }
+            ]),
+            resource_refs: null
+          }));
+          const resourceRows = versionIds.flatMap((versionId, idx) => [
+            {
+              version_id: versionId,
+              app_id: appIds[idx]!,
+              seq: 0,
+              resource_type: 'model',
+              resource_id: 'chunk-model'
+            },
+            {
+              version_id: versionId,
+              app_id: appIds[idx]!,
+              seq: 1,
+              resource_type: 'dataset',
+              resource_id: 'chunk-dataset'
+            }
+          ]);
+          for (let i = 0; i < parentRows.length; i += 250) {
+            await obDb
+              .insertInto(AppVersionTableName)
+              .values(parentRows.slice(i, i + 250))
+              .execute();
+          }
+          for (let i = 0; i < resourceRows.length; i += 500) {
+            await obDb
+              .insertInto(AppVersionResourceTableName)
+              .values(resourceRows.slice(i, i + 500))
+              .execute();
+          }
+        }
 
         expect(await repo.findNamesByIds({ ids: versionIds })).toHaveLength(505);
         expect(await repo.findNodesByIds({ ids: versionIds })).toHaveLength(505);
@@ -909,6 +952,144 @@ describe('AppVersionRepository live contract (Phase 1A MongoDB)', () => {
       });
 
       it('preserves legacy dirty documents (missing tmbId, non-array resources fallback, explicit empty array) and isolates corrupted rows', async () => {
+        if (backend.name !== 'mongo') {
+          const appId = createEntityId();
+          const tmbId = createEntityId();
+          const legacyNoAuthorId = createEntityId();
+          const legacyNonHexAuthorId = createEntityId();
+          const corruptedResourcesId = createEntityId();
+          const explicitEmptyResourcesId = createEntityId();
+          const mixedResourcesId = createEntityId();
+
+          await ctx.insertRawRow({
+            table: AppVersionTableName,
+            row: {
+              _id: legacyNoAuthorId,
+              app_id: appId,
+              tmb_id: null,
+              nodes: JSON.stringify([makeNode('v486-start')]),
+              edges: '[]',
+              is_publish: 1
+            }
+          });
+          await ctx.insertRawRow({
+            table: AppVersionTableName,
+            row: {
+              _id: legacyNonHexAuthorId,
+              app_id: appId,
+              tmb_id: 'legacy-author-not-24-hex',
+              time: new Date('2026-06-06T00:00:00.000Z'),
+              nodes: JSON.stringify([makeNode('legacy-author-node')]),
+              edges: '[]',
+              is_publish: 0,
+              chat_config: JSON.stringify({}),
+              resource_refs: JSON.stringify({ skillIds: ['legacy-skill-ref'] })
+            }
+          });
+          await ctx.insertRawRow({
+            table: AppVersionTableName,
+            row: {
+              _id: corruptedResourcesId,
+              app_id: appId,
+              tmb_id: tmbId,
+              time: new Date('2026-06-05T00:00:00.000Z'),
+              nodes: JSON.stringify([makeNode('valid-node-with-bad-resources')]),
+              edges: '[]',
+              is_publish: 1,
+              version_name: 'bad-resources-row',
+              resources: JSON.stringify('corrupted-not-array'),
+              resource_refs: JSON.stringify({ skillIds: ['recovered-skill-id'] })
+            }
+          });
+          await ctx.insertRawRow({
+            table: AppVersionTableName,
+            row: {
+              _id: explicitEmptyResourcesId,
+              app_id: appId,
+              tmb_id: tmbId,
+              time: new Date('2026-06-04T00:00:00.000Z'),
+              nodes: JSON.stringify([makeNode('explicit-empty-node')]),
+              edges: '[]',
+              version_name: 'empty-resources-row',
+              resources: '[]',
+              resource_refs: JSON.stringify({ skillIds: ['ignored-skill-id'] })
+            }
+          });
+          const rawMixedResources = [
+            { invalid: true },
+            { type: 'model', id: 'valid-m1' },
+            { type: 'tool', id: 'whole-tool-omitted' },
+            { type: 'tool', id: 'whole-tool-empty-data', data: {} },
+            { type: 'tool', id: 'whole-tool-empty-array', data: { toolNames: [] } },
+            { type: 'tool', id: 'recoverable-tool', data: { toolNames: ['search', null, ''] } },
+            { type: 'tool', id: 'unrecoverable-null-items', data: { toolNames: [null, ''] } }
+          ];
+          await ctx.insertRawRow({
+            table: AppVersionTableName,
+            row: {
+              _id: mixedResourcesId,
+              app_id: appId,
+              tmb_id: tmbId,
+              time: new Date('2026-06-03T00:00:00.000Z'),
+              nodes: '[]',
+              edges: '[]',
+              version_name: 'mixed-resources-array-row',
+              resources: JSON.stringify(rawMixedResources)
+            }
+          });
+          await ctx.insertRawRow({
+            table: AppVersionResourceTableName,
+            row: {
+              version_id: mixedResourcesId,
+              app_id: appId,
+              seq: 0,
+              resource_type: 'tool',
+              resource_id: 'recoverable-tool'
+            }
+          });
+
+          const noAuthorDoc = await repo.findByIdAndAppId({ id: legacyNoAuthorId, appId });
+          expect(noAuthorDoc?.tmbId).toBeUndefined();
+          expect(noAuthorDoc?.isPublish).toBe(true);
+          expect(noAuthorDoc?.resources).toBeUndefined();
+
+          expect(
+            (await repo.findByIdAndAppId({ id: corruptedResourcesId, appId }))?.resources
+          ).toBeUndefined();
+          expect(
+            (await repo.findByIdAndAppId({ id: explicitEmptyResourcesId, appId }))?.resources
+          ).toEqual([]);
+          expect((await repo.findByIdAndAppId({ id: mixedResourcesId, appId }))?.resources).toEqual(
+            rawMixedResources
+          );
+          expect(
+            await repo.findResourcesByIdsAndResourceMatchers({
+              ids: [mixedResourcesId],
+              matchers: [{ type: 'tool', ids: ['recoverable-tool'] }]
+            })
+          ).toEqual([
+            {
+              _id: mixedResourcesId,
+              resources: [
+                { type: 'model', id: 'valid-m1' },
+                { type: 'tool', id: 'whole-tool-omitted' },
+                { type: 'tool', id: 'whole-tool-empty-data', data: {} },
+                { type: 'tool', id: 'whole-tool-empty-array', data: { toolNames: [] } },
+                { type: 'tool', id: 'recoverable-tool', data: { toolNames: ['search'] } }
+              ]
+            }
+          ]);
+
+          // findPageByAppId 过滤 NULL 与非 24-hex tmb_id
+          const page = await repo.findPageByAppId({ appId });
+          expect(page.total).toBe(3);
+          expect(page.list.map((item) => item._id)).toEqual([
+            corruptedResourcesId,
+            explicitEmptyResourcesId,
+            mixedResourcesId
+          ]);
+          return;
+        }
         const appId = createEntityId();
         const tmbId = createEntityId();
         const legacyOidTmbId = createEntityId();
@@ -1277,20 +1458,51 @@ describe('AppVersionRepository live contract (Phase 1A MongoDB)', () => {
             outputLabel: 'Output'
           }
         ];
-        await ctx.insertRawRow({
-          table: AppVersionCollectionName,
-          row: {
-            _id: new Types.ObjectId(sourceVersionId),
-            appId: new Types.ObjectId(appId),
-            tmbId,
-            isPublish: true,
-            time: new Date('2026-06-07T00:00:00.000Z'),
-            nodes: [{ nodeId: 'v2-chat', flowNodeType: 'chatNode', legacyFlag: true, inputs: [] }],
-            edges: legacyEdges,
-            referenceSnapshots: legacySnapshots,
-            resources: [{ type: 'model', id: 'old-m' }]
-          }
-        });
+        if (backend.name === 'mongo') {
+          await ctx.insertRawRow({
+            table: AppVersionCollectionName,
+            row: {
+              _id: new Types.ObjectId(sourceVersionId),
+              appId: new Types.ObjectId(appId),
+              tmbId,
+              isPublish: true,
+              time: new Date('2026-06-07T00:00:00.000Z'),
+              nodes: [
+                { nodeId: 'v2-chat', flowNodeType: 'chatNode', legacyFlag: true, inputs: [] }
+              ],
+              edges: legacyEdges,
+              referenceSnapshots: legacySnapshots,
+              resources: [{ type: 'model', id: 'old-m' }]
+            }
+          });
+        } else {
+          await ctx.insertRawRow({
+            table: AppVersionTableName,
+            row: {
+              _id: sourceVersionId,
+              app_id: appId,
+              tmb_id: tmbId,
+              is_publish: 1,
+              time: new Date('2026-06-07T00:00:00.000Z'),
+              nodes: JSON.stringify([
+                { nodeId: 'v2-chat', flowNodeType: 'chatNode', legacyFlag: true, inputs: [] }
+              ]),
+              edges: JSON.stringify(legacyEdges),
+              reference_snapshots: JSON.stringify(legacySnapshots),
+              resources: JSON.stringify([{ type: 'model', id: 'old-m' }])
+            }
+          });
+          await ctx.insertRawRow({
+            table: AppVersionResourceTableName,
+            row: {
+              version_id: sourceVersionId,
+              app_id: appId,
+              seq: 0,
+              resource_type: 'model',
+              resource_id: 'old-m'
+            }
+          });
+        }
 
         expect(
           await repo.createDerivedPublishedVersion({
@@ -1325,11 +1537,9 @@ describe('AppVersionRepository live contract (Phase 1A MongoDB)', () => {
         });
         expect(derivedId).not.toBeNull();
 
-        const derivedRaw = await getDbRuntime()
-          .bindMongoModel<AppVersionMongoDoc, Model<AppVersionMongoDoc>>(appVersionMongoCollection)
-          .collection.findOne({ _id: new Types.ObjectId(derivedId ?? '') });
-        expect(derivedRaw?.isPublish).toBe(true);
-        expect(derivedRaw?.nodes).toEqual([
+        const derived = await repo.findByIdAndAppId({ id: derivedId ?? '', appId });
+        expect(derived?.isPublish).toBe(true);
+        expect(derived?.nodes).toEqual([
           {
             nodeId: 'v2-chat',
             flowNodeType: 'chatNode',
@@ -1337,35 +1547,40 @@ describe('AppVersionRepository live contract (Phase 1A MongoDB)', () => {
             inputs: [{ key: 'model', value: 'new-m' }]
           }
         ]);
-        expect(derivedRaw?.edges).toEqual(legacyEdges);
-        expect(derivedRaw?.referenceSnapshots).toEqual(legacySnapshots);
-        expect(derivedRaw?.resources).toEqual([{ type: 'model', id: 'new-m' }]);
+        expect(derived?.edges).toEqual(legacyEdges);
+        expect(derived?.referenceSnapshots).toEqual(legacySnapshots);
+        expect(derived?.resources).toEqual([{ type: 'model', id: 'new-m' }]);
       });
 
       it('commits with afterCommit, supports ordinary ClientSession, and rolls back active tx writes', async () => {
         const appId = createEntityId();
         const tmbId = createEntityId();
-        const model = getDbRuntime().bindMongoModel<AppVersionMongoDoc, Model<AppVersionMongoDoc>>(
-          appVersionMongoCollection
-        );
+        let expectedCountAfterCommit = 1;
 
-        // 1. 普通非事务 ClientSession 透传
-        const plainSession = await model.db.startSession();
-        try {
-          const { session: nonTxSession } = createManagedDbSession({
-            dialect: 'mongo',
-            datasource: 'main',
-            nativeTx: plainSession
-          });
-          const created = await repo.create({
-            data: { appId, tmbId, versionName: 'plain-session', isPublish: true },
-            tx: nonTxSession
-          });
-          expect(await repo.findByIdAndAppId({ id: created._id, appId, tx: nonTxSession })).toEqual(
-            created
-          );
-        } finally {
-          await plainSession.endSession();
+        // 1. 普通非事务 ClientSession 透传（Mongo 专属）
+        if (backend.name === 'mongo') {
+          expectedCountAfterCommit = 2;
+          const model = getDbRuntime().bindMongoModel<
+            AppVersionMongoDoc,
+            Model<AppVersionMongoDoc>
+          >(appVersionMongoCollection);
+          const plainSession = await model.db.startSession();
+          try {
+            const { session: nonTxSession } = createManagedDbSession({
+              dialect: 'mongo',
+              datasource: 'main',
+              nativeTx: plainSession
+            });
+            const created = await repo.create({
+              data: { appId, tmbId, versionName: 'plain-session', isPublish: true },
+              tx: nonTxSession
+            });
+            expect(
+              await repo.findByIdAndAppId({ id: created._id, appId, tx: nonTxSession })
+            ).toEqual(created);
+          } finally {
+            await plainSession.endSession();
+          }
         }
 
         // 2. 活跃事务提交与事务内 read-your-own-writes（忽略 useReadReplica）
@@ -1382,7 +1597,7 @@ describe('AppVersionRepository live contract (Phase 1A MongoDB)', () => {
             tx
           });
           const inTxPage = await repo.findPageByAppId({ appId, tx, useReadReplica: true });
-          expect(inTxPage.total).toBe(2);
+          expect(inTxPage.total).toBe(expectedCountAfterCommit);
           expect(inTxPage.list.some((item) => item._id === created._id)).toBe(true);
           const inTxStreamed: string[] = [];
           for await (const row of repo.iterateModelResourcesByIds({
@@ -1442,7 +1657,7 @@ describe('AppVersionRepository live contract (Phase 1A MongoDB)', () => {
           })
         ).toBeNull();
         const afterRollback = await repo.findPageByAppId({ appId, useReadReplica: true });
-        expect(afterRollback.total).toBe(2);
+        expect(afterRollback.total).toBe(expectedCountAfterCommit);
         expect(
           (await repo.findByIdAndAppId({ id: committed._id, appId, useReadReplica: true }))
             ?.versionName
@@ -1728,105 +1943,288 @@ describe('AppVersionRepository MongoDB legacy upgrade, bidirectional compat, exp
     }
   });
 
-  it('routes to fallbackMongo in OceanBase hybrid mode, derives mongo tx via repos, and rejects OceanBase/log DbSessions across all 24 methods', async () => {
-    await runPhase1AHybridVerification({
-      collections: [appVersionMongoCollection],
-      verify: async ({ getOceanBaseTxCalls, assertRejectsOceanBaseTx }) => {
-        const repo = injectRepo(AppVersionRepoToken);
-        const appId = createEntityId();
-        const tmbId = createEntityId();
-
-        // 1. 混合模式下通过 repos: [AppVersionRepoToken] 自动推导 mongo 事务方言
-        const createdInTx = await runInTransaction(
-          async (mongoTx) =>
-            repo.create({
-              data: { appId, tmbId, versionName: 'Hybrid Version', isPublish: true },
-              tx: mongoTx
-            }),
-          { repos: [AppVersionRepoToken] }
-        );
-        expect(createdInTx.versionName).toBe('Hybrid Version');
-        expect(getOceanBaseTxCalls()).toBe(0);
-
-        await expect(
-          runInTransaction(
-            async (mongoTx) => {
-              await repo.deleteByAppId({ appId, tx: mongoTx });
-              throw new Error('simulated hybrid rollback');
-            },
-            { repos: [AppVersionRepoToken] }
-          )
-        ).rejects.toThrow('simulated hybrid rollback');
-        expect((await repo.findPageByAppId({ appId })).total).toBe(1);
-        expect(getOceanBaseTxCalls()).toBe(0);
-
-        // 2. 混合模式下所有 24 个仓储方法（含早退分支）传入 OceanBase 事务会话均 fail-closed
-        const allMethodCalls = (
-          tx: Parameters<Parameters<typeof runInTransaction>[0]>[0]
-        ): Array<() => Promise<unknown>> => [
-          () => repo.create({ data: { appId, tmbId }, tx }),
-          () =>
-            repo.createDerivedPublishedVersion({
-              data: { sourceVersionId: 'bad-id', appId, tmbId, nodes: [], resources: [] },
-              tx
-            }),
-          () =>
-            repo.upsertAutoSave({
-              data: { appId, tmbId, nodes: [], edges: [], resources: [] },
-              tx
-            }),
-          () => repo.findByIdAndAppId({ id: 'bad-id', appId, tx }),
-          () => repo.findLatestByAppId({ appId: 'bad-id', tx }),
-          () => repo.findLatestPublishedByAppId({ appId: 'bad-id', tx }),
-          () => repo.findIdByIdAndAppId({ id: 'bad-id', appId, tx }),
-          () => repo.findLatestPublishedIdByAppId({ appId: 'bad-id', tx }),
-          () => repo.existsPublishedAfterId({ appId: 'bad-id', afterId: appId, tx }),
-          () => repo.findPageByAppId({ appId: 'bad-id', tx }),
-          () => repo.findNamesByIds({ ids: [], tx }),
-          () => repo.listNonAutoSaveNamesByAppId({ appId: 'bad-id', tx }),
-          () => repo.findNodesByIds({ ids: [], tx }),
-          () => repo.findWorkflowsByIds({ ids: [], tx }),
-          () => repo.findLatestPublishedWorkflowsByAppIds({ appIds: [], tx }),
-          () => repo.findWorkflowByIdAndAppId({ id: 'bad-id', appId, tx }),
-          () => repo.findResourcesByIdAndAppId({ id: 'bad-id', appId, tx }),
-          () => repo.findModelResourcesByIds({ ids: [], tx }),
-          async () => {
-            for await (const _ of repo.iterateModelResourcesByIds({ ids: [], tx })) {
-              // unreachable
-            }
-          },
-          () =>
-            repo.findResourcesByIdsAndResourceMatchers({
-              ids: [],
-              matchers: [],
-              tx
-            }),
-          () => repo.updateVersionNameByIdAndAppId({ id: 'bad-id', appId, versionName: 'x', tx }),
-          () => repo.updateResourcesByIdAndAppId({ id: 'bad-id', appId, resources: [], tx }),
-          () =>
-            repo.updateNodesAndResourcesByIdAndAppId({
-              id: 'bad-id',
-              appId,
-              data: { nodes: [], resources: [] },
-              tx
-            }),
-          () => repo.deleteByAppId({ appId: 'bad-id', tx })
-        ];
-
-        for (let idx = 0; idx < 24; idx++) {
-          await assertRejectsOceanBaseTx((obTx) => allMethodCalls(obTx)[idx]());
-        }
-
-        // 3. datasource: 'log' 的 DbSession 传入 main 仓储同样全部 fail-closed
-        for (let idx = 0; idx < 24; idx++) {
-          await expect(
-            runInTransaction((logTx) => allMethodCalls(logTx)[idx](), {
-              dialect: 'mongo',
-              datasource: 'log'
-            })
-          ).rejects.toThrow(/datasource mismatch/i);
-        }
+  it('verifies OceanBase adversarial cases (concurrent upsertAutoSave, 80KB text, PAD SPACE, backslash, ORxIN budget, foreign tx, and SeekDB EXPLAIN)', async () => {
+    const obUri = process.env.FASTGPT_TEST_OCEANBASE_URI?.trim();
+    if (!obUri) {
+      if (process.env.FASTGPT_TEST_REQUIRED_OCEANBASE === '1') {
+        throw new Error('FASTGPT_TEST_OCEANBASE_URI is required');
       }
+      return;
+    }
+
+    const { createOceanBaseTestHarness } = await import('@fastgpt/dal/testing');
+    const harness = await createOceanBaseTestHarness({
+      uri: obUri,
+      tables: [AppVersionTableName, AppVersionResourceTableName],
+      ddls: [APP_VERSION_OCEANBASE_DDL, APP_VERSION_RESOURCE_OCEANBASE_DDL]
     });
-  });
+    const repo = injectRepo(AppVersionRepoToken);
+    const obDb = harness.db as Kysely<AppVersionDatabase>;
+
+    try {
+      const appId = createEntityId();
+      const tmbId = createEntityId();
+
+      // 1. 并发首次 upsertAutoSave 竞争 fg_av_autosave_uniq：严格仅产生 1 条草稿且无 DbUniqueConflictError 外抛
+      const [autoA, autoB] = await Promise.all([
+        repo.upsertAutoSave({
+          data: {
+            appId,
+            tmbId,
+            nodes: [makeNode('race-a')],
+            edges: [],
+            resources: [{ type: 'model', id: 'm-race-a' }],
+            versionName: 'race-a'
+          }
+        }),
+        repo.upsertAutoSave({
+          data: {
+            appId,
+            tmbId,
+            nodes: [makeNode('race-b')],
+            edges: [],
+            resources: [{ type: 'model', id: 'm-race-b' }],
+            versionName: 'race-b'
+          }
+        })
+      ]);
+      expect(autoA._id).toBe(autoB._id);
+      const autoCountRow = await obDb
+        .selectFrom(AppVersionTableName)
+        .select((eb) => eb.fn.countAll<string>().as('cnt'))
+        .where('app_id', '=', appId)
+        .where('is_auto_save', '=', 1)
+        .executeTakeFirstOrThrow();
+      expect(Number(autoCountRow.cnt)).toBe(1);
+
+      // 2. 80KB MEDIUMTEXT versionName & resourceId + PAD SPACE 尾空格精确区分 + 反斜杠原值匹配
+      const longName = '版'.repeat(28_000); // > 80KB UTF-8
+      const longModelId = `model-${'x'.repeat(70_000)}`;
+      const backslashModelId = 'vendor\\model_100%!_test';
+      const createdEdge = await repo.create({
+        data: {
+          appId,
+          tmbId,
+          isPublish: true,
+          versionName: longName,
+          chatConfig: {},
+          resources: [
+            { type: 'model', id: longModelId },
+            { type: 'model', id: 'm1' },
+            { type: 'model', id: backslashModelId }
+          ]
+        }
+      });
+      const loadedEdge = await repo.findByIdAndAppId({ id: createdEdge._id, appId });
+      expect(loadedEdge?.versionName).toBe(longName);
+      expect(loadedEdge?.chatConfig).toEqual({ variables: [], entryPoints: [] });
+      // 验证原始 SQL 写入空对象 `{}` 在读出口保持原样不被虚构空数组
+      const rawEmptyCfgId = createEntityId();
+      await obDb
+        .insertInto(AppVersionTableName)
+        .values({
+          _id: rawEmptyCfgId,
+          tmb_id: tmbId,
+          app_id: appId,
+          time: new Date(),
+          nodes: '[]',
+          edges: '[]',
+          chat_config: '{}'
+        })
+        .execute();
+      expect((await repo.findByIdAndAppId({ id: rawEmptyCfgId, appId }))?.chatConfig).toEqual({});
+
+      // 尾空格精确匹配：查询 'm1 ' 不得误命中 'm1'
+      expect(
+        await repo.findResourcesByIdsAndResourceMatchers({
+          ids: [createdEdge._id],
+          matchers: [{ type: 'model', ids: ['m1 '] }]
+        })
+      ).toEqual([]);
+      expect(
+        await repo.findResourcesByIdsAndResourceMatchers({
+          ids: [createdEdge._id],
+          matchers: [{ type: 'model', ids: ['m1'] }]
+        })
+      ).toHaveLength(1);
+      expect(
+        await repo.findModelResourcesByIds({
+          ids: [createdEdge._id],
+          modelIds: ['VENDOR\\MODEL_100%!_TEST']
+        })
+      ).toHaveLength(1);
+      expect(
+        await repo.findModelResourcesByIds({
+          ids: [createdEdge._id],
+          modelIds: [longModelId.toUpperCase()]
+        })
+      ).toHaveLength(1);
+
+      // 3. 大规模 OR x IN 多分支参数预算：单条 SQL 绑定参数稳定 <= 1,500 且准确命中
+      const executor = obDb.getExecutor();
+      const budgetSpy = vi.spyOn(executor, 'executeQuery');
+      try {
+        const largeMatchers = Array.from({ length: 10 }, (_, idx) => ({
+          type: (idx % 2 === 0 ? 'model' : 'dataset') as 'model' | 'dataset',
+          ids: Array.from({ length: 200 }, (__, j) =>
+            idx === 0 && j === 199 ? 'm1' : `miss-${idx}-${j}`
+          )
+        }));
+        const matched = await repo.findResourcesByIdsAndResourceMatchers({
+          ids: [createdEdge._id],
+          matchers: largeMatchers
+        });
+        expect(matched.map((item) => item._id)).toEqual([createdEdge._id]);
+        for (const call of budgetSpy.mock.calls) {
+          expect(call[0]?.parameters.length ?? 0).toBeLessThanOrEqual(1_500);
+        }
+      } finally {
+        budgetSpy.mockRestore();
+      }
+
+      // 4. 所有 25 个方法首行拒绝外方言（mongo）与 log 数据源 DbSession（含空数组与非法 ID 早退）
+      const { session: foreignMongoTx } = createManagedDbSession({
+        dialect: 'mongo',
+        datasource: 'main',
+        nativeTx: {}
+      });
+      const { session: logObTx } = createManagedDbSession({
+        dialect: 'oceanbase',
+        datasource: 'log',
+        nativeTx: obDb
+      });
+      const allMethodCalls = (
+        tx: Parameters<Parameters<typeof runInTransaction>[0]>[0]
+      ): Array<() => Promise<unknown>> => [
+        () => repo.create({ data: { appId, tmbId }, tx }),
+        () =>
+          repo.createDerivedPublishedVersion({
+            data: { sourceVersionId: 'bad-id', appId, tmbId, nodes: [], resources: [] },
+            tx
+          }),
+        () =>
+          repo.upsertAutoSave({
+            data: { appId, tmbId, nodes: [], edges: [], resources: [] },
+            tx
+          }),
+        () => repo.findByIdAndAppId({ id: 'bad-id', appId, tx }),
+        () => repo.findLatestByAppId({ appId: 'bad-id', tx }),
+        () => repo.findLatestPublishedByAppId({ appId: 'bad-id', tx }),
+        () => repo.findIdByIdAndAppId({ id: 'bad-id', appId, tx }),
+        () => repo.findLatestPublishedIdByAppId({ appId: 'bad-id', tx }),
+        () => repo.existsPublishedAfterId({ appId: 'bad-id', afterId: appId, tx }),
+        () => repo.findPageByAppId({ appId: 'bad-id', tx }),
+        () => repo.findNamesByIds({ ids: [], tx }),
+        () => repo.findListNamesByIds({ ids: [], tx }),
+        () => repo.listNonAutoSaveNamesByAppId({ appId: 'bad-id', tx }),
+        () => repo.findNodesByIds({ ids: [], tx }),
+        () => repo.findWorkflowsByIds({ ids: [], tx }),
+        () => repo.findLatestPublishedWorkflowsByAppIds({ appIds: [], tx }),
+        () => repo.findWorkflowByIdAndAppId({ id: 'bad-id', appId, tx }),
+        () => repo.findResourcesByIdAndAppId({ id: 'bad-id', appId, tx }),
+        () => repo.findModelResourcesByIds({ ids: [], tx }),
+        async () => {
+          for await (const _ of repo.iterateModelResourcesByIds({ ids: [], tx })) {
+            // unreachable
+          }
+        },
+        () => repo.findResourcesByIdsAndResourceMatchers({ ids: [], matchers: [], tx }),
+        () => repo.updateVersionNameByIdAndAppId({ id: 'bad-id', appId, versionName: 'x', tx }),
+        () => repo.updateResourcesByIdAndAppId({ id: 'bad-id', appId, resources: [], tx }),
+        () =>
+          repo.updateNodesAndResourcesByIdAndAppId({
+            id: 'bad-id',
+            appId,
+            data: { nodes: [], resources: [] },
+            tx
+          }),
+        () => repo.deleteByAppId({ appId: 'bad-id', tx })
+      ];
+      for (const invoke of allMethodCalls(foreignMongoTx)) {
+        await expect(invoke()).rejects.toBeInstanceOf(DbConfigurationError);
+      }
+      for (const invoke of allMethodCalls(logObTx)) {
+        await expect(invoke()).rejects.toThrow(/datasource mismatch/i);
+      }
+
+      // 5. 灌入多租户噪声行 + ANALYZE TABLE，捕获仓储真实编译 SQL 验证 SeekDB EXPLAIN 索引命中
+      const noiseParents = Array.from({ length: 120 }, (_, i) => ({
+        _id: createEntityId(),
+        tmb_id: tmbId,
+        app_id: createEntityId(),
+        time: new Date(Date.UTC(2026, 5, 1, 0, 0, i)),
+        nodes: '[]',
+        edges: '[]',
+        reference_snapshots: null,
+        chat_config: null,
+        is_publish: i % 2 === 0 ? 1 : 0,
+        is_auto_save: null,
+        version_name: `noise-${i}`,
+        resources: JSON.stringify([{ type: 'model', id: `noise-model-${i}` }]),
+        resource_refs: null
+      }));
+      await obDb.insertInto(AppVersionTableName).values(noiseParents).execute();
+      await obDb
+        .insertInto(AppVersionResourceTableName)
+        .values(
+          noiseParents.map((row, i) => ({
+            version_id: row._id,
+            app_id: row.app_id,
+            seq: 0,
+            resource_type: 'model',
+            resource_id: `noise-model-${i}`
+          }))
+        )
+        .execute();
+      await sql.raw(`ANALYZE TABLE \`${AppVersionTableName}\``).execute(obDb);
+      await sql.raw(`ANALYZE TABLE \`${AppVersionResourceTableName}\``).execute(obDb);
+
+      const explainCaptured = async (run: () => Promise<unknown>): Promise<string[]> => {
+        const spy = vi.spyOn(executor, 'executeQuery');
+        const queries: CompiledQuery[] = [];
+        try {
+          await run();
+          for (const call of spy.mock.calls) {
+            if (call[0] !== undefined) {
+              queries.push(call[0]);
+            }
+          }
+        } finally {
+          spy.mockRestore();
+        }
+        expect(queries.length).toBeGreaterThan(0);
+        const plans: string[] = [];
+        for (const query of queries) {
+          const result = await obDb.executeQuery<Record<string, unknown>>(
+            CompiledQuery.raw(`EXPLAIN ${query.sql}`, [...query.parameters])
+          );
+          plans.push(JSON.stringify(result.rows));
+        }
+        return plans;
+      };
+
+      const latestPlans = await explainCaptured(() => repo.findLatestByAppId({ appId }));
+      expect(latestPlans[0]).toContain('fg_av_app_time_id');
+
+      const latestPubPlans = await explainCaptured(() =>
+        repo.findLatestPublishedByAppId({ appId })
+      );
+      expect(latestPubPlans[0]).toContain('fg_av_app_pub_time_id');
+
+      const modelResPlans = await explainCaptured(() =>
+        repo.findModelResourcesByIds({
+          ids: [createdEdge._id],
+          modelIds: ['m1']
+        })
+      );
+      expect(modelResPlans[0]).toMatch(/fg_avr_type_ridl_ver|fg_avr_ver_type/);
+
+      const pagePlans = await explainCaptured(() =>
+        repo.findPageByAppId({ appId, isPublish: true, offset: 0, limit: 10 })
+      );
+      expect(pagePlans.every((plan) => plan.includes('fg_av_app_pub_time_id'))).toBe(true);
+    } finally {
+      await harness.close();
+    }
+  }, 120_000);
 });

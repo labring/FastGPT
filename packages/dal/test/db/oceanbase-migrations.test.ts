@@ -285,6 +285,30 @@ describe('@fastgpt/dal OceanBase versioned DDL migrator (L0)', () => {
     expect(coreOceanBaseDdls.flatMap((ddl) => extractOceanBaseCreateTableNames(ddl))).toContain(
       'app_registrations'
     );
+    const appCoreMigration = coreOceanBaseDdlMigrations.find(
+      (migration) => migration.id === '20261215_1700_app_core'
+    );
+    expect(appCoreMigration).toBeDefined();
+    expect(appCoreMigration?.datasource).toBe('main');
+    expect(appCoreMigration?.up.flatMap((ddl) => extractOceanBaseCreateTableNames(ddl))).toEqual([
+      'app_versions',
+      'app_version_resources',
+      'apps',
+      'app_ancestors',
+      'app_model_issues'
+    ]);
+    const allRegisteredTables = coreOceanBaseDdls.flatMap((ddl) =>
+      extractOceanBaseCreateTableNames(ddl)
+    );
+    for (const table of [
+      'app_versions',
+      'app_version_resources',
+      'apps',
+      'app_ancestors',
+      'app_model_issues'
+    ]) {
+      expect(allRegisteredTables).toContain(table);
+    }
 
     // 校验和忽略 CRLF 与首尾空白，且不受 description 或 down 变动影响；up 变更立即改变校验和
     const baseMigration: OceanBaseDdlMigration = {

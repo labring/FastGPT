@@ -64,6 +64,7 @@ describe('@fastgpt/service/common/db/oceanbaseMigrations', () => {
         '20261215_1300_cancel_group_org',
         '20261215_1400_resource_permissions',
         '20261215_1500_identity_team_core',
+        '20261215_1700_app_core',
         '20261215_1800_agent_skills'
       ])
     );
@@ -105,6 +106,11 @@ describe('@fastgpt/service/common/db/oceanbaseMigrations', () => {
     expect(executedSql.some((s) => s.includes('`teams`'))).toBe(true);
     expect(executedSql.some((s) => s.includes('`team_members`'))).toBe(true);
     expect(executedSql.some((s) => s.includes('`user_external_accounts`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`app_versions`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`app_version_resources`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`apps`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`app_ancestors`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`app_model_issues`'))).toBe(true);
     expect(executedSql.some((s) => s.includes('`agent_skills_versions`'))).toBe(true);
     expect(executedSql.some((s) => s.includes('`agent_skills`'))).toBe(true);
     expect(executedSql.some((s) => s.includes('`agent_skill_categories`'))).toBe(true);

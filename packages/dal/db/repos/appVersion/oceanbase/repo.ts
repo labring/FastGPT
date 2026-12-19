@@ -1,0 +1,1426 @@
+import { createHash } from 'node:crypto';
+import { sql, type Kysely } from 'kysely';
+import {
+  createEntityId,
+  EntityIdSchema,
+  toUniqueEntityIds
+} from '@fastgpt/global/common/string/entityId';
+import { AppResourcesSchema, type AppResource } from '@fastgpt/global/core/app/type';
+import {
+  chunkOceanBaseByParamBudget,
+  DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
+  DEFAULT_OCEANBASE_MAX_BIND_PARAMS,
+  OceanBaseRepositoryBase,
+  parseOceanBaseJsonColumn,
+  parseOceanBaseTinyIntBoolean
+} from '../../../oceanbase/base';
+import { clampQueryLimit, clampQueryOffset, dedupeNonEmptyStrings } from '../../../parse';
+import type { DbRuntime } from '../../../runtime';
+import type { DbReadOptions, DbSession, DbWriteOptions } from '../../../types';
+import {
+  AppVersionListItemReadSchema,
+  AppVersionListNameReadSchema,
+  AppVersionNameReadSchema,
+  AppVersionNameWriteSchema,
+  AppVersionNodesReadSchema,
+  AppVersionReadSchema,
+  AppVersionResourceMatcherSchema,
+  AppVersionResourcesReadSchema,
+  AppVersionWorkflowReadSchema,
+  CreateAppVersionWriteSchema,
+  CreateDerivedPublishedAppVersionWriteSchema,
+  DEFAULT_APP_VERSION_PAGE_LIMIT,
+  MAX_APP_VERSION_PAGE_LIMIT,
+  UpdateAppVersionNodesAndResourcesWriteSchema,
+  UpsertAutoSaveAppVersionWriteSchema,
+  type AppVersionDTO,
+  type AppVersionListItemDTO,
+  type AppVersionListNameDTO,
+  type AppVersionNameDTO,
+  type AppVersionNodesDTO,
+  type AppVersionRepository,
+  type AppVersionResourceMatcher,
+  type AppVersionResourcesDTO,
+  type AppVersionWorkflowDTO,
+  type CreateAppVersionWriteInput,
+  type CreateDerivedPublishedAppVersionWriteInput,
+  type UpdateAppVersionNodesAndResourcesWriteInput,
+  type UpsertAutoSaveAppVersionWriteInput
+} from '../repo.type';
+import {
+  APP_VERSION_AUTOSAVE_UNIQUE_KEY,
+  AppVersionResourceTableName,
+  AppVersionTableName,
+  type AppVersionDatabase,
+  type AppVersionSelectableRow
+} from './table';
+
+const APP_VERSION_SELECT_COLUMNS = [
+  '_id',
+  'tmb_id',
+  'app_id',
+  'time',
+  'nodes',
+  'edges',
+  'reference_snapshots',
+  'chat_config',
+  'is_publish',
+  'is_auto_save',
+  'version_name',
+  'resources',
+  'resource_refs'
+] as const;
+
+const APP_VERSION_LIST_COLUMNS = [
+  '_id',
+  'app_id',
+  'tmb_id',
+  'version_name',
+  'time',
+  'is_publish'
+] as const;
+
+const APP_VERSION_NAME_COLUMNS = ['_id', 'version_name'] as const;
+const APP_VERSION_LIST_NAME_COLUMNS = ['_id', 'app_id', 'version_name', 'time'] as const;
+const APP_VERSION_RESOURCES_COLUMNS = ['_id', 'resources'] as const;
+const APP_VERSION_NODES_COLUMNS = ['_id', 'app_id', 'nodes'] as const;
+const APP_VERSION_WORKFLOW_COLUMNS = [
+  '_id',
+  'app_id',
+  'nodes',
+  'edges',
+  'chat_config',
+  'reference_snapshots',
+  'resources'
+] as const;
+
+const ENTITY_ID_REGEX_SQL = '^[0-9a-fA-F]{24}$';
+const MODEL_MATCHER_PARAM_BUDGET = 750;
+
+const sha256Hex = (value: string): string =>
+  createHash('sha256').update(value, 'utf8').digest('hex');
+
+const toBinaryUtf8Expr = (value: string) =>
+  sql`CONVERT(${Buffer.from(value, 'utf8')} USING utf8mb4) COLLATE utf8mb4_bin`;
+
+/** 对齐 Mongoose `chatConfigType` 写入默认值：传入对象时补齐缺失的 `variables` / `entryPoints` 空数组（读出口仍保持原样）。 */
+const normalizeChatConfigForWrite = (
+  chatConfig: Record<string, unknown> | undefined
+): Record<string, unknown> | undefined => {
+  if (chatConfig === undefined) {
+    return undefined;
+  }
+  return {
+    ...chatConfig,
+    variables: chatConfig.variables !== undefined ? chatConfig.variables : [],
+    entryPoints: chatConfig.entryPoints !== undefined ? chatConfig.entryPoints : []
+  };
+};
+
+const mapFullRow = (row: Omit<AppVersionSelectableRow, 'auto_save_app_id'>) => ({
+  _id: row._id,
+  tmbId: row.tmb_id,
+  appId: row.app_id,
+  time: row.time,
+  nodes: parseOceanBaseJsonColumn(row.nodes),
+  edges: parseOceanBaseJsonColumn(row.edges),
+  referenceSnapshots: parseOceanBaseJsonColumn(row.reference_snapshots),
+  chatConfig: parseOceanBaseJsonColumn(row.chat_config),
+  isPublish: parseOceanBaseTinyIntBoolean(row.is_publish),
+  isAutoSave: parseOceanBaseTinyIntBoolean(row.is_auto_save),
+  versionName: row.version_name,
+  resources: parseOceanBaseJsonColumn(row.resources),
+  resourceRefs: parseOceanBaseJsonColumn(row.resource_refs)
+});
+
+const mapWorkflowRow = (row: {
+  _id: string;
+  app_id: string;
+  nodes: unknown;
+  edges: unknown;
+  chat_config: unknown;
+  reference_snapshots: unknown;
+  resources: unknown;
+}) => ({
+  _id: row._id,
+  appId: row.app_id,
+  nodes: parseOceanBaseJsonColumn(row.nodes),
+  edges: parseOceanBaseJsonColumn(row.edges),
+  chatConfig: parseOceanBaseJsonColumn(row.chat_config),
+  referenceSnapshots: parseOceanBaseJsonColumn(row.reference_snapshots),
+  resources: parseOceanBaseJsonColumn(row.resources)
+});
+
+const mapResourcesRow = (row: { _id: string; resources: unknown }) => ({
+  _id: row._id,
+  resources: parseOceanBaseJsonColumn(row.resources)
+});
+
+const mapNodesRow = (row: { _id: string; app_id: string; nodes: unknown }) => ({
+  _id: row._id,
+  appId: row.app_id,
+  nodes: parseOceanBaseJsonColumn(row.nodes)
+});
+
+const mapListItemRow = (row: {
+  _id: string;
+  app_id: string;
+  tmb_id: string | null;
+  version_name: string | null;
+  time: Date | null;
+  is_publish: number | null;
+}) => ({
+  _id: row._id,
+  appId: row.app_id,
+  tmbId: row.tmb_id,
+  versionName: row.version_name,
+  time: row.time,
+  isPublish: parseOceanBaseTinyIntBoolean(row.is_publish)
+});
+
+const mapNameRow = (row: { _id: string; version_name: string | null }) => ({
+  _id: row._id,
+  versionName: row.version_name
+});
+
+const mapListNameRow = (row: {
+  _id: string;
+  app_id: string;
+  version_name: string | null;
+  time: Date | null;
+}) => ({
+  _id: row._id,
+  appId: row.app_id,
+  versionName: row.version_name,
+  time: row.time
+});
+
+const dedupeIdsCaseInsensitive = (values: readonly string[]): string[] => {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const raw of dedupeNonEmptyStrings(values)) {
+    const lower = raw.toLowerCase();
+    if (seen.has(lower)) {
+      continue;
+    }
+    seen.add(lower);
+    result.push(lower);
+  }
+  return result;
+};
+
+type CompiledMatcherGroup = {
+  type: string;
+  ids: string[];
+};
+
+const splitMatcherGroupsByBudget = (
+  matchers: readonly AppVersionResourceMatcher[]
+): CompiledMatcherGroup[][] => {
+  const segments: CompiledMatcherGroup[] = [];
+  for (const rawMatcher of matchers) {
+    const matcher = AppVersionResourceMatcherSchema.parse(rawMatcher);
+    const uniqueIds = dedupeNonEmptyStrings(matcher.ids);
+    if (uniqueIds.length === 0) {
+      continue;
+    }
+    // 单个 matcher 内部按 2 参数/ID（hash + BINARY）切分，避免单分支超参数预算
+    const maxIdsPerSegment = Math.max(1, Math.floor((MODEL_MATCHER_PARAM_BUDGET - 1) / 2));
+    for (let index = 0; index < uniqueIds.length; index += maxIdsPerSegment) {
+      segments.push({
+        type: matcher.type,
+        ids: uniqueIds.slice(index, index + maxIdsPerSegment)
+      });
+    }
+  }
+  if (segments.length === 0) {
+    return [];
+  }
+  return chunkOceanBaseByParamBudget({
+    items: segments,
+    estimateParams: (segment) => 1 + segment.ids.length * 2,
+    maxParams: MODEL_MATCHER_PARAM_BUDGET
+  });
+};
+
+/** AppVersion 仓储的 OceanBase（4.3+ / SeekDB，Kysely + mysql2）策略实现。 */
+export class OceanBaseAppVersionRepository
+  extends OceanBaseRepositoryBase<
+    AppVersionDatabase,
+    typeof AppVersionTableName,
+    typeof AppVersionReadSchema
+  >
+  implements AppVersionRepository
+{
+  constructor(runtime?: DbRuntime) {
+    super({
+      tableName: AppVersionTableName,
+      readSchema: AppVersionReadSchema,
+      runtime
+    });
+  }
+
+  private async replaceResourceIndexRows({
+    executor,
+    versionId,
+    appId,
+    resources,
+    activeTx
+  }: {
+    executor: Kysely<AppVersionDatabase>;
+    versionId: string;
+    appId: string;
+    resources: readonly AppResource[];
+    activeTx: DbSession;
+  }): Promise<void> {
+    await executor
+      .deleteFrom(AppVersionResourceTableName)
+      .where('version_id', '=', versionId)
+      .execute();
+    if (resources.length === 0) {
+      return;
+    }
+    await this.insertChunked({
+      table: AppVersionResourceTableName,
+      rows: resources.map((item, seq) => ({
+        version_id: versionId,
+        app_id: appId,
+        seq,
+        resource_type: item.type,
+        resource_id: item.id
+      })),
+      tx: activeTx
+    });
+  }
+
+  private async insertVersionAndResources({
+    executor,
+    activeTx,
+    row,
+    resources
+  }: {
+    executor: Kysely<AppVersionDatabase>;
+    activeTx: DbSession;
+    row: {
+      _id: string;
+      tmb_id: string;
+      app_id: string;
+      time: Date;
+      nodes: string;
+      edges: string;
+      reference_snapshots: string | null;
+      chat_config: string | null;
+      is_publish: number | null;
+      is_auto_save: number | null;
+      version_name: string | null;
+      resources: string | null;
+      resource_refs: string | null;
+    };
+    resources?: readonly AppResource[];
+  }): Promise<void> {
+    await this.withUniqueConflict(
+      () => executor.insertInto(AppVersionTableName).values(row).execute(),
+      { table: AppVersionTableName }
+    );
+    if (resources !== undefined && resources.length > 0) {
+      await this.insertChunked({
+        table: AppVersionResourceTableName,
+        rows: resources.map((item, seq) => ({
+          version_id: row._id,
+          app_id: row.app_id,
+          seq,
+          resource_type: item.type,
+          resource_id: item.id
+        })),
+        tx: activeTx
+      });
+    }
+  }
+
+  private async queryModelResourceChunk({
+    executor,
+    idChunk,
+    lowerModelIdChunk
+  }: {
+    executor: Kysely<AppVersionDatabase>;
+    idChunk: readonly string[];
+    lowerModelIdChunk?: readonly string[];
+  }): Promise<AppVersionResourcesDTO[]> {
+    const rows = await executor
+      .selectFrom(AppVersionTableName)
+      .select(APP_VERSION_RESOURCES_COLUMNS)
+      .where('_id', 'in', idChunk)
+      .where((eb) =>
+        eb.exists((sub) => {
+          let existsQuery = sub
+            .selectFrom(AppVersionResourceTableName)
+            .select(sql<number>`1`.as('matched'))
+            .whereRef(
+              `${AppVersionResourceTableName}.version_id`,
+              '=',
+              `${AppVersionTableName}._id`
+            )
+            .where(`${AppVersionResourceTableName}.resource_type`, '=', 'model');
+          if (lowerModelIdChunk !== undefined) {
+            const hashes = lowerModelIdChunk.map(sha256Hex);
+            existsQuery = existsQuery
+              .where(`${AppVersionResourceTableName}.resource_id_lower_hash`, 'in', hashes)
+              .where(
+                sql<boolean>`LOWER(${sql.ref(`${AppVersionResourceTableName}.resource_id`)}) IN (${sql.join(
+                  lowerModelIdChunk.map(toBinaryUtf8Expr)
+                )})`
+              );
+          }
+          return existsQuery;
+        })
+      )
+      .execute();
+
+    return this.parseList(rows.map(mapResourcesRow), AppVersionResourcesReadSchema);
+  }
+
+  async create({
+    data,
+    tx
+  }: {
+    data: CreateAppVersionWriteInput;
+    tx?: DbSession;
+  }): Promise<AppVersionDTO> {
+    const writeTx = this.prepareWriteTx(tx);
+    const parsed = CreateAppVersionWriteSchema.parse(data);
+    const id = parsed.id ?? createEntityId();
+    const time = parsed.time ?? new Date();
+    const nodes = parsed.nodes ?? [];
+    const edges = parsed.edges ?? [];
+    const chatConfig = normalizeChatConfigForWrite(parsed.chatConfig);
+
+    const row = {
+      _id: id,
+      tmb_id: parsed.tmbId,
+      app_id: parsed.appId,
+      time,
+      nodes: JSON.stringify(nodes),
+      edges: JSON.stringify(edges),
+      reference_snapshots:
+        parsed.referenceSnapshots !== undefined ? JSON.stringify(parsed.referenceSnapshots) : null,
+      chat_config: chatConfig !== undefined ? JSON.stringify(chatConfig) : null,
+      is_publish: parsed.isPublish !== undefined ? (parsed.isPublish ? 1 : 0) : null,
+      is_auto_save: parsed.isAutoSave !== undefined ? (parsed.isAutoSave ? 1 : 0) : null,
+      version_name: parsed.versionName ?? null,
+      resources: parsed.resources !== undefined ? JSON.stringify(parsed.resources) : null,
+      resource_refs: null
+    };
+
+    if (parsed.resources === undefined || parsed.resources.length === 0) {
+      await this.withUniqueConflict(
+        () => writeTx.executor.insertInto(AppVersionTableName).values(row).execute(),
+        { table: AppVersionTableName }
+      );
+    } else {
+      await writeTx.run(async (exec, activeTx) => {
+        await this.insertVersionAndResources({
+          executor: exec,
+          activeTx,
+          row,
+          resources: parsed.resources
+        });
+      });
+    }
+
+    return this.parseRow({
+      _id: id,
+      tmbId: parsed.tmbId,
+      appId: parsed.appId,
+      time,
+      nodes,
+      edges,
+      ...(parsed.referenceSnapshots !== undefined
+        ? { referenceSnapshots: parsed.referenceSnapshots }
+        : {}),
+      ...(chatConfig !== undefined ? { chatConfig } : {}),
+      ...(parsed.isPublish !== undefined ? { isPublish: parsed.isPublish } : {}),
+      ...(parsed.isAutoSave !== undefined ? { isAutoSave: parsed.isAutoSave } : {}),
+      ...(parsed.versionName !== undefined ? { versionName: parsed.versionName } : {}),
+      ...(parsed.resources !== undefined ? { resources: parsed.resources } : {})
+    });
+  }
+
+  async createDerivedPublishedVersion({
+    data,
+    tx
+  }: {
+    data: CreateDerivedPublishedAppVersionWriteInput;
+    tx?: DbSession;
+  }): Promise<string | null> {
+    const writeTx = this.prepareWriteTx(tx);
+    const parsed = CreateDerivedPublishedAppVersionWriteSchema.parse(data);
+    const newId = createEntityId();
+    const time = parsed.time ?? new Date();
+
+    return writeTx.run(async (exec, activeTx) => {
+      const sourceRow = await exec
+        .selectFrom(AppVersionTableName)
+        .select(['_id', 'edges', 'reference_snapshots'])
+        .where('_id', '=', parsed.sourceVersionId)
+        .where('app_id', '=', parsed.appId)
+        .limit(1)
+        .executeTakeFirst();
+      if (sourceRow === undefined) {
+        return null;
+      }
+
+      const sourceEdges = parseOceanBaseJsonColumn(sourceRow.edges);
+      const sourceRefSnapshots = parseOceanBaseJsonColumn(sourceRow.reference_snapshots);
+      const chatConfig = normalizeChatConfigForWrite(parsed.chatConfig);
+
+      await this.insertVersionAndResources({
+        executor: exec,
+        activeTx,
+        row: {
+          _id: newId,
+          tmb_id: parsed.tmbId,
+          app_id: parsed.appId,
+          time,
+          nodes: JSON.stringify(parsed.nodes),
+          edges: JSON.stringify(Array.isArray(sourceEdges) ? sourceEdges : []),
+          reference_snapshots:
+            sourceRefSnapshots !== undefined && sourceRefSnapshots !== null
+              ? JSON.stringify(sourceRefSnapshots)
+              : null,
+          chat_config: chatConfig !== undefined ? JSON.stringify(chatConfig) : null,
+          is_publish: 1,
+          is_auto_save: null,
+          version_name: parsed.versionName ?? null,
+          resources: JSON.stringify(parsed.resources),
+          resource_refs: null
+        },
+        resources: parsed.resources
+      });
+
+      return this.parseRow(newId, EntityIdSchema);
+    });
+  }
+
+  async upsertAutoSave({
+    data,
+    tx
+  }: {
+    data: UpsertAutoSaveAppVersionWriteInput;
+    tx?: DbSession;
+  }): Promise<AppVersionWorkflowDTO> {
+    const writeTx = this.prepareWriteTx(tx);
+    const parsed = UpsertAutoSaveAppVersionWriteSchema.parse(data);
+    const time = parsed.time ?? new Date();
+    const chatConfig = normalizeChatConfigForWrite(parsed.chatConfig);
+
+    return writeTx.run(async (exec, activeTx) => {
+      const updateExisting = async (existingId: string): Promise<AppVersionWorkflowDTO> => {
+        const updatePayload: {
+          tmb_id: string;
+          time: Date;
+          nodes: string;
+          edges: string;
+          resources: string;
+          chat_config?: string;
+          reference_snapshots?: string;
+          version_name?: string;
+        } = {
+          tmb_id: parsed.tmbId,
+          time,
+          nodes: JSON.stringify(parsed.nodes),
+          edges: JSON.stringify(parsed.edges),
+          resources: JSON.stringify(parsed.resources),
+          ...(chatConfig !== undefined ? { chat_config: JSON.stringify(chatConfig) } : {}),
+          ...(parsed.referenceSnapshots !== undefined
+            ? { reference_snapshots: JSON.stringify(parsed.referenceSnapshots) }
+            : {}),
+          ...(parsed.versionName !== undefined ? { version_name: parsed.versionName } : {})
+        };
+
+        await exec
+          .updateTable(AppVersionTableName)
+          .set(updatePayload)
+          .where('_id', '=', existingId)
+          .where('app_id', '=', parsed.appId)
+          .limit(1)
+          .execute();
+
+        await this.replaceResourceIndexRows({
+          executor: exec,
+          versionId: existingId,
+          appId: parsed.appId,
+          resources: parsed.resources,
+          activeTx
+        });
+
+        const updatedRow = await exec
+          .selectFrom(AppVersionTableName)
+          .select(APP_VERSION_WORKFLOW_COLUMNS)
+          .where('_id', '=', existingId)
+          .where('app_id', '=', parsed.appId)
+          .limit(1)
+          .executeTakeFirstOrThrow();
+
+        return this.parseRow(mapWorkflowRow(updatedRow), AppVersionWorkflowReadSchema);
+      };
+
+      const existing = await exec
+        .selectFrom(AppVersionTableName)
+        .select('_id')
+        .where('app_id', '=', parsed.appId)
+        .where('is_auto_save', '=', 1)
+        .orderBy('_id', 'asc')
+        .limit(1)
+        .forUpdate()
+        .executeTakeFirst();
+      if (existing !== undefined) {
+        return updateExisting(existing._id);
+      }
+
+      const newId = createEntityId();
+      try {
+        await this.withUniqueConflict(
+          () =>
+            exec
+              .insertInto(AppVersionTableName)
+              .values({
+                _id: newId,
+                tmb_id: parsed.tmbId,
+                app_id: parsed.appId,
+                time,
+                nodes: JSON.stringify(parsed.nodes),
+                edges: JSON.stringify(parsed.edges),
+                reference_snapshots:
+                  parsed.referenceSnapshots !== undefined
+                    ? JSON.stringify(parsed.referenceSnapshots)
+                    : null,
+                chat_config: chatConfig !== undefined ? JSON.stringify(chatConfig) : null,
+                is_publish: null,
+                is_auto_save: 1,
+                version_name: parsed.versionName ?? null,
+                resources: JSON.stringify(parsed.resources),
+                resource_refs: null
+              })
+              .execute(),
+          { table: AppVersionTableName }
+        );
+      } catch (error) {
+        // 并发首次自动保存命中 fg_av_autosave_uniq（OceanBase 单语句回滚不中止事务）：重读胜出草稿并覆盖更新。
+        if (
+          !this.isUniqueConflictOnKey({
+            error,
+            table: AppVersionTableName,
+            keyNames: [APP_VERSION_AUTOSAVE_UNIQUE_KEY]
+          })
+        ) {
+          throw error;
+        }
+        const winner = await exec
+          .selectFrom(AppVersionTableName)
+          .select('_id')
+          .where('app_id', '=', parsed.appId)
+          .where('is_auto_save', '=', 1)
+          .orderBy('_id', 'asc')
+          .limit(1)
+          .forUpdate()
+          .executeTakeFirstOrThrow();
+        return updateExisting(winner._id);
+      }
+
+      if (parsed.resources.length > 0) {
+        await this.insertChunked({
+          table: AppVersionResourceTableName,
+          rows: parsed.resources.map((item, seq) => ({
+            version_id: newId,
+            app_id: parsed.appId,
+            seq,
+            resource_type: item.type,
+            resource_id: item.id
+          })),
+          tx: activeTx
+        });
+      }
+
+      return this.parseRow(
+        {
+          _id: newId,
+          appId: parsed.appId,
+          nodes: parsed.nodes,
+          edges: parsed.edges,
+          ...(chatConfig !== undefined ? { chatConfig } : {}),
+          ...(parsed.referenceSnapshots !== undefined
+            ? { referenceSnapshots: parsed.referenceSnapshots }
+            : {}),
+          resources: parsed.resources
+        },
+        AppVersionWorkflowReadSchema
+      );
+    });
+  }
+
+  async findByIdAndAppId({
+    id,
+    appId,
+    tx,
+    useReadReplica
+  }: {
+    id: string;
+    appId: string;
+  } & DbReadOptions): Promise<AppVersionDTO | null> {
+    const executor = this.readDb({ tx, useReadReplica });
+    const normalizedId = this.tryNormalizeId(id);
+    const normalizedAppId = this.tryNormalizeId(appId);
+    if (normalizedId === null || normalizedAppId === null) {
+      return null;
+    }
+
+    const row = await executor
+      .selectFrom(AppVersionTableName)
+      .select(APP_VERSION_SELECT_COLUMNS)
+      .where('_id', '=', normalizedId)
+      .where('app_id', '=', normalizedAppId)
+      .limit(1)
+      .executeTakeFirst();
+    return this.parseNullable(row ? mapFullRow(row) : null);
+  }
+
+  async findLatestByAppId({
+    appId,
+    tx,
+    useReadReplica
+  }: { appId: string } & DbReadOptions): Promise<AppVersionDTO | null> {
+    const executor = this.readDb({ tx, useReadReplica });
+    const normalizedAppId = this.tryNormalizeId(appId);
+    if (normalizedAppId === null) {
+      return null;
+    }
+
+    const row = await executor
+      .selectFrom(AppVersionTableName)
+      .select(APP_VERSION_SELECT_COLUMNS)
+      .where('app_id', '=', normalizedAppId)
+      .orderBy('time', 'desc')
+      .orderBy('_id', 'desc')
+      .limit(1)
+      .executeTakeFirst();
+    return this.parseNullable(row ? mapFullRow(row) : null);
+  }
+
+  async findLatestPublishedByAppId({
+    appId,
+    tx,
+    useReadReplica
+  }: { appId: string } & DbReadOptions): Promise<AppVersionDTO | null> {
+    const executor = this.readDb({ tx, useReadReplica });
+    const normalizedAppId = this.tryNormalizeId(appId);
+    if (normalizedAppId === null) {
+      return null;
+    }
+
+    const row = await executor
+      .selectFrom(AppVersionTableName)
+      .select(APP_VERSION_SELECT_COLUMNS)
+      .where('app_id', '=', normalizedAppId)
+      .where('is_publish', '=', 1)
+      .orderBy('time', 'desc')
+      .orderBy('_id', 'desc')
+      .limit(1)
+      .executeTakeFirst();
+    return this.parseNullable(row ? mapFullRow(row) : null);
+  }
+
+  async findIdByIdAndAppId({
+    id,
+    appId,
+    tx,
+    useReadReplica
+  }: {
+    id: string;
+    appId: string;
+  } & DbReadOptions): Promise<string | null> {
+    const executor = this.readDb({ tx, useReadReplica });
+    const normalizedId = this.tryNormalizeId(id);
+    const normalizedAppId = this.tryNormalizeId(appId);
+    if (normalizedId === null || normalizedAppId === null) {
+      return null;
+    }
+
+    const row = await executor
+      .selectFrom(AppVersionTableName)
+      .select('_id')
+      .where('_id', '=', normalizedId)
+      .where('app_id', '=', normalizedAppId)
+      .limit(1)
+      .executeTakeFirst();
+    if (row === undefined) {
+      return null;
+    }
+    return this.parseRow(row._id, EntityIdSchema);
+  }
+
+  async findLatestPublishedIdByAppId({
+    appId,
+    tx,
+    useReadReplica
+  }: { appId: string } & DbReadOptions): Promise<string | null> {
+    const executor = this.readDb({ tx, useReadReplica });
+    const normalizedAppId = this.tryNormalizeId(appId);
+    if (normalizedAppId === null) {
+      return null;
+    }
+
+    const row = await executor
+      .selectFrom(AppVersionTableName)
+      .select('_id')
+      .where('app_id', '=', normalizedAppId)
+      .where('is_publish', '=', 1)
+      .orderBy('time', 'desc')
+      .orderBy('_id', 'desc')
+      .limit(1)
+      .executeTakeFirst();
+    if (row === undefined) {
+      return null;
+    }
+    return this.parseRow(row._id, EntityIdSchema);
+  }
+
+  async existsPublishedAfterId({
+    appId,
+    afterId,
+    tx,
+    useReadReplica
+  }: {
+    appId: string;
+    afterId: string;
+  } & DbReadOptions): Promise<boolean> {
+    const executor = this.readDb({ tx, useReadReplica });
+    const normalizedAppId = this.tryNormalizeId(appId);
+    const normalizedAfterId = this.tryNormalizeId(afterId);
+    if (normalizedAppId === null || normalizedAfterId === null) {
+      return false;
+    }
+
+    const row = await executor
+      .selectFrom(AppVersionTableName)
+      .select('_id')
+      .where('app_id', '=', normalizedAppId)
+      .where('is_publish', '=', 1)
+      .where('_id', '>', normalizedAfterId)
+      .limit(1)
+      .executeTakeFirst();
+    return row !== undefined;
+  }
+
+  async findPageByAppId({
+    appId,
+    isPublish,
+    offset,
+    limit,
+    tx,
+    useReadReplica
+  }: {
+    appId: string;
+    isPublish?: boolean;
+    offset?: number;
+    limit?: number;
+  } & DbReadOptions): Promise<{ total: number; list: AppVersionListItemDTO[] }> {
+    const executor = this.readDb({ tx, useReadReplica });
+    const normalizedAppId = this.tryNormalizeId(appId);
+    if (normalizedAppId === null) {
+      return { total: 0, list: [] };
+    }
+
+    const safeOffset = clampQueryOffset(offset);
+    const safeLimit = clampQueryLimit(limit, {
+      defaultLimit: DEFAULT_APP_VERSION_PAGE_LIMIT,
+      maxLimit: MAX_APP_VERSION_PAGE_LIMIT
+    });
+
+    const applyFilter = <TQuery extends ReturnType<typeof buildBase>>(query: TQuery) => {
+      let filtered = query
+        .where('app_id', '=', normalizedAppId)
+        .where('tmb_id', 'is not', null)
+        .where(sql<boolean>`${sql.ref('tmb_id')} REGEXP ${ENTITY_ID_REGEX_SQL}`)
+        .where(sql<boolean>`${sql.ref('_id')} REGEXP ${ENTITY_ID_REGEX_SQL}`);
+      if (isPublish !== undefined) {
+        filtered = filtered.where('is_publish', '=', isPublish ? 1 : 0);
+      }
+      return filtered;
+    };
+    const buildBase = () => executor.selectFrom(AppVersionTableName);
+
+    const countRow = await applyFilter(buildBase())
+      .select((eb) => eb.fn.countAll<string>().as('total'))
+      .executeTakeFirstOrThrow();
+    const total = Number(countRow.total);
+    if (total === 0 || safeOffset >= total) {
+      return { total, list: [] };
+    }
+
+    const rows = await applyFilter(buildBase())
+      .select(APP_VERSION_LIST_COLUMNS)
+      .orderBy('time', 'desc')
+      .orderBy('_id', 'desc')
+      .offset(safeOffset)
+      .limit(safeLimit)
+      .execute();
+
+    return {
+      total,
+      list: this.parseList(rows.map(mapListItemRow), AppVersionListItemReadSchema)
+    };
+  }
+
+  async findNamesByIds({
+    ids,
+    tx,
+    useReadReplica
+  }: { ids: readonly string[] } & DbReadOptions): Promise<AppVersionNameDTO[]> {
+    const executor = this.readDb({ tx, useReadReplica });
+    const uniqueIds = toUniqueEntityIds(ids);
+    if (uniqueIds.length === 0) {
+      return [];
+    }
+
+    const results: AppVersionNameDTO[] = [];
+    for (const chunk of this.chunkBatch(uniqueIds, DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE)) {
+      const rows = await executor
+        .selectFrom(AppVersionTableName)
+        .select(APP_VERSION_NAME_COLUMNS)
+        .where('_id', 'in', chunk)
+        .execute();
+      for (const parsed of this.parseList(rows.map(mapNameRow), AppVersionNameReadSchema)) {
+        results.push(parsed);
+      }
+    }
+    return results;
+  }
+
+  async findListNamesByIds({
+    ids,
+    tx,
+    useReadReplica
+  }: { ids: readonly string[] } & DbReadOptions): Promise<AppVersionListNameDTO[]> {
+    const executor = this.readDb({ tx, useReadReplica });
+    const uniqueIds = toUniqueEntityIds(ids);
+    if (uniqueIds.length === 0) {
+      return [];
+    }
+
+    const results: AppVersionListNameDTO[] = [];
+    for (const chunk of this.chunkBatch(uniqueIds, DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE)) {
+      const rows = await executor
+        .selectFrom(AppVersionTableName)
+        .select(APP_VERSION_LIST_NAME_COLUMNS)
+        .where('_id', 'in', chunk)
+        .execute();
+      for (const parsed of this.parseList(rows.map(mapListNameRow), AppVersionListNameReadSchema)) {
+        results.push(parsed);
+      }
+    }
+    return results;
+  }
+
+  async listNonAutoSaveNamesByAppId({
+    appId,
+    tx,
+    useReadReplica
+  }: { appId: string } & DbReadOptions): Promise<AppVersionNameDTO[]> {
+    const executor = this.readDb({ tx, useReadReplica });
+    const normalizedAppId = this.tryNormalizeId(appId);
+    if (normalizedAppId === null) {
+      return [];
+    }
+
+    const rows = await executor
+      .selectFrom(AppVersionTableName)
+      .select(APP_VERSION_NAME_COLUMNS)
+      .where('app_id', '=', normalizedAppId)
+      .where((eb) => eb.or([eb('is_auto_save', 'is', null), eb('is_auto_save', '=', 0)]))
+      .orderBy('time', 'desc')
+      .orderBy('_id', 'desc')
+      .execute();
+
+    return this.parseList(rows.map(mapNameRow), AppVersionNameReadSchema);
+  }
+
+  async findNodesByIds({
+    ids,
+    tx,
+    useReadReplica
+  }: { ids: readonly string[] } & DbReadOptions): Promise<AppVersionNodesDTO[]> {
+    const executor = this.readDb({ tx, useReadReplica });
+    const uniqueIds = toUniqueEntityIds(ids);
+    if (uniqueIds.length === 0) {
+      return [];
+    }
+
+    const results: AppVersionNodesDTO[] = [];
+    for (const chunk of this.chunkBatch(uniqueIds, DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE)) {
+      const rows = await executor
+        .selectFrom(AppVersionTableName)
+        .select(APP_VERSION_NODES_COLUMNS)
+        .where('_id', 'in', chunk)
+        .execute();
+      for (const parsed of this.parseList(rows.map(mapNodesRow), AppVersionNodesReadSchema)) {
+        results.push(parsed);
+      }
+    }
+    return results;
+  }
+
+  async findWorkflowsByIds({
+    ids,
+    tx,
+    useReadReplica
+  }: { ids: readonly string[] } & DbReadOptions): Promise<AppVersionWorkflowDTO[]> {
+    const executor = this.readDb({ tx, useReadReplica });
+    const uniqueIds = toUniqueEntityIds(ids);
+    if (uniqueIds.length === 0) {
+      return [];
+    }
+
+    const results: AppVersionWorkflowDTO[] = [];
+    for (const chunk of this.chunkBatch(uniqueIds, DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE)) {
+      const rows = await executor
+        .selectFrom(AppVersionTableName)
+        .select(APP_VERSION_WORKFLOW_COLUMNS)
+        .where('_id', 'in', chunk)
+        .execute();
+      for (const parsed of this.parseList(rows.map(mapWorkflowRow), AppVersionWorkflowReadSchema)) {
+        results.push(parsed);
+      }
+    }
+    return results;
+  }
+
+  async findLatestPublishedWorkflowsByAppIds({
+    appIds,
+    tx,
+    useReadReplica
+  }: { appIds: readonly string[] } & DbReadOptions): Promise<AppVersionWorkflowDTO[]> {
+    const executor = this.readDb({ tx, useReadReplica });
+    const uniqueAppIds = toUniqueEntityIds(appIds);
+    if (uniqueAppIds.length === 0) {
+      return [];
+    }
+
+    const results: AppVersionWorkflowDTO[] = [];
+    for (const chunk of this.chunkBatch(uniqueAppIds, DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE)) {
+      const rows = await executor
+        .selectFrom((eb) =>
+          eb
+            .selectFrom(AppVersionTableName)
+            .select([
+              ...APP_VERSION_WORKFLOW_COLUMNS,
+              sql<string>`ROW_NUMBER() OVER (PARTITION BY ${sql.ref('app_id')} ORDER BY ${sql.ref('time')} DESC, ${sql.ref('_id')} DESC)`.as(
+                'rn'
+              )
+            ])
+            .where('app_id', 'in', chunk)
+            .where('is_publish', '=', 1)
+            .as('ranked')
+        )
+        .select([
+          'ranked._id',
+          'ranked.app_id',
+          'ranked.nodes',
+          'ranked.edges',
+          'ranked.chat_config',
+          'ranked.reference_snapshots',
+          'ranked.resources'
+        ])
+        .where('ranked.rn', '=', '1')
+        .execute();
+
+      for (const parsed of this.parseList(rows.map(mapWorkflowRow), AppVersionWorkflowReadSchema)) {
+        results.push(parsed);
+      }
+    }
+    return results;
+  }
+
+  async findWorkflowByIdAndAppId({
+    id,
+    appId,
+    tx,
+    useReadReplica
+  }: {
+    id: string;
+    appId: string;
+  } & DbReadOptions): Promise<AppVersionWorkflowDTO | null> {
+    const executor = this.readDb({ tx, useReadReplica });
+    const normalizedId = this.tryNormalizeId(id);
+    const normalizedAppId = this.tryNormalizeId(appId);
+    if (normalizedId === null || normalizedAppId === null) {
+      return null;
+    }
+
+    const row = await executor
+      .selectFrom(AppVersionTableName)
+      .select(APP_VERSION_WORKFLOW_COLUMNS)
+      .where('_id', '=', normalizedId)
+      .where('app_id', '=', normalizedAppId)
+      .limit(1)
+      .executeTakeFirst();
+    return this.parseNullable(row ? mapWorkflowRow(row) : null, AppVersionWorkflowReadSchema);
+  }
+
+  async findResourcesByIdAndAppId({
+    id,
+    appId,
+    tx,
+    useReadReplica
+  }: {
+    id: string;
+    appId: string;
+  } & DbReadOptions): Promise<AppVersionResourcesDTO | null> {
+    const executor = this.readDb({ tx, useReadReplica });
+    const normalizedId = this.tryNormalizeId(id);
+    const normalizedAppId = this.tryNormalizeId(appId);
+    if (normalizedId === null || normalizedAppId === null) {
+      return null;
+    }
+
+    const row = await executor
+      .selectFrom(AppVersionTableName)
+      .select(APP_VERSION_RESOURCES_COLUMNS)
+      .where('_id', '=', normalizedId)
+      .where('app_id', '=', normalizedAppId)
+      .limit(1)
+      .executeTakeFirst();
+    return this.parseNullable(row ? mapResourcesRow(row) : null, AppVersionResourcesReadSchema);
+  }
+
+  async findModelResourcesByIds({
+    ids,
+    modelIds,
+    tx,
+    useReadReplica
+  }: {
+    ids: readonly string[];
+    modelIds?: readonly string[];
+  } & DbReadOptions): Promise<AppVersionResourcesDTO[]> {
+    const executor = this.readDb({ tx, useReadReplica });
+    const uniqueIds = toUniqueEntityIds(ids);
+    if (uniqueIds.length === 0) {
+      return [];
+    }
+
+    if (modelIds === undefined) {
+      const results: AppVersionResourcesDTO[] = [];
+      for (const idChunk of this.chunkBatch(uniqueIds, DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE)) {
+        const rows = await this.queryModelResourceChunk({ executor, idChunk });
+        for (const row of rows) {
+          results.push(row);
+        }
+      }
+      return results;
+    }
+
+    const lowerModelIds = dedupeIdsCaseInsensitive(modelIds);
+    if (lowerModelIds.length === 0) {
+      return [];
+    }
+
+    const maxModelIdsPerChunk = Math.max(
+      1,
+      Math.floor((DEFAULT_OCEANBASE_MAX_BIND_PARAMS - DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE - 1) / 2)
+    );
+    const modelChunks = this.chunkBatch(lowerModelIds, maxModelIdsPerChunk);
+    const seenIds = new Set<string>();
+    const results: AppVersionResourcesDTO[] = [];
+
+    for (const idChunk of this.chunkBatch(uniqueIds, DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE)) {
+      for (const lowerModelIdChunk of modelChunks) {
+        const rows = await this.queryModelResourceChunk({
+          executor,
+          idChunk,
+          lowerModelIdChunk
+        });
+        for (const row of rows) {
+          if (!seenIds.has(row._id)) {
+            seenIds.add(row._id);
+            results.push(row);
+          }
+        }
+      }
+    }
+    return results;
+  }
+
+  iterateModelResourcesByIds({
+    ids,
+    modelIds,
+    tx,
+    useReadReplica
+  }: {
+    ids: readonly string[];
+    modelIds?: readonly string[];
+  } & DbReadOptions): AsyncGenerator<AppVersionResourcesDTO> {
+    // 同步首行校验运行时与事务方言，确保即使调用方尚未迭代或传入空数组也立即暴露配置/方言错误。
+    const executor = this.readDb({ tx, useReadReplica });
+    const uniqueIds = toUniqueEntityIds(ids);
+    const lowerModelIds = modelIds === undefined ? undefined : dedupeIdsCaseInsensitive(modelIds);
+
+    return (async function* (self: OceanBaseAppVersionRepository) {
+      if (uniqueIds.length === 0 || (lowerModelIds !== undefined && lowerModelIds.length === 0)) {
+        return;
+      }
+
+      const maxModelIdsPerChunk = Math.max(
+        1,
+        Math.floor(
+          (DEFAULT_OCEANBASE_MAX_BIND_PARAMS - DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE - 1) / 2
+        )
+      );
+      const modelChunks =
+        lowerModelIds === undefined
+          ? [undefined]
+          : self.chunkBatch(lowerModelIds, maxModelIdsPerChunk);
+      const seenIds = new Set<string>();
+
+      for (const idChunk of self.chunkBatch(uniqueIds, DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE)) {
+        for (const lowerModelIdChunk of modelChunks) {
+          const rows = await self.queryModelResourceChunk({
+            executor,
+            idChunk,
+            lowerModelIdChunk
+          });
+          for (const row of rows) {
+            if (!seenIds.has(row._id)) {
+              seenIds.add(row._id);
+              yield row;
+            }
+          }
+        }
+      }
+    })(this);
+  }
+
+  async findResourcesByIdsAndResourceMatchers({
+    ids,
+    matchers,
+    tx,
+    useReadReplica
+  }: {
+    ids: readonly string[];
+    matchers: readonly AppVersionResourceMatcher[];
+  } & DbReadOptions): Promise<AppVersionResourcesDTO[]> {
+    const executor = this.readDb({ tx, useReadReplica });
+    const uniqueIds = toUniqueEntityIds(ids);
+    if (uniqueIds.length === 0 || matchers.length === 0) {
+      return [];
+    }
+
+    const matcherBatches = splitMatcherGroupsByBudget(matchers);
+    if (matcherBatches.length === 0) {
+      return [];
+    }
+
+    const seenIds = new Set<string>();
+    const results: AppVersionResourcesDTO[] = [];
+
+    for (const idChunk of this.chunkBatch(uniqueIds, DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE)) {
+      for (const matcherBatch of matcherBatches) {
+        const rows = await executor
+          .selectFrom(AppVersionTableName)
+          .select(APP_VERSION_RESOURCES_COLUMNS)
+          .where('_id', 'in', idChunk)
+          .where((eb) =>
+            eb.exists((sub) =>
+              sub
+                .selectFrom(AppVersionResourceTableName)
+                .select(sql<number>`1`.as('matched'))
+                .whereRef(
+                  `${AppVersionResourceTableName}.version_id`,
+                  '=',
+                  `${AppVersionTableName}._id`
+                )
+                .where((inner) =>
+                  inner.or(
+                    matcherBatch.map((segment) =>
+                      inner.and([
+                        inner(`${AppVersionResourceTableName}.resource_type`, '=', segment.type),
+                        inner(
+                          `${AppVersionResourceTableName}.resource_id_hash`,
+                          'in',
+                          segment.ids.map(sha256Hex)
+                        ),
+                        sql<boolean>`${sql.ref(`${AppVersionResourceTableName}.resource_id`)} IN (${sql.join(
+                          segment.ids.map(toBinaryUtf8Expr)
+                        )})`
+                      ])
+                    )
+                  )
+                )
+            )
+          )
+          .execute();
+
+        for (const row of this.parseList(
+          rows.map(mapResourcesRow),
+          AppVersionResourcesReadSchema
+        )) {
+          if (!seenIds.has(row._id)) {
+            seenIds.add(row._id);
+            results.push(row);
+          }
+        }
+      }
+    }
+
+    return results;
+  }
+
+  async updateVersionNameByIdAndAppId({
+    id,
+    appId,
+    versionName,
+    tx
+  }: {
+    id: string;
+    appId: string;
+    versionName: string;
+  } & DbWriteOptions): Promise<boolean> {
+    const executor = this.db(tx);
+    const validVersionName = AppVersionNameWriteSchema.parse(versionName);
+    const normalizedId = this.tryNormalizeId(id);
+    const normalizedAppId = this.tryNormalizeId(appId);
+    if (normalizedId === null || normalizedAppId === null) {
+      return false;
+    }
+
+    const res = await executor
+      .updateTable(AppVersionTableName)
+      .set({ version_name: validVersionName })
+      .where('_id', '=', normalizedId)
+      .where('app_id', '=', normalizedAppId)
+      .limit(1)
+      .executeTakeFirst();
+    return Number(res.numUpdatedRows ?? 0n) > 0;
+  }
+
+  async updateResourcesByIdAndAppId({
+    id,
+    appId,
+    resources,
+    tx
+  }: {
+    id: string;
+    appId: string;
+    resources: AppResource[];
+  } & DbWriteOptions): Promise<boolean> {
+    const writeTx = this.prepareWriteTx(tx);
+    const validResources = AppResourcesSchema.parse(resources);
+    const normalizedId = this.tryNormalizeId(id);
+    const normalizedAppId = this.tryNormalizeId(appId);
+    if (normalizedId === null || normalizedAppId === null) {
+      return false;
+    }
+
+    return writeTx.run(async (exec, activeTx) => {
+      const locked = await exec
+        .selectFrom(AppVersionTableName)
+        .select('_id')
+        .where('_id', '=', normalizedId)
+        .where('app_id', '=', normalizedAppId)
+        .limit(1)
+        .forUpdate()
+        .executeTakeFirst();
+      if (locked === undefined) {
+        return false;
+      }
+
+      await exec
+        .updateTable(AppVersionTableName)
+        .set({ resources: JSON.stringify(validResources) })
+        .where('_id', '=', normalizedId)
+        .where('app_id', '=', normalizedAppId)
+        .limit(1)
+        .execute();
+
+      await this.replaceResourceIndexRows({
+        executor: exec,
+        versionId: normalizedId,
+        appId: normalizedAppId,
+        resources: validResources,
+        activeTx
+      });
+      return true;
+    });
+  }
+
+  async updateNodesAndResourcesByIdAndAppId({
+    id,
+    appId,
+    data,
+    tx
+  }: {
+    id: string;
+    appId: string;
+    data: UpdateAppVersionNodesAndResourcesWriteInput;
+  } & DbWriteOptions): Promise<boolean> {
+    const writeTx = this.prepareWriteTx(tx);
+    const parsed = UpdateAppVersionNodesAndResourcesWriteSchema.parse(data);
+    const normalizedId = this.tryNormalizeId(id);
+    const normalizedAppId = this.tryNormalizeId(appId);
+    if (normalizedId === null || normalizedAppId === null) {
+      return false;
+    }
+
+    return writeTx.run(async (exec, activeTx) => {
+      const locked = await exec
+        .selectFrom(AppVersionTableName)
+        .select('_id')
+        .where('_id', '=', normalizedId)
+        .where('app_id', '=', normalizedAppId)
+        .limit(1)
+        .forUpdate()
+        .executeTakeFirst();
+      if (locked === undefined) {
+        return false;
+      }
+
+      await exec
+        .updateTable(AppVersionTableName)
+        .set({
+          nodes: JSON.stringify(parsed.nodes),
+          resources: JSON.stringify(parsed.resources)
+        })
+        .where('_id', '=', normalizedId)
+        .where('app_id', '=', normalizedAppId)
+        .limit(1)
+        .execute();
+
+      await this.replaceResourceIndexRows({
+        executor: exec,
+        versionId: normalizedId,
+        appId: normalizedAppId,
+        resources: parsed.resources,
+        activeTx
+      });
+      return true;
+    });
+  }
+
+  async deleteByAppId({ appId, tx }: { appId: string } & DbWriteOptions): Promise<number> {
+    const writeTx = this.prepareWriteTx(tx);
+    const normalizedAppId = this.tryNormalizeId(appId);
+    if (normalizedAppId === null) {
+      return 0;
+    }
+
+    return writeTx.run(async (exec) => {
+      await exec
+        .deleteFrom(AppVersionResourceTableName)
+        .where('app_id', '=', normalizedAppId)
+        .execute();
+      const res = await exec
+        .deleteFrom(AppVersionTableName)
+        .where('app_id', '=', normalizedAppId)
+        .executeTakeFirst();
+      return Number(res.numDeletedRows ?? 0n);
+    });
+  }
+}
