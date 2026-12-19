@@ -619,7 +619,7 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   \`skill_id\` VARCHAR(24) NOT NULL,
   \`category\` VARCHAR(64) NOT NULL,
   \`position\` INT NOT NULL DEFAULT 0,
-  PRIMARY KEY (\`skill_id\`, \`category\`),
+  PRIMARY KEY (\`skill_id\`, \`position\`),
   KEY \`fg_asc_cat_skill\` (\`category\`, \`skill_id\`)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`
     ]

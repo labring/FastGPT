@@ -22,6 +22,7 @@ import {
 import type { AppListSortEnum } from '@fastgpt/global/core/app/constants';
 import { nullishToDefault, PersistedDateSchema } from '../../parse';
 import type { DbReadOptions, DbWriteOptions } from '../../types';
+import { RuntimeSkillMetadataWriteSchema } from '../_shared/agentSkill';
 
 /** 子 Skill 运行时元数据读路径归一化 Schema（兼容历史缺省或 `null` 描述）。 */
 const AgentSkillRuntimeSkillReadSchema = RuntimeSkillMetadataSchema.extend({
@@ -187,7 +188,7 @@ export const CreateAgentSkillWriteSchema = z.object({
   tmbId: EntityIdStringSchema.optional(),
   category: z.array(AgentSkillCategoryWriteSchema).optional(),
   currentVersionId: EntityIdStringSchema.optional(),
-  currentRuntimeSkills: z.array(RuntimeSkillMetadataSchema).optional(),
+  currentRuntimeSkills: z.array(RuntimeSkillMetadataWriteSchema).optional(),
   creationStatus: AgentSkillCreationStatusWriteSchema.optional(),
   creationError: z.string().optional(),
   createTime: PersistedDateSchema.optional(),

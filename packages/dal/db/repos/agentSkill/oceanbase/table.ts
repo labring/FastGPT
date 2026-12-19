@@ -68,12 +68,12 @@ export const AGENT_SKILL_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`agent_ski
 
 /**
  * AgentSkill 分类 ER 子表 DDL（4-Signal 强关系拆表替代多值数组列）：
- * 通过 `(skill_id, category)` 联合主键与 `position` 保留有序去重分类，并建立 `fg_asc_cat_skill` 倒排索引支撑分类筛选。
+ * 通过 `(skill_id, position)` 联合主键保留原始顺序与重复元素，并建立 `fg_asc_cat_skill` 倒排索引支撑分类筛选。
  */
 export const AGENT_SKILL_CATEGORY_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`agent_skill_categories\` (
   \`skill_id\` VARCHAR(24) NOT NULL,
   \`category\` VARCHAR(64) NOT NULL,
   \`position\` INT NOT NULL DEFAULT 0,
-  PRIMARY KEY (\`skill_id\`, \`category\`),
+  PRIMARY KEY (\`skill_id\`, \`position\`),
   KEY \`fg_asc_cat_skill\` (\`category\`, \`skill_id\`)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`;

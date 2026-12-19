@@ -1,8 +1,10 @@
 import { sql } from 'kysely';
 import { Schema, Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { defaultSubtreeMaxDepth } from '@fastgpt/global/common/parentFolder/subtree';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
+import z from 'zod';
 import {
   AgentSkillCategoryEnum,
   AgentSkillCreationStatusEnum,
@@ -69,7 +71,7 @@ describe('AgentSkillRepository OceanBase DDL & L0 SQL behavior', () => {
     expect(AGENT_SKILL_CATEGORY_OCEANBASE_DDL).toContain(
       'CREATE TABLE IF NOT EXISTS `agent_skill_categories`'
     );
-    expect(AGENT_SKILL_CATEGORY_OCEANBASE_DDL).toContain('PRIMARY KEY (`skill_id`, `category`)');
+    expect(AGENT_SKILL_CATEGORY_OCEANBASE_DDL).toContain('PRIMARY KEY (`skill_id`, `position`)');
     expect(AGENT_SKILL_CATEGORY_OCEANBASE_DDL).toContain(
       'KEY `fg_asc_cat_skill` (`category`, `skill_id`)'
     );
@@ -266,6 +268,155 @@ describe('AgentSkillRepository OceanBase DDL & L0 SQL behavior', () => {
       await foreignMongo.dispose();
       await foreignLog.dispose();
     }
+  });
+
+  it('chunks large allowedIds under parameter budget with UTF-8 cross-chunk merge and batches findSubtree by level with depth limit', async () => {
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    const sameTime = new Date('2026-06-10T00:00:00.000Z');
+    const allIds = Array.from({ length: 1001 }, () => createEntityId()).sort();
+    const matchedIds = new Set([allIds[0], allIds[500], allIds[1000]]);
+    const rowById = new Map(
+      Array.from(matchedIds).map((id) => [
+        id,
+        {
+          _id: id,
+          parent_id: null,
+          type: AgentSkillTypeEnum.skill,
+          inherit_permission: 1,
+          source: AgentSkillSourceEnum.personal,
+          name: `Skill ${id.slice(-4)}`,
+          description: '',
+          avatar: null,
+          team_id: teamId,
+          tmb_id: tmbId,
+          create_time: sameTime,
+          update_time: sameTime,
+          delete_time: null,
+          current_version_id: null,
+          current_runtime_skills_json: '[]',
+          creation_status: AgentSkillCreationStatusEnum.ready,
+          creation_error: null
+        }
+      ])
+    );
+
+    const { db, queries } = createMockOceanBaseKysely((q) => {
+      if (q.sql.includes('count(*)')) {
+        const idsInQuery = q.parameters.filter((p): p is string => typeof p === 'string');
+        const count = idsInQuery.filter((id) => matchedIds.has(id)).length;
+        return { rows: [{ count: String(count) }] };
+      }
+      if (q.sql.startsWith('select `_id`, `update_time` from `agent_skills`')) {
+        const idsInQuery = q.parameters.filter((p): p is string => typeof p === 'string');
+        const rows = idsInQuery
+          .filter((id) => matchedIds.has(id))
+          .sort((a, b) => Buffer.compare(Buffer.from(b, 'utf8'), Buffer.from(a, 'utf8')))
+          .map((id) => ({ _id: id, update_time: sameTime }));
+        return { rows };
+      }
+      if (q.sql.includes('from `agent_skill_categories`')) {
+        return { rows: [] };
+      }
+      if (q.sql.includes('from `agent_skills`')) {
+        const idsInQuery = q.parameters.filter((p): p is string => typeof p === 'string');
+        return {
+          rows: idsInQuery.flatMap((id) => {
+            const row = rowById.get(id);
+            return row ? [row] : [];
+          })
+        };
+      }
+      return { rows: [] };
+    });
+
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => db
+    });
+
+    const repo = injectRepo(AgentSkillRepoToken);
+    const page = await repo.listActive({
+      teamId,
+      allowedIds: allIds,
+      paged: true,
+      offset: 0,
+      limit: 2,
+      sort: AppListSortEnum.updateTimeDesc
+    });
+    expect(page.total).toBe(3);
+    expect(page.list.map((item) => item._id)).toEqual([allIds[1000], allIds[500]]);
+    expect(queries.every((q) => q.parameters.length <= 1000)).toBe(true);
+    expect(queries.filter((q) => q.sql.includes('count(*)')).length).toBe(3);
+
+    // 深度超过 defaultSubtreeMaxDepth (20) 时必须显式失败，避免返回残缺子树。
+    const chainIds = Array.from({ length: defaultSubtreeMaxDepth + 2 }, () => createEntityId());
+    const childrenByParent = new Map<string, string[]>();
+    for (let i = 0; i < chainIds.length - 1; i += 1) {
+      childrenByParent.set(chainIds[i], [chainIds[i + 1]]);
+    }
+    const { db: deepDb, queries: deepQueries } = createMockOceanBaseKysely((q) => {
+      if (q.sql.includes('where `_id` = ?')) {
+        return { rows: [{ _id: chainIds[0], parent_id: null }] };
+      }
+      if (q.sql.includes('`parent_id` in')) {
+        const parentIds = q.parameters.slice(1).filter((p): p is string => typeof p === 'string');
+        const rows = parentIds.flatMap((parentId) =>
+          (childrenByParent.get(parentId) ?? []).map((id) => ({ _id: id, parent_id: parentId }))
+        );
+        return { rows };
+      }
+      return { rows: [] };
+    });
+    await closeDbRuntime();
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => deepDb
+    });
+    const deepRepo = injectRepo(AgentSkillRepoToken);
+    await expect(
+      deepRepo.findSubtree({ teamId, skillId: chainIds[0], fields: ['_id'] })
+    ).rejects.toThrow(`exceeded maximum depth (${defaultSubtreeMaxDepth})`);
+    // 按层查询次数 = 深度（1 + defaultSubtreeMaxDepth 次子节点批查）而非串行逐节点。
+    expect(deepQueries.filter((q) => q.sql.includes('`parent_id` in'))).toHaveLength(
+      defaultSubtreeMaxDepth + 1
+    );
+
+    // 合法深度（恰好 defaultSubtreeMaxDepth）与环路均正常终止。
+    const exactChainIds = chainIds.slice(0, defaultSubtreeMaxDepth + 1);
+    const exactChildren = new Map<string, string[]>();
+    for (let i = 0; i < exactChainIds.length - 1; i += 1) {
+      exactChildren.set(exactChainIds[i], [exactChainIds[i + 1]]);
+    }
+    const { db: exactDb } = createMockOceanBaseKysely((q) => {
+      if (q.sql.includes('where `_id` = ?')) {
+        return { rows: [{ _id: exactChainIds[0], parent_id: null }] };
+      }
+      if (q.sql.includes('`parent_id` in')) {
+        const parentIds = q.parameters.slice(1).filter((p): p is string => typeof p === 'string');
+        return {
+          rows: parentIds.flatMap((parentId) =>
+            (exactChildren.get(parentId) ?? []).map((id) => ({ _id: id, parent_id: parentId }))
+          )
+        };
+      }
+      return { rows: [] };
+    });
+    await closeDbRuntime();
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => exactDb
+    });
+    const exactResult = await injectRepo(AgentSkillRepoToken).findSubtree({
+      teamId,
+      skillId: exactChainIds[0],
+      fields: ['_id']
+    });
+    expect(exactResult.map((node) => node._id)).toEqual(exactChainIds);
+    expect(Object.hasOwn(exactResult[0], 'parentId')).toBe(false);
   });
 });
 
@@ -2287,25 +2438,43 @@ describe('AgentSkillRepository live contract (MongoDB & OceanBase)', () => {
         });
         expect((await repo.findActiveById({ id: skillB._id }))?.category).toEqual([]);
 
+        // 重复分类与原始顺序在双引擎均严格保留（ER 子表主键为 (skill_id, position)）
+        const dupCatSkill = await repo.create({
+          data: {
+            source: AgentSkillSourceEnum.personal,
+            name: 'Dup Category Skill',
+            teamId,
+            tmbId,
+            category: [
+              AgentSkillCategoryEnum.tool,
+              AgentSkillCategoryEnum.coding,
+              AgentSkillCategoryEnum.tool
+            ]
+          }
+        });
+        expect(dupCatSkill.category).toEqual([
+          AgentSkillCategoryEnum.tool,
+          AgentSkillCategoryEnum.coding,
+          AgentSkillCategoryEnum.tool
+        ]);
+        expect((await repo.findActiveById({ id: dupCatSkill._id }))?.category).toEqual([
+          AgentSkillCategoryEnum.tool,
+          AgentSkillCategoryEnum.coding,
+          AgentSkillCategoryEnum.tool
+        ]);
+        await repo.updateMetadataById({
+          id: dupCatSkill._id,
+          teamId,
+          data: {
+            category: [AgentSkillCategoryEnum.data, AgentSkillCategoryEnum.data],
+            updateTime: new Date('2026-06-01T12:00:00Z')
+          }
+        });
+        expect((await repo.findActiveById({ id: dupCatSkill._id }))?.category).toEqual([
+          AgentSkillCategoryEnum.data,
+          AgentSkillCategoryEnum.data
+        ]);
         if (ctx.dialect === 'oceanbase') {
-          // OceanBase ER 子表额外校验重复分类去重与空分类零残留
-          const dupCatSkill = await repo.create({
-            data: {
-              source: AgentSkillSourceEnum.personal,
-              name: 'Dup Category Skill',
-              teamId,
-              tmbId,
-              category: [
-                AgentSkillCategoryEnum.tool,
-                AgentSkillCategoryEnum.coding,
-                AgentSkillCategoryEnum.tool
-              ]
-            }
-          });
-          expect(dupCatSkill.category).toEqual([
-            AgentSkillCategoryEnum.tool,
-            AgentSkillCategoryEnum.coding
-          ]);
           const catExecutor = getOceanBaseExecutor<AgentSkillDatabase>({
             datasource: 'main'
           });
@@ -2315,8 +2484,8 @@ describe('AgentSkillRepository live contract (MongoDB & OceanBase)', () => {
             .where('skill_id', '=', skillB._id)
             .execute();
           expect(bCatRows).toHaveLength(0);
-          expect(await repo.deleteByIds({ ids: [dupCatSkill._id], teamId })).toBe(1);
         }
+        expect(await repo.deleteByIds({ ids: [dupCatSkill._id], teamId })).toBe(1);
 
         // 2. searchKey 特殊字符精确转义与大小写不敏感、中文检索（防 % _ 误匹配通配符）
         for (const searchKey of [
@@ -2386,6 +2555,151 @@ describe('AgentSkillRepository live contract (MongoDB & OceanBase)', () => {
             .execute();
           expect(orphanCats).toHaveLength(0);
         }
+      });
+
+      it('enforces dual-engine runtimeSkills write validation, Object.hasOwn optional keys, pagination/batch bounds, chunked allowedIds & subtree ordering', async () => {
+        const teamId = createEntityId();
+        const tmbId = createEntityId();
+
+        // 1. 子技能非空 name/path 写校验（双引擎统一 Zod 拒绝）
+        const emptyNameErr = await repo
+          .create({
+            data: {
+              source: AgentSkillSourceEnum.personal,
+              name: 'Invalid Child Name',
+              teamId,
+              tmbId,
+              currentRuntimeSkills: [{ name: '', description: '', path: 'p' }]
+            }
+          })
+          .catch((error: unknown) => error);
+        expect(emptyNameErr).toBeInstanceOf(z.ZodError);
+        expect((emptyNameErr as z.ZodError).issues[0]).toMatchObject({
+          code: 'too_small',
+          path: ['currentRuntimeSkills', 0, 'name']
+        });
+
+        const emptyPathErr = await repo
+          .create({
+            data: {
+              source: AgentSkillSourceEnum.personal,
+              name: 'Invalid Child Path',
+              teamId,
+              tmbId,
+              currentRuntimeSkills: [{ name: 'ok', description: '', path: '' }]
+            }
+          })
+          .catch((error: unknown) => error);
+        expect(emptyPathErr).toBeInstanceOf(z.ZodError);
+        expect((emptyPathErr as z.ZodError).issues[0]).toMatchObject({
+          code: 'too_small',
+          path: ['currentRuntimeSkills', 0, 'path']
+        });
+
+        // 2. 缺省可选字段不产出 undefined 键，显式 null 的 parentId / deleteTime 保留键
+        const minimal = await repo.create({
+          data: {
+            source: AgentSkillSourceEnum.personal,
+            name: 'Minimal Keys',
+            teamId,
+            tmbId
+          }
+        });
+        const reloaded = await repo.findActiveById({ id: minimal._id });
+        expect(reloaded).not.toBeNull();
+        expect(Object.hasOwn(reloaded!, 'avatar')).toBe(false);
+        expect(Object.hasOwn(reloaded!, 'currentVersionId')).toBe(false);
+        expect(Object.hasOwn(reloaded!, 'creationError')).toBe(false);
+        expect(Object.hasOwn(reloaded!, 'parentId')).toBe(true);
+        expect(reloaded?.parentId).toBeNull();
+        expect(Object.hasOwn(reloaded!, 'deleteTime')).toBe(true);
+        expect(reloaded?.deleteTime).toBeNull();
+
+        const node = await repo.findNodeById({ id: minimal._id });
+        expect(node).not.toBeNull();
+        expect(Object.hasOwn(node!, 'avatar')).toBe(false);
+
+        const summaries = await repo.findSummariesByIds({ ids: [minimal._id], teamId });
+        expect(summaries).toHaveLength(1);
+        expect(Object.hasOwn(summaries[0], 'avatar')).toBe(false);
+
+        // 3. 分页 limit: 0.5 截断为 0 视作不限量，markDeletedByTeam batchSize > 1000 双引擎统一抛 RangeError
+        const fractionalPage = await repo.listActive({
+          teamId,
+          paged: true,
+          limit: 0.5
+        });
+        expect(fractionalPage.list.map((item) => item._id)).toEqual([minimal._id]);
+        await expect(repo.markDeletedByTeam({ teamId, batchSize: 1001 })).rejects.toBeInstanceOf(
+          RangeError
+        );
+
+        // 4. 1001 allowedIds 跨分片同时间戳归并排序与总数一致
+        const sameTime = new Date('2026-06-15T00:00:00.000Z');
+        const sortedSlotIds = Array.from({ length: 1001 }, () => createEntityId()).sort();
+        const realIds = [sortedSlotIds[0], sortedSlotIds[500], sortedSlotIds[1000]];
+        for (const id of realIds) {
+          await repo.create({
+            data: {
+              id,
+              source: AgentSkillSourceEnum.personal,
+              name: `CrossChunk ${id.slice(-4)}`,
+              teamId,
+              tmbId,
+              createTime: sameTime,
+              updateTime: sameTime
+            }
+          });
+        }
+        const crossChunkPage = await repo.listActive({
+          teamId,
+          allowedIds: sortedSlotIds,
+          paged: true,
+          offset: 0,
+          limit: 2,
+          sort: AppListSortEnum.updateTimeDesc
+        });
+        expect(crossChunkPage.total).toBe(3);
+        expect(crossChunkPage.list.map((item) => item._id)).toEqual([
+          sortedSlotIds[1000],
+          sortedSlotIds[500]
+        ]);
+
+        // 5. findSubtree 层序批量查询保留约定递归输出顺序（先直接子节点再递归展开）
+        const rootId = createEntityId();
+        const c1Id = createEntityId(Date.now() + 1000);
+        const c2Id = createEntityId(Date.now() + 2000);
+        const g1aId = createEntityId(Date.now() + 3000);
+        const g1bId = createEntityId(Date.now() + 4000);
+        const g2aId = createEntityId(Date.now() + 5000);
+        const treeSpec: Array<{ id: string; parentId: string | null; name: string }> = [
+          { id: rootId, parentId: null, name: 'root' },
+          { id: c1Id, parentId: rootId, name: 'c1' },
+          { id: c2Id, parentId: rootId, name: 'c2' },
+          { id: g1aId, parentId: c1Id, name: 'g1a' },
+          { id: g1bId, parentId: c1Id, name: 'g1b' },
+          { id: g2aId, parentId: c2Id, name: 'g2a' }
+        ];
+        for (const item of treeSpec) {
+          await repo.create({
+            data: {
+              id: item.id,
+              parentId: item.parentId,
+              source: AgentSkillSourceEnum.personal,
+              type: AgentSkillTypeEnum.folder,
+              name: item.name,
+              teamId,
+              tmbId
+            }
+          });
+        }
+        const subtree = await repo.findSubtree({
+          teamId,
+          skillId: rootId,
+          fields: ['_id', 'name']
+        });
+        expect(subtree.map((node) => node.name)).toEqual(['root', 'c1', 'c2', 'g1a', 'g1b', 'g2a']);
+        expect(Object.hasOwn(subtree[0], 'parentId')).toBe(false);
       });
     });
   }
