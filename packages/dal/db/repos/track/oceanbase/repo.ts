@@ -4,7 +4,11 @@ import { TrackEnum } from '@fastgpt/global/common/middle/tracks/constants';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { DbUniqueConflictError, isDbUniqueConflictError } from '../../../errors';
-import { OceanBaseRepositoryBase, parseOceanBaseJsonColumn } from '../../../oceanbase/base';
+import {
+  OceanBaseRepositoryBase,
+  parseOceanBaseJsonColumn,
+  sqlIndexedBinaryEq
+} from '../../../oceanbase/base';
 import { PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
@@ -239,8 +243,9 @@ export class OceanBaseTrackRepository
                 .selectFrom(TrackTableName)
                 .select(['_id', 'data'])
                 .where('event', '=', TrackEnum.datasetSearch)
-                .where('team_id', '=', bucket.teamId)
-                .where('dataset_id', '=', bucket.datasetId)
+                .where('count_bucket_key', 'is', null)
+                .where(sqlIndexedBinaryEq('team_id', bucket.teamId))
+                .where(sqlIndexedBinaryEq('dataset_id', bucket.datasetId))
                 .where('create_time', '=', bucket.createTime)
                 .orderBy('_id', 'asc')
                 .forUpdate()
@@ -282,7 +287,8 @@ export class OceanBaseTrackRepository
               .selectFrom(TrackTableName)
               .select(['_id', 'data'])
               .where('event', '=', TrackEnum.teamChatQPM)
-              .where('team_id', '=', bucket.teamId)
+              .where('count_bucket_key', 'is', null)
+              .where(sqlIndexedBinaryEq('team_id', bucket.teamId))
               .where('create_time', '=', bucket.createTime)
               .orderBy('_id', 'asc')
               .forUpdate()

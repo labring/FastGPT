@@ -247,8 +247,8 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   \`dataset_id\` VARCHAR(255) NULL,
   \`count_bucket_key\` VARCHAR(64) NULL,
   \`data\` JSON NULL,
-  \`share_brand_exposure_event_id\` VARCHAR(255) GENERATED ALWAYS AS (
-    IF(\`event\` = 'app.share.brand.exposure', \`event_id\`, NULL)
+  \`share_brand_exposure_event_id\` VARBINARY(1020) GENERATED ALWAYS AS (
+    IF(\`event\` = 'app.share.brand.exposure', CAST(\`event_id\` AS BINARY), NULL)
   ) VIRTUAL,
   \`wf_builder_click_bucket\` VARCHAR(32) GENERATED ALWAYS AS (
     IF(
@@ -305,7 +305,7 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   \`granularity\` VARCHAR(16) NOT NULL,
   \`bucket_time\` DATETIME(3) NOT NULL,
   \`expire_at\` DATETIME(3) NOT NULL,
-  \`dim_key\` VARCHAR(512) NOT NULL,
+  \`dim_key\` VARBINARY(2048) NOT NULL,
   \`dim_search_mode\` VARCHAR(32) NULL,
   \`dim_index_scale\` VARCHAR(32) NULL,
   \`dims\` JSON NULL,

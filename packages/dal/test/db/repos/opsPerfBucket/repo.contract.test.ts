@@ -389,7 +389,7 @@ describe('OpsPerfBucketRepository live contract (MongoDB + OceanBase shared mode
             .where('domain', '=', 'dataset.search')
             .where('granularity', '=', '1h')
             .where('bucket_time', '=', hour1)
-            .where('dim_key', '=', dimKey)
+            .where('dim_key', '=', Buffer.from(dimKey, 'utf8'))
             .executeTakeFirst();
           expect(rawInitial).toBeDefined();
           rawInitialId = rawInitial!._id;
@@ -692,7 +692,7 @@ describe('OpsPerfBucketRepository live contract (MongoDB + OceanBase shared mode
                     granularity: '1h',
                     bucket_time: hour3,
                     expire_at: expireAt,
-                    dim_key: dimKey,
+                    dim_key: Buffer.from(dimKey, 'utf8'),
                     dim_search_mode: 'mixedRecall',
                     dim_index_scale: 'm_100k',
                     dims: JSON.stringify(searchDims),
@@ -736,7 +736,7 @@ describe('OpsPerfBucketRepository live contract (MongoDB + OceanBase shared mode
             .where('domain', '=', 'dataset.search')
             .where('granularity', '=', '1h')
             .where('bucket_time', '=', hour3)
-            .where('dim_key', '=', dimKey)
+            .where('dim_key', '=', Buffer.from(dimKey, 'utf8'))
             .executeTakeFirst();
           if (!raw) return null;
           const total = parseJsonIfStr(raw.total) as { count?: number };
@@ -1505,7 +1505,7 @@ describe('OpsPerfBucketRepository live contract (MongoDB + OceanBase shared mode
                   granularity: '1h',
                   bucket_time: hour1,
                   expire_at: createFutureExpireAt(hour1),
-                  dim_key: 'legacy_nulls',
+                  dim_key: Buffer.from('legacy_nulls', 'utf8'),
                   dim_search_mode: 'legacyRemovedMode',
                   dim_index_scale: null,
                   dims: JSON.stringify({
@@ -1552,7 +1552,7 @@ describe('OpsPerfBucketRepository live contract (MongoDB + OceanBase shared mode
                   granularity: '1h',
                   bucket_time: hour1,
                   expire_at: createFutureExpireAt(hour1),
-                  dim_key: 'corrupted_total',
+                  dim_key: Buffer.from('corrupted_total', 'utf8'),
                   dims: JSON.stringify({}),
                   total: JSON.stringify('corrupted-total-string')
                 }
@@ -1747,6 +1747,170 @@ describe('OpsPerfBucketRepository live contract (MongoDB + OceanBase shared mode
           expect(totalCount).toBe(1002);
         });
       }
+
+      it('distinguishes trailing-space dimKey values across separate calls, same batches, retries, and expired reclamation', async () => {
+        const dbNow = await getDbServerNow();
+        const hour1 = alignToUtcHour(dbNow);
+        const makeItem = (
+          dimKey: string,
+          count: number,
+          expireAt = createFutureExpireAt(hour1)
+        ) => ({
+          domain: 'dataset.embedding' as const,
+          granularity: '1h' as const,
+          bucketTime: hour1,
+          expireAt,
+          dimKey,
+          dims: { model: dimKey },
+          total: { count, errorCount: 0, sumMs: count * 10, maxMs: 10, hist: {} },
+          stages: {},
+          metrics: {}
+        });
+
+        // 1. 分两次写入仅差尾空格的 dimKey
+        await repo.mergeBucketIncrements({ items: [makeItem('model=abc', 1)] });
+        await repo.mergeBucketIncrements({ items: [makeItem('model=abc ', 1)] });
+
+        // 2. 同批写入另一组仅差尾空格的 dimKey
+        await repo.mergeBucketIncrements({
+          items: [makeItem('model=batch', 1), makeItem('model=batch ', 1)]
+        });
+
+        // 3. 同键重试仅累加精确匹配行，不影响尾空格邻键
+        await repo.mergeBucketIncrements({ items: [makeItem('model=abc', 1)] });
+
+        const distinctRows = await repo.findByDomainSince({
+          domain: 'dataset.embedding',
+          granularity: '1h',
+          startTime: hour1
+        });
+        expect(
+          distinctRows
+            .map((row) => ({ dimKey: row.dimKey, count: row.total.count }))
+            .sort((a, b) => Buffer.compare(Buffer.from(a.dimKey), Buffer.from(b.dimKey)))
+        ).toEqual([
+          { dimKey: 'model=abc', count: 2 },
+          { dimKey: 'model=abc ', count: 1 },
+          { dimKey: 'model=batch', count: 1 },
+          { dimKey: 'model=batch ', count: 1 }
+        ]);
+
+        // 4. 过期占位回收必须按原始字节精确限定，双向均不影响相邻活跃键
+        const seedRawEmbeddingBucket = async ({
+          id,
+          dimKey,
+          expireAt,
+          count
+        }: {
+          id: string;
+          dimKey: string;
+          expireAt: Date;
+          count: number;
+        }) => {
+          await ctx.insertRawRow({
+            table: OpsPerfBucketCollectionName,
+            row:
+              backend.dialect === 'mongo'
+                ? {
+                    _id: new Types.ObjectId(id),
+                    schemaVersion: 1,
+                    domain: 'dataset.embedding',
+                    granularity: '1h',
+                    bucketTime: hour1,
+                    expireAt,
+                    dimKey,
+                    dims: { model: dimKey },
+                    total: { count, errorCount: 0, sumMs: count * 10, maxMs: 10, hist: {} },
+                    stages: {},
+                    metrics: {}
+                  }
+                : {
+                    _id: id,
+                    schema_version: 1,
+                    domain: 'dataset.embedding',
+                    granularity: '1h',
+                    bucket_time: hour1,
+                    expire_at: expireAt,
+                    dim_key: Buffer.from(dimKey, 'utf8'),
+                    dim_search_mode: null,
+                    dim_index_scale: null,
+                    dims: JSON.stringify({ model: dimKey }),
+                    total: JSON.stringify({
+                      count,
+                      errorCount: 0,
+                      sumMs: count * 10,
+                      maxMs: 10,
+                      hist: {}
+                    }),
+                    stages: JSON.stringify({}),
+                    metrics: JSON.stringify({})
+                  }
+          });
+        };
+
+        const expiredNoSpaceId = createEntityId();
+        const activeWithSpaceId = createEntityId();
+        const activeNoSpaceId = createEntityId();
+        const expiredWithSpaceId = createEntityId();
+        const pastExpireAt = new Date(dbNow.getTime() - 1_500);
+        const futureExpireAt = createFutureExpireAt(hour1, 2);
+
+        await seedRawEmbeddingBucket({
+          id: expiredNoSpaceId,
+          dimKey: 'model=exp',
+          expireAt: pastExpireAt,
+          count: 9
+        });
+        await seedRawEmbeddingBucket({
+          id: activeWithSpaceId,
+          dimKey: 'model=exp ',
+          expireAt: futureExpireAt,
+          count: 4
+        });
+        await seedRawEmbeddingBucket({
+          id: activeNoSpaceId,
+          dimKey: 'model=exp2',
+          expireAt: futureExpireAt,
+          count: 5
+        });
+        await seedRawEmbeddingBucket({
+          id: expiredWithSpaceId,
+          dimKey: 'model=exp2 ',
+          expireAt: pastExpireAt,
+          count: 8
+        });
+
+        await repo.mergeBucketIncrements({
+          items: [makeItem('model=exp', 2, futureExpireAt)]
+        });
+        await repo.mergeBucketIncrements({
+          items: [makeItem('model=exp2 ', 3, futureExpireAt)]
+        });
+
+        const afterReclaim = await repo.findByDomainSince({
+          domain: 'dataset.embedding',
+          granularity: '1h',
+          startTime: hour1
+        });
+        const expNoSpace = afterReclaim.find((row) => row.dimKey === 'model=exp');
+        const expWithSpace = afterReclaim.find((row) => row.dimKey === 'model=exp ');
+        const exp2NoSpace = afterReclaim.find((row) => row.dimKey === 'model=exp2');
+        const exp2WithSpace = afterReclaim.find((row) => row.dimKey === 'model=exp2 ');
+
+        expect(expNoSpace).toBeDefined();
+        expect(expNoSpace?._id).not.toBe(expiredNoSpaceId);
+        expect(expNoSpace?.total.count).toBe(2);
+
+        expect(expWithSpace?._id).toBe(activeWithSpaceId);
+        expect(expWithSpace?.total.count).toBe(4);
+
+        expect(exp2NoSpace?._id).toBe(activeNoSpaceId);
+        expect(exp2NoSpace?.total.count).toBe(5);
+
+        expect(exp2WithSpace).toBeDefined();
+        expect(exp2WithSpace?._id).not.toBe(expiredWithSpaceId);
+        expect(exp2WithSpace?.total.count).toBe(3);
+      });
     });
   }
 });
@@ -1906,7 +2070,7 @@ describe('OpsPerfBucketRepository separate log database, legacy index upgrade, e
 
       await repo.mergeBucketIncrements({ items: [entry] });
       const rowsInLog = await sql<{ _id: string }>`
-        SELECT \`_id\` FROM \`ops_perf_buckets\` WHERE \`dim_key\` = 'model=ob-separate'
+        SELECT \`_id\` FROM \`ops_perf_buckets\` WHERE \`dim_key\` = ${Buffer.from('model=ob-separate', 'utf8')}
       `.execute(harness.logDb);
       expect(rowsInLog.rows).toHaveLength(1);
 
@@ -2020,7 +2184,7 @@ describe('OpsPerfBucketRepository separate log database, legacy index upgrade, e
               granularity,
               bucket_time: new Date(baseHour.getTime() - idx * 3_600_000),
               expire_at: expireAt,
-              dim_key: `noise-dim-${idx}`,
+              dim_key: Buffer.from(`noise-dim-${idx}`, 'utf8'),
               dim_search_mode: idx % 3 === 0 ? 'embedding' : 'mixedRecall',
               dim_index_scale: idx % 5 === 0 ? 's_10k' : 'm_100k',
               dims: JSON.stringify({

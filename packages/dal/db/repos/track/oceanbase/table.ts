@@ -16,7 +16,7 @@ export type TrackRow = {
   dataset_id: string | null;
   count_bucket_key: ColumnType<string | null, string | null | undefined, string | null>;
   data: ColumnType<unknown, string | null, string | null>;
-  share_brand_exposure_event_id: Generated<string | null>;
+  share_brand_exposure_event_id: Generated<Buffer | null>;
   wf_builder_click_bucket: Generated<string | null>;
 };
 
@@ -42,8 +42,8 @@ export const TRACK_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`tracks\` (
   \`dataset_id\` VARCHAR(255) NULL,
   \`count_bucket_key\` VARCHAR(64) NULL,
   \`data\` JSON NULL,
-  \`share_brand_exposure_event_id\` VARCHAR(255) GENERATED ALWAYS AS (
-    IF(\`event\` = 'app.share.brand.exposure', \`event_id\`, NULL)
+  \`share_brand_exposure_event_id\` VARBINARY(1020) GENERATED ALWAYS AS (
+    IF(\`event\` = 'app.share.brand.exposure', CAST(\`event_id\` AS BINARY), NULL)
   ) VIRTUAL,
   \`wf_builder_click_bucket\` VARCHAR(32) GENERATED ALWAYS AS (
     IF(

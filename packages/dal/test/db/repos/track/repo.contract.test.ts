@@ -1776,6 +1776,341 @@ describe('TrackRepository live contract (MongoDB + OceanBase)', () => {
           repo.listTeamChatQpmCounts({ startTime: new Date(Number.NaN) })
         ).rejects.toThrow();
       });
+
+      it('distinguishes trailing-space keys in shareBrandExposure unique constraint and flushCountBatch slotted/legacy buckets', async () => {
+        // 1. shareBrandExposure 按原始字节去重：'abc' 与 'abc ' 并存，第二次 'abc' 冲突；非曝光事件及空 eventId 仍允许多行。
+        const exp1 = await repo.create({
+          data: {
+            event: TrackEnum.shareBrandExposure,
+            eventId: 'abc',
+            teamId: 'team-exp',
+            data: { seq: 1 }
+          }
+        });
+        const exp2 = await repo.create({
+          data: {
+            event: TrackEnum.shareBrandExposure,
+            eventId: 'abc ',
+            teamId: 'team-exp',
+            data: { seq: 2 }
+          }
+        });
+        const dupExpErr = await repo
+          .create({
+            data: {
+              event: TrackEnum.shareBrandExposure,
+              eventId: 'abc',
+              teamId: 'team-exp',
+              data: { seq: 3 }
+            }
+          })
+          .catch((error: unknown) => error);
+        expect(dupExpErr).toBeInstanceOf(DbUniqueConflictError);
+        expect((dupExpErr as DbUniqueConflictError).constraint).toBe(
+          TRACK_SHARE_BRAND_EXPOSURE_UNIQUE_CONSTRAINT
+        );
+
+        await repo.create({
+          data: { event: TrackEnum.shareBrandExposure, teamId: 'team-exp', data: { seq: 4 } }
+        });
+        await repo.create({
+          data: { event: TrackEnum.shareBrandExposure, teamId: 'team-exp', data: { seq: 5 } }
+        });
+        await repo.create({
+          data: {
+            event: TrackEnum.shareBrandClick,
+            eventId: 'abc',
+            teamId: 'team-exp',
+            data: {}
+          }
+        });
+        await repo.create({
+          data: {
+            event: TrackEnum.shareBrandClick,
+            eventId: 'abc ',
+            teamId: 'team-exp',
+            data: {}
+          }
+        });
+        await repo.create({
+          data: {
+            event: TrackEnum.shareBrandClick,
+            eventId: 'abc',
+            teamId: 'team-exp',
+            data: {}
+          }
+        });
+
+        const persistedExposures =
+          backend.dialect === 'mongo'
+            ? (
+                await getDbRuntime('mongo')
+                  .bindMongoModel<TrackMongoDoc, Model<TrackMongoDoc>>(trackMongoCollection)
+                  .collection.find({ event: TrackEnum.shareBrandExposure })
+                  .toArray()
+              ).map((doc) => ({ _id: String(doc._id), eventId: doc.eventId ?? null }))
+            : (
+                await getObDb()
+                  .selectFrom(TrackTableName)
+                  .select(['_id', 'event_id'])
+                  .where('event', '=', TrackEnum.shareBrandExposure)
+                  .execute()
+              ).map((row) => ({ _id: row._id, eventId: row.event_id }));
+        expect(
+          persistedExposures
+            .filter((row) => row.eventId !== null)
+            .sort((a, b) => Buffer.compare(Buffer.from(a.eventId!), Buffer.from(b.eventId!)))
+        ).toEqual([
+          { _id: exp1._id, eventId: 'abc' },
+          { _id: exp2._id, eventId: 'abc ' }
+        ]);
+        expect(persistedExposures.filter((row) => row.eventId === null)).toHaveLength(2);
+
+        const loadRowsForBucket = async (event: TrackEnum, createTime: Date) => {
+          if (backend.dialect === 'mongo') {
+            const docs = await getDbRuntime('mongo')
+              .bindMongoModel<TrackMongoDoc, Model<TrackMongoDoc>>(trackMongoCollection)
+              .collection.find({ event, createTime })
+              .toArray();
+            return docs.map((doc) => ({
+              _id: String(doc._id),
+              teamId: String(doc.teamId ?? ''),
+              datasetId:
+                doc.data &&
+                typeof doc.data === 'object' &&
+                'datasetId' in doc.data &&
+                typeof doc.data.datasetId === 'string'
+                  ? doc.data.datasetId
+                  : null,
+              data: doc.data as Record<string, unknown>
+            }));
+          }
+          const rows = await getObDb()
+            .selectFrom(TrackTableName)
+            .select(['_id', 'team_id', 'dataset_id', 'data'])
+            .where('event', '=', event)
+            .where('create_time', '=', createTime)
+            .execute();
+          return rows.map((row) => ({
+            _id: row._id,
+            teamId: row.team_id ?? '',
+            datasetId: row.dataset_id,
+            data: parseJsonIfStr(row.data) as Record<string, unknown>
+          }));
+        };
+        const compareKeyPair = (
+          a: { teamId: string; datasetId: string | null },
+          b: { teamId: string; datasetId: string | null }
+        ) =>
+          Buffer.compare(Buffer.from(a.teamId), Buffer.from(b.teamId)) ||
+          Buffer.compare(Buffer.from(a.datasetId ?? ''), Buffer.from(b.datasetId ?? ''));
+
+        // 2. 新写入带 count_bucket_key 的计数桶按原始字节区分尾空格
+        const slottedTime = new Date('2026-11-20T10:00:00.000Z');
+        await repo.flushCountBatch({
+          items: [
+            {
+              event: TrackEnum.datasetSearch,
+              teamId: 't1',
+              datasetId: 'd1',
+              count: 1,
+              createTime: slottedTime
+            },
+            {
+              event: TrackEnum.datasetSearch,
+              teamId: 't1',
+              datasetId: 'd1 ',
+              count: 1,
+              createTime: slottedTime
+            },
+            {
+              event: TrackEnum.datasetSearch,
+              teamId: 't1 ',
+              datasetId: 'd1',
+              count: 1,
+              createTime: slottedTime
+            },
+            { event: TrackEnum.teamChatQPM, teamId: 't1', count: 1, createTime: slottedTime },
+            { event: TrackEnum.teamChatQPM, teamId: 't1 ', count: 1, createTime: slottedTime }
+          ]
+        });
+        await repo.flushCountBatch({
+          items: [
+            {
+              event: TrackEnum.datasetSearch,
+              teamId: 't1',
+              datasetId: 'd1',
+              count: 1,
+              createTime: slottedTime
+            },
+            { event: TrackEnum.teamChatQPM, teamId: 't1', count: 1, createTime: slottedTime }
+          ]
+        });
+
+        const slottedDs = (await loadRowsForBucket(TrackEnum.datasetSearch, slottedTime)).sort(
+          compareKeyPair
+        );
+        expect(
+          slottedDs.map((row) => ({
+            teamId: row.teamId,
+            datasetId: row.datasetId,
+            data: row.data
+          }))
+        ).toEqual([
+          { teamId: 't1', datasetId: 'd1', data: { datasetId: 'd1', count: 2 } },
+          { teamId: 't1', datasetId: 'd1 ', data: { datasetId: 'd1 ', count: 1 } },
+          { teamId: 't1 ', datasetId: 'd1', data: { datasetId: 'd1', count: 1 } }
+        ]);
+        const slottedQpm = (await loadRowsForBucket(TrackEnum.teamChatQPM, slottedTime)).sort(
+          compareKeyPair
+        );
+        expect(slottedQpm.map((row) => ({ teamId: row.teamId, data: row.data }))).toEqual([
+          { teamId: 't1', data: { requestCount: 2 } },
+          { teamId: 't1 ', data: { requestCount: 1 } }
+        ]);
+
+        // 3. 历史无槽位（count_bucket_key IS NULL）旧桶回查也按 NO-PAD 精确匹配，且不误命中带槽位邻键
+        const legacyTime = new Date('2026-11-20T11:00:00.000Z');
+        const legacyDsAId = createEntityId();
+        const legacyDsBId = createEntityId();
+        const legacyDsCId = createEntityId();
+        const legacyQpmAId = createEntityId();
+        const legacyQpmBId = createEntityId();
+        const insertLegacyBucket = async (params: {
+          _id: string;
+          event: typeof TrackEnum.datasetSearch | typeof TrackEnum.teamChatQPM;
+          teamId: string;
+          datasetId?: string;
+          data: Record<string, unknown>;
+        }) => {
+          await ctx.insertRawRow({
+            table: TrackCollectionName,
+            row:
+              backend.dialect === 'mongo'
+                ? {
+                    _id: new Types.ObjectId(params._id),
+                    event: params.event,
+                    teamId: params.teamId,
+                    createTime: legacyTime,
+                    data: params.data
+                  }
+                : {
+                    _id: params._id,
+                    event: params.event,
+                    team_id: params.teamId,
+                    dataset_id: params.datasetId ?? null,
+                    create_time: legacyTime,
+                    count_bucket_key: null,
+                    data: JSON.stringify(params.data)
+                  }
+          });
+        };
+
+        await insertLegacyBucket({
+          _id: legacyDsAId,
+          event: TrackEnum.datasetSearch,
+          teamId: 'leg-t',
+          datasetId: 'leg-d',
+          data: { datasetId: 'leg-d', count: 1 }
+        });
+        await insertLegacyBucket({
+          _id: legacyDsBId,
+          event: TrackEnum.datasetSearch,
+          teamId: 'leg-t',
+          datasetId: 'leg-d ',
+          data: { datasetId: 'leg-d ', count: 1 }
+        });
+        await insertLegacyBucket({
+          _id: legacyDsCId,
+          event: TrackEnum.datasetSearch,
+          teamId: 'leg-t ',
+          datasetId: 'leg-d',
+          data: { datasetId: 'leg-d', count: 1 }
+        });
+        await insertLegacyBucket({
+          _id: legacyQpmAId,
+          event: TrackEnum.teamChatQPM,
+          teamId: 'leg-q',
+          data: { requestCount: 1 }
+        });
+        await insertLegacyBucket({
+          _id: legacyQpmBId,
+          event: TrackEnum.teamChatQPM,
+          teamId: 'leg-q ',
+          data: { requestCount: 1 }
+        });
+        // 同时写入带槽位的尾空格邻键，验证旧桶 'leg-s' 回查只匹配无槽位行
+        await repo.flushCountBatch({
+          items: [
+            {
+              event: TrackEnum.teamChatQPM,
+              teamId: 'leg-s ',
+              count: 5,
+              createTime: legacyTime
+            }
+          ]
+        });
+        await insertLegacyBucket({
+          _id: createEntityId(),
+          event: TrackEnum.teamChatQPM,
+          teamId: 'leg-s',
+          data: { requestCount: 1 }
+        });
+
+        await repo.flushCountBatch({
+          items: [
+            {
+              event: TrackEnum.datasetSearch,
+              teamId: 'leg-t',
+              datasetId: 'leg-d ',
+              count: 2,
+              createTime: legacyTime
+            },
+            {
+              event: TrackEnum.datasetSearch,
+              teamId: 'leg-t ',
+              datasetId: 'leg-d',
+              count: 4,
+              createTime: legacyTime
+            },
+            { event: TrackEnum.teamChatQPM, teamId: 'leg-q ', count: 3, createTime: legacyTime },
+            { event: TrackEnum.teamChatQPM, teamId: 'leg-s', count: 2, createTime: legacyTime }
+          ]
+        });
+
+        const legacyDs = (await loadRowsForBucket(TrackEnum.datasetSearch, legacyTime)).sort(
+          compareKeyPair
+        );
+        expect(legacyDs).toEqual([
+          {
+            _id: legacyDsAId,
+            teamId: 'leg-t',
+            datasetId: 'leg-d',
+            data: { datasetId: 'leg-d', count: 1 }
+          },
+          {
+            _id: legacyDsBId,
+            teamId: 'leg-t',
+            datasetId: 'leg-d ',
+            data: { datasetId: 'leg-d ', count: 3 }
+          },
+          {
+            _id: legacyDsCId,
+            teamId: 'leg-t ',
+            datasetId: 'leg-d',
+            data: { datasetId: 'leg-d', count: 5 }
+          }
+        ]);
+        const legacyQpm = (await loadRowsForBucket(TrackEnum.teamChatQPM, legacyTime)).sort(
+          compareKeyPair
+        );
+        expect(legacyQpm.map((row) => ({ teamId: row.teamId, data: row.data }))).toEqual([
+          { teamId: 'leg-q', data: { requestCount: 1 } },
+          { teamId: 'leg-q ', data: { requestCount: 4 } },
+          { teamId: 'leg-s', data: { requestCount: 3 } },
+          { teamId: 'leg-s ', data: { requestCount: 5 } }
+        ]);
+      });
     });
   }
 });

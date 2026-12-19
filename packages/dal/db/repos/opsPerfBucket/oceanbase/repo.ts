@@ -190,7 +190,7 @@ export class OceanBaseOpsPerfBucketRepository
       .where('domain', '=', firstItem.domain)
       .where('granularity', '=', firstItem.granularity)
       .where('bucket_time', '=', firstItem.bucketTime)
-      .where('dim_key', '=', firstItem.dimKey)
+      .where('dim_key', '=', Buffer.from(firstItem.dimKey, 'utf8'))
       .where(sql<SqlBool>`\`expire_at\` > UTC_TIMESTAMP(3)`)
       .forUpdate()
       .execute();
@@ -226,7 +226,7 @@ export class OceanBaseOpsPerfBucketRepository
       .where('domain', '=', firstItem.domain)
       .where('granularity', '=', firstItem.granularity)
       .where('bucket_time', '=', firstItem.bucketTime)
-      .where('dim_key', '=', firstItem.dimKey)
+      .where('dim_key', '=', Buffer.from(firstItem.dimKey, 'utf8'))
       .where(sql<SqlBool>`\`expire_at\` <= UTC_TIMESTAMP(3)`)
       .execute();
   }
@@ -270,7 +270,7 @@ export class OceanBaseOpsPerfBucketRepository
                   granularity: firstItem.granularity,
                   bucket_time: firstItem.bucketTime,
                   expire_at: firstItem.expireAt,
-                  dim_key: firstItem.dimKey,
+                  dim_key: Buffer.from(firstItem.dimKey, 'utf8'),
                   dim_search_mode: extractNullableStringProp(firstItem.dims, 'searchMode'),
                   dim_index_scale: extractNullableStringProp(firstItem.dims, 'indexScale'),
                   dims: JSON.stringify(firstItem.dims),
@@ -346,7 +346,7 @@ export class OceanBaseOpsPerfBucketRepository
       granularity: row.granularity,
       bucketTime: row.bucket_time,
       expireAt: row.expire_at,
-      dimKey: row.dim_key,
+      dimKey: Buffer.isBuffer(row.dim_key) ? row.dim_key.toString('utf8') : String(row.dim_key),
       dims: parseOceanBaseJsonColumn(row.dims),
       total: parseOceanBaseJsonColumn(row.total),
       stages: parseOceanBaseJsonColumn(row.stages),

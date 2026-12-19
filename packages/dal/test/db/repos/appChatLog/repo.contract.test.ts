@@ -1758,8 +1758,8 @@ describe('AppChatLogRepository live contract (MongoDB + OceanBase shared mode)',
             chatId: 'legacy-c',
             userId: 'legacy-u1',
             source: ChatSourceEnum.api,
-            createTime: t0,
-            updateTime: t0,
+            createTime: t1,
+            updateTime: t1,
             chatItemCount: 1,
             totalPoints: 5
           });
@@ -1770,8 +1770,8 @@ describe('AppChatLogRepository live contract (MongoDB + OceanBase shared mode)',
             chatId: 'legacy-c ',
             userId: 'legacy-u2',
             source: ChatSourceEnum.api,
-            createTime: t1,
-            updateTime: t1,
+            createTime: t0,
+            updateTime: t0,
             chatItemCount: 1,
             totalPoints: 7
           });

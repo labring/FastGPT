@@ -2674,7 +2674,7 @@ describe('TeamAuditRepository separate log database, legacy index upgrade, expla
             team_id: createEntityId(),
             tmb_id: createEntityId(),
             scope: null,
-            timestamp: new Date(baseTime.getTime() - (idx + 10) * 3_600_000),
+            timestamp: new Date(baseTime.getTime() - (idx + 1) * 1_000),
             event: idx % 2 === 0 ? AuditEventEnum.CREATE_APP : AuditEventEnum.DELETE_APP,
             resources: null,
             metadata: '{}'
