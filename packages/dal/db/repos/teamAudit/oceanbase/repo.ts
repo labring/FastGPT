@@ -12,7 +12,7 @@ import {
 } from '@fastgpt/global/support/user/audit/constants';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import {
-  compareUtf8Bin,
+  compareOceanBaseUtf8,
   DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
   mergeSortedPartitionWindow,
   OceanBaseRepositoryBase,
@@ -422,7 +422,7 @@ export class OceanBaseTeamAuditRepository
       batchSize: Math.min(DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE, Math.max(offset + limit, 20)),
       compare: (a, b) =>
         (sortByTimestamp ? b.timestamp!.getTime() - a.timestamp!.getTime() : 0) ||
-        compareUtf8Bin(b._id, a._id),
+        compareOceanBaseUtf8(b._id, a._id),
       fetchBatch: async ({ partition, lastItem, limit: batchLimit }) => {
         let query = buildBaseQuery(partition);
         if (sortByTimestamp) {

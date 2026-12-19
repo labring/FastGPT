@@ -14,7 +14,6 @@ import {
   buildOceanBaseTimezoneChunks,
   chunkOceanBaseByParamBudget,
   compareOceanBaseUtf8,
-  compareUtf8Bin,
   DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
   DEFAULT_OCEANBASE_MAX_BIND_PARAMS,
   escapeOceanBaseLikePattern,
@@ -40,7 +39,6 @@ import {
   sqlOceanBaseBinary,
   sqlOceanBaseExactSha256Match,
   sqlOceanBaseJson,
-  sqlOceanBaseLikePattern,
   sqlOceanBaseUtf8Bin
 } from '@fastgpt/dal/db/oceanbase/base';
 import { closeDbRuntime, configureDbRuntime, DbRuntime } from '@fastgpt/dal/db/runtime';
@@ -829,21 +827,20 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
       .selectFrom('ob_helper_items')
       .select('_id')
       .where(
-        sql<SqlBool>`LOWER(\`code\`) LIKE LOWER(${sqlOceanBaseLikePattern({
-          keyword: 'a!b%c_d\\e😀',
-          prefix: '%',
-          suffix: '%'
-        })}) ESCAPE '!'`
+        sqlLikeWithEscape(
+          sql`LOWER(${sql.ref('code')})`,
+          `%${escapeOceanBaseLikePattern('a!b%c_d\\e😀')}%`
+        )
       )
       .compile();
     expect(likeQuery.sql).toContain(
-      "LOWER(`code`) LIKE LOWER(CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin) ESCAPE '!'"
+      "LOWER(`code`) LIKE CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin ESCAPE '!'"
     );
     expect(likeQuery.parameters).toHaveLength(1);
     const patternParam = likeQuery.parameters[0];
     expect(Buffer.isBuffer(patternParam)).toBe(true);
     if (!Buffer.isBuffer(patternParam)) {
-      throw new Error('Expected Buffer parameter from sqlOceanBaseLikePattern');
+      throw new Error('Expected Buffer parameter from sqlLikeWithEscape');
     }
     expect(patternParam.toString('utf8')).toBe('%a!!b!%c!_d\\e😀%');
     // mysql2 文本协议将 Buffer 格式化为 X'...' 十六进制字面量，避免 NO_BACKSLASH_ESCAPES 下反斜杠翻倍。
@@ -1535,7 +1532,8 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
       ]
     };
 
-    const compare = (a: WindowItem, b: WindowItem) => b.ts - a.ts || compareUtf8Bin(b.id, a.id);
+    const compare = (a: WindowItem, b: WindowItem) =>
+      b.ts - a.ts || compareOceanBaseUtf8(b.id, a.id);
 
     const expectedAll = [...partitions.A, ...partitions.B, ...partitions.C].sort(compare);
     const fetchCalls: Array<{
@@ -1606,7 +1604,7 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
       offset: 1000,
       limit: 20,
       batchSize: 50,
-      compare: (a, b) => b.score - a.score || compareUtf8Bin(b.id, a.id),
+      compare: (a, b) => b.score - a.score || compareOceanBaseUtf8(b.id, a.id),
       fetchBatch: async ({ partition, fetchedCount, limit: batchLimit }) => {
         const rows = deepSources[partition].slice(fetchedCount, fetchedCount + batchLimit);
         deepFetchedCounts[partition] = fetchedCount + rows.length;

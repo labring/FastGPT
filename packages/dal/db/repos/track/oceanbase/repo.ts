@@ -399,7 +399,7 @@ export class OceanBaseTrackRepository
     items: readonly TrackCountBatchItem[];
     tx?: DbSession;
   }): Promise<void> {
-    const initialDb = this.db(tx);
+    const writeTx = this.prepareWriteTx(tx);
     if (items.length === 0) {
       return;
     }
@@ -407,33 +407,29 @@ export class OceanBaseTrackRepository
     const parsedItems = FlushTrackCountBatchWriteSchema.parse(items);
     const buckets = aggregateTrackCountBuckets(parsedItems);
 
-    await this.runWithTx({
-      tx,
-      executor: initialDb,
-      fn: async (executor) => {
-        for (const bucket of buckets) {
-          const descriptor = this.buildBucketDescriptor(bucket);
-          const updated = await this.lockAndMergeBucket(executor, descriptor);
-          if (updated) {
-            continue;
-          }
+    await writeTx.run(async (executor) => {
+      for (const bucket of buckets) {
+        const descriptor = this.buildBucketDescriptor(bucket);
+        const updated = await this.lockAndMergeBucket(executor, descriptor);
+        if (updated) {
+          continue;
+        }
 
-          try {
-            await this.withUniqueConflict(() =>
-              executor.insertInto(TrackTableName).values(descriptor.insertValues).execute()
-            );
-          } catch (error) {
-            if (
-              isDbUniqueConflictError(error) &&
-              this.isUniqueConflictOnKey({ error, keyNames: [descriptor.targetUniqueKey] })
-            ) {
-              const retried = await this.lockAndMergeBucket(executor, descriptor);
-              if (retried) {
-                continue;
-              }
+        try {
+          await this.withUniqueConflict(() =>
+            executor.insertInto(TrackTableName).values(descriptor.insertValues).execute()
+          );
+        } catch (error) {
+          if (
+            isDbUniqueConflictError(error) &&
+            this.isUniqueConflictOnKey({ error, keyNames: [descriptor.targetUniqueKey] })
+          ) {
+            const retried = await this.lockAndMergeBucket(executor, descriptor);
+            if (retried) {
+              continue;
             }
-            throw error;
           }
+          throw error;
         }
       }
     });

@@ -916,33 +916,6 @@ export const parseOceanBaseTinyIntBoolean = (raw: unknown): unknown => {
 };
 
 /**
- * 构造供 `LIKE ... ESCAPE '!'` 使用的 OceanBase UTF-8 `Buffer` 模式表达式。
- * - 先经 `escapeOceanBaseLikePattern` 转义 `!`、`%`、`_` 通配符；
- * - 再以 `Buffer` 绑定参数，使 `mysql2` 文本协议输出十六进制字面量 `X'...'`，
- *   避免 `NO_BACKSLASH_ESCAPES` 会话下字符串中的 `\` 被翻倍为 `\\` 而漏匹配单反斜杠原值；
- * - 经 `CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin` 恢复文本排序规则，可与 `LOWER(...)` 和 `ESCAPE '!'` 组合。
- */
-export const sqlOceanBaseLikePattern = ({
-  keyword,
-  prefix = '',
-  suffix = ''
-}: {
-  keyword: string;
-  prefix?: '%' | '';
-  suffix?: '%' | '';
-}): RawBuilder<string> => {
-  const patternBytes = Buffer.from(
-    `${prefix}${escapeOceanBaseLikePattern(keyword)}${suffix}`,
-    'utf8'
-  );
-  return sql<string>`CONVERT(${patternBytes} USING utf8mb4) COLLATE utf8mb4_bin`;
-};
-
-/** 按 OceanBase `utf8mb4_bin` UTF-8 字节序比较两个字符串。 */
-export const compareUtf8Bin = (a: string, b: string): number =>
-  Buffer.compare(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
-
-/**
  * 跨多个严格互斥的有序分片流执行受界 K 路归并分页：
  * - 调用方必须保证各 `partitions` 产出的数据集两两互斥（无重复项）且单分片内部按与 `compare` 一致的顺序单调产出；
  * - 每轮按全局比较器选出队首最小项（`compare(a, b) < 0` 排在前面），仅在当前流缓冲耗尽时串行拉取下一批（兼容活跃 `DbSession` 事务）；

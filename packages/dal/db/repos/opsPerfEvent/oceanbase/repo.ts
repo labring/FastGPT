@@ -52,7 +52,7 @@ export class OceanBaseOpsPerfEventRepository
     items: readonly CreateOpsPerfEventWriteInput[];
     tx?: DbSession;
   }): Promise<void> {
-    const initialDb = this.db(tx);
+    const writeTx = this.prepareWriteTx(tx);
     if (items.length === 0) {
       return;
     }
@@ -102,18 +102,14 @@ export class OceanBaseOpsPerfEventRepository
     }
 
     // 主表与 resourceIds ER 子表同事务原子落库，避免半写产生孤儿索引行或漏检样本。
-    await this.runWithTx({
-      tx,
-      executor: initialDb,
-      fn: async (_executor, activeTx) => {
-        await this.insertChunked({ rows: eventRows, tx: activeTx });
-        if (resourceRows.length > 0) {
-          await this.insertChunked({
-            table: OpsPerfEventResourceTableName,
-            rows: resourceRows,
-            tx: activeTx
-          });
-        }
+    await writeTx.run(async (_executor, activeTx) => {
+      await this.insertChunked({ rows: eventRows, tx: activeTx });
+      if (resourceRows.length > 0) {
+        await this.insertChunked({
+          table: OpsPerfEventResourceTableName,
+          rows: resourceRows,
+          tx: activeTx
+        });
       }
     });
   }

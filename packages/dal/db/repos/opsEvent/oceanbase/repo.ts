@@ -18,12 +18,13 @@ import {
 } from '@fastgpt/global/core/ai/sandbox/type';
 import { PaginationPageSizeLimit } from '@fastgpt/global/openapi/api';
 import {
-  compareUtf8Bin,
+  compareOceanBaseUtf8,
   DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
+  escapeOceanBaseLikePattern,
   mergeSortedPartitionWindow,
   OceanBaseRepositoryBase,
   parseOceanBaseJsonColumn,
-  sqlOceanBaseLikePattern
+  sqlLikeWithEscape
 } from '../../../oceanbase/base';
 import {
   clampQueryLimit,
@@ -391,15 +392,11 @@ export class OceanBaseOpsEventRepository
     // 显式 IS NOT NULL 守卫可空列，防止 SQL 三值逻辑下 NOT(keywordMatchSql) 对 NULL 列评估为 UNKNOWN 漏行。
     const keywordMatchSql = hasKeyword
       ? (() => {
-          const likePatternSql = sqlOceanBaseLikePattern({
-            keyword: trimmedKeyword,
-            prefix: '%',
-            suffix: '%'
-          });
+          const likePattern = `%${escapeOceanBaseLikePattern(trimmedKeyword.toLowerCase())}%`;
           return sql<SqlBool>`(
-            (\`resource_id\` IS NOT NULL AND LOWER(\`resource_id\`) LIKE LOWER(${likePatternSql}) ESCAPE '!')
-            OR (\`source_id\` IS NOT NULL AND LOWER(\`source_id\`) LIKE LOWER(${likePatternSql}) ESCAPE '!')
-            OR LOWER(\`message\`) LIKE LOWER(${likePatternSql}) ESCAPE '!'
+            (\`resource_id\` IS NOT NULL AND ${sqlLikeWithEscape(sql`LOWER(${sql.ref('resource_id')})`, likePattern)})
+            OR (\`source_id\` IS NOT NULL AND ${sqlLikeWithEscape(sql`LOWER(${sql.ref('source_id')})`, likePattern)})
+            OR ${sqlLikeWithEscape(sql`LOWER(${sql.ref('message')})`, likePattern)}
           )`;
         })()
       : undefined;
@@ -539,7 +536,7 @@ export class OceanBaseOpsEventRepository
         Math.max(safeOffset + safeLimit, 50)
       ),
       compare: (a, b) =>
-        b.created_at.getTime() - a.created_at.getTime() || compareUtf8Bin(b._id, a._id),
+        b.created_at.getTime() - a.created_at.getTime() || compareOceanBaseUtf8(b._id, a._id),
       fetchBatch: ({ partition, lastItem, limit: batchLimit }) =>
         buildBase(true, partition, lastItem)
           .select(['_id', 'created_at'])
