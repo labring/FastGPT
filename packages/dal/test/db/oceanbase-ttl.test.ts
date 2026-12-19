@@ -4,12 +4,15 @@ import { pathToFileURL } from 'node:url';
 import { CompiledQuery, sql, type Kysely, type QueryResult } from 'kysely';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { defineRepoToken } from '@fastgpt/dal/db/container';
 import {
   buildSafeDbErrorLogFields,
   DbConfigurationError,
   DbTransactionOutcomeUnknownError
 } from '@fastgpt/dal/db/errors';
+import { OpenApiTagRepoToken } from '@fastgpt/dal/db/repos/openApiTag/repo';
 import { runInTransaction, unwrapNativeDbSession } from '@fastgpt/dal/db/transaction';
+import { getOceanBaseExecutor } from '@fastgpt/dal/db/oceanbase/base';
 import {
   DEFAULT_OCEANBASE_TTL_LEASE_TTL_MS,
   OceanBaseTtlError,
@@ -30,7 +33,12 @@ import {
   runOceanBaseTtlCleanup
 } from '@fastgpt/dal/db/oceanbase/ttl/runner';
 import { coreOceanBaseTtlRegistry } from '@fastgpt/dal/db/oceanbase/ttl/registry';
-import { closeDbRuntime, configureDbRuntime, DbRuntime } from '@fastgpt/dal/db/runtime';
+import {
+  closeDbRuntime,
+  configureDbRuntime,
+  DbRuntime,
+  getDbRuntime
+} from '@fastgpt/dal/db/runtime';
 import { createOceanBaseRuntimeDeps } from '@fastgpt/dal/db/oceanbase/runtime';
 import type { DbLogger } from '@fastgpt/dal/db/types';
 import { RedisLeaseLostError, RedisLeaseUnavailableError } from '@fastgpt/dal/redis/caches/lease';
@@ -42,6 +50,20 @@ import {
 
 const LIVE_OB_URI = process.env.FASTGPT_TEST_OCEANBASE_URI?.trim() ?? '';
 const REQUIRE_OB = process.env.FASTGPT_TEST_REQUIRED_OCEANBASE === '1';
+
+const createMockOceanBaseTtlRuntime = ({
+  baseDb,
+  transactionRunner
+}: {
+  baseDb: Kysely<any>;
+  transactionRunner?: ConstructorParameters<typeof DbRuntime>[0]['transactionRunner'];
+}): DbRuntime =>
+  new DbRuntime({
+    dialect: 'oceanbase',
+    mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+    oceanBaseExecutorResolver: ({ nativeTx }) => (nativeTx !== undefined ? nativeTx : baseDb),
+    ...(transactionRunner !== undefined ? { transactionRunner } : {})
+  });
 
 const createInMemoryLeaseRunner = (opts?: {
   acquireError?: unknown;
@@ -792,11 +814,8 @@ describe('OceanBase TTL batch cleanup framework (L0 unit)', () => {
         return { rows: [], numAffectedRows: 1n };
       });
 
-      const runtime = new DbRuntime({
-        dialect: 'oceanbase',
-        mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
-        oceanBaseExecutorResolver: ({ nativeTx }) =>
-          nativeTx !== undefined ? (nativeTx as Kysely<any>) : baseDb,
+      const runtime = createMockOceanBaseTtlRuntime({
+        baseDb,
         transactionRunner: async ({ datasource, execute }) => {
           txAttempts += 1;
           seenTxDatasources.push(datasource);
@@ -944,6 +963,97 @@ describe('OceanBase TTL batch cleanup framework (L0 unit)', () => {
     ).rejects.toThrow(DbConfigurationError);
   });
 
+  it('validates repos against explicit runtime without reading global DbRuntime and rejects closed/wrong-dialect TTL runtimes', async () => {
+    const mongoOnlyToken = defineRepoToken<{ kind: () => string }>('LocalMongoOnlyRepo', {
+      mongo: () => ({ kind: () => 'mongo' })
+    });
+    const explicitObRuntime = new DbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      transactionRunner: async ({ execute }) => execute({ explicitOb: true })
+    });
+    const mongoRuntime = new DbRuntime({
+      dialect: 'mongo',
+      mainWriteUrl: 'mongodb://127.0.0.1:27017/fastgpt'
+    });
+
+    try {
+      // 1. Global runtime unconfigured -> explicit OB runtime + dual-engine token succeeds.
+      await closeDbRuntime();
+      const unconfiguredResult = await runInTransaction(
+        async (tx) => {
+          expect(tx.dialect).toBe('oceanbase');
+          return 'unconfigured-ok';
+        },
+        { runtime: explicitObRuntime, repos: [OpenApiTagRepoToken] }
+      );
+      expect(unconfiguredResult).toBe('unconfigured-ok');
+
+      // 2. Global runtime configured as Mongo -> explicit OB runtime + dual-engine token still succeeds.
+      configureDbRuntime({
+        dialect: 'mongo',
+        mainWriteUrl: 'mongodb://127.0.0.1:27017/fastgpt'
+      });
+      const globalMongoResult = await runInTransaction(
+        async (tx) => {
+          expect(tx.dialect).toBe('oceanbase');
+          return 'global-mongo-ignored-ok';
+        },
+        { runtime: explicitObRuntime, repos: [OpenApiTagRepoToken] }
+      );
+      expect(globalMongoResult).toBe('global-mongo-ignored-ok');
+
+      // 3. Explicit OB runtime + Mongo-only token fails with DbConfigurationError naming the token.
+      await expect(
+        runInTransaction(async () => 'should-fail', {
+          runtime: explicitObRuntime,
+          repos: [mongoOnlyToken]
+        })
+      ).rejects.toThrowError(
+        new DbConfigurationError(
+          'Explicit oceanbase runtime does not support repository token(s): LocalMongoOnlyRepo'
+        )
+      );
+
+      // 4. Explicit OB runtime + conflicting explicit dialect fails even when repos are provided.
+      await expect(
+        runInTransaction(async () => 'should-fail', {
+          runtime: explicitObRuntime,
+          dialect: 'mongo',
+          repos: [OpenApiTagRepoToken]
+        })
+      ).rejects.toThrow(DbConfigurationError);
+
+      // 5. runOceanBaseTtlPolicy rejects wrong-dialect and closed runtimes before scanning.
+      const dummyPolicy: OceanBaseTtlPolicy = {
+        id: 'core.runtime_guard',
+        table: 'runtime_guard',
+        datasource: 'main',
+        timeColumn: 'expired_time',
+        retention: { mode: 'deadline' }
+      };
+      await expect(
+        runOceanBaseTtlPolicy({
+          runtime: mongoRuntime,
+          policy: dummyPolicy,
+          physicalDatasource: 'main'
+        })
+      ).rejects.toThrow(DbConfigurationError);
+
+      await explicitObRuntime.close();
+      await expect(
+        runOceanBaseTtlPolicy({
+          runtime: explicitObRuntime,
+          policy: dummyPolicy,
+          physicalDatasource: 'main'
+        })
+      ).rejects.toThrow(DbConfigurationError);
+    } finally {
+      await explicitObRuntime.close();
+      await mongoRuntime.close();
+    }
+  });
+
   it('aborts in-flight single-table and cascade operations on signal abort, slow retention hook, and clamps batchPauseMs', async () => {
     const expiredTime = new Date('2026-12-18T00:00:00.000Z');
     const now = new Date('2026-12-19T06:00:00.000Z');
@@ -960,24 +1070,29 @@ describe('OceanBase TTL batch cleanup framework (L0 unit)', () => {
       }
       return { rows: [], numAffectedRows: 1n };
     });
-    const singleReport = await runOceanBaseTtlPolicy({
-      db: singleDb,
-      policy: {
-        id: 'core.single_abort',
-        table: 'single_abort',
-        datasource: 'main',
-        timeColumn: 'expired_time',
-        retention: { mode: 'deadline' }
-      },
-      physicalDatasource: 'main',
-      now,
-      signal: singleController.signal
-    });
-    expect(singleReport.status).toBe('capped');
-    expect(singleReport.reachedBatchLimit).toBe(true);
-    expect(singleReport.deletedRows).toBe(0);
-    expect(singleReport.batchesExecuted).toBe(0);
-    expect(singleSql.some((q) => q.toLowerCase().startsWith('delete from'))).toBe(false);
+    const singleRuntime = createMockOceanBaseTtlRuntime({ baseDb: singleDb });
+    try {
+      const singleReport = await runOceanBaseTtlPolicy({
+        runtime: singleRuntime,
+        policy: {
+          id: 'core.single_abort',
+          table: 'single_abort',
+          datasource: 'main',
+          timeColumn: 'expired_time',
+          retention: { mode: 'deadline' }
+        },
+        physicalDatasource: 'main',
+        now,
+        signal: singleController.signal
+      });
+      expect(singleReport.status).toBe('capped');
+      expect(singleReport.reachedBatchLimit).toBe(true);
+      expect(singleReport.deletedRows).toBe(0);
+      expect(singleReport.batchesExecuted).toBe(0);
+      expect(singleSql.some((q) => q.toLowerCase().startsWith('delete from'))).toBe(false);
+    } finally {
+      await singleRuntime.close();
+    }
 
     // (b) Cascade: abort while SELECT ... FOR UPDATE is in flight -> 0 child/parent DELETE, full rollback, 0 retries.
     const cascadeController = new AbortController();
@@ -999,11 +1114,8 @@ describe('OceanBase TTL batch cleanup framework (L0 unit)', () => {
       }
       return { rows: [], numAffectedRows: 1n };
     });
-    const cascadeRuntime = new DbRuntime({
-      dialect: 'oceanbase',
-      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
-      oceanBaseExecutorResolver: ({ nativeTx }) =>
-        nativeTx !== undefined ? (nativeTx as Kysely<any>) : cascadeBaseDb,
+    const cascadeRuntime = createMockOceanBaseTtlRuntime({
+      baseDb: cascadeBaseDb,
       transactionRunner: async ({ execute }) => {
         txAttempts += 1;
         try {
@@ -1016,7 +1128,6 @@ describe('OceanBase TTL batch cleanup framework (L0 unit)', () => {
     });
     try {
       const cascadeReport = await runOceanBaseTtlPolicy({
-        db: cascadeBaseDb,
         runtime: cascadeRuntime,
         policy: {
           id: 'core.cascade_abort',
@@ -1043,64 +1154,95 @@ describe('OceanBase TTL batch cleanup framework (L0 unit)', () => {
     }
 
     // (c) maxDurationMs: 10 with 50ms resolveRetentionHours() -> 0 UTC_TIMESTAMP, 0 SELECT, 0 DELETE, status: 'capped'.
-    const slowHookSql: string[] = [];
-    const { db: slowHookDb } = createMockOceanBaseKysely((q) => {
-      slowHookSql.push(q.sql);
-      return { rows: [] };
-    });
-    const slowHookReport = await runOceanBaseTtlPolicy({
-      db: slowHookDb,
-      policy: {
-        id: 'core.slow_hook',
-        table: 'slow_hook',
-        datasource: 'main',
-        timeColumn: 'create_time',
-        maxDurationMs: 10,
-        retention: {
-          mode: 'dynamic_retention_hours',
-          resolveRetentionHours: async () => {
-            await new Promise((resolve) => setTimeout(resolve, 50));
-            return 24;
-          }
-        }
-      },
-      physicalDatasource: 'main'
-    });
-    expect(slowHookReport.status).toBe('capped');
-    expect(slowHookReport.reachedBatchLimit).toBe(true);
-    expect(slowHookReport.cutoff).toBeNull();
-    expect(slowHookReport.batchesExecuted).toBe(0);
-    expect(slowHookSql).toEqual([]);
-
-    // (d) batchPauseMs clamped to remaining maxDurationMs.
-    const { db: pauseDb } = createMockOceanBaseKysely((q) => {
-      if (q.sql.includes('`_ttl_id`')) {
-        return { rows: [{ _ttl_id: id1, _ttl_time: expiredTime }] };
+    // (d) batchPauseMs clamped to remaining maxDurationMs using fake timers to eliminate scheduling flakiness.
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(now);
+      const slowHookSql: string[] = [];
+      const { db: slowHookDb } = createMockOceanBaseKysely((q) => {
+        slowHookSql.push(q.sql);
+        return { rows: [] };
+      });
+      const slowHookRuntime = createMockOceanBaseTtlRuntime({ baseDb: slowHookDb });
+      try {
+        const slowHookPromise = runOceanBaseTtlPolicy({
+          runtime: slowHookRuntime,
+          policy: {
+            id: 'core.slow_hook',
+            table: 'slow_hook',
+            datasource: 'main',
+            timeColumn: 'create_time',
+            maxDurationMs: 10,
+            retention: {
+              mode: 'dynamic_retention_hours',
+              resolveRetentionHours: async () => {
+                await new Promise((resolve) => setTimeout(resolve, 50));
+                return 24;
+              }
+            }
+          },
+          physicalDatasource: 'main'
+        });
+        await vi.advanceTimersByTimeAsync(50);
+        const slowHookReport = await slowHookPromise;
+        expect(slowHookReport.status).toBe('capped');
+        expect(slowHookReport.reachedBatchLimit).toBe(true);
+        expect(slowHookReport.cutoff).toBeNull();
+        expect(slowHookReport.batchesExecuted).toBe(0);
+        expect(slowHookSql).toEqual([]);
+      } finally {
+        await slowHookRuntime.close();
       }
-      return { rows: [], numAffectedRows: 1n };
-    });
-    const pauseStart = Date.now();
-    const pauseReport = await runOceanBaseTtlPolicy({
-      db: pauseDb,
-      policy: {
-        id: 'core.pause_clamp',
-        table: 'pause_clamp',
-        datasource: 'main',
-        timeColumn: 'expired_time',
-        batchSize: 1,
-        maxBatchesPerRun: 5,
-        maxDurationMs: 40,
-        batchPauseMs: 5_000,
-        retention: { mode: 'deadline' }
-      },
-      physicalDatasource: 'main',
-      now
-    });
-    const elapsedMs = Date.now() - pauseStart;
-    expect(pauseReport.status).toBe('capped');
-    expect(pauseReport.reachedBatchLimit).toBe(true);
-    expect(pauseReport.batchesExecuted).toBe(1);
-    expect(elapsedMs).toBeLessThan(1_000);
+
+      vi.setSystemTime(now);
+      let selectCount = 0;
+      const { db: pauseDb } = createMockOceanBaseKysely((q) => {
+        if (q.sql.includes('`_ttl_id`')) {
+          selectCount += 1;
+          return { rows: [{ _ttl_id: id1, _ttl_time: expiredTime }] };
+        }
+        return { rows: [], numAffectedRows: 1n };
+      });
+      const pauseRuntime = createMockOceanBaseTtlRuntime({ baseDb: pauseDb });
+      try {
+        let pauseSettled = false;
+        const pausePromise = runOceanBaseTtlPolicy({
+          runtime: pauseRuntime,
+          policy: {
+            id: 'core.pause_clamp',
+            table: 'pause_clamp',
+            datasource: 'main',
+            timeColumn: 'expired_time',
+            batchSize: 1,
+            maxBatchesPerRun: 5,
+            maxDurationMs: 40,
+            batchPauseMs: 5_000,
+            retention: { mode: 'deadline' }
+          },
+          physicalDatasource: 'main',
+          now
+        }).then((report) => {
+          pauseSettled = true;
+          return report;
+        });
+
+        await vi.advanceTimersByTimeAsync(39);
+        expect(pauseSettled).toBe(false);
+        expect(selectCount).toBe(1);
+
+        await vi.advanceTimersByTimeAsync(1);
+        const pauseReport = await pausePromise;
+        expect(pauseSettled).toBe(true);
+        expect(pauseReport.status).toBe('capped');
+        expect(pauseReport.reachedBatchLimit).toBe(true);
+        expect(pauseReport.batchesExecuted).toBe(1);
+        expect(selectCount).toBe(1);
+      } finally {
+        await pauseRuntime.close();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('preserves confirmed batch progress on later-batch failure for both single-table and cascade cleanup, excluding unknown commits', async () => {
@@ -1125,11 +1267,7 @@ describe('OceanBase TTL batch cleanup framework (L0 unit)', () => {
       }
       return { rows: [], numAffectedRows: 1n };
     });
-    const singleRuntime = new DbRuntime({
-      dialect: 'oceanbase',
-      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
-      oceanBaseExecutorResolver: () => singleDb
-    });
+    const singleRuntime = createMockOceanBaseTtlRuntime({ baseDb: singleDb });
     try {
       const lease = createInMemoryLeaseRunner();
       const report = await runOceanBaseTtlCleanup({
@@ -1187,11 +1325,8 @@ describe('OceanBase TTL batch cleanup framework (L0 unit)', () => {
       }
       return { rows: [], numAffectedRows: 1n };
     });
-    const cascadeRuntime = new DbRuntime({
-      dialect: 'oceanbase',
-      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
-      oceanBaseExecutorResolver: ({ nativeTx }) =>
-        nativeTx !== undefined ? (nativeTx as Kysely<any>) : cascadeBaseDb,
+    const cascadeRuntime = createMockOceanBaseTtlRuntime({
+      baseDb: cascadeBaseDb,
       transactionRunner: async ({ execute }) => execute(cascadeTxDb)
     });
     try {
@@ -1247,11 +1382,8 @@ describe('OceanBase TTL batch cleanup framework (L0 unit)', () => {
       }
       return { rows: [], numAffectedRows: 1n };
     });
-    const unknownRuntime = new DbRuntime({
-      dialect: 'oceanbase',
-      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
-      oceanBaseExecutorResolver: ({ nativeTx }) =>
-        nativeTx !== undefined ? (nativeTx as Kysely<any>) : unknownBaseDb,
+    const unknownRuntime = createMockOceanBaseTtlRuntime({
+      baseDb: unknownBaseDb,
       transactionRunner: async ({ execute }) => {
         unknownTxCalls += 1;
         const res = await execute(unknownTxDb);
@@ -1264,7 +1396,6 @@ describe('OceanBase TTL batch cleanup framework (L0 unit)', () => {
     try {
       await expect(
         runOceanBaseTtlPolicy({
-          db: unknownBaseDb,
           runtime: unknownRuntime,
           policy: {
             id: 'core.unknown_batch2',
@@ -1390,7 +1521,7 @@ describe('OceanBase TTL batch cleanup framework (L1 live SeekDB)', () => {
       };
 
       const pass1 = await runOceanBaseTtlPolicy({
-        db: obDb,
+        runtime: getDbRuntime('oceanbase'),
         policy: deadlinePolicy,
         physicalDatasource: 'main'
       });
@@ -1400,7 +1531,7 @@ describe('OceanBase TTL batch cleanup framework (L1 live SeekDB)', () => {
       expect(pass1.deletedRows).toBe(6);
 
       const pass2 = await runOceanBaseTtlPolicy({
-        db: obDb,
+        runtime: getDbRuntime('oceanbase'),
         policy: { ...deadlinePolicy, maxBatchesPerRun: 10 },
         physicalDatasource: 'main'
       });
@@ -1454,7 +1585,7 @@ describe('OceanBase TTL batch cleanup framework (L1 live SeekDB)', () => {
 
       try {
         const raceReport = await runOceanBaseTtlPolicy({
-          db: obDb,
+          runtime: getDbRuntime('oceanbase'),
           policy: { ...deadlinePolicy, batchSize: 10, maxBatchesPerRun: 5 },
           physicalDatasource: 'main'
         });
@@ -1529,7 +1660,7 @@ describe('OceanBase TTL batch cleanup framework (L1 live SeekDB)', () => {
 
       try {
         const cascadeReport = await runOceanBaseTtlPolicy({
-          db: obDb,
+          runtime: getDbRuntime('oceanbase'),
           policy: {
             id: 'test.parent_cascade',
             table: '_fg_test_ttl_parent',
@@ -1592,7 +1723,7 @@ describe('OceanBase TTL batch cleanup framework (L1 live SeekDB)', () => {
         });
       try {
         const explainRun = await runOceanBaseTtlPolicy({
-          db: obDb,
+          runtime: getDbRuntime('oceanbase'),
           policy: {
             id: 'test.explain',
             table: '_fg_test_ttl_deadline',
@@ -1878,6 +2009,125 @@ describe('OceanBase TTL batch cleanup framework (L1 live SeekDB)', () => {
       await adminPool.query(`DROP DATABASE IF EXISTS \`${dbName}\``).catch(() => undefined);
       await adminPool.end().catch(() => undefined);
       await logtapeMod.dispose();
+    }
+  }, 90_000);
+
+  it('isolates cascade deletes across independent SeekDB runtime and global runtime with identical IDs', async () => {
+    if (REQUIRE_OB && LIVE_OB_URI.length === 0) {
+      throw new Error(
+        'FASTGPT_TEST_REQUIRED_OCEANBASE=1 requires a non-empty FASTGPT_TEST_OCEANBASE_URI'
+      );
+    }
+    if (LIVE_OB_URI.length === 0) {
+      return;
+    }
+
+    const { createPool } = await import('mysql2');
+    const dbNameA = buildWorkerIsolatedDatabaseName('fg_ob_ttl_iso_a');
+    const dbNameB = buildWorkerIsolatedDatabaseName('fg_ob_ttl_iso_b');
+    const adminPool = createPool({ uri: LIVE_OB_URI, connectionLimit: 2 }).promise();
+    const buildDbUrl = (dbName: string): string => {
+      const parsedUri = new URL(LIVE_OB_URI);
+      parsedUri.pathname = `/${dbName}`;
+      return parsedUri.toString();
+    };
+
+    const parentDdl = `CREATE TABLE IF NOT EXISTS \`_fg_test_ttl_iso_parent\` (
+  \`_id\` VARCHAR(24) NOT NULL,
+  \`expired_time\` DATETIME(3) NOT NULL,
+  PRIMARY KEY (\`_id\`),
+  KEY \`fg_test_ttl_iso_parent_exp\` (\`expired_time\`, \`_id\`)
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`;
+    const childDdl = `CREATE TABLE IF NOT EXISTS \`_fg_test_ttl_iso_child\` (
+  \`_id\` VARCHAR(24) NOT NULL,
+  \`parent_id\` VARCHAR(24) NOT NULL,
+  PRIMARY KEY (\`_id\`),
+  KEY \`fg_test_ttl_iso_child_pid\` (\`parent_id\`)
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`;
+
+    let runtimeA: DbRuntime | undefined;
+    try {
+      await adminPool.query(
+        `CREATE DATABASE IF NOT EXISTS \`${dbNameA}\` DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin`
+      );
+      await adminPool.query(
+        `CREATE DATABASE IF NOT EXISTS \`${dbNameB}\` DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin`
+      );
+
+      const urlA = buildDbUrl(dbNameA);
+      const urlB = buildDbUrl(dbNameB);
+      runtimeA = new DbRuntime({
+        dialect: 'oceanbase',
+        mainWriteUrl: urlA,
+        ...createOceanBaseRuntimeDeps({ mainWriteUrl: urlA })
+      });
+      const runtimeB = configureDbRuntime({
+        dialect: 'oceanbase',
+        mainWriteUrl: urlB,
+        ...createOceanBaseRuntimeDeps({ mainWriteUrl: urlB })
+      });
+
+      const dbA = getOceanBaseExecutor({ datasource: 'main', runtime: runtimeA });
+      const dbB = getOceanBaseExecutor({ datasource: 'main', runtime: runtimeB });
+      const sharedParentId = createEntityId();
+      const sharedChildId = createEntityId();
+      const expiredTime = new Date('2026-12-18T00:00:00.000Z');
+      const now = new Date('2026-12-19T06:00:00.000Z');
+
+      for (const targetDb of [dbA, dbB]) {
+        await sql.raw(parentDdl).execute(targetDb);
+        await sql.raw(childDdl).execute(targetDb);
+        await targetDb
+          .insertInto('_fg_test_ttl_iso_parent')
+          .values({ _id: sharedParentId, expired_time: expiredTime })
+          .execute();
+        await targetDb
+          .insertInto('_fg_test_ttl_iso_child')
+          .values({ _id: sharedChildId, parent_id: sharedParentId })
+          .execute();
+      }
+
+      const isoPolicy: OceanBaseTtlPolicy = {
+        id: 'test.dual_db_isolation',
+        table: '_fg_test_ttl_iso_parent',
+        datasource: 'main',
+        timeColumn: 'expired_time',
+        retention: { mode: 'deadline' },
+        childTables: [{ table: '_fg_test_ttl_iso_child', foreignKeyColumn: 'parent_id' }]
+      };
+
+      // 1. Explicit standalone runtimeA must delete only dbA and leave global dbB untouched.
+      const reportA = await runOceanBaseTtlPolicy({
+        runtime: runtimeA,
+        policy: isoPolicy,
+        physicalDatasource: 'main',
+        now
+      });
+      expect(reportA).toMatchObject({ status: 'completed', deletedRows: 1, childDeletedRows: 1 });
+      expect(await dbA.selectFrom('_fg_test_ttl_iso_parent').select('_id').execute()).toEqual([]);
+      expect(await dbA.selectFrom('_fg_test_ttl_iso_child').select('_id').execute()).toEqual([]);
+      expect(await dbB.selectFrom('_fg_test_ttl_iso_parent').select('_id').execute()).toEqual([
+        { _id: sharedParentId }
+      ]);
+      expect(await dbB.selectFrom('_fg_test_ttl_iso_child').select('_id').execute()).toEqual([
+        { _id: sharedChildId }
+      ]);
+
+      // 2. Omitting runtime targets global runtimeB and cleans dbB cleanly.
+      const reportB = await runOceanBaseTtlPolicy({
+        policy: isoPolicy,
+        physicalDatasource: 'main',
+        now
+      });
+      expect(reportB).toMatchObject({ status: 'completed', deletedRows: 1, childDeletedRows: 1 });
+      expect(await dbB.selectFrom('_fg_test_ttl_iso_parent').select('_id').execute()).toEqual([]);
+      expect(await dbB.selectFrom('_fg_test_ttl_iso_child').select('_id').execute()).toEqual([]);
+    } finally {
+      await runtimeA?.close().catch(() => undefined);
+      await closeDbRuntime().catch(() => undefined);
+      await adminPool.query(`DROP DATABASE IF EXISTS \`${dbNameA}\``).catch(() => undefined);
+      await adminPool.query(`DROP DATABASE IF EXISTS \`${dbNameB}\``).catch(() => undefined);
+      await adminPool.end().catch(() => undefined);
     }
   }, 90_000);
 });

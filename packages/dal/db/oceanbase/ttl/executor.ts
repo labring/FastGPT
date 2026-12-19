@@ -1,9 +1,9 @@
 import { sql, type Kysely } from 'kysely';
 import z from 'zod';
 import type { RedisLeaseContext } from '../../../redis/caches/lease';
-import { hasDbErrorCode } from '../../errors';
+import { DbConfigurationError, hasDbErrorCode } from '../../errors';
 import { PersistedDateSchema } from '../../parse';
-import type { DbRuntime } from '../../runtime';
+import { getDbRuntime, type DbRuntime } from '../../runtime';
 import { runInTransaction } from '../../transaction';
 import type { DbDatasource, DbLogger } from '../../types';
 import { getOceanBaseExecutor } from '../base';
@@ -52,10 +52,9 @@ type TtlCursor = {
 type DynamicDb = Kysely<any>;
 
 export type RunOceanBaseTtlPolicyOptions = {
-  db: DynamicDb;
   policy: OceanBaseTtlPolicy;
   physicalDatasource: DbDatasource;
-  /** 可选显式运行时，确保级联事务 `runInTransaction` 与调用方使用同一 `DbRuntime`。 */
+  /** 可选显式运行时（缺省使用全局 OceanBase DbRuntime）；扫描、服务端时钟与级联事务统一由此派生，消除跨库误删。 */
   runtime?: DbRuntime;
   /** 可选基准时间；缺省读取 OceanBase 服务端 `UTC_TIMESTAMP(3)` 防多节点时钟漂移。 */
   now?: Date;
@@ -300,7 +299,7 @@ const deleteBatchWithChildren = async ({
 }: {
   policy: OceanBaseTtlPolicy;
   physicalDatasource: DbDatasource;
-  runtime?: DbRuntime;
+  runtime: DbRuntime;
   idColumn: string;
   candidateIds: readonly string[];
   cutoff: Date;
@@ -387,7 +386,7 @@ const deleteBatchWithChildren = async ({
     {
       dialect: 'oceanbase',
       datasource: physicalDatasource,
-      ...(runtime !== undefined ? { runtime } : {})
+      runtime
     }
   );
 };
@@ -400,7 +399,6 @@ const deleteBatchWithChildren = async ({
  * - 配置 `childTables` 时在单批短事务内先锁父表复核过期、再删子表、最后删父表。
  */
 export const runOceanBaseTtlPolicy = async ({
-  db,
   policy,
   physicalDatasource,
   runtime,
@@ -412,6 +410,20 @@ export const runOceanBaseTtlPolicy = async ({
   onBatchCommitted
 }: RunOceanBaseTtlPolicyOptions): Promise<OceanBaseTtlTableRunReport> => {
   validateOceanBaseTtlPolicy(policy);
+
+  // 扫描、服务端时钟与级联事务统一绑定同一 DbRuntime，消除双来源入参导致的跨库误删。
+  const activeRuntime = runtime ?? getDbRuntime('oceanbase');
+  activeRuntime.assertOpen('run OceanBase TTL policy');
+  if (activeRuntime.dialect !== 'oceanbase') {
+    throw new DbConfigurationError(
+      `Cannot run OceanBase TTL policy when DbRuntime is configured for dialect "${activeRuntime.dialect}"`
+    );
+  }
+  const db = getOceanBaseExecutor({
+    datasource: physicalDatasource,
+    useReadReplica: false,
+    runtime: activeRuntime
+  });
 
   const startedAt = Date.now();
   const idColumn = policy.idColumn ?? '_id';
@@ -556,7 +568,7 @@ export const runOceanBaseTtlPolicy = async ({
           const deleted = await deleteBatchWithChildren({
             policy,
             physicalDatasource,
-            runtime,
+            runtime: activeRuntime,
             idColumn,
             candidateIds,
             cutoff,

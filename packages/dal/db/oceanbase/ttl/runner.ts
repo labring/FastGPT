@@ -13,7 +13,6 @@ import {
 } from '../../errors';
 import { getConfiguredDbRuntime, getDbRuntime, type DbRuntime } from '../../runtime';
 import type { DbDatasource, DbLogger } from '../../types';
-import { getOceanBaseExecutor } from '../base';
 import { runOceanBaseTtlPolicy, type OceanBaseTtlBatchProgress } from './executor';
 import {
   buildOceanBaseTtlLeaseKey,
@@ -226,11 +225,6 @@ export const runOceanBaseTtlCleanup = async ({
           entered = true;
           lease.assertValid();
 
-          const db = getOceanBaseExecutor({
-            datasource: physicalDatasource,
-            useReadReplica: false,
-            runtime
-          });
           const tableReports: OceanBaseTtlTableRunReport[] = [];
           let dsDeleted = 0;
           let dsChildDeleted = 0;
@@ -245,7 +239,6 @@ export const runOceanBaseTtlCleanup = async ({
 
             try {
               const tableReport = await runOceanBaseTtlPolicy({
-                db,
                 policy,
                 physicalDatasource,
                 runtime,

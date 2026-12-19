@@ -149,7 +149,7 @@ const walkErrorChain = (error: unknown): object[] => {
     }
     visited.add(current);
     nodes.push(current);
-    current = (current as { cause?: unknown }).cause;
+    current = 'cause' in current ? current.cause : undefined;
   }
 
   return nodes;
@@ -185,7 +185,7 @@ export const buildSafeDbErrorLogFields = (error: unknown): SafeDbErrorLogFields 
   if (error instanceof DbError) {
     errorCode = error.code;
   } else {
-    const rawTopCode = (error as { code?: unknown }).code;
+    const rawTopCode = 'code' in error ? error.code : undefined;
     if (typeof rawTopCode === 'number' && Number.isFinite(rawTopCode)) {
       errorCode = rawTopCode;
     } else if (typeof rawTopCode === 'string' && SAFE_ERROR_TOKEN_RE.test(rawTopCode)) {
@@ -198,22 +198,22 @@ export const buildSafeDbErrorLogFields = (error: unknown): SafeDbErrorLogFields 
   let sqlState: string | undefined;
 
   for (const node of walkErrorChain(error)) {
-    const record = node as Record<string, unknown>;
     if (
       dbErrno === undefined &&
-      typeof record.errno === 'number' &&
-      Number.isFinite(record.errno)
+      'errno' in node &&
+      typeof node.errno === 'number' &&
+      Number.isFinite(node.errno)
     ) {
-      dbErrno = record.errno;
+      dbErrno = node.errno;
     }
-    if (dbCode === undefined && !(node instanceof DbError)) {
-      const rawCode = record.code;
+    if (dbCode === undefined && !(node instanceof DbError) && 'code' in node) {
+      const rawCode = node.code;
       if (typeof rawCode === 'string' && SAFE_ERROR_TOKEN_RE.test(rawCode)) {
         dbCode = rawCode;
       }
     }
-    if (sqlState === undefined) {
-      const rawSqlState = record.sqlState;
+    if (sqlState === undefined && 'sqlState' in node) {
+      const rawSqlState = node.sqlState;
       if (typeof rawSqlState === 'string' && SAFE_SQL_STATE_RE.test(rawSqlState)) {
         sqlState = rawSqlState;
       }
