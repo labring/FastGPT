@@ -290,6 +290,39 @@ describe('OceanBase TTL batch cleanup framework (L0 unit)', () => {
     ).rejects.toMatchObject({
       reason: 'lease_lost'
     });
+
+    // Mid-batch lease loss inside executor must also propagate without being swallowed by per-table catch.
+    const midBatchQueries: string[] = [];
+    const { db: midBatchDb } = createMockOceanBaseKysely((query) => {
+      midBatchQueries.push(query.sql);
+      if (query.sql.includes('UTC_TIMESTAMP')) {
+        return { rows: [{ now_utc: new Date('2026-12-19T06:00:00.000Z') }] };
+      }
+      if (query.sql.startsWith('SELECT `_id` AS `_ttl_id`')) {
+        return {
+          rows: [{ _ttl_id: createEntityId(), _ttl_time: new Date('2026-12-18T00:00:00.000Z') }]
+        };
+      }
+      return { rows: [] };
+    });
+    await closeDbRuntime();
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => midBatchDb
+    });
+    const midBatchLostLease = createInMemoryLeaseRunner({ lostOnAssertCall: 5 });
+    await expect(
+      runOceanBaseTtlCleanup({
+        scope: 'core',
+        policies,
+        leaseCache: midBatchLostLease.leaseCache
+      })
+    ).rejects.toMatchObject({
+      reason: 'lease_lost'
+    });
+    expect(midBatchQueries.some((q) => q.toLowerCase().startsWith('delete from'))).toBe(false);
+    expect(midBatchQueries.some((q) => q.includes('`t2`'))).toBe(false);
   });
 
   it('handles dynamic retention hooks, missing tables, and per-table error isolation', async () => {
@@ -536,7 +569,8 @@ describe('OceanBase TTL batch cleanup framework (L0 unit)', () => {
     scheduler.stop();
     releaseFirstBatch();
     const firstReport = await first;
-    expect(firstReport?.datasources[0]?.tables[0]?.status).toBe('capped');
+    // stop() 已置位中止信号，runner 在进入表循环前即退出，避免触发无谓的 UTC_TIMESTAMP(3) 或下一数据源抢锁。
+    expect(firstReport?.datasources[0]?.tables).toEqual([]);
     expect(scheduler.isRunning()).toBe(false);
     expect(await scheduler.trigger()).toBeUndefined();
   });
@@ -658,10 +692,17 @@ describe('OceanBase TTL batch cleanup framework (L1 live SeekDB)', () => {
       expect(pass2.reachedBatchLimit).toBe(false);
       expect(pass2.deletedRows).toBe(4);
 
-      const remaining = await sql<{ cnt: string | number }>`
-        SELECT COUNT(*) AS cnt FROM \`_fg_test_ttl_deadline\`
+      const remaining = await sql<{ label: string }>`
+        SELECT \`label\` FROM \`_fg_test_ttl_deadline\` ORDER BY \`label\` ASC
       `.execute(obDb);
-      expect(Number(remaining.rows[0]?.cnt ?? 0)).toBe(6);
+      expect(remaining.rows.map((r) => r.label)).toEqual([
+        'future-0',
+        'future-1',
+        'future-2',
+        'future-3',
+        'permanent-0',
+        'permanent-1'
+      ]);
 
       // 2. Concurrent renewal race: row renewed between SELECT and DELETE must survive.
       await harness.clearAll();

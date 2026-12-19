@@ -198,35 +198,38 @@ const resolvePolicyCutoff = async ({
     return readOceanBaseServerUtcNow(db);
   };
 
+  const buildValidCutoffDate = ({
+    cutoffMs,
+    policy: targetPolicy
+  }: {
+    cutoffMs: number;
+    policy: OceanBaseTtlPolicy;
+  }): Date => {
+    const cutoff = new Date(cutoffMs);
+    if (!Number.isFinite(cutoffMs) || Number.isNaN(cutoff.getTime())) {
+      throw new OceanBaseTtlError({
+        reason: 'invalid_policy',
+        policyId: targetPolicy.id,
+        table: targetPolicy.table,
+        datasource: targetPolicy.datasource,
+        message: `Computed invalid cutoff for OceanBase TTL policy "${targetPolicy.id}"`
+      });
+    }
+    return cutoff;
+  };
+
   switch (policy.retention.mode) {
     case 'deadline': {
       const referenceTime = await getReferenceTime();
       const graceMs = policy.retention.graceMs ?? 0;
-      const cutoffMs = referenceTime.getTime() - graceMs;
-      if (!Number.isFinite(cutoffMs)) {
-        throw new OceanBaseTtlError({
-          reason: 'invalid_policy',
-          policyId: policy.id,
-          table: policy.table,
-          datasource: policy.datasource,
-          message: `Computed invalid cutoff for OceanBase TTL policy "${policy.id}"`
-        });
-      }
-      return new Date(cutoffMs);
+      return buildValidCutoffDate({ cutoffMs: referenceTime.getTime() - graceMs, policy });
     }
     case 'fixed_retention': {
       const referenceTime = await getReferenceTime();
-      const cutoffMs = referenceTime.getTime() - policy.retention.retentionMs;
-      if (!Number.isFinite(cutoffMs)) {
-        throw new OceanBaseTtlError({
-          reason: 'invalid_policy',
-          policyId: policy.id,
-          table: policy.table,
-          datasource: policy.datasource,
-          message: `Computed invalid cutoff for OceanBase TTL policy "${policy.id}"`
-        });
-      }
-      return new Date(cutoffMs);
+      return buildValidCutoffDate({
+        cutoffMs: referenceTime.getTime() - policy.retention.retentionMs,
+        policy
+      });
     }
     case 'dynamic_retention_hours': {
       const rawHours = await policy.retention.resolveRetentionHours();
@@ -262,17 +265,7 @@ const resolvePolicyCutoff = async ({
         });
       }
       const referenceTime = await getReferenceTime();
-      const cutoffMs = referenceTime.getTime() - retentionMs;
-      if (!Number.isFinite(cutoffMs)) {
-        throw new OceanBaseTtlError({
-          reason: 'invalid_policy',
-          policyId: policy.id,
-          table: policy.table,
-          datasource: policy.datasource,
-          message: `Computed invalid cutoff for OceanBase TTL policy "${policy.id}"`
-        });
-      }
-      return new Date(cutoffMs);
+      return buildValidCutoffDate({ cutoffMs: referenceTime.getTime() - retentionMs, policy });
     }
   }
 };
@@ -356,6 +349,7 @@ const deleteBatchWithChildren = async ({
       .select(parentSelectColumns)
       .where(idColumn, 'in', [...candidateIds])
       .where(policy.timeColumn, '<=', cutoff)
+      .orderBy(idColumn, 'asc')
       .forUpdate()
       .execute();
 
@@ -363,23 +357,25 @@ const deleteBatchWithChildren = async ({
       return { parentDeleted: 0, childDeleted: 0 };
     }
 
-    const lockedIds: Array<string | number | bigint> = [];
+    // 统一以携带有效主键的父行集合作为子表与父表删除的权威来源，防止异常行导致只删子表不删父表。
+    const validLockedRows: Array<{ row: unknown; id: string | number | bigint }> = [];
     for (const row of lockedRows) {
-      const value = readPrimitiveColumnValue(row, idColumn);
-      if (value !== null) {
-        lockedIds.push(value);
+      const idValue = readPrimitiveColumnValue(row, idColumn);
+      if (idValue !== null) {
+        validLockedRows.push({ row, id: idValue });
       }
     }
-    if (lockedIds.length === 0) {
+    if (validLockedRows.length === 0) {
       return { parentDeleted: 0, childDeleted: 0 };
     }
 
+    const lockedIds = validLockedRows.map((entry) => entry.id);
     let childDeleted = 0;
     for (const child of childTables) {
       lease?.assertValid();
       const parentColumn = child.parentColumn ?? idColumn;
       const seenKeys = new Set<string | number | bigint>();
-      for (const row of lockedRows) {
+      for (const { row } of validLockedRows) {
         const keyValue = readPrimitiveColumnValue(row, parentColumn);
         if (keyValue !== null) {
           seenKeys.add(keyValue);

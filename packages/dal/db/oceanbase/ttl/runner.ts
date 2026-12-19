@@ -171,6 +171,9 @@ export const runOceanBaseTtlCleanup = async ({
   let totalChildDeletedRows = 0;
 
   for (const physicalDatasource of physicalDatasources) {
+    if (signal?.aborted) {
+      break;
+    }
     const startedAt = Date.now();
     const scopedPolicies = runtime.hasSeparateLogDatabase()
       ? policyList.filter((policy) => policy.datasource === physicalDatasource)
@@ -217,6 +220,9 @@ export const runOceanBaseTtlCleanup = async ({
           let dsChildDeleted = 0;
 
           for (const policy of scopedPolicies) {
+            if (signal?.aborted) {
+              break;
+            }
             lease.assertValid();
             const tableStartedAt = Date.now();
 

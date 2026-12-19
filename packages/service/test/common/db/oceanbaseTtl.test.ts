@@ -42,7 +42,11 @@ describe('@fastgpt/service/common/db/oceanbaseTtl', () => {
   });
 
   it('runs core OceanBase TTL cleanup under scope "core" when DbRuntime is oceanbase', async () => {
-    const { db } = createMockOceanBaseKysely(() => ({ rows: [] }));
+    const { db } = createMockOceanBaseKysely((query) =>
+      query.sql.includes('UTC_TIMESTAMP')
+        ? { rows: [{ now_utc: new Date('2026-12-19T06:00:00.000Z') }] }
+        : { rows: [] }
+    );
     configureDbRuntime({
       dialect: 'oceanbase',
       mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
@@ -76,6 +80,12 @@ describe('@fastgpt/service/common/db/oceanbaseTtl', () => {
       totalDeletedRows: 0,
       totalChildDeletedRows: 0
     });
+    expect(report?.datasources[0]?.tables).toHaveLength(1);
+    expect(report?.datasources[0]?.tables[0]).toMatchObject({
+      id: 'core.sample_ttl',
+      status: 'completed'
+    });
+    expect(report?.datasources[0]?.tables[0]?.errorMessage).toBeUndefined();
   });
 
   it('registers cron schedule with default expression and stops cleanly', async () => {

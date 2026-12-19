@@ -52,8 +52,7 @@ export const runCoreOceanBaseTtlCleanup = async (
     return undefined;
   }
 
-  const logger =
-    options.logger ?? getLogger(LogCategories.INFRA.OCEANBASE ?? LogCategories.INFRA.MONGO);
+  const logger = options.logger ?? getLogger(LogCategories.INFRA.OCEANBASE);
   return runOceanBaseTtlCleanup({
     ...options,
     scope: 'core',
@@ -75,8 +74,7 @@ export const startCoreOceanBaseTtlCron = ({
   policies,
   ...options
 }: StartCoreOceanBaseTtlCronOptions = {}): CoreOceanBaseTtlCronHandle => {
-  const logger =
-    explicitLogger ?? getLogger(LogCategories.INFRA.OCEANBASE ?? LogCategories.INFRA.MONGO);
+  const logger = explicitLogger ?? getLogger(LogCategories.INFRA.OCEANBASE);
   const scheduler = createOceanBaseTtlScheduler({
     ...options,
     scope: 'core',
