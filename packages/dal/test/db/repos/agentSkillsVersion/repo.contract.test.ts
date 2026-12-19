@@ -1,5 +1,6 @@
 import { Schema, Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import z from 'zod';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import {
@@ -222,6 +223,78 @@ describe('AgentSkillsVersionRepository OceanBase DDL & L0 SQL behavior', () => {
 
     expect(queries.length).toBeGreaterThanOrEqual(7);
   });
+
+  it('rejects impossible calendar dates in importSource.importedAt and accepts valid leap day', async () => {
+    const skillId = createEntityId();
+    const tmbId = createEntityId();
+    const createdAt = new Date('2026-06-01T10:00:00.123Z');
+    const dateById = new Map<string, string>([
+      [createEntityId(), '2026-02-30T10:00:00.123Z'],
+      [createEntityId(), '2025-02-29T10:00:00.123Z'],
+      [createEntityId(), '2026-04-31T10:00:00.123Z']
+    ]);
+    const validLeapId = createEntityId();
+    const validLeapIso = '2024-02-29T10:00:00.123Z';
+    const nullImportId = createEntityId();
+
+    const { db } = createMockOceanBaseKysely((q) => {
+      const targetId = String(q.parameters[0]);
+      if (targetId === nullImportId) {
+        return {
+          rows: [
+            {
+              _id: nullImportId,
+              skill_id: skillId,
+              tmb_id: tmbId,
+              version_name: '',
+              storage_key: 'k',
+              runtime_skills_json: '[]',
+              import_source_json: null,
+              created_at: createdAt
+            }
+          ]
+        };
+      }
+      const importedAt = targetId === validLeapId ? validLeapIso : dateById.get(targetId);
+      return {
+        rows: [
+          {
+            _id: targetId,
+            skill_id: skillId,
+            tmb_id: tmbId,
+            version_name: '',
+            storage_key: 'k',
+            runtime_skills_json: '[]',
+            import_source_json: JSON.stringify({ originalFilename: 'leap.zip', importedAt }),
+            created_at: createdAt
+          }
+        ]
+      };
+    });
+
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => db
+    });
+
+    const repo = injectRepo(AgentSkillsVersionRepoToken);
+    for (const invalidId of dateById.keys()) {
+      await expect(repo.findByIdAndSkillId({ id: invalidId, skillId })).rejects.toBeInstanceOf(
+        DbRecordCorruptedError
+      );
+    }
+
+    const validLeap = await repo.findByIdAndSkillId({ id: validLeapId, skillId });
+    expect(validLeap?.importSource).toEqual({
+      originalFilename: 'leap.zip',
+      importedAt: new Date(validLeapIso)
+    });
+
+    const withoutImport = await repo.findByIdAndSkillId({ id: nullImportId, skillId });
+    expect(withoutImport).not.toBeNull();
+    expect(Object.hasOwn(withoutImport!, 'importSource')).toBe(false);
+  });
 });
 
 describe('AgentSkillsVersionRepository live contract (MongoDB & OceanBase)', () => {
@@ -319,6 +392,39 @@ describe('AgentSkillsVersionRepository live contract (MongoDB & OceanBase)', () 
             }
           })
         ).rejects.toThrow();
+
+        // 2b. 子技能非空 name/path 写校验 & 缺省 importSource 不产出 undefined 键
+        const emptyNameErr = await repo
+          .create({
+            data: {
+              skillId: skillId1,
+              tmbId: tmbId1,
+              storageKey: 'bad-child-name.zip',
+              runtimeSkills: [{ name: '', description: '', path: 'p' }]
+            }
+          })
+          .catch((error: unknown) => error);
+        expect(emptyNameErr).toBeInstanceOf(z.ZodError);
+        expect((emptyNameErr as z.ZodError).issues[0]).toMatchObject({
+          code: 'too_small',
+          path: ['runtimeSkills', 0, 'name']
+        });
+
+        const emptyPathErr = await repo
+          .create({
+            data: {
+              skillId: skillId1,
+              tmbId: tmbId1,
+              storageKey: 'bad-child-path.zip',
+              runtimeSkills: [{ name: 'ok', description: '', path: '' }]
+            }
+          })
+          .catch((error: unknown) => error);
+        expect(emptyPathErr).toBeInstanceOf(z.ZodError);
+        expect((emptyPathErr as z.ZodError).issues[0]).toMatchObject({
+          code: 'too_small',
+          path: ['runtimeSkills', 0, 'path']
+        });
 
         // 3. 创建（预分配大写 ID 归一化、默认字段与完整可选字段）并验证原始 BSON 类型
         const preassignedId = createEntityId();
@@ -453,6 +559,10 @@ describe('AgentSkillsVersionRepository live contract (MongoDB & OceanBase)', () 
         });
 
         expect(await repo.findByIdAndSkillId({ id: v2._id, skillId: skillId1 })).toEqual(v2);
+        expect(Object.hasOwn(v2, 'importSource')).toBe(false);
+        const reloadedV2 = await repo.findByIdAndSkillId({ id: v2._id, skillId: skillId1 });
+        expect(reloadedV2).not.toBeNull();
+        expect(Object.hasOwn(reloadedV2!, 'importSource')).toBe(false);
         expect(await repo.findByIdAndSkillId({ id: v2._id, skillId: skillId2 })).toBeNull();
 
         // findStorageByIds 窄投影（排除 runtimeSkills/importSource/versionName/tmbId/createdAt）且保序去重

@@ -1,7 +1,7 @@
 import { createEntityId, toUniqueEntityIds } from '@fastgpt/global/common/string/entityId';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
-import { OceanBaseRepositoryBase } from '../../../oceanbase/base';
-import { clampQueryLimit, clampQueryOffset } from '../../../parse';
+import { OceanBaseRepositoryBase, parseOceanBaseJsonColumn } from '../../../oceanbase/base';
+import { clampQueryLimit, clampQueryOffset, omitUndefinedFields } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
@@ -24,24 +24,57 @@ import {
   type AgentSkillsVersionOceanBaseRow
 } from './table';
 
-const ISO_DATETIME_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})$/;
+const ISO_DATETIME_RE =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:Z|([+-])(\d{2}):?(\d{2}))$/;
 
-const parseJsonColumn = (raw: unknown): unknown => {
-  if (typeof raw !== 'string') {
-    return raw;
+/** 严格解析带时区的 ISO-8601 日期时间，拒绝 `2026-02-30` 等会被 `Date.parse` 静默溢出的非法日历日期。 */
+const parseStrictIsoDateTime = (raw: string): Date | undefined => {
+  const match = ISO_DATETIME_RE.exec(raw);
+  if (match === null) {
+    return undefined;
   }
-  try {
-    return JSON.parse(raw) as unknown;
-  } catch {
-    return raw;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6]);
+  const tzHour = match[8] !== undefined ? Number(match[8]) : 0;
+  const tzMinute = match[9] !== undefined ? Number(match[9]) : 0;
+
+  if (
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    day > 31 ||
+    hour > 23 ||
+    minute > 59 ||
+    second > 59 ||
+    tzHour > 23 ||
+    tzMinute > 59
+  ) {
+    return undefined;
   }
+
+  const calendarDate = new Date(0);
+  calendarDate.setUTCFullYear(year, month - 1, day);
+  if (
+    calendarDate.getUTCFullYear() !== year ||
+    calendarDate.getUTCMonth() !== month - 1 ||
+    calendarDate.getUTCDate() !== day
+  ) {
+    return undefined;
+  }
+
+  const timestamp = Date.parse(raw);
+  return Number.isNaN(timestamp) ? undefined : new Date(timestamp);
 };
 
 const normalizeImportSourceColumn = (raw: unknown): unknown => {
   if (raw === null || raw === undefined) {
     return undefined;
   }
-  const parsed = parseJsonColumn(raw);
+  const parsed = parseOceanBaseJsonColumn(raw);
   if (!isPlainRecord(parsed)) {
     return parsed;
   }
@@ -49,12 +82,12 @@ const normalizeImportSourceColumn = (raw: unknown): unknown => {
     return parsed;
   }
   const rawImportedAt = parsed.importedAt;
-  if (typeof rawImportedAt === 'string' && ISO_DATETIME_RE.test(rawImportedAt)) {
-    const timestamp = Date.parse(rawImportedAt);
-    if (!Number.isNaN(timestamp)) {
+  if (typeof rawImportedAt === 'string') {
+    const strictDate = parseStrictIsoDateTime(rawImportedAt);
+    if (strictDate !== undefined) {
       return {
         ...parsed,
-        importedAt: new Date(timestamp)
+        importedAt: strictDate
       };
     }
   }
@@ -79,16 +112,16 @@ export class OceanBaseAgentSkillsVersionRepository
   }
 
   private mapRow(row: AgentSkillsVersionOceanBaseRow) {
-    return {
+    return omitUndefinedFields({
       _id: row._id,
       skillId: row.skill_id,
       tmbId: row.tmb_id,
       versionName: row.version_name,
       storageKey: row.storage_key,
-      runtimeSkills: parseJsonColumn(row.runtime_skills_json),
+      runtimeSkills: parseOceanBaseJsonColumn(row.runtime_skills_json),
       importSource: normalizeImportSourceColumn(row.import_source_json),
       createdAt: row.created_at
-    };
+    });
   }
 
   private mapListItemRow(
@@ -149,16 +182,18 @@ export class OceanBaseAgentSkillsVersionRepository
       { table: AgentSkillsVersionTableName }
     );
 
-    return this.parseRow({
-      _id: id,
-      skillId: parsed.skillId,
-      tmbId: parsed.tmbId,
-      versionName,
-      storageKey: parsed.storageKey,
-      runtimeSkills,
-      ...(parsed.importSource !== undefined ? { importSource: parsed.importSource } : {}),
-      createdAt
-    });
+    return this.parseRow(
+      omitUndefinedFields({
+        _id: id,
+        skillId: parsed.skillId,
+        tmbId: parsed.tmbId,
+        versionName,
+        storageKey: parsed.storageKey,
+        runtimeSkills,
+        importSource: parsed.importSource,
+        createdAt
+      })
+    );
   }
 
   async findByIdAndSkillId({
@@ -253,21 +288,20 @@ export class OceanBaseAgentSkillsVersionRepository
       return { total: 0, list: [] };
     }
 
-    let idMode: 'all' | 'eq' | 'neq' = 'all';
-    let targetVersionId: string | undefined;
+    let idFilter: { mode: 'all' } | { mode: 'eq'; id: string } | { mode: 'neq'; id: string } = {
+      mode: 'all'
+    };
     if (isCurrent === true) {
       const normalizedCurrentId =
         currentVersionId !== undefined ? this.tryNormalizeId(currentVersionId) : null;
       if (normalizedCurrentId === null) {
         return { total: 0, list: [] };
       }
-      idMode = 'eq';
-      targetVersionId = normalizedCurrentId;
+      idFilter = { mode: 'eq', id: normalizedCurrentId };
     } else if (isCurrent === false && currentVersionId !== undefined) {
       const normalizedCurrentId = this.tryNormalizeId(currentVersionId);
       if (normalizedCurrentId !== null) {
-        idMode = 'neq';
-        targetVersionId = normalizedCurrentId;
+        idFilter = { mode: 'neq', id: normalizedCurrentId };
       }
     }
 
@@ -277,31 +311,27 @@ export class OceanBaseAgentSkillsVersionRepository
       maxLimit: MAX_AGENT_SKILLS_VERSION_PAGE_LIMIT
     });
 
+    const buildFilteredQuery = () => {
+      let query = executor
+        .selectFrom(AgentSkillsVersionTableName)
+        .where('skill_id', '=', normalizedSkillId);
+      if (idFilter.mode === 'eq') {
+        query = query.where('_id', '=', idFilter.id);
+      } else if (idFilter.mode === 'neq') {
+        query = query.where('_id', '!=', idFilter.id);
+      }
+      return query;
+    };
+
     const [countRow, rows] = await this.runReadPair({
       tx,
       runFirst: () =>
-        executor
-          .selectFrom(AgentSkillsVersionTableName)
+        buildFilteredQuery()
           .select((eb) => eb.fn.countAll<string>().as('count'))
-          .where('skill_id', '=', normalizedSkillId)
-          .$if(idMode === 'eq' && targetVersionId !== undefined, (qb) =>
-            qb.where('_id', '=', targetVersionId as string)
-          )
-          .$if(idMode === 'neq' && targetVersionId !== undefined, (qb) =>
-            qb.where('_id', '!=', targetVersionId as string)
-          )
           .executeTakeFirstOrThrow(),
       runSecond: () =>
-        executor
-          .selectFrom(AgentSkillsVersionTableName)
+        buildFilteredQuery()
           .select(['_id', 'skill_id', 'tmb_id', 'version_name', 'created_at'])
-          .where('skill_id', '=', normalizedSkillId)
-          .$if(idMode === 'eq' && targetVersionId !== undefined, (qb) =>
-            qb.where('_id', '=', targetVersionId as string)
-          )
-          .$if(idMode === 'neq' && targetVersionId !== undefined, (qb) =>
-            qb.where('_id', '!=', targetVersionId as string)
-          )
           .orderBy('created_at', 'desc')
           .orderBy('_id', 'desc')
           .limit(safeLimit)

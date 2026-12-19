@@ -75,8 +75,7 @@ export const deleteTeamAllSkills = async (teamId: string): Promise<void> => {
       });
     },
     {
-      repos: [AgentSkillRepoToken],
-      timeoutScope: 'commit'
+      repos: [AgentSkillRepoToken]
     }
   );
 };

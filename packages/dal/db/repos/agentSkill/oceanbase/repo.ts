@@ -1,5 +1,6 @@
 import { sql, type Kysely } from 'kysely';
 import z from 'zod';
+import { defaultSubtreeMaxDepth } from '@fastgpt/global/common/parentFolder/subtree';
 import {
   createEntityId,
   EntityIdSchema,
@@ -12,16 +13,20 @@ import {
   AgentSkillTypeEnum
 } from '@fastgpt/global/core/ai/skill/constants';
 import { getAppListSortSpec } from '@fastgpt/global/core/app/constants';
-import { DbConfigurationError } from '../../../errors';
 import {
-  assertValidOceanBaseChunkSize,
   DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
-  OceanBaseRepositoryBase
+  OceanBaseRepositoryBase,
+  parseOceanBaseJsonColumn
 } from '../../../oceanbase/base';
-import { PersistedDateSchema } from '../../../parse';
-import { getConfiguredDbRuntime, type DbRuntime } from '../../../runtime';
-import { runInTransaction } from '../../../transaction';
+import { omitUndefinedFields, PersistedDateSchema } from '../../../parse';
+import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbSession, DbWriteOptions } from '../../../types';
+import {
+  assertValidAgentSkillDeleteBatchSize,
+  DEFAULT_AGENT_SKILL_DELETE_BATCH_SIZE,
+  normalizeAgentSkillPageLimit,
+  normalizeAgentSkillPageOffset
+} from '../../_shared/agentSkill';
 import {
   AgentSkillAvatarSnapshotReadSchema,
   AgentSkillFieldNames,
@@ -128,16 +133,24 @@ const AGENT_SKILL_FIELD_TO_OB_COLUMN: Record<
 };
 
 const STREAM_BATCH_SIZE = 100;
+const LIST_ACTIVE_PARAM_BUDGET = 900;
 
-const parseJsonColumn = (raw: unknown): unknown => {
-  if (typeof raw !== 'string') {
-    return raw;
+const compareUtf8Bytes = (a: string, b: string): number =>
+  Buffer.compare(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
+
+const compareNullableDate = (a: Date | null, b: Date | null, dir: 1 | -1): number => {
+  const aMs = a instanceof Date ? a.getTime() : null;
+  const bMs = b instanceof Date ? b.getTime() : null;
+  if (aMs === bMs) {
+    return 0;
   }
-  try {
-    return JSON.parse(raw) as unknown;
-  } catch {
-    return raw;
+  if (aMs === null) {
+    return dir === 1 ? -1 : 1;
   }
+  if (bMs === null) {
+    return dir === 1 ? 1 : -1;
+  }
+  return dir === 1 ? aMs - bMs : bMs - aMs;
 };
 
 const mapTinyIntBoolean = (raw: number | null | undefined): boolean | number | null | undefined => {
@@ -172,11 +185,11 @@ const pickObFieldValue = (
     case 'description':
       return row.description;
     case 'avatar':
-      return row.avatar;
+      return row.avatar ?? undefined;
     case 'teamId':
-      return row.team_id;
+      return row.team_id ?? undefined;
     case 'tmbId':
-      return row.tmb_id;
+      return row.tmb_id ?? undefined;
     case 'createTime':
       return row.create_time;
     case 'updateTime':
@@ -184,13 +197,13 @@ const pickObFieldValue = (
     case 'deleteTime':
       return row.delete_time;
     case 'currentVersionId':
-      return row.current_version_id;
+      return row.current_version_id ?? undefined;
     case 'currentRuntimeSkills':
-      return parseJsonColumn(row.current_runtime_skills_json);
+      return parseOceanBaseJsonColumn(row.current_runtime_skills_json);
     case 'creationStatus':
       return row.creation_status;
     case 'creationError':
-      return row.creation_error;
+      return row.creation_error ?? undefined;
   }
 };
 
@@ -211,31 +224,12 @@ export class OceanBaseAgentSkillRepository
     });
   }
 
-  private async runInObTx<T>(
-    tx: DbSession | undefined,
-    boundExecutor: Kysely<AgentSkillDatabase>,
-    fn: (activeTx: DbSession, executor: Kysely<AgentSkillDatabase>) => Promise<T>
-  ): Promise<T> {
-    if (tx !== undefined) {
-      return fn(tx, boundExecutor);
-    }
-    if (getConfiguredDbRuntime('oceanbase') !== this.runtime) {
-      throw new DbConfigurationError(
-        `Cannot open implicit OceanBase transaction for "${this.tableName}" when repository is bound to a non-active DbRuntime`
-      );
-    }
-    return runInTransaction((activeTx) => fn(activeTx, this.db(activeTx)), {
-      dialect: 'oceanbase',
-      datasource: this.datasource
-    });
-  }
-
   private mapBaseRow(
     row: AgentSkillBaseRow,
     categories: readonly string[],
     runtimeSkills?: unknown
   ) {
-    return {
+    return omitUndefinedFields({
       _id: row._id,
       parentId: row.parent_id,
       type: row.type,
@@ -243,22 +237,26 @@ export class OceanBaseAgentSkillRepository
       source: row.source,
       name: row.name,
       description: row.description,
-      avatar: row.avatar,
-      teamId: row.team_id,
-      tmbId: row.tmb_id,
+      avatar: row.avatar ?? undefined,
+      teamId: row.team_id ?? undefined,
+      tmbId: row.tmb_id ?? undefined,
       category: categories,
       createTime: row.create_time,
       updateTime: row.update_time,
       deleteTime: row.delete_time,
-      currentVersionId: row.current_version_id,
-      ...(runtimeSkills !== undefined ? { currentRuntimeSkills: runtimeSkills } : {}),
+      currentVersionId: row.current_version_id ?? undefined,
+      currentRuntimeSkills: runtimeSkills,
       creationStatus: row.creation_status,
-      creationError: row.creation_error
-    };
+      creationError: row.creation_error ?? undefined
+    });
   }
 
   private mapFullRow(row: AgentSkillFullRow, categories: readonly string[]) {
-    return this.mapBaseRow(row, categories, parseJsonColumn(row.current_runtime_skills_json));
+    return this.mapBaseRow(
+      row,
+      categories,
+      parseOceanBaseJsonColumn(row.current_runtime_skills_json)
+    );
   }
 
   private async loadCategoryMap({
@@ -312,14 +310,13 @@ export class OceanBaseAgentSkillRepository
       .where('skill_id', '=', skillId)
       .execute();
 
-    const uniqueCategories = dedupeStrings(categories);
-    if (uniqueCategories.length === 0) {
+    if (categories.length === 0) {
       return;
     }
 
     await this.insertChunked({
       table: AgentSkillCategoryTableName,
-      rows: uniqueCategories.map((category, position) => ({
+      rows: categories.map((category, position) => ({
         skill_id: skillId,
         category,
         position
@@ -423,33 +420,28 @@ export class OceanBaseAgentSkillRepository
       let query = executor
         .selectFrom(`${AgentSkillTableName} as r`)
         .select(['r._id', 'r.team_id', 'r.parent_id'])
-        .where('r.delete_time', 'is not', null)
-        .$if(hasTeamScope && normalizedTeamId !== undefined, (qb) =>
-          qb.where('r.team_id', '=', normalizedTeamId as string)
-        )
-        .$if(!hasTeamScope, (qb) =>
-          qb
-            .where('r.team_id', 'is not', null)
-            .where('r.source', '=', AgentSkillSourceEnum.personal)
-        )
-        .where((eb) =>
-          eb.not(
-            eb.exists(
-              eb
-                .selectFrom(`${AgentSkillTableName} as p`)
-                .select('p._id')
-                .whereRef('p._id', '=', 'r.parent_id')
-                .whereRef('p.team_id', '=', 'r.team_id')
-                .where('p.delete_time', 'is not', null)
-                .$if(hasTeamScope && normalizedTeamId !== undefined, (sub) =>
-                  sub.where('p.team_id', '=', normalizedTeamId as string)
-                )
-                .$if(!hasTeamScope, (sub) =>
-                  sub.where('p.source', '=', AgentSkillSourceEnum.personal)
-                )
-            )
-          )
-        );
+        .where('r.delete_time', 'is not', null);
+      if (hasTeamScope && normalizedTeamId !== undefined) {
+        query = query.where('r.team_id', '=', normalizedTeamId);
+      } else {
+        query = query
+          .where('r.team_id', 'is not', null)
+          .where('r.source', '=', AgentSkillSourceEnum.personal);
+      }
+      query = query.where((eb) => {
+        let existsQuery = eb
+          .selectFrom(`${AgentSkillTableName} as p`)
+          .select('p._id')
+          .whereRef('p._id', '=', 'r.parent_id')
+          .whereRef('p.team_id', '=', 'r.team_id')
+          .where('p.delete_time', 'is not', null);
+        if (hasTeamScope && normalizedTeamId !== undefined) {
+          existsQuery = existsQuery.where('p.team_id', '=', normalizedTeamId);
+        } else {
+          existsQuery = existsQuery.where('p.source', '=', AgentSkillSourceEnum.personal);
+        }
+        return eb.not(eb.exists(existsQuery));
+      });
 
       if (lastId !== undefined) {
         query = query.where('r._id', '>', lastId);
@@ -514,7 +506,7 @@ export class OceanBaseAgentSkillRepository
     const type = parsed.type ?? AgentSkillTypeEnum.skill;
     const inheritPermission = parsed.inheritPermission ?? true;
     const description = parsed.description ?? '';
-    const categories = dedupeStrings(parsed.category ?? []);
+    const categories = [...(parsed.category ?? [])];
     const createTime = parsed.createTime ?? now;
     const updateTime = parsed.updateTime ?? now;
     const currentRuntimeSkills = parsed.currentRuntimeSkills ?? [];
@@ -546,45 +538,48 @@ export class OceanBaseAgentSkillRepository
         { table: AgentSkillTableName }
       );
     } else {
-      await this.runInObTx(tx, executor, async (activeTx, txExecutor) => {
-        await this.withUniqueConflict(
-          () => txExecutor.insertInto(AgentSkillTableName).values(mainRow).execute(),
-          { table: AgentSkillTableName }
-        );
-        await this.insertChunked({
-          table: AgentSkillCategoryTableName,
-          rows: categories.map((category, position) => ({
-            skill_id: id,
-            category,
-            position
-          })),
-          tx: activeTx
-        });
+      await this.runWithTx({
+        tx,
+        fn: async (txExecutor, activeTx) => {
+          await this.withUniqueConflict(
+            () => txExecutor.insertInto(AgentSkillTableName).values(mainRow).execute(),
+            { table: AgentSkillTableName }
+          );
+          await this.insertChunked({
+            table: AgentSkillCategoryTableName,
+            rows: categories.map((category, position) => ({
+              skill_id: id,
+              category,
+              position
+            })),
+            tx: activeTx
+          });
+        }
       });
     }
 
-    return this.parseRow({
-      _id: id,
-      parentId,
-      type,
-      inheritPermission,
-      source: parsed.source,
-      name: parsed.name,
-      description,
-      ...(parsed.avatar !== undefined ? { avatar: parsed.avatar } : {}),
-      ...(parsed.teamId !== undefined ? { teamId: parsed.teamId } : {}),
-      ...(parsed.tmbId !== undefined ? { tmbId: parsed.tmbId } : {}),
-      category: categories,
-      createTime,
-      updateTime,
-      deleteTime: null,
-      ...(parsed.currentVersionId !== undefined
-        ? { currentVersionId: parsed.currentVersionId }
-        : {}),
-      currentRuntimeSkills,
-      creationStatus,
-      ...(parsed.creationError !== undefined ? { creationError: parsed.creationError } : {})
-    });
+    return this.parseRow(
+      omitUndefinedFields({
+        _id: id,
+        parentId,
+        type,
+        inheritPermission,
+        source: parsed.source,
+        name: parsed.name,
+        description,
+        avatar: parsed.avatar,
+        teamId: parsed.teamId,
+        tmbId: parsed.tmbId,
+        category: categories,
+        createTime,
+        updateTime,
+        deleteTime: null,
+        currentVersionId: parsed.currentVersionId,
+        currentRuntimeSkills,
+        creationStatus,
+        creationError: parsed.creationError
+      })
+    );
   }
 
   async findActiveById({
@@ -671,7 +666,9 @@ export class OceanBaseAgentSkillRepository
       .executeTakeFirst();
 
     return this.parseNullable(
-      row !== undefined ? { _id: row._id, teamId: row.team_id } : undefined,
+      row !== undefined
+        ? omitUndefinedFields({ _id: row._id, teamId: row.team_id ?? undefined })
+        : undefined,
       AgentSkillScopeReadSchema
     );
   }
@@ -709,18 +706,18 @@ export class OceanBaseAgentSkillRepository
 
     return this.parseNullable(
       row !== undefined
-        ? {
+        ? omitUndefinedFields({
             _id: row._id,
-            teamId: row.team_id,
-            tmbId: row.tmb_id,
+            teamId: row.team_id ?? undefined,
+            tmbId: row.tmb_id ?? undefined,
             parentId: row.parent_id,
             type: row.type,
             source: row.source,
             name: row.name,
-            avatar: row.avatar,
+            avatar: row.avatar ?? undefined,
             inheritPermission: mapTinyIntBoolean(row.inherit_permission),
             deleteTime: row.delete_time
-          }
+          })
         : undefined,
       AgentSkillNodeReadSchema
     );
@@ -746,15 +743,19 @@ export class OceanBaseAgentSkillRepository
       return null;
     }
 
-    const row = await executor
+    let query = executor
       .selectFrom(AgentSkillTableName)
       .select(['_id', 'parent_id', 'name'])
       .where('_id', '=', normalizedId)
       .where('team_id', '=', normalizedTeamId)
-      .where('delete_time', 'is', null)
-      .$if(type !== undefined, (qb) => qb.where('type', '=', type as string))
-      .$if(source !== undefined, (qb) => qb.where('source', '=', source as string))
-      .executeTakeFirst();
+      .where('delete_time', 'is', null);
+    if (type !== undefined) {
+      query = query.where('type', '=', type);
+    }
+    if (source !== undefined) {
+      query = query.where('source', '=', source);
+    }
+    const row = await query.executeTakeFirst();
 
     return this.parseNullable(
       row !== undefined
@@ -790,15 +791,17 @@ export class OceanBaseAgentSkillRepository
       return null;
     }
 
-    const row = await executor
+    let query = executor
       .selectFrom(AgentSkillTableName)
       .select(['_id', 'parent_id', 'type', 'inherit_permission'])
-      .where('_id', '=', normalizedId)
-      .$if(normalizedTeamId !== undefined, (qb) =>
-        qb.where('team_id', '=', normalizedTeamId as string)
-      )
-      .$if(!includeDeleted, (qb) => qb.where('delete_time', 'is', null))
-      .executeTakeFirst();
+      .where('_id', '=', normalizedId);
+    if (normalizedTeamId !== undefined) {
+      query = query.where('team_id', '=', normalizedTeamId);
+    }
+    if (!includeDeleted) {
+      query = query.where('delete_time', 'is', null);
+    }
+    const row = await query.executeTakeFirst();
 
     return this.parseNullable(
       row !== undefined
@@ -837,26 +840,28 @@ export class OceanBaseAgentSkillRepository
 
     const results: AgentSkillSummaryDTO[] = [];
     for (const chunk of this.chunkBatch(uniqueIds)) {
-      const rows = await executor
+      let query = executor
         .selectFrom(AgentSkillTableName)
         .select(['_id', 'name', 'avatar', 'type', 'delete_time'])
-        .where('_id', 'in', chunk)
-        .$if(normalizedTeamId !== undefined, (qb) =>
-          qb.where('team_id', '=', normalizedTeamId as string)
-        )
-        .$if(!includeDeleted, (qb) => qb.where('delete_time', 'is', null))
-        .execute();
+        .where('_id', 'in', chunk);
+      if (normalizedTeamId !== undefined) {
+        query = query.where('team_id', '=', normalizedTeamId);
+      }
+      if (!includeDeleted) {
+        query = query.where('delete_time', 'is', null);
+      }
+      const rows = await query.execute();
 
       for (const row of rows) {
         results.push(
           this.parseRow(
-            {
+            omitUndefinedFields({
               _id: row._id,
               name: row.name,
-              avatar: row.avatar,
+              avatar: row.avatar ?? undefined,
               type: row.type,
               deleteTime: row.delete_time
-            },
+            }),
             AgentSkillSummaryReadSchema
           )
         );
@@ -893,11 +898,11 @@ export class OceanBaseAgentSkillRepository
       for (const row of rows) {
         results.push(
           this.parseRow(
-            {
+            omitUndefinedFields({
               _id: row._id,
-              name: row.name,
+              name: row.name ?? undefined,
               deleteTime: row.delete_time
-            },
+            }),
             AgentSkillNameStatusReadSchema
           )
         );
@@ -979,15 +984,15 @@ export class OceanBaseAgentSkillRepository
 
     const results: string[] = [];
     for (const chunk of this.chunkBatch(uniqueIds)) {
-      const rows = await executor
+      let query = executor
         .selectFrom(AgentSkillTableName)
         .select(['_id'])
         .where('_id', 'in', chunk)
-        .$if(normalizedTeamId !== undefined, (qb) =>
-          qb.where('team_id', '=', normalizedTeamId as string)
-        )
-        .where('delete_time', 'is not', null)
-        .execute();
+        .where('delete_time', 'is not', null);
+      if (normalizedTeamId !== undefined) {
+        query = query.where('team_id', '=', normalizedTeamId);
+      }
+      const rows = await query.execute();
 
       for (const row of rows) {
         results.push(this.parseRow({ _id: row._id }, AgentSkillIdReadSchema)._id);
@@ -1102,8 +1107,12 @@ export class OceanBaseAgentSkillRepository
       for (const field of requestedNonCategoryFields) {
         mapped[field] = pickObFieldValue(field, row);
       }
-      return mapped;
+      return omitUndefinedFields(mapped);
     };
+
+    const queryColumns: (keyof AgentSkillOceanBaseRow)[] = selectColumns.includes('parent_id')
+      ? selectColumns
+      : [...selectColumns, 'parent_id'];
 
     const rootRow = await executor
       .selectFrom(AgentSkillTableName)
@@ -1118,36 +1127,66 @@ export class OceanBaseAgentSkillRepository
     }
 
     const parsedRoot = this.parseRow(mapNodePayload(rootRow), nonCategorySchema);
-    const collectedNodes: Array<Partial<AgentSkillDTO> & { _id: string }> = [parsedRoot];
     const visited = new Set<string>([parsedRoot._id]);
+    const childrenByParent = new Map<string, Array<Partial<AgentSkillDTO> & { _id: string }>>();
 
-    const collectChildren = async (parentId: string): Promise<void> => {
-      const childRows = await executor
-        .selectFrom(AgentSkillTableName)
-        .select(selectColumns)
-        .where('team_id', '=', normalizedTeamId)
-        .where('parent_id', '=', parentId)
-        .$if(!includeDeleted, (qb) => qb.where('delete_time', 'is', null))
-        .orderBy('_id', 'asc')
-        .execute();
-
-      const freshChildren: Array<Partial<AgentSkillDTO> & { _id: string }> = [];
-      for (const childRow of childRows) {
-        const parsedChild = this.parseRow(mapNodePayload(childRow), nonCategorySchema);
-        if (visited.has(parsedChild._id)) {
-          continue;
+    // 按层分批 IN 查询子节点并限制深度，避免 O(N) 串行查询或超深/损坏树拖垮请求。
+    let frontier: string[] = [parsedRoot._id];
+    let depth = 0;
+    while (frontier.length > 0) {
+      depth += 1;
+      const nextFrontier: string[] = [];
+      for (const chunk of this.chunkBatch(frontier)) {
+        let query = executor
+          .selectFrom(AgentSkillTableName)
+          .select(queryColumns)
+          .where('team_id', '=', normalizedTeamId)
+          .where('parent_id', 'in', chunk);
+        if (!includeDeleted) {
+          query = query.where('delete_time', 'is', null);
         }
-        visited.add(parsedChild._id);
-        collectedNodes.push(parsedChild);
-        freshChildren.push(parsedChild);
-      }
+        const childRows = await query.orderBy('_id', 'asc').execute();
 
-      for (const child of freshChildren) {
-        await collectChildren(child._id);
+        for (const childRow of childRows) {
+          const parentId = childRow.parent_id;
+          if (parentId === null || visited.has(childRow._id)) {
+            continue;
+          }
+          if (depth > defaultSubtreeMaxDepth) {
+            throw new Error(
+              `Agent skill subtree exceeded maximum depth (${defaultSubtreeMaxDepth})`
+            );
+          }
+          const parsedChild = this.parseRow(mapNodePayload(childRow), nonCategorySchema);
+          visited.add(parsedChild._id);
+          const siblings = childrenByParent.get(parentId);
+          if (siblings !== undefined) {
+            siblings.push(parsedChild);
+          } else {
+            childrenByParent.set(parentId, [parsedChild]);
+          }
+          nextFrontier.push(parsedChild._id);
+        }
       }
-    };
+      frontier = nextFrontier;
+    }
 
-    await collectChildren(parsedRoot._id);
+    // 迭代还原与 Mongo 递归版本一致的输出顺序（先追加当前父节点的全部直接子节点，再按序展开各子节点）。
+    const collectedNodes: Array<Partial<AgentSkillDTO> & { _id: string }> = [parsedRoot];
+    const stack: string[] = [parsedRoot._id];
+    while (stack.length > 0) {
+      const parentId = stack.pop()!;
+      const children = childrenByParent.get(parentId);
+      if (!children || children.length === 0) {
+        continue;
+      }
+      for (const child of children) {
+        collectedNodes.push(child);
+      }
+      for (let index = children.length - 1; index >= 0; index -= 1) {
+        stack.push(children[index]._id);
+      }
+    }
 
     if (!needsCategory) {
       return collectedNodes;
@@ -1192,12 +1231,14 @@ export class OceanBaseAgentSkillRepository
       .execute();
 
     return this.parseList(
-      rows.map((row) => ({
-        _id: row._id,
-        parentId: row.parent_id,
-        name: row.name,
-        avatar: row.avatar
-      })),
+      rows.map((row) =>
+        omitUndefinedFields({
+          _id: row._id,
+          parentId: row.parent_id,
+          name: row.name,
+          avatar: row.avatar ?? undefined
+        })
+      ),
       AgentSkillFolderListItemReadSchema
     );
   }
@@ -1224,15 +1265,17 @@ export class OceanBaseAgentSkillRepository
       return [];
     }
 
-    const rows = await executor
+    let query = executor
       .selectFrom(AgentSkillTableName)
       .select(['_id', 'name', 'type', 'delete_time'])
-      .where('team_id', '=', normalizedTeamId)
-      .$if(normalizedTmbId !== undefined, (qb) =>
-        qb.where('tmb_id', '=', normalizedTmbId as string)
-      )
-      .$if(!includeDeleted, (qb) => qb.where('delete_time', 'is', null))
-      .execute();
+      .where('team_id', '=', normalizedTeamId);
+    if (normalizedTmbId !== undefined) {
+      query = query.where('tmb_id', '=', normalizedTmbId);
+    }
+    if (!includeDeleted) {
+      query = query.where('delete_time', 'is', null);
+    }
+    const rows = await query.execute();
 
     return rows.map((row) =>
       this.parseRow(
@@ -1484,7 +1527,15 @@ export class OceanBaseAgentSkillRepository
     const likePattern =
       searchKey !== undefined && searchKey.length > 0 ? `%${escapeSqlLike(searchKey)}%` : undefined;
 
-    const buildFilteredQuery = () => {
+    const buildFilteredQuery = (overrides?: {
+      ids?: readonly string[];
+      tmbIds?: readonly string[];
+      parentScope?: typeof parentScopeMode;
+    }) => {
+      const targetIds = overrides !== undefined ? overrides.ids : effectiveIds;
+      const targetTmbIds = overrides !== undefined ? overrides.tmbIds : validTmbIds;
+      const targetParentScope = overrides !== undefined ? overrides.parentScope : parentScopeMode;
+
       let query = executor.selectFrom(AgentSkillTableName).where('delete_time', 'is', null);
 
       if (resolvedSources !== undefined) {
@@ -1505,11 +1556,11 @@ export class OceanBaseAgentSkillRepository
           : query.where('team_id', '=', teamScope.teamId);
       }
 
-      if (effectiveIds !== undefined) {
+      if (targetIds !== undefined) {
         query =
-          effectiveIds.length === 1
-            ? query.where('_id', '=', effectiveIds[0])
-            : query.where('_id', 'in', effectiveIds);
+          targetIds.length === 1
+            ? query.where('_id', '=', targetIds[0])
+            : query.where('_id', 'in', targetIds);
       }
 
       if (category !== undefined) {
@@ -1528,24 +1579,24 @@ export class OceanBaseAgentSkillRepository
         query = query.where('type', '=', type);
       }
 
-      if (validTmbIds !== undefined) {
+      if (targetTmbIds !== undefined) {
         query =
-          validTmbIds.length === 1
-            ? query.where('tmb_id', '=', validTmbIds[0])
-            : query.where('tmb_id', 'in', validTmbIds);
+          targetTmbIds.length === 1
+            ? query.where('tmb_id', '=', targetTmbIds[0])
+            : query.where('tmb_id', 'in', targetTmbIds);
       }
 
       if (creationStatus !== undefined) {
         query = query.where('creation_status', '=', creationStatus);
       }
 
-      if (parentScopeMode !== undefined) {
-        if (parentScopeMode.kind === 'null') {
+      if (targetParentScope !== undefined) {
+        if (targetParentScope.kind === 'null') {
           query = query.where('parent_id', 'is', null);
-        } else if (parentScopeMode.kind === 'eq') {
-          query = query.where('parent_id', '=', parentScopeMode.id);
-        } else if (parentScopeMode.includeRoot) {
-          const parentIdsForOr = parentScopeMode.ids;
+        } else if (targetParentScope.kind === 'eq') {
+          query = query.where('parent_id', '=', targetParentScope.id);
+        } else if (targetParentScope.includeRoot) {
+          const parentIdsForOr = targetParentScope.ids;
           query = query.where((eb) =>
             eb.or([
               eb('parent_id', 'is', null),
@@ -1556,9 +1607,9 @@ export class OceanBaseAgentSkillRepository
           );
         } else {
           query =
-            parentScopeMode.ids.length === 1
-              ? query.where('parent_id', '=', parentScopeMode.ids[0])
-              : query.where('parent_id', 'in', parentScopeMode.ids);
+            targetParentScope.ids.length === 1
+              ? query.where('parent_id', '=', targetParentScope.ids[0])
+              : query.where('parent_id', 'in', targetParentScope.ids);
         }
       }
 
@@ -1591,9 +1642,13 @@ export class OceanBaseAgentSkillRepository
       )
         .orderBy(sortColumn, sortDirection)
         .orderBy('_id', 'desc')
-        .$if(safeLimit !== undefined, (qb) => qb.limit(safeLimit as number).offset(safeOffset ?? 0))
+        .$if(safeLimit !== undefined, (qb) =>
+          safeLimit !== undefined ? qb.limit(safeLimit).offset(safeOffset ?? 0) : qb
+        )
         .$if(safeLimit === undefined && safeOffset !== undefined && safeOffset > 0, (qb) =>
-          qb.limit(sql<number>`18446744073709551615`).offset(safeOffset as number)
+          safeOffset !== undefined
+            ? qb.limit(sql<number>`18446744073709551615`).offset(safeOffset)
+            : qb
         );
 
     const hydrateList = async (
@@ -1620,12 +1675,156 @@ export class OceanBaseAgentSkillRepository
       return this.parseList(mapped, AgentSkillListItemReadSchema);
     };
 
-    if (paged) {
-      const safeOffset =
-        offset !== undefined && Number.isFinite(offset) && offset > 0 ? Math.trunc(offset) : 0;
-      const safeLimit =
-        limit !== undefined && Number.isFinite(limit) && limit > 0 ? Math.trunc(limit) : undefined;
+    const safeOffset = paged ? normalizeAgentSkillPageOffset(offset) : 0;
+    const safeLimit = paged ? normalizeAgentSkillPageLimit(limit) : undefined;
 
+    const effectiveIdsLen = effectiveIds?.length ?? 0;
+    const validTmbIdsLen = validTmbIds?.length ?? 0;
+    const parentInLen = parentScopeMode?.kind === 'in' ? parentScopeMode.ids.length : 0;
+    const totalListParams = effectiveIdsLen + validTmbIdsLen + parentInLen;
+    const requiresBatching =
+      effectiveIdsLen > DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE ||
+      validTmbIdsLen > DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE ||
+      parentInLen > DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE ||
+      totalListParams > LIST_ACTIVE_PARAM_BUDGET;
+
+    if (requiresBatching) {
+      // 按单条 SQL 累计绑定参数预算切分大 IN 维度，避免多维组合突破占位符上限或触发租户 OOM。
+      const activeDimCount = [effectiveIdsLen, validTmbIdsLen, parentInLen].filter(
+        (len) => len > 0
+      ).length;
+      const maxDimChunk = Math.min(
+        DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
+        Math.max(1, Math.floor(LIST_ACTIVE_PARAM_BUDGET / Math.max(1, activeDimCount)))
+      );
+
+      const idChunks: Array<readonly string[] | undefined> =
+        effectiveIds !== undefined ? this.chunkBatch(effectiveIds, maxDimChunk) : [undefined];
+      const tmbChunks: Array<readonly string[] | undefined> =
+        validTmbIds !== undefined ? this.chunkBatch(validTmbIds, maxDimChunk) : [undefined];
+      const parentChunks: Array<typeof parentScopeMode> =
+        parentScopeMode?.kind === 'in'
+          ? this.chunkBatch(parentScopeMode.ids, maxDimChunk).map((chunkIds, index) => ({
+              kind: 'in' as const,
+              ids: chunkIds,
+              // includeRoot 仅并入首片，保证分片集合互不重叠且 total 口径精确。
+              includeRoot: parentScopeMode.includeRoot && index === 0
+            }))
+          : [parentScopeMode];
+
+      const fetchLimit =
+        paged && safeLimit !== undefined && Number.isSafeInteger(safeOffset + safeLimit)
+          ? safeOffset + safeLimit
+          : undefined;
+      const mergedById = new Map<string, { _id: string; sortValue: Date | null }>();
+      let exactCount = 0;
+
+      for (const chunkIds of idChunks) {
+        for (const chunkTmbIds of tmbChunks) {
+          for (const chunkParentScope of parentChunks) {
+            const overrides = {
+              ids: chunkIds,
+              tmbIds: chunkTmbIds,
+              parentScope: chunkParentScope
+            };
+            if (paged && includeTotal && fetchLimit !== undefined) {
+              const countRow = await buildFilteredQuery(overrides)
+                .select((eb) => eb.fn.countAll<string>().as('count'))
+                .executeTakeFirstOrThrow();
+              exactCount += Number(countRow.count);
+            }
+
+            if (sortField === 'createTime') {
+              const chunkRows = await buildFilteredQuery(overrides)
+                .select(['_id', 'create_time'])
+                .orderBy('create_time', sortDirection)
+                .orderBy('_id', 'desc')
+                .$if(fetchLimit !== undefined, (qb) =>
+                  fetchLimit !== undefined ? qb.limit(fetchLimit) : qb
+                )
+                .execute();
+              for (const row of chunkRows) {
+                mergedById.set(row._id, { _id: row._id, sortValue: row.create_time });
+              }
+            } else {
+              const chunkRows = await buildFilteredQuery(overrides)
+                .select(['_id', 'update_time'])
+                .orderBy('update_time', sortDirection)
+                .orderBy('_id', 'desc')
+                .$if(fetchLimit !== undefined, (qb) =>
+                  fetchLimit !== undefined ? qb.limit(fetchLimit) : qb
+                )
+                .execute();
+              for (const row of chunkRows) {
+                mergedById.set(row._id, { _id: row._id, sortValue: row.update_time });
+              }
+            }
+          }
+        }
+      }
+
+      const sortedEntries = Array.from(mergedById.values()).sort((a, b) => {
+        const dateCmp = compareNullableDate(a.sortValue, b.sortValue, sortDir);
+        if (dateCmp !== 0) {
+          return dateCmp;
+        }
+        return compareUtf8Bytes(b._id, a._id);
+      });
+
+      const pageEntries = paged
+        ? sortedEntries.slice(
+            safeOffset,
+            safeLimit === undefined ? undefined : safeOffset + safeLimit
+          )
+        : sortedEntries;
+      const pageIds = pageEntries.map((entry) => entry._id);
+      if (pageIds.length === 0) {
+        return {
+          list: [],
+          total:
+            paged && includeTotal ? (fetchLimit !== undefined ? exactCount : mergedById.size) : 0
+        };
+      }
+
+      const rowById = new Map<string, AgentSkillBaseRow | AgentSkillFullRow>();
+      for (const chunk of this.chunkBatch(pageIds)) {
+        const fetchedRows = includeRuntimeSkills
+          ? await executor
+              .selectFrom(AgentSkillTableName)
+              .select(AGENT_SKILL_FULL_COLUMNS)
+              .where('_id', 'in', chunk)
+              .where('delete_time', 'is', null)
+              .execute()
+          : await executor
+              .selectFrom(AgentSkillTableName)
+              .select(AGENT_SKILL_BASE_COLUMNS)
+              .where('_id', 'in', chunk)
+              .where('delete_time', 'is', null)
+              .execute();
+        for (const row of fetchedRows) {
+          rowById.set(row._id, row);
+        }
+      }
+      const orderedRows: Array<AgentSkillBaseRow | AgentSkillFullRow> = [];
+      for (const id of pageIds) {
+        const row = rowById.get(id);
+        if (row !== undefined) {
+          orderedRows.push(row);
+        }
+      }
+      const list = await hydrateList(orderedRows);
+      return {
+        list,
+        total:
+          paged && includeTotal
+            ? fetchLimit !== undefined
+              ? exactCount
+              : mergedById.size
+            : list.length
+      };
+    }
+
+    if (paged) {
       if (!includeTotal) {
         const rows = await buildRowsQuery({ safeOffset, safeLimit }).execute();
         const list = await hydrateList(rows);
@@ -1693,52 +1892,56 @@ export class OceanBaseAgentSkillRepository
       patch.avatar = parsed.avatar;
     }
 
-    return this.runInObTx(tx, executor, async (activeTx, txExecutor) => {
-      const snapshotRows = await this.selectForUpdate({
-        tx: activeTx,
-        skipLocked: false,
-        buildQuery: (db) =>
-          db
-            .selectFrom(AgentSkillTableName)
-            .select(['_id', 'avatar'])
-            .where('_id', '=', normalizedId)
-            .$if(normalizedTeamId !== undefined, (qb) =>
-              qb.where('team_id', '=', normalizedTeamId as string)
-            )
-            .where('delete_time', 'is', null)
-      });
-
-      const snapshot = snapshotRows[0];
-      if (snapshot === undefined) {
-        return null;
-      }
-
-      await txExecutor
-        .updateTable(AgentSkillTableName)
-        .set(patch)
-        .where('_id', '=', normalizedId)
-        .$if(normalizedTeamId !== undefined, (qb) =>
-          qb.where('team_id', '=', normalizedTeamId as string)
-        )
-        .where('delete_time', 'is', null)
-        .executeTakeFirst();
-
-      if (parsed.category !== undefined) {
-        await this.replaceCategories({
-          skillId: normalizedId,
-          categories: parsed.category,
+    return this.runWithTx({
+      tx,
+      executor,
+      fn: async (txExecutor, activeTx) => {
+        const snapshotRows = await this.selectForUpdate({
           tx: activeTx,
-          executor: txExecutor
+          skipLocked: false,
+          buildQuery: (db) => {
+            let query = db
+              .selectFrom(AgentSkillTableName)
+              .select(['_id', 'avatar'])
+              .where('_id', '=', normalizedId);
+            if (normalizedTeamId !== undefined) {
+              query = query.where('team_id', '=', normalizedTeamId);
+            }
+            return query.where('delete_time', 'is', null);
+          }
         });
-      }
 
-      return this.parseNullable(
-        {
-          _id: snapshot._id,
-          avatar: snapshot.avatar
-        },
-        AgentSkillAvatarSnapshotReadSchema
-      );
+        const snapshot = snapshotRows[0];
+        if (snapshot === undefined) {
+          return null;
+        }
+
+        let updateQuery = txExecutor
+          .updateTable(AgentSkillTableName)
+          .set(patch)
+          .where('_id', '=', normalizedId);
+        if (normalizedTeamId !== undefined) {
+          updateQuery = updateQuery.where('team_id', '=', normalizedTeamId);
+        }
+        await updateQuery.where('delete_time', 'is', null).executeTakeFirst();
+
+        if (parsed.category !== undefined) {
+          await this.replaceCategories({
+            skillId: normalizedId,
+            categories: parsed.category,
+            tx: activeTx,
+            executor: txExecutor
+          });
+        }
+
+        return this.parseNullable(
+          omitUndefinedFields({
+            _id: snapshot._id,
+            avatar: snapshot.avatar ?? undefined
+          }),
+          AgentSkillAvatarSnapshotReadSchema
+        );
+      }
     });
   }
 
@@ -1785,10 +1988,11 @@ export class OceanBaseAgentSkillRepository
     let query = executor
       .updateTable(AgentSkillTableName)
       .set(patch)
-      .where('_id', '=', normalizedId)
-      .$if(normalizedTeamId !== undefined, (qb) =>
-        qb.where('team_id', '=', normalizedTeamId as string)
-      )
+      .where('_id', '=', normalizedId);
+    if (normalizedTeamId !== undefined) {
+      query = query.where('team_id', '=', normalizedTeamId);
+    }
+    query = query
       .where('delete_time', 'is', null)
       .where('source', '=', AgentSkillSourceEnum.personal)
       .where((eb) => eb.or([eb('type', '=', AgentSkillTypeEnum.skill), eb('type', 'is', null)]));
@@ -1842,17 +2046,18 @@ export class OceanBaseAgentSkillRepository
       return false;
     }
 
-    const res = await executor
+    let query = executor
       .updateTable(AgentSkillTableName)
       .set({
         creation_status: AgentSkillCreationStatusEnum.failed,
         creation_error: error,
         update_time: resolvedUpdateTime
       })
-      .where('_id', '=', normalizedId)
-      .$if(normalizedTeamId !== undefined, (qb) =>
-        qb.where('team_id', '=', normalizedTeamId as string)
-      )
+      .where('_id', '=', normalizedId);
+    if (normalizedTeamId !== undefined) {
+      query = query.where('team_id', '=', normalizedTeamId);
+    }
+    const res = await query
       .where('delete_time', 'is', null)
       .where('source', '=', AgentSkillSourceEnum.personal)
       .where((eb) => eb.or([eb('type', '=', AgentSkillTypeEnum.skill), eb('type', 'is', null)]))
@@ -1893,7 +2098,7 @@ export class OceanBaseAgentSkillRepository
     const normalizedParentId =
       parentId !== null ? this.normalizeId(EntityIdStringSchema.parse(parentId)) : null;
 
-    const res = await executor
+    let query = executor
       .updateTable(AgentSkillTableName)
       .set({
         parent_id: normalizedParentId,
@@ -1902,11 +2107,11 @@ export class OceanBaseAgentSkillRepository
           : {}),
         update_time: resolvedUpdateTime
       })
-      .where('_id', '=', normalizedId)
-      .$if(normalizedTeamId !== undefined, (qb) =>
-        qb.where('team_id', '=', normalizedTeamId as string)
-      )
-      .executeTakeFirst();
+      .where('_id', '=', normalizedId);
+    if (normalizedTeamId !== undefined) {
+      query = query.where('team_id', '=', normalizedTeamId);
+    }
+    const res = await query.executeTakeFirst();
 
     return Number(res.numUpdatedRows ?? 0n) > 0;
   }
@@ -1932,14 +2137,14 @@ export class OceanBaseAgentSkillRepository
       return false;
     }
 
-    const res = await executor
+    let query = executor
       .updateTable(AgentSkillTableName)
       .set({ inherit_permission: inheritPermission ? 1 : 0 })
-      .where('_id', '=', normalizedId)
-      .$if(normalizedTeamId !== undefined, (qb) =>
-        qb.where('team_id', '=', normalizedTeamId as string)
-      )
-      .executeTakeFirst();
+      .where('_id', '=', normalizedId);
+    if (normalizedTeamId !== undefined) {
+      query = query.where('team_id', '=', normalizedTeamId);
+    }
+    const res = await query.executeTakeFirst();
 
     return Number(res.numUpdatedRows ?? 0n) > 0;
   }
@@ -1967,41 +2172,47 @@ export class OceanBaseAgentSkillRepository
       return null;
     }
 
-    return this.runInObTx(tx, executor, async (activeTx, txExecutor) => {
-      const snapshotRows = await this.selectForUpdate({
-        tx: activeTx,
-        skipLocked: false,
-        buildQuery: (db) =>
-          db
-            .selectFrom(AgentSkillTableName)
-            .select(['_id', 'parent_id'])
-            .where('_id', '=', normalizedId)
-            .$if(normalizedTeamId !== undefined, (qb) =>
-              qb.where('team_id', '=', normalizedTeamId as string)
-            )
-      });
+    return this.runWithTx({
+      tx,
+      executor,
+      fn: async (txExecutor, activeTx) => {
+        const snapshotRows = await this.selectForUpdate({
+          tx: activeTx,
+          skipLocked: false,
+          buildQuery: (db) => {
+            let query = db
+              .selectFrom(AgentSkillTableName)
+              .select(['_id', 'parent_id'])
+              .where('_id', '=', normalizedId);
+            if (normalizedTeamId !== undefined) {
+              query = query.where('team_id', '=', normalizedTeamId);
+            }
+            return query;
+          }
+        });
 
-      const snapshot = snapshotRows[0];
-      if (snapshot === undefined) {
-        return null;
+        const snapshot = snapshotRows[0];
+        if (snapshot === undefined) {
+          return null;
+        }
+
+        let updateQuery = txExecutor
+          .updateTable(AgentSkillTableName)
+          .set({ update_time: resolvedUpdateTime })
+          .where('_id', '=', normalizedId);
+        if (normalizedTeamId !== undefined) {
+          updateQuery = updateQuery.where('team_id', '=', normalizedTeamId);
+        }
+        await updateQuery.executeTakeFirst();
+
+        return this.parseNullable(
+          {
+            _id: snapshot._id,
+            parentId: snapshot.parent_id
+          },
+          AgentSkillScopeReadSchema
+        );
       }
-
-      await txExecutor
-        .updateTable(AgentSkillTableName)
-        .set({ update_time: resolvedUpdateTime })
-        .where('_id', '=', normalizedId)
-        .$if(normalizedTeamId !== undefined, (qb) =>
-          qb.where('team_id', '=', normalizedTeamId as string)
-        )
-        .executeTakeFirst();
-
-      return this.parseNullable(
-        {
-          _id: snapshot._id,
-          parentId: snapshot.parent_id
-        },
-        AgentSkillScopeReadSchema
-      );
     });
   }
 
@@ -2034,21 +2245,22 @@ export class OceanBaseAgentSkillRepository
 
     const normalizedTmbId = this.normalizeId(EntityIdStringSchema.parse(tmbId));
 
-    const res = await executor
+    let query = executor
       .updateTable(AgentSkillTableName)
       .set({
         tmb_id: normalizedTmbId,
         inherit_permission: inheritPermission ? 1 : 0
       })
-      .where('_id', '=', normalizedId)
-      .$if(normalizedTeamId !== undefined, (qb) =>
-        qb.where('team_id', '=', normalizedTeamId as string)
-      )
-      .$if(fromTmbId === null, (qb) => qb.where('tmb_id', 'is', null))
-      .$if(normalizedFromTmbId !== undefined, (qb) =>
-        qb.where('tmb_id', '=', normalizedFromTmbId as string)
-      )
-      .executeTakeFirst();
+      .where('_id', '=', normalizedId);
+    if (normalizedTeamId !== undefined) {
+      query = query.where('team_id', '=', normalizedTeamId);
+    }
+    if (fromTmbId === null) {
+      query = query.where('tmb_id', 'is', null);
+    } else if (normalizedFromTmbId !== undefined) {
+      query = query.where('tmb_id', '=', normalizedFromTmbId);
+    }
+    const res = await query.executeTakeFirst();
 
     return Number(res.numUpdatedRows ?? 0n) > 0;
   }
@@ -2119,15 +2331,14 @@ export class OceanBaseAgentSkillRepository
 
     let modified = 0;
     for (const chunk of this.chunkBatch(uniqueIds)) {
-      const res = await executor
+      let query = executor
         .updateTable(AgentSkillTableName)
         .set({ delete_time: resolvedDeleteTime })
-        .where('_id', 'in', chunk)
-        .$if(normalizedTeamId !== undefined, (qb) =>
-          qb.where('team_id', '=', normalizedTeamId as string)
-        )
-        .where('delete_time', 'is', null)
-        .executeTakeFirst();
+        .where('_id', 'in', chunk);
+      if (normalizedTeamId !== undefined) {
+        query = query.where('team_id', '=', normalizedTeamId);
+      }
+      const res = await query.where('delete_time', 'is', null).executeTakeFirst();
       modified += Number(res.numUpdatedRows ?? 0n);
     }
 
@@ -2137,7 +2348,7 @@ export class OceanBaseAgentSkillRepository
   async markDeletedByTeam({
     teamId,
     deleteTime,
-    batchSize = DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
+    batchSize = DEFAULT_AGENT_SKILL_DELETE_BATCH_SIZE,
     tx
   }: {
     teamId: string;
@@ -2145,7 +2356,7 @@ export class OceanBaseAgentSkillRepository
     batchSize?: number;
   } & DbWriteOptions): Promise<number> {
     const executor = this.db(tx);
-    assertValidOceanBaseChunkSize(batchSize);
+    assertValidAgentSkillDeleteBatchSize(batchSize);
     const resolvedDeleteTime =
       deleteTime !== undefined ? PersistedDateSchema.parse(deleteTime) : new Date();
     const normalizedTeamId = this.tryNormalizeId(teamId);
@@ -2203,37 +2414,41 @@ export class OceanBaseAgentSkillRepository
       return 0;
     }
 
-    return this.runInObTx(tx, executor, async (activeTx, txExecutor) => {
-      let deleted = 0;
-      for (const chunk of this.chunkBatch(uniqueIds)) {
-        const matchedRows = await this.selectForUpdate({
-          tx: activeTx,
-          skipLocked: false,
-          buildQuery: (db) =>
-            db
-              .selectFrom(AgentSkillTableName)
-              .select(['_id'])
-              .where('_id', 'in', chunk)
-              .where('team_id', '=', normalizedTeamId)
-        });
-        if (matchedRows.length === 0) {
-          continue;
+    return this.runWithTx({
+      tx,
+      executor,
+      fn: async (txExecutor, activeTx) => {
+        let deleted = 0;
+        for (const chunk of this.chunkBatch(uniqueIds)) {
+          const matchedRows = await this.selectForUpdate({
+            tx: activeTx,
+            skipLocked: false,
+            buildQuery: (db) =>
+              db
+                .selectFrom(AgentSkillTableName)
+                .select(['_id'])
+                .where('_id', 'in', chunk)
+                .where('team_id', '=', normalizedTeamId)
+          });
+          if (matchedRows.length === 0) {
+            continue;
+          }
+
+          const matchedIds = matchedRows.map((row) => row._id);
+          await txExecutor
+            .deleteFrom(AgentSkillCategoryTableName)
+            .where('skill_id', 'in', matchedIds)
+            .execute();
+
+          const res = await txExecutor
+            .deleteFrom(AgentSkillTableName)
+            .where('_id', 'in', matchedIds)
+            .where('team_id', '=', normalizedTeamId)
+            .executeTakeFirst();
+          deleted += Number(res.numDeletedRows ?? 0n);
         }
-
-        const matchedIds = matchedRows.map((row) => row._id);
-        await txExecutor
-          .deleteFrom(AgentSkillCategoryTableName)
-          .where('skill_id', 'in', matchedIds)
-          .execute();
-
-        const res = await txExecutor
-          .deleteFrom(AgentSkillTableName)
-          .where('_id', 'in', matchedIds)
-          .where('team_id', '=', normalizedTeamId)
-          .executeTakeFirst();
-        deleted += Number(res.numDeletedRows ?? 0n);
+        return deleted;
       }
-      return deleted;
     });
   }
 }

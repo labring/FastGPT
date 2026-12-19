@@ -1,9 +1,4 @@
-import {
-  assertValidMongoChunkSize,
-  buildEqOrInFilter,
-  DEFAULT_MONGO_INSERT_CHUNK_SIZE,
-  markedDeletionRoots
-} from '../../../mongo/query';
+import { buildEqOrInFilter, markedDeletionRoots } from '../../../mongo/query';
 import type { FilterQuery, Types } from 'mongoose';
 import z from 'zod';
 import {
@@ -23,6 +18,12 @@ import { MongoRepositoryBase } from '../../../mongo/base';
 import { PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbWriteOptions } from '../../../types';
+import {
+  assertValidAgentSkillDeleteBatchSize,
+  DEFAULT_AGENT_SKILL_DELETE_BATCH_SIZE,
+  normalizeAgentSkillPageLimit,
+  normalizeAgentSkillPageOffset
+} from '../../_shared/agentSkill';
 import { APP_LIST_SORT_MONGO_MAP } from '../../_shared/appListSort';
 import {
   AgentSkillAvatarSnapshotReadSchema,
@@ -1069,10 +1070,8 @@ export class MongoAgentSkillRepository
     };
 
     if (paged) {
-      const safeOffset =
-        offset !== undefined && Number.isFinite(offset) && offset > 0 ? Math.trunc(offset) : 0;
-      const safeLimit =
-        limit !== undefined && Number.isFinite(limit) && limit > 0 ? Math.trunc(limit) : undefined;
+      const safeOffset = normalizeAgentSkillPageOffset(offset);
+      const safeLimit = normalizeAgentSkillPageLimit(limit);
 
       const runFind = () =>
         this.model
@@ -1540,7 +1539,7 @@ export class MongoAgentSkillRepository
   async markDeletedByTeam({
     teamId,
     deleteTime,
-    batchSize = DEFAULT_MONGO_INSERT_CHUNK_SIZE,
+    batchSize = DEFAULT_AGENT_SKILL_DELETE_BATCH_SIZE,
     tx
   }: {
     teamId: string;
@@ -1548,7 +1547,7 @@ export class MongoAgentSkillRepository
     batchSize?: number;
   } & DbWriteOptions): Promise<number> {
     const txOpts = this.txOpts(tx);
-    assertValidMongoChunkSize(batchSize);
+    assertValidAgentSkillDeleteBatchSize(batchSize);
     const resolvedDeleteTime =
       deleteTime !== undefined ? PersistedDateSchema.parse(deleteTime) : new Date();
     const teamOid = this.tryOid(teamId);

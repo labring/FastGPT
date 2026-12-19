@@ -13,6 +13,7 @@ import {
 import { TeamSkillCreatePermissionVal } from '@fastgpt/global/support/permission/user/constant';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import type { AgentSkillDTO } from '@fastgpt/dal/db/repos/agentSkill/repo.type';
 import { authSkill, authSkillNode } from '@fastgpt/service/support/permission/skill/auth';
 import { authUserPer } from '@fastgpt/service/support/permission/user/auth';
@@ -28,6 +29,7 @@ import { addAuditLog, getI18nSkillType } from '@fastgpt/service/support/user/aud
 import { buildSkillAuditResource } from '@fastgpt/global/support/user/audit/type';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
+import { UserError } from '@fastgpt/global/common/error/utils';
 
 const logSkillMove = ({
   tmbId,
@@ -123,10 +125,25 @@ export const moveSkill = async ({
     isFolderType: (type) => type === AgentSkillTypeEnum.folder
   });
 
+  const inheritsPermission = shouldInheritResourcePermission(skill.inheritPermission);
+
   await runInTransaction(
     async (tx) => {
+      // 事务内复核继承态，防止预读快照与事务执行之间 inheritPermission 被并发切换引发权限错配或越界访问未声明仓储（TOCTOU）。
+      const latestSkill = await agentSkillRepo.findTreeLinkById({
+        id: skillId,
+        teamId,
+        tx
+      });
+      if (!latestSkill) {
+        throw SkillErrEnum.unExist;
+      }
+      if (shouldInheritResourcePermission(latestSkill.inheritPermission) !== inheritsPermission) {
+        throw new UserError('Skill permission inheritance state changed during move, please retry');
+      }
+
       // 非继承态，仅改parentId 即可。
-      if (!shouldInheritResourcePermission(skill.inheritPermission)) {
+      if (!inheritsPermission) {
         await agentSkillRepo.moveById({
           id: skillId,
           parentId,
@@ -181,7 +198,14 @@ export const moveSkill = async ({
         tx
       });
     },
-    { dialect: 'mongo', timeoutScope: 'commit' }
+    inheritsPermission
+      ? {
+          repos: [AgentSkillRepoToken, ResourcePermissionRepoToken],
+          timeoutScope: 'commit'
+        }
+      : {
+          repos: [AgentSkillRepoToken]
+        }
   );
 
   updateParentFoldersUpdateTime({ parentId: skill.parentId ?? null });
