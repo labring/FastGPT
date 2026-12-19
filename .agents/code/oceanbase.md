@@ -41,7 +41,7 @@ Phase 1B 并行接入几十个领域仓储，**架构一致性优先于局部个
 | 隐式/显式写事务 | `const writeTx = this.prepareWriteTx(tx)` + `writeTx.executor` / `writeTx.run(fn)`（回调接收 `(exec, activeTx)` 透传子表） | 在 `pro/` 或单域另写 `runWithOceanBaseTx` 且漏透传 `activeTx`，或外传独立 `executor` 绕过 `this.db(tx)` |
 | 非反斜杠 `LIKE` 转义 | `escapeOceanBaseLikePattern(v)` / `sqlLikeWithEscape(col, pattern)` | 裸 `LIKE`、反斜杠 `ESCAPE` 或在域仓储手写 `sql\`... LIKE ...\`` |
 | 数据库服务端时钟 | `this.getServerTime(tx)` | 用 `new Date()` 或本地时钟做跨节点租约/TTL 判定 |
-| UTF-8 序与参数预算分批 | `compareOceanBaseUtf8(a, b)` / `chunkOceanBaseByParamBudget({ items, paramsPerItem })` | 跨分片归并用 JS `<`/`>` 排序或仅按外层分支数切批导致参数爆炸 |
+| UTF-8 序与参数预算分批 | `compareOceanBaseUtf8(a, b)` / `chunkOceanBaseByParamBudget({ items, estimateParams })` | 跨分片归并用 JS `<`/`>` 排序或仅按外层分支数切批导致参数爆炸 |
 | ID 规范化 | `this.tryNormalizeId(id)` / `this.normalizeId(id)` / `this.normalizeIds(ids)` | 手写正则或未转小写直接拼 SQL |
 | JSON 列双态解析 | `parseOceanBaseJsonColumn(raw)` | 各域重复手写 `typeof raw === 'string' ? JSON.parse(...)` |
 | 唯一冲突归因 | `this.withUniqueConflict(fn, { table, constraint })` / `this.isUniqueConflictOnKey(...)` | 另写 `withXxxUniqueConflict` 覆盖驱动证据，或解析用户键值文本 |

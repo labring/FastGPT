@@ -432,7 +432,35 @@ const hasWriteTxBinding = (scope, name, kind) => {
 };
 
 /**
- * 若 `fn` 是 `prepareWriteTx(...)` 派生句柄的 `.run(fn)`（或解构 `run(fn)` / 链式 `this.prepareWriteTx(...).run(fn)`）回调，
+ * @param {import('typescript').Expression} expr
+ * @param {Scope | null} scope
+ * @param {import('typescript')} ts
+ */
+const isWriteTxHandleExpr = (expr, scope, ts) => {
+  const unwrapped = unwrapTransparentExpr(expr, ts);
+  if (isPrepareWriteTxCall(unwrapped, ts)) return true;
+  return ts.isIdentifier(unwrapped) && hasWriteTxBinding(scope, unwrapped.text, 'handle');
+};
+
+/**
+ * @param {import('typescript').Expression} expr
+ * @param {Scope | null} scope
+ * @param {import('typescript')} ts
+ */
+const isWriteTxRunFnExpr = (expr, scope, ts) => {
+  const unwrapped = unwrapTransparentExpr(expr, ts);
+  if (
+    ts.isPropertyAccessExpression(unwrapped) &&
+    unwrapped.name.text === 'run' &&
+    isWriteTxHandleExpr(unwrapped.expression, scope, ts)
+  ) {
+    return true;
+  }
+  return ts.isIdentifier(unwrapped) && hasWriteTxBinding(scope, unwrapped.text, 'runFn');
+};
+
+/**
+ * 若 `fn` 是 `prepareWriteTx(...)` 派生句柄（含直接链式、变量别名、一步/两步解构 `run`）的回调，
  * 返回该回调 `(exec, activeTx)` 共享的事务来源集合；外传 `tx` 时继承原事务来源，隐式事务时分配本次回调独享的单一来源。
  * 非 `prepareWriteTx` 回调返回 `null`（不误伤无关对象的 `.run`）。
  *
@@ -453,37 +481,24 @@ const getPrepareWriteTxCallbackOrigins = (fn, parentScope, ts) => {
     argNode = argNode.parent;
   }
   const parent = argNode.parent;
-  if (!parent || !ts.isCallExpression(parent) || parent.arguments[0] !== argNode) {
-    return null;
-  }
-
-  /** @type {Set<string> | null} */
-  let inheritedOrigins = null;
   if (
-    ts.isPropertyAccessExpression(parent.expression) &&
-    parent.expression.name.text === 'run'
+    !parent ||
+    !ts.isCallExpression(parent) ||
+    parent.arguments[0] !== argNode ||
+    !isWriteTxRunFnExpr(parent.expression, parentScope, ts)
   ) {
-    const receiver = unwrapTransparentExpr(parent.expression.expression, ts);
-    if (isPrepareWriteTxCall(receiver, ts)) {
-      inheritedOrigins = parentScope
-        ? collectTxOrigins(receiver, parentScope, ts, { enterCallbacks: false, skipAwaited: true })
-        : new Set();
-    } else if (ts.isIdentifier(receiver) && hasWriteTxBinding(parentScope, receiver.text, 'handle')) {
-      inheritedOrigins =
-        (parentScope && getTxCarrierOrigins(parentScope, receiver.text, new Set())) ?? new Set();
-    }
-  } else if (
-    ts.isIdentifier(parent.expression) &&
-    hasWriteTxBinding(parentScope, parent.expression.text, 'runFn')
-  ) {
-    inheritedOrigins =
-      (parentScope && getTxCarrierOrigins(parentScope, parent.expression.text, new Set())) ??
-      new Set();
-  }
-
-  if (inheritedOrigins === null) {
     return null;
   }
+
+  const expr = unwrapTransparentExpr(parent.expression, ts);
+  const originSource =
+    ts.isPropertyAccessExpression(expr) && expr.name.text === 'run'
+      ? unwrapTransparentExpr(expr.expression, ts)
+      : expr;
+  const inheritedOrigins = parentScope
+    ? collectTxOrigins(originSource, parentScope, ts, { enterCallbacks: false, skipAwaited: true })
+    : new Set();
+
   if (inheritedOrigins.size > 0) {
     return new Set(inheritedOrigins);
   }
@@ -821,12 +836,38 @@ const isOutermostChainedCall = (call, ts) => {
 };
 
 /**
+ * 沿接收者调用链检查是否从指定查询构造器起点发起，且整条链中未经过任何 Kysely 执行终结方法（如 `.execute()`）。
+ * 若中间已调用 `.execute()` / `.executeTakeFirst()` / `.executeTakeFirstOrThrow()` / `.stream()`，
+ * 即使后续再链 `.then()` / `.catch()` / `.finally()` 也不再属于惰性构造，必须保留事务 I/O 跟踪。
+ *
+ * @param {import('typescript').CallExpression} call
+ * @param {ReadonlySet<string>} constructors
+ * @param {import('typescript')} ts
+ */
+const isUnexecutedQueryBuilderChain = (call, constructors, ts) => {
+  /** @type {import('typescript').Node} */
+  let cur = call;
+  while (ts.isCallExpression(cur)) {
+    const name = getCalleeName(cur.expression, ts);
+    if (name && KYSELY_QUERY_TERMINALS.has(name)) return false;
+    if (name && constructors.has(name)) return true;
+    if (ts.isPropertyAccessExpression(cur.expression)) {
+      cur = unwrapTransparentExpr(cur.expression.expression, ts);
+    } else {
+      break;
+    }
+  }
+  return false;
+};
+
+/**
  * 判断调用链是否为可确认的 Mongoose/Kysely 惰性查询构建器构造（不立即发送 I/O）：
  * - 构造阶段尚未携带事务会话（如 `const q = MongoUser.findOne(filter)`）；
- * - 或链尾显式调用 `.session(s)`（原生 MongoDB `Collection.findOne` 返回 Promise 无 `.session()` 方法）。
+ * - 或链尾显式调用 `.session(s)`（原生 MongoDB `Collection.findOne` 返回 Promise 无 `.session()` 方法）；
+ * - 或从 Kysely `selectFrom` / `deleteFrom` / `updateTable` / `insertInto` 发起且整条调用链尚未调用任何执行终结方法。
  *
- * 原生 `col.findOne(filter, { session })` / `col.countDocuments(..., { session })` 不满足此条件，
- * 会按已启动的事务操作登记到 `pendingTxOps`。
+ * 原生 `col.findOne(filter, { session })` / `col.countDocuments(..., { session })` 及已调用 `.execute()` 的 Kysely 链
+ * 不满足此条件，会按已启动的事务操作登记到 `pendingTxOps`。
  *
  * @param {import('typescript').CallExpression} call
  * @param {Scope} scope
@@ -837,11 +878,7 @@ const isProvablyLazyQueryBuilderInit = (call, scope, ts) => {
   if (ts.isPropertyAccessExpression(call.expression) && calleeName === 'session') {
     return true;
   }
-  if (
-    calleeName &&
-    !KYSELY_QUERY_TERMINALS.has(calleeName) &&
-    startsFromKyselyQueryConstructor(call, ts)
-  ) {
+  if (isUnexecutedQueryBuilderChain(call, KYSELY_QUERY_BUILDER_CONSTRUCTORS, ts)) {
     return true;
   }
   if (calleeName && LAZY_QUERY_BUILDER_CONSTRUCTORS.has(calleeName)) {
@@ -850,25 +887,6 @@ const isProvablyLazyQueryBuilderInit = (call, scope, ts) => {
       skipAwaited: true
     });
     return origins.size === 0;
-  }
-  return false;
-};
-
-/**
- * @param {import('typescript').CallExpression} call
- * @param {import('typescript')} ts
- */
-const startsFromKyselyQueryConstructor = (call, ts) => {
-  /** @type {import('typescript').Node} */
-  let cur = call;
-  while (ts.isCallExpression(cur)) {
-    const name = getCalleeName(cur.expression, ts);
-    if (name && KYSELY_QUERY_BUILDER_CONSTRUCTORS.has(name)) return true;
-    if (ts.isPropertyAccessExpression(cur.expression)) {
-      cur = unwrapTransparentExpr(cur.expression.expression, ts);
-    } else {
-      break;
-    }
   }
   return false;
 };
@@ -885,25 +903,6 @@ const isLazyQueryMutatorCall = (call, scope, ts) => {
   if (!LAZY_QUERY_BUILDER_MUTATORS.has(calleeName) || calleeName === 'lean') return false;
   const receiver = unwrapTransparentExpr(call.expression.expression, ts);
   return ts.isIdentifier(receiver) && isLazyQueryBuilder(scope, receiver.text);
-};
-
-/**
- * @param {import('typescript').CallExpression} call
- * @param {import('typescript')} ts
- */
-const startsFromQueryConstructor = (call, ts) => {
-  /** @type {import('typescript').Node} */
-  let cur = call;
-  while (ts.isCallExpression(cur)) {
-    const name = getCalleeName(cur.expression, ts);
-    if (name && LAZY_QUERY_BUILDER_CONSTRUCTORS.has(name)) return true;
-    if (ts.isPropertyAccessExpression(cur.expression)) {
-      cur = unwrapTransparentExpr(cur.expression.expression, ts);
-    } else {
-      break;
-    }
-  }
-  return false;
 };
 
 /**
@@ -1078,7 +1077,7 @@ const getThenableQueryExecutionOrigins = (expr, scope, ts) => {
     ts.isCallExpression(unwrapped) &&
     (isProvablyLazyQueryBuilderInit(unwrapped, scope, ts) ||
       isLazyQueryMutatorCall(unwrapped, scope, ts) ||
-      startsFromQueryConstructor(unwrapped, ts))
+      isUnexecutedQueryBuilderChain(unwrapped, LAZY_QUERY_BUILDER_CONSTRUCTORS, ts))
   ) {
     return collectTxOrigins(unwrapped, scope, ts, { enterCallbacks: false, skipAwaited: true });
   }
@@ -1655,7 +1654,7 @@ export const findParallelTxSessionViolations = ({ filePath, content, ts }) => {
             if (ts.isCallExpression(unwrapped)) {
               const ioOrigins = getTxIoOperationOrigins(unwrapped, scope, ts);
               if (ioOrigins.size > 0) {
-                if (startsFromQueryConstructor(unwrapped, ts)) {
+                if (isUnexecutedQueryBuilderChain(unwrapped, LAZY_QUERY_BUILDER_CONSTRUCTORS, ts)) {
                   scope.lazyQueryBuilders.add(varName);
                 }
                 scope.pendingTxOps.set(varName, new Set(ioOrigins));
@@ -1664,9 +1663,11 @@ export const findParallelTxSessionViolations = ({ filePath, content, ts }) => {
               }
             }
 
-            // 同步构造的 tx 载体（`const opts = this.readOpts({ tx })`、`const executor = this.db(tx)`、`const writeTx = this.prepareWriteTx(tx)` 等）
-            if (isPrepareWriteTxCall(unwrapped, ts)) {
+            // 同步构造的 tx 载体（`const opts = this.readOpts({ tx })`、`const executor = this.db(tx)`、`const writeTx = this.prepareWriteTx(tx)` 及句柄/run 别名）
+            if (isWriteTxHandleExpr(unwrapped, scope, ts)) {
               scope.writeTxHandles.add(varName);
+            } else if (isWriteTxRunFnExpr(unwrapped, scope, ts)) {
+              scope.writeTxRunFns.add(varName);
             }
             const carrierOrigins = collectTxOrigins(unwrapped, scope, ts, {
               enterCallbacks: false,
@@ -1676,7 +1677,7 @@ export const findParallelTxSessionViolations = ({ filePath, content, ts }) => {
               scope.txCarriers.set(varName, carrierOrigins);
             }
           } else if (ts.isObjectBindingPattern(decl.name)) {
-            const fromPrepareWriteTx = isPrepareWriteTxCall(init, ts);
+            const fromWriteTxHandle = isWriteTxHandleExpr(init, scope, ts);
             const initOrigins = collectTxOrigins(init, scope, ts, {
               enterCallbacks: false,
               skipAwaited: true
@@ -1687,14 +1688,14 @@ export const findParallelTxSessionViolations = ({ filePath, content, ts }) => {
               scope.declaredLocals.add(localName);
               const propName =
                 el.propertyName && ts.isIdentifier(el.propertyName) ? el.propertyName.text : localName;
-              if (fromPrepareWriteTx && propName === 'run') {
+              if (fromWriteTxHandle && propName === 'run') {
                 scope.writeTxRunFns.add(localName);
                 if (initOrigins.size > 0) {
                   scope.txCarriers.set(localName, new Set(initOrigins));
                 }
                 continue;
               }
-              if (fromPrepareWriteTx && propName === 'executor') {
+              if (fromWriteTxHandle && propName === 'executor') {
                 if (initOrigins.size > 0) {
                   scope.txCarriers.set(localName, new Set(initOrigins));
                 }
