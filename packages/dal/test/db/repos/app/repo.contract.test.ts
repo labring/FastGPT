@@ -1874,18 +1874,31 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
         () => repo.existsByIdAndTeam({ id: 'bad-id', teamId: 'bad-id', tx }),
         () => repo.findHiddenIdByTeam({ teamId: 'bad-id', tx }),
         () => repo.findPublishedPointerById({ id: 'bad-id', tx }),
-        () => repo.findActivePublishedVersionId({ id: 'bad-id', tx }),
-        () => repo.findFavouriteSummaryById({ id: 'bad-id', teamId: 'bad-id', tx }),
-        () => repo.findActiveParentIdById({ id: 'bad-id', tx }),
+        () => repo.findActivePublishedVersionId({ teamId: 'bad-id', appId: 'bad-id', tx }),
+        () => repo.findFavouriteSummaryById({ id: 'bad-id', tx }),
+        () => repo.findActiveParentIdById({ id: 'bad-id', teamId: 'bad-id', tx }),
         () => repo.findFolderStructureNode({ id: 'bad-id', tx }),
-        () => repo.findFolderParentLink({ id: 'bad-id', tx }),
-        () => repo.findFolderPathNode({ id: 'bad-id', tx }),
-        () => repo.findActiveFolderScopeNodeById({ id: 'bad-id', tx }),
+        () => repo.findFolderParentLink({ id: 'bad-id', teamId: 'bad-id', tx }),
+        () =>
+          repo.findFolderPathNode({ id: 'bad-id', teamId: 'bad-id', type: AppTypeEnum.folder, tx }),
+        () =>
+          repo.findActiveFolderScopeNodeById({
+            id: 'bad-id',
+            teamId: 'bad-id',
+            types: [AppTypeEnum.folder],
+            tx
+          }),
         () => repo.findAuditSummaryById({ id: 'bad-id', tx }),
         () => repo.listDirectTreeChildren({ teamId: 'bad-id', parentIds: [], tx }),
         () => repo.listFolderStructureChildren({ teamId: 'bad-id', parentId: 'bad-id', tx }),
-        () => repo.listFolderLinksByParentIds({ teamId: 'bad-id', parentIds: [], tx }),
-        () => repo.listFolderScopeNodes({ teamId: 'bad-id', tx }),
+        () =>
+          repo.listFolderLinksByParentIds({
+            teamId: 'bad-id',
+            parentIds: [],
+            type: AppTypeEnum.folder,
+            tx
+          }),
+        () => repo.listFolderScopeNodes({ teamId: 'bad-id', types: [AppTypeEnum.folder], tx }),
         () =>
           repo.listDescendantFolderIdsByAncestor({
             teamId: 'bad-id',
@@ -1893,7 +1906,13 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
             ancestorId: 'bad-id',
             tx
           }),
-        () => repo.listDirectChildFolderIds({ teamId: 'bad-id', parentIds: [], tx }),
+        () =>
+          repo.listDirectChildFolderIds({
+            teamId: 'bad-id',
+            type: AppTypeEnum.folder,
+            parentIds: [],
+            tx
+          }),
         () => repo.existsActiveInFoldersByIds({ teamId: 'bad-id', ids: [], parentIds: [], tx }),
         () => repo.findSubtreeNodeById({ id: 'bad-id', view: 'owner', tx }),
         () =>
@@ -1905,19 +1924,20 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
           }),
         () => repo.listParentLinksByTeam({ teamId: 'bad-id', tx }),
         () => repo.findActiveIdsByTeamAndIds({ teamId: 'bad-id', ids: [], tx }),
-        () => repo.listDeletedIdsByIds({ ids: [], tx }),
+        () => repo.listDeletedIdsByIds({ teamId: 'bad-id', ids: [], tx }),
         () => repo.listWorkflowToolIdsByTeamAndIds({ teamId: 'bad-id', ids: [], tx }),
         () => repo.listBasicInfoByIds({ ids: [], tx }),
         () => repo.listNameAndDeletedByIds({ ids: [], tx }),
-        () => repo.listAuditSummariesByIds({ ids: [], tx }),
+        () => repo.listAuditSummariesByIds({ teamId: 'bad-id', ids: [], tx }),
         () => repo.listTransferItemsByOwner({ teamId: 'bad-id', tmbId: 'bad-id', tx }),
         () => repo.listOwnerRefsByTeam({ teamId: 'bad-id', tx }),
         () => repo.listByTeamAndIds({ teamId: 'bad-id', ids: [], tx }),
         () => repo.listPartialByTeamAndIds({ teamId: 'bad-id', ids: [], fields: ['_id'], tx }),
         () => repo.listLegacyMcpChildApps({ teamId: 'bad-id', parentId: 'bad-id', tx }),
-        () => repo.listMcpSummariesByIds({ ids: [], tx }),
-        () => repo.listMcpAppsByIds({ ids: [], tx }),
-        () => repo.listActiveWorkflowTools({ teamId: 'bad-id', tx }),
+        () => repo.listMcpSummariesByIds({ ids: [], types: [AppTypeEnum.mcpToolSet], tx }),
+        () => repo.listMcpAppsByIds({ ids: [], types: [AppTypeEnum.mcpToolSet], tx }),
+        () =>
+          repo.listActiveWorkflowTools({ teamId: 'bad-id', types: [AppTypeEnum.workflowTool], tx }),
         () => repo.listFavouriteSummariesByTeamAndIds({ teamId: 'bad-id', ids: [], tx }),
         () => repo.listSystemWorkflowTools({ limit: 1, tx }),
         () => repo.listTreeLinksForFilter({ filter: { teamId: 'bad-id' }, tx }),
@@ -1948,7 +1968,12 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
             tx
           }),
         () => repo.updateTypeById({ id: 'bad-id', type: AppTypeEnum.simple, tx }),
-        () => repo.updateMetadataAndReturnPreviousAvatar({ id: 'bad-id', data: {}, tx }),
+        () =>
+          repo.updateMetadataAndReturnPreviousAvatar({
+            id: 'bad-id',
+            data: { updateTime: new Date() },
+            tx
+          }),
         () =>
           repo.updateAvatarByParent({
             teamId: 'bad-id',
@@ -1956,7 +1981,7 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
             avatar: '/x.png',
             tx
           }),
-        () => repo.moveById({ id: 'bad-id', parentId: null, tx }),
+        () => repo.moveById({ id: 'bad-id', parentId: null, updateTime: new Date(), tx }),
         () =>
           repo.bulkUpdateFolderAncestorIds({
             teamId: 'bad-id',
@@ -1970,6 +1995,8 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
           repo.updatePublishedVersionOnPublish({
             id: 'bad-id',
             updateTime: new Date(),
+            version: 'v2',
+            nodeVersionId: 'bad-id',
             tx
           }),
         () =>
@@ -2196,7 +2223,11 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
       expect(favSummaryPlans[0]).toMatch(/TABLE GET|PRIMARY|fg_app_team_/);
 
       const folderLinkPlans = await explainCaptured(() =>
-        repo.listFolderLinksByParentIds({ teamId, parentIds: [parentFolder._id] })
+        repo.listFolderLinksByParentIds({
+          teamId,
+          parentIds: [parentFolder._id],
+          type: AppTypeEnum.folder
+        })
       );
       expect(folderLinkPlans[0]).toContain('fg_app_team_parent_del_id');
 
