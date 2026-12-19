@@ -1,9 +1,18 @@
 import { Types } from 'mongoose';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DbRecordCorruptedError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
+import {
+  DbConfigurationError,
+  DbRecordCorruptedError,
+  DbUniqueConflictError
+} from '@fastgpt/dal/db/errors';
 import { DEFAULT_MONGO_INSERT_CHUNK_SIZE } from '@fastgpt/dal/db/mongo/query';
 import { ChatSubagentItemRepoToken } from '@fastgpt/dal/db/repos/chatSubagentItem/repo';
+import {
+  CHAT_SUBAGENT_ITEM_OCEANBASE_DDL,
+  ChatSubagentItemTableName,
+  type ChatSubagentItemDatabase
+} from '../../../../db/repos/chatSubagentItem/oceanbase/table';
 import {
   ChatSubagentRunReadSchema,
   CreateChatSubagentRunWriteSchema,
@@ -13,15 +22,16 @@ import {
   ChatSubagentItemCollectionName,
   chatSubagentItemMongoCollection
 } from '../../../../db/repos/chatSubagentItem/mongo/schema';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { getDbRuntime } from '@fastgpt/dal/db/runtime';
+import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
-  assertPhase1APureOceanBaseFailClosed,
   captureAndExplainMongoQuery,
   createContractBackends,
   createMongoTestHarness,
-  runPhase1AHybridVerification,
+  explainCapturedOceanBaseQueries,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
+import { sql } from 'kysely';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { ChatFileTypeEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 
@@ -67,45 +77,7 @@ const makeRun = (
   ...overrides
 });
 
-describe('ChatSubagentItemRepository Phase 1A topology & index guards', () => {
-  it('fails closed in pure OceanBase mode and routes to mongo in hybrid mode', async () => {
-    const scope = makeScope();
-    await assertPhase1APureOceanBaseFailClosed({
-      invocations: [
-        () => injectRepo(ChatSubagentItemRepoToken).findRunsBySubSession(scope),
-        () => injectRepo(ChatSubagentItemRepoToken).insertRun({ run: makeRun(scope) })
-      ]
-    });
-
-    await runPhase1AHybridVerification({
-      collections: [chatSubagentItemMongoCollection],
-      verify: async ({ foreignOceanBaseSession }) => {
-        const repo = injectRepo(ChatSubagentItemRepoToken);
-        await runInTransaction(
-          async (tx) => {
-            expect(tx.dialect).toBe('mongo');
-            await repo.insertRun({ run: makeRun(scope), tx });
-          },
-          { repos: [ChatSubagentItemRepoToken] }
-        );
-        expect(await repo.findRunsBySubSession(scope)).toHaveLength(1);
-
-        // 即使参数无效也必须先触发异方言会话校验而非早退返回空。
-        await expect(
-          repo.findRunsBySubSession({ ...scope, subSessionId: 'bad', tx: foreignOceanBaseSession })
-        ).rejects.toThrow();
-        await expect(
-          repo.deleteBySource({
-            sourceType: ChatSourceTypeEnum.app,
-            sourceId: 'bad',
-            chatIds: [],
-            tx: foreignOceanBaseSession
-          })
-        ).rejects.toThrow();
-      }
-    });
-  });
-
+describe('ChatSubagentItemRepository Mongo index & ignoreUndefined guards', () => {
   it('uses both fg_ indexes without COLLSCAN/SORT and strips undefined keys via ignoreUndefined', async () => {
     const harness = await createMongoTestHarness({
       collections: [chatSubagentItemMongoCollection]
@@ -448,7 +420,11 @@ describe('ChatSubagentItemRepository Phase 1A topology & index guards', () => {
 });
 
 describe('ChatSubagentItemRepository contract', () => {
-  const backends = createContractBackends({ mongoCollections: [chatSubagentItemMongoCollection] });
+  const backends = createContractBackends({
+    mongoCollections: [chatSubagentItemMongoCollection],
+    oceanBaseTables: [ChatSubagentItemTableName],
+    oceanBaseDdls: [CHAT_SUBAGENT_ITEM_OCEANBASE_DDL]
+  });
 
   for (const backend of backends) {
     describe(`[${backend.name}]`, () => {
@@ -463,6 +439,35 @@ describe('ChatSubagentItemRepository contract', () => {
       });
       afterAll(async () => {
         await backend.teardown();
+      });
+
+      it('rejects foreign-dialect transactions even on early-return inputs', async () => {
+        const foreignDialect = backend.dialect === 'oceanbase' ? 'mongo' : 'oceanbase';
+        const foreignManaged = createManagedDbSession({
+          dialect: foreignDialect,
+          datasource: 'main',
+          nativeTx: {}
+        });
+        const scope = makeScope();
+        try {
+          await expect(
+            repo.findRunsBySubSession({
+              ...scope,
+              subSessionId: 'bad',
+              tx: foreignManaged.session
+            })
+          ).rejects.toThrow(DbConfigurationError);
+          await expect(
+            repo.deleteBySource({
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: 'bad',
+              chatIds: [],
+              tx: foreignManaged.session
+            })
+          ).rejects.toThrow(DbConfigurationError);
+        } finally {
+          await foreignManaged.dispose('aborted');
+        }
       });
 
       it('enforces unique (subSessionId, runSeq), undefined round-trip, sorting, and IDOR isolation', async () => {
@@ -525,58 +530,105 @@ describe('ChatSubagentItemRepository contract', () => {
         expect(await repo.findRunsBySubSession(scope)).toEqual([]);
 
         await repo.insertRun({ run: makeRun({ ...scope, runSeq: 1 }) });
-        await ctx.insertRawRow({
-          table: ChatSubagentItemCollectionName,
-          row: {
-            _id: new Types.ObjectId(),
-            teamId: new Types.ObjectId(scope.teamId),
-            subSessionId: new Types.ObjectId(scope.subSessionId),
-            targetAppId: new Types.ObjectId(scope.targetAppId),
-            rootSourceType: scope.rootSourceType,
-            rootSourceId: new Types.ObjectId(scope.rootSourceId),
-            rootChatId: scope.rootChatId,
-            rootChatItemDataId: 'null-optional-fields-round',
-            runSeq: 3,
-            parentRunSeq: null,
-            status: null,
-            input: [],
-            steps: []
-          }
-        });
-        await ctx.insertRawRow({
-          table: ChatSubagentItemCollectionName,
-          row: {
-            _id: new Types.ObjectId(),
-            teamId: new Types.ObjectId(scope.teamId),
-            subSessionId: new Types.ObjectId(scope.subSessionId),
-            targetAppId: new Types.ObjectId(scope.targetAppId),
-            rootSourceType: scope.rootSourceType,
-            rootSourceId: new Types.ObjectId(scope.rootSourceId),
-            rootChatId: scope.rootChatId,
-            rootChatItemDataId: 'bad-round',
-            runSeq: 2,
-            input: [],
-            steps: 'corrupted-not-an-array'
-          }
-        });
-        await ctx.insertRawRow({
-          table: ChatSubagentItemCollectionName,
-          row: {
-            _id: new Types.ObjectId(),
-            teamId: new Types.ObjectId(scope.teamId),
-            subSessionId: new Types.ObjectId(scope.subSessionId),
-            targetAppId: new Types.ObjectId(scope.targetAppId),
-            rootSourceType: scope.rootSourceType,
-            rootSourceId: new Types.ObjectId(scope.rootSourceId),
-            rootChatId: scope.rootChatId,
-            rootChatItemDataId: 'bad-parent-run-seq',
-            runSeq: 4,
-            parentRunSeq: 0,
-            status: 'completed',
-            input: [],
-            steps: []
-          }
-        });
+        if (backend.dialect === 'mongo') {
+          await ctx.insertRawRow({
+            table: ChatSubagentItemCollectionName,
+            row: {
+              _id: new Types.ObjectId(),
+              teamId: new Types.ObjectId(scope.teamId),
+              subSessionId: new Types.ObjectId(scope.subSessionId),
+              targetAppId: new Types.ObjectId(scope.targetAppId),
+              rootSourceType: scope.rootSourceType,
+              rootSourceId: new Types.ObjectId(scope.rootSourceId),
+              rootChatId: scope.rootChatId,
+              rootChatItemDataId: 'null-optional-fields-round',
+              runSeq: 3,
+              parentRunSeq: null,
+              status: null,
+              input: [],
+              steps: []
+            }
+          });
+          await ctx.insertRawRow({
+            table: ChatSubagentItemCollectionName,
+            row: {
+              _id: new Types.ObjectId(),
+              teamId: new Types.ObjectId(scope.teamId),
+              subSessionId: new Types.ObjectId(scope.subSessionId),
+              targetAppId: new Types.ObjectId(scope.targetAppId),
+              rootSourceType: scope.rootSourceType,
+              rootSourceId: new Types.ObjectId(scope.rootSourceId),
+              rootChatId: scope.rootChatId,
+              rootChatItemDataId: 'bad-round',
+              runSeq: 2,
+              input: [],
+              steps: 'corrupted-not-an-array'
+            }
+          });
+          await ctx.insertRawRow({
+            table: ChatSubagentItemCollectionName,
+            row: {
+              _id: new Types.ObjectId(),
+              teamId: new Types.ObjectId(scope.teamId),
+              subSessionId: new Types.ObjectId(scope.subSessionId),
+              targetAppId: new Types.ObjectId(scope.targetAppId),
+              rootSourceType: scope.rootSourceType,
+              rootSourceId: new Types.ObjectId(scope.rootSourceId),
+              rootChatId: scope.rootChatId,
+              rootChatItemDataId: 'bad-parent-run-seq',
+              runSeq: 4,
+              parentRunSeq: 0,
+              status: 'completed',
+              input: [],
+              steps: []
+            }
+          });
+        } else {
+          const obBase = {
+            team_id: scope.teamId,
+            sub_session_id: scope.subSessionId,
+            target_app_id: scope.targetAppId,
+            root_source_type: scope.rootSourceType,
+            root_source_id: scope.rootSourceId,
+            root_chat_id: scope.rootChatId,
+            input: '[]'
+          };
+          await ctx.insertRawRow({
+            table: ChatSubagentItemTableName,
+            row: {
+              ...obBase,
+              _id: createEntityId(),
+              root_chat_item_data_id: 'null-optional-fields-round',
+              run_seq: 3,
+              parent_run_seq: null,
+              status: null,
+              created_at: null,
+              steps: '[]'
+            }
+          });
+          await ctx.insertRawRow({
+            table: ChatSubagentItemTableName,
+            row: {
+              ...obBase,
+              _id: createEntityId(),
+              root_chat_item_data_id: 'bad-round',
+              run_seq: 2,
+              steps: JSON.stringify('corrupted-not-an-array')
+            }
+          });
+          await ctx.insertRawRow({
+            table: ChatSubagentItemTableName,
+            row: {
+              ...obBase,
+              _id: createEntityId(),
+              root_chat_item_data_id: 'bad-parent-run-seq',
+              run_seq: 4,
+              parent_run_seq: 0,
+              status: 'completed',
+              steps: '[]'
+            }
+          });
+        }
 
         const nullOptionalRuns = await repo.findRunsBySubSession({ ...scope, runSeq: 3 });
         expect(nullOptionalRuns).toHaveLength(1);
@@ -611,16 +663,49 @@ describe('ChatSubagentItemRepository contract', () => {
 
         expect(await repo.deleteBySource({ ...src, chatIds: [] })).toBe(0);
 
+        const toObRow = (run: CreateChatSubagentRunWrite) => ({
+          _id: createEntityId(),
+          team_id: run.teamId,
+          sub_session_id: run.subSessionId,
+          target_app_id: run.targetAppId,
+          root_source_type: run.rootSourceType,
+          root_source_id: run.rootSourceId,
+          root_chat_id: run.rootChatId,
+          root_chat_item_data_id: run.rootChatItemDataId,
+          run_seq: run.runSeq,
+          parent_run_seq: run.parentRunSeq ?? null,
+          status: run.status,
+          created_at: run.createdAt ?? new Date(),
+          input: JSON.stringify(run.input),
+          steps: JSON.stringify(run.steps)
+        });
+
         const bulkTotal = DEFAULT_MONGO_INSERT_CHUNK_SIZE + 1;
         const bulkChatIds = Array.from({ length: bulkTotal }, (_, idx) => `bulk-${idx}`);
-        for (let i = 0; i < bulkChatIds.length; i += 50) {
-          await Promise.all(
-            bulkChatIds.slice(i, i + 50).map((chatId) =>
-              repo.insertRun({
-                run: makeRun({ ...scope, subSessionId: createEntityId(), rootChatId: chatId })
-              })
-            )
+        if (backend.dialect === 'oceanbase') {
+          const obDb = getDbRuntime().getOceanBaseExecutorResolver()({
+            datasource: 'main',
+            useReadReplica: false
+          }) as import('kysely').Kysely<ChatSubagentItemDatabase>;
+          const bulkRows = bulkChatIds.map((chatId) =>
+            toObRow(makeRun({ ...scope, subSessionId: createEntityId(), rootChatId: chatId }))
           );
+          for (let i = 0; i < bulkRows.length; i += 100) {
+            await obDb
+              .insertInto(ChatSubagentItemTableName)
+              .values(bulkRows.slice(i, i + 100))
+              .execute();
+          }
+        } else {
+          for (let i = 0; i < bulkChatIds.length; i += 50) {
+            await Promise.all(
+              bulkChatIds.slice(i, i + 50).map((chatId) =>
+                repo.insertRun({
+                  run: makeRun({ ...scope, subSessionId: createEntityId(), rootChatId: chatId })
+                })
+              )
+            );
+          }
         }
         expect(await repo.deleteBySource({ ...src, chatIds: bulkChatIds })).toBe(bulkTotal);
         expect(
@@ -629,6 +714,50 @@ describe('ChatSubagentItemRepository contract', () => {
           })
         ).toBe(1);
         expect(await repo.findRunsBySubSession(otherScope)).toHaveLength(1);
+
+        if (backend.dialect === 'oceanbase') {
+          const obDb = getDbRuntime().getOceanBaseExecutorResolver()({
+            datasource: 'main',
+            useReadReplica: false
+          }) as import('kysely').Kysely<ChatSubagentItemDatabase>;
+          const explainScope = makeScope({ rootChatId: 'explain-ob' });
+          const noiseRows = Array.from({ length: 60 }, (_, i) =>
+            toObRow(
+              makeRun({
+                teamId: createEntityId(),
+                subSessionId: createEntityId(),
+                rootSourceId: createEntityId(),
+                rootChatId: `noise-${i}`,
+                runSeq: 1
+              })
+            )
+          );
+          await obDb.insertInto(ChatSubagentItemTableName).values(noiseRows).execute();
+          await repo.insertRun({ run: makeRun({ ...explainScope, runSeq: 1 }) });
+          await sql`ANALYZE TABLE chat_subagent_items`.execute(obDb);
+          const plans = await explainCapturedOceanBaseQueries({
+            db: obDb,
+            run: async () => {
+              await repo.findRunsBySubSession(explainScope);
+              await repo.findRunsBySubSession({ ...explainScope, runSeq: 1 });
+              await repo.rebindChatId({
+                sourceType: explainScope.rootSourceType,
+                sourceId: explainScope.rootSourceId,
+                oldChatId: 'explain-ob',
+                newChatId: 'explain-ob-2'
+              });
+              await repo.deleteBySource({
+                sourceType: explainScope.rootSourceType,
+                sourceId: explainScope.rootSourceId,
+                chatIds: ['explain-ob-2']
+              });
+            }
+          });
+          expect(plans.length).toBeGreaterThanOrEqual(4);
+          for (const { plan } of plans) {
+            expect(plan).not.toContain('TABLE FULL SCAN');
+          }
+        }
       });
     });
   }
