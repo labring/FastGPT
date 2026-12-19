@@ -49,6 +49,13 @@ import { opsEventMongoCollection, type OpsEventMongoDoc } from './schema';
 
 const OPS_EVENT_RETENTION_MS = OPS_EVENT_RETENTION_DAYS * 24 * 60 * 60 * 1000;
 
+// 按 MongoDB 服务端时钟排除已过期的标量 BSON Date；缺失或非 Date 脏值保留至读出口 parseList Warn & Skip。
+const NOT_EXPIRED_OPS_EVENT_TTL_EXPR = {
+  $not: {
+    $and: [{ $eq: [{ $type: '$expireAt' }, 'date'] }, { $lte: ['$expireAt', '$$NOW'] }]
+  }
+} as const;
+
 const OPS_EVENT_PROJECTION = {
   _id: 1,
   schemaVersion: 1,
@@ -196,7 +203,8 @@ export class MongoOpsEventRepository
     return this.model.countDocuments(
       {
         domain: validDomain,
-        createdAt: { $gte: validSince }
+        createdAt: { $gte: validSince },
+        $expr: NOT_EXPIRED_OPS_EVENT_TTL_EXPR
       },
       readOpts
     );
@@ -229,7 +237,8 @@ export class MongoOpsEventRepository
     // 除 category 外的其余筛选条件同时作用于分页与分类汇总条，确保选中单个分类后其余分类计数不归零。
     const baseFilter: FilterQuery<OpsEventMongoDoc> = {
       domain: validDomain,
-      createdAt: { $gte: validSince }
+      createdAt: { $gte: validSince },
+      $expr: NOT_EXPIRED_OPS_EVENT_TTL_EXPR
     };
     if (level !== undefined) {
       baseFilter.level = OpsEventLevelWriteSchema.parse(level);
@@ -330,7 +339,8 @@ export class MongoOpsEventRepository
       .find(
         {
           domain: validDomain,
-          resourceId: trimmedResourceId
+          resourceId: trimmedResourceId,
+          $expr: NOT_EXPIRED_OPS_EVENT_TTL_EXPR
         },
         OPS_EVENT_PROJECTION,
         {

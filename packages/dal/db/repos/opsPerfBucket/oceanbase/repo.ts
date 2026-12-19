@@ -284,7 +284,7 @@ export class OceanBaseOpsPerfBucketRepository
     items: readonly MergeOpsPerfBucketItemWriteInput[];
     tx?: DbSession;
   }): Promise<void> {
-    const initialDb = this.db(tx);
+    const writeTx = this.prepareWriteTx(tx);
     if (items.length === 0) {
       return;
     }
@@ -293,53 +293,49 @@ export class OceanBaseOpsPerfBucketRepository
     const entries = aggregateBucketItems(parsedItems);
 
     // 按唯一键字典序加锁并在行锁内合并 JSON，杜绝交叉锁死锁并在首次创建并发竞争时回退更新。
-    await this.runWithTx({
-      tx,
-      executor: initialDb,
-      fn: async (executor) => {
-        for (const entry of entries) {
-          const { firstItem } = entry;
-          for (let attempt = 0; attempt < MAX_BUCKET_MERGE_ATTEMPTS; attempt += 1) {
-            if (await this.lockAndMergeExistingBucket(executor, entry)) {
-              break;
-            }
+    await writeTx.run(async (executor) => {
+      for (const entry of entries) {
+        const { firstItem } = entry;
+        for (let attempt = 0; attempt < MAX_BUCKET_MERGE_ATTEMPTS; attempt += 1) {
+          if (await this.lockAndMergeExistingBucket(executor, entry)) {
+            break;
+          }
 
-            // 若同业务键仍存在已过期但尚未物理清理的旧桶，先在同事务内按精确键+过期条件删除，再插入新桶。
-            // 并发碰撞行若在唯一冲突与重试锁读之间瞬间过期，会在下一轮重新走到此处清理并重建。
-            await this.deleteExpiredBucketByKey(executor, firstItem);
+          // 若同业务键仍存在已过期但尚未物理清理的旧桶，先在同事务内按精确键+过期条件删除，再插入新桶。
+          // 并发碰撞行若在唯一冲突与重试锁读之间瞬间过期，会在下一轮重新走到此处清理并重建。
+          await this.deleteExpiredBucketByKey(executor, firstItem);
 
-            try {
-              await this.withUniqueConflict(() =>
-                executor
-                  .insertInto(OpsPerfBucketTableName)
-                  .values({
-                    _id: createEntityId(),
-                    schema_version: firstItem.schemaVersion,
-                    domain: firstItem.domain,
-                    granularity: firstItem.granularity,
-                    bucket_time: firstItem.bucketTime,
-                    expire_at: firstItem.expireAt,
-                    dim_key: firstItem.dimKey,
-                    dim_search_mode: extractNullableStringProp(firstItem.dims, 'searchMode'),
-                    dim_index_scale: extractNullableStringProp(firstItem.dims, 'indexScale'),
-                    dims: JSON.stringify(firstItem.dims),
-                    total: JSON.stringify(entry.total),
-                    stages: JSON.stringify(entry.stages),
-                    metrics: JSON.stringify(entry.metrics)
-                  })
-                  .execute()
-              );
-              break;
-            } catch (error) {
-              if (
-                attempt + 1 < MAX_BUCKET_MERGE_ATTEMPTS &&
-                isDbUniqueConflictError(error) &&
-                this.isUniqueConflictOnKey({ error, keyNames: [OpsPerfBucketUniqueKeyName] })
-              ) {
-                continue;
-              }
-              throw error;
+          try {
+            await this.withUniqueConflict(() =>
+              executor
+                .insertInto(OpsPerfBucketTableName)
+                .values({
+                  _id: createEntityId(),
+                  schema_version: firstItem.schemaVersion,
+                  domain: firstItem.domain,
+                  granularity: firstItem.granularity,
+                  bucket_time: firstItem.bucketTime,
+                  expire_at: firstItem.expireAt,
+                  dim_key: firstItem.dimKey,
+                  dim_search_mode: extractNullableStringProp(firstItem.dims, 'searchMode'),
+                  dim_index_scale: extractNullableStringProp(firstItem.dims, 'indexScale'),
+                  dims: JSON.stringify(firstItem.dims),
+                  total: JSON.stringify(entry.total),
+                  stages: JSON.stringify(entry.stages),
+                  metrics: JSON.stringify(entry.metrics)
+                })
+                .execute()
+            );
+            break;
+          } catch (error) {
+            if (
+              attempt + 1 < MAX_BUCKET_MERGE_ATTEMPTS &&
+              isDbUniqueConflictError(error) &&
+              this.isUniqueConflictOnKey({ error, keyNames: [OpsPerfBucketUniqueKeyName] })
+            ) {
+              continue;
             }
+            throw error;
           }
         }
       }

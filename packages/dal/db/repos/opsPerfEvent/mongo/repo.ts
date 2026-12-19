@@ -35,6 +35,13 @@ const OPS_PERF_EVENT_PROJECTION = {
   detail: 1
 } as const;
 
+// 按 MongoDB 服务端时钟排除已过期的标量 BSON Date；缺失或非 Date 脏值保留至读出口 parseList Warn & Skip。
+const NOT_EXPIRED_OPS_PERF_EVENT_TTL_EXPR = {
+  $not: {
+    $and: [{ $eq: [{ $type: '$expireAt' }, 'date'] }, { $lte: ['$expireAt', '$$NOW'] }]
+  }
+} as const;
+
 /** OpsPerfEvent 仓储的 MongoDB 策略实现（Phase 1A Mongo 先行收口，路由至 `log` 数据源）。 */
 export class MongoOpsPerfEventRepository
   extends MongoRepositoryBase<OpsPerfEventMongoDoc, typeof OpsPerfEventDomainReadSchema>
@@ -122,7 +129,8 @@ export class MongoOpsPerfEventRepository
 
     const filter: FilterQuery<OpsPerfEventMongoDoc> = {
       domain: validDomain,
-      createTime: { $gte: validStartTime }
+      createTime: { $gte: validStartTime },
+      $expr: NOT_EXPIRED_OPS_PERF_EVENT_TTL_EXPR
     };
     if (reason !== undefined) {
       filter.reason = reason;

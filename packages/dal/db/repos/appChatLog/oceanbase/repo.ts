@@ -6,11 +6,12 @@ import { ChatSourceEnum } from '@fastgpt/global/core/chat/constants';
 import { ChatSourceReadSchema } from '@fastgpt/global/core/chat/schema';
 import { isDbUniqueConflictError } from '../../../errors';
 import {
-  compareUtf8Bin,
+  compareOceanBaseUtf8,
   DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
+  escapeOceanBaseLikePattern,
   mergeSortedPartitionWindow,
   OceanBaseRepositoryBase,
-  sqlOceanBaseLikePattern
+  sqlLikeWithEscape
 } from '../../../oceanbase/base';
 import { clampQueryLimit, clampQueryOffset, dedupeNonEmptyStrings } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
@@ -534,7 +535,7 @@ export class OceanBaseAppChatLogRepository
     data,
     tx
   }: { data: RecordAppChatLogRoundWriteInput } & DbWriteOptions): Promise<void> {
-    const initialDb = this.db(tx);
+    const writeTx = this.prepareWriteTx(tx);
     const parsed = RecordAppChatLogRoundWriteSchema.parse(data);
     const now = parsed.now ?? new Date();
     const windowStart = new Date(now.getTime() - APP_CHAT_LOG_MERGE_WINDOW_MS);
@@ -552,108 +553,104 @@ export class OceanBaseAppChatLogRepository
 
     // 借助可空唯一槽位 active_chat_key 串行化同一会话 15 分钟滑动窗首写竞争：
     // 窗口过期时同事务置空旧槽位再插入新桶，并发首写命中唯一冲突后回查锁行即可合并增量。
-    await this.runWithTx({
-      tx,
-      executor: initialDb,
-      fn: async (executor) => {
-        for (let attempt = 0; attempt < MAX_ACTIVE_CHAT_SLOT_ATTEMPTS; attempt += 1) {
-          const slotRows = await executor
-            .selectFrom(AppChatLogTableName)
-            .select(['_id', 'update_time'])
-            .where('active_chat_key', '=', activeChatKey)
-            .forUpdate()
-            .execute();
+    await writeTx.run(async (executor) => {
+      for (let attempt = 0; attempt < MAX_ACTIVE_CHAT_SLOT_ATTEMPTS; attempt += 1) {
+        const slotRows = await executor
+          .selectFrom(AppChatLogTableName)
+          .select(['_id', 'update_time'])
+          .where('active_chat_key', '=', activeChatKey)
+          .forUpdate()
+          .execute();
 
-          const slotRow = slotRows[0];
-          if (slotRow !== undefined) {
-            if (slotRow.update_time.getTime() >= windowStart.getTime()) {
-              await this.updateRoundMetricsById({ executor, id: slotRow._id, parsed, now });
-              return;
-            }
-            await executor
-              .updateTable(AppChatLogTableName)
-              .set({ active_chat_key: null })
-              .where('_id', '=', slotRow._id)
-              .execute();
-          } else {
-            const activeLegacyRows = await executor
-              .selectFrom(AppChatLogTableName)
-              .select('_id')
-              .where('team_id', '=', normalizedTeamId)
-              .where('app_id', '=', normalizedAppId)
-              .where('chat_id', '=', parsed.chatId)
-              .where('update_time', '>=', windowStart)
-              .orderBy('update_time', 'desc')
-              .orderBy('_id', 'desc')
-              .limit(1)
-              .forUpdate()
-              .execute();
-
-            const activeLegacyRow = activeLegacyRows[0];
-            if (activeLegacyRow !== undefined) {
-              await this.updateRoundMetricsById({
-                executor,
-                id: activeLegacyRow._id,
-                parsed,
-                now
-              });
-              return;
-            }
+        const slotRow = slotRows[0];
+        if (slotRow !== undefined) {
+          if (slotRow.update_time.getTime() >= windowStart.getTime()) {
+            await this.updateRoundMetricsById({ executor, id: slotRow._id, parsed, now });
+            return;
           }
-
-          const existingPrior = await executor
+          await executor
+            .updateTable(AppChatLogTableName)
+            .set({ active_chat_key: null })
+            .where('_id', '=', slotRow._id)
+            .execute();
+        } else {
+          const activeLegacyRows = await executor
             .selectFrom(AppChatLogTableName)
             .select('_id')
             .where('team_id', '=', normalizedTeamId)
             .where('app_id', '=', normalizedAppId)
-            .where('user_id', '=', parsed.userId)
-            .where('create_time', '<', now)
+            .where('chat_id', '=', parsed.chatId)
+            .where('update_time', '>=', windowStart)
+            .orderBy('update_time', 'desc')
+            .orderBy('_id', 'desc')
             .limit(1)
-            .executeTakeFirst();
+            .forUpdate()
+            .execute();
 
-          try {
-            await this.withUniqueConflict(() =>
-              executor
-                .insertInto(AppChatLogTableName)
-                .values({
-                  _id: createEntityId(),
-                  team_id: normalizedTeamId,
-                  app_id: normalizedAppId,
-                  chat_id: parsed.chatId,
-                  user_id: parsed.userId,
-                  active_chat_key: activeChatKey,
-                  publish_source_type: publishSourceType,
-                  publish_source_id: publishSourceId,
-                  source: parsed.source,
-                  source_name: parsed.sourceName ?? null,
-                  create_time: now,
-                  update_time: now,
-                  chat_item_count: 1,
-                  error_count: parsed.errorCountDelta,
-                  total_points: parsed.totalPointsDelta,
-                  total_input_tokens: parsed.totalInputTokensDelta,
-                  total_output_tokens: parsed.totalOutputTokensDelta,
-                  good_feedback_count: 0,
-                  bad_feedback_count: 0,
-                  total_response_time: parsed.totalResponseTimeDelta,
-                  is_first_chat: existingPrior === undefined ? 1 : 0
-                })
-                .execute()
-            );
+          const activeLegacyRow = activeLegacyRows[0];
+          if (activeLegacyRow !== undefined) {
+            await this.updateRoundMetricsById({
+              executor,
+              id: activeLegacyRow._id,
+              parsed,
+              now
+            });
             return;
-          } catch (error) {
-            if (
-              attempt + 1 < MAX_ACTIVE_CHAT_SLOT_ATTEMPTS &&
-              isDbUniqueConflictError(error) &&
-              this.isUniqueConflictOnKey({
-                error,
-                keyNames: [AppChatLogActiveChatUniqueKeyName]
-              })
-            ) {
-              continue;
-            }
-            throw error;
           }
+        }
+
+        const existingPrior = await executor
+          .selectFrom(AppChatLogTableName)
+          .select('_id')
+          .where('team_id', '=', normalizedTeamId)
+          .where('app_id', '=', normalizedAppId)
+          .where('user_id', '=', parsed.userId)
+          .where('create_time', '<', now)
+          .limit(1)
+          .executeTakeFirst();
+
+        try {
+          await this.withUniqueConflict(() =>
+            executor
+              .insertInto(AppChatLogTableName)
+              .values({
+                _id: createEntityId(),
+                team_id: normalizedTeamId,
+                app_id: normalizedAppId,
+                chat_id: parsed.chatId,
+                user_id: parsed.userId,
+                active_chat_key: activeChatKey,
+                publish_source_type: publishSourceType,
+                publish_source_id: publishSourceId,
+                source: parsed.source,
+                source_name: parsed.sourceName ?? null,
+                create_time: now,
+                update_time: now,
+                chat_item_count: 1,
+                error_count: parsed.errorCountDelta,
+                total_points: parsed.totalPointsDelta,
+                total_input_tokens: parsed.totalInputTokensDelta,
+                total_output_tokens: parsed.totalOutputTokensDelta,
+                good_feedback_count: 0,
+                bad_feedback_count: 0,
+                total_response_time: parsed.totalResponseTimeDelta,
+                is_first_chat: existingPrior === undefined ? 1 : 0
+              })
+              .execute()
+          );
+          return;
+        } catch (error) {
+          if (
+            attempt + 1 < MAX_ACTIVE_CHAT_SLOT_ATTEMPTS &&
+            isDbUniqueConflictError(error) &&
+            this.isUniqueConflictOnKey({
+              error,
+              keyNames: [AppChatLogActiveChatUniqueKeyName]
+            })
+          ) {
+            continue;
+          }
+          throw error;
         }
       }
     });
@@ -782,14 +779,10 @@ export class OceanBaseAppChatLogRepository
     }
 
     const likeSql = hasSearch
-      ? (() => {
-          const likePatternSql = sqlOceanBaseLikePattern({
-            keyword: trimmedSearch,
-            prefix: '%',
-            suffix: '%'
-          });
-          return sql<SqlBool>`LOWER(\`user_id\`) LIKE LOWER(${likePatternSql}) ESCAPE '!'`;
-        })()
+      ? sqlLikeWithEscape(
+          sql`LOWER(${sql.ref('user_id')})`,
+          `%${escapeOceanBaseLikePattern(trimmedSearch.toLowerCase())}%`
+        )
       : undefined;
     const userIdChunks =
       dedupedMatchedUserIds.length > 0 ? this.chunkBatch(dedupedMatchedUserIds) : [];
@@ -871,8 +864,8 @@ export class OceanBaseAppChatLogRepository
       ),
       compare: (a, b) =>
         b.cnt - a.cnt ||
-        compareUtf8Bin(a.user_id, b.user_id) ||
-        compareUtf8Bin(a.raw_source, b.raw_source),
+        compareOceanBaseUtf8(a.user_id, b.user_id) ||
+        compareOceanBaseUtf8(a.raw_source, b.raw_source),
       fetchBatch: async ({ partition, fetchedCount, limit: batchLimit }) => {
         const chunkRows = await db
           .selectFrom(buildGroupedPartition(partition).as('grouped_users'))

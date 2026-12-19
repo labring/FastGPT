@@ -2,7 +2,7 @@ import { sql, type SqlBool } from 'kysely';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { isDbUniqueConflictError } from '../../../errors';
 import {
-  compareUtf8Bin,
+  compareOceanBaseUtf8,
   OceanBaseRepositoryBase,
   parseOceanBaseJsonColumn
 } from '../../../oceanbase/base';
@@ -189,7 +189,7 @@ export class OceanBaseLLMRequestRecordRepository
       rows.push(...chunkRows);
     }
 
-    rows.sort((a, b) => compareUtf8Bin(a.request_id, b.request_id));
+    rows.sort((a, b) => compareOceanBaseUtf8(a.request_id, b.request_id));
 
     return this.parseList(rows.map(toReadCandidate));
   }

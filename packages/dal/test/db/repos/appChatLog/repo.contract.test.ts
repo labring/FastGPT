@@ -251,7 +251,7 @@ describe('AppChatLogRepository Phase 1A dialect, schema purity & contract backen
     });
     const searchQuery = queries.slice(preSearchCount)[0]!;
     expect(searchQuery.sql).toContain(
-      "LOWER(`user_id`) LIKE LOWER(CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin) ESCAPE '!'"
+      "LOWER(`user_id`) LIKE CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin ESCAPE '!'"
     );
     expect(searchQuery.sql).not.toContain("ESCAPE '\\\\'");
     expect(

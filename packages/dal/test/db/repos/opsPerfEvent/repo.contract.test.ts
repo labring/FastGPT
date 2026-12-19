@@ -426,17 +426,42 @@ describe('OpsPerfEventRepository live contract (MongoDB + OceanBase shared mode)
         expect(byResource.total).toBe(1);
         expect(byResource.list[0]?.reason).toBe('sample');
 
-        if (backend.dialect === 'oceanbase') {
-          // 清理前共存的过期主表及资源子表行均被 SQL expire_at > UTC_TIMESTAMP(3) 排除
-          const expiredEventId = createEntityId();
-          const expiredAt = new Date(dbNow.getTime() - 1_500);
+        // 清理前共存的过期行在双引擎按域与按资源分页中均须被排除
+        const expiredEventId = createEntityId();
+        const expiredAt = new Date(dbNow.getTime() - 1_500);
+        const expiredCreateTime = new Date(baseTime.getTime() + 4000);
+        if (backend.dialect === 'mongo') {
+          await ctx.insertRawRow({
+            table: OpsPerfEventCollectionName,
+            row: {
+              _id: new Types.ObjectId(expiredEventId),
+              schemaVersion: 1,
+              domain: 'dataset.search',
+              createTime: expiredCreateTime,
+              expireAt: expiredAt,
+              reason: 'error',
+              status: 'error',
+              resourceIds: [ds1],
+              totalMs: 999,
+              dims: {
+                searchMode: 'embedding',
+                indexScale: 'm_100k',
+                usingReRank: false,
+                usingExtension: false,
+                searchEngine: 'pg'
+              },
+              stages: {},
+              detail: {}
+            }
+          });
+        } else {
           await ctx.insertRawRow({
             table: OpsPerfEventCollectionName,
             row: {
               _id: expiredEventId,
               schema_version: 1,
               domain: 'dataset.search',
-              create_time: new Date(baseTime.getTime() + 4000),
+              create_time: expiredCreateTime,
               expire_at: expiredAt,
               reason: 'error',
               status: 'error',
@@ -462,16 +487,26 @@ describe('OpsPerfEventRepository live contract (MongoDB + OceanBase shared mode)
               _id: createEntityId(),
               event_id: expiredEventId,
               domain: 'dataset.search',
-              create_time: new Date(baseTime.getTime() + 4000),
+              create_time: expiredCreateTime,
               expire_at: expiredAt,
               resource_id: ds1
             })
             .execute();
+        }
 
+        const activeDomainPage = await repo.findPage({
+          domain: 'dataset.search',
+          startTime: baseTime,
+          pageNum: 1,
+          pageSize: 10
+        });
+        expect(activeDomainPage.total).toBe(3);
+
+        let activeByRes: Awaited<ReturnType<typeof repo.findPage>>;
+        if (backend.dialect === 'oceanbase') {
           const obLogDb = getObLogDb();
           const executor = obLogDb.getExecutor();
           const executeSpy = vi.spyOn(executor, 'executeQuery');
-          let activeByRes: Awaited<ReturnType<typeof repo.findPage>>;
           let capturedPageQuery: CompiledQuery | undefined;
           try {
             activeByRes = await repo.findPage({
@@ -495,8 +530,6 @@ describe('OpsPerfEventRepository live contract (MongoDB + OceanBase shared mode)
           } finally {
             executeSpy.mockRestore();
           }
-          expect(activeByRes.total).toBe(1);
-          expect(activeByRes.list[0]?.reason).toBe('sample');
           expect(capturedPageQuery).toBeDefined();
 
           // 直接对仓储实际编译的分页 SQL 执行 EXPLAIN，确认 EXISTS 子查询命中 fg_ops_perf_evt_res_lookup 前缀。
@@ -512,7 +545,19 @@ describe('OpsPerfEventRepository live contract (MongoDB + OceanBase shared mode)
             .join('\n');
           expect(explainPlanText).toContain('ops_perf_event_resources');
           expect(explainPlanText).toContain('fg_ops_perf_evt_res_lookup');
+        } else {
+          activeByRes = await repo.findPage({
+            domain: 'dataset.search',
+            startTime: baseTime,
+            resourceId: ds1,
+            searchMode: 'embedding',
+            indexScale: 'm_100k',
+            pageNum: 1,
+            pageSize: 10
+          });
         }
+        expect(activeByRes.total).toBe(1);
+        expect(activeByRes.list[0]?.reason).toBe('sample');
 
         const byReason = await repo.findPage({
           domain: 'dataset.search',

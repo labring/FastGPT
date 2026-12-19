@@ -713,56 +713,67 @@ describe('OpsEventRepository live contract (MongoDB + OceanBase)', () => {
           const countSpy = vi.spyOn(getMongoModel(), 'countDocuments');
           await repo.countRecent({ domain: 'sandbox', since });
           expect(countSpy).toHaveBeenCalledWith(
-            { domain: 'sandbox', createdAt: { $gte: since } },
+            {
+              domain: 'sandbox',
+              createdAt: { $gte: since },
+              $expr: {
+                $not: {
+                  $and: [
+                    { $eq: [{ $type: '$expireAt' }, 'date'] },
+                    { $lte: ['$expireAt', '$$NOW'] }
+                  ]
+                }
+              }
+            },
             expect.objectContaining({ readPreference: 'secondaryPreferred' })
           );
           countSpy.mockRestore();
-        } else {
-          // 清理前共存的过期行在 OceanBase 内联 SQL 条件中被排除，计数、分页、汇总和资源查询均不可见
-          const expiredCreatedAt = new Date(dbNow.getTime() - 2 * 3600_000);
-          const expiredAt = new Date(dbNow.getTime() - 1_500);
-          await insertRawEvent({
-            domain: 'sandbox',
-            createdAt: expiredCreatedAt,
-            expireAt: expiredAt,
-            level: 'error',
-            operation: 'provision',
-            category: 'pod_ready_timeout',
-            resourceId: 'app-expired-inline',
-            message: 'expired event before purge'
-          });
-          await insertRawEvent({
-            domain: 'sandbox',
-            createdAt: new Date(dbNow.getTime() - 1_000),
-            expireAt: futureExpireAt,
-            level: 'error',
-            operation: 'provision',
-            category: 'pod_ready_timeout',
-            resourceId: 'app-expired-inline',
-            message: 'active event'
-          });
-
-          expect(await repo.countRecent({ domain: 'sandbox', since })).toBe(4);
-          const pageWithExpired = await repo.findPage({
-            domain: 'sandbox',
-            since,
-            resourceId: 'app-expired-inline',
-            offset: 0,
-            pageSize: 10
-          });
-          expect(pageWithExpired.total).toBe(1);
-          expect(pageWithExpired.list.map((row) => row.message)).toEqual(['active event']);
-          expect(pageWithExpired.summaryByCategory).toEqual([
-            { category: 'pod_ready_timeout', count: 1 }
-          ]);
-
-          const recentByRes = await repo.listRecentByResource({
-            domain: 'sandbox',
-            resourceId: 'app-expired-inline',
-            limit: 10
-          });
-          expect(recentByRes.map((row) => row.message)).toEqual(['active event']);
         }
+
+        // 清理前共存的过期行在双引擎下均须被排除，计数、分页、汇总和资源查询均不可见
+        const expiredCreatedAt = new Date(dbNow.getTime() - 5_000);
+        const expiredAt = new Date(dbNow.getTime() - 1_500);
+        await insertRawEvent({
+          domain: 'sandbox',
+          createdAt: expiredCreatedAt,
+          expireAt: expiredAt,
+          level: 'error',
+          operation: 'provision',
+          category: 'pod_ready_timeout',
+          resourceId: 'app-expired-inline',
+          message: 'expired event before purge'
+        });
+        await insertRawEvent({
+          domain: 'sandbox',
+          createdAt: new Date(dbNow.getTime() - 1_000),
+          expireAt: futureExpireAt,
+          level: 'error',
+          operation: 'provision',
+          category: 'pod_ready_timeout',
+          resourceId: 'app-expired-inline',
+          message: 'active event'
+        });
+
+        expect(await repo.countRecent({ domain: 'sandbox', since })).toBe(4);
+        const pageWithExpired = await repo.findPage({
+          domain: 'sandbox',
+          since,
+          resourceId: 'app-expired-inline',
+          offset: 0,
+          pageSize: 10
+        });
+        expect(pageWithExpired.total).toBe(1);
+        expect(pageWithExpired.list.map((row) => row.message)).toEqual(['active event']);
+        expect(pageWithExpired.summaryByCategory).toEqual([
+          { category: 'pod_ready_timeout', count: 1 }
+        ]);
+
+        const recentByRes = await repo.listRecentByResource({
+          domain: 'sandbox',
+          resourceId: 'app-expired-inline',
+          limit: 10
+        });
+        expect(recentByRes.map((row) => row.message)).toEqual(['active event']);
       });
 
       it('paginates findPage with domain isolation, summaryByCategory excluding category, unknown parity, safe keyword matching, and same-ms stability', async () => {
