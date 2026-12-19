@@ -45,10 +45,12 @@ import { createMockOceanBaseKysely, createOceanBaseTestHarness } from '@fastgpt/
 import {
   extractOceanBaseCreateTableNames,
   inspectDalRegistryCompleteness,
-  inspectOceanBaseCoverage,
+  inspectOceanBaseCoverage
+} from '@fastgpt/dal/testing/schemaGuard';
+import {
   inspectOceanBaseDdlCompliance,
   inspectOceanBaseRepoRedlines
-} from '@fastgpt/dal/testing/schemaGuard';
+} from '../../testing/oceanbaseGuard';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '../../../..');
 const PNPM_BIN = process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm';

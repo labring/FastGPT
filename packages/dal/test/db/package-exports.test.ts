@@ -1298,6 +1298,30 @@ describe('@fastgpt/dal repository export & Vitest alias boundary', () => {
         ruleId: 'fastgpt/no-parallel-tx-session'
       },
       {
+        name: 'oceanbase/repo.ts running Promise.all on exec inside writeTx.run callback with external tx',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/oceanbase/repo.ts'),
+        code: "export class Demo {\n  prepareWriteTx!: (tx?: unknown) => { executor: unknown; run: <T>(fn: (e: { deleteFrom: (t: string) => { execute: () => Promise<void> } }, activeTx: unknown) => Promise<T>) => Promise<T> };\n  run(tx?: unknown) {\n    const writeTx = this.prepareWriteTx(tx);\n    return writeTx.run(async (exec) => Promise.all([exec.deleteFrom('a').execute(), exec.deleteFrom('b').execute()]));\n  }\n}\n",
+        ruleId: 'fastgpt/no-parallel-tx-session'
+      },
+      {
+        name: 'oceanbase/repo.ts running Promise.all mixing exec and activeTx inside writeTx.run callback with external tx',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/oceanbase/repo.ts'),
+        code: "export class Demo {\n  prepareWriteTx!: (tx?: unknown) => { executor: unknown; run: <T>(fn: (e: { deleteFrom: (t: string) => { execute: () => Promise<void> } }, activeTx: unknown) => Promise<T>) => Promise<T> };\n  insertChunked!: (o: { tx?: unknown }) => Promise<void>;\n  run(tx?: unknown) {\n    const writeTx = this.prepareWriteTx(tx);\n    return writeTx.run(async (exec, activeTx) => Promise.all([exec.deleteFrom('a').execute(), this.insertChunked({ tx: activeTx })]));\n  }\n}\n",
+        ruleId: 'fastgpt/no-parallel-tx-session'
+      },
+      {
+        name: 'oceanbase/repo.ts running Promise.all inside implicit writeTx.run callback without tx arg',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/oceanbase/repo.ts'),
+        code: "export class Demo {\n  prepareWriteTx!: () => { executor: unknown; run: <T>(fn: (e: { deleteFrom: (t: string) => { execute: () => Promise<void> } }, activeTx: unknown) => Promise<T>) => Promise<T> };\n  insertChunked!: (o: { tx?: unknown }) => Promise<void>;\n  run() {\n    const handle = this.prepareWriteTx();\n    return handle.run(async (exec, activeTx) => Promise.all([exec.deleteFrom('a').execute(), this.insertChunked({ tx: activeTx })]));\n  }\n}\n",
+        ruleId: 'fastgpt/no-parallel-tx-session'
+      },
+      {
+        name: 'oceanbase/repo.ts running Promise.all inside destructured run callback from prepareWriteTx',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/oceanbase/repo.ts'),
+        code: "export class Demo {\n  prepareWriteTx!: (tx?: unknown) => { executor: unknown; run: <T>(fn: (e: { deleteFrom: (t: string) => { execute: () => Promise<void> } }) => Promise<T>) => Promise<T> };\n  run(tx?: unknown) {\n    const { run } = this.prepareWriteTx(tx);\n    return run(async (exec) => Promise.all([exec.deleteFrom('a').execute(), exec.deleteFrom('b').execute()]));\n  }\n}\n",
+        ruleId: 'fastgpt/no-parallel-tx-session'
+      },
+      {
         name: 'test swallowing createIndexes() error',
         filePath: path.join(REPO_ROOT, 'packages/dal/test/db/demo.test.ts'),
         code: 'declare const model: { createIndexes: () => Promise<void> };\nexport const run = () => model.createIndexes().catch(() => undefined);\n',
@@ -1413,9 +1437,9 @@ describe('@fastgpt/dal repository export & Vitest alias boundary', () => {
         code: "import { verifyMongoCollectionsIndexSync } from '@fastgpt/dal/testing/schemaGuard';\nexport const run = () => verifyMongoCollectionsIndexSync;\n"
       },
       {
-        name: 'oceanbase/repo.ts using this.prepareWriteTx(tx) with early return and sequential run',
+        name: 'oceanbase/repo.ts using this.prepareWriteTx(tx) with early return, sequential await in writeTx.run, and unrelated .run callback',
         filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/oceanbase/repo.ts'),
-        code: 'declare const write: (exec: unknown) => Promise<number>;\nexport class Demo {\n  prepareWriteTx!: (tx?: unknown) => { executor: unknown; run: <T>(fn: (e: unknown) => Promise<T>) => Promise<T> };\n  run(id: string | null, tx?: unknown) {\n    const writeTx = this.prepareWriteTx(tx);\n    if (!id) return Promise.resolve(0);\n    return writeTx.run((exec) => write(exec));\n  }\n}\n'
+        code: "declare const runner: { run: <T>(fn: (worker: { fetch: (k: string) => Promise<void> }) => Promise<T>) => Promise<T> };\nexport class Demo {\n  prepareWriteTx!: (tx?: unknown) => { executor: unknown; run: <T>(fn: (e: { deleteFrom: (t: string) => { execute: () => Promise<void> } }, activeTx: unknown) => Promise<T>) => Promise<T> };\n  insertChunked!: (o: { tx?: unknown }) => Promise<void>;\n  async run(id: string | null, tx?: unknown) {\n    const writeTx = this.prepareWriteTx(tx);\n    if (!id) return 0;\n    await writeTx.run(async (exec, activeTx) => {\n      await exec.deleteFrom('a').execute();\n      await this.insertChunked({ tx: activeTx });\n    });\n    await runner.run(async (worker) => Promise.all([worker.fetch('a'), worker.fetch('b')]));\n    return 1;\n  }\n}\n"
       },
       {
         name: 'clean Pro _shared contract with Zod and PersistedDateSchema',
