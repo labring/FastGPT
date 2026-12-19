@@ -1,6 +1,6 @@
 # DAL 设计规范
 
-本文约束新增或修改的数据访问层代码：`packages/dal/db/**`、`pro/admin/src/dal/**`，以及注入仓储、开启事务的 Service 与编排层。新建仓储、修复 DAL 缺陷与存量迁移都按本文执行；迁移另须遵守 [multi-db-repo-refactor](../skills/system/multi-db-repo-refactor/SKILL.md) 的「纯架构迁移 · 1:1 行为等价」红线，OceanBase 实现另按 [OceanBase 接入专项审查](../skills/system/pr-review/references/oceanbase-adaptation-review.md)。
+本文约束新增或修改的数据访问层代码：`packages/dal/db/**`、`pro/admin/src/dal/**`，以及注入仓储、开启事务的 Service 与编排层。新建仓储、修复 DAL 缺陷与存量迁移都按本文执行；迁移另须遵守 [multi-db-repo-refactor](../skills/system/multi-db-repo-refactor/SKILL.md) 的「纯架构迁移 · 1:1 行为等价」红线，OceanBase 编码与防发散架构约束按 [OceanBase 编码与架构规范](./oceanbase.md)，审查与对抗验证按 [OceanBase 接入专项审查](../skills/system/pr-review/references/oceanbase-adaptation-review.md)。
 
 - 架构决策与演进路线见 [多数据库适配与领域仓储设计](../design/common/dal/multi-db-repository-architecture.md)、Redis/BullMQ 合同见 [Data Access Layer 设计](../design/common/dal/data-access-layer.md)；本文只写「必须怎么做」。
 - `fastgpt/dal-db-kernel-redlines`、`fastgpt/dal-db-repo-redlines`、`fastgpt/dal-contract-purity` 与 `privateBoundary.mjs` 已强制的语法和导入红线不在此重复。
