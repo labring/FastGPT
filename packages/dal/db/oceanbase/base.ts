@@ -34,9 +34,6 @@ const MAX_ERROR_CAUSE_DEPTH = 5;
 const OCEANBASE_DUP_KEY_TRAILING_RE =
   /\bfor key\s+'(?:(?:[A-Za-z0-9_$]+\.)?([A-Za-z0-9_$]+)\.)?([A-Za-z0-9_$]+)'\s*$/i;
 
-/** SQL `LIKE` 非反斜杠转义符（避免 `NO_BACKSLASH_ESCAPES` 会话下反斜杠转义失效或 `mysql2` 文本协议报错 1210）。 */
-export const SQL_LIKE_ESCAPE_CHAR = '!' as const;
-
 /** 使用非反斜杠转义符 `!` 转义 SQL `LIKE` 模式中的元字符（`!`、`%`、`_`），须与 `ESCAPE '!'` 配对使用。 */
 export const escapeSqlLike = (value: string): string => value.replace(/[!%_]/g, '!$&');
 

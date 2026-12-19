@@ -17,6 +17,7 @@ import {
   DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
   isOceanBaseUniqueConflictOnKey
 } from '@fastgpt/dal/db/oceanbase/base';
+import { buildOceanBaseSessionInitSql } from '@fastgpt/dal/db/oceanbase/runtime';
 import { GroupMemberRepoToken } from '@fastgpt/dal/db/repos/groupMember/repo';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
 import {
@@ -578,6 +579,52 @@ describe.each(backends)('MemberGroupRepository contract ($name)', (backend) => {
           });
           expect(bsPage.total).toBe(1);
           expect(bsPage.list.map((item) => item._id)).toEqual([bsGroup._id]);
+
+          // 同一初始含 NO_BACKSLASH_ESCAPES 的连接执行 DAL 会话初始化 SQL 后：
+          // 其余 sql_mode 原样保留，且含反斜杠组名无损入库/回读，原值与回读值均精确命中 findIdByTeamAndName。
+          await sql`SET SESSION sql_mode = ${noBackslashMode}`.execute(conn);
+          await sql
+            .raw(buildOceanBaseSessionInitSql({ queryTimeoutMs: 30_000, trxTimeoutMs: 60_000 }))
+            .execute(conn);
+          const afterInitModeRow = await sql<{
+            mode: string;
+          }>`SELECT @@SESSION.sql_mode AS mode`.execute(conn);
+          const expectedModes = originalMode
+            .split(',')
+            .map((token) => token.trim().toUpperCase())
+            .filter((token) => token.length > 0 && token !== 'NO_BACKSLASH_ESCAPES');
+          const afterInitModes = (afterInitModeRow.rows[0]?.mode ?? '')
+            .split(',')
+            .map((token) => token.trim().toUpperCase())
+            .filter((token) => token.length > 0);
+          expect(afterInitModes).not.toContain('NO_BACKSLASH_ESCAPES');
+          expect(afterInitModes).toEqual(expectedModes);
+
+          const rtTeamId = createEntityId();
+          const targetName = 'Bs!_%\\Name';
+          const rtGroup = await isolatedRepo.create({
+            data: { teamId: rtTeamId, name: targetName }
+          });
+          const readbackGroup = await isolatedRepo.findSummaryById({
+            id: rtGroup._id,
+            teamId: rtTeamId
+          });
+          expect(readbackGroup?.name).toBe(targetName);
+          const hexRow = await sql<{ h: string }>`
+            SELECT HEX(\`name\`) AS h FROM \`team_member_groups\` WHERE \`_id\` = ${rtGroup._id}
+          `.execute(conn);
+          expect(hexRow.rows[0]?.h.toLowerCase()).toBe(
+            Buffer.from(targetName, 'utf8').toString('hex')
+          );
+          expect(
+            await isolatedRepo.findIdByTeamAndName({ teamId: rtTeamId, name: targetName })
+          ).toBe(rtGroup._id);
+          expect(
+            await isolatedRepo.findIdByTeamAndName({
+              teamId: rtTeamId,
+              name: readbackGroup!.name
+            })
+          ).toBe(rtGroup._id);
         } finally {
           await sql`SET SESSION sql_mode = ${originalMode}`.execute(conn);
           await isolatedRuntime.close();

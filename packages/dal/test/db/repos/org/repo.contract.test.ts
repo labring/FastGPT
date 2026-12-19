@@ -11,6 +11,7 @@ import {
   DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
   isOceanBaseUniqueConflictOnKey
 } from '@fastgpt/dal/db/oceanbase/base';
+import { buildOceanBaseSessionInitSql } from '@fastgpt/dal/db/oceanbase/runtime';
 import { OrgRepoToken } from '@fastgpt/dal/db/repos/org/repo';
 import {
   CreateOrgWriteSchema,
@@ -713,6 +714,96 @@ describe.each(backends)('OrgRepository contract ($name)', (backend) => {
               })
             ).map((item) => item._id)
           ).toEqual([bsBranch._id]);
+
+          // 同一初始含 NO_BACKSLASH_ESCAPES 的连接执行 DAL 会话初始化 SQL 后：
+          // 其余 sql_mode 原样保留，且 pathId/path 反斜杠经 mysql2 文本协议无损往返并完成子树移动。
+          await sql`SET SESSION sql_mode = ${noBackslashMode}`.execute(conn);
+          await sql
+            .raw(buildOceanBaseSessionInitSql({ queryTimeoutMs: 30_000, trxTimeoutMs: 60_000 }))
+            .execute(conn);
+          const afterInitModeRow = await sql<{
+            mode: string;
+          }>`SELECT @@SESSION.sql_mode AS mode`.execute(conn);
+          const toModes = (raw: string) =>
+            raw
+              .split(',')
+              .map((token) => token.trim().toUpperCase())
+              .filter((token) => token.length > 0 && token !== 'NO_BACKSLASH_ESCAPES');
+          const afterInitModes = (afterInitModeRow.rows[0]?.mode ?? '')
+            .split(',')
+            .map((token) => token.trim().toUpperCase())
+            .filter((token) => token.length > 0);
+          expect(afterInitModes).not.toContain('NO_BACKSLASH_ESCAPES');
+          expect(afterInitModes).toEqual(toModes(originalMode));
+
+          const roundTripTeamId = createEntityId();
+          const rtParent = await isolatedRepo.create({
+            data: {
+              teamId: roundTripTeamId,
+              pathId: 'x\\y',
+              path: '/root',
+              name: 'RtParent'
+            }
+          });
+          const readbackParent = await isolatedRepo.findTreeDisplayById({
+            id: rtParent._id,
+            teamId: roundTripTeamId
+          });
+          expect(readbackParent?.pathId).toBe('x\\y');
+          const hexRow = await sql<{ h: string }>`
+            SELECT HEX(\`path_id\`) AS h FROM \`team_orgs\` WHERE \`_id\` = ${rtParent._id}
+          `.execute(conn);
+          expect(hexRow.rows[0]?.h.toLowerCase()).toBe('785c79');
+
+          const rtChild = await isolatedRepo.create({
+            data: {
+              teamId: roundTripTeamId,
+              pathId: 'child',
+              path: `/root/${readbackParent!.pathId}`,
+              name: 'RtChild'
+            }
+          });
+          const oldPrefix = `/root/${readbackParent!.pathId}`;
+          const matchedChildren = await isolatedRepo.listPathsByTeamAndPathPrefix({
+            teamId: roundTripTeamId,
+            pathPrefix: oldPrefix
+          });
+          expect(matchedChildren.map((item) => item._id)).toEqual([rtChild._id]);
+
+          const connTx = createManagedDbSession({
+            dialect: 'oceanbase',
+            datasource: 'main',
+            nativeTx: conn
+          });
+          let movedCount = 0;
+          try {
+            movedCount = await isolatedRepo.updatePaths({
+              teamId: roundTripTeamId,
+              updates: [
+                { id: rtParent._id, path: '/dest' },
+                ...matchedChildren.map((child) => ({
+                  id: child._id,
+                  path: `/dest/${readbackParent!.pathId}`
+                }))
+              ],
+              tx: connTx.session
+            });
+          } finally {
+            connTx.dispose();
+          }
+          expect(movedCount).toBe(2);
+          expect(
+            await isolatedRepo.findTreeDisplayById({
+              id: rtParent._id,
+              teamId: roundTripTeamId
+            })
+          ).toMatchObject({ path: '/dest', pathId: 'x\\y' });
+          expect(
+            await isolatedRepo.findTreeDisplayById({
+              id: rtChild._id,
+              teamId: roundTripTeamId
+            })
+          ).toMatchObject({ path: '/dest/x\\y', pathId: 'child' });
         } finally {
           await sql`SET SESSION sql_mode = ${originalMode}`.execute(conn);
           await isolatedRuntime.close();
