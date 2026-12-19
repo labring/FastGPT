@@ -150,7 +150,7 @@ async function executeSandboxLifecycle<T>(
     ...definition.steps.map((step) => step.toPhase)
   ];
   const resolvePhaseIndex = (phase: string): number =>
-    definition.steps[0] ? phases.indexOf(phase) : phase === phases[0] ? 0 : 0;
+    definition.steps.length === 0 ? 0 : phases.indexOf(phase);
   const assertPendingStepsTxSupported = (startIndex: number) => {
     if (definition.steps.slice(startIndex).some((step) => step.onAdvanceTx !== undefined)) {
       resolveTransactionDialect(SANDBOX_ADVANCE_TX_REPOS);

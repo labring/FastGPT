@@ -369,6 +369,58 @@ describe('EvaluationRepository dual-engine live contract (MongoDB + optional Oce
         expect(pageWildcard.total).toBe(1);
         expect(pageWildcard.list[0]?.name).toBe('Eval 100%_! Special');
 
+        // NO_BACKSLASH_ESCAPES 会话下验证单反斜杠 + % + _ + ! 关键词精确命中（不因文本协议翻倍 \\ 漏匹配）
+        const backslashEval = await repo.create({
+          teamId: wildcardTeamId,
+          tmbId: tmbId1,
+          appId: appId1,
+          usageId,
+          name: 'Eval a\\b 100%_! Special'
+        });
+        await repo.create({
+          teamId: wildcardTeamId,
+          tmbId: tmbId1,
+          appId: appId1,
+          usageId,
+          name: 'Eval a\\\\b 100ab! Normal'
+        });
+        if (backend.dialect === 'oceanbase') {
+          const obDb = getOceanBaseExecutor<EvaluationDatabase>();
+          await obDb.connection().execute(async (conn) => {
+            const prevModeRow = await sql<{
+              mode: string;
+            }>`SELECT @@SESSION.sql_mode AS mode`.execute(conn);
+            const prevMode = prevModeRow.rows[0]?.mode ?? '';
+            const session = createManagedDbSession({
+              dialect: 'oceanbase',
+              datasource: 'main',
+              nativeTx: conn
+            });
+            try {
+              await sql
+                .raw("SET SESSION sql_mode = CONCAT(@@SESSION.sql_mode, ',NO_BACKSLASH_ESCAPES')")
+                .execute(conn);
+              const pageBackslash = await repo.findPage({
+                teamId: wildcardTeamId,
+                searchKey: 'A\\B 100%_!',
+                tx: session.session
+              });
+              expect(pageBackslash.total).toBe(1);
+              expect(pageBackslash.list[0]?._id).toBe(backslashEval._id);
+            } finally {
+              session.dispose('aborted');
+              await sql`SET SESSION sql_mode = ${prevMode}`.execute(conn);
+            }
+          });
+        } else {
+          const pageBackslash = await repo.findPage({
+            teamId: wildcardTeamId,
+            searchKey: 'A\\B 100%_!'
+          });
+          expect(pageBackslash.total).toBe(1);
+          expect(pageBackslash.list[0]?._id).toBe(backslashEval._id);
+        }
+
         // 6. 运行中检查、暂停恢复与 $unset 清理 errorMessage、完成状态更新
         expect(await repo.hasRunningByTeamId({ teamId: teamId1 })).toBe(true);
         expect(await repo.setErrorMessage({ id: eval1._id, errorMessage: 'LackOfPoints' })).toBe(

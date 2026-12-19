@@ -1740,8 +1740,8 @@ export class OceanBaseSandboxInstanceRepository
     });
 
     const trimmedKeyword = keyword?.trim().slice(0, MAX_OPS_EVENT_KEYWORD_LENGTH);
-    const likePattern = trimmedKeyword
-      ? `%${escapeOceanBaseLikePattern(trimmedKeyword.toLowerCase())}%`
+    const likePatternBytes = trimmedKeyword
+      ? Buffer.from(`%${escapeOceanBaseLikePattern(trimmedKeyword.toLowerCase())}%`, 'utf8')
       : undefined;
     const normalizedMatchedUserIds = matchedUserIds ? dedupeNonEmptyStrings(matchedUserIds) : [];
 
@@ -1764,12 +1764,13 @@ export class OceanBaseSandboxInstanceRepository
         conditions.push(eb('team_id', '=', teamId));
       }
 
-      if (likePattern !== undefined || normalizedMatchedUserIds.length > 0) {
+      if (likePatternBytes !== undefined || normalizedMatchedUserIds.length > 0) {
         const branches: Expression<SqlBool>[] = [];
-        if (likePattern !== undefined) {
+        if (likePatternBytes !== undefined) {
+          // Buffer + CONVERT(? USING utf8mb4) 避免 mysql2 文本协议在 NO_BACKSLASH_ESCAPES 下翻倍反斜杠。
           branches.push(
-            sql<SqlBool>`LOWER(sandbox_id) LIKE ${likePattern} ESCAPE '!'`,
-            sql<SqlBool>`LOWER(source_id) LIKE ${likePattern} ESCAPE '!'`
+            sql<SqlBool>`LOWER(sandbox_id) LIKE CONVERT(${likePatternBytes} USING utf8mb4) COLLATE utf8mb4_bin ESCAPE '!'`,
+            sql<SqlBool>`LOWER(source_id) LIKE CONVERT(${likePatternBytes} USING utf8mb4) COLLATE utf8mb4_bin ESCAPE '!'`
           );
         }
         if (normalizedMatchedUserIds.length > 0) {

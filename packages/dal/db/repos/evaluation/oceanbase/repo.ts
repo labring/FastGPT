@@ -280,9 +280,9 @@ export class OceanBaseEvaluationRepository
       defaultLimit: DEFAULT_EVALUATION_PAGE_LIMIT,
       maxLimit: MAX_EVALUATION_PAGE_LIMIT
     });
-    const likePattern =
+    const likePatternBytes =
       searchKey !== undefined && searchKey.length > 0
-        ? `%${escapeOceanBaseLikePattern(searchKey.toLowerCase())}%`
+        ? Buffer.from(`%${escapeOceanBaseLikePattern(searchKey.toLowerCase())}%`, 'utf8')
         : undefined;
 
     const buildFilter = (
@@ -292,8 +292,11 @@ export class OceanBaseEvaluationRepository
       if (normalizedTmbId !== undefined) {
         conditions.push(eb('tmb_id', '=', normalizedTmbId));
       }
-      if (likePattern !== undefined) {
-        conditions.push(sql<SqlBool>`LOWER(name) LIKE ${likePattern} ESCAPE '!'`);
+      if (likePatternBytes !== undefined) {
+        // Buffer + CONVERT(? USING utf8mb4) 避免 mysql2 文本协议在 NO_BACKSLASH_ESCAPES 下翻倍反斜杠。
+        conditions.push(
+          sql<SqlBool>`LOWER(name) LIKE CONVERT(${likePatternBytes} USING utf8mb4) COLLATE utf8mb4_bin ESCAPE '!'`
+        );
       }
       return eb.and(conditions);
     };

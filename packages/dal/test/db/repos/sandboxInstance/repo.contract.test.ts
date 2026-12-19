@@ -2153,13 +2153,19 @@ describe.each(backends)('SandboxInstanceRepository contract ($name)', (backend) 
       expect(maxParams).toBeLessThanOrEqual(2_000);
     }
 
-    // 3. NO_BACKSLASH_ESCAPES 会话下在同一连接验证 PVC 常量 LIKE ESCAPE '!' 与含反斜杠 JSON_TABLE userId 匹配
+    // 3. NO_BACKSLASH_ESCAPES 会话下在同一连接验证 PVC 常量 LIKE ESCAPE '!'、含反斜杠+%+_+! keyword 与 JSON_TABLE userId 匹配
     if (backend.dialect === 'oceanbase') {
+      const specialClaim = 'pvc\\esc_100%_!';
       const claimRow = await seedRunning({
         teamId: 'team-no-backslash',
+        sourceId: 'src\\slash_100%_!',
         storage: {
-          volumes: [{ name: 'workspace', claimName: ['pvc-escape-arr'], mountPath: '/workspace' }]
+          volumes: [{ name: 'workspace', claimName: [specialClaim], mountPath: '/workspace' }]
         }
+      });
+      await seedRunning({
+        teamId: 'team-no-backslash',
+        sourceId: 'src\\\\slash_100ab!'
       });
       const obDb = getObExecutor();
       await obDb.connection().execute(async (conn) => {
@@ -2177,11 +2183,21 @@ describe.each(backends)('SandboxInstanceRepository contract ($name)', (backend) 
             .raw("SET SESSION sql_mode = CONCAT(@@SESSION.sql_mode, ',NO_BACKSLASH_ESCAPES')")
             .execute(conn);
           const foundClaims = await repo.findExistingVolumeClaimNames({
-            claimNames: ['pvc-escape-arr'],
+            claimNames: [specialClaim],
             tx: session.session
           });
-          expect(foundClaims).toContain('pvc-escape-arr');
-          expect(claimRow.sandboxId).toBeTruthy();
+          expect(foundClaims).toContain(specialClaim);
+
+          const specialKwPage = await repo.findOpsInstancesPage({
+            keyword: 'SRC\\SLASH_100%_!',
+            staleErrorPolicy: TEST_STALE_POLICY,
+            offset: 0,
+            pageSize: 10,
+            now,
+            tx: session.session
+          });
+          expect(specialKwPage.total).toBe(1);
+          expect(specialKwPage.list[0]?.sandboxId).toBe(claimRow.sandboxId);
 
           const slashPage = await repo.findOpsInstancesPage({
             matchedUserIds: [slashUser],
