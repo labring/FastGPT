@@ -675,7 +675,7 @@ export class OceanBaseDatasetCollectionTagV2Repository
   }
 
   async create(input: CreateDatasetCollectionTagV2Input): Promise<DatasetCollectionTagV2Record> {
-    const executor = this.db(input.tx);
+    const writeTx = this.prepareWriteTx(input.tx);
     const parsed = DatasetCollectionTagV2CreateSchema.parse(input);
     const id = createEntityId();
     const tagType = parsed.tagType ?? DatasetCollectionTagTypeEnum.string;
@@ -720,13 +720,9 @@ export class OceanBaseDatasetCollectionTagV2Repository
     };
 
     if (options.length > 0) {
-      await this.runWithTx({
-        tx: input.tx,
-        executor,
-        fn: (exec, activeTx) => insertParentAndOptions(exec, activeTx)
-      });
+      await writeTx.run((exec, activeTx) => insertParentAndOptions(exec, activeTx));
     } else {
-      await insertParentAndOptions(executor, input.tx);
+      await insertParentAndOptions(writeTx.executor, input.tx);
     }
 
     return this.parseRow({
@@ -741,7 +737,7 @@ export class OceanBaseDatasetCollectionTagV2Repository
   }
 
   async createMany(input: CreateManyDatasetCollectionTagsV2Input): Promise<number> {
-    const executor = this.db(input.tx);
+    const writeTx = this.prepareWriteTx(input.tx);
     const parsed = DatasetCollectionTagV2CreateManySchema.parse({ items: input.items });
     if (parsed.items.length === 0) {
       return 0;
@@ -794,34 +790,30 @@ export class OceanBaseDatasetCollectionTagV2Repository
       });
     }
 
-    return this.runWithTx({
-      tx: input.tx,
-      executor,
-      fn: async (_exec, activeTx) => {
-        const insertedCount = await this.insertChunked({
-          table: DatasetCollectionTagV2TableName,
-          rows: parentRows,
-          constraint: DATASET_COLLECTION_TAG_V2_TEAM_DATASET_TAG_KEY,
-          tx: activeTx
-        });
-        await this.insertChunked({
-          table: DatasetCollectionTagV2OptionTableName,
-          rows: optionRows,
-          tx: activeTx
-        });
-        return insertedCount;
-      }
+    return writeTx.run(async (_exec, activeTx) => {
+      const insertedCount = await this.insertChunked({
+        table: DatasetCollectionTagV2TableName,
+        rows: parentRows,
+        constraint: DATASET_COLLECTION_TAG_V2_TEAM_DATASET_TAG_KEY,
+        tx: activeTx
+      });
+      await this.insertChunked({
+        table: DatasetCollectionTagV2OptionTableName,
+        rows: optionRows,
+        tx: activeTx
+      });
+      return insertedCount;
     });
   }
 
   async updateById(input: UpdateDatasetCollectionTagV2Input): Promise<boolean> {
-    const executor = this.db(input.tx);
+    const writeTx = this.prepareWriteTx(input.tx);
     const parsed = DatasetCollectionTagV2UpdateSchema.parse(input);
 
     if (parsed.options === undefined) {
       const res = await this.withUniqueConflict(
         () =>
-          executor
+          writeTx.executor
             .updateTable(DatasetCollectionTagV2TableName)
             .set({ tag: parsed.tag })
             .where('_id', '=', parsed.id)
@@ -838,133 +830,123 @@ export class OceanBaseDatasetCollectionTagV2Repository
     }
 
     const nextOptions = parsed.options;
-    return this.runWithTx({
-      tx: input.tx,
-      executor,
-      fn: async (exec, activeTx) => {
-        const res = await this.withUniqueConflict(
-          () =>
-            exec
-              .updateTable(DatasetCollectionTagV2TableName)
-              .set({ tag: parsed.tag })
-              .where('_id', '=', parsed.id)
-              .where('team_id', '=', parsed.teamId)
-              .where('dataset_id', '=', parsed.datasetId)
-              .executeTakeFirst(),
-          {
-            table: DatasetCollectionTagV2TableName,
-            constraint: DATASET_COLLECTION_TAG_V2_TEAM_DATASET_TAG_KEY
-          }
-        );
-        if (Number(res.numUpdatedRows ?? 0n) === 0) {
-          return false;
+    return writeTx.run(async (exec, activeTx) => {
+      const res = await this.withUniqueConflict(
+        () =>
+          exec
+            .updateTable(DatasetCollectionTagV2TableName)
+            .set({ tag: parsed.tag })
+            .where('_id', '=', parsed.id)
+            .where('team_id', '=', parsed.teamId)
+            .where('dataset_id', '=', parsed.datasetId)
+            .executeTakeFirst(),
+        {
+          table: DatasetCollectionTagV2TableName,
+          constraint: DATASET_COLLECTION_TAG_V2_TEAM_DATASET_TAG_KEY
         }
-
-        // 先删除旧选项再按新顺序回填，在同一事务内保持整组替换原子性。
-        await exec
-          .deleteFrom(DatasetCollectionTagV2OptionTableName)
-          .where('team_id', '=', parsed.teamId)
-          .where('dataset_id', '=', parsed.datasetId)
-          .where('tag_id', '=', parsed.id)
-          .execute();
-        if (nextOptions.length > 0) {
-          await this.insertChunked({
-            table: DatasetCollectionTagV2OptionTableName,
-            rows: buildOptionInsertRows({
-              teamId: parsed.teamId,
-              datasetId: parsed.datasetId,
-              tagId: parsed.id,
-              options: nextOptions
-            }),
-            tx: activeTx
-          });
-        }
-        return true;
+      );
+      if (Number(res.numUpdatedRows ?? 0n) === 0) {
+        return false;
       }
-    });
-  }
 
-  async addOptions(input: AddDatasetCollectionTagV2OptionsInput): Promise<boolean> {
-    const executor = this.db(input.tx);
-    const parsed = DatasetCollectionTagV2AddOptionsSchema.parse(input);
-    const cleanOptions = dedupeNonEmptyStrings(parsed.options.map((value) => value.trim()));
-    if (cleanOptions.length === 0) {
-      return false;
-    }
-
-    return this.runWithTx({
-      tx: input.tx,
-      executor,
-      fn: async (exec, activeTx) => {
-        // 使用父行悲观锁（skipLocked: false）序列化同标签并发追加，避免丢更新与 position 竞争
-        const lockedRows = await this.selectForUpdate({
-          tx: activeTx,
-          skipLocked: false,
-          buildQuery: (db) =>
-            db
-              .selectFrom(DatasetCollectionTagV2TableName)
-              .select(['_id'])
-              .where('_id', '=', parsed.id)
-              .where('team_id', '=', parsed.teamId)
-              .where('dataset_id', '=', parsed.datasetId)
-        });
-        if (lockedRows.length === 0) {
-          return false;
-        }
-
-        const incomingByHash = new Map<string, string>();
-        for (const option of cleanOptions) {
-          incomingByHash.set(hashUtf8Sha256(option), option);
-        }
-
-        // 仅查询本次待追加项的哈希，避免随历史选项数量增长产生全量读回与整表重写
-        const existingValues = new Set<string>();
-        for (const hashChunk of this.chunkBatch(Array.from(incomingByHash.keys()))) {
-          const existingRows = await exec
-            .selectFrom(DatasetCollectionTagV2OptionTableName)
-            .select(['value_hash', 'value'])
-            .where('tag_id', '=', parsed.id)
-            .where('value_hash', 'in', hashChunk)
-            .execute();
-          for (const row of existingRows) {
-            const incoming = incomingByHash.get(row.value_hash);
-            if (incoming !== undefined && row.value !== incoming) {
-              throw new Error(
-                'DatasetCollectionTagV2 option value SHA-256 hash collision detected'
-              );
-            }
-            existingValues.add(row.value);
-          }
-        }
-
-        const missingOptions = cleanOptions.filter((option) => !existingValues.has(option));
-        if (missingOptions.length === 0) {
-          return true;
-        }
-
-        const maxRow = await exec
-          .selectFrom(DatasetCollectionTagV2OptionTableName)
-          .select((eb) => eb.fn.max<number | string | null>('position').as('max_pos'))
-          .where('tag_id', '=', parsed.id)
-          .executeTakeFirst();
-        const rawMaxPos = maxRow?.max_pos;
-        const startPosition =
-          rawMaxPos === null || rawMaxPos === undefined ? 0 : Number(rawMaxPos) + 1;
-
+      // 先删除旧选项再按新顺序回填，在同一事务内保持整组替换原子性。
+      await exec
+        .deleteFrom(DatasetCollectionTagV2OptionTableName)
+        .where('team_id', '=', parsed.teamId)
+        .where('dataset_id', '=', parsed.datasetId)
+        .where('tag_id', '=', parsed.id)
+        .execute();
+      if (nextOptions.length > 0) {
         await this.insertChunked({
           table: DatasetCollectionTagV2OptionTableName,
           rows: buildOptionInsertRows({
             teamId: parsed.teamId,
             datasetId: parsed.datasetId,
             tagId: parsed.id,
-            options: missingOptions,
-            startPosition
+            options: nextOptions
           }),
           tx: activeTx
         });
+      }
+      return true;
+    });
+  }
 
+  async addOptions(input: AddDatasetCollectionTagV2OptionsInput): Promise<boolean> {
+    const writeTx = this.prepareWriteTx(input.tx);
+    const parsed = DatasetCollectionTagV2AddOptionsSchema.parse(input);
+    const cleanOptions = dedupeNonEmptyStrings(parsed.options.map((value) => value.trim()));
+    if (cleanOptions.length === 0) {
+      return false;
+    }
+
+    return writeTx.run(async (exec, activeTx) => {
+      // 使用父行悲观锁（skipLocked: false）序列化同标签并发追加，避免丢更新与 position 竞争
+      const lockedRows = await this.selectForUpdate({
+        tx: activeTx,
+        skipLocked: false,
+        buildQuery: (db) =>
+          db
+            .selectFrom(DatasetCollectionTagV2TableName)
+            .select(['_id'])
+            .where('_id', '=', parsed.id)
+            .where('team_id', '=', parsed.teamId)
+            .where('dataset_id', '=', parsed.datasetId)
+      });
+      if (lockedRows.length === 0) {
+        return false;
+      }
+
+      const incomingByHash = new Map<string, string>();
+      for (const option of cleanOptions) {
+        incomingByHash.set(hashUtf8Sha256(option), option);
+      }
+
+      // 仅查询本次待追加项的哈希，避免随历史选项数量增长产生全量读回与整表重写
+      const existingValues = new Set<string>();
+      for (const hashChunk of this.chunkBatch(Array.from(incomingByHash.keys()))) {
+        const existingRows = await exec
+          .selectFrom(DatasetCollectionTagV2OptionTableName)
+          .select(['value_hash', 'value'])
+          .where('tag_id', '=', parsed.id)
+          .where('value_hash', 'in', hashChunk)
+          .execute();
+        for (const row of existingRows) {
+          const incoming = incomingByHash.get(row.value_hash);
+          if (incoming !== undefined && row.value !== incoming) {
+            throw new Error('DatasetCollectionTagV2 option value SHA-256 hash collision detected');
+          }
+          existingValues.add(row.value);
+        }
+      }
+
+      const missingOptions = cleanOptions.filter((option) => !existingValues.has(option));
+      if (missingOptions.length === 0) {
         return true;
       }
+
+      const maxRow = await exec
+        .selectFrom(DatasetCollectionTagV2OptionTableName)
+        .select((eb) => eb.fn.max<number | string | null>('position').as('max_pos'))
+        .where('tag_id', '=', parsed.id)
+        .executeTakeFirst();
+      const rawMaxPos = maxRow?.max_pos;
+      const startPosition =
+        rawMaxPos === null || rawMaxPos === undefined ? 0 : Number(rawMaxPos) + 1;
+
+      await this.insertChunked({
+        table: DatasetCollectionTagV2OptionTableName,
+        rows: buildOptionInsertRows({
+          teamId: parsed.teamId,
+          datasetId: parsed.datasetId,
+          tagId: parsed.id,
+          options: missingOptions,
+          startPosition
+        }),
+        tx: activeTx
+      });
+
+      return true;
     });
   }
 
@@ -974,7 +956,7 @@ export class OceanBaseDatasetCollectionTagV2Repository
     datasetId,
     tx
   }: DeleteDatasetCollectionTagV2ByIdInput): Promise<boolean> {
-    const executor = this.db(tx);
+    const writeTx = this.prepareWriteTx(tx);
     const normalizedId = this.tryNormalizeId(id);
     const normalizedTeamId = this.tryNormalizeId(teamId);
     const normalizedDatasetId = this.tryNormalizeId(datasetId);
@@ -982,28 +964,24 @@ export class OceanBaseDatasetCollectionTagV2Repository
       return false;
     }
 
-    return this.runWithTx({
-      tx,
-      executor,
-      fn: async (exec) => {
-        // 严格遵循「父表 → 子表」加锁/删除顺序，与 create/updateById/addOptions 一致，防止并发 addOptions 遗留孤儿选项或 AB-BA 死锁。
-        const res = await exec
-          .deleteFrom(DatasetCollectionTagV2TableName)
-          .where('_id', '=', normalizedId)
-          .where('team_id', '=', normalizedTeamId)
-          .where('dataset_id', '=', normalizedDatasetId)
-          .executeTakeFirst();
-        if (Number(res.numDeletedRows ?? 0n) === 0) {
-          return false;
-        }
-        await exec
-          .deleteFrom(DatasetCollectionTagV2OptionTableName)
-          .where('team_id', '=', normalizedTeamId)
-          .where('dataset_id', '=', normalizedDatasetId)
-          .where('tag_id', '=', normalizedId)
-          .execute();
-        return true;
+    return writeTx.run(async (exec) => {
+      // 严格遵循「父表 → 子表」加锁/删除顺序，与 create/updateById/addOptions 一致，防止并发 addOptions 遗留孤儿选项或 AB-BA 死锁。
+      const res = await exec
+        .deleteFrom(DatasetCollectionTagV2TableName)
+        .where('_id', '=', normalizedId)
+        .where('team_id', '=', normalizedTeamId)
+        .where('dataset_id', '=', normalizedDatasetId)
+        .executeTakeFirst();
+      if (Number(res.numDeletedRows ?? 0n) === 0) {
+        return false;
       }
+      await exec
+        .deleteFrom(DatasetCollectionTagV2OptionTableName)
+        .where('team_id', '=', normalizedTeamId)
+        .where('dataset_id', '=', normalizedDatasetId)
+        .where('tag_id', '=', normalizedId)
+        .execute();
+      return true;
     });
   }
 
@@ -1013,7 +991,7 @@ export class OceanBaseDatasetCollectionTagV2Repository
     ids,
     tx
   }: DeleteDatasetCollectionTagsV2ByIdsInput): Promise<number> {
-    const executor = this.db(tx);
+    const writeTx = this.prepareWriteTx(tx);
     const normalizedTeamId = this.tryNormalizeId(teamId);
     const normalizedDatasetId = this.tryNormalizeId(datasetId);
     const validIds = toUniqueEntityIds(ids);
@@ -1021,32 +999,28 @@ export class OceanBaseDatasetCollectionTagV2Repository
       return 0;
     }
 
-    return this.runWithTx({
-      tx,
-      executor,
-      fn: async (exec) => {
-        let totalDeleted = 0;
-        for (const idChunk of this.chunkBatch(validIds)) {
-          // 严格遵循「父表 → 子表」加锁/删除顺序，防止并发 addOptions 遗留孤儿行或与 updateById 死锁。
-          const res = await exec
-            .deleteFrom(DatasetCollectionTagV2TableName)
+    return writeTx.run(async (exec) => {
+      let totalDeleted = 0;
+      for (const idChunk of this.chunkBatch(validIds)) {
+        // 严格遵循「父表 → 子表」加锁/删除顺序，防止并发 addOptions 遗留孤儿行或与 updateById 死锁。
+        const res = await exec
+          .deleteFrom(DatasetCollectionTagV2TableName)
+          .where('team_id', '=', normalizedTeamId)
+          .where('dataset_id', '=', normalizedDatasetId)
+          .where('_id', 'in', idChunk)
+          .executeTakeFirst();
+        const deletedCount = Number(res.numDeletedRows ?? 0n);
+        totalDeleted += deletedCount;
+        if (deletedCount > 0) {
+          await exec
+            .deleteFrom(DatasetCollectionTagV2OptionTableName)
             .where('team_id', '=', normalizedTeamId)
             .where('dataset_id', '=', normalizedDatasetId)
-            .where('_id', 'in', idChunk)
-            .executeTakeFirst();
-          const deletedCount = Number(res.numDeletedRows ?? 0n);
-          totalDeleted += deletedCount;
-          if (deletedCount > 0) {
-            await exec
-              .deleteFrom(DatasetCollectionTagV2OptionTableName)
-              .where('team_id', '=', normalizedTeamId)
-              .where('dataset_id', '=', normalizedDatasetId)
-              .where('tag_id', 'in', idChunk)
-              .execute();
-          }
+            .where('tag_id', 'in', idChunk)
+            .execute();
         }
-        return totalDeleted;
       }
+      return totalDeleted;
     });
   }
 
@@ -1055,57 +1029,53 @@ export class OceanBaseDatasetCollectionTagV2Repository
     datasetIds,
     tx
   }: DeleteDatasetCollectionTagsV2ByDatasetsInput): Promise<number> {
-    const executor = this.db(tx);
+    const writeTx = this.prepareWriteTx(tx);
     const normalizedTeamId = this.tryNormalizeId(teamId);
     const validDatasetIds = toUniqueEntityIds(datasetIds);
     if (normalizedTeamId === null || validDatasetIds.length === 0) {
       return 0;
     }
 
-    return this.runWithTx({
-      tx,
-      executor,
-      fn: async (exec, activeTx) => {
-        let totalDeleted = 0;
-        for (const datasetChunk of this.chunkBatch(validDatasetIds)) {
-          while (true) {
-            // 先锁定并收集本批待删父行 ID，再按相同 ID 集合依次删父表与子表，
-            // 既保持「父表 → 子表」锁序防孤儿/死锁，又避免按 dataset_id 误删并发新建标签的选项。
-            const lockedRows = await this.selectForUpdate({
-              tx: activeTx,
-              skipLocked: false,
-              limit: DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
-              buildQuery: (db) =>
-                db
-                  .selectFrom(DatasetCollectionTagV2TableName)
-                  .select(['_id'])
-                  .where('team_id', '=', normalizedTeamId)
-                  .where('dataset_id', 'in', datasetChunk)
-            });
-            if (lockedRows.length === 0) {
-              break;
-            }
-            const lockedTagIds = lockedRows.map((row) => row._id);
-            const res = await exec
-              .deleteFrom(DatasetCollectionTagV2TableName)
-              .where('team_id', '=', normalizedTeamId)
-              .where('dataset_id', 'in', datasetChunk)
-              .where('_id', 'in', lockedTagIds)
-              .executeTakeFirst();
-            totalDeleted += Number(res.numDeletedRows ?? 0n);
-            await exec
-              .deleteFrom(DatasetCollectionTagV2OptionTableName)
-              .where('team_id', '=', normalizedTeamId)
-              .where('dataset_id', 'in', datasetChunk)
-              .where('tag_id', 'in', lockedTagIds)
-              .execute();
-            if (lockedRows.length < DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE) {
-              break;
-            }
+    return writeTx.run(async (exec, activeTx) => {
+      let totalDeleted = 0;
+      for (const datasetChunk of this.chunkBatch(validDatasetIds)) {
+        while (true) {
+          // 先锁定并收集本批待删父行 ID，再按相同 ID 集合依次删父表与子表，
+          // 既保持「父表 → 子表」锁序防孤儿/死锁，又避免按 dataset_id 误删并发新建标签的选项。
+          const lockedRows = await this.selectForUpdate({
+            tx: activeTx,
+            skipLocked: false,
+            limit: DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
+            buildQuery: (db) =>
+              db
+                .selectFrom(DatasetCollectionTagV2TableName)
+                .select(['_id'])
+                .where('team_id', '=', normalizedTeamId)
+                .where('dataset_id', 'in', datasetChunk)
+          });
+          if (lockedRows.length === 0) {
+            break;
+          }
+          const lockedTagIds = lockedRows.map((row) => row._id);
+          const res = await exec
+            .deleteFrom(DatasetCollectionTagV2TableName)
+            .where('team_id', '=', normalizedTeamId)
+            .where('dataset_id', 'in', datasetChunk)
+            .where('_id', 'in', lockedTagIds)
+            .executeTakeFirst();
+          totalDeleted += Number(res.numDeletedRows ?? 0n);
+          await exec
+            .deleteFrom(DatasetCollectionTagV2OptionTableName)
+            .where('team_id', '=', normalizedTeamId)
+            .where('dataset_id', 'in', datasetChunk)
+            .where('tag_id', 'in', lockedTagIds)
+            .execute();
+          if (lockedRows.length < DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE) {
+            break;
           }
         }
-        return totalDeleted;
       }
+      return totalDeleted;
     });
   }
 }

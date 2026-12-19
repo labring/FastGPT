@@ -1,9 +1,11 @@
-import { sql, type Selectable, type SqlBool } from 'kysely';
+import { sql, type Selectable } from 'kysely';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import {
+  escapeOceanBaseLikePattern,
   OceanBaseRepositoryBase,
   parseOceanBaseIntegerColumn,
-  parseOceanBaseJsonColumn
+  parseOceanBaseJsonColumn,
+  sqlLikeWithEscape
 } from '../../../oceanbase/base';
 import { clampQueryLimit, clampQueryOffset, resolveEntityIdScope } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
@@ -40,10 +42,6 @@ const DATASET_SYNONYM_MAPPING_SELECT_COLUMNS = [
   'create_time',
   'update_time'
 ] as const;
-
-/** 构造 `utf8mb4_bin` 表下的大小写不敏感子串 `LIKE` 模式（转义 `!`、`%`、`_` 通配符）。 */
-const buildCaseInsensitiveLikePattern = (search: string): string =>
-  `%${search.toLowerCase().replaceAll('!', '!!').replaceAll('%', '!%').replaceAll('_', '!_')}%`;
 
 /** `dataset_synonym_mappings` 领域仓储的 OceanBase（Kysely + mysql2）策略实现。 */
 export class OceanBaseDatasetSynonymMappingRepository
@@ -154,7 +152,9 @@ export class OceanBaseDatasetSynonymMappingRepository
       defaultLimit: DEFAULT_DATASET_SYNONYM_MAPPING_SEARCH_PAGE_LIMIT,
       maxLimit: MAX_DATASET_SYNONYM_MAPPING_SEARCH_PAGE_LIMIT
     });
-    const likePattern = search ? buildCaseInsensitiveLikePattern(search) : undefined;
+    const likePattern = search
+      ? `%${escapeOceanBaseLikePattern(search.toLowerCase())}%`
+      : undefined;
 
     const buildFilteredBase = () => {
       let query = executor
@@ -163,11 +163,8 @@ export class OceanBaseDatasetSynonymMappingRepository
         .where('dataset_id', '=', normalizedDatasetId)
         .where('file_version', '=', fileVersion);
       if (likePattern !== undefined) {
-        // 表使用 utf8mb4_bin，通过 Buffer + CONVERT(? USING utf8mb4) 与 ESCAPE '!' 避免 NO_BACKSLASH_ESCAPES 下反斜杠翻倍漏匹配或 errno 1210。
-        const patternBytes = Buffer.from(likePattern, 'utf8');
-        query = query.where(
-          sql<SqlBool>`LOWER(${sql.ref('all_terms')}) LIKE CONVERT(${patternBytes} USING utf8mb4) COLLATE utf8mb4_bin ESCAPE '!'`
-        );
+        // 表使用 utf8mb4_bin，统一复用 sqlLikeWithEscape + escapeOceanBaseLikePattern 避免 NO_BACKSLASH_ESCAPES 下反斜杠翻倍漏匹配或 errno 1210。
+        query = query.where(sqlLikeWithEscape(sql`LOWER(${sql.ref('all_terms')})`, likePattern));
       }
       return query;
     };
