@@ -5,6 +5,7 @@ import { hashStr } from '@fastgpt/global/common/string/tools';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { LangEnum } from '@fastgpt/global/common/i18n/type';
 import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
+import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
 import { UserTagsEnum } from '@fastgpt/global/support/user/type';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbUniqueConflictError } from '@fastgpt/dal/db/errors';
@@ -12,25 +13,38 @@ import { syncMongoCollectionIndexes } from '@fastgpt/dal/db/mongo/indexSync';
 import { DEFAULT_MONGO_INSERT_CHUNK_SIZE } from '@fastgpt/dal/db/mongo/query';
 import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
+import { UserAccountRepoToken } from '@fastgpt/dal/db/repos/userAccount/repo';
 import {
   hashUserPasswordForStorage,
   type UserRepository
 } from '@fastgpt/dal/db/repos/user/repo.type';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
-  assertPhase1APureOceanBaseFailClosed,
   captureAndExplainMongoQuery,
   createContractBackends,
   createMongoTestHarness,
   inspectMongoExplainResult,
-  runPhase1AHybridVerification,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import { UserCollectionName, userMongoCollection } from '../../../../db/repos/user/mongo/schema';
+import { USER_OCEANBASE_DDL, UserTableName } from '../../../../db/repos/user/oceanbase/table';
+import { teamMemberMongoCollection } from '../../../../db/repos/teamMember/mongo/schema';
+import {
+  TEAM_MEMBER_OCEANBASE_DDL,
+  TeamMemberTableName
+} from '../../../../db/repos/teamMember/oceanbase/table';
+import { userAccountMongoCollection } from '../../../../db/repos/userAccount/mongo/schema';
+import {
+  USER_ACCOUNT_OCEANBASE_DDL,
+  UserAccountTableName
+} from '../../../../db/repos/userAccount/oceanbase/table';
 
 const backends = createContractBackends({
-  mongoCollections: [userMongoCollection]
+  mongoCollections: [userMongoCollection],
+  oceanBaseTables: [UserTableName],
+  oceanBaseDdls: [USER_OCEANBASE_DDL]
 });
 
 describe.each(backends)('UserRepository contract ($name)', (backend) => {
@@ -104,6 +118,13 @@ describe.each(backends)('UserRepository contract ($name)', (backend) => {
     });
     const emptyPasswordStatus: UserStatusEnum = emptyPasswordUser.status;
     expect(emptyPasswordStatus).toBe(UserStatusEnum.active);
+    // 对齐 Mongoose 数组字段默认初始化：省略 tags 时创建与回读均为 []
+    expect(emptyPasswordUser.tags).toEqual([]);
+    expect((await repo.findDetailById({ id: emptyPasswordUser._id }))?.tags).toEqual([]);
+    const createdBatch = await repo.createMany({
+      items: [{ username: 'batch-default-tags@example.com', password: passwordInput }]
+    });
+    expect(createdBatch[0]?.tags).toEqual([]);
     expect((await repo.findIdentityStatusById({ id: emptyPasswordUser._id }))?.status).toBe(
       UserStatusEnum.active
     );
@@ -188,6 +209,46 @@ describe.each(backends)('UserRepository contract ($name)', (backend) => {
           timezone: null
         }
       });
+    } else {
+      await ctx.insertRawRow({
+        table: UserTableName,
+        row: {
+          _id: legacyId,
+          username: 'legacy-no-status',
+          status: null,
+          status_is_null: 0,
+          language: 'ja-JP',
+          create_time: new Date('2026-12-01T00:00:00.000Z'),
+          contact_is_null: 0
+        }
+      });
+      await ctx.insertRawRow({
+        table: UserTableName,
+        row: {
+          _id: nullContactId,
+          username: 'null-contact@example.com',
+          status: UserStatusEnum.active,
+          status_is_null: 0,
+          contact: null,
+          contact_is_null: 1,
+          create_time: new Date('2026-12-02T00:00:00.000Z')
+        }
+      });
+      await ctx.insertRawRow({
+        table: UserTableName,
+        row: {
+          _id: dirtyId,
+          username: 'dirty-tags@example.com',
+          status: 'legacy_unknown_status',
+          status_is_null: 0,
+          tags: JSON.stringify(['wecom', 'unknown_tag', 42]),
+          fastgpt_sem: JSON.stringify({ visitor_id: 'v-ok', extraBad: 123 }),
+          contact: null,
+          contact_is_null: 0,
+          language: null,
+          timezone: null
+        }
+      });
     }
 
     expect(await repo.findDetailById({ id: 'invalid' })).toBeNull();
@@ -261,7 +322,38 @@ describe.each(backends)('UserRepository contract ($name)', (backend) => {
     ]);
     expect(Object.hasOwn(dirtyAdminPage.list[0]!, 'createTime')).toBe(false);
 
-    // 原子补齐缺失 status 为 inactive
+    // 原子补齐缺失 status 为 inactive（显式 null 与未知枚举不可被当作缺失补齐）
+    const nullStatusLegacyId = createEntityId();
+    await ctx.insertRawRow(
+      ctx.dialect === 'mongo'
+        ? {
+            table: UserCollectionName,
+            row: {
+              _id: new Types.ObjectId(nullStatusLegacyId),
+              username: 'legacy-null-status',
+              status: null
+            }
+          }
+        : {
+            table: UserTableName,
+            row: {
+              _id: nullStatusLegacyId,
+              username: 'legacy-null-status',
+              status: null,
+              status_is_null: 1,
+              contact_is_null: 0
+            }
+          }
+    );
+    expect((await repo.findIdentityStatusById({ id: legacyId }))?.status).toBeUndefined();
+    expect((await repo.findIdentityStatusById({ id: nullStatusLegacyId }))?.status).toBe(
+      UNKNOWN_ENUM_VALUE
+    );
+    expect(await repo.markInactiveIfStatusMissing({ id: nullStatusLegacyId })).toBe(false);
+    expect((await repo.findIdentityStatusById({ id: nullStatusLegacyId }))?.status).toBe(
+      UNKNOWN_ENUM_VALUE
+    );
+    expect(await repo.markInactiveIfStatusMissing({ id: dirtyId })).toBe(false);
     expect(await repo.markInactiveIfStatusMissing({ id: legacyId })).toBe(true);
     expect(await repo.markInactiveIfStatusMissing({ id: legacyId })).toBe(false);
     expect((await repo.findIdentityStatusById({ id: legacyId }))?.status).toBe(
@@ -369,30 +461,121 @@ describe.each(backends)('UserRepository contract ($name)', (backend) => {
     ).toBe(true);
     expect(await repo.existsByIdAndPassword({ id: target._id, password: psw2 })).toBe(true);
 
-    // 跨版本未知 status、显式 null 与非标量数组脏值不得命中改密守卫，历史缺省 status 仍按默认 active 放行
-    if (ctx.insertRawRow) {
-      const unknownStatusId = createEntityId();
-      const nullStatusId = createEntityId();
+    // 跨版本未知 status 不得命中改密守卫，历史缺省 status 仍按默认 active 放行；Mongo 另验显式 BSON null 与非标量数组脏值
+    const unknownStatusId = createEntityId();
+    const missingStatusId = createEntityId();
+    await ctx.insertRawRow(
+      ctx.dialect === 'mongo'
+        ? {
+            table: UserCollectionName,
+            row: {
+              _id: new Types.ObjectId(unknownStatusId),
+              username: 'guard-unknown-status@example.com',
+              password: hashUserPasswordForStorage(psw1),
+              status: 'future_locked'
+            }
+          }
+        : {
+            table: UserTableName,
+            row: {
+              _id: unknownStatusId,
+              username: 'guard-unknown-status@example.com',
+              password: hashUserPasswordForStorage(psw1),
+              status: 'future_locked',
+              status_is_null: 0,
+              contact_is_null: 0
+            }
+          }
+    );
+    await ctx.insertRawRow(
+      ctx.dialect === 'mongo'
+        ? {
+            table: UserCollectionName,
+            row: {
+              _id: new Types.ObjectId(missingStatusId),
+              username: 'guard-missing-status@example.com',
+              password: hashUserPasswordForStorage(psw1)
+            }
+          }
+        : {
+            table: UserTableName,
+            row: {
+              _id: missingStatusId,
+              username: 'guard-missing-status@example.com',
+              password: hashUserPasswordForStorage(psw1),
+              status: null,
+              status_is_null: 0,
+              contact_is_null: 0
+            }
+          }
+    );
+
+    const nullStatusId = createEntityId();
+    await ctx.insertRawRow(
+      ctx.dialect === 'mongo'
+        ? {
+            table: UserCollectionName,
+            row: {
+              _id: new Types.ObjectId(nullStatusId),
+              username: 'guard-null-status@example.com',
+              password: hashUserPasswordForStorage(psw1),
+              status: null
+            }
+          }
+        : {
+            table: UserTableName,
+            row: {
+              _id: nullStatusId,
+              username: 'guard-null-status@example.com',
+              password: hashUserPasswordForStorage(psw1),
+              status: null,
+              status_is_null: 1,
+              contact_is_null: 0
+            }
+          }
+    );
+
+    expect(
+      await repo.updatePasswordWithStatusGuard({
+        id: unknownStatusId,
+        password: psw2,
+        passwordUpdateTime: new Date(),
+        excludeStatus: UserStatusEnum.forbidden,
+        nextStatus: UserStatusEnum.active
+      })
+    ).toBe(false);
+    expect((await repo.findIdentityStatusById({ id: unknownStatusId }))?.status).toBe(
+      UNKNOWN_ENUM_VALUE
+    );
+
+    expect(
+      await repo.updatePasswordWithStatusGuard({
+        id: nullStatusId,
+        password: psw2,
+        passwordUpdateTime: new Date(),
+        excludeStatus: UserStatusEnum.forbidden,
+        nextStatus: UserStatusEnum.active
+      })
+    ).toBe(false);
+    expect((await repo.findIdentityStatusById({ id: nullStatusId }))?.status).toBe(
+      UNKNOWN_ENUM_VALUE
+    );
+
+    expect(
+      await repo.updatePasswordWithStatusGuard({
+        id: missingStatusId,
+        password: psw2,
+        passwordUpdateTime: new Date(),
+        excludeStatus: UserStatusEnum.forbidden,
+        nextStatus: UserStatusEnum.active
+      })
+    ).toBe(true);
+    expect((await repo.findIdentityStatusById({ id: missingStatusId }))?.status).toBe(
+      UserStatusEnum.active
+    );
+
+    if (ctx.dialect === 'mongo') {
       const arrayStatusId = createEntityId();
-      const missingStatusId = createEntityId();
-      await ctx.insertRawRow({
-        table: UserCollectionName,
-        row: {
-          _id: new Types.ObjectId(unknownStatusId),
-          username: 'guard-unknown-status@example.com',
-          password: hashUserPasswordForStorage(psw1),
-          status: 'future_locked'
-        }
-      });
-      await ctx.insertRawRow({
-        table: UserCollectionName,
-        row: {
-          _id: new Types.ObjectId(nullStatusId),
-          username: 'guard-null-status@example.com',
-          password: hashUserPasswordForStorage(psw1),
-          status: null
-        }
-      });
       await ctx.insertRawRow({
         table: UserCollectionName,
         row: {
@@ -402,40 +585,6 @@ describe.each(backends)('UserRepository contract ($name)', (backend) => {
           status: [UserStatusEnum.active, UserStatusEnum.inactive]
         }
       });
-      await ctx.insertRawRow({
-        table: UserCollectionName,
-        row: {
-          _id: new Types.ObjectId(missingStatusId),
-          username: 'guard-missing-status@example.com',
-          password: hashUserPasswordForStorage(psw1)
-        }
-      });
-
-      expect(
-        await repo.updatePasswordWithStatusGuard({
-          id: unknownStatusId,
-          password: psw2,
-          passwordUpdateTime: new Date(),
-          excludeStatus: UserStatusEnum.forbidden,
-          nextStatus: UserStatusEnum.active
-        })
-      ).toBe(false);
-      expect((await repo.findIdentityStatusById({ id: unknownStatusId }))?.status).toBe(
-        UNKNOWN_ENUM_VALUE
-      );
-
-      expect(
-        await repo.updatePasswordWithStatusGuard({
-          id: nullStatusId,
-          password: psw2,
-          passwordUpdateTime: new Date(),
-          excludeStatus: UserStatusEnum.forbidden,
-          nextStatus: UserStatusEnum.active
-        })
-      ).toBe(false);
-      expect((await repo.findIdentityStatusById({ id: nullStatusId }))?.status).toBe(
-        UNKNOWN_ENUM_VALUE
-      );
 
       expect(
         await repo.updatePasswordWithStatusGuard({
@@ -457,19 +606,6 @@ describe.each(backends)('UserRepository contract ($name)', (backend) => {
       ).toBe(false);
       expect((await repo.findIdentityStatusById({ id: arrayStatusId }))?.status).toBe(
         UNKNOWN_ENUM_VALUE
-      );
-
-      expect(
-        await repo.updatePasswordWithStatusGuard({
-          id: missingStatusId,
-          password: psw2,
-          passwordUpdateTime: new Date(),
-          excludeStatus: UserStatusEnum.forbidden,
-          nextStatus: UserStatusEnum.active
-        })
-      ).toBe(true);
-      expect((await repo.findIdentityStatusById({ id: missingStatusId }))?.status).toBe(
-        UserStatusEnum.active
       );
     }
 
@@ -496,6 +632,7 @@ describe.each(backends)('UserRepository contract ($name)', (backend) => {
       })
     ).toBe(true);
     const afterAnonDetail = await repo.findDetailById({ id: anonUser._id });
+    expect(afterAnonDetail?.tags).toBeUndefined();
     expect(afterAnonDetail).toMatchObject({
       _id: anonUser._id,
       username: 'cancel-me@example.com-abcd1234-delete',
@@ -558,9 +695,92 @@ describe.each(backends)('UserRepository contract ($name)', (backend) => {
     ).rejects.toThrow('force rollback');
     expect(await repo.findIdByUsername({ username: 'tx-rollback@example.com' })).toBeNull();
   });
+
+  it('rejects foreign or disposed DbSession even on early-return inputs and rolls back license updates', async () => {
+    const foreignDialectTx = createManagedDbSession({
+      dialect: ctx.dialect === 'mongo' ? 'oceanbase' : 'mongo',
+      datasource: 'main',
+      nativeTx: { mocked: true }
+    });
+    const foreignLogTx = createManagedDbSession({
+      dialect: ctx.dialect,
+      datasource: 'log',
+      nativeTx: { mocked: true }
+    });
+    const disposedTx = createManagedDbSession({
+      dialect: ctx.dialect,
+      datasource: 'main',
+      nativeTx: { mocked: true }
+    });
+    disposedTx.dispose('aborted');
+
+    try {
+      for (const badTx of [foreignDialectTx.session, foreignLogTx.session]) {
+        const expectedPattern =
+          badTx === foreignDialectTx.session ? /dialect mismatch/i : /datasource mismatch/i;
+        await expect(repo.findDetailById({ id: 'invalid', tx: badTx })).rejects.toThrow(
+          expectedPattern
+        );
+        await expect(repo.findIdByUsername({ username: '', tx: badTx })).rejects.toThrow(
+          expectedPattern
+        );
+        await expect(repo.findUserIdMapByUsernames({ usernames: [], tx: badTx })).rejects.toThrow(
+          expectedPattern
+        );
+        await expect(repo.listUsernamesByIds({ ids: [], tx: badTx })).rejects.toThrow(
+          expectedPattern
+        );
+        await expect(
+          repo.listContactsByIdsOrKeyword({
+            includedIds: [],
+            scopeIds: [],
+            searchKey: 'a',
+            tx: badTx
+          })
+        ).rejects.toThrow(expectedPattern);
+        await expect(repo.createMany({ items: [], tx: badTx })).rejects.toThrow(expectedPattern);
+        await expect(
+          repo.updateStatusByIds({
+            ids: [],
+            status: UserStatusEnum.active,
+            tx: badTx
+          })
+        ).rejects.toThrow(expectedPattern);
+        await expect(
+          repo.anonymizeById({
+            id: 'invalid',
+            username: 'x',
+            password: 'y',
+            tx: badTx
+          })
+        ).rejects.toThrow(expectedPattern);
+      }
+
+      await expect(repo.findDetailById({ id: 'invalid', tx: disposedTx.session })).rejects.toThrow(
+        /Invalid or unregistered DbSession instance/i
+      );
+
+      const user = await repo.create({
+        data: { username: 'tx-license@example.com' }
+      });
+      await expect(
+        runInTransaction(
+          async (tx) => {
+            await repo.updateWecomLicenseById({ id: user._id, activated: true, tx });
+            throw new Error('rollback wecom license');
+          },
+          { repos: [UserRepoToken] }
+        )
+      ).rejects.toThrow('rollback wecom license');
+      expect(await repo.findFirstActivatedWecomLicenseIdByIds({ ids: [user._id] })).toBeNull();
+    } finally {
+      foreignDialectTx.dispose('committed');
+      foreignLogTx.dispose('committed');
+    }
+  });
 });
 
-describe('UserRepository MongoDB explain, index upgrade & Phase 1A topology', () => {
+describe('UserRepository MongoDB explain & index upgrade', () => {
   it('hits username_1, status_1__id_-1, and createTime_-1 indexes with zero COLLSCAN and upgrades legacy indexes in-place', async () => {
     const harness = await createMongoTestHarness({
       collections: [userMongoCollection]
@@ -691,76 +911,6 @@ describe('UserRepository MongoDB explain, index upgrade & Phase 1A topology', ()
     }
   }, 60_000);
 
-  it('fails closed in pure OceanBase mode and routes hybrid fallbackMongo while rejecting foreign OceanBase tx', async () => {
-    await assertPhase1APureOceanBaseFailClosed({
-      invocations: [
-        () => injectRepo(UserRepoToken).findDetailById({ id: createEntityId() }),
-        () => injectRepo(UserRepoToken).findIdByUsername({ username: 'alice' }),
-        () => injectRepo(UserRepoToken).countAll(),
-        () => injectRepo(UserRepoToken).create({ data: { username: 'alice' } }),
-        () =>
-          injectRepo(UserRepoToken).updateStatusByIds({
-            ids: [createEntityId()],
-            status: UserStatusEnum.active
-          })
-      ],
-      expectedMessagePattern: /OceanBase UserRepository is not yet implemented/
-    });
-
-    await runPhase1AHybridVerification({
-      collections: [userMongoCollection],
-      verify: async ({ assertRejectsOceanBaseTx }) => {
-        const currentRepo = injectRepo(UserRepoToken);
-        const created = await runInTransaction(
-          (tx) =>
-            currentRepo.create({
-              data: { username: 'hybrid-user@example.com' },
-              tx
-            }),
-          { repos: [UserRepoToken] }
-        );
-        expect(created.username).toBe('hybrid-user@example.com');
-
-        await assertRejectsOceanBaseTx((obTx) =>
-          currentRepo.findDetailById({ id: 'invalid', tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          currentRepo.findIdByUsername({ username: '', tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          currentRepo.findUserIdMapByUsernames({ usernames: [], tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          currentRepo.listUsernamesByIds({ ids: [], tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          currentRepo.listContactsByIdsOrKeyword({
-            includedIds: [],
-            scopeIds: [],
-            searchKey: 'a',
-            tx: obTx
-          })
-        );
-        await assertRejectsOceanBaseTx((obTx) => currentRepo.createMany({ items: [], tx: obTx }));
-        await assertRejectsOceanBaseTx((obTx) =>
-          currentRepo.updateStatusByIds({
-            ids: [],
-            status: UserStatusEnum.active,
-            tx: obTx
-          })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          currentRepo.anonymizeById({
-            id: 'invalid',
-            username: 'x',
-            password: 'y',
-            tx: obTx
-          })
-        );
-      }
-    });
-  }, 60_000);
-
   it('enforces explicit local readConcern on replica reads under majority connection while preserving tx readConcern', async () => {
     const harness = await createMongoTestHarness({
       collections: [userMongoCollection],
@@ -842,3 +992,137 @@ describe('UserRepository MongoDB explain, index upgrade & Phase 1A topology', ()
     }
   }, 60_000);
 });
+
+const ssoLongUsernameBackends = createContractBackends({
+  mongoCollections: [userMongoCollection, teamMemberMongoCollection, userAccountMongoCollection],
+  oceanBaseTables: [UserTableName, TeamMemberTableName, UserAccountTableName],
+  oceanBaseDdls: [USER_OCEANBASE_DDL, TEAM_MEMBER_OCEANBASE_DDL, USER_ACCOUNT_OCEANBASE_DDL]
+});
+
+describe.each(ssoLongUsernameBackends)(
+  'SSO long username end-to-end contract ($name)',
+  (backend) => {
+    let ctx!: ContractBackendContext;
+
+    beforeAll(async () => {
+      ctx = await backend.setup();
+    }, 60_000);
+
+    afterAll(async () => {
+      await backend.teardown();
+    });
+
+    beforeEach(async () => {
+      await ctx.clearAll();
+    });
+
+    it('persists, reads, deduplicates with trailing-space exactness, creates member fallback name, and binds 256-char and 1024-char SSO usernames', async () => {
+      const userRepo = injectRepo(UserRepoToken);
+      const teamMemberRepo = injectRepo(TeamMemberRepoToken);
+      const userAccountRepo = injectRepo(UserAccountRepoToken);
+      const teamId = createEntityId();
+
+      const username256 = `sso256-${'a'.repeat(249)}`;
+      const username256WithSpace = `${username256} `;
+      const username1024 = `sso1024-${'b'.repeat(1016)}`;
+      expect(username256.length).toBe(256);
+      expect(username1024.length).toBe(1024);
+
+      const createdUsers = await userRepo.createMany({
+        items: [
+          { username: username256 },
+          { username: username256WithSpace },
+          { username: username1024 }
+        ]
+      });
+      expect(createdUsers.map((u) => u.username)).toEqual([
+        username256,
+        username256WithSpace,
+        username1024
+      ]);
+
+      const [u256, u256Space, u1024] = createdUsers;
+      expect((await userRepo.findDetailById({ id: u256._id }))?.username).toBe(username256);
+      expect(await userRepo.findIdByUsername({ username: username256 })).toBe(u256._id);
+      expect(await userRepo.findIdByUsername({ username: username256WithSpace })).toBe(
+        u256Space._id
+      );
+      expect(await userRepo.existsByUsername({ username: username1024 })).toBe(true);
+      expect(await userRepo.existsByUsername({ username: `${username1024} ` })).toBe(false);
+
+      const idMap = await userRepo.findUserIdMapByUsernames({
+        usernames: [username256, username256WithSpace, username1024]
+      });
+      expect(idMap.get(u256._id)).toBe(username256);
+      expect(idMap.get(u256Space._id)).toBe(username256WithSpace);
+      expect(idMap.get(u1024._id)).toBe(username1024);
+
+      const matchedList = await userRepo.listUsernamesByUsernames({
+        usernames: [username256, username1024]
+      });
+      expect(matchedList.map((u) => u.username).sort()).toEqual([username1024, username256]);
+
+      await expect(userRepo.create({ data: { username: username256 } })).rejects.toSatisfy(
+        (error: unknown) =>
+          error instanceof DbUniqueConflictError && error.constraint === 'username'
+      );
+      await expect(userRepo.create({ data: { username: username1024 } })).rejects.toSatisfy(
+        (error: unknown) =>
+          error instanceof DbUniqueConflictError && error.constraint === 'username'
+      );
+
+      // 同步建号未下发有效成员名时回落为长 username 写入 team_members.name
+      const createdMembers = await teamMemberRepo.createMany({
+        items: [
+          {
+            teamId,
+            userId: u256._id,
+            name: username256,
+            nameSortKey: '0:sso256',
+            isSetMemberName: false,
+            status: TeamMemberStatusEnum.active
+          },
+          {
+            teamId,
+            userId: u1024._id,
+            name: username1024,
+            nameSortKey: '0:sso1024',
+            isSetMemberName: false,
+            status: TeamMemberStatusEnum.active
+          }
+        ]
+      });
+      expect(createdMembers.map((m) => m.name)).toEqual([username256, username1024]);
+      expect(
+        (await teamMemberRepo.findByTeamAndId({ teamId, id: createdMembers[1]._id }))?.name
+      ).toBe(username1024);
+
+      // 批量绑定外部账号
+      const bindResult = await userAccountRepo.bulkBind({
+        items: [
+          {
+            userId: u256._id,
+            type: 'sso',
+            externalId: username256,
+            rawUsername: username256
+          },
+          {
+            userId: u1024._id,
+            type: 'sso',
+            externalId: username1024,
+            rawUsername: username1024
+          }
+        ]
+      });
+      expect(bindResult).toEqual({ boundCount: 2, existingCount: 0 });
+      expect(
+        (await userAccountRepo.findByIdentity({ type: 'sso', externalId: username1024 }))?.userId
+      ).toBe(u1024._id);
+      const foundBindings = await userAccountRepo.findByIdentities({
+        type: 'sso',
+        externalIds: [username256, username1024]
+      });
+      expect(foundBindings.map((b) => b.externalId).sort()).toEqual([username1024, username256]);
+    });
+  }
+);

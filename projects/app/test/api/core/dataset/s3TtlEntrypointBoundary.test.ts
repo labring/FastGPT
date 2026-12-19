@@ -17,10 +17,27 @@ import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
 import { coreOceanBaseDdls } from '@fastgpt/dal/db/repos/registry';
+import { createMongoRuntimeDeps } from '@fastgpt/dal/db/mongo/runtime';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
-import { closeDbRuntime, getConfiguredDbRuntime } from '@fastgpt/dal/db/runtime';
-import { createOceanBaseTestHarness, type OceanBaseTestHarness } from '@fastgpt/dal/testing';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
+import {
+  TeamMemberRoleEnum,
+  TeamMemberStatusEnum
+} from '@fastgpt/global/support/user/team/constant';
+import { connectionMongo } from '@fastgpt/service/common/mongo';
+import {
+  closeDbRuntime,
+  configureDbRuntime,
+  getConfiguredDbRuntime
+} from '@fastgpt/dal/db/runtime';
+import {
+  createMockOceanBaseKysely,
+  createOceanBaseTestHarness,
+  type OceanBaseTestHarness
+} from '@fastgpt/dal/testing';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { EmbeddingModelDataSchema } from '@fastgpt/global/core/ai/model/schema';
@@ -50,7 +67,10 @@ vi.mock('@fastgpt/service/common/string/tiktoken', () => ({
   countPromptTokens: vi.fn().mockResolvedValue(10)
 }));
 
-const s3TtlDdls = coreOceanBaseDdls.filter((ddl) => ddl.includes('s3_ttls'));
+const hybridOceanBaseTables = ['s3_ttls', 'users', 'teams', 'team_members'] as const;
+const hybridOceanBaseDdls = coreOceanBaseDdls.filter((ddl) =>
+  hybridOceanBaseTables.some((table) => ddl.includes(`\`${table}\``))
+);
 let sharedObHarness: OceanBaseTestHarness | undefined;
 let sharedObUrl: string | undefined;
 
@@ -59,7 +79,67 @@ const restoreMongoRuntime = async () => {
   configureDalRuntime({ dialect: 'mongo' });
 };
 
-const withHybridOceanBaseMongoRuntime = async (fn: () => Promise<void>) => {
+const createMockAuthOceanBaseExecutor = (owner: {
+  userId: string;
+  teamId: string;
+  tmbId: string;
+}) =>
+  createMockOceanBaseKysely((query) => {
+    const lower = query.sql.toLowerCase();
+    if (lower.startsWith('select') && lower.includes('from `team_members`')) {
+      return {
+        rows: [
+          {
+            _id: owner.tmbId,
+            team_id: owner.teamId,
+            user_id: owner.userId,
+            name: 'Owner',
+            is_set_member_name: 1,
+            avatar: null,
+            role: 'owner',
+            status: 'active',
+            status_is_null: 0,
+            last_switch_time: null
+          }
+        ]
+      };
+    }
+    if (lower.startsWith('select') && lower.includes('from `teams`')) {
+      return {
+        rows: [
+          {
+            _id: owner.teamId,
+            name: 'Owner Team',
+            owner_id: owner.userId,
+            avatar: null,
+            create_time: new Date(),
+            balance: 0,
+            last_export_dataset_time: null,
+            last_website_sync_time: null,
+            openai_account: null,
+            external_workflow_variables: null,
+            notification_account: null,
+            notification_account_is_null: 0,
+            meta: null,
+            wecom_corp_id: null,
+            wecom_permanent_code: null,
+            wecom_license_capacity: null,
+            wecom_license_pending_capacity: null,
+            delete_time: null
+          }
+        ]
+      };
+    }
+    if (lower.startsWith('select') && lower.includes('from `users`')) {
+      return { rows: [{ _id: owner.userId, username: `owner-${owner.userId}` }] };
+    }
+    return { rows: [] };
+  });
+
+const withHybridOceanBaseMongoRuntime = async (
+  fn: () => Promise<void>,
+  owner?: { userId: string; teamId: string; tmbId: string }
+) => {
   await closeDbRuntime();
   try {
     if (sharedObUrl) {
@@ -67,6 +147,47 @@ const withHybridOceanBaseMongoRuntime = async (fn: () => Promise<void>) => {
         dialect: 'oceanbase',
         mainWriteUrl: sharedObUrl,
         requireLegacyMongo: true
+      });
+      if (owner) {
+        const userRepo = injectRepo(UserRepoToken);
+        if (!(await userRepo.findUsernameById({ id: owner.userId }))) {
+          await userRepo.create({
+            data: { _id: owner.userId, username: `owner-${owner.userId}` }
+          });
+        }
+        const teamRepo = injectRepo(TeamRepoToken);
+        if (!(await teamRepo.findById({ id: owner.teamId }))) {
+          await teamRepo.create({
+            data: { _id: owner.teamId, name: 'Owner Team', ownerId: owner.userId }
+          });
+        }
+        const teamMemberRepo = injectRepo(TeamMemberRepoToken);
+        if (!(await teamMemberRepo.findByTeamAndId({ teamId: owner.teamId, id: owner.tmbId }))) {
+          await teamMemberRepo.create({
+            data: {
+              _id: owner.tmbId,
+              teamId: owner.teamId,
+              userId: owner.userId,
+              role: TeamMemberRoleEnum.owner,
+              status: TeamMemberStatusEnum.active
+            }
+          });
+        }
+      }
+    } else if (owner) {
+      const mockOb = createMockAuthOceanBaseExecutor(owner);
+      const mongoDeps = createMongoRuntimeDeps({ getMainClient: () => connectionMongo });
+      configureDbRuntime({
+        dialect: 'oceanbase',
+        mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt_hybrid_boundary',
+        oceanBaseExecutorResolver: () => mockOb.db,
+        transactionRunner: async ({ execute }) => execute({ engine: 'oceanbase-hybrid' }),
+        fallbackMongo: {
+          mainWriteUrl: process.env.MONGODB_URI ?? 'mongodb://127.0.0.1:27017/fastgpt',
+          logWriteUrl: process.env.MONGODB_LOG_URI,
+          mongoModelBinder: mongoDeps.mongoModelBinder,
+          transactionRunner: mongoDeps.transactionRunner
+        }
       });
     } else {
       configureDalRuntime({
@@ -88,8 +209,8 @@ describe('symmetric app/dataset/training S3-TTL transaction boundary', () => {
     if (!obUri) return;
     sharedObHarness = await createOceanBaseTestHarness({
       uri: obUri,
-      tables: ['s3_ttls'],
-      ddls: s3TtlDdls
+      tables: [...hybridOceanBaseTables],
+      ddls: hybridOceanBaseDdls
     });
     const row = await sharedObHarness.db
       .selectNoFrom((eb) => eb.fn<string>('DATABASE', []).as('db'))
@@ -181,7 +302,7 @@ describe('symmetric app/dataset/training S3-TTL transaction boundary', () => {
       expect((await injectRepo(DatasetRepoToken).findById({ id: createdDatasetId }))?.name).toBe(
         'static-dataset'
       );
-    });
+    }, owner);
 
     const baseAvatarSource = getS3AvatarSource();
     const avatarSourceMock = vi.mocked(getS3AvatarSource);
@@ -272,7 +393,7 @@ describe('symmetric app/dataset/training S3-TTL transaction boundary', () => {
       expect(updateTx[0]?.repos).toEqual([AppRepoToken, S3TtlRepoToken]);
       expect(updateTx[0]?.callbackRan).toBe(false);
       expect((await findAppById(createdAppId))?.name).toBe('hybrid-static-app');
-    });
+    }, owner);
 
     const baseAvatarSource = getS3AvatarSource();
     const avatarSourceMock = vi.mocked(getS3AvatarSource);
