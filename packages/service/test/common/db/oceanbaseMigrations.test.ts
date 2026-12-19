@@ -55,6 +55,7 @@ describe('@fastgpt/service/common/db/oceanbaseMigrations', () => {
       .filter((migration) => migration.datasource === 'main')
       .map((migration) => migration.id);
     expect(expectedMainIds).toContain('20261208_0001_app_registrations');
+    expect(expectedMainIds).toContain('20261215_0200_s3_moderation');
     expect(expectedMainIds).toContain('20261215_0600_openapi_mcp_chat_pref');
     expect(expectedMainIds).toContain('20261215_0800_dataset_tags_synonyms');
 
@@ -74,6 +75,10 @@ describe('@fastgpt/service/common/db/oceanbaseMigrations', () => {
     expect(acquiredKeys).toEqual(['ob-ddl-migration:core:main']);
     expect(executedSql.some((s) => s.includes('`_fg_migrations`'))).toBe(true);
     expect(executedSql.some((s) => s.includes('`app_registrations`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`s3_download_aliases`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`s3_upload_sessions`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`s3_ttls`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`system_moderation_records`'))).toBe(true);
     expect(executedSql.some((s) => s.includes('`openapi_tags`'))).toBe(true);
     expect(executedSql.some((s) => s.includes('`dataset_collection_tags_v2`'))).toBe(true);
     expect(executedSql.some((s) => s.includes('`dataset_collection_tag_v2_options`'))).toBe(true);

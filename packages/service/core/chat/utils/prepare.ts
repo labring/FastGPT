@@ -16,10 +16,12 @@ import { isModerationBlockErrorMessage } from '@fastgpt/global/core/plugin/moder
 import type { localeType } from '@fastgpt/global/common/i18n/type';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
+import { ChatCheckpointRepoToken } from '@fastgpt/dal/db/repos/chatCheckpoint/repo';
 import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
+import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import type { ChatCheckpointDomainDTO } from '@fastgpt/dal/db/repos/chatCheckpoint/repo.type';
 import type { WorkflowRunEntryModerationState } from '@fastgpt/dal/redis/workflow/runPayload';
-import type { DbSession } from '@fastgpt/dal/db/types';
+import type { DbSession, DialectAwareRepoToken } from '@fastgpt/dal/db/types';
 import type { PendingInterruptEntry } from '@fastgpt/global/core/workflow/checkpoint/type';
 import { getInteractiveContinuationMode } from '@fastgpt/global/core/workflow/template/system/interactive/constants';
 import type { InteractiveCardStatus } from '@fastgpt/global/core/workflow/template/system/interactive/type';
@@ -30,7 +32,7 @@ import type { ChatSourceParams } from '../source';
 import { tryStartChatGenerationLease, type ChatGenerationLeaseRecovery } from '../generationLease';
 import { createChatStopController, delAgentRuntimeStopSign } from '../stop';
 import { checkEntryModeration, markEntryModerationChecked } from '../../plugin/moderation/entry';
-import { persistChatFiles } from './persistChatFiles';
+import { collectPersistChatFileKeys, persistChatFiles } from './persistChatFiles';
 import { buildTailInteractiveSealPatches } from '../interactiveCard';
 import {
   WORKFLOW_INTERRUPT_EXPIRED_ERROR,
@@ -219,6 +221,12 @@ export const prepareChatRound = async (
   const chatItemRepo = injectRepo(ChatItemRepoToken);
 
   const chatRepo = injectRepo(ChatRepoToken);
+  const roundRepos: DialectAwareRepoToken[] = [
+    ChatRepoToken,
+    ChatItemRepoToken,
+    ChatCheckpointRepoToken,
+    ...(collectPersistChatFileKeys({ contents: [userPayload] }).length > 0 ? [S3TtlRepoToken] : [])
+  ];
 
   await runInTransaction(
     async (tx) => {
@@ -309,7 +317,7 @@ export const prepareChatRound = async (
         tx
       });
     },
-    { dialect: 'mongo' }
+    { repos: roundRepos }
   );
 
   return {

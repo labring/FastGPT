@@ -18,6 +18,26 @@ export class S3AvatarSource extends S3PublicBucket {
     super();
   }
 
+  /**
+   * 提取本服务 S3 托管头像的对象 key；内置静态图标、外部 URL 或历史 Mongo 图片返回 null。
+   */
+  static extractManagedKey(avatar?: string | null): string | null {
+    if (!avatar || !avatar.startsWith(imageBaseUrl)) return null;
+    const key = avatar.slice(imageBaseUrl.length);
+    return isS3ObjectKey(key, 'avatar') ? key : null;
+  }
+
+  /**
+   * 与 `refreshAvatar` 共用同一判定：仅当头像值发生变化且新旧任一为托管头像时才需要访问 S3 TTL。
+   */
+  static needsManagedAvatarRefresh(newAvatar?: string | null, oldAvatar?: string): boolean {
+    if (newAvatar === undefined || newAvatar === '' || newAvatar === oldAvatar) return false;
+    return Boolean(
+      (newAvatar !== null && S3AvatarSource.extractManagedKey(newAvatar)) ||
+      (oldAvatar && S3AvatarSource.extractManagedKey(oldAvatar))
+    );
+  }
+
   get prefix(): string {
     return imageBaseUrl;
   }
@@ -26,9 +46,7 @@ export class S3AvatarSource extends S3PublicBucket {
    * 提取本服务 S3 托管头像的对象 key；内置静态图标、外部 URL 或历史 Mongo 图片返回 null。
    */
   extractManagedKey(avatar?: string | null): string | null {
-    if (!avatar || !avatar.startsWith(this.prefix)) return null;
-    const key = avatar.slice(this.prefix.length);
-    return isS3ObjectKey(key, 'avatar') ? key : null;
+    return S3AvatarSource.extractManagedKey(avatar);
   }
 
   async createUploadAvatarURL({
@@ -141,9 +159,9 @@ export class S3AvatarSource extends S3PublicBucket {
    * 两步均为纯数据库 TTL 写入，不执行 S3 网络 I/O，随同一事务会话原子提交或回滚。
    */
   async refreshAvatar(newAvatar?: string | null, oldAvatar?: string, tx?: DbSession) {
-    if (newAvatar === undefined || newAvatar === '' || newAvatar === oldAvatar) return;
+    if (!S3AvatarSource.needsManagedAvatarRefresh(newAvatar, oldAvatar)) return;
 
-    if (newAvatar !== null) {
+    if (newAvatar !== null && newAvatar !== undefined) {
       await this.removeAvatarTTL(newAvatar, tx);
     }
 

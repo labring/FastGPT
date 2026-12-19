@@ -18,6 +18,9 @@ import {
 } from '@fastgpt/service/core/ai/model/issue';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
+import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { refreshDatasetSyncSchedule } from '@fastgpt/service/core/dataset/datasetSync';
 import {
   applyApiDatasetSyncAll,
@@ -362,7 +365,15 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
     await getS3AvatarSource().refreshAvatar(avatar, dataset.avatar, tx);
   };
 
-  await runInTransaction((tx) => onUpdate(tx), { dialect: 'mongo', timeoutScope: 'commit' });
+  await runInTransaction((tx) => onUpdate(tx), {
+    repos: [
+      DatasetRepoToken,
+      DatasetCollectionRepoToken,
+      ResourcePermissionRepoToken,
+      S3TtlRepoToken
+    ],
+    timeoutScope: 'commit'
+  });
 
   if (typeof autoSync === 'boolean') await refreshDatasetSyncSchedule(String(id));
 

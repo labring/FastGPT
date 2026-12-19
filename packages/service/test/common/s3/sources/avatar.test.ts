@@ -232,4 +232,31 @@ describe('S3AvatarSource', () => {
       managed.dispose('aborted');
     }
   });
+
+  it('needsManagedAvatarRefresh 和 refreshAvatar 在同值托管头像及未更新语义下跳过 TTL 访问', async () => {
+    const { source } = createAvatarSource();
+    const deleteTtl = vi.fn<S3TtlRepository['deleteByKey']>().mockResolvedValue(1);
+    const extendTtl = vi
+      .fn<S3TtlRepository['extendExpirationUpsert']>()
+      .mockResolvedValue(undefined);
+    s3TtlRepoOverrides.deleteByKey = deleteTtl;
+    s3TtlRepoOverrides.extendExpirationUpsert = extendTtl;
+
+    const avatarA = '/api/system/img/avatar/team-1/same-a.png';
+    const avatarB = '/api/system/img/avatar/team-1/next-b.png';
+
+    expect(S3AvatarSource.needsManagedAvatarRefresh(avatarA, avatarA)).toBe(false);
+    expect(S3AvatarSource.needsManagedAvatarRefresh(undefined, avatarA)).toBe(false);
+    expect(S3AvatarSource.needsManagedAvatarRefresh('', avatarA)).toBe(false);
+    expect(S3AvatarSource.needsManagedAvatarRefresh('/icon/logo.svg', '/icon/other.svg')).toBe(
+      false
+    );
+    expect(S3AvatarSource.needsManagedAvatarRefresh(null, avatarA)).toBe(true);
+    expect(S3AvatarSource.needsManagedAvatarRefresh(avatarB, avatarA)).toBe(true);
+    expect(S3AvatarSource.needsManagedAvatarRefresh(avatarA, '/icon/logo.svg')).toBe(true);
+
+    await source.refreshAvatar(avatarA, avatarA);
+    expect(deleteTtl).not.toHaveBeenCalled();
+    expect(extendTtl).not.toHaveBeenCalled();
+  });
 });

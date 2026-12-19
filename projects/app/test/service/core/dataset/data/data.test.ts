@@ -53,6 +53,7 @@ import {
 } from '@test/utils/datasetDataFixture';
 import { retryDocumentTrainingWork } from '@/service/core/dataset/training/documentActions';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetSynonymRepoToken } from '@fastgpt/dal/db/repos/datasetSynonym/repo';
 import { datasetSynonymService } from '@fastgpt/service/core/dataset/synonym/service';
 import { DatasetSynonymSchemaVersion } from '@fastgpt/global/core/dataset/synonym';
 import {
@@ -75,6 +76,7 @@ import {
   rebuildDatasetDataIndexes,
   updateDatasetDataSystemIndexes
 } from '@/service/core/dataset/data/data';
+import * as dalTransaction from '@fastgpt/dal/db/transaction';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { serviceEnv } from '@fastgpt/service/env';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
@@ -2814,5 +2816,98 @@ describe('Dataset data service', () => {
       expect(rawAfterReject?.indexStatus).toBe(DatasetDataIndexStageEnum.index);
       expect(rawAfterReject?.indexError).toBe(true);
     });
+  });
+
+  describe('synonym transaction repo declarations', () => {
+    it.each([true, false])(
+      'declares DatasetSynonymRepoToken iff DATASET_SYNONYM_ENABLED is %s across all four write entrypoints',
+      async (enabled) => {
+        const { root, dataset, collection, data } = await createMongoData({
+          q: 'repo declaration q',
+          a: 'repo declaration a'
+        });
+        const capturedRepos: unknown[][] = [];
+        const origRunInTransaction = dalTransaction.runInTransaction;
+        const txSpy = vi
+          .spyOn(dalTransaction, 'runInTransaction')
+          .mockImplementation((fn, opts) => {
+            capturedRepos.push([...((opts?.repos as unknown[]) ?? [])]);
+            return origRunInTransaction(fn, opts);
+          });
+
+        const prevEnabled = serviceEnv.DATASET_SYNONYM_ENABLED;
+        Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: enabled });
+        try {
+          // 1. insertData (createDatasetData)
+          capturedRepos.length = 0;
+          await createDatasetData({
+            teamId: root.teamId,
+            tmbId: root.tmbId,
+            datasetId: String(dataset._id),
+            collectionId: String(collection._id),
+            q: 'inserted synonym chunk',
+            a: 'inserted answer',
+            embeddingModel
+          });
+          expect(capturedRepos).toHaveLength(1);
+          if (enabled) {
+            expect(capturedRepos[0]).toContain(DatasetSynonymRepoToken);
+          } else {
+            expect(capturedRepos[0]).not.toContain(DatasetSynonymRepoToken);
+          }
+
+          // 2. updateData (updateDatasetDataByIndexes)
+          capturedRepos.length = 0;
+          await updateDatasetDataByIndexes({
+            dataId: String(data._id),
+            q: 'updated synonym chunk',
+            a: 'updated answer',
+            indexes: [
+              {
+                type: DatasetDataIndexTypeEnum.custom,
+                text: 'custom index v2'
+              }
+            ],
+            model: embeddingModel
+          });
+          expect(capturedRepos).toHaveLength(1);
+          if (enabled) {
+            expect(capturedRepos[0]).toContain(DatasetSynonymRepoToken);
+          } else {
+            expect(capturedRepos[0]).not.toContain(DatasetSynonymRepoToken);
+          }
+
+          // 3. rebuildIndexes (rebuildDatasetDataIndexes)
+          capturedRepos.length = 0;
+          await rebuildDatasetDataIndexes({
+            dataId: String(data._id),
+            model: embeddingModel
+          });
+          expect(capturedRepos).toHaveLength(1);
+          if (enabled) {
+            expect(capturedRepos[0]).toContain(DatasetSynonymRepoToken);
+          } else {
+            expect(capturedRepos[0]).not.toContain(DatasetSynonymRepoToken);
+          }
+
+          // 4. updateSystemIndexes (updateDatasetDataSystemIndexes)
+          capturedRepos.length = 0;
+          await updateDatasetDataSystemIndexes({
+            dataId: String(data._id),
+            q: 'system updated synonym chunk',
+            model: embeddingModel
+          });
+          expect(capturedRepos).toHaveLength(1);
+          if (enabled) {
+            expect(capturedRepos[0]).toContain(DatasetSynonymRepoToken);
+          } else {
+            expect(capturedRepos[0]).not.toContain(DatasetSynonymRepoToken);
+          }
+        } finally {
+          txSpy.mockRestore();
+          Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: prevEnabled });
+        }
+      }
+    );
   });
 });

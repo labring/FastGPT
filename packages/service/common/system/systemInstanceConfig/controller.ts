@@ -41,7 +41,7 @@ import { SystemInstanceConfigRepoToken } from '@fastgpt/dal/db/repos/systemInsta
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { SubTypeEnum } from '@fastgpt/global/support/wallet/sub/constants';
 import { SubPlanInputSchema, type SubPlanType } from '@fastgpt/global/support/wallet/sub/type';
-import type { DbSession } from '@fastgpt/dal/db/types';
+import type { DbSession, DialectAwareRepoToken } from '@fastgpt/dal/db/types';
 import { ZodError } from 'zod';
 import { ApiRequestInputParseError } from '../../zod/requestParseError';
 import { serviceEnv } from '../../../env';
@@ -417,7 +417,8 @@ export const batchUpdateDomainConfigs = async (
     subPlans,
     subPlansExpectedRevision,
     actor,
-    afterWrite
+    afterWrite,
+    afterWriteRepos
   }: {
     items: BatchUpdateItemInput[];
     subPlans?: Record<string, unknown>;
@@ -428,6 +429,8 @@ export const batchUpdateDomainConfigs = async (
       results: GetDomainConfigResult<SystemInstanceConfigDomainKey>[];
       tx: DbSession;
     }) => Promise<void>;
+    /** 调用方提供的 afterWrite 钩子会访问的额外仓储（如 S3TtlRepoToken）。 */
+    afterWriteRepos?: readonly DialectAwareRepoToken[];
   },
   externalTx?: DbSession
 ): Promise<GetDomainConfigResult<SystemInstanceConfigDomainKey>[]> => {
@@ -803,7 +806,7 @@ export const batchUpdateDomainConfigs = async (
   };
   if (externalTx) return write(externalTx);
   return runInTransaction(write, {
-    repos: [SystemInstanceConfigRepoToken],
+    repos: [...new Set([SystemInstanceConfigRepoToken, ...(afterWriteRepos ?? [])])],
     writeDurability: 'majority'
   });
 };
