@@ -1,4 +1,4 @@
-import { sql, type Kysely } from 'kysely';
+import { CompiledQuery, sql, type Kysely } from 'kysely';
 import { Schema, Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
@@ -384,7 +384,8 @@ describe.each(
               created_at: null,
               redeemed_at: null,
               redeemed_team_id: null,
-              expired_at: future
+              expired_at: future,
+              explicit_null_mask: 1
             }
           }
     );
@@ -613,16 +614,15 @@ describe.each(
       );
     }
 
-    // Mongo 区分 missing vs explicit null redeemedAt；OceanBase SQL NULL 统一视为未兑换活跃券
+    // 双引擎统一语义：listActive 仅列出从未写入 redeemedAt 的未过期券（显式 null 不进列表，但仍可按码核销）
     const activeKeys = (await repo.listActive()).map((item) => item.key);
-    if (ctx.dialect === 'mongo') {
-      expect(activeKeys).not.toContain('legacy-null-redeemed');
-    } else {
-      expect(activeKeys).toContain('legacy-null-redeemed');
-    }
+    expect(activeKeys).not.toContain('legacy-null-redeemed');
     expect(activeKeys).toContain('legacy-extra-points-empty-custom-config');
     expect(activeKeys).toContain('legacy-unknown-enum-coupon');
     expect(activeKeys).not.toContain('corrupted-date-coupon');
+
+    // 显式 null 历史券仍可按码核销（且 OceanBase 核销后清除 explicit_null_mask）
+    expect(await repo.markRedeemedByKey({ key: 'legacy-null-redeemed', teamId })).toBe(true);
 
     // CAS 核销在 redeemedAt: null + 无 expiredAt 或带旧 customConfig 时均可正常抢占，损坏/过期券 fail-closed 返回 false
     expect(
@@ -710,6 +710,82 @@ describe.each(
     await expect(repo.findByKey({ key: '', tx: wrongDatasourceManaged.session })).rejects.toThrow(
       DbConfigurationError
     );
+
+    if (ctx.dialect === 'oceanbase') {
+      // createMany 外方言会话 + 非法非空载荷首行抛 DbConfigurationError（而非 ZodError）
+      const foreignManaged = createManagedDbSession({
+        dialect: 'mongo',
+        datasource: 'main',
+        nativeTx: {}
+      });
+      try {
+        await expect(
+          repo.createMany({
+            // @ts-expect-error 故意传入非法非空载荷，验证首行先拒绝外方言会话而非抛 ZodError
+            items: [{}],
+            tx: foreignManaged.session
+          })
+        ).rejects.toThrow(DbConfigurationError);
+      } finally {
+        foreignManaged.dispose('aborted');
+      }
+
+      // 真实 SeekDB EXPLAIN 验证
+      const obDb = getDbRuntime('oceanbase').getOceanBaseExecutorResolver()({
+        datasource: 'main',
+        useReadReplica: false
+      }) as Kysely<TeamSubCouponDatabase>;
+      const future = new Date(Date.now() + 7 * 24 * 3600 * 1000);
+      await repo.createMany({
+        items: Array.from({ length: 25 }, (_, i) => ({
+          key: `explain-ob-coupon-${i}`,
+          type: CouponTypeEnum.activity,
+          expiredAt: future,
+          subscriptions: [{ type: SubTypeEnum.extraPoints, durationDay: 7, totalPoints: 100 }]
+        }))
+      });
+      await sql.raw(`ANALYZE TABLE \`${TeamSubCouponTableName}\``).execute(obDb);
+
+      const explainCaptured = async (run: () => Promise<unknown>): Promise<string[]> => {
+        const executor = obDb.getExecutor();
+        const spy = vi.spyOn(executor, 'executeQuery');
+        const captured: CompiledQuery[] = [];
+        try {
+          await run();
+          for (const call of spy.mock.calls) {
+            if (call[0] !== undefined) {
+              captured.push(call[0]);
+            }
+          }
+        } finally {
+          spy.mockRestore();
+        }
+        expect(captured.length).toBeGreaterThanOrEqual(1);
+        const plans: string[] = [];
+        for (const q of captured) {
+          const res = await obDb.executeQuery<Record<string, unknown>>(
+            CompiledQuery.raw(`EXPLAIN ${q.sql}`, [...q.parameters])
+          );
+          plans.push(JSON.stringify(res.rows));
+        }
+        return plans;
+      };
+
+      const [byKeyPlan] = await explainCaptured(() =>
+        repo.findByKey({ key: 'explain-ob-coupon-1' })
+      );
+      expect(byKeyPlan).toContain('fg_tsc_key');
+      const [activePlan] = await explainCaptured(() => repo.listActive());
+      expect(activePlan).toContain('fg_tsc_redeemed_expired_id');
+      const [redeemPlan] = await explainCaptured(() =>
+        repo.markRedeemedByKey({ key: 'explain-ob-coupon-1', teamId: createEntityId() })
+      );
+      expect(redeemPlan).toContain('fg_tsc_key');
+      const [disablePlan] = await explainCaptured(() =>
+        repo.disableByKeys({ keys: ['explain-ob-coupon-2'] })
+      );
+      expect(disablePlan).toContain('fg_tsc_key');
+    }
   });
 });
 

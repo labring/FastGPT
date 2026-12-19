@@ -1,7 +1,12 @@
 import { sql, type InsertObject } from 'kysely';
 import type z from 'zod';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
-import { OceanBaseRepositoryBase } from '../../../oceanbase/base';
+import {
+  OceanBaseRepositoryBase,
+  parseOceanBaseJsonColumn,
+  sqlBitmaskClear,
+  sqlBitmaskHasNone
+} from '../../../oceanbase/base';
 import { dedupeNonEmptyStrings } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbWriteOptions } from '../../../types';
@@ -23,21 +28,15 @@ import {
 
 const DEFAULT_SUB_COUPON_EXPIRE_MS = 7 * 24 * 60 * 60 * 1000;
 
+/** 区分缺失 `redeemedAt`（bit=0）与历史显式 `null`（bit=1）：列表排除显式 null，核销兼容 null。 */
+const TEAM_SUB_COUPON_NULL_MASK_BITS = {
+  redeemedAt: 1 << 0
+} as const;
+
 type CreateTeamSubCouponSubWriteOutput = z.output<typeof CreateTeamSubCouponSubWriteSchema>;
 
-const parseJsonValue = (raw: unknown): unknown => {
-  if (raw === null || raw === undefined) {
-    return undefined;
-  }
-  if (typeof raw === 'string') {
-    try {
-      return JSON.parse(raw);
-    } catch {
-      return raw;
-    }
-  }
-  return raw;
-};
+const parseJsonValue = (raw: unknown): unknown =>
+  raw === null || raw === undefined ? undefined : parseOceanBaseJsonColumn(raw);
 
 const buildSubDoc = (sub: CreateTeamSubCouponSubWriteOutput) => ({
   type: sub.type,
@@ -111,6 +110,8 @@ export class OceanBaseTeamSubCouponRepository
       .selectFrom(TeamSubCouponTableName)
       .select(['coupon_key', 'subscriptions_json', 'expired_at'])
       .where('redeemed_at', 'is', null)
+      // 管理端列表对齐 Mongo `{ redeemedAt: { $exists: false } }`：排除显式 null 历史券。
+      .where(sqlBitmaskHasNone('explicit_null_mask', TEAM_SUB_COUPON_NULL_MASK_BITS.redeemedAt))
       .where('expired_at', 'is not', null)
       .where('expired_at', '>', sql<Date>`UTC_TIMESTAMP(3)`)
       .orderBy('expired_at', 'asc')
@@ -131,8 +132,11 @@ export class OceanBaseTeamSubCouponRepository
     items,
     tx
   }: { items: readonly CreateTeamSubCouponWriteInput[] } & DbWriteOptions): Promise<number> {
+    // 首行先校验并绑定会话执行器，确保外方言 tx + 非法非空载荷仍先抛 DbConfigurationError。
+    const executor = this.db(tx);
     if (items.length === 0) {
-      return this.insertChunked({ rows: [], constraint: 'fg_tsc_key', tx });
+      void executor;
+      return 0;
     }
 
     const now = new Date();
@@ -155,11 +159,13 @@ export class OceanBaseTeamSubCouponRepository
           created_at: createdAt,
           redeemed_at: parsed.redeemedAt ?? null,
           redeemed_team_id: parsed.redeemedTeamId ?? null,
-          expired_at: expiredAt
+          expired_at: expiredAt,
+          explicit_null_mask: 0
         };
       }
     );
 
+    void executor;
     return this.insertChunked({
       rows,
       constraint: 'fg_tsc_key',
@@ -182,7 +188,11 @@ export class OceanBaseTeamSubCouponRepository
       .updateTable(TeamSubCouponTableName)
       .set({
         redeemed_at: sql<Date>`UTC_TIMESTAMP(3)`,
-        redeemed_team_id: normalizedTeamId
+        redeemed_team_id: normalizedTeamId,
+        explicit_null_mask: sqlBitmaskClear(
+          'explicit_null_mask',
+          TEAM_SUB_COUPON_NULL_MASK_BITS.redeemedAt
+        )
       })
       .where('coupon_key', '=', key)
       .where('redeemed_at', 'is', null)

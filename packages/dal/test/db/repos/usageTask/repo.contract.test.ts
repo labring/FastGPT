@@ -1,11 +1,18 @@
 import { createHash } from 'node:crypto';
-import type { Kysely } from 'kysely';
+import { CompiledQuery, sql, type Kysely } from 'kysely';
 import { Types, type Model } from 'mongoose';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ZodError } from 'zod';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { UsageItemTypeEnum, UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbConfigurationError } from '@fastgpt/dal/db/errors';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
+import { TeamSubscriptionRepoToken } from '@fastgpt/dal/db/repos/teamSubscription/repo';
+import { UsageRepoToken } from '@fastgpt/dal/db/repos/usage/repo';
+import { UsageItemRepoToken } from '@fastgpt/dal/db/repos/usageItem/repo';
 import { UsageTaskRepoToken } from '@fastgpt/dal/db/repos/usageTask/repo';
 import type { StoredUsage } from '@fastgpt/dal/db/repos/usageTask/repo.type';
 import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
@@ -134,6 +141,41 @@ describe('UsageTaskRepository OceanBase DDL, L0 SQL & runtime boundaries', () =>
       await expect(register({ ...event, teamId: '' })).rejects.toThrow(DbConfigurationError);
     } finally {
       await harness.close();
+    }
+  });
+
+  it('fails closed before entering callback for mixed OB+Mongo transaction token sets in hybrid mode', async () => {
+    const { db } = createMockOceanBaseKysely(() => ({ rows: [] }));
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      fallbackMongo: {
+        mainWriteUrl: 'mongodb://127.0.0.1:27017/fastgpt'
+      },
+      oceanBaseExecutorResolver: () => db
+    });
+
+    const mixedTokenSets = [
+      // Pro settlement.ts:233-239
+      [
+        UsageTaskRepoToken,
+        UsageRepoToken,
+        UsageItemRepoToken,
+        TeamSubscriptionRepoToken,
+        TeamRepoToken
+      ],
+      // Main delete/processor.ts:155
+      [UsageTaskRepoToken, TeamSubscriptionRepoToken, TeamRepoToken],
+      // Main reTrainingCollection.ts:110
+      [DatasetCollectionRepoToken, UsageRepoToken, UsageItemRepoToken, S3TtlRepoToken]
+    ] as const;
+
+    for (const repos of mixedTokenSets) {
+      const callback = vi.fn(async () => 'should-not-run');
+      await expect(runInTransaction(callback, { repos: [...repos] })).rejects.toThrow(
+        DbConfigurationError
+      );
+      expect(callback).not.toHaveBeenCalled();
     }
   });
 });
@@ -500,6 +542,132 @@ describe('UsageTaskRepository dual-engine contract suite', () => {
           async (tx) => {
             expect(await repo.hasPending(expiredTeam, tx)).toBe(true);
             expect((await repo.readBatch(expiredTeam, 10, tx)).events).toEqual([reusedEvent]);
+          },
+          { repos: [UsageTaskRepoToken] }
+        );
+
+        // 过期 pending 任务反例：即使尚未物理清理，所有读/抢占/阻塞/结算路径均不可见
+        const expiredPendingEvent = makeAppendEvent({
+          eventId: createEntityId(),
+          teamId: createEntityId()
+        });
+        await ctx.insertRawRow({
+          table: UsageTaskTableName,
+          row: {
+            _id: expiredPendingEvent.eventId,
+            team_id: expiredPendingEvent.teamId,
+            created_at: past,
+            payload_hash: buildCanonicalHash(expiredPendingEvent),
+            status: 'pending',
+            payload_json: JSON.stringify(expiredPendingEvent),
+            expires_at: past
+          }
+        });
+        const activeTeamsAfterExpiredPending: string[] = [];
+        for await (const tid of repo.pendingTeams()) {
+          activeTeamsAfterExpiredPending.push(tid);
+        }
+        expect(activeTeamsAfterExpiredPending).not.toContain(expiredPendingEvent.teamId);
+        await runInTransaction(
+          async (tx) => {
+            expect(await repo.hasPending(expiredPendingEvent.teamId, tx)).toBe(false);
+            expect(await repo.readBatch(expiredPendingEvent.teamId, 10, tx)).toEqual({
+              events: [],
+              invalid: [],
+              hasMore: false
+            });
+            await expect(
+              repo.block(expiredPendingEvent.teamId, [expiredPendingEvent.eventId], 'late', tx)
+            ).rejects.toThrow('Usage block count mismatch');
+            await expect(
+              repo.settle(expiredPendingEvent.teamId, [expiredPendingEvent], tx)
+            ).rejects.toThrow('Usage settlement count mismatch');
+          },
+          { repos: [UsageTaskRepoToken] }
+        );
+
+        // settle 大小写 24-hex eventId 归一化命中 & block/settle 非法 ID 写前零 SQL 拒绝（ZodError）
+        const upperTeamId = createEntityId();
+        const upperEvent = makeAppendEvent({ teamId: upperTeamId });
+        expect(await repo.register(upperEvent)).toBe(true);
+        const obDb = getOceanBaseDb();
+        await runInTransaction(
+          async (tx) => {
+            const executorProto = Object.getPrototypeOf(obDb.getExecutor()) as {
+              executeQuery: (compiled: CompiledQuery) => Promise<unknown>;
+            };
+            const preWriteSpy = vi.spyOn(executorProto, 'executeQuery');
+            try {
+              await expect(repo.block(upperTeamId, ['invalid-id'], 'bad', tx)).rejects.toThrow(
+                ZodError
+              );
+              await expect(
+                repo.settle(upperTeamId, [{ ...upperEvent, eventId: 'invalid-id' }], tx)
+              ).rejects.toThrow(ZodError);
+              await expect(
+                repo.settle(
+                  upperTeamId,
+                  [{ ...upperEvent, usageId: 'invalid-id' } as StoredUsage],
+                  tx
+                )
+              ).rejects.toThrow(ZodError);
+              expect(preWriteSpy).not.toHaveBeenCalled();
+            } finally {
+              preWriteSpy.mockRestore();
+            }
+            await repo.settle(
+              upperTeamId,
+              [{ ...upperEvent, eventId: upperEvent.eventId.toUpperCase() }],
+              tx
+            );
+            expect(await repo.hasPending(upperTeamId, tx)).toBe(false);
+          },
+          { repos: [UsageTaskRepoToken] }
+        );
+
+        // 真实 SeekDB EXPLAIN 验证
+        await sql.raw(`ANALYZE TABLE \`${UsageTaskTableName}\``).execute(obDb);
+        const explainCaptured = async (run: () => Promise<unknown>): Promise<string[]> => {
+          const executorProto = Object.getPrototypeOf(obDb.getExecutor()) as {
+            executeQuery: (compiled: CompiledQuery) => Promise<unknown>;
+          };
+          const spy = vi.spyOn(executorProto, 'executeQuery');
+          const captured: CompiledQuery[] = [];
+          try {
+            await run();
+            for (const call of spy.mock.calls) {
+              if (call[0] !== undefined) {
+                captured.push(call[0]);
+              }
+            }
+          } finally {
+            spy.mockRestore();
+          }
+          expect(captured.length).toBeGreaterThanOrEqual(1);
+          const plans: string[] = [];
+          for (const q of captured) {
+            const res = await obDb.executeQuery<Record<string, unknown>>(
+              CompiledQuery.raw(`EXPLAIN ${q.sql}`, [...q.parameters])
+            );
+            plans.push(JSON.stringify(res.rows));
+          }
+          return plans;
+        };
+
+        const [pendingTeamsPlan] = await explainCaptured(async () => {
+          for await (const _ of repo.pendingTeams()) {
+            break;
+          }
+        });
+        expect(pendingTeamsPlan).toContain('fg_usage_task_status_team');
+        await runInTransaction(
+          async (tx) => {
+            const [hasPendingPlan] = await explainCaptured(() => repo.hasPending(expiredTeam, tx));
+            expect(hasPendingPlan).toContain('fg_usage_task_team_status_ctime');
+            const [readBatchPlan] = await explainCaptured(() =>
+              repo.readBatch(expiredTeam, 10, tx)
+            );
+            expect(readBatchPlan).toContain('fg_usage_task_team_status_ctime');
           },
           { repos: [UsageTaskRepoToken] }
         );

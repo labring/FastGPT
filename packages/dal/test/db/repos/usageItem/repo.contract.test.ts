@@ -1,6 +1,6 @@
-import { sql, type Kysely } from 'kysely';
+import { CompiledQuery, sql, type Kysely } from 'kysely';
 import { mongo, Mongoose, Schema, Types, type Model } from 'mongoose';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
@@ -1116,6 +1116,247 @@ describe('UsageItemRepository contract suite', () => {
         }
       );
 
+      it('preserves decimal precision, backfills null name/time on upsert without overwriting, enforces 360d TTL, and validates createMany session on line 1', async () => {
+        const repo = injectRepo(UsageItemRepoToken);
+        const teamId = createEntityId();
+        const usageId = createEntityId();
+        const modelId = createEntityId();
+        const expiredTime = new Date(Date.now() - 361 * 24 * 60 * 60 * 1000);
+        const recentTime = new Date(Date.now() - 24 * 60 * 60 * 1000);
+        const backfillTime = new Date('2026-12-10T10:20:30.000Z');
+
+        // 1. 有限小数连续增量无损回读（对齐 Mongo Number 与 OceanBase DOUBLE）
+        await repo.createMany({
+          items: [
+            {
+              teamId,
+              usageId,
+              name: 'Fractional Item',
+              itemType: UsageItemTypeEnum.training_vector,
+              modelId,
+              amount: 0.1,
+              inputTokens: 1,
+              outputTokens: 0.5,
+              cacheReadTokens: 0.25,
+              cacheCreationTokens: 0.5,
+              charsLength: 1.5,
+              pages: 0.5,
+              count: 0.25,
+              time: recentTime
+            }
+          ]
+        });
+        for (let i = 0; i < 2; i += 1) {
+          await repo.incrementOne({
+            data: {
+              teamId,
+              usageId,
+              itemType: UsageItemTypeEnum.training_vector,
+              modelId,
+              amountDelta: 0.15,
+              inputTokensDelta: 0.5,
+              outputTokensDelta: 0.25,
+              cacheReadTokensDelta: 0.5,
+              cacheCreationTokensDelta: 0.25,
+              charsLengthDelta: 0.75,
+              pagesDelta: 0.25,
+              countDelta: 0.25
+            }
+          });
+        }
+        const [fractionalRow] = await repo.listByUsageIds({ teamId, usageIds: [usageId] });
+        expect(fractionalRow?.amount).toBeCloseTo(0.4, 6);
+        expect(fractionalRow?.inputTokens).toBeCloseTo(2, 6);
+        expect(fractionalRow?.outputTokens).toBeCloseTo(1, 6);
+        expect(fractionalRow?.cacheReadTokens).toBeCloseTo(1.25, 6);
+        expect(fractionalRow?.cacheCreationTokens).toBeCloseTo(1, 6);
+        expect(fractionalRow?.charsLength).toBeCloseTo(3, 6);
+        expect(fractionalRow?.pages).toBeCloseTo(1, 6);
+        expect(fractionalRow?.count).toBeCloseTo(0.75, 6);
+
+        // 2. upsertName 命中 name/time 为 null 的旧行时补齐，且不覆盖已有值
+        const nullMetaUsageId = createEntityId();
+        const keepMetaUsageId = createEntityId();
+        const keepTime = new Date(recentTime.getTime());
+        await ctx.insertRawRow(
+          ctx.dialect === 'mongo'
+            ? {
+                table: UsageItemCollectionName,
+                row: {
+                  _id: new Types.ObjectId(),
+                  teamId: new Types.ObjectId(teamId),
+                  usageId: new Types.ObjectId(nullMetaUsageId),
+                  name: null,
+                  time: null,
+                  amount: 1,
+                  itemType: UsageItemTypeEnum.training_qa,
+                  modelId
+                }
+              }
+            : {
+                table: UsageItemTableName,
+                row: {
+                  _id: createEntityId(),
+                  team_id: teamId,
+                  usage_id: nullMetaUsageId,
+                  name: null,
+                  time: null,
+                  amount: 1,
+                  item_type: UsageItemTypeEnum.training_qa,
+                  model_id: modelId
+                }
+              }
+        );
+        await ctx.insertRawRow(
+          ctx.dialect === 'mongo'
+            ? {
+                table: UsageItemCollectionName,
+                row: {
+                  _id: new Types.ObjectId(),
+                  teamId: new Types.ObjectId(teamId),
+                  usageId: new Types.ObjectId(keepMetaUsageId),
+                  name: 'Keep Name',
+                  time: keepTime,
+                  amount: 1,
+                  itemType: UsageItemTypeEnum.training_qa,
+                  modelId
+                }
+              }
+            : {
+                table: UsageItemTableName,
+                row: {
+                  _id: createEntityId(),
+                  team_id: teamId,
+                  usage_id: keepMetaUsageId,
+                  name: 'Keep Name',
+                  time: keepTime,
+                  amount: 1,
+                  item_type: UsageItemTypeEnum.training_qa,
+                  model_id: modelId
+                }
+              }
+        );
+        await repo.incrementOne({
+          data: {
+            teamId,
+            usageId: nullMetaUsageId,
+            itemType: UsageItemTypeEnum.training_qa,
+            modelId,
+            upsertName: 'Filled Name',
+            occurredAt: backfillTime,
+            amountDelta: 2
+          }
+        });
+        await repo.incrementOne({
+          data: {
+            teamId,
+            usageId: keepMetaUsageId,
+            itemType: UsageItemTypeEnum.training_qa,
+            modelId,
+            upsertName: 'Should Not Overwrite',
+            occurredAt: backfillTime,
+            amountDelta: 2
+          }
+        });
+        const [filledRow] = await repo.listByUsageIds({ teamId, usageIds: [nullMetaUsageId] });
+        expect(filledRow).toMatchObject({ name: 'Filled Name', amount: 3 });
+        expect(filledRow?.time).toEqual(backfillTime);
+        const [keptRow] = await repo.listByUsageIds({ teamId, usageIds: [keepMetaUsageId] });
+        expect(keptRow).toMatchObject({ name: 'Keep Name', amount: 3 });
+        expect(keptRow?.time).toEqual(keepTime);
+
+        // 3. OceanBase 内联 360 天 TTL 过滤（保留无时间历史明细，隐藏/不更新过期行）
+        if (ctx.dialect === 'oceanbase') {
+          const ttlUsageId = createEntityId();
+          const expiredRowId = createEntityId();
+          const timelessRowId = createEntityId();
+          await ctx.insertRawRow({
+            table: UsageItemTableName,
+            row: {
+              _id: expiredRowId,
+              team_id: teamId,
+              usage_id: ttlUsageId,
+              name: 'Expired Item',
+              amount: 5,
+              item_type: UsageItemTypeEnum.training_vector,
+              model_id: modelId,
+              time: expiredTime
+            }
+          });
+          await ctx.insertRawRow({
+            table: UsageItemTableName,
+            row: {
+              _id: timelessRowId,
+              team_id: teamId,
+              usage_id: ttlUsageId,
+              name: 'Timeless Item',
+              amount: 2,
+              item_type: UsageItemTypeEnum.training_qa,
+              model_id: modelId,
+              time: null
+            }
+          });
+
+          const visible = await repo.listByUsageIds({ teamId, usageIds: [ttlUsageId] });
+          expect(visible.map((r) => r._id)).toEqual([timelessRowId]);
+          const visibleKeys = await repo.listTrainingKeysByUsageId({ teamId, usageId: ttlUsageId });
+          expect(visibleKeys).toEqual([{ itemType: UsageItemTypeEnum.training_qa, modelId }]);
+
+          // 无 upsertName 累加不可命中过期行，也不刷新其时间
+          await repo.incrementOne({
+            data: {
+              teamId,
+              usageId: ttlUsageId,
+              itemType: UsageItemTypeEnum.training_vector,
+              modelId,
+              amountDelta: 99
+            }
+          });
+          const rawExpired = await getOceanBaseDb()
+            .selectFrom(UsageItemTableName)
+            .select(['amount', 'time'])
+            .where('_id', '=', expiredRowId)
+            .executeTakeFirstOrThrow();
+          expect(rawExpired.amount).toBe(5);
+          expect(rawExpired.time?.getTime()).toBeLessThan(Date.now() - 360 * 24 * 60 * 60 * 1000);
+
+          // 带 upsertName 时应新建活跃明细而非修改已过期行
+          await repo.incrementOne({
+            data: {
+              teamId,
+              usageId: ttlUsageId,
+              itemType: UsageItemTypeEnum.training_vector,
+              modelId,
+              upsertName: 'Fresh After TTL',
+              amountDelta: 7
+            }
+          });
+          const afterUpsert = await repo.listByUsageIds({ teamId, usageIds: [ttlUsageId] });
+          expect(afterUpsert.map((r) => r.name).sort()).toEqual([
+            'Fresh After TTL',
+            'Timeless Item'
+          ]);
+
+          // 4. createMany 外方言会话 + 非法非空载荷首行抛 DbConfigurationError（而非 ZodError）
+          const foreignManaged = createManagedDbSession({
+            dialect: 'mongo',
+            datasource: 'main',
+            nativeTx: {}
+          });
+          try {
+            await expect(
+              repo.createMany({
+                // @ts-expect-error 故意传入非法非空载荷，验证首行先拒绝外方言会话而非抛 ZodError
+                items: [{}],
+                tx: foreignManaged.session
+              })
+            ).rejects.toThrow(DbConfigurationError);
+          } finally {
+            foreignManaged.dispose('aborted');
+          }
+        }
+      });
+
       it('uses usageId_hashed index in Mongo explain and fg_usage_items_usage_id B-tree index in OceanBase EXPLAIN', async () => {
         const repo = injectRepo(UsageItemRepoToken);
         const teamId = createEntityId();
@@ -1155,12 +1396,51 @@ describe('UsageItemRepository contract suite', () => {
           expect(keysExplain.hasSort).toBe(false);
           expect(keysExplain.usesIndex('usageId_hashed')).toBe(true);
         } else {
-          const explainRes =
-            await sql`EXPLAIN SELECT * FROM \`usage_items\` WHERE \`team_id\` = ${teamId} AND \`usage_id\` = ${usageId} ORDER BY \`_id\` ASC`.execute(
-              getOceanBaseDb()
-            );
-          const planText = JSON.stringify(explainRes.rows);
-          expect(planText).toContain('fg_usage_items_usage_id');
+          const obDb = getOceanBaseDb();
+          await repo.createMany({
+            items: Array.from({ length: 30 }, (_, idx) => ({
+              teamId: createEntityId(),
+              usageId: createEntityId(),
+              name: `Noise ${idx}`,
+              itemType: UsageItemTypeEnum.training_vector,
+              amount: 1
+            }))
+          });
+          await sql.raw(`ANALYZE TABLE \`${UsageItemTableName}\``).execute(obDb);
+
+          const explainCaptured = async (run: () => Promise<unknown>): Promise<string[]> => {
+            const executor = obDb.getExecutor();
+            const spy = vi.spyOn(executor, 'executeQuery');
+            const captured: CompiledQuery[] = [];
+            try {
+              await run();
+              for (const call of spy.mock.calls) {
+                if (call[0] !== undefined) {
+                  captured.push(call[0]);
+                }
+              }
+            } finally {
+              spy.mockRestore();
+            }
+            expect(captured.length).toBeGreaterThanOrEqual(1);
+            const plans: string[] = [];
+            for (const q of captured) {
+              const res = await obDb.executeQuery<Record<string, unknown>>(
+                CompiledQuery.raw(`EXPLAIN ${q.sql}`, [...q.parameters])
+              );
+              plans.push(JSON.stringify(res.rows));
+            }
+            return plans;
+          };
+
+          const [listPlan] = await explainCaptured(() =>
+            repo.listByUsageIds({ teamId, usageIds: [usageId] })
+          );
+          expect(listPlan).toContain('fg_usage_items_usage_id');
+          const [keysPlan] = await explainCaptured(() =>
+            repo.listTrainingKeysByUsageId({ teamId, usageId })
+          );
+          expect(keysPlan).toContain('fg_usage_items_usage_id');
         }
       });
     });

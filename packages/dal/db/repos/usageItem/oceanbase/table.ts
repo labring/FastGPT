@@ -8,15 +8,15 @@ export type UsageItemOceanBaseRow = {
   amount: number | null;
   item_type: number | null;
   time: Date | null;
-  input_tokens: string | number | null;
-  output_tokens: string | number | null;
-  total_tokens: string | number | null;
-  cache_read_tokens: string | number | null;
-  cache_creation_tokens: string | number | null;
-  chars_length: string | number | null;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  total_tokens: number | null;
+  cache_read_tokens: number | null;
+  cache_creation_tokens: number | null;
+  chars_length: number | null;
   duration: number | null;
-  pages: string | number | null;
-  count: string | number | null;
+  pages: number | null;
+  count: number | null;
   model_id: string | null;
   model: string | null;
 };
@@ -39,15 +39,15 @@ export const USAGE_ITEM_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`usage_item
   \`amount\` DOUBLE NULL,
   \`item_type\` INT NULL,
   \`time\` DATETIME(3) NULL,
-  \`input_tokens\` BIGINT NULL,
-  \`output_tokens\` BIGINT NULL,
-  \`total_tokens\` BIGINT NULL,
-  \`cache_read_tokens\` BIGINT NULL,
-  \`cache_creation_tokens\` BIGINT NULL,
-  \`chars_length\` BIGINT NULL,
+  \`input_tokens\` DOUBLE NULL,
+  \`output_tokens\` DOUBLE NULL,
+  \`total_tokens\` DOUBLE NULL,
+  \`cache_read_tokens\` DOUBLE NULL,
+  \`cache_creation_tokens\` DOUBLE NULL,
+  \`chars_length\` DOUBLE NULL,
   \`duration\` DOUBLE NULL,
-  \`pages\` BIGINT NULL,
-  \`count\` BIGINT NULL,
+  \`pages\` DOUBLE NULL,
+  \`count\` DOUBLE NULL,
   \`model_id\` VARCHAR(255) NULL,
   \`model\` VARCHAR(255) NULL,
   PRIMARY KEY (\`_id\`),

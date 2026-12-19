@@ -1,4 +1,4 @@
-import { sql, type InsertObject, type Kysely, type SqlBool } from 'kysely';
+import { sql, type InsertObject, type Kysely, type RawBuilder, type SqlBool } from 'kysely';
 import type z from 'zod';
 import {
   createEntityId,
@@ -7,6 +7,7 @@ import {
 } from '@fastgpt/global/common/string/entityId';
 import { getUsedCacheTokens } from '@fastgpt/global/support/wallet/usage/tools';
 import {
+  compareOceanBaseUtf8,
   DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
   OceanBaseRepositoryBase
 } from '../../../oceanbase/base';
@@ -26,6 +27,13 @@ import {
 import { UsageItemTableName, type UsageItemDatabase, type UsageItemOceanBaseRow } from './table';
 
 type ParsedIncrementUsageItem = z.output<typeof IncrementUsageItemWriteSchema>;
+
+/** 与 Mongo `usageItem/mongo/schema.ts` 的 `USAGE_ITEM_TTL_SECONDS` 保持 360 天等价。 */
+const USAGE_ITEM_TTL_SECONDS = 360 * 24 * 60 * 60;
+
+/** 保留无时间历史明细语义（Mongo TTL 不回收缺失或 `null` 时间字段的文档）。 */
+const notExpiredUsageItemPredicate = (): RawBuilder<SqlBool> =>
+  sql<SqlBool>`(${sql.ref('time')} IS NULL OR ${sql.ref('time')} > DATE_SUB(UTC_TIMESTAMP(3), INTERVAL ${sql.raw(String(USAGE_ITEM_TTL_SECONDS))} SECOND))`;
 
 const toNullableNumber = (value: string | number | null): number | null =>
   value === null ? null : Number(value);
@@ -124,6 +132,16 @@ export class OceanBaseUsageItemRepository
       .updateTable(UsageItemTableName)
       .set({
         amount: sql`COALESCE(${sql.ref('amount')}, 0) + ${parsed.amountDelta}`,
+        ...(parsed.upsertName !== undefined
+          ? {
+              // 对齐 Mongo `$ifNull`：仅在旧行 name/time 为 NULL 时补齐，不覆盖已有值（含空串 name）。
+              name: sql`COALESCE(${sql.ref('name')}, ${parsed.upsertName})`,
+              time:
+                parsed.occurredAt !== undefined
+                  ? sql`COALESCE(${sql.ref('time')}, ${parsed.occurredAt})`
+                  : sql`COALESCE(${sql.ref('time')}, UTC_TIMESTAMP(3))`
+            }
+          : {}),
         ...(parsed.inputTokensDelta !== undefined
           ? {
               input_tokens: sql`COALESCE(${sql.ref('input_tokens')}, 0) + ${parsed.inputTokensDelta}`
@@ -161,7 +179,8 @@ export class OceanBaseUsageItemRepository
       })
       .where('team_id', '=', parsed.teamId)
       .where('usage_id', '=', parsed.usageId)
-      .where('item_type', '=', parsed.itemType);
+      .where('item_type', '=', parsed.itemType)
+      .where(notExpiredUsageItemPredicate());
 
     if (parsed.modelId !== undefined) {
       const targetModelId = parsed.modelId;
@@ -191,8 +210,11 @@ export class OceanBaseUsageItemRepository
     items,
     tx
   }: { items: readonly CreateUsageItemWriteInput[] } & DbWriteOptions): Promise<number> {
+    // 首行先校验并绑定会话执行器，确保外方言 tx + 非法非空载荷仍先抛 DbConfigurationError。
+    const executor = this.db(tx);
     if (items.length === 0) {
-      return this.insertChunked({ rows: [], tx });
+      void executor;
+      return 0;
     }
 
     const now = new Date();
@@ -223,6 +245,7 @@ export class OceanBaseUsageItemRepository
       };
     });
 
+    void executor;
     return this.insertChunked({ rows, tx });
   }
 
@@ -251,12 +274,13 @@ export class OceanBaseUsageItemRepository
         .selectAll()
         .where('team_id', '=', normalizedTeamId)
         .where('usage_id', 'in', chunk)
+        .where(notExpiredUsageItemPredicate())
         .orderBy('_id', 'asc')
         .execute();
       allRows.push(...rows);
     }
 
-    allRows.sort((a, b) => (a._id < b._id ? -1 : a._id > b._id ? 1 : 0));
+    allRows.sort((a, b) => compareOceanBaseUtf8(a._id, b._id));
     return this.parseList(allRows.map((row) => this.mapRow(row)));
   }
 
@@ -278,6 +302,7 @@ export class OceanBaseUsageItemRepository
       .select(['item_type', 'model_id'])
       .where('team_id', '=', normalizedTeamId)
       .where('usage_id', '=', normalizedUsageId)
+      .where(notExpiredUsageItemPredicate())
       .execute();
 
     return this.parseList(
@@ -337,6 +362,7 @@ export class OceanBaseUsageItemRepository
         .selectFrom(UsageItemTableName)
         .select(['team_id', 'usage_id', 'item_type', 'model_id'])
         .where('usage_id', 'in', chunk)
+        .where(notExpiredUsageItemPredicate())
         .execute();
       for (const row of existingRows) {
         if (row.item_type === null) {

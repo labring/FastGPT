@@ -1,4 +1,4 @@
-import { sql, type Kysely } from 'kysely';
+import { CompiledQuery, sql, type Kysely } from 'kysely';
 import { Schema, Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
@@ -445,6 +445,75 @@ describe.each(
     await expect(repo.findById({ id: 'bad', tx: wrongDatasourceManaged.session })).rejects.toThrow(
       DbConfigurationError
     );
+
+    if (ctx.dialect === 'oceanbase') {
+      const obDb = getDbRuntime('oceanbase').getOceanBaseExecutorResolver()({
+        datasource: 'main',
+        useReadReplica: false
+      }) as Kysely<TeamDiscountCouponDatabase>;
+      const targetTeam = createEntityId();
+      const targetId = createEntityId();
+      const future = new Date(Date.now() + 7 * 24 * 3600 * 1000);
+      await ctx.insertRawRow({
+        table: TeamDiscountCouponTableName,
+        row: {
+          _id: targetId,
+          team_id: targetTeam,
+          type: DiscountCouponTypeEnum.monthStandardDiscount70,
+          expired_time: future,
+          create_time: new Date()
+        }
+      });
+      await Promise.all(
+        Array.from({ length: 25 }, () =>
+          ctx.insertRawRow({
+            table: TeamDiscountCouponTableName,
+            row: {
+              _id: createEntityId(),
+              team_id: createEntityId(),
+              type: DiscountCouponTypeEnum.monthStandardDiscount70,
+              expired_time: future,
+              create_time: new Date()
+            }
+          })
+        )
+      );
+      await sql.raw(`ANALYZE TABLE \`${TeamDiscountCouponTableName}\``).execute(obDb);
+
+      const explainCaptured = async (run: () => Promise<unknown>): Promise<string[]> => {
+        const executor = obDb.getExecutor();
+        const spy = vi.spyOn(executor, 'executeQuery');
+        const captured: CompiledQuery[] = [];
+        try {
+          await run();
+          for (const call of spy.mock.calls) {
+            if (call[0] !== undefined) {
+              captured.push(call[0]);
+            }
+          }
+        } finally {
+          spy.mockRestore();
+        }
+        expect(captured.length).toBeGreaterThanOrEqual(1);
+        const plans: string[] = [];
+        for (const q of captured) {
+          const res = await obDb.executeQuery<Record<string, unknown>>(
+            CompiledQuery.raw(`EXPLAIN ${q.sql}`, [...q.parameters])
+          );
+          plans.push(JSON.stringify(res.rows));
+        }
+        return plans;
+      };
+
+      const [findPlan] = await explainCaptured(() =>
+        repo.findById({ id: targetId, teamId: targetTeam })
+      );
+      expect(findPlan).toContain('TABLE GET');
+      const [listPlan] = await explainCaptured(() => repo.listByTeam({ teamId: targetTeam }));
+      expect(listPlan).toContain('fg_tdc_team_create_id');
+      const [deletePlan] = await explainCaptured(() => repo.deleteByTeam({ teamId: targetTeam }));
+      expect(deletePlan).toContain('fg_tdc_team_create_id');
+    }
   });
 });
 

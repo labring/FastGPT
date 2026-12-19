@@ -13,9 +13,16 @@ import {
   toUniqueEntityIds
 } from '@fastgpt/global/common/string/entityId';
 import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
+import { DbError } from '../../../errors';
 import {
+  compareOceanBaseUtf8,
   DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
-  OceanBaseRepositoryBase
+  escapeOceanBaseLikePattern,
+  OceanBaseRepositoryBase,
+  parseOceanBaseJsonColumn,
+  sqlBitmaskHasAny,
+  sqlBitmaskHasNone,
+  sqlLikeWithEscape
 } from '../../../oceanbase/base';
 import { clampQueryLimit, clampQueryOffset, PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
@@ -76,19 +83,20 @@ type ParsedTimezoneMode =
   | { kind: 'fixed'; offsetMinutes: number }
   | { kind: 'iana'; timezone: string };
 
-const escapeLikePattern = (value: string): string =>
-  value.replaceAll('!', '!!').replaceAll('%', '!%').replaceAll('_', '!_');
+/** 与 Mongo `usage/mongo/schema.ts` 的 `USAGE_TTL_SECONDS` 保持 360 天等价。 */
+const USAGE_TTL_SECONDS = 360 * 24 * 60 * 60;
 
-const parseLegacyListJson = (raw: unknown): unknown => {
-  if (typeof raw !== 'string') {
-    return raw;
-  }
-  try {
-    return JSON.parse(raw);
-  } catch {
-    return raw;
-  }
-};
+/** 区分历史缺字段（bit=0）与显式 `null`（bit=1），对齐 Mongo `$exists` 与 `$inc` TypeMismatch 语义。 */
+const USAGE_NULL_MASK_BITS = {
+  source: 1 << 0,
+  appName: 1 << 1,
+  datasetId: 1 << 2,
+  trainingCollectionId: 1 << 3,
+  totalPoints: 1 << 4
+} as const;
+
+const notExpiredUsagePredicate = (): RawBuilder<SqlBool> =>
+  sql<SqlBool>`${sql.ref('time')} > DATE_SUB(UTC_TIMESTAMP(3), INTERVAL ${sql.raw(String(USAGE_TTL_SECONDS))} SECOND)`;
 
 const parseTimezoneMode = (timezone: string): ParsedTimezoneMode => {
   if (timezone === 'UTC' || timezone === 'GMT') {
@@ -201,7 +209,7 @@ export class OceanBaseUsageRepository
       appId: row.app_id,
       skillId: row.skill_id,
       datasetId: row.dataset_id,
-      list: parseLegacyListJson(row.list_json)
+      list: parseOceanBaseJsonColumn(row.list_json)
     };
   }
 
@@ -251,7 +259,7 @@ export class OceanBaseUsageRepository
 
     const appNamePattern =
       projectName !== undefined && projectName.length > 0
-        ? `%${escapeLikePattern(projectName.toLowerCase())}%`
+        ? `%${escapeOceanBaseLikePattern(projectName.toLowerCase())}%`
         : undefined;
 
     return {
@@ -272,7 +280,8 @@ export class OceanBaseUsageRepository
     let q = query
       .where('team_id', '=', filter.teamId)
       .where('time', '>=', filter.dateStart)
-      .where('time', '<=', filter.dateEnd);
+      .where('time', '<=', filter.dateEnd)
+      .where(notExpiredUsagePredicate());
 
     if (cursor !== undefined) {
       q = q.where('_id', '<', cursor);
@@ -296,11 +305,26 @@ export class OceanBaseUsageRepository
         filter.sources.length === 1
           ? q.where('source', '=', filter.sources[0]!)
           : q.where('source', 'in', filter.sources);
+    } else {
+      // 对齐 Mongo `source: { $exists: true }`：允许显式 null，排除历史缺键行。
+      q = q.where((eb) =>
+        eb.or([
+          eb('source', 'is not', null),
+          sqlBitmaskHasAny('explicit_null_mask', USAGE_NULL_MASK_BITS.source)
+        ])
+      );
     }
 
     if (filter.appNamePattern !== undefined) {
-      const pattern = filter.appNamePattern;
-      q = q.where(sql<SqlBool>`LOWER(${sql.ref('app_name')}) LIKE ${pattern} ESCAPE '!'`);
+      q = q.where(sqlLikeWithEscape(sql`LOWER(${sql.ref('app_name')})`, filter.appNamePattern));
+    } else {
+      // 对齐 Mongo `appName: { $exists: true }`：允许显式 null，排除历史缺键行。
+      q = q.where((eb) =>
+        eb.or([
+          eb('app_name', 'is not', null),
+          sqlBitmaskHasAny('explicit_null_mask', USAGE_NULL_MASK_BITS.appName)
+        ])
+      );
     }
 
     return q;
@@ -321,14 +345,45 @@ export class OceanBaseUsageRepository
             ? { time: sql`UTC_TIMESTAMP(3)` }
             : {})
       })
-      .where('_id', '=', parsed.usageId);
+      .where('_id', '=', parsed.usageId)
+      .where(notExpiredUsagePredicate())
+      // 对齐 Mongo 原生 `$inc`：缺字段按 0 累加，显式 null 拒绝修改并抛 TypeMismatch（code 14）。
+      .where((eb) =>
+        eb.not(
+          eb.and([
+            eb('total_points', 'is', null),
+            sqlBitmaskHasAny('explicit_null_mask', USAGE_NULL_MASK_BITS.totalPoints)
+          ])
+        )
+      );
 
     if (parsed.teamId !== undefined) {
       query = query.where('team_id', '=', parsed.teamId);
     }
 
     const res = await query.executeTakeFirst();
-    return Number(res?.numUpdatedRows ?? 0n) > 0 ? 1 : 0;
+    if (Number(res?.numUpdatedRows ?? 0n) > 0) {
+      return 1;
+    }
+
+    let nullCheck = executor
+      .selectFrom(UsageTableName)
+      .select('_id')
+      .where('_id', '=', parsed.usageId)
+      .where(notExpiredUsagePredicate())
+      .where('total_points', 'is', null)
+      .where(sqlBitmaskHasAny('explicit_null_mask', USAGE_NULL_MASK_BITS.totalPoints));
+    if (parsed.teamId !== undefined) {
+      nullCheck = nullCheck.where('team_id', '=', parsed.teamId);
+    }
+    if ((await nullCheck.limit(1).executeTakeFirst()) !== undefined) {
+      throw new DbError({
+        code: 'DB_OPERATION_FAILED',
+        message: `Cannot apply increment to explicit null totalPoints in "${this.tableName}" (id=${parsed.usageId})`,
+        cause: { code: 14 }
+      });
+    }
+    return 0;
   }
 
   private async aggregatePointsByBucket({
@@ -389,7 +444,7 @@ export class OceanBaseUsageRepository
       }
 
       const sortedEntries = Array.from(bucketTotals.entries()).sort(([a], [b]) =>
-        a < b ? -1 : a > b ? 1 : 0
+        compareOceanBaseUtf8(a, b)
       );
       return this.parseList(
         sortedEntries.map(([bucketKey, totalPoints]) => ({
@@ -436,7 +491,8 @@ export class OceanBaseUsageRepository
       dataset_id: parsed.datasetId ?? null,
       training_collection_id: parsed.trainingCollectionId ?? null,
       list_json: null,
-      version: 0
+      version: 0,
+      explicit_null_mask: 0
     };
 
     await this.withUniqueConflict(() =>
@@ -461,8 +517,10 @@ export class OceanBaseUsageRepository
     items,
     tx
   }: { items: readonly CreateUsageWriteInput[] } & DbWriteOptions): Promise<string[]> {
+    // 首行先校验并绑定会话执行器，确保外方言 tx + 非法非空载荷仍先抛 DbConfigurationError。
+    const executor = this.db(tx);
     if (items.length === 0) {
-      await this.insertChunked({ rows: [], tx });
+      void executor;
       return [];
     }
 
@@ -486,10 +544,12 @@ export class OceanBaseUsageRepository
         dataset_id: parsed.datasetId ?? null,
         training_collection_id: parsed.trainingCollectionId ?? null,
         list_json: null,
-        version: 0
+        version: 0,
+        explicit_null_mask: 0
       };
     });
 
+    void executor;
     await this.insertChunked({ rows, tx });
     return rows.map((row) => String(row._id));
   }
@@ -519,8 +579,20 @@ export class OceanBaseUsageRepository
       .where('team_id', '=', parsed.teamId)
       .where('source', '=', UsageSourceEnum.training)
       .where('total_points', '=', 0)
+      .where(notExpiredUsagePredicate())
+      // 对齐 Mongo `{ trainingCollectionId: { $exists: false } }`：拒绝显式 null。
       .where('training_collection_id', 'is', null)
-      .where((eb) => eb.or([eb('dataset_id', '=', parsed.datasetId), eb('dataset_id', 'is', null)]))
+      .where(sqlBitmaskHasNone('explicit_null_mask', USAGE_NULL_MASK_BITS.trainingCollectionId))
+      // 对齐 Mongo `{ $or: [{ datasetId }, { datasetId: { $exists: false } }] }`：拒绝显式 null。
+      .where((eb) =>
+        eb.or([
+          eb('dataset_id', '=', parsed.datasetId),
+          eb.and([
+            eb('dataset_id', 'is', null),
+            sqlBitmaskHasNone('explicit_null_mask', USAGE_NULL_MASK_BITS.datasetId)
+          ])
+        ])
+      )
       .executeTakeFirst();
 
     return Number(result?.numUpdatedRows ?? 0n) > 0;
@@ -583,6 +655,7 @@ export class OceanBaseUsageRepository
         .selectFrom(UsageTableName)
         .select(['_id', 'team_id'])
         .where('_id', 'in', chunk)
+        .where(notExpiredUsagePredicate())
         .execute();
       allRows.push(...rows);
     }
@@ -787,7 +860,7 @@ export class OceanBaseUsageRepository
     return this.aggregatePointsByBucket({
       executor,
       applyWhere: (query) => {
-        let q = query.where('time', '>=', parsedArgs.startTime);
+        let q = query.where('time', '>=', parsedArgs.startTime).where(notExpiredUsagePredicate());
         if (uniqueSources !== undefined) {
           q =
             uniqueSources.length === 1

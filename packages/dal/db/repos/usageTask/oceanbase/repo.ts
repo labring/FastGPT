@@ -285,7 +285,8 @@ export class OceanBaseUsageTaskRepository
       return;
     }
 
-    const normalizedIds = ids.map((id) => this.tryNormalizeId(id) ?? id);
+    // 分片前统一校验并规范化为小写 24-hex ID，防止非法 ID 先落到部分分片 SQL 才报错。
+    const normalizedIds = ids.map((id) => EntityIdStringSchema.parse(id));
     let matchedCount = 0;
     for (const chunk of this.chunkBatch(normalizedIds, DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE)) {
       const res = await executor
@@ -314,12 +315,21 @@ export class OceanBaseUsageTaskRepository
       return;
     }
 
+    // 分片前统一校验并规范化为小写 24-hex ID，确保 CASE 与 WHERE IN 在 utf8mb4_bin 下命中登记行且非法 ID 写前拒绝。
+    const normalizedEvents = events.map((event) => {
+      const normalizedEventId = EntityIdStringSchema.parse(event.eventId);
+      const targetUsageId =
+        event.detailMode === 'create'
+          ? normalizedEventId
+          : EntityIdStringSchema.parse(event.usageId);
+      return { normalizedEventId, targetUsageId };
+    });
+
     let matchedCount = 0;
-    for (const chunk of this.chunkBatch(events, DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE)) {
-      const caseBranches = chunk.map((event) => {
-        const targetUsageId = event.detailMode === 'create' ? event.eventId : event.usageId;
-        return sql`WHEN ${event.eventId} THEN ${targetUsageId}`;
-      });
+    for (const chunk of this.chunkBatch(normalizedEvents, DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE)) {
+      const caseBranches = chunk.map(
+        (item) => sql`WHEN ${item.normalizedEventId} THEN ${item.targetUsageId}`
+      );
       const usageIdExpr = sql<string>`CASE ${sql.ref('_id')} ${sql.join(caseBranches, sql` `)} END`;
 
       const res = await executor
@@ -336,7 +346,7 @@ export class OceanBaseUsageTaskRepository
         .where(
           '_id',
           'in',
-          chunk.map((event) => event.eventId)
+          chunk.map((item) => item.normalizedEventId)
         )
         .where(notExpiredPredicate())
         .executeTakeFirst();

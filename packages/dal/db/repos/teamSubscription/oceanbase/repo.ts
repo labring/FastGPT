@@ -6,10 +6,13 @@ import {
   toUniqueEntityIds
 } from '@fastgpt/global/common/string/entityId';
 import { StandardSubLevelEnum, SubTypeEnum } from '@fastgpt/global/support/wallet/sub/constants';
+import { DbError } from '../../../errors';
 import {
   DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
   OceanBaseRepositoryBase,
-  sqlBitmaskClear
+  sqlBitmaskClear,
+  sqlBitmaskHasAny,
+  sqlBitmaskOr
 } from '../../../oceanbase/base';
 import {
   clampQueryLimit,
@@ -59,6 +62,7 @@ const TeamIdAggregateRowSchema = z.object({ _id: EntityIdSchema });
 const FiniteDeltaSchema = z.number().finite();
 
 const STANDARD_SUB_LEVEL_UNIQUE_KEY = 'fg_tsub_team_std_level';
+const EXPIRED_DELETE_BATCH_SIZE = 500;
 
 const NULL_MASK_BITS = {
   startTime: 1 << 0,
@@ -293,7 +297,11 @@ const buildOceanBaseUpdatePayload = (
     return null;
   }
 
-  if (maskState.setMask !== 0 || maskState.clearMask !== 0) {
+  if (maskState.setMask !== 0 && maskState.clearMask === 0) {
+    update.explicit_null_mask = sqlBitmaskOr('explicit_null_mask', maskState.setMask);
+  } else if (maskState.clearMask !== 0 && maskState.setMask === 0) {
+    update.explicit_null_mask = sqlBitmaskClear('explicit_null_mask', maskState.clearMask);
+  } else if (maskState.setMask !== 0 || maskState.clearMask !== 0) {
     update.explicit_null_mask = sql<number>`((COALESCE(${sql.ref('explicit_null_mask')}, 0) | ${maskState.setMask}) & ~CAST(${maskState.clearMask} AS UNSIGNED))`;
   }
 
@@ -455,7 +463,7 @@ export class OceanBaseTeamSubscriptionRepository
     sortByExpiredTime?: TeamSubscriptionSortDirection;
     readPreference?: TeamSubscriptionReadPreference;
   } & DbReadOptions): Promise<TeamSubscriptionDTO[]> {
-    const executor = this.readDb({ tx, useReadReplica });
+    const baseExecutor = this.readDb({ tx, useReadReplica });
     const validType = type !== undefined ? TeamSubscriptionTypeSchema.parse(type) : undefined;
     const validActiveAfter =
       activeAfter !== undefined ? PersistedDateSchema.parse(activeAfter) : undefined;
@@ -463,9 +471,18 @@ export class OceanBaseTeamSubscriptionRepository
       sortByExpiredTime !== undefined
         ? TeamSubscriptionSortDirectionSchema.parse(sortByExpiredTime)
         : undefined;
-    if (readPreference !== undefined) {
-      TeamSubscriptionReadPreferenceSchema.parse(readPreference);
-    }
+    const validReadPreference =
+      readPreference !== undefined
+        ? TeamSubscriptionReadPreferenceSchema.parse(readPreference)
+        : undefined;
+    // 无事务时显式 readPreference 优先于 useReadReplica；携带 tx 时固定走事务主连接。
+    const executor =
+      tx === undefined && validReadPreference !== undefined
+        ? this.readDb({
+            useReadReplica:
+              validReadPreference !== 'primary' && validReadPreference !== 'primaryPreferred'
+          })
+        : baseExecutor;
 
     const normalizedTeamId = this.tryNormalizeId(teamId);
     if (normalizedTeamId === null) {
@@ -1135,9 +1152,40 @@ export class OceanBaseTeamSubscriptionRepository
       .where('team_id', '=', normalizedTeamId)
       .where('type', '=', SubTypeEnum.standard)
       .where('_id', '=', normalizedId)
+      // 对齐 Mongo 原生 `$inc`：缺字段按 0 累加，显式 null 拒绝修改并抛 TypeMismatch（code 14）。
+      .where((eb) =>
+        eb.not(
+          eb.and([
+            eb('surplus_points', 'is', null),
+            sqlBitmaskHasAny('explicit_null_mask', NULL_MASK_BITS.surplusPoints)
+          ])
+        )
+      )
       .executeTakeFirst();
 
-    return Number(res?.numUpdatedRows ?? 0n) > 0;
+    if (Number(res?.numUpdatedRows ?? 0n) > 0) {
+      return true;
+    }
+
+    const explicitNullRow = await executor
+      .selectFrom(TeamSubscriptionTableName)
+      .select('_id')
+      .where('team_id', '=', normalizedTeamId)
+      .where('type', '=', SubTypeEnum.standard)
+      .where('_id', '=', normalizedId)
+      .where('surplus_points', 'is', null)
+      .where(sqlBitmaskHasAny('explicit_null_mask', NULL_MASK_BITS.surplusPoints))
+      .limit(1)
+      .executeTakeFirst();
+    if (explicitNullRow !== undefined) {
+      throw new DbError({
+        code: 'DB_OPERATION_FAILED',
+        message: `Cannot apply increment to explicit null surplusPoints in "${this.tableName}" (id=${normalizedId})`,
+        cause: { code: 14 }
+      });
+    }
+
+    return false;
   }
 
   async deleteByTeam({ teamId, tx }: { teamId: string } & DbWriteOptions): Promise<number> {
@@ -1196,14 +1244,28 @@ export class OceanBaseTeamSubscriptionRepository
       return 0;
     }
 
-    const res = await executor
-      .deleteFrom(TeamSubscriptionTableName)
-      .where('type', 'in', uniqueTypes)
-      .where('expired_time', 'is not', null)
-      .where('expired_time', '<=', validBefore)
-      .executeTakeFirst();
+    // 按到期时间与主键限量分批删除，避免后台定时清理积压时单条 DELETE 无界锁表。
+    let totalDeleted = 0;
+    for (const type of uniqueTypes) {
+      while (true) {
+        const res = await executor
+          .deleteFrom(TeamSubscriptionTableName)
+          .where('type', '=', type)
+          .where('expired_time', 'is not', null)
+          .where('expired_time', '<=', validBefore)
+          .orderBy('expired_time', 'asc')
+          .orderBy('_id', 'asc')
+          .limit(EXPIRED_DELETE_BATCH_SIZE)
+          .executeTakeFirst();
+        const deleted = Number(res?.numDeletedRows ?? 0n);
+        totalDeleted += deleted;
+        if (deleted < EXPIRED_DELETE_BATCH_SIZE) {
+          break;
+        }
+      }
+    }
 
-    return Number(res?.numDeletedRows ?? 0n);
+    return totalDeleted;
   }
 
   async deleteExpiredStandardByLevels({
@@ -1223,14 +1285,26 @@ export class OceanBaseTeamSubscriptionRepository
       return 0;
     }
 
-    const res = await executor
-      .deleteFrom(TeamSubscriptionTableName)
-      .where('type', '=', SubTypeEnum.standard)
-      .where('expired_time', 'is not', null)
-      .where('expired_time', '<=', validBefore)
-      .where('current_sub_level', 'in', uniqueLevels)
-      .executeTakeFirst();
+    // 按到期时间与主键限量分批删除，避免后台定时清理积压时单条 DELETE 无界锁表。
+    let totalDeleted = 0;
+    while (true) {
+      const res = await executor
+        .deleteFrom(TeamSubscriptionTableName)
+        .where('type', '=', SubTypeEnum.standard)
+        .where('expired_time', 'is not', null)
+        .where('expired_time', '<=', validBefore)
+        .where('current_sub_level', 'in', uniqueLevels)
+        .orderBy('expired_time', 'asc')
+        .orderBy('_id', 'asc')
+        .limit(EXPIRED_DELETE_BATCH_SIZE)
+        .executeTakeFirst();
+      const deleted = Number(res?.numDeletedRows ?? 0n);
+      totalDeleted += deleted;
+      if (deleted < EXPIRED_DELETE_BATCH_SIZE) {
+        break;
+      }
+    }
 
-    return Number(res?.numDeletedRows ?? 0n);
+    return totalDeleted;
   }
 }

@@ -1,10 +1,12 @@
+import { CompiledQuery, sql, type Kysely } from 'kysely';
 import { Schema, Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import {
   DbConfigurationError,
   DbRecordCorruptedError,
-  DbUniqueConflictError
+  DbUniqueConflictError,
+  hasDbErrorCode
 } from '@fastgpt/dal/db/errors';
 import { DEFAULT_MONGO_INSERT_CHUNK_SIZE } from '../../../../db/mongo/query';
 import {
@@ -14,7 +16,8 @@ import {
 } from '../../../../db/repos/teamSubscription/mongo/schema';
 import {
   TEAM_SUBSCRIPTION_OCEANBASE_DDL,
-  TeamSubscriptionTableName
+  TeamSubscriptionTableName,
+  type TeamSubscriptionDatabase
 } from '../../../../db/repos/teamSubscription/oceanbase/table';
 import { TeamSubscriptionRepoToken } from '@fastgpt/dal/db/repos/teamSubscription/repo';
 import { CreateTeamSubscriptionWriteSchema } from '@fastgpt/dal/db/repos/teamSubscription/repo.type';
@@ -108,6 +111,25 @@ describe.each(
           teamId: teamA,
           type: SubTypeEnum.standard,
           currentSubLevel: StandardSubLevelEnum.free,
+          expiredTime: expLater
+        }
+      })
+    ).rejects.toThrow(DbUniqueConflictError);
+
+    // 同一团队两条缺失 currentSubLevel 的 standard 套餐同样必须触发唯一冲突
+    const noLevelTeam = createEntityId();
+    await repo.create({
+      data: {
+        teamId: noLevelTeam,
+        type: SubTypeEnum.standard,
+        expiredTime: expLater
+      }
+    });
+    await expect(
+      repo.create({
+        data: {
+          teamId: noLevelTeam,
+          type: SubTypeEnum.standard,
           expiredTime: expLater
         }
       })
@@ -1238,6 +1260,173 @@ describe.each(
     ).toBe(true);
     const repairedRow = await repo.findById({ id: defaultStartCreated._id });
     expect(repairedRow?.expiredTime).toEqual(repairedExpiredTime);
+
+    // 显式 null surplusPoints 累加拒绝修改并携带 code 14；缺失字段按 0 累加
+    if (ctx.dialect === 'oceanbase') {
+      const incNullTeamId = createEntityId();
+      const explicitNullPlanId = createEntityId();
+      const missingPointsPlanId = createEntityId();
+      await ctx.insertRawRow({
+        table: TeamSubscriptionTableName,
+        row: {
+          _id: explicitNullPlanId,
+          team_id: incNullTeamId,
+          type: SubTypeEnum.standard,
+          current_sub_level: StandardSubLevelEnum.advanced,
+          standard_sub_level: StandardSubLevelEnum.advanced,
+          start_time: startTime,
+          expired_time: repairedExpiredTime,
+          surplus_points: null,
+          explicit_null_mask: 1 << 16
+        }
+      });
+      await ctx.insertRawRow({
+        table: TeamSubscriptionTableName,
+        row: {
+          _id: missingPointsPlanId,
+          team_id: incNullTeamId,
+          type: SubTypeEnum.standard,
+          current_sub_level: StandardSubLevelEnum.custom,
+          standard_sub_level: StandardSubLevelEnum.custom,
+          start_time: startTime,
+          expired_time: repairedExpiredTime,
+          surplus_points: null,
+          explicit_null_mask: 0
+        }
+      });
+      let nullPointsErr: unknown;
+      try {
+        await repo.incrementStandardPlanPoints({
+          teamId: incNullTeamId,
+          id: explicitNullPlanId,
+          delta: -5
+        });
+      } catch (err) {
+        nullPointsErr = err;
+      }
+      expect(hasDbErrorCode(nullPointsErr, 14)).toBe(true);
+      expect(
+        await repo.incrementStandardPlanPoints({
+          teamId: incNullTeamId,
+          id: missingPointsPlanId,
+          delta: 7
+        })
+      ).toBe(true);
+      expect((await repo.findById({ id: missingPointsPlanId }))?.surplusPoints).toBe(7);
+
+      // 有界分批清理（>500 条到期记录触发多批 DELETE ... LIMIT 500）
+      const obDb = getDbRuntime('oceanbase').getOceanBaseExecutorResolver()({
+        datasource: 'main',
+        useReadReplica: false
+      }) as Kysely<TeamSubscriptionDatabase>;
+      const pastExpire = new Date(now - 2 * 24 * 3600 * 1000);
+      const batchRows = Array.from({ length: 505 }, () => ({
+        _id: createEntityId(),
+        team_id: createEntityId(),
+        type: SubTypeEnum.extraPoints,
+        start_time: startTime,
+        expired_time: pastExpire,
+        explicit_null_mask: 0
+      }));
+      for (let i = 0; i < batchRows.length; i += 200) {
+        await obDb
+          .insertInto(TeamSubscriptionTableName)
+          .values(batchRows.slice(i, i + 200))
+          .execute();
+      }
+      const deleteSpy = vi.spyOn(obDb.getExecutor(), 'executeQuery');
+      let deletedTotal = 0;
+      try {
+        deletedTotal = await repo.deleteExpiredByTypes({
+          types: [SubTypeEnum.extraPoints],
+          before: new Date(now - 3600 * 1000)
+        });
+      } finally {
+        const deleteSqls = deleteSpy.mock.calls
+          .map((call) => call[0]?.sql ?? '')
+          .filter((text) => text.toLowerCase().startsWith('delete from'));
+        deleteSpy.mockRestore();
+        expect(deleteSqls.length).toBeGreaterThanOrEqual(2);
+        expect(deleteSqls.every((s) => /limit\s+\?/i.test(s))).toBe(true);
+      }
+      expect(deletedTotal).toBeGreaterThanOrEqual(505);
+
+      // 真实 SeekDB EXPLAIN 验证
+      const explainTeam = createEntityId();
+      const explainId = createEntityId();
+      const futureExp = new Date(now + 10 * 24 * 3600 * 1000);
+      await repo.create({
+        data: {
+          _id: explainId,
+          teamId: explainTeam,
+          type: SubTypeEnum.standard,
+          currentSubLevel: StandardSubLevelEnum.basic,
+          startTime,
+          expiredTime: futureExp,
+          totalPoints: 100,
+          surplusPoints: 100
+        }
+      });
+      await sql.raw(`ANALYZE TABLE \`${TeamSubscriptionTableName}\``).execute(obDb);
+      const explainCaptured = async (run: () => Promise<unknown>): Promise<string[]> => {
+        const executor = obDb.getExecutor();
+        const spy = vi.spyOn(executor, 'executeQuery');
+        const captured: CompiledQuery[] = [];
+        try {
+          await run();
+          for (const call of spy.mock.calls) {
+            if (call[0] !== undefined) {
+              captured.push(call[0]);
+            }
+          }
+        } finally {
+          spy.mockRestore();
+        }
+        expect(captured.length).toBeGreaterThanOrEqual(1);
+        const plans: string[] = [];
+        for (const q of captured) {
+          const res = await obDb.executeQuery<Record<string, unknown>>(
+            CompiledQuery.raw(`EXPLAIN ${q.sql}`, [...q.parameters])
+          );
+          plans.push(JSON.stringify(res.rows));
+        }
+        return plans;
+      };
+
+      const [byLevelPlan] = await explainCaptured(() =>
+        repo.findByTeamAndStandardLevel({
+          teamId: explainTeam,
+          level: StandardSubLevelEnum.basic
+        })
+      );
+      expect(byLevelPlan).toContain('fg_tsub_team_');
+      expect(byLevelPlan).not.toContain('TABLE FULL SCAN');
+      const [teamListPlan] = await explainCaptured(() => repo.listByTeam({ teamId: explainTeam }));
+      expect(teamListPlan).toContain('fg_tsub_team_');
+      expect(teamListPlan).not.toContain('TABLE FULL SCAN');
+      const pagePlans = await explainCaptured(() =>
+        repo.findAdminPage({ teamId: explainTeam, offset: 0, limit: 10 })
+      );
+      expect(pagePlans.some((p) => p.includes('fg_tsub_team_'))).toBe(true);
+      expect(pagePlans.every((p) => !p.includes('TABLE FULL SCAN'))).toBe(true);
+      const [freeExpPlan] = await explainCaptured(() =>
+        repo.listFreePlansExpiringBetween({
+          minExpiredTime: new Date(now),
+          maxExpiredTime: futureExp
+        })
+      );
+      expect(freeExpPlan).toContain('fg_tsub_type_exp_lvl');
+      expect(freeExpPlan).not.toContain('TABLE FULL SCAN');
+      const [deductPlan] = await explainCaptured(() =>
+        repo.incrementEarliestAvailablePoints({
+          teamId: explainTeam,
+          standardPlanIds: [explainId],
+          delta: -1
+        })
+      );
+      expect(deductPlan).toContain('fg_tsub_team_');
+      expect(deductPlan).not.toContain('TABLE FULL SCAN');
+    }
   });
 
   it('commits and rolls back atomically in runInTransaction and enforces line-1 session validation across all methods', async () => {
@@ -1823,6 +2012,41 @@ describe('TeamSubscriptionRepository Mongo-specific upgrade, IXSCAN explain, hyb
     await closeDbRuntime();
     for (const call of closedCalls) {
       await expect(call()).rejects.toThrow(DbConfigurationError);
+    }
+
+    // 验证 listByTeam 显式 readPreference 路由优先级（无 tx 优先显式偏好，有 tx 固定主连接）
+    const primaryMock = createMockOceanBaseKysely(() => ({ rows: [] }));
+    const replicaMock = createMockOceanBaseKysely(() => ({ rows: [] }));
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: ({ useReadReplica }) =>
+        useReadReplica ? replicaMock.db : primaryMock.db
+    });
+    const routedRepo = injectRepo(TeamSubscriptionRepoToken);
+    await routedRepo.listByTeam({ teamId: id, readPreference: 'primary', useReadReplica: true });
+    expect(primaryMock.queries).toHaveLength(1);
+    expect(replicaMock.queries).toHaveLength(0);
+
+    await routedRepo.listByTeam({ teamId: id, readPreference: 'secondary' });
+    expect(primaryMock.queries).toHaveLength(1);
+    expect(replicaMock.queries).toHaveLength(1);
+
+    const obManaged = createManagedDbSession({
+      dialect: 'oceanbase',
+      datasource: 'main',
+      nativeTx: primaryMock.db
+    });
+    try {
+      await routedRepo.listByTeam({
+        teamId: id,
+        readPreference: 'secondary',
+        tx: obManaged.session
+      });
+      expect(primaryMock.queries).toHaveLength(2);
+      expect(replicaMock.queries).toHaveLength(1);
+    } finally {
+      obManaged.dispose('committed');
     }
   });
 });
