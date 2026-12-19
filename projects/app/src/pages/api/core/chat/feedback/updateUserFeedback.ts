@@ -4,6 +4,7 @@ import { type ApiRequestProps } from '@fastgpt/next/type';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AppChatLogRepoToken } from '@fastgpt/dal/db/repos/appChatLog/repo';
+import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
 import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
 import { updateChatFeedbackCount } from '@fastgpt/service/core/chat/controller';
 import { ChatRoleEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
@@ -95,7 +96,7 @@ async function handler(req: ApiRequestProps): Promise<UpdateUserFeedbackResponse
         });
       }
     },
-    { dialect: 'mongo', timeoutScope: 'commit' }
+    { repos: [ChatItemRepoToken, ChatRepoToken] }
   );
 
   return UpdateUserFeedbackResponseSchema.parse(undefined);

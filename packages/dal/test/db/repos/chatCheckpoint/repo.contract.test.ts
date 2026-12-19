@@ -1,19 +1,25 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Types } from 'mongoose';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DbRecordCorruptedError } from '@fastgpt/dal/db/errors';
+import { sql } from 'kysely';
+import { DbConfigurationError, DbRecordCorruptedError } from '@fastgpt/dal/db/errors';
 import { ChatCheckpointRepoToken } from '@fastgpt/dal/db/repos/chatCheckpoint/repo';
+import {
+  CHAT_CHECKPOINT_OCEANBASE_DDL,
+  ChatCheckpointTableName,
+  type ChatCheckpointDatabase
+} from '../../../../db/repos/chatCheckpoint/oceanbase/table';
 import {
   ChatCheckpointCollectionName,
   chatCheckpointMongoCollection
 } from '../../../../db/repos/chatCheckpoint/mongo/schema';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { getDbRuntime } from '@fastgpt/dal/db/runtime';
+import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
-  assertPhase1APureOceanBaseFailClosed,
   captureAndExplainMongoQuery,
   createContractBackends,
   createMongoTestHarness,
-  runPhase1AHybridVerification,
+  explainCapturedOceanBaseQueries,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -63,78 +69,7 @@ const sampleScopes = (): Record<string, ScopeCheckpoint> => ({
   }
 });
 
-describe('ChatCheckpointRepository Phase 1A topology & index guards', () => {
-  it('fails closed in pure OceanBase mode without fallbackMongo and routes to mongo in hybrid mode', async () => {
-    const teamId = createEntityId();
-    const sourceId = createEntityId();
-
-    await assertPhase1APureOceanBaseFailClosed({
-      invocations: [
-        () =>
-          injectRepo(ChatCheckpointRepoToken).findByChat({
-            sourceType: ChatSourceTypeEnum.app,
-            sourceId,
-            chatId: 'chat-1'
-          }),
-        () =>
-          injectRepo(ChatCheckpointRepoToken).upsertByChat({
-            data: {
-              teamId,
-              sourceType: ChatSourceTypeEnum.app,
-              sourceId,
-              chatId: 'chat-1',
-              aiChatItemDataId: 'ai-1',
-              scopes: {},
-              pendingInterrupts: [sampleInterrupt()]
-            },
-            now: T1
-          })
-      ]
-    });
-
-    await runPhase1AHybridVerification({
-      collections: [chatCheckpointMongoCollection],
-      verify: async ({ foreignOceanBaseSession }) => {
-        const repo = injectRepo(ChatCheckpointRepoToken);
-        const saved = await runInTransaction(
-          async (tx) => {
-            expect(tx.dialect).toBe('mongo');
-            return repo.upsertByChat({
-              data: {
-                teamId,
-                sourceType: ChatSourceTypeEnum.app,
-                sourceId,
-                chatId: 'hybrid-chat',
-                aiChatItemDataId: 'ai-1',
-                scopes: sampleScopes(),
-                pendingInterrupts: [sampleInterrupt()]
-              },
-              now: T1,
-              tx
-            });
-          },
-          { repos: [ChatCheckpointRepoToken] }
-        );
-        expect(
-          await repo.findByChat({
-            sourceType: ChatSourceTypeEnum.app,
-            sourceId,
-            chatId: 'hybrid-chat'
-          })
-        ).toEqual(saved);
-        // 传入异方言事务会话且即使 sourceId 无效，也必须先触发会话方言校验而非早退返回 null
-        await expect(
-          repo.findByChat({
-            sourceType: ChatSourceTypeEnum.app,
-            sourceId: 'not-a-valid-oid',
-            chatId: 'hybrid-chat',
-            tx: foreignOceanBaseSession
-          })
-        ).rejects.toThrow();
-      }
-    });
-  });
-
+describe('ChatCheckpointRepository Mongo index guard', () => {
   it('uses fg_chat_ckpt_chat_u index for chat lookup without COLLSCAN/SORT', async () => {
     const harness = await createMongoTestHarness({
       collections: [chatCheckpointMongoCollection]
@@ -176,7 +111,9 @@ describe('ChatCheckpointRepository Phase 1A topology & index guards', () => {
 
 describe('ChatCheckpointRepository contract', () => {
   const backends = createContractBackends({
-    mongoCollections: [chatCheckpointMongoCollection]
+    mongoCollections: [chatCheckpointMongoCollection],
+    oceanBaseTables: [ChatCheckpointTableName],
+    oceanBaseDdls: [CHAT_CHECKPOINT_OCEANBASE_DDL]
   });
 
   for (const backend of backends) {
@@ -215,6 +152,35 @@ describe('ChatCheckpointRepository contract', () => {
       });
       afterAll(async () => {
         await backend.teardown();
+      });
+
+      it('rejects foreign-dialect transactions even on early-return inputs', async () => {
+        const foreignDialect = backend.dialect === 'oceanbase' ? 'mongo' : 'oceanbase';
+        const foreignManaged = createManagedDbSession({
+          dialect: foreignDialect,
+          datasource: 'main',
+          nativeTx: {}
+        });
+        try {
+          await expect(
+            repo.findByChat({
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: 'not-a-valid-oid',
+              chatId: 'hybrid-chat',
+              tx: foreignManaged.session
+            })
+          ).rejects.toThrow(DbConfigurationError);
+          await expect(
+            repo.deleteByChats({
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: 'bad',
+              chatIds: [],
+              tx: foreignManaged.session
+            })
+          ).rejects.toThrow(DbConfigurationError);
+        } finally {
+          await foreignManaged.dispose('aborted');
+        }
       });
 
       it('upserts in place, enforces tenant isolation, and supports 1024B chatId & 256B dataId', async () => {
@@ -347,21 +313,39 @@ describe('ChatCheckpointRepository contract', () => {
           })
         ).toBeNull();
 
-        await ctx.insertRawRow({
-          table: ChatCheckpointCollectionName,
-          row: {
-            _id: new Types.ObjectId(createEntityId()),
-            teamId: new Types.ObjectId(createEntityId()),
-            sourceType: ChatSourceTypeEnum.app,
-            sourceId: new Types.ObjectId(sourceId),
-            chatId: 'chat-bad',
-            aiChatItemDataId: 'ai-1',
-            scopes: 'not-an-object',
-            pendingInterrupts: [{ interruptId: 123 }],
-            createdAt: T1,
-            updatedAt: T1
-          }
-        });
+        if (backend.dialect === 'mongo') {
+          await ctx.insertRawRow({
+            table: ChatCheckpointCollectionName,
+            row: {
+              _id: new Types.ObjectId(createEntityId()),
+              teamId: new Types.ObjectId(createEntityId()),
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: new Types.ObjectId(sourceId),
+              chatId: 'chat-bad',
+              aiChatItemDataId: 'ai-1',
+              scopes: 'not-an-object',
+              pendingInterrupts: [{ interruptId: 123 }],
+              createdAt: T1,
+              updatedAt: T1
+            }
+          });
+        } else {
+          await ctx.insertRawRow({
+            table: ChatCheckpointTableName,
+            row: {
+              _id: createEntityId(),
+              team_id: createEntityId(),
+              source_type: ChatSourceTypeEnum.app,
+              source_id: sourceId,
+              chat_id: 'chat-bad',
+              ai_chat_item_data_id: 'ai-1',
+              scopes: JSON.stringify('not-an-object'),
+              pending_interrupts: JSON.stringify([{ interruptId: 123 }]),
+              created_at: T1,
+              updated_at: T1
+            }
+          });
+        }
         await expect(
           repo.findByChat({
             sourceType: ChatSourceTypeEnum.app,
@@ -369,6 +353,48 @@ describe('ChatCheckpointRepository contract', () => {
             chatId: 'chat-bad'
           })
         ).rejects.toBeInstanceOf(DbRecordCorruptedError);
+
+        if (backend.dialect === 'oceanbase') {
+          const obDb = getDbRuntime().getOceanBaseExecutorResolver()({
+            datasource: 'main',
+            useReadReplica: false
+          }) as import('kysely').Kysely<ChatCheckpointDatabase>;
+          const explainSource = createEntityId();
+          const noiseRows = Array.from({ length: 60 }, (_, i) => ({
+            _id: createEntityId(),
+            team_id: createEntityId(),
+            source_type: ChatSourceTypeEnum.app,
+            source_id: createEntityId(),
+            chat_id: `noise-${i}`,
+            ai_chat_item_data_id: 'ai-1',
+            scopes: JSON.stringify(sampleScopes()),
+            pending_interrupts: JSON.stringify([sampleInterrupt()]),
+            created_at: T1,
+            updated_at: T1
+          }));
+          await obDb.insertInto(ChatCheckpointTableName).values(noiseRows).execute();
+          await seedCheckpoint({ sourceId: explainSource, chatId: 'explain-ob' });
+          await sql`ANALYZE TABLE chat_checkpoints`.execute(obDb);
+          const plans = await explainCapturedOceanBaseQueries({
+            db: obDb,
+            run: async () => {
+              await repo.findByChat({
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: explainSource,
+                chatId: 'explain-ob'
+              });
+              await repo.deleteByChat({
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: explainSource,
+                chatId: 'explain-ob'
+              });
+            }
+          });
+          expect(plans.length).toBeGreaterThanOrEqual(2);
+          for (const { plan } of plans) {
+            expect(plan).not.toContain('TABLE FULL SCAN');
+          }
+        }
       });
     });
   }

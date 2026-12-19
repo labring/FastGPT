@@ -522,7 +522,7 @@ export const rollbackUnstartedQueryInteractiveRound = async ({
 
       rolledBack = true;
     },
-    { dialect: 'mongo' }
+    { repos: [ChatItemRepoToken, ChatCheckpointRepoToken] }
   );
 
   return rolledBack;
@@ -682,7 +682,7 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
             tx
           });
         },
-        { dialect: 'mongo' }
+        { repos: [ChatCheckpointRepoToken, ChatItemRepoToken] }
       );
     };
 
