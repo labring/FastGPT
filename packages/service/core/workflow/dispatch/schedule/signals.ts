@@ -106,7 +106,11 @@ export class WorkflowSchedule {
     if (this.signature) throw new UserError(workflowScheduleMessages.started);
     const { root: layer, signature } = plan;
     this.signature = signature;
-    if (cursor && (signature() !== cursor.graph || !cursor.frames.some((f) => !f.path.length)))
+    if (
+      cursor &&
+      (!cursor.frames.some((f) => !f.path.length) ||
+        (signature() !== cursor.graph && signature('legacy') !== cursor.graph))
+    )
       throw new UserError(workflowScheduleMessages.checkpointPlan);
     for (const state of cursor?.frames ?? []) this.saved.set(JSON.stringify(state.path), state);
     const { frame, restored } = this.open(layer, [], 1);

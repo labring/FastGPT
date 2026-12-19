@@ -295,6 +295,30 @@ export const schedulingCases = {
     const chatId = c.run + '-approval';
     const ids = [];
     for (const [round, question] of ['提交', '退回', '退回', '通过'].entries()) {
+      if (round === 1 || round === 2) {
+        const node = graph.nodes.find((n) => n.nodeId === 'Notify');
+        if (round === 1) node.name = '退回提醒';
+        else node.catchError = true;
+        success(
+          await c.request({
+            route: '/api/core/app/version/publish?appId=' + appId,
+            body: { ...graph, isPublish: true, versionName: 'FG-TEST approval ' + round }
+          })
+        );
+        const app = await c.db.collection('apps').findOne({ _id: new c.ObjectId(appId) });
+        const published = await c.db.collection('app_versions').findOne({
+          _id: app.publishedVersionId,
+          appId: app._id
+        });
+        const actual = published.nodes.find((n) => n.nodeId === node.nodeId);
+        assert.equal(actual.name, node.name);
+        assert.equal(Boolean(actual.catchError), round === 2);
+        c.record('挂起期间重新发布', {
+          version: published._id,
+          name: actual.name,
+          catchError: actual.catchError
+        });
+      }
       const response = await c.complete(appId, { chatId, question, stream: true });
       success(response);
       const stored = await c.persisted(appId, chatId);
@@ -332,7 +356,7 @@ export const schedulingCases = {
         assert.equal(rows.find((r) => r.nodeId === 'Join').textOutput, '汇合:');
       }
     }
-    return '同一聊天连续退回两次后通过，通知逐轮执行，备货不重跑，发货和跨作用域汇合仅在最后执行一次。';
+    return '挂起时依次改名和切换错误捕获，重新发布后同一聊天连续退回两次再通过，通知逐轮执行，备货不重跑，发货和跨作用域汇合仅在最后执行一次。';
   },
   async C9(context) {
     const c = await workflowItemScenario(context);
@@ -415,7 +439,32 @@ export const schedulingCases = {
       executions(done.flat, ['Select', 'Reply'], name);
       assert.equal(done.flat.find((row) => row.nodeId === 'Reply').textOutput, '发货:通过');
     }
-    return '直接调试中段可出卡，变图恢复在执行前拒绝，原游标仍可恢复，回边和最终出口读到各自轮次的选择，旧断点不重跑上游。';
+    // 两个选项都回到选择节点。每次答复只能激活对应分支并产生一张新卡。
+    const menu = topology(
+      [select(), text('Notify'), reply()],
+      [
+        ['Start', 'Select'],
+        ['Select', 'Notify', 'back'],
+        ['Select', 'Reply', 'pass'],
+        ['Notify', 'Select'],
+        ['Reply', 'Select']
+      ]
+    );
+    const tickets = new Set();
+    let previous;
+    for (const [i, value] of ['提交', '退回', '通过'].entries()) {
+      const turn = await run('menu-' + i, previous, value, menu);
+      assert.equal(turn.result.scheduleError, undefined);
+      previous = snapshot(turn.result.workflowSuspendResult);
+      assert.equal(previous.pendingInterrupts.length, 1);
+      const card = previous.pendingInterrupts[0];
+      assert.equal(card.sourceNodeId, 'Select');
+      assert.ok(card.interruptId);
+      tickets.add(card.interruptId);
+      executions(turn.flat, i ? ['Select', i === 1 ? 'Notify' : 'Reply'] : ['Start'], '返回菜单');
+    }
+    assert.equal(tickets.size, 3);
+    return '中段调试出卡、变图拒绝、新旧断点按轮恢复均通过。全回连菜单两次答复各执行一个分支，三张卡票据不同。';
   },
   async C10(context) {
     const c = await workflowItemScenario(context);

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { RuntimeNodeItemType } from '@fastgpt/global/core/workflow/runtime/type';
 import { FlowNodeTypeEnum as Type } from '@fastgpt/global/core/workflow/node/constant';
 import { createWorkflowCheckpointContext } from '@fastgpt/service/core/workflow/checkpoint/context';
 import {
@@ -11,6 +12,9 @@ import {
   getWorkflowContext
 } from '@fastgpt/service/core/workflow/dispatch/context';
 import { callbackMap } from '@fastgpt/service/core/workflow/dispatch/constants';
+import { compileSchedule } from '@fastgpt/service/core/workflow/dispatch/schedule/plan';
+import { WorkflowSchedule } from '@fastgpt/service/core/workflow/dispatch/schedule/signals';
+import { MCPClient } from '@fastgpt/service/core/app/mcp';
 import * as teamLimit from '@fastgpt/service/support/permission/teamLimit';
 import {
   graphNode,
@@ -77,18 +81,26 @@ const resume = (graph: Graph, run: Run, value: string) => {
 };
 
 it.each([false, true])(
-  '无条件回连即使同时外发也在首个回调前拒绝，判断器所有选项均回连 %s',
+  '自动节点无条件回连或判断器所有选项均回连，即使外发也在首个回调前拒绝 %s',
   async (branch) => {
     const calls = vi.spyOn(callbackMap, Type.toolParams);
     const nodes = branch
-      ? [plain('start'), select(), plain('log')]
+      ? [
+          plain('start'),
+          graphNode({
+            id: 'choice',
+            type: Type.ifElseNode,
+            params: { ifElseList: [{ branchId: 'hit', condition: 'AND', list: [] }] }
+          }),
+          plain('log')
+        ]
       : [plain('start'), plain('choice'), plain('log')];
     const edges = branch
       ? [
           link('start', 'choice'),
-          link('choice', 'choice', 'back'),
-          link('choice', 'choice', 'pass'),
-          link('choice', 'log', 'back')
+          link('choice', 'choice', 'hit'),
+          link('choice', 'choice', 'ELSE'),
+          link('choice', 'log', 'hit')
         ]
       : [link('start', 'choice'), link('choice', 'choice'), link('choice', 'log')];
     const { result } = await runGraph({ nodes, edges });
@@ -98,6 +110,88 @@ it.each([false, true])(
     expect(calls).not.toHaveBeenCalled();
   }
 );
+
+it('所有选项回到菜单时每轮等待新答复，按选择只回复一次', async () => {
+  const graph = {
+    nodes: [
+      plain('start'),
+      select(),
+      ...['a', 'b'].map((id) => graphNode({ id, type: Type.answerNode, params: { text: id } }))
+    ],
+    edges: [
+      link('start', 'choice'),
+      link('choice', 'a', 'back'),
+      link('choice', 'b', 'pass'),
+      link('a', 'choice'),
+      link('b', 'choice')
+    ]
+  };
+  const first = await runGraph(structuredClone(graph));
+  expect(first.result.scheduleError).toBeUndefined();
+  const second = await resume(graph, first, '退回');
+  const third = await resume(graph, second, '通过');
+  expect(second.responses.map((r) => r.nodeId)).toEqual(['choice', 'a']);
+  expect(third.responses.map((r) => r.nodeId)).toEqual(['choice', 'b']);
+  const tickets = [first, second, third].map((run) => {
+    const pending = run.result.workflowSuspendResult!.pendingInterrupts;
+    expect(pending).toHaveLength(1);
+    return pending[0].interruptId;
+  });
+  expect(new Set(tickets).size).toBe(3);
+});
+
+it.each(['name', 'catchError'])(
+  '只改 %s 可按节点 ID 恢复，失败按当前捕获配置路由',
+  async (change) => {
+    const graph = {
+      nodes: [
+        plain('start'),
+        select(),
+        graphNode({ id: 'op', type: Type.code, catchError: change === 'name' }),
+        plain('caught'),
+        plain('ok')
+      ],
+      edges: [
+        link('start', 'choice'),
+        link('choice', 'op', 'pass'),
+        link('op', 'ok'),
+        graphEdge({ source: 'op', target: 'caught', error: true })
+      ]
+    };
+    const first = await runGraph(structuredClone(graph));
+    if (change === 'name') {
+      for (const node of graph.nodes) node.name = '同名';
+    } else {
+      graph.nodes.find((node) => node.nodeId === 'op')!.catchError = true;
+    }
+    vi.spyOn(callbackMap, Type.code).mockRejectedValue(new Error('captured'));
+    const done = await resume(graph, first, '通过');
+    expect(done.result.scheduleError).toBeUndefined();
+    expect(done.responses.map((r) => r.nodeId)).toEqual(['choice', 'op', 'caught']);
+  }
+);
+
+it('旧签名断点恢复后再次挂起时换用新签名', async () => {
+  const graph = {
+    nodes: [plain('start'), select(), plain('end')],
+    edges: [
+      link('start', 'choice'),
+      link('choice', 'choice', 'back'),
+      link('choice', 'end', 'pass')
+    ]
+  };
+  const first = await runGraph(structuredClone(graph));
+  const cursor = first.result.workflowSuspendResult!.scopes.root.dag!.schedule!;
+  // bea89817 的原始签名，避免用待测实现构造历史数据。
+  cursor.graph = '5a332eb6a0ec857c483717195f48578e183f33fa0b8e2758ac877795aaf66d36';
+  const again = await resume(graph, first, '退回');
+  expect(again.result.workflowSuspendResult!.scopes.root.dag!.schedule!.graph).not.toBe(
+    cursor.graph
+  );
+  graph.nodes[1].name = '再次确认';
+  const done = await resume(graph, again, '通过');
+  expect(done.responses.map((r) => r.nodeId)).toEqual(['choice', 'end']);
+});
 
 it.each(['通过', '退回'])('仅在实际激活可跳过的闭环时拦截 %s', async (value) => {
   const graph = {
@@ -578,22 +672,237 @@ it.each([
   );
 });
 
-it.each(['left', 'right'])('并发写变量只合并变化的键，最后提交 %s', async (later) => {
-  const gate = Promise.withResolvers<void>();
-  vi.spyOn(callbackMap, Type.variableUpdate).mockImplementation(async ({ node }) => {
-    const { variableContext } = getWorkflowContext();
-    await variableContext.set('shared', node.nodeId);
-    await variableContext.set(node.nodeId, true);
-    if (node.nodeId === later) await gate.promise;
-    else setImmediate(() => gate.resolve());
-    return {};
+it.each([
+  { later: 'left', failLeft: false },
+  { later: 'right', failLeft: false },
+  { later: 'left', failLeft: true },
+  { later: 'right', failLeft: true }
+])(
+  '并行写入只提交成功的局部变更，最后完成 $later，左支失败 $failLeft',
+  async ({ later, failLeft }) => {
+    const gate = Promise.withResolvers<void>();
+    vi.spyOn(callbackMap, Type.variableUpdate).mockImplementation(async ({ node }) => {
+      const { variableContext } = getWorkflowContext();
+      await variableContext.set('shared', node.nodeId);
+      await variableContext.set(node.nodeId, true);
+      if (node.nodeId === later) await gate.promise;
+      else setImmediate(() => gate.resolve());
+      if (failLeft && node.nodeId === 'left') throw new Error('rollback');
+      return {};
+    });
+    const { result, variableState } = await runGraph({
+      nodes: [
+        plain('start'),
+        ...['left', 'right'].map((id) => graphNode({ id, type: Type.variableUpdate }))
+      ],
+      edges: [link('start', 'left'), link('start', 'right')]
+    });
+    const values = variableState.toRuntimeRecord();
+    if (failLeft) {
+      expect(result.workflowRuntimeSummary.errorText).toBe('rollback');
+      expect(values).toMatchObject({ shared: 'right', right: true });
+      expect(values).not.toHaveProperty('left');
+    } else expect(values).toMatchObject({ shared: later, left: true, right: true });
+  }
+);
+
+it.each([
+  { caught: true, reverse: true },
+  { caught: true, reverse: false },
+  { caught: false, reverse: true },
+  { caught: false, reverse: false }
+])(
+  '循环失败后捕获重试 $caught，反向排列连线 $reverse，旁路只运行一次',
+  async ({ caught, reverse }) => {
+    const op = vi
+      .spyOn(callbackMap, Type.code)
+      .mockRejectedValueOnce(new Error('retry'))
+      .mockResolvedValue({ responseData: {} });
+    const edges = [
+      link('start', 'op'),
+      graphEdge({ source: 'op', target: 'op', error: caught }),
+      link('op', 'join'),
+      link('start', 'side'),
+      link('side', 'join')
+    ];
+    const { result, responses } = await runGraph({
+      nodes: [
+        plain('start'),
+        graphNode({ id: 'op', type: Type.code, catchError: caught }),
+        plain('side'),
+        plain('join')
+      ],
+      edges: reverse ? edges.reverse() : edges
+    });
+    expect(result.scheduleError).toBeUndefined();
+    expect(op).toHaveBeenCalledTimes(caught ? 2 : 1);
+    if (!caught) expect(result.workflowRuntimeSummary.errorText).toBe('retry');
+    expect(responses.map((r) => r.nodeId).sort()).toEqual(
+      caught ? ['join', 'op', 'op', 'side', 'start'] : ['op', 'side', 'start']
+    );
+  }
+);
+
+it.each([
+  { ids: ['start', 'start'], entries: ['start'], error: 'duplicate_entry' },
+  { ids: ['start'], entries: ['start', 'start'], error: 'duplicate_entry' },
+  { ids: ['start'], entries: ['missing'], error: 'missing_entry' }
+])('编译拒绝节点 $ids 和入口 $entries 的无效组合', ({ ids, entries, error }) => {
+  expect(() => compileSchedule({ nodes: ids.map(plain), entries, edges: [] })).toThrow(
+    'common:api_error.workflow_' + error
+  );
+});
+
+it.each(['checkpoint_node', 'checkpoint_edge', 'signal_conflict'])('拒绝异常断点 %s', (error) => {
+  const entries = ['start'];
+  const plan = compileSchedule({ entries, nodes: [plain('start')], edges: [] });
+  const make = () =>
+    new WorkflowSchedule(
+      entries,
+      { remainingSteps: 10, remainingOperations: 100 },
+      () => undefined
+    );
+  const schedule = make();
+  schedule.start(plan);
+  const cursor = schedule.snapshot();
+  const root = cursor.frames[0];
+  if (error === 'checkpoint_node') root.done.push('missing');
+  else root.signals.push([error === 'checkpoint_edge' ? 'missing' : root.signals[0][0], 'skipped']);
+  expect(() => make().start(plan, cursor)).toThrow('common:api_error.workflow_' + error);
+});
+
+it.each([128, 129])('逐层切断双向链形成 %i 层嵌套，最多允许 128 层', (n) => {
+  const ids = Array.from({ length: n }, (_, i) => 'n' + i);
+  const graph = {
+    entries: ['start'],
+    nodes: [plain('start'), ...ids.map((id) => graphNode({ id, type: Type.code }))],
+    edges: [
+      link('start', 'n0'),
+      ...ids.slice(1).flatMap((id, i) => [link(ids[i], id), link(id, ids[i])]),
+      link(ids.at(-1)!, ids.at(-1)!)
+    ]
+  };
+  if (n === 128) expect(() => compileSchedule(graph)).not.toThrow();
+  else expect(() => compileSchedule(graph)).toThrow('workflow_loop_depth_limit');
+});
+
+it('1024 条跳过路径与活跃分支汇合只消耗两步', async () => {
+  const items = Array.from({ length: 1024 }, (_, i) => 'skip' + i);
+  const budget = { remainingSteps: 2, remainingOperations: 10000 };
+  vi.spyOn(callbackMap, Type.code).mockResolvedValue({
+    responseData: {},
+    skipHandleId: ['pick-source-no']
   });
-  const { variableState } = await runGraph({
+  const { result, responses } = await runGraph({
     nodes: [
-      plain('start'),
-      ...['left', 'right'].map((id) => graphNode({ id, type: Type.variableUpdate }))
+      graphNode({ id: 'pick', isEntry: true, type: Type.code }),
+      ...items.map(plain),
+      plain('end')
     ],
-    edges: [link('start', 'left'), link('start', 'right')]
+    edges: [
+      link('pick', 'end', 'yes'),
+      ...items.flatMap((id) => [link('pick', id, 'no'), link(id, 'end')])
+    ],
+    overrides: { runtimeControl: { budget } }
   });
-  expect(variableState.toRuntimeRecord()).toMatchObject({ shared: later, left: true, right: true });
+  expect(result.scheduleError).toBeUndefined();
+  expect(responses.map((r) => r.nodeId)).toEqual(['pick', 'end']);
+  expect(budget.remainingSteps).toBe(0);
+});
+
+it('24 条支路最多同时执行 10 个节点，全部完成后只汇合一次', async () => {
+  const items = Array.from({ length: 24 }, (_, i) => 'n' + i);
+  let pending = 0,
+    peak = 0;
+  vi.spyOn(callbackMap, Type.code).mockImplementation(async () => {
+    peak = Math.max(++pending, peak);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    pending--;
+    return { responseData: {} };
+  });
+  const { result, responses } = await runGraph({
+    nodes: [plain('start'), ...items.map((id) => graphNode({ id, type: Type.code })), plain('end')],
+    edges: items.flatMap((id) => [link('start', id), link(id, 'end')])
+  });
+  expect(result.scheduleError).toBeUndefined();
+  expect(peak).toBe(10);
+  expect(responses.map((r) => r.nodeId).sort()).toEqual(['start', 'end', ...items].sort());
+  expect(responses.at(-1)?.nodeId).toBe('end');
+});
+
+it('并行展开 MCP 工具时看不到另一循环未提交的中间值', async () => {
+  const discovery = vi
+    .spyOn(MCPClient.prototype, 'getTools')
+    .mockResolvedValue([
+      { name: 'search', description: 'Search', inputSchema: { type: 'object', properties: {} } }
+    ]);
+  const wait = Promise.withResolvers<void>(),
+    release = Promise.withResolvers<void>();
+  vi.spyOn(callbackMap, Type.code).mockImplementation(async ({ node }) => {
+    if (node.nodeId === 'compute') return { data: { value: 'internal' }, responseData: {} };
+    if (node.nodeId === 'delay') {
+      await wait.promise;
+      return { responseData: {} };
+    }
+    wait.resolve();
+    await release.promise;
+    return { skipHandleId: ['decision-source-back'], responseData: {} };
+  });
+  const tool = vi.spyOn(callbackMap, Type.toolCall).mockImplementation(async () => {
+    release.resolve();
+    return { responseData: {} };
+  });
+  const nodes = [
+    plain('start'),
+    ...['compute', 'decision', 'delay'].map((id) =>
+      graphNode({ id, type: Type.code, outputs: ['value'] })
+    ),
+    graphNode({ id: 'call', type: Type.toolCall }),
+    graphNode({
+      id: 'mcp-set',
+      type: Type.toolSet,
+      toolConfig: {
+        mcpToolSet: {
+          url: 'https://mcp.example.com',
+          headerSecret: {},
+          toolList: [{ name: 'search', description: 'Search' }]
+        }
+      }
+    }),
+    plain('end')
+  ];
+  const edges = [
+    link('start', 'compute'),
+    link('compute', 'decision'),
+    link('decision', 'compute', 'back'),
+    link('decision', 'end', 'done'),
+    link('start', 'delay'),
+    link('delay', 'call'),
+    { ...link('call', 'mcp-set'), sourceHandle: 'selectedTools', targetHandle: 'selectedTools' }
+  ];
+  const { result, responses } = await runGraph({ nodes, edges });
+  expect(result.scheduleError).toBeUndefined();
+  expect(discovery).toHaveBeenCalledOnce();
+  expect(tool).toHaveBeenCalledOnce();
+  const { runtimeNodesMap, runtimeNodes } = tool.mock.calls[0][0];
+  expect(runtimeNodesMap.get('compute')!.outputs[0].value).toBeUndefined();
+  expect(
+    runtimeNodes.find((n: RuntimeNodeItemType) => n.nodeId === 'compute')!.outputs[0].value
+  ).toBeUndefined();
+  expect(
+    [...runtimeNodesMap.values()].some(
+      (n) =>
+        n.toolConfig?.mcpTool &&
+        'name' in n.toolConfig.mcpTool &&
+        n.toolConfig.mcpTool.name === 'search'
+    )
+  ).toBe(true);
+  expect(responses.map((r) => r.nodeId).sort()).toEqual([
+    'call',
+    'compute',
+    'decision',
+    'delay',
+    'end',
+    'start'
+  ]);
 });

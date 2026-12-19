@@ -5,7 +5,10 @@ import { getIfElseBranchHandleKey } from '@fastgpt/global/common/workflow/condit
 import { getHandleId, nodeInputIsReference } from '@fastgpt/global/common/workflow/reference';
 import { encodeEdgeStateKey } from '@fastgpt/global/core/workflow/checkpoint/utils';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
-import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import {
+  FlowNodeTypeEnum,
+  isInteractiveNodeType
+} from '@fastgpt/global/core/workflow/node/constant';
 import type { RuntimeNodeItemType } from '@fastgpt/global/core/workflow/runtime/type';
 import type { RuntimeEdgeItemType } from '@fastgpt/global/core/workflow/type/edge';
 
@@ -225,7 +228,9 @@ export function compileSchedule({
         continued.set(e.source, handles);
       }
       cell.trap = cell.members.every((id) => {
-        if (nodeMap.get(id)!.catchError) return false;
+        // 交互可能挂起本次执行。即使所有选项都回到菜单，也不能证明会连续自动回连。
+        const node = nodeMap.get(id)!;
+        if (node.catchError || isInteractiveNodeType(node.flowNodeType)) return false;
         const { ports, forwards, errorHandle } = routes.get(id)!;
         const handles = continued.get(id)!;
         return forwards
@@ -282,18 +287,15 @@ export function compileSchedule({
     return { cells: cells.filter((c) => !moved.has(c)), targets, inputs, outputs };
   };
   const root = layer([...nodeMap.keys()], edges, roots, [], 0);
-  // 仅断点往返需要计算签名。运行时参数、节点输出和连线顺序不影响控制结构。
-  const signature = () => {
+  // 节点按 ID 定位。仅在比对旧游标时重建含名称和捕获配置的历史签名。
+  const signature = (format: 'control' | 'legacy' = 'control') => {
     const controls = new Set([...entries, ...edges.flatMap((e) => [e.source, e.target])]);
     const shape = [...controls].sort().map((id) => {
       const node = nodeMap.get(id)!;
-      return [
-        id,
-        node.name,
-        node.flowNodeType,
-        !!node.catchError,
-        [...routes.get(id)!.ports].sort()
-      ];
+      const ports = [...routes.get(id)!.ports].sort();
+      return format === 'legacy'
+        ? [id, node.name, node.flowNodeType, !!node.catchError, ports]
+        : [id, node.flowNodeType, ports];
     });
     return createHash('sha256')
       .update(JSON.stringify([shape, edges.map((e) => e.id).sort(), entries.toSorted()]))
