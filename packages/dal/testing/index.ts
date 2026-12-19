@@ -20,6 +20,7 @@ import {
   configureDbRuntime,
   getConfiguredDbRuntime,
   getDbRuntime,
+  type DbFallbackMongoConfig,
   type DbRuntime
 } from '../db/runtime';
 import { createManagedDbSession, runInTransaction } from '../db/transaction';
@@ -364,12 +365,15 @@ export const createOceanBaseTestHarness = async ({
   uri,
   tables,
   ddls = [],
-  logMode = 'shared'
+  logMode = 'shared',
+  fallbackMongo
 }: {
   uri: string;
   tables: readonly string[];
   ddls?: readonly string[];
   logMode?: DbLogMode;
+  /** 可选挂载伴生 Mongo Runtime，用于在真实 OceanBase 隔离库上验证混合迁移模式。 */
+  fallbackMongo?: DbFallbackMongoConfig;
 }): Promise<OceanBaseTestHarness> => {
   await closeDbRuntime();
 
@@ -402,6 +406,7 @@ export const createOceanBaseTestHarness = async ({
       dialect: 'oceanbase',
       mainWriteUrl,
       ...(logWriteUrl !== undefined ? { logWriteUrl } : {}),
+      ...(fallbackMongo !== undefined ? { fallbackMongo } : {}),
       ...deps
     });
     ownedPrimaryRuntime = primaryRuntime;
