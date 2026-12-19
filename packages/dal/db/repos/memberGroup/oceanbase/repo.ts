@@ -40,16 +40,12 @@ import {
 } from './table';
 
 const DEFAULT_GROUP_INIT_MAX_ATTEMPTS = 3;
-// 单批绑定 name_sha256 IN (<=400) + CAST(name AS BINARY) IN (<=400) + team_id + searchKey = 802 个参数，严格低于 2,000 预算。
+// 预算内单条 SQL 绑定 team_id + searchKey + name_sha256 IN (<=400) + CAST(name AS BINARY) IN (<=400) [+ limit + offset] <= 804 个参数，严格低于 2,000 预算。
 const EXACT_NAME_BATCH_SIZE = 400;
 
 const MEMBER_GROUP_COLUMNS = ['_id', 'team_id', 'name', 'avatar', 'update_time'] as const;
 
 type MemberGroupSelectedRow = Pick<MemberGroupOceanBaseRow, (typeof MEMBER_GROUP_COLUMNS)[number]>;
-
-/** 按 UTF-8 字节序比较字符串，与 OceanBase `utf8mb4_bin` 排序顺序严格一致。 */
-const compareUtf8 = (left: string, right: string): number =>
-  Buffer.compare(Buffer.from(left, 'utf8'), Buffer.from(right, 'utf8'));
 
 /** 利用 `name_sha256` 走 `fg_tmg_team_name` 索引并叠加二进制字节比较精确区分尾部空格与反斜杠（规避 `PAD SPACE` 与 `NO_BACKSLASH_ESCAPES`）。 */
 const buildExactGroupNamePredicate = (
@@ -61,7 +57,7 @@ const buildExactGroupNamePredicate = (
     sql<SqlBool>`CAST(\`name\` AS BINARY) = ${sqlOceanBaseBinary(name)}`
   ]);
 
-/** 批量精确匹配组名集合（`name_sha256` 走索引 + 二进制字节级复核），调用方须按 `EXACT_NAME_BATCH_SIZE` 切批。 */
+/** 批量精确匹配组名集合（`name_sha256` 走索引 + 二进制字节级复核），调用方须确保 `names.length <= EXACT_NAME_BATCH_SIZE`。 */
 const buildExactGroupNameInPredicate = (
   eb: ExpressionBuilder<MemberGroupDatabase, typeof MemberGroupTableName>,
   names: readonly string[]
@@ -70,6 +66,30 @@ const buildExactGroupNameInPredicate = (
     eb('name_sha256', 'in', names.map(hashStr)),
     sql<SqlBool>`CAST(\`name\` AS BINARY) IN (${sql.join(names.map(sqlOceanBaseBinary))})`
   ]);
+
+/**
+ * 超预算精确名称集合匹配（`names.length > EXACT_NAME_BATCH_SIZE`）：
+ * 以单条 `JSON_TABLE` 载荷 `EXISTS` 谓词参与 `COUNT(*)` / `SELECT`，无论集合规模多大仅绑定 1 个 JSON 字节参数
+ * （叠加 `team_id`、`searchKey`、`limit`/`offset` 最多 5 个参数），并通过 `Buffer` 传输与 `CAST(... AS BINARY)`
+ * 免疫 `NO_BACKSLASH_ESCAPES` 且严格区分尾部空格、大小写与非 BMP 字符。
+ */
+const buildExactGroupNameJsonTablePredicate = (names: readonly string[]) => {
+  const payloadBytes = Buffer.from(
+    JSON.stringify(names.map((name) => ({ h: hashStr(name), n: name }))),
+    'utf8'
+  );
+  return sql<SqlBool>`EXISTS (
+    SELECT 1 FROM JSON_TABLE(
+      CAST(CONVERT(${payloadBytes} USING utf8mb4) AS JSON),
+      '$[*]' COLUMNS (
+        h CHAR(64) PATH '$.h',
+        n LONGTEXT PATH '$.n'
+      )
+    ) AS jt
+    WHERE ${sql.ref(`${MemberGroupTableName}.name_sha256`)} = jt.h
+      AND CAST(${sql.ref(`${MemberGroupTableName}.name`)} AS BINARY) = CAST(jt.n AS BINARY)
+  )`;
+};
 
 const buildNameContainsSearchPredicate = (escapedSearch: string) =>
   sql<SqlBool>`LOWER(\`name\`) LIKE CONCAT('%', LOWER(${sqlOceanBaseUtf8Bin(escapedSearch)}), '%') ESCAPE '!'`;
@@ -540,165 +560,54 @@ export class OceanBaseMemberGroupRepository
     const escapedSearch = hasSearchKey ? escapeSqlLike(searchKey) : undefined;
     const exactNames = hasSearchKey ? dedupeNonEmptyStrings(includeExactNames ?? []) : [];
 
-    if (escapedSearch === undefined || exactNames.length === 0) {
-      const searchPredicate =
-        escapedSearch !== undefined ? buildNameContainsSearchPredicate(escapedSearch) : undefined;
-      const applyFilters = <
-        TQuery extends ReturnType<typeof executor.selectFrom<typeof MemberGroupTableName>>
-      >(
-        baseQuery: TQuery
-      ) => {
-        let filtered = baseQuery.where('team_id', '=', normalizedTeamId);
-        if (searchPredicate !== undefined) {
-          filtered = filtered.where(searchPredicate);
-        }
-        return filtered;
-      };
+    // 计数与列表复用同一套单条 SQL 谓词（经 runReadPair 在活跃 tx 内串行、无 tx 时并发），
+    // 确保单页 SELECT 处于单一 MVCC 快照内，避免无事务并发改名造成漏行或按旧 ID 回表返回不匹配行。
+    const searchPredicate =
+      escapedSearch !== undefined ? buildNameContainsSearchPredicate(escapedSearch) : undefined;
+    const combinedPredicate =
+      searchPredicate !== undefined && exactNames.length > 0
+        ? (eb: ExpressionBuilder<MemberGroupDatabase, typeof MemberGroupTableName>) =>
+            eb.or([
+              searchPredicate,
+              exactNames.length <= EXACT_NAME_BATCH_SIZE
+                ? buildExactGroupNameInPredicate(eb, exactNames)
+                : buildExactGroupNameJsonTablePredicate(exactNames)
+            ])
+        : undefined;
 
-      const [countRow, rows] = await this.runReadPair({
-        tx,
-        runFirst: () =>
-          applyFilters(executor.selectFrom(MemberGroupTableName))
-            .select((eb) => eb.fn.countAll<string>().as('count'))
-            .executeTakeFirstOrThrow(),
-        runSecond: () =>
-          applyFilters(executor.selectFrom(MemberGroupTableName))
-            .select(['_id', 'name', 'avatar'])
-            .orderBy('_id', 'asc')
-            .limit(safeLimit)
-            .offset(safeOffset)
-            .execute()
-      });
-
-      return {
-        total: Number(countRow.count),
-        list: this.parseList(
-          rows.map((row) => this.mapDisplayRow(row)),
-          MemberGroupDisplayReadSchema
-        )
-      };
-    }
-
-    const searchPredicate = buildNameContainsSearchPredicate(escapedSearch);
-
-    // 将并集拆成互斥两集 A（关键词命中）与 E = B \ A（仅精确名称命中）：
-    // 按 EXACT_NAME_BATCH_SIZE 分批读取 E 的主键（单条 SQL <= 802 参数），避免参数超限或全量加载团队组。
-    const exactOnlyIdSet = new Set<string>();
-    for (const nameChunk of this.chunkBatch(exactNames, EXACT_NAME_BATCH_SIZE)) {
-      const rows = await executor
-        .selectFrom(MemberGroupTableName)
-        .select(['_id'])
-        .where('team_id', '=', normalizedTeamId)
-        .where((eb) => buildExactGroupNameInPredicate(eb, nameChunk))
-        .where(sql<SqlBool>`NOT (${searchPredicate})`)
-        .execute();
-      for (const row of rows) {
-        exactOnlyIdSet.add(row._id);
+    const applyFilters = <
+      TQuery extends ReturnType<typeof executor.selectFrom<typeof MemberGroupTableName>>
+    >(
+      baseQuery: TQuery
+    ) => {
+      let filtered = baseQuery.where('team_id', '=', normalizedTeamId);
+      if (combinedPredicate !== undefined) {
+        filtered = filtered.where(combinedPredicate);
+      } else if (searchPredicate !== undefined) {
+        filtered = filtered.where(searchPredicate);
       }
-    }
+      return filtered;
+    };
 
-    const searchCountRow = await executor
-      .selectFrom(MemberGroupTableName)
-      .select((eb) => eb.fn.countAll<string>().as('count'))
-      .where('team_id', '=', normalizedTeamId)
-      .where(searchPredicate)
-      .executeTakeFirstOrThrow();
-    const searchCount = Number(searchCountRow.count);
-    const exactOnlyIds = Array.from(exactOnlyIdSet).sort(compareUtf8);
-    const total = searchCount + exactOnlyIds.length;
-
-    if (total === 0 || safeOffset >= total) {
-      return { total, list: [] };
-    }
-
-    // 二分定位落入 [0, safeOffset) 的仅精确命中数 k，使 searchOffset = safeOffset - k，无需拼接超长 NOT IN。
-    let low = 0;
-    let high = Math.min(exactOnlyIds.length, safeOffset);
-    while (low < high) {
-      const mid = (low + high) >>> 1;
-      const pivotId = exactOnlyIds[mid];
-      if (pivotId === undefined) {
-        break;
-      }
-      const rankRow = await executor
-        .selectFrom(MemberGroupTableName)
-        .select((eb) => eb.fn.countAll<string>().as('count'))
-        .where('team_id', '=', normalizedTeamId)
-        .where(searchPredicate)
-        .where('_id', '<', pivotId)
-        .executeTakeFirstOrThrow();
-      if (Number(rankRow.count) + mid < safeOffset) {
-        low = mid + 1;
-      } else {
-        high = mid;
-      }
-    }
-
-    const exactStart = low;
-    const searchOffset = safeOffset - exactStart;
-    const pageExactIds = exactOnlyIds.slice(exactStart, exactStart + safeLimit);
-
-    const searchRows = await executor
-      .selectFrom(MemberGroupTableName)
-      .select(['_id', 'name', 'avatar'])
-      .where('team_id', '=', normalizedTeamId)
-      .where(searchPredicate)
-      .orderBy('_id', 'asc')
-      .limit(safeLimit)
-      .offset(searchOffset)
-      .execute();
-
-    const exactRows: Pick<MemberGroupOceanBaseRow, '_id' | 'name' | 'avatar'>[] = [];
-    for (const idChunk of this.chunkBatch(pageExactIds)) {
-      const rows = await executor
-        .selectFrom(MemberGroupTableName)
-        .select(['_id', 'name', 'avatar'])
-        .where('team_id', '=', normalizedTeamId)
-        .where('_id', 'in', [...idChunk])
-        .orderBy('_id', 'asc')
-        .execute();
-      exactRows.push(...rows);
-    }
-
-    const mergedRows: Pick<MemberGroupOceanBaseRow, '_id' | 'name' | 'avatar'>[] = [];
-    let searchIdx = 0;
-    let exactIdx = 0;
-    while (
-      mergedRows.length < safeLimit &&
-      (searchIdx < searchRows.length || exactIdx < exactRows.length)
-    ) {
-      const searchRow = searchRows[searchIdx];
-      const exactRow = exactRows[exactIdx];
-      if (searchRow === undefined) {
-        if (exactRow === undefined) break;
-        mergedRows.push(exactRow);
-        exactIdx += 1;
-        continue;
-      }
-      if (exactRow === undefined) {
-        mergedRows.push(searchRow);
-        searchIdx += 1;
-        continue;
-      }
-      const order = compareUtf8(searchRow._id, exactRow._id);
-      if (order === 0) {
-        // 并发读窗口下若行状态变化导致两侧同时返回同一 _id，按主键去重只输出一次。
-        mergedRows.push(searchRow);
-        searchIdx += 1;
-        exactIdx += 1;
-      } else if (order < 0) {
-        mergedRows.push(searchRow);
-        searchIdx += 1;
-      } else {
-        mergedRows.push(exactRow);
-        exactIdx += 1;
-      }
-    }
+    const [countRow, rows] = await this.runReadPair({
+      tx,
+      runFirst: () =>
+        applyFilters(executor.selectFrom(MemberGroupTableName))
+          .select((eb) => eb.fn.countAll<string>().as('count'))
+          .executeTakeFirstOrThrow(),
+      runSecond: () =>
+        applyFilters(executor.selectFrom(MemberGroupTableName))
+          .select(['_id', 'name', 'avatar'])
+          .orderBy('_id', 'asc')
+          .limit(safeLimit)
+          .offset(safeOffset)
+          .execute()
+    });
 
     return {
-      total,
+      total: Number(countRow.count),
       list: this.parseList(
-        mergedRows.map((row) => this.mapDisplayRow(row)),
+        rows.map((row) => this.mapDisplayRow(row)),
         MemberGroupDisplayReadSchema
       )
     };

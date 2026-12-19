@@ -1069,17 +1069,27 @@ describe.each(backends)('MemberGroupRepository contract ($name)', (backend) => {
     const headName = exactNames[0]!;
     const midExactOnlyName = exactNames[900]!;
     const tailName = exactNames[2_500]!;
+    const trailingSpaceName = 'ExactTail ';
+    const backslashName = 'Exact\\Slash';
+    const quoteName = 'Exact"Quote';
+    const emojiName = 'Exact😀Emoji';
 
-    // 构造同时命中关键词与精确名称的重叠记录、仅精确命中记录（跨首/中/尾批）及跨租户同名干扰项。
+    // 构造同时命中关键词与精确名称的重叠记录、仅精确命中记录（跨首/中/尾批、尾空格/反斜杠/双引号/非 BMP）及跨租户同名干扰项。
     const kw1 = await repo.create({ data: { teamId, name: 'Needle Alpha' } });
     const exactHead = await repo.create({ data: { teamId, name: headName } });
     const overlap = await repo.create({ data: { teamId, name: `Needle ${midExactOnlyName}` } });
     const exactMid = await repo.create({ data: { teamId, name: midExactOnlyName } });
     const kw2 = await repo.create({ data: { teamId, name: 'Needle Beta' } });
     const exactTail = await repo.create({ data: { teamId, name: tailName } });
+    const exactTrailing = await repo.create({ data: { teamId, name: trailingSpaceName } });
+    await repo.create({ data: { teamId, name: 'ExactTail' } });
+    const exactBackslash = await repo.create({ data: { teamId, name: backslashName } });
+    const exactQuote = await repo.create({ data: { teamId, name: quoteName } });
+    const exactEmoji = await repo.create({ data: { teamId, name: emojiName } });
     await repo.create({ data: { teamId: otherTeamId, name: headName } });
     await repo.create({ data: { teamId: otherTeamId, name: tailName } });
     await repo.create({ data: { teamId: otherTeamId, name: 'Needle Foreign' } });
+    await repo.create({ data: { teamId: otherTeamId, name: backslashName } });
 
     const expectedIds = [
       kw1._id,
@@ -1087,71 +1097,423 @@ describe.each(backends)('MemberGroupRepository contract ($name)', (backend) => {
       overlap._id,
       exactMid._id,
       kw2._id,
-      exactTail._id
+      exactTail._id,
+      exactTrailing._id,
+      exactBackslash._id,
+      exactQuote._id,
+      exactEmoji._id
     ].sort();
-    const queryExactNames = [...exactNames, overlap.name];
+    const specialExactNames = [trailingSpaceName, backslashName, quoteName, emojiName];
+    const queryExactNames = [...exactNames, overlap.name, ...specialExactNames];
+    const budgetExactNames = [...exactNames.slice(0, 396), ...specialExactNames];
+    expect(budgetExactNames).toHaveLength(400);
+    const overBudgetMinNames = [...exactNames.slice(0, 397), ...specialExactNames];
+    expect(overBudgetMinNames).toHaveLength(401);
 
     const runChecks = async () => {
-      const page1 = await repo.findDisplayPageByTeam({
-        teamId,
-        searchKey: 'needle',
-        includeExactNames: queryExactNames,
-        offset: 0,
-        limit: 2,
-        useReadReplica: false
-      });
-      const page2 = await repo.findDisplayPageByTeam({
-        teamId,
-        searchKey: 'needle',
-        includeExactNames: queryExactNames,
-        offset: 2,
-        limit: 2,
-        useReadReplica: false
-      });
-      const page3 = await repo.findDisplayPageByTeam({
-        teamId,
-        searchKey: 'needle',
-        includeExactNames: queryExactNames,
-        offset: 4,
-        limit: 2,
-        useReadReplica: false
-      });
+      const collectedIds: string[] = [];
+      for (let offset = 0; offset < expectedIds.length; offset += 2) {
+        const page = await repo.findDisplayPageByTeam({
+          teamId,
+          searchKey: 'needle',
+          includeExactNames: queryExactNames,
+          offset,
+          limit: 2,
+          useReadReplica: false
+        });
+        expect(page.total).toBe(expectedIds.length);
+        collectedIds.push(...page.list.map((item) => item._id));
+      }
       const beyond = await repo.findDisplayPageByTeam({
         teamId,
         searchKey: 'needle',
         includeExactNames: queryExactNames,
-        offset: 10,
+        offset: 20,
         limit: 2,
         useReadReplica: false
       });
-      expect(page1.total).toBe(expectedIds.length);
-      expect(page2.total).toBe(expectedIds.length);
-      expect(page3.total).toBe(expectedIds.length);
       expect(beyond).toEqual({ total: expectedIds.length, list: [] });
-      expect([
-        ...page1.list.map((item) => item._id),
-        ...page2.list.map((item) => item._id),
-        ...page3.list.map((item) => item._id)
-      ]).toEqual(expectedIds);
+      expect(collectedIds).toEqual(expectedIds);
+
+      // 400（预算内 IN 路径）与 401（超预算 JSON_TABLE 路径）均精确区分尾空格、反斜杠、引号与非 BMP 字符。
+      const expectedSpecialIds = [
+        kw1._id,
+        exactHead._id,
+        overlap._id,
+        kw2._id,
+        exactTrailing._id,
+        exactBackslash._id,
+        exactQuote._id,
+        exactEmoji._id
+      ].sort();
+      const budgetPage = await repo.findDisplayPageByTeam({
+        teamId,
+        searchKey: 'needle',
+        includeExactNames: budgetExactNames,
+        offset: 0,
+        limit: 20,
+        useReadReplica: false
+      });
+      expect(budgetPage.total).toBe(expectedSpecialIds.length);
+      expect(budgetPage.list.map((item) => item._id)).toEqual(expectedSpecialIds);
+
+      const overBudgetMinPage = await repo.findDisplayPageByTeam({
+        teamId,
+        searchKey: 'needle',
+        includeExactNames: overBudgetMinNames,
+        offset: 0,
+        limit: 20,
+        useReadReplica: false
+      });
+      expect(overBudgetMinPage.total).toBe(expectedSpecialIds.length);
+      expect(overBudgetMinPage.list.map((item) => item._id)).toEqual(expectedSpecialIds);
     };
 
     if (ctx.dialect === 'oceanbase') {
       const obDb = getDbRuntime('oceanbase').getOceanBaseExecutorResolver()({
         datasource: 'main'
       }) as Kysely<MemberGroupDatabase>;
-      const executeSpy = vi.spyOn(obDb.getExecutor(), 'executeQuery');
+      const noiseRows = Array.from({ length: DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE }, (_, idx) => ({
+        _id: createEntityId(),
+        team_id: createEntityId(),
+        name: `PageNoiseGroup-${idx}`,
+        avatar: null,
+        update_time: new Date()
+      }));
+      await obDb.insertInto(MemberGroupTableName).values(noiseRows).execute();
+      await sql.raw(`ANALYZE TABLE \`${MemberGroupTableName}\``).execute(obDb);
+
+      const executor = obDb.getExecutor();
+      const executeSpy = vi.spyOn(executor, 'executeQuery');
       try {
         await runChecks();
-        expect(executeSpy.mock.calls.length).toBeGreaterThan(0);
-        for (const call of executeSpy.mock.calls) {
-          const compiled = call[0];
-          expect(compiled?.parameters.length ?? 0).toBeLessThanOrEqual(2_000);
+        const allCalls = executeSpy.mock.calls.map((call) => call[0]).filter(Boolean);
+        expect(allCalls.length).toBeGreaterThan(0);
+        for (const compiled of allCalls) {
+          expect(compiled.parameters.length).toBeLessThanOrEqual(2_000);
+        }
+
+        // 预算内（400）最多 804 个参数；超预算（401 / 2,501 JSON_TABLE）最多 5 个参数。
+        executeSpy.mockClear();
+        await repo.findDisplayPageByTeam({
+          teamId,
+          searchKey: 'needle',
+          includeExactNames: budgetExactNames,
+          offset: 0,
+          limit: 20,
+          useReadReplica: false
+        });
+        const budgetCalls = executeSpy.mock.calls.map((call) => call[0]).filter(Boolean);
+        expect(budgetCalls).toHaveLength(2);
+        for (const compiled of budgetCalls) {
+          expect(compiled.parameters.length).toBeLessThanOrEqual(804);
+        }
+
+        executeSpy.mockClear();
+        await repo.findDisplayPageByTeam({
+          teamId,
+          searchKey: 'needle',
+          includeExactNames: queryExactNames,
+          offset: 0,
+          limit: 20,
+          useReadReplica: false
+        });
+        const overBudgetCalls = executeSpy.mock.calls.map((call) => call[0]).filter(Boolean);
+        expect(overBudgetCalls).toHaveLength(2);
+        for (const compiled of overBudgetCalls) {
+          expect(compiled.parameters.length).toBeLessThanOrEqual(5);
+        }
+
+        // 校验无精确名、预算内（400）与超预算（2,501）三条分页 SELECT 均命中 fg_tmg_team_name 索引。
+        executeSpy.mockClear();
+        await repo.findDisplayPageByTeam({
+          teamId,
+          searchKey: 'needle',
+          offset: 0,
+          limit: 20,
+          useReadReplica: false
+        });
+        const noExactCalls = executeSpy.mock.calls.map((call) => call[0]).filter(Boolean);
+        executeSpy.mockRestore();
+
+        for (const [label, calls] of [
+          ['noExact', noExactCalls],
+          ['budget400', budgetCalls],
+          ['overBudget2501', overBudgetCalls]
+        ] as const) {
+          const selectQuery = calls.find((item) =>
+            item.sql.toLowerCase().includes('select `_id`, `name`, `avatar`')
+          );
+          expect(selectQuery, `missing SELECT SQL for ${label}`).toBeDefined();
+          const explainRes = await obDb.executeQuery<Record<string, unknown>>(
+            CompiledQuery.raw(`EXPLAIN ${selectQuery!.sql}`, [...selectQuery!.parameters])
+          );
+          const planText = JSON.stringify(explainRes.rows);
+          expect(planText, `expected fg_tmg_team_name index for ${label}: ${planText}`).toContain(
+            'team_member_groups(fg_tmg_team_name)'
+          );
+          expect(planText, `unexpected TABLE FULL SCAN for ${label}: ${planText}`).not.toContain(
+            'TABLE FULL SCAN'
+          );
         }
       } finally {
         executeSpy.mockRestore();
       }
+
+      // NO_BACKSLASH_ESCAPES 会话下验证超预算（401）JSON_TABLE 精确匹配无损命中反斜杠与双引号组名。
+      await obDb.connection().execute(async (conn) => {
+        const modeRow = await sql<{ mode: string }>`SELECT @@SESSION.sql_mode AS mode`.execute(
+          conn
+        );
+        const originalMode = modeRow.rows[0]?.mode ?? '';
+        const noBackslashMode = originalMode
+          ? `${originalMode},NO_BACKSLASH_ESCAPES`
+          : 'NO_BACKSLASH_ESCAPES';
+        const isolatedRuntime = new DbRuntime({
+          dialect: 'oceanbase',
+          mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+          oceanBaseExecutorResolver: () => conn
+        });
+        const isolatedRepo = new OceanBaseMemberGroupRepository(isolatedRuntime);
+        try {
+          await sql`SET SESSION sql_mode = ${noBackslashMode}`.execute(conn);
+          const page = await isolatedRepo.findDisplayPageByTeam({
+            teamId,
+            searchKey: 'nomatch-nb-json-table',
+            includeExactNames: overBudgetMinNames,
+            offset: 0,
+            limit: 20,
+            useReadReplica: false
+          });
+          expect(page.total).toBe(5);
+          expect(page.list.map((item) => item._id)).toEqual(
+            [
+              exactHead._id,
+              exactTrailing._id,
+              exactBackslash._id,
+              exactQuote._id,
+              exactEmoji._id
+            ].sort()
+          );
+        } finally {
+          await sql`SET SESSION sql_mode = ${originalMode}`.execute(conn);
+          await isolatedRuntime.close();
+        }
+      });
     } else {
       await runChecks();
+    }
+  }, 60_000);
+
+  it('keeps findDisplayPageByTeam page snapshots consistent under concurrent renames (in-budget and over-budget)', async () => {
+    const insertWithId = async (id: string, teamId: string, name: string) => {
+      await ctx.insertRawRow(
+        ctx.dialect === 'mongo'
+          ? {
+              table: MemberGroupCollectionName,
+              row: {
+                _id: new Types.ObjectId(id),
+                teamId: new Types.ObjectId(teamId),
+                name,
+                updateTime: new Date()
+              }
+            }
+          : {
+              table: MemberGroupTableName,
+              row: {
+                _id: id,
+                team_id: teamId,
+                name,
+                avatar: null,
+                update_time: new Date()
+              }
+            }
+      );
+    };
+
+    const extraExactNames = Array.from({ length: 400 }, (_, idx) => `PaddingExact-${idx}`);
+    const runWithRenameInterleave = async ({
+      testName,
+      includeExactNames,
+      setupAndQuery
+    }: {
+      testName: string;
+      includeExactNames: readonly string[];
+      setupAndQuery: (params: { teamId: string; includeExactNames: readonly string[] }) => Promise<{
+        triggerMatch: (sqlLower: string) => boolean;
+        runRename: () => Promise<void>;
+        assertResult: (result: {
+          total: number;
+          list: { _id: string; name: string; avatar?: string }[];
+        }) => void;
+        searchKey: string;
+        offset: number;
+        limit: number;
+      }>;
+    }) => {
+      const teamId = createEntityId();
+      const scenario = await setupAndQuery({ teamId, includeExactNames });
+
+      if (ctx.dialect === 'oceanbase') {
+        const obDb = getDbRuntime('oceanbase').getOceanBaseExecutorResolver()({
+          datasource: 'main'
+        }) as Kysely<MemberGroupDatabase>;
+        const executor = obDb.getExecutor();
+        const originalExecuteQuery = executor.executeQuery.bind(executor);
+        let triggered = false;
+        let released = false;
+        let releaseGate!: () => void;
+        const gate = new Promise<void>((resolve) => {
+          releaseGate = () => {
+            if (!released) {
+              released = true;
+              resolve();
+            }
+          };
+        });
+
+        const executeSpy = vi
+          .spyOn(executor, 'executeQuery')
+          .mockImplementation(async (compiledQuery, queryId) => {
+            const sqlLower = compiledQuery.sql.toLowerCase();
+            const isTargetSelect =
+              sqlLower.includes('`team_member_groups`') &&
+              sqlLower.includes('select `_id`, `name`, `avatar`') &&
+              !sqlLower.includes('for update');
+            if (isTargetSelect) {
+              await gate;
+              return originalExecuteQuery(compiledQuery, queryId);
+            }
+            const result = await originalExecuteQuery(compiledQuery, queryId);
+            if (
+              !triggered &&
+              sqlLower.includes('`team_member_groups`') &&
+              scenario.triggerMatch(sqlLower)
+            ) {
+              triggered = true;
+              try {
+                await scenario.runRename();
+              } finally {
+                releaseGate();
+              }
+            }
+            return result;
+          });
+
+        try {
+          const page = await repo.findDisplayPageByTeam({
+            teamId,
+            searchKey: scenario.searchKey,
+            includeExactNames,
+            offset: scenario.offset,
+            limit: scenario.limit,
+            useReadReplica: false
+          });
+          expect(triggered, `interleave trigger did not fire for ${testName}`).toBe(true);
+          scenario.assertResult(page);
+        } finally {
+          releaseGate();
+          executeSpy.mockRestore();
+        }
+      } else {
+        const [page] = await Promise.all([
+          repo.findDisplayPageByTeam({
+            teamId,
+            searchKey: scenario.searchKey,
+            includeExactNames,
+            offset: scenario.offset,
+            limit: scenario.limit,
+            useReadReplica: false
+          }),
+          scenario.runRename()
+        ]);
+        scenario.assertResult(page);
+      }
+    };
+
+    for (const variant of [
+      { label: 'in-budget', extras: [] as string[] },
+      { label: 'over-budget', extras: extraExactNames }
+    ]) {
+      // 场景 1：用量筛选并发改名交错——按 _id 升序 A1, A2, D(DEFAULT_GROUP), B, C，在 COUNT 后将 A2 改为 unrelated。
+      // 单页 SELECT 只能落入改名前 [D, B] 或改名后 [B, C]，绝不能跳过 B 返回 [D, C]。
+      await runWithRenameInterleave({
+        testName: `skip-row-${variant.label}`,
+        includeExactNames: [DefaultGroupName, ...variant.extras],
+        setupAndQuery: async ({ teamId }) => {
+          const prefix = createEntityId().slice(0, 22);
+          const a1Id = `${prefix}01`;
+          const a2Id = `${prefix}02`;
+          const dId = `${prefix}03`;
+          const bId = `${prefix}04`;
+          const cId = `${prefix}05`;
+          await insertWithId(a1Id, teamId, 'Default group 1');
+          await insertWithId(a2Id, teamId, 'Default group 2');
+          await insertWithId(dId, teamId, DefaultGroupName);
+          await insertWithId(bId, teamId, 'Default group 3');
+          await insertWithId(cId, teamId, 'Default group 4');
+
+          return {
+            searchKey: 'Default group',
+            offset: 2,
+            limit: 2,
+            triggerMatch: (sqlLower) =>
+              sqlLower.includes('count(*)') &&
+              (sqlLower.includes(' or ') || sqlLower.includes('`_id` <')),
+            runRename: async () => {
+              await repo.updateNonDefaultById({
+                id: a2Id,
+                teamId,
+                data: { name: 'unrelated' }
+              });
+            },
+            assertResult: (page) => {
+              const ids = page.list.map((item) => item._id);
+              expect(
+                [
+                  [dId, bId],
+                  [bId, cId]
+                ],
+                `unexpected page ids for skip-row-${variant.label}: ${JSON.stringify(ids)}`
+              ).toContainEqual(ids);
+            }
+          };
+        }
+      });
+
+      // 场景 2：精确名并发改名反例——查询窗口中将 'OldName' 改为 'NewName'，绝不能按旧 ID 回表返回已改名为 'NewName' 的行。
+      await runWithRenameInterleave({
+        testName: `stale-exact-${variant.label}`,
+        includeExactNames: ['OldName', ...variant.extras],
+        setupAndQuery: async ({ teamId }) => {
+          const oldGroup = await repo.create({ data: { teamId, name: 'OldName' } });
+          return {
+            searchKey: 'needle',
+            offset: 0,
+            limit: 10,
+            triggerMatch: (sqlLower) => sqlLower.includes('count(*)') || sqlLower.includes('not ('),
+            runRename: async () => {
+              await repo.updateNonDefaultById({
+                id: oldGroup._id,
+                teamId,
+                data: { name: 'NewName' }
+              });
+            },
+            assertResult: (page) => {
+              expect(
+                page.list.some((item) => item.name === 'NewName'),
+                `returned stale renamed row for stale-exact-${variant.label}`
+              ).toBe(false);
+              expect(
+                page.list.length === 0 ||
+                  (page.list.length === 1 &&
+                    page.list[0]?._id === oldGroup._id &&
+                    page.list[0]?.name === 'OldName')
+              ).toBe(true);
+            }
+          };
+        }
+      });
     }
   }, 60_000);
 });
