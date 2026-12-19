@@ -94,13 +94,13 @@ export class OceanBaseImageRepository
       .selectFrom(ImageTableName)
       .select(['_id', 'team_id', 'related_id', 'create_time', 'expired_time', 'binary', 'metadata'])
       .where('_id', '=', normalizedId)
-      // 过期判定下推 SQL；保留永久图片（expired_time IS NULL）与 binary/metadata 损坏行以维持 fail-fast 契约。
+      // 过期判定下推 SQL；保留永久图片（expired_time IS NULL）与 binary/非 object 且非 JSON null 的损坏 metadata 行以维持 fail-fast 契约。
       .where((eb) =>
         eb.or([
           eb('expired_time', 'is', null),
           eb('expired_time', '>', sql<Date>`UTC_TIMESTAMP(3)`),
           eb('binary', 'is', null),
-          sql<SqlBool>`(\`metadata\` IS NOT NULL AND JSON_TYPE(\`metadata\`) != 'OBJECT')`
+          sql<SqlBool>`(\`metadata\` IS NOT NULL AND JSON_TYPE(\`metadata\`) NOT IN ('OBJECT', 'NULL'))`
         ])
       );
 
