@@ -3,7 +3,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import z from 'zod';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { OwnerPermissionVal } from '@fastgpt/global/support/permission/constant';
+import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbConfigurationError, DbError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
+import { ChatFavouriteAppRepoToken } from '@fastgpt/dal/db/repos/chatFavouriteApp/repo';
 import {
   assertValidOceanBaseChunkSize,
   chunkOceanBaseByParamBudget,
@@ -284,12 +286,8 @@ class TestHelperOceanBaseRepository extends OceanBaseRepositoryBase<
       activeTx: DbSession
     ) => Promise<T>
   ): Promise<T> {
-    this.assertDbSession(tx);
+    const _executor = this.db(tx);
     return this.runWithTx({ tx, fn });
-  }
-
-  checkWriteSession(tx?: DbSession): void {
-    this.assertDbSession(tx);
   }
 
   readServerTime(tx?: DbSession): Promise<Date> {
@@ -855,11 +853,37 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
       datasource: 'main',
       nativeTx: {}
     });
-    expect(() => repo.checkWriteSession(foreignMongoTx.session)).toThrow(DbConfigurationError);
     await expect(
       repo.runInDomainTx(foreignMongoTx.session, async () => 'nope')
     ).rejects.toBeInstanceOf(DbConfigurationError);
     foreignMongoTx.dispose('aborted');
+
+    // 首行 this.db(tx) 对照：未注册执行器解析器时，非法 ID 早退方法仍须立即抛 DbConfigurationError；正常配置时早退返回 0 且不开启事务
+    await closeDbRuntime();
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt'
+    });
+    const unconfiguredFavRepo = injectRepo(ChatFavouriteAppRepoToken);
+    await expect(unconfiguredFavRepo.deleteByTeam({ teamId: 'bad' })).rejects.toBeInstanceOf(
+      DbConfigurationError
+    );
+
+    await closeDbRuntime();
+    let txRunnerCalls = 0;
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: ({ nativeTx }) =>
+        (nativeTx as typeof timeDb | undefined) ?? timeDb,
+      transactionRunner: async ({ execute }) => {
+        txRunnerCalls += 1;
+        return execute(timeDb);
+      }
+    });
+    const configuredFavRepo = injectRepo(ChatFavouriteAppRepoToken);
+    expect(await configuredFavRepo.deleteByTeam({ teamId: 'bad' })).toBe(0);
+    expect(txRunnerCalls).toBe(0);
   });
 });
 

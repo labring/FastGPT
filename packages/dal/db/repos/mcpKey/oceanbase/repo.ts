@@ -500,7 +500,7 @@ export class OceanBaseMcpKeyRepository
     teamId?: string;
     tx?: DbSession;
   }): Promise<number> {
-    this.assertDbSession(tx);
+    const _executor = this.db(tx);
     const normalizedId = this.tryNormalizeId(id);
     if (normalizedId === null) {
       return 0;
@@ -545,7 +545,7 @@ export class OceanBaseMcpKeyRepository
     tmbId: string;
     tx?: DbSession;
   }): Promise<number> {
-    this.assertDbSession(tx);
+    const _executor = this.db(tx);
     const normalizedTeamId = this.tryNormalizeId(teamId);
     const normalizedTmbId = this.tryNormalizeId(tmbId);
     if (normalizedTeamId === null || normalizedTmbId === null) {
@@ -581,7 +581,7 @@ export class OceanBaseMcpKeyRepository
     appIds: readonly string[];
     tx?: DbSession;
   }): Promise<number> {
-    this.assertDbSession(tx);
+    const _executor = this.db(tx);
     const normalizedTeamId = this.tryNormalizeId(teamId);
     const validAppIds = toUniqueEntityIds(appIds);
     if (normalizedTeamId === null || validAppIds.length === 0) {
@@ -633,7 +633,7 @@ export class OceanBaseMcpKeyRepository
   }
 
   async deleteByTeam({ teamId, tx }: { teamId: string; tx?: DbSession }): Promise<number> {
-    this.assertDbSession(tx);
+    const _executor = this.db(tx);
     const normalizedTeamId = this.tryNormalizeId(teamId);
     if (normalizedTeamId === null) {
       return 0;

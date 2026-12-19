@@ -221,7 +221,7 @@ export class OceanBaseChatFavouriteAppRepository
     teamId: string;
     items: readonly UpsertChatFavouriteAppItemWriteInput[];
   } & DbWriteOptions): Promise<number> {
-    this.assertDbSession(tx);
+    const _executor = this.db(tx);
     const parsedItems = items.map((item) => UpsertChatFavouriteAppItemWriteSchema.parse(item));
     const normalizedTeamId = this.tryNormalizeId(teamId);
     if (normalizedTeamId === null || parsedItems.length === 0) {
@@ -295,7 +295,7 @@ export class OceanBaseChatFavouriteAppRepository
     teamId: string;
     items: readonly ReorderChatFavouriteAppItemWriteInput[];
   } & DbWriteOptions): Promise<number> {
-    this.assertDbSession(tx);
+    const _executor = this.db(tx);
     const parsedItems = items.map((item) => ReorderChatFavouriteAppItemWriteSchema.parse(item));
     const normalizedTeamId = this.tryNormalizeId(teamId);
     if (normalizedTeamId === null || parsedItems.length === 0) {
@@ -328,7 +328,7 @@ export class OceanBaseChatFavouriteAppRepository
     teamId: string;
     items: readonly UpdateChatFavouriteAppTagsItemWriteInput[];
   } & DbWriteOptions): Promise<number> {
-    this.assertDbSession(tx);
+    const _executor = this.db(tx);
     const parsedItems = items.map((item) => UpdateChatFavouriteAppTagsItemWriteSchema.parse(item));
     const normalizedTeamId = this.tryNormalizeId(teamId);
     if (normalizedTeamId === null || parsedItems.length === 0) {
@@ -400,7 +400,7 @@ export class OceanBaseChatFavouriteAppRepository
     tagIds,
     tx
   }: { teamId: string; tagIds: readonly string[] } & DbWriteOptions): Promise<number> {
-    this.assertDbSession(tx);
+    const _executor = this.db(tx);
     const normalizedTeamId = this.tryNormalizeId(teamId);
     const uniqueTagIds = dedupeNonEmptyStrings(tagIds);
     if (normalizedTeamId === null || uniqueTagIds.length === 0) {
@@ -462,7 +462,7 @@ export class OceanBaseChatFavouriteAppRepository
     teamId,
     tx
   }: { id: string; teamId: string } & DbWriteOptions): Promise<number> {
-    this.assertDbSession(tx);
+    const _executor = this.db(tx);
     const normalizedId = this.tryNormalizeId(id);
     const normalizedTeamId = this.tryNormalizeId(teamId);
     if (normalizedId === null || normalizedTeamId === null) {
@@ -503,7 +503,7 @@ export class OceanBaseChatFavouriteAppRepository
     appIds,
     tx
   }: { teamId: string; appIds: readonly string[] } & DbWriteOptions): Promise<number> {
-    this.assertDbSession(tx);
+    const _executor = this.db(tx);
     const normalizedTeamId = this.tryNormalizeId(teamId);
     const validAppIds = toUniqueEntityIds(appIds);
     if (normalizedTeamId === null || validAppIds.length === 0) {
@@ -536,7 +536,7 @@ export class OceanBaseChatFavouriteAppRepository
   }
 
   async deleteByTeam({ teamId, tx }: { teamId: string } & DbWriteOptions): Promise<number> {
-    this.assertDbSession(tx);
+    const _executor = this.db(tx);
     const normalizedTeamId = this.tryNormalizeId(teamId);
     if (normalizedTeamId === null) {
       return 0;

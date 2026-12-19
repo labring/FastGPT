@@ -443,15 +443,6 @@ export abstract class OceanBaseRepositoryBase<
   }
 
   /**
-   * 校验运行时未关闭且 `tx` 方言/数据源合法（用于调用 `runWithTx` 前存在非法 ID/空数组早退分支的方法首行，
-   * 避免提前开启隐式事务，也无需丢弃 `this.db(tx)` 返回值）。
-   */
-  protected assertDbSession(tx?: DbSession): void {
-    this.assertRuntimeOpen(`execute write on OceanBase table "${this.tableName}"`);
-    unwrapNativeDbSession(tx, { dialect: 'oceanbase', datasource: this.datasource });
-  }
-
-  /**
    * 复用外部事务或按当前仓储绑定 `datasource` 自动开启 OceanBase 事务：
    * - `tx !== undefined` 时始终由 `this.db(tx)` 唯一解析事务连接，避免外部误传非事务执行器导致父子写入分裂到不同连接；
    * - `tx === undefined` 时校验运行时未关闭且当前仓储归属活跃 `oceanbase` Runtime 后再开启事务，

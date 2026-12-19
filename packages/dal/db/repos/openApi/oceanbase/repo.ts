@@ -812,7 +812,7 @@ export class OceanBaseOpenApiRepository
     teamId,
     tx
   }: { id: string; teamId: string } & DbWriteOptions): Promise<number> {
-    this.assertDbSession(tx);
+    const _executor = this.db(tx);
     const normalizedId = this.tryNormalizeId(id);
     const normalizedTeamId = this.tryNormalizeId(teamId);
     if (normalizedId === null || normalizedTeamId === null) {
@@ -846,7 +846,7 @@ export class OceanBaseOpenApiRepository
   }
 
   async deleteByTeam({ teamId, tx }: { teamId: string } & DbWriteOptions): Promise<number> {
-    this.assertDbSession(tx);
+    const _executor = this.db(tx);
     const normalizedTeamId = this.tryNormalizeId(teamId);
     if (normalizedTeamId === null) {
       return 0;
@@ -876,7 +876,7 @@ export class OceanBaseOpenApiRepository
     appIds,
     tx
   }: { teamId: string; appIds: readonly string[] } & DbWriteOptions): Promise<number> {
-    this.assertDbSession(tx);
+    const _executor = this.db(tx);
     const normalizedTeamId = this.tryNormalizeId(teamId);
     const validAppIds = toUniqueEntityIds(appIds);
     if (normalizedTeamId === null || validAppIds.length === 0) {
@@ -987,7 +987,7 @@ export class OceanBaseOpenApiRepository
     tagId,
     tx
   }: { teamId: string; tmbId: string; tagId: string } & DbWriteOptions): Promise<number> {
-    this.assertDbSession(tx);
+    const _executor = this.db(tx);
     const normalizedTeamId = this.tryNormalizeId(teamId);
     const normalizedTmbId = this.tryNormalizeId(tmbId);
     const normalizedTagId = this.tryNormalizeId(tagId);
@@ -1043,7 +1043,7 @@ export class OceanBaseOpenApiRepository
     pairs,
     tx
   }: { pairs: readonly OpenApiTeamMemberPair[] } & DbWriteOptions): Promise<number> {
-    this.assertDbSession(tx);
+    const _executor = this.db(tx);
     const validPairs = this.buildValidMemberPairs(pairs);
     if (validPairs.length === 0) {
       return 0;

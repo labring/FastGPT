@@ -393,7 +393,7 @@ export class OceanBaseChatSettingRepository
     appIds,
     tx
   }: { teamId: string; appIds: readonly string[] } & DbWriteOptions): Promise<number> {
-    this.assertDbSession(tx);
+    const _executor = this.db(tx);
     const normalizedTeamId = this.tryNormalizeId(teamId);
     const uniqueAppIds = toUniqueEntityIds(appIds);
     if (normalizedTeamId === null || uniqueAppIds.length === 0) {
@@ -448,7 +448,7 @@ export class OceanBaseChatSettingRepository
   }
 
   async deleteByTeam({ teamId, tx }: { teamId: string } & DbWriteOptions): Promise<number> {
-    this.assertDbSession(tx);
+    const _executor = this.db(tx);
     const normalizedTeamId = this.tryNormalizeId(teamId);
     if (normalizedTeamId === null) {
       return 0;

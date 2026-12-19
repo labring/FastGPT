@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import ts from 'typescript';
 import { sql, type CompiledQuery, type QueryResult } from 'kysely';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import z from 'zod';
@@ -836,13 +837,15 @@ describe('@fastgpt/dal OceanBase versioned DDL migrator (L0)', () => {
   });
 
   it('enforces OceanBase static architecture purity, DDL compliance, and SQL redlines', () => {
-    // 1. DDL 合规守卫：字符集、DATETIME(3)/TIMESTAMP、fg_ 索引名及 63B 长度限制
+    // 1. DDL 合规守卫：字符集、DATETIME(3)/TIMESTAMP、fg_ 索引名、63B 长度限制及关键字同名列（`unique`/`key`/`timestamp`）不误报
     const validDdl = `CREATE TABLE IF NOT EXISTS \`sample_events\` (
   \`_id\` VARCHAR(24) NOT NULL,
   \`timestamp\` DATETIME(3) NULL DEFAULT CURRENT_TIMESTAMP(3),
-  \`key\` VARCHAR(64) NOT NULL,
+  \`key\` VARCHAR(64) NOT NULL COMMENT 'unique key description',
+  \`unique\` INT NOT NULL DEFAULT 0,
   PRIMARY KEY (\`_id\`),
   UNIQUE KEY \`fg_sample_events_key\` (\`key\`),
+  CONSTRAINT \`fg_sample_events_u2\` UNIQUE(\`unique\`),
   KEY \`fg_sample_events_ts\` (\`timestamp\`, \`_id\`)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`;
     expect(inspectOceanBaseDdlCompliance(validDdl, 'valid')).toEqual([]);
@@ -868,12 +871,21 @@ describe('@fastgpt/dal OceanBase versioned DDL migrator (L0)', () => {
       ])
     );
 
-    // 匿名普通索引、匿名唯一索引与列级行内 UNIQUE 均必须被拦截（保留 PRIMARY KEY 例外）
+    // 匿名普通索引、无空格/带空格匿名唯一索引、FULLTEXT/CONSTRAINT 匿名索引与列级行内 UNIQUE 均必须被拦截（保留 PRIMARY KEY 例外）
     for (const anonClause of [
       'KEY (`code`)',
+      'KEY(`code`)',
       'INDEX (`code`)',
+      'INDEX(`code`)',
       'UNIQUE KEY (`code`)',
-      'UNIQUE (`code`)'
+      'UNIQUE KEY(`code`)',
+      'UNIQUE INDEX(`code`)',
+      'UNIQUE (`code`)',
+      'UNIQUE(`code`)',
+      'UNIQUE(code)',
+      'FULLTEXT(`code`)',
+      'KEY USING BTREE (`code`)',
+      'CONSTRAINT UNIQUE(`code`)'
     ]) {
       const anonDdl = `CREATE TABLE IF NOT EXISTS \`anon_idx\` (
   \`_id\` VARCHAR(24) NOT NULL,
@@ -885,6 +897,15 @@ describe('@fastgpt/dal OceanBase versioned DDL migrator (L0)', () => {
         expect.stringContaining('anonymous index declaration')
       ]);
     }
+    const badConstraintUniqueDdl = `CREATE TABLE IF NOT EXISTS \`bad_constraint_u\` (
+  \`_id\` VARCHAR(24) NOT NULL,
+  \`code\` VARCHAR(64) NOT NULL,
+  PRIMARY KEY (\`_id\`),
+  CONSTRAINT \`bad_u\` UNIQUE(\`code\`)
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`;
+    expect(inspectOceanBaseDdlCompliance(badConstraintUniqueDdl, 'bad-constraint')).toEqual([
+      expect.stringContaining('bad_u')
+    ]);
     for (const inlineConstraint of ['UNIQUE', 'UNIQUE KEY']) {
       const inlineUniqueDdl = `CREATE TABLE IF NOT EXISTS \`anon_inline\` (
   \`_id\` VARCHAR(24) NOT NULL,
@@ -927,17 +948,20 @@ describe('@fastgpt/dal OceanBase versioned DDL migrator (L0)', () => {
       );
       // 合法 repo.ts（使用 CONVERT+ESCAPE '!'、字符串字面量 'like'、反引号 `like` 及正常调用 this.withUniqueConflict）
       const cleanRepoPath = path.join(domainDir, 'oceanbase/repo.ts');
-      fs.writeFileSync(
-        cleanRepoPath,
-        [
-          "import { sql } from 'kysely';",
-          'export class SampleObRepo extends OceanBaseRepositoryBase {',
-          "  constructor() { super({ tableName: 'sample_domains' }); }",
-          "  search(p: Buffer) { return sql`name LIKE CONVERT(${p} USING utf8mb4) COLLATE utf8mb4_bin ESCAPE '!' AND kind = 'like' AND \`like\` = 1`; }",
-          '  insertSafe(fn: () => Promise<void>) { return this.withUniqueConflict(fn); }',
-          '}'
-        ].join('\n')
-      );
+      const cleanRepoSource = [
+        "import { sql } from 'kysely';",
+        'export class SampleObRepo extends OceanBaseRepositoryBase {',
+        "  constructor() { super({ tableName: 'sample_domains' }); }",
+        "  search(p: Buffer) { return sql`name LIKE CONVERT(${p} USING utf8mb4) COLLATE utf8mb4_bin ESCAPE '!' AND kind = 'like' AND \\`like\\` = 1`; }",
+        '  insertSafe(fn: () => Promise<void>) { return this.withUniqueConflict(fn); }',
+        '}'
+      ].join('\n');
+      const transpileCheck = ts.transpileModule(cleanRepoSource, {
+        reportDiagnostics: true,
+        compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext }
+      });
+      expect(transpileCheck.diagnostics ?? []).toEqual([]);
+      fs.writeFileSync(cleanRepoPath, cleanRepoSource);
       expect(inspectOceanBaseRepoRedlines(cleanRepoPath, 'sampleDomain')).toEqual([]);
 
       // 逐条验证每一类独立反例（避免相互掩盖）
@@ -950,11 +974,21 @@ describe('@fastgpt/dal OceanBase versioned DDL migrator (L0)', () => {
           "import { sql } from 'kysely';\nexport const q = (p: string) => sql`name LIKE ${p} OR code LIKE ${p} ESCAPE '!'`;\n"
         )
       ).toEqual([expect.stringContaining("without explicit non-backslash ESCAPE '!'")]);
-      expect(
-        writeTempRepo(
-          "export const q = (db: any, p: string) => db.selectFrom('t').where((e: any) => e('name', 'like', p));\n"
-        )
-      ).toEqual([expect.stringContaining('uses Kysely "like" without non-backslash ESCAPE')]);
+      for (const badKyselyLike of [
+        "export const q = (db: any, p: string) => db.selectFrom('t').where((e: any) => e('name', 'like', p));\n",
+        "export const q = (db: any) => db.selectFrom('t').innerJoin('rules', (j: any) => j.on('t.name', 'like', 'abc%'));\n",
+        "export const q = (db: any) => db.selectFrom('t').innerJoin('rules', (j: any) => j.onRef('t.name', 'like', 'r.pattern'));\n",
+        "export const q = (db: any) => db.selectFrom('t').whereRef('name', 'like', 'pattern');\n",
+        "export const q = (db: any) => db.selectFrom('t').havingRef('name', 'not like', 'pattern');\n",
+        "export const q = (db: any, p: string) => db.selectFrom('t').where(({ eb: cmp }: any) => cmp('name', 'like', p));\n",
+        "export const q = (db: any, p: string) => db.selectFrom('t').select((e: any) => e('name', 'like', p).as('m'));\n",
+        "export const q = (eb: any, p: string) => eb.parens('name', 'like', p);\n",
+        "export const q = (eb: any, p: string) => eb.case().when('name', 'like', p).then(1).end();\n"
+      ]) {
+        expect(writeTempRepo(badKyselyLike)).toEqual([
+          expect.stringContaining('without non-backslash ESCAPE')
+        ]);
+      }
       expect(
         writeTempRepo(
           'export class R { private withChildUniqueConflict = async <T>(fn: () => Promise<T>) => fn(); }\n'
