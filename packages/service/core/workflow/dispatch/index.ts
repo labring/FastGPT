@@ -1,3 +1,5 @@
+import { filterWorkflowEdges } from '@fastgpt/global/core/workflow/runtime/utils';
+import { assertWorkflowDocumentStructure } from '@fastgpt/global/common/workflow/connection';
 import { workflowScheduleMessages } from './schedule/messages';
 import type {
   AuthorizedFileManifestItem,
@@ -534,6 +536,11 @@ export const runWorkflow = async (data: RunWorkflowProps): Promise<DispatchFlowR
           },
           async (workflowSpan) => {
             const startTime = Date.now();
+            // 仅预检执行边。旧断点中的工具挂载边可能指向尚未展开的 MCP 子工具。
+            assertWorkflowDocumentStructure({
+              nodes: data.runtimeNodes,
+              edges: filterWorkflowEdges(data.runtimeEdges)
+            });
             await rewriteRuntimeWorkFlow({
               teamId: data.runningAppInfo.teamId,
               tmbId: data.runningUserInfo.tmbId,

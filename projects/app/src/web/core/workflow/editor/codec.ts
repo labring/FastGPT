@@ -1,11 +1,7 @@
+import { materializeCanonicalWorkflow } from '@/global/core/workflow/materialize';
 import { checkExecutionConnection } from '@fastgpt/workflow-core/edge/validation';
 import type { AppChatConfigType } from '@fastgpt/global/core/app/type';
-import {
-  NodeInputKeyEnum,
-  NodeOutputKeyEnum,
-  VARIABLE_NODE_ID
-} from '@fastgpt/global/core/workflow/constants';
-import { filterWorkflowEdgesWithExistingNodes } from '@fastgpt/global/common/workflow/connection';
+import { NodeInputKeyEnum, NodeOutputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import type { TFunction } from 'i18next';
 import {
   hydrateWorkflowEditor,
@@ -17,16 +13,9 @@ import type {
   WorkflowRuntimeOptions,
   WorkflowRuntimePort
 } from '@fastgpt/global/core/workflow/editor/types';
-import {
-  FlowNodeInputTypeEnum,
-  FlowNodeTypeEnum
-} from '@fastgpt/global/core/workflow/node/constant';
+import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import {
   getSelectedInputRenderType,
-  getWorkflowDatasetFilterInputKind,
-  indexWorkflowReferenceSnapshotOutputs,
-  isWorkflowReferenceItem,
-  mapWorkflowInputReferenceValues,
   nodeInputIsReference
 } from '@fastgpt/global/common/workflow/reference';
 import {
@@ -36,16 +25,12 @@ import {
 import type { SelectedToolItemType } from '@fastgpt/global/core/app/formEdit/type';
 import { normalizeAgentToolInputs } from '@fastgpt/global/core/workflow/migration/agentToolInput';
 import type { AgentToolType } from '@fastgpt/global/core/app/tool/type';
-import { storeNode2FlowNode } from '@/web/core/workflow/utils';
 import type { Edge, Node } from '@xyflow/react';
 import {
-  StoreNodeItemTypeSchema,
   type FlowNodeItemType,
   type StoreNodeItemType
 } from '@fastgpt/global/core/workflow/type/node';
 import type { StoreEdgeItemType } from '@fastgpt/global/core/workflow/type/edge';
-import type { CanonicalWorkflowData } from '@fastgpt/global/core/workflow/migration/schema';
-import { datasetSearchUsesLegacyFilter } from '@/web/core/workflow/datasetSearchNodeUpgrade';
 
 // region codecContracts Workflow codec boundary contracts
 
@@ -159,121 +144,12 @@ export const uiWorkflow2StoreWorkflow = ({
 
 // region codecHydration Workflow materialization and runtime creation
 
-/**
- * 入站边界：migration 之后做 Template Materialization，剥离画布专用字段，
- * 得到 canonical 字段，并保留 Runtime-only 输出校验回调（出站序列化会剥离）。模板目录与 i18n
- * 都留在边界外；保存时归一化（工具序列化、引用裁剪）只发生在出站边界，入站提前执行会把未水合数据当成用户编辑结果处理。
- * hydrate 与版本切换（replaceDocument）共用同一份物化结果。
- */
-
-export const materializeWorkflow = ({
-  input,
-  chatConfig,
-  t
-}: HydrateWorkflowEditorOptions): CanonicalWorkflowData => {
+/** 画布加载与版本切换先迁移存储数据，再使用与发布相同的模板和引用规则。 */
+export const materializeWorkflow = ({ input, chatConfig, t }: HydrateWorkflowEditorOptions) => {
   const workflow = migrateStoreWorkflow(
     chatConfig ? { ...(input as Record<string, unknown>), chatConfig } : input
   );
-  const nodesById = new Map(workflow.nodes.map((node) => [node.nodeId, node]));
-  const snapshotOutputIds = indexWorkflowReferenceSnapshotOutputs(workflow.referenceSnapshots);
-
-  // Store 优先保留现有 ID 和快照记录的旧 ID，仅将唯一匹配的旧 key 迁移为 ID。
-  const normalizeReference = (value: unknown) => {
-    if (!isWorkflowReferenceItem(value)) return value;
-    const [sourceNodeId, selector] = value;
-    const outputs = nodesById.get(sourceNodeId)?.outputs;
-    if (
-      sourceNodeId === VARIABLE_NODE_ID ||
-      !outputs ||
-      snapshotOutputIds.get(sourceNodeId)?.has(selector) ||
-      outputs.some((output) => output.id === selector)
-    ) {
-      return value;
-    }
-    const matches = outputs.filter((output) => output.key === selector);
-    return matches.length === 1 ? [sourceNodeId, matches[0].id] : value;
-  };
-
-  const normalizeNodeReferences = ({ flowNodeType, inputs }: StoreNodeItemType) => {
-    for (const input of inputs) {
-      const isDatasetFilter =
-        getWorkflowDatasetFilterInputKind(input, flowNodeType) === 'direct' &&
-        !nodeInputIsReference(input);
-      // 已物化的整项筛选保存的是 ID。只有旧版搜索节点的文本控件允许用 key 引用整项。
-      const usesLegacyFilterKey =
-        isDatasetFilter &&
-        flowNodeType === FlowNodeTypeEnum.datasetSearchNode &&
-        getSelectedInputRenderType(input) === FlowNodeInputTypeEnum.textarea &&
-        input.renderTypeList.includes(FlowNodeInputTypeEnum.textarea) &&
-        datasetSearchUsesLegacyFilter(inputs);
-
-      for (const field of ['value', 'defaultValue'] as const) {
-        const value: unknown = input[field];
-        if (
-          value === undefined ||
-          (isDatasetFilter && !usesLegacyFilterKey && isWorkflowReferenceItem(value))
-        ) {
-          continue;
-        }
-        input[field] = mapWorkflowInputReferenceValues({
-          input,
-          flowNodeType,
-          value,
-          mapValue: (value, includeCanonicalReferences) => {
-            if (!includeCanonicalReferences || !Array.isArray(value)) return value;
-            return isWorkflowReferenceItem(value)
-              ? normalizeReference(value)
-              : value.map(normalizeReference);
-          }
-        });
-      }
-    }
-  };
-
-  // 入站过滤历史遗留的悬挂边；旧保存路径同样会在导出时过滤。
-  const canonicalEdges = filterWorkflowEdgesWithExistingNodes(workflow);
-  const toolNodeIds = new Set(
-    canonicalEdges
-      .filter((edge) => edge.targetHandle === NodeOutputKeyEnum.selectedTools)
-      .map((edge) => edge.target)
-  );
-  const templateOutputsByNodeId = new Map<string, FlowNodeItemType['outputs']>();
-  // Materialization：复用现有模板物化，
-  // 保证字段命令按 key 能解析到模板新增而存量数据缺失的字段（ADR 0001）。
-  const nodes = workflow.nodes.map((node) => {
-    normalizeNodeReferences(node);
-    const flowNode = storeNode2FlowNode({
-      item: node,
-      isTool: toolNodeIds.has(node.nodeId),
-      t
-    });
-    templateOutputsByNodeId.set(node.nodeId, flowNode.data.outputs);
-    // canonical schema 剥离画布/模板专用字段，
-    // 语义值保持物化结果原样，不在此处执行保存时归一化。
-    return StoreNodeItemTypeSchema.parse({ ...flowNode.data, position: flowNode.position });
-  });
-
-  // 物化会重新引入模板默认的容器尺寸字段，再走一次 migration 统一清理，保证严格 canonical。
-  const canonical = migrateStoreWorkflow({
-    nodes,
-    edges: canonicalEdges,
-    chatConfig: workflow.chatConfig,
-    // 第二次 migration 只会保留声明过的根字段，快照必须显式带上。
-    referenceSnapshots: workflow.referenceSnapshots
-  });
-  return {
-    ...canonical,
-    nodes: canonical.nodes.map((node) => ({
-      ...node,
-      // Runtime 需要模板回调重算输出可用性；出站 codec 会剥离它，不进持久化数据。
-      outputs: node.outputs.map((output) => {
-        const invalidCondition = templateOutputsByNodeId
-          .get(node.nodeId)
-          ?.find((templateOutput) => templateOutput.id === output.id)?.invalidCondition;
-        return typeof invalidCondition === 'function' ? { ...output, invalidCondition } : output;
-      })
-    }))
-  };
+  return materializeCanonicalWorkflow(workflow, t as (key: string) => string);
 };
 
 /** 让 Runtime 的 staged 连线、画布提交与容器附着复用 Core 判定，不序列化整份文档。 */

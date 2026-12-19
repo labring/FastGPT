@@ -535,12 +535,32 @@ export class WorkflowQueue {
     try {
       // 旧断点缺少轮次和已消费的信号，不能从暂停节点重新播种。轻量 Agent 断点本身没有 DAG。
       const cursor = this.priorSchedule;
-      if (!cursor && (this.hadPriorDagCursor || this.debugResumeNodeIds?.size))
+      if (
+        cursor
+          ? cursor.entries.some((id) => !this.runtimeNodesMap.has(id))
+          : this.hadPriorDagCursor || this.debugResumeNodeIds?.size
+      )
         throw new UserError(workflowScheduleMessages.checkpointPlan);
       const resume = this.getResumeDispatchNodeIds();
       const selected = new Set(entryIds);
       const entries = cursor?.entries ?? (resume.length ? resume : entryIds);
-      if (!cursor && !entries.length) return;
+      if (!cursor && !entries.length) {
+        if (this.isDebugMode) return;
+        throw new UserError(workflowScheduleMessages.missingEntry);
+      }
+      if (
+        !this.isDebugMode &&
+        !cursor &&
+        !resume.length &&
+        entries.length > 1 &&
+        this.data.runtimeNodes.filter(
+          (node) =>
+            selected.has(node.nodeId) &&
+            (node.flowNodeType === FlowNodeTypeEnum.workflowStart ||
+              node.flowNodeType === FlowNodeTypeEnum.pluginInput)
+        ).length > 1
+      )
+        throw new UserError(workflowScheduleMessages.duplicateEntry);
       const plan = compileSchedule({
         nodes: this.data.runtimeNodes,
         edges: this.edgeIndex.controlEdges,

@@ -6,6 +6,7 @@ import {
 } from '../../core/workflow/node/constant';
 import type { StoreEdgeItemType } from '../../core/workflow/type/edge';
 import type { StoreNodeItemType } from '../../core/workflow/type/node';
+import { i18nT } from '../i18n/utils';
 import { UserConfigError } from '../error/utils';
 import { getHandleId } from './reference';
 
@@ -59,7 +60,7 @@ export const filterWorkflowEdgesWithExistingNodes = ({
   return edges.filter(({ source, target }) => nodeIds.has(source) && nodeIds.has(target));
 };
 
-/** 编辑和保存共用的结构检查。孤立节点和缺失父节点保留给业务诊断。 */
+/** 保证编辑器可建图，孤立节点和缺失父节点保留给业务诊断。 */
 export const assertWorkflowDocumentStructure = ({
   nodes,
   edges
@@ -67,10 +68,13 @@ export const assertWorkflowDocumentStructure = ({
   nodes: readonly Pick<StoreNodeItemType, 'nodeId' | 'parentNodeId'>[];
   edges: readonly Pick<StoreEdgeItemType, 'source' | 'target'>[];
 }): void => {
+  // 内部诊断保留具体位置，面向用户只返回可翻译的结构提示。
+  const invalidStructure = (reason: string) =>
+    new UserConfigError(reason, i18nT('common:api_error.workflow_invalid_structure'));
   const parentByNodeId = new Map<string, string | undefined>();
   for (const { nodeId, parentNodeId } of nodes) {
-    if (parentByNodeId.has(nodeId))
-      throw new UserConfigError(`Duplicate workflow node id: ${nodeId}`);
+    if (!nodeId.trim()) throw invalidStructure('Empty workflow node id');
+    if (parentByNodeId.has(nodeId)) throw invalidStructure(`Duplicate workflow node id: ${nodeId}`);
     parentByNodeId.set(nodeId, parentNodeId);
   }
 
@@ -82,7 +86,7 @@ export const assertWorkflowDocumentStructure = ({
     const chain = new Set<string>();
     let currentId: string | undefined = nodeId;
     while (currentId && !checked.has(currentId)) {
-      if (chain.has(currentId)) throw new UserConfigError(`Circular workflow parent: ${currentId}`);
+      if (chain.has(currentId)) throw invalidStructure(`Circular workflow parent: ${currentId}`);
       chain.add(currentId);
       currentId = parentByNodeId.get(currentId);
     }
@@ -91,9 +95,19 @@ export const assertWorkflowDocumentStructure = ({
 
   for (const { source, target } of edges) {
     if (!parentByNodeId.has(source) || !parentByNodeId.has(target)) {
-      throw new UserConfigError(`Workflow edge references a missing node: ${source} -> ${target}`);
+      throw invalidStructure(`Workflow edge references a missing node: ${source} -> ${target}`);
     }
   }
+};
+
+/** 草稿仅剔除失去端点的连线。节点身份和容器层级存在歧义时保留上次草稿。 */
+export const getWorkflowDraftEdges = (draft: {
+  nodes: readonly Pick<StoreNodeItemType, 'nodeId' | 'parentNodeId'>[];
+  edges: readonly StoreEdgeItemType[];
+}) => {
+  const edges = filterWorkflowEdgesWithExistingNodes(draft);
+  assertWorkflowDocumentStructure({ nodes: draft.nodes, edges });
+  return edges;
 };
 
 type ConnectionEdge = {

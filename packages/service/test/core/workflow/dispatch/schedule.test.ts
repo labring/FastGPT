@@ -169,7 +169,7 @@ it.each(['name', 'catchError'])(
   }
 );
 
-it.each(['删除连线', '替换节点类型', '新增选项出口'])(
+it.each(['替换入口', '删除连线', '替换节点类型', '新增选项出口'])(
   '挂起后%s，拒绝按已失效的控制结构派发答复',
   async (change) => {
     const graph = {
@@ -177,6 +177,10 @@ it.each(['删除连线', '替换节点类型', '新增选项出口'])(
       edges: [link('start', 'choice'), link('choice', 'end', 'pass')]
     };
     const first = await runGraph(structuredClone(graph));
+    if (change === '替换入口') {
+      graph.nodes[0] = graphNode({ id: 'newStart', type: Type.toolParams, isEntry: true });
+      graph.edges[0] = link('newStart', 'choice');
+    }
     if (change === '删除连线') graph.edges.pop();
     if (change === '替换节点类型') graph.nodes[2] = graphNode({ id: 'end', type: Type.code });
     if (change === '新增选项出口') {
@@ -641,6 +645,33 @@ it('调度额度仅够注入入口信号时，不扣未派发节点的业务步�
   expect(result.workflowRuntimeSummary.errorText).toBe('common:api_error.workflow_operation_limit');
   expect(budget.remainingSteps).toBe(1);
   expect(responses).toEqual([]);
+});
+
+it.each([
+  { nodes: [plain('orphan')], error: 'missing_entry' },
+  {
+    nodes: [Type.workflowStart, Type.pluginInput].map((type, index) =>
+      graphNode({ id: String(index), type, isEntry: true })
+    ),
+    error: 'duplicate_entry'
+  }
+])('正式运行在派发前拒绝无效入口 $error', async ({ nodes, error }) => {
+  const { result, responses } = await runGraph({ nodes, edges: [] });
+  expect(result.workflowRuntimeSummary.errorText).toBe('common:api_error.workflow_' + error);
+  expect(responses).toEqual([]);
+});
+
+it('旧工作流可保留无关孤立节点，损坏的端点和循环父链在派发前拒绝', async () => {
+  const nodes = [plain('start'), plain('unused')];
+  const { result, responses } = await runGraph({ nodes: structuredClone(nodes), edges: [] });
+  expect(result.scheduleError).toBeUndefined();
+  expect(responses.map((r) => r.nodeId)).toEqual(['start']);
+  await expect(runGraph({ nodes, edges: [link('start', 'missing')] })).rejects.toThrow(
+    'missing node'
+  );
+  await expect(
+    runGraph({ nodes: [{ ...plain('start'), parentNodeId: 'start' }], edges: [] })
+  ).rejects.toThrow('Circular workflow parent');
 });
 
 it('单步调试没有选中入口时，不派发孤立节点或生成游标', async () => {

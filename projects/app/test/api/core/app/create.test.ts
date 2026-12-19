@@ -53,6 +53,24 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 type EmptyRequestParams = Record<string, never>;
 
 describe('create api', () => {
+  it('keeps an incomplete imported workflow editable without granting it a live version', async () => {
+    const {
+      members: [creator]
+    } = await getFakeUsers(1);
+    const appId = await createapi.onCreateApp({
+      name: 'Incomplete import',
+      type: AppTypeEnum.workflow,
+      teamId: creator.teamId,
+      tmbId: creator.tmbId,
+      nodes: [workflowStart]
+    });
+    expect((await findAppById(appId))?.publishedVersionId).toBeUndefined();
+    expect(await findOneAppVersionDoc({ appId })).toMatchObject({
+      isPublish: false,
+      nodes: [{ nodeId: 'start' }]
+    });
+  });
+
   it('initializes issues for the models in an app’s first published version', async () => {
     const {
       members: [creator]
@@ -71,7 +89,30 @@ describe('create api', () => {
       type: AppTypeEnum.workflow,
       teamId: creator.teamId,
       tmbId: creator.tmbId,
-      nodes: [],
+      nodes: [
+        workflowStart,
+        {
+          ...workflowStart,
+          nodeId: 'answer',
+          flowNodeType: FlowNodeTypeEnum.answerNode,
+          inputs: [
+            {
+              key: NodeInputKeyEnum.answerText,
+              label: 'Answer',
+              renderTypeList: [FlowNodeInputTypeEnum.textarea],
+              value: 'OK'
+            }
+          ]
+        }
+      ],
+      edges: [
+        {
+          source: 'start',
+          target: 'answer',
+          sourceHandle: 'start-source-right',
+          targetHandle: 'answer-target-left'
+        }
+      ],
       chatConfig: { questionGuide: { open: true, modelId: model.modelId } }
     });
     expect((await findAppById(id))?.modelIssues).toEqual([
@@ -813,11 +854,9 @@ describe('commercial template app creation avatar lifecycle', () => {
     const refreshAvatarSpy = vi.fn().mockImplementation(async () => {
       order.push('refreshAvatar');
     });
-    vi.mocked(getS3AvatarSource).mockImplementation(() => ({
-      ...baseAvatarSource,
-      copyAvatar: copyAvatarSpy,
-      refreshAvatar: refreshAvatarSpy
-    }));
+    vi.spyOn(baseAvatarSource, 'copyAvatar').mockImplementation(copyAvatarSpy);
+    vi.spyOn(baseAvatarSource, 'refreshAvatar').mockImplementation(refreshAvatarSpy);
+    vi.mocked(getS3AvatarSource).mockReturnValue(baseAvatarSource);
     const origRunInTransaction = dalTransaction.runInTransaction;
     let inQuotaLock = false;
     const lockSpy = vi
@@ -867,7 +906,8 @@ describe('commercial template app creation avatar lifecycle', () => {
     } finally {
       txSpy.mockRestore();
       lockSpy.mockRestore();
-      vi.mocked(getS3AvatarSource).mockImplementation(() => baseAvatarSource);
+      vi.mocked(baseAvatarSource.copyAvatar).mockRestore();
+      vi.mocked(baseAvatarSource.refreshAvatar).mockRestore();
     }
   });
 });

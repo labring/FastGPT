@@ -1,5 +1,15 @@
+import { assertWorkflowDocumentStructure } from '@fastgpt/global/common/workflow/connection';
+import { UserConfigError } from '@fastgpt/global/common/error/utils';
+import { hasDebugToolInNodes } from '@fastgpt/global/core/app/utils';
+import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import { isWorkflowToolSetUnconfigured } from '@fastgpt/global/common/workflow/resourceRules';
+import { findAutomaticLoops } from './cycles';
 import { WorkflowDiagnosticCodeEnum } from '@fastgpt/global/core/workflow/diagnostic/constants';
-import { NodeInputKeyEnum, VARIABLE_NODE_ID } from '@fastgpt/global/core/workflow/constants';
+import {
+  NodeInputKeyEnum,
+  VARIABLE_NODE_ID,
+  type WorkflowIOValueTypeEnum
+} from '@fastgpt/global/core/workflow/constants';
 import {
   FlowNodeInputTypeEnum,
   FlowNodeTypeEnum,
@@ -14,12 +24,14 @@ import {
 } from '@fastgpt/global/core/workflow/type/document';
 import { WorkflowCommandError, type WorkflowDiagnostic } from '../domain/diagnostic';
 import { assertExecutionEdge } from '../edge/validation';
+import type { ConditionListItemType } from '@fastgpt/global/core/workflow/template/system/ifElse/type';
 import { VariableConditionEnum } from '@fastgpt/global/core/workflow/template/system/ifElse/constant';
 import { assertParentAssignment } from '../nesting/service';
 import { resolveWorkflowDocumentOutput } from '../reference/codec';
 import { getWorkflowReferenceValues } from '../reference/service';
 import {
   createDynamicOptionReferenceCheck,
+  getWorkflowInputReferenceDiagnostics,
   resolveWorkflowReferenceDocument,
   type WorkflowInvalidReferencePolicy
 } from '../reference/validation';
@@ -29,6 +41,8 @@ import { checkWorkflowModels } from './model';
 import { isVariableUpdateInputMissing } from '@fastgpt/global/common/workflow/variableUpdate';
 import { getWorkflowGlobalVariables } from '@fastgpt/global/common/workflow/editor/variables';
 import {
+  getWorkflowReferenceItemsFromValue,
+  areWorkflowValueTypesCompatible,
   isWorkflowReferenceItem,
   nodeInputIsReference
 } from '@fastgpt/global/common/workflow/reference';
@@ -167,17 +181,34 @@ const validateSpecialNode = ({
     });
   }
 
-  if (node.flowNodeType === FlowNodeTypeEnum.variableUpdate) {
-    const variables = getWorkflowGlobalVariables({ chatConfig: document.chatConfig });
-    /** Core 文档同时兼容输出的稳定 key 和旧 id。 */
-    const resolveTarget = (value: unknown) => {
-      if (!isWorkflowReferenceItem(value)) return;
-      const [nodeId, outputKey] = value;
-      if (nodeId === VARIABLE_NODE_ID) return variables.find(({ key }) => key === outputKey);
-      const source = document.nodes.find((item) => item.nodeId === nodeId);
-      return source && resolveWorkflowDocumentOutput(source.outputs, outputKey).output;
-    };
+  // 行内的变量和引用值也服从普通输入的来源、作用域和类型规则。路径与编辑器字段一致。
+  const checkRowReference = (key: string, value: unknown, valueType?: WorkflowIOValueTypeEnum) => {
+    diagnostics.push(
+      ...getWorkflowInputReferenceDiagnostics({
+        document,
+        nodeId: node.nodeId,
+        input: {
+          key,
+          label: '',
+          renderTypeList: [FlowNodeInputTypeEnum.reference],
+          value,
+          valueType
+        }
+      })
+    );
+  };
+  const resolveTarget = (value: unknown) => {
+    if (!isWorkflowReferenceItem(value)) return;
+    const [nodeId, outputKey] = value;
+    if (nodeId === VARIABLE_NODE_ID)
+      return getWorkflowGlobalVariables({ chatConfig: document.chatConfig }).find(
+        ({ key }) => key === outputKey
+      );
+    const source = document.nodes.find((item) => item.nodeId === nodeId);
+    return source && resolveWorkflowDocumentOutput(source.outputs, outputKey).output;
+  };
 
+  if (node.flowNodeType === FlowNodeTypeEnum.variableUpdate) {
     const updateList = getInputValue(NodeInputKeyEnum.updateList);
     if (!Array.isArray(updateList) || updateList.length === 0) {
       diagnostics.push(
@@ -209,6 +240,7 @@ const validateSpecialNode = ({
           return;
         }
 
+        const prefix = `${NodeInputKeyEnum.updateList}[${index}]`;
         const target = resolveTarget(item.variable);
         if (!target) {
           diagnostics.push({
@@ -218,6 +250,8 @@ const validateSpecialNode = ({
             inputKey: NodeInputKeyEnum.updateList,
             params: { index, field: 'variable' }
           });
+        } else {
+          checkRowReference(prefix + '.variable', item.variable);
         }
         const missing = (() => {
           if (item.renderType === FlowNodeInputTypeEnum.reference) {
@@ -234,6 +268,28 @@ const validateSpecialNode = ({
             inputKey: NodeInputKeyEnum.updateList,
             params: { index, field: 'value' }
           });
+          return;
+        }
+        if (
+          target &&
+          item.valueType &&
+          !areWorkflowValueTypesCompatible({ actual: item.valueType, expected: target.valueType })
+        ) {
+          diagnostics.push({
+            code: WorkflowDiagnosticCodeEnum.referenceTypeMismatch,
+            severity: 'error',
+            nodeId: node.nodeId,
+            inputKey: prefix + '.variable',
+            params: { expected: target.valueType, actual: item.valueType }
+          });
+        }
+        if (item.renderType === FlowNodeInputTypeEnum.reference) {
+          checkRowReference(prefix + '.value', item.value, target?.valueType);
+        } else {
+          const references = getWorkflowReferenceItemsFromValue(item.value, {
+            includeCanonicalReferences: false
+          });
+          if (references.length) checkRowReference(prefix + '.value', references);
         }
       });
     }
@@ -241,31 +297,37 @@ const validateSpecialNode = ({
 
   if (node.flowNodeType === FlowNodeTypeEnum.ifElseNode) {
     const branches = getInputValue(NodeInputKeyEnum.ifElseList);
-    const invalid =
-      !Array.isArray(branches) ||
-      branches.length === 0 ||
-      branches.some((branch) => {
-        if (!branch || typeof branch !== 'object') return true;
-        const list = (branch as { list?: unknown }).list;
-        return (
-          !Array.isArray(list) ||
-          list.length === 0 ||
-          list.some((condition) => {
-            if (!condition || typeof condition !== 'object') return true;
-            const value = condition as {
-              variable?: unknown;
-              condition?: VariableConditionEnum;
-              value?: unknown;
-            };
-            return (
-              value.variable === undefined ||
-              value.condition === undefined ||
-              (value.value === undefined &&
-                value.condition !== VariableConditionEnum.isEmpty &&
-                value.condition !== VariableConditionEnum.isNotEmpty)
-            );
-          })
-        );
+    let invalid = !Array.isArray(branches) || !branches.length;
+    if (Array.isArray(branches))
+      branches.forEach((branch, branchIndex) => {
+        if (!Array.isArray(branch?.list) || !branch.list.length) {
+          invalid = true;
+          return;
+        }
+        branch.list.forEach((condition: unknown, index: number) => {
+          if (!condition || typeof condition !== 'object') {
+            invalid = true;
+            return;
+          }
+          const row = condition as Partial<ConditionListItemType>;
+          const needsValue =
+            row.condition !== VariableConditionEnum.isEmpty &&
+            row.condition !== VariableConditionEnum.isNotEmpty;
+          const prefix = `${NodeInputKeyEnum.ifElseList}[${branchIndex}].list[${index}]`;
+          if (
+            !row.condition ||
+            !isWorkflowReferenceItem(row.variable) ||
+            (needsValue &&
+              (row.value === undefined ||
+                (row.valueType === 'reference' && !isWorkflowReferenceItem(row.value))))
+          ) {
+            invalid = true;
+            return;
+          }
+          checkRowReference(prefix + '.variable', row.variable);
+          if (needsValue && row.valueType === 'reference')
+            checkRowReference(prefix + '.value', row.value, resolveTarget(row.variable)?.valueType);
+        });
       });
     if (invalid) {
       diagnostics.push({
@@ -386,6 +448,18 @@ const validateSpecialNode = ({
     }
   }
 
+  if (
+    node.flowNodeType === FlowNodeTypeEnum.toolSet &&
+    !node.pluginId &&
+    isWorkflowToolSetUnconfigured(node.toolConfig)
+  ) {
+    diagnostics.push({
+      code: WorkflowDiagnosticCodeEnum.toolSetNotConfigured,
+      severity: 'error',
+      nodeId: node.nodeId
+    });
+  }
+
   if (node.flowNodeType === FlowNodeTypeEnum.toolCall) {
     const hasTool = document.executionEdges.some(
       (edge) => edge.source.kind === 'selectedTools' && edge.source.nodeId === node.nodeId
@@ -412,9 +486,11 @@ const validateSpecialNode = ({
 export const validateWorkflow = (
   sourceDocument: WorkflowDocument,
   {
+    requireBindings = false,
     modelCheck,
     invalidReferencePolicy
   }: {
+    requireBindings?: boolean;
     modelCheck?: Omit<Parameters<typeof checkWorkflowModels>[0], 'document'>;
     invalidReferencePolicy: WorkflowInvalidReferencePolicy;
   }
@@ -444,6 +520,23 @@ export const validateWorkflow = (
       });
     }
     nodeIds.add(node.nodeId);
+  }
+
+  // AI 候选尚未经过画布建图，先复用草稿的节点身份和父链约束。语义边由下方逐条诊断。
+  if (nodeIds.size === document.nodes.length) {
+    try {
+      assertWorkflowDocumentStructure({ nodes: document.nodes, edges: [] });
+    } catch (error) {
+      if (!(error instanceof UserConfigError)) throw error;
+      return [
+        {
+          code: WorkflowDiagnosticCodeEnum.schemaInvalid,
+          severity: 'error',
+          path: ['nodes'],
+          params: { reason: error.message }
+        }
+      ];
+    }
   }
 
   for (const node of document.nodes) {
@@ -479,7 +572,13 @@ export const validateWorkflow = (
         nodeId: node.nodeId
       });
     }
-    validateNodeIO({ document, node, diagnostics });
+    validateNodeIO({
+      document,
+      node,
+      diagnostics,
+      strictReferences: invalidReferencePolicy === 'error',
+      requireBindings
+    });
     validateSpecialNode({ document, node, diagnostics });
     validateContainer({ document, node, diagnostics });
   }
@@ -489,7 +588,16 @@ export const validateWorkflow = (
       node.flowNodeType === FlowNodeTypeEnum.workflowStart ||
       node.flowNodeType === FlowNodeTypeEnum.pluginInput
   );
-  if (startNodes.length !== 1) {
+  const appType = document.app.appType;
+  const expectedEntry =
+    appType === AppTypeEnum.workflowTool
+      ? FlowNodeTypeEnum.pluginInput
+      : appType === AppTypeEnum.workflow ||
+          appType === AppTypeEnum.simple ||
+          appType === AppTypeEnum.chatAgent
+        ? FlowNodeTypeEnum.workflowStart
+        : undefined;
+  if (startNodes.length !== 1 || (expectedEntry && startNodes[0].flowNodeType !== expectedEntry)) {
     diagnostics.push({
       code: WorkflowDiagnosticCodeEnum.startCountInvalid,
       severity: 'error',
@@ -498,6 +606,7 @@ export const validateWorkflow = (
   }
 
   const edgeKeys = new Set<string>();
+  const serialCycles: WorkflowDocument['executionEdges'] = [];
   const validEdges: WorkflowDocument['executionEdges'] = [];
   for (const edge of document.executionEdges) {
     const edgeKey = JSON.stringify(edge);
@@ -514,6 +623,13 @@ export const validateWorkflow = (
       validEdges.push(edge);
     } catch (error) {
       if (error instanceof WorkflowCommandError) {
+        // 单边规则会提前拒绝串行环，仍保留这些边以便整图诊断定位确定性死循环。
+        if (
+          error.diagnostics.some(
+            (issue) => issue.code === WorkflowDiagnosticCodeEnum.edgeCreatesCycle
+          )
+        )
+          serialCycles.push(edge);
         diagnostics.push(
           ...error.diagnostics.map((diagnostic) => ({
             ...diagnostic,
@@ -527,6 +643,12 @@ export const validateWorkflow = (
           params: { edge, reason: error instanceof Error ? error.message : String(error) }
         });
       }
+    }
+  }
+
+  if (nodeIds.size === document.nodes.length) {
+    for (const nodeId of findAutomaticLoops(document.nodes, [...validEdges, ...serialCycles])) {
+      diagnostics.push({ code: WorkflowDiagnosticCodeEnum.deadLoop, severity: 'error', nodeId });
     }
   }
 
@@ -572,4 +694,30 @@ export const validateWorkflow = (
   return modelCheck
     ? [...diagnostics, ...checkWorkflowModels({ document, ...modelCheck })]
     : diagnostics;
+};
+
+/** AI 最终交付、CLI 和发布共用静态规则。画布调试时允许临时工具，正式发布由调用方再次确认。 */
+export const validateWorkflowForPublication = (
+  document: WorkflowDocument,
+  {
+    modelCheck,
+    allowDebugTools = false
+  }: {
+    modelCheck?: Omit<Parameters<typeof checkWorkflowModels>[0], 'document'>;
+    allowDebugTools?: boolean;
+  } = {}
+) => {
+  const issues = validateWorkflow(document, {
+    invalidReferencePolicy: 'error',
+    requireBindings: true,
+    modelCheck
+  });
+  if (
+    !allowDebugTools &&
+    !issues.some((issue) => issue.code === WorkflowDiagnosticCodeEnum.schemaInvalid) &&
+    hasDebugToolInNodes(document.nodes)
+  ) {
+    issues.push({ code: WorkflowDiagnosticCodeEnum.debugToolNotAllowed, severity: 'error' });
+  }
+  return issues;
 };

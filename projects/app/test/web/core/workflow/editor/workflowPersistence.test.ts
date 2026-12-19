@@ -440,7 +440,7 @@ describe('prepareWorkflowForRunOrPublish', () => {
       required: false,
       renderType: FlowNodeInputTypeEnum.reference,
       value: ['deleted', 'result'],
-      canSave: true
+      canSave: false
     },
     {
       required: true,
@@ -452,7 +452,7 @@ describe('prepareWorkflowForRunOrPublish', () => {
       required: true,
       renderType: FlowNodeInputTypeEnum.textarea,
       value: 'Keep this text {{$deleted.result$}}',
-      canSave: true
+      canSave: false
     }
   ])(
     'validates the remaining input after a stale reference (required: $required, type: $renderType)',
@@ -666,7 +666,7 @@ describe('prepareWorkflowForRunOrPublish', () => {
     }
   );
 
-  it('lets the Core policy decide ordinary references while keeping other runtime errors', async () => {
+  it('reports stale references alongside independent editor errors', async () => {
     const gate = createGate();
     const runtime = gate.runtimeRef.current;
     vi.spyOn(runtime, 'refreshIssues').mockReturnValue({ nodeIds: [] });
@@ -683,7 +683,8 @@ describe('prepareWorkflowForRunOrPublish', () => {
 
     expect(await serializeWorkflowAndCheckData(gate)).toBeUndefined();
     const description = gate.toast.mock.calls[0][0].description as string;
-    expect(description).toBe('common:core.workflow.check.user_select_empty');
+    expect(description).toContain('common:core.workflow.check.invalid_reference');
+    expect(description).toContain('common:core.workflow.check.user_select_empty');
   });
 
   it.each(['duplicate-input', 'duplicate-output'])('blocks core IO errors: %s', async (kind) => {

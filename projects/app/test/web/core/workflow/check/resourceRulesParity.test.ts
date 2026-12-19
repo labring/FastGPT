@@ -77,15 +77,20 @@ describe('shared workflow resource rules', () => {
 
   it('uses datasetParams as the sole Agent dataset snapshot when present', () => {
     const data: FlowNodeItemType = {
+      id: 'agent',
       nodeId: 'agent',
       flowNodeType: FlowNodeTypeEnum.agent,
       name: 'Agent',
       inputs: [
         {
+          label: 'Params',
+          renderTypeList: [],
           key: NodeInputKeyEnum.datasetParams,
           value: { datasets: [{ error: 'resource_no_permission' }] }
         },
         {
+          label: 'Datasets',
+          renderTypeList: [],
           key: NodeInputKeyEnum.datasetSelectList,
           value: [{ error: 'resource_missing' }]
         }
@@ -94,7 +99,7 @@ describe('shared workflow resource rules', () => {
     };
 
     expect(
-      checkWorkflowNodeResourceRules({ data, bindings: [] }).filter(
+      checkWorkflowNodeResourceRules({ data }).filter(
         (issue) =>
           issue.code === WorkflowCheckIssueCodeEnum.resourceNoPermission ||
           issue.code === WorkflowCheckIssueCodeEnum.resourceMissing

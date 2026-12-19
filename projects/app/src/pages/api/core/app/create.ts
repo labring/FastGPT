@@ -1,3 +1,4 @@
+import { prepareWorkflowPublication } from '@/global/core/workflow/publish';
 import { NextAPI } from '@/service/middleware/entry';
 import { computeCurrentAppModelIssues } from '@/service/core/ai/model/references/issueWrites';
 import { createReferenceModelLookup } from '@fastgpt/service/core/ai/model/issue';
@@ -299,7 +300,9 @@ export const onCreateApp = async ({
           isRoot,
           modelHandle
         });
-        return { workflow, resources, modelHandle };
+        // 空白画布及不完整的导入保留为可编辑草稿，不生成线上版本。
+        const isPublish = !prepareWorkflowPublication(workflow, type);
+        return { workflow, resources, modelHandle, isPublish };
       })();
 
   const templateAvatar =
@@ -392,17 +395,18 @@ export const onCreateApp = async ({
                 chatConfig: preparedVersion.workflow.chatConfig,
                 referenceSnapshots: preparedVersion.workflow.referenceSnapshots,
                 versionName: name,
-                isPublish: true,
+                isPublish: preparedVersion.isPublish,
                 resources: preparedVersion.resources
               },
               tx
             });
-            await appRepo.updatePublishedVersionAndNodeVersion({
-              id: appId,
-              versionId: version._id,
-              modelIssues,
-              tx
-            });
+            if (preparedVersion.isPublish)
+              await appRepo.updatePublishedVersionAndNodeVersion({
+                id: appId,
+                versionId: version._id,
+                modelIssues,
+                tx
+              });
           }
 
           await createResourceDefaultCollaborators({

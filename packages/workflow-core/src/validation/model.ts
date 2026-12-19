@@ -71,7 +71,7 @@ export const checkWorkflowModels = ({
     if (!enabled) return;
     const isReference = input && nodeInputIsReference(input);
     if (isReference && hasConfiguredValue(input.value ?? input.defaultValue)) return;
-    // 客户端已将失效引用视为空值，不能再把旧的模型名或引用模式当作有效配置。
+    // 非空引用由引用校验负责。空引用不能回退到旧模型名。
     const value = isReference ? undefined : getModelReferenceValue({ modelId, model });
     if (isWorkflowModelExpression(value)) return;
     const usesDefault = isEmptyModelValue(value);

@@ -170,15 +170,15 @@ export const storeEdges2RuntimeEdges = (edges: StoreEdgeItemType[]): RuntimeEdge
 };
 
 export const getWorkflowEntryNodeIds = (nodes: (StoreNodeItemType | RuntimeNodeItemType)[]) => {
-  const entryList = [FlowNodeTypeEnum.workflowStart, FlowNodeTypeEnum.pluginInput];
-  return nodes
-    .filter(
-      (node) =>
-        entryList.includes(node.flowNodeType as any) ||
-        (!nodes.some((item) => entryList.includes(item.flowNodeType as any)) &&
-          node.flowNodeType === FlowNodeTypeEnum.tool)
-    )
-    .map((item) => item.nodeId);
+  const entries = nodes.filter(
+    (node) =>
+      node.flowNodeType === FlowNodeTypeEnum.workflowStart ||
+      node.flowNodeType === FlowNodeTypeEnum.pluginInput
+  );
+  // 无显式入口的旧工具仍以 tool 为入口。局部执行和断点由调用方提供入口，不走整图推导。
+  return (
+    entries.length ? entries : nodes.filter((node) => node.flowNodeType === FlowNodeTypeEnum.tool)
+  ).map((node) => node.nodeId);
 };
 
 export const filterWorkflowEdges = (edges: RuntimeEdgeItemType[]) => {

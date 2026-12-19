@@ -9,6 +9,7 @@ import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node'
 import type { WorkflowDocument } from '@fastgpt/global/core/workflow/type/document';
 import {
   getSelectedInputRenderType,
+  getWorkflowInputReferences,
   nodeInputIsReference
 } from '@fastgpt/global/common/workflow/reference';
 import {
@@ -28,6 +29,7 @@ import {
   isSecretValueConfigured
 } from '@fastgpt/global/common/secret/utils';
 import { normalizeToolInputValue } from '@fastgpt/global/core/app/tool/systemTool/codec';
+import { isToolParamInput } from '@fastgpt/global/common/workflow/editor/utils';
 import { getWorkflowInputReferenceDiagnostics } from '../reference/validation';
 import {
   getWorkflowInputValueForValidation,
@@ -38,17 +40,21 @@ import {
  * 按 Web 的默认值、输入方式及工具生成策略校验必填项；保留 Core 的 IO 唯一性、类型和 Schema 检查。
  * 流程开始的用户问题由运行时提供，保留历史输入声明但跳过其静态输入检查。
  * JSON 编辑器和标签过滤复用运行时转换；动态表达式延后校验，密钥按存储结构校验。
- * 只读取文档，归一化输入时不改写调用方配置；远端资源绑定继续由绑定诊断及调用方校验。
+ * 不修改文档。最终交付检查必填绑定是否已填写，实时可用性由调用环境校验。
  * 工具激活由 Web 运行/发布前检查，生成阶段允许暂不配置密钥。
  */
 export const validateNodeIO = ({
   document,
   node,
-  diagnostics
+  diagnostics,
+  strictReferences = true,
+  requireBindings = false
 }: {
   document: WorkflowDocument;
   node: StoreNodeItemType;
   diagnostics: WorkflowDiagnostic[];
+  strictReferences?: boolean;
+  requireBindings?: boolean;
 }) => {
   // 注释只属于编辑器，输入没有运行时渲染方式，也不参与工作流执行校验。
   if (node.flowNodeType === FlowNodeTypeEnum.comment) return;
@@ -144,7 +150,8 @@ export const validateNodeIO = ({
       nodeInputIsReference(normalizedInput)
     )
       continue;
-    const defaultPolicy = getInputAutomationMeta(node.flowNodeType, input.key)?.defaultPolicy;
+    const meta = getInputAutomationMeta(node.flowNodeType, input.key);
+    const defaultPolicy = meta?.defaultPolicy;
     const isExternalBinding =
       defaultPolicy === 'userRequired' || defaultPolicy === 'remoteValidated';
     const storedValue = input.value ?? input.defaultValue;
@@ -173,6 +180,31 @@ export const validateNodeIO = ({
       flowNodeType: node.flowNodeType,
       value: storedValue
     });
+    // 结构化密钥、表单选项、条件和更新项有专用的类型校验。纯文本允许插入任意可见输出。
+    const checkedSeparately =
+      (isToolNode &&
+        node.flowNodeType === FlowNodeTypeEnum.httpRequest468 &&
+        isToolParamInput(input)) ||
+      (node.flowNodeType === FlowNodeTypeEnum.formInput &&
+        input.key === NodeInputKeyEnum.userInputForms) ||
+      (node.flowNodeType === FlowNodeTypeEnum.ifElseNode &&
+        input.key === NodeInputKeyEnum.ifElseList) ||
+      (node.flowNodeType === FlowNodeTypeEnum.variableUpdate &&
+        input.key === NodeInputKeyEnum.updateList);
+    if (strictReferences && !isReference && !skipNodeRequiredCheck && !checkedSeparately) {
+      const refs = getWorkflowInputReferences({
+        input: normalizedInput,
+        flowNodeType: node.flowNodeType
+      });
+      if (refs.length)
+        diagnostics.push(
+          ...getWorkflowInputReferenceDiagnostics({
+            document,
+            nodeId: node.nodeId,
+            input: { ...input, value: refs, valueType: undefined }
+          })
+        );
+    }
     const isMissingValue = (() => {
       if (secretValue) return !isSecretValueConfigured(secretValue);
       return isReference
@@ -215,7 +247,8 @@ export const validateNodeIO = ({
     if (
       !skipGenericRequiredCheck &&
       input.required === true &&
-      !isExternalBinding &&
+      (!isExternalBinding ||
+        (requireBindings && meta?.resourceKind && meta.resourceKind !== 'model')) &&
       isMissingValue
     ) {
       diagnostics.push({

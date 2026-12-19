@@ -1,14 +1,12 @@
 import { workflowScheduleMessages } from './messages';
 import { createHash } from 'node:crypto';
 import { UserError } from '@fastgpt/global/common/error/utils';
-import { getIfElseBranchHandleKey } from '@fastgpt/global/common/workflow/condition';
-import { getHandleId, nodeInputIsReference } from '@fastgpt/global/common/workflow/reference';
-import { encodeEdgeStateKey } from '@fastgpt/global/core/workflow/checkpoint/utils';
-import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import {
-  FlowNodeTypeEnum,
-  isInteractiveNodeType
-} from '@fastgpt/global/core/workflow/node/constant';
+  components,
+  describeRoutes,
+  alwaysContinues
+} from '@fastgpt/global/common/workflow/routes';
+import { encodeEdgeStateKey } from '@fastgpt/global/core/workflow/checkpoint/utils';
 import type { RuntimeNodeItemType } from '@fastgpt/global/core/workflow/runtime/type';
 import type { RuntimeEdgeItemType } from '@fastgpt/global/core/workflow/type/edge';
 
@@ -35,89 +33,6 @@ export type ScheduleLayer = {
   inputs: SignalEdge[];
   outputs: SignalEdge[];
 };
-
-/** 迭代式 Kosaraju，避免长链、纯跳过图在执行前耗尽 JS 调用栈。 */
-function components(ids: string[], edges: SignalEdge[]) {
-  const next = new Map(ids.map((id) => [id, [] as string[]]));
-  const prior = new Map(ids.map((id) => [id, [] as string[]]));
-  for (const e of edges) {
-    next.get(e.source)!.push(e.target);
-    prior.get(e.target)!.push(e.source);
-  }
-  const seen = new Set<string>(),
-    order: string[] = [],
-    groups: string[][] = [];
-  for (const start of ids) {
-    if (seen.has(start)) continue;
-    seen.add(start);
-    const stack = [{ id: start, index: 0 }];
-    while (stack.length) {
-      const top = stack.at(-1)!;
-      const outs = next.get(top.id)!;
-      if (top.index < outs.length) {
-        const to = outs[top.index++];
-        if (!seen.has(to)) {
-          seen.add(to);
-          stack.push({ id: to, index: 0 });
-        }
-      } else order.push(stack.pop()!.id);
-    }
-  }
-  while (order.length) {
-    const start = order.pop()!;
-    if (!seen.delete(start)) continue;
-    const group = [start];
-    for (let i = 0; i < group.length; i++) {
-      for (const to of prior.get(group[i])!) if (seen.delete(to)) group.push(to);
-    }
-    groups.push(group);
-  }
-  return groups;
-}
-
-const unconditional = new Set([
-  FlowNodeTypeEnum.toolParams,
-  FlowNodeTypeEnum.variableUpdate,
-  FlowNodeTypeEnum.workflowStart,
-  FlowNodeTypeEnum.answerNode,
-  FlowNodeTypeEnum.textEditor
-]);
-
-/** 仅从节点声明推断可证明的普通出口。引用选项、未知节点与可捕获的异常不用于证明必经。 */
-function describeRoutes(node: RuntimeNodeItemType) {
-  const type = node.flowNodeType;
-  const field = (key: NodeInputKeyEnum) => node.inputs.find((input) => input.key === key);
-  const ports = new Set<string>();
-  const add = (key: string) => ports.add(getHandleId({ nodeId: node.nodeId, type: 'source', key }));
-  if (type === FlowNodeTypeEnum.ifElseNode) {
-    const list = field(NodeInputKeyEnum.ifElseList)?.value;
-    if (Array.isArray(list) && list.every((item) => item && typeof item === 'object')) {
-      add('ELSE');
-      list.forEach((item, index) => add(getIfElseBranchHandleKey(item, index)));
-    }
-  } else if (type === FlowNodeTypeEnum.userSelect || type === FlowNodeTypeEnum.classifyQuestion) {
-    const input = field(
-      type === FlowNodeTypeEnum.userSelect
-        ? NodeInputKeyEnum.userSelectOptions
-        : NodeInputKeyEnum.agents
-    );
-    const list = input?.value;
-    if (
-      input &&
-      !nodeInputIsReference(input) &&
-      Array.isArray(list) &&
-      list.every((item) => item?.key && item.value) &&
-      new Set(list.map((item) => item.value)).size === list.length
-    ) {
-      list.forEach((item) => add(item.key));
-    }
-  }
-  return {
-    ports,
-    forwards: !node.catchError && unconditional.has(type),
-    errorHandle: getHandleId({ nodeId: node.nodeId, type: 'source_catch', key: 'right' })
-  };
-}
 
 /** 对控制边编译一次。挂载工具边由调用方剔除，子图保留父节点以供参数引用，但仅从本层入口播种。 */
 export function compileSchedule({
@@ -227,16 +142,7 @@ export function compileSchedule({
         handles.add(e.edge!.sourceHandle);
         continued.set(e.source, handles);
       }
-      cell.trap = cell.members.every((id) => {
-        // 交互可能挂起本次执行。即使所有选项都回到菜单，也不能证明会连续自动回连。
-        const node = nodeMap.get(id)!;
-        if (node.catchError || isInteractiveNodeType(node.flowNodeType)) return false;
-        const { ports, forwards, errorHandle } = routes.get(id)!;
-        const handles = continued.get(id)!;
-        return forwards
-          ? [...handles].some((h) => h !== errorHandle)
-          : ports.size > 0 && [...ports].every((h) => handles.has(h));
-      });
+      cell.trap = cell.members.every((id) => alwaysContinues(routes.get(id)!, continued.get(id)!));
       if (cell.trap) continue;
       for (const e of cell.outputs) {
         const ports = routes.get(e.source)!.ports;

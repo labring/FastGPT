@@ -16,6 +16,7 @@ import {
   getWorkflowDatasetFilterInputKind,
   getWorkflowReferenceItems,
   getWorkflowReferenceItemsFromValue,
+  isContainerChildListInput,
   nodeInputIsReference,
   workflowInputUsesSecretValues
 } from '../../reference';
@@ -66,7 +67,7 @@ import { mergeWorkflowSystemVariables } from '../variables';
 import { isVariableUpdateInputMissing } from '../../variableUpdate';
 import type { TUpdateListItem } from '../../../../core/workflow/template/system/variableUpdate/type';
 import type { DocumentReadApi, NodeRecord, ReferenceReadApi } from './types';
-import { getFormOptionReferenceGroups, isContainerChildListInput } from './kernel';
+import { getFormOptionReferenceGroups } from './kernel';
 
 /**
  * Issue 判定规则：全部是纯函数，只读 Document 派生数据与环境事实，

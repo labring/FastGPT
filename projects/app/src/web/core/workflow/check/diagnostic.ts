@@ -26,6 +26,8 @@ const legacyIssueCodes: Partial<Record<WorkflowDiagnosticCodeEnum, WorkflowCheck
     WorkflowCheckIssueCodeEnum.variableUpdateIncomplete,
   [WorkflowDiagnosticCodeEnum.conditionalLoopBreakRequired]:
     WorkflowCheckIssueCodeEnum.loopRunMissingBreak,
+  [WorkflowDiagnosticCodeEnum.toolSetNotConfigured]:
+    WorkflowCheckIssueCodeEnum.toolSetNotConfigured,
   [WorkflowDiagnosticCodeEnum.toolRequired]: WorkflowCheckIssueCodeEnum.toolCallEmpty,
   [WorkflowDiagnosticCodeEnum.codeInputIncomplete]: WorkflowCheckIssueCodeEnum.codeInputIncomplete,
   [WorkflowDiagnosticCodeEnum.toolInputConfigurationMissing]:
@@ -69,6 +71,7 @@ const coreMessageKeys: Partial<Record<WorkflowDiagnosticCodeEnum, ParseKeys>> = 
   [WorkflowDiagnosticCodeEnum.templateParameterSchemaMissing]: i18nT(
     'common:core.workflow.check.input_schema_missing'
   ),
+  [WorkflowDiagnosticCodeEnum.deadLoop]: i18nT('common:api_error.workflow_dead_loop'),
   [WorkflowDiagnosticCodeEnum.startCountInvalid]: i18nT(
     'common:core.workflow.check.start_count_invalid'
   ),

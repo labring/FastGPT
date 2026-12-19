@@ -69,9 +69,23 @@ it('保存草稿、发布和重开保留三种清空操作', async () => {
             value: rows
           }
         ]
+      },
+      {
+        nodeId: 'start',
+        name: 'Start',
+        flowNodeType: FlowNodeTypeEnum.workflowStart,
+        inputs: [],
+        outputs: []
       }
     ],
-    edges: []
+    edges: [
+      {
+        source: 'start',
+        target: 'update',
+        sourceHandle: 'start-source-right',
+        targetHandle: 'update-target-left'
+      }
+    ]
   });
   const query = { appId: String(app._id) };
   let document = workflow;

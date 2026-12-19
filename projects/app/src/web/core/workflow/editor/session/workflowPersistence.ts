@@ -1,3 +1,4 @@
+import { getPublishEditorErrors } from '@/global/core/workflow/publish';
 import type { UseToastOptions } from '@chakra-ui/react';
 import type { MutableRefObject } from 'react';
 import type { TFunction } from 'next-i18next';
@@ -5,15 +6,11 @@ import type { StoreWorkflow } from '@fastgpt/global/common/workflow/editor/proto
 import { WorkflowIssueCode } from '@fastgpt/global/core/workflow/editor/issueCode';
 import type { WorkflowRuntimePort } from '@fastgpt/global/core/workflow/editor/types';
 import { getWorkflowIssueIdentity } from '@fastgpt/global/common/workflow/editor/utils';
-import { workflowInputUsesSecretValues } from '@fastgpt/global/common/workflow/reference';
 import { serializeRuntime } from '../codec';
 import { getWorkflowModelCheckData } from '@/web/core/workflow/modelData';
 import { checkWorkflowBeforeRunOrPublish } from '@/web/core/workflow/check/check';
 import { getWorkflowSandboxCheckData } from '@/web/core/workflow/sandbox';
-import {
-  collectWorkflowErrorIssues,
-  renderWorkflowIssueMessage
-} from '@/web/core/workflow/issueView';
+import { renderWorkflowIssueMessage } from '@/web/core/workflow/issueView';
 import type { WorkflowIssueLike } from '@/web/core/workflow/issueView';
 import type { WorkflowLocalDraft } from '@/web/core/workflow/localDraft/storage';
 
@@ -127,6 +124,7 @@ export const prepareWorkflowForRunOrPublish = async ({
   toast,
   t,
   appId,
+  appType,
   focusIssueNode,
   onUnavailableModel
 }: WorkflowPersistenceArgs & {
@@ -134,6 +132,7 @@ export const prepareWorkflowForRunOrPublish = async ({
   toast: (options?: UseToastOptions) => void;
   t: TFunction;
   appId?: string;
+  appType?: string;
   focusIssueNode: (nodeId?: string) => void;
   onUnavailableModel?: () => void;
 }): Promise<{ data: StoreWorkflow; hasUpcomingModelDeprecation: boolean } | undefined> => {
@@ -157,7 +156,7 @@ export const prepareWorkflowForRunOrPublish = async ({
   }
 
   // 模型能力刷新不改变内容版本。鉴权返回后先刷新，再校验未经出站归一化的编辑快照。
-  const runtimeErrors = collectWorkflowErrorIssues(current);
+  const errors = getPublishEditorErrors(current);
   const snapshot = current.getWorkflowData();
   const checked = checkWorkflowBeforeRunOrPublish({
     nodes: snapshot.nodes.map((node) => ({
@@ -166,34 +165,13 @@ export const prepareWorkflowForRunOrPublish = async ({
       data: { ...node, id: node.nodeId }
     })),
     edges: snapshot.edges,
+    appType,
     chatConfig: snapshot.chatConfig,
     modelData,
     sandbox: getWorkflowSandboxCheckData(),
     t
   });
 
-  const nodesById = new Map(snapshot.nodes.map((node) => [node.nodeId, node]));
-  const errors = runtimeErrors.filter((issue) => {
-    // 运行和发布时，普通失效引用交给 Core 清理后校验，必填条件按清理后的值判断。
-    switch (issue.code) {
-      case WorkflowIssueCode.modelRequired:
-      case WorkflowIssueCode.modelUnavailable:
-      case WorkflowIssueCode.modelUnavailableShort:
-        return false;
-      case WorkflowIssueCode.invalidReference:
-      case WorkflowIssueCode.invalidReferenceType:
-      case WorkflowIssueCode.unreachableReference: {
-        const node =
-          'nodeId' in issue && typeof issue.nodeId === 'string'
-            ? nodesById.get(issue.nodeId)
-            : undefined;
-        const input = node?.inputs.find(({ key }) => key === issue.inputKey);
-        return !input || workflowInputUsesSecretValues(input, node?.flowNodeType);
-      }
-      default:
-        return true;
-    }
-  });
   if (!checked.hasError && errors.length === 0) {
     focusIssueNode(undefined);
     pendingSaveRevisionRef.current = contentRevision;

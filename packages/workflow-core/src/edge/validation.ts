@@ -8,6 +8,7 @@ import {
 } from '@fastgpt/global/core/workflow/type/edge';
 
 import {
+  isInteractiveNodeType,
   FlowNodeOutputTypeEnum,
   FlowNodeTypeEnum
 } from '@fastgpt/global/core/workflow/node/constant';
@@ -118,7 +119,7 @@ const isConditionalExecutionSource = ({
     )
   )
     return false;
-  return node.catchError === true;
+  return node.catchError === true || isInteractiveNodeType(node.flowNodeType);
 };
 
 type ConnectionCandidate = {
@@ -266,7 +267,10 @@ const assertExecutionEdgeRules = ({
   getNodeById: (nodeId: string) => StoreNodeItemType | undefined;
 }) => {
   const [sourceNode, targetNode] = document.nodes;
-  if (sourceNode.nodeId === targetNode.nodeId) {
+  // 用户选择返回自身会重新挂起等待下一次回答，仍需通过下方真实分支端口校验。
+  const returnsToMenu =
+    sourceNode.flowNodeType === FlowNodeTypeEnum.userSelect && edge.source.kind === 'branch';
+  if (sourceNode.nodeId === targetNode.nodeId && !returnsToMenu) {
     throw new WorkflowCommandError([
       {
         code: WorkflowDiagnosticCodeEnum.edgeSelfConnection,

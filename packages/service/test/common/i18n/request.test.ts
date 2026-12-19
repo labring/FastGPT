@@ -212,12 +212,18 @@ describe('createApiI18n and translateApiMessage', () => {
     const keys = [
       ...Object.values(WORKFLOW_SERVICE_UNAVAILABLE_I18N_MESSAGES),
       ...Object.values(workflowScheduleMessages),
+      'common:api_error.workflow_invalid_structure',
+      'common:api_error.workflow_invalid_entry',
+      'common:api_error.workflow_invalid_reference',
       WORKFLOW_INTERRUPTED_I18N_MESSAGE
     ];
     for (const locale of LocaleList) {
       const common = (await generatedLoaders[locale].common()).default;
-      for (const k of keys)
-        expect(common[k.replace(/^common:/, '')], `${locale}:${k}`).toBeTruthy();
+      for (const k of keys) {
+        const message = common[k.replace(/^common:/, '')];
+        expect(message, `${locale}:${k}`).toBeTruthy();
+        expect(message, `${locale}:${k}`).not.toContain('{{');
+      }
     }
   });
 

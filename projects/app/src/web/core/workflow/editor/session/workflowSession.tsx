@@ -395,6 +395,9 @@ export const WorkflowSessionProvider = ({
     AppContext,
     (value) => value.openPublishedVersion
   );
+  const appType = useContextSelector(AppContext, ({ appDetail }) =>
+    appDetail._id === appId ? appDetail.type : undefined
+  );
   const initialAppVersionId = useContextSelector(AppContext, ({ appDetail }) =>
     appDetail._id === appId ? appDetail.versionId : undefined
   );
@@ -767,6 +770,7 @@ export const WorkflowSessionProvider = ({
         runtimeRef,
         appId,
         pendingSaveRevisionRef: pendingSaveRevision,
+        appType,
         toast,
         t,
         focusIssueNode,

@@ -4,7 +4,7 @@ import {
   WORKFLOW_DOCUMENT_SCHEMA_VERSION,
   type WorkflowDocument
 } from '@fastgpt/global/core/workflow/type/document';
-import type { FlowNodeItemType } from '@fastgpt/global/core/workflow/type/node';
+import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
 import type { AppChatConfigType } from '@fastgpt/global/core/app/type';
 import {
   WorkflowCommandError,
@@ -12,7 +12,6 @@ import {
 } from '@fastgpt/workflow-core/domain/diagnostic';
 import { decompileStoreEdge } from '@fastgpt/workflow-core/edge/compiler';
 import { decodeWorkflowNodeReferences } from '@fastgpt/workflow-core/reference/codec';
-import type { Edge, Node } from '@xyflow/react';
 
 /**
  * 无损投影校验快照：保留失效引用和资源标记，不复用保存时的清理流程，不修改画布。
@@ -21,22 +20,34 @@ import type { Edge, Node } from '@xyflow/react';
 export const createWorkflowCheckDocument = ({
   nodes,
   edges,
+  appType,
   chatConfig = {}
 }: {
-  nodes: Node<FlowNodeItemType, string | undefined>[];
-  edges: Pick<Edge, 'source' | 'target' | 'sourceHandle' | 'targetHandle'>[];
+  nodes: { data: StoreNodeItemType & { isShowInContext?: unknown } }[];
+  edges: {
+    source: string;
+    target: string;
+    sourceHandle?: string | null;
+    targetHandle?: string | null;
+  }[];
+  appType?: string;
   chatConfig?: AppChatConfigType;
 }) => {
   const document: WorkflowDocument = {
     schemaVersion: WORKFLOW_DOCUMENT_SCHEMA_VERSION,
-    app: {},
+    app: appType ? { appType } : {},
     chatConfig,
     // 先剥离画布回调，再将存储引用解码为 Core 校验使用的文档选择器。
     nodes: decodeWorkflowNodeReferences(
       nodes.map(({ data: { isShowInContext: _isShowInContext, ...data } }) => ({
         ...data,
         name: data.name ?? '',
-        outputs: data.outputs.map(({ invalidCondition: _, ...output }) => output)
+        outputs: data.outputs.map(
+          ({
+            invalidCondition: _,
+            ...output
+          }: StoreNodeItemType['outputs'][number] & { invalidCondition?: unknown }) => output
+        )
       }))
     ),
     executionEdges: []
