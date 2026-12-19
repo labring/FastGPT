@@ -606,7 +606,9 @@ export const markDatasetDocumentRebuild = async (
   tx?: DbSession
 ): Promise<{ affectedDataCount: number; collectionIds: string[] }> => {
   if (!tx) {
-    return runInTransaction((tx) => markDatasetDocumentRebuild(input, tx), { dialect: 'mongo' });
+    return runInTransaction((tx) => markDatasetDocumentRebuild(input, tx), {
+      repos: [DatasetDataRepoToken, DatasetCollectionRepoToken, UsageRepoToken, UsageItemRepoToken]
+    });
   }
   const { teamId, tmbId, datasetId, vectorModelId, ...rebuild } = input;
   const datasetDataRepo = injectRepo(DatasetDataRepoToken);
@@ -787,6 +789,15 @@ export const switchDatasetEmbeddingModel = async ({
       tx.afterCommit(() => enqueueDatasetTrainingBatch({ teamId, collectionIds }));
       return { dataset, oldModelReference };
     },
-    { dialect: 'mongo' }
+    {
+      repos: [
+        DatasetRepoToken,
+        DatasetCollectionRepoToken,
+        DatasetDataRepoToken,
+        DatasetQaTrainingRepoToken,
+        UsageRepoToken,
+        UsageItemRepoToken
+      ]
+    }
   );
 };

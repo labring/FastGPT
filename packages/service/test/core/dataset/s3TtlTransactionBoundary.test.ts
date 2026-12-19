@@ -8,6 +8,8 @@ import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
 import { DatasetSynonymRepoToken } from '@fastgpt/dal/db/repos/datasetSynonym/repo';
 import { DatasetSynonymMappingRepoToken } from '@fastgpt/dal/db/repos/datasetSynonymMapping/repo';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
+import { UsageRepoToken } from '@fastgpt/dal/db/repos/usage/repo';
+import { UsageItemRepoToken } from '@fastgpt/dal/db/repos/usageItem/repo';
 import { closeDbRuntime, getConfiguredDbRuntime } from '@fastgpt/dal/db/runtime';
 import { createOceanBaseTestHarness, type OceanBaseTestHarness } from '@fastgpt/dal/testing';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -58,7 +60,10 @@ import { countChatItemDocs } from '@test/utils/chatItemFixture';
 import { spyOnRunInTransaction } from '@test/utils/dalTransactionSpy';
 import { countDatasetDataDocs, insertDatasetDataDocs } from '@test/utils/datasetDataFixture';
 
-const s3TtlDdls = coreOceanBaseDdls.filter((ddl) => ddl.includes('s3_ttls'));
+const s3TtlHarnessTables = ['s3_ttls', 'team_subscriptions', 'usages', 'usage_items'] as const;
+const s3TtlDdls = coreOceanBaseDdls.filter((ddl) =>
+  s3TtlHarnessTables.some((table) => ddl.includes(`\`${table}\``))
+);
 let sharedObHarness: OceanBaseTestHarness | undefined;
 let sharedObUrl: string | undefined;
 
@@ -117,7 +122,7 @@ describe('PR OB-2 S3-TTL production transaction boundary', () => {
     if (!obUri) return;
     sharedObHarness = await createOceanBaseTestHarness({
       uri: obUri,
-      tables: ['s3_ttls'],
+      tables: [...s3TtlHarnessTables],
       ddls: s3TtlDdls
     });
     const row = await sharedObHarness.db
@@ -251,30 +256,42 @@ describe('PR OB-2 S3-TTL production transaction boundary', () => {
     };
 
     await withHybridOceanBaseMongoRuntime(async () => {
-      // 1. needsParse 的 link 集合无 S3 fileId：不声明 S3TtlRepoToken，混合模式成功。
-      const linkResult = await createCollectionAndInsertData({
-        dataset,
-        createCollectionParams: {
-          ...baseCollectionParams,
-          type: DatasetCollectionTypeEnum.link,
-          name: 'hybrid-link',
-          rawLink: 'https://example.com'
-        }
-      });
-      expect(linkResult.collectionId).toBeTruthy();
-      expect(txCalls.at(-1)?.repos).not.toContain(S3TtlRepoToken);
+      // 1. needsParse 的 link 集合无 S3 fileId：不声明 S3TtlRepoToken；因 OB-12 已切入 Usage/UsageItem，混合模式在创建集合事务进回调前拒绝（前置免费套餐初始化走单仓 OceanBase 事务）。
+      const linkFailStart = txCalls.length;
+      await expect(
+        createCollectionAndInsertData({
+          dataset,
+          createCollectionParams: {
+            ...baseCollectionParams,
+            type: DatasetCollectionTypeEnum.link,
+            name: 'hybrid-link',
+            rawLink: 'https://example.com'
+          }
+        })
+      ).rejects.toThrow(DbConfigurationError);
+      const linkTxCalls = txCalls.slice(linkFailStart);
+      expect(linkTxCalls.length).toBeGreaterThanOrEqual(1);
+      expect(linkTxCalls.at(-1)?.callbackRan).toBe(false);
+      expect(linkTxCalls.at(-1)?.repos).toEqual(
+        expect.arrayContaining([DatasetCollectionRepoToken, UsageRepoToken, UsageItemRepoToken])
+      );
+      expect(linkTxCalls.at(-1)?.repos).not.toContain(S3TtlRepoToken);
 
-      // 2. 纯文本 virtual 集合：不声明 S3TtlRepoToken，混合模式成功。
-      const textResult = await createCollectionAndInsertData({
-        dataset,
-        rawText: 'plain text content without s3 images',
-        createCollectionParams: {
-          ...baseCollectionParams,
-          type: DatasetCollectionTypeEnum.virtual,
-          name: 'hybrid-plain-text'
-        }
-      });
-      expect(textResult.results.insertLen).toBe(1);
+      // 2. 纯文本 virtual 集合：不声明 S3TtlRepoToken；因 OB-12 已切入 Usage/UsageItem，混合模式进回调前拒绝。
+      const textFailStart = txCalls.length;
+      await expect(
+        createCollectionAndInsertData({
+          dataset,
+          rawText: 'plain text content without s3 images',
+          createCollectionParams: {
+            ...baseCollectionParams,
+            type: DatasetCollectionTypeEnum.virtual,
+            name: 'hybrid-plain-text'
+          }
+        })
+      ).rejects.toThrow(DbConfigurationError);
+      expect(txCalls.slice(textFailStart)).toHaveLength(1);
+      expect(txCalls.at(-1)?.callbackRan).toBe(false);
       expect(txCalls.at(-1)?.repos).not.toContain(S3TtlRepoToken);
 
       // 3. 携带 S3 fileId 的集合：声明 S3TtlRepoToken，混合模式进回调前失败，零写入。

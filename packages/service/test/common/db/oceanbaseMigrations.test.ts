@@ -58,7 +58,7 @@ describe('@fastgpt/service/common/db/oceanbaseMigrations', () => {
     expect(expectedMainIds).toContain('20261215_0200_s3_moderation');
     expect(expectedMainIds).toContain('20261215_0600_openapi_mcp_chat_pref');
     expect(expectedMainIds).toContain('20261215_0800_dataset_tags_synonyms');
-
+    expect(expectedMainIds).toContain('20261215_1200_usage_coupon_sub');
     expect(report).toEqual({
       scope: 'core',
       logMode: 'shared',
@@ -74,15 +74,25 @@ describe('@fastgpt/service/common/db/oceanbaseMigrations', () => {
     });
     expect(acquiredKeys).toEqual(['ob-ddl-migration:core:main']);
     expect(executedSql.some((s) => s.includes('`_fg_migrations`'))).toBe(true);
-    expect(executedSql.some((s) => s.includes('`app_registrations`'))).toBe(true);
-    expect(executedSql.some((s) => s.includes('`s3_download_aliases`'))).toBe(true);
-    expect(executedSql.some((s) => s.includes('`s3_upload_sessions`'))).toBe(true);
-    expect(executedSql.some((s) => s.includes('`s3_ttls`'))).toBe(true);
-    expect(executedSql.some((s) => s.includes('`system_moderation_records`'))).toBe(true);
-    expect(executedSql.some((s) => s.includes('`openapi_tags`'))).toBe(true);
-    expect(executedSql.some((s) => s.includes('`dataset_collection_tags_v2`'))).toBe(true);
-    expect(executedSql.some((s) => s.includes('`dataset_collection_tag_v2_options`'))).toBe(true);
-    expect(executedSql.some((s) => s.includes('`dataset_synonyms`'))).toBe(true);
-    expect(executedSql.some((s) => s.includes('`dataset_synonym_mappings`'))).toBe(true);
+    for (const tableName of [
+      'app_registrations',
+      's3_download_aliases',
+      's3_upload_sessions',
+      's3_ttls',
+      'system_moderation_records',
+      'openapi_tags',
+      'dataset_collection_tags_v2',
+      'dataset_collection_tag_v2_options',
+      'dataset_synonyms',
+      'dataset_synonym_mappings',
+      'usage_items',
+      'usages',
+      'usage_tasks',
+      'team_discount_coupons',
+      'team_sub_coupons',
+      'team_subscriptions'
+    ]) {
+      expect(executedSql.some((s) => s.includes(`\`${tableName}\``))).toBe(true);
+    }
   });
 });

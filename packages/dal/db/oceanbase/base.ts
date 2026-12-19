@@ -574,12 +574,16 @@ export abstract class OceanBaseRepositoryBase<
   }
 
   /**
-   * 顺序分片批量插入（支持同域 ER 子表 `table` 覆盖与 `INSERT IGNORE` 幂等跳过），
-   * 空数组仍在首行校验 `tx` 与 `chunkSize` 防止跨库/跨方言调用逃逸。
+   * 顺序分片批量插入（支持同域 ER 子表 `table` 覆盖与 `INSERT IGNORE` 幂等跳过）：
+   * - 首行先调用 `this.db(tx)` 校验运行时与会话方言并绑定唯一执行器；
+   * - `rows` 支持惰性工厂函数，确保外方言 `tx` 或非法 `chunkSize` 在行级 Zod 校验与构行前即 fail-closed，
+   *   且全程仅解析执行器一次（杜绝首行校验后丢弃执行器）。
    */
   protected insertChunked(params: {
     table?: undefined;
-    rows: readonly InsertObject<TDatabase, TTableName>[];
+    rows:
+      | readonly InsertObject<TDatabase, TTableName>[]
+      | (() => readonly InsertObject<TDatabase, TTableName>[]);
     chunkSize?: number;
     ignore?: boolean;
     constraint?: string;
@@ -587,7 +591,9 @@ export abstract class OceanBaseRepositoryBase<
   }): Promise<number>;
   protected insertChunked<TInsertTable extends keyof TDatabase & string>(params: {
     table: TInsertTable;
-    rows: readonly InsertObject<TDatabase, TInsertTable>[];
+    rows:
+      | readonly InsertObject<TDatabase, TInsertTable>[]
+      | (() => readonly InsertObject<TDatabase, TInsertTable>[]);
     chunkSize?: number;
     ignore?: boolean;
     constraint?: string;
@@ -602,7 +608,9 @@ export abstract class OceanBaseRepositoryBase<
     tx
   }: {
     table?: TInsertTable;
-    rows: readonly InsertObject<TDatabase, TInsertTable>[];
+    rows:
+      | readonly InsertObject<TDatabase, TInsertTable>[]
+      | (() => readonly InsertObject<TDatabase, TInsertTable>[]);
     chunkSize?: number;
     ignore?: boolean;
     constraint?: string;
@@ -610,13 +618,14 @@ export abstract class OceanBaseRepositoryBase<
   }): Promise<number> {
     const executor = this.db(tx);
     assertValidOceanBaseChunkSize(chunkSize);
-    if (rows.length === 0) {
+    const resolvedRows = typeof rows === 'function' ? rows() : rows;
+    if (resolvedRows.length === 0) {
       return 0;
     }
 
     const targetTable = (table ?? this.tableName) as TInsertTable;
     let totalInserted = 0;
-    for (const chunk of this.chunkBatch(rows, chunkSize)) {
+    for (const chunk of this.chunkBatch(resolvedRows, chunkSize)) {
       const result = await this.withUniqueConflict(
         () =>
           (ignore
