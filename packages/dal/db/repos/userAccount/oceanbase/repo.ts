@@ -488,7 +488,11 @@ export class OceanBaseUserAccountRepository
     }
 
     let boundCount = 0;
-    for (const chunk of this.chunkBatch(toInsert)) {
+    for (const chunk of chunkOceanBaseByParamBudget({
+      items: toInsert,
+      estimateParams: (entry) => Object.keys(entry.row).length,
+      maxParams: DEFAULT_OCEANBASE_MAX_BIND_PARAMS
+    })) {
       // 避免 INSERT IGNORE 静默截断；ON DUPLICATE KEY 空操作保持严格报错且不中止事务。
       // 无条件按 _id 回查归属（活跃事务下走 FOR UPDATE 当前读），避免 SeekDB/OB 对 no-op affectedRows 返回 1 误计。
       await executor
