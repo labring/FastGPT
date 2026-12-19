@@ -347,7 +347,7 @@ describe('CountLimitRepository dual-engine live contract (MongoDB + optional Oce
         }
       });
 
-      if (backend.name.includes('OceanBase')) {
+      if (backend.dialect === 'oceanbase') {
         it('uses indexed EXPLAIN plans for OceanBase countLimit queries and cleanup', async () => {
           const obDb = getOceanBaseExecutor<CountLimitDatabase>({ datasource: 'main' });
           const now = await getBackendServerNow(ctx);

@@ -6,7 +6,8 @@ import {
   escapeOceanBaseLikePattern,
   OceanBaseRepositoryBase,
   parseOceanBaseJsonColumn,
-  sqlLikeWithEscape
+  sqlLikeWithEscape,
+  utcTimestampOffsetExpr
 } from '../../../oceanbase/base';
 import { PersistedDateSchema, clampQueryLimit, dedupeNonEmptyStrings } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
@@ -47,18 +48,6 @@ type TmpDataSelectedRow = {
   data: unknown;
   data_is_null: number;
   expire_at: Date | null;
-};
-
-const futureUtcExpr = (ttlMs: number): RawBuilder<Date> => {
-  const seconds = Math.trunc(ttlMs / 1000);
-  const microseconds = Math.round((ttlMs - seconds * 1000) * 1000);
-  if (seconds === 0) {
-    return sql<Date>`DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ${microseconds} MICROSECOND)`;
-  }
-  if (microseconds === 0) {
-    return sql<Date>`DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ${seconds} SECOND)`;
-  }
-  return sql<Date>`DATE_ADD(DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ${seconds} SECOND), INTERVAL ${microseconds} MICROSECOND)`;
 };
 
 const serializeTmpData = (data: unknown): unknown => {
@@ -142,7 +131,8 @@ export class OceanBaseTmpDataRepository
       .select([
         '_id',
         'data_id',
-        'data',
+        // 统一由数据库输出单层 JSON 文本，避免 mysql2 在 jsonStrings: false 下提前解包引发字符串标量被二次 JSON.parse
+        sql<string | null>`CAST(\`data\` AS CHAR)`.as('data'),
         sql<number>`(\`data\` IS NULL)`.as('data_is_null'),
         'expire_at'
       ])
@@ -169,7 +159,7 @@ export class OceanBaseTmpDataRepository
             _id: id,
             data_id: parsed.dataId,
             data: serializeTmpData(parsed.data),
-            expire_at: futureUtcExpr(parsed.ttlMs)
+            expire_at: utcTimestampOffsetExpr(parsed.ttlMs, 'add')
           })
           .execute(),
       { table: TmpDataTableName }
@@ -203,18 +193,18 @@ export class OceanBaseTmpDataRepository
 
       const existing = lockedRows[0];
       if (existing !== undefined) {
-        const { expire_at: expireAt } = this.parseRow(existing, TmpDataActiveProbeRowSchema);
-        if (expireAt.getTime() > existing.__db_now.getTime()) {
-          return null;
-        }
-
         if (tx !== undefined) {
+          const { expire_at: expireAt } = this.parseRow(existing, TmpDataActiveProbeRowSchema);
+          if (expireAt.getTime() > existing.__db_now.getTime()) {
+            return null;
+          }
+
           // 外部事务内对齐 Mongo CAS 语义：原地覆盖并保留原 _id，避免触发主键替换副作用。
           const updateRes = await activeExecutor
             .updateTable(TmpDataTableName)
             .set({
               data: serializeTmpData(parsed.data),
-              expire_at: futureUtcExpr(parsed.ttlMs)
+              expire_at: utcTimestampOffsetExpr(parsed.ttlMs, 'add')
             })
             .where('_id', '=', existing._id)
             .where('expire_at', '<=', sql<Date>`UTC_TIMESTAMP(3)`)
@@ -225,6 +215,14 @@ export class OceanBaseTmpDataRepository
 
           const updated = await this.selectById({ id: existing._id, executor: activeExecutor });
           return this.parseNullable(updated !== undefined ? this.mapRow(updated) : undefined);
+        }
+
+        // 无外部事务时对齐 Mongo：expireAt 非有效过去日期（含 NULL 损坏行）不删不覆写，返回 null。
+        if (
+          !(existing.expire_at instanceof Date) ||
+          existing.expire_at.getTime() > existing.__db_now.getTime()
+        ) {
+          return null;
         }
 
         // 无外部事务时对齐 Mongo 替换语义：删除过期旧行并按调用方新 _id 插入（主键冲突抛 DbUniqueConflictError 并回滚删除）。
@@ -247,7 +245,7 @@ export class OceanBaseTmpDataRepository
                 _id: id,
                 data_id: parsed.dataId,
                 data: serializeTmpData(parsed.data),
-                expire_at: futureUtcExpr(parsed.ttlMs)
+                expire_at: utcTimestampOffsetExpr(parsed.ttlMs, 'add')
               })
               .execute(),
           { table: TmpDataTableName }
@@ -297,7 +295,7 @@ export class OceanBaseTmpDataRepository
             .updateTable(TmpDataTableName)
             .set({
               data: serializeTmpData(parsed.data),
-              expire_at: futureUtcExpr(parsed.ttlMs)
+              expire_at: utcTimestampOffsetExpr(parsed.ttlMs, 'add')
             })
             .where('_id', '=', existing._id)
             .execute();
@@ -315,7 +313,7 @@ export class OceanBaseTmpDataRepository
                   _id: id,
                   data_id: parsed.dataId,
                   data: serializeTmpData(parsed.data),
-                  expire_at: futureUtcExpr(parsed.ttlMs)
+                  expire_at: utcTimestampOffsetExpr(parsed.ttlMs, 'add')
                 })
                 .execute(),
             { table: TmpDataTableName }
@@ -358,7 +356,7 @@ export class OceanBaseTmpDataRepository
       .updateTable(TmpDataTableName)
       .set({
         data: serializeTmpData(parsed.data),
-        expire_at: futureUtcExpr(parsed.ttlMs)
+        expire_at: utcTimestampOffsetExpr(parsed.ttlMs, 'add')
       })
       .where('data_id', '=', parsed.dataId)
       .where('expire_at', '>', sql<Date>`UTC_TIMESTAMP(3)`)
@@ -394,7 +392,7 @@ export class OceanBaseTmpDataRepository
       .select([
         '_id',
         'data_id',
-        'data',
+        sql<string | null>`CAST(\`data\` AS CHAR)`.as('data'),
         sql<number>`(\`data\` IS NULL)`.as('data_is_null'),
         'expire_at'
       ])
@@ -514,7 +512,7 @@ export class OceanBaseTmpDataRepository
             .select([
               '_id',
               'data_id',
-              'data',
+              sql<string | null>`CAST(\`data\` AS CHAR)`.as('data'),
               sql<number>`(\`data\` IS NULL)`.as('data_is_null'),
               'expire_at',
               sql<Date>`UTC_TIMESTAMP(3)`.as('__db_now')

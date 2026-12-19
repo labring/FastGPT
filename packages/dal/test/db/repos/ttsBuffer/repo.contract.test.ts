@@ -249,7 +249,7 @@ describe('TTSBufferRepository dual-engine live contract (MongoDB + optional Ocea
         }
       });
 
-      if (backend.name.includes('OceanBase')) {
+      if (backend.dialect === 'oceanbase') {
         it('uses indexed EXPLAIN plans for OceanBase ttsBuffer lookup and cleanup queries', async () => {
           const obDb = getOceanBaseExecutor<TTSBufferDatabase>({ datasource: 'main' });
           const now = new Date();

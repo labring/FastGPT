@@ -1,8 +1,12 @@
-import { sql, type RawBuilder } from 'kysely';
+import { sql } from 'kysely';
 import z from 'zod';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { DbTransactionConflictError } from '../../../errors';
-import { OceanBaseRepositoryBase } from '../../../oceanbase/base';
+import {
+  MAX_OCEANBASE_DELETE_BATCH_LIMIT,
+  OceanBaseRepositoryBase,
+  utcTimestampOffsetExpr
+} from '../../../oceanbase/base';
 import { clampQueryLimit, PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
@@ -17,23 +21,10 @@ import {
 } from '../repo.type';
 import { CountLimitTableName, type CountLimitDatabase, type CountLimitOceanBaseRow } from './table';
 
-const MAX_DELETE_BATCH_LIMIT = 10_000;
 const MAX_TRY_INCREMENT_ATTEMPTS = 5;
 const TYPE_KEY_UNIQUE_KEY = 'fg_count_limits_type_key';
 
 const PositiveTtlMsSchema = z.number().int().positive();
-
-const pastUtcExpr = (ttlMs: number): RawBuilder<Date> => {
-  const seconds = Math.trunc(ttlMs / 1000);
-  const microseconds = (ttlMs % 1000) * 1000;
-  if (seconds === 0) {
-    return sql<Date>`DATE_SUB(UTC_TIMESTAMP(3), INTERVAL ${microseconds} MICROSECOND)`;
-  }
-  if (microseconds === 0) {
-    return sql<Date>`DATE_SUB(UTC_TIMESTAMP(3), INTERVAL ${seconds} SECOND)`;
-  }
-  return sql<Date>`DATE_SUB(DATE_SUB(UTC_TIMESTAMP(3), INTERVAL ${seconds} SECOND), INTERVAL ${microseconds} MICROSECOND)`;
-};
 
 /** CountLimit 仓储的 OceanBase（Kysely + mysql2）策略实现。 */
 export class OceanBaseCountLimitRepository
@@ -106,7 +97,7 @@ export class OceanBaseCountLimitRepository
       query = query.where((eb) =>
         eb.or([
           eb('create_time', 'is', null),
-          eb('create_time', '>', pastUtcExpr(validTtlMs)),
+          eb('create_time', '>', utcTimestampOffsetExpr(validTtlMs, 'sub')),
           eb('count', 'is', null)
         ])
       );
@@ -137,7 +128,7 @@ export class OceanBaseCountLimitRepository
       .where('key', '=', key);
 
     if (validTtlMs !== undefined) {
-      query = query.where('create_time', '>', pastUtcExpr(validTtlMs));
+      query = query.where('create_time', '>', utcTimestampOffsetExpr(validTtlMs, 'sub'));
     }
 
     const rows = await query.orderBy('type', 'asc').orderBy('_id', 'asc').execute();
@@ -323,7 +314,7 @@ export class OceanBaseCountLimitRepository
     }
     const safeLimit = clampQueryLimit(limit, {
       defaultLimit: DEFAULT_COUNT_LIMIT_DELETE_BATCH_LIMIT,
-      maxLimit: MAX_DELETE_BATCH_LIMIT
+      maxLimit: MAX_OCEANBASE_DELETE_BATCH_LIMIT
     });
 
     const result = await executor
@@ -331,7 +322,9 @@ export class OceanBaseCountLimitRepository
       .where(
         'create_time',
         '<=',
-        validBefore !== undefined ? validBefore : pastUtcExpr(validTtlMs ?? COUNT_LIMIT_TTL_MS)
+        validBefore !== undefined
+          ? validBefore
+          : utcTimestampOffsetExpr(validTtlMs ?? COUNT_LIMIT_TTL_MS, 'sub')
       )
       .orderBy('create_time', 'asc')
       .orderBy('_id', 'asc')

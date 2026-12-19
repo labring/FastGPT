@@ -20,8 +20,14 @@ import {
 } from '@fastgpt/service/support/user/account/login/verification/service';
 import { assertUserPasswordAvailable } from '@fastgpt/service/support/user/account/password/service';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { GroupMemberRepoToken } from '@fastgpt/dal/db/repos/groupMember/repo';
+import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
+import { OrgRepoToken } from '@fastgpt/dal/db/repos/org/repo';
+import { OrgMemberRepoToken } from '@fastgpt/dal/db/repos/orgMember/repo';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
+import { TeamSubscriptionRepoToken } from '@fastgpt/dal/db/repos/teamSubscription/repo';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { UserAccountRepoToken } from '@fastgpt/dal/db/repos/userAccount/repo';
 import { withUserLock } from '@fastgpt/service/support/user/lock';
@@ -88,7 +94,18 @@ async function handler(
         });
       },
       {
-        repos: [UserRepoToken, UserAccountRepoToken, TeamRepoToken, TeamMemberRepoToken]
+        repos: [
+          UserRepoToken,
+          UserAccountRepoToken,
+          TeamRepoToken,
+          TeamMemberRepoToken,
+          MemberGroupRepoToken,
+          GroupMemberRepoToken,
+          OrgRepoToken,
+          OrgMemberRepoToken,
+          ResourcePermissionRepoToken,
+          TeamSubscriptionRepoToken
+        ]
       }
     );
 

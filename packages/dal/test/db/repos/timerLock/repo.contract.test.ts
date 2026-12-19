@@ -360,7 +360,7 @@ describe('TimerLockRepository dual-engine live contract (MongoDB + optional Ocea
         ).toBeNull();
       });
 
-      if (backend.name.includes('OceanBase')) {
+      if (backend.dialect === 'oceanbase') {
         it('executes bounded deleteExpiredBefore batching and indexed EXPLAIN plans on OceanBase/SeekDB', async () => {
           const obDb = getOceanBaseExecutor<TimerLockDatabase>({ datasource: 'main' });
           const base = createLogicalNow();
