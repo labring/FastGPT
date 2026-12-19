@@ -212,7 +212,7 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
     expect(obTxSpy).not.toHaveBeenCalled();
   });
 
-  it('fails closed before callback when creating a skill in hybrid mode (mixed with ResourcePermission/S3Ttl)', async () => {
+  it('fails closed before callback when creating a skill in hybrid mode (mixed with ResourcePermission)', async () => {
     const { owner } = await getFakeUsers(0);
     const { obTxSpy } = await enableHybridRuntime();
 
@@ -351,7 +351,7 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
     expect(casUpdate?.parameters).toContain(0);
   });
 
-  it('handles rename-only, move+rename, and preflight-rejects move+avatar in hybrid mode', async () => {
+  it('handles rename-only, move+rename, and move+avatar on OceanBase, and preflight-rejects inheriting move+avatar in hybrid mode', async () => {
     const { owner } = await getFakeUsers(0);
     const teamId = String(owner.teamId);
     const tmbId = String(owner.tmbId);
@@ -376,7 +376,7 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
       }
     ]);
 
-    // 1. 仅改名不声明 S3TtlRepoToken，直接在 OceanBase 成功
+    // 1. 仅改名仅声明 AgentSkillRepoToken，直接在 OceanBase 成功
     const renameMock = await enableHybridRuntime({
       skillId: String(independentSkill._id),
       teamId,
@@ -415,7 +415,7 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
       )
     ).toBe(true);
 
-    // 3. 移动 + 头像（含空串清空语义）在首次写入前 fail-closed，父目录不被提前提交修改
+    // 3. 非继承态移动 + 头像（含空串清空语义）在 OB-2 适配 S3TtlRepoToken 后全链路走 OceanBase 成功
     for (const avatar of ['/api/system/img/avatar/new.png', '']) {
       const moveAvatarMock = await enableHybridRuntime({
         skillId: String(independentSkill._id),
@@ -428,21 +428,66 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
         body: {
           skillId: String(independentSkill._id),
           parentId: null,
-          name: 'Should Not Move',
+          name: 'Moved With Avatar',
           avatar
         }
       });
-      expect(moveAvatarRes.code).not.toBe(200);
-      expect(String(moveAvatarRes.error)).toMatch(
-        /Cannot mix oceanbase-capable and mongo-only repositories/
-      );
-      expect(moveAvatarMock.obTxSpy).not.toHaveBeenCalled();
+      expect(moveAvatarRes.code, JSON.stringify(moveAvatarRes)).toBe(200);
+      expect(moveAvatarMock.obTxSpy).toHaveBeenCalledTimes(2);
       expect(
         moveAvatarMock.queries.some((q) =>
           q.sql.startsWith('update `agent_skills` set `parent_id`')
         )
-      ).toBe(false);
+      ).toBe(true);
+      expect(
+        moveAvatarMock.queries.some((q) =>
+          q.sql.startsWith('update `agent_skills` set `update_time`')
+        )
+      ).toBe(true);
     }
+
+    // 4. 继承态移动 + 头像仍因包含 Mongo-only ResourcePermissionRepoToken 在首次写入前 fail-closed
+    const inheritingSkill = await insertAgentSkillDoc({
+      teamId,
+      tmbId,
+      name: 'Inheriting Avatar Skill',
+      type: AgentSkillTypeEnum.skill,
+      source: AgentSkillSourceEnum.personal
+    });
+    await insertResourcePermissionDocs([
+      {
+        resourceType: PerResourceTypeEnum.agentSkill,
+        teamId,
+        resourceId: String(inheritingSkill._id),
+        tmbId,
+        permission: OwnerRoleVal
+      }
+    ]);
+    const inheritAvatarMock = await enableHybridRuntime({
+      skillId: String(inheritingSkill._id),
+      teamId,
+      tmbId,
+      inheritPermission: true
+    });
+    const inheritAvatarRes = await Call(updateHandler, {
+      auth: owner,
+      body: {
+        skillId: String(inheritingSkill._id),
+        parentId: null,
+        name: 'Should Not Move',
+        avatar: '/api/system/img/avatar/new.png'
+      }
+    });
+    expect(inheritAvatarRes.code).not.toBe(200);
+    expect(String(inheritAvatarRes.error)).toMatch(
+      /Cannot mix oceanbase-capable and mongo-only repositories/
+    );
+    expect(inheritAvatarMock.obTxSpy).not.toHaveBeenCalled();
+    expect(
+      inheritAvatarMock.queries.some((q) =>
+        q.sql.startsWith('update `agent_skills` set `parent_id`')
+      )
+    ).toBe(false);
   });
 
   it('fails closed before callback on non-root resumeInheritPermission and succeeds for root skill in hybrid mode', async () => {
