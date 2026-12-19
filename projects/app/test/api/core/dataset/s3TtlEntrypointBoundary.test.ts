@@ -19,9 +19,18 @@ import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
 import { coreOceanBaseDdls } from '@fastgpt/dal/db/repos/registry';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
-import { closeDbRuntime, getConfiguredDbRuntime } from '@fastgpt/dal/db/runtime';
+import { createMongoRuntimeDeps } from '@fastgpt/dal/db/mongo/runtime';
+import {
+  closeDbRuntime,
+  configureDbRuntime,
+  getConfiguredDbRuntime
+} from '@fastgpt/dal/db/runtime';
+import { connectionMongo } from '@fastgpt/service/common/mongo';
 import { createOceanBaseTestHarness, type OceanBaseTestHarness } from '@fastgpt/dal/testing';
+import { createMockOceanBaseKysely } from '@fastgpt/dal/db/testing';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import * as dalTransaction from '@fastgpt/dal/db/transaction';
+import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { EmbeddingModelDataSchema } from '@fastgpt/global/core/ai/model/schema';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
@@ -50,16 +59,82 @@ vi.mock('@fastgpt/service/common/string/tiktoken', () => ({
   countPromptTokens: vi.fn().mockResolvedValue(10)
 }));
 
-const s3TtlDdls = coreOceanBaseDdls.filter((ddl) => ddl.includes('s3_ttls'));
+const hybridBoundaryDdls = coreOceanBaseDdls.filter(
+  (ddl) => ddl.includes('s3_ttls') || ddl.includes('resource_permissions')
+);
 let sharedObHarness: OceanBaseTestHarness | undefined;
 let sharedObUrl: string | undefined;
+
+type SeededPermissionRow = {
+  _id: string;
+  team_id: string;
+  resource_type: string;
+  resource_id: string;
+  resource_name: string;
+  collaborator_type: string;
+  collaborator_id: string;
+  permission: number;
+};
+
+const createReadOnlyPermissionMock = (rows: SeededPermissionRow[]) =>
+  createMockOceanBaseKysely((query) => {
+    const sql = query.sql.trim().toLowerCase();
+    if (!sql.startsWith('select ') || !sql.includes('resource_permissions')) {
+      throw new Error(`Unexpected OceanBase auth query: ${query.sql}`);
+    }
+    return { rows };
+  });
+
+const seedOceanBasePermissionRow = async (params: {
+  resourceType: PerResourceTypeEnum;
+  teamId: string;
+  resourceId?: string | null;
+  tmbId: string;
+  permission: number;
+}): Promise<SeededPermissionRow> => {
+  const row: SeededPermissionRow = {
+    _id: createEntityId(),
+    team_id: String(params.teamId),
+    resource_type: params.resourceType,
+    resource_id: params.resourceId ?? '',
+    resource_name: '',
+    collaborator_type: 'tmb',
+    collaborator_id: String(params.tmbId),
+    permission: params.permission
+  };
+  if (sharedObUrl) {
+    await closeDbRuntime();
+    try {
+      configureDalRuntime({
+        dialect: 'oceanbase',
+        mainWriteUrl: sharedObUrl,
+        requireLegacyMongo: true
+      });
+      await dalTransaction.runInTransaction(
+        (tx) =>
+          injectRepo(ResourcePermissionRepoToken).replaceTeam({
+            teamId: row.team_id,
+            collaborators: [{ tmbId: row.collaborator_id, permission: row.permission }],
+            tx
+          }),
+        { repos: [ResourcePermissionRepoToken] }
+      );
+    } finally {
+      await restoreMongoRuntime();
+    }
+  }
+  return row;
+};
 
 const restoreMongoRuntime = async () => {
   await closeDbRuntime();
   configureDalRuntime({ dialect: 'mongo' });
 };
 
-const withHybridOceanBaseMongoRuntime = async (fn: () => Promise<void>) => {
+const withHybridOceanBaseMongoRuntime = async (
+  fn: () => Promise<void>,
+  seededPermissionRows: SeededPermissionRow[] = []
+) => {
   await closeDbRuntime();
   try {
     if (sharedObUrl) {
@@ -69,11 +144,18 @@ const withHybridOceanBaseMongoRuntime = async (fn: () => Promise<void>) => {
         requireLegacyMongo: true
       });
     } else {
-      configureDalRuntime({
+      const readOnlyMockOb = createReadOnlyPermissionMock(seededPermissionRows);
+      const mongoDeps = createMongoRuntimeDeps({ getMainClient: () => connectionMongo });
+      configureDbRuntime({
         dialect: 'oceanbase',
         mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt_hybrid_boundary',
-        requireLegacyMongo: true,
-        transactionRunner: async ({ execute }) => execute({ engine: 'oceanbase-hybrid' })
+        oceanBaseExecutorResolver: () => readOnlyMockOb.db,
+        transactionRunner: async ({ execute }) => execute({ engine: 'oceanbase-hybrid' }),
+        fallbackMongo: {
+          mainWriteUrl: process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/fastgpt',
+          mongoModelBinder: mongoDeps.mongoModelBinder,
+          transactionRunner: mongoDeps.transactionRunner
+        }
       });
     }
     await fn();
@@ -88,8 +170,8 @@ describe('symmetric app/dataset/training S3-TTL transaction boundary', () => {
     if (!obUri) return;
     sharedObHarness = await createOceanBaseTestHarness({
       uri: obUri,
-      tables: ['s3_ttls'],
-      ddls: s3TtlDdls
+      tables: ['s3_ttls', 'resource_permissions'],
+      ddls: hybridBoundaryDdls
     });
     const row = await sharedObHarness.db
       .selectNoFrom((eb) => eb.fn<string>('DATABASE', []).as('db'))
@@ -126,27 +208,50 @@ describe('symmetric app/dataset/training S3-TTL transaction boundary', () => {
       tmbId: owner.tmbId,
       permission: TeamDatasetCreatePermissionVal
     });
+    const teamPermissionRow = await seedOceanBasePermissionRow({
+      resourceType: PerResourceTypeEnum.team,
+      teamId: owner.teamId,
+      resourceId: null,
+      tmbId: owner.tmbId,
+      permission: TeamDatasetCreatePermissionVal
+    });
 
     const { calls: txCalls } = spyOnRunInTransaction();
 
     const managedAvatarKey = `avatar/${owner.teamId}/ds-icon.png`;
     const managedAvatarUrl = `/api/system/img/${managedAvatarKey}`;
 
-    let createdDatasetId = '';
     await withHybridOceanBaseMongoRuntime(async () => {
-      const staticOk = await Call(datasetCreateHandler, {
+      const staticFail = await Call(datasetCreateHandler, {
         auth: owner,
         body: {
-          name: 'static-dataset',
+          name: 'static-dataset-hybrid-fail',
           type: DatasetTypeEnum.dataset,
           avatar: '/icon/logo.svg',
           intro: ''
         }
       });
-      expect(staticOk.code).toBe(200);
-      createdDatasetId = String(staticOk.data);
+      expect(staticFail.code).toBe(500);
+      expect(txCalls.at(-1)?.callbackRan).toBe(false);
+      expect(txCalls.at(-1)?.error).toBeInstanceOf(DbConfigurationError);
+      expect(txCalls.at(-1)?.repos).toContain(ResourcePermissionRepoToken);
       expect(txCalls.at(-1)?.repos).not.toContain(S3TtlRepoToken);
+      expect(await injectRepo(DatasetRepoToken).count({ teamId: String(owner.teamId) })).toBe(0);
+    }, [teamPermissionRow]);
 
+    const staticMongoOk = await Call(datasetCreateHandler, {
+      auth: owner,
+      body: {
+        name: 'static-dataset',
+        type: DatasetTypeEnum.dataset,
+        avatar: '/icon/logo.svg',
+        intro: ''
+      }
+    });
+    expect(staticMongoOk.code).toBe(200);
+    const createdDatasetId = String(staticMongoOk.data);
+
+    await withHybridOceanBaseMongoRuntime(async () => {
       const failCallIndex = txCalls.length;
       const s3CreateFail = await Call(datasetCreateHandler, {
         auth: owner,
@@ -181,7 +286,7 @@ describe('symmetric app/dataset/training S3-TTL transaction boundary', () => {
       expect((await injectRepo(DatasetRepoToken).findById({ id: createdDatasetId }))?.name).toBe(
         'static-dataset'
       );
-    });
+    }, [teamPermissionRow]);
 
     const baseAvatarSource = getS3AvatarSource();
     const avatarSourceMock = vi.mocked(getS3AvatarSource);
@@ -223,27 +328,50 @@ describe('symmetric app/dataset/training S3-TTL transaction boundary', () => {
       tmbId: owner.tmbId,
       permission: TeamAppCreatePermissionVal
     });
+    const teamPermissionRow = await seedOceanBasePermissionRow({
+      resourceType: PerResourceTypeEnum.team,
+      teamId: owner.teamId,
+      resourceId: null,
+      tmbId: owner.tmbId,
+      permission: TeamAppCreatePermissionVal
+    });
 
     const { calls: txCalls } = spyOnRunInTransaction();
 
     const managedAvatarKey = `avatar/${owner.teamId}/app-icon.png`;
     const managedAvatarUrl = `/api/system/img/${managedAvatarKey}`;
-    let createdAppId = '';
 
     await withHybridOceanBaseMongoRuntime(async () => {
-      const staticOk = await Call(appCreateHandler, {
+      const staticFail = await Call(appCreateHandler, {
         auth: owner,
         body: {
-          name: 'hybrid-static-app',
+          name: 'hybrid-static-app-fail',
           type: AppTypeEnum.simple,
           avatar: '/icon/logo.svg',
           nodes: []
         }
       });
-      expect(staticOk.code).toBe(200);
-      createdAppId = String(staticOk.data);
+      expect(staticFail.code).toBe(500);
+      expect(txCalls.at(-1)?.callbackRan).toBe(false);
+      expect(txCalls.at(-1)?.error).toBeInstanceOf(DbConfigurationError);
+      expect(txCalls.at(-1)?.repos).toContain(ResourcePermissionRepoToken);
       expect(txCalls.at(-1)?.repos).not.toContain(S3TtlRepoToken);
+      expect(await countAppDocs({ name: 'hybrid-static-app-fail' })).toBe(0);
+    }, [teamPermissionRow]);
 
+    const staticMongoOk = await Call(appCreateHandler, {
+      auth: owner,
+      body: {
+        name: 'hybrid-static-app',
+        type: AppTypeEnum.simple,
+        avatar: '/icon/logo.svg',
+        nodes: []
+      }
+    });
+    expect(staticMongoOk.code).toBe(200);
+    const createdAppId = String(staticMongoOk.data);
+
+    await withHybridOceanBaseMongoRuntime(async () => {
       const failCallIndex = txCalls.length;
       const s3CreateFail = await Call(appCreateHandler, {
         auth: owner,
@@ -272,7 +400,7 @@ describe('symmetric app/dataset/training S3-TTL transaction boundary', () => {
       expect(updateTx[0]?.repos).toEqual([AppRepoToken, S3TtlRepoToken]);
       expect(updateTx[0]?.callbackRan).toBe(false);
       expect((await findAppById(createdAppId))?.name).toBe('hybrid-static-app');
-    });
+    }, [teamPermissionRow]);
 
     const baseAvatarSource = getS3AvatarSource();
     const avatarSourceMock = vi.mocked(getS3AvatarSource);

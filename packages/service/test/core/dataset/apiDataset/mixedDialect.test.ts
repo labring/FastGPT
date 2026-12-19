@@ -6,12 +6,13 @@ import {
   ReadRoleVal
 } from '@fastgpt/global/support/permission/constant';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import { createMockOceanBaseKysely } from '@fastgpt/dal/db/testing';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
-import { Types } from '@fastgpt/service/common/mongo';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { configureDalRuntime } from '@fastgpt/service/common/db/dalRuntime';
 import { AppRegistrationService } from '@fastgpt/service/support/appRegistration/service';
 
@@ -27,13 +28,15 @@ const { buildDatasetCollectionNameSortKey } =
   await import('@fastgpt/service/core/dataset/collection/sortKey');
 const { countResourcePermissionDocs } = await import('@test/utils/resourcePermissionFixture');
 
+const rawDatasets = () => connectionMongo.connection.collection('datasets');
+
 describe('OceanBase mixed-mode compatibility for Mongo-only API dataset repositories', () => {
   afterEach(async () => {
     await closeDbRuntime();
     configureDalRuntime({ dialect: 'mongo' });
   });
 
-  it('keeps API dataset syncAll and permission writes working on Mongo while routing dual-engine repos to OceanBase', async () => {
+  it('keeps API dataset syncAll on Mongo and fails closed on mixed-dialect permission writes while routing dual-engine repos to OceanBase', async () => {
     await closeDbRuntime();
 
     const mockOb = createMockOceanBaseKysely((query) =>
@@ -118,7 +121,9 @@ describe('OceanBase mixed-mode compatibility for Mongo-only API dataset reposito
       (await injectRepo(DatasetCollectionRepoToken).findById({ id: pausedFolderId }))?.syncChildren
     ).toBe(true);
 
-    // 2. 自建事务路径：applyApiDatasetSyncAll（无外部 tx）与 applyCollectionPermissionStates 均自动走 Mongo 事务
+    // 2. 自建事务路径：applyApiDatasetSyncAll（无外部 tx）自动走 Mongo 事务；
+    //    applyCollectionPermissionStates 涉及 OceanBase 双引擎 ResourcePermissionRepoToken 与 Mongo-only Dataset/DatasetCollection，
+    //    混合模式下必须在回调执行前 fail-closed 抛 DbConfigurationError 且零部分写入。
     await injectRepo(DatasetCollectionRepoToken).updateMetadataById({
       id: pausedFolderId,
       syncChildren: false
@@ -128,6 +133,87 @@ describe('OceanBase mixed-mode compatibility for Mongo-only API dataset reposito
       (await injectRepo(DatasetCollectionRepoToken).findById({ id: pausedFolderId }))?.syncChildren
     ).toBe(true);
 
+    const versionBefore = (
+      await rawDatasets().findOne(
+        { _id: new Types.ObjectId(datasetId) },
+        { projection: { collectionPermissionVersion: 1 } }
+      )
+    )?.collectionPermissionVersion;
+    const inheritBefore = (
+      await injectRepo(DatasetCollectionRepoToken).findById({ id: childFileId })
+    )?.inheritPermission;
+    const aclCountBefore = await countResourcePermissionDocs({
+      teamId,
+      resourceType: PerResourceTypeEnum.collection,
+      resourceId: childFileId
+    });
+
+    await expect(
+      applyCollectionPermissionStates({
+        teamId,
+        datasetId,
+        states: [
+          {
+            collectionId: childFileId,
+            type: DatasetCollectionTypeEnum.apiFile,
+            parentId: null,
+            collaborators: [
+              { tmbId, permission: OwnerRoleVal },
+              { tmbId: readerTmbId, permission: ReadRoleVal }
+            ],
+            currentCollaborators: [],
+            isIndependent: false,
+            changed: true
+          }
+        ],
+        expectedApiDatasetServer: apiDatasetServer
+      })
+    ).rejects.toThrowError(
+      new DbConfigurationError(
+        'Cannot mix oceanbase-capable and mongo-only repositories in a single transaction (mongo-only: DatasetRepository, DatasetCollectionRepository)'
+      )
+    );
+    expect(
+      (
+        await rawDatasets().findOne(
+          { _id: new Types.ObjectId(datasetId) },
+          { projection: { collectionPermissionVersion: 1 } }
+        )
+      )?.collectionPermissionVersion
+    ).toBe(versionBefore);
+    expect(
+      (await injectRepo(DatasetCollectionRepoToken).findById({ id: childFileId }))
+        ?.inheritPermission
+    ).toBe(inheritBefore);
+    expect(
+      await countResourcePermissionDocs({
+        teamId,
+        resourceType: PerResourceTypeEnum.collection,
+        resourceId: childFileId
+      })
+    ).toBe(aclCountBefore);
+
+    // 3. 全程未触发 OceanBase 事务，而双引擎服务（AppRegistration）与默认事务仍严格走 OceanBase
+    expect(oceanBaseTxSpy).not.toHaveBeenCalled();
+    expect(mockOb.queries).toHaveLength(0);
+
+    const defaultTxDialect = await runInTransaction(async (tx) => tx.dialect);
+    expect(defaultTxDialect).toBe('oceanbase');
+    expect(oceanBaseTxSpy).toHaveBeenCalledTimes(1);
+
+    const appRegService = new AppRegistrationService();
+    const registered = await appRegService.registerApp({
+      teamId,
+      tmbId,
+      appId: String(new Types.ObjectId())
+    });
+    expect(registered.teamId).toBe(teamId);
+    expect(oceanBaseTxSpy).toHaveBeenCalledTimes(2);
+    expect(mockOb.queries.some((q) => q.sql.includes('app_registrations'))).toBe(true);
+
+    // 4. 纯 Mongo 模式下 applyCollectionPermissionStates 正常提交
+    await closeDbRuntime();
+    configureDalRuntime({ dialect: 'mongo' });
     const permissionResult = await applyCollectionPermissionStates({
       teamId,
       datasetId,
@@ -161,23 +247,13 @@ describe('OceanBase mixed-mode compatibility for Mongo-only API dataset reposito
         permission: ReadRoleVal
       })
     ).toBe(1);
-
-    // 3. 全程未触发 OceanBase 事务，而双引擎服务（AppRegistration）与默认事务仍严格走 OceanBase
-    expect(oceanBaseTxSpy).not.toHaveBeenCalled();
-    expect(mockOb.queries).toHaveLength(0);
-
-    const defaultTxDialect = await runInTransaction(async (tx) => tx.dialect);
-    expect(defaultTxDialect).toBe('oceanbase');
-    expect(oceanBaseTxSpy).toHaveBeenCalledTimes(1);
-
-    const appRegService = new AppRegistrationService();
-    const registered = await appRegService.registerApp({
-      teamId,
-      tmbId,
-      appId: String(new Types.ObjectId())
-    });
-    expect(registered.teamId).toBe(teamId);
-    expect(oceanBaseTxSpy).toHaveBeenCalledTimes(2);
-    expect(mockOb.queries.some((q) => q.sql.includes('app_registrations'))).toBe(true);
+    expect(
+      (
+        await rawDatasets().findOne(
+          { _id: new Types.ObjectId(datasetId) },
+          { projection: { collectionPermissionVersion: 1 } }
+        )
+      )?.collectionPermissionVersion
+    ).toBe((typeof versionBefore === 'number' ? versionBefore : 0) + 1);
   });
 });

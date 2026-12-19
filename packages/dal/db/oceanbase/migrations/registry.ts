@@ -298,5 +298,27 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   KEY \`fg_ds_syn_map_team_file\` (\`team_id\`, \`synonym_file_id\`)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`
     ]
+  },
+  {
+    id: '20261215_1400_resource_permissions',
+    datasource: 'main',
+    description: 'Create resource_permissions table (PR OB-14)',
+    up: [
+      `CREATE TABLE IF NOT EXISTS \`resource_permissions\` (
+  \`_id\` VARCHAR(24) NOT NULL,
+  \`team_id\` VARCHAR(24) NOT NULL,
+  \`resource_type\` VARCHAR(32) NOT NULL,
+  \`resource_id\` VARCHAR(128) NOT NULL DEFAULT '',
+  \`resource_name\` VARCHAR(255) NOT NULL DEFAULT '',
+  \`collaborator_type\` VARCHAR(16) NOT NULL,
+  \`collaborator_id\` VARCHAR(24) NOT NULL,
+  \`permission\` BIGINT NOT NULL,
+  PRIMARY KEY (\`_id\`),
+  UNIQUE KEY \`fg_rp_uniq_res_clb\` (\`team_id\`, \`resource_type\`, \`resource_id\`, \`collaborator_type\`, \`collaborator_id\`, \`resource_name\`),
+  KEY \`fg_rp_team_clb_type_id\` (\`team_id\`, \`collaborator_type\`, \`collaborator_id\`, \`resource_type\`, \`_id\`, \`resource_id\`),
+  KEY \`fg_rp_clb_type_res_team\` (\`collaborator_type\`, \`collaborator_id\`, \`resource_type\`, \`resource_id\`, \`team_id\`),
+  KEY \`fg_rp_type_res\` (\`resource_type\`, \`resource_id\`)
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`
+    ]
   }
 ];

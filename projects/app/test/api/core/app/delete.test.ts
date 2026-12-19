@@ -63,14 +63,15 @@ import {
   deleteResourcePermissionDocs,
   insertResourcePermissionDoc
 } from '@test/utils/resourcePermissionFixture';
-import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
+import { OwnerRoleVal, PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { appLogKeysService } from '@fastgpt/service/core/app/logs/logKeysService';
 import { ChatSourceEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { SystemPluginToolRepoToken } from '@fastgpt/dal/db/repos/systemPluginTool/repo';
 import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
 import { appRecordService } from '@fastgpt/service/core/app/record/service';
 import { DbConfigurationError } from '@fastgpt/dal/db/errors';
-import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
+import { createMongoRuntimeDeps } from '@fastgpt/dal/db/mongo/runtime';
+import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import { createMockOceanBaseKysely } from '@fastgpt/dal/db/testing';
 import { configureDalRuntime } from '@fastgpt/service/common/db/dalRuntime';
 
@@ -548,6 +549,26 @@ describe('App Delete API Integration', () => {
 
     try {
       await closeDbRuntime();
+      const authReadMockOb = createMockOceanBaseKysely((query) => {
+        const sql = query.sql.trim().toLowerCase();
+        if (!sql.startsWith('select ') || !sql.includes('resource_permissions')) {
+          throw new Error(`Unexpected OceanBase auth query: ${query.sql}`);
+        }
+        return {
+          rows: [
+            {
+              _id: createEntityId(),
+              team_id: teamId,
+              resource_type: PerResourceTypeEnum.app,
+              resource_id: appId,
+              resource_name: '',
+              collaborator_type: 'tmb',
+              collaborator_id: tmbId,
+              permission: OwnerRoleVal
+            }
+          ]
+        };
+      });
       const mockOb = createMockOceanBaseKysely((query) =>
         query.sql.toLowerCase().startsWith('select')
           ? { rows: [] }
@@ -557,10 +578,17 @@ describe('App Delete API Integration', () => {
       const mongoStartSessionSpy = vi.spyOn(connectionMongo, 'startSession');
 
       try {
-        configureDalRuntime({
+        const mongoDeps = createMongoRuntimeDeps({ getMainClient: () => connectionMongo });
+        configureDbRuntime({
           dialect: 'oceanbase',
           mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
-          transactionRunner: obTxSpy
+          oceanBaseExecutorResolver: () => authReadMockOb.db,
+          transactionRunner: obTxSpy,
+          fallbackMongo: {
+            mainWriteUrl: process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/fastgpt',
+            mongoModelBinder: mongoDeps.mongoModelBinder,
+            transactionRunner: mongoDeps.transactionRunner
+          }
         });
         expect(getDbRuntime().dialect).toBe('oceanbase');
         expect(getDbRuntime('mongo').dialect).toBe('mongo');

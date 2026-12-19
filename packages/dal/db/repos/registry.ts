@@ -68,6 +68,7 @@ import { orgMemberMongoCollection } from './orgMember/mongo/schema';
 import { outLinkMongoCollection } from './outLink/mongo/schema';
 import { pluginToolSecretMongoCollection } from './pluginToolSecret/mongo/schema';
 import { resourcePermissionMongoCollection } from './resourcePermission/mongo/schema';
+import { RESOURCE_PERMISSION_OCEANBASE_DDL } from './resourcePermission/oceanbase/table';
 import { s3DownloadAliasMongoCollection } from './s3DownloadAlias/mongo/schema';
 import { S3_DOWNLOAD_ALIAS_OCEANBASE_DDL } from './s3DownloadAlias/oceanbase/table';
 import { usageTaskMongoCollection } from './usageTask/mongo/schema';
@@ -199,5 +200,6 @@ export const coreOceanBaseDdls: readonly string[] = [
   DATASET_COLLECTION_TAG_V2_OCEANBASE_DDL,
   DATASET_COLLECTION_TAG_V2_OPTION_OCEANBASE_DDL,
   DATASET_SYNONYM_OCEANBASE_DDL,
-  DATASET_SYNONYM_MAPPING_OCEANBASE_DDL
+  DATASET_SYNONYM_MAPPING_OCEANBASE_DDL,
+  RESOURCE_PERMISSION_OCEANBASE_DDL
 ];

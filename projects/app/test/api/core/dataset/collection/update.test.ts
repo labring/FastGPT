@@ -925,7 +925,7 @@ describe('update collection syncChildren', () => {
     expect(apiFileRes.error).toBe(CommonErrEnum.invalidParams);
   });
 
-  it('supports tagless updates on companion Mongo and fails closed before callback for tagged updates in mixed mode', async () => {
+  it('fails closed before callback for tagless and tagged updates in mixed mode when ResourcePermissionRepoToken is OB-capable', async () => {
     const { owner, file } = await fixture();
     const origRunInTransaction = dalTransaction.runInTransaction;
     const mockOb = createMockOceanBaseKysely(() => ({ rows: [] }));
@@ -946,15 +946,28 @@ describe('update collection syncChildren', () => {
         }
       });
 
+      const originalName = file.name;
+      let callbackExecuted = false;
+      vi.spyOn(dalTransaction, 'runInTransaction').mockImplementationOnce((callback, options) =>
+        origRunInTransaction(async (tx) => {
+          callbackExecuted = true;
+          return callback(tx);
+        }, options)
+      );
       const taglessRes = await Call(updateHandler, {
         auth: owner,
         body: { id: String(file._id), name: 'mixed-mode-renamed' }
       });
-      expect(taglessRes.code).toBe(200);
-      expect((await findCollectionById(file._id))?.name).toBe('mixed-mode-renamed');
+      expect(taglessRes.code).not.toBe(200);
+      expect(taglessRes.error).toBeInstanceOf(DbConfigurationError);
+      expect(String((taglessRes.error as Error).message)).toContain(
+        'Cannot mix oceanbase-capable and mongo-only repositories'
+      );
+      expect(callbackExecuted).toBe(false);
       expect(oceanBaseTxSpy).not.toHaveBeenCalled();
+      expect((await findCollectionById(file._id))?.name).toBe(originalName);
 
-      let callbackExecuted = false;
+      callbackExecuted = false;
       vi.spyOn(dalTransaction, 'runInTransaction').mockImplementationOnce((callback, options) =>
         origRunInTransaction(async (tx) => {
           callbackExecuted = true;
@@ -972,7 +985,7 @@ describe('update collection syncChildren', () => {
       );
       expect(callbackExecuted).toBe(false);
       expect(oceanBaseTxSpy).not.toHaveBeenCalled();
-      expect((await findCollectionById(file._id))?.name).toBe('mixed-mode-renamed');
+      expect((await findCollectionById(file._id))?.name).toBe(originalName);
       expect(
         await injectRepo(DatasetCollectionTagV2RepoToken).findByName({
           teamId: String(owner.teamId),
