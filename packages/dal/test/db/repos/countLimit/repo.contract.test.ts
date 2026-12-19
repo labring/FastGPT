@@ -133,7 +133,10 @@ describe('CountLimitRepository OceanBase DDL & L0 SQL behavior', () => {
 
     const { db, queries } = createMockOceanBaseKysely((q) => {
       if (q.sql.includes('for update')) {
-        if (q.parameters[0] === 'notice:expired') {
+        const typeParam = Buffer.isBuffer(q.parameters[0])
+          ? q.parameters[0].toString('utf8')
+          : q.parameters[0];
+        if (typeParam === 'notice:expired') {
           return {
             rows: [
               {
@@ -257,7 +260,7 @@ describe('CountLimitRepository OceanBase DDL & L0 SQL behavior', () => {
     const rawLookupQuery = queries.find(
       (q) =>
         q.sql.startsWith('select ') &&
-        q.sql.includes('where `type` = ?') &&
+        q.sql.includes('`type` = CONVERT(') &&
         !q.sql.includes('for update')
     );
     expect(rawLookupQuery?.sql).not.toContain('UTC_TIMESTAMP(3)');
@@ -268,7 +271,7 @@ describe('CountLimitRepository OceanBase DDL & L0 SQL behavior', () => {
     const ttlLookupQuery = queries.filter(
       (q) =>
         q.sql.startsWith('select ') &&
-        q.sql.includes('where `type` = ?') &&
+        q.sql.includes('`type` = CONVERT(') &&
         !q.sql.includes('for update')
     )[1];
     expect(ttlLookupQuery?.sql).toContain('UTC_TIMESTAMP(3)');
@@ -396,10 +399,10 @@ describe('CountLimitRepository dual-engine live contract (MongoDB + optional Oce
           }
 
           const byTypeKeyQ = capturedQueries.find(
-            (q) => q.sql.includes('where `type` = ?') && q.sql.includes('`key` = ?')
+            (q) => q.sql.includes('`type` = CONVERT(') && q.sql.includes('`key` = CONVERT(')
           );
           const byKeyQ = capturedQueries.find(
-            (q) => q.sql.includes('where `key` = ?') && !q.sql.includes('`type` = ?')
+            (q) => q.sql.includes('`key` = CONVERT(') && !q.sql.includes('`type` = CONVERT(')
           );
           const cleanupQ = capturedQueries.find((q) =>
             q.sql.includes('order by `create_time` asc, `_id` asc limit ?')
@@ -1594,6 +1597,21 @@ describe('CountLimitRepository dual-engine live contract (MongoDB + optional Oce
         } finally {
           await Promise.all(concurrentSessions.map((session) => session.endSession()));
         }
+      });
+
+      it('enforces NO-PAD trailing-space distinction for type and key reads and deletes', async () => {
+        const created = await repo.tryIncrement({
+          data: { type: 'login', key: 'user-space', delta: 1, maxCount: 5, ttlMs: 60_000 }
+        });
+        expect(created?.count).toBe(1);
+        expect(await repo.findByTypeAndKey({ type: 'login ', key: 'user-space' })).toBeNull();
+        expect(await repo.findByTypeAndKey({ type: 'login', key: 'user-space ' })).toBeNull();
+        expect(await repo.findByKey({ key: 'user-space ' })).toEqual([]);
+        expect(await repo.deleteByKey({ key: 'user-space ' })).toBe(0);
+        expect((await repo.findByTypeAndKey({ type: 'login', key: 'user-space' }))?._id).toBe(
+          created?._id
+        );
+        expect(await repo.deleteByKey({ key: 'user-space' })).toBe(1);
       });
     });
   }

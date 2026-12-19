@@ -111,7 +111,9 @@ describe('ImageRepository OceanBase DDL & L0 SQL behavior', () => {
             create_time: now,
             expired_time: new Date('2026-06-01T13:00:00.000Z'),
             binary: Buffer.from('ok'),
-            metadata: JSON.stringify({ mime: null, relatedId: 'rel-1' })
+            metadata: JSON.stringify({ mime: null, relatedId: 'rel-1' }),
+            metadata_is_null: 0,
+            __db_now: now
           }
         ]
       };
@@ -146,7 +148,8 @@ describe('ImageRepository OceanBase DDL & L0 SQL behavior', () => {
     expect(loaded?.metadata).toEqual({ mime: undefined, relatedId: 'rel-1' });
     expect(readQueries[0]).toContain('`expired_time` > UTC_TIMESTAMP(3)');
     expect(readQueries[0]).toContain('`expired_time` is null');
-    expect(readQueries[0]).not.toContain('__db_now');
+    expect(readQueries[0]).toContain('CAST(`metadata` AS CHAR)');
+    expect(readQueries[0]).toContain('`__db_now`');
     expect(readQueries[0]).not.toContain('NOW(3)');
 
     expect(await repo.findById({ id: expiredId, teamId, useReadReplica: true })).toBeNull();
@@ -155,8 +158,15 @@ describe('ImageRepository OceanBase DDL & L0 SQL behavior', () => {
     ).rejects.toBeInstanceOf(DbRecordCorruptedError);
 
     expect(await repo.deleteByRelatedIds({ teamId, relatedIds: ['rel-1', 'rel-2'] })).toBe(2);
-    const inDeleteQuery = queries.find((q) => q.sql.includes('`related_id` in'));
-    expect(inDeleteQuery?.parameters).toEqual([teamId, 'rel-1', 'rel-2']);
+    const inDeleteQuery = queries.find((q) => q.sql.includes('`related_id` IN ('));
+    expect(inDeleteQuery?.sql).toContain('CAST(`related_id` AS BINARY) IN (');
+    expect(inDeleteQuery?.parameters).toEqual([
+      teamId,
+      Buffer.from('rel-1', 'utf8'),
+      Buffer.from('rel-2', 'utf8'),
+      Buffer.from('rel-1', 'utf8'),
+      Buffer.from('rel-2', 'utf8')
+    ]);
 
     let dupErr: unknown;
     try {
@@ -348,7 +358,9 @@ describe('ImageRepository dual-engine live contract (MongoDB + optional OceanBas
           }
 
           const findQ = capturedQueries.find((q) => q.sql.startsWith('select '));
-          const delRelatedQ = capturedQueries.find((q) => q.sql.includes('`related_id` = ?'));
+          const delRelatedQ = capturedQueries.find(
+            (q) => q.sql.startsWith('delete from `images`') && q.sql.includes('`related_id`')
+          );
           const delTeamQ = capturedQueries.find(
             (q) => q.sql.startsWith('delete from `images`') && !q.sql.includes('related_id')
           );
@@ -667,6 +679,19 @@ describe('ImageRepository dual-engine live contract (MongoDB + optional OceanBas
         expect(await repo.deleteByTeam({ teamId: teamA })).toBe(1);
         expect(await repo.findById({ id: imgAStandalone._id })).toBeNull();
         expect(await repo.findById({ id: imgB1._id })).not.toBeNull();
+
+        // NO-PAD 尾空格区分：deleteByRelatedIds('rel-space ') 不得误删 'rel-space'
+        const imgNoSpace = await repo.create({
+          data: { teamId: teamA, binary: Buffer.from('ns'), metadata: { relatedId: 'rel-space' } }
+        });
+        expect(await repo.deleteByRelatedIds({ teamId: teamA, relatedIds: ['rel-space '] })).toBe(
+          0
+        );
+        expect((await repo.findById({ id: imgNoSpace._id, teamId: teamA }))?._id).toBe(
+          imgNoSpace._id
+        );
+        expect(await repo.deleteByRelatedIds({ teamId: teamA, relatedIds: ['rel-space'] })).toBe(1);
+        expect(await repo.findById({ id: imgNoSpace._id, teamId: teamA })).toBeNull();
       });
 
       it('filters expired images inline via DB server clock while preserving permanent/legacy docs and failing fast on corrupted rows', async () => {
@@ -674,6 +699,10 @@ describe('ImageRepository dual-engine live contract (MongoDB + optional OceanBas
         const serverNow = await getBackendServerNow(ctx);
         const expiredId = createEntityId();
         const expiredJsonNullMetaId = createEntityId();
+        const expiredJsonStringNullMetaId = createEntityId();
+        const expiredJsonStringObjMetaId = createEntityId();
+        const expiredInvalidMimeMetaId = createEntityId();
+        const activeJsonNullMetaId = createEntityId();
         const expiredBadMetaId = createEntityId();
         const permanentId = createEntityId();
         const activeId = createEntityId();
@@ -821,8 +850,112 @@ describe('ImageRepository dual-engine live contract (MongoDB + optional OceanBas
               }
         );
 
+        await ctx.insertRawRow(
+          ctx.dialect === 'mongo'
+            ? {
+                table: ImageCollectionName,
+                row: {
+                  _id: new Types.ObjectId(expiredJsonStringNullMetaId),
+                  teamId: new Types.ObjectId(teamId),
+                  binary: Buffer.from('expired-str-null-meta'),
+                  createTime: new Date(serverNow.getTime() - 10_000),
+                  expiredTime: new Date(serverNow.getTime() - 1_500),
+                  metadata: 'null'
+                }
+              }
+            : {
+                table: ImageTableName,
+                row: {
+                  _id: expiredJsonStringNullMetaId,
+                  team_id: teamId,
+                  binary: Buffer.from('expired-str-null-meta'),
+                  create_time: new Date(serverNow.getTime() - 10_000),
+                  expired_time: new Date(serverNow.getTime() - 1_500),
+                  metadata: JSON.stringify('null')
+                }
+              }
+        );
+        await ctx.insertRawRow(
+          ctx.dialect === 'mongo'
+            ? {
+                table: ImageCollectionName,
+                row: {
+                  _id: new Types.ObjectId(expiredJsonStringObjMetaId),
+                  teamId: new Types.ObjectId(teamId),
+                  binary: Buffer.from('expired-str-obj-meta'),
+                  createTime: new Date(serverNow.getTime() - 10_000),
+                  expiredTime: new Date(serverNow.getTime() - 1_500),
+                  metadata: '{}'
+                }
+              }
+            : {
+                table: ImageTableName,
+                row: {
+                  _id: expiredJsonStringObjMetaId,
+                  team_id: teamId,
+                  binary: Buffer.from('expired-str-obj-meta'),
+                  create_time: new Date(serverNow.getTime() - 10_000),
+                  expired_time: new Date(serverNow.getTime() - 1_500),
+                  metadata: JSON.stringify('{}')
+                }
+              }
+        );
+        await ctx.insertRawRow(
+          ctx.dialect === 'mongo'
+            ? {
+                table: ImageCollectionName,
+                row: {
+                  _id: new Types.ObjectId(expiredInvalidMimeMetaId),
+                  teamId: new Types.ObjectId(teamId),
+                  binary: Buffer.from('expired-bad-mime-meta'),
+                  createTime: new Date(serverNow.getTime() - 10_000),
+                  expiredTime: new Date(serverNow.getTime() - 1_500),
+                  metadata: { mime: 123 }
+                }
+              }
+            : {
+                table: ImageTableName,
+                row: {
+                  _id: expiredInvalidMimeMetaId,
+                  team_id: teamId,
+                  binary: Buffer.from('expired-bad-mime-meta'),
+                  create_time: new Date(serverNow.getTime() - 10_000),
+                  expired_time: new Date(serverNow.getTime() - 1_500),
+                  metadata: JSON.stringify({ mime: 123 })
+                }
+              }
+        );
+        await ctx.insertRawRow(
+          ctx.dialect === 'mongo'
+            ? {
+                table: ImageCollectionName,
+                row: {
+                  _id: new Types.ObjectId(activeJsonNullMetaId),
+                  teamId: new Types.ObjectId(teamId),
+                  binary: Buffer.from('active-null-meta'),
+                  createTime: new Date(serverNow.getTime() - 10_000),
+                  expiredTime: new Date(serverNow.getTime() + 60 * 60 * 1000),
+                  metadata: null
+                }
+              }
+            : {
+                table: ImageTableName,
+                row: {
+                  _id: activeJsonNullMetaId,
+                  team_id: teamId,
+                  binary: Buffer.from('active-null-meta'),
+                  create_time: new Date(serverNow.getTime() - 10_000),
+                  expired_time: new Date(serverNow.getTime() + 60 * 60 * 1000),
+                  metadata: 'null'
+                }
+              }
+        );
+
         expect(await repo.findById({ id: expiredId, teamId })).toBeNull();
         expect(await repo.findById({ id: expiredJsonNullMetaId, teamId })).toBeNull();
+        const activeJsonNullRow = await repo.findById({ id: activeJsonNullMetaId, teamId });
+        expect(activeJsonNullRow?._id).toBe(activeJsonNullMetaId);
+        expect(activeJsonNullRow?.metadata).toBeUndefined();
         expect((await repo.findById({ id: permanentId, teamId }))?._id).toBe(permanentId);
         expect((await repo.findById({ id: activeId, teamId }))?._id).toBe(activeId);
         await expect(repo.findById({ id: corruptedId, teamId })).rejects.toBeInstanceOf(
@@ -831,6 +964,15 @@ describe('ImageRepository dual-engine live contract (MongoDB + optional OceanBas
         await expect(repo.findById({ id: expiredBadMetaId, teamId })).rejects.toBeInstanceOf(
           DbRecordCorruptedError
         );
+        await expect(
+          repo.findById({ id: expiredJsonStringNullMetaId, teamId })
+        ).rejects.toBeInstanceOf(DbRecordCorruptedError);
+        await expect(
+          repo.findById({ id: expiredJsonStringObjMetaId, teamId })
+        ).rejects.toBeInstanceOf(DbRecordCorruptedError);
+        await expect(
+          repo.findById({ id: expiredInvalidMimeMetaId, teamId })
+        ).rejects.toBeInstanceOf(DbRecordCorruptedError);
       });
 
       it('commits with ordered afterCommit hooks and rolls back cleanly on transaction error', async () => {

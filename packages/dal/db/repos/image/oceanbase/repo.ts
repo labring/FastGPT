@@ -1,6 +1,11 @@
 import { sql, type SqlBool } from 'kysely';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
-import { OceanBaseRepositoryBase, parseOceanBaseJsonColumn } from '../../../oceanbase/base';
+import {
+  OceanBaseRepositoryBase,
+  parseOceanBaseJsonColumn,
+  sqlExactOceanBaseStringIn,
+  sqlOceanBaseJsonLiteral
+} from '../../../oceanbase/base';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
@@ -14,6 +19,12 @@ import {
 import { ImageTableName, type ImageDatabase, type ImageOceanBaseRow } from './table';
 
 const MAX_INDEXED_RELATED_ID_LENGTH = 512;
+
+type ImageSelectedRow = Omit<ImageOceanBaseRow, 'metadata'> & {
+  metadata: unknown;
+  metadata_is_null: number;
+  __db_now: Date;
+};
 
 const sanitizeMetadataForWrite = (metadata: ImageMetadataWriteInput | undefined): unknown => {
   if (metadata === undefined) {
@@ -58,14 +69,16 @@ export class OceanBaseImageRepository
     });
   }
 
-  private mapRow(row: ImageOceanBaseRow) {
+  private mapRow(row: ImageSelectedRow) {
+    // 通过 `(metadata IS NULL)` 区分 SQL NULL 与 JSON 字面量 `null`；metadata 列经 CAST AS CHAR 输出单层 JSON 文本，避免双次 JSON.parse。
+    const hasMetadata = Number(row.metadata_is_null) !== 1;
     return {
       _id: row._id,
       teamId: row.team_id,
       binary: row.binary,
       createTime: row.create_time,
       expiredTime: row.expired_time,
-      metadata: parseOceanBaseJsonColumn(row.metadata)
+      ...(hasMetadata ? { metadata: parseOceanBaseJsonColumn(row.metadata) } : {})
     };
   }
 
@@ -92,15 +105,27 @@ export class OceanBaseImageRepository
 
     let query = executor
       .selectFrom(ImageTableName)
-      .select(['_id', 'team_id', 'related_id', 'create_time', 'expired_time', 'binary', 'metadata'])
+      .select([
+        '_id',
+        'team_id',
+        'related_id',
+        'create_time',
+        'expired_time',
+        'binary',
+        // 统一由数据库输出单层 JSON 文本，避免 mysql2 提前解包后被 parseOceanBaseJsonColumn 二次解析（如 JSON 字符串 "null" / "{}"）。
+        sql<string | null>`CAST(\`metadata\` AS CHAR)`.as('metadata'),
+        sql<number>`(\`metadata\` IS NULL)`.as('metadata_is_null'),
+        sql<Date>`UTC_TIMESTAMP(3)`.as('__db_now')
+      ])
       .where('_id', '=', normalizedId)
-      // 过期判定下推 SQL；保留永久图片（expired_time IS NULL）与 binary/非 object 且非 JSON null 的损坏 metadata 行以维持 fail-fast 契约。
+      // 过期判定下推 SQL；保留永久图片（expired_time IS NULL）及 binary/metadata（含非法 mime 类型）损坏行以对齐 Mongo 校验先于过期过滤的契约。
       .where((eb) =>
         eb.or([
           eb('expired_time', 'is', null),
           eb('expired_time', '>', sql<Date>`UTC_TIMESTAMP(3)`),
           eb('binary', 'is', null),
-          sql<SqlBool>`(\`metadata\` IS NOT NULL AND JSON_TYPE(\`metadata\`) NOT IN ('OBJECT', 'NULL'))`
+          sql<SqlBool>`(\`metadata\` IS NOT NULL AND JSON_TYPE(\`metadata\`) NOT IN ('OBJECT', 'NULL'))`,
+          sql<SqlBool>`(JSON_TYPE(\`metadata\`) = 'OBJECT' AND JSON_CONTAINS_PATH(\`metadata\`, 'one', '$.mime') = 1 AND JSON_TYPE(JSON_EXTRACT(\`metadata\`, '$.mime')) NOT IN ('STRING', 'NULL'))`
         ])
       );
 
@@ -109,7 +134,18 @@ export class OceanBaseImageRepository
     }
 
     const row = await query.executeTakeFirst();
-    return this.parseNullable(row !== undefined ? this.mapRow(row) : undefined);
+    const parsed = this.parseNullable(row !== undefined ? this.mapRow(row) : undefined);
+    // 仅为校验损坏数据而放行的过期行绝不能作为有效 DTO 返回。
+    if (
+      parsed !== null &&
+      row !== undefined &&
+      parsed.expiredTime !== undefined &&
+      row.__db_now instanceof Date &&
+      parsed.expiredTime.getTime() <= row.__db_now.getTime()
+    ) {
+      return null;
+    }
+    return parsed;
   }
 
   async create({
@@ -199,9 +235,7 @@ export class OceanBaseImageRepository
       const result = await executor
         .deleteFrom(ImageTableName)
         .where('team_id', '=', normalizedTeamId)
-        .where((eb) =>
-          chunk.length === 1 ? eb('related_id', '=', chunk[0]) : eb('related_id', 'in', chunk)
-        )
+        .where(sqlExactOceanBaseStringIn('related_id', chunk))
         .executeTakeFirst();
       deletedCount += Number(result.numDeletedRows ?? 0n);
     }
@@ -212,7 +246,7 @@ export class OceanBaseImageRepository
         .where('team_id', '=', normalizedTeamId)
         .where('related_id', 'is', null)
         .where(
-          sql<SqlBool>`JSON_EXTRACT(\`metadata\`, '$.relatedId') = CAST(${JSON.stringify(overflowId)} AS JSON)`
+          sql<SqlBool>`JSON_EXTRACT(\`metadata\`, '$.relatedId') = ${sqlOceanBaseJsonLiteral(JSON.stringify(overflowId))}`
         )
         .executeTakeFirst();
       deletedCount += Number(result.numDeletedRows ?? 0n);

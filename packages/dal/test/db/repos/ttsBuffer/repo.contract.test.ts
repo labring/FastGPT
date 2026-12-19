@@ -681,6 +681,18 @@ describe('TTSBufferRepository dual-engine live contract (MongoDB + optional Ocea
           })
         ).toBeNull();
       });
+
+      it('enforces NO-PAD trailing-space distinction for bufferId and text lookups', async () => {
+        const audio = Buffer.from([0x49, 0x44, 0x33, 0x09]);
+        const created = await repo.create({
+          data: { bufferId: 'tts-space', text: 'hello', buffer: audio }
+        });
+        expect(await repo.findAudioByKey({ bufferId: 'tts-space ', text: 'hello' })).toBeNull();
+        expect(await repo.findAudioByKey({ bufferId: 'tts-space', text: 'hello ' })).toBeNull();
+        expect((await repo.findAudioByKey({ bufferId: 'tts-space', text: 'hello' }))?._id).toBe(
+          created._id
+        );
+      });
     });
   }
 });

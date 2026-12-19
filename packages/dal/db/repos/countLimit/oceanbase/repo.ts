@@ -5,6 +5,7 @@ import { DbTransactionConflictError } from '../../../errors';
 import {
   MAX_OCEANBASE_DELETE_BATCH_LIMIT,
   OceanBaseRepositoryBase,
+  sqlExactOceanBaseStringEq,
   utcTimestampOffsetExpr
 } from '../../../oceanbase/base';
 import { clampQueryLimit, PersistedDateSchema } from '../../../parse';
@@ -89,8 +90,8 @@ export class OceanBaseCountLimitRepository
     let query = executor
       .selectFrom(CountLimitTableName)
       .select(['_id', 'type', 'key', 'count', 'create_time'])
-      .where('type', '=', type)
-      .where('key', '=', key);
+      .where(sqlExactOceanBaseStringEq('type', type))
+      .where(sqlExactOceanBaseStringEq('key', key));
 
     if (validTtlMs !== undefined) {
       // TTL 过滤下推 SQL；保留 create_time / count 为 NULL 的损坏行以维持 fail-fast 契约。
@@ -125,7 +126,7 @@ export class OceanBaseCountLimitRepository
     let query = executor
       .selectFrom(CountLimitTableName)
       .select(['_id', 'type', 'key', 'count', 'create_time'])
-      .where('key', '=', key);
+      .where(sqlExactOceanBaseStringEq('key', key));
 
     if (validTtlMs !== undefined) {
       query = query.where('create_time', '>', utcTimestampOffsetExpr(validTtlMs, 'sub'));
@@ -164,8 +165,8 @@ export class OceanBaseCountLimitRepository
               'create_time',
               sql<Date>`UTC_TIMESTAMP(3)`.as('__db_now')
             ])
-            .where('type', '=', parsed.type)
-            .where('key', '=', parsed.key)
+            .where(sqlExactOceanBaseStringEq('type', parsed.type))
+            .where(sqlExactOceanBaseStringEq('key', parsed.key))
       });
 
       const existing = lockedRows[0];
@@ -284,7 +285,7 @@ export class OceanBaseCountLimitRepository
 
     const result = await executor
       .deleteFrom(CountLimitTableName)
-      .where('key', '=', key)
+      .where(sqlExactOceanBaseStringEq('key', key))
       .executeTakeFirst();
 
     return Number(result.numDeletedRows ?? 0n);

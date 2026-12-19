@@ -21,6 +21,7 @@ import {
   isLoginContactUsername,
   isLoginVerificationEnabled
 } from '@fastgpt/service/support/user/account/login/verification/service';
+import { PASSWORD_LOGIN_TX_REPOS } from '@fastgpt/service/support/user/account/login/service';
 
 const mocks = vi.hoisted(() => ({
   withUserLock: vi.fn(async (_userId: string, handler: () => Promise<unknown>) => handler()),
@@ -186,6 +187,7 @@ describe('login verification service', () => {
       ttlPreset: 'medium'
     });
 
+    const consumeManySpy = vi.spyOn(verification, 'consumeManyInTransaction');
     const handler = vi.fn(async ({ challenge: material }: { challenge: { userId: string } }) => {
       expect(material.userId).toBe('user-id');
       return { loggedIn: true };
@@ -194,6 +196,10 @@ describe('login verification service', () => {
     await expect(
       consumeLoginVerification({ challenge: challenge.challenge, code }, handler)
     ).resolves.toEqual({ loggedIn: true });
+    expect(consumeManySpy).toHaveBeenCalledWith(expect.any(Array), expect.any(Function), {
+      repos: PASSWORD_LOGIN_TX_REPOS
+    });
+    consumeManySpy.mockRestore();
     expect(handler).toHaveBeenCalledTimes(1);
     expect(mocks.withUserLock).toHaveBeenCalledWith('user-id', expect.any(Function));
     expect(mocks.assertCodeVerificationConsumeRateLimit).toHaveBeenCalledWith({

@@ -14,7 +14,12 @@ import { createMockOceanBaseKysely } from '@fastgpt/dal/testing';
 import { clearMemberModelsCache } from '@fastgpt/service/support/permission/model/cache';
 import { getDataId, verification } from '@fastgpt/service/support/tmpData/verification';
 import { PuzzleCaptchaService } from '@fastgpt/service/support/user/account/captcha/service';
+import { consumeLoginVerification } from '@fastgpt/service/support/user/account/login/verification/service';
 import { updatePassword } from '@fastgpt/service/support/user/account/password/service';
+import * as plusRequest from '@fastgpt/service/thirdProvider/fastgptPro/plusRequest';
+import * as accountVerificationRateLimit from '@fastgpt/service/common/rateLimit/interface/accountVerification';
+import * as userLock from '@fastgpt/service/support/user/lock';
+import * as systemConstants from '@fastgpt/service/common/system/constants';
 
 const configureMixedRuntime = (onOceanBaseQuery: (sql: string) => void = () => undefined) => {
   const obQueries: string[] = [];
@@ -127,6 +132,38 @@ describe('OB-1 mixed-mode transaction routing & cache invalidation regressions',
     expect(handler).not.toHaveBeenCalled();
     expect(obQueries).toHaveLength(0);
     expect(mongoTxEvents).toHaveLength(0);
+  });
+
+  it('fails closed before entering transaction or callback in consumeLoginVerification under mixed mode', async () => {
+    const { obQueries, obTxOptions, mongoTxEvents } = configureMixedRuntime();
+    vi.spyOn(systemConstants, 'FastGPTProUrl', 'get').mockReturnValue('http://127.0.0.1:3001/api');
+    vi.spyOn(plusRequest, 'GET').mockResolvedValue({ enabled: true });
+    vi.spyOn(
+      accountVerificationRateLimit,
+      'assertCodeVerificationConsumeRateLimit'
+    ).mockResolvedValue(undefined);
+    vi.spyOn(userLock, 'withUserLock').mockImplementation(async (_userId, fn) =>
+      fn({ signal: new AbortController().signal, assertValid: () => undefined })
+    );
+    const challengeId = createEntityId();
+    vi.spyOn(verification, 'get').mockResolvedValue({
+      userId: challengeId,
+      username: 'user@example.com',
+      method: 'code',
+      channel: 'email',
+      target: 'user@example.com',
+      language: 'zh-CN'
+    });
+    const handler = vi.fn(async () => 'should-not-run');
+
+    await expect(
+      consumeLoginVerification({ challenge: 'challenge-token', code: '123456' }, handler)
+    ).rejects.toBeInstanceOf(DbConfigurationError);
+
+    expect(handler).not.toHaveBeenCalled();
+    expect(obTxOptions).toHaveLength(0);
+    expect(mongoTxEvents).toHaveLength(0);
+    expect(obQueries).toHaveLength(0);
   });
 
   it('allows PuzzleCaptchaService.verify to issue proof on OceanBase without commit timeoutScope', async () => {
