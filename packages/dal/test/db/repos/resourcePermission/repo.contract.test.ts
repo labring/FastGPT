@@ -2978,4 +2978,61 @@ describe('ResourcePermissionRepository OceanBase DDL, legacy tolerance, conflict
       await harness.close();
     }
   }, 90_000);
+
+  it('rejects whitespace-padded and unsafe BIGINT permission strings via parseOceanBaseIntegerColumn', async () => {
+    const teamId = createEntityId();
+    const resourceId = createEntityId();
+    const tmbId = createEntityId();
+    const rowBase = {
+      team_id: teamId,
+      resource_type: PerResourceTypeEnum.app,
+      resource_id: resourceId,
+      resource_name: '',
+      collaborator_type: 'tmb',
+      collaborator_id: tmbId
+    };
+
+    const mockRows: Array<Record<string, unknown>> = [];
+    const mockOb = createMockOceanBaseKysely(() => ({ rows: mockRows }));
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    try {
+      await closeDbRuntime();
+      configureDbRuntime({
+        dialect: 'oceanbase',
+        mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+        oceanBaseExecutorResolver: () => mockOb.db,
+        transactionRunner: async ({ execute }) => execute(mockOb.db)
+      });
+      const repo = injectRepo(ResourcePermissionRepoToken);
+
+      for (const badPermission of [' 42 ', '9007199254740993']) {
+        mockRows.splice(0, mockRows.length, {
+          ...rowBase,
+          _id: createEntityId(),
+          permission: badPermission
+        });
+
+        await expect(
+          repo.findPermission({
+            teamId,
+            resourceType: PerResourceTypeEnum.app,
+            resourceId,
+            collaborator: { tmbId }
+          })
+        ).rejects.toThrow(DbRecordCorruptedError);
+
+        await expect(
+          repo.findByResource({
+            teamId,
+            resourceType: PerResourceTypeEnum.app,
+            resourceId
+          })
+        ).resolves.toEqual([]);
+      }
+    } finally {
+      warnSpy.mockRestore();
+      await closeDbRuntime();
+    }
+  });
 });

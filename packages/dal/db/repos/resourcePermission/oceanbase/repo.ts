@@ -24,6 +24,7 @@ import {
   DEFAULT_OCEANBASE_MAX_BIND_PARAMS,
   extractOceanBaseDuplicateKeyName,
   OceanBaseRepositoryBase,
+  parseOceanBaseIntegerColumn,
   sqlBitmaskHasAll,
   sqlBitmaskHasAny
 } from '../../../oceanbase/base';
@@ -133,20 +134,6 @@ const buildCollaboratorIdSpread = (
   return {};
 };
 
-/** 将 `mysql2` 返回的 `BIGINT`（数字或十进制数字串）无损转为 JS `number`，非数字脏串原样交由 Zod 拦截。 */
-const normalizeOceanBasePermission = (value: unknown): unknown => {
-  if (typeof value === 'bigint') {
-    return Number(value);
-  }
-  if (typeof value === 'string') {
-    const trimmed = value.trim();
-    if (/^-?\d+$/.test(trimmed)) {
-      return Number(trimmed);
-    }
-  }
-  return value;
-};
-
 /** `resource_permissions` 领域仓储的 OceanBase（Kysely + mysql2）策略实现。 */
 export class OceanBaseResourcePermissionRepository
   extends OceanBaseRepositoryBase<
@@ -169,7 +156,7 @@ export class OceanBaseResourcePermissionRepository
       _id: row._id,
       teamId: row.team_id,
       resourceType: row.resource_type,
-      permission: normalizeOceanBasePermission(row.permission),
+      permission: parseOceanBaseIntegerColumn(row.permission),
       ...(row.resource_id !== EMPTY_SENTINEL ? { resourceId: row.resource_id } : {}),
       ...(row.resource_name !== EMPTY_SENTINEL ? { resourceName: row.resource_name } : {}),
       ...buildCollaboratorIdSpread(row.collaborator_type, row.collaborator_id)
@@ -184,7 +171,7 @@ export class OceanBaseResourcePermissionRepository
   }) {
     return {
       resourceId: row.resource_id,
-      permission: normalizeOceanBasePermission(row.permission),
+      permission: parseOceanBaseIntegerColumn(row.permission),
       ...buildCollaboratorIdSpread(row.collaborator_type, row.collaborator_id)
     };
   }
@@ -792,7 +779,7 @@ export class OceanBaseResourcePermissionRepository
     }
 
     return this.parseRow(
-      { _id: row._id, permission: normalizeOceanBasePermission(row.permission) },
+      { _id: row._id, permission: parseOceanBaseIntegerColumn(row.permission) },
       ResourcePermissionValueOnlyReadSchema
     ).permission;
   }
