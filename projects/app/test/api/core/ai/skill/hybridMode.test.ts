@@ -1,3 +1,4 @@
+import { answerGraph } from '#fastgpt/app/test/utils/workflowFixture';
 import createHandler from '@/pages/api/core/ai/skill/create';
 import publishHandler from '@/pages/api/core/app/version/publish';
 import resumeInheritHandler from '@/pages/api/core/ai/skill/resumeInheritPermission';
@@ -160,8 +161,7 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
       auth: owner,
       query: { appId: String(app._id) },
       body: {
-        nodes: [],
-        edges: [],
+        ...answerGraph(),
         isPublish: true,
         versionName: 'v1'
       }
