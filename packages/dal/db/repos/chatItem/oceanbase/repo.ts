@@ -32,7 +32,7 @@ import {
 } from '../../../oceanbase/base';
 import { dedupeNonEmptyStrings, omitUndefinedFields, PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
-import type { DbReadOptions, DbSession, DbWriteOptions } from '../../../types';
+import type { DbReadOptions, DbWriteOptions } from '../../../types';
 import {
   CHAT_ITEM_CHUNK_SIZE,
   ChatItemAppLogExportStatsRowSchema,
@@ -1799,14 +1799,13 @@ export class OceanBaseChatItemRepository
       sourceId,
       chatId,
       dataId,
-      tx
+      writeTx
     }: ChatItemChatScope & {
       dataId: string;
-      tx?: DbSession;
+      writeTx: ReturnType<OceanBaseChatItemRepository['prepareWriteTx']>;
     },
     updateSet: UpdateObject<ChatItemDatabase, typeof ChatItemTableName>
   ): Promise<boolean> {
-    const writeTx = this.prepareWriteTx(tx);
     const validSourceType = ChatSourceTypeSchema.parse(sourceType);
     const appId = this.tryNormalizeId(sourceId);
     if (appId === null || chatId.length === 0 || dataId.length === 0) {
@@ -1850,9 +1849,10 @@ export class OceanBaseChatItemRepository
     dataId: string;
     errorMsg: string;
   } & DbWriteOptions): Promise<boolean> {
+    const writeTx = this.prepareWriteTx(tx);
     const validErrorMsg = z.string().parse(errorMsg);
     return this.updateSingleByDataId(
-      { sourceType, sourceId, chatId, dataId, tx },
+      { sourceType, sourceId, chatId, dataId, writeTx },
       { error_msg: validErrorMsg }
     );
   }
@@ -2061,9 +2061,10 @@ export class OceanBaseChatItemRepository
     dataId: string;
     adminFeedback: AdminFbkType;
   } & DbWriteOptions): Promise<boolean> {
+    const writeTx = this.prepareWriteTx(tx);
     const parsedFeedback = AdminFbkSchema.parse(adminFeedback);
     return this.updateSingleByDataId(
-      { sourceType, sourceId, chatId, dataId, tx },
+      { sourceType, sourceId, chatId, dataId, writeTx },
       { admin_feedback: JSON.stringify(omitUndefinedFields(parsedFeedback)) }
     );
   }
@@ -2081,12 +2082,13 @@ export class OceanBaseChatItemRepository
     userGoodFeedback?: string | null;
     userBadFeedback?: string | null;
   } & DbWriteOptions): Promise<boolean> {
+    const writeTx = this.prepareWriteTx(tx);
     const parsed = UpdateUserFeedbackWriteSchema.parse({
       userGoodFeedback,
       userBadFeedback
     });
     return this.updateSingleByDataId(
-      { sourceType, sourceId, chatId, dataId, tx },
+      { sourceType, sourceId, chatId, dataId, writeTx },
       {
         ...encodeThreeStateFeedback(
           parsed.userGoodFeedback,
@@ -2113,9 +2115,10 @@ export class OceanBaseChatItemRepository
     dataId: string;
     isRead: boolean;
   } & DbWriteOptions): Promise<boolean> {
+    const writeTx = this.prepareWriteTx(tx);
     const validIsRead = z.boolean().parse(isRead);
     return this.updateSingleByDataId(
-      { sourceType, sourceId, chatId, dataId, tx },
+      { sourceType, sourceId, chatId, dataId, writeTx },
       { is_feedback_read: validIsRead ? 1 : 0 }
     );
   }

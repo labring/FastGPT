@@ -1078,6 +1078,38 @@ describe('ChatItemRepository behavioral contract suite', () => {
           await expect(
             repo.aggregateAppLogPageStats({ ...scope, chatIds: [], tx: foreignManaged.session })
           ).rejects.toThrow(DbConfigurationError);
+          await expect(
+            repo.setAiErrorMsg({
+              ...chatScope,
+              dataId: 'd-err',
+              errorMsg: JSON.parse('123'),
+              tx: foreignManaged.session
+            })
+          ).rejects.toThrow(DbConfigurationError);
+          await expect(
+            repo.updateAdminFeedback({
+              ...chatScope,
+              dataId: 'd-err',
+              adminFeedback: JSON.parse('{}'),
+              tx: foreignManaged.session
+            })
+          ).rejects.toThrow(DbConfigurationError);
+          await expect(
+            repo.updateUserFeedback({
+              ...chatScope,
+              dataId: 'd-err',
+              userGoodFeedback: JSON.parse('123'),
+              tx: foreignManaged.session
+            })
+          ).rejects.toThrow(DbConfigurationError);
+          await expect(
+            repo.updateFeedbackReadStatus({
+              ...chatScope,
+              dataId: 'd-err',
+              isRead: JSON.parse('"yes"'),
+              tx: foreignManaged.session
+            })
+          ).rejects.toThrow(DbConfigurationError);
         } finally {
           await foreignManaged.dispose('aborted');
         }
@@ -1779,6 +1811,55 @@ describe('ChatItemRepository behavioral contract suite', () => {
         expect(exportEntry?.customFeedbackItems).toHaveLength(1);
         expect(exportEntry?.markItems).toHaveLength(1);
         expect(a2._id).toBeTruthy();
+
+        // 7b. 空字符串反馈 1:1 对齐：MongoDB `$cond`/`$filter` 仅视 false/null/0/undefined 为 falsy，'' 为 truthy
+        const emptyFbScope = {
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: appId,
+          chatId: 'chat-empty-fb'
+        };
+        await repo.createMany({
+          items: [
+            {
+              teamId,
+              tmbId,
+              ...emptyFbScope,
+              dataId: 'ef-1',
+              obj: ChatRoleEnum.AI,
+              value: [],
+              userGoodFeedback: '',
+              userBadFeedback: ''
+            }
+          ]
+        });
+        expect(await repo.aggregateFeedbackStats(emptyFbScope)).toEqual({
+          goodFeedbackCount: 1,
+          badFeedbackCount: 1,
+          unreadGoodFeedbackCount: 1,
+          unreadBadFeedbackCount: 1
+        });
+        const emptyFbPageStats = await repo.aggregateAppLogPageStats({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: appId,
+          chatIds: ['chat-empty-fb']
+        });
+        expect(emptyFbPageStats.get('chat-empty-fb')).toMatchObject({
+          goodFeedback: 1,
+          badFeedback: 1
+        });
+        const emptyFbExportStats = await repo.aggregateAppLogExportStats({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: appId,
+          chatIds: ['chat-empty-fb'],
+          needResponseTime: false,
+          needPoints: false,
+          needFeedback: true,
+          needCustomFeedback: false,
+          needAnnotated: false
+        });
+        const emptyFbExport = emptyFbExportStats.get('chat-empty-fb');
+        expect(emptyFbExport?.userGoodFeedbackItems).toHaveLength(1);
+        expect(emptyFbExport?.userBadFeedbackItems).toHaveLength(1);
 
         // 8. 历史聚合口径 1:1 对齐：正常内联积分累加，字符串脏值沿基线 $add 抛错（不静默归零）
         if (backend.dialect === 'mongo') {
