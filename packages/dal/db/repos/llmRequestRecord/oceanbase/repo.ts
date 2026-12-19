@@ -1,11 +1,7 @@
 import { sql, type SqlBool } from 'kysely';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { isDbUniqueConflictError } from '../../../errors';
-import {
-  compareOceanBaseUtf8,
-  OceanBaseRepositoryBase,
-  parseOceanBaseJsonColumn
-} from '../../../oceanbase/base';
+import { OceanBaseRepositoryBase, parseOceanBaseJsonColumn } from '../../../oceanbase/base';
 import { dedupeNonEmptyStrings } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
@@ -27,7 +23,7 @@ const MAX_LLM_REQUEST_CREATE_ATTEMPTS = 3;
 type SelectedLLMRequestRecordRow = {
   _id: string;
   team_id: string;
-  request_id: string;
+  request_id: Buffer;
   body: unknown;
   response: unknown;
   created_at: Date | null;
@@ -37,7 +33,7 @@ type SelectedLLMRequestRecordRow = {
 const toReadCandidate = (row: SelectedLLMRequestRecordRow) => ({
   _id: row._id,
   teamId: row.team_id,
-  requestId: row.request_id,
+  requestId: row.request_id.toString('utf8'),
   body: parseOceanBaseJsonColumn(row.body),
   response: parseOceanBaseJsonColumn(row.response),
   ...(row.created_at !== null ? { createdAt: row.created_at } : {}),
@@ -72,12 +68,13 @@ export class OceanBaseLLMRequestRecordRepository
     const db = this.db(tx);
     const parsed = CreateLLMRequestRecordWriteSchema.parse(data);
     const normalizedTeamId = this.normalizeId(parsed.teamId);
+    const requestIdBytes = Buffer.from(parsed.requestId, 'utf8');
     const serializedBody = JSON.stringify(parsed.body);
     const serializedResponse = JSON.stringify(parsed.response);
 
     // 显式省略 created_at，与 Mongo 侧新记录口径对齐。
     // 命中 fg_llm_req_team_req 冲突时，若占位行已过服务端 UTC_TIMESTAMP(3) 且尚未物理清理，
-    // 在同一执行器/事务内精确删除过期行并有限重试；活跃行、历史 NULL 到期行及 PRIMARY 冲突原样上抛。
+    // 在同一执行器/事务内按原始字节精确删除过期行并有限重试；活跃行、历史 NULL 到期行及 PRIMARY 冲突原样上抛。
     for (let attempt = 0; attempt < MAX_LLM_REQUEST_CREATE_ATTEMPTS; attempt += 1) {
       try {
         await this.withUniqueConflict(() =>
@@ -86,7 +83,7 @@ export class OceanBaseLLMRequestRecordRepository
             .values({
               _id: createEntityId(),
               team_id: normalizedTeamId,
-              request_id: parsed.requestId,
+              request_id: requestIdBytes,
               body: serializedBody,
               response: serializedResponse,
               expired_time: parsed.expiredTime
@@ -107,7 +104,7 @@ export class OceanBaseLLMRequestRecordRepository
           const deleteResult = await db
             .deleteFrom(LLMRequestRecordTableName)
             .where('team_id', '=', normalizedTeamId)
-            .where('request_id', '=', parsed.requestId)
+            .where('request_id', '=', requestIdBytes)
             .where('expired_time', 'is not', null)
             .where(sql<SqlBool>`\`expired_time\` <= UTC_TIMESTAMP(3)`)
             .executeTakeFirst();
@@ -142,7 +139,7 @@ export class OceanBaseLLMRequestRecordRepository
       .selectFrom(LLMRequestRecordTableName)
       .select(['_id', 'team_id', 'request_id', 'body', 'response', 'created_at', 'expired_time'])
       .where('team_id', '=', normalizedTeamId)
-      .where('request_id', '=', requestId)
+      .where('request_id', '=', Buffer.from(requestId, 'utf8'))
       .where((eb) =>
         eb.or([eb('expired_time', 'is', null), sql<SqlBool>`\`expired_time\` > UTC_TIMESTAMP(3)`])
       )
@@ -180,7 +177,11 @@ export class OceanBaseLLMRequestRecordRepository
         .selectFrom(LLMRequestRecordTableName)
         .select(['_id', 'team_id', 'request_id', 'body', 'response', 'created_at', 'expired_time'])
         .where('team_id', '=', normalizedTeamId)
-        .where('request_id', 'in', [...chunk])
+        .where(
+          'request_id',
+          'in',
+          chunk.map((id) => Buffer.from(id, 'utf8'))
+        )
         .where((eb) =>
           eb.or([eb('expired_time', 'is', null), sql<SqlBool>`\`expired_time\` > UTC_TIMESTAMP(3)`])
         )
@@ -189,7 +190,7 @@ export class OceanBaseLLMRequestRecordRepository
       rows.push(...chunkRows);
     }
 
-    rows.sort((a, b) => compareOceanBaseUtf8(a.request_id, b.request_id));
+    rows.sort((a, b) => Buffer.compare(a.request_id, b.request_id));
 
     return this.parseList(rows.map(toReadCandidate));
   }

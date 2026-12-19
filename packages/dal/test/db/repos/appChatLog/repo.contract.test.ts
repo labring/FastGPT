@@ -1597,6 +1597,320 @@ describe('AppChatLogRepository live contract (MongoDB + OceanBase shared mode)',
         }
       });
 
+      it('keeps trailing-space chatId buckets isolated across rounds, legacy fallback, metrics, feedback, and dashboard trend counts', async () => {
+        const teamId = createEntityId();
+        const appId = createEntityId();
+        const t0 = new Date('2026-11-15T10:00:00.000Z');
+        const t1 = new Date('2026-11-15T10:00:30.000Z');
+        const t2 = new Date('2026-11-15T10:01:00.000Z');
+
+        // 1. 同一团队、应用 1 分钟内先后写入 'c1' 与 'c1 '，并分别追加轮次与指标增量。
+        await repo.recordChatRound({
+          data: {
+            teamId,
+            appId,
+            chatId: 'c1',
+            userId: 'u-c1',
+            source: ChatSourceEnum.api,
+            now: t0,
+            totalPointsDelta: 1
+          }
+        });
+        await repo.recordChatRound({
+          data: {
+            teamId,
+            appId,
+            chatId: 'c1 ',
+            userId: 'u-c1-sp',
+            source: ChatSourceEnum.api,
+            now: t1,
+            totalPointsDelta: 2
+          }
+        });
+        await repo.recordChatRound({
+          data: {
+            teamId,
+            appId,
+            chatId: 'c1',
+            userId: 'u-c1',
+            source: ChatSourceEnum.api,
+            now: t2,
+            totalPointsDelta: 3
+          }
+        });
+        await repo.recordChatRound({
+          data: {
+            teamId,
+            appId,
+            chatId: 'c1 ',
+            userId: 'u-c1-sp',
+            source: ChatSourceEnum.api,
+            now: t2,
+            totalPointsDelta: 4
+          }
+        });
+
+        expect(
+          await repo.incrementActiveBucketMetrics({
+            data: { teamId, appId, chatId: 'c1', now: t2, totalPointsDelta: 10 }
+          })
+        ).toBe(true);
+        expect(
+          await repo.incrementActiveBucketMetrics({
+            data: { teamId, appId, chatId: 'c1 ', now: t2, totalPointsDelta: 20 }
+          })
+        ).toBe(true);
+
+        // 2. 分别写入 1 赞到 'c1'、3 踩到 'c1 '，断言各归其主无串写。
+        expect(
+          await repo.incrementLatestFeedback({
+            data: { teamId, appId, chatId: 'c1', goodFeedbackDelta: 1, badFeedbackDelta: 0 }
+          })
+        ).toBe(true);
+        expect(
+          await repo.incrementLatestFeedback({
+            data: { teamId, appId, chatId: 'c1 ', goodFeedbackDelta: 0, badFeedbackDelta: 3 }
+          })
+        ).toBe(true);
+
+        const loadChatRows = async () => {
+          if (backend.dialect === 'mongo') {
+            const model = getDbRuntime().bindMongoModel<
+              AppChatLogMongoDoc,
+              Model<AppChatLogMongoDoc>
+            >(appChatLogMongoCollection);
+            const docs = await model
+              .find({ teamId: new Types.ObjectId(teamId), appId: new Types.ObjectId(appId) })
+              .lean();
+            return docs
+              .map((doc) => ({
+                chatId: doc.chatId,
+                chatItemCount: doc.chatItemCount ?? 0,
+                totalPoints: doc.totalPoints ?? 0,
+                goodFeedbackCount: doc.goodFeedbackCount ?? 0,
+                badFeedbackCount: doc.badFeedbackCount ?? 0
+              }))
+              .sort((a, b) => Buffer.compare(Buffer.from(a.chatId), Buffer.from(b.chatId)));
+          }
+          const rows = await getObLogDb()
+            .selectFrom(AppChatLogTableName)
+            .select([
+              'chat_id',
+              'chat_item_count',
+              'total_points',
+              'good_feedback_count',
+              'bad_feedback_count'
+            ])
+            .where('team_id', '=', teamId)
+            .where('app_id', '=', appId)
+            .execute();
+          return rows
+            .map((row) => ({
+              chatId: row.chat_id,
+              chatItemCount: row.chat_item_count ?? 0,
+              totalPoints: row.total_points ?? 0,
+              goodFeedbackCount: row.good_feedback_count ?? 0,
+              badFeedbackCount: row.bad_feedback_count ?? 0
+            }))
+            .sort((a, b) => Buffer.compare(Buffer.from(a.chatId), Buffer.from(b.chatId)));
+        };
+
+        expect(await loadChatRows()).toEqual([
+          {
+            chatId: 'c1',
+            chatItemCount: 3,
+            totalPoints: 14,
+            goodFeedbackCount: 1,
+            badFeedbackCount: 0
+          },
+          {
+            chatId: 'c1 ',
+            chatItemCount: 3,
+            totalPoints: 26,
+            goodFeedbackCount: 0,
+            badFeedbackCount: 3
+          }
+        ]);
+
+        // 3. 全局趋势统计按二进制 chatId 去重，返回 chatCount === 2。
+        const trend = await repo.getDashboardChatFormStats({
+          startTime: new Date('2026-11-15T00:00:00.000Z'),
+          timezone: 'UTC',
+          granularity: 'day'
+        });
+        expect(trend).toEqual([
+          {
+            date: new Date('2026-11-15T00:00:00.000Z'),
+            totalChatItemCount: 6,
+            chatCount: 2
+          }
+        ]);
+
+        // 4. OceanBase 验证无槽位历史行回查按 NO-PAD 精确匹配，且核心 chat_id SQL 命中 fg_acl_chat_ut。
+        if (backend.dialect === 'oceanbase') {
+          const obDb = getObLogDb();
+          const legacyAppId = createEntityId();
+          const legacyIdA = createEntityId();
+          const legacyIdB = createEntityId();
+          await insertRawChatLog({
+            _id: legacyIdA,
+            teamId,
+            appId: legacyAppId,
+            chatId: 'legacy-c',
+            userId: 'legacy-u1',
+            source: ChatSourceEnum.api,
+            createTime: t0,
+            updateTime: t0,
+            chatItemCount: 1,
+            totalPoints: 5
+          });
+          await insertRawChatLog({
+            _id: legacyIdB,
+            teamId,
+            appId: legacyAppId,
+            chatId: 'legacy-c ',
+            userId: 'legacy-u2',
+            source: ChatSourceEnum.api,
+            createTime: t1,
+            updateTime: t1,
+            chatItemCount: 1,
+            totalPoints: 7
+          });
+          await repo.recordChatRound({
+            data: {
+              teamId,
+              appId: legacyAppId,
+              chatId: 'legacy-c ',
+              userId: 'legacy-u2',
+              source: ChatSourceEnum.api,
+              now: t2,
+              totalPointsDelta: 3
+            }
+          });
+          const legacyRows = await obDb
+            .selectFrom(AppChatLogTableName)
+            .select(['_id', 'chat_id', 'chat_item_count', 'total_points'])
+            .where('team_id', '=', teamId)
+            .where('app_id', '=', legacyAppId)
+            .execute();
+          expect(
+            legacyRows.sort((a, b) =>
+              Buffer.compare(Buffer.from(a.chat_id), Buffer.from(b.chat_id))
+            )
+          ).toEqual([
+            { _id: legacyIdA, chat_id: 'legacy-c', chat_item_count: 1, total_points: 5 },
+            { _id: legacyIdB, chat_id: 'legacy-c ', chat_item_count: 2, total_points: 10 }
+          ]);
+
+          const noiseTeamId = createEntityId();
+          const noiseAppId = createEntityId();
+          await obDb
+            .insertInto(AppChatLogTableName)
+            .values([
+              // 同 (teamId, appId) 活跃窗口内补 40 条其他会话噪声行，确保优化器优先选用 fg_acl_chat_ut 而非仅按 update_time 反向扫描。
+              ...Array.from({ length: 40 }, (_, idx) => ({
+                _id: createEntityId(),
+                team_id: teamId,
+                app_id: appId,
+                chat_id: `same-app-noise-${idx}`,
+                user_id: `same-app-user-${idx}`,
+                active_chat_key: null,
+                publish_source_type: ChatSourceEnum.api,
+                publish_source_id: null,
+                source: ChatSourceEnum.api,
+                source_name: null,
+                create_time: t0,
+                update_time: t1,
+                chat_item_count: 1,
+                error_count: 0,
+                total_points: 0,
+                total_input_tokens: 0,
+                total_output_tokens: 0,
+                good_feedback_count: 0,
+                bad_feedback_count: 0,
+                total_response_time: 0,
+                is_first_chat: 1
+              })),
+              ...Array.from({ length: 120 }, (_, idx) => ({
+                _id: createEntityId(),
+                team_id: noiseTeamId,
+                app_id: noiseAppId,
+                chat_id: `chat-noise-${idx}`,
+                user_id: `user-noise-${idx}`,
+                active_chat_key: null,
+                publish_source_type: ChatSourceEnum.api,
+                publish_source_id: null,
+                source: ChatSourceEnum.api,
+                source_name: null,
+                create_time: t0,
+                update_time: t0,
+                chat_item_count: 1,
+                error_count: 0,
+                total_points: 0,
+                total_input_tokens: 0,
+                total_output_tokens: 0,
+                good_feedback_count: 0,
+                bad_feedback_count: 0,
+                total_response_time: 0,
+                is_first_chat: 1
+              }))
+            ])
+            .execute();
+          await sql`ANALYZE TABLE \`app_chat_logs\``.execute(obDb);
+
+          const explainFallback = await sql`
+            EXPLAIN SELECT \`_id\`
+            FROM \`app_chat_logs\`
+            WHERE \`team_id\` = ${teamId}
+              AND \`app_id\` = ${appId}
+              AND \`chat_id\` = ${'c1 '}
+              AND CAST(\`chat_id\` AS BINARY) = ${Buffer.from('c1 ', 'utf8')}
+              AND \`active_chat_key\` IS NULL
+              AND \`update_time\` >= ${t0}
+            ORDER BY \`update_time\` DESC, \`_id\` DESC
+            LIMIT 1
+          `.execute(obDb);
+          const explainFallbackText = explainFallback.rows
+            .map((row) => String(Object.values(row ?? {}).join(' ')))
+            .join('\n');
+          expect(explainFallbackText).toContain('fg_acl_chat_ut');
+          expect(explainFallbackText).not.toContain('TABLE FULL SCAN');
+
+          const explainFeedback = await sql`
+            EXPLAIN UPDATE \`app_chat_logs\`
+            SET \`good_feedback_count\` = COALESCE(\`good_feedback_count\`, 0) + 1
+            WHERE \`team_id\` = ${teamId}
+              AND \`app_id\` = ${appId}
+              AND \`chat_id\` = ${'c1 '}
+              AND CAST(\`chat_id\` AS BINARY) = ${Buffer.from('c1 ', 'utf8')}
+            ORDER BY \`create_time\` DESC, \`_id\` DESC
+            LIMIT 1
+          `.execute(obDb);
+          const explainFeedbackText = explainFeedback.rows
+            .map((row) => String(Object.values(row ?? {}).join(' ')))
+            .join('\n');
+          expect(explainFeedbackText).toContain('fg_acl_chat_ut');
+          expect(explainFeedbackText).not.toContain('TABLE FULL SCAN');
+
+          const explainMetrics = await sql`
+            EXPLAIN UPDATE \`app_chat_logs\`
+            SET \`chat_item_count\` = COALESCE(\`chat_item_count\`, 0) + 1
+            WHERE \`team_id\` = ${teamId}
+              AND \`app_id\` = ${appId}
+              AND \`chat_id\` = ${'c1 '}
+              AND CAST(\`chat_id\` AS BINARY) = ${Buffer.from('c1 ', 'utf8')}
+              AND \`update_time\` >= ${t0}
+            ORDER BY \`update_time\` DESC, \`_id\` DESC
+            LIMIT 1
+          `.execute(obDb);
+          const explainMetricsText = explainMetrics.rows
+            .map((row) => String(Object.values(row ?? {}).join(' ')))
+            .join('\n');
+          expect(explainMetricsText).toContain('fg_acl_chat_ut');
+          expect(explainMetricsText).not.toContain('TABLE FULL SCAN');
+        }
+      });
+
       it('computes total stats, chart aggregates across timespans/retention/$unionWith, and deduplicated global dashboard stats', async () => {
         const teamId = createEntityId();
         const appA = createEntityId();

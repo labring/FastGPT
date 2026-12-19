@@ -35,7 +35,10 @@ import {
   DbUniqueConflictError
 } from '@fastgpt/dal/db/errors';
 import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
-import { getOceanBaseExecutor } from '@fastgpt/dal/db/oceanbase/base';
+import {
+  DEFAULT_OCEANBASE_MAX_BIND_PARAMS,
+  getOceanBaseExecutor
+} from '@fastgpt/dal/db/oceanbase/base';
 import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
@@ -228,6 +231,71 @@ describe('TeamAuditRepository Phase 1B dialect, schema purity & contract backend
     });
 
     expect(backends.map((entry) => entry.name)).toEqual(['mongo', 'oceanbase']);
+  });
+
+  it('keeps compiled SQL bind parameters <= DEFAULT_OCEANBASE_MAX_BIND_PARAMS across offset=500 cursor continuation', async () => {
+    let callCount = 0;
+    const { db, queries } = createMockOceanBaseKysely(async (compiled) => {
+      if (compiled.sql.includes('COUNT(*)')) {
+        return { rows: [{ total: '1200' }] };
+      }
+      if (compiled.sql.includes('select `_id`, `timestamp` from `operationlogs`')) {
+        callCount += 1;
+        // 首次分片返回 500 条（等于 batchSize），触发后续携带 3 个游标参数 + LIMIT 的续页 SQL。
+        if (callCount === 1) {
+          const baseMs = Date.parse('2026-10-01T12:00:00.000Z');
+          return {
+            rows: Array.from({ length: 500 }, (_, idx) => ({
+              _id: `6724b000000000000000${String(1000 - idx).padStart(4, '0')}`,
+              timestamp: new Date(baseMs - idx * 1_000)
+            }))
+          };
+        }
+        return { rows: [] };
+      }
+      return { rows: [] };
+    });
+
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => db
+    });
+
+    const repo = injectRepo(TeamAuditRepoToken);
+    const invokeTeamPage = (params: Record<string, unknown>): Promise<unknown> => {
+      const fn: unknown = Reflect.get(repo, 'findTeamPage');
+      if (typeof fn !== 'function') {
+        throw new TypeError('Expected repository method findTeamPage');
+      }
+      return Reflect.apply(fn, repo, [params]);
+    };
+
+    const tmbIds = Array.from({ length: 520 }, () => createEntityId());
+    const events = [
+      AuditEventEnum.LOGIN,
+      ...Array.from({ length: 1099 }, (_, idx) => `CUSTOM_EVT_${idx}`)
+    ];
+    await invokeTeamPage({
+      teamId: createEntityId(),
+      dateStart: new Date('2026-10-01T00:00:00.000Z'),
+      dateEnd: new Date('2026-10-02T00:00:00.000Z'),
+      tmbIds,
+      events,
+      offset: 500,
+      limit: 20
+    });
+
+    const continuationQueries = queries.filter(
+      (query) =>
+        query.sql.includes('`timestamp` < ?') &&
+        query.sql.includes('`_id` < ?') &&
+        query.sql.includes('limit ?')
+    );
+    expect(continuationQueries.length).toBeGreaterThan(0);
+    for (const query of queries) {
+      expect(query.parameters.length).toBeLessThanOrEqual(DEFAULT_OCEANBASE_MAX_BIND_PARAMS);
+    }
   });
 });
 

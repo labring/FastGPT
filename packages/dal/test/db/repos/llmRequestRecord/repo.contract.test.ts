@@ -257,7 +257,7 @@ describe('LLMRequestRecordRepository live contract (MongoDB + OceanBase shared m
             .selectFrom(LLMRequestRecordTableName)
             .selectAll()
             .where('team_id', '=', teamId1)
-            .where('request_id', '=', 'req_alpha')
+            .where('request_id', '=', Buffer.from('req_alpha', 'utf8'))
             .executeTakeFirst();
           expect(rawRow).toBeDefined();
           expect(rawRow?.created_at).toBeNull();
@@ -453,7 +453,7 @@ describe('LLMRequestRecordRepository live contract (MongoDB + OceanBase shared m
               : {
                   _id: legacyId,
                   team_id: teamId,
-                  request_id: 'legacy_before_8530',
+                  request_id: Buffer.from('legacy_before_8530', 'utf8'),
                   body: JSON.stringify({ prompt: 'legacy' }),
                   response: JSON.stringify({ answerText: 'legacy-answer' }),
                   created_at: legacyCreatedAt,
@@ -476,7 +476,7 @@ describe('LLMRequestRecordRepository live contract (MongoDB + OceanBase shared m
               : {
                   _id: nullFieldsId,
                   team_id: teamId,
-                  request_id: 'legacy_null_dates',
+                  request_id: Buffer.from('legacy_null_dates', 'utf8'),
                   body: sql`CAST('null' AS JSON)`,
                   response: sql`CAST('null' AS JSON)`,
                   created_at: null,
@@ -524,7 +524,7 @@ describe('LLMRequestRecordRepository live contract (MongoDB + OceanBase shared m
               : {
                   _id: createEntityId(),
                   team_id: teamId,
-                  request_id: 'corrupted_body',
+                  request_id: Buffer.from('corrupted_body', 'utf8'),
                   body: JSON.stringify('not-a-record'),
                   response: JSON.stringify({ answerText: 'bad' }),
                   expired_time: createFutureExpiredTime()
@@ -604,7 +604,7 @@ describe('LLMRequestRecordRepository live contract (MongoDB + OceanBase shared m
             .selectFrom(LLMRequestRecordTableName)
             .select(['_id', 'expired_time'])
             .where('team_id', '=', teamId)
-            .where('request_id', '=', requestId)
+            .where('request_id', '=', Buffer.from(requestId, 'utf8'))
             .execute();
           return rows.map((row) => ({ _id: row._id, expiredTime: row.expired_time }));
         };
@@ -624,7 +624,7 @@ describe('LLMRequestRecordRepository live contract (MongoDB + OceanBase shared m
               : {
                   _id: expiredRowId,
                   team_id: teamId,
-                  request_id: 'req_expired',
+                  request_id: Buffer.from('req_expired', 'utf8'),
                   body: JSON.stringify({ prompt: 'expired' }),
                   response: JSON.stringify({ answerText: 'expired' }),
                   expired_time: expiredRowTime
@@ -645,7 +645,7 @@ describe('LLMRequestRecordRepository live contract (MongoDB + OceanBase shared m
               : {
                   _id: createEntityId(),
                   team_id: teamId,
-                  request_id: 'req_legacy_no_expiry',
+                  request_id: Buffer.from('req_legacy_no_expiry', 'utf8'),
                   body: JSON.stringify({ prompt: 'legacy' }),
                   response: JSON.stringify({ answerText: 'legacy' }),
                   created_at: new Date(serverNow.getTime() - 10_000),
@@ -667,7 +667,7 @@ describe('LLMRequestRecordRepository live contract (MongoDB + OceanBase shared m
               : {
                   _id: createEntityId(),
                   team_id: teamId,
-                  request_id: 'req_active',
+                  request_id: Buffer.from('req_active', 'utf8'),
                   body: JSON.stringify({ prompt: 'active' }),
                   response: JSON.stringify({ answerText: 'active' }),
                   expired_time: new Date(serverNow.getTime() + 60 * 60 * 1000)
@@ -691,7 +691,7 @@ describe('LLMRequestRecordRepository live contract (MongoDB + OceanBase shared m
             row: {
               _id: corruptedRowId,
               team_id: teamId,
-              request_id: 'req_corrupted_expiry',
+              request_id: Buffer.from('req_corrupted_expiry', 'utf8'),
               body: JSON.stringify({ prompt: 'bad' }),
               response: JSON.stringify(['corrupted-array-response']),
               expired_time: new Date(serverNow.getTime() + 60 * 60 * 1000)
@@ -880,6 +880,204 @@ describe('LLMRequestRecordRepository live contract (MongoDB + OceanBase shared m
             table: LLMRequestRecordTableName,
             constraint: LLMRequestRecordTeamRequestUniqueKeyName
           });
+        }
+      });
+
+      it('treats requestId as exact raw bytes for trailing-space coexistence, single lookup, cross-chunk IN batching, and expired cleanup', async () => {
+        const teamId = createEntityId();
+        const serverNow = await fetchDbServerNow();
+        const activeExpiry = new Date(serverNow.getTime() + 60 * 60 * 1000);
+        const expiredTime = new Date(serverNow.getTime() - 2_000);
+        const newExpiry = new Date(serverNow.getTime() + 2 * 60 * 60 * 1000);
+
+        // 1. 仅存在 'r1' 时，按 'r1 ' 单查必须返回 null，跨 500 分片边界批查不得重复命中 'r1'。
+        await repo.create({
+          data: {
+            teamId,
+            requestId: 'r1',
+            body: { key: 'plain' },
+            response: { ok: true },
+            expiredTime: activeExpiry
+          }
+        });
+        expect(await repo.findByTeamAndRequestId({ teamId, requestId: 'r1 ' })).toBeNull();
+        const crossChunkIds = [
+          'r1',
+          ...Array.from({ length: 500 }, (_, idx) => `pad_req_${idx}`),
+          'r1 '
+        ];
+        const singleHitBatch = await repo.findByTeamAndRequestIds({
+          teamId,
+          requestIds: crossChunkIds
+        });
+        expect(
+          singleHitBatch.map((item) => ({ requestId: item.requestId, body: item.body }))
+        ).toEqual([{ requestId: 'r1', body: { key: 'plain' } }]);
+
+        // 2. 同团队允许 'r1' 与 'r1 ' 并存；重复写活跃 'r1 ' 仍抛唯一冲突；跨片批查按原始 UTF-8 序各返回一次。
+        await repo.create({
+          data: {
+            teamId,
+            requestId: 'r1 ',
+            body: { key: 'trailing-space' },
+            response: { ok: true },
+            expiredTime: activeExpiry
+          }
+        });
+        await expect(
+          repo.create({
+            data: {
+              teamId,
+              requestId: 'r1 ',
+              body: { key: 'dup' },
+              response: { ok: false },
+              expiredTime: newExpiry
+            }
+          })
+        ).rejects.toBeInstanceOf(DbUniqueConflictError);
+
+        const bothBatch = await repo.findByTeamAndRequestIds({
+          teamId,
+          requestIds: crossChunkIds
+        });
+        expect(bothBatch.map((item) => ({ requestId: item.requestId, body: item.body }))).toEqual([
+          { requestId: 'r1', body: { key: 'plain' } },
+          { requestId: 'r1 ', body: { key: 'trailing-space' } }
+        ]);
+
+        // 3. 'r2' 活跃且 'r2 ' 已过期时，重建 'r2 ' 仅回收 'r2 '，保留活跃 'r2' 原数据。
+        await repo.create({
+          data: {
+            teamId,
+            requestId: 'r2',
+            body: { key: 'r2-active' },
+            response: { ok: true },
+            expiredTime: activeExpiry
+          }
+        });
+        const expiredR2SpaceId = createEntityId();
+        await ctx.insertRawRow({
+          table: LLMRequestRecordCollectionName,
+          row:
+            backend.dialect === 'mongo'
+              ? {
+                  _id: new Types.ObjectId(expiredR2SpaceId),
+                  teamId: new Types.ObjectId(teamId),
+                  requestId: 'r2 ',
+                  body: { key: 'r2-space-expired' },
+                  response: { ok: false },
+                  expiredTime
+                }
+              : {
+                  _id: expiredR2SpaceId,
+                  team_id: teamId,
+                  request_id: Buffer.from('r2 ', 'utf8'),
+                  body: JSON.stringify({ key: 'r2-space-expired' }),
+                  response: JSON.stringify({ ok: false }),
+                  expired_time: expiredTime
+                }
+        });
+        await repo.create({
+          data: {
+            teamId,
+            requestId: 'r2 ',
+            body: { key: 'r2-space-fresh' },
+            response: { ok: true },
+            expiredTime: newExpiry
+          }
+        });
+        expect((await repo.findByTeamAndRequestId({ teamId, requestId: 'r2' }))?.body).toEqual({
+          key: 'r2-active'
+        });
+        const freshR2Space = await repo.findByTeamAndRequestId({ teamId, requestId: 'r2 ' });
+        expect(freshR2Space?.body).toEqual({ key: 'r2-space-fresh' });
+        expect(freshR2Space?._id).not.toBe(expiredR2SpaceId);
+
+        // 4. OceanBase 验证 VARBINARY(2048) 容量（512 个 4 字节 Emoji）及单查/批查/过期删除均命中 fg_llm_req_team_req。
+        if (backend.dialect === 'oceanbase') {
+          const obDb = getObLogDb();
+          const colInfo = await sql<{
+            DATA_TYPE: string;
+            CHARACTER_MAXIMUM_LENGTH: number | string;
+          }>`
+            SELECT \`DATA_TYPE\`, \`CHARACTER_MAXIMUM_LENGTH\`
+            FROM \`INFORMATION_SCHEMA\`.\`COLUMNS\`
+            WHERE \`TABLE_SCHEMA\` = DATABASE()
+              AND \`TABLE_NAME\` = ${LLMRequestRecordTableName}
+              AND \`COLUMN_NAME\` = 'request_id'
+          `.execute(obDb);
+          expect(colInfo.rows[0]?.DATA_TYPE?.toLowerCase()).toBe('varbinary');
+          expect(Number(colInfo.rows[0]?.CHARACTER_MAXIMUM_LENGTH ?? 0)).toBe(2048);
+
+          const fullEmojiId = '😀'.repeat(512);
+          await repo.create({
+            data: {
+              teamId,
+              requestId: fullEmojiId,
+              body: { len: 512 },
+              response: { ok: true },
+              expiredTime: activeExpiry
+            }
+          });
+          expect(
+            (await repo.findByTeamAndRequestId({ teamId, requestId: fullEmojiId }))?.requestId
+          ).toBe(fullEmojiId);
+
+          await obDb
+            .insertInto(LLMRequestRecordTableName)
+            .values(
+              Array.from({ length: 120 }, (_, idx) => ({
+                _id: createEntityId(),
+                team_id: createEntityId(),
+                request_id: Buffer.from(`noise_req_${idx}`, 'utf8'),
+                body: JSON.stringify({ n: idx }),
+                response: JSON.stringify({ ok: true }),
+                expired_time: activeExpiry
+              }))
+            )
+            .execute();
+          await sql`ANALYZE TABLE \`llm_request_records\``.execute(obDb);
+
+          const explainSingle = await sql`
+            EXPLAIN SELECT \`_id\`, \`team_id\`, \`request_id\`, \`body\`, \`response\`, \`created_at\`, \`expired_time\`
+            FROM \`llm_request_records\`
+            WHERE \`team_id\` = ${teamId}
+              AND \`request_id\` = ${Buffer.from('r1 ', 'utf8')}
+              AND (\`expired_time\` IS NULL OR \`expired_time\` > UTC_TIMESTAMP(3))
+            LIMIT 1
+          `.execute(obDb);
+          const explainSingleText = explainSingle.rows
+            .map((row) => String(Object.values(row ?? {}).join(' ')))
+            .join('\n');
+          expect(explainSingleText).toContain(LLMRequestRecordTeamRequestUniqueKeyName);
+          expect(explainSingleText).not.toContain('TABLE FULL SCAN');
+
+          const explainBatch = await sql`
+            EXPLAIN SELECT \`_id\`, \`team_id\`, \`request_id\`, \`body\`, \`response\`, \`created_at\`, \`expired_time\`
+            FROM \`llm_request_records\`
+            WHERE \`team_id\` = ${teamId}
+              AND \`request_id\` IN (${Buffer.from('r1', 'utf8')}, ${Buffer.from('r1 ', 'utf8')})
+              AND (\`expired_time\` IS NULL OR \`expired_time\` > UTC_TIMESTAMP(3))
+            ORDER BY \`request_id\` ASC
+          `.execute(obDb);
+          const explainBatchText = explainBatch.rows
+            .map((row) => String(Object.values(row ?? {}).join(' ')))
+            .join('\n');
+          expect(explainBatchText).toContain(LLMRequestRecordTeamRequestUniqueKeyName);
+          expect(explainBatchText).not.toContain('TABLE FULL SCAN');
+
+          const explainCleanup = await sql`
+            EXPLAIN DELETE FROM \`llm_request_records\`
+            WHERE \`team_id\` = ${teamId}
+              AND \`request_id\` = ${Buffer.from('r2 ', 'utf8')}
+              AND \`expired_time\` IS NOT NULL
+              AND \`expired_time\` <= UTC_TIMESTAMP(3)
+          `.execute(obDb);
+          const explainCleanupText = explainCleanup.rows
+            .map((row) => String(Object.values(row ?? {}).join(' ')))
+            .join('\n');
+          expect(explainCleanupText).toContain(LLMRequestRecordTeamRequestUniqueKeyName);
+          expect(explainCleanupText).not.toContain('TABLE FULL SCAN');
         }
       });
 
@@ -1410,7 +1608,7 @@ describe('LLMRequestRecordRepository separate log database, legacy index upgrade
       });
 
       const directRow = await sql<{ _id: string }>`
-        SELECT \`_id\` FROM \`llm_request_records\` WHERE \`request_id\` = 'ob_sep_direct'
+        SELECT \`_id\` FROM \`llm_request_records\` WHERE \`request_id\` = ${Buffer.from('ob_sep_direct', 'utf8')}
       `.execute(harness.logDb);
       expect(directRow.rows).toHaveLength(1);
       expect(

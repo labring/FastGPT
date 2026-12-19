@@ -56,6 +56,8 @@ import { TeamAuditTableName, type TeamAuditsDatabase } from './table';
 const ADMIN_AUDIT_EVENT_VALUES: readonly AdminAuditEventEnum[] = Object.values(AdminAuditEventEnum);
 const ADMIN_AUDIT_EVENT_SET = new Set<string>(ADMIN_AUDIT_EVENT_VALUES);
 const TEAM_SYSTEM_AUDIT_EVENT_SET = new Set<string>(TeamSystemAuditEventList);
+// 预留游标分页与 LIMIT 的最多 4 个绑定参数（timestamp < ?, timestamp = ?, _id < ?, LIMIT ?）。
+const MAX_AUDIT_PAGINATION_PARAMS = 4;
 
 const STRICT_ISO_DATE_TIME_RE =
   /^(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,9})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/;
@@ -397,7 +399,8 @@ export class OceanBaseTeamAuditRepository
     const fixedParams =
       (filter.validDateStart !== undefined ? 1 : 0) +
       (filter.validDateEnd !== undefined ? 1 : 0) +
-      filter.validEvents.length;
+      filter.validEvents.length +
+      MAX_AUDIT_PAGINATION_PARAMS;
     const maxTmbChunk = Math.min(
       DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
       Math.max(1, DEFAULT_OCEANBASE_MAX_BIND_PARAMS - fixedParams)
@@ -411,7 +414,9 @@ export class OceanBaseTeamAuditRepository
 
   private resolveTeamPartitions(filter: ValidatedTeamFilter): AuditQueryPartition[] {
     const fixedParams =
-      3 + (filter.validTmbIds === undefined ? 1 + TeamSystemAuditEventList.length : 0);
+      3 +
+      MAX_AUDIT_PAGINATION_PARAMS +
+      (filter.validTmbIds === undefined ? 1 + TeamSystemAuditEventList.length : 0);
 
     if (filter.dedupedAllowedEvents === undefined) {
       if (filter.validTmbIds === undefined) {

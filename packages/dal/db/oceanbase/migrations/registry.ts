@@ -274,7 +274,7 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
       `CREATE TABLE IF NOT EXISTS \`llm_request_records\` (
   \`_id\` VARCHAR(24) NOT NULL,
   \`team_id\` VARCHAR(24) NOT NULL,
-  \`request_id\` VARCHAR(512) NOT NULL,
+  \`request_id\` VARBINARY(2048) NOT NULL,
   \`body\` JSON NOT NULL,
   \`response\` JSON NOT NULL,
   \`created_at\` DATETIME(3) NULL,
