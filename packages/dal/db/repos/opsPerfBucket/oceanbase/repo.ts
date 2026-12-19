@@ -1,5 +1,4 @@
 import { sql, type Kysely, type SqlBool } from 'kysely';
-import type z from 'zod';
 import type { OpsPerfDomain } from '@fastgpt/global/common/opsPerf/constants';
 import {
   OpsPerfDomainWriteSchema,
@@ -14,6 +13,13 @@ import { PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
+  aggregateOpsPerfBucketItems,
+  type AggregatedOpsPerfBucketEntry,
+  type ParsedMergeBucketItem,
+  type StageStatsAccumulator,
+  type TotalStatsAccumulator
+} from '../../_shared/opsPerfBucket';
+import {
   MergeOpsPerfBucketItemWriteSchema,
   OpsPerfBucketDomainReadSchema,
   type FindOpsPerfBucketsSinceParams,
@@ -26,24 +32,6 @@ import {
   OpsPerfBucketUniqueKeyName,
   type OpsPerfBucketsDatabase
 } from './table';
-
-type ParsedMergeBucketItem = z.output<typeof MergeOpsPerfBucketItemWriteSchema>;
-
-type TotalStatsAccumulator = {
-  count: number;
-  errorCount: number;
-  sumMs: number;
-  maxMs: number;
-  hist: Record<string, number>;
-};
-
-type StageStatsAccumulator = {
-  count: number;
-  errorCount: number;
-  sumMs: number;
-  maxMs: number;
-  hist?: Record<string, number>;
-};
 
 const MAX_BUCKET_MERGE_ATTEMPTS = 3;
 const SAFE_OBJ_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -168,40 +156,6 @@ const mergeMetrics = (
   return result;
 };
 
-type AggregatedBucketEntry = {
-  sortKey: string;
-  firstItem: ParsedMergeBucketItem;
-  total: TotalStatsAccumulator;
-  stages: Record<string, StageStatsAccumulator>;
-  metrics: Record<string, number>;
-};
-
-const aggregateBucketItems = (items: readonly ParsedMergeBucketItem[]): AggregatedBucketEntry[] => {
-  const byKey = new Map<string, AggregatedBucketEntry>();
-
-  for (const item of items) {
-    const sortKey = `${item.domain}\0${item.granularity}\0${item.bucketTime.getTime()}\0${item.dimKey}`;
-    const existing = byKey.get(sortKey);
-    if (existing === undefined) {
-      byKey.set(sortKey, {
-        sortKey,
-        firstItem: item,
-        total: mergeTotalStats(undefined, item.total),
-        stages: mergeStages(undefined, item.stages),
-        metrics: mergeMetrics(undefined, item.metrics)
-      });
-    } else {
-      existing.total = mergeTotalStats(existing.total, item.total);
-      existing.stages = mergeStages(existing.stages, item.stages);
-      existing.metrics = mergeMetrics(existing.metrics, item.metrics);
-    }
-  }
-
-  return Array.from(byKey.values()).sort((a, b) =>
-    a.sortKey < b.sortKey ? -1 : a.sortKey > b.sortKey ? 1 : 0
-  );
-};
-
 const extractNullableStringProp = (dims: object, key: string): string | null => {
   const value = Reflect.get(dims, key);
   return typeof value === 'string' && value.length > 0 ? value : null;
@@ -227,7 +181,7 @@ export class OceanBaseOpsPerfBucketRepository
 
   private async lockAndMergeExistingBucket(
     executor: Kysely<OpsPerfBucketsDatabase>,
-    entry: AggregatedBucketEntry
+    entry: AggregatedOpsPerfBucketEntry
   ): Promise<boolean> {
     const { firstItem } = entry;
     const lockedRows = await executor
@@ -290,7 +244,7 @@ export class OceanBaseOpsPerfBucketRepository
     }
 
     const parsedItems = items.map((item) => MergeOpsPerfBucketItemWriteSchema.parse(item));
-    const entries = aggregateBucketItems(parsedItems);
+    const entries = aggregateOpsPerfBucketItems(parsedItems);
 
     // 按唯一键字典序加锁并在行锁内合并 JSON，杜绝交叉锁死锁并在首次创建并发竞争时回退更新。
     await writeTx.run(async (executor) => {

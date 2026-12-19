@@ -3,6 +3,7 @@ import type { OpsPerfDomain } from '@fastgpt/global/common/opsPerf/constants';
 import { OpsPerfDomainWriteSchema } from '@fastgpt/global/common/opsPerf/type';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { MongoRepositoryBase } from '../../../mongo/base';
+import { buildMongoNotExpiredDateExpr } from '../../../mongo/query';
 import { clampQueryLimit, PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
@@ -36,11 +37,7 @@ const OPS_PERF_EVENT_PROJECTION = {
 } as const;
 
 // 按 MongoDB 服务端时钟排除已过期的标量 BSON Date；缺失或非 Date 脏值保留至读出口 parseList Warn & Skip。
-const NOT_EXPIRED_OPS_PERF_EVENT_TTL_EXPR = {
-  $not: {
-    $and: [{ $eq: [{ $type: '$expireAt' }, 'date'] }, { $lte: ['$expireAt', '$$NOW'] }]
-  }
-} as const;
+const NOT_EXPIRED_OPS_PERF_EVENT_TTL_EXPR = buildMongoNotExpiredDateExpr();
 
 /** OpsPerfEvent 仓储的 MongoDB 策略实现（Phase 1A Mongo 先行收口，路由至 `log` 数据源）。 */
 export class MongoOpsPerfEventRepository

@@ -19,7 +19,7 @@ import {
 } from '@fastgpt/global/core/ai/sandbox/type';
 import { PaginationPageSizeLimit } from '@fastgpt/global/openapi/api';
 import { MongoRepositoryBase } from '../../../mongo/base';
-import { buildEqOrInFilter } from '../../../mongo/query';
+import { buildEqOrInFilter, buildMongoNotExpiredDateExpr } from '../../../mongo/query';
 import {
   clampQueryLimit,
   dedupeNonEmptyStrings,
@@ -50,11 +50,7 @@ import { opsEventMongoCollection, type OpsEventMongoDoc } from './schema';
 const OPS_EVENT_RETENTION_MS = OPS_EVENT_RETENTION_DAYS * 24 * 60 * 60 * 1000;
 
 // 按 MongoDB 服务端时钟排除已过期的标量 BSON Date；缺失或非 Date 脏值保留至读出口 parseList Warn & Skip。
-const NOT_EXPIRED_OPS_EVENT_TTL_EXPR = {
-  $not: {
-    $and: [{ $eq: [{ $type: '$expireAt' }, 'date'] }, { $lte: ['$expireAt', '$$NOW'] }]
-  }
-} as const;
+const NOT_EXPIRED_OPS_EVENT_TTL_EXPR = buildMongoNotExpiredDateExpr();
 
 const OPS_EVENT_PROJECTION = {
   _id: 1,

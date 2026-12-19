@@ -378,6 +378,7 @@ describe('OpsPerfBucketRepository live contract (MongoDB + OceanBase shared mode
             domain: 'dataset.embedding',
             bucketTime: hour2
           });
+          expect(rawEmb?.total?.hist).toEqual({ '3': 3 });
           expect(rawEmb?.stages).toEqual({});
           expect(rawEmb?.metrics).toEqual({});
         } else {
@@ -1128,31 +1129,54 @@ describe('OpsPerfBucketRepository live contract (MongoDB + OceanBase shared mode
           }
           expect(isDbUniqueConflictError(realBucketDupErr)).toBe(true);
 
-          // 非事务路径：唯一键冲突后重试并收敛（newEntry 冲突重试后写入成功，baseEntry 直接 updateOne 命中活跃桶）
+          // 非事务路径：同批部分过期碰撞仅清理并重试冲突项（baseEntry 不得被重放累加）
+          const expiredSiblingId = new Types.ObjectId();
+          await model.collection.insertOne({
+            _id: expiredSiblingId,
+            schemaVersion: 1,
+            domain: 'dataset.embedding',
+            granularity: '1h',
+            bucketTime: hour2,
+            expireAt: new Date(dbNow.getTime() - 1_500),
+            dimKey: 'model=unique-ok',
+            dims: { model: 'unique-ok' },
+            total: { count: 9, errorCount: 0, sumMs: 90, maxMs: 20, hist: {} },
+            stages: {},
+            metrics: {}
+          });
           const newEntry = {
             ...baseEntry,
             bucketTime: hour2,
             expireAt: createFutureExpireAt(hour2),
             dimKey: 'model=unique-ok'
           };
+          const bulkSpy = vi.spyOn(model, 'bulkWrite');
           const updateSpy = vi.spyOn(model, 'updateOne');
-          const insertSpy = vi
-            .spyOn(model.collection, 'insertOne')
-            .mockRejectedValueOnce(realBucketDupErr);
+          const deleteSpy = vi.spyOn(model, 'deleteOne');
+          const insertSpy = vi.spyOn(model.collection, 'insertOne');
           try {
             await repo.mergeBucketIncrements({ items: [newEntry, baseEntry] });
-            expect(insertSpy).toHaveBeenCalledTimes(2);
-            expect(updateSpy).toHaveBeenCalledTimes(3);
+            expect(bulkSpy).toHaveBeenCalledTimes(3);
+            expect(bulkSpy.mock.calls[0]?.[0]).toHaveLength(2);
+            expect(bulkSpy.mock.calls[1]?.[0]).toHaveLength(1);
+            expect(bulkSpy.mock.calls[2]?.[0]).toHaveLength(1);
+            expect(updateSpy).toHaveBeenCalledTimes(0);
+            expect(deleteSpy).toHaveBeenCalledTimes(0);
+            expect(insertSpy).toHaveBeenCalledTimes(0);
           } finally {
-            insertSpy.mockRestore();
+            bulkSpy.mockRestore();
             updateSpy.mockRestore();
+            deleteSpy.mockRestore();
+            insertSpy.mockRestore();
           }
           expect(
             (await model.collection.findOne({ dimKey: 'model=race-embed' }))?.total?.count
           ).toBe(4);
-          expect(
-            (await model.collection.findOne({ dimKey: 'model=unique-ok' }))?.total?.count
-          ).toBe(1);
+          const uniqueOkDoc = await model.collection.findOne({ dimKey: 'model=unique-ok' });
+          expect(String(uniqueOkDoc?._id)).not.toBe(String(expiredSiblingId));
+          expect(uniqueOkDoc?.total?.count).toBe(1);
+          expect(uniqueOkDoc?.total?.hist).toEqual({ '2': 1 });
+          expect(uniqueOkDoc?.stages).toEqual({});
 
           // 非事务路径：主键 _id 冲突（非业务唯一键）直接抛 DbUniqueConflictError，不重试不误删
           const existingDoc = await model.collection.findOne({ dimKey: 'model=race-embed' });
@@ -1174,7 +1198,17 @@ describe('OpsPerfBucketRepository live contract (MongoDB + OceanBase shared mode
             realIdDupErr = err;
           }
           const pkEntry = { ...baseEntry, dimKey: 'model=pk-miss', dims: { model: 'pk-miss' } };
-          const pkSpy = vi.spyOn(model.collection, 'insertOne').mockRejectedValueOnce(realIdDupErr);
+          const pkBulkErr = Object.assign(new Error('bulkWrite _id duplicate'), {
+            code: 11000,
+            writeErrors: [
+              {
+                index: 0,
+                code: 11000,
+                errmsg: (realIdDupErr as Error).message
+              }
+            ]
+          });
+          const pkSpy = vi.spyOn(model, 'bulkWrite').mockRejectedValueOnce(pkBulkErr);
           try {
             await expect(repo.mergeBucketIncrements({ items: [pkEntry] })).rejects.toBeInstanceOf(
               DbUniqueConflictError
@@ -1184,10 +1218,10 @@ describe('OpsPerfBucketRepository live contract (MongoDB + OceanBase shared mode
             pkSpy.mockRestore();
           }
 
-          // 非事务路径：非唯一冲突错误原样传播，不重试
+          // 非事务路径：无逐项 writeErrors 的网络错误原样传播，不重试
           const networkErr = new Error('Simulated log mongo write timeout');
           const netEntry = { ...baseEntry, dimKey: 'model=net-miss', dims: { model: 'net-miss' } };
-          const netSpy = vi.spyOn(model.collection, 'insertOne').mockRejectedValueOnce(networkErr);
+          const netSpy = vi.spyOn(model, 'bulkWrite').mockRejectedValueOnce(networkErr);
           try {
             await expect(repo.mergeBucketIncrements({ items: [netEntry] })).rejects.toThrow(
               'Simulated log mongo write timeout'
@@ -1197,20 +1231,56 @@ describe('OpsPerfBucketRepository live contract (MongoDB + OceanBase shared mode
             netSpy.mockRestore();
           }
 
-          // 非事务路径：业务唯一键冲突耗尽 3 次重试后抛 DbUniqueConflictError
+          // 非事务路径：携带 writeConcernError 时结果不明确，立即上抛且不重试
+          const wcErr = Object.assign(new Error('bulkWrite writeConcernError'), {
+            code: 11000,
+            writeConcernErrors: [{ code: 64, errmsg: 'waiting for replication timed out' }],
+            writeErrors: [
+              {
+                index: 0,
+                code: 11000,
+                errmsg: (realBucketDupErr as Error).message
+              }
+            ]
+          });
+          const wcSpy = vi.spyOn(model, 'bulkWrite').mockRejectedValueOnce(wcErr);
+          try {
+            await expect(repo.mergeBucketIncrements({ items: [netEntry] })).rejects.toBe(wcErr);
+            expect(wcSpy).toHaveBeenCalledTimes(1);
+          } finally {
+            wcSpy.mockRestore();
+          }
+
+          // 非事务路径：业务唯一键冲突耗尽 3 次重试后抛 DbUniqueConflictError（3 次 upsert + 2 次 delete）
           const exhaustEntry = {
             ...baseEntry,
             dimKey: 'model=exhaust-miss',
             dims: { model: 'exhaust-miss' }
           };
+          const bucketDupBulkErr = Object.assign(new Error('bulkWrite bucket duplicate'), {
+            code: 11000,
+            writeErrors: [
+              {
+                index: 0,
+                code: 11000,
+                errmsg: (realBucketDupErr as Error).message
+              }
+            ]
+          });
+          const originalBulkWrite = model.bulkWrite.bind(model);
           const exhaustSpy = vi
-            .spyOn(model.collection, 'insertOne')
-            .mockRejectedValue(realBucketDupErr);
+            .spyOn(model, 'bulkWrite')
+            .mockImplementation(async (ops, options) => {
+              if (ops.some((op) => 'updateOne' in op)) {
+                throw bucketDupBulkErr;
+              }
+              return originalBulkWrite(ops, options);
+            });
           try {
             await expect(
               repo.mergeBucketIncrements({ items: [exhaustEntry] })
             ).rejects.toBeInstanceOf(DbUniqueConflictError);
-            expect(exhaustSpy).toHaveBeenCalledTimes(3);
+            expect(exhaustSpy).toHaveBeenCalledTimes(5);
           } finally {
             exhaustSpy.mockRestore();
           }
@@ -1519,6 +1589,163 @@ describe('OpsPerfBucketRepository live contract (MongoDB + OceanBase shared mode
           }
         });
       });
+
+      if (backend.dialect === 'mongo') {
+        it('isolates corrupt expireAt siblings within a chunk and across chunks without mutating corrupt docs', async () => {
+          const dbNow = await getDbServerNow();
+          const hour1 = alignToUtcHour(dbNow);
+          const model = getDbRuntime().bindMongoModel<
+            OpsPerfBucketMongoDoc,
+            Model<OpsPerfBucketMongoDoc>
+          >(opsPerfBucketMongoCollection);
+
+          const buildEmbeddingItem = (dimKey: string): MergeOpsPerfBucketItemWriteInput => ({
+            domain: 'dataset.embedding',
+            granularity: '1h',
+            bucketTime: hour1,
+            expireAt: createFutureExpireAt(hour1),
+            dimKey,
+            dims: { model: dimKey },
+            total: { count: 1, errorCount: 0, sumMs: 10, maxMs: 10, hist: { '1': 1 } },
+            stages: {},
+            metrics: {}
+          });
+
+          for (const [label, corruptExpireAt] of [
+            ['null', null],
+            ['str', 'invalid-date-str'],
+            ['arr', [createFutureExpireAt(hour1)]]
+          ] as const) {
+            await ctx.clearAll();
+            const corruptId = new Types.ObjectId();
+            const corruptKey = `corrupt-${label}-b`;
+            await model.db.collection(OpsPerfBucketCollectionName).insertOne({
+              _id: corruptId,
+              schemaVersion: 1,
+              domain: 'dataset.embedding',
+              granularity: '1h',
+              bucketTime: hour1,
+              expireAt: corruptExpireAt,
+              dimKey: corruptKey,
+              dims: { model: corruptKey },
+              total: { count: 7, errorCount: 0, sumMs: 70, maxMs: 10, hist: {} },
+              stages: {},
+              metrics: {}
+            });
+
+            await expect(
+              repo.mergeBucketIncrements({
+                items: [
+                  buildEmbeddingItem(`good-${label}-a`),
+                  buildEmbeddingItem(corruptKey),
+                  buildEmbeddingItem(`good-${label}-c`)
+                ]
+              })
+            ).rejects.toBeInstanceOf(DbUniqueConflictError);
+
+            const docA = await model.collection.findOne({ dimKey: `good-${label}-a` });
+            const docC = await model.collection.findOne({ dimKey: `good-${label}-c` });
+            const docB = await model.collection.findOne({ dimKey: corruptKey });
+            expect(docA?.total?.count).toBe(1);
+            expect(docC?.total?.count).toBe(1);
+            expect(docB?._id).toEqual(corruptId);
+            expect(docB?.expireAt).toEqual(corruptExpireAt);
+            expect(docB?.total?.count).toBe(7);
+          }
+
+          // 跨分片隔离：第 1 片含损坏键 b（索引 1），第 2 片（索引 500）仍须正常落盘
+          await ctx.clearAll();
+          const crossChunkCorruptId = new Types.ObjectId();
+          const crossChunkCorruptKey = 'item-0001';
+          await model.db.collection(OpsPerfBucketCollectionName).insertOne({
+            _id: crossChunkCorruptId,
+            schemaVersion: 1,
+            domain: 'dataset.embedding',
+            granularity: '1h',
+            bucketTime: hour1,
+            expireAt: 'invalid-date-str',
+            dimKey: crossChunkCorruptKey,
+            dims: { model: crossChunkCorruptKey },
+            total: { count: 7, errorCount: 0, sumMs: 70, maxMs: 10, hist: {} },
+            stages: {},
+            metrics: {}
+          });
+
+          const crossChunkItems = Array.from({ length: 501 }, (_, idx) =>
+            buildEmbeddingItem(`item-${String(idx).padStart(4, '0')}`)
+          );
+          await expect(
+            repo.mergeBucketIncrements({ items: crossChunkItems })
+          ).rejects.toBeInstanceOf(DbUniqueConflictError);
+
+          const chunk2Doc = await model.collection.findOne({ dimKey: 'item-0500' });
+          const crossCorruptDoc = await model.collection.findOne({ dimKey: crossChunkCorruptKey });
+          expect(chunk2Doc?.total?.count).toBe(1);
+          expect(crossCorruptDoc?._id).toEqual(crossChunkCorruptId);
+          expect(crossCorruptDoc?.expireAt).toBe('invalid-date-str');
+          expect(crossCorruptDoc?.total?.count).toBe(7);
+          expect(await model.collection.countDocuments({})).toBe(501);
+        });
+
+        it('batches 501 distinct keys into 2 unordered bulkWrite calls per merge without serial round-trips', async () => {
+          const dbNow = await getDbServerNow();
+          const hour1 = alignToUtcHour(dbNow);
+          const model = getDbRuntime().bindMongoModel<
+            OpsPerfBucketMongoDoc,
+            Model<OpsPerfBucketMongoDoc>
+          >(opsPerfBucketMongoCollection);
+
+          const items: MergeOpsPerfBucketItemWriteInput[] = Array.from(
+            { length: 501 },
+            (_, idx) => ({
+              domain: 'dataset.embedding',
+              granularity: '1h',
+              bucketTime: hour1,
+              expireAt: createFutureExpireAt(hour1),
+              dimKey: `batch-${String(idx).padStart(4, '0')}`,
+              dims: { model: `batch-${String(idx).padStart(4, '0')}` },
+              total: { count: 1, errorCount: 0, sumMs: 10, maxMs: 10, hist: {} },
+              stages: {},
+              metrics: {}
+            })
+          );
+
+          const bulkSpy = vi.spyOn(model, 'bulkWrite');
+          const updateSpy = vi.spyOn(model, 'updateOne');
+          const deleteSpy = vi.spyOn(model, 'deleteOne');
+          const insertSpy = vi.spyOn(model.collection, 'insertOne');
+          try {
+            await repo.mergeBucketIncrements({ items });
+            expect(bulkSpy).toHaveBeenCalledTimes(2);
+            expect(updateSpy).toHaveBeenCalledTimes(0);
+            expect(deleteSpy).toHaveBeenCalledTimes(0);
+            expect(insertSpy).toHaveBeenCalledTimes(0);
+
+            const insertedDocs = await model.collection.find({}).toArray();
+            expect(insertedDocs).toHaveLength(501);
+            expect(insertedDocs.every((doc) => doc.total?.count === 1)).toBe(true);
+            expect(insertedDocs[0]?.total?.hist).toEqual({});
+            expect(insertedDocs[0]?.stages).toEqual({});
+            expect(insertedDocs[0]?.metrics).toEqual({});
+
+            await repo.mergeBucketIncrements({ items });
+            expect(bulkSpy).toHaveBeenCalledTimes(4);
+            expect(updateSpy).toHaveBeenCalledTimes(0);
+            expect(deleteSpy).toHaveBeenCalledTimes(0);
+            expect(insertSpy).toHaveBeenCalledTimes(0);
+          } finally {
+            bulkSpy.mockRestore();
+            updateSpy.mockRestore();
+            deleteSpy.mockRestore();
+            insertSpy.mockRestore();
+          }
+
+          const mergedDocs = await model.collection.find({}).toArray();
+          expect(mergedDocs).toHaveLength(501);
+          const totalCount = mergedDocs.reduce((sum, doc) => sum + (doc.total?.count ?? 0), 0);
+          expect(totalCount).toBe(1002);
+        });
+      }
     });
   }
 });
