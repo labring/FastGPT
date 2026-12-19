@@ -1740,10 +1740,25 @@ describe('OutLinkRepository dual-engine live contract (MongoDB + OceanBase/SeekD
           })
         ).toBe(true);
 
+        const readAppSyncBuf = (app: unknown): string | undefined =>
+          typeof app === 'object' &&
+          app !== null &&
+          'syncBuf' in app &&
+          typeof app.syncBuf === 'string'
+            ? app.syncBuf
+            : undefined;
+        const readAppStatus = (app: unknown): string | undefined =>
+          typeof app === 'object' &&
+          app !== null &&
+          'status' in app &&
+          typeof app.status === 'string'
+            ? app.status
+            : undefined;
+
         const afterCursor = [
           await repo.findByIdInTeam({ id: rowA._id, teamId }),
           await repo.findByIdInTeam({ id: rowB._id, teamId })
-        ].map((item) => (item?.app as { syncBuf?: string } | undefined)?.syncBuf);
+        ].map((item) => readAppSyncBuf(item?.app));
         expect(afterCursor.sort()).toEqual(['buf-0', 'buf-1']);
 
         expect(
@@ -1756,7 +1771,7 @@ describe('OutLinkRepository dual-engine live contract (MongoDB + OceanBase/SeekD
         const afterErr = [
           await repo.findByIdInTeam({ id: rowA._id, teamId }),
           await repo.findByIdInTeam({ id: rowB._id, teamId })
-        ].map((item) => (item?.app as { status?: string } | undefined)?.status);
+        ].map((item) => readAppStatus(item?.app));
         expect(afterErr.sort()).toEqual(['error', 'online']);
       });
 

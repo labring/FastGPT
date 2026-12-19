@@ -1,6 +1,16 @@
 import { sql } from 'kysely';
 import { Schema, Types, type Model } from 'mongoose';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  afterAll,
+  afterEach,
+  assert,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi
+} from 'vitest';
 import { UserTagsEnum, UserTagsSchema } from '@fastgpt/global/support/user/type';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import {
@@ -28,7 +38,10 @@ import {
 } from '@fastgpt/dal/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { AppTemplateRepoToken } from '@fastgpt/dal/db/repos/appTemplate/repo';
-import { CreateAppTemplateWriteSchema } from '@fastgpt/dal/db/repos/appTemplate/repo.type';
+import {
+  CreateAppTemplateWriteSchema,
+  type AppTemplateRecord
+} from '@fastgpt/dal/db/repos/appTemplate/repo.type';
 import {
   AppTemplateCollectionName,
   appTemplateMongoCollection,
@@ -608,16 +621,15 @@ describe('AppTemplateRepository dual-engine live contract (MongoDB + OceanBase/S
         ] as const;
 
         const assertInputValue = (
-          workflow: unknown,
+          workflow: AppTemplateRecord['workflow'],
           expectHasValue: boolean,
           expectedValue: unknown
         ) => {
-          const input = (workflow as { nodes: Array<{ inputs: Array<Record<string, unknown>> }> })
-            .nodes[0]?.inputs[0];
-          expect(input).toBeDefined();
-          expect(Object.hasOwn(input!, 'value')).toBe(expectHasValue);
+          const input = workflow?.nodes?.[0]?.inputs?.[0];
+          assert.isDefined(input);
+          expect(Object.hasOwn(input, 'value')).toBe(expectHasValue);
           if (expectHasValue) {
-            expect(input?.value).toEqual(expectedValue);
+            expect(input.value).toEqual(expectedValue);
           }
         };
 
