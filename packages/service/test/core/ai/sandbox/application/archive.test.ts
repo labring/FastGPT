@@ -5,7 +5,9 @@ import type {
   SandboxInstanceRepository
 } from '@fastgpt/dal/db/repos/sandboxInstance/repo.type';
 import { DbConfigurationError } from '@fastgpt/dal/db/errors';
+import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
+import * as dalTransaction from '@fastgpt/dal/db/transaction';
 import { createMockOceanBaseKysely } from '@fastgpt/dal/testing';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
@@ -1408,10 +1410,19 @@ describe('sandbox archive lifecycle', () => {
     expect(mocks.markSandboxOperationFailed).not.toHaveBeenCalled();
   });
 
-  it('fails closed before claiming or remote upload in hybrid mode for initial/empty/claimed cold archive, while allowing resume past archiveUploaded', async () => {
+  it('fails closed before claiming or remote upload when preflight rejects mixed tx repos, allows resume past archiveUploaded, and succeeds on OceanBase post-OB-2', async () => {
     const mockOb = createMockOceanBaseKysely(() => ({ rows: [] }));
     const obTxSpy = vi.fn(async ({ execute }: any) => execute(mockOb.db));
     const mongoTxSpy = vi.fn(async ({ execute }: any) => execute(undefined));
+    const originalResolveDialect = dalTransaction.resolveTransactionDialect;
+    const resolveDialectSpy = vi
+      .spyOn(dalTransaction, 'resolveTransactionDialect')
+      .mockImplementation((repos) => {
+        if (repos?.includes(S3TtlRepoToken)) {
+          throw new DbConfigurationError('simulated mixed dialect');
+        }
+        return originalResolveDialect(repos);
+      });
 
     try {
       await closeDbRuntime();
@@ -1485,6 +1496,7 @@ describe('sandbox archive lifecycle', () => {
       expect(mocks.uploadArchiveStream).not.toHaveBeenCalled();
 
       // 4. 已越过 archiveUploaded 的恢复：后续无 onAdvanceTx 事务步骤，不得阻断容器/卷清理与完成
+      resolveDialectSpy.mockClear();
       const pastUploaded = createResource('archiving', {
         storage: {
           archive: defaultArchive,
@@ -1522,12 +1534,86 @@ describe('sandbox archive lifecycle', () => {
         lease: lease as any
       });
       expect(resumeResult.status).toBe('success');
+      expect(resolveDialectSpy).not.toHaveBeenCalled();
       expect(mocks.claimSandboxOperation).toHaveBeenCalledTimes(1);
       expect(remoteClient.delete).toHaveBeenCalledTimes(1);
       expect(mocks.deleteSessionVolume).toHaveBeenCalledTimes(1);
       expect(obTxSpy).not.toHaveBeenCalled();
       expect(mongoTxSpy).not.toHaveBeenCalled();
+
+      // 5. OB-2 合入后 S3TtlRepoToken 已支持 OceanBase：真实混合模式下冷归档不再拒绝，直接走 OceanBase 事务。
+      resolveDialectSpy.mockRestore();
+      const postOb2Runtime = createRuntimeSandbox('fastgpt-session-sandbox-1-post-ob2');
+      mocks.createRuntimeOpenSandboxClient.mockReturnValueOnce(postOb2Runtime);
+      mocks.createOpenSandboxResourceClient.mockReturnValueOnce(postOb2Runtime);
+      const postOb2Resource = createResource('stopped', {
+        storage: {
+          volumes: [
+            {
+              name: 'workspace',
+              claimName: 'fastgpt-session-sandbox-1-post-ob2',
+              mountPath: '/home/sandbox'
+            }
+          ],
+          mountPath: '/home/sandbox'
+        }
+      });
+      mocks.claimSandboxOperation.mockResolvedValueOnce({
+        ...postOb2Resource,
+        status: 'archiving',
+        operation: {
+          id: 'op-post-ob2-archive',
+          type: 'archive',
+          phase: 'claimed',
+          startedAt: new Date('2026-07-01T00:00:00.000Z'),
+          heartbeatAt: new Date('2026-07-01T00:00:00.000Z')
+        }
+      });
+      mocks.advanceSandboxOperation.mockImplementation(async ({ resource, phase, set }) => ({
+        ...postOb2Resource,
+        ...resource,
+        status: 'archiving',
+        ...(set?.storage !== undefined
+          ? {
+              storage: {
+                ...postOb2Resource.storage,
+                ...resource.storage,
+                ...set.storage
+              }
+            }
+          : {}),
+        operation: {
+          id: 'op-post-ob2-archive',
+          type: 'archive',
+          phase,
+          startedAt: new Date('2026-07-01T00:00:00.000Z'),
+          heartbeatAt: new Date('2026-07-01T00:00:00.000Z')
+        }
+      }));
+      mocks.completeSandboxOperation.mockResolvedValueOnce({
+        ...postOb2Resource,
+        status: 'archived',
+        operation: undefined
+      });
+      mocks.uploadArchiveStream.mockReset();
+      mocks.uploadArchiveStream.mockResolvedValueOnce({ sizeBytes: 128 });
+      mocks.removeS3TTL.mockResolvedValueOnce({ deletedCount: 1 });
+      const postOb2Result = await archiveSandboxResourceWithinLease({
+        resource: postOb2Resource,
+        lease: lease as any
+      });
+      expect(postOb2Result.status).toBe('success');
+      expect(obTxSpy).toHaveBeenCalledTimes(1);
+      expect(mongoTxSpy).not.toHaveBeenCalled();
+      expect(mocks.removeS3TTL).toHaveBeenCalledWith(
+        expect.objectContaining({
+          bucketName: 'private',
+          key: expect.stringMatching(/^sandbox\/sandbox-1\/[a-f0-9]+\.tar\.zst$/),
+          tx: expect.anything()
+        })
+      );
     } finally {
+      resolveDialectSpy.mockRestore();
       await closeDbRuntime();
       configureDbRuntime({
         dialect: 'mongo',
