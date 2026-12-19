@@ -11,6 +11,8 @@ status: ready
 tags: [workflow-foundation, scheduling, fan-in, branch, cycle, draft-publish, checkpoint, user-select, i18n, 覆盖异常场景, 覆盖并发场景, 覆盖基础场景, 覆盖边界场景]
 evidence: [response, database]
 sources:
+  - projects/app/src/global/core/workflow/publish.ts
+  - packages/workflow-core/src/validation/cycles.ts
   - packages/service/core/workflow/dispatch/index.ts
   - packages/service/core/workflow/dispatch/queue.ts
   - packages/service/core/workflow/dispatch/schedule/plan.ts
@@ -39,7 +41,7 @@ automation:
   - runner: node
     script: .agents/test/app/workflow/execution/FG-APP-WORKFLOW-070.mjs
     items: [C1, C2, C3, C4, C5, C6, C7, C8, C9, C10, C11, C12, C13, C14]
-baseline: "4a70c74466100180d4469841b667fa3d2e178512"
+baseline: "1f48b928c2303c2ab08173e592b1caa78cf1b951"
 ---
 
 # 工作流拓扑、调度顺序与版本入口
@@ -62,14 +64,17 @@ baseline: "4a70c74466100180d4469841b667fa3d2e178512"
 - C8 至 C11 用生产节点模板构图，计数器 n 和 inner 初值为 0。C8、C10、C11 创建并发布各自应用，使用真实聊天入口。审批通知为本地文本节点，不向第三方发送消息。C11 只在本次请求覆盖 NEXT_LOCALE，不修改登录状态文件。
 - C12 至 C14 按断点队列的首张卡提交 interruptId。每次读回当前会话的卡片和节点记录，用 teamId、sourceType、sourceId、chatId 精确查询 chat_checkpoints。未答卡保留原票据，新卡使用新票据。仍在等待时不执行最终 Reply，全部完成后删除断点。
 
+- C2、C3 和 C4 先移除孤立的 Unreachable 并发布，再直接向发布接口提交带该节点的完整夹具。核对业务错误、正式版本保留的节点集合，随后只运行已发布的修正图。C7 单独覆盖旧图中孤立节点的运行行为。
+- C11 先移除 B → A 建立合法版本，再正式发布含回边的图。检查发布被拒且正式版本指针未变。只在本轮登记的 FG-TEST 应用内，按团队、应用和刚发布的版本 ID 为该版本补回这一条边，构造历史版本。清理时随该应用一起删除。
+
 ## 测试步骤
 
 | 子场景 | 类型与起始状态 | 输入与操作 |
 | --- | --- | --- |
 | C1 | 基础；发布 `basic-dataflow` | 传问题 Q，执行 Start → Compose → Remember → Reply。分别读取 Compose 输出、Remember 更新结果、Reply 和最终会话变量；同一 App 新会话再传不同问题 Q2。 |
-| C2 | 并发汇合；`basic-fan-in`，两个门控均到达 | 两路分别在 gate 后写入 a=Fast 和 b=Slow，同时把 stamp 改为各自分支名。只放行 Fast，等待 FastValue 完成，继续保持 Slow 31 秒，检查当前事件和 gate 记录后再放行 Slow。恢复原图和新 RUN，反向先放行 Slow，再放行 Fast。Merge 只有一个实例，Unreachable 无入口连线。 |
+| C2 | 并发汇合；`basic-fan-in`，两个门控均到达 | 两路分别在 gate 后写入 a=Fast 和 b=Slow，同时把 stamp 改为各自分支名。只放行 Fast，等待 FastValue 完成，继续保持 Slow 31 秒，检查当前事件和 gate 记录后再放行 Slow。恢复原图和新 RUN，反向先放行 Slow，再放行 Fast。Merge 只有一个实例。 |
 | C3 | 条件与首个命中；`basic-branch` | 原图 n=5/15/25，flag=true，各自新会话；n=5 同时符合 low 与 mid，观察首个分支。再将 low 条件改成 `n<10 AND flag==true`，以 n=5,flag=false 对照；将 AND 改 OR，以 n=15,flag=true 对照。 |
-| C4 | 嵌套跳过传播；恢复 `basic-branch` | 分别传 n=5,flag=false 和 n=15,flag=true；在第二组中 Nested 整段被跳过。观察四条候选路径到 Merge 的最终状态、外部计数和未连接 Unreachable。 |
+| C4 | 嵌套跳过传播；恢复 `basic-branch` | 分别传 n=5,flag=false 和 n=15,flag=true；在第二组中 Nested 整段被跳过。观察四条候选路径到 Merge 的最终状态、外部计数和被拒的孤立节点。 |
 | C5 | 有出口回环；`basic-cycle`，n 初始 0 | 执行 Start → Increment(+1) → Count → Continue；n<3 时回到 Increment，否则到 Reply。再以新会话 n=2 对照。模板有合法条件出口；若编辑器拒绝合法图，记录产品失败，不绕过校验伪造发布成功。 |
 | C6 | 版本切换；恢复 `basic-dataflow` | 发布 Compose 前缀 V1，记录版本；编辑测试请求体把 Compose 改 V2，但不发布，分别执行 chatTest 和正式聊天。然后通过正常发布接口发布 V2，再执行正式聊天。三次正式/测试运行均保存其实际图/版本与各自 chatId。 |
 | C7 | 运行时边界，每图独立预算 | 判断 n<0，未选侧为两级链或无出口环，选中侧到 Reply，给 3 步。改为 n<1，同一出口先连通知再连闭环。另测同口回连并外发、所有条件都回连、有出口但条件始终为真（4 步）、Join 缺 Missing 入边且有孤立节点、操作额度 1。 |
@@ -97,7 +102,7 @@ baseline: "4a70c74466100180d4469841b667fa3d2e178512"
 | C8 | 两次发布均确认配置已更新且原卡可恢复。每次退回再出卡，通知累计 0、1、2、2 次，文本为通知:退回。Start 和备货各一次，汇合与发货仅最终各一次，汇合不读上轮退回值，回复发货:通过。新增选项后旧卡提示“工作流断点已发生变化，请重新运行”，不派发节点，原卡已提交且断点已清理。下一条普通消息才从入口重新出卡。 | 发布版本、SSE、卡片、节点详情与断点快照。 |
 | C9 | 中段调试直接出卡。变图和缺少调度游标的旧断点均报 checkpoint_plan，零执行且不再挂起。当前断点退回时 Notify 读到退回，通过时只执行 Select 和 Reply，回复发货:通过。菜单只执行选中的分支，每次重新出卡，三张卡票据不同。 | Debug 节点响应、服务断点与实际执行集合。 |
 | C10 | 嵌套图外层和重置各 2 次，内层及其判断各 4 次。独立图各循环体和判断各 2 次，交叉图两支和共同判断各 2 次。三图各一次 Start、一次 Reply，结果 2/2。 | 核对全部节点实例 ID、执行次数、会话变量和最终输出。 |
-| C11 | 无语言偏好返回 The workflow contains an infinite loop. Fix it and try again.，中文返回“工作流存在死循环，请修改后重试”。无翻译键泄漏，无正常结束帧，节点零执行。 | 八次请求的 JSON 或 SSE 错误帧，以及按 chatId 查询的节点详情。 |
+| C11 | 直接发布闭环失败，原发布指针保持不变。历史版本运行时无语言偏好返回 The workflow contains an infinite loop. Fix it and try again.，中文返回“工作流存在死循环，请修改后重试”。无翻译键泄漏，无正常结束帧，节点零执行。 | 八次请求的 JSON 或 SSE 错误帧，以及按 chatId 查询的节点详情。 |
 | C12 | 两轮队列均从 Legal、Risk 变为只剩 Risk。第二轮两张卡均为新票据。两次编辑、四次审批、退回所在轮开始累计一次通知，最终仅一次发货，结果为发货:通过/通过。 | 五轮聊天的卡片、断点队列和全部节点实例。 |
 | C13 | 队列按表单、选择交替两次。核验与归档在首轮只收到 A，补件后各增加一次 B，三次判断后 n=1，最终回复归档完成:1。 | 五轮卡片和断点、两支节点文本、会话变量及回复。 |
 | C14 | 三次审批各用新票据。循环起点执行两次，退回时无回执，两次通过后依次增加已审A、已审B，父图只回复一次批次完成。 | 四轮卡片和断点、子应用回执、循环节点及父图回复。 |

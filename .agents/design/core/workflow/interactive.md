@@ -168,7 +168,7 @@ export const dispatchYourNode = async (props: Props): Promise<YourNodeResponse> 
 
 1. **并行多中断排队**：多个并行分支同时命中交互时，框架将所有中断按 `priority`（`paymentPause` 优先于业务交互）排序，同优先级的并行入口按入口节点 ID 排序，同一入口内保留子图或 Agent 顺序，结果存入 `pendingInterrupts`，每次下发队首卡片；用户逐个响应，已回答分支继续推进，未回答兄弟分支通过 `scopes` 保留至后续轮次。
 2. **写侧权威终态与无 TTL 存储**：`chat_checkpoints` 不设独立 TTL，生命周期随会话记录清理由 `deleteChatResourcesBySource` 与商业版过期对话清理任务兜底；卡片状态在写侧一次性闭环（正常提交 → `submitted` 并删断点；停止生成或软删回滚 → `expired` 并删断点），读侧无需额外查库对账。
-3. **画布单步调试（`debug.ts`）**：单步调试不落库 `chat_checkpoints`，改用 `DebugCheckpointSchema` 随接口无状态往返，仍复用同一套 `scopes` 与 `PausedNodeCursor` 语义。
+3. **画布单步调试（`debug.ts`）**：单步调试不落库 `chat_checkpoints`，改用 `DebugCheckpointSchema` 随接口无状态往返，即使没有待答交互也需回传 `debugCheckpoint.schedule`。聊天 DAG 使用 `DagCursor.schedule`，旧游标和签名不匹配的处理见[暂停、恢复和升级](./runtime.md#暂停恢复和升级)。
 
 ## 参考实现与测试清单
 

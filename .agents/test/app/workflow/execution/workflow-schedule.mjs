@@ -593,7 +593,31 @@ export const schedulingCases = {
   },
   async C11(context) {
     const c = await workflowItemScenario(context);
-    const appId = await c.create('translated-error', infinite());
+    const graph = infinite();
+    const valid = {
+      ...graph,
+      edges: graph.edges.filter((e) => e.target !== 'A' || e.source !== 'B')
+    };
+    const appId = await c.create('translated-error', valid);
+    const appQuery = { _id: new c.ObjectId(appId), teamId: new c.ObjectId(c.fixture.teamId) };
+    const app = await c.db.collection('apps').findOne(appQuery);
+    assert.ok(app?.publishedVersionId);
+    const rejected = await c.request({
+      route: '/api/core/app/version/publish?appId=' + appId,
+      body: { ...graph, isPublish: true }
+    });
+    assert.equal(rejected.http, 400);
+    assert.equal(rejected.json?.code, 400);
+    const latest = await c.db.collection('apps').findOne(appQuery);
+    assert.equal(String(latest.publishedVersionId), String(app.publishedVersionId));
+    // 新发布已拒绝闭环。仅在本轮刚创建并登记清理的测试版本补回回边，复现存量版本。
+    const seeded = await c.db
+      .collection('app_versions')
+      .updateOne(
+        { _id: app.publishedVersionId, appId: app._id, isPublish: true },
+        { $set: { edges: graph.edges } }
+      );
+    assert.equal(seeded.modifiedCount, 1);
     for (const version of ['v1', 'v2']) {
       for (const stream of [false, true]) {
         for (const locale of [null, 'zh-CN']) {
@@ -753,7 +777,10 @@ export const schedulingCases = {
         fixtureNode({
           kind: 'loop',
           id: 'Batch',
-          values: { loopRunInputArray: ['A', 'B'], childrenNodeIdList: ['Line', 'Apply'] }
+          values: {
+            loopRunInputArray: ['VARIABLE_NODE_ID', 'lines'],
+            childrenNodeIdList: ['Line', 'Apply']
+          }
         }),
         fixtureNode({ kind: 'loopStart', id: 'Line', extra: { parentNodeId: 'Batch' } }),
         fixtureNode({
@@ -770,6 +797,13 @@ export const schedulingCases = {
         ['Batch', 'Reply']
       ]
     );
+    graph.chatConfig.variables.push({
+      key: 'lines',
+      label: 'Lines',
+      valueType: 'arrayString',
+      type: 'internal',
+      defaultValue: ['A', 'B']
+    });
     const appId = await c.create('batch-approval', graph);
     const { rows, history, answer } = await runConversation(c, appId, 'batch-approval', [
       ['提交', ['Select']],

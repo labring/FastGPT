@@ -7,6 +7,26 @@ import { schedulingCases } from './workflow-schedule.mjs';
 import { fixtureNode, fixtureEdge } from './workflow-fixtures.mjs';
 import { openEventStream } from '../../../support/stream.mjs';
 
+// 同一夹具保留孤立节点用于拒绝测试。实际运行使用修正后可发布的图。
+async function publishConnected(c, name, graph) {
+  const connected = { ...graph, nodes: graph.nodes.filter((n) => n.nodeId !== 'Unreachable') };
+  const appId = await c.create(name, connected);
+  const rejected = await c.request({
+    route: '/api/core/app/version/publish?appId=' + appId,
+    body: { ...graph, isPublish: true }
+  });
+  assert.equal(rejected.http, 400);
+  assert.equal(rejected.json?.code, 400);
+  const latest = success(
+    await c.request({ method: 'GET', route: '/api/core/app/version/latest?appId=' + appId })
+  );
+  assert.deepEqual(
+    latest.nodes.map((n) => n.nodeId),
+    connected.nodes.map((n) => n.nodeId)
+  );
+  return appId;
+}
+
 /** 各分支变体独立发布并以真实外部调用集合校验，避免仅凭最终文本判断路由。 */
 async function runBranchVariants(c, variants) {
   for (const variant of variants) {
@@ -23,7 +43,7 @@ async function runBranchVariants(c, variants) {
         valueType: 'input'
       });
     }
-    const appId = await c.create(`branch-${variant.name}`, graph);
+    const appId = await publishConnected(c, `branch-${variant.name}`, graph);
     const question = `${c.run}-${variant.name}`;
     const response = await c.complete(appId, {
       chatId: question,
@@ -102,7 +122,7 @@ await runNodeCase('FG-APP-WORKFLOW-070', {
         fixtureEdge({ source: id, target: branch + 'Value' })
       );
     }
-    const appId = await c.create('parallel-fan-in', graph);
+    const appId = await publishConnected(c, 'parallel-fan-in', graph);
     for (const first of ['Fast', 'Slow']) {
       const second = first === 'Fast' ? 'Slow' : 'Fast';
       const question = `${c.run}-${first}`;
