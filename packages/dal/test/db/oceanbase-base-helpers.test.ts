@@ -27,6 +27,7 @@ import {
   sqlBitmaskHasAny,
   sqlBitmaskHasNone,
   sqlBitmaskOr,
+  sqlCaseInsensitiveLikeWithEscape,
   sqlLikeWithEscape
 } from '@fastgpt/dal/db/oceanbase/base';
 import { closeDbRuntime, configureDbRuntime, DbRuntime } from '@fastgpt/dal/db/runtime';
@@ -775,6 +776,31 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
       "LOWER(`code`) LIKE CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin ESCAPE '!'"
     );
     expect(rawLikeSql.parameters).toEqual([Buffer.from('%foo%', 'utf8')]);
+
+    // 大小写不敏感模式保留原始 UTF-8 字节（不做 JS toLowerCase），两侧统一走 utf8mb4_0900_as_ci + ESCAPE '!'
+    const ciLikeSql = mockDb
+      .selectFrom('ob_helper_items')
+      .select('_id')
+      .where(
+        sqlCaseInsensitiveLikeWithEscape('code', `%${escapeOceanBaseLikePattern('İstanbul!%_\\')}%`)
+      )
+      .compile();
+    expect(ciLikeSql.sql).toContain(
+      "(`code` COLLATE utf8mb4_0900_as_ci) LIKE CONVERT(? USING utf8mb4) COLLATE utf8mb4_0900_as_ci ESCAPE '!'"
+    );
+    expect(ciLikeSql.parameters).toEqual([Buffer.from('%İstanbul!!!%!_\\%', 'utf8')]);
+    // 确认未将 U+0130 (c4 b0) 展开为 i + U+0307 (69 cc 87)
+    expect(ciLikeSql.parameters).not.toEqual([Buffer.from('%i\u0307stanbul!!!%!_\\%', 'utf8')]);
+
+    const ciRawLikeSql = mockDb
+      .selectFrom('ob_helper_items')
+      .select('_id')
+      .where(sqlCaseInsensitiveLikeWithEscape(sql.ref('code'), '%ΟΣ%'))
+      .compile();
+    expect(ciRawLikeSql.sql).toContain(
+      "(`code` COLLATE utf8mb4_0900_as_ci) LIKE CONVERT(? USING utf8mb4) COLLATE utf8mb4_0900_as_ci ESCAPE '!'"
+    );
+    expect(ciRawLikeSql.parameters).toEqual([Buffer.from('%ΟΣ%', 'utf8')]);
 
     // NO-PAD UTF-8 字节序：U+FFFF (EF BF BF) < U+1F600 😀 (F0 9F 98 80)，且区分尾空格 ('a' < 'a ')
     expect('\uFFFF' < '😀').toBe(false);

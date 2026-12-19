@@ -171,7 +171,7 @@ describe('AgentSkillRepository OceanBase DDL & L0 SQL behavior', () => {
 
     const repo = injectRepo(AgentSkillRepoToken);
 
-    // 1. listActive: category EXISTS + sqlLikeWithEscape (lowercased Buffer) + offset without limit emits MAX_SAFE_INTEGER limit
+    // 1. listActive: category EXISTS + sqlCaseInsensitiveLikeWithEscape (original-case Buffer + utf8mb4_0900_as_ci) + offset without limit emits MAX_SAFE_INTEGER limit
     const active = await repo.listActive({
       teamId,
       category: AgentSkillCategoryEnum.tool,
@@ -189,17 +189,17 @@ describe('AgentSkillRepository OceanBase DDL & L0 SQL behavior', () => {
     expect(listSql).toContain('exists (select `skill_id` from `agent_skill_categories`');
     expect(listSql).toContain('limit ? offset ?');
     expect(listSql).toContain(
-      'LOWER(`name`) LIKE CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin ESCAPE'
+      '(`name` COLLATE utf8mb4_0900_as_ci) LIKE CONVERT(? USING utf8mb4) COLLATE utf8mb4_0900_as_ci ESCAPE'
     );
     expect(listSql).toContain(
-      'LOWER(`description`) LIKE CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin ESCAPE'
+      '(`description` COLLATE utf8mb4_0900_as_ci) LIKE CONVERT(? USING utf8mb4) COLLATE utf8mb4_0900_as_ci ESCAPE'
     );
     const likeParams = listQuery?.parameters ?? [];
     expect(likeParams).toContain(Number.MAX_SAFE_INTEGER);
     expect(likeParams).toContain(2);
     expect(
       likeParams.some(
-        (param) => Buffer.isBuffer(param) && param.toString('utf8') === '%100!%!_a!!%'
+        (param) => Buffer.isBuffer(param) && param.toString('utf8') === '%100!%!_A!!%'
       )
     ).toBe(true);
 
@@ -2976,6 +2976,87 @@ describe('AgentSkillRepository live contract (MongoDB & OceanBase)', () => {
           expect(matched.list.map((i) => i._id)).toEqual([skillA._id]);
         }
 
+        // 2b. Unicode 大小写不敏感检索双端对齐（U+0130 `İstanbul` 不得与 `i\u0307stanbul` 或 `istanbul` 折叠）
+        const unicodeTeamId = createEntityId();
+        const skillIstanbulName = await repo.create({
+          data: {
+            source: AgentSkillSourceEnum.personal,
+            name: 'İstanbul',
+            description: '',
+            teamId: unicodeTeamId,
+            tmbId,
+            createTime: new Date('2026-06-10T00:00:00Z'),
+            updateTime: new Date('2026-06-10T00:00:00Z')
+          }
+        });
+        const skillIstanbulDesc = await repo.create({
+          data: {
+            source: AgentSkillSourceEnum.personal,
+            name: 'plain',
+            description: 'İstanbul',
+            teamId: unicodeTeamId,
+            tmbId,
+            createTime: new Date('2026-06-11T00:00:00Z'),
+            updateTime: new Date('2026-06-11T00:00:00Z')
+          }
+        });
+        const skillGreek = await repo.create({
+          data: {
+            source: AgentSkillSourceEnum.personal,
+            name: 'ΟΣ',
+            description: 'ΟΣ',
+            teamId: unicodeTeamId,
+            tmbId,
+            createTime: new Date('2026-06-12T00:00:00Z'),
+            updateTime: new Date('2026-06-12T00:00:00Z')
+          }
+        });
+
+        const istanbulAll = await repo.listActive({
+          teamId: unicodeTeamId,
+          searchKey: 'İstanbul',
+          sort: AppListSortEnum.updateTimeDesc
+        });
+        expect(istanbulAll.total).toBe(2);
+        expect(istanbulAll.list.map((item) => item._id)).toEqual([
+          skillIstanbulDesc._id,
+          skillIstanbulName._id
+        ]);
+
+        const istanbulNameOnly = await repo.listActive({
+          teamId: unicodeTeamId,
+          ids: [skillIstanbulName._id, skillGreek._id],
+          searchKey: 'İstanbul'
+        });
+        expect(istanbulNameOnly.total).toBe(1);
+        expect(istanbulNameOnly.list.map((item) => item._id)).toEqual([skillIstanbulName._id]);
+
+        const istanbulDescOnly = await repo.listActive({
+          teamId: unicodeTeamId,
+          ids: [skillIstanbulDesc._id, skillGreek._id],
+          searchKey: 'İstanbul'
+        });
+        expect(istanbulDescOnly.total).toBe(1);
+        expect(istanbulDescOnly.list.map((item) => item._id)).toEqual([skillIstanbulDesc._id]);
+
+        for (const nonMatchingKey of ['i\u0307stanbul', 'istanbul']) {
+          const miss = await repo.listActive({
+            teamId: unicodeTeamId,
+            searchKey: nonMatchingKey
+          });
+          expect(miss.total).toBe(0);
+          expect(miss.list).toEqual([]);
+        }
+
+        for (const greekKey of ['ος', 'ΟΣ']) {
+          const hit = await repo.listActive({
+            teamId: unicodeTeamId,
+            searchKey: greekKey
+          });
+          expect(hit.total).toBe(1);
+          expect(hit.list.map((item) => item._id)).toEqual([skillGreek._id]);
+        }
+
         // 3. listActive({ paged: true, offset: 1 }) 省略 limit 跨引擎一致；超 MAX_SAFE_INTEGER offset 短路返回空列表并保留 total
         const offsetOnlyPage = await repo.listActive({
           teamId,
@@ -3193,11 +3274,12 @@ describe('AgentSkillRepository live contract (MongoDB & OceanBase)', () => {
         expect(subtree.map((node) => node.name)).toEqual(['root', 'c1', 'c2', 'g1a', 'g1b', 'g2a']);
         expect(Object.hasOwn(subtree[0], 'parentId')).toBe(false);
 
-        // 6. 逆序插入同父兄弟节点：双端统一按 _id 升序输出
-        const revBaseId = createEntityId();
-        const revParentId = `${revBaseId.slice(0, 22)}5a`;
-        const revHighId = `${revBaseId.slice(0, 22)}5c`;
-        const revLowId = `${revBaseId.slice(0, 22)}5b`;
+        // 6. 逆序插入同父兄弟节点：双端统一按 _id 升序输出（生成 3 个独立 ID 避免覆写同秒计数器低位碰撞）
+        const [revParentId, revLowId, revHighId] = [
+          createEntityId(),
+          createEntityId(),
+          createEntityId()
+        ].sort();
         await repo.create({
           data: {
             id: revParentId,
@@ -3213,7 +3295,7 @@ describe('AgentSkillRepository live contract (MongoDB & OceanBase)', () => {
             id: revHighId,
             parentId: revParentId,
             source: AgentSkillSourceEnum.personal,
-            name: 'high-5c',
+            name: 'high',
             teamId,
             tmbId
           }
@@ -3223,7 +3305,7 @@ describe('AgentSkillRepository live contract (MongoDB & OceanBase)', () => {
             id: revLowId,
             parentId: revParentId,
             source: AgentSkillSourceEnum.personal,
-            name: 'low-5b',
+            name: 'low',
             teamId,
             tmbId
           }
@@ -4049,7 +4131,7 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
         spyExecuteQuery.mockRestore();
       }
 
-      // NO_BACKSLASH_ESCAPES 会话下搜索含单反斜杠与通配符的 name/description 仍精确命中
+      // NO_BACKSLASH_ESCAPES + utf8mb4_general_ci 会话下搜索含单反斜杠、通配符与 Unicode 大小写字符仍精确对齐 MongoDB
       const backslashTeam = createEntityId();
       const backslashSkill = await repo.create({
         data: {
@@ -4069,14 +4151,46 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
           tmbId
         }
       });
+      const obIstanbulName = await repo.create({
+        data: {
+          source: AgentSkillSourceEnum.personal,
+          name: 'İstanbul',
+          description: '',
+          teamId: backslashTeam,
+          tmbId
+        }
+      });
+      const obIstanbulDesc = await repo.create({
+        data: {
+          source: AgentSkillSourceEnum.personal,
+          name: 'plain',
+          description: 'İstanbul',
+          teamId: backslashTeam,
+          tmbId
+        }
+      });
+      const obGreek = await repo.create({
+        data: {
+          source: AgentSkillSourceEnum.personal,
+          name: 'ΟΣ',
+          description: 'ΟΣ',
+          teamId: backslashTeam,
+          tmbId
+        }
+      });
       await executor.transaction().execute(async (trx) => {
         const origModeRow = await sql<{ mode: string }>`SELECT @@SESSION.sql_mode AS mode`.execute(
           trx
         );
+        const origCollationRow = await sql<{
+          collation: string;
+        }>`SELECT @@SESSION.collation_connection AS collation`.execute(trx);
         const origMode = origModeRow.rows[0]?.mode ?? '';
+        const origCollation = origCollationRow.rows[0]?.collation ?? '';
         await sql`SET SESSION sql_mode = ${origMode ? `${origMode},NO_BACKSLASH_ESCAPES` : 'NO_BACKSLASH_ESCAPES'}`.execute(
           trx
         );
+        await sql`SET SESSION collation_connection = 'utf8mb4_general_ci'`.execute(trx);
         try {
           const { session: txSession } = createManagedDbSession({
             dialect: 'oceanbase',
@@ -4103,8 +4217,39 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
             tx: txSession
           });
           expect(hitDesc.list.map((r) => r._id)).toEqual([backslashSkill._id]);
+
+          const hitIstanbul = await repo.listActive({
+            teamId: backslashTeam,
+            searchKey: 'İstanbul',
+            tx: txSession
+          });
+          expect(hitIstanbul.total).toBe(2);
+          expect(hitIstanbul.list.map((r) => r._id).sort()).toEqual(
+            [obIstanbulName._id, obIstanbulDesc._id].sort()
+          );
+
+          for (const nonMatchingKey of ['i\u0307stanbul', 'istanbul']) {
+            const miss = await repo.listActive({
+              teamId: backslashTeam,
+              searchKey: nonMatchingKey,
+              tx: txSession
+            });
+            expect(miss.total).toBe(0);
+            expect(miss.list).toEqual([]);
+          }
+
+          const hitGreekLower = await repo.listActive({
+            teamId: backslashTeam,
+            searchKey: 'ος',
+            tx: txSession
+          });
+          expect(hitGreekLower.total).toBe(1);
+          expect(hitGreekLower.list.map((r) => r._id)).toEqual([obGreek._id]);
         } finally {
           await sql`SET SESSION sql_mode = ${origMode}`.execute(trx);
+          if (origCollation) {
+            await sql`SET SESSION collation_connection = ${origCollation}`.execute(trx);
+          }
         }
       });
 
@@ -4165,7 +4310,7 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
     } finally {
       await harness.close();
     }
-  });
+  }, 90_000);
 
   it('enforces AgentSkillReadSchema nullish defaults vs unknown enum degradation and CreateAgentSkillWriteSchema strictness', () => {
     const id = createEntityId();

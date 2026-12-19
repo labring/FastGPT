@@ -231,8 +231,22 @@ const isSameClaimCursor = <TKey>(prev: TKey | undefined, next: TKey): boolean =>
  */
 export const escapeOceanBaseLikePattern = (value: string): string => value.replace(/[!%_]/g, '!$&');
 
+const buildSqlLikeWithEscape = (
+  column: string | RawBuilder<unknown>,
+  pattern: string,
+  caseInsensitive: boolean
+): RawBuilder<SqlBool> => {
+  const lhs =
+    typeof column === 'string' ? sql.ref(assertOceanBaseIdentifier(column, 'LIKE column')) : column;
+  const patternBytes = Buffer.from(pattern, 'utf8');
+  if (caseInsensitive) {
+    return sql<SqlBool>`(${lhs} COLLATE utf8mb4_0900_as_ci) LIKE CONVERT(${patternBytes} USING utf8mb4) COLLATE utf8mb4_0900_as_ci ESCAPE '!'`;
+  }
+  return sql<SqlBool>`${lhs} LIKE CONVERT(${patternBytes} USING utf8mb4) COLLATE utf8mb4_bin ESCAPE '!'`;
+};
+
 /**
- * 构造显式带非反斜杠 `ESCAPE '!'` 的 OceanBase `LIKE` 条件表达式（支持列名字符串或自定义 Kysely `RawBuilder` 左侧表达式）。
+ * 构造显式带非反斜杠 `ESCAPE '!'` 的 OceanBase 大小写敏感 `LIKE` 条件表达式（支持列名字符串或自定义 Kysely `RawBuilder` 左侧表达式）。
  *
  * 将模式串按 UTF-8 字节以 `Buffer` 绑定并经 `CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin` 还原：
  * - `mysql2` 文本协议将 `Buffer` 序列化为十六进制字面量 `X'...'`，零反斜杠字符，避免开启 `NO_BACKSLASH_ESCAPES` 时单反斜杠被翻倍为 `\\` 误匹配另一条记录；
@@ -242,12 +256,20 @@ export const escapeOceanBaseLikePattern = (value: string): string => value.repla
 export const sqlLikeWithEscape = (
   column: string | RawBuilder<unknown>,
   pattern: string
-): RawBuilder<SqlBool> => {
-  const lhs =
-    typeof column === 'string' ? sql.ref(assertOceanBaseIdentifier(column, 'LIKE column')) : column;
-  const patternBytes = Buffer.from(pattern, 'utf8');
-  return sql<SqlBool>`${lhs} LIKE CONVERT(${patternBytes} USING utf8mb4) COLLATE utf8mb4_bin ESCAPE '!'`;
-};
+): RawBuilder<SqlBool> => buildSqlLikeWithEscape(column, pattern, false);
+
+/**
+ * 构造显式带非反斜杠 `ESCAPE '!'` 的 OceanBase 大小写不敏感 `LIKE` 条件表达式（支持列名字符串或自定义 Kysely `RawBuilder` 左侧表达式）。
+ *
+ * 两侧统一使用 `utf8mb4_0900_as_ci`（区分重音、不区分大小写、NO_PAD），并保留 `Buffer` + `CONVERT` + `ESCAPE '!'`：
+ * - 免疫会话排序规则与 `NO_BACKSLASH_ESCAPES`，且避免 JS `toLowerCase()` 对 `İstanbul`（U+0130）等字符的展开差异；
+ * - 与 MongoDB PCRE2 `/i` 对齐（`İstanbul`/`İstanbul`=1、`İstanbul`/`istanbul`=0、`İstanbul`/`i\u0307stanbul`=0、`ΟΣ`/`ος`=1、`café`/`CAFÉ`=1、`café`/`cafe`=0）。
+ * 调用方需先使用 `escapeOceanBaseLikePattern` 转义原始检索词后再拼接通配符，切勿在 JS 侧预调 `toLowerCase()`。
+ */
+export const sqlCaseInsensitiveLikeWithEscape = (
+  column: string | RawBuilder<unknown>,
+  pattern: string
+): RawBuilder<SqlBool> => buildSqlLikeWithEscape(column, pattern, true);
 
 /**
  * 按无尾空格补齐（NO-PAD）的原始 UTF-8 字节序比较两个字符串（避免 JS UTF-16 `<`/`>` 在非 BMP 字符如 `U+1F600` 与 `\uFFFF` 上反序）。
