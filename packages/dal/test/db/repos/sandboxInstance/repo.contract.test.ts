@@ -2323,14 +2323,22 @@ describe.each(backends)('SandboxInstanceRepository contract ($name)', (backend) 
       expect(maxParams).toBeLessThanOrEqual(2_000);
     }
 
-    // 3. NO_BACKSLASH_ESCAPES 会话下在同一连接验证 PVC 常量 LIKE ESCAPE '!'、含反斜杠+%+_+! keyword 与 JSON_TABLE userId 匹配
+    // 3. NO_BACKSLASH_ESCAPES 会话下在同一连接验证单卷标量/多卷数组 PVC 双路索引命中、含反斜杠+%+_+! keyword 与 JSON_TABLE userId 匹配
     if (backend.dialect === 'oceanbase') {
-      const specialClaim = 'pvc\\esc_100%_!';
-      const claimRow = await seedRunning({
+      const scalarSpecialClaim = 'pvc\\scalar_100%_!';
+      const arraySpecialClaim = 'pvc\\array_100%_!';
+      const scalarClaimRow = await seedRunning({
         teamId: 'team-no-backslash',
         sourceId: 'src\\slash_100%_!',
         storage: {
-          volumes: [{ name: 'workspace', claimName: [specialClaim], mountPath: '/workspace' }]
+          volumes: [{ name: 'workspace', claimName: scalarSpecialClaim, mountPath: '/workspace' }]
+        }
+      });
+      const arrayClaimRow = await seedRunning({
+        teamId: 'team-no-backslash',
+        sourceId: 'src-array-claim',
+        storage: {
+          volumes: [{ name: 'workspace', claimName: [arraySpecialClaim], mountPath: '/workspace' }]
         }
       });
       await seedRunning({
@@ -2338,6 +2346,17 @@ describe.each(backends)('SandboxInstanceRepository contract ($name)', (backend) 
         sourceId: 'src\\\\slash_100ab!'
       });
       const obDb = getObExecutor();
+      const flagRows = await obDb
+        .selectFrom(SandboxInstanceTableName)
+        .select(['sandbox_id', 'has_extra_volume_claims'])
+        .where('sandbox_id', 'in', [scalarClaimRow.sandboxId, arrayClaimRow.sandboxId])
+        .execute();
+      const flagBySandbox = new Map(
+        flagRows.map((row) => [row.sandbox_id, Number(row.has_extra_volume_claims)])
+      );
+      expect(flagBySandbox.get(scalarClaimRow.sandboxId)).toBe(0);
+      expect(flagBySandbox.get(arrayClaimRow.sandboxId)).toBe(1);
+
       await obDb.connection().execute(async (conn) => {
         const prevModeRow = await sql<{ mode: string }>`SELECT @@SESSION.sql_mode AS mode`.execute(
           conn
@@ -2352,11 +2371,22 @@ describe.each(backends)('SandboxInstanceRepository contract ($name)', (backend) 
           await sql
             .raw("SET SESSION sql_mode = CONCAT(@@SESSION.sql_mode, ',NO_BACKSLASH_ESCAPES')")
             .execute(conn);
-          const foundClaims = await repo.findExistingVolumeClaimNames({
-            claimNames: [specialClaim],
-            tx: session.session
+          let foundClaims: string[] = [];
+          const { plans: noBackslashClaimPlans } = await captureAndExplainOceanBaseQueries({
+            db: conn,
+            explainDb: conn,
+            run: async () => {
+              foundClaims = await repo.findExistingVolumeClaimNames({
+                claimNames: [scalarSpecialClaim, arraySpecialClaim],
+                tx: session.session
+              });
+            }
           });
-          expect(foundClaims).toContain(specialClaim);
+          expect(foundClaims.sort()).toEqual([arraySpecialClaim, scalarSpecialClaim].sort());
+          expect(noBackslashClaimPlans).toHaveLength(2);
+          expect(noBackslashClaimPlans.some((p) => p.includes('fg_sb_v3_ws_claim'))).toBe(true);
+          expect(noBackslashClaimPlans.some((p) => p.includes('fg_sb_v3_extra_claims'))).toBe(true);
+          expect(noBackslashClaimPlans.every((p) => !p.includes('TABLE FULL SCAN'))).toBe(true);
 
           const specialKwPage = await repo.findOpsInstancesPage({
             keyword: 'SRC\\SLASH_100%_!',
@@ -2367,7 +2397,7 @@ describe.each(backends)('SandboxInstanceRepository contract ($name)', (backend) 
             tx: session.session
           });
           expect(specialKwPage.total).toBe(1);
-          expect(specialKwPage.list[0]?.sandboxId).toBe(claimRow.sandboxId);
+          expect(specialKwPage.list[0]?.sandboxId).toBe(scalarClaimRow.sandboxId);
 
           const slashPage = await repo.findOpsInstancesPage({
             matchedUserIds: [slashUser],

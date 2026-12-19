@@ -6,7 +6,11 @@ import {
   toUniqueEntityIds,
   type EntityId
 } from '@fastgpt/global/common/string/entityId';
-import { escapeOceanBaseLikePattern, OceanBaseRepositoryBase } from '../../../oceanbase/base';
+import {
+  escapeOceanBaseLikePattern,
+  OceanBaseRepositoryBase,
+  sqlLikeWithEscape
+} from '../../../oceanbase/base';
 import { clampQueryLimit, clampQueryOffset } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
@@ -280,9 +284,9 @@ export class OceanBaseEvaluationRepository
       defaultLimit: DEFAULT_EVALUATION_PAGE_LIMIT,
       maxLimit: MAX_EVALUATION_PAGE_LIMIT
     });
-    const likePatternBytes =
+    const likePattern =
       searchKey !== undefined && searchKey.length > 0
-        ? Buffer.from(`%${escapeOceanBaseLikePattern(searchKey.toLowerCase())}%`, 'utf8')
+        ? `%${escapeOceanBaseLikePattern(searchKey.toLowerCase())}%`
         : undefined;
 
     const buildFilter = (
@@ -292,11 +296,8 @@ export class OceanBaseEvaluationRepository
       if (normalizedTmbId !== undefined) {
         conditions.push(eb('tmb_id', '=', normalizedTmbId));
       }
-      if (likePatternBytes !== undefined) {
-        // Buffer + CONVERT(? USING utf8mb4) 避免 mysql2 文本协议在 NO_BACKSLASH_ESCAPES 下翻倍反斜杠。
-        conditions.push(
-          sql<SqlBool>`LOWER(name) LIKE CONVERT(${likePatternBytes} USING utf8mb4) COLLATE utf8mb4_bin ESCAPE '!'`
-        );
+      if (likePattern !== undefined) {
+        conditions.push(sqlLikeWithEscape(sql`LOWER(name)`, likePattern));
       }
       return eb.and(conditions);
     };
