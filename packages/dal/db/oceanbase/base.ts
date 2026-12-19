@@ -19,6 +19,11 @@ import {
   withUniqueConflict as wrapUniqueConflict
 } from '../errors';
 import { getConfiguredDbRuntime, getDbRuntime, type DbRuntime } from '../runtime';
+import {
+  buildDbTimezoneChunks,
+  type DbTimezoneOffsetSchedule,
+  type DbTimezoneSpec
+} from '../timezone';
 import { runInTransaction, unwrapNativeDbSession } from '../transaction';
 import type { DbDatasource, DbSession } from '../types';
 
@@ -150,6 +155,13 @@ export const isOceanBaseUniqueConflictOnKey = ({
 
 const OCEANBASE_IDENTIFIER_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)?$/;
 
+/** IANA/固定偏移时区按局部自然年切分后的 OceanBase 查询分块。 */
+export type OceanBaseTimezoneChunk = {
+  lowerBound: Date;
+  upperBound: Date | null;
+  buildLocalDatetimeSql: (column: string | RawBuilder<unknown>) => RawBuilder<unknown>;
+};
+
 const assertOceanBaseIdentifier = (column: string, contextLabel: string): string => {
   const trimmed = column.trim();
   if (!OCEANBASE_IDENTIFIER_PATTERN.test(trimmed)) {
@@ -159,6 +171,83 @@ const assertOceanBaseIdentifier = (column: string, contextLabel: string): string
   }
   return trimmed;
 };
+
+const resolveOceanBaseColumnExpr = (
+  column: string | RawBuilder<unknown>,
+  contextLabel: string
+): RawBuilder<unknown> =>
+  typeof column === 'string' ? sql.ref(assertOceanBaseIdentifier(column, contextLabel)) : column;
+
+/** 构造固定秒偏移的 OceanBase 本地时间表达式（零偏移直返列引用，整分钟优先使用 `TIMESTAMPADD(MINUTE, ...)`）。 */
+export const buildOceanBaseFixedOffsetDatetimeSql = (
+  column: string | RawBuilder<unknown>,
+  offsetSeconds: number
+): RawBuilder<unknown> => {
+  if (!Number.isSafeInteger(offsetSeconds)) {
+    throw new RangeError(
+      `OceanBase timezone offsetSeconds must be a safe integer, got ${offsetSeconds}`
+    );
+  }
+  const colRef = resolveOceanBaseColumnExpr(column, 'timezone column');
+  if (offsetSeconds === 0) {
+    return colRef;
+  }
+  if (offsetSeconds % 60 === 0) {
+    return sql`TIMESTAMPADD(MINUTE, ${offsetSeconds / 60 || 0}, ${colRef})`;
+  }
+  return sql`TIMESTAMPADD(SECOND, ${offsetSeconds}, ${colRef})`;
+};
+
+const buildOffsetScheduleDatetimeSql = (
+  column: string | RawBuilder<unknown>,
+  schedule: DbTimezoneOffsetSchedule
+): RawBuilder<unknown> => {
+  const colRef = resolveOceanBaseColumnExpr(column, 'timezone column');
+  if (schedule.transitions.length === 0) {
+    return buildOceanBaseFixedOffsetDatetimeSql(colRef, schedule.initialOffsetSeconds);
+  }
+
+  const allWholeMinutes =
+    schedule.initialOffsetSeconds % 60 === 0 &&
+    schedule.transitions.every((transition) => transition.offsetSeconds % 60 === 0);
+  const unit = allWholeMinutes ? 'MINUTE' : 'SECOND';
+  const divisor = allWholeMinutes ? 60 : 1;
+
+  let currentOffset = schedule.initialOffsetSeconds;
+  const whenClauses: RawBuilder<unknown>[] = [];
+  for (const transition of schedule.transitions) {
+    whenClauses.push(
+      sql`WHEN ${colRef} < ${transition.boundary} THEN ${currentOffset / divisor || 0}`
+    );
+    currentOffset = transition.offsetSeconds;
+  }
+  const offsetExpr = sql`CASE ${sql.join(whenClauses, sql` `)} ELSE ${currentOffset / divisor || 0} END`;
+  return sql`TIMESTAMPADD(${sql.raw(unit)}, ${offsetExpr}, ${colRef})`;
+};
+
+/**
+ * 复用 `@fastgpt/dal/db/timezone` 的惰性分块生成器与 UTC 偏移调度表，按需将其映射为 OceanBase 本地时间 SQL 表达式
+ * （零 `CONVERT_TZ` 依赖，兼容 SeekDB；固定偏移与无切换分块直出 `TIMESTAMPADD` 或原列引用）。
+ */
+export function* buildOceanBaseTimezoneChunks({
+  timezoneSpec,
+  startTime,
+  activeYears,
+  now = new Date()
+}: {
+  timezoneSpec: DbTimezoneSpec;
+  startTime: Date;
+  activeYears: readonly number[];
+  now?: Date;
+}): Generator<OceanBaseTimezoneChunk, void, undefined> {
+  for (const chunk of buildDbTimezoneChunks({ timezoneSpec, startTime, activeYears, now })) {
+    yield {
+      lowerBound: chunk.lowerBound,
+      upperBound: chunk.upperBound,
+      buildLocalDatetimeSql: (column) => buildOffsetScheduleDatetimeSql(column, chunk.schedule)
+    };
+  }
+}
 
 const assertBitmaskColumn = (column: string): string =>
   assertOceanBaseIdentifier(column, 'bitmask column');
