@@ -185,10 +185,23 @@ export class OceanBaseDatasetCollectionTagV2Repository
 
     const joinedRows = await executor
       .selectFrom(DatasetCollectionTagV2TableName)
-      .leftJoin(
-        DatasetCollectionTagV2OptionTableName,
-        `${DatasetCollectionTagV2OptionTableName}.tag_id`,
-        `${DatasetCollectionTagV2TableName}._id`
+      .leftJoin(DatasetCollectionTagV2OptionTableName, (join) =>
+        join
+          .onRef(
+            `${DatasetCollectionTagV2OptionTableName}.team_id`,
+            '=',
+            `${DatasetCollectionTagV2TableName}.team_id`
+          )
+          .onRef(
+            `${DatasetCollectionTagV2OptionTableName}.dataset_id`,
+            '=',
+            `${DatasetCollectionTagV2TableName}.dataset_id`
+          )
+          .onRef(
+            `${DatasetCollectionTagV2OptionTableName}.tag_id`,
+            '=',
+            `${DatasetCollectionTagV2TableName}._id`
+          )
       )
       .select([
         ...TAG_V2_PARENT_SELECT_COLUMNS,
@@ -237,10 +250,11 @@ export class OceanBaseDatasetCollectionTagV2Repository
 
         return parentQuery.limit(1).as('p');
       })
-      .leftJoin(
-        DatasetCollectionTagV2OptionTableName,
-        `${DatasetCollectionTagV2OptionTableName}.tag_id`,
-        'p._id'
+      .leftJoin(DatasetCollectionTagV2OptionTableName, (join) =>
+        join
+          .onRef(`${DatasetCollectionTagV2OptionTableName}.team_id`, '=', 'p.team_id')
+          .onRef(`${DatasetCollectionTagV2OptionTableName}.dataset_id`, '=', 'p.dataset_id')
+          .onRef(`${DatasetCollectionTagV2OptionTableName}.tag_id`, '=', 'p._id')
       )
       .select([
         ...TAG_V2_DERIVED_SELECT_COLUMNS,
@@ -277,10 +291,11 @@ export class OceanBaseDatasetCollectionTagV2Repository
           .limit(1)
           .as('p')
       )
-      .leftJoin(
-        DatasetCollectionTagV2OptionTableName,
-        `${DatasetCollectionTagV2OptionTableName}.tag_id`,
-        'p._id'
+      .leftJoin(DatasetCollectionTagV2OptionTableName, (join) =>
+        join
+          .onRef(`${DatasetCollectionTagV2OptionTableName}.team_id`, '=', 'p.team_id')
+          .onRef(`${DatasetCollectionTagV2OptionTableName}.dataset_id`, '=', 'p.dataset_id')
+          .onRef(`${DatasetCollectionTagV2OptionTableName}.tag_id`, '=', 'p._id')
       )
       .select([
         ...TAG_V2_DERIVED_SELECT_COLUMNS,
@@ -308,10 +323,23 @@ export class OceanBaseDatasetCollectionTagV2Repository
 
     const joinedRows = await executor
       .selectFrom(DatasetCollectionTagV2TableName)
-      .leftJoin(
-        DatasetCollectionTagV2OptionTableName,
-        `${DatasetCollectionTagV2OptionTableName}.tag_id`,
-        `${DatasetCollectionTagV2TableName}._id`
+      .leftJoin(DatasetCollectionTagV2OptionTableName, (join) =>
+        join
+          .onRef(
+            `${DatasetCollectionTagV2OptionTableName}.team_id`,
+            '=',
+            `${DatasetCollectionTagV2TableName}.team_id`
+          )
+          .onRef(
+            `${DatasetCollectionTagV2OptionTableName}.dataset_id`,
+            '=',
+            `${DatasetCollectionTagV2TableName}.dataset_id`
+          )
+          .onRef(
+            `${DatasetCollectionTagV2OptionTableName}.tag_id`,
+            '=',
+            `${DatasetCollectionTagV2TableName}._id`
+          )
       )
       .select([
         ...TAG_V2_PARENT_SELECT_COLUMNS,
@@ -348,10 +376,23 @@ export class OceanBaseDatasetCollectionTagV2Repository
     for (const hashChunk of this.chunkBatch(tagHashes)) {
       const joinedRows = await executor
         .selectFrom(DatasetCollectionTagV2TableName)
-        .leftJoin(
-          DatasetCollectionTagV2OptionTableName,
-          `${DatasetCollectionTagV2OptionTableName}.tag_id`,
-          `${DatasetCollectionTagV2TableName}._id`
+        .leftJoin(DatasetCollectionTagV2OptionTableName, (join) =>
+          join
+            .onRef(
+              `${DatasetCollectionTagV2OptionTableName}.team_id`,
+              '=',
+              `${DatasetCollectionTagV2TableName}.team_id`
+            )
+            .onRef(
+              `${DatasetCollectionTagV2OptionTableName}.dataset_id`,
+              '=',
+              `${DatasetCollectionTagV2TableName}.dataset_id`
+            )
+            .onRef(
+              `${DatasetCollectionTagV2OptionTableName}.tag_id`,
+              '=',
+              `${DatasetCollectionTagV2TableName}._id`
+            )
         )
         .select([
           ...TAG_V2_PARENT_SELECT_COLUMNS,
@@ -390,10 +431,23 @@ export class OceanBaseDatasetCollectionTagV2Repository
     for (const idChunk of this.chunkBatch(scope.validIds)) {
       let query = executor
         .selectFrom(DatasetCollectionTagV2TableName)
-        .leftJoin(
-          DatasetCollectionTagV2OptionTableName,
-          `${DatasetCollectionTagV2OptionTableName}.tag_id`,
-          `${DatasetCollectionTagV2TableName}._id`
+        .leftJoin(DatasetCollectionTagV2OptionTableName, (join) =>
+          join
+            .onRef(
+              `${DatasetCollectionTagV2OptionTableName}.team_id`,
+              '=',
+              `${DatasetCollectionTagV2TableName}.team_id`
+            )
+            .onRef(
+              `${DatasetCollectionTagV2OptionTableName}.dataset_id`,
+              '=',
+              `${DatasetCollectionTagV2TableName}.dataset_id`
+            )
+            .onRef(
+              `${DatasetCollectionTagV2OptionTableName}.tag_id`,
+              '=',
+              `${DatasetCollectionTagV2TableName}._id`
+            )
         )
         .select([
           ...TAG_V2_PARENT_SELECT_COLUMNS,

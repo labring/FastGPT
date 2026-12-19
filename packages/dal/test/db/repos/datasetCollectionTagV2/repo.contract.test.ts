@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { sql } from 'kysely';
+import { CompiledQuery, sql } from 'kysely';
 import { Schema, Types, type Model } from 'mongoose';
 import { ZodError } from 'zod';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -27,6 +27,7 @@ import {
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import { DatasetCollectionTagV2RepoToken } from '@fastgpt/dal/db/repos/datasetCollectionTagV2/repo';
 import {
   DatasetCollectionTagV2ReadSchema,
@@ -1459,61 +1460,210 @@ describe.each(
       'a-first'
     ]);
 
-    // SeekDB 核心 SQL EXPLAIN 检查
+    // SeekDB 核心 SQL EXPLAIN 检查：灌入多租户噪声并刷新统计信息后，捕获仓储真实编译 SQL 逐条校验计划
     if (ctx.dialect === 'oceanbase') {
       const executor = getOceanBaseExecutor<DatasetCollectionTagV2Database>({
         datasource: 'main',
         useReadReplica: false
       });
-      const planText = (rows: unknown[]) =>
-        rows.map((row) => String((row as Record<string, unknown>)['Query Plan'] ?? '')).join('\n');
 
-      const listByDatasetPlan = planText(
-        (
-          await sql`EXPLAIN SELECT \`dataset_collection_tags_v2\`.\`_id\`, \`dataset_collection_tags_v2\`.\`team_id\`, \`dataset_collection_tags_v2\`.\`dataset_id\`, \`dataset_collection_tags_v2\`.\`tag\`, \`dataset_collection_tags_v2\`.\`tag_type\`, \`dataset_collection_tags_v2\`.\`from_migration\`, \`dataset_collection_tag_v2_options\`.\`value\` AS \`option_value\` FROM \`dataset_collection_tags_v2\` LEFT JOIN \`dataset_collection_tag_v2_options\` ON \`dataset_collection_tag_v2_options\`.\`tag_id\` = \`dataset_collection_tags_v2\`.\`_id\` WHERE \`dataset_collection_tags_v2\`.\`team_id\` = ${teamId} AND \`dataset_collection_tags_v2\`.\`dataset_id\` = ${datasetId} ORDER BY \`dataset_collection_tags_v2\`.\`_id\` ASC, \`dataset_collection_tag_v2_options\`.\`position\` ASC, \`dataset_collection_tag_v2_options\`.\`_id\` ASC`.execute(
-            executor
-          )
-        ).rows
-      );
-      expect(listByDatasetPlan).toContain(DATASET_COLLECTION_TAG_V2_TEAM_DATASET_TAG_KEY);
-      expect(listByDatasetPlan).toContain('fg_ds_tag_v2_opt_tag_pos');
+      const noiseParents: Array<{
+        _id: string;
+        team_id: string;
+        dataset_id: string;
+        tag: string;
+        tag_type: DatasetCollectionTagTypeEnum;
+        from_migration: number;
+      }> = [];
+      const noiseOptions: Array<{
+        _id: string;
+        team_id: string;
+        dataset_id: string;
+        tag_id: string;
+        position: number;
+        value: string;
+      }> = [];
+      for (let t = 0; t < 20; t += 1) {
+        const noiseTeamId = createEntityId();
+        for (let d = 0; d < 4; d += 1) {
+          const noiseDatasetId = createEntityId();
+          for (let i = 0; i < 15; i += 1) {
+            const noiseTagId = createEntityId();
+            noiseParents.push({
+              _id: noiseTagId,
+              team_id: noiseTeamId,
+              dataset_id: noiseDatasetId,
+              tag: `noise-t${t}-d${d}-i${i}`,
+              tag_type: DatasetCollectionTagTypeEnum.array,
+              from_migration: 0
+            });
+            for (let p = 0; p < 3; p += 1) {
+              noiseOptions.push({
+                _id: createEntityId(),
+                team_id: noiseTeamId,
+                dataset_id: noiseDatasetId,
+                tag_id: noiseTagId,
+                position: p,
+                value: `noise-opt-${p}`
+              });
+            }
+          }
+        }
+      }
+      for (let i = 0; i < noiseParents.length; i += DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE) {
+        await executor
+          .insertInto(DatasetCollectionTagV2TableName)
+          .values(noiseParents.slice(i, i + DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE))
+          .execute();
+      }
+      for (let i = 0; i < noiseOptions.length; i += DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE) {
+        await executor
+          .insertInto(DatasetCollectionTagV2OptionTableName)
+          .values(noiseOptions.slice(i, i + DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE))
+          .execute();
+      }
+      await sql.raw(`ANALYZE TABLE \`${DatasetCollectionTagV2TableName}\``).execute(executor);
+      await sql.raw(`ANALYZE TABLE \`${DatasetCollectionTagV2OptionTableName}\``).execute(executor);
 
-      const findByNamePlan = planText(
-        (
-          await sql`EXPLAIN SELECT \`p\`.\`_id\`, \`p\`.\`team_id\`, \`p\`.\`dataset_id\`, \`p\`.\`tag\`, \`p\`.\`tag_type\`, \`p\`.\`from_migration\`, \`dataset_collection_tag_v2_options\`.\`value\` AS \`option_value\` FROM (SELECT \`dataset_collection_tags_v2\`.\`_id\`, \`dataset_collection_tags_v2\`.\`team_id\`, \`dataset_collection_tags_v2\`.\`dataset_id\`, \`dataset_collection_tags_v2\`.\`tag\`, \`dataset_collection_tags_v2\`.\`tag_type\`, \`dataset_collection_tags_v2\`.\`from_migration\` FROM \`dataset_collection_tags_v2\` WHERE \`team_id\` = ${teamId} AND \`dataset_id\` = ${datasetId} AND \`tag_hash\` = ${sha256(prefix512A)} AND \`tag\` = ${prefix512A} LIMIT 1) AS \`p\` LEFT JOIN \`dataset_collection_tag_v2_options\` ON \`dataset_collection_tag_v2_options\`.\`tag_id\` = \`p\`.\`_id\` ORDER BY \`dataset_collection_tag_v2_options\`.\`position\` ASC, \`dataset_collection_tag_v2_options\`.\`_id\` ASC`.execute(
-            executor
-          )
-        ).rows
-      );
-      expect(findByNamePlan).toContain(DATASET_COLLECTION_TAG_V2_TEAM_DATASET_TAG_KEY);
-      expect(findByNamePlan).toContain('fg_ds_tag_v2_opt_tag_pos');
+      const explainQueries = async (
+        captured: readonly CompiledQuery[]
+      ): Promise<Array<{ sql: string; plan: string }>> => {
+        const results: Array<{ sql: string; plan: string }> = [];
+        for (const query of captured) {
+          if (/^\s*insert\b/i.test(query.sql)) {
+            continue;
+          }
+          const explainRes = await executor.executeQuery<Record<string, unknown>>(
+            CompiledQuery.raw(`EXPLAIN ${query.sql}`, [...query.parameters])
+          );
+          const plan = explainRes.rows.map((row) => String(row['Query Plan'] ?? '')).join('\n');
+          results.push({ sql: query.sql, plan });
+        }
+        return results;
+      };
 
-      const loadOptionsPlan = planText(
-        (
-          await sql`EXPLAIN SELECT \`tag_id\`, \`value\` FROM \`dataset_collection_tag_v2_options\` WHERE \`tag_id\` = ${bulkTag._id} ORDER BY \`position\` ASC, \`_id\` ASC`.execute(
-            executor
-          )
-        ).rows
-      );
-      expect(loadOptionsPlan).toContain('fg_ds_tag_v2_opt_tag_pos');
+      const captureNonTx = async (run: () => Promise<unknown>): Promise<CompiledQuery[]> => {
+        const executeSpy = vi.spyOn(executor.getExecutor(), 'executeQuery');
+        const captured: CompiledQuery[] = [];
+        try {
+          await run();
+          for (const call of executeSpy.mock.calls) {
+            if (call[0] !== undefined) {
+              captured.push(call[0]);
+            }
+          }
+        } finally {
+          executeSpy.mockRestore();
+        }
+        return captured;
+      };
 
-      const maxPosPlan = planText(
-        (
-          await sql`EXPLAIN SELECT MAX(\`position\`) AS max_pos FROM \`dataset_collection_tag_v2_options\` WHERE \`tag_id\` = ${bulkTag._id}`.execute(
-            executor
-          )
-        ).rows
-      );
-      expect(maxPosPlan).toContain('fg_ds_tag_v2_opt_tag_pos');
+      class RollbackCaptureSentinel extends Error {}
+      const captureRolledBackTx = async (
+        run: (tx: DbSession) => Promise<unknown>
+      ): Promise<CompiledQuery[]> => {
+        const captured: CompiledQuery[] = [];
+        try {
+          await runInTransaction(
+            async (tx) => {
+              const txDb = getOceanBaseExecutor<DatasetCollectionTagV2Database>({
+                datasource: 'main',
+                tx
+              });
+              const executeSpy = vi.spyOn(txDb.getExecutor(), 'executeQuery');
+              try {
+                await run(tx);
+                for (const call of executeSpy.mock.calls) {
+                  if (call[0] !== undefined) {
+                    captured.push(call[0]);
+                  }
+                }
+              } finally {
+                executeSpy.mockRestore();
+              }
+              throw new RollbackCaptureSentinel('rollback explain capture');
+            },
+            { repos: [DatasetCollectionTagV2RepoToken] }
+          );
+        } catch (error) {
+          if (!(error instanceof RollbackCaptureSentinel)) {
+            throw error;
+          }
+        }
+        return captured;
+      };
 
-      const deleteByDsPlan = planText(
-        (
-          await sql`EXPLAIN DELETE FROM \`dataset_collection_tag_v2_options\` WHERE \`team_id\` = ${teamId} AND \`dataset_id\` = ${datasetId}`.execute(
-            executor
-          )
-        ).rows
+      const leftJoinReads: Array<{ name: string; run: () => Promise<unknown> }> = [
+        { name: 'listByDataset', run: () => repo.listByDataset({ teamId, datasetId }) },
+        {
+          name: 'findByName',
+          run: () => repo.findByName({ teamId, datasetId, tag: prefix512A })
+        },
+        {
+          name: 'findById',
+          run: () => repo.findById({ id: bulkTag._id, teamId, datasetId })
+        },
+        {
+          name: 'findMigrationCarrier',
+          run: () => repo.findMigrationCarrier({ teamId, datasetId })
+        },
+        {
+          name: 'findByNames',
+          run: () => repo.findByNames({ teamId, datasetId, tags: [prefix512A, prefix512B] })
+        },
+        {
+          name: 'findByIds',
+          run: () => repo.findByIds({ teamId, datasetId, ids: [bulkTag._id, tA._id] })
+        }
+      ];
+      for (const target of leftJoinReads) {
+        const captured = await captureNonTx(target.run);
+        expect(captured, target.name).toHaveLength(1);
+        const [explain] = await explainQueries(captured);
+        expect(explain?.plan, `${target.name}: ${explain?.sql}`).not.toContain('TABLE FULL SCAN');
+        expect(explain?.plan, `${target.name}: ${explain?.sql}`).toMatch(
+          /dataset_collection_tag_v2_options\(fg_ds_tag_v2_opt_[a-z0-9_]+\)/
+        );
+        if (target.name === 'listByDataset' || target.name === 'findByName') {
+          expect(explain?.plan, target.name).toContain(
+            DATASET_COLLECTION_TAG_V2_TEAM_DATASET_TAG_KEY
+          );
+        }
+      }
+
+      const addOptionsCaptured = await captureRolledBackTx((tx) =>
+        repo.addOptions({
+          id: bulkTag._id,
+          teamId,
+          datasetId,
+          options: ['explain-new-opt'],
+          tx
+        })
       );
-      expect(deleteByDsPlan).toContain('fg_ds_tag_v2_opt_team_ds');
+      const addOptionsExplains = await explainQueries(addOptionsCaptured);
+      expect(addOptionsExplains.length).toBeGreaterThanOrEqual(3);
+      for (const entry of addOptionsExplains) {
+        expect(entry.plan, entry.sql).not.toContain('TABLE FULL SCAN');
+      }
+      const maxPosExplain = addOptionsExplains.find((entry) => /max\(/i.test(entry.sql));
+      expect(maxPosExplain?.plan).toContain('fg_ds_tag_v2_opt_tag_pos');
+
+      const deleteByDsCaptured = await captureRolledBackTx((tx) =>
+        repo.deleteByDatasets({ teamId, datasetIds: [datasetId], tx })
+      );
+      const deleteByDsExplains = await explainQueries(deleteByDsCaptured);
+      const deleteOptionsExplain = deleteByDsExplains.find(
+        (entry) =>
+          /delete from `dataset_collection_tag_v2_options`/i.test(entry.sql) &&
+          /`tag_id` in \(/i.test(entry.sql)
+      );
+      expect(deleteOptionsExplain).toBeDefined();
+      for (const entry of deleteByDsExplains) {
+        expect(entry.plan, entry.sql).not.toContain('TABLE FULL SCAN');
+      }
+      expect(deleteOptionsExplain?.plan).toMatch(
+        /dataset_collection_tag_v2_options\(fg_ds_tag_v2_opt_[a-z0-9_]+\)/
+      );
 
       await repo.deleteById({ id: bulkTag._id, teamId, datasetId });
       const remainingBulkOpts = (
@@ -1563,7 +1713,7 @@ describe.each(
       ).rows[0] as { cnt: string | number };
       expect(Number(remainingDsOpts.cnt)).toBe(0);
     }
-  });
+  }, 60_000);
 });
 
 describe('DatasetCollectionTagV2Repository MongoDB legacy upgrade, bidirectional compat & explain', () => {
