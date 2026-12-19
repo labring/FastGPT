@@ -20,8 +20,7 @@ import {
   PersistedDateSchema
 } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
-import { runInTransaction } from '../../../transaction';
-import type { DbReadOptions, DbSession, DbWriteOptions } from '../../../types';
+import type { DbReadOptions, DbWriteOptions } from '../../../types';
 import {
   CreateTeamWriteSchema,
   DEFAULT_TEAM_PAGE_LIMIT,
@@ -1246,17 +1245,14 @@ export class OceanBaseTeamRepository
   }: { id: string; data: UpdateTeamSettingsWriteInput } & DbWriteOptions): Promise<{
     previousAvatar?: string;
   } | null> {
-    const executor = this.db(tx);
-    void executor;
+    const writeTx = this.prepareWriteTx(tx);
     const parsed = UpdateTeamSettingsWriteSchema.parse(data);
     const normalizedId = this.tryNormalizeId(id);
     if (normalizedId === null) {
       return null;
     }
 
-    const executeUpdate = async (
-      activeTx: DbSession
-    ): Promise<{ previousAvatar?: string } | null> => {
+    return writeTx.run(async (executor, activeTx) => {
       const lockedRows = await this.selectForUpdate({
         tx: activeTx,
         skipLocked: false,
@@ -1312,7 +1308,7 @@ export class OceanBaseTeamRepository
       }
 
       if (Object.keys(updateValues).length > 0) {
-        await this.db(activeTx)
+        await executor
           .updateTable(TeamTableName)
           .set(updateValues)
           .where('_id', '=', normalizedId)
@@ -1320,14 +1316,6 @@ export class OceanBaseTeamRepository
       }
 
       return omitUndefinedFields({ previousAvatar });
-    };
-
-    if (tx !== undefined) {
-      return executeUpdate(tx);
-    }
-    return runInTransaction(executeUpdate, {
-      dialect: 'oceanbase',
-      datasource: this.datasource
     });
   }
 
@@ -1336,14 +1324,13 @@ export class OceanBaseTeamRepository
     notificationAccount,
     tx
   }: { id: string; notificationAccount: string } & DbWriteOptions): Promise<TeamOwnerDTO | null> {
-    const executor = this.db(tx);
-    void executor;
+    const writeTx = this.prepareWriteTx(tx);
     const normalizedId = this.tryNormalizeId(id);
     if (normalizedId === null) {
       return null;
     }
 
-    const executeUpdate = async (activeTx: DbSession): Promise<TeamOwnerDTO | null> => {
+    return writeTx.run(async (executor, activeTx) => {
       const locked = await this.selectForUpdate({
         tx: activeTx,
         skipLocked: false,
@@ -1355,7 +1342,7 @@ export class OceanBaseTeamRepository
         return null;
       }
 
-      await this.db(activeTx)
+      await executor
         .updateTable(TeamTableName)
         .set({
           notification_account: notificationAccount,
@@ -1368,14 +1355,6 @@ export class OceanBaseTeamRepository
         { _id: existing._id, ownerId: existing.owner_id ?? undefined },
         TeamOwnerReadSchema
       );
-    };
-
-    if (tx !== undefined) {
-      return executeUpdate(tx);
-    }
-    return runInTransaction(executeUpdate, {
-      dialect: 'oceanbase',
-      datasource: this.datasource
     });
   }
 
@@ -1384,14 +1363,13 @@ export class OceanBaseTeamRepository
     notificationAccount,
     tx
   }: { ownerId: string; notificationAccount: string } & DbWriteOptions): Promise<boolean> {
-    const executor = this.db(tx);
-    void executor;
+    const writeTx = this.prepareWriteTx(tx);
     const normalizedOwnerId = this.tryNormalizeId(ownerId);
     if (normalizedOwnerId === null) {
       return false;
     }
 
-    const executeUpdate = async (activeTx: DbSession): Promise<boolean> => {
+    return writeTx.run(async (executor, activeTx) => {
       const locked = await this.selectForUpdate({
         tx: activeTx,
         skipLocked: false,
@@ -1410,7 +1388,7 @@ export class OceanBaseTeamRepository
         return false;
       }
 
-      const res = await this.db(activeTx)
+      const res = await executor
         .updateTable(TeamTableName)
         .set({
           notification_account: notificationAccount,
@@ -1420,14 +1398,6 @@ export class OceanBaseTeamRepository
         .executeTakeFirst();
 
       return Number(res.numChangedRows ?? res.numUpdatedRows ?? 0n) > 0;
-    };
-
-    if (tx !== undefined) {
-      return executeUpdate(tx);
-    }
-    return runInTransaction(executeUpdate, {
-      dialect: 'oceanbase',
-      datasource: this.datasource
     });
   }
 
@@ -1542,14 +1512,13 @@ export class OceanBaseTeamRepository
     id,
     tx
   }: { id: string } & DbWriteOptions): Promise<number | null> {
-    const executor = this.db(tx);
-    void executor;
+    const writeTx = this.prepareWriteTx(tx);
     const normalizedId = this.tryNormalizeId(id);
     if (normalizedId === null) {
       return null;
     }
 
-    const executeClaim = async (activeTx: DbSession): Promise<number | null> => {
+    return writeTx.run(async (executor, activeTx) => {
       const locked = await this.selectForUpdate({
         tx: activeTx,
         skipLocked: false,
@@ -1571,7 +1540,7 @@ export class OceanBaseTeamRepository
         TeamClaimedBalanceReadSchema
       ).balance;
 
-      const res = await this.db(activeTx)
+      const res = await executor
         .updateTable(TeamTableName)
         .set({ balance: 0 })
         .where('_id', '=', normalizedId)
@@ -1579,14 +1548,6 @@ export class OceanBaseTeamRepository
         .executeTakeFirst();
 
       return Number(res.numUpdatedRows ?? 0n) > 0 ? claimedBalance : null;
-    };
-
-    if (tx !== undefined) {
-      return executeClaim(tx);
-    }
-    return runInTransaction(executeClaim, {
-      dialect: 'oceanbase',
-      datasource: this.datasource
     });
   }
 

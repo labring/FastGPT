@@ -5,6 +5,7 @@ import { hashStr } from '@fastgpt/global/common/string/tools';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { LangEnum } from '@fastgpt/global/common/i18n/type';
 import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
+import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
 import { UserTagsEnum } from '@fastgpt/global/support/user/type';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbUniqueConflictError } from '@fastgpt/dal/db/errors';
@@ -12,6 +13,8 @@ import { syncMongoCollectionIndexes } from '@fastgpt/dal/db/mongo/indexSync';
 import { DEFAULT_MONGO_INSERT_CHUNK_SIZE } from '@fastgpt/dal/db/mongo/query';
 import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
+import { UserAccountRepoToken } from '@fastgpt/dal/db/repos/userAccount/repo';
 import {
   hashUserPasswordForStorage,
   type UserRepository
@@ -27,6 +30,16 @@ import {
 } from '@fastgpt/dal/testing';
 import { UserCollectionName, userMongoCollection } from '../../../../db/repos/user/mongo/schema';
 import { USER_OCEANBASE_DDL, UserTableName } from '../../../../db/repos/user/oceanbase/table';
+import { teamMemberMongoCollection } from '../../../../db/repos/teamMember/mongo/schema';
+import {
+  TEAM_MEMBER_OCEANBASE_DDL,
+  TeamMemberTableName
+} from '../../../../db/repos/teamMember/oceanbase/table';
+import { userAccountMongoCollection } from '../../../../db/repos/userAccount/mongo/schema';
+import {
+  USER_ACCOUNT_OCEANBASE_DDL,
+  UserAccountTableName
+} from '../../../../db/repos/userAccount/oceanbase/table';
 
 const backends = createContractBackends({
   mongoCollections: [userMongoCollection],
@@ -979,3 +992,137 @@ describe('UserRepository MongoDB explain & index upgrade', () => {
     }
   }, 60_000);
 });
+
+const ssoLongUsernameBackends = createContractBackends({
+  mongoCollections: [userMongoCollection, teamMemberMongoCollection, userAccountMongoCollection],
+  oceanBaseTables: [UserTableName, TeamMemberTableName, UserAccountTableName],
+  oceanBaseDdls: [USER_OCEANBASE_DDL, TEAM_MEMBER_OCEANBASE_DDL, USER_ACCOUNT_OCEANBASE_DDL]
+});
+
+describe.each(ssoLongUsernameBackends)(
+  'SSO long username end-to-end contract ($name)',
+  (backend) => {
+    let ctx!: ContractBackendContext;
+
+    beforeAll(async () => {
+      ctx = await backend.setup();
+    }, 60_000);
+
+    afterAll(async () => {
+      await backend.teardown();
+    });
+
+    beforeEach(async () => {
+      await ctx.clearAll();
+    });
+
+    it('persists, reads, deduplicates with trailing-space exactness, creates member fallback name, and binds 256-char and 1024-char SSO usernames', async () => {
+      const userRepo = injectRepo(UserRepoToken);
+      const teamMemberRepo = injectRepo(TeamMemberRepoToken);
+      const userAccountRepo = injectRepo(UserAccountRepoToken);
+      const teamId = createEntityId();
+
+      const username256 = `sso256-${'a'.repeat(249)}`;
+      const username256WithSpace = `${username256} `;
+      const username1024 = `sso1024-${'b'.repeat(1016)}`;
+      expect(username256.length).toBe(256);
+      expect(username1024.length).toBe(1024);
+
+      const createdUsers = await userRepo.createMany({
+        items: [
+          { username: username256 },
+          { username: username256WithSpace },
+          { username: username1024 }
+        ]
+      });
+      expect(createdUsers.map((u) => u.username)).toEqual([
+        username256,
+        username256WithSpace,
+        username1024
+      ]);
+
+      const [u256, u256Space, u1024] = createdUsers;
+      expect((await userRepo.findDetailById({ id: u256._id }))?.username).toBe(username256);
+      expect(await userRepo.findIdByUsername({ username: username256 })).toBe(u256._id);
+      expect(await userRepo.findIdByUsername({ username: username256WithSpace })).toBe(
+        u256Space._id
+      );
+      expect(await userRepo.existsByUsername({ username: username1024 })).toBe(true);
+      expect(await userRepo.existsByUsername({ username: `${username1024} ` })).toBe(false);
+
+      const idMap = await userRepo.findUserIdMapByUsernames({
+        usernames: [username256, username256WithSpace, username1024]
+      });
+      expect(idMap.get(u256._id)).toBe(username256);
+      expect(idMap.get(u256Space._id)).toBe(username256WithSpace);
+      expect(idMap.get(u1024._id)).toBe(username1024);
+
+      const matchedList = await userRepo.listUsernamesByUsernames({
+        usernames: [username256, username1024]
+      });
+      expect(matchedList.map((u) => u.username).sort()).toEqual([username1024, username256]);
+
+      await expect(userRepo.create({ data: { username: username256 } })).rejects.toSatisfy(
+        (error: unknown) =>
+          error instanceof DbUniqueConflictError && error.constraint === 'username'
+      );
+      await expect(userRepo.create({ data: { username: username1024 } })).rejects.toSatisfy(
+        (error: unknown) =>
+          error instanceof DbUniqueConflictError && error.constraint === 'username'
+      );
+
+      // 同步建号未下发有效成员名时回落为长 username 写入 team_members.name
+      const createdMembers = await teamMemberRepo.createMany({
+        items: [
+          {
+            teamId,
+            userId: u256._id,
+            name: username256,
+            nameSortKey: '0:sso256',
+            isSetMemberName: false,
+            status: TeamMemberStatusEnum.active
+          },
+          {
+            teamId,
+            userId: u1024._id,
+            name: username1024,
+            nameSortKey: '0:sso1024',
+            isSetMemberName: false,
+            status: TeamMemberStatusEnum.active
+          }
+        ]
+      });
+      expect(createdMembers.map((m) => m.name)).toEqual([username256, username1024]);
+      expect(
+        (await teamMemberRepo.findByTeamAndId({ teamId, id: createdMembers[1]._id }))?.name
+      ).toBe(username1024);
+
+      // 批量绑定外部账号
+      const bindResult = await userAccountRepo.bulkBind({
+        items: [
+          {
+            userId: u256._id,
+            type: 'sso',
+            externalId: username256,
+            rawUsername: username256
+          },
+          {
+            userId: u1024._id,
+            type: 'sso',
+            externalId: username1024,
+            rawUsername: username1024
+          }
+        ]
+      });
+      expect(bindResult).toEqual({ boundCount: 2, existingCount: 0 });
+      expect(
+        (await userAccountRepo.findByIdentity({ type: 'sso', externalId: username1024 }))?.userId
+      ).toBe(u1024._id);
+      const foundBindings = await userAccountRepo.findByIdentities({
+        type: 'sso',
+        externalIds: [username256, username1024]
+      });
+      expect(foundBindings.map((b) => b.externalId).sort()).toEqual([username1024, username256]);
+    });
+  }
+);

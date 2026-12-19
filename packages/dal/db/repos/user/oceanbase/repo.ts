@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { sql, type SqlBool } from 'kysely';
 import z from 'zod';
 import { LangEnum } from '@fastgpt/global/common/i18n/type';
@@ -17,6 +18,8 @@ import {
 import { ALLOWED_AUTH_USER_STATUSES, hasStoredPassword } from '@fastgpt/global/support/user/utils';
 import { DbUniqueConflictError } from '../../../errors';
 import {
+  chunkOceanBaseByParamBudget,
+  DEFAULT_OCEANBASE_MAX_BIND_PARAMS,
   escapeOceanBaseLikePattern,
   OceanBaseRepositoryBase,
   parseOceanBaseJsonColumn,
@@ -30,7 +33,6 @@ import {
   PersistedDateSchema
 } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
-import { runInTransaction } from '../../../transaction';
 import type { DbReadOptions, DbSession, DbWriteOptions } from '../../../types';
 import {
   CreateUserWriteSchema,
@@ -82,7 +84,24 @@ import {
   type UserUsernameDTO
 } from '../repo.type';
 import { AggregateRegistrationArgsSchema } from '../shared';
-import { UserTableName, type UserDatabase, type UserOceanBaseRow } from './table';
+import {
+  UserTableName,
+  type UserDatabase,
+  type UserInsertRow,
+  type UserOceanBaseRow
+} from './table';
+
+const hashUsername = (username: string): string =>
+  createHash('sha256').update(username, 'utf8').digest('hex');
+
+// 先命中 STORED SHA-256 哈希唯一索引，再按 BINARY 字节精确比对，规避 utf8mb4_bin PAD SPACE 尾空格误撞与哈希碰撞。
+const exactUsernameEquals = (username: string) =>
+  sql<SqlBool>`CAST(${sql.ref('username')} AS BINARY) = ${Buffer.from(username, 'utf8')}`;
+
+const exactUsernameIn = (usernames: readonly string[]) =>
+  sql<SqlBool>`CAST(${sql.ref('username')} AS BINARY) IN (${sql.join(
+    usernames.map((username) => Buffer.from(username, 'utf8'))
+  )})`;
 
 const USER_ID_CURSOR_BATCH_DEFAULT = 1000;
 
@@ -208,7 +227,7 @@ export class OceanBaseUserRepository
     return row.contact_is_null === 1 ? null : undefined;
   }
 
-  private mapFullRow(row: UserOceanBaseRow) {
+  private mapFullRow(row: UserInsertRow) {
     const parsedMeta = parseOceanBaseJsonColumn(row.meta);
     const normalizedMeta = isPlainRecord(parsedMeta)
       ? {
@@ -240,7 +259,7 @@ export class OceanBaseUserRepository
     };
   }
 
-  private buildCreateRow(input: CreateUserWriteInput): UserOceanBaseRow {
+  private buildCreateRow(input: CreateUserWriteInput): UserInsertRow {
     const parsed = CreateUserWriteSchema.parse(input);
     const id = parsed._id !== undefined ? normalizeEntityId(parsed._id) : createEntityId();
     const cleanedFastgptSem =
@@ -290,7 +309,8 @@ export class OceanBaseUserRepository
     const row = await executor
       .selectFrom(UserTableName)
       .select(['_id'])
-      .where('username', '=', username)
+      .where('username_hash', '=', hashUsername(username))
+      .where(() => exactUsernameEquals(username))
       .limit(1)
       .executeTakeFirst();
 
@@ -517,7 +537,8 @@ export class OceanBaseUserRepository
         'contact_is_null',
         'fastgpt_sem'
       ])
-      .where('username', '=', username)
+      .where('username_hash', '=', hashUsername(username))
+      .where(() => exactUsernameEquals(username))
       .limit(1)
       .executeTakeFirst();
 
@@ -562,7 +583,8 @@ export class OceanBaseUserRepository
         'contact_is_null',
         'fastgpt_sem'
       ])
-      .where('username', '=', username)
+      .where('username_hash', '=', hashUsername(username))
+      .where(() => exactUsernameEquals(username))
       .where('password', '=', encodedPassword)
       .limit(1)
       .executeTakeFirst();
@@ -845,7 +867,8 @@ export class OceanBaseUserRepository
     const row = await executor
       .selectFrom(UserTableName)
       .select(['_id'])
-      .where('username', '=', username)
+      .where('username_hash', '=', hashUsername(username))
+      .where(() => exactUsernameEquals(username))
       .limit(1)
       .executeTakeFirst();
 
@@ -938,11 +961,16 @@ export class OceanBaseUserRepository
     }
 
     const rows: UserUsernameDTO[] = [];
-    for (const chunk of this.chunkBatch(uniqueUsernames)) {
+    for (const chunk of chunkOceanBaseByParamBudget({
+      items: uniqueUsernames,
+      estimateParams: () => 2,
+      maxParams: DEFAULT_OCEANBASE_MAX_BIND_PARAMS
+    })) {
       const chunkRows = await executor
         .selectFrom(UserTableName)
         .select(['_id', 'username'])
-        .where('username', 'in', chunk)
+        .where('username_hash', 'in', chunk.map(hashUsername))
+        .where(() => exactUsernameIn(chunk))
         .execute();
       rows.push(...this.parseList(chunkRows, UserUsernameReadSchema));
     }
@@ -986,11 +1014,16 @@ export class OceanBaseUserRepository
     }
 
     const results: UserUsernameDTO[] = [];
-    for (const chunk of this.chunkBatch(uniqueUsernames)) {
+    for (const chunk of chunkOceanBaseByParamBudget({
+      items: uniqueUsernames,
+      estimateParams: () => 2,
+      maxParams: DEFAULT_OCEANBASE_MAX_BIND_PARAMS
+    })) {
       const rows = await executor
         .selectFrom(UserTableName)
         .select(['_id', 'username'])
-        .where('username', 'in', chunk)
+        .where('username_hash', 'in', chunk.map(hashUsername))
+        .where(() => exactUsernameIn(chunk))
         .execute();
       results.push(...this.parseList(rows, UserUsernameReadSchema));
     }
@@ -1494,10 +1527,17 @@ export class OceanBaseUserRepository
 
     const rows = items.map((item) => this.buildCreateRow(item));
     try {
-      await this.insertChunked({
-        rows,
-        tx
-      });
+      for (const chunk of chunkOceanBaseByParamBudget({
+        items: rows,
+        estimateParams: (row) => Object.keys(row).length,
+        maxParams: DEFAULT_OCEANBASE_MAX_BIND_PARAMS
+      })) {
+        await this.insertChunked({
+          rows: chunk,
+          chunkSize: chunk.length,
+          tx
+        });
+      }
     } catch (error) {
       this.mapUsernameConflict(error);
     }
@@ -1567,7 +1607,9 @@ export class OceanBaseUserRepository
       .where('_id', '=', normalizedId);
 
     if (requireUsername !== undefined) {
-      query = query.where('username', '=', requireUsername);
+      query = query
+        .where('username_hash', '=', hashUsername(requireUsername))
+        .where(() => exactUsernameEquals(requireUsername));
     }
 
     if (validExpectedStatus !== undefined) {
@@ -1607,7 +1649,7 @@ export class OceanBaseUserRepository
       return false;
     }
 
-    const updateValues: Partial<UserOceanBaseRow> = {};
+    const updateValues: Partial<UserInsertRow> = {};
     if (parsed.username !== undefined) {
       updateValues.username = parsed.username;
     }
@@ -1693,12 +1735,19 @@ export class OceanBaseUserRepository
     activated: boolean;
     tx?: DbSession;
   }): Promise<boolean> {
-    const executeUpdate = async (activeTx: DbSession): Promise<boolean> => {
+    const writeTx = this.prepareWriteTx(tx);
+    return writeTx.run(async (executor, activeTx) => {
       const locked = await this.selectForUpdate({
         tx: activeTx,
         skipLocked: false,
-        buildQuery: (db) =>
-          db.selectFrom(UserTableName).select(['_id', 'meta']).where(whereField, '=', whereValue)
+        buildQuery: (db) => {
+          const base = db.selectFrom(UserTableName).select(['_id', 'meta']);
+          return whereField === 'username'
+            ? base
+                .where('username_hash', '=', hashUsername(whereValue))
+                .where(() => exactUsernameEquals(whereValue))
+            : base.where('_id', '=', whereValue);
+        }
       });
       const existing = locked[0];
       if (existing === undefined) {
@@ -1710,7 +1759,7 @@ export class OceanBaseUserRepository
         ? { ...rawMeta, isActivatedWecomLicense: activated }
         : { isActivatedWecomLicense: activated };
 
-      await this.db(activeTx)
+      await executor
         .updateTable(UserTableName)
         .set({
           wecom_license_activated: activated ? 1 : 0,
@@ -1720,14 +1769,6 @@ export class OceanBaseUserRepository
         .execute();
 
       return true;
-    };
-
-    if (tx !== undefined) {
-      return executeUpdate(tx);
-    }
-    return runInTransaction(executeUpdate, {
-      dialect: 'oceanbase',
-      datasource: this.datasource
     });
   }
 
