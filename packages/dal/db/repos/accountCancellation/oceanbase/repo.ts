@@ -243,7 +243,7 @@ export class OceanBaseAccountCancellationRepository
     userId: string;
     tx?: DbSession;
   }): Promise<AccountCancellationDTO | null> {
-    const executor = this.db(tx);
+    const { run: runWriteTx } = this.prepareWriteTx(tx);
     const normalizedId = this.tryNormalizeId(id);
     const normalizedUserId = this.tryNormalizeId(userId);
     if (normalizedId === null || normalizedUserId === null) {
@@ -277,11 +277,7 @@ export class OceanBaseAccountCancellationRepository
     };
 
     // 无外部事务时自启事务包裹 CAS 更新与回读，防止提交后被并发状态流转覆盖导致回读失真。
-    return this.runWithTx({
-      tx,
-      executor,
-      fn: executeClaim
-    });
+    return runWriteTx(executeClaim);
   }
 
   async updateStatusIfMatches({

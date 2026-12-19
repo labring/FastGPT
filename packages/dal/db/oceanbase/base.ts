@@ -34,9 +34,6 @@ const MAX_ERROR_CAUSE_DEPTH = 5;
 const OCEANBASE_DUP_KEY_TRAILING_RE =
   /\bfor key\s+'(?:(?:[A-Za-z0-9_$]+\.)?([A-Za-z0-9_$]+)\.)?([A-Za-z0-9_$]+)'\s*$/i;
 
-/** 使用非反斜杠转义符 `!` 转义 SQL `LIKE` 模式中的元字符（`!`、`%`、`_`），须与 `ESCAPE '!'` 配对使用。 */
-export const escapeSqlLike = (value: string): string => value.replace(/[!%_]/g, '!$&');
-
 /**
  * 将 UTF-8 字符串按字节绑定（`mysql2` 文本协议输出十六进制字面量 `X'...'`）并显式转为 `utf8mb4_bin`，
  * 规避会话开启 `NO_BACKSLASH_ESCAPES` 时字符串参数反斜杠翻倍导致的漏匹配，同时兼容前缀索引范围扫描。

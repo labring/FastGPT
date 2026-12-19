@@ -14,7 +14,6 @@ import {
   DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
   DEFAULT_OCEANBASE_MAX_BIND_PARAMS,
   escapeOceanBaseLikePattern,
-  escapeSqlLike,
   extractOceanBaseDuplicateKeyName,
   isOceanBaseUniqueConflictOnKey,
   MAX_OCEANBASE_BIND_PARAMS,
@@ -310,16 +309,6 @@ class TestHelperOceanBaseRepository extends OceanBaseRepositoryBase<
       .execute();
   }
 
-  runWithTxHelper<T>(params: {
-    tx?: DbSession;
-    fn: (activeTx: DbSession, hasExecutor: boolean) => Promise<T>;
-  }) {
-    return this.runWithTx({
-      tx: params.tx,
-      fn: (activeExecutor, activeTx) => params.fn(activeTx, activeExecutor !== undefined)
-    });
-  }
-
   checkIsInActiveTransaction(tx?: DbSession): boolean {
     return this.isInActiveTransaction(tx);
   }
@@ -424,10 +413,7 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
     expect(extractOceanBaseDuplicateKeyName(mongoDup)).toBeUndefined();
   });
 
-  it('escapes SQL LIKE wildcards, hashes UTF-8 consistently, and enforces runtime ownership in runWithTx', async () => {
-    expect(escapeSqlLike('a!b\\c%d_e')).toBe('a!!b\\c!%d!_e');
-    expect(escapeSqlLike('!%_')).toBe('!!!%!_');
-
+  it('binds UTF-8/binary buffers, hashes UTF-8 consistently, and enforces transaction checks in isInActiveTransaction', async () => {
     const codecMock = createMockOceanBaseKysely(() => ({ rows: [] }));
     const utf8BinCompiled = sqlOceanBaseUtf8Bin('a\\b').compile(codecMock.db);
     expect(utf8BinCompiled.sql).toBe('CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin');
@@ -441,13 +427,11 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
     expect(hashStr('QA ')).toBe('e590ad2e320564119e576d02c630c4d0722eb96b507f906c9349e97067be8bb4');
 
     const mock = createMockOceanBaseKysely(() => ({ rows: [], numAffectedRows: BigInt(1) }));
-    const txRunnerSpy = vi.fn(async ({ execute }) => execute(mock.db));
     configureDbRuntime({
       dialect: 'oceanbase',
       mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
       oceanBaseExecutorResolver: ({ nativeTx }) =>
-        (nativeTx as typeof mock.db | undefined) ?? mock.db,
-      transactionRunner: txRunnerSpy
+        (nativeTx as typeof mock.db | undefined) ?? mock.db
     });
 
     const repo = new TestHelperOceanBaseRepository();
@@ -483,7 +467,6 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
       wrongDatasourceTx.dispose('aborted');
     }
 
-    // 1. 传入活跃外部 tx 时直接复用，不新开事务
     const externalManaged = createManagedDbSession({
       dialect: 'oceanbase',
       datasource: 'main',
@@ -491,49 +474,10 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
     });
     try {
       expect(repo.checkIsInActiveTransaction(externalManaged.session)).toBe(true);
-      const reused = await repo.runWithTxHelper({
-        tx: externalManaged.session,
-        fn: async (activeTx, hasExecutor) => {
-          expect(activeTx).toBe(externalManaged.session);
-          expect(hasExecutor).toBe(true);
-          return 'reused';
-        }
-      });
-      expect(reused).toBe('reused');
-      expect(txRunnerSpy).not.toHaveBeenCalled();
     } finally {
       externalManaged.dispose('committed');
     }
     expect(() => repo.checkIsInActiveTransaction(externalManaged.session)).toThrow(
-      DbConfigurationError
-    );
-
-    // 2. 未传 tx 时在当前活跃 runtime 开启隐式 OceanBase 事务
-    const implicit = await repo.runWithTxHelper({
-      fn: async (activeTx, hasExecutor) => {
-        expect(activeTx.dialect).toBe('oceanbase');
-        expect(hasExecutor).toBe(true);
-        return 'implicit';
-      }
-    });
-    expect(implicit).toBe('implicit');
-    expect(txRunnerSpy).toHaveBeenCalledTimes(1);
-
-    // 3. 当活跃 runtime 已切换或原 runtime 已关闭时，runWithTx fail-closed 拒绝开启隐式事务
-    const isolatedRuntime = new DbRuntime({
-      dialect: 'oceanbase',
-      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
-      oceanBaseExecutorResolver: () => mock.db,
-      transactionRunner: txRunnerSpy
-    });
-    const staleRepo = new TestHelperOceanBaseRepository(isolatedRuntime);
-    await expect(staleRepo.runWithTxHelper({ fn: async () => 'unreachable' })).rejects.toThrow(
-      DbConfigurationError
-    );
-    await isolatedRuntime.close();
-
-    await closeDbRuntime();
-    await expect(repo.runWithTxHelper({ fn: async () => 'unreachable' })).rejects.toThrow(
       DbConfigurationError
     );
   });

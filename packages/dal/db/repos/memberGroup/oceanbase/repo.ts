@@ -9,10 +9,10 @@ import { PaginationPageSizeLimit } from '@fastgpt/global/openapi/api';
 import { DefaultGroupName } from '@fastgpt/global/support/user/team/group/constant';
 import { DbTransactionConflictError } from '../../../errors';
 import {
-  escapeSqlLike,
+  escapeOceanBaseLikePattern,
   OceanBaseRepositoryBase,
-  sqlOceanBaseBinary,
-  sqlOceanBaseUtf8Bin
+  sqlLikeWithEscape,
+  sqlOceanBaseBinary
 } from '../../../oceanbase/base';
 import { clampQueryLimit, clampQueryOffset, dedupeNonEmptyStrings } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
@@ -92,8 +92,11 @@ const buildExactGroupNameJsonTablePredicate = (names: readonly string[]) => {
   )`;
 };
 
-const buildNameContainsSearchPredicate = (escapedSearch: string) =>
-  sql<SqlBool>`LOWER(\`name\`) LIKE CONCAT('%', LOWER(${sqlOceanBaseUtf8Bin(escapedSearch)}), '%') ESCAPE '!'`;
+const buildNameContainsSearchPredicate = (searchKey: string) =>
+  sqlLikeWithEscape(
+    sql`LOWER(\`name\`)`,
+    `%${escapeOceanBaseLikePattern(searchKey.toLowerCase())}%`
+  );
 
 const notDefaultGroupPredicate = sql<SqlBool>`CAST(\`name\` AS BINARY) != ${sqlOceanBaseBinary(DefaultGroupName)}`;
 
@@ -519,10 +522,9 @@ export class OceanBaseMemberGroupRepository
       .selectFrom(MemberGroupTableName)
       .select(MEMBER_GROUP_COLUMNS)
       .where('team_id', '=', normalizedTeamId)
-      .$if(searchKey !== undefined && searchKey.length > 0, (qb) => {
-        const escapedSearch = escapeSqlLike(searchKey ?? '');
-        return qb.where(buildNameContainsSearchPredicate(escapedSearch));
-      })
+      .$if(searchKey !== undefined && searchKey.length > 0, (qb) =>
+        qb.where(buildNameContainsSearchPredicate(searchKey ?? ''))
+      )
       .orderBy('update_time', 'desc')
       .orderBy('_id', 'desc')
       .$if(safeLimit !== undefined, (qb) => qb.limit(safeLimit ?? 30))
@@ -558,13 +560,11 @@ export class OceanBaseMemberGroupRepository
     });
 
     const hasSearchKey = searchKey !== undefined && searchKey.length > 0;
-    const escapedSearch = hasSearchKey ? escapeSqlLike(searchKey) : undefined;
     const exactNames = hasSearchKey ? dedupeNonEmptyStrings(includeExactNames ?? []) : [];
 
     // 计数与列表复用同一套单条 SQL 谓词（经 runReadPair 在活跃 tx 内串行、无 tx 时并发），
     // 确保单页 SELECT 处于单一 MVCC 快照内，避免无事务并发改名造成漏行或按旧 ID 回表返回不匹配行。
-    const searchPredicate =
-      escapedSearch !== undefined ? buildNameContainsSearchPredicate(escapedSearch) : undefined;
+    const searchPredicate = hasSearchKey ? buildNameContainsSearchPredicate(searchKey) : undefined;
     const combinedPredicate =
       searchPredicate !== undefined && exactNames.length > 0
         ? (eb: ExpressionBuilder<MemberGroupDatabase, typeof MemberGroupTableName>) =>
@@ -657,7 +657,7 @@ export class OceanBaseMemberGroupRepository
     teamId: string;
     data: UpdateMemberGroupWriteInput;
   } & DbWriteOptions): Promise<MemberGroupUpdateBeforeDTO | null> {
-    const executor = this.db(tx);
+    const { run: runWriteTx } = this.prepareWriteTx(tx);
     const normalizedId = this.tryNormalizeId(id);
     const normalizedTeamId = this.tryNormalizeId(teamId);
     if (normalizedId === null || normalizedTeamId === null) {
@@ -710,11 +710,7 @@ export class OceanBaseMemberGroupRepository
       );
     };
 
-    return this.runWithTx({
-      tx,
-      executor,
-      fn: executeUpdate
-    });
+    return runWriteTx(executeUpdate);
   }
 
   async updateDefaultGroupAvatar({

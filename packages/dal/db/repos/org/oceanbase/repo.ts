@@ -9,8 +9,9 @@ import { getNanoid, hashStr } from '@fastgpt/global/common/string/tools';
 import { PaginationPageSizeLimit } from '@fastgpt/global/openapi/api';
 import {
   DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
-  escapeSqlLike,
+  escapeOceanBaseLikePattern,
   OceanBaseRepositoryBase,
+  sqlLikeWithEscape,
   sqlOceanBaseBinary,
   sqlOceanBaseUtf8Bin
 } from '../../../oceanbase/base';
@@ -91,20 +92,19 @@ const buildExactPathIdInPredicate = (
   ]);
 
 const buildPathPrefixPredicate = (pathPrefix: string) => {
-  const escapedPrefix = escapeSqlLike(pathPrefix);
+  const escapedPrefix = escapeOceanBaseLikePattern(pathPrefix);
   if (pathPrefix.endsWith('/')) {
-    const pattern = `${escapedPrefix}%`;
-    return sql<SqlBool>`\`path\` LIKE ${sqlOceanBaseUtf8Bin(pattern)} ESCAPE '!'`;
+    return sqlLikeWithEscape('path', `${escapedPrefix}%`);
   }
   const prefixPattern = `${escapedPrefix}%`;
   const childPrefixPattern = `${escapedPrefix}/%`;
   return (eb: ExpressionBuilder<OrgDatabase, typeof OrgTableName>) =>
     // 前置公共 LIKE 谓词让 SeekDB 命中 fg_torg_team_path(team_id, path(191)) 范围扫描，避免 OR 分支退化为扫描整个 team_id。
     eb.and([
-      sql<SqlBool>`\`path\` LIKE ${sqlOceanBaseUtf8Bin(prefixPattern)} ESCAPE '!'`,
+      sqlLikeWithEscape('path', prefixPattern),
       eb.or([
         buildExactPathPredicate(eb, pathPrefix),
-        sql<SqlBool>`\`path\` LIKE ${sqlOceanBaseUtf8Bin(childPrefixPattern)} ESCAPE '!'`
+        sqlLikeWithEscape('path', childPrefixPattern)
       ])
     ]);
 };
@@ -782,12 +782,14 @@ export class OceanBaseOrgRepository
       .select(ORG_COLUMNS)
       .where('team_id', '=', normalizedTeamId)
       .$if(path !== undefined, (qb) => qb.where((eb) => buildExactPathPredicate(eb, path ?? '')))
-      .$if(searchKey !== undefined && searchKey.length > 0, (qb) => {
-        const escapedSearch = escapeSqlLike(searchKey ?? '');
-        return qb.where(
-          sql<SqlBool>`LOWER(\`name\`) LIKE CONCAT('%', LOWER(${sqlOceanBaseUtf8Bin(escapedSearch)}), '%') ESCAPE '!'`
-        );
-      })
+      .$if(searchKey !== undefined && searchKey.length > 0, (qb) =>
+        qb.where(
+          sqlLikeWithEscape(
+            sql`LOWER(\`name\`)`,
+            `%${escapeOceanBaseLikePattern((searchKey ?? '').toLowerCase())}%`
+          )
+        )
+      )
       .orderBy('_id', 'asc')
       .$if(safeLimit !== undefined, (qb) => qb.limit(safeLimit ?? 10))
       .execute();
@@ -892,7 +894,7 @@ export class OceanBaseOrgRepository
     teamId: string;
     data: UpdateOrgWriteInput;
   } & DbWriteOptions): Promise<OrgUpdateBeforeDTO | null> {
-    const executor = this.db(tx);
+    const { run: runWriteTx } = this.prepareWriteTx(tx);
     const normalizedId = this.tryNormalizeId(id);
     const normalizedTeamId = this.tryNormalizeId(teamId);
     if (normalizedId === null || normalizedTeamId === null) {
@@ -942,11 +944,7 @@ export class OceanBaseOrgRepository
       );
     };
 
-    return this.runWithTx({
-      tx,
-      executor,
-      fn: executeUpdate
-    });
+    return runWriteTx(executeUpdate);
   }
 
   async updatePaths({
@@ -957,7 +955,7 @@ export class OceanBaseOrgRepository
     teamId: string;
     updates: readonly UpdateOrgPathItemWriteInput[];
   } & DbWriteOptions): Promise<number> {
-    const executor = this.db(tx);
+    const { run: runWriteTx } = this.prepareWriteTx(tx);
     const normalizedTeamId = this.tryNormalizeId(teamId);
     if (normalizedTeamId === null || updates.length === 0) {
       return 0;
@@ -987,11 +985,7 @@ export class OceanBaseOrgRepository
     };
 
     // 即使外部未传事务，组织树移动仍需原子更新整棵子树路径，避免部分后代写入后中断造成树结构撕裂。
-    return this.runWithTx({
-      tx,
-      executor,
-      fn: executeUpdates
-    });
+    return runWriteTx(executeUpdates);
   }
 
   async deleteById({
