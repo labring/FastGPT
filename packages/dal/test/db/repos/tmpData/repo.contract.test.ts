@@ -172,9 +172,11 @@ describe('TmpDataRepository OceanBase DDL & L0 SQL behavior', () => {
     expect(activeUndef?.data).toBeUndefined();
     expect('data' in activeUndef!).toBe(false);
 
-    // JSON text string scalar is preserved after single JSON.parse
+    // JSON text string scalar is preserved after single JSON.parse (SELECT uses CAST(data AS CHAR))
     const scalarText = await repo.findActiveByDataId({ dataId: 'scalar:text' });
     expect(scalarText?.data).toBe('plain-scalar');
+    const scalarSelect = queries.find((q) => q.sql.includes('where `data_id` = ?'));
+    expect(scalarSelect?.sql).toContain('CAST(`data` AS CHAR)');
 
     // findActiveDataIds validates rows via parseList (Warn & Skip malformed rows)
     expect(await repo.findActiveDataIds({ dataIds: ['valid-id', 'bad-id'] })).toEqual(['valid-id']);
@@ -1259,6 +1261,27 @@ describe('TmpDataRepository dual-engine live contract (MongoDB + optional OceanB
         const found = await repo.findActiveDataIds({ dataIds: ids, limit: 600 });
         expect(new Set(found)).toEqual(new Set(ids));
         expect(found).toHaveLength(total);
+      });
+
+      it('round-trips JSON string scalars without double parsing across both engines', async () => {
+        const cases = [
+          { key: 'scalar:num-str', value: '123' },
+          { key: 'scalar:bool-str', value: 'true' },
+          { key: 'scalar:null-str', value: 'null' },
+          { key: 'scalar:json-str', value: '{"a":1}' },
+          { key: 'scalar:plain-str', value: 'hello' }
+        ];
+        for (const item of cases) {
+          const created = await repo.upsert({
+            data: { dataId: item.key, data: item.value, ttlMs: 60_000 }
+          });
+          expect(created.data).toBe(item.value);
+          expect(typeof created.data).toBe('string');
+
+          const loaded = await repo.findActiveByDataId({ dataId: item.key });
+          expect(loaded?.data).toBe(item.value);
+          expect(typeof loaded?.data).toBe('string');
+        }
       });
     });
   }

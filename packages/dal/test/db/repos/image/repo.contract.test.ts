@@ -291,7 +291,7 @@ describe('ImageRepository dual-engine live contract (MongoDB + optional OceanBas
         expect((await repo.findById({ id: keepId, teamId }))?._id).toBe(keepId);
       });
 
-      if (backend.name.includes('OceanBase')) {
+      if (backend.dialect === 'oceanbase') {
         it('uses indexed EXPLAIN plans for OceanBase image lookup and deletion queries', async () => {
           const obDb = getOceanBaseExecutor<ImageDatabase>({ datasource: 'main' });
           const now = await getBackendServerNow(ctx);

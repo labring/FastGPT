@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
-import { OceanBaseRepositoryBase } from '../../../oceanbase/base';
+import { MAX_OCEANBASE_DELETE_BATCH_LIMIT, OceanBaseRepositoryBase } from '../../../oceanbase/base';
 import { clampQueryLimit, PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
@@ -15,8 +15,6 @@ import {
   type TTSBufferRepository
 } from '../repo.type';
 import { TTSBufferTableName, type TTSBufferDatabase, type TTSBufferOceanBaseRow } from './table';
-
-const MAX_DELETE_BATCH_LIMIT = 10_000;
 
 const hashTtsText = (text: string): string =>
   createHash('sha256').update(text, 'utf8').digest('hex');
@@ -170,7 +168,7 @@ export class OceanBaseTTSBufferRepository
     }
     const safeLimit = clampQueryLimit(limit, {
       defaultLimit: DEFAULT_TTS_BUFFER_DELETE_BATCH_LIMIT,
-      maxLimit: MAX_DELETE_BATCH_LIMIT
+      maxLimit: MAX_OCEANBASE_DELETE_BATCH_LIMIT
     });
 
     const result = await executor

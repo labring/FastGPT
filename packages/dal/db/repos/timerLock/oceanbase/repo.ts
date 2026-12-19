@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import { sql, type RawBuilder } from 'kysely';
+import { sql } from 'kysely';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import {
   escapeOceanBaseLikePattern,
+  MAX_OCEANBASE_DELETE_BATCH_LIMIT,
   OceanBaseRepositoryBase,
-  sqlLikeWithEscape
+  sqlLikeWithEscape,
+  utcTimestampOffsetExpr
 } from '../../../oceanbase/base';
 import { clampQueryLimit, PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
@@ -21,20 +23,7 @@ import {
 } from '../repo.type';
 import { TimerLockTableName, type TimerLockDatabase, type TimerLockOceanBaseRow } from './table';
 
-const MAX_DELETE_BATCH_LIMIT = 10_000;
 const TIMER_ID_UNIQUE_KEY = 'fg_timer_locks_timer_id';
-
-const futureUtcExpr = (ttlMs: number): RawBuilder<Date> => {
-  const seconds = Math.trunc(ttlMs / 1000);
-  const microseconds = (ttlMs % 1000) * 1000;
-  if (seconds === 0) {
-    return sql<Date>`DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ${microseconds} MICROSECOND)`;
-  }
-  if (microseconds === 0) {
-    return sql<Date>`DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ${seconds} SECOND)`;
-  }
-  return sql<Date>`DATE_ADD(DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ${seconds} SECOND), INTERVAL ${microseconds} MICROSECOND)`;
-};
 
 /** TimerLock 仓储的 OceanBase（Kysely + mysql2）策略实现。 */
 export class OceanBaseTimerLockRepository
@@ -116,7 +105,7 @@ export class OceanBaseTimerLockRepository
     const updateRes = await executor
       .updateTable(TimerLockTableName)
       .set({
-        expired_time: futureUtcExpr(parsed.ttlMs),
+        expired_time: utcTimestampOffsetExpr(parsed.ttlMs, 'add'),
         owner_token: ownerToken
       })
       .where('timer_id', '=', parsed.timerId)
@@ -165,7 +154,7 @@ export class OceanBaseTimerLockRepository
             .values({
               _id: id,
               timer_id: parsed.timerId,
-              expired_time: futureUtcExpr(parsed.ttlMs),
+              expired_time: utcTimestampOffsetExpr(parsed.ttlMs, 'add'),
               owner_token: ownerToken
             })
             .execute(),
@@ -266,7 +255,7 @@ export class OceanBaseTimerLockRepository
     }
     const safeLimit = clampQueryLimit(limit, {
       defaultLimit: DEFAULT_TIMER_LOCK_DELETE_BATCH_LIMIT,
-      maxLimit: MAX_DELETE_BATCH_LIMIT
+      maxLimit: MAX_OCEANBASE_DELETE_BATCH_LIMIT
     });
 
     const result = await executor

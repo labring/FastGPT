@@ -31,6 +31,7 @@ import type { DbDatasource, DbSession } from '../types';
 
 export const DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE = 500;
 export const MAX_OCEANBASE_INSERT_CHUNK_SIZE = 5_000;
+export const MAX_OCEANBASE_DELETE_BATCH_LIMIT = 10_000;
 export const DEFAULT_OCEANBASE_CLAIM_WINDOW_SIZE = 32;
 export const DEFAULT_OCEANBASE_MAX_CLAIM_WINDOWS = 32;
 export const DEFAULT_OCEANBASE_MAX_BIND_PARAMS = 1_500;
@@ -913,6 +914,39 @@ export const parseOceanBaseTinyIntBoolean = (raw: unknown): unknown => {
     return true;
   }
   return raw;
+};
+
+/**
+ * 构造基于数据库服务端 `UTC_TIMESTAMP(3)` 的毫秒精度增/减偏移 SQL 表达式（匹配连接池 `timezone: 'Z'`）。
+ * 使用 `SECOND` + `MICROSECOND` 组合以规避整秒与小数毫秒在部分 OceanBase/MySQL 版本的精度截断。
+ */
+export const utcTimestampOffsetExpr = (
+  offsetMs: number,
+  direction: 'add' | 'sub' = 'add'
+): RawBuilder<Date> => {
+  if (!Number.isFinite(offsetMs) || offsetMs <= 0) {
+    throw new RangeError(
+      `utcTimestampOffsetExpr offsetMs must be a positive finite number, got ${offsetMs}`
+    );
+  }
+  const seconds = Math.trunc(offsetMs / 1000);
+  const microseconds = Math.round((offsetMs - seconds * 1000) * 1000);
+  if (direction === 'sub') {
+    if (seconds === 0) {
+      return sql<Date>`DATE_SUB(UTC_TIMESTAMP(3), INTERVAL ${microseconds} MICROSECOND)`;
+    }
+    if (microseconds === 0) {
+      return sql<Date>`DATE_SUB(UTC_TIMESTAMP(3), INTERVAL ${seconds} SECOND)`;
+    }
+    return sql<Date>`DATE_SUB(DATE_SUB(UTC_TIMESTAMP(3), INTERVAL ${seconds} SECOND), INTERVAL ${microseconds} MICROSECOND)`;
+  }
+  if (seconds === 0) {
+    return sql<Date>`DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ${microseconds} MICROSECOND)`;
+  }
+  if (microseconds === 0) {
+    return sql<Date>`DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ${seconds} SECOND)`;
+  }
+  return sql<Date>`DATE_ADD(DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ${seconds} SECOND), INTERVAL ${microseconds} MICROSECOND)`;
 };
 
 /** 解析当前上下文对应的 OceanBase Kysely 执行器（携带 `tx` 时优先走事务连接并忽略只读副本）。 */
