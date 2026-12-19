@@ -337,7 +337,7 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   \`usage_id\` VARCHAR(24) NOT NULL,
   \`eval_model_id\` VARCHAR(255) NULL,
   \`eval_model\` VARCHAR(255) NULL,
-  \`name\` TEXT NOT NULL,
+  \`name\` MEDIUMTEXT NOT NULL,
   \`create_time\` DATETIME(3) NOT NULL,
   \`finish_time\` DATETIME(3) NULL,
   \`score\` DOUBLE NULL,
@@ -364,6 +364,7 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   \`limit_json\` JSON NULL,
   \`storage_json\` JSON NULL,
   \`workspace_claim_name\` VARCHAR(255) NULL,
+  \`has_extra_volume_claims\` TINYINT(1) GENERATED ALWAYS AS (CASE WHEN \`storage_json\` IS NULL THEN 0 WHEN JSON_TYPE(\`storage_json\`) = 'OBJECT' AND (JSON_EXTRACT(\`storage_json\`, '$.volumes') IS NULL OR JSON_TYPE(JSON_EXTRACT(\`storage_json\`, '$.volumes')) = 'NULL' OR (JSON_TYPE(JSON_EXTRACT(\`storage_json\`, '$.volumes')) = 'ARRAY' AND JSON_LENGTH(JSON_EXTRACT(\`storage_json\`, '$.volumes')) = 0) OR (JSON_TYPE(JSON_EXTRACT(\`storage_json\`, '$.volumes')) = 'ARRAY' AND JSON_LENGTH(JSON_EXTRACT(\`storage_json\`, '$.volumes')) = 1 AND JSON_TYPE(JSON_EXTRACT(\`storage_json\`, '$.volumes[0]')) = 'OBJECT' AND JSON_TYPE(JSON_EXTRACT(\`storage_json\`, '$.volumes[0].name')) = 'STRING' AND CAST(JSON_UNQUOTE(JSON_EXTRACT(\`storage_json\`, '$.volumes[0].name')) AS BINARY) = CAST('workspace' AS BINARY) AND (JSON_EXTRACT(\`storage_json\`, '$.volumes[0].claimName') IS NULL OR JSON_TYPE(JSON_EXTRACT(\`storage_json\`, '$.volumes[0].claimName')) = 'NULL' OR (JSON_TYPE(JSON_EXTRACT(\`storage_json\`, '$.volumes[0].claimName')) = 'STRING' AND (CAST(JSON_UNQUOTE(JSON_EXTRACT(\`storage_json\`, '$.volumes[0].claimName')) AS BINARY) = CAST('' AS BINARY) OR CAST(JSON_UNQUOTE(JSON_EXTRACT(\`storage_json\`, '$.volumes[0].claimName')) AS BINARY) = CAST(\`workspace_claim_name\` AS BINARY)))))) THEN 0 ELSE 1 END) STORED NOT NULL,
   \`team_id\` VARCHAR(128) NULL,
   \`image\` JSON NULL,
   \`version_id\` VARCHAR(128) NULL,
@@ -383,6 +384,7 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   KEY \`fg_sb_v3_status_active\` (\`status\`, \`last_active_at\`),
   KEY \`fg_sb_v3_status_op_hb\` (\`status\`, \`operation_heartbeat_at\`),
   KEY \`fg_sb_v3_ws_claim\` (\`workspace_claim_name\`),
+  KEY \`fg_sb_v3_extra_claims\` (\`has_extra_volume_claims\`),
   KEY \`fg_sb_v3_last_active\` (\`last_active_at\`, \`_id\`)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`
     ]

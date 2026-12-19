@@ -75,7 +75,7 @@ describe('SandboxInstanceRepository OceanBase DDL, L0 SQL & dialect registration
     await closeDbRuntime();
   });
 
-  it('declares native OceanBase utf8mb4_bin DDL with 7 fg_ indexes and widened string identities', () => {
+  it('declares native OceanBase utf8mb4_bin DDL with 8 fg_ indexes and widened string identities', () => {
     expect(SANDBOX_INSTANCE_OCEANBASE_DDL).toContain(
       'CREATE TABLE IF NOT EXISTS `agent_sandbox_instances_v3`'
     );
@@ -94,6 +94,12 @@ describe('SandboxInstanceRepository OceanBase DDL, L0 SQL & dialect registration
     );
     expect(SANDBOX_INSTANCE_OCEANBASE_DDL).toContain(
       'KEY `fg_sb_v3_ws_claim` (`workspace_claim_name`)'
+    );
+    expect(SANDBOX_INSTANCE_OCEANBASE_DDL).toContain(
+      '`has_extra_volume_claims` TINYINT(1) GENERATED ALWAYS AS ('
+    );
+    expect(SANDBOX_INSTANCE_OCEANBASE_DDL).toContain(
+      'KEY `fg_sb_v3_extra_claims` (`has_extra_volume_claims`)'
     );
     expect(SANDBOX_INSTANCE_OCEANBASE_DDL).toContain(
       'DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;'
@@ -2043,6 +2049,170 @@ describe.each(backends)('SandboxInstanceRepository contract ($name)', (backend) 
     expect(opsListPlan).toContain('limit(10)');
     expect(opsListPlan).not.toMatch(/\|SORT\s*\|/);
     expect(opsListPlan).not.toMatch(/TABLE FULL SCAN\s*\|\s*agent_sandbox_instances_v3\s*\|/);
+
+    let claimMatches: string[] = [];
+    const { plans: claimPlans } = await captureAndExplainOceanBaseQueries({
+      db: obDb,
+      run: async () => {
+        claimMatches = await repo.findExistingVolumeClaimNames({
+          claimNames: ['claim-ob-explain-1']
+        });
+      }
+    });
+    expect(claimMatches).toEqual(['claim-ob-explain-1']);
+    expect(claimPlans.some((p) => p.includes('fg_sb_v3_ws_claim'))).toBe(true);
+    expect(claimPlans.some((p) => p.includes('fg_sb_v3_extra_claims'))).toBe(true);
+    expect(claimPlans.every((p) => !p.includes('TABLE FULL SCAN'))).toBe(true);
+  });
+
+  it('computes has_extra_volume_claims accurately across regular, null, and heterogeneous storage shapes on SeekDB', async () => {
+    if (backend.dialect !== 'oceanbase') return;
+    const obDb = getObExecutor();
+    const now = new Date('2026-06-01T00:00:00.000Z');
+    const cases: Array<{
+      label: string;
+      storage: unknown;
+      workspaceClaimName: string | null;
+      expected: number;
+    }> = [
+      { label: 'null-storage', storage: null, workspaceClaimName: null, expected: 0 },
+      { label: 'empty-obj', storage: {}, workspaceClaimName: null, expected: 0 },
+      {
+        label: 'volumes-null',
+        storage: { volumes: null },
+        workspaceClaimName: null,
+        expected: 0
+      },
+      { label: 'volumes-empty', storage: { volumes: [] }, workspaceClaimName: null, expected: 0 },
+      {
+        label: 'ws-missing-claim',
+        storage: { volumes: [{ name: 'workspace', mountPath: '/workspace' }] },
+        workspaceClaimName: null,
+        expected: 0
+      },
+      {
+        label: 'ws-null-claim',
+        storage: { volumes: [{ name: 'workspace', claimName: null }] },
+        workspaceClaimName: null,
+        expected: 0
+      },
+      {
+        label: 'ws-empty-claim',
+        storage: { volumes: [{ name: 'workspace', claimName: '' }] },
+        workspaceClaimName: null,
+        expected: 0
+      },
+      {
+        label: 'ws-single-match',
+        storage: {
+          volumes: [{ name: 'workspace', claimName: 'claim-std-1', mountPath: '/workspace' }]
+        },
+        workspaceClaimName: 'claim-std-1',
+        expected: 0
+      },
+      {
+        label: 'ws-space-only-claim',
+        storage: { volumes: [{ name: 'workspace', claimName: ' ' }] },
+        workspaceClaimName: null,
+        expected: 1
+      },
+      {
+        label: 'ws-trailing-space-mismatch',
+        storage: { volumes: [{ name: 'workspace', claimName: 'claim-pad ' }] },
+        workspaceClaimName: 'claim-pad',
+        expected: 1
+      },
+      {
+        label: 'ws-null-col-mismatch',
+        storage: { volumes: [{ name: 'workspace', claimName: 'claim-missing-col' }] },
+        workspaceClaimName: null,
+        expected: 1
+      },
+      {
+        label: 'ws-name-trailing-space',
+        storage: { volumes: [{ name: 'workspace ', claimName: 'claim-ws-pad' }] },
+        workspaceClaimName: 'claim-ws-pad',
+        expected: 1
+      },
+      {
+        label: 'multi-volume',
+        storage: {
+          volumes: [
+            { name: 'workspace', claimName: 'claim-multi-1' },
+            { name: 'cache', claimName: 'claim-multi-2' }
+          ]
+        },
+        workspaceClaimName: 'claim-multi-1',
+        expected: 1
+      },
+      {
+        label: 'non-workspace-volume',
+        storage: { volumes: [{ name: 'data', claimName: 'claim-data-1' }] },
+        workspaceClaimName: null,
+        expected: 1
+      },
+      {
+        label: 'single-object-volumes',
+        storage: { volumes: { name: 'workspace', claimName: 'claim-obj-1' } },
+        workspaceClaimName: 'claim-obj-1',
+        expected: 1
+      },
+      {
+        label: 'array-claim-name',
+        storage: { volumes: [{ name: 'workspace', claimName: ['claim-arr-1'] }] },
+        workspaceClaimName: null,
+        expected: 1
+      },
+      {
+        label: 'array-storage',
+        storage: [{ volumes: [{ name: 'workspace', claimName: 'claim-arr-storage-1' }] }],
+        workspaceClaimName: null,
+        expected: 1
+      }
+    ];
+
+    const idByLabel = new Map<string, string>();
+    for (const item of cases) {
+      const id = createEntityId();
+      idByLabel.set(item.label, id);
+      await obDb
+        .insertInto(SandboxInstanceTableName)
+        .values({
+          ...toObRow({
+            _id: id,
+            provider: SANDBOX_PROVIDER,
+            sandboxId: `sb-extra-flag-${item.label}-${id}`,
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: `src-extra-${item.label}`,
+            userId: `user-extra-${item.label}`,
+            teamId: 'team-extra-flag',
+            status: SandboxInstanceStatusEnum.stopped,
+            lastActiveAt: now,
+            createdAt: now
+          }),
+          storage_json: item.storage === null ? null : JSON.stringify(item.storage),
+          workspace_claim_name: item.workspaceClaimName
+        })
+        .execute();
+    }
+
+    const rows = await obDb
+      .selectFrom(SandboxInstanceTableName)
+      .select(['_id', 'has_extra_volume_claims'])
+      .where('team_id', '=', 'team-extra-flag')
+      .execute();
+    const flagById = new Map(rows.map((row) => [row._id, Number(row.has_extra_volume_claims)]));
+
+    for (const item of cases) {
+      const id = idByLabel.get(item.label)!;
+      expect(flagById.get(id), `case=${item.label}`).toBe(item.expected);
+    }
+
+    // 确认尾空格异构行经 has_extra_volume_claims = 1 仍可被精确检索且不会误命中去空格名称。
+    expect(await repo.findExistingVolumeClaimNames({ claimNames: ['claim-pad '] })).toEqual([
+      'claim-pad '
+    ]);
+    expect(await repo.findExistingVolumeClaimNames({ claimNames: ['claim-pad'] })).toEqual([]);
   });
 
   it('counts and lists empty legacy image object {} as outdated, bounds matchedUserIds parameters, preserves NO_BACKSLASH_ESCAPES LIKE, and roundtrips >64KiB operation_error', async () => {

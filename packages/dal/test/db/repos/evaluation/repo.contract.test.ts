@@ -38,6 +38,7 @@ describe('EvaluationRepository OceanBase DDL, L0 SQL & dialect registration', ()
   it('declares native OceanBase utf8mb4_bin DDL with DATETIME(3), TINYINT(1) and fg_ indexes', () => {
     expect(EVALUATION_OCEANBASE_DDL).toContain('CREATE TABLE IF NOT EXISTS `evals`');
     expect(EVALUATION_OCEANBASE_DDL).toContain('`_id` VARCHAR(24) NOT NULL');
+    expect(EVALUATION_OCEANBASE_DDL).toContain('`name` MEDIUMTEXT NOT NULL');
     expect(EVALUATION_OCEANBASE_DDL).toContain('`dispatch_pending` TINYINT(1) NULL');
     expect(EVALUATION_OCEANBASE_DDL).toContain(
       'KEY `fg_evals_team_create_id` (`team_id`, `create_time`, `_id`)'
@@ -863,6 +864,23 @@ describe('EvaluationRepository dual-engine live contract (MongoDB + optional Oce
         });
         expect(batchPlans.some((p) => p.includes('fg_evals_team_id'))).toBe(true);
         expect(batchPlans.every((p) => !p.includes('TABLE FULL SCAN'))).toBe(true);
+      });
+
+      it('round-trips >64KiB (80KB+ UTF-8) evaluation name without truncation', async () => {
+        const longName = '评'.repeat(27_000); // 81,000 UTF-8 字节 > TEXT 65,535 上限
+        expect(Buffer.byteLength(longName, 'utf8')).toBeGreaterThan(80_000);
+
+        const created = await repo.create({
+          teamId: createEntityId(),
+          tmbId: createEntityId(),
+          appId: createEntityId(),
+          usageId: createEntityId(),
+          name: longName
+        });
+
+        const reloaded = await repo.findById({ id: created._id });
+        expect(reloaded?.name).toBe(longName);
+        expect(Buffer.byteLength(reloaded?.name ?? '', 'utf8')).toBe(81_000);
       });
     });
   }

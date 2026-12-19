@@ -135,7 +135,7 @@ const SANDBOX_SELECT_FIELDS = [
 
 type SandboxSelectRow = Omit<
   SandboxInstanceOceanBaseRow,
-  'workspace_claim_name' | 'user_id_hash' | 'image'
+  'workspace_claim_name' | 'has_extra_volume_claims' | 'user_id_hash' | 'image'
 > & {
   image: string | null;
 };
@@ -1465,26 +1465,31 @@ export class OceanBaseSandboxInstanceRepository
 
     for (const chunk of this.chunkBatch(uniqueClaimNames)) {
       const chunkJsonBytes = Buffer.from(JSON.stringify(chunk), 'utf8');
-      const rows = await executor
+      // 拆为两条独立索引查询：常规单卷走 fg_sb_v3_ws_claim，异构/多卷走 fg_sb_v3_extra_claims，
+      // 避免 OR 无索引 JSON 谓词导致 fg_sb_v3_ws_claim 失效并退化为 TABLE FULL SCAN。
+      const directRows = await executor
         .selectFrom(SandboxInstanceTableName)
         .select('storage_json')
+        .where('workspace_claim_name', 'in', chunk)
+        .execute();
+      const extraRows = await executor
+        .selectFrom(SandboxInstanceTableName)
+        .select('storage_json')
+        .where('has_extra_volume_claims', '=', 1)
         .where((eb) =>
-          eb.or([
-            eb('workspace_claim_name', 'in', chunk),
-            eb.and([
-              eb('storage_json', 'is not', null),
-              eb.or([
-                sql<SqlBool>`JSON_OVERLAPS(JSON_EXTRACT(storage_json, '$**.claimName'), CAST(CONVERT(${chunkJsonBytes} USING utf8mb4) AS JSON))`,
-                sql<SqlBool>`JSON_OVERLAPS(JSON_EXTRACT(storage_json, '$**.claimName[*]'), CAST(CONVERT(${chunkJsonBytes} USING utf8mb4) AS JSON))`,
-                sql<SqlBool>`CAST(storage_json AS CHAR) LIKE '%"claimName": [%' ESCAPE '!'`,
-                sql<SqlBool>`CAST(storage_json AS CHAR) LIKE '%"claimName":[%' ESCAPE '!'`
-              ])
+          eb.and([
+            eb('storage_json', 'is not', null),
+            eb.or([
+              sql<SqlBool>`JSON_OVERLAPS(JSON_EXTRACT(storage_json, '$**.claimName'), CAST(CONVERT(${chunkJsonBytes} USING utf8mb4) AS JSON))`,
+              sql<SqlBool>`JSON_OVERLAPS(JSON_EXTRACT(storage_json, '$**.claimName[*]'), CAST(CONVERT(${chunkJsonBytes} USING utf8mb4) AS JSON))`,
+              sql<SqlBool>`CAST(storage_json AS CHAR) LIKE '%"claimName": [%' ESCAPE '!'`,
+              sql<SqlBool>`CAST(storage_json AS CHAR) LIKE '%"claimName":[%' ESCAPE '!'`
             ])
           ])
         )
         .execute();
 
-      for (const row of rows) {
+      for (const row of [...directRows, ...extraRows]) {
         const storage = parseOceanBaseJsonColumn(row.storage_json);
         for (const claimName of extractSandboxVolumeClaimNamesFromDoc({ storage })) {
           if (targetSet.has(claimName)) {

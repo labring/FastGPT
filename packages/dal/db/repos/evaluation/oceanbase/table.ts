@@ -34,7 +34,7 @@ export const EVALUATION_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`evals\` (
   \`usage_id\` VARCHAR(24) NOT NULL,
   \`eval_model_id\` VARCHAR(255) NULL,
   \`eval_model\` VARCHAR(255) NULL,
-  \`name\` TEXT NOT NULL,
+  \`name\` MEDIUMTEXT NOT NULL,
   \`create_time\` DATETIME(3) NOT NULL,
   \`finish_time\` DATETIME(3) NULL,
   \`score\` DOUBLE NULL,
