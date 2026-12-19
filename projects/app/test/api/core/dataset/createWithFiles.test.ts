@@ -4,7 +4,6 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, v
 import handler from '@/pages/api/core/dataset/createWithFiles';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbConfigurationError } from '@fastgpt/dal/db/errors';
-import { coreOceanBaseDdls } from '@fastgpt/dal/db/repos/registry';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { closeDbRuntime, getConfiguredDbRuntime } from '@fastgpt/dal/db/runtime';
 import { createOceanBaseTestHarness, type OceanBaseTestHarness } from '@fastgpt/dal/testing';
@@ -29,6 +28,12 @@ import * as teamLimit from '@fastgpt/service/support/permission/teamLimit';
 import type { parseHeaderCertRet } from '@test/mocks/request';
 import { getFakeUsers } from '@test/datas/users';
 import { spyOnRunInTransaction } from '@test/utils/dalTransactionSpy';
+import {
+  createHybridAuthReadOnlyMockExecutor,
+  ensureHybridAuthDefaultGroup,
+  HYBRID_AUTH_OCEANBASE_TABLES,
+  selectCoreOceanBaseDdls
+} from '#fastgpt/app/test/utils/hybridAuthOceanBaseFixture';
 import { Call } from '@test/utils/request';
 
 /** 授予团队成员创建知识库的团队权限。 */
@@ -374,7 +379,8 @@ it('rejects a non-folder parent before creating a dataset with files', async () 
   ).toBe(0);
 });
 
-const s3TtlDdls = coreOceanBaseDdls.filter((ddl) => ddl.includes('s3_ttls'));
+const s3TtlHybridTables = ['s3_ttls', ...HYBRID_AUTH_OCEANBASE_TABLES] as const;
+const s3TtlHybridDdls = selectCoreOceanBaseDdls(s3TtlHybridTables);
 let sharedObHarness: OceanBaseTestHarness | undefined;
 let sharedObUrl: string | undefined;
 
@@ -383,7 +389,13 @@ const restoreMongoRuntime = async () => {
   configureDalRuntime({ dialect: 'mongo' });
 };
 
-const withHybridOceanBaseMongoRuntime = async (fn: () => Promise<void>) => {
+const withHybridOceanBaseMongoRuntime = async (
+  fn: () => Promise<void>,
+  options?: { authTeamId?: string }
+) => {
+  const authTeamId = options?.authTeamId;
+  const mockDefaultGroup =
+    !sharedObUrl && authTeamId ? await ensureHybridAuthDefaultGroup(authTeamId) : undefined;
   await closeDbRuntime();
   try {
     if (sharedObUrl) {
@@ -392,11 +404,16 @@ const withHybridOceanBaseMongoRuntime = async (fn: () => Promise<void>) => {
         mainWriteUrl: sharedObUrl,
         requireLegacyMongo: true
       });
+      if (authTeamId) {
+        await ensureHybridAuthDefaultGroup(authTeamId);
+      }
     } else {
+      const authReadMockOb = createHybridAuthReadOnlyMockExecutor(mockDefaultGroup);
       configureDalRuntime({
         dialect: 'oceanbase',
         mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt_hybrid_boundary',
         requireLegacyMongo: true,
+        oceanBaseExecutorResolver: () => authReadMockOb.db,
         transactionRunner: async ({ execute }) => execute({ engine: 'oceanbase-hybrid' })
       });
     }
@@ -412,8 +429,8 @@ describe('createWithFiles S3-TTL hybrid mode boundary', () => {
     if (!obUri) return;
     sharedObHarness = await createOceanBaseTestHarness({
       uri: obUri,
-      tables: ['s3_ttls'],
-      ddls: s3TtlDdls
+      tables: [...s3TtlHybridTables],
+      ddls: s3TtlHybridDdls
     });
     const row = await sharedObHarness.db
       .selectNoFrom((eb) => eb.fn<string>('DATABASE', []).as('db'))
@@ -447,26 +464,29 @@ describe('createWithFiles S3-TTL hybrid mode boundary', () => {
 
     const { calls: txCalls } = spyOnRunInTransaction();
 
-    await withHybridOceanBaseMongoRuntime(async () => {
-      const res = await Call<
-        CreateDatasetWithFilesBody,
-        Record<string, never>,
-        CreateDatasetWithFilesResponse
-      >(handler, {
-        auth: owner,
-        body: {
-          datasetParams: { name: 'hybrid-empty-static', avatar: '/icon/logo.svg' },
-          files: []
-        }
-      });
+    await withHybridOceanBaseMongoRuntime(
+      async () => {
+        const res = await Call<
+          CreateDatasetWithFilesBody,
+          Record<string, never>,
+          CreateDatasetWithFilesResponse
+        >(handler, {
+          auth: owner,
+          body: {
+            datasetParams: { name: 'hybrid-empty-static', avatar: '/icon/logo.svg' },
+            files: []
+          }
+        });
 
-      expect(res.code).toBe(200);
-      const createDatasetTx = txCalls.find((call) => call.repos.includes(DatasetRepoToken));
-      expect(createDatasetTx).toBeDefined();
-      expect(createDatasetTx!.callbackRan).toBe(true);
-      expect(txCalls.every((call) => !call.repos.includes(S3TtlRepoToken))).toBe(true);
-      expect(await injectRepo(DatasetRepoToken).count({ teamId: String(owner.teamId) })).toBe(1);
-    });
+        expect(res.code).toBe(200);
+        const createDatasetTx = txCalls.find((call) => call.repos.includes(DatasetRepoToken));
+        expect(createDatasetTx).toBeDefined();
+        expect(createDatasetTx!.callbackRan).toBe(true);
+        expect(txCalls.every((call) => !call.repos.includes(S3TtlRepoToken))).toBe(true);
+        expect(await injectRepo(DatasetRepoToken).count({ teamId: String(owner.teamId) })).toBe(1);
+      },
+      { authTeamId: String(owner.teamId) }
+    );
   });
 
   it('fails closed before callback in hybrid mode with files or S3 avatar (zero Mongo writes), then succeeds in pure Mongo mode', async () => {
@@ -485,43 +505,50 @@ describe('createWithFiles S3-TTL hybrid mode boundary', () => {
 
     const { calls: txCalls } = spyOnRunInTransaction();
 
-    await withHybridOceanBaseMongoRuntime(async () => {
-      const copySpy = sharedObUrl
-        ? undefined
-        : vi.spyOn(S3PrivateBucket.prototype, 'copy').mockImplementation(async ({ from, to }) => ({
-            bucket: 'fastgpt-private',
-            sourceKey: from,
-            targetKey: to
-          }));
+    await withHybridOceanBaseMongoRuntime(
+      async () => {
+        const copySpy = sharedObUrl
+          ? undefined
+          : vi
+              .spyOn(S3PrivateBucket.prototype, 'copy')
+              .mockImplementation(async ({ from, to }) => ({
+                bucket: 'fastgpt-private',
+                sourceKey: from,
+                targetKey: to
+              }));
 
-      try {
-        const failed = await Call<
-          CreateDatasetWithFilesBody,
-          Record<string, never>,
-          CreateDatasetWithFilesResponse
-        >(handler, {
-          auth: owner,
-          body: {
-            datasetParams: { name: 'hybrid-fail-with-file', avatar: managedAvatar },
-            files: [{ fileId, name: 'hybrid-fail.pdf' }]
-          }
-        });
+        try {
+          const failed = await Call<
+            CreateDatasetWithFilesBody,
+            Record<string, never>,
+            CreateDatasetWithFilesResponse
+          >(handler, {
+            auth: owner,
+            body: {
+              datasetParams: { name: 'hybrid-fail-with-file', avatar: managedAvatar },
+              files: [{ fileId, name: 'hybrid-fail.pdf' }]
+            }
+          });
 
-        expect(failed.code).toBe(500);
-        const s3Tx = txCalls.find((call) => call.repos.includes(S3TtlRepoToken));
-        expect(s3Tx).toBeDefined();
-        expect(s3Tx!.callbackRan).toBe(false);
-        expect(s3Tx!.error).toBeInstanceOf(DbConfigurationError);
-        expect(await injectRepo(DatasetRepoToken).count({ teamId: String(owner.teamId) })).toBe(0);
-        expect(
-          await connectionMongo.connection
-            .collection('dataset_collections')
-            .countDocuments({ teamId: new Types.ObjectId(owner.teamId) })
-        ).toBe(0);
-      } finally {
-        copySpy?.mockRestore();
-      }
-    });
+          expect(failed.code).toBe(500);
+          const s3Tx = txCalls.find((call) => call.repos.includes(S3TtlRepoToken));
+          expect(s3Tx).toBeDefined();
+          expect(s3Tx!.callbackRan).toBe(false);
+          expect(s3Tx!.error).toBeInstanceOf(DbConfigurationError);
+          expect(await injectRepo(DatasetRepoToken).count({ teamId: String(owner.teamId) })).toBe(
+            0
+          );
+          expect(
+            await connectionMongo.connection
+              .collection('dataset_collections')
+              .countDocuments({ teamId: new Types.ObjectId(owner.teamId) })
+          ).toBe(0);
+        } finally {
+          copySpy?.mockRestore();
+        }
+      },
+      { authTeamId: String(owner.teamId) }
+    );
 
     const copiedKeys: string[] = [];
     const origCopy = S3PrivateBucket.prototype.copy;

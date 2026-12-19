@@ -54,11 +54,15 @@ describe('@fastgpt/service/common/db/oceanbaseMigrations', () => {
     const expectedMainIds = coreOceanBaseDdlMigrations
       .filter((migration) => migration.datasource === 'main')
       .map((migration) => migration.id);
-    expect(expectedMainIds).toContain('20261208_0001_app_registrations');
-    expect(expectedMainIds).toContain('20261215_0200_s3_moderation');
-    expect(expectedMainIds).toContain('20261215_0600_openapi_mcp_chat_pref');
-    expect(expectedMainIds).toContain('20261215_0800_dataset_tags_synonyms');
-
+    expect(expectedMainIds).toEqual(
+      expect.arrayContaining([
+        '20261208_0001_app_registrations',
+        '20261215_0200_s3_moderation',
+        '20261215_0600_openapi_mcp_chat_pref',
+        '20261215_0800_dataset_tags_synonyms',
+        '20261215_1300_cancel_group_org'
+      ])
+    );
     expect(report).toEqual({
       scope: 'core',
       logMode: 'shared',
@@ -84,5 +88,10 @@ describe('@fastgpt/service/common/db/oceanbaseMigrations', () => {
     expect(executedSql.some((s) => s.includes('`dataset_collection_tag_v2_options`'))).toBe(true);
     expect(executedSql.some((s) => s.includes('`dataset_synonyms`'))).toBe(true);
     expect(executedSql.some((s) => s.includes('`dataset_synonym_mappings`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`account_cancellation`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`team_member_groups`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`team_group_members`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`team_orgs`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`team_org_members`'))).toBe(true);
   });
 });

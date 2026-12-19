@@ -1,5 +1,6 @@
 import type { MongoCollectionDefinition } from '../mongo/collection';
 import { accountCancellationMongoCollection } from './accountCancellation/mongo/schema';
+import { ACCOUNT_CANCELLATION_OCEANBASE_DDL } from './accountCancellation/oceanbase/table';
 import { agentSkillMongoCollection } from './agentSkill/mongo/schema';
 import { agentSkillsVersionMongoCollection } from './agentSkillsVersion/mongo/schema';
 import { aiModelMongoCollection } from './aiModel/mongo/schema';
@@ -48,11 +49,13 @@ import { DATASET_SYNONYM_MAPPING_OCEANBASE_DDL } from './datasetSynonymMapping/o
 import { evalItemMongoCollection } from './evalItem/mongo/schema';
 import { evaluationMongoCollection } from './evaluation/mongo/schema';
 import { groupMemberMongoCollection } from './groupMember/mongo/schema';
+import { GROUP_MEMBER_OCEANBASE_DDL } from './groupMember/oceanbase/table';
 import { imageMongoCollection } from './image/mongo/schema';
 import { llmRequestRecordMongoCollection } from './llmRequestRecord/mongo/schema';
 import { mcpKeyMongoCollection } from './mcpKey/mongo/schema';
 import { MCP_KEY_APP_OCEANBASE_DDL, MCP_KEY_OCEANBASE_DDL } from './mcpKey/oceanbase/table';
 import { memberGroupMongoCollection } from './memberGroup/mongo/schema';
+import { MEMBER_GROUP_OCEANBASE_DDL } from './memberGroup/oceanbase/table';
 import { modelStatusProbeRecordMongoCollection } from './modelStatusProbeRecord/mongo/schema';
 import { moderationRecordMongoCollection } from './moderationRecord/mongo/schema';
 import { MODERATION_RECORD_OCEANBASE_DDL } from './moderationRecord/oceanbase/table';
@@ -64,7 +67,9 @@ import { opsEventMongoCollection } from './opsEvent/mongo/schema';
 import { opsPerfBucketMongoCollection } from './opsPerfBucket/mongo/schema';
 import { opsPerfEventMongoCollection } from './opsPerfEvent/mongo/schema';
 import { orgMongoCollection } from './org/mongo/schema';
+import { ORG_OCEANBASE_DDL } from './org/oceanbase/table';
 import { orgMemberMongoCollection } from './orgMember/mongo/schema';
+import { ORG_MEMBER_OCEANBASE_DDL } from './orgMember/oceanbase/table';
 import { outLinkMongoCollection } from './outLink/mongo/schema';
 import { pluginToolSecretMongoCollection } from './pluginToolSecret/mongo/schema';
 import { resourcePermissionMongoCollection } from './resourcePermission/mongo/schema';
@@ -199,5 +204,10 @@ export const coreOceanBaseDdls: readonly string[] = [
   DATASET_COLLECTION_TAG_V2_OCEANBASE_DDL,
   DATASET_COLLECTION_TAG_V2_OPTION_OCEANBASE_DDL,
   DATASET_SYNONYM_OCEANBASE_DDL,
-  DATASET_SYNONYM_MAPPING_OCEANBASE_DDL
+  DATASET_SYNONYM_MAPPING_OCEANBASE_DDL,
+  ACCOUNT_CANCELLATION_OCEANBASE_DDL,
+  MEMBER_GROUP_OCEANBASE_DDL,
+  GROUP_MEMBER_OCEANBASE_DDL,
+  ORG_OCEANBASE_DDL,
+  ORG_MEMBER_OCEANBASE_DDL
 ];

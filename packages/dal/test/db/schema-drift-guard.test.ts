@@ -35,7 +35,6 @@ const LEGACY_MONGO_ONLY_REPOS = new Set(['datasetCollectionTag']);
  * 涵盖 75 张存量开源业务表（`appRegistration` 已就绪）+ 3 个开源 CQRS 只读视图。
  */
 const PENDING_OCEANBASE_REPOS = new Set([
-  'accountCancellation',
   'adminTeamSelector',
   'agentSkill',
   'agentSkillsVersion',
@@ -64,16 +63,12 @@ const PENDING_OCEANBASE_REPOS = new Set([
   'evalItem',
   'evaluation',
   'evaluationRecovery',
-  'groupMember',
   'image',
   'llmRequestRecord',
-  'memberGroup',
   'modelStatusProbeRecord',
   'opsEvent',
   'opsPerfBucket',
   'opsPerfEvent',
-  'org',
-  'orgMember',
   'outLink',
   'pluginToolSecret',
   'resourcePermission',

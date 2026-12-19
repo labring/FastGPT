@@ -298,5 +298,66 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   KEY \`fg_ds_syn_map_team_file\` (\`team_id\`, \`synonym_file_id\`)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`
     ]
+  },
+  {
+    id: '20261215_1300_cancel_group_org',
+    datasource: 'main',
+    description:
+      'Create account_cancellation, team_member_groups, team_group_members, team_orgs, team_org_members tables (OB-13)',
+    up: [
+      `CREATE TABLE IF NOT EXISTS \`account_cancellation\` (
+  \`_id\` VARCHAR(24) NOT NULL,
+  \`user_id\` VARCHAR(24) NOT NULL,
+  \`status\` VARCHAR(32) NOT NULL,
+  \`requested_at\` DATETIME(3) NOT NULL,
+  \`notification_status\` INT NOT NULL DEFAULT 0,
+  PRIMARY KEY (\`_id\`),
+  UNIQUE KEY \`fg_ac_user_id\` (\`user_id\`),
+  KEY \`fg_ac_status_req\` (\`status\`, \`requested_at\`, \`_id\`)
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
+      `CREATE TABLE IF NOT EXISTS \`team_member_groups\` (
+  \`_id\` VARCHAR(24) NOT NULL,
+  \`team_id\` VARCHAR(24) NOT NULL,
+  \`name\` MEDIUMTEXT NOT NULL,
+  \`name_sha256\` CHAR(64) GENERATED ALWAYS AS (SHA2(\`name\`, 256)) STORED NOT NULL,
+  \`avatar\` MEDIUMTEXT NULL,
+  \`update_time\` DATETIME(3) NOT NULL,
+  PRIMARY KEY (\`_id\`),
+  UNIQUE KEY \`fg_tmg_team_name\` (\`team_id\`, \`name_sha256\`)
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
+      `CREATE TABLE IF NOT EXISTS \`team_group_members\` (
+  \`_id\` VARCHAR(24) NOT NULL,
+  \`group_id\` VARCHAR(24) NULL,
+  \`tmb_id\` VARCHAR(24) NULL,
+  \`role\` VARCHAR(32) NULL,
+  PRIMARY KEY (\`_id\`),
+  KEY \`fg_tgm_group_id\` (\`group_id\`, \`_id\`),
+  KEY \`fg_tgm_group_tmb\` (\`group_id\`, \`tmb_id\`),
+  KEY \`fg_tgm_tmb_id\` (\`tmb_id\`, \`_id\`)
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
+      `CREATE TABLE IF NOT EXISTS \`team_orgs\` (
+  \`_id\` VARCHAR(24) NOT NULL,
+  \`team_id\` VARCHAR(24) NOT NULL,
+  \`path_id\` MEDIUMTEXT NOT NULL,
+  \`path_id_sha256\` CHAR(64) GENERATED ALWAYS AS (SHA2(\`path_id\`, 256)) STORED NOT NULL,
+  \`path\` MEDIUMTEXT NOT NULL,
+  \`name\` MEDIUMTEXT NOT NULL,
+  \`avatar\` MEDIUMTEXT NULL,
+  \`description\` MEDIUMTEXT NULL,
+  \`update_time\` DATETIME(3) NOT NULL,
+  PRIMARY KEY (\`_id\`),
+  UNIQUE KEY \`fg_torg_team_path_id\` (\`team_id\`, \`path_id_sha256\`),
+  KEY \`fg_torg_team_path\` (\`team_id\`, \`path\`(191))
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
+      `CREATE TABLE IF NOT EXISTS \`team_org_members\` (
+  \`_id\` VARCHAR(24) NOT NULL,
+  \`team_id\` VARCHAR(24) NOT NULL,
+  \`org_id\` VARCHAR(24) NOT NULL,
+  \`tmb_id\` VARCHAR(24) NOT NULL,
+  PRIMARY KEY (\`_id\`),
+  UNIQUE KEY \`fg_tom_team_org_tmb\` (\`team_id\`, \`org_id\`, \`tmb_id\`),
+  KEY \`fg_tom_team_tmb\` (\`team_id\`, \`tmb_id\`)
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`
+    ]
   }
 ];

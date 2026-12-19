@@ -57,6 +57,7 @@ import { countOutLinksByAppId } from '@test/utils/outLinkFixture';
 import { chatInputGuideService } from '@fastgpt/service/core/chat/inputGuide/service';
 import { ChatFavouriteAppRepoToken } from '@fastgpt/dal/db/repos/chatFavouriteApp/repo';
 import { ChatSettingRepoToken } from '@fastgpt/dal/db/repos/chatSetting/repo';
+import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import {
   countResourcePermissionDocs,
@@ -73,6 +74,7 @@ import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import { createMockOceanBaseKysely } from '@fastgpt/dal/db/testing';
 import { configureDalRuntime } from '@fastgpt/service/common/db/dalRuntime';
+import { createHybridAuthReadOnlyMockExecutor } from '#fastgpt/app/test/utils/hybridAuthOceanBaseFixture';
 
 type AppDeleteQueueAdd = (
   name: Parameters<Queue<AppDeleteJobData>['add']>[0],
@@ -488,7 +490,9 @@ describe('App Delete API Integration', () => {
     const openApiRepo = injectRepo(OpenApiRepoToken);
     const chatFavouriteAppRepo = injectRepo(ChatFavouriteAppRepoToken);
     const chatSettingRepo = injectRepo(ChatSettingRepoToken);
+    const memberGroupRepo = injectRepo(MemberGroupRepoToken);
     const mcpKeyRepo = injectRepo(McpKeyRepoToken);
+    const defaultGroup = await memberGroupRepo.ensureDefaultGroup({ teamId });
 
     await outLinkRepo.create({
       data: {
@@ -553,6 +557,8 @@ describe('App Delete API Integration', () => {
           ? { rows: [] }
           : { rows: [], numAffectedRows: BigInt(1) }
       );
+      // 鉴权预读独立于 obTxSpy 的 mockOb，复用共享只读鉴权夹具严格限定 4 张鉴权表 SELECT。
+      const authReadMockOb = createHybridAuthReadOnlyMockExecutor(defaultGroup);
       const obTxSpy = vi.fn(async ({ execute }) => execute(mockOb.db));
       const mongoStartSessionSpy = vi.spyOn(connectionMongo, 'startSession');
 
@@ -560,6 +566,7 @@ describe('App Delete API Integration', () => {
         configureDalRuntime({
           dialect: 'oceanbase',
           mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+          oceanBaseExecutorResolver: () => authReadMockOb.db,
           transactionRunner: obTxSpy
         });
         expect(getDbRuntime().dialect).toBe('oceanbase');

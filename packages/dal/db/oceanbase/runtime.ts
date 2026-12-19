@@ -286,6 +286,21 @@ export const buildOceanBaseSessionTimeoutsSql = ({
   return `SET SESSION ob_query_timeout = ${safeQueryUs}, SESSION ob_trx_timeout = ${safeTrxUs}`;
 };
 
+/**
+ * 构建 OceanBase 连接初始化语句：在设置会话超时预算的同时关闭 `NO_BACKSLASH_ESCAPES`。
+ *
+ * `mysql2` 文本协议（`connection.query`）会无视服务端 `sql_mode` 将参数中的 `\` 序列化为 `\\`；
+ * 若会话保留 `NO_BACKSLASH_ESCAPES`，服务端会把 `\\` 按双反斜杠字面量入库并导致回读与二次查询失配。
+ */
+export const buildOceanBaseSessionInitSql = ({
+  queryTimeoutMs,
+  trxTimeoutMs
+}: {
+  queryTimeoutMs: number;
+  trxTimeoutMs: number;
+}): string =>
+  `${buildOceanBaseSessionTimeoutsSql({ queryTimeoutMs, trxTimeoutMs })}, SESSION sql_mode = TRIM(BOTH ',' FROM REPLACE(CONCAT(',', COALESCE(@@SESSION.sql_mode, ''), ','), ',NO_BACKSLASH_ESCAPES,', ','))`;
+
 const KYSELY_KIND_TO_OPERATION: Partial<Record<RootOperationNode['kind'], string>> = {
   SelectQueryNode: 'select',
   InsertQueryNode: 'insert',
@@ -514,13 +529,13 @@ type ManagedOceanBasePool = MysqlPool & {
 
 const createManagedOceanBasePool = ({
   poolOptions,
-  defaultSessionTimeoutsSql,
+  defaultSessionInitSql,
   queryTimeoutMs,
   trxTimeoutMs,
   assertOpen
 }: {
   poolOptions: OceanBaseMysqlPoolOptions;
-  defaultSessionTimeoutsSql: string;
+  defaultSessionInitSql: string;
   queryTimeoutMs: number;
   trxTimeoutMs: number;
   assertOpen: () => void;
@@ -725,19 +740,58 @@ const createManagedOceanBasePool = ({
         return;
       }
 
-      // 新建物理连接（或经 resetOnRelease / reset 重置后再次出池的连接）注入 ob_query_timeout / ob_trx_timeout，
-      // 绕过 Kysely.log 避免污染业务查询统计；注入超时或失败时立即销毁连接防止泄露。
-      void queryRawConnectionWithTimeout({
-        connection,
-        sqlText: defaultSessionTimeoutsSql,
-        timeoutMs: queryTimeoutMs,
-        onTimeout: () => {
-          destroyRawConnectionSafely(connection);
-          return new Error(
-            `Timed out initializing OceanBase session timeouts after ${queryTimeoutMs}ms`
+      // 新建物理连接（或经 resetOnRelease / reset 重置后再次出池的连接）注入会话超时并关闭 NO_BACKSLASH_ESCAPES，
+      // 再复核 @@SESSION.sql_mode 确保 mysql2 文本协议的反斜杠转义语义未被服务端强制保留；
+      // 全程绕过 Kysely.log 避免污染业务查询统计；超时、失败或不兼容时立即销毁连接防止泄露。
+      const hasNoBackslashEscapesMode = (result: unknown): boolean => {
+        if (!Array.isArray(result) || result.length === 0) {
+          return false;
+        }
+        const firstRow: unknown = result[0];
+        if (typeof firstRow !== 'object' || firstRow === null || !('sqlMode' in firstRow)) {
+          return false;
+        }
+        const rawMode = firstRow.sqlMode;
+        if (typeof rawMode !== 'string') {
+          return false;
+        }
+        return rawMode
+          .split(',')
+          .some((token) => token.trim().toUpperCase() === 'NO_BACKSLASH_ESCAPES');
+      };
+
+      const initDeadlineAt = Date.now() + queryTimeoutMs;
+      const runSessionInit = async (): Promise<void> => {
+        await queryRawConnectionWithTimeout({
+          connection,
+          sqlText: defaultSessionInitSql,
+          timeoutMs: queryTimeoutMs,
+          onTimeout: () => {
+            destroyRawConnectionSafely(connection);
+            return new Error(
+              `Timed out initializing OceanBase session timeouts and sql_mode after ${queryTimeoutMs}ms`
+            );
+          }
+        });
+        const sqlModeResult = await queryRawConnectionWithTimeout({
+          connection,
+          sqlText: 'SELECT @@SESSION.sql_mode AS sqlMode',
+          timeoutMs: initDeadlineAt - Date.now(),
+          onTimeout: () => {
+            destroyRawConnectionSafely(connection);
+            return new Error(
+              `Timed out verifying OceanBase session sql_mode after ${queryTimeoutMs}ms`
+            );
+          }
+        });
+        if (hasNoBackslashEscapesMode(sqlModeResult)) {
+          throw new DbConfigurationError(
+            'OceanBase session sql_mode keeps NO_BACKSLASH_ESCAPES enabled; mysql2 text protocol requires backslash escaping'
           );
         }
-      }).then(
+      };
+
+      void runSessionInit().then(
         () => {
           if (!resetOnRelease || hasResetMethod) {
             initializedConnections.add(connection);
@@ -1052,6 +1106,10 @@ const createOceanBasePoolHandle = ({
     queryTimeoutMs,
     trxTimeoutMs
   });
+  const defaultSessionInitSql = buildOceanBaseSessionInitSql({
+    queryTimeoutMs,
+    trxTimeoutMs
+  });
   const log = createOceanBaseKyselyLogger({ datasource, readReplica });
 
   let managedPool: ManagedOceanBasePool | undefined;
@@ -1060,7 +1118,7 @@ const createOceanBasePoolHandle = ({
     if (managedPool === undefined) {
       managedPool = createManagedOceanBasePool({
         poolOptions: mysqlPoolOptions,
-        defaultSessionTimeoutsSql,
+        defaultSessionInitSql,
         queryTimeoutMs,
         trxTimeoutMs,
         assertOpen
