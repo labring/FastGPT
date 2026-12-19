@@ -43,16 +43,24 @@ async function handler(req: ApiRequestProps<UpdateSkillBody>) {
     return Promise.reject(SkillErrEnum.invalidSkillId);
   }
 
-  // 1. 移动分支：直接调用 moveSkill 统一服务
-  if (parentId !== undefined) {
-    await moveSkill({ req, skillId, parentId });
-  }
-
   const hasUpdateFields =
     name !== undefined ||
     description !== undefined ||
     category !== undefined ||
     avatar !== undefined;
+  // 仅显式传入 avatar（含空串清空语义）时才会调用 refreshAvatar 访问 S3TtlRepoToken。
+  const metadataRepos =
+    avatar !== undefined ? [AgentSkillRepoToken, S3TtlRepoToken] : [AgentSkillRepoToken];
+
+  // 1. 移动分支：直接调用 moveSkill 统一服务（组合更新时透传后续事务依赖以提前校验方言）
+  if (parentId !== undefined) {
+    await moveSkill({
+      req,
+      skillId,
+      parentId,
+      ...(hasUpdateFields ? { extraTxRepos: metadataRepos } : {})
+    });
+  }
 
   // 纯移动操作，无需执行后续属性更新
   if (!hasUpdateFields) {
@@ -119,7 +127,7 @@ async function handler(req: ApiRequestProps<UpdateSkillBody>) {
         );
       }
     },
-    { repos: [AgentSkillRepoToken, S3TtlRepoToken] }
+    { repos: metadataRepos }
   );
 
   updateParentFoldersUpdateTime({ parentId: skill.parentId ?? null });
