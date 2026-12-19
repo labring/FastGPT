@@ -9,7 +9,6 @@ import {
   type ResourcePermissionRepository,
   type ResourcePermissionRowMutationWriteInput
 } from '@fastgpt/dal/db/repos/resourcePermission/repo.type';
-import { TmpDataRepoToken } from '@fastgpt/dal/db/repos/tmpData/repo';
 import {
   resolveTransactionDialect,
   runInTransaction,
@@ -110,18 +109,9 @@ export type WritableResourceTreePermissionSource = {
   resourceTreeAdapter: WritableResourceTreePermissionAdapter;
 };
 
+// 模型权限缓存失效由 clearMemberModelsCache 按 tx 方言自适应（同方言原子删，跨方言挂 tx.afterCommit），
+// 因此权限域事务仅声明自身直接读写的 ResourcePermissionRepoToken，避免混合模式下被误判为混库事务。
 const RESOURCE_PERMISSION_BASE_REPOS = [ResourcePermissionRepoToken] as const;
-const RESOURCE_PERMISSION_WITH_MODEL_CACHE_REPOS = [
-  ResourcePermissionRepoToken,
-  TmpDataRepoToken
-] as const;
-
-const resolvePermissionTxRepos = (
-  includeModelCacheInvalidation: boolean
-): readonly DialectAwareRepoToken[] =>
-  includeModelCacheInvalidation
-    ? RESOURCE_PERMISSION_WITH_MODEL_CACHE_REPOS
-    : RESOURCE_PERMISSION_BASE_REPOS;
 
 const mergePermissionTxRepos = (
   baseRepos: readonly DialectAwareRepoToken[],
@@ -163,12 +153,10 @@ export const assertDbSession = ({
 
 const runWithValidatedPermissionTx = <T>({
   tx,
-  includeModelCacheInvalidation = false,
   extraRepos,
   fn
 }: {
   tx?: DbSession;
-  includeModelCacheInvalidation?: boolean;
   extraRepos?: readonly DialectAwareRepoToken[];
   fn: (activeTx: DbSession) => Promise<T>;
 }): Promise<T> => {
@@ -176,25 +164,20 @@ const runWithValidatedPermissionTx = <T>({
     return fn(tx);
   }
   return runInTransaction(fn, {
-    repos: mergePermissionTxRepos(
-      resolvePermissionTxRepos(includeModelCacheInvalidation),
-      extraRepos
-    )
+    repos: mergePermissionTxRepos(RESOURCE_PERMISSION_BASE_REPOS, extraRepos)
   });
 };
 
 /** 若外层已传入有效 `tx` 则校验后直接复用，否则按涉及仓储自动推导方言开启事务。 */
 export const runWithResourcePermissionTx = <T>({
   tx,
-  includeModelCacheInvalidation = false,
   fn
 }: {
   tx?: DbSession;
-  includeModelCacheInvalidation?: boolean;
   fn: (activeTx: DbSession) => Promise<T>;
 }): Promise<T> => {
-  assertDbSession({ tx, repos: resolvePermissionTxRepos(includeModelCacheInvalidation) });
-  return runWithValidatedPermissionTx({ tx, includeModelCacheInvalidation, fn });
+  assertDbSession({ tx, repos: RESOURCE_PERMISSION_BASE_REPOS });
+  return runWithValidatedPermissionTx({ tx, fn });
 };
 
 const resolveResourceTreeAdapter = ({
@@ -591,7 +574,7 @@ export class ResourcePermissionService {
     tx?: DbSession;
   }): Promise<void> {
     const touchesModel = affectsModelResourcePermission({ resourceType: resourceTypes });
-    assertDbSession({ tx, repos: resolvePermissionTxRepos(touchesModel) });
+    assertDbSession({ tx, repos: RESOURCE_PERMISSION_BASE_REPOS });
     if (resourceIds.length === 0 || resourceTypes.length === 0) return;
 
     const normalizedTeamId = String(teamId);
@@ -604,7 +587,6 @@ export class ResourcePermissionService {
 
     await runWithValidatedPermissionTx({
       tx,
-      includeModelCacheInvalidation: touchesModel,
       fn: async (activeTx) => {
         for (const resourceType of resourceTypes) {
           await this.resourcePermissionRepo.upsertResourceCollaborators({
@@ -646,7 +628,6 @@ export class ResourcePermissionService {
 
     return runWithResourcePermissionTx({
       tx,
-      includeModelCacheInvalidation: touchesModel,
       fn: async (activeTx) => {
         const affectedModelTeamIds =
           touchesModel && normalizedTeamId === undefined
@@ -714,7 +695,7 @@ export class ResourcePermissionService {
           : [resourceType]
         : undefined;
     const touchesModel = affectsModelResourcePermission({ resourceType: resourceTypes });
-    assertDbSession({ tx, repos: resolvePermissionTxRepos(touchesModel) });
+    assertDbSession({ tx, repos: RESOURCE_PERMISSION_BASE_REPOS });
     const normalizedTeamId = String(teamId);
     const normalizedResourceIds = resourceIds?.map(String);
     const normalizedOldTmbId = normalizeEntityId(String(oldTmbId));
@@ -723,7 +704,6 @@ export class ResourcePermissionService {
 
     await runWithValidatedPermissionTx({
       tx,
-      includeModelCacheInvalidation: touchesModel,
       fn: async (activeTx) => {
         const rows = await this.resourcePermissionRepo.listByTeamAndTmbs({
           teamId: normalizedTeamId,
@@ -903,7 +883,6 @@ export class ResourcePermissionService {
 
     await runWithResourcePermissionTx({
       tx,
-      includeModelCacheInvalidation: true,
       fn: async (activeTx) => {
         const rows = await this.resourcePermissionRepo.listOrgRowsByTeam({
           teamId: normalizedTeamId,
@@ -994,7 +973,6 @@ export class ResourcePermissionService {
 
     await runWithResourcePermissionTx({
       tx,
-      includeModelCacheInvalidation: affectsModelResourcePermission({ resourceType }),
       fn: async (activeTx) => {
         const parentCollaborators =
           effectiveParentId && shouldInheritResourcePermission(resource.inheritPermission)
@@ -1310,10 +1288,7 @@ export class ResourcePermissionService {
     assertDbSession({
       tx,
       operationName: 'updateResourceCollaborators',
-      repos: mergePermissionTxRepos(
-        resolvePermissionTxRepos(affectsModelResourcePermission({ resourceType })),
-        resourceTreeAdapter?.txRepos
-      )
+      repos: mergePermissionTxRepos(RESOURCE_PERMISSION_BASE_REPOS, resourceTreeAdapter?.txRepos)
     });
     const adapter = resolveWritableResourceTreeAdapter({
       resourceTreeAdapter,
@@ -1390,10 +1365,7 @@ export class ResourcePermissionService {
     assertDbSession({
       tx,
       operationName: 'moveResourcePermissions',
-      repos: mergePermissionTxRepos(
-        resolvePermissionTxRepos(affectsModelResourcePermission({ resourceType })),
-        resourceTreeAdapter?.txRepos
-      )
+      repos: mergePermissionTxRepos(RESOURCE_PERMISSION_BASE_REPOS, resourceTreeAdapter?.txRepos)
     });
     const adapter = resolveResourceTreeAdapter({
       resourceTreeAdapter,
@@ -1472,7 +1444,7 @@ export class ResourcePermissionService {
     const extraRepos = resourceTreeAdapter?.txRepos;
     assertDbSession({
       tx,
-      repos: mergePermissionTxRepos(resolvePermissionTxRepos(touchesModel), extraRepos)
+      repos: mergePermissionTxRepos(RESOURCE_PERMISSION_BASE_REPOS, extraRepos)
     });
     // 进入事务前先解析并校验来源合法性，避免配置错误仍开启空事务。
     const adapter = resolveWritableResourceTreeAdapter({
@@ -1486,7 +1458,6 @@ export class ResourcePermissionService {
 
     await runWithValidatedPermissionTx({
       tx,
-      includeModelCacheInvalidation: touchesModel,
       extraRepos,
       fn: async (activeTx) => {
         const parentCollaborators = effectiveParentId

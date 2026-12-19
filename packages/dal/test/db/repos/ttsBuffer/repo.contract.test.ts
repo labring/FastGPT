@@ -1,3 +1,4 @@
+import { CompiledQuery, sql } from 'kysely';
 import { Types } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -12,7 +13,8 @@ import {
   inspectMongoExplainResult,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { getOceanBaseExecutor } from '@fastgpt/dal/db/oceanbase/base';
+import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { TTSBufferRepoToken } from '@fastgpt/dal/db/repos/ttsBuffer/repo';
 import {
   DEFAULT_TTS_BUFFER_DELETE_BATCH_LIMIT,
@@ -24,7 +26,8 @@ import {
 } from '../../../../db/repos/ttsBuffer/mongo/schema';
 import {
   TTS_BUFFER_OCEANBASE_DDL,
-  TTSBufferTableName
+  TTSBufferTableName,
+  type TTSBufferDatabase
 } from '../../../../db/repos/ttsBuffer/oceanbase/table';
 
 describe('TTSBufferRepository OceanBase DDL & L0 SQL behavior', () => {
@@ -205,6 +208,123 @@ describe('TTSBufferRepository dual-engine live contract (MongoDB + optional Ocea
       afterAll(async () => {
         await backend.teardown();
       });
+
+      it('rejects foreign-dialect and wrong-datasource DbSession on line 1 before early returns', async () => {
+        const foreignDialect = ctx.dialect === 'mongo' ? 'oceanbase' : 'mongo';
+        const foreignTx = createManagedDbSession({
+          dialect: foreignDialect,
+          datasource: 'main',
+          nativeTx: { engine: `${foreignDialect}-mock` }
+        });
+        const wrongDsTx = createManagedDbSession({
+          dialect: ctx.dialect,
+          datasource: 'log',
+          nativeTx: { engine: 'wrong-ds' }
+        });
+        try {
+          for (const [label, tx, pattern] of [
+            ['foreign', foreignTx.session, /dialect mismatch/i],
+            ['wrong-ds', wrongDsTx.session, /datasource mismatch/i]
+          ] as const) {
+            await expect(repo.findById({ id: 'invalid-id', tx }), label).rejects.toThrow(pattern);
+            await expect(
+              repo.findAudioByKey({ bufferId: 'b', text: 't', tx }),
+              label
+            ).rejects.toThrow(pattern);
+            await expect(
+              repo.create({
+                data: { bufferId: 'b', text: 't', buffer: Buffer.from('a') },
+                tx
+              }),
+              label
+            ).rejects.toThrow(pattern);
+            await expect(
+              repo.deleteExpiredBefore({ before: new Date(), limit: 0, tx }),
+              label
+            ).rejects.toThrow(pattern);
+          }
+        } finally {
+          foreignTx.dispose('aborted');
+          wrongDsTx.dispose('aborted');
+        }
+      });
+
+      if (backend.name.includes('OceanBase')) {
+        it('uses indexed EXPLAIN plans for OceanBase ttsBuffer lookup and cleanup queries', async () => {
+          const obDb = getOceanBaseExecutor<TTSBufferDatabase>({ datasource: 'main' });
+          const now = new Date();
+          const noiseRows = Array.from({ length: 120 }, (_, i) => ({
+            _id: createEntityId(),
+            buffer_id: `voice-${i % 10}`,
+            text: `sample text ${i}`,
+            buffer: Buffer.from(`audio-${i}`),
+            create_time: new Date(now.getTime() - (120 - i) * 1000)
+          }));
+          noiseRows.push({
+            _id: createEntityId(),
+            buffer_id: 'target-voice',
+            text: 'target phrase',
+            buffer: Buffer.from('target-audio'),
+            create_time: now
+          });
+          await obDb.insertInto(TTSBufferTableName).values(noiseRows).execute();
+          await sql.raw(`ANALYZE TABLE \`${TTSBufferTableName}\``).execute(obDb);
+
+          const obExecutor = obDb.getExecutor();
+          const origExecuteQuery = obExecutor.executeQuery.bind(obExecutor);
+          const capturedQueries: Array<{ sql: string; parameters: readonly unknown[] }> = [];
+          const querySpy = vi
+            .spyOn(obExecutor, 'executeQuery')
+            .mockImplementation(async (compiled) => {
+              capturedQueries.push({ sql: compiled.sql, parameters: compiled.parameters });
+              return origExecuteQuery(compiled);
+            });
+          try {
+            expect(
+              await repo.findAudioByKey({
+                bufferId: 'target-voice',
+                text: 'target phrase',
+                minCreateTime: new Date(now.getTime() - 60_000)
+              })
+            ).not.toBeNull();
+            expect(
+              await repo.deleteExpiredBefore({
+                before: new Date(now.getTime() - 60_000),
+                limit: 10
+              })
+            ).toBe(10);
+          } finally {
+            querySpy.mockRestore();
+          }
+
+          const audioQ = capturedQueries.find((q) => q.sql.includes('`text_hash` = ?'));
+          const cleanupQ = capturedQueries.find((q) =>
+            q.sql.includes('order by `create_time` asc, `_id` asc limit ?')
+          );
+          expect(audioQ).toBeDefined();
+          expect(cleanupQ).toBeDefined();
+
+          const audioPlan = JSON.stringify(
+            (
+              await obDb.executeQuery(
+                CompiledQuery.raw(`EXPLAIN ${audioQ!.sql}`, [...audioQ!.parameters])
+              )
+            ).rows
+          );
+          expect(audioPlan).toContain('fg_buffer_tts_key_create_time');
+          expect(audioPlan).not.toContain('TABLE FULL SCAN');
+
+          const cleanupPlan = JSON.stringify(
+            (
+              await obDb.executeQuery(
+                CompiledQuery.raw(`EXPLAIN ${cleanupQ!.sql}`, [...cleanupQ!.parameters])
+              )
+            ).rows
+          );
+          expect(cleanupPlan).toContain('fg_buffer_tts_create_time');
+          expect(cleanupPlan).not.toContain('TABLE FULL SCAN');
+        });
+      }
 
       it('normalizes IDs, binary subarrays (no slab leak), BSON Binary reads, and legacy null createTime', async () => {
         const id = createEntityId();

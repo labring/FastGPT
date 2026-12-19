@@ -1,7 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { sql, type RawBuilder } from 'kysely';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
-import { OceanBaseRepositoryBase } from '../../../oceanbase/base';
+import {
+  escapeOceanBaseLikePattern,
+  OceanBaseRepositoryBase,
+  sqlLikeWithEscape
+} from '../../../oceanbase/base';
 import { clampQueryLimit, PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
@@ -31,8 +35,6 @@ const futureUtcExpr = (ttlMs: number): RawBuilder<Date> => {
   }
   return sql<Date>`DATE_ADD(DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ${seconds} SECOND), INTERVAL ${microseconds} MICROSECOND)`;
 };
-
-const escapeSqlLikeLiteral = (value: string): string => value.replace(/[\\%_]/g, '\\$&');
 
 /** TimerLock 仓储的 OceanBase（Kysely + mysql2）策略实现。 */
 export class OceanBaseTimerLockRepository
@@ -123,7 +125,6 @@ export class OceanBaseTimerLockRepository
           eb('expired_time', 'is', null),
           eb.and([
             eb('owner_token', 'is not', null),
-            eb('owner_token', '!=', ''),
             eb('expired_time', '<=', sql<Date>`UTC_TIMESTAMP(3)`)
           ])
         ])
@@ -136,6 +137,7 @@ export class OceanBaseTimerLockRepository
         .select(['_id', 'timer_id', 'expired_time', 'owner_token'])
         .where('timer_id', '=', parsed.timerId)
         .where('owner_token', '=', ownerToken)
+        .where('expired_time', '>', sql<Date>`UTC_TIMESTAMP(3)`)
         .executeTakeFirst();
 
       return this.parseNullable(
@@ -188,6 +190,7 @@ export class OceanBaseTimerLockRepository
       .where('_id', '=', id)
       .where('timer_id', '=', parsed.timerId)
       .where('owner_token', '=', ownerToken)
+      .where('expired_time', '>', sql<Date>`UTC_TIMESTAMP(3)`)
       .executeTakeFirst();
 
     return this.parseNullable(
@@ -241,7 +244,7 @@ export class OceanBaseTimerLockRepository
 
     const result = await executor
       .deleteFrom(TimerLockTableName)
-      .where('timer_id', 'like', `%${escapeSqlLikeLiteral(suffix)}`)
+      .where(sqlLikeWithEscape('timer_id', `%${escapeOceanBaseLikePattern(suffix)}`))
       .executeTakeFirst();
 
     return Number(result.numDeletedRows ?? 0n);

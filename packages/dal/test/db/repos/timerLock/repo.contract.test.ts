@@ -1,3 +1,4 @@
+import { CompiledQuery, sql } from 'kysely';
 import { Types } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -11,6 +12,7 @@ import {
   createContractBackends,
   createMockOceanBaseKysely,
   createMongoTestHarness,
+  getCurrentMongoServerTime,
   getMongoServerTime,
   isMongoIndexScanStage,
   type ContractBackendContext
@@ -22,9 +24,11 @@ import {
   TimerLockCollectionName,
   timerLockMongoCollection
 } from '../../../../db/repos/timerLock/mongo/schema';
+import { getOceanBaseExecutor } from '@fastgpt/dal/db/oceanbase/base';
 import {
   TIMER_LOCK_OCEANBASE_DDL,
-  TimerLockTableName
+  TimerLockTableName,
+  type TimerLockDatabase
 } from '../../../../db/repos/timerLock/oceanbase/table';
 
 /**
@@ -50,15 +54,17 @@ describe('TimerLockRepository OceanBase DDL & L0 SQL behavior', () => {
     expect(TIMER_LOCK_OCEANBASE_DDL).toContain('DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;');
   });
 
-  it('compiles UTC_TIMESTAMP(3) preemption, LIKE literal escaping, and unique conflict mapping', async () => {
+  it('compiles UTC_TIMESTAMP(3) preemption, readback expiry guard, ESCAPE ! LIKE, and unique conflict mapping', async () => {
     const id = createEntityId();
     const dupId = createEntityId();
     const badRowId = createEntityId();
     const futureExpiry = createLogicalNow();
+    let returnEmptyReadback = false;
+    let preemptAffectedRows = 0n;
 
     const { db, queries } = createMockOceanBaseKysely((q) => {
       if (q.sql.startsWith('update `system_timer_locks`')) {
-        return { rows: [], numAffectedRows: 0n };
+        return { rows: [], numAffectedRows: preemptAffectedRows };
       }
       if (q.sql.startsWith('insert into `system_timer_locks`')) {
         if (q.parameters[0] === dupId) {
@@ -79,6 +85,9 @@ describe('TimerLockRepository OceanBase DDL & L0 SQL behavior', () => {
         return { rows: [], numAffectedRows: 1n };
       }
       if (q.sql.includes('where `_id` = ?')) {
+        if (returnEmptyReadback) {
+          return { rows: [] };
+        }
         if (q.parameters[0] === badRowId) {
           return {
             rows: [
@@ -103,6 +112,9 @@ describe('TimerLockRepository OceanBase DDL & L0 SQL behavior', () => {
         };
       }
       if (q.sql.includes('where `timer_id` = ?')) {
+        if (returnEmptyReadback) {
+          return { rows: [] };
+        }
         return {
           rows: [
             {
@@ -140,6 +152,38 @@ describe('TimerLockRepository OceanBase DDL & L0 SQL behavior', () => {
     const updateQuery = queries.find((q) => q.sql.startsWith('update `system_timer_locks`'));
     expect(updateQuery?.sql).toContain('UTC_TIMESTAMP(3)');
     expect(updateQuery?.sql).not.toContain('NOW(3)');
+    expect(updateQuery?.sql).toContain('`owner_token` is not null');
+    expect(updateQuery?.sql).not.toContain('`owner_token` !=');
+
+    const createdReadbackQuery = queries.find(
+      (q) => q.sql.includes('where `_id` = ?') && q.sql.includes('`owner_token` = ?')
+    );
+    expect(createdReadbackQuery?.sql).toContain('`expired_time` > UTC_TIMESTAMP(3)');
+
+    // 写后回读若租期已到期（0 行返回），返回 null 而非虚假成功
+    returnEmptyReadback = true;
+    expect(
+      await repo.tryAcquire({
+        data: { timerId: 'expired-on-create-readback', ttlMs: 5_000, ownerToken: 'tok-exp-1' }
+      })
+    ).toBeNull();
+
+    preemptAffectedRows = 1n;
+    expect(
+      await repo.tryAcquire({
+        data: { timerId: 'expired-on-preempt-readback', ttlMs: 5_000, ownerToken: 'tok-exp-2' }
+      })
+    ).toBeNull();
+    const preemptReadbackQuery = queries.find(
+      (q) =>
+        q.sql.startsWith('select ') &&
+        q.sql.includes('where `timer_id` = ?') &&
+        q.sql.includes('`owner_token` = ?') &&
+        !q.sql.includes('where `_id` = ?')
+    );
+    expect(preemptReadbackQuery?.sql).toContain('`expired_time` > UTC_TIMESTAMP(3)');
+    preemptAffectedRows = 0n;
+    returnEmptyReadback = false;
 
     // 业务唯一键冲突映射为 null，主键冲突映射为 DbUniqueConflictError
     expect(
@@ -165,10 +209,11 @@ describe('TimerLockRepository OceanBase DDL & L0 SQL behavior', () => {
     expect((await repo.findByTimerId({ timerId: 'legacy-lock' }))?.ownerToken).toBeUndefined();
     await expect(repo.findById({ id: badRowId })).rejects.toBeInstanceOf(DbRecordCorruptedError);
 
-    // SQL LIKE 字面量通配符转义与默认 UTC_TIMESTAMP(3) 过期清理
-    expect(await repo.deleteByTimerIdSuffix({ suffix: '--team_1%\\a' })).toBe(2);
-    const likeQuery = queries.find((q) => q.sql.includes('like ?'));
-    expect(likeQuery?.parameters).toEqual(['%--team\\_1\\%\\\\a']);
+    // SQL LIKE 复用 sqlLikeWithEscape（Buffer + CONVERT + ESCAPE '!'）与默认 UTC_TIMESTAMP(3) 过期清理
+    expect(await repo.deleteByTimerIdSuffix({ suffix: '--team_1%!\\a' })).toBe(2);
+    const likeQuery = queries.find((q) => q.sql.includes("ESCAPE '!'"));
+    expect(likeQuery?.sql).toContain('CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin');
+    expect(likeQuery?.parameters).toEqual([Buffer.from('%--team!_1!%!!\\a', 'utf8')]);
 
     expect(await repo.deleteExpiredBefore()).toBe(2);
     const cleanupQuery = queries.find((q) =>
@@ -202,6 +247,192 @@ describe('TimerLockRepository dual-engine live contract (MongoDB + optional Ocea
       afterAll(async () => {
         await backend.teardown();
       });
+
+      it('rejects foreign-dialect and wrong-datasource DbSession on line 1 before early returns', async () => {
+        const foreignDialect = ctx.dialect === 'mongo' ? 'oceanbase' : 'mongo';
+        const foreignTx = createManagedDbSession({
+          dialect: foreignDialect,
+          datasource: 'main',
+          nativeTx: { engine: `${foreignDialect}-mock` }
+        });
+        const wrongDsTx = createManagedDbSession({
+          dialect: ctx.dialect,
+          datasource: 'log',
+          nativeTx: { engine: 'wrong-ds' }
+        });
+        try {
+          for (const [label, tx, pattern] of [
+            ['foreign', foreignTx.session, /dialect mismatch/i],
+            ['wrong-ds', wrongDsTx.session, /datasource mismatch/i]
+          ] as const) {
+            await expect(repo.findById({ id: 'invalid-id', tx }), label).rejects.toThrow(pattern);
+            await expect(repo.findByTimerId({ timerId: '', tx }), label).rejects.toThrow(pattern);
+            await expect(
+              repo.tryAcquire({ data: { timerId: 'guard-lock', ttlMs: 5_000 }, tx }),
+              label
+            ).rejects.toThrow(pattern);
+            await expect(
+              repo.releaseByOwner({ timerId: '', ownerToken: '', tx }),
+              label
+            ).rejects.toThrow(pattern);
+            await expect(repo.deleteByTimerId({ timerId: '', tx }), label).rejects.toThrow(pattern);
+            await expect(repo.deleteByTimerIdSuffix({ suffix: '', tx }), label).rejects.toThrow(
+              pattern
+            );
+            await expect(repo.deleteExpiredBefore({ limit: 0, tx }), label).rejects.toThrow(
+              pattern
+            );
+          }
+        } finally {
+          foreignTx.dispose('aborted');
+          wrongDsTx.dispose('aborted');
+        }
+      });
+
+      it('preempts expired empty-string ownerToken locks while preserving expired null-token legacy locks', async () => {
+        const serverNow =
+          ctx.dialect === 'mongo'
+            ? await getCurrentMongoServerTime(timerLockMongoCollection)
+            : (
+                await sql<{ now: Date }>`SELECT UTC_TIMESTAMP(3) AS now`.execute(
+                  getOceanBaseExecutor<TimerLockDatabase>({ datasource: 'main' })
+                )
+              ).rows[0].now;
+        const expiredAt = new Date(serverNow.getTime() - 1_500);
+        const emptyTokenId = createEntityId();
+        const nullTokenId = createEntityId();
+
+        await ctx.insertRawRow(
+          ctx.dialect === 'mongo'
+            ? {
+                table: TimerLockCollectionName,
+                row: {
+                  _id: new Types.ObjectId(emptyTokenId),
+                  timerId: 'expired-empty-token',
+                  expiredTime: expiredAt,
+                  ownerToken: ''
+                }
+              }
+            : {
+                table: TimerLockTableName,
+                row: {
+                  _id: emptyTokenId,
+                  timer_id: 'expired-empty-token',
+                  expired_time: expiredAt,
+                  owner_token: ''
+                }
+              }
+        );
+        await ctx.insertRawRow(
+          ctx.dialect === 'mongo'
+            ? {
+                table: TimerLockCollectionName,
+                row: {
+                  _id: new Types.ObjectId(nullTokenId),
+                  timerId: 'expired-null-token',
+                  expiredTime: expiredAt,
+                  ownerToken: null
+                }
+              }
+            : {
+                table: TimerLockTableName,
+                row: {
+                  _id: nullTokenId,
+                  timer_id: 'expired-null-token',
+                  expired_time: expiredAt,
+                  owner_token: null
+                }
+              }
+        );
+
+        // Empty-string ownerToken lock is expired and preemptable
+        const taken = await repo.tryAcquire({
+          data: { timerId: 'expired-empty-token', ttlMs: 60_000, ownerToken: 'new-owner' }
+        });
+        expect(taken?._id).toBe(emptyTokenId);
+        expect(taken?.ownerToken).toBe('new-owner');
+
+        // Null ownerToken legacy lock must NOT be preempted
+        expect(
+          await repo.tryAcquire({
+            data: { timerId: 'expired-null-token', ttlMs: 60_000, ownerToken: 'new-owner-2' }
+          })
+        ).toBeNull();
+      });
+
+      if (backend.name.includes('OceanBase')) {
+        it('executes bounded deleteExpiredBefore batching and indexed EXPLAIN plans on OceanBase/SeekDB', async () => {
+          const obDb = getOceanBaseExecutor<TimerLockDatabase>({ datasource: 'main' });
+          const base = createLogicalNow();
+          const cutoff = new Date(base.getTime() + 10_000);
+          const rows = Array.from({ length: 120 }, (_, i) => ({
+            _id: createEntityId(),
+            timer_id: `ob-batch-lock-${i}`,
+            expired_time: new Date(base.getTime() - (120 - i) * 100),
+            owner_token: `tok-${i}`
+          }));
+          rows.push({
+            _id: createEntityId(),
+            timer_id: 'ob-active-lock-keep',
+            expired_time: new Date(base.getTime() + 600_000),
+            owner_token: 'tok-active'
+          });
+          await obDb.insertInto(TimerLockTableName).values(rows).execute();
+          await sql.raw(`ANALYZE TABLE \`${TimerLockTableName}\``).execute(obDb);
+
+          const obExecutor = obDb.getExecutor();
+          const origExecuteQuery = obExecutor.executeQuery.bind(obExecutor);
+          const capturedQueries: Array<{ sql: string; parameters: readonly unknown[] }> = [];
+          const querySpy = vi
+            .spyOn(obExecutor, 'executeQuery')
+            .mockImplementation(async (compiled) => {
+              capturedQueries.push({ sql: compiled.sql, parameters: compiled.parameters });
+              return origExecuteQuery(compiled);
+            });
+          try {
+            expect((await repo.findByTimerId({ timerId: 'ob-active-lock-keep' }))?.timerId).toBe(
+              'ob-active-lock-keep'
+            );
+            expect(await repo.deleteExpiredBefore({ before: cutoff, limit: 50 })).toBe(50);
+            expect(await repo.deleteExpiredBefore({ before: cutoff, limit: 50 })).toBe(50);
+            expect(await repo.deleteExpiredBefore({ before: cutoff, limit: 50 })).toBe(20);
+            expect(await repo.deleteExpiredBefore({ before: cutoff, limit: 50 })).toBe(0);
+          } finally {
+            querySpy.mockRestore();
+          }
+
+          expect((await repo.findByTimerId({ timerId: 'ob-active-lock-keep' }))?.timerId).toBe(
+            'ob-active-lock-keep'
+          );
+
+          const findByTimer = capturedQueries.find((q) => q.sql.includes('where `timer_id` = ?'));
+          const cleanupDelete = capturedQueries.find((q) =>
+            q.sql.includes('order by `expired_time` asc, `_id` asc limit ?')
+          );
+          expect(findByTimer).toBeDefined();
+          expect(cleanupDelete).toBeDefined();
+
+          const findPlan = JSON.stringify(
+            (
+              await obDb.executeQuery(
+                CompiledQuery.raw(`EXPLAIN ${findByTimer!.sql}`, [...findByTimer!.parameters])
+              )
+            ).rows
+          );
+          expect(findPlan).toContain('fg_timer_locks_timer_id');
+          expect(findPlan).not.toContain('TABLE FULL SCAN');
+
+          const cleanupPlan = JSON.stringify(
+            (
+              await obDb.executeQuery(
+                CompiledQuery.raw(`EXPLAIN ${cleanupDelete!.sql}`, [...cleanupDelete!.parameters])
+              )
+            ).rows
+          );
+          expect(cleanupPlan).toContain('fg_timer_locks_expired_time');
+          expect(cleanupPlan).not.toContain('TABLE FULL SCAN');
+        });
+      }
 
       it('normalizes IDs, handles CRUD lookups, reads legacy rows without ownerToken, and fails fast on corrupted rows', async () => {
         const lockId = createEntityId();

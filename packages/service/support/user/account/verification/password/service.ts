@@ -96,10 +96,7 @@ export class PasswordVerificationService {
     });
 
     // findUserByCredentials 恒定访问 UserRepoToken；合并调用方额外声明的仓储以便混合模式在回调前拒绝。
-    const repos = options?.repos?.length
-      ? Array.from(new Set([UserRepoToken, ...options.repos]))
-      : [UserRepoToken];
-
+    const repos = Array.from(new Set([UserRepoToken, ...(options?.repos ?? [])]));
     try {
       return await this.dependencies.consumeInTransaction(
         {

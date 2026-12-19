@@ -1,11 +1,10 @@
 import { sql, type RawBuilder } from 'kysely';
 import z from 'zod';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
-import { DbConfigurationError, DbTransactionConflictError } from '../../../errors';
+import { DbTransactionConflictError } from '../../../errors';
 import { OceanBaseRepositoryBase } from '../../../oceanbase/base';
 import { clampQueryLimit, PersistedDateSchema } from '../../../parse';
-import { getConfiguredDbRuntime, type DbRuntime } from '../../../runtime';
-import { runInTransaction } from '../../../transaction';
+import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
   COUNT_LIMIT_TTL_MS,
@@ -96,30 +95,25 @@ export class OceanBaseCountLimitRepository
     }
 
     const validTtlMs = ttlMs !== undefined ? PositiveTtlMsSchema.parse(ttlMs) : undefined;
-    const row = await executor
+    let query = executor
       .selectFrom(CountLimitTableName)
-      .select([
-        '_id',
-        'type',
-        'key',
-        'count',
-        'create_time',
-        sql<Date>`UTC_TIMESTAMP(3)`.as('__db_now')
-      ])
+      .select(['_id', 'type', 'key', 'count', 'create_time'])
       .where('type', '=', type)
-      .where('key', '=', key)
-      .executeTakeFirst();
+      .where('key', '=', key);
 
-    const parsed = this.parseNullable(row !== undefined ? this.mapRow(row) : undefined);
-    if (
-      parsed !== null &&
-      row !== undefined &&
-      validTtlMs !== undefined &&
-      parsed.createTime.getTime() <= row.__db_now.getTime() - validTtlMs
-    ) {
-      return null;
+    if (validTtlMs !== undefined) {
+      // TTL 过滤下推 SQL；保留 create_time / count 为 NULL 的损坏行以维持 fail-fast 契约。
+      query = query.where((eb) =>
+        eb.or([
+          eb('create_time', 'is', null),
+          eb('create_time', '>', pastUtcExpr(validTtlMs)),
+          eb('count', 'is', null)
+        ])
+      );
     }
-    return parsed;
+
+    const row = await query.executeTakeFirst();
+    return this.parseNullable(row !== undefined ? this.mapRow(row) : undefined);
   }
 
   async findByKey({
@@ -279,33 +273,15 @@ export class OceanBaseCountLimitRepository
     data: TryIncrementCountLimitWriteInput;
     tx?: DbSession;
   }): Promise<CountLimitDomainDTO | null> {
-    if (tx !== undefined) {
-      const executor = this.db(tx);
-      const parsed = TryIncrementCountLimitWriteSchema.parse(data);
-      if (parsed.maxCount <= 0) {
-        return null;
-      }
-      const id = parsed._id !== undefined ? this.normalizeId(parsed._id) : createEntityId();
-      return this.tryIncrementInTx({ id, parsed, tx, executor });
-    }
-
-    this.assertRuntimeOpen(`tryIncrement on "${this.tableName}"`);
+    const writeTx = this.prepareWriteTx(tx);
     const parsed = TryIncrementCountLimitWriteSchema.parse(data);
     if (parsed.maxCount <= 0) {
       return null;
     }
 
     const id = parsed._id !== undefined ? this.normalizeId(parsed._id) : createEntityId();
-    if (getConfiguredDbRuntime('oceanbase') !== this.runtime) {
-      throw new DbConfigurationError(
-        `Cannot open implicit OceanBase transaction for "${this.tableName}" when repository is bound to a non-active DbRuntime`
-      );
-    }
-
-    return runInTransaction(
-      (activeTx) =>
-        this.tryIncrementInTx({ id, parsed, tx: activeTx, executor: this.db(activeTx) }),
-      { dialect: 'oceanbase', datasource: this.datasource }
+    return writeTx.run((activeExecutor, activeTx) =>
+      this.tryIncrementInTx({ id, parsed, tx: activeTx, executor: activeExecutor })
     );
   }
 
