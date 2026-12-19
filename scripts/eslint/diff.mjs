@@ -149,6 +149,7 @@ export const parseCliArgs = (argv) => {
   let workingTree = false;
   let includeUntracked = true;
   let redactPaths = false;
+  let twoDot = false;
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -160,6 +161,8 @@ export const parseCliArgs = (argv) => {
       includeUntracked = false;
     } else if (arg === '--redact-paths') {
       redactPaths = true;
+    } else if (arg === '--two-dot') {
+      twoDot = true;
     } else if (arg === '--git-root') {
       const value = argv[i + 1];
       if (!value || value.startsWith('--')) {
@@ -204,17 +207,20 @@ export const parseCliArgs = (argv) => {
     }
   }
 
-  if (staged && (base !== undefined || head !== undefined || workingTree)) {
-    throw new Error('--staged cannot be combined with --base, --head, or --working-tree');
+  if (staged && (base !== undefined || head !== undefined || workingTree || twoDot)) {
+    throw new Error('--staged cannot be combined with --base, --head, --working-tree, or --two-dot');
   }
   if (head !== undefined && base === undefined) {
     throw new Error('--head requires --base');
+  }
+  if (twoDot && (base === undefined || workingTree)) {
+    throw new Error('--two-dot requires --base and cannot be combined with --working-tree');
   }
   if (workingTree && head !== undefined) {
     throw new Error('--working-tree cannot be combined with --head');
   }
 
-  return { base, head, gitRoot, staged, workingTree, includeUntracked, redactPaths };
+  return { base, head, gitRoot, staged, workingTree, includeUntracked, redactPaths, twoDot };
 };
 
 /**
@@ -225,6 +231,7 @@ const runGit = (gitArgs, cwd) =>
   execFileSync('git', ['-c', 'core.quotepath=false', ...gitArgs], {
     cwd,
     encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
     maxBuffer: 64 * 1024 * 1024
   });
 
@@ -283,6 +290,7 @@ const readTargetFileContent = ({ relPath, absPath, repoRoot, contentSource }) =>
  *   staged?: boolean;
  *   workingTree?: boolean;
  *   includeUntracked?: boolean;
+ *   twoDot?: boolean;
  * }} options
  * @returns {Map<string, Set<number>>}
  */
@@ -292,7 +300,8 @@ const collectChangedLines = ({
   head,
   staged = false,
   workingTree = false,
-  includeUntracked = true
+  includeUntracked = true,
+  twoDot = false
 }) => {
   const diffCommon = ['diff', '--unified=0', '--no-renames', '--diff-filter=ACMR'];
   let diffText = '';
@@ -304,11 +313,16 @@ const collectChangedLines = ({
       diffText = runGit([...diffCommon, base], repoRoot);
     } else {
       const resolvedHead = head ?? 'HEAD';
-      try {
-        diffText = runGit([...diffCommon, `${base}...${resolvedHead}`], repoRoot);
-      } catch {
-        // 浅克隆子模块（如按需 `--depth=1` 拉取的旧 SHA）可能缺少共同祖先，回退两点 diff。
+      if (twoDot) {
+        // 子模块两端快照比较（与 affected.mjs 一致）：确保指针回退至祖先或分叉提交时仍检出真实恢复的改动。
         diffText = runGit([...diffCommon, base, resolvedHead], repoRoot);
+      } else {
+        try {
+          diffText = runGit([...diffCommon, `${base}...${resolvedHead}`], repoRoot);
+        } catch {
+          // 浅克隆缺少共同祖先时回退两点 diff。
+          diffText = runGit([...diffCommon, base, resolvedHead], repoRoot);
+        }
       }
     }
   } else {
@@ -348,6 +362,7 @@ const collectChangedLines = ({
  *   staged?: boolean;
  *   workingTree?: boolean;
  *   includeUntracked?: boolean;
+ *   twoDot?: boolean;
  * }} options
  */
 export const runDiffLint = async ({
@@ -358,7 +373,8 @@ export const runDiffLint = async ({
   head,
   staged = false,
   workingTree = false,
-  includeUntracked = true
+  includeUntracked = true,
+  twoDot = false
 }) => {
   const changedLinesByFile = collectChangedLines({
     repoRoot,
@@ -366,7 +382,8 @@ export const runDiffLint = async ({
     head,
     staged,
     workingTree,
-    includeUntracked
+    includeUntracked,
+    twoDot
   });
   const contentSource = resolveContentSource({ base, head, staged, workingTree });
   const eslint = new ESLint({
@@ -491,7 +508,7 @@ const main = async () => {
     );
     if (errorCount > 0) {
       process.stderr.write(
-        '[lint:diff] Diff ESLint failed in redacted mode. Run `pnpm lint:diff --git-root pro --base <old> --head <new>` locally to inspect details.\n'
+        '[lint:diff] Diff ESLint failed in redacted mode. Run `pnpm lint:diff --git-root pro --two-dot --base <old> --head <new>` locally to inspect details.\n'
       );
       process.exitCode = 1;
     }
@@ -519,10 +536,18 @@ const isDirectEntry =
   process.argv[1] !== undefined && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 
 if (isDirectEntry) {
+  const isRedactedCli = process.argv.slice(2).includes('--redact-paths');
   main().catch((error) => {
-    process.stderr.write(
-      `[lint:diff] ${error instanceof Error ? error.stack || error.message : String(error)}\n`
-    );
+    if (isRedactedCli) {
+      // 脱敏模式下严禁打印原始异常文案或堆栈（ESLint 规则异常与 Git 错误会携带私有源码绝对路径）。
+      process.stderr.write(
+        '[lint:diff] Diff ESLint aborted with an error in redacted mode. Run `pnpm lint:diff --git-root pro --two-dot --base <old> --head <new>` locally to inspect details.\n'
+      );
+    } else {
+      process.stderr.write(
+        `[lint:diff] ${error instanceof Error ? error.stack || error.message : String(error)}\n`
+      );
+    }
     process.exitCode = 1;
   });
 }

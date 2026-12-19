@@ -19,10 +19,10 @@ describe('fastgpt/no-raw-zod-enum ESLint gate', () => {
   it('blocks raw z.enum(), zod.enum(), z.nativeEnum(), aliased/computed/destructured bypasses, string literal unions, and non-inline/blank strictEnum reasons', async () => {
     const messages = await lintText(
       [
-        "import z, { enum as zEnum, nativeEnum as zNativeEnum, z as zAlias } from 'zod';",
+        "import z, { enum as zEnum, literal as zLiteral, nativeEnum as zNativeEnum, union as zUnion, z as zAlias } from 'zod';",
         "import * as zodNs from 'zod';",
         "import { strictEnum } from '@fastgpt/global/common/zod/enum';",
-        'const { enum: destructuredEnum } = z;',
+        'const { enum: destructuredEnum, union: destructuredUnion, literal: destructuredLiteral } = z;',
         'const zCopy = z;',
         "const emptyOpts = { reason: '' };",
         "const validOpts = { reason: '写路径校验' };",
@@ -46,20 +46,23 @@ describe('fastgpt/no-raw-zod-enum ESLint gate', () => {
         "export const p = destructuredEnum(['x', 'y']);",
         "export const q = zCopy['nativeEnum']({ x: 'x' });",
         "export const r = z.union([z.literal('system'), z.literal('team')]);",
-        'export const s = zodNs.union([zodNs.literal(`a`), zodNs.literal(`b`)]);'
+        "export const s = z.union([z.literal('a', { error: 'expected a' }), z.literal('b')]);",
+        'export const t = zodNs.union([zodNs.literal(`a`), zodNs.literal(`b`)]);',
+        "export const u = zUnion([zLiteral('a', { error: 'bad' }), zLiteral('b')]);",
+        "export const v = destructuredUnion([destructuredLiteral('x'), destructuredLiteral('y')]);"
       ].join('\n'),
       'packages/global/core/demo/newEnum.ts'
     );
 
     const ruleHits = messages.filter((m) => m.ruleId === 'fastgpt/no-raw-zod-enum');
-    expect(ruleHits).toHaveLength(19);
+    expect(ruleHits).toHaveLength(22);
     expect(ruleHits.every((m) => m.severity === 2)).toBe(true);
   });
 
-  it('allows enum primitives, numeric literal unions, heterogeneous unions, and inline non-empty static strictEnum reason', async () => {
+  it('allows enum primitives, numeric/heterogeneous unions, lexically shadowed locals, and inline non-empty static strictEnum reason', async () => {
     const messages = await lintText(
       [
-        "import z from 'zod';",
+        "import z, { enum as zEnum, literal as zLiteral, union as zUnion } from 'zod';",
         "import { fallbackEnum, fallbackNumericEnum, optionalFallbackEnum, requiredFallbackEnum, strictEnum } from '@fastgpt/global/common/zod/enum';",
         'enum DemoNum { zero = 0, one = 1 }',
         'const extra = {};',
@@ -69,8 +72,15 @@ describe('fastgpt/no-raw-zod-enum ESLint gate', () => {
         "export const d = requiredFallbackEnum(['x', 'y']);",
         "export const e = strictEnum(['x', 'y'], { reason: '写路径变更强校验' });",
         "export const f = strictEnum(['x', 'y'], { ...extra, reason: `判别联合键` });",
-        'export const g = z.union([z.literal(0), z.literal(1)]);',
-        "export const h = z.union([z.literal('auto'), z.number()]);"
+        "export const g = z.union([z.literal(0, { error: 'zero' }), z.literal(1)]);",
+        "export const h = z.union([z.literal('auto'), z.number()]);",
+        'export const i = zUnion([zLiteral(1), zLiteral(2)]);',
+        'export const shadowed = (',
+        '  z: { enum: (v: string[]) => string[] },',
+        '  zEnum: (v: string[]) => string[],',
+        '  zUnion: (v: unknown[]) => unknown',
+        ") => [z.enum(['a', 'b']), zEnum(['a', 'b']), zUnion([zLiteral('a'), zLiteral('b')])];",
+        'export const keepImports = [z, zEnum, zUnion, zLiteral];'
       ].join('\n'),
       'packages/global/core/demo/validEnum.ts'
     );

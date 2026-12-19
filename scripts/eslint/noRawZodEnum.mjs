@@ -7,12 +7,12 @@ import { unwrapExpr } from './astUtils.mjs';
  * 强制统一使用 `@fastgpt/global/common/zod/enum` 中的语义化枚举原语，
  * 并校验 `strictEnum` 在调用处内联提供非空静态字符串 `reason`。
  *
- * 完整判定表：
+ * 完整判定表（全部导入/解构/别名按词法作用域 `Scope.Variable` 精确绑定，局部同名形参/函数遮蔽不误报）：
  * 1. `z.enum(...)` / `zod.enum(...)` / 经 `import ... from 'zod'` 绑定的命名空间别名（含 `z['enum'](...)`、
  *    `import { enum as zEnum } from 'zod'` 及 `const { enum: zEnum } = z`）→ 报 `noRawEnum`
  * 2. 上述等价形式的 `nativeEnum` 调用 → 报 `noNativeEnum`
- * 3. `z.union([z.literal('a'), z.literal('b'), ...])`（≥ 2 个成员且全部为静态字符串字面量 `z.literal(...)`）→
- *    报 `noStringLiteralUnion`（保留数字字面量子集如 `0 | 1`、`1 | 2` 及异构联合）
+ * 3. `z.union([z.literal('a'), z.literal('b', { error: '...' }), ...])`（含命名导入/解构 `union` / `literal`，
+ *    ≥ 2 个成员且全部成员首参为静态字符串字面量）→ 报 `noStringLiteralUnion`（保留数字字面量子集如 `0 | 1`、`1 | 2` 及异构联合）
  * 4. `strictEnum(values, options)` / `ns.strictEnum(values, options)`：
  *    - 缺失第 2 参数、或第 2 参数非对象字面量（如变量 `opts` / 函数调用）→ 报 `requireInlineStrictReason`
  *    - 对象字面量未显式声明 `reason` 属性（含 `{}`、`{ ...opts }`）→ 报 `requireInlineStrictReason`
@@ -24,11 +24,13 @@ import { unwrapExpr } from './astUtils.mjs';
  * 明确不支持：
  * - 跨变量 / 跨函数数据流追踪动态构造的 `reason`（有意要求在调用处内联静态说明，便于静态审计与代码审查）；
  * - 跨函数传参重绑定 `z`（如 `((x) => x.enum(...))(z)`）或通过非字面量变量索引成员名（`const k = 'enum'; z[k](...)`）；
- * - 成员来自变量或非字面量表达式的 `z.union([...])`（仅拦截全静态字符串 `z.literal(...)` 枚举替代写法）。
+ * - 成员来自变量或非字面量表达式的 `z.union([...])`（仅拦截全静态字符串 `literal(...)` 枚举替代写法）。
  */
 
 const FAST_PATH_RE =
-  /(?:\b(?:enum|nativeEnum|strictEnum)\b|\.\s*union\s*\(|\[['"`](?:enum|nativeEnum|union)['"`]\])/;
+  /(?:\b(?:enum|nativeEnum|strictEnum|union)\b|['"`](?:enum|nativeEnum|union)['"`])/;
+
+const TRACKED_ZOD_HELPER_NAMES = new Set(['enum', 'nativeEnum', 'union', 'literal']);
 
 /**
  * 判断表达式是否为静态字符串（字符串字面量或无插值模板字符串），返回其文本内容；否则返回 `null`。
@@ -80,6 +82,26 @@ const getStaticObjectKeyName = (prop) => {
 };
 
 /**
+ * 沿 ESLint 词法作用域链解析标识符指向的 `Scope.Variable`（全局未声明标识符返回 `null`）。
+ *
+ * @param {import('eslint').Rule.RuleContext} context
+ * @param {any} identifierNode
+ * @returns {import('eslint').Scope.Variable | null}
+ */
+const resolveLexicalVariable = (context, identifierNode) => {
+  if (!identifierNode || identifierNode.type !== 'Identifier') return null;
+  const sourceCode = context.sourceCode ?? context.getSourceCode();
+  /** @type {import('eslint').Scope.Scope | null} */
+  let scope = sourceCode.getScope(identifierNode);
+  while (scope) {
+    const found = scope.set.get(identifierNode.name);
+    if (found) return found;
+    scope = scope.upper;
+  }
+  return null;
+};
+
+/**
  * 判断调用目标是否为 `strictEnum(...)` 或 `ns.strictEnum(...)`。
  *
  * @param {any} callee
@@ -108,30 +130,6 @@ const isStaticReasonProperty = (prop) =>
   ((prop.key?.type === 'Identifier' && prop.key.name === 'reason') ||
     (prop.key?.type === 'Literal' && prop.key.value === 'reason'));
 
-/**
- * 判断表达式是否为 `<zod>.literal(<staticString>)`。
- *
- * @param {any} node
- * @param {Set<string>} zodNamespaces
- * @returns {boolean}
- */
-const isStaticStringZodLiteralCall = (node, zodNamespaces) => {
-  const call = unwrapExpr(node);
-  if (!call || call.type !== 'CallExpression' || call.arguments.length !== 1) {
-    return false;
-  }
-  const callee = unwrapExpr(call.callee);
-  if (callee?.type !== 'MemberExpression') return false;
-  const obj = unwrapExpr(callee.object);
-  if (obj?.type !== 'Identifier' || !zodNamespaces.has(obj.name)) {
-    return false;
-  }
-  if (getStaticMemberPropertyName(callee) !== 'literal') {
-    return false;
-  }
-  return getStaticStringValue(call.arguments[0]) !== null;
-};
-
 /** @type {import('eslint').Rule.RuleModule} */
 export const noRawZodEnumRule = {
   meta: {
@@ -155,15 +153,86 @@ export const noRawZodEnumRule = {
     }
   },
   create(context) {
-    const sourceText = context.sourceCode?.text ?? context.getSourceCode().text;
-    if (!FAST_PATH_RE.test(sourceText)) {
+    const sourceCode = context.sourceCode ?? context.getSourceCode();
+    if (!FAST_PATH_RE.test(sourceCode.text)) {
       return {};
     }
 
-    /** @type {Set<string>} */
-    const zodNamespaces = new Set(['z', 'zod']);
-    /** @type {Map<string, 'enum' | 'nativeEnum'>} */
-    const directZodEnumCallers = new Map();
+    /** @type {Set<import('eslint').Scope.Variable>} */
+    const zodNamespaceVars = new Set();
+    /** @type {Map<import('eslint').Scope.Variable, 'enum' | 'nativeEnum' | 'union' | 'literal'>} */
+    const zodHelperVars = new Map();
+
+    /**
+     * 判断标识符是否绑定到 Zod 命名空间（或在无声明的全局兜底场景下名为 `z` / `zod`）。
+     *
+     * @param {any} node
+     * @returns {boolean}
+     */
+    const isZodNamespaceIdentifier = (node) => {
+      if (!node || node.type !== 'Identifier') return false;
+      const variable = resolveLexicalVariable(context, node);
+      if (variable) {
+        return zodNamespaceVars.has(variable);
+      }
+      return node.name === 'z' || node.name === 'zod';
+    };
+
+    /**
+     * 解析直接调用的 Zod 辅助函数（经命名导入或解构绑定到当前词法作用域）。
+     *
+     * @param {any} node
+     * @returns {'enum' | 'nativeEnum' | 'union' | 'literal' | null}
+     */
+    const getBoundZodHelperKind = (node) => {
+      if (!node || node.type !== 'Identifier') return null;
+      const variable = resolveLexicalVariable(context, node);
+      if (!variable) return null;
+      return zodHelperVars.get(variable) ?? null;
+    };
+
+    /**
+     * 判断表达式是否为 `<zod>.literal(<staticString>, ...)` 或直接调用已绑定的 `literal(<staticString>, ...)`。
+     * 按首参判断值域，允许传入第 2 参数错误配置（如 `{ error: '...' }`）。
+     *
+     * @param {any} node
+     * @returns {boolean}
+     */
+    const isStaticStringZodLiteralCall = (node) => {
+      const call = unwrapExpr(node);
+      if (!call || call.type !== 'CallExpression' || call.arguments.length < 1) {
+        return false;
+      }
+      const callee = unwrapExpr(call.callee);
+      const isBoundLiteral =
+        (callee?.type === 'Identifier' && getBoundZodHelperKind(callee) === 'literal') ||
+        (callee?.type === 'MemberExpression' &&
+          isZodNamespaceIdentifier(unwrapExpr(callee.object)) &&
+          getStaticMemberPropertyName(callee) === 'literal');
+      if (!isBoundLiteral) {
+        return false;
+      }
+      return getStaticStringValue(call.arguments[0]) !== null;
+    };
+
+    /**
+     * 判断 `union(...)` 的首参是否为 ≥ 2 个全静态字符串 `literal(...)` 构成的数组字面量。
+     *
+     * @param {any} callNode
+     * @returns {boolean}
+     */
+    const isPureStringLiteralUnionCall = (callNode) => {
+      if (callNode.arguments.length < 1) return false;
+      const firstArg = unwrapExpr(callNode.arguments[0]);
+      return (
+        firstArg?.type === 'ArrayExpression' &&
+        firstArg.elements.length >= 2 &&
+        firstArg.elements.every(
+          (/** @type {any} */ el) =>
+            el !== null && el.type !== 'SpreadElement' && isStaticStringZodLiteralCall(el)
+        )
+      );
+    };
 
     return {
       ImportDeclaration(node) {
@@ -172,9 +241,11 @@ export const noRawZodEnumRule = {
           return;
         }
         for (const spec of node.specifiers ?? []) {
+          const declared = sourceCode.getDeclaredVariables(spec);
+          if (declared.length === 0) continue;
           if (spec.type === 'ImportDefaultSpecifier' || spec.type === 'ImportNamespaceSpecifier') {
-            if (spec.local?.name) {
-              zodNamespaces.add(spec.local.name);
+            for (const variable of declared) {
+              zodNamespaceVars.add(variable);
             }
           } else if (spec.type === 'ImportSpecifier') {
             const importedName =
@@ -183,12 +254,18 @@ export const noRawZodEnumRule = {
                 : spec.imported?.type === 'Literal' && typeof spec.imported.value === 'string'
                   ? spec.imported.value
                   : null;
-            const localName = spec.local?.name;
-            if (!importedName || !localName) continue;
+            if (!importedName) continue;
             if (importedName === 'z' || importedName === 'zod') {
-              zodNamespaces.add(localName);
-            } else if (importedName === 'enum' || importedName === 'nativeEnum') {
-              directZodEnumCallers.set(localName, importedName);
+              for (const variable of declared) {
+                zodNamespaceVars.add(variable);
+              }
+            } else if (TRACKED_ZOD_HELPER_NAMES.has(importedName)) {
+              const kind = /** @type {'enum' | 'nativeEnum' | 'union' | 'literal'} */ (
+                importedName
+              );
+              for (const variable of declared) {
+                zodHelperVars.set(variable, kind);
+              }
             }
           }
         }
@@ -196,23 +273,43 @@ export const noRawZodEnumRule = {
 
       VariableDeclarator(node) {
         const init = unwrapExpr(node.init);
-        if (init?.type !== 'Identifier' || !zodNamespaces.has(init.name)) {
-          return;
-        }
-        if (node.id?.type === 'Identifier') {
-          zodNamespaces.add(node.id.name);
-          return;
-        }
-        if (node.id?.type === 'ObjectPattern') {
-          for (const prop of node.id.properties ?? []) {
-            if (prop.type !== 'Property') continue;
-            const keyName = getStaticObjectKeyName(prop);
-            if (
-              (keyName === 'enum' || keyName === 'nativeEnum') &&
-              prop.value?.type === 'Identifier'
-            ) {
-              directZodEnumCallers.set(prop.value.name, keyName);
+        if (!init || init.type !== 'Identifier') return;
+
+        const declaredVars = sourceCode.getDeclaredVariables(node);
+        if (declaredVars.length === 0) return;
+
+        if (isZodNamespaceIdentifier(init)) {
+          if (node.id?.type === 'Identifier') {
+            for (const variable of declaredVars) {
+              zodNamespaceVars.add(variable);
             }
+            return;
+          }
+          if (node.id?.type === 'ObjectPattern') {
+            const varByName = new Map(declaredVars.map((v) => [v.name, v]));
+            for (const prop of node.id.properties ?? []) {
+              if (prop.type !== 'Property') continue;
+              const keyName = getStaticObjectKeyName(prop);
+              if (!keyName || !TRACKED_ZOD_HELPER_NAMES.has(keyName)) continue;
+              const target =
+                prop.value?.type === 'AssignmentPattern' ? prop.value.left : prop.value;
+              if (target?.type !== 'Identifier') continue;
+              const targetVar = varByName.get(target.name);
+              if (targetVar) {
+                zodHelperVars.set(
+                  targetVar,
+                  /** @type {'enum' | 'nativeEnum' | 'union' | 'literal'} */ (keyName)
+                );
+              }
+            }
+          }
+          return;
+        }
+
+        const helperKind = getBoundZodHelperKind(init);
+        if (helperKind && node.id?.type === 'Identifier') {
+          for (const variable of declaredVars) {
+            zodHelperVars.set(variable, helperKind);
           }
         }
       },
@@ -220,19 +317,29 @@ export const noRawZodEnumRule = {
       CallExpression(node) {
         const callee = unwrapExpr(node.callee);
 
-        if (callee?.type === 'Identifier' && directZodEnumCallers.has(callee.name)) {
-          const kind = directZodEnumCallers.get(callee.name);
-          context.report({
-            node,
-            messageId: kind === 'nativeEnum' ? 'noNativeEnum' : 'noRawEnum',
-            data: { callee: callee.name }
-          });
-          return;
+        if (callee?.type === 'Identifier') {
+          const helperKind = getBoundZodHelperKind(callee);
+          if (helperKind === 'enum') {
+            context.report({ node, messageId: 'noRawEnum', data: { callee: callee.name } });
+            return;
+          }
+          if (helperKind === 'nativeEnum') {
+            context.report({ node, messageId: 'noNativeEnum', data: { callee: callee.name } });
+            return;
+          }
+          if (helperKind === 'union' && isPureStringLiteralUnionCall(node)) {
+            context.report({
+              node,
+              messageId: 'noStringLiteralUnion',
+              data: { callee: callee.name }
+            });
+            return;
+          }
         }
 
         if (callee?.type === 'MemberExpression') {
           const obj = unwrapExpr(callee.object);
-          if (obj?.type === 'Identifier' && zodNamespaces.has(obj.name)) {
+          if (isZodNamespaceIdentifier(obj)) {
             const propName = getStaticMemberPropertyName(callee);
             if (propName === 'enum') {
               context.report({
@@ -250,25 +357,13 @@ export const noRawZodEnumRule = {
               });
               return;
             }
-            if (propName === 'union' && node.arguments.length >= 1) {
-              const firstArg = unwrapExpr(node.arguments[0]);
-              if (
-                firstArg?.type === 'ArrayExpression' &&
-                firstArg.elements.length >= 2 &&
-                firstArg.elements.every(
-                  (/** @type {any} */ el) =>
-                    el !== null &&
-                    el.type !== 'SpreadElement' &&
-                    isStaticStringZodLiteralCall(el, zodNamespaces)
-                )
-              ) {
-                context.report({
-                  node,
-                  messageId: 'noStringLiteralUnion',
-                  data: { callee: `${obj.name}.union` }
-                });
-                return;
-              }
+            if (propName === 'union' && isPureStringLiteralUnionCall(node)) {
+              context.report({
+                node,
+                messageId: 'noStringLiteralUnion',
+                data: { callee: `${obj.name}.union` }
+              });
+              return;
             }
           }
         }

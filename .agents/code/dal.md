@@ -107,7 +107,7 @@ Mongo 的过滤、计数、排序与原子更新在 `ReadSchema` 之前按原始
 
 - 求和、比较使用 `$ifNull: ['$field', fallback]`，不用 `{ $ne: ['$field', null] }`（缺失字段在聚合表达式中与 `null` 判等结果不同）；
 - 布尔默认值使用 `{ $in: [false, null] }` 或 `{ $ne: true }`；数组字段在 `$filter`、`$map`、`$size` 前用 `$isArray` 兜底为 `[]`；
-- 标量枚举过滤警惕 Mongo 数组展开：`{ field: { $in: [...] } }` 会命中历史数组脏值（如 `['valid']`），凡需与 `ReadSchema` 标量语义保持严格一致的过滤（如白名单枚举聚合/筛选），应在 `$expr` 中使用标量 `{ $in: ['$field', [...]] }`（或叠加 `{ $type: 'string' }`）；
+- 标量枚举过滤警惕 Mongo 数组展开：`{ field: { $in: [...] } }` 与查询谓词 `{ field: { $type: 'string' } }` 都会命中历史数组脏值（如 `['valid']`），凡需与 `ReadSchema` 标量语义保持严格一致的过滤（如白名单枚举聚合/筛选），应在 `$expr` 中使用标量 `{ $in: ['$field', [...]] }`（需判型时用聚合表达式 `{ $eq: [{ $type: '$field' }, 'string'] }`）；
 - 迁移类 PR 只对旧逻辑本就按默认态处理的字段做对称，不得借此把精确相等查询扩写为 `{ $in: [value, null] }`。
 
 ### 3.6 复用基类原语，保持有界
