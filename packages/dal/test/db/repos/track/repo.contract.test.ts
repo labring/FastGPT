@@ -1,19 +1,25 @@
+import { CompiledQuery, sql } from 'kysely';
 import { Schema, Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { TrackEnum } from '@fastgpt/global/common/middle/tracks/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DbTransactionConflictError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
+import {
+  DbConfigurationError,
+  DbTransactionConflictError,
+  DbTransactionOutcomeUnknownError,
+  DbUniqueConflictError
+} from '@fastgpt/dal/db/errors';
 import { isPureMongoDuplicateKeyBulkError } from '@fastgpt/dal/db/mongo/errors';
 import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
-import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
+import { getOceanBaseExecutor } from '@fastgpt/dal/db/oceanbase/base';
+import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
-  assertPhase1APureOceanBaseFailClosed,
   createContractBackends,
+  createMockOceanBaseKysely,
   createMongoTestHarness,
   inspectMongoExplainResult,
-  runPhase1AHybridVerification,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
@@ -29,145 +35,226 @@ import {
   trackMongoCollection,
   type TrackMongoDoc
 } from '../../../../db/repos/track/mongo/schema';
+import {
+  TRACK_OCEANBASE_DDL,
+  TrackCountBucketUniqueKeyName,
+  TrackTableName,
+  TrackWorkflowBuilderClickUniqueKeyName,
+  type TracksDatabase
+} from '../../../../db/repos/track/oceanbase/table';
+import { parseJsonIfStr } from '../contractHelpers';
 
-describe('TrackRepository Phase 1A topology & schema guards', () => {
+describe('TrackRepository Phase 1B topology & schema guards', () => {
   afterEach(async () => {
     vi.restoreAllMocks();
     await closeDbRuntime();
   });
 
-  it('fails closed with DbConfigurationError under pure oceanbase dialect without fallbackMongo across all methods', async () => {
-    const repo = injectRepo(TrackRepoToken);
-
-    await assertPhase1APureOceanBaseFailClosed({
-      expectedMessagePattern: /TrackRepository/,
-      invocations: [
-        () =>
-          repo.create({
-            data: {
-              event: TrackEnum.login,
-              uid: 'user-1',
-              data: { type: 'password' }
-            }
-          }),
-        () =>
-          repo.flushCountBatch({
-            items: [
-              {
-                event: TrackEnum.workflowBuilderClick,
-                count: 1,
-                createTime: new Date('2026-10-27T10:00:00.000Z')
-              }
-            ]
-          }),
-        () =>
-          repo.listTeamChatQpmCounts({
-            startTime: new Date('2026-10-27T00:00:00.000Z')
-          })
-      ]
-    });
-  });
-
-  it('registers only mongo backend in Phase 1A even when FASTGPT_TEST_REQUIRED_OCEANBASE=1', () => {
+  it('registers both mongo and oceanbase backends when OceanBase DDL config is supplied', () => {
     const backends = createContractBackends({
       mongoCollections: [trackMongoCollection],
+      oceanBaseTables: [TrackTableName],
+      oceanBaseDdls: [TRACK_OCEANBASE_DDL],
       env: {
         FASTGPT_TEST_OCEANBASE_URI: 'mysql://root@127.0.0.1:2881/test',
         FASTGPT_TEST_REQUIRED_OCEANBASE: '1'
       }
     });
 
-    expect(backends.map((entry) => entry.name)).toEqual(['mongo']);
+    expect(backends.map((entry) => entry.name)).toEqual(['mongo', 'oceanbase']);
   });
 
-  it('routes to fallbackMongo in OceanBase hybrid mode, derives mongo tx via repos, and rejects foreign DbSessions', async () => {
-    await runPhase1AHybridVerification({
-      collections: [trackMongoCollection],
-      verify: async ({ foreignOceanBaseSession }) => {
-        const model = getDbRuntime('mongo').bindMongoModel<TrackMongoDoc, Model<TrackMongoDoc>>(
-          trackMongoCollection
-        );
-        const rawSession = await model.db.startSession();
-        try {
-          const repo = injectRepo(TrackRepoToken);
-          const qpmBucket = new Date('2026-11-01T12:00:00.000Z');
+  it('routes to OceanBase under oceanbase dialect and rejects foreign mongo DbSessions', async () => {
+    const { db, queries } = createMockOceanBaseKysely(async () => ({
+      rows: [],
+      numAffectedRows: BigInt(1)
+    }));
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => db
+    });
 
-          await runInTransaction(
-            async (tx) => {
-              expect(tx.dialect).toBe('mongo');
-              const created = await repo.create({
-                data: {
-                  event: TrackEnum.createApp,
-                  teamId: 'team-hybrid',
-                  tmbId: 'tmb-hybrid',
-                  data: { appId: 'app-1' }
-                },
-                tx
-              });
-              expect(created.teamId).toBe('team-hybrid');
-
-              await repo.flushCountBatch({
-                items: [
-                  {
-                    event: TrackEnum.teamChatQPM,
-                    teamId: 'team-hybrid',
-                    count: 15,
-                    createTime: qpmBucket
-                  }
-                ],
-                tx
-              });
-            },
-            {
-              repos: [TrackRepoToken]
-            }
-          );
-
-          const qpmRows = await repo.listTeamChatQpmCounts({
-            startTime: new Date('2026-11-01T11:00:00.000Z'),
-            useReadReplica: true
-          });
-          expect(qpmRows).toEqual([{ qpm: 15, count: 1 }]);
-
-          await expect(
-            repo.create({
-              data: { event: TrackEnum.login, uid: 'u1', data: {} },
-              tx: foreignOceanBaseSession
-            })
-          ).rejects.toThrow(/dialect mismatch/i);
-          await expect(
-            repo.flushCountBatch({ items: [], tx: foreignOceanBaseSession })
-          ).rejects.toThrow(/dialect mismatch/i);
-          await expect(
-            repo.listTeamChatQpmCounts({ startTime: qpmBucket, tx: foreignOceanBaseSession })
-          ).rejects.toThrow(/dialect mismatch/i);
-
-          const foreignLogTx = createManagedDbSession({
-            dialect: 'mongo',
-            datasource: 'log',
-            nativeTx: rawSession
-          }).session;
-          await expect(repo.flushCountBatch({ items: [], tx: foreignLogTx })).rejects.toThrow(
-            /datasource mismatch/i
-          );
-          await expect(
-            repo.listTeamChatQpmCounts({ startTime: qpmBucket, tx: foreignLogTx })
-          ).rejects.toThrow(/datasource mismatch/i);
-
-          const disposedManaged = createManagedDbSession({
-            dialect: 'mongo',
-            datasource: 'main',
-            nativeTx: rawSession
-          });
-          disposedManaged.dispose('aborted');
-          await expect(
-            repo.flushCountBatch({ items: [], tx: disposedManaged.session })
-          ).rejects.toThrow(/Invalid or unregistered DbSession instance/i);
-        } finally {
-          await rawSession.endSession();
-        }
+    const repo = injectRepo(TrackRepoToken);
+    const created = await repo.create({
+      data: {
+        event: TrackEnum.login,
+        uid: 'user-ob-1',
+        data: { type: 'password' }
       }
     });
+    expect(created.uid).toBe('user-ob-1');
+    expect(queries.some((query) => query.sql.includes('`tracks`'))).toBe(true);
+
+    const foreignMongoSession = createManagedDbSession({
+      dialect: 'mongo',
+      datasource: 'main',
+      nativeTx: { engine: 'mongo-mock' }
+    }).session;
+    await expect(
+      repo.create({
+        data: { event: TrackEnum.login, uid: 'u1', data: {} },
+        tx: foreignMongoSession
+      })
+    ).rejects.toThrow(/dialect mismatch/i);
+    await expect(repo.flushCountBatch({ items: [], tx: foreignMongoSession })).rejects.toThrow(
+      /dialect mismatch/i
+    );
+    await expect(
+      repo.listTeamChatQpmCounts({
+        startTime: new Date('2026-11-01T00:00:00.000Z'),
+        tx: foreignMongoSession
+      })
+    ).rejects.toThrow(/dialect mismatch/i);
+  });
+
+  it('throws DbConfigurationError when flushCountBatch runs on a non-active OceanBase runtime and maps 1062 targets deterministically', async () => {
+    const { db } = createMockOceanBaseKysely(async () => ({
+      rows: [],
+      numAffectedRows: BigInt(1)
+    }));
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => db
+    });
+    const staleRepo = new (
+      await import('../../../../db/repos/track/oceanbase/repo')
+    ).OceanBaseTrackRepository();
+    await closeDbRuntime();
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => db
+    });
+
+    const bucketTime = new Date('2026-10-28T00:00:00.000Z');
+    await expect(
+      staleRepo.flushCountBatch({
+        items: [
+          { event: TrackEnum.teamChatQPM, teamId: 't-stale', count: 1, createTime: bucketTime }
+        ]
+      })
+    ).rejects.toBeInstanceOf(DbConfigurationError);
+
+    let primaryErrCount = 0;
+    let seenUpdate = false;
+    let targetDupCount = 0;
+    const { db: conflictDb } = createMockOceanBaseKysely(async (q) => {
+      const normalized = q.sql.replace(/\s+/g, ' ').trim().toUpperCase();
+      if (normalized.startsWith('SELECT')) {
+        return {
+          rows:
+            targetDupCount > 0
+              ? [{ _id: '672000000000000000000001', data: JSON.stringify({ requestCount: 2 }) }]
+              : [],
+          numAffectedRows: 0n
+        };
+      }
+      if (normalized.startsWith('UPDATE')) {
+        seenUpdate = true;
+        return { rows: [], numAffectedRows: 1n };
+      }
+      if (normalized.startsWith('INSERT')) {
+        if (q.parameters.includes('t-primary')) {
+          primaryErrCount += 1;
+          throw Object.assign(new Error("Duplicate entry 'x' for key 'PRIMARY'"), {
+            errno: 1062,
+            code: 'ER_DUP_ENTRY',
+            sqlMessage: "Duplicate entry 'x' for key 'tracks.PRIMARY'"
+          });
+        }
+        targetDupCount += 1;
+        throw Object.assign(
+          new Error(`Duplicate entry 'x' for key '${TrackCountBucketUniqueKeyName}'`),
+          {
+            errno: 1062,
+            code: 'ER_DUP_ENTRY',
+            sqlMessage: `Duplicate entry 'x' for key 'tracks.${TrackCountBucketUniqueKeyName}'`
+          }
+        );
+      }
+      return { rows: [], numAffectedRows: 0n };
+    });
+
+    await closeDbRuntime();
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: ({ nativeTx }) =>
+        (nativeTx as typeof conflictDb | undefined) ?? conflictDb,
+      transactionRunner: async ({ execute }) => execute(conflictDb)
+    });
+
+    const activeRepo = injectRepo(TrackRepoToken);
+    await expect(
+      activeRepo.flushCountBatch({
+        items: [
+          { event: TrackEnum.teamChatQPM, teamId: 't-primary', count: 1, createTime: bucketTime }
+        ]
+      })
+    ).rejects.toBeInstanceOf(DbUniqueConflictError);
+    expect(primaryErrCount).toBe(1);
+
+    await activeRepo.flushCountBatch({
+      items: [
+        { event: TrackEnum.teamChatQPM, teamId: 't-biz-dup', count: 3, createTime: bucketTime }
+      ]
+    });
+    expect(seenUpdate).toBe(true);
+
+    const clickConflictDb = createMockOceanBaseKysely(async (q) => {
+      const normalized = q.sql.replace(/\s+/g, ' ').trim().toUpperCase();
+      if (normalized.startsWith('SELECT')) return { rows: [], numAffectedRows: 0n };
+      if (normalized.startsWith('INSERT')) {
+        throw Object.assign(new Error("Duplicate entry 'id' for key 'PRIMARY'"), {
+          errno: 1062,
+          code: 'ER_DUP_ENTRY',
+          sqlMessage: `Duplicate entry 'id' for key 'tracks.PRIMARY'`
+        });
+      }
+      return { rows: [], numAffectedRows: 0n };
+    }).db;
+    const localTx = createManagedDbSession({
+      dialect: 'oceanbase',
+      datasource: 'main',
+      nativeTx: clickConflictDb
+    }).session;
+    await expect(
+      activeRepo.flushCountBatch({
+        items: [{ event: TrackEnum.workflowBuilderClick, count: 1, createTime: bucketTime }],
+        tx: localTx
+      })
+    ).rejects.toBeInstanceOf(DbUniqueConflictError);
+    expect(TrackWorkflowBuilderClickUniqueKeyName).toBe('fg_trk_wf_click_uq');
+  });
+
+  it('surfaces DbTransactionOutcomeUnknownError on 6225 inside implicit OceanBase flushCountBatch', async () => {
+    const { db } = createMockOceanBaseKysely(async () => ({
+      rows: [],
+      numAffectedRows: BigInt(1)
+    }));
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => db,
+      transactionRunner: async () => {
+        throw Object.assign(new Error('Unknown commit state'), { errno: 6225 });
+      }
+    });
+
+    await expect(
+      injectRepo(TrackRepoToken).flushCountBatch({
+        items: [
+          {
+            event: TrackEnum.teamChatQPM,
+            teamId: 't-6225',
+            count: 1,
+            createTime: new Date('2026-10-28T00:00:00.000Z')
+          }
+        ]
+      })
+    ).rejects.toBeInstanceOf(DbTransactionOutcomeUnknownError);
   });
 
   it('falls back unknown persisted track event on read and strictly rejects unknown write event', () => {
@@ -310,15 +397,96 @@ describe('TrackRepository Phase 1A topology & schema guards', () => {
   });
 });
 
-describe('TrackRepository live contract (Phase 1A MongoDB)', () => {
+describe('TrackRepository live contract (MongoDB + OceanBase)', () => {
   const backends = createContractBackends({
-    mongoCollections: [trackMongoCollection]
+    mongoCollections: [trackMongoCollection],
+    oceanBaseTables: [TrackTableName],
+    oceanBaseDdls: [TRACK_OCEANBASE_DDL]
   });
 
   for (const backend of backends) {
     describe(`[${backend.name}]`, () => {
       let ctx!: ContractBackendContext;
       const repo = injectRepo(TrackRepoToken);
+
+      const getObDb = () =>
+        getOceanBaseExecutor<TracksDatabase>({
+          runtime: getDbRuntime('oceanbase'),
+          datasource: 'main'
+        });
+
+      const countAllTrackRows = async (): Promise<number> => {
+        if (backend.dialect === 'mongo') {
+          const model = getDbRuntime('mongo').bindMongoModel<TrackMongoDoc, Model<TrackMongoDoc>>(
+            trackMongoCollection
+          );
+          return model.countDocuments();
+        }
+        const row = await getObDb()
+          .selectFrom(TrackTableName)
+          .select(sql<string>`COUNT(*)`.as('cnt'))
+          .executeTakeFirst();
+        return Number(row?.cnt ?? 0);
+      };
+
+      const findRawTrackRowsByEvent = async (
+        event: string
+      ): Promise<
+        Array<{ _id: string; teamId?: string | null; createTime?: Date | null; data?: unknown }>
+      > => {
+        if (backend.dialect === 'mongo') {
+          const model = getDbRuntime('mongo').bindMongoModel<TrackMongoDoc, Model<TrackMongoDoc>>(
+            trackMongoCollection
+          );
+          const docs = await model.collection.find({ event }).sort({ createTime: 1 }).toArray();
+          return docs.map((doc) => ({
+            _id: String(doc._id),
+            teamId: doc.teamId,
+            createTime: doc.createTime,
+            data: doc.data
+          }));
+        }
+        const rows = await getObDb()
+          .selectFrom(TrackTableName)
+          .select(['_id', 'team_id', 'create_time', 'data'])
+          .where('event', '=', event)
+          .orderBy('create_time', 'asc')
+          .execute();
+        return rows.map((row) => ({
+          _id: row._id,
+          teamId: row.team_id,
+          createTime: row.create_time,
+          data: parseJsonIfStr(row.data)
+        }));
+      };
+
+      const findRawQpmRow = async (teamId: string, createTime: Date) => {
+        if (backend.dialect === 'mongo') {
+          const model = getDbRuntime('mongo').bindMongoModel<TrackMongoDoc, Model<TrackMongoDoc>>(
+            trackMongoCollection
+          );
+          return model.collection.findOne({
+            event: TrackEnum.teamChatQPM,
+            teamId,
+            createTime
+          });
+        }
+        const row = await getObDb()
+          .selectFrom(TrackTableName)
+          .select(['_id', 'team_id', 'create_time', 'data'])
+          .where('event', '=', TrackEnum.teamChatQPM)
+          .where('team_id', '=', teamId)
+          .where('create_time', '=', createTime)
+          .executeTakeFirst();
+        return row === undefined
+          ? null
+          : {
+              _id: row._id,
+              teamId: row.team_id,
+              createTime: row.create_time,
+              data: parseJsonIfStr(row.data)
+            };
+      };
 
       beforeAll(async () => {
         ctx = await backend.setup();
@@ -337,17 +505,26 @@ describe('TrackRepository live contract (Phase 1A MongoDB)', () => {
       });
 
       it('rejects wrong-datasource, wrong-dialect, and unregistered DbSessions before early returns', async () => {
-        const model = getDbRuntime('mongo').bindMongoModel<TrackMongoDoc, Model<TrackMongoDoc>>(
-          trackMongoCollection
-        );
-        const rawSession = await model.db.startSession();
         const startTime = new Date('2026-10-01T00:00:00.000Z');
+        let cleanup: () => Promise<void> = async () => undefined;
+        let nativeTx: unknown;
+
+        if (backend.dialect === 'mongo') {
+          const model = getDbRuntime('mongo').bindMongoModel<TrackMongoDoc, Model<TrackMongoDoc>>(
+            trackMongoCollection
+          );
+          const rawSession = await model.db.startSession();
+          nativeTx = rawSession;
+          cleanup = () => rawSession.endSession();
+        } else {
+          nativeTx = getObDb();
+        }
 
         try {
           const wrongDatasourceTx = createManagedDbSession({
-            dialect: 'mongo',
+            dialect: backend.dialect,
             datasource: 'log',
-            nativeTx: rawSession
+            nativeTx
           }).session;
 
           await expect(
@@ -363,29 +540,29 @@ describe('TrackRepository live contract (Phase 1A MongoDB)', () => {
             repo.listTeamChatQpmCounts({ startTime, tx: wrongDatasourceTx })
           ).rejects.toThrow(/datasource mismatch/i);
 
-          const oceanBaseTx = createManagedDbSession({
-            dialect: 'oceanbase',
+          const foreignDialectTx = createManagedDbSession({
+            dialect: backend.dialect === 'mongo' ? 'oceanbase' : 'mongo',
             datasource: 'main',
-            nativeTx: { engine: 'oceanbase-mock' }
+            nativeTx: { engine: 'foreign-mock' }
           }).session;
 
           await expect(
             repo.create({
               data: { event: TrackEnum.login, uid: 'u1', data: {} },
-              tx: oceanBaseTx
+              tx: foreignDialectTx
             })
           ).rejects.toThrow(/dialect mismatch/i);
-          await expect(repo.flushCountBatch({ items: [], tx: oceanBaseTx })).rejects.toThrow(
+          await expect(repo.flushCountBatch({ items: [], tx: foreignDialectTx })).rejects.toThrow(
             /dialect mismatch/i
           );
           await expect(
-            repo.listTeamChatQpmCounts({ startTime, useReadReplica: true, tx: oceanBaseTx })
+            repo.listTeamChatQpmCounts({ startTime, useReadReplica: true, tx: foreignDialectTx })
           ).rejects.toThrow(/dialect mismatch/i);
 
           const disposedManaged = createManagedDbSession({
-            dialect: 'mongo',
+            dialect: backend.dialect,
             datasource: 'main',
-            nativeTx: rawSession
+            nativeTx
           });
           disposedManaged.dispose('aborted');
 
@@ -396,14 +573,11 @@ describe('TrackRepository live contract (Phase 1A MongoDB)', () => {
             repo.listTeamChatQpmCounts({ startTime, tx: disposedManaged.session })
           ).rejects.toThrow(/Invalid or unregistered DbSession instance/i);
         } finally {
-          await rawSession.endSession();
+          await cleanup();
         }
       });
 
       it('creates records preserving string IDs and empty data, reads historical null/missing fields, and validates inputs', async () => {
-        const model = getDbRuntime('mongo').bindMongoModel<TrackMongoDoc, Model<TrackMongoDoc>>(
-          trackMongoCollection
-        );
         const explicitId = createEntityId();
         const customCreateTime = new Date('2026-10-15T09:30:00.000Z');
         const hexLikeTeamId = createEntityId();
@@ -429,17 +603,21 @@ describe('TrackRepository live contract (Phase 1A MongoDB)', () => {
           data: { appId: 'app-1', type: 'workflow' }
         });
 
-        // 验证字符串字段不转 ObjectId、省略字段不落 null、versionKey 为 false
-        const rawDoc = await model.collection.findOne({ _id: new Types.ObjectId(explicitId) });
-        expect(rawDoc).not.toBeNull();
-        expect(typeof rawDoc?.teamId).toBe('string');
-        expect(rawDoc?.teamId).toBe(hexLikeTeamId);
-        expect(typeof rawDoc?.tmbId).toBe('string');
-        expect(Object.hasOwn(rawDoc!, 'uid')).toBe(false);
-        expect(Object.hasOwn(rawDoc!, 'eventId')).toBe(false);
-        expect(Object.hasOwn(rawDoc!, '__v')).toBe(false);
+        if (backend.dialect === 'mongo') {
+          const model = getDbRuntime('mongo').bindMongoModel<TrackMongoDoc, Model<TrackMongoDoc>>(
+            trackMongoCollection
+          );
+          const rawDoc = await model.collection.findOne({ _id: new Types.ObjectId(explicitId) });
+          expect(rawDoc).not.toBeNull();
+          expect(typeof rawDoc?.teamId).toBe('string');
+          expect(rawDoc?.teamId).toBe(hexLikeTeamId);
+          expect(typeof rawDoc?.tmbId).toBe('string');
+          expect(Object.hasOwn(rawDoc!, 'uid')).toBe(false);
+          expect(Object.hasOwn(rawDoc!, 'eventId')).toBe(false);
+          expect(Object.hasOwn(rawDoc!, '__v')).toBe(false);
+        }
 
-        // 历史空对象落库省略，读取仍返回 {}
+        // 历史空对象落库，读取仍返回 {}
         const emptyDataTrack = await repo.create({
           data: {
             event: TrackEnum.dailyUserActive,
@@ -448,10 +626,15 @@ describe('TrackRepository live contract (Phase 1A MongoDB)', () => {
           }
         });
         expect(emptyDataTrack.data).toEqual({});
-        const emptyDataRaw = await model.collection.findOne({
-          _id: new Types.ObjectId(emptyDataTrack._id)
-        });
-        expect(emptyDataRaw).not.toHaveProperty('data');
+        if (backend.dialect === 'mongo') {
+          const model = getDbRuntime('mongo').bindMongoModel<TrackMongoDoc, Model<TrackMongoDoc>>(
+            trackMongoCollection
+          );
+          const emptyDataRaw = await model.collection.findOne({
+            _id: new Types.ObjectId(emptyDataTrack._id)
+          });
+          expect(emptyDataRaw).not.toHaveProperty('data');
+        }
 
         // rootkey 场景下空串 teamId/tmbId 兼容写入
         const rootKeyTrack = await repo.create({
@@ -465,38 +648,104 @@ describe('TrackRepository live contract (Phase 1A MongoDB)', () => {
         expect(rootKeyTrack.teamId).toBe('');
         expect(rootKeyTrack.tmbId).toBe('');
 
+        // 嵌套 Date（保留毫秒与 Date 实例类型）与普通 ISO 字符串在双端写后返回的 DTO 形态必须 1:1 一致
+        const requestedAt = new Date('2026-12-18T02:11:10.123Z');
+        const scheduledCancelAt = new Date('2026-12-25T02:11:10.456Z');
+        const createdWithNestedDate = await repo.create({
+          data: {
+            event: TrackEnum.createApp,
+            uid: 'user-cancellation-dto',
+            data: {
+              requestedAt,
+              nested: { scheduledCancelAt },
+              plainIso: '2026-12-18T02:11:10.123Z'
+            }
+          }
+        });
+        expect(createdWithNestedDate.data.requestedAt).toBeInstanceOf(Date);
+        expect((createdWithNestedDate.data.requestedAt as Date).getTime()).toBe(
+          requestedAt.getTime()
+        );
+        const nestedDto = createdWithNestedDate.data.nested as { scheduledCancelAt: unknown };
+        expect(nestedDto.scheduledCancelAt).toBeInstanceOf(Date);
+        expect((nestedDto.scheduledCancelAt as Date).getTime()).toBe(scheduledCancelAt.getTime());
+        expect(typeof createdWithNestedDate.data.plainIso).toBe('string');
+        expect(createdWithNestedDate.data.plainIso).toBe('2026-12-18T02:11:10.123Z');
+
         // 历史缺失/null 字段在 ReadSchema 边界安全归一，结构损坏行触发 DbRecordCorruptedError
-        const legacyMissingDataId = new Types.ObjectId();
-        const legacyNullFieldsId = new Types.ObjectId();
+        const legacyMissingDataId = createEntityId();
+        const legacyNullFieldsId = createEntityId();
         await ctx.insertRawRow({
           table: TrackCollectionName,
-          row: {
-            _id: legacyMissingDataId,
-            event: TrackEnum.dailyUserActive,
-            uid: 'legacy-u1',
-            createTime: customCreateTime
-          }
+          row:
+            backend.dialect === 'mongo'
+              ? {
+                  _id: new Types.ObjectId(legacyMissingDataId),
+                  event: TrackEnum.dailyUserActive,
+                  uid: 'legacy-u1',
+                  createTime: customCreateTime
+                }
+              : {
+                  _id: legacyMissingDataId,
+                  event: TrackEnum.dailyUserActive,
+                  uid: 'legacy-u1',
+                  create_time: customCreateTime
+                }
         });
         await ctx.insertRawRow({
           table: TrackCollectionName,
-          row: {
-            _id: legacyNullFieldsId,
-            event: TrackEnum.login,
-            eventId: null,
-            uid: null,
-            teamId: null,
-            tmbId: null,
-            createTime: null,
-            data: null,
-            __v: 0
-          }
+          row:
+            backend.dialect === 'mongo'
+              ? {
+                  _id: new Types.ObjectId(legacyNullFieldsId),
+                  event: TrackEnum.login,
+                  eventId: null,
+                  uid: null,
+                  teamId: null,
+                  tmbId: null,
+                  createTime: null,
+                  data: null,
+                  __v: 0
+                }
+              : {
+                  _id: legacyNullFieldsId,
+                  event: TrackEnum.login,
+                  event_id: null,
+                  uid: null,
+                  team_id: null,
+                  tmb_id: null,
+                  create_time: null,
+                  data: null
+                }
         });
 
         const parsedMissing = TrackReadSchema.parse(
-          await model.collection.findOne({ _id: legacyMissingDataId })
+          backend.dialect === 'mongo'
+            ? await getDbRuntime('mongo')
+                .bindMongoModel<TrackMongoDoc, Model<TrackMongoDoc>>(trackMongoCollection)
+                .collection.findOne({ _id: new Types.ObjectId(legacyMissingDataId) })
+            : await (async () => {
+                const row = await getObDb()
+                  .selectFrom(TrackTableName)
+                  .selectAll()
+                  .where('_id', '=', legacyMissingDataId)
+                  .executeTakeFirst();
+                return row === undefined
+                  ? null
+                  : {
+                      _id: row._id,
+                      event: row.event,
+                      eventId: row.event_id,
+                      uid: row.uid,
+                      teamId: row.team_id,
+                      tmbId: row.tmb_id,
+                      createTime: row.create_time,
+                      data: parseJsonIfStr(row.data)
+                    };
+              })()
         );
         expect(parsedMissing).toEqual({
-          _id: legacyMissingDataId.toHexString(),
+          _id: legacyMissingDataId,
           event: TrackEnum.dailyUserActive,
           uid: 'legacy-u1',
           createTime: customCreateTime,
@@ -504,7 +753,29 @@ describe('TrackRepository live contract (Phase 1A MongoDB)', () => {
         });
 
         const parsedNull = TrackReadSchema.parse(
-          await model.collection.findOne({ _id: legacyNullFieldsId })
+          backend.dialect === 'mongo'
+            ? await getDbRuntime('mongo')
+                .bindMongoModel<TrackMongoDoc, Model<TrackMongoDoc>>(trackMongoCollection)
+                .collection.findOne({ _id: new Types.ObjectId(legacyNullFieldsId) })
+            : await (async () => {
+                const row = await getObDb()
+                  .selectFrom(TrackTableName)
+                  .selectAll()
+                  .where('_id', '=', legacyNullFieldsId)
+                  .executeTakeFirst();
+                return row === undefined
+                  ? null
+                  : {
+                      _id: row._id,
+                      event: row.event,
+                      eventId: row.event_id,
+                      uid: row.uid,
+                      teamId: row.team_id,
+                      tmbId: row.tmb_id,
+                      createTime: row.create_time,
+                      data: parseJsonIfStr(row.data)
+                    };
+              })()
         );
         expect(parsedNull.data).toEqual({});
         expect(parsedNull.eventId).toBeUndefined();
@@ -652,9 +923,6 @@ describe('TrackRepository live contract (Phase 1A MongoDB)', () => {
       });
 
       it('atomically flushes all 3 counter events across batches, prevents $ injection, and handles concurrent click races', async () => {
-        const model = getDbRuntime('mongo').bindMongoModel<TrackMongoDoc, Model<TrackMongoDoc>>(
-          trackMongoCollection
-        );
         const clickHour1 = new Date('2026-10-27T10:00:00.000Z');
         const clickHour2 = new Date('2026-10-27T11:00:00.000Z');
         const searchBucket = new Date('2026-10-27T10:20:00.000Z');
@@ -663,7 +931,7 @@ describe('TrackRepository live contract (Phase 1A MongoDB)', () => {
         const dollarDatasetId = '$dollarDataset';
 
         await repo.flushCountBatch({ items: [] });
-        expect(await model.countDocuments()).toBe(0);
+        expect(await countAllTrackRows()).toBe(0);
 
         await repo.flushCountBatch({
           items: [
@@ -704,23 +972,22 @@ describe('TrackRepository live contract (Phase 1A MongoDB)', () => {
           ]
         });
 
-        const clickDocs = await model.collection
-          .find({ event: TrackEnum.workflowBuilderClick })
-          .sort({ createTime: 1 })
-          .toArray();
+        const clickDocs = await findRawTrackRowsByEvent(TrackEnum.workflowBuilderClick);
         expect(clickDocs).toHaveLength(2);
         expect(clickDocs[0]?.data).toEqual({ count: 7 });
         expect(clickDocs[1]?.data).toEqual({ count: 1 });
 
-        const searchDoc = await model.collection.findOne({ event: TrackEnum.datasetSearch });
-        expect(searchDoc?.teamId).toBe(dollarTeamId);
-        expect(searchDoc?.createTime).toEqual(searchBucket);
-        expect(searchDoc?.data).toEqual({ datasetId: dollarDatasetId, count: 5 });
+        const searchDocs = await findRawTrackRowsByEvent(TrackEnum.datasetSearch);
+        expect(searchDocs).toHaveLength(1);
+        expect(searchDocs[0]?.teamId).toBe(dollarTeamId);
+        expect(searchDocs[0]?.createTime).toEqual(searchBucket);
+        expect(searchDocs[0]?.data).toEqual({ datasetId: dollarDatasetId, count: 5 });
 
-        const qpmDoc = await model.collection.findOne({ event: TrackEnum.teamChatQPM });
-        expect(qpmDoc?.teamId).toBe(dollarTeamId);
-        expect(qpmDoc?.createTime).toEqual(qpmBucket);
-        expect(qpmDoc?.data).toEqual({ requestCount: 10 });
+        const qpmDocs = await findRawTrackRowsByEvent(TrackEnum.teamChatQPM);
+        expect(qpmDocs).toHaveLength(1);
+        expect(qpmDocs[0]?.teamId).toBe(dollarTeamId);
+        expect(qpmDocs[0]?.createTime).toEqual(qpmBucket);
+        expect(qpmDocs[0]?.data).toEqual({ requestCount: 10 });
 
         // 并发刷新同一小时 workflowBuilderClick 桶收敛到单文档且计数精确合并
         const raceHour = new Date('2026-10-27T15:00:00.000Z');
@@ -731,198 +998,557 @@ describe('TrackRepository live contract (Phase 1A MongoDB)', () => {
             })
           )
         );
-        const raceDocs = await model.collection
-          .find({ event: TrackEnum.workflowBuilderClick, createTime: raceHour })
-          .toArray();
+        const raceDocs = (await findRawTrackRowsByEvent(TrackEnum.workflowBuilderClick)).filter(
+          (doc) => doc.createTime?.getTime() === raceHour.getTime()
+        );
         expect(raceDocs).toHaveLength(1);
         expect(raceDocs[0]?.data).toEqual({ count: 6 });
-      });
 
-      it('retries only failed workflowBuilderClick ops on partial E11000, maps active-tx conflicts, and preserves mixed bulk errors', async () => {
-        const model = getDbRuntime('mongo').bindMongoModel<TrackMongoDoc, Model<TrackMongoDoc>>(
-          trackMongoCollection
-        );
-        const clickHour = new Date('2026-10-28T08:00:00.000Z');
-        const qpmBucket = new Date('2026-10-28T08:01:00.000Z');
+        if (backend.dialect === 'oceanbase') {
+          // OceanBase 下两个独立事务同时首次写入同一空 teamChatQPM / datasetSearch 桶严格收敛到单行且累加精确；普通 create() 不受互斥限制
+          const concurrentQpmBucket = new Date('2026-10-27T16:01:00.000Z');
+          const concurrentSearchBucket = new Date('2026-10-27T16:02:00.000Z');
+          await Promise.all([
+            runInTransaction(
+              (tx) =>
+                repo.flushCountBatch({
+                  items: [
+                    {
+                      event: TrackEnum.teamChatQPM,
+                      teamId: 'race-qpm-team',
+                      count: 2,
+                      createTime: concurrentQpmBucket
+                    },
+                    {
+                      event: TrackEnum.datasetSearch,
+                      teamId: 'race-ds-team',
+                      datasetId: 'race-ds-1',
+                      count: 4,
+                      createTime: concurrentSearchBucket
+                    }
+                  ],
+                  tx
+                }),
+              { dialect: 'oceanbase', datasource: 'main' }
+            ),
+            runInTransaction(
+              (tx) =>
+                repo.flushCountBatch({
+                  items: [
+                    {
+                      event: TrackEnum.teamChatQPM,
+                      teamId: 'race-qpm-team',
+                      count: 3,
+                      createTime: concurrentQpmBucket
+                    },
+                    {
+                      event: TrackEnum.datasetSearch,
+                      teamId: 'race-ds-team',
+                      datasetId: 'race-ds-1',
+                      count: 5,
+                      createTime: concurrentSearchBucket
+                    }
+                  ],
+                  tx
+                }),
+              { dialect: 'oceanbase', datasource: 'main' }
+            )
+          ]);
 
-        // 1. 构造真实无序 bulkWrite E11000 错误，验证仅重试 index=1 的 workflowBuilderClick 而不重加 index=0 的 QPM
+          const concurrentQpmRows = (await findRawTrackRowsByEvent(TrackEnum.teamChatQPM)).filter(
+            (doc) => doc.teamId === 'race-qpm-team'
+          );
+          expect(concurrentQpmRows).toHaveLength(1);
+          expect(concurrentQpmRows[0]?.data).toEqual({ requestCount: 5 });
+
+          const concurrentSearchRows = (
+            await findRawTrackRowsByEvent(TrackEnum.datasetSearch)
+          ).filter((doc) => doc.teamId === 'race-ds-team');
+          expect(concurrentSearchRows).toHaveLength(1);
+          expect(concurrentSearchRows[0]?.data).toEqual({ datasetId: 'race-ds-1', count: 9 });
+        }
+
+        const normalCreateTime = new Date('2026-10-27T16:05:00.000Z');
         await repo.create({
           data: {
-            event: TrackEnum.workflowBuilderClick,
-            createTime: clickHour,
-            data: { count: 1 }
+            event: TrackEnum.teamChatQPM,
+            teamId: 'normal-qpm-team',
+            createTime: normalCreateTime,
+            data: { requestCount: 1 }
           }
         });
-        let realPartialDupError: unknown;
-        try {
-          await model.bulkWrite<TrackMongoDoc & { 'data.requestCount'?: number }>(
-            [
-              {
-                updateOne: {
-                  filter: {
-                    event: TrackEnum.teamChatQPM,
-                    teamId: 't-partial',
-                    createTime: qpmBucket
-                  },
-                  update: {
-                    $setOnInsert: {
-                      event: TrackEnum.teamChatQPM,
-                      teamId: 't-partial',
-                      createTime: qpmBucket
-                    },
-                    $inc: { 'data.requestCount': 3 }
-                  },
-                  upsert: true
-                }
-              },
-              {
-                insertOne: {
-                  document: {
-                    _id: new Types.ObjectId(),
-                    event: TrackEnum.workflowBuilderClick,
-                    createTime: clickHour,
-                    data: { count: 2 }
-                  }
-                }
-              }
-            ],
-            { ordered: false }
-          );
-        } catch (error) {
-          realPartialDupError = error;
-        }
-        expect(realPartialDupError).toBeDefined();
-        expect(isPureMongoDuplicateKeyBulkError(realPartialDupError)).toBe(true);
+        await repo.create({
+          data: {
+            event: TrackEnum.teamChatQPM,
+            teamId: 'normal-qpm-team',
+            createTime: normalCreateTime,
+            data: { requestCount: 2 }
+          }
+        });
+        expect(
+          (await findRawTrackRowsByEvent(TrackEnum.teamChatQPM)).filter(
+            (doc) => doc.teamId === 'normal-qpm-team'
+          )
+        ).toHaveLength(2);
 
-        const bulkSpy = vi.spyOn(model, 'bulkWrite').mockRejectedValueOnce(realPartialDupError);
+        // 同时合并既有 count_bucket_key 桶与历史 count_bucket_key=null 桶（datasetSearch & teamChatQPM），不产生重复行
+        const legacySearchBucket = new Date('2026-10-27T17:01:00.000Z');
+        const legacyQpmBucket = new Date('2026-10-27T17:02:00.000Z');
+        await ctx.insertRawRow({
+          table: TrackCollectionName,
+          row:
+            backend.dialect === 'mongo'
+              ? {
+                  _id: new Types.ObjectId(),
+                  event: TrackEnum.datasetSearch,
+                  teamId: 'legacy-ds-team',
+                  createTime: legacySearchBucket,
+                  data: { datasetId: 'legacy-ds-1', count: 4 }
+                }
+              : {
+                  _id: createEntityId(),
+                  event: TrackEnum.datasetSearch,
+                  team_id: 'legacy-ds-team',
+                  dataset_id: 'legacy-ds-1',
+                  create_time: legacySearchBucket,
+                  count_bucket_key: null,
+                  data: JSON.stringify({ datasetId: 'legacy-ds-1', count: 4 })
+                }
+        });
+        await ctx.insertRawRow({
+          table: TrackCollectionName,
+          row:
+            backend.dialect === 'mongo'
+              ? {
+                  _id: new Types.ObjectId(),
+                  event: TrackEnum.teamChatQPM,
+                  teamId: 'legacy-qpm-team',
+                  createTime: legacyQpmBucket,
+                  data: { requestCount: 6 }
+                }
+              : {
+                  _id: createEntityId(),
+                  event: TrackEnum.teamChatQPM,
+                  team_id: 'legacy-qpm-team',
+                  create_time: legacyQpmBucket,
+                  count_bucket_key: null,
+                  data: JSON.stringify({ requestCount: 6 })
+                }
+        });
+
+        await repo.flushCountBatch({
+          items: [
+            {
+              event: TrackEnum.datasetSearch,
+              teamId: 'legacy-ds-team',
+              datasetId: 'legacy-ds-1',
+              count: 3,
+              createTime: legacySearchBucket
+            },
+            {
+              event: TrackEnum.teamChatQPM,
+              teamId: 'legacy-qpm-team',
+              count: 5,
+              createTime: legacyQpmBucket
+            },
+            {
+              event: TrackEnum.datasetSearch,
+              teamId: dollarTeamId,
+              datasetId: dollarDatasetId,
+              count: 4,
+              createTime: searchBucket
+            },
+            {
+              event: TrackEnum.teamChatQPM,
+              teamId: dollarTeamId,
+              count: 7,
+              createTime: qpmBucket
+            }
+          ]
+        });
+
+        const mergedLegacyDs = (await findRawTrackRowsByEvent(TrackEnum.datasetSearch)).filter(
+          (doc) => doc.teamId === 'legacy-ds-team'
+        );
+        expect(mergedLegacyDs).toHaveLength(1);
+        expect(mergedLegacyDs[0]?.data).toEqual({ datasetId: 'legacy-ds-1', count: 7 });
+
+        const mergedLegacyQpm = (await findRawTrackRowsByEvent(TrackEnum.teamChatQPM)).filter(
+          (doc) => doc.teamId === 'legacy-qpm-team'
+        );
+        expect(mergedLegacyQpm).toHaveLength(1);
+        expect(mergedLegacyQpm[0]?.data).toEqual({ requestCount: 11 });
+
+        const updatedDollarDs = (await findRawTrackRowsByEvent(TrackEnum.datasetSearch)).filter(
+          (doc) => doc.teamId === dollarTeamId
+        );
+        expect(updatedDollarDs).toHaveLength(1);
+        expect(updatedDollarDs[0]?.data).toEqual({ datasetId: dollarDatasetId, count: 9 });
+
+        const updatedDollarQpm = (await findRawTrackRowsByEvent(TrackEnum.teamChatQPM)).filter(
+          (doc) => doc.teamId === dollarTeamId
+        );
+        expect(updatedDollarQpm).toHaveLength(1);
+        expect(updatedDollarQpm[0]?.data).toEqual({ requestCount: 17 });
+      });
+
+      it('uses indexed OceanBase plans (zero TABLE FULL SCAN) for flushCountBatch count_bucket_key and legacy fallback queries', async () => {
+        if (backend.dialect !== 'oceanbase') {
+          return;
+        }
+
+        const obDb = getObDb();
+        const baseMs = Date.parse('2026-11-15T00:00:00.000Z');
+        const seedRows = Array.from({ length: 650 }, (_, idx) => {
+          const event =
+            idx % 3 === 0
+              ? TrackEnum.teamChatQPM
+              : idx % 3 === 1
+                ? TrackEnum.datasetSearch
+                : TrackEnum.login;
+          return {
+            _id: createEntityId(),
+            event,
+            event_id: null,
+            uid: null,
+            team_id: `explain-team-${idx % 50}`,
+            tmb_id: null,
+            create_time: new Date(baseMs + idx * 60_000),
+            dataset_id: event === TrackEnum.datasetSearch ? `explain-ds-${idx % 30}` : null,
+            count_bucket_key:
+              idx % 2 === 0 && event !== TrackEnum.login
+                ? `seed_key_${String(idx).padStart(8, '0')}`.padEnd(64, '_')
+                : null,
+            data: JSON.stringify({ requestCount: idx, count: idx })
+          };
+        });
+        for (let i = 0; i < seedRows.length; i += 250) {
+          await obDb
+            .insertInto(TrackTableName)
+            .values(seedRows.slice(i, i + 250))
+            .execute();
+        }
+
+        // 额外写入 1 组 count_bucket_key-keyed 桶与 1 组 legacy count_bucket_key=null 桶
+        const keyedBucketTime = new Date('2026-11-16T01:00:00.000Z');
+        const legacyBucketTime = new Date('2026-11-16T02:00:00.000Z');
+        await repo.flushCountBatch({
+          items: [
+            {
+              event: TrackEnum.datasetSearch,
+              teamId: 'explain-keyed-team',
+              datasetId: 'explain-keyed-ds',
+              count: 1,
+              createTime: keyedBucketTime
+            },
+            {
+              event: TrackEnum.teamChatQPM,
+              teamId: 'explain-keyed-team',
+              count: 1,
+              createTime: keyedBucketTime
+            }
+          ]
+        });
+        await ctx.insertRawRow({
+          table: TrackCollectionName,
+          row: {
+            _id: createEntityId(),
+            event: TrackEnum.datasetSearch,
+            team_id: 'explain-legacy-team',
+            dataset_id: 'explain-legacy-ds',
+            create_time: legacyBucketTime,
+            count_bucket_key: null,
+            data: JSON.stringify({ datasetId: 'explain-legacy-ds', count: 2 })
+          }
+        });
+        await ctx.insertRawRow({
+          table: TrackCollectionName,
+          row: {
+            _id: createEntityId(),
+            event: TrackEnum.teamChatQPM,
+            team_id: 'explain-legacy-team',
+            create_time: legacyBucketTime,
+            count_bucket_key: null,
+            data: JSON.stringify({ requestCount: 3 })
+          }
+        });
+
+        await sql.raw('ANALYZE TABLE `tracks`').execute(obDb);
+
+        const capturedSelects: Array<{ sql: string; parameters: readonly unknown[] }> = [];
+        const executor = obDb.getExecutor();
+        const origExecuteQuery = executor.executeQuery.bind(executor);
+        const execSpy = vi
+          .spyOn(executor, 'executeQuery')
+          .mockImplementation((compiledQuery, queryId) => {
+            if (compiledQuery.sql.trimStart().toUpperCase().startsWith('SELECT')) {
+              capturedSelects.push({
+                sql: compiledQuery.sql,
+                parameters: compiledQuery.parameters
+              });
+            }
+            return origExecuteQuery(compiledQuery, queryId);
+          });
+
+        const managedTx = createManagedDbSession({
+          dialect: 'oceanbase',
+          datasource: 'main',
+          nativeTx: obDb
+        });
         try {
           await repo.flushCountBatch({
             items: [
               {
+                event: TrackEnum.datasetSearch,
+                teamId: 'explain-keyed-team',
+                datasetId: 'explain-keyed-ds',
+                count: 2,
+                createTime: keyedBucketTime
+              },
+              {
                 event: TrackEnum.teamChatQPM,
-                teamId: 't-partial',
-                count: 3,
-                createTime: qpmBucket
-              },
-              { event: TrackEnum.workflowBuilderClick, count: 2, createTime: clickHour }
-            ]
-          });
-          expect(bulkSpy).toHaveBeenCalledTimes(2);
-          // 第二次重试仅包含 index=1 的 workflowBuilderClick，绝不重发 teamChatQPM
-          expect(bulkSpy.mock.calls[1]?.[0]).toHaveLength(1);
-          const clickDoc = await model.collection.findOne({
-            event: TrackEnum.workflowBuilderClick,
-            createTime: clickHour
-          });
-          expect(clickDoc?.data).toEqual({ count: 3 });
-        } finally {
-          bulkSpy.mockRestore();
-        }
-
-        // 1b. 若批量 E11000 仅含目标索引冲突而缺少 writeErrors 下标，绝不整批回放以免重复 $inc
-        let realSingleInsertDupError: unknown;
-        try {
-          await model.collection.insertOne({
-            _id: new Types.ObjectId(),
-            event: TrackEnum.workflowBuilderClick,
-            createTime: clickHour,
-            data: { count: 1 }
-          });
-        } catch (error) {
-          realSingleInsertDupError = error;
-        }
-        expect(realSingleInsertDupError).toBeDefined();
-        const unindexedBulkSpy = vi
-          .spyOn(model, 'bulkWrite')
-          .mockRejectedValueOnce(realSingleInsertDupError);
-        try {
-          const unindexedErr = await repo
-            .flushCountBatch({
-              items: [{ event: TrackEnum.workflowBuilderClick, count: 1, createTime: clickHour }]
-            })
-            .catch((error: unknown) => error);
-          expect(unindexedBulkSpy).toHaveBeenCalledTimes(1);
-          expect(unindexedErr).toBeInstanceOf(DbUniqueConflictError);
-          expect((unindexedErr as DbUniqueConflictError).constraint).toBe(
-            TRACK_WORKFLOW_BUILDER_CLICK_UNIQUE_CONSTRAINT
-          );
-        } finally {
-          unindexedBulkSpy.mockRestore();
-        }
-
-        // 2. 活跃事务内触发 E11000 绝不复用已中止会话重试，立即映射为 DbTransactionConflictError
-        const txConflictHour = new Date('2026-10-28T09:00:00.000Z');
-        const txSpy = vi.spyOn(model, 'bulkWrite').mockRejectedValue(realPartialDupError);
-        try {
-          await expect(
-            runInTransaction(
-              async (tx) => {
-                await repo.flushCountBatch({
-                  items: [
-                    {
-                      event: TrackEnum.workflowBuilderClick,
-                      count: 1,
-                      createTime: txConflictHour
-                    }
-                  ],
-                  tx
-                });
-              },
-              { maxConflictRetries: 0 }
-            )
-          ).rejects.toBeInstanceOf(DbTransactionConflictError);
-          expect(txSpy).toHaveBeenCalledTimes(1);
-        } finally {
-          txSpy.mockRestore();
-        }
-
-        // 3. 真实无序 bulkWrite 混入 E11000 + CastError（混合批量错误）绝不能被误判为纯唯一冲突或吞错
-        let realMixedBulkError: unknown;
-        try {
-          await Reflect.apply(model.bulkWrite, model, [
-            [
-              {
-                insertOne: {
-                  document: {
-                    _id: new Types.ObjectId(),
-                    event: TrackEnum.workflowBuilderClick,
-                    createTime: clickHour,
-                    data: { count: 1 }
-                  }
-                }
+                teamId: 'explain-keyed-team',
+                count: 4,
+                createTime: keyedBucketTime
               },
               {
-                insertOne: {
-                  document: {
-                    _id: new Types.ObjectId(),
-                    event: TrackEnum.workflowBuilderClick,
-                    createTime: 'not-a-valid-date',
-                    data: { count: 1 }
-                  }
-                }
+                event: TrackEnum.datasetSearch,
+                teamId: 'explain-legacy-team',
+                datasetId: 'explain-legacy-ds',
+                count: 5,
+                createTime: legacyBucketTime
+              },
+              {
+                event: TrackEnum.teamChatQPM,
+                teamId: 'explain-legacy-team',
+                count: 6,
+                createTime: legacyBucketTime
               }
             ],
-            { ordered: false }
-          ]);
-        } catch (error) {
-          realMixedBulkError = error;
-        }
-        expect(realMixedBulkError).toBeDefined();
-        expect(isPureMongoDuplicateKeyBulkError(realMixedBulkError)).toBe(false);
-
-        const mixedSpy = vi.spyOn(model, 'bulkWrite').mockRejectedValueOnce(realMixedBulkError);
-        try {
-          const caught = await repo
-            .flushCountBatch({
-              items: [{ event: TrackEnum.workflowBuilderClick, count: 1, createTime: clickHour }]
-            })
-            .catch((error: unknown) => error);
-          expect(caught).toBe(realMixedBulkError);
+            tx: managedTx.session
+          });
         } finally {
-          mixedSpy.mockRestore();
+          managedTx.dispose('committed');
+          execSpy.mockRestore();
         }
 
-        // 4. 事务提交与回滚闭环验证
+        // keyed buckets 仅触发 1 次 count_bucket_key 查询；legacy buckets 先查 count_bucket_key 再走复合索引回查，共 6 条 SELECT ... FOR UPDATE
+        expect(capturedSelects).toHaveLength(6);
+        const plans: string[] = [];
+        for (const query of capturedSelects) {
+          expect(query.sql.toUpperCase()).not.toContain(' OR ');
+          const explainRes = await obDb.executeQuery<{ 'Query Plan'?: string }>(
+            CompiledQuery.raw(`EXPLAIN ${query.sql}`, [...query.parameters])
+          );
+          const planText = explainRes.rows.map((row) => row['Query Plan'] ?? '').join('\n');
+          plans.push(planText);
+          expect(planText).not.toContain('TABLE FULL SCAN');
+        }
+
+        // 按 sortKey 排序执行：datasetSearch(keyed) -> datasetSearch(legacy) -> teamChatQPM(keyed) -> teamChatQPM(legacy)
+        expect(plans[0]).toContain('TABLE GET');
+        expect(plans[0]).toContain(TrackCountBucketUniqueKeyName);
+        expect(plans[1]).toContain('TABLE GET');
+        expect(plans[1]).toContain(TrackCountBucketUniqueKeyName);
+        expect(plans[2]).toContain('fg_trk_ds_search');
+        expect(plans[3]).toContain('TABLE GET');
+        expect(plans[3]).toContain(TrackCountBucketUniqueKeyName);
+        expect(plans[4]).toContain('TABLE GET');
+        expect(plans[4]).toContain(TrackCountBucketUniqueKeyName);
+        expect(plans[5]).toMatch(/fg_trk_(?:evt_ct|ds_search)/);
+
+        const legacyDsUpdated = (await findRawTrackRowsByEvent(TrackEnum.datasetSearch)).find(
+          (row) => row.teamId === 'explain-legacy-team'
+        );
+        expect(legacyDsUpdated?.data).toEqual({ datasetId: 'explain-legacy-ds', count: 7 });
+        const legacyQpmUpdated = (await findRawTrackRowsByEvent(TrackEnum.teamChatQPM)).find(
+          (row) => row.teamId === 'explain-legacy-team'
+        );
+        expect(legacyQpmUpdated?.data).toEqual({ requestCount: 9 });
+      });
+
+      it('handles flushCountBatch transaction commit/rollback and Mongo bulkWrite collision retries', async () => {
+        if (backend.dialect === 'mongo') {
+          const model = getDbRuntime('mongo').bindMongoModel<TrackMongoDoc, Model<TrackMongoDoc>>(
+            trackMongoCollection
+          );
+          const clickHour = new Date('2026-10-28T08:00:00.000Z');
+          const qpmBucket = new Date('2026-10-28T08:01:00.000Z');
+
+          await repo.create({
+            data: {
+              event: TrackEnum.workflowBuilderClick,
+              createTime: clickHour,
+              data: { count: 1 }
+            }
+          });
+          let realPartialDupError: unknown;
+          try {
+            await model.bulkWrite<TrackMongoDoc & { 'data.requestCount'?: number }>(
+              [
+                {
+                  updateOne: {
+                    filter: {
+                      event: TrackEnum.teamChatQPM,
+                      teamId: 't-partial',
+                      createTime: qpmBucket
+                    },
+                    update: {
+                      $setOnInsert: {
+                        event: TrackEnum.teamChatQPM,
+                        teamId: 't-partial',
+                        createTime: qpmBucket
+                      },
+                      $inc: { 'data.requestCount': 3 }
+                    },
+                    upsert: true
+                  }
+                },
+                {
+                  insertOne: {
+                    document: {
+                      _id: new Types.ObjectId(),
+                      event: TrackEnum.workflowBuilderClick,
+                      createTime: clickHour,
+                      data: { count: 2 }
+                    }
+                  }
+                }
+              ],
+              { ordered: false }
+            );
+          } catch (error) {
+            realPartialDupError = error;
+          }
+          expect(realPartialDupError).toBeDefined();
+          expect(isPureMongoDuplicateKeyBulkError(realPartialDupError)).toBe(true);
+
+          const bulkSpy = vi.spyOn(model, 'bulkWrite').mockRejectedValueOnce(realPartialDupError);
+          try {
+            await repo.flushCountBatch({
+              items: [
+                {
+                  event: TrackEnum.teamChatQPM,
+                  teamId: 't-partial',
+                  count: 3,
+                  createTime: qpmBucket
+                },
+                { event: TrackEnum.workflowBuilderClick, count: 2, createTime: clickHour }
+              ]
+            });
+            expect(bulkSpy).toHaveBeenCalledTimes(2);
+            expect(bulkSpy.mock.calls[1]?.[0]).toHaveLength(1);
+            const clickDoc = await model.collection.findOne({
+              event: TrackEnum.workflowBuilderClick,
+              createTime: clickHour
+            });
+            expect(clickDoc?.data).toEqual({ count: 3 });
+          } finally {
+            bulkSpy.mockRestore();
+          }
+
+          let realSingleInsertDupError: unknown;
+          try {
+            await model.collection.insertOne({
+              _id: new Types.ObjectId(),
+              event: TrackEnum.workflowBuilderClick,
+              createTime: clickHour,
+              data: { count: 1 }
+            });
+          } catch (error) {
+            realSingleInsertDupError = error;
+          }
+          expect(realSingleInsertDupError).toBeDefined();
+          const unindexedBulkSpy = vi
+            .spyOn(model, 'bulkWrite')
+            .mockRejectedValueOnce(realSingleInsertDupError);
+          try {
+            const unindexedErr = await repo
+              .flushCountBatch({
+                items: [{ event: TrackEnum.workflowBuilderClick, count: 1, createTime: clickHour }]
+              })
+              .catch((error: unknown) => error);
+            expect(unindexedBulkSpy).toHaveBeenCalledTimes(1);
+            expect(unindexedErr).toBeInstanceOf(DbUniqueConflictError);
+            expect((unindexedErr as DbUniqueConflictError).constraint).toBe(
+              TRACK_WORKFLOW_BUILDER_CLICK_UNIQUE_CONSTRAINT
+            );
+          } finally {
+            unindexedBulkSpy.mockRestore();
+          }
+
+          const txConflictHour = new Date('2026-10-28T09:00:00.000Z');
+          const txSpy = vi.spyOn(model, 'bulkWrite').mockRejectedValue(realPartialDupError);
+          try {
+            await expect(
+              runInTransaction(
+                async (tx) => {
+                  await repo.flushCountBatch({
+                    items: [
+                      {
+                        event: TrackEnum.workflowBuilderClick,
+                        count: 1,
+                        createTime: txConflictHour
+                      }
+                    ],
+                    tx
+                  });
+                },
+                { maxConflictRetries: 0 }
+              )
+            ).rejects.toBeInstanceOf(DbTransactionConflictError);
+            expect(txSpy).toHaveBeenCalledTimes(1);
+          } finally {
+            txSpy.mockRestore();
+          }
+
+          let realMixedBulkError: unknown;
+          try {
+            await Reflect.apply(model.bulkWrite, model, [
+              [
+                {
+                  insertOne: {
+                    document: {
+                      _id: new Types.ObjectId(),
+                      event: TrackEnum.workflowBuilderClick,
+                      createTime: clickHour,
+                      data: { count: 1 }
+                    }
+                  }
+                },
+                {
+                  insertOne: {
+                    document: {
+                      _id: new Types.ObjectId(),
+                      event: TrackEnum.workflowBuilderClick,
+                      createTime: 'not-a-valid-date',
+                      data: { count: 1 }
+                    }
+                  }
+                }
+              ],
+              { ordered: false }
+            ]);
+          } catch (error) {
+            realMixedBulkError = error;
+          }
+          expect(realMixedBulkError).toBeDefined();
+          expect(isPureMongoDuplicateKeyBulkError(realMixedBulkError)).toBe(false);
+
+          const mixedSpy = vi.spyOn(model, 'bulkWrite').mockRejectedValueOnce(realMixedBulkError);
+          try {
+            const caught = await repo
+              .flushCountBatch({
+                items: [{ event: TrackEnum.workflowBuilderClick, count: 1, createTime: clickHour }]
+              })
+              .catch((error: unknown) => error);
+            expect(caught).toBe(realMixedBulkError);
+          } finally {
+            mixedSpy.mockRestore();
+          }
+        }
+
+        // 事务提交与回滚闭环验证（双引擎一致）
         const txCommitBucket = new Date('2026-10-28T10:00:00.000Z');
         const txRollbackBucket = new Date('2026-10-28T11:00:00.000Z');
         await runInTransaction(async (tx) => {
@@ -938,13 +1564,9 @@ describe('TrackRepository live contract (Phase 1A MongoDB)', () => {
             tx
           });
         });
-        expect(
-          await model.collection.findOne({
-            event: TrackEnum.teamChatQPM,
-            teamId: 'tx-team',
-            createTime: txCommitBucket
-          })
-        ).toMatchObject({ data: { requestCount: 9 } });
+        expect(await findRawQpmRow('tx-team', txCommitBucket)).toMatchObject({
+          data: { requestCount: 9 }
+        });
 
         await expect(
           runInTransaction(async (tx) => {
@@ -962,102 +1584,144 @@ describe('TrackRepository live contract (Phase 1A MongoDB)', () => {
             throw new Error('rollback flushCountBatch');
           })
         ).rejects.toThrow('rollback flushCountBatch');
-        expect(
-          await model.collection.findOne({
-            event: TrackEnum.teamChatQPM,
-            teamId: 'tx-team',
-            createTime: txRollbackBucket
-          })
-        ).toBeNull();
+        expect(await findRawQpmRow('tx-team', txRollbackBucket)).toBeNull();
       });
 
       it('lists teamChatQpmCounts with useReadReplica/tx routing, Warn & Skip on corrupted rows, and verifies QPM partial IXSCAN explain', async () => {
-        const model = getDbRuntime('mongo').bindMongoModel<TrackMongoDoc, Model<TrackMongoDoc>>(
-          trackMongoCollection
-        );
         const startTime = new Date('2026-11-10T00:00:00.000Z');
 
-        // 写入 30 条窗口之前的 QPM 记录与非 QPM 干扰记录，确保查询优化器真实选择部分 QPM 索引
-        const historicalDocs = Array.from({ length: 30 }, (_, index) => ({
-          _id: new Types.ObjectId(),
-          event: TrackEnum.teamChatQPM,
-          teamId: `old-team-${index}`,
-          createTime: new Date(startTime.getTime() - (index + 1) * 60_000),
-          data: { requestCount: index + 1 }
-        }));
-        await model.collection.insertMany([
-          ...historicalDocs,
-          {
-            _id: new Types.ObjectId(),
-            event: TrackEnum.datasetSearch,
-            teamId: 'other-team',
-            createTime: new Date('2026-11-10T01:00:00.000Z'),
-            data: { datasetId: 'ds-1', count: 99 }
-          },
-          {
-            _id: new Types.ObjectId(),
-            event: TrackEnum.teamChatQPM,
-            teamId: 'team-in-window-1',
-            createTime: new Date('2026-11-10T00:00:00.000Z'),
-            data: { requestCount: 12 }
-          },
-          {
-            _id: new Types.ObjectId(),
-            event: TrackEnum.teamChatQPM,
-            teamId: 'team-in-window-2',
-            createTime: new Date('2026-11-10T00:05:00.000Z'),
-            data: { requestCount: 120 }
-          },
-          {
-            _id: new Types.ObjectId(),
-            event: TrackEnum.teamChatQPM,
-            teamId: 'team-missing-count',
-            createTime: new Date('2026-11-10T00:10:00.000Z'),
-            data: {}
-          },
-          {
-            _id: new Types.ObjectId(),
-            event: TrackEnum.teamChatQPM,
-            teamId: 'team-corrupted-count',
-            createTime: new Date('2026-11-10T00:15:00.000Z'),
-            data: { requestCount: 'not-a-number' }
-          }
-        ]);
+        const insertTrackRow = async (doc: {
+          event: TrackEnum | string;
+          teamId: string;
+          createTime: Date;
+          data: Record<string, unknown>;
+        }) => {
+          await ctx.insertRawRow({
+            table: TrackCollectionName,
+            row:
+              backend.dialect === 'mongo'
+                ? {
+                    _id: new Types.ObjectId(),
+                    event: doc.event,
+                    teamId: doc.teamId,
+                    createTime: doc.createTime,
+                    data: doc.data
+                  }
+                : {
+                    _id: createEntityId(),
+                    event: doc.event,
+                    team_id: doc.teamId,
+                    create_time: doc.createTime,
+                    dataset_id: typeof doc.data.datasetId === 'string' ? doc.data.datasetId : null,
+                    data: JSON.stringify(doc.data)
+                  }
+          });
+        };
 
-        const aggSpy = vi.spyOn(model, 'aggregate');
-        let capturedAgg: ReturnType<typeof model.aggregate> | undefined;
-        let results!: Awaited<ReturnType<typeof repo.listTeamChatQpmCounts>>;
-        try {
-          results = await repo.listTeamChatQpmCounts({
+        for (let index = 0; index < 30; index += 1) {
+          await insertTrackRow({
+            event: TrackEnum.teamChatQPM,
+            teamId: `old-team-${index}`,
+            createTime: new Date(startTime.getTime() - (index + 1) * 60_000),
+            data: { requestCount: index + 1 }
+          });
+        }
+        await insertTrackRow({
+          event: TrackEnum.datasetSearch,
+          teamId: 'other-team',
+          createTime: new Date('2026-11-10T01:00:00.000Z'),
+          data: { datasetId: 'ds-1', count: 99 }
+        });
+        await insertTrackRow({
+          event: TrackEnum.teamChatQPM,
+          teamId: 'team-in-window-1',
+          createTime: new Date('2026-11-10T00:00:00.000Z'),
+          data: { requestCount: 12 }
+        });
+        await insertTrackRow({
+          event: TrackEnum.teamChatQPM,
+          teamId: 'team-in-window-2',
+          createTime: new Date('2026-11-10T00:05:00.000Z'),
+          data: { requestCount: 120 }
+        });
+        await insertTrackRow({
+          event: TrackEnum.teamChatQPM,
+          teamId: 'team-missing-count',
+          createTime: new Date('2026-11-10T00:10:00.000Z'),
+          data: {}
+        });
+        await insertTrackRow({
+          event: TrackEnum.teamChatQPM,
+          teamId: 'team-corrupted-count',
+          createTime: new Date('2026-11-10T00:15:00.000Z'),
+          data: { requestCount: 'not-a-number' }
+        });
+        await ctx.insertRawRow({
+          table: TrackCollectionName,
+          row:
+            backend.dialect === 'mongo'
+              ? {
+                  _id: new Types.ObjectId(),
+                  event: TrackEnum.teamChatQPM,
+                  teamId: 'team-scalar-data',
+                  createTime: new Date('2026-11-10T00:20:00.000Z'),
+                  data: 42
+                }
+              : {
+                  _id: createEntityId(),
+                  event: TrackEnum.teamChatQPM,
+                  team_id: 'team-scalar-data',
+                  create_time: new Date('2026-11-10T00:20:00.000Z'),
+                  dataset_id: null,
+                  data: JSON.stringify(42)
+                }
+        });
+
+        if (backend.dialect === 'mongo') {
+          const model = getDbRuntime('mongo').bindMongoModel<TrackMongoDoc, Model<TrackMongoDoc>>(
+            trackMongoCollection
+          );
+          const aggSpy = vi.spyOn(model, 'aggregate');
+          let capturedAgg: ReturnType<typeof model.aggregate> | undefined;
+          let results!: Awaited<ReturnType<typeof repo.listTeamChatQpmCounts>>;
+          try {
+            results = await repo.listTeamChatQpmCounts({
+              startTime,
+              useReadReplica: true
+            });
+            const firstCall = aggSpy.mock.results[0];
+            if (firstCall?.type === 'return') {
+              capturedAgg = firstCall.value;
+            }
+          } finally {
+            aggSpy.mockRestore();
+          }
+
+          expect(results.map((item) => item.qpm).sort((a, b) => a - b)).toEqual([0, 0, 12, 120]);
+          expect(results.every((item) => item.count === 1)).toBe(true);
+
+          expect(capturedAgg).toBeDefined();
+          if (capturedAgg === undefined) {
+            throw new Error('Expected model.aggregate to return an Aggregate instance');
+          }
+          expect(capturedAgg.options).toMatchObject({
+            allowDiskUse: true,
+            readPreference: 'secondaryPreferred'
+          });
+
+          const rawExplain: unknown = await capturedAgg.explain('executionStats');
+          const inspected = inspectMongoExplainResult(rawExplain);
+          expect(inspected.hasCollscan).toBe(false);
+          expect(inspected.hasSort).toBe(false);
+          expect(inspected.usesIndex('event_1_createTime_-1_data.requestCount_1')).toBe(true);
+        } else {
+          const results = await repo.listTeamChatQpmCounts({
             startTime,
             useReadReplica: true
           });
-          const firstCall = aggSpy.mock.results[0];
-          if (firstCall?.type === 'return') {
-            capturedAgg = firstCall.value;
-          }
-        } finally {
-          aggSpy.mockRestore();
+          expect(results.map((item) => item.qpm).sort((a, b) => a - b)).toEqual([0, 0, 12, 120]);
+          expect(results.every((item) => item.count === 1)).toBe(true);
         }
-
-        expect(results.map((item) => item.qpm).sort((a, b) => a - b)).toEqual([0, 12, 120]);
-        expect(results.every((item) => item.count === 1)).toBe(true);
-
-        expect(capturedAgg).toBeDefined();
-        if (capturedAgg === undefined) {
-          throw new Error('Expected model.aggregate to return an Aggregate instance');
-        }
-        expect(capturedAgg.options).toMatchObject({
-          allowDiskUse: true,
-          readPreference: 'secondaryPreferred'
-        });
-
-        // 真实 MongoDB explain 验证命中部分 QPM 索引 event_1_createTime_-1_data.requestCount_1，零 COLLSCAN 与零 SORT
-        const rawExplain: unknown = await capturedAgg.explain('executionStats');
-        const inspected = inspectMongoExplainResult(rawExplain);
-        expect(inspected.hasCollscan).toBe(false);
-        expect(inspected.hasSort).toBe(false);
-        expect(inspected.usesIndex('event_1_createTime_-1_data.requestCount_1')).toBe(true);
 
         // 活跃事务内忽略 useReadReplica 强制走主库并读己之写
         await runInTransaction(async (tx) => {
@@ -1073,27 +1737,39 @@ describe('TrackRepository live contract (Phase 1A MongoDB)', () => {
             tx
           });
 
-          const txAggSpy = vi.spyOn(model, 'aggregate');
-          let capturedTxAgg: ReturnType<typeof model.aggregate> | undefined;
-          let txRows!: Awaited<ReturnType<typeof repo.listTeamChatQpmCounts>>;
-          try {
-            txRows = await repo.listTeamChatQpmCounts({
+          if (backend.dialect === 'mongo') {
+            const model = getDbRuntime('mongo').bindMongoModel<TrackMongoDoc, Model<TrackMongoDoc>>(
+              trackMongoCollection
+            );
+            const txAggSpy = vi.spyOn(model, 'aggregate');
+            let capturedTxAgg: ReturnType<typeof model.aggregate> | undefined;
+            let txRows!: Awaited<ReturnType<typeof repo.listTeamChatQpmCounts>>;
+            try {
+              txRows = await repo.listTeamChatQpmCounts({
+                startTime,
+                useReadReplica: true,
+                tx
+              });
+              const txResult = txAggSpy.mock.results[0];
+              if (txResult?.type === 'return') {
+                capturedTxAgg = txResult.value;
+              }
+            } finally {
+              txAggSpy.mockRestore();
+            }
+
+            expect(txRows.some((item) => item.qpm === 500)).toBe(true);
+            expect(capturedTxAgg?.options).toMatchObject({ allowDiskUse: true });
+            expect(capturedTxAgg?.options?.readPreference).toBeUndefined();
+            expect(capturedTxAgg?.options?.session).toBeDefined();
+          } else {
+            const txRows = await repo.listTeamChatQpmCounts({
               startTime,
               useReadReplica: true,
               tx
             });
-            const txResult = txAggSpy.mock.results[0];
-            if (txResult?.type === 'return') {
-              capturedTxAgg = txResult.value;
-            }
-          } finally {
-            txAggSpy.mockRestore();
+            expect(txRows.some((item) => item.qpm === 500)).toBe(true);
           }
-
-          expect(txRows.some((item) => item.qpm === 500)).toBe(true);
-          expect(capturedTxAgg?.options).toMatchObject({ allowDiskUse: true });
-          expect(capturedTxAgg?.options?.readPreference).toBeUndefined();
-          expect(capturedTxAgg?.options?.session).toBeDefined();
         });
 
         await expect(
