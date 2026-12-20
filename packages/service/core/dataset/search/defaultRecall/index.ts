@@ -61,11 +61,15 @@ export async function searchDatasetData(
     datasetIds: rawDatasetIds = [],
     collectionFilterMatch,
     metadataFilterEnabled,
-    readableCollectionIdList,
+    readableCollectionIdList: rawReadableCollectionIdList,
     stopSignal
   } = props;
   const teamId = normalizeEntityId(String(rawTeamId));
   const datasetIds = Array.from(new Set(rawDatasetIds.map((id) => normalizeEntityId(String(id)))));
+  const readableCollectionIdList =
+    rawReadableCollectionIdList !== undefined
+      ? Array.from(new Set(rawReadableCollectionIdList.map((id) => normalizeEntityId(String(id)))))
+      : undefined;
 
   const searchMode = DatasetSearchModeMap[inputSearchMode]
     ? inputSearchMode

@@ -433,6 +433,20 @@ describe('mergeAppResources', () => {
       { type: 'tool', id: 'empty-names' },
       { type: 'tool', id: 'toolset' }
     ]);
+
+    const toolHexId = '6b277e6c0c4d0f7bff04abcd';
+    expect(
+      mergeAppResources([
+        { type: 'tool', id: toolHexId, data: { toolNames: ['a'] } },
+        { type: 'tool', id: toolHexId.toUpperCase(), data: { toolNames: ['b'] } }
+      ])
+    ).toEqual([{ type: 'tool', id: toolHexId, data: { toolNames: ['a', 'b'] } }]);
+    expect(
+      mergeAppResources([
+        { type: 'tool', id: toolHexId, data: { toolNames: ['a'] } },
+        { type: 'tool', id: toolHexId.toUpperCase() }
+      ])
+    ).toEqual([{ type: 'tool', id: toolHexId }]);
   });
 });
 

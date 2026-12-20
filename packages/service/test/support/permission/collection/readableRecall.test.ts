@@ -6,7 +6,10 @@ import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollect
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
-import { resolveReadableCollectionIds } from '@fastgpt/service/support/permission/collection/auth';
+import {
+  getReadableCollectionIds,
+  resolveReadableCollectionIds
+} from '@fastgpt/service/support/permission/collection/auth';
 import { createCollectionPermission } from '@fastgpt/service/support/permission/collection/controller';
 import { enableDatasetCollectionPermissions } from '@fastgpt/service/support/permission/collection/enable';
 import { createResourceDefaultCollaborators } from '@fastgpt/service/support/permission/controller';
@@ -353,6 +356,27 @@ describe.sequential('resolveReadableCollectionIds', () => {
         teamId: teamId.toUpperCase(),
         datasetIds: [datasetId.toUpperCase()],
         tmbId: String(users.members[0].tmbId).toUpperCase()
+      })
+    ).resolves.toEqual([String(readableFile._id)]);
+
+    await expect(
+      getReadableCollectionIds({
+        collections: [
+          {
+            _id: String(readableFile._id).toUpperCase(),
+            tmbId: String(readableFile.tmbId),
+            parentId: readableFile.parentId,
+            inheritPermission: readableFile.inheritPermission,
+            type: readableFile.type,
+            datasetId: datasetId.toUpperCase()
+          }
+        ],
+        teamId: teamId.toUpperCase(),
+        tmbId: String(users.members[0].tmbId).toUpperCase(),
+        groupIds: [],
+        orgIds: [],
+        datasetPermission: ReadRoleVal,
+        collectionPermissionEnabled: true
       })
     ).resolves.toEqual([String(readableFile._id)]);
   });

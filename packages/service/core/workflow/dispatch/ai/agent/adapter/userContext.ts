@@ -1,4 +1,5 @@
 import { getSystemTime } from '@fastgpt/global/common/time/timezone';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
 import { chatValue2RuntimePrompt, runtimePrompt2ChatsValue } from '@fastgpt/global/core/chat/adapt';
 import type { ChatItemMiniType } from '@fastgpt/global/core/chat/type';
@@ -40,42 +41,59 @@ export const loadAgentDatasetContext = async ({
 }): Promise<AgentSelectedDatasetContext[]> => {
   if (selectedDataset.length === 0) return [];
 
-  const datasetIds = selectedDataset.map((item) => item.datasetId);
+  const uniqueSelectedDatasets: Array<{
+    item: AgentSelectedDatasetInput;
+    datasetId: string;
+  }> = [];
+  const seenDatasetIds = new Set<string>();
+  for (const item of selectedDataset) {
+    const normalizedId = normalizeEntityId(String(item.datasetId));
+    if (seenDatasetIds.has(normalizedId)) continue;
+    seenDatasetIds.add(normalizedId);
+    uniqueSelectedDatasets.push({ item, datasetId: normalizedId });
+  }
+
+  const datasetIds = uniqueSelectedDatasets.map((entry) => entry.datasetId);
   const resourceContext = getWorkflowResourceContext();
   const uncheckedDatasetIds = datasetIds.filter(
     (id) => !hasWorkflowResource({ context: resourceContext, type: 'dataset', id })
   );
   let authorizedDatasetIds = datasetIds;
   if (authTmbId) {
-    authorizedDatasetIds = await filterDatasetsByTmbId({
-      datasetIds,
-      tmbId
-    });
-  } else if (uncheckedDatasetIds.length > 0) {
-    const allowedUncheckedSet = new Set(
+    authorizedDatasetIds = (
       await filterDatasetsByTmbId({
-        datasetIds: uncheckedDatasetIds,
+        datasetIds,
         tmbId
       })
+    ).map((id) => normalizeEntityId(String(id)));
+  } else if (uncheckedDatasetIds.length > 0) {
+    const allowedUncheckedSet = new Set(
+      (
+        await filterDatasetsByTmbId({
+          datasetIds: uncheckedDatasetIds,
+          tmbId
+        })
+      ).map((id) => normalizeEntityId(String(id)))
     );
     authorizedDatasetIds = datasetIds.filter(
       (id) => !uncheckedDatasetIds.includes(id) || allowedUncheckedSet.has(id)
     );
   }
   if (authorizedDatasetIds.length === 0) return [];
+  const authorizedDatasetIdSet = new Set(authorizedDatasetIds);
 
   const datasets = await injectRepo(DatasetRepoToken).listSummariesByIds({
-    ids: authorizedDatasetIds.map(String),
+    ids: authorizedDatasetIds,
     ...(resourceContext &&
     uncheckedDatasetIds.length === 0 &&
     resourceContext.teamId &&
     !resourceContext.isRoot
-      ? { teamId: String(resourceContext.teamId) }
+      ? { teamId: normalizeEntityId(String(resourceContext.teamId)) }
       : {})
   });
   const datasetMap = new Map(
     datasets.map((item) => [
-      String(item._id),
+      normalizeEntityId(String(item._id)),
       {
         name: item.name || '',
         intro: item.intro || ''
@@ -83,15 +101,16 @@ export const loadAgentDatasetContext = async ({
     ])
   );
 
-  return selectedDataset
-    .filter((item) => authorizedDatasetIds.includes(item.datasetId))
-    .map((item) => {
-      const dataset = datasetMap.get(item.datasetId);
+  return uniqueSelectedDatasets
+    .filter(({ datasetId }) => authorizedDatasetIdSet.has(datasetId))
+    .map(({ item, datasetId }) => {
+      const dataset = datasetMap.get(datasetId);
 
       return {
         ...item,
+        datasetId,
         // 选中态只作为资源引用来源；模型可见的知识库名称和介绍在运行时重新读取。
-        name: dataset?.name || item.name || item.datasetId,
+        name: dataset?.name || item.name || datasetId,
         intro: dataset?.intro
       };
     });

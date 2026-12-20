@@ -10,6 +10,7 @@ import {
   mockVectorEmbRecall,
   mockVectorFullTextRecall,
   mockVectorInit,
+  mockListVectorIds,
   mockGetVectorCount,
   resetVectorMocks
 } from '@test/mocks/common/vector';
@@ -58,6 +59,7 @@ import {
   getVectorCountByTeamId,
   getVectorCount,
   insertDatasetDataVector,
+  listVectorIds,
   deleteScopedVectors
 } from '@fastgpt/service/common/vectorDB/controller';
 
@@ -287,6 +289,22 @@ describe('VectorDB Controller', () => {
         teamId,
         datasetId,
         collectionId
+      });
+
+      mockListVectorIds.mockResolvedValueOnce(['1', '2']);
+      await expect(
+        listVectorIds({
+          teamId: teamId.toUpperCase(),
+          datasetId: datasetId.toUpperCase(),
+          collectionId: collectionId.toUpperCase(),
+          limit: 10
+        })
+      ).resolves.toEqual(['1', '2']);
+      expect(mockListVectorIds).toHaveBeenLastCalledWith({
+        teamId,
+        datasetId,
+        collectionId,
+        limit: 10
       });
     });
   });

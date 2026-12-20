@@ -158,6 +158,13 @@ const invalidateVectorCounts = async ({
   ]);
 };
 
+const normalizeCollectionScope = <T extends VectorCollectionScope>(props: T): T => ({
+  ...props,
+  teamId: normalizeEntityId(String(props.teamId)),
+  datasetId: normalizeEntityId(String(props.datasetId)),
+  collectionId: normalizeEntityId(String(props.collectionId))
+});
+
 /**
  * 统一写入知识库索引向量。
  *
@@ -199,12 +206,7 @@ export const insertDatasetDataVector = async ({
   // 适配器先校验、分词和准备写入。只有完成登记后的错误才可能涉及已落盘的向量。
   let registered = false;
   let insertIds: string[];
-  const normalizedProps = {
-    ...props,
-    teamId: normalizeEntityId(String(props.teamId)),
-    datasetId: normalizeEntityId(String(props.datasetId)),
-    collectionId: normalizeEntityId(String(props.collectionId))
-  };
+  const normalizedProps = normalizeCollectionScope(props);
   try {
     ({ insertIds } = await Vector.insert({ ...normalizedProps, vectors }, async () => {
       await beforeInsert();
@@ -237,17 +239,12 @@ export const listVectorRows: VectorControllerType['listVectorRows'] = (props) =>
   Vector.listVectorRows(props);
 
 export const listVectorIds: VectorControllerType['listVectorIds'] = (props) =>
-  Vector.listVectorIds(props);
+  Vector.listVectorIds(normalizeCollectionScope(props));
 
 /** 精确回收任务必须把全部归属条件传给物理存储。 */
 export const deleteScopedVectors = async (props: VectorCollectionScope & { idList: string[] }) => {
   if (!props.idList.length) throw new Error('Vector deletion requires IDs');
-  const normalizedProps = {
-    ...props,
-    teamId: normalizeEntityId(String(props.teamId)),
-    datasetId: normalizeEntityId(String(props.datasetId)),
-    collectionId: normalizeEntityId(String(props.collectionId))
-  };
+  const normalizedProps = normalizeCollectionScope(props);
   await Vector.delete(normalizedProps);
   await invalidateVectorCounts({
     teamId: normalizedProps.teamId,

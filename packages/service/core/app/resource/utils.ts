@@ -125,15 +125,19 @@ export const mergeAppResources = (resources: AppResourcesType): AppResourcesType
     }
 
     if (normalizedResource.type !== 'tool' || current.type !== 'tool') return;
+    const mergedId = normalizeEntityId(normalizedResource.id);
     if (!normalizedResource.data?.toolNames) {
-      resourceMap.set(key, { type: 'tool', id: normalizedResource.id });
+      resourceMap.set(key, { type: 'tool', id: mergedId });
       return;
     }
-    if (!current.data?.toolNames) return;
+    if (!current.data?.toolNames) {
+      resourceMap.set(key, { type: 'tool', id: mergedId });
+      return;
+    }
 
     resourceMap.set(key, {
       type: 'tool',
-      id: normalizedResource.id,
+      id: mergedId,
       data: {
         toolNames: Array.from(
           new Set([...current.data.toolNames, ...normalizedResource.data.toolNames])

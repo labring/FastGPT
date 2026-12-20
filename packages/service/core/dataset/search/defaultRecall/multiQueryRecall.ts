@@ -1,3 +1,4 @@
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { getForbidCollectionIdList, filterCollectionByMetadata } from '../filter/collectionFilter';
 import { embeddingRecall } from './embeddingRecall';
 import { fullTextRecall } from './fullTextRecall';
@@ -73,21 +74,38 @@ export const multiQueryRecall = async ({
     return emptyMultiQueryRecallResult();
   }
 
+  const normalizedForbidCollectionIdList = Array.from(
+    new Set(forbidCollectionIdList.map((id) => normalizeEntityId(String(id))))
+  );
+  const normalizedReadableCollectionIdList =
+    readableCollectionIdList !== undefined
+      ? Array.from(new Set(readableCollectionIdList.map((id) => normalizeEntityId(String(id)))))
+      : undefined;
+  const normalizedMetadataFilterCollectionIdList =
+    metadataFilterCollectionIdList !== undefined
+      ? Array.from(
+          new Set(metadataFilterCollectionIdList.map((id) => normalizeEntityId(String(id))))
+        )
+      : undefined;
+
   // 权限可读集合 ∩ 用户 metadata 过滤集合 → 有效过滤集合（AND 语义）。
   // 两者均未定义 → 不设 collectionId 过滤（undefined）；交集为空 → 直接返回空结果（跳过向量召回）。
   let filterCollectionIdList: string[] | undefined;
-  if (readableCollectionIdList && metadataFilterCollectionIdList) {
-    const readableSet = new Set(readableCollectionIdList);
-    filterCollectionIdList = metadataFilterCollectionIdList.filter((id) => readableSet.has(id));
+  if (normalizedReadableCollectionIdList && normalizedMetadataFilterCollectionIdList) {
+    const readableSet = new Set(normalizedReadableCollectionIdList);
+    filterCollectionIdList = normalizedMetadataFilterCollectionIdList.filter((id) =>
+      readableSet.has(id)
+    );
   } else {
-    filterCollectionIdList = readableCollectionIdList ?? metadataFilterCollectionIdList;
+    filterCollectionIdList =
+      normalizedReadableCollectionIdList ?? normalizedMetadataFilterCollectionIdList;
   }
 
   recordDatasetSearchFilterPerf({
     hasMetadataFilter: Boolean(collectionFilterMatch && metadataFilterEnabled),
-    hasPermissionFilter: readableCollectionIdList !== undefined,
+    hasPermissionFilter: normalizedReadableCollectionIdList !== undefined,
     filterCollectionCount: filterCollectionIdList?.length,
-    forbidCollectionCount: forbidCollectionIdList.length
+    forbidCollectionCount: normalizedForbidCollectionIdList.length
   });
 
   if (filterCollectionIdList && filterCollectionIdList.length === 0) {
@@ -111,7 +129,7 @@ export const multiQueryRecall = async ({
       textQueries,
       imageCaptionQueries,
       limit: embeddingLimit,
-      forbidCollectionIdList,
+      forbidCollectionIdList: normalizedForbidCollectionIdList,
       filterCollectionIdList,
       stopSignal
     }),
@@ -124,7 +142,7 @@ export const multiQueryRecall = async ({
       ],
       limit: fullTextLimit,
       filterCollectionIdList,
-      forbidCollectionIdList,
+      forbidCollectionIdList: normalizedForbidCollectionIdList,
       stopSignal
     })
   ]);

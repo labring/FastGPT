@@ -151,6 +151,10 @@ export async function getReadableCollectionIds({
 }): Promise<string[]> {
   if (collections.length === 0) return [];
 
+  const normalizedTeamId = normalizeEntityId(String(teamId));
+  const normalizedTmbId = normalizeEntityId(String(tmbId));
+  const normalizedCollectionIds = collections.map((item) => normalizeEntityId(String(item._id)));
+
   const datasetHasRead =
     datasetPermission !== null &&
     datasetPermission !== undefined &&
@@ -160,24 +164,24 @@ export async function getReadableCollectionIds({
   // 全部 Collection 可读，无需批量权限查询。关闭态 ⇒ 不存在自定义 collection 权限，
   // 由「开关是唯一入口」保证：未启用时所有 collection 写路径都会拒绝。
   if (collectionPermissionEnabled !== true) {
-    return datasetHasRead ? collections.map((item) => String(item._id)) : [];
+    return datasetHasRead ? normalizedCollectionIds : [];
   }
 
   const readableResourceIds = new Set(
-    await injectRepo(ResourcePermissionRepoToken).findDistinctResourceIdsWithAnyPermissionBits({
-      teamId: String(teamId),
-      resourceType: PerResourceTypeEnum.collection,
-      resourceIds: collections.map((item) => String(item._id)),
-      tmbId: String(tmbId),
-      groupIds: groupIds.map(String),
-      orgIds: orgIds.map(String),
-      permissionMask: COLLECTION_READABLE_ROLE_MASK
-    })
+    (
+      await injectRepo(ResourcePermissionRepoToken).findDistinctResourceIdsWithAnyPermissionBits({
+        teamId: normalizedTeamId,
+        resourceType: PerResourceTypeEnum.collection,
+        resourceIds: normalizedCollectionIds,
+        tmbId: normalizedTmbId,
+        groupIds: groupIds.map((id) => normalizeEntityId(String(id))),
+        orgIds: orgIds.map((id) => normalizeEntityId(String(id))),
+        permissionMask: COLLECTION_READABLE_ROLE_MASK
+      })
+    ).map((id) => normalizeEntityId(String(id)))
   );
 
-  return collections
-    .filter((item) => readableResourceIds.has(String(item._id)))
-    .map((item) => String(item._id));
+  return normalizedCollectionIds.filter((id) => readableResourceIds.has(id));
 }
 
 /**
