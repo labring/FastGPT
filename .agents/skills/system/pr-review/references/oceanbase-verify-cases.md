@@ -2,7 +2,7 @@
 
 本用例库作为 FastGPT **OceanBase 接入审查与自动化实库二审（Mac mini `ob_verify.py`）的单一事实源**，由 Codex 一审、Mac mini AGY 实库二审与作者提交前自检共同遵守。
 
-> 设计原则：常规 Happy-Path 双引擎对拍（3–5 条小样本、默认 `sql_mode`、近期日期）无法暴露 OceanBase / SeekDB 的隐蔽方言差异、参数爆炸与架构发散。本库按「**触发信号 → 实库探测做法 → 通过红线**」组织 12 项高信噪比对抗用例；**命中触发信号的 PR 必须实跑对应 Case，未命中可标 `N/A` 并说明依据**。
+> 设计原则：常规 Happy-Path 双引擎对拍（3–5 条小样本、默认 `sql_mode`、近期日期）无法暴露 OceanBase / SeekDB 的隐蔽方言差异、参数爆炸与架构发散。本库按「**触发信号 → 实库探测做法 → 通过红线**」组织 13 项高信噪比对抗用例；**命中触发信号的 PR 必须实跑对应 Case，未命中可标 `N/A` 并说明依据**。
 
 ---
 
@@ -10,16 +10,17 @@
 
 | 编号 | 用例名称 | 触发信号（Diff 扫描） | 历史漏审根因 | 审核 / 实测做法与通过红线 |
 | --- | --- | --- | --- | --- |
-| **T0-1** | 平行 `helpers.ts` 与原语重复造轮子禁令 | 新增 `**/oceanbase/**` 中除 `table.ts`、`repo.ts`、`migrations/*` 外的源码文件；或在单域 / `pro/` 内新定义 `parseJson*`、`escapeLike*`、`runWith*Tx`、`with*UniqueConflict` | 商业版 OB PR 在 `pro/admin/src/dal/db/oceanbase/helpers.ts` 复制平行助手并覆盖唯一冲突 `constraint` 语义 | 用 `rg` 对照 `packages/dal/db/oceanbase/base.ts`；凡在单域或 `pro/` 另建平行 helper 文件、重复实现基类已有原语或篡改 `DbUniqueConflictError` 归因语义，**直接 `FAIL`（`needs_changes`）**。 |
-| **T0-2** | 架构收敛与改动面纯净度 | 所有 OB PR 常驻必查 | 防止并行 OB PR 各自发明 mini-ORM、夹带业务修改或遗留冗余旁路 | 核对 diff：① 无自造查询 DSL / 通用 Filter 翻译器 / 多余抽象基类；② 无零生产调用方的预测性仓储方法；③ 未在 OB 适配 PR 顺带改动无关业务规则、`mongo/` 行为或未涉及的 `repo.type.ts`；④ 写事务统一走 `prepareWriteTx(tx)` / `writeTx.run(fn)` 且不绕过 `this.db(tx)` 校验。违反任一项判 `FAIL`。 |
+| **T0-1** | 平行 `helpers.ts`、跨 PR 原语重复与 `base.ts` 准入红线 | 新增 `**/oceanbase/**` 中除 `table.ts`、`repo.ts`、`migrations/*`、`ttl/*` 外的源码文件；或在单域/`pro/` 局部定义等价 helper；或修改 `packages/dal/db/oceanbase/base.ts` | ① 商业版在 `pro/.../oceanbase/helpers.ts` 复制平行助手并覆盖 `constraint`；② 多 PR 落后 `upstream/main` 重复拷贝 300+ 行 `sqlCaseInsensitiveContains` / `readOceanBaseUtcServerTime` / 旧 `this.runWithTx`；③ 往 `base.ts` 新加原语时漏校 `batchSize`/`Number.isSafeInteger`、把 `undefined` 强转 `null`，或新增 `resolveConstraint` 钩子抹除驱动索引证据 | 必须以**最新 `upstream/main`（非旧 `MERGE_BASE`）**的 `packages/dal/db/oceanbase/base.ts` 做 `rg` 对照：① 拦截任何单域/`pro/` 平行 helper 与重复原语；② 核验 PR 未调用已被 `main` 删除的基类 API（如 `this.runWithTx`）；③ 凡改动 `base.ts` 须逐项检查数值边界 fail-closed（`Number.isInteger` / `Number.isSafeInteger`）、`undefined`/`null` 透传一致，且严禁新增抹除驱动物理索引证据的钩子（如 `resolveConstraint`）。违反任一项判 `FAIL`。 |
+| **T0-2** | 架构收敛、改动面纯净度与反过渡抽象 | 所有 OB PR 常驻必查 | ① 并行 OB PR 自造 mini-ORM 或在 OB 适配 PR 中夹带业务/Mongo 重构；② 为规避动态 `{ repos }` TOCTOU 自造通用 `runInTransactionWithRepoExpansion` 重试封装导致纯 Mongo/OB 产生额外预读与无关域扩散 | 核对 diff：① 无自造查询 DSL / 通用 Filter 翻译器 / 多余抽象基类，无向无关域扩散的动态扩容重试封装（低频/管理写路径优先静态 `{ repos }`）；② 无零生产调用方的预测性仓储方法；③ 未顺带改动无关业务规则、`mongo/` 行为或未涉及的 `repo.type.ts`；④ 写事务统一走 `prepareWriteTx(tx)` / `writeTx.run(fn)` 且不绕过 `this.db(tx)` 校验。违反任一项判 `FAIL`。 |
 
 ---
 
-## A. SQL 模式与转义对抗
+## A. SQL 模式、转义与字符序 `PAD SPACE` 对抗
 
 | 编号 | 用例名称 | 触发信号（Diff 扫描） | 历史漏审根因 | SeekDB 实库探测做法与通过红线 |
 | --- | --- | --- | --- | --- |
-| **Case A1** | `NO_BACKSLASH_ESCAPES` 会话下的 `LIKE` 转义崩溃与原值无损匹配 | diff 含 `like` / `LIKE` / `ESCAPE` / `escapeLike` | 默认测试会话未开 `NO_BACKSLASH_ESCAPES`；开启后裸 `LIKE` 失效、`ESCAPE '\\'` 触发 **`errno 1210`**，且 `mysql2` 文本协议会把字符串参数里的 `\` 序列化为 `\\` 导致漏匹配单反斜杠原值 | **先在默认会话写入**含 `%`、`_`、`!` 与单个反斜杠 `\` 的已知原值记录，再在**同一连接**执行 `SET SESSION sql_mode = CONCAT(@@SESSION.sql_mode, ',NO_BACKSLASH_ESCAPES')`，对每个模糊/路径前缀查询验证精确命中、零 `errno 1210` 且与 Mongo 100% 一致（代码须使用非反斜杠 `ESCAPE '!'` 且绑定参数不因文本协议翻倍 `\`）。 |
+| **Case A1** | `NO_BACKSLASH_ESCAPES` 全链路（写入含 JSON/`\` → 读取 → 更新 → 释放、`LIKE` 与 `Buffer` 绑定） | 所有含字符串/JSON 读写或 `LIKE` 的 OB PR（尤其含 `JSON.stringify`、`sqlLikeWithEscape`、`CAST(... AS BINARY)`、`sqlOceanBaseBinary`） | ① 仅在默认会话写入后再开 `NO_BACKSLASH_ESCAPES` 查询，漏掉**写路径** `mysql2` 文本协议把 `JSON.stringify` 转义为 `'{\"k\":\"v\"}'` 直接爆 **`ERROR 3140` 非法 JSON** 及 `\` 翻倍污染 `SHA2` 哈希；② 谓词用 `CAST(${str} AS BINARY)` 绑定 JS 字符串仍翻倍 `\`；③ 同一查询混用明文 `=`（`'a\\b'`）与 `Buffer` 绑定（`X'615c62'`）导致含 `\` 记录**恒不匹配**；④ 裸 `LIKE` 或反斜杠 `ESCAPE` 报 `errno 1210` | **在已执行 `SET SESSION sql_mode = CONCAT(@@SESSION.sql_mode, ',NO_BACKSLASH_ESCAPES')` 的同一会话内完成完整闭环**：① **写入**含 `\"` 的 JSON 载荷及含 `%`、`_`、`!`、单反斜杠 `\` 的字符串记录（确认零 `ERROR 3140`、落库原值与 `SHA2` 无翻倍 `\\`）；② 执行精确等值、`IN`、模糊/前缀 `LIKE`（须 `ESCAPE '!'`）、更新与释放/删除，验证 100% 命中且与 Mongo 一致；③ 静态扫描拦截 `CAST(${str} AS BINARY)` 字符串绑定及同谓词混用明文 `=` 与 `Buffer` 绑定。 |
+| **Case A2** | `utf8mb4_bin` `PAD SPACE` 尾部空格、纯空格与安全过滤绕过 | DDL 含业务字符串唯一键/精确点查列（未 trim 的 `VARCHAR`/`TEXT`）；或仓储含 `>` `''` / `!= ''`、`IN (...)` 安全过滤、按分片数分支或跨分片 `ORDER BY` 归并 | MySQL/OB `utf8mb4_bin` 按 `PAD SPACE` 判 `'id ' = 'id'`、`' ' = ''`，与 Mongo `NO-PAD` 分叉：① `order_id`/`link_id`/`unified_credit_code`/`resource_id` 走 `VARCHAR` 唯一键时，写入 `'k '` 撞 `'k'` 报 `1062` 甚至**误删过期 `'k'` 及其成员**；② `user_id > ''` 漏掉合法纯空格 `' '`；③ 仅多片走 `sqlBinaryIn` 导致单片 `['ADMIN_LOGIN ']` 绕过 JS 黑名单泄露管理员审计日志；④ SQL `ORDER BY col` 与内存 `compareOceanBaseUtf8` 冲突破坏单调性且分片 `IN` 重复计数 `'u1'`/`'u1 '` | 实库写入并对比 `'key'`、`'key '` 与纯空格 `' '` 样本：① 唯一键/精确业务键列确认 `'key'` 与 `'key '` 共存且互不误命中/误回收（DDL 须用 `VARBINARY(N)` + `Buffer` 或 `SHA2` + `sqlOceanBaseBinary`）；② 非空过滤验证 `' '` 命中（代码须用 `OCTET_LENGTH(col) > 0`）；③ 单片与多片 `IN`/权限黑名单查询喂入 `['ADMIN_LOGIN ']` / `['u1', 'u1 ']` 验证零越权泄露、零重复计数；④ 跨分片排序确认 SQL `ORDER BY` 与 `compareOceanBaseUtf8` 序一致。 |
 
 ---
 
@@ -47,8 +48,8 @@
 
 | 编号 | 用例名称 | 触发信号（Diff 扫描） | 历史漏审根因 | SeekDB 实库探测做法与通过红线 |
 | --- | --- | --- | --- | --- |
-| **Case D1** | TTL 过期行内联过滤与 `1062` 碰撞自愈 | DDL 或代码含 `expires_at` / `expire` / `ttl` | 已过期行尚未被后台清理时，读路径漏过滤；或并发写/upsert 撞过期唯一键报 `1062` 后按「未过期条件」重试未命中，直接外抛 `DbUniqueConflictError` | 预插一条 `expires_at < NOW(3)` 但未物理删去的唯一键行：① 验证全部读/抢占方法不可见该行；② 用同一唯一键再次写入/创建/更新，验证可自动清理过期占位并重试成功，**不外抛 `DbUniqueConflictError`**。 |
-| **Case D2** | ER 父子同一快照读防撕裂 + 动态 `repos` TOCTOU / 外传 `tx` 等价 | diff 含 ER 子表；或修改上层 `runInTransaction` / `tx?: DbSession` | ① 无事务 `Promise.all`/`runReadPair` 并行读父子表与 `create()` 并发拼出 `{ ...parent, children: [] }`；② 拆成两条无事务「先父后子」读在并发「改名 + 换标」时拼出跨版本旧名+新标（不再满足原筛选）；③ 动态裁剪 `repos` 发生 TOCTOU 撞方言错误；④ 导出服务外传 `tx` 分支漏加载上下文少写字段 | ① 非事务 ER 父子读严禁 `Promise.all`/`runReadPair`，通过条件为**返回同一已提交版本**——允许标杆单条 `LEFT JOIN` 快照查询，并对支持并发父子更新的聚合执行并发「改名 + 换标」交错验证（断言返回记录仍满足原筛选条件）；② 对动态裁剪 `repos` 的编排检查事务内复验防 TOCTOU；③ 对调整事务边界的导出函数同时实测「传外部 `tx`」与「不传 `tx`」，断言落库字段 100% 等价。 |
+| **Case D1** | TTL 过期行内联过滤、写后回查语义、`1062` 碰撞自愈与后台清理隔离 | DDL 或代码含 `expires_at` / `expire` / `ttl` / 后台清理 runner | ① 已过期行未清理时读路径漏过滤；② 写/upsert 撞过期唯一键报 `1062` 后重试未命中外抛 `DbUniqueConflictError`；③ 抢锁/写后按 `owner_token` 回查冗余附带 `expired_time > UTC_TIMESTAMP(3)`，短 TTL 或抖动跨界导致**已持锁却返回 `null`**；④ 后台清理只读 `SELECT` 触发 `errno 4012` 被误判为 `DbTransactionOutcomeUnknownError` 饿死后续表与 `log` 源，或未接入停机前钩子/`'closing'` 态短路 | ① 预插一条 `expires_at < NOW(3)` 唯一键行：验证全部读/抢占不可见，且同键再写可清理过期占位并重试成功不外抛 `1062`；② 核查写后模拟 `returnDocument: 'after'` 的回查 SQL **严禁**再附带 `expired_time > UTC_TIMESTAMP(3)`；③ 涉后台 TTL/清理调度器时验证只读 `4012` 仅记单表失败不中断后续表/数据源，且 `runtime.getState() !== 'open'` 短路并接入 `beforeShutdownHooks`。 |
+| **Case D2** | ER 父子同一快照读防撕裂 + 动态 `repos` TOCTOU / 混合测试隔离 / 外传 `tx` 等价 | diff 含 ER 子表；或修改上层 `runInTransaction` / `tx?: DbSession` / `createHybridOceanBaseMongoTestHarness` | ① 无事务 `Promise.all`/`runReadPair` 并行读父子表撕裂；② 两条无事务「先父后子」读在并发「改名 + 换标」时拼出跨版本旧名+新标；③ 动态裁剪 `repos` 发生 TOCTOU 撞方言错误，或全适配后遗留 `*_TX_REPOS` 静态列表；④ 导出服务外传 `tx` 分支漏加载上下文少写字段；⑤ 混合测试未 mock 无关上游鉴权（如 `assertAuthModels`）致并行 PR 适配权限域后 CI 误红 | ① 非事务 ER 父子读严禁 `Promise.all`/`runReadPair`，对支持并发父子更新的聚合首选单条 `LEFT JOIN` 快照并做并发「改名 + 换标」交错验证；② 核查动态裁剪 `repos` 事务内复验防 TOCTOU（低频写路径优先静态 `repos`，拒绝过度泛化的回滚重试封装）；③ 导出服务同时实测传与不传 `tx` 落库等价；④ 混合模式测试确认无关上游鉴权已隔离 mock。 |
 
 ---
 
@@ -56,7 +57,7 @@
 
 | 编号 | 用例名称 | 触发信号（Diff 扫描） | 历史漏审根因 | SeekDB 实库探测做法与通过红线 |
 | --- | --- | --- | --- | --- |
-| **Case E/F** | 全量 SQL `EXPLAIN`（禁公网/key 点查小表豁免）+ ER 子表 `1062` 归因 + 方言收尾 | 所有 OB PR 常驻必查 | ① `EXPLAIN` 只抽测部分查询，放过公网未鉴权入口 `custom_domains.findByDomainKey` 的 `TABLE FULL SCAN`；② `EXISTS` 子查询漏下推外层时间过滤；③ ER 子表写冲突漏传 `{ table: SubTableName }` 误归因主表；④ 同事务全适配后遗留 `{ dialect: 'mongo' }` | ① 统计 `oceanbase/repo.ts` 内全部 `SELECT`/`UPDATE`/`DELETE` SQL 数量并 **100% 实跑 SeekDB `EXPLAIN`**（灌多租户噪声行 + `ANALYZE TABLE` 后捕获真实编译 SQL）：公网/未鉴权/按业务 key 点查**严禁**以「小表」豁免 `TABLE FULL SCAN`，检查 `EXISTS` 子查询时间/租户谓词下推；② 对每个含唯一约束的 ER 子表实测冲突，断言 `error.table === SubTableName` 且 `error.constraint` 精确匹配实际 DDL 约束（复合主键如 `openapi_key_tags` 断言 `'PRIMARY'`，命名 `UNIQUE KEY` 断言对应 `fg_*` 索引名，严禁覆盖驱动证据）；③ 核验同事务涉及仓储全部适配 OB 后无遗留 `{ dialect: 'mongo' }`，且 `table.ts` DDL 与 `migrations/registry.ts` 建表结构一致。 |
+| **Case E/F** | 全量 SQL `EXPLAIN`（四红线防弱断言/零噪声/漏域）+ ER 子表 `1062` 归因 + 方言收尾 | 所有 OB PR 常驻必查 | ① 多域 PR 中部分域只有 Mongo `explain` 漏写 SeekDB `EXPLAIN`；② `EXPLAIN` 正则写宽放行 `TABLE FULL SCAN`，或以「小表」豁免公网/key 点查；③ ER 子表 `ANALYZE TABLE` 前写入 0 行噪声导致计划失真；④ 查询 0 行状态导致第 2 页 keyset `OR` 游标分支从未编译验证；⑤ `EXISTS` 子查询漏下推外层时间过滤；⑥ ER 子表冲突漏传 `{ table }` 或覆写驱动证据；⑦ 同事务全适配后遗留 `{ dialect: 'mongo' }` 或静态 `*_TX_REPOS` 脏项 | ① **四条 `EXPLAIN` 红线（逐域全覆盖）**：PR 内**每个** OB 域的 `repo.contract.test.ts` 均须复用 `createOceanBaseExplainCapture` 实跑 SeekDB `EXPLAIN`；向**主表与所有 ER 子表**灌多租户噪声行并 `ANALYZE TABLE`；用**真实命中数据**覆盖全部 `SELECT`/`UPDATE`/`DELETE` 及第 2 页游标 `OR`/跨唯一索引 `OR`/后台分页分支；显式断言**零 `TABLE FULL SCAN`**（禁宽松正则与公网/key 小表豁免）且命中预期 `fg_*`/`PRIMARY` 索引及子查询谓词下推；② 每个含唯一约束的 ER 子表实测冲突，断言 `error.table === SubTableName` 且 `error.constraint` 精确匹配实际 DDL 约束（复合主键断言 `'PRIMARY'`，命名唯一键断言 `fg_*`，严禁抹除驱动证据）；③ 核验同事务全适配后无遗留 `{ dialect: 'mongo' }` 及过时 `*_TX_REPOS`，且 `table.ts` 与 `migrations/registry.ts` 建表一致。 |
 
 ---
 

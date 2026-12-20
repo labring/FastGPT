@@ -162,7 +162,7 @@ await runInTransaction(async (tx) => {
 
 `runInTransaction` 会在写冲突时重跑回调，也可能在回调执行完后整体回滚。回调必须满足「执行多次或被丢弃，世界状态不变」：
 
-- **只访问已声明的仓储（含动态裁剪防 TOCTOU）**：`{ repos }` 列表须覆盖回调内（含被调函数）实际注入的全部 `RepoToken`。`runInTransaction` 只根据 `repos` 推导事务方言（回调执行期不会校验实际访问的仓储是否全部列出）：同方言下漏声明可能静默通过，混合模式下则会选错事务方言、延迟到具体方法因方言不匹配或缺少实现报错。**若根据事务外预读快照动态裁剪 `repos`（例如按快照判断不触发 `S3TtlRepoToken` 而省略声明），在事务内重读最新状态后一旦可能访问未声明仓储，必须在事务内校验并中止/重试（或对低频写路径直接保守声明）**，不得带着过期预读结果在事务中途撞方言错误。审查与测试须沿回调及被调函数核对 Token 或直接断言 `options.repos`。
+- **只访问已声明的仓储（含动态裁剪防 TOCTOU 与反过渡封装）**：`{ repos }` 列表须覆盖回调内（含被调函数）实际注入的全部 `RepoToken`。`runInTransaction` 只根据 `repos` 推导事务方言（回调执行期不会校验实际访问的仓储是否全部列出）：同方言下漏声明可能静默通过，混合模式下则会选错事务方言、延迟到具体方法因方言不匹配或缺少实现报错。**低频/管理写路径优先静态声明完整 `{ repos }`，严禁自造泛化的动态扩容回滚重试封装向纯 Mongo/OB 注入额外预读与无关域扩散**；确需按事务外预读快照动态裁剪 `repos` 时，在事务内重读最新状态后一旦可能访问未声明仓储，必须在事务内校验并中止/重试，不得带着过期预读结果在事务中途撞方言错误；同事务涉及仓储全量适配 OceanBase 后须同步清理静态 `*_TX_REPOS` 与 `{ dialect: 'mongo' }`。审查与测试须沿回调及被调函数核对 Token 或直接断言 `options.repos`。
 - **导出服务外传 `tx` 与自开事务行为等价**：接收可选 `tx?: DbSession` 的公开服务函数在调整事务边界或预读位置时，外传 `tx` 分支与自开事务分支写入的业务字段、版本标记与状态必须保持等价，不得仅在 `!tx` 分支加载依赖上下文（如版本快照、开关配置）导致外传 `tx` 调用方静默漏写字段。
 - **不产生回调外可见的效果**：不修改闭包或模块级的内存状态（`Set`、`Map`、计数器、进度对象），不嵌套 `retryFn` 或自建重试，不执行 HTTP、SMTP、Webhook、模型调用与 S3 物理操作（租约保护区内同理，外部 I/O 在释放租约后执行）。需要随提交生效的效果（缓存失效、审计、入队、内存登记）挂入 `tx.afterCommit(...)`，或由回调返回结果、提交后在外层处理；S3 走 `s3_ttls`、向量删除走 `vector_tasks` Outbox。
 - **外部 `tx` 下的异常原样上抛**：函数接收调用方传入的 `tx` 时，写入失败不得吞掉，也不得在事务外回查补救，由外层统一回滚与重试；只有函数自行开启事务时才能按批兜底。
@@ -237,7 +237,7 @@ if (EntityIdStringSchema.parse(body.toTmbId) === rootTmbId) throw new UserError(
 
 - **契约测试**：每个仓储在 `packages/dal/test/db/repos/<domain>/repo.contract.test.ts`（Pro 在 `pro/admin/test/dal/db/repos/`）使用 `createContractBackends` 与真实 Mongo 副本集运行，新增或修改语义的公开方法至少覆盖：正常路径、空输入与非法 ID、历史脏形态、软删样本（如适用）、外方言事务被拒绝（`runPhase1AHybridVerification`）、新查询的 `explain` 索引命中，以及分片读写的 `CHUNK_SIZE + 1` 跨片样本。
 - **断言限定在目标资源**：注册表、索引同步等全局断言按当前集合名过滤，测试库名使用 `buildWorkerIsolatedDatabaseName`，不硬编码全局条数。
-- **Service 单测**：注入假仓储验证业务分支，不连接数据库；涉及事务提交顺序、`afterCommit` 与外部通知的断言，在通知桩内用独立读取确认数据已提交。
+- **Service 单测与混合模式测试隔离**：注入假仓储验证业务分支，不连接数据库；涉及事务提交顺序、`afterCommit` 与外部通知的断言，在通知桩内用独立读取确认数据已提交。使用 `createHybridOceanBaseMongoTestHarness`（无 `oceanBaseExecutorResolver`）测试 API/Service 预检或降级时，须 mock 无关上游鉴权/读服务（如 `assertAuthModels`），避免并行 PR 将权限域适配 OceanBase 后触发未注册执行器报错。
 - **门禁**：`pnpm --filter @fastgpt/dal typecheck`、受影响应用 `typecheck`、`pnpm typecheck:test`，以及 `packages/dal/test/db/package-exports.test.ts`、`schema-drift-guard.test.ts`（Pro 改动加跑 Pro 守卫）。命令见 [开发命令](./commands.md#测试)。
 
 ## 8. 评审速查清单
