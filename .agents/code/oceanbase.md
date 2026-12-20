@@ -37,19 +37,24 @@ Phase 1B 并行接入几十个领域仓储，**架构一致性优先于局部个
 
 | 能力分类 | 唯一基类/模块原语（`packages/dal/db/oceanbase/base.ts`） | 典型误区（禁止） |
 | --- | --- | --- |
-| 执行器与会话校验 | `this.readDb({ tx, useReadReplica })` / `this.db(tx)` | 延迟到 ID 校验或空数组早退之后才调 `readDb`/`db` |
+| 执行器与会话校验 | `this.readDb({ tx, useReadReplica })` / `this.db(tx)` / `getOceanBaseExecutor(...)` | 延迟到 ID 校验或空数组早退之后才调 `readDb`/`db` |
 | 隐式/显式写事务 | `const writeTx = this.prepareWriteTx(tx)` + `writeTx.executor` / `writeTx.run(fn)`（回调接收 `(exec, activeTx)` 透传子表） | 在 `pro/` 或单域另写 `runWithOceanBaseTx` 且漏透传 `activeTx`，或外传独立 `executor` 绕过 `this.db(tx)` |
-| 非反斜杠 `LIKE` 转义 | `escapeOceanBaseLikePattern(v)` / `sqlLikeWithEscape(col, pattern)` | 裸 `LIKE`、反斜杠 `ESCAPE` 或在域仓储手写 `sql\`... LIKE ...\`` |
-| 数据库服务端时钟 | `this.getServerTime(tx)` | 用 `new Date()` 或本地时钟做跨节点租约/TTL 判定 |
+| 字节绑定与 `NO-PAD` 等值 | `sqlOceanBaseUtf8Bin(v)` / `sqlOceanBaseBinary(v)` | 用 `CAST(${str} AS BINARY)` 绑定明文 JS 字符串（`NO_BACKSLASH_ESCAPES` 下翻倍 `\`），或在同一谓词混用明文 `=` 与 `Buffer` 绑定 |
+| 非反斜杠 `LIKE` 与大小写不敏感匹配 | `escapeOceanBaseLikePattern(v)` / `sqlLikeWithEscape(col, pattern)` / `sqlCaseInsensitiveContains(col, keyword)` | 裸 `LIKE`、反斜杠 `ESCAPE`、在域仓储手写 `sql\`... LIKE ...\``，或跨 PR 重复粘贴 300+ 行 Unicode 折叠表 |
+| 数据库服务端时钟与 UTC 解析 | `this.getServerTime(tx)` / `queryOceanBaseServerTime(db)` / `parseOceanBaseUtcDate(raw)` | 用 `new Date()` 做跨节点租约/TTL 判定，或在域内重复手写 `SELECT UTC_TIMESTAMP(3)` |
 | UTF-8 序与参数预算分批 | `compareOceanBaseUtf8(a, b)` / `chunkOceanBaseByParamBudget({ items, estimateParams })` | 跨分片归并用 JS `<`/`>` 排序或仅按外层分支数切批导致参数爆炸 |
 | ID 规范化 | `this.tryNormalizeId(id)` / `this.normalizeId(id)` / `this.normalizeIds(ids)` | 手写正则或未转小写直接拼 SQL |
-| JSON 列双态解析 | `parseOceanBaseJsonColumn(raw)` | 各域重复手写 `typeof raw === 'string' ? JSON.parse(...)` |
-| 唯一冲突归因 | `this.withUniqueConflict(fn, { table, constraint })` / `this.isUniqueConflictOnKey(...)` | 另写 `withXxxUniqueConflict` 覆盖驱动证据，或解析用户键值文本 |
-| 分片与批量写 | `this.chunkBatch(items, size)` / `this.insertChunked(...)` / `this.upsertRow(...)` | 无分片直接把无界数组塞入单条 `VALUES` 或 `IN` |
+| 列双态/安全解码 | `parseOceanBaseJsonColumn(raw)` / `parseOceanBaseIntegerColumn(raw)` / `parseOceanBaseTinyIntBoolean(raw)` | 各域重复手写解析；对超 `Number.MAX_SAFE_INTEGER` 的 `BIGINT` 盲用 `Number(...)` 静默丢精度；将 `undefined` 强转 `null` |
+| 唯一冲突归因 | `this.withUniqueConflict(fn, { table, constraint })` / `this.isUniqueConflictOnKey(...)` / `extractOceanBaseDuplicateKeyName(err)` | 另写 `withXxxUniqueConflict` 或加 `resolveConstraint` 钩子抹除驱动物理索引证据，或解析用户键值文本 |
+| 分片与批量写 | `this.chunkBatch(items, size)` / `this.insertChunked(...)` / `this.upsertRow(...)` | 无分片直接把无界数组塞入单条 `VALUES` 或 `IN`，或先构造行数组掩盖首行 `this.db(tx)` 外方言报错 |
 | 悲观行锁与队列抢占 | `this.selectForUpdate(...)` / `this.claimOneWithSkipLocked(...)` | 直接 `SELECT ... LIMIT 1 FOR UPDATE SKIP LOCKED`（触发 OB LIMIT 下推空读） |
 | 权限位掩码 | `sqlBitmaskHasAll` / `sqlBitmaskHasAny` / `sqlBitmaskHasNone` / `sqlBitmaskOr` / `sqlBitmaskClear` | 各域手写原始位运算 SQL 漏 `UNSIGNED` 转换 |
 
-**原语扩展原则**：当多个仓储需要尚在 `base.ts` 中缺失的底层能力（如非反斜杠 `LIKE` 转义、数据库服务端时钟 `UTC_TIMESTAMP(3)`、UTF-8 字节序比较、按绑定参数预算切批等），应先在 `packages/dal/db/oceanbase/base.ts` 统一补齐并配单测，严禁先在各域或 `pro/` 复制局部 helper。
+**原语扩展与准入红线**：
+1. **先同步 `upstream/main` 查重**：新增任何 `base.ts` 导出前，先对照最新 `upstream/main:packages/dal/db/oceanbase/base.ts`（非滞后的 `MERGE_BASE`）检索同类原语，严禁重复引入等价实现。
+2. **Fail-Closed 入参校验**：所有通用原语须校验数值边界（如 `batchSize`/`chunkSize` 须为正有限整数 `Number.isInteger`，超界抛 `RangeError`；`BIGINT` 转整数校验 `Number.isSafeInteger`，超界原样交由 Zod 报错）。
+3. **空值透传一致**：列解码原语统一透传 `undefined -> undefined`、`null -> null`（不得把 `undefined` 强转 `null` 破坏 `optional()` Schema）。
+4. **保留驱动证据**：禁止向 `OceanBaseRepositoryBase` 新增可覆写/清空 `DbUniqueConflictError.constraint` 的通用钩子（如 `resolveConstraint`）；确需为特定生产分支转义业务约束名时，仅在调用方用 `this.isUniqueConflictOnKey` 精确映射该键，其余冲突原样保留物理索引名。
 
 ---
 
@@ -64,7 +69,9 @@ Phase 1B 并行接入几十个领域仓储，**架构一致性优先于局部个
 3. **索引与唯一键哨兵**：
    - 托管索引统一命名为 `fg_<table_short>_<purpose>[_vN]` 且 **≤ 63 ASCII 字节**；列表分页复合索引覆盖 `过滤列 + 排序列 + _id` 副键。
    - 公网未鉴权入口或按业务 key 点查（如 `domain_key`）即使表行数少也必须建对应 `fg_` 索引，严禁以「小表」豁免 `TABLE FULL SCAN`。
-   - **唯一索引可空列哨兵**：SQL 中 `UNIQUE KEY` 对 `NULL` 判定 `NULL != NULL`。凡参与唯一约束的可空业务列或软删列，必须用非空哨兵值（如 `NOT NULL DEFAULT ''`、未删除标记 `0` 或 `GENERATED ALWAYS AS (IFNULL(...)) STORED`）承载，并在 `mapRow` 无损还原 `undefined`。
+   - **唯一索引可空列哨兵与 `NO-PAD` 精确键列**：
+     - SQL 中 `UNIQUE KEY` 对 `NULL` 判定 `NULL != NULL`。凡参与唯一约束的可空业务列或软删列，必须用非空哨兵值（如 `NOT NULL DEFAULT ''`、未删除标记 `0` 或 `GENERATED ALWAYS AS (IFNULL(...)) STORED`）承载，并在 `mapRow` 无损还原 `undefined`。
+     - `utf8mb4_bin` 遵循 `PAD SPACE`（`'id ' = 'id'`），与 MongoDB `NO-PAD` 语义不同。对**未 trim 且参与唯一约束或精确等值/安全过滤的业务字符串键**（如 `order_id`、`link_id`、`domain_key`、`request_id`、`resource_id`、`unified_credit_code`），严禁直接建 `VARCHAR utf8mb4_bin` 唯一键——应采用 `VARBINARY(N)`（如 `*_key VARBINARY(1024) NOT NULL` 配合 `Buffer.from(v, 'utf8')` 绑定；超长无界串用 `SHA2(col, 256)` 哈希索引 + `sqlOceanBaseBinary` 二次复验），一次性同时解决尾空格冲突与 `NO_BACKSLASH_ESCAPES` 反斜杠翻倍。
 4. **静态字面量与迁移登记**：
    - `table.ts` 必须使用静态字符串或无插值模板字面量导出 `CREATE TABLE IF NOT EXISTS` 常量（供 `schemaGuard` 静态解析），模块加载期零连库副作用。
    - 同时登记至 `repos/registry.ts`（`coreOceanBaseDdls` / `proOceanBaseDdls`）与版本化迁移 `oceanbase/migrations/registry.ts` 的目标槽位，并确认 `table.ts` 与迁移 `up` 建表定义结构一致、二次执行 100% 幂等。
@@ -86,19 +93,31 @@ const normalizedIds = toUniqueEntityIds(ids);
 if (normalizedIds.length === 0) return [];
 ```
 
-### 4.2 `LIKE` 查询必须区分模式转义（`ESCAPE '!'`）与参数传输
+### 4.2 `NO_BACKSLASH_ESCAPES` 全链路防护（写入 JSON / 字符串、等值与 `LIKE`）
 
-OceanBase / MySQL 开启 `NO_BACKSLASH_ESCAPES` 时存在两层独立问题：
-1. **模式转义层**：默认反斜杠转义失效，且 `mysql2` 文本协议下连 `ESCAPE '\\'` / `ESCAPE ${'\\'}` 都会触发 **`errno 1210 Invalid argument`**——必须使用非反斜杠单字符静态字面量 `ESCAPE '!'` 并转义 `!`、`%`、`_`。
-2. **文本协议参数传输层**：当前执行器（`packages/dal/db/oceanbase/runtime.ts`）经 `mysql2` 文本协议（`connection.query`）绑定字符串参数时会把 `\` 序列化为 `'\\'`；一旦服务端会话开启 `NO_BACKSLASH_ESCAPES`，这两个反斜杠会被原样保留，导致查询单反斜杠原值（如 `a\b`）漏匹配。将模式以 `Buffer` 绑定为 `CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin`（`mysql2` 输出十六进制字面量 `X'...'`，零反斜杠且被 SeekDB 常量折叠命中前缀索引 `TABLE RANGE SCAN`）可在任意 `sql_mode` 下无损保留原值。
+当前执行器（`packages/dal/db/oceanbase/runtime.ts`）经 `mysql2` 文本协议（`connection.query`）序列化参数。一旦服务端会话开启 `NO_BACKSLASH_ESCAPES`，**文本协议与模式转义会在写、读两条链路同时触发隐蔽破坏**：
+
+1. **写入路径 — JSON 列必爆 `ERROR 3140` & 字符串翻倍 `\`**：
+   - `mysql2.format` 会把 `JSON.stringify({ code: "123456" })` 转义为 `'{\"code\":\"123456\"}'`；在 `NO_BACKSLASH_ESCAPES` 会话下反斜杠不再转义引号，直接触发 **`ERROR 3140 Invalid JSON text`** 导致全部 JSON 写入失败。
+   - 含 `\` 的普通字符串按 JS 字符串绑定会被翻倍为 `a\\b` 落库，污染生成列 `SHA2` 哈希并与读侧 `Buffer` 绑定失配。
+   - 凡需免疫 `NO_BACKSLASH_ESCAPES` 的字符串/JSON 写入，须走 `Buffer` 十六进制字面量绑定（字符串用 `sqlOceanBaseUtf8Bin(v)` / `VARBINARY` + `Buffer.from(v, 'utf8')`；JSON 用 `CAST(CONVERT(${Buffer.from(jsonText, 'utf8')} USING utf8mb4) AS JSON)`）。
+2. **等值 / `IN` 谓词 — 严禁 `CAST(${str} AS BINARY)` 与混用明文 `=` + `Buffer`**：
+   - `CAST(${str} AS BINARY)` 绑定的是 JS 字符串而非 `Buffer`，`NO_BACKSLASH_ESCAPES` 下照样翻倍 `\`；必须统一复用 `sqlOceanBaseBinary(v)` / `sqlOceanBaseUtf8Bin(v)`。
+   - 严禁在同一 `WHERE` 中同时写 `.where('col', '=', str)`（明文 `'a\\b'`）与 `sqlOceanBaseBinary(str)`（`X'615c62'`），两者在 `NO_BACKSLASH_ESCAPES` 下恒不相等导致永不命中；索引侧也必须用 `sqlOceanBaseUtf8Bin(str)`（可被 SeekDB 常量折叠并命中前缀索引）。
+3. **`LIKE` 模式转义**：
+   - 默认反斜杠转义失效，且 `mysql2` 文本协议下连 `ESCAPE '\\'` / `ESCAPE ${'\\'}` 都会报 **`errno 1210 Invalid argument`**；必须统一复用 `escapeOceanBaseLikePattern` + `sqlLikeWithEscape`（内部采用 `Buffer` + `CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin ESCAPE '!'`）。
 
 ```typescript
-// ❌ 错误：裸 LIKE 或反斜杠 ESCAPE，在 NO_BACKSLASH_ESCAPES 会话中漏转义或报 errno 1210；
-//    直接绑定含 `\` 的字符串在 NO_BACKSLASH_ESCAPES 下也会因文本协议翻倍 `\\` 而漏匹配单反斜杠记录
+// ❌ 错误 1：裸 LIKE 或反斜杠 ESCAPE；或用字符串参数 CAST(${val} AS BINARY)
 sql`${sql.ref('path')} LIKE ${`${escapeWithBackslash(prefix)}%`} ESCAPE '\\'`
+sql`CAST(${value} AS BINARY)`
 
-// ✅ 正确：统一复用 base.ts 的 escapeOceanBaseLikePattern + sqlLikeWithEscape（内部采用 Buffer + CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin ESCAPE '!'）
+// ❌ 错误 2：同一查询混用明文 = 与 Buffer 绑定（NO_BACKSLASH_ESCAPES 下含 \ 恒不命中）
+query.where('chat_id', '=', chatId).where(sql`CAST(\`chat_id\` AS BINARY) = ${sqlOceanBaseBinary(chatId)}`)
+
+// ✅ 正确：统一走 base.ts 的 Buffer 十六进制绑定原语（任意 sql_mode 无损且可命中索引）
 sqlLikeWithEscape('path', `${escapeOceanBaseLikePattern(prefix)}%`)
+query.where('chat_id', '=', sqlOceanBaseUtf8Bin(chatId)).where(sql`CAST(\`chat_id\` AS BINARY) = ${sqlOceanBaseBinary(chatId)}`)
 ```
 
 ### 4.3 多分支 `OR × IN` 按单条 SQL 总绑定参数预算切批
@@ -136,19 +155,38 @@ await this.withUniqueConflict(() => executor.insertInto(ChildTableName).values(r
 });
 ```
 
-### 4.5 慎用 `INSERT IGNORE`、UTF-8 归并序、TTL 自愈与有界动态 SQL
+### 4.5 慎用 `INSERT IGNORE`、UTF-8 归并序、TTL 语义、只读 `4012` 与事务收尾
 
 - **幂等去重**：对含可变长业务列的表禁止直接用 `INSERT IGNORE`（含调用基类 `this.insertChunked({ ..., ignore: true })`，会把 `1406 Data too long` 降级为静默截断），改用 `ON DUPLICATE KEY UPDATE <immutable_col> = <immutable_col>` 仅吸收唯一键冲突。
-- **跨分片内存归并**：比较字符串排序键统一用 UTF-8 字节序（`Buffer.compare(Buffer.from(a), Buffer.from(b))`），严禁 JS UTF-16 `<` / `>`（会导致 4 字节 Emoji `😀` 与 BMP 高码点 `\uFFFF` 顺序偏离 `utf8mb4_bin`）。
-- **TTL 过期表**：所有读与抢占 SQL 内联过期过滤（优先服务端时间 `UTC_TIMESTAMP(3)` / `NOW(3)`）；写路径命中 `1062` 后若因碰撞行瞬间过期未查到活跃行，须清理过期占位行并做有限次（2–3 次）重试，不得裸抛 `DbUniqueConflictError`。
+- **跨分片内存归并**：比较字符串排序键统一用 UTF-8 字节序（`compareOceanBaseUtf8`），严禁 JS UTF-16 `<` / `>`（会导致 4 字节 Emoji `😀` 与 BMP 高码点 `\uFFFF` 顺序偏离 `utf8mb4_bin`）。
+- **TTL 过期表（区分「读/抢占」与「写后回查」）**：
+  - 所有读与抢占 SQL 内联过期过滤（优先服务端时间 `UTC_TIMESTAMP(3)` / `NOW(3)`）；写路径命中 `1062` 后若因碰撞行瞬间过期未查到活跃行，须清理过期占位行并做有限次（2–3 次）重试，不得裸抛 `DbUniqueConflictError`；
+  - **写后回查禁重附过期条件**：`UPDATE`/`INSERT` 写入唯一凭据（如 `owner_token` 或 `_id`）后模拟 Mongo `findOneAndUpdate({ returnDocument: 'after' })` 回读本行时，**严禁**再叠加 `expired_time > UTC_TIMESTAMP(3)`，否则短 TTL 或网络抖动跨界会导致「行已被当前调用方持锁/写入，函数却返回 `null`」。
+- **只读 `errno 4012` 与提交歧义隔离**：`DbTransactionOutcomeUnknownError` 仅适用于写入应答/提交阶段（显式 `COMMIT` 或自动提交 DML）的结果未知；**非事务只读 `SELECT` 触发 `errno: 4012`（`ob_query_timeout`）是确定性超时，严禁误判为 `DbTransactionOutcomeUnknownError`** 而中断整轮多表清理或饿死后续数据源。
+- **后台调度器/Cron 停机闭环（DAL I5）**：OceanBase 后台清理/巡检调度器在 `trigger()` 入口须检查 `runtime.getState() !== 'open'`（覆盖 `'closing'` 态静默短路），并将 `task.stop()` / `scheduler.stop()` 接入 `dalRuntime.ts` 的 `beforeShutdownHooks`，防止 `SIGTERM` 截断在途批次并遗留租约。
 - **动态分段 SQL（如 IANA DST）**：探测跨度须设安全年份上限与粗粒度步长（如 7–14 天），禁止 12h 密步长无界循环阻塞事件循环；无上界查询的偏移表至少覆盖 `max(maxTime, now + 1d)`。
-- **事务收尾**：同事务涉及的所有仓储均已支持 OceanBase 后，必须清理上层 `{ dialect: 'mongo' }` 临时方言；动态按事务外预读裁剪 `{ repos }` 须在事务内复验防 TOCTOU；接收可选 `tx?: DbSession` 的导出函数须保证外传 `tx` 与自开事务写入字段完全等价。
+- **事务收尾与反过渡抽象**：同事务涉及的所有仓储均已支持 OceanBase 后，必须同步清理上层 `{ dialect: 'mongo' }` 临时方言及所有静态 `*_TX_REPOS` 列表中的已迁移仓储；低频/管理写路径**优先静态声明 `{ repos: [...] }`**，严禁自造泛化的动态扩容回滚重试包装（如 `runInTransactionWithRepoExpansion`）向纯 Mongo / 纯 OB 注入额外预读与无关域扩散；动态裁剪 `{ repos }` 须在事务内复验防 TOCTOU；接收可选 `tx?: DbSession` 的导出函数须保证外传 `tx` 与自开事务写入字段完全等价。
+
+### 4.6 `utf8mb4_bin` `PAD SPACE` 与 Mongo `NO-PAD` 语义对齐
+
+MySQL / OceanBase 的 `utf8mb4_bin` 按 `PAD SPACE` 规则忽略尾部空格（`'abc' = 'abc '`、`' ' = ''`），而 MongoDB 严格区分尾部空格（`NO-PAD`）。忽略此差异会直接引发唯一键误删、权限黑名单绕过与分页重复计数，必须遵守 4 条硬规则：
+
+1. **未 trim 的唯一/精确业务键列用 `VARBINARY(N)`（或哈希+二进制复验）**：详见 §3.3；避免 `'k '` 触发 `1062` 误回收 `'k'` 及其子记录，或订单/信用代码跨值命中。
+2. **非空字符串判断用 `OCTET_LENGTH(col) > 0`**：严禁用 `col > ''` 或 `col != ''`（`PAD SPACE` 下会漏掉合法纯空格 `' '` / `'\t'`）。
+3. **精确等值/`IN`/安全黑名单过滤始终走二进制比较，禁按分片数分支**：凡入参未经 `trim` 的等值或 `IN`（尤其审计/权限隔离过滤如 `events`），无论单片还是多片都必须统一用 `CAST(col AS BINARY)` + `sqlOceanBaseBinary`（或列本身为 `VARBINARY`），**严禁**只在 `chunks.length > 1` 时才启用二进制比较（否则单片 `['ADMIN_LOGIN ']` 会绕过 JS 黑名单并命中 `'ADMIN_LOGIN'`）。
+4. **喂给 UTF-8 内存归并的 SQL `ORDER BY` 须走 `NO-PAD`**：当 SQL 侧排序结果进入 `compareOceanBaseUtf8` 跨分片归并时，SQL `ORDER BY` 必须使用 `CAST(col AS BINARY)`（或 `VARBINARY` 列），防止 SQL `PAD SPACE` 与内存 `NO-PAD` 排序冲突破坏单调性，且分片 `IN` 须走二进制比较避免 `'u1'` / `'u1 '` 跨块重复计数。
 
 ---
 
 ## 5. 测试与提交前自查
 
-1. 目标域 `repo.contract.test.ts` 调用 `createContractBackends` 必须**同时传入非空 `oceanBaseTables` 与 `oceanBaseDdls`**，并在 `FASTGPT_TEST_REQUIRED_OCEANBASE=1` 下实库全绿。
-2. SeekDB `EXPLAIN` 测试在写入多租户噪声行并执行 `ANALYZE TABLE` 后，优先捕获仓储实际编译出的 SQL 执行，避免手写 SQL 与实现漂移。
-3. 提交前按 [OceanBase 对抗性验收用例库](../skills/system/pr-review/references/oceanbase-verify-cases.md) 自检命中的全部对抗场景（`NO_BACKSLASH_ESCAPES`、参数预算、极值日期/非 BMP/64KB 容量、TTL 碰撞、父子顺序与全量 `EXPLAIN`）。
-4. 门禁必跑：`pnpm --filter @fastgpt/dal typecheck`（涉 App/Pro 加跑对应 `typecheck`）、`pnpm typecheck:test --diff upstream/main`、变更文件 `eslint --max-warnings=0`、`packages/dal/test/db/package-exports.test.ts`、`packages/dal/test/db/schema-drift-guard.test.ts`（涉 Pro 加跑 `FASTGPT_TEST_REQUIRE_PRO_SCHEMA_GUARD=1` 下的 Pro 守卫）。
+1. **双引擎契约全覆盖**：目标域 `repo.contract.test.ts` 调用 `createContractBackends` 必须**同时传入非空 `oceanBaseTables` 与 `oceanBaseDdls`**，并在 `FASTGPT_TEST_REQUIRED_OCEANBASE=1` 下实库全绿。
+2. **SeekDB `EXPLAIN` 四条硬门槛（逐域必过）**：
+   - 多域 PR 中**每个**新适配 OB 的域都必须在各自 `repo.contract.test.ts` 补齐 SeekDB `EXPLAIN`（统一复用 `packages/dal/test/db/repos/oceanbaseExplainTestHelpers.ts` 的 `createOceanBaseExplainCapture`），严禁仅留 Mongo `explain` 或只挑部分域验证；
+   - `ANALYZE TABLE` 前必须向**主表与所有 ER 子表**写入足量多租户噪声行（禁止子表 0 行噪声）；
+   - 必须覆盖全部核心查询/更新/删除分支（含跨双唯一索引 `OR`、`EXISTS` 子查询、管理分页，以及**用真实已写入状态数据**触发第 2 页 keyset `OR` 游标分支，禁止查 0 行状态空跑）；
+   - 断言必须**显式拒绝 `TABLE FULL SCAN`**（如 `expect(plan).not.toMatch(/TABLE FULL SCAN/i)`）并核对命中预期 `fg_*` / `PRIMARY` 索引，严禁使用放行 `TABLE FULL SCAN` 的宽松正则。
+3. **混合模式测试夹具解耦**：使用 `createHybridOceanBaseMongoTestHarness`（不注入 `oceanBaseExecutorResolver`）测试 API/Service 预检或降级时，须 mock 与被测链路无关的上游鉴权/读服务（如 `authApp`、`assertAuthModels`），防止并行 PR 将权限域（如 `groupMember`/`orgMember`）适配 OB 后导致测试在到达目标断言前报未注册执行器失败。
+4. **对抗自检与静态门禁**：
+   - 提交前按 [OceanBase 对抗性验收用例库](../skills/system/pr-review/references/oceanbase-verify-cases.md) 自检命中的全部对抗场景（`NO_BACKSLASH_ESCAPES` 全链路写/JSON/读、`PAD SPACE` 尾部空格、参数预算、极值日期/非 BMP/64KB 容量、TTL 碰撞与写后回查、父子快照与全量 `EXPLAIN`）。
+   - 门禁必跑：`pnpm --filter @fastgpt/dal typecheck`（涉 App/Pro 加跑对应 `typecheck`）、`pnpm typecheck:test --diff upstream/main`、变更文件 `eslint --max-warnings=0`、`packages/dal/test/db/package-exports.test.ts`、`packages/dal/test/db/schema-drift-guard.test.ts`（涉 Pro 加跑 `FASTGPT_TEST_REQUIRE_PRO_SCHEMA_GUARD=1` 下的 Pro 守卫）。
