@@ -15,13 +15,19 @@ import { DefaultGroupName } from '@fastgpt/global/support/user/team/group/consta
 import { AuthUserTypeEnum, PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { GroupMemberRepoToken } from '@fastgpt/dal/db/repos/groupMember/repo';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
+import { OrgRepoToken } from '@fastgpt/dal/db/repos/org/repo';
+import { OrgMemberRepoToken } from '@fastgpt/dal/db/repos/orgMember/repo';
 import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
+import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
+import { createMockOceanBaseKysely } from '@fastgpt/dal/db/testing';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { GroupMemberRole } from '@fastgpt/global/support/permission/memberGroup/constant';
 import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
+import { configureDalRuntime } from '@fastgpt/service/common/db/dalRuntime';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { getTmbPermission } from '@fastgpt/service/support/permission/controller';
 import { parseHeaderCert } from '@fastgpt/service/support/permission/auth/common';
@@ -53,9 +59,11 @@ describe('createTeamDefaultGroup', () => {
     setDefaultPermissionsEnabled(false);
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     setDefaultPermissionsEnabled(originalDefaultPermissionsEnabled);
     vi.restoreAllMocks();
+    await closeDbRuntime();
+    configureDalRuntime({ dialect: 'mongo' });
   });
 
   it('creates only the default group when basic permissions are disabled', async () => {
@@ -462,5 +470,58 @@ describe('createTeamDefaultGroup', () => {
         role: [GroupMemberRole.owner, GroupMemberRole.admin]
       })
     ).rejects.toBe(TeamErrEnum.unAuthTeam);
+  });
+
+  it('routes all-OB combinations to OceanBase and rejects mixed createTeamDefaultGroup fail-closed in hybrid mode', async () => {
+    const teamId = String(new Types.ObjectId());
+    await closeDbRuntime();
+
+    const mockOb = createMockOceanBaseKysely((query) =>
+      query.sql.toLowerCase().startsWith('select')
+        ? { rows: [] }
+        : { rows: [], numAffectedRows: BigInt(1) }
+    );
+    const obTxSpy = vi.fn(async ({ execute }) => execute(mockOb.db));
+    const mongoStartSessionSpy = vi.spyOn(connectionMongo, 'startSession');
+
+    try {
+      configureDalRuntime({
+        dialect: 'oceanbase',
+        mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+        transactionRunner: obTxSpy
+      });
+      expect(getDbRuntime().dialect).toBe('oceanbase');
+      expect(getDbRuntime('mongo').dialect).toBe('mongo');
+
+      // 1. 全适配组合（MemberGroup+GroupMember / Org+OrgMember）在混合模式下自动路由 OceanBase
+      const groupDialect = await runInTransaction(async (tx) => tx.dialect, {
+        repos: [MemberGroupRepoToken, GroupMemberRepoToken]
+      });
+      const orgDialect = await runInTransaction(async (tx) => tx.dialect, {
+        repos: [OrgRepoToken, OrgMemberRepoToken]
+      });
+      expect(groupDialect).toBe('oceanbase');
+      expect(orgDialect).toBe('oceanbase');
+      expect(obTxSpy).toHaveBeenCalledTimes(2);
+      expect(mongoStartSessionSpy).not.toHaveBeenCalled();
+
+      // 2. createTeamDefaultGroup 混合了 OB-capable MemberGroup 与 Mongo-only ResourcePermission：在写前即拒绝
+      const mixedAttempt = createTeamDefaultGroup({ teamId });
+      await expect(mixedAttempt).rejects.toThrow(DbConfigurationError);
+      await expect(mixedAttempt).rejects.toThrow(
+        /Cannot mix oceanbase-capable and mongo-only repositories in a single transaction/
+      );
+      await expect(mixedAttempt).rejects.toThrow(/ResourcePermissionRepository/);
+      expect(obTxSpy).toHaveBeenCalledTimes(2);
+      expect(mongoStartSessionSpy).not.toHaveBeenCalled();
+    } finally {
+      mongoStartSessionSpy.mockRestore();
+      await closeDbRuntime();
+      configureDalRuntime({ dialect: 'mongo' });
+    }
+
+    // 3. 恢复 Mongo 模式后 createTeamDefaultGroup 正常完成
+    const created = await createTeamDefaultGroup({ teamId });
+    expect(created.name).toBe(DefaultGroupName);
   });
 });

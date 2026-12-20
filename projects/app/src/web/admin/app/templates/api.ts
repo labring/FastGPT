@@ -1,4 +1,6 @@
 import { DELETE, GET, POST, PUT } from '@/web/admin/common/request';
+import { normalizeArrayResponse } from '@/web/common/api/readBoundary';
+import { normalizeAppTemplateItem } from '@/web/core/app/readBoundary';
 import type { AppTemplateSchemaType } from '@fastgpt/global/core/app/type';
 import type {
   CreateTemplateBodyType,
@@ -11,7 +13,7 @@ import type {
  */
 export const getSystemTemplates = async () => {
   const res = await GET<AppTemplateSchemaType[]>({ url: '/proApi/admin/app/templates/list' });
-  return Array.isArray(res) ? res : [];
+  return Array.isArray(res) ? normalizeArrayResponse(res, normalizeAppTemplateItem) : [];
 };
 
 export const postCreateTemplate = (data: CreateTemplateBodyType) =>

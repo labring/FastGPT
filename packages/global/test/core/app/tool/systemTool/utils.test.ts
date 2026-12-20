@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { stripUnsetOptionalToolInputs } from '@fastgpt/global/core/app/tool/systemTool/utils';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
+import { SystemToolSystemSecretStatusEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
+import {
+  getSystemToolSecretStatusDisplay,
+  stripUnsetOptionalToolInputs
+} from '@fastgpt/global/core/app/tool/systemTool/utils';
 import {
   JSONSchemaInputTypeSchema,
   type JSONSchemaInputType
@@ -354,6 +359,26 @@ describe('stripUnsetOptionalToolInputs', () => {
       })
     ).toEqual({
       unknown: null
+    });
+  });
+});
+
+describe('getSystemToolSecretStatusDisplay', () => {
+  it('maps known statuses and renders unknown explicitly instead of mislabeling as not configured', () => {
+    expect(getSystemToolSecretStatusDisplay(SystemToolSystemSecretStatusEnum.none)).toEqual({});
+    expect(getSystemToolSecretStatusDisplay(SystemToolSystemSecretStatusEnum.configured)).toEqual({
+      labelKey: 'app:toolkit_system_key_configured',
+      color: 'green.600'
+    });
+    expect(getSystemToolSecretStatusDisplay(SystemToolSystemSecretStatusEnum.unconfigured)).toEqual(
+      {
+        labelKey: 'app:toolkit_system_key_not_configured',
+        color: 'myGray.500'
+      }
+    );
+    expect(getSystemToolSecretStatusDisplay(UNKNOWN_ENUM_VALUE)).toEqual({
+      labelKey: 'common:UnKnow',
+      color: 'myGray.500'
     });
   });
 });

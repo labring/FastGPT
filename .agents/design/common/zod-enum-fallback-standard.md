@@ -1,7 +1,8 @@
 # Zod 枚举兜底规范与底层抽象优化设计
 
 > 初始全仓复杂度扫描基线：commit `741026b0a1`（扫描 5,807 个 TS/TSX 文件 / 3,977 个非测试源码；不含未初始化的 `pro/` 子模块）。
-> P0 落地基线已对齐 `upstream/main`（commit `1469e5fe5c`），ESLint 实测开源主仓（含 `projects/marketplace`）存量裸 `z.enum`/`z.nativeEnum` 基线为 **201 个文件 / 515 处**（记录于 `scripts/eslint/zodEnumBaseline.mjs`）。
+> P0 落地基线曾对齐 `upstream/main`（commit `1469e5fe5c`），记录开源主仓（含 `projects/marketplace`）存量裸 `z.enum`/`z.nativeEnum` **201 文件 / 515 处**及商业版 `pro/` **10 文件 / 17 处**。
+> **当前状态（已收口闭环）**：P0–P3 全部改造已合入 `upstream/main`（至 `#9148`）与 `fastgpt-pro`（至 `#1486`），全仓主仓与 `pro/` 裸 `z.enum`/`z.nativeEnum` 与纯字符串 `z.union(z.literal)` **全部归零**，临时存量基线文件已物理删除，全仓（含 `pro/**`）统一启用 `fastgpt/no-raw-zod-enum: error` 强门禁与 Pro CI 全子包增量 ESLint。
 
 ---
 
@@ -23,144 +24,37 @@
 
 ## 2. 底层抽象设计（`@fastgpt/global/common/zod`）
 
-核心原则：**全仓禁止裸写 `z.enum(...)` / `z.nativeEnum(...)`，统一收口到 4 个语义化原语；保持领域 TS `enum` 纯净，在 Zod 读边界派生联合类型，由 TypeScript 编译器强制业务入口显式收窄处理。**
+核心原则：**全仓禁止裸写 `z.enum(...)` / `z.nativeEnum(...)` / 纯字符串 `z.union([z.literal(...)])`，统一收口到 5 个语义化原语；保持领域 TS `enum` 纯净，在 Zod 读边界派生联合类型，由 TypeScript 编译器强制业务入口显式收窄处理。**
 
 ```
 外部/DB/缓存/旧客户端输入
    │
    ├─► 读路径 / 持久化 / 响应 / 配置 / 查询过滤
-   │     ├─ 必填且须有值 ──► fallbackEnum(Enum, fallback = 'unknown')      → 输出 E | 'unknown'（或安全默认态）
-   │     ├─ 可选/可缺省   ──► optionalFallbackEnum(Enum)                   → 输出 E | undefined（缺失与未知统一降级）
-   │     └─ 必填+保留OAS  ──► requiredFallbackEnum(Enum, fallback)         → 缺失/非字符串报错，未知字符串回退且保留 OpenAPI required & enum
+   │     ├─ 字符串必有值  ──► fallbackEnum(Enum, fallback = 'unknown')      → 输出 E | 'unknown'（或安全默认态）
+   │     ├─ 数字必有值    ──► fallbackNumericEnum(NumEnum, fallbackNum)     → 输出 E（安全数字成员，禁回退字符串）
+   │     ├─ 可选/可缺省   ──► optionalFallbackEnum(Enum)                    → 输出 E | undefined（缺失与未知统一降级）
+   │     └─ 必填+保留OAS  ──► requiredFallbackEnum(Enum, fallback)          → 缺失/非字符串报错，未知字符串回退且保留 OpenAPI required & enum
    │
    └─► 写路径高危变更 / 协议判别器 / 启动强校验（按拍板方案 A）
-         └─ 不可静默降级  ──► strictEnum(Enum, { reason })                 → 配合 parseApiInput 返回 400（不报 Otel 500）
+         └─ 不可静默降级  ──► strictEnum(Enum, { reason })                  → 配合 parseApiInput 返回 400（不报 Otel 500）
 ```
 
-### 2.1 四大标准原语草案
+### 2.1 五大标准原语（已定型落地）
 
-位于 `packages/global/common/zod/enum.ts`（并从 `packages/global/common/zod/index.ts` 显式按定义导出——注意遵守禁止 re-export 规范，使用方直接从 `@fastgpt/global/common/zod/enum` 导入）：
+最终实现位于 `packages/global/common/zod/enum.ts`（遵守禁止 re-export 规范，使用方直接从 `@fastgpt/global/common/zod/enum` 导入），包含 `UNKNOWN_ENUM_VALUE` 与 5 个标准原语：
 
-```typescript
-import z from 'zod';
-import type { ZodOpenApiMetadata } from 'zod-openapi';
-
-export const UNKNOWN_ENUM_VALUE = 'unknown' as const;
-export type UnknownEnumValue = typeof UNKNOWN_ENUM_VALUE;
-
-type StringEnumLike = Record<string, string> | readonly [string, ...string[]];
-type EnumValue<T extends StringEnumLike> = T extends readonly (infer V extends string)[]
-  ? V
-  : T[keyof T];
-
-/**
- * 1. 必有值回退枚举（读路径 / 持久化 / 响应 / 配置首选）。
- * - 源 TS enum 保持纯净不加 unknown；本函数在 Zod 输出层扩展为 `E | F`。
- * - 不传 fallback 时默认回退 `'unknown'`，由 TS 编译器强制业务侧显式处理未知分支。
- * - 仅在无副作用的展示/策略默认值（如 `'auto'`、`'offline'`、`'desc'`）才显式传入业务默认态。
- * - 注意：若字段本身可选，必须在其外层再调用 `.optional()` 或改用 `optionalFallbackEnum`，
- *   避免缺失字段被虚构成 `'unknown'`。
- */
-export function fallbackEnum<const T extends StringEnumLike>(
-  values: T
-): z.ZodCatch<z.ZodType<EnumValue<T> | UnknownEnumValue>>;
-export function fallbackEnum<const T extends StringEnumLike, const F extends EnumValue<T>>(
-  values: T,
-  fallback: F
-): z.ZodCatch<z.ZodType<EnumValue<T>>>;
-export function fallbackEnum(values: StringEnumLike, fallback?: string) {
-  const list = Array.isArray(values) ? [...values] : Object.values(values);
-  if (fallback !== undefined) {
-    return z.enum(list as [string, ...string[]]).catch(fallback);
-  }
-  const extended = list.includes(UNKNOWN_ENUM_VALUE) ? list : [...list, UNKNOWN_ENUM_VALUE];
-  return z.enum(extended as [string, ...string[]]).catch(UNKNOWN_ENUM_VALUE);
-}
-
-/**
- * 2. 可选/可降级枚举（缺失值、null 与无法识别的旧值统一回退为 undefined）。
- * 适用于历史可选扩展字段、数字枚举降级、列表筛选查询参数、浏览器草稿等。
- */
-export const optionalFallbackEnum = <const T extends Record<string, string | number> | readonly [string, ...string[]]>(
-  values: T
-) => z.enum(values as any).optional().catch(undefined);
-
-/**
- * 3. 必填但允许未知值降级的枚举（保留 OpenAPI `required: true` 与 `enum` 列表）。
- * - 缺失 / null / 空串 / 非字符串 → 校验失败（`safeParse(undefined).success === false`，OpenAPI 保持 required）。
- * - 非空未知字符串 → 经 `.catch(fallback)` 降级给业务侧处理。
- * - 通过 OpenAPI meta override 补偿 `.pipe()` 在 `zod-openapi` 下的 JSON Schema 丢失问题。
- */
-export const requiredFallbackEnum = <const T extends StringEnumLike>(
-  values: T,
-  fallback: string = UNKNOWN_ENUM_VALUE
-) => {
-  const list = Array.isArray(values) ? [...values] : Object.values(values);
-  const extended = list.includes(fallback) ? list : [...list, fallback];
-  return z
-    .string()
-    .min(1)
-    .pipe(z.enum(extended as [string, ...string[]]).catch(fallback))
-    .meta({
-      override: ({ jsonSchema }) => {
-        jsonSchema.type = 'string';
-        jsonSchema.enum = list;
-      }
-    } satisfies Pick<ZodOpenApiMetadata, 'override'>);
-};
-
-/**
- * 4. 显式严格枚举（仅用于不可静默降级的边界，必须写明 reason）。
- * 适用场景：写路径变更/权限/计费入参、discriminatedUnion 判别键、底层协议强校验、启动期 ENV 强校验。
- */
-export const strictEnum = <
-  const T extends Record<string, string | number> | readonly [string, ...string[]]
->(
-  values: T,
-  _options: { reason: string }
-) => z.enum(values as any);
-```
-
-> [!NOTE]
-> 数字枚举（如 `ChatGenerateStatusEnum`、`InvoiceStatusEnum`、`EvaluationStatusEnum`、`ChannelStatusEnum`）单独提供 `fallbackNumericEnum(Enum, fallbackNumber)` 或统一使用 `optionalFallbackEnum(Enum)`，严禁将数字枚举回退为字符串 `'unknown'`。
+- **`fallbackEnum(values, fallback?)`**：字符串必有值回退枚举；不传 `fallback` 时在 Zod 输出层按值集合扩展 `'unknown'` 并 `.catch('unknown')`，传安全默认值时直接 `.catch(fallback)`。
+- **`fallbackNumericEnum(entries, fallback)`**：数字必有值回退枚举；强制传入安全数字枚举成员作为 `fallback`，严禁回退字符串 `'unknown'`。
+- **`optionalFallbackEnum(values)`**：可选/可降级枚举（同时支持字符串枚举、字符串元组与 TS 数字枚举），缺失与未知统一回退为 `undefined`。
+- **`requiredFallbackEnum(values, fallback?)`**：通过 `z.string().min(1).pipe(...)` 配合 `zod-openapi` `override` 保留 `required: true` 与合法 `enum` 列表，仅对非空未知字符串降级。
+- **`strictEnum(values, { reason, error? })`**：原样返回 `z.ZodEnum`，保留判别联合、`.extract()` 与 OpenAPI 能力，并由 ESLint 强制要求在调用处内联非空静态 `reason`。
 
 ---
 
-## 3. 代码规范条款（拟升级 `.agents/code/syntax.md`）
+## 3. 规范与门禁落点（单一事实源）
 
-### 3.1 Schema 声明规范
-1. **禁止裸写 `z.enum(...)` / `z.nativeEnum(...)` / 纯字面量 `z.union([z.literal(...)])`**，一律通过 `@fastgpt/global/common/zod/enum` 的 4 个原语声明，并清理全部 18 处 Zod v3 `z.nativeEnum`。
-2. **禁止用 `.default(...)` 替代 `.catch(...)`**：`.default()` 只处理 `undefined`，无法兜底历史非法值；需要“缺失与非法统一兜底”时直接使用 `fallbackEnum(E, defaultVal)`。
-3. **单一可信源与读写分离**：
-   - 每个跨文件复用的业务枚举必须在所属域 `packages/global/**/schema.ts` 或 `type.ts` 中集中定义共享的 `XxxReadSchema`（带 `.catch`）与按需导出的 `XxxWriteSchema`（`strictEnum` 或 `requiredFallbackEnum`），禁止在 OpenAPI/Service/前端多处重复手写 `z.enum(XxxEnum)`。
-   - 可选字段严禁对 `undefined` 虚构出 `'unknown'`，统一用 `optionalFallbackEnum` 或 `fallbackEnum(...).optional()`。
-4. **特殊结构规范**：
-   - `z.discriminatedUnion` 判别键必须保留 `strictEnum`，历史不兼容分支必须在 **union 整体或外层数组**做兜底（增加未知分支或数组逐项容错过滤）。
-   - `z.record(keyEnum, value)` 严禁对 key 枚举直接加 `.catch()`，应使用 `z.partialRecord` 并在外层 `preprocess/transform` 清洗或聚合未知键。
-
-### 3.2 业务消费处理铁律
-1. **入口收窄、内核纯净**：
-   - 保持高频核心 TS `enum`（如 `FlowNodeTypeEnum`、`AppTypeEnum`、`WorkflowIOValueTypeEnum`）不引入 `'unknown'` 成员。
-   - 在读/解析边界产出 `E | 'unknown'` 或 `E | undefined`；业务消费入口必须先显式分流处理未知态，收窄为纯净 `E` 后再交由核心引擎或字典表。
-2. **严禁伪造有效业务动作**：未知值绝不可映射为 `confirm`、`admin`、`app`（跨资源鉴权）、`active`（已激活）、`pass`（审核放行）或付费套餐等级。
-3. **分场景标准业务动作**：
-   - **展示/列表/详情**：保留记录可读，展示中性未知标签（i18n「未知/不支持的类型」），禁用依赖类型的跳转或写操作按钮。
-   - **统计/图表/导出**：显式归入「未知」分组或按口径过滤，并与筛选条件保持一致（参考 `#8333` `ChatSourceEnum.unknown`）。
-   - **执行/工作流/审核/权限**：遇到 `unknown` / `undefined` 时 fail-closed（跳过执行、拦截操作或提示需升级/重建），严禁落入 `else` 默认放行。
-   - **前端本地缓存 / URL 筛选器**：未知筛选值直接回退为 `'all'` 或清空该筛选项，绝不阻断页面渲染。
-4. **回归单测要求**：凡涉及枚举读边界的改造，必须覆盖 3 类用例——① 合法值原语义、② 未知旧值/脏值按预期回退且不破坏同记录其他字段、③ 业务消费端对回退值的正确处理。
-
-### 3.3 ESLint 自动化门禁（`scripts/eslint/noRawZodEnum.mjs` + `eslint.config.mjs`）
-在仓库统一的 `fastgptEslintPlugin`（`scripts/eslint/fastgptPlugin.mjs`）中注册规则 `fastgpt/no-raw-zod-enum`：
-- 禁止除 `packages/global/common/zod/enum.ts` 及测试文件外的源码直接调用 `z.enum()`、`zod.enum()`、`z.nativeEnum()`、`zod.nativeEnum()`，并校验 `strictEnum()` 必须提供非空 `{ reason }`。
-- 开源主仓默认 `error` 强制拦截所有新增违规；存量未改造文件维护在 `scripts/eslint/zodEnumBaseline.mjs` 暂按 `warn` 告警（P1–P3 每完成一批迁移即移除对应路径升级为 `error`）；`pro/` 在补齐基线前暂按 `warn` 提示，避免误阻断 Pro CI。
-
-### 3.4 收敛架构门禁（自底向上，P2 Wave 2+ 强制遵守）
-基于 P1 与 P2 Wave 1 复盘结论，后续改造一律遵守以下 4 条收敛约定，禁止逐 PR 局部打补丁导致代码发散：
-1. **命名契约唯一**：新增枚举契约统一命名为 `XxxWriteSchema`（`strictEnum`）与 `XxxReadSchema`（`fallbackEnum` / `optionalFallbackEnum`）；仅在存量外部或 `pro` 强依赖既有导出名时保留别名并注释指向，禁止新造 `*StrictSchema` 等变体后缀。
-2. **前后端读边界闭环**：凡响应体含 `*ReadSchema` 枚举的接口，客户端必须在对应的 `projects/app/src/web/**/api.ts` 中通过 `@/web/common/api/readBoundary`（`normalizeListResponse` / `normalizeArrayResponse`）或读归一化函数收口，禁止依赖“后端会先替旧前端降级”的假设，也禁止在 React 组件内零散调用 `.safeParse()`。
-3. **查询筛选入参两分法**：请求体/Query 中的筛选枚举**默认使用 `strictEnum`（400）**——特别是数组多选筛选、审计/导出/计费等改变结果集语义的入参，禁止在数组内用 `.filter()` 静默丢弃部分条件或静默放宽为“全部”；仅当明确需要兼容旧端 URL/书签单值筛选时，采用鉴权后精确返回空集（`requiredFallbackEnum`）。
-4. **领域映射纯函数化、保持 UI 薄层**：枚举到文案/色值/徽标的映射统一收敛为所属业务域的单处纯函数（如 `getUsageSourceLabel`、`getInvoiceStatusMeta`、`summarizeModelStatuses`），页面组件直接消费纯函数，禁止在多个 TSX 文件重复编写 `=== UNKNOWN_ENUM_VALUE` 分支与重复样式。
+- **语义与业务规范**：已正式沉淀至 [代码规范 · Zod 枚举变更与历史兼容](../../code/syntax.md#zod-枚举变更与历史兼容)（原语选型、TS `enum` 纯净与入口收窄、读写分离与 fail-closed、特殊结构与跨层收敛约定）及 [DAL 设计规范 · 服务端谓词与读归一化对称](../../code/dal.md#35-服务端谓词与读归一化对称)，本文不再重复罗列。
+- **静态门禁与 CI**：语法与绕过拦截已沉淀至 `scripts/eslint/noRawZodEnum.mjs` 与 `eslint.config.mjs`（全仓含 `pro/**` 按 `error` 生效，无存量基线豁免），由本地 `lint-staged`、主仓双轨 `test-fastgpt.yaml` 与 `test-fastgpt-pro.yaml`（`pnpm lint:diff --git-root pro --redact-paths`）统一执行。
 
 ---
 
@@ -204,22 +98,22 @@ export const strictEnum = <
 
 ---
 
-## 6. 分期实施 TODO
+## 6. 分期实施 TODO（全部已完成）
 
-> 已确认采用方案 A，P0 开源主仓基建已落地，后续按 P1–P3 分批推进：
+> 已按方案 A 完成 P0–P3 全量落地、基线清零与全仓门禁闭环：
 
 - [x] **P0：底层基建与规范落地**
   - [x] 新增 `packages/global/common/zod/enum.ts`（`fallbackEnum`、`fallbackNumericEnum`、`optionalFallbackEnum`、`requiredFallbackEnum`、`strictEnum`）及完整单测（`packages/global/test/common/zod/enum.test.ts`，含 `zod-openapi` 与名义类型收窄验证）
-  - [x] 升级 `.agents/code/syntax.md` 的 Zod 枚举规范章节
-  - [x] 在 `scripts/eslint/fastgptPlugin.mjs` 与 `eslint.config.mjs` 接入 `fastgpt/no-raw-zod-enum` 门禁（`scripts/eslint/noRawZodEnum.mjs` + 含 `projects/marketplace` 在内的 201 文件存量基线 `scripts/eslint/zodEnumBaseline.mjs`，主仓与市场新增文件强制 `error`、存量基线与 `pro/` 暂按 `warn`，附门禁单测 `test/eslint/noRawZodEnum.test.ts`）
-  - [ ] 同步在含 `pro/` 子模块的环境补扫商业版存量基线，并将 `pro/` 升级为 `error` 门禁
-- [ ] **P1：高爆雷读路径快速止血（优先改 37 处 `.default()` 无 `.catch()` + 持久化配置/缓存 + 5 个部分合规枚举收口 + 18 处 `z.nativeEnum` 清理）**
-  - [ ] 系统持久化配置（`packages/global/common/system/config/schemas/*` 10 处）与前端本地缓存/筛选（`inputDraft`、`filters/utils.ts` 6 处）全部补 `.catch()`
-  - [ ] 收口 5 个部分合规枚举（`ChatSourceEnum`、`TeamAuditEventList`、`DatasetSearchModeFilterValues`、`DatasetIndexScaleValues`、`VectorEngineMetricValues`）与 18 处 `z.nativeEnum`
-  - [ ] 推进 **143 个 S 级** + **61 个 M 级**低风险读路径与 23 组重复内联枚举收口
-- [ ] **P2：高危业务与高频领域收口（31 个 L 级）**
-  - [ ] 按域拆分改造：对话发布渠道 → 知识库检索 → 商业化计费（严格读写分离）→ 用户权限审计（严格 fail-closed）→ 插件审核
-  - [ ] 集中处理 7 个待改数字枚举与 8 处结构特殊位点（7 处 `discriminatedUnion` 外层容错 + 1 处 `TrainingCountsSchema` `partialRecord`/清洗）
-- [ ] **P3：核心超大枚举边界治理与全仓门禁闭环（11 个 XL 级）**
-  - [ ] 按「TS `enum` 纯净 + 读边界派生 `E | 'unknown'` + 入口收窄」模式逐个改造 11 个 XL 枚举（先 `AppTypeEnum`、`StandardSubLevelEnum`、`DatasetTypeEnum`、`TrainingModeEnum`、`ModelTypeEnum`，再 `ChatSourceTypeEnum`，最后工作流 4 大核心枚举）
-  - [ ] 清空 ESLint baseline ignores，全仓升级为 `error` 门禁防止回退
+  - [x] 升级 `.agents/code/syntax.md`、`.agents/code/dal.md`、`.agents/skills/system/api-development/SKILL.md` 与 `.agents/design/api/index.md` 的 Zod 枚举规范与示范
+  - [x] 在 `scripts/eslint/fastgptPlugin.mjs` 与 `eslint.config.mjs` 接入 `fastgpt/no-raw-zod-enum` 门禁（`scripts/eslint/noRawZodEnum.mjs`，含纯字符串 `z.union(z.literal)` 与导入别名/解构/计算属性拦截，附 `test/eslint/noRawZodEnum.test.ts`）
+  - [x] 完成商业版 `pro/` 全部 10 文件 / 17 处清零，升级 `pro/**` 为 `error` 门禁并在 `test-fastgpt-pro.yaml` 接入全 `pro/` 脱敏增量 ESLint
+- [x] **P1：高爆雷读路径快速止血（37 处 `.default()` 无 `.catch()` + 持久化配置/缓存 + 5 个部分合规枚举收口 + 18 处 `z.nativeEnum` 清理）**
+  - [x] 系统持久化配置（`packages/global/common/system/config/schemas/*`）与前端本地缓存/筛选（`inputDraft`、`filters/utils.ts`）全部补 `.catch()`
+  - [x] 收口 5 个部分合规枚举（`ChatSourceEnum`、`TeamAuditEventList`、`DatasetSearchModeFilterValues`、`DatasetIndexScaleValues`、`VectorEngineMetricValues`）与 18 处 `z.nativeEnum`
+  - [x] 完成全部 **S 级** 与 **M 级** 读路径及重复内联枚举收口
+- [x] **P2：高危业务与高频领域收口（31 个 L 级）**
+  - [x] 按域完成对话发布渠道、知识库检索、商业化计费（严格读写分离 + Mongo `$expr` 标量过滤）、用户权限审计（严格 fail-closed）与插件审核收口
+  - [x] 完成全部数字枚举（`fallbackNumericEnum` / `optionalFallbackEnum`）与结构特殊位点（`discriminatedUnion` 外层容错 + `TrainingCountsSchema` `partialRecord`/清洗）
+- [x] **P3：核心超大枚举边界治理与全仓门禁闭环（11 个 XL 级）**
+  - [x] 按「TS `enum` 纯净 + 读边界派生 `E | 'unknown'` + 入口收窄」模式完成全部 11 个 XL 核心枚举改造
+  - [x] 删除空 ESLint baseline 文件，全仓（主仓 + `pro/**`）升级为 `error` 门禁并补齐 `lint-staged` `.mts/.cts` 与 Pro CI 增量校验闭环

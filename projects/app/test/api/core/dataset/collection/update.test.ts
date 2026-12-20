@@ -2,7 +2,10 @@ import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import updateHandler from '@/pages/api/core/dataset/collection/update';
-import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
+import {
+  DatasetCollectionTagTypeEnum,
+  DatasetCollectionTypeEnum
+} from '@fastgpt/global/core/dataset/constants';
 import { DatasetAuditEventEnum } from '@fastgpt/global/core/dataset/audit/constants/event';
 import type {
   CollectionTagValueType,
@@ -31,8 +34,12 @@ import {
   insertResourcePermissionDoc
 } from '@test/utils/resourcePermissionFixture';
 import { countTeamAuditDocs, findTeamAuditDocs } from '@test/utils/teamAuditFixture';
-import { DbTransactionConflictError } from '@fastgpt/dal/db/errors';
+import { DbConfigurationError, DbTransactionConflictError } from '@fastgpt/dal/db/errors';
+import { createMongoRuntimeDeps } from '@fastgpt/dal/db/mongo/runtime';
+import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
+import { createMockOceanBaseKysely } from '@fastgpt/dal/testing';
 import * as dalTransaction from '@fastgpt/dal/db/transaction';
+import { configureDalRuntime } from '@fastgpt/service/common/db/dalRuntime';
 import { parseHeaderCert } from '@fastgpt/service/support/permission/auth/common';
 import { getFakeUsers, getRootUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
@@ -682,7 +689,7 @@ describe('update collection tag audit', () => {
       teamId: actor.teamId,
       datasetId: String(datasetId),
       tag: '部门',
-      tagType
+      tagType: DatasetCollectionTagTypeEnum[tagType]
     });
     const tagId = String(tag._id);
     if (initialValue !== undefined) {
@@ -779,7 +786,7 @@ describe('update collection tag audit', () => {
       teamId: actor.teamId,
       datasetId: String(datasetId),
       tag: '优先级',
-      tagType: 'string'
+      tagType: DatasetCollectionTagTypeEnum.string
     });
     const result = await Call(updateHandler, {
       auth: actor,
@@ -916,5 +923,66 @@ describe('update collection syncChildren', () => {
       body: { id: String(file._id), syncChildren: false }
     });
     expect(apiFileRes.error).toBe(CommonErrEnum.invalidParams);
+  });
+
+  it('supports tagless updates on companion Mongo and fails closed before callback for tagged updates in mixed mode', async () => {
+    const { owner, file } = await fixture();
+    const origRunInTransaction = dalTransaction.runInTransaction;
+    const mockOb = createMockOceanBaseKysely(() => ({ rows: [] }));
+    const oceanBaseTxSpy = vi.fn(async ({ execute }) => execute(mockOb.db));
+
+    try {
+      await closeDbRuntime();
+      const mongoDeps = createMongoRuntimeDeps({ getMainClient: () => connectionMongo });
+      configureDbRuntime({
+        dialect: 'oceanbase',
+        mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+        oceanBaseExecutorResolver: () => mockOb.db,
+        transactionRunner: oceanBaseTxSpy,
+        fallbackMongo: {
+          mainWriteUrl: process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/fastgpt',
+          mongoModelBinder: mongoDeps.mongoModelBinder,
+          transactionRunner: mongoDeps.transactionRunner
+        }
+      });
+
+      const taglessRes = await Call(updateHandler, {
+        auth: owner,
+        body: { id: String(file._id), name: 'mixed-mode-renamed' }
+      });
+      expect(taglessRes.code).toBe(200);
+      expect((await findCollectionById(file._id))?.name).toBe('mixed-mode-renamed');
+      expect(oceanBaseTxSpy).not.toHaveBeenCalled();
+
+      let callbackExecuted = false;
+      vi.spyOn(dalTransaction, 'runInTransaction').mockImplementationOnce((callback, options) =>
+        origRunInTransaction(async (tx) => {
+          callbackExecuted = true;
+          return callback(tx);
+        }, options)
+      );
+      const taggedRes = await Call(updateHandler, {
+        auth: owner,
+        body: { id: String(file._id), name: 'must-not-persist', tags: ['mixed-tag'] }
+      });
+      expect(taggedRes.code).not.toBe(200);
+      expect(taggedRes.error).toBeInstanceOf(DbConfigurationError);
+      expect(String((taggedRes.error as Error).message)).toContain(
+        'Cannot mix oceanbase-capable and mongo-only repositories'
+      );
+      expect(callbackExecuted).toBe(false);
+      expect(oceanBaseTxSpy).not.toHaveBeenCalled();
+      expect((await findCollectionById(file._id))?.name).toBe('mixed-mode-renamed');
+      expect(
+        await injectRepo(DatasetCollectionTagV2RepoToken).findByName({
+          teamId: String(owner.teamId),
+          datasetId: String(file.datasetId),
+          tag: 'default_tag'
+        })
+      ).toBeNull();
+    } finally {
+      await closeDbRuntime();
+      configureDalRuntime({ dialect: 'mongo' });
+    }
   });
 });

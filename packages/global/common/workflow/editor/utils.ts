@@ -27,7 +27,7 @@ import { areWorkflowNodesInSameScope } from '../reference';
 import type { LLMModelDataType } from '../../../core/ai/model/schema';
 import type { WorkflowEnvironmentModel } from '../../../core/workflow/editor/types';
 
-export type WorkflowInputNameSource = {
+type WorkflowInputNameSource = {
   key: string;
   label?: string;
   debugLabel?: string;
@@ -107,22 +107,15 @@ export const isWorkflowTemplateOutputLabel = (
 
 /**
  * Issue 文案和 level 不属于身份；参数排序后参与身份，保留字段下标等真实子问题。
- * toast 合并跨来源错误时可忽略展示参数，避免不同校验器使用不同插值文案而重复。
  */
 export const getWorkflowIssueIdentity = (
-  issue: Pick<WorkflowCheckIssue, 'nodeId' | 'code' | 'inputKey' | 'params'>,
-  { ignoreDisplayParams = false }: { ignoreDisplayParams?: boolean } = {}
+  issue: Pick<WorkflowCheckIssue, 'nodeId' | 'code' | 'inputKey' | 'params'>
 ) =>
   JSON.stringify([
     issue.nodeId,
     issue.code,
     issue.inputKey ?? '',
-    Object.entries(issue.params ?? {})
-      .filter(
-        ([key]) =>
-          !ignoreDisplayParams || !['inputName', 'inputNameKey', 'model', 'nodeName'].includes(key)
-      )
-      .sort(([left], [right]) => left.localeCompare(right))
+    Object.entries(issue.params ?? {}).sort(([left], [right]) => left.localeCompare(right))
   ]);
 
 /** 判断可编辑且默认交由 Agent 生成的输入是否属于工作流工具参数。 */

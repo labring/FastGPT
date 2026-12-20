@@ -43,10 +43,12 @@ export const resolveWorkflowDocumentOutput = (
  */
 const transformNodeReferences = ({
   nodes,
-  direction
+  direction,
+  onlyNodeIds
 }: {
   nodes: StoreNodeItemType[];
   direction: ReferenceCodecDirection;
+  onlyNodeIds?: ReadonlySet<string>;
 }): StoreNodeItemType[] => {
   const nodeMap = new Map(nodes.map((node) => [node.nodeId, node]));
 
@@ -127,6 +129,7 @@ const transformNodeReferences = ({
   };
 
   return nodes.map((node) => {
+    if (onlyNodeIds && !onlyNodeIds.has(node.nodeId)) return node;
     const transformed = structuredClone(node);
     for (const input of transformed.inputs) {
       const includeSecrets = workflowInputUsesSecretValues(input, node.flowNodeType);
@@ -154,5 +157,7 @@ export const encodeWorkflowNodeReferences = (nodes: StoreNodeItemType[]) =>
   transformNodeReferences({ nodes, direction: 'encode' });
 
 /** 将 StoreWorkflow 引用解码为稳定 key，保护与新输出同名的历史 ID。 */
-export const decodeWorkflowNodeReferences = (nodes: StoreNodeItemType[]) =>
-  transformNodeReferences({ nodes, direction: 'decode' });
+export const decodeWorkflowNodeReferences = (
+  nodes: StoreNodeItemType[],
+  onlyNodeIds?: ReadonlySet<string>
+) => transformNodeReferences({ nodes, direction: 'decode', onlyNodeIds });

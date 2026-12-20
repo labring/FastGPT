@@ -433,6 +433,43 @@ export const mapWorkflowInputReferenceValues = ({
   return mapValue(value, nodeInputIsReference(input));
 };
 
+/** 子节点清单仅在容器系统字段中具有结构语义。 */
+const isContainerChildListInput = (input: FlowNodeInputItemType, flowNodeType?: FlowNodeTypeEnum) =>
+  input.key === NodeInputKeyEnum.childrenNodeIdList &&
+  input.canEdit !== true &&
+  flowNodeType !== undefined &&
+  isNestedParentNodeType(flowNodeType);
+
+/** 按节点与字段语义提取引用。容器清单和表单手填选项里的字符串数组是普通数据。 */
+export const getWorkflowInputReferences = ({
+  input,
+  flowNodeType,
+  includeSecretReferences = false
+}: {
+  input: FlowNodeInputItemType;
+  flowNodeType?: FlowNodeTypeEnum;
+  includeSecretReferences?: boolean;
+}): ReferenceItemValueType[] => {
+  if (isContainerChildListInput(input, flowNodeType)) return [];
+
+  const references: ReferenceItemValueType[] = [];
+  mapWorkflowInputReferenceValues({
+    input,
+    flowNodeType,
+    value: input.value ?? input.defaultValue,
+    mapValue: (value, includeCanonicalReferences) => {
+      references.push(
+        ...getWorkflowReferenceItemsFromValue(value, {
+          includeCanonicalReferences,
+          includeSecretReferences
+        })
+      );
+      return value;
+    }
+  });
+  return references;
+};
+
 // Check the value is a valid reference value format: [variableId, outputId]
 export const isValidReferenceValueFormat = (
   value: any,

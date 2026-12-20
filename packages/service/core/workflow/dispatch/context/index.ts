@@ -1,3 +1,4 @@
+import { workflowScheduleMessages } from '../schedule/messages';
 import { AsyncLocalStorage } from 'async_hooks';
 import type { MCPClient } from '../../../app/mcp';
 import type { WorkflowFileContext, WorkflowFileInput } from './file';
@@ -25,8 +26,11 @@ export type WorkflowCallFrame = {
 
 /** 请求级共享执行预算（getChildContext 保持同一对象引用，跨并行/嵌套子流程实时扣减）。 */
 export type WorkflowExecutionBudget = {
-  /** 总执行步数预算（默认取 getWorkflowMaxRunTimes()）：WorkflowQueue 每节点扣 1、skip 扣 0.1，AgentLoop 每轮扣 1。 */
+  /** 总执行步数预算（默认取 getWorkflowMaxRunTimes()）：WorkflowQueue 每次实际派发扣 1、跳过免费，AgentLoop 每轮扣 1。 */
   remainingSteps: number;
+  /** 信号、派发与轮次独立限流，所有子队列共享。 */
+  remainingOperations?: number;
+  exhausted?: string;
 };
 
 /**
@@ -94,7 +98,11 @@ export const pushWorkflowCallFrame = (
 
 /** 从请求级共享预算原子比较并扣减执行步数；余额不足本次成本时保留原余额并返回 false。 */
 export const consumeWorkflowBudgetStep = (control: WorkflowRuntimeControl, cost = 1): boolean => {
-  if (control.budget.remainingSteps < cost) return false;
+  if (control.budget.remainingSteps < cost) {
+    // 队列、Agent 与工具共用一次请求的终止原因。正好用完仍可正常完成。
+    control.budget.exhausted ??= workflowScheduleMessages.stepLimit;
+    return false;
+  }
   control.budget.remainingSteps = +(control.budget.remainingSteps - cost).toFixed(4);
   return true;
 };

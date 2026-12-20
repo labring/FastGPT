@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { runNodeCase } from '../../../support/runtime.mjs';
 import { success } from '../../../support/scenario.mjs';
-import { workflowScenario } from './workflow-api.mjs';
-import { toDebugRuntimeGraph } from './workflow-fixtures.mjs';
+import { workflowItemScenario } from './workflow-api.mjs';
+import { fixtureEdge, fixtureNode, toDebugRuntimeGraph } from './workflow-fixtures.mjs';
 
 const handlers = {
   async C1(context) {
-    const c = await workflowScenario(context);
+    const c = await workflowItemScenario(context);
     const appId = await c.create('protocols', await c.load('input-precedence'));
     for (const version of ['v1', 'v2'])
       for (const stream of [false, true])
@@ -39,7 +39,7 @@ const handlers = {
     return 'v1/v2 × stream false/true × 默认/假值共 8 变体及空文本入口均真实完成；已逐项核对持久化。';
   },
   async C2(context) {
-    const c = await workflowScenario(context);
+    const c = await workflowItemScenario(context);
     for (const mode of ['caught', 'uncaught', 'success']) {
       const graph = await c.load('error-routing');
       const source = graph.nodes.find((node) => node.nodeId === 'Fail');
@@ -47,6 +47,19 @@ const handlers = {
       if (mode === 'success')
         source.inputs.find((input) => input.key === 'system_httpReqUrl').value =
           context.fixture.workflowRuntime.gateUrl + '/count';
+      if (mode === 'uncaught') {
+        // 独立旁路成功不能覆盖另一条入边的失败，汇合和它的下游都不能执行。
+        graph.nodes.push(
+          ...['Side', 'Tail'].map((id) =>
+            fixtureNode({ kind: 'text', id, values: { system_textareaInput: id } })
+          )
+        );
+        graph.edges.push(
+          fixtureEdge({ source: 'Start', target: 'Side' }),
+          fixtureEdge({ source: 'Side', target: 'Normal' }),
+          fixtureEdge({ source: 'Normal', target: 'Tail' })
+        );
+      }
       const appId = await c.create('error-' + mode, graph);
       const chatId = c.run + '-' + mode;
       const result = await c.complete(appId, { chatId, stream: true });
@@ -60,17 +73,24 @@ const handlers = {
       const stored = await c.persisted(appId, chatId);
       assert.equal(stored.chats.length, 1);
       assert.equal(stored.chats[0].errorCount, mode === 'uncaught' ? 1 : 0);
-      if (mode === 'uncaught')
+      if (mode === 'uncaught') {
+        assert.deepEqual(stored.rows.map((row) => row.data.nodeId).sort(), [
+          'Fail',
+          'Side',
+          'Start'
+        ]);
+        assert.equal(stored.rows.find((row) => row.data.nodeId === 'Side').data.textOutput, 'Side');
         assert.ok(
           stored.rows.some((row) => row.data.nodeId === 'Fail' && row.data.errorText),
           '未捕获错误必须保留失败详情'
         );
+      }
       assert.ok(!JSON.stringify(result.events).includes('node:internal'), '内部堆栈不得泄漏');
     }
     return '正常、已捕获 503、未捕获 503 的后继集合与持久化失败信号已逐项对照。';
   },
   async C3(context) {
-    const c = await workflowScenario(context);
+    const c = await workflowItemScenario(context);
     for (const name of ['loop-container', 'parallel-container'])
       for (const empty of [false, true]) {
         const graph = await c.load(name);
@@ -136,13 +156,13 @@ const handlers = {
     return '循环/并行空数组、假值数组及首次 break 共 5 个真实变体通过；已核对任务索引、body 次数、每项输入输出与父变量。';
   },
   async C4(context) {
-    const c = await workflowScenario(context);
+    const c = await workflowItemScenario(context);
     const graph = await c.load('root-variables');
     const appId = await c.create('debug-stages', graph);
     let { nodes, edges } = toDebugRuntimeGraph(graph);
     let variables = {},
       usageId,
-      skipNodeQueue;
+      debugCheckpoint;
     const stages = [];
     for (let index = 0; index < 6; index++) {
       const result = await c.request({
@@ -153,7 +173,7 @@ const handlers = {
           edges,
           variables,
           usageId,
-          skipNodeQueue,
+          debugCheckpoint,
           chatConfig: graph.chatConfig,
           chatId: c.run + '-debug',
           query: [{ text: { content: c.run } }]
@@ -171,7 +191,8 @@ const handlers = {
       }));
       edges = data.memoryEdges;
       usageId = data.usageId;
-      skipNodeQueue = data.skipNodeQueue;
+      debugCheckpoint = data.debugCheckpoint;
+      if (data.entryNodeIds.length) assert.ok(debugCheckpoint?.schedule);
       if (data.entryNodeIds.length === 0) break;
     }
     c.record('Debug 实际阶段', { stages, variables });
@@ -220,7 +241,7 @@ const handlers = {
         edges: data.memoryEdges,
         variables: data.newVariables,
         usageId: data.usageId,
-        skipNodeQueue: data.skipNodeQueue
+        debugCheckpoint: data.debugCheckpoint
       };
       if (!data.entryNodeIds.length) break;
     }
@@ -241,7 +262,7 @@ const handlers = {
     return '根图及子容器逐阶段 Debug、真实 memory 续跑、Debug 不落详情与后续发布运行正常落库均已核对。';
   },
   async C5(context) {
-    const c = await workflowScenario(context);
+    const c = await workflowItemScenario(context);
     const graph = await c.load('stream-lifecycle');
     const appId = await c.create('concurrent-isolation', graph);
     const slow = c.run + '-slow',
@@ -312,9 +333,8 @@ const handlers = {
     return '两个独立 chatId 交错完成且变量/输出不串用；同应用失败后新发布版本的新会话正常完成，无旧错误污染。';
   },
   async C6(context) {
-    const c = await workflowScenario(context);
+    const c = await workflowItemScenario(context);
     const { workflowService } = await import('./workflow-service.mjs');
-    const { fixtureNode, fixtureEdge } = await import('./workflow-fixtures.mjs');
     const s = await workflowService(context, c);
     const graph = await c.load('root-variables');
     const appId = await c.create('runtime-budget', graph);
@@ -337,13 +357,21 @@ const handlers = {
         run.flat.map((row) => row.nodeId),
         expected
       );
-      assert.equal(run.runtimeControl.workflowDispatchDeep, depth, '退出后恢复原深度');
-      assert.equal(run.runtimeControl.maxRunTimes, budget - expected.length);
+      assert.equal(run.runtimeControl.callStack.length, depth + 1, '退出后恢复原深度');
+      assert.equal(run.runtimeControl.budget.remainingSteps, budget - expected.length);
+      assert.equal(
+        run.result.scheduleError?.message,
+        depth === 20
+          ? 'common:api_error.workflow_depth_limit'
+          : budget < 3
+            ? 'common:api_error.workflow_step_limit'
+            : undefined
+      );
     }
     const child = {
       nodes: [
         fixtureNode({ kind: 'start', id: 'ChildStart' }),
-        fixtureNode({ kind: 'answer', id: 'ChildAnswer', values: { text: 'SNAPSHOT-OK' } })
+        fixtureNode({ kind: 'answer', id: 'ChildAnswer', values: { text: 'SHARED-OK' } })
       ],
       edges: [fixtureEdge({ source: 'ChildStart', target: 'ChildAnswer' })],
       chatConfig: {}
@@ -360,24 +388,31 @@ const handlers = {
       fixtureEdge({ source: 'Start', target: 'Child' }),
       fixtureEdge({ source: 'Start', target: 'FastSibling' })
     ];
-    const parentId = await c.create('budget-snapshot', parent);
-    const run = await s.run({
-      appId: parentId,
-      graph: parent,
-      chatId: c.run + '-snapshot',
-      control: { maxRunTimes: 3 }
-    });
-    const events = run.events.filter((event) => event.event === 'flowNodeResponse');
-    const fast = events.findIndex((event) => event.data.nodeId === 'FastSibling');
-    const childStart = events.findIndex((event) => event.data.nodeId === 'ChildStart');
-    assert.ok(fast >= 0 && childStart > fast, '必须实际观察兄弟扣预算后子流程才启动');
-    assert.equal(events[childStart].parentBudget, 1);
-    assert.ok(
-      events.some((event) => event.data.nodeId === 'ChildAnswer'),
-      '子层必须保留节点启动时 2 次预算而非后来父层的 1'
-    );
-    assert.equal(run.runtimeControl.workflowDispatchDeep, 0);
-    return '零/一阶段预算及 20/21 层边界实际执行集合正确；真实兄弟先完成后子应用仍执行两阶段，使用节点启动快照且退出恢复父深度。';
+    const parentId = await c.create('budget-shared', parent);
+    for (const budget of [3, 5]) {
+      const run = await s.run({
+        appId: parentId,
+        graph: parent,
+        chatId: c.run + '-shared-' + budget,
+        control: { maxRunTimes: budget }
+      });
+      const events = run.events.filter((event) => event.event === 'flowNodeResponse');
+      const expected = ['Start', 'FastSibling', 'Child'];
+      if (budget === 5) expected.push('ChildStart', 'ChildAnswer');
+      assert.deepEqual(run.flat.map((row) => row.nodeId).sort(), expected.sort());
+      assert.deepEqual(events.map((event) => event.data.nodeId).sort(), expected);
+      assert.equal(run.runtimeControl.callStack.length, 1);
+      assert.equal(run.runtimeControl.budget.remainingSteps, 0);
+      assert.equal(
+        run.result.scheduleError?.message,
+        budget === 3 ? 'common:api_error.workflow_step_limit' : undefined
+      );
+      if (budget === 5) {
+        assert.equal(events.find((e) => e.data.nodeId === 'ChildStart').parentBudget, 1);
+        assert.equal(events.find((e) => e.data.nodeId === 'ChildAnswer').parentBudget, 0);
+      }
+    }
+    return '零步、一步、深度 20/21 和父子共享预算 3/5 均按真实执行集合、事件及剩余额度验证。';
   }
 };
 

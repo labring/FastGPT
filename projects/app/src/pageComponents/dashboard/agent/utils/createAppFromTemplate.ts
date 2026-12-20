@@ -1,5 +1,6 @@
 import type { ParentIdType } from '@fastgpt/global/common/parentFolder/type';
 import type { AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import { isKnownAppType, type AppTypeRead } from '@fastgpt/global/core/app/type';
 import { postCreateApp } from '@/web/core/app/api';
 import { getTemplateMarketItemDetail } from '@/web/core/app/api/template';
 import { webPushTrack } from '@/web/common/middle/tracks/utils';
@@ -21,11 +22,21 @@ export const createAppFromTemplate = async ({
   parentId?: ParentIdType;
   avatar?: string;
   name?: string;
-  type?: AppTypeEnum;
+  type?: AppTypeRead;
   t: any;
 }) => {
+  if (type !== undefined && !isKnownAppType(type)) {
+    throw new Error(t('app:unknown_app_type_tip'));
+  }
   const templateDetail = await getTemplateMarketItemDetail(templateId);
-  const appType = type ?? (templateDetail.type as AppTypeEnum);
+  // 始终以最新拉取的模板详情类型为准：详情为未知类型或与列表传入类型冲突时立即 fail-closed，避免旧列表类型覆盖详情。
+  if (!isKnownAppType(templateDetail.type)) {
+    throw new Error(t('app:unknown_app_type_tip'));
+  }
+  if (type !== undefined && templateDetail.type !== type) {
+    throw new Error(t('app:unknown_app_type_tip'));
+  }
+  const appType: AppTypeEnum = templateDetail.type;
   const workflow = resolveTemplateCreateWorkflow({
     type: appType,
     workflow: templateDetail.workflow,

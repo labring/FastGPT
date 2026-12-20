@@ -3,6 +3,7 @@ import { Box, Checkbox, Flex } from '@chakra-ui/react';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import Avatar from '@fastgpt/web/components/common/Avatar';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import { isKnownAppType } from '@fastgpt/global/core/app/type';
 import { useMemo, useState, useCallback } from 'react';
 
 export type App = Awaited<ReturnType<typeof getMyApps>>[number];
@@ -24,6 +25,8 @@ export const TreeItem = ({
   onCheck: (id: string) => void;
   onCollapse: (id: string) => void;
 }) => {
+  const isKnownType = isKnownAppType(app.type);
+
   return (
     <Flex
       py="2"
@@ -32,14 +35,26 @@ export const TreeItem = ({
       key={app._id}
       alignItems="center"
       color="myGray.700"
-      cursor="pointer"
+      cursor={isKnownType ? 'pointer' : 'not-allowed'}
+      opacity={isKnownType ? 1 : 0.5}
       flexShrink="0"
       borderRadius="sm"
       pl={depth === 0 ? '0.5rem' : `${1.75 * (depth - 1) + 2.3}rem`}
-      _hover={{
-        bg: 'myGray.50'
+      _hover={
+        isKnownType
+          ? {
+              bg: 'myGray.50'
+            }
+          : undefined
+      }
+      onClick={() => {
+        if (!isKnownType) return;
+        if (folder) {
+          onCollapse(app._id);
+        } else {
+          onCheck(app._id);
+        }
       }}
-      onClick={() => (folder ? onCollapse(app._id) : onCheck(app._id))}
     >
       {folder ? (
         <Flex
@@ -66,7 +81,14 @@ export const TreeItem = ({
           />
         </Flex>
       ) : (
-        <Checkbox isChecked={checked} onChange={() => onCheck(app._id)} size="sm" />
+        <Checkbox
+          isChecked={checked}
+          isDisabled={!isKnownType}
+          onChange={() => {
+            if (isKnownType) onCheck(app._id);
+          }}
+          size="sm"
+        />
       )}
 
       <Flex alignItems="center" gap={1} flex="1" userSelect="none">

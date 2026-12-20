@@ -1,4 +1,6 @@
 import { getDefaultAppForm } from '@fastgpt/global/core/app/utils';
+import { mergeAiSettingsFromModal } from '@fastgpt/global/core/app/formEdit/utils';
+import { PublishAppBodySchema } from '@fastgpt/global/openapi/core/app/version/api';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import {
   appWorkflow2Form,
@@ -8,6 +10,7 @@ import { describe, expect, it } from 'vitest';
 import { RunAppNode } from '@fastgpt/global/core/workflow/template/system/runApp';
 import { Input_Template_Stream_MODE } from '@fastgpt/global/core/workflow/template/input';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
 
 const getModelInputs = ({ modelId, model }: { modelId?: string; model?: string }) => {
   const form = getDefaultAppForm();
@@ -305,4 +308,125 @@ describe('form2AppWorkflow model reference', () => {
       ).toBe('user');
     }
   );
+
+  it('separates UI display value from preserved unknown reasoningEffort and keeps it across unrelated edits', () => {
+    const baseWorkflow = form2AppWorkflow(getFormWithDataset(), (key: string) => key);
+    const withReasoningEffort = (value: unknown) =>
+      baseWorkflow.nodes.map((node) =>
+        node.flowNodeType === FlowNodeTypeEnum.chatNode
+          ? {
+              ...node,
+              inputs: node.inputs.map((input) =>
+                input.key === NodeInputKeyEnum.aiChatReasoningEffort ? { ...input, value } : input
+              )
+            }
+          : node
+      );
+
+    expect(
+      appWorkflow2Form({ nodes: withReasoningEffort('medium'), chatConfig: {} }).aiSettings
+    ).toMatchObject({ aiChatReasoningEffort: 'medium' });
+    expect(
+      appWorkflow2Form({ nodes: withReasoningEffort('medium'), chatConfig: {} }).aiSettings
+        .rawAiChatReasoningEffort
+    ).toBeUndefined();
+    expect(
+      appWorkflow2Form({ nodes: withReasoningEffort(null), chatConfig: {} }).aiSettings
+        .aiChatReasoningEffort
+    ).toBeNull();
+
+    // 1. 未来等级 'max' 在 UI 展示位降级为 undefined，同时单独保留原始持久化值
+    const restoredForm = appWorkflow2Form({ nodes: withReasoningEffort('max'), chatConfig: {} });
+    expect(restoredForm.aiSettings.aiChatReasoningEffort).toBeUndefined();
+    expect(restoredForm.aiSettings.rawAiChatReasoningEffort).toBe('max');
+
+    // 2. 只编辑系统提示词并保存（含 JSON 序列化与 PublishAppBodySchema 写校验），保留原 'max'
+    const editedPromptForm = {
+      ...restoredForm,
+      aiSettings: {
+        ...restoredForm.aiSettings,
+        systemPrompt: 'Updated prompt only'
+      }
+    };
+    const savedWorkflow = form2AppWorkflow(editedPromptForm, (key: string) => key);
+    const serialized = JSON.parse(
+      JSON.stringify({
+        nodes: savedWorkflow.nodes,
+        edges: savedWorkflow.edges,
+        chatConfig: savedWorkflow.chatConfig
+      })
+    );
+    const parsedPublishBody = PublishAppBodySchema.parse(serialized);
+    const publishedChatNode = parsedPublishBody.nodes?.find(
+      (node) => node.flowNodeType === FlowNodeTypeEnum.chatNode
+    );
+    expect(
+      publishedChatNode?.inputs.find((input) => input.key === NodeInputKeyEnum.aiSystemPrompt)
+        ?.value
+    ).toBe('Updated prompt only');
+    expect(
+      publishedChatNode?.inputs.find(
+        (input) => input.key === NodeInputKeyEnum.aiChatReasoningEffort
+      )?.value
+    ).toBe('max');
+
+    // 2b. 切换到工具调用分支（useAgentSandbox）且未改动思考等级时同样保留原 'max'
+    const sandboxWorkflow = form2AppWorkflow(
+      {
+        ...editedPromptForm,
+        aiSettings: { ...editedPromptForm.aiSettings, useAgentSandbox: true }
+      },
+      (key: string) => key
+    );
+    const toolCallNode = sandboxWorkflow.nodes.find(
+      (node) => node.flowNodeType === FlowNodeTypeEnum.toolCall
+    );
+    expect(
+      toolCallNode?.inputs.find((input) => input.key === NodeInputKeyEnum.aiChatReasoningEffort)
+        ?.value
+    ).toBe('max');
+
+    // 3. 在模型参数弹窗仅修改 temperature（未触碰思考等级）时继续保留原 'max'
+    const modalTempOnlyForm = {
+      ...restoredForm,
+      aiSettings: mergeAiSettingsFromModal(restoredForm.aiSettings, {
+        temperature: 0.6,
+        aiChatReasoningEffort: undefined
+      })
+    };
+    expect(modalTempOnlyForm.aiSettings.rawAiChatReasoningEffort).toBe('max');
+
+    // 4. 用户显式修改思考等级为 'high'（或显式选 null 跟随模型默认）时替换原值并清除保留字段
+    const editedEffortForm = {
+      ...restoredForm,
+      aiSettings: mergeAiSettingsFromModal(restoredForm.aiSettings, {
+        aiChatReasoningEffort: 'high'
+      })
+    };
+    expect(editedEffortForm.aiSettings.rawAiChatReasoningEffort).toBeUndefined();
+    const publishedHigh = PublishAppBodySchema.parse(
+      JSON.parse(JSON.stringify(form2AppWorkflow(editedEffortForm, (key: string) => key)))
+    );
+    expect(
+      publishedHigh.nodes
+        ?.find((node) => node.flowNodeType === FlowNodeTypeEnum.chatNode)
+        ?.inputs.find((input) => input.key === NodeInputKeyEnum.aiChatReasoningEffort)?.value
+    ).toBe('high');
+
+    const editedDefaultForm = {
+      ...restoredForm,
+      aiSettings: mergeAiSettingsFromModal(restoredForm.aiSettings, {
+        aiChatReasoningEffort: null
+      })
+    };
+    expect(editedDefaultForm.aiSettings.rawAiChatReasoningEffort).toBeUndefined();
+    const publishedDefault = PublishAppBodySchema.parse(
+      JSON.parse(JSON.stringify(form2AppWorkflow(editedDefaultForm, (key: string) => key)))
+    );
+    expect(
+      publishedDefault.nodes
+        ?.find((node) => node.flowNodeType === FlowNodeTypeEnum.chatNode)
+        ?.inputs.find((input) => input.key === NodeInputKeyEnum.aiChatReasoningEffort)?.value
+    ).toBeNull();
+  });
 });

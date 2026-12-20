@@ -20,6 +20,7 @@ import {
   configureDbRuntime,
   getConfiguredDbRuntime,
   getDbRuntime,
+  type DbFallbackMongoConfig,
   type DbRuntime
 } from '../db/runtime';
 import { createManagedDbSession, runInTransaction } from '../db/transaction';
@@ -364,12 +365,15 @@ export const createOceanBaseTestHarness = async ({
   uri,
   tables,
   ddls = [],
-  logMode = 'shared'
+  logMode = 'shared',
+  fallbackMongo
 }: {
   uri: string;
   tables: readonly string[];
   ddls?: readonly string[];
   logMode?: DbLogMode;
+  /** 可选挂载伴生 Mongo Runtime，用于在真实 OceanBase 隔离库上验证混合迁移模式。 */
+  fallbackMongo?: DbFallbackMongoConfig;
 }): Promise<OceanBaseTestHarness> => {
   await closeDbRuntime();
 
@@ -402,6 +406,7 @@ export const createOceanBaseTestHarness = async ({
       dialect: 'oceanbase',
       mainWriteUrl,
       ...(logWriteUrl !== undefined ? { logWriteUrl } : {}),
+      ...(fallbackMongo !== undefined ? { fallbackMongo } : {}),
       ...deps
     });
     ownedPrimaryRuntime = primaryRuntime;
@@ -848,6 +853,110 @@ export const captureAndExplainMongoQuery = async <TDoc>({
     ...(capturedSort !== undefined ? { sort: capturedSort } : {}),
     explain: inspectMongoExplainResult(rawExplain)
   };
+};
+
+const runCapturedOceanBaseExplains = async ({
+  db,
+  explainDb = db,
+  run,
+  selectOnly = false,
+  stripForUpdate = false
+}: {
+  db: Kysely<any>;
+  explainDb?: Kysely<any>;
+  run: () => Promise<unknown>;
+  selectOnly?: boolean;
+  stripForUpdate?: boolean;
+}): Promise<{
+  queries: CompiledQuery[];
+  entries: Array<{ sql: string; plan: string }>;
+}> => {
+  const executor = db.getExecutor();
+  const originalDescriptor = Object.getOwnPropertyDescriptor(executor, 'executeQuery');
+  const originalExecuteQuery = executor.executeQuery as (...args: unknown[]) => unknown;
+  const captured: CompiledQuery[] = [];
+
+  Object.defineProperty(executor, 'executeQuery', {
+    value: function (this: unknown, compiledQuery: CompiledQuery, ...rest: unknown[]) {
+      if (compiledQuery !== undefined) {
+        captured.push(compiledQuery);
+      }
+      return originalExecuteQuery.call(this, compiledQuery, ...rest);
+    },
+    configurable: true,
+    writable: true
+  });
+
+  try {
+    await run();
+  } finally {
+    if (originalDescriptor !== undefined) {
+      Object.defineProperty(executor, 'executeQuery', originalDescriptor);
+    } else {
+      Reflect.deleteProperty(executor, 'executeQuery');
+    }
+  }
+
+  const { CompiledQuery: CompiledQueryClass } = loadKyselySync();
+  const entries: Array<{ sql: string; plan: string }> = [];
+  for (const query of captured) {
+    if (selectOnly && !query.sql.trimStart().toLowerCase().startsWith('select')) continue;
+    const explainSql = stripForUpdate
+      ? query.sql.replace(/\s+for update(?:\s+skip locked)?\s*$/i, '')
+      : query.sql;
+    const explainResult = await explainDb.executeQuery<Record<string, unknown>>(
+      CompiledQueryClass.raw(`EXPLAIN ${explainSql}`, [...query.parameters])
+    );
+    entries.push({ sql: query.sql, plan: JSON.stringify(explainResult.rows) });
+  }
+
+  return { queries: captured, entries };
+};
+
+/**
+ * 捕获回调函数执行期间经指定 OceanBase Kysely 实例发出的全部编译后 SQL（含绑定参数），
+ * 恢复原执行器后逐条执行 `EXPLAIN` 并返回 `{ sql, plan }[]`。
+ */
+export const explainCapturedOceanBaseQueries = async ({
+  db,
+  run
+}: {
+  db: Kysely<any>;
+  run: () => Promise<unknown>;
+}): Promise<Array<{ sql: string; plan: string }>> => {
+  const { entries } = await runCapturedOceanBaseExplains({ db, run });
+  return entries;
+};
+
+/**
+ * 拦截 Kysely 执行器真实发出的 SQL 查询，筛选 SELECT 语句并在指定库上按原始参数回放 `EXPLAIN`，
+ * 防止契约测试手抄伪造 SQL 导致执行计划断言失真。
+ *
+ * - 显式事务内验证时可传 `db: txDb, explainDb: obDb, stripForUpdate: true`；
+ * - 始终返回捕获到的全部编译查询与对应 SELECT 的 JSON 序列化执行计划，便于同时核验投影列与索引命中。
+ */
+export const captureAndExplainOceanBaseQueries = async ({
+  db,
+  explainDb = db,
+  run,
+  stripForUpdate = false
+}: {
+  db: Kysely<any>;
+  explainDb?: Kysely<any>;
+  run: () => Promise<unknown>;
+  stripForUpdate?: boolean;
+}): Promise<{
+  queries: CompiledQuery[];
+  plans: string[];
+}> => {
+  const { queries, entries } = await runCapturedOceanBaseExplains({
+    db,
+    explainDb,
+    run,
+    selectOnly: true,
+    stripForUpdate
+  });
+  return { queries, plans: entries.map((entry) => entry.plan) };
 };
 
 /**

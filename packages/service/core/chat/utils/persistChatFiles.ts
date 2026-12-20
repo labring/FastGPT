@@ -8,24 +8,16 @@ import { removeS3TTL } from '../../../common/s3/utils';
 const isFileValueWithKey = (file: unknown): file is { key: string } =>
   !!file && typeof file === 'object' && 'key' in file && typeof file.key === 'string' && !!file.key;
 
-/**
- * 对话内容落库成功后，移除已持久化文件的 S3 TTL 记录。
- *
- * ChatBox 上传文件时会先写入临时 TTL，避免用户只上传不发送时文件长期残留。
- * 当包含这些 file key 的消息、工作流表单值或文件变量已经进入对话记录后，
- * 这里统一删除 TTL，表示这些文件跟随对话生命周期持久化。
- */
-export const persistChatFiles = async ({
+/** 提取需要随对话持久化转正（移除临时 TTL）的私有 S3 文件 key，供事务路由预声明与落库共用。 */
+export const collectPersistChatFileKeys = ({
   contents,
   variables,
-  variableList,
-  tx
+  variableList
 }: {
   contents: (UserChatItemType | AIChatItemType)[];
   variables?: Record<string, any>;
   variableList?: VariableItemType[];
-  tx?: DbSession;
-}) => {
+}): string[] => {
   const contentFileKeys = contents
     .map((item) => {
       if (item.value && Array.isArray(item.value)) {
@@ -92,7 +84,32 @@ export const persistChatFiles = async ({
     });
   }
 
-  const allFileKeys = [...new Set([...contentFileKeys, ...variableFileKeys])];
+  return [...new Set([...contentFileKeys, ...variableFileKeys])];
+};
+
+/**
+ * 对话内容落库成功后，移除已持久化文件的 S3 TTL 记录。
+ *
+ * ChatBox 上传文件时会先写入临时 TTL，避免用户只上传不发送时文件长期残留。
+ * 当包含这些 file key 的消息、工作流表单值或文件变量已经进入对话记录后，
+ * 这里统一删除 TTL，表示这些文件跟随对话生命周期持久化。
+ */
+export const persistChatFiles = async ({
+  contents,
+  variables,
+  variableList,
+  tx
+}: {
+  contents: (UserChatItemType | AIChatItemType)[];
+  variables?: Record<string, any>;
+  variableList?: VariableItemType[];
+  tx?: DbSession;
+}) => {
+  const allFileKeys = collectPersistChatFileKeys({
+    contents,
+    variables,
+    variableList
+  });
 
   if (allFileKeys.length > 0) {
     await removeS3TTL({ key: allFileKeys, bucketName: 'private', tx });

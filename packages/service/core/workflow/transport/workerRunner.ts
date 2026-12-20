@@ -38,7 +38,7 @@ import {
 import type { ChatCheckpointDomainDTO } from '@fastgpt/dal/db/repos/chatCheckpoint/repo.type';
 import type { PendingInterruptEntry } from '@fastgpt/global/core/workflow/checkpoint/type';
 import { createChatStopController } from '../../chat/stop';
-import type { WorkflowRuntimeSummaryType } from '../dispatch/type';
+import type { DispatchFlowResponse, WorkflowRuntimeSummaryType } from '../dispatch/type';
 import { createWorkflowRuntimeSummary } from '../dispatch/utils/summary';
 import type { WorkflowStreamWriter } from '../stream/writer';
 import { WORKFLOW_INTERRUPTED_I18N_MESSAGE, WorkflowServiceUnavailableError } from './errors';
@@ -64,6 +64,19 @@ export const serializeWorkflowTransportError = (error: unknown): WorkflowTranspo
     ...(processed.zodError !== undefined ? { zodError: processed.zodError } : {})
   };
 };
+
+/** 调度拒绝可能没有任何节点响应。先提交轮次，再用错误终止帧通知流式调用方。 */
+export const getScheduleFailure = (
+  { stopped, scheduleError }: Pick<DispatchFlowResponse, 'scheduleError' | 'stopped'>,
+  responseChatItemId: string
+) =>
+  !stopped && scheduleError
+    ? {
+        status: 'error' as const,
+        error: serializeWorkflowTransportError(scheduleError),
+        responseChatItemId
+      }
+    : undefined;
 
 /** 统一提交工作流交互续跑或普通预创建轮次并标记 `finalized`（被 `appChat` / `appTest` / `skillDebug` 复用）。 */
 export const commitWorkerChatRound = async ({

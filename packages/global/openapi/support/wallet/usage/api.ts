@@ -10,6 +10,7 @@ import {
   UsageSubjectFilterSchema,
   UsageFilterContextSchema,
   UsageFilterOptionSchema,
+  UsageFilterScopeWriteSchema,
   UsageSourceMemberSchema
 } from '../../../../support/wallet/usage/filter';
 
@@ -28,10 +29,6 @@ const noMixedSubjectFilterError = {
   message: 'Cannot mix subjectFilter and teamMemberIds'
 };
 
-const UsageExpectedScopeSchema = strictEnum(['team', 'self'], {
-  reason: '权限范围变更检测协议入参，拒绝非法范围值避免漏报权限变更'
-});
-
 const UsageFilterSchema = UsageCommonFiltersSchema.extend({
   teamMemberIds: z
     .array(ObjectIdSchema)
@@ -44,7 +41,7 @@ const UsageFilterSchema = UsageCommonFiltersSchema.extend({
   subjectFilter: UsageSubjectFilterSchema.optional().meta({
     description: '按成员、部门或群组互斥筛选，不能与旧成员参数混传'
   }),
-  expectedScope: UsageExpectedScopeSchema.optional().meta({
+  expectedScope: UsageFilterScopeWriteSchema.optional().meta({
     description: '上次页面授权范围，用于检测权限变化'
   })
 }).meta({ description: '使用记录筛选参数' });
@@ -204,7 +201,7 @@ export const UsageFilterOptionsBodySchema = z.object({
       description: 'options 读取候选项；validate 仅校验权限与已选范围'
     }),
   subjectFilter: UsageSubjectFilterSchema.meta({ description: '当前选择意图' }),
-  expectedScope: UsageExpectedScopeSchema.default('team').meta({ description: '期望授权范围' }),
+  expectedScope: UsageFilterScopeWriteSchema.default('team').meta({ description: '期望授权范围' }),
   searchKey: z.string().optional().meta({ description: '当前类型的搜索关键词' }),
   pagination: createPaginationSchema().optional().meta({ description: '选项分页' }),
   departmentDirectoryId: z

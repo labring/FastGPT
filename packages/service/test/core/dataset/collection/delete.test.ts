@@ -56,8 +56,7 @@ it('commits the deletion and revokes training atomically, then recovers a missed
     }
   });
   enqueue.mockRejectedValueOnce(new Error('queue offline'));
-  const mark = (tx: DbSession) =>
-    delCollection({ collections: [collection], tx, delImg: true, delFile: true });
+  const mark = (tx: DbSession) => delCollection({ collections: [collection], tx });
   await expect(
     runInTransaction(async (tx) => {
       await mark(tx);
@@ -116,9 +115,7 @@ it('rolls back only the failed page and resumes without losing vectors or skippi
     items: rows.map(({ chunkIndex }) => ({ ...scope, chunkIndex, status: 'error' }))
   });
   expect(await errors.hasErrors(scope)).toBe(true);
-  await runInTransaction((tx) =>
-    delCollection({ collections: [collection], delImg: true, delFile: true, tx })
-  );
+  await runInTransaction((tx) => delCollection({ collections: [collection], tx }));
   expect(await errors.hasErrors(scope)).toBe(false);
   await cleanupDeletedCollections({ teamId: createEntityId(), datasetId });
   expect(await countDatasetDataDocs({ collectionId })).toBe(502);
@@ -173,7 +170,7 @@ it.each(['qa', 'chunk'])(
     expect(await hasDatasetTrainingTask(scope)).toBe(true);
     expect(await hasBlockingDatasetTrainingTask(scope)).toBe(true);
     await runInTransaction(async (tx) => {
-      await delCollection({ collections: [collection], delImg: true, delFile: true, tx });
+      await delCollection({ collections: [collection], tx });
       expect(await hasDatasetTrainingTask(scope, tx)).toBe(false);
       expect(await hasBlockingDatasetTrainingTask(scope, tx)).toBe(false);
     });
@@ -212,7 +209,7 @@ it('leaves malformed collections marked without blocking healthy siblings or dro
     .collection('dataset_datas')
     .updateOne({ collectionId: new Types.ObjectId(badChunk._id) }, { $set: { imageId: 42 } });
   await runInTransaction((tx) =>
-    delCollection({ collections: [collection, badChunk, healthy], delImg: true, delFile: true, tx })
+    delCollection({ collections: [collection, badChunk, healthy], tx })
   );
   await cleanupDeletedCollections({ teamId, datasetId });
   expect((await repo.listDeletingIds({ teamId, datasetId })).sort()).toEqual(

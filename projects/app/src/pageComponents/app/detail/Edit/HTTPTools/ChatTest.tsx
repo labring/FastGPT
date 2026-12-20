@@ -24,19 +24,25 @@ import EmptyTip from '@fastgpt/web/components/common/EmptyTip';
 const ChatTest = ({
   apiSchemaStr,
   currentTool,
+  isUnsupportedTool = false,
   baseUrl,
   headerSecret,
   customHeaders
 }: {
   apiSchemaStr?: string;
   currentTool?: HttpToolConfigType;
+  isUnsupportedTool?: boolean;
   baseUrl: string;
   headerSecret: StoreSecretValueType;
   customHeaders: Record<string, string>;
 }) => {
   const { t } = useTranslation();
 
-  const [output, setOutput] = useState<string>('');
+  const [outputState, setOutputState] = useState<{
+    tool?: HttpToolConfigType;
+    text: string;
+  }>({ text: '' });
+  const output = outputState.tool === currentTool ? outputState.text : '';
 
   const form = useForm();
   const { handleSubmit, reset } = form;
@@ -49,7 +55,6 @@ const ChatTest = ({
 
   useEffect(() => {
     reset({});
-    setOutput('');
   }, [currentTool, reset]);
 
   const { runAsync: runTool, loading: isRunning } = useRequest(
@@ -72,7 +77,7 @@ const ChatTest = ({
       onSuccess: (res) => {
         try {
           const resStr = JSON.stringify(res, null, 2);
-          setOutput(resStr);
+          setOutputState({ tool: currentTool, text: resStr });
           setActiveTab('output');
         } catch (error) {
           console.error(error);
@@ -103,7 +108,13 @@ const ChatTest = ({
 
         {!currentTool ? (
           <Center>
-            <EmptyTip text={t('app:empty_tool_tips')} />
+            <EmptyTip
+              text={
+                isUnsupportedTool
+                  ? t('app:http_toolset_unsupported_edit_tips')
+                  : t('app:empty_tool_tips')
+              }
+            />
           </Center>
         ) : (
           <>
@@ -185,12 +196,14 @@ const ChatTest = ({
 const Render = ({
   apiSchemaStr,
   currentTool,
+  isUnsupportedTool,
   baseUrl,
   headerSecret,
   customHeaders
 }: {
   apiSchemaStr?: string;
   currentTool?: HttpToolConfigType;
+  isUnsupportedTool?: boolean;
   baseUrl: string;
   headerSecret: StoreSecretValueType;
   customHeaders: Record<string, string>;
@@ -220,6 +233,7 @@ const Render = ({
         <ChatTest
           apiSchemaStr={apiSchemaStr}
           currentTool={currentTool}
+          isUnsupportedTool={isUnsupportedTool}
           baseUrl={baseUrl}
           headerSecret={headerSecret}
           customHeaders={customHeaders}

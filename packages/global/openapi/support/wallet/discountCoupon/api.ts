@@ -4,6 +4,10 @@ import {
   DiscountCouponStatusEnum,
   DiscountCouponTypeEnum
 } from '../../../../support/wallet/sub/discountCoupon/constants';
+import {
+  DiscountCouponStatusReadSchema,
+  DiscountCouponTypeReadSchema
+} from '../../../../support/wallet/sub/discountCoupon/type';
 
 /* ============================================================================
  * API: 获取优惠券列表
@@ -25,7 +29,7 @@ export type DiscountCouponListQueryType = z.infer<typeof DiscountCouponListQuery
 export const DiscountCouponSchema = z.object({
   _id: ObjectIdSchema.meta({ example: '68ee0bd23d17260b7829b139', description: '优惠券 ID' }),
   teamId: ObjectIdSchema.meta({ example: '68ee0bd23d17260b7829b137', description: '团队 ID' }),
-  type: z.enum(Object.values(DiscountCouponTypeEnum)).meta({
+  type: DiscountCouponTypeReadSchema.meta({
     example: DiscountCouponTypeEnum.monthStandardDiscount70,
     description: '优惠券类型'
   }),
@@ -59,7 +63,7 @@ export const DiscountCouponItemSchema = DiscountCouponSchema.extend({
   iconEn: z
     .string()
     .meta({ example: '/imgs/system/discount70EN.svg', description: '英文图标路径' }),
-  status: z.enum(DiscountCouponStatusEnum).meta({
+  status: DiscountCouponStatusReadSchema.meta({
     example: DiscountCouponStatusEnum.active,
     description: '优惠券状态'
   }),

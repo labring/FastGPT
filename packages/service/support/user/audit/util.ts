@@ -1,4 +1,5 @@
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import type { AppTypeRead } from '@fastgpt/global/core/app/type';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
@@ -54,7 +55,7 @@ type AddAuditLogInput<T, P> = {
     }
 );
 
-export function getI18nAppType(type: AppTypeEnum): string {
+export function getI18nAppType(type: AppTypeRead): string {
   if (type === AppTypeEnum.folder) return i18nT('account_team:type.Folder');
   if (type === AppTypeEnum.simple) return i18nT('app:type.Chat_Agent');
   if (type === AppTypeEnum.chatAgent) return 'Agent';

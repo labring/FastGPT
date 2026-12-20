@@ -14,6 +14,7 @@ import SearchInput from '@fastgpt/web/components/common/Input/SearchInput';
 import EmptyTip from '@fastgpt/web/components/common/EmptyTip';
 import FolderPath from '@/components/common/folder/Path';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import { isKnownAppType } from '@fastgpt/global/core/app/type';
 import { getAppFolderPath } from '@/web/core/app/api/app';
 import { ChevronRightIcon } from '@chakra-ui/icons';
 import type { ParentIdType } from '@fastgpt/global/common/parentFolder/type';
@@ -209,64 +210,69 @@ const AddQuickAppModal = ({ selectedIds, onClose, onConfirm }: Props) => {
                   {availableApps.length === 0 && !isFetching && (
                     <EmptyTip text={t('common:folder.empty')} />
                   )}
-                  {availableApps.map((item: App) => (
-                    <Box key={item._id} userSelect={'none'}>
-                      <Flex
-                        align="center"
-                        minW={0}
-                        gap={2.5}
-                        pr={2}
-                        pl={4}
-                        py={1.5}
-                        borderRadius="md"
-                        _hover={{ bg: 'myGray.50' }}
-                        cursor="pointer"
-                        onClick={() => {
-                          if (item.type === AppTypeEnum.folder) {
-                            if (searchAppName) {
-                              setValue('name', '');
+                  {availableApps.map((item: App) => {
+                    const isKnownType = isKnownAppType(item.type);
+                    return (
+                      <Box key={item._id} userSelect={'none'}>
+                        <Flex
+                          align="center"
+                          minW={0}
+                          gap={2.5}
+                          pr={2}
+                          pl={4}
+                          py={1.5}
+                          borderRadius="md"
+                          _hover={isKnownType ? { bg: 'myGray.50' } : undefined}
+                          cursor={isKnownType ? 'pointer' : 'not-allowed'}
+                          opacity={isKnownType ? 1 : 0.5}
+                          onClick={() => {
+                            if (!isKnownType) return;
+                            if (item.type === AppTypeEnum.folder) {
+                              if (searchAppName) {
+                                setValue('name', '');
+                              }
+                              setParentId(String(item._id));
+                            } else {
+                              handleCheck(String(item._id));
                             }
-                            setParentId(String(item._id));
-                          } else {
-                            handleCheck(String(item._id));
-                          }
-                        }}
-                      >
-                        <Box w={'5'} flexShrink={0} onClick={(e) => e.stopPropagation()}>
-                          {item.type !== AppTypeEnum.folder && (
-                            <Checkbox
-                              isChecked={localSelectedIds.includes(String(item._id))}
-                              onChange={() => handleCheck(String(item._id))}
-                              colorScheme="blue"
-                              size="sm"
-                            />
+                          }}
+                        >
+                          <Box w={'5'} flexShrink={0} onClick={(e) => e.stopPropagation()}>
+                            {isKnownType && item.type !== AppTypeEnum.folder && (
+                              <Checkbox
+                                isChecked={localSelectedIds.includes(String(item._id))}
+                                onChange={() => handleCheck(String(item._id))}
+                                colorScheme="blue"
+                                size="sm"
+                              />
+                            )}
+                          </Box>
+
+                          <Avatar src={item.avatar} w={7} h={7} borderRadius="sm" flexShrink={0} />
+
+                          <Box flex={1} minW={0}>
+                            <Box
+                              fontSize="sm"
+                              color={'myGray.900'}
+                              lineHeight={1}
+                              className="textEllipsis"
+                            >
+                              {item.name}
+                            </Box>
+                            <Box fontSize="xs" color="myGray.500" className="textEllipsis">
+                              {item.type === AppTypeEnum.folder ? t('common:Folder') : ''}
+                            </Box>
+                          </Box>
+
+                          {item.type === AppTypeEnum.folder && (
+                            <Box pr={10} flexShrink={0}>
+                              <ChevronRightIcon w={5} h={5} color="myGray.500" strokeWidth="1px" />
+                            </Box>
                           )}
-                        </Box>
-
-                        <Avatar src={item.avatar} w={7} h={7} borderRadius="sm" flexShrink={0} />
-
-                        <Box flex={1} minW={0}>
-                          <Box
-                            fontSize="sm"
-                            color={'myGray.900'}
-                            lineHeight={1}
-                            className="textEllipsis"
-                          >
-                            {item.name}
-                          </Box>
-                          <Box fontSize="xs" color="myGray.500" className="textEllipsis">
-                            {item.type === AppTypeEnum.folder ? t('common:Folder') : ''}
-                          </Box>
-                        </Box>
-
-                        {item.type === AppTypeEnum.folder && (
-                          <Box pr={10} flexShrink={0}>
-                            <ChevronRightIcon w={5} h={5} color="myGray.500" strokeWidth="1px" />
-                          </Box>
-                        )}
-                      </Flex>
-                    </Box>
-                  ))}
+                        </Flex>
+                      </Box>
+                    );
+                  })}
                 </ScrollList>
               </Flex>
             </GridItem>

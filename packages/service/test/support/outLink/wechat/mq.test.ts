@@ -49,10 +49,6 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
   });
 });
 
-vi.mock('@fastgpt/service/support/outLink/wechat/provider', () => ({
-  wechatOutlinkProvider: mocks.wechatOutlinkProvider
-}));
-
 vi.mock('@fastgpt/dal/redis/caches', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@fastgpt/dal/redis/caches')>();
   return {
@@ -150,12 +146,12 @@ describe('Wechat polling worker and reconcile cron', () => {
   afterEach(() => vi.restoreAllMocks());
 
   const getPollProcessor = async () => {
-    await initWechatPollWorker();
+    await initWechatPollWorker(mocks.wechatOutlinkProvider);
     return workers[0]?.processor;
   };
 
   it('initializes both poll and reply workers without scanning channels on startup', async () => {
-    await initWechatPollWorker();
+    await initWechatPollWorker(mocks.wechatOutlinkProvider);
     expect(mocks.getWorker).toHaveBeenCalledTimes(2);
     for (const queueName of ['wechatPoll', 'wechatReply']) {
       expect(mocks.getWorker).toHaveBeenCalledWith(
@@ -617,7 +613,7 @@ describe('Wechat polling worker and reconcile cron', () => {
   it('preserves reply failure record while logging policy rejection as warn', async () => {
     const policyError = new WechatRequestPolicyError('invalid_url');
     mocks.wechatOutlinkProvider.mockRejectedValueOnce(policyError);
-    await initWechatPollWorker();
+    await initWechatPollWorker(mocks.wechatOutlinkProvider);
     const replyProcessor = workers[1]?.processor;
     const replyJob = {
       id: 'reply-1',

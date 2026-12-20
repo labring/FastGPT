@@ -1,6 +1,11 @@
 import { AppToolSourceEnum } from '@fastgpt/global/core/app/tool/constants';
 import { splitCombineToolId } from '@fastgpt/global/core/app/tool/utils';
 import { GET, POST } from '@/web/common/api/request';
+import { normalizeListResponse } from '@/web/common/api/readBoundary';
+import {
+  normalizeToolSetChildrenResponse,
+  normalizeToolSetListItem
+} from '@/web/core/app/readBoundary';
 import type {
   FlowNodeTemplateType,
   NodeTemplateListItemType
@@ -17,7 +22,14 @@ import type {
 import { getAllApps, getAppDetailById, getMyAppsV2 } from '../api';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { FlowNodeTemplateTypeEnum } from '@fastgpt/global/core/workflow/constants';
-import { AppTypeEnum, AppTypeList } from '@fastgpt/global/core/app/constants';
+import type { AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import {
+  isAgentAppType,
+  isAppFolderType,
+  isKnownAppType,
+  isToolSetAppType,
+  type AppTypeRead
+} from '@fastgpt/global/core/app/type';
 import type {
   ParentIdType,
   ParentTreePathItemType
@@ -32,26 +44,35 @@ import type {
 /** 分页字段直接保留二选一联合，避免 Omit 将两种定位字段合并为可同时传入。 */
 type TeamAppTemplatesV2Query = PaginationType &
   Omit<Extract<ListAppV2BodyType, { appIds?: never }>, keyof PaginationType | 'type'> & {
-    parentType?: AppTypeEnum;
+    parentType?: AppTypeRead;
     type?: AppTypeEnum[];
   };
 
+/** 团队应用/工具模板列表项：显式携带读边界归一化后的可选 `appType`，供选择器统一禁选跨版本未知类型。 */
+export type TeamAppTemplateListItemType = NodeTemplateListItemType & {
+  tmbId?: string;
+  pluginId?: string;
+  showStatus?: boolean;
+  version?: string;
+  appType?: AppTypeRead;
+};
+
+/** 判断模板项是否携带了跨版本未知 `appType`（非团队应用项未声明 `appType` 时返回 false）。 */
+export const isUnknownTeamAppTemplate = (
+  template: Pick<TeamAppTemplateListItemType, 'appType'>
+): boolean => template.appType !== undefined && !isKnownAppType(template.appType);
+
 type AppListItem = ListAppV2ResponseType['list'][number];
 
-const mapAppToTeamTemplate = (app: AppListItem) => ({
+const mapAppToTeamTemplate = (app: AppListItem): TeamAppTemplateListItemType => ({
   tmbId: app.tmbId,
   id: app._id,
   pluginId: app._id,
-  isFolder:
-    app.type === AppTypeEnum.folder ||
-    app.type === AppTypeEnum.toolFolder ||
-    app.type === AppTypeEnum.httpToolSet ||
-    app.type === AppTypeEnum.httpPlugin ||
-    app.type === AppTypeEnum.mcpToolSet,
+  isFolder: isAppFolderType(app.type) || isToolSetAppType(app.type),
   templateType: FlowNodeTemplateTypeEnum.teamApp,
-  flowNodeType: AppTypeList.includes(app.type)
+  flowNodeType: isAgentAppType(app.type)
     ? FlowNodeTypeEnum.appModule
-    : app.type === AppTypeEnum.mcpToolSet || app.type === AppTypeEnum.httpToolSet
+    : isToolSetAppType(app.type)
       ? FlowNodeTypeEnum.toolSet
       : FlowNodeTypeEnum.pluginModule,
   avatar: app.avatar,
@@ -59,7 +80,7 @@ const mapAppToTeamTemplate = (app: AppListItem) => ({
   intro: app.intro,
   showStatus: false,
   version: app.pluginData?.nodeVersion,
-  isTool: true,
+  isTool: isKnownAppType(app.type),
   sourceMember: app.sourceMember,
   appType: app.type
 });
@@ -68,7 +89,7 @@ const mapAppToTeamTemplate = (app: AppListItem) => ({
 /** parentType 来自已加载的列表项；普通目录和 Agent 查询直接走 list，不额外探测父资源。 */
 export const getTeamAppTemplates = async (data?: {
   parentId?: ParentIdType;
-  parentType?: AppTypeEnum;
+  parentType?: AppTypeRead;
   searchKey?: string;
   type?: AppTypeEnum[];
 }) => {
@@ -76,17 +97,19 @@ export const getTeamAppTemplates = async (data?: {
   // 列表项已经提供 appType；普通目录和 Agent 不再请求接口探测父资源类型。
   if (
     data?.parentId &&
-    (parentType === AppTypeEnum.mcpToolSet || parentType === AppTypeEnum.httpToolSet) &&
+    isToolSetAppType(parentType) &&
     (!data.type || data.type.includes(parentType))
   ) {
-    const { type, tools } = await GET<GetToolSetChildrenResponseType>({
-      url: '/core/app/tool/getToolSetChildren',
-      params: {
-        appId: data.parentId,
-        searchKey: data.searchKey
-      }
-    });
-    if (type === AppTypeEnum.mcpToolSet || type === AppTypeEnum.httpToolSet) {
+    const { type, tools } = normalizeToolSetChildrenResponse(
+      await GET<GetToolSetChildrenResponseType>({
+        url: '/core/app/tool/getToolSetChildren',
+        params: {
+          appId: data.parentId,
+          searchKey: data.searchKey
+        }
+      })
+    );
+    if (isToolSetAppType(type)) {
       return tools.map((item) => ({
         ...item,
         intro: item.description || '',
@@ -98,23 +121,21 @@ export const getTeamAppTemplates = async (data?: {
       }));
     }
   }
-  return getAllApps(data ? listQuery : undefined).then((res) => res.map(mapAppToTeamTemplate));
+  return getAllApps(data ? listQuery : undefined).then((res) =>
+    res.filter((app) => isKnownAppType(app.type)).map(mapAppToTeamTemplate)
+  );
 };
 
 /** Load one paginated team app template page while preserving toolset child behavior. */
 export const getTeamAppTemplatesV2 = async (
   data: TeamAppTemplatesV2Query,
   cancelToken?: AbortController
-): Promise<PaginationResponseType<NodeTemplateListItemType>> => {
+): Promise<PaginationResponseType<TeamAppTemplateListItemType>> => {
   const { parentId, parentType, searchKey, type, excludeAppId, ...pagination } = data;
 
   if (parentId) {
     const resolvedParentType = parentType ?? (await getAppDetailById(parentId)).type;
-    if (
-      (resolvedParentType === AppTypeEnum.mcpToolSet ||
-        resolvedParentType === AppTypeEnum.httpToolSet) &&
-      (!type || type.includes(resolvedParentType))
-    ) {
+    if (isToolSetAppType(resolvedParentType) && (!type || type.includes(resolvedParentType))) {
       return getToolSetListV2({ parentId, searchKey, ...pagination }, cancelToken);
     }
   }
@@ -137,12 +158,18 @@ export const getTeamAppTemplatesV2 = async (
 };
 
 /** Fetch one paginated page from an MCP or HTTP toolset. */
-export const getToolSetListV2 = (data: ListToolSetV2BodyType, cancelToken?: AbortController) =>
-  POST<ListToolSetV2ResponseType>({
-    url: '/core/app/toolSet/listV2',
-    data,
-    config: { cancelToken }
-  });
+export const getToolSetListV2 = async (
+  data: ListToolSetV2BodyType,
+  cancelToken?: AbortController
+): Promise<ListToolSetV2ResponseType> =>
+  normalizeListResponse(
+    await POST<ListToolSetV2ResponseType>({
+      url: '/core/app/toolSet/listV2',
+      data,
+      config: { cancelToken }
+    }),
+    normalizeToolSetListItem
+  );
 
 /* ============ Tool ============== */
 export const getAppToolTemplates = (data: GetSystemToolTemplatesBodyType) =>

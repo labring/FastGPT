@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -6,6 +6,7 @@ import type { ESLint } from 'eslint';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   filterLintResultsByChangedLines,
+  formatRedactedDiffLintSummary,
   parseCliArgs,
   parseUnifiedDiffAddedLines,
   runDiffLint
@@ -176,22 +177,54 @@ describe('scripts/eslint/diff', () => {
     expect(parseCliArgs(['--base', 'origin/main', '--head=HEAD'])).toEqual({
       base: 'origin/main',
       head: 'HEAD',
+      gitRoot: undefined,
       staged: false,
       workingTree: false,
-      includeUntracked: true
+      includeUntracked: true,
+      redactPaths: false,
+      twoDot: false
+    });
+    expect(
+      parseCliArgs([
+        '--git-root',
+        'pro',
+        '--two-dot',
+        '--base=old',
+        '--head',
+        'new',
+        '--redact-paths'
+      ])
+    ).toEqual({
+      base: 'old',
+      head: 'new',
+      gitRoot: 'pro',
+      staged: false,
+      workingTree: false,
+      includeUntracked: true,
+      redactPaths: true,
+      twoDot: true
     });
     expect(parseCliArgs(['--staged', '--no-untracked'])).toEqual({
       base: undefined,
       head: undefined,
+      gitRoot: undefined,
       staged: true,
       workingTree: false,
-      includeUntracked: false
+      includeUntracked: false,
+      redactPaths: false,
+      twoDot: false
     });
     expect(() => parseCliArgs(['--bogus'])).toThrow(/Unknown argument/);
+    expect(() => parseCliArgs(['--git-root'])).toThrow(/Missing value for --git-root/);
     expect(() => parseCliArgs(['--staged', '--base', 'main'])).toThrow(
       /--staged cannot be combined/
     );
+    expect(() => parseCliArgs(['--staged', '--two-dot'])).toThrow(/--staged cannot be combined/);
     expect(() => parseCliArgs(['--head', 'HEAD'])).toThrow(/--head requires --base/);
+    expect(() => parseCliArgs(['--two-dot'])).toThrow(/--two-dot requires --base/);
+    expect(() => parseCliArgs(['--base', 'main', '--working-tree', '--two-dot'])).toThrow(
+      /--two-dot requires --base/
+    );
     expect(() => parseCliArgs(['--base', 'main', '--working-tree', '--head', 'HEAD'])).toThrow(
       /--working-tree cannot be combined/
     );
@@ -984,5 +1017,184 @@ describe('scripts/eslint/diff', () => {
         endLine: 6
       })
     ]);
+  });
+
+  it('lints a nested pro sub-repository against root ESLint config and formats redacted summaries without leaking paths', async () => {
+    const outerRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'fastgpt-eslint-subrepo-'));
+    tempDirs.push(outerRoot);
+    const proDir = path.join(outerRoot, 'pro');
+    fs.mkdirSync(proDir, { recursive: true });
+    runGit(['init', '-q'], proDir);
+    runGit(['config', 'user.name', 'Test'], proDir);
+    runGit(['config', 'user.email', 'test@example.com'], proDir);
+    runGit(['config', 'commit.gpgSign', 'false'], proDir);
+
+    const subRelPath = 'browser-sandbox/src/tools/secretTool.ts';
+    writeRepoFile(
+      proDir,
+      subRelPath,
+      ['export var legacyUntouched = 1;', 'export const ok = 2;', ''].join('\n')
+    );
+    runGit(['add', subRelPath], proDir);
+    runGit(['commit', '-q', '-m', 'base'], proDir);
+    const baseSha = runGit(['rev-parse', 'HEAD'], proDir);
+
+    writeRepoFile(
+      proDir,
+      subRelPath,
+      [
+        "import z from 'zod';",
+        'export var legacyUntouched = 1;',
+        "export const badMode = z.enum(['a', 'b']);",
+        ''
+      ].join('\n')
+    );
+    runGit(['add', subRelPath], proDir);
+    runGit(['commit', '-q', '-m', 'add raw enum in pro subpackage'], proDir);
+    const headSha = runGit(['rev-parse', 'HEAD'], proDir);
+
+    const result = await runDiffLint({
+      repoRoot: proDir,
+      eslintCwd: outerRoot,
+      overrideConfigFile: ROOT_ESLINT_CONFIG,
+      base: baseSha,
+      head: headSha
+    });
+
+    expect(result.checkedFiles).toHaveLength(1);
+    expect(result.errorCount).toBe(1);
+    expect(result.filteredResults[0]?.messages).toEqual([
+      expect.objectContaining({
+        ruleId: 'fastgpt/no-raw-zod-enum',
+        line: 3
+      })
+    ]);
+
+    // 指针回退场景：将干净的新提交回退到含裸 z.enum 的祖先提交，twoDot 模式必须检出恢复的违规（三点 diff 会漏检）。
+    writeRepoFile(
+      proDir,
+      subRelPath,
+      [
+        "import { strictEnum } from '@fastgpt/global/common/zod/enum';",
+        'export var legacyUntouched = 1;',
+        "export const cleanMode = strictEnum(['a', 'b'], { reason: '子包模式强校验' });",
+        ''
+      ].join('\n')
+    );
+    runGit(['add', subRelPath], proDir);
+    runGit(['commit', '-q', '-m', 'migrate enum in pro subpackage'], proDir);
+    const cleanHeadSha = runGit(['rev-parse', 'HEAD'], proDir);
+
+    const rollbackTwoDotResult = await runDiffLint({
+      repoRoot: proDir,
+      eslintCwd: outerRoot,
+      overrideConfigFile: ROOT_ESLINT_CONFIG,
+      base: cleanHeadSha,
+      head: headSha,
+      twoDot: true
+    });
+    expect(rollbackTwoDotResult.checkedFiles).toHaveLength(1);
+    expect(rollbackTwoDotResult.errorCount).toBe(1);
+    expect(rollbackTwoDotResult.filteredResults[0]?.messages).toEqual([
+      expect.objectContaining({
+        ruleId: 'fastgpt/no-raw-zod-enum',
+        line: 3
+      })
+    ]);
+
+    const redacted = formatRedactedDiffLintSummary({
+      checkedCount: result.checkedFiles.length,
+      filteredResults: result.filteredResults,
+      errorCount: result.errorCount,
+      warningCount: result.warningCount
+    });
+    expect(redacted).toContain('Checked 1 changed file(s): 1 error(s) (0 fatal), 0 warning(s)');
+    expect(redacted).toContain('fastgpt/no-raw-zod-enum=1');
+    expect(redacted).not.toContain('secretTool.ts');
+    expect(redacted).not.toContain('browser-sandbox');
+  });
+
+  it('redacts stdout and stderr on ESLint rule crashes and git errors when --redact-paths is enabled', () => {
+    const outerRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'fastgpt-eslint-redact-crash-'));
+    tempDirs.push(outerRoot);
+    const proDir = path.join(outerRoot, 'pro');
+    fs.mkdirSync(proDir, { recursive: true });
+    runGit(['init', '-q'], proDir);
+    runGit(['config', 'user.name', 'Test'], proDir);
+    runGit(['config', 'user.email', 'test@example.com'], proDir);
+    runGit(['config', 'commit.gpgSign', 'false'], proDir);
+
+    // 构造一个必定抛异常的自定义 flat config，验证 ESLint 附带文件路径的错误堆栈不会泄露到公开 stdout/stderr。
+    writeRepoFile(
+      outerRoot,
+      'eslint.config.mjs',
+      [
+        'export default [{',
+        "  files: ['**/*.ts'],",
+        '  plugins: {',
+        '    crash: {',
+        '      rules: {',
+        "        boom: { create: () => ({ Program() { throw new Error('synthetic rule crash'); } }) }",
+        '      }',
+        '    }',
+        '  },',
+        "  rules: { 'crash/boom': 'error' }",
+        '}];',
+        ''
+      ].join('\n')
+    );
+
+    const secretPath = 'private-subpkg/src/secretFile.ts';
+    writeRepoFile(proDir, secretPath, 'export const a = 1;\n');
+    runGit(['add', secretPath], proDir);
+    runGit(['commit', '-q', '-m', 'base'], proDir);
+    const baseSha = runGit(['rev-parse', 'HEAD'], proDir);
+
+    writeRepoFile(proDir, secretPath, 'export const a = 2;\n');
+    runGit(['add', secretPath], proDir);
+    runGit(['commit', '-q', '-m', 'head'], proDir);
+    const headSha = runGit(['rev-parse', 'HEAD'], proDir);
+
+    const diffScript = path.join(REPO_ROOT, 'scripts/eslint/diff.mjs');
+    const crashRun = spawnSync(
+      process.execPath,
+      [
+        diffScript,
+        '--git-root',
+        'pro',
+        '--two-dot',
+        '--base',
+        baseSha,
+        '--head',
+        headSha,
+        '--redact-paths'
+      ],
+      { cwd: outerRoot, encoding: 'utf8' }
+    );
+    expect(crashRun.status).toBe(1);
+    expect(`${crashRun.stdout}\n${crashRun.stderr}`).not.toContain('private-subpkg');
+    expect(`${crashRun.stdout}\n${crashRun.stderr}`).not.toContain('secretFile.ts');
+    expect(crashRun.stderr).toContain('redacted mode');
+
+    // Git 失败（不存在的 ref）同样不得向公开 stderr 透传 git 子进程报错路径。
+    const gitFailRun = spawnSync(
+      process.execPath,
+      [
+        diffScript,
+        '--git-root',
+        'pro',
+        '--two-dot',
+        '--base',
+        '0000000000000000000000000000000000000000',
+        '--head',
+        headSha,
+        '--redact-paths'
+      ],
+      { cwd: outerRoot, encoding: 'utf8' }
+    );
+    expect(gitFailRun.status).toBe(1);
+    expect(`${gitFailRun.stdout}\n${gitFailRun.stderr}`).not.toContain('fatal:');
+    expect(`${gitFailRun.stdout}\n${gitFailRun.stderr}`).not.toContain('private-subpkg');
+    expect(gitFailRun.stderr).toContain('redacted mode');
   });
 });

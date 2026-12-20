@@ -14,7 +14,8 @@
 1. **用户选择节点支持变量引用选项**：`userSelectOptions` 支持在「手动输入」与「变量引用」间切换，支持多选变量引用；引用模式下收敛为单一右侧连接句柄 `ref_default`，运行期按顺序展开候选，若解析后无可用选项则报错拦截。
 2. **表单输入节点单选/多选支持变量引用选项**：`select` 与 `multipleSelect` 字段支持将「选项配置」切换为「变量引用」，引用模式下隐藏默认值，运行期动态生成下拉选项，若解析后无可用选项则报错拦截。
 3. **统一的变量类型过滤与运行期展开规则**：下拉选择器排除 `arrayBoolean`；运行期对声明为 `array*`（或运行期值为数组）的来源逐元素展开并字符串化，对其他类型整体字符串化作为单个选项，且不去重。
-4. **对齐 `upstream/main` 的失效引用清理与静态检查机制**：前端 `MultipleReferenceSelector` 保持 `upstream/main` 口径，仅渲染当前可选的有效引用标签（失效引用不展示红色「无效值」标签，全部失效时回退展示占位符）；保存时通过 `filterUnselectableReferenceInputs` 统一剔除不可选引用；运行/发布静态检查时，若不存在任何有效引用则统一按必填为空拦截（`userSelect` 报 `user_select_empty`，`formInput` 报 `required_input_empty`）。
+4. **引用检查**按每组选项的有效来源判定。草稿保留引用和快照，正式发布应用下文规则。
+
 5. **大选项量端上体验**：表单下拉在选项数 `> 10` 时提供面板内搜索过滤，多选下拉在选项数 `>= 5` 时提供「全部」快捷项，样式对齐 `TagFilter`。
 
 ---
@@ -154,17 +155,11 @@ export const DYNAMIC_OPTION_EXCLUDED_VALUE_TYPES: WorkflowIOValueTypeEnum[] = [
 
 ---
 
-## 6. 工作流引用清理与静态检查（对齐 `upstream/main`）
+## 6. 动态选项引用与静态检查
 
-1. **UI 与保存清理口径（`Reference.tsx` & `WorkflowComponents/utils.ts`）**：
-   - 对齐 `upstream/main`（PR #7324）：`MultipleReferenceSelector` 仅渲染当前在 `referenceList` 中匹配到的有效引用标签，不展示红色「无效值」标签；当所有引用均失效时展示 `placeholder`。
-   - `filterUnselectableReferenceInputs` 在保存/转换工作流时，通过 `workflowReferenceValueIsSelectable`（对动态选项传入 `excludeValueTypes: DYNAMIC_OPTION_EXCLUDED_VALUE_TYPES`）自动清理已删除节点、已删除输出、断开连线或类型不匹配的失效引用（含 `userSelectOptions` 及 `formInput` 字段中的 `listReference`）。
-2. **连线句柄合法性（`check/graph.ts`）**：
-   - `isWorkflowEdgeSourceHandleValid` 对处于引用模式的 `userSelect` 节点校验 `sourceHandle === getHandleId(nodeId, 'source', USER_SELECT_REFERENCE_HANDLE_KEY)`，保证引用出口的连线参与图可达性计算。
-3. **节点输入校验（`check/node.ts`）**：
-   - 对齐 `upstream/main` 中 `variableUpdate` 与必填引用输入的检查语义（不单独报 `invalid_reference`）：
-     - `userSelect` 引用模式下：当未选任何引用或所选引用均已失效时，报 `user_select_empty`；同时在通用必填检查中跳过 `userSelectOptions`，避免重复报出 `required_input_empty`。
-     - `formInput` 单选/多选字段引用模式下：当未选任何引用或所选引用均已失效时，报 `required_input_empty`。
+1. [统一发布校验](./runtime.md#保存发布与存量执行)保留草稿中的原始引用。用户选择的引用出口使用 `USER_SELECT_REFERENCE_HANDLE_KEY`，连线由[端口规则](../../../../packages/workflow-core/src/edge/validation.ts)验证。
+2. [动态选项](../../../../packages/workflow-core/src/reference/validation.ts)按组判定。用户选择检查 `userSelectOptions`，表单检查每个引用模式的 `listReference`。每组至少有一个可用来源时可以通过，全部为空、失效或类型不支持时拦截。手填选项只按文字处理。
+3. 静态检查无法保证运行时的选项非空。执行前按实际变量值展开，结果为空时由交互节点报告错误。
 
 ---
 
@@ -177,5 +172,5 @@ export const DYNAMIC_OPTION_EXCLUDED_VALUE_TYPES: WorkflowIOValueTypeEnum[] = [
 - [x] 实现 `NodeUserSelect` 手填/引用切换连线迁移与 `ref_default` 句柄渲染
 - [x] 重构 `InputTypeConfig` 单选/多选配置布局、内联默认值禁用态与弹窗变量引用选择
 - [x] 实现 `MySelect` / `MultipleSelect` 大选项量搜索过滤（`> 10`）与多选「全部」选项（`>= 5`）
-- [x] 对齐 `upstream/main` 引用清理与工作流静态检查并补充单元测试
+- [x] 校验动态选项来源并补充单元测试
 

@@ -318,6 +318,67 @@ describe('affected test planner', () => {
     expect(redacted.changedFileCount).toBe(1);
     expect(redacted.globalFullReason).toBe('pro-file-changed (pro/**)');
 
+    // 4d. Pro 子包（非 admin）TS 变更仍触发 run_pro_lint_diff，且不依赖宿主机是否检出 Pro 目录
+    const withAdminFixture = mkdtempSync(path.join(tmpdir(), 'fastgpt-pro-lint-with-admin-'));
+    const withoutProFixture = mkdtempSync(path.join(tmpdir(), 'fastgpt-pro-lint-without-pro-'));
+    try {
+      mkdirSync(path.join(withAdminFixture, 'pro/admin/test'), { recursive: true });
+      writeFileSync(path.join(withAdminFixture, 'pro/admin/package.json'), '{"name":"@fastgpt/admin"}\n');
+
+      for (const proSubpackageFile of [
+        'pro/browser-sandbox/src/tools/schemas.ts',
+        'pro/license-server/src/env.ts',
+        'pro/volume-manager/src/env.ts',
+        'pro/sso/src/index.ts'
+      ]) {
+        const withAdminOutputs = formatActionOutputs(
+          computeAffectedTestPlan({
+            repoRoot: withAdminFixture,
+            scopes: ['admin'],
+            includePro: true,
+            changedFiles: [proSubpackageFile]
+          })
+        );
+        expect(withAdminOutputs.run_pro_lint_diff).toBe('true');
+        expect(withAdminOutputs.run_admin).toBe('false');
+
+        const withoutProOutputs = formatActionOutputs(
+          computeAffectedTestPlan({
+            repoRoot: withoutProFixture,
+            scopes: ['admin'],
+            includePro: true,
+            changedFiles: [proSubpackageFile]
+          })
+        );
+        expect(withoutProOutputs.run_pro_lint_diff).toBe('true');
+        expect(withoutProOutputs.run_admin).toBeUndefined();
+      }
+
+      const appOnlyProOutputs = formatActionOutputs(
+        computeAffectedTestPlan({
+          repoRoot: withAdminFixture,
+          scopes: ['admin'],
+          includePro: true,
+          changedFiles: ['projects/app/src/web/common/api/fetch.ts']
+        })
+      );
+      expect(appOnlyProOutputs.run_pro_lint_diff).toBe('false');
+
+      const cliOnlyProOutputs = formatActionOutputs(
+        computeAffectedTestPlan({
+          repoRoot: withAdminFixture,
+          scopes: ['admin'],
+          includePro: true,
+          changedFiles: ['cli/src/index.ts']
+        })
+      );
+      expect(cliOnlyProOutputs.run_pro_lint_diff).toBe('false');
+      expect(cliOnlyProOutputs.run_admin).toBe('false');
+    } finally {
+      rmSync(withAdminFixture, { recursive: true, force: true });
+      rmSync(withoutProFixture, { recursive: true, force: true });
+    }
+
     // 5. 隐式依赖规则：修改 API 路由文件自动命中 OpenAPI contract 守卫与直读测试
     const apiChange = computeAffectedTestPlan({
       repoRoot: REPO_ROOT,

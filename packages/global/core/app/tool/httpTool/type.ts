@@ -1,7 +1,42 @@
 import { StoreSecretValueTypeSchema } from '../../../../common/secret/type';
+import { fallbackEnum, strictEnum } from '../../../../common/zod/enum';
 import { JSONSchemaInputTypeSchema, JSONSchemaOutputTypeSchema } from '../../jsonschema';
 import { ContentTypes } from '../../../workflow/constants';
 import z from 'zod';
+
+/** HTTP 工具静态请求体类型写/执行契约：决定出站 Content-Type 与序列化协议，拒绝非法类型静默降级。 */
+export const HttpToolStaticBodyContentTypeWriteSchema = strictEnum(ContentTypes, {
+  reason:
+    'HTTP 工具静态请求体类型决定出站 Content-Type 与请求体序列化协议，写与执行边界禁止非法类型静默降级'
+});
+
+/** HTTP 工具静态请求体类型读契约：历史或跨版本未知类型降级为 `'unknown'`，避免单条脏配置阻断整组工具读取。 */
+export const HttpToolStaticBodyContentTypeReadSchema = fallbackEnum(ContentTypes);
+
+const HttpToolStaticBodyFields = {
+  content: z.string().optional().meta({
+    description: '静态请求体文本内容，适用于 JSON、XML 或 Raw 文本'
+  }),
+  formData: z
+    .array(
+      z
+        .object({
+          key: z.string().meta({
+            description: '表单字段名称'
+          }),
+          value: z.string().meta({
+            description: '表单字段值'
+          })
+        })
+        .meta({
+          description: 'HTTP 工具固定表单字段项'
+        })
+    )
+    .optional()
+    .meta({
+      description: '表单类型请求体的固定字段列表'
+    })
+};
 
 const PathDataTypeSchema = z.object({
   name: z.string().meta({
@@ -96,31 +131,10 @@ export const HttpToolConfigTypeSchema = z.object({
     }),
   staticBody: z
     .object({
-      type: z.enum(ContentTypes).meta({
+      type: HttpToolStaticBodyContentTypeWriteSchema.meta({
         description: '静态请求体内容类型'
       }),
-      content: z.string().optional().meta({
-        description: '静态请求体文本内容，适用于 JSON、XML 或 Raw 文本'
-      }),
-      formData: z
-        .array(
-          z
-            .object({
-              key: z.string().meta({
-                description: '表单字段名称'
-              }),
-              value: z.string().meta({
-                description: '表单字段值'
-              })
-            })
-            .meta({
-              description: 'HTTP 工具固定表单字段项'
-            })
-        )
-        .optional()
-        .meta({
-          description: '表单类型请求体的固定字段列表'
-        })
+      ...HttpToolStaticBodyFields
     })
     .optional()
     .meta({
@@ -131,3 +145,19 @@ export const HttpToolConfigTypeSchema = z.object({
   })
 });
 export type HttpToolConfigType = z.infer<typeof HttpToolConfigTypeSchema>;
+
+/** 持久化读边界使用的 HTTP 工具配置契约：未知静态请求体类型降级为 `'unknown'`，执行入口按 fail-closed 拦截。 */
+export const HttpToolConfigReadSchema = HttpToolConfigTypeSchema.extend({
+  staticBody: z
+    .object({
+      type: HttpToolStaticBodyContentTypeReadSchema.meta({
+        description: '静态请求体内容类型'
+      }),
+      ...HttpToolStaticBodyFields
+    })
+    .optional()
+    .meta({
+      description: '手动配置工具时固定发送的请求体'
+    })
+});
+export type HttpToolConfigReadType = z.infer<typeof HttpToolConfigReadSchema>;

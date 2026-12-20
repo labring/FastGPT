@@ -2,9 +2,10 @@ import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { getAppType, getDefaultAppForm } from '@fastgpt/global/core/app/utils';
 import {
-  AppFormEditFormV1TypeSchema,
+  AppFormEditFormV1ReadSchema,
   type AppFormEditFormType
 } from '@fastgpt/global/core/app/formEdit/type';
+import { ReasoningEffortLevelReadSchema } from '@fastgpt/global/core/ai/model/schema';
 import { parseAiChatQuoteRole } from '@fastgpt/global/core/workflow/template/system/aiChat/type';
 import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
 import type { StoreEdgeItemType } from '@fastgpt/global/core/workflow/type/edge';
@@ -101,19 +102,29 @@ const omitNullishEntries = (record: Record<string, unknown>): Record<string, unk
 /**
  * 解析模板市场详情中的工作流：简单应用模板先核验核心结构（`aiSettings` 对象与含数组 `datasets` 的 `dataset` 对象），
  * 再用 `getDefaultAppForm()` 补齐历史/社区模板可安全缺省的默认值并将 `null` 归一化为 `undefined`，
- * 最后经 `AppFormEditFormV1TypeSchema` 校验并转换为完整工作流；校验失败直接抛错终止创建，避免写入空节点。
+ * 最后经 `AppFormEditFormV1ReadSchema` 校验并转换为完整工作流；校验失败直接抛错终止创建，避免写入空节点。
  */
-export const resolveTemplateCreateWorkflow = ({
+export function resolveTemplateCreateWorkflow(params: {
+  type: AppTypeEnum.simple;
+  workflow: AppTemplateSchemaType['workflow'] | Record<string, unknown>;
+  t: any;
+}): AppTemplateSchemaType['workflow'];
+export function resolveTemplateCreateWorkflow(params: {
+  type: AppTypeEnum | string;
+  workflow: AppTemplateSchemaType['workflow'];
+  t: any;
+}): AppTemplateSchemaType['workflow'];
+export function resolveTemplateCreateWorkflow({
   type,
   workflow,
   t
 }: {
   type: AppTypeEnum | string;
-  workflow: AppTemplateSchemaType['workflow'];
+  workflow: AppTemplateSchemaType['workflow'] | Record<string, unknown>;
   t: any;
-}): AppTemplateSchemaType['workflow'] => {
+}): AppTemplateSchemaType['workflow'] {
   if (type !== AppTypeEnum.simple) {
-    return workflow;
+    return workflow as AppTemplateSchemaType['workflow'];
   }
 
   const rawWorkflow: unknown = workflow;
@@ -138,7 +149,11 @@ export const resolveTemplateCreateWorkflow = ({
   const normalizedWorkflow = {
     aiSettings: {
       ...defaultForm.aiSettings,
-      ...omitNullishEntries(rawWorkflow.aiSettings)
+      ...omitNullishEntries(rawWorkflow.aiSettings),
+      // aiChatReasoningEffort 的显式 null 表示“跟随模型默认”，不能被 omitNullishEntries 抹为 undefined，交由 ReadSchema 统一处理。
+      ...('aiChatReasoningEffort' in rawWorkflow.aiSettings
+        ? { aiChatReasoningEffort: rawWorkflow.aiSettings.aiChatReasoningEffort }
+        : {})
     },
     dataset: {
       ...defaultForm.dataset,
@@ -149,13 +164,13 @@ export const resolveTemplateCreateWorkflow = ({
     chatConfig: normalizedChatConfig
   };
 
-  const parsed = AppFormEditFormV1TypeSchema.safeParse(normalizedWorkflow);
+  const parsed = AppFormEditFormV1ReadSchema.safeParse(normalizedWorkflow);
   if (!parsed.success) {
     throw new Error(t('common:create_failed'));
   }
 
   return form2AppWorkflow(parsed.data, t);
-};
+}
 
 /**
  * 归一化 simple 应用表单配置。
@@ -168,14 +183,24 @@ export const normalizeSimpleImportForm = (config: Record<string, unknown>) => {
   const defaultForm = getDefaultAppForm();
   const rawAiSettings = (config.aiSettings as Record<string, unknown> | undefined) || {};
   const aiChatQuoteRole = parseAiChatQuoteRole(rawAiSettings.aiChatQuoteRole);
-  const { aiChatQuoteRole: _ignoredQuoteRole, ...restAiSettings } = rawAiSettings;
+  const aiChatReasoningEffort = ReasoningEffortLevelReadSchema.parse(
+    rawAiSettings.aiChatReasoningEffort
+  );
+  const {
+    aiChatQuoteRole: _ignoredQuoteRole,
+    aiChatReasoningEffort: _ignoredReasoningEffort,
+    // 内部编辑器保留键仅允许由已持久化工作流派生，外部导入 JSON 一律剔除防止注入脏值。
+    rawAiChatReasoningEffort: _ignoredRawReasoningEffort,
+    ...restAiSettings
+  } = rawAiSettings;
   const form = {
     ...defaultForm,
     ...formConfig,
     aiSettings: {
       ...defaultForm.aiSettings,
       ...restAiSettings,
-      ...(aiChatQuoteRole !== undefined ? { aiChatQuoteRole } : {})
+      ...(aiChatQuoteRole !== undefined ? { aiChatQuoteRole } : {}),
+      ...(aiChatReasoningEffort !== undefined ? { aiChatReasoningEffort } : {})
     },
     dataset: {
       ...defaultForm.dataset,

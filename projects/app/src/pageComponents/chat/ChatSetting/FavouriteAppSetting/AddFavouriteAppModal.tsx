@@ -15,6 +15,7 @@ import FolderPath from '@/components/common/folder/Path';
 import { getAppFolderPath } from '@/web/core/app/api/app';
 import { ChevronRightIcon } from '@chakra-ui/icons';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import { isKnownAppType } from '@fastgpt/global/core/app/type';
 import type { ParentIdType } from '@fastgpt/global/common/parentFolder/type';
 import { useVirtualList } from '@fastgpt/web/hooks/useVirtualList';
 
@@ -197,58 +198,67 @@ const AddFavouriteAppModal = ({ onClose, onRefresh }: Props) => {
                   {availableApps.length === 0 && !isFetching && (
                     <EmptyTip text={t('common:folder.empty')} />
                   )}
-                  {availableApps.map((item: App) => (
-                    <Box key={item._id} userSelect={'none'}>
-                      <Flex
-                        align="center"
-                        gap={2.5}
-                        pr={2}
-                        pl={4}
-                        py={1.5}
-                        borderRadius="md"
-                        _hover={{ bg: 'myGray.50' }}
-                        cursor="pointer"
-                        onClick={() => {
-                          if (item.type === AppTypeEnum.folder) {
-                            if (searchAppNameValue) setValue('name', '');
-                            setParentId(String(item._id));
-                          } else {
-                            handleCheck({ id: item._id, name: item.name, avatar: item.avatar });
-                          }
-                        }}
-                      >
-                        <Box w={'5'} onClick={(e) => e.stopPropagation()}>
-                          {item.type !== AppTypeEnum.folder && (
-                            <Checkbox
-                              isChecked={selectedApps.some((app) => app.id === item._id)}
-                              onChange={() =>
-                                handleCheck({ id: item._id, name: item.name, avatar: item.avatar })
-                              }
-                              colorScheme="blue"
-                              size="sm"
-                            />
+                  {availableApps.map((item: App) => {
+                    const isKnownType = isKnownAppType(item.type);
+                    return (
+                      <Box key={item._id} userSelect={'none'}>
+                        <Flex
+                          align="center"
+                          gap={2.5}
+                          pr={2}
+                          pl={4}
+                          py={1.5}
+                          borderRadius="md"
+                          _hover={isKnownType ? { bg: 'myGray.50' } : undefined}
+                          cursor={isKnownType ? 'pointer' : 'not-allowed'}
+                          opacity={isKnownType ? 1 : 0.5}
+                          onClick={() => {
+                            if (!isKnownType) return;
+                            if (item.type === AppTypeEnum.folder) {
+                              if (searchAppNameValue) setValue('name', '');
+                              setParentId(String(item._id));
+                            } else {
+                              handleCheck({ id: item._id, name: item.name, avatar: item.avatar });
+                            }
+                          }}
+                        >
+                          <Box w={'5'} onClick={(e) => e.stopPropagation()}>
+                            {isKnownType && item.type !== AppTypeEnum.folder && (
+                              <Checkbox
+                                isChecked={selectedApps.some((app) => app.id === item._id)}
+                                onChange={() =>
+                                  handleCheck({
+                                    id: item._id,
+                                    name: item.name,
+                                    avatar: item.avatar
+                                  })
+                                }
+                                colorScheme="blue"
+                                size="sm"
+                              />
+                            )}
+                          </Box>
+
+                          <Avatar src={item.avatar} w={7} h={7} borderRadius="sm" />
+
+                          <Box flex={1} minW={0}>
+                            <Box fontSize="sm" color={'myGray.900'} lineHeight={1}>
+                              {item.name}
+                            </Box>
+                            <Box fontSize="xs" color="myGray.500">
+                              {item.type === AppTypeEnum.folder ? t('common:Folder') : ''}
+                            </Box>
+                          </Box>
+
+                          {item.type === AppTypeEnum.folder && (
+                            <Box pr={10}>
+                              <ChevronRightIcon w={5} h={5} color="myGray.500" strokeWidth="1px" />
+                            </Box>
                           )}
-                        </Box>
-
-                        <Avatar src={item.avatar} w={7} h={7} borderRadius="sm" />
-
-                        <Box flex={1} minW={0}>
-                          <Box fontSize="sm" color={'myGray.900'} lineHeight={1}>
-                            {item.name}
-                          </Box>
-                          <Box fontSize="xs" color="myGray.500">
-                            {item.type === AppTypeEnum.folder ? t('common:Folder') : ''}
-                          </Box>
-                        </Box>
-
-                        {item.type === AppTypeEnum.folder && (
-                          <Box pr={10}>
-                            <ChevronRightIcon w={5} h={5} color="myGray.500" strokeWidth="1px" />
-                          </Box>
-                        )}
-                      </Flex>
-                    </Box>
-                  ))}
+                        </Flex>
+                      </Box>
+                    );
+                  })}
                 </ScrollList>
               </Flex>
             </GridItem>

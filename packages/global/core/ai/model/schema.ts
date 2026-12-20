@@ -13,6 +13,14 @@ export const ReasoningEffortLevelSchema = strictEnum(REASONING_EFFORT_LEVELS, {
 });
 export type ReasoningEffortLevel = z.infer<typeof ReasoningEffortLevelSchema>;
 
+/** 思考等级读契约：保留合法等级、`null`（跟随模型默认）与 `undefined`（未配置），历史或跨版本未知值降级为 `undefined`。 */
+export const ReasoningEffortLevelReadSchema = z
+  .union([z.null(), optionalFallbackEnum(REASONING_EFFORT_LEVELS)])
+  .meta({
+    description:
+      '模型思考等级读契约：保留合法等级、null（跟随模型默认）与 undefined，未知值降级为 undefined'
+  });
+
 /** LLM 阶梯上限由 maxInputTokensK 固定为 K Tokens，避免同一字段在不同版本中按不同单位解释。 */
 export const ModelPriceTierSchema = z.object({
   maxInputTokensK: z

@@ -203,9 +203,7 @@ describe('runWorkflow runtimeControl', () => {
       expect(callback).not.toHaveBeenCalled();
       expect(zeroRes.runTimes).toBe(0);
       expect(zeroRes.workflowRuntimeSummary.errorCount).toBe(1);
-      expect(zeroRes.workflowRuntimeSummary.errorText).toBe(
-        'Workflow execution step budget exhausted'
-      );
+      expect(zeroRes.workflowRuntimeSummary.errorText).toBe('common:api_error.workflow_step_limit');
 
       // 运行中仅够执行 1 个节点，第 2 个节点因共享预算耗尽被阻断且上报错误
       const oneStepControl = createTestRuntimeControl({ maxRunTimes: 1 });
@@ -227,7 +225,7 @@ describe('runWorkflow runtimeControl', () => {
       expect(oneStepControl.budget.remainingSteps).toBe(0);
       expect(partialRes.workflowRuntimeSummary.errorCount).toBe(1);
       expect(partialRes.workflowRuntimeSummary.errorText).toBe(
-        'Workflow execution step budget exhausted'
+        'common:api_error.workflow_step_limit'
       );
       // 并发就绪分支争抢最后 1 步：仅允许 1 个节点执行，另一并发节点立即耗尽不触发回调
       callback.mockClear();
@@ -249,7 +247,7 @@ describe('runWorkflow runtimeControl', () => {
       expect(raceControl.budget.remainingSteps).toBe(0);
       expect(raceRes.workflowRuntimeSummary.errorCount).toBe(1);
 
-      // 跳过节点按 0.1 单次扣减；剩余 0.9 不足 1 步时拒绝完整节点执行且保留 0.9 原余额
+      // 跳过不扣业务步数，active 和 skipped 汇合后仍可用最后一步。
       callback.mockClear();
       const skipControl = createTestRuntimeControl({ maxRunTimes: 2 });
       const src = createNode('src', FlowNodeTypeEnum.textEditor);
@@ -271,9 +269,12 @@ describe('runWorkflow runtimeControl', () => {
         },
         () => runWorkflow(skipProps)
       );
-      expect(callback).toHaveBeenCalledTimes(1);
-      expect(skipControl.budget.remainingSteps).toBe(0.9);
-      expect(mixedRes.workflowRuntimeSummary.errorCount).toBe(1);
+      expect(callback.mock.calls.map(([props]) => props.node.nodeId)).toEqual([
+        'src',
+        'after-skip'
+      ]);
+      expect(skipControl.budget.remainingSteps).toBe(0);
+      expect(mixedRes.workflowRuntimeSummary.errorCount).toBe(0);
     } finally {
       callback.mockRestore();
     }

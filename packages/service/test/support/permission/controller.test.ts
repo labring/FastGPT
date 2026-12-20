@@ -1,6 +1,4 @@
-import createAppAPI from '@/pages/api/core/app/create';
 import { DEFAULT_ORG_AVATAR, DEFAULT_TEAM_AVATAR } from '@fastgpt/global/common/system/constants';
-import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import {
   OwnerRoleVal,
   PerResourceTypeEnum,
@@ -19,9 +17,7 @@ import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
 import { insertResourcePermissionDocs } from '@test/utils/resourcePermissionFixture';
 import { getFakeGroups, getFakeOrgs, getFakeUsers } from '@test/datas/users';
-import { Call } from '@test/utils/request';
 import { describe, expect, it } from 'vitest';
-import type { CreateAppBodyType } from '@fastgpt/global/openapi/core/app/common/api';
 
 describe('test getClbsWithInfo', () => {
   it('should treat a null parent resource id as an empty parent ACL', async () => {
@@ -50,26 +46,23 @@ describe('test getClbsWithInfo', () => {
     const users = await getFakeUsers(3);
     const orgs = await getFakeOrgs();
     const groups = await getFakeGroups(3);
-    const app = await Call<CreateAppBodyType, Record<string, never>, string>(createAppAPI, {
-      auth: users.owner,
-      body: {
-        nodes: [],
-        name: 'test',
-        type: AppTypeEnum.simple
-      }
-    });
-
-    expect(app.data).toBeDefined();
-
-    await insertResourcePermissionDocs(
-      users.members.map((member) => ({
-        resourceId: app.data,
+    const resourceId = String(new Types.ObjectId());
+    await insertResourcePermissionDocs([
+      {
+        resourceId,
+        permission: OwnerRoleVal,
+        resourceType: PerResourceTypeEnum.app,
+        teamId: users.owner.teamId,
+        tmbId: users.owner.tmbId
+      },
+      ...users.members.map((member) => ({
+        resourceId,
         permission: 4,
-        resourceType: 'app',
+        resourceType: PerResourceTypeEnum.app,
         teamId: member.teamId,
         tmbId: member.tmbId
       }))
-    );
+    ]);
 
     await injectRepo(MemberGroupRepoToken).updateNonDefaultById({
       id: groups[0]._id,
@@ -90,7 +83,7 @@ describe('test getClbsWithInfo', () => {
 
     await insertResourcePermissionDocs(
       groups.map((group) => ({
-        resourceId: app.data,
+        resourceId,
         permission: 4,
         resourceType: 'app',
         teamId: group.teamId,
@@ -100,7 +93,7 @@ describe('test getClbsWithInfo', () => {
 
     await insertResourcePermissionDocs(
       orgs.map((org) => ({
-        resourceId: app.data,
+        resourceId,
         permission: 4,
         resourceType: 'app',
         teamId: org.teamId,
@@ -110,7 +103,7 @@ describe('test getClbsWithInfo', () => {
 
     const clbs = await getResourceOwnedClbs({
       resourceType: PerResourceTypeEnum.app,
-      resourceId: String(app.data),
+      resourceId,
       teamId: users.manager.teamId
     });
 

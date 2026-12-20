@@ -1,10 +1,10 @@
+import { hydrateWorkflowEditor } from '@fastgpt/workflow-core/editor/runtime';
 import React, { act, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { JSDOM } from 'jsdom';
 import { expect, it, vi } from 'vitest';
 import { defaultAppSelectFileConfig } from '@fastgpt/global/core/app/constants';
 import type { AppFileSelectConfigType } from '@fastgpt/global/core/app/type/config.schema';
-import { hydrateWorkflowEditor } from '@fastgpt/global/common/workflow/editor/protocol';
 import { getHandleId } from '@fastgpt/global/common/workflow/reference';
 import {
   NodeInputKeyEnum,

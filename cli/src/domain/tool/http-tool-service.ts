@@ -2,8 +2,8 @@ import z from 'zod';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { HttpToolTypeEnum } from '@fastgpt/global/core/app/tool/httpTool/constants';
 import {
-  HttpToolConfigTypeSchema,
-  type HttpToolConfigType
+  HttpToolConfigReadSchema,
+  type HttpToolConfigReadType
 } from '@fastgpt/global/core/app/tool/httpTool/type';
 import {
   UpdateAppQuerySchema,
@@ -55,8 +55,8 @@ import {
 const HTTP_TOOL_APP_TYPES = [AppTypeEnum.httpToolSet, AppTypeEnum.httpPlugin] as const;
 const PLACEHOLDER_OBJECT_ID = '000000000000000000000000';
 
-// 详情读边界：兼容历史上缺失 description 的已保存 HTTP 子工具记录，避免未校验断言。
-const SavedHttpToolItemReadSchema = HttpToolConfigTypeSchema.extend({
+// 详情读边界：兼容历史上缺失 description 与跨版本未知 staticBody.type 的已保存 HTTP 子工具记录，避免未校验断言或静默丢弃。
+const SavedHttpToolItemReadSchema = HttpToolConfigReadSchema.extend({
   description: z.string().optional().default('')
 });
 
@@ -65,7 +65,7 @@ type ExtractedHttpConfig = {
   apiSchemaStr?: string;
   customHeaders?: string;
   headerSecret?: Record<string, unknown>;
-  toolList?: HttpToolConfigType[];
+  toolList?: HttpToolConfigReadType[];
 };
 
 function extractHttpToolSetConfig(detail: GetAppDetailResponseType): ExtractedHttpConfig {
@@ -119,11 +119,11 @@ function pickSingleToolMatch({
   label,
   selector
 }: {
-  candidates: readonly HttpToolConfigType[];
+  candidates: readonly HttpToolConfigReadType[];
   explicitMethod?: string;
   label: 'name' | 'path';
   selector: string;
-}): HttpToolConfigType {
+}): HttpToolConfigReadType {
   const matched = explicitMethod
     ? candidates.filter((item) => item.method.toUpperCase() === explicitMethod)
     : candidates;
@@ -157,10 +157,10 @@ function resolveSavedHttpTool({
   selector,
   explicitMethod
 }: {
-  toolList?: readonly HttpToolConfigType[];
+  toolList?: readonly HttpToolConfigReadType[];
   selector: string;
   explicitMethod?: string;
-}): HttpToolConfigType | undefined {
+}): HttpToolConfigReadType | undefined {
   if (!Array.isArray(toolList) || toolList.length === 0) {
     return undefined;
   }

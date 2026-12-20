@@ -1,6 +1,7 @@
 import { createDefaultInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { Readable } from 'node:stream';
+import type { S3ChatFilePreviewUrlGetter } from '@fastgpt/service/common/s3/sources/chat';
 import { axios } from '@fastgpt/service/common/api/axios';
 import {
   ChatFileTypeEnum,
@@ -282,7 +283,7 @@ describe('WorkflowContext.getChildContext', () => {
       expect(grandchild.runtimeControl.budget).toBe(parent.runtimeControl.budget);
       expect(consumeWorkflowBudgetStep(grandchild.runtimeControl)).toBe(false);
 
-      // 小数余额不足 1 步时拒绝完整步扣减且保留原余额，仍允许 0.1 步跳过扣减
+      // 通用预算支持小数成本，余额不足 1 步时拒绝完整步扣减并保留原余额
       parent.runtimeControl.budget.remainingSteps = 1;
       expect(consumeWorkflowBudgetStep(parent.runtimeControl, 0.1)).toBe(true);
       expect(parent.runtimeControl.budget.remainingSteps).toBe(0.9);
@@ -585,7 +586,7 @@ describe('runWithDerivedWorkflowFileContext', () => {
       histories: [createHistory(historyFile)],
       scope,
       maxFileAmount: 2,
-      getPreviewUrl: vi.fn()
+      getPreviewUrl: vi.fn<S3ChatFilePreviewUrlGetter>()
     });
 
     await runWithContext({ checkIsStopping: () => false, mcpClientMemory: {}, fileContext }, () =>
@@ -634,7 +635,7 @@ describe('runWithDerivedWorkflowFileContext', () => {
       histories,
       scope,
       maxFileAmount: 1,
-      getPreviewUrl: vi.fn()
+      getPreviewUrl: vi.fn<S3ChatFilePreviewUrlGetter>()
     });
 
     await runWithContext({ checkIsStopping: () => false, mcpClientMemory: {}, fileContext }, () =>
@@ -675,7 +676,7 @@ describe('runWithDerivedWorkflowFileContext', () => {
       histories,
       scope,
       maxFileAmount: 3,
-      getPreviewUrl: vi.fn()
+      getPreviewUrl: vi.fn<S3ChatFilePreviewUrlGetter>()
     });
 
     await runWithContext({ checkIsStopping: () => false, mcpClientMemory: {}, fileContext }, () =>
@@ -713,7 +714,7 @@ describe('runWithDerivedWorkflowFileContext', () => {
       histories: [],
       scope,
       maxFileAmount: 1,
-      getPreviewUrl: vi.fn()
+      getPreviewUrl: vi.fn<S3ChatFilePreviewUrlGetter>()
     });
 
     const fn = vi.fn();
@@ -745,7 +746,7 @@ describe('runWithDerivedWorkflowFileContext', () => {
       histories: [],
       scope,
       maxFileAmount: 0,
-      getPreviewUrl: vi.fn()
+      getPreviewUrl: vi.fn<S3ChatFilePreviewUrlGetter>()
     });
 
     await runWithContext({ checkIsStopping: () => false, mcpClientMemory: {}, fileContext }, () =>

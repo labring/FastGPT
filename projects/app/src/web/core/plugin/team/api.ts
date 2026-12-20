@@ -1,5 +1,6 @@
 import { DELETE, GET, POST, PUT } from '@/web/common/api/request';
 import { assertResponseObject, normalizeArrayResponse } from '@/web/common/api/readBoundary';
+import { SystemToolSystemSecretStatusReadSchema } from '@fastgpt/global/core/app/tool/systemTool/type/base';
 import {
   TeamPluginInstallSourceReadSchema,
   TeamPluginRegistrySourceReadSchema
@@ -37,6 +38,7 @@ const normalizeTeamSystemPluginListItem = (
   const validItem = assertResponseObject(item, 'team system plugin list item');
   return {
     ...validItem,
+    systemSecretStatus: SystemToolSystemSecretStatusReadSchema.parse(validItem.systemSecretStatus),
     ...(validItem.registrySource !== undefined
       ? { registrySource: TeamPluginRegistrySourceReadSchema.parse(validItem.registrySource) }
       : {}),
@@ -60,8 +62,21 @@ export const getTeamSystemPluginList = async (
   );
 
 /* ===== Tool ===== */
-export const getTeamToolDetail = (data: GetTeamToolDetailQueryType) =>
-  GET<GetTeamToolDetailResponseType>({ url: `/core/plugin/team/tool/detail`, params: data });
+export const getTeamToolDetail = async (
+  data: GetTeamToolDetailQueryType
+): Promise<GetTeamToolDetailResponseType> => {
+  const detail = assertResponseObject(
+    await GET<GetTeamToolDetailResponseType>({
+      url: `/core/plugin/team/tool/detail`,
+      params: data
+    }),
+    'team tool detail'
+  );
+  return {
+    ...detail,
+    systemSecretStatus: SystemToolSystemSecretStatusReadSchema.parse(detail.systemSecretStatus)
+  };
+};
 
 export const getTeamToolVersions = (data: GetTeamToolVersionsQueryType) =>
   GET<GetTeamToolVersionsResponseType>({ url: `/core/plugin/team/tool/versions`, params: data });

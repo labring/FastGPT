@@ -9,6 +9,7 @@ import {
   HttpToolSetNodeConfigSchema,
   McpToolRuntimeConfigSchema,
   McpToolSetNodeConfigSchema,
+  NodeToolConfigReadSchema,
   NodeToolConfigTypeSchema,
   StoreNodeItemBaseSchema,
   ToolDataSchema,
@@ -192,6 +193,25 @@ export const OpenAPIStoreNodeItemTypeSchema = StoreNodeItemBaseSchema.omit({
       .meta({
         description: '节点在工作流画布中的位置'
       })
+  })
+  .meta({
+    description: '应用工作流节点配置'
+  });
+
+const OpenAPINodeToolConfigReadSchema = OpenAPINodeToolConfigTypeSchema.extend({
+  httpToolSet: NodeToolConfigReadSchema.shape.httpToolSet
+}).meta({
+  description: '节点工具配置（读响应）'
+});
+
+/** 读响应边界使用的应用工作流节点契约：允许存量 HTTP 工具集含未知 `staticBody.type` 降级读取，不影响写契约。 */
+export const OpenAPIStoreNodeItemReadSchema = OpenAPIStoreNodeItemTypeSchema.omit({
+  toolConfig: true
+})
+  .safeExtend({
+    toolConfig: OpenAPINodeToolConfigReadSchema.optional().meta({
+      description: '节点绑定的工具配置'
+    })
   })
   .meta({
     description: '应用工作流节点配置'

@@ -367,20 +367,6 @@ export const DatasetDataSynonymSnapshotReadSchema = DatasetDataBaseReadSchema.pi
   }));
 export type DatasetDataSynonymSnapshotDTO = z.infer<typeof DatasetDataSynonymSnapshotReadSchema>;
 
-/** 删除知识库/集合前的图片 key 收集窄读模型。 */
-export const DatasetDataImageRefReadSchema = DatasetDataBaseReadSchema.pick({
-  _id: true,
-  datasetId: true,
-  imageId: true
-}).transform((row) => ({
-  _id: row._id,
-  datasetId: row.datasetId,
-  ...omitUndefinedFields({
-    imageId: row.imageId
-  })
-}));
-export type DatasetDataImageRefDTO = z.infer<typeof DatasetDataImageRefReadSchema>;
-
 export const DatasetDataDeletionReadSchema = DatasetDataBaseReadSchema.pick({
   _id: true,
   collectionId: true,
@@ -752,18 +738,6 @@ export type DatasetDataRepository = {
       ids: readonly string[];
     } & DbReadOptions
   ) => Promise<DatasetDataSynonymSnapshotDTO[]>;
-
-  /**
-   * 按团队、知识库和集合读取含 imageId 字段的分块，包含已软删集合的分块。
-   * 忽略非法库及集合 ID。团队 ID 非法、任一有效列表为空或未命中时返回 []。
-   */
-  listImageRefsByCollections: (
-    params: {
-      teamId: string;
-      datasetIds: readonly string[];
-      collectionIds: readonly string[];
-    } & DbReadOptions
-  ) => Promise<DatasetDataImageRefDTO[]>;
 
   iterateArchiveImageFilesByCollectionIds: (
     params: {
