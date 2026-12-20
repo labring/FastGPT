@@ -1,6 +1,11 @@
+import { sql, type RawBuilder, type SqlBool } from 'kysely';
 import { createEntityId, toUniqueEntityIds } from '@fastgpt/global/common/string/entityId';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
-import { OceanBaseRepositoryBase, parseOceanBaseJsonColumn } from '../../../oceanbase/base';
+import {
+  OceanBaseRepositoryBase,
+  parseOceanBaseJsonColumn,
+  sqlOceanBaseUtf8Bin
+} from '../../../oceanbase/base';
 import { clampQueryLimit, clampQueryOffset, omitUndefinedFields } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
@@ -23,6 +28,10 @@ import {
   type AgentSkillsVersionDatabase,
   type AgentSkillsVersionOceanBaseRow
 } from './table';
+
+/** 将 JSON 载荷经 Buffer 十六进制绑定转为原生 JSON，免疫 `NO_BACKSLASH_ESCAPES` 会话下的反斜杠翻倍与 JSON 解析错误。 */
+const sqlOceanBaseJson = (value: unknown): RawBuilder<string> =>
+  sql<string>`CAST(${sqlOceanBaseUtf8Bin(JSON.stringify(value))} AS JSON)`;
 
 const ISO_DATETIME_RE =
   /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:Z|([+-])(\d{2}):?(\d{2}))$/;
@@ -171,11 +180,11 @@ export class OceanBaseAgentSkillsVersionRepository
             _id: id,
             skill_id: parsed.skillId,
             tmb_id: parsed.tmbId,
-            version_name: versionName,
-            storage_key: parsed.storageKey,
-            runtime_skills_json: JSON.stringify(runtimeSkills),
+            version_name: sqlOceanBaseUtf8Bin(versionName),
+            storage_key: sqlOceanBaseUtf8Bin(parsed.storageKey),
+            runtime_skills_json: sqlOceanBaseJson(runtimeSkills),
             import_source_json:
-              parsed.importSource !== undefined ? JSON.stringify(parsed.importSource) : null,
+              parsed.importSource !== undefined ? sqlOceanBaseJson(parsed.importSource) : null,
             created_at: createdAt
           })
           .execute(),
@@ -318,7 +327,9 @@ export class OceanBaseAgentSkillsVersionRepository
       if (idFilter.mode === 'eq') {
         query = query.where('_id', '=', idFilter.id);
       } else if (idFilter.mode === 'neq') {
-        query = query.where('_id', '!=', idFilter.id);
+        // `_id` 为非空主键；改用语义等价的 `NOT (_id <=> ?)` 避免 SeekDB 优化器将 `_id != ?`
+        // 退化为全主表双段 RANGE SCAN + TOP-N SORT 而放弃 `fg_asv_skill_ctime_id` 倒序索引。
+        query = query.where(sql<SqlBool>`NOT (${sql.ref('_id')} <=> ${idFilter.id})`);
       }
       return query;
     };
@@ -369,7 +380,7 @@ export class OceanBaseAgentSkillsVersionRepository
 
     const res = await executor
       .updateTable(AgentSkillsVersionTableName)
-      .set({ version_name: validVersionName })
+      .set({ version_name: sqlOceanBaseUtf8Bin(validVersionName) })
       .where('_id', '=', normalizedId)
       .where('skill_id', '=', normalizedSkillId)
       .executeTakeFirst();

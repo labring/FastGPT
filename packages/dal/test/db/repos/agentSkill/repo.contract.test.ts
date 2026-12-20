@@ -59,6 +59,8 @@ describe('AgentSkillRepository OceanBase DDL & L0 SQL behavior', () => {
 
   it('declares native OceanBase utf8mb4_bin DDLs (including ER category table) with fg_ index naming', () => {
     expect(AGENT_SKILL_OCEANBASE_DDL).toContain('CREATE TABLE IF NOT EXISTS `agent_skills`');
+    expect(AGENT_SKILL_OCEANBASE_DDL).toContain('`name` MEDIUMTEXT NULL');
+    expect(AGENT_SKILL_OCEANBASE_DDL).toContain('`avatar` MEDIUMTEXT NULL');
     expect(AGENT_SKILL_OCEANBASE_DDL).toContain('`create_time` DATETIME(3) NULL');
     expect(AGENT_SKILL_OCEANBASE_DDL).toContain('`update_time` DATETIME(3) NULL');
     expect(AGENT_SKILL_OCEANBASE_DDL).toContain('`delete_time` DATETIME(3) NULL');
@@ -861,7 +863,8 @@ describe('AgentSkillRepository live contract (MongoDB & OceanBase)', () => {
   const backends = createContractBackends({
     mongoCollections: [agentSkillMongoCollection],
     oceanBaseTables: [AgentSkillTableName, AgentSkillCategoryTableName],
-    oceanBaseDdls: coreOceanBaseDdls
+    // 全量注册表幂等建表由 schema-drift-guard.test.ts 覆盖，单域契约仅建本域表避免共享 SeekDB 启动超时。
+    oceanBaseDdls: [AGENT_SKILL_OCEANBASE_DDL, AGENT_SKILL_CATEGORY_OCEANBASE_DDL]
   });
 
   for (const backend of backends) {
@@ -3911,7 +3914,7 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
     const harness = await createOceanBaseTestHarness({
       uri: obUri,
       tables: [AgentSkillTableName, AgentSkillCategoryTableName],
-      ddls: coreOceanBaseDdls
+      ddls: [AGENT_SKILL_OCEANBASE_DDL, AGENT_SKILL_CATEGORY_OCEANBASE_DDL]
     });
 
     try {
@@ -4061,11 +4064,23 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
         )
         .execute();
 
+      // 插入 1 条独立软删根样本，供 CBO 基于真实分布为 iterateDeletionRoots 评估 fg_as_del_time
+      const delPlanTeam = createEntityId();
+      const delPlanRoot = await repo.create({
+        data: {
+          source: AgentSkillSourceEnum.personal,
+          name: 'Deleted Root For Plan',
+          teamId: delPlanTeam,
+          tmbId
+        }
+      });
+      await repo.markDeletedByIds({ ids: [delPlanRoot._id], teamId: delPlanTeam });
+
       await sql`ANALYZE TABLE agent_skills`.execute(executor);
       await sql`ANALYZE TABLE agent_skill_categories`.execute(executor);
 
       // 通过共享 captureNonTx 捕获执行器真实编译 SQL 与参数，避免手写简化 SQL 与实现漂移
-      const { captureNonTx } = createOceanBaseExplainCapture({
+      const { captureNonTx, captureRolledBackTx } = createOceanBaseExplainCapture({
         executor,
         repoToken: AgentSkillRepoToken
       });
@@ -4081,13 +4096,15 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
       const assertPlanUsesIndex = ({
         rows,
         expectedIndex,
+        targetTable = AgentSkillTableName,
         label
       }: {
         rows: readonly Record<string, unknown>[];
         expectedIndex: string;
+        targetTable?: string;
         label: string;
       }) => {
-        // MySQL 格式直接核对 key 列；OceanBase/SeekDB Query Plan 文本核对表扫描算子实际选中的索引名（兼容 `,Reverse` 等修饰符）。
+        // MySQL 格式直接核对 key 列；OceanBase/SeekDB Query Plan 文本严禁放行目标表 TABLE FULL SCAN，并核对实际选中索引名（兼容 `,Reverse` 等修饰符）。
         const mysqlMatched = rows.some((row) => row.key === expectedIndex);
         const planText = rows
           .map((row) =>
@@ -4096,8 +4113,15 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
               .join(' ')
           )
           .join('\n');
+        const fullScanRegex = new RegExp(
+          `TABLE FULL SCAN\\s*\\|[^|]*\\(${targetTable}(?:\\s|,|\\))`
+        );
+        expect(
+          fullScanRegex.test(planText),
+          `Expected ${label} EXPLAIN to avoid TABLE FULL SCAN on ${targetTable}, got:\n${planText}`
+        ).toBe(false);
         const obPlanRegex = new RegExp(
-          `TABLE (?:RANGE|FULL|SKIP|GET) SCAN\\s*\\|[^|]*\\(${expectedIndex}(?:,[^)]*)?\\)`
+          `TABLE (?:RANGE|SKIP|GET) SCAN\\s*\\|[^|]*\\(${expectedIndex}(?:,[^)]*)?\\)`
         );
         const obMatched = obPlanRegex.test(planText);
         expect(
@@ -4118,6 +4142,20 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
         )
       ).find((q) => isSelectSql(q) && q.sql.includes('order by'));
       expect(listCompiled).toBeDefined();
+
+      const listCreateTimeCompiled = (
+        await captureNonTx(() =>
+          repo.listActive({
+            teamId,
+            source: AgentSkillSourceEnum.personal,
+            sort: AppListSortEnum.createTimeDesc,
+            paged: true,
+            limit: 20,
+            includeTotal: false
+          })
+        )
+      ).find((q) => isSelectSql(q) && q.sql.includes('order by'));
+      expect(listCreateTimeCompiled).toBeDefined();
 
       const listCatCompiled = (
         await captureNonTx(() =>
@@ -4145,6 +4183,11 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
       ).find(isSelectSql);
       expect(pendingCompiled).toBeDefined();
 
+      const deletionRootsCompiled = (
+        await captureNonTx(() => Array.fromAsync(repo.iterateDeletionRoots()))
+      ).find((q) => isSelectSql(q) && q.sql.includes('delete_time'));
+      expect(deletionRootsCompiled).toBeDefined();
+
       const listSearchCompiled = (
         await captureNonTx(() =>
           repo.listActive({
@@ -4165,6 +4208,11 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
         label: 'listActive'
       });
       assertPlanUsesIndex({
+        rows: await runExplain(listCreateTimeCompiled!),
+        expectedIndex: 'fg_as_src_team_ctime',
+        label: 'listActive(createTime)'
+      });
+      assertPlanUsesIndex({
         rows: await runExplain(listSearchCompiled!),
         expectedIndex: 'fg_as_src_team_utime',
         label: 'listActive(searchKey)'
@@ -4172,6 +4220,7 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
       assertPlanUsesIndex({
         rows: await runExplain(listCatCompiled!),
         expectedIndex: 'fg_asc_cat_skill',
+        targetTable: AgentSkillCategoryTableName,
         label: 'listActive(category EXISTS)'
       });
       assertPlanUsesIndex({
@@ -4184,6 +4233,45 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
         expectedIndex: 'fg_as_pending_create',
         label: 'iteratePendingCreationSkills'
       });
+      assertPlanUsesIndex({
+        rows: await runExplain(deletionRootsCompiled!),
+        expectedIndex: 'fg_as_del_time',
+        label: 'iterateDeletionRoots'
+      });
+
+      // deleteByIds 跨分片与分片内加锁必须按 `_id` 升序排序防死锁
+      const lockIds = Array.from({ length: 505 }, () => createEntityId()).sort();
+      const reversedLockIds = [...lockIds].reverse();
+      const deleteLockQueries = await captureRolledBackTx((tx) =>
+        repo.deleteByIds({ ids: reversedLockIds, teamId: delPlanTeam, tx })
+      );
+      const selectForUpdateQueries = deleteLockQueries.filter((q) =>
+        q.sql.toLowerCase().includes('for update')
+      );
+      expect(selectForUpdateQueries.length).toBeGreaterThanOrEqual(2);
+      for (const lockQuery of selectForUpdateQueries) {
+        expect(lockQuery.sql.toLowerCase()).toContain('order by `_id` asc');
+      }
+      const firstChunkIds = selectForUpdateQueries[0].parameters.slice(0, 500);
+      const secondChunkIds = selectForUpdateQueries[1].parameters.slice(0, 5);
+      expect(firstChunkIds).toEqual(lockIds.slice(0, 500));
+      expect(secondChunkIds).toEqual(lockIds.slice(500, 505));
+
+      // 验证 agent_skills.name 与 avatar 为 MEDIUMTEXT（写入 > 64KB UTF-8 不会触发 TEXT 截断）
+      const largeName = '名'.repeat(27_000) + 'end';
+      const largeAvatar = '头'.repeat(27_000) + 'end';
+      const largeSkill = await repo.create({
+        data: {
+          source: AgentSkillSourceEnum.personal,
+          name: largeName,
+          avatar: largeAvatar,
+          teamId: delPlanTeam,
+          tmbId
+        }
+      });
+      const readLarge = await repo.findActiveById({ id: largeSkill._id, teamId: delPlanTeam });
+      expect(readLarge?.name).toBe(largeName);
+      expect(readLarge?.avatar).toBe(largeAvatar);
 
       // NO_BACKSLASH_ESCAPES + utf8mb4_general_ci 会话下搜索含单反斜杠、通配符与 Unicode 大小写字符仍精确对齐 MongoDB
       const backslashTeam = createEntityId();
@@ -4403,6 +4491,107 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
           await assertObSessionSearch('分组1', [obHalfDigit._id]);
           await assertObSessionSearch('分组①', [obCircled._id]);
           await assertObSessionSearch('\\[]().*+?^$|', [obMetaDesc._id]);
+
+          // NO_BACKSLASH_ESCAPES 会话下写入/更新字符串与 JSON 列必须无损往返
+          const writtenInMode = await repo.create({
+            data: {
+              source: AgentSkillSourceEnum.personal,
+              name: 'W\\name "q" \'s\' %_! 😀',
+              description: 'W\\desc\n"line2"',
+              avatar: 'avatar\\path/a.png',
+              teamId: backslashTeam,
+              tmbId,
+              creationStatus: AgentSkillCreationStatusEnum.creating,
+              creationError: 'err\\msg "1"',
+              currentRuntimeSkills: [
+                {
+                  name: 'rt\\one',
+                  description: 'rt\\desc "q"\n%_! 😀',
+                  path: 'dir\\SKILL.md'
+                }
+              ]
+            },
+            tx: txSession
+          });
+          expect(
+            await repo.findActiveById({
+              id: writtenInMode._id,
+              teamId: backslashTeam,
+              includeRuntimeSkills: true,
+              tx: txSession
+            })
+          ).toMatchObject({
+            name: 'W\\name "q" \'s\' %_! 😀',
+            description: 'W\\desc\n"line2"',
+            avatar: 'avatar\\path/a.png',
+            creationError: 'err\\msg "1"',
+            currentRuntimeSkills: [
+              {
+                name: 'rt\\one',
+                description: 'rt\\desc "q"\n%_! 😀',
+                path: 'dir\\SKILL.md'
+              }
+            ]
+          });
+          expect(
+            await repo.updateMetadataById({
+              id: writtenInMode._id,
+              teamId: backslashTeam,
+              data: {
+                name: 'U\\name "2"',
+                description: 'U\\desc "2"',
+                avatar: 'avatar\\u/b.png'
+              },
+              tx: txSession
+            })
+          ).not.toBeNull();
+          expect(
+            await repo.markCreationFailed({
+              id: writtenInMode._id,
+              teamId: backslashTeam,
+              error: 'fail\\reason "2"',
+              tx: txSession
+            })
+          ).toBe(true);
+          expect(
+            await repo.bindCurrentVersion({
+              id: writtenInMode._id,
+              teamId: backslashTeam,
+              data: {
+                currentVersionId: createEntityId(),
+                runtimeSkills: [
+                  {
+                    name: 'rt\\two',
+                    description: 'rt\\two "q"\nend',
+                    path: 'dir2\\SKILL.md'
+                  }
+                ],
+                markReady: false,
+                onlyInitialCreation: false
+              },
+              tx: txSession
+            })
+          ).toBe(true);
+          expect(
+            await repo.findActiveById({
+              id: writtenInMode._id,
+              teamId: backslashTeam,
+              includeRuntimeSkills: true,
+              tx: txSession
+            })
+          ).toMatchObject({
+            name: 'U\\name "2"',
+            description: 'U\\desc "2"',
+            avatar: 'avatar\\u/b.png',
+            creationError: 'fail\\reason "2"',
+            currentRuntimeSkills: [
+              {
+                name: 'rt\\two',
+                description: 'rt\\two "q"\nend',
+                path: 'dir2\\SKILL.md'
+              }
+            ]
+          });
         } finally {
           await sql`SET SESSION sql_mode = ${origMode}`.execute(trx);
           if (origCollation) {

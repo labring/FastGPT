@@ -1,4 +1,4 @@
-import { sql, type Kysely, type SelectQueryBuilder } from 'kysely';
+import { sql, type Kysely, type RawBuilder, type SelectQueryBuilder } from 'kysely';
 import z from 'zod';
 import { defaultSubtreeMaxDepth } from '@fastgpt/global/common/parentFolder/subtree';
 import {
@@ -19,7 +19,8 @@ import {
   OceanBaseRepositoryBase,
   parseOceanBaseJsonColumn,
   parseOceanBaseTinyIntBoolean,
-  sqlCaseInsensitiveContains
+  sqlCaseInsensitiveContains,
+  sqlOceanBaseUtf8Bin
 } from '../../../oceanbase/base';
 import { omitUndefinedFields, PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
@@ -72,6 +73,10 @@ import {
   type AgentSkillDatabase,
   type AgentSkillOceanBaseRow
 } from './table';
+
+/** 将 JSON 载荷经 Buffer 十六进制绑定转为原生 JSON，免疫 `NO_BACKSLASH_ESCAPES` 会话下的反斜杠翻倍与 JSON 解析错误。 */
+const sqlOceanBaseJson = (value: unknown): RawBuilder<string> =>
+  sql<string>`CAST(${sqlOceanBaseUtf8Bin(JSON.stringify(value))} AS JSON)`;
 
 const AgentSkillIdReadSchema = z.object({
   _id: EntityIdSchema
@@ -537,18 +542,19 @@ export class OceanBaseAgentSkillRepository
       type,
       inherit_permission: inheritPermission ? 1 : 0,
       source: parsed.source,
-      name: parsed.name,
-      description,
-      avatar: parsed.avatar ?? null,
+      name: sqlOceanBaseUtf8Bin(parsed.name),
+      description: sqlOceanBaseUtf8Bin(description),
+      avatar: parsed.avatar !== undefined ? sqlOceanBaseUtf8Bin(parsed.avatar) : null,
       team_id: parsed.teamId ?? null,
       tmb_id: parsed.tmbId ?? null,
       create_time: createTime,
       update_time: updateTime,
       delete_time: null,
       current_version_id: parsed.currentVersionId ?? null,
-      current_runtime_skills_json: JSON.stringify(currentRuntimeSkills),
+      current_runtime_skills_json: sqlOceanBaseJson(currentRuntimeSkills),
       creation_status: creationStatus,
-      creation_error: parsed.creationError ?? null
+      creation_error:
+        parsed.creationError !== undefined ? sqlOceanBaseUtf8Bin(parsed.creationError) : null
     };
 
     if (categories.length === 0) {
@@ -1968,20 +1974,20 @@ export class OceanBaseAgentSkillRepository
 
     const patch: {
       update_time: Date;
-      name?: string;
-      description?: string;
-      avatar?: string;
+      name?: RawBuilder<string>;
+      description?: RawBuilder<string>;
+      avatar?: RawBuilder<string>;
     } = {
       update_time: parsed.updateTime ?? new Date()
     };
     if (parsed.name !== undefined) {
-      patch.name = parsed.name;
+      patch.name = sqlOceanBaseUtf8Bin(parsed.name);
     }
     if (parsed.description !== undefined) {
-      patch.description = parsed.description;
+      patch.description = sqlOceanBaseUtf8Bin(parsed.description);
     }
     if (parsed.avatar !== undefined) {
-      patch.avatar = parsed.avatar;
+      patch.avatar = sqlOceanBaseUtf8Bin(parsed.avatar);
     }
 
     return writeTx.run(async (txExecutor, activeTx) => {
@@ -2057,13 +2063,13 @@ export class OceanBaseAgentSkillRepository
 
     const patch: {
       current_version_id: string;
-      current_runtime_skills_json: string;
+      current_runtime_skills_json: RawBuilder<string>;
       update_time: Date;
       creation_status?: string;
       creation_error?: null;
     } = {
       current_version_id: this.normalizeId(parsed.currentVersionId),
-      current_runtime_skills_json: JSON.stringify(parsed.runtimeSkills),
+      current_runtime_skills_json: sqlOceanBaseJson(parsed.runtimeSkills),
       update_time: parsed.updateTime ?? new Date(),
       ...(parsed.markReady === true
         ? {
@@ -2138,7 +2144,7 @@ export class OceanBaseAgentSkillRepository
       .updateTable(AgentSkillTableName)
       .set({
         creation_status: AgentSkillCreationStatusEnum.failed,
-        creation_error: error,
+        creation_error: sqlOceanBaseUtf8Bin(error),
         update_time: resolvedUpdateTime
       })
       .where('_id', '=', normalizedId);
@@ -2526,10 +2532,12 @@ export class OceanBaseAgentSkillRepository
     if (normalizedTeamId === null || uniqueIds.length === 0) {
       return 0;
     }
+    // 跨分片与分片内统一按 `_id` 升序加锁，避免并发批量物理删除交错持锁引发死锁。
+    const sortedUniqueIds = [...uniqueIds].sort(compareOceanBaseUtf8);
 
     return writeTx.run(async (txExecutor, activeTx) => {
       let deleted = 0;
-      for (const chunk of this.chunkBatch(uniqueIds)) {
+      for (const chunk of this.chunkBatch(sortedUniqueIds)) {
         const matchedRows = await this.selectForUpdate({
           tx: activeTx,
           skipLocked: false,
@@ -2539,6 +2547,7 @@ export class OceanBaseAgentSkillRepository
               .select(['_id'])
               .where('_id', 'in', chunk)
               .where('team_id', '=', normalizedTeamId)
+              .orderBy('_id', 'asc')
         });
         if (matchedRows.length === 0) {
           continue;

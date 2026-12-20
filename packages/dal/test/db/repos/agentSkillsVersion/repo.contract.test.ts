@@ -1,3 +1,4 @@
+import { CompiledQuery, sql } from 'kysely';
 import { Schema, Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import z from 'zod';
@@ -18,8 +19,10 @@ import {
   createContractBackends,
   createMockOceanBaseKysely,
   createMongoTestHarness,
+  createOceanBaseTestHarness,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
+import { createOceanBaseExplainCapture } from '../oceanbaseExplainTestHelpers';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
 import { MAX_AGENT_SKILLS_VERSION_PAGE_LIMIT } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo.type';
@@ -43,6 +46,7 @@ describe('AgentSkillsVersionRepository OceanBase DDL & L0 SQL behavior', () => {
     expect(AGENT_SKILLS_VERSION_OCEANBASE_DDL).toContain(
       'CREATE TABLE IF NOT EXISTS `agent_skills_versions`'
     );
+    expect(AGENT_SKILLS_VERSION_OCEANBASE_DDL).toContain('`version_name` MEDIUMTEXT NULL');
     expect(AGENT_SKILLS_VERSION_OCEANBASE_DDL).toContain('`created_at` DATETIME(3) NOT NULL');
     expect(AGENT_SKILLS_VERSION_OCEANBASE_DDL).toContain(
       'KEY `fg_asv_skill_ctime_id` (`skill_id`, `created_at`, `_id`)'
@@ -301,7 +305,8 @@ describe('AgentSkillsVersionRepository live contract (MongoDB & OceanBase)', () 
   const backends = createContractBackends({
     mongoCollections: [agentSkillsVersionMongoCollection],
     oceanBaseTables: [AgentSkillsVersionTableName],
-    oceanBaseDdls: coreOceanBaseDdls
+    // 全量注册表幂等建表由 schema-drift-guard.test.ts 覆盖，单域契约仅建本表避免共享 SeekDB 启动超时。
+    oceanBaseDdls: [AGENT_SKILLS_VERSION_OCEANBASE_DDL]
   });
 
   for (const backend of backends) {
@@ -1378,4 +1383,303 @@ describe('AgentSkillsVersionRepository MongoDB legacy upgrade, bidirectional com
       await harness.close();
     }
   });
+
+  it('verifies OceanBase live SHOW INDEX, EXPLAIN index plans, MEDIUMTEXT capacity, and NO_BACKSLASH_ESCAPES writes', async () => {
+    const obUri = process.env.FASTGPT_TEST_OCEANBASE_URI?.trim() ?? '';
+    if (obUri.length === 0) {
+      return;
+    }
+
+    const harness = await createOceanBaseTestHarness({
+      uri: obUri,
+      tables: [AgentSkillsVersionTableName],
+      ddls: [AGENT_SKILLS_VERSION_OCEANBASE_DDL]
+    });
+
+    try {
+      const repo = injectRepo(AgentSkillsVersionRepoToken);
+      const executor = getOceanBaseExecutor<AgentSkillsVersionDatabase>({
+        datasource: 'main'
+      });
+
+      const showIndexes = await sql<{ Key_name?: string }>`
+        SHOW INDEX FROM agent_skills_versions
+      `.execute(executor);
+      expect(new Set(showIndexes.rows.map((row) => row.Key_name))).toEqual(
+        new Set(['PRIMARY', 'fg_asv_skill_ctime_id'])
+      );
+
+      const targetSkillId = createEntityId();
+      const tmbId = createEntityId();
+      const targetCreated = await repo.create({
+        data: {
+          skillId: targetSkillId,
+          tmbId,
+          versionName: 'v-target',
+          storageKey: 'agent-skills/target/v1.zip',
+          runtimeSkills: [{ name: 's1', description: 'desc', path: 'SKILL.md' }],
+          createdAt: new Date('2026-06-01T00:00:00.000Z')
+        }
+      });
+
+      // 写入跨多 skill 的噪声行并刷新统计信息，确保 CBO 基于真实分布选择 fg_asv_skill_ctime_id
+      const noiseRows = Array.from({ length: 60 }, (_, idx) => ({
+        _id: createEntityId(),
+        skill_id: idx < 5 ? targetSkillId : createEntityId(),
+        tmb_id: tmbId,
+        version_name: `noise-${idx}`,
+        storage_key: `agent-skills/noise/${idx}.zip`,
+        runtime_skills_json: '[]',
+        import_source_json: null,
+        created_at: new Date(Date.UTC(2026, 5, 2, 0, 0, idx))
+      }));
+      await executor.insertInto(AgentSkillsVersionTableName).values(noiseRows).execute();
+      await sql`ANALYZE TABLE agent_skills_versions`.execute(executor);
+
+      const { captureNonTx } = createOceanBaseExplainCapture({
+        executor,
+        repoToken: AgentSkillsVersionRepoToken
+      });
+      const isSelectSql = (query: CompiledQuery) =>
+        query.sql.trimStart().toLowerCase().startsWith('select');
+
+      const assertObPlanUsesIndex = async ({
+        compiled,
+        expectedIndex,
+        label
+      }: {
+        compiled: CompiledQuery;
+        expectedIndex: string;
+        label: string;
+      }) => {
+        const res = await executor.executeQuery<Record<string, unknown>>(
+          CompiledQuery.raw(`EXPLAIN ${compiled.sql}`, [...compiled.parameters])
+        );
+        const rows = res.rows;
+        const planText = rows
+          .map((row) =>
+            Object.values(row)
+              .filter((v) => typeof v === 'string')
+              .join(' ')
+          )
+          .join('\n');
+        const fullScanRegex = /TABLE FULL SCAN\s*\|[^|]*\(agent_skills_versions(?:\s|,|\))/;
+        expect(
+          fullScanRegex.test(planText),
+          `Expected ${label} EXPLAIN to avoid TABLE FULL SCAN on agent_skills_versions, got:\n${planText}`
+        ).toBe(false);
+        const mysqlMatched = rows.some((row) => row.key === expectedIndex);
+        const obPlanRegex =
+          expectedIndex === 'PRIMARY'
+            ? /TABLE GET\s*\|\s*agent_skills_versions(?:\s|\||$)/
+            : new RegExp(
+                `TABLE (?:RANGE|SKIP|GET) SCAN\\s*\\|[^|]*\\(${expectedIndex}(?:,[^)]*)?\\)`
+              );
+        expect(
+          mysqlMatched || obPlanRegex.test(planText),
+          `Expected ${label} EXPLAIN to select ${expectedIndex}, got:\n${planText}`
+        ).toBe(true);
+      };
+
+      const pageQueries = await captureNonTx(() =>
+        repo.findPageBySkillId({ skillId: targetSkillId, offset: 0, limit: 5 })
+      );
+      const pageListSql = pageQueries.find((q) => isSelectSql(q) && q.sql.includes('order by'));
+      expect(pageListSql).toBeDefined();
+      await assertObPlanUsesIndex({
+        compiled: pageListSql!,
+        expectedIndex: 'fg_asv_skill_ctime_id',
+        label: 'findPageBySkillId'
+      });
+
+      const pageCountSql = pageQueries.find((q) => isSelectSql(q) && q.sql.includes('count(*)'));
+      expect(pageCountSql).toBeDefined();
+      await assertObPlanUsesIndex({
+        compiled: pageCountSql!,
+        expectedIndex: 'fg_asv_skill_ctime_id',
+        label: 'findPageBySkillId(count)'
+      });
+
+      const pageNonCurrentQueries = await captureNonTx(() =>
+        repo.findPageBySkillId({
+          skillId: targetSkillId,
+          currentVersionId: targetCreated._id,
+          isCurrent: false,
+          offset: 0,
+          limit: 5
+        })
+      );
+      const pageNonCurrentSql = pageNonCurrentQueries.find(
+        (q) => isSelectSql(q) && q.sql.includes('order by')
+      );
+      expect(pageNonCurrentSql).toBeDefined();
+      await assertObPlanUsesIndex({
+        compiled: pageNonCurrentSql!,
+        expectedIndex: 'fg_asv_skill_ctime_id',
+        label: 'findPageBySkillId(isCurrent=false)'
+      });
+
+      const pageCurrentQueries = await captureNonTx(() =>
+        repo.findPageBySkillId({
+          skillId: targetSkillId,
+          currentVersionId: targetCreated._id,
+          isCurrent: true,
+          offset: 0,
+          limit: 5
+        })
+      );
+      const pageCurrentSql = pageCurrentQueries.find(
+        (q) => isSelectSql(q) && q.sql.includes('order by')
+      );
+      expect(pageCurrentSql).toBeDefined();
+      await assertObPlanUsesIndex({
+        compiled: pageCurrentSql!,
+        expectedIndex: 'PRIMARY',
+        label: 'findPageBySkillId(isCurrent=true)'
+      });
+
+      const byIdSql = (
+        await captureNonTx(() =>
+          repo.findByIdAndSkillId({ id: targetCreated._id, skillId: targetSkillId })
+        )
+      ).find(isSelectSql);
+      expect(byIdSql).toBeDefined();
+      await assertObPlanUsesIndex({
+        compiled: byIdSql!,
+        expectedIndex: 'PRIMARY',
+        label: 'findByIdAndSkillId'
+      });
+
+      const storageSql = (
+        await captureNonTx(() => repo.findStorageByIds({ ids: [targetCreated._id] }))
+      ).find(isSelectSql);
+      expect(storageSql).toBeDefined();
+      await assertObPlanUsesIndex({
+        compiled: storageSql!,
+        expectedIndex: 'PRIMARY',
+        label: 'findStorageByIds'
+      });
+
+      const updateSql = (
+        await captureNonTx(() =>
+          repo.updateVersionNameByIdAndSkillId({
+            id: targetCreated._id,
+            skillId: targetSkillId,
+            versionName: 'v-plan-updated'
+          })
+        )
+      ).find((q) => q.sql.trimStart().toLowerCase().startsWith('update'));
+      expect(updateSql).toBeDefined();
+      await assertObPlanUsesIndex({
+        compiled: updateSql!,
+        expectedIndex: 'PRIMARY',
+        label: 'updateVersionNameByIdAndSkillId'
+      });
+
+      const deleteSql = (
+        await captureNonTx(() => repo.deleteBySkillIds({ skillIds: [createEntityId()] }))
+      ).find((q) => q.sql.trimStart().toLowerCase().startsWith('delete'));
+      expect(deleteSql).toBeDefined();
+      await assertObPlanUsesIndex({
+        compiled: deleteSql!,
+        expectedIndex: 'fg_asv_skill_ctime_id',
+        label: 'deleteBySkillIds'
+      });
+
+      // 验证 MEDIUMTEXT 容量（> 64KB UTF-8 不会触发 TEXT 截断报错）
+      const largeVersionName = '版'.repeat(27_000) + 'end';
+      const largeVer = await repo.create({
+        data: {
+          skillId: targetSkillId,
+          tmbId,
+          versionName: largeVersionName,
+          storageKey: 'agent-skills/target/large.zip'
+        }
+      });
+      expect(
+        (await repo.findByIdAndSkillId({ id: largeVer._id, skillId: targetSkillId }))?.versionName
+      ).toBe(largeVersionName);
+
+      // NO_BACKSLASH_ESCAPES 会话下验证字符串与 JSON 写路径无损往返
+      await executor.transaction().execute(async (trx) => {
+        const origModeRow = await sql<{ mode: string }>`SELECT @@SESSION.sql_mode AS mode`.execute(
+          trx
+        );
+        const origMode = origModeRow.rows[0]?.mode ?? '';
+        await sql`SET SESSION sql_mode = ${origMode ? `${origMode},NO_BACKSLASH_ESCAPES` : 'NO_BACKSLASH_ESCAPES'}`.execute(
+          trx
+        );
+        try {
+          const { session: txSession } = createManagedDbSession({
+            dialect: 'oceanbase',
+            datasource: 'main',
+            nativeTx: trx
+          });
+          const importedAt = new Date('2026-07-01T12:34:56.789Z');
+          const createdInMode = await repo.create({
+            data: {
+              skillId: targetSkillId,
+              tmbId,
+              versionName: 'v\\1 "quoted" \'single\' %_! 😀',
+              storageKey: 'dir\\sub\\archive.zip',
+              runtimeSkills: [
+                {
+                  name: 'skill\\one',
+                  description: 'line1\nline2\\q"w %_! 😀',
+                  path: 'pkg\\SKILL.md'
+                }
+              ],
+              importSource: {
+                originalFilename: 'a\\b "c".zip',
+                importedAt
+              }
+            },
+            tx: txSession
+          });
+          const readBack = await repo.findByIdAndSkillId({
+            id: createdInMode._id,
+            skillId: targetSkillId,
+            tx: txSession
+          });
+          expect(readBack).toMatchObject({
+            versionName: 'v\\1 "quoted" \'single\' %_! 😀',
+            storageKey: 'dir\\sub\\archive.zip',
+            runtimeSkills: [
+              {
+                name: 'skill\\one',
+                description: 'line1\nline2\\q"w %_! 😀',
+                path: 'pkg\\SKILL.md'
+              }
+            ],
+            importSource: {
+              originalFilename: 'a\\b "c".zip',
+              importedAt
+            }
+          });
+
+          expect(
+            await repo.updateVersionNameByIdAndSkillId({
+              id: createdInMode._id,
+              skillId: targetSkillId,
+              versionName: 'updated\\name "2"',
+              tx: txSession
+            })
+          ).toBe(true);
+          expect(
+            (
+              await repo.findByIdAndSkillId({
+                id: createdInMode._id,
+                skillId: targetSkillId,
+                tx: txSession
+              })
+            )?.versionName
+          ).toBe('updated\\name "2"');
+        } finally {
+          await sql`SET SESSION sql_mode = ${origMode}`.execute(trx);
+        }
+      });
+    } finally {
+      await harness.close();
+    }
+  }, 90_000);
 });
