@@ -1,4 +1,4 @@
-import { sql, type Kysely, type SelectQueryBuilder, type SqlBool } from 'kysely';
+import { sql, type Kysely, type RawBuilder, type SelectQueryBuilder, type SqlBool } from 'kysely';
 import type z from 'zod';
 import {
   createEntityId,
@@ -17,7 +17,6 @@ import type { AppModelIssue } from '@fastgpt/global/core/ai/model/issue';
 import {
   compareOceanBaseUtf8,
   DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
-  DEFAULT_OCEANBASE_MAX_BIND_PARAMS,
   escapeOceanBaseLikePattern,
   hashOceanBaseUtf8Sha256,
   OceanBaseRepositoryBase,
@@ -111,6 +110,13 @@ import {
   type AppDatabase,
   type AppSelectableRow
 } from './table';
+
+/** 将大集合规范化 24-hex EntityId 序列化为单 JSON 参数经 JSON_TABLE 参与过滤，保持单 SQL 单 MVCC 快照且绑定参数为 O(1)。 */
+const sqlInJsonTable = (
+  column: '_id' | 'tmb_id' | 'parent_id',
+  ids: readonly string[]
+): RawBuilder<SqlBool> =>
+  sql<SqlBool>`${sql.ref(column)} IN (SELECT \`id\` FROM JSON_TABLE(${sqlOceanBaseUtf8Bin(JSON.stringify(ids))}, '$[*]' COLUMNS (\`id\` VARCHAR(24) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin PATH '$')) AS \`jt\`)`;
 
 const PUBLISHED_MODEL_APP_TYPES: readonly AppTypeEnum[] = [
   ...AppTypeList,
@@ -743,8 +749,10 @@ export class OceanBaseAppRepository
 
   private applyNormalizedListFilter<TO>(
     query: SelectQueryBuilder<AppDatabase, typeof AppTableName, TO>,
-    normalized: NormalizedListFilter
+    normalized: NormalizedListFilter,
+    options?: { useJsonTableForLargeSets?: boolean }
   ): SelectQueryBuilder<AppDatabase, typeof AppTableName, TO> {
+    const useJsonTable = options?.useJsonTableForLargeSets === true;
     let q = query.where('team_id', '=', normalized.teamId).where('delete_time', 'is', null);
 
     if (normalized.types !== undefined) {
@@ -760,7 +768,9 @@ export class OceanBaseAppRepository
       q =
         normalized.scopedIds.length === 1
           ? q.where('_id', '=', normalized.scopedIds[0])
-          : q.where('_id', 'in', normalized.scopedIds);
+          : useJsonTable
+            ? q.where(sqlInJsonTable('_id', normalized.scopedIds))
+            : q.where('_id', 'in', normalized.scopedIds);
     } else if (normalized.excludeAppId !== undefined) {
       q = q.where('_id', '!=', normalized.excludeAppId);
     }
@@ -769,7 +779,9 @@ export class OceanBaseAppRepository
       q =
         normalized.tmbIds.length === 1
           ? q.where('tmb_id', '=', normalized.tmbIds[0])
-          : q.where('tmb_id', 'in', normalized.tmbIds);
+          : useJsonTable
+            ? q.where(sqlInJsonTable('tmb_id', normalized.tmbIds))
+            : q.where('tmb_id', 'in', normalized.tmbIds);
     }
 
     if (normalized.parentScope !== undefined) {
@@ -786,7 +798,9 @@ export class OceanBaseAppRepository
           q =
             normalized.parentScope.parentIds.length === 1
               ? q.where('parent_id', '=', normalized.parentScope.parentIds[0])
-              : q.where('parent_id', 'in', normalized.parentScope.parentIds);
+              : useJsonTable
+                ? q.where(sqlInJsonTable('parent_id', normalized.parentScope.parentIds))
+                : q.where('parent_id', 'in', normalized.parentScope.parentIds);
           break;
         case 'rootOrParentIds': {
           const parentIds = normalized.parentScope.parentIds;
@@ -795,7 +809,9 @@ export class OceanBaseAppRepository
               eb('parent_id', 'is', null),
               parentIds.length === 1
                 ? eb('parent_id', '=', parentIds[0])
-                : eb('parent_id', 'in', parentIds)
+                : useJsonTable
+                  ? sqlInJsonTable('parent_id', parentIds)
+                  : eb('parent_id', 'in', parentIds)
             ])
           );
           break;
@@ -855,109 +871,6 @@ export class OceanBaseAppRepository
       parentCount +
       (normalized.searchKey !== undefined ? 2 : 0)
     );
-  }
-
-  /** 当 `allowedIds`/`appIds`/`tmbIds`/`parentIds` 总绑定参数超预算时按最大维度分片扫描，避免触发 SeekDB 占位符上限/OOM。 */
-  private async fetchListRowsChunked<
-    TRow extends { _id: string; tmb_id: string; parent_id: string | null }
-  >({
-    normalized,
-    fetchChunk
-  }: {
-    normalized: NormalizedListFilter;
-    fetchChunk: (chunkFilter: NormalizedListFilter) => Promise<TRow[]>;
-  }): Promise<TRow[]> {
-    const scopedIdSet = normalized.scopedIds ? new Set(normalized.scopedIds) : undefined;
-    const tmbIdSet = normalized.tmbIds ? new Set(normalized.tmbIds) : undefined;
-    const parentIdSet =
-      normalized.parentScope?.kind === 'parentIds' ||
-      normalized.parentScope?.kind === 'rootOrParentIds'
-        ? new Set(normalized.parentScope.parentIds)
-        : undefined;
-
-    const baseFilter: NormalizedListFilter = {
-      ...normalized,
-      scopedIds: undefined,
-      tmbIds: undefined,
-      parentScope:
-        normalized.parentScope?.kind === 'parentIds' ||
-        normalized.parentScope?.kind === 'rootOrParentIds'
-          ? { kind: 'none' }
-          : normalized.parentScope
-    };
-
-    const byId = new Map<string, TRow>();
-
-    const matchesRemainingSets = (row: TRow): boolean => {
-      if (scopedIdSet && !scopedIdSet.has(row._id)) return false;
-      if (tmbIdSet && !tmbIdSet.has(row.tmb_id)) return false;
-      if (parentIdSet) {
-        if (normalized.parentScope?.kind === 'rootOrParentIds') {
-          if (row.parent_id !== null && !parentIdSet.has(row.parent_id)) return false;
-        } else if (row.parent_id === null || !parentIdSet.has(row.parent_id)) {
-          return false;
-        }
-      }
-      return true;
-    };
-
-    const chunkTarget: 'scoped' | 'tmb' | 'parent' = (() => {
-      const s = normalized.scopedIds?.length ?? 0;
-      const t = normalized.tmbIds?.length ?? 0;
-      const p = parentIdSet?.size ?? 0;
-      if (s >= t && s >= p) return 'scoped';
-      if (t >= p) return 'tmb';
-      return 'parent';
-    })();
-
-    const fixedParams =
-      1 +
-      (baseFilter.types?.length ?? (baseFilter.excludeHidden ? 1 : 0)) +
-      (baseFilter.excludeAppId !== undefined ? 1 : 0) +
-      (baseFilter.parentScope?.kind === 'singleParent' ? 1 : 0) +
-      (baseFilter.searchKey !== undefined ? 2 : 0);
-    const dynamicChunkSize = Math.max(
-      1,
-      Math.min(LARGE_IN_CHUNK_SIZE, DEFAULT_OCEANBASE_MAX_BIND_PARAMS - fixedParams)
-    );
-
-    const chunks: Array<() => NormalizedListFilter> = (() => {
-      if (chunkTarget === 'scoped' && normalized.scopedIds) {
-        return this.chunkBatch(normalized.scopedIds, dynamicChunkSize).map((chunk) => () => ({
-          ...baseFilter,
-          scopedIds: chunk
-        }));
-      }
-      if (chunkTarget === 'tmb' && normalized.tmbIds) {
-        return this.chunkBatch(normalized.tmbIds, dynamicChunkSize).map((chunk) => () => ({
-          ...baseFilter,
-          tmbIds: chunk
-        }));
-      }
-      const parentIds =
-        normalized.parentScope?.kind === 'parentIds' ||
-        normalized.parentScope?.kind === 'rootOrParentIds'
-          ? normalized.parentScope.parentIds
-          : [];
-      return this.chunkBatch(parentIds, dynamicChunkSize).map((chunk) => () => ({
-        ...baseFilter,
-        parentScope:
-          normalized.parentScope?.kind === 'rootOrParentIds'
-            ? { kind: 'rootOrParentIds', parentIds: chunk }
-            : { kind: 'parentIds', parentIds: chunk }
-      }));
-    })();
-
-    for (const makeFilter of chunks) {
-      const rows = await fetchChunk(makeFilter());
-      for (const row of rows) {
-        if (matchesRemainingSets(row) && !byId.has(row._id)) {
-          byId.set(row._id, row);
-        }
-      }
-    }
-
-    return [...byId.values()];
   }
 
   private sortListRowsInMemory<
@@ -2553,10 +2466,7 @@ export class OceanBaseAppRepository
     if (normalizedTeamId === null || uniqueIds.length === 0) {
       return [];
     }
-    const pattern =
-      nameSearch !== undefined && nameSearch.length > 0
-        ? `%${escapeOceanBaseLikePattern(nameSearch.toLowerCase())}%`
-        : undefined;
+    const hasNameSearch = nameSearch !== undefined && nameSearch.length > 0;
     const results: AppFavouriteSummaryDTO[] = [];
     for (const chunk of this.chunkBatch(uniqueIds, DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE)) {
       let query = executor
@@ -2564,8 +2474,12 @@ export class OceanBaseAppRepository
         .select(FAVOURITE_SUMMARY_COLUMNS)
         .where('team_id', '=', normalizedTeamId)
         .where('_id', 'in', chunk);
-      if (pattern !== undefined) {
-        query = query.where(sqlLikeWithEscape(sql`LOWER(${sql.ref('name')})`, pattern));
+      if (hasNameSearch) {
+        // 对齐既有 Mongo `{ name: { $regex: nameSearch, $options: 'i' } }` 原生忽略大小写正则语义；
+        // 经 sqlOceanBaseUtf8Bin 十六进制绑定规避 NO_BACKSLASH_ESCAPES 反斜杠翻倍。
+        query = query.where(
+          sql<SqlBool>`REGEXP_LIKE(${sql.ref('name')}, ${sqlOceanBaseUtf8Bin(nameSearch)}, 'i')`
+        );
       }
       const rows = await query.execute();
       for (const parsed of this.parseList(
@@ -2625,20 +2539,12 @@ export class OceanBaseAppRepository
       return [];
     }
 
-    const rows =
-      this.totalListFilterParams(normalized) > LARGE_IN_BUDGET_THRESHOLD
-        ? await this.fetchListRowsChunked({
-            normalized,
-            fetchChunk: (chunkFilter) =>
-              this.applyNormalizedListFilter(
-                executor.selectFrom(AppTableName).select(['_id', 'parent_id', 'type', 'tmb_id']),
-                chunkFilter
-              ).execute()
-          })
-        : await this.applyNormalizedListFilter(
-            executor.selectFrom(AppTableName).select(FOLDER_STRUCTURE_COLUMNS),
-            normalized
-          ).execute();
+    const useJsonTable = this.totalListFilterParams(normalized) > LARGE_IN_BUDGET_THRESHOLD;
+    const rows = await this.applyNormalizedListFilter(
+      executor.selectFrom(AppTableName).select(FOLDER_STRUCTURE_COLUMNS),
+      normalized,
+      { useJsonTableForLargeSets: useJsonTable }
+    ).execute();
 
     return this.parseStrictRows(
       rows.map((row) => ({ _id: row._id, parentId: row.parent_id, type: row.type })),
@@ -2704,38 +2610,16 @@ export class OceanBaseAppRepository
     const columns = includePinnedFields ? PINNED_LIST_ITEM_COLUMNS : BASE_LIST_ITEM_COLUMNS;
     const boundedLimit =
       limit !== undefined && Number.isFinite(limit) && limit > 0 ? Math.trunc(limit) : undefined;
-
-    if (this.totalListFilterParams(normalized) > LARGE_IN_BUDGET_THRESHOLD) {
-      const chunkedRows = await this.fetchListRowsChunked({
-        normalized,
-        fetchChunk: (chunkFilter) =>
-          this.applyNormalizedListFilter(
-            executor
-              .selectFrom(AppTableName)
-              .select(
-                includePinnedFields || pinnedFirst
-                  ? PINNED_LIST_ITEM_COLUMNS
-                  : BASE_LIST_ITEM_COLUMNS
-              ),
-            chunkFilter
-          ).execute()
-      });
-      const sorted = this.sortListRowsInMemory(chunkedRows, sort, pinnedFirst);
-      const sliced = boundedLimit !== undefined ? sorted.slice(0, boundedLimit) : sorted;
-      return this.parseList(
-        sliced.map((row) => {
-          if (includePinnedFields || !('is_pinned' in row)) {
-            return mapListItemRow(row);
-          }
-          const { is_pinned: _p, pinned_at: _pa, ...base } = row;
-          return mapListItemRow(base);
-        }),
-        AppListItemReadSchema
-      );
-    }
+    const useJsonTable = this.totalListFilterParams(normalized) > LARGE_IN_BUDGET_THRESHOLD;
 
     const baseQuery = this.applyListSort(
-      this.applyNormalizedListFilter(executor.selectFrom(AppTableName).select(columns), normalized),
+      this.applyNormalizedListFilter(
+        executor.selectFrom(AppTableName).select(columns),
+        normalized,
+        {
+          useJsonTableForLargeSets: useJsonTable
+        }
+      ),
       sort,
       pinnedFirst
     );
@@ -2776,42 +2660,11 @@ export class OceanBaseAppRepository
     const safeLimit = Math.trunc(limit);
     const columns = includePinnedFields ? PINNED_LIST_ITEM_COLUMNS : BASE_LIST_ITEM_COLUMNS;
     const totalParams = this.totalListFilterParams(normalized);
-    // pinnedFirst 单语句 LEFT JOIN 会绑定两份过滤参数，预算按一半控制以保持单条 SQL ≤ 1,500 参数。
+    // pinnedFirst 单语句 LEFT JOIN 会绑定两份过滤参数，超过半预算时改走 JSON_TABLE 单 SQL 单 MVCC 快照，避免跨片读取快照撕裂。
     const chunkThreshold = pinnedFirst
       ? Math.floor(LARGE_IN_BUDGET_THRESHOLD / 2)
       : LARGE_IN_BUDGET_THRESHOLD;
-
-    if (totalParams > chunkThreshold) {
-      const chunkedRows = await this.fetchListRowsChunked({
-        normalized,
-        fetchChunk: (chunkFilter) =>
-          this.applyNormalizedListFilter(
-            executor
-              .selectFrom(AppTableName)
-              .select(
-                includePinnedFields || pinnedFirst
-                  ? PINNED_LIST_ITEM_COLUMNS
-                  : BASE_LIST_ITEM_COLUMNS
-              ),
-            chunkFilter
-          ).execute()
-      });
-      const sorted = this.sortListRowsInMemory(chunkedRows, sort, pinnedFirst);
-      const sliced = sorted.slice(safeOffset, safeOffset + safeLimit);
-      return {
-        list: this.parseList(
-          sliced.map((row) => {
-            if (includePinnedFields || !('is_pinned' in row)) {
-              return mapListItemRow(row);
-            }
-            const { is_pinned: _p, pinned_at: _pa, ...base } = row;
-            return mapListItemRow(base);
-          }),
-          AppListItemReadSchema
-        ),
-        total: sorted.length
-      };
-    }
+    const filterOptions = { useJsonTableForLargeSets: totalParams > chunkThreshold };
 
     if (pinnedFirst) {
       // 单条 SQL LEFT JOIN 保证总数与当前页出自同一 MVCC 快照（等价 Mongo $facet），越界页仍保留真实 total。
@@ -2820,7 +2673,8 @@ export class OceanBaseAppRepository
         .selectFrom((eb) =>
           this.applyNormalizedListFilter(
             eb.selectFrom(AppTableName).select((sub) => sub.fn.countAll<string>().as('__total')),
-            normalized
+            normalized,
+            filterOptions
           ).as('c')
         )
         .leftJoin(
@@ -2828,7 +2682,8 @@ export class OceanBaseAppRepository
             this.applyListSort(
               this.applyNormalizedListFilter(
                 eb.selectFrom(AppTableName).select(PINNED_LIST_ITEM_COLUMNS),
-                normalized
+                normalized,
+                filterOptions
               ),
               sort,
               true
@@ -2910,7 +2765,8 @@ export class OceanBaseAppRepository
 
     const countRow = await this.applyNormalizedListFilter(
       executor.selectFrom(AppTableName).select((eb) => eb.fn.countAll<string>().as('total')),
-      normalized
+      normalized,
+      filterOptions
     ).executeTakeFirstOrThrow();
     const total = Number(countRow.total);
     if (total === 0 || safeOffset >= total) {
@@ -2918,7 +2774,11 @@ export class OceanBaseAppRepository
     }
 
     const rows = await this.applyListSort(
-      this.applyNormalizedListFilter(executor.selectFrom(AppTableName).select(columns), normalized),
+      this.applyNormalizedListFilter(
+        executor.selectFrom(AppTableName).select(columns),
+        normalized,
+        filterOptions
+      ),
       sort,
       false
     )
@@ -3198,18 +3058,17 @@ export class OceanBaseAppRepository
       return q;
     };
 
+    // 对齐既有 Mongo `.limit(0)` 表示不限行数语义。
     const safeLimit = Number.isFinite(limit) ? Math.max(0, Math.trunc(limit)) : 0;
-    if (safeLimit === 0) {
-      return [];
-    }
 
     if (existingModelIds === undefined) {
-      const rows = await applyBaseFilter(
+      let query = applyBaseFilter(
         executor.selectFrom(AppTableName).select(MODEL_ISSUE_SCAN_COLUMNS)
-      )
-        .orderBy('_id', 'asc')
-        .limit(safeLimit)
-        .execute();
+      ).orderBy('_id', 'asc');
+      if (safeLimit > 0) {
+        query = query.limit(safeLimit);
+      }
+      const rows = await query.execute();
       return rows.map((row) => AppModelIssueScanReadSchema.parse(mapModelIssueScanRow(row)));
     }
 
@@ -3222,7 +3081,7 @@ export class OceanBaseAppRepository
     // 无论规模大小均在单条带租户/状态/游标谓词的 EXISTS 快照查询内过滤，避免跨租户无界拉取与父子读撕裂。
     const byId = new Map<string, Parameters<typeof mapModelIssueScanRow>[0]>();
     for (const modelChunk of this.chunkBatch(uniqueModelIds, LARGE_IN_CHUNK_SIZE)) {
-      const rows = await applyBaseFilter(
+      let query = applyBaseFilter(
         executor.selectFrom(AppTableName).select(MODEL_ISSUE_SCAN_COLUMNS)
       )
         .where('has_model_issues', '=', 1)
@@ -3244,9 +3103,11 @@ export class OceanBaseAppRepository
               )
           )
         )
-        .orderBy('_id', 'asc')
-        .limit(safeLimit)
-        .execute();
+        .orderBy('_id', 'asc');
+      if (safeLimit > 0) {
+        query = query.limit(safeLimit);
+      }
+      const rows = await query.execute();
       for (const row of rows) {
         if (!byId.has(row._id)) {
           byId.set(row._id, row);
@@ -3257,10 +3118,11 @@ export class OceanBaseAppRepository
       return [];
     }
 
-    return [...byId.values()]
-      .sort((left, right) => compareOceanBaseUtf8(left._id, right._id))
-      .slice(0, safeLimit)
-      .map((row) => AppModelIssueScanReadSchema.parse(mapModelIssueScanRow(row)));
+    const sorted = [...byId.values()].sort((left, right) =>
+      compareOceanBaseUtf8(left._id, right._id)
+    );
+    const limited = safeLimit > 0 ? sorted.slice(0, safeLimit) : sorted;
+    return limited.map((row) => AppModelIssueScanReadSchema.parse(mapModelIssueScanRow(row)));
   }
 
   async findModelIssueScanRow({

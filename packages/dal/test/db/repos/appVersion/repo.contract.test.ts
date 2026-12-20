@@ -590,6 +590,60 @@ describe('AppVersionRepository live contract (dual-engine MongoDB + OceanBase)',
         expect(autoFull?.tmbId).toBe(tmbId2);
         expect(autoFull?.isAutoSave).toBe(true);
 
+        // 4b. 首次 upsertAutoSave 省略 referenceSnapshots 时默认写入并返回 []；再次省略更新时保留原快照
+        const freshAutoAppId = createEntityId();
+        const freshAutoCreated = await repo.upsertAutoSave({
+          data: {
+            appId: freshAutoAppId,
+            tmbId: tmbId1,
+            nodes: [],
+            edges: [],
+            resources: []
+          }
+        });
+        expect('referenceSnapshots' in freshAutoCreated).toBe(true);
+        expect(freshAutoCreated.referenceSnapshots).toEqual([]);
+        const freshAutoReloaded = await repo.findByIdAndAppId({
+          id: freshAutoCreated._id,
+          appId: freshAutoAppId
+        });
+        expect(freshAutoReloaded?.referenceSnapshots).toEqual([]);
+
+        const keptSnapshots = [
+          {
+            reference: ['removed-node', 'result'] as [string, string],
+            sourceLabel: '历史代码节点',
+            outputLabel: '结果'
+          }
+        ];
+        const freshAutoWithSnapshot = await repo.upsertAutoSave({
+          data: {
+            appId: freshAutoAppId,
+            tmbId: tmbId1,
+            nodes: [],
+            edges: [],
+            resources: [],
+            referenceSnapshots: keptSnapshots
+          }
+        });
+        expect(freshAutoWithSnapshot.referenceSnapshots).toEqual(keptSnapshots);
+
+        const freshAutoOmittedAgain = await repo.upsertAutoSave({
+          data: {
+            appId: freshAutoAppId,
+            tmbId: tmbId2,
+            nodes: [makeNode('auto-keep-snap')],
+            edges: [],
+            resources: []
+          }
+        });
+        expect(freshAutoOmittedAgain.referenceSnapshots).toEqual(keptSnapshots);
+        const freshAutoAfterOmit = await repo.findByIdAndAppId({
+          id: freshAutoCreated._id,
+          appId: freshAutoAppId
+        });
+        expect(freshAutoAfterOmit?.referenceSnapshots).toEqual(keptSnapshots);
+
         // 5. 同毫秒排序、发布状态与跨应用隔离
         const sameMs = new Date('2026-06-02T12:00:00.000Z');
         const v2Id = createEntityId(Date.now() - 2000);

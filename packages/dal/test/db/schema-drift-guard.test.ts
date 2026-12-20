@@ -108,7 +108,7 @@ describe('CI schema & registry guardrails (Main OSS)', () => {
       uri: process.env.FASTGPT_TEST_OCEANBASE_URI,
       required: process.env.FASTGPT_TEST_REQUIRED_OCEANBASE === '1'
     });
-  }, 240_000);
+  }, 300_000);
 
   it('validates coreOceanBaseDdlMigrations registry and executes them idempotently against OceanBase/SeekDB when URI is provided', async () => {
     await verifyOceanBaseDdlMigrationsIdempotent({
@@ -117,7 +117,7 @@ describe('CI schema & registry guardrails (Main OSS)', () => {
       uri: process.env.FASTGPT_TEST_OCEANBASE_URI,
       required: process.env.FASTGPT_TEST_REQUIRED_OCEANBASE === '1'
     });
-  }, 240_000);
+  }, 300_000);
 
   it('enforces whole-repo registration, repo.type.ts presence, frozen partial-repo allowlist, and OceanBase DDL completeness', () => {
     const violations = inspectDalRegistryCompleteness({

@@ -598,6 +598,8 @@ export class OceanBaseAppVersionRepository
       }
 
       const newId = createEntityId();
+      // 与普通 create 及 Mongo Schema default: [] 对齐；已有草稿更新分支在 undefined 时仍保留原快照。
+      const initialReferenceSnapshots = parsed.referenceSnapshots ?? [];
       try {
         await this.withUniqueConflict(
           () =>
@@ -610,10 +612,7 @@ export class OceanBaseAppVersionRepository
                 time,
                 nodes: JSON.stringify(parsed.nodes),
                 edges: JSON.stringify(parsed.edges),
-                reference_snapshots:
-                  parsed.referenceSnapshots !== undefined
-                    ? JSON.stringify(parsed.referenceSnapshots)
-                    : null,
+                reference_snapshots: JSON.stringify(initialReferenceSnapshots),
                 chat_config: chatConfig !== undefined ? JSON.stringify(chatConfig) : null,
                 is_publish: null,
                 is_auto_save: 1,
@@ -667,9 +666,7 @@ export class OceanBaseAppVersionRepository
           nodes: parsed.nodes,
           edges: parsed.edges,
           ...(chatConfig !== undefined ? { chatConfig } : {}),
-          ...(parsed.referenceSnapshots !== undefined
-            ? { referenceSnapshots: parsed.referenceSnapshots }
-            : {}),
+          referenceSnapshots: initialReferenceSnapshots,
           resources: parsed.resources
         },
         AppVersionWorkflowReadSchema

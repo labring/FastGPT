@@ -18,16 +18,12 @@ import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollect
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
-import {
-  closeDbRuntime,
-  getConfiguredDbRuntime
-} from '@fastgpt/dal/db/runtime';
+import { closeDbRuntime, getConfiguredDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
   createMockOceanBaseKysely,
   createOceanBaseTestHarness,
   type OceanBaseTestHarness
 } from '@fastgpt/dal/testing';
-import { connectionMongo } from '@fastgpt/service/common/mongo';
 import * as appController from '@fastgpt/service/core/app/controller';
 import * as auditUtil from '@fastgpt/service/support/user/audit/util';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -78,6 +74,7 @@ const s3TtlHybridTables = [
 const s3TtlHybridDdls = selectCoreOceanBaseDdls(s3TtlHybridTables);
 let sharedObHarness: OceanBaseTestHarness | undefined;
 let sharedObUrl: string | undefined;
+
 
 
 describe('symmetric app/dataset/training S3-TTL transaction boundary', () => {

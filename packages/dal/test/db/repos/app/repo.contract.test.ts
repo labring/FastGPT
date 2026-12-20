@@ -637,30 +637,32 @@ describe.each(backends)('AppRepository contract ($name)', (backend) => {
       [rootPinnedEarly._id, childApp._id].sort()
     );
 
-    // listFavouriteSummariesByTeamAndIds 按转义字面量忽略大小写匹配 name（避免正则元字符 '.' / '++' 误命中或报错）
+    // listFavouriteSummariesByTeamAndIds 1:1 对齐 origin/main Mongo `{ name: { $regex: nameSearch, $options: 'i' } }` 语义
     const dotLiteralApp = await repo.create({
       data: { teamId, tmbId, type: AppTypeEnum.simple, name: 'a.b' }
     });
-    const dotWildcardMissApp = await repo.create({
+    const dotWildcardHitApp = await repo.create({
       data: { teamId, tmbId, type: AppTypeEnum.simple, name: 'axb' }
     });
     const plusLiteralApp = await repo.create({
       data: { teamId, tmbId, type: AppTypeEnum.simple, name: 'C++ Tool' }
     });
-    const favLiteralHits = await repo.listFavouriteSummariesByTeamAndIds({
+    const favRegexHits = await repo.listFavouriteSummariesByTeamAndIds({
       teamId,
-      ids: [dotLiteralApp._id, dotWildcardMissApp._id, plusLiteralApp._id],
+      ids: [dotLiteralApp._id, dotWildcardHitApp._id, plusLiteralApp._id],
       nameSearch: 'a.b'
     });
-    expect(favLiteralHits.map((item) => item._id)).toEqual([dotLiteralApp._id]);
-    const favPlusHits = await repo.listFavouriteSummariesByTeamAndIds({
+    expect(favRegexHits.map((item) => item._id).sort()).toEqual(
+      [dotLiteralApp._id, dotWildcardHitApp._id].sort()
+    );
+    const favEscapedPlusHits = await repo.listFavouriteSummariesByTeamAndIds({
       teamId,
-      ids: [dotLiteralApp._id, dotWildcardMissApp._id, plusLiteralApp._id],
-      nameSearch: 'c++'
+      ids: [dotLiteralApp._id, dotWildcardHitApp._id, plusLiteralApp._id],
+      nameSearch: 'c\\+\\+'
     });
-    expect(favPlusHits.map((item) => item._id)).toEqual([plusLiteralApp._id]);
+    expect(favEscapedPlusHits.map((item) => item._id)).toEqual([plusLiteralApp._id]);
     await repo.deleteById({ id: dotLiteralApp._id });
-    await repo.deleteById({ id: dotWildcardMissApp._id });
+    await repo.deleteById({ id: dotWildcardHitApp._id });
     await repo.deleteById({ id: plusLiteralApp._id });
 
     // singleParent 只返回子应用
@@ -1265,11 +1267,18 @@ describe.each(backends)('AppRepository contract ($name)', (backend) => {
       updateTime: undefined
     });
     expect(await repo.findModelIssueScanPage({ teamId: '', limit: 10 })).toEqual([]);
-    // 双引擎统一 limit=0 返回空集（limit=1 时命中同一已发布记录）
-    expect(await repo.findModelIssueScanPage({ teamId, limit: 0 })).toEqual([]);
+    // 1:1 对齐 origin/main Mongo `.limit(0)` 表示不限行数语义（含/不含 existingModelIds）
+    const allScanRows = await repo.findModelIssueScanPage({ teamId, limit: 100 });
+    expect(allScanRows.length).toBeGreaterThanOrEqual(1);
+    expect(await repo.findModelIssueScanPage({ teamId, limit: 0 })).toEqual(allScanRows);
+    const allModelIssueRows = await repo.findModelIssueScanPage({
+      teamId,
+      existingModelIds: ['m1'],
+      limit: 100
+    });
     expect(
       await repo.findModelIssueScanPage({ teamId, existingModelIds: ['m1'], limit: 0 })
-    ).toEqual([]);
+    ).toEqual(allModelIssueRows);
     expect(await repo.findModelIssueScanPage({ teamId, limit: 1 })).toHaveLength(1);
     expect(await repo.listModelIssueCandidates({ teamId, category: 'agent' })).toEqual([
       expect.objectContaining({
@@ -1689,9 +1698,22 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
         const favHits = await noBackslashRepo.listFavouriteSummariesByTeamAndIds({
           teamId,
           ids: [specialApp._id, longApp._id],
-          nameSearch: '_100%!\\'
+          nameSearch: '_100%!\\\\'
         });
         expect(favHits.map((item) => item._id)).toEqual([specialApp._id]);
+        const dotApp = await repo.create({
+          data: { teamId, tmbId, name: 'axb-rx', type: AppTypeEnum.simple }
+        });
+        try {
+          const favRegexStrictHits = await noBackslashRepo.listFavouriteSummariesByTeamAndIds({
+            teamId,
+            ids: [dotApp._id, longApp._id],
+            nameSearch: 'A\\.B|a.b'
+          });
+          expect(favRegexStrictHits.map((item) => item._id)).toEqual([dotApp._id]);
+        } finally {
+          await repo.deleteById({ id: dotApp._id });
+        }
         const sysHits = await noBackslashRepo.listSystemWorkflowTools({
           searchKey: '100%!\\lit',
           limit: 10
@@ -1791,9 +1813,12 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
       } finally {
         scanSpy.mockRestore();
       }
-      expect(
-        await repo.findModelIssueScanPage({ teamId, existingModelIds: ['m1'], limit: 0 })
-      ).toEqual([]);
+      const unlimitedM1Rows = await repo.findModelIssueScanPage({
+        teamId,
+        existingModelIds: ['m1'],
+        limit: 0
+      });
+      expect(unlimitedM1Rows.map((row) => row._id)).toEqual([longApp._id]);
 
       // OceanBase JSON 列键序重排不得导致 CAS modified 误判为 true
       const casVerId = createEntityId();
@@ -1971,6 +1996,94 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
           snapSpy.mockRestore();
           await repo.deleteById({ id: snapApp._id });
         }
+      }
+
+      // 5c. 602 allowedIds 置顶分页对抗并发回归：仅第 1 位 A 与第 401 位 B 命中，独立连接单条 UPDATE 同时软删 A、B，
+      // 必须严格单 SQL 单 MVCC 快照（只允许 total=2 且 [A, B]，或 total=0 且 []，严禁 total=1 仅返回 A）。
+      const secondConnDeps = createOceanBaseRuntimeDeps({
+        mainWriteUrl: singleConnUrl.toString(),
+        maxConnections: 1
+      });
+      const secondConnRuntime = new DbRuntime({
+        dialect: 'oceanbase',
+        mainWriteUrl: singleConnUrl.toString(),
+        ...secondConnDeps
+      });
+      try {
+        const secondExec = secondConnRuntime.getOceanBaseExecutorResolver()({
+          datasource: 'main',
+          useReadReplica: false
+        }) as Kysely<AppDatabase>;
+        for (let round = 0; round < 10; round += 1) {
+          const chunkTeamId = createEntityId();
+          const appA = await repo.create({
+            data: { teamId: chunkTeamId, tmbId, name: `ChunkA-${round}`, type: AppTypeEnum.simple }
+          });
+          const appB = await repo.create({
+            data: { teamId: chunkTeamId, tmbId, name: `ChunkB-${round}`, type: AppTypeEnum.simple }
+          });
+          const allowedIds = Array.from({ length: 602 }, (_, idx) => {
+            if (idx === 0) return appA._id;
+            if (idx === 400) return appB._id;
+            return createEntityId();
+          });
+          const expectedPair = [appA._id, appB._id].sort();
+          const chunkSpy = vi.spyOn(executor, 'executeQuery');
+          try {
+            if (round === 0) {
+              const baselinePage = await repo.findListPage({
+                filter: { teamId: chunkTeamId, allowedIds },
+                pinnedFirst: true,
+                offset: 0,
+                limit: 10
+              });
+              expect(baselinePage.total).toBe(2);
+              expect(baselinePage.list.map((item) => item._id).sort()).toEqual(expectedPair);
+              const baselineSelects = chunkSpy.mock.calls.filter((call) =>
+                call[0]?.sql.toLowerCase().startsWith('select ')
+              );
+              expect(baselineSelects).toHaveLength(1);
+              expect(baselineSelects[0]?.[0]?.parameters.length ?? 0).toBeLessThanOrEqual(16);
+              chunkSpy.mockClear();
+            }
+
+            const [concurrentPage, updateResult] = await Promise.all([
+              repo.findListPage({
+                filter: { teamId: chunkTeamId, allowedIds },
+                pinnedFirst: true,
+                offset: 0,
+                limit: 10
+              }),
+              secondExec
+                .updateTable(AppTableName)
+                .set({ delete_time: new Date() })
+                .where('team_id', '=', chunkTeamId)
+                .where('_id', 'in', [appA._id, appB._id])
+                .executeTakeFirst()
+            ]);
+            expect(Number(updateResult.numUpdatedRows)).toBe(2);
+            const concurrentSelects = chunkSpy.mock.calls.filter((call) =>
+              call[0]?.sql.toLowerCase().startsWith('select ')
+            );
+            expect(concurrentSelects).toHaveLength(1);
+            expect(concurrentSelects[0]?.[0]?.parameters.length ?? 0).toBeLessThanOrEqual(16);
+
+            const returnedIds = concurrentPage.list.map((item) => item._id).sort();
+            const isValidSnapshot =
+              (concurrentPage.total === 2 &&
+                returnedIds.length === 2 &&
+                returnedIds[0] === expectedPair[0] &&
+                returnedIds[1] === expectedPair[1]) ||
+              (concurrentPage.total === 0 && returnedIds.length === 0);
+            expect(isValidSnapshot).toBe(true);
+          } finally {
+            chunkSpy.mockRestore();
+            await repo.deleteById({ id: appA._id });
+            await repo.deleteById({ id: appB._id });
+          }
+        }
+      } finally {
+        await secondConnRuntime.close();
       }
 
       // 6. 首行拒绝外方言（mongo）与 log 数据源事务（覆盖全部 79 个接收 tx 的公开方法，含同步抛出与空数组/非法 ID 早退路径）
@@ -2226,12 +2339,13 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
         .execute();
       expect(orphanIssues).toEqual([]);
 
-      // 9. 灌入 3,000 条多租户噪声行（分批写入，含置顶/未置顶及少量软删行）+ ANALYZE TABLE，验证 SeekDB EXPLAIN 无全扫/多余 SORT
-      const noiseApps = Array.from({ length: 3_000 }, (_, i) => ({
+      // 9. 灌入多租户噪声行（teamId 维持 200 行代表常规租户占比，另设 pubSelectivityTeamId 含 1,005 未发布 + 15 已发布以验证 published_version_id IS NOT NULL 选择性）+ ANALYZE TABLE，验证 SeekDB EXPLAIN 无全扫/多余 SORT
+      const pubSelectivityTeamId = createEntityId();
+      const noiseApps = Array.from({ length: 4_020 }, (_, i) => ({
         _id: createEntityId(),
         parent_id: null,
         ancestor_ids: i % 3 === 0 ? JSON.stringify([parentFolder._id]) : null,
-        team_id: i < 200 ? teamId : createEntityId(),
+        team_id: i < 200 ? teamId : i < 1_220 ? pubSelectivityTeamId : createEntityId(),
         tmb_id: tmbId,
         name: `noise-${i}`,
         type: i % 3 === 0 ? AppTypeEnum.folder : AppTypeEnum.simple,
@@ -2239,7 +2353,18 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
         update_time: new Date(Date.UTC(2026, 11, 1, 0, Math.floor(i / 60), i % 60)),
         update_time_is_null: 0,
         create_time: new Date(Date.UTC(2026, 11, 1, 0, Math.floor(i / 60), i % 60)),
-        published_version_id: createEntityId(),
+        published_version_id:
+          i < 200
+            ? i < 10
+              ? createEntityId()
+              : null
+            : i < 1_220
+              ? i < 215
+                ? createEntityId()
+                : null
+              : i % 2 === 0
+                ? createEntityId()
+                : null,
         scheduled_trigger_config_json:
           i === 0
             ? JSON.stringify({ cronString: '0 * * * *', timezone: 'UTC', defaultPrompt: '' })
@@ -2248,7 +2373,7 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
         is_pinned: i % 25 === 0 ? 1 : i % 2 === 0 ? 0 : null,
         pinned_at:
           i % 25 === 0 ? new Date(Date.UTC(2026, 11, 2, 0, Math.floor(i / 60), i % 60)) : null,
-        delete_time: i >= 2_990 ? new Date('2026-12-08T00:00:00.000Z') : null
+        delete_time: i >= 4_010 ? new Date('2026-12-08T00:00:00.000Z') : null
       }));
       for (let offset = 0; offset < noiseApps.length; offset += 500) {
         await obDb
@@ -2394,8 +2519,11 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
       );
       expect(transferPlans[0]).toMatch(/fg_app_team_tmb_id|fg_app_team_/);
 
-      const pubAppsPlans = await explainCaptured(() => repo.listPublishedAppsByTeam({ teamId }));
+      const pubAppsPlans = await explainCaptured(() =>
+        repo.listPublishedAppsByTeam({ teamId: pubSelectivityTeamId })
+      );
       expect(pubAppsPlans[0]).toContain('fg_app_team_del_pub_id');
+      expect(pubAppsPlans[0]).not.toMatch(/TABLE FULL SCAN/i);
 
       const updateAvatarPlans = await explainCaptured(() =>
         repo.updateAvatarByParent({
