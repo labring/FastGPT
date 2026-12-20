@@ -323,20 +323,24 @@ await runNodeCase('FG-APP-WORKFLOW-063', {
         const graph = await structuredGraph(c, { kind, modelId: model.modelId });
         const node = graph.nodes.find((item) => item.nodeId === 'Structured');
         node.catchError = caught;
-        if (!node.outputs.some((output) => output.id === 'system_error_text')) {
-          node.outputs.push({
-            id: 'system_error_text',
-            key: 'system_error_text',
-            label: 'errorText',
-            type: 'error',
-            valueType: 'string'
+        if (caught) {
+          if (!node.outputs.some((output) => output.id === 'system_error_text')) {
+            node.outputs.push({
+              id: 'system_error_text',
+              key: 'system_error_text',
+              label: 'errorText',
+              type: 'error',
+              valueType: 'string'
+            });
+          }
+          graph.nodes.push(
+            fixtureNode({ kind: 'answer', id: 'Caught', values: { text: 'CAUGHT' } })
+          );
+          graph.edges.push({
+            ...fixtureEdge({ source: 'Structured', target: 'Caught' }),
+            sourceHandle: 'Structured-source_catch-right'
           });
         }
-        graph.nodes.push(fixtureNode({ kind: 'answer', id: 'Caught', values: { text: 'CAUGHT' } }));
-        graph.edges.push({
-          ...fixtureEdge({ source: 'Structured', target: 'Caught' }),
-          sourceHandle: 'Structured-source_catch-right'
-        });
         const appId = await c.create(`model-error-${kind}-${caught}`, graph);
         const chatId = `${c.run}-${kind}-${caught}`;
         const before = model.calls.length;

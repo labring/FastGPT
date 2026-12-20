@@ -4,6 +4,13 @@ import { success } from '../../../support/scenario.mjs';
 import { workflowItemScenario } from './workflow-api.mjs';
 import { fixtureEdge, fixtureNode, toDebugRuntimeGraph } from './workflow-fixtures.mjs';
 
+// 关闭捕获时一并移除异常出口及其引用，保持正常出口和待测的失败路径。
+function disableCatch(graph) {
+  graph.nodes.find((node) => node.nodeId === 'Fail').catchError = false;
+  graph.nodes = graph.nodes.filter((node) => node.nodeId !== 'Caught');
+  graph.edges = graph.edges.filter((edge) => edge.target !== 'Caught');
+}
+
 const handlers = {
   async C1(context) {
     const c = await workflowItemScenario(context);
@@ -43,11 +50,11 @@ const handlers = {
     for (const mode of ['caught', 'uncaught', 'success']) {
       const graph = await c.load('error-routing');
       const source = graph.nodes.find((node) => node.nodeId === 'Fail');
-      source.catchError = mode !== 'uncaught';
       if (mode === 'success')
         source.inputs.find((input) => input.key === 'system_httpReqUrl').value =
           context.fixture.workflowRuntime.gateUrl + '/count';
       if (mode === 'uncaught') {
+        disableCatch(graph);
         // 独立旁路成功不能覆盖另一条入边的失败，汇合和它的下游都不能执行。
         graph.nodes.push(
           ...['Side', 'Tail'].map((id) =>
@@ -95,14 +102,7 @@ const handlers = {
       for (const empty of [false, true]) {
         const graph = await c.load(name);
         const values = empty ? [] : [0, false, ''];
-        const input = graph.nodes
-          .find((node) => node.nodeId === 'Container')
-          .inputs.find(
-            (input) =>
-              Array.isArray(input.value) && input.value.length === 3 && input.value[0] === 0
-          );
-        assert.ok(input, '模板需包含显式容器输入数组');
-        input.value = values;
+        graph.chatConfig.variables.find((v) => v.key === 'items').defaultValue = values;
         const appId = await c.create(name + '-' + empty, graph);
         const chatId = c.run + '-' + name + '-' + empty;
         const result = await c.complete(appId, { chatId, stream: true });
@@ -315,7 +315,7 @@ const handlers = {
     assert.equal((await c.persisted(appId, fast)).chats[0].variables.a, 'FAST');
     assert.equal((await c.persisted(appId, slow)).chats[0].variables.a, 'SLOW');
     const failing = await c.load('error-routing');
-    failing.nodes.find((node) => node.nodeId === 'Fail').catchError = false;
+    disableCatch(failing);
     const recoveryId = await c.create('failure-recovery', failing);
     await c.complete(recoveryId, { chatId: c.run + '-failed', stream: true });
     assert.equal((await c.persisted(recoveryId, c.run + '-failed')).chats[0].errorCount, 1);

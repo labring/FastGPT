@@ -257,17 +257,14 @@ await runNodeCase('FG-APP-WORKFLOW-066', {
         s.runWithContext(parent.getChildContext({ fileContext: child }), async () => {
           const paused = await s.runWorkflow(data);
           assert.equal(paused.workflowInteractiveResponse.type, 'userInput');
-          const interactive = paused.workflowInteractiveResponse;
+          const { createWorkflowCheckpointContext } = s.load(
+            'packages/service/core/workflow/checkpoint/context.ts'
+          );
+          const checkpoint = paused.workflowSuspendResult;
+          assert.ok(checkpoint);
           const resumed = await s.runWorkflow({
             ...data,
-            runtimeNodes: paused.debugResponse.memoryNodes.map((node) => ({
-              ...node,
-              isEntry: interactive.entryNodeIds.includes(node.nodeId)
-            })),
-            runtimeEdges: s
-              .load('packages/global/core/workflow/runtime/utils.ts')
-              .storeEdges2RuntimeEdges(graph.edges, interactive),
-            lastInteractive: interactive,
+            checkpointContext: createWorkflowCheckpointContext({ checkpoint }),
             query: [
               {
                 type: 'text',

@@ -37,6 +37,7 @@ export async function workflowService(context, c) {
     'packages/dal/db/runtime.ts',
     'packages/service/common/db/dalRuntime.ts',
     'packages/service/common/mongo/index.ts',
+    'packages/service/common/s3/index.ts',
     'projects/app/src/service/common/system/index.ts',
     'packages/global/core/workflow/runtime/utils.ts',
     'packages/global/common/workflow/runtime.ts',
@@ -208,6 +209,7 @@ export async function workflowService(context, c) {
   const system = load('projects/app/src/service/common/system/index.ts');
   await stage('system-module-loaded');
   await system.getInitConfig();
+  load('packages/service/common/s3/index.ts').initS3Buckets();
   await stage('system-initialized');
   const runtime = {
     ...load('packages/global/core/workflow/runtime/utils.ts'),
