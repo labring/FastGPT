@@ -1,6 +1,7 @@
 import {
   sql,
   type ExpressionBuilder,
+  type GeneratedAlways,
   type InsertObject,
   type Kysely,
   type RawBuilder,
@@ -10,7 +11,7 @@ import {
 } from 'kysely';
 import type z from 'zod';
 import { isValidEntityId, normalizeEntityId } from '@fastgpt/global/common/string/entityId';
-import { replaceRegChars } from '@fastgpt/global/common/string/tools';
+import { hashStr, replaceRegChars } from '@fastgpt/global/common/string/tools';
 import { RepositoryBase } from '../base';
 import {
   DbConfigurationError,
@@ -59,6 +60,18 @@ export const sqlOceanBaseBinary = (value: string): RawBuilder<Buffer> =>
  */
 export const sqlOceanBaseJsonLiteral = (jsonText: string): RawBuilder<string> =>
   sql<string>`CAST(CONVERT(${Buffer.from(jsonText, 'utf8')} USING utf8mb4) AS JSON)`;
+
+/**
+ * 将 JSON 值按 UTF-8 字节绑定并显式转换为 `JSON`，规避 `NO_BACKSLASH_ESCAPES` 下反斜杠翻倍或 `ER_INVALID_JSON_TEXT`。
+ * 遇到不可序列化的顶层值（如 `undefined`、函数、Symbol）时 fail-closed 抛 `TypeError`；可空列需由调用方显式传 `null`。
+ */
+export const sqlOceanBaseJson = (value: unknown): RawBuilder<string> => {
+  const serialized = JSON.stringify(value);
+  if (serialized === undefined) {
+    throw new TypeError('sqlOceanBaseJson value must be JSON-serializable');
+  }
+  return sqlOceanBaseJsonLiteral(serialized);
+};
 
 export const assertValidOceanBaseChunkSize = (chunkSize: number): void => {
   if (
@@ -269,6 +282,26 @@ export function* buildOceanBaseTimezoneChunks({
     };
   }
 }
+
+export type OceanBaseGeneratedAlways<T> = GeneratedAlways<T>;
+
+/**
+ * 构造「`SHA2(..., 256)` 摘要列定位索引 + 原文列 `CAST(... AS BINARY)` 逐字节复验」精确等值条件，
+ * 支持无界长度业务键并规避 `utf8mb4_bin` `PAD SPACE` 与 `NO_BACKSLASH_ESCAPES`。
+ */
+export const sqlOceanBaseExactSha256Match = ({
+  hashColumn,
+  valueColumn,
+  value
+}: {
+  hashColumn: string;
+  valueColumn: string;
+  value: string;
+}): RawBuilder<SqlBool> => {
+  const validHashCol = assertOceanBaseIdentifier(hashColumn, 'SHA-256 hash column');
+  const validValueCol = assertOceanBaseIdentifier(valueColumn, 'SHA-256 value column');
+  return sql<SqlBool>`(${sql.ref(validHashCol)} = ${sqlOceanBaseUtf8Bin(hashStr(value))} AND CAST(${sql.ref(validValueCol)} AS BINARY) = ${sqlOceanBaseBinary(value)})`;
+};
 
 const assertBitmaskColumn = (column: string): string =>
   assertOceanBaseIdentifier(column, 'bitmask column');

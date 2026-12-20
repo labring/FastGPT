@@ -35,6 +35,8 @@ import {
   sqlCaseInsensitiveContains,
   sqlLikeWithEscape,
   sqlOceanBaseBinary,
+  sqlOceanBaseExactSha256Match,
+  sqlOceanBaseJson,
   sqlOceanBaseUtf8Bin
 } from '@fastgpt/dal/db/oceanbase/base';
 import { closeDbRuntime, configureDbRuntime, DbRuntime } from '@fastgpt/dal/db/runtime';
@@ -1914,5 +1916,52 @@ describe('@fastgpt/dal/db/oceanbase/base live OceanBase primitives', () => {
     expect(parseOceanBaseTinyIntBoolean(1)).toBe(true);
     expect(parseOceanBaseTinyIntBoolean(2)).toBe(2);
     expect(parseOceanBaseTinyIntBoolean('1')).toBe('1');
+  });
+
+  it('compiles sqlOceanBaseJson with UTF-8 Buffer binding and explicit JSON cast, rejecting non-serializable values', () => {
+    const { db } = createMockOceanBaseKysely(() => ({ rows: [] }));
+    const payload = { text: 'a\\b"c\'%!😀', nested: [1, null, true] };
+    const compiled = sqlOceanBaseJson(payload).compile(db);
+    expect(compiled.sql).toBe('CAST(CONVERT(? USING utf8mb4) AS JSON)');
+    expect(compiled.parameters).toEqual([Buffer.from(JSON.stringify(payload), 'utf8')]);
+
+    const compiledNull = sqlOceanBaseJson(null).compile(db);
+    expect(compiledNull.sql).toBe('CAST(CONVERT(? USING utf8mb4) AS JSON)');
+    expect(compiledNull.parameters).toEqual([Buffer.from('null', 'utf8')]);
+
+    expect(() => sqlOceanBaseJson(undefined)).toThrow(TypeError);
+    expect(() => sqlOceanBaseJson(() => 'nope')).toThrow(TypeError);
+    expect(() => sqlOceanBaseJson(Symbol('nope'))).toThrow(TypeError);
+  });
+
+  it('compiles sqlOceanBaseExactSha256Match with validated identifiers, hash digest, and binary value binding', () => {
+    const { db } = createMockOceanBaseKysely(() => ({ rows: [] }));
+    const value = 'key\\with space ';
+    const compiled = sqlOceanBaseExactSha256Match({
+      hashColumn: 'pays.order_id_sha256',
+      valueColumn: 'pays.order_id',
+      value
+    }).compile(db);
+    expect(compiled.sql).toBe(
+      '(`pays`.`order_id_sha256` = CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin AND CAST(`pays`.`order_id` AS BINARY) = CAST(? AS BINARY))'
+    );
+    expect(compiled.parameters).toEqual([
+      Buffer.from(hashStr(value), 'utf8'),
+      Buffer.from(value, 'utf8')
+    ]);
+    expect(() =>
+      sqlOceanBaseExactSha256Match({
+        hashColumn: 'bad col; DROP TABLE pays',
+        valueColumn: 'order_id',
+        value
+      })
+    ).toThrow(RangeError);
+    expect(() =>
+      sqlOceanBaseExactSha256Match({
+        hashColumn: 'order_id_sha256',
+        valueColumn: 'bad-col',
+        value
+      })
+    ).toThrow(RangeError);
   });
 });
