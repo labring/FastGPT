@@ -69,7 +69,8 @@ const getMutationScope = (
       filter: { scope: ModelScopeEnum.system }
     };
   }
-  const { teamId, tmbId } = owner;
+  const teamId = normalizeEntityId(String(owner.teamId));
+  const tmbId = normalizeEntityId(String(owner.tmbId));
   return {
     context: { scope: ModelScopeEnum.team, teamId },
     filter: { scope: ModelScopeEnum.team, teamId, tmbId }
@@ -79,7 +80,7 @@ const getMutationScope = (
 /** 渠道按 system / 成员分组路由；system 渠道不按成员分组，tmbId 不参与路由。 */
 const getChannelScope = (owner: ModelMutationOwner) =>
   owner.channelType === 'team'
-    ? { channelType: 'team' as const, tmbId: owner.tmbId }
+    ? { channelType: 'team' as const, tmbId: normalizeEntityId(String(owner.tmbId)) }
     : { channelType: 'system' as const, tmbId: '' };
 
 /** 提交后刷新本地目录；跨实例一致性由事务中的目录修订号负责，不再删除所有成员的权限缓存。 */
@@ -189,10 +190,13 @@ export const updateModelStatus = async ({
   // 只有已完成团队 owner/root 鉴权的引用替换入口使用团队级写入。
   const { context, filter } =
     'allTeamMembers' in owner
-      ? {
-          context: { scope: ModelScopeEnum.team, teamId: owner.teamId } satisfies ModelCatalogScope,
-          filter: { scope: ModelScopeEnum.team, teamId: owner.teamId } satisfies AIModelScopeFilter
-        }
+      ? (() => {
+          const teamId = normalizeEntityId(String(owner.teamId));
+          return {
+            context: { scope: ModelScopeEnum.team, teamId } satisfies ModelCatalogScope,
+            filter: { scope: ModelScopeEnum.team, teamId } satisfies AIModelScopeFilter
+          };
+        })()
       : getMutationScope(owner);
   const { changedModels } = await runModelTransactionWithIssueScan(
     context,

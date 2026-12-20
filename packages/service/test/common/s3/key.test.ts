@@ -236,5 +236,19 @@ describe('authorized S3 object key helpers', () => {
     expect(isAuthorizedTempFileS3Key({ key: 'dataset/team-1/demo.pdf', teamId: 'team-1' })).toBe(
       false
     );
+
+    const hexTeamId = '6b23a389681a1ecb8ac18a01';
+    expect(
+      isAuthorizedTempFileS3Key({
+        key: `temp/${hexTeamId}/query.png`,
+        teamId: hexTeamId.toUpperCase()
+      })
+    ).toBe(true);
+    expect(
+      isAuthorizedTempFileS3Key({
+        key: `temp/${hexTeamId}/query.png`,
+        teamId: '6b23a389681a1ecb8ac18a02'
+      })
+    ).toBe(false);
   });
 });

@@ -3,6 +3,9 @@ import { AIModelDataSchema } from '@fastgpt/global/core/ai/model/schema';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AIModelCatalogRepoToken } from '@fastgpt/dal/db/repos/aiModelCatalog/repo';
+import { modelIssueScanMQService } from '@fastgpt/dal/redis/bullmq/services/modelIssueScan';
+import { withChannelWriteLock } from '@fastgpt/service/core/ai/model/channel/lock';
+import { LeaseCache } from '@fastgpt/dal/redis/caches/lease';
 import { findDeletedModelSummaries } from '@fastgpt/service/core/ai/model/deleted';
 import { formatDbModelToRuntimeModel } from '@fastgpt/service/core/ai/model/runtime';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
@@ -1117,6 +1120,62 @@ describe('team model writes', () => {
         expect(await countAIModelDocs({ _id: a.modelId, deleteTime: null })).toBe(0);
       } finally {
         addAuditSpy.mockRestore();
+      }
+    });
+
+    it('normalizes uppercase teamId and tmbId for model issue scan delivery and channel write lock', async () => {
+      const a = await createModel({ ...owner, modelData: draft });
+      const deliverSpy = vi
+        .spyOn(modelIssueScanMQService, 'deliverPending')
+        .mockResolvedValue(undefined);
+      const leaseSpy = vi
+        .spyOn(LeaseCache.prototype, 'withConcurrency')
+        .mockImplementation(async ({ fn }) =>
+          fn({ signal: new AbortController().signal, assertValid: () => {} })
+        );
+      proxy.rename.mockClear();
+
+      try {
+        await updateModel({
+          channelType: 'team',
+          teamId: teamId.toUpperCase(),
+          tmbId: tmbId.toUpperCase(),
+          modelId: a.modelId.toUpperCase(),
+          modelData: { ...draft, model: 'upper-owner-renamed' }
+        });
+        expect(proxy.rename).toHaveBeenCalledWith(
+          expect.objectContaining({
+            channelType: 'team',
+            tmbId
+          })
+        );
+
+        await updateModelStatus({
+          channelType: 'team',
+          teamId: teamId.toUpperCase(),
+          tmbId: tmbId.toUpperCase(),
+          modelIds: [a.modelId.toUpperCase()],
+          isActive: false
+        });
+        expect(deliverSpy).toHaveBeenCalledWith(
+          { scope: ModelScopeEnum.team, teamId },
+          expect.anything()
+        );
+
+        await withChannelWriteLock({
+          channelId: 7,
+          channelType: 'team',
+          tmbId: tmbId.toUpperCase(),
+          fn: async () => 'ok'
+        });
+        expect(leaseSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            key: `model-channel-write:team:${tmbId}:7`
+          })
+        );
+      } finally {
+        deliverSpy.mockRestore();
+        leaseSpy.mockRestore();
       }
     });
   });

@@ -453,7 +453,7 @@ export async function filterCollectionByKeyValueTags({
     }
 
     const collections = await injectRepo(DatasetCollectionRepoToken).listTagPrefilterCandidates({
-      teamId: String(teamId),
+      teamId: normalizedTeamId,
       datasetId: String(dsId),
       ...(requiredAllTagIds !== undefined ? { requiredAllTagIds } : {}),
       ...(anyTagIds !== undefined ? { anyTagIds } : {}),

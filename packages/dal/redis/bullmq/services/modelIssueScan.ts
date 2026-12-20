@@ -1,5 +1,6 @@
 import { DelayedError } from 'bullmq';
 import type { PendingModelIssueScan } from '@fastgpt/dal/db/repos/aiModelCatalog/repo.type';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import type { ModelIssueStatus } from '@fastgpt/global/core/ai/model/issue';
 import { LeaseCache, RedisLeaseUnavailableError, type RedisLeaseContext } from '../../caches';
 import { bullMQ, type BullMQBinding } from '../binding';
@@ -54,8 +55,15 @@ const getRevisions = (data?: ModelIssueScanJobData) => [
 const getJobId = (dedupId: string, revision: number) =>
   `scan-${encodeURIComponent(dedupId)}-${revision}`;
 
-const getDedupId = (scope: ModelIssueScanScope) =>
-  scope.scope === 'system' ? 'system' : `team:${scope.teamId}`;
+const normalizeScanScope = (scope: ModelIssueScanScope): ModelIssueScanScope =>
+  scope.scope === 'system'
+    ? { scope: 'system' }
+    : { scope: 'team', teamId: normalizeEntityId(String(scope.teamId)) };
+
+const getDedupId = (scope: ModelIssueScanScope) => {
+  const normalized = normalizeScanScope(scope);
+  return normalized.scope === 'system' ? 'system' : `team:${normalized.teamId}`;
+};
 
 /** 记录真实变更时间，重放时按原截止时间划分窗口，避免延迟配置变更影响既有任务。 */
 export const getModelIssueScanTiming = () => {
@@ -129,7 +137,8 @@ export class ModelIssueScanMQService {
   }
 
   /** 去重键只指向尚可合并的任务。接手后的任务按首个修订号定位，包含退避中的重试。 */
-  async deliverPending(scope: ModelIssueScanScope, outbox: Pick<ScanOutbox, 'load'>) {
+  async deliverPending(rawScope: ModelIssueScanScope, outbox: Pick<ScanOutbox, 'load'>) {
+    const scope = normalizeScanScope(rawScope);
     const dedupId = getDedupId(scope);
     await this.withEnqueueLease(dedupId, async (lease) => {
       const batches = await outbox.load();
@@ -239,10 +248,11 @@ export class ModelIssueScanMQService {
             if (!current) throw new Error('Running model issue scan job is missing');
 
             const { delta, reconciliation } = current.data;
-            const scope: ModelIssueScanScope =
+            const scope: ModelIssueScanScope = normalizeScanScope(
               current.data.scope === 'system'
                 ? { scope: 'system' }
-                : { scope: 'team', teamId: current.data.teamId };
+                : { scope: 'team', teamId: current.data.teamId }
+            );
             const now = Date.now();
             // BullMQ 已按最早截止时间激活 Job；只有后续窗口需要单独判断。
             const pendingDelta = reconciliation && delta && delta.dueAt > now ? delta : undefined;
