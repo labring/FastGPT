@@ -11,22 +11,6 @@ function disableCatch(graph) {
   graph.edges = graph.edges.filter((edge) => edge.target !== 'Caught');
 }
 
-// 容器数组输入是引用端口，通过内部变量传递原始数组，保留空数组和各类假值。
-function bindContainerItems(graph, values) {
-  const input = graph.nodes
-    .find((node) => node.nodeId === 'Container')
-    .inputs.find((input) => ['loopRunInputArray', 'loopInputArray'].includes(input.key));
-  graph.chatConfig.variables.push({
-    key: 'items',
-    label: 'Items',
-    description: '',
-    type: 'internal',
-    valueType: 'arrayAny',
-    defaultValue: values ?? input.value
-  });
-  input.value = ['VARIABLE_NODE_ID', 'items'];
-}
-
 const handlers = {
   async C1(context) {
     const c = await workflowItemScenario(context);
@@ -118,7 +102,7 @@ const handlers = {
       for (const empty of [false, true]) {
         const graph = await c.load(name);
         const values = empty ? [] : [0, false, ''];
-        bindContainerItems(graph, values);
+        graph.chatConfig.variables.find((v) => v.key === 'items').defaultValue = values;
         const appId = await c.create(name + '-' + empty, graph);
         const chatId = c.run + '-' + name + '-' + empty;
         const result = await c.complete(appId, { chatId, stream: true });
@@ -158,7 +142,6 @@ const handlers = {
         c.record('容器参数与实际输入输出', { name, values, starts, ends, container });
       }
     const breakGraph = await c.load('loop-break');
-    bindContainerItems(breakGraph);
     const breakId = await c.create('loop-break', breakGraph);
     const breaking = await c.complete(breakId, { chatId: c.run + '-break', stream: true });
     success(breaking);
@@ -221,7 +204,6 @@ const handlers = {
     const stored = await c.persisted(appId, c.run + '-debug');
     assert.equal(stored.rows.length, 0);
     const containerGraph = await c.load('parallel-container');
-    bindContainerItems(containerGraph);
     const containerId = await c.create('debug-child-stages', containerGraph);
     let state = {
       ...toDebugRuntimeGraph(containerGraph),

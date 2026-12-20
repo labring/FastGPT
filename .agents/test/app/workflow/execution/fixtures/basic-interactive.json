@@ -443,6 +443,20 @@
           "description": "workflow:form_input_result_tip",
           "valueType": "object",
           "type": "static"
+        },
+        {
+          "id": "name",
+          "key": "name",
+          "type": "static",
+          "valueType": "string",
+          "label": "name"
+        },
+        {
+          "id": "count",
+          "key": "count",
+          "type": "static",
+          "valueType": "number",
+          "label": "count"
         }
       ],
       "nodeId": "Form",

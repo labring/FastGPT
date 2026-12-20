@@ -94,7 +94,8 @@
           "required": true,
           "label": "workflow:loop_run_input_array",
           "value": [
-            "one"
+            "VARIABLE_NODE_ID",
+            "items"
           ]
         },
         {
@@ -357,6 +358,13 @@
           "description": "workflow:form_input_result_tip",
           "valueType": "object",
           "type": "static"
+        },
+        {
+          "id": "value",
+          "key": "value",
+          "type": "static",
+          "valueType": "string",
+          "label": "value"
         }
       ],
       "nodeId": "Form",
@@ -539,6 +547,17 @@
             1
           ]
         },
+        "required": false
+      },
+      {
+        "key": "items",
+        "label": "items",
+        "description": "",
+        "type": "internal",
+        "valueType": "arrayAny",
+        "defaultValue": [
+          "one"
+        ],
         "required": false
       }
     ]

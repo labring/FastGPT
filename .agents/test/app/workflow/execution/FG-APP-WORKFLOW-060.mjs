@@ -247,7 +247,9 @@ await runNodeCase('FG-APP-WORKFLOW-060', {
         const written = persisted.rows.filter((row) => row.data.nodeId === id);
         assert.ok(written.length, `${id} 必须通过真实 writer 持久化`);
         assert.equal(new Set(written.map((row) => row.data.id)).size, 1);
-        assert.ok(written.every((row) => row.chatItemDataId === `${c.run}-response`));
+        assert.ok(
+          written.every((row) => row.chatId === run && row.chatItemDataId === `${run}-response`)
+        );
       }
       c.record('工具调用/完成顺序与父差量', { order, ...result });
     }
