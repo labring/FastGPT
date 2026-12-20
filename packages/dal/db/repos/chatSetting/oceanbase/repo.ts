@@ -124,6 +124,23 @@ export class OceanBaseChatSettingRepository
       return null;
     }
 
+    if (tx !== undefined) {
+      // OceanBase 默认 READ COMMITTED，事务内读-改-写（如 Pro selectedToolsPatch 并发合并）需先锁主行，
+      // 与 MongoDB 快照写冲突重试对齐；加锁顺序固定为 chat_settings → chat_setting_quick_apps 避免死锁。
+      const parentRow = await executor
+        .selectFrom(ChatSettingTableName)
+        .select(CHAT_SETTING_PARENT_SELECT_COLUMNS)
+        .where('team_id', '=', normalizedTeamId)
+        .limit(1)
+        .forUpdate()
+        .executeTakeFirst();
+      if (parentRow === undefined) {
+        return null;
+      }
+      const quickAppIds = await this.fetchQuickAppIds(executor, parentRow._id);
+      return this.parseNullable(this.mapDomainRow(parentRow, quickAppIds));
+    }
+
     const joinedRows = await executor
       .selectFrom((eb) =>
         eb

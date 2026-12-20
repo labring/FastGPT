@@ -1,5 +1,4 @@
-import { createHash } from 'node:crypto';
-import { sql, type Kysely, type SelectQueryBuilder } from 'kysely';
+import { sql, type Kysely, type SelectQueryBuilder, type SqlBool } from 'kysely';
 import type z from 'zod';
 import {
   createEntityId,
@@ -18,11 +17,14 @@ import type { AppModelIssue } from '@fastgpt/global/core/ai/model/issue';
 import {
   compareOceanBaseUtf8,
   DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
+  DEFAULT_OCEANBASE_MAX_BIND_PARAMS,
   escapeOceanBaseLikePattern,
+  hashOceanBaseUtf8Sha256,
   OceanBaseRepositoryBase,
   parseOceanBaseJsonColumn,
   parseOceanBaseTinyIntBoolean,
-  sqlLikeWithEscape
+  sqlLikeWithEscape,
+  sqlOceanBaseUtf8Bin
 } from '../../../oceanbase/base';
 import { clampQueryLimit, clampQueryOffset, resolveEntityIdScope } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
@@ -118,6 +120,8 @@ const APP_FIELD_SET = new Set<string>(AppFieldNames);
 const LARGE_IN_BUDGET_THRESHOLD = 1_200;
 const LARGE_IN_CHUNK_SIZE = 400;
 const DELETION_ROOT_BATCH_SIZE = 100;
+// app_ancestors / app_model_issues 每行 5 列：按单条 INSERT ≤ 1,500 参数控批。
+const APP_SUBTABLE_INSERT_CHUNK_SIZE = 300;
 
 const APP_FULL_COLUMNS = [
   '_id',
@@ -291,12 +295,6 @@ const APP_FIELD_TO_SQL_COLUMNS: Record<AppField, readonly (keyof AppSelectableRo
   deleteTime: ['delete_time']
 };
 
-const sha256Hex = (value: string): string =>
-  createHash('sha256').update(value, 'utf8').digest('hex');
-
-const toBinaryUtf8Expr = (value: string) =>
-  sql`CONVERT(${Buffer.from(value, 'utf8')} USING utf8mb4) COLLATE utf8mb4_bin`;
-
 const mapIntroColumn = (intro: string | null, introIsNull: number): string | null | undefined => {
   if (intro !== null) {
     return intro;
@@ -317,7 +315,12 @@ const mapUpdateTimeColumn = (
 const mapFullRow = (
   row: Omit<
     AppSelectableRow,
-    'has_scheduled_trigger_config' | 'model_issues_json' | 'has_model_issues'
+    | 'has_scheduled_trigger_config'
+    | 'model_issues_json'
+    | 'has_model_issues'
+    | 'pin_rank'
+    | 'pin_sort_time'
+    | 'is_deleted'
   >
 ) => ({
   _id: row._id,
@@ -646,7 +649,8 @@ export class OceanBaseAppRepository
       return null;
     }
 
-    if (filter.types !== undefined && filter.types.length === 0) {
+    const types = filter.types !== undefined ? [...new Set(filter.types)] : undefined;
+    if (types !== undefined && types.length === 0) {
       return null;
     }
 
@@ -726,7 +730,7 @@ export class OceanBaseAppRepository
 
     return {
       teamId,
-      types: filter.types,
+      types,
       excludeHidden: Boolean(filter.excludeHidden),
       tmbIds,
       scopedIds,
@@ -819,14 +823,10 @@ export class OceanBaseAppRepository
   ): SelectQueryBuilder<AppDatabase, typeof AppTableName, TO> {
     let q = query;
     if (pinnedFirst) {
-      q = q.orderBy(sql`CASE WHEN ${sql.ref('is_pinned')} = 1 THEN 1 ELSE 0 END`, 'desc');
+      // 走生成列 pin_rank / pin_sort_time + fg_app_team_pin_sort_id，消除 ORDER BY CASE WHEN 额外排序。
+      q = q.orderBy('pin_rank', 'desc');
       if (sort === undefined) {
-        return q
-          .orderBy(
-            sql`CASE WHEN ${sql.ref('is_pinned')} = 1 THEN ${sql.ref('pinned_at')} ELSE ${sql.ref('update_time')} END`,
-            'desc'
-          )
-          .orderBy('_id', 'desc');
+        return q.orderBy('pin_sort_time', 'desc').orderBy('_id', 'desc');
       }
     }
 
@@ -836,12 +836,25 @@ export class OceanBaseAppRepository
   }
 
   private totalListFilterParams(normalized: NormalizedListFilter): number {
-    const parentCount =
-      normalized.parentScope?.kind === 'parentIds' ||
-      normalized.parentScope?.kind === 'rootOrParentIds'
-        ? normalized.parentScope.parentIds.length
-        : 0;
-    return (normalized.scopedIds?.length ?? 0) + (normalized.tmbIds?.length ?? 0) + parentCount;
+    const parentCount = (() => {
+      switch (normalized.parentScope?.kind) {
+        case 'singleParent':
+          return 1;
+        case 'parentIds':
+        case 'rootOrParentIds':
+          return normalized.parentScope.parentIds.length;
+        default:
+          return 0;
+      }
+    })();
+    return (
+      1 +
+      (normalized.types?.length ?? (normalized.excludeHidden ? 1 : 0)) +
+      (normalized.scopedIds?.length ?? (normalized.excludeAppId !== undefined ? 1 : 0)) +
+      (normalized.tmbIds?.length ?? 0) +
+      parentCount +
+      (normalized.searchKey !== undefined ? 2 : 0)
+    );
   }
 
   /** 当 `allowedIds`/`appIds`/`tmbIds`/`parentIds` 总绑定参数超预算时按最大维度分片扫描，避免触发 SeekDB 占位符上限/OOM。 */
@@ -897,15 +910,26 @@ export class OceanBaseAppRepository
       return 'parent';
     })();
 
+    const fixedParams =
+      1 +
+      (baseFilter.types?.length ?? (baseFilter.excludeHidden ? 1 : 0)) +
+      (baseFilter.excludeAppId !== undefined ? 1 : 0) +
+      (baseFilter.parentScope?.kind === 'singleParent' ? 1 : 0) +
+      (baseFilter.searchKey !== undefined ? 2 : 0);
+    const dynamicChunkSize = Math.max(
+      1,
+      Math.min(LARGE_IN_CHUNK_SIZE, DEFAULT_OCEANBASE_MAX_BIND_PARAMS - fixedParams)
+    );
+
     const chunks: Array<() => NormalizedListFilter> = (() => {
       if (chunkTarget === 'scoped' && normalized.scopedIds) {
-        return this.chunkBatch(normalized.scopedIds, LARGE_IN_CHUNK_SIZE).map((chunk) => () => ({
+        return this.chunkBatch(normalized.scopedIds, dynamicChunkSize).map((chunk) => () => ({
           ...baseFilter,
           scopedIds: chunk
         }));
       }
       if (chunkTarget === 'tmb' && normalized.tmbIds) {
-        return this.chunkBatch(normalized.tmbIds, LARGE_IN_CHUNK_SIZE).map((chunk) => () => ({
+        return this.chunkBatch(normalized.tmbIds, dynamicChunkSize).map((chunk) => () => ({
           ...baseFilter,
           tmbIds: chunk
         }));
@@ -915,7 +939,7 @@ export class OceanBaseAppRepository
         normalized.parentScope?.kind === 'rootOrParentIds'
           ? normalized.parentScope.parentIds
           : [];
-      return this.chunkBatch(parentIds, LARGE_IN_CHUNK_SIZE).map((chunk) => () => ({
+      return this.chunkBatch(parentIds, dynamicChunkSize).map((chunk) => () => ({
         ...baseFilter,
         parentScope:
           normalized.parentScope?.kind === 'rootOrParentIds'
@@ -995,6 +1019,7 @@ export class OceanBaseAppRepository
     }
     await this.insertChunked({
       table: AppAncestorTableName,
+      chunkSize: APP_SUBTABLE_INSERT_CHUNK_SIZE,
       rows: uniqueAncestors.map((ancestorId, depth) => ({
         app_id: appId,
         team_id: teamId,
@@ -1023,6 +1048,7 @@ export class OceanBaseAppRepository
     }
     await this.insertChunked({
       table: AppModelIssueTableName,
+      chunkSize: APP_SUBTABLE_INSERT_CHUNK_SIZE,
       rows: modelIssues.map((issue, seq) => ({
         app_id: appId,
         seq,
@@ -1039,22 +1065,11 @@ export class OceanBaseAppRepository
     return (async function* (self: OceanBaseAppRepository) {
       let lastId: string | undefined;
       while (true) {
+        // 拆成覆盖索引游标扫 + 主键批量核验父行软删状态，避免 SeekDB 对 NOT EXISTS 编译为双侧全扫 ANTI JOIN。
         let query = executor
           .selectFrom(AppTableName)
-          .select(['_id', 'team_id'])
-          .where('delete_time', 'is not', null)
-          .where((eb) =>
-            eb.not(
-              eb.exists((sub) =>
-                sub
-                  .selectFrom(`${AppTableName} as p`)
-                  .select(sql<number>`1`.as('matched'))
-                  .whereRef('p._id', '=', `${AppTableName}.parent_id`)
-                  .whereRef('p.team_id', '=', `${AppTableName}.team_id`)
-                  .where('p.delete_time', 'is not', null)
-              )
-            )
-          )
+          .select(['_id', 'team_id', 'parent_id'])
+          .where('is_deleted', '=', 1)
           .orderBy('_id', 'asc')
           .limit(DELETION_ROOT_BATCH_SIZE);
         if (lastId !== undefined) {
@@ -1064,7 +1079,27 @@ export class OceanBaseAppRepository
         if (rows.length === 0) {
           break;
         }
+        const uniqueParentIds = toUniqueEntityIds(
+          rows
+            .map((row) => row.parent_id)
+            .filter((parentId): parentId is string => parentId !== null)
+        );
+        const deletedParentKeys = new Set<string>();
+        if (uniqueParentIds.length > 0) {
+          const deletedParents = await executor
+            .selectFrom(AppTableName)
+            .select(['_id', 'team_id'])
+            .where('_id', 'in', uniqueParentIds)
+            .where('is_deleted', '=', 1)
+            .execute();
+          for (const parent of deletedParents) {
+            deletedParentKeys.add(`${parent.team_id}:${parent._id}`);
+          }
+        }
         for (const row of rows) {
+          if (row.parent_id !== null && deletedParentKeys.has(`${row.team_id}:${row.parent_id}`)) {
+            continue;
+          }
           const normalizedId = self.tryNormalizeId(row._id);
           const normalizedTeamId = self.tryNormalizeId(row.team_id);
           if (normalizedId !== null && normalizedTeamId !== null) {
@@ -2740,8 +2775,13 @@ export class OceanBaseAppRepository
     const safeOffset = clampQueryOffset(offset);
     const safeLimit = Math.trunc(limit);
     const columns = includePinnedFields ? PINNED_LIST_ITEM_COLUMNS : BASE_LIST_ITEM_COLUMNS;
+    const totalParams = this.totalListFilterParams(normalized);
+    // pinnedFirst 单语句 LEFT JOIN 会绑定两份过滤参数，预算按一半控制以保持单条 SQL ≤ 1,500 参数。
+    const chunkThreshold = pinnedFirst
+      ? Math.floor(LARGE_IN_BUDGET_THRESHOLD / 2)
+      : LARGE_IN_BUDGET_THRESHOLD;
 
-    if (this.totalListFilterParams(normalized) > LARGE_IN_BUDGET_THRESHOLD) {
+    if (totalParams > chunkThreshold) {
       const chunkedRows = await this.fetchListRowsChunked({
         normalized,
         fetchChunk: (chunkFilter) =>
@@ -2773,6 +2813,101 @@ export class OceanBaseAppRepository
       };
     }
 
+    if (pinnedFirst) {
+      // 单条 SQL LEFT JOIN 保证总数与当前页出自同一 MVCC 快照（等价 Mongo $facet），越界页仍保留真实 total。
+      // 通过回调参数 eb 内联派生表子查询，对齐 chatSetting 写法并避免 fastgpt/no-parallel-tx-session 误判。
+      const joinedRows = await executor
+        .selectFrom((eb) =>
+          this.applyNormalizedListFilter(
+            eb.selectFrom(AppTableName).select((sub) => sub.fn.countAll<string>().as('__total')),
+            normalized
+          ).as('c')
+        )
+        .leftJoin(
+          (eb) =>
+            this.applyListSort(
+              this.applyNormalizedListFilter(
+                eb.selectFrom(AppTableName).select(PINNED_LIST_ITEM_COLUMNS),
+                normalized
+              ),
+              sort,
+              true
+            )
+              .offset(safeOffset)
+              .limit(safeLimit)
+              .as('p'),
+          (join) => join.on(sql<SqlBool>`1 = 1`)
+        )
+        .select([
+          'c.__total',
+          'p._id',
+          'p.parent_id',
+          'p.avatar',
+          'p.type',
+          'p.name',
+          'p.intro',
+          'p.intro_is_null',
+          'p.tmb_id',
+          'p.create_time',
+          'p.update_time',
+          'p.update_time_is_null',
+          'p.plugin_data_json',
+          'p.inherit_permission',
+          'p.published_version_id',
+          'p.is_pinned',
+          'p.pinned_at'
+        ])
+        .execute();
+
+      const total = Number(joinedRows[0]?.__total ?? 0);
+      if (total === 0) {
+        return { list: [], total: 0 };
+      }
+
+      type JoinedPinnedRow = {
+        _id: string;
+        parent_id: string | null;
+        avatar: string | null;
+        type: string;
+        name: string | null;
+        intro: string | null;
+        intro_is_null: number;
+        tmb_id: string;
+        create_time: Date | null;
+        update_time: Date | null;
+        update_time_is_null: number;
+        plugin_data_json: unknown;
+        inherit_permission: number | null;
+        published_version_id: string | null;
+        is_pinned: number | null;
+        pinned_at: Date | null;
+      };
+      const matchedRows: JoinedPinnedRow[] = [];
+      for (const row of joinedRows) {
+        if (row._id !== null) {
+          matchedRows.push(row as JoinedPinnedRow);
+        }
+      }
+      if (matchedRows.length === 0) {
+        return { list: [], total };
+      }
+
+      const sortedPage = this.sortListRowsInMemory(matchedRows, sort, true);
+      return {
+        list: this.parseList(
+          sortedPage.map((row) => {
+            if (includePinnedFields) {
+              return mapListItemRow(row);
+            }
+            const { is_pinned: _p, pinned_at: _pa, ...base } = row;
+            return mapListItemRow(base);
+          }),
+          AppListItemReadSchema
+        ),
+        total
+      };
+    }
+
     const countRow = await this.applyNormalizedListFilter(
       executor.selectFrom(AppTableName).select((eb) => eb.fn.countAll<string>().as('total')),
       normalized
@@ -2785,7 +2920,7 @@ export class OceanBaseAppRepository
     const rows = await this.applyListSort(
       this.applyNormalizedListFilter(executor.selectFrom(AppTableName).select(columns), normalized),
       sort,
-      pinnedFirst
+      false
     )
       .offset(safeOffset)
       .limit(safeLimit)
@@ -3097,10 +3232,14 @@ export class OceanBaseAppRepository
               .selectFrom(AppModelIssueTableName)
               .select(sql<number>`1`.as('matched'))
               .whereRef(`${AppModelIssueTableName}.app_id`, '=', `${AppTableName}._id`)
-              .where(`${AppModelIssueTableName}.model_id_hash`, 'in', modelChunk.map(sha256Hex))
+              .where(
+                `${AppModelIssueTableName}.model_id_hash`,
+                'in',
+                modelChunk.map(hashOceanBaseUtf8Sha256)
+              )
               .where(
                 sql<boolean>`${sql.ref(`${AppModelIssueTableName}.model_id`)} IN (${sql.join(
-                  modelChunk.map(toBinaryUtf8Expr)
+                  modelChunk.map(sqlOceanBaseUtf8Bin)
                 )})`
               )
           )
@@ -3603,7 +3742,7 @@ export class OceanBaseAppRepository
       .where((eb) =>
         eb.or([
           eb('avatar', 'is', null),
-          sql<boolean>`BINARY ${sql.ref('avatar')} != BINARY ${toBinaryUtf8Expr(avatar)}`
+          sql<boolean>`BINARY ${sql.ref('avatar')} != BINARY ${sqlOceanBaseUtf8Bin(avatar)}`
         ])
       )
       .executeTakeFirst();
@@ -3764,6 +3903,7 @@ export class OceanBaseAppRepository
         if (ancestorRows.length > 0) {
           await this.insertChunked({
             table: AppAncestorTableName,
+            chunkSize: APP_SUBTABLE_INSERT_CHUNK_SIZE,
             rows: ancestorRows,
             tx: activeTx
           });

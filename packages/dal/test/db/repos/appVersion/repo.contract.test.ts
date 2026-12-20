@@ -250,13 +250,38 @@ describe('AppVersionRepository live contract (dual-engine MongoDB + OceanBase)',
           { appId: appId1, tmbId: tmbId1, edges: [false] },
           { appId: appId1, tmbId: tmbId1, referenceSnapshots: ['invalid'] },
           { appId: appId1, tmbId: tmbId1, resources: [42] },
-          { appId: appId1, tmbId: tmbId1, chatConfig: 'invalid-chat-config' }
+          { appId: appId1, tmbId: tmbId1, chatConfig: 'invalid-chat-config' },
+          { appId: appId1, tmbId: tmbId1, isAutoSave: true }
         ]) {
-          expect(CreateAppVersionWriteSchema.safeParse(invalidCreatePayload).success).toBe(false);
+          const parsedInvalid = CreateAppVersionWriteSchema.safeParse(invalidCreatePayload);
+          expect(parsedInvalid.success).toBe(false);
+          if ('isAutoSave' in invalidCreatePayload) {
+            expect(parsedInvalid.error?.issues.map((issue) => issue.path)).toContainEqual([
+              'isAutoSave'
+            ]);
+          }
           await expect(
             Promise.resolve(Reflect.apply(repo.create, repo, [{ data: invalidCreatePayload }]))
           ).rejects.toThrow();
         }
+
+        // 最小入参 create 对齐 Mongoose 数组默认值（返回与回读均为 []，不丢弃快照语义）
+        const minimalAppId = createEntityId();
+        const minimalCreated = await repo.create({
+          data: { appId: minimalAppId, tmbId: tmbId1 }
+        });
+        expect(minimalCreated.nodes).toEqual([]);
+        expect(minimalCreated.edges).toEqual([]);
+        expect(minimalCreated.resources).toEqual([]);
+        expect(minimalCreated.referenceSnapshots).toEqual([]);
+        const minimalReloaded = await repo.findByIdAndAppId({
+          id: minimalCreated._id,
+          appId: minimalAppId
+        });
+        expect(minimalReloaded?.nodes).toEqual([]);
+        expect(minimalReloaded?.edges).toEqual([]);
+        expect(minimalReloaded?.resources).toEqual([]);
+        expect(minimalReloaded?.referenceSnapshots).toEqual([]);
         expect(
           UpsertAutoSaveAppVersionWriteSchema.safeParse({
             appId: appId1,
@@ -1550,6 +1575,59 @@ describe('AppVersionRepository live contract (dual-engine MongoDB + OceanBase)',
         expect(derived?.edges).toEqual(legacyEdges);
         expect(derived?.referenceSnapshots).toEqual(legacySnapshots);
         expect(derived?.resources).toEqual([{ type: 'model', id: 'new-m' }]);
+
+        // 源版本缺失 referenceSnapshots 时，派生版本对齐 Mongoose 数组默认 []
+        const missingSnapSourceId = createEntityId();
+        if (backend.name === 'mongo') {
+          const model = getDbRuntime().bindMongoModel<
+            AppVersionMongoDoc,
+            Model<AppVersionMongoDoc>
+          >(appVersionMongoCollection);
+          await model.collection.insertOne({
+            _id: new Types.ObjectId(missingSnapSourceId),
+            appId: new Types.ObjectId(appId),
+            tmbId,
+            nodes: [],
+            edges: []
+          });
+        } else {
+          const obDb = getDbRuntime().getOceanBaseExecutorResolver()({
+            datasource: 'main',
+            useReadReplica: false
+          }) as Kysely<AppVersionDatabase>;
+          await obDb
+            .insertInto(AppVersionTableName)
+            .values({
+              _id: missingSnapSourceId,
+              app_id: appId,
+              tmb_id: tmbId,
+              time: null,
+              nodes: JSON.stringify([]),
+              edges: JSON.stringify([]),
+              reference_snapshots: null,
+              chat_config: null,
+              is_publish: null,
+              is_auto_save: null,
+              version_name: null,
+              resources: null,
+              resource_refs: null
+            })
+            .execute();
+        }
+        const derivedFromMissingSnapId = await repo.createDerivedPublishedVersion({
+          data: {
+            sourceVersionId: missingSnapSourceId,
+            appId,
+            tmbId,
+            nodes: [],
+            resources: []
+          }
+        });
+        const derivedFromMissingSnap = await repo.findByIdAndAppId({
+          id: derivedFromMissingSnapId ?? '',
+          appId
+        });
+        expect(derivedFromMissingSnap?.referenceSnapshots).toEqual([]);
       });
 
       it('commits with afterCommit, supports ordinary ClientSession, and rolls back active tx writes', async () => {

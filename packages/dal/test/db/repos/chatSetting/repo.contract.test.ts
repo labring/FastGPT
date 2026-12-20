@@ -411,6 +411,74 @@ describe.each(
     ).toBe(2);
     expect((await repo.findByTeam({ teamId }))?.quickAppIds).toEqual([appRemain]);
 
+    // 模拟 Pro selectedToolsPatch 并发读-改-写：两个事务同时读取并各自追加工具，最终必须同时保留 A 与 B
+    const concurrentTeamId = createEntityId();
+    const concurrentAppId = createEntityId();
+    await repo.create({
+      data: { teamId: concurrentTeamId, appId: concurrentAppId, selectedTools: [] }
+    });
+    const appendToolInTx = async (
+      pluginId: string,
+      hooks?: { afterRead?: () => Promise<void>; beforeRead?: () => void }
+    ) =>
+      runInTransaction(
+        async (tx) => {
+          hooks?.beforeRead?.();
+          const current = await repo.findByTeam({ teamId: concurrentTeamId, tx });
+          expect(current).not.toBeNull();
+          await hooks?.afterRead?.();
+          const nextTools = [
+            ...(current?.selectedTools ?? []),
+            { pluginId, source: 'system', inputs: {} }
+          ];
+          const res = await repo.updateByTeam({
+            teamId: concurrentTeamId,
+            data: { selectedTools: nextTools },
+            tx
+          });
+          expect(res.matchedCount).toBe(1);
+        },
+        { repos: [ChatSettingRepoToken] }
+      );
+
+    if (ctx.dialect === 'oceanbase') {
+      // 确定性屏障验证：Tx1 读后持锁不放，Tx2 调 findByTeam 必须阻塞等待至 Tx1 提交后才读到工具 A
+      let markTx1Read!: () => void;
+      const tx1ReadDone = new Promise<void>((resolve) => {
+        markTx1Read = resolve;
+      });
+      let markTx2Entered!: () => void;
+      const tx2Entered = new Promise<void>((resolve) => {
+        markTx2Entered = resolve;
+      });
+      let tx2Finished = false;
+      const tx1 = appendToolInTx('systemTool-concurrent-a', {
+        afterRead: async () => {
+          markTx1Read();
+          await tx2Entered;
+          await new Promise((resolve) => setTimeout(resolve, 150));
+          expect(tx2Finished).toBe(false);
+        }
+      });
+      await tx1ReadDone;
+      const tx2 = appendToolInTx('systemTool-concurrent-b', {
+        beforeRead: () => markTx2Entered()
+      }).then(() => {
+        tx2Finished = true;
+      });
+      await Promise.all([tx1, tx2]);
+    } else {
+      await Promise.all([
+        appendToolInTx('systemTool-concurrent-a'),
+        appendToolInTx('systemTool-concurrent-b')
+      ]);
+    }
+    const mergedAfterConcurrent = await repo.findByTeam({ teamId: concurrentTeamId });
+    expect((mergedAfterConcurrent?.selectedTools ?? []).map((t) => t.pluginId).sort()).toEqual([
+      'systemTool-concurrent-a',
+      'systemTool-concurrent-b'
+    ]);
+
     // 并发 findByTeam 与 updateByTeam（同时修改 slogan 与 quickAppIds）保持单条快照一致
     const writer = (async () => {
       for (let i = 0; i < 10; i += 1) {

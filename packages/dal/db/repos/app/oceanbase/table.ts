@@ -36,9 +36,12 @@ export type AppOceanBaseRow = {
   quick: number | null;
   is_pinned: number | null;
   pinned_at: Date | null;
+  pin_rank: Generated<number>;
+  pin_sort_time: Generated<Date | null>;
   default_permission: number | null;
   inited: number | null;
   delete_time: Date | null;
+  is_deleted: Generated<number>;
 };
 
 export type AppSelectableRow = Selectable<AppOceanBaseRow>;
@@ -106,12 +109,16 @@ export const APP_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`apps\` (
   \`quick\` TINYINT(1) NULL,
   \`is_pinned\` TINYINT(1) NULL,
   \`pinned_at\` DATETIME(3) NULL,
+  \`pin_rank\` TINYINT(1) GENERATED ALWAYS AS (CASE WHEN \`is_pinned\` = 1 THEN 1 ELSE 0 END) STORED,
+  \`pin_sort_time\` DATETIME(3) GENERATED ALWAYS AS (CASE WHEN \`is_pinned\` = 1 THEN \`pinned_at\` ELSE \`update_time\` END) STORED,
   \`default_permission\` INT NULL,
   \`inited\` TINYINT(1) NULL,
   \`delete_time\` DATETIME(3) NULL,
+  \`is_deleted\` TINYINT(1) GENERATED ALWAYS AS (CASE WHEN \`delete_time\` IS NOT NULL THEN 1 ELSE 0 END) STORED,
   PRIMARY KEY (\`_id\`),
   KEY \`fg_app_team_update_id\` (\`team_id\`, \`delete_time\`, \`update_time\`, \`_id\`),
   KEY \`fg_app_team_create_id\` (\`team_id\`, \`delete_time\`, \`create_time\`, \`_id\`),
+  KEY \`fg_app_team_pin_sort_id\` (\`team_id\`, \`delete_time\`, \`pin_rank\`, \`pin_sort_time\`, \`_id\`),
   KEY \`fg_app_team_type_del_id\` (\`team_id\`, \`delete_time\`, \`type\`, \`_id\`),
   KEY \`fg_app_team_parent_del_id\` (\`team_id\`, \`parent_id\`, \`delete_time\`, \`_id\`),
   KEY \`fg_app_team_del_pub_id\` (\`team_id\`, \`delete_time\`, \`published_version_id\`, \`_id\`),
@@ -119,7 +126,7 @@ export const APP_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`apps\` (
   KEY \`fg_app_sched_due\` (\`has_scheduled_trigger_config\`, \`scheduled_trigger_next_time\`, \`_id\`),
   KEY \`fg_app_type_update_id\` (\`type\`, \`update_time\`, \`_id\`),
   KEY \`fg_app_team_tmb_id\` (\`team_id\`, \`tmb_id\`, \`_id\`),
-  KEY \`fg_app_del_id\` (\`delete_time\`, \`_id\`)
+  KEY \`fg_app_del_id\` (\`is_deleted\`, \`_id\`, \`team_id\`, \`parent_id\`)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`;
 
 /**

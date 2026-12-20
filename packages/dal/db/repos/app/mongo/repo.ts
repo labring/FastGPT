@@ -1536,9 +1536,10 @@ export class MongoAppRepository
     if (teamOid === null || idOids.length === 0) {
       return [];
     }
+    // 统一按转义后的字面量忽略大小写匹配，与 OceanBase LIKE 语义对齐（避免正则元字符误匹配）。
     const nameMatch =
       nameSearch !== undefined && nameSearch.length > 0
-        ? { name: { $regex: nameSearch, $options: 'i' } }
+        ? { name: { $regex: replaceRegChars(nameSearch), $options: 'i' } }
         : {};
     return this.findManyByInChunks({
       values: idOids,
@@ -1975,7 +1976,8 @@ export class MongoAppRepository
     const readOpts = this.readOpts({ forcePrimary: true });
     const teamOid = teamId === undefined ? undefined : this.tryOid(teamId);
     const after = this.parseOptionalOid(afterAppId);
-    if (teamOid === null || !after.valid) return [];
+    const safeLimit = Number.isFinite(limit) ? Math.max(0, Math.trunc(limit)) : 0;
+    if (safeLimit === 0 || teamOid === null || !after.valid) return [];
     const docs = await this.model
       .find(
         {
@@ -1998,7 +2000,7 @@ export class MongoAppRepository
         readOpts
       )
       .sort({ _id: 1 })
-      .limit(limit)
+      .limit(safeLimit)
       .lean();
     return docs.map((doc) => AppModelIssueScanReadSchema.parse(doc));
   }

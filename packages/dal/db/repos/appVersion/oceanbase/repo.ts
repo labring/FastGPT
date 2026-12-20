@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { sql, type Kysely } from 'kysely';
 import {
   createEntityId,
@@ -10,9 +9,11 @@ import {
   chunkOceanBaseByParamBudget,
   DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
   DEFAULT_OCEANBASE_MAX_BIND_PARAMS,
+  hashOceanBaseUtf8Sha256,
   OceanBaseRepositoryBase,
   parseOceanBaseJsonColumn,
-  parseOceanBaseTinyIntBoolean
+  parseOceanBaseTinyIntBoolean,
+  sqlOceanBaseUtf8Bin
 } from '../../../oceanbase/base';
 import { clampQueryLimit, clampQueryOffset, dedupeNonEmptyStrings } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
@@ -96,12 +97,8 @@ const APP_VERSION_WORKFLOW_COLUMNS = [
 
 const ENTITY_ID_REGEX_SQL = '^[0-9a-fA-F]{24}$';
 const MODEL_MATCHER_PARAM_BUDGET = 750;
-
-const sha256Hex = (value: string): string =>
-  createHash('sha256').update(value, 'utf8').digest('hex');
-
-const toBinaryUtf8Expr = (value: string) =>
-  sql`CONVERT(${Buffer.from(value, 'utf8')} USING utf8mb4) COLLATE utf8mb4_bin`;
+// app_version_resources 每行 5 列：按单条 INSERT ≤ 1,500 参数控批。
+const APP_VERSION_RESOURCE_INSERT_CHUNK_SIZE = 300;
 
 const CHAT_CONFIG_ALLOWED_KEYS = [
   'welcomeText',
@@ -303,6 +300,7 @@ export class OceanBaseAppVersionRepository
     }
     await this.insertChunked({
       table: AppVersionResourceTableName,
+      chunkSize: APP_VERSION_RESOURCE_INSERT_CHUNK_SIZE,
       rows: resources.map((item, seq) => ({
         version_id: versionId,
         app_id: appId,
@@ -346,6 +344,7 @@ export class OceanBaseAppVersionRepository
     if (resources !== undefined && resources.length > 0) {
       await this.insertChunked({
         table: AppVersionResourceTableName,
+        chunkSize: APP_VERSION_RESOURCE_INSERT_CHUNK_SIZE,
         rows: resources.map((item, seq) => ({
           version_id: row._id,
           app_id: row.app_id,
@@ -383,12 +382,12 @@ export class OceanBaseAppVersionRepository
             )
             .where(`${AppVersionResourceTableName}.resource_type`, '=', 'model');
           if (lowerModelIdChunk !== undefined) {
-            const hashes = lowerModelIdChunk.map(sha256Hex);
+            const hashes = lowerModelIdChunk.map(hashOceanBaseUtf8Sha256);
             existsQuery = existsQuery
               .where(`${AppVersionResourceTableName}.resource_id_lower_hash`, 'in', hashes)
               .where(
                 sql<boolean>`LOWER(${sql.ref(`${AppVersionResourceTableName}.resource_id`)}) IN (${sql.join(
-                  lowerModelIdChunk.map(toBinaryUtf8Expr)
+                  lowerModelIdChunk.map(sqlOceanBaseUtf8Bin)
                 )})`
               );
           }
@@ -413,6 +412,9 @@ export class OceanBaseAppVersionRepository
     const time = parsed.time ?? new Date();
     const nodes = parsed.nodes ?? [];
     const edges = parsed.edges ?? [];
+    // 对齐 Mongoose `type: Array` 默认值：新建省略时落库与返回均为 `[]`，历史 NULL 行在读出口仍保留 undefined 语义。
+    const referenceSnapshots = parsed.referenceSnapshots ?? [];
+    const resources = parsed.resources ?? [];
     const chatConfig = normalizeChatConfigForWrite(parsed.chatConfig);
 
     const row = {
@@ -422,17 +424,16 @@ export class OceanBaseAppVersionRepository
       time,
       nodes: JSON.stringify(nodes),
       edges: JSON.stringify(edges),
-      reference_snapshots:
-        parsed.referenceSnapshots !== undefined ? JSON.stringify(parsed.referenceSnapshots) : null,
+      reference_snapshots: JSON.stringify(referenceSnapshots),
       chat_config: chatConfig !== undefined ? JSON.stringify(chatConfig) : null,
       is_publish: parsed.isPublish !== undefined ? (parsed.isPublish ? 1 : 0) : null,
-      is_auto_save: parsed.isAutoSave !== undefined ? (parsed.isAutoSave ? 1 : 0) : null,
+      is_auto_save: parsed.isAutoSave === false ? 0 : null,
       version_name: parsed.versionName ?? null,
-      resources: parsed.resources !== undefined ? JSON.stringify(parsed.resources) : null,
+      resources: JSON.stringify(resources),
       resource_refs: null
     };
 
-    if (parsed.resources === undefined || parsed.resources.length === 0) {
+    if (resources.length === 0) {
       await this.withUniqueConflict(
         () => writeTx.executor.insertInto(AppVersionTableName).values(row).execute(),
         { table: AppVersionTableName }
@@ -443,7 +444,7 @@ export class OceanBaseAppVersionRepository
           executor: exec,
           activeTx,
           row,
-          resources: parsed.resources
+          resources
         });
       });
     }
@@ -455,14 +456,12 @@ export class OceanBaseAppVersionRepository
       time,
       nodes,
       edges,
-      ...(parsed.referenceSnapshots !== undefined
-        ? { referenceSnapshots: parsed.referenceSnapshots }
-        : {}),
+      referenceSnapshots,
       ...(chatConfig !== undefined ? { chatConfig } : {}),
       ...(parsed.isPublish !== undefined ? { isPublish: parsed.isPublish } : {}),
       ...(parsed.isAutoSave !== undefined ? { isAutoSave: parsed.isAutoSave } : {}),
       ...(parsed.versionName !== undefined ? { versionName: parsed.versionName } : {}),
-      ...(parsed.resources !== undefined ? { resources: parsed.resources } : {})
+      resources
     });
   }
 
@@ -504,10 +503,11 @@ export class OceanBaseAppVersionRepository
           time,
           nodes: JSON.stringify(parsed.nodes),
           edges: JSON.stringify(Array.isArray(sourceEdges) ? sourceEdges : []),
-          reference_snapshots:
+          reference_snapshots: JSON.stringify(
             sourceRefSnapshots !== undefined && sourceRefSnapshots !== null
-              ? JSON.stringify(sourceRefSnapshots)
-              : null,
+              ? sourceRefSnapshots
+              : []
+          ),
           chat_config: chatConfig !== undefined ? JSON.stringify(chatConfig) : null,
           is_publish: 1,
           is_auto_save: null,
@@ -648,6 +648,7 @@ export class OceanBaseAppVersionRepository
       if (parsed.resources.length > 0) {
         await this.insertChunked({
           table: AppVersionResourceTableName,
+          chunkSize: APP_VERSION_RESOURCE_INSERT_CHUNK_SIZE,
           rows: parsed.resources.map((item, seq) => ({
             version_id: newId,
             app_id: parsed.appId,
@@ -1263,10 +1264,10 @@ export class OceanBaseAppVersionRepository
                         inner(
                           `${AppVersionResourceTableName}.resource_id_hash`,
                           'in',
-                          segment.ids.map(sha256Hex)
+                          segment.ids.map(hashOceanBaseUtf8Sha256)
                         ),
                         sql<boolean>`${sql.ref(`${AppVersionResourceTableName}.resource_id`)} IN (${sql.join(
-                          segment.ids.map(toBinaryUtf8Expr)
+                          segment.ids.map(sqlOceanBaseUtf8Bin)
                         )})`
                       ])
                     )

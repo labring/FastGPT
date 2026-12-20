@@ -609,6 +609,60 @@ describe.each(backends)('AppRepository contract ($name)', (backend) => {
       folder._id
     ]);
 
+    // pinnedFirst 越界页仍保留真实 total
+    const outOfRangePinnedPage = await repo.findListPage({
+      filter: {
+        teamId,
+        excludeHidden: true,
+        parentScope: { kind: 'rootOnly' }
+      },
+      pinnedFirst: true,
+      offset: 10,
+      limit: 5
+    });
+    expect(outOfRangePinnedPage).toEqual({ list: [], total: 3 });
+
+    // 重复 filter.types（2,100 项）须双引擎等价返回（OceanBase 侧去重并计入总绑定参数预算）
+    const duplicatedTypesPage = await repo.findListPage({
+      filter: {
+        teamId,
+        types: Array.from({ length: 2_100 }, () => AppTypeEnum.simple)
+      },
+      pinnedFirst: true,
+      offset: 0,
+      limit: 10
+    });
+    expect(duplicatedTypesPage.total).toBe(2);
+    expect(duplicatedTypesPage.list.map((item) => item._id).sort()).toEqual(
+      [rootPinnedEarly._id, childApp._id].sort()
+    );
+
+    // listFavouriteSummariesByTeamAndIds 按转义字面量忽略大小写匹配 name（避免正则元字符 '.' / '++' 误命中或报错）
+    const dotLiteralApp = await repo.create({
+      data: { teamId, tmbId, type: AppTypeEnum.simple, name: 'a.b' }
+    });
+    const dotWildcardMissApp = await repo.create({
+      data: { teamId, tmbId, type: AppTypeEnum.simple, name: 'axb' }
+    });
+    const plusLiteralApp = await repo.create({
+      data: { teamId, tmbId, type: AppTypeEnum.simple, name: 'C++ Tool' }
+    });
+    const favLiteralHits = await repo.listFavouriteSummariesByTeamAndIds({
+      teamId,
+      ids: [dotLiteralApp._id, dotWildcardMissApp._id, plusLiteralApp._id],
+      nameSearch: 'a.b'
+    });
+    expect(favLiteralHits.map((item) => item._id)).toEqual([dotLiteralApp._id]);
+    const favPlusHits = await repo.listFavouriteSummariesByTeamAndIds({
+      teamId,
+      ids: [dotLiteralApp._id, dotWildcardMissApp._id, plusLiteralApp._id],
+      nameSearch: 'c++'
+    });
+    expect(favPlusHits.map((item) => item._id)).toEqual([plusLiteralApp._id]);
+    await repo.deleteById({ id: dotLiteralApp._id });
+    await repo.deleteById({ id: dotWildcardMissApp._id });
+    await repo.deleteById({ id: plusLiteralApp._id });
+
     // singleParent 只返回子应用
     const singleParentList = await repo.findList({
       filter: {
@@ -1211,6 +1265,12 @@ describe.each(backends)('AppRepository contract ($name)', (backend) => {
       updateTime: undefined
     });
     expect(await repo.findModelIssueScanPage({ teamId: '', limit: 10 })).toEqual([]);
+    // 双引擎统一 limit=0 返回空集（limit=1 时命中同一已发布记录）
+    expect(await repo.findModelIssueScanPage({ teamId, limit: 0 })).toEqual([]);
+    expect(
+      await repo.findModelIssueScanPage({ teamId, existingModelIds: ['m1'], limit: 0 })
+    ).toEqual([]);
+    expect(await repo.findModelIssueScanPage({ teamId, limit: 1 })).toHaveLength(1);
     expect(await repo.listModelIssueCandidates({ teamId, category: 'agent' })).toEqual([
       expect.objectContaining({
         _id: stringDatePublishedId.toHexString(),
@@ -1824,7 +1884,7 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
         })
       ).toEqual([]);
 
-      // 5. 大规模 appIds (> 1,200) 列表过滤走分片预算路径，结果准确且单条 SQL <= 1,500 参数
+      // 5. 大规模 appIds (> 1,200)、超半预算 pinnedFirst (700) 与重复 types (2,100) + 多维过滤均 <= 1,500 参数
       const executor = obDb.getExecutor();
       const budgetSpy = vi.spyOn(executor, 'executeQuery');
       try {
@@ -1841,11 +1901,76 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
         });
         expect(pageRes.total).toBe(2);
         expect(pageRes.list.map((i) => i._id).sort()).toEqual([longApp._id, specialApp._id].sort());
+
+        const midIds = [
+          specialApp._id,
+          ...Array.from({ length: 700 }, () => createEntityId()),
+          longApp._id
+        ];
+        const midOutOfRange = await repo.findListPage({
+          filter: { teamId, appIds: midIds },
+          pinnedFirst: true,
+          offset: 10,
+          limit: 5
+        });
+        expect(midOutOfRange).toEqual({ list: [], total: 2 });
+
+        const dupTypesCombined = await repo.findListPage({
+          filter: {
+            teamId,
+            types: Array.from({ length: 2_100 }, () => AppTypeEnum.simple),
+            appIds: bigIds,
+            tmbIds: [tmbId, ...Array.from({ length: 300 }, () => createEntityId())],
+            parentScope: {
+              kind: 'rootOrParentIds',
+              parentIds: [parentFolder._id, ...Array.from({ length: 300 }, () => createEntityId())]
+            },
+            searchKey: 'lit'
+          },
+          pinnedFirst: true,
+          offset: 0,
+          limit: 10
+        });
+        expect(dupTypesCombined.total).toBeGreaterThanOrEqual(0);
+
         for (const call of budgetSpy.mock.calls) {
           expect(call[0]?.parameters.length ?? 0).toBeLessThanOrEqual(1_500);
         }
       } finally {
         budgetSpy.mockRestore();
+      }
+
+      // 5b. findListPage(pinnedFirst: true) 单语句快照一致性：并发软删不得返回 { total: 1, list: [] }
+      for (let round = 0; round < 10; round += 1) {
+        const snapTeamId = createEntityId();
+        const snapApp = await repo.create({
+          data: { teamId: snapTeamId, tmbId, name: `Snap-${round}`, type: AppTypeEnum.simple }
+        });
+        const snapSpy = vi.spyOn(executor, 'executeQuery');
+        try {
+          const [page] = await Promise.all([
+            repo.findListPage({
+              filter: { teamId: snapTeamId },
+              pinnedFirst: true,
+              offset: 0,
+              limit: 10
+            }),
+            repo.markDeleted({
+              teamId: snapTeamId,
+              appIds: [snapApp._id],
+              deleteTime: new Date()
+            })
+          ]);
+          const selectCalls = snapSpy.mock.calls.filter((call) =>
+            call[0]?.sql.toLowerCase().startsWith('select ')
+          );
+          expect(selectCalls).toHaveLength(1);
+          expect(page.total === page.list.length).toBe(true);
+          expect([0, 1]).toContain(page.total);
+        } finally {
+          snapSpy.mockRestore();
+          await repo.deleteById({ id: snapApp._id });
+        }
       }
 
       // 6. 首行拒绝外方言（mongo）与 log 数据源事务（覆盖全部 79 个接收 tx 的公开方法，含同步抛出与空数组/非法 ID 早退路径）
@@ -2101,28 +2226,36 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
         .execute();
       expect(orphanIssues).toEqual([]);
 
-      // 9. 灌入多租户噪声行 + ANALYZE TABLE，捕获真实编译 SQL 验证 SeekDB EXPLAIN 索引命中
-      const noiseApps = Array.from({ length: 120 }, (_, i) => ({
+      // 9. 灌入 3,000 条多租户噪声行（分批写入，含置顶/未置顶及少量软删行）+ ANALYZE TABLE，验证 SeekDB EXPLAIN 无全扫/多余 SORT
+      const noiseApps = Array.from({ length: 3_000 }, (_, i) => ({
         _id: createEntityId(),
         parent_id: null,
         ancestor_ids: i % 3 === 0 ? JSON.stringify([parentFolder._id]) : null,
-        team_id: createEntityId(),
+        team_id: i < 200 ? teamId : createEntityId(),
         tmb_id: tmbId,
         name: `noise-${i}`,
         type: i % 3 === 0 ? AppTypeEnum.folder : AppTypeEnum.simple,
         intro_is_null: 0,
-        update_time: new Date(Date.UTC(2026, 11, 1, 0, 0, i)),
+        update_time: new Date(Date.UTC(2026, 11, 1, 0, Math.floor(i / 60), i % 60)),
         update_time_is_null: 0,
-        create_time: new Date(Date.UTC(2026, 11, 1, 0, 0, i)),
+        create_time: new Date(Date.UTC(2026, 11, 1, 0, Math.floor(i / 60), i % 60)),
         published_version_id: createEntityId(),
         scheduled_trigger_config_json:
           i === 0
             ? JSON.stringify({ cronString: '0 * * * *', timezone: 'UTC', defaultPrompt: '' })
             : null,
         scheduled_trigger_next_time: i === 0 ? new Date('2026-12-01T00:00:00.000Z') : null,
-        delete_time: null
+        is_pinned: i % 25 === 0 ? 1 : i % 2 === 0 ? 0 : null,
+        pinned_at:
+          i % 25 === 0 ? new Date(Date.UTC(2026, 11, 2, 0, Math.floor(i / 60), i % 60)) : null,
+        delete_time: i >= 2_990 ? new Date('2026-12-08T00:00:00.000Z') : null
       }));
-      await obDb.insertInto(AppTableName).values(noiseApps).execute();
+      for (let offset = 0; offset < noiseApps.length; offset += 500) {
+        await obDb
+          .insertInto(AppTableName)
+          .values(noiseApps.slice(offset, offset + 500))
+          .execute();
+      }
       await sql.raw(`ANALYZE TABLE \`${AppTableName}\``).execute(obDb);
       await sql.raw(`ANALYZE TABLE \`${AppAncestorTableName}\``).execute(obDb);
       await sql.raw(`ANALYZE TABLE \`${AppModelIssueTableName}\``).execute(obDb);
@@ -2186,11 +2319,34 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
         }
       });
       expect(delRootPlans[0]).toContain('fg_app_del_id');
+      expect(delRootPlans[0]).not.toMatch(/TABLE FULL SCAN|HASH RIGHT ANTI JOIN|TOP-N SORT/i);
+      if (delRootPlans[1] !== undefined) {
+        expect(delRootPlans[1]).not.toMatch(/TABLE FULL SCAN/i);
+      }
+
+      const findListPinnedNoSearchPlans = await explainCaptured(() =>
+        repo.findList({ filter: { teamId }, pinnedFirst: true, limit: 10 })
+      );
+      expect(findListPinnedNoSearchPlans[0]).toContain('fg_app_team_pin_sort_id');
+      expect(findListPinnedNoSearchPlans[0]).not.toMatch(/TOP-N SORT|TABLE FULL SCAN/i);
 
       const findListPlans = await explainCaptured(() =>
         repo.findList({ filter: { teamId, searchKey: 'App' }, pinnedFirst: true, limit: 10 })
       );
-      expect(findListPlans[0]).toMatch(/fg_app_team_/);
+      expect(findListPlans[0]).toContain('fg_app_team_pin_sort_id');
+      expect(findListPlans[0]).not.toMatch(/TOP-N SORT|TABLE FULL SCAN/i);
+
+      const findListPagePinnedNoSearchPlans = await explainCaptured(() =>
+        repo.findListPage({
+          filter: { teamId },
+          pinnedFirst: true,
+          offset: 0,
+          limit: 10
+        })
+      );
+      expect(findListPagePinnedNoSearchPlans).toHaveLength(1);
+      expect(findListPagePinnedNoSearchPlans[0]).toContain('fg_app_team_pin_sort_id');
+      expect(findListPagePinnedNoSearchPlans[0]).not.toMatch(/TOP-N SORT|TABLE FULL SCAN/i);
 
       const findListPagePlans = await explainCaptured(() =>
         repo.findListPage({
@@ -2200,7 +2356,9 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
           limit: 10
         })
       );
-      expect(findListPagePlans.every((plan) => /fg_app_team_/.test(plan))).toBe(true);
+      expect(findListPagePlans).toHaveLength(1);
+      expect(findListPagePlans[0]).toContain('fg_app_team_pin_sort_id');
+      expect(findListPagePlans[0]).not.toMatch(/TOP-N SORT|TABLE FULL SCAN/i);
 
       const adminSearchPlans = await explainCaptured(() =>
         repo.findAdminSearchPage({ teamId, appName: 'App', offset: 0, limit: 10 })
